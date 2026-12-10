@@ -42,6 +42,8 @@ def _plan_preview(
     transfer_strategy: str,
     framework: str,
     mappings: Any = None,
+    advanced_label_config: Any = None,
+    pretrained: bool = True,
 ) -> dict[str, Any]:
     """One implementation for the form preview and the mapping editor."""
     algorithm = dependencies.algorithm(project_id, algorithm_id)
@@ -58,7 +60,10 @@ def _plan_preview(
         "train_labels": _codes(train_labels),
         "base_version_id": str(base_version_id or "").strip(),
         "transfer_strategy": strategy,
+        "pretrained": pretrained,
     }
+    if advanced_label_config is not None:
+        payload["advanced_label_config"] = advanced_label_config
     if mappings is not None:
         if not isinstance(mappings, (list, tuple)):
             raise HTTPException(status_code=422, detail="类别映射格式无效")
@@ -138,6 +143,8 @@ def build_training_transfer_router(dependencies: TrainingTransferDependencies) -
             transfer_strategy=str(body.get("transfer_strategy") or "auto"),
             framework=str(body.get("framework") or "ultralytics"),
             mappings=body.get("base_label_mapping") or [],
+            advanced_label_config=body.get("advanced_label_config"),
+            pretrained=body.get("pretrained") is not False,
         )
 
     return router

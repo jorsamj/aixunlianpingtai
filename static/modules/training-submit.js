@@ -793,11 +793,14 @@ export function installTrainingSubmitRuntime({
   }
   function transferPlanKey(draft) {
     return [
+      String(projectId?.() || ''),
       currentDraftAlgorithmId(),
       String(draft?.model || draft?.config?.model || ''),
       (draft?.newLabelCodes || []).join(','),
       String(draft?.baseVersionId || ''),
       String(draft?.config?.transfer_strategy || 'auto'),
+      draft?.config?.pretrained !== false,
+      JSON.stringify(draft?.advancedLabelConfig || []),
       JSON.stringify(transferPlanMappings(draft)),
     ].join('|');
   }
@@ -832,6 +835,8 @@ export function installTrainingSubmitRuntime({
     const aid = currentDraftAlgorithmId();
     const model = String(draft.model || draft.config?.model || '').trim();
     if (!pid || !aid || !model) {
+      ++transferPlanState.requestId;
+      transferPlanState.loading = false;
       transferPlanState.preview = null;
       transferPlanState.key = '';
       renderTransferPlanSummary(transferPlanState);
@@ -843,6 +848,7 @@ export function installTrainingSubmitRuntime({
       return;
     }
     transferPlanState.key = key;
+    transferPlanState.preview = null;
     const requestId = ++transferPlanState.requestId;
     transferPlanState.loading = true;
     transferPlanState.error = '';
@@ -851,8 +857,8 @@ export function installTrainingSubmitRuntime({
       // the preview request carries them once any exist (POST); otherwise the
       // plain GET covers the automatic plan.
       const mappings = transferPlanMappings(draft);
-      const advanced = Array.isArray(draft.config?.advanced_label_config)
-        ? draft.config.advanced_label_config : [];
+      const advanced = draft.advancedLabelConfig || [];
+      const usePost = Boolean(mappings.length || advanced.length || draft.config?.pretrained === false);
       const query = new URLSearchParams({
         model,
         train_labels: (draft.newLabelCodes || []).join(','),
@@ -861,8 +867,8 @@ export function installTrainingSubmitRuntime({
       });
       const endpoint = `/api/v62/projects/${encodeURIComponent(pid)}/algorithms/${encodeURIComponent(aid)}/transfer-plan`;
       const response = await withRequestDeadline(signal => window.fetch(
-        mappings.length || advanced.length ? endpoint : `${endpoint}?${query}`,
-        mappings.length || advanced.length
+        usePost ? endpoint : `${endpoint}?${query}`,
+        usePost
           ? {
             method: 'POST',
             headers: {Accept: 'application/json', 'Content-Type': 'application/json'},
@@ -884,7 +890,8 @@ export function installTrainingSubmitRuntime({
       if (requestId !== transferPlanState.requestId) return;
       if (!response.ok) throw new Error(`模型初始化预览失败（HTTP ${response.status}）`);
       const body = await response.json();
-      if (requestId !== transferPlanState.requestId) return;
+      if (requestId !== transferPlanState.requestId
+          || key !== transferPlanKey((getState?.() || {}).trainingDraft)) return;
       const nextPreview = body?.preview || null;
       // A different source checkpoint invalidates the user's manual rows: the
       // same class id may mean something else on another model, so those choices

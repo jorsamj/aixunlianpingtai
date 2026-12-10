@@ -5396,10 +5396,27 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
     return {codes, inheritedByCode};
   }
   function advancedLabelDefault429(codes, inheritedByCode = {}) {
+    const motherRows = advancedMotherRows429(codes);
+    if (motherRows.length) return motherRows;
     return codes.map((code, index) => ({
       code: String(code), class_id: index,
       output_name: String(inheritedByCode[code]?.output_name || code),
     }));
+  }
+  function advancedMotherRows429(codes) {
+    const facts = baseLabelMappingFacts429(codes);
+    if (facts.draft.baseVersionId || facts.row?.validation_status !== 'VERIFIED'
+        || facts.relation !== 'same_count') return [];
+    const explicit = facts.config.base_label_mapping;
+    const mapping = Array.isArray(explicit) && explicit.length
+      ? Object.fromEntries(explicit.map(row => [row.source_class_id, row.target_code]))
+      : baseLabelMappingDefault429(facts.names, codes);
+    if (!mapping) return [];
+    const rows = facts.names.map((output_name, class_id) => ({
+      code: mapping[class_id], class_id, output_name,
+    }));
+    return rows.every(row => row.output_name && codes.includes(row.code))
+      && new Set(rows.map(row => row.code)).size === codes.length ? rows : [];
   }
   function advancedStoredRows429(codes) {
     try {
@@ -5503,7 +5520,11 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
     const valid = issues.length === 0;
     const mapping = Array.isArray(context.draft.config?.base_label_mapping)
       ? context.draft.config.base_label_mapping : [];
-    const motherByCode = Object.fromEntries(mapping.map(item => [String(item.target_code), String(item.source_name || '')]));
+    const motherRows = advancedMotherRows429(codes);
+    const motherByCode = Object.fromEntries([
+      ...motherRows.map(row => [row.code, `${row.class_id} · ${row.output_name}`]),
+      ...mapping.map(item => [String(item.target_code), `${item.source_class_id} · ${item.source_name || ''}`]),
+    ]);
     body.innerHTML = rows.map((row, index) => {
       const label = labels.find(item => String(item.code) === String(row.code)) || inheritedByCode[row.code] || {};
       const mother = motherByCode[row.code] || inheritedByCode[row.code]?.source_name || '—';
@@ -5527,7 +5548,7 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
     if (preview) preview.innerHTML = `<span>模型类别预览</span>${rows.map(row => `<b>${row.class_id} · ${esc(row.output_name)}</b>`).join('')}`;
     const motherButton = details.querySelector('[data-advanced-name="mother"]');
     if (motherButton) {
-      const canFollowMother = mapping.length === rows.length && mapping.every(item => rows.some(row => row.code === String(item.target_code)));
+      const canFollowMother = motherRows.length > 0;
       motherButton.disabled = !canFollowMother;
       motherButton.title = canFollowMother ? '按已验证母模型原始 class_id 排列' : '当前母模型类别数不同或缺少已验证映射';
     }
@@ -5599,15 +5620,8 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
       return;
     }
     if (mode === 'mother') {
-      const mapping = Array.isArray(context.draft.config?.base_label_mapping)
-        ? context.draft.config.base_label_mapping : [];
-      if (!mapping.length) return;
-      const rows = [...mapping].sort((a, b) => Number(a.source_class_id) - Number(b.source_class_id))
-        .map((item, index) => ({
-          code: String(item.target_code), class_id: index,
-          output_name: String(item.source_name || item.target_code),
-        }));
-      return advancedLabelSave429(rows);
+      const rows = advancedMotherRows429(advancedEffectiveCodes429(context.draft).codes);
+      if (rows.length) return advancedLabelSave429(rows);
     }
     if (mode === 'previous') {
       if (advancedInherited429.status !== 'ready' || !advancedInherited429.labels.length) return;
@@ -5760,11 +5774,12 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
     return [];
   }
   function baseLabelMappingDefault429(names,codes){
+    const matchKey=value=>String(value||'').trim().replace(/\s+/g,' ').toLowerCase();
     const used=new Set(),mapping={};
     names.forEach((name,index)=>{
-      const key=String(name||'').trim().toLowerCase();
-      const matches=codes.filter(code=>String(code||'').trim().toLowerCase()===key&&!used.has(code));
-      if(matches.length===1){mapping[index]=matches[0];used.add(matches[0]);}
+      const key=matchKey(name);
+      const matches=codes.filter(code=>matchKey(code)===key);
+      if(key&&matches.length===1&&!used.has(matches[0])){mapping[index]=matches[0];used.add(matches[0]);}
     });
     return Object.keys(mapping).length===names.length&&used.size===codes.length?mapping:null;
   }
@@ -5798,9 +5813,10 @@ var radar424 = window.radar424 = window.radar424 || function(scores,cls=''){cons
     const facts=baseLabelMappingFacts429(codesOverride);
     if(!facts.names.length)return false;
     const existing=Array.isArray(facts.config.base_label_mapping)?facts.config.base_label_mapping:[];
-    if(!existing.length||facts.relation==='same_count')return false;
-    // A mapping only describes one-to-one head reuse. Auto-adapt states must not
-    // keep (or submit) a mapping that no longer applies to this configuration.
+    if (!existing.length || existing.every(entry =>
+      Number.isInteger(Number(entry.source_class_id)) && Number(entry.source_class_id) >= 0
+      && Number(entry.source_class_id) < facts.names.length
+      && facts.codes.includes(String(entry.target_code)))) return false;
     window.TrainingDraftRuntime?.update?.({config:{...facts.config,base_label_mapping:null}});
     return true;
   };

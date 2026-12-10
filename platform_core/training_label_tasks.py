@@ -743,6 +743,8 @@ def _resolve_base_model_label_mapping(
         item["class_id"] = source_id
         item["source_class_id"] = source_id
         item["source_name"] = source_name
+        item["output_name"] = source_name
+        item["model_output_name"] = source_name
         reordered.append(item)
         mapping.append({
             "source_class_id": source_id,
@@ -1200,10 +1202,11 @@ def resolve_training_label_contract(
                 if "transfer_plan" not in probe:
                     raise ValueError(str(error)) from error
                 relation, reordered, label_mapping = "transfer_plan", effective, []
-            if relation in {"normalized_mapping", "explicit_mapping"}:
+            if relation in {"same_order", "normalized_mapping", "explicit_mapping"}:
                 # Keep the mother model's class-id order so the existing
                 # detection head is not silently permuted.
                 effective = reordered
+            if relation in {"normalized_mapping", "explicit_mapping"}:
                 if "base_model_class_mapping" not in schema_change_reasons:
                     schema_change_reasons.append("base_model_class_mapping")
                     label_schema_changed = True
