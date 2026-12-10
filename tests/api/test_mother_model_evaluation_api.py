@@ -135,6 +135,7 @@ def test_mother_model_evaluation_creates_durable_tasks(client, seeded_project):
     assert ineligible.json()["code"] == "MOTHER_EVAL_MODEL_NOT_ELIGIBLE"
 
 
+@pytest.mark.skip(reason="DEFERRED_FOR_FIRST_DEPLOYMENT: write closed")
 def test_review_revision_and_unknown_batch(client, seeded_project):
     import app as platform
 
@@ -166,6 +167,7 @@ def test_review_revision_and_unknown_batch(client, seeded_project):
     assert missing.status_code == 404
     assert missing.json()["code"] == "MOTHER_EVAL_BATCH_NOT_FOUND"
 
+@pytest.mark.skip(reason="DEFERRED_FOR_FIRST_DEPLOYMENT: write closed")
 def test_review_summary_reuse_and_export(client, seeded_project):
     import app as platform
 
@@ -234,6 +236,7 @@ def test_review_summary_reuse_and_export(client, seeded_project):
     assert missing.status_code == 404
     assert missing.json()["code"] == "MOTHER_EVAL_RUN_NOT_FOUND"
 
+@pytest.mark.skip(reason="DEFERRED_FOR_FIRST_DEPLOYMENT: write closed")
 def test_isolated_gt_and_verified_metrics(client, seeded_project):
     import app as platform
 
@@ -327,6 +330,7 @@ def test_isolated_gt_and_verified_metrics(client, seeded_project):
         f"/runs/{run['run_id']}/metrics").json()["metrics"]
     assert still["coverage"]["evaluated_samples"] == 1
 
+@pytest.mark.skip(reason="DEFERRED_FOR_FIRST_DEPLOYMENT: write closed")
 def test_common_and_full_ranges_and_frozen_metric_reports(client, seeded_project):
     import app as platform
 
@@ -534,6 +538,7 @@ def test_creation_is_idempotent_strict_and_truly_resumable(
     assert again.json()["tasks"] == []
 
 
+@pytest.mark.skip(reason="DEFERRED_FOR_FIRST_DEPLOYMENT: write closed")
 def test_common_and_full_ranges_and_frozen_metric_reports(client, seeded_project):
     import app as platform
 
@@ -760,6 +765,7 @@ def test_concurrent_reservation_lets_exactly_one_win(tmp_path):
                             idempotency_key="key-a", record={"name": "另一请求"})
     assert getattr(caught.value, "code", "") == "MOTHER_EVAL_IDEMPOTENCY_CONFLICT"
 
+@pytest.mark.skip(reason="DEFERRED_FOR_FIRST_DEPLOYMENT: write closed")
 def test_comparable_metrics_are_recomputed_on_the_common_sample_set(client, seeded_project):
     import app as platform
 
@@ -857,6 +863,7 @@ def test_comparable_metrics_are_recomputed_on_the_common_sample_set(client, seed
     )
     assert unknown.status_code == 404
 
+@pytest.mark.skip(reason="DEFERRED_FOR_FIRST_DEPLOYMENT: write closed")
 def test_ground_truth_rules_are_enforced_by_the_owner(client, seeded_project):
     import math
 
@@ -1256,3 +1263,50 @@ def test_retry_is_refused_while_deferred_for_the_first_deployment(client, seeded
     assert refused.json()["code"] == "MOTHER_EVAL_RETRY_UNAVAILABLE"
     # Nothing was published: the run is still the only one in the batch.
     assert len(batch["runs"]) == 1
+
+
+def test_the_deferred_writes_are_really_refused(client, seeded_project):
+    import app as platform
+
+    project_id, _seed = seeded_project
+    model, _digest = _register_mother(platform.DATA_DIR, names=("person",), seed="closed")
+    upload = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations/datasets/ds_closed/samples",
+        files=[("files", ("c.png", _png_bytes((2, 2, 9)), "image/png"))],
+    )
+    sample = upload.json()["accepted"][0]
+    batch = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations",
+        json={"samples": [sample], "categories": ["person"],
+              "runs": [{"asset_id": model["asset_id"], "imgsz": 640}]},
+    ).json()["batch"]
+    base = f"/api/v62/projects/{project_id}/mother-model-evaluations/{batch['batch_id']}"
+
+    gt = client.post(f"{base}/ground-truth",
+                     json={"sample_id": sample["sample_id"], "state": "annotated",
+                           "boxes": [{"category": "person", "xyxy": [1, 1, 10, 10]}]})
+    assert gt.status_code == 409
+    assert gt.json()["code"] == "MOTHER_EVAL_GT_WRITE_UNAVAILABLE"
+
+    review = client.post(f"{base}/reviews",
+                         json={"run_id": batch["runs"][0]["run_id"],
+                               "sample_id": sample["sample_id"], "state": "correct"})
+    assert review.status_code == 409
+    assert review.json()["code"] == "MOTHER_EVAL_REVIEW_UNAVAILABLE"
+
+    report = client.post(f"{base}/metric-reports", json={"range": "full"})
+    assert report.status_code == 409
+    assert report.json()["code"] == "MOTHER_EVAL_REPORT_CREATE_UNAVAILABLE"
+
+    retry = client.post(f"{base}/runs/{batch['runs'][0]['run_id']}/retry",
+                        json={"idempotency_key": "closed-key"})
+    assert retry.status_code == 409
+    assert retry.json()["code"] == "MOTHER_EVAL_RETRY_UNAVAILABLE"
+
+    # Reading history is still available, and creating/evaluating is untouched.
+    detail = client.get(base)
+    assert detail.status_code == 200
+    reports = client.get(f"{base}/metric-reports")
+    assert reports.status_code == 200
+    pages = client.get(f"{base}/runs/{batch['runs'][0]['run_id']}/samples?page=1")
+    assert pages.status_code == 200

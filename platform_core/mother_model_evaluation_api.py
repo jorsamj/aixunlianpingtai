@@ -609,7 +609,14 @@ def create_mother_model_evaluation_router(
     @router.post(f"{prefix}/{{batch_id}}/reviews")
     def save_review(project_id: str, batch_id: str, payload: Mapping[str, Any],
                     request: Request):
-        batch = batch_or_404(project_id, batch_id)
+        # DEFERRED_FOR_FIRST_DEPLOYMENT: this write contract still needs the client
+        # revision CAS and a formal prediction identity, so the first deployment keeps
+        # the endpoint closed instead of accepting unprotected writes. The historical
+        # read-only views remain available.
+        raise _refuse(
+            "MOTHER_EVAL_REVIEW_UNAVAILABLE",
+            "该版本暂不开放人工复核写入；历史记录仍可查看", 409)
+        batch = batch_or_404(project_id, batch_id)  # noqa: unreachable
         data = dict(payload or {})
         try:
             updated = store(project_id).put_review(
@@ -702,7 +709,14 @@ def create_mother_model_evaluation_router(
     @router.post(f"{prefix}/{{batch_id}}/ground-truth")
     def save_ground_truth(project_id: str, batch_id: str, payload: Mapping[str, Any],
                           request: Request):
-        batch = batch_or_404(project_id, batch_id)
+        # DEFERRED_FOR_FIRST_DEPLOYMENT: this write contract still needs the client
+        # revision CAS and a formal prediction identity, so the first deployment keeps
+        # the endpoint closed instead of accepting unprotected writes. The historical
+        # read-only views remain available.
+        raise _refuse(
+            "MOTHER_EVAL_GT_WRITE_UNAVAILABLE",
+            "该版本暂不开放GT 写入；历史记录仍可查看", 409)
+        batch = batch_or_404(project_id, batch_id)  # noqa: unreachable
         data = dict(payload or {})
         try:
             updated = store(project_id).put_ground_truth(
@@ -871,7 +885,14 @@ def create_mother_model_evaluation_router(
     def create_metric_report(project_id: str, batch_id: str,
                              payload: Mapping[str, Any], request: Request):
         """Freeze the GT snapshot, the prediction identities and the protocol."""
-        batch = batch_or_404(project_id, batch_id)
+        # DEFERRED_FOR_FIRST_DEPLOYMENT: this write contract still needs the client
+        # revision CAS and a formal prediction identity, so the first deployment keeps
+        # the endpoint closed instead of accepting unprotected writes. The historical
+        # read-only views remain available.
+        raise _refuse(
+            "MOTHER_EVAL_REPORT_CREATE_UNAVAILABLE",
+            "该版本暂不开放正式指标报告创建；历史记录仍可查看", 409)
+        batch = batch_or_404(project_id, batch_id)  # noqa: unreachable
         data = dict(payload or {})
         annotated = _annotated_truth(project_id, batch_id)
         if not annotated:
