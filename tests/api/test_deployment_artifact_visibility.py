@@ -88,6 +88,27 @@ def test_failed_or_missing_deployment_outputs_are_not_exposed_as_artifacts(clien
     assert missing_id not in ids
 
 
+def test_sophon_timeout_candidate_cannot_be_downloaded_or_packaged(client, seeded_project):
+    project_id, _image = seeded_project
+    job_id = f"candidate-{uuid.uuid4().hex[:8]}"
+    job_dir = platform_app.deploy_root(project_id) / "jobs" / job_id
+    candidate = job_dir / "work" / "model.bmodel"
+    candidate.parent.mkdir(parents=True)
+    candidate.write_bytes(b"isolated-candidate")
+    (job_dir / "artifacts").mkdir()
+    (job_dir / "job.json").write_text(json.dumps({
+        "id": job_id, "project_id": project_id, "status": "failed", "target": "sophon",
+        "error_code": "SOPHON_BMODEL_SIMULATION_TIMEOUT",
+        "outputs": [{"name": candidate.name, "path": str(candidate), "rel": "work/model.bmodel"}],
+    }), encoding="utf-8")
+
+    items = client.get(f"/api/v39/projects/{project_id}/deploy/artifacts").json()["items"]
+    assert all(item["job_id"] != job_id for item in items)
+    base = f"/api/v39/projects/{project_id}/deploy/jobs/{job_id}"
+    assert client.get(f"{base}/artifact", params={"rel": "work/model.bmodel"}).status_code == 404
+    assert client.get(f"{base}/package").status_code == 400
+
+
 
 def test_successful_conversion_record_cannot_be_deleted_independently(client, seeded_project):
     project_id, _image = seeded_project

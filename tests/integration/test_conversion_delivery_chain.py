@@ -63,6 +63,49 @@ def _project(tmp_path: Path, *, with_version: bool = True) -> Path:
     return data_dir
 
 
+def test_sophon_candidate_does_not_enter_artifact_oss_or_external_publish_owners(tmp_path, monkeypatch):
+    from platform_core.algorithms import list_algorithms
+    from platform_core.model_artifacts import ModelArtifactService, refresh_conversion_artifact_registration
+    from platform_core.task_runtime import TaskStatus
+
+    data_dir = _project(tmp_path)
+    project_dir = data_dir / "projects" / PROJECT
+    job_id = "sophon-pending"
+    job_file = project_dir / "deployment" / "jobs" / job_id / "job.json"
+    candidate = job_file.parent / "work" / "candidate.bmodel"
+    candidate.parent.mkdir(parents=True)
+    candidate.write_bytes(b"unverified candidate")
+    job = {
+        "id": job_id, "project_id": PROJECT, "status": "failed", "target": "sophon",
+        "error_code": "SOPHON_BMODEL_SIMULATION_TIMEOUT",
+        "source_id": f"version::{ALGORITHM}::{VERSION}",
+        "outputs": [{"path": str(candidate), "rel": "work/candidate.bmodel"}],
+    }
+    job_file.write_text(json.dumps(job), encoding="utf-8")
+    algorithms_path = project_dir / "algorithms.json"
+    service = ModelArtifactService(data_dir=data_dir, project_dir=lambda _: project_dir,
+                                   algorithms_file=lambda _: algorithms_path, storage_sources_factory=lambda: None,
+                                   storage_credentials_factory=lambda: None)
+    algorithm, = list_algorithms(algorithms_path)
+
+    def rejected_effect(*args, **kwargs):
+        pytest.fail("unverified candidate reached a delivery side effect")
+
+    monkeypatch.setattr(service, "ensure_uploaded", rejected_effect)
+    monkeypatch.setattr("platform_core.external_publish_request.request_external_auto_publish_if_enabled",
+                        rejected_effect)
+    status, _ = _finalize_conversion_job(_FakeContext(), job_file, job,
+                                         recovered_from_completed_work=False, data_dir=data_dir)
+    assert status is TaskStatus.FAILED
+    persisted = json.loads(job_file.read_text(encoding="utf-8"))
+    assert persisted["delivery_chain"]["artifact_registration"]["status"] == "not_applicable"
+    assert persisted["delivery_chain"]["publish_request"]["status"] == "not_requested"
+    registered = refresh_conversion_artifact_registration(data_dir, PROJECT, ALGORITHM, VERSION, job_id)
+    assert registered["artifacts_registered"] == 0
+    summary = service.ingest_version(PROJECT, algorithm, algorithm["versions"][0])
+    assert summary["discovered"] == summary["uploaded"] == 0
+
+
 def _run_real_worker(tmp_path: Path, *, job_id: str = "conv-e2e") -> tuple[Path, dict]:
     """Run the real deployment_worker for an ONNX target (no vendor SDK needed)."""
     data_dir = tmp_path / "data"

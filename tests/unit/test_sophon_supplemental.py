@@ -1,5 +1,6 @@
 import json
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -30,7 +31,13 @@ def test_stage_kills_writer_even_after_parent_has_exited(tmp_path):
     import psutil
     assert marker.is_file()
     pid = int(marker.read_text())
-    assert not psutil.pid_exists(pid) or psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
+    try:
+        assert psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        pass
+    size = writes.stat().st_size if writes.exists() else 0
+    time.sleep(0.1)
+    assert (writes.stat().st_size if writes.exists() else 0) == size
 
 
 def test_near_zero_scores_and_separate_coordinate_metrics():
@@ -78,7 +85,7 @@ def test_official_replay_rejects_omitted_tensor(tmp_path):
 
 @pytest.mark.parametrize("mode", ["candidate", "unexpected_failure", "unrelated_exit", "changed_onnx",
                                   "unsupported_layout", "simulation_timeout", "simulation_unverified",
-                                  "simulation_pass", "simulation_bad_tensor"])
+                                  "simulation_pass", "simulation_bad_tensor", "ordinary_split"])
 def test_transform_failure_replay_and_candidate_boundary(tmp_path, monkeypatch, mode):
     from onnx import TensorProto, helper, save
 
@@ -109,7 +116,7 @@ def test_transform_failure_replay_and_candidate_boundary(tmp_path, monkeypatch, 
     official = (f"[{failed}] NOT_SIMLIAR [FAILED]\n"
                 "2 compared\n1 passed\n1 failed\nnpz compare FAILED.\n")
     actions = []
-    split = mode.startswith("simulation_")
+    split = mode.startswith("simulation_") or mode == "ordinary_split"
 
     def run(argv, *args, **kwargs):
         def arg(flag):
@@ -121,6 +128,8 @@ def test_transform_failure_replay_and_candidate_boundary(tmp_path, monkeypatch, 
             (tmp_path / "detector_in_f32.npz").write_bytes(arg("--test_input").read_bytes())
             np.savez(tmp_path / "detector_ref_outputs.npz", output_Concat=expected, **{failed: expected[:, 4:]})
             np.savez(arg("--test_result"), output_Concat=observed, **{failed: observed[:, 4:]})
+            if mode == "ordinary_split":
+                return ""
             if mode == "changed_onnx":
                 source.write_bytes(b"changed")
             raise worker.ConversionCommandFailed("failed", 2 if mode == "unrelated_exit" else 1,
@@ -161,12 +170,24 @@ def test_transform_failure_replay_and_candidate_boundary(tmp_path, monkeypatch, 
         return ""
 
     monkeypatch.setattr(worker, "run_cmd", run)
-    with pytest.raises(worker.ConversionError) as raised:
-        worker.build_sophon(source, tmp_path, {}, {"chip": "bm1688", "input_height": 32, "input_width": 32},
+    def build():
+        return worker.build_sophon(source, tmp_path, {}, {"chip": "bm1688", "input_height": 32, "input_width": 32},
                             None, tmp_path / "convert.log", verified_detect_labels=["example"],
                             verified_toolchain={"version": "1.30.2", "tools": tools, "python_path": "python",
                                                 "reference_supported": True, "offline_reference_available": True,
                                                 "numeric_compare_verified": True, "separate_bmodel_simulation": split})
+    if mode == "ordinary_split":
+        assert build().is_file()
+        assert actions == ["deploy", "simulate"]
+        receipt = json.loads((tmp_path / "sophon_validation.json").read_text(encoding="utf-8"))
+        assert receipt["compiler_numeric_status"] == "passed_synthetic_reference"
+        assert receipt["split_simulation"]["comparison_report"]["sha256"]
+        assert receipt["hardware_verified"] is False
+        assert not (tmp_path / "sophon_candidate.json").exists()
+        return
+
+    with pytest.raises(worker.ConversionError) as raised:
+        build()
     assert not (tmp_path / "sophon_validation.json").exists()
     if mode in {"candidate", "simulation_pass"}:
         assert raised.value.code == "SOPHON_SUPPLEMENTAL_CANDIDATE"
