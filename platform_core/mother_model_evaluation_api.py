@@ -521,7 +521,7 @@ def create_mother_model_evaluation_router(
                 note=str(data.get("note") or ""),
                 box_keys=data.get("box_keys") or (),
                 operator=_operator(request),
-                expected_revision=int(batch.get("revision") or 0),
+                expected_revision=_expected_revision(data, batch),
             )
         except MotherModelEvaluationError as error:
             raise _error(error) from error
@@ -597,7 +597,7 @@ def create_mother_model_evaluation_router(
                 sample_id=str(data.get("sample_id") or ""),
                 state=str(data.get("state") or "unannotated"),
                 boxes=data.get("boxes") or (),
-                expected_revision=int(batch.get("revision") or 0),
+                expected_revision=_expected_revision(data, batch),
                 operator=_operator(request),
             )
         except MotherModelEvaluationError as error:
@@ -607,7 +607,8 @@ def create_mother_model_evaluation_router(
 
     def _evaluate_run(batch: Mapping[str, Any], run: Mapping[str, Any],
                       annotated: Mapping[str, Mapping[str, Any]],
-                      *, confidence: float, categories: Sequence[str]) -> dict[str, Any]:
+                      *, confidence: float, categories: Sequence[str],
+                      sample_ids: set[str] | None = None) -> dict[str, Any]:
         """Evaluate one run against the frozen GT snapshot and its own result shards."""
         from .mother_model_evaluation_metrics import evaluate_categories
 
@@ -636,6 +637,8 @@ def create_mother_model_evaluation_router(
                 continue
             succeeded_ids.append(sample_id)
             if sample_id not in annotated:
+                continue
+            if sample_ids is not None and sample_id not in sample_ids:
                 continue
             gt = annotated[sample_id]
             samples.append({
@@ -669,9 +672,15 @@ def create_mother_model_evaluation_router(
                                                 {row["sample_id"] for row in samples})
         return report
 
-    def _evaluation_scope(batch: Mapping[str, Any], range_value: str) -> dict[str, Any]:
-        """The formal comparison scope: full target set or the models' common set."""
-        runs = list(batch.get("runs") or ())
+    def _evaluation_scope(batch: Mapping[str, Any], range_value: str,
+                          runs: Sequence[Mapping[str, Any]] | None = None
+                          ) -> dict[str, Any]:
+        """The formal comparison scope: full target set or the models' common set.
+
+        ``runs`` is the selection this report is about; the batch's other runs must
+        never narrow the scope of a comparison the user did not ask for.
+        """
+        runs = list(runs if runs is not None else batch.get("runs") or ())
         target = [str(code) for code in (batch.get("categories") or ())]
         supported = [
             {str(item["category"])
@@ -692,6 +701,17 @@ def create_mother_model_evaluation_router(
         return {"range": "full", "categories": target,
                 "excluded_categories": [],
                 "reason": "完整目标类别范围；不支持某类别的模型在该类别上计为漏检"}
+
+    def _expected_revision(data: Mapping[str, Any], batch: Mapping[str, Any]) -> int:
+        """The revision the *user* read, for a real CAS, defaulting to now."""
+        supplied = data.get("expected_revision")
+        if supplied is None:
+            return int(batch.get("revision") or 0)
+        try:
+            return int(supplied)
+        except (TypeError, ValueError) as error:
+            raise _refuse("MOTHER_EVAL_REVISION_INVALID",
+                          "expected_revision 必须是整数") from error
 
     def _snapshot_digest(value: Any) -> str:
         import hashlib as _hashlib
@@ -739,48 +759,82 @@ def create_mother_model_evaluation_router(
         if not annotated:
             raise _refuse("MOTHER_EVAL_GT_REQUIRED",
                           "还没有可用的独立 GT，无法生成正式指标报告", 409)
-        scope = _evaluation_scope(batch, str(data.get("range") or "full"))
-        confidence = float(data.get("confidence") or 0.25)
         run_ids = [str(value) for value in (data.get("run_ids") or ())]
+        if len(set(run_ids)) != len(run_ids):
+            raise _refuse("MOTHER_EVAL_RUN_DUPLICATE", "运行组合不能重复选择", 422)
+        if run_ids:
+            known = {str(row.get("run_id")) for row in batch.get("runs") or ()}
+            unknown = [value for value in run_ids if value not in known]
+            if unknown:
+                raise _refuse("MOTHER_EVAL_RUN_NOT_FOUND",
+                              "所选运行组合不属于该评测批次", 404)
         runs = [row for row in batch.get("runs") or ()
                 if not run_ids or str(row.get("run_id")) in run_ids]
         if not runs:
             raise _refuse("MOTHER_EVAL_RUN_REQUIRED", "请选择要生成报告的运行组合", 409)
-        reports = [_evaluate_run(batch, run, annotated, confidence=confidence,
-                                 categories=scope["categories"]) for run in runs]
+        try:
+            confidence = float(data.get("confidence") or 0.25)
+        except (TypeError, ValueError) as error:
+            raise _refuse("MOTHER_EVAL_PARAMS_INVALID", "置信度必须是数值") from error
+        if not 0.0 < confidence < 1.0:
+            raise _refuse("MOTHER_EVAL_PARAMS_INVALID", "置信度必须位于 0 与 1 之间")
+        scope = _evaluation_scope(batch, str(data.get("range") or "full"), runs)
+        # Individual metrics: each run on its own legal sample set.
+        individual = [_evaluate_run(batch, run, annotated, confidence=confidence,
+                                    categories=scope["categories"]) for run in runs]
+        # Comparable metrics: recomputed on the intersection of the runs' legal
+        # sample sets, so a run that failed many images cannot win on easy leftovers.
         common_ids = set.intersection(*[
-            set(report["evaluated_sample_ids"]) for report in reports
-        ]) if len(reports) > 1 else set(reports[0]["evaluated_sample_ids"])
-        for report in reports:
+            set(report["evaluated_sample_ids"]) for report in individual
+        ]) if len(individual) > 1 else set(individual[0]["evaluated_sample_ids"])
+        comparable = [
+            _evaluate_run(batch, run, annotated, confidence=confidence,
+                          categories=scope["categories"], sample_ids=common_ids)
+            for run in runs
+        ] if common_ids and len(runs) > 1 else []
+        for report in individual:
             report["common_sample_count"] = len(common_ids)
-            report["compared_on_common_set"] = len(reports) > 1
+            report["compared_on_common_set"] = bool(comparable) and len(runs) > 1
         gt_snapshot = {
             sample_id: {"state": row.get("state"), "boxes": row.get("boxes"),
                         "revision": row.get("revision")}
             for sample_id, row in sorted(annotated.items())
         }
-        identity = {
-            "batch_id": str(batch_id),
-            "plan_digests": sorted(str(row.get("plan_digest") or "") for row in runs),
-            "model_sha256": sorted(str(row.get("model_sha256") or "") for row in runs),
-            "run_ids": sorted(str(row.get("run_id")) for row in runs),
-            "range": scope["range"],
-            "categories": scope["categories"],
-            "working_confidence": confidence,
-            "gt_digest": _snapshot_digest(gt_snapshot),
-            "policy_version": reports[0]["policy_version"],
-        }
+        predictions = [{
+            "run_id": str(run.get("run_id")),
+            "task_id": str(run.get("task_id")),
+            "plan_digest": str(run.get("plan_digest") or ""),
+            "model_sha256": str(run.get("model_sha256") or ""),
+            "individual": individual[index],
+        } for index, run in enumerate(runs)]
         report_id = new_identifier("mmer")
         record = {
             "report_id": report_id,
             "created_at": utc_now(),
             "created_by": _operator(request),
-            "identity": identity,
-            "report_digest": _snapshot_digest(identity),
             "scope": scope,
-            "runs": reports,
+            "gt_snapshot": gt_snapshot,
+            "gt_digest": _snapshot_digest(gt_snapshot),
+            "protocol": {
+                "working_confidence": confidence,
+                "ap_confidence": float(individual[0].get("protocol", {}).get(
+                    "ap_confidence") or 0.001),
+                "match_iou": float(individual[0].get("protocol", {}).get(
+                    "match_iou") or 0.5),
+                "policy_version": individual[0].get("policy_version"),
+            },
+            "individual_metrics": individual,
+            "comparable_metrics": comparable,
+            "comparison_sample_count": len(common_ids) if len(runs) > 1 else 0,
+            "compared_on_common_set": bool(comparable) and len(runs) > 1,
+            "total_frozen_samples": int(batch.get("sample_count") or 0),
             "gt_sample_count": len(gt_snapshot),
+            "failed_samples": sum(int((report.get("coverage") or {}).get(
+                "failed_samples") or 0) for report in individual),
+            "predictions": predictions,
+            "runs": individual,
         }
+        record["report_digest"] = _snapshot_digest(record)
 
         def mutate(stored: dict[str, Any]) -> None:
             existing = dict(stored.get("metric_reports") or {})

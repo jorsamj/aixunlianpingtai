@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import uuid
@@ -307,33 +308,71 @@ class MotherModelEvaluationStore:
     def put_ground_truth(self, batch_id: str, *, sample_id: str, state: str,
                          boxes=(), expected_revision: int | None = None,
                          operator: str = "") -> dict[str, Any]:
-        """Save isolated GT for one sample; never derived from a prediction."""
+        """Save isolated GT for one sample of this batch; never from a prediction.
+
+        Every business rule is enforced here, in the owner, not in the form: the
+        sample must belong to the batch, the category must be one of the batch's
+        evaluation categories, coordinates must be finite and inside the sample's
+        real pixel bounds, and the state must agree with the box list.
+        """
         if state not in GT_STATES:
             raise MotherModelEvaluationError(
                 "MOTHER_EVAL_GT_STATE_INVALID", "评测 GT 状态无效")
-        clean: list[dict[str, Any]] = []
-        for row in boxes or ():
-            if not isinstance(row, Mapping):
-                raise MotherModelEvaluationError(
-                    "MOTHER_EVAL_GT_INVALID", "评测 GT 框无效")
-            box = [float(value) for value in (row.get("xyxy") or ())]
-            category = str(row.get("category") or "").strip()
-            if len(box) != 4 or not category:
-                raise MotherModelEvaluationError(
-                    "MOTHER_EVAL_GT_INVALID", "评测 GT 框缺少类别或坐标")
-            if box[2] <= box[0] or box[3] <= box[1]:
-                raise MotherModelEvaluationError(
-                    "MOTHER_EVAL_GT_INVALID", "评测 GT 框面积为 0")
-            clean.append({"category": category, "xyxy": box})
-        if state == "annotated" and not clean:
-            raise MotherModelEvaluationError(
-                "MOTHER_EVAL_GT_INVALID", "标注状态必须至少包含一个目标框")
-        if state == "confirmed_empty" and clean:
-            raise MotherModelEvaluationError(
-                "MOTHER_EVAL_GT_INVALID", "确认空目标不能同时包含目标框")
         holder: dict[str, Any] = {}
 
+        def validate(batch: Mapping[str, Any]) -> list[dict[str, Any]]:
+            samples = {str(row.get("sample_id")): row
+                       for row in batch.get("samples") or ()}
+            sample = samples.get(str(sample_id))
+            if sample is None:
+                raise MotherModelEvaluationError(
+                    "MOTHER_EVAL_GT_SAMPLE_NOT_IN_BATCH",
+                    "该图片不属于当前评测批次，不能保存评测 GT", 409)
+            allowed = {str(code) for code in batch.get("categories") or ()}
+            width = float(sample.get("width") or 0)
+            height = float(sample.get("height") or 0)
+            clean: list[dict[str, Any]] = []
+            for row in boxes or ():
+                if not isinstance(row, Mapping):
+                    raise MotherModelEvaluationError(
+                        "MOTHER_EVAL_GT_INVALID", "评测 GT 框无效")
+                category = str(row.get("category") or "").strip()
+                if not category:
+                    raise MotherModelEvaluationError(
+                        "MOTHER_EVAL_GT_INVALID", "评测 GT 框缺少类别")
+                if category not in allowed:
+                    raise MotherModelEvaluationError(
+                        "MOTHER_EVAL_GT_CATEGORY_INVALID",
+                        f"类别 {category} 不在本次评测目标范围内", 422)
+                try:
+                    box = [float(value) for value in (row.get("xyxy") or ())]
+                except (TypeError, ValueError) as error:
+                    raise MotherModelEvaluationError(
+                        "MOTHER_EVAL_GT_INVALID", "评测 GT 坐标必须是数值") from error
+                if len(box) != 4 or not all(math.isfinite(value) for value in box):
+                    raise MotherModelEvaluationError(
+                        "MOTHER_EVAL_GT_COORDINATE_INVALID",
+                        "评测 GT 坐标必须是有限数值（不接受 NaN/Inf）")
+                x1, y1, x2, y2 = box
+                if x1 < 0 or y1 < 0 or x2 > width or y2 > height:
+                    raise MotherModelEvaluationError(
+                        "MOTHER_EVAL_GT_OUT_OF_BOUNDS",
+                        f"评测 GT 坐标超出原图范围 {int(width)}×{int(height)}")
+                if x2 <= x1 or y2 <= y1:
+                    raise MotherModelEvaluationError(
+                        "MOTHER_EVAL_GT_INVALID", "评测 GT 框面积必须大于 0")
+                clean.append({"category": category, "xyxy": box})
+            if state == "annotated" and not clean:
+                raise MotherModelEvaluationError(
+                    "MOTHER_EVAL_GT_INVALID", "标注状态必须至少包含一个目标框")
+            if state in {"confirmed_empty", "unannotated"} and clean:
+                raise MotherModelEvaluationError(
+                    "MOTHER_EVAL_GT_INVALID",
+                    "确认无目标或未标注状态不能携带评测 GT 框")
+            return clean
+
         def mutate(batch: dict[str, Any]) -> None:
+            clean = validate(batch)
             if expected_revision is not None and int(batch.get("revision") or 0) != int(
                     expected_revision):
                 raise MotherModelEvaluationError(

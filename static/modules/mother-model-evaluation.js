@@ -152,6 +152,8 @@ function runSummaryHtml() {
     <span>检测框 ${Number(summary.detection_count || 0)}</span>
     <span>耗时 ${summary.total_ms == null ? '未上报' : Math.round(summary.total_ms) + ' ms'}</span>
     <span>已复核 ${Number(review.reviewed || 0)} · 未复核 ${Number(review.unreviewed || 0)}</span>
+    <label class="mmeval-compare"><input type="checkbox" data-mmeval-compare
+      ${state.compareAll ? 'checked' : ''}> 对比全部运行</label>
     <select data-mmeval-metric-range title="比较范围">
       <option value="full" ${(state.metricRange || 'full') === 'full' ? 'selected' : ''}>完整目标类别</option>
       <option value="common" ${state.metricRange === 'common' ? 'selected' : ''}>共同支持类别</option>
@@ -361,7 +363,7 @@ async function saveGroundTruth(stateValue) {
       `/${encodeURIComponent(state.batch.batch_id)}/ground-truth`), {
       method: 'POST',
       body: JSON.stringify({sample_id: row.sample_id, state: stateValue,
-        boxes}),
+        boxes, expected_revision: Number(state.batch.revision || 0)}),
     });
     state.batch.ground_truth = {...(state.batch.ground_truth || {}),
       [row.sample_id]: body.ground_truth};
@@ -435,7 +437,8 @@ async function loadMetrics() {
       `/${encodeURIComponent(state.batch.batch_id)}/metric-reports`), {
       method: 'POST',
       body: JSON.stringify({range: state.metricRange || 'full', confidence: 0.25,
-        run_ids: state.runId ? [state.runId] : []}),
+        run_ids: state.compareAll ? (state.batch.runs || []).map(row => row.run_id)
+          : (state.runId ? [state.runId] : [])}),
     });
     const record = body.report || {};
     const report = (record.runs || [])[0] || {};
@@ -510,7 +513,8 @@ async function saveReview(stateValue) {
     const body = await api(API(projectId(),
       `/${encodeURIComponent(state.batch.batch_id)}/reviews`), {
       method: 'POST',
-      body: JSON.stringify({run_id: state.runId, sample_id: row.sample_id, state: stateValue}),
+      body: JSON.stringify({run_id: state.runId, sample_id: row.sample_id,
+        state: stateValue, expected_revision: Number(state.batch.revision || 0)}),
     });
     row.review = body.review;
     state.batch.reviewed_sample_count = body.reviewed_sample_count;
@@ -700,6 +704,10 @@ function onChange(event) {
   if (target.matches('[data-mmeval-imgsz]')) { state.imgsz = Number(target.value) || 640; return; }
   if (target.matches('[data-mmeval-gt-category]')) {
     state.gtCategory = String(target.value || '');
+    return;
+  }
+  if (target.matches('[data-mmeval-compare]')) {
+    state.compareAll = Boolean(target.checked);
     return;
   }
   if (target.matches('[data-mmeval-metric-range]')) {

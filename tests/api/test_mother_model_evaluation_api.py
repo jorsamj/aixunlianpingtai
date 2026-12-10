@@ -240,12 +240,14 @@ def test_isolated_gt_and_verified_metrics(client, seeded_project):
     model, _digest = _register_mother(platform.DATA_DIR, names=("person", "fire"))
     upload = client.post(
         f"/api/v62/projects/{project_id}/mother-model-evaluations/datasets/ds_gt/samples",
-        files=[("files", ("gt.png", _png_bytes((90, 40, 10)), "image/png"))],
+        files=[("files", ("gt.png", _png_bytes((90, 40, 10)), "image/png")),
+               ("files", ("gt2.png", _png_bytes((10, 40, 90)), "image/png"))],
     )
-    sample = upload.json()["accepted"][0]
+    accepted = upload.json()["accepted"]
+    sample, second_sample = accepted[0], accepted[1]
     created = client.post(
         f"/api/v62/projects/{project_id}/mother-model-evaluations",
-        json={"mode": "metrics", "samples": [sample], "categories": ["person", "fire"],
+        json={"mode": "metrics", "samples": accepted, "categories": ["person", "fire"],
               "runs": [{"asset_id": model["asset_id"], "imgsz": 640}]},
     ).json()
     batch = created["batch"]
@@ -261,7 +263,9 @@ def test_isolated_gt_and_verified_metrics(client, seeded_project):
                  "xyxy": [10, 10, 50, 50]},
                 {"class_id": 1, "class_name": "fire", "confidence": 0.31,
                  "xyxy": [60, 10, 90, 40]},
-            ]}]})
+            ]}, {
+            "sample_id": second_sample["sample_id"], "status": "succeeded",
+            "width": 96, "height": 64, "detections": []}]})
 
     empty = client.get(
         f"/api/v62/projects/{project_id}/mother-model-evaluations/{batch['batch_id']}"
@@ -290,7 +294,9 @@ def test_isolated_gt_and_verified_metrics(client, seeded_project):
     assert fire["tp"] == 1 and fire["ap50"] == 1.0
     assert report["map50"] == 1.0 and report["map50_95"] == 1.0
     assert report["coverage"]["evaluated_samples"] == 1
-    assert report["coverage"]["excluded_unannotated"] == 0
+    # The second frozen sample still has no GT, so it is excluded from the metric
+    # denominator instead of being treated as a negative sample.
+    assert report["coverage"]["excluded_unannotated"] == 1
     assert report["protocol"]["ap_confidence"] == 0.001
 
     mismatch = client.post(
@@ -304,9 +310,17 @@ def test_isolated_gt_and_verified_metrics(client, seeded_project):
     # An unannotated sample never enters the metric denominator.
     second = client.post(
         f"/api/v62/projects/{project_id}/mother-model-evaluations/{batch['batch_id']}/ground-truth",
+        json={"sample_id": second_sample["sample_id"], "state": "unannotated",
+              "boxes": []},
+    )
+    assert second.status_code == 200, second.text
+    # A sample outside this batch cannot receive GT at all.
+    foreign = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations/{batch['batch_id']}/ground-truth",
         json={"sample_id": "mmes_not_annotated", "state": "unannotated", "boxes": []},
     )
-    assert second.status_code == 200
+    assert foreign.status_code == 409
+    assert foreign.json()["code"] == "MOTHER_EVAL_GT_SAMPLE_NOT_IN_BATCH"
     still = client.get(
         f"/api/v62/projects/{project_id}/mother-model-evaluations/{batch['batch_id']}"
         f"/runs/{run['run_id']}/metrics").json()["metrics"]
@@ -364,7 +378,7 @@ def test_common_and_full_ranges_and_frozen_metric_reports(client, seeded_project
     assert report["scope"]["categories"] == ["fire"]
     assert "person" in report["scope"]["excluded_categories"]
     assert report["gt_sample_count"] == 1
-    assert report["report_digest"] and report["identity"]["gt_digest"]
+    assert report["report_digest"] and report["gt_digest"]
 
     full = client.post(
         f"/api/v62/projects/{project_id}/mother-model-evaluations/{batch['batch_id']}/metric-reports",
@@ -385,12 +399,12 @@ def test_common_and_full_ranges_and_frozen_metric_reports(client, seeded_project
     again = client.get(
         f"/api/v62/projects/{project_id}/mother-model-evaluations/{batch['batch_id']}"
         f"/metric-reports/{report['report_id']}").json()["report"]
-    assert again["identity"]["gt_digest"] == report["identity"]["gt_digest"]
+    assert again["gt_digest"] == report["gt_digest"]
     fresh = client.post(
         f"/api/v62/projects/{project_id}/mother-model-evaluations/{batch['batch_id']}/metric-reports",
         json={"range": "common"},
     ).json()["report"]
-    assert fresh["identity"]["gt_digest"] != report["identity"]["gt_digest"]
+    assert fresh["gt_digest"] != report["gt_digest"]
     listed = client.get(
         f"/api/v62/projects/{project_id}/mother-model-evaluations/{batch['batch_id']}/metric-reports")
     assert listed.status_code == 200
@@ -571,7 +585,7 @@ def test_common_and_full_ranges_and_frozen_metric_reports(client, seeded_project
     assert report["scope"]["categories"] == ["fire"]
     assert "person" in report["scope"]["excluded_categories"]
     assert report["gt_sample_count"] == 1
-    assert report["report_digest"] and report["identity"]["gt_digest"]
+    assert report["report_digest"] and report["gt_digest"]
 
     full = client.post(
         f"/api/v62/projects/{project_id}/mother-model-evaluations/{batch['batch_id']}/metric-reports",
@@ -592,12 +606,12 @@ def test_common_and_full_ranges_and_frozen_metric_reports(client, seeded_project
     again = client.get(
         f"/api/v62/projects/{project_id}/mother-model-evaluations/{batch['batch_id']}"
         f"/metric-reports/{report['report_id']}").json()["report"]
-    assert again["identity"]["gt_digest"] == report["identity"]["gt_digest"]
+    assert again["gt_digest"] == report["gt_digest"]
     fresh = client.post(
         f"/api/v62/projects/{project_id}/mother-model-evaluations/{batch['batch_id']}/metric-reports",
         json={"range": "common"},
     ).json()["report"]
-    assert fresh["identity"]["gt_digest"] != report["identity"]["gt_digest"]
+    assert fresh["gt_digest"] != report["gt_digest"]
     listed = client.get(
         f"/api/v62/projects/{project_id}/mother-model-evaluations/{batch['batch_id']}/metric-reports")
     assert listed.status_code == 200
@@ -744,3 +758,180 @@ def test_concurrent_reservation_lets_exactly_one_win(tmp_path):
         store.reserve_batch(batch_id="mmeval_other", request_digest="digest-b",
                             idempotency_key="key-a", record={"name": "另一请求"})
     assert getattr(caught.value, "code", "") == "MOTHER_EVAL_IDEMPOTENCY_CONFLICT"
+
+def test_comparable_metrics_are_recomputed_on_the_common_sample_set(client, seeded_project):
+    import app as platform
+
+    project_id, _seed = seeded_project
+    model_a, _a = _register_mother(platform.DATA_DIR, names=("person",), seed="cmp_a")
+    model_b, _b = _register_mother(platform.DATA_DIR, names=("person",), seed="cmp_b")
+    upload = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations/datasets/ds_cmp/samples",
+        files=[("files", (f"c{i}.png", _png_bytes((10 + i, 40, 90)), "image/png"))
+               for i in range(3)],
+    )
+    samples = upload.json()["accepted"]
+    assert len(samples) == 3
+    created = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations",
+        json={"mode": "metrics", "samples": samples, "categories": ["person"],
+              "runs": [{"asset_id": model_a["asset_id"], "imgsz": 640},
+                       {"asset_id": model_b["asset_id"], "imgsz": 640}]},
+    ).json()
+    batch = created["batch"]
+    run_a = next(run for run in batch["runs"] if run["model_sha256"] == _a)
+    run_b = next(run for run in batch["runs"] if run["model_sha256"] == _b)
+    artifacts = platform.shared_task_artifacts()
+
+    def box(x1):
+        return [{"class_id": 0, "class_name": "person", "confidence": 0.9,
+                 "xyxy": [x1, 10, x1 + 30, 40]}]
+
+    # A succeeds on all three images, but its third prediction is wrong (far away).
+    artifacts.atomic_write_json(run_a["task_id"], "detections.json", {
+        "schema_version": 1, "offset": 0, "items": [
+            {"sample_id": samples[0]["sample_id"], "status": "succeeded",
+             "width": 96, "height": 64, "detections": box(10)},
+            {"sample_id": samples[1]["sample_id"], "status": "succeeded",
+             "width": 96, "height": 64, "detections": box(10)},
+            {"sample_id": samples[2]["sample_id"], "status": "succeeded",
+             "width": 96, "height": 64, "detections": box(60)},
+        ]})
+    # B fails on the third image entirely.
+    artifacts.atomic_write_json(run_b["task_id"], "detections.json", {
+        "schema_version": 1, "offset": 0, "items": [
+            {"sample_id": samples[0]["sample_id"], "status": "succeeded",
+             "width": 96, "height": 64, "detections": box(10)},
+            {"sample_id": samples[1]["sample_id"], "status": "succeeded",
+             "width": 96, "height": 64, "detections": box(10)},
+            {"sample_id": samples[2]["sample_id"], "status": "failed",
+             "width": 96, "height": 64, "detections": [],
+             "error": "inference failed"},
+        ]})
+    for sample in samples:
+        saved = client.post(
+            f"/api/v62/projects/{project_id}/mother-model-evaluations/{batch['batch_id']}/ground-truth",
+            json={"sample_id": sample["sample_id"], "state": "annotated",
+                  "boxes": [{"category": "person", "xyxy": [10, 10, 40, 40]}]},
+        )
+        assert saved.status_code == 200, saved.text
+
+    report = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations/{batch['batch_id']}/metric-reports",
+        json={"range": "full"},
+    ).json()["report"]
+    assert report["comparison_sample_count"] == 2
+    assert report["compared_on_common_set"] is True
+    individual = {row["run"]["run_id"]: row for row in report["individual_metrics"]}
+    comparable = {row["run"]["run_id"]: row for row in report["comparable_metrics"]}
+    # A's own metric covers all three images and is hurt by the wrong third box ...
+    assert individual[run_a["run_id"]]["coverage"]["evaluated_samples"] == 3
+    assert individual[run_a["run_id"]]["map50"] < 1.0
+    # ... while the comparable metric only covers the two common images.
+    assert comparable[run_a["run_id"]]["coverage"]["evaluated_samples"] == 2
+    assert comparable[run_a["run_id"]]["map50"] == 1.0
+    assert comparable[run_b["run_id"]]["coverage"]["evaluated_samples"] == 2
+    assert comparable[run_b["run_id"]]["map50"] == 1.0
+    assert comparable[run_a["run_id"]]["coverage"]["failed_samples"] == 0
+    assert comparable[run_b["run_id"]]["coverage"]["failed_samples"] == 1
+
+    # A single-run report is never claimed as a common-set comparison.
+    single = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations/{batch['batch_id']}/metric-reports",
+        json={"range": "full", "run_ids": [run_a["run_id"]]},
+    ).json()["report"]
+    assert single["compared_on_common_set"] is False
+    assert len(single["comparable_metrics"]) == 0
+    assert single["individual_metrics"][0]["coverage"]["evaluated_samples"] == 3
+
+    duplicate = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations/{batch['batch_id']}/metric-reports",
+        json={"range": "full", "run_ids": [run_a["run_id"], run_a["run_id"]]},
+    )
+    assert duplicate.status_code == 422
+    assert duplicate.json()["code"] == "MOTHER_EVAL_RUN_DUPLICATE"
+    unknown = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations/{batch['batch_id']}/metric-reports",
+        json={"range": "full", "run_ids": ["mmret_not_here"]},
+    )
+    assert unknown.status_code == 404
+
+def test_ground_truth_rules_are_enforced_by_the_owner(client, seeded_project):
+    import math
+
+    import app as platform
+
+    project_id, _seed = seeded_project
+    model, _digest = _register_mother(platform.DATA_DIR, names=("person",), seed="gt_rules")
+    upload = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations/datasets/ds_gt_rules/samples",
+        files=[("files", ("r.png", _png_bytes((9, 9, 9)), "image/png"))],
+    )
+    sample = upload.json()["accepted"][0]
+    batch = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations",
+        json={"mode": "metrics", "samples": [sample], "categories": ["person"],
+              "runs": [{"asset_id": model["asset_id"], "imgsz": 640}]},
+    ).json()["batch"]
+    base = (f"/api/v62/projects/{project_id}/mother-model-evaluations/"
+            f"{batch['batch_id']}/ground-truth")
+
+    def save(**body):
+        return client.post(base, json={"sample_id": sample["sample_id"], **body})
+
+    unknown_category = save(state="annotated", boxes=[
+        {"category": "smoke", "xyxy": [1, 1, 10, 10]}])
+    assert unknown_category.status_code == 422
+    assert unknown_category.json()["code"] == "MOTHER_EVAL_GT_CATEGORY_INVALID"
+
+    out_of_bounds = save(state="annotated", boxes=[
+        {"category": "person", "xyxy": [1, 1, 97, 64]}])
+    assert out_of_bounds.status_code == 422
+    assert out_of_bounds.json()["code"] == "MOTHER_EVAL_GT_OUT_OF_BOUNDS"
+
+    negative = save(state="annotated", boxes=[
+        {"category": "person", "xyxy": [-1, 1, 10, 10]}])
+    assert negative.status_code == 422
+
+    # Non-finite coordinates are sent as raw JSON so the *owner* sees them (the
+    # JSON encoder refuses NaN before it would ever reach the server).
+    nan_body = ('{"sample_id": "' + sample["sample_id"] + '", "state": "annotated",'
+                ' "boxes": [{"category": "person", "xyxy": [1, 1, NaN, 10]}]}')
+    nan_box = client.post(base, content=nan_body,
+                          headers={"content-type": "application/json"})
+    assert nan_box.status_code == 422, nan_box.text
+    assert nan_box.json()["code"] == "MOTHER_EVAL_GT_COORDINATE_INVALID"
+    infinite_body = ('{"sample_id": "' + sample["sample_id"] + '", "state": "annotated",'
+                     ' "boxes": [{"category": "person", "xyxy": [1, 1, Infinity, 10]}]}')
+    infinite = client.post(base, content=infinite_body,
+                           headers={"content-type": "application/json"})
+    assert infinite.status_code == 422, infinite.text
+
+    zero_area = save(state="annotated", boxes=[
+        {"category": "person", "xyxy": [10, 10, 10, 20]}])
+    assert zero_area.status_code == 422
+    assert zero_area.json()["code"] == "MOTHER_EVAL_GT_INVALID"
+
+    empty_annotated = save(state="annotated", boxes=[])
+    assert empty_annotated.status_code == 422
+    with_boxes = save(state="confirmed_empty", boxes=[
+        {"category": "person", "xyxy": [1, 1, 10, 10]}])
+    assert with_boxes.status_code == 422
+    unannotated_boxes = save(state="unannotated", boxes=[
+        {"category": "person", "xyxy": [1, 1, 10, 10]}])
+    assert unannotated_boxes.status_code == 422
+    bad_state = save(state="unknown", boxes=[])
+    assert bad_state.status_code == 422
+
+    ok = save(state="annotated", boxes=[{"category": "person",
+                                         "xyxy": [1, 1, 10, 10]}],
+              expected_revision=batch["revision"])
+    assert ok.status_code == 200, ok.text
+    stored = client.get(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations/{batch['batch_id']}")
+    current_revision = stored.json()["batch"]["revision"]
+    stale = save(state="annotated", boxes=[{"category": "person",
+                                            "xyxy": [1, 1, 10, 10]}],
+                 expected_revision=current_revision - 1)
+    assert stale.status_code == 409
+    assert stale.json()["code"] == "MOTHER_EVAL_GT_REVISION_CONFLICT"

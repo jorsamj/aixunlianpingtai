@@ -56,3 +56,5 @@
 .mmeval-gt-toolbar{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
 .mmeval-gt-toolbar select{padding:4px 6px;border:1px solid #cbd5e1;border-radius:5px;font-size:12px;background:#fff}
 .mmeval-panel.is-fullscreen{position:fixed;inset:12px;width:auto;max-width:none;z-index:1400}
+
+.mmeval-compare{display:inline-flex;align-items:center;gap:4px;font-size:12px;color:#475569}
