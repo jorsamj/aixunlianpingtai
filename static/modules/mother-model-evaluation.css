@@ -58,3 +58,15 @@
 .mmeval-panel.is-fullscreen{position:fixed;inset:12px;width:auto;max-width:none;z-index:1400}
 
 .mmeval-compare{display:inline-flex;align-items:center;gap:4px;font-size:12px;color:#475569}
+
+
+.mmeval-metric-head{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:8px;font-size:12px;color:#475569}
+.mmeval-report-id{font-weight:600;color:#1f2937}
+.mmeval-evidence{padding:1px 6px;border-radius:999px;background:rgba(22,163,74,.12);color:#15803d;font-size:11px}
+.mmeval-evidence.warn{background:rgba(245,158,11,.16);color:#b45309}
+.mmeval-metric-scroll{overflow-x:auto;max-width:100%;border-radius:10px}
+.mmeval-compare-table{min-width:760px}
+.mmeval-compare-table th,.mmeval-compare-table td{white-space:nowrap;font-variant-numeric:tabular-nums}
+.mmeval-compare-table td.mmeval-model{white-space:normal;min-width:160px;font-weight:500}
+.mmeval-metric-detail{margin-top:10px}
+.mmeval-reports{margin-top:8px;padding:10px 12px;border:1px solid rgba(148,163,184,.35);border-radius:12px;background:rgba(255,255,255,.55)}

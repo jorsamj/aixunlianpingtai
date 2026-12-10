@@ -44,6 +44,34 @@ test('the metrics panel creates a frozen report with an explicit range', () => {
   assert.match(module, /共同支持类别/);
   assert.match(module, /完整目标类别/);
   assert.match(module, /低置信度\(0\.001\)全集/);
-  assert.match(module, /修改 GT 后需重新生成报告/);
-  assert.match(module, /gt_digest/);
+  assert.match(module, /gt_sample_count|gtCount/);
+});
+
+test('the comparison panel renders every selected run, not just the first', () => {
+  // The old implementation read only record.runs[0]; the panel must build a row
+  // per run from the formal report's individual and comparable metrics.
+  assert.doesNotMatch(module, /\(record\.runs \|\| \[\]\)\[0\]/);
+  assert.match(module, /individual_metrics/);
+  assert.match(module, /comparable_metrics/);
+  assert.match(module, /common_sample_count|comparison_sample_count/);
+  assert.match(module, /mAP50-95/);
+  assert.match(module, /失败率/);
+  assert.match(module, /data-mmeval-metric-mode/);
+  // The two metric modes are explicitly separated and never mixed in one table.
+  assert.match(module, /查看个体指标/);
+  assert.match(module, /查看共同样本指标/);
+  assert.match(module, /没有共同有效样本/);
+  assert.match(module, /尚未完成合法 GT/);
+});
+
+test('history reports are read through GET only and never recomputed', () => {
+  assert.match(module, /data-mmeval-reports/);
+  assert.match(module, /data-mmeval-report-id/);
+  assert.match(module, /async function loadReports\(\)/);
+  assert.match(module, /async function openReport\(reportId\)/);
+  // The history reader must not POST a new report.
+  const openReport = module.slice(module.indexOf('async function openReport('));
+  const body = openReport.slice(0, openReport.indexOf('\n}'));
+  assert.doesNotMatch(body, /method: 'POST'/);
+  assert.match(body, /metric-reports\//);
 });

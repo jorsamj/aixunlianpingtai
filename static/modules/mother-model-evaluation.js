@@ -21,6 +21,11 @@ const state = {
   busy: false,
   metricsHtml: '',
   metricRange: 'full',
+  metricMode: 'comparable',
+  metricRun: '',
+  report: null,
+  reports: [],
+  reportsHtml: '',
   gtMode: false,
   gtCategory: '',
   pendingGt: [],
@@ -159,7 +164,8 @@ function runSummaryHtml() {
       <option value="common" ${state.metricRange === 'common' ? 'selected' : ''}>共同支持类别</option>
     </select>
     <button class="btn mini" data-mmeval-metrics>生成正式指标报告</button>
-    <span data-mmeval-metrics-slot class="mmeval-metrics-slot">${state.metricsHtml || ''}</span>
+    <span data-mmeval-metrics-slot class="mmeval-metrics-slot">${reportHtml()}</span>
+    <span data-mmeval-reports-slot class="mmeval-metrics-slot">${state.reportsHtml || ''}</span>
     <button class="btn mini" data-mmeval-export>导出检测明细</button>
   </div>
   <div class="mmeval-run-categories">
@@ -428,11 +434,74 @@ function schedulePoll() {
   }, 4000);
 }
 
+function metricPct(value) {
+  return value == null ? '未计算' : (Number(value) * 100).toFixed(1) + '%';
+}
+
+function metricNum(value) {
+  return value == null ? '未计算' : Number(value).toFixed(3);
+}
+
+function reportRunRows(report, model, mode) {
+  const sets = mode === 'individual'
+    ? (report.individual_metrics || [])
+    : (report.comparable_metrics || report.individual_metrics || []);
+  const byRun = new Map(sets.map(row => [row.run?.run_id, row]));
+  const predictions = new Map((report.predictions || []).map(row => [row.run_id, row]));
+  return (report.runs || model || []).map(run => {
+    const metrics = byRun.get(run.run_id) || {};
+    const coverage = metrics.coverage || {};
+    const prediction = predictions.get(run.run_id) || {};
+    const total = Number(coverage.sample_count ?? prediction.sample_count ?? 0);
+    const failed = Number(coverage.failed_samples || 0);
+    const rate = total ? (failed / total * 100).toFixed(1) + '%' : '未计算';
+    return `<tr data-mmeval-metric-row="${esc(run.run_id)}">
+      <td class="mmeval-model">${esc(run.label || run.run_id)}</td>
+      <td>${Number(run.imgsz || 0)}</td>
+      <td>${esc(coverage.status || (report.evidence_status === 'legacy_unverified' ? '历史结果' : '已完成'))}</td>
+      <td>${Number(coverage.evaluated_samples || 0)}</td>
+      <td>${Number(coverage.failed_samples || 0)}</td>
+      <td>${rate}</td>
+      <td>${metricNum(metrics.map50)}</td>
+      <td>${metricNum(metrics.map50_95)}</td>
+      <td>${metrics.tp == null ? '—' : Number(metrics.tp)}</td>
+      <td>${metrics.fp == null ? '—' : Number(metrics.fp)}</td>
+      <td>${metrics.fn == null ? '—' : Number(metrics.fn)}</td>
+      <td>${metricPct(metrics.precision)}</td>
+      <td>${metricPct(metrics.recall)}</td>
+      <td>${metricPct(metrics.f1)}</td>
+    </tr>`;
+  }).join('');
+}
+
+function categoryRows(metrics) {
+  return Object.entries(metrics?.per_category || {}).map(([name, row]) => `
+    <tr><td>${esc(name)}</td><td>${Number(row.gt_count || 0)}</td>
+      <td>${Number(row.tp || 0)}</td><td>${Number(row.fp || 0)}</td>
+      <td>${Number(row.fn || 0)}</td>
+      <td>${metricPct(row.precision)}</td><td>${metricPct(row.recall)}</td>
+      <td>${metricNum(row.ap50)}</td></tr>`).join('');
+}
+
+function metricDetail(report, mode) {
+  const sets = mode === 'individual'
+    ? (report.individual_metrics || []) : (report.comparable_metrics || []);
+  if (!sets.length) return '';
+  const selected = sets.find(row => row.run?.run_id === state.metricRun) || sets[0];
+  return `<div class="mmeval-metric-detail">
+    <p class="mmeval-hint">逐类别指标 · ${esc(selected.run?.label || '')} ·
+      ${mode === 'individual' ? '该模型自身有效样本' : '共同有效样本'}</p>
+    <table class="mmeval-table"><thead><tr><th>类别</th><th>GT</th><th>TP</th><th>FP</th>
+      <th>FN</th><th>Precision</th><th>Recall</th><th>AP50</th></tr></thead>
+      <tbody>${categoryRows(selected)}</tbody></table>
+  </div>`;
+}
+
 async function loadMetrics() {
   if (!state.batch) return;
   try {
-    // A formal metric report freezes the GT snapshot, the prediction identities
-    // and the comparison protocol; a later GT edit never rewrites it.
+    // A formal metric report freezes the GT snapshot, the prediction identities and
+    // the comparison protocol; a later GT edit never rewrites it.
     const body = await api(API(projectId(),
       `/${encodeURIComponent(state.batch.batch_id)}/metric-reports`), {
       method: 'POST',
@@ -440,38 +509,105 @@ async function loadMetrics() {
         run_ids: state.compareAll ? (state.batch.runs || []).map(row => row.run_id)
           : (state.runId ? [state.runId] : [])}),
     });
-    const record = body.report || {};
-    const report = (record.runs || [])[0] || {};
-    const rows = Object.entries(report.per_category || {}).map(([name, row]) => `
-      <tr><td>${esc(name)}</td><td>${Number(row.gt_count || 0)}</td>
-        <td>${Number(row.tp || 0)}</td><td>${Number(row.fp || 0)}</td>
-        <td>${Number(row.fn || 0)}</td>
-        <td>${row.precision == null ? '未计算' : (row.precision * 100).toFixed(1) + '%'}</td>
-        <td>${row.recall == null ? '未计算' : (row.recall * 100).toFixed(1) + '%'}</td>
-        <td>${row.ap50 == null ? '未计算' : row.ap50.toFixed(3)}</td></tr>`).join('');
-    const coverage = report.coverage || {};
-    const scope = record.scope || {};
-    state.metricsHtml = `<div class="mmeval-metrics">
-      <p class="mmeval-hint">正式指标报告 ${esc(String(record.report_id || '').slice(0, 12))} ·
-        范围 ${esc(scope.range === 'common' ? '共同支持类别' : '完整目标类别')} ·
-        类别 ${esc((scope.categories || []).join('、') || '无')}
-        ${(scope.excluded_categories || []).length
-          ? ` · 排除 ${esc(scope.excluded_categories.join('、'))}` : ''}</p>
-      <p class="mmeval-hint">mAP50 ${report.map50 == null ? '未计算' : report.map50.toFixed(3)} ·
-        mAP50-95 ${report.map50_95 == null ? '未计算' : report.map50_95.toFixed(3)} ·
-        参与样本 ${Number(coverage.evaluated_samples || 0)} ·
-        未标注排除 ${Number(coverage.excluded_unannotated || 0)} ·
-        推理失败 ${Number(coverage.failed_samples || 0)} ·
-        GT 快照 ${esc(String((record.identity || {}).gt_digest || '').slice(0, 12))}</p>
-      <table class="mmeval-table"><thead><tr><th>类别</th><th>GT</th><th>TP</th><th>FP</th>
-        <th>FN</th><th>Precision</th><th>Recall</th><th>AP50</th></tr></thead>
-        <tbody>${rows}</tbody></table>
-      <p class="mmeval-hint">指标使用低置信度(0.001)全集与 0.50–0.95 IoU 协议；没有 GT 的类别显示未计算。修改 GT 后需重新生成报告。</p>
-    </div>`;
+    state.report = body.report || {};
   } catch (error) {
     state.metricsHtml = `<p class="mmeval-error">${esc(String(error?.message || error))}</p>`;
+    render();
+    return;
   }
   render();
+}
+
+function reportHtml() {
+  const report = state.report;
+  if (!report || !report.report_id) return state.metricsHtml || '';
+  const scope = report.scope || {};
+  const mode = state.metricMode || 'comparable';
+  const common = Number(report.comparison_sample_count || 0);
+  const runs = report.runs || [];
+  const individual = report.individual_metrics || [];
+  const perRun = mode === 'individual' ? individual : (report.comparable_metrics || []);
+  const gtCount = Number(report.gt_sample_count || 0);
+  const legacy = report.evidence_status === 'legacy_unverified';
+  const emptyCommon = mode === 'comparable' && common === 0 && runs.length > 1;
+  const table = reportRunRows({ ...report, runs: perRun.map(row => ({
+    run_id: row.run?.run_id, label: row.run?.label, imgsz: row.run?.imgsz })) },
+  runs, mode) || '';
+  return `<div class="mmeval-metrics">
+    <div class="mmeval-metric-head">
+      <span class="mmeval-report-id">报告 ${esc(String(report.report_id).slice(0, 12))}</span>
+      <span>合法 GT ${gtCount}</span>
+      <span>共同有效样本 ${common}</span>
+      <span>类别 ${esc(scope.range === 'common' ? '共同支持类别' : '完整目标类别')}：
+        ${esc((scope.categories || []).join('、') || '无')}</span>
+      ${(scope.excluded_categories || []).length
+        ? `<span class="warn">排除 ${esc(scope.excluded_categories.join('、'))}</span>` : ''}
+      <span class="mmeval-evidence${legacy ? ' warn' : ''}">${legacy
+        ? '历史未核验结果（非正式证据）' : '正式证据'}</span>
+      <button class="btn mini" data-mmeval-metric-mode="${mode === 'comparable'
+        ? 'individual' : 'comparable'}">${mode === 'comparable'
+        ? '查看个体指标' : '查看共同样本指标'}</button>
+      <button class="btn mini" data-mmeval-reports>历史报告</button>
+    </div>
+    ${gtCount ? '' : '<p class="mmeval-empty">尚未完成合法 GT，无法计算可信指标。</p>'}
+    ${emptyCommon ? '<p class="mmeval-empty">所选运行没有共同有效样本，当前不可比较。</p>' : ''}
+    <div class="mmeval-metric-scroll">
+      <table class="mmeval-table mmeval-compare-table">
+        <thead><tr><th>模型</th><th>imgsz</th><th>状态</th><th>有效样本</th>
+          <th>推理失败</th><th>失败率</th><th>mAP50</th><th>mAP50-95</th>
+          <th>TP</th><th>FP</th><th>FN</th><th>Precision</th><th>Recall</th><th>F1</th></tr></thead>
+        <tbody>${table}</tbody>
+      </table>
+    </div>
+    ${metricDetail(report, mode)}
+    <p class="mmeval-hint">${mode === 'individual'
+      ? '当前为该模型自身有效样本上的个体指标。'
+      : '当前为所选运行共同有效样本上的可比指标。'} 指标使用低置信度(0.001)全集与 0.50–0.95 IoU 协议。</p>
+  </div>`;
+}
+
+async function loadReports() {
+  if (!state.batch) return;
+  try {
+    const body = await api(API(projectId(),
+      `/${encodeURIComponent(state.batch.batch_id)}/metric-reports`));
+    state.reports = body.items || [];
+    state.reportsHtml = `<div class="mmeval-reports">
+      <div class="mmeval-metric-head"><span>历史指标报告</span>
+        <button class="btn mini" data-mmeval-reports>收起</button></div>
+      ${state.reports.length ? `<table class="mmeval-table"><thead><tr>
+        <th>创建时间</th><th>范围</th><th>GT</th><th>共同样本</th><th>证据</th><th>报告</th>
+        </tr></thead><tbody>${state.reports.map(row => `<tr>
+          <td>${esc(String(row.created_at || '').replace('T', ' ').slice(0, 19))}</td>
+          <td>${esc(row.range === 'common' ? '共同支持类别' : '完整目标类别')}</td>
+          <td>${Number(row.gt_sample_count || 0)}</td>
+          <td>${Number(row.common_sample_count || 0)}</td>
+          <td>${esc(row.evidence_status || 'formal')}</td>
+          <td><button class="btn mini" data-mmeval-report-id="${esc(row.report_id)}">查看</button></td>
+        </tr>`).join('')}</tbody></table>`
+      : '<p class="mmeval-empty">还没有正式指标报告。</p>'}
+    </div>`;
+  } catch (error) {
+    state.reportsHtml = `<p class="mmeval-error">${esc(String(error?.message || error))}</p>`;
+  }
+  render();
+}
+
+async function openReport(reportId) {
+  if (!state.batch || !reportId) return;
+  try {
+    // History is read-only: this must never trigger a new formal computation.
+    const body = await api(API(projectId(),
+      `/${encodeURIComponent(state.batch.batch_id)}/metric-reports/`
+      + encodeURIComponent(reportId)));
+    state.report = body.report || {};
+    state.reportsHtml = '';
+    state.metricMode = 'comparable';
+    render();
+  } catch (error) {
+    state.metricsHtml = `<p class="mmeval-error">${esc(String(error?.message || error))}</p>`;
+    render();
+  }
 }
 
 async function createEvaluation() {
@@ -579,7 +715,32 @@ async function open() {
 }
 
 async function onClick(event) {
-  const target = event.target;
+  const target = event.target.closest?.('button, input, select, [data-mmeval-metric-row]');
+  if (!target) return;
+  if (target.matches('[data-mmeval-metric-mode]')) {
+    state.metricMode = target.getAttribute('data-mmeval-metric-mode') || 'comparable';
+    render();
+    return;
+  }
+  if (target.matches('[data-mmeval-reports]')) {
+    if (state.reportsHtml) {
+      state.reportsHtml = '';
+      render();
+    } else {
+      state.metricMode = state.metricMode || 'comparable';
+      await loadReports();
+    }
+    return;
+  }
+  if (target.matches('[data-mmeval-report-id]')) {
+    await openReport(target.getAttribute('data-mmeval-report-id'));
+    return;
+  }
+  if (target.matches('[data-mmeval-metric-row]')) {
+    state.metricRun = target.getAttribute('data-mmeval-metric-row');
+    render();
+    return;
+  }
   if (target.closest('[data-mmeval-close]')) { close(); return; }
   const tab = target.closest('[data-mmeval-tab]');
   if (tab) {

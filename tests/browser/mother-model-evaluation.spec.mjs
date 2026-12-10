@@ -1,5 +1,12 @@
 import {test, expect} from '@playwright/test';
 
+// Shared request records: the route stubs fill them and the test asserts
+// what the page actually asked for (e.g. history must be read-only).
+const gtBodies = [];
+const reportPosts = [];
+const reportListGets = [];
+const reportDetailGets = [];
+
 const PROJECT_NAME = () => `母模型评测验收-${Date.now()}`;
 
 const MODELS = {
@@ -58,7 +65,8 @@ const SAMPLE_ROWS = {
 };
 
 async function prepare(page, request) {
-  const gtBodies = [];
+  
+
   const project = await (await request.post('/api/projects', {
     data: {name: PROJECT_NAME(), labels: [{code: 'person', display_name: '人员'}]},
   })).json();
@@ -101,31 +109,72 @@ async function prepare(page, request) {
       return;
     }
     if (method === 'POST' && /\/metric-reports$/.test(url)) {
+      reportPosts.push(url);
       const asked = route.request().postDataJSON?.() || {};
       const askedRange = asked.range === 'common' ? 'common' : 'full';
+      const runRow = (runId, label, imgsz, map50) => ({
+        run: {run_id: runId, label, imgsz},
+        policy_version: 'mother_eval_metrics_v1', map50, map50_95: map50,
+        evaluated_sample_ids: ['mmes_browser'],
+        coverage: {sample_count: 1, evaluated_samples: 1, failed_samples: 0,
+          excluded_unannotated: 0, status: '已完成'},
+        per_category: {
+          person: {gt_count: 1, prediction_count: 1, tp: 1, fp: 0, fn: 0,
+            precision: map50, recall: map50, f1: map50, ap50: map50, ap50_95: map50,
+            uncomputable: ''},
+        },
+        totals: {ground_truth_count: 1, prediction_count: 1, tp: 1, fp: 0, fn: 0},
+      });
       await route.fulfill({status: 200, contentType: 'application/json', body: JSON.stringify({
         ok: true,
         report: {
           report_id: 'mmer_browser', created_at: '2026-12-09T17:00:00+00:00',
-          created_by: 'browser', gt_sample_count: 1, report_digest: 'e'.repeat(64),
-          identity: {gt_digest: 'f'.repeat(64), range: askedRange,
-            categories: ['person', 'fire'], policy_version: 'mother_eval_metrics_v1'},
-          scope: {range: askedRange, categories: ['person'],
+          created_by: 'browser', gt_sample_count: 1, gt_digest: 'f'.repeat(64),
+          report_digest: 'e'.repeat(64), evidence_status: 'formal',
+          comparison_sample_count: 1, compared_on_common_set: true,
+          scope: {range: askedRange, categories: ['person', 'fire'],
             excluded_categories: askedRange === 'common' ? ['fire'] : []},
-          runs: [{
-            run: {run_id: 'mmret_browser', label: '浏览器母模型 yolo11n', imgsz: 640},
-            policy_version: 'mother_eval_metrics_v1', map50: 1, map50_95: 1,
-            per_category: {
-              person: {gt_count: 1, prediction_count: 1, tp: 1, fp: 0, fn: 0,
-                precision: 1, recall: 1, f1: 1, ap50: 1, ap50_95: 1, uncomputable: ''},
-              fire: {gt_count: 0, prediction_count: 0, tp: 0, fp: 0, fn: 0,
-                precision: null, recall: null, f1: null, ap50: null, ap50_95: null,
-                uncomputable: 'NO_GROUND_TRUTH'},
-            },
-            totals: {ground_truth_count: 1, prediction_count: 1, tp: 1, fp: 0, fn: 0},
-            coverage: {evaluated_samples: 1, failed_samples: 0, excluded_unannotated: 0},
-          }],
+          protocol: {working_confidence: 0.25, ap_confidence: 0.001, match_iou: 0.5,
+            policy_version: 'mother_eval_metrics_v1'},
+          individual_metrics: [
+            runRow('mmret_a', '浏览器母模型 A', 640, 0.9),
+            runRow('mmret_b', '浏览器母模型 B', 512, 0.8)],
+          comparable_metrics: [
+            runRow('mmret_a', '浏览器母模型 A', 640, 1),
+            runRow('mmret_b', '浏览器母模型 B', 512, 1)],
+          predictions: [
+            {run_id: 'mmret_a', task_id: 'mmret_a', result_ref: 'attempt-1/result.json',
+             execution_attempt: 1, result_digest: 'a'.repeat(64), shards: []},
+            {run_id: 'mmret_b', task_id: 'mmret_b', result_ref: 'attempt-1/result.json',
+             execution_attempt: 1, result_digest: 'b'.repeat(64), shards: []}],
+          runs: [runRow('mmret_a', '浏览器母模型 A', 640, 1),
+            runRow('mmret_b', '浏览器母模型 B', 512, 1)],
         },
+      })});
+      return;
+    }
+    if (method === 'GET' && /\/metric-reports$/.test(url)) {
+      reportListGets.push(url);
+      await route.fulfill({status: 200, contentType: 'application/json', body: JSON.stringify({
+        ok: true, items: [{report_id: 'mmer_history', created_at: '2026-12-09T16:00:00+00:00',
+          range: 'full', categories: ['person', 'fire'], gt_sample_count: 1,
+          common_sample_count: 1, evidence_status: 'formal',
+          report_digest: 'd'.repeat(64)}],
+      })});
+      return;
+    }
+    if (method === 'GET' && /\/metric-reports\/mmer_history$/.test(url)) {
+      reportDetailGets.push(url);
+      await route.fulfill({status: 200, contentType: 'application/json', body: JSON.stringify({
+        ok: true,
+        report: {report_id: 'mmer_history', created_at: '2026-12-09T16:00:00+00:00',
+          gt_sample_count: 1, gt_digest: 'f'.repeat(64), report_digest: 'd'.repeat(64),
+          evidence_status: 'formal', comparison_sample_count: 1,
+          scope: {range: 'full', categories: ['person', 'fire']},
+          individual_metrics: [], comparable_metrics: [], predictions: [],
+          runs: [{run: {run_id: 'mmret_a', label: '浏览器母模型 A', imgsz: 640},
+            map50: 1, map50_95: 1, coverage: {sample_count: 1, evaluated_samples: 1,
+              failed_samples: 0}, per_category: {}}]},
       })});
       return;
     }
@@ -213,11 +262,30 @@ test('mother model evaluation workspace runs the real UI flow', async ({page, re
 
   await panel.locator('[data-mmeval-metric-range]').selectOption('common');
   await panel.locator('[data-mmeval-metrics]').click();
-  await expect(panel.locator('.mmeval-metrics')).toContainText('正式指标报告');
+  // Every selected model is rendered in the comparison table, not just the first.
+  const compare = panel.locator('.mmeval-compare-table');
+  await expect(compare).toContainText('浏览器母模型 A');
+  await expect(compare).toContainText('浏览器母模型 B');
+  await expect(compare).toContainText('512');
+  await expect(panel.locator('.mmeval-metrics')).toContainText('正式证据');
+  await expect(panel.locator('.mmeval-metrics')).toContainText('共同有效样本 1');
+  await expect(panel.locator('.mmeval-metrics')).toContainText('mAP50-95');
   await expect(panel.locator('.mmeval-metrics')).toContainText('共同支持类别');
-  await expect(panel.locator('.mmeval-metrics')).toContainText('mAP50');
-  await expect(panel.locator('.mmeval-metrics')).toContainText('低置信度(0.001)全集');
-  await expect(panel.locator('.mmeval-metrics')).toContainText('未计算');
+  // The comparable and individual modes are explicit and never mixed.
+  await expect(panel.locator('.mmeval-metric-detail')).toContainText('共同有效样本');
+  await panel.locator('[data-mmeval-metric-mode]').click();
+  await expect(panel.locator('.mmeval-metric-detail')).toContainText('自身有效样本');
+  await panel.locator('[data-mmeval-metric-mode]').click();
+
+  // History is read through GET only: opening a saved report must not recompute.
+  const postsBefore = reportPosts.length;
+  await panel.locator('[data-mmeval-reports]').first().click();
+  await expect(panel.locator('.mmeval-reports')).toContainText('历史指标报告');
+  await panel.locator('[data-mmeval-report-id="mmer_history"]').click();
+  await expect(panel.locator('.mmeval-metrics')).toContainText('mmer_history');
+  expect(reportPosts.length).toBe(postsBefore);
+  expect(reportListGets.length).toBeGreaterThan(0);
+  expect(reportDetailGets.length).toBeGreaterThan(0);
 
   await panel.locator('[data-mmeval-review="correct"]').click();
   await expect(panel.locator('[data-mmeval-review="correct"]')).toHaveClass(/primary/);
