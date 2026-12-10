@@ -97,15 +97,75 @@ def create_mother_model_evaluation_router(
             raise _refuse("MOTHER_EVAL_BATCH_NOT_FOUND", "评测批次不存在", 404)
         return batch
 
+    def _run_task(run: Mapping[str, Any]):
+        repository = shared_task_repository()
+        task = repository.get(str(run.get("task_id") or ""))
+        if task is None:
+            raise _refuse("MOTHER_EVAL_TASK_MISSING", "评测运行任务不存在", 404)
+        return task
+
+    def _legacy_snapshot(run: Mapping[str, Any]) -> dict[str, Any]:
+        """Read-only compatibility view of a pre-contract run.
+
+        Historic runs stored shards under fixed root names without a committed
+        manifest. They stay viewable, but they are marked legacy_unverified and can
+        never be presented as new formal evidence or feed a formal metric report.
+        """
+        artifacts = shared_task_artifacts()
+        items: list[dict[str, Any]] = []
+        page = 0
+        while page < 20:
+            reference = DETECTIONS_REF if page == 0 else f"detections-{page + 1}.json"
+            body = artifacts.read_json(str(run["task_id"]), reference, default=None)
+            if not isinstance(body, dict):
+                break
+            items.extend(body.get("items") or ())
+            if len(body.get("items") or ()) < PAGE_SIZE:
+                break
+            page += 1
+        return {"published": bool(items), "legacy": True, "items": items,
+                "result": {}, "shards": [], "reference": ""}
+
+    def run_snapshot(batch: Mapping[str, Any], run: Mapping[str, Any]) -> dict[str, Any]:
+        """The one formal result view of a run (committed manifest first)."""
+        from .mother_model_evaluation_results import read_run_result
+
+        plan = (batch.get("plans") or {}).get(str(run.get("task_id")))
+        task = _run_task(run)
+        snapshot = read_run_result(
+            shared_task_artifacts(), task,
+            plan=plan if isinstance(plan, dict) else None,
+            project_id=str(batch.get("project_id") or ""))
+        if not snapshot.get("published"):
+            legacy = _legacy_snapshot(run)
+            if legacy["published"]:
+                return legacy
+        return snapshot
+
     def run_summary(batch: Mapping[str, Any], run: Mapping[str, Any],
                     reviews: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
-        """Honest per-run numbers: task result + manual review, never accuracy."""
-        artifacts = shared_task_artifacts()
-        result = {}
+        """Honest per-run numbers: verified result + manual review, never accuracy."""
         try:
-            result = artifacts.read_json(str(run["task_id"]), "result.json", default={}) or {}
-        except Exception:  # noqa: BLE001 - a missing result is simply unknown
-            result = {}
+            snapshot = run_snapshot(batch, run)
+        except MotherModelEvaluationError as error:
+            return {"sample_count": int(batch.get("sample_count") or 0),
+                    "processed_count": 0, "failed_count": 0, "detection_count": 0,
+                    "total_ms": None, "phases_measured": None,
+                    "review": {"reviewed": 0, "unreviewed": 0, "correct": 0,
+                               "false_positive": 0, "false_negative": 0, "both": 0},
+                    "metrics": None, "evidence": {"valid": False, "code": error.code,
+                                                  "legacy": False, "published": False}}
+        result = snapshot.get("result") or {}
+        items = snapshot.get("items") or []
+        if not result:
+            result = {"sample_count": len(items),
+                      "processed_count": sum(1 for row in items
+                                             if str(row.get("status")) == "succeeded"),
+                      "failed_count": sum(1 for row in items
+                                          if str(row.get("status")) == "failed"),
+                      "detection_count": sum(int(row.get("detection_count") or 0)
+                                             for row in items),
+                      "timing": {"total_ms": None, "phases_measured": False}}
         sample_reviews = [row for row in reviews.values()
                           if str(row.get("run_id")) == str(run.get("run_id"))]
         counts = {"reviewed": 0, "unreviewed": 0, "correct": 0,
@@ -129,6 +189,11 @@ def create_mother_model_evaluation_router(
             "review": counts,
             # No accuracy/precision/mAP is claimed without verified GT.
             "metrics": None,
+            "evidence": {"valid": True, "code": "",
+                         "legacy": bool(snapshot.get("legacy")),
+                         "published": bool(snapshot.get("published")),
+                         "result_digest": str((snapshot.get("result") or {}).get(
+                             "result_digest") or "")},
         }
 
     def reconcile(batch: Mapping[str, Any]) -> dict[str, Any]:
@@ -482,29 +547,30 @@ def create_mother_model_evaluation_router(
     def run_samples(project_id: str, batch_id: str, run_id: str,
                     page: int = Query(default=1, ge=1),
                     page_size: int = Query(default=PAGE_SIZE, ge=1, le=200)):
+        from .mother_model_evaluation_results import page_items
+
         batch = batch_or_404(project_id, batch_id)
         run = next((row for row in batch.get("runs") or ()
                     if str(row.get("run_id")) == str(run_id)), None)
         if run is None:
             raise _refuse("MOTHER_EVAL_RUN_NOT_FOUND", "评测运行不存在", 404)
-        artifacts = shared_task_artifacts()
-        shard = (page - 1) * page_size
-        reference = DETECTIONS_REF if shard < PAGE_SIZE else (
-            f"detections-{shard // PAGE_SIZE + 1}.json")
-        payload = artifacts.read_json(str(run["task_id"]), reference, default={}) or {}
-        items = list(payload.get("items") or ())
-        offset = page_size - 1
-        window = items[:page_size] if page == 1 else items[max(0, offset):offset + page_size]
+        try:
+            snapshot = run_snapshot(batch, run)
+        except MotherModelEvaluationError as error:
+            raise _error(error) from error
+        window = page_items(snapshot, page=page, page_size=page_size)
         reviews = store(project_id).reviews_for(batch_id, run_id=str(run_id))
         decorated = []
-        for row in window:
+        for row in window["items"]:
             key = f"{run_id}:{row.get('sample_id')}"
             decorated.append({**row, "review": reviews.get(key)})
-        total = int(batch.get("sample_count") or len(items))
-        return {"ok": True, "run_id": run_id, "page": page, "page_size": page_size,
-                "total": total, "items": decorated,
-                "has_next": bool(payload.get("items")) and len(items) >= page_size
-                and shard + page_size < total}
+        return {"ok": True, "run_id": run_id, "page": window["page"],
+                "page_size": window["page_size"], "total": window["total"],
+                "offset": window["offset"], "items": decorated,
+                "has_next": window["has_next"],
+                "has_previous": window["has_previous"],
+                "evidence": {"published": bool(snapshot.get("published")),
+                             "legacy": bool(snapshot.get("legacy"))}}
 
     # -- manual review ----------------------------------------------------
     @router.post(f"{prefix}/{{batch_id}}/reviews")
@@ -536,18 +602,7 @@ def create_mother_model_evaluation_router(
                     if str(row.get("run_id")) == str(run_id)), None)
         if run is None:
             raise _refuse("MOTHER_EVAL_RUN_NOT_FOUND", "评测运行不存在", 404)
-        artifacts = shared_task_artifacts()
-        rows: list[dict[str, Any]] = []
-        page = 0
-        while page < 20:
-            reference = DETECTIONS_REF if page == 0 else f"detections-{page + 1}.json"
-            payload = artifacts.read_json(str(run["task_id"]), reference, default=None)
-            if not isinstance(payload, dict):
-                break
-            rows.extend(payload.get("items") or ())
-            if len(payload.get("items") or ()) < PAGE_SIZE:
-                break
-            page += 1
+        rows = list(run_snapshot(batch, run).get("items") or ())
         if format == "csv":
             import csv
             import io as _io
@@ -608,25 +663,18 @@ def create_mother_model_evaluation_router(
     def _evaluate_run(batch: Mapping[str, Any], run: Mapping[str, Any],
                       annotated: Mapping[str, Mapping[str, Any]],
                       *, confidence: float, categories: Sequence[str],
-                      sample_ids: set[str] | None = None) -> dict[str, Any]:
-        """Evaluate one run against the frozen GT snapshot and its own result shards."""
+                      sample_ids: set[str] | None = None,
+                      snapshot: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        """Evaluate one run on one already-verified prediction snapshot."""
         from .mother_model_evaluation_metrics import evaluate_categories
 
         mapping = {int(item["source_class_id"]): str(item["category"])
                    for item in (run.get("category_mapping") or {}).get("mapping") or ()
                    if item.get("source_class_id") is not None}
-        artifacts = shared_task_artifacts()
-        rows: list[dict[str, Any]] = []
-        page = 0
-        while page < 20:
-            reference = DETECTIONS_REF if page == 0 else f"detections-{page + 1}.json"
-            payload = artifacts.read_json(str(run["task_id"]), reference, default=None)
-            if not isinstance(payload, dict):
-                break
-            rows.extend(payload.get("items") or ())
-            if len(payload.get("items") or ()) < PAGE_SIZE:
-                break
-            page += 1
+        evidence = dict(snapshot or {})
+        if not evidence:
+            evidence = run_snapshot(batch, run)
+        rows = list(evidence.get("items") or ())
         samples: list[dict[str, Any]] = []
         failed = 0
         succeeded_ids: list[str] = []
@@ -668,6 +716,18 @@ def create_mother_model_evaluation_router(
         report["run"] = {"run_id": str(run.get("run_id")),
                          "label": str(run.get("label") or ""),
                          "imgsz": int((run.get("params") or {}).get("imgsz") or 0)}
+        formal = evidence.get("result") or {}
+        report["evidence"] = {
+            "published": bool(evidence.get("published")),
+            "legacy": bool(evidence.get("legacy")),
+            "result_ref": str(evidence.get("reference") or ""),
+            "execution_attempt": formal.get("execution_attempt"),
+            "result_digest": str(formal.get("result_digest") or ""),
+            "plan_digest": str(formal.get("plan_digest") or ""),
+            "shards": [{"ref": item.get("ref"),
+                        "shard_digest": item.get("shard_digest")}
+                       for item in evidence.get("shards") or ()],
+        }
         report["evaluated_sample_ids"] = sorted(sample_id for sample_id in
                                                 {row["sample_id"] for row in samples})
         return report
@@ -779,9 +839,29 @@ def create_mother_model_evaluation_router(
         if not 0.0 < confidence < 1.0:
             raise _refuse("MOTHER_EVAL_PARAMS_INVALID", "置信度必须位于 0 与 1 之间")
         scope = _evaluation_scope(batch, str(data.get("range") or "full"), runs)
+        # One verified prediction snapshot per selected run, read once and reused by
+        # every metric below: a report may never mix two reads of mutable files.
+        try:
+            snapshots = {str(run.get("run_id")): run_snapshot(batch, run) for run in runs}
+        except MotherModelEvaluationError as error:
+            raise _error(error) from error
+        legacy_runs = []
+        for run in runs:
+            snapshot = snapshots.get(str(run.get("run_id"))) or {}
+            if not snapshot.get("published"):
+                raise _refuse(
+                    "MOTHER_EVAL_RESULT_NOT_PUBLISHED",
+                    "该评测运行尚未正式发布结果，不能生成正式指标报告", 409)
+            if snapshot.get("legacy"):
+                # A pre-contract run has no committed manifest to verify. Its numbers
+                # may still be reported, but the report is marked legacy_unverified
+                # everywhere so it is never mistaken for new formal evidence.
+                legacy_runs.append(str(run.get("run_id")))
         # Individual metrics: each run on its own legal sample set.
         individual = [_evaluate_run(batch, run, annotated, confidence=confidence,
-                                    categories=scope["categories"]) for run in runs]
+                                    categories=scope["categories"],
+                                    snapshot=snapshots[str(run.get("run_id"))])
+                      for run in runs]
         # Comparable metrics: recomputed on the intersection of the runs' legal
         # sample sets, so a run that failed many images cannot win on easy leftovers.
         common_ids = set.intersection(*[
@@ -789,7 +869,8 @@ def create_mother_model_evaluation_router(
         ]) if len(individual) > 1 else set(individual[0]["evaluated_sample_ids"])
         comparable = [
             _evaluate_run(batch, run, annotated, confidence=confidence,
-                          categories=scope["categories"], sample_ids=common_ids)
+                          categories=scope["categories"], sample_ids=common_ids,
+                          snapshot=snapshots[str(run.get("run_id"))])
             for run in runs
         ] if common_ids and len(runs) > 1 else []
         for report in individual:
@@ -805,6 +886,15 @@ def create_mother_model_evaluation_router(
             "task_id": str(run.get("task_id")),
             "plan_digest": str(run.get("plan_digest") or ""),
             "model_sha256": str(run.get("model_sha256") or ""),
+            "result_ref": str((snapshots[str(run.get("run_id"))].get("result") or {}
+                               ).get("result_ref") or snapshots[str(run.get(
+                                   "run_id"))].get("reference") or ""),
+            "execution_attempt": (snapshots[str(run.get("run_id"))].get("result")
+                                  or {}).get("execution_attempt"),
+            "result_digest": str((snapshots[str(run.get("run_id"))].get("result") or {}
+                                  ).get("result_digest") or ""),
+            "shards": (snapshots[str(run.get("run_id"))].get("shards") or []),
+            "participating_samples": individual[index].get("evaluated_sample_ids"),
             "individual": individual[index],
         } for index, run in enumerate(runs)]
         report_id = new_identifier("mmer")
@@ -825,6 +915,8 @@ def create_mother_model_evaluation_router(
             },
             "individual_metrics": individual,
             "comparable_metrics": comparable,
+            "evidence_status": "legacy_unverified" if legacy_runs else "formal",
+            "legacy_unverified_runs": legacy_runs,
             "comparison_sample_count": len(common_ids) if len(runs) > 1 else 0,
             "compared_on_common_set": bool(comparable) and len(runs) > 1,
             "total_frozen_samples": int(batch.get("sample_count") or 0),

@@ -148,7 +148,7 @@ def test_real_cpu_evaluation_publishes_real_detections(tmp_path):
     status, reference = handler.run(_Context(_Task(task_id, project_id), artifacts))
     assert str(getattr(status, "value", status)) == "SUCCEEDED"
     # The result is the root manifest; the attempt is bound inside the evidence.
-    assert reference == RESULT_REF
+    assert reference == f"attempt-0/{RESULT_REF}"
     result = artifacts.read_json(task_id, reference, default={})
     assert result["ok"] is True
     assert result["sample_count"] == 2 and result["processed_count"] == 2
@@ -158,7 +158,7 @@ def test_real_cpu_evaluation_publishes_real_detections(tmp_path):
     assert result["execution_attempt"] == 0
     assert result["result_digest"] and result["shards"]
     shard_ref = result["shards"][0]["ref"]
-    assert shard_ref == DETECTIONS_REF
+    assert shard_ref == f"attempt-0/{DETECTIONS_REF}"
     shard = artifacts.read_json(task_id, shard_ref, default={})
     assert shard["execution_attempt"] == 0
     assert shard["plan_digest"] == plan["plan_digest"]

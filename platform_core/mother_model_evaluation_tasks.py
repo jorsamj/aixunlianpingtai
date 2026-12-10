@@ -99,6 +99,16 @@ class MotherModelEvaluationHandler:
             temporary = root / f".model-{expected_sha[:16]}.tmp"
             temporary.write_bytes(source.read_bytes())
             os.replace(temporary, target)
+        # The file handed to YOLO is re-checked after the copy: verification of the
+        # source alone would allow a different private copy to be loaded.
+        if target.stat().st_size != expected_size or _sha256(target) != expected_sha:
+            try:
+                target.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise MotherModelEvaluationError(
+                "MOTHER_EVAL_MODEL_IDENTITY_CHANGED",
+                "私有权重副本与冻结身份不一致，已停止评测", 409)
         return target
 
     # -- inference -------------------------------------------------------
@@ -152,17 +162,20 @@ class MotherModelEvaluationHandler:
         """
         task = context.task
         payload_ref = str(getattr(task, "payload_ref", "") or "")
-        plan = None
-        if payload_ref:
-            candidate = context.artifacts.read_json(task.task_id, payload_ref, default=None)
-            if isinstance(candidate, dict) and candidate:
-                plan = candidate
-        if plan is None:
+        if not payload_ref:
+            # A task without a payload publication predates the contract; only that
+            # compatibility path may read the projection file.
             plan = context.artifacts.read_json(task.task_id, PLAN_REF, default=None)
             if not isinstance(plan, dict) or not plan:
                 raise MotherModelEvaluationError(
                     "MOTHER_EVAL_PLAN_MISSING",
                     "评测任务的冻结输入缺失，拒绝执行", 409)
+        else:
+            plan = context.artifacts.read_json(task.task_id, payload_ref, default=None)
+            if not isinstance(plan, dict) or not plan:
+                raise MotherModelEvaluationError(
+                    "MOTHER_EVAL_PLAN_MISSING",
+                    "评测任务的正式冻结输入缺失或不可读，拒绝执行", 409)
         verified = verify_run_plan(plan)
         batch_id = str(verified.get("batch_id") or "")
         if not batch_id:
@@ -204,9 +217,10 @@ class MotherModelEvaluationHandler:
         attempt = int(getattr(context.task, "attempt", 0) or 0)
         # Every execution publishes into its own attempt-scoped space, so a stale
         # attempt can never overwrite the current authoritative result.
-        # Root-scoped refs keep every existing reader working; the attempt is bound
-        # inside each shard and in the manifest, so identity is proven by content.
-        prefix = ""
+        # Each execution publishes into its own attempt-scoped space: a stale
+        # attempt can never overwrite the current authoritative result, and the
+        # reader resolves shards from that manifest rather than from fixed names.
+        prefix = f"attempt-{attempt}/"
         workspace_root = self.data_dir / "task_runtime"
         workspace_root.mkdir(parents=True, exist_ok=True)
         workspace = Path(tempfile.mkdtemp(
@@ -226,7 +240,7 @@ class MotherModelEvaluationHandler:
                 context.assert_current_execution()
                 context.heartbeat(progress=round(100.0 * index / max(1, total), 1),
                                   stage="mother_eval_infer",
-                                  message=f"母模型评测 {index + 1}/{total}")
+                                  current_item=f"母模型评测 {index + 1}/{total}")
                 row: dict[str, Any] = {
                     "sample_id": sample["sample_id"],
                     "image_sha256": sample["sha256"],
@@ -242,7 +256,15 @@ class MotherModelEvaluationHandler:
                     materialized = workspace / f"sample-{index}{Path(sample.get(
                         'storage_ref') or '.img').suffix or '.img'}"
                     materialized.write_bytes(payload)
-                    outcome = predict(materialized)
+                    try:
+                        outcome = predict(materialized)
+                    finally:
+                        # One image at a time: a run must not accumulate every
+                        # materialised sample in the workspace.
+                        try:
+                            materialized.unlink(missing_ok=True)
+                        except OSError:
+                            pass
                     boxes = list(outcome.get("detections") or ())
                     row.update({
                         "status": "succeeded",
