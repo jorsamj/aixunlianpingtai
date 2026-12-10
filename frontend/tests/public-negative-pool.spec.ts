@@ -137,21 +137,33 @@ test('project pool restores an unknown write by scoped receipt', async ({page}) 
   if(path===pool)return route.fulfill({json:{project_id:'p',negative_pool_revision:present?'1':'0',items:present?examples:[],total:present?examples.length:0}});
   if(path.includes('/content')){const item=examples.find(value=>path.includes('/'+value.id+'/'));const width=item?.width||640,height=item?.height||480;return route.fulfill({contentType:'image/svg+xml',body:`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="100%" height="100%" fill="#ccd5d8"/><path d="M0 ${height*.7}H${width}V${height}H0z" fill="#647880"/><circle cx="${width*.5}" cy="${height*.45}" r="${Math.min(width,height)*.16}" fill="#d8ab67"/></svg>`})}
   if(path.endsWith('/materials'))return route.fulfill({json:{project_id:'p',items:examples,total:examples.length}});
+  if(path===pool+'/members/preflight'){
+   expect(request.postDataJSON().image_ids).toEqual(['reflection']);
+   return route.fulfill({json:{count:1,items:[{image_id:'reflection',version:7,box_count:3}],annotation_versions:{reflection:7}}});
+  }
   if(path===pool+'/members'){
    const packet=request.postDataJSON();
    expect(packet.algorithm_id).toBeUndefined();
    expect(packet.operation_kind).toBe('negative_pool.members.v2');
    expect(packet.image_ids).toEqual(['reflection']);
-   writes++;operationId=packet.operation_id;present=true;
+   expect(packet.clear_annotations).toBe(true);
+   expect(packet.annotation_versions).toEqual({reflection:7});
+   writes++;
+   if(writes>1){
+    expect(packet.operation_id).toBe(operationId);
+    failReadAfterReceipt=true;
+    return route.fulfill({json:{project_id:'p',operation_id:operationId,operation_kind:'negative_pool.members.v2',
+     action:'add',affected:1,negative_pool_revision:'1',gt_conversion_status:'completed',cleared_annotations:1}});
+   }
+   operationId=packet.operation_id;present=true;
    return route.fulfill({status:503,json:{detail:'回执暂不可用'}});
   }
   if(path===pool+'/operations/'+operationId){
    receipts++;
-   failReadAfterReceipt=true;
    expect(account).toBe('tester');
    expect(url.searchParams.get('operation_kind')).toBe('negative_pool.members.v2');
    return route.fulfill({json:{project_id:'p',operation_id:operationId,operation_kind:'negative_pool.members.v2',
-    action:'add',affected:1,added:1,already_present:0,negative_pool_revision:'1'}});
+    action:'add',affected:1,added:1,already_present:0,negative_pool_revision:'1',gt_conversion_status:'pending'}});
   }
   throw new Error('Unexpected request '+path);
  });
@@ -163,7 +175,15 @@ test('project pool restores an unknown write by scoped receipt', async ({page}) 
  await page.getByText('reflection.jpg',{exact:true}).click();
  await uxSample(page,'public-negative-pool-selected');
  await page.getByRole('button',{name:'加入公共池'}).click();
- await page.getByRole('dialog').getByRole('button',{name:'确认',exact:true}).click();
+ const transfer=page.getByRole('dialog',{name:'确认公共池操作'});
+ await expect(transfer).toContainText('1 张有正式标注，共 3 个目标框');
+ const submit=transfer.getByRole('button',{name:'确认',exact:true});
+ await expect(submit).toBeDisabled();
+ await page.setViewportSize({width:1440,height:900});
+ await page.screenshot({path:'../test-results/vue-catalog/public-pool-gt-confirmation-1440x900.png',animations:'disabled'});
+ await transfer.getByText('确认清理所列版本的当前正式标注',{exact:true}).click();
+ await expect(transfer.getByRole('checkbox',{name:'确认清理所列版本的当前正式标注'})).toBeChecked();
+ await submit.click();
  await expect(page.getByRole('button',{name:'查询待确认操作回执'})).toBeVisible();
  const recover=page.getByRole('button',{name:'查询待确认操作回执'});
  // The former project-only key has no authenticated owner.
@@ -192,6 +212,9 @@ test('project pool restores an unknown write by scoped receipt', async ({page}) 
  await page.locator('.session-tools .el-select__wrapper').click();
  await page.getByRole('option',{name:'隔离项目'}).click();
  await recover.click();
+ await expect(page.getByRole('status')).toHaveText(/已入池，当前正式标注尚待清理/);
+ await page.screenshot({path:'../test-results/vue-catalog/public-pool-gt-pending-1440x900.png',animations:'disabled'});
+ await page.getByRole('button',{name:'按原请求继续处理'}).click();
  await expect(page.getByRole('status')).toHaveText('操作已核实');
  await expect(page.getByText('操作已生效，图库暂时无法刷新',{exact:true})).toBeVisible();
  await expect(recover).toHaveCount(0);
@@ -205,6 +228,6 @@ test('project pool restores an unknown write by scoped receipt', async ({page}) 
  await expect(page.getByText('reflection.jpg',{exact:true})).toBeVisible();
  await uxSample(page,'public-negative-pool');
  await expect(page.getByText('reflection.jpg',{exact:true})).toBeVisible();
- expect(writes).toBe(1);
+ expect(writes).toBe(2);
  expect(receipts).toBe(1);
 });
