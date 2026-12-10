@@ -20,8 +20,11 @@ test('training log reads go through the shared text request owner',async()=>{
     const body=await requestText('/api/projects/p/jobs/job-1/log',{signal:controller.signal});
     assert.equal(body,'epoch 1 loss 0.5');
     assert.equal(calls[0].url,'/api/projects/p/jobs/job-1/log');
-    assert.equal(calls[0].headers.Accept,'text/plain');
+    assert.equal(new Headers(calls[0].headers).get('Accept'),'text/plain');
     assert.ok(calls[0].signal instanceof AbortSignal,'fetch must receive an abortable signal');
+    await requestText('/report',{headers:new Headers({'accept':'text/csv','x-reader':'report'})});
+    assert.equal(new Headers(calls[1].headers).get('Accept'),'text/csv');
+    assert.equal(new Headers(calls[1].headers).get('X-Reader'),'report');
   }finally{restore()}
 });
 
@@ -49,6 +52,21 @@ test('cancelled training log reads are not dispatched',async()=>{
       error=>error?.name==='AbortError');
     assert.equal(fetched,0);
   }finally{globalThis.fetch=original}
+});
+
+test('text reads hide raw gateway pages and sensitive diagnostics',async()=>{
+  for(const [body,headers] of [
+    ['<html>private upstream</html>',{'content-type':'text/html'}],
+    ['<html>private upstream</html>',{'content-type':'text/plain'}],
+    ['Authorization: Bearer private-token',{'content-type':'text/plain'}],
+    ['日志路径 D:\\production\\jobs\\private.log',{'content-type':'text/plain'}],
+  ]){
+    const {restore}=capture(()=>text(body,502,headers));
+    try{
+      await assert.rejects(()=>requestText('/log'),error=>
+        error.httpStatus===502&&error.message==='请求失败（HTTP 502）');
+    }finally{restore()}
+  }
 });
 
 test('native training page owns its log read and lifecycle writes explicitly',async()=>{

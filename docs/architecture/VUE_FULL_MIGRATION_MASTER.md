@@ -5,10 +5,10 @@
 | 项目 | 当前证据 |
 |---|---|
 | 唯一开发分支 | `feature/external-algorithm-publishing` |
-| 起始 / 最近核验远端 SHA | 起始 `599a2c26927591f768e8422411ea355c1ca71bee`，VUE-02 推送后核验 `a609682dcad54dd173466e83f2452cf9bc991af4` |
+| 起始 / 最近核验远端 SHA | 项目起始 `599a2c26927591f768e8422411ea355c1ca71bee`，本轮已推送 `c815b91b215248c1f34009ce27dc96f03bce95c5` |
 | 稳定基线 | `main` at `6de2c129faa09738366dcd36f6ae0506225b3440`，VERSION `42.24.592`，PR #18 按启动指令保留 Draft 与现有目标 |
 | 已完成批次 / 在研 | 尚无满足整批退出门的批次。VUE-00 已建主台账，VUE-01 已验证 HTTP 与算法回执，VUE-02 已收敛母模型选择、预览竞态及继承布局，VUE-03 已验证公共池回执与列表刷新各自呈现 |
-| 已确认 CI 失败 | `a609682dcad54dd173466e83f2452cf9bc991af4` 推送后查询一次，Frontend Runtime Stabilization 为 queued。无已核验失败，下一次有效更新补录后续证据 |
+| 已确认 CI 失败 | `a609682d` 的 Frontend Runtime Stabilization 实际失败于日志 Accept 断言和纯文本错误丢失，本地已修复，修复 SHA 待远端 CI。首次查询 `c815b91b` 的前端 Workflow 为 queued。[失败 Job](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48579066098/job/149267841849) |
 | 业务与视觉阻断 | 独立 SPA 仍有 Legacy 兼容入口。三端同夹具截图、逐动作正式回执和视觉基准尚未取得 |
 | 下一批 | 复核 R20-S01/S02 训练草稿和原回执作用域、母模型管理动作、历史 Train 与正式初始化回执。独立推进 G06–G09 的冻结选择、素材和导入差分 |
 | 已确认延期 | MLIR 单独续转。母模型评测报告、正式 GT、复核、重试四项的历史关闭需核对现行合同，开放以正式 Owner 及授权为准 |
@@ -107,6 +107,10 @@ SPA 路由基于 `frontend/src/app/main.ts`，表内省略 `/app/#/projects/:pro
 状态分别使用 NOT_STARTED、IN_PROGRESS、IMPLEMENTED、PARTIAL、CI_PENDING、VERIFIED、FIELD_PENDING、BLOCKED、DEFERRED。每批在本表或关联记录登记实现 SHA、CI、后续动作。构建、CI、浏览器视觉、API/Worker 正式读回及现场是独立证据。
 
 ## 验收证据、Skills 和接续
+
+### VUE-FIX 日志传输回归
+
+推送恢复使用单次 Git 命令指定 GitHub 解析地址，证书及主机名仍正常验证。标准 `Headers.get()` 验证实际 Accept，保留调用方自定义值。训练任务、转换日志和评测报告使用共享 text 读取。恢复短、单行、可显示的纯文本业务错误，网关 HTML、路径及凭据类诊断保留 HTTP 通用提示，JSON 错误和 UNKNOWN 合同继续使用原入口。Node 24 定向日志合约 5 项及 Chrome SPA 401/403/502/204 3 项通过。Chrome 场景使用 API 替身。SPA 离线构建核验 115 项本地资源。此提交修复前置单测失败，保留 Artifact 验收要求。
 
 ### VUE-01 HTTP 与算法创建回执
 
