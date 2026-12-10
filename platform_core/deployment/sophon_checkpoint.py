@@ -11,6 +11,8 @@ from platform_core.conversion import file_record, sha256_file
 
 CHECKPOINT = "sophon_onnx_checkpoint.json"
 BMODEL_CHECKPOINT = "sophon_candidate.json"
+BMODEL_RESUMABLE = frozenset({"SIMULATION_TIMEOUT", "PASSED_SYNTHETIC_SOURCE_COMPARISON",
+                              "AWAITING_REAL_IMAGE_VALIDATION"})
 METADATA_FILES = ("pt_export_class_names.json", "pt_export_toolchain.json", "pt_detect_export.json")
 
 
@@ -73,7 +75,7 @@ def restore_bmodel_checkpoint(path, work, *, digest, onnx, job_id, attempt, iden
     if (path.is_symlink() or hashlib.sha256(raw).hexdigest() != digest
             or candidate.get("source_identity", {}).get("job_id") != job_id
             or candidate.get("attempt") != attempt or candidate.get("checkpoint_identity") != identity
-            or candidate.get("compiler_numeric_status") != "SIMULATION_TIMEOUT"
+            or candidate.get("compiler_numeric_status") not in BMODEL_RESUMABLE
             or candidate.get("tpu_ir_official_status") != "PASSED"
             or candidate.get("onnx") != file_record(onnx)):
         raise ValueError("BMODEL 候选与原转换尝试、验证状态或源模型不一致")

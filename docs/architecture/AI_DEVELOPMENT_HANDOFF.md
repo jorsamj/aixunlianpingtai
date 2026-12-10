@@ -2,6 +2,9 @@
 
 ## 2026-12-10 · Sophon BM1688 数值与模拟器
 
+- Legacy 转换日志可为有正式回执的补充候选提交 3 至 6 张独立诊断图。现有数值验证上传入口以 promote_sophon=true 创建同一个 MODEL_CONVERSION Owner 的新任务，重新核验候选、合成输入与真实图片后封存推广证据。原始 TOP 官方失败与 0.99,0.99 保留，硬件状态仍待现场证据。
+- 已验证正向链路：真实 Worker 入口、Manifest、正式 Artifact、隔离存储上传及新畅联测试替身读回。生产 SDK、图片覆盖和板端为 FIELD_PENDING。继续沿用相同摘要和同一项目版本，旧任务没有正式候选回执时不可直接晋升。
+
 - 本机 Sophon 的 ONNX 续转沿用转换创建 API。原失败任务需有新版本 Worker 写出的 ONNX 检查点，带新 request_id 和 params.sophon_resume_onnx_from 创建新任务。Worker 复核原 attempt、项目源版本、源摘要、参数、SDK 及检查点文件摘要，并重新执行 ONNX Checker/Runtime 验证。MLIR、BMODEL 续验和候选正式晋升仍未接线。
 
 - TPU-MLIR 1.30.2 的 TOP 补充路径保留官方失败和 0.99,0.99 容差。仅接受完整官方重放确认的唯一最终类别概率失败张量，绑定源 ONNX、TOP MLIR 及权重、输入和 SDK 工具。五组确定性输入通过时仅可编译候选。

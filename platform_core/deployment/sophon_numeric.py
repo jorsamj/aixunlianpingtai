@@ -1,6 +1,7 @@
 """Candidate-only TOP MLIR comparison for verified Ultralytics Detect exports."""
 
 import csv
+import hashlib
 import re
 
 from platform_core.conversion import file_record
@@ -8,12 +9,14 @@ from platform_core.deployment.numeric_consistency import (
     compare_tensors,
     compare_yolo_detections,
     is_canonical_rgb_preprocessing,
+    make_input_with_geometry,
 )
 
 
 POLICY = "sophon-top-detect-v1"
 FP16_POLICY = "sophon-fp16-detect-synthetic-v1"
 SYNTHETIC_SAMPLE_IDS = ("rgb-gradient", "seeded-noise", "dark", "bright", "channel-contrast")
+REAL_IMAGE_POLICY = "sophon-fp16-diagnostic-images-v1"
 THRESHOLDS = (0.01, 0.05, 0.1, 0.2, 0.25, 0.3, 0.5, 0.7)
 # Below one quarter of the minimum normal FP16 value. The near-zero error
 # budget is four FP16 subnormal steps. These are TOP diagnostic bounds only.
@@ -107,6 +110,60 @@ def require_synthetic_sample_set(evidence):
             raise ValueError("Sophon 合成输入文件身份无效或重复")
         names.add(record["sha256"])
     return samples
+
+
+def verify_candidate_images(onnx, model, supplemental, directory, records, *, simulate):
+    """Compare identical diagnostic image tensors without creating eval/GT records."""
+    import numpy as np
+
+    if not 3 <= len(records) <= 6 or len({row["sha256"] for row in records}) != len(records):
+        raise ValueError("需要 3 至 6 张不同的独立诊断图片")
+    expected = supplemental["contract"]
+    session, contract = detector_contract(onnx, labels=expected["labels"], preprocessing=expected["input"],
+                                         shape=expected["input_shape"])
+    onnx_record, model_record = file_record(onnx), file_record(model)
+    if contract != expected or onnx_record != supplemental["identity"]["onnx"]:
+        raise ValueError("诊断图片验证与已冻结 ONNX 合同不一致")
+    height, width = contract["input_shape"][-2:]
+    input_name, output_name = contract["input_name"], contract["output_name"]
+    coverage = set()
+    rows = []
+    for index, record in enumerate(records, 1):
+        if not re.fullmatch(r"image_\d{2}\.(?:jpg|jpeg|png|webp|bmp)", record["name"]):
+            raise ValueError("诊断图片文件名未按正式请求冻结")
+        image = directory / record["name"]
+        if image.is_symlink() or file_record(image) != record:
+            raise ValueError("诊断图片摘要或文件身份不符")
+        prepared = make_input_with_geometry(image, height, width)
+        tensor = prepared["tensor"]
+        tensor_sha = hashlib.sha256(tensor.tobytes(order="C")).hexdigest()
+        reference = session.run([output_name], {input_name: tensor})[0]
+        tensor_file = model.parent / f"sophon_diagnostic_{index:02d}.npz"
+        tensor_file.unlink(missing_ok=True)
+        np.savez(tensor_file, **{input_name: tensor})
+        tensor_identity = file_record(tensor_file)
+        result_path = simulate(f"diagnostic-{index:02d}", tensor_file)
+        with np.load(result_path, allow_pickle=False) as result:
+            key = bind_final_outputs([output_name], result.files)[output_name]
+            metrics = compare_detector_outputs(reference, result[key], class_count=len(contract["labels"]),
+                                               input_extent=max(height, width), fp16=True)
+        if file_record(image) != record or file_record(tensor_file) != tensor_identity:
+            raise ValueError("诊断图片或输入张量在执行时发生变化")
+        scores = reference[:, 4:].max(axis=1)
+        detected = bool(np.any(scores >= 0.25))
+        near_threshold = bool(np.any(np.abs(scores - 0.25) <= 0.02))
+        coverage.add("detection" if detected else "no_detection")
+        if near_threshold:
+            coverage.add("near_threshold")
+        rows.append({"image": record, "tensor": tensor_identity, "tensor_sha256": tensor_sha,
+                     "geometry": prepared["geometry"], "output": file_record(result_path),
+                     "diagnostic_detection": detected, "near_threshold": near_threshold, "metrics": metrics})
+    if coverage != {"detection", "no_detection", "near_threshold"}:
+        raise ValueError("诊断图片须覆盖检出、未检出和 0.25 阈值附近的源 ONNX 预测")
+    if file_record(onnx) != onnx_record or file_record(model) != model_record:
+        raise ValueError("诊断比较期间模型产物发生变化")
+    return {"policy": REAL_IMAGE_POLICY, "scope": "REAL_IMAGE_DIAGNOSTIC_ONLY", "status": "PASSED",
+            "onnx": onnx_record, "artifact": model_record, "contract": contract, "samples": rows}
 
 
 def read_official_comparison(path, expected_keys):

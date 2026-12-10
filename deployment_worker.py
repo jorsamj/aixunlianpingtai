@@ -890,15 +890,47 @@ def resume_sophon_bmodel(onnx, work, resource, params, log_file, *, toolchain, r
     if (file_record(model) != artifact or file_record(reference) != candidate["tpu_reference"]
             or file_record(baseline) != candidate["input"] or file_record(onnx) != candidate["onnx"]):
         raise ValueError("BMODEL 续验输入、参考或产物在执行期间变化")
+    promotion = None
     if supplemental:
-        raise ConversionError("SOPHON_SUPPLEMENTAL_CANDIDATE", "候选已重新通过合成输入对照，仍需真实图片验证及正式登记",
-                              solution="保留原始官方失败与独立对照证据。")
+        from platform_core.deployment.sophon_numeric import verify_candidate_images
+
+        awaiting = {**candidate, "attempt": attempt, "compiler_numeric_status": "AWAITING_REAL_IMAGE_VALIDATION",
+                    "source_identity": {**candidate["source_identity"], "job_id": job_id}}
+        if not resume.get("diagnostic_images"):
+            write_json_atomic(work / BMODEL_CHECKPOINT, awaiting)
+            raise ConversionError("SOPHON_SUPPLEMENTAL_CANDIDATE", "候选已通过合成输入对照，仍需真实图片验证",
+                                  solution="从转换日志提交独立诊断图片。")
+        try:
+            real_images = verify_candidate_images(
+                onnx, model, supplemental, work.parent / "sophon-diagnostic", resume["diagnostic_images"],
+                simulate=simulate,
+            )
+        except (OSError, RuntimeError, ValueError, KeyError) as error:
+            append_log(log_file, f"Sophon 候选诊断图片验证失败：{error}")
+            stopped = error.scope_stopped if isinstance(error, ConversionCommandTimeout) else isinstance(
+                error, (ValueError, KeyError, ConversionCommandFailed))
+            if stopped and file_record(model) == artifact and file_record(onnx) == candidate["onnx"]:
+                write_json_atomic(work / BMODEL_CHECKPOINT, awaiting)
+            raise ConversionError("SOPHON_REAL_IMAGE_VALIDATION_FAILED", "Sophon 候选真实图片验证未通过",
+                                  solution="查看数值日志，检查诊断样本覆盖与模型差异。") from error
+        write_json_atomic(work / "sophon_real_image_evidence.json", real_images)
+        promotion = {
+            "original_official_transform": "FAILED", "original_official_tolerance": "0.99,0.99",
+            "top_supplemental": candidate["supplemental"], "tpu_ir_official_status": "PASSED",
+            "official_simulation_comparison": report,
+            "synthetic_fp16_status": "PASSED", "synthetic_fp16": file_record(work / "sophon_fp16_source_comparison.json"),
+            "real_image_status": "PASSED", "real_image_policy": real_images["policy"],
+            "real_image_evidence": file_record(work / "sophon_real_image_evidence.json"),
+            "source_onnx": candidate["onnx"], "artifact": artifact, "hardware_verified": False,
+        }
+        write_json_atomic(work / "sophon_promotion.json", promotion)
     write_json_atomic(work / "sophon_validation.json", {
         "structure": "passed", "chip": params["chip"], "precision": params["precision"],
         "hardware_verified": False, "model_validation_status": "incomplete",
         "toolchain": toolchain, "inspection": info, "artifact": artifact,
-        "compiler_numeric_status": "passed_synthetic_reference",
-        "official_transform_status": "PASSED", "tpu_ir_official_status": "PASSED",
+        "compiler_numeric_status": "passed_with_top_supplemental" if promotion else "passed_synthetic_reference",
+        "official_transform_status": "FAILED" if promotion else "PASSED", "tpu_ir_official_status": "PASSED",
+        "promotion": promotion,
         "resumed_from": {"job_id": resume["job_id"], "attempt": resume["attempt"], "checkpoint_sha256": resume["bmodel"]},
         "split_simulation": {"tpu_reference": candidate["tpu_reference"], "input": candidate["input"],
                              "simulation_output": file_record(simulation), "comparison_report": report},
@@ -1021,7 +1053,7 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
         if file_record(model) != artifact:
             raise ValueError("候选 BMODEL 在结构检查后发生变化")
         checkpoint = {}
-        if status == "SIMULATION_TIMEOUT" and checkpoint_identity and attempt and tpu_reference:
+        if status in {"SIMULATION_TIMEOUT", "PASSED_SYNTHETIC_SOURCE_COMPARISON"} and checkpoint_identity and attempt and tpu_reference:
             from platform_core.deployment.sophon_numeric import mlir_records
             checkpoint = {
                 "attempt": attempt, "checkpoint_identity": checkpoint_identity,
@@ -1524,6 +1556,17 @@ def main():
                                   },
                                   stage_update=lambda stage: update(job_file, stage=stage, message=stage))
             outputs.extend([copy_artifact(onnx, artifacts), copy_artifact(bmodel, artifacts)])
+            promotion = read_json(work / "sophon_validation.json", {}).get("promotion")
+            if promotion:
+                if file_record(artifacts / onnx.name) != promotion["source_onnx"] or file_record(
+                        artifacts / bmodel.name) != promotion["artifact"]:
+                    raise ValueError("候选晋升归档文件摘要不符")
+                for key in ("top_supplemental", "official_simulation_comparison", "synthetic_fp16", "real_image_evidence"):
+                    record = promotion[key]
+                    copied = copy_artifact(work / record["name"], artifacts)
+                    if file_record(copied) != record:
+                        raise ValueError("候选晋升证据归档摘要不符")
+                    outputs.append(copied)
         elif target == 'ascend':
             update(job_file, progress=12, stage='准备 ONNX', message='正在生成 ATC 输入模型')
             onnx = prepare_onnx(source, work, resource, params, log_file)
@@ -1583,6 +1626,8 @@ def main():
             manifest['sophon_validation'] = sophon_facts
             if sophon_facts.get("resumed_from"):
                 manifest["sophon_resume_identity"] = sophon_facts["resumed_from"]
+            if sophon_facts.get("promotion"):
+                manifest["sophon_promotion"] = sophon_facts["promotion"]
             manifest['tool'].update(version=sophon_facts.get('toolchain', {}).get('version', ''),
                                     python_path=sophon_facts.get('toolchain', {}).get('python_path', ''))
         # Every target freezes the same immutable source identity. The digest is
@@ -1641,7 +1686,10 @@ def main():
         }
         if target == 'sophon':
             evidence['compiler_numeric_status'] = (manifest.get('sophon_validation') or {}).get('compiler_numeric_status', 'unavailable')
-            evidence['compiler_numeric_scope'] = 'synthetic_only' if evidence['compiler_numeric_status'] == 'passed_synthetic_reference' else 'unverified'
+            evidence['compiler_numeric_scope'] = (
+                'synthetic_and_real_image_diagnostics' if manifest.get('sophon_promotion')
+                else 'synthetic_only' if evidence['compiler_numeric_status'] == 'passed_synthetic_reference' else 'unverified'
+            )
             source_binding = (manifest.get('source') or {}).get('label_binding') or {}
             labels = (manifest.get('source') or {}).get('label_codes') or []
             binding_status = source_binding.get('status') if isinstance(source_binding, dict) else 'unknown'

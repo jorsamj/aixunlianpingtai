@@ -14,14 +14,16 @@ from platform_core.deployment.sophon_checkpoint import CHECKPOINT, freeze_onnx_c
 from platform_core.conversion import sha256_file
 
 
-def test_worker_resumes_bmodel_without_export_or_compilation(tmp_path, monkeypatch):
+@pytest.mark.parametrize("mode", ["ordinary", "promotion", "rejected"])
+def test_worker_resumes_bmodel_without_export_or_compilation(tmp_path, monkeypatch, mode):
     from platform_core.conversion import file_record, validate_target
     from platform_core.deployment.sophon_checkpoint import BMODEL_CHECKPOINT, checkpoint_identity
     from tests.unit.test_sophon_conversion import _onnx_identity
 
-    origin, new_job = tmp_path / "old" / "work", tmp_path / "new"
+    origin = tmp_path / "old" / "work"
+    new_job = tmp_path / "projects" / "p1" / "deployment" / "jobs" / "new" if mode == "promotion" else tmp_path / "new"
     origin.mkdir(parents=True)
-    new_job.mkdir()
+    new_job.mkdir(parents=True)
     onnx = origin / "model.onnx"
     _onnx_identity(onnx, [1, 3, 32, 32])
     params = {"chip": "bm1688", "input_height": 32, "input_width": 32, "precision": "fp16"}
@@ -29,6 +31,9 @@ def test_worker_resumes_bmodel_without_export_or_compilation(tmp_path, monkeypat
     job = {"id": "new", "project_id": "p", "target": "sophon", "source_id": "source",
            "source_trace": {"sha256": source_sha}, "source_path": str(onnx), "params": params,
            "resource_id": "sdk", "resource": {"id": "sdk"}}
+    if mode == "promotion":
+        job.update(project_id="p1", source_id="version::a1::v1",
+                   source_trace={"algorithm_id": "a1", "version_id": "v1", "sha256": source_sha})
     (new_job / "job.json").write_text(json.dumps(job), encoding="utf-8")
     tools = {role: str(tmp_path / f"{role}.py") for role in ("model_tool", "model_runner", "npz_tool")}
     for path in tools.values():
@@ -50,12 +55,41 @@ def test_worker_resumes_bmodel_without_export_or_compilation(tmp_path, monkeypat
     output = np.ones((1, 3, 32, 32), dtype=np.float32)
     np.savez(paths["tpu_reference"], **{output_name: output})
     candidate = origin / BMODEL_CHECKPOINT
-    candidate.write_text(json.dumps({
+    candidate_data = {
         "source_identity": {"job_id": "old"}, "attempt": 2, "checkpoint_identity": identity,
         "compiler_numeric_status": "SIMULATION_TIMEOUT", "tpu_ir_official_status": "PASSED",
         "official_transform_status": "PASSED", "onnx": file_record(onnx),
         **{key: file_record(path) for key, path in paths.items()},
-    }), encoding="utf-8")
+    }
+    diagnostics = []
+    if mode != "ordinary":
+        supplemental = origin / "sophon_top_supplemental.json"
+        samples = []
+        for sample in sophon_numeric.SYNTHETIC_SAMPLE_IDS:
+            filename = ("sophon_synthetic_input_v1.npz" if sample == "rgb-gradient"
+                        else f"sophon_top_{sample}_input.npz")
+            input_path = origin / filename
+            input_path.write_text(sample, encoding="utf-8")
+            samples.append({"id": sample, "input": file_record(input_path), "top_output": file_record(paths["top_reference"])})
+        supplemental.write_text(json.dumps({
+            "policy": sophon_numeric.POLICY, "official_transform_status": "FAILED", "samples": samples,
+            "identity": {"onnx": file_record(onnx), "mlir": file_record(paths["mlir"]),
+                         "weights": file_record(paths["mlir_weights"]),
+                         **{key: file_record(paths["top_reference"]) for key in
+                            ("report", "sdk_input", "sdk_onnx_reference", "top_output")}},
+        }), encoding="utf-8")
+        candidate_data.update(supplemental=file_record(supplemental), official_transform_status="FAILED")
+        diagnostics = [{"name": "fixture.png", "sha256": "fixture"}]
+        monkeypatch.setattr(worker, "verify_sophon_fp16_candidate", lambda *_args, **_kwargs: {"status": "PASSED"})
+
+        def verify_images(*args, **kwargs):
+            assert args[-1] == diagnostics
+            if mode == "rejected":
+                raise ValueError("diagnostic comparison failed")
+            return {"policy": sophon_numeric.REAL_IMAGE_POLICY, "status": "PASSED"}
+
+        monkeypatch.setattr(sophon_numeric, "verify_candidate_images", verify_images)
+    candidate.write_text(json.dumps(candidate_data), encoding="utf-8")
     commands = []
 
     def run(argv, *args, **kwargs):
@@ -85,12 +119,76 @@ def test_worker_resumes_bmodel_without_export_or_compilation(tmp_path, monkeypat
                                       "--sophon-onnx-resume", json.dumps({
                                           "path": str(checkpoint), "sha256": sha256_file(checkpoint),
                                           "job_id": "old", "attempt": 2, "bmodel": sha256_file(candidate),
+                                          "diagnostic_images": diagnostics,
                                       })])
+    if mode == "rejected":
+        with pytest.raises(worker.ConversionError) as error:
+            worker.main()
+        assert error.value.code == "SOPHON_REAL_IMAGE_VALIDATION_FAILED"
+        assert not (new_job / "artifacts" / "manifest.json").exists()
+        return
     worker.main()
     assert commands == ["model_tool", "model_runner", "npz_tool"]
     assert json.loads((new_job / "job.json").read_text(encoding="utf-8"))["status"] == "done"
     manifest = json.loads((new_job / "artifacts" / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["sophon_resume_identity"]["checkpoint_sha256"] == sha256_file(candidate)
+    if mode == "promotion":
+        assert manifest["sophon_promotion"]["original_official_transform"] == "FAILED"
+        assert manifest["sophon_promotion"]["real_image_status"] == "PASSED"
+        assert manifest["hardware_verified"] is False
+        evidence = new_job / "artifacts" / "sophon_real_image_evidence.json"
+        assert file_record(evidence) == manifest["sophon_promotion"]["real_image_evidence"]
+        from types import SimpleNamespace
+        from platform_core.deployment.conversion_tasks import _finalize_conversion_job
+        from tests.unit.test_external_algorithm_publish import (
+            ExternalPublishConfigPayload, FakePublishingClient, MemorySecretStore, ModelArtifactConfigPayload,
+            _configure_external, _seed_external_algorithm, _service,
+        )
+
+        FakePublishingClient.reset()
+        vault = MemorySecretStore()
+        _configure_external(tmp_path, vault)
+        _seed_external_algorithm(tmp_path).write_bytes(onnx.read_bytes())
+        (tmp_path / "projects.json").write_text('[{"id":"p1"}]', encoding="utf-8")
+        service = _service(tmp_path, vault)
+        storage = service.storage_sources_factory()
+        local = storage.get("default_local")
+        storage.update("default_local", {"config": {**local.config, "root": str(tmp_path / "s")}})
+        service.model_assets.save_config(ModelArtifactConfigPayload(
+            storage_source_id="default_local", root_prefix="a", auto_upload_enabled=True))
+        cache = service.external_repository.cache()
+        cache["compute_platforms"].extend([
+            {"computePlatformId": "cp-sophon", "computePlatformName": "算能"},
+            {"computePlatformId": "cp-bm1688", "computePlatformName": "BM1688", "parentId": "cp-sophon"},
+        ])
+        service.external_repository.save_cache(cache)
+        config = service.repository.config()
+        config["target_mappings"]["sophon"] = {"compute_platform_id": "cp-sophon",
+            "chip_mappings": {"BM1688": "cp-bm1688"}, "enabled": True}
+        service.save_config(ExternalPublishConfigPayload(**config))
+        persisted = json.loads((new_job / "job.json").read_text(encoding="utf-8"))
+        receipts = {}
+        context = SimpleNamespace(
+            task=SimpleNamespace(task_id="new", project_id="p1"),
+            assert_current_execution=lambda: None, heartbeat=lambda **_: None,
+            artifacts=SimpleNamespace(atomic_write_json=lambda _, ref, value: receipts.update({ref: value})),
+        )
+        _finalize_conversion_job(context, new_job / "job.json", persisted,
+                                 recovered_from_completed_work=False, data_dir=tmp_path)
+        chain = receipts["conversion/result.json"]["delivery_chain"]
+        assert chain["artifact_registration"]["status"] == "registered", chain
+        assert chain["publish_request"]["status"] == "requested", chain
+        assert service.run_auto_publish_once()["published"] == 1
+        assert service.repository.publication("p1", "a1", "v1")["status"] == "PUBLISHED"
+        bmodel = next(row for row in FakePublishingClient.weights if row["fileName"].endswith(".bmodel"))
+        assert bmodel["chipCode"] == "BM1688"
+        registered = service.model_assets.repository.version_artifacts("p1", "a1", "v1")
+        delivered = next(row for row in registered if row["target"] == "sophon")
+        assert delivered["sha256"] == manifest["sophon_promotion"]["artifact"]["sha256"]
+        assert delivered["storage_status"] == "UPLOADED"
+        weight_receipt = service.repository.artifact_publication(delivered["artifact_id"])
+        assert weight_receipt["sync_status"] == "SYNCED"
+        assert weight_receipt["external_weight_id"]
 
 
 @pytest.mark.parametrize("change", ["none", "model", "attempt", "contract", "receipt"])
@@ -221,6 +319,63 @@ def test_official_replay_rejects_omitted_tensor(tmp_path):
 def test_simulator_cannot_pass_with_only_one_of_two_final_outputs():
     with pytest.raises(ValueError, match="aux"):
         sophon_numeric.bind_final_outputs(["detection", "aux"], ["detection_Concat_f32"])
+
+
+@pytest.mark.parametrize("mode", ["passed", "drift", "missing_coverage"])
+def test_real_images_run_the_same_input_through_ort_and_sophon_protocol(tmp_path, mode):
+    import onnx
+    import onnxruntime as ort
+    from onnx import TensorProto as T, helper as h
+    from PIL import Image
+    from platform_core.conversion import file_record, validate_target
+
+    model = tmp_path / "model.bmodel"
+    model.write_bytes(b"isolated model fixture")
+    source = tmp_path / "model.onnx"
+    graph = h.make_graph([
+        h.make_node("ReduceMean", ["images"], ["mean"], axes=[1, 2, 3], keepdims=0),
+        h.make_node("Mul", ["mean", "scale"], ["scaled"]),
+        h.make_node("Sub", ["scaled", "bias"], ["logits"]),
+        h.make_node("Reshape", ["logits", "shape"], ["scores_in"]),
+        h.make_node("Sigmoid", ["scores_in"], ["scores"]),
+        h.make_node("Concat", ["boxes", "scores"], ["output"], axis=1),
+    ], "detect", [h.make_tensor_value_info("images", T.FLOAT, [1, 3, 32, 32])],
+        [h.make_tensor_value_info("output", T.FLOAT, [1, 5, 1])], [
+            h.make_tensor("boxes", T.FLOAT, [1, 4, 1], [16, 16, 8, 8]),
+            h.make_tensor("scale", T.FLOAT, [], [4]), h.make_tensor("bias", T.FLOAT, [], [3.1]),
+            h.make_tensor("shape", T.INT64, [3], [1, 1, 1]),
+        ])
+    onnx.save(h.make_model(graph, opset_imports=[h.make_opsetid("", 12)], ir_version=7), source)
+    _, contract = sophon_numeric.detector_contract(
+        source, labels=["example"], shape=[1, 3, 32, 32],
+        preprocessing=validate_target("sophon", {"chip": "bm1688"})["preprocessing"],
+    )
+    images = []
+    levels = (0, 64, 255) if mode == "missing_coverage" else (0, 128, 255)
+    for index, level in enumerate(levels, 1):
+        image = tmp_path / f"image_{index:02}.png"
+        Image.new("RGB", (32, 32), (level,) * 3).save(image)
+        images.append(file_record(image))
+    session = ort.InferenceSession(str(source), providers=["CPUExecutionProvider"])
+
+    def simulate(sample_id, inputs):
+        with np.load(inputs, allow_pickle=False) as data:
+            result = session.run(["output"], {"images": data["images"]})[0]
+        if mode == "drift" and sample_id.endswith("02"):
+            result[0, 4, 0] = 0.1
+        output = tmp_path / f"{sample_id}.npz"
+        np.savez(output, output_Concat_f32=result)
+        return output
+
+    args = (source, model, {"contract": contract, "identity": {"onnx": file_record(source)}}, tmp_path, images)
+    if mode != "passed":
+        with pytest.raises(ValueError):
+            sophon_numeric.verify_candidate_images(*args, simulate=simulate)
+        return
+    result = sophon_numeric.verify_candidate_images(*args, simulate=simulate)
+    assert result["status"] == "PASSED"
+    assert [row["image"] for row in result["samples"]] == images
+    assert len({row["tensor_sha256"] for row in result["samples"]}) == 3
 
 
 @pytest.mark.parametrize("mode", ["candidate", "unexpected_failure", "unrelated_exit", "changed_onnx",

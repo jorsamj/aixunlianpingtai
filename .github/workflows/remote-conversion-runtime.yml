@@ -447,7 +447,7 @@ jobs:
       - name: Real Chrome model and RKNN Agent and Sophon resource flow
         run: >-
           npx playwright test tests/browser/model-and-conversion.spec.mjs
-          --grep "deployment resource editor exposes service-node Agent for RKNN|RKNN Agent INT8 conversion submits frozen calibration selection from the UI|Sophon submits explicit rectangular FP16 parameters and keeps BMODEL hardware validation pending"
+          --grep "deployment resource editor exposes service-node Agent for RKNN|RKNN Agent INT8 conversion submits frozen calibration selection from the UI|Sophon submits explicit rectangular FP16 parameters and keeps BMODEL hardware validation pending|Legacy Sophon log submits candidate resume and diagnostic images"
           &&
           npx playwright test tests/browser/deployment-progress-performance.spec.mjs
           &&

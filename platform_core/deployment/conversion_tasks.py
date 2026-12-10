@@ -113,7 +113,7 @@ def _finalize_conversion_job(
     }
     if status is TaskStatus.FAILED and job.get("target") == "sophon":
         from platform_core.conversion import file_record
-        from platform_core.deployment.sophon_checkpoint import BMODEL_CHECKPOINT, CHECKPOINT
+        from platform_core.deployment.sophon_checkpoint import BMODEL_CHECKPOINT, BMODEL_RESUMABLE, CHECKPOINT
 
         checkpoint = job_file.parent / "work" / CHECKPOINT
         attempt = getattr(context.task, "attempt", 0)
@@ -127,17 +127,19 @@ def _finalize_conversion_job(
                         and record == file_record(checkpoint)):
                     result["sophon_onnx_checkpoint"] = {**record, "attempt": attempt}
                     candidate = checkpoint.with_name(BMODEL_CHECKPOINT)
-                    if (job.get("error_code") in {"SOPHON_BMODEL_SIMULATION_TIMEOUT", "SOPHON_FP16_SOURCE_COMPARISON_FAILED"}
+                    if (job.get("error_code") in {"SOPHON_BMODEL_SIMULATION_TIMEOUT", "SOPHON_FP16_SOURCE_COMPARISON_FAILED",
+                                                   "SOPHON_SUPPLEMENTAL_CANDIDATE", "SOPHON_REAL_IMAGE_VALIDATION_FAILED"}
                             and candidate.is_file() and not candidate.is_symlink()
                             and candidate.stat().st_size <= 262_144):
                         candidate_record = file_record(candidate)
                         facts = _read(candidate)
                         if (facts.get("attempt") == attempt and facts.get("checkpoint_identity") == evidence["identity"]
                                 and facts.get("onnx") == evidence["onnx"]
-                                and facts.get("compiler_numeric_status") == "SIMULATION_TIMEOUT"
+                                and facts.get("compiler_numeric_status") in BMODEL_RESUMABLE
                                 and facts.get("tpu_ir_official_status") == "PASSED"
                                 and candidate_record == file_record(candidate)):
-                            result["sophon_bmodel_checkpoint"] = {**candidate_record, "attempt": attempt}
+                            result["sophon_bmodel_checkpoint"] = {**candidate_record, "attempt": attempt,
+                                                                  "supplemental": bool(facts.get("supplemental"))}
             except (OSError, ValueError, TypeError):
                 pass
     result_ref = "conversion/result.json"

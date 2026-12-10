@@ -705,6 +705,45 @@ test('Sophon submits explicit rectangular FP16 parameters and keeps BMODEL hardw
   await expect(history).toContainText('尚未实机验证');
 });
 
+test('Legacy Sophon log submits candidate resume and diagnostic images through existing endpoints', async ({page,request}) => {
+  const project=await (await request.post('/api/projects',{data:{name:`Sophon resume-${Date.now()}`,labels:[]}})).json();
+  await selectIsolatedTestProject(page,project.id);
+  const id='a'.repeat(24), base=`/api/v39/projects/${project.id}/deploy/jobs`;
+  const job={id,target:'sophon',status:'failed',stage:'模拟推理超时',source_name:'best.pt',
+    source_id:'version::algorithm::v1',resource_id:'local-sophon',requested_params:{chip:'bm1688'},
+    sophon_resume:['bmodel','onnx'],sophon_diagnostic_available:true};
+  let resume,diagnostic;
+  await page.route(`**${base}`,async route=>{
+    if(route.request().method()==='POST'){
+      resume=route.request().postDataJSON();
+      return route.fulfill({json:{ok:true,job:{id:'resume-job'}}});
+    }
+    return route.fulfill({json:{items:[job]}});
+  });
+  await page.route(`**${base}/${id}/log`,route=>route.fulfill({body:'SIMULATION_TIMEOUT'}));
+  await page.route(`**${base}/${id}`,route=>route.fulfill({json:job}));
+  await page.route(`**${base}/${id}/numeric-validations`,route=>{
+    diagnostic=route.request().postData();
+    return route.fulfill({json:{ok:true,job:{id:'diagnostic-job'}}});
+  });
+  await page.goto('/');
+  await expect.poll(()=>page.evaluate(()=>state.uiReady===true)).toBe(true);
+  await page.evaluate(job=>{state.deployJobs=[job];return window.openDeployLog(job.id)},job);
+  const dialog=page.getByRole('dialog',{name:/转换日志/});
+  await dialog.getByRole('button',{name:'续验 BModel'}).click();
+  await expect.poll(()=>resume?.params?.sophon_resume_bmodel_from).toBe(id);
+  expect(resume.request_id).toMatch(/^sophon_/);
+  page.once('dialog',confirm=>confirm.accept());
+  const chooserPromise=page.waitForEvent('filechooser');
+  await dialog.getByRole('button',{name:'提交诊断图片并验证'}).click();
+  const chooser=await chooserPromise;
+  await chooser.setFiles(['positive','negative','near'].map(name=>({
+    name:`${name}.png`,mimeType:'image/png',buffer:Buffer.from(name),
+  })));
+  await expect.poll(()=>diagnostic).toContain('name="promote_sophon"');
+  expect(diagnostic).toContain('filename="near.png"');
+});
+
 test('formal deployment menu persists vendor chips and selects BM1684 FP32 through the existing conversion dialog',async({page,request},testInfo)=>{
   const current=await (await request.get('/api/v39/deploy/catalog')).json();
   const data={vendors:[{id:'local-s',name:'算能',template_id:'tpu-mlir',enabled:true},{id:'local-other',name:'其他厂商',template_id:'rknn',enabled:true}],

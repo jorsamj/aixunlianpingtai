@@ -2276,12 +2276,13 @@ window.installUsability417=function(){
     modal(`转换日志 · ${job.source_name||id}`,`<div class="deploy-log-head"><div>${statusPill(job.status)} <span class="item-sub">${esc(job.stage||'')}</span></div><div class="row"><button class="btn mini" onclick="copyDeployLogRaw('${id}')">复制完整日志</button><button class="btn mini" onclick="refreshDeployLog('${id}')">刷新</button></div></div><pre id="deployLogText" class="log deploy-log">${esc(cleanDeployLogText(raw))}</pre>`,true);
     const pre=document.getElementById('deployLogText');if(pre)pre.scrollTop=pre.scrollHeight;
     if(pre&&Array.isArray(job.sophon_resume)){
-      for(const stage of job.sophon_resume){
-        if(!['bmodel','onnx'].includes(stage))continue;
+      const stages=[...job.sophon_resume,...(job.sophon_diagnostic_available?['diagnostic']:[])];
+      for(const stage of stages){
+        if(!['bmodel','onnx','diagnostic'].includes(stage))continue;
         const button=document.createElement('button');
         button.className='btn mini';
-        button.textContent=stage==='bmodel'?'续验 BModel':'从 ONNX 续转';
-        button.onclick=async()=>{
+        button.textContent=stage==='diagnostic'?'提交诊断图片并验证':stage==='bmodel'?'续验 BModel':'从 ONNX 续转';
+        const submit=async files=>{
           if(pid()!==project||button.disabled)return;
           button.disabled=true;
           const key=`sophon-resume:${project}:${id}:${stage}`;
@@ -2293,10 +2294,22 @@ window.installUsability417=function(){
             const params={...job.requested_params};
             delete params.sophon_resume_bmodel_from;
             delete params.sophon_resume_onnx_from;
-            params[`sophon_resume_${stage}_from`]=id;
-            const payload={source_id:job.source_id,target:'sophon',resource_id:job.resource_id,request_id:requestId,params};
-            await window.PlatformCore.withRequestDeadline(signal=>api(`/api/v39/projects/${project}/deploy/jobs`,
-              {method:'POST',signal,headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)}),
+            delete params.sophon_diagnostic_sha256;
+            const endpoint=`/api/v39/projects/${project}/deploy/jobs`;
+            let url=endpoint,options;
+            if(files){
+              const form=new FormData();
+              form.append('promote_sophon','true');
+              form.append('request_id',requestId);
+              for(const file of files)form.append('files',file);
+              url=`${endpoint}/${encodeURIComponent(id)}/numeric-validations`;
+              options={method:'POST',body:form};
+            }else{
+              params[`sophon_resume_${stage}_from`]=id;
+              const payload={source_id:job.source_id,target:'sophon',resource_id:job.resource_id,request_id:requestId,params};
+              options={method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)};
+            }
+            await window.PlatformCore.withRequestDeadline(signal=>api(url,{...options,signal}),
               {label:'Sophon 续转',mutation:true});
             sessionStorage.removeItem(key);
             if(pid()===project){
@@ -2306,6 +2319,18 @@ window.installUsability417=function(){
           }catch(error){
             if(pid()===project)toast(error.message||error);
           }finally{button.disabled=false}
+        };
+        button.onclick=()=>{
+          if(stage!=='diagnostic')return submit();
+          if(!confirm('请选择 3 至 6 张独立诊断图片，覆盖检出、未检出和置信度接近 0.25 的样本。图片仅用于数值对照。'))return;
+          const picker=document.createElement('input');
+          picker.type='file';picker.multiple=true;picker.accept='.jpg,.jpeg,.png,.webp,.bmp';
+          picker.onchange=()=>{
+            const files=[...picker.files];
+            if(files.length<3||files.length>6)return toast('请选择 3 至 6 张诊断图片');
+            return submit(files);
+          };
+          picker.click();
         };
         pre.parentElement.querySelector('.deploy-log-head .row')?.append(button);
       }
