@@ -51,8 +51,20 @@ let sequence = 0;
 const esc = value => String(value ?? '').replace(/[&<>"']/g, ch => (
   {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[ch]));
 
+/**
+ * The current Legacy project.
+ *
+ * `app.js` declares its store as a top-level `const`, which never becomes a property of
+ * `window`; the only formal way to read the selection is the exported `pid()` helper (a
+ * function declaration in the same classic script, so it is reachable on `window`). A
+ * DOM/state fallback keeps older pages working, and an empty value must never be sent to
+ * the server.
+ */
 function projectId() {
-  return String(window.state?.project?.id || state.projectId || '');
+  const fromLegacy = typeof window.pid === 'function' ? window.pid() : '';
+  const fromWindowState = window.state?.project?.id;
+  const fromModule = state.projectId;
+  return String(fromLegacy || fromWindowState || fromModule || '').trim();
 }
 
 async function api(path, options = {}) {
@@ -850,6 +862,27 @@ async function open() {
   const id = ++sequence;
   mount();
   render();
+  const project = projectId();
+  if (!project) {
+    // Nothing is requested without a project: an empty id would produce "/projects//…".
+    state.error = '请先在页头选择一个项目，再打开母模型评测。';
+    render();
+    return;
+  }
+  if (state.projectId && state.projectId !== project) {
+    // Switching projects must never leak the previous project's batch, samples or
+    // operation identity into the new context.
+    state.batch = null;
+    state.samples = [];
+    state.total = 0;
+    state.offset = 0;
+    state.reports = [];
+    state.reportsHtml = '';
+    state.report = null;
+    state.operation = null;
+    state.error = '';
+  }
+  state.projectId = project;
   try {
     await Promise.all([loadModels(), loadHistory()]);
     if (id !== sequence) return;

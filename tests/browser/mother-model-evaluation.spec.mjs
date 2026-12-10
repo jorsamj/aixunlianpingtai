@@ -6,6 +6,7 @@ const gtBodies = [];
 const reportPosts = [];
 const reportListGets = [];
 const reportDetailGets = [];
+const mmevalRequests = [];
 
 const PROJECT_NAME = () => `母模型评测验收-${Date.now()}`;
 
@@ -78,8 +79,9 @@ async function prepare(page, request) {
     url.searchParams.set('preferred_project_id', project.id);
     await route.fallback({url: String(url)});
   });
-  await page.route('**/mother-model-evaluations**', async route => {
+  await page.route('**/api/v62/projects/*/mother-model-evaluations**', async route => {
     const url = route.request().url();
+    mmevalRequests.push(url);
     const method = route.request().method();
     if (method === 'POST' && /\/datasets\/[^/]+\/samples/.test(url)) {
       await route.fulfill({status: 200, contentType: 'application/json', body: JSON.stringify({
@@ -274,6 +276,18 @@ test('mother model evaluation workspace runs the real UI flow', async ({page, re
   await panel.locator('[data-mmeval-run]').last().click();
   await expect(panel.locator('.mmeval-boxes')).toContainText('person');
   await expect(panel.locator('[data-mmeval-export]')).toBeVisible();
+
+  // Every call must target the real project — an empty id produced "Not Found" in
+  // production, so the URL contract itself is asserted here.
+  expect(mmevalRequests.length).toBeGreaterThan(0);
+  for (const url of mmevalRequests) {
+    expect(url).toMatch(/\/api\/v62\/projects\/[A-Za-z0-9_-]+\/mother-model-evaluations/);
+  }
+  // The model list and the history list are both real backend GETs.
+  expect(mmevalRequests.some(url => /\/mother-model-evaluations\/models$/.test(url)))
+    .toBe(true);
+  expect(mmevalRequests.some(url => /\/mother-model-evaluations\?/.test(url)
+    || /\/mother-model-evaluations$/.test(url))).toBe(true);
 
   await panel.locator('[data-mmeval-close]').click();
   await expect(panel).toHaveCount(0);
