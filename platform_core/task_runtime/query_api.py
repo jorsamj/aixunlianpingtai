@@ -135,9 +135,15 @@ def create_task_query_router(
         verification = {'valid': False, 'code': ''}
         if isinstance(receipt, dict):
             try:
+                # A task with a frozen plan is a managed task: its evidence must
+                # name the exact attempt it belongs to. Historical receipts (no
+                # plan) keep the compatibility path without that requirement.
+                managed = plan is not None
                 verify_initialization_receipt(
                     receipt, task_id=task_id, plan=plan,
-                    execution_attempt=int(getattr(task, "attempt", 0) or 0) or None,
+                    execution_attempt=(int(getattr(task, "attempt", 0) or 0)
+                                       if managed else None),
+                    require_attempt=managed,
                 )
                 verification = {'valid': True, 'code': ''}
             except (TransferInitializationError, TransferPlanError) as error:

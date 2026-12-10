@@ -1583,6 +1583,7 @@ def main():
                     with transfer_context(
                         plan=transfer_plan, task_id=str(args.job_id),
                         on_receipt=_record_initialization,
+                        execution_attempt=getattr(args, "execution_attempt", None),
                     ):
                         train_result = model.train(trainer=trainer_class(), **train_args)
             update_job(job_file, training_segment_finished_at=now_iso())

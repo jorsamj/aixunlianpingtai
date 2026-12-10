@@ -409,6 +409,9 @@ def initialize_target_model(
         "schema_version": RECEIPT_SCHEMA_VERSION,
         "policy_version": POLICY_VERSION,
         "task_id": str((context or {}).get("task_id") or ""),
+        # The attempt is part of the evidence identity: a receipt from an earlier
+        # attempt must never be accepted as proof for the current one.
+        "execution_attempt": (context or {}).get("execution_attempt"),
         "plan_digest": verified["plan_digest"],
         "source_sha256": str(source_meta.get("sha256") or ""),
         "framework": "ultralytics",
@@ -470,10 +473,12 @@ def load_plan_file(path: str | Path) -> dict[str, Any]:
 
 
 @contextmanager
-def transfer_context(*, plan: Mapping[str, Any], task_id: str = "", on_receipt=None):
+def transfer_context(*, plan: Mapping[str, Any], task_id: str = "", on_receipt=None,
+                     execution_attempt: int | None = None):
     """Bind one frozen plan to the training run that is about to start."""
     token = _ACTIVE_TRANSFER.set({
         "plan": dict(plan), "task_id": str(task_id or ""), "on_receipt": on_receipt,
+        "execution_attempt": execution_attempt,
         "receipt": None,
     })
     try:
@@ -532,16 +537,20 @@ def _trainer_class():
                 DetectionModel(cfg, nc=data_nc, ch=self.data["channels"],
                                verbose=verbose and RANK == -1))
             if str(plan.get("resolved_strategy") or "") == "scratch":
-                receipt = initialize_target_model(model, source={}, plan=plan,
-                                                  context={"task_id": context["task_id"]})
+                receipt = initialize_target_model(
+                    model, source={}, plan=plan,
+                    context={"task_id": context["task_id"],
+                             "execution_attempt": context.get("execution_attempt")})
             else:
                 if weights is None:
                     raise TransferInitializationError(
                         "TRANSFER_SOURCE_WEIGHTS_MISSING",
                         "冻结迁移计划要求继承来源权重，但训练器没有可用的来源模型",
                     )
-                receipt = initialize_target_model(model, source=weights, plan=plan,
-                                                  context={"task_id": context["task_id"]})
+                receipt = initialize_target_model(
+                    model, source=weights, plan=plan,
+                    context={"task_id": context["task_id"],
+                             "execution_attempt": context.get("execution_attempt")})
             context["receipt"] = receipt
             writer = context.get("on_receipt")
             if callable(writer):

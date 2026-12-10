@@ -44,6 +44,7 @@ def _receipt(plan, task_id: str = "train-remote-one"):
     receipt = {
         "schema_version": 1, "policy_version": "yolo_detect_transfer_v1",
         "task_id": task_id, "plan_digest": plan["plan_digest"],
+        "execution_attempt": 1, "execution_generation": 2,
         "source_sha256": plan["source"]["sha256"], "framework": "ultralytics",
         "framework_version": "8.4.127", "requested_strategy": "auto",
         "resolved_strategy": plan["resolved_strategy"],
@@ -112,7 +113,7 @@ def test_a_managed_task_without_receipt_is_not_accepted():
     assert ("train-remote-one", "model-initialization.json") not in artifacts.values
 
 
-def test_a_receipt_for_another_plan_is_rejected_and_not_persisted():
+def test_a_receipt_for_another_plan_is_rejected_and_never_confirmed():
     plan = _plan()
     other_plan = resolve_transfer_plan(
         source={"kind": "mother_model", "asset_id": "pt_other",
@@ -126,21 +127,55 @@ def test_a_receipt_for_another_plan_is_rejected_and_not_persisted():
     with pytest.raises(RemoteExecutionTransportError) as caught:
         verify_remote_initialization_evidence(
             artifacts, "train-remote-one",
-            {"model_initialization": _receipt(other_plan)})
+            {"model_initialization": _receipt(other_plan)},
+            attempt=1, generation=2)
     assert caught.value.code.startswith("TRANSFER_RECEIPT_")
     assert caught.value.code.endswith("MISMATCH")
     assert ("train-remote-one", "model-initialization.json") not in artifacts.values
 
 
-def test_a_valid_remote_receipt_is_persisted_under_the_task_scope():
+def test_a_receipt_without_attempt_or_generation_is_rejected():
+    plan = _plan()
+    artifacts = _Artifacts({("train-remote-one", "model-transfer-plan.json"): plan})
+    for field, code in (("execution_attempt", "TRANSFER_RECEIPT_ATTEMPT_MISSING"),
+                        ("execution_generation", "TRANSFER_RECEIPT_GENERATION_MISSING")):
+        receipt = _receipt(plan)
+        receipt.pop(field)
+        receipt["receipt_digest"] = receipt_digest(receipt)
+        with pytest.raises(RemoteExecutionTransportError) as caught:
+            verify_remote_initialization_evidence(
+                artifacts, "train-remote-one", {"model_initialization": receipt},
+                attempt=1, generation=2)
+        assert caught.value.code == code
+        assert ("train-remote-one", "model-initialization.json") not in artifacts.values
+
+
+def test_a_receipt_from_another_attempt_or_generation_is_rejected():
+    plan = _plan()
+    artifacts = _Artifacts({("train-remote-one", "model-transfer-plan.json"): plan})
+    receipt = _receipt(plan)
+    with pytest.raises(RemoteExecutionTransportError) as caught:
+        verify_remote_initialization_evidence(
+            artifacts, "train-remote-one", {"model_initialization": receipt},
+            attempt=2, generation=2)
+    assert caught.value.code == "TRANSFER_RECEIPT_ATTEMPT_MISMATCH"
+    with pytest.raises(RemoteExecutionTransportError) as caught:
+        verify_remote_initialization_evidence(
+            artifacts, "train-remote-one", {"model_initialization": receipt},
+            attempt=1, generation=3)
+    assert caught.value.code == "TRANSFER_RECEIPT_GENERATION_MISMATCH"
+
+
+def test_a_valid_remote_receipt_is_confirmed_but_not_persisted_early():
+    """Confirmation precedes the formal result commit, so nothing is written yet."""
     plan = _plan()
     receipt = _receipt(plan)
     artifacts = _Artifacts({("train-remote-one", "model-transfer-plan.json"): plan})
     stored = verify_remote_initialization_evidence(
-        artifacts, "train-remote-one", {"model_initialization": receipt})
+        artifacts, "train-remote-one", {"model_initialization": receipt},
+        attempt=1, generation=2)
     assert stored["receipt_digest"] == receipt["receipt_digest"]
-    assert artifacts.values[("train-remote-one", "model-initialization.json")][
-        "receipt_digest"] == receipt["receipt_digest"]
+    assert ("train-remote-one", "model-initialization.json") not in artifacts.values
 
 
 def test_a_task_without_a_managed_plan_keeps_historical_compatibility():

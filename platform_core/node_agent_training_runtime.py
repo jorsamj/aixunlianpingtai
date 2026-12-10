@@ -170,6 +170,25 @@ def _read_json(path: Path, default: Any) -> Any:
     return value
 
 
+def _sealed_initialization_receipt(path: Path, generation: int) -> dict | None:
+    """Bind this attempt's receipt to the remote generation it will travel with.
+
+    The worker writes the receipt; the Agent owns the transport identity, so it
+    adds ``execution_generation`` and re-seals the digest with the same formal
+    digest owner (no second receipt algorithm). A node that never initialized has
+    no file and contributes nothing - never a synthesized receipt.
+    """
+    receipt = _read_json(path, None)
+    if not isinstance(receipt, dict) or not receipt:
+        return None
+    from .training_transfer_plan import receipt_digest
+
+    sealed = dict(receipt)
+    sealed["execution_generation"] = int(generation)
+    sealed["receipt_digest"] = receipt_digest(sealed)
+    return sealed
+
+
 def _tail_log_text(path: Path, *, max_chars: int = 6000) -> str:
     """Read only a bounded UTF-8 suffix from a potentially large runtime log."""
     try:
@@ -1943,6 +1962,9 @@ class AgentTrainingRunner:
                 data_yaml=verified_bundle.data_yaml,
                 model_argument=model_argument,
             )
+            # The worker writes its initialization receipt next to the job file of
+            # this exact attempt (the same path passed as --initialization-receipt).
+            job_dir = Path(job_file).parent
 
             runtime_log = workdir / "runtime.log"
             self._append_log(
@@ -2200,9 +2222,10 @@ class AgentTrainingRunner:
                 include_model_bytes=False,
                 # The verified initialization receipt is the node's own evidence;
                 # it travels inside the result manifest so the control plane never
-                # re-derives or invents it.
-                model_initialization=_read_json(
-                    job_dir / "model-initialization.json", None) or None,
+                # re-derives or invents it. The generation is sealed into it here so
+                # the receipt names the exact remote execution it belongs to.
+                model_initialization=_sealed_initialization_receipt(
+                    job_dir / "model-initialization.json", lease.generation),
                 **({"dataset_manifest": _read_json(verified_bundle.root / "manifest.json", {}),
                     "input_freeze_id": payload["inputs"]["input_freeze_id"],
                     "dataset_root": verified_bundle.root} if indexed_inputs else {}),

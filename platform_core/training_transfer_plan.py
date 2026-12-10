@@ -501,14 +501,21 @@ def verify_initialization_receipt(
     plan: Mapping[str, Any] | None = None,
     source_sha256: str = "",
     execution_attempt: int | None = None,
+    execution_generation: int | None = None,
+    require_attempt: bool = False,
 ) -> dict[str, Any]:
     """Re-verify a stored initialization receipt against its own evidence.
 
     This is pure JSON (no Torch) so the Web query owner can use it. A receipt is
     never trusted because it says ``status == "verified"``: its digest must match
-    its content, its task/attempt binding must match the caller, and - when the
-    frozen plan is available - the plan digest, source digest, class coverage and
-    per-class decisions must agree with that plan.
+    its content, its task/attempt/generation binding must match the caller, and -
+    when the frozen plan is available - the plan digest, source digest, class
+    coverage, strategy and per-class decisions must agree with that plan.
+
+    ``require_attempt`` is the managed-task contract: a receipt that does not name
+    the execution attempt it belongs to cannot prove which run produced it, so it
+    is not acceptable evidence for a newly managed task (historical receipts stay
+    readable through the historical path).
     """
     if not isinstance(receipt, Mapping) or not receipt:
         raise TransferInitializationError(
@@ -533,11 +540,30 @@ def verify_initialization_receipt(
     if expected_task and receipt_task != expected_task:
         raise TransferInitializationError(
             "TRANSFER_RECEIPT_TASK_MISMATCH", "模型初始化回执不属于当前训练任务")
+    stored_attempt = receipt.get("execution_attempt")
     if execution_attempt is not None:
-        stored_attempt = receipt.get("execution_attempt")
-        if stored_attempt is not None and int(stored_attempt) != int(execution_attempt):
+        if stored_attempt is None:
+            if require_attempt:
+                raise TransferInitializationError(
+                    "TRANSFER_RECEIPT_ATTEMPT_MISSING",
+                    "模型初始化回执没有绑定执行尝试，不能作为本次初始化证据")
+        elif int(stored_attempt) != int(execution_attempt):
             raise TransferInitializationError(
                 "TRANSFER_RECEIPT_ATTEMPT_MISMATCH", "模型初始化回执不属于当前执行尝试")
+    elif require_attempt and stored_attempt is None:
+        raise TransferInitializationError(
+            "TRANSFER_RECEIPT_ATTEMPT_MISSING",
+            "模型初始化回执没有绑定执行尝试，不能作为本次初始化证据")
+    if execution_generation is not None:
+        stored_generation = receipt.get("execution_generation")
+        if stored_generation is None:
+            raise TransferInitializationError(
+                "TRANSFER_RECEIPT_GENERATION_MISSING",
+                "模型初始化回执没有绑定远程执行代次，不能作为本次远程证据")
+        if int(stored_generation) != int(execution_generation):
+            raise TransferInitializationError(
+                "TRANSFER_RECEIPT_GENERATION_MISMATCH",
+                "模型初始化回执属于其他远程执行代次")
     classes = [row for row in (receipt.get("class_results") or ()) if isinstance(row, Mapping)]
     target_nc = int(receipt.get("target_nc") or -1)
     if target_nc < 0 or [int(row.get("target_class_id", -1)) for row in classes] != list(
@@ -579,6 +605,48 @@ def verify_initialization_receipt(
                     row.get("source_class_id")) != int(planned_source):
                 raise TransferInitializationError(
                     "TRANSFER_RECEIPT_PLAN_MISMATCH", "回执的来源类别与冻结计划不一致")
+        # Strategy and per-branch results must agree with the plan. A receipt may
+        # not claim a full inheritance while its rows say "newly initialized", and
+        # an explicitly new class may not carry an inherited result.
+        resolved_strategy = str(verified_plan.get("resolved_strategy") or "")
+        if str(receipt.get("resolved_strategy") or "") != resolved_strategy:
+            raise TransferInitializationError(
+                "TRANSFER_RECEIPT_STRATEGY_MISMATCH", "回执的初始化策略与冻结计划不一致")
+        actual_strategy = str(receipt.get("actual_strategy") or resolved_strategy)
+        if actual_strategy not in {"full_inherit", "mapped_transfer",
+                                   "reset_class_outputs", "scratch"}:
+            raise TransferInitializationError(
+                "TRANSFER_RECEIPT_STRATEGY_MISMATCH", "回执的实际初始化策略无效")
+        inherited_result = str(receipt.get("generic_transfer", {}).get("result") or "")
+        del inherited_result  # generic transfer is reported separately, not per class
+        for row in classes:
+            plan_row = plan_rows[int(row["target_class_id"])]
+            result = str(row.get("result") or "")
+            if result not in {"FULL_ROW", "BIAS_ONLY", "NOT_COMPATIBLE",
+                              "NEW_INITIALIZED"}:
+                raise TransferInitializationError(
+                    "TRANSFER_RECEIPT_CLASS_RESULT_INVALID",
+                    "回执包含未定义的分类分支结果")
+            planned_mapped = plan_row.get("source_class_id") is not None
+            if not planned_mapped:
+                if result != "NEW_INITIALIZED":
+                    raise TransferInitializationError(
+                        "TRANSFER_RECEIPT_CLASS_RESULT_INVALID",
+                        "冻结计划未映射的类别必须保持新初始化")
+                continue
+            if result == "NEW_INITIALIZED":
+                raise TransferInitializationError(
+                    "TRANSFER_RECEIPT_CLASS_RESULT_INVALID",
+                    "已映射类别没有实际迁移结果，不能据此宣称继承成功")
+            if actual_strategy == "full_inherit" and result != "FULL_ROW":
+                raise TransferInitializationError(
+                    "TRANSFER_RECEIPT_STRATEGY_MISMATCH",
+                    "完整继承策略下存在未完整迁移的类别")
+        if actual_strategy in {"reset_class_outputs", "scratch"} and any(
+                str(row.get("result") or "") != "NEW_INITIALIZED" for row in classes):
+            raise TransferInitializationError(
+                "TRANSFER_RECEIPT_STRATEGY_MISMATCH",
+                "重置或从零策略下不得存在继承的类别结果")
     return dict(receipt)
 
 

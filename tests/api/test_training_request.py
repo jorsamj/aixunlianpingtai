@@ -4669,6 +4669,9 @@ def _real_plan_and_receipt(data_dir, task_id, *, status='verified'):
     receipt = {
         'schema_version': 1, 'policy_version': 'yolo_detect_transfer_v1',
         'task_id': task_id, 'plan_digest': plan['plan_digest'],
+        # A managed task's evidence must name the execution attempt it belongs to;
+        # a freshly created task is still at attempt 0.
+        'execution_attempt': 0,
         'source_sha256': source_sha, 'framework': 'ultralytics',
         'framework_version': '8.4.127', 'requested_strategy': 'auto',
         'resolved_strategy': plan['resolved_strategy'],

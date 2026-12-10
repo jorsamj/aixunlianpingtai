@@ -68,7 +68,9 @@ class RemoteExecutionTransportError(RuntimeError):
         super().__init__(str(message))
 
 
-def verify_remote_initialization_evidence(task_artifacts, task_id: str, manifest) -> dict | None:
+def verify_remote_initialization_evidence(task_artifacts, task_id: str, manifest,
+                                          *, attempt: int | None = None,
+                                          generation: int | None = None) -> dict | None:
     """Accept a remote result only with this plan's verified initialization receipt.
 
     A managed task froze a plan before dispatch; the node must return the evidence
@@ -104,12 +106,18 @@ def verify_remote_initialization_evidence(task_artifacts, task_id: str, manifest
             task_id=str(task_id),
             plan=plan,
             source_sha256=str((plan.get("source") or {}).get("sha256") or ""),
+            execution_attempt=(int(attempt) if attempt is not None else None),
+            execution_generation=(int(generation) if generation is not None else None),
+            # A managed task's evidence must name the exact attempt it belongs to;
+            # a receipt from an earlier attempt can never prove this one.
+            require_attempt=True,
         )
     except TransferInitializationError as error:
         raise RemoteExecutionTransportError(error.code, str(error), 409) from error
-    if task_artifacts is not None:
-        task_artifacts.atomic_write_json(
-            task_id, "model-initialization.json", dict(verified))
+    # The receipt is only *confirmed* here. It is persisted by the formal result
+    # publication path (which writes the authoritative result artifact and
+    # result_ref); writing task-scoped evidence before that would let a query show
+    # "verified initialization" for a result that was never committed.
     return verified
 
 
@@ -2807,7 +2815,8 @@ class RemoteExecutionTransportService:
         # node's verified initialization evidence for this exact plan. The archive
         # identity (task/generation/snapshot) was already checked above.
         verify_remote_initialization_evidence(
-            self.task_artifacts, str(task.task_id), manifest)
+            self.task_artifacts, str(task.task_id), manifest,
+            attempt=int(getattr(task, "attempt", 0) or 0), generation=int(generation))
         return {
             "result_ref": "result.json",
             "result": {
