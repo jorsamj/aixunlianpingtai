@@ -85,7 +85,7 @@ function load(clamp=false,refreshCounts=false){
   remember()
  });
 }
-function resetFilters(){Object.assign(filters,{query:'',label:'',annotation_state:'',quality_status:'',storage_source_id:'',source_batch_id:'',created_from:'',created_to:''});search();}
+function resetFilters(){Object.assign(filters,{query:'',label:'',annotation_state:'',quality_status:'',storage_source_id:'',source_batch_id:'',created_from:'',created_to:'',dataset_id:''});search();}
 function loadCounts(){void reads.run('counts',signal=>api.statusCounts(signal),value=>{counts.value=value;statsStale.value=false})}
 function search(){Object.assign(applied,filters);number.value=1;resetDetail();clearSelectionScope();void load()}
 function quickState(state:string){Object.assign(filters,applied,{annotation_state:state});search()}

@@ -5,10 +5,10 @@
 | 项目 | 当前证据 |
 |---|---|
 | 唯一开发分支 | `feature/external-algorithm-publishing` |
-| 起始 / 最近核验远端 SHA | 本轮起始 `c815b91b215248c1f34009ce27dc96f03bce95c5`，VUE-01B 已推送 `f8082e07579346f8a017d3b5ba520b3866af350c` |
+| 起始 / 最近核验远端 SHA | 本轮起始 `c815b91b215248c1f34009ce27dc96f03bce95c5`，截至 VUE-02C 已推送 `5789cca6d79ea378f64c896bb1afab6b7e57a301` |
 | 稳定基线 | `main` at `6de2c129faa09738366dcd36f6ae0506225b3440`，VERSION `42.24.592`，PR #18 按启动指令保留 Draft 与现有目标 |
 | 已完成批次 / 在研 | VUE-FIX 已交付，待精确 SHA CI。VUE-01B 已完成训练创建、转换两个作用域切片。VUE-02B 已接通母模型资产资格详情，VUE-02C 已接通任务初始化回执和报告入口。更广批次仍为 PARTIAL |
-| 已确认 CI 失败 | `a609682d` 的 Frontend Runtime Stabilization 失败于日志 Accept 断言和纯文本错误。VUE-FIX 本地 5 项通过，首次查询 `f9dd736f` 的前端 Workflow 为 queued。[原失败 Job](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48579066098/job/149267841849) · [修复 SHA Run](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48586325004) |
+| 已确认 CI 失败 | `a609682d` 前端失败于日志 Accept 及纯文本错误。VUE-FIX 本地已通过。精确 SHA 首次查询，`f8082e07` in_progress，`5789cca6` queued。[原失败 Job](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48579066098/job/149267841849) · [VUE-FIX Run](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48586325004) · [VUE-01B Run](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48588035927) · [VUE-02C Run](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48589382247) |
 | 业务与视觉阻断 | 独立 SPA 仍有 Legacy 兼容入口。三端同夹具截图、逐动作正式回执和视觉基准尚未取得 |
 | 下一批 | R20-S04/S05 扫描及全局会话，训练高级标签与历史 Train 精确快照。独立推进 G06–G09 的冻结选择、素材和导入差分 |
 | 已确认延期 | MLIR 单独续转。母模型评测报告、正式 GT、复核、重试四项的历史关闭需核对现行合同，开放以正式 Owner 及授权为准 |
@@ -57,7 +57,7 @@ SPA 路由基于 `frontend/src/app/main.ts`，表内省略 `/app/#/projects/:pro
 | G03 · R10 LC | 算法库 | `/algorithms` | v12 Algorithm Catalog | 各版本治理与正式回执 |
 | G04 · R13 M/D/E、R16 | 训练环境、母模型管理 | `/nodes/environments` 同路由四个页签 | `/api/v63/base-models/assets`、`/public-eligibility`、原扫描/登记/安装 Owner | VUE-02B 资产详情、类别检索和资格重核已接通。扫描账号与 64/65 边界、真实节点安装恢复待验 |
 | G05 · R16 E、R19 | 母模型评测 | 路由表无独立母模型评测 | 母模型评测任务与冻结图片 | 原生工作台及四项关闭状态 |
-| G06 · R12、R17 | 素材库 | `/materials` | Materials、MaterialLibrary、SEL | 跨页排除/恢复、精确集合及删除回执 |
+| G06 · R12、R17 | 素材库 | `/materials` | v61 素材列表与治理预检、现有 SEL | 数据集深链、同筛选排除与刷新已定向核验。完整素材范围、冻结消费及删除回执待核 |
 | G07 · R14 N、R15 N | 公共负样本池 | `/materials/negative-pool` | v61/公共池及 GT 转入事务 | 已验证原回执确认后图库刷新失败的处理。确认范围、GT revision 与部分回执继续验证 |
 | G08 · R10 Z | 上传、ZIP 导入 | `/materials/upload`、`/materials/zip`、`/materials/tasks` | Uppy、ZipImportRuntime | 标签映射、混合导入与稍后处理 |
 | G09 · R11 VD | 视频切帧 | `/video-tasks` | v33 切帧/暂存任务 | 三种模式、暂存归集及恢复 |
@@ -147,6 +147,10 @@ Chrome 使用 API 替身验证任务切换、旧响应失效、已核验/未核�
 ### VUE-03 公共负样本池回执
 
 实现与本记录同提交，可用 `git log -1 -- frontend/src/app/PublicNegativePool.vue` 定位。收到匹配 project、operation ID、kind、action 与 revision 的回执后，先结清原待核记录并清除旧选择，再独立刷新图库。刷新失败时保留已核实状态与上次列表，新成员操作须等待成功的列表读取。隔离 Chrome 执行 `public-negative-pool.spec.ts` 3 项通过，包含回执已取得但随后列表请求收到 503 的回归，同链路只有一次 POST。使用 API 与缩略图替身。已查看 `test-results/vue-catalog/public-pool-verified-refresh-failed-1440x900.png`，独立 SPA、DPR 1，列表可见、操作禁用，查询按钮可用。继续核对正式 API 的 GT 影响预检及真实部分回执。
+
+### VUE-03B 素材数据集范围
+
+G06 · 素材库 URL 读取、更新和全选恢复使用同一数据集条件，同数据集恢复排除项，切换数据集不复用原筛选选择。清空筛选同步移除数据集。治理预检复用正式 SEL 范围，AI 冻结不支持数据集条件时保留当前选择并提示。Chrome 定向浏览器 2 项通过，使用 API 替身，包含修复前深链不读数据集的回归。已查看恢复数据集后批量治理预检 `materials-dataset-restored-1440x900.png`，DPR 1。隔离后端数据集範围与计数／修订校验 2 项通过。
 
 - 证据记录精确 SHA、测试名与结果、Actions Run / Job、入口 / 状态 / 视口 / DPR、截图/trace、人工视觉结论、请求和读回、测试替身范围及限制。保留在既有 CI Artifact 或隔离测试证据目录，仓库只保存索引。
 - ui-ux-pro-max 的数据密集型工作台及键盘、可读性设计检查已用于基线选择。沿用项目中文字体、中性色与既有蓝色，运营型落地页、外链字体和多强调色不纳入工作台。Frontend Design 用于保持训练/图像的专业操作布局，Vue Best Practices 用于复用现有状态与传输边界。

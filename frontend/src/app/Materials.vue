@@ -20,7 +20,7 @@ const selectionKey='materials.selection:'+JSON.stringify([actorKey,projectId]);
 const storageFailed=ref(false);
 const aiHandoffError=ref('');
 const aiHandoffBusy=ref(false);
-const filterKeys=['query','label','annotation_state','quality_status','storage_source_id','source_batch_id','created_from','created_to'] as const;
+const filterKeys=['query','label','annotation_state','quality_status','storage_source_id','source_batch_id','created_from','created_to','dataset_id'] as const;
 const queryValue=(key:string)=>typeof route.query[key]==='string'?route.query[key] as string:'';
 const filters=Object.fromEntries(filterKeys.map(key=>[key,queryValue(key)])) as unknown as MaterialFilters;
 const page=Number(queryValue('page'));
@@ -32,7 +32,7 @@ try {
   if(Array.isArray(stored))selectedItems=[...new Set(stored.filter((id):id is string=>typeof id==='string'&&id.length>0))];
   filteredScope=JSON.parse(sessionStorage.getItem(scopeKey)||'null')||undefined;
 }catch{storageFailed.value=true}
-const restoredScope=filteredScope?.filters&&filterKeys.every(key=>filteredScope?.filters?.[key]===filters[key]);
+const restoredScope=filteredScope?.filters&&filterKeys.every(key=>(filteredScope?.filters?.[key]??'')===filters[key]);
 let current:MaterialMemory={
   filters,page:Number.isSafeInteger(page)&&page>=1?page:1,
   layout:queryValue('layout')==='list'?'list':'grid',detailId:queryValue('detail'),selectedItems,

@@ -108,3 +108,63 @@ test('material selection supports invert page and exclude page selected',async({
   await page.getByRole('button',{name:'查询素材'}).click();
   await expect(page.locator('.selection-count')).toHaveText('已选 0 张');
 });
+
+test('dataset deep links bind restored filtered selections and reject a wider AI handoff',async({page},info)=>{
+  const base='/app/#/projects/p/materials';
+  const calls:{path:string;dataset:string|null}[]=[];
+  await page.route('**/app/**',route=>{
+    const path=new URL(route.request().url()).pathname.slice(5)||'index.html';
+    return route.fulfill({path:resolve('../static/vue-app',path),contentType:path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'text/html'});
+  });
+  await page.route('**/api/**',route=>{
+    const url=new URL(route.request().url()),path=url.pathname,dataset=url.searchParams.get('dataset_id');
+    calls.push({path,dataset});
+    if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
+    if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+    if(path.endsWith('/materials')){
+      const ids=dataset==='ds-fire'?['fire-1','fire-2']:dataset==='ds-smoke'?['smoke-1','smoke-2']:['fire-1','smoke-1'];
+      return route.fulfill({json:{ok:true,project_id:'p',page:1,page_size:48,total:2,total_pages:1,has_next:false,
+        items:ids.map(id=>({id,filename:id+'.png',width:32,height:32,annotation_state:'annotated',dataset_id:dataset}))}});
+    }
+    if(path.endsWith('/materials/ids'))return route.fulfill({json:{items:['fire-1'],total:2,repository_revision:7}});
+    if(path.endsWith('/annotation-counts'))return route.fulfill({json:{total:2,annotated:2,unannotated:0,confirmed_empty:0,unknown:0}});
+    if(path.endsWith('/status-counts'))return route.fulfill({json:{total:2,annotated:2,boxes:2,unprocessed:0,processed:2}});
+    if(path.endsWith('/material-batches/estimate')){
+      const selection=route.request().postDataJSON().selection_spec;
+      expect(selection).toEqual({scope:'FILTERED',filters:{dataset_id:'ds-fire'},excluded_image_ids:['fire-1'],repository_revision:7});
+      return route.fulfill({json:{supported:true,operation:'MARK_CLEAN_SKIPPED',count:1,selection_spec:{...selection,repository_revision:7}}});
+    }
+    return route.fulfill({json:{ok:true,items:[]}});
+  });
+  await page.setViewportSize({width:1440,height:900});
+  await page.goto(base+'?dataset_id=ds-fire');
+  await expect(page.getByText('fire-2.png',{exact:true})).toBeVisible();
+  await expect(page.getByText('smoke-1.png',{exact:true})).toHaveCount(0);
+  await page.getByRole('button',{name:'全选筛选结果'}).click();
+  await expect(page.locator('.selection-count')).toContainText('已选 2 张');
+  expect(calls.filter(call=>call.path.endsWith('/materials/ids')).map(call=>call.dataset)).toEqual(['ds-fire']);
+  await page.locator('.material-card').filter({hasText:'fire-1.png'}).locator('label.el-checkbox').click();
+  await expect(page.locator('.selection-count')).toContainText('已排除 1 张');
+  await page.reload();
+  await expect(page).toHaveURL(/dataset_id=ds-fire/);
+  await expect(page.locator('.selection-count')).toContainText('已排除 1 张');
+  await expect(page.getByRole('checkbox',{name:'选择 fire-1.png',exact:true})).not.toBeChecked();
+  await page.getByRole('button',{name:'AI 预标注',exact:true}).click();
+  await expect(page.getByRole('alert').filter({hasText:'当前筛选包含 AI 冻结接口未支持的条件'})).toBeVisible();
+  expect(calls.some(call=>call.path.endsWith('/annotation-selections'))).toBe(false);
+  await page.getByRole('button',{name:'批量治理',exact:true}).click();
+  const governance=page.getByRole('dialog',{name:'素材批量治理'});
+  await governance.getByText('确认无需清洗',{exact:true}).click();
+  await governance.getByRole('button',{name:'预检范围',exact:true}).click();
+  await expect(governance.getByRole('button',{name:'确认执行'})).toBeEnabled();
+  await governance.getByRole('button',{name:'关闭此对话框'}).click();
+  await page.screenshot({path:info.outputPath('materials-dataset-restored-1440x900.png'),animations:'disabled'});
+
+  await page.goto(base+'?dataset_id=ds-smoke');
+  await page.reload();
+  await expect(page.getByText('smoke-2.png',{exact:true})).toBeVisible();
+  await expect(page.locator('.selection-count')).toHaveText('已选 0 张');
+  await page.getByRole('button',{name:'重置筛选',exact:true}).click();
+  await expect(page).toHaveURL(/\/materials$/);
+  await expect(page.getByText('fire-1.png',{exact:true})).toBeVisible();
+});
