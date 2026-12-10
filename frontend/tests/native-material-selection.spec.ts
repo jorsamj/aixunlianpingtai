@@ -112,6 +112,9 @@ test('material selection supports invert page and exclude page selected',async({
 test('dataset deep links bind restored filtered selections and reject a wider AI handoff',async({page},info)=>{
   const base='/app/#/projects/p/materials';
   const calls:{path:string;dataset:string|null}[]=[];
+  const row=(id:string,dataset:string|null)=>({id,filename:id+'.png',width:640,height:480,annotation_state:'annotated',dataset_id:dataset,
+    content_sha256:'a'.repeat(64),content_url:`/api/v61/projects/p/materials/${id}/content`,
+    thumbnail_url:`/api/v61/projects/p/materials/${id}/content/thumbnail`});
   await page.route('**/app/**',route=>{
     const path=new URL(route.request().url()).pathname.slice(5)||'index.html';
     return route.fulfill({path:resolve('../static/vue-app',path),contentType:path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'text/html'});
@@ -124,8 +127,18 @@ test('dataset deep links bind restored filtered selections and reject a wider AI
     if(path.endsWith('/materials')){
       const ids=dataset==='ds-fire'?['fire-1','fire-2']:dataset==='ds-smoke'?['smoke-1','smoke-2']:['fire-1','smoke-1'];
       return route.fulfill({json:{ok:true,project_id:'p',page:1,page_size:48,total:2,total_pages:1,has_next:false,
-        items:ids.map(id=>({id,filename:id+'.png',width:32,height:32,annotation_state:'annotated',dataset_id:dataset}))}});
+        items:ids.map(id=>row(id,dataset))}});
     }
+    if(path.endsWith('/labels'))return route.fulfill({json:{items:[{code:'smoke',class_id:0}]}});
+    if(path.includes('/annotations/')){
+      const id=path.split('/').at(-1)!;
+      return route.fulfill({json:{ok:true,image:row(id,'ds-smoke'),annotation:{
+        version:2,annotation_state:'annotated',annotation_scope:['smoke'],
+        boxes:[{id:'fixture-box',class_id:0,label:'smoke',x1:250,y1:180,x2:550,y2:380}],
+      }}});
+    }
+    if(path.includes('/content'))return route.fulfill({contentType:'image/svg+xml',
+      body:'<svg xmlns="http://www.w3.org/2000/svg" width="640" height="480"><path fill="#dbe4e6" d="M0 0h640v480H0z"/><path fill="#73828c" d="M0 320h640v160H0z"/><path fill="#a0a6a6" d="M255 320c-33-150 136-86 120-140 147-25 165 54 150 140Z"/></svg>'});
     if(path.endsWith('/materials/ids'))return route.fulfill({json:{items:['fire-1'],total:2,repository_revision:7}});
     if(path.endsWith('/annotation-counts'))return route.fulfill({json:{total:2,annotated:2,unannotated:0,confirmed_empty:0,unknown:0}});
     if(path.endsWith('/status-counts'))return route.fulfill({json:{total:2,annotated:2,boxes:2,unprocessed:0,processed:2}});
@@ -164,6 +177,15 @@ test('dataset deep links bind restored filtered selections and reject a wider AI
   await page.reload();
   await expect(page.getByText('smoke-2.png',{exact:true})).toBeVisible();
   await expect(page.locator('.selection-count')).toHaveText('已选 0 张');
+  await page.goto(base+'/annotate?dataset_id=ds-smoke&image=smoke-1');
+  const queue=page.getByRole('complementary').filter({has:page.getByRole('heading',{name:'素材队列'})});
+  await expect(queue.getByRole('button',{name:'smoke-2.png',exact:true})).toBeVisible();
+  await expect(queue.getByRole('button',{name:'fire-1.png',exact:true})).toHaveCount(0);
+  await queue.getByRole('button',{name:'下一张',exact:true}).click();
+  await expect(page).toHaveURL(/image=smoke-2/);
+  await expect(page.getByRole('region',{name:'正式人工标注编辑'})).toBeVisible();
+  await page.screenshot({path:info.outputPath('formal-annotation-dataset-queue-1440x900.png'),animations:'disabled'});
+  await page.goto(base+'?dataset_id=ds-smoke');
   await page.getByRole('button',{name:'重置筛选',exact:true}).click();
   await expect(page).toHaveURL(/\/materials$/);
   await expect(page.getByText('fire-1.png',{exact:true})).toBeVisible();

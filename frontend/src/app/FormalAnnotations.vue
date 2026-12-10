@@ -12,7 +12,7 @@ import {legacyUrl} from './navigation';
 
 const route=useRoute(),router=useRouter(),projectId=String(route.params.projectId);
 const controller=new AbortController(),reads=useReadScope(controller),api=materialsApi({projectId,get:request,signal:controller.signal,memory:{}});
-const filters:MaterialFilters={query:'',label:'',annotation_state:'',quality_status:'',storage_source_id:'',source_batch_id:'',created_from:'',created_to:''};
+const filters:MaterialFilters={query:'',label:'',annotation_state:'',quality_status:'',storage_source_id:'',source_batch_id:'',created_from:'',created_to:'',dataset_id:''};
 for(const key of Object.keys(filters) as (keyof MaterialFilters)[]){
   const value=route.query[key];
   if(typeof value==='string')filters[key]=value;

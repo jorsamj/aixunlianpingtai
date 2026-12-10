@@ -61,7 +61,7 @@ SPA 路由基于 `frontend/src/app/main.ts`，表内省略 `/app/#/projects/:pro
 | G07 · R14 N、R15 N | 公共负样本池 | `/materials/negative-pool` 预检与影响确认 | v61 `members/preflight`、`members` 与 `operations/{operation_id}`、AnnotationRepository | 原标注版本、影响范围及原回执恢复已定向核验。多分类、加入时间、正式端到端写后读回和真实样本 UI 待验 |
 | G08 · R10 Z | 上传、ZIP 导入 | `/materials/upload`、`/materials/zip`、`/materials/tasks` | Uppy、ZipImportRuntime | 标签映射、混合导入与稍后处理 |
 | G09 · R11 VD | 视频切帧 | `/video-tasks` | v33 切帧/暂存任务 | 三种模式、暂存归集及恢复 |
-| G10 · R12、R17 | 素材库人工标注 | `/materials/annotate` | AnnotationRepository、Annotorious | 快捷键、图层、草稿与正式 GT |
+| G10 · R12、R17 | 素材库人工标注 | `/materials/annotate` | AnnotationRepository、Annotorious | 已核验数据集队列与下一张不扩大范围。快捷键、图层、草稿与正式 GT 的完整专项仍待做 |
 | G11 · R10 A | 自动标注创建 | `/ai/create` | AI 预标注与冻结素材选择 | 参考图、模型 Prompt、回执 |
 | G12 · R10 CL、R19 | AI 任务、审核、清洗 | `/ai/tasks`、`/ai/tasks/:taskId/review`、`/ai/cleaning` | CandidateStore、v60 审核、正式 GT | 歧义转移、真实批量核验 |
 | G13 · R11 AM、R20 F | AI 辅助配置 | `/ai-configuration` | v35、SecretStore、Prompt | 未知保存、坐标诊断与账号隔离 |
@@ -98,7 +98,7 @@ SPA 路由基于 `frontend/src/app/main.ts`，表内省略 `/app/#/projects/:pro
 | VUE-01 公共基础设施 | PARTIAL | R20-H01/H02/H03 已修，算法创建原回执纵切片通过。VUE-01B 训练草稿与转换回执隔离、转换 429、预览及重入保护已落地。扫描身份、全局多标签页会话、撤权与编辑保护仍待实施 |
 | VUE-02 母模型与训练 | PARTIAL | 母模型资产四区、资格重核与原始类别、训练选择及预览、继承布局和任务初始化回执已做定向验收。历史 Train、显式高级标签、扫描及安装的完整回执与视觉矩阵待办 |
 | VUE-03 素材与负样本 | PARTIAL | 公共池恢复从原 ID 获取正式回执。回执已核实、读列表失败时独立展示状态并暂缓成员写入。SEL、GT 转入、导入与视频继续核对 |
-| VUE-04 标注与 AI | NOT_STARTED | 三栏专业画布、正式 GT、审核、配置及标签 |
+| VUE-04 标注与 AI | PARTIAL | VUE-04A 数据集标注队列范围已接线。三栏画布完整验收、正式 GT、VUE-04B 审核/配置/标签待继续 |
 | VUE-05 算法、任务及评测 | NOT_STARTED | 版本、任务、报告、反馈、真实母模型及算法评测 |
 | VUE-06 转换及系统管理 | NOT_STARTED | 续验、晋升、正式交付、存储与节点 |
 | VUE-07 细节及遗漏 | NOT_STARTED | C/OF/UX/V、动态入口、三端、性能与无障碍 |
@@ -159,6 +159,10 @@ G06 · 素材库 URL 读取、更新和全选恢复使用同一数据集条件�
 G07 · 转入前使用正式标注预检。确认弹窗显示素材、有标注的图片、目标框数量及标注版本。只有用户确认后提交既定版本及 operation ID。回执按 provider、主体与项目保存，成员已入池但标注尚待清理时保留原请求，可查询或按同 ID、同版本恢复，已核实与图库刷新结果分别呈现。旧无 provider 记录保留并提示核对，暂未提供自动迁移。
 
 Chrome 使用 API 替身验证预检、版本确认、已入池待清理、原 ID 恢复及随后图库刷新失败。真实隔离后端 `test_negative_pool_public_contract.py` 定向 3 项通过，覆盖拒绝清理更新后的正式 GT、部分失败恢复及历史证据。已查看独立 SPA 1440×900、DPR 1 的 `public-pool-gt-confirmation-1440x900.png` 与 `public-pool-gt-pending-1440x900.png`。尚无浏览器联通真实 GT 写入的本轮证据，生产操作未执行。
+
+### VUE-04A 人工标注队列范围
+
+G10 · 标注工作台读取素材库传入的数据集身份，队列和下一张继续使用该数据集的 v61 素材范围，写入仍由既有正式标注 Owner 处理。Chrome 使用 API、源图与标注替身验证打开深链、同队列下一张和既有标注画布。修复前队列会混入其他数据集。已查看 `formal-annotation-dataset-queue-1440x900.png`，DPR 1，队列、图像、框和底栏可见。既有素材工作台浏览器用例同时覆盖了 CAS 写入与回执恢复。三端完整视觉及真实正式 GT 写入待验。
 
 - 证据记录精确 SHA、测试名与结果、Actions Run / Job、入口 / 状态 / 视口 / DPR、截图/trace、人工视觉结论、请求和读回、测试替身范围及限制。保留在既有 CI Artifact 或隔离测试证据目录，仓库只保存索引。
 - ui-ux-pro-max 的数据密集型工作台及键盘、可读性设计检查已用于基线选择。沿用项目中文字体、中性色与既有蓝色，运营型落地页、外链字体和多强调色不纳入工作台。Frontend Design 用于保持训练/图像的专业操作布局，Vue Best Practices 用于复用现有状态与传输边界。
