@@ -401,7 +401,7 @@ def _primary_pt_output(value):
     return value.detach().cpu().numpy()
 
 
-def _simulate_bmodel(input_tensor, input_name: str, model: Path, python_path: str):
+def _simulate_bmodel(input_tensor, input_name: str, model: Path, python_path: str, *, output_name: str):
     """Use Sophon's official model_runner when present, not tpu hardware."""
     import numpy as np
 
@@ -420,9 +420,10 @@ def _simulate_bmodel(input_tensor, input_name: str, model: Path, python_path: st
         if process.returncode or not output_file.is_file():
             raise RuntimeError("Sophon 官方离线模拟器不可用或执行失败：" + (process.stderr or process.stdout or "无输出")[-300:])
         with np.load(output_file, allow_pickle=False) as data:
-            if len(data.files) != 1:
-                raise ValueError("Sophon 模拟器返回多输出，当前无法安全映射到 ONNX 单输出")
-            return data[data.files[0]].copy()
+            from platform_core.deployment.sophon_numeric import bind_final_outputs
+
+            key = bind_final_outputs([output_name], data.files)[output_name]
+            return data[key].copy()
 
 
 def validate_paths(source_path: Path, onnx_path: Path, images: list[Path], *, expected_source_sha: str = "", expected_onnx_sha: str = "") -> None:
@@ -584,6 +585,7 @@ def _empty_result(*, precision: str, input_color_space: str, runtime: dict, inpu
 
 
 def verify_images(source_path: Path, onnx_path: Path, images: list[Path], *, precision: str, expected_source_sha: str = "", expected_onnx_sha: str = "", input_color_order: str = "rgb", preprocessing: dict | None = None, label_codes: list[str] | None = None, label_schema: list[dict] | None = None, label_binding: dict | None = None, output_contract: dict | None = None, confidence: float = 0.25, nms_iou: float = 0.7, bmodel_path: Path | None = None, bmodel_sha256: str = "", bmodel_expected: bool = False, sophon_python: str = "", input_shapes: list | None = None, frozen_imgsz: list | None = None, frozen_batch: int | None = None, progress=None) -> dict:
+    from platform_core.conversion import sha256_file
     validate_paths(source_path, onnx_path, images, expected_source_sha=expected_source_sha, expected_onnx_sha=expected_onnx_sha)
     color = str(input_color_order or "rgb").strip().lower()
     if color != "rgb":
@@ -709,12 +711,14 @@ def verify_images(source_path: Path, onnx_path: Path, images: list[Path], *, pre
     results = []
     simulator_error = "BMODEL 文件不存在或未在当前转换产物目录中" if (bmodel_expected or bmodel_path) and (not bmodel_path or not bmodel_path.is_file()) else bmodel_error
     for i, image in enumerate(images):
+        image_sha = sha256_file(image)
         prepared = make_input_with_geometry(image, height, width)
         tensor = prepared["tensor"]
         with torch.inference_mode():
             reference = _primary_pt_output(pt(torch.from_numpy(tensor)))
         dtype = np.float16 if input_meta.type == "tensor(float16)" else np.float32
-        converted = session.run(None, {input_meta.name: tensor.astype(dtype)})[0]
+        onnx_input = tensor.astype(dtype)
+        converted = session.run(None, {input_meta.name: onnx_input})[0]
         metrics = compare_tensors(reference, converted, precision=precision)
         metrics["detection"] = compare_yolo_detections(
             reference, converted, class_count=class_count,
@@ -727,14 +731,23 @@ def verify_images(source_path: Path, onnx_path: Path, images: list[Path], *, pre
         metrics["original_size"] = prepared["original_size"]
         if bmodel_path and bmodel_path.is_file() and not simulator_error:
             try:
-                bmodel_output = _simulate_bmodel(tensor, input_meta.name, bmodel_path, sophon_python)
+                output_name = session.get_outputs()[0].name
+                bmodel_output = _simulate_bmodel(onnx_input, input_meta.name, bmodel_path, sophon_python,
+                                                output_name=output_name)
                 metrics["onnx_bmodel"] = compare_tensors(converted, bmodel_output, precision=precision)
+                metrics["onnx_bmodel_input"] = {
+                    "image_sha256": image_sha, "tensor_sha256": hashlib.sha256(onnx_input.tobytes()).hexdigest(),
+                    "dtype": str(onnx_input.dtype), "shape": list(onnx_input.shape),
+                    "input_name": input_meta.name, "onnx_output_name": output_name,
+                }
                 metrics["onnx_bmodel_detection"] = compare_yolo_detections(
                     converted, bmodel_output, class_count=class_count,
                     confidence=confidence, nms_iou=nms_iou,
                     geometry=prepared["geometry"], original_size=prepared["original_size"])
             except Exception as error:
                 simulator_error = str(error)
+        if sha256_file(image) != image_sha:
+            raise ValueError("验证图片在数值比较期间发生变化")
         results.append({"image": image.name, **metrics})
         if progress:
             progress(i + 1, len(images))
@@ -1224,6 +1237,8 @@ def verification_summary(result) -> dict:
     contract = result.get("input_contract") if isinstance(result.get("input_contract"), Mapping) else {}
     rejection = result.get("rejection")
     runtime_versions = result.get("runtime_versions") if isinstance(result.get("runtime_versions"), Mapping) else {}
+    bmodel_inputs = [dict(row["onnx_bmodel_input"]) for row in rows
+                     if isinstance(row.get("onnx_bmodel_input"), Mapping)]
     return {
         "status": _clean(result.get("status")),
         "verdict": _clean(result.get("verdict") or "unavailable"),
@@ -1249,6 +1264,7 @@ def verification_summary(result) -> dict:
             "numeric_status": _clean(result.get("bmodel_numeric_status")),
             "detection_status": _clean(result.get("bmodel_detection_status")),
             "error": str(result.get("bmodel_numeric_error") or "")[:300],
+            **({"diagnostic_inputs": bmodel_inputs} if bmodel_inputs else {}),
         },
         "metrics": metrics,
         "detection": detection,
