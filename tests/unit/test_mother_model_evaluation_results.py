@@ -27,11 +27,13 @@ class _Artifacts:
 
 class _Task:
     def __init__(self, task_id="mmret_one", result_ref="attempt-0/result.json",
-                 kind="MOTHER_MODEL_EVALUATION", project_id="proj"):
+                 kind="MOTHER_MODEL_EVALUATION", project_id="proj",
+                 status="SUCCEEDED"):
         self.task_id = task_id
         self.project_id = project_id
         self.result_ref = result_ref
         self.kind = kind
+        self.status = status
 
 
 def _publish(artifacts, *, samples: int = 3, shard_size: int = 2, attempt: int = 0,
@@ -40,7 +42,9 @@ def _publish(artifacts, *, samples: int = 3, shard_size: int = 2, attempt: int =
     prefix = f"attempt-{attempt}/"
     for index, start in enumerate(range(0, samples, shard_size)):
         page = [{"sample_id": f"mmes_{position:03d}", "status": "succeeded",
-                 "detections": [], "detection_count": 0}
+                 "detections": [], "detection_count": 0,
+                 "execution_attempt": attempt, "plan_digest": "p",
+                 "image_sha256": "b" * 64, "model_sha256": "a" * 64}
                 for position in range(start, min(start + shard_size, samples))]
         reference = (prefix + "detections.json" if index == 0
                      else f"{prefix}detections-{index + 1}.json")
@@ -152,3 +156,113 @@ def test_a_result_for_another_task_is_refused():
         read_run_result(artifacts, _Task())
     assert caught.value.code in {"MOTHER_EVAL_RESULT_IDENTITY_MISMATCH",
                                 "MOTHER_EVAL_RESULT_MISSING"}
+
+def _publish_with_rows(artifacts, *, rows, task_id="mmret_one", attempt=0,
+                       plan_digest="p"):
+    body = {"schema_version": 1, "task_id": task_id, "execution_attempt": attempt,
+            "plan_digest": plan_digest, "offset": 0, "sample_count": len(rows),
+            "items": rows}
+    body["shard_digest"] = digest_json(body)
+    artifacts.atomic_write_json(task_id, f"attempt-{attempt}/detections.json", body)
+    result = {"schema_version": 1, "task_id": task_id, "execution_attempt": attempt,
+              "batch_id": "b", "plan_digest": plan_digest,
+              "model": {"asset_id": "pt", "sha256": "a" * 64},
+              "params": {"imgsz": 640, "confidence": 0.25, "iou": 0.7},
+              "sample_count": len(rows), "processed_count": len(rows),
+              "failed_count": 0,
+              "shards": [{"ref": f"attempt-{attempt}/detections.json", "offset": 0,
+                          "sample_count": len(rows),
+                          "shard_digest": body["shard_digest"]}],
+              "timing": {"total_ms": 1.0, "phases_measured": False}, "ok": True}
+    result["result_digest"] = digest_json(result)
+    artifacts.atomic_write_json(task_id, f"attempt-{attempt}/result.json", result)
+    return result
+
+
+def _plan_for(sample_ids, *, sha="b" * 64):
+    plan = {
+        "schema_version": 1, "policy_version": "mother_model_evaluation_v1",
+        "batch_id": "b", "project_id": "proj", "dataset_id": "ds", "mode": "review",
+        "categories": ["person"],
+        "model": {"asset_id": "pt", "label": "m", "sha256": "a" * 64,
+                  "size_bytes": 10, "framework": "ultralytics", "task": "detect",
+                  "architecture": "", "source_classes": []},
+        "params": {"imgsz": 640, "confidence": 0.25, "iou": 0.7, "device": "cpu",
+                   "metric_confidence": 0.001},
+        "category_mapping": {"mapping": [], "unsupported_categories": [],
+                             "source_class_count": 0},
+        "samples": [{"sample_id": sample_id, "filename": sample_id, "sha256": sha,
+                     "size_bytes": 10, "width": 10, "height": 10,
+                     "storage_ref": "", "dataset_id": "ds"} for sample_id in sample_ids],
+        "operator": "",
+    }
+    from platform_core.training_transfer_plan import plan_digest as _plan_digest
+    result = dict(plan)
+    result["plan_digest"] = _plan_digest(result)
+    return result
+
+
+def _row(sample_id, *, sha="b" * 64, model="a" * 64, attempt=0, plan="p"):
+    return {"sample_id": sample_id, "status": "succeeded", "detections": [],
+            "detection_count": 0, "execution_attempt": attempt, "plan_digest": plan,
+            "image_sha256": sha, "model_sha256": model}
+
+
+def test_the_frozen_sample_members_must_match_exactly():
+    plan = _plan_for(["mmes_a", "mmes_b"])
+    digest = plan["plan_digest"]
+    rows = [dict(_row("mmes_a"), plan_digest=digest),
+            dict(_row("mmes_b"), plan_digest=digest)]
+    artifacts = _Artifacts()
+    _publish_with_rows(artifacts, rows=rows, plan_digest=digest)
+    assert read_run_result(artifacts, _Task(), plan=plan)["published"] is True
+
+    # Same count, different member: refused even though every digest is valid.
+    artifacts = _Artifacts()
+    _publish_with_rows(artifacts, rows=[
+        dict(_row("mmes_a"), plan_digest=digest),
+        dict(_row("mmes_c"), plan_digest=digest)], plan_digest=digest)
+    with pytest.raises(MotherModelEvaluationError) as caught:
+        read_run_result(artifacts, _Task(), plan=plan)
+    assert caught.value.code == "MOTHER_EVAL_RESULT_INCOMPLETE"
+
+    # A row whose image bytes differ from the frozen identity is refused.
+    one = _plan_for(["mmes_a"])
+    artifacts = _Artifacts()
+    _publish_with_rows(artifacts, rows=[
+        dict(_row("mmes_a", sha="c" * 64), plan_digest=one["plan_digest"])],
+        plan_digest=one["plan_digest"])
+    with pytest.raises(MotherModelEvaluationError) as caught:
+        read_run_result(artifacts, _Task(), plan=one)
+    assert caught.value.code == "MOTHER_EVAL_RESULT_IDENTITY_MISMATCH"
+
+    # A missing frozen sample is refused.
+    artifacts = _Artifacts()
+    _publish_with_rows(artifacts, rows=[
+        dict(_row("mmes_a"), plan_digest=digest)], plan_digest=digest)
+    with pytest.raises(MotherModelEvaluationError) as caught:
+        read_run_result(artifacts, _Task(), plan=plan)
+    assert caught.value.code == "MOTHER_EVAL_RESULT_INCOMPLETE"
+
+
+def test_a_non_terminal_task_is_not_readable_as_a_formal_result():
+    artifacts = _Artifacts()
+    _publish_with_rows(artifacts, rows=[_row("mmes_a")])
+    for status in ("RUNNING", "QUEUED", "CANCEL_REQUESTED"):
+        with pytest.raises(MotherModelEvaluationError) as caught:
+            read_run_result(artifacts, _Task(status=status))
+        assert caught.value.code == "MOTHER_EVAL_RESULT_IDENTITY_MISMATCH"
+
+
+def test_a_row_from_another_attempt_or_plan_is_refused():
+    artifacts = _Artifacts()
+    _publish_with_rows(artifacts, rows=[_row("mmes_a", attempt=5)])
+    with pytest.raises(MotherModelEvaluationError) as caught:
+        read_run_result(artifacts, _Task())
+    assert caught.value.code == "MOTHER_EVAL_RESULT_ATTEMPT_MISMATCH"
+
+    artifacts = _Artifacts()
+    _publish_with_rows(artifacts, rows=[_row("mmes_a", plan="other")])
+    with pytest.raises(MotherModelEvaluationError) as caught:
+        read_run_result(artifacts, _Task())
+    assert caught.value.code == "MOTHER_EVAL_RESULT_IDENTITY_MISMATCH"

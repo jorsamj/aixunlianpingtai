@@ -130,13 +130,29 @@ def create_mother_model_evaluation_router(
         """The one formal result view of a run (committed manifest first)."""
         from .mother_model_evaluation_results import read_run_result
 
-        plan = (batch.get("plans") or {}).get(str(run.get("task_id")))
+        artifacts = shared_task_artifacts()
         task = _run_task(run)
+        task_id = str(run.get("task_id") or "")
+        # The Task's own frozen payload is authoritative; the batch projection is
+        # only a fallback for callers whose task payload cannot be read.
+        plan = None
+        payload_ref = str(getattr(task, "payload_ref", "") or "")
+        if payload_ref:
+            candidate = artifacts.read_json(task_id, payload_ref, default=None)
+            if isinstance(candidate, dict) and candidate:
+                plan = candidate
+        if plan is None:
+            fallback = (batch.get("plans") or {}).get(task_id)
+            if isinstance(fallback, dict) and fallback:
+                plan = fallback
         snapshot = read_run_result(
-            shared_task_artifacts(), task,
-            plan=plan if isinstance(plan, dict) else None,
+            artifacts, task, plan=plan if isinstance(plan, dict) else None,
             project_id=str(batch.get("project_id") or ""))
-        if not snapshot.get("published"):
+        if not snapshot.get("published") and not str(
+                getattr(task, "result_ref", "") or ""):
+            # Only a task that never committed a formal result may be read through
+            # the pre-contract root files, and that view is always marked legacy.
+            # A task with a committed-but-invalid result never falls back here.
             legacy = _legacy_snapshot(run)
             if legacy["published"]:
                 return legacy
@@ -958,7 +974,17 @@ def create_mother_model_evaluation_router(
         record = (batch.get("metric_reports") or {}).get(str(report_id))
         if not record:
             raise _refuse("MOTHER_EVAL_REPORT_NOT_FOUND", "指标报告不存在", 404)
-        return {"ok": True, "report": record}
+        stored = dict(record)
+        declared = str(stored.pop("report_digest", "") or "")
+        if stored.get("evidence_status") == "legacy_unverified":
+            # Historic reports predate the digest contract; they stay readable but
+            # are never presented as new formal evidence.
+            return {"ok": True, "report": {**stored, "report_digest": declared,
+                                           "evidence_status": "legacy_unverified"}}
+        if not declared or _snapshot_digest(stored) != declared:
+            raise _refuse("MOTHER_EVAL_REPORT_DIGEST_MISMATCH",
+                          "指标报告摘要不一致，报告可能被修改", 409)
+        return {"ok": True, "report": {**stored, "report_digest": declared}}
 
     # -- cancellation -----------------------------------------------------
     @router.post(f"{prefix}/{{batch_id}}/cancel")

@@ -72,10 +72,17 @@ def read_run_result(artifacts, task, *, plan: Mapping[str, Any] | None = None,
         _fail(EVIDENCE_IDENTITY, "该任务不是母模型评测任务", 409)
     if task_project and expected_project and task_project != expected_project:
         _fail(EVIDENCE_IDENTITY, "评测任务不属于当前项目", 409)
+    status = str(getattr(_task_value(task, "status"), "value",
+                         _task_value(task, "status")) or "").upper()
     reference = str(_task_value(task, "result_ref") or "")
     if not reference:
         return {"published": False, "legacy": False, "result": {}, "shards": [],
-                "items": [], "reference": ""}
+                "items": [], "reference": "", "task_status": status}
+    if status not in {"SUCCEEDED", "PARTIAL_SUCCESS", "FAILED"}:
+        # A committed reference on a non-terminal task is not a readable formal
+        # result yet; the task owner still owns publication.
+        _fail(EVIDENCE_IDENTITY,
+              "评测任务尚未进入正式终态，不能读取为正式结果")
     result = artifacts.read_json(task_id, reference, default=None)
     if not isinstance(result, dict) or not result:
         _fail(EVIDENCE_MISSING, "评测结果未正式提交或无法读取")
@@ -90,6 +97,7 @@ def read_run_result(artifacts, task, *, plan: Mapping[str, Any] | None = None,
                   is not None else -1)
     if attempt < 0:
         _fail(EVIDENCE_ATTEMPT, "评测结果没有绑定执行尝试")
+    frozen_samples: dict[str, str] = {}
     if plan is not None:
         verified_plan = verify_run_plan(plan)
         if str(result.get("plan_digest") or "") != str(
@@ -98,6 +106,10 @@ def read_run_result(artifacts, task, *, plan: Mapping[str, Any] | None = None,
         if str((result.get("model") or {}).get("sha256") or "") != str(
                 (verified_plan.get("model") or {}).get("sha256") or ""):
             _fail(EVIDENCE_IDENTITY, "评测结果的模型身份与冻结计划不一致")
+        if str(result.get("batch_id") or "") != str(verified_plan.get("batch_id") or ""):
+            _fail(EVIDENCE_IDENTITY, "评测结果的批次与冻结计划不一致")
+        frozen_samples = {str(row.get("sample_id")): str(row.get("sha256") or "")
+                          for row in verified_plan.get("samples") or ()}
     raw_shards = [item for item in result.get("shards") or () if isinstance(item, Mapping)]
     if not raw_shards or len(raw_shards) > MAX_SHARDS:
         _fail(EVIDENCE_INCOMPLETE, "评测结果分片清单无效")
@@ -132,8 +144,29 @@ def read_run_result(artifacts, task, *, plan: Mapping[str, Any] | None = None,
             if sample_id in seen:
                 _fail(EVIDENCE_DUPLICATE, "评测结果包含重复样本")
             seen.add(sample_id)
+            if int(row.get("execution_attempt") if row.get("execution_attempt")
+                   is not None else attempt) != attempt:
+                _fail(EVIDENCE_ATTEMPT, "评测结果条目属于其他执行尝试")
+            if str(row.get("plan_digest") or result.get("plan_digest") or "") != str(
+                    result.get("plan_digest") or ""):
+                _fail(EVIDENCE_IDENTITY, "评测结果条目的计划摘要不一致")
+            if frozen_samples:
+                if sample_id not in frozen_samples:
+                    _fail(EVIDENCE_INCOMPLETE, "评测结果包含冻结计划之外的样本")
+                if str(row.get("image_sha256") or "") != frozen_samples[sample_id]:
+                    _fail(EVIDENCE_IDENTITY, "评测结果条目的图片身份与冻结素材不一致")
+            model_sha = str((result.get("model") or {}).get("sha256") or "")
+            if model_sha and str(row.get("model_sha256") or "") != model_sha:
+                _fail(EVIDENCE_IDENTITY, "评测结果条目的模型身份与本次执行不一致")
+            if str(row.get("status")) not in {"succeeded", "failed"}:
+                _fail(EVIDENCE_INCOMPLETE, "评测结果条目状态不是正式允许值")
             items.append(row)
         expected_offset += len(page)
+    if frozen_samples:
+        missing = set(frozen_samples) - seen
+        if missing:
+            _fail(EVIDENCE_INCOMPLETE,
+                  f"评测结果缺少冻结样本：{len(missing)} 个")
     declared_count = int(result.get("sample_count") or len(items))
     if declared_count != len(items):
         _fail(EVIDENCE_INCOMPLETE, "评测结果样本数与分片内容不一致")
