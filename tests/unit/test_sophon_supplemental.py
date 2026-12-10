@@ -103,6 +103,11 @@ def test_official_replay_rejects_omitted_tensor(tmp_path):
         sophon_numeric.read_official_comparison(report, {"score", "other"})
 
 
+def test_simulator_cannot_pass_with_only_one_of_two_final_outputs():
+    with pytest.raises(ValueError, match="aux"):
+        sophon_numeric.bind_final_outputs(["detection", "aux"], ["detection_Concat_f32"])
+
+
 @pytest.mark.parametrize("mode", ["candidate", "unexpected_failure", "unrelated_exit", "changed_onnx",
                                   "unsupported_layout", "simulation_timeout", "simulation_unverified",
                                   "simulation_pass", "simulation_bad_tensor", "ordinary_split"])
@@ -211,11 +216,15 @@ def test_transform_failure_replay_and_candidate_boundary(tmp_path, monkeypatch, 
     assert not (tmp_path / "sophon_validation.json").exists()
     if mode in {"candidate", "simulation_pass"}:
         assert raised.value.code == "SOPHON_SUPPLEMENTAL_CANDIDATE"
-        assert actions == ["top"] * 4 + ["deploy"] + (["simulate"] if split else [])
+        assert actions == ["top"] * 4 + ["deploy"] + (["simulate"] * 5 if split else [])
         evidence = json.loads((tmp_path / "sophon_top_supplemental.json").read_text(encoding="utf-8"))
         assert evidence["official_transform_status"] == "FAILED"
         assert len(evidence["samples"]) == 5
         assert (tmp_path / "sophon_candidate.json").is_file()
+        if split:
+            fp16 = json.loads((tmp_path / "sophon_fp16_source_comparison.json").read_text(encoding="utf-8"))
+            assert fp16["policy"] == sophon_numeric.FP16_POLICY
+            assert len(fp16["samples"]) == 5
     elif mode in {"simulation_timeout", "simulation_unverified"}:
         assert raised.value.code == "SOPHON_BMODEL_SIMULATION_TIMEOUT"
         assert actions == ["top"] * 4 + ["deploy", "simulate"]

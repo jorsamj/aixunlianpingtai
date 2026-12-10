@@ -763,12 +763,13 @@ def verify_sophon_top_failure(error, *, onnx, onnx_identity, mlir, name, baselin
             "samples": samples}
 
 
-def compare_sophon_simulation(simulator_output, tpu_output, *, command):
+def compare_sophon_simulation(simulator_output, tpu_output, *, command, required_outputs):
     import numpy as np
-    from platform_core.deployment.sophon_numeric import read_official_comparison
+    from platform_core.deployment.sophon_numeric import bind_final_outputs, read_official_comparison
 
     with np.load(simulator_output, allow_pickle=False) as actual, np.load(tpu_output, allow_pickle=False) as reference:
         output_names = set(actual.files)
+        bind_final_outputs(required_outputs, actual.files)
         if not output_names or not output_names <= set(reference.files) or any(
             actual[key].shape != reference[key].shape or not actual[key].size
             or actual[key].dtype.kind not in "fiub" or reference[key].dtype.kind not in "fiub"
@@ -786,6 +787,48 @@ def compare_sophon_simulation(simulator_output, tpu_output, *, command):
     if read_official_comparison(report, output_names) != set():
         raise ValueError("BMODEL 官方数值比较未通过")
     return file_record(report)
+
+
+def verify_sophon_fp16_candidate(onnx, model, supplemental, *, run_sample):
+    import numpy as np
+    from platform_core.deployment import sophon_numeric as numeric
+
+    top_contract = supplemental["contract"]
+    session, contract = numeric.detector_contract(
+        onnx, labels=top_contract["labels"], preprocessing=top_contract["input"],
+        shape=top_contract["input_shape"],
+    )
+    if contract != top_contract or file_record(onnx) != supplemental["identity"]["onnx"]:
+        raise ValueError("FP16 验证无法复核源 ONNX 或检测合同")
+    artifact = file_record(model)
+    output_name = contract["output_name"]
+    input_name = contract["input_name"]
+    rows = []
+    for sample in supplemental["samples"]:
+        input_path = model.parent / sample["input"]["name"]
+        if file_record(input_path) != sample["input"]:
+            raise ValueError("FP16 验证输入摘要与 TOP 证据不一致")
+        with np.load(input_path, allow_pickle=False) as input_data:
+            value = input_data[input_name]
+            if (input_data.files != [input_name] or list(value.shape) != contract["input_shape"]
+                    or value.dtype != np.float32 or not np.isfinite(value).all()
+                    or value.min() < 0 or value.max() > 1):
+                raise ValueError("FP16 验证输入与源 RGB 张量合同不一致")
+        reference = session.run([output_name], {input_name: value})[0]
+        output_file = run_sample(sample["id"], input_path)
+        with np.load(output_file, allow_pickle=False) as outputs:
+            key = numeric.bind_final_outputs([output_name], outputs.files)[output_name]
+            metrics = numeric.compare_detector_outputs(
+                reference, outputs[key], class_count=len(contract["labels"]),
+                input_extent=max(contract["input_shape"][-2:]), fp16=True,
+            )
+        if (file_record(input_path) != sample["input"] or file_record(model) != artifact
+                or file_record(onnx) != supplemental["identity"]["onnx"]):
+            raise ValueError("FP16 验证执行期间输入、BMODEL 或源 ONNX 发生变化")
+        rows.append({"id": sample["id"], "input": sample["input"], "output": file_record(output_file),
+                     "output_binding": {output_name: key}, "metrics": metrics})
+    return {"policy": numeric.FP16_POLICY, "scope": "SYNTHETIC_ONLY", "artifact": artifact,
+            "source_onnx": supplemental["identity"]["onnx"], "contract": contract, "samples": rows}
 
 
 def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Dict[str, Any], calibration_dir: Optional[Path], log_file: Path, *, verified_toolchain: Dict[str, Any] | None = None, verified_detect_labels=(), source_identity=None, stage_update=None) -> Path:
@@ -813,6 +856,8 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
     candidate_evidence.unlink(missing_ok=True)
     supplemental_path = out_dir / "sophon_top_supplemental.json"
     supplemental_path.unlink(missing_ok=True)
+    fp16_evidence_path = out_dir / "sophon_fp16_source_comparison.json"
+    fp16_evidence_path.unlink(missing_ok=True)
     supplemental = None
     timeout = max(1, min(int(params.get("timeout") or 3600), 14400))
     reference_supported = environment.get("reference_supported") is True
@@ -909,6 +954,7 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
             "input": file_record(reference_input) if reference_input is not None else None,
             "preprocessing": params["preprocessing"], "input_shape": [1, 3, height, width],
             "supplemental": file_record(supplemental_path) if supplemental else None,
+            "fp16_source_comparison": file_record(fp16_evidence_path) if fp16_evidence_path.exists() else None,
         })
 
     try:
@@ -962,8 +1008,11 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
             raise ConversionError("SOPHON_BMODEL_SIMULATION_FAILED", "BMODEL 模拟推理阶段失败",
                                   solution="请检查 SDK 模拟器日志。") from error
         try:
+            import onnx as onnx_model
+            graph = onnx_model.load(str(onnx), load_external_data=False).graph
             report = compare_sophon_simulation(
-                model_output, tpu_output, command=lambda *args, **kwargs: stage_command(
+                model_output, tpu_output, required_outputs=[output.name for output in graph.output],
+                command=lambda *args, **kwargs: stage_command(
                     *args, **kwargs, deadline=min(timeout, 300)),
             )
             if (file_record(model) != artifact or file_record(tpu_output) != tpu_identity
@@ -975,8 +1024,33 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
         split_evidence = {"tpu_reference": tpu_identity, "simulation_output": file_record(model_output),
                           "comparison_report": report}
     if supplemental:
-        record_candidate("NOT_VERIFIED_AGAINST_SOURCE_ONNX", artifact, info, official_deploy_status="PASSED",
+        if split_evidence and params["precision"] == "fp16":
+            def run_fp16_sample(sample_id, input_file):
+                if sample_id == "rgb-gradient":
+                    return model_output
+                output_file = out_dir / f"sophon_fp16_{sample_id}.npz"
+                output_file.unlink(missing_ok=True)
+                stage_command("model_runner", "--input", str(input_file), "--model", str(model),
+                              "--output", str(output_file), deadline=min(timeout, 1200),
+                              stage=f"Sophon FP16 源 ONNX 对照 {sample_id}")
+                return output_file
+
+            try:
+                evidence = verify_sophon_fp16_candidate(onnx, model, supplemental, run_sample=run_fp16_sample)
+                write_json_atomic(fp16_evidence_path, evidence)
+            except Exception as error:
+                append_log(log_file, f"FP16 源 ONNX 独立数值对照未通过：{error}")
+                if isinstance(error, ConversionCommandTimeout) and error.scope_stopped:
+                    record_candidate("SIMULATION_TIMEOUT", artifact, info,
+                                     tpu_reference=split_evidence["tpu_reference"], official_deploy_status="PASSED")
+                raise ConversionError("SOPHON_FP16_SOURCE_COMPARISON_FAILED", "FP16 BMODEL 与源 ONNX 独立对照未通过",
+                                      solution="检查合成输入对照日志和正式输出合同。") from error
+        record_candidate("PASSED_SYNTHETIC_SOURCE_COMPARISON" if fp16_evidence_path.is_file()
+                         else "NOT_VERIFIED_AGAINST_SOURCE_ONNX", artifact, info, official_deploy_status="PASSED",
                          tpu_reference=split_evidence["tpu_reference"] if split_evidence else None)
+        if fp16_evidence_path.is_file():
+            raise ConversionError("SOPHON_SUPPLEMENTAL_CANDIDATE", "BMODEL 候选已通过源 ONNX 合成输入对照，尚未正式登记",
+                                  solution="保留原始官方失败和合成输入对照证据，候选仍需经正式验证和登记入口。")
         raise ConversionError("SOPHON_SUPPLEMENTAL_CANDIDATE", "TOP MLIR 补充验证通过，BMODEL 候选仍需独立数值验证",
                               solution="保留候选证据，完成绑定源 ONNX 的独立 BMODEL 数值验证后方可登记。")
     write_json(out_dir / "sophon_validation.json", {

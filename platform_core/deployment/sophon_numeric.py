@@ -12,6 +12,7 @@ from platform_core.deployment.numeric_consistency import (
 
 
 POLICY = "sophon-top-detect-v1"
+FP16_POLICY = "sophon-fp16-detect-synthetic-v1"
 THRESHOLDS = (0.01, 0.05, 0.1, 0.2, 0.25, 0.3, 0.5, 0.7)
 # Below one quarter of the minimum normal FP16 value. The near-zero error
 # budget is four FP16 subnormal steps. These are TOP diagnostic bounds only.
@@ -19,7 +20,7 @@ NEAR_ZERO = 2 ** -16
 NEAR_ZERO_ERROR = 2 ** -22
 
 
-def compare_detector_outputs(reference, converted, *, class_count, input_extent):
+def compare_detector_outputs(reference, converted, *, class_count, input_extent, fp16=False):
     import numpy as np
 
     if (reference.dtype != np.float32 or converted.dtype != np.float32
@@ -45,6 +46,13 @@ def compare_detector_outputs(reference, converted, *, class_count, input_extent)
     scores["near_zero"] = max(float(scores_a.max()), float(scores_b.max())) <= NEAR_ZERO
     coordinate_budget = float(32 * np.finfo(np.float32).eps * input_extent)
     score_budget = NEAR_ZERO_ERROR if scores["near_zero"] else 2 ** -12
+    if fp16:
+        # Four half-precision roundoffs at input extent, and four at unit
+        # probability scale. The detection gates below still reject any
+        # threshold crossing, class change, or unmatched box.
+        unit_roundoff = float(np.finfo(np.float16).eps) / 2
+        coordinate_budget = 4 * unit_roundoff * input_extent
+        score_budget = NEAR_ZERO_ERROR if scores["near_zero"] else 4 * unit_roundoff
     if coordinates["max_abs_error"] > coordinate_budget:
         raise ValueError("TOP 坐标绝对误差超过输入像素尺度预算")
     active_a, active_b = scores_a.max(axis=1), scores_b.max(axis=1)
@@ -66,6 +74,21 @@ def compare_detector_outputs(reference, converted, *, class_count, input_extent)
         raise ValueError("TOP 类别概率绝对误差超过对应预算")
     return {"coordinates": coordinates, "scores": scores, "thresholds": comparisons,
             "coordinate_budget": coordinate_budget, "score_budget": score_budget}
+
+
+def bind_final_outputs(required, actual):
+    """Resolve only ONNX output names and the audited SDK's output suffixes."""
+    names = set(actual)
+    bound = {}
+    for name in required:
+        aliases = {name, name + "_f32", name + "_Concat", name + "_Concat_f32"}
+        matches = names & aliases
+        if len(matches) != 1:
+            raise ValueError(f"BMODEL 最终输出缺失或不唯一：{name}")
+        bound[name] = matches.pop()
+    if not bound or len(bound) != len(required) or set(bound.values()) != names:
+        raise ValueError("BMODEL 最终输出集合与源 ONNX 合同不一致")
+    return bound
 
 
 def read_official_comparison(path, expected_keys):
