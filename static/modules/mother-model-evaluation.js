@@ -12,6 +12,14 @@ const state = {
   batch: null,
   runId: '',
   sampleIndex: 0,
+  samplePage: 1,
+  pageSize: 60,
+  total: 0,
+  offset: 0,
+  hasNext: false,
+  hasPrevious: false,
+  confidence: 0.25,
+  iou: 0.45,
   samples: [],
   reviews: {},
   files: [],
@@ -118,7 +126,13 @@ function newHtml() {
     <section><h4>2. 母模型</h4>${models}</section>
     <section><h4>3. 推理参数</h4>
       <label>输入尺寸
-        <select data-mmeval-imgsz>
+        <label class="mmeval-field">置信度
+      <input type="number" data-mmeval-confidence min="0.01" max="0.99" step="0.01"
+        value="${Number(state.confidence) || 0.25}"></label>
+    <label class="mmeval-field">NMS IoU
+      <input type="number" data-mmeval-iou min="0.1" max="0.95" step="0.05"
+        value="${Number(state.iou) || 0.45}"></label>
+    <select data-mmeval-imgsz>
           ${[320, 480, 640, 800, 960, 1280].map(size => `<option value="${size}"
             ${Number(state.imgsz) === size ? 'selected' : ''}>${size}</option>`).join('')}
         </select>
@@ -188,7 +202,9 @@ function sampleHtml() {
   const run = (state.batch?.runs || []).find(item => item.run_id === state.runId);
   const sample = (state.batch?.samples || []).find(item => item.sample_id === row.sample_id) || {};
   const review = row.review || {};
-  const boxes = (row.detections || []).map(box => `
+  const viewing = Number(state.confidence) || 0;
+  const boxes = (row.detections || []).filter(box =>
+    Number(box.confidence || 0) >= viewing).map(box => `
     <li><b>${esc(box.class_name || ('class ' + box.class_id))}</b>
       <span>${(Number(box.confidence) * 100).toFixed(1)}%</span>
       <code>${(box.xyxy || []).map(value => Math.round(value)).join(', ')}</code></li>`).join('');
@@ -233,8 +249,9 @@ function sampleHtml() {
       <p class="mmeval-hint">当前 GT：${esc(gtStateText())} ·
         已绘制 ${state.pendingGt.length} 个框（仅用户确认后成为正式 GT，模型预测不会被自动采纳）。</p>
       <div class="mmeval-nav">
-        <button class="btn mini" data-mmeval-prev ${state.sampleIndex <= 0 ? 'disabled' : ''}>上一张</button>
-        <span>${state.sampleIndex + 1} / ${state.samples.length}</span>
+        <button class="btn mini" data-mmeval-prev ${state.sampleIndex <= 0
+      && !state.hasPrevious ? 'disabled' : ''}>上一张</button>
+        <span>${(state.offset || 0) + state.sampleIndex + 1} / ${state.total || state.samples.length}</span>
         <button class="btn mini" data-mmeval-next
           ${state.sampleIndex >= state.samples.length - 1 ? 'disabled' : ''}>下一张</button>
         <button class="btn mini" data-mmeval-fullscreen>全屏</button>
@@ -416,13 +433,48 @@ async function openBatch(batchId) {
 async function loadSamples() {
   if (!state.batch || !state.runId) return;
   const id = ++state.requestId;
+  const size = Number(state.pageSize) || 60;
+  const page = Math.max(1, Number(state.samplePage) || 1);
   const body = await api(API(projectId(),
-    `/${encodeURIComponent(state.batch.batch_id)}/runs/${encodeURIComponent(state.runId)}/samples?page=1&page_size=60`));
+    `/${encodeURIComponent(state.batch.batch_id)}/runs/${encodeURIComponent(state.runId)}`
+    + `/samples?page=${page}&page_size=${size}`));
   if (id !== state.requestId) return;
   state.samples = body.items || [];
-  state.sampleIndex = Math.min(state.sampleIndex, Math.max(0, state.samples.length - 1));
+  state.total = Number(body.total || 0);
+  state.offset = Number(body.offset || 0);
+  state.hasNext = Boolean(body.has_next);
+  state.hasPrevious = Boolean(body.has_previous);
+  state.pageSize = Number(body.page_size || size);
+  state.samplePage = Number(body.page || page);
+  if (state.sampleIndex >= state.samples.length) {
+    state.sampleIndex = Math.max(0, state.samples.length - 1);
+  }
   loadGtForSample();
   render();
+}
+
+/** Move one image forward/backward, crossing pages when needed. */
+async function stepSample(delta) {
+  const next = state.sampleIndex + delta;
+  if (next >= 0 && next < state.samples.length) {
+    state.sampleIndex = next;
+    loadGtForSample();
+    render();
+    return;
+  }
+  if (delta > 0 && state.hasNext) {
+    state.samplePage = (state.samplePage || 1) + 1;
+    state.sampleIndex = 0;
+    await loadSamples();
+    return;
+  }
+  if (delta < 0 && state.hasPrevious) {
+    state.samplePage = Math.max(1, (state.samplePage || 1) - 1);
+    await loadSamples();
+    state.sampleIndex = Math.max(0, state.samples.length - 1);
+    loadGtForSample();
+    render();
+  }
 }
 
 function schedulePoll() {
@@ -631,7 +683,9 @@ async function createEvaluation() {
       `/datasets/${encodeURIComponent(datasetId)}/samples`), {method: 'POST', body: form});
     const samples = uploaded.accepted || [];
     if (!samples.length) throw new Error('没有任何图片通过校验');
-    const runs = [...state.selected].map(assetId => ({asset_id: assetId, imgsz: Number(state.imgsz)}));
+    const runs = [...state.selected].map(assetId => ({
+      asset_id: assetId, imgsz: Number(state.imgsz),
+      confidence: Number(state.confidence), iou: Number(state.iou)}));
     const created = await api(API(projectId(), ''), {
       method: 'POST',
       body: JSON.stringify({name: `母模型评测 ${new Date().toLocaleString()}`,
@@ -776,15 +830,11 @@ async function onClick(event) {
   }
   if (target.closest('[data-mmeval-create]')) { await createEvaluation(); return; }
   if (target.closest('[data-mmeval-prev]')) {
-    state.sampleIndex = Math.max(0, state.sampleIndex - 1);
-    loadGtForSample();
-    render();
+    await stepSample(-1);
     return;
   }
   if (target.closest('[data-mmeval-next]')) {
-    state.sampleIndex = Math.min(state.samples.length - 1, state.sampleIndex + 1);
-    loadGtForSample();
-    render();
+    await stepSample(1);
     return;
   }
   const review = target.closest('[data-mmeval-review]');
@@ -929,6 +979,13 @@ function onChange(event) {
     return;
   }
   if (target.matches('[data-mmeval-categories]')) { state.categories = target.value; }
+  if (target.matches('[data-mmeval-confidence]')) {
+    state.confidence = Math.min(0.99, Math.max(0.01, Number(target.value) || 0.25));
+    render();
+  }
+  if (target.matches('[data-mmeval-iou]')) {
+    state.iou = Math.min(0.95, Math.max(0.1, Number(target.value) || 0.45));
+  }
 }
 
 window.MotherModelEvaluationRuntime = {open, close, deactivate: close,

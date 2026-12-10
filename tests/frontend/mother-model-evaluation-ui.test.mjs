@@ -75,3 +75,26 @@ test('history reports are read through GET only and never recomputed', () => {
   assert.doesNotMatch(body, /method: 'POST'/);
   assert.match(body, /metric-reports\//);
 });
+
+test('the viewer pages through every result of a run', () => {
+  // The old loader always asked for page 1 of 60, so images after the first page
+  // were unreachable. The loader now consumes the real paging contract.
+  assert.doesNotMatch(module, /samples\?page=1&page_size=60/);
+  assert.match(module, /samples\?page=\$\{page\}&page_size=\$\{size\}/);
+  assert.match(module, /body\.has_next|state\.hasNext/);
+  assert.match(module, /body\.has_previous|state\.hasPrevious/);
+  assert.match(module, /async function stepSample\(delta\)/);
+  // The counter shows the position inside the whole run, not inside the page.
+  assert.match(module, /state\.offset \|\| 0\) \+ state\.sampleIndex \+ 1/);
+});
+
+test('the viewer filters by the user threshold, not by the metric threshold', () => {
+  // The worker stores predictions down to the AP confidence (0.001); showing them all
+  // would flood the viewer with false positives.
+  assert.match(module, /Number\(box\.confidence \|\| 0\) >= viewing/);
+  assert.match(module, /data-mmeval-confidence/);
+  assert.match(module, /data-mmeval-iou/);
+  // The chosen parameters travel with the create request.
+  assert.match(module, /confidence: Number\(state\.confidence\)/);
+  assert.match(module, /iou: Number\(state\.iou\)/);
+});
