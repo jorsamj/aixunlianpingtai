@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import uuid
 import io
 
 import pytest
@@ -963,12 +964,24 @@ def test_retry_requires_a_terminal_failed_run_and_is_idempotent(client, seeded_p
 
     # Missing key is refused.
     repository = platform.shared_task_repository()
-    lease = repository.claim_next("retry-worker",
-                                  (TaskKind.MOTHER_MODEL_EVALUATION,),
-                                  {"mother-eval.infer"})
-    assert lease is not None
-    repository.finish(lease.task.task_id, lease.lease_token, TaskStatus.FAILED,
-                      error="injected inference failure")
+
+    def finish_run_as_failed(target_task_id: str) -> None:
+        """Claim until the target task is claimed, failing the target on purpose."""
+        for attempt in range(40):
+            lease = repository.claim_next(
+                f"retry-worker-{uuid.uuid4().hex[:8]}",
+                (TaskKind.MOTHER_MODEL_EVALUATION,), {"mother-eval.infer"})
+            assert lease is not None, "the evaluation task must be claimable"
+            if lease.task.task_id == target_task_id:
+                repository.finish(target_task_id, lease.lease_token, TaskStatus.FAILED,
+                                  error="injected inference failure")
+                return
+            # Another suite's queued task: retire it without a result.
+            repository.finish(lease.task.task_id, lease.lease_token, TaskStatus.FAILED,
+                              error="unrelated queued evaluation")
+        raise AssertionError("target task was never claimed")
+
+    finish_run_as_failed(run["task_id"])
     no_key = client.post(base, json={})
     assert no_key.status_code == 422
     assert no_key.json()["code"] == "MOTHER_EVAL_IDEMPOTENCY_KEY_REQUIRED"
@@ -994,12 +1007,20 @@ def test_retry_requires_a_terminal_failed_run_and_is_idempotent(client, seeded_p
                 if row.get("retry_of") == run["run_id"]]) == 1
 
     # A successful run can never be retried through this endpoint.
-    other_lease = repository.claim_next("retry-worker-2",
-                                        (TaskKind.MOTHER_MODEL_EVALUATION,),
-                                        {"mother-eval.infer"})
-    assert other_lease is not None and other_lease.task.task_id == new_task_id
-    repository.finish(new_task_id, other_lease.lease_token, TaskStatus.SUCCEEDED,
-                      result_ref="attempt-1/result.json")
+    for attempt in range(40):
+        other_lease = repository.claim_next(
+            f"retry-worker-{uuid.uuid4().hex[:8]}",
+            (TaskKind.MOTHER_MODEL_EVALUATION,), {"mother-eval.infer"})
+        assert other_lease is not None, "the retried task must be claimable"
+        if other_lease.task.task_id == new_task_id:
+            repository.finish(new_task_id, other_lease.lease_token,
+                              TaskStatus.SUCCEEDED,
+                              result_ref=f"attempt-{other_lease.task.attempt}/result.json")
+            break
+        repository.finish(other_lease.task.task_id, other_lease.lease_token,
+                          TaskStatus.FAILED, error="unrelated queued evaluation")
+    else:
+        raise AssertionError("the retried task was never claimed")
     done = client.post(
         f"/api/v62/projects/{project_id}/mother-model-evaluations/"
         f"{batch['batch_id']}/runs/{new_task_id}/retry",
