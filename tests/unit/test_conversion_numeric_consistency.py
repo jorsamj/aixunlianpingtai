@@ -158,7 +158,8 @@ def test_sophon_simulation_without_configured_vendor_sdk_is_unavailable():
     from platform_core.deployment.numeric_consistency import _simulate_bmodel
 
     with pytest.raises(RuntimeError, match="Sophon SDK"):
-        _simulate_bmodel(np.ones((1, 3, 32, 32), dtype=np.float32), "images", __import__("pathlib").Path("fake.bmodel"), "")
+        _simulate_bmodel(np.ones((1, 3, 32, 32), dtype=np.float32), "images", __import__("pathlib").Path("fake.bmodel"), "",
+                         output_name="predictions")
 
 
 def test_missing_expected_bmodel_is_unavailable_without_hiding_pt_onnx_result(tmp_path, monkeypatch):
@@ -279,8 +280,12 @@ def test_sophon_adapter_reads_only_actual_offline_runner_output(monkeypatch):
         return SimpleNamespace(returncode=0, stderr="", stdout="")
 
     monkeypatch.setattr(numeric.subprocess, "run", fake_runner)
-    observed = numeric._simulate_bmodel(np.ones((1, 3, 32, 32), dtype=np.float32), "images", __import__("pathlib").Path("model.bmodel"), "/sdk/bin/python")
+    tensor = np.ones((1, 3, 32, 32), dtype=np.float32)
+    model = __import__("pathlib").Path("model.bmodel")
+    observed = numeric._simulate_bmodel(tensor, "images", model, "/sdk/bin/python", output_name="predictions")
     np.testing.assert_array_equal(observed, np.ones((1, 5), dtype=np.float32))
+    with pytest.raises(ValueError, match="other"):
+        numeric._simulate_bmodel(tensor, "images", model, "/sdk/bin/python", output_name="other")
 
 
 def test_recovered_successful_verification_reuses_durable_result(tmp_path):

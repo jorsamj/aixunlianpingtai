@@ -263,6 +263,11 @@ test('hard sample action queues one canonical annotation task without pretending
     window.openVersionEvaluation429('a-mine','v-mine');
   });
   await page.getByRole('dialog',{name:'独立评测'}).getByRole('button',{name:'挖掘已有未标注素材'}).click();
+  const picker=page.locator('#hardSamplePicker');
+  await expect(picker).toBeVisible();
+  await expect(picker.locator('[data-hs-id]')).toHaveCount(2);
+  await picker.getByRole('button',{name:'全选本页',exact:true}).click();
+  await picker.getByRole('button',{name:'开始挖掘所选素材',exact:true}).click();
   await expect.poll(()=>Boolean(posted)).toBe(true);
   expect(posted).toEqual({image_ids:['train-eligible-a','train-eligible-b'],source:'existing'});
 });

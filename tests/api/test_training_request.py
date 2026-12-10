@@ -2437,7 +2437,7 @@ def test_frozen_selection_start_reaches_real_prepare_freeze(client, seeded_proje
 
 
 def test_direct_selection_reference_runs_real_prepare_handler(
-    client, seeded_project, monkeypatch,
+    client, seeded_project, monkeypatch, isolated_training_runtime,
 ):
     """A server selection-reference alone reaches the real handler.run freeze."""
     import app as platform
@@ -2637,6 +2637,14 @@ def _run_full_input_freeze(client, seeded_project, monkeypatch, batch_size, *, u
     handler = TrainingPrepareHandler(platform.DATA_DIR)
     # Isolated test host: keep the real freeze/publish path, skip only base-model runtime loading.
     monkeypatch.setattr(handler, '_resolve_local_resources', lambda _context, _target, payload, *_args: payload)
+    # This contract is the real PostgreSQL material/GT freeze -> READY chain. The
+    # CI job has no Torch/Ultralytics training runtime, so the authoritative local
+    # environment probe is replaced here exactly like the pre-create probe; the
+    # environment gate itself has its own contract test.
+    import platform_core.training_runtime_check as runtime_owner
+    monkeypatch.setattr(
+        runtime_owner, 'verify_training_runtime', lambda *args, **kwargs: 'full-freeze-runtime-double',
+    )
     scheduler = Scheduler(
         repository, platform.shared_task_artifacts(), 'full-freeze-worker',
         {TaskKind.TRAINING_PREPARE: handler}, {'training.prepare'},
@@ -2705,7 +2713,7 @@ def _run_full_input_freeze(client, seeded_project, monkeypatch, batch_size, *, u
 
 @pytest.mark.parametrize('batch_size', [20_000, 30_000])
 def test_frozen_20000_http_parent_reaches_real_prepare_worker_reference_guard(
-    client, seeded_project, monkeypatch, batch_size,
+    client, seeded_project, monkeypatch, batch_size, isolated_training_runtime,
 ):
     """Control-plane scale: Real filtered HTTP freeze, durable parent and Worker guard, no GPU.
 
@@ -2866,7 +2874,7 @@ def test_full_input_freeze_scale_real_handler_run(client, seeded_project, monkey
 
 
 @pytest.mark.parametrize('batch_size', [20_000, 30_000])
-def test_sel_sqlite_multi_source_full_consumption(client, seeded_project, monkeypatch, batch_size, tmp_path):
+def test_sel_sqlite_multi_source_full_consumption(client, seeded_project, monkeypatch, batch_size, tmp_path, isolated_training_runtime):
     """Three-source SEL reference -> train/start -> real Scheduler/Prepare -> input freeze."""
     if os.environ.get('SEL_SQLITE_SCALE') != '1':
         pytest.skip('SEL SQLite 20k/30k requires SEL_SQLITE_SCALE=1 on GitHub CI')
@@ -3407,7 +3415,7 @@ def test_uat02_external_base_reaches_training_prepare(client, seeded_project, mo
         server.server_close()
         inventory.save_config(ModelArtifactConfigPayload(**previous_storage))
 
-def test_sel01b_derived_train_reference_reaches_real_prepare(client, seeded_project, monkeypatch, tmp_path):
+def test_sel01b_derived_train_reference_reaches_real_prepare(client, seeded_project, monkeypatch, tmp_path, isolated_training_runtime):
     """A derived seven-member selection reaches the real CPU prepare worker."""
     from uuid import uuid4
     import app as platform
@@ -3492,7 +3500,7 @@ def test_sel01b_derived_train_reference_reaches_real_prepare(client, seeded_proj
     assert train[-1] not in set(split['train_image_ids']) | set(split.get('validation_image_ids') or [])
 
 
-def test_sel02b_union_references_reach_real_prepare(client, seeded_project, monkeypatch, tmp_path):
+def test_sel02b_union_references_reach_real_prepare(client, seeded_project, monkeypatch, tmp_path, isolated_training_runtime):
     """Train and Test unions of ordinary plus pool negatives reach the real prepare worker."""
     from uuid import uuid4
 
@@ -3603,7 +3611,7 @@ def test_sel02b_union_references_reach_real_prepare(client, seeded_project, monk
 
 
 def test_sel03_multi_source_union_references_reach_real_prepare(
-    client, seeded_project, monkeypatch, tmp_path,
+    client, seeded_project, monkeypatch, tmp_path, isolated_training_runtime,
 ):
     """Independently frozen ordinary and pool sources are combined and consumed."""
     from uuid import uuid4
@@ -3751,7 +3759,7 @@ def test_sel03_multi_source_union_references_reach_real_prepare(
     assert test_negative['id'] not in train_members | set(split['test_image_ids'])
 
 def test_pool_negatives_materialize_as_train_only_backgrounds(
-    client, seeded_project, monkeypatch, tmp_path,
+    client, seeded_project, monkeypatch, tmp_path, isolated_training_runtime,
 ):
     """Public + algorithm pool negatives reach the real YOLO dataset as Train-only."""
     from uuid import uuid4
@@ -3938,7 +3946,7 @@ def test_a_historical_base_version_is_refused_at_creation(client, seeded_project
 
 
 def test_sel02b_cross_role_duplicate_content_is_rejected_for_union_references(
-    client, seeded_project, monkeypatch, tmp_path,
+    client, seeded_project, monkeypatch, tmp_path, isolated_training_runtime,
 ):
     """The existing prepare owner, not just ID intersection, rejects a hash duplicate."""
     from uuid import uuid4
@@ -4209,24 +4217,36 @@ def test_explicit_mother_mapping_freezes_mother_class_order_through_http_and_pre
     )
     assert incompatible.status_code == 409
     assert "母模型" in incompatible.text or "class_id" in incompatible.text
+    conflicting_task_id = "train_" + uuid4().hex[:24]
     conflicting = client.post(
         f"/api/v12/projects/{project_id}/train/start",
         json={
             **payload,
-            "task_id": "train_" + uuid4().hex[:24],
+            "task_id": conflicting_task_id,
             "base_label_mapping": [
                 {"source_class_id": 0, "source_name": "Fire", "target_code": "fire"},
                 {"source_class_id": 1, "source_name": "Smoke", "target_code": "fire"},
             ],
         },
     )
-    assert conflicting.status_code == 202, conflicting.text
-    try:
-        _freeze_admitted_training(platform, conflicting.json()["task"]["task_id"])
-    except Exception as error:
-        assert "映射" in str(error) or "label" in str(error).lower()
+    # A duplicate target is refused by the formal transfer plan before any
+    # dataset materialization; the durable admission may defer that refusal to
+    # the prepare phase, so both the coded error and a plain mapping message are
+    # accepted - what must never happen is a silent remap.
+    if conflicting.status_code == 202:
+        try:
+            _freeze_admitted_training(platform, conflicting.json()["task"]["task_id"])
+        except Exception as error:
+            assert (
+                "TRANSFER_PLAN_MAPPING_DUPLICATE_TARGET" in str(error)
+                or "映射" in str(error) or "label" in str(error).lower()
+            ), str(error)
+        else:
+            raise AssertionError(
+                "duplicate explicit mapping must fail before dataset materialization")
     else:
-        raise AssertionError("duplicate explicit mapping must fail before dataset materialization")
+        assert conflicting.status_code in {400, 409}, conflicting.text
+        assert platform.shared_task_repository().get(conflicting_task_id) is None
 
 
 def test_official_class_count_change_allows_three_class_advanced_order_through_http_prepare(client, seeded_project):
@@ -4288,3 +4308,460 @@ def test_official_class_count_change_allows_three_class_advanced_order_through_h
     assert [row["output_name"] for row in input_freeze["label_schema"]] == ["Water", "Fire", "Smoke"]
     assert input_freeze["label_contract"]["base_model_class_relation"] == "different_class_count"
     assert frozen["label_contract"]["model_class_order"] == ["water", "fire", "smoke"]
+
+def _claim_prepare_lease(platform, task_id: str):
+    """Claim the durable TRAINING_PREPARE child of one training task."""
+    from platform_core.task_runtime import TaskKind
+    repository = platform.shared_task_repository()
+    for _ in range(50):
+        lease = repository.claim_next(
+            "runtime-gate-probe", [TaskKind.TRAINING_PREPARE], {"training.prepare"},
+            admission=lambda database, candidate, *args: (
+                candidate["task_id"] == f"trainprep_{task_id}", "runtime gate probe",
+            ),
+        )
+        if lease is not None:
+            return lease
+    return None
+
+
+def test_background_create_defers_the_heavy_runtime_import_to_training_prepare(client, seeded_project, monkeypatch):
+    """A background create must not pay a cold Torch/Ultralytics import on the request thread."""
+    import app as platform
+    import platform_core.training_runtime_check as runtime_owner
+    from platform_core.remote_training_tasks import TrainingPrepareHandler
+
+    project_id, payload = _training_create_replay_fixture(client, seeded_project)
+    seen = {"synchronous_probe": 0, "heavy_import": 0}
+    monkeypatch.setattr(platform, "check_ultralytics_train_runtime",
+                        lambda *args, **kwargs: seen.__setitem__("synchronous_probe", seen["synchronous_probe"] + 1))
+
+    def heavy_import(*args, **kwargs):
+        seen["heavy_import"] += 1
+        raise runtime_owner.TrainingRuntimeUnavailable("训练环境不可用：probe 不应在受理线程执行")
+
+    monkeypatch.setattr(runtime_owner, "verify_training_runtime", heavy_import)
+
+    started = client.post(f"/api/v12/projects/{project_id}/train/start", json={
+        **payload, "task_id": platform._new_training_task_id(),
+        "admission_mode": "background", "review_all_training_backgrounds": True,
+    })
+    assert started.status_code == 202, started.text
+    task_id = started.json()["task"]["task_id"]
+    # 1. Admission returned 202 without running the heavyweight import.
+    assert seen["heavy_import"] == 0 and seen["synchronous_probe"] == 0
+    # 2. The durable parent and its prepare child are real persisted tasks.
+    from platform_core.task_runtime import TaskKind, TaskStatus, WorkerContext
+    repository = platform.shared_task_repository()
+    parent = repository.get(task_id)
+    assert parent is not None and parent.kind is TaskKind.TRAINING
+    assert parent.stage == "training_input_pending"
+    assert parent.required_capabilities == ("training.input.ready",)
+    prep = repository.get(f"trainprep_{task_id}")
+    assert prep is not None and prep.kind is TaskKind.TRAINING_PREPARE
+
+    # 3. A training worker cannot claim the parent before preparation succeeds.
+    #    Scope the attempt to this task: the shared test repository may still hold
+    #    other queued trainings, and the capability rule is what must refuse this one.
+    assert repository.claim_next(
+        "gpu-worker", [TaskKind.TRAINING], {"training.ultralytics"},
+        admission=lambda database, candidate, *args: (
+            candidate["task_id"] == task_id, "scoped to the task under test"),
+    ) is None
+    assert repository.get(task_id).status is TaskStatus.QUEUED
+
+    # 4. Prepare performs the real environment verification and fails formally.
+    handler = TrainingPrepareHandler(platform.DATA_DIR)
+    lease = _claim_prepare_lease(platform, task_id)
+    assert lease is not None and lease.task.task_id == f"trainprep_{task_id}"
+    context = WorkerContext(lease.task, lease, repository, platform.shared_task_artifacts())
+    inherited = None
+    try:
+        handler.run(context)
+    except BaseException as error:  # noqa: BLE001 - the coded failure is the assertion
+        inherited = error
+    finally:
+        with repository._connect() as database:
+            database.execute(
+                "UPDATE tasks SET status='QUEUED',stage='queued',worker_id=NULL,"
+                "lease_token=NULL,lease_expires_at=NULL WHERE task_id=? AND lease_token=?",
+                (lease.task.task_id, lease.lease_token),
+            )
+    from platform_core.remote_training_tasks import RemoteTrainingPreparationError
+    assert isinstance(inherited, RemoteTrainingPreparationError), inherited
+    assert inherited.code == "TRAINING_LOCAL_RUNTIME_UNAVAILABLE"
+    assert seen["heavy_import"] == 1
+    # 5. The parent is a real, readable environment failure - never READY.
+    failed = repository.get(task_id)
+    assert failed.status is TaskStatus.BLOCKED_BY_ENVIRONMENT
+    assert failed.stage == "training_input_preparation_failed"
+    assert "TRAINING_LOCAL_RUNTIME_UNAVAILABLE" in str(failed.error or "")
+    evidence = platform.shared_task_artifacts().read_json(task_id, "input-preparation-error.json", default={})
+    assert evidence.get("code") == "TRAINING_LOCAL_RUNTIME_UNAVAILABLE"
+    assert evidence.get("stage") == "training_input_preparation_failed"
+    # 6. Nothing was frozen or published for a task whose runtime never verified.
+    assert not platform.shared_task_artifacts().artifact_path(task_id, "input-freeze.json").exists()
+    stored = platform.shared_task_artifacts().read_json(task_id, failed.payload_ref, default={})
+    assert str(stored.get("training_input_state") or "").upper() != "READY"
+    assert not stored.get("input_freeze_ref")
+
+
+def test_synchronous_compatibility_path_still_verifies_the_runtime_inline(client, seeded_project, monkeypatch):
+    """The legacy synchronous caller keeps its original immediate answer."""
+    import app as platform
+
+    project_id, payload = _training_create_replay_fixture(client, seeded_project)
+    seen = {"probe": 0}
+
+    def probe(*args, **kwargs):
+        seen["probe"] += 1
+        raise platform.HTTPException(status_code=400, detail="训练环境不可用：synchronous-double")
+
+    monkeypatch.setattr(platform, "check_ultralytics_train_runtime", probe)
+    response = client.post(f"/api/v12/projects/{project_id}/train/start", json={
+        **payload, "task_id": platform._new_training_task_id(), "admission_mode": "synchronous",
+    })
+    assert response.status_code == 409, response.text
+    assert response.json()["code"] == "TRAINING_LOCAL_RUNTIME_UNAVAILABLE"
+    assert seen["probe"] == 1
+    assert platform.shared_task_repository().get(payload["task_id"]) is None
+
+def test_prepare_runtime_gate_lets_a_verified_local_environment_continue(client, seeded_project, monkeypatch):
+    """A verified runtime must not block preparation with an environment failure."""
+    import app as platform
+    import platform_core.training_runtime_check as runtime_owner
+    from platform_core.remote_training_tasks import (
+        RemoteTrainingPreparationError, TrainingPrepareHandler,
+    )
+
+    project_id, payload = _training_create_replay_fixture(client, seeded_project)
+    calls = []
+    monkeypatch.setattr(runtime_owner, "verify_training_runtime",
+                        lambda *args, **kwargs: calls.append(args) or "2.12.1 0.27.1 8.4.127")
+
+    started = client.post(f"/api/v12/projects/{project_id}/train/start", json={
+        **payload, "task_id": platform._new_training_task_id(),
+        "admission_mode": "background", "review_all_training_backgrounds": True,
+    })
+    assert started.status_code == 202, started.text
+    task_id = started.json()["task"]["task_id"]
+    from platform_core.task_runtime import WorkerContext
+    repository = platform.shared_task_repository()
+    handler = TrainingPrepareHandler(platform.DATA_DIR)
+    lease = _claim_prepare_lease(platform, task_id)
+    assert lease is not None
+    context = WorkerContext(lease.task, lease, repository, platform.shared_task_artifacts())
+    inherited = None
+    try:
+        handler.run(context)
+    except BaseException as error:  # noqa: BLE001 - the coded failure is the assertion
+        inherited = error
+    finally:
+        with repository._connect() as database:
+            database.execute(
+                "UPDATE tasks SET status='QUEUED',stage='queued',worker_id=NULL,"
+                "lease_token=NULL,lease_expires_at=NULL WHERE task_id=? AND lease_token=?",
+                (lease.task.task_id, lease.lease_token),
+            )
+    # The runtime gate ran exactly once and passed: whatever stops preparation
+    # later, it is not an environment verdict.
+    assert len(calls) == 1
+    if isinstance(inherited, RemoteTrainingPreparationError):
+        assert inherited.code != "TRAINING_LOCAL_RUNTIME_UNAVAILABLE"
+    parent = repository.get(task_id)
+    assert parent.status.value != "BLOCKED_BY_ENVIRONMENT" or (
+        "TRAINING_LOCAL_RUNTIME_UNAVAILABLE" not in str(parent.error or "")
+    )
+
+def test_transfer_plan_preview_uses_the_registered_mother_identity(client, seeded_project):
+    """The preview route must return the same plan the creation request freezes."""
+    import hashlib
+    import app as platform
+    from platform_core import mother_model_assets
+
+    project_id, _seed = seeded_project
+    algorithm = client.post(
+        f'/api/v12/projects/{project_id}/algorithms',
+        json={'name': '迁移计划预览', 'algorithm_type': 'yolo_ultralytics'},
+    ).json()['algorithm']
+    target = platform.DATA_DIR / 'models' / 'yolo11n.pt'
+    body = b'preview-mother-model' * 256
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(body)
+    digest = hashlib.sha256(body).hexdigest()
+    asset = mother_model_assets.initial_asset(platform.DATA_DIR, target, digest, source='upload')
+    mother_model_assets.put_asset(platform.DATA_DIR, {
+        'asset_id': asset['asset_id'], 'validation_status': 'VERIFIED', 'trainable': True,
+        'public_mother_eligible': True, 'public_mother_code': '', 'public_mother_detail': '',
+        'size_bytes': len(body), 'sha256': digest, 'names': ['fire', 'person'],
+        'nc': 2, 'task': 'detect', 'validation_error': '',
+    })
+    reference = 'asset:' + asset['asset_id']
+    try:
+        exact = client.get(
+            f'/api/v62/projects/{project_id}/algorithms/{algorithm["id"]}/transfer-plan',
+            params={'model': reference, 'train_labels': 'fire,smoke'},
+        )
+        assert exact.status_code == 200, exact.text
+        preview = exact.json()['preview']
+        assert preview['resolved_strategy'] == 'mapped_transfer'
+        assert preview['mapped_class_count'] == 1 and preview['new_class_count'] == 1
+        assert [(row['target_code'], row['source_class_id']) for row in preview['classes']] == [
+            ('fire', 0), ('smoke', None)]
+
+        single = client.get(
+            f'/api/v62/projects/{project_id}/algorithms/{algorithm["id"]}/transfer-plan',
+            params={'model': reference, 'train_labels': 'fire'},
+        ).json()['preview']
+        assert single['resolved_strategy'] == 'mapped_transfer'
+        assert single['mapped_class_count'] == 1 and single['new_class_count'] == 0
+
+        # A target label with no semantic identity in the source resets outputs.
+        unmatched = client.get(
+            f'/api/v62/projects/{project_id}/algorithms/{algorithm["id"]}/transfer-plan',
+            params={'model': reference, 'train_labels': 'smoke'},
+        ).json()['preview']
+        assert unmatched['resolved_strategy'] == 'reset_class_outputs'
+        assert unmatched['mapped_class_count'] == 0
+
+        # A preview never creates a task.
+        from platform_core.task_runtime import TaskKind
+        assert not platform.shared_task_repository().list(
+            project_id=project_id, kinds=(TaskKind.TRAINING,), limit=100).items
+        unresolved = client.get(
+            f'/api/v62/projects/{project_id}/algorithms/{algorithm["id"]}/transfer-plan',
+            params={'model': 'asset:missing-asset', 'train_labels': 'fire'},
+        )
+        assert unresolved.status_code == 200 and unresolved.json()['reason'] == 'SOURCE_MODEL_UNRESOLVED'
+    finally:
+        registry = mother_model_assets.registry_path(platform.DATA_DIR)
+        try:
+            stored = json.loads(registry.read_text(encoding='utf-8'))
+            stored['items'] = [row for row in stored.get('items', [])
+                               if row.get('asset_id') != asset['asset_id']]
+            registry.write_text(json.dumps(stored, ensure_ascii=False), encoding='utf-8')
+        except (OSError, ValueError):
+            pass
+
+def test_transfer_plan_preview_accepts_an_explicit_partial_mapping(client, seeded_project):
+    """A manual semantic mapping is applied by the same owner and stays coded."""
+    import hashlib
+    import app as platform
+    from platform_core import mother_model_assets
+
+    project_id, _seed = seeded_project
+    algorithm = client.post(
+        f'/api/v12/projects/{project_id}/algorithms',
+        json={'name': '迁移映射预览', 'algorithm_type': 'yolo_ultralytics'},
+    ).json()['algorithm']
+    target = platform.DATA_DIR / 'models' / 'yolo11n.pt'
+    body = b'preview-mapping-mother' * 256
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(body)
+    digest = hashlib.sha256(body).hexdigest()
+    asset = mother_model_assets.initial_asset(platform.DATA_DIR, target, digest, source='upload')
+    mother_model_assets.put_asset(platform.DATA_DIR, {
+        'asset_id': asset['asset_id'], 'validation_status': 'VERIFIED', 'trainable': True,
+        'public_mother_eligible': True, 'public_mother_code': '', 'public_mother_detail': '',
+        'size_bytes': len(body), 'sha256': digest, 'names': ['fire', 'person'],
+        'nc': 2, 'task': 'detect', 'validation_error': '',
+    })
+    try:
+        response = client.post(
+            f'/api/v62/projects/{project_id}/algorithms/{algorithm["id"]}/transfer-plan',
+            json={
+                'model': 'asset:' + asset['asset_id'], 'train_labels': ['fire', 'smoke'],
+                'base_label_mapping': [
+                    {'source_class_id': 1, 'target_code': 'smoke'},
+                ],
+            },
+        )
+        assert response.status_code == 200, response.text
+        preview = response.json()['preview']
+        assert preview['resolved_strategy'] == 'mapped_transfer'
+        assert preview['mapped_class_count'] == 2
+        rows = {row['target_code']: row for row in preview['classes']}
+        assert rows['fire']['source_class_id'] == 0
+        assert rows['smoke']['source_class_id'] == 1
+        assert rows['smoke']['match_kind'] == 'manual_confirmed'
+        assert preview['source_classes'] == [
+            {'class_id': 0, 'name': 'fire'}, {'class_id': 1, 'name': 'person'}]
+
+        conflict = client.post(
+            f'/api/v62/projects/{project_id}/algorithms/{algorithm["id"]}/transfer-plan',
+            json={
+                'model': 'asset:' + asset['asset_id'], 'train_labels': ['fire', 'smoke'],
+                'base_label_mapping': [
+                    {'source_class_id': 0, 'target_code': 'fire'},
+                    {'source_class_id': 0, 'target_code': 'smoke'},
+                ],
+            },
+        )
+        assert conflict.status_code == 422, conflict.text
+        assert '重复映射' in conflict.json()['detail']
+    finally:
+        registry = mother_model_assets.registry_path(platform.DATA_DIR)
+        try:
+            stored = json.loads(registry.read_text(encoding='utf-8'))
+            stored['items'] = [row for row in stored.get('items', [])
+                               if row.get('asset_id') != asset['asset_id']]
+            registry.write_text(json.dumps(stored, ensure_ascii=False), encoding='utf-8')
+        except (OSError, ValueError):
+            pass
+
+def _model_init_task(client, seeded_project, data_dir):
+    """Create a real QUEUED training task and return (project_id, task_id)."""
+    import hashlib
+
+    import app as platform
+    from platform_core import mother_model_assets
+
+    project_id, _seed = seeded_project
+    from tests.api.test_training_request import _training_create_replay_fixture
+
+    project_id, payload = _training_create_replay_fixture(client, (project_id, _seed))
+    target = platform.DATA_DIR / 'models' / 'yolo11n.pt'
+    body = b'model-init-evidence-mother' * 256
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(body)
+    digest = hashlib.sha256(body).hexdigest()
+    asset = mother_model_assets.initial_asset(platform.DATA_DIR, target, digest, source='upload')
+    mother_model_assets.put_asset(platform.DATA_DIR, {
+        'asset_id': asset['asset_id'], 'validation_status': 'VERIFIED', 'trainable': True,
+        'public_mother_eligible': True, 'public_mother_code': '', 'public_mother_detail': '',
+        'size_bytes': len(body), 'sha256': digest, 'names': ['fire'], 'nc': 1,
+        'task': 'detect', 'validation_error': '',
+    })
+    try:
+        payload = {**payload, 'task_id': platform._new_training_task_id(),
+                   'model': 'asset:' + asset['asset_id']}
+        started = client.post(f"/api/v12/projects/{project_id}/train/start", json=payload)
+        assert started.status_code == 202, started.text
+    finally:
+        registry = mother_model_assets.registry_path(platform.DATA_DIR)
+        try:
+            stored = json.loads(registry.read_text(encoding='utf-8'))
+            stored['items'] = [row for row in stored.get('items', [])
+                               if row.get('asset_id') != asset['asset_id']]
+            registry.write_text(json.dumps(stored, ensure_ascii=False), encoding='utf-8')
+        except (OSError, ValueError):
+            pass
+    return project_id, started.json()['task']['task_id']
+
+
+def _real_plan_and_receipt(data_dir, task_id, *, status='verified'):
+    """Build a formally valid plan and its matching receipt (real digests)."""
+    import hashlib
+
+    from platform_core.training_transfer_plan import (
+        receipt_digest, resolve_transfer_plan,
+    )
+
+    source_sha = hashlib.sha256(b'evidence-source').hexdigest()
+    plan = resolve_transfer_plan(
+        source={'kind': 'mother_model', 'asset_id': 'pt_evidence', 'sha256': source_sha,
+                'framework': 'ultralytics', 'task': 'detect', 'nc': 1,
+                'names': [{'class_id': 0, 'name': 'fire'}]},
+        target={'nc': 1, 'classes': [
+            {'class_id': 0, 'code': 'fire', 'output_name': 'fire'}]},
+        identity={'project_id': 'p', 'algorithm_asset_id': 'a'},
+    )
+    receipt = {
+        'schema_version': 1, 'policy_version': 'yolo_detect_transfer_v1',
+        'task_id': task_id, 'plan_digest': plan['plan_digest'],
+        # A managed task's evidence must name the execution attempt it belongs to;
+        # a freshly created task is still at attempt 0.
+        'execution_attempt': 0,
+        'source_sha256': source_sha, 'framework': 'ultralytics',
+        'framework_version': '8.4.127', 'requested_strategy': 'auto',
+        'resolved_strategy': plan['resolved_strategy'],
+        'actual_strategy': plan['resolved_strategy'], 'source_nc': 1, 'target_nc': 1,
+        'status': status,
+        'generic_transfer': {'copied_tensor_count': 0},
+        'class_results': [{
+            'target_class_id': row['target_class_id'],
+            'target_code': row['target_code'],
+            'target_output_name': row['target_output_name'],
+            'source_class_id': row['source_class_id'],
+            'source_name': row['source_name'],
+            'match_kind': row['match_kind'],
+            'status': row['status'],
+            'result': 'FULL_ROW' if row['status'] == 'mapped' else 'NEW_INITIALIZED',
+        } for row in plan['classes']],
+        'verification': {'mapped_rows_verified': True, 'new_rows_untouched': True,
+                         'verified': status == 'verified'},
+    }
+    receipt['receipt_digest'] = receipt_digest(receipt)
+    return plan, receipt
+
+
+def test_task_model_initialization_endpoint_reports_real_and_historical_states(
+        client, seeded_project, tmp_path):
+    """Only a formally bound and re-verified receipt may be reported as verified."""
+    import app as platform
+
+    project_id, task_id = _model_init_task(client, seeded_project, tmp_path)
+    artifacts = platform.shared_task_artifacts()
+
+    pending = client.get(
+        f"/api/v62/projects/{project_id}/tasks/{task_id}/model-initialization")
+    assert pending.status_code == 200, pending.text
+    assert pending.json()['status'] == 'pending'
+    assert pending.json()['available'] is False
+
+    plan, receipt = _real_plan_and_receipt(platform.DATA_DIR, task_id)
+    artifacts.atomic_write_json(task_id, 'model-transfer-plan.json', plan)
+    artifacts.atomic_write_json(task_id, 'model-initialization.json', receipt)
+    verified = client.get(
+        f"/api/v62/projects/{project_id}/tasks/{task_id}/model-initialization")
+    body = verified.json()
+    assert body['status'] == 'verified' and body['source'] == 'task_artifact'
+    assert body['verification'] == {'valid': True, 'code': ''}
+    assert body['plan']['resolved_strategy'] == plan['resolved_strategy']
+
+    tampered = dict(receipt)
+    tampered['receipt_digest'] = '0' * 64
+    artifacts.atomic_write_json(task_id, 'model-initialization.json', tampered)
+    invalid = client.get(
+        f"/api/v62/projects/{project_id}/tasks/{task_id}/model-initialization")
+    assert invalid.json()['status'] == 'invalid_evidence'
+    assert invalid.json()['verification']['code'] == 'TRANSFER_RECEIPT_DIGEST_MISMATCH'
+
+    failed_plan, failed_receipt = _real_plan_and_receipt(
+        platform.DATA_DIR, task_id, status='failed')
+    artifacts.atomic_write_json(task_id, 'model-initialization.json', failed_receipt)
+    failed = client.get(
+        f"/api/v62/projects/{project_id}/tasks/{task_id}/model-initialization")
+    assert failed.json()['status'] == 'failed'
+
+    foreign = client.get(
+        f"/api/v62/projects/{project_id}/tasks/train_aaaaaaaaaaaaaaaaaaaa/model-initialization")
+    assert foreign.status_code == 404
+
+
+def test_task_model_initialization_ignores_unbound_result_directories(
+        client, seeded_project, tmp_path):
+    """A directory that merely looks newer is never treated as formal evidence."""
+    import app as platform
+
+    project_id, task_id = _model_init_task(client, seeded_project, tmp_path)
+    artifacts = platform.shared_task_artifacts()
+    _plan, receipt = _real_plan_and_receipt(platform.DATA_DIR, task_id)
+    artifacts.atomic_write_json(task_id, 'remote-results/2/result.json', {
+        'task_id': task_id, 'remote_execution': True,
+        'model_initialization': receipt,
+    })
+    response = client.get(
+        f"/api/v62/projects/{project_id}/tasks/{task_id}/model-initialization")
+    assert response.status_code == 200, response.text
+    # The task did not commit that generation, so the receipt is not evidence.
+    assert response.json()['available'] is False
+    assert response.json()['status'] in {'pending', 'historical'}
+
+    # Once the acceptance owner persists the bound artifact, it is readable.
+    plan = _plan
+    artifacts.atomic_write_json(task_id, 'model-transfer-plan.json', plan)
+    artifacts.atomic_write_json(task_id, 'model-initialization.json', receipt)
+    bound = client.get(
+        f"/api/v62/projects/{project_id}/tasks/{task_id}/model-initialization")
+    assert bound.json()['status'] == 'verified'

@@ -271,6 +271,27 @@ def test_sophon_deploy_timeout_is_distinct_from_numeric_failure():
     assert failure.code == "SOPHON_DEPLOY_TIMEOUT"
 
 
+def test_sophon_command_timeout_survives_worker_wrapper(tmp_path, monkeypatch):
+    import subprocess
+    from platform_core.deployment import sophon_process
+
+    def time_out(*args, **kwargs):
+        raise subprocess.TimeoutExpired(args[0], kwargs["timeout"], output=b"Create Core")
+
+    monkeypatch.setattr(worker.subprocess, "run", time_out)
+    def stage_timeout(argv, *, timeout, on_line, **kwargs):
+        on_line("Create Core")
+        raise sophon_process.StageTimeout(argv, timeout, output=b"Create Core")
+
+    monkeypatch.setattr(sophon_process, "run_stage", stage_timeout)
+    log = tmp_path / "convert.log"
+    with pytest.raises(worker.ConversionCommandTimeout) as raised:
+        worker.run_cmd(["model_deploy.py"], tmp_path, log, timeout=15, stage="Sophon model_deploy")
+    failure = worker.classify_sophon_deploy_failure(raised.value, reference_available=True)
+    assert failure.code == "SOPHON_DEPLOY_TIMEOUT"
+    assert "Create Core" in log.read_text(encoding="utf-8")
+
+
 def test_sophon_probe_existing_but_broken_tools_are_unavailable(tmp_path):
     from platform_core.sophon_runtime import probe_sophon_toolchain
     facts=probe_sophon_toolchain(_tool_fixture(tmp_path,broken=True))
@@ -331,6 +352,22 @@ def test_sophon_worker_isolated_tool_protocol_records_manifest_and_unverified_st
     assert "--chip "+chip in log and "--input_shapes" in log
     assert "--mean" not in log and "--fuse_preprocess" not in log
     assert "--info " in log and record["name"] in log
+    # The real producer path must seal identity only after inference_contract
+    # exists; the persisted manifest has to match its own recorded digest.
+    from datetime import datetime
+    from platform_core.conversion import verify_source_manifest_digest
+    integrity = verify_source_manifest_digest(manifest)
+    assert integrity["valid"] is True, integrity["reason"]
+    assert manifest["manifest_integrity"]["status"] == "digest_recorded"
+    assert "inference_contract" in manifest and manifest["inference_contract"]["schema_version"] == 1
+    assert finished["manifest_digest"] == manifest["manifest_digest"]
+    assert finished["manifest_integrity"] == manifest["manifest_integrity"]
+    assert evidence["manifest_digest"] == manifest["manifest_digest"]
+    # A completion time is only trusted when it carries a real timezone.
+    completed = datetime.fromisoformat(manifest["completed_at"])
+    assert completed.tzinfo is not None
+    assert finished["finished_at"] == finished["conversion_finished_at"] == manifest["completed_at"]
+    assert datetime.fromisoformat(finished["finished_at"]).tzinfo is not None
 
 
 def test_sophon_worker_failure_never_publishes_stale_bmodel(tmp_path,monkeypatch):

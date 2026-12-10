@@ -363,17 +363,18 @@ def prepare_training_create_admission(
     """The creation admission as one step: confirmation, admission, preflight."""
     confirmation: dict[str, Any] = {}
     if payload.review_all_training_backgrounds:
-        confirmation = training_background_confirmation(
-            project_id=project_id,
-            task_id=task_id,
-            payload=payload,
-            asset_algorithm=asset_algorithm,
-            requested_split=requested_split,
-            request_identity=request_identity,
-            review_actor_id=review_actor_id,
-            project_path=project_path,
-            admission=admission,
-        )
+        with performance_measure("training.create.background_fingerprint"):
+            confirmation = training_background_confirmation(
+                project_id=project_id,
+                task_id=task_id,
+                payload=payload,
+                asset_algorithm=asset_algorithm,
+                requested_split=requested_split,
+                request_identity=request_identity,
+                review_actor_id=review_actor_id,
+                project_path=project_path,
+                admission=admission,
+            )
     compatibility = assert_training_create_admission(
         project_id=project_id,
         project_path=project_path,
@@ -573,7 +574,8 @@ def resolve_training_split(
             if not project_id:raise ValueError('selection reference requires project identity')
             if getattr(payload,role+'_image_ids',None):raise ValueError('不能混用冻结选择与显式图片ID')
             context=selection_context(dependencies.data_dir(),project_id,payload.model_dump(),role)
-            ids=read_selection(dependencies.data_dir(),reference,context)
+            with performance_measure("training.create.selection_read"):
+                ids=read_selection(dependencies.data_dir(),reference,context)
             setattr(payload,role+'_image_ids',ids)
         elif len(getattr(payload,role+'_image_ids',None) or [])>50000:
             raise ValueError('显式素材ID最多50000张，请使用服务器冻结选择')
@@ -586,10 +588,11 @@ def resolve_training_split(
     pool_ids: set[str] = set()
     if dependencies.negative_pool_ids is not None and project_id:
         try:
-            resolved_pool = dependencies.negative_pool_ids(
-                project_id, algorithm_id,
-                tuple(str(value) for value in (
-                    *(payload.train_image_ids or ()), *(payload.test_image_ids or ()))))
+            with performance_measure("training.create.negative_pool_membership"):
+                resolved_pool = dependencies.negative_pool_ids(
+                    project_id, algorithm_id,
+                    tuple(str(value) for value in (
+                        *(payload.train_image_ids or ()), *(payload.test_image_ids or ()))))
         except (OSError, ValueError) as error:
             raise ValueError("负样本池资格读取失败，不能继续创建训练") from error
         pool_ids = {str(value) for value in (resolved_pool or ()) if str(value or "").strip()}
@@ -602,11 +605,12 @@ def resolve_training_split(
             "TRAINING_NEGATIVE_POOL_EVAL_CONFLICT: 负样本池素材不能作为验证或试验素材: "
             + ", ".join(eval_conflicts[:5]))
     if pool_ids and dependencies.negative_qualified_ids is not None:
-        qualified = {str(value) for value in (dependencies.negative_qualified_ids(
-            project_id, algorithm_id, tuple(sorted(pool_ids)),
-            tuple(str(value) for value in (getattr(payload, "train_labels", None) or ())
-                  if str(value or "").strip())) or ())
-            if str(value or "").strip()}
+        with performance_measure("training.create.negative_pool_qualification"):
+            qualified = {str(value) for value in (dependencies.negative_qualified_ids(
+                project_id, algorithm_id, tuple(sorted(pool_ids)),
+                tuple(str(value) for value in (getattr(payload, "train_labels", None) or ())
+                      if str(value or "").strip())) or ())
+                if str(value or "").strip()}
         unqualified = sorted(pool_ids - qualified)
         if unqualified:
             # Pool membership alone never exempts a material from the formal negative
@@ -615,11 +619,12 @@ def resolve_training_split(
                 "TRAINING_NEGATIVE_POOL_UNQUALIFIED: 负样本池素材未具备正式负样本资格: "
                 + ", ".join(unqualified[:5]))
     payload.train_only_image_ids = sorted(pool_ids & {str(v) for v in payload.train_image_ids or ()})
-    restricted = _restricted_pool_identity(dependencies, project_id, (
-        *(str(value) for value in payload.train_image_ids or ()),
-        *(str(value) for value in payload.test_image_ids or ()),
-        *(str(value) for value in payload.validation_image_ids or ()),
-    ))
+    with performance_measure("training.create.negative_pool_alias"):
+        restricted = _restricted_pool_identity(dependencies, project_id, (
+            *(str(value) for value in payload.train_image_ids or ()),
+            *(str(value) for value in payload.test_image_ids or ()),
+            *(str(value) for value in payload.validation_image_ids or ()),
+        ))
     if restricted:
         eval_conflicts = sorted(restricted & {
             *(str(value) for value in payload.test_image_ids or ()),

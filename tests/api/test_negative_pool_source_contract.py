@@ -48,20 +48,10 @@ def _fixture(tmp_path):
             "label_meta": [{"code": "smoke", "status": "active"}, {"code": "person", "status": "active"}]}
     (project_path / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
     annotations = AnnotationRepository(project_path)
-    rows = []
-    for material_id in ("m0000", "m0001", "m0002", "m0003", "m0004", "m0006"):
-        label = "smoke" if material_id in {"m0000", "m0006"} else "person"
-        rows.append({"image_id": material_id, "annotation_state": "annotated",
-                     "annotation_scope": ["smoke", "person"],
-                     "boxes": [{"id": f"box-{material_id}", "label": label,
-                                "x1": 40, "y1": 20, "x2": 200, "y2": 100}]})
-    annotations.upsert_many(rows)
-    task_path = data_dir / "task_runtime" / "tasks.sqlite3"
-    task_path.parent.mkdir(parents=True, exist_ok=True)
-    sqlite3.connect(task_path).close()
-    TrainingMaterialUsage(task_path).mark_coverage("p1", "a1", complete=True)
     pool = NegativePool(repository)
     category = pool.category(name="公开背景")["id"]
+    # Membership is created before the GT fixture: the public-pool transfer
+    # contract is exercised in its own tests, not implicitly here.
     pool.members(["m0000"], category_ids=[category])
     pool.members(["m0001"], category_ids=[category])
     pool.members(["m0002"], algorithm_id="a1")
@@ -69,6 +59,29 @@ def _fixture(tmp_path):
     pool.members(["m0004"], category_ids=[category], algorithm_id="a1")
     pool.members(["m0005"], algorithm_id="a1")
     pool.members(["m0007"], algorithm_id="a1")
+    rows = []
+    for material_id in ("m0000", "m0003", "m0006"):
+        label = "smoke" if material_id in {"m0000", "m0006"} else "person"
+        rows.append({"image_id": material_id, "annotation_state": "annotated",
+                     "annotation_scope": ["smoke", "person"],
+                     "boxes": [{"id": f"box-{material_id}", "label": label,
+                                "x1": 40, "y1": 20, "x2": 200, "y2": 100}]})
+    # Legal public-pool members carry no current target boxes. m0001/m0002/m0004
+    # represent transferred/confirmed background material for the smoke scope;
+    # m0005/m0007 stay unannotated pending material.
+    rows.extend({
+        "image_id": material_id, "annotation_state": "confirmed_empty",
+        "annotation_scope": ["smoke", "person"], "boxes": [],
+    } for material_id in ("m0001", "m0002", "m0004"))
+    annotations.upsert_many(rows)
+    annotations.upsert_many([{
+        "image_id": material_id, "annotation_state": "unannotated",
+        "annotation_scope": [], "boxes": [],
+    } for material_id in ("m0005", "m0007")])
+    task_path = data_dir / "task_runtime" / "tasks.sqlite3"
+    task_path.parent.mkdir(parents=True, exist_ok=True)
+    sqlite3.connect(task_path).close()
+    TrainingMaterialUsage(task_path).mark_coverage("p1", "a1", complete=True)
     app = FastAPI()
     app.include_router(training_material_picker_router(
         lambda project_id: {"id": project_id} if project_id == "p1" else None,
@@ -87,14 +100,16 @@ def _post(client, path, payload):
     return client.post(ENDPOINT + path, json=payload)
 
 
-def test_pool_source_lists_project_and_algorithm_scopes_without_foreign_negatives(tmp_path):
+def test_pool_source_lists_public_members_and_keeps_legacy_algorithm_scope_readable(tmp_path):
     client, *_ = _fixture(tmp_path)
     project = _post(client, "/page", {**BASE, "negative_pool_only": True,
                                       "negative_pool_scope": "project", "page_size": 50})
     assert project.status_code == 200, project.text
     body = project.json()
     assert body["negative_pool_scope"] == "project"
-    assert {row["id"] for row in body["items"]} == {"m0000", "m0001", "m0002", "m0004", "m0005", "m0007"}
+    # Public pool: every member without a current annotation conflict. Historical
+    # algorithm claims no longer exclude m0002/m0004.
+    assert {row["id"] for row in body["items"]} == {"m0001", "m0002", "m0004", "m0005", "m0007"}
 
     algorithm = _post(client, "/page", {**BASE, "negative_pool_only": True,
                                         "negative_pool_scope": "algorithm", "page_size": 50})
@@ -102,16 +117,16 @@ def test_pool_source_lists_project_and_algorithm_scopes_without_foreign_negative
     assert algorithm.json()["negative_pool_scope"] == "algorithm"
     assert {row["id"] for row in algorithm.json()["items"]} == {"m0002", "m0004", "m0005", "m0007"}
 
-    # The legacy entry keeps its algorithm-pool meaning.
+    # The legacy entry now defaults to the public pool.
     legacy = _post(client, "/page", {**BASE, "negative_pool_only": True, "page_size": 50})
-    assert {row["id"] for row in legacy.json()["items"]} == {"m0002", "m0004", "m0005", "m0007"}
+    assert {row["id"] for row in legacy.json()["items"]} == {"m0001", "m0002", "m0004", "m0005", "m0007"}
 
     legacy_project = client.get(ENDPOINT, params={
         "algorithm_asset_id": "a1", "negative_pool_only": "true",
         "negative_pool_scope": "project", "history_policy": "include_history", "limit": 50})
     assert legacy_project.status_code == 200, legacy_project.text
     assert {row["id"] for row in legacy_project.json()["items"]} == {
-        "m0000", "m0001", "m0002", "m0004", "m0005", "m0007"}
+        "m0001", "m0002", "m0004", "m0005", "m0007"}
 
 
 def test_pool_freeze_only_freezes_formal_confirmed_negatives(tmp_path):
@@ -162,23 +177,26 @@ def test_pool_union_combines_ordinary_and_both_pool_sources(tmp_path):
     assert legal.status_code == 200, legal.text
     assert legal.json()["count"] == 4
 
+    # m0003 is in the public pool but still keeps a formal person box, so the
+    # no-current-GT pool contract rejects it even though its label is outside
+    # the smoke scope.
     foreign = _post(client, "/selection-union", {
         **union, "negative_ids": ["m0003"], "expected_revisions": revisions,
         "request_id": str(uuid4())})
     assert foreign.status_code == 422
-    assert "不属于项目公共池或目标算法负样本池" in foreign.json()["detail"]
+    assert "正式负样本资格" in foreign.json()["detail"]
+
+    conflict_target = _post(client, "/selection-union", {
+        **union, "negative_ids": ["m0000"], "expected_revisions": revisions,
+        "request_id": str(uuid4())})
+    assert conflict_target.status_code == 422
+    assert "正式负样本资格" in conflict_target.json()["detail"]
 
     pending = _post(client, "/selection-union", {
         **union, "negative_ids": ["m0005"], "expected_revisions": revisions,
         "request_id": str(uuid4())})
     assert pending.status_code == 422
     assert "正式负样本资格" in pending.json()["detail"]
-
-    target_present = _post(client, "/selection-union", {
-        **union, "negative_ids": ["m0000"], "expected_revisions": revisions,
-        "request_id": str(uuid4())})
-    assert target_present.status_code == 422
-    assert "正式负样本资格" in target_present.json()["detail"]
 
     algorithm_union = {**BASE, "negative_pool_scope": "algorithm", "positive_ids": ["m0006"],
                        "negative_ids": ["m0002", "m0004"]}

@@ -88,6 +88,7 @@ def test_frozen_yolo_inference_produces_reviewable_canonical_candidates(monkeypa
     request = {
         "mining_model_path": str(model), "mining_model_sha256": sha256_file(model),
         "mining_version_id": "v1", "labels": ["person"],
+        "mining_label_schema": [{"class_id": 0, "code": "person"}],
     }
     result = infer_with_frozen_yolo(request, {
         "id": "material-1", "path": str(image), "width": 640, "height": 480,
@@ -98,6 +99,9 @@ def test_frozen_yolo_inference_produces_reviewable_canonical_candidates(monkeypa
     assert result["boxes"][0]["label"] == "person"
     assert result["boxes"][0]["source"] == "ai_candidate"
     assert result["boxes"][0]["confidence"] == 0.32
+    assert result["inference_parameters"]["candidate_conf"] == 0.05
+    assert result["inference_parameters"]["imgsz"] == 640
+    assert result["inference_parameters"]["source"] == "diagnostic_defaults"
 
 
 def test_changed_model_hash_fails_before_loading_or_downloading(monkeypatch, tmp_path):
@@ -187,3 +191,93 @@ def test_reviewed_mining_evidence_rejects_unreviewed_changed_or_unjournaled_trut
     args=reviewed_inputs(); args[field].update(patch)
     with pytest.raises(ValueError):
         reviewed_mining_feedback_evidence(**args)
+
+
+def _fake_inference(monkeypatch, tmp_path, names, schema, labels):
+    import sys
+    from types import SimpleNamespace
+    from platform_core.hard_sample_mining import infer_with_frozen_yolo
+
+    model = tmp_path / "best.pt"
+    model.write_bytes(b"frozen-model")
+    image = tmp_path / "sample.jpg"
+    image.write_bytes(b"image")
+
+    class Tensor:
+        def __init__(self, rows):
+            self.rows = rows
+        def cpu(self):
+            return self
+        def tolist(self):
+            return self.rows
+
+    class YOLO:
+        def __init__(self, filename):
+            pass
+        def predict(self, **kwargs):
+            return [SimpleNamespace(boxes=SimpleNamespace(
+                xyxy=Tensor([[10, 20, 40, 50]]), conf=Tensor([0.9]), cls=Tensor([0.0])))]
+    YOLO.names = names
+
+    monkeypatch.setitem(sys.modules, "torch",
+                        SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: True)))
+    monkeypatch.setitem(sys.modules, "ultralytics", SimpleNamespace(YOLO=YOLO))
+    return infer_with_frozen_yolo({
+        "mining_model_path": str(model), "mining_model_sha256": sha256_file(model),
+        "mining_version_id": "v1", "labels": labels, "mining_label_schema": schema,
+    }, {"id": "m1", "path": str(image), "width": 640, "height": 480})
+
+
+def test_canonical_case_and_chinese_labels_come_from_the_frozen_class_order(monkeypatch, tmp_path):
+    # No recorded output name: the frozen class_id order is the evidence, so
+    # canonical "Smoke" resolves from model output "smoke" without lower() games.
+    case = _fake_inference(monkeypatch, tmp_path,
+                           {0: "smoke"}, [{"class_id": 0, "code": "Smoke"}], ["Smoke"])
+    assert case["boxes"][0]["label"] == "Smoke"
+    # Explicit English output name maps to a Chinese canonical code.
+    chinese = _fake_inference(monkeypatch, tmp_path,
+                              {0: "smoke"},
+                              [{"class_id": 0, "code": "烟雾", "output_name": "smoke"}],
+                              ["烟雾"])
+    assert chinese["boxes"][0]["label"] == "烟雾"
+
+
+def test_explicit_output_name_mismatch_and_missing_schema_fail_closed(monkeypatch, tmp_path):
+    from platform_core.hard_sample_mining import HardSampleSafetyError
+    with pytest.raises(HardSampleSafetyError, match="MAPPING_MISMATCH"):
+        _fake_inference(monkeypatch, tmp_path, {0: "fire"},
+                        [{"class_id": 0, "code": "烟雾", "output_name": "smoke"}], ["烟雾"])
+    with pytest.raises(HardSampleSafetyError, match="MAPPING_REQUIRED"):
+        _fake_inference(monkeypatch, tmp_path, {0: "smoke"}, [], ["smoke"])
+
+
+def test_gt_comparison_only_counts_the_current_model_scope(monkeypatch, tmp_path):
+    from platform_core.hard_sample_mining import inspect_formal_annotation
+
+    boxes = [
+        {"label": "person", "x1": 1, "y1": 1, "x2": 20, "y2": 20},
+        {"label": "smoke", "x1": 10, "y1": 10, "x2": 40, "y2": 40},
+    ]
+
+    class Repository:
+        def __init__(self, path):
+            assert Path(path) == tmp_path
+        def get(self, image_id):
+            return {"annotation_state": "annotated",
+                    "annotation_scope": ["person", "smoke"], "boxes": [dict(box) for box in boxes]}
+    monkeypatch.setattr("platform_core.annotation_repository.AnnotationRepository", Repository)
+    base = difficulty_signals([], width=200, height=200)
+    result = inspect_formal_annotation(
+        tmp_path, "sample",
+        [{"label": "smoke", "box": [10, 10, 40, 40], "confidence": 0.9}],
+        ["smoke"], base,
+    )
+    assert result["gt_comparison"] == {
+        "true_positive": 1, "false_positive": 0, "false_negative": 0,
+    }
+    assert result["gt_comparison_scope"]["total_boxes"] == 2
+    assert result["gt_comparison_scope"]["compared_boxes"] == 1
+    assert result["gt_comparison_scope"]["excluded_boxes"] == 1
+    assert result["gt_comparison_scope"]["original_gt_unchanged"] is True
+    # The formal GT objects are read-only projections; nothing was rewritten.
+    assert boxes[0]["label"] == "person" and len(boxes) == 2

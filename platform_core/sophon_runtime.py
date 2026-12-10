@@ -55,7 +55,7 @@ def find_sophon_tools(resource: Mapping[str, Any]) -> dict[str, str]:
     tools = {}
     for role, name in (("model_transform", "model_transform.py"), ("model_deploy", "model_deploy.py"),
                        ("run_calibration", "run_calibration.py"), ("model_tool", "model_tool"),
-                       ("npz_tool", "npz_tool.py")):
+                       ("npz_tool", "npz_tool.py"), ("model_runner", "model_runner.py")):
         tools[role] = _find([resource.get(role + "_path"), root/name, root/"python"/"tools"/name,
                              root/"bin"/name, root/"tools"/name, name])
     return tools
@@ -239,6 +239,12 @@ def probe_sophon_toolchain(resource: Mapping[str, Any], *, timeout: float = 10) 
                           and all(flag in help_texts["model_deploy"] for flag in deploy_flags)),
                       offline_compare_all_available="--compare_all" in help_texts["model_deploy"],
                       chip_option="--processor" if choice and choice.group(0).lower().startswith("--processor") else "--chip")
+        # In the audited SDK, this flag suppresses only BModel simulation.
+        # TPU IR validation still runs when --test_input is supplied.
+        result["separate_bmodel_simulation"] = (
+            result["version"] in {"1.30.2", "v1.30.2"} and bool(tools.get("model_runner"))
+            and re.search(r"(?<![\w-])--skip_validation(?![\w-])", help_texts["model_deploy"]) is not None
+        )
         capabilities=sophon_chip_capabilities(result)
         chips=sorted(capabilities)
         if not chips:

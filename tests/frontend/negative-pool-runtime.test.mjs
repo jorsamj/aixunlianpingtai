@@ -100,8 +100,9 @@ test('material card action returns after async replacement and observer is scope
  }finally{Object.assign(globalThis,previous)}
 });
 
-test('algorithm scope is carried in negative pool queries',()=>{
- assert.equal(negativePoolQuery({algorithm_id:'fire'}).get('algorithm_id'),'fire');
+test('public pool queries carry categories and uncategorized, never an algorithm scope',()=>{
+ assert.equal(negativePoolQuery({uncategorized:true}).get('uncategorized'),'true');
+ assert.equal(negativePoolQuery({algorithm_id:'fire'}).get('algorithm_id'),null);
 });
 
 test('pool review freezes current annotation version and source hash',async()=>{

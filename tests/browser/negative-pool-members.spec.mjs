@@ -23,7 +23,7 @@ async function fixture(page,request,count=201){
 }
 async function start(page,f){
  await page.evaluate(ids=>window.NegativePoolRuntime.joinSelected(ids),f.ids);
- const form=page.locator('#negativePoolMembers');await form.locator('select').selectOption(f.algorithm.id);await form.locator('[name=confirmed]').check();await form.getByRole('button',{name:'确认',exact:true}).focus();await expect(form.getByRole('button',{name:'确认',exact:true})).toBeFocused();await page.keyboard.press('Enter');return form;
+ const form=page.locator('#negativePoolMembers');if(await form.locator('[name=annotation_confirmed]').count())await form.locator('[name=annotation_confirmed]').check();await form.getByRole('button',{name:'确认转入',exact:true}).focus();await expect(form.getByRole('button',{name:'确认转入',exact:true})).toBeFocused();await page.keyboard.press('Enter');return form;
 }
 test('201 original members use two bounded requests, accurate duplicate counts and no per-image GT reads',async({page,request})=>{
  await page.setViewportSize({width:1920,height:1080});
@@ -58,18 +58,17 @@ test('partial removal clears only committed selections; late upload cannot open 
  const f=await fixture(page,request);const base=`/api/v61/projects/${f.project.id}/negative-pool`;
  expect((await request.post(base+'/members',{data:{image_ids:f.ids,algorithm_id:f.algorithm.id}})).ok()).toBe(true);
  await page.evaluate(()=>window.NegativePoolRuntime.open());
- const filters=page.locator('[data-np-form=filters]');await filters.locator('[name=algorithm_id]').selectOption(f.algorithm.id);await filters.getByRole('button',{name:'筛选',exact:true}).click();
  await expect(page.locator('.negative-pool-card')).toHaveCount(48);
  const card=page.locator('.negative-pool-card').first();
- await card.getByText('来源与审核详情',{exact:true}).click();
- await expect(card.locator('.negative-pool-qualification')).toHaveText('待确认');
- await expect(card.locator('.negative-pool-detail')).toContainText('不代表本次目标已确认无目标');
+ await card.getByText('详情',{exact:true}).click();
+ await expect(card.locator('.negative-pool-card-status')).toHaveText('待标注');
+ await expect(card.locator('.negative-pool-card-status')).not.toContainText('存在正式目标标注');
  await page.screenshot({path:info.outputPath('pool-qualification-1366.png')});
- await expect(card.locator('.negative-pool-detail')).not.toContainText('资格：待确认');
- await page.getByRole('button',{name:'全选当前筛选结果',exact:true}).click();await expect(page.locator('#negativePoolSelection')).toContainText('201');
+ await expect(card.locator('.negative-pool-qualification')).toHaveCount(0);
+ await page.getByRole('button',{name:'全选当前结果',exact:true}).click();await expect(page.locator('#negativePoolSelection')).toContainText('201');
  let failedIds=[];await page.route('**/negative-pool/members',route=>{const body=route.request().postDataJSON();if(body.action==='remove'&&body.image_ids.length===1){failedIds=body.image_ids;return route.fulfill({status:400,json:{detail:'isolated removal failure'}})}return route.continue()});
- await page.locator('.negative-pool-more summary').click();await page.getByRole('button',{name:'移出负样本池',exact:true}).click();const members=page.locator('#negativePoolMembers');await members.getByRole('button',{name:'确认',exact:true}).click();await expect(members).toContainText('已移出 200');await expect(members).toContainText('失败 1');await expect.poll(()=>page.evaluate(()=>window.NegativePoolRuntime.getSelected())).toEqual(failedIds);await expect(page.locator('#negativePoolSelection')).toContainText('已选 1 张');
+ await page.locator('.negative-pool-more summary').click();await page.getByRole('button',{name:'移出负样本池',exact:true}).click();const members=page.locator('#negativePoolMembers');await members.getByRole('button',{name:'确认移出',exact:true}).click();await expect(members).toContainText('已移出 200');await expect(members).toContainText('失败 1');await expect.poll(()=>page.evaluate(()=>window.NegativePoolRuntime.getSelected())).toEqual(failedIds);await expect(page.locator('#negativePoolSelection')).toContainText('已选 1 张');
  await members.getByRole('button',{name:'关闭',exact:true}).click();await page.unroute('**/negative-pool/members');
  let release,started;const held=new Promise(r=>release=r),seen=new Promise(r=>started=r);await page.route(`**/api/projects/${f.project.id}/images`,async route=>{if(route.request().method()!=='POST')return route.continue();started();await held;return route.continue()});
- await page.getByRole('button',{name:'上传到负样本池',exact:true}).click();const upload=page.locator('#negativePoolDialog');await upload.locator('[name=files]').setInputFiles({name:'late.bmp',mimeType:'image/bmp',buffer:bitmap(990)});await upload.getByRole('button',{name:'确认',exact:true}).click();await seen;await upload.getByRole('button',{name:'取消',exact:true}).click();await page.evaluate(async()=>{await setPage('算法列表');await setPage('数据集')});release();await page.waitForTimeout(700);await expect(page.locator('#negativePoolMembers')).toHaveCount(0);
+ await page.getByRole('button',{name:'上传负样本',exact:true}).click();const upload=page.locator('#negativePoolDialog');await upload.locator('[name=files]').setInputFiles({name:'late.bmp',mimeType:'image/bmp',buffer:bitmap(990)});await upload.getByRole('button',{name:'确认',exact:true}).click();await seen;await upload.getByRole('button',{name:'取消',exact:true}).click();await page.evaluate(async()=>{await setPage('算法列表');await setPage('数据集')});release();await page.waitForTimeout(700);await expect(page.locator('#negativePoolMembers')).toHaveCount(0);
 });

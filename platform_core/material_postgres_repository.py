@@ -17,6 +17,7 @@ from typing import Any, Iterable, Mapping, Sequence
 from .material_repository import (
     DATASET_DELETE_CLAIM_FIELD,
     MATERIAL_BATCH_DELETE_CLAIM_FIELD,
+    MATERIAL_READ_CHUNK,
     AnnotationMaterialLifecycleError,
     AnnotationProjectionConflictError,
     MaterialStoreProviderError,
@@ -116,6 +117,45 @@ class PostgresMaterialRepository:
             )
             found = {str(row["id"]): material_from_postgres(row) for row in cursor.fetchall()}
         return [found[value] for value in ids if value in found]
+
+    def consume_many(
+        self,
+        image_ids: Iterable[str],
+        consume,
+        *,
+        chunk_size: int = MATERIAL_READ_CHUNK,
+    ) -> None:
+        """Read ids in bounded chunks over a single connection.
+
+        Provider-parity with ``MaterialRepository.consume_many``: one connection,
+        input order preserved, project-scoped ``ANY`` parameters, bounded chunks,
+        and the same ``material_from_postgres`` row conversion as ``get_many``.
+        Missing ids keep the "absent from the dict" semantics. The read runs in a
+        read-only repeatable-read transaction so one caller never mixes two
+        material revisions.
+        """
+        ordered = list(dict.fromkeys(
+            str(value).strip() for value in image_ids if str(value or "").strip()
+        ))
+        if not ordered:
+            return
+        size = max(1, min(int(chunk_size), 2_000))
+        with closing(self._connect()) as connection:
+            connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            try:
+                with connection.cursor() as cursor:
+                    for offset in range(0, len(ordered), size):
+                        chunk = ordered[offset:offset + size]
+                        cursor.execute(
+                            f"SELECT * FROM {SCHEMA}.material "
+                            "WHERE project_id=%s AND id = ANY(%s)",
+                            (self.project_id, chunk),
+                        )
+                        found = {str(row["id"]): material_from_postgres(row)
+                                 for row in cursor.fetchall()}
+                        consume(chunk, found)
+            finally:
+                connection.rollback()
 
     def list_all_ids(self) -> list[str]:
         with closing(self._connect()) as connection, connection.cursor() as cursor:

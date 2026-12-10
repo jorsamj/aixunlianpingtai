@@ -61,6 +61,26 @@ def test_remote_sophon_admission_uses_existing_durable_owner(tmp_path,monkeypatc
     assert jobs[0]['requested_params']==result['job']['requested_params']
 
 
+def test_local_sophon_resume_rejects_other_project_before_reading_checkpoint(tmp_path, monkeypatch):
+    from platform_core.task_runtime import TaskStatus
+
+    monkeypatch.setattr(api, "_resolve_deploy_source", lambda *_: {"kind": "imported"})
+    monkeypatch.setattr(api, "_deploy_resource_by_id", lambda *_: {
+        "id": "local-sophon", "kind": "sophon", "mode": "local", "status": "ready",
+        "targets": ["sophon"], "builtin": True,
+    })
+    monkeypatch.setattr(api, "shared_task_repository", lambda: SimpleNamespace(get=lambda _: SimpleNamespace(
+        project_id="another-project", kind=TaskKind.MODEL_CONVERSION, status=TaskStatus.FAILED, attempt=1,
+    )))
+    monkeypatch.setattr(ConversionManagementService, "_deploy_job_dir",
+                        lambda *_: pytest.fail("cross-project checkpoint path must not be opened"))
+    payload = api.DeployJobReq(source_id="version::a::v", target="sophon", resource_id="local-sophon",
+                               request_id="new-resume-request", params={"sophon_resume_onnx_from": "a" * 12})
+    with pytest.raises(HTTPException) as error:
+        api._v39_create_deploy_job_under_version_fence("p", payload)
+    assert error.value.status_code == 409
+
+
 def test_auto_sophon_does_not_default_to_bm1684x(tmp_path,monkeypatch):
     resource={'id':'remote','kind':'sophon','mode':'remote','status':'ready','targets':['sophon'],'supported_chips':['bm1684x']}
     monkeypatch.setattr(api,'_builtin_deploy_resources',lambda:[])

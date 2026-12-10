@@ -308,12 +308,16 @@ def test_negative_pool_filters_match_the_baseline(pg, tmp_path):
         assert [item.id for item in candidate.items] == [item.id for item in baseline.items], filters
         assert candidate.total == baseline.total, filters
     members = _page(postgres_provider, filters=PickerFilter(negative_pool_only=True))
-    assert {item.id for item in members.items} == {"m002", "m003"}
+    # The fixture's only pool members still carry current formal GT; under the
+    # public-pool contract they are visible management conflicts, not legal
+    # training backgrounds.
+    assert {item.id for item in members.items} == set()
     algorithm_only = _page(postgres_provider, filters=PickerFilter(algorithm_asset_id="algo-1"))
     assert algorithm_only.total == 12
     algorithm_scoped = _page(
         postgres_provider,
-        filters=PickerFilter(negative_pool_only=True, algorithm_asset_id="algo-1"),
+        filters=PickerFilter(negative_pool_only=True, negative_pool_scope="algorithm",
+                             algorithm_asset_id="algo-1"),
     )
     assert {item.id for item in algorithm_scoped.items} == {"m002"}
     # Membership never grants training-negative eligibility: P1 only reads relations.

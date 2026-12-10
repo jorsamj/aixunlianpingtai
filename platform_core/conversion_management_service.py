@@ -1025,7 +1025,7 @@ class ConversionManagementService:
         finally:
             self.dependencies.DEPLOY_REMOTE_THREADS().pop(job_id,None)
 
-    def v39_create_deploy_job(self, project_id: str, payload: DeployJobReq):
+    def v39_create_deploy_job(self, project_id: str, payload: DeployJobReq, *, diagnostic_files=None):
         if not payload.request_id:
             return self._v39_create_deploy_job_with_version_fence(project_id, payload)
         job_id = self._deploy_request_job_id(project_id, payload.request_id)
@@ -1064,6 +1064,9 @@ class ConversionManagementService:
                             detail="转换请求的未完成准备目录无法安全清理，请检查项目存储后重试",
                         ) from error
                 try:
+                    if diagnostic_files is not None:
+                        return self._v39_create_deploy_job_with_version_fence(
+                            project_id, payload, diagnostic_files=diagnostic_files)
                     return self._v39_create_deploy_job_with_version_fence(project_id, payload)
                 except Exception:
                     # Compensation stays inside the same request-id lock. A
@@ -1341,7 +1344,7 @@ class ConversionManagementService:
         # first job receipt. No-result alone is never permission to use a new ID.
         return {"ok": True, "found": False, "pending": path.exists()}
 
-    def _v39_create_deploy_job_with_version_fence(self, project_id: str, payload: DeployJobReq):
+    def _v39_create_deploy_job_with_version_fence(self, project_id: str, payload: DeployJobReq, *, diagnostic_files=None):
         source = self.dependencies._resolve_deploy_source(project_id, payload.source_id)
         algorithm_id = str(source.get("algorithm_id") or "").strip()
         version_id = str(source.get("version_id") or "").strip()
@@ -1350,11 +1353,16 @@ class ConversionManagementService:
             project_id, algorithm_id, version_id,
         ):
             with conversion_catalog_fence(self.dependencies.DATA_DIR()):
+                if diagnostic_files is not None:
+                    return self._v39_create_deploy_job_under_version_fence(
+                        project_id, payload, diagnostic_files=diagnostic_files)
                 return self._v39_create_deploy_job_under_version_fence(project_id, payload)
 
     def _v39_create_deploy_job_under_version_fence(self,
         project_id: str,
         payload: DeployJobReq,
+        *,
+        diagnostic_files=None,
     ):
         source=self.dependencies._resolve_deploy_source(project_id,payload.source_id)
         # Safe-launch isolation: legacy Material.split is not the algorithm
@@ -1404,6 +1412,57 @@ class ConversionManagementService:
             # Ultralytics/Paddle 内置资源只做直接导出；芯片转换必须选择对应芯片资源。
             raise HTTPException(status_code=400, detail=f"该资源不支持 {payload.target}。当前支持：{', '.join(resource.get('targets') or []) or '无'}")
         params=dict(payload.params or {})
+        resume_job_id = params.pop("sophon_resume_onnx_from", None)
+        bmodel_resume_id = params.pop("sophon_resume_bmodel_from", None)
+        diagnostic_hashes = params.pop("sophon_diagnostic_sha256", None)
+        if diagnostic_hashes is not None and (not payload.request_id or diagnostic_files is None or bmodel_resume_id is None
+                or not isinstance(diagnostic_hashes, list) or not 3 <= len(diagnostic_hashes) <= 6
+                or len(diagnostic_hashes) != len(diagnostic_files)
+                or any(not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value)
+                       for value in diagnostic_hashes) or len(set(diagnostic_hashes)) != len(diagnostic_hashes)):
+            raise HTTPException(422, detail="Sophon 晋升需要 3 至 6 张不同的诊断图片和对应 SHA256")
+        if bmodel_resume_id is not None:
+            if resume_job_id is not None:
+                raise HTTPException(422, detail="每次只可选择一个 Sophon 续转阶段")
+            resume_job_id = bmodel_resume_id
+        sophon_onnx_resume = None
+        if resume_job_id is not None:
+            from platform_core.deployment.sophon_checkpoint import BMODEL_CHECKPOINT, CHECKPOINT
+
+            if (payload.target != "sophon" or resource_mode != "local" or not payload.request_id
+                    or not isinstance(resume_job_id, str)
+                    or not re.fullmatch(r"(?:[0-9a-f]{12}|[0-9a-f]{24})", resume_job_id)):
+                raise HTTPException(422, detail="ONNX 续转需要本机 Sophon 资源、原任务 ID 和请求 ID")
+            prior = self.dependencies.shared_task_repository().get(resume_job_id)
+            if (prior is None or prior.project_id != project_id or prior.kind is not TaskKind.MODEL_CONVERSION
+                    or prior.status is not TaskStatus.FAILED or prior.attempt < 1 or not prior.result_ref):
+                raise HTTPException(409, detail="没有同项目的已失败转换尝试可供续转")
+            prior_dir = self._deploy_job_dir(project_id, resume_job_id)
+            prior_job = self._read_deploy_job(project_id, resume_job_id)
+            checkpoint = prior_dir / "work" / CHECKPOINT
+            if (prior_job.get("source_id") != payload.source_id or prior_job.get("target") != "sophon"
+                    or prior_job.get("resource_id") != payload.resource_id or not checkpoint.is_file()
+                    or checkpoint.is_symlink() or checkpoint.resolve() != prior_dir.resolve() / "work" / CHECKPOINT
+                    or checkpoint.stat().st_size > 262_144):
+                raise HTTPException(409, detail="原任务没有与本次转换绑定的 ONNX 检查点")
+            receipt = self.dependencies.shared_task_artifacts().read_json(prior.task_id, prior.result_ref, default={})
+            record = receipt.get("sophon_onnx_checkpoint") or {}
+            digest = sha256_file(checkpoint)
+            if (receipt.get("job_id") != resume_job_id or record.get("attempt") != prior.attempt
+                    or record.get("sha256") != digest or record.get("size_bytes") != checkpoint.stat().st_size):
+                raise HTTPException(409, detail="ONNX 检查点与原转换尝试的正式回执不匹配")
+            sophon_onnx_resume = {"path": str(checkpoint), "sha256": digest,
+                                  "job_id": resume_job_id, "attempt": prior.attempt}
+            if bmodel_resume_id is not None:
+                candidate_path = prior_dir.resolve() / "work" / BMODEL_CHECKPOINT
+                candidate = receipt.get("sophon_bmodel_checkpoint") or {}
+                if (candidate.get("attempt") != prior.attempt or not candidate_path.is_file()
+                        or candidate_path.is_symlink() or candidate_path.stat().st_size > 262_144
+                        or candidate.get("sha256") != sha256_file(candidate_path)):
+                    raise HTTPException(409, detail="没有可安全续验的 BMODEL，请选择已核验的 ONNX 检查点")
+                sophon_onnx_resume["bmodel"] = candidate["sha256"]
+                if diagnostic_hashes and candidate.get("supplemental") is not True:
+                    raise HTTPException(409, detail="原转换结果没有需要真实图片验证的补充候选")
         params.pop("onnx_source_reused", None)
         if payload.target in {"sophon","rockchip","ascend"}:
             # Discard inherited deployment precision: training dtype is not a compiler default.
@@ -1707,6 +1766,13 @@ class ConversionManagementService:
             "status": "declared" if params.get("model_output_contract") else "unsupported",
             "layout": params.get("model_output_contract") or "",
         }
+        if diagnostic_hashes:
+            from platform_core.conversion import file_record
+
+            directory = jd / "sophon-diagnostic"
+            directory.mkdir(exist_ok=False)
+            names = self._freeze_numeric_images(directory, diagnostic_files, diagnostic_hashes)
+            sophon_onnx_resume["diagnostic_images"] = [file_record(directory / name) for name in names]
         # Admission is created only after all local source/calibration evidence is
         # ready. A copy or staging failure therefore cannot leave a blocked
         # reservation that makes the original request ID unrecoverable.
@@ -1771,6 +1837,8 @@ class ConversionManagementService:
             }
             if resource_mode == "remote":
                 request_payload["remote_connection"] = {"base_url": resource.get("base_url"), "secret_ref": resource.get("secret_ref")}
+            if sophon_onnx_resume:
+                request_payload["sophon_onnx_resume"] = sophon_onnx_resume
             if portable_conversion is not None:
                 request_payload["remote_execution"] = portable_conversion
             calibration_items = list(
@@ -2757,7 +2825,20 @@ class ConversionManagementService:
 
     def v39_get_deploy_job(self, project_id: str, job_id: str):
         job = self._read_deploy_job(project_id,job_id)
-        return {**job, "delivery_quality": self._conversion_delivery_quality_projection(project_id, job)}
+        result = {**job, "delivery_quality": self._conversion_delivery_quality_projection(project_id, job)}
+        if job.get("target") == "sophon" and job.get("status") == "failed":
+            task = self.dependencies.shared_task_repository().get(job_id)
+            if (task and task.project_id == project_id and task.kind is TaskKind.MODEL_CONVERSION
+                    and task.status is TaskStatus.FAILED and task.result_ref):
+                receipt = self.dependencies.shared_task_artifacts().read_json(job_id, task.result_ref, default={})
+                if receipt.get("job_id") == job_id:
+                    result["sophon_resume"] = [stage for stage in ("bmodel", "onnx")
+                        if (receipt.get(f"sophon_{stage}_checkpoint") or {}).get("attempt") == task.attempt]
+                    result["sophon_diagnostic_available"] = (
+                        "bmodel" in result["sophon_resume"]
+                        and (receipt.get("sophon_bmodel_checkpoint") or {}).get("supplemental") is True
+                    )
+        return result
 
     def _numeric_conversion_dir(self, project_id: str, verification_id: str) -> Path:
         if not re.fullmatch(r"nv_[a-f0-9]{24}", str(verification_id or "")):
@@ -2859,6 +2940,67 @@ class ConversionManagementService:
             raise HTTPException(status_code=404, detail="数值验证请求不存在")
         return result
 
+    def v39_validate_sophon_candidate(self, project_id, job_id, files, request_id):
+        self.dependencies._authorize_business_file_project(project_id)
+        self._deploy_request_job_id(project_id, request_id)
+        job = self._read_deploy_job(project_id, job_id)
+        if job.get("target") != "sophon" or job.get("status") != "failed":
+            raise HTTPException(409, detail="只有正式失败任务保留的 Sophon 候选可提交诊断验证")
+        if not 3 <= len(files) <= 6:
+            raise HTTPException(422, detail="请选择 3 至 6 张独立诊断图片")
+        hashes = []
+        for image in files:
+            image.file.seek(0)
+            value = image.file.read(10 * 1024 * 1024 + 1)
+            if len(value) > 10 * 1024 * 1024:
+                raise HTTPException(413, detail="诊断图片单张不能超过 10 MB")
+            hashes.append(hashlib.sha256(value).hexdigest())
+            image.file.seek(0)
+        params = dict(job.get("requested_params") or {})
+        params.pop("sophon_resume_onnx_from", None)
+        params.update(sophon_resume_bmodel_from=job_id, sophon_diagnostic_sha256=hashes)
+        return self.v39_create_deploy_job(
+            project_id, DeployJobReq(source_id=job["source_id"], resource_id=job["resource_id"],
+                                     target="sophon", request_id=request_id, params=params),
+            diagnostic_files=files,
+        )
+
+    @staticmethod
+    def _freeze_numeric_images(images_dir, files, expected_samples):
+        names = []
+        total = 0
+        for index, file in enumerate(files):
+            suffix = Path(file.filename or "").suffix.lower()
+            if suffix not in {".jpg", ".jpeg", ".png", ".webp", ".bmp"}:
+                raise HTTPException(status_code=422, detail=f"第 {index+1} 张不是允许的图片格式")
+            name = f"image_{index+1:02d}{suffix}"
+            size = 0
+            hasher = hashlib.sha256() if expected_samples else None
+            with (images_dir / name).open("wb") as output:
+                while True:
+                    chunk = file.file.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    size += len(chunk)
+                    total += len(chunk)
+                    if size > 10 * 1024 * 1024 or total > 60 * 1024 * 1024:
+                        raise HTTPException(status_code=413, detail="单图不能超过 10 MB，整批不能超过 60 MB")
+                    output.write(chunk)
+                    if hasher is not None:
+                        hasher.update(chunk)
+            if hasher is not None and hasher.hexdigest() != expected_samples[index]:
+                raise HTTPException(409, detail="上传的验证样本与已确认摘要不一致")
+            from PIL import Image
+            try:
+                with Image.open(images_dir / name) as picture:
+                    if picture.width * picture.height > 24_000_000:
+                        raise ValueError("图片像素超过 2400 万")
+                    picture.verify()
+            except Exception as error:
+                raise HTTPException(status_code=422, detail=f"第 {index+1} 张图片无法解码：{error}") from error
+            names.append(name)
+        return names
+
     def v39_create_numeric_validation(self,
         project_id: str, job_id: str, files: List[UploadFile] = File(...),
         request_id: str = Form(""),
@@ -2953,38 +3095,7 @@ class ConversionManagementService:
                 images_dir = directory / "images"
                 images_dir.mkdir(parents=True, exist_ok=False)
                 created_directory = True
-                names = []
-                total = 0
-                for index, file in enumerate(files):
-                    suffix = Path(file.filename or "").suffix.lower()
-                    if suffix not in {".jpg", ".jpeg", ".png", ".webp", ".bmp"}:
-                        raise HTTPException(status_code=422, detail=f"第 {index+1} 张不是允许的图片格式")
-                    name = f"image_{index+1:02d}{suffix}"
-                    size = 0
-                    hasher = hashlib.sha256() if expected_samples else None
-                    with (images_dir / name).open("wb") as output:
-                        while True:
-                            chunk = file.file.read(1024 * 1024)
-                            if not chunk:
-                                break
-                            size += len(chunk)
-                            total += len(chunk)
-                            if size > 10 * 1024 * 1024 or total > 60 * 1024 * 1024:
-                                raise HTTPException(status_code=413, detail="单图不能超过 10 MB，整批不能超过 60 MB")
-                            output.write(chunk)
-                            if hasher is not None:
-                                hasher.update(chunk)
-                    if hasher is not None and hasher.hexdigest() != expected_samples[index]:
-                        raise HTTPException(409, detail="上传的验证样本与已确认摘要不一致")
-                    from PIL import Image
-                    try:
-                        with Image.open(images_dir / name) as picture:
-                            if picture.width * picture.height > 24_000_000:
-                                raise ValueError("图片像素超过 2400 万")
-                            picture.verify()
-                    except Exception as error:
-                        raise HTTPException(status_code=422, detail=f"第 {index+1} 张图片无法解码：{error}") from error
-                    names.append(name)
+                names = self._freeze_numeric_images(images_dir, files, expected_samples)
                 onnx_evidence = manifest.get("onnx") if isinstance(manifest.get("onnx"), dict) else {}
                 source_evidence = manifest.get("source") if isinstance(manifest.get("source"), dict) else {}
                 frozen_preprocessing = source_evidence.get("preprocessing_contract") if isinstance(source_evidence.get("preprocessing_contract"), dict) else {}

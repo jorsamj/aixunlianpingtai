@@ -147,7 +147,14 @@ def test_bounded_parallel_results_persist_out_of_order_and_success_is_not_repeat
         if image['id'] in {'0', '1'}:
             barrier.wait(timeout=2)
         if image['id'] == '0':
-            time.sleep(.1)
+            # Wait for the actual fact under test instead of racing a fixed sleep:
+            # the faster image must already be persisted when this one finishes.
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                rows = list(store.iter_items())
+                if rows and rows[0]['image_id'] == '1':
+                    break
+                time.sleep(.005)
         with lock:
             running -= 1
         return {'boxes': []}

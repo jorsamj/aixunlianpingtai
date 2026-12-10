@@ -269,3 +269,30 @@ def test_automatic_mining_never_relabels_already_annotated_material(monkeypatch,
             "project", "algorithm", "v2", ["training-a"], source="upload")
     assert ex.value.status_code == 409
     assert not tasks
+
+
+def test_eligible_includes_confirmed_background_and_never_target_bearing(tmp_path):
+    from platform_core.material_repository import MaterialRepository
+    from platform_core.training_evaluation_service import TrainingEvaluationService
+    from types import SimpleNamespace
+
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "snapshots").mkdir()
+    materials = MaterialRepository(project)
+    materials.upsert_many([
+        {"id": "empty", "object_key": "f/empty.jpg", "storage_source_id": "fixture",
+         "created_at": "2026-01-01", "content_sha256": "a" * 64,
+         "annotation_state": "confirmed_empty", "annotated": True, "box_count": 0, "labels": []},
+        {"id": "plain", "object_key": "f/plain.jpg", "storage_source_id": "fixture",
+         "created_at": "2026-01-02", "content_sha256": "b" * 64},
+        {"id": "target", "object_key": "f/target.jpg", "storage_source_id": "fixture",
+         "created_at": "2026-01-03", "content_sha256": "c" * 64,
+         "annotation_state": "annotated", "annotated": True, "box_count": 1, "labels": ["person"]},
+    ])
+    service = TrainingEvaluationService(SimpleNamespace(
+        _algorithm_version_for_action=lambda *args: None,
+        project_dir=lambda _: project, material_store=lambda _: materials,
+    ))
+    page = service.eligible_hard_sample_materials("p", "a", "v", limit=100)
+    assert set(page["items"]) == {"empty", "plain"}

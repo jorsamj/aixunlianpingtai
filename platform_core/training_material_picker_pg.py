@@ -196,10 +196,10 @@ def picker_page(
     algorithm_id = str(body.get("algorithm_asset_id") or "").strip()
     pool_scope = str(body.get("negative_pool_scope") or "").strip()
     if pool_scope and pool_scope not in {"project", "algorithm"}:
-        raise ValueError("负样本池来源无效，只能是项目公共池或当前算法专属池")
+        raise ValueError("负样本池来源无效，只能是项目公共池或历史算法池")
     if body.get("negative_pool_only") or categories or pool_scope:
         if not pool_scope:
-            pool_scope = "algorithm"
+            pool_scope = "project"
         clauses.append(
             f"EXISTS (SELECT 1 FROM {SCHEMA}.negative_pool_member n "
             "WHERE n.project_id=m.project_id AND n.material_id=m.id)"
@@ -211,11 +211,11 @@ def picker_page(
             )
             params.append(categories)
         if pool_scope == "project":
-            clauses.append(
-                f"NOT EXISTS (SELECT 1 FROM {SCHEMA}.negative_pool_algorithm_member am "
-                "WHERE am.project_id=m.project_id AND am.material_id=m.id AND am.algorithm_id <> %s)"
-            )
-            params.append(algorithm_id)
+            # Legacy members that still keep current formal GT are conflicts,
+            # never legal background selections. They stay visible in pool
+            # management and disappear here only after the explicit transfer.
+            clauses.append("COALESCE(m.payload->>'annotation_state','') <> 'annotated'")
+            clauses.append("COALESCE(jsonb_array_length(m.payload->'labels'),0)=0")
         elif algorithm_id:
             clauses.append(
                 f"EXISTS (SELECT 1 FROM {SCHEMA}.negative_pool_algorithm_member am "

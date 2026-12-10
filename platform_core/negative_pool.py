@@ -28,6 +28,28 @@ class MemberOperationScopeError(ValueError):
     """Receipt does not belong to the requested membership scope."""
 
 
+class NegativePoolAnnotationConflict(ValueError):
+    """Materials still keep current formal target boxes in this transfer.
+
+    The public pool is a background source: a member's current GT must be
+    cleared. Clearing needs the caller's explicit confirmation bound to the
+    exact annotation versions it reviewed, so the default answer is a conflict
+    the API maps to 409 instead of silently deleting GT.
+    """
+
+    def __init__(self, material_ids, *, versions=None, code="NEGATIVE_POOL_ANNOTATED_MATERIALS"):
+        self.material_ids = [str(value) for value in material_ids]
+        self.count = len(self.material_ids)
+        self.versions = {str(key): int(value) for key, value in (versions or {}).items()}
+        self.code = str(code)
+        message = f"{self.count} 张素材仍具有当前正式目标标注；转入负样本池需要明确确认"
+        if self.code == "NEGATIVE_POOL_ANNOTATION_VERSION_REQUIRED":
+            message = "转入负样本池前必须核验并确认当前标注版本；请刷新标注后重新确认"
+        elif self.code == "NEGATIVE_POOL_ANNOTATION_VERSION_CHANGED":
+            message = "标注版本已在确认后变化；请刷新后重新确认，系统不会清除未经确认的新标注"
+        super().__init__(message)
+
+
 _DDL = (
     "CREATE TABLE IF NOT EXISTS negative_pool_members (material_id TEXT PRIMARY KEY REFERENCES materials(id) ON DELETE CASCADE, joined_at TEXT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS ix_negative_pool_joined ON negative_pool_members(joined_at,material_id)",
@@ -40,6 +62,26 @@ _DDL = (
     "INSERT OR IGNORE INTO negative_pool_meta VALUES (1,0)",
 )
 _LIVE = "json_extract(m.payload_json,'$._dataset_delete_claim') IS NULL AND json_extract(m.payload_json,'$._material_batch_delete_claim') IS NULL AND COALESCE(json_extract(m.payload_json,'$.deleted'),0)=0 AND json_extract(m.payload_json,'$.deleted_at') IS NULL"
+
+# Direct pool members among the requested ids.
+_RESTRICTED_MEMBER_SQL = (
+    'SELECT m.id FROM materials m WHERE ' + _LIVE
+    + ' AND m.id IN (SELECT value FROM json_each(?))'
+    + ' AND EXISTS (SELECT 1 FROM negative_pool_members n WHERE n.material_id=m.id)'
+)
+# Content aliases of a live pool member: the live pool digests are built once
+# from the membership rows, then the candidates are probed against that set.
+# The earlier correlated EXISTS scanned the whole materials table per candidate.
+_RESTRICTED_ALIAS_SQL = (
+    'SELECT m.id FROM materials m'
+    ' WHERE m.id IN (SELECT value FROM json_each(?))'
+    " AND m.content_sha256<>''"
+    ' AND m.content_sha256 IN ('
+    'SELECT DISTINCT pm.content_sha256 FROM negative_pool_members n'
+    ' CROSS JOIN materials pm WHERE pm.id=n.material_id'
+    " AND pm.content_sha256<>'' AND " + _LIVE.replace('m.', 'pm.') + ')'
+    ' AND ' + _LIVE
+)
 _REVIEW = "CASE WHEN COALESCE(json_extract(m.payload_json,'$.annotation_needs_review'),0)<>0 OR COALESCE(json_extract(m.payload_json,'$.external_annotation_needs_review'),0)<>0 OR COALESCE(json_extract(m.payload_json,'$.needs_review'),0)<>0 THEN 'stale' ELSE COALESCE(json_extract(m.payload_json,'$.annotation_state'),json_extract(m.payload_json,'$.annotation_status'),CASE WHEN m.annotated<>0 THEN 'annotated' ELSE 'unannotated' END) END"
 
 
@@ -74,6 +116,51 @@ class NegativePool:
             raise ValueError('invalid identity')
         return result
 
+    @staticmethod
+    def _annotation_versions(values, ids):
+        """Validate the exact formal-GT versions the caller reviewed."""
+        if not isinstance(values, dict) or len(values) > 200:
+            raise ValueError('annotation_versions must be an object with at most 200 entries')
+        selected = set(ids)
+        result = {}
+        for key, value in values.items():
+            image_id = str(key or '').strip()
+            if image_id not in selected:
+                raise ValueError('annotation_versions contains an unrequested material')
+            if type(value) is not int or value < 0:
+                raise ValueError('annotation_versions values must be non-negative integers')
+            result[image_id] = value
+        return result
+
+    def annotation_conflicts(self, image_ids):
+        """Read-only preflight: current formal GT that a transfer would clear."""
+        ids = self._ids(image_ids)
+        if not ids or len(ids) > 5000:
+            raise ValueError('annotation preflight supports 1-5000 images')
+        from .annotation_repository import AnnotationRepository
+        with material_annotation_lifecycle_fence(self.materials.project_path):
+            annotations = AnnotationRepository(self.materials.project_path)
+            records = {}
+            for offset in range(0, len(ids), 500):
+                records.update(annotations.get_many(ids[offset:offset + 500]))
+        items = []
+        for image_id in ids:
+            record = records.get(image_id) or {}
+            if not self._keeps_current_target(record):
+                continue
+            items.append({
+                'image_id': image_id,
+                'version': int(record.get('version') or 0),
+                'content_digest': str(record.get('content_digest') or ''),
+                'annotation_state': str(record.get('annotation_state') or ''),
+                'box_count': len(record.get('boxes') or []),
+            })
+        return {
+            'count': len(items),
+            'items': items,
+            'annotation_versions': {item['image_id']: item['version'] for item in items},
+        }
+
     def _emit_members(self, db, image_ids):
         for image_id in dict.fromkeys(str(value) for value in image_ids):
             append_negative_pool_member(
@@ -87,7 +174,7 @@ class NegativePool:
             project_id=self.materials.project_path.name,
         )
 
-    def _mutate(self, operation, *, initialize_pool=True, member_receipt=None):
+    def _mutate(self, operation, *, initialize_pool=True, member_receipt=None, result_patch=None):
         with material_annotation_lifecycle_fence(self.materials.project_path), closing(self.materials._connect()) as db:
             db.execute('BEGIN IMMEDIATE')
             try:
@@ -111,6 +198,8 @@ class NegativePool:
                     if revision != member_receipt['expected_revision']:
                         raise MemberOperationConflict('negative pool revision changed; refresh before retry')
                 result = operation(db)
+                if result_patch:
+                    result.update(result_patch)
                 if initialize_pool:
                     db.execute('UPDATE negative_pool_meta SET revision=revision+1 WHERE id=1')
                 if member_receipt:
@@ -217,6 +306,12 @@ class NegativePool:
         algorithm's own pool). ``alias_ids`` are materials whose content digest
         equals a live pool member's, so a re-uploaded alias cannot bypass the
         Train-only rule. An empty digest never links two materials.
+
+        The alias answer is a *set* comparison: the live pool digests are built
+        once from the membership rows and the candidates are then probed against
+        that set. Correlating the pool scan per candidate (the previous shape)
+        made the cost grow with candidates × materials, which is the real
+        training-create hot spot for a 20k+ frozen selection.
         """
         ids = self._ids(image_ids)
         empty = {'member_ids': set(), 'alias_ids': set()}
@@ -226,18 +321,8 @@ class NegativePool:
             if not self._exists(db):
                 return empty
             payload = json.dumps(ids)
-            members = {str(row[0]) for row in db.execute(
-                'SELECT m.id FROM materials m WHERE ' + _LIVE
-                + ' AND m.id IN (SELECT value FROM json_each(?))'
-                + ' AND EXISTS (SELECT 1 FROM negative_pool_members n WHERE n.material_id=m.id)',
-                [payload])}
-            aliases = {str(row[0]) for row in db.execute(
-                'SELECT m.id FROM materials m WHERE ' + _LIVE
-                + ' AND m.id IN (SELECT value FROM json_each(?))'
-                + " AND m.content_sha256<>''"
-                + ' AND EXISTS (SELECT 1 FROM negative_pool_members n JOIN materials pm ON pm.id=n.material_id'
-                + ' WHERE pm.content_sha256=m.content_sha256 AND ' + _LIVE.replace('m.', 'pm.') + ')',
-                [payload])}
+            members = {str(row[0]) for row in db.execute(_RESTRICTED_MEMBER_SQL, [payload])}
+            aliases = {str(row[0]) for row in db.execute(_RESTRICTED_ALIAS_SQL, [payload])}
             return {'member_ids': members, 'alias_ids': aliases - members}
 
     def restricted_content_sql(self, alias='m'):
@@ -266,8 +351,10 @@ class NegativePool:
     def scoped_member_ids(self, image_ids, *, algorithm_id="", scope="algorithm"):
         """Requested identities that belong to one declared negative-pool source.
 
-        ``project`` keeps every project member except materials another algorithm
-        already claimed; ``algorithm`` keeps only this algorithm's own members.
+        ``project`` is the single public pool: every project member qualifies,
+        including materials that a historical algorithm association once
+        pointed at. ``algorithm`` keeps the legacy per-algorithm membership for
+        already frozen references only; new product entrances never create it.
         """
         ids=self._ids(image_ids)
         if not ids:
@@ -277,18 +364,22 @@ class NegativePool:
         with closing(self.materials._connect()) as db:
             if not self._exists(db):
                 return set()
-            clause=' AND EXISTS (SELECT 1 FROM negative_pool_members n WHERE n.material_id=m.id)'
+            # Drive from the (small) membership table so the live-row predicate
+            # is evaluated for real members only, not for every candidate id.
+            clause=''
             values=[]
-            has_algorithms=db.execute("SELECT 1 FROM sqlite_master WHERE name='negative_pool_algorithm_members'").fetchone() is not None
             if scope=='algorithm':
-                if not has_algorithms:
+                # An association row is required for an algorithm-tier answer, so a
+                # table that never held one is an empty pool, not an error. This is
+                # the same fail-closed answer without a full candidate re-scan.
+                if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='negative_pool_algorithm_members'").fetchone():
+                    return set()
+                if not db.execute("SELECT 1 FROM negative_pool_algorithm_members LIMIT 1").fetchone():
                     return set()
                 clause += ' AND EXISTS (SELECT 1 FROM negative_pool_algorithm_members am WHERE am.material_id=m.id AND am.algorithm_id=?)'
                 values.append(str(algorithm_id or '').strip())
-            elif has_algorithms:
-                clause += ' AND NOT EXISTS (SELECT 1 FROM negative_pool_algorithm_members am WHERE am.material_id=m.id AND am.algorithm_id<>?)'
-                values.append(str(algorithm_id or '').strip())
-            rows=db.execute('SELECT m.id FROM materials m WHERE '+_LIVE+' AND m.id IN (SELECT value FROM json_each(?))'+clause,
+            rows=db.execute('SELECT m.id FROM negative_pool_members n JOIN materials m ON m.id=n.material_id'
+                + ' WHERE m.id IN (SELECT value FROM json_each(?))'+clause+' AND '+_LIVE,
                 [json.dumps(ids), *values]).fetchall()
             return {str(row[0]) for row in rows}
 
@@ -315,19 +406,18 @@ class NegativePool:
     def project_scope_sql(self, algorithm_id, *, alias='m'):
         """Read-only SQL predicate for the shared project negative pool.
 
-        The public pool may not borrow a negative sample that another algorithm
-        has already claimed as its own. The current algorithm's dedicated
-        members stay eligible, so the two sources can overlap without ever
-        leaking a foreign algorithm's negatives.
+        The pool is project-wide. A historical ``negative_pool_algorithm_members``
+        row is legacy provenance, not an exclusive claim, so it never removes a
+        material from the public candidate set. ``algorithm_id`` stays in the
+        signature for existing callers and frozen references.
         """
         alias = str(alias or 'm')
         if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', alias):
             raise ValueError('invalid SQL alias')
         with closing(self.materials._connect()) as db:
-            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='negative_pool_algorithm_members'").fetchone():
-                return True, '', []
-        return True, ('NOT EXISTS (SELECT 1 FROM negative_pool_algorithm_members am '
-                      f'WHERE am.material_id={alias}.id AND am.algorithm_id<>?)'), [str(algorithm_id or '').strip()]
+            if not self._exists(db):
+                return False, '', []
+        return True, '', []
 
     def categories(self, query=''):
         with closing(self.materials._connect()) as db:
@@ -383,10 +473,15 @@ class NegativePool:
                 raise MemberOperationScopeError('member operation receipt not found')
             return result
 
-    def members(self, image_ids, *, action='add', category_ids=(), categories_only=False, algorithm_id='', report_counts=False, require_empty_gt=False, expected_revision=None, operation_id=None, project_id=None, operation_kind=None, zip_folder=None):
-        if type(report_counts) is not bool or type(require_empty_gt) is not bool or type(categories_only) is not bool:
-            raise ValueError('report_counts/require_empty_gt must be boolean')
+    def members(self, image_ids, *, action='add', category_ids=(), categories_only=False, algorithm_id='', report_counts=False, require_empty_gt=False, expected_revision=None, operation_id=None, project_id=None, operation_kind=None, zip_folder=None, clear_annotations=False, annotation_versions=None):
+        if type(report_counts) is not bool or type(require_empty_gt) is not bool or type(categories_only) is not bool or type(clear_annotations) is not bool:
+            raise ValueError('report_counts/require_empty_gt/clear_annotations must be boolean')
+        if require_empty_gt and clear_annotations:
+            raise ValueError('require_empty_gt and clear_annotations are mutually exclusive')
         ids, categories = self._ids(image_ids), self._ids(category_ids)
+        if clear_annotations and (action != 'add' or categories_only or len(ids) > 200):
+            raise ValueError('clear_annotations supports only member add with at most 200 images')
+        versions = self._annotation_versions(annotation_versions, ids) if annotation_versions else {}
         if operation_kind and (expected_revision is None or operation_id is None):
             raise ValueError('scoped member operations require a revision and operation ID')
         receipt = None
@@ -409,6 +504,11 @@ class NegativePool:
             identity = {**receipt, 'image_ids': sorted(ids)}
             if ai_transfer or not algorithm_id:
                 identity.update(category_ids=sorted(categories), categories_only=categories_only)
+            if clear_annotations:
+                # A confirmation to clear GT is part of the operation identity:
+                # a retry with the same ID must not silently become a no-clear
+                # operation (or vice versa).
+                identity.update(clear_annotations=True, annotation_versions=versions)
             receipt['identity'] = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
         if zip_folder and (action != 'add' or categories_only or algorithm_id or not categories or receipt):
             raise ValueError('invalid ZIP folder pool association')
@@ -434,11 +534,20 @@ class NegativePool:
                     self._emit_members(db, ids)
                     return {'affected':removed, 'already_absent':len(ids)-removed, 'algorithm_id':str(algorithm_id), **({'removed':removed} if report_counts else {})}
                 if action == 'remove':
-                    if db.execute('SELECT 1 FROM negative_pool_algorithm_members am JOIN pool_requested r ON r.id=am.material_id LIMIT 1').fetchone():
-                        raise ValueError('历史算法关联仍存在，无法移出公共池。可调整分类，历史记录已保留。')
+                    # Legacy per-algorithm links are management provenance, not
+                    # training history: they no longer block the project owner
+                    # from taking a material out of the public pool. Drop them in
+                    # this same transaction so the FK cascade cannot hide the
+                    # change, and report the count for the receipt.
+                    has_algorithms = db.execute("SELECT 1 FROM sqlite_master WHERE name='negative_pool_algorithm_members'").fetchone() is not None
+                    algorithm_links = (db.execute('DELETE FROM negative_pool_algorithm_members WHERE material_id IN (SELECT id FROM pool_requested)').rowcount
+                                       if has_algorithms else 0)
                     removed = db.execute('DELETE FROM negative_pool_members WHERE material_id IN (SELECT id FROM pool_requested)').rowcount
                     self._emit_members(db, ids)
-                    return {'affected':len(ids), **({'removed':removed, 'already_absent':len(ids)-removed} if report_counts else {})}
+                    counts = {'removed':removed, 'already_absent':len(ids)-removed}
+                    if algorithm_links:
+                        counts['removed_algorithm_links'] = algorithm_links
+                    return {'affected':len(ids), **(counts if report_counts else {})}
                 if report_counts:
                     if algorithm_id:
                         existing = db.execute('SELECT COUNT(*) FROM negative_pool_algorithm_members am JOIN pool_requested r ON r.id=am.material_id WHERE am.algorithm_id=?', (str(algorithm_id),)).fetchone()[0]
@@ -475,18 +584,188 @@ class NegativePool:
                 if conflicts:
                     raise ValueError('素材 ' + '、'.join(conflicts[:10]) + ' 存在正式GT目标框；本批未更改，请先处理冲突')
                 return self._mutate(write)
+        if action == 'add' and not categories_only:
+            return self._add_with_annotation_transfer(
+                ids, write, receipt=receipt, clear_annotations=clear_annotations,
+                annotation_versions=versions,
+            )
         return self._mutate(write, member_receipt=receipt) if receipt else self._mutate(write)
+
+    @staticmethod
+    def _keeps_current_target(record):
+        return bool((record or {}).get('boxes')) or str((record or {}).get('annotation_state') or '') == 'annotated'
+
+    def _add_with_annotation_transfer(self, ids, write, *, receipt, clear_annotations, annotation_versions=None):
+        """Public-pool add under the "no current target GT" contract.
+
+        The pool is a background source, so a member may not keep current formal
+        target boxes. A transfer is bound to the exact annotation versions the
+        caller reviewed: a newer GT revision is never cleared implicitly. The
+        membership receipt is written with ``gt_conversion_status=pending`` before
+        the annotation owner clears GT; after a successful clear the same receipt
+        is completed with the prior version/digest evidence. A retry with the same
+        operation ID therefore resumes the unfinished conversion instead of
+        returning a false completed receipt.
+        """
+        from .annotation_repository import AnnotationRepository
+        with material_annotation_lifecycle_fence(self.materials.project_path):
+            annotations = AnnotationRepository(self.materials.project_path)
+
+            def read_records():
+                records = {}
+                for offset in range(0, len(ids), 500):
+                    records.update(annotations.get_many(ids[offset:offset + 500]))
+                return records
+
+            records = read_records()
+            conflicts = [image_id for image_id in ids
+                         if self._keeps_current_target(records.get(image_id))]
+            if conflicts and not clear_annotations:
+                raise NegativePoolAnnotationConflict(conflicts)
+            expected = dict(annotation_versions or {})
+            if conflicts and clear_annotations:
+                missing = [image_id for image_id in conflicts if image_id not in expected]
+                if missing:
+                    raise NegativePoolAnnotationConflict(
+                        missing,
+                        versions={image_id: int((records.get(image_id) or {}).get('version') or 0)
+                                  for image_id in missing},
+                        code='NEGATIVE_POOL_ANNOTATION_VERSION_REQUIRED',
+                    )
+                changed = [image_id for image_id in conflicts
+                           if int((records.get(image_id) or {}).get('version') or 0) != expected[image_id]]
+                if changed:
+                    raise NegativePoolAnnotationConflict(
+                        changed,
+                        versions={image_id: int((records.get(image_id) or {}).get('version') or 0)
+                                  for image_id in changed},
+                        code='NEGATIVE_POOL_ANNOTATION_VERSION_CHANGED',
+                    )
+            patch = {'gt_conversion_status': 'pending', 'annotation_versions': expected} if conflicts else None
+            if receipt:
+                result = self._mutate(write, member_receipt=receipt, result_patch=patch)
+            else:
+                result = self._mutate(write, result_patch=patch)
+            if not conflicts and result.get('gt_conversion_status') != 'pending':
+                return result
+            if result.get('gt_conversion_status') == 'completed':
+                return result
+
+            # A retry may arrive after a partial failure. Re-read under the same
+            # fence: the confirmed versions are either still current or a newer
+            # GT exists (then fail closed and leave the receipt pending).
+            records = read_records()
+            remaining = [image_id for image_id in ids
+                         if self._keeps_current_target(records.get(image_id))]
+            confirmed = dict(result.get('annotation_versions') or {})
+            confirmed.update(expected)
+            if remaining:
+                missing = [image_id for image_id in remaining if image_id not in confirmed]
+                if missing:
+                    raise NegativePoolAnnotationConflict(
+                        missing,
+                        versions={image_id: int((records.get(image_id) or {}).get('version') or 0)
+                                  for image_id in missing},
+                        code='NEGATIVE_POOL_ANNOTATION_VERSION_REQUIRED',
+                    )
+                changed = [image_id for image_id in remaining
+                           if int((records.get(image_id) or {}).get('version') or 0) != confirmed[image_id]]
+                if changed:
+                    raise NegativePoolAnnotationConflict(
+                        changed,
+                        versions={image_id: int((records.get(image_id) or {}).get('version') or 0)
+                                  for image_id in changed},
+                        code='NEGATIVE_POOL_ANNOTATION_VERSION_CHANGED',
+                    )
+            cleared = []
+            versions = {}
+            if remaining:
+                rows = []
+                try:
+                    for image_id in remaining:
+                        record = records.get(image_id) or {}
+                        cleared.append({
+                            'image_id': str(image_id),
+                            'version': int(record.get('version') or 0),
+                            'content_digest': str(record.get('content_digest') or ''),
+                            'boxes': len(record.get('boxes') or []),
+                        })
+                        rows.append({
+                            'image_id': image_id,
+                            'boxes': [],
+                            'annotation_state': 'confirmed_empty',
+                            'annotation_scope': [],
+                            'expected_version': int(record.get('version') or 0),
+                        })
+                    annotations.record_transfer_evidence(
+                        [{"image_id": image_id, "annotation": records.get(image_id) or {}}
+                         for image_id in remaining],
+                        operation_id=str((receipt or {}).get('operation_id') or ''),
+                    )
+                    persisted = annotations.upsert_many(rows, return_rows=True)
+                    versions = {str(row['image_id']): int(row['version']) for row in persisted}
+                except Exception as error:
+                    raise ValueError(
+                        'TRANSFER_PARTIAL: 素材已加入负样本池，但当前标注清理失败。原标注未被删除，'
+                        '该素材在训练中按冲突处理；使用同一 operation_id 重试可继续完成收口'
+                    ) from error
+            result['gt_conversion_status'] = 'completed'
+            result['cleared_annotations'] = len(cleared)
+            result['annotation_transfer'] = cleared
+            result['annotation_versions'] = versions
+            if receipt:
+                try:
+                    self._complete_member_receipt(receipt, result)
+                except Exception:
+                    # The GT conversion is already committed; the receipt remains
+                    # pending and a retry with the same identity completes it.
+                    pass
+            return result
+
+    def _complete_member_receipt(self, receipt, result):
+        """Persist the completed GT-conversion result on the existing receipt."""
+        with closing(self.materials._connect()) as db:
+            db.execute('BEGIN IMMEDIATE')
+            try:
+                ensure_change_log(db, (MATERIAL_STREAM, NEGATIVE_POOL_STREAM),
+                                  self.materials.project_path.name)
+                current = str(db.execute('SELECT revision FROM negative_pool_meta WHERE id=1').fetchone()[0])
+                result['negative_pool_revision'] = str(int(current) + 1)
+                updated = db.execute(
+                    'UPDATE negative_pool_operations SET result_json=? WHERE operation_id=? AND identity=?',
+                    (json.dumps(result), receipt['operation_id'], receipt['identity']),
+                ).rowcount
+                if not updated:
+                    raise MemberOperationConflict('member operation receipt is missing')
+                # Completing a pending receipt changes owner evidence; the owner
+                # revision must advance with it or U3 sees same-revision drift.
+                db.execute('UPDATE negative_pool_meta SET revision=revision+1 WHERE id=1')
+                append_evidence_event(
+                    db, "materials", "negative_pool_operations",
+                    {
+                        "operation_id": str(receipt['operation_id']),
+                        "identity": str(receipt['identity']),
+                        "result_json": json.dumps(result),
+                    },
+                    project_id=self.materials.project_path.name,
+                )
+                db.commit()
+            except Exception:
+                db.rollback()
+                raise
 
     def set_positive_upload_intent(self, image_ids, label_codes):
         """Record labels the uploader plans to annotate, never formal GT.
 
+        Empty codes are a legal ordinary-material confirmation: the uploader did
+        not preselect a target, so no intent is persisted and no GT is written.
         This is intentionally separate from material.labels, label_counts and
         AnnotationRepository. A detector needs real boxes before these images
         can count as positive training evidence.
         """
         ids, codes = self._ids(image_ids), self._ids(label_codes)
-        if not ids or not codes:
-            raise ValueError('positive upload requires images and target labels')
+        if not ids:
+            raise ValueError('positive upload requires images')
 
         def write(db):
             records = []
@@ -495,7 +774,10 @@ class NegativePool:
                 if row is None:
                     raise ValueError('material missing or being deleted; no upload intent changed')
                 record = self.materials._row_payload(row)
-                record['upload_intended_label_codes'] = list(codes)
+                if codes:
+                    record['upload_intended_label_codes'] = list(codes)
+                else:
+                    record.pop('upload_intended_label_codes', None)
                 records.append(record)
             for record in records:
                 self.materials._write_row(db, record)
@@ -506,13 +788,18 @@ class NegativePool:
         # revision. Existing training pool selections must not be invalidated.
         return self._mutate(write, initialize_pool=False)
 
-    def query(self, *, algorithm_id='', query='', category_ids=(), labels=(), joined_days=None, joined_from=None, joined_to=None, review_status=None, page=1, page_size=50, ids_only=False):
+    def query(self, *, algorithm_id='', query='', category_ids=(), labels=(), joined_days=None, joined_from=None, joined_to=None, review_status=None, uncategorized=False, page=1, page_size=50, ids_only=False):
         if page < 1 or not 1 <= page_size <= 1000:
             raise ValueError('invalid pagination')
+        if type(uncategorized) is not bool:
+            raise ValueError('uncategorized must be boolean')
         clauses, params = [_LIVE], []
         if query:
             clauses.append("(m.filename LIKE ? OR m.id LIKE ? OR COALESCE(json_extract(m.payload_json,'$.name'),'') LIKE ?)")
             params.extend(['%'+query+'%']*3)
+        if uncategorized:
+            # "未分类" is a real predicate (no link row), not a category entity.
+            clauses.append('NOT EXISTS (SELECT 1 FROM negative_pool_links l WHERE l.material_id=m.id)')
         for values, predicate in ((self._ids(category_ids), 'EXISTS (SELECT 1 FROM negative_pool_links l WHERE l.material_id=m.id AND l.category_id IN ({marks}))'), (self._ids(labels), 'EXISTS (SELECT 1 FROM material_labels ml WHERE ml.material_id=m.id AND ml.label_code IN ({marks}))')):
             if values:
                 clauses.append(predicate.format(marks=','.join('?' for _ in values)))
@@ -541,11 +828,6 @@ class NegativePool:
         with closing(self.materials._connect()) as db:
             if not self._exists(db):
                 return {'items':[], 'total':0, 'page':page,'page_size':page_size}
-            if algorithm_id:
-                if not db.execute("SELECT 1 FROM sqlite_master WHERE name='negative_pool_algorithm_members'").fetchone():
-                    return {'items':[], 'total':0, 'page':page,'page_size':page_size}
-                base += ' AND EXISTS (SELECT 1 FROM negative_pool_algorithm_members am WHERE am.material_id=m.id AND am.algorithm_id=?)'
-                params.append(str(algorithm_id))
             db.execute('BEGIN')
             total = db.execute('SELECT COUNT(*)'+base,params).fetchone()[0]
             if ids_only:

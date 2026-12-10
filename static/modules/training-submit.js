@@ -488,6 +488,199 @@ function renderSupplementCandidateSummary(context) {
     ? '提交训练时由后端再次核验候选素材与标注，最终采用范围以 Snapshot 为准'
     : '当前训练素材未包含已冻结反馈候选';
 }
+export const TRANSFER_STRATEGY_LABELS = Object.freeze({
+  full_inherit: '完整继承',
+  mapped_transfer: '智能迁移',
+  reset_class_outputs: '通用权重迁移',
+  scratch: '从零训练',
+});
+
+export function trainingTransferSummary(preview) {
+  if (!preview || typeof preview !== 'object') return null;
+  const strategy = String(preview.resolved_strategy || '');
+  // No resolved strategy means the server has no verified plan to show yet.
+  if (!strategy) return null;
+  const source = preview.source || {};
+  const target = preview.target || {};
+  const mapped = Number(preview.mapped_class_count || 0);
+  const fresh = Number(preview.new_class_count || 0);
+  return {
+    strategy,
+    strategyLabel: TRANSFER_STRATEGY_LABELS[strategy] || strategy || '待核验',
+    sourceLabel: String(source.label || source.asset_id || '当前来源模型'),
+    sourceNc: Number(source.nc || 0),
+    targetNc: Number(target.nc || 0),
+    mapped,
+    fresh,
+    explanation: String(preview.explanation || ''),
+    planDigest: String(preview.plan_digest || ''),
+  };
+}
+
+function transferSourceLabel(row) {
+  if (row?.decision === 'new') return '学习新类别';
+  if (row?.status !== 'mapped') return '学习新类别（无自动匹配）';
+  return `来源 ${row.source_name || ''}（#${row.source_class_id}）`;
+}
+
+function renderTransferSourceEditor(card, state, summary) {
+  const target = state?.editing;
+  if (!target) {
+    card.querySelector?.('[data-transfer-source-editor]')?.remove?.();
+    return;
+  }
+  let editor = card.querySelector?.('[data-transfer-source-editor]');
+  if (!editor) {
+    editor = document.createElement('div');
+    editor.dataset.transferSourceEditor = 'true';
+    editor.className = 'transfer-source-editor';
+    card.insertBefore?.(editor, card.querySelector?.('[data-transfer-plan-table]') || null);
+  }
+  const sources = Array.isArray(state?.preview?.source_classes) ? state.preview.source_classes : [];
+  const title = document.createElement('div');
+  title.className = 'transfer-source-title';
+  title.textContent = `为「${target}」选择来源类别：` + '目标类别只能是本次训练标签，来源必须来自当前模型。';
+  const filter = document.createElement('input');
+  filter.type = 'search';
+  filter.placeholder = '搜索来源类别名称';
+  filter.dataset.transferSourceFilter = 'true';
+  filter.value = String(state?.sourceFilter || '');
+  const list = document.createElement('div');
+  list.className = 'transfer-source-list';
+  list.dataset.transferSourceList = 'true';
+  const options = [
+    {value: 'auto', text: '自动匹配（推荐）：按名称自动对应来源类别'},
+    {value: 'new', text: '学习新类别：不继承任何来源类别输出'},
+    ...sources.map(row => ({value: String(row.class_id), text: `${row.name} · #${row.class_id}`})),
+  ].filter(option => !state.sourceFilter
+    || option.text.toLowerCase().includes(String(state.sourceFilter).toLowerCase()));
+  list.replaceChildren(...options.map(option => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'transfer-source-option';
+    button.dataset.transferSourcePick = option.value;
+    button.textContent = option.text;
+    return button;
+  }));
+  if (!options.length) {
+    const empty = document.createElement('span');
+    empty.className = 'transfer-source-empty';
+    empty.textContent = '没有匹配的来源类别';
+    list.append(empty);
+  }
+  const confirm = document.createElement('div');
+  confirm.className = 'transfer-source-confirm';
+  confirm.textContent = '不同名称的映射表示两个类别业务语义相同，仅用于迁移兼容的类别参数。';
+  editor.replaceChildren(title, filter, list, confirm);
+}
+
+function bindTransferPlanDelegation(card, handlers) {
+  if (card.dataset.transferPlanBound === 'true') return;
+  card.dataset.transferPlanBound = 'true';
+  card.addEventListener('click', event => {
+    const pick = event.target?.closest?.('[data-transfer-source-pick]');
+    if (pick) {
+      event.preventDefault();
+      handlers.onPick?.(card.dataset.transferEditingTarget || '', pick.dataset.transferSourcePick);
+      return;
+    }
+    const edit = event.target?.closest?.('[data-transfer-source-edit]');
+    if (edit) {
+      event.preventDefault();
+      handlers.onEdit?.(edit.dataset.transferSourceEdit);
+    }
+  });
+  card.addEventListener('input', event => {
+    if (event.target?.matches?.('[data-transfer-source-filter]')) {
+      handlers.onFilter?.(event.target.value);
+    }
+  });
+}
+
+function renderTransferPlanSummary(state) {
+  if (typeof document === 'undefined') return;
+  const root = document.querySelector?.('.train-v3-summary');
+  if (!root) return;
+  const existing = root.querySelector?.('[data-transfer-plan-summary]') || null;
+  const summary = trainingTransferSummary(state?.preview);
+  if (!summary) {
+    existing?.remove?.();
+    return;
+  }
+  let card = existing;
+  if (!card) {
+    card = document.createElement('details');
+    card.dataset.transferPlanSummary = 'true';
+    card.className = 'train-transfer-plan';
+    const head = document.createElement('summary');
+    head.dataset.transferPlanHead = 'true';
+    const table = document.createElement('table');
+    table.dataset.transferPlanTable = 'true';
+    card.append(head, table);
+    root.append(card);
+  }
+  if (state.handlers) bindTransferPlanDelegation(card, state.handlers);
+  // Strategy control: the strategy is a real draft field that flows into the
+  // creation request; it is not a display-only button.
+  let strategyRow = card.querySelector?.('[data-transfer-strategy-row]');
+  if (!strategyRow) {
+    strategyRow = document.createElement('div');
+    strategyRow.dataset.transferStrategyRow = 'true';
+    strategyRow.className = 'transfer-strategy-row';
+    const label = document.createElement('span');
+    label.textContent = '初始化策略';
+    const select = document.createElement('select');
+    select.dataset.transferStrategy = 'true';
+    select.innerHTML = [
+      ['auto', '智能迁移（推荐）'],
+      ['reset_class_outputs', '通用权重迁移（不继承类别输出）'],
+      ['scratch', '从零训练（不加载来源权重）'],
+    ].map(([value, text]) => `<option value="${value}">${text}</option>`).join('');
+    select.addEventListener('change', () => state.handlers?.onStrategy?.(select.value));
+    strategyRow.append(label, select);
+    card.insertBefore?.(strategyRow, card.querySelector?.('[data-transfer-plan-table]') || null);
+  }
+  const strategySelect = strategyRow.querySelector?.('[data-transfer-strategy]');
+  if (strategySelect && strategySelect.value !== String(state.strategy || 'auto')) {
+    strategySelect.value = String(state.strategy || 'auto');
+  }
+  if (state.handlers?.hasPrevious) {
+    // Version inheritance forbids scratch; the option stays visible but is not
+    // selectable, so the user sees why instead of hitting a server error.
+    const scratchOption = strategySelect?.querySelector?.('option[value="scratch"]');
+    if (scratchOption) scratchOption.disabled = true;
+  }
+  const head = card.querySelector?.('[data-transfer-plan-head]');
+  if (head) {
+    head.textContent =
+      `模型初始化：${summary.strategyLabel} · 目标 ${summary.targetNc} 类 · `
+      + (summary.mapped ? `计划继承 ${summary.mapped} 类` : '无类别继承')
+      + (summary.fresh ? ` · 新初始化 ${summary.fresh} 类` : '')
+      + (state?.sourceChanged ? ' · 来源模型已变化，类别映射需重新确认' : '');
+    card.title = summary.explanation;
+  }
+  if (state?.sourceChanged) card.dataset.transferSourceChanged = 'true';
+  else delete card.dataset.transferSourceChanged;
+  const table = card.querySelector?.('[data-transfer-plan-table]');
+  if (table) {
+    const rows = (state.preview.classes || []).map(row => {
+      const label = String(row.target_output_name || row.target_code || '');
+      const button = `<button type="button" class="transfer-source-button" `
+        + `data-transfer-source-edit="${String(row.target_code || '')}">`
+        + `${transferSourceLabel(row)}</button>`;
+      return `<tr><td>${label}</td><td>${row.target_class_id}</td><td>${button}</td></tr>`;
+    });
+    table.innerHTML =
+      '<thead><tr><th>目标标签</th><th>Class ID</th><th>计划处理</th></tr></thead>'
+      + `<tbody>${rows.join('')}</tbody>`;
+  }
+  card.dataset.transferEditingTarget = String(state.editing || '');
+  renderTransferSourceEditor(card, state, summary);
+  if (!summary.mapped) {
+    card.open = Boolean(state?.expanded);
+  }
+}
+
 export function installTrainingSubmitRuntime({
   getState,
   projectId,
@@ -521,6 +714,215 @@ export function installTrainingSubmitRuntime({
   const receiptKey = (pid, algorithmId = '') => `training-create-pending:${pid}${algorithmId ? `:${algorithmId}` : ''}`;
   function currentDraftAlgorithmId() {
     return String((getState?.() || {}).trainingDraft?.algorithmId || '').trim();
+  }
+  // MM-TRANSFER: the plan preview is server-resolved and read-only here. It is
+  // debounced and bounded so it can never block or slow down submission, and a
+  // failure only hides the card (the creation path re-validates everything).
+  const transferPlanState = {key: '', requestId: 0, loading: false, preview: null, error: '', timer: null, editing: '', sourceFilter: '', mappings: [], handlers: null};
+  function transferPlanMappings(draft) {
+    // Three-state decision rows: auto (no row), mapped (confirmed source), new
+    // (explicitly learn from scratch). Rows that cannot be expressed are kept so
+    // the server can reject them instead of silently training a different model.
+    const rows = Array.isArray(draft?.config?.base_label_mapping) ? draft.config.base_label_mapping : [];
+    return rows
+      .filter(row => row && String(row.target_code || '').trim())
+      .map(row => {
+        const target_code = String(row.target_code || '').trim();
+        const mode = String(row.mode || '').trim().toLowerCase();
+        if (mode === 'new') return {mode: 'new', target_code};
+        if (Number.isInteger(Number(row.source_class_id))
+            && String(row.source_class_id ?? '') !== '') {
+          return {mode: 'mapped', target_code, source_class_id: Number(row.source_class_id)};
+        }
+        return {...row, target_code};
+      })
+      .filter(row => row.mode !== 'auto');
+  }
+  function setTransferPlanMapping(targetCode, decision) {
+    const draft = (getState?.() || {}).trainingDraft || {};
+    const target = String(targetCode || '').trim();
+    const current = transferPlanMappings(draft).filter(row => String(row.target_code) !== target);
+    const value = String(decision ?? '').trim();
+    if (value === 'new') current.push({mode: 'new', target_code: target});
+    else if (value !== '' && value !== 'auto') {
+      const identity = transferPlanState.preview?.source || {};
+      const sourceAsset = String(identity.asset_id || identity.base_version_id || '').trim();
+      current.push({
+        mode: 'mapped', target_code: target, source_class_id: Number(value),
+        // Bind the row to the source it was chosen against so a changed model can
+        // never replay the same class id (server-side rejection, not guesswork).
+        ...(sourceAsset ? {source_asset_id: sourceAsset} : {}),
+        ...(String(identity.sha256 || '').trim()
+          ? {source_sha256: String(identity.sha256).trim()} : {}),
+      });
+    }
+    trainingDraftRuntime?.update?.({config: {base_label_mapping: current}});
+    transferPlanState.key = '';
+    transferPlanState.editing = '';
+    transferPlanState.sourceFilter = '';
+  }
+  transferPlanState.handlers = {
+    onEdit: targetCode => {
+      transferPlanState.editing = transferPlanState.editing === targetCode ? '' : String(targetCode || '');
+      transferPlanState.sourceFilter = '';
+      renderTransferPlanSummary(transferPlanState);
+    },
+    onPick: (targetCode, sourceClassId) => {
+      try { setTransferPlanMapping(targetCode, sourceClassId); }
+      catch (error) { console.warn('training transfer mapping update failed', error); }
+    },
+    onStrategy: value => {
+      const strategy = String(value || 'auto');
+      try {
+        trainingDraftRuntime?.update?.({config: {transfer_strategy: strategy}});
+        transferPlanState.key = '';
+        transferPlanState.strategy = strategy;
+        transferPlanState.editing = '';
+        transferPlanState.sourceFilter = '';
+      } catch (error) { console.warn('training transfer strategy update failed', error); }
+    },
+    hasPrevious: false,
+    onFilter: value => {
+      transferPlanState.sourceFilter = String(value || '');
+      const card = document.querySelector?.('[data-transfer-plan-summary]');
+      if (card) renderTransferSourceEditor(card, transferPlanState, trainingTransferSummary(transferPlanState.preview));
+    },
+  };
+  function transferPlanStrategy(draft) {
+    return String(draft?.config?.transfer_strategy || 'auto').trim() || 'auto';
+  }
+  function transferPlanKey(draft) {
+    return [
+      String(projectId?.() || ''),
+      currentDraftAlgorithmId(),
+      String(draft?.model || draft?.config?.model || ''),
+      (draft?.newLabelCodes || []).join(','),
+      String(draft?.baseVersionId || ''),
+      String(draft?.config?.transfer_strategy || 'auto'),
+      draft?.config?.pretrained !== false,
+      JSON.stringify(draft?.advancedLabelConfig || []),
+      JSON.stringify(transferPlanMappings(draft)),
+    ].join('|');
+  }
+  function setManagedTimer(callback, delay) {
+    // Real timers in the browser; a test harness may provide only the global
+    // timer functions, so resolve them explicitly instead of assuming window.
+    if (typeof window !== 'undefined' && typeof window.setTimeout === 'function') {
+      return {owner: window, id: window.setTimeout(callback, delay)};
+    }
+    if (typeof setTimeout === 'function') return {owner: null, id: setTimeout(callback, delay)};
+    return null;
+  }
+  function clearManagedTimer(timer) {
+    if (!timer) return;
+    if (timer.owner && typeof timer.owner.clearTimeout === 'function') {
+      timer.owner.clearTimeout(timer.id);
+      return;
+    }
+    if (typeof clearTimeout === 'function') clearTimeout(timer.id);
+  }
+  function scheduleTransferPlanRefresh() {
+    if (typeof window === 'undefined' && typeof setTimeout !== 'function') return;
+    clearManagedTimer(transferPlanState.timer);
+    transferPlanState.timer = setManagedTimer(() => {
+      transferPlanState.timer = null;
+      void refreshTransferPlanSummary();
+    }, 280);
+  }
+  async function refreshTransferPlanSummary() {
+    const draft = (getState?.() || {}).trainingDraft || {};
+    const pid = String(projectId?.() || '');
+    const aid = currentDraftAlgorithmId();
+    const model = String(draft.model || draft.config?.model || '').trim();
+    if (!pid || !aid || !model) {
+      ++transferPlanState.requestId;
+      transferPlanState.loading = false;
+      transferPlanState.preview = null;
+      transferPlanState.key = '';
+      renderTransferPlanSummary(transferPlanState);
+      return;
+    }
+    const key = transferPlanKey(draft);
+    if (key === transferPlanState.key && (transferPlanState.preview || transferPlanState.loading)) {
+      renderTransferPlanSummary(transferPlanState);
+      return;
+    }
+    transferPlanState.key = key;
+    transferPlanState.preview = null;
+    const requestId = ++transferPlanState.requestId;
+    transferPlanState.loading = true;
+    transferPlanState.error = '';
+    try {
+      // Explicit user mappings must be re-evaluated by the same server owner, so
+      // the preview request carries them once any exist (POST); otherwise the
+      // plain GET covers the automatic plan.
+      const mappings = transferPlanMappings(draft);
+      const advanced = draft.advancedLabelConfig || [];
+      const usePost = Boolean(mappings.length || advanced.length || draft.config?.pretrained === false);
+      const query = new URLSearchParams({
+        model,
+        train_labels: (draft.newLabelCodes || []).join(','),
+        base_version_id: String(draft.baseVersionId || ''),
+        transfer_strategy: String(draft.config?.transfer_strategy || 'auto'),
+      });
+      const endpoint = `/api/v62/projects/${encodeURIComponent(pid)}/algorithms/${encodeURIComponent(aid)}/transfer-plan`;
+      const response = await withRequestDeadline(signal => window.fetch(
+        usePost ? endpoint : `${endpoint}?${query}`,
+        usePost
+          ? {
+            method: 'POST',
+            headers: {Accept: 'application/json', 'Content-Type': 'application/json'},
+            body: JSON.stringify({
+              model,
+              train_labels: draft.newLabelCodes || [],
+              base_version_id: String(draft.baseVersionId || ''),
+              transfer_strategy: String(draft.config?.transfer_strategy || 'auto'),
+              // The create request's other initialization inputs travel with the
+              // preview so one server owner resolves both paths identically.
+              advanced_label_config: advanced,
+              pretrained: draft.config?.pretrained !== false,
+              base_label_mapping: mappings,
+            }),
+            signal,
+          }
+          : {headers: {Accept: 'application/json'}, signal},
+      ), {timeoutMs: 12000, label: '模型初始化预览'});
+      if (requestId !== transferPlanState.requestId) return;
+      if (!response.ok) throw new Error(`模型初始化预览失败（HTTP ${response.status}）`);
+      const body = await response.json();
+      if (requestId !== transferPlanState.requestId
+          || key !== transferPlanKey((getState?.() || {}).trainingDraft)) return;
+      const nextPreview = body?.preview || null;
+      // A different source checkpoint invalidates the user's manual rows: the
+      // same class id may mean something else on another model, so those choices
+      // must be confirmed again instead of being silently applied.
+      const sourceKey = nextPreview
+        ? `${nextPreview.source?.asset_id || ''}|${nextPreview.source?.base_version_id || ''}|${nextPreview.source?.nc ?? ''}`
+        : '';
+      const previousSourceKey = transferPlanState.sourceKey || '';
+      if (previousSourceKey && sourceKey && previousSourceKey !== sourceKey
+          && transferPlanMappings(draft).length) {
+        try {
+          trainingDraftRuntime?.update?.({config: {base_label_mapping: []}});
+          transferPlanState.sourceChanged = true;
+        } catch (mappingError) {
+          console.warn('training transfer mapping reset failed', mappingError);
+        }
+      }
+      transferPlanState.sourceKey = sourceKey;
+      transferPlanState.strategy = transferPlanStrategy(draft);
+      transferPlanState.preview = nextPreview;
+    } catch (error) {
+      if (requestId !== transferPlanState.requestId) return;
+      transferPlanState.preview = null;
+      transferPlanState.error = String(error?.message || error);
+      console.warn('training transfer plan preview unavailable', error);
+    } finally {
+      if (requestId === transferPlanState.requestId) {
+        transferPlanState.loading = false;
+        renderTransferPlanSummary(transferPlanState);
+      }
+    }
   }
   function pendingOutcome(algorithmId = currentDraftAlgorithmId()) {
     const pid=String(projectId?.()||'');
@@ -821,6 +1223,8 @@ export function installTrainingSubmitRuntime({
       supplementContext = null;
     }
     renderSupplementCandidateSummary(supplementContext);
+    try { scheduleTransferPlanRefresh(); }
+    catch (error) { console.warn('training transfer plan preview schedule failed', error); }
     const button = submitButton();
     if (button) {
       button.disabled = submitting || Boolean(pendingOutcome()) || !selectedTargetUsable;
@@ -1428,6 +1832,12 @@ export function installTrainingSubmitRuntime({
       restoreSubmissionUI();
       destroyed = true;
       admissionOperation?.controller.abort();
+      // Drop the pending preview debounce and invalidate any in-flight response.
+      clearManagedTimer(transferPlanState.timer);
+      transferPlanState.timer = null;
+      transferPlanState.requestId += 1;
+      transferPlanState.preview = null;
+      document.querySelector?.('[data-transfer-plan-summary]')?.remove?.();
       if (window.submitTrain429 === submit) window.submitTrain429 = originalSubmit;
       if (window.TrainingSubmitRuntime === runtime) window.TrainingSubmitRuntime = null;
       window.__trainingSubmitRuntimeInstalled = false;

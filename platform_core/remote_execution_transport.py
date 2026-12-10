@@ -68,6 +68,78 @@ class RemoteExecutionTransportError(RuntimeError):
         super().__init__(str(message))
 
 
+def verify_remote_initialization_evidence(task_artifacts, task_id: str, manifest,
+                                          *, attempt: int | None = None,
+                                          generation: int | None = None,
+                                          payload=None) -> dict | None:
+    """Accept a remote result only with this plan's verified initialization receipt.
+
+    Whether a task *requires* a plan is decided from its frozen payload contract,
+    never from the mere presence of a JSON artifact: a historic task stays
+    compatible, while a managed task whose plan is missing, unreadable or
+    inconsistent with its frozen identity is refused instead of being downgraded to
+    "historic".
+    """
+    from platform_core.training_transfer_plan import (
+        TRANSFER_CONTRACT_DECISION_CORRUPT,
+        TRANSFER_CONTRACT_DECISION_HISTORICAL,
+        TRANSFER_CONTRACT_DECISION_MISSING,
+        TransferInitializationError,
+        transfer_contract_decision,
+        verify_initialization_receipt,
+    )
+
+    plan_artifact = None
+    if task_artifacts is not None:
+        try:
+            plan_artifact = task_artifacts.read_json(
+                task_id, "model-transfer-plan.json", default=None)
+        except Exception:  # noqa: BLE001 - an unreadable artifact is absent evidence
+            plan_artifact = None
+    decision = transfer_contract_decision(payload, plan_artifact)
+    status = str(decision.get("status") or "")
+    if status == TRANSFER_CONTRACT_DECISION_HISTORICAL:
+        return None
+    if status in {TRANSFER_CONTRACT_DECISION_MISSING, TRANSFER_CONTRACT_DECISION_CORRUPT}:
+        raise RemoteExecutionTransportError(
+            str(decision.get("code") or "TRANSFER_PLAN_INVALID"),
+            str(decision.get("message") or "受管训练任务的初始化计划缺失或无效"),
+            409,
+        )
+    plan = decision.get("plan")
+    if not isinstance(plan, Mapping):
+        raise RemoteExecutionTransportError(
+            "TRANSFER_PLAN_INVALID", "受管训练任务的初始化计划无效", 409)
+    receipt = manifest.get("model_initialization") if isinstance(manifest, Mapping) else None
+    if not isinstance(receipt, Mapping) or not receipt:
+        raise RemoteExecutionTransportError(
+            "REMOTE_TRAINING_INITIALIZATION_MISSING",
+            "受管迁移任务的远程结果缺少正式初始化回执",
+            409,
+        )
+    from platform_core.training_transfer_plan import TransferInitializationError
+
+    try:
+        verified = verify_initialization_receipt(
+            receipt,
+            task_id=str(task_id),
+            plan=plan,
+            source_sha256=str((plan.get("source") or {}).get("sha256") or ""),
+            execution_attempt=(int(attempt) if attempt is not None else None),
+            execution_generation=(int(generation) if generation is not None else None),
+            # A managed task's evidence must name the exact attempt it belongs to;
+            # a receipt from an earlier attempt can never prove this one.
+            require_attempt=True,
+        )
+    except TransferInitializationError as error:
+        raise RemoteExecutionTransportError(error.code, str(error), 409) from error
+    # The receipt is only *confirmed* here. It is persisted by the formal result
+    # publication path (which writes the authoritative result artifact and
+    # result_ref); writing task-scoped evidence before that would let a query show
+    # "verified initialization" for a result that was never committed.
+    return verified
+
+
 def _safe_segment(value: object, fallback: str) -> str:
     text = _SAFE_SEGMENT.sub("-", str(value or "").strip()).strip("-._")
     return (text or fallback)[:120]
@@ -2758,6 +2830,13 @@ class RemoteExecutionTransportService:
             ) from error
 
         manifest = dict(verified.manifest)
+        # A managed task's remote result is only complete when it carries the
+        # node's verified initialization evidence for this exact plan. The archive
+        # identity (task/generation/snapshot) was already checked above.
+        verify_remote_initialization_evidence(
+            self.task_artifacts, str(task.task_id), manifest,
+            attempt=int(getattr(task, "attempt", 0) or 0), generation=int(generation),
+            payload=payload)
         return {
             "result_ref": "result.json",
             "result": {
@@ -2770,6 +2849,10 @@ class RemoteExecutionTransportService:
                 "dataset_revision_id": str(training.get("dataset_revision_id") or ""),
                 "training_outcome": str(manifest.get("training_outcome") or ""),
                 "completion": dict(manifest.get("completion") or {}) if isinstance(manifest.get("completion"), Mapping) else {},
+                "model_initialization": (
+                    dict(manifest.get("model_initialization"))
+                    if isinstance(manifest.get("model_initialization"), Mapping) else None
+                ),
                 "training_report": dict(manifest.get("training_report") or {}) if isinstance(manifest.get("training_report"), Mapping) else {},
                 "dataset_manifest": manifest.get("dataset_manifest"),
                 "input_freeze_id": manifest.get("input_freeze_id"),

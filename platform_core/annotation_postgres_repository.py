@@ -77,6 +77,20 @@ class PostgresAnnotationRepository:
         return {"boxes": boxes, "annotation_state": state, "annotation_scope": scope,
                 "boxes_payload": boxes_payload, "content_digest": digest}
 
+    def record_digest(self, record: Mapping[str, Any]) -> str:
+        """Canonical GT digest for the selection fingerprint.
+
+        Uses this provider's own canonical payload routine, which computes the
+        same digest as the SQLite owner for the same business GT (state, scope
+        and boxes). Read paths therefore expose one digest identity per provider
+        instead of assuming a stored column is always present.
+        """
+        return self._payload(
+            record.get("boxes") or [],
+            record.get("annotation_state"),
+            record.get("annotation_scope"),
+        )["content_digest"]
+
     @staticmethod
     def _decode(row: Mapping[str, Any]) -> dict[str, Any]:
         return {
@@ -227,6 +241,37 @@ class PostgresAnnotationRepository:
         if not persisted:
             raise RuntimeError("annotation upsert did not persist a row")
         return persisted[0]
+
+    def record_transfer_evidence(self, rows, *, operation_id: str = "", actor: str = "") -> int:
+        """Append the prior formal GT before a public-pool transfer clears it."""
+        entries = []
+        for row in rows or ():
+            image_id = self._id((row or {}).get("image_id"))
+            annotation = dict((row or {}).get("annotation") or {})
+            entries.append((self.project_id, image_id, int(annotation.get("version") or 0),
+                            str(annotation.get("content_digest") or ""),
+                            json.dumps(annotation, ensure_ascii=False, sort_keys=True, default=str),
+                            str(operation_id or ""), str(actor or ""),
+                            datetime.now(timezone.utc).isoformat()))
+        if not entries:
+            return 0
+        with closing(self._connect()) as connection, connection.cursor() as cursor:
+            cursor.execute(
+                f"CREATE TABLE IF NOT EXISTS {SCHEMA}.annotation_transfer_evidence ("
+                "project_id TEXT NOT NULL, image_id TEXT NOT NULL, prior_version INTEGER NOT NULL, "
+                "prior_digest TEXT NOT NULL, prior_annotation JSONB NOT NULL, "
+                "operation_id TEXT NOT NULL DEFAULT '', actor TEXT NOT NULL DEFAULT '', "
+                "recorded_at TEXT NOT NULL, "
+                "PRIMARY KEY(project_id, image_id, prior_version, prior_digest))"
+            )
+            for entry in entries:
+                cursor.execute(
+                    f"INSERT INTO {SCHEMA}.annotation_transfer_evidence VALUES (%s,%s,%s,%s,%s::jsonb,%s,%s,%s) "
+                    "ON CONFLICT DO NOTHING",
+                    entry,
+                )
+            connection.commit()
+        return len(entries)
 
     def upsert_many(self, rows, *, project_material: bool = True, return_rows: bool = False):
         prepared_rows = []

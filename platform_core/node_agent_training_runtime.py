@@ -170,6 +170,25 @@ def _read_json(path: Path, default: Any) -> Any:
     return value
 
 
+def _sealed_initialization_receipt(path: Path, generation: int) -> dict | None:
+    """Bind this attempt's receipt to the remote generation it will travel with.
+
+    The worker writes the receipt; the Agent owns the transport identity, so it
+    adds ``execution_generation`` and re-seals the digest with the same formal
+    digest owner (no second receipt algorithm). A node that never initialized has
+    no file and contributes nothing - never a synthesized receipt.
+    """
+    receipt = _read_json(path, None)
+    if not isinstance(receipt, dict) or not receipt:
+        return None
+    from .training_transfer_plan import receipt_digest
+
+    sealed = dict(receipt)
+    sealed["execution_generation"] = int(generation)
+    sealed["receipt_digest"] = receipt_digest(sealed)
+    return sealed
+
+
 def _tail_log_text(path: Path, *, max_chars: int = 6000) -> str:
     """Read only a bounded UTF-8 suffix from a potentially large runtime log."""
     try:
@@ -1373,6 +1392,26 @@ class AgentTrainingRunner:
             },
         )
 
+        # MM-TRANSFER: the frozen plan travels with the task payload; the Agent
+        # writes it into this attempt's workdir and hands the worker a controlled
+        # path. The worker re-verifies the digest and the source checkpoint.
+        transfer_plan = None
+        contract = payload.get("label_contract")
+        candidate_plan = (
+            contract.get("transfer_plan") if isinstance(contract, Mapping) else None
+        )
+        transfer_plan_path: Path | None = None
+        if isinstance(candidate_plan, Mapping) and candidate_plan:
+            from .training_transfer_plan import TransferPlanError, verify_plan
+
+            try:
+                transfer_plan = verify_plan(candidate_plan)
+            except TransferPlanError as error:
+                raise AgentTrainingRuntimeError(
+                    f"{error.code}: {error}") from error
+            transfer_plan_path = job_dir / "model-transfer-plan.json"
+            _atomic_write_json(transfer_plan_path, transfer_plan)
+
         command = [
             str(self.ultralytics_python),
             str(worker),
@@ -1507,6 +1546,11 @@ class AgentTrainingRunner:
         if lease.payload_ref:
             command.extend(['--execution-attempt',str(lease.generation),'--execution-payload-ref',
                 lease.payload_ref,'--execution-anchor-ref',f'execution-inputs/v1/attempt-{lease.generation}.json'])
+        if transfer_plan_path is not None:
+            command.extend([
+                "--transfer-plan", str(transfer_plan_path),
+                "--initialization-receipt", str(job_dir / "model-initialization.json"),
+            ])
         return project, job_dir / "job.json", worker, command
 
     def _upload_result(
@@ -1918,6 +1962,9 @@ class AgentTrainingRunner:
                 data_yaml=verified_bundle.data_yaml,
                 model_argument=model_argument,
             )
+            # The worker writes its initialization receipt next to the job file of
+            # this exact attempt (the same path passed as --initialization-receipt).
+            job_dir = Path(job_file).parent
 
             runtime_log = workdir / "runtime.log"
             self._append_log(
@@ -2173,6 +2220,12 @@ class AgentTrainingRunner:
                 snapshot_id=snapshot_id,
                 destination=workdir / "output" / "training-result.zip",
                 include_model_bytes=False,
+                # The verified initialization receipt is the node's own evidence;
+                # it travels inside the result manifest so the control plane never
+                # re-derives or invents it. The generation is sealed into it here so
+                # the receipt names the exact remote execution it belongs to.
+                model_initialization=_sealed_initialization_receipt(
+                    job_dir / "model-initialization.json", lease.generation),
                 **({"dataset_manifest": _read_json(verified_bundle.root / "manifest.json", {}),
                     "input_freeze_id": payload["inputs"]["input_freeze_id"],
                     "dataset_root": verified_bundle.root} if indexed_inputs else {}),

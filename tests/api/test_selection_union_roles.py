@@ -27,11 +27,15 @@ MATERIALS = [
     ("m0001", "train-b.jpg", "fire"),
     ("m0002", "test-a.jpg", "fire"),
     ("m0003", "test-b.jpg", "fire"),
-    ("m0004", "bg-a.jpg", "person"),
-    ("m0005", "bg-b.jpg", "person"),
-    ("m0006", "bg-other.jpg", "person"),
+    ("n0004", "bg-a.jpg", "person"),
+    ("n0005", "bg-b.jpg", "person"),
+    ("n0006", "bg-other.jpg", "person"),
     ("m0007", "pending.jpg", ""),
-    ("m0008", "bg-c.jpg", "person"),
+    ("n0008", "bg-c.jpg", "person"),
+    ("n0004", "pool-a.jpg", ""),
+    ("n0005", "pool-b.jpg", ""),
+    ("n0006", "pool-other.jpg", ""),
+    ("n0008", "pool-c.jpg", ""),
 ]
 
 
@@ -65,9 +69,22 @@ def _fixture(tmp_path):
     TrainingMaterialUsage(task_path).mark_coverage("p1", "a1", complete=True)
     pool = NegativePool(repository)
     category = pool.category(name="公共背景")["id"]
-    pool.members(["m0004", "m0008"], algorithm_id="a1")
-    pool.members(["m0005"], category_ids=[category])
-    pool.members(["m0006"], algorithm_id="a2")
+    pool.members(["n0004", "n0008"], algorithm_id="a1")
+    pool.members(["n0005"], category_ids=[category])
+    pool.members(["n0006"], algorithm_id="a2")
+    from platform_core.training_label_tasks import task_negative_context, task_negative_identity
+    for algorithm in ("a1", "a2"):
+        contract = {"algorithm_id": algorithm, "effective_label_codes": ["fire"],
+                    "task_negative_confirmations": []}
+        rows = [{**annotations.get(image_id),
+                 "content_sha256": repository.get(image_id)["content_sha256"],
+                 "id": image_id}
+                for image_id in ("n0004", "n0005", "n0006", "n0008")]
+        annotations.confirm_task_negatives(
+            task_negative_context(contract),
+            [task_negative_identity(row, contract) for row in rows],
+            {"actor_id": "union-fixture"},
+        )
     app = FastAPI()
     app.include_router(training_material_picker_router(
         lambda project_id: {"id": project_id} if project_id == "p1" else None,
@@ -88,7 +105,7 @@ def _post(client, path, payload):
 
 def test_train_union_deduplicates_same_role_sources_and_keeps_the_true_count(tmp_path):
     client, _repository, _annotations, data_dir, _project, _pool = _fixture(tmp_path)
-    union = {**BASE, "role": "train", "positive_ids": ["m0000", "m0004"], "negative_ids": ["m0004"]}
+    union = {**BASE, "role": "train", "positive_ids": ["m0000", "n0004"], "negative_ids": ["n0004"]}
     revisions, _context = _revisions(data_dir, union)
     combined = _post(client, "/selection-union", {**union, "expected_revisions": revisions,
                                                   "request_id": str(uuid4())})
@@ -96,7 +113,7 @@ def test_train_union_deduplicates_same_role_sources_and_keeps_the_true_count(tmp
     assert set(combined.json()) == {"selection_ref", "count"}
     assert combined.json()["count"] == 2
     context = selection_context(data_dir, "p1", union, "train")
-    assert set(read_selection(data_dir, combined.json()["selection_ref"], context)) == {"m0000", "m0004"}
+    assert set(read_selection(data_dir, combined.json()["selection_ref"], context)) == {"m0000", "n0004"}
 
 
 def test_train_union_rejects_test_members_from_both_explicit_and_frozen_scopes(tmp_path):
@@ -126,7 +143,7 @@ def test_test_union_refuses_pool_sources_and_keeps_ordinary_checks(tmp_path):
     assert train_freeze.status_code == 200, train_freeze.text
     assert train_freeze.json()["count"] == 2
 
-    for scope, ids in (("project", ["m0004", "m0005"]), ("algorithm", ["m0006"])):
+    for scope, ids in (("project", ["n0004", "n0005"]), ("algorithm", ["n0006"])):
         union = {**BASE, "role": "test", "negative_pool_scope": scope,
                  "positive_ids": ["m0002", "m0003"], "negative_ids": ids,
                  "train_selection_ref": train_freeze.json()["selection_ref"]}
@@ -192,7 +209,7 @@ def test_test_union_rejects_another_algorithms_dedicated_negative(tmp_path):
     train_freeze = _post(client, "/selection-reference", {
         **BASE, "role": "train", "query": "train", "request_id": str(uuid4())})
     union = {**BASE, "role": "test", "positive_ids": ["m0002"],
-             "negative_pool_scope": "project", "negative_ids": ["m0006"],
+             "negative_pool_scope": "project", "negative_ids": ["n0006"],
              "train_selection_ref": train_freeze.json()["selection_ref"]}
     revisions, _context = _revisions(data_dir, union, "test")
     rejected = _post(client, "/selection-union", {**union, "expected_revisions": revisions,
@@ -231,14 +248,14 @@ def test_derived_train_reference_can_be_combined_with_pool_negatives(tmp_path):
     assert derived.json()["count"] == 1
 
     union = {**BASE, "role": "train", "positive_ref": derived.json()["selection_ref"],
-             "negative_ids": ["m0004"]}
+             "negative_ids": ["n0004"]}
     union_revisions, _context = _revisions(data_dir, union)
     combined = _post(client, "/selection-union", {**union, "expected_revisions": union_revisions,
                                                   "request_id": str(uuid4())})
     assert combined.status_code == 200, combined.text
     assert combined.json()["count"] == 2
     union_context = selection_context(data_dir, "p1", union, "train")
-    assert set(read_selection(data_dir, combined.json()["selection_ref"], union_context)) == {"m0001", "m0004"}
+    assert set(read_selection(data_dir, combined.json()["selection_ref"], union_context)) == {"m0001", "n0004"}
 
 
 def test_train_union_rejects_a_history_exposed_explicit_member(tmp_path):
@@ -310,7 +327,7 @@ def test_negative_reference_source_identity_is_symmetric(tmp_path):
         "algorithm_asset_id": "a1", "role": "train", "train_labels": ["fire"],
         "history_policy": "include_history"})
     legacy = freeze_selection(
-        data_dir, context, ["m0004"], request_id=str(uuid4()),
+        data_dir, context, ["n0004"], request_id=str(uuid4()),
         request_scope=json.dumps({"negative_pool_only": True,
                                   "sample_role": "confirmed_negative"}))
     assert union(legacy["selection_ref"], "algorithm").status_code == 200
@@ -373,7 +390,7 @@ def test_multi_source_train_combines_three_frozen_references(tmp_path):
     algorithm = _freeze(client, {**BASE, "role": "train", "negative_pool_only": True,
                                  "negative_pool_scope": "algorithm"})
     assert ordinary.json()["count"] == 2
-    assert project.json()["count"] == 3
+    assert project.json()["count"] == 4
     assert algorithm.json()["count"] == 2
     refs = [
         {"kind": "ordinary", "selection_ref": ordinary.json()["selection_ref"]},
@@ -387,13 +404,13 @@ def test_multi_source_train_combines_three_frozen_references(tmp_path):
         **payload, "expected_revisions": revisions, "request_id": request_id})
     assert combined.status_code == 200, combined.text
     body = combined.json()
-    assert body["count"] == 5
-    assert body["requested_count"] == 7
+    assert body["count"] == 6
+    assert body["requested_count"] == 8
     assert body["deduplicated_count"] == 2
     assert {row["kind"] for row in body["sources"]} == {"ordinary", "project", "algorithm"}
     context = selection_context(data_dir, "p1", payload, "train")
     members = set(read_selection(data_dir, body["selection_ref"], context))
-    assert members == {"m0000", "m0001", "m0004", "m0005", "m0008"}
+    assert members == {"m0000", "m0001", "n0004", "n0005", "n0006", "n0008"}
 
     replay = _post(client, "/selection-union", {
         **payload, "expected_revisions": revisions, "request_id": request_id})
@@ -469,11 +486,11 @@ def test_multi_source_derived_references_preserve_per_source_exclusions(tmp_path
     ordinary_child = _derived(client, data_dir, ordinary_scope,
                               ordinary.json()["selection_ref"], ["m0000"])
     project_child = _derived(client, data_dir, project_scope,
-                             project.json()["selection_ref"], ["m0005"])
+                             project.json()["selection_ref"], ["n0005"])
     algorithm_child = _derived(client, data_dir, algorithm_scope,
-                               algorithm.json()["selection_ref"], ["m0008"])
+                               algorithm.json()["selection_ref"], ["n0008"])
     assert ordinary_child.json()["count"] == 1
-    assert project_child.json()["count"] == 2
+    assert project_child.json()["count"] == 3
     assert algorithm_child.json()["count"] == 1
 
     refs = [
@@ -488,12 +505,12 @@ def test_multi_source_derived_references_preserve_per_source_exclusions(tmp_path
         **payload, "expected_revisions": revisions, "request_id": request_id})
     assert combined.status_code == 200, combined.text
     body = combined.json()
-    assert body["count"] == 3
-    assert body["requested_count"] == 4
+    assert body["count"] == 4
+    assert body["requested_count"] == 5
     assert body["deduplicated_count"] == 1
     context = selection_context(data_dir, "p1", payload, "train")
     assert set(read_selection(data_dir, body["selection_ref"], context)) == {
-        "m0001", "m0004", "m0008"}
+        "m0001", "n0004", "n0006", "n0008"}
     replay = _post(client, "/selection-union", {
         **payload, "expected_revisions": revisions, "request_id": request_id})
     assert replay.json() == body
@@ -527,7 +544,7 @@ def test_multi_source_rejects_source_identity_and_formal_negative_mismatches(tmp
 
     _revisions_value, context = _revisions(data_dir, {**BASE, "role": "train"})
     legacy = freeze_selection(
-        data_dir, context, ["m0004"], request_id=str(uuid4()),
+        data_dir, context, ["n0004"], request_id=str(uuid4()),
         request_scope=json.dumps({"negative_pool_only": True,
                                   "sample_role": "confirmed_negative"}))
     assert combine([{"kind": "algorithm",
@@ -559,7 +576,7 @@ def test_multi_source_accepts_bounded_explicit_supplements(tmp_path):
         {"kind": "ordinary", "selection_ref": ordinary.json()["selection_ref"],
          "image_ids": ["m0002"]},
         {"kind": "algorithm", "selection_ref": algorithm.json()["selection_ref"],
-         "image_ids": ["m0008"]},
+         "image_ids": ["n0008"]},
     ]}
     revisions, _context = _revisions(data_dir, payload)
     combined = _post(client, "/selection-union", {
@@ -575,7 +592,7 @@ def test_multi_source_accepts_bounded_explicit_supplements(tmp_path):
     assert algorithm_source["explicit_count"] == 1
     context = selection_context(data_dir, "p1", payload, "train")
     assert set(read_selection(data_dir, body["selection_ref"], context)) == {
-        "m0000", "m0001", "m0002", "m0004", "m0008"}
+        "m0000", "m0001", "m0002", "n0004", "n0008"}
 
 
 def test_multi_source_explicit_supplement_rejects_unqualified_members(tmp_path):
@@ -592,8 +609,8 @@ def test_multi_source_explicit_supplement_rejects_unqualified_members(tmp_path):
         return _post(client, "/selection-union", {
             **payload, "expected_revisions": revisions, "request_id": str(uuid4())})
 
-    assert combine(algorithm.json()["selection_ref"], "algorithm", ["m0006"]).status_code == 422
-    assert combine(algorithm.json()["selection_ref"], "algorithm", ["m0005"]).status_code == 422
+    assert combine(algorithm.json()["selection_ref"], "algorithm", ["n0006"]).status_code == 422
+    assert combine(algorithm.json()["selection_ref"], "algorithm", ["n0005"]).status_code == 422
 
     usage = TrainingMaterialUsage(data_dir / "task_runtime" / "tasks.sqlite3")
     source = repository.get("m0002")
@@ -617,7 +634,7 @@ def test_multi_source_explicit_only_source_is_frozen_with_source_identity(tmp_pa
     client, _repository, _annotations, data_dir, _project, _pool = _fixture(tmp_path)
     payload = {**BASE, "role": "train", "source_refs": [
         {"kind": "ordinary", "image_ids": ["m0000", "m0001"]},
-        {"kind": "project", "image_ids": ["m0004"]},
+        {"kind": "project", "image_ids": ["n0004"]},
     ]}
     revisions, _context = _revisions(data_dir, payload)
     combined = _post(client, "/selection-union", {
@@ -628,7 +645,7 @@ def test_multi_source_explicit_only_source_is_frozen_with_source_identity(tmp_pa
     assert {row["selection_ref"] for row in combined.json()["sources"]} == {""}
     context = selection_context(data_dir, "p1", payload, "train")
     assert set(read_selection(data_dir, combined.json()["selection_ref"], context)) == {
-        "m0000", "m0001", "m0004"}
+        "m0000", "m0001", "n0004"}
 
 
 def test_test_multi_source_requires_ground_truth_for_explicit_supplements(tmp_path):
@@ -760,7 +777,7 @@ def test_legacy_union_replay_after_positive_source_expiry(tmp_path):
     client, _repository, _annotations, data_dir, _project, _pool = _fixture(tmp_path)
     positive = _freeze(client, {**BASE, "role": "train", "query": "train"})
     payload = {**BASE, "role": "train", "positive_ref": positive.json()["selection_ref"],
-               "negative_ids": ["m0004"]}
+               "negative_ids": ["n0004"]}
     revisions, _context = _revisions(data_dir, payload)
     request_id = str(uuid4())
     body = {**payload, "expected_revisions": revisions, "request_id": request_id}
@@ -779,7 +796,7 @@ def test_legacy_union_replay_after_positive_source_expiry(tmp_path):
     replay = _post(client, "/selection-union", body)
     assert replay.status_code == 200, replay.text
     assert replay.json()["selection_ref"] == first.json()["selection_ref"]
-    changed = {**body, "negative_ids": ["m0008"]}
+    changed = {**body, "negative_ids": ["n0008"]}
     assert _post(client, "/selection-union", changed).status_code == 422
 
 
@@ -819,7 +836,7 @@ def test_union_replay_rejects_corrupted_final_receipt(tmp_path):
     client, _repository, _annotations, data_dir, _project, _pool = _fixture(tmp_path)
     positive = _freeze(client, {**BASE, "role": "train", "query": "train"})
     payload = {**BASE, "role": "train", "positive_ref": positive.json()["selection_ref"],
-               "negative_ids": ["m0004"]}
+               "negative_ids": ["n0004"]}
     revisions, _context = _revisions(data_dir, payload)
     body = {**payload, "expected_revisions": revisions, "request_id": str(uuid4())}
     first = _post(client, "/selection-union", body)

@@ -290,17 +290,17 @@ def test_algorithm_pool_scope_gates_negative_filters_and_selection_union(tmp_pat
     data_dir = tmp_path / "data"
     project_id = _build_project(data_dir, count=5)
     project = _project_path(data_dir, project_id)
-    _paint_fire_gt(project, ["image-0", "image-1", "image-2", "image-3", "image-4"])
-    # image-1 is the target algorithm's pool member and carries a formal
-    # confirmed-negative scope; image-0 stays a target-bearing pool member.
-    _set_annotation(project, "image-1", state="confirmed_empty", scope=["fire"])
     repository = MaterialRepository(project)
     pool = NegativePool(repository)
     category = pool.category(name="反光")["id"]
-    # image-0 and image-1 are project-pool members; only image-1 is associated
-    # with the target algorithm.
+    # image-0 and image-1 enter the public pool before any annotation exists;
+    # only image-1 is associated with the target algorithm. image-0 then keeps a
+    # formal fire box, which is a visible pool conflict and never a legal
+    # background sample.
     pool.members(["image-0", "image-1"], category_ids=[category])
     pool.members(["image-1"], algorithm_id=ALGORITHM_ID)
+    _paint_fire_gt(project, ["image-0", "image-1", "image-2", "image-3", "image-4"])
+    _set_annotation(project, "image-1", state="confirmed_empty", scope=["fire"])
     assert pool.candidate_ids([category]) == ["image-0", "image-1"]
     assert pool.candidate_ids([category], algorithm_id=ALGORITHM_ID) == ["image-1"]
 
@@ -311,11 +311,13 @@ def test_algorithm_pool_scope_gates_negative_filters_and_selection_union(tmp_pat
         ("negative_pool_only", "true"), ("negative_category_id", category),
     ])
     assert legacy.status_code == 200, legacy.text
-    assert {row["id"] for row in legacy.json()["items"]} == {"image-0", "image-1"}
+    # The legacy entry is the public pool. image-0 still keeps a formal fire box,
+    # so it is a visible conflict and never enters the training negative set.
+    assert {row["id"] for row in legacy.json()["items"]} == {"image-1"}
 
     scoped = client.get(endpoint, params=[
         ("negative_pool_only", "true"), ("negative_category_id", category),
-        ("algorithm_asset_id", ALGORITHM_ID),
+        ("negative_pool_scope", "algorithm"), ("algorithm_asset_id", ALGORITHM_ID),
     ])
     assert scoped.status_code == 200, scoped.text
     assert {row["id"] for row in scoped.json()["items"]} == {"image-1"}

@@ -1,5 +1,120 @@
 # AI 开发接续入口
 
+## 2026-12-10 · Sophon BM1688 数值与模拟器
+
+- Legacy 转换日志可为有正式回执的补充候选提交 3 至 6 张独立诊断图。现有数值验证上传入口以 promote_sophon=true 创建同一个 MODEL_CONVERSION Owner 的新任务，重新核验候选、合成输入与真实图片后封存推广证据。原始 TOP 官方失败与 0.99,0.99 保留，硬件状态仍待现场证据。
+- 已验证正向链路：真实 Worker 入口、Manifest、正式 Artifact、隔离存储上传及新畅联测试替身读回。生产 SDK、图片覆盖和板端为 FIELD_PENDING。继续沿用相同摘要和同一项目版本，旧任务没有正式候选回执时不可直接晋升。
+
+- 本机 Sophon 的 ONNX 续转沿用转换创建 API。原失败任务需有新版本 Worker 写出的 ONNX 检查点，带新 request_id 和 params.sophon_resume_onnx_from 创建新任务。Worker 复核原 attempt、项目源版本、源摘要、参数、SDK 及检查点文件摘要，并重新执行 ONNX Checker/Runtime 验证。MLIR、BMODEL 续验和候选正式晋升仍未接线。
+
+- TPU-MLIR 1.30.2 的 TOP 补充路径保留官方失败和 0.99,0.99 容差。仅接受完整官方重放确认的唯一最终类别概率失败张量，绑定源 ONNX、TOP MLIR 及权重、输入和 SDK 工具。五组确定性输入通过时仅可编译候选。
+- 已确认 SDK 能力时，BM1688 常规输出检查采用 model_deploy 编译及 TPU IR 验证、独立 model_runner、独立 SDK 数值比较。保留厂商该阶段原默认容差。全中间层选项继续走原路径。
+- Linux 阶段日志实时追加，阶段超时先确认执行范围退出，再保留候选摘要。补充路径候选始终保留在任务工作目录。独立源 ONNX 对 BMODEL、真实素材、恢复入口及板端仍待验证。未部署。
+
+## 2026-12-10 · 母模型默认对齐阶段收口
+
+- `f8242091307fc85f4172d377fad86542044bfb98` 已推送。定向 Python 61 项、前端摘要 2 项通过。首次母模型默认类别对齐和预览入参已落地。
+- 真实 Legacy 创建、类别增减及真实训练仍待验收。完整元数据面板、重核验入口和训练报告界面暂缓。同类别重排继续受正式安全合同约束。
+
+## 2026-12-09 · MM-TRANSFER（母模型智能迁移与继承训练）
+
+**代码**：`8bf40890`（Plan Owner）、`7393bbba`（真实 Tensor 迁移适配器）、`ef112053`（正式训练链路 + 初始化回执）、
+`4909e278`（Legacy 计划预览与只读接口）。VERSION `42.24.592`；PR #18 Open Draft；未合并、未建 Tag、未部署。
+- `platform_core/training_transfer_plan.py`：纯业务不可变 Plan（来源/目标身份、auto 策略矩阵、精确同名自动匹配、
+  人工部分映射、摘要与篡改核验、公开预览），不导入 Torch。Plan 冻结进正式标签合同并随 payload 进入 TRAINING_PREPARE 复核。
+- `platform_core/ultralytics_transfer.py`：`DetectionTrainer.get_model` 单一初始化 Owner；按 Detect 结构识别 `cv3`/
+  `one2one_cv3` 各尺度末端 Conv2d 分类输出并从通用复制中排除；通用参数同键同形状复制；逐类别行迁移；未映射行保持
+  新模型初始化；scratch 不复制任何来源张量；复制后用真实张量比对核验，失败即阻止训练。
+- Worker：`--transfer-plan`/`--initialization-receipt`，核验 Plan 摘要与来源 PT SHA，经 `model.train(trainer=...)`
+  执行；回执写入任务 Artifact 作用域 `model-initialization.json` 并在 job.json 投影摘要。远程 Agent 从 payload 取出
+  同一 Plan 写入本次工作目录并传参（不重算、不替换、不用 Web 绝对路径）。
+- 已确认真实结果（yolo11n/CPU）：80→person = mapped_transfer/BIAS_ONLY（分类卷积宽度随 nc 变化，不伪造 FULL_ROW）；
+  80→person,fire,smoke = 1 映射 + 2 新初始化；80→fire,smoke = reset_class_outputs；2→2 同名 = full_inherit/FULL_ROW；
+  2→2 换序 = mapped_transfer 且行正确换位；真实 1 epoch/2 batch CPU 训练通过，best.pt 重载 nc=2、names=[人员,明火]。
+- **未完成（PARTIAL，勿当成已交付）**：表单内人工映射编辑/确认交互、任务详情初始化报告面板、Vue 入口、
+  远程 Agent 回执回传的端到端验证、旧版 Agent 兼容拒绝的实际部署验证。
+- **FIELD_PENDING**：生产 A800 真实 GPU 迁移与现场训练；未在生产验证。
+
+
+## 2026-12-09 · TRAIN-CREATE-P0-CLOSE（重量级环境核验移入正式准备 + 指纹分块）
+
+**代码**：`TRAIN-CREATE-RUNTIME-CLOSE` / `SCALE-CLOSE` / `REGRESSION`。VERSION `42.24.592`；PR #18 Open Draft；未合并、未建 Tag、未部署。
+
+**先把上一轮报告的表述纠正**：上一轮写“父 Task 已经在重量计算前落库”并不准确。真实顺序是：
+
+- **Task 落库前的同步工作**（全在 `_enqueue_explicit_training_locked` 内、task 锁内、HTTP 线程上）：算法/版本身份解析、高级标签合同、`resolve_training_split`（Selection 读取 + 负样本成员/资格/内容别名 + 历史排除）、母模型冻结与安全核验、请求身份计算、批量背景确认指纹、正式素材来源准入（`assert_material_input_admission`）、版本退役预留、Selection 提交、Payload 发布，最后才 `TaskRepository.create`。
+- **Task 落库后的工作**：Job 投影、`trainprep_*` 子任务创建、版本准入完成、HTTP 202；之后由 TRAINING_PREPARE 在 Worker 侧执行素材/标签合同冻结、母模型资产复核、数据快照、正式训练输入 READY。
+- 因此“受理很快”来自**减少落库前的重复计算**，而不是把落库前工作搬到后台；本轮才把**重量级运行环境导入**真正移出落库前路径。
+
+- 重量级运行环境核验整改：新增单一 Owner `platform_core/training_runtime_check.py`（`require_training_interpreter` 轻量身份检查 + `verify_training_runtime` 真实导入 Torch/TorchVision/Ultralytics/YOLO）。`admission_mode=background` 创建只做轻量解释器身份检查；真实导入在 `TrainingPrepareHandler.run()` 内、昂贵输入工作之前执行，失败即 `BLOCKED_BY_ENVIRONMENT` + `TRAINING_LOCAL_RUNTIME_UNAVAILABLE`，父任务保持 `training.input.ready` 不可领取。`admission_mode=synchronous` 保留原有同步即时报错。上一轮新增的解释器身份缓存已**整体删除**（不再用“同一解释器文件”证明依赖树完好）。
+- 指纹规模安全：`MaterialRepository.consume_many()` 单连接、400 行有界分块；`training_background_selection_fingerprint` 改为按块增量摘要，避免单条 `IN` 绑定全部 ID 与整批 payload 驻留内存。摘要字节不变。
+- 复现工具：`tools/benchmark_training_create.py`（隔离临时目录、真实 POST、真实 Owner，支持 300/20k/30k/200k 库与负样本 SQL before/after 预算基准）。
+- **验证（LOCALLY_VERIFIED）**：见本轮报告；真实 Chrome 与既有 CI 分别覆盖前后端合同。
+- **未验证**：生产 A800 现场性能 `FIELD_PENDING`；生产回归只看准确 SHA 的 GitHub CI。
+
+## 2026-12-09 · TRAIN-CREATE-P0（训练创建性能与受理体验专项）
+
+**PG 收口（`56886739`）**：上一批为防跨 Provider 误读而整体拒绝 PostgreSQL 项目创建训练，导致
+`test_full_input_freeze_12_pg_handler_run` 真实 CI 失败，已删除该整体阻断。创建路径的素材读取统一走
+`open_material_repository`（含基准复用与补数据候选集三处），负样本由 `open_negative_pool` 按 Provider 分派；
+新增 `PostgresNegativePool.restricted_identity()`（集合化、项目限定、payload 活跃语义）与
+`PostgresMaterialRepository.consume_many()`、`PostgresAnnotationRepository.record_digest()`；`scoped_member_ids`
+补活跃语义。PostgreSQL 覆盖在既有 Storage Cache Governance 的 PG Job 内新增，本地无 PG 环境不作通过声明。
+
+**代码**：`746237f4`（探测 + 三处实测热点整改）。VERSION `42.24.592`；PR #18 Open Draft；未合并、未建 Tag、未部署、未改 VERSION。
+- 探测：沿用既有 `performance_diagnostics`，新增 `training.create.*` 阶段计时（lock_wait/lock_hold 与各准入阶段）及选中素材数量；lock 生命周期未变。
+- 实测根因（真实 POST，20k 冻结选择 + 2k 公共池）：整改前 15 分钟未完成；堆栈 + `EXPLAIN QUERY PLAN` 定位 `negative_pool.restricted_identity()` 内容别名 `EXISTS` 对每个候选全表扫描 materials。
+- 整改：别名改为一次集合化摘要 + 候选探测（>15000ms 中止 → 75ms）；`scoped_member_ids` 从成员表驱动并在无算法关联行时早退；批量确认指纹改为整批一次素材读取（摘要字节不变，1535ms → 1105ms）；`check_ultralytics_train_runtime` 按解释器身份（路径+大小+mtime）有界复用成功结果、并发合并、失败不缓存。
+- 受理耗时（真实 POST，含 TASK/Job/TRAINING_PREPARE 全部落库）：300 张 543ms；20k 3.64–3.77s；30k 4.90–5.21s；首进程首次本机运行时核验 +4.7s（冷缓存 20.3s）仅一次。
+- **验证（LOCALLY_VERIFIED）**：`test_training_request` 89 passed / 5 skipped；负样本各套 88 passed（2 例为跨模块顺序依赖的既存失败，已在干净 HEAD worktree 复现）；split/diagnostics/payload 49 passed；真实 Chrome `training-submit-lifecycle.spec.mjs` 35 passed；前端 `training-submit.test.mjs` 68 passed。
+- **未验证**：生产 A800 现场性能 `FIELD_PENDING`；生产回归仅交准确 SHA 的 GitHub CI（`CI_PENDING`）；TC-04 结构性受理改造 `NOT_REQUIRED`（现有父任务 `training.input.ready` + `trainprep_*` 已满足目标）。
+- **后续**：CI 失败只修本轮真实回归；生产只读诊断命令待 GPT 审核后再定；不重开转换/Manifest、MM-TRANSFER、MM-EVAL。
+
+
+## 2026-12-09 · CONV-DELIVERY-P0-FINAL 收口
+
+**代码**：`02630437`（修复按持久化阶段续跑、REPAIR_PARTIAL 需可信修复记录、依赖证据改由正式 Owner 读取）、`09c68a59`（Artifact 登记真实状态：registered/no_matching_artifacts/version_missing/version_retired/not_bound/failed，空列表不再算成功）、本批次（交付链路写入 job.json 并进入既有 history 投影、真实 Chrome 交付链路 spec、真实 Worker→Owner→Reader 端到端测试）。VERSION `42.24.592`；PR #18 Open Draft。
+
+- 修复续跑：`repair_conversion_manifest` 由持久化阶段驱动，JOB_UPDATED 后可继续 Artifact 阶段；Artifact 失败保持 JOB_UPDATED 并可通过同一 repair_id 重试；记录绑定 project/algorithm/version/job，跨身份记录拒绝；已完成操作重放不写盘。
+- 修复身份：仅当存在匹配的修复记录（同 job、producer bug 码、旧摘要=job 旧指针、新摘要=当前 manifest）且备份中确实含旧摘要时，才允许 `REPAIR_PARTIAL`；否则 `MANIFEST_JOB_MISMATCH` 转人工核验。
+- 依赖证据：数值验证回执目录与 Artifact 归档/发布/Weight 绑定改由正式 Owner 读取，读取失败 fail-closed。
+- 页面：交付链路写入 job.json，经既有转换历史投影到页面；`digest_mismatch`/登记失败/版本不存在显示为阻断，"未请求自动发布"显示为跳过而非失败，硬件始终显示未验证。
+
+**验证（LOCALLY_VERIFIED）**：`test_conversion_manifest_audit` 27 passed（含 Manifest/job/JOB_UPDATED/ARTIFACT_RECONCILED 中断、同 repair_id 重放、跨任务记录、伪造记录、数值回执、已归档 Artifact）；`test_conversion_tasks` 10 passed；`test_conversion_delivery_chain` 3 passed（真实 deployment_worker + 真实 Artifact Owner + 真实 history 投影）；真实 Chrome `conversion-delivery-chain.spec.mjs` 5 passed。
+
+**未验证**：真实 TPU-MLIR/BM1688 编译与板端 `FIELD_PENDING`；未执行生产历史任务 `repair --apply`。
+
+## 2026-12-09 · NPQ-FINAL-A/B/C 收口
+
+**代码**：`e5e3eedf`（转池版本绑定、pending 回执、全入口合同与浏览器回归）、`ad7ab116`/`a22de14c`（完成回执推进 owner revision、PostgreSQL 锁）、`4c1d4b3c`（PG 合成 annotation revision 触发器）、`1aebbd82`（U3 转池证据快照断言）、`ac476bcb`（PG 移出合同）、`58577d5b`（PG 仅 pending 回执可恢复）、`692ea264`（PG 读取公共池冲突过滤）、`a40ef2b6`（P2 显式算法范围）、`ca908a35`（Union 合同分离普通正样本与池负样本）、`ec7163ba`（BusinessFilter 透传池来源）。VERSION `42.24.592`；PR #18 Open Draft；未合并、未建 Tag、未部署。
+
+- NPQ-FINAL-A：转池必须携带调用方核验过的 `annotation_versions`；缺失或版本已变化返回结构化 409，绝不清除未经确认的新 GT。成员回执先以 `gt_conversion_status=pending` 落盘，清理成功后同一 operation_id 回执更新为 completed 并附带原 version/digest/boxes 证据；SQLite/PostgreSQL 重放只恢复 pending 回执，普通无 GT 回执保持幂等。完成回执同时推进 owner revision，避免 U3 同 revision 内容漂移。`clear_annotations` 进入回执身份且严格布尔；旧算法入口、ZIP 文件夹/负样本入口统一走该合同；`annotation_transfer_evidence` 纳入 annotation 证据结构与 U3 列表。
+- NPQ-FINAL-B：ZIP 负样本文件夹重试时按当前版本显式转池并可恢复；公共池默认项目范围，PG 读取补齐 annotated/labels 冲突过滤；训练选材只保留普通素材/公共池两个来源；上传确定后保留确认工作区以便稍后/清洗；困难样本改为分页选材弹窗；修复最新 CI 的五项浏览器失败（Vue 三来源断言、hard-sample 弹窗、上传文案、清洗工作区、公共池弹窗标题）。
+- NPQ-FINAL-C：保留并验证历史 Snapshot 可信身份、实际继承版本历史 Train、真实 YOLO 空标签背景导出、普通素材百分比划分、公共负样本 Train-only、内容别名、视频来源、近重复证据、困难样本 GT 比较与误报漏报反馈闭环；未重复开发已存在能力。最终核验补两处 fail-closed（`07ce0644`）：`historical-train` 不再信任缺少 `snapshot_id` 的 Snapshot 工件；训练使用证据读取失败时全部行标记为不可复用并返回 `usage_evidence=unavailable`，不再把“无法读取”当作“无 Test 保护”。
+- P2 收口（`66d9fdc4`）：公共池 Union 默认项目范围，m014 这类仅保留历史算法成员的已确认空标注素材属于合法公共负样本；显式 `negative_pool_scope=algorithm` 仍隔离，Train-only、m004/m013 正式资格拒绝与 SQLite/PostgreSQL 等价断言全部保留。
+
+**验证（LOCALLY_VERIFIED）**：`test_selection_union_roles` 25 passed（池负样本与普通 person 正样本分离，任务负回执确认）；`test_training_material_picker_api` 60 passed；公共池/证据合同 9 passed；PG 合成 owner 的本地 U3 导出前后 revisions materials 7→8、annotations 4→5、negative_pool 0→2 且无同 revision digest 漂移；remote training 集成 31 passed；label mapping 65 passed；feedback 28、video 14、split 38、alias/snapshot 23、hard-sample/eval 66、frontend node 60。真实 Chrome：公共池/分类草稿+无算法 ZIP 2、negative-pool-members 4、material-workflows 上传 1、material-workspace 池入口 1、hard-sample 1、native-upload 正/清洗/负 3 passed。
+
+**CI**：`e5e3eedf` 的 Remote Training Runtime、Label Normalization Contract、Frontend Runtime Stabilization 均 SUCCESS；Storage Cache Governance 暴露 U3 同 revision 漂移，已由 `ad7ab116`/`a22de14c`/`4c1d4b3c` 修复。`692ea264` 的 Storage P0/A/B/BC/P1 全绿，P2 由 `ec7163ba` 修复。`53b31b88` 的 Storage Cache Governance 仍为同一 P2 Union 旧断言失败（`d1243d79` 已修正 Reference，Union 断言由 `66d9fdc4` 修正），P3 未单独取得失败证据。当前最终 SHA `07ce0644` 的全部 Workflow 为 queued，**CI_PENDING**，未宣称通过。
+
+**边界**：生产历史上传“1 张待核验”记录仍待现场核验；PostgreSQL 集成只由 CI 运行；Vue 公共池页面未全量迁移；A800/新畅联/BM1688 未操作。
+
+## 2026-12-09 · NPQ 公共负样本合同与精度优化批次
+
+**代码**：NPQ-01 `204149fa`（公共池合同）、NPQ-02 `77705202`（Legacy 公共池与训练选材）、NPQ-03 `178c8544`（普通上传与回执）、NPQ-04 `5e871452`（困难样本诊断）、NPQ-05 `327551f9`（继承版本历史 Train 复用）、NPQ-06 `7eb508ea`（真实 OpenCV 与来源/近重复证据）、NPQ-07 `5dfe68f4`（反馈分页与采纳闭环）、NPQ-09 `b589d5cb`（转池前原正式 GT 证据表，SQLite/PostgreSQL）、NPQ-10 `9ab7f597`（公共池草稿按钮可见性与空算法 ZIP 断言）、NPQ-11 `d1d0fff0`（清洗会话保留确认指针）。VERSION `42.24.592`；PR #18 Open Draft；未合并、未建 Tag、未部署。
+
+- 公共负样本池改为项目级：算法关联不再排除候选或阻断移出；入池统一要求当前无正目标框，已标注素材需显式 `clear_annotations` 确认，确认后写 `confirmed_empty` + 空范围的新 revision，原标注留在追加变更日志；移除会显式清理旧算法附属关系并报告数量。
+- Legacy 负样本池移除目标算法/目标范围控件，分类改为可选多选（任一命中、未分类、搜索、清空），筛选/翻页只更新图库与分页并保留跨页选择；训练选材只提供普通素材/公共负样本池，分类不再强制算法池；确认弹窗显示普通素材、公共负样本与待确认数量。
+- 普通上传用途弹窗只要求素材用途；无标签普通素材与未分类负样本合法，默认不清洗，提供确定/确定并进入标注/清洗后继续；SUCCEEDED 回执按 manifest 结算，完成会话清理本地指针，PROCESSING/未知仍显示待核验。
+- 困难样本使用冻结 version/snapshot 的 class_id→canonical 映射（显式 output_name 交叉核验，缺证据 fail closed），GT 只比较当前模型完整目标范围并持久化比较范围/实际推理参数；手动挖掘改为分页选材（最多 500 张），候选包含未标注与已确认背景。
+- 新增继承版本历史 Train 读取：仅从实际 Snapshot 的 Train 成员出发，逐条核验当前内容摘要、正式 GT/目标角色、公共池身份与正式 Test 保护；训练选材弹窗可加入当前选择，正式冻结/Union 仍重新核验。显式选择沿用既有 2000 张上限。
+- 评测可信度读取冻结 `video_task_id`、`near_duplicate_group_id`、`derived_from_image_id` 关系；新增真实 OpenCV 测试证明模糊分数、精确/近似重复候选与 OpenCV 缺失时的 fail-closed 行为；视频抽帧来源持久化由既有 video 测试核验。
+- 线上反馈列表增加 (created_at,id) 游标与“加载更早反馈”，不取消 1–500 条不可变补样候选集合；AI 审核转池继续阻断正式 GT 混合场景。
+
+**验证（LOCALLY_VERIFIED）**：NPQ 汇总定向 pytest 151 passed（公共池/来源合同/历史 Train/困难样本/反馈/真实 OpenCV/评测可信度）；此前各批另跑 negative pool 41、picker/contract/选材约 70、AI review 71、upload/clean 47、video 7、evaluation 176、frontend node 测试全绿。使用真实 Chrome + 真实隔离后端执行定向浏览器验收（先 `npm run build:app` 生成与 CI 相同的 Vue 包）：`target-negative-workflow` 公共池/分类草稿与无算法 ZIP 2 passed，`negative-pool-members` 4 passed，`native-upload-confirmation` 正样本 intent、清洗、负样本 intent/延迟回执 3 passed。PostgreSQL 集成与全量回归未在本机执行，交由准确 SHA 的 GitHub CI。**CI_PENDING**；生产 A800、真实新畅联、BM1688 未操作。
+
+**接续**：按本轮 push 的准确 SHA 查看 CI；`903916cc` 的真实浏览器 picker 已暴露并修复两处真实回归（草稿按钮被折叠、空算法 ZIP 字段断言），`9ab7f597` 待重跑。失败项只修为真实回归。未完成/边界：Legacy 负样本池与训练 picker 的真实浏览器视觉验收、Vue 公共池页面迁移、生产历史上传回执 1 张记录、真实 A800 清洗与 BM1688 板端、补样候选集合超过 500 条的协议扩展。
+
 ## 2026-12-08 · P0-LABEL-MAPPING-UI + 官方母模型免手动映射（当前接续点）
 
 **代码**：上一批次 `dfa324a0`（实时刷新、提示优先级、`base_label_mapping` 浅合并清除），本批次新增提交见下方报告。VERSION `42.24.592`；PR #18 Open Draft；未合并、未建 Tag、未部署。

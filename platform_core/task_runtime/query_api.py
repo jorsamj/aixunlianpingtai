@@ -97,6 +97,95 @@ def create_task_query_router(
             "kinds": [TaskKind.TRAINING.value, TaskKind.TRAINING_PREPARE.value],
         }
 
+    @router.get("/api/v62/projects/{project_id}/tasks/{task_id}/model-initialization")
+    def get_task_model_initialization(project_id: str, task_id: str):
+        """The verified model-initialization receipt of one training task.
+
+        Historic tasks never had a receipt: that is a normal answer, not an error,
+        and it is never synthesized. The artifact belongs to the task owner's
+        scope, which is why the project binding is checked first.
+        """
+        task = _runtime_task_for_project(project_id, task_id)
+        if task.kind is not TaskKind.TRAINING:
+            raise HTTPException(status_code=404, detail='该任务不是训练任务')
+        artifacts = shared_task_artifacts()
+        from platform_core.training_transfer_plan import (
+            TRANSFER_CONTRACT_DECISION_CORRUPT,
+            TRANSFER_CONTRACT_DECISION_HISTORICAL,
+            TRANSFER_CONTRACT_DECISION_MISSING,
+            TRANSFER_CONTRACT_DECISION_PAYLOAD_UNAVAILABLE,
+            TransferInitializationError,
+            TransferPlanError,
+            transfer_contract_decision,
+            verify_initialization_receipt,
+        )
+
+        def read_json_safely(reference):
+            try:
+                return artifacts.read_json(task_id, reference, default=None)
+            except Exception:  # noqa: BLE001 - an unreadable artifact is absent evidence
+                return None
+
+        # Whether this task requires a plan is decided by its *frozen payload*
+        # contract, not by whether a JSON file happens to exist.
+        frozen_payload = read_json_safely(str(getattr(task, "payload_ref", "") or ""))
+        plan_payload = read_json_safely("model-transfer-plan.json")
+        decision = transfer_contract_decision(
+            frozen_payload if isinstance(frozen_payload, dict) else None,
+            plan_payload if isinstance(plan_payload, dict) else None,
+            # A training task always has a frozen payload; failing to read it is an
+            # evidence error, never proof that this is a historic task.
+            payload_readable=isinstance(frozen_payload, dict))
+        decision_status = str(decision.get("status") or "")
+        managed = decision_status != TRANSFER_CONTRACT_DECISION_HISTORICAL
+        plan = decision.get("plan") if decision_status == (
+            "managed") else None
+        # Only formally bound evidence: this task's own artifact, or the result
+        # reference the task actually committed. Directories are never scanned to
+        # guess which generation "looks newest".
+        receipt = read_json_safely("model-initialization.json")
+        source = "task_artifact"
+        if not isinstance(receipt, dict):
+            result_ref = str(getattr(task, "result_ref", "") or "").strip()
+            payload = read_json_safely(result_ref) if result_ref else None
+            if isinstance(payload, dict) and isinstance(payload.get("model_initialization"), dict):
+                receipt = payload["model_initialization"]
+                source = "task_result"
+        verification = {'valid': False, 'code': ''}
+        if decision_status in {TRANSFER_CONTRACT_DECISION_MISSING,
+                               TRANSFER_CONTRACT_DECISION_CORRUPT,
+                               TRANSFER_CONTRACT_DECISION_PAYLOAD_UNAVAILABLE}:
+            # A managed task whose plan is missing or inconsistent never becomes a
+            # historic task, even if it has no receipt yet.
+            verification = {'valid': False,
+                            'code': str(decision.get("code") or "TRANSFER_PLAN_INVALID")}
+        elif isinstance(receipt, dict):
+            try:
+                verify_initialization_receipt(
+                    receipt, task_id=task_id, plan=plan,
+                    execution_attempt=(int(getattr(task, "attempt", 0) or 0)
+                                       if managed else None),
+                    require_attempt=managed,
+                )
+                verification = {'valid': True, 'code': ''}
+            except (TransferInitializationError, TransferPlanError) as error:
+                verification = {'valid': False, 'code': error.code}
+        status = _model_initialization_status(task, plan, receipt, verification,
+                                              managed=managed)
+        return {
+            'ok': True, 'task_id': task_id, 'status': status,
+            'available': isinstance(receipt, dict),
+            'source': source if isinstance(receipt, dict) else '',
+            'receipt': receipt if isinstance(receipt, dict) else None,
+            'verification': verification if isinstance(receipt, dict) else
+            {'valid': False, 'code': verification.get('code')
+             or 'TRANSFER_RECEIPT_MISSING'},
+            'plan': _public_plan_summary(plan),
+            'contract': {'status': decision_status,
+                         'source': str(decision.get('source') or '')},
+            'attempt': int(getattr(task, 'attempt', 0) or 0),
+        }
+
     @router.get("/api/v62/projects/{project_id}/tasks/{task_id}")
     def get_unified_runtime_task(project_id: str, task_id: str, reader_view: bool=False):
         if reader_view:
@@ -339,3 +428,62 @@ def create_task_query_router(
             }
 
     return router
+
+
+def _public_plan_summary(plan):
+    """Small, UI-facing projection of a frozen transfer plan (never the rows)."""
+    if not isinstance(plan, dict) or not plan:
+        return None
+    source = plan.get("source") or {}
+    target = plan.get("target") or {}
+    classes = plan.get("classes") or []
+    mapped = sum(1 for row in classes if str((row or {}).get("status")) == "mapped")
+    return {
+        "plan_digest": str(plan.get("plan_digest") or ""),
+        "requested_strategy": str(plan.get("requested_strategy") or ""),
+        "resolved_strategy": str(plan.get("resolved_strategy") or ""),
+        "source_label": str(source.get("label") or source.get("asset_id") or ""),
+        "source_kind": str(source.get("kind") or ""),
+        "source_nc": int(source.get("nc") or 0),
+        "target_nc": int(target.get("nc") or 0),
+        "mapped_class_count": mapped,
+        "new_class_count": len(classes) - mapped,
+    }
+
+
+def _model_initialization_status(task, plan, receipt, verification, *, managed=None):
+    """One formal status for the initialization evidence of one task.
+
+    Nothing is animated and nothing is invented: a status only advances when the
+    durable task/attempt or a verified receipt proves it. ``managed`` is the frozen
+    contract's own verdict; when it is True a missing plan is an evidence error,
+    never a historic task.
+    """
+    status = str(getattr(getattr(task, "status", None), "value", "") or "").upper()
+    terminal = status in {"SUCCEEDED", "PARTIAL_SUCCESS", "FAILED", "CANCELLED"}
+    if managed is None:
+        managed = plan is not None
+    if managed and plan is None:
+        # The task declared a plan contract that is missing or unusable.
+        return "invalid_evidence"
+    if isinstance(receipt, dict):
+        receipt_status = str(receipt.get("status") or "")
+        if receipt_status != "verified":
+            return "failed"
+        if verification.get("valid"):
+            return "verified"
+        return "invalid_evidence"
+    if plan is None:
+        # No managed plan was frozen for this task: it predates the contract.
+        return "historical" if terminal else "pending"
+    if status == "FAILED":
+        return "failed"
+    if status in {"SUCCEEDED", "PARTIAL_SUCCESS"}:
+        # A completed managed task must have evidence; if it does not, that is a
+        # real gap, not history.
+        return "invalid_evidence"
+    if status == "CANCELLED":
+        return "pending"
+    if status == "RUNNING":
+        return "initializing"
+    return "pending"

@@ -260,9 +260,11 @@ test('Third-party mother mapping follows label count and semantics in real time'
   await expect(mapping).toContainText('映射已确认');
   const chinese = await requestContract(page);
   expect(chinese.train_labels).toEqual(['cn_smoke', 'cn_fire']);
+  // The formal contract carries the three-state decision: a user-selected source
+  // is a "mapped" decision, not a bare class id.
   expect(chinese.base_label_mapping).toEqual([
-    {source_class_id: 0, source_name: 'Fire', target_code: 'cn_fire'},
-    {source_class_id: 1, source_name: 'Smoke', target_code: 'cn_smoke'},
+    {mode: 'mapped', source_class_id: 0, source_name: 'Fire', target_code: 'cn_fire'},
+    {mode: 'mapped', source_class_id: 1, source_name: 'Smoke', target_code: 'cn_smoke'},
   ]);
 
   // Duplicate targets are refused and the persisted mapping is untouched.

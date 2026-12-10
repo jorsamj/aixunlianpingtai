@@ -86,6 +86,51 @@ def model_delivery_reservation(data_dir, project_id, algorithm_id, version_id, r
         _active_model_delivery.reset(marker)
 
 
+def _open_repair_evidence(job: Mapping[str, Any], job_dir: Path | None) -> dict[str, Any]:
+    """Unfinished or untrustworthy historical repair evidence for one job.
+
+    Two sources are consulted so the delivery block exists before the first
+    manifest replacement: the *durable* ``manifest-repair/<operation>/repair.json``
+    evidence and its derived ``job.json`` projection. A record that exists but
+    cannot be read, cannot be parsed, or carries an inconsistent identity is a
+    block, never "no repair".
+    """
+    projection = job.get("manifest_repair") if isinstance(job.get("manifest_repair"), Mapping) else {}
+    if job_dir is not None:
+        from .conversion_manifest_audit import (
+            REPAIR_EVIDENCE_ABSENT,
+            read_repair_evidence,
+            repair_evidence_block,
+        )
+
+        try:
+            evidence = read_repair_evidence(job_dir)
+        except Exception as error:  # never silently look like "no repair"
+            return {"stage": "REPAIR_STATE_UNREADABLE", "repair_id": "",
+                    "reason": str(error)[:300]}
+        block = repair_evidence_block(evidence)
+        if block:
+            return block
+        if str(evidence.get("state") or "") != REPAIR_EVIDENCE_ABSENT:
+            records = evidence.get("records") or []
+            newest_id = str(records[-1].get("repair_id") or "") if records else ""
+            projection_id = str(projection.get("repair_id") or "")
+            projection_stage = str(projection.get("stage") or "")
+            if (projection_stage and projection_stage != "REPAIR_COMPLETE"
+                    and (not newest_id or not projection_id or projection_id == newest_id)):
+                return {"stage": projection_stage,
+                        "repair_id": projection_id or newest_id,
+                        "reason": "job.json 投影的修复阶段尚未完成"}
+            return {}
+    if projection:
+        projection_stage = str(projection.get("stage") or "")
+        if projection_stage and projection_stage != "REPAIR_COMPLETE":
+            return {"stage": projection_stage,
+                    "repair_id": str(projection.get("repair_id") or ""),
+                    "reason": "job.json 投影的修复阶段尚未完成"}
+    return {}
+
+
 def conversion_completion_rank(metadata, job_id="", sha256=""):
     """Order only timezone-qualified task completion facts; never file mtime."""
     raw=str(metadata.get("finished_at") or "")
@@ -2234,6 +2279,20 @@ class ModelArtifactService:
                 matches = (len(outputs)==1 and outputs[0].get("sha256")==digest and outputs[0].get("size_bytes")==path.stat().st_size
                            and bool(manifest_job_id) and manifest_job_id in accepted_job_ids
                            and source_sha and (manifest.get("source") or {}).get("sha256")==source_sha)
+                # A historical repair that has not finished is never a delivery
+                # candidate. The durable repair record is read as well, because
+                # a crash between the manifest replacement and the job.json
+                # projection would otherwise leave this job looking deliverable.
+                repair = _open_repair_evidence(
+                    job,
+                    Path(metadata["manifest_path"]).parent.parent
+                    if metadata.get("manifest_path") else None)
+                if matches and repair:
+                    matches = False
+                    metadata["manifest_integrity_status"] = "repair_incomplete"
+                    metadata["manifest_digest"] = ""
+                    metadata["manifest_repair_stage"] = str(repair.get("stage") or "")
+                    metadata["manifest_repair_id"] = str(repair.get("repair_id") or "")
                 integrity = verify_source_manifest_digest(manifest) if isinstance(manifest, dict) else {
                     "present": False, "valid": False, "recorded": "", "reason": "manifest 不是 JSON object"}
                 if matches and integrity["present"] and not integrity["valid"]:
@@ -3291,3 +3350,77 @@ def record_version_model_metadata(algorithms_path, algorithm_id, version_id):
         storage_sources_factory=lambda: open_default_storage_source_repository(data_dir),
         storage_credentials_factory=lambda: SecretCredentialStore(KeyringSecretStore()))  # never accessed during metadata registration
     return service.register_version_metadata(path.parent.name, str(algorithm_id), str(version_id))
+
+
+def refresh_conversion_artifact_registration(
+    data_dir, project_id, algorithm_id, version_id, conversion_job_id,
+) -> dict[str, Any]:
+    """Register one conversion job's artifacts and report what really happened.
+
+    ``ModelArtifactService.refresh_conversion_artifacts`` returns an empty list
+    both for an unreachable/retired version and for a job whose outputs matched
+    nothing. Neither may be reported as a successful registration, so this owner
+    turns the result into one explicit status plus the stable artifact identities.
+    """
+    data_dir = Path(data_dir)
+    project_id = str(project_id or "").strip()
+    algorithm_id = str(algorithm_id or "").strip()
+    version_id = str(version_id or "").strip()
+    conversion_job_id = str(conversion_job_id or "").strip()
+    result: dict[str, Any] = {
+        "status": "not_bound", "artifacts_registered": 0, "artifact_ids": [],
+        "reason": "转换任务未绑定正式算法版本", "error_code": "",
+    }
+    if not (project_id and algorithm_id and version_id and conversion_job_id):
+        return result
+    algorithms_path = data_dir / "projects" / project_id / "algorithms.json"
+    try:
+        algorithms = list_algorithms(algorithms_path)
+    except Exception as error:  # an unreadable catalog is never "nothing to register"
+        result.update(status="failed", error_code=type(error).__name__,
+                      reason=f"算法目录无法读取：{error}"[:300])
+        return result
+    algorithm = next((row for row in algorithms if str(row.get("id") or "") == algorithm_id), None)
+    version = next((row for row in (algorithm or {}).get("versions") or []
+                    if str(row.get("id") or "") == version_id), None)
+    if algorithm is None or version is None:
+        result.update(status="version_missing", reason="目标算法版本不存在，未登记任何产物")
+        return result
+    if (algorithm.get("external_delete_pending") is True or version.get("retired") is True
+            or str(version.get("retirement_status") or "").lower() in {"retired", "retiring"}):
+        result.update(status="version_retired", reason="目标版本处于退休或删除中，禁止重新登记产物")
+        return result
+    service = ModelArtifactService(
+        data_dir=data_dir,
+        project_dir=lambda pid: data_dir / "projects" / str(pid),
+        algorithms_file=lambda pid: data_dir / "projects" / str(pid) / "algorithms.json",
+        storage_sources_factory=lambda: open_default_storage_source_repository(data_dir),
+        storage_credentials_factory=lambda: SecretCredentialStore(KeyringSecretStore()))
+    try:
+        rows = service.refresh_conversion_artifacts(
+            project_id, algorithm_id, version_id, conversion_job_id)
+    except Exception as error:
+        result.update(status="failed", error_code=type(error).__name__, reason=str(error)[:300])
+        return result
+    if not rows:
+        if model_delivery_is_reserved(data_dir, project_id, algorithm_id, version_id):
+            result.update(status="version_retired",
+                          reason="版本交付已被退休预约占用，未登记产物")
+        else:
+            result.update(status="no_matching_artifacts",
+                          reason="当前转换任务没有可登记的正式产物")
+        return result
+    result.update(status="registered", artifacts_registered=len(rows),
+                  artifact_ids=[str(row.get("artifact_id") or "") for row in rows][:32],
+                  artifacts=[{
+                      "artifact_id": str(row.get("artifact_id") or ""),
+                      "target": str(row.get("target") or ""),
+                      "file_name": str(row.get("file_name") or ""),
+                      "sha256": str(row.get("sha256") or "").lower(),
+                      "size_bytes": row.get("size_bytes"),
+                      "storage_status": str(row.get("storage_status") or ""),
+                      "conversion_job_id": str((row.get("metadata") or {}).get("conversion_job_id")
+                                               or row.get("conversion_job_id") or ""),
+                  } for row in rows][:32],
+                  reason="")
+    return result

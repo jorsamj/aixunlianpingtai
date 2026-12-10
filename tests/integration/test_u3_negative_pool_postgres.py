@@ -71,9 +71,9 @@ def test_postgres_negative_pool_categories_members_and_candidates(tmp_path):
         algorithm_add = pool.members(["n1"], algorithm_id="alg-1", report_counts=True)
         assert algorithm_add["affected"] == 1
         assert pool.candidate_ids(algorithm_id="alg-1") == ["n1"]
-        with pytest.raises(ValueError):
-            pool.members(["n1"], action="remove")
-        pool.members(["n1"], action="remove", algorithm_id="alg-1")
+        removed = pool.members(["n1"], action="remove", report_counts=True)
+        assert removed["removed"] == 1
+        assert removed["removed_algorithm_links"] == 1
         assert pool.candidate_ids(algorithm_id="alg-1") == []
 
         snapshot = pool.member_snapshot("n2")
@@ -168,3 +168,152 @@ def test_deleted_material_cannot_join_the_pool(tmp_path):
         assert pool.candidate_ids([category["id"]]) == []
     finally:
         _cleanup()
+
+def _clean_project(project_id: str) -> None:
+    with psycopg.connect(DSN) as connection:
+        with connection.cursor() as cursor:
+            for table in (
+                "negative_pool_link", "negative_pool_algorithm_member", "negative_pool_member",
+                "negative_pool_category", "annotation_transfer_evidence", "annotation_label_reference",
+                "annotation", "material_label", "material_annotation_scope", "material", "store_revision",
+            ):
+                # Evidence tables are created lazily by their owner.
+                cursor.execute("SELECT to_regclass(%s)", (f"w3_material_gt.{table}",))
+                present = cursor.fetchone()
+                if not present or present[0] is None:
+                    continue
+                cursor.execute(f"DELETE FROM w3_material_gt.{table} WHERE project_id=%s", (project_id,))
+        connection.commit()
+
+
+def test_postgres_restricted_identity_members_aliases_and_project_isolation(tmp_path):
+    """Direct members, content aliases and liveness must match the SQLite owner."""
+    project_id, foreign_id, empty_pool_id = (
+        "u3-np-restricted", "u3-np-foreign", "u3-np-empty-pool")
+    for name in (project_id, foreign_id, empty_pool_id):
+        _clean_project(name)
+    with psycopg.connect(DSN) as connection:
+        ensure_schema(connection)
+        connection.commit()
+    try:
+        digest = "a" * 64
+        project = tmp_path / project_id
+        project.mkdir(parents=True)
+        materials = PostgresMaterialRepository(project, DSN)
+        materials.upsert({"id": "member", "original_name": "member.jpg",
+                          "object_key": "uploads/member.jpg", "content_sha256": digest})
+        materials.upsert({"id": "alias", "original_name": "alias.jpg",
+                          "object_key": "uploads/alias.jpg", "content_sha256": digest})
+        materials.upsert({"id": "empty_digest", "original_name": "empty.jpg",
+                          "object_key": "uploads/empty.jpg", "content_sha256": ""})
+        materials.upsert({"id": "deleted_member", "original_name": "deleted.jpg",
+                          "object_key": "uploads/deleted.jpg", "content_sha256": "b" * 64})
+        foreign = PostgresMaterialRepository(tmp_path / foreign_id, DSN)
+        foreign.upsert({"id": "foreign_alias", "original_name": "fa.jpg",
+                        "object_key": "uploads/fa.jpg", "content_sha256": digest})
+        foreign.upsert({"id": "foreign_member", "original_name": "fm.jpg",
+                        "object_key": "uploads/fm.jpg", "content_sha256": "c" * 64})
+        empty_project = PostgresMaterialRepository(tmp_path / empty_pool_id, DSN)
+        empty_project.upsert({"id": "lonely", "original_name": "l.jpg",
+                              "object_key": "uploads/l.jpg", "content_sha256": digest})
+
+        pool = PostgresNegativePool(materials)
+        pool.members(["member", "deleted_member"])
+        # The member joins while it is live, then the material is marked deleted:
+        # a genuinely deleted member must stop answering as live, while adding an
+        # already-deleted material is refused by the provider (fail-closed).
+        materials.upsert({"id": "deleted_member", "original_name": "deleted.jpg",
+                          "object_key": "uploads/deleted.jpg", "content_sha256": "b" * 64,
+                          "deleted": 1})
+        PostgresNegativePool(foreign).members(["foreign_member"])
+        PostgresNegativePool(empty_project)
+
+        answer = pool.restricted_identity([
+            "member", "alias", "empty_digest", "deleted_member", "unknown_material",
+            "foreign_member", "foreign_alias",
+        ])
+        assert answer["member_ids"] == {"member"}
+        assert answer["alias_ids"] == {"alias"}
+        # A deleted member is not live: it is neither a member nor an alias source.
+        assert "deleted_member" not in answer["member_ids"] | answer["alias_ids"]
+        # An empty digest never links two materials and unknown ids never answer.
+        assert "empty_digest" not in answer["member_ids"] | answer["alias_ids"]
+        assert "unknown_material" not in answer["member_ids"] | answer["alias_ids"]
+        # Another project's member and another project's same-digest material never leak.
+        assert not ({"foreign_member", "foreign_alias"} & (answer["member_ids"] | answer["alias_ids"]))
+        assert pool.restricted_identity([]) == {"member_ids": set(), "alias_ids": set()}
+        assert PostgresNegativePool(empty_project).restricted_identity(["lonely"]) == {
+            "member_ids": set(), "alias_ids": set()}
+        # Membership reads honour the same liveness rule as the SQLite owner.
+        assert pool.scoped_member_ids(["member", "deleted_member"], scope="project") == {"member"}
+    finally:
+        for name in (project_id, foreign_id, empty_pool_id):
+            _clean_project(name)
+
+
+def test_postgres_consume_many_and_fingerprint_match_the_row_oracle(tmp_path, monkeypatch):
+    """The bounded reader must not change the confirmation fingerprint bytes."""
+    import hashlib as _hashlib
+    import json as _json
+    from platform_core.annotation_postgres_repository import PostgresAnnotationRepository
+    from platform_core.material_repository import MATERIAL_READ_CHUNK, write_material_store_admission
+    from platform_core.training_label_tasks import training_background_selection_fingerprint
+
+    project_id = "u3-np-fingerprint"
+    _clean_project(project_id)
+    with psycopg.connect(DSN) as connection:
+        ensure_schema(connection)
+        connection.commit()
+    try:
+        project = tmp_path / project_id
+        project.mkdir(parents=True)
+        write_material_store_admission(project, dsn=DSN, operator="u3", reason="fingerprint")
+        monkeypatch.setenv("MATERIAL_STORE_PROVIDER", "postgresql")
+        monkeypatch.setenv("MC_MATERIAL_POSTGRES_DSN", DSN)
+        materials = PostgresMaterialRepository(project, DSN)
+        ids = [f"fp-{index}" for index in range(6)]
+        for index, image_id in enumerate(ids):
+            materials.upsert({
+                "id": image_id, "original_name": image_id + ".jpg",
+                "object_key": "uploads/" + image_id + ".jpg",
+                "content_sha256": _hashlib.sha256(image_id.encode()).hexdigest(),
+            })
+        annotations = PostgresAnnotationRepository(project, DSN, project_id=project_id)
+        annotations.upsert_many([
+            {"image_id": image_id,
+             "annotation_state": "annotated" if index % 3 else "confirmed_empty",
+             "annotation_scope": ["fire"] if index % 3 else [],
+             "boxes": [] if not index % 3 else [
+                 {"class_id": 0, "label": "fire", "x1": 10, "y1": 10, "x2": 60, "y2": 60}],
+             "source_content_sha256": _hashlib.sha256(image_id.encode()).hexdigest()}
+            for index, image_id in enumerate(ids)
+        ])
+
+        # Bounded reader: one connection, input order, missing ids absent.
+        chunks = []
+        materials.consume_many(ids[:2] + ["fp-missing"] + ids[2:], lambda chunk, by_id: chunks.append(
+            (list(chunk), sorted(by_id))), chunk_size=2)
+        assert [len(chunk) for chunk, _ in chunks] == [2, 2, 2, 1]
+        assert [value for chunk, _ in chunks for value in chunk] == ids[:2] + ["fp-missing"] + ids[2:]
+        assert "fp-missing" not in {key for _, keys in chunks for key in keys}
+        assert all(len(chunk) <= MATERIAL_READ_CHUNK for chunk, _ in chunks)
+
+        # Oracle: the pre-optimisation algorithm, on the same provider.
+        selected = sorted(ids)
+        fingerprint = _hashlib.sha256(b"training-background-selection-v2\n")
+        for offset in range(0, len(selected), 500):
+            chunk = selected[offset:offset + 500]
+            by_id = {str(row.get("id") or ""): row for row in materials.get_many(chunk)}
+            gt_by_id = annotations.get_many(chunk)
+            for image_id in chunk:
+                row = by_id.get(image_id) or {}
+                gt = gt_by_id.get(image_id) or {}
+                identity = (image_id, bool(row), row, gt.get("version"),
+                            annotations.record_digest(gt))
+                fingerprint.update(_json.dumps(
+                    identity, ensure_ascii=False, sort_keys=True,
+                    separators=(",", ":"), default=str).encode("utf-8"))
+                fingerprint.update(b"\n")
+        assert training_background_selection_fingerprint(project, selected) == fingerprint.hexdigest()
+    finally:
+        _clean_project(project_id)

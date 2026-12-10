@@ -469,6 +469,67 @@ function workspaceHtml(value, project, task) {
   return `<section class="training-recovery-callout" data-training-workspace aria-live="polite" aria-busy="${Boolean(value?.loading || value?.busy)}"><b>临时训练空间</b><p>${value?.loading || value?.busy ? '<i class="loading-spinner" aria-hidden="true"></i> ' : ''}${esc(model.message)}</p><p>${value?.needsRefresh ? '上次核验临时文件逻辑大小（可能已过期）' : '临时文件逻辑大小'}：${value?.truth?.temporary_logical_bytes == null ? '未知' : esc(bytesText(value.truth.temporary_logical_bytes))} · 实际释放磁盘空间：暂不可测</p><button class="btn" data-training-workspace-refresh ${value?.busy || value?.loading ? 'disabled' : ''}>重新核验</button> <button class="btn" data-training-workspace-cleanup ${model.canRelease ? '' : 'disabled'}>${value?.busy ? '正在释放…' : '释放临时空间'}</button></section>`;
 }
 
+export const MODEL_INIT_STATUS_LABELS = Object.freeze({
+  historical: '历史任务未记录初始化详情',
+  pending: '尚未生成初始化计划',
+  initializing: '训练器初始化中',
+  awaiting_remote_result: '远程结果待回传',
+  verified: '初始化已核验',
+  failed: '初始化失败',
+  invalid_evidence: '初始化证据无效',
+});
+
+function modelInitSummaryHtml(job) {
+  // The durable task status is authoritative: the panel renders a status slot
+  // that the formal receipt endpoint fills, so a task with a frozen plan is
+  // never labelled "historical" just because job.json has no projection yet.
+  const taskId = String(job?.id || job?.task_id || '');
+  const evidence = job?.model_initialization;
+  const labels = {full_inherit: '完整继承', mapped_transfer: '智能迁移',
+    reset_class_outputs: '通用权重迁移', scratch: '从零训练'};
+  const reported = evidence && typeof evidence === 'object';
+  const strategy = reported
+    ? String(evidence.actual_strategy || evidence.resolved_strategy || '') : '';
+  const mapped = reported ? Number(evidence.mapped_class_count || 0) : 0;
+  const target = reported ? Number(evidence.target_nc || 0) : 0;
+  const source = reported ? Number(evidence.source_nc || 0) : 0;
+  const detail = reported
+    ? (mapped ? `计划继承 ${mapped} / ${target} 类` : `${target} 类重新初始化`)
+    : '';
+  const summary = reported
+    ? `${esc(labels[strategy] || strategy || '未上报')} · 来源 ${source} 类 · ${esc(detail)} · `
+    : '';
+  return `<em class="training-model-init" data-training-model-init="${reported ? 'reported' : 'pending'}">`
+    + `<span data-training-model-init-status>${summary}正在核验初始化状态…</span>`
+    + `<button type="button" class="btn mini" data-training-model-init-load data-task-id="${esc(taskId)}">查看初始化结果</button>`
+    + '</em>';
+}
+
+function renderModelInitializationReceipt(target, receipt) {
+  if (!target) return;
+  const rows = Array.isArray(receipt?.class_results) ? receipt.class_results : [];
+  if (!rows.length) {
+    target.textContent = '初始化回执没有可展示的类别结果';
+    return;
+  }
+  const table = doc?.createElement?.('table');
+  if (!table) return;
+  table.className = 'training-model-init-table';
+  table.innerHTML = '<thead><tr><th>目标类别</th><th>来源</th><th>实际结果</th></tr></thead>'
+    + `<tbody>${rows.map(row => {
+      const source = row.status === 'mapped'
+        ? `${esc(row.source_name || '')}（#${esc(row.source_class_id ?? '')}）`
+        : '新初始化';
+      const result = row.status === 'mapped'
+        ? esc(String(row.result || '').replace('FULL_ROW', '整行迁移')
+          .replace('BIAS_ONLY', '仅偏置迁移').replace('NOT_COMPATIBLE', '不兼容·保持初始化')
+          .replace('NEW_INITIALIZED', '保持初始化'))
+        : '保持初始化';
+      return `<tr><td>${esc(row.target_output_name || row.target_code || '')}</td><td>${source}</td><td>${result}</td></tr>`;
+    }).join('')}</tbody>`;
+  target.replaceChildren(table);
+}
+
 function detailHtml(job, recovery, log = '', inputIssues = null, activeTab = 'curves', workspace = null, project = '') {
   const model = trainingRecoveryDetailModel(job, recovery);
   const failed = model.statusKind === 'failed' || model.statusKind === 'recoverable';
@@ -545,7 +606,7 @@ function detailHtml(job, recovery, log = '', inputIssues = null, activeTab = 'cu
           <div class="training-recovery-columns">
             <section id="training-panel-data" class="training-recovery-panel" data-training-panel="data" role="tabpanel" aria-labelledby="training-tab-data">
               <header><h4>训练配置</h4><span>实际运行值优先</span></header>
-              <div class="training-recovery-kv"><span>基础模型</span><b>${esc(model.model || '-')}</b></div>
+              <div class="training-recovery-kv"><span>基础模型</span><b>${esc(model.model || '-')}</b><span class="training-model-init-cell">${modelInitSummaryHtml(job)}</span></div>
               <div class="training-recovery-kv"><span>图片尺寸</span><b>${esc(model.imgsz ?? '-')}</b></div>
               <div class="training-recovery-kv"><span>Optimizer / lr0</span><b>${esc(`${model.optimizer || '-'} / ${model.lr0 ?? '-'}`)}</b></div>
               <div class="training-recovery-kv"><span>最长训练时长（停止上限）</span><b>${esc(model.timeLimit ? `${model.timeLimit} h` : '不限')}</b></div>
@@ -625,6 +686,9 @@ export function installTrainingRecoveryRuntime({getState, projectId, notify, fet
   let openSnapshot = null;
   let detailRefreshPromise = null;
   let detailSession = 0;
+  // One in-flight initialization-status read per open detail; a task switch or
+  // a newer read invalidates the previous response instead of overwriting it.
+  let initStatusRequest = 0;
   let workspace = null;
   let workspaceReadPromise = null;
   let workspaceHistory = null;
@@ -846,6 +910,7 @@ export function installTrainingRecoveryRuntime({getState, projectId, notify, fet
     if (logs) logs.open = logOpen;
     if (focus === 'log') activeTab = 'diagnostics';
     activateTrainingTab(activeTab, {focus: Boolean(focusedTab), root: overlay});
+    void loadModelInitializationStatus(overlay, job);
     const inputIssues = openSnapshot?.inputIssues;
     const paginationRoot = overlay.querySelector?.('[data-training-input-pagination]');
     if (paginationRoot && inputIssues) {
@@ -920,6 +985,79 @@ export function installTrainingRecoveryRuntime({getState, projectId, notify, fet
       return true;
     })().finally(() => { detailRefreshPromise = null; });
     return detailRefreshPromise;
+  }
+
+  async function loadModelInitializationStatus(root, job) {
+    const slot = root?.querySelector?.('[data-training-model-init-status]');
+    const taskId = String(job?.id || job?.task_id || '');
+    const pid = String(openProjectId || projectId?.() || '');
+    if (!slot || !taskId || !pid || String(openTaskId) !== taskId) return;
+    const requestId = ++initStatusRequest;
+    try {
+      const body = await withRequestDeadline(signal => window.fetch(
+        `/api/v62/projects/${encodeURIComponent(pid)}/tasks/${encodeURIComponent(taskId)}/model-initialization`,
+        {headers: {Accept: 'application/json'}, signal},
+      ).then(async response => {
+        if (!response.ok) throw new Error(`初始化状态读取失败（HTTP ${response.status}）`);
+        return response.json();
+      }), {timeoutMs: 12000, label: '初始化状态'});
+      if (requestId !== initStatusRequest || String(openTaskId) !== taskId) return;
+      const status = String(body?.status || 'pending');
+      const label = MODEL_INIT_STATUS_LABELS[status] || status;
+      const plan = body?.plan || null;
+      const head = plan
+        ? `${plan.source_nc} 类来源 · ${plan.target_nc} 类目标 · 计划继承 ${plan.mapped_class_count} 类 · `
+        : '';
+      slot.textContent = `${head}${label}`;
+      const chip = doc?.createElement?.('i');
+      if (chip) {
+        chip.textContent = status === 'verified' ? '已核验'
+          : status === 'failed' || status === 'invalid_evidence' ? '异常' : '进行中';
+        chip.className = status === 'verified' ? 'ok'
+          : status === 'failed' || status === 'invalid_evidence' ? 'bad' : '';
+        slot.append(' ', chip);
+      }
+      if (status === 'historical') {
+        const holder = slot.closest?.('[data-training-model-init]');
+        if (holder) holder.dataset.trainingModelInit = 'historical';
+      }
+      return body;
+    } catch (error) {
+      if (requestId !== initStatusRequest) return;
+      slot.textContent = `初始化状态读取失败：${String(error?.message || error)}`;
+    }
+  }
+
+  async function loadModelInitializationReceipt(taskId, holder) {
+    const target = String(taskId || '');
+    const pid = String(openProjectId || projectId?.() || '');
+    if (!target || !pid || !holder) return;
+    const slot = doc?.createElement?.('div');
+    if (slot) {
+      slot.dataset.trainingModelInitTable = 'true';
+      slot.textContent = '正在读取初始化回执…';
+      holder.append(slot);
+    }
+    try {
+      const body = await withRequestDeadline(signal => window.fetch(
+        `/api/v62/projects/${encodeURIComponent(pid)}/tasks/${encodeURIComponent(target)}/model-initialization`,
+        {headers: {Accept: 'application/json'}, signal},
+      ).then(async response => {
+        if (!response.ok) throw new Error(`初始化回执读取失败（HTTP ${response.status}）`);
+        return response.json();
+      }), {timeoutMs: 12000, label: '初始化回执'});
+      if (!slot) return;
+      if (!body?.available || !body?.receipt) {
+        slot.textContent = body?.reason === 'HISTORICAL_TASK_WITHOUT_RECEIPT'
+          ? '历史任务未记录初始化详情'
+          : '初始化回执尚未生成';
+        return;
+      }
+      renderModelInitializationReceipt(slot, body.receipt);
+    } catch (error) {
+      if (slot) slot.textContent = `初始化回执读取失败：${String(error?.message || error)}`;
+      notify?.(String(error?.message || error));
+    }
   }
 
   async function openDetail(taskId, options = {}) {
@@ -1165,6 +1303,19 @@ export function installTrainingRecoveryRuntime({getState, projectId, notify, fet
     if (refresh) {
       event.preventDefault();
       void refreshOpenDetail({includeRecovery: true}).catch(error => notify?.(error?.message || error));
+      return;
+    }
+    const modelInit = event.target?.closest?.('[data-training-model-init-load]');
+    if (modelInit) {
+      event.preventDefault();
+      const holder = modelInit.parentElement;
+      if (holder?.querySelector?.('[data-training-model-init-table]')) {
+        holder.querySelector('[data-training-model-init-table]')?.remove?.();
+        return;
+      }
+      void loadModelInitializationReceipt(
+        String(modelInit.dataset.taskId || openTaskId || ''), holder,
+      );
       return;
     }
     const log = event.target?.closest?.('[data-training-log-task]');

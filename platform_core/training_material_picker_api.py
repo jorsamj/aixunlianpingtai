@@ -325,11 +325,16 @@ def _confirmed_negative_ids(repository, annotations, image_ids, contract):
     """Return the ids whose formal GT is a confirmed negative for this task.
 
     The qualification truth lives in the label-contract owner so creation,
-    freeze and prepare consume exactly the same answer as the picker.
+    freeze and prepare consume exactly the same answer as the picker. Public-pool
+    sources additionally require zero current target boxes: a legacy member that
+    still carries formal GT is a visible conflict, never a legal background
+    sample.
     """
     from .training_label_tasks import confirmed_negative_ids
 
-    return confirmed_negative_ids(repository, annotations, image_ids, contract)
+    return confirmed_negative_ids(
+        repository, annotations, image_ids, contract, require_zero_boxes=True,
+    )
 
 
 def _pool_member_ids(repository, image_ids, *, algorithm_id, scope):
@@ -415,17 +420,17 @@ def _public_usage_fact(fact, algorithm_id=""):
 def _negative_pool_scope(body):
     """Normalize the negative-pool selection source for this request.
 
-    ``negative_pool_scope`` is the explicit source contract: ``project`` is the
-    shared project pool (never another algorithm's dedicated negatives) and
-    ``algorithm`` is the current algorithm's own pool. The legacy
-    ``negative_pool_only`` entry keeps its algorithm-pool meaning.
+    ``project`` is the single public background pool. ``algorithm`` remains a
+    read-only compatibility scope for already frozen references; new selections
+    default to the public pool even when a legacy client only sends
+    ``negative_pool_only`` / category filters.
     """
     scope = str((body or {}).get('negative_pool_scope') or '').strip()
     if scope and scope not in {'project', 'algorithm'}:
-        raise ValueError('负样本池来源无效，只能是项目公共池或当前算法专属池')
+        raise ValueError('负样本池来源无效，只能是项目公共池或历史算法池')
     if not scope and ((body or {}).get('negative_pool_only') is True
                       or (body or {}).get('negative_category_ids')):
-        scope = 'algorithm'
+        scope = 'project'
     return scope
 
 
@@ -438,7 +443,7 @@ def _pool_filters(repository, filters):
     if scope or body.get('negative_pool_only') or categories:
         from .negative_pool import NegativePool, open_negative_pool
         if not scope:
-            scope='algorithm'
+            scope='project'
         body['negative_pool_only']=True
         body['negative_pool_scope']=scope
         if repository.__class__.__name__ == "PostgresMaterialRepository":
@@ -526,6 +531,12 @@ def _picker_filter_sql(filters=None):
             if pool['category_ids']:
                 clauses.append('EXISTS (SELECT 1 FROM negative_pool_links nl WHERE nl.material_id=m.id AND nl.category_id IN (SELECT value FROM json_each(?)))')
                 params.append(json.dumps(pool['category_ids']))
+            if pool.get('scope') == 'project':
+                # Legacy pool members that still keep current formal GT are
+                # conflicts: management shows them, training selection never
+                # treats them as background.
+                clauses.append("COALESCE(json_extract(m.payload_json,'$.annotation_state'),'') <> 'annotated'")
+                clauses.append("COALESCE(json_array_length(json_extract(m.payload_json,'$.labels')),0)=0")
             if pool.get('scope_unavailable'):
                 clauses.append('0')
             elif pool.get('scope_clause'):
@@ -1700,6 +1711,179 @@ def training_material_picker_router(
         return resolve_training_label_contract(data_dir(), repository.project_path, dict(body), algorithm,
                                                require_positive_evidence=False, include_base_weight_digest=False)
 
+    @router.get("/historical-train")
+    def historical_train(project_id: str, algorithm_asset_id: str = "", version_id: str = "",
+                         page: int = 1, page_size: int = 24, train_labels: list[str] = Query(default=())):
+        """Page the inherited version's frozen Train set with current validity.
+
+        The snapshot is the only source of historical membership. Each row is
+        rechecked against the current material digest, formal GT, pool identity
+        and formal Test protection before it can be added to this training.
+        """
+        from .task_runtime import ArtifactStore
+        from .training_label_tasks import training_material_role
+        from .training_material_usage import TrainingMaterialUsage
+        from .negative_pool import open_negative_pool
+        from .hard_sample_mining import frozen_test_identifiers
+
+        try:
+            page, size = int(page), int(page_size)
+            if page < 1 or not 1 <= size <= 100:
+                raise ValueError()
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=422, detail="invalid historical train page")
+        if not algorithm_asset_id or not version_id or algorithm_provider is None:
+            raise HTTPException(status_code=422, detail="历史训练素材需要算法与继承版本")
+        algorithm = algorithm_provider(project_id, algorithm_asset_id)
+        if not isinstance(algorithm, dict):
+            raise HTTPException(status_code=404, detail="算法不存在")
+        version = next((row for row in algorithm.get("versions") or []
+                        if str(row.get("id") or "") == version_id), None)
+        if version is None:
+            raise HTTPException(status_code=404, detail="继承版本不存在")
+        lineage = version.get("training_lineage") if isinstance(version.get("training_lineage"), dict) else {}
+        task_id = str(lineage.get("task_id") or version.get("training_job_id") or version.get("task_id") or "")
+        snapshot_id = str(version.get("snapshot_id") or lineage.get("snapshot_id") or "").lower()
+        repository = materials(project_id)
+        version_name = str(version.get("name") or version.get("version_name") or version_id)
+        unavailable = {"status": "unavailable", "version_id": version_id, "version_name": version_name, "total": 0, "page": page,
+                       "page_size": size, "items": [], "eligible_on_page": 0,
+                       "message": "该版本暂无可信的历史训练 Snapshot，不能构造历史素材"}
+        import re
+        if not task_id or not re.fullmatch(r"[0-9a-f]{64}", snapshot_id):
+            return unavailable
+        artifacts = ArtifactStore(data_dir() / "task_runtime" / "artifacts")
+        try:
+            snapshot = artifacts.read_json(task_id, "snapshot.json", default={})
+        except (OSError, ValueError):
+            snapshot = {}
+        # The version's declared Snapshot identity must be carried by the artifact
+        # itself. Every Snapshot produced by the platform writer stores
+        # ``snapshot_id``; an artifact without it cannot be tied to the inherited
+        # version, so it is reported as unreusable instead of being trusted.
+        if (not isinstance(snapshot, dict)
+                or str(snapshot.get("snapshot_id") or "").strip().lower() != snapshot_id):
+            return unavailable
+        roles = snapshot.get("ids") if isinstance(snapshot.get("ids"), dict) else {}
+        train_ids = [str(value) for value in (roles.get("train") or snapshot.get("train_image_ids") or [])
+                     if str(value or "").strip()]
+        train_ids = list(dict.fromkeys(train_ids))
+        snapshot_hashes = {}
+        snapshot_labels = []
+        for row in snapshot.get("images") or []:
+            if not isinstance(row, dict):
+                continue
+            image_id = str(row.get("image_id") or row.get("id") or "")
+            if image_id:
+                snapshot_hashes[image_id] = str(row.get("content_sha256") or "").strip().lower()
+        for row in snapshot.get("label_schema") or []:
+            if isinstance(row, dict) and str(row.get("code") or "").strip():
+                snapshot_labels.append(str(row["code"]).strip())
+        labels = [str(value) for value in train_labels if str(value or "").strip()]
+        if not labels:
+            labels = list(dict.fromkeys(snapshot_labels))
+        # Listing only needs the current canonical label scope. Full iteration
+        # admission is still resolved by the formal creation owner.
+        from .training_label_tasks import _project_label_catalog
+        catalog_codes, _catalog_meta = _project_label_catalog(repository.project_path)
+        labels = [code for code in labels if code in set(catalog_codes)]
+        if not labels:
+            raise HTTPException(status_code=409, detail="当前项目没有可用于核验历史素材的有效 canonical 标签")
+        contract = {"effective_label_codes": labels}
+        effective = labels
+        total = len(train_ids)
+        page_ids = train_ids[(page - 1) * size: page * size]
+        if not page_ids:
+            return {"status": "ok", "version_id": version_id, "snapshot_id": snapshot_id,
+                    "task_id": task_id, "total": total, "page": page, "page_size": size,
+                    "version_name": version_name,
+                    "eligible_on_page": 0, "items": [], "effective_label_codes": effective}
+        rows = repository.get_many(page_ids)
+        by_id = {str(row.get("id") or ""): row for row in rows}
+        annotations = open_annotation_repository(repository.project_path).get_many(page_ids)
+        pool = open_negative_pool(repository)
+        restricted = pool.restricted_identity(page_ids)
+        blocked_ids, blocked_hashes = frozen_test_identifiers(repository.project_path)
+        task_path = repository.project_path.parent.parent / "task_runtime" / "tasks.sqlite3"
+        usage_evidence = "verified"
+        try:
+            usage = TrainingMaterialUsage(task_path).query_filter(
+                project_id, algorithm_asset_id, rows, exclude_used=False, role="train")
+        except (OSError, ValueError):
+            usage = {"by_image_id": {}}
+            # Formal Test protection also lives in the usage owner. An unreadable
+            # projection must never be read as "no protected material", so every
+            # row stays unreusable while the evidence is unavailable.
+            usage_evidence = "unavailable"
+        usage_by_id = usage.get("by_image_id") or {}
+        items = []
+        eligible = 0
+        for image_id in page_ids:
+            material = by_id.get(image_id)
+            record = annotations.get(image_id) or {}
+            reasons = []
+            if material is None:
+                reasons.append("素材已删除或不可用")
+            elif (material.get("source_available") is False or material.get("_dataset_delete_claim")
+                  or material.get("_material_batch_delete_claim") or material.get("deleted")
+                  or material.get("deleted_at")):
+                reasons.append("素材处于删除或不可用状态")
+            current_hash = str((material or {}).get("content_sha256") or "").strip().lower()
+            snapshot_hash = snapshot_hashes.get(image_id, "")
+            if not snapshot_hash:
+                reasons.append("历史 Snapshot 缺少内容摘要")
+            elif material is not None and snapshot_hash != current_hash:
+                reasons.append("素材内容已变化")
+            if image_id in (restricted.get("member_ids") or set()):
+                reasons.append("已属于公共负样本池，请在负样本选择器中按当前资格复用")
+            elif image_id in (restricted.get("alias_ids") or set()):
+                reasons.append("与公共负样本池成员内容相同，只能通过负样本选择器复用")
+            if image_id in blocked_ids or (current_hash and current_hash in blocked_hashes):
+                reasons.append("已保留为正式 Test，不能回流训练")
+            state = str((usage_by_id.get(image_id) or {}).get("state") or "")
+            if state == "test_reserved" or (usage_by_id.get(image_id) or {}).get("benchmark_protected"):
+                reasons.append("已保留为独立 Test，不能回流训练")
+            if usage_evidence != "verified":
+                reasons.append("训练使用证据暂不可读取，无法核验独立 Test 保护")
+            candidate = {
+                **(material or {}), "id": image_id,
+                "annotation_state": record.get("annotation_state", "unannotated"),
+                "boxes": record.get("boxes") or [],
+                "annotation_scope": record.get("annotation_scope") or [],
+                "annotation_version": int(record.get("version") or 0),
+                "annotation_hash": str(record.get("content_digest") or ""),
+                "annotation_source_content_sha256": str(record.get("source_content_sha256") or ""),
+            }
+            role = training_material_role(candidate, contract)["role"] if material is not None else "pending_review"
+            if material is not None and not reasons:
+                if role != "positive":
+                    reasons.append("当前正式标注不再构成该训练目标的正样本")
+            reusable = not reasons
+            if reusable:
+                eligible += 1
+            items.append({
+                "id": image_id,
+                "filename": str((material or {}).get("filename") or ""),
+                "content_sha256": current_hash,
+                "snapshot_content_sha256": snapshot_hash,
+                "annotation_state": candidate["annotation_state"],
+                "box_count": int((material or {}).get("box_count") or len(candidate["boxes"])),
+                "labels": sorted({str(box.get("label") or box.get("code") or "").strip()
+                                  for box in candidate["boxes"] if str(box.get("label") or box.get("code") or "").strip()}),
+                "sample_role": role,
+                "training_usage": {key: (usage_by_id.get(image_id) or {}).get(key)
+                                   for key in ("state", "training_task_count", "benchmark_protected")},
+                "reusable": reusable,
+                "reasons": reasons,
+            })
+        return {"status": "ok", "version_id": version_id, "snapshot_id": snapshot_id,
+                "task_id": task_id, "total": total, "page": page, "page_size": size,
+                "version_name": version_name,
+                "eligible_on_page": eligible, "items": items,
+                "effective_label_codes": effective,
+                "usage_evidence": usage_evidence,
+                "source": "frozen_training_snapshot_train"}
+
     @router.post("/history")
     def picker_history(project_id: str, payload: dict):
         from .training_material_usage import TrainingMaterialUsage
@@ -1912,9 +2096,19 @@ def training_material_picker_router(
                     "missing_label_codes": list(issue.get("missing_label_codes") or [])})
         if revisions != (repository.current_revision(), annotations.current_revision()):
             raise ValueError("素材或正式标注在样本检查期间发生变化，请重新检查")
+        pool_selected = set()
+        try:
+            from .negative_pool import open_negative_pool
+            pool_selected = open_negative_pool(repository).scoped_member_ids(ids, scope="project")
+        except Exception:
+            # Display-only split; creation/freeze still validates pool identity
+            # and negative qualification through the formal owners.
+            pool_selected = set()
         coverage = {"selected_count": len(rows), "eligible_count": len(rows) - counts["pending_review"],
             "full_coverage_count": full, "partial_coverage_count": partial,
             "zero_target_count": counts["confirmed_negative"] + counts["pending_negative"],
+            "pool_selected_count": len(pool_selected),
+            "ordinary_selected_count": len(rows) - len(pool_selected),
             "classes": [{"code": code, "image_count": class_images[code], "box_count": class_boxes[code]} for code in labels],
             "partial_preview": partial_preview, "problems": problems,
             "pending_negative_count": len(pending_negatives),
@@ -2877,7 +3071,14 @@ def training_material_picker_router(
             negatives = _normalize_selection_ids(payload.get('negative_ids') or [])
             reference = str(payload.get('positive_ref') or '')
             negative_ref = str(payload.get('negative_ref') or '')
-            pool_scope = _negative_pool_scope(payload) or 'algorithm'
+            pool_scope = _negative_pool_scope(payload)
+            if not pool_scope and negative_ref:
+                # New references record their source; legacy references without a
+                # scope remain usable only when the caller explicitly declares the
+                # algorithm pool (checked below).
+                from .training_selection_reference import selection_request_scope
+                pool_scope = str(selection_request_scope(data_dir(), negative_ref).get('negative_pool_scope') or '')
+            pool_scope = pool_scope or 'project'
             has_negatives = bool(negative_ref or negatives)
             if has_negatives and not (payload.get('train_labels') or []):
                 # A negative source is only meaningful inside a concrete label

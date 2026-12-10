@@ -9,6 +9,11 @@
     ['全部',''],['执行中','running'],['已完成','done'],['失败','failed'],['等待资源','waiting_resource']
   ];
 
+  // The projection itself lives in its own DOM-free module so the four delivery
+  // facts are unit-testable; this file only renders them.
+  const deliveryChainState = record =>
+    (window.ConversionDeliveryState?.deliveryChainState?.(record) || []);
+
   function prepareStatusShortcuts(root, filters) {
     if (root.querySelector('.conversion-ui-quick-filters')) return;
     const select = [...filters.querySelectorAll('select')].find(el =>
@@ -189,6 +194,29 @@
         line.textContent=status==='passed_synthetic_reference'?'官方 SDK 编译数值对照：合成输入通过（真实图片仍需验证）':
           '官方 SDK 编译数值对照：未验证（请查看 SDK 能力及转换日志）';
         details.append(line);
+      }
+      // Delivery truth is shown as independent stages: a finished compilation
+      // never implies a trusted manifest, an archived object or a remote Weight.
+      const delivery = deliveryChainState(record);
+      if (delivery.length && details && !details.querySelector('[data-conversion-delivery]')) {
+        const block = document.createElement('div');
+        block.className = 'conversion560-delivery';
+        block.dataset.conversionDelivery = '1';
+        const title = document.createElement('b');
+        title.textContent = '交付链路';
+        block.append(title);
+        for (const row of delivery) {
+          const line = document.createElement('div');
+          line.className = 'conversion560-delivery-row';
+          line.dataset.deliveryState = row.state;
+          const label = document.createElement('span');
+          label.textContent = row.label;
+          const value = document.createElement('em');
+          value.textContent = row.value;
+          line.append(label, value);
+          block.append(line);
+        }
+        details.append(block);
       }
     }
   }

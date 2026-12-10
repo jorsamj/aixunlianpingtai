@@ -376,3 +376,35 @@ def test_correction_kind_is_bounded_and_only_for_corrections():
         normalize_correction_kind("needs_correction", "not-a-kind")
     with pytest.raises(ValueError, match="只能进入候选"):
         normalize_correction_kind("correct", "wrong_class")
+
+
+def test_feedback_list_pages_older_records_without_repeating_rows(tmp_path):
+    repo = OnlineFeedbackRepository(tmp_path)
+    with sqlite3.connect(repo.path) as db:
+        for index in range(5):
+            db.execute(
+                "INSERT INTO online_feedback(id,prediction_id,status,feedback_type,algorithm_id,"
+                "version_id,model_sha256,input_sha256,created_at,payload_json,project_id) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                (f"fb-{index:02d}", f"pred-{index:02d}", "pending_review",
+                 "false_positive" if index % 2 else "correct", "a", "v",
+                 "a" * 64, "b" * 64, f"2026-01-0{index + 1}T00:00:00+00:00",
+                 json.dumps({"note": f"row {index}"}), "p"),
+            )
+        db.commit()
+    first, more = repo.list_page(limit=2)
+    assert [row["id"] for row in first] == ["fb-04", "fb-03"]
+    assert more is True
+    second, more = repo.list_page(limit=2, before_created_at=first[-1]["created_at"],
+                                  before_id=first[-1]["id"])
+    assert [row["id"] for row in second] == ["fb-02", "fb-01"]
+    assert more is True
+    last, more = repo.list_page(limit=2, before_created_at=second[-1]["created_at"],
+                                before_id=second[-1]["id"])
+    assert [row["id"] for row in last] == ["fb-00"]
+    assert more is False
+    # The compatibility list method keeps its old list return shape.
+    assert [row["id"] for row in repo.list(limit=2)] == ["fb-04", "fb-03"]
+    # Status filters still apply to paged reads.
+    filtered, _ = repo.list_page(status="confirmed", limit=5)
+    assert filtered == []

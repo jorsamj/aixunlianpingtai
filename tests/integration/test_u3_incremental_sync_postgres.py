@@ -108,7 +108,7 @@ def _project(tmp_path, name="p1"):
     )
     pool = NegativePool(materials)
     category = pool.category(name="fire")
-    pool.members(["m1"], category_ids=[category["id"]])
+    pool.members(["m2"], category_ids=[category["id"]])
     return project, materials, annotations, pool, category["id"]
 
 

@@ -253,16 +253,48 @@ export function trainingDraftToRequest(draft, parameters = {}) {
   }
 
   if (normalized.splitMode === 'fixed_zip_train_val_test' && !normalized.zipSourceJobIds.length) throw new Error('请选择 ZIP 来源');
-  // Only a complete, unique mapping of this task's current labels may be sent.
-  // A mapping left over from another label set or another mother model is stale
-  // and the server would treat it as an explicit head-reuse claim.
+  // Three-state class decisions: auto (no override row), mapped (confirmed
+  // source), new (explicitly learn from scratch). A partial set is legal; the
+  // server plan decides the remaining classes. Rows that cannot be expressed are
+  // passed through unchanged so the server rejects them with a coded error -
+  // silently dropping a user's mapping would train a different model.
   const baseMapping = Array.isArray(normalized.config?.base_label_mapping)
     ? normalized.config.base_label_mapping.filter(row => row && typeof row === 'object') : [];
-  const baseMappingTargets = baseMapping.map(row => String(row.target_code || ''));
-  const baseMappingValid = baseMapping.length > 0
-    && baseMapping.length === normalized.newLabelCodes.length
-    && new Set(baseMappingTargets).size === baseMappingTargets.length
-    && baseMappingTargets.every(code => normalized.newLabelCodes.includes(code));
+  const serializedMapping = [];
+  for (const row of baseMapping) {
+    const target = String(row.target_code || '').trim();
+    if (!target) { serializedMapping.push({...row}); continue; }
+    const mode = String(row.mode || '').trim().toLowerCase();
+    if (mode === 'auto') continue;
+    if (mode === 'new') {
+      if (row.source_class_id !== undefined && row.source_class_id !== null && row.source_class_id !== '') {
+        serializedMapping.push({...row});
+        continue;
+      }
+      serializedMapping.push({mode: 'new', target_code: target});
+      continue;
+    }
+    const sourceId = row.source_class_id;
+    if (Number.isInteger(sourceId) && sourceId >= 0) {
+      const identity = {};
+      if (String(row.source_asset_id || '').trim()) {
+        identity.source_asset_id = String(row.source_asset_id).trim();
+      }
+      if (String(row.source_sha256 || '').trim()) {
+        identity.source_sha256 = String(row.source_sha256).trim().toLowerCase();
+      }
+      serializedMapping.push({
+        mode: 'mapped',
+        target_code: target,
+        source_class_id: sourceId,
+        ...(String(row.source_name || '').trim() ? {source_name: String(row.source_name).trim()} : {}),
+        ...identity,
+      });
+      continue;
+    }
+    serializedMapping.push({...row});
+  }
+  const baseMappingRequest = serializedMapping.length ? {base_label_mapping: serializedMapping} : {};
   const request = {
     ...parameters,
     algorithm_asset_id: normalized.algorithmId,
@@ -280,7 +312,9 @@ export function trainingDraftToRequest(draft, parameters = {}) {
     train_labels: normalized.newLabelCodes,
     ...(Array.isArray(normalized.advancedLabelConfig) && normalized.advancedLabelConfig.length
       ? {advanced_label_config: normalized.advancedLabelConfig} : {}),
-    ...(baseMappingValid ? {base_label_mapping: baseMapping} : {}),
+    ...baseMappingRequest,
+    ...(String(normalized.config?.transfer_strategy || '').trim()
+      ? {transfer_strategy: String(normalized.config.transfer_strategy).trim()} : {}),
     resource_strategy: normalized.resource.strategy,
     resource_profile: normalized.resource.profile,
     device: normalized.resource.device,

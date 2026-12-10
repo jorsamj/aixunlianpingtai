@@ -53,6 +53,7 @@ EVIDENCE_TABLES = {
     "annotations": (
         "annotation_delete_backup", "annotation_negative_reviews",
         "annotation_candidate_commits", "task_negative_confirmations",
+        "annotation_transfer_evidence",
     ),
 }
 
@@ -123,6 +124,7 @@ class PickerFilter:
     image_ids: tuple[str, ...] | None = None
     negative_pool_only: bool = False
     negative_category_ids: tuple[str, ...] = ()
+    negative_pool_scope: str = ""
     algorithm_asset_id: str = ""
     dataset_id: str = ""
     split: str = ""
@@ -502,6 +504,7 @@ def _query_fingerprint(query: PickerQuery) -> str:
         "image_ids": None if filters.image_ids is None else sorted(set(filters.image_ids)),
         "negative_pool_only": filters.negative_pool_only,
         "negative_categories": sorted(set(filters.negative_category_ids)),
+        "negative_pool_scope": filters.negative_pool_scope,
         "algorithm_asset_id": filters.algorithm_asset_id,
         "sort_order": query.sort_order,
     }
@@ -723,6 +726,7 @@ class SQLitePickerReadProvider(PickerReadProvider):
             "created_to": filters.created_to,
             "negative_pool_only": bool(filters.negative_pool_only),
             "negative_category_ids": list(filters.negative_category_ids),
+            "negative_pool_scope": filters.negative_pool_scope,
             "algorithm_asset_id": filters.algorithm_asset_id,
             "browse_only": True,
         }
@@ -1620,12 +1624,23 @@ class PostgresPickerReadProvider(PickerReadProvider):
         # Existing contract: the pool branch activates on ``negative_pool_only`` or
         # categories; an algorithm id only narrows an already active pool filter.
         if filters.negative_pool_only or categories:
+            scope = str(filters.negative_pool_scope or "project").strip()
+            if scope not in {"project", "algorithm"}:
+                raise ValueError("负样本池来源无效，只能是项目公共池或历史算法池")
             clauses.append(_PG_LIVE)
             clauses.append(_POOL_MEMBER)
             if categories:
                 clauses.append(_POOL_CATEGORY)
                 params.append(categories)
-            if algorithm:
+            if scope == "project":
+                # A legacy member that still carries current formal GT is a
+                # visible management conflict, never a legal background.
+                clauses.append("COALESCE(m.payload->>'annotation_state','') <> 'annotated'")
+                clauses.append(
+                    "COALESCE(jsonb_array_length(CASE WHEN jsonb_typeof(m.payload->'labels')='array' "
+                    "THEN m.payload->'labels' ELSE '[]'::jsonb END),0)=0"
+                )
+            elif algorithm:
                 clauses.append(_POOL_ALGORITHM)
                 params.append(algorithm)
         return clauses, params

@@ -7,6 +7,7 @@ from platform_core.conversion import (
     SOURCE_MANIFEST_MUTABLE_FIELDS,
     build_source_manifest,
     canonical_json_bytes,
+    finalize_conversion_manifest,
     source_manifest_digest,
     source_manifest_summary,
     validate_target,
@@ -121,6 +122,59 @@ def test_tampered_source_or_onnx_identity_changes_digest(mutate):
     mutate(manifest)
     assert source_manifest_digest(manifest) != digest
     assert verify_source_manifest_digest({**manifest, "manifest_digest": digest})["valid"] is False
+
+
+def test_digest_recorded_before_an_identity_field_is_rejected():
+    """Reproduce the producer-order defect at the protocol level.
+
+    The historical sophon producer sealed ``manifest_digest`` and only then added
+    ``inference_contract``. The persisted manifest therefore never matched its own
+    recorded digest, and every consumer correctly refused it.
+    """
+    manifest = _manifest()
+    manifest["manifest_digest"] = source_manifest_digest(manifest)
+    manifest["inference_contract"] = {
+        "schema_version": 1, "model_sha256": SHA_B,
+        "class_mapping": [{"class_id": 0, "code": "fire"}, {"class_id": 1, "code": "smoke"}],
+        "status": "requires_caller_ack",
+    }
+    outcome = verify_source_manifest_digest(manifest)
+    assert outcome["present"] is True and outcome["valid"] is False
+    # An identity field must never be reclassified as mutable to make this pass.
+    assert "inference_contract" not in SOURCE_MANIFEST_MUTABLE_FIELDS
+
+
+def test_finalize_seals_complete_manifest_and_mirrors_execution_evidence():
+    manifest = _manifest()
+    manifest["inference_contract"] = {
+        "schema_version": 1, "model_sha256": SHA_B,
+        "class_mapping": [{"class_id": 0, "code": "fire"}, {"class_id": 1, "code": "smoke"}],
+        "status": "requires_caller_ack",
+    }
+    manifest["execution_evidence"] = {"compiler_completed": True, "manifest_digest": ""}
+    sealed = finalize_conversion_manifest(manifest)
+    assert sealed["manifest_integrity"] == {
+        "status": "digest_recorded",
+        "manifest_digest": sealed["manifest_digest"],
+        "schema_version": 1,
+    }
+    assert sealed["execution_evidence"]["manifest_digest"] == sealed["manifest_digest"]
+    assert verify_source_manifest_digest(sealed)["valid"] is True
+    # Only the existing mutable delivery fields may move afterwards.
+    sealed["status"] = "blocked_by_hardware"
+    sealed["hardware_verified"] = True
+    sealed["publication_status"] = "blocked_hardware_unverified"
+    assert verify_source_manifest_digest(sealed)["valid"] is True
+    # A later identity edit still fails closed.
+    sealed["inference_contract"]["status"] = "verified_external"
+    assert verify_source_manifest_digest(sealed)["valid"] is False
+
+
+def test_finalize_refuses_an_identity_it_cannot_canonicalize():
+    manifest = _manifest()
+    manifest["parameters"] = {"scale": float("nan")}
+    with pytest.raises(ValueError):
+        finalize_conversion_manifest(manifest)
 
 
 def test_recorded_digest_must_match_recomputation():

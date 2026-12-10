@@ -674,7 +674,12 @@ class TrainingEvaluationService:
 
     def eligible_hard_sample_materials(self, project_id: str, algorithm_id: str, version_id: str,
                                        limit: int = 100, cursor: str | None = None):
-        """Page current unannotated Materials, excluding historical Test IDs and byte identities."""
+        """Page unannotated materials and confirmed-background material.
+
+        Confirmed-empty background (including public-pool members) is legal
+        mining input: the diagnostic only reads predictions and formal GT, and
+        never rewrites either. Target-bearing material stays out.
+        """
         from platform_core.hard_sample_mining import (
             HardSampleSafetyError, frozen_test_identifiers,
         )
@@ -702,7 +707,10 @@ class TrainingEvaluationService:
             for item in materials.get_many(ids):
                 image_id = str(item.get('id') or '')
                 digest = str(item.get('content_sha256') or '').strip().lower()
-                if (not image_id or item.get('annotated') or digest in blocked_hashes
+                state = str(item.get('annotation_state') or '').lower()
+                if (not image_id or int(item.get('box_count') or 0) > 0
+                        or (item.get('annotated') and state != 'confirmed_empty')
+                        or digest in blocked_hashes
                         or not re.fullmatch(r"[0-9a-f]{64}", digest)
                         or item.get('source_available') is False
                         or item.get('dataset_delete_claim') or item.get('material_batch_delete_claim')):
@@ -811,11 +819,36 @@ class TrainingEvaluationService:
             or source_snapshot.get("snapshot_id") != snapshot_id
             or not isinstance(source_snapshot.get("label_schema"), list)):
             raise HTTPException(status_code=409, detail="算法版本的冻结标签结构无法验证")
-        labels = list(dict.fromkeys(
-            str(row.get("code") or "").strip()
-            for row in source_snapshot["label_schema"]
-            if isinstance(row, dict) and str(row.get("code") or "").strip()
-        ))
+        try:
+            schema_rows = [
+                dict(row) for row in source_snapshot["label_schema"]
+                if isinstance(row, dict) and str(row.get("code") or "").strip()
+            ]
+            class_ids = [int(row.get("class_id")) for row in schema_rows]
+        except (TypeError, ValueError, OverflowError) as error:
+            raise HTTPException(status_code=409, detail="算法版本的冻结标签结构无法验证") from error
+        if sorted(class_ids) != list(range(len(schema_rows))):
+            raise HTTPException(status_code=409, detail="算法版本的冻结标签结构无法验证")
+        schema_rows.sort(key=lambda row: int(row["class_id"]))
+        labels = [str(row["code"]).strip() for row in schema_rows]
+        if len(set(labels)) != len(labels):
+            raise HTTPException(status_code=409, detail="算法版本的冻结标签结构无法验证")
+        # Formal model mapping evidence: class_id -> canonical code, plus the
+        # trained output name when the frozen schema recorded one. The worker
+        # verifies the loaded PT against it instead of guessing by name.
+        version_schema = {
+            int(row["class_id"]): row for row in version.get("label_schema") or []
+            if isinstance(row, dict) and row.get("class_id") is not None
+            and str(row.get("class_id")).lstrip("-").isdigit()
+        }
+        mining_label_schema = []
+        for index, row in enumerate(schema_rows):
+            recorded = str((version_schema.get(index) or {}).get("output_name")
+                           or row.get("output_name") or "").strip()
+            item = {"class_id": index, "code": labels[index]}
+            if recorded:
+                item["output_name"] = recorded
+            mining_label_schema.append(item)
         active_codes = {
             str(row.get("code") or "")
             for row in self.dependencies._annotation_label_catalog(self.dependencies.get_project(project_id))
@@ -850,6 +883,7 @@ class TrainingEvaluationService:
             "image_ids": requested,
             "source_hashes": source_hashes,
             "labels": labels,
+            "mining_label_schema": mining_label_schema,
             "overwrite": False,
             "mining_algorithm_id": str(algorithm_id),
             "mining_version_id": str(version_id),

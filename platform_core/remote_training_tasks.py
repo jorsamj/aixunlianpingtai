@@ -627,6 +627,48 @@ class TrainingPrepareHandler:
                     "TRAINING_MOTHER_MODEL_NOT_VERIFIED", "母模型文件或安全资格在训练准备前已变化",
                     target_status=TaskStatus.FAILED,
                 )
+        # MM-TRANSFER: the frozen initialization plan is re-verified against the
+        # exact source checkpoint and the exact target label schema before any
+        # training input is frozen. A plan that no longer matches is a hard stop:
+        # the worker must never initialize differently from the accepted request.
+        contract = payload.get("label_contract")
+        frozen_plan = contract.get("transfer_plan") if isinstance(contract, Mapping) else None
+        if isinstance(frozen_plan, Mapping) and frozen_plan:
+            from .training_transfer_plan import TransferPlanError, verify_plan
+
+            try:
+                verified_plan = verify_plan(frozen_plan)
+            except TransferPlanError as error:
+                raise RemoteTrainingPreparationError(
+                    f"{error.code}: {error}", str(error),
+                    target_status=TaskStatus.FAILED,
+                ) from error
+            plan_source = verified_plan.get("source") or {}
+            plan_target = verified_plan.get("target") or {}
+            frozen_source_sha = str(payload.get("base_model_sha256") or "").strip().lower()
+            if (str(plan_source.get("sha256") or "") and frozen_source_sha
+                    and str(plan_source["sha256"]) != frozen_source_sha):
+                raise RemoteTrainingPreparationError(
+                    "TRANSFER_PLAN_SOURCE_MISMATCH",
+                    "模型迁移计划的来源权重与冻结训练输入不一致",
+                    target_status=TaskStatus.FAILED,
+                )
+            frozen_schema = [
+                (str(item.get("code") or ""),
+                 str(item.get("output_name") or item.get("code") or ""))
+                for item in (contract.get("effective_label_schema") or ())
+                if isinstance(item, Mapping)
+            ]
+            plan_schema = [
+                (str(item.get("code") or ""), str(item.get("output_name") or ""))
+                for item in (plan_target.get("classes") or ())
+            ]
+            if frozen_schema and frozen_schema != plan_schema:
+                raise RemoteTrainingPreparationError(
+                    "TRANSFER_PLAN_TARGET_MISMATCH",
+                    "模型迁移计划的目标类别与冻结标签合同不一致",
+                    target_status=TaskStatus.FAILED,
+                )
         project = self.data_dir / "projects" / target.project_id
         algorithms = list_algorithms(project / "algorithms.json")
         algorithm = next(
@@ -1843,6 +1885,32 @@ class TrainingPrepareHandler:
         # uploads make replay safe; run() revalidates all source truth first.
         return self.run(context)
 
+    def _verify_local_training_runtime(self, context, payload: Mapping[str, Any]) -> None:
+        """Authoritative Torch/Ultralytics import check for a local training.
+
+        A durable background creation returns 202 before this runs, so this is
+        the owner that decides whether the configured training interpreter can
+        actually start. It runs before the expensive input work so a broken
+        environment fails early, and it fails the parent task with a real,
+        readable environment state instead of letting it reach the GPU.
+        Remote targets keep their own node runtime contract and are not checked
+        against the Web process's local interpreter.
+        """
+        from .training_devices import training_python
+        from .training_runtime_check import TrainingRuntimeUnavailable, verify_training_runtime
+
+        if str(payload.get("target") or "local").strip().lower() != "local":
+            return
+        self._heartbeat(context, 1, "verifying_training_runtime", "核验本机训练运行环境")
+        try:
+            verify_training_runtime(training_python(self.data_dir))
+        except TrainingRuntimeUnavailable as error:
+            raise RemoteTrainingPreparationError(
+                "TRAINING_LOCAL_RUNTIME_UNAVAILABLE",
+                error.message,
+                target_status=TaskStatus.BLOCKED_BY_ENVIRONMENT,
+            ) from error
+
     def run(self, context):
         prep_payload = context.artifacts.read_json(
             context.task.task_id,
@@ -1890,6 +1958,9 @@ class TrainingPrepareHandler:
                 and int(payload.get("schema_version") or 0) >= 4
                 and not payload.get("input_freeze_ref")
             ):
+                # Fail a broken local runtime before any expensive input work; the
+                # parent TRAINING task cannot be claimed until preparation succeeds.
+                self._verify_local_training_runtime(context, payload)
                 self._heartbeat(context, 2, "resolving_training_contract", "核验训练素材与标签合同")
                 payload = self._freeze_request_contract(context, target, payload)
             if str(payload.get("training_input_state") or "").upper() == "READY":

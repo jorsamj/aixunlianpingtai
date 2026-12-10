@@ -1061,7 +1061,8 @@ def test_selection_reference_api_matches_target_algorithm_pool(
                 (material_id, "2026-09-16T00:00:00+00:00"),
             )
         # m012 is a formally confirmed negative of the target algorithm, m013 is
-        # an unconfirmed pool member, and m014 is dedicated to another algorithm.
+        # an unconfirmed pool member, and m014 is a shared project-pool member
+        # whose only algorithm link is inherited legacy provenance.
         for algorithm_id, material_id in ((ALGORITHM, "m012"), (ALGORITHM, "m013"),
                                           ("algo-other", "m014")):
             database.execute(
@@ -1073,7 +1074,9 @@ def test_selection_reference_api_matches_target_algorithm_pool(
     # from train_labels. A formal negative has no target box, so browsing the
     # pool must not require a fire label reference.
     filters = BusinessFilter(
-        base=PickerFilter(negative_pool_only=True),
+        # Browsing the historical target-algorithm scope is explicit now; the
+        # default public-pool scope excludes target-bearing conflicts instead.
+        base=PickerFilter(negative_pool_only=True, negative_pool_scope="algorithm"),
         label_codes=("fire",), algorithm_asset_id=ALGORITHM,
         history_policy="include_history",
     )
@@ -1086,7 +1089,7 @@ def test_selection_reference_api_matches_target_algorithm_pool(
     assert "m014" not in sqlite_ids
     assert sqlite_ids == postgres_ids
     formal_filters = _filter(
-        base=PickerFilter(negative_pool_only=True),
+        base=PickerFilter(negative_pool_only=True, negative_pool_scope="algorithm"),
         sample_role="confirmed_negative", history_policy="include_history",
     )
     sqlite_formal = set(_stream(sqlite_business, filters=formal_filters))
@@ -1125,28 +1128,81 @@ def test_selection_reference_api_matches_target_algorithm_pool(
     project_api_ids = set(read_selection(
         project.parent.parent, project_response.json()["selection_ref"], project_context,
     ))
-    # The shared project pool also freezes only formally confirmed negatives;
-    # the target-positive m000/m004 and the unconfirmed m013 stay browse-only.
-    assert project_api_ids == {"m012"}
+    # The shared project pool freezes every formally confirmed project negative,
+    # including m014 (confirmed-empty with fire scope); the target-positive m004
+    # and the unconfirmed m013 stay browse-only.
+    assert project_api_ids == {"m012", "m014"}
     assert "m014" not in sqlite_ids
+    project_formal_filters = _filter(
+        base=PickerFilter(negative_pool_only=True, negative_pool_scope="project"),
+        sample_role="confirmed_negative", history_policy="include_history",
+    )
+    sqlite_project_formal = set(_stream(sqlite_business, filters=project_formal_filters))
+    postgres_project_formal = set(_stream(postgres_business, filters=project_formal_filters))
+    # Both providers agree the shared pool's formal set is m012 + m014, and the
+    # project-scope reference froze exactly that set.
+    assert sqlite_project_formal == postgres_project_formal == {"m012", "m014"}
+    assert project_api_ids == sqlite_project_formal
 
-    def union(negative_ids):
+    def union_body(negative_ids, **overrides):
+        return {
+            "algorithm_asset_id": ALGORITHM, "role": "train",
+            "labels": ["fire"], "train_labels": ["fire"],
+            "history_policy": "include_history",
+            "positive_ids": ["m000"], "negative_ids": negative_ids,
+            **overrides,
+        }
+
+    def union(negative_ids, **overrides):
         return picker_client.post(
             "/api/v62/projects/p1/training-materials/selection-union",
-            json={
-                "algorithm_asset_id": ALGORITHM, "role": "train",
-                "labels": ["fire"], "train_labels": ["fire"],
-                "history_policy": "include_history",
-                "positive_ids": ["m000"], "negative_ids": negative_ids,
-            },
+            json=union_body(negative_ids, **overrides),
         )
 
     accepted = union(["m012"])
     assert accepted.status_code == 200, accepted.text
     assert accepted.json()["count"] == 2
+    # The union defaults to the shared project pool, so m014 is a legal
+    # background sample for this algorithm: the pool is project-scoped and an
+    # inherited other-algorithm membership is provenance, never an exclusive
+    # claim. m014 is confirmed-empty with the same fire target scope.
+    shared = union(["m014"])
+    assert shared.status_code == 200, shared.text
+    assert shared.json()["count"] == 2
+    # The union context carries no sample_role filter, so the shared reference is
+    # read back with the exact context its own request froze.
+    shared_context = selection_context(
+        project.parent.parent, "p1", union_body(["m014"]), "train",
+    )
+    shared_ids = set(read_selection(
+        project.parent.parent, shared.json()["selection_ref"], shared_context,
+    ))
+    assert shared_ids == {"m000", "m014"}
+    # The explicit historical algorithm scope keeps its per-algorithm isolation.
+    isolated = union(["m014"], negative_pool_scope="algorithm")
+    assert isolated.status_code == 422, isolated.text
+    assert "不属于项目公共池或目标算法负样本池" in isolated.json()["detail"]
+    # m014 stays Train-only: a public-pool negative can never be frozen or
+    # combined as Test / independent-evaluation material.
+    test_freeze = picker_client.post(
+        "/api/v62/projects/p1/training-materials/selection-reference",
+        json={**project_payload, "role": "test"},
+    )
+    assert test_freeze.status_code == 422, test_freeze.text
+    assert "仅可用于训练" in test_freeze.json()["detail"]
+    test_union = picker_client.post(
+        "/api/v62/projects/p1/training-materials/selection-union",
+        json={
+            "algorithm_asset_id": ALGORITHM, "role": "test",
+            "labels": ["fire"], "train_labels": ["fire"],
+            "history_policy": "include_history",
+            "negative_ids": ["m014"], "train_image_ids": ["m000"],
+        },
+    )
+    assert test_union.status_code == 422, test_union.text
+    assert "仅可用于训练" in test_union.json()["detail"]
     for rejected_ids, expected in ((["m004"], "正式负样本资格"),
-                                   (["m013"], "正式负样本资格"),
-                                   (["m014"], "不属于项目公共池或目标算法负样本池")):
+                                   (["m013"], "正式负样本资格")):
         rejected = union(rejected_ids)
         assert rejected.status_code == 422, rejected.text
         assert expected in rejected.json()["detail"]

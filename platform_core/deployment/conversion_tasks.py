@@ -111,8 +111,38 @@ def _finalize_conversion_job(
         "hardware_verified": bool(job.get("hardware_verified")),
         "recovered_from_completed_work": bool(recovered_from_completed_work),
     }
+    if status is TaskStatus.FAILED and job.get("target") == "sophon":
+        from platform_core.conversion import file_record
+        from platform_core.deployment.sophon_checkpoint import BMODEL_CHECKPOINT, BMODEL_RESUMABLE, CHECKPOINT
+
+        checkpoint = job_file.parent / "work" / CHECKPOINT
+        attempt = getattr(context.task, "attempt", 0)
+        if (attempt and checkpoint.is_file() and not checkpoint.is_symlink()
+                and checkpoint.stat().st_size <= 262_144):
+            try:
+                record = file_record(checkpoint)
+                evidence = _read(checkpoint)
+                if (evidence.get("job_id") == context.task.task_id and evidence.get("attempt") == attempt
+                        and (evidence.get("identity") or {}).get("project_id") == context.task.project_id
+                        and record == file_record(checkpoint)):
+                    result["sophon_onnx_checkpoint"] = {**record, "attempt": attempt}
+                    candidate = checkpoint.with_name(BMODEL_CHECKPOINT)
+                    if (job.get("error_code") in {"SOPHON_BMODEL_SIMULATION_TIMEOUT", "SOPHON_FP16_SOURCE_COMPARISON_FAILED",
+                                                   "SOPHON_SUPPLEMENTAL_CANDIDATE", "SOPHON_REAL_IMAGE_VALIDATION_FAILED"}
+                            and candidate.is_file() and not candidate.is_symlink()
+                            and candidate.stat().st_size <= 262_144):
+                        candidate_record = file_record(candidate)
+                        facts = _read(candidate)
+                        if (facts.get("attempt") == attempt and facts.get("checkpoint_identity") == evidence["identity"]
+                                and facts.get("onnx") == evidence["onnx"]
+                                and facts.get("compiler_numeric_status") in BMODEL_RESUMABLE
+                                and facts.get("tpu_ir_official_status") == "PASSED"
+                                and candidate_record == file_record(candidate)):
+                            result["sophon_bmodel_checkpoint"] = {**candidate_record, "attempt": attempt,
+                                                                  "supplemental": bool(facts.get("supplemental"))}
+            except (OSError, ValueError, TypeError):
+                pass
     result_ref = "conversion/result.json"
-    context.artifacts.atomic_write_json(context.task.task_id, result_ref, result)
     progress = float(job.get("progress") or 0)
     if status in {TaskStatus.SUCCEEDED, TaskStatus.BLOCKED_BY_HARDWARE}:
         progress = 100.0
@@ -121,40 +151,83 @@ def _finalize_conversion_job(
         stage=str(job.get("stage") or ("RECOVERED" if recovered_from_completed_work else "FINISHED")),
         current_item=str(job.get("source_name") or ""),
     )
+    # Delivery is a chain of independent facts. Each stage reports its own real
+    # outcome; a failure here never downgrades a conversion that already
+    # committed its artifacts, and it is never hidden behind a bare success.
+    delivery_chain = {
+        "artifact_registration": {"status": "skipped", "artifacts_registered": 0,
+                                  "artifact_ids": [], "error_code": "", "reason": ""},
+        "publish_request": {"status": "skipped", "reason": ""},
+    }
     if data_dir is not None:
-        try:
-            source_id = str(job.get("source_id") or "")
-            if source_id.startswith("version::") and str(job.get("status") or "").lower() in {"done", "converted", "published"}:
-                _, algorithm_id, version_id = source_id.split("::", 2)
-                from platform_core.model_artifacts import ModelArtifactService
-                from platform_core.secrets import KeyringSecretStore, SecretCredentialStore
-                from platform_core.storage import open_default_storage_source_repository
-                project_id = str(context.task.project_id)
-                service = ModelArtifactService(
-                    data_dir=Path(data_dir),
-                    project_dir=lambda pid: Path(data_dir) / "projects" / str(pid),
-                    algorithms_file=lambda pid: Path(data_dir) / "projects" / str(pid) / "algorithms.json",
-                    storage_sources_factory=lambda: open_default_storage_source_repository(data_dir),
-                    storage_credentials_factory=lambda: SecretCredentialStore(KeyringSecretStore()),
-                )
-                service.refresh_conversion_artifacts(
-                    project_id, algorithm_id, version_id, str(job.get("id") or ""),
-                )
-        except Exception:
-            pass
+        source_id = str(job.get("source_id") or "")
+        parts = source_id.split("::")
+        if not (source_id.startswith("version::") and len(parts) == 3 and parts[1] and parts[2]):
+            delivery_chain["artifact_registration"] = {
+                "status": "not_bound", "artifacts_registered": 0, "artifact_ids": [],
+                "error_code": "",
+                "reason": "转换任务未绑定正式算法版本，无法登记到版本",
+            }
+        else:
+            _, algorithm_id, version_id = parts
+            project_id = str(context.task.project_id)
+            from platform_core.model_artifacts import SUCCESSFUL_CONVERSION_STATUSES
+            job_status = str(job.get("status") or "").lower()
+            if job_status in SUCCESSFUL_CONVERSION_STATUSES:
+                try:
+                    from platform_core.model_artifacts import (
+                        refresh_conversion_artifact_registration,
+                    )
+                    # The owner returns an empty list for a missing/retired
+                    # version or a job without matching outputs; none of those
+                    # may be reported as a successful registration.
+                    registration = refresh_conversion_artifact_registration(
+                        data_dir=Path(data_dir), project_id=project_id,
+                        algorithm_id=algorithm_id, version_id=version_id,
+                        conversion_job_id=str(job.get("id") or ""),
+                    )
+                    delivery_chain["artifact_registration"] = {
+                        "status": registration["status"],
+                        "artifacts_registered": int(registration["artifacts_registered"]),
+                        "artifact_ids": list(registration["artifact_ids"]),
+                        "error_code": str(registration.get("error_code") or ""),
+                        "reason": str(registration.get("reason") or ""),
+                    }
+                except Exception as error:  # recorded, never converted into a silent pass
+                    delivery_chain["artifact_registration"] = {
+                        "status": "failed", "artifacts_registered": 0, "artifact_ids": [],
+                        "error_code": type(error).__name__, "reason": str(error)[:300]}
+            else:
+                delivery_chain["artifact_registration"] = {
+                    "status": "not_applicable", "artifacts_registered": 0, "artifact_ids": [],
+                    "error_code": "",
+                    "reason": f"转换状态 {job_status or 'unknown'} 不产生可登记产物"}
         # Publication is additive. Failure to request publishing must never
         # downgrade a conversion artifact that is already committed durably.
         try:
             from platform_core.external_publish_request import (
                 request_external_auto_publish_for_conversion_if_enabled,
             )
-            request_external_auto_publish_for_conversion_if_enabled(
+            requested = request_external_auto_publish_for_conversion_if_enabled(
                 data_dir=Path(data_dir),
                 project_id=str(context.task.project_id),
                 conversion_job=job,
             )
-        except Exception:
-            pass
+            delivery_chain["publish_request"] = {
+                "status": "requested" if requested else "not_requested",
+                "reason": "" if requested else "自动发布未启用、算法不是外部来源或版本不可发布",
+            }
+        except Exception as error:
+            delivery_chain["publish_request"] = {
+                "status": "failed", "error_code": type(error).__name__,
+                "reason": str(error)[:300]}
+    result["delivery_chain"] = delivery_chain
+    # The conversion history page reads job.json through the existing projection,
+    # so the same chain must live on the job record the page actually owns.
+    if data_dir is not None:
+        job["delivery_chain"] = delivery_chain
+        _write(job_file, job)
+    context.artifacts.atomic_write_json(context.task.task_id, result_ref, result)
     return status, result_ref
 
 
@@ -171,6 +244,12 @@ def run_conversion(context, *, data_dir: Path | None = None) -> tuple[TaskStatus
         raise FileNotFoundError("转换任务或转换执行器不存在")
     stdout_path = job_dir / "worker.stdout.log"
     command = [str(request.get("python_path") or sys.executable), str(worker), "--job-dir", str(job_dir)]
+    if request.get("target") == "sophon":
+        attempt = getattr(context.task, "attempt", 0)
+        if attempt:
+            command.extend(["--conversion-attempt", str(attempt)])
+        if request.get("sophon_onnx_resume"):
+            command.extend(["--sophon-onnx-resume", json.dumps(request["sophon_onnx_resume"], separators=(",", ":"))])
     started = time.perf_counter()
     controller = ProcessController()
     with stdout_path.open("ab") as stdout:

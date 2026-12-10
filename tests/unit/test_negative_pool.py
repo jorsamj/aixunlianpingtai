@@ -1,7 +1,7 @@
 import sqlite3
 import pytest
 from platform_core.material_repository import MaterialRepository
-from platform_core.negative_pool import NegativePool
+from platform_core.negative_pool import NegativePool, NegativePoolAnnotationConflict
 
 
 def test_member_receipt_replay_cas_and_scope(tmp_path):
@@ -46,12 +46,18 @@ def test_public_member_receipt_classification_and_safe_historical_removal(tmp_pa
     assert pool.query(category_ids=[category])['total'] == 2
     pool.members(['0'], algorithm_id='historical-algorithm')
     current = {**packet, 'operation_id':'public-remove','expected_revision':pool.revision()}
-    with pytest.raises(ValueError, match='历史算法关联'):
-        pool.members(['0','1'], action='remove', **current)
-    assert pool.candidate_ids() == ['0','1']
-    assert pool.candidate_ids(algorithm_id='historical-algorithm') == ['0']
-    pool.members(['1'], categories_only=True, action='set', **{**current, 'operation_id':'public-category'})
-    assert pool.query(category_ids=[category])['total'] == 1
+    # A legacy algorithm association is provenance, not an exclusive claim: the
+    # project owner can always take the material out of the public pool.
+    removed = pool.members(['0','1'], action='remove', **current)
+    assert removed['removed'] == 2
+    assert removed['removed_algorithm_links'] == 1
+    assert pool.candidate_ids() == []
+    assert pool.candidate_ids(algorithm_id='historical-algorithm') == []
+    # Category management never resurrects a removed member.
+    with pytest.raises(ValueError, match='negative pool'):
+        pool.members(['1'], categories_only=True, action='set',
+            **{**current, 'operation_id':'public-category', 'expected_revision':pool.revision()})
+    assert pool.query(category_ids=[category])['total'] == 0
 
 
 @pytest.mark.parametrize('options', [
@@ -164,7 +170,7 @@ def test_opt_in_member_counts_preserve_legacy_and_scope(tmp_path):
         'affected': 1, 'removed': 0, 'already_absent': 1}
 
 
-@pytest.mark.parametrize('key', ['report_counts', 'require_empty_gt'])
+@pytest.mark.parametrize('key', ['report_counts', 'require_empty_gt', 'clear_annotations'])
 @pytest.mark.parametrize('value', ['false', 1, None, []])
 def test_member_options_require_boolean(tmp_path, key, value):
     _, pool = setup(tmp_path)
@@ -188,8 +194,19 @@ def test_strict_members_batch_gt_check_preserves_legacy_gt(tmp_path, monkeypatch
     assert calls == [['0','1']]
     assert pool.query()['total'] == 0
     assert annotations.get('1') == before
-    assert pool.members(['1']) == {'affected': 1}
+    # A plain add may not silently keep current GT: the public pool is a
+    # background source and needs the explicit transfer confirmation.
+    with pytest.raises(NegativePoolAnnotationConflict):
+        pool.members(['1'])
     assert annotations.get('1') == before
+    versions = pool.annotation_conflicts(['1'])['annotation_versions']
+    transferred = pool.members(['1'], clear_annotations=True,
+                               annotation_versions=versions, report_counts=True)
+    assert transferred['cleared_annotations'] == 1
+    cleared = annotations.get('1')
+    assert cleared['boxes'] == []
+    assert cleared['annotation_state'] == 'confirmed_empty'
+    assert cleared['version'] == before['version'] + 1
     calls.clear()
     with pytest.raises(ValueError, match='200'):
         pool.members([str(i) for i in range(201)], require_empty_gt=True)
@@ -336,6 +353,11 @@ def test_upload_intent_endpoint_validates_active_project_labels_and_categories(t
     with pytest.raises(HTTPException) as forbidden:
         endpoint('forbidden', {'sample_type': 'negative', 'image_ids': ['1'], 'category_ids': [category['id']]})
     assert forbidden.value.status_code == 403
+    # Ordinary uploads need no preselected target; negative categories are optional.
+    assert endpoint('allowed', {'sample_type': 'positive', 'image_ids': ['2'], 'label_codes': []})['affected'] == 1
+    assert 'upload_intended_label_codes' not in repo.get('2')
+    assert endpoint('allowed', {'sample_type': 'negative', 'image_ids': ['2'], 'category_ids': []})['affected'] == 1
+    assert '2' in {row['id'] for row in pool.query(uncategorized=True)['items']}
 
 
 def test_filters_full_selection_and_atomic_rejection(tmp_path):
@@ -392,8 +414,11 @@ def test_algorithm_membership_isolated_and_legacy_not_inherited(tmp_path):
     pool.members(['1','2'], algorithm_id='person')
     assert pool.candidate_ids(algorithm_id='fire') == ['1']
     assert pool.candidate_ids(algorithm_id='person') == ['1','2']
-    assert pool.query(algorithm_id='fire')['total'] == 1
-    assert pool.query(algorithm_id='fire')['items'][0]['negative_pool']['algorithm_id'] == 'fire'
+    # Management listing is project-wide: historical algorithm links do not
+    # narrow or exclude public members any more.
+    assert pool.query()['total'] == 3
+    assert pool.scoped_member_ids(['1','2'], scope='algorithm', algorithm_id='fire') == {'1'}
+    assert pool.scoped_member_ids(['1','2'], scope='project', algorithm_id='fire') == {'1','2'}
     pool.members(['1'], action='remove', algorithm_id='fire')
     assert pool.candidate_ids(algorithm_id='fire') == []
     assert pool.candidate_ids(algorithm_id='person') == ['1','2']
@@ -420,10 +445,15 @@ def test_algorithm_scoped_api_validates_identity_and_keeps_legacy_separate(tmp_p
     app=FastAPI();app.include_router(create_negative_pool_router(lambda _:repo,lambda _: {},lambda _,row:row))
     with TestClient(app) as client:
         base='/api/v61/projects/p/negative-pool'
+        # Writing a legacy algorithm-scoped membership still validates identity.
         assert client.post(base+'/members',json={'image_ids':['0'],'algorithm_id':'missing'}).status_code==400
         assert client.post(base+'/members',json={'image_ids':['0'],'algorithm_id':algorithm['id']}).status_code==200
-        assert client.get(base,params={'algorithm_id':algorithm['id']}).json()['total']==1
-        assert client.get(base,params={'algorithm_id':'missing'}).status_code==400
+        listing = client.get(base,params={'algorithm_id':algorithm['id']})
+        assert listing.status_code==200
+        assert listing.json()['total']==1
+        # Browsing the project pool ignores a stale algorithm filter instead of
+        # failing on algorithm identity or an external PT contract.
+        assert client.get(base,params={'algorithm_id':'missing'}).json()['total']==1
 
 def test_qualification_uses_formal_gt_and_scope_not_membership(tmp_path):
     from platform_core.annotation_repository import AnnotationRepository
@@ -437,7 +467,7 @@ def test_qualification_uses_formal_gt_and_scope_not_membership(tmp_path):
     assert result['0']['effective_label_codes']==['fire']
     assert result['0']['expected_version']==0
 
-def test_existing_algorithm_scope_cannot_be_narrowed_by_pool_caller(tmp_path, monkeypatch):
+def test_pool_listing_never_resolves_the_algorithm_pt_contract(tmp_path, monkeypatch):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from platform_core.algorithms import create_algorithm,save_algorithms
@@ -448,19 +478,18 @@ def test_existing_algorithm_scope_cannot_be_narrowed_by_pool_caller(tmp_path, mo
     algorithm=create_algorithm(path,{'name':'Person'},'now')
     algorithm['current_version_id']='v1';algorithm['versions']=[{'id':'v1'}]
     save_algorithms(path,[algorithm])
-    seen=[]
-    def resolve(data_dir,project,payload,current,**kwargs):
-        seen.append(current['id'])
-        return {'effective_label_codes':['person']}
+    pool.members(['0'])
+    def resolve(*args,**kwargs):
+        raise AssertionError('public pool management must not resolve a training label contract')
     monkeypatch.setattr(tasks,'resolve_training_label_contract',resolve)
     app=FastAPI();app.include_router(create_negative_pool_router(lambda _:repo,lambda _:{'labels':['person','fire']},lambda _,row:row))
     with TestClient(app) as client:
         endpoint='/api/v61/projects/p/negative-pool'
-        assert client.get(endpoint,params={'algorithm_id':algorithm['id'],'target_label':'fire'}).status_code==422
-        correct=client.get(endpoint,params={'algorithm_id':algorithm['id']})
-        assert correct.json()['effective_label_codes']==['person']
-        assert correct.json()['scope_kind']=='algorithm_contract'
-        assert seen==[algorithm['id'],algorithm['id']]
+        response=client.get(endpoint,params={'algorithm_id':algorithm['id'],'target_label':'fire'})
+        assert response.status_code==200
+        assert response.json()['total']==1
+        assert response.json()['scope_kind']=='project'
+        assert response.json()['effective_label_codes']==[]
 
 
 def test_pool_listing_rejects_material_revision_drift(tmp_path, monkeypatch):
@@ -512,3 +541,44 @@ def test_member_snapshot_uses_material_index_and_reads_legacy_project_pool(tmp_p
         assert 'SEARCH' in plan and 'ix_negative_pool_material_algorithm' in plan
         db.execute('DROP TABLE negative_pool_algorithm_members');db.commit()
     assert pool.member_snapshot('0')['algorithms']==[]
+
+def test_restricted_identity_matches_the_original_correlated_predicate(tmp_path):
+    """The set-based alias query must answer exactly what the per-candidate scan did."""
+    import json
+    from contextlib import closing
+    from platform_core.negative_pool import _LIVE
+
+    repo, pool = setup(tmp_path)
+    digest = "a" * 64
+    # 0 = live pool member, 1 = content alias of 0 that is not a member,
+    # 2 = empty digest, 3 = pool member whose row is deleted, 9 = unknown id.
+    repo.patch({"0": {"content_sha256": digest}, "1": {"content_sha256": digest},
+                "2": {"content_sha256": ""}})
+    pool.members(["0", "3"])
+    repo.patch({"3": {"deleted": 1}})
+    ids = ["0", "1", "2", "3", "9"]
+
+    answer = pool.restricted_identity(ids)
+    with closing(repo._connect()) as database:
+        payload = json.dumps(ids)
+        members = {str(row[0]) for row in database.execute(
+            "SELECT m.id FROM materials m WHERE " + _LIVE
+            + " AND m.id IN (SELECT value FROM json_each(?))"
+            + " AND EXISTS (SELECT 1 FROM negative_pool_members n WHERE n.material_id=m.id)",
+            [payload])}
+        aliases = {str(row[0]) for row in database.execute(
+            "SELECT m.id FROM materials m WHERE " + _LIVE
+            + " AND m.id IN (SELECT value FROM json_each(?))"
+            + " AND m.content_sha256<>''"
+            + " AND EXISTS (SELECT 1 FROM negative_pool_members n"
+            + " JOIN materials pm ON pm.id=n.material_id"
+            + " WHERE pm.content_sha256=m.content_sha256 AND " + _LIVE.replace("m.", "pm.") + ")",
+            [payload])}
+    assert answer["member_ids"] == members == {"0"}
+    assert answer["alias_ids"] == aliases - members == {"1"}
+
+
+def test_restricted_identity_is_empty_without_pool_tables(tmp_path):
+    """An uninitialised pool answers empty instead of failing or scanning."""
+    repo, pool = setup(tmp_path)
+    assert pool.restricted_identity(["0", "1"]) == {"member_ids": set(), "alias_ids": set()}

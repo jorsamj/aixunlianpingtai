@@ -581,14 +581,14 @@ test('single and multi-image uploads always end with cleaning decisions', async 
     name: 'single.bmp', mimeType: 'image/bmp', buffer: bmp(100, 80, [80, 120, 210])
   });
   const workspace=page.locator('[data-upload-confirmation]');
-  await expect(workspace.getByRole('heading',{name:'本次上传图片'})).toBeVisible();
+  await expect(workspace.getByRole('heading',{name:'完成图片上传'})).toBeVisible();
   await expect(workspace.locator('.uc-summary')).toContainText('成功入库 1 张');
   await expect(workspace.locator('.uc-grid article')).toHaveCount(1);
   await workspace.locator('input[name="uc-kind"][value="positive"]').check();
   await workspace.locator('[data-uc-label="person"]').check();
   const readyTaskRequest=page.waitForRequest(req=>req.method()==='POST'&&/\/upload-batches\/[^/]+\/decisions$/.test(new URL(req.url()).pathname));
   await workspace.locator('[data-upload-action=all]').check();
-  await workspace.getByRole('button',{name:'无需清洗，进入标注',exact:true}).click();
+  await workspace.getByRole('button',{name:'确定并进入标注',exact:true}).click();
   const submittedReadyTask=await readyTaskRequest;
   const readyPayload=submittedReadyTask.postDataJSON();
   expect(readyPayload.clean_image_ids).toEqual([]);
@@ -611,7 +611,7 @@ test('single and multi-image uploads always end with cleaning decisions', async 
   await workspace.locator('[data-uc-label="person"]').check();
   await workspace.locator('[data-upload-action=all]').check();
   const cleanResponse=page.waitForResponse(res=>res.request().method()==='POST'&&/\/upload-batches\/[^/]+\/decisions$/.test(new URL(res.url()).pathname));
-  await workspace.getByRole('button',{name:'开始清洗',exact:true}).click();
+  await workspace.getByRole('button',{name:'清洗后继续',exact:true}).click();
   const clean=await cleanResponse;expect(clean.ok()).toBeTruthy();
   const payload=clean.request().postDataJSON();
   expect(payload.clean_image_ids).toHaveLength(2);expect(payload.ready_image_ids).toEqual([]);

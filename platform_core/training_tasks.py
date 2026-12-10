@@ -2424,6 +2424,26 @@ def _bool(value: Any) -> str:
     return "true" if bool(value) else "false"
 
 
+def _frozen_transfer_plan(payload: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The verified model-initialization plan carried by the frozen contract.
+
+    Returns ``None`` for every task created before the plan existed, so historic
+    and non-ultralytics tasks keep their exact previous behaviour. A plan that is
+    present but inconsistent raises: the worker must never silently train with a
+    different initialization than the one that was frozen for this task.
+    """
+    contract = payload.get("label_contract")
+    plan = (contract or {}).get("transfer_plan") if isinstance(contract, Mapping) else None
+    if not isinstance(plan, Mapping) or not plan:
+        return None
+    from .training_transfer_plan import TransferPlanError, verify_plan
+
+    try:
+        return verify_plan(plan)
+    except TransferPlanError as error:
+        raise ValueError(f"{error.code}: {error}") from error
+
+
 def _training_argv(data_dir: Path, project: Path, task_id: str, payload: Mapping[str, Any], data_yaml: Path, model: str,
                    *, python_executable: str | None = None) -> list[str]:
     root = Path(__file__).resolve().parent.parent
@@ -3877,6 +3897,24 @@ class TrainingHandler:
                 context.task.task_id, "training-metrics.sqlite3",
             )),
         )
+        # MM-TRANSFER: the frozen plan is written into the task artifact scope and
+        # handed to the worker as a controlled path, together with the receipt
+        # path this task will publish its verified initialization evidence to.
+        transfer_plan = _frozen_transfer_plan(payload)
+        transfer_plan_path = ""
+        initialization_receipt_path = ""
+        if transfer_plan is not None:
+            context.artifacts.atomic_write_json(
+                context.task.task_id, "model-transfer-plan.json", transfer_plan)
+            transfer_plan_path = str(context.artifacts.artifact_path(
+                context.task.task_id, "model-transfer-plan.json"))
+            initialization_receipt_path = str(context.artifacts.artifact_path(
+                context.task.task_id, "model-initialization.json",
+            ))
+            payload.update(
+                transfer_plan_ref="model-transfer-plan.json",
+                transfer_plan_digest=str(transfer_plan.get("plan_digest") or ""),
+            )
         job_dir = project / "jobs" / context.task.task_id
         job_dir.mkdir(parents=True, exist_ok=True)
         job_file = job_dir / "job.json"
@@ -3959,6 +3997,10 @@ class TrainingHandler:
         if execution_anchor_ref:
             argv.extend(['--execution-attempt',str(context.task.attempt),
                 '--execution-payload-ref',context.task.payload_ref,'--execution-anchor-ref',execution_anchor_ref])
+        if transfer_plan_path:
+            argv.extend(["--transfer-plan", transfer_plan_path])
+        if initialization_receipt_path:
+            argv.extend(["--initialization-receipt", initialization_receipt_path])
         context.heartbeat(
             progress=20,
             stage="starting_trainer",

@@ -115,7 +115,7 @@ export function renderTrainingSampleConfirmation(preview={}) {
     return `<figure><img src="${htmlEscape(row.image_url||'')}" alt="部分覆盖正样本 ${htmlEscape(row.image_id)}" loading="lazy"><figcaption><b>${htmlEscape(row.image_id)}</b><span>${counts}</span></figcaption></figure>`;
   }).join('');
   return `<section class="training-sample-confirm" data-training-negative-confirmation>
-    <div class="training-sample-hero"><span>本次训练 · ${htmlEscape(labels.join('、'))}</span><div class="training-sample-main-count"><strong>${number(coverage.selected_count)}</strong><span>张选中素材</span></div><b>${number(coverage.eligible_count)} 张通过 GT 基础检查</b></div>
+    <div class="training-sample-hero"><span>本次训练 · ${htmlEscape(labels.join('、'))}</span><div class="training-sample-main-count"><strong>${number(coverage.selected_count)}</strong><span>张选中素材</span></div><b>${number(coverage.eligible_count)} 张通过 GT 基础检查</b>${coverage.pool_selected_count==null?'':`<span>去重后 ${number(coverage.selected_count)} 张 · 普通素材 ${number(coverage.ordinary_selected_count)} 张 · 公共负样本 ${number(coverage.pool_selected_count)} 张 · 待确认负样本 ${number(c.pending_negative)} 张</span>`}</div>
     <div class="training-sample-stat-grid"><article><strong>${number(coverage.full_coverage_count)}</strong><span>全部类别覆盖</span></article><article><strong>${number(coverage.partial_coverage_count)}</strong><span>部分类别覆盖 · 仍是正样本</span></article><article><strong>${number(coverage.zero_target_count)}</strong><span>本次目标零覆盖</span><small>已确认 ${number(c.confirmed_negative)} · 待确认 ${number(c.pending_negative)}</small></article></div>
     <h3>各类别的正式标注</h3><ul class="training-sample-classes">${classes}</ul>
     ${number(coverage.partial_coverage_count)?'<p class="training-sample-note">部分覆盖的图片保留其已有的合法目标框，不会被改成整图负样本。</p>':''}

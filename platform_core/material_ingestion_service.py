@@ -205,6 +205,7 @@ class MaterialIngestionService:
                 "id": job_id, "project_id": project_id, "dataset_id": dataset_id,
                 "batch_id": job_id, "file_name": filename,
                 "folder_confirmation_requested": payload.folder_confirmation and not payload.algorithm_id,
+                "upload_classification_requested": bool(payload.sample_classification) and not payload.algorithm_id,
                 "file_size_mb": round(int(payload.file_size) / 1024 / 1024, 2),
                 "uploaded_bytes": int(session.get("received_bytes") or 0),
                 "upload_progress": float(session.get("upload_progress") or 0),
@@ -232,6 +233,8 @@ class MaterialIngestionService:
             if current.get('folder_confirmation_requested'):
                 raise HTTPException(409, detail='文件夹确认任务不绑定算法')
             current['upload_algorithm_id'] = payload.algorithm_id
+        elif payload.sample_classification:
+            current['upload_classification_requested'] = True
         self.dependencies.v19_write_job(project_id, current)
         return {"ok": True, **session, "job": self.v19_public_job(project_id, current, image_limit=0)}
 
@@ -1081,8 +1084,20 @@ class MaterialIngestionService:
                 for start in range(0, len(ids_for_categories), size):
                     chunk = ids_for_categories[start:start + size]
                     try:
-                        pool.members(chunk, category_ids=list(categories), require_empty_gt=per_image,
-                                     zip_folder={'job_id': job['id'], 'rule_digest': rule_digest, 'folder_key': key})
+                        if per_image:
+                            pool.members(chunk, category_ids=list(categories), require_empty_gt=True,
+                                         zip_folder={'job_id': job['id'], 'rule_digest': rule_digest, 'folder_key': key})
+                        else:
+                            # A confirmed negative folder is an explicit transfer:
+                            # clear only the exact current GT versions reviewed by
+                            # this folder rule, with append-only prior-GT evidence.
+                            conflicts = pool.annotation_conflicts(chunk)
+                            pool.members(
+                                chunk, category_ids=list(categories),
+                                clear_annotations=bool(conflicts['count']),
+                                annotation_versions=conflicts['annotation_versions'] or None,
+                                zip_folder={'job_id': job['id'], 'rule_digest': rule_digest, 'folder_key': key},
+                            )
                         applied += len(chunk)
                     except Exception as error:
                         pending += len(chunk)

@@ -89,6 +89,18 @@ CREATE TABLE IF NOT EXISTS annotation_label_references (
     PRIMARY KEY(image_id,label_code));
 CREATE TABLE IF NOT EXISTS annotation_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 INSERT OR IGNORE INTO annotation_meta VALUES ('revision','0');
+CREATE TRIGGER IF NOT EXISTS fixture_annotation_revision_after_insert
+AFTER INSERT ON annotations BEGIN
+    UPDATE annotation_meta SET value=CAST(value AS INTEGER)+1 WHERE key='revision';
+END;
+CREATE TRIGGER IF NOT EXISTS fixture_annotation_revision_after_update
+AFTER UPDATE ON annotations BEGIN
+    UPDATE annotation_meta SET value=CAST(value AS INTEGER)+1 WHERE key='revision';
+END;
+CREATE TRIGGER IF NOT EXISTS fixture_annotation_revision_after_delete
+AFTER DELETE ON annotations BEGIN
+    UPDATE annotation_meta SET value=CAST(value AS INTEGER)+1 WHERE key='revision';
+END;
 """
 _POOL_DDL = """
 CREATE TABLE IF NOT EXISTS negative_pool_members (
@@ -1978,20 +1990,24 @@ def test_pool_receipts_advance_evidence_generation_and_reject_stale_snapshot(pg,
     with psycopg.connect(pg.get_uri()) as connection:
         import_project_snapshot(connection, first)
 
+        versions = pool.annotation_conflicts(["m1"])["annotation_versions"]
         pool.members(
             ["m1"], action="add", expected_revision=pool.revision(),
             operation_id="op-1", project_id="n1",
             operation_kind="negative_pool.members.v2",
+            clear_annotations=True, annotation_versions=versions,
         )
         second = export_project_snapshot(project, "n1")
         assert import_project_snapshot(connection, second)["outcome"] == "APPLIED"
 
         generation_before = _materials_generation(project)
         revision_for_op2 = pool.revision()
+        versions2 = pool.annotation_conflicts(["m2"])["annotation_versions"]
         pool.members(
             ["m2"], action="add", expected_revision=revision_for_op2,
             operation_id="op-2", project_id="n1",
             operation_kind="negative_pool.members.v2",
+            clear_annotations=True, annotation_versions=versions2,
         )
         third = export_project_snapshot(project, "n1")
         # Same evidence-table structure, different receipts: the generation must
@@ -2027,6 +2043,7 @@ def test_pool_receipts_advance_evidence_generation_and_reject_stale_snapshot(pg,
             ["m2"], action="add", expected_revision=revision_for_op2,
             operation_id="op-2", project_id="n1",
             operation_kind="negative_pool.members.v2",
+            clear_annotations=True, annotation_versions=versions2,
         )
         assert _materials_generation(project) == generation_before
 

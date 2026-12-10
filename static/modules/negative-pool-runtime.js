@@ -40,7 +40,8 @@ export function negativePoolReviewItems(records) {
 }
 export function negativePoolQuery(filters = {}, page = 1) {
   const q = new URLSearchParams({page: String(page), page_size: '48'});
-  for (const key of ['algorithm_id','query','joined_days','joined_from','joined_to','review_status']) if (filters[key]) q.set(key, filters[key]);
+  for (const key of ['query','joined_days','joined_from','joined_to','review_status']) if (filters[key]) q.set(key, filters[key]);
+  if (filters.uncategorized) q.set('uncategorized','true');
   for (const key of ['category_id','label','target_label']) for (const value of filters[key] || []) q.append(key,value);
   return q;
 }
@@ -83,7 +84,13 @@ export function installNegativePoolRuntime({getState,api,pid,esc,toast,modal,clo
   }}
   function tabs(kind){const pool=kind==='materials';return `<nav class="negative-pool-tabs" aria-label="${pool?'素材管理':'标签管理'}">${button(pool?'materials':'positive',pool?'训练素材':'正样本标签',`aria-pressed="${pool?active==='materials':labelTab==='positive'}"`)}${button(pool?'pool':'categories',pool?'负样本池':'负样本分类',`aria-pressed="${pool?active==='pool':labelTab==='categories'}"`)}</nav>`}
   function current(token,host,projectId,kind){return token===epoch&&host===view()&&host.isConnected&&String(pid())===projectId&&getState().page===(kind==='pool'?'数据集':'标签管理')&&(kind==='pool'?active==='pool':labelTab==='categories')}
-  function selectionText(){const el=document.getElementById('negativePoolSelection');if(el)el.textContent=`已选 ${selected.size} 张（跨页保留）`}
+  function selectionText(){
+    const el=document.getElementById('negativePoolSelection');if(!el)return;
+    if(!selected.size){el.textContent='未选择素材';return}
+    const onPage=new Set(rows.map(row=>String(row.id)));
+    const offPage=[...selected].filter(id=>!onPage.has(id)).length;
+    el.textContent=`已选 ${selected.size} 张${offPage?`（其中 ${offPage} 张不在当前页）`:''}（跨页保留）`;
+  }
   function syncSelection(){
     view()?.querySelectorAll?.('[data-np-select]').forEach(box=>{
       box.checked=selected.has(String(box.dataset.npSelect));
@@ -99,7 +106,18 @@ export function installNegativePoolRuntime({getState,api,pid,esc,toast,modal,clo
     if(activeRead?.key===queryKey&&activeRead.host===host)return activeRead.promise;
     activeRead?.controller.abort();
     const controller=new AbortController(),token=++epoch;
-    host.innerHTML=tabs(kind==='pool'?'materials':'labels')+'<section class="panel negative-pool"><div role="status">正在读取…</div></section>';
+    const shell=host.querySelector?.('#negativePoolShell');
+    if(kind==='pool'&&shell){
+      // Local refresh: the filter bar, category popover and toolbar keep their
+      // DOM (and focus). Only the result grid and pager are repainted.
+      const results=host.querySelector?.('#negativePoolResults');
+      if(results&&!rows.length)results.innerHTML=poolSkeletonHTML();
+      else results?.classList?.add?.('is-refreshing');
+    }else{
+      host.innerHTML=tabs(kind==='pool'?'materials':'labels')+(kind==='pool'
+        ?`<section class="panel negative-pool" id="negativePoolShell">${poolSkeletonHTML()}</section>`
+        :'<section class="panel negative-pool"><div role="status">正在读取…</div></section>');
+    }
     let promise;
     promise=(async()=>{
       try{
@@ -109,11 +127,18 @@ export function installNegativePoolRuntime({getState,api,pid,esc,toast,modal,clo
         ]);
         if(controller.signal.aborted||!current(token,host,projectId,kind))return;
         categories=cats.items||[];
-        if(data){rows=data.items||[];total=Number(data.total||0);if(data.scope_kind==='algorithm_contract')filters.target_label=data.effective_label_codes||[];}
-        host.innerHTML=tabs(kind==='pool'?'materials':'labels')+(kind==='pool'?poolHTML():categoryHTML());
-        if(kind==='pool')host.querySelector('[data-np="join"]')?.insertAdjacentHTML('afterend',button('upload','上传到负样本池'));
+        if(data){rows=data.items||[];total=Number(data.total||0);}
+        const liveShell=kind==='pool'?host.querySelector?.('#negativePoolShell'):null;
+        if(kind==='pool'&&liveShell?.isConnected&&host.querySelector('#negativePoolResults'))paintPool(host);
+        else if(kind==='pool')host.innerHTML=tabs('materials')+poolHTML();
+        else host.innerHTML=tabs('labels')+categoryHTML();
       }catch(e){
-        if(!controller.signal.aborted&&current(token,host,projectId,kind)){
+        if(controller.signal.aborted||!current(token,host,projectId,kind))return;
+        const results=host.querySelector?.('#negativePoolResults');
+        if(kind==='pool'&&results&&host.querySelector('#negativePoolShell')){
+          results.classList?.remove?.('is-refreshing');
+          results.innerHTML=`<div class="alert err" role="alert">${esc(e.message||e)}</div><p>${button('retry','重新读取')}</p>`;
+        }else{
           host.innerHTML=tabs(kind==='pool'?'materials':'labels')
             +`<section class="panel negative-pool"><div class="alert err" role="alert">${esc(e.message||e)}</div>${button('retry','重试')}</section>`;
         }
@@ -123,9 +148,91 @@ export function installNegativePoolRuntime({getState,api,pid,esc,toast,modal,clo
     return promise;
   }
   const options=(values,chosen=[])=>values.map(x=>`<option value="${esc(x.id)}" ${chosen.includes(String(x.id))?'selected':''}>${esc(x.name)}</option>`).join('');
+  function poolSkeletonHTML(){
+    return '<div class="negative-pool-skeleton" role="status" aria-live="polite"><span></span><span></span><span></span><span></span></div>';
+  }
+  function categoryLabel(){
+    if(filters.uncategorized)return '未分类';
+    const chosen=(filters.category_id||[]).map(id=>categories.find(c=>String(c.id)===String(id))?.name||id);
+    return chosen.length?chosen.join('、'):'全部';
+  }
+  function categoryMenuHTML(){
+    const chosen=(filters.category_id||[]).map(String);
+    return `<details class="negative-pool-catfilter" data-np-catfilter>
+      <summary><span>分类</span><b>${esc(categoryLabel())}</b></summary>
+      <div class="negative-pool-catmenu">
+        <input class="input" data-np-cat-search placeholder="搜索分类" aria-label="搜索负样本分类">
+        <div class="negative-pool-catlist">
+          <label class="negative-pool-catoption"><input type="checkbox" data-np-uncategorized ${filters.uncategorized?'checked':''}><span>未分类</span><small>无分类关联</small></label>
+          ${categories.map(c=>`<label class="negative-pool-catoption" data-cat-name="${esc(String(c.name||'').toLowerCase())}"><input type="checkbox" data-np-cat="${esc(c.id)}" ${chosen.includes(String(c.id))?'checked':''}><span>${esc(c.name)}${c.enabled===false?'（已停用）':''}</span><small>${Number(c.material_count||0)}</small></label>`).join('')||'<div class="empty">暂无分类</div>'}
+        </div>
+        <p class="negative-pool-hint">多选表示命中任一分类；同一图片不会重复计数。</p>
+        <div class="row end">${button('clear-categories','清空分类筛选')}</div>
+      </div>
+    </details>`;
+  }
+  function cardHTML(row){
+    const id=String(row.id),pool=row.negative_pool||{},cats=Array.isArray(pool.categories)?pool.categories:[];
+    const conflict=Boolean(pool.requires_annotation_transfer);
+    const unavailable=row.source_available===false;
+    const state=conflict?'存在正式目标标注，需处理':unavailable?'文件不可用':reviewName(pool.annotation_state||pool.review_status);
+    return `<article class="negative-pool-card${conflict?' is-conflict':''}">
+      <label class="negative-pool-card-select"><input type="checkbox" data-np-select="${esc(id)}" ${selected.has(id)?'checked':''}><b title="${esc(row.filename||id)}">${esc(row.filename||id)}</b></label>
+      <div class="negative-pool-preview" data-np="preview" data-id="${esc(id)}">${window.materialMedia412?.(row,true)||`<img src="${esc(row.thumbnail_url||row.url||'')}" loading="lazy" alt="${esc(row.filename||id)}">`}<button type="button" class="btn mini" data-np="preview" data-id="${esc(id)}" aria-label="查看 ${esc(row.filename||id)}">查看</button></div>
+      <div class="negative-pool-card-body">
+        <div class="negative-pool-card-tags">${cats.length?cats.map(c=>`<span class="negative-pool-tag${c.enabled===false?' is-off':''}">${esc(c.name)}</span>`).join(''):'<span class="negative-pool-tag is-muted">未分类</span>'}</div>
+        <p class="negative-pool-card-status${conflict||unavailable?' is-warn':''}">${esc(state)}</p>
+        <details class="negative-pool-detail"><summary>详情</summary><dl>
+          <dt>加入时间</dt><dd>${esc(pool.joined_at||'未知')}</dd>
+          <dt>训练使用</dt><dd>${esc(usageName(pool.training_usage))}</dd>
+          ${conflict?`<dt>当前正式标注</dt><dd>${Number(pool.target_box_count||0)} 个目标框，清理后可合法作为背景素材</dd>`:''}
+          <dt>素材 ID</dt><dd><code>${esc(id)}</code></dd>
+        </dl>${conflict?`<button type="button" class="btn mini" data-np="clear-annotation" data-id="${esc(id)}">清理当前标注</button>`:''}</details>
+      </div>
+    </article>`;
+  }
+  function pagerHTML(){
+    const pages=Math.max(1,Math.ceil(total/48));
+    return `<span>共 ${total} 张 · 第 ${page} / ${pages} 页</span>${button('prev','上一页',page<=1?'disabled':'')}${button('next','下一页',page>=pages?'disabled':'')}`;
+  }
+  function paintPool(host){
+    const results=host.querySelector?.('#negativePoolResults');
+    if(results){
+      results.classList?.remove?.('is-refreshing');
+      results.innerHTML=rows.map(cardHTML).join('')||`<div class="empty">${total?'当前页没有素材':'当前筛选没有素材'}</div>`;
+    }
+    const pager=host.querySelector?.('#negativePoolPager');if(pager)pager.innerHTML=pagerHTML();
+    const menu=host.querySelector?.('[data-np-catfilter]');
+    if(menu){
+      const chosen=new Set((filters.category_id||[]).map(String));
+      menu.querySelectorAll?.('[data-np-cat]').forEach(box=>{box.checked=chosen.has(String(box.dataset.npCat))});
+      const uncategorized=menu.querySelector?.('[data-np-uncategorized]');
+      if(uncategorized)uncategorized.checked=Boolean(filters.uncategorized);
+      const label=menu.querySelector?.('summary b');if(label)label.textContent=categoryLabel();
+    }
+    syncSelection();
+  }
   function poolHTML(){
-    const labels=(getState().labels||[]).map(x=>typeof x==='string'?{id:x,name:x}:{id:x.code||x.name,name:x.display_name||x.code||x.name});
-    return `<section class="panel negative-pool"><header class="row between"><div><h2>负样本池</h2><p>按算法管理，审核后用于训练。</p></div>${button('join','加入已有素材')}</header><form data-np-form="filters" class="negative-pool-filters"><label>目标算法<select class="select" name="algorithm_id"><option value="">项目历史池（未指定算法）</option>${options(getState().algorithms||[],filters.algorithm_id?[filters.algorithm_id]:[])}</select></label><label>目标范围<select class="select" name="target_label" multiple ${rows.some(row=>row.negative_pool?.scope_kind==='algorithm_contract')?'disabled':''}>${options(labels,filters.target_label)}</select></label><label>名称 / 文件名 / ID<input class="input" name="query" value="${esc(filters.query||'')}" placeholder="搜索素材"></label><details class="negative-pool-advanced"><summary>高级筛选</summary><div class="negative-pool-advanced-fields"><label>负样本分类（多选）<select class="select" name="category_id" multiple>${options(categories,filters.category_id)}</select></label><label>原有目标标签（多选）<select class="select" name="label" multiple>${options(labels,filters.label)}</select></label><label>加入时间<select class="select" name="joined_days"><option value="">全部时间</option><option value="7" ${filters.joined_days==='7'?'selected':''}>最近 7 天</option><option value="30" ${filters.joined_days==='30'?'selected':''}>最近 30 天</option></select></label><label>起始日期<input class="input" name="joined_from" type="date" value="${esc(filters.joined_from||'')}"></label><label>截止日期<input class="input" name="joined_to" type="date" value="${esc(filters.joined_to||'')}"></label><label>审核状态<select class="select" name="review_status"><option value="">全部状态</option>${['unannotated','annotated','confirmed_empty','stale','unknown'].map(status=>`<option value="${status}" ${filters.review_status===status?'selected':''}>${reviewName(status)}</option>`).join('')}</select></label></div></details><button class="btn primary" type="submit">筛选</button>${button('reset','重置')}</form><div class="row negative-pool-tools"><span id="negativePoolSelection">已选 ${selected.size} 张（跨页保留）</span>${button('page-select','选中本页')}${button('all-select','全选当前筛选结果')}<details class="negative-pool-more"><summary>更多操作</summary><div>${button('clear','取消全选')}${button('assign','批量设置分类')}${button('unassign','批量移除分类')}${button('remove','移出负样本池')}</div></details><div class="negative-pool-primary-actions">${button('review','确认无本算法目标')}${button('draft','加入训练草稿')}</div></div><div class="negative-pool-grid">${rows.map(row=>{const id=String(row.id),pool=row.negative_pool||{};return `<article class="negative-pool-card"><label class="row"><input type="checkbox" data-np-select="${esc(id)}" ${selected.has(id)?'checked':''}><b>${esc(row.filename||row.name||id)}</b></label><div class="negative-pool-preview" data-np="preview" data-id="${esc(id)}">${window.materialMedia412?.(row,true)||`<img src="${esc(row.thumbnail_url||row.url||'')}" loading="lazy" alt="${esc(row.filename||id)}">`}<button type="button" class="btn mini" data-np="preview" data-id="${esc(id)}" aria-label="查看 ${esc(row.filename||id)}">查看详情</button></div><div class="negative-pool-meta"><strong class="negative-pool-qualification">${esc(({confirmed_for_requested_scope:'已确认所选范围',pending_confirmation:'待确认',target_present:'含目标',needs_review:'需复核'})[pool.qualification]||'待确认')}</strong><details><summary>来源与审核详情</summary><div class="negative-pool-detail"><span>${esc((pool.categories||[]).map(c=>c.name+(c.enabled===false?'（已停用）':'')).join('、')||'未分类')}</span><span>原标签：${esc((row.labels||[]).join('、')||'无')}</span><span>加入：${esc(pool.joined_at||'未知')}</span><span>审核：${esc(reviewName(pool.review_status))}（不代表本次目标已确认无目标）</span><span>训练使用：${esc(usageName(pool.training_usage))}</span><small>${esc(id)}</small></div></details></div></article>`}).join('')||'<div class="empty">当前筛选没有素材</div>'}</div><footer class="row end">共 ${total} 张 · 第 ${page} / ${Math.max(1,Math.ceil(total/48))} 页 ${button('prev','上一页',page<=1?'disabled':'')}${button('next','下一页',page*48>=total?'disabled':'')}</footer></section>`;
+    return `<section class="panel negative-pool" id="negativePoolShell">
+      <header class="negative-pool-head"><div><h2>负样本池</h2><p>统一管理项目背景素材，供算法训练选择使用。池内素材不含目标标注，仅参与 Train。</p></div>
+        <div class="negative-pool-head-actions">${button('upload','上传负样本')}${button('join','从素材库加入')}${button('categories','分类管理')}</div></header>
+      <form data-np-form="filters" class="negative-pool-filters">
+        <label class="negative-pool-search">名称 / 文件名 / ID<input class="input" name="query" value="${esc(filters.query||'')}" placeholder="搜索素材"></label>
+        ${categoryMenuHTML()}
+        <details class="negative-pool-advanced"><summary>更多筛选</summary><div class="negative-pool-advanced-fields">
+          <label>加入时间<select class="select" name="joined_days"><option value="">全部时间</option><option value="7" ${filters.joined_days==='7'?'selected':''}>最近 7 天</option><option value="30" ${filters.joined_days==='30'?'selected':''}>最近 30 天</option></select></label>
+          <label>起始日期<input class="input" name="joined_from" type="date" value="${esc(filters.joined_from||'')}"></label>
+          <label>截止日期<input class="input" name="joined_to" type="date" value="${esc(filters.joined_to||'')}"></label>
+          <label>标注状态<select class="select" name="review_status"><option value="">全部状态</option>${['unannotated','annotated','confirmed_empty','stale','unknown'].map(status=>`<option value="${status}" ${filters.review_status===status?'selected':''}>${reviewName(status)}</option>`).join('')}</select></label>
+        </div></details>
+        <button class="btn primary" type="submit">筛选</button>${button('reset','重置')}
+      </form>
+      <div class="row negative-pool-tools"><span id="negativePoolSelection">未选择素材</span>${button('page-select','选中本页')}${button('all-select','全选当前结果')}${button('draft','加入训练草稿')}
+        <details class="negative-pool-more"><summary>更多操作</summary><div>${button('clear','取消全选')}${button('assign','批量设置分类')}${button('unassign','批量移除分类')}${button('remove','移出负样本池')}</div></details>
+      </div>
+      <div id="negativePoolResults">${rows.map(cardHTML).join('')||`<div class="empty">${total?'当前页没有素材':'当前筛选没有素材'}</div>`}</div>
+      <footer id="negativePoolPager" class="row end">${pagerHTML()}</footer>
+    </section>`;
   }
   function categoryHTML(){return `<section class="panel negative-pool"><header class="row between"><div><h2>负样本分类</h2><p>一级管理分类，不参与目标检测类别映射。删除分类只移除关联。</p></div>${button('create-category','新建分类')}</header><form class="row" data-np-form="category-search"><input class="input" name="query" placeholder="搜索分类" value="${esc(filters.categoryQuery||'')}"><button class="btn" type="submit">搜索</button></form><div class="negative-pool-category-list">${categories.map(c=>`<article class="row between"><div><b>${esc(c.name)}</b> · ${Number(c.material_count||0)} 张 · ${c.enabled?'启用':'停用'}</div><div class="row">${button('edit-category','编辑',`data-id="${esc(c.id)}"`)}${button('toggle-category',c.enabled?'停用':'启用',`data-id="${esc(c.id)}"`)}${button('delete-category','删除',`data-id="${esc(c.id)}"`)}</div></article>`).join('')||'<div class="empty">暂无分类</div>'}</div></section>`}
   function dialog(title,body,submit){
@@ -146,18 +253,53 @@ export function installNegativePoolRuntime({getState,api,pid,esc,toast,modal,clo
     if(path.startsWith('/categories')||path.startsWith('/members'))invalidateCategories();
     return result;
   };
-  function memberDialog(ids,{algorithmId=null,strict=false,action='add',onComplete}={}){
+  function transferNotice(conflictCount){
+    const base='转入负样本池后，这些素材将不再携带当前目标标签和标注框，仅作为背景素材管理；原图、训练历史与历史标注版本保留。';
+    if(conflictCount===0)return base;
+    if(conflictCount>0)return `${base} 其中 ${conflictCount} 张存在正式目标标注，本次确认会清理其当前标注。`;
+    return `${base} 如所选素材已有正式标注，请确认后一并清理其当前标注。`;
+  }
+  async function preflightAnnotations(ids){
+    const merged={count:0,items:[],annotation_versions:{}};
+    for(let offset=0;offset<ids.length;offset+=5000){
+      const chunk=ids.slice(offset,offset+5000);
+      const data=await api(base()+'/members/preflight',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({image_ids:chunk})});
+      merged.count+=Number(data.count||0);
+      merged.items.push(...(data.items||[]));
+      Object.assign(merged.annotation_versions,data.annotation_versions||{});
+    }
+    return merged;
+  }
+  async function memberDialog(ids,{action='add',onComplete}={}){
     const frozen=[...new Set(ids.map(String))],projectId=String(pid()),originPage=getState().page,originEpoch=actionEpoch;
     if(!frozen.length)return toast('请先选择素材');
     if(frozen.length>50000)return toast('每次最多选择50000张，请缩小范围');
-    const title=action==='remove'?'移出负样本池':'所选素材转入负样本池';
-    const choose=algorithmId===null;
-    const layer=modal(title,`<form id="negativePoolMembers" class="negative-pool-dialog"><p>本次选择 ${frozen.length} 张。原图、正式标注与训练资格保持不变。</p>${strict?'<p>存在正式GT目标框的批次不会加入，请先处理冲突。</p>':''}${choose?`<label>目标算法<select class="select" name="algorithm_id" required><option value="">请选择</option>${options(getState().algorithms||[],[])}</select></label><label><input type="checkbox" name="confirmed" required>已核对本次选择范围</label>`:''}<div data-np-member-result role="status" aria-live="polite"></div><div class="row end"><button type="button" class="btn" data-np-stop>关闭</button><button type="submit" class="btn primary">确认</button></div></form>`,true);
+    const adding=action!=='remove';
+    let preflight=null;
+    if(adding){
+      try{preflight=await preflightAnnotations(frozen)}
+      catch(error){toast(error.message||String(error));return}
+      if(String(pid())!==projectId||actionEpoch!==originEpoch)return;
+    }
+    const annotationVersions=preflight?.annotation_versions||{};
+    const conflictCount=adding?Number(preflight?.count||0):null;
+    const needsConfirm=adding&&conflictCount>0;
+    const title=adding?'转入负样本池':'移出负样本池';
+    const categoryOptions=categories.filter(c=>c.enabled!==false);
+    const layer=modal(title,`<form id="negativePoolMembers" class="negative-pool-dialog">
+      <p>本次选择 ${frozen.length} 张。</p>
+      ${adding?`<p>${esc(transferNotice(conflictCount))}</p>
+        <fieldset class="negative-pool-dialog-cats"><legend>负样本分类（选填，可多选）</legend>${categoryOptions.map(c=>`<label class="negative-pool-catoption"><input type="checkbox" name="category_ids" value="${esc(c.id)}"><span>${esc(c.name)}</span></label>`).join('')||'<p class="muted">暂无分类，可稍后在“分类管理”中创建。</p>'}</fieldset>
+        ${needsConfirm?'<label class="negative-pool-confirm"><input type="checkbox" name="annotation_confirmed" required>我已了解并确认：转入后清理所选素材的当前正式标注</label>':''}`
+        :'<p>素材本身、原始图片与历史训练记录不会被删除。</p>'}
+      <div data-np-member-result role="status" aria-live="polite"></div>
+      <div class="row end"><button type="button" class="btn" data-np-stop>关闭</button><button type="submit" class="btn primary">${adding?'确认转入':'确认移出'}</button></div>
+    </form>`,true);
     const form=layer?.querySelector?.('#negativePoolMembers')||document.getElementById('negativePoolMembers');if(!form)return;
     const lease=window.ModalContentRuntime?.captureOwner?.();
     const control={cancelled:false},submit=form.querySelector('[type=submit]'),stop=form.querySelector('[data-np-stop]'),status=form.querySelector('[data-np-member-result]');
     memberRuns.add(control);
-    let result=null,running=false,scope=algorithmId;
+    let result=null,running=false,clearAllowed=needsConfirm;
     const alive=()=>form.isConnected&&!layer?.classList?.contains('hidden')&&String(pid())===projectId&&getState().page===originPage&&actionEpoch===originEpoch&&(!lease||lease.isCurrent());
     const current=()=>!control.cancelled&&alive();
     const draw=()=>{
@@ -168,36 +310,49 @@ export function installNegativePoolRuntime({getState,api,pid,esc,toast,modal,clo
       const uncounted=sum(b=>['succeeded','verified'].includes(b.status)&&b.added===null);
       const known=processed-uncounted,addedText=uncounted?(known?`已知${action==='remove'?'已移出':'新增'} ${added}`:`${action==='remove'?'已移出':'新增'} 未知`):`${action==='remove'?'已移出':'新增'} ${added}`;
       const existingText=uncounted?(known?`已知${action==='remove'?'原已不在池':'已存在'} ${existing}`:`${action==='remove'?'原已不在池':'已存在'} 未知`):`${action==='remove'?'原已不在池':'已存在'} ${existing}`;
-      status.innerHTML=`<p>本次选择 ${frozen.length} · 已处理 ${processed} · ${addedText} · ${existingText} · 失败 ${failed} · 待核验 ${unknown} · 未处理 ${frozen.length-processed-failed-unknown}</p>${uncounted?`<p>${uncounted} 张已核验处理，首次变更数量未提供或无法确认。</p>`:''}${control.cancelled?'<p>已停止后续批次，已提交的变更保留。</p>':''}<ul>${batches.filter(b=>b.error).map((b,i)=>`<li>${b.status==='unknown'?'待核验':'整批未更改'} ${b.ids.length} 张：${esc(b.error)}<details><summary>查看素材ID</summary>${esc(b.ids.join('、'))}</details></li>`).join('')}</ul>`;
+      const annotationErrors=batches.some(b=>b.error&&/标注|annotat/i.test(b.error));
+      const versionError=batches.some(b=>b.error&&/标注版本|annotation version|ANNOTATION_VERSION/i.test(b.error));
+      status.innerHTML=`<p>本次选择 ${frozen.length} · 已处理 ${processed} · ${addedText} · ${existingText} · 失败 ${failed} · 待核验 ${unknown} · 未处理 ${frozen.length-processed-failed-unknown}</p>${uncounted?`<p>${uncounted} 张已核验处理，首次变更数量未提供或无法确认。</p>`:''}${control.cancelled?'<p>已停止后续批次，已提交的变更保留。</p>':''}${versionError?'<p>标注已在确认后更新。请关闭本窗口，重新执行转入并确认最新标注；系统没有清除任何未经确认的新标注。</p>':annotationErrors?'<p>服务端仍发现正式目标标注。请关闭本窗口后重新转入并确认最新标注。</p>':''}<ul>${batches.filter(b=>b.error).map(b=>`<li>${b.status==='unknown'?'待核验':'整批未更改'} ${b.ids.length} 张：${esc(b.error)}<details><summary>查看素材ID</summary>${esc(b.ids.join('、'))}</details></li>`).join('')}</ul>`;
+      if(annotationErrors){submit.hidden=true;submit.style.display='none';submit.disabled=true}
     };
     stop.onclick=()=>{const alreadyStopped=control.cancelled;control.cancelled=true;if(result)result.cancelled=true;memberRuns.delete(control);if(running&&!alreadyStopped){stop.textContent='关闭';if(alive())draw();return}const refresh=alive();window.closeModalLayer424(layer);if(refresh)void window.renderDatasets424?.()};
     form.onsubmit=async event=>{
       event.preventDefault();if(running||!current())return;
-      if(scope===null){const data=new FormData(form);if(!data.get('algorithm_id')||!data.get('confirmed'))return;scope=String(data.get('algorithm_id'));form.querySelectorAll('select,input').forEach(el=>el.disabled=true)}
+      const data=new FormData(form);
+      if(adding&&needsConfirm&&!data.get('annotation_confirmed')&&!clearAllowed)return;
+      const categoryIds=adding?data.getAll('category_ids').map(String):[];
       running=true;submit.disabled=true;stop.textContent='停止后续批次';
       try{
         result=await runNegativePoolBatches({ids:frozen,result,request:async chunk=>{
-          const response=await withRequestDeadline(signal=>api(`/api/v61/projects/${encodeURIComponent(projectId)}/negative-pool/members`,{method:'POST',signal,headers:{'Content-Type':'application/json'},body:JSON.stringify({image_ids:chunk,algorithm_id:scope,action,report_counts:true,require_empty_gt:strict})}),{timeoutMs:30000,mutation:true,label:'负样本池操作'});
+          const body={image_ids:chunk,action,report_counts:true};
+          if(adding){
+            body.clear_annotations=Boolean(clearAllowed);body.category_ids=categoryIds;
+            if(clearAllowed){const map={};for(const id of chunk){if(annotationVersions[id]!=null)map[id]=annotationVersions[id]}body.annotation_versions=map}
+          }
+          const response=await withRequestDeadline(signal=>api(`/api/v61/projects/${encodeURIComponent(projectId)}/negative-pool/members`,{method:'POST',signal,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}),{timeoutMs:30000,mutation:true,label:'负样本池操作'});
           invalidateCategories();return response;
         },isCurrent:current,onProgress:value=>{result=value;draw()}});
         if(alive())onComplete?.(result.batches.filter(b=>['succeeded','verified'].includes(b.status)).flatMap(b=>b.ids));
         if(current()){
           draw();const retry=result.batches.some(b=>['failed','unknown'].includes(b.status));
-          submit.hidden=!retry;submit.style.display=retry?'':'none';submit.textContent='重试失败 / 核验待确认批次';
+          const annotationFailure=result.batches.some(b=>b.error&&/标注|annotat/i.test(b.error));
+          submit.hidden=annotationFailure||!retry;submit.style.display=(annotationFailure||!retry)?'none':'';
+          submit.textContent=retry?'重试失败 / 核验待确认批次':'确认';
           await window.renderDatasets424?.();
         }
       }finally{running=false;if(!current())memberRuns.delete(control);if(alive()){submit.disabled=false;stop.textContent='关闭';if(control.cancelled){submit.hidden=true;submit.style.display='none';draw()}}}
     };
   }
   function browseMaterials(){
-    const projectId=String(pid()),algorithmId=String(filters.algorithm_id||''),originPage=getState().page,originEpoch=actionEpoch;let pageNo=1,requestId=0;const chosen=new Set();
-    const layer=modal('从素材库加入负样本池',`<form id="negativePoolBrowse" class="negative-pool-dialog"><div class="row"><input class="input" name="query" placeholder="搜索文件名 / 素材 ID"><button type="button" class="btn" data-np-search>搜索</button></div><div data-np-browse-list role="status">正在读取素材…</div><div class="row between"><span data-np-browse-count>已选 0 张</span><div class="row"><button type="button" class="btn" data-np-prev>上一页</button><span data-np-page></span><button type="button" class="btn" data-np-next>下一页</button></div></div><div class="row end"><button type="button" class="btn" data-np-cancel>取消</button><button type="submit" class="btn primary">加入所选素材</button></div><div role="alert" data-np-error></div></form>`,true);
+    const projectId=String(pid()),originPage=getState().page,originEpoch=actionEpoch;let pageNo=1,requestId=0;const chosen=new Set(),known=new Map();
+    const layer=modal('从素材库加入负样本池',`<form id="negativePoolBrowse" class="negative-pool-dialog"><div class="row"><input class="input" name="query" placeholder="搜索文件名 / 素材 ID"><button type="button" class="btn" data-np-search>搜索</button></div><p class="negative-pool-hint">已有正式标注的素材也可以转入；确认后只会清理它们的当前标注，历史记录保留。</p><div data-np-browse-list role="status">正在读取素材…</div><div class="row between"><span data-np-browse-count>已选 0 张</span><div class="row"><button type="button" class="btn" data-np-prev>上一页</button><span data-np-page></span><button type="button" class="btn" data-np-next>下一页</button></div></div><div class="row end"><button type="button" class="btn" data-np-cancel>取消</button><button type="submit" class="btn primary">加入所选素材</button></div><div role="alert" data-np-error></div></form>`,true);
     const form=layer?.querySelector?.('#negativePoolBrowse')||document.getElementById('negativePoolBrowse');
     if(!form)return;
     const lease=window.ModalContentRuntime?.captureOwner?.();
     const list=form.querySelector('[data-np-browse-list]'),count=form.querySelector('[data-np-browse-count]');
     let pages=1;
-    const sync=()=>{count.textContent=`已选 ${chosen.size} 张（跨页保留）`;list.querySelectorAll('[data-np-image]').forEach(box=>{box.checked=chosen.has(box.dataset.npImage)})};
+    const conflictCount=()=>[...chosen].filter(id=>{const row=known.get(id);return row&&(row.annotation_state==='annotated'||(row.labels||[]).length>0)}).length;
+    const sync=()=>{const n=conflictCount();count.textContent=`已选 ${chosen.size} 张（跨页保留）${n?` · 其中 ${n} 张已有正式标注`:''}`;list.querySelectorAll('[data-np-image]').forEach(box=>{box.checked=chosen.has(box.dataset.npImage)})};
     async function loadPage(){
       const own=++requestId,query=String(new FormData(form).get('query')||'').trim();
       list.textContent='正在读取素材…';
@@ -206,7 +361,8 @@ export function installNegativePoolRuntime({getState,api,pid,esc,toast,modal,clo
         const data=await api(`/api/v61/projects/${encodeURIComponent(projectId)}/materials?${queryString}`);
         if(own!==requestId||!form.isConnected||String(pid())!==projectId)return;
         pages=Math.max(1,Number(data.total_pages)||1);
-        list.innerHTML=`<div class="negative-pool-browse-grid">${(data.items||[]).map(row=>`<label class="negative-pool-browse-card"><input type="checkbox" data-np-image="${esc(row.id)}" ${chosen.has(String(row.id))?'checked':''}><img src="${esc(row.thumbnail_url||row.url||'')}" loading="lazy" alt=""><b title="${esc(row.filename||'')}">${esc(row.filename||row.id)}</b><small>原标签：${esc((row.labels||[]).join('、')||'无')}</small></label>`).join('')||'<p>没有符合条件的素材</p>'}</div>`;
+        (data.items||[]).forEach(row=>known.set(String(row.id),row));
+        list.innerHTML=`<div class="negative-pool-browse-grid">${(data.items||[]).map(row=>{const conflict=row.annotation_state==='annotated'||(row.labels||[]).length>0;return `<label class="negative-pool-browse-card${conflict?' is-conflict':''}"><input type="checkbox" data-np-image="${esc(row.id)}" ${chosen.has(String(row.id))?'checked':''}><img src="${esc(row.thumbnail_url||row.url||'')}" loading="lazy" alt=""><b title="${esc(row.filename||'')}">${esc(row.filename||row.id)}</b><small>${conflict?'含正式目标标注':'无正式目标标注'}</small></label>`}).join('')||'<p>没有符合条件的素材</p>'}</div>`;
         form.querySelector('[data-np-page]').textContent=`${pageNo} / ${pages}`;
         form.querySelector('[data-np-prev]').disabled=pageNo<=1;
         form.querySelector('[data-np-next]').disabled=pageNo>=pages;
@@ -221,7 +377,7 @@ export function installNegativePoolRuntime({getState,api,pid,esc,toast,modal,clo
     form.addEventListener('change',e=>{if(e.target.matches?.('[data-np-image]')){e.target.checked?chosen.add(e.target.dataset.npImage):chosen.delete(e.target.dataset.npImage);sync()}});
     form.onsubmit=async e=>{e.preventDefault();const submit=form.querySelector('[type=submit]');submit.disabled=true;
       try{if(!chosen.size)throw Error('请先选择素材');if(String(pid())!==projectId)throw Error('项目已变化，请重新操作');
-        if(!form.isConnected||layer?.classList?.contains('hidden')||String(pid())!==projectId||getState().page!==originPage||actionEpoch!==originEpoch||(lease&&!lease.isCurrent()))return;window.closeModalLayer424(layer);memberDialog([...chosen],{algorithmId});
+        if(!form.isConnected||layer?.classList?.contains('hidden')||String(pid())!==projectId||getState().page!==originPage||actionEpoch!==originEpoch||(lease&&!lease.isCurrent()))return;window.closeModalLayer424(layer);memberDialog([...chosen],{conflictCount:conflictCount()});
       }catch(error){if(form.isConnected)form.querySelector('[data-np-error]').textContent=error.message||String(error)}finally{if(form.isConnected)submit.disabled=false}};
     void loadPage();
   }
@@ -236,36 +392,31 @@ export function installNegativePoolRuntime({getState,api,pid,esc,toast,modal,clo
     if(name==='clear'){selected.clear();syncSelection();return}
     if(name==='page-select'){rows.forEach(x=>selected.add(String(x.id)));syncSelection();return}
     if(name==='all-select'){const token=epoch,projectId=String(pid()),result=await api(base()+'/ids?'+negativePoolQuery(filters));if(token!==epoch||String(pid())!==projectId||active!=='pool'||getState().page!=='数据集')return;selected=new Set((result.items||[]).map(String));syncSelection();return}
-    if(name==='review'){
-      const ids=requireSelection(),algorithmId=String(filters.algorithm_id||''),projectId=String(pid());
-      if(!algorithmId)throw Error('请先选择目标算法并筛选');
-      if(ids.length>50)throw Error('每批最多审核 50 张，请缩小所选范围');
-      const labels=(getState().labels||[]).map(x=>typeof x==='string'?{id:x,name:x}:{id:x.code||x.name,name:x.display_name||x.code||x.name});
-      dialog('确认无本算法目标',`<label>本算法目标范围<select class="select" name="target_labels" multiple required ${rows.some(row=>row.negative_pool?.scope_kind==='algorithm_contract')?'disabled':''}>${options(labels,filters.target_label)}</select></label><p>请先逐图查看所选 ${ids.length} 张图片。确认后保存原正式审核证据，保留其他类别标注。</p><label><input type="checkbox" name="reviewed" required>我已逐图核实，不含上述目标</label>`,async data=>{
-        const codes=rows.some(row=>row.negative_pool?.scope_kind==='algorithm_contract')?[...(filters.target_label||[])]:data.getAll('target_labels');if(!codes.length||!data.get('reviewed'))throw Error('请选择目标并明确确认');
-        const records=[];for(const id of ids)records.push(await api(`/api/projects/${encodeURIComponent(projectId)}/annotations/${encodeURIComponent(id)}`));
-        if(String(pid())!==projectId||filters.algorithm_id!==algorithmId)throw Error('算法或项目已变化，请重新审核');
-        const result=await api(`/api/v62/projects/${encodeURIComponent(projectId)}/training-materials/review-negative`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({algorithm_asset_id:algorithmId,train_labels:codes,confirmed:true,items:negativePoolReviewItems(records)})});
-        if(result.failures?.length)throw Error(`已确认 ${result.succeeded?.length||0} 张，失败 ${result.failures.length} 张：${result.failures[0].message}`);
-        toast(`已确认 ${result.succeeded?.length||0} 张；训练时按冻结目标再次核验`);
-      });return;
+    if(name==='clear-categories'){filters.category_id=[];filters.uncategorized=false;page=1;return load('pool')}
+    if(name==='clear-annotation'){
+      const row=rows.find(x=>String(x.id)===id)||{};
+      if(row.negative_pool?.requires_annotation_transfer===false)return toast('该素材当前没有正式目标标注');
+      return dialog('清理当前标注',`<p>素材 ${esc(row.filename||id)} 仍保留正式目标标注。清理后它以“已确认空图”的当前状态继续作为背景素材；原标注版本保留在变更日志中，可追溯。</p><label><input type="checkbox" name="confirmed" required>我已了解并确认清理当前正式标注</label>`,async data=>{
+        if(!data.get('confirmed'))throw Error('请确认后再清理');
+        await write('/members',{image_ids:[String(id)],action:'add',clear_annotations:true,report_counts:true});
+        toast('已清理当前标注');
+      });
     }
     if(name==='draft'){const ids=requireSelection();if(!addToDraft)throw Error('请先打开原创建训练窗口建立训练草稿');await addToDraft(ids);toast(`已将 ${ids.length} 张素材加入训练草稿`);return}
     if(name==='join'){browseMaterials();return}
     if(name==='upload'){
-      const uploadProject=String(pid()),uploadAlgorithm=String(filters.algorithm_id||'');
+      const uploadProject=String(pid());
       let stagedIds=[];
-      dialog('上传到负样本池','<label>选择图片（支持批量）<input class="input" name="files" type="file" accept="image/*,.zip" multiple required></label><p>原图先进入统一素材库，再加入负样本池；不修改任何已有标签。上传失败的图片不会加入池。</p><div data-np-upload-progress role="status"></div>',async (data,isCurrent,closeOwned)=>{
+      dialog('上传负样本','<label>选择图片（支持批量）<input class="input" name="files" type="file" accept="image/*,.zip" multiple required></label><p>原图先进入统一素材库，再加入公共负样本池。新图片没有正式标注，无需选择目标标签或算法。</p><div data-np-upload-progress role="status"></div>',async (data,isCurrent,closeOwned)=>{
         if(!stagedIds.length){
           const files=data.getAll('files').filter(file=>file?.size>0);
           if(!files.length)throw Error('请先选择图片');
           const archives=files.filter(file=>/\.zip$/i.test(file.name));
           if(archives.length){
-            if(!uploadAlgorithm)throw Error('上传 ZIP 到池前请先选择目标算法');
             if(archives.length!==files.length)throw Error('ZIP 与图片请分批上传');
             if(!window.ZipImportRuntime?.uploadBatch)throw Error('ZIP 导入尚未就绪，请稍后重试');
             closeModal?.();
-            await window.ZipImportRuntime.uploadBatch({files:archives,value:'',externalView:true,negativePoolAlgorithmId:uploadAlgorithm});
+            await window.ZipImportRuntime.uploadBatch({files:archives,value:'',externalView:true,sampleClassification:true});
             toast('ZIP 已交由原导入任务处理，请确认负样本分类后入池');return;
           }
           const body=new FormData();files.forEach(file=>body.append('files',file));body.append('dataset_id','default');
@@ -279,20 +430,45 @@ export function installNegativePoolRuntime({getState,api,pid,esc,toast,modal,clo
         if(String(pid())!==uploadProject)throw Error('项目在上传期间已切换；图片已保存在原项目素材库，请返回原项目加入负样本池');
         if(!isCurrent())return;
         closeOwned();
-        memberDialog(stagedIds,{algorithmId:uploadAlgorithm});
+        memberDialog(stagedIds,{conflictCount:0});
       });return;
     }
     if(name==='join-one')return window.NegativePoolRuntime.joinSelected([id]);
-    if(name==='remove')return memberDialog(requireSelection(),{algorithmId:String(filters.algorithm_id||''),action:'remove',onComplete:ids=>ids.forEach(x=>selected.delete(x))});
-    if(name==='assign'||name==='unassign'){const ids=requireSelection();dialog(name==='assign'?'设置分类':'移除分类',`<label>分类（多选）<select class="select" multiple name="category_ids" required>${options(categories.filter(c=>name==='unassign'||c.enabled))}</select></label><p>仅更新分类关联，保留正式标注。</p>`,data=>write('/categories/assign',{image_ids:ids,category_ids:data.getAll('category_ids'),action:name==='assign'?'set':'remove'}));return}
+    if(name==='remove')return memberDialog(requireSelection(),{action:'remove',onComplete:ids=>ids.forEach(x=>selected.delete(x))});
+    if(name==='assign'||name==='unassign'){const ids=requireSelection();dialog(name==='assign'?'设置分类':'移除分类',`<label>分类（多选）<select class="select" multiple name="category_ids" ${name==='unassign'?'required':''}>${options(categories.filter(c=>name==='unassign'||c.enabled))}</select></label><p>仅更新分类关联，不影响正式标注。${name==='assign'?'不选择分类即设为未分类。':''}</p>`,data=>write('/categories/assign',{image_ids:ids,category_ids:data.getAll('category_ids'),action:name==='assign'?'set':'remove'}));return}
     const category=categories.find(x=>String(x.id)===id);
     if(name==='create-category'||name==='edit-category'){dialog(name==='create-category'?'新建负样本分类':'编辑负样本分类',`<label>分类名称<input class="input" name="name" required maxlength="100" value="${esc(category?.name||'')}"></label>`,data=>write(category?'/categories/'+encodeURIComponent(id):'/categories',{name:String(data.get('name')).trim()},category?'PATCH':'POST'));return}
     if(name==='toggle-category'){await write('/categories/'+encodeURIComponent(id),{enabled:!category.enabled},'PATCH');return load('categories')}
     if(name==='delete-category'){dialog('删除分类',`<p>删除“${esc(category.name)}”及其分类关联，素材本身保留。</p>`,()=>write('/categories/'+encodeURIComponent(id),null,'DELETE'));return}
   }
   document.addEventListener('click',e=>{const target=e.target.closest?.('[data-np]');if(!target)return;e.preventDefault();e.stopPropagation();if(target.disabled)return;target.disabled=true;Promise.resolve(action(target.dataset.np,target.dataset.id)).catch(err).finally(()=>{if(target.isConnected)target.disabled=false})});
-  document.addEventListener('change',e=>{if(e.target.matches?.('[data-np-select]')){const id=e.target.dataset.npSelect;e.target.checked?selected.add(id):selected.delete(id);selectionText()}});
-  document.addEventListener('submit',e=>{const kind=e.target.dataset?.npForm;if(!kind)return;e.preventDefault();const data=new FormData(e.target);if(kind==='category-search'){filters.categoryQuery=String(data.get('query')||'');void load('categories');return}filters=Object.fromEntries(['algorithm_id','query','joined_days','joined_from','joined_to','review_status'].map(key=>[key,String(data.get(key)||'')]));filters.category_id=data.getAll('category_id');filters.label=data.getAll('label');filters.target_label=data.getAll('target_label');selected.clear();page=1;void load('pool')});
+  document.addEventListener('change',e=>{
+    if(e.target.matches?.('[data-np-select]')){const id=e.target.dataset.npSelect;e.target.checked?selected.add(id):selected.delete(id);selectionText();return}
+    if(e.target.matches?.('[data-np-cat]')){
+      const id=String(e.target.dataset.npCat),chosen=new Set((filters.category_id||[]).map(String));
+      e.target.checked?chosen.add(id):chosen.delete(id);
+      filters.category_id=[...chosen];filters.uncategorized=false;page=1;void load('pool');return;
+    }
+    if(e.target.matches?.('[data-np-uncategorized]')){
+      filters.uncategorized=Boolean(e.target.checked);
+      if(filters.uncategorized)filters.category_id=[];
+      page=1;void load('pool');
+    }
+  });
+  document.addEventListener('input',e=>{
+    if(!e.target.matches?.('[data-np-cat-search]'))return;
+    const query=String(e.target.value||'').trim().toLowerCase();
+    const menu=e.target.closest?.('.negative-pool-catmenu');if(!menu)return;
+    menu.querySelectorAll?.('[data-cat-name]').forEach(option=>{
+      option.hidden=Boolean(query)&&!String(option.dataset.catName||'').includes(query);
+    });
+  });
+  document.addEventListener('submit',e=>{const kind=e.target.dataset?.npForm;if(!kind)return;e.preventDefault();const data=new FormData(e.target);
+    if(kind==='category-search'){filters.categoryQuery=String(data.get('query')||'');void load('categories');return}
+    // Category state is owned by the checkbox handlers; the form only owns text/date/status.
+    filters={...filters,...Object.fromEntries(['query','joined_days','joined_from','joined_to','review_status'].map(key=>[key,String(data.get(key)||'')]))};
+    selected.clear();page=1;void load('pool');
+  });
   // Card owners can replace .data426-actions after async annotation refresh.
   // Keep one observer on the current view, rather than competing HTML owners.
   function repairMaterialActions(host){
@@ -350,7 +526,7 @@ export function installNegativePoolRuntime({getState,api,pid,esc,toast,modal,clo
       }
     },
     joinSelected(ids){
-      memberDialog(ids,{strict:true});
+      memberDialog(ids,{conflictCount:null});
     },
     open:()=>action('pool'),getSelected:()=>[...selected]
   };

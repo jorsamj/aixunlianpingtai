@@ -93,15 +93,15 @@ def test_task_query_registered_http_contract(tmp_path, monkeypatch):
     repo.create(TaskRecord.new('trainprep_foreign', 'p', TaskKind.TRAINING_PREPARE, 'payload.json', 'cpu'))
     artifacts.atomic_write_json('trainprep_foreign', 'payload.json', {'training_task_id': 'foreign'})
     assert 'related_task_id' not in client.get(base + '/trainprep_foreign', params={'reader_view': True}).json()['task']
-    # The reader view registers exactly three GET routes on this router: the
-    # bounded task list, its bounded status summary and one task detail. A new
-    # mutating or unscoped route must fail this guard.
+    # Keep the exact project-scoped route and method contract, including the
+    # read-only model initialization receipt and existing recovery actions.
     assert {
         route.path: route.methods for route in api._task_query_router.routes
     } == {
         '/api/v62/projects/{project_id}/tasks': {'GET'},
         '/api/v62/projects/{project_id}/tasks/summary': {'GET'},
         '/api/v62/projects/{project_id}/tasks/{task_id}': {'GET'},
+        '/api/v62/projects/{project_id}/tasks/{task_id}/model-initialization': {'GET'},
         '/api/v62/projects/{project_id}/training-create-recovery/{task_id}': {'GET'},
         '/api/v62/projects/{project_id}/training-create-recovery/{task_id}/release': {'POST'},
     }

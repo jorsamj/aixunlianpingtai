@@ -26,6 +26,9 @@ class V19ImportStartReq(BaseModel):
 
 class V19MultipartUploadReq(BaseModel):
     folder_confirmation: bool = False
+    # Negative-pool ZIP uploads need the material-purpose dialog without binding
+    # a target algorithm. This is an admission choice for the import UI only.
+    sample_classification: bool = False
     file_name: str
     file_size: int = Field(gt=0)
     fingerprint: str = ""

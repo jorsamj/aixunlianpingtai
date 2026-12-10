@@ -17,6 +17,14 @@ on:
       - 'platform_core/rknn_runtime.py'
       - 'platform_core/service_nodes.py'
       - 'platform_core/conversion.py'
+      - 'platform_core/conversion_manifest_audit.py'
+      - 'platform_core/conversion_manifest_audit_cli.py'
+      - 'tests/unit/test_conversion_source_manifest.py'
+      - 'tests/unit/test_conversion_manifest_audit.py'
+      - 'static/modules/conversion-delivery-state.js'
+      - 'tests/frontend/conversion-delivery-state.test.mjs'
+      - 'tests/integration/test_conversion_delivery_chain.py'
+      - 'tests/browser/conversion-delivery-chain.spec.mjs'
       - 'platform_core/onnx_topology.py'
       - 'platform_core/conversion_csc.py'
       - 'platform_core/conversion_history.py'
@@ -34,9 +42,13 @@ on:
       - 'tests/unit/test_dynamic_conversion_catalog.py'
       - 'tests/api/test_dynamic_conversion_catalog.py'
       - 'platform_core/sophon_runtime.py'
+      - 'platform_core/deployment/sophon_numeric.py'
+      - 'platform_core/deployment/sophon_checkpoint.py'
+      - 'platform_core/deployment/sophon_process.py'
       - 'platform_core/remote_conversion_runtime.py'
       - 'remote_deploy_server.py'
       - 'tests/unit/test_sophon_conversion.py'
+      - 'tests/unit/test_sophon_supplemental.py'
       - 'tests/unit/test_sophon_remote_durable.py'
       - 'tests/unit/test_remote_conversion_transport.py'
       - 'tests/api/test_sophon_remote_admission.py'
@@ -89,6 +101,14 @@ on:
       - 'platform_core/rknn_runtime.py'
       - 'platform_core/service_nodes.py'
       - 'platform_core/conversion.py'
+      - 'platform_core/conversion_manifest_audit.py'
+      - 'platform_core/conversion_manifest_audit_cli.py'
+      - 'tests/unit/test_conversion_source_manifest.py'
+      - 'tests/unit/test_conversion_manifest_audit.py'
+      - 'static/modules/conversion-delivery-state.js'
+      - 'tests/frontend/conversion-delivery-state.test.mjs'
+      - 'tests/integration/test_conversion_delivery_chain.py'
+      - 'tests/browser/conversion-delivery-chain.spec.mjs'
       - 'platform_core/onnx_topology.py'
       - 'platform_core/conversion_csc.py'
       - 'platform_core/conversion_history.py'
@@ -106,9 +126,13 @@ on:
       - 'tests/unit/test_dynamic_conversion_catalog.py'
       - 'tests/api/test_dynamic_conversion_catalog.py'
       - 'platform_core/sophon_runtime.py'
+      - 'platform_core/deployment/sophon_numeric.py'
+      - 'platform_core/deployment/sophon_checkpoint.py'
+      - 'platform_core/deployment/sophon_process.py'
       - 'platform_core/remote_conversion_runtime.py'
       - 'remote_deploy_server.py'
       - 'tests/unit/test_sophon_conversion.py'
+      - 'tests/unit/test_sophon_supplemental.py'
       - 'tests/unit/test_sophon_remote_durable.py'
       - 'tests/unit/test_remote_conversion_transport.py'
       - 'tests/api/test_sophon_remote_admission.py'
@@ -205,6 +229,7 @@ jobs:
           tests/frontend/deployment-runtime-source.test.mjs
           tests/frontend/rknn-conversion-resource-live.test.mjs
           tests/frontend/resource-deployment-public-owner.test.mjs
+          tests/frontend/conversion-delivery-state.test.mjs
 
   control-plane:
     runs-on: ubuntu-24.04
@@ -227,6 +252,8 @@ jobs:
           platform_core/remote_execution_transport.py
           platform_core/external_publish_request.py
           platform_core/deployment/conversion_tasks.py
+          platform_core/conversion_manifest_audit.py
+          platform_core/conversion_manifest_audit_cli.py
           platform_core/onnx_topology.py
           tests/unit/test_onnx_topology.py
           platform_core/deployment/numeric_consistency.py
@@ -236,11 +263,15 @@ jobs:
           tests/api/test_deployment_artifact_visibility.py
           tests/unit/test_remote_execution_transport.py
           tests/unit/test_conversion_tasks.py
+          tests/unit/test_conversion_source_manifest.py
+          tests/unit/test_conversion_manifest_audit.py
+          tests/integration/test_conversion_delivery_chain.py
           tests/unit/test_onnx_topology.py
           tests/unit/test_conversion_numeric_consistency.py
           tests/api/test_conversion_numeric_validation.py
           tests/unit/test_model_artifacts.py
           tests/unit/test_sophon_conversion.py
+          tests/unit/test_sophon_supplemental.py
           tests/unit/test_sophon_remote_durable.py
           tests/unit/test_remote_conversion_transport.py
           tests/api/test_sophon_remote_admission.py
@@ -254,11 +285,15 @@ jobs:
           tests/api/test_deployment_artifact_visibility.py
           tests/unit/test_remote_execution_transport.py
           tests/unit/test_conversion_tasks.py
+          tests/unit/test_conversion_source_manifest.py
+          tests/unit/test_conversion_manifest_audit.py
+          tests/integration/test_conversion_delivery_chain.py
           tests/unit/test_onnx_topology.py
           tests/unit/test_conversion_numeric_consistency.py
           tests/api/test_conversion_numeric_validation.py
           tests/unit/test_model_artifacts.py
           tests/unit/test_sophon_conversion.py
+          tests/unit/test_sophon_supplemental.py
           tests/unit/test_sophon_remote_durable.py
           tests/unit/test_remote_conversion_transport.py
           tests/api/test_sophon_remote_admission.py
@@ -412,11 +447,13 @@ jobs:
       - name: Real Chrome model and RKNN Agent and Sophon resource flow
         run: >-
           npx playwright test tests/browser/model-and-conversion.spec.mjs
-          --grep "deployment resource editor exposes service-node Agent for RKNN|RKNN Agent INT8 conversion submits frozen calibration selection from the UI|Sophon submits explicit rectangular FP16 parameters and keeps BMODEL hardware validation pending"
+          --grep "deployment resource editor exposes service-node Agent for RKNN|RKNN Agent INT8 conversion submits frozen calibration selection from the UI|Sophon submits explicit rectangular FP16 parameters and keeps BMODEL hardware validation pending|Legacy Sophon log submits candidate resume and diagnostic images"
           &&
           npx playwright test tests/browser/deployment-progress-performance.spec.mjs
           &&
           npx playwright test tests/browser/deployment-artifact-visibility.spec.mjs
+          &&
+          npx playwright test tests/browser/conversion-delivery-chain.spec.mjs
       - name: Browser guard
         shell: bash
         run: |

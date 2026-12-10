@@ -19,6 +19,15 @@ from platform_core.task_runtime.payload_publications import VERSION_REF, EVIDENC
 def test_training_prepare_then_handler_runs_and_commits_verified_result(tmp_path: Path, monkeypatch, selection_reference):
     data_dir = tmp_path / "data"
     project_id = "project-one"
+    # CI has no local Torch/Ultralytics training runtime. This test verifies the
+    # durable freeze/READY chain, so the environment import probe is stubbed the
+    # same way the existing pre-create probe is; the local environment gate has
+    # its own contract test (tests/api/test_training_request.py).
+    import platform_core.training_runtime_check as runtime_owner
+
+    monkeypatch.setattr(
+        runtime_owner, "verify_training_runtime", lambda *args, **kwargs: "ci-runtime-double",
+    )
     project = data_dir / "projects" / project_id
     (project / "uploads").mkdir(parents=True)
     (project / "annotations").mkdir()
