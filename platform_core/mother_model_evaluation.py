@@ -313,6 +313,8 @@ def batch_status(runs: Iterable[Mapping[str, Any]]) -> str:
     states = [str(row.get("status") or STATUS_PENDING) for row in runs or ()]
     if not states:
         return STATUS_PENDING
+    if any(state in {"cancelling"} for state in states):
+        return "cancelling"
     if any(state in {STATUS_RUNNING} for state in states):
         return STATUS_RUNNING
     if any(state == STATUS_PENDING for state in states):
@@ -322,7 +324,9 @@ def batch_status(runs: Iterable[Mapping[str, Any]]) -> str:
         return STATUS_SUCCEEDED
     if all(state == STATUS_CANCELLED for state in states):
         return STATUS_CANCELLED
-    if any(state == STATUS_SUCCEEDED for state in states):
+    if any(state in {STATUS_SUCCEEDED, "partial_success"} for state in states):
+        return "partial"
+    if any(state == "partial_success" for state in states):
         return "partial"
     return STATUS_FAILED
 

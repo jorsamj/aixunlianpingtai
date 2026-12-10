@@ -98,6 +98,11 @@ def read_run_result(artifacts, task, *, plan: Mapping[str, Any] | None = None,
     if attempt < 0:
         _fail(EVIDENCE_ATTEMPT, "评测结果没有绑定执行尝试")
     frozen_samples: dict[str, str] = {}
+    task_attempt = int(_task_value(task, "attempt") or 0)
+    if task_attempt and attempt != task_attempt:
+        # The committed manifest must belong to the execution the task actually
+        # committed; a different attempt is either stale or forged.
+        _fail(EVIDENCE_ATTEMPT, "评测结果的执行尝试与任务提交身份不一致")
     if plan is not None:
         verified_plan = verify_run_plan(plan)
         if str(result.get("plan_digest") or "") != str(

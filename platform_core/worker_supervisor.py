@@ -9,6 +9,9 @@ from typing import Iterable, Sequence
 
 
 TRAINING_ROLES = ("training",)
+# The background Worker's default role set must cover every background role the
+# registry knows. The two evaluation roles were registered but missing here, so the
+# default supervisor never started a worker able to claim those tasks.
 BACKGROUND_ROLES = (
     "discovery",
     "storage",
@@ -20,6 +23,8 @@ BACKGROUND_ROLES = (
     "training-prep",
     "external-weights",
     "migration",
+    "model-evaluation",
+    "mother-model-evaluation",
 )
 SUPERVISOR_POLL_SECONDS = 0.25
 

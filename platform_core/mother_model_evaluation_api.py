@@ -139,9 +139,13 @@ def create_mother_model_evaluation_router(
         payload_ref = str(getattr(task, "payload_ref", "") or "")
         if payload_ref:
             candidate = artifacts.read_json(task_id, payload_ref, default=None)
-            if isinstance(candidate, dict) and candidate:
-                plan = candidate
-        if plan is None:
+            if not isinstance(candidate, dict) or not candidate:
+                # A task that owns a published payload may never be read against a
+                # batch projection: the frozen task input is the authority.
+                raise _refuse("MOTHER_EVAL_PLAN_MISSING",
+                              "评测任务的正式冻结输入缺失或不可读", 409)
+            plan = candidate
+        else:
             fallback = (batch.get("plans") or {}).get(task_id)
             if isinstance(fallback, dict) and fallback:
                 plan = fallback
@@ -221,12 +225,23 @@ def create_mother_model_evaluation_router(
             task = repository.get(str(row.get("task_id") or ""))
             status = str(row.get("status") or "pending")
             if task is not None:
-                value = getattr(task.status, "value", task.status)
+                value = str(getattr(task.status, "value", task.status))
+                # A cancel *request* is not a finished cancel: only the durable
+                # CANCELLED state may be shown as cancelled.
                 status = {"QUEUED": "pending", "RUNNING": "running",
                           "SUCCEEDED": "succeeded", "FAILED": "failed",
+                          "PARTIAL_SUCCESS": "partial_success",
                           "CANCELLED": "cancelled",
-                          "CANCEL_REQUESTED": "cancelled"}.get(str(value), status)
-            runs.append({**row, "status": status,
+                          "CANCEL_REQUESTED": "cancelling",
+                          "CANCELLING": "cancelling"}.get(value, status)
+                run_status = {"attempt": int(getattr(task, "attempt", 0) or 0),
+                              "retry_of": str(getattr(task, "retry_of", "") or ""),
+                              "cancel_requested": value in {"CANCEL_REQUESTED",
+                                                            "CANCELLING"}}
+            else:
+                run_status = {"attempt": 0, "retry_of": "",
+                              "cancel_requested": False}
+            runs.append({**row, "status": status, **run_status,
                          "summary": run_summary(batch, row, reviews)})
         from .mother_model_evaluation import batch_status
 
