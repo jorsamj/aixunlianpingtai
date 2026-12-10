@@ -396,6 +396,213 @@ def test_common_and_full_ranges_and_frozen_metric_reports(client, seeded_project
     assert listed.status_code == 200
     assert len(listed.json()["items"]) >= 3
 
+def test_creation_is_idempotent_strict_and_truly_resumable(
+        client, seeded_project, monkeypatch):
+    import app as platform
+
+    project_id, _seed = seeded_project
+    model, _digest = _register_mother(platform.DATA_DIR, names=("person",), seed="idem")
+    model_two, _digest_two = _register_mother(platform.DATA_DIR, names=("person",),
+                                             seed="idem2")
+    upload = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations/datasets/ds_idem/samples",
+        files=[("files", ("i.png", _png_bytes((30, 60, 90)), "image/png"))],
+    )
+    sample = upload.json()["accepted"][0]
+    body = {"name": "幂等评测", "samples": [sample], "categories": ["person"],
+            "runs": [{"asset_id": model["asset_id"], "imgsz": 640},
+                     {"asset_id": model_two["asset_id"], "imgsz": 640}]}
+    first = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations", json=body)
+    assert first.status_code == 200, first.text
+    batch = first.json()["batch"]
+    assert first.json()["replayed"] is False
+    assert batch["state"] == "accepted"
+    assert len(batch["runs"]) == 2
+    repository = platform.shared_task_repository()
+    task_ids = [run["task_id"] for run in batch["runs"]]
+    assert all(repository.get(task_id) is not None for task_id in task_ids)
+
+    # Same key + same normalized request replays the batch, no new task, and the
+    # batch is already accepted.
+    keyed = {**body, "idempotency_key": "idem-key-1"}
+    once = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations", json=keyed)
+    assert once.status_code == 200, once.text
+    replay = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations", json=keyed)
+    assert replay.status_code == 200, replay.text
+    assert replay.json()["replayed"] is True
+    assert replay.json()["tasks"] == []
+    assert replay.json()["batch"]["batch_id"] == once.json()["batch"]["batch_id"]
+
+    # Same key with a different normalized parameter is a strict conflict.
+    changed_confidence = {**keyed, "runs": [
+        {"asset_id": model["asset_id"], "imgsz": 640, "confidence": 0.5},
+        {"asset_id": model_two["asset_id"], "imgsz": 640}]}
+    conflict = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations",
+        json=changed_confidence)
+    assert conflict.status_code == 409, conflict.text
+    assert conflict.json()["code"] == "MOTHER_EVAL_IDEMPOTENCY_CONFLICT"
+    changed_iou = {**keyed, "runs": [
+        {"asset_id": model["asset_id"], "imgsz": 640, "iou": 0.5},
+        {"asset_id": model_two["asset_id"], "imgsz": 640}]}
+    iou_conflict = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations", json=changed_iou)
+    assert iou_conflict.status_code == 409
+
+    # A new operation key may legitimately re-run the very same evaluation.
+    fresh = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations",
+        json={**body, "idempotency_key": "idem-key-2"})
+    assert fresh.status_code == 200, fresh.text
+    assert fresh.json()["replayed"] is False
+    assert fresh.json()["batch"]["batch_id"] != batch["batch_id"]
+
+    # A real interruption: the second task publication raises, the reservation
+    # survives, and the replay resumes only the missing task.
+    crash_body = {**body, "idempotency_key": "idem-key-3", "name": "中断恢复"}
+    repository_type = type(platform.shared_task_repository())
+    real_create = repository_type.create
+    calls = {"count": 0}
+
+    def failing_create(self, record, *args, **kwargs):
+        calls["count"] += 1
+        if calls["count"] == 2:
+            raise RuntimeError("injected task publication failure")
+        return real_create(self, record, *args, **kwargs)
+
+    monkeypatch.setattr(repository_type, "create", failing_create)
+    try:
+        crashed = None
+        try:
+            crashed = client.post(
+                f"/api/v62/projects/{project_id}/mother-model-evaluations",
+                json=crash_body)
+        except RuntimeError as error:
+            # The injected crash surfaces as a server error; the reservation must
+            # still exist for the replay below.
+            assert "injected task publication failure" in str(error)
+        if crashed is not None:
+            assert crashed.status_code >= 400, crashed.text
+    finally:
+        monkeypatch.setattr(repository_type, "create", real_create)
+    assert calls["count"] >= 2
+    from platform_core.mother_model_evaluation_store import (
+        MotherModelEvaluationStore, store_path,
+    )
+    owner = MotherModelEvaluationStore(store_path(platform.project_dir(project_id)))
+    partial = next((row for row in owner.list_batches(limit=50)["items"]
+                    if row.get("idempotency_key") == "idem-key-3"), None)
+    assert partial is not None, "the creation reservation must survive the failure"
+    assert partial["state"] == "creating"
+    published = [run for run in partial["runs"]
+                 if platform.shared_task_repository().get(run["task_id"]) is not None]
+    assert len(published) == 1
+
+    resumed = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations", json=crash_body)
+    assert resumed.status_code == 200, resumed.text
+    resumed_batch = resumed.json()["batch"]
+    assert resumed.json()["replayed"] is True
+    assert resumed_batch["state"] == "accepted"
+    assert [run["task_id"] for run in resumed_batch["runs"]] == [
+        run["task_id"] for run in partial["runs"]]
+    assert len(resumed.json()["tasks"]) == 1  # only the missing task was published
+    assert all(platform.shared_task_repository().get(run["task_id"]) is not None
+               for run in resumed_batch["runs"])
+    # No duplicates: the batch still owns exactly two runs.
+    assert len(resumed_batch["runs"]) == 2
+    again = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations", json=crash_body)
+    assert again.json()["tasks"] == []
+
+
+def test_common_and_full_ranges_and_frozen_metric_reports(client, seeded_project):
+    import app as platform
+
+    project_id, _seed = seeded_project
+    model_a, _a = _register_mother(platform.DATA_DIR, names=("fire", "person"), seed="a")
+    model_b, _b = _register_mother(platform.DATA_DIR, names=("fire",), seed="b")
+    upload = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations/datasets/ds_range/samples",
+        files=[("files", ("r.png", _png_bytes((5, 100, 50)), "image/png"))],
+    )
+    sample = upload.json()["accepted"][0]
+    created = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations",
+        json={"mode": "metrics", "samples": [sample], "categories": ["fire", "person"],
+              "runs": [{"asset_id": model_a["asset_id"], "imgsz": 640},
+                       {"asset_id": model_b["asset_id"], "imgsz": 640}]},
+    )
+    assert created.status_code == 200, created.text
+    batch = created.json()["batch"]
+    run_a = next(run for run in batch["runs"] if run["model_sha256"] == _a)
+    run_b = next(run for run in batch["runs"] if run["model_sha256"] == _b)
+
+    artifacts = platform.shared_task_artifacts()
+    for run, boxes in ((run_a, [{"class_id": 0, "class_name": "fire", "confidence": 0.9,
+                                 "xyxy": [10, 10, 40, 40]},
+                                {"class_id": 1, "class_name": "person", "confidence": 0.8,
+                                 "xyxy": [50, 10, 90, 40]}]),
+                       (run_b, [{"class_id": 0, "class_name": "fire", "confidence": 0.7,
+                                 "xyxy": [10, 10, 40, 40]}])):
+        artifacts.atomic_write_json(run["task_id"], "detections.json", {
+            "schema_version": 1, "offset": 0, "items": [{
+                "sample_id": sample["sample_id"], "status": "succeeded",
+                "width": 96, "height": 64, "detections": boxes}]})
+
+    saved = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations/{batch['batch_id']}/ground-truth",
+        json={"sample_id": sample["sample_id"], "state": "annotated",
+              "boxes": [{"category": "fire", "xyxy": [10, 10, 40, 40]},
+                        {"category": "person", "xyxy": [50, 10, 90, 40]}]},
+    )
+    assert saved.status_code == 200, saved.text
+
+    common = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations/{batch['batch_id']}/metric-reports",
+        json={"range": "common"},
+    )
+    assert common.status_code == 200, common.text
+    report = common.json()["report"]
+    assert report["scope"]["range"] == "common"
+    assert report["scope"]["categories"] == ["fire"]
+    assert "person" in report["scope"]["excluded_categories"]
+    assert report["gt_sample_count"] == 1
+    assert report["report_digest"] and report["identity"]["gt_digest"]
+
+    full = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations/{batch['batch_id']}/metric-reports",
+        json={"range": "full"},
+    ).json()["report"]
+    assert full["scope"]["categories"] == ["fire", "person"]
+    by_run = {row["run"]["run_id"]: row for row in full["runs"]}
+    # In the full range the model without a person branch counts that GT as missed.
+    assert by_run[run_b["run_id"]]["per_category"]["person"]["fn"] == 1
+    assert by_run[run_b["run_id"]]["per_category"]["fire"]["tp"] == 1
+
+    # Changing GT later must not rewrite the frozen report, and a new report
+    # carries a different GT digest.
+    client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations/{batch['batch_id']}/ground-truth",
+        json={"sample_id": sample["sample_id"], "state": "confirmed_empty", "boxes": []},
+    )
+    again = client.get(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations/{batch['batch_id']}"
+        f"/metric-reports/{report['report_id']}").json()["report"]
+    assert again["identity"]["gt_digest"] == report["identity"]["gt_digest"]
+    fresh = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations/{batch['batch_id']}/metric-reports",
+        json={"range": "common"},
+    ).json()["report"]
+    assert fresh["identity"]["gt_digest"] != report["identity"]["gt_digest"]
+    listed = client.get(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations/{batch['batch_id']}/metric-reports")
+    assert listed.status_code == 200
+    assert len(listed.json()["items"]) >= 3
+
 def test_creation_is_idempotent_and_resumable(client, seeded_project):
     import app as platform
 
@@ -503,3 +710,37 @@ def test_forged_or_cross_project_samples_are_refused(client, seeded_project):
         f"/api/v62/projects/{project_id}/mother-model-evaluations",
         json={**base, "samples": [{**sample, "sample_id": "mmes_fabricated"}]})
     assert fabricated.status_code == 404
+
+def test_concurrent_reservation_lets_exactly_one_win(tmp_path):
+    import threading
+
+    from platform_core.mother_model_evaluation_store import (
+        MotherModelEvaluationStore,
+    )
+
+    store = MotherModelEvaluationStore(tmp_path / "reserve.json")
+    results: list[str] = []
+    barrier = threading.Barrier(2)
+
+    def reserve():
+        barrier.wait()
+        try:
+            _, created = store.reserve_batch(
+                batch_id="mmeval_concurrent", request_digest="digest-a",
+                idempotency_key="key-a", record={"name": "并发"})
+            results.append("created" if created else "replay")
+        except Exception as error:  # noqa: BLE001
+            results.append(getattr(error, "code", "error"))
+
+    threads = [threading.Thread(target=reserve) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert sorted(results) == ["created", "replay"]
+    stored = store.get_batch("mmeval_concurrent")
+    assert stored["idempotency_keys"] == ["key-a"]
+    with pytest.raises(Exception) as caught:
+        store.reserve_batch(batch_id="mmeval_other", request_digest="digest-b",
+                            idempotency_key="key-a", record={"name": "另一请求"})
+    assert getattr(caught.value, "code", "") == "MOTHER_EVAL_IDEMPOTENCY_CONFLICT"

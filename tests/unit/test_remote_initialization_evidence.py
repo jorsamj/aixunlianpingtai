@@ -182,3 +182,31 @@ def test_a_task_without_a_managed_plan_keeps_historical_compatibility():
     artifacts = _Artifacts()
     assert verify_remote_initialization_evidence(
         artifacts, "train-legacy", {"training_outcome": "completed"}) is None
+
+def test_a_managed_task_with_a_missing_or_corrupt_plan_is_never_historic():
+    plan = _plan()
+    artifacts = _Artifacts()
+    payload = {"label_contract": {"transfer_plan_digest": plan["plan_digest"]}}
+    with pytest.raises(RemoteExecutionTransportError) as caught:
+        verify_remote_initialization_evidence(
+            artifacts, "train-managed", {"training_outcome": "completed"},
+            attempt=1, generation=2, payload=payload)
+    assert caught.value.code == "TRANSFER_PLAN_MISSING"
+
+    corrupt = dict(plan)
+    corrupt["resolved_strategy"] = "scratch"
+    artifacts = _Artifacts({("train-managed", "model-transfer-plan.json"): corrupt})
+    with pytest.raises(RemoteExecutionTransportError) as caught:
+        verify_remote_initialization_evidence(
+            artifacts, "train-managed", {"training_outcome": "completed"},
+            attempt=1, generation=2, payload=payload)
+    assert caught.value.code == "TRANSFER_PLAN_CORRUPT"
+
+    # The frozen payload itself is the authoritative plan source when present.
+    artifacts = _Artifacts()
+    receipt = _receipt(plan)
+    accepted = verify_remote_initialization_evidence(
+        artifacts, "train-remote-one", {"model_initialization": receipt},
+        attempt=1, generation=2,
+        payload={"label_contract": {"transfer_plan": plan}})
+    assert accepted["receipt_digest"] == receipt["receipt_digest"]

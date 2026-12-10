@@ -494,6 +494,71 @@ RECEIPT_STATUS_VERIFIED = "verified"
 RECEIPT_STATUS_FAILED = "failed"
 
 
+TRANSFER_CONTRACT_DECISION_HISTORICAL = "historical"
+TRANSFER_CONTRACT_DECISION_MANAGED = "managed"
+TRANSFER_CONTRACT_DECISION_MISSING = "managed_missing"
+TRANSFER_CONTRACT_DECISION_CORRUPT = "managed_corrupt"
+
+
+def transfer_contract_decision(
+    payload: Mapping[str, Any] | None,
+    plan_artifact: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Decide one task's initialization contract from its *frozen payload*.
+
+    A task's plan requirement is a business fact written when the task was frozen
+    (``label_contract.transfer_plan`` / ``transfer_plan_digest``), not the mere
+    presence of a JSON file. That distinction is what keeps a genuinely historic
+    task compatible while a managed task with a missing, unreadable or inconsistent
+    plan is refused instead of silently treated as history.
+    """
+    contract = (payload or {}).get("label_contract") if isinstance(payload, Mapping) else None
+    contract = contract if isinstance(contract, Mapping) else {}
+    claimed_plan = contract.get("transfer_plan")
+    claimed_digest = str(contract.get("transfer_plan_digest") or "").strip()
+    if isinstance(claimed_plan, Mapping) and claimed_plan:
+        try:
+            return {"status": TRANSFER_CONTRACT_DECISION_MANAGED,
+                    "plan": verify_plan(claimed_plan), "source": "frozen_payload"}
+        except TransferPlanError as error:
+            return {"status": TRANSFER_CONTRACT_DECISION_CORRUPT,
+                    "code": "TRANSFER_PLAN_INCONSISTENT",
+                    "detail": error.code, "message": str(error)}
+    if claimed_digest:
+        # The payload declares a managed contract but its plan body is absent: the
+        # artifact may still carry it, and if it does not the task is C, not A.
+        artifact = plan_artifact if isinstance(plan_artifact, Mapping) else None
+        if not artifact:
+            return {"status": TRANSFER_CONTRACT_DECISION_MISSING,
+                    "code": "TRANSFER_PLAN_MISSING",
+                    "detail": claimed_digest,
+                    "message": "受管训练任务的冻结计划缺失"}
+        try:
+            verified = verify_plan(artifact)
+        except TransferPlanError as error:
+            return {"status": TRANSFER_CONTRACT_DECISION_CORRUPT,
+                    "code": "TRANSFER_PLAN_CORRUPT",
+                    "detail": error.code, "message": str(error)}
+        if str(verified.get("plan_digest") or "") != claimed_digest:
+            return {"status": TRANSFER_CONTRACT_DECISION_CORRUPT,
+                    "code": "TRANSFER_PLAN_IDENTITY_MISMATCH",
+                    "detail": claimed_digest,
+                    "message": "计划投影与冻结身份不一致"}
+        return {"status": TRANSFER_CONTRACT_DECISION_MANAGED,
+                "plan": verified, "source": "artifact"}
+    if isinstance(plan_artifact, Mapping) and plan_artifact:
+        # No frozen claim but a plan artifact exists: still managed evidence, and a
+        # corrupt artifact may not be downgraded to a historic task.
+        try:
+            return {"status": TRANSFER_CONTRACT_DECISION_MANAGED,
+                    "plan": verify_plan(plan_artifact), "source": "artifact"}
+        except TransferPlanError as error:
+            return {"status": TRANSFER_CONTRACT_DECISION_CORRUPT,
+                    "code": "TRANSFER_PLAN_CORRUPT",
+                    "detail": error.code, "message": str(error)}
+    return {"status": TRANSFER_CONTRACT_DECISION_HISTORICAL}
+
+
 def verify_initialization_receipt(
     receipt: Mapping[str, Any],
     *,

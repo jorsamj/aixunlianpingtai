@@ -242,24 +242,34 @@ def create_mother_model_evaluation_router(
 
     def _request_digest(project_id: str, operator: str, data: dict[str, Any],
                         *, samples, runs, mode: str, categories) -> str:
-        """Stable identity of one normalized creation request."""
+        """Stable identity of one fully normalized creation request.
+
+        Everything that can change an evaluation result belongs here; the explicit
+        idempotency key is managed separately so the same key can be compared
+        against a different payload.
+        """
         import hashlib as _hashlib
         import json as _json
 
         payload = {
             "project_id": str(project_id),
             "operator": str(operator),
-            "idempotency_key": str(data.get("idempotency_key") or ""),
+            "name": str(data.get("name") or ""),
             "mode": str(mode),
             "categories": [str(code) for code in categories],
             "dataset_id": str(data.get("dataset_id") or ""),
             "samples": [[row["sample_id"], row["sha256"], int(row["size_bytes"]),
                          int(row["width"]), int(row["height"])] for row in samples],
-            "runs": [[row["asset_id"], int(row["params"]["imgsz"]),
-                      row["sha256"], int(row["size_bytes"])] for row in runs],
+            "runs": [[row["asset_id"], row["sha256"], int(row["size_bytes"]),
+                      dict(sorted((row.get("params") or {}).items())),
+                      [dict(item) for item in (row.get("category_mapping") or {})
+                       .get("mapping") or ()],
+                      [dict(item) for item in row.get("source_classes") or ()]]
+                     for row in runs],
         }
         return _hashlib.sha256(_json.dumps(
             payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+            default=str,
         ).encode("utf-8")).hexdigest()
 
     def _deterministic_id(prefix: str, seed: str) -> str:
@@ -267,28 +277,86 @@ def create_mother_model_evaluation_router(
 
         return prefix + _hashlib.sha256(seed.encode("utf-8")).hexdigest()[:24]
 
+    def _assert_task_identity(repository, artifacts, *, task_id: str,
+                              project_id: str, plan: Mapping[str, Any]) -> None:
+        """A reused task id must still be this evaluation's run, not a namesake."""
+        task = repository.get(task_id)
+        if task is None:
+            return
+        kind = str(getattr(getattr(task, "kind", None), "value", task.kind))
+        if str(getattr(task, "project_id", "")) != str(project_id) or kind != (
+                TaskKind.MOTHER_MODEL_EVALUATION.value):
+            raise MotherModelEvaluationError(
+                "MOTHER_EVAL_TASK_IDENTITY_CONFLICT",
+                "评测任务身份与预留记录不一致，拒绝复用该任务编号", 409)
+        try:
+            payload = artifacts.read_json(task_id, str(task.payload_ref), default=None)
+        except Exception:  # noqa: BLE001 - an unreadable payload is absent evidence
+            payload = None
+        expected = str(plan.get("plan_digest") or "")
+        # The published payload body is the frozen plan itself; the receipt keeps
+        # the intent. Accept either shape, but never an unexplained payload.
+        actual = ""
+        if isinstance(payload, dict):
+            actual = str(payload.get("plan_digest") or "")
+            intent = payload.get("intent")
+            if not actual and isinstance(intent, Mapping):
+                actual = str(intent.get("plan_digest") or "")
+        if actual != expected:
+            raise MotherModelEvaluationError(
+                "MOTHER_EVAL_TASK_IDENTITY_CONFLICT",
+                "评测任务的冻结输入与预留计划不一致", 409)
+
     def _ensure_run_task(repository, artifacts, *, project_id: str, task_id: str,
                          plan: Mapping[str, Any], batch_id: str) -> bool:
-        """Create the task only if it does not exist; returns True when created."""
-        created = False
-        if repository.get(task_id) is None:
-            identity = PayloadPublicationIdentity(
-                task_id=task_id, project_id=project_id,
-                kind=TaskKind.MOTHER_MODEL_EVALUATION.value, phase="create",
-                expected_ref="", expected_parent_attempt=0,
-                intent={"batch_id": batch_id, "plan_digest": plan["plan_digest"],
-                        "asset_id": plan["model"]["asset_id"],
-                        "imgsz": int(plan["params"]["imgsz"])},
-            )
-            published = artifacts.prepare_payload_publication(identity, plan)
-            repository.create(
-                TaskRecord.new(task_id, project_id,
-                               TaskKind.MOTHER_MODEL_EVALUATION,
-                               published.version.payload_ref, RESOURCE_KEY,
-                               required_capabilities=(CAPABILITY,)),
-                artifacts=artifacts)
-            created = True
+        """Create the task if it is absent; verify its identity if it exists."""
+        if repository.get(task_id) is not None:
+            _assert_task_identity(repository, artifacts, task_id=task_id,
+                                  project_id=project_id, plan=plan)
+            artifacts.atomic_write_json(task_id, PLAN_REF, plan)
+            return False
+        identity = PayloadPublicationIdentity(
+            task_id=task_id, project_id=project_id,
+            kind=TaskKind.MOTHER_MODEL_EVALUATION.value, phase="create",
+            expected_ref="", expected_parent_attempt=0,
+            intent={"batch_id": batch_id, "plan_digest": plan["plan_digest"],
+                    "asset_id": plan["model"]["asset_id"],
+                    "imgsz": int(plan["params"]["imgsz"])},
+        )
+        published = artifacts.prepare_payload_publication(identity, plan)
+        repository.create(
+            TaskRecord.new(task_id, project_id,
+                           TaskKind.MOTHER_MODEL_EVALUATION,
+                           published.version.payload_ref, RESOURCE_KEY,
+                           required_capabilities=(CAPABILITY,)),
+            artifacts=artifacts)
         artifacts.atomic_write_json(task_id, PLAN_REF, plan)
+        return True
+
+    def _finish_creation(owner, artifacts, repository, *, batch_id: str,
+                         project_id: str) -> list[dict[str, Any]]:
+        """Publish every planned run task and only then accept the batch."""
+        batch = owner.get_batch(batch_id) or {}
+        plans = batch.get("plans") or {}
+        created: list[dict[str, Any]] = []
+        for row in batch.get("runs") or ():
+            task_id = str(row["task_id"])
+            plan = plans.get(task_id)
+            if not isinstance(plan, dict) or not plan:
+                raise MotherModelEvaluationError(
+                    "MOTHER_EVAL_CREATION_INCOMPLETE",
+                    "创建预留缺少冻结计划，无法恢复", 409)
+            if _ensure_run_task(repository, artifacts, project_id=project_id,
+                                task_id=task_id, plan=plan, batch_id=batch_id):
+                created.append({"task_id": task_id,
+                                "plan_digest": plan["plan_digest"]})
+        for row in batch.get("runs") or ():
+            if repository.get(str(row["task_id"])) is None:
+                raise MotherModelEvaluationError(
+                    "MOTHER_EVAL_CREATION_INCOMPLETE",
+                    "仍有评测运行任务未正式持久化", 409)
+        owner.update_batch(batch_id, lambda stored: stored.update(
+            {"state": "accepted", "status": "pending"}))
         return created
 
     def _create_batch(project_id: str, data: dict[str, Any],
@@ -332,53 +400,18 @@ def create_mother_model_evaluation_router(
         operator = _operator(request)
         request_digest = _request_digest(project_id, operator, data, samples=samples,
                                          runs=runs, mode=mode, categories=categories)
-        # An explicit idempotency key binds one key to exactly one normalized
-        # request: the same key with a different payload is a conflict, never a
-        # silent second batch.
         idempotency_key = str(data.get("idempotency_key") or "").strip()
-        if idempotency_key:
-            keyed = owner.find_by_idempotency_key(idempotency_key)
-            if keyed is not None and str(keyed.get("request_digest") or "") != request_digest:
-                raise MotherModelEvaluationError(
-                    "MOTHER_EVAL_IDEMPOTENCY_CONFLICT",
-                    "同一幂等键已经对应另一份评测请求", 409)
-        batch_id = _deterministic_id("mmeval_", request_digest + project_id)
+        # One operation key is one creation: a *new* key may legitimately re-run an
+        # identical evaluation, while replaying the same key returns the same batch.
+        batch_id = _deterministic_id(
+            "mmeval_", request_digest + project_id
+            + (("|" + idempotency_key) if idempotency_key else ""))
         repository = shared_task_repository()
         artifacts = shared_task_artifacts()
 
-        # 1. A replay of the same normalized request resumes the same batch instead
-        #    of creating a second set of runs.
-        existing = owner.get_batch(batch_id)
-        if existing is not None:
-            if str(existing.get("request_digest") or "") != request_digest:
-                raise MotherModelEvaluationError(
-                    "MOTHER_EVAL_IDEMPOTENCY_CONFLICT",
-                    "同一幂等键已经对应另一份评测请求", 409)
-            resumed: list[dict[str, Any]] = []
-            for row in existing.get("runs") or ():
-                if repository.get(str(row["task_id"])) is None:
-                    plan = _load_plan(artifacts, str(row["task_id"]), row)
-                    if plan is None:
-                        # The intent was persisted but the plan artifact was never
-                        # written: rebuild the same immutable plan and publish it.
-                        plan = freeze_run_plan(
-                            batch_id=batch_id, project_id=project_id,
-                            run=_run_for(row, runs, catalogue),
-                            samples=samples, categories=categories, mode=mode,
-                            dataset_id=str(existing.get("dataset_id") or ""),
-                            operator=operator)
-                    _ensure_run_task(repository, artifacts, project_id=project_id,
-                                     task_id=str(row["task_id"]), plan=plan,
-                                     batch_id=batch_id)
-                    resumed.append({"task_id": str(row["task_id"])})
-            return {"ok": True, "batch": reconcile(owner.get_batch(batch_id) or existing),
-                    "tasks": resumed, "replayed": True}
-
-        # 2. Persist the creation intent (with deterministic identities) before any
-        #    task exists, so an interrupted creation is always recoverable.
-        batch_name = str(data.get("name") or "").strip() or "母模型评测"
+        # Prepare the complete immutable intent (plans included) before reserving.
         dataset_id = str(data.get("dataset_id") or "")
-        plans: list[dict[str, Any]] = []
+        plans: dict[str, Any] = {}
         run_rows: list[dict[str, Any]] = []
         for run in runs:
             task_id = _deterministic_id(
@@ -386,7 +419,7 @@ def create_mother_model_evaluation_router(
             plan = freeze_run_plan(batch_id=batch_id, project_id=project_id, run=run,
                                    samples=samples, categories=categories, mode=mode,
                                    dataset_id=dataset_id, operator=operator)
-            plans.append(plan)
+            plans[task_id] = plan
             run_rows.append({
                 "run_id": task_id,
                 "task_id": task_id,
@@ -402,34 +435,34 @@ def create_mother_model_evaluation_router(
         record = {
             "batch_id": batch_id,
             "project_id": project_id,
-            "name": batch_name,
+            "name": str(data.get("name") or "").strip() or "母模型评测",
             "mode": mode,
             "dataset_id": dataset_id,
             "categories": categories,
             "sample_count": len(samples),
             "samples": [dict(row) for row in samples],
             "runs": run_rows,
+            "plans": plans,
             "operator": operator,
             "status": "creating",
             "state": "creating",
             "request_digest": request_digest,
-            "idempotency_key": str(data.get("idempotency_key") or ""),
+            "idempotency_key": idempotency_key,
             "reviews": {},
             "reviewed_sample_count": 0,
+            "ground_truth": {},
+            "metric_reports": {},
         }
-        owner.create_batch(record)
-        # 3. Publish each run task; the batch is accepted only after all exist.
-        created: list[dict[str, Any]] = []
-        for row, plan in zip(run_rows, plans):
-            _ensure_run_task(repository, artifacts, project_id=project_id,
-                             task_id=str(row["task_id"]), plan=plan,
-                             batch_id=batch_id)
-            created.append({"task_id": str(row["task_id"]),
-                            "plan_digest": plan["plan_digest"]})
-        owner.update_batch(batch_id, lambda stored: stored.update(
-            {"state": "accepted", "status": "pending"}))
-        return {"ok": True, "batch": reconcile(owner.get_batch(batch_id) or record),
-                "tasks": created, "replayed": False}
+        # One critical section decides replay vs. new reservation, so two concurrent
+        # identical requests can never both create a set of run tasks.
+        stored, created_now = owner.reserve_batch(
+            batch_id=batch_id, request_digest=request_digest,
+            idempotency_key=idempotency_key, record=record)
+        tasks = _finish_creation(owner, artifacts, repository, batch_id=batch_id,
+                                 project_id=project_id)
+        return {"ok": True,
+                "batch": reconcile(owner.get_batch(batch_id) or stored),
+                "tasks": tasks, "replayed": not created_now}
 
     # -- reads ------------------------------------------------------------
     @router.get(prefix)

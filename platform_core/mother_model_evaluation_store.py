@@ -134,6 +134,73 @@ class MotherModelEvaluationStore:
         return {"items": [dict(row) for row in page], "next_cursor": next_cursor,
                 "total": len(filtered)}
 
+    def reserve_batch(self, *, batch_id: str, request_digest: str,
+                      idempotency_key: str,
+                      record: Mapping[str, Any]) -> tuple[dict[str, Any], bool]:
+        """Atomically decide replay vs. a new creation reservation.
+
+        The idempotency check, the request-digest comparison and the write of the
+        creation intent all happen inside one file-lock critical section, so two
+        concurrent identical requests cannot both reserve a set of run tasks.
+        Returns ``(batch, created)``; a key reused for a different payload raises.
+        """
+        key = str(idempotency_key or "").strip()
+        with self._lock:
+            data = self._read()
+            batches = data.setdefault("batches", {})
+
+            def keys_of(row: dict[str, Any]) -> list[str]:
+                stored = row.get("idempotency_keys")
+                values = [str(item) for item in stored] if isinstance(stored, list) else []
+                single = str(row.get("idempotency_key") or "").strip()
+                if single and single not in values:
+                    values.append(single)
+                return values
+
+            if key:
+                for existing in batches.values():
+                    if not isinstance(existing, dict):
+                        continue
+                    if key not in keys_of(existing):
+                        continue
+                    if str(existing.get("request_digest") or "") != str(request_digest):
+                        raise MotherModelEvaluationError(
+                            "MOTHER_EVAL_IDEMPOTENCY_CONFLICT",
+                            "同一幂等键已经对应另一份评测请求", 409)
+                    return dict(existing), False
+            existing = batches.get(str(batch_id))
+            if isinstance(existing, dict):
+                if str(existing.get("request_digest") or "") != str(request_digest):
+                    raise MotherModelEvaluationError(
+                        "MOTHER_EVAL_IDEMPOTENCY_CONFLICT",
+                        "同一评测批次编号已经对应另一份评测请求", 409)
+                if key and key not in keys_of(existing):
+                    # The same normalized request reached the same batch through a
+                    # new operation key: record the association so that key can
+                    # never be reused for a different payload later.
+                    updated = dict(existing)
+                    applied = keys_of(updated)
+                    applied.append(key)
+                    updated["idempotency_keys"] = applied
+                    updated["idempotency_key"] = str(updated.get("idempotency_key") or key)
+                    updated["updated_at"] = self._clock()
+                    batches[str(batch_id)] = updated
+                    self._write(data)
+                    return dict(updated), False
+                return dict(existing), False
+            batch = dict(record)
+            batch["batch_id"] = str(batch_id)
+            # The reservation is the authority for these identities.
+            batch["request_digest"] = str(request_digest)
+            batch["idempotency_key"] = key
+            batch["idempotency_keys"] = [key] if key else []
+            batch["created_at"] = str(record.get("created_at") or self._clock())
+            batch["revision"] = int(data.get("revision") or 0) + 1
+            batch["status"] = batch_status(batch.get("runs") or ())
+            batches[str(batch_id)] = batch
+            self._write(data)
+            return dict(batch), True
+
     def find_by_idempotency_key(self, key: str) -> dict[str, Any] | None:
         """The batch created under one explicit idempotency key, if any."""
         needle = str(key or "").strip()
@@ -141,7 +208,11 @@ class MotherModelEvaluationStore:
             return None
         with self._lock:
             for row in self._read()["batches"].values():
-                if isinstance(row, dict) and str(row.get("idempotency_key") or "") == needle:
+                if not isinstance(row, dict):
+                    continue
+                stored = row.get("idempotency_keys")
+                values = [str(item) for item in stored] if isinstance(stored, list) else []
+                if needle in values or str(row.get("idempotency_key") or "") == needle:
                     return dict(row)
         return None
 

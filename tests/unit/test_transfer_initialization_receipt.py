@@ -108,3 +108,45 @@ def test_a_receipt_that_does_not_match_the_frozen_plan_is_rejected():
     with pytest.raises(TransferInitializationError) as caught:
         verify_initialization_receipt(_receipt(plan), plan=other)
     assert caught.value.code == "TRANSFER_RECEIPT_PLAN_MISMATCH"
+
+def test_transfer_contract_decision_distinguishes_history_from_a_managed_task():
+    from platform_core.training_transfer_plan import (
+        transfer_contract_decision,
+    )
+
+    plan = _plan()
+    # A: genuinely historic task - no claim and no artifact.
+    assert transfer_contract_decision({}, None)["status"] == "historical"
+    assert transfer_contract_decision(None, None)["status"] == "historical"
+    # B: the frozen payload carries the plan.
+    managed = transfer_contract_decision(
+        {"label_contract": {"transfer_plan": plan}}, None)
+    assert managed["status"] == "managed" and managed["source"] == "frozen_payload"
+    # B: an artifact-only plan is still managed evidence.
+    artifact_only = transfer_contract_decision({}, plan)
+    assert artifact_only["status"] == "managed" and artifact_only["source"] == "artifact"
+    # C: the contract claims a digest but the plan is missing.
+    missing = transfer_contract_decision(
+        {"label_contract": {"transfer_plan_digest": plan["plan_digest"]}}, None)
+    assert missing["status"] == "managed_missing"
+    assert missing["code"] == "TRANSFER_PLAN_MISSING"
+    # D: the artifact is corrupt (its own digest no longer matches).
+    corrupt = dict(plan)
+    corrupt["resolved_strategy"] = "scratch"
+    decision = transfer_contract_decision(
+        {"label_contract": {"transfer_plan_digest": plan["plan_digest"]}}, corrupt)
+    assert decision["status"] == "managed_corrupt"
+    assert decision["code"] == "TRANSFER_PLAN_CORRUPT"
+    # E: the artifact is valid but belongs to another frozen identity.
+    other = _plan(codes=("smoke",))
+    mismatch = transfer_contract_decision(
+        {"label_contract": {"transfer_plan_digest": plan["plan_digest"]}}, other)
+    assert mismatch["status"] == "managed_corrupt"
+    assert mismatch["code"] == "TRANSFER_PLAN_IDENTITY_MISMATCH"
+    # E: the payload's own plan is inconsistent, so the task cannot be history.
+    inconsistent = dict(plan)
+    inconsistent["plan_digest"] = "0" * 64
+    decision = transfer_contract_decision(
+        {"label_contract": {"transfer_plan": inconsistent}}, plan)
+    assert decision["status"] == "managed_corrupt"
+    assert decision["code"] == "TRANSFER_PLAN_INCONSISTENT"
