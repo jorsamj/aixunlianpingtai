@@ -1,4 +1,6 @@
 import json
+import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -8,6 +10,24 @@ import pytest
 
 import deployment_worker as worker
 from platform_core.deployment import sophon_numeric
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux SDK child scopes")
+def test_stage_keeps_outer_group_and_ignores_sibling(tmp_path, monkeypatch):
+    from platform_core.deployment.sophon_process import run_stage
+
+    monkeypatch.setenv("DSH_PROCESS_GROUP_TOKEN", "outer-task")
+    command = [sys.executable, "-c", "import os; print(os.getpgrp(), os.environ['DSH_PROCESS_GROUP_TOKEN'])"]
+    sibling = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        lines = []
+        result = run_stage(command, cwd=tmp_path, env={}, timeout=5, on_line=lines.append)
+        assert result.returncode == 0
+        assert lines == [f"{os.getpgrp()} outer-task"]
+        assert sibling.poll() is None
+    finally:
+        sibling.terminate()
+        sibling.wait(timeout=5)
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="stage ownership uses Linux /proc")

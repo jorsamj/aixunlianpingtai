@@ -1,10 +1,12 @@
 """Bound an SDK stage while retaining the Worker-owned Linux process group."""
 
+import ctypes
+import json
 import os
-import secrets
 import subprocess
 import tempfile
 import time
+import sys
 
 import psutil
 
@@ -21,34 +23,24 @@ class StageTimeout(subprocess.TimeoutExpired):
     """The stage deadline expired and its process scope was drained."""
 
 
-def _stage_members(group, token):
-    expected = b"DSH_SOPHON_STAGE=" + token.encode("ascii")
-    for process in psutil.process_iter():
-        try:
-            if os.getpgid(process.pid) != group or process.status() == psutil.STATUS_ZOMBIE:
-                continue
-            with open(f"/proc/{process.pid}/environ", "rb") as stream:
-                if expected in stream.read().split(b"\0"):
-                    yield process
-        except (ProcessLookupError, FileNotFoundError, psutil.NoSuchProcess):
-            continue
-        except (PermissionError, psutil.AccessDenied) as error:
-            raise StageCleanupUnverified("无法核验 SDK 阶段进程归属") from error
-
-
-def _drain_scope(process, group, token):
+def _drain_scope(process):
+    scope = psutil.Process()
     had_members = False
     deadline = time.monotonic() + 5
     while True:
         process.poll()
-        members = list(_stage_members(group, token))
+        members = scope.children(recursive=True)
         if not members and process.returncode is not None:
             return had_members
-        had_members |= bool(members)
         for member in members:
             try:
+                if member.status() == psutil.STATUS_ZOMBIE:
+                    if member.pid != process.pid and member.ppid() == scope.pid:
+                        os.waitpid(member.pid, os.WNOHANG)
+                    continue
+                had_members |= member.pid != process.pid
                 member.kill()
-            except psutil.NoSuchProcess:
+            except (psutil.NoSuchProcess, ChildProcessError):
                 continue
             except psutil.AccessDenied as error:
                 raise StageCleanupUnverified("无法终止 SDK 阶段进程") from error
@@ -57,23 +49,38 @@ def _drain_scope(process, group, token):
         time.sleep(0.05)
 
 
+def _execute_scope(receipt, timeout, command):
+    # Linux adopts descendants whose immediate parent exits into this helper.
+    # No other task is launched here, and the helper never changes PGID/SID.
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(36, 1, 0, 0, 0):  # PR_SET_CHILD_SUBREAPER
+        raise OSError(ctypes.get_errno(), "cannot establish Sophon child scope")
+    process = subprocess.Popen(command)
+    expired = False
+    try:
+        process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        expired = True
+    finally:
+        leaked = _drain_scope(process)
+    with open(receipt, "w", encoding="utf-8") as stream:
+        json.dump({"returncode": process.returncode, "timeout": expired, "leaked": leaked}, stream)
+
+
 def run_stage(command, *, cwd, env, timeout, on_line):
     """Stream complete lines and verify cleanup, including a leaderless stage."""
-    token = secrets.token_hex(24)
     child_env = dict(os.environ if env is None else env)
-    # Preserve the task runtime group token for cancellation/recovery. A
-    # separate stage token lets this worker terminate only this SDK invocation.
-    child_env["DSH_SOPHON_STAGE"] = token
+    # Preserve the task runtime group token for cancellation/recovery.
     if os.environ.get("DSH_PROCESS_GROUP_TOKEN"):
         child_env["DSH_PROCESS_GROUP_TOKEN"] = os.environ["DSH_PROCESS_GROUP_TOKEN"]
-    group = os.getpgrp()
-    deadline = time.monotonic() + timeout if timeout is not None else None
     output = bytearray()
     pending = b""
     with tempfile.TemporaryDirectory(prefix="sophon-stage-") as temp:
         log_path = os.path.join(temp, "output.log")
+        receipt = os.path.join(temp, "receipt.json")
         with open(log_path, "wb") as sink, open(log_path, "rb") as reader:
-            process = subprocess.Popen(command, cwd=cwd, env=child_env, stdout=sink, stderr=subprocess.STDOUT)
+            process = subprocess.Popen([sys.executable, os.path.abspath(__file__), receipt, str(timeout), *command],
+                                       cwd=cwd, env=child_env, stdout=sink, stderr=subprocess.STDOUT)
 
             def consume(final=False):
                 nonlocal pending
@@ -86,21 +93,21 @@ def run_stage(command, *, cwd, env, timeout, on_line):
                 if final and pending:
                     on_line(pending.decode("utf-8", "replace"))
 
-            expired = False
-            try:
-                while process.poll() is None:
-                    consume()
-                    if deadline is not None and time.monotonic() >= deadline:
-                        expired = True
-                        break
-                    time.sleep(0.1)
-            finally:
-                try:
-                    leaked = _drain_scope(process, group, token)
-                finally:
-                    consume(final=True)
-            if expired:
+            while process.poll() is None:
+                consume()
+                time.sleep(0.1)
+            consume(final=True)
+            if process.returncode != 0 or not os.path.isfile(receipt):
+                raise StageCleanupUnverified("SDK 阶段子进程清理未取得有效回执")
+            with open(receipt, encoding="utf-8") as stream:
+                outcome = json.load(stream)
+            if outcome["timeout"]:
                 raise StageTimeout(command, timeout, output=bytes(output))
-            if leaked:
+            if outcome["leaked"]:
                 raise StageProcessLeak("SDK 阶段进程退出后仍有子进程，已清理并拒绝认定该阶段通过")
-            return subprocess.CompletedProcess(command, process.returncode, output.decode("utf-8", "replace"))
+            return subprocess.CompletedProcess(command, outcome["returncode"], output.decode("utf-8", "replace"))
+
+
+if __name__ == "__main__":
+    _, receipt, timeout, *command = sys.argv
+    _execute_scope(receipt, None if timeout == "None" else float(timeout), command)
