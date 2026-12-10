@@ -37,9 +37,13 @@ test('the workspace supports create, review, comparison and export', () => {
   assert.match(module, /setTimeout\(/);
 });
 
-test('the metrics panel is explicit about GT and the AP protocol', () => {
+test('the metrics panel creates a frozen report with an explicit range', () => {
   assert.match(module, /data-mmeval-metrics/);
-  assert.match(module, /\/metrics/);
+  assert.match(module, /metric-reports/);
+  assert.match(module, /data-mmeval-metric-range/);
+  assert.match(module, /共同支持类别/);
+  assert.match(module, /完整目标类别/);
   assert.match(module, /低置信度\(0\.001\)全集/);
-  assert.match(module, /没有 GT 的类别显示未计算/);
+  assert.match(module, /修改 GT 后需重新生成报告/);
+  assert.match(module, /gt_digest/);
 });

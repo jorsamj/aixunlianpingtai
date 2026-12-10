@@ -225,8 +225,21 @@ class MotherModelEvaluationHandler:
                                        if row.get("status") == "succeeded"),
                 "shards": written,
                 "failures": failures[:20],
+                # Every shard of this attempt is declared so a reader can prove
+                # completeness instead of trusting a fixed file name.
+                "shard_refs": [
+                    DETECTIONS_REF if index == 0 else f"detections-{index + 1}.json"
+                    for index in range(written)],
+                "execution_attempt": getattr(context.task, "attempt", None),
             }
             context.artifacts.atomic_write_json(context.task.task_id, RESULT_REF, result)
+            # The Task state is the honest summary of real per-image outcomes:
+            # a zero-detection sample is still a success, an inference failure is
+            # not, and a run where nothing could be inferred is a failure.
+            if processed == 0:
+                return TaskStatus.FAILED, RESULT_REF
+            if failures:
+                return TaskStatus.PARTIAL_SUCCESS, RESULT_REF
             return TaskStatus.SUCCEEDED, RESULT_REF
         finally:
             import shutil

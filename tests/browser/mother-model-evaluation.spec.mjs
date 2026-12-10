@@ -90,6 +90,35 @@ async function prepare(page, request) {
       })});
       return;
     }
+    if (method === 'POST' && /\/metric-reports$/.test(url)) {
+      const asked = route.request().postDataJSON?.() || {};
+      const askedRange = asked.range === 'common' ? 'common' : 'full';
+      await route.fulfill({status: 200, contentType: 'application/json', body: JSON.stringify({
+        ok: true,
+        report: {
+          report_id: 'mmer_browser', created_at: '2026-12-09T17:00:00+00:00',
+          created_by: 'browser', gt_sample_count: 1, report_digest: 'e'.repeat(64),
+          identity: {gt_digest: 'f'.repeat(64), range: askedRange,
+            categories: ['person', 'fire'], policy_version: 'mother_eval_metrics_v1'},
+          scope: {range: askedRange, categories: ['person'],
+            excluded_categories: askedRange === 'common' ? ['fire'] : []},
+          runs: [{
+            run: {run_id: 'mmret_browser', label: '浏览器母模型 yolo11n', imgsz: 640},
+            policy_version: 'mother_eval_metrics_v1', map50: 1, map50_95: 1,
+            per_category: {
+              person: {gt_count: 1, prediction_count: 1, tp: 1, fp: 0, fn: 0,
+                precision: 1, recall: 1, f1: 1, ap50: 1, ap50_95: 1, uncomputable: ''},
+              fire: {gt_count: 0, prediction_count: 0, tp: 0, fp: 0, fn: 0,
+                precision: null, recall: null, f1: null, ap50: null, ap50_95: null,
+                uncomputable: 'NO_GROUND_TRUTH'},
+            },
+            totals: {ground_truth_count: 1, prediction_count: 1, tp: 1, fp: 0, fn: 0},
+            coverage: {evaluated_samples: 1, failed_samples: 0, excluded_unannotated: 0},
+          }],
+        },
+      })});
+      return;
+    }
     if (method === 'POST') {
       await route.fulfill({status: 200, contentType: 'application/json', body: JSON.stringify({
         ...batchPayload(),
@@ -171,7 +200,10 @@ test('mother model evaluation workspace runs the real UI flow', async ({page, re
   await expect(panel.locator('[data-mmeval-canvas]')).toBeVisible();
   await expect(panel.locator('[data-mmeval-export]')).toBeVisible();
 
+  await panel.locator('[data-mmeval-metric-range]').selectOption('common');
   await panel.locator('[data-mmeval-metrics]').click();
+  await expect(panel.locator('.mmeval-metrics')).toContainText('正式指标报告');
+  await expect(panel.locator('.mmeval-metrics')).toContainText('共同支持类别');
   await expect(panel.locator('.mmeval-metrics')).toContainText('mAP50');
   await expect(panel.locator('.mmeval-metrics')).toContainText('低置信度(0.001)全集');
   await expect(panel.locator('.mmeval-metrics')).toContainText('未计算');

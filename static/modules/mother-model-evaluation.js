@@ -20,6 +20,7 @@ const state = {
   imgsz: 640,
   busy: false,
   metricsHtml: '',
+  metricRange: 'full',
   error: '',
   timer: null,
   requestId: 0,
@@ -145,7 +146,11 @@ function runSummaryHtml() {
     <span>检测框 ${Number(summary.detection_count || 0)}</span>
     <span>耗时 ${summary.total_ms == null ? '未上报' : Math.round(summary.total_ms) + ' ms'}</span>
     <span>已复核 ${Number(review.reviewed || 0)} · 未复核 ${Number(review.unreviewed || 0)}</span>
-    <button class="btn mini" data-mmeval-metrics>计算正式指标</button>
+    <select data-mmeval-metric-range title="比较范围">
+      <option value="full" ${(state.metricRange || 'full') === 'full' ? 'selected' : ''}>完整目标类别</option>
+      <option value="common" ${state.metricRange === 'common' ? 'selected' : ''}>共同支持类别</option>
+    </select>
+    <button class="btn mini" data-mmeval-metrics>生成正式指标报告</button>
     <span data-mmeval-metrics-slot class="mmeval-metrics-slot">${state.metricsHtml || ''}</span>
     <button class="btn mini" data-mmeval-export>导出检测明细</button>
   </div>
@@ -322,9 +327,16 @@ function schedulePoll() {
 async function loadMetrics() {
   if (!state.batch) return;
   try {
+    // A formal metric report freezes the GT snapshot, the prediction identities
+    // and the comparison protocol; a later GT edit never rewrites it.
     const body = await api(API(projectId(),
-      `/${encodeURIComponent(state.batch.batch_id)}/runs/${encodeURIComponent(state.runId)}/metrics`));
-    const report = body.metrics || {};
+      `/${encodeURIComponent(state.batch.batch_id)}/metric-reports`), {
+      method: 'POST',
+      body: JSON.stringify({range: state.metricRange || 'full', confidence: 0.25,
+        run_ids: state.runId ? [state.runId] : []}),
+    });
+    const record = body.report || {};
+    const report = (record.runs || [])[0] || {};
     const rows = Object.entries(report.per_category || {}).map(([name, row]) => `
       <tr><td>${esc(name)}</td><td>${Number(row.gt_count || 0)}</td>
         <td>${Number(row.tp || 0)}</td><td>${Number(row.fp || 0)}</td>
@@ -333,16 +345,23 @@ async function loadMetrics() {
         <td>${row.recall == null ? '未计算' : (row.recall * 100).toFixed(1) + '%'}</td>
         <td>${row.ap50 == null ? '未计算' : row.ap50.toFixed(3)}</td></tr>`).join('');
     const coverage = report.coverage || {};
+    const scope = record.scope || {};
     state.metricsHtml = `<div class="mmeval-metrics">
+      <p class="mmeval-hint">正式指标报告 ${esc(String(record.report_id || '').slice(0, 12))} ·
+        范围 ${esc(scope.range === 'common' ? '共同支持类别' : '完整目标类别')} ·
+        类别 ${esc((scope.categories || []).join('、') || '无')}
+        ${(scope.excluded_categories || []).length
+          ? ` · 排除 ${esc(scope.excluded_categories.join('、'))}` : ''}</p>
       <p class="mmeval-hint">mAP50 ${report.map50 == null ? '未计算' : report.map50.toFixed(3)} ·
         mAP50-95 ${report.map50_95 == null ? '未计算' : report.map50_95.toFixed(3)} ·
         参与样本 ${Number(coverage.evaluated_samples || 0)} ·
         未标注排除 ${Number(coverage.excluded_unannotated || 0)} ·
-        推理失败 ${Number(coverage.failed_samples || 0)}</p>
+        推理失败 ${Number(coverage.failed_samples || 0)} ·
+        GT 快照 ${esc(String((record.identity || {}).gt_digest || '').slice(0, 12))}</p>
       <table class="mmeval-table"><thead><tr><th>类别</th><th>GT</th><th>TP</th><th>FP</th>
         <th>FN</th><th>Precision</th><th>Recall</th><th>AP50</th></tr></thead>
         <tbody>${rows}</tbody></table>
-      <p class="mmeval-hint">指标使用低置信度(0.001)全集与 0.50–0.95 IoU 协议；没有 GT 的类别显示未计算。</p>
+      <p class="mmeval-hint">指标使用低置信度(0.001)全集与 0.50–0.95 IoU 协议；没有 GT 的类别显示未计算。修改 GT 后需重新生成报告。</p>
     </div>`;
   } catch (error) {
     state.metricsHtml = `<p class="mmeval-error">${esc(String(error?.message || error))}</p>`;
@@ -515,6 +534,10 @@ function onChange(event) {
     return;
   }
   if (target.matches('[data-mmeval-imgsz]')) { state.imgsz = Number(target.value) || 640; return; }
+  if (target.matches('[data-mmeval-metric-range]')) {
+    state.metricRange = target.value === 'common' ? 'common' : 'full';
+    return;
+  }
   if (target.matches('[data-mmeval-categories]')) { state.categories = target.value; }
 }
 

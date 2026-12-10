@@ -134,6 +134,17 @@ class MotherModelEvaluationStore:
         return {"items": [dict(row) for row in page], "next_cursor": next_cursor,
                 "total": len(filtered)}
 
+    def find_by_idempotency_key(self, key: str) -> dict[str, Any] | None:
+        """The batch created under one explicit idempotency key, if any."""
+        needle = str(key or "").strip()
+        if not needle:
+            return None
+        with self._lock:
+            for row in self._read()["batches"].values():
+                if isinstance(row, dict) and str(row.get("idempotency_key") or "") == needle:
+                    return dict(row)
+        return None
+
     def update_batch(self, batch_id: str, mutate) -> dict[str, Any]:
         with self._lock:
             data = self._read()
@@ -311,6 +322,48 @@ class MotherModelEvaluationStore:
             "height": int(height),
             "content_type": str(content_type or ""),
             "created_at": self._clock(),
+        }
+
+    def resolve_sample(self, project_dir: str | Path, *, dataset_id: str,
+                       sample_id: str) -> dict[str, Any]:
+        """The authoritative identity of one isolated sample, from its real file.
+
+        Client-supplied metadata is only a selection hint: the project, dataset and
+        bytes are re-resolved here, so a forged or cross-project record cannot
+        enter a frozen plan.
+        """
+        if not _SAFE_ID.match(str(sample_id or "")):
+            raise MotherModelEvaluationError(
+                "MOTHER_EVAL_SAMPLE_IDENTITY_INVALID", "评测素材编号无效")
+        root = dataset_root(project_dir, dataset_id)
+        candidates = [path for path in root.glob(f"{sample_id}.*")
+                      if path.is_file() and not path.name.startswith(".")]
+        if not candidates:
+            raise MotherModelEvaluationError(
+                "MOTHER_EVAL_SAMPLE_MISSING",
+                "评测素材不在当前项目批次内，无法作为评测输入", 404)
+        path = candidates[0]
+        payload = path.read_bytes()
+        try:
+            from PIL import Image
+            import io as _io
+
+            with Image.open(_io.BytesIO(payload)) as image:
+                width, height = image.size
+                fmt = str(image.format or "").lower()
+        except Exception as error:  # noqa: BLE001 - an undecodable file is invalid
+            raise MotherModelEvaluationError(
+                "MOTHER_EVAL_SAMPLE_IDENTITY_INVALID", "评测素材无法解码") from error
+        return {
+            "sample_id": str(sample_id),
+            "dataset_id": str(dataset_id),
+            "filename": str(path.name),
+            "storage_ref": path.relative_to(Path(project_dir)).as_posix(),
+            "sha256": hashlib.sha256(payload).hexdigest(),
+            "size_bytes": len(payload),
+            "width": int(width),
+            "height": int(height),
+            "content_type": f"image/{fmt}" if fmt else "",
         }
 
     def sample_file(self, project_dir: str | Path, sample: Mapping[str, Any]) -> Path:

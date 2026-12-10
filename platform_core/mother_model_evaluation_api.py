@@ -31,6 +31,7 @@ from .mother_model_evaluation_store import (
     dataset_root,
     new_identifier,
     store_path,
+    utc_now,
 )
 from .mother_model_evaluation_tasks import (
     CAPABILITY,
@@ -221,20 +222,105 @@ def create_mother_model_evaluation_router(
         except MotherModelEvaluationError as error:
             raise _error(error) from error
 
+
+    def _load_plan(artifacts, task_id: str, row: Mapping[str, Any]):
+        try:
+            plan = artifacts.read_json(task_id, PLAN_REF, default=None)
+        except Exception:  # noqa: BLE001 - an unreadable plan is simply absent
+            return None
+        if isinstance(plan, dict) and str(plan.get("plan_digest") or "") == str(
+                row.get("plan_digest") or ""):
+            return plan
+        return None
+
+    def _run_for(row: Mapping[str, Any], runs, catalogue):
+        asset_id = str(row.get("asset_id") or "")
+        imgsz = int((row.get("params") or {}).get("imgsz") or 0)
+        return next(item for item in runs
+                    if item["asset_id"] == asset_id
+                    and int(item["params"]["imgsz"]) == imgsz)
+
+    def _request_digest(project_id: str, operator: str, data: dict[str, Any],
+                        *, samples, runs, mode: str, categories) -> str:
+        """Stable identity of one normalized creation request."""
+        import hashlib as _hashlib
+        import json as _json
+
+        payload = {
+            "project_id": str(project_id),
+            "operator": str(operator),
+            "idempotency_key": str(data.get("idempotency_key") or ""),
+            "mode": str(mode),
+            "categories": [str(code) for code in categories],
+            "dataset_id": str(data.get("dataset_id") or ""),
+            "samples": [[row["sample_id"], row["sha256"], int(row["size_bytes"]),
+                         int(row["width"]), int(row["height"])] for row in samples],
+            "runs": [[row["asset_id"], int(row["params"]["imgsz"]),
+                      row["sha256"], int(row["size_bytes"])] for row in runs],
+        }
+        return _hashlib.sha256(_json.dumps(
+            payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"),
+        ).encode("utf-8")).hexdigest()
+
+    def _deterministic_id(prefix: str, seed: str) -> str:
+        import hashlib as _hashlib
+
+        return prefix + _hashlib.sha256(seed.encode("utf-8")).hexdigest()[:24]
+
+    def _ensure_run_task(repository, artifacts, *, project_id: str, task_id: str,
+                         plan: Mapping[str, Any], batch_id: str) -> bool:
+        """Create the task only if it does not exist; returns True when created."""
+        created = False
+        if repository.get(task_id) is None:
+            identity = PayloadPublicationIdentity(
+                task_id=task_id, project_id=project_id,
+                kind=TaskKind.MOTHER_MODEL_EVALUATION.value, phase="create",
+                expected_ref="", expected_parent_attempt=0,
+                intent={"batch_id": batch_id, "plan_digest": plan["plan_digest"],
+                        "asset_id": plan["model"]["asset_id"],
+                        "imgsz": int(plan["params"]["imgsz"])},
+            )
+            published = artifacts.prepare_payload_publication(identity, plan)
+            repository.create(
+                TaskRecord.new(task_id, project_id,
+                               TaskKind.MOTHER_MODEL_EVALUATION,
+                               published.version.payload_ref, RESOURCE_KEY,
+                               required_capabilities=(CAPABILITY,)),
+                artifacts=artifacts)
+            created = True
+        artifacts.atomic_write_json(task_id, PLAN_REF, plan)
+        return created
+
     def _create_batch(project_id: str, data: dict[str, Any],
                       owner: MotherModelEvaluationStore, request: Request):
         # Reusing a history batch copies its frozen sample identity; the caller
         # still gets a brand new batch and new task identities.
         reuse_id = str(data.get("reuse_of_batch_id") or "").strip()
-        source_samples = []
         if reuse_id and not data.get("samples"):
             previous = owner.get_batch(reuse_id)
             if previous is None:
                 raise MotherModelEvaluationError(
                     "MOTHER_EVAL_BATCH_NOT_FOUND", "要复用的历史评测批次不存在", 404)
-            source_samples = [dict(row) for row in previous.get("samples") or ()]
-            data = {**data, "samples": source_samples}
+            data = {**data, "samples": [dict(row) for row in previous.get("samples") or ()]}
         samples = normalize_samples(data.get("samples") or ())
+        # Every sample is re-resolved from the project's own isolated dataset: the
+        # client only selects, it never defines the bytes or the dimensions.
+        resolved: list[dict[str, Any]] = []
+        for row in samples:
+            truth = owner.resolve_sample(
+                project_dir(project_id),
+                dataset_id=str(row.get("dataset_id") or data.get("dataset_id") or ""),
+                sample_id=str(row["sample_id"]))
+            if (truth["sha256"] != row["sha256"]
+                    or int(truth["size_bytes"]) != int(row["size_bytes"])
+                    or int(truth["width"]) != int(row["width"])
+                    or int(truth["height"]) != int(row["height"])):
+                raise MotherModelEvaluationError(
+                    "MOTHER_EVAL_SAMPLE_IDENTITY_MISMATCH",
+                    "评测素材实际内容或尺寸与提交信息不一致，请重新选择", 409)
+            resolved.append({**truth, "dataset_id": str(row.get("dataset_id")
+                                                       or truth["dataset_id"])})
+        samples = normalize_samples(resolved)
         catalogue = {str(row["asset_id"]): row for row in eligible_models(project_id)}
         categories = [str(code) for code in (data.get("categories") or ())]
         runs = normalize_runs(data.get("runs") or (), eligible_models=catalogue,
@@ -243,37 +329,64 @@ def create_mother_model_evaluation_router(
         if mode not in (MODE_REVIEW, MODE_METRICS):
             raise MotherModelEvaluationError(
                 "MOTHER_EVAL_MODE_INVALID", "评测方式无效")
-        batch_id = new_identifier("mmeval")
-        batch_name = str(data.get("name") or "").strip() or "母模型评测"
         operator = _operator(request)
-        dataset_id = str(data.get("dataset_id") or "")
+        request_digest = _request_digest(project_id, operator, data, samples=samples,
+                                         runs=runs, mode=mode, categories=categories)
+        # An explicit idempotency key binds one key to exactly one normalized
+        # request: the same key with a different payload is a conflict, never a
+        # silent second batch.
+        idempotency_key = str(data.get("idempotency_key") or "").strip()
+        if idempotency_key:
+            keyed = owner.find_by_idempotency_key(idempotency_key)
+            if keyed is not None and str(keyed.get("request_digest") or "") != request_digest:
+                raise MotherModelEvaluationError(
+                    "MOTHER_EVAL_IDEMPOTENCY_CONFLICT",
+                    "同一幂等键已经对应另一份评测请求", 409)
+        batch_id = _deterministic_id("mmeval_", request_digest + project_id)
         repository = shared_task_repository()
         artifacts = shared_task_artifacts()
+
+        # 1. A replay of the same normalized request resumes the same batch instead
+        #    of creating a second set of runs.
+        existing = owner.get_batch(batch_id)
+        if existing is not None:
+            if str(existing.get("request_digest") or "") != request_digest:
+                raise MotherModelEvaluationError(
+                    "MOTHER_EVAL_IDEMPOTENCY_CONFLICT",
+                    "同一幂等键已经对应另一份评测请求", 409)
+            resumed: list[dict[str, Any]] = []
+            for row in existing.get("runs") or ():
+                if repository.get(str(row["task_id"])) is None:
+                    plan = _load_plan(artifacts, str(row["task_id"]), row)
+                    if plan is None:
+                        # The intent was persisted but the plan artifact was never
+                        # written: rebuild the same immutable plan and publish it.
+                        plan = freeze_run_plan(
+                            batch_id=batch_id, project_id=project_id,
+                            run=_run_for(row, runs, catalogue),
+                            samples=samples, categories=categories, mode=mode,
+                            dataset_id=str(existing.get("dataset_id") or ""),
+                            operator=operator)
+                    _ensure_run_task(repository, artifacts, project_id=project_id,
+                                     task_id=str(row["task_id"]), plan=plan,
+                                     batch_id=batch_id)
+                    resumed.append({"task_id": str(row["task_id"])})
+            return {"ok": True, "batch": reconcile(owner.get_batch(batch_id) or existing),
+                    "tasks": resumed, "replayed": True}
+
+        # 2. Persist the creation intent (with deterministic identities) before any
+        #    task exists, so an interrupted creation is always recoverable.
+        batch_name = str(data.get("name") or "").strip() or "母模型评测"
+        dataset_id = str(data.get("dataset_id") or "")
+        plans: list[dict[str, Any]] = []
         run_rows: list[dict[str, Any]] = []
-        created: list[dict[str, Any]] = []
         for run in runs:
-            task_id = new_identifier("mmret")
-            plan = freeze_run_plan(batch_id=batch_id, project_id=project_id,
-                                   run=run, samples=samples, categories=categories,
-                                   mode=mode, dataset_id=dataset_id, operator=operator)
-            existing = repository.get(task_id)
-            if existing is None:
-                identity = PayloadPublicationIdentity(
-                    task_id=task_id, project_id=project_id,
-                    kind=TaskKind.MOTHER_MODEL_EVALUATION.value, phase="create",
-                    expected_ref="", expected_parent_attempt=0,
-                    intent={"batch_id": batch_id, "plan_digest": plan["plan_digest"],
-                            "asset_id": run["asset_id"],
-                            "imgsz": int(run["params"]["imgsz"])},
-                )
-                published = artifacts.prepare_payload_publication(identity, plan)
-                repository.create(
-                    TaskRecord.new(task_id, project_id,
-                                   TaskKind.MOTHER_MODEL_EVALUATION,
-                                   published.version.payload_ref, RESOURCE_KEY,
-                                   required_capabilities=(CAPABILITY,)),
-                    artifacts=artifacts)
-            artifacts.atomic_write_json(task_id, PLAN_REF, plan)
+            task_id = _deterministic_id(
+                "mmret_", f"{batch_id}|{run['asset_id']}|{int(run['params']['imgsz'])}")
+            plan = freeze_run_plan(batch_id=batch_id, project_id=project_id, run=run,
+                                   samples=samples, categories=categories, mode=mode,
+                                   dataset_id=dataset_id, operator=operator)
+            plans.append(plan)
             run_rows.append({
                 "run_id": task_id,
                 "task_id": task_id,
@@ -286,7 +399,6 @@ def create_mother_model_evaluation_router(
                 "result_digest": "",
                 "category_mapping": dict(run["category_mapping"]),
             })
-            created.append({"task_id": task_id, "plan_digest": plan["plan_digest"]})
         record = {
             "batch_id": batch_id,
             "project_id": project_id,
@@ -298,12 +410,26 @@ def create_mother_model_evaluation_router(
             "samples": [dict(row) for row in samples],
             "runs": run_rows,
             "operator": operator,
-            "status": "pending",
+            "status": "creating",
+            "state": "creating",
+            "request_digest": request_digest,
+            "idempotency_key": str(data.get("idempotency_key") or ""),
             "reviews": {},
             "reviewed_sample_count": 0,
         }
-        stored = owner.create_batch(record)
-        return {"ok": True, "batch": reconcile(stored), "tasks": created}
+        owner.create_batch(record)
+        # 3. Publish each run task; the batch is accepted only after all exist.
+        created: list[dict[str, Any]] = []
+        for row, plan in zip(run_rows, plans):
+            _ensure_run_task(repository, artifacts, project_id=project_id,
+                             task_id=str(row["task_id"]), plan=plan,
+                             batch_id=batch_id)
+            created.append({"task_id": str(row["task_id"]),
+                            "plan_digest": plan["plan_digest"]})
+        owner.update_batch(batch_id, lambda stored: stored.update(
+            {"state": "accepted", "status": "pending"}))
+        return {"ok": True, "batch": reconcile(owner.get_batch(batch_id) or record),
+                "tasks": created, "replayed": False}
 
     # -- reads ------------------------------------------------------------
     @router.get(prefix)
@@ -446,23 +572,12 @@ def create_mother_model_evaluation_router(
         return {"ok": True, "ground_truth": updated["ground_truth"],
                 "gt_annotated_count": updated["batch"].get("gt_annotated_count", 0)}
 
-    @router.get(f"{prefix}/{{batch_id}}/runs/{{run_id}}/metrics")
-    def run_metrics(project_id: str, batch_id: str, run_id: str,
-                    confidence: float = Query(default=0.25, gt=0.0, lt=1.0)):
+    def _evaluate_run(batch: Mapping[str, Any], run: Mapping[str, Any],
+                      annotated: Mapping[str, Mapping[str, Any]],
+                      *, confidence: float, categories: Sequence[str]) -> dict[str, Any]:
+        """Evaluate one run against the frozen GT snapshot and its own result shards."""
         from .mother_model_evaluation_metrics import evaluate_categories
 
-        batch = batch_or_404(project_id, batch_id)
-        run = next((row for row in batch.get("runs") or ()
-                    if str(row.get("run_id")) == str(run_id)), None)
-        if run is None:
-            raise _refuse("MOTHER_EVAL_RUN_NOT_FOUND", "评测运行不存在", 404)
-        truth = store(project_id).ground_truth_for(batch_id)
-        annotated = {key: row for key, row in truth.items()
-                     if str(row.get("state")) != "unannotated"}
-        if not annotated:
-            raise _refuse(
-                "MOTHER_EVAL_GT_REQUIRED",
-                "还没有可用的独立 GT（已标注或已确认空目标），无法计算正式指标", 409)
         mapping = {int(item["source_class_id"]): str(item["category"])
                    for item in (run.get("category_mapping") or {}).get("mapping") or ()
                    if item.get("source_class_id") is not None}
@@ -480,16 +595,16 @@ def create_mother_model_evaluation_router(
             page += 1
         samples: list[dict[str, Any]] = []
         failed = 0
+        succeeded_ids: list[str] = []
         for row in rows:
             sample_id = str(row.get("sample_id") or "")
             if str(row.get("status")) != "succeeded":
                 failed += 1
                 continue
+            succeeded_ids.append(sample_id)
             if sample_id not in annotated:
                 continue
             gt = annotated[sample_id]
-            categories = complete_range = bool(
-                (batch.get("mode") == "metrics") or True)
             samples.append({
                 "sample_id": sample_id,
                 "ground_truth": [
@@ -502,22 +617,169 @@ def create_mother_model_evaluation_router(
                     for box in (row.get("detections") or ())
                     if int(box.get("class_id", -1)) in mapping],
             })
-        if not samples:
-            raise _refuse(
-                "MOTHER_EVAL_GT_REQUIRED",
-                "本次运行没有同时具备 GT 与成功推理的样本，无法计算指标", 409)
-        report = evaluate_categories(
-            samples, categories=[str(code) for code in (batch.get("categories") or ())],
-            confidence=confidence)
+        report = evaluate_categories(samples, categories=categories,
+                                     confidence=confidence)
         report["coverage"] = {
             "evaluated_samples": len(samples),
+            "successful_samples": len(succeeded_ids),
             "failed_samples": failed,
-            "excluded_unannotated": len(batch.get("samples") or ()) - len(annotated),
-            "category_scope": "full_evaluation_categories",
-            "unmapped_model_classes": "excluded_from_detection_scope",
-            "complete_range": complete_range,
+            "frozen_samples": int(batch.get("sample_count") or 0),
+            "excluded_unannotated": int(batch.get("sample_count") or 0) - len(annotated),
+            "supported_categories": sorted(
+                str(item["category"])
+                for item in (run.get("category_mapping") or {}).get("mapping") or ()),
         }
-        return {"ok": True, "run_id": run_id, "metrics": report}
+        report["run"] = {"run_id": str(run.get("run_id")),
+                         "label": str(run.get("label") or ""),
+                         "imgsz": int((run.get("params") or {}).get("imgsz") or 0)}
+        report["evaluated_sample_ids"] = sorted(sample_id for sample_id in
+                                                {row["sample_id"] for row in samples})
+        return report
+
+    def _evaluation_scope(batch: Mapping[str, Any], range_value: str) -> dict[str, Any]:
+        """The formal comparison scope: full target set or the models' common set."""
+        runs = list(batch.get("runs") or ())
+        target = [str(code) for code in (batch.get("categories") or ())]
+        supported = [
+            {str(item["category"])
+             for item in (run.get("category_mapping") or {}).get("mapping") or ()}
+            for run in runs
+        ]
+        if str(range_value) == "common":
+            if not supported:
+                raise _refuse("MOTHER_EVAL_RUN_REQUIRED", "评测批次还没有运行组合", 409)
+            categories = sorted(set.intersection(*supported))
+            if not categories:
+                raise _refuse(
+                    "MOTHER_EVAL_COMMON_CATEGORY_EMPTY",
+                    "所选模型没有共同支持的评测类别，无法进行共同范围比较", 409)
+            return {"range": "common", "categories": categories,
+                    "excluded_categories": sorted(set(target) - set(categories)),
+                    "reason": "只有各模型共同支持的类别参与比较"}
+        return {"range": "full", "categories": target,
+                "excluded_categories": [],
+                "reason": "完整目标类别范围；不支持某类别的模型在该类别上计为漏检"}
+
+    def _snapshot_digest(value: Any) -> str:
+        import hashlib as _hashlib
+        import json as _json
+
+        return _hashlib.sha256(_json.dumps(
+            value, ensure_ascii=False, sort_keys=True, default=str,
+        ).encode("utf-8")).hexdigest()
+
+    def _annotated_truth(project_id: str, batch_id: str) -> dict[str, dict[str, Any]]:
+        truth = store(project_id).ground_truth_for(batch_id)
+        return {key: row for key, row in truth.items()
+                if str(row.get("state")) != "unannotated"}
+
+    @router.get(f"{prefix}/{{batch_id}}/runs/{{run_id}}/metrics")
+    def run_metrics(project_id: str, batch_id: str, run_id: str,
+                    confidence: float = Query(default=0.25, gt=0.0, lt=1.0),
+                    range: str = Query(default="full", alias="range")):
+        """Live preview only; a formal report must be created explicitly."""
+        batch = batch_or_404(project_id, batch_id)
+        run = next((row for row in batch.get("runs") or ()
+                    if str(row.get("run_id")) == str(run_id)), None)
+        if run is None:
+            raise _refuse("MOTHER_EVAL_RUN_NOT_FOUND", "评测运行不存在", 404)
+        annotated = _annotated_truth(project_id, batch_id)
+        if not annotated:
+            raise _refuse(
+                "MOTHER_EVAL_GT_REQUIRED",
+                "还没有可用的独立 GT（已标注或已确认空目标），无法计算正式指标", 409)
+        scope = _evaluation_scope(batch, range)
+        report = _evaluate_run(batch, run, annotated, confidence=confidence,
+                               categories=scope["categories"])
+        report["comparison"] = scope
+        report["frozen"] = False
+        return {"ok": True, "run_id": run_id, "metrics": report,
+                "note": "实时预览；正式报告请创建指标报告并冻结 GT Revision"}
+
+    @router.post(f"{prefix}/{{batch_id}}/metric-reports")
+    def create_metric_report(project_id: str, batch_id: str,
+                             payload: Mapping[str, Any], request: Request):
+        """Freeze the GT snapshot, the prediction identities and the protocol."""
+        batch = batch_or_404(project_id, batch_id)
+        data = dict(payload or {})
+        annotated = _annotated_truth(project_id, batch_id)
+        if not annotated:
+            raise _refuse("MOTHER_EVAL_GT_REQUIRED",
+                          "还没有可用的独立 GT，无法生成正式指标报告", 409)
+        scope = _evaluation_scope(batch, str(data.get("range") or "full"))
+        confidence = float(data.get("confidence") or 0.25)
+        run_ids = [str(value) for value in (data.get("run_ids") or ())]
+        runs = [row for row in batch.get("runs") or ()
+                if not run_ids or str(row.get("run_id")) in run_ids]
+        if not runs:
+            raise _refuse("MOTHER_EVAL_RUN_REQUIRED", "请选择要生成报告的运行组合", 409)
+        reports = [_evaluate_run(batch, run, annotated, confidence=confidence,
+                                 categories=scope["categories"]) for run in runs]
+        common_ids = set.intersection(*[
+            set(report["evaluated_sample_ids"]) for report in reports
+        ]) if len(reports) > 1 else set(reports[0]["evaluated_sample_ids"])
+        for report in reports:
+            report["common_sample_count"] = len(common_ids)
+            report["compared_on_common_set"] = len(reports) > 1
+        gt_snapshot = {
+            sample_id: {"state": row.get("state"), "boxes": row.get("boxes"),
+                        "revision": row.get("revision")}
+            for sample_id, row in sorted(annotated.items())
+        }
+        identity = {
+            "batch_id": str(batch_id),
+            "plan_digests": sorted(str(row.get("plan_digest") or "") for row in runs),
+            "model_sha256": sorted(str(row.get("model_sha256") or "") for row in runs),
+            "run_ids": sorted(str(row.get("run_id")) for row in runs),
+            "range": scope["range"],
+            "categories": scope["categories"],
+            "working_confidence": confidence,
+            "gt_digest": _snapshot_digest(gt_snapshot),
+            "policy_version": reports[0]["policy_version"],
+        }
+        report_id = new_identifier("mmer")
+        record = {
+            "report_id": report_id,
+            "created_at": utc_now(),
+            "created_by": _operator(request),
+            "identity": identity,
+            "report_digest": _snapshot_digest(identity),
+            "scope": scope,
+            "runs": reports,
+            "gt_sample_count": len(gt_snapshot),
+        }
+
+        def mutate(stored: dict[str, Any]) -> None:
+            existing = dict(stored.get("metric_reports") or {})
+            existing[report_id] = record
+            stored["metric_reports"] = existing
+
+        owner = store(project_id)
+        owner.update_batch(batch_id, mutate)
+        return {"ok": True, "report": record}
+
+    @router.get(f"{prefix}/{{batch_id}}/metric-reports")
+    def list_metric_reports(project_id: str, batch_id: str):
+        batch = batch_or_404(project_id, batch_id)
+        reports = batch.get("metric_reports") or {}
+        items = sorted(
+            ({"report_id": row.get("report_id"), "created_at": row.get("created_at"),
+              "created_by": row.get("created_by"), "range": row.get("scope", {}).get("range"),
+              "categories": row.get("scope", {}).get("categories"),
+              "gt_sample_count": row.get("gt_sample_count"),
+              "report_digest": row.get("report_digest"),
+              "map50": [report.get("map50") for report in row.get("runs") or ()]}
+             for row in reports.values()),
+            key=lambda item: str(item.get("created_at") or ""), reverse=True)
+        return {"ok": True, "items": items, "total": len(items)}
+
+    @router.get(f"{prefix}/{{batch_id}}/metric-reports/{{report_id}}")
+    def get_metric_report(project_id: str, batch_id: str, report_id: str):
+        batch = batch_or_404(project_id, batch_id)
+        record = (batch.get("metric_reports") or {}).get(str(report_id))
+        if not record:
+            raise _refuse("MOTHER_EVAL_REPORT_NOT_FOUND", "指标报告不存在", 404)
+        return {"ok": True, "report": record}
 
     # -- cancellation -----------------------------------------------------
     @router.post(f"{prefix}/{{batch_id}}/cancel")
