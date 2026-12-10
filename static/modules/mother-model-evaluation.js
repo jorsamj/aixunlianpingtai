@@ -715,11 +715,21 @@ async function createEvaluation() {
   // no image is uploaded twice and no second batch is created.
   const operation = state.operation || (state.operation = {
     key: (globalThis.crypto?.randomUUID?.() || `op_${Date.now()}_${sequence}`),
+    projectId: projectId(),
     datasetId: `ds_${(globalThis.crypto?.randomUUID?.() || String(Date.now()))
       .replace(/-/g, '').slice(0, 16)}`,
     name: `母模型评测 ${new Date().toLocaleString()}`,
     uploads: [],
+    request: null,
   });
+  if (operation.projectId !== projectId()) {
+    // A different project may never reuse this operation's uploads or identity.
+    state.operation = null;
+    state.busy = false;
+    state.error = '项目已切换，请重新发起评测';
+    render();
+    return;
+  }
   try {
     if (!operation.uploads.length) {
       const form = new FormData();
@@ -735,14 +745,18 @@ async function createEvaluation() {
     if (operation.rejected?.length) {
       state.error = `${operation.rejected.length} 张图片未通过校验，已跳过`;
     }
-    const runs = [...state.selected].map(assetId => ({
-      asset_id: assetId, imgsz: Number(state.imgsz),
-      confidence: Number(state.confidence), iou: Number(state.iou)}));
+    // The first attempt freezes the complete request; a replay sends it verbatim.
+    if (!operation.request) {
+      const runs = [...state.selected].map(assetId => ({
+        asset_id: assetId, imgsz: Number(state.imgsz),
+        confidence: Number(state.confidence), iou: Number(state.iou)}));
+      operation.request = {name: operation.name, idempotency_key: operation.key,
+        dataset_id: operation.datasetId, samples,
+        categories: labels(), runs};
+    }
     const created = await api(API(projectId(), ''), {
       method: 'POST',
-      body: JSON.stringify({name: operation.name,
-        idempotency_key: operation.key, dataset_id: operation.datasetId,
-        samples, categories: labels(), runs}),
+      body: JSON.stringify(operation.request),
     });
     state.files = [];
     state.operation = null;
@@ -877,23 +891,26 @@ async function onClick(event) {
   }
   const run = target.closest('[data-mmeval-run]');
   if (run) {
-    const current = state.samples[state.sampleIndex];
+    const wanted = state.samples[state.sampleIndex]?.sample_id || '';
     state.runId = run.dataset.mmevalRun;
-    state.sampleIndex = 0;
-    state.samples = [];
-    state.samplePage = 1;
     state.viewThreshold = null;
+    state.samples = [];
+    state.sampleIndex = 0;
     render();
+    // Keep the current page so an image on page 2 or 3 is still found, and verify the
+    // identity instead of silently showing a different picture.
     await loadSamples();
-    if (current) {
-      // Stay on the same image when comparing models.
-      const index = state.samples.findIndex(row => row.sample_id === current.sample_id);
-      if (index >= 0) {
-        state.sampleIndex = index;
-        loadGtForSample();
-        render();
-      }
+    let index = wanted
+      ? state.samples.findIndex(row => row.sample_id === wanted) : -1;
+    if (index < 0 && wanted && (state.samplePage || 1) > 1) {
+      state.samplePage = 1;
+      await loadSamples();
+      index = state.samples.findIndex(row => row.sample_id === wanted);
     }
+    state.sampleIndex = index >= 0 ? index : 0;
+    state.sampleMatched = index >= 0;
+    loadGtForSample();
+    render();
     return;
   }
   if (target.closest('[data-mmeval-create]')) { await createEvaluation(); return; }
@@ -1023,6 +1040,7 @@ function onPointerUp() {
 function onChange(event) {
   const target = event.target;
   if (target.matches('[data-mmeval-files]')) {
+    state.operation = null;
     state.files = Array.from(target.files || []);
     const count = root?.querySelector?.('[data-mmeval-file-count]');
     if (count) count.textContent = state.files.length ? `已选择 ${state.files.length} 张` : '未选择图片';
