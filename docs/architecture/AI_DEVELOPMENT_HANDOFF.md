@@ -1,5 +1,9 @@
 # AI 开发接续入口
 
+## Vue 全量迁移
+
+接续本专项时先读 [Vue 全量迁移主文档](VUE_FULL_MIGRATION_MASTER.md)。其中维护实施状态、R21 索引、验收证据和下一批任务。全平台需求继续由 [产品需求与当前状态](PRODUCT_REQUIREMENTS_AND_CURRENT_STATE.md) 管理。
+
 ## 2026-12-10 · Sophon BM1688 数值与模拟器
 
 - Legacy 转换日志可为有正式回执的补充候选提交 3 至 6 张独立诊断图。现有数值验证上传入口以 promote_sophon=true 创建同一个 MODEL_CONVERSION Owner 的新任务，重新核验候选、合成输入与真实图片后封存推广证据。原始 TOP 官方失败与 0.99,0.99 保留，硬件状态仍待现场证据。

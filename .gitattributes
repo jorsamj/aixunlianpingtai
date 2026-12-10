@@ -7,3 +7,6 @@ static/vendor/material-presentation/** -text -whitespace
 
 # Vue production scope IDs hash SFC bytes; keep local and CI builds reproducible.
 frontend/src/**/*.vue text eol=lf
+
+# R21 source attachments retain their original bytes.
+docs/archive/*R21*.md -text -whitespace

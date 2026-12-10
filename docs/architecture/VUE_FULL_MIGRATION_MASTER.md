@@ -1,0 +1,114 @@
+# 畅联云算法训练平台｜Vue 全量迁移
+
+## 当前状态
+
+| 项目 | 当前证据 |
+|---|---|
+| 唯一开发分支 | `feature/external-algorithm-publishing` |
+| 最近核验的起始远端 SHA | `599a2c26927591f768e8422411ea355c1ca71bee` |
+| 稳定基线 | `main` at `6de2c129faa09738366dcd36f6ae0506225b3440`，VERSION `42.24.592`，PR #18 按启动指令保留 Draft 与现有目标 |
+| 已完成批次 / 在研 | 尚无满足整批退出门的批次。VUE-00 与 VUE-01 在研 |
+| 已确认 CI 失败 | 本轮尚无已核验失败。历史 CI 证据仅适用于所列 SHA |
+| 业务与视觉阻断 | 独立 SPA 仍有 Legacy 兼容入口。三端同夹具截图、逐动作正式回执和视觉基准尚未取得 |
+| 下一批 | 复核 R20 的会话与回执风险，随后按 VUE-02 核对母模型与训练创建的正式来源及 TransferPlan 接线 |
+| 已确认延期 | MLIR 单独续转。母模型评测报告、正式 GT、复核、重试四项的历史关闭需核对现行合同，开放以正式 Owner 及授权为准 |
+| 待裁决 | 正式默认入口切换、生产发布与现场验证单独授权 |
+
+## 产品目标与资料归属
+
+畅联云面向工业视觉算法团队，覆盖素材、标注、训练、评测、转换和模型交付。独立 Vue SPA `/app/` 最终应能完整承接所有正式业务及深链接。Legacy `/` 是迁移基准与回退入口，Legacy 内嵌 Vue 还需独立验证宿主挂载、卸载、状态与样式。原生业务使用 Vue Router、Pinia、Element Plus 和现有正式 API，不以 iframe、Legacy DOM、整包旧脚本、跳转或 mock 作为全量交付。待 E1–E8 和人工验收通过后准备可逆切换，生产发布、合并与回退执行遵守单独授权。
+
+本文件是 Vue 专项的唯一实时进度台账。[产品需求与当前状态](PRODUCT_REQUIREMENTS_AND_CURRENT_STATE.md) 管理全平台需求，[既有功能保留](EXISTING_FEATURE_PRESERVATION.md) 记录入口差异，[既有 Vue 台账](VUE_PRODUCT_LEDGER_20261129.md) 与 [M0 功能/API 矩阵](VUE_M0_FUNCTION_API_MATRIX_20261118.md) 提供历史定位。
+
+- [R21 累计独立审计原件](../archive/VUE_UI_UX_全量独立审计总报告_R21.md)。首标题为 R16，R21 在 3857–4503 行。SHA256 `3974EE9D21F8F99BB3F2382C1D4AE68C840CE31152D190A8E4FC415F9DE5FC74`。
+- [R21 实施总指令原件](../archive/CODEX_VUE_FULL_MIGRATION_R21_正式实施总指令.md)。归档文件名将下载名中的百分号编码还原为中文。SHA256 `3258D020A32B0C73FED96C82DA435867F5298FCFE9C82744DF56FCF246E90BCB`。其中新建 Vue 分支及新 PR 的安排已被最新启动要求覆盖。所有专项提交放在长期开发分支。
+
+## 正式需求与安全红线
+
+- 保留菜单名、顺序、角色与动作路径。算法库保持卡片，素材库保留正式人工标注，AI 审核保留三栏与批量正式 GT 入库。覆盖新增、编辑、删除、审核、取消、导出、隐藏入口、快捷键、权限、网络失败、部分成功、未知回执与刷新恢复。
+- 按 R21 G01–G24、C01–C36、OF01–OF20、UX01–UX12、V01–V12 实施和验收。使用明晰的视觉层级、密集但可读的表格、图片操作优先的专业工作台、有限毛玻璃及统一浮层。覆盖常见桌面、窄窗、长内容、高缩放、键盘、焦点、对比度、减少动态效果、加载与真实错误。
+- 保持项目、账号与 provider、权限、版本、任务和操作身份。读请求使用既有取消与 scope，写请求冻结确认范围与身份，未知时查询原回执。使用原 API、HTTP/业务错误码、幂等和服务端权威读回。不得持久化凭据。
+- 仅正式 AnnotationRepository 写 GT，候选、预测、草稿、已确认负样本和未标注分开。保持 CandidateStore、草稿与审核 CAS、批量回执及引用保护。冻结 SEL 跨页集合与 PREPARE 消费一致。公共负样本池仅 Train，历史 Train 终身禁止进入同算法独立 Test，含 SHA 别名，冻结 Test 不回流。保留退役与真实素材/存储字节保护。
+- 首训使用合格公共母模型或合法算法专属 PT，已有版本继承合法正式指针。保留模型 SHA、类别原始 ID、输出名、TransferPlan、实际初始化回执、参数默认值、Train/Val/Test 分离及首次纯负样本限制。任务安全仍由现有 Repo/Scheduler/Agent/Supervisor/Worker 的 attempt、lease、fencing、CAS、可信停止和不可变 Payload 负责。
+- SQLite 为正式业务 Owner，PG 仅既有读取投影。转换复用正式 Manifest、Artifact、输入输出绑定、补充验证、ONNX/BModel 续验、真实图片晋升、OSS 与新畅联回执。编译、数值、检测、质量准入、硬件与交付各自举证，缺少硬件证据保持 FIELD_PENDING。
+
+## 设计系统与决策
+
+实际 token 取自 `frontend/src/styles/workspace-tokens.css`，Element Plus 映射与 `workspace-controls.css` 同步使用。既有 [前端设计规范](../FRONTEND_DESIGN_SYSTEM.md) 提供组件语义参考，数值以实际源文件为准。
+
+| 范围 | 基线与决策 |
+|---|---|
+| 色彩与字体 | 页面 #F6F7FA，白色面板，边线 #DEE4ED，正文 #172033，辅助 #596579，主色 #2563EB。成功、警告、错误配文字。Inter / 微软雅黑 / Noto Sans CJK SC / 系统回退，12/14/21px 基线，行高 1.5 |
+| 布局与留白 | 4px 步长，16–24px 页边距，8px 控件/面板圆角、16px 弹层圆角、34px 控件、16px 图标。训练分步、表格工具栏对齐，三栏只在专业操作所需处使用，各区根据内容定高 |
+| 毛玻璃与动效 | 既有 92% 白色与 4px blur 令牌用于浮层，下方正文、图片、画布保持清晰。需验实色回退。140/200ms 与 reduced-motion，控件状态变化优先 |
+| 公共控件及浮层 | Element Plus 与既有共享组件。下拉支持搜索、长项、禁用原因、键盘、定位与回焦。弹窗与抽屉遵循任务上下文，顶部和底部稳定，正文局部滚动，Escape 作用于顶层，提交未知时保留身份 |
+| 表格、图库和工作台 | 紧凑表格与局部横滚，重要值可复制。图库懒加载、稳定分页和跨页选择。Annotorious/Panzoom 复用同一坐标与快捷键，AI 审核分开候选/预测/GT，图表复用 ECharts |
+| 响应式与可访问性 | 1366×768、1440×900、1920×1080 及 R21 视口与缩放矩阵。长中文、文件名、SHA、嵌套弹层不得遮住操作。焦点可见、回焦、语义标签、实际背景对比、320px 常规内容可重排，二维工作台局部滚动 |
+| 视觉基准 | 现有 token 与历史截图用于定位。当前 SHA 上的同夹具 Legacy/SPA/Embedded 基准待录入，每幅图关联入口、窗口、DPR、状态和 CI Artifact |
+
+## G01–G24 迁移矩阵
+
+SPA 路由基于 `frontend/src/app/main.ts`，表内省略 `/app/#/projects/:projectId`。Legacy 列为产品入口，子动作和 Embedded 仍须逐项验真。以下为起始 SHA 的发现索引，默认迁移 PARTIAL、UI/UX 与测试待验证、实现 SHA 待逐动作记录。API/Owner 列用于定位正式模块，具体动词、权限及回执应在该动作验收时登记。
+
+| 域与审计证据 | Legacy 入口 | SPA 当前入口 | API / Owner | 差异或下一项 |
+|---|---|---|---|---|
+| G01 · R20 H/S | 登录、项目、主导航 | 工作区壳与项目路由 | `/api/auth/session`、`/api/projects`、会话 Owner | 非 JSON 响应、账号切换、撤权及错误恢复 |
+| G02 · R10 SA / R17 | 总览、质量中心 | `/overview`、`/quality` | v53 快照、任务摘要、素材质量 | 智能审计及指标钻取 |
+| G03 · R10 LC | 算法库 | `/algorithms` | v12 Algorithm Catalog | 各版本治理与正式回执 |
+| G04 · R13 M/D/E、R16 | 训练环境、母模型管理 | `/nodes/environments` | 母模型资产、安全校验、安装任务 | 原始类、公共资格重核、64/65 及扫描确认 |
+| G05 · R16 E、R19 | 母模型评测 | 路由表无独立母模型评测 | 母模型评测任务与冻结图片 | 原生工作台及四项关闭状态 |
+| G06 · R12、R17 | 素材库 | `/materials` | Materials、MaterialLibrary、SEL | 跨页排除/恢复、精确集合及删除回执 |
+| G07 · R14 N、R15 N | 公共负样本池 | `/materials/negative-pool` | v61/公共池及 GT 转入事务 | 确认范围、GT revision 与部分回执 |
+| G08 · R10 Z | 上传、ZIP 导入 | `/materials/upload`、`/materials/zip`、`/materials/tasks` | Uppy、ZipImportRuntime | 标签映射、混合导入与稍后处理 |
+| G09 · R11 VD | 视频切帧 | `/video-tasks` | v33 切帧/暂存任务 | 三种模式、暂存归集及恢复 |
+| G10 · R12、R17 | 素材库人工标注 | `/materials/annotate` | AnnotationRepository、Annotorious | 快捷键、图层、草稿与正式 GT |
+| G11 · R10 A | 自动标注创建 | `/ai/create` | AI 预标注与冻结素材选择 | 参考图、模型 Prompt、回执 |
+| G12 · R10 CL、R19 | AI 任务、审核、清洗 | `/ai/tasks`、`/ai/tasks/:taskId/review`、`/ai/cleaning` | CandidateStore、v60 审核、正式 GT | 歧义转移、真实批量核验 |
+| G13 · R11 AM、R20 F | AI 辅助配置 | `/ai-configuration` | v35、SecretStore、Prompt | 未知保存、坐标诊断与账号隔离 |
+| G14 · R11 LG | 标签管理 | `/labels` | 标签目录、引用审计与 GT 修复 | 批量影响范围及修复回执 |
+| G15 · R12–R16、R19 | 训练创建 | `/training/create`、`/training-presets` | TrainReq、SEL、TransferPlan、训练预设 | 高级类别、布局、初始化与待确认回执 |
+| G16 · R14 H、R16 H | 迭代训练、历史 Train | `/training/create` 及算法版本入口 | 正式版本、Train Snapshot、PREPARE | 快照精确成员与来源隔离 |
+| G17 · R12、R17 | 训练任务 | `/training/tasks` | TaskRepository、状态与任务摘要 | 有界历史、ETA、初始化回执与暂停恢复 |
+| G18 · R12、R17 | 训练与版本报告 | `/training/reports/:jobId`、版本 `/report` | 报告、Artifact、评测读模型 | Val/Test 与 best/final 分离、缺失状态 |
+| G19 · R9、R17 | 算法评测、场景实测 | `/scenario-validation`、报告内评测 | 部署场景实测、独立评测 Owner | 正式冻结 Test、比较及跨页浏览 |
+| G20 · R15 H、R16 H | 在线反馈、难样本 | 场景实测和训练入口关联，动作待核 | v64 困难样本、在线反馈 Owner | 来源版本、部分采纳及独立 Test 隔离 |
+| G21 · R16 H、R20 C | 转换创建、历史、验证与交付 | `/conversions/new`、`/conversions/:jobId`、版本转换/交付 | v39、MODEL_CONVERSION、Manifest、Artifact | BM1688 续验、诊断图片晋升、硬件分离 |
+| G22 · R9、R20 P | 畅联云数据、平台对接、迁移 | `/changlian-data`、`/external-publish`、`/platform-integration`、`/migration-center` | v63/v64 对接、发布、迁移 | 原提交回执、对账及字典映射 |
+| G23 · R9、R20 F | 存储管理 | `/storage` | v61 Storage Sources | 扫描/导入、未知凭据写入与安全删除 |
+| G24 · R9、R17 | 算力与节点、转换环境 | `/nodes`、`/nodes/environments`、`/conversion-environment` | v63 Service Nodes、v39 环境及厂商芯片字典 | 安装、心跳、离线及未知状态 |
+
+## R21 整改与验收记录
+
+保留历史 ID 与固定 SHA。记录分类为已修复、当前仍存在、已部分整改、待验证风险、历史结论已失效、产品设计建议、明确延期、待用户确认。新增动作记录使用 `域.页面.区域.动作.入口`，登记路由/控件/权限、API/Owner、读回、实现 SHA、迁移/UI/UX/测试状态、截图与剩余项。
+
+| 记录 | 起始处置 | 证据或下一步 |
+|---|---|---|
+| R20-H01/H02/H03 · 3671–3675 | 当前仍存在 | `frontend/src/app/http.ts` 的 JSON 先解析、空响应及 detail 对象 |
+| R20-S01–S05、C01–C05、P01–P04、F01–F06 | 待逐项复核 | 确认本 SHA 的作用域和原回执，隔离环境注入异常 |
+| R13–R16 母模型与高级标签、R19 评测 | 已有部分整改证据，待逐项核对 | 参见研发接续入口与报告对应 SHA。Legacy 修复与 SPA 验收分别登记 |
+| R18 164 测试及 47 PNG、R19 历史 CI | 历史证据 | 清册、实际运行、mock 和当前运行分别登记 |
+| R21 G/C/OF/UX/V/E | 产品设计与验收要求 | 来源索引见原件 R21.1–R21.8。逐动作 DISCOVER → DESIGN → VERIFY |
+| MLIR 单独续转 | 明确延期 | ONNX / BModel 正式续验仍在 G21 范围 |
+
+## 开发批次
+
+| 批次 | 状态 | 实际进度与下一项 |
+|---|---|---|
+| VUE-00 设计及基线 | IN_PROGRESS | 原件归档、24 域起始矩阵、现有 token 及接续入口。补逐动作证据及同夹具三端视觉基准 |
+| VUE-01 公共基础设施 | IN_PROGRESS | 复现与修复共享 HTTP 解析。继续核对账号切换/写入回执及代表性业务纵切片 |
+| VUE-02 母模型与训练 | NOT_STARTED | 正式来源、TransferPlan、历史 Train、训练表单与初始化回执 |
+| VUE-03 素材与负样本 | NOT_STARTED | SEL、公开池、导入与视频正式回执 |
+| VUE-04 标注与 AI | NOT_STARTED | 三栏专业画布、正式 GT、审核、配置及标签 |
+| VUE-05 算法、任务及评测 | NOT_STARTED | 版本、任务、报告、反馈、真实母模型及算法评测 |
+| VUE-06 转换及系统管理 | NOT_STARTED | 续验、晋升、正式交付、存储与节点 |
+| VUE-07 细节及遗漏 | NOT_STARTED | C/OF/UX/V、动态入口、三端、性能与无障碍 |
+| VUE-08 全量验收及切换 | NOT_STARTED | E1 业务、E2 安全、E3 操作、E4 视觉、E5 溢出、E6 性能、E7 可信测试、E8 可追溯；随后准备可逆切换 |
+
+状态分别使用 NOT_STARTED、IN_PROGRESS、IMPLEMENTED、PARTIAL、CI_PENDING、VERIFIED、FIELD_PENDING、BLOCKED、DEFERRED。每批在本表或关联记录登记实现 SHA、CI、后续动作。构建、CI、浏览器视觉、API/Worker 正式读回及现场是独立证据。
+
+## 验收证据、Skills 和接续
+
+- 证据记录精确 SHA、测试名与结果、Actions Run / Job、入口 / 状态 / 视口 / DPR、截图/trace、人工视觉结论、请求和读回、测试替身范围及限制。保留在既有 CI Artifact 或隔离测试证据目录，仓库只保存索引。
+- ui-ux-pro-max 的数据密集型工作台及键盘、可读性设计检查已用于基线选择。沿用项目中文字体、中性色与既有蓝色，运营型落地页、外链字体和多强调色不纳入工作台。Frontend Design 用于保持训练/图像的专业操作布局，Vue Best Practices 用于复用现有状态与传输边界。
+- 主模型负责设计、复杂业务、安全、架构和最终截图/代码审查。低风险清册、控件及定向测试可按实际权限分派给 Terra/Luna 等模型。当前由主模型执行，索引、哈希与路径比对使用脚本。
+- 每批执行实际开发、定向测试、真实浏览器及人工视审、更新本页、提交并推送。推送后仅查一次准确 SHA，下一次有效更新补录实际 CI。接续先核对远端 HEAD 和工作区，再读本页、相关原始审计 ID、当前实现和 CI。
