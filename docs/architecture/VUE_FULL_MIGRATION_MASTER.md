@@ -5,12 +5,12 @@
 | 项目 | 当前证据 |
 |---|---|
 | 唯一开发分支 | `feature/external-algorithm-publishing` |
-| 起始 / 最近核验远端 SHA | 本轮起始 `c815b91b215248c1f34009ce27dc96f03bce95c5`，VUE-03C 已推送至 `c909397d0260b98bb530741210a622b79b76f4ab` |
+| 起始 / 最近核验远端 SHA | VUE-MASS-03 接续已快进推送并核验 `64d661617165858431ef77c70076867d2d937987`，包含上轮本地的上传和标注队列提交 |
 | 稳定基线 | `main` at `6de2c129faa09738366dcd36f6ae0506225b3440`，VERSION `42.24.592`，PR #18 按启动指令保留 Draft 与现有目标 |
 | 已完成批次 / 在研 | VUE-FIX 已交付，待精确 SHA CI。VUE-01B 完成训练、转换两个作用域切片。VUE-02B 资产资格、VUE-02C 初始化和类别映射、VUE-03B 精确数据集、VUE-03C GT 转入、VUE-03D 上传回执、VUE-04A 标注队列均已落地定向能力。更广批次为 PARTIAL |
 | 已确认 CI 失败 | `a609682d` 前端失败于日志 Accept 及纯文本错误。VUE-FIX 本地已通过。精确 SHA 首次查询，`f8082e07` in_progress，`5789cca6` queued。[原失败 Job](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48579066098/job/149267841849) · [VUE-FIX Run](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48586325004) · [VUE-01B Run](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48588035927) · [VUE-02C Run](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48589382247) |
 | 业务与视觉阻断 | 独立 SPA 仍有 Legacy 兼容入口。三端同夹具截图、逐动作正式回执和视觉基准尚未取得 |
-| 下一批 | VUE-03D ZIP 与视频原回执，VUE-04A 完整画布和 VUE-04B 审核/配置，VUE-05A 母模型独立评测。并继续核对 R20-S04/S05、正式高级输出标签、精确历史 Train 和公共池完整筛选 |
+| 下一批 | 优先完成 VUE-03D 真实 ZIP 标签/用途与视频归集、VUE-04A 完整画布、VUE-04B 审核/配置、VUE-05A 母模型独立评测，以及剩余训练及转换业务。VUE-07／08 整体验收尚未启动 |
 | 已确认延期 | MLIR 单独续转。母模型评测报告、正式 GT、复核、重试四项的历史关闭需核对现行合同，开放以正式 Owner 及授权为准 |
 | 待裁决 | 正式默认入口切换、生产发布与现场验证单独授权 |
 
@@ -107,6 +107,12 @@ SPA 路由基于 `frontend/src/app/main.ts`，表内省略 `/app/#/projects/:pro
 状态分别使用 NOT_STARTED、IN_PROGRESS、IMPLEMENTED、PARTIAL、CI_PENDING、VERIFIED、FIELD_PENDING、BLOCKED、DEFERRED。每批在本表或关联记录登记实现 SHA、CI、后续动作。构建、CI、浏览器视觉、API/Worker 正式读回及现场是独立证据。
 
 ## 验收证据、Skills 和接续
+
+### VUE-MASS-03 前置复核
+
+先补齐 VUE-00 至 VUE-06 的原生业务缺口。已交付 `66e848ac` 与 `64d66161`。精确 SHA `64d66161` 的首次前端 Workflow 查询为 queued。[Frontend Runtime Stabilization](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48595046684)
+
+同一 SPA 构建执行 `native-video-tasks.spec.ts` 和 `native-zip-import-ownership.spec.ts`，Chromium 定向 5 项通过。API 替身验证已受理与未登记视频请求刷新恢复、原请求重试、ZIP 单一持久 Owner 与离页停止轮询、上传入口的项目隔离。保留已有实现。此证据范围不含真实视频切帧、ZIP 归集及三端视觉验收。
 
 ### VUE-FIX 日志传输回归
 
