@@ -166,6 +166,12 @@ function runSummaryHtml() {
     <button class="btn mini" data-mmeval-metrics>生成正式指标报告</button>
     <span data-mmeval-metrics-slot class="mmeval-metrics-slot">${reportHtml()}</span>
     <span data-mmeval-reports-slot class="mmeval-metrics-slot">${state.reportsHtml || ''}</span>
+    ${run.status === 'pending' || run.status === 'running'
+      ? '<button class="btn mini" data-mmeval-cancel>取消该运行</button>' : ''}
+    ${run.status === 'cancelling'
+      ? '<button class="btn mini" data-mmeval-cancel disabled>取消中…</button>' : ''}
+    ${run.status === 'failed' || run.status === 'cancelled'
+      ? '<button class="btn mini" data-mmeval-retry>重试该运行</button>' : ''}
     <button class="btn mini" data-mmeval-export>导出检测明细</button>
   </div>
   <div class="mmeval-run-categories">
@@ -805,6 +811,51 @@ async function onClick(event) {
     return;
   }
   if (target.closest('[data-mmeval-metrics]')) { await loadMetrics(); return; }
+  if (target.closest('[data-mmeval-cancel]')) {
+    const button = target.closest('[data-mmeval-cancel]');
+    if (button.hasAttribute('disabled')) return;
+    button.setAttribute('disabled', 'disabled');
+    try {
+      await api(API(projectId(), `/${encodeURIComponent(state.batch.batch_id)}/cancel`),
+        {method: 'POST', body: JSON.stringify({run_id: state.runId})});
+      await openBatch(state.batch.batch_id);
+    } catch (error) {
+      button.removeAttribute('disabled');
+      state.error = String(error?.message || error);
+      render();
+    }
+    return;
+  }
+  if (target.closest('[data-mmeval-retry]')) {
+    const button = target.closest('[data-mmeval-retry]');
+    if (button.hasAttribute('disabled')) return;
+    button.setAttribute('disabled', 'disabled');
+    // One stable operation key per retry: a lost response replays the same run
+    // instead of creating a second one.
+    state.retryKeys = state.retryKeys || {};
+    const runKey = `${state.batch.batch_id}:${state.runId}`;
+    state.retryKeys[runKey] = state.retryKeys[runKey] || `retry_${Date.now().toString(36)}`;
+    try {
+      const body = await api(API(projectId(),
+        `/${encodeURIComponent(state.batch.batch_id)}/runs/`
+        + `${encodeURIComponent(state.runId)}/retry`), {
+        method: 'POST',
+        body: JSON.stringify({idempotency_key: state.retryKeys[runKey]}),
+      });
+      await openBatch(state.batch.batch_id);
+      if (body?.run_id) {
+        state.runId = body.run_id;
+        state.sampleIndex = 0;
+        await loadSamples();
+      }
+      render();
+    } catch (error) {
+      button.removeAttribute('disabled');
+      state.error = String(error?.message || error);
+      render();
+    }
+    return;
+  }
   if (target.closest('[data-mmeval-export]')) {
     if (!state.batch) return;
     window.open(API(projectId(),

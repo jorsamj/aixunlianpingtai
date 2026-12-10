@@ -6,6 +6,8 @@ created, and nothing is written into an algorithm evaluation report.
 """
 from __future__ import annotations
 
+import dataclasses
+
 import io
 from typing import Any, Callable, Mapping
 
@@ -1017,6 +1019,86 @@ def create_mother_model_evaluation_router(
             except Exception:  # a terminal task cannot be cancelled; skip it
                 continue
         return {"ok": True, "cancelled": cancelled}
+
+    @router.post(f"{prefix}/{{batch_id}}/runs/{{run_id}}/retry")
+    def retry_run(project_id: str, batch_id: str, run_id: str,
+                  payload: Mapping[str, Any], request: Request):
+        """Retry one failed or cancelled run as a new formal run identity.
+
+        The original frozen plan (same model, same frozen samples, same inference
+        parameters) is republished under a brand new task identity, so the old
+        result, its reviews and any report that referenced it are untouched.
+        """
+        batch = batch_or_404(project_id, batch_id)
+        data = dict(payload or {})
+        run = next((row for row in batch.get("runs") or ()
+                    if str(row.get("run_id")) == str(run_id)), None)
+        if run is None:
+            raise _refuse("MOTHER_EVAL_RUN_NOT_FOUND", "评测运行不存在", 404)
+        repository = shared_task_repository()
+        task = repository.get(str(run.get("task_id") or ""))
+        if task is None:
+            raise _refuse("MOTHER_EVAL_TASK_MISSING", "评测运行任务不存在", 404)
+        status = str(getattr(task.status, "value", task.status))
+        if status not in {"FAILED", "CANCELLED"}:
+            raise _refuse(
+                "MOTHER_EVAL_RETRY_NOT_ALLOWED",
+                "只有失败或已取消的运行可以重试；已成功的运行请使用新建或历史复用",
+                409)
+        plan = (batch.get("plans") or {}).get(str(run.get("task_id")))
+        if not isinstance(plan, dict) or not plan:
+            raise _refuse("MOTHER_EVAL_PLAN_MISSING", "原运行的冻结计划缺失，无法重试", 409)
+        # The model and every frozen sample must still be legal right now.
+        legal = {str(row["asset_id"]): row for row in eligible_models(project_id)}
+        if str(plan["model"]["asset_id"]) not in legal:
+            raise _refuse("MOTHER_EVAL_MODEL_UNAVAILABLE",
+                          "原母模型已不可用于评测，无法重试", 409)
+        owner = store(project_id)
+        for sample in plan.get("samples") or ():
+            truth = owner.resolve_sample(project_dir(project_id),
+                                         dataset_id=str(sample.get("dataset_id") or ""),
+                                         sample_id=str(sample["sample_id"]))
+            if truth["sha256"] != sample["sha256"]:
+                raise _refuse("MOTHER_EVAL_SAMPLE_IDENTITY_CHANGED",
+                              "原评测素材内容已变化，无法重试", 409)
+        key = str(data.get("idempotency_key") or "").strip()
+        if not key:
+            raise _refuse("MOTHER_EVAL_IDEMPOTENCY_KEY_REQUIRED",
+                          "重试必须携带稳定幂等键", 422)
+        new_task_id = _deterministic_id(
+            "mmret_", f"retry|{batch_id}|{run_id}|{key}|{int(task.attempt) + 1}")
+        existing = repository.get(new_task_id)
+        if existing is None:
+            artifacts = shared_task_artifacts()
+            identity = PayloadPublicationIdentity(
+                task_id=new_task_id, project_id=str(project_id),
+                kind=TaskKind.MOTHER_MODEL_EVALUATION.value, phase="create",
+                expected_ref="", expected_parent_attempt=0,
+                intent={"batch_id": str(batch_id), "retry_of": str(run_id),
+                        "plan_digest": str(plan.get("plan_digest") or "")},
+            )
+            published = artifacts.prepare_payload_publication(identity, plan)
+            base = TaskRecord.new(
+                new_task_id, str(project_id), TaskKind.MOTHER_MODEL_EVALUATION,
+                published.version.payload_ref, RESOURCE_KEY,
+                required_capabilities=(CAPABILITY,))
+            # TaskRecord is frozen: rebuild it with the real retry lineage field.
+            record = dataclasses.replace(
+                base, retry_of=str(run.get("task_id") or ""))
+            repository.create(record, artifacts=artifacts)
+            artifacts.atomic_write_json(new_task_id, PLAN_REF, plan)
+            new_row = {**dict(run), "run_id": new_task_id, "task_id": new_task_id,
+                       "status": "pending", "result_digest": "", "retry_of": str(run_id)}
+
+            def mutate(stored: dict[str, Any]) -> None:
+                stored["runs"] = list(stored.get("runs") or ()) + [new_row]
+                stored["retries"] = {**(stored.get("retries") or {}),
+                                     new_task_id: {"retry_of": str(run_id),
+                                                   "key": key}}
+
+            owner.update_batch(batch_id, mutate)
+        return {"ok": True, "run_id": new_task_id, "retry_of": str(run_id),
+                "batch": reconcile(owner.get_batch(batch_id) or batch)}
 
     return router
 

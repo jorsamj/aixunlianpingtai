@@ -935,3 +935,74 @@ def test_ground_truth_rules_are_enforced_by_the_owner(client, seeded_project):
                  expected_revision=current_revision - 1)
     assert stale.status_code == 409
     assert stale.json()["code"] == "MOTHER_EVAL_GT_REVISION_CONFLICT"
+
+def test_retry_requires_a_terminal_failed_run_and_is_idempotent(client, seeded_project):
+    import app as platform
+    from platform_core.task_runtime import TaskKind, TaskStatus
+
+    project_id, _seed = seeded_project
+    model, _digest = _register_mother(platform.DATA_DIR, names=("person",), seed="retry")
+    upload = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations/datasets/ds_retry/samples",
+        files=[("files", ("r.png", _png_bytes((7, 7, 7)), "image/png"))],
+    )
+    sample = upload.json()["accepted"][0]
+    batch = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations",
+        json={"samples": [sample], "categories": ["person"],
+              "runs": [{"asset_id": model["asset_id"], "imgsz": 640}]},
+    ).json()["batch"]
+    run = batch["runs"][0]
+    base = (f"/api/v62/projects/{project_id}/mother-model-evaluations/"
+            f"{batch['batch_id']}/runs/{run['run_id']}/retry")
+
+    # A queued (non-terminal) run may not be retried.
+    queued = client.post(base, json={"idempotency_key": "retry-1"})
+    assert queued.status_code == 409
+    assert queued.json()["code"] == "MOTHER_EVAL_RETRY_NOT_ALLOWED"
+
+    # Missing key is refused.
+    repository = platform.shared_task_repository()
+    lease = repository.claim_next("retry-worker",
+                                  (TaskKind.MOTHER_MODEL_EVALUATION,),
+                                  {"mother-eval.infer"})
+    assert lease is not None
+    repository.finish(lease.task.task_id, lease.lease_token, TaskStatus.FAILED,
+                      error="injected inference failure")
+    no_key = client.post(base, json={})
+    assert no_key.status_code == 422
+    assert no_key.json()["code"] == "MOTHER_EVAL_IDEMPOTENCY_KEY_REQUIRED"
+
+    first = client.post(base, json={"idempotency_key": "retry-1"})
+    assert first.status_code == 200, first.text
+    body = first.json()
+    assert body["retry_of"] == run["run_id"]
+    new_task_id = body["run_id"]
+    assert new_task_id != run["task_id"]
+    new_task = repository.get(new_task_id)
+    assert new_task is not None
+    assert new_task.retry_of == run["task_id"]
+    assert str(getattr(new_task.status, "value", new_task.status)) == "QUEUED"
+    run_ids = [row["run_id"] for row in body["batch"]["runs"]]
+    assert run["run_id"] in run_ids and new_task_id in run_ids
+
+    # Replaying the same operation key returns the same new run, not a second one.
+    again = client.post(base, json={"idempotency_key": "retry-1"})
+    assert again.status_code == 200, again.text
+    assert again.json()["run_id"] == new_task_id
+    assert len([row for row in again.json()["batch"]["runs"]
+                if row.get("retry_of") == run["run_id"]]) == 1
+
+    # A successful run can never be retried through this endpoint.
+    other_lease = repository.claim_next("retry-worker-2",
+                                        (TaskKind.MOTHER_MODEL_EVALUATION,),
+                                        {"mother-eval.infer"})
+    assert other_lease is not None and other_lease.task.task_id == new_task_id
+    repository.finish(new_task_id, other_lease.lease_token, TaskStatus.SUCCEEDED,
+                      result_ref="attempt-1/result.json")
+    done = client.post(
+        f"/api/v62/projects/{project_id}/mother-model-evaluations/"
+        f"{batch['batch_id']}/runs/{new_task_id}/retry",
+        json={"idempotency_key": "retry-2"})
+    assert done.status_code == 409
+    assert done.json()["code"] == "MOTHER_EVAL_RETRY_NOT_ALLOWED"
