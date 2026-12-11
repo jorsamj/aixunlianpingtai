@@ -58,6 +58,7 @@ const recoveryPendingTaskId = ref('');
 const lifecycleBusy = ref('');
 const lifecycleNotice = ref('');
 const lifecycleError = ref('');
+const lifecycleTaskId = ref('');
 let mutationController: AbortController | null = null;
 const TERMINAL_STATUSES = ['CANCELLED','FAILED','SUCCEEDED','PARTIAL_SUCCESS','BLOCKED_BY_ENVIRONMENT','BLOCKED_BY_HARDWARE'];
 let stopTimer: number | undefined;
@@ -570,6 +571,15 @@ const failureDiagnosis=computed(()=>{
   const diagnosis=recovery.value.diagnosis;
   return diagnosis&&typeof diagnosis==='object'?diagnosis:undefined;
 });
+const recoveryProgress=computed(()=>{
+  const current=task.value,truth=recovery.value;
+  if(!current||singlePending.value[current.task_id]!=='recover-accepted')return '';
+  if(!truth||truth.task_id!==current.task_id||truth.task_status!==current.status)
+    return '恢复已受理，等待正式证据。';
+  if(['QUEUED','WAITING_RESOURCE'].includes(truth.task_status))return '恢复已受理，原任务正在排队。';
+  if(truth.task_status==='RUNNING')return '原任务正在执行，等待恢复结论。';
+  return '原任务已进入终态，恢复结果仍待核验。';
+});
 const recoveryEligibility=computed(()=>{
   if(task.value?.kind!=='TRAINING'||task.value.status!=='FAILED')return '';
   if(recoveryPendingTaskId.value===task.value.task_id)return '恢复请求结果待核验';
@@ -634,6 +644,7 @@ async function verifySingleOperation(id:string){
       else await loadRecovery(id);
       if(key!==singleKey.value||param('task')!==id)return;
       singleCheckMessage.value=action==='promote'?'当前队列状态不能证明原插队操作已执行，请核对原工作台。':
+        reads.errors.recovery?'恢复证据读取失败，已保留待核记录。':
         '当前恢复证据不能确认原请求已结束，请核对原工作台中的尝试记录。';
     }
   }catch(cause){
@@ -784,6 +795,7 @@ async function lifecycleAction(action:'pause'|'resume'|'promote'){
   if(!current||taskWriteBlocked(current.task_id)||lifecycleBusy.value)return;
   if((action==='pause'&&!canPause.value)||(action==='resume'&&!canResume.value)||(action==='promote'&&!canPromote.value))return;
   const id=current.task_id;
+  lifecycleTaskId.value=id;
   lifecycleBusy.value=action;lifecycleNotice.value='';lifecycleError.value='';actionNotice.value='';
   const signal=mutationSignal();
   try{
@@ -811,6 +823,7 @@ async function deleteTask(){
   if(!current||taskWriteBlocked(current.task_id)||!canDeleteRecord.value||lifecycleBusy.value)return;
   if(!window.confirm('确认删除这条已结束训练任务记录？已经生成的算法版本不会删除。'))return;
   const id=current.task_id;
+  lifecycleTaskId.value=id;
   lifecycleBusy.value='delete';lifecycleNotice.value='';lifecycleError.value='';actionNotice.value='';
   const signal=mutationSignal();
   try{
@@ -863,7 +876,7 @@ async function deleteTask(){
     <ul><li v-for="item in actionJournal.items" :key="item.id"><code>{{item.id}}</code> · {{item.message}}</li></ul>
   </details>
 </section>
-<el-alert v-if="reads.errors.tasks" :title="reads.errors.tasks" type="error" :closable="false"/><el-alert v-if="lifecycleError" :title="lifecycleError" type="error" :closable="false"/><el-alert v-if="lifecycleNotice" :title="lifecycleNotice" type="info" :closable="false"/><div v-if="pendingBatch" class="training-batch-bar training-batch-pending" role="alert"><span>批量删除结果待核验：{{pendingBatch.ids.length}} 条记录（提交于 {{pendingBatch.requestedAt}}）</span><el-button size="small" type="primary" :loading="batchVerifyBusy" :disabled="batchBusy" @click="verifyBatchDeletion">核对删除状态</el-button><span v-if="batchVerifyResult">已删除 {{batchVerifyResult.deleted||0}} · 仍存在 {{batchVerifyResult.terminal||0}} · 执行中 {{batchVerifyResult.active||0}} · 未找到 {{batchVerifyResult.missing||0}}</span><el-button size="small" :disabled="batchBusy||batchVerifyBusy" @click="endBatchVerification">结束本次核验</el-button></div><div v-if="batchSelected.length" class="training-batch-bar" role="group" aria-label="已选任务操作">
+<el-alert v-if="reads.errors.tasks" :title="reads.errors.tasks" type="error" :closable="false"/><el-alert v-if="!param('task')&&lifecycleError" :title="lifecycleError" type="error" :closable="false"/><el-alert v-if="!param('task')&&lifecycleNotice" :title="lifecycleNotice" type="info" :closable="false"/><div v-if="pendingBatch" class="training-batch-bar training-batch-pending" role="alert"><span>批量删除结果待核验：{{pendingBatch.ids.length}} 条记录（提交于 {{pendingBatch.requestedAt}}）</span><el-button size="small" type="primary" :loading="batchVerifyBusy" :disabled="batchBusy" @click="verifyBatchDeletion">核对删除状态</el-button><span v-if="batchVerifyResult">已删除 {{batchVerifyResult.deleted||0}} · 仍存在 {{batchVerifyResult.terminal||0}} · 执行中 {{batchVerifyResult.active||0}} · 未找到 {{batchVerifyResult.missing||0}}</span><el-button size="small" :disabled="batchBusy||batchVerifyBusy" @click="endBatchVerification">结束本次核验</el-button></div><div v-if="batchSelected.length" class="training-batch-bar" role="group" aria-label="已选任务操作">
   <span role="status">已选 {{batchSelected.length}} 条已结束记录</span>
   <el-button size="small" class="workspace-action-ghost" :disabled="batchBusy" @click="clearBatchSelection">清空选择</el-button>
   <el-button class="training-batch-danger" size="small" type="danger" plain :loading="batchBusy" :disabled="!!pendingBatch||batchInFlight||actionBatchBusy||actionBatchPending" @click="batchDelete">删除所选训练记录</el-button>
@@ -900,6 +913,10 @@ async function deleteTask(){
 </el-dialog>
 <el-dialog :model-value="!!param('task')" append-to-body destroy-on-close class="training-workflow-dialog"
   title="任务详情" width="min(1000px, calc(100vw - 24px))" align-center :close-on-click-modal="false" @close="close">
+  <template v-if="param('task')===lifecycleTaskId">
+    <el-alert v-if="lifecycleError" :title="lifecycleError" type="error" :closable="false"/>
+    <el-alert v-else-if="lifecycleNotice" :title="lifecycleNotice" type="info" :closable="false"/>
+  </template>
   <el-skeleton v-if="reads.busy.detail" :rows="8" animated/>
   <template v-else-if="reads.errors.detail"><el-alert :title="reads.errors.detail" type="error" :closable="false"/><el-button v-if="singlePending[param('task')]==='delete'" :loading="singleCheckBusy" @click="verifySingleOperation(param('task'))">核对删除登记</el-button><p v-if="singleCheckMessage" role="status">{{singleCheckMessage}}</p></template>
   <div v-else-if="task" class="task-detail">
@@ -945,7 +962,7 @@ async function deleteTask(){
       <p v-else-if="task.resource_wait_reason||task.error" class="task-state-context">{{ task.resource_wait_reason||task.error }}</p>
       <p v-if="observedBest" class="task-observed-metric">已读取曲线最高 Val mAP50 <strong>{{(observedBest.map50*100).toFixed(1)}}%</strong> · Epoch {{observedBest.epoch}}</p>
       <p v-if="recoveryEligibility" class="recovery-eligibility" role="status"><strong>恢复资格</strong><span>{{recoveryEligibility}}</span></p>
-      <p v-if="taskWriteBlocked(task.task_id)" role="status">{{singlePending[task.task_id]==='recover-accepted'?'恢复已受理，等待正式证据。':'该任务有操作正在执行或待核验。'}}<el-button link :loading="singleCheckBusy" @click="verifySingleOperation(task.task_id)">查询原任务状态</el-button></p><p v-if="singleCheckMessage" role="status">{{singleCheckMessage}}</p><div class="detail-actions"><el-button v-if="canPause" size="small" :loading="lifecycleBusy==='pause'" :disabled="!!lifecycleBusy||taskWriteBlocked(task.task_id)" @click="lifecycleAction('pause')">暂停训练</el-button> <el-button v-if="canResume" size="small" :loading="lifecycleBusy==='resume'" :disabled="!!lifecycleBusy||taskWriteBlocked(task.task_id)" @click="lifecycleAction('resume')">继续训练</el-button> <el-button v-if="canPromote" size="small" :loading="lifecycleBusy==='promote'" :disabled="!!lifecycleBusy||taskWriteBlocked(task.task_id)" @click="lifecycleAction('promote')">插队（排到最前）</el-button> <el-button v-if="canStop(task)" type="danger" plain size="small" :loading="stopBusy" :disabled="stopPending||taskWriteBlocked(task.task_id)" @click="stopTask()">{{ stopPending ? '停止待核验' : '停止任务' }}</el-button> <el-button v-if="canDeleteRecord" type="danger" text size="small" :loading="lifecycleBusy==='delete'" :disabled="!!lifecycleBusy||taskWriteBlocked(task.task_id)" @click="deleteTask()">删除任务记录</el-button> <el-button v-if="recoverable" type="primary" plain size="small" :loading="recoveryBusy" :disabled="taskWriteBlocked(task.task_id)" @click="recoverResult()">恢复结果校验</el-button> <el-button v-if="task.kind==='TRAINING'&&(recoveryPendingTaskId===task.task_id||(recovery&&!recoverable))" size="small" @click="verifyRecovery()">核验恢复状态</el-button><el-button v-if="stopPending" size="small" @click="loadDetail">核验停止状态</el-button></div>
+      <p v-if="taskWriteBlocked(task.task_id)" role="status">{{recoveryProgress||'该任务有操作正在执行或待核验。'}}<el-button link :loading="singleCheckBusy" @click="verifySingleOperation(task.task_id)">查询原任务状态</el-button></p><p v-if="singleCheckMessage" role="status">{{singleCheckMessage}}</p><div class="detail-actions"><el-button v-if="canPause" size="small" :loading="lifecycleBusy==='pause'" :disabled="!!lifecycleBusy||taskWriteBlocked(task.task_id)" @click="lifecycleAction('pause')">暂停训练</el-button> <el-button v-if="canResume" size="small" :loading="lifecycleBusy==='resume'" :disabled="!!lifecycleBusy||taskWriteBlocked(task.task_id)" @click="lifecycleAction('resume')">继续训练</el-button> <el-button v-if="canPromote" size="small" :loading="lifecycleBusy==='promote'" :disabled="!!lifecycleBusy||taskWriteBlocked(task.task_id)" @click="lifecycleAction('promote')">插队（排到最前）</el-button> <el-button v-if="canStop(task)" type="danger" plain size="small" :loading="stopBusy" :disabled="stopPending||taskWriteBlocked(task.task_id)" @click="stopTask()">{{ stopPending ? '停止待核验' : '停止任务' }}</el-button> <el-button v-if="canDeleteRecord" type="danger" text size="small" :loading="lifecycleBusy==='delete'" :disabled="!!lifecycleBusy||taskWriteBlocked(task.task_id)" @click="deleteTask()">删除任务记录</el-button> <el-button v-if="recoverable" type="primary" plain size="small" :loading="recoveryBusy" :disabled="taskWriteBlocked(task.task_id)" @click="recoverResult()">恢复结果校验</el-button> <el-button v-if="task.kind==='TRAINING'&&(recoveryPendingTaskId===task.task_id||(recovery&&!recoverable))" size="small" @click="verifyRecovery()">核验恢复状态</el-button><el-button v-if="stopPending" size="small" @click="loadDetail">核验停止状态</el-button></div>
       <div class="detail-toolbar">
         <el-button v-if="task.kind==='TRAINING'" link @click="openReport(task)">训练报告</el-button>
         <el-button link @click="copyTaskId(task.task_id)">复制任务 ID</el-button>

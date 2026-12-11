@@ -215,7 +215,7 @@ test('native training recovery posts only a server-authorized checkpoint revalid
   expect(posts).toBe(1);
   expect(payload).toEqual({action:'revalidate_checkpoint'});
   await page.reload();
-  await expect(drawer).toContainText('恢复已受理，等待正式证据。');
+  await expect(drawer).toContainText('恢复结果仍待核验。');
   await expect(recover).toBeDisabled();
   expect(posts).toBe(1);
   await expect(drawer).toContainText('FAILED');
@@ -268,6 +268,55 @@ test('late recovery truth from the previous task never updates the current task'
   await expect(drawer).toContainText('RUNNING');
   await expect(drawer).not.toContainText('服务端确认可恢复');
   await expect(drawer.getByRole('button',{name:'恢复结果校验',exact:true})).toHaveCount(0);
+});
+
+test('pause accepts only the original task action receipt and preserves ambiguous writes', async ({page}) => {
+  await serveApp(page);
+  const time='2026-12-11T09:00:00Z';
+  const responses=[
+    {status:200,json:{ok:true,id:'valid',status:'paused',paused_at:time}},
+    {status:202,json:{id:'accepted',status:'paused',paused_at:time}},
+    {status:409,json:{detail:'任务已经变化'}},
+    {status:200,json:{ok:false,id:'false',status:'paused',paused_at:time}},
+    {status:200,json:{ok:true,id:'missing',status:'paused'}},
+    {status:200,json:{id:'other',status:'paused',paused_at:time}},
+    {status:503,json:{detail:'结果未知'}},
+  ];
+  const ids=['valid','accepted','rejected','false','missing','mismatch','unavailable','offline'];
+  const rows=ids.map(task_id=>({task_id,project_id:'p',kind:'TRAINING',status:'RUNNING'}));
+  const writes:string[]=[];
+  await page.route('**/api/**', route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'测试'}}});
+    if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+    if(path==='/api/v62/projects/p/tasks')return route.fulfill({json:{ok:true,project_id:'p',items:rows,next_cursor:null,filter_options:{}}});
+    const matched=path.match(/\/tasks\/([^/]+)$/);
+    if(matched)return route.fulfill({json:{ok:true,project_id:'p',task:rows.find(row=>row.task_id===matched[1])}});
+    if(path.endsWith('/pause')){
+      const id=path.split('/').at(-2)!;
+      writes.push(id);
+      const response=responses[ids.indexOf(id)];
+      return response?route.fulfill(response):route.abort('connectionreset');
+    }
+    return route.fulfill({status:404,json:{detail:'unhandled'}});
+  });
+  const routeTo=(id:string)=>'/app/#/projects/p/training/tasks?task='+id;
+  for(const id of ids){
+    await page.goto(routeTo(id));
+    const drawer=page.getByRole('dialog',{name:'任务详情'});
+    const pause=drawer.getByRole('button',{name:'暂停训练',exact:true});
+    await expect(pause).toBeEnabled();
+    await pause.click();
+    if(id==='valid'||id==='accepted')await expect(drawer).toContainText('暂停请求已受理');
+    else if(id==='rejected')await expect(drawer).toContainText('暂停请求未受理');
+    else{
+      await expect(drawer).toContainText('暂停结果待核验');
+      await page.reload();
+      await expect(pause).toBeDisabled();
+      await expect(drawer.getByRole('button',{name:'查询原任务状态'})).toBeVisible();
+    }
+  }
+  expect(writes).toEqual(ids);
 });
 
 test('an unconfirmed stop keeps the same task identity and reconciles without a second POST', async ({page}) => {
@@ -591,6 +640,9 @@ test('training lifecycle bulk actions journal partial, failed and unknown receip
       if(id==='resume'&&failAllResumes)return route.fulfill({status:409,json:{detail:'暂不允许继续'}});
       if(id==='cancel'&&!allowStop)return route.fulfill({status:503,json:{detail:'停止结果未知'}});
       states[taskId]=id==='pause'?'PAUSED':id==='resume'?'RUNNING':'CANCELLED';
+      const time='2026-12-11T09:00:00Z';
+      if(id==='pause'||id==='resume')return route.fulfill({json:{id:taskId,
+        ...(id==='pause'?{status:'paused',paused_at:time}:{status:'running',resumed_at:time})}});
       return route.fulfill({json:rows().find(row=>row.id===taskId)});
     }
     return route.fulfill({status:404,json:{detail:'unhandled'}});

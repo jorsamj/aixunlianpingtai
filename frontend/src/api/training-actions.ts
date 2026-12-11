@@ -145,10 +145,24 @@ export type TrainingLifecycleAction = 'pause' | 'resume' | 'promote';
 export async function runTrainingLifecycleAction(
   projectId: string, taskId: string, action: TrainingLifecycleAction, signal: AbortSignal,
 ) {
-  return request<Record<string, unknown>>(
+  const receipt = await request<Record<string, unknown>>(
     `/api/v48/projects/${encodeURIComponent(projectId)}/jobs/${encodeURIComponent(taskId)}/${action}`,
     { method: 'POST', signal },
   );
+  // v48 returns the updated job record. "ok" alone, when supplied by an
+  // intermediary, is insufficient evidence that the requested action ran.
+  const hasTime = (value: unknown) => typeof value === 'string' && Number.isFinite(Date.parse(value));
+  const matches = receipt && receipt.ok !== false
+    && (receipt.task_id ?? receipt.id) === taskId
+    && (receipt.id == null || receipt.id === taskId)
+    && (receipt.project_id == null || receipt.project_id === projectId);
+  const accepted = matches && (action === 'pause'
+    ? receipt.status === 'paused' && hasTime(receipt.paused_at)
+    : action === 'resume'
+      ? receipt.status === 'running' && hasTime(receipt.resumed_at)
+      : hasTime(receipt.promoted_at) && Number.isSafeInteger(receipt.queue_priority));
+  if (!accepted) throw new Error('训练操作回执缺少与原任务及动作匹配的证据，结果待核验');
+  return receipt;
 }
 
 // Terminal-only record deletion; the original endpoint refuses active tasks.
