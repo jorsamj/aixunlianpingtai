@@ -36,6 +36,7 @@ async function retryUpload(id:string){
   try{await handle?.controls?.retry(id)}catch(cause){error.value=(cause as Error).message}
 }
 const jobs=ref<ZipJob[]>([]),error=ref(''),notice=ref(''),busy=ref(false);
+const detailJob=ref<ZipJob|null>(null),detailVisible=ref(false);
 const jobsReadError=ref(''),jobsRefreshing=ref(false),jobsPage=ref(1);
 const JOBS_PER_PAGE=10;
 const jobsPageCount=computed(()=>Math.max(1,Math.ceil(jobs.value.length/JOBS_PER_PAGE)));
@@ -124,6 +125,10 @@ function syncJobs(){
   const snapshot=runtime?.snapshot?.();
   jobs.value=Array.isArray(snapshot?.jobs)?snapshot.jobs.slice(0,MAX_JOBS):[];
   jobsPage.value=Math.min(jobsPage.value,jobsPageCount.value);
+  if(detailJob.value){
+    const current=snapshot?.jobs.find(job=>job.id===detailJob.value?.id);
+    if(current)detailJob.value={...detailJob.value,...current};
+  }
 }
 function uploadSync(job:ZipJob){
   const local=bySession.value.get(job.upload_id||job.id)?.phase;
@@ -137,10 +142,18 @@ function jobProgress(job:ZipJob){
   return typeof value==='number'&&Number.isFinite(value)?Math.max(0,Math.min(100,Math.round(value))):null;
 }
 async function openJob(job:ZipJob){
+  if(busy.value)return;
   busy.value=true;
-  try{await runtime?.openTask?.(job.id);syncJobs()}
+  try{
+    if(job.status==='selecting'){await runtime?.openTask(job.id);return}
+    const detail=await runtime?.openTask(job.id,{present:false});
+    if(!alive())return;
+    if(!detail||detail.id!==job.id)throw new Error('当前任务详情不可用，请刷新后重试');
+    detailJob.value=detail;
+    detailVisible.value=true;
+  }
   catch(cause){error.value=cause instanceof Error?cause.message:'打开 ZIP 任务失败'}
-  finally{busy.value=false}
+  finally{busy.value=false;syncJobs()}
 }
 async function cancelJob(job:ZipJob){
   if(!runtime)return;
@@ -227,6 +240,24 @@ onBeforeUnmount(()=>{
   </div>
   <el-alert v-if="error" :title="error" type="error" :closable="false"/>
   <el-alert v-if="notice" :title="notice" type="info" :closable="false"/>
+  <el-dialog v-model="detailVisible" append-to-body title="ZIP 导入详情"
+    width="min(520px, calc(100vw - 24px))" align-center @closed="detailJob=null">
+    <template v-if="detailJob">
+      <h3 class="zip-detail-filename">{{detailJob.file_name||'ZIP 数据导入'}}</h3>
+      <p><el-tag :type="detailJob.status==='done'?'success':detailJob.status==='failed'?'danger':'info'">{{jobStatus(detailJob)}}</el-tag></p>
+      <el-progress v-if="['uploading','merging','validating','running'].includes(detailJob.status||'')&&jobProgress(detailJob)!==null" :percentage="jobProgress(detailJob) ?? 0"/>
+      <el-alert v-if="detailJob.error" type="warning" :title="detailJob.error" :closable="false"/>
+      <p v-else-if="detailJob.message">{{detailJob.message}}</p>
+      <p v-if="detailJob.report?.imported_images!=null">已入库 {{detailJob.report.imported_images}} 张</p>
+      <p v-if="detailJob.report?.failed">导入失败 {{detailJob.report.failed}} 张</p>
+      <p>任务编号 <code>{{detailJob.id}}</code></p>
+    </template>
+    <template #footer>
+      <el-button v-if="detailJob" :loading="busy" @click="openJob(detailJob)">刷新任务详情</el-button>
+      <el-button v-if="detailJob?.status==='done'" type="primary" @click="viewImported(detailJob)">查看入库素材</el-button>
+      <el-button v-if="detailJob?.status==='selecting'" type="primary" @click="detailVisible=false;openJob(detailJob)">确认标签与用途</el-button>
+    </template>
+  </el-dialog>
   <section class="zip-upload-shell" aria-label="添加 ZIP 文件">
    <div ref="target" class="zip-uppy" aria-label="ZIP 上传" tabindex="-1">
     <div class="zip-drop" :class="{'has-files':files.length}" @dragover.prevent @drop.prevent="addFiles($event.dataTransfer?.files??null)">
@@ -308,6 +339,7 @@ onBeforeUnmount(()=>{
  </section>
 </template>
 <style scoped>
+.zip-detail-filename{overflow-wrap:anywhere}
 .zip-jobs :deep(.el-table__empty-text){width:100%;line-height:1.5;padding:16px;overflow-wrap:anywhere}
 .zip-native { min-width: 0; }
 .zip-head, .zip-jobs header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--ui-space-2); }

@@ -1580,7 +1580,7 @@ export function installZipImportRuntime({getState=()=>({}),projectId=()=>getStat
     return removable.length;
   }
 
-  async function openTask(taskId){
+  async function openTask(taskId,{present=true}={}){
     const id=String(taskId||'').replace(/^zip:/,'');
     let job=jobs.find(row=>String(row?.id||'')===id)||knownJobs.get(id);
     if(!job){await reconcile('open-task');job=jobs.find(row=>String(row?.id||'')===id)||knownJobs.get(id)}
@@ -1590,6 +1590,7 @@ export function installZipImportRuntime({getState=()=>({}),projectId=()=>getStat
       try{const detail=await getZipJob(project,id,{fetchImpl});if(!isCurrentProject(project))return null;if(detail?.id){job={...job,...detail};knownJobs.set(id,job);jobs=mergeJobs(jobs.filter(row=>String(row.id)!==id))}}
       catch(error){if(!isCurrentProject(project))return null;job=markUnknown(job,error);knownJobs.set(id,job);jobs=mergeJobs(jobs.filter(row=>String(row.id)!==id));publishTaskCenterJob(project,job)}
     }
+    if(!present){arm();return job}
     const source=autoReviewCandidates.get(id);
     if(source?.projectId===project&&topModal()===source.layer&&!source.closed){const layer=source.layer;source.onHandoff?.();closeOwnedLayer(layer,'handoff');uploadViews.delete(layer);source.layer=null;source.onHandoff=null}
     selectedJobId=id;current=job;patchState(job);open();arm();return job;

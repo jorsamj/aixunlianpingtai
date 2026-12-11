@@ -156,7 +156,7 @@ declare module '*static/modules/zip-import-runtime.js' {
     // in-memory snapshot and may explicitly ask for a reconcile.
     snapshot(): {jobs: ZipImportSnapshotJob[]; current?: ZipImportSnapshotJob | null; busy?: boolean};
     reconcile(reason?: string): Promise<unknown>;
-    openTask(taskId: string): Promise<unknown>;
+      openTask(taskId: string, options?: {present?: boolean}): Promise<ZipImportSnapshotJob | null>;
     cancelJob(taskId: string, skipConfirm?: boolean): Promise<unknown>;
     pauseUpload(uploadId?: string): Promise<unknown>;
     resumeTransfer(file: File, uploadId: string): Promise<unknown>;

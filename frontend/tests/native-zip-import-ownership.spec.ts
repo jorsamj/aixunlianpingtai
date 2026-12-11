@@ -13,7 +13,7 @@ const job=(overrides:Record<string,unknown>={})=>({id:'up-1',file_name:'raw-data
  queue_position:null,upload_id:'up-1',created_at:'2026-11-24T09:30:00',updated_at:'2026-11-24T09:30:05',
  report:{imported_images:0,annotated_images:0,failed:0},...overrides});
 
-test('native ZIP page mirrors the single durable runtime owner and stops its polling on unmount',async({page})=>{
+test('native ZIP page mirrors the single durable runtime owner and stops its polling on unmount',async({page},info)=>{
  const listCalls:string[]=[];
  let current=job();
  let failList=false;
@@ -23,6 +23,7 @@ test('native ZIP page mirrors the single durable runtime owner and stops its pol
   if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
   if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
   if(path==='/api/projects/p')return route.fulfill({json:{id:'p',labels:[{code:'fire',display_name:'明火'}]}});
+  if(path==='/api/v19/projects/p/import/jobs/up-1'&&method==='GET')return route.fulfill({json:current});
   if(path==='/api/v19/projects/p/import/jobs'&&method==='GET'){
    listCalls.push(url.search);
    if(failList)return route.fulfill({status:503,json:{detail:'历史服务暂不可用'}});
@@ -50,6 +51,20 @@ test('native ZIP page mirrors the single durable runtime owner and stops its pol
  current=job({status:'done',stage:'done',progress:100,report:{imported_images:2,annotated_images:0,failed:0}});
  await expect(row.getByText('导入完成',{exact:true})).toBeVisible({timeout:8000});
  await expect(page.getByText('已入库 2 张',{exact:true})).toBeVisible();
+ const open=row.getByRole('button',{name:'查看任务',exact:true});
+ for(const [width,height] of [[1440,900],[390,844]]){
+  await page.setViewportSize({width,height});
+  await open.click();
+  const dialog=page.getByRole('dialog',{name:'ZIP 导入详情'});
+  await expect(dialog).toContainText('已入库 2 张');
+  await expect(dialog.getByText('导入完成',{exact:true})).toBeVisible();
+  await expect(dialog.getByRole('progressbar')).toHaveCount(0);
+  await expect(dialog.getByRole('button',{name:'查看入库素材'})).toBeVisible();
+  await expect(page.locator('.native-zip-modal')).toHaveCount(0);
+  await page.screenshot({path:info.outputPath(`zip-detail-${width}x${height}.png`),animations:'disabled'});
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+ }
  failList=true;
  await page.getByRole('button',{name:'刷新任务',exact:true}).click();
  await expect(page.getByText('下方为上次可用记录，请刷新核对。')).toBeVisible();
