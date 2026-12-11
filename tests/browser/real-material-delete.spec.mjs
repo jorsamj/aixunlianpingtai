@@ -203,7 +203,8 @@ test('unknown create response keeps the original plan and never creates a second
     await page.goto(`${origin}/app/#/projects/${project.id}/materials`);
     const card = page.locator('.material-card').filter({hasText: row.filename});
     await expect(card).toBeVisible({timeout: 45000});
-    await card.getByRole('button', {name: '删除', exact: true}).click();
+    await card.getByRole('button', {name: /^更多操作 /}).click();
+    await page.getByRole('menuitem', {name: '删除', exact: true}).click();
     await expect(page.getByRole('dialog')).toContainText('本次删除 1 张素材', {timeout: 30000});
     await page.getByRole('dialog').getByRole('button', {name: '确认删除'}).click();
     await expect(page.locator('.el-dialog__body')).toContainText(/未确认|核验/, {timeout: 30000});
@@ -296,13 +297,15 @@ test('unresolved plan survives 503s, blocks a second plan and requires proven re
     blockTask = true;
     const estimateOne = page.waitForResponse(res => res.request().method() === 'POST'
       && new URL(res.url()).pathname.endsWith('/material-batches/estimate'));
-    await card(0).getByRole('button', {name: '删除', exact: true}).click();
+    await card(0).getByRole('button', {name: /^更多操作 /}).click();
+    await page.getByRole('menuitem', {name: '删除', exact: true}).click();
     firstPlan = (await (await estimateOne).json()).deletion_preview.plan_id;
     await page.getByRole('dialog').getByRole('button', {name: '确认删除'}).click();
     await expect(page.getByRole('dialog')).toContainText('只查询、不重复提交', {timeout: 30000});
     expect(creates).toBe(1);
     await page.getByRole('dialog').getByRole('button', {name: '取消'}).click();
-    await card(1).getByRole('button', {name: '删除', exact: true}).click();
+    await card(1).getByRole('button', {name: /^更多操作 /}).click();
+    await page.getByRole('menuitem', {name: '删除', exact: true}).click();
     await page.waitForTimeout(500);
     expect(estimates).toBe(1);
     await expect(page.getByRole('dialog')).toContainText('存在未完成的删除任务');
@@ -313,7 +316,8 @@ test('unresolved plan survives 503s, blocks a second plan and requires proven re
     blockResults = true;
     const estimateTwo = page.waitForResponse(res => res.request().method() === 'POST'
       && new URL(res.url()).pathname.endsWith('/material-batches/estimate'));
-    await card(1).getByRole('button', {name: '删除', exact: true}).click();
+    await card(1).getByRole('button', {name: /^更多操作 /}).click();
+    await page.getByRole('menuitem', {name: '删除', exact: true}).click();
     secondPlan = (await (await estimateTwo).json()).deletion_preview.plan_id;
     await page.getByRole('dialog').getByRole('button', {name: '确认删除'}).click();
     await expect(page.getByRole('dialog')).toContainText('逐项结果暂不可读', {timeout: 90000});
@@ -323,7 +327,8 @@ test('unresolved plan survives 503s, blocks a second plan and requires proven re
     expect(await page.evaluate(() => Object.keys(localStorage).some(key => key.startsWith('ai-material-delete:v1:')))).toBe(false);
 
     // C. create receipt with a foreign task id is never adopted.
-    await card(2).getByRole('button', {name: '删除', exact: true}).click();
+    await card(2).getByRole('button', {name: /^更多操作 /}).click();
+    await page.getByRole('menuitem', {name: '删除', exact: true}).click();
     await expect(page.locator('.el-dialog')).toContainText('本次删除 1 张素材', {timeout: 30000});
     await page.locator('.el-dialog').getByRole('button', {name: '确认删除'}).click();
     await expect(page.getByRole('dialog')).toContainText('身份与删除计划不一致', {timeout: 30000});
@@ -365,7 +370,8 @@ test('storage failure aborts before create and leaves the dialog usable', async 
     await page.goto(`${origin}/app/#/projects/${project.id}/materials`);
     const card = page.locator('.material-card').filter({hasText: row.filename});
     await expect(card).toBeVisible({timeout: 45000});
-    await card.getByRole('button', {name: '删除', exact: true}).click();
+    await card.getByRole('button', {name: /^更多操作 /}).click();
+    await page.getByRole('menuitem', {name: '删除', exact: true}).click();
     await expect(page.getByRole('dialog')).toContainText('本次删除 1 张素材', {timeout: 30000});
     await page.getByRole('dialog').getByRole('button', {name: '确认删除'}).click();
     await expect(page.getByRole('dialog')).toContainText('浏览器无法保存删除计划身份', {timeout: 30000});

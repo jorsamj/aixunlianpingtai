@@ -60,6 +60,13 @@ test(`native material library keeps scoped browsing, selection and original work
       const id=term==='慢查询'?'stale':term==='新查询'?'fresh':project+itemPage;
       return route.fulfill({json:{ok:true,project_id:project,page:itemPage,page_size:48,total:shrunk?48:96,total_pages:shrunk?1:2,has_next:!shrunk&&itemPage===1,items:[row(id)],repository_revision:materialRevision}}).catch(()=>{});
     }
+    if(path.endsWith('/annotation-selections/summary')){
+      const {image_ids,excluded_image_ids}=route.request().postDataJSON();
+      expect(project).toBe('p');
+      expect(image_ids.slice().sort()).toEqual(formal.version===3?['p1','p2']:['p2']);
+      expect(excluded_image_ids).toEqual([]);
+      return route.fulfill({json:{count:image_ids.length,state_counts:{annotated:image_ids.length},repository_revision:materialRevision}});
+    }
     if(path.endsWith('/labels'))return route.fulfill({json:{items:[{code:'smoke',class_id:0},{code:'person',class_id:1}]}});
     if(path.includes('/annotations/')){
       const id=path.split('/').at(-1)!;
@@ -97,7 +104,8 @@ test(`native material library keeps scoped browsing, selection and original work
   for(const [key,value] of Object.entries({label:'smoke',annotation_state:'needs_review',quality_status:'processed',source_batch_id:'zip-1'}))
     expect(queries[0].searchParams.get(key)).toBe(value);
   await expect(page.locator('.material-card').getByRole('button',{name:'人工标注',exact:true})).toBeVisible();
-  await page.getByRole('button',{name:'改名',exact:true}).click();
+  await page.getByRole('button',{name:'更多操作 p1.png',exact:true}).click();
+  await page.getByRole('menuitem',{name:'改名',exact:true}).click();
   await page.getByRole('textbox',{name:'新素材名称'}).fill('现场照片.png');
   await page.getByRole('button',{name:'保存名称'}).click();
   await expect(page.getByText('未收到改名回执，请核对当前名称。')).toBeVisible();
@@ -219,7 +227,7 @@ test(`native material library keeps scoped browsing, selection and original work
 });
 }
 
-test('material evidence shows varied images, GT and cross-page selection',async({page})=>{
+test('material evidence shows varied images, GT and cross-page selection',async({page},info)=>{
   const scenes=[
     {id:'warehouse',width:640,height:360,boxes:[{label:'forklift',x1:70,y1:150,x2:260,y2:300},{label:'person',x1:420,y1:100,x2:480,y2:310}]},
     {id:'vehicle',width:480,height:320,boxes:[{label:'truck',x1:90,y1:110,x2:390,y2:270},{label:'helmet',x1:25,y1:95,x2:65,y2:140}]},
@@ -241,7 +249,9 @@ test('material evidence shows varied images, GT and cross-page selection',async(
     if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
     if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目甲'}]});
     if(path.endsWith('/annotation-counts'))return route.fulfill({json:{total:48,annotated:48,unannotated:0,confirmed_empty:0,unknown:0}});
-    if(path.endsWith('/materials')){const n=Number(url.searchParams.get('page')||1);return route.fulfill({json:{ok:true,project_id:'p',page:n,page_size:24,total:48,total_pages:2,has_next:n===1,items:fixtures.slice((n-1)*24,n*24).map(row)}})}
+    if(path.endsWith('/materials')){const n=Number(url.searchParams.get('page')||1);return route.fulfill({json:{ok:true,project_id:'p',page:n,page_size:24,total:48,total_pages:2,has_next:n===1,repository_revision:15,items:fixtures.slice((n-1)*24,n*24).map(row)}})}
+    if(path.endsWith('/annotations/warehouse'))return route.fulfill({json:{ok:true,project_id:'p',image:row(scenes[0]),
+      annotation:{annotation_state:'annotated',boxes:scenes[0].boxes},boxes_total:2,boxes_truncated:false}});
     if(path.includes('/content')){
       const scene=fixtures.find(item=>path.includes('/'+item.id+'/'))!;
       const shape:Record<string,string>={
@@ -264,6 +274,12 @@ test('material evidence shows varied images, GT and cross-page selection',async(
   await expect(first.getByRole('img',{name:'warehouse.svg'})).toHaveJSProperty('naturalWidth',640);
   await expect(first.locator('svg.box-layer')).toHaveAttribute('viewBox','0 0 640 360');
   await expect(first.locator('svg.box-layer rect')).toHaveCount(2);
+  for(const [width,height,columns] of [[1440,900,4],[390,844,2]]){
+    await page.setViewportSize({width,height});
+    await expect.poll(()=>page.locator('.material-results').evaluate(node=>getComputedStyle(node).gridTemplateColumns.split(' ').length)).toBe(columns);
+    await page.screenshot({path:info.outputPath(`gallery-${width}x${height}.png`),animations:'disabled'});
+  }
+  await page.setViewportSize({width:1440,height:900});
   await page.locator('label.el-checkbox').filter({has:page.getByRole('checkbox',{name:'选择 warehouse.svg'})}).click();
   await expect(page.getByRole('checkbox',{name:'选择 warehouse.svg'})).toBeChecked();
   await page.getByRole('button',{name:'下一页',exact:true}).click();
@@ -271,6 +287,10 @@ test('material evidence shows varied images, GT and cross-page selection',async(
   await page.locator('label.el-checkbox').filter({has:page.getByRole('checkbox',{name:'选择 helmets.svg'})}).click();
   await expect(page.getByRole('checkbox',{name:'选择 helmets.svg'})).toBeChecked();
   await expect(page.locator('.selection-count')).toContainText('已选 2 张');
+  await page.getByText('已选素材摘要 · 2 张',{exact:true}).click();
+  await page.getByRole('listitem').filter({hasText:/^warehouse/}).getByRole('button',{name:'查看素材'}).click();
+  await expect(page.getByRole('heading',{name:'warehouse.svg'})).toBeVisible();
+  await page.getByRole('button',{name:'返回素材库',exact:true}).click();
   await expect(page.getByRole('button',{name:'删除所选 2 张'})).toBeVisible();
   await page.getByRole('textbox',{name:'素材名称'}).scrollIntoViewIfNeeded();
   await uxSample(page,'materials-evidence-grid');
