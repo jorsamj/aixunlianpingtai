@@ -4,11 +4,13 @@ import {resolve} from 'node:path';
 
 
 
-test('native material library keeps scoped browsing, selection and original workflow links',async({page})=>{
+for(const acknowledged of [false,true]){
+test(`native material library keeps scoped browsing, selection and original workflow links (${acknowledged?'acknowledged':'unknown'} write)`,async({page})=>{
   await page.setViewportSize({width:1920,height:1080});
   const queries:URL[]=[];
   const names=new Map<string,string>();
   let renameRequests=0,annotationCountsReads=0;
+  let materialRevision=7;
   const warehouse='<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32"><path fill="#a9bdc8" d="M0 0h32v32H0z"/><path fill="#e2d5b9" d="M0 6h27v17H0z"/><path fill="#47586a" d="M0 22h32v10H0z"/><path fill="#566975" d="M1 10h7v10H1zm9 0h7v10h-7zm9 0h7v10h-7z"/><path stroke="#eae9cc" d="M1 28h4m3 0h4m3 0h4m3 0h4m3 0h2"/><path fill="#e3a44e" d="M6 17h8v5H6zm13 1h5v4h-5z"/><path fill="#1e293b" d="M7 21h2v2H7zm4 0h2v2h-2zm8 0h2v2h-2zm3 0h2v2h-2z"/></svg>';
   const sha='a'.repeat(64);
   const written:Record<string,unknown>[]=[];
@@ -56,7 +58,7 @@ test('native material library keeps scoped browsing, selection and original work
       if(shrunk&&itemPage===2)return route.fulfill({status:400,json:{detail:'page 2 exceeds total_pages 1'}});
       if(term==='慢查询'){notifySlow();await slowGate;}
       const id=term==='慢查询'?'stale':term==='新查询'?'fresh':project+itemPage;
-      return route.fulfill({json:{ok:true,project_id:project,page:itemPage,page_size:48,total:shrunk?48:96,total_pages:shrunk?1:2,has_next:!shrunk&&itemPage===1,items:[row(id)]}}).catch(()=>{});
+      return route.fulfill({json:{ok:true,project_id:project,page:itemPage,page_size:48,total:shrunk?48:96,total_pages:shrunk?1:2,has_next:!shrunk&&itemPage===1,items:[row(id)],repository_revision:materialRevision}}).catch(()=>{});
     }
     if(path.endsWith('/labels'))return route.fulfill({json:{items:[{code:'smoke',class_id:0},{code:'person',class_id:1}]}});
     if(path.includes('/annotations/')){
@@ -71,6 +73,7 @@ test('native material library keeps scoped browsing, selection and original work
         expect(body.reviewed_label_codes).toEqual([]);
         expect(body.boxes[0]).toEqual(originalBox);
         formal={...formal,version:4,boxes:body.boxes.map((box:typeof originalBox)=>({...box,source:box.source||'manual'}))};
+        if(acknowledged)return route.fulfill({json:{ok:true,image:row(id),annotation:formal}});
         return route.abort('failed');
       }
       if(!url.searchParams.has('reader_view'))return route.fulfill({json:{ok:true,image:row(id),
@@ -170,6 +173,7 @@ test('native material library keeps scoped browsing, selection and original work
   expect(written).toHaveLength(0);
   await editor.getByRole('button',{name:'保存标注',exact:true}).click();
   await expect(editor.getByRole('button',{name:'核对保存结果'})).toBeVisible();
+  if(acknowledged)await expect(editor.getByText(/尚未读到原保存回执/)).toBeVisible();
   await editor.getByRole('button',{name:'核对保存结果'}).click();
   await expect(editor.getByText(/尚未读到原保存回执/)).toBeVisible();
   await expect(editor.getByRole('button',{name:'保存标注',exact:true})).toBeDisabled();
@@ -208,7 +212,12 @@ test('native material library keeps scoped browsing, selection and original work
   await expect(page.getByText('已选 0 张',{exact:false})).toBeVisible();
   await page.goto('/app/#/projects/p/materials?detail=foreign');
   await expect(drawer.getByText('素材响应项目身份不一致')).toBeVisible();
+  materialRevision++;
+  await page.reload();
+  await expect(page.getByText('素材库修订已变化，请重新选择素材。')).toBeVisible();
+  await expect(page.getByText('已选 0 张',{exact:false})).toBeVisible();
 });
+}
 
 test('material evidence shows varied images, GT and cross-page selection',async({page})=>{
   const scenes=[

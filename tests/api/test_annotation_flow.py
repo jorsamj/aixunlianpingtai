@@ -438,6 +438,12 @@ def test_manual_annotation_get_and_save_do_not_scan_full_material_library(client
     assert saved.status_code == 200, saved.text
     assert saved.json()["image"]["id"] == image["id"]
     assert saved.json()["image"]["box_count"] == 1
+    readback = client.get(f"/api/projects/{pid}/annotations/{image['id']}")
+    assert readback.status_code == 200, readback.text
+    persisted = readback.json()["annotation"]
+    assert persisted["version"] == loaded.json()["annotation"]["version"] + 1
+    assert persisted["boxes"] == saved.json()["annotation"]["boxes"]
+    assert persisted["annotation_state"] == "annotated"
 
 
 

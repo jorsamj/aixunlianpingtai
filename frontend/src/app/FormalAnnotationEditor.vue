@@ -179,11 +179,10 @@ async function save(confirmReview=false,advance=false){
   }
   saving.value=true;sync();
   try{
-    const result=await writeFormalAnnotation(props.projectId,props.imageId,payload);
+    await writeFormalAnnotation(props.projectId,props.imageId,payload);
     if(controller.signal.aborted)return;
-    inFlight=undefined;apply(result);notice.value='正式标注已保存';draftMessage.value='';
-    saving.value=false;
-    emit('settled',props.imageId,advance);
+    pending.value=inFlight;
+    inFlight=undefined;
   }catch(cause){
     if(controller.signal.aborted)return;
     const status=(cause as {httpStatus?:number}).httpStatus;
@@ -191,6 +190,7 @@ async function save(confirmReview=false,advance=false){
     else if(status&&[400,401,403,404,422].includes(status))error.value=browseError(cause);
     else{pending.value=inFlight;error.value='保存结果待核对，请读取当前正式标注。'}
   }finally{inFlight=undefined;if(!controller.signal.aborted)rememberDraft();saving.value=false;sync()}
+  if(pending.value&&!error.value&&!controller.signal.aborted)await verify();
 }
 const context:AiEditorContext={
   async mount(refs){
