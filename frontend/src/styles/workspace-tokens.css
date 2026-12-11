@@ -90,6 +90,7 @@
   --ui-shell-rail-compact: 76px;
   --ui-shell-header: 72px;
   --ui-shell-z: 20;
+  --ui-shell-surface: #f9fafc;
   --ui-shell-menu: #526079;
   --ui-shell-muted: #64748b;
   --ui-shell-icon: #647791;
@@ -97,6 +98,8 @@
   --ui-shell-hover: #edf4ff;
   --ui-shell-hover-border: #c9daf7;
   --ui-shell-active: #dceaff;
+  --ui-shell-selected: #e9f1ff;
+  --ui-shell-selected-border: #d4e3fb;
   --ui-shell-brand-gradient: linear-gradient(135deg,#111b35,#6557f3);
   --ui-shell-brand-shadow: 0 5px 14px rgb(79 70 229 / 18%);
   --ui-shell-demo: linear-gradient(125deg,#f0f5ff,#eaf9ff);

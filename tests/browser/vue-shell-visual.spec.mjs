@@ -1,5 +1,6 @@
 import {expect,test} from '@playwright/test';
 import {writeFile} from 'node:fs/promises';
+import {resolve,extname} from 'node:path';
 
 const viewports=[
   {width:1366,height:768},
@@ -35,6 +36,7 @@ const selectors={
     refresh:'button[aria-label="刷新页面"]', logout:'button[aria-label="退出"]',
   },
 };
+selectors['vue-current']=selectors['vue-candidate'];
 
 async function styles(page,source){
   return page.evaluate(mapping=>{
@@ -63,9 +65,10 @@ test('compare the actual legacy and Vue workspace shell at matched viewports',as
   expect(['before','candidate']).toContain(stage);
   const vueKey=`vue-${stage}`;
   await legacy.addInitScript(()=>localStorage.setItem('cl_v427_advanced','1'));
+  let legacyProject=project.id;
   await legacy.route('**/api/v53/bootstrap/snapshot**',route=>{
     const url=new URL(route.request().url());
-    url.searchParams.set('preferred_project_id',project.id);
+    url.searchParams.set('preferred_project_id',legacyProject);
     return route.continue({url:url.toString()});
   });
   await legacy.goto('/');
@@ -74,14 +77,28 @@ test('compare the actual legacy and Vue workspace shell at matched viewports',as
   await expect(legacy.locator(selectors.legacy.title)).toHaveText('算法库');
   await vue.goto(`/app/#/projects/${encodeURIComponent(project.id)}/algorithms`);
   await expect(vue.locator(selectors[vueKey].title)).toHaveText('算法库');
+  const compare={legacy,[vueKey]:vue};
+  const baselineDir=process.env.MC_VUE_SHELL_BASELINE_DIR;
+  if(baselineDir){
+    const current=await context.newPage();
+    const contentTypes={'.html':'text/html','.js':'text/javascript','.css':'text/css'};
+    await current.route('**/app/**',async route=>{
+      const relative=new URL(route.request().url()).pathname.slice('/app/'.length)||'index.html';
+      await route.fulfill({path:resolve(baselineDir,relative),contentType:contentTypes[extname(relative)]});
+    });
+    await current.goto(`/app/#/projects/${encodeURIComponent(project.id)}/algorithms`);
+    await expect(current.locator(selectors['vue-current'].title)).toHaveText('算法库');
+    compare['vue-current']=current;
+  }
   const collected={};
-  for(const [source,page] of Object.entries({legacy,[vueKey]:vue})){
+  for(const [source,page] of Object.entries(compare)){
     const map=selectors[source];
     const disclosure=page.locator(map.disclosure);
     const active=page.locator(map.active),advanced=page.locator(map.advanced);
     if(await advanced.isHidden())await disclosure.click();
     await expect(advanced).toBeVisible();
     await expect(page.locator(map.product)).toBeVisible();
+    await page.evaluate(()=>document.fonts.ready.then(()=>{}));
     collected[source]={};
     const capture=async(filename)=>{
       await page.screenshot({path:info.outputPath(`${source}-${filename}.png`),animations:'disabled'});
@@ -101,6 +118,19 @@ test('compare the actual legacy and Vue workspace shell at matched viewports',as
       const measured=await styles(page,source);
       expect(measured).toMatchObject({dpr:1,viewportScale:1,innerWidth:size.width,innerHeight:size.height});
       collected[source][dimensions]=measured;
+      if(baselineDir){
+        await page.locator(map.normal).hover();
+        await capture(`${dimensions}-row-hover`);
+        await active.press('Shift+Tab');
+        await capture(`${dimensions}-keyboard`);
+        await disclosure.click();
+        await expect(advanced).toBeHidden();
+        await capture(`${dimensions}-group-closed`);
+        await disclosure.click();
+        await page.locator(map.collapse).click();
+        await capture(`${dimensions}-rail-collapsed`);
+        await page.locator(map.collapse).click();
+      }
     }
     await page.setViewportSize(viewports[1]);
     await page.locator(map.normal).hover();
@@ -117,6 +147,12 @@ test('compare the actual legacy and Vue workspace shell at matched viewports',as
     await page.mouse.move(1300,610);
     await capture('1440x900-sidebar-collapsed');
     collected[source].collapsed=await styles(page,source);
+    if(source==='legacy'||source==='vue-current'){
+      await page.locator(map.collapse).click();
+      await page.setViewportSize({width:390,height:844});
+      await capture('390x844-reflow');
+      await page.setViewportSize(viewports[1]);
+    }
   }
   if(stage==='candidate'){
     const nav=vue.getByRole('navigation',{name:'主导航'});
@@ -151,13 +187,34 @@ test('compare the actual legacy and Vue workspace shell at matched viewports',as
     await expect(vue.getByRole('navigation',{name:'当前位置'}).getByRole('link',{name:'质量中心'})).toBeVisible();
     await vue.getByRole('button',{name:'刷新页面',exact:true}).click();
     await expect(vue.getByRole('heading',{name:'母模型评测',exact:true})).toBeVisible();
-    const secondResponse=await request.post('/api/projects',{data:{name:'视觉对照第二项目',labels:[]}});
+    const longProject='视觉对照第二项目 · 设备巡检、工业视觉质量追溯及多项目权限边界';
+    const secondResponse=await request.post('/api/projects',{data:{name:longProject,labels:[]}});
     expect(secondResponse.ok()).toBe(true);
     const second=await secondResponse.json();
+    await vue.goto(`${projectPath}/algorithms`);
     await vue.reload();
     await vue.getByRole('combobox',{name:'当前项目',exact:true}).click();
-    await vue.getByRole('option',{name:'视觉对照第二项目',exact:true}).click();
-    await expect(vue).toHaveURL(`/app/#/projects/${encodeURIComponent(second.id)}/quality/mother-model-evaluations`);
+    await expect(vue.getByRole('option',{name:longProject,exact:true})).toBeVisible();
+    await vue.screenshot({path:info.outputPath('vue-candidate-1440x900-project-picker.png'),animations:'disabled'});
+    await vue.getByRole('option',{name:longProject,exact:true}).click();
+    await expect(vue).toHaveURL(`/app/#/projects/${encodeURIComponent(second.id)}/algorithms`);
+    await vue.screenshot({path:info.outputPath('vue-candidate-1440x900-project-switched.png'),animations:'disabled'});
+    if(compare['vue-current']){
+      const current=compare['vue-current'];
+      await current.reload();
+      await current.getByRole('combobox',{name:'当前项目',exact:true}).click();
+      await expect(current.getByRole('option',{name:longProject,exact:true})).toBeVisible();
+      await current.screenshot({path:info.outputPath('vue-current-1440x900-project-picker.png'),animations:'disabled'});
+      await current.getByRole('option',{name:longProject,exact:true}).click();
+      await expect(current).toHaveURL(`/app/#/projects/${encodeURIComponent(second.id)}/algorithms`);
+      await current.screenshot({path:info.outputPath('vue-current-1440x900-project-switched.png'),animations:'disabled'});
+      legacyProject=second.id;
+      await legacy.reload();
+      await expect.poll(()=>legacy.evaluate(()=>state.uiReady&&state.project?.id)).toBe(second.id);
+      await legacy.locator(selectors.legacy.active).click();
+      await expect(legacy.locator(selectors.legacy.title)).toHaveText('算法库');
+      await legacy.screenshot({path:info.outputPath('legacy-1440x900-second-project.png'),animations:'disabled'});
+    }
     await vue.goto('/app/#/projects/unknown-visual-project/quality/mother-model-evaluations');
     await expect(vue.getByText('页面不存在，请从侧栏选择业务入口。')).toBeVisible();
     await expect(vue.getByRole('heading',{name:'母模型评测',exact:true})).toHaveCount(0);
@@ -167,6 +224,21 @@ test('compare the actual legacy and Vue workspace shell at matched viewports',as
     expect(await vue.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
     await expect(vue.getByRole('combobox',{name:'当前项目',exact:true})).toBeInViewport();
     await vue.screenshot({path:info.outputPath('vue-candidate-390x844-reflow.png'),animations:'disabled'});
+    const mobileMenu=vue.getByRole('button',{name:'菜单',exact:true});
+    await expect(mobileMenu).toBeVisible();
+    await expect(nav).toBeHidden();
+    await mobileMenu.press('Enter');
+    await expect(mobileMenu).toHaveAttribute('aria-expanded','true');
+    await expect(nav.getByRole('link',{name:'算法库',exact:true})).toHaveAttribute('aria-current','page');
+    await vue.screenshot({path:info.outputPath('vue-candidate-390x844-menu-expanded.png'),animations:'disabled'});
+    await nav.getByRole('link',{name:'算法库',exact:true}).press('Escape');
+    await expect(nav).toBeHidden();
+    await expect(mobileMenu).toBeFocused();
+    await mobileMenu.click();
+    await nav.getByRole('link',{name:'质量中心',exact:true}).click();
+    await expect(vue).toHaveURL(new RegExp('/quality$'));
+    await expect(nav).toBeHidden();
+    expect(await vue.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   }
   await writeFile(info.outputPath(`shell-${stage}-computed.json`),JSON.stringify(collected,null,2));
   await context.close();

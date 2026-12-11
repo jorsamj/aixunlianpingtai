@@ -5,10 +5,10 @@
 | 项目 | 当前证据 |
 |---|---|
 | 唯一开发分支 | `feature/external-algorithm-publishing` |
-| 起始 / 最近核验远端 SHA | 启动基线 `496d9896a29d78437686442d090430c3c71f4c41`，正式 ACTION 远端 `bfde9cc95800f9d3949d953a48ac7c4cf2edf5d1` |
+| 起始 / 最近核验远端 SHA | DESIGN-03 起始 `bc819fcfe58382105c4aa6f9ca65630067d8065f`，发布基线修复远端 `cceff697044904fc9306b4cbbeaf4a2ed00185a2` |
 | 稳定基线 | `main` at `6de2c129faa09738366dcd36f6ae0506225b3440`，VERSION `42.24.592`，PR #18 按启动指令保留 Draft 与现有目标 |
 | 已完成批次 / 在研 | VUE-SHELL-VISUAL 公共框架及代表性评测页完成隔离视觉验收。VUE-MASS-02-CLOSE 进行中，母模型评测、BM1688 恢复、扫描账号隔离、精确历史 Train 与高级标签已有实施证据 |
-| 最近 CI | ACTION 的 `bfde9cc9` 三项 Browser Navigation 通过，Frontend Job 在初始化字段与 AI 继续入口的静态断言失败。按现行界面和正式行为更新断言，两份定向 Node 规范 9 项通过，新 SHA 待 CI。[失败 Job](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48706166438/job/149718000225) |
+| 最近 CI | `cceff697` 的 External Algorithm Publish Push 和 PR 均通过。该 SHA 的 Frontend Runtime Stabilization 首查排队。 [Push](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48715813069) · [PR](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48715823414) · [Frontend](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48715813090) |
 | 业务与视觉阻断 | 独立 SPA 仍有 Legacy 兼容入口。公共框架已取得 Legacy/SPA 同条件基准，全站三端逐动作回执及验收仍待补 |
 | 下一批 | VUE-UX-ACTION-HIERARCHY-01 已建立操作清册。按迁移矩阵继续补未核实的角色、其他入口回归及素材工作台验收 |
 | 已确认延期 | MLIR 单独续转。母模型评测正式 GT 写入、人工复核、生成指标报告和重试保持现行关闭，历史指标报告保留只读入口 |
@@ -19,6 +19,16 @@
 开工核对本地、远端均为 `bc819fcfe58382105c4aa6f9ca65630067d8065f`，工作区干净。基线 Push 和 PR 均已完成且失败。PR 的 Chrome 日志确认芯片原生选择器重绘后为不可见，原 Run 未上传 Trace 与截图，附件仅保留在 GitHub Runner。已在隔离环境取得同流程修复前 Trace，并核对修复后可见控件、截图和 Trace。平台对接父壳保持同项目中的厂商面板，由发布模块保留开合状态。保存、失败、恢复与平台重绘均复用原接口和映射回执。测试操作带名称的可见原生选择器，保留三次写入尝试、草稿、版本与既有远端映射断言。原五项 Chrome 测试与 51 项相关 Node 测试通过。PR 工作流改用测试输出路径并保留截图和 Trace，以供新 Run 取证。 [基线 PR Job](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48713112660/job/149741021152)
 
 基线 Push 还暴露两个前端测试不匹配。畅联云只读测试补充公共 Shell 的版本接口夹具，转换测试改用算法名称的真实链接。两项定向 Chrome 替身测试通过。所有取证不调用外部发布、线上存储或真实算力。证据位于 `test-results/vue-design03-publish-before/`、`test-results/vue-design03-publish-after/` 与 `test-results/vue-design03-ci-regressions/`。本段首个提交为修复实现。 [基线 Push Job](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48713103558/job/149741092948)
+
+证据归档 `test-results/vue-design03-vendor-evidence.zip`，含原流程本地 Trace、修复后 5 项 Trace 和发布映射截图。SHA256 `81D63BEB1EB71CE6FBBBCD4720FC0D3CA148606262C51EAA225B999A502E68D8`。
+
+### VUE-DESIGN-03A · 全局导航与基础控件
+
+侧栏统一背景与页脚、降低选中边界对比、保留主色指示线，行箭头跟随当前、悬浮和键盘焦点。顶栏让项目选择优先，版本与账号改为轻量信息，刷新/退出名称保留。窄屏采用显式菜单触发与两列分组，当前路由、权限、顺序和所有 16 个导航目标沿用原合同。进入沉浸式工作台继续使用原非粘性顶栏。侧栏变宽和展开图标使用现有变动时间及减少动态效果变量。
+
+控件核对按已有 Token 与 Element Plus 入口进行。Button、Select、Cascader、Dropdown、Popover、Tooltip 沿用原键盘和浮层。DatePicker、Dialog、Drawer、MessageBox 沿用既有定位和局部滚动，新增 MessageBox 关闭与分页项的显式焦点。Table、Tag、Badge、Empty、Loading、Alert 都沿用当前数据和反馈语义。本次隔离实测覆盖项目选择长名称、导航 Hover、展开折叠、键盘回焦和沉浸式深链；其余控件组合及全部角色逐项实测待补。
+
+`vue-shell-visual.spec.mjs` 使用同一隔离 FastAPI、项目、Chrome 会话、DPR 1 与相同字体加载条件。在 1366×768、1440×900、1920×1080 与 390×844 取得 Legacy、基线 `bc819fcf` Vue 和候选 Vue 的 67 张截图。桌面三个窗口取正常、悬浮、键盘、分组关闭、整个侧栏收起，补充长项目名称、项目切换与手机菜单。Legacy 在该角色没有可见项目选择器，通过其既有首选项目读取进入同一第二项目以作画面对比。主模型已查看 Legacy、基线、候选及窄屏。归档 `test-results/vue-design03-navigation-evidence.zip`，SHA256 `F56670A7B172289E218183EC1C3F609D98B80FD10B04DEE5410A53E4FA619816`。该段引入提交对应导航实现。
 
 ## 产品目标与资料归属
 
