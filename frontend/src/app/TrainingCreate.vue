@@ -18,7 +18,7 @@ import * as trainingApi from './training-api';
 import {localizedReason,verificationReasonText,verificationStatusLabel} from './verification-reasons';
 import {isDigest,readIteration,readTrainingSource,type IterationSource} from '../api/training-iteration';
 const props=defineProps<{embedded?:boolean;algorithm?:string}>();
-const emit=defineEmits<{algorithm:[id:string];created:[id:string];viewTask:[id:string]}>();
+const emit=defineEmits<{algorithm:[id:string];created:[id:string];viewTask:[id:string];cancel:[]}>();
 const step=ref(1);
 const stepHeading=ref<HTMLElement>();
 const steps=['数据与模型','训练方案','确认创建'];
@@ -431,7 +431,7 @@ watch(stage,value=>{
 void load();
 </script>
 <template>
-<section class="native-training-create" aria-label="创建训练任务">
+<section class="native-training-create" :aria-label="embedded?undefined:'创建训练任务'">
   <ol v-if="embedded" class="creation-steps" aria-label="训练创建步骤">
     <li v-for="(label,index) in steps" :key="label" :aria-current="step===index+1?'step':undefined"><span>{{index+1}}</span> {{label}}</li>
   </ol>
@@ -491,18 +491,7 @@ void load();
      </el-option>
     </el-select>
    </el-form-item>
-   <el-form-item label="训练模式">
-    <el-select v-model="draft.trainingMode" @change="changeMode">
-     <el-option value="quick" label="快速"/><el-option value="full" label="完整"/>
-     <el-option value="complex" label="复杂"/><el-option value="custom" label="自定义"/>
-    </el-select>
-   </el-form-item>
-   <el-form-item label="设备">
-    <el-select v-model="draft.resource.device">
-     <el-option value="auto" label="自动"/>
-     <el-option v-for="row in devices" :key="row.id" :value="row.id" :label="row.label" :disabled="row.available===false"/>
-    </el-select>
-   </el-form-item>
+
   </div>
   <div class="training-resource-notes">
    <p v-if="!targets.some(row=>row.status==='ready')" class="base-warning">
@@ -523,7 +512,25 @@ void load();
   <p v-if="historicalScopeBlocked&&draft.baseVersionId">当前冻结选择使用「仅本算法新素材」策略。清除原冻结选择后可加入上一版本训练素材。</p>
   <p v-if="historicalEvidence&&historicalEvidence.positiveRef===positive.reference&&historicalEvidence.versionId===draft.baseVersionId"
     role="status">本次确认复用历史 Train {{historicalEvidence.count}} 张 · 来源任务 {{historicalEvidence.taskId}}</p>
-  <el-button v-if="negative.count&&!negative.reference" @click="checkPool">核验公共池负样本资格</el-button><p v-if="negative.reference">已通过角色筛选并冻结 {{negative.count}} 张负样本；提交时复核引用证据。</p><p v-if="poolEvidence">目标正样本 {{poolEvidence.counts.positive}} · 已确认负样本 {{poolEvidence.counts.confirmed_negative}} · 待确认 {{poolEvidence.pending_count}} · 待审核 {{poolEvidence.counts.pending_review}}</p><div class="split-configuration" role="group" aria-label="训练与评测分配"><el-form-item label="历史素材复用"><el-select v-model="draft.history_policy" :disabled="train.count>0"><el-option value="new_for_algorithm" label="仅本算法新素材"/><el-option value="include_history" label="包含历史"/></el-select></el-form-item><el-form-item label="Val 比例 %"><el-input-number v-model="draft.validationPercent" :min="1" :max="99"/></el-form-item><el-form-item v-if="draft.splitMode==='random_test_from_training_pool'" label="Test 比例 %"><el-input-number v-model="draft.experimentPercent" :min="1" :max="99"/></el-form-item><el-form-item v-else label="独立测试集"><el-button @click="picker='test'">选择独立 Test · {{test.count}} 张</el-button></el-form-item></div><p>Train 比例 {{100-draft.validationPercent-(draft.splitMode==='random_test_from_training_pool'?draft.experimentPercent:0)}}%；独立 Test 与训练素材不得重叠。</p><h3>正式 GT 标签</h3><p>标签来自已选素材的服务器正式标注摘要；选择素材后可选。</p><el-checkbox-group v-model="draft.newLabelCodes"><el-checkbox v-for="code in labels" :key="code" :value="code">{{code}}</el-checkbox></el-checkbox-group></template></section><div v-show="!embedded||step===2" class="creation-plan"><section v-if="draft.trainingMode==='custom'" aria-label="常用训练参数">
+  <el-button v-if="negative.count&&!negative.reference" @click="checkPool">核验公共池负样本资格</el-button><p v-if="negative.reference">已通过角色筛选并冻结 {{negative.count}} 张负样本；提交时复核引用证据。</p><p v-if="poolEvidence">目标正样本 {{poolEvidence.counts.positive}} · 已确认负样本 {{poolEvidence.counts.confirmed_negative}} · 待确认 {{poolEvidence.pending_count}} · 待审核 {{poolEvidence.counts.pending_review}}</p><div class="split-configuration" role="group" aria-label="训练与评测分配"><el-form-item label="历史素材复用"><el-select v-model="draft.history_policy" :disabled="train.count>0"><el-option value="new_for_algorithm" label="仅本算法新素材"/><el-option value="include_history" label="包含历史"/></el-select></el-form-item><el-form-item label="Val 比例 %"><el-input-number v-model="draft.validationPercent" :min="1" :max="99"/></el-form-item><el-form-item v-if="draft.splitMode==='random_test_from_training_pool'" label="Test 比例 %"><el-input-number v-model="draft.experimentPercent" :min="1" :max="99"/></el-form-item><el-form-item v-else label="独立测试集"><el-button @click="picker='test'">选择独立 Test · {{test.count}} 张</el-button></el-form-item></div><p>Train 比例 {{100-draft.validationPercent-(draft.splitMode==='random_test_from_training_pool'?draft.experimentPercent:0)}}%；独立 Test 与训练素材不得重叠。</p><h3>正式 GT 标签</h3><p>标签来自已选素材的服务器正式标注摘要；选择素材后可选。</p><el-checkbox-group v-model="draft.newLabelCodes"><el-checkbox v-for="code in labels" :key="code" :value="code">{{code}}</el-checkbox></el-checkbox-group></template></section><div v-show="!embedded||step===2" class="creation-plan">
+  <section class="creation-plan-controls" aria-label="训练模式与设备">
+    <h2><el-icon><Cpu /></el-icon>训练模式与设备</h2>
+    <div class="form-grid">
+      <el-form-item label="训练模式">
+        <el-select v-model="draft.trainingMode" @change="changeMode">
+          <el-option value="quick" label="快速"/><el-option value="full" label="完整"/>
+          <el-option value="complex" label="复杂"/><el-option value="custom" label="自定义"/>
+        </el-select>
+      </el-form-item>
+      <el-form-item label="设备">
+        <el-select v-model="draft.resource.device">
+          <el-option value="auto" label="自动"/>
+          <el-option v-for="row in devices" :key="row.id" :value="row.id" :label="row.label" :disabled="row.available===false"/>
+        </el-select>
+      </el-form-item>
+    </div>
+  </section>
+<section v-if="draft.trainingMode==='custom'" aria-label="常用训练参数">
 <h2><el-icon><Setting /></el-icon>常用训练参数</h2>
 <div class="form-grid"><el-form-item v-for="[key,label] in numericFields.slice(0,3)" :key="key" :label="label"><el-input-number v-model="draft.config[key]"/></el-form-item></div>
 </section>
@@ -540,6 +547,15 @@ void load();
     <div v-if="latestVersion&&currentVersionName!==(latestVersion.version_name||latestVersion.version_id)"><dt>最新业务版本</dt><dd>{{latestVersion.version_name||latestVersion.version_id}}</dd></div>
     <div><dt>本次训练基座</dt><dd>{{baseSummaryLabel}}</dd></div>
     <div><dt>运行资源</dt><dd>{{target?.name||'尚未选择'}}</dd></div>
+    <template v-if="embedded&&step===3">
+      <div><dt>训练算法</dt><dd>{{asset?.name||algorithmId}}</dd></div>
+      <div><dt>设备策略</dt><dd>{{devices.find(row=>row.id===draft.resource.device)?.label||draft.resource.device||'自动'}}</dd></div>
+      <div v-for="item in parameterSources" :key="item.label"><dt>{{item.label}}</dt><dd>{{item.value??'未指定'}}</dd></div>
+      <div v-if="draft.splitMode!=='fixed_zip_train_val_test'"><dt>Val 比例</dt><dd>{{draft.validationPercent}}%</dd></div>
+      <div v-if="draft.splitMode==='random_test_from_training_pool'"><dt>Test 比例</dt><dd>{{draft.experimentPercent}}%</dd></div>
+      <div v-if="fixedPreview"><dt>固定划分预检</dt><dd>{{fixedPreview.issue_count||0}} 项问题 · {{fixedPreview.conflict_count||0}} 项冲突</dd></div>
+      <div v-else-if="diagnosis"><dt>素材诊断</dt><dd>{{diagnosis.issue_count||0}} 项问题</dd></div>
+    </template>
     <div v-if="draft.splitMode==='fixed_zip_train_val_test'"><dt>固定 ZIP 来源</dt><dd>{{draft.zipSourceJobIds.length}} 项</dd></div>
     <div v-else><dt>已选训练素材</dt><dd>{{train.count}} 张</dd></div>
     <div v-if="draft.splitMode==='independent_test_set'"><dt>独立 Test</dt><dd>{{test.count}} 张</dd></div>
@@ -549,6 +565,7 @@ void load();
     <div v-if="conflictingLabelCodes.length" class="warn"><dt>映射冲突</dt><dd>{{conflictingLabelCodes.join('、')}} 已由基座继承，请勿重复新增</dd></div>
     <div v-if="platformMissingLabelCodes.length" class="warn"><dt>平台缺失</dt><dd>{{platformMissingLabelCodes.join('、')}} 尚未在项目标签库登记</dd></div>
   </dl>
+  <div v-show="!embedded||step===1">
   <ModelTransferPlan
     :project-id="projectId" :algorithm-id="algorithmId" :model="effectiveTransferModel" :framework="transferFramework"
     :train-labels="draft.newLabelCodes" :base-version-id="draft.baseVersionId"
@@ -562,10 +579,12 @@ void load();
   <TrainingAdvancedLabels :project-id="projectId" :algorithm-id="algorithmId" :base-version-id="draft.baseVersionId"
     :preview="transferPreview" :config="advancedLabels" @apply="applyOutputLabels"/>
   <details v-if="inheritedLabelCodes.length" class="training-inherited-labels"><summary>继承标签顺序（来自训练基座）</summary><ol><li v-for="code in inheritedLabelCodes" :key="code">{{code}}</li></ol><p>类别顺序以基座为准；新增标签追加在后，平台不会因本次素材未覆盖而删除继承类别。</p></details>
+  </div>
   <p class="summary-status" role="status">{{stage==='idle'?'提交前核验训练资格与素材范围':stageLabel}}</p>
 </aside>
 </div>
 <el-dialog append-to-body v-model="finalConfirm" title="确认本次训练" :close-on-click-modal="false"><p>素材 {{train.count}} 张；标签 {{draft.newLabelCodes.join('、')||'继承版本合同'}}；实际 Worker 与冻结划分在任务创建后确认。</p><details class="training-confirm-evidence"><summary>查看本次核验证据</summary><pre>{{JSON.stringify(preview,null,2)}}</pre></details><template #footer><el-button @click="finalConfirm=false" :disabled="busy">返回修改</el-button><el-button type="primary" @click="submit" :loading="busy">确认核验并创建</el-button></template></el-dialog><footer v-if="embedded" class="creation-footer">
+ <el-button class="creation-cancel" @click="emit('cancel')">{{stage==='created'?'关闭':'取消'}}</el-button>
  <el-button v-if="step>1&&stage==='idle'" :disabled="busy" @click="changeStep(step-1)">上一步</el-button>
  <el-button v-if="step<3" type="primary" :disabled="busy" @click="changeStep(step+1)">下一步</el-button>
  <el-button v-else-if="stage==='unknown'" :disabled="busy" @click="recover">核验原任务结果</el-button>
@@ -578,10 +597,12 @@ void load();
 .creation-steps li{display:flex;align-items:center;gap:7px}
 .creation-steps li[aria-current]{font-weight:600;color:var(--el-color-primary)}
 .creation-steps span{display:grid;place-items:center;inline-size:24px;block-size:24px;border-radius:50%;background:var(--el-fill-color-light)}
-.creation-step-heading{font-size:18px;margin:16px 0 0}
+.native-training-create .creation-step-heading{font-size:18px;margin:14px 0 8px}
 .creation-plan{display:grid;gap:16px}
+.creation-plan-controls{padding:14px;background:var(--workspace-surface);border:1px solid var(--el-border-color-lighter);border-radius:var(--el-border-radius-base)}
 .creation-single.training-layout{grid-template-columns:minmax(0,1fr)}
-.creation-footer{position:sticky;bottom:0;z-index:1;background:var(--el-bg-color);padding:12px 0 2px;border-top:1px solid var(--el-border-color-lighter)}
+.native-training-create .creation-footer{justify-content:flex-end;padding:12px 0 max(8px,env(safe-area-inset-bottom));background:var(--el-bg-color)}
+.creation-cancel{margin-inline-end:auto}
 
 .native-training-create { max-width: 1440px; margin: auto; min-width: 0; }
 .training-journal-warning { margin-bottom:var(--ui-space-3); }

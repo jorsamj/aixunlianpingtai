@@ -187,6 +187,9 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
   await page.goto(listURL);
   await page.getByRole('button',{name:'新建训练'}).click();
   await expect(creation).toBeVisible();
+  const bounds=await creation.locator('.el-dialog').boundingBox();
+  expect(bounds).not.toBeNull();
+  expect(Math.abs(bounds!.x-(1440-bounds!.width)/2)).toBeLessThan(2);
   await expect(page).toHaveURL(/training\/tasks\?query=/);
   await creation.getByRole('button',{name:/原生训练算法 a/}).click();
   await expect(creation.locator('[aria-current=step]')).toHaveText('1 数据与模型');
@@ -476,7 +479,17 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
   await expect.poll(()=>summaries).toBe(2);
   await page.locator('label.el-checkbox').filter({hasText:'允许后台正式资格核验'}).click();
  }else{
- await picker.getByRole('button',{name:'选择本页',exact:true}).click();await picker.getByRole('button',{name:'下一页',exact:true}).click();await expect(picker).toContainText('two.jpg');await picker.getByRole('button',{name:'选择本页',exact:true}).click();await expect(picker).toContainText('已选 2 张');await picker.getByRole('button',{name:'读取正式标签并核验选择',exact:true}).click(); }
+  await picker.getByRole('button',{name:'选择本页',exact:true}).click();
+  await picker.getByRole('button',{name:'下一页',exact:true}).click();
+  await expect(picker).toContainText('two.jpg');
+  await picker.getByRole('button',{name:'选择本页',exact:true}).click();
+  await expect(picker).toContainText('已选 2 张');
+  if(overlay){
+   await expect(page.getByRole('dialog',{name:'选择训练素材',exact:true})).toBeVisible();
+   await page.screenshot({path:info.outputPath('vue-material-picker-1440x900.png'),animations:'disabled'});
+  }
+  await picker.getByRole('button',{name:'读取正式标签并核验选择',exact:true}).click();
+ }
  if(mixed){
   if(variant==='mixed')await selectBackground();
   await expect(page.getByText(/合并后 3 张/)).toBeVisible();

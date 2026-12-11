@@ -679,7 +679,7 @@ async function deleteTask(){
 <el-dialog v-model="creating" append-to-body destroy-on-close class="training-workflow-dialog"
   title="创建训练任务" width="min(1160px, calc(100vw - 24px))" align-center :close-on-click-modal="false">
   <TrainingCreate :key="createAlgorithm" embedded :algorithm="createAlgorithm"
-    @algorithm="createAlgorithm=$event" @created="loadList" @view-task="viewCreatedTask"/>
+    @cancel="creating=false" @algorithm="createAlgorithm=$event" @created="loadList" @view-task="viewCreatedTask"/>
 </el-dialog>
 <el-dialog :model-value="!!param('task')" append-to-body destroy-on-close class="training-workflow-dialog"
   title="任务详情" width="min(1000px, calc(100vw - 24px))" align-center :close-on-click-modal="false" @close="close">
@@ -790,7 +790,7 @@ async function deleteTask(){
 </section>
 </template>
 <style scoped>
-:global(.training-workflow-dialog.el-dialog){max-height:calc(100dvh - 24px);display:flex;flex-direction:column;margin:0;padding:0;overflow:hidden}
+:global(.training-workflow-dialog.el-dialog){max-height:calc(100dvh - 32px);display:flex;flex-direction:column;margin:auto;padding:0;overflow:hidden}
 :global(.training-workflow-dialog > .el-dialog__header){padding:16px 48px 14px 20px;margin:0;border-bottom:1px solid var(--el-border-color-lighter)}
 :global(.training-workflow-dialog > .el-dialog__body){padding:16px 20px;min-height:0;overflow:auto;overscroll-behavior:contain}
 @media(max-width:600px){:global(.training-workflow-dialog > .el-dialog__body){padding:12px}}
