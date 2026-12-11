@@ -11,7 +11,7 @@ import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
 import MaterialPreview from '../components/MaterialPreview.vue';
 import MaterialRename from '../components/MaterialRename.vue';
 import WorkspaceStatus, {type StatusTone} from '../components/WorkspaceStatus.vue';
-const props=defineProps<{context:MaterialContext;standalone?:boolean;deleteEnabled?:boolean}>(),api=materialsApi(props.context),reads=useReadScope(props.context),saved=props.context.memory.materials;
+const props=defineProps<{context:MaterialContext;standalone?:boolean;deleteEnabled?:boolean;compact?:boolean}>(),api=materialsApi(props.context),reads=useReadScope(props.context),saved=props.context.memory.materials;
 const deletion=useMaterialDelete({
  enabled:()=>!!props.standalone&&!!props.deleteEnabled,
  projectId:()=>props.context.projectId,
@@ -214,7 +214,9 @@ defineExpose({async refresh(){await load(true,true);if(detailId.value)open(detai
  <div class="result-summary"><span v-if="counts" class="result-statistics">已标注 {{counts.annotated}} · 待处理 {{counts.unprocessed}} · 检测框 {{counts.boxes}}<template v-if="statsStale">（刷新中）</template></span><span>{{ page?`共 ${page.total} 张素材${statsStale?'（删除后统计待刷新）':''}`:reads.busy.materials?'正在读取素材':'素材列表未加载' }}</span><strong class="selection-count" :class="{active:filteredAll||selected.length>0}"><template v-if="filteredAll&&excluded.length">预计</template>已选 {{ filteredAll ? Math.max(0,(page?.total||0)-excluded.length) : selected.length }} 张<template v-if="filteredAll">（筛选范围 · 已排除 {{ excluded.length }} 张）</template></strong><small v-if="!filteredAll&&selected.length">当前页 {{selectedOnPage}} 张<template v-if="selected.length>selectedOnPage"> · 不在当前页 {{selected.length-selectedOnPage}} 张（包含其他筛选下保留的显式选择）</template></small></div><div class="result-view-options" role="group" aria-label="素材展示">
        <div class="layout-controls" role="group" aria-label="素材展示方式"><el-button :icon="Grid" :aria-pressed="layout==='grid'" @click="layout='grid';remember()">网格</el-button><el-button :icon="List" :aria-pressed="layout==='list'" @click="layout='list';remember()">列表</el-button></div><el-checkbox v-model="showBoxes">标注框</el-checkbox>
      </div>
-     <div v-if="page?.items.length||filteredAll||selected.length" class="batch-strip">
+     <details v-if="page?.items.length||filteredAll||selected.length" class="material-batch-actions" :class="{compact}" :open="!compact">
+      <summary>批量选择与操作</summary>
+      <div class="batch-strip">
        <div class="preview-actions" role="group" aria-label="批量选择">
         <el-button class="workspace-action-secondary" @click="choosePage" :disabled="!page?.items.length||reads.busy.materials">选择本页</el-button>
         <el-button class="workspace-action-tertiary" @click="invertPage" :disabled="!page?.items.length||reads.busy.materials">反选本页</el-button>
@@ -223,7 +225,8 @@ defineExpose({async refresh(){await load(true,true);if(detailId.value)open(detai
         <el-button v-if="filteredAll||selected.length" class="workspace-action-ghost" @click="clearSelection">清除选择</el-button>
        </div>
        <div v-if="standalone&&deleteEnabled&&(filteredAll?(page&&page.total>excluded.length):selected.length)" class="batch-danger" role="group" aria-label="危险操作"><el-button v-if="standalone&&deleteEnabled&&(filteredAll?(page&&page.total>excluded.length):selected.length)" type="danger" plain :disabled="deletion.state.busy" @click="startDelete">删除所选 {{ filteredAll ? Math.max(0,(page?.total||0)-excluded.length) : selected.length }} 张</el-button></div>
-     </div>
+      </div>
+     </details>
    </div>
 <details v-if="selected.length" class="selected-materials"><summary>已选素材摘要 · {{ selected.length }} 张</summary><ul><li v-for="id in visibleSelection" :key="id">{{ page?.items.find(row=>row.id===id)?.filename||id }} <el-button link @click="choose(id,false)">移除</el-button></li></ul><div v-if="selected.length>50" class="preview-actions"><el-button :disabled="selectionPage===1" @click="selectionPage--">上一页已选</el-button><el-button :disabled="selectionPage*50>=selected.length" @click="selectionPage++">下一页已选</el-button></div></details><el-skeleton v-if="!page&&reads.busy.materials" :rows="8" animated/><el-empty v-else-if="page&&!page.items.length" description="当前条件下没有素材"/><div v-if="page" class="material-results" :class="layout" :aria-busy="reads.busy.materials"><article v-for="row in page.items" :key="row.id" class="material-card workspace-elevated-card" :class="{'is-selected':selectedSet.has(row.id)}"><div class="image-button"><MaterialPreview framed :openable="standalone" :image="row" :project-id="context.projectId" :boxes="row.annotation_preview" :show-boxes="showBoxes" @open="open(row.id)"/></div><div class="card-copy"><el-checkbox :model-value="selectedSet.has(row.id)" :aria-label="`选择 ${row.filename}`" :title="row.filename" @change="(value:unknown)=>choose(row.id,!!value)">{{ row.filename }}</el-checkbox><p class="card-status"><WorkspaceStatus :tone="annotationTones[row.annotation_state||'']||'unknown'" :label="status[row.annotation_state||'']||row.annotation_state||'状态未提供'"/><span>{{ row.box_count??'—' }} 框</span></p><p>{{ row.width||'—' }} × {{ row.height||'—' }}<template v-if="row.created_at"> · {{ row.created_at.slice(0,10) }}</template></p><details v-if="standalone" class="card-provenance"><summary>来源与质量</summary>
  <p>质量 {{quality[row.quality_status||'']||row.quality_status||'未提供'}} · 来源 {{row.storage_source_id||'未提供'}}</p>
@@ -297,6 +300,10 @@ defineExpose({async refresh(){await load(true,true);if(detailId.value)open(detai
 .result-view-options,.batch-strip {display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px;}
 .result-view-options {margin-inline-start:auto;}
 .batch-strip {flex:1 0 100%;justify-content:space-between;padding-top:8px;border-top:1px solid var(--workspace-line);}
+.material-batch-actions{flex:1 0 100%;}
+.material-batch-actions>summary{display:none;}
+.material-batch-actions.compact>summary{display:list-item;cursor:pointer;color:var(--ui-text-secondary);font-size:var(--ui-font-small);}
+.material-batch-actions.compact[open]>summary{margin-bottom:6px;}
 .batch-strip .el-button {margin:0;}
 .batch-danger {margin-inline-start:auto;padding-inline-start:12px;border-inline-start:1px solid var(--workspace-line);}
 @media(max-width:1100px){.batch-danger {margin-inline-start:0;}}
@@ -385,5 +392,11 @@ defineExpose({async refresh(){await load(true,true);if(detailId.value)open(detai
 }
 @media (max-width: 420px) {
   .extra-filters, .material-results.grid { grid-template-columns: 1fr; }
+  .material-library-standalone .material-results.grid {grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;}
+  .material-library-standalone .result-tools{padding:8px;gap:6px;}
+  .material-library-standalone .result-view-options .el-button{padding-inline:8px;}
+  .material-library-standalone .filters{gap:6px;}
+  .material-library-standalone .filters>.el-input{flex-basis:100%;}
+  .material-library-standalone .filters>.el-select{flex:1;min-width:105px;width:auto;}
 }
 </style>

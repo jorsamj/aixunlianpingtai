@@ -1,5 +1,5 @@
 import {test, expect} from '@playwright/test';
-import {spawn} from 'node:child_process';
+import {execFileSync, spawn} from 'node:child_process';
 import {mkdtempSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -74,7 +74,18 @@ test('native Vue uploads five images through the original request_id runtime and
   try {
     const project = await newProject(request, origin, '原生图片上传');
     await openUpload(page, origin, project.id);
-    await chooseAndUpload(page, files(5));
+    const sample = execFileSync('python', ['-c', `
+from PIL import Image, ImageDraw
+import sys
+image = Image.new("RGB", (96, 64), "#bccad5")
+draw = ImageDraw.Draw(image)
+draw.rectangle((0, 38, 96, 64), fill="#687b84")
+draw.rectangle((7, 8, 28, 38), fill="#455e73", outline="#d9e3ea")
+draw.rectangle((68, 8, 89, 38), fill="#455e73", outline="#d9e3ea")
+draw.rectangle((36, 32, 61, 52), fill="#c59249", outline="#6e4927")
+image.save(sys.stdout.buffer, "JPEG")
+`]);
+    await chooseAndUpload(page, files(5).map(file=>({...file,buffer:sample})));
     await expect(page.getByText(/服务器已确认 5 \/ 5 张/)).toBeVisible({timeout: 90000});
     await expect(page.locator('.upload-confirmation')).toContainText('成功入库', {timeout: 30000});
     const stored = await session(page);
@@ -101,6 +112,21 @@ test('native Vue uploads five images through the original request_id runtime and
     await expect(page.getByText(/已选 5 张/)).toBeVisible();
     for (const [width,height] of [[390,844],[1440,900]]) {
       await page.setViewportSize({width,height});
+      if (width === 390) {
+        const images = page.locator('.material-results .material-card img');
+        await expect(images.first()).toBeInViewport({ratio:0.15});
+        await expect(images.nth(1)).toBeInViewport({ratio:0.15});
+        await expect.poll(() => images.first().evaluate(img => img.naturalWidth)).toBeGreaterThan(0);
+        const more = page.getByText('目录、任务与治理',{exact:true});
+        await more.click();
+        await expect(page.getByRole('button', {name:'上传任务',exact:true})).toBeVisible();
+        await more.click();
+        const bulk = page.getByText('批量选择与操作',{exact:true});
+        await bulk.click();
+        await expect(page.getByRole('button', {name:'删除所选 5 张',exact:true})).toBeVisible();
+        await bulk.click();
+        await page.evaluate(() => window.scrollTo(0,0));
+      }
       await page.screenshot({path:info.outputPath(`materials-uploaded-${width}x${height}.png`),animations:'disabled'});
     }
     const estimate = page.waitForRequest(req => req.method() === 'POST' &&

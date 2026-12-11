@@ -18,6 +18,11 @@ const route=useRoute(),router=useRouter(),controller=new AbortController();
 onBeforeUnmount(()=>controller.abort());
 const projectId=String(route.params.projectId);
 const workspace=useWorkspace(),actorKey=workspace.actorKey;
+const compactMedia=window.matchMedia('(max-width: 600px)');
+const compact=ref(compactMedia.matches);
+function updateCompact(event:MediaQueryListEvent){compact.value=event.matches}
+compactMedia.addEventListener('change',updateCompact);
+onBeforeUnmount(()=>compactMedia.removeEventListener('change',updateCompact));
 const selectionKey=materialSelectionKey(actorKey,projectId);
 const storageFailed=ref(false);
 const aiHandoffError=ref('');
@@ -208,16 +213,18 @@ const secondaryActions=[
 </script>
 
 <template>
-  <MaterialLibrary ref="library" :context="context" standalone delete-enabled>
+  <MaterialLibrary ref="library" :context="context" :compact="compact" standalone delete-enabled>
     <template #actions="{refresh,loading}">
       <nav class="material-actions" aria-label="素材操作">
         <div class="material-action-group" role="group" aria-label="导入与标注">
           <el-button v-for="[label,action,page,icon] in primaryActions" :icon="icon" :key="label" :type="action==='material-upload'?'primary':'default'" :class="{'workspace-action-tertiary':action!=='material-upload'}" :loading="action==='material-ai'&&aiHandoffBusy" @click="locationFor(action,page)">{{label}}</el-button>
         </div>
-        <div class="material-action-group material-action-utilities">
+        <details class="material-auxiliary" :open="!compact">
+         <summary>目录、任务与治理</summary>
+         <div class="material-action-group material-action-utilities">
           <el-button link @click="context.openUploadTasks?.()">上传任务</el-button>
           <el-button link :icon="Refresh" :disabled="loading" @click="refresh()">刷新素材</el-button>
-        </div>
+         </div>
         <div class="material-action-group material-action-more" role="group" aria-label="目录与治理">
           <el-button :icon="Collection" link @click="openDatasets">数据集目录</el-button>
           <el-button tag="router-link" link :to="{name:'public-negative-pool',params:{projectId}}">项目公共负样本池</el-button>
@@ -227,7 +234,8 @@ const secondaryActions=[
             <el-dropdown-item v-for="[label,action,page] in secondaryActions" :key="label" @click="locationFor(action,page)">{{label}}</el-dropdown-item>
             <el-dropdown-item><a tabindex="-1" :href="original('material-manage')">素材治理工作台</a></el-dropdown-item>
           </OverflowActionMenu>
-        </div>
+         </div>
+        </details>
       </nav>
       <el-alert v-if="storageFailed" title="浏览器无法保留选择，刷新或离开页面后需重新核对。" type="warning" :closable="false"/>
       <el-alert v-if="aiHandoffError" :title="aiHandoffError" type="error" :closable="false"/>
@@ -255,6 +263,9 @@ const secondaryActions=[
   gap: 6px;
 }
 .material-action-utilities { margin-inline-start:auto; }
+.material-auxiliary{display:contents;}
+.material-auxiliary>summary{display:none;}
+.material-auxiliary::details-content{display:contents;}
 .material-action-more {
   flex-basis:100%;
   gap:4px 14px;
@@ -264,4 +275,11 @@ const secondaryActions=[
   color: var(--workspace-muted, #52525b);
 }
 .material-actions :deep(.el-button) { margin: 0; }
+@media(max-width:600px){
+ .material-actions{gap:4px;}
+ .material-auxiliary{display:block;flex-basis:100%;}
+ .material-auxiliary>summary{display:list-item;padding:6px 0;color:var(--ui-text-secondary);font-size:var(--ui-font-small);cursor:pointer;}
+ .material-auxiliary::details-content{display:block;}
+ .material-action-utilities{margin-inline-start:0;}
+}
 </style>
