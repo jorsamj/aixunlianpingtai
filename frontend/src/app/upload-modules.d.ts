@@ -154,7 +154,7 @@ declare module '*static/modules/zip-import-runtime.js' {
     subscribeTransfers(listener: (event: Record<string, unknown>) => void): () => void;
     // Sole durable/network status owner. The native page only reads this
     // in-memory snapshot and may explicitly ask for a reconcile.
-    snapshot(): {jobs: ZipImportSnapshotJob[]; current?: ZipImportSnapshotJob | null};
+    snapshot(): {jobs: ZipImportSnapshotJob[]; current?: ZipImportSnapshotJob | null; busy?: boolean};
     reconcile(reason?: string): Promise<unknown>;
     openTask(taskId: string): Promise<unknown>;
     cancelJob(taskId: string, skipConfirm?: boolean): Promise<unknown>;

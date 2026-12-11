@@ -36,6 +36,10 @@ async function retryUpload(id:string){
   try{await handle?.controls?.retry(id)}catch(cause){error.value=(cause as Error).message}
 }
 const jobs=ref<ZipJob[]>([]),error=ref(''),notice=ref(''),busy=ref(false);
+const jobsReadError=ref(''),jobsRefreshing=ref(false),jobsPage=ref(1);
+const JOBS_PER_PAGE=10;
+const jobsPageCount=computed(()=>Math.max(1,Math.ceil(jobs.value.length/JOBS_PER_PAGE)));
+const visibleJobs=computed(()=>jobs.value.slice((jobsPage.value-1)*JOBS_PER_PAGE,jobsPage.value*JOBS_PER_PAGE));
 const labels=ref<{code:string;display_name?:string;name?:string}[]>([]);
 const returnKeys=['query','label','annotation_state','quality_status','storage_source_id','source_batch_id','created_from','created_to','page','layout','detail'] as const;
 const materialQuery=Object.fromEntries(returnKeys.flatMap(key=>typeof route.query[key]==='string'?[[key,route.query[key]]]:[]));
@@ -107,15 +111,19 @@ async function loadLabels(){
   }catch{/* the original label UI tells the user when nothing matches */}
 }
 async function loadJobs(reason='native-page-refresh'){
-  if(!alive())return;
-  try{await runtime?.reconcile?.(reason)}
-  catch(cause){if(alive()&&!jobs.value.length)error.value=cause instanceof Error?cause.message:'导入任务读取失败'}
-  finally{syncJobs()}
+  if(!alive()||!runtime||jobsRefreshing.value)return;
+  if(runtime.snapshot()?.busy)return;
+  jobsRefreshing.value=true;
+  try{await runtime.reconcile?.(reason);if(alive())jobsReadError.value='';}
+  catch(cause){if(alive())jobsReadError.value=cause instanceof Error?cause.message:'导入任务读取失败'}
+  finally{jobsRefreshing.value=false;syncJobs()}
+
 }
 function syncJobs(){
   if(!alive())return;
   const snapshot=runtime?.snapshot?.();
   jobs.value=Array.isArray(snapshot?.jobs)?snapshot.jobs.slice(0,MAX_JOBS):[];
+  jobsPage.value=Math.min(jobsPage.value,jobsPageCount.value);
 }
 function uploadSync(job:ZipJob){
   const local=bySession.value.get(job.upload_id||job.id)?.phase;
@@ -246,8 +254,11 @@ onBeforeUnmount(()=>{
    </div>
   </section>
   <section class="zip-jobs">
-   <header><h2>导入任务</h2><el-button size="small" :loading="busy" @click="loadJobs('native-page-manual')">刷新任务</el-button></header>
-   <el-table :data="jobs" row-key="id" empty-text="当前项目没有 ZIP 导入任务">
+   <header><h2>导入任务</h2><el-button size="small" :loading="jobsRefreshing" @click="loadJobs('native-page-manual')">刷新任务</el-button></header>
+   <el-alert v-if="jobsReadError" type="warning" :closable="false" :title="jobsReadError">
+     {{jobs.length?'下方为上次可用记录，请刷新核对。':'当前历史读取失败，请重试。'}}
+   </el-alert>
+   <el-table :data="visibleJobs" row-key="id" :empty-text="jobsReadError?'历史暂不可用':jobsRefreshing?'正在读取导入任务':'当前项目没有 ZIP 导入任务'">
     <el-table-column label="文件" min-width="205">
      <template #default="{row}">
       <strong>{{ row.file_name||'ZIP 数据导入' }}</strong>
@@ -286,12 +297,18 @@ onBeforeUnmount(()=>{
      </template>
     </el-table-column>
    </el-table>
-   <p v-if="jobs.length===MAX_JOBS" class="zip-note">显示最近 {{ MAX_JOBS }} 条导入任务</p>
+   <div v-if="jobs.length>JOBS_PER_PAGE" class="zip-actions" aria-label="已加载导入任务分页">
+     <el-button size="small" :disabled="jobsPage<=1" @click="jobsPage--">上一页</el-button>
+     <span>第 {{jobsPage}} / {{jobsPageCount}} 页 · 已加载 {{jobs.length}} 条</span>
+     <el-button size="small" :disabled="jobsPage>=jobsPageCount" @click="jobsPage++">下一页</el-button>
+   </div>
+   <p v-if="jobs.length===MAX_JOBS" class="zip-note">此处最多显示 {{MAX_JOBS}} 条任务。<a :href="legacy">前往完整 ZIP 工作台核查其他记录</a></p>
   </section>
   <div ref="modalRoot" id="native-zip-modal-root"></div>
  </section>
 </template>
 <style scoped>
+.zip-jobs :deep(.el-table__empty-text){width:100%;line-height:1.5;padding:16px;overflow-wrap:anywhere}
 .zip-native { min-width: 0; }
 .zip-head, .zip-jobs header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--ui-space-2); }
 .zip-head { margin-bottom: var(--ui-space-3); }

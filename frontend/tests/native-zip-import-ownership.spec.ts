@@ -16,6 +16,7 @@ const job=(overrides:Record<string,unknown>={})=>({id:'up-1',file_name:'raw-data
 test('native ZIP page mirrors the single durable runtime owner and stops its polling on unmount',async({page})=>{
  const listCalls:string[]=[];
  let current=job();
+ let failList=false;
  await assets(page);
  await page.route('**/api/**',async route=>{
   const url=new URL(route.request().url()),path=url.pathname,method=route.request().method();
@@ -24,6 +25,7 @@ test('native ZIP page mirrors the single durable runtime owner and stops its pol
   if(path==='/api/projects/p')return route.fulfill({json:{id:'p',labels:[{code:'fire',display_name:'明火'}]}});
   if(path==='/api/v19/projects/p/import/jobs'&&method==='GET'){
    listCalls.push(url.search);
+   if(failList)return route.fulfill({status:503,json:{detail:'历史服务暂不可用'}});
    return route.fulfill({json:{ok:true,items:[current]}});
   }
   return route.fulfill({status:404,json:{detail:'unexpected '+path}});
@@ -48,6 +50,13 @@ test('native ZIP page mirrors the single durable runtime owner and stops its pol
  current=job({status:'done',stage:'done',progress:100,report:{imported_images:2,annotated_images:0,failed:0}});
  await expect(row.getByText('导入完成',{exact:true})).toBeVisible({timeout:8000});
  await expect(page.getByText('已入库 2 张',{exact:true})).toBeVisible();
+ failList=true;
+ await page.getByRole('button',{name:'刷新任务',exact:true}).click();
+ await expect(page.getByText('下方为上次可用记录，请刷新核对。')).toBeVisible();
+ await expect(row.getByText('导入完成',{exact:true})).toBeVisible();
+ failList=false;
+ await page.getByRole('button',{name:'刷新任务',exact:true}).click();
+ await expect(page.getByText('下方为上次可用记录，请刷新核对。')).toHaveCount(0);
 });
 
 test('leaving the native ZIP page destroys the runtime poller and stops list requests',async({page})=>{
