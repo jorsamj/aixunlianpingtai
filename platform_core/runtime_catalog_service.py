@@ -534,6 +534,12 @@ class RuntimeCatalogService:
         asset = _verified_mother_model_asset(self.dependencies.DATA_DIR(), asset_id)
         if asset is None:
             raise HTTPException(409, detail="母模型尚未通过安全校验，或文件已变化；请先重新校验")
+        expected_sha = payload.get("expected_sha256")
+        if expected_sha is not None:
+            if not isinstance(expected_sha, str) or not re.fullmatch(r"[a-f0-9]{64}", expected_sha):
+                raise HTTPException(422, detail="母模型文件摘要无效")
+            if asset["sha256"] != expected_sha:
+                raise HTTPException(409, detail="母模型文件摘要已变化，请重新打开资产详情")
         try:
             node = ServiceNodeRepository(self.dependencies.shared_task_repository()).get_public(node_id)
         except Exception as error:

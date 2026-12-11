@@ -16,6 +16,14 @@ const pendingAsset={...asset,asset_id:'pt_'+'c'.repeat(24),file_name:'inspection
  public_mother_eligible:false,public_mother_code:'PUBLIC_ELIGIBILITY_UNPROVEN',
  public_mother_detail:'历史权重摘要不足',public_unproven_versions:[historical],
  local_usage:{status:'AVAILABLE',message:'本机可用，可直接选择训练'}};
+const additionalAssets=[
+ {...asset,asset_id:'pt_'+'d'.repeat(24),name:'车间入口与高位巡检联合检测母模型',file_name:'plant-entry-inspection.pt',source:'upload',
+  validation_status:'UNVERIFIED',trainable:false,public_mother_eligible:false},
+ {...asset,asset_id:'pt_'+'e'.repeat(24),name:'包装线专属权重',file_name:'packing.pt',
+  algorithm_scope:{project_id:'p',algorithm_id:'packing'},public_mother_eligible:false},
+ {...asset,asset_id:'pt_'+'f'.repeat(24),name:'本机登记的轮廓检测权重',file_name:'contours.pt',
+  source:'controller_discovery',validation_status:'FAILED',trainable:false,public_mother_eligible:false},
+];
 const inventory={node_id:'node-a',display_name:'训练节点A',online:true,install_available:true,items:[]};
 const installation={task_id:'minstall_1',asset_id:asset.asset_id,node_id:'node-a',status:'QUEUED',stage:'排队中',
  progress:0,created_at:'2026-12-06T00:00:00Z',installed:false};
@@ -25,7 +33,7 @@ function mock(page:Page,{installable=true,installations=[installation] as any[],
  let backfilled=false;
  return {calls,mock:page.route('**/api/**',async route=>{
   const request=route.request(),{pathname:path,search}=new URL(request.url());
-  if(request.method()!=='GET')calls.push({path,body:request.postDataJSON?.(),search});
+  if(request.method()!=='GET')calls.push({path,body:path.endsWith('/upload')?null:request.postDataJSON?.(),search});
   if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
   if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
   if(path==='/api/v63/base-models/assets')return route.fulfill({json:{items:assetItems.map(row=>row.asset_id===pendingAsset.asset_id&&backfilled
@@ -44,6 +52,8 @@ function mock(page:Page,{installable=true,installations=[installation] as any[],
   if(path==='/api/v63/base-models/node-inventory')return route.fulfill({json:{items:[{...inventory,install_available:installable}]}});
   if(path==='/api/v63/base-models/installations')return route.fulfill({json:{items:installations,next_cursor:null}});
   if(path.endsWith('/install'))return route.fulfill({status:202,json:{ok:true,deduplicated:false,task_id:'minstall_2',status:'QUEUED'}});
+  if(path.endsWith('/upload'))return route.fulfill({json:{ok:true,asset_id:asset.asset_id,sha256:asset.sha256,reused:true,
+   validation_status:'VERIFIED',public_mother_eligible:true}});
   if(path.endsWith('/cancel'))return route.fulfill({json:{ok:true,task_id:'minstall_1'}});
   return route.fulfill({status:404,json:{detail:'unexpected '+path}});
  })};
@@ -98,7 +108,7 @@ test('a node without install capability disables installation with the real reas
 
 test('mother model details separate verified weights from pending public eligibility',async({page},info)=>{
  await serveSpa(page);
- const {calls}=mock(page,{assetItems:[asset,pendingAsset]});
+ const {calls}=mock(page,{assetItems:[asset,pendingAsset,...additionalAssets]});
  await page.setViewportSize({width:1440,height:900});
  await page.goto('/app/#/projects/p/nodes/environments');
  await expect(page.getByRole('tab',{name:'训练环境',selected:true})).toBeVisible();
@@ -115,8 +125,13 @@ test('mother model details separate verified weights from pending public eligibi
  const dialog=page.getByRole('dialog',{name:'母模型详情'});
  await expect(dialog).toBeVisible();
  await expect(dialog.getByText('历史权重摘要不足')).toBeVisible();
+ await expect(dialog.getByText('未核验',{exact:true})).toBeVisible();
+ await page.screenshot({path:info.outputPath('mother-overview-1440x900.png'),animations:'disabled'});
+ await dialog.getByRole('tab',{name:'资格证据'}).click();
  await expect(dialog.getByText(/首次训练/)).toBeVisible();
  await expect(dialog.getByText(pendingAsset.sha256,{exact:true})).toBeVisible();
+ await page.screenshot({path:info.outputPath('mother-eligibility-pending-1440x900.png'),animations:'disabled'});
+ await dialog.getByRole('tab',{name:/原始类别/}).click();
  const classSearch=dialog.getByRole('textbox',{name:'搜索原始类别'});
  await classSearch.fill('1');
  const classes=dialog.getByRole('region',{name:'原始类别'});
@@ -124,7 +139,24 @@ test('mother model details separate verified weights from pending public eligibi
  await expect(classes.getByRole('row',{name:'1 Fire'})).toBeVisible();
  await expect(classes.getByRole('row',{name:/Smoke/})).toHaveCount(0);
  await classSearch.clear();
- await page.screenshot({path:info.outputPath('mother-eligibility-pending-1440x900.png'),animations:'disabled'});
+ await page.screenshot({path:info.outputPath('mother-classes-1440x900.png'),animations:'disabled'});
+ await dialog.getByRole('tab',{name:'安装记录'}).click();
+ await expect(dialog.getByText('当前任务页没有此资产的安装记录。')).toBeVisible();
+ await page.screenshot({path:info.outputPath('mother-installations-1440x900.png'),animations:'disabled'});
+
+ await dialog.getByRole('button',{name:'安装到节点',exact:true}).click();
+ const install=page.getByRole('dialog',{name:'安装母模型到节点'});
+ await expect(install).toContainText(pendingAsset.sha256);
+ await install.locator('.el-select').click();
+ await page.getByRole('option',{name:'训练节点A',exact:true}).click();
+ await page.screenshot({path:info.outputPath('mother-install-confirm-1440x900.png'),animations:'disabled'});
+ await install.getByRole('button',{name:'确认安装',exact:true}).click();
+ await expect(install).toContainText('minstall_2');
+ expect(calls.find(call=>call.path.endsWith('/install'))).toMatchObject({
+  path:`/api/v63/base-models/assets/${pendingAsset.asset_id}/install`,
+  body:{node_id:'node-a',expected_sha256:pendingAsset.sha256},
+ });
+ await install.getByRole('button',{name:'返回资产详情'}).click();
 
  await dialog.getByRole('button',{name:'重新核对资格',exact:true}).click();
  await expect(dialog.getByRole('status').filter({hasText:'已完成资格核对，公共资格尚未确认。'})).toBeVisible();
@@ -144,6 +176,15 @@ test('mother model details separate verified weights from pending public eligibi
  await expect(page.getByRole('region',{name:'本机母模型扫描'})).toBeVisible();
  await assetsTab.click();
  await expect(row).toContainText('公共资格已确认');
+ await page.getByRole('button',{name:'上传 .pt 母模型',exact:true}).click();
+ const upload=page.getByRole('dialog',{name:'上传母模型'});
+ await upload.locator('input[type=file]').setInputFiles({name:'weights.pt',mimeType:'application/octet-stream',buffer:Buffer.alloc(1024,1)});
+ await expect(upload).toContainText('weights.pt');
+ expect(calls.filter(call=>call.path.endsWith('/upload'))).toHaveLength(0);
+ await page.screenshot({path:info.outputPath('mother-upload-confirm-1440x900.png'),animations:'disabled'});
+ await upload.getByRole('button',{name:'确认上传'}).click();
+ await expect(upload).toContainText('同内容已复用原资产');
+ await upload.getByRole('button',{name:'返回资产目录'}).click();
  await page.setViewportSize({width:390,height:844});
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(391);
 });

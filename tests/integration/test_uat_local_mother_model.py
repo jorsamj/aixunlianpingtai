@@ -94,7 +94,10 @@ def test_local_mother_model_uses_actual_http_admission_without_remote_agent(clie
                                                       "allowed_capabilities": ["model-upload"]}).json()
     assert client.post(f"/api/v63/service-nodes/{node_id}/heartbeat", headers={"Authorization": f"Bearer {node['agent_token']}"},
                        json={"reported_capabilities": ["model-upload"]}).status_code == 200
-    installation = client.post(install, json={"node_id": node_id})
+    mismatch = client.post(install, json={"node_id": node_id, "expected_sha256": "0" * 64})
+    assert mismatch.status_code == 409, mismatch.text
+    assert client.get("/api/v63/base-models/installations").json()["items"] == []
+    installation = client.post(install, json={"node_id": node_id, "expected_sha256": digest})
     assert installation.status_code == 202, installation.text
     assert platform.shared_task_repository().get(installation.json()["task_id"]).kind.value == "MODEL_INSTALL"
 
@@ -112,3 +115,14 @@ def test_local_mother_model_uses_actual_http_admission_without_remote_agent(clie
     changed = client.post(f"/api/v12/projects/{project_id}/train/start",
                           json={**payload, "task_id": platform._new_training_task_id(), "model": reference})
     assert changed.status_code == 409 and changed.json()["code"] == "TRAINING_MOTHER_MODEL_NOT_VERIFIED"
+def test_install_rejects_a_stale_asset_digest_before_resolving_the_node(client, monkeypatch):
+    from platform_core import runtime_catalog_service
+
+    monkeypatch.setattr(runtime_catalog_service, "_verified_mother_model_asset", lambda *_: {"sha256": "a" * 64})
+    path = f"/api/v63/base-models/assets/pt_{'b' * 24}/install"
+    malformed = client.post(path, json={"node_id": "nonexistent", "expected_sha256": "invalid"})
+    assert malformed.status_code == 422
+    stale = client.post(path, json={"node_id": "nonexistent", "expected_sha256": "c" * 64})
+    assert stale.status_code == 409
+    matching = client.post(path, json={"node_id": "nonexistent", "expected_sha256": "a" * 64})
+    assert matching.status_code == 404

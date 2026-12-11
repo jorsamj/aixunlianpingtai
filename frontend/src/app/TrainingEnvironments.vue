@@ -16,6 +16,13 @@ onBeforeUnmount(()=>controller.abort());
 const legacy=computed(()=>legacyUrl(projectId,'服务节点'));
 const section=shallowRef(useRoute().query.section==='assets'?'assets':'environment');
 const uploadInput=useTemplateRef<HTMLInputElement>('uploadInput');
+const uploadDialog=ref(false),selectedUpload=shallowRef<File>(),uploadError=ref(''),uploadReceipt=ref('');
+const detailTab=ref('overview');
+const mobileQuery=window.matchMedia('(max-width: 700px)');
+const compactAssets=ref(mobileQuery.matches);
+function onViewport(event:MediaQueryListEvent){compactAssets.value=event.matches}
+mobileQuery.addEventListener('change',onViewport);
+onBeforeUnmount(()=>mobileQuery.removeEventListener('change',onViewport));
 
 interface GpuRow {id?:string;name?:string;available?:boolean;memory_total_mb?:number;error?:string}
 interface DeviceReport {
@@ -100,6 +107,8 @@ const filteredClasses=computed(()=>{
   return originalClasses.value.filter(row=>!query||String(row.classId)===query||row.name.toLowerCase().includes(query));
 });
 const visibleInstallations=computed(()=>installations.value.filter(row=>row.asset_id===selectedAssetId.value));
+const verifiedInstalls=computed(()=>selectedAsset.value?.sha256
+  ?visibleInstallations.value.filter(row=>row.installed===true&&row.verified_sha256===selectedAsset.value?.sha256).length:0);
 const installCursors=ref<string[]>(['']),installNext=ref('');
 // The probe timestamp is rendered as local time; an unparseable value is shown
 // verbatim instead of being replaced by "now".
@@ -117,6 +126,8 @@ const distributionStatus=computed(()=>{  if(!inventoryLoaded.value)return '远�
 // Installation is an explicit user action against the existing resource-task owner.
 // Disabled reasons come from the same evidence the backend checks, never guessed.
 const installAssetId=ref(''),installNodeId=ref(''),installing=ref(false),cancellingTask=ref('');
+const installDialog=ref(false),boundInstall=shallowRef<{id:string;sha:string;name:string}>();
+const installDialogNode=ref(''),installDialogError=ref(''),installDialogReceipt=ref(''),installUncertain=ref(false);
 const installableAssets=computed(()=>(assets.value?.items||[]).filter(row=>row.validation_status==='VERIFIED'&&row.trainable===true));
 const installTargets=computed(()=>inventory.value.filter(row=>row.online===true&&row.install_available===true));
 const installBlockedReason=computed(()=>{
@@ -126,19 +137,41 @@ const installBlockedReason=computed(()=>{
   if(!installTargets.value.length)return distributionStatus.value;
   return '';
 });
-async function installModel(){
-  if(installing.value)return;
-  if(!installAssetId.value||!installNodeId.value){actionError.value='请选择已校验母模型与在线安装节点';return}
+function openAssetInstall(asset:MotherAsset){
+  if(!asset.asset_id||!asset.sha256||!installableAssets.value.includes(asset))return;
+  boundInstall.value={id:asset.asset_id,sha:asset.sha256,name:assetName(asset)};
+  installDialogNode.value='';installDialogReceipt.value='';
+  if(!installUncertain.value)installDialogError.value='';
+  installDialog.value=true;
+}
+async function installModel(bound=false){
+  if(installing.value||installUncertain.value)return;
+  const input=bound?boundInstall.value:undefined;
+  const assetId=input?.id||installAssetId.value,nodeId=bound?installDialogNode.value:installNodeId.value;
+  if(!assetId||!nodeId||!installTargets.value.some(node=>node.node_id===nodeId))return;
+  if(bound&&(!input||!installableAssets.value.some(row=>row.asset_id===input.id&&row.sha256===input.sha))){
+    installDialogError.value='资产或摘要已变化，请重新读取资产。';return;
+  }
   installing.value=true;actionError.value='';notice.value='';
   try{
     const result=await request<{ok?:boolean;task_id?:string;status?:string;deduplicated?:boolean}>(
-      `/api/v63/base-models/assets/${encodeURIComponent(installAssetId.value)}/install`,
-      {method:'POST',body:JSON.stringify({node_id:installNodeId.value})});
-    notice.value=result.deduplicated
+      `/api/v63/base-models/assets/${encodeURIComponent(assetId)}/install`,
+      {method:'POST',signal:controller.signal,body:JSON.stringify({node_id:nodeId,...(input?{expected_sha256:input.sha}:{})})});
+    if(result.ok!==true||!result.task_id||!result.status)throw new Error('安装受理回执不完整');
+    const message=result.deduplicated
       ?`已存在同一资产与节点的安装任务 ${result.task_id}（${result.status}）`
       :`安装任务已提交：${result.task_id}（${result.status}）`;
+    if(bound)installDialogReceipt.value=message;
+    else notice.value=message;
     await loadInstallations(installCursors.value.at(-1)||'');
-  }catch(e){actionError.value=`提交安装任务失败：${(e as Error).message}`}
+  }catch(e){
+    const cause=e as Error&{httpStatus?:number};
+    if(bound){
+      installUncertain.value=!cause.httpStatus||cause.httpStatus>=500;
+      installDialogError.value=installUncertain.value?`安装结果待核验：${cause.message}`:cause.message;
+      if(installUncertain.value)await loadInstallations('');
+    }else actionError.value=`提交安装任务失败：${cause.message}`;
+  }
   finally{installing.value=false}
 }
 async function cancelInstallation(taskId?:string){
@@ -196,6 +229,7 @@ function localState(asset:MotherAsset){
 function openAsset(asset:MotherAsset){
   if(!asset.asset_id)return;
   classQuery.value='';detailMessage.value='';detailError.value='';qualificationReceipt.value=undefined;
+  detailTab.value='overview';
   selectedAssetId.value=asset.asset_id;
 }
 async function copyAssetSha(){
@@ -307,17 +341,25 @@ async function verifyAsset(row:MotherAsset){
     }
   }finally{verifying.value=''}
 }
-async function uploadAsset(event:Event){
+function chooseUpload(event:Event){
   const input=event.target as HTMLInputElement;
   const file=input.files?.[0];
+  input.value='';
   if(!file||uploading.value)return;
+  uploadError.value='';uploadReceipt.value='';selectedUpload.value=undefined;
   if(!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,119}\.pt$/i.test(file.name.trim())){
-    actionError.value='母模型文件名仅支持字母、数字、点、横线和下划线，必须为 .pt。';input.value='';return;
+    uploadError.value='母模型文件名仅支持字母、数字、点、横线和下划线，必须为 .pt。';return;
   }
   if(file.size<1024||file.size>1024**3){
-    actionError.value='请选择大小在 1 KiB 至 1 GiB 的母模型文件。';input.value='';return;
+    uploadError.value='请选择大小在 1 KiB 至 1 GiB 的母模型文件。';return;
   }
-  uploading.value=true;actionError.value='';notice.value='';
+  selectedUpload.value=file;
+}
+async function uploadAsset(){
+  const file=selectedUpload.value;
+  if(!file||uploading.value)return;
+  uploading.value=true;uploadError.value='';uploadReceipt.value='';
+  selectedUpload.value=undefined;
   try{
     const body=new FormData();
     body.append('file',file);
@@ -326,15 +368,16 @@ async function uploadAsset(event:Event){
     const valid=result?.ok===true&&/^pt_[0-9a-f]{24}$/.test(String(result.asset_id||''))
       &&/^[a-f0-9]{64}$/.test(String(result.sha256||''))&&typeof result.reused==='boolean'
       &&!!validationStates[String(result.validation_status||'')];
-    if(!valid){actionError.value='上传回执不完整，请刷新资产列表核对，未重复上传。';await loadAssets().catch(()=>{});return}
+    if(!valid){uploadError.value='上传回执不完整，请刷新资产列表核对。';await loadAssets().catch(()=>{});return}
     const state=validationState(result.validation_status);
     const qualification=result.pending_public
       ?`公共资格待核验${result.public_mother_detail?`：${result.public_mother_detail}`:'。'}`
       :result.public_mother_eligible===true?'公共资格已确认。':'请在资产详情核对公共资格。';
-    notice.value=`${result.reused?'同内容已复用原资产':'已登记母模型'} ${result.asset_id} · ${state.label}。 ${qualification}`;
+    uploadReceipt.value=`${result.reused?'同内容已复用原资产':'已登记母模型'} ${result.asset_id} · ${state.label}。 ${qualification}`;
     await loadAssets();
-  }catch(error){if(!controller.signal.aborted)actionError.value=(error as Error).message}
-  finally{uploading.value=false;input.value=''}
+  }catch(error){
+    if(!controller.signal.aborted){uploadError.value=`${(error as Error).message}。请先核对资产列表。`;await loadAssets()}
+  }finally{uploading.value=false}
 }
 function loadAll(){
   void loadAssets();void loadInventory();void loadInstallations();
@@ -345,7 +388,6 @@ loadAll();
 <template>
  <section class="training-environments" aria-label="训练环境与母模型">
   <header class="env-head">
-   <h2>训练环境与母模型</h2>
    <div class="env-actions">
     <a :href="legacy">原节点与资源配置</a>
    </div>
@@ -395,8 +437,7 @@ loadAll();
     <h3>母模型资产</h3>
     <div class="env-actions">
      <el-button class="workspace-action-ghost" :loading="reads.busy.assets" @click="loadAssets">刷新母模型资产</el-button>
-     <el-button type="primary" :loading="uploading" @click="uploadInput?.click()">上传 .pt 母模型</el-button>
-     <input ref="uploadInput" hidden type="file" accept=".pt" :disabled="uploading" @change="uploadAsset">
+     <el-button type="primary" :loading="uploading" @click="uploadDialog=true">上传 .pt 母模型</el-button>
     </div>
    </header>
    <dl v-if="assetsLoaded" class="asset-summary" aria-label="已读取资产概况">
@@ -409,7 +450,7 @@ loadAll();
      {{assets.verification_environment.status==='CONFIGURED'?'隔离校验环境已配置':verificationReasonText(assets.verification_environment.code||assets.verification_environment.status)}}
     </span>
    </div>
-   <details v-if="assetsLoaded" class="asset-filters">
+   <details v-if="assetsLoaded" class="asset-filters" :open="!compactAssets">
     <summary>筛选条件</summary>
     <div class="asset-filter-fields">
      <label v-for="facet in facetOptions" :key="facet.key">{{facet.label}}
@@ -487,7 +528,7 @@ loadAll();
    <div class="env-actions install-controls">
     <el-select v-model="installAssetId" filterable size="small" aria-label="选择母模型资产" placeholder="选择已校验母模型" :disabled="installing||!installableAssets.length"><el-option v-for="row in installableAssets" :key="row.asset_id" :value="String(row.asset_id)" :label="`${assetName(row)} · ${String(row.sha256||'').slice(0,10)}`"/></el-select>
     <el-select v-model="installNodeId" filterable size="small" aria-label="选择安装节点" placeholder="选择在线安装节点" :disabled="installing||!installTargets.length"><el-option v-for="row in installTargets" :key="row.node_id" :value="String(row.node_id)" :label="row.display_name||row.node_id"/></el-select>
-    <el-button size="small" type="primary" :loading="installing" :disabled="!!installBlockedReason||!installAssetId||!installNodeId" @click="installModel">安装到节点</el-button>
+    <el-button size="small" type="primary" :loading="installing" :disabled="!!installBlockedReason||!installAssetId||!installNodeId||installUncertain" @click="installModel()">安装到节点</el-button>
    </div>
    <p v-if="installBlockedReason" class="env-note">安装不可用：{{installBlockedReason}}</p>
    <el-alert v-if="reads.errors.installations" :title="reads.errors.installations" type="error" :closable="false"/>
@@ -509,16 +550,41 @@ loadAll();
   </el-tab-pane>
   </el-tabs>
 
-  <el-dialog v-model="assetDialog" title="母模型详情" width="min(860px, calc(100vw - 24px))" append-to-body
+  <el-dialog v-model="uploadDialog" title="上传母模型" width="min(520px, calc(100vw - 24px))" align-center append-to-body
+   :close-on-click-modal="false" :close-on-press-escape="!uploading" :show-close="!uploading"
+   @closed="selectedUpload=undefined;uploadError='';uploadReceipt=''">
+   <div class="asset-upload">
+    <p>选择 1 KiB 至 1 GiB 的 .pt 权重文件。登记后可在资产详情核对安全校验和公共资格。</p>
+    <input ref="uploadInput" hidden type="file" accept=".pt" :disabled="uploading" @change="chooseUpload">
+    <el-button v-if="!uploadReceipt" :disabled="uploading" @click="uploadInput?.click()">选择文件</el-button>
+    <p v-if="selectedUpload" class="asset-upload-file"><strong>{{selectedUpload.name}}</strong> · {{sizeText(selectedUpload.size)}}</p>
+    <p v-if="uploading" role="status">正在上传并等待登记回执…</p>
+    <el-alert v-if="uploadError" :title="uploadError" type="error" :closable="false"/>
+    <el-alert v-if="uploadReceipt" :title="uploadReceipt" type="success" :closable="false"/>
+   </div>
+   <template #footer>
+    <el-button :disabled="uploading" @click="uploadDialog=false">返回资产目录</el-button>
+    <el-button v-if="!uploadReceipt" type="primary" :disabled="!selectedUpload" :loading="uploading" @click="uploadAsset">确认上传</el-button>
+   </template>
+  </el-dialog>
+
+  <el-dialog v-model="assetDialog" title="母模型详情" width="min(920px, calc(100vw - 24px))" append-to-body align-center
              :show-close="!qualifying" :close-on-click-modal="!qualifying" :close-on-press-escape="!qualifying" destroy-on-close>
    <div v-if="selectedAsset" class="asset-detail">
     <header class="asset-detail-head">
-     <div class="asset-detail-identity"><h3>{{assetName(selectedAsset)}}</h3><code>{{selectedAsset.asset_id}}</code></div>
-     <div class="asset-eligibility">
-      <div><small>安全校验</small><WorkspaceStatus v-bind="validationState(selectedAsset.validation_status)"/></div>
-      <div><small>公共资格</small><WorkspaceStatus v-bind="publicState(selectedAsset)"/></div>
+     <div class="asset-detail-identity"><h3>{{assetName(selectedAsset)}}</h3>
+      <small>{{selectedAsset.architecture||selectedAsset.framework||'架构未核验'}} · {{typeof selectedAsset.nc==='number'?selectedAsset.nc+' 类':'类别未核验'}} · {{assetSource(selectedAsset)}}</small>
      </div>
     </header>
+    <dl class="asset-eligibility" aria-label="母模型状态">
+     <div><dt>安全校验</dt><dd><WorkspaceStatus v-bind="validationState(selectedAsset.validation_status)"/></dd></div>
+     <div><dt>公共资格</dt><dd><WorkspaceStatus v-bind="publicState(selectedAsset)"/></dd></div>
+     <div><dt>本机可用性</dt><dd><strong>{{selectedAsset.local_usage?.status==='AVAILABLE'?'可用':selectedAsset.local_usage?.status?'受限':'未核验'}}</strong></dd><small>{{localState(selectedAsset)}}</small></div>
+     <div><dt>节点安装</dt><dd><strong>{{verifiedInstalls?'已核验 '+verifiedInstalls+' 个回执':'未核验'}}</strong></dd><small>当前安装任务页</small></div>
+    </dl>
+    <el-alert v-if="selectedAsset.public_mother_detail&&!selectedAsset.public_mother_eligible" :title="selectedAsset.public_mother_detail" type="warning" :closable="false"/>
+    <el-tabs v-model="detailTab" aria-label="母模型详情页签">
+     <el-tab-pane label="概览" name="overview">
     <dl class="env-facts asset-attributes">
      <div><dt>文件名</dt><dd>{{selectedAsset.file_name||'未提供'}}</dd></div>
      <div><dt>来源</dt><dd>{{assetSource(selectedAsset)}}</dd></div>
@@ -530,10 +596,30 @@ loadAll();
      <div v-if="selectedAsset.algorithm_scope"><dt>专属作用域</dt>
       <dd>项目 {{selectedAsset.algorithm_scope.project_id||'未提供'}} / 算法 {{selectedAsset.algorithm_scope.algorithm_id||'未提供'}}</dd>
      </div>
+    </dl>
+     </el-tab-pane>
+     <el-tab-pane :label="'原始类别 ('+originalClasses.length+')'" name="classes" lazy>
+    <section class="asset-subsection" aria-label="原始类别">
+     <header class="env-card-head">
+      <h4>原始类别{{typeof selectedAsset.nc==='number'?` · ${selectedAsset.nc} 类`:''}}</h4>
+      <el-input v-if="originalClasses.length" v-model="classQuery" class="env-search" clearable
+                aria-label="搜索原始类别" placeholder="搜索名称或原始 ID"/>
+     </header>
+     <p v-if="classQuery.trim()" class="env-note" role="status">匹配 {{ filteredClasses.length }} / {{ originalClasses.length }} 个已读取类别</p>
+     <el-table v-if="originalClasses.length" :data="filteredClasses" row-key="classId" size="small" max-height="260" empty-text="没有匹配的类别">
+      <el-table-column label="原始 ID" prop="classId" width="100"/>
+      <el-table-column label="原始类别名称" prop="name"/>
+     </el-table>
+     <p v-else class="env-note">尚未取得原始类别证据。</p>
+    </section>
+     </el-tab-pane>
+     <el-tab-pane label="资格证据" name="evidence" lazy>
+      <dl class="env-facts asset-attributes">
      <div class="asset-sha"><dt>SHA256</dt><dd><code>{{selectedAsset.sha256||'未提供'}}</code>
       <el-button v-if="selectedAsset.sha256" link @click="copyAssetSha">复制 SHA256</el-button>
      </dd></div>
-    </dl>
+       <div><dt>资产 ID</dt><dd><code>{{selectedAsset.asset_id}}</code></dd></div>
+      </dl>
     <el-alert v-if="selectedAsset.validation_error" :title="verificationReasonText(selectedAsset.validation_error)" type="warning" :closable="false"/>
     <el-alert v-if="detailError" :title="detailError" type="error" :closable="false"/>
     <el-alert v-if="reads.errors.assets&&qualificationReceipt" :title="`资产刷新失败：${reads.errors.assets}`" type="warning" :closable="false"/>
@@ -542,7 +628,6 @@ loadAll();
      <header class="env-card-head">
       <h4>公共资格证据</h4>
       <div v-if="!selectedAsset.algorithm_scope" class="env-actions">
-       <el-button size="small" class="workspace-action-secondary" :disabled="qualifying" @click="recheckPublic(selectedAsset)">重新核对资格</el-button>
        <el-button v-if="selectedAsset.public_unproven_versions?.length" size="small" class="workspace-action-ghost" :disabled="qualifying" @click="recheckPublic(selectedAsset,true)">补齐历史摘要</el-button>
       </div>
      </header>
@@ -568,19 +653,8 @@ loadAll();
       </ul>
      </template>
     </section>
-    <section class="asset-subsection" aria-label="原始类别">
-     <header class="env-card-head">
-      <h4>原始类别{{typeof selectedAsset.nc==='number'?` · ${selectedAsset.nc} 类`:''}}</h4>
-      <el-input v-if="originalClasses.length" v-model="classQuery" class="env-search" clearable
-                aria-label="搜索原始类别" placeholder="搜索名称或原始 ID"/>
-     </header>
-     <p v-if="classQuery.trim()" class="env-note" role="status">匹配 {{ filteredClasses.length }} / {{ originalClasses.length }} 个已读取类别</p>
-     <el-table v-if="originalClasses.length" :data="filteredClasses" row-key="classId" size="small" max-height="260" empty-text="没有匹配的类别">
-      <el-table-column label="原始 ID" prop="classId" width="100"/>
-      <el-table-column label="原始类别名称" prop="name"/>
-     </el-table>
-     <p v-else class="env-note">尚未取得原始类别证据。</p>
-    </section>
+     </el-tab-pane>
+     <el-tab-pane label="安装记录" name="installations" lazy>
     <section class="asset-subsection" aria-label="安装证据">
      <header class="env-card-head"><h4>当前任务页的安装证据</h4>
       <el-button link type="primary" :disabled="qualifying" @click="assetDialog=false;section='nodes'">查看节点与安装</el-button>
@@ -592,17 +666,40 @@ loadAll();
      </ul>
      <p v-else class="env-note">{{installationsLoaded?'当前任务页没有此资产的安装记录。':'尚未取得安装任务清单。'}}</p>
     </section>
+     </el-tab-pane>
+    </el-tabs>
    </div>
    <el-empty v-else description="资产已不在当前清单"/>
-   <template #footer><el-button :disabled="qualifying" @click="assetDialog=false">关闭详情</el-button></template>
+   <template #footer>
+    <el-button :disabled="qualifying" @click="assetDialog=false">关闭详情</el-button>
+    <el-button v-if="selectedAsset&&installableAssets.includes(selectedAsset)&&selectedAsset.sha256" :disabled="qualifying" @click="openAssetInstall(selectedAsset)">安装到节点</el-button>
+    <el-button v-if="selectedAsset&&!selectedAsset.algorithm_scope" type="primary" :loading="qualifying"
+     @click="detailTab='evidence';recheckPublic(selectedAsset)">重新核对资格</el-button>
+   </template>
+  </el-dialog>
+  <el-dialog v-model="installDialog" title="安装母模型到节点" width="min(520px, calc(100vw - 24px))" append-to-body align-center
+   :close-on-click-modal="false" :close-on-press-escape="!installing" :show-close="!installing">
+   <div v-if="boundInstall" class="asset-upload">
+    <strong>{{boundInstall.name}}</strong><p class="asset-upload-file">SHA256 {{boundInstall.sha}}</p>
+    <el-select v-model="installDialogNode" aria-label="当前资产的安装节点" placeholder="选择在线安装节点"
+     :disabled="installing||installUncertain||!!installDialogReceipt||!installTargets.length">
+     <el-option v-for="node in installTargets" :key="node.node_id" :label="node.display_name||node.node_id||''" :value="node.node_id||''"/>
+    </el-select>
+    <p v-if="!installTargets.length">{{distributionStatus}}</p>
+    <el-alert v-if="installDialogError" type="error" :title="installDialogError" :closable="false"/>
+    <el-alert v-if="installDialogReceipt" type="success" :title="installDialogReceipt" :closable="false"/>
+   </div>
+   <template #footer>
+    <el-button :disabled="installing" @click="installDialog=false">返回资产详情</el-button>
+    <el-button v-if="!installDialogReceipt" type="primary" :loading="installing" :disabled="!installDialogNode||installUncertain" @click="installModel(true)">确认安装</el-button>
+   </template>
   </el-dialog>
  </section>
 </template>
 
 <style scoped>
 .training-environments{display:grid;gap:16px;min-width:0}
-.env-head{display:flex;justify-content:space-between;gap:16px;align-items:flex-start;flex-wrap:wrap}
-.env-head h2{margin:0;font-size:var(--ui-font-heading)}
+.env-head{display:flex;justify-content:flex-end;gap:16px;align-items:flex-start;flex-wrap:wrap}
 .env-tabs{min-width:0}
 .env-node-panels{display:grid;gap:var(--ui-space-3)}
 .env-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
@@ -653,9 +750,16 @@ loadAll();
 .asset-mobile-status{display:flex;flex-wrap:wrap;gap:6px;}
 .asset-detail{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--ui-space-3);min-width:0}
 .asset-detail>*{min-width:0}
-.asset-detail-head{display:flex;align-items:start;justify-content:space-between;flex-wrap:wrap;gap:var(--ui-space-2)}
+.asset-detail-head{padding:0 0 var(--ui-space-3);border-bottom:1px solid var(--ui-border)}
 .asset-detail-identity{flex:1 1 16rem;min-width:0;overflow-wrap:anywhere;}
-.asset-eligibility{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--ui-space-2);}
+.asset-detail{max-height:70dvh;overflow:auto;padding:2px}
+.asset-detail-identity small,.asset-eligibility dt{font-size:var(--ui-font-small);color:var(--ui-text-secondary)}
+.asset-eligibility{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--ui-space-2);margin:0;}
+.asset-eligibility dd{margin:0;color:var(--ui-text)}
+.asset-eligibility strong{font-size:17px}
+.asset-eligibility>div{border:1px solid var(--ui-border)}
+@media(max-width:700px){.asset-eligibility{grid-template-columns:repeat(2,minmax(0,1fr))}.asset-detail{max-height:66dvh}}
+@media(min-width:701px){.asset-filters>summary{display:none}.asset-filter-fields{margin-top:0}}
 .asset-eligibility>div{display:grid;justify-items:start;gap:4px;padding:6px 8px;border-radius:var(--ui-radius-control);background:var(--ui-bg);}
 .asset-eligibility small{color:var(--ui-text-secondary);font-size:var(--ui-font-small);}
 .asset-detail-head h3,.asset-subsection h4{margin:0;color:var(--ui-text)}
@@ -666,6 +770,9 @@ loadAll();
 }
 .asset-attributes>div{min-inline-size:0;padding:var(--ui-space-2) 0;border:0;border-radius:0;background:transparent;}
 .asset-detail code{overflow-wrap:anywhere}
+.asset-upload{display:grid;justify-items:start;gap:12px}
+.asset-upload p{margin:0;overflow-wrap:anywhere}
+.asset-upload-file{padding:8px 12px;background:var(--ui-bg);border:1px solid var(--ui-border);border-radius:var(--ui-radius-control)}
 .asset-attributes .asset-sha{
   grid-column:1/-1;padding:var(--ui-space-2) var(--ui-space-3);
   border-radius:var(--ui-radius-control);background:var(--ui-field-bg);
