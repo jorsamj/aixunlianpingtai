@@ -2,6 +2,8 @@
 import { computed, onBeforeUnmount, ref } from 'vue';
 import { useReadScope } from '../composables/useReadScope';
 import { request } from './http';
+import { readWorkspaceSession, useWorkspace, workspaceActorKey } from './main';
+import { motherModelReceiptKeys } from '../../../static/modules/mother-model-receipts.js';
 import { verificationReasonText, verificationStatusLabel } from './verification-reasons';
 
 interface ScanTask {
@@ -26,12 +28,13 @@ interface RegistrationTask {
   task_id: string; status: string; operation_type?: string; result?: OperationResult; operation?: OperationResult;
 }
 
-const storageKey = 'mother-model-scan-task';
-const registrationKey = 'mother-model-registration-task';
+const actor = useWorkspace().actorKey;
+const [provider, username] = actor ? JSON.parse(actor) as [string, string] : ['', ''];
+const keys = motherModelReceiptKeys({authenticated:!!actor,provider,user:{username}});
 const lifetime = new AbortController();
 const reads = useReadScope(lifetime);
 onBeforeUnmount(() => lifetime.abort());
-const taskId = ref(sessionStorage.getItem(storageKey) || '');
+const taskId = ref(keys ? sessionStorage.getItem(keys.scan) || '' : '');
 const task = ref<ScanTask>();
 const candidates = ref<CandidatePage>();
 const pendingAssets = ref(false);
@@ -43,7 +46,7 @@ const query = ref('');
 const selected = ref<Set<string>>(new Set());
 const filtered = ref(false);
 const confirmed = ref(false);
-const operationId = ref(sessionStorage.getItem(registrationKey) || '');
+const operationId = ref(keys ? sessionStorage.getItem(keys.registration) || '' : '');
 const operation = ref<RegistrationTask>();
 const operationResults = computed(() => operation.value?.result || operation.value?.operation);
 const registering = ref(false);
@@ -51,11 +54,25 @@ let registrationRequest = '';
 let admissionKey = '';
 const submitting = ref(false);
 const submitError = ref('');
+const hasUnscopedReceipt = !!(sessionStorage.getItem('mother-model-scan-task')
+  || sessionStorage.getItem('mother-model-registration-task'));
 const labels: Record<string, string> = {
   QUEUED: '等待中心 Worker', RUNNING: '中心 Worker 扫描中', SUCCEEDED: '扫描完成',
   PARTIAL_SUCCESS: '扫描部分完成', FAILED: '扫描失败', CANCELLED: '扫描已取消',
   CANCEL_REQUESTED: '正在取消',
 };
+
+async function verifyActor(signal: AbortSignal) {
+  if (!keys || workspaceActorKey(await readWorkspaceSession(signal)) !== actor) {
+    throw new Error('当前会话已变化，请刷新后重新打开母模型扫描。');
+  }
+  return keys;
+}
+
+async function read<T>(endpoint: string, signal: AbortSignal) {
+  await verifyActor(signal);
+  return request<T>(endpoint, {signal});
+}
 
 async function loadCandidates(next = 1) {
   const id = taskId.value;
@@ -64,8 +81,8 @@ async function loadCandidates(next = 1) {
   const endpoint = pending ? '/api/v63/base-models/pending-assets'
     : `/api/v63/base-models/discovered/scans/${encodeURIComponent(id)}/items`;
   const filter = pending ? `&status=${encodeURIComponent(validationFilter.value)}` : '';
-  await reads.run('candidates', signal => request<CandidatePage>(
-    `${endpoint}?page=${next}&q=${encodeURIComponent(query.value)}${filter}`, { signal },
+  await reads.run('candidates', signal => read<CandidatePage>(
+    `${endpoint}?page=${next}&q=${encodeURIComponent(query.value)}${filter}`, signal,
   ), value => {
     if (taskId.value !== id || pendingAssets.value !== pending) return;
     page.value = next;
@@ -109,10 +126,10 @@ function toggleCandidate(id: string) {
 async function loadOperation() {
   const id = operationId.value;
   if (!id) return;
-  await reads.run('operation', signal => request<RegistrationTask>(
-    `/api/resource-discovery/tasks/${encodeURIComponent(id)}`, { signal },
+  await reads.run('operation', signal => read<RegistrationTask>(
+    `/api/resource-discovery/tasks/${encodeURIComponent(id)}`, signal,
   ), value => {
-    if (operationId.value === id) {
+    if (operationId.value === id && value.task_id === id) {
       operation.value = value;
       if (value.result) registrationRequest = '';
     }
@@ -137,13 +154,14 @@ async function register(action: 'register'|'register_and_verify'|'verify') {
   registering.value = true;
   submitError.value = '';
   try {
+    const scope = await verifyActor(lifetime.signal);
     const response = await request<RegistrationTask>(endpoint, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: lifetime.signal,
       body: JSON.stringify({ ...payload, idempotency_key: admissionKey }),
     });
     if (!response.task_id) throw new Error('服务端未返回登记任务编号');
     operationId.value = response.task_id;
-    sessionStorage.setItem(registrationKey, response.task_id);
+    sessionStorage.setItem(scope.registration, response.task_id);
     operation.value = response;
     if (response.result) registrationRequest = '';
     clearSelection();
@@ -157,8 +175,8 @@ async function register(action: 'register'|'register_and_verify'|'verify') {
 async function loadTask() {
   const id = taskId.value;
   if (!id) return;
-  await reads.run('scan', signal => request<ScanTask>(
-    `/api/resource-discovery/tasks/${encodeURIComponent(id)}`, { signal },
+  await reads.run('scan', signal => read<ScanTask>(
+    `/api/resource-discovery/tasks/${encodeURIComponent(id)}`, signal,
   ), value => {
     if (value.task_id === id && taskId.value === id) task.value = value;
   });
@@ -169,13 +187,14 @@ async function scan() {
   submitting.value = true;
   submitError.value = '';
   try {
+    const scope = await verifyActor(lifetime.signal);
     const value = await request<ScanTask>('/api/v63/base-models/discovered/scan', {
       method: 'POST', signal: lifetime.signal, headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ roots: root.value.trim() ? [root.value.trim()] : [] }),
     });
     if (!value.task_id) throw new Error('服务端未返回扫描任务编号');
     taskId.value = value.task_id;
-    sessionStorage.setItem(storageKey, value.task_id);
+    sessionStorage.setItem(scope.scan, value.task_id);
     task.value = value;
     candidates.value = undefined;
     pendingAssets.value = false;
@@ -195,6 +214,7 @@ void loadOperation();
 <template>
   <section class="env-card" aria-label="本机母模型扫描">
     <header class="env-card-head"><h3>本机母模型扫描</h3></header>
+    <el-alert v-if="hasUnscopedReceipt" title="此标签页有旧版扫描或登记记录。请由有权操作的管理员核对原任务。" type="info" :closable="false" />
     <div class="env-actions">
       <el-input v-model="root" aria-label="已配置的导入目录" placeholder="留空扫描默认母模型目录" />
       <el-button :loading="submitting" :disabled="reads.busy.scan || registering" @click="scan">扫描授权目录</el-button>

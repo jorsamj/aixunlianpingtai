@@ -122,6 +122,13 @@ G21 · 转换任务详情按正式资格显示 ONNX、BModel 或诊断图片操�
 - Chrome 3 条定向用例验证重载、原 ID 查回、跨项目拒绝、缺少资格、重复图片与 390×844 视口。浏览器使用正式 API 形状的替身。隔离后端通过 `test_local_sophon_resume_rejects_other_project_before_reading_checkpoint`、`test_worker_resumes_bmodel_without_export_or_compilation`、`test_sophon_candidate_does_not_enter_artifact_oss_or_external_publish_owners` 共 5 项。截图索引 `sophon-{onnx,bmodel,diagnostic}-receipt.png` 和 `sophon-diagnostic-confirmation.png`。
 - 状态 PARTIAL。检查点尝试及摘要的安全读取、结构化数值差异、Artifact/OSS/Weight 独立回执与完整隔离端到端待补。现场硬件仍为 HARDWARE_PENDING，MLIR 单独续转继续延期。本条引入提交对应实现，远端 CI 待核。
 
+### VUE-MASS-02-CLOSE · VUE-01C 扫描回执身份
+
+G01/G04 · Legacy 和独立 SPA 共用系统级母模型回执键，按 provider、账号主体、系统及业务范围保存。操作前从会话 Owner 读取当前身份，恢复后核对任务 ID。原项目切换无需迁移系统级回执。无归属的旧键继续保留，原生页提示由有权操作的管理员核对。
+
+- `native-mother-model-scan-session.spec.ts` 在 Chrome 验证同名不同 provider 的旧回执无法自动恢复，旧页面发起新写入被拦截。API 响应使用替身。真实隔离 FastAPI 与 Worker 的 `mother-model scan submits the real bounded task and restores its receipt after reload` 通过，覆盖 Legacy 发起扫描、登记，Vue 同身份读取两种原回执及复用正式安全校验。
+- 状态 PARTIAL。系统任务读接口返回系统范围和任务类型，缺少旧任务原账号的归属证据，旧键不能自动认领。全站跨标签页会话同步、撤销项目权限、旧训练及转换回执和普通配置编辑保护待继续。本条引入提交对应实现，远端 CI 待核。
+
 ### VUE-MASS-03 前置复核
 
 先补齐 VUE-00 至 VUE-06 的原生业务缺口。已交付 `66e848ac` 与 `64d66161`。精确 SHA `64d66161` 的首次前端 Workflow 查询为 queued。[Frontend Runtime Stabilization](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48595046684)
