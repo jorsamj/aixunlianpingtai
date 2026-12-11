@@ -507,6 +507,34 @@ def training_freeze_publication_diagnosis(task, artifacts) -> dict[str, Any]:
     }
 
 
+def _checkpoint_execution(task, artifacts) -> dict[str, Any] | None:
+    """Read current-attempt worker evidence; a generic retry has no certificate."""
+    attempt = int(getattr(task, "attempt", 0) or 0)
+    if attempt < 1 or getattr(task, "retry_of", None) != task.task_id:
+        return None
+    evidence = artifacts.read_json(task.task_id, f"checkpoint-recovery-{attempt}.json", default=None)
+    if (
+        not isinstance(evidence, Mapping)
+        or evidence.get("task_id") != task.task_id
+        or evidence.get("project_id") != task.project_id
+        or type(evidence.get("attempt")) is not int
+        or evidence["attempt"] != attempt
+        or not re.fullmatch(r"[0-9a-fA-F]{64}", str(evidence.get("checkpoint_sha256") or ""))
+    ):
+        return None
+    status = task.status
+    if status in {TaskStatus.SUCCEEDED, TaskStatus.PARTIAL_SUCCESS}:
+        if (
+            evidence.get("result_status") != status.value
+            or evidence.get("result_ref") != "result.json"
+            or getattr(task, "result_ref", None) != evidence["result_ref"]
+        ):
+            return None
+    elif status not in {TaskStatus.RUNNING, TaskStatus.FAILED, TaskStatus.CANCELLED}:
+        return None
+    return {"attempt": attempt, "status": status.value, "checkpoint_sha256": evidence["checkpoint_sha256"]}
+
+
 def training_recovery_truth(task, artifacts, *, verify_checkpoint_hash: bool = False) -> dict[str, Any]:
     """Project one task's durable recovery contract without mutating it."""
     if task.kind is not TaskKind.TRAINING:
@@ -568,6 +596,7 @@ def training_recovery_truth(task, artifacts, *, verify_checkpoint_hash: bool = F
         "recovery_attempted": failure.get("recovery_attempted") is True,
         "recovery_completed": failure.get("recovery_completed") is True,
         "recovery_error": str(failure.get("recovery_error") or "").strip() or None,
+        "checkpoint_execution": _checkpoint_execution(task, artifacts),
     }
 
 

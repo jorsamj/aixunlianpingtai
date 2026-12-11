@@ -574,6 +574,13 @@ const recoveryProgress=computed(()=>{
   if(!current||singlePending.value[current.task_id]!=='recover-accepted')return '';
   if(!truth||truth.task_id!==current.task_id||truth.task_status!==current.status)
     return '恢复已受理，等待正式证据。';
+  const execution=truth.checkpoint_execution;
+  if(execution&&execution.status===current.status){
+    if(execution.status==='SUCCEEDED'||execution.status==='PARTIAL_SUCCESS')
+      return `检查点执行第 ${execution.attempt} 次已有终态证据，仍需核对原恢复请求。`;
+    if(execution.status==='FAILED'||execution.status==='CANCELLED')
+      return `检查点执行第 ${execution.attempt} 次未成功，仍需核对原恢复请求。`;
+  }
   if(['QUEUED','WAITING_RESOURCE'].includes(truth.task_status))return '恢复已受理，原任务正在排队。';
   if(truth.task_status==='RUNNING')return '原任务正在执行，等待恢复结论。';
   return '原任务已进入终态，恢复结果仍待核验。';

@@ -15,6 +15,7 @@ export interface TrainingRecoveryTruth {
   primary_error_code?: string | null;
   diagnosis?: string | {code?: string; title?: string; summary?: string; suggestions?: string[]} | null;
   completion_handshake?: string | null;
+  checkpoint_execution?: {attempt: number; status: string; checkpoint_sha256: string} | null;
 }
 
 const root = (projectId: string) =>
