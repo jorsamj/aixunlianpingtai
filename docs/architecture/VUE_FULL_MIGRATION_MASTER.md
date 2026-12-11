@@ -5,13 +5,13 @@
 | 项目 | 当前证据 |
 |---|---|
 | 唯一开发分支 | `feature/external-algorithm-publishing` |
-| 起始 / 最近核验远端 SHA | VUE-MASS-03 接续已快进推送并核验 `64d661617165858431ef77c70076867d2d937987`，包含上轮本地的上传和标注队列提交 |
+| 起始 / 最近核验远端 SHA | VUE-MASS-02-CLOSE 接续基线 `496d9896a29d78437686442d090430c3c71f4c41`；本轮推送按实际回执补登 |
 | 稳定基线 | `main` at `6de2c129faa09738366dcd36f6ae0506225b3440`，VERSION `42.24.592`，PR #18 按启动指令保留 Draft 与现有目标 |
-| 已完成批次 / 在研 | VUE-FIX 已交付，待精确 SHA CI。VUE-01B 完成训练、转换两个作用域切片。VUE-02B 资产资格、VUE-02C 初始化和类别映射、VUE-03B 精确数据集、VUE-03C GT 转入、VUE-03D 上传回执、VUE-04A 标注队列均已落地定向能力。更广批次为 PARTIAL |
-| 已确认 CI 失败 | `a609682d` 前端失败于日志 Accept 及纯文本错误。VUE-FIX 本地已通过。精确 SHA 首次查询，`f8082e07` in_progress，`5789cca6` queued。[原失败 Job](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48579066098/job/149267841849) · [VUE-FIX Run](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48586325004) · [VUE-01B Run](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48588035927) · [VUE-02C Run](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48589382247) |
+| 已完成批次 / 在研 | VUE-MASS-02-CLOSE 进行中。VUE-05A 母模型评测原生工作台已实现，后端与浏览器分层验证，完整业务验收待补。VUE-01 至 VUE-06 按各批证据记录 |
+| 已确认 CI 失败 | 启动指令提供基线 `496d9896` 对应 23 个 Job 通过。前期 `a609682d` 的日志 Accept 及纯文本错误已修。本轮提交另按准确 SHA 核对。[基线 Run](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48595350077) · [历史失败 Job](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48579066098/job/149267841849) |
 | 业务与视觉阻断 | 独立 SPA 仍有 Legacy 兼容入口。三端同夹具截图、逐动作正式回执和视觉基准尚未取得 |
-| 下一批 | 优先完成 VUE-03D 真实 ZIP 标签/用途与视频归集、VUE-04A 完整画布、VUE-04B 审核/配置、VUE-05A 母模型独立评测，以及剩余训练及转换业务。VUE-07／08 整体验收尚未启动 |
-| 已确认延期 | MLIR 单独续转。母模型评测报告、正式 GT、复核、重试四项的历史关闭需核对现行合同，开放以正式 Owner 及授权为准 |
+| 下一批 | 完成 CLOSE 的 BM1688、训练和会话切片，继续真实 ZIP/视频、正式标注与 AI、评测及其他原生业务验收。VUE-MASS-03 整体验收待 CLOSE 闭环 |
+| 已确认延期 | MLIR 单独续转。母模型评测正式 GT 写入、人工复核、生成指标报告和重试保持现行关闭，历史指标报告保留只读入口 |
 | 待裁决 | 正式默认入口切换、生产发布与现场验证单独授权 |
 
 ## 产品目标与资料归属
@@ -56,7 +56,7 @@ SPA 路由基于 `frontend/src/app/main.ts`，表内省略 `/app/#/projects/:pro
 | G02 · R10 SA / R17 | 总览、质量中心 | `/overview`、`/quality` | v53 快照、任务摘要、素材质量 | 智能审计及指标钻取 |
 | G03 · R10 LC | 算法库 | `/algorithms` | v12 Algorithm Catalog | 各版本治理与正式回执 |
 | G04 · R13 M/D/E、R16 | 训练环境、母模型管理 | `/nodes/environments` 同路由四个页签 | `/api/v63/base-models/assets`、`/public-eligibility`、原扫描/登记/安装 Owner | VUE-02B 资产详情、类别检索和资格重核已接通。扫描账号与 64/65 边界、真实节点安装恢复待验 |
-| G05 · R16 E、R19 | 母模型评测 | 路由表无独立母模型评测 | 母模型评测任务与冻结图片 | 原生工作台及四项关闭状态 |
+| G05 · R16 E、R19 | 母模型评测 | `/quality/mother-model-evaluations?batch=…` | v62 母模型评测、冻结图片、评测任务与结果 Owner | PARTIAL，原生创建、历史、同图分页对照与结果读取已接通。真实浏览器与评测 Worker 联动待验 |
 | G06 · R12、R17 | 素材库 | `/materials` | v61 素材列表与治理预检、现有 SEL | 数据集深链、同筛选排除与刷新已定向核验。完整素材范围、冻结消费及删除回执待核 |
 | G07 · R14 N、R15 N | 公共负样本池 | `/materials/negative-pool` 预检与影响确认 | v61 `members/preflight`、`members` 与 `operations/{operation_id}`、AnnotationRepository | 原标注版本、影响范围及原回执恢复已定向核验。多分类、加入时间、正式端到端写后读回和真实样本 UI 待验 |
 | G08 · R10 Z | 上传、ZIP 导入 | `/materials/upload`、`/materials/zip`、`/materials/tasks` | Uppy、v55 原上传回执、ZipImportRuntime | 原 request ID 核验通过真实隔离后端验证，错误回执不会解锁。ZIP 标签映射、混合导入与稍后处理待继续 |
@@ -99,7 +99,7 @@ SPA 路由基于 `frontend/src/app/main.ts`，表内省略 `/app/#/projects/:pro
 | VUE-02 母模型与训练 | PARTIAL | 母模型资产四区、资格重核与原始类别、训练选择及预览、继承布局和任务初始化回执已做定向验收。历史 Train、显式高级标签、扫描及安装的完整回执与视觉矩阵待办 |
 | VUE-03 素材与负样本 | PARTIAL | 公共池恢复从原 ID 获取正式回执。回执已核实、读列表失败时独立展示状态并暂缓成员写入。SEL、GT 转入、导入与视频继续核对 |
 | VUE-04 标注与 AI | PARTIAL | VUE-04A 数据集标注队列范围已接线。三栏画布完整验收、正式 GT、VUE-04B 审核/配置/标签待继续 |
-| VUE-05 算法、任务及评测 | NOT_STARTED | 版本、任务、报告、反馈、真实母模型及算法评测 |
+| VUE-05 算法、任务及评测 | PARTIAL | VUE-05A 原生母模型工作台已实现。其他版本、任务、报告、反馈及独立算法评测按正式证据验收 |
 | VUE-06 转换及系统管理 | NOT_STARTED | 续验、晋升、正式交付、存储与节点 |
 | VUE-07 细节及遗漏 | NOT_STARTED | C/OF/UX/V、动态入口、三端、性能与无障碍 |
 | VUE-08 全量验收及切换 | NOT_STARTED | E1 业务、E2 安全、E3 操作、E4 视觉、E5 溢出、E6 性能、E7 可信测试、E8 可追溯；随后准备可逆切换 |
@@ -107,6 +107,13 @@ SPA 路由基于 `frontend/src/app/main.ts`，表内省略 `/app/#/projects/:pro
 状态分别使用 NOT_STARTED、IN_PROGRESS、IMPLEMENTED、PARTIAL、CI_PENDING、VERIFIED、FIELD_PENDING、BLOCKED、DEFERRED。每批在本表或关联记录登记实现 SHA、CI、后续动作。构建、CI、浏览器视觉、API/Worker 正式读回及现场是独立证据。
 
 ## 验收证据、Skills 和接续
+
+### VUE-MASS-02-CLOSE · VUE-05A 母模型评测
+
+G05 · 质量中心的母模型评测入口进入独立 SPA。项目与批次深链分别支持历史或当前批次。按正式模型和输入尺寸构建多运行，沿用上传、冻结、幂等创建、取消、CSV 和历史指标报告只读 API。浏览器保存同账号及项目的原请求，手动重放时使用同一幂等键。结果图像读取会核对实际字节长度及 SHA-256；画框前核对模型、计划、执行尝试、图片 SHA 和尺寸。支持第 24 张后的跨页对照，轮询按运行变化刷新结果。画布采用原 MaterialPreview，切换同图运行时保留缩放。
+
+- 使用 `ui-ux-pro-max` 的信息分组及键盘交互规范，复用现有工作区色彩、间距、Element Plus 和素材预览。Chrome 1440×900 实图检查了图像主区、同图运行切换和零检测状态。截图索引 `mother-evaluation-result-1440x900.png`。浏览器使用 API 替身，隔离 FastAPI 定向通过幂等创建、取消、CSV 和关闭策略 4 项，前端适配器定向通过 4 项。
+- 正式 API 展示已冻结的服务端文件名，当前 Owner 在创建后可能返回存储文件名。仍需真实 Worker、多模型现场与三端视觉证据。执行提交为本条引入提交，CI 以推送的准确 SHA 为准。
 
 ### VUE-MASS-03 前置复核
 

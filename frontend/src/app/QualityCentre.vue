@@ -84,6 +84,7 @@ onMounted(()=>{void loadOverview();switchTab(tab.value)});
       <div class="actions">
         <router-link :to="{name:'labels',params}">标签审计</router-link>
         <router-link :to="{name:'native-cleaning',params}">清洗与治理</router-link>
+        <router-link :to="{name:'mother-model-evaluation',params}">母模型评测</router-link>
         <router-link :to="{name:'scenario-validation',params}">场景实测任务</router-link><a :href="legacyUrl(projectId,'质量中心')">完整评测工作台</a>
       </div>
     </header>

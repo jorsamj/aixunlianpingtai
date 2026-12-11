@@ -41,6 +41,7 @@ export const router=createRouter({history:createWebHashHistory('/app/'),routes:[
   {path:'/projects/:projectId/video-tasks',name:'video-tasks',props:true,component:()=>import('./VideoTasks.vue')},
   {path:'/projects/:projectId/overview',name:'overview',props:true,component:()=>import('./Overview.vue')},
   {path:'/projects/:projectId/quality',name:'quality-centre',props:true,component:()=>import('./QualityCentre.vue')},
+  {path:'/projects/:projectId/quality/mother-model-evaluations',name:'mother-model-evaluation',props:true,component:()=>import('./MotherModelEvaluation.vue')},
   {path:'/projects/:projectId/scenario-validation',name:'scenario-validation',props:true,component:()=>import('./ScenarioValidation.vue')},
   {path:'/projects/:projectId/conversion-environment',name:'conversion-environment',props:true,component:()=>import('./ConversionEnvironment.vue')},
   {path:'/projects/:projectId/ai-configuration',name:'ai-configuration',component:()=>import('./AiConfiguration.vue')},

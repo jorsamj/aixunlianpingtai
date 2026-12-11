@@ -17,9 +17,11 @@ const previewTitle=computed(()=>menus.flatMap(group=>group.pages).find(([,page])
 const subpageTitles:Record<string,string>={
  'algorithm-negative-pool':'算法负样本池','native-cleaning':'自动清洗','scenario-validation':'场景实测',
  'version-delivery-native':'模型交付','external-migration':'新畅联迁移',
+ 'mother-model-evaluation':'母模型评测',
 };
 const title=computed(()=>previewTitle.value||subpageTitles[String(route.name)]||(route.name==='overview'?'总览':route.name==='video-tasks'?'视频切帧':route.name==='formal-annotation'?'人工标注':route.name==='labels'?'标签管理':route.name==='ai-create'?'创建 AI 标注任务':route.name==='ai-tasks'?'AI 标注任务':route.name==='external-publish-native'?'外部发布（新畅联交付）':route.name==='platform-integration'?'平台对接':route.name==='migration-center'?'历史数据迁移中心':route.name==='ai-review-native'?'AI 候选审核':route.name==='public-negative-pool'?'项目公共负样本池':route.name==='materials'?'素材库':route.name==='material-upload'?'上传图片':route.name==='material-zip-import'?'ZIP 数据集导入':route.name==='upload-tasks'?'上传任务':route.name==='training-tasks'?'训练任务':route.name==='training-create'?'创建训练任务':route.name==='training-report'||route.name==='version-report'?'训练报告与评测':route.name==='version-conversions'?'转换记录与诊断':route.name==='conversion-create-native'?'创建模型转换':route.name==='conversion-detail-native'?'转换任务详情':route.name==='service-nodes-native'?'服务节点与算力':route.name==='training-environments-native'?'训练环境与母模型':route.name==='algorithms'?'算法库':menus.flatMap(group=>group.pages).find(([,page])=>page===route.params.page)?.[0]||'畅联云算法训练平台'));
 const projectLanding = new Set([
+ 'mother-model-evaluation',
  'overview','algorithms','materials','video-tasks','labels','training-tasks','ai-tasks',
  'public-negative-pool','algorithm-negative-pool','native-cleaning','scenario-validation','training-environments-native','external-migration','migration-center','platform-integration','material-upload','material-zip-import','upload-tasks','training-presets',
 ]);
@@ -52,7 +54,7 @@ function activePage(page:string){
  if(destination.name===route.name)return destination.name!=='legacy'||route.params.page===page;
  const path=route.path.slice(route.path.indexOf('/projects/')+10).replace(/^[^/]+/,'');
  if(page==='算法列表')return /^\/(algorithms|conversions)(\/|$)/.test(path)||route.name==='external-publish-native';
- if(page==='质量中心')return route.name==='scenario-validation';
+ if(page==='质量中心')return route.name==='scenario-validation'||route.name==='mother-model-evaluation';
  if(page==='数据集')return path.startsWith('/materials/');
  if(page==='自动标注及清洗')return path.startsWith('/ai/');
  if(page==='训练任务')return path.startsWith('/training/');
