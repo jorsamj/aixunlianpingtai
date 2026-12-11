@@ -45,8 +45,8 @@ test('Vue /app/ algorithms first paint and version expansion stay bounded',async
   firstCardAt=Date.now()-started;
   const domCards=await page.locator('.algorithm-card').count();
   const expandStarted=Date.now();
-  await page.locator('.algorithm-card').first().getByRole('button',{name:/算法 0/}).first().click();
-  await expect(page.locator('.algorithm-card').first().getByText('最新 V2',{exact:false}).first()).toBeVisible();
+  await page.locator('.algorithm-card').first().getByRole('link',{name:'算法 0',exact:true}).first().click();
+  await expect(page.getByRole('row',{name:/历史 V 2/}).getByText('最新创建',{exact:true})).toBeVisible();
   const expandMs=Date.now()-expandStarted;
   const navigation=await page.evaluate(()=>{
     const entry=performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming|undefined;

@@ -248,7 +248,7 @@ test('algorithm library keeps conversion creation and opens the matching version
   return route.fulfill({status:404,json:{detail:'unexpected '+path}});
  });
  await page.goto('/app/#/projects/p/algorithms');
- await page.getByRole('button',{name:'算法 A',exact:true}).click();
+ await page.getByRole('link',{name:'算法 A',exact:true}).click();
  const row=page.getByRole('row',{name:/版本 V1/});
  const nativeLink=row.getByRole('link',{name:'转换记录',exact:true});
  await expect(nativeLink).toBeVisible();

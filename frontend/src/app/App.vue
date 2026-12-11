@@ -144,8 +144,8 @@ onBeforeUnmount(()=>{
      <span class="session-avatar" aria-hidden="true"><User/></span>
      <span class="session-name"><strong>{{store.username}}</strong><small>{{accountProvider}}</small></span>
     </span>
-    <button class="app-header-action" type="button" aria-label="刷新" title="刷新" @click="refresh">
-     <Refresh aria-hidden="true"/><span>刷新</span>
+    <button class="app-header-action" type="button" aria-label="刷新页面" title="重新加载当前页面" @click="refresh">
+     <Refresh aria-hidden="true"/><span>刷新页面</span>
     </button>
     <button class="app-header-action" type="button" aria-label="退出" title="退出" @click="logout">
      <SwitchButton aria-hidden="true"/><span>退出</span>

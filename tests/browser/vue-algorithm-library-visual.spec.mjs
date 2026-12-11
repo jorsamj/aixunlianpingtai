@@ -101,10 +101,9 @@ test('capture nonempty algorithm libraries from the same isolated project',async
     const referenceCard=evidenceCards.first();
     const ordinaryControls=[
       ['primary',vue.getByRole('button',{name:'新增本地算法',exact:true})],
-      ['secondary',vue.getByRole('link',{name:'完整算法管理',exact:true})],
+      ['secondary',controls.getByRole('button',{name:'查询',exact:true})],
       ['soft-training',referenceCard.getByRole('link',{name:'训练',exact:true})],
-      ['tertiary-details',referenceCard.getByRole('button',{name:'详情与版本',exact:true})],
-      ['ghost',referenceCard.getByRole('button',{name:'算法报告',exact:true})],
+      ['ghost',controls.getByRole('button',{name:'重置',exact:true})],
     ];
     const capture=async(width,height,suffix)=>{
       await vue.screenshot({path:info.outputPath(`algorithm-library-vue-candidate-${width}x${height}-${suffix}.png`),animations:'disabled'});
@@ -112,6 +111,11 @@ test('capture nonempty algorithm libraries from the same isolated project',async
     await expect(vue.getByRole('heading',{name:'算法库',exact:true})).toHaveCount(1);
     await expect(referenceCard.locator('[data-tone=ready]')).toHaveText('可训练');
     await expect(referenceCard.locator('[data-tone=pending]')).toHaveText('尚未训练');
+    await expect(referenceCard.locator('footer').getByRole('button')).toHaveCount(1);
+    await expect(referenceCard.locator('footer').getByRole('link')).toHaveCount(1);
+    await expect(referenceCard.getByRole('link',{name:'训练',exact:true})).toHaveAttribute('href',/training\/create\?algorithm=/);
+    await expect(referenceCard.getByText('算法报告',{exact:true})).toHaveCount(0);
+    await expect(referenceCard.getByText('详情与版本',{exact:true})).toHaveCount(0);
     const interactionStates={};
     for(const {width,height} of viewports){
       const dimension=`${width}x${height}`;
@@ -147,8 +151,17 @@ test('capture nonempty algorithm libraries from the same isolated project',async
         interactionStates[dimension].controls[role]={normal:normalControl,hovered:hoveredControl};
       }
       const more=referenceCard.getByRole('button',{name:/^更多操作：/});
-      await more.click();
+      await more.focus();
+      await more.press('Enter');
+      const report=vue.getByRole('menuitem',{name:'算法报告',exact:true});
+      await expect(report).toBeVisible();
       await expect(vue.getByRole('menuitem',{name:'基本编辑',exact:true})).toBeVisible();
+      await expect(vue.getByRole('menuitem',{name:'删除算法',exact:true})).toBeVisible();
+      const menuBounds=await report.locator('..').boundingBox();
+      expect(menuBounds.x).toBeGreaterThanOrEqual(0);
+      expect(menuBounds.x+menuBounds.width).toBeLessThanOrEqual(width);
+      expect(menuBounds.y).toBeGreaterThanOrEqual(0);
+      expect(menuBounds.y+menuBounds.height).toBeLessThanOrEqual(height);
       await capture(width,height,'more-open');
       await vue.keyboard.press('Escape');
       await expect(vue.getByRole('menuitem',{name:'基本编辑',exact:true})).toBeHidden();
@@ -178,7 +191,7 @@ test('capture nonempty algorithm libraries from the same isolated project',async
       const response=await route.fetch();
       const result=await response.json();
       const items=result.items.map(item=>item.id===registered[0]?{
-        ...item,training_status:'FAILED',remark:'视觉验收：失败状态为测试替身。'
+        ...item,training_status:'FAILED',trainable:false,trainability_message:'视觉验收：无训练资格为测试替身。',remark:'视觉验收：失败状态为测试替身。'
       }:item);
       return route.fulfill({response,json:{...result,items}});
     }
@@ -187,6 +200,8 @@ test('capture nonempty algorithm libraries from the same isolated project',async
       await vue.reload();
       const failed=evidenceCards.filter({hasText:examples[0].name});
       await expect(failed.locator('[data-tone=failed]')).toHaveText(/失败/);
+      await expect(failed.getByText('不可训练',{exact:true})).toBeVisible();
+      await expect(failed.getByRole('link',{name:'训练',exact:true})).toHaveCount(0);
       await expect(failed.getByText('视觉验收：失败状态为测试替身。',{exact:true})).toBeVisible();
       for(const {width,height} of viewports){
         await vue.setViewportSize({width,height});
@@ -266,15 +281,37 @@ test('capture nonempty algorithm libraries from the same isolated project',async
       const url=new URL(response.url());
       return response.ok()&&url.pathname===`${algorithmApi}/${registered[0]}`&&url.searchParams.get('asset_view')==='true';
     });
-    await card.getByRole('button',{name:'详情与版本',exact:true}).click();
+    const nameLink=card.getByRole('link',{name:examples[0].name,exact:true});
+    await nameLink.focus();
+    await nameLink.press('Enter');
     await detailsResponse;
-    await expect(card.getByRole('region',{name:'算法详情与版本',exact:true})).toBeVisible();
-    await vue.screenshot({path:info.outputPath('algorithm-library-vue-candidate-1440x900-details.png'),animations:'disabled'});
-    await card.getByRole('button',{name:'收起详情',exact:true}).click();
-    await expect(card.getByRole('region',{name:'算法详情与版本',exact:true})).toBeHidden();
+    const detail=vue.getByRole('region',{name:'算法详情与版本',exact:true});
+    await expect(detail.getByRole('heading',{name:examples[0].name,exact:true})).toBeVisible();
+    await expect(detail.getByRole('heading',{name:'模型版本',exact:true})).toBeVisible();
+    await expect(detail.getByText('暂无版本',{exact:true})).toBeVisible();
+    await expect(cards).toHaveCount(0);
+    await expect(vue).toHaveURL(new RegExp('algorithm='+registered[0]));
+    for(const {width,height} of viewports){
+      await vue.setViewportSize({width,height});
+      await capture(width,height,'details');
+    }
+    await vue.setViewportSize(viewports[1]);
+    await detail.getByRole('link',{name:'返回算法库',exact:true}).click();
+    await expect(detail).toBeHidden();
+    await expect(search).toHaveValue('装配线零件');
+    await expect(nameLink).toBeFocused();
     await card.getByRole('button',{name:`更多操作：${examples[0].name}`,exact:true}).click();
     await expect(vue.getByRole('menuitem',{name:'基本编辑',exact:true})).toBeVisible();
-    await vue.screenshot({path:info.outputPath('algorithm-library-vue-candidate-1440x900-actions.png'),animations:'disabled'});
+    await capture(1440,900,'actions');
+    const reportResponse=vue.waitForResponse(response=>response.ok()&&new URL(response.url()).pathname===
+      `/api/v49/projects/${projectPath}/algorithms/${registered[0]}/report`);
+    await vue.getByRole('menuitem',{name:'算法报告',exact:true}).click();
+    await reportResponse;
+    const report=vue.getByRole('dialog',{name:'算法报告',exact:true});
+    await expect(report.getByRole('heading',{name:examples[0].name,exact:true})).toBeVisible();
+    await capture(1440,900,'report');
+    await vue.keyboard.press('Escape');
+    await expect(report).toBeHidden();
     await search.fill('当前项目未登记的算法-xyz');
     await search.press('Enter');
     await expect(cards).toHaveCount(0);
@@ -287,7 +324,7 @@ test('capture nonempty algorithm libraries from the same isolated project',async
     await vue.goto(algorithmPath);
     await expect(vue.getByText('共 12 个算法',{exact:true})).toBeVisible();
     await expect(cards).toHaveCount(10);
-    const longTitle=vue.getByRole('button',{name:longName,exact:true});
+    const longTitle=vue.getByRole('link',{name:longName,exact:true});
     await expect(longTitle).toBeVisible();
     await vue.screenshot({path:info.outputPath('algorithm-library-vue-candidate-1440x900-12-items.png'),animations:'disabled',fullPage:true});
     const pageTwoResponse=vue.waitForResponse(response=>{

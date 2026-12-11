@@ -32,7 +32,7 @@ const selectors={
     disclosure:'.shell-advanced', advanced:'nav [aria-label="算力与节点"]',
     product:'.shell-demo', footer:'.shell-nav-version', collapse:'.shell-collapse', header:'.app-header',
     title:'.app-header h1', breadcrumb:'.app-crumb', version:'.app-version', account:'.session-user',
-    refresh:'button[aria-label="刷新"]', logout:'button[aria-label="退出"]',
+    refresh:'button[aria-label="刷新页面"]', logout:'button[aria-label="退出"]',
   },
 };
 
@@ -149,7 +149,7 @@ test('compare the actual legacy and Vue workspace shell at matched viewports',as
     await expect(nav.getByRole('link',{name:'质量中心',exact:true})).toHaveAttribute('aria-current','page');
     await expect(vue.getByRole('heading',{name:'母模型评测',exact:true})).toBeVisible();
     await expect(vue.getByRole('navigation',{name:'当前位置'}).getByRole('link',{name:'质量中心'})).toBeVisible();
-    await vue.getByRole('button',{name:'刷新',exact:true}).click();
+    await vue.getByRole('button',{name:'刷新页面',exact:true}).click();
     await expect(vue.getByRole('heading',{name:'母模型评测',exact:true})).toBeVisible();
     const secondResponse=await request.post('/api/projects',{data:{name:'视觉对照第二项目',labels:[]}});
     expect(secondResponse.ok()).toBe(true);
