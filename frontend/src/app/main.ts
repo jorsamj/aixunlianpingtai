@@ -20,7 +20,11 @@ export function workspaceActorKey(session:WorkspaceSession){
 }
 export const workspaceSessionNotice='changlian-session-changed';
 export function notifyWorkspaceSessionChange(){
-  try{localStorage.setItem(workspaceSessionNotice,Date.now()+'-'+Math.random())}catch{/* Focus also rechecks the session. */}
+  try{
+    const channel=new BroadcastChannel(workspaceSessionNotice);
+    channel.postMessage(null);
+    channel.close();
+  }catch{/* Focus also rechecks the session. */}
 }
 export const useWorkspace=defineStore('workspace',()=>{
   const projects=ref<Project[]>([]),username=ref(''),actorKey=ref('');

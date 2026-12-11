@@ -120,7 +120,11 @@ test('workspace revalidates a sibling tab session change and removes a revoked p
  const sibling=await context.newPage();
  await sibling.route('**/session-change-fixture',route=>route.fulfill({body:'另一标签页'}));
  await sibling.goto('/session-change-fixture');
- const announce=()=>sibling.evaluate(()=>localStorage.setItem('changlian-session-changed',String(performance.now())));
+ const announce=()=>sibling.evaluate(()=>{
+  const channel=new BroadcastChannel('changlian-session-changed');
+  channel.postMessage(null);
+  channel.close();
+ });
  hold=true;
  await page.goto('/app/#/projects/p/algorithms');
  await expect(page.getByText('本地账号',{exact:true})).toBeVisible();

@@ -102,7 +102,11 @@
         body: '{}',
       });
       if (response.ok) {
-        try { localStorage.setItem('changlian-session-changed', Date.now()+'-'+Math.random()); } catch (_) {}
+        try {
+          const channel = new BroadcastChannel('changlian-session-changed');
+          channel.postMessage(null);
+          channel.close();
+        } catch (_) {}
       }
     } finally {
       window.location.replace('/login');

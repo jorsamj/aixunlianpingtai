@@ -94,13 +94,17 @@ function verifyWorkspace(replacePending=false){
  void store.refreshAccess(replacePending).catch(cause=>{error.value=(cause as Error).message});
 }
 function windowFocused(){verifyWorkspace()}
-function sessionChanged(event:StorageEvent){if(event.key===workspaceSessionNotice)verifyWorkspace(true)}
+let sessionChannel:BroadcastChannel|undefined;
+function sessionChanged(){verifyWorkspace(true)}
 function pageRestored(event:PageTransitionEvent){if(event.persisted)verifyWorkspace()}
 onMounted(async()=>{
  try{await store.load()}
  catch(cause){error.value=(cause as Error).message;return}
  window.addEventListener('focus',windowFocused);
- window.addEventListener('storage',sessionChanged);
+ try{
+  sessionChannel=new BroadcastChannel(workspaceSessionNotice);
+  sessionChannel.addEventListener('message',sessionChanged);
+ }catch{/* Visibility and focus still recheck the session. */}
  window.addEventListener('pageshow',pageRestored);
  document.addEventListener('visibilitychange',windowFocused);
  try{
@@ -110,7 +114,7 @@ onMounted(async()=>{
 });
 onBeforeUnmount(()=>{
  window.removeEventListener('focus',windowFocused);
- window.removeEventListener('storage',sessionChanged);
+ sessionChannel?.close();
  window.removeEventListener('pageshow',pageRestored);
  document.removeEventListener('visibilitychange',windowFocused);
 });

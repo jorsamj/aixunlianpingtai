@@ -5,10 +5,10 @@
 | 项目 | 当前证据 |
 |---|---|
 | 唯一开发分支 | `feature/external-algorithm-publishing` |
-| 起始 / 最近核验远端 SHA | 启动基线 `496d9896a29d78437686442d090430c3c71f4c41`，VUE-SHELL-VISUAL 已核验远端 `f3dc4db9430198f59bd11757853764a9646f3f9e` |
+| 起始 / 最近核验远端 SHA | 启动基线 `496d9896a29d78437686442d090430c3c71f4c41`，P0 算法库已核验远端 `fdc40ef526f25d0e83bbc6abd63c9cd28d4fcfd0` |
 | 稳定基线 | `main` at `6de2c129faa09738366dcd36f6ae0506225b3440`，VERSION `42.24.592`，PR #18 按启动指令保留 Draft 与现有目标 |
 | 已完成批次 / 在研 | VUE-SHELL-VISUAL 公共框架及代表性评测页完成隔离视觉验收。VUE-MASS-02-CLOSE 进行中，母模型评测、BM1688 恢复、扫描账号隔离、精确历史 Train 与高级标签已有实施证据 |
-| 最近 CI | `f3dc4db9` 推送后首次查询，Frontend Runtime Stabilization 排队、Remote Training Runtime 运行、Task Runtime Truth 通过。[前端 Run](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48694810128) · [训练 Run](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48694810142) · [任务 Run](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48694810127) |
+| 最近 CI | `fdc40ef5` 推送后首次查询，Frontend Runtime Stabilization 排队，登录的 Chrome Job 通过、登录合同失败。原校验禁止在登录脚本中使用浏览器存储。后续用不落盘的同源消息替代，定向合同已本地通过，新 SHA 另核。[前端 Run](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48699081548) · [登录合同 Job](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48699081356/job/149693775630) |
 | 业务与视觉阻断 | 独立 SPA 仍有 Legacy 兼容入口。公共框架已取得 Legacy/SPA 同条件基准，全站三端逐动作回执及验收仍待补 |
 | 下一批 | P0 完成算法库重做及定向验收后，沿用已确认的控件规则推进母模型管理、训练、素材和专业工作台。CLOSE 剩余的 ZIP/视频、正式标注与 AI、转换交付和真实评测持续实施 |
 | 已确认延期 | MLIR 单独续转。母模型评测正式 GT 写入、人工复核、生成指标报告和重试保持现行关闭，历史指标报告保留只读入口 |
@@ -182,7 +182,7 @@ G01/G04 · Legacy 和独立 SPA 共用系统级母模型回执键，按 provider
 
 工作区在账号登录退出通知、窗口重新获得焦点、可见性变化和浏览器恢复时从正式会话及项目列表核验权限。通知没有账号、凭据或项目数据，也不新增认证定时器。核验期间暂停当前工作区交互。Provider 或账号主体变化时卸载旧页面并重载深链，原项目被移除时立即卸载并跳到拒绝页。旧任务状态及待核回执由各业务 Owner 继续管理。
 
-`app-shell.spec.ts` 定向通过跨标签页变化及主动切项目，覆盖服务端项目撤销、挂起的旧读取被取消、同名不同 provider 的页面切换和拒绝保留旧项目。使用隔离 API 替身。已有真实隔离 Chrome 验证项目切换与未知项目拒绝。生产统一登录、所有已发出写操作、旧回执认领和普通配置编辑保护仍待验证。本条引入提交对应实现，远端 CI 待核。
+`app-shell.spec.ts` 定向通过跨标签页变化及主动切项目，覆盖服务端项目撤销、挂起的旧读取被取消、同名不同 provider 的页面切换和拒绝保留旧项目。使用隔离 API 替身。已有真实隔离 Chrome 验证项目切换与未知项目拒绝。生产统一登录、所有已发出写操作、旧回执认领和普通配置编辑保护仍待验证。原实现 `e1656621`，P0 SHA 的登录合同发现存储方式与项目约束冲突，后续改为只发送空消息的 BroadcastChannel，原登录合同 10 项和跨标签页 Chrome 定向复验均通过，以本条最后更新的提交对应修复。
 
 ### VUE-MASS-02-CLOSE · VUE-02D 高级输出标签及历史 Train
 
