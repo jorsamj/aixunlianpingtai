@@ -313,7 +313,14 @@ test('pause accepts only the original task action receipt and preserves ambiguou
       await expect(drawer).toContainText('暂停结果待核验');
       await page.reload();
       await expect(pause).toBeDisabled();
-      await expect(drawer.getByRole('button',{name:'查询原任务状态'})).toBeVisible();
+      const verify=drawer.getByRole('button',{name:'查询原任务状态'});
+      await expect(verify).toBeVisible();
+      if(id==='offline'){
+        rows.find(row=>row.task_id===id)!.status='PAUSED';
+        await verify.click();
+        await expect(drawer).toContainText('当前状态无法关联本次写入');
+        await expect(drawer.getByRole('button',{name:'继续训练',exact:true})).toBeDisabled();
+      }
     }
   }
   expect(writes).toEqual(ids);

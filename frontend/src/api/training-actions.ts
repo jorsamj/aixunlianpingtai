@@ -152,7 +152,7 @@ export async function runTrainingLifecycleAction(
   // v48 returns the updated job record. "ok" alone, when supplied by an
   // intermediary, is insufficient evidence that the requested action ran.
   const hasTime = (value: unknown) => typeof value === 'string' && Number.isFinite(Date.parse(value));
-  const matches = receipt && receipt.ok !== false
+  const matches = receipt && (receipt.ok === undefined || receipt.ok === true)
     && (receipt.task_id ?? receipt.id) === taskId
     && (receipt.id == null || receipt.id === taskId)
     && (receipt.project_id == null || receipt.project_id === projectId);

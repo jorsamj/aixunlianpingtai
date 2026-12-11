@@ -335,9 +335,7 @@ async function guardedWrite<T>(id:string,action:SingleAction,write:()=>Promise<T
 function observeSingle(row:TrainingTask){
   const action=singlePending.value[row.task_id];
   if(!action||singleActive.has(row.task_id))return;
-  const observed=(action==='stop'&&row.status==='CANCELLED')||
-    (action==='pause'&&row.status==='PAUSED')||
-    (action==='resume'&&['QUEUED','WAITING_RESOURCE','RUNNING'].includes(row.status));
+  const observed=action==='stop'&&row.status==='CANCELLED';
   if(!observed)return;
   const entries={...singlePending.value};
   delete entries[row.task_id];
@@ -626,7 +624,11 @@ async function verifySingleOperation(id:string){
   const action=singlePending.value[id],key=singleKey.value;
   if(!id||singleCheckBusy.value||singleActive.has(id)||singleJournalInvalid.value)return;
   if(action!=='delete'&&action!=='promote'&&action!=='recover'&&action!=='recover-accepted'){
-    await loadDetail();return;
+    await loadDetail();
+    if(key===singleKey.value&&singlePending.value[id]===action&&param('task')===id
+       &&(action==='pause'||action==='resume')&&!reads.errors.detail)
+      singleCheckMessage.value='原任务已刷新。当前状态无法关联本次写入，已保留待核记录。';
+    return;
   }
   singleCheckBusy.value=true;singleCheckMessage.value='';
   try{

@@ -17,7 +17,13 @@ function capture(respond){
 }
 
 test('training lifecycle owner posts the real v48 pause/resume/promote endpoints',async()=>{
-  const {calls,restore}=capture(()=>json({status:'paused'}));
+  const timestamp='2026-12-11T09:00:00Z';
+  const receipts={
+    pause:{status:'paused',paused_at:timestamp},
+    resume:{status:'running',resumed_at:timestamp},
+    promote:{status:'queued',promoted_at:timestamp,queue_priority:20},
+  };
+  const {calls,restore}=capture(url=>json({id:'job-1',...receipts[url.split('/').at(-1)]}));
   try{
     await runTrainingLifecycleAction('p','job-1','pause',signal());
     await runTrainingLifecycleAction('p','job-1','resume',signal());
