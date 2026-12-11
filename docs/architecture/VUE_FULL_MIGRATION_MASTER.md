@@ -5,12 +5,12 @@
 | 项目 | 当前证据 |
 |---|---|
 | 唯一开发分支 | `feature/external-algorithm-publishing` |
-| R19 起始 / 最近核验远端 SHA | 起始 `d360ee8dbbc9ce3101f50bfe2852b09760d239f8`。本次台账前已推送 `c337163346761be274f401e4f3523cf829a1a048`。 |
-| 稳定基线 | `main` at `6de2c129faa09738366dcd36f6ae0506225b3440`，VERSION `42.24.592`，PR #18 按启动指令保留 Draft 与现有目标 |
-| 已完成批次 / 在研 | 09A–09E 保留。10A 素材选择与 ZIP 回归完成定向验证，A2 母模型目录和 A3 窄屏图库有实际增量。全量 Vue 专项 PARTIAL。 |
-| 最近 CI | `d360ee8d` Push 1 失败，PR 21 成功、1 失败。精确 `c3371633` 首查 Push 2 运行、1 排队，PR 5 运行、17 排队。后续 SHA 需独立核验。 |
-| 业务与视觉阻断 | 受控 Worker 与现场 Checkpoint FIELD_PENDING。恢复动作 operation ID 尚缺事务绑定；ZIP 标签与用途仍用现有流程，AI 创建、清洗和完整三端对照未验。 |
-| 下一批 | 补 ZIP 标签映射、正负样本用途和文件夹归集的 Vue 确认，复用原 Runtime。并行范围按独立授权补恢复受理事务，继续公共负样本与 AI 审核、清洗隔离验收。 |
+| R19 起始 / 最近核验远端 SHA | 11 起始 `9860c103e16d2817203d6374cb2930d5b3a7e9f3`，开工远端 `c337163346761be274f401e4f3523cf829a1a048`。 |
+| 稳定基线 | VERSION `42.24.592`，PR #18 保持 Draft 与既定目标。 |
+| 已实施批次 / 在研 | 11A 修复 ZIP 回归。11B ZIP 原生确认、11C 母模型和 11D 图片图库均已落地并定向验证。全量 Vue 专项 PARTIAL。 |
+| 最近 CI | `c3371633` Push 2 成功、1 失败，PR 22 成功。失败 Run 48817819094。11 系列 CI 查其精确 SHA。 |
+| 业务与视觉阻断 | ZIP 当前正式合同按原始类别、目录及无标注分组保存用途，缺单图独立用途与签名影响预检。母模型现场节点、训练 Worker 与 Checkpoint FIELD_PENDING。 |
+| 下一批 | 补 ZIP 单图正式用途和影响预检。继续母模型扫描及跨页恢复、公共负样本池双标签页和正式 AI 业务隔离验收。 |
 | 已确认延期 | MLIR 单独续转。母模型评测正式 GT 写入、人工复核、生成指标报告和重试保持现行关闭，历史指标报告保留只读入口 |
 | 待裁决 | 正式默认入口切换、生产发布与现场验证单独授权 |
 
@@ -183,11 +183,11 @@ SPA 路由基于 `frontend/src/app/main.ts`，表内省略 `/app/#/projects/:pro
 | G01 · R20 H/S | 登录、项目、主导航 | 工作区壳与项目路由 | `/api/auth/session`、`/api/projects`、会话 Owner | 非 JSON 响应、账号切换、撤权及错误恢复 |
 | G02 · R10 SA / R17 | 总览、质量中心 | `/overview`、`/quality` | v53 快照、任务摘要、素材质量 | 智能审计及指标钻取 |
 | G03 · R10 LC | 算法库 | `/algorithms` | v12 Algorithm Catalog | 各版本治理与正式回执 |
-| G04 · R13 M/D/E、R16 | 训练环境、母模型管理 | `/nodes/environments` 同路由四个页签 | `/api/v63/base-models/assets`、`/public-eligibility`、原扫描/登记/安装 Owner | VUE-02B 资产详情、类别检索和资格重核已接通。扫描账号与 64/65 边界、真实节点安装恢复待验 |
+| G04 · R13 M/D/E、R16 | 训练环境、母模型管理 | `/nodes/environments` 同路由四个页签 | `/api/v63/base-models/assets`、`/public-eligibility`、原扫描/登记/安装 Owner | 11C 详情四页签、上传确认、绑定摘要的安装确认已接通。扫描专页、安装结果跨页恢复及现场 Agent 待验 |
 | G05 · R16 E、R19 | 母模型评测 | `/quality/mother-model-evaluations?batch=…` | v62 母模型评测、冻结图片、评测任务与结果 Owner | PARTIAL，原生创建、历史、同图分页对照与结果读取已接通。真实浏览器与评测 Worker 联动待验 |
-| G06 · R12、R17 | 素材库 | `/materials` | v61 素材列表与治理预检、现有 SEL | 数据集深链、同筛选排除与刷新已定向核验。完整素材范围、冻结消费及删除回执待核 07A 补充显式选择当前页与页外计数。 |
+| G06 · R12、R17 | 素材库 | `/materials` | v61 素材列表与治理预检、现有 SEL | 11D 桌面四列、手机两列、页外素材可查与移除。上传原 5 ID 和删除后保留 2 ID 已隔离验证。大规模冻结消费及全状态视觉待核。 |
 | G07 · R14 N、R15 N | 公共负样本池 | `/materials/negative-pool` 预检与影响确认 | v61 `members/preflight`、`members` 与 `operations/{operation_id}`、AnnotationRepository | 原标注版本、影响范围及原回执恢复已定向核验。多分类、加入时间、正式端到端写后读回和真实样本 UI 待验 07A 隔离公共池与素材库选择域，分类失败可重试。 |
-| G08 · R10 Z | 上传、ZIP 导入 | `/materials/upload`、`/materials/zip`、`/materials/tasks` | Uppy、v55 原上传回执、ZipImportRuntime | 原 request ID 核验通过真实隔离后端验证，错误回执不会解锁。ZIP 标签映射、混合导入与稍后处理待继续 07B 补已加载历史分页和失败提示，原模态仍兼容。 |
+| G08 · R10 Z | 上传、ZIP 导入 | `/materials/upload`、`/materials/zip`、`/materials/tasks` | Uppy、v55 原上传回执、ZipImportRuntime | 原 request ID 核验通过真实隔离后端验证，错误回执不会解锁。11B 正常待确认 ZIP 进入 Vue 工作台，组用途、标签、混合、空与缺 TXT 用隔离 API 验证。单图用途、影响预检及历史回退全量对照待补。 |
 | G09 · R11 VD | 视频切帧 | `/video-tasks` | v33 切帧/暂存任务 | 三种模式、暂存归集及恢复 视频上传接受/未登记两种替身回执回归通过。 |
 | G10 · R12、R17 | 素材库人工标注 | `/materials/annotate` | AnnotationRepository、Annotorious | 已核验数据集队列与下一张不扩大范围。快捷键、图层、草稿与正式 GT 的完整专项仍待做 07C 窄屏改为可展开素材队列，真实隔离只读画布已检查。 |
 | G11 · R10 A | 自动标注创建 | `/ai/create` | AI 预标注与冻结素材选择 | 参考图、模型 Prompt、回执 本轮未追加正式 AI 创建写入验收。 |
@@ -682,3 +682,13 @@ TypeScript、Vite 离线构建、Node ZIP owner 定向 5 项、Chrome 定向 7 �
 - **本轮视觉包** `R19-visual-evidence.zip` SHA256 `F5AA47638CF5337719DED0580A97F18C2C68854F12308F6325C450569DA4A9CA`。含母模型目录和资格详情、真实隔离上传后的素材库、ZIP 详情和取消，以及 R19 对应目标图。素材库前后截图分别使用旧 JPEG 测试数据和可解码的合成图，用于比较布局与操作可达性。图库全量视觉及 17 的映射/用途确认仍待补齐。
 - **A3 窄屏图库** 本段同提交。390 像素视口保留上传、ZIP 和标注动作可见，目录、任务和治理收进同一可展开区域。批量工具按需展开，首行两张等比图进入首屏。定向用例使用可解码的隔离 JPEG，继续核对上传的 5 个正式 ID、池往返、上传任务入口和删除预检。公共池视觉、图库全状态和工作台三端对照继续 PARTIAL。
 - **10E 定向复核**。精确本地 `c3371633` 的 Chrome HTTP 替身四项通过，涵盖切项目时拒绝错配候选、正式入库范围约束、清洗跨页全选与排除、原清洗剔除计划身份。真实模型、Worker 和完整清洗闭环保留 FIELD_PENDING / PARTIAL。
+
+
+## VUE-MIGRATION-11 · 2026-12-12
+
+- **11A** `6ec93894`。取消测试对齐 Vue 显式确认后的 `skipConfirm=true` 原任务调用。任务中心深链先读回原任务。没有待确认标记的旧任务继续显示详情，避免被卡在空确认页。
+- **11B** `48930a35`。工作台直接消费 ZIP Runtime 的审阅读模型，保留分片与任务 Owner，去除 Vue 的 innerHTML 和全局弹窗桥。隔离浏览器验证标签分页、新建标签、正负混合、空 TXT、缺失 TXT、原任务 ID 与 3 个正式成员的读回。保留完整旧工作台维护回退。单图用途、正式影响预检和完整续传浏览器矩阵待补。
+- **11C** `89913c40`。样例 01–05、21 对应目录、四状态四页签、确认上传及资产固定安装。安装 POST 的可选摘要由既有 API 校验，摘要过期在查节点前拒绝。正式隔离 UAT 的本机包探测在 30 秒超时，摘要防护的定向 HTTP 用例通过。扫描完整交互、未知安装跨刷新、训练草稿往返与真实 Agent 待验。
+- **11D** `4526efde`。样例 06/07/23 对应桌面大图、窄屏双列、卡片低频动作及正式详情 Owner 的页外查看；48 项 HTTP 替身图库验证布局和页外读取。公共池独立重整和双标签并发仍待开发。
+- **11E**。检查素材库往返原标注台、CAS 应答后独立读回、断网及旧目录修订。完整 CandidateStore 与清洗闭环及模型现场证据仍待补。
+- **证据**。本轮 ZIP、母模型与素材目录的截图和 manifest 放在独立证据包 `R19-migration11-evidence.zip`。HTTP 替身、隔离真实后端和 R19 目标图分别登记。匹配夹具的全套整改前与 Embedded 对照仍未完成。
