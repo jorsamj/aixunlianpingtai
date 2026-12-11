@@ -9,33 +9,14 @@
  */
 import {computed, ref, watch} from 'vue';
 import {request} from './http';
-
-type TransferClassRow = {
-  target_class_id: number;
-  target_code: string;
-  target_output_name: string;
-  source_class_id: number | null;
-  source_name: string | null;
-  status: string;
-  decision?: string;
-};
-type TransferPreview = {
-  resolved_strategy?: string;
-  explanation?: string;
-  mapped_class_count?: number;
-  new_class_count?: number;
-  plan_digest?: string;
-  source?: {label?: string; asset_id?: string; base_version_id?: string; nc?: number; kind?: string};
-  target?: {nc?: number};
-  classes?: TransferClassRow[];
-  source_classes?: Array<{class_id: number; name: string}>;
-};
+import type {TransferClassRow, TransferPreview} from './training-output-labels';
 type MappingRow = {mode: string; target_code: string; source_class_id?: number};
 
 const props = defineProps<{
   projectId: string;
   algorithmId: string;
   model: string;
+  framework?: string;
   trainLabels: string[];
   baseVersionId?: string;
   strategy?: string;
@@ -47,6 +28,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   (event: 'update:strategy', value: string): void;
   (event: 'update:mappings', value: MappingRow[]): void;
+  (event: 'preview', value: TransferPreview | null): void;
 }>();
 
 const STRATEGY_LABELS: Record<string, string> = {
@@ -64,6 +46,7 @@ const preview = ref<TransferPreview | null>(null);
 const loading = ref(false);
 const error = ref('');
 const sourceChanged = ref(false);
+watch(preview, value => emit('preview', value), {flush: 'sync'});
 
 const summary = computed(() => {
   const value = preview.value;
@@ -84,6 +67,7 @@ async function load(model: string, signal: AbortSignal) {
   try {
     const body = {
       model,
+      framework: props.framework || 'ultralytics',
       train_labels: props.trainLabels || [],
       base_version_id: String(props.baseVersionId || ''),
       transfer_strategy: String(props.strategy || 'auto'),
@@ -111,9 +95,9 @@ async function load(model: string, signal: AbortSignal) {
   }
 }
 watch(
-  () => [props.model, props.algorithmId, props.projectId, JSON.stringify(props.trainLabels || []),
-    props.baseVersionId, props.strategy, JSON.stringify(props.mappings || []),
-    JSON.stringify(props.advancedLabelConfig || []), props.pretrained],
+  [() => props.model, () => props.algorithmId, () => props.projectId, () => JSON.stringify(props.trainLabels || []),
+    () => props.baseVersionId, () => props.strategy, () => JSON.stringify(props.mappings || []),
+    () => JSON.stringify(props.advancedLabelConfig || []), () => props.pretrained, () => props.framework],
   (inputs, previous, onCleanup) => {
     preview.value = null;
     error.value = '';

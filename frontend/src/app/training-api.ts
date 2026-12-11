@@ -215,6 +215,46 @@ export function freezeTrainingSelection(projectId: string, payload: Record<strin
   return post<TrainingSelectionReference>(materialsPath(projectId) + '/selection-reference', {...payload, role: 'train'}, signal);
 }
 
+export interface HistoricalTrainMember {
+  id: string;
+  filename: string;
+  content_sha256: string;
+  snapshot_content_sha256: string;
+  annotation_state: string;
+  box_count: number;
+  labels: string[];
+  reusable: boolean;
+  reasons: string[];
+}
+
+export type HistoricalTrainPage = {
+  status: 'ok' | 'unavailable';
+  version_id: string;
+  version_name: string;
+  task_id?: string;
+  snapshot_id?: string;
+  items: HistoricalTrainMember[];
+  total: number;
+  eligible_on_page: number;
+  message?: string;
+};
+
+export type HistoricalTrainPick = {
+  versionId: string;
+  taskId: string;
+  snapshotId: string;
+  ids: string[];
+  revision: TrainingRevision;
+};
+
+export function historicalTrainPage(projectId: string, algorithmId: string, versionId: string,
+  page: number, pageSize: number, labelCodes: string[], signal?: AbortSignal) {
+  const query = new URLSearchParams({algorithm_asset_id: algorithmId, version_id: versionId,
+    page: String(page), page_size: String(pageSize)});
+  for (const code of labelCodes) query.append('train_labels', code);
+  return request<HistoricalTrainPage>(`${materialsPath(projectId)}/historical-train?${query}`, {signal});
+}
+
 export function trainingSelectionRequestId() {
   const bytes = crypto.getRandomValues(new Uint8Array(16));
   bytes[6] = (bytes[6] & 0x0f) | 0x40;

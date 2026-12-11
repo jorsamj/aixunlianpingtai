@@ -1,9 +1,12 @@
 import {test,expect} from '@playwright/test';
 import {resolve} from 'node:path';
 import {uxSample} from './ux-sample-evidence';
-for (const variant of ['ordinary','frozen','mixed','negative-first','union-retry','fixed-zip','sel01b','transfer-preview-race','provider-scope']) test('native training: '+variant,async({page})=>{
+for (const variant of ['ordinary','frozen','mixed','negative-first','union-retry','fixed-zip','sel01b','transfer-preview-race','provider-scope','advanced-output-labels']) test('native training: '+variant,async({page})=>{
  const previewRace=variant==='transfer-preview-race';
  const providerScope=variant==='provider-scope';
+ const advancedOutputs=variant==='advanced-output-labels';
+ const expectedOutputLabels=[{code:'smoke',class_id:0,output_name:'Smoke_Detector'}];
+ const compatibilityOutputLabels:unknown[]=[];
  let provider='local';
  const heldPreviews=new Map<string,()=>void>();
  let trainingOptionsReads=0;
@@ -142,15 +145,37 @@ for (const variant of ['ordinary','frozen','mixed','negative-first','union-retry
     blocked_reason:'NO_HISTORY',latest_block_detail:'',unorderable_version_ids:[],version_count:0,creation_base:{allowed:true,version_id:'',code:'',message:'',solution:''}}});
   }
     if(path.endsWith('/pretrained-bases'))return route.fulfill({json:{ok:true,items:[{version_id:'pt-old',version_name:'历史 PT 甲',ready:false,security_status:'INVALID',class_count:3}]}});
-  if(path.endsWith('/compatibility'))return route.fulfill({json:{compatible:true,issue_count:0,issue_counts:{},material_revision:1,annotation_revision:1}});
-  if(path.endsWith('/train/start')){posts++;expect(data.epochs).toBe(250);expect(data.training_mode).toBe('full');expect(data.train_image_ids).toEqual(frozen?[]:mixed?['one','two','background']:['one','two']);if(frozen)expect(data.train_selection_ref).toBe('isolated-ref');expect(data.train_labels).toEqual(['smoke']);expect(data.validation_percent).toBe(20);expect(data.experiment_percent).toBe(20);expect(data.gpu_policy).toBe('exclusive');expect(data.expected_material_revision).toBe(1);return route.fulfill({json:{ok:true,task:{task_id:data.task_id,kind:'TRAINING',task_type:'TRAINING',status:'QUEUED',project_id:'p'}}})}
+  if(path.endsWith('/compatibility')){
+   compatibilityOutputLabels.push(data?.advanced_label_config);
+   return route.fulfill({json:{compatible:true,issue_count:0,issue_counts:{},material_revision:1,annotation_revision:1}});
+  }
+  if(path.endsWith('/train/start')){
+   posts++;
+   expect(data.advanced_label_config).toEqual(advancedOutputs?expectedOutputLabels:undefined);
+   expect(data.epochs).toBe(250);expect(data.training_mode).toBe('full');expect(data.train_image_ids).toEqual(frozen?[]:mixed?['one','two','background']:['one','two']);if(frozen)expect(data.train_selection_ref).toBe('isolated-ref');expect(data.train_labels).toEqual(['smoke']);expect(data.validation_percent).toBe(20);expect(data.experiment_percent).toBe(20);expect(data.gpu_policy).toBe('exclusive');expect(data.expected_material_revision).toBe(1);return route.fulfill({json:{ok:true,task:{task_id:data.task_id,kind:'TRAINING',task_type:'TRAINING',status:'QUEUED',project_id:'p'}}});
+  }
   if(path.endsWith('/transfer-plan')){
    if(previewRace&&data.model==='long-model-a.pt'){
     await new Promise<void>(resolve=>{heldPreviews.set(data.model,resolve)});
     return route.fulfill({status:503,json:{detail:'旧母模型请求失败'}}).catch(()=>{});
    }
+   if(advancedOutputs){
+    if(!data.train_labels.includes('smoke'))return route.fulfill({json:{ok:true,preview:null}});
+    expect(data.framework).toBe('ultralytics');
+    const custom=data.advanced_label_config.length>0;
+    if(custom)expect(data.advanced_label_config).toEqual(expectedOutputLabels);
+    return route.fulfill({json:{ok:true,preview:{
+     resolved_strategy:'full_inherit',mapped_class_count:1,new_class_count:0,
+     plan_digest:custom?'isolated-custom-plan':'isolated-default-plan',
+     source:{label:'母模型',asset_id:'pt-fixture',nc:1},target:{nc:1},
+     classes:[{target_class_id:0,target_code:'smoke',target_output_name:custom?'Smoke_Detector':'smoke',
+      source_class_id:0,source_name:'Smoke',status:'mapped',decision:'automatic'}],
+     source_classes:[{class_id:0,name:'Smoke'}],
+    }}});
+   }
    return route.fulfill({json:{ok:true,preview:{resolved_strategy:'mapped_transfer',requested_strategy:'auto',explanation:'',mapped_class_count:0,new_class_count:1,plan_digest:'vue-fixture-plan',source:{label:previewRace?'当前母模型版本乙':'母模型',asset_id:'pt-fixture',nc:2},target:{nc:1},classes:[{target_class_id:0,target_code:'smoke',target_output_name:'smoke',source_class_id:null,source_name:null,status:'newly_initialized',decision:'unmatched'}],source_classes:[{class_id:0,name:'smoke'}]}}});
   }
+  if(path==='/api/system/version')return route.fulfill({json:{version:'42.24.592'}});
   throw new Error('Unexpected API '+path);
  });
  await page.goto('/app/#/projects/p/training/create?algorithm=a');
@@ -443,7 +468,130 @@ for (const variant of ['ordinary','frozen','mixed','negative-first','union-retry
   await expect(page.getByText(/合并后 3 张/)).toBeVisible();
   await expect(page.getByRole('button',{name:/正样本组 2 张/})).toBeVisible();
  }
- await page.locator('label.el-checkbox').filter({has:page.getByRole('checkbox',{name:'smoke',exact:true})}).click();await expect(page.getByRole('checkbox',{name:'smoke',exact:true})).toBeChecked();await page.getByRole('button',{name:'核验并创建训练',exact:true}).click();expect(posts).toBe(0);await page.getByRole('button',{name:'确认核验并创建',exact:true}).click();await expect.poll(()=>posts).toBe(1);await expect(page.getByRole('button',{name:'核验并创建训练',exact:true})).toBeDisabled();expect(paths).not.toContain('/static/app.js');expect(paths).not.toContain('/static/main.mjs');
+ await page.locator('label.el-checkbox').filter({has:page.getByRole('checkbox',{name:'smoke',exact:true})}).click();
+ await expect(page.getByRole('checkbox',{name:'smoke',exact:true})).toBeChecked();
+ if(advancedOutputs){
+  await page.getByRole('button',{name:'高级输出标签',exact:true}).click();
+  const editor=page.getByRole('dialog',{name:'高级输出标签'});
+  await expect(editor.getByRole('row',{name:/0 \/ Smoke.*自动匹配.*smoke.*已锁定/})).toBeVisible();
+  const outputName=editor.getByRole('textbox',{name:'smoke 模型输出名称',exact:true});
+  await outputName.fill(' ');
+  await expect(editor.getByRole('alert')).toContainText('模型输出名称不能为空');
+  await expect(editor.getByRole('button',{name:'应用输出标签'})).toBeDisabled();
+  await outputName.fill('Smoke_Detector');
+  for(const [width,height] of [[390,844],[1280,720],[1440,900]]){
+   await page.setViewportSize({width,height});
+   await expect(outputName).toBeInViewport({ratio:0.9});
+   if(process.env.MC_UI3B_EVIDENCE){
+    await page.screenshot({path:`${process.env.MC_UI3B_EVIDENCE}/training-output-labels-${width}x${height}.png`,animations:'disabled'});
+   }
+  }
+  const confirmedPlan=page.waitForResponse(response=>response.url().endsWith('/transfer-plan')&&
+    response.request().postDataJSON().advanced_label_config?.length===1);
+  await editor.getByRole('button',{name:'应用输出标签'}).click();
+  await confirmedPlan;
+  await expect(editor).toBeHidden();
+  await expect(page.getByRole('checkbox',{name:'smoke',exact:true})).toBeChecked();
+ }
+ await page.getByRole('button',{name:'核验并创建训练',exact:true}).click();expect(posts).toBe(0);await page.getByRole('button',{name:'确认核验并创建',exact:true}).click();await expect.poll(()=>posts).toBe(1);await expect(page.getByRole('button',{name:'核验并创建训练',exact:true})).toBeDisabled();expect(paths).not.toContain('/static/app.js');expect(paths).not.toContain('/static/main.mjs');
+ if(advancedOutputs)expect(compatibilityOutputLabels).toContainEqual(expectedOutputLabels);
+});
+
+test('native training: exact historical Train is rechecked and submitted by frozen reference', async ({page}) => {
+ const snapshotId='c'.repeat(64), taskId='past-train', selectionRef='trainselection_'+'d'.repeat(32);
+ const asset={id:'a',name:'继承历史训练',source_type:'local',current_version_id:'v3',versions:[
+  {id:'v3',version_name:'正式版本丙',training_status:'SUCCEEDED',artifact_verified:true,trainable:true,
+   label_schema:[{code:'smoke',class_id:0}],snapshot_id:snapshotId}
+ ]};
+ const revision={repository_revision:1,annotation_revision:1,usage_revision:1,negative_pool_revision:1,negative_confirmation_revision:1};
+ const reads:number[]=[];
+ const member=(id:string,reusable=true)=>({
+  id,filename:id+'.jpg',content_sha256:'1'.repeat(64),snapshot_content_sha256:'1'.repeat(64),
+  annotation_state:'annotated',box_count:1,labels:['smoke'],reusable,reasons:reusable?[]:['已保留为独立 Test'],
+ });
+ let freezeCalls=0, posts=0;
+ await page.route('**/app/**',route=>{
+  const name=new URL(route.request().url()).pathname.slice(5)||'index.html';
+  return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'});
+ });
+ await page.route('**/api/**',async route=>{
+  const req=route.request(),url=new URL(req.url()),path=url.pathname,data=req.postDataJSON?.();
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'}]});
+  if(path.endsWith('/algorithms/a'))return route.fulfill({json:{ok:true,algorithm:asset}});
+  if(path.endsWith('/base-resolution'))return route.fulfill({json:{creation_base:{allowed:true,version_id:'v3'}}});
+  if(path.endsWith('/pretrained-bases'))return route.fulfill({json:{items:[]}});
+  if(path.endsWith('/benchmark-reuse'))return route.fulfill({json:{available:false}});
+  if(path==='/api/training_options')return route.fulfill({json:{targets:[{id:'cpu',name:'隔离CPU',type:'local',
+   status:'ready',framework:'ultralytics',algorithms:[{key:'yolo_detect',base_model:'yolo11n.pt',default_imgsz:640}],base_models:[]}]}});
+  if(path==='/api/v62/training-devices')return route.fulfill({json:{options:[{id:'auto',label:'自动',available:true}]}});
+  if(path==='/api/system/recommendation')return route.fulfill({json:{device:'cpu',batch:1,workers:0}});
+  if(path.endsWith('/transfer-plan'))return route.fulfill({json:{ok:true,preview:null}});
+  if(path.endsWith('/training-labels/inherited')){
+   expect(url.searchParams.get('base_version_id')).toBe('v3');
+   return route.fulfill({json:{base_version_id:'v3',labels:[{code:'smoke',class_id:0}]}});
+  }
+  if(path.endsWith('/historical-train')){
+   expect(url.searchParams.get('algorithm_asset_id')).toBe('a');
+   expect(url.searchParams.get('version_id')).toBe('v3');
+   expect(url.searchParams.getAll('train_labels')).toEqual(['smoke']);
+   const number=Number(url.searchParams.get('page'));
+   reads.push(number);
+   const items=number===1?[member('first'),member('reserved',false)]:[member('second')];
+   return route.fulfill({json:{status:'ok',version_id:'v3',version_name:'正式版本丙',snapshot_id:snapshotId,
+    task_id:taskId,total:25,eligible_on_page:1,items}});
+  }
+  if(path.endsWith('/revision'))return route.fulfill({json:revision});
+  if(path.endsWith('/selection-union')){
+   freezeCalls++;
+   expect(reads).toEqual([1,2,1,2]);
+   expect(data).toMatchObject({base_version_id:'v3',history_policy:'include_history',positive_ids:['first','second'],
+    expected_revisions:revision});
+   return route.fulfill({json:{selection_ref:selectionRef,count:2}});
+  }
+  if(path.endsWith('/selection-summary')){
+   expect(data).toMatchObject({role:'train',train_selection_ref:selectionRef,history_policy:'include_history'});
+   return route.fulfill({json:{...revision,selection_reference:true,requested_count:2,matched_count:2,positive_label_codes:['smoke']}});
+  }
+  if(path.endsWith('/train/start')){
+   posts++;
+   expect(data).toMatchObject({base_version_id:'v3',train_selection_ref:selectionRef,train_image_ids:[],
+    history_policy:'include_history',expected_material_revision:1,expected_annotation_revision:1});
+   return route.fulfill({json:{ok:true,task:{task_id:data.task_id,kind:'TRAINING',status:'QUEUED',project_id:'p'}}});
+  }
+  if(path==='/api/system/version')return route.fulfill({json:{version:'42.24.592'}});
+  throw new Error('Unexpected API '+path);
+ });
+ await page.goto('/app/#/projects/p/training/create?algorithm=a');
+ await page.getByRole('button',{name:'上一版本训练素材'}).click();
+ const dialog=page.getByRole('dialog',{name:'上一版本训练素材'});
+ await expect(dialog.getByText(snapshotId,{exact:true})).toBeVisible();
+ await expect(dialog.getByRole('checkbox',{name:'选择 reserved.jpg'})).toBeDisabled();
+ await expect(dialog.getByText('已保留为独立 Test')).toBeVisible();
+ const first=dialog.getByRole('checkbox',{name:'选择 first.jpg'});
+ const firstLabel=dialog.locator('label.el-checkbox').filter({has:page.getByRole('checkbox',{name:'选择 first.jpg'})});
+ await firstLabel.click();
+ await expect(first).toBeChecked();
+ await firstLabel.click();
+ await expect(first).not.toBeChecked();
+ await firstLabel.click();
+ await dialog.getByRole('button',{name:'下一页'}).click();
+ await dialog.locator('label.el-checkbox').filter({has:page.getByRole('checkbox',{name:'选择 second.jpg'})}).click();
+ if(process.env.MC_UI3B_EVIDENCE){
+  for(const [width,height] of [[390,844],[1280,720]]){
+   await page.setViewportSize({width,height});
+   await page.screenshot({path:`${process.env.MC_UI3B_EVIDENCE}/training-historical-train-${width}x${height}.png`,animations:'disabled'});
+  }
+ }
+ await dialog.getByRole('button',{name:'冻结并加入本次选择（2 张）'}).click();
+ await expect(dialog).toBeHidden();
+ expect(freezeCalls).toBe(1);
+ await expect(page.getByText(/本次确认复用历史 Train 2 张/)).toBeVisible();
+ await page.locator('label.el-checkbox').filter({hasText:'允许后台正式资格核验'}).click();
+ await page.getByRole('button',{name:'核验并创建训练',exact:true}).click();
+ expect(posts).toBe(0);
+ await page.getByRole('button',{name:'确认核验并创建',exact:true}).click();
+ await expect.poll(()=>posts).toBe(1);
 });
 
 
@@ -537,6 +685,7 @@ test('native multi-source freeze combines ordinary and both pools compactly',asy
    return route.fulfill({json:{...revision,items:ids.map(id=>({id,filename:id+'.jpg',annotation_state:data?.negative_pool_only?'confirmed_empty':'annotated',sample_role:data?.negative_pool_only?'confirmed_negative':undefined,box_count:1,selectable:true})),page:1,page_size:40,has_next:false,total:ids.length}});
   }
   if(path.endsWith('/transfer-plan'))return route.fulfill({json:{ok:true,preview:{resolved_strategy:'mapped_transfer',requested_strategy:'auto',explanation:'',mapped_class_count:0,new_class_count:1,plan_digest:'vue-fixture-plan',source:{label:'母模型',asset_id:'pt-fixture',nc:2},target:{nc:1},classes:[{target_class_id:0,target_code:'smoke',target_output_name:'smoke',source_class_id:null,source_name:null,status:'newly_initialized',decision:'unmatched'}],source_classes:[{class_id:0,name:'smoke'}]}}});
+  if(path==='/api/system/version')return route.fulfill({json:{version:'42.24.592'}});
   throw new Error('Unexpected API '+path);
  });
  await page.addInitScript(([key,value])=>sessionStorage.setItem(key,value),[
@@ -621,6 +770,7 @@ test('native frozen range accepts a bounded pool supplement and recovers a lost 
    return route.fulfill({json:{...revision,items:ids.map(id=>({id,filename:id+'.jpg',annotation_state:pool?'confirmed_empty':'annotated',sample_role:pool?'confirmed_negative':undefined,box_count:1,selectable:true})),page:1,page_size:40,has_next:false,total:ids.length}});
   }
   if(path.endsWith('/transfer-plan'))return route.fulfill({json:{ok:true,preview:{resolved_strategy:'mapped_transfer',requested_strategy:'auto',explanation:'',mapped_class_count:0,new_class_count:1,plan_digest:'vue-fixture-plan',source:{label:'母模型',asset_id:'pt-fixture',nc:2},target:{nc:1},classes:[{target_class_id:0,target_code:'smoke',target_output_name:'smoke',source_class_id:null,source_name:null,status:'newly_initialized',decision:'unmatched'}],source_classes:[{class_id:0,name:'smoke'}]}}});
+  if(path==='/api/system/version')return route.fulfill({json:{version:'42.24.592'}});
   throw new Error('Unexpected API '+path);
  });
  await page.addInitScript(([key,value])=>sessionStorage.setItem(key,value),[

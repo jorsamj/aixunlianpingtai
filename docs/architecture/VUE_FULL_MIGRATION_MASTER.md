@@ -7,10 +7,10 @@
 | 唯一开发分支 | `feature/external-algorithm-publishing` |
 | 起始 / 最近核验远端 SHA | VUE-MASS-02-CLOSE 接续基线 `496d9896a29d78437686442d090430c3c71f4c41`；本轮推送按实际回执补登 |
 | 稳定基线 | `main` at `6de2c129faa09738366dcd36f6ae0506225b3440`，VERSION `42.24.592`，PR #18 按启动指令保留 Draft 与现有目标 |
-| 已完成批次 / 在研 | VUE-MASS-02-CLOSE 进行中。VUE-05A 母模型评测原生工作台已实现，后端与浏览器分层验证，完整业务验收待补。VUE-01 至 VUE-06 按各批证据记录 |
+| 已完成批次 / 在研 | VUE-MASS-02-CLOSE 进行中。母模型评测、BM1688 恢复、扫描账号隔离、精确历史 Train 与高级标签已产生实施证据，完整业务验收待补。VUE-SHELL-VISUAL 插入优先整改 |
 | 已确认 CI 失败 | 启动指令提供基线 `496d9896` 对应 23 个 Job 通过。前期 `a609682d` 的日志 Accept 及纯文本错误已修。本轮提交另按准确 SHA 核对。[基线 Run](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48595350077) · [历史失败 Job](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48579066098/job/149267841849) |
 | 业务与视觉阻断 | 独立 SPA 仍有 Legacy 兼容入口。三端同夹具截图、逐动作正式回执和视觉基准尚未取得 |
-| 下一批 | 完成 CLOSE 的 BM1688、训练和会话切片，继续真实 ZIP/视频、正式标注与 AI、评测及其他原生业务验收。VUE-MASS-03 整体验收待 CLOSE 闭环 |
+| 下一批 | 先交付 VUE-SHELL-VISUAL，再继续 CLOSE 的全局会话、ZIP/视频剩余场景、正式标注与 AI、转换交付和评测。VUE-MASS-03 整体验收待 CLOSE 闭环 |
 | 已确认延期 | MLIR 单独续转。母模型评测正式 GT 写入、人工复核、生成指标报告和重试保持现行关闭，历史指标报告保留只读入口 |
 | 待裁决 | 正式默认入口切换、生产发布与现场验证单独授权 |
 
@@ -96,7 +96,7 @@ SPA 路由基于 `frontend/src/app/main.ts`，表内省略 `/app/#/projects/:pro
 |---|---|---|
 | VUE-00 设计及基线 | PARTIAL | 原件归档及接续入口 `64ad14638098cba225d147891d2c22e680f707d5`。24 域起始矩阵及 token 已登记，继续补逐动作清册和同夹具三端基准 |
 | VUE-01 公共基础设施 | PARTIAL | R20-H01/H02/H03 已修，算法创建原回执纵切片通过。VUE-01B 训练草稿与转换回执隔离、转换 429、预览及重入保护已落地。扫描身份、全局多标签页会话、撤权与编辑保护仍待实施 |
-| VUE-02 母模型与训练 | PARTIAL | 母模型资产四区、资格重核与原始类别、训练选择及预览、继承布局和任务初始化回执已做定向验收。历史 Train、显式高级标签、扫描及安装的完整回执与视觉矩阵待办 |
+| VUE-02 母模型与训练 | PARTIAL | VUE-02D 精确历史 Train 与高级输出标签已接入并通过定向测试。真实 GPU 初始化、正式训练回执及三端视觉矩阵待验 |
 | VUE-03 素材与负样本 | PARTIAL | 公共池恢复从原 ID 获取正式回执。回执已核实、读列表失败时独立展示状态并暂缓成员写入。SEL、GT 转入、导入与视频继续核对 |
 | VUE-04 标注与 AI | PARTIAL | VUE-04A 数据集标注队列范围已接线。三栏画布完整验收、正式 GT、VUE-04B 审核/配置/标签待继续 |
 | VUE-05 算法、任务及评测 | PARTIAL | VUE-05A 原生母模型工作台已实现。其他版本、任务、报告、反馈及独立算法评测按正式证据验收 |
@@ -128,6 +128,19 @@ G01/G04 · Legacy 和独立 SPA 共用系统级母模型回执键，按 provider
 
 - `native-mother-model-scan-session.spec.ts` 在 Chrome 验证同名不同 provider 的旧回执无法自动恢复，旧页面发起新写入被拦截。API 响应使用替身。真实隔离 FastAPI 与 Worker 的 `mother-model scan submits the real bounded task and restores its receipt after reload` 通过，覆盖 Legacy 发起扫描、登记，Vue 同身份读取两种原回执及复用正式安全校验。
 - 状态 PARTIAL。系统任务读接口返回系统范围和任务类型，缺少旧任务原账号的归属证据，旧键不能自动认领。全站跨标签页会话同步、撤销项目权限、旧训练及转换回执和普通配置编辑保护待继续。本条引入提交对应实现，远端 CI 待核。
+
+### VUE-MASS-02-CLOSE · VUE-02D 高级输出标签及历史 Train
+
+高级标签编辑复用正式 TransferPlan，显示基座 class ID、原名、canonical 和实际输出。锁定的继承顺序按后端计划处理。修改后旧预览失效，预检、兼容性及训练请求使用同一配置。精确历史 Train 按继承版本读取任务和 Snapshot 的分页成员，确认前重新核查原页、摘要及资格，按相同版本向量调用现有选择冻结接口。训练提交携带正式冻结引用。草稿保存 Snapshot 身份，通用冻结 Owner 仍沿用既有基座版本上下文。
+
+- Chrome 定向 4 项通过，覆盖普通训练、传输计划竞态、高级输出标签、精确历史 Train 跨页选择与正式冻结请求。浏览器使用 API 替身。正式高级标签/PREPARE 隔离测试 4 项、历史 Snapshot API 5 项、草稿测试 3 项通过。截图 `training-output-labels-{390x844,1280x720,1440x900}.png` 和 `training-historical-train-{390x844,1280x720}.png`，窄屏已核对输入框、分页和冻结按钮。
+- 状态 PARTIAL。实际 GPU 执行和初始化回执为 FIELD_PENDING。已有初始化回执组件沿用。本条引入提交对应实现，远端 CI 待核。
+
+### VUE-MASS-02-CLOSE · VUE-03E ZIP 与视频真实隔离验证
+
+使用真实 Chrome、隔离 FastAPI、正式 Uppy/ZIP Owner，`annotated ZIP maps two original classes and preserves real boxes and labels`、`ZIP label pager, search and staged creation work before mixed-purpose import` 两项通过，覆盖标签搜索分页、确认前待创建、空 TXT、正负用途及真实入库。使用真实隔离后端与小型视频，`Legacy and Vue preview real video frames before confirming a filtered batch` 通过，核对实际切帧、预览、排除、回执与实存素材。
+
+状态 PARTIAL。三种切帧模式、异常及取消、归集剩余场景、SEL 与公共池真实闭环仍需逐项验证。已通过场景沿用既有实现。
 
 ### VUE-MASS-03 前置复核
 
