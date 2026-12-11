@@ -193,7 +193,7 @@ test('native training recovery posts only a server-authorized checkpoint revalid
     if(path==='/api/v62/projects/p/training-tasks/t/recovery'&&method==='POST'){
       posts += 1; payload = route.request().postDataJSON();
       return route.fulfill({status:202,json:{ok:true,task_id:'t',status:'FAILED',
-        stage:'recovery_queued',attempt:2,recovery_requested:true}});
+        stage:'recovery_queued',attempt:2,recovery_requested:true,recovery_action:'revalidate_checkpoint'}});
     }
     if(path==='/api/v62/projects/p/tasks/t'&&method==='GET')
       return route.fulfill({json:{ok:true,project_id:'p',task}});
@@ -312,7 +312,8 @@ test('an unconfirmed stop keeps the same task identity and reconciles without a 
   expect(stops).toBe(1);
 });
 
-test('an unconfirmed recovery POST is not retried and is reconciled against the original task', async ({page}) => {
+for (const receiptStatus of [503, 200]) {
+test(`an unconfirmed recovery POST (${receiptStatus}) is not retried and is reconciled against the original task`, async ({page}) => {
   const failed = {project_id:'p',task_id:'recover-lost',kind:'TRAINING',status:'FAILED',phase:'final_validation'};
   let posts = 0, allow = true, current = {...failed};
   await serveApp(page);
@@ -324,7 +325,10 @@ test('an unconfirmed recovery POST is not retried and is reconciled against the 
       next_cursor:null,filter_options:{status:['FAILED','QUEUED'],kind:['TRAINING']}}});
     if(path==='/api/v62/projects/p/training-tasks/recover-lost/recovery'&&method==='POST'){
       posts += 1;
-      return route.fulfill({status:503,json:{detail:'recovery receipt unavailable'}});
+      return route.fulfill({status:receiptStatus,json:receiptStatus===503
+        ? {detail:'recovery receipt unavailable'}
+        : {ok:true,task_id:'recover-lost',status:'FAILED',recovery_requested:false,
+          recovery_action:'revalidate_checkpoint'}});
     }
     if(path==='/api/v62/projects/p/training-tasks/recover-lost/recovery')
       return route.fulfill({json:{ok:true,recovery:{task_id:'recover-lost',project_id:'p',
@@ -353,6 +357,7 @@ test('an unconfirmed recovery POST is not retried and is reconciled against the 
   await expect(drawer.getByRole('button',{name:'恢复结果校验',exact:true})).toHaveCount(0);
   expect(posts).toBe(1);
 });
+}
 
 
 test('training task overview presents authoritative state at common viewports', async ({page}) => {

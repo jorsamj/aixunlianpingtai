@@ -5,10 +5,10 @@
 | 项目 | 当前证据 |
 |---|---|
 | 唯一开发分支 | `feature/external-algorithm-publishing` |
-| 起始 / 最近核验远端 SHA | 本轮审计基线 `49ef1718f51e00e07010fad14705d28c468b2dde`；最近核验远端 ASSET-07B `c8c9d1f7e43cf3750a153754e34a9eff903876b0` |
+| 起始 / 最近核验远端 SHA | 本轮审计基线 `49ef1718f51e00e07010fad14705d28c468b2dde`；本次台账更新前核验远端 ANNOTATION-07C `d29b25b460f760527343a9b97d5e07f361872e00` |
 | 稳定基线 | `main` at `6de2c129faa09738366dcd36f6ae0506225b3440`，VERSION `42.24.592`，PR #18 按启动指令保留 Draft 与现有目标 |
 | 已完成批次 / 在研 | 05G、ASSET-07A、ASSET-07B、ANNOTATION-07C 各有定向实现，专项仍 PARTIAL |
-| 最近 CI | 基线 49ef1718 的 Push 2/2、PR 22/22 成功；05G、07A、07B 首查仍有排队。末批以独立精确 SHA 检查为准。 |
+| 最近 CI | 基线 49ef1718 的 Push 2/2、PR 22/22 成功；四批首次精确 SHA 检查见本文件末尾，均为 CI_PENDING。 |
 | 业务与视觉阻断 | 受控 Worker、真实 Checkpoint FIELD_PENDING。素材冻结及 GT 写后读回、完整导入和标注链路、Legacy/Embedded 等价仍待取证。 |
 | 下一批 | 优先素材冻结与正式写后读回、ZIP 原生确认弹窗、真实小样导入、人工标注与 AI 正式 GT 回读。 |
 | 已确认延期 | MLIR 单独续转。母模型评测正式 GT 写入、人工复核、生成指标报告和重试保持现行关闭，历史指标报告保留只读入口 |
@@ -624,3 +624,14 @@ Chrome 最终定向 4 项通过，类型检查通过。1440×900 与 390×844 �
 ### ANNOTATION-07C · 窄屏画布与审核弹层
 
 人工标注在窄屏折叠素材队列，全宽画布保留原缩放、切图和保存 Owner。AI 审核在可见模态期间暂停全局快捷键。类型检查与构建通过。定向 Chrome 3 项通过：AI 审核分页、候选检查和弹层快捷键，视频上传两种回执恢复。已实看真实隔离人工标注收展、ZIP 空态及 HTTP 替身审核三栏。证据 test-results/annotation07c-evidence.zip，SHA256 47C74AA3E5ECF96586B5E5CFD7B26AB6B67D14EFBCDA79899CE941953361743C。未验证真实 GT/CAS 写入、AI 创建和清洗闭环、真实模型、全量 Legacy 配对及 Embedded。状态 PARTIAL。
+
+### 2026-12-11 · 批次提交与 CI 首查
+
+| 批次 | 实施 SHA | Push | PR 首查 |
+|---|---|---|---|
+| 05G | `0c922c6dffba80cffc48b0f1065690a758141759` | [排队](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48754829851) | 12 成功、7 运行、3 排队 |
+| ASSET-07A | `e645bed7a29baf6a2b4a92ee6b7ed4229cc1aa3b` | [排队](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48755428432) | 12 成功、3 运行、7 排队 |
+| ASSET-07B | `c8c9d1f7e43cf3750a153754e34a9eff903876b0` | [排队](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48756173668) | 1 成功、20 排队、其余尚未返回 |
+| ANNOTATION-07C | `d29b25b460f760527343a9b97d5e07f361872e00` | [排队](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48756952301) | 1 运行、21 排队 |
+
+05G 补核正式恢复响应字段。仅在请求标记和动作均匹配时展示已受理；同任务的 HTTP 200 缺少受理凭证时保持原任务待核。类型检查、离线构建及真实 Chrome 的三项 HTTP 替身回归通过，覆盖合法受理、503 和 200 缺少受理凭证。补交提交的精确 CI 结果待核。

@@ -190,11 +190,13 @@ export async function requestTrainingRecovery(
   projectId: string, taskId: string, action: 'revalidate_checkpoint', signal: AbortSignal,
 ) {
   const result = await request<{ok: boolean; task_id: string; status: string;
-    stage?: string; attempt?: number; recovery_requested: boolean}>(
+    stage?: string; attempt?: number; recovery_requested: boolean; recovery_action: string}>(
     `${root(projectId)}/training-tasks/${encodeURIComponent(taskId)}/recovery`,
     {method: 'POST', signal, body: JSON.stringify({action})},
   );
   if (!result?.ok || result.task_id !== taskId)
     throw new Error('恢复受理回执与当前训练任务身份不一致');
+  if (result.recovery_requested !== true || result.recovery_action !== action)
+    throw new Error('恢复回执缺少与本次操作匹配的受理证据');
   return result;
 }
