@@ -13,7 +13,8 @@ test('the Vue initialization panel reads the same formal preview contract', () =
   assert.match(component, /advanced_label_config/);
   assert.match(component, /transfer_strategy/);
   // The panel never computes a weight strategy of its own.
-  assert.doesNotMatch(component, /YOLO\(|torch|ultralytics|state_dict/);
+  assert.match(component, /framework: props\.framework \|\| 'ultralytics'/);
+  assert.doesNotMatch(component, /YOLO\(|torch|state_dict|from ['"]ultralytics['"]/);
   assert.doesNotMatch(component, /output_name\s*or\s*display_name/);
 });
 
@@ -43,6 +44,7 @@ test('the resource section owns first-training model choice and the panel previe
   assert.match(create, /v-model="draft\.config\.model"[^>]*filterable/);
   assert.match(create, /v-for="row in motherOptions"/);
   assert.match(create, /row\.trainable===true/);
-  assert.match(create, /:model="String\(draft\.config\.model/);
+  assert.match(create, /effectiveTransferModel=computed\(\(\)=>String\(draft\.config\.model\|\|engine\.value\?\.base_model\|\|''\)\)/);
+  assert.match(create, /:model="effectiveTransferModel" :framework="transferFramework"/);
   assert.doesNotMatch(component, /\/api\/training_options|update:model/);
 });

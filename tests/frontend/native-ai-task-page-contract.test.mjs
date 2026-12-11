@@ -12,7 +12,8 @@ test('AI task page gates every write with the original status/permission project
   assert.match(page,/return annotationTaskView\(\{\.\.\.row,summary,failed_count:counts\.failed\?\?undefined\} as Record<string,unknown>\);/);
   for(const gate of ['detailView.canCancel','detailView.canRetry','detailView.canRecoverReview','detailView.canReview'])
     assert.ok(page.includes(gate),`missing real-status gate ${gate}`);
-  assert.match(page,/v-if="view\(row\)\.canRetry"/);
+  assert.match(page,/v-if="detailView\.canRetry"[^>]*@click="runRetry"/);
+  assert.match(page,/if\(!current\|\|!view\(current\)\.canRetry\)return/);
   assert.match(page,/v-if="view\(row\)\.canReview"/);
 });
 

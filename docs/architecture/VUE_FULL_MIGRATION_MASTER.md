@@ -5,10 +5,10 @@
 | 项目 | 当前证据 |
 |---|---|
 | 唯一开发分支 | `feature/external-algorithm-publishing` |
-| 起始 / 最近核验远端 SHA | 启动基线 `496d9896a29d78437686442d090430c3c71f4c41`，ACTION 专项开工时已核验远端 `a93c06ded19952aa9c29c97694c95af9fb6b9e59` |
+| 起始 / 最近核验远端 SHA | 启动基线 `496d9896a29d78437686442d090430c3c71f4c41`，正式 ACTION 远端 `bfde9cc95800f9d3949d953a48ac7c4cf2edf5d1` |
 | 稳定基线 | `main` at `6de2c129faa09738366dcd36f6ae0506225b3440`，VERSION `42.24.592`，PR #18 按启动指令保留 Draft 与现有目标 |
 | 已完成批次 / 在研 | VUE-SHELL-VISUAL 公共框架及代表性评测页完成隔离视觉验收。VUE-MASS-02-CLOSE 进行中，母模型评测、BM1688 恢复、扫描账号隔离、精确历史 Train 与高级标签已有实施证据 |
-| 最近 CI | `460da67f` 首次按 SHA 查询尚无 Run，CI_PENDING。前一版 `fdc40ef5` 登录合同禁止持久存储通知，本地在 `936c5ccf` 改用同源 BroadcastChannel，10 项定向合同及 Chrome 跨标签验证通过。[前一版前端 Run](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48699081548) · [前一版登录合同 Job](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48699081356/job/149693775630) |
+| 最近 CI | ACTION 的 `bfde9cc9` 三项 Browser Navigation 通过，Frontend Job 在初始化字段与 AI 继续入口的静态断言失败。按现行界面和正式行为更新断言，两份定向 Node 规范 9 项通过，新 SHA 待 CI。[失败 Job](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48706166438/job/149718000225) |
 | 业务与视觉阻断 | 独立 SPA 仍有 Legacy 兼容入口。公共框架已取得 Legacy/SPA 同条件基准，全站三端逐动作回执及验收仍待补 |
 | 下一批 | VUE-UX-ACTION-HIERARCHY-01 已建立操作清册。按迁移矩阵继续补未核实的角色、其他入口回归及素材工作台验收 |
 | 已确认延期 | MLIR 单独续转。母模型评测正式 GT 写入、人工复核、生成指标报告和重试保持现行关闭，历史指标报告保留只读入口 |
@@ -68,6 +68,8 @@ ACTION-01 通过 `vue-algorithm-library-visual.spec.mjs` 与 `vue-algorithm-rece
 ACTION-04 使用真实隔离 FastAPI 验证训练任务、素材库、公共负样本池、AI 标注任务与视频切帧。训练列表的终态记录来自隔离仓库夹具，未调用训练执行器。公共负样本池使用照片与正式隔离查询，选中才显示批量栏、移出沿用确认。素材空状态收起选择栏，选中后显示排除及清除，键盘打开治理工作台保留同项目身份。AI 与视频的正式隔离列表为空，仅作为页面操作层级与原列表读取的证据。主模型已经查看上述截图。证据 `test-results/vue-action-hierarchy-representative.zip`，SHA256 `B276020EACD551878E4841EE418C1B87C05B47AE8BC92F9881E880E9400B019A`，另有 `vue-action04-training.zip` 与 `vue-action04-negative-pool.zip`。素材四项定向替身回归通过，包括实际选择、跨页状态、详情和恢复。该段引入提交对应 ACTION-04。
 
 ACTION-05 调整母模型管理与评测、标签、转换日志、节点、AI 辅助配置、存储、平台对接、畅联云数据的操作层级。母模型资产、评测、畅联云记录、标签目录和平台对接五项定向 Chrome 替身测试通过。ACTION-06 的真实 Shell 比对与工作区重载通过，前端构建、离线资源检查、`vue-tsc` 和定向回归通过。真实业务证据限于各记录列出的隔离数据和操作，其他迁移页面的角色组合、真实设备及生产验收继续待核。该段引入提交对应 ACTION-05。
+
+ACTION 的 Git HTTPS 传输超时后，通过 GitHub Git 数据 API 核对并上传相同的 Git 对象，使用非强制快进更新。三个提交的原 SHA 保留。精确 SHA `bfde9cc95800f9d3949d953a48ac7c4cf2edf5d1` 的失败 Job 只涉及静态测试断言及其产物依赖。训练初始化原接口仍由服务端计算，静态测试核对框架是 payload 字段，并验证实际传入的生效模型与框架。AI 的续跑依然只在业务允许时从详情发起，测试核对详情按钮及方法的两层权威准入。两份定向测试共 9 项通过。[GitHub Actions Job](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48706166438/job/149718000225)
 
 | 范围 | 基线与决策 |
 |---|---|
