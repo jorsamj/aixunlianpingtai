@@ -21,7 +21,10 @@ const NativeTrainingReport=defineAsyncComponent(()=>import('./NativeTrainingRepo
 const NativeReportCharts=defineAsyncComponent(()=>import('./NativeReportCharts.vue'));
 const creating=ref(false);
 const createAlgorithm=ref('');
-const reportJobId=ref('');
+const reportJobId=computed({get:()=>param('report'),set:id=>{
+  const {report,report_tab,view,issue,...query}=route.query;
+  void router.replace({query:{...query,report:id||undefined}});
+}});
 const detailTab=ref('curves');
 const detailHistory=ref<Record<string,unknown>[]>([]);
 const detailBest=ref<Record<string,string|number|boolean|null|undefined>>({});
@@ -88,9 +91,9 @@ function openReport(row:TrainingTask) {
   reportJobId.value=row.report_job_id||row.task_id;
 }
 function viewReportReceipt(id:string){
-  reportJobId.value='';
-  if(param('task')===id)showDetailTab('data');
-  else open(id,'data');
+  if(!id)return;
+  showDetailTab('data',initializationSection.value);
+  navigate({...listParams(),previous:param('previous'),task:id,detail:'data'});
 }
 function viewCreatedTask(id:string){
   creating.value=false;
@@ -496,7 +499,6 @@ function refresh() {
 }
 watch(()=>[param('query'),param('status'),param('kind'),param('cursor')].join('\0'),()=>{
   ({query:query.value,status:status.value,kind:kind.value}=listParams());
-  page.value = null;
   void loadList();
 },{immediate:true});
 watch(()=>param('task'),()=>{detailTab.value=param('detail')==='data'?'data':'curves';void loadDetail()},{immediate:true});
@@ -676,7 +678,7 @@ async function deleteTask(){
   <span role="status">已选 {{batchSelected.length}} 条已结束记录</span>
   <el-button size="small" class="workspace-action-ghost" :disabled="batchBusy" @click="clearBatchSelection">清空选择</el-button>
   <el-button class="training-batch-danger" size="small" type="danger" plain :loading="batchBusy" :disabled="!!pendingBatch||batchInFlight" @click="batchDelete">删除所选训练记录</el-button>
-</div><p v-if="batchNotice" role="status">{{batchNotice}}</p><p v-if="batchError" role="alert">{{batchError}}</p><el-table ref="tableRef" v-loading="reads.busy.tasks" :data="page?.items||[]" row-key="task_id" empty-text="暂无任务" @selection-change="onBatchSelection"><el-table-column type="selection" width="44" :selectable="deletableRow"/><el-table-column prop="task_id" label="任务 ID" min-width="182" show-overflow-tooltip/><el-table-column label="类型" min-width="88"><template #default="{row}">{{ kinds[row.kind]||row.kind }}</template></el-table-column><el-table-column label="状态" min-width="100"><template #default="{row}"><TaskStatusTag :status="row.status"/></template></el-table-column><el-table-column label="进度 / 阶段" min-width="150"><template #default="{row}">{{row.progress_percent==null?'未提供':row.progress_percent+'%'}} · {{row.phase||'—'}}<small v-if="row.error" class="task-error">{{row.error}}</small></template></el-table-column><el-table-column label="算法 / 版本" min-width="165"><template #default="{row}">{{row.algorithm_name||row.algorithm_id||'—'}}<small v-if="row.version_id" class="task-version">{{row.version_id}}</small></template></el-table-column><el-table-column label="运行设备" min-width="105"><template #default="{row}">{{row.worker_id||row.resource_key||'未提供'}}</template></el-table-column><el-table-column label="耗时" min-width="118"><template #default="{row}"><span :title="elapsedHint(row)">{{elapsed(row)}}</span></template></el-table-column><el-table-column label="预计剩余" min-width="150"><template #default="{row}">{{eta(row)}}</template></el-table-column><el-table-column prop="created_at" label="创建时间" min-width="170"/><el-table-column label="操作" width="112" fixed="right">
+</div><p v-if="batchNotice" role="status">{{batchNotice}}</p><p v-if="batchError" role="alert">{{batchError}}</p><p v-if="reads.busy.tasks" role="status">{{page?'正在更新任务，暂时保留上次结果':'正在读取训练任务'}}</p><p v-else-if="reads.errors.tasks&&page" role="status">更新失败，以下为上次成功读取的结果。</p><el-table v-if="page" ref="tableRef" :aria-busy="!!reads.busy.tasks" :data="page?.items||[]" row-key="task_id" empty-text="暂无任务" @selection-change="onBatchSelection"><el-table-column type="selection" width="44" :selectable="(row:TrainingTask)=>!reads.busy.tasks&&!reads.errors.tasks&&deletableRow(row)"/><el-table-column prop="task_id" label="任务 ID" min-width="182" show-overflow-tooltip/><el-table-column label="类型" min-width="88"><template #default="{row}">{{ kinds[row.kind]||row.kind }}</template></el-table-column><el-table-column label="状态" min-width="100"><template #default="{row}"><TaskStatusTag :status="row.status"/></template></el-table-column><el-table-column label="进度 / 阶段" min-width="150"><template #default="{row}">{{row.progress_percent==null?'未提供':row.progress_percent+'%'}} · {{row.phase||'—'}}<small v-if="row.error" class="task-error">{{row.error}}</small></template></el-table-column><el-table-column label="算法 / 版本" min-width="165"><template #default="{row}">{{row.algorithm_name||row.algorithm_id||'—'}}<small v-if="row.version_id" class="task-version">{{row.version_id}}</small></template></el-table-column><el-table-column label="运行设备" min-width="105"><template #default="{row}">{{row.worker_id||row.resource_key||'未提供'}}</template></el-table-column><el-table-column label="耗时" min-width="118"><template #default="{row}"><span :title="elapsedHint(row)">{{elapsed(row)}}</span></template></el-table-column><el-table-column label="预计剩余" min-width="150"><template #default="{row}">{{eta(row)}}</template></el-table-column><el-table-column prop="created_at" label="创建时间" min-width="170"/><el-table-column label="操作" width="112" fixed="right">
   <template #default="{row}">
     <div class="task-row-actions">
       <el-button link type="primary" @click="open(row.task_id)">详情</el-button>
@@ -685,7 +687,7 @@ async function deleteTask(){
       </OverflowActionMenu>
     </div>
   </template>
-</el-table-column></el-table><footer><span>本页 {{page?.items.length||0}} 条</span><el-button :disabled="!param('cursor')" @click="prev">上一页</el-button><el-button :disabled="!page?.next_cursor" @click="next">下一页</el-button></footer>
+</el-table-column></el-table><footer v-if="page"><span>本页 {{page.items.length}} 条</span><el-button :disabled="reads.busy.tasks||!param('cursor')" @click="prev">上一页</el-button><el-button :disabled="reads.busy.tasks||!page?.next_cursor" @click="next">下一页</el-button></footer>
 <el-dialog v-model="creating" append-to-body destroy-on-close class="training-workflow-dialog"
   title="创建训练任务" width="min(1160px, calc(100vw - 24px))" align-center :close-on-click-modal="false">
   <TrainingCreate :key="createAlgorithm" embedded :algorithm="createAlgorithm"

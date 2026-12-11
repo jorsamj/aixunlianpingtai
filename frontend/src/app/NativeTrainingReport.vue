@@ -14,7 +14,6 @@ import {legacyUrl} from './navigation';
 
 const props=defineProps<{embedded?:boolean;jobId?:string}>();
 const emit=defineEmits<{changeJob:[id:string];close:[];viewTask:[id:string]}>();
-const localQuery=ref<Record<string,string|undefined>>({});
 const route=useRoute(),router=useRouter(),controller=new AbortController();
 onBeforeUnmount(()=>controller.abort());
 const projectId=String(route.params.projectId);
@@ -25,7 +24,22 @@ const report=ref<TrainingReport|null>(null),selection=ref<ReportSelection|null>(
 // facts the report already carries.
 const credibility=computed(()=>trainingMetricCredibility(report.value));
 const offset=ref(0),job=ref('');
-const query=(key:string)=>props.embedded?(localQuery.value[key]||''):typeof route.query[key]==='string'?route.query[key] as string:'';
+const query=(key:string)=>{
+  const value=route.query[props.embedded&&key==='tab'?'report_tab':key];
+  return typeof value==='string'?value:'';
+};
+const receiptTarget=computed(()=>({name:'training-tasks',params:{projectId},query:{task:selection.value?.jobId}}));
+function visitReceipt(event:MouseEvent){
+  if(event.metaKey||event.ctrlKey||event.shiftKey||event.altKey||event.button!==0)return;
+  const id=selection.value?.jobId;
+  if(!id)return;
+  event.preventDefault();
+  if(props.embedded)emit('viewTask',id);
+  else void router.push({...receiptTarget.value,query:{task:id,detail:'data'}});
+}
+const sourceHref=computed(()=>router.resolve({name:'training-tasks',params:{projectId},query:Object.fromEntries(
+  Object.entries(route.query).filter(([key])=>!['report','report_tab','view','issue'].includes(key))
+)}).href);
 const selectedJobId=computed(()=>props.jobId||String(route.params.jobId||''));
 const PANES=['overview','history','evaluation','samples','trace'] as const;
 function durationText(value:unknown){
@@ -111,7 +125,7 @@ const states:Record<string,string>={AVAILABLE:'报告已记录',PARTIAL:'仅有�
 const metricFields=[['Precision','precision'],['Recall','recall'],['mAP50','map50'],['mAP50-95','map50_95']] as const;
 
 function tab(name:string){
-   if(props.embedded){localQuery.value={...localQuery.value,tab:name};return;}
+   if(props.embedded){void router.replace({query:{...route.query,report_tab:name==='overview'?undefined:name}});return;}
   void router.replace({query:{...route.query,tab:name==='overview'?undefined:name}});
 }
 function page(start:number){
@@ -167,7 +181,7 @@ function openSamples(kind:'tp'|'fp'|'fn'){
   const current=canonical.value;
   if(!current)return;
   const search={tab:'evaluation',view:'samples',issue:kind,back:query('back')||undefined};
-   if(props.embedded){localQuery.value=search;return;}
+   if(props.embedded){void router.replace({query:{...route.query,report_tab:'evaluation',view:'samples',issue:kind}});return;}
   void router.push(route.name==='version-report'
     ?{name:'version-report',params:{projectId,algorithmId:current.algorithmId,versionId:current.versionId},query:search}
     :{name:'training-report',params:{projectId,jobId:selection.value?.jobId||String(route.params.jobId||'')},query:search});
@@ -180,7 +194,7 @@ watch(routeKey,()=>{void nextTick(()=>root.value?.scrollIntoView({block:'start'}
   <section ref="root" class="native-report" aria-label="训练报告">
     <header class="report-heading">
       <div>
-        <el-button v-if="embedded" link @click="emit('close')">返回来源</el-button>
+        <a v-if="embedded" :href="sourceHref" @click.prevent="emit('close')">返回来源</a>
         <router-link v-else :to="back">返回来源</router-link>
         <h2>{{pane==='evaluation'?'独立评测':'训练报告'}}</h2>
         <p>项目 {{projectId}} · 任务 {{selection?.jobId||'未关联'}} · 算法 {{canonical?.algorithmId||'未关联'}} · 版本 {{canonical?.versionId||'未关联'}}</p>
@@ -194,9 +208,7 @@ watch(routeKey,()=>{void nextTick(()=>root.value?.scrollIntoView({block:'start'}
     <nav class="report-actions report-tabs" aria-label="报告内容">
       <el-button v-for="[key,label] in [['overview','训练概况'],['history','训练过程'],['evaluation','独立评测'],['samples','样本诊断'],['trace','训练溯源']]" :key="key" :type="pane===key?'primary':'default'" :aria-pressed="pane===key" :disabled="key!=='overview'&&!canonical" @click="selectPane(key)">{{label}}</el-button>
       <a v-if="selection" :href="originalReport">完整训练报告</a>
-      <el-button v-if="embedded&&selection?.jobId" link @click="emit('viewTask',selection.jobId)">查看模型初始化回执</el-button>
-      <router-link v-else-if="report&&selection?.jobId"
-        :to="{name:'training-tasks',params:{projectId},query:{task:selection.jobId}}">查看模型初始化回执</router-link>
+      <a v-if="report&&selection?.jobId" :href="router.resolve(receiptTarget).href" @click="visitReceipt">查看模型初始化回执</a>
       <a v-if="canonical" :href="legacyUrl(projectId,'算法列表',canonical.algorithmId,canonical.versionId,'lineage')">完整训练溯源</a>
     </nav>
     <el-alert v-if="reads.errors.version||reads.errors.report" :title="reads.errors.version||reads.errors.report" type="error" :closable="false"/>

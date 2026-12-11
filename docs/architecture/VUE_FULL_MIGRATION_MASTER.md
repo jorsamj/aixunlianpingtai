@@ -45,6 +45,12 @@
 
 使用同一项目、同一训练任务身份和相同曲线/日志/报告 HTTP 替身，在 1440×900 和 390×844 取证 Legacy 与 Vue 的详情、日志、报告，Chrome 实际渲染并查看。对照后为 Vue 摘要补齐始终可见的任务 ID、服务端提供的终态进度，以及明确标注为「已读取曲线最高」的 Val mAP50 与 Epoch。证据 `test-results/training-architecture-history-evidence.zip`，SHA256 `65F2B2BA7B5CB2B766D29BB9206F4F5106AED5D3F60D32204889E90165DEFF70`。三项 Chrome 定向用例通过，含任务游标与身份、常用视口提交状态、详情与报告层叠。该隔离测试不包含真实训练。BATCH 04 样式提交 `76c1eb40a148acd7333c315cecf9ae5e5d1ff992` 已推送，准确 SHA 首查尚未返回 Run。
 
+### P0 训练任务 · BATCH 05A
+
+开工本地与远端均为 `4a7efa1af914ce921146ee595d6b1e6254f73701`，包含 `e263fe55`、`0cefd142`、`76c1eb40`、`4a7efa1a`，工作区干净。Push Run 48729883993 前端测试在 `native-training-report.spec.ts:59` 未找到「查看模型初始化回执」链接。恢复同项目、同报告任务的实际可导航链接，普通点击打开原任务的「数据与配置」。报告 ID 与页签存入当前列表路由，刷新恢复报告与评测，关闭保留列表和详情上下文。列表初次读取单独显示状态，成功空结果才显示空态和 0 条，失败保留已读结果，筛选、分页期间避免遮罩和误选。现有读取取消及请求期限合同继续复用。 [失败 Job](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48729883993/job/149796542276)
+
+类型检查、独立 SPA 构建和三项隔离 Chrome 用例通过，包含原 CI 失败用例。空态截图见 `test-results/batch05a`，使用 HTTP 替身。全量分组、筛选及批量操作在后续 BATCH 05B，优先级及报告字段验收在 BATCH 05C。
+
 ### VUE-UX-DESIGN-03 · CI 基线修复
 
 开工核对本地、远端均为 `bc819fcfe58382105c4aa6f9ca65630067d8065f`，工作区干净。基线 Push 和 PR 均已完成且失败。PR 的 Chrome 日志确认芯片原生选择器重绘后为不可见，原 Run 未上传 Trace 与截图，附件仅保留在 GitHub Runner。已在隔离环境取得同流程修复前 Trace，并核对修复后可见控件、截图和 Trace。平台对接父壳保持同项目中的厂商面板，由发布模块保留开合状态。保存、失败、恢复与平台重绘均复用原接口和映射回执。测试操作带名称的可见原生选择器，保留三次写入尝试、草稿、版本与既有远端映射断言。原五项 Chrome 测试与 51 项相关 Node 测试通过。PR 工作流改用测试输出路径并保留截图和 Trace，以供新 Run 取证。 [基线 PR Job](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48713112660/job/149741021152)

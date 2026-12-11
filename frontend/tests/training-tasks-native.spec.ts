@@ -437,9 +437,9 @@ test('training detail and report are independent overlays with scoped history', 
     const detailURL=page.url();
     await detail.getByRole('button',{name:'训练报告'}).click();
     await expect(report.getByText(/隔离报告/)).toBeVisible();
-    await expect(page).toHaveURL(detailURL);
+    await expect(page).toHaveURL(detailURL+'&report=t');
     await screenshot('report');
-    await report.getByRole('button',{name:'返回来源'}).click();
+    await report.getByRole('link',{name:'返回来源'}).click();
     await expect(report).toBeHidden();
     await expect(detail.getByRole('tab',{name:'日志与诊断'})).toHaveAttribute('aria-selected','true');
     await page.keyboard.press('Escape');
@@ -448,9 +448,43 @@ test('training detail and report are independent overlays with scoped history', 
     await page.getByRole('button',{name:'更多任务操作：t'}).click();
     await page.getByRole('menuitem',{name:'训练报告'}).click();
     await expect(report).toBeVisible();
-    await expect(page).toHaveURL(/training\/tasks\?query=t$/);
-    await report.getByRole('button',{name:'查看模型初始化回执'}).click();
+    await expect(page).toHaveURL(/training\/tasks\?query=t&report=t$/);
+    await report.getByRole('link',{name:'查看模型初始化回执'}).click();
     await expect(report).toBeHidden();
     await expect(detail.getByRole('tab',{name:'数据与配置'})).toHaveAttribute('aria-selected','true');
   }
+});
+
+test('training list distinguishes initial loading, empty, and failed refresh',async({page},info)=>{
+  await serveApp(page);
+  let release=()=>{}, fail=false;
+  const first=new Promise<void>(resolve=>release=resolve);
+  await page.route('**/api/**',async route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'测试'}}});
+    if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+    if(path==='/api/v62/projects/p/tasks'){
+      await first;
+      if(fail)return route.fulfill({status:503,json:{detail:'读取任务失败'}});
+      return route.fulfill({json:{ok:true,project_id:'p',items:[],next_cursor:null,filter_options:{}}});
+    }
+    return route.fulfill({status:404,json:{detail:'unhandled'}});
+  });
+  await page.setViewportSize({width:1440,height:900});
+  await page.goto('/app/#/projects/p/training/tasks');
+  await expect(page.getByRole('status').filter({hasText:'正在读取训练任务'})).toBeVisible();
+  await expect(page.getByText('本页 0 条')).toHaveCount(0);
+  release();
+  await expect(page.getByText('暂无任务',{exact:true})).toBeVisible();
+  await expect(page.getByText('正在读取训练任务')).toHaveCount(0);
+  await page.screenshot({path:info.outputPath('vue-empty-1440x900.png'),animations:'disabled'});
+  fail=true;
+  await page.getByRole('button',{name:'刷新任务'}).click();
+  await expect(page.getByRole('alert').filter({hasText:'读取任务失败'})).toBeVisible();
+  await expect(page.getByText('暂无任务',{exact:true})).toBeVisible();
+  await expect(page.getByText('更新失败，以下为上次成功读取的结果。')).toBeVisible();
+  fail=false;
+  await page.getByRole('button',{name:'刷新任务'}).click();
+  await expect(page.getByRole('alert').filter({hasText:'读取任务失败'})).toHaveCount(0);
+  await expect(page.getByText('暂无任务',{exact:true})).toBeVisible();
 });
