@@ -71,6 +71,20 @@ test('原生审核读取 24 张分页及失败诊断，三个视口保留原工�
   await page.getByRole('button',{name:'候选 0.jpg'}).click();
   const inspector=page.getByRole('complementary',{name:'当前图片检查'});
   await expect(inspector.getByText('草稿版本 2')).toBeVisible();
+  await page.evaluate(()=>{
+    const layer=document.createElement('div');
+    layer.id='modal-shortcut-probe';
+    layer.setAttribute('role','alertdialog');
+    layer.setAttribute('aria-modal','true');
+    layer.textContent='确认操作';
+    document.body.append(layer);
+    const event=new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true,cancelable:true});
+    document.body.dispatchEvent(event);
+    layer.dataset.passthrough=String(!event.defaultPrevented);
+  });
+  await expect(page.locator('#modal-shortcut-probe')).toHaveAttribute('data-passthrough','true');
+  await expect(inspector.getByText('草稿版本 2')).toBeVisible();
+  await page.locator('#modal-shortcut-probe').evaluate(layer=>layer.remove());
   const canvas=page.getByRole('region',{name:'当前候选图像'});
   await expect(canvas.locator('svg rect')).toHaveCount(1);
   await expect.poll(()=>canvas.locator('img').evaluate(img=>img.naturalWidth)).toBeGreaterThan(0);

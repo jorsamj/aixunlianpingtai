@@ -110,9 +110,15 @@ async function verifySession(){
     if(!controller.signal.aborted)sessionError.value=(cause as Error).message;
   }
 }
+function hasOpenModal(){
+  return Array.from(document.querySelectorAll<HTMLElement>(
+    '[aria-modal="true"],[role="alertdialog"],dialog[open],.el-message-box,.modal'))
+    .some(layer=>!layer.closest('[hidden],[aria-hidden="true"],[inert]')&&
+      layer.getClientRects().length>0&&getComputedStyle(layer).visibility!=='hidden');
+}
 function shortcut(event:KeyboardEvent){
   const target=event.target as HTMLElement|null;
-  if(event.ctrlKey||event.metaKey||event.altKey||editing.value||transferOpen.value||ambiguityOpen.value)return;
+  if(event.defaultPrevented||event.isComposing||event.ctrlKey||event.metaKey||event.altKey||editing.value||transferOpen.value||ambiguityOpen.value||hasOpenModal())return;
   if(target?.closest('input,textarea,select,[contenteditable="true"],.el-dialog'))return;
   const key=event.key.toLowerCase();
   if(key==='j'||event.key==='ArrowRight'){event.preventDefault();void review.inspectRelative(1);return}

@@ -5,12 +5,12 @@
 | 项目 | 当前证据 |
 |---|---|
 | 唯一开发分支 | `feature/external-algorithm-publishing` |
-| 起始 / 最近核验远端 SHA | 训练 P0 起始 `80ced0ba7d4987c915c847589c1ae00e92531a0a`，最近核验 `0b4457a3321e991c87ecc45fad6cddc5b7967dd0` |
+| 起始 / 最近核验远端 SHA | 本轮审计基线 `49ef1718f51e00e07010fad14705d28c468b2dde`；最近核验远端 ASSET-07B `c8c9d1f7e43cf3750a153754e34a9eff903876b0` |
 | 稳定基线 | `main` at `6de2c129faa09738366dcd36f6ae0506225b3440`，VERSION `42.24.592`，PR #18 按启动指令保留 Draft 与现有目标 |
-| 已完成批次 / 在研 | VUE-SHELL-VISUAL 公共框架及代表性评测页完成隔离视觉验收。VUE-MASS-02-CLOSE 进行中，母模型评测、BM1688 恢复、扫描账号隔离、精确历史 Train 与高级标签已有实施证据 |
-| 最近 CI | `cceff697` 的 External Algorithm Publish Push、PR 均通过。导航 `fe198231` 首查前端 Push 排队、发布 PR 进行中。 [发布修复 Push](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48715813069) · [发布修复 PR](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48715823414) · [导航 Push](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48716676930) · [导航 PR](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48716683982) |
-| 业务与视觉阻断 | 独立 SPA 仍有 Legacy 兼容入口。公共框架已取得 Legacy/SPA 同条件基准，全站三端逐动作回执及验收仍待补 |
-| 下一批 | P0 原生列表状态分组、组合筛选、批量生命周期与核验已实现并通过定向替身测试。BATCH 05C 已追加优先级、产物和 Checkpoint 验收。下一步以准确 SHA 的 CI、受控 Worker 现场动作和 Checkpoint 核验补齐全量验收。 |
+| 已完成批次 / 在研 | 05G、ASSET-07A、ASSET-07B、ANNOTATION-07C 各有定向实现，专项仍 PARTIAL |
+| 最近 CI | 基线 49ef1718 的 Push 2/2、PR 22/22 成功；05G、07A、07B 首查仍有排队。末批以独立精确 SHA 检查为准。 |
+| 业务与视觉阻断 | 受控 Worker、真实 Checkpoint FIELD_PENDING。素材冻结及 GT 写后读回、完整导入和标注链路、Legacy/Embedded 等价仍待取证。 |
+| 下一批 | 优先素材冻结与正式写后读回、ZIP 原生确认弹窗、真实小样导入、人工标注与 AI 正式 GT 回读。 |
 | 已确认延期 | MLIR 单独续转。母模型评测正式 GT 写入、人工复核、生成指标报告和重试保持现行关闭，历史指标报告保留只读入口 |
 | 待裁决 | 正式默认入口切换、生产发布与现场验证单独授权 |
 
@@ -173,13 +173,13 @@ SPA 路由基于 `frontend/src/app/main.ts`，表内省略 `/app/#/projects/:pro
 | G03 · R10 LC | 算法库 | `/algorithms` | v12 Algorithm Catalog | 各版本治理与正式回执 |
 | G04 · R13 M/D/E、R16 | 训练环境、母模型管理 | `/nodes/environments` 同路由四个页签 | `/api/v63/base-models/assets`、`/public-eligibility`、原扫描/登记/安装 Owner | VUE-02B 资产详情、类别检索和资格重核已接通。扫描账号与 64/65 边界、真实节点安装恢复待验 |
 | G05 · R16 E、R19 | 母模型评测 | `/quality/mother-model-evaluations?batch=…` | v62 母模型评测、冻结图片、评测任务与结果 Owner | PARTIAL，原生创建、历史、同图分页对照与结果读取已接通。真实浏览器与评测 Worker 联动待验 |
-| G06 · R12、R17 | 素材库 | `/materials` | v61 素材列表与治理预检、现有 SEL | 数据集深链、同筛选排除与刷新已定向核验。完整素材范围、冻结消费及删除回执待核 |
-| G07 · R14 N、R15 N | 公共负样本池 | `/materials/negative-pool` 预检与影响确认 | v61 `members/preflight`、`members` 与 `operations/{operation_id}`、AnnotationRepository | 原标注版本、影响范围及原回执恢复已定向核验。多分类、加入时间、正式端到端写后读回和真实样本 UI 待验 |
-| G08 · R10 Z | 上传、ZIP 导入 | `/materials/upload`、`/materials/zip`、`/materials/tasks` | Uppy、v55 原上传回执、ZipImportRuntime | 原 request ID 核验通过真实隔离后端验证，错误回执不会解锁。ZIP 标签映射、混合导入与稍后处理待继续 |
-| G09 · R11 VD | 视频切帧 | `/video-tasks` | v33 切帧/暂存任务 | 三种模式、暂存归集及恢复 |
-| G10 · R12、R17 | 素材库人工标注 | `/materials/annotate` | AnnotationRepository、Annotorious | 已核验数据集队列与下一张不扩大范围。快捷键、图层、草稿与正式 GT 的完整专项仍待做 |
-| G11 · R10 A | 自动标注创建 | `/ai/create` | AI 预标注与冻结素材选择 | 参考图、模型 Prompt、回执 |
-| G12 · R10 CL、R19 | AI 任务、审核、清洗 | `/ai/tasks`、`/ai/tasks/:taskId/review`、`/ai/cleaning` | CandidateStore、v60 审核、正式 GT | 歧义转移、真实批量核验 |
+| G06 · R12、R17 | 素材库 | `/materials` | v61 素材列表与治理预检、现有 SEL | 数据集深链、同筛选排除与刷新已定向核验。完整素材范围、冻结消费及删除回执待核 07A 补充显式选择当前页与页外计数。 |
+| G07 · R14 N、R15 N | 公共负样本池 | `/materials/negative-pool` 预检与影响确认 | v61 `members/preflight`、`members` 与 `operations/{operation_id}`、AnnotationRepository | 原标注版本、影响范围及原回执恢复已定向核验。多分类、加入时间、正式端到端写后读回和真实样本 UI 待验 07A 隔离公共池与素材库选择域，分类失败可重试。 |
+| G08 · R10 Z | 上传、ZIP 导入 | `/materials/upload`、`/materials/zip`、`/materials/tasks` | Uppy、v55 原上传回执、ZipImportRuntime | 原 request ID 核验通过真实隔离后端验证，错误回执不会解锁。ZIP 标签映射、混合导入与稍后处理待继续 07B 补已加载历史分页和失败提示，原模态仍兼容。 |
+| G09 · R11 VD | 视频切帧 | `/video-tasks` | v33 切帧/暂存任务 | 三种模式、暂存归集及恢复 视频上传接受/未登记两种替身回执回归通过。 |
+| G10 · R12、R17 | 素材库人工标注 | `/materials/annotate` | AnnotationRepository、Annotorious | 已核验数据集队列与下一张不扩大范围。快捷键、图层、草稿与正式 GT 的完整专项仍待做 07C 窄屏改为可展开素材队列，真实隔离只读画布已检查。 |
+| G11 · R10 A | 自动标注创建 | `/ai/create` | AI 预标注与冻结素材选择 | 参考图、模型 Prompt、回执 本轮未追加正式 AI 创建写入验收。 |
+| G12 · R10 CL、R19 | AI 任务、审核、清洗 | `/ai/tasks`、`/ai/tasks/:taskId/review`、`/ai/cleaning` | CandidateStore、v60 审核、正式 GT | 歧义转移、真实批量核验 07C 确认弹层保护审核快捷键，正式 GT 写后读回仍待验。 |
 | G13 · R11 AM、R20 F | AI 辅助配置 | `/ai-configuration` | v35、SecretStore、Prompt | 未知保存、坐标诊断与账号隔离 |
 | G14 · R11 LG | 标签管理 | `/labels` | 标签目录、引用审计与 GT 修复 | 批量影响范围及修复回执 |
 | G15 · R12–R16、R19 | 训练创建 | `/training/create`、`/training-presets` | TrainReq、SEL、TransferPlan、训练预设 | 继承基座布局、单一选择与预览竞态已局部验证。高级类别、正式初始化与待确认回执继续核对 |
@@ -620,3 +620,7 @@ Chrome 最终定向 4 项通过，类型检查通过。1440×900 与 390×844 �
 ### ASSET-07B · ZIP 历史显示与重试
 
 同一 Uppy/ZipImportRuntime Owner，Vue 对已加载任务按十条展示，最多五十条。手工刷新失败显示旧记录与重试，完整工作台继续可达。Chrome ZIP 定向 3 项通过，覆盖刷新 503 后保留记录、重试、卸载停轮询和项目入口。已查看真实隔离 Chrome 的 ZIP 空态。后端全历史分页、原生标签与用途弹窗、真实图片/ZIP/视频导入及 Embedding 仍待验证。
+
+### ANNOTATION-07C · 窄屏画布与审核弹层
+
+人工标注在窄屏折叠素材队列，全宽画布保留原缩放、切图和保存 Owner。AI 审核在可见模态期间暂停全局快捷键。类型检查与构建通过。定向 Chrome 3 项通过：AI 审核分页、候选检查和弹层快捷键，视频上传两种回执恢复。已实看真实隔离人工标注收展、ZIP 空态及 HTTP 替身审核三栏。证据 test-results/annotation07c-evidence.zip，SHA256 47C74AA3E5ECF96586B5E5CFD7B26AB6B67D14EFBCDA79899CE941953361743C。未验证真实 GT/CAS 写入、AI 创建和清洗闭环、真实模型、全量 Legacy 配对及 Embedded。状态 PARTIAL。

@@ -23,7 +23,7 @@ const search=ref(filters.query),annotationState=ref(filters.annotation_state);
 const active=computed(()=>typeof route.query.image==='string'?route.query.image:'');
 const start=Number(route.query.queue_page??route.query.page);
 const pageNumber=ref(Number.isSafeInteger(start)&&start>0?start:1);
-const queueSettling=ref(false);
+const queueSettling=ref(false),mobileQueueOpen=ref(false);
 const page=shallowRef<MaterialPage>(),labels=shallowRef<ReviewLabel[]>();
 const editor=ref<InstanceType<typeof FormalAnnotationEditor>>();
 const index=computed(()=>page.value?.items.findIndex(row=>row.id===active.value)??-1);
@@ -119,7 +119,11 @@ onBeforeUnmount(()=>{window.removeEventListener('workspace-before-logout',before
 
 <template>
   <div class="formal-workbench">
-    <aside class="formal-queue">
+    <div class="mobile-queue-control">
+      <el-button :aria-expanded="mobileQueueOpen" aria-controls="formal-material-queue"
+        @click="mobileQueueOpen=!mobileQueueOpen">{{mobileQueueOpen?'收起素材队列':'展开素材队列'}}</el-button>
+    </div>
+    <aside id="formal-material-queue" class="formal-queue" :class="{'mobile-open':mobileQueueOpen}">
       <div class="queue-title"><h2>素材队列</h2><span v-if="page">{{page.total}} 张</span></div>
       <div class="queue-tools"><el-button v-if="!active||!labels" link @click="back">返回素材库</el-button><el-button link @click="exitToLegacy">完整标注台</el-button><router-link class="queue-link" :to="{name:'labels',params:{projectId}}">标签管理</router-link></div>
       <form class="queue-filter" @submit.prevent="searchQueue">
@@ -164,6 +168,15 @@ onBeforeUnmount(()=>{window.removeEventListener('workspace-before-logout',before
 </template>
 
 <style scoped>
+.mobile-queue-control{display:none}
+@media(max-width:600px){
+ .formal-workbench{display:flex!important;flex-direction:column;height:auto!important;min-height:0!important}
+ .mobile-queue-control{display:block}
+ .formal-queue:not(.mobile-open){display:none}
+ .formal-queue.mobile-open{max-height:48dvh}
+ .formal-stage{min-height: calc(100dvh - 210px)}
+}
+
 .formal-workbench{display:grid;grid-template-columns:clamp(160px,16vw,232px) minmax(0,1fr);gap:10px;height:calc(100dvh - 88px);min-height:520px}
 .formal-stage,.formal-queue{min-height:0;min-width:0;background:var(--workspace-surface);border:1px solid var(--ui-border,#e2e8f0);border-radius:var(--workspace-radius);overflow:hidden}
 .formal-queue{display:flex;flex-direction:column;gap:8px;padding:10px}.formal-queue h2{font-size:15px;margin:0}.queue-title{display:flex;align-items:center;justify-content:space-between}.queue-title span,.queue-list small{font-size:12px;color:var(--workspace-muted)}
