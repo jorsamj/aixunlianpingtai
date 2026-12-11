@@ -84,17 +84,121 @@ test('capture nonempty algorithm libraries from the same isolated project',async
     }
     await page.setViewportSize(viewports[1]);
     const hovered=cards.filter({hasText:examples[0].name});
-    const normalHeight=(await hovered.boundingBox()).height;
+    const normalBounds=await hovered.boundingBox();
     await hovered.hover();
     await page.screenshot({path:info.outputPath(`algorithm-library-${source}-1440x900-hover.png`),animations:'disabled'});
     measured[source].hover=await hovered.evaluate(node=>{
       const style=getComputedStyle(node);
-      return {height:node.getBoundingClientRect().height,border:style.border,shadow:style.boxShadow};
+      const bounds=node.getBoundingClientRect();
+      return {height:bounds.height,bounds:{x:bounds.x,y:bounds.y,width:bounds.width,height:bounds.height},
+        border:style.border,shadow:style.boxShadow,transform:style.transform};
     });
-    expect(measured[source].hover.height).toBe(normalHeight);
+    expect(measured[source].hover.bounds.height).toBe(normalBounds.height);
   }
   if(stage==='candidate'){
     const controls=vue.locator('.algorithm-filters');
+    const evidenceCards=vue.locator('.algorithm-card');
+    const referenceCard=evidenceCards.first();
+    const ordinaryControls=[
+      ['primary',vue.getByRole('button',{name:'新增本地算法',exact:true})],
+      ['secondary',vue.getByRole('link',{name:'完整算法管理',exact:true})],
+      ['soft-training',referenceCard.getByRole('link',{name:'训练',exact:true})],
+      ['tertiary-details',referenceCard.getByRole('button',{name:'详情与版本',exact:true})],
+      ['ghost',referenceCard.getByRole('button',{name:'算法报告',exact:true})],
+    ];
+    const capture=async(width,height,suffix)=>{
+      await vue.screenshot({path:info.outputPath(`algorithm-library-vue-candidate-${width}x${height}-${suffix}.png`),animations:'disabled'});
+    };
+    await expect(vue.getByRole('heading',{name:'算法库',exact:true})).toHaveCount(1);
+    await expect(referenceCard.locator('[data-tone=ready]')).toHaveText('可训练');
+    await expect(referenceCard.locator('[data-tone=pending]')).toHaveText('尚未训练');
+    const interactionStates={};
+    for(const {width,height} of viewports){
+      const dimension=`${width}x${height}`;
+      const typeSelector=controls.getByRole('combobox',{name:'算法类型',exact:true});
+      await vue.setViewportSize({width,height});
+      await vue.mouse.move(width-5,height-5);
+      const normal=await referenceCard.evaluate(node=>{
+        const box=node.getBoundingClientRect(),style=getComputedStyle(node);
+        return {top:box.top,height:box.height,border:style.border,shadow:style.boxShadow};
+      });
+      await referenceCard.hover({position:{x:12,y:12}});
+      await capture(width,height,'card-hover');
+      const hovered=await referenceCard.evaluate(node=>{
+        const box=node.getBoundingClientRect(),style=getComputedStyle(node);
+        return {top:box.top,height:box.height,border:style.border,shadow:style.boxShadow};
+      });
+      expect.soft(hovered.top,`${dimension} card hover elevation`).toBeCloseTo(normal.top-2,0);
+      expect(hovered.height).toEqual(normal.height);
+      expect.soft(hovered.border,`${dimension} card hover border`).not.toBe(normal.border);
+      expect.soft(hovered.shadow,`${dimension} card hover shadow`).not.toBe(normal.shadow);
+      interactionStates[dimension]={normal,hovered,controls:{}};
+      for(const [role,control] of ordinaryControls){
+        const controlStyles=()=>control.evaluate(node=>{
+          const style=getComputedStyle(node);
+          return {background:style.backgroundColor,color:style.color,border:style.border,shadow:style.boxShadow};
+        });
+        await vue.mouse.move(width-5,height-5);
+        const normalControl=await controlStyles();
+        await control.hover();
+        await capture(width,height,role+'-hover');
+        const hoveredControl=await controlStyles();
+        expect.soft(hoveredControl,`${dimension} ${role} hover appearance`).not.toEqual(normalControl);
+        interactionStates[dimension].controls[role]={normal:normalControl,hovered:hoveredControl};
+      }
+      const more=referenceCard.getByRole('button',{name:/^更多操作：/});
+      await more.click();
+      await expect(vue.getByRole('menuitem',{name:'基本编辑',exact:true})).toBeVisible();
+      await capture(width,height,'more-open');
+      await vue.keyboard.press('Escape');
+      await expect(vue.getByRole('menuitem',{name:'基本编辑',exact:true})).toBeHidden();
+      await vue.mouse.move(width-5,height-5);
+      await typeSelector.focus();
+      await vue.keyboard.press('ArrowDown');
+      await expect(typeSelector).toHaveAttribute('aria-expanded','true');
+      await capture(width,height,'type-select-open');
+      await vue.keyboard.press('Escape');
+      const advanced=controls.locator('.algorithm-advanced-trigger');
+      await advanced.click();
+      await expect(advanced).toHaveAttribute('aria-expanded','true');
+      await expect(controls.locator('#algorithm-advanced-filters')).toBeVisible();
+      await capture(width,height,'advanced-filters-open');
+      await advanced.click();
+      await vue.getByRole('button',{name:'收起菜单',exact:true}).click();
+      await capture(width,height,'sidebar-collapsed');
+      await vue.getByRole('button',{name:'展开菜单',exact:true}).click();
+    }
+    measured['vue-candidate'].interactions=interactionStates;
+
+    // Only this additional read-side visual state uses a substitute. The
+    // underlying three registered algorithms and the other screenshots are real.
+    const listPath=`**${algorithmApi}?*`;
+    async function failedVisualSubstitute(route){
+      if(!new URL(route.request().url()).searchParams.has('library_view'))return route.continue();
+      const response=await route.fetch();
+      const result=await response.json();
+      const items=result.items.map(item=>item.id===registered[0]?{
+        ...item,training_status:'FAILED',remark:'视觉验收：失败状态为测试替身。'
+      }:item);
+      return route.fulfill({response,json:{...result,items}});
+    }
+    await vue.route(listPath,failedVisualSubstitute);
+    try{
+      await vue.reload();
+      const failed=evidenceCards.filter({hasText:examples[0].name});
+      await expect(failed.locator('[data-tone=failed]')).toHaveText(/失败/);
+      await expect(failed.getByText('视觉验收：失败状态为测试替身。',{exact:true})).toBeVisible();
+      for(const {width,height} of viewports){
+        await vue.setViewportSize({width,height});
+        await vue.mouse.move(width-5,height-5);
+        await capture(width,height,'test-substitute-failed');
+      }
+    }finally{
+      await vue.unroute(listPath,failedVisualSubstitute);
+    }
+    await vue.reload();
+    await expect(evidenceCards.filter({hasText:examples[0].name}).locator('[data-tone=pending]')).toHaveText('尚未训练');
+
     for(const zoom of [125,150]){
       const width=Math.round(1366/(zoom/100)),height=Math.round(768/(zoom/100));
       await vue.setViewportSize({width,height});

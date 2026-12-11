@@ -14,6 +14,7 @@ import AlgorithmRetirementDiagnostics from '../components/AlgorithmRetirementDia
 import AlgorithmReport from '../components/AlgorithmReport.vue';
 import ModelVersionDetails from '../components/ModelVersionDetails.vue';
 import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
+import WorkspaceStatus, {type StatusTone} from '../components/WorkspaceStatus.vue';
 import {request} from './http';
 import {useWorkspace} from './main';
 import {legacyUrl} from './navigation';
@@ -100,12 +101,18 @@ function sourceLabel(algorithm:AlgorithmSummary){
  return algorithm.source_name||(algorithm.provider_type?.toUpperCase()==='CHANG_LIAN'?'新畅联':'外部平台');
 }
 function stateLabel(status?:string|null){return status?statusLabels[status.toLowerCase()]||'状态未知':'未提供'}
-function trainingTone(status?:string|null){
- const normalized=status?.toLowerCase();
- if(normalized&&['failed','error'].includes(normalized))return 'danger';
- if(normalized&&['succeeded','success','completed','done','trained','finished'].includes(normalized))return 'success';
- if(normalized&&['paused','cancelled','canceled','stopped'].includes(normalized))return 'warning';
- return 'info';
+const trainingTones:Partial<Record<string,StatusTone>>={
+ failed:'failed',error:'failed',succeeded:'success',success:'success',completed:'success',
+ running:'running',training:'running',starting:'running',queued:'pending',waiting:'pending',pending:'pending',
+ paused:'warning',cancelled:'disabled',canceled:'disabled',stopped:'disabled',
+};
+function trainingTone(status?:string|null):StatusTone{
+ return trainingTones[status?.toLowerCase()||'']||'unknown';
+}
+function algorithmTone(algorithm:AlgorithmSummary):StatusTone{
+ if(algorithm.training_status)return trainingTone(algorithm.training_status);
+ if(algorithm.trainable===false)return 'disabled';
+ return algorithm.current_version?'ready':'pending';
 }
 function algorithmState(algorithm:AlgorithmSummary){
  if(algorithm.training_status)return stateLabel(algorithm.training_status);
@@ -391,9 +398,9 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
 </script>
 <template><section class="algorithm-library" aria-label="算法库卡片管理">
  <header class="algorithm-library-heading">
-  <div><h2>项目算法</h2><p>管理正式版本、查看训练结果和发起训练。</p></div>
+  <p>管理正式版本、查看训练结果和发起训练。</p>
   <div class="algorithm-toolbar">
-   <el-button tag="a" :href="original('','')">完整算法管理</el-button>
+   <el-button class="workspace-action-secondary" tag="a" :href="original('','')">完整算法管理</el-button>
    <el-button type="primary" :disabled="unconfirmed" @click="edit()">新增本地算法</el-button>
   </div>
  </header>
@@ -405,13 +412,13 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
   <p v-if="cleanupDetails">{{ cleanupDetails }}</p>
   <el-button v-if="incompleteCleanup" :loading="cleanupBusy" @click="retryCleanup">重试产物清理</el-button>
  </el-alert>
- <form class="algorithm-filters" @submit.prevent="search()">
+ <form class="algorithm-filters workspace-panel" @submit.prevent="search()">
   <div class="algorithm-query-row">
    <el-input v-model="filters.query" aria-label="搜索算法" placeholder="搜索算法名称 / ID" :prefix-icon="Search" clearable/>
-   <el-button :aria-pressed="appliedFilters.training_state==='trainable'" class="algorithm-trainable-toggle" @click="toggleTrainable">仅看可训练</el-button>
+   <el-button :aria-pressed="appliedFilters.training_state==='trainable'" class="algorithm-trainable-toggle workspace-action-tertiary" @click="toggleTrainable">仅看可训练</el-button>
    <div class="algorithm-filter-actions">
     <el-button native-type="submit" :loading="reads.busy.algorithms" class="workspace-action-secondary">查询</el-button>
-    <el-button text @click="applyFilters({...defaults})">重置</el-button>
+    <el-button class="workspace-action-ghost" @click="applyFilters({...defaults})">重置</el-button>
    </div>
   </div>
   <div class="algorithm-filter-list">
@@ -424,7 +431,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
   <el-select v-model="filters.training_state" aria-label="训练状态" placement="top-start" :fallback-placements="['bottom-start']">
    <el-option v-for="(label,value) in trainingLabels" :key="value" :label="value==='all'?'全部训练状态':label" :value="value"/>
   </el-select>
-  <el-button class="algorithm-advanced-trigger" text :icon="ArrowDown" :aria-expanded="additionalFiltersOpen"
+  <el-button class="algorithm-advanced-trigger workspace-action-ghost" :icon="ArrowDown" :aria-expanded="additionalFiltersOpen"
     aria-controls="algorithm-advanced-filters" @click="additionalFiltersOpen=!additionalFiltersOpen">更多筛选</el-button>
   </div>
   <div v-show="additionalFiltersOpen" id="algorithm-advanced-filters" class="algorithm-advanced-filters">
@@ -445,7 +452,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
    <el-tooltip content="卡片显示当前版本保存的 mAP50。指标可能来自训练 Val 或独立评测，不同基准不可直接比较。" placement="top-end">
     <el-button class="algorithm-metric-note" link :icon="InfoFilled">指标口径</el-button>
    </el-tooltip>
-   <el-button class="algorithm-results-refresh" text @click="load">刷新</el-button>
+   <el-button class="algorithm-results-refresh workspace-action-ghost" @click="load">刷新</el-button>
   </div>
  </div>
  <div v-if="unconfirmed"><el-alert title="保存结果尚未核验，请先核对，勿重复提交。" type="warning" :closable="false"/><p v-if="pending?.versionId">待核算法 {{ pending.algorithmId }} · 版本 {{ pending.versionId }}</p><p v-else-if="pending">{{ pending.algorithmId?'编辑或创建回执已记录，将读取该算法核对。':'创建回执未返回算法 ID，请从完整算法管理核对后填写对应 ID。' }}</p><el-input v-if="pending" v-model="checkId" aria-label="待核算法 ID" placeholder="待核算法 ID" :disabled="!!pending.algorithmId||checking"/><el-button v-if="pending" :loading="checking" :disabled="!(pending.algorithmId||checkId.trim())" @click="verifyPending">核对保存结果</el-button><el-alert v-if="pendingError" :title="pendingError" type="error" :closable="false"/></div>
@@ -453,7 +460,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
   :description="algorithms?'保留上次读取成功的算法列表。':''" type="error" :closable="false"/>
  <el-skeleton v-if="!algorithms&&reads.busy.algorithms" :rows="6" animated/>
  <div v-else class="algorithm-cards" :aria-busy="reads.busy.algorithms">
-  <article v-for="algorithm in displayedAlgorithms" :key="algorithm.id" class="algorithm-card" :class="{selected:selected===algorithm.id}">
+  <article v-for="algorithm in displayedAlgorithms" :key="algorithm.id" class="algorithm-card workspace-elevated-card" :class="{selected:selected===algorithm.id}">
    <div class="algorithm-card-overview" @click.self="toggle(algorithm.id)">
     <div class="algorithm-identity">
      <span class="algorithm-mark" :class="{'algorithm-mark-external':external(algorithm)}" aria-hidden="true">
@@ -473,24 +480,25 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
      <dl class="algorithm-metrics">
       <div><dt>当前版本</dt>
        <dd v-if="algorithm.current_version?.version_name||algorithm.current_version_id" :title="algorithm.current_version?.version_name||algorithm.current_version_id">{{algorithm.current_version?.version_name||algorithm.current_version_id}}</dd>
-       <dd v-else><el-tag :type="trainingTone(algorithm.training_status)" effect="plain" size="small">{{algorithmState(algorithm)}}</el-tag></dd>
-       <small v-if="algorithm.version_count!=null"><span>模型版本</span> {{algorithm.version_count}} 个</small>
-       <small v-if="(algorithm.current_version?.version_name||algorithm.current_version_id)&&algorithm.training_status">{{algorithmState(algorithm)}}</small>
+       <dd v-else class="algorithm-metric-status"><WorkspaceStatus :tone="algorithmTone(algorithm)" :label="algorithmState(algorithm)"/></dd>
+       <dd v-if="(algorithm.current_version?.version_name||algorithm.current_version_id)&&algorithm.training_status" class="algorithm-metric-status"><WorkspaceStatus :tone="algorithmTone(algorithm)" :label="algorithmState(algorithm)"/></dd>
+       <dd v-if="algorithm.version_count!=null" class="algorithm-metric-detail">模型版本 {{algorithm.version_count}} 个</dd>
       </div>
-      <div class="algorithm-score"><dt>当前版本 mAP50</dt><dd v-if="algorithm.map50_percent!=null">{{algorithm.map50_percent.toFixed(1)}}%</dd><dd v-else class="algorithm-metric-missing">暂无指标</dd></div>
-      <div><dt>成功训练</dt><dd v-if="algorithm.successful_training_count!=null">{{algorithm.successful_training_count}} 次</dd><dd v-else class="algorithm-metric-missing">未提供</dd></div>
+      <div><dt>当前版本 mAP50</dt><dd v-if="algorithm.map50_percent!=null" class="algorithm-metric-value">{{algorithm.map50_percent.toFixed(1)}}%</dd><dd v-else class="algorithm-metric-missing">暂无指标</dd></div>
+      <div><dt>成功训练</dt><dd v-if="algorithm.successful_training_count!=null" class="algorithm-metric-value">{{algorithm.successful_training_count}} <span>次</span></dd><dd v-else class="algorithm-metric-missing">未提供</dd></div>
       <div v-if="algorithm.latest_created_version?.version_name||algorithm.latest_created_version?.id"><dt>最新创建</dt><dd :title="algorithm.latest_created_version?.version_name||algorithm.latest_created_version?.id">{{algorithm.latest_created_version?.version_name||algorithm.latest_created_version?.id}}</dd></div>
      </dl>
     </div>
     <footer>
      <div class="algorithm-card-status">
-      <el-tag :type="algorithm.trainable?'success':'info'" effect="plain" :title="algorithm.trainability_message" size="small">{{ algorithm.trainable===true?'可训练':algorithm.trainable===false?'不可训练':'训练条件未提供' }}</el-tag>
+      <WorkspaceStatus :tone="algorithm.trainable===true?'ready':algorithm.trainable===false?'disabled':'unknown'"
+       :label="algorithm.trainable===true?'可训练':algorithm.trainable===false?'不可训练':'训练条件未提供'" :title="algorithm.trainability_message"/>
       <small v-if="algorithm.updated_at" class="algorithm-update">更新于 {{ dateLabel(algorithm.updated_at) }}</small>
      </div>
      <div class="algorithm-card-actions">
-     <el-button v-if="algorithm.trainable===true" type="primary" tag="a" :href="'/app/#/projects/'+encodeURIComponent(projectId)+'/training/create?algorithm='+encodeURIComponent(algorithm.id)">训练</el-button>
-     <el-button class="card-detail-button workspace-action-secondary" :aria-expanded="selected===algorithm.id" @click="toggle(algorithm.id)">{{ selected===algorithm.id?'收起详情':'详情与版本' }}</el-button>
-     <el-button link :icon="TrendCharts" @click="reportTarget=algorithm.id">算法报告</el-button>
+     <el-button v-if="algorithm.trainable===true" class="workspace-action-soft" tag="a" :href="'/app/#/projects/'+encodeURIComponent(projectId)+'/training/create?algorithm='+encodeURIComponent(algorithm.id)">训练</el-button>
+     <el-button class="card-detail-button workspace-action-tertiary" :aria-expanded="selected===algorithm.id" @click="toggle(algorithm.id)">{{ selected===algorithm.id?'收起详情':'详情与版本' }}</el-button>
+     <el-button class="workspace-action-ghost" :icon="TrendCharts" @click="reportTarget=algorithm.id">算法报告</el-button>
      <el-dropdown trigger="click">
       <el-button class="workspace-action-icon" :icon="MoreFilled" :aria-label="`更多操作：${algorithm.name}`" title="更多操作"/>
       <template #dropdown><el-dropdown-menu>
@@ -516,7 +524,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
     </details>
     <el-table :data="versions?.items||[]" row-key="id" v-loading="reads.busy.versions" empty-text="暂无版本">
      <el-table-column label="模型版本" min-width="165"><template #default="{row}"><strong>{{ row.version_name||row.id }}</strong><el-tag v-if="versions?.algorithm.current_version_id===row.id" type="info">当前版本</el-tag><el-tag v-if="latestCreated?.id===row.id" type="info" effect="plain">最新创建</el-tag><small class="version-id">{{ row.id }}</small></template></el-table-column>
-     <el-table-column label="训练状态" min-width="100"><template #default="{row}"><el-tag :type="trainingTone(row.training_status)" effect="plain">{{ stateLabel(row.training_status) }}</el-tag></template></el-table-column>
+     <el-table-column label="训练状态" min-width="100"><template #default="{row}"><WorkspaceStatus :tone="trainingTone(row.training_status)" :label="stateLabel(row.training_status)"/></template></el-table-column>
      <el-table-column prop="framework" label="框架" min-width="90"/>
      <el-table-column label="操作" min-width="265"><template #default="{row}">
       <div class="algorithm-version-actions">
@@ -602,89 +610,91 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
 <style scoped>
 .algorithm-library { padding-block-end:var(--ui-space-6); }
 .algorithm-library-heading {
-  display:flex;align-items:flex-end;justify-content:space-between;gap:var(--ui-space-4);
-  margin-block-end:var(--ui-space-4);padding-block:var(--ui-space-1) var(--ui-space-3);
-  border-block-end:1px solid var(--ui-border);
+  display:flex;align-items:center;justify-content:space-between;gap:var(--ui-space-3);
+  margin-block-end:var(--ui-space-4);
 }
-.algorithm-library-heading h2 {margin:0;font-size:24px;font-weight:760;letter-spacing:-.025em;line-height:1.25;}
-.algorithm-library-heading p {margin:6px 0 0;color:var(--ui-text-secondary);font-size:var(--ui-font-small);}
+.algorithm-library-heading p {margin:0;color:var(--ui-text-secondary);font-size:var(--ui-font-body);}
 .algorithm-toolbar { display:flex;flex:none;flex-wrap:wrap;justify-content:flex-end;gap:var(--ui-space-2); }
 .algorithm-toolbar .el-button + .el-button { margin: 0; }
 .algorithm-filter-actions { display:flex; gap:var(--ui-space-2); }
 .algorithm-filter-actions .el-button + .el-button { margin: 0; }
 .algorithm-filter-actions .el-button:first-child { min-inline-size:72px; }
-.algorithm-filters { display:grid;gap:var(--ui-space-2);padding:var(--ui-space-3);margin-block-end:var(--ui-space-3);border-radius:var(--ui-radius-panel);box-shadow:var(--ui-shadow-panel); }
+.algorithm-filters {
+  display:grid;gap:var(--ui-space-2);padding:var(--ui-space-3) var(--ui-space-4);
+  margin-block-end:var(--ui-space-3);
+}
+.algorithm-filters :deep(.el-input__wrapper), .algorithm-filters :deep(.el-select__wrapper) { background:var(--ui-field-bg); }
+.algorithm-filters :deep(.el-input__wrapper.is-focus), .algorithm-filters :deep(.el-select__wrapper.is-focused) { background:var(--ui-surface); }
 .algorithm-query-row { display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:var(--ui-space-2);align-items:center; }
-.algorithm-trainable-toggle[aria-pressed=true] { color:var(--ui-primary-strong);border-color:var(--ui-control-hover-border);background:var(--ui-primary-soft); }
-.algorithm-filter-list { display:grid;grid-template-columns:repeat(4,minmax(0,1fr)) auto;gap:var(--ui-space-2);align-items:center;padding-block-start:var(--ui-space-2);border-block-start:1px solid var(--ui-border); }
+.algorithm-trainable-toggle[aria-pressed=true] { --action-ink:var(--ui-primary-strong);--action-bg:var(--ui-primary-soft); }
+.algorithm-filter-list { display:grid;grid-template-columns:repeat(4,minmax(0,1fr)) auto;gap:var(--ui-space-2);align-items:center; }
 .algorithm-query-row .el-input,.algorithm-filter-list :is(.el-select,.el-cascader),.algorithm-filter-list :deep(.el-cascader .el-input){width:100%;min-inline-size:0;}
-.algorithm-advanced-filters{display:flex;justify-content:flex-end;border-block-start:1px solid var(--ui-border);padding-block-start:var(--ui-space-2);}
+.algorithm-advanced-filters{display:flex;justify-content:flex-end;}
 .algorithm-advanced-filters .el-cascader{inline-size:min(100%,280px);}
 .algorithm-advanced-trigger[aria-expanded=true] :deep(.el-icon){rotate:180deg;}
 .algorithm-results-bar,.algorithm-result-tools{display:flex;align-items:center;gap:var(--ui-space-2);flex-wrap:wrap;}
 .algorithm-results-bar{justify-content:space-between;margin-block-end:var(--ui-space-2);}
 .algorithm-result-tools .el-select{inline-size:128px;}
 .algorithm-result-tools .el-button+.el-button{margin:0;}
-.algorithm-result-count{color:var(--ui-text-secondary);font-size:var(--ui-font-small);}
+.algorithm-result-count{color:var(--ui-text-secondary);font-size:var(--ui-font-secondary);}
 .algorithm-result-count strong{color:var(--ui-text);font-variant-numeric:tabular-nums;}
-.algorithm-filter-meta{gap:var(--ui-space-1) var(--ui-space-2);margin:0;}
-.algorithm-library .algorithm-cards { grid-template-columns:minmax(0,1fr);gap:10px; }
-.algorithm-card {
-  padding: 0;
-  overflow: hidden;
-  border-radius: var(--ui-radius-panel);
-  box-shadow: var(--ui-shadow-panel);
-  transition: border-color var(--ui-motion-fast) var(--ui-ease),box-shadow var(--ui-motion-fast) var(--ui-ease);
-}
-.algorithm-card:hover,.algorithm-card:focus-within {border-color:var(--ui-control-hover-border);box-shadow:0 5px 16px rgb(15 23 42 / 6%);}
+.algorithm-filter-meta{display:flex;align-items:center;flex-wrap:wrap;gap:var(--ui-space-1) var(--ui-space-2);}
+.algorithm-cards { display:grid;grid-template-columns:minmax(0,1fr);gap:var(--ui-space-3); }
+.algorithm-card { min-inline-size:0; }
 .algorithm-card.selected { border-color: var(--el-color-primary-light-7); }
-.algorithm-card.selected .algorithm-card-overview { box-shadow: inset 3px 0 var(--ui-primary); }
+.algorithm-card.selected .algorithm-card-overview {
+  box-shadow: inset 2px 0 var(--ui-primary);
+  border-start-start-radius:inherit;
+}
 .algorithm-metric-note { color:var(--workspace-muted); }
 
 .algorithm-card-overview {
   display: grid;
-  grid-template-columns:minmax(215px,1fr) minmax(264px,1.12fr) minmax(264px,auto);
+  grid-template-columns:minmax(180px,1fr) minmax(260px,1.08fr) minmax(278px,auto);
   align-items: center;
-  gap: var(--ui-space-4);
-  padding:14px var(--ui-space-4);
+  gap:clamp(16px,2.2vw,30px);
+  min-block-size:104px;
+  padding:var(--ui-space-4);
 }
 .algorithm-identity { min-width: 0; display: flex; align-items: start; gap: 10px; }
 .algorithm-copy { min-width: 0; }
-.algorithm-mark { display:grid;place-items:center;flex:0 0 41px;height:41px;border:1px solid var(--ui-border);border-radius:var(--ui-radius-panel);background:var(--ui-primary-soft);color:var(--ui-primary-strong);font-size:17px;font-weight:800; }
+.algorithm-mark { display:grid;place-items:center;flex:0 0 40px;height:40px;border-radius:var(--ui-radius-control);background:var(--ui-primary-soft);color:var(--ui-primary-strong);font-size:var(--ui-font-card);font-weight:600; }
 .algorithm-mark-external{background:var(--ui-surface-muted);}
 .algorithm-card-remark { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.algorithm-update { color: var(--ui-text-secondary); font-size: 11px; }
+.algorithm-update { color:var(--ui-text-meta);font-size:var(--ui-font-small);font-variant-numeric:tabular-nums; }
 .algorithm-form-columns { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: var(--ui-space-3); }
 .required-marker { color: var(--ui-danger); }
 .version-related { margin-top: 14px; border: 1px solid var(--ui-border); border-radius: var(--ui-radius-panel); padding: var(--ui-space-3); }
 .version-related h3 { margin: 0 0 6px; font-size: 14px; }
 .version-related a { margin-right: 12px; color: var(--ui-primary-strong); }
-.algorithm-card h2 { margin:0 0 5px;overflow-wrap:anywhere;font-weight:750;line-height:1.3; }
-.title-button { color:var(--ui-text);font-weight:inherit; }
+.algorithm-card h2 { margin:0 0 5px;overflow-wrap:anywhere;font-size:var(--ui-font-card);font-weight:600;line-height:1.35; }
+.title-button { border:0;background:none;padding:0;color:var(--ui-text);font:inherit;cursor:pointer;text-align:start; }
 .title-button:hover { color: var(--ui-primary); }
-.algorithm-identity-meta{display:flex;flex-wrap:wrap;gap:2px 7px;color:var(--ui-text-secondary);font-size:11px;}
+.algorithm-identity-meta{display:flex;flex-wrap:wrap;gap:2px 7px;color:var(--ui-text-meta);font-size:var(--ui-font-small);}
 .algorithm-identity-meta span+span::before{display:inline-block;content:"";inline-size:3px;block-size:3px;border-radius:50%;background:currentColor;margin-inline-end:7px;vertical-align:middle;}
-.algorithm-meta, .algorithm-blocked { margin: 6px 0 0; font-size: 12px; color: var(--ui-text-secondary); }
+.algorithm-meta, .algorithm-blocked { margin:6px 0 0;font-size:var(--ui-font-secondary);color:var(--ui-text-secondary); }
+.algorithm-remark, .algorithm-blocked { white-space:pre-wrap;overflow-wrap:anywhere; }
 .algorithm-blocked { color: var(--ui-warning); }
 .algorithm-summary { min-width:0; }
-.algorithm-card .algorithm-metrics { display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,85px),1fr));gap:10px 0;margin:0;padding:3px 0; }
-.algorithm-card .algorithm-metrics > div { display:grid;align-content:start;gap:3px;min-width:0;padding-inline:10px;border-inline-start:1px solid var(--ui-border); }
-.algorithm-metrics dt { white-space:normal; }
-.algorithm-metrics dd { font-size:14px;font-weight:var(--ui-weight-heading);font-variant-numeric:tabular-nums;overflow-wrap:anywhere;line-height:1.25; }
-.algorithm-metrics .algorithm-score dd:not(.algorithm-metric-missing) { color:var(--ui-primary-strong);font-size:17px; }
-.algorithm-metrics dd.algorithm-metric-missing,.algorithm-metrics small {color:var(--ui-text-secondary);font-size:11px;font-weight:500;}
+.algorithm-card .algorithm-metrics { display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,76px),1fr));gap:10px 12px;margin:0; }
+.algorithm-card .algorithm-metrics > div { display:grid;align-content:start;gap:4px;min-width:0; }
+.algorithm-metrics dt { color:var(--ui-text-meta);font-size:var(--ui-font-small);white-space:normal; }
+.algorithm-metrics dd { margin:0;font-size:var(--ui-font-secondary);font-weight:600;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;line-height:1.25; }
+.algorithm-metrics dd.algorithm-metric-value { font-size:var(--ui-font-metric); }
+.algorithm-metrics .algorithm-metric-value > span,.algorithm-metrics dd.algorithm-metric-missing,.algorithm-metrics dd.algorithm-metric-detail {
+  color:var(--ui-text-meta);font-size:var(--ui-font-small);font-weight:400;
+}
 .algorithm-version-actions > a { color: var(--ui-primary-strong); font-weight: 550; }
 .algorithm-card .version-panel > header { color: var(--workspace-ink); }
 .algorithm-card .version-panel :deep(.el-table) { border: 1px solid var(--workspace-line); border-radius: var(--ui-radius-control); }
 
 .algorithm-card footer {
-  display:grid;align-content:center;gap:6px;justify-content:stretch;
-  margin:0;padding:0 0 0 var(--ui-space-3);border:0;border-inline-start:1px solid var(--ui-border);
+  display:grid;align-content:center;gap:var(--ui-space-2);justify-content:stretch;
+  margin:0;padding:0;border:0;
 }
 .algorithm-card-status,.algorithm-card-actions{display:flex;align-items:center;flex-wrap:wrap;justify-content:flex-end;gap:5px;}
-.algorithm-card-actions{--workspace-action-height:var(--ui-action-compact-height);--workspace-action-inline:9px;}
-.algorithm-card-actions .el-button{font-size:12px;}
-.algorithm-card-actions .el-button.is-link{padding-inline:4px;color:var(--ui-text-secondary);}
+.algorithm-card-actions{--workspace-action-height:var(--ui-action-compact-height);--workspace-action-inline:8px;}
+.algorithm-card-actions .el-button{font-size:var(--ui-font-secondary);}
 .algorithm-card-actions .workspace-action-icon{padding-inline:0;}
 .algorithm-card footer .el-button { margin: 0; }
 .algorithm-card .version-panel {
@@ -698,14 +708,15 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
 .version-panel header span { margin-inline-end: 8px; }
 .algorithm-metadata { margin-block: 0 10px; color: var(--ui-text-secondary); font-size: 12px; }
 .algorithm-metadata summary { cursor: pointer; width: fit-content; }
-.algorithm-version-actions { gap: 3px 10px; }
+.algorithm-version-actions { display:flex;flex-wrap:wrap;align-items:center;gap:3px 10px; }
 .algorithm-version-actions :deep(.el-button + .el-button) { margin: 0; }
-.version-id { margin-top: 4px; }
+.algorithm-version-actions a:hover { text-decoration:underline; }
+.version-id { margin-top:4px;font-family:var(--ui-font-code); }
 .algorithm-library .pagination {justify-content:flex-end;margin-block:14px 0;}
 @media (min-width:761px) and (max-width:1150px) {
   .algorithm-filter-list{grid-template-columns:repeat(2,minmax(0,1fr)) auto;}
   .algorithm-card-overview{grid-template-columns:minmax(155px,1fr) minmax(0,1.1fr);}
-  .algorithm-card footer{grid-column:1/-1;border-inline-start:0;padding-inline-start:0;}
+  .algorithm-card footer{grid-column:1/-1;}
 }
 @media (max-width:760px) {
   .algorithm-library-heading{align-items:flex-start;flex-wrap:wrap;}
@@ -715,7 +726,6 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
   .algorithm-query-row .el-input{grid-column:1/-1;}
   .algorithm-query-row .algorithm-filter-actions{justify-content:flex-end;}
   .algorithm-card-overview { grid-template-columns: minmax(0, 1fr); }
-  .algorithm-card footer{border-inline-start:0;padding-inline-start:0;}
   .algorithm-card-status,.algorithm-card-actions{justify-content:flex-start;}
 }
 </style>

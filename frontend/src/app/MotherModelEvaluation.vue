@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import WorkspaceStatus, {type StatusTone} from '../components/WorkspaceStatus.vue';
 import {computed,onBeforeUnmount,onMounted,reactive,ref,shallowRef,watch} from 'vue';
 import {useRoute,useRouter} from 'vue-router';
 import {ElMessageBox} from 'element-plus';
@@ -27,6 +28,10 @@ const journalError=ref('');
 const statusLabels:Record<string,string>={
   creating:'正在登记',pending:'待执行',running:'运行中',succeeded:'已完成',failed:'失败',
   partial:'部分完成',partial_success:'部分完成',cancelling:'取消中',cancelled:'已取消',
+};
+const statusTones:Partial<Record<string,StatusTone>>={
+  creating:'pending',pending:'pending',running:'running',succeeded:'success',failed:'failed',
+  partial:'warning',partial_success:'warning',cancelling:'pending',cancelled:'disabled',
 };
 const active=(value:string)=>['creating','pending','running','cancelling'].includes(value);
 const stoppable=(value:string)=>['pending','running'].includes(value);
@@ -311,11 +316,11 @@ onBeforeUnmount(()=>{window.clearInterval(poll);controller.abort();clearImages()
     <el-button v-if="selectedBatch" link type="primary" @click="locationFor()">评测历史</el-button>
     <router-link v-else :to="{name:'quality-centre',params:{projectId}}">返回质量中心</router-link>
     <h2>{{ batch?.name||(selectedBatch?'评测批次':'评测历史') }}</h2>
-    <el-tag v-if="batch" effect="plain">{{ label(batch.status) }}</el-tag>
+    <WorkspaceStatus v-if="batch" :tone="statusTones[batch.status]||'unknown'" :label="label(batch.status)"/>
    </div>
    <div class="mme-actions">
-    <el-button v-if="selectedBatch" :loading="reads.busy.batch" @click="loadBatch">刷新批次</el-button>
-    <el-button v-else :loading="reads.busy.history" @click="loadHistory()">刷新历史</el-button>
+    <el-button v-if="selectedBatch" class="workspace-action-ghost" :loading="reads.busy.batch" @click="loadBatch">刷新批次</el-button>
+    <el-button v-else class="workspace-action-ghost" :loading="reads.busy.history" @click="loadHistory()">刷新历史</el-button>
     <el-button v-if="batch?.runs.some(row=>stoppable(row.status))" type="danger" plain :disabled="busy" @click="cancel()">取消批次</el-button>
     <el-button v-if="!selectedBatch" type="primary" :disabled="!!pending||!!journalError" @click="openCreation">新建评测</el-button>
    </div>

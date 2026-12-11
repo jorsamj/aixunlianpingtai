@@ -10,7 +10,7 @@
 | 已完成批次 / 在研 | VUE-SHELL-VISUAL 公共框架及代表性评测页完成隔离视觉验收。VUE-MASS-02-CLOSE 进行中，母模型评测、BM1688 恢复、扫描账号隔离、精确历史 Train 与高级标签已有实施证据 |
 | 最近 CI | `fdc40ef5` 推送后首次查询，Frontend Runtime Stabilization 排队，登录的 Chrome Job 通过、登录合同失败。原校验禁止在登录脚本中使用浏览器存储。后续用不落盘的同源消息替代，定向合同已本地通过，新 SHA 另核。[前端 Run](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48699081548) · [登录合同 Job](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48699081356/job/149693775630) |
 | 业务与视觉阻断 | 独立 SPA 仍有 Legacy 兼容入口。公共框架已取得 Legacy/SPA 同条件基准，全站三端逐动作回执及验收仍待补 |
-| 下一批 | P0 完成算法库重做及定向验收后，沿用已确认的控件规则推进母模型管理、训练、素材和专业工作台。CLOSE 剩余的 ZIP/视频、正式标注与 AI、转换交付和真实评测持续实施 |
+| 下一批 | P0-VISUAL-POLISH-02 算法库及公共样式已有隔离截图和代表页面回归。按用户最新范围继续 VUE-ASSET-WORKSPACE-01，优先图库和素材详情的前端交互 |
 | 已确认延期 | MLIR 单独续转。母模型评测正式 GT 写入、人工复核、生成指标报告和重试保持现行关闭，历史指标报告保留只读入口 |
 | 待裁决 | 正式默认入口切换、生产发布与现场验证单独授权 |
 
@@ -87,7 +87,7 @@ SPA 路由基于 `frontend/src/app/main.ts`，表内省略 `/app/#/projects/:pro
 |---|---|---|---|---|
 | G01 · 登录、项目、应用框架 → `/login`、`/app/` | 框架同数据对照。登录页待核 | 品牌、侧栏、顶栏、版本、项目选择器。登录控件待核 | 16 个路由目标、键盘、深链、项目切换、401；三桌面及 390px。登录细节及实际缩放待核 | 框架 UI/UX 和视觉已定向核验，`f3dc4db9`；会话 `e1656621` |
 | G02 · 总览、质量中心 → `/overview`、`/quality` | 待核 | 指标图和钻取待核 | 待核 | 已有页面，视觉待核 |
-| G03 · 算法库 → `/algorithms` | P0 重做页面头、角色分组、指标与操作区，上一版被用户判定不合格 | 主次操作、搜索与筛选、下拉与弹窗按 P0 重新核验 | 真实查询、组合筛选、空项、长文本、10 条分页、三档桌面与等效窄视口 | 技术及视觉证据见 P0 本条引入提交；最终验收以此轮证据为准 |
+| G03 · 算法库 → `/algorithms` | 2026-12-11 的上一版由用户判定视觉不合格。二次整改压低边框、分组、字体与动作强调 | 按钮、可训练与训练状态、筛选、浮层、折叠侧栏已复核 | 真实隔离查询与三档桌面，失败状态单独标记为替身 | LOCALLY_VERIFIED，用户复验与全站验收待补 |
 | G04 · 训练资源、母模型管理 → `/nodes/environments` | 资产页分离搜索及动作，详情单轨收缩 | 资格、安全、长类别及摘要在真实详情核验 | 390px 冷开及桌面缩窄均定向通过；窄屏表格保留内部横滚，安装仍待现场 | PARTIAL，见资产与训练创建批 |
 | G05 · 质量中心母模型评测 → `/quality/mother-model-evaluations` | 队列、暗色画布、运行对照四尺寸已审 | 分页、缩放、全屏、历史报告及脱敏技术细节 | 同图、跨页、缩放、零检测与窄屏；错误和长内容扩展待核 | UI/UX 定向、视觉已审。浏览器替身，真实 Worker FIELD_PENDING，`f3dc4db9` |
 | G06 · 数据集 → `/materials` | 图库文件名、来源折叠、滚动中的选择栏已调整 | 实图、网格/列表、详情返回与人工标注入口已定向复核 | 三档桌面与 390px 的真实隔离项目截图；治理弹层及全量操作待核 | PARTIAL |
@@ -126,7 +126,15 @@ SPA 路由基于 `frontend/src/app/main.ts`，表内省略 `/app/#/projects/:pro
 
 `vue-algorithm-library-visual.spec.mjs` 与 `vue-shell-visual.spec.mjs` 使用真实隔离 FastAPI 与 Chrome，两项通过。取证覆盖 1366×768、1440×900、1920×1080，以及标注为等效 125%／150% 的 CSS 视口。三条正式隔离记录用于同条件视觉对照，随后使用 12 条记录验证分页。覆盖正常、Hover、键盘焦点、组合搜索、下拉无结果、弹窗、详情、更多和 Legacy 管理入口。新的下拉浮层在所验桌面视口不盖住第一张算法卡片的名称。主模型检查了前后截图，最终版三张卡片均为 97px 且 Hover 不改高度。另有原生算法 CRUD 和服务端筛选/版本备注定向通过。证据包 `test-results/vue-algorithm-p0-visual-evidence.zip` 保存全部状态。本条引入提交为 P0 实现。现有 `Frontend Runtime Stabilization` 的 `p1z-workbench-{SHA}` Artifact 定义收录框架和算法库运行证据。
 
-下一批推广先核证素材图库及公共池、正式标注和 AI 三栏。C01–C36 全量状态、真实浏览器 125%/150% 缩放、全部弹层及其他页面仍按清册推进。
+该版 2026-12-11 1366×768 截图由用户判定视觉不合格，作为二次整改的对照记录。
+
+#### P0-VISUAL-POLISH-02 算法库与公共控件
+
+算法库保留 Shell 的单一 H1。卡片使用身份、指标及操作三个区块，区块间靠留白和列对齐。默认 L2，Hover 边界由 #E8ECF2 变为 #B9CDEA、阴影加深且上移 2px，三档桌面均为 106px 卡片高度。减少动效时去除上移。L0 页面、L1 面板、L4 下拉、Popover、Dialog 和 Drawer 均有独立表面层次。
+
+按钮体系将新增映射为 Primary、完整管理和查询为 Secondary、训练为 Soft Primary、详情为 Tertiary、报告为 Ghost、更多为 Icon，危险操作保留 Danger。分裂按钮、加载、禁用和键盘焦点沿用 Element Plus。共享 Status 的八种语义都配可见文字和低饱和度底色，行业、来源及框架为普通元数据。母模型资产、评测与共享任务状态采用同一组件。设计参考 [Carbon 按钮](https://www.carbondesignsystem.com/building-blocks/core/components/button/guidelines)、[Carbon 状态](https://v10.carbondesignsystem.com/patterns/status-indicator-pattern/) 与 [Ant Design](https://github.com/ant-design/ant-design/blob/master/DESIGN.md)，保留 Legacy 品牌、壳和中性色。
+
+前端离线构建与 `vue-tsc` 通过。Chrome 的 `vue-algorithm-library-visual.spec.mjs` 连接真实隔离 FastAPI，1366×768、1440×900、1920×1080 截取默认、卡片与按钮 Hover、筛选、更多、侧栏折叠、分页及弹窗。可训练与尚未训练使用隔离记录，失败样式通过标明测试替身的只读响应独立取证。主模型查看了正常、浮层和失败图。证据包 `test-results/vue-algorithm-polish-02.zip`，SHA256 `135BDDE7FADB5B330CC36FF31BE87BDAEAD5A1C8F432536DA09EEC995349AF81`。另有母模型资产、评测、素材、人工标注入口、AI 审核、训练报告与训练任务的 6 项定向替身测试通过。真实 Worker、实际浏览器缩放及全部迁移页面逐项视觉仍待核验。该条目的引入提交为实现提交。
 
 #### VUE-DESIGN-03 母模型资产与训练创建
 

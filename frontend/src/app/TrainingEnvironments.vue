@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import WorkspaceStatus, {type StatusTone} from '../components/WorkspaceStatus.vue';
 import {computed,onBeforeUnmount,ref,shallowRef,useTemplateRef} from 'vue';
 import {ElMessageBox} from 'element-plus';
 import {browseError} from '../api/model-browse';
@@ -128,24 +129,26 @@ async function cancelInstallation(taskId?:string){
 }
 
 // Real mother-model validation states from the asset owner; nothing is guessed.
-const validationStates:Record<string,{label:string;tone:'success'|'warning'|'danger'|'info'}> = {
-  UNVERIFIED:{label:'待校验',tone:'info'},
-  CHECKING:{label:'校验中',tone:'warning'},
+const validationStates:Partial<Record<string,{label:string;tone:StatusTone}>> = {
+  UNVERIFIED:{label:'待校验',tone:'pending'},
+  CHECKING:{label:'校验中',tone:'running'},
   VERIFIED:{label:'校验通过',tone:'success'},
-  INVALID:{label:'不兼容权重',tone:'danger'},
-  INCOMPATIBLE:{label:'任务类型不兼容',tone:'danger'},
+  INVALID:{label:'不兼容权重',tone:'failed'},
+  INCOMPATIBLE:{label:'任务类型不兼容',tone:'failed'},
   SANDBOX_UNAVAILABLE:{label:'校验环境不可用',tone:'warning'},
-  FAILED:{label:'校验失败',tone:'danger'},
+  FAILED:{label:'校验失败',tone:'failed'},
   INTERRUPTED:{label:'校验中断',tone:'warning'},
 };
-const validationState=(status?:string)=>validationStates[String(status||'')]??{label:status||'未提供',tone:'info' as const};
+const validationState=(status?:string)=>validationStates[String(status||'')]??{label:status||'未提供',tone:'unknown' as const};
 const sizeText=(value?:number)=>typeof value==='number'&&Number.isFinite(value)&&value>=0?`${(value/1048576).toFixed(1)} MB`:'未提供';
 const assetName=(asset:MotherAsset)=>asset.name||asset.file_name||asset.asset_id||'未命名资产';
 function publicState(asset:MotherAsset){
-  if(asset.algorithm_scope||asset.public_mother_code==='PUBLIC_ELIGIBILITY_SCOPED')return {label:'算法专属',tone:'info' as const};
-  if(asset.public_mother_eligible===true)return {label:'公共资格已确认',tone:'success' as const};
+  if(asset.algorithm_scope||asset.public_mother_code==='PUBLIC_ELIGIBILITY_SCOPED')return {label:'算法专属',tone:'disabled' as const};
+  if(asset.public_mother_eligible===true)return {label:'公共资格已确认',tone:'ready' as const};
   if(asset.public_mother_code==='PUBLIC_ELIGIBILITY_UNPROVEN')return {label:'公共资格待核验',tone:'warning' as const};
-  return {label:asset.public_mother_eligible===false?'未获公共资格':'公共资格未上报',tone:'info' as const};
+  return asset.public_mother_eligible===false
+    ? {label:'未获公共资格',tone:'disabled' as const}
+    : {label:'公共资格未上报',tone:'unknown' as const};
 }
 function assetSource(asset:MotherAsset){
   if(asset.algorithm_scope)return '算法专属上传';
@@ -325,7 +328,7 @@ loadAll();
 
   <el-tabs v-model="section" class="env-tabs">
   <el-tab-pane label="训练环境" name="environment">
-  <section class="env-card" aria-label="训练运行环境">
+  <section class="env-card workspace-panel" aria-label="训练运行环境">
    <header class="env-card-head">
     <h3>训练运行环境</h3>
     <el-button :loading="reads.busy.devices" @click="loadDevices">读取训练环境</el-button>
@@ -360,7 +363,7 @@ loadAll();
   </el-tab-pane>
 
   <el-tab-pane label="母模型资产" name="assets" lazy>
-  <section class="env-card asset-catalog" aria-label="母模型资产">
+  <section class="env-card workspace-panel asset-catalog" aria-label="母模型资产">
    <header class="env-card-head">
     <h3>母模型资产</h3>
     <div class="env-actions">
@@ -390,10 +393,10 @@ loadAll();
      </template>
     </el-table-column>
     <el-table-column label="安全校验" min-width="105">
-     <template #default="{row}"><el-tag :type="validationState(row.validation_status).tone" effect="plain" size="small">{{validationState(row.validation_status).label}}</el-tag></template>
+     <template #default="{row}"><WorkspaceStatus v-bind="validationState(row.validation_status)"/></template>
     </el-table-column>
     <el-table-column label="公共资格" min-width="135">
-     <template #default="{row}"><el-tag :type="publicState(row).tone" effect="plain" size="small">{{publicState(row).label}}</el-tag></template>
+     <template #default="{row}"><WorkspaceStatus v-bind="publicState(row)"/></template>
     </el-table-column>
     <el-table-column label="本机文件与环境" min-width="185">
      <template #default="{row}">{{localState(row)}}</template>
@@ -412,7 +415,7 @@ loadAll();
 
   <el-tab-pane label="节点与安装" name="nodes" lazy>
   <div class="env-node-panels">
-  <section class="env-card" aria-label="节点母模型清单">
+  <section class="env-card workspace-panel" aria-label="节点母模型清单">
    <header class="env-card-head"><h3>节点已发现母模型</h3><el-button size="small" :loading="reads.busy.inventory" @click="loadInventory">刷新</el-button></header>
    <p class="env-note">{{ distributionStatus }}。本机可用的母模型可直接用于本机训练。</p>
    <el-alert v-if="reads.errors.inventory" :title="reads.errors.inventory" type="error" :closable="false"/>
@@ -424,7 +427,7 @@ loadAll();
    </el-table>
   </section>
 
-  <section class="env-card" aria-label="母模型安装任务">
+  <section class="env-card workspace-panel" aria-label="母模型安装任务">
    <header class="env-card-head"><h3>母模型安装任务</h3><el-button size="small" :loading="reads.busy.installations" @click="loadInstallations(installCursors.at(-1)||'')">刷新</el-button></header>
    <p class="env-note">安装任务属于全局资源任务，不随项目切换；安装与取消都是显式人工动作，本页不会自动重试。</p>
    <div class="env-actions install-controls">
@@ -458,8 +461,8 @@ loadAll();
     <header class="asset-detail-head">
      <div class="asset-detail-identity"><h3>{{assetName(selectedAsset)}}</h3><code>{{selectedAsset.asset_id}}</code></div>
      <div class="asset-eligibility">
-      <div><small>安全校验</small><el-tag :type="validationState(selectedAsset.validation_status).tone" effect="plain">{{validationState(selectedAsset.validation_status).label}}</el-tag></div>
-      <div><small>公共资格</small><el-tag :type="publicState(selectedAsset).tone" effect="plain">{{publicState(selectedAsset).label}}</el-tag></div>
+      <div><small>安全校验</small><WorkspaceStatus v-bind="validationState(selectedAsset.validation_status)"/></div>
+      <div><small>公共资格</small><WorkspaceStatus v-bind="publicState(selectedAsset)"/></div>
      </div>
     </header>
     <dl class="env-facts">
@@ -550,7 +553,7 @@ loadAll();
 .env-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .env-actions :deep(.el-button+.el-button){margin-left:0}
 .env-pager{margin-top:8px}
-.env-card{background:var(--workspace-surface,#fff);border:1px solid var(--workspace-line,#e4e4e7);border-radius:var(--workspace-radius,8px);padding:16px;min-width:0}
+.env-card{padding:var(--ui-space-4);min-width:0}
 .env-card-head{display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:8px}
 .env-card-head h3{margin:0;font-size:16px}
 .env-note{margin:0 0 10px;font-size:12px;color:var(--workspace-muted,#52525b);overflow-wrap:anywhere}
