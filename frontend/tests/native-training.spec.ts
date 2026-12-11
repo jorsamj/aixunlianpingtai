@@ -1,7 +1,8 @@
 import {test,expect} from '@playwright/test';
 import {resolve} from 'node:path';
 import {uxSample} from './ux-sample-evidence';
-for (const variant of ['ordinary','frozen','mixed','negative-first','union-retry','fixed-zip','sel01b','transfer-preview-race','provider-scope','advanced-output-labels']) test('native training: '+variant,async({page})=>{
+for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','union-retry','fixed-zip','sel01b','transfer-preview-race','provider-scope','advanced-output-labels']) test('native training: '+variant,async({page},info)=>{
+ const overlay=variant==='overlay';
  const previewRace=variant==='transfer-preview-race';
  const providerScope=variant==='provider-scope';
  const advancedOutputs=variant==='advanced-output-labels';
@@ -25,6 +26,7 @@ for (const variant of ['ordinary','frozen','mixed','negative-first','union-retry
   const r=route.request(),url=new URL(r.url()),path=url.pathname,data=r.postDataJSON?.();
   const asset={id:'a',name:'原生训练算法',algorithm_type:'yolo_ultralytics',source_type:'local',versions:[]};
   if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,provider,user:{username:'测试'}}});
+  if(path==='/api/v62/projects/p/tasks')return route.fulfill({json:{ok:true,project_id:'p',items:[],next_cursor:null,filter_options:{}}});
   if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'}]});
   if(path.endsWith('/algorithms')){
    expect(url.searchParams.get('page_size')).toBe('20');
@@ -178,7 +180,19 @@ for (const variant of ['ordinary','frozen','mixed','negative-first','union-retry
   if(path==='/api/system/version')return route.fulfill({json:{version:'42.24.592'}});
   throw new Error('Unexpected API '+path);
  });
- await page.goto('/app/#/projects/p/training/create?algorithm=a');
+ const listURL='/app/#/projects/p/training/tasks?query=原列表';
+ const creation=page.getByRole('dialog',{name:'创建训练任务',exact:true});
+ if(overlay){
+  await page.setViewportSize({width:1440,height:900});
+  await page.goto(listURL);
+  await page.getByRole('button',{name:'新建训练'}).click();
+  await expect(creation).toBeVisible();
+  await expect(page).toHaveURL(/training\/tasks\?query=/);
+  await creation.getByRole('button',{name:/原生训练算法 a/}).click();
+  await expect(creation.locator('[aria-current=step]')).toHaveText('1 数据与模型');
+  await creation.getByRole('region',{name:'模型与训练资源'}).waitFor();
+  await page.screenshot({path:info.outputPath('vue-creation-data-1440x900.png'),animations:'disabled'});
+ }else await page.goto('/app/#/projects/p/training/create?algorithm=a');
  // Every variant must consult the authoritative resolution exactly as the page loads,
  // and a NO_HISTORY answer must not block the form with a warning.
  await expect.poll(()=>resolutionCalls).toBeGreaterThan(0);
@@ -493,7 +507,33 @@ for (const variant of ['ordinary','frozen','mixed','negative-first','union-retry
   await expect(editor).toBeHidden();
   await expect(page.getByRole('checkbox',{name:'smoke',exact:true})).toBeChecked();
  }
- await page.getByRole('button',{name:'核验并创建训练',exact:true}).click();expect(posts).toBe(0);await page.getByRole('button',{name:'确认核验并创建',exact:true}).click();await expect.poll(()=>posts).toBe(1);await expect(page.getByRole('button',{name:'核验并创建训练',exact:true})).toBeDisabled();expect(paths).not.toContain('/static/app.js');expect(paths).not.toContain('/static/main.mjs');
+ if(overlay){
+  await creation.getByRole('button',{name:'下一步'}).click();
+  await expect(creation.locator('[aria-current=step]')).toHaveText('2 训练方案');
+  await expect(creation.getByRole('button',{name:/选择训练素材/})).toBeHidden();
+  await page.screenshot({path:info.outputPath('vue-creation-plan-1440x900.png'),animations:'disabled'});
+  await creation.getByRole('button',{name:'上一步'}).click();
+  await expect(creation.getByText(/合并后 2 张/)).toBeVisible();
+  await creation.getByRole('button',{name:'下一步'}).click();
+  await creation.getByRole('button',{name:'下一步'}).click();
+  await expect(creation.locator('[aria-current=step]')).toHaveText('3 确认创建');
+  await expect(creation.getByRole('complementary',{name:'训练摘要'})).toContainText('2 张');
+  await page.setViewportSize({width:390,height:844});
+  await page.screenshot({path:info.outputPath('vue-creation-confirm-390x844.png'),animations:'disabled'});
+ }
+ await page.getByRole('button',{name:'核验并创建训练',exact:true}).click();
+ expect(posts).toBe(0);
+ await page.getByRole('button',{name:'确认核验并创建',exact:true}).click();
+ await expect.poll(()=>posts).toBe(1);
+ if(overlay){
+  await expect(creation.getByRole('button',{name:'查看训练任务'})).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(creation).toBeHidden();
+  await expect(page).toHaveURL(/training\/tasks\?query=/);
+  await page.reload();
+  await expect(creation).toBeHidden();
+ }else await expect(page.getByRole('button',{name:'核验并创建训练',exact:true})).toBeDisabled();
+ expect(paths).not.toContain('/static/app.js');expect(paths).not.toContain('/static/main.mjs');
  if(advancedOutputs)expect(compatibilityOutputLabels).toContainEqual(expectedOutputLabels);
 });
 

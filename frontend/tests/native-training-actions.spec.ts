@@ -64,6 +64,7 @@ test('training detail retains previous logs and distinguishes evidence from reco
  await expect(technicalEvidence).toBeHidden();
  await expect(drawer.getByRole('button',{name:'恢复结果校验',exact:true})).toHaveCount(0);
  await uxSample(page,'training-task-recovery-not-authorized');
+ await drawer.getByRole('tab',{name:'日志与诊断'}).click();
  await drawer.getByText('技术诊断',{exact:true}).click();
  await expect(technicalEvidence).toBeVisible();
  await expect(drawer.getByText('final validation exit 1',{exact:true})).toBeVisible();

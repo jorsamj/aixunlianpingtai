@@ -10,9 +10,26 @@
 | 已完成批次 / 在研 | VUE-SHELL-VISUAL 公共框架及代表性评测页完成隔离视觉验收。VUE-MASS-02-CLOSE 进行中，母模型评测、BM1688 恢复、扫描账号隔离、精确历史 Train 与高级标签已有实施证据 |
 | 最近 CI | `cceff697` 的 External Algorithm Publish Push、PR 均通过。导航 `fe198231` 首查前端 Push 排队、发布 PR 进行中。 [发布修复 Push](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48715813069) · [发布修复 PR](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48715823414) · [导航 Push](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48716676930) · [导航 PR](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48716683982) |
 | 业务与视觉阻断 | 独立 SPA 仍有 Legacy 兼容入口。公共框架已取得 Legacy/SPA 同条件基准，全站三端逐动作回执及验收仍待补 |
-| 下一批 | VUE-DESIGN-03B 已实施母模型详情与训练摘要。继续核验训练策略、输出映射、历史与初始化回执的跨屏组合，然后按 03C–03F 推进。 |
+| 下一批 | P0 训练任务回归 BATCH 03 核对活动曲线、资源、恢复和回执衔接，随后补做 Legacy/原生 Vue 视觉验收。 |
 | 已确认延期 | MLIR 单独续转。母模型评测正式 GT 写入、人工复核、生成指标报告和重试保持现行关闭，历史指标报告保留只读入口 |
 | 待裁决 | 正式默认入口切换、生产发布与现场验证单独授权 |
+
+### P0 训练任务交互回归 · BATCH 01/02
+
+基线为 `80ced0ba7d4987c915c847589c1ae00e92531a0a`，开工时本地、远端一致且工作区干净。以下证据针对训练任务正式入口。
+
+| 功能 | Legacy 结构与触发 | 基线 Vue 差异 | 本批处理 |
+|---|---|---|---|
+| 任务列表 | `training-task-visibility-runtime.js` 的 `trainingShellHtml`，专页、状态分组及批量栏 | 专页仍在，原生列表使用 v62 游标，分组筛选及部分批量动作仅在完整入口 | 保留独立页面、原生列表及完整入口；分组、算法、优先级与批量动作待继续核对 |
+| 新建训练 | `static/app.js` 的 `openTrainingCreateDialog429` 和 `setTrainingWorkbenchStep`，从列表打开三步弹窗 | 列表按钮跳到 `/training/create`，同时呈现全部表单 | 列表就地打开三步 Dialog，复用同一草稿与提交组件，保留历史深链 |
+| 任务详情 | `training-recovery-runtime.js` 的 `trainingRecoveryDetailModel` 及详情覆盖层 | URL 任务身份仍在，渲染为右侧 Drawer | 保留任务深链与 v62 请求，恢复覆盖式 Dialog 和四个标签 |
+| 训练曲线 | 详情的曲线标签读取带历史的任务快照 | Vue 只在独立报告展示图表 | 详情曲线标签复用 Vue 图表和报告读取；活动任务实时曲线继续核对 |
+| 日志 | 同一详情的「日志与诊断」标签，以任务 ID 读文本 | Drawer 中堆叠日志和技术诊断 | 恢复专属标签，保留日志刷新、上次成功结果和失败诊断 |
+| 训练报告 | `trainingReportCore425` 在单独的 `modal('训练报告')` 读取报告 | 列表与详情跳到报告路由 | 列表、详情均就地打开独立报告，关闭后恢复原上下文；其他入口及历史深链继续核对 |
+| 素材选择 | `openTrainMaterialPickerV3` 使用独立选择层，角色分开 | Vue 已有 `TrainingMaterials` 和独立弹窗 | 继续复用选择器、冻结和排除回执，将弹层挂载到正文并保留原角色 |
+| 失败恢复 | 覆盖层从恢复证据决定可否执行，按原任务回读 | Vue 已复用任务恢复 Owner，诊断在 Drawer 下方 | 保留授权、确认、Checkpoint 证据和原任务核验，切回对应标签 |
+
+本批 Chrome 定向用例 `native training: overlay`、`model initialization follows the current training task`、`native training tasks preserve cursor, detail identity and cancellation truth`、`training detail retains previous logs and distinguishes evidence from recovery permission` 共 4 项通过，使用隔离 HTTP 替身。类型检查与独立 SPA 构建通过。截图在 `test-results/training-architecture-batch02`，覆盖创建三步，第三步为 390×844。Legacy 同条件截图、活动任务曲线与完整批量操作尚待验收。
 
 ### VUE-UX-DESIGN-03 · CI 基线修复
 

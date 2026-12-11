@@ -12,6 +12,9 @@ import NativeEvaluation from './NativeEvaluation.vue';
 import {request} from './http';
 import {legacyUrl} from './navigation';
 
+const props=defineProps<{embedded?:boolean;jobId?:string}>();
+const emit=defineEmits<{changeJob:[id:string];close:[]}>();
+const localQuery=ref<Record<string,string|undefined>>({});
 const route=useRoute(),router=useRouter(),controller=new AbortController();
 onBeforeUnmount(()=>controller.abort());
 const projectId=String(route.params.projectId);
@@ -22,7 +25,8 @@ const report=ref<TrainingReport|null>(null),selection=ref<ReportSelection|null>(
 // facts the report already carries.
 const credibility=computed(()=>trainingMetricCredibility(report.value));
 const offset=ref(0),job=ref('');
-const query=(key:string)=>typeof route.query[key]==='string'?route.query[key] as string:'';
+const query=(key:string)=>props.embedded?(localQuery.value[key]||''):typeof route.query[key]==='string'?route.query[key] as string:'';
+const selectedJobId=computed(()=>props.jobId||String(route.params.jobId||''));
 const PANES=['overview','history','evaluation','samples','trace'] as const;
 function durationText(value:unknown){
  const seconds=Number(value);
@@ -51,7 +55,7 @@ type TraceDetail={scope:string;version:TraceVersion};
 const traceDetail=ref<TraceDetail|null>(null),traceFailure=ref<{scope:string;message:string}|null>(null),traceBusy=ref(false);
 let traceToken=0;
 const traceScope=computed(()=>canonical.value?canonical.value.algorithmId+'/'+canonical.value.versionId:'');
-const routeKey=computed(()=>[String(route.name),projectId,String(route.params.algorithmId??''),String(route.params.versionId??''),String(route.params.jobId??'')].join('|'));
+const routeKey=computed(()=>[String(route.name),projectId,String(route.params.algorithmId??''),String(route.params.versionId??''),selectedJobId.value].join('|'));
 const traceError=computed(()=>traceFailure.value&&traceFailure.value.scope===traceScope.value?traceFailure.value.message:'');
 const trace=computed(()=>traceDetail.value&&traceDetail.value.scope===traceScope.value?traceDetail.value:null);
 function resetTrace(){traceToken++;traceDetail.value=null;traceFailure.value=null;traceBusy.value=false}
@@ -107,6 +111,7 @@ const states:Record<string,string>={AVAILABLE:'报告已记录',PARTIAL:'仅有�
 const metricFields=[['Precision','precision'],['Recall','recall'],['mAP50','map50'],['mAP50-95','map50_95']] as const;
 
 function tab(name:string){
+   if(props.embedded){localQuery.value={...localQuery.value,tab:name};return;}
   void router.replace({query:{...route.query,tab:name==='overview'?undefined:name}});
 }
 function page(start:number){
@@ -148,12 +153,13 @@ function load(){
       }
     });
   }else{
-    selection.value={jobId:String(route.params.jobId),returnPage:'tasks'};
+    selection.value={jobId:selectedJobId.value,returnPage:'tasks'};
     job.value=selection.value.jobId;
     page(0);
   }
 }
 function openTask(){
+   if(props.embedded){if(job.value.trim())emit('changeJob',job.value.trim());return;}
   if(job.value.trim())void router.push({name:'training-report',params:{projectId,jobId:job.value.trim()},query:{back:query('back')||undefined}});
 }
 // Deep link into the evaluation samples of this same report, keeping the back target.
@@ -161,11 +167,12 @@ function openSamples(kind:'tp'|'fp'|'fn'){
   const current=canonical.value;
   if(!current)return;
   const search={tab:'evaluation',view:'samples',issue:kind,back:query('back')||undefined};
+   if(props.embedded){localQuery.value=search;return;}
   void router.push(route.name==='version-report'
     ?{name:'version-report',params:{projectId,algorithmId:current.algorithmId,versionId:current.versionId},query:search}
     :{name:'training-report',params:{projectId,jobId:selection.value?.jobId||String(route.params.jobId||'')},query:search});
 }
-watch(()=>route.path,load,{immediate:true});
+watch(()=>props.embedded?selectedJobId.value:route.path,load,{immediate:true});
 watch(routeKey,()=>{void nextTick(()=>root.value?.scrollIntoView({block:'start'}))},{flush:'post'});
 </script>
 
@@ -173,7 +180,8 @@ watch(routeKey,()=>{void nextTick(()=>root.value?.scrollIntoView({block:'start'}
   <section ref="root" class="native-report" aria-label="训练报告">
     <header class="report-heading">
       <div>
-        <router-link :to="back">返回来源</router-link>
+        <el-button v-if="embedded" link @click="emit('close')">返回来源</el-button>
+        <router-link v-else :to="back">返回来源</router-link>
         <h2>{{pane==='evaluation'?'独立评测':'训练报告'}}</h2>
         <p>项目 {{projectId}} · 任务 {{selection?.jobId||'未关联'}} · 算法 {{canonical?.algorithmId||'未关联'}} · 版本 {{canonical?.versionId||'未关联'}}</p>
       </div>

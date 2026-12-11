@@ -46,6 +46,7 @@ test('model initialization follows the current training task', async ({page}) =>
   const dialog=page.getByRole('dialog',{name:'任务详情'});
   const panel=dialog.getByRole('region',{name:'模型初始化回执',exact:true});
   await page.goto(entry+'verified');
+  await dialog.getByRole('tab',{name:'数据与配置'}).click();
   await expect(panel.getByText('已核验',{exact:true})).toBeVisible();
   await expect(panel.getByText(sourceSha,{exact:true})).toBeVisible();
   await panel.getByText('类别执行结果（2 类）',{exact:true}).click();
@@ -58,6 +59,7 @@ test('model initialization follows the current training task', async ({page}) =>
   await expect.poll(()=>queries.filter(id=>id==='verified').length).toBe(2);
 
   await page.goto(entry+'invalid');
+  await dialog.getByRole('tab',{name:'数据与配置'}).click();
   await expect(panel.getByText('证据缺失或未通过核验',{exact:true})).toBeVisible();
   await expect(panel.getByText('TRANSFER_RECEIPT_ATTEMPT_MISMATCH',{exact:false})).toBeVisible();
   await expect(panel.getByText(sourceSha,{exact:true})).toHaveCount(0);
@@ -65,6 +67,7 @@ test('model initialization follows the current training task', async ({page}) =>
   await uxSample(page,'training-initialization-unverified');
 
   await page.goto(entry+'history');
+  await dialog.getByRole('tab',{name:'数据与配置'}).click();
   await expect(panel.getByText('历史任务不适用',{exact:true})).toBeVisible();
   await expect(panel.getByText('冻结的初始化计划',{exact:true})).toHaveCount(0);
   await page.goto(entry+'prepare');
@@ -116,7 +119,8 @@ test('native training tasks preserve cursor, detail identity and cancellation tr
   await expect(drawer).toContainText('worker-1');
   await expect(drawer).toContainText('training:auto');
   await expect(drawer).toContainText('等待进程退出');
-  await expect(drawer).toContainText('checkpoint log');
+  await drawer.getByRole('tab',{name:'日志与诊断'}).click();
+  await expect(drawer.getByRole('region',{name:'训练日志'})).toContainText('checkpoint log');
   await expect(drawer.getByRole('link',{name:'前往停止任务'})).toHaveCount(0);
   await expect(drawer.getByRole('link',{name:'完整任务操作与恢复'})).toHaveAttribute('href', /action=task-detail.*query=train.*cursor=next.*task_id=t/);
   await page.reload();
@@ -383,8 +387,9 @@ test('training task overview presents authoritative state at common viewports', 
       }
       if(scenario.status==='SUCCEEDED') {
         await expect(overview.getByRole('link',{name:'查看版本'})).toBeVisible();
-        await expect(overview.getByRole('link',{name:'训练报告'})).toBeVisible();
+        await expect(overview.getByRole('button',{name:'训练报告'})).toBeVisible();
       }
+      await drawer.getByRole('tab',{name:'日志与诊断'}).click();
       await expect(drawer.locator('summary').filter({hasText:'技术诊断'})).toBeVisible();
       if(viewport.width===1280) await uxSample(page,`training-task-${scenario.status.toLowerCase()}`);
     }

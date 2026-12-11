@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import {computed,ref,watch,onBeforeUnmount} from 'vue';
+import {computed,defineAsyncComponent,ref,watch,onBeforeUnmount} from 'vue';
 import {Refresh} from '@element-plus/icons-vue';
-import {RouterLink,useRoute,useRouter} from 'vue-router';
+import {useRoute,useRouter} from 'vue-router';
 import {request,requestText} from './http';
 import {legacyUrl} from './navigation';
 import {trainingReaderApi,type ModelInitializationEvidence,type TrainingTask,type TaskPage} from '../api/training-reader';
@@ -16,6 +16,16 @@ import {useWorkspace} from './main';
 import {trainingDisplayStatus} from '../../../static/modules/task-runtime-truth.js';
 const route=useRoute(),router=useRouter(),projectId=String(route.params.projectId),controller=new AbortController();
 const reads=useReadScope(controller),api=trainingReaderApi({projectId,get:request,memory:{}});
+const TrainingCreate=defineAsyncComponent(()=>import('./TrainingCreate.vue'));
+const NativeTrainingReport=defineAsyncComponent(()=>import('./NativeTrainingReport.vue'));
+const NativeReportCharts=defineAsyncComponent(()=>import('./NativeReportCharts.vue'));
+const creating=ref(false);
+const createAlgorithm=ref('');
+const reportJobId=ref('');
+const detailTab=ref('curves');
+const detailHistory=ref<Record<string,unknown>[]>([]);
+const detailBest=ref<Record<string,string|number|boolean|null|undefined>>({});
+const clipboardNotice=ref('');
 const page = ref<TaskPage | null>(null);
 const task = ref<TrainingTask | null>(null);
 const log = ref('');
@@ -61,8 +71,28 @@ function open(id:string) {
 function close() {
   if (param('task')) open('');
 }
-function reportLink(row:TrainingTask) {
-  return {name:'training-report',params:{projectId,jobId:row.report_job_id||row.task_id},query:{back:route.fullPath}};
+function openReport(row:TrainingTask) {
+  reportJobId.value=row.report_job_id||row.task_id;
+}
+function viewCreatedTask(id:string){
+  creating.value=false;
+  open(id);
+}
+function showDetailTab(name:string,section?:HTMLElement){
+  detailTab.value=name;
+  if(section)requestAnimationFrame(()=>section.scrollIntoView({block:'nearest'}));
+}
+function loadCurves(row:TrainingTask){
+  void reads.run('curves',signal=>api.report({jobId:row.report_job_id||row.task_id,returnPage:'tasks'},signal),result=>{
+    if(param('task')!==row.task_id)return;
+    detailHistory.value=result.history||[];
+    detailBest.value=result.best_metrics||{};
+  });
+}
+async function copyTaskId(id:string){
+  try { await navigator.clipboard.writeText(id); }
+  catch { if(param('task')===id)clipboardNotice.value='复制失败，可手动选中任务 ID。';return; }
+  if(param('task')===id)clipboardNotice.value='已复制任务 ID';
 }
 function bridge(action = '', id = '') {
   const base = legacyUrl(projectId,'训练任务','','',action);
@@ -82,6 +112,10 @@ function loadInitialization(id:string) {
 async function loadDetail() {
   const id = param('task');
   reads.cancel('detail');
+  reads.cancel('curves');
+  detailHistory.value=[];
+  detailBest.value={};
+  clipboardNotice.value='';
   reads.cancel('log');
   reads.cancel('recovery');
   reads.cancel('initialization');
@@ -103,6 +137,7 @@ async function loadDetail() {
       else startStatusPolling(id);
     }
     if (value.kind === 'TRAINING') {
+      if(detailTab.value==='curves')loadCurves(value);
       loadLog(value.task_id);
       void loadRecovery(value.task_id,epoch);
       void loadInitialization(value.task_id);
@@ -411,7 +446,8 @@ watch(()=>[param('query'),param('status'),param('kind'),param('cursor')].join('\
   page.value = null;
   void loadList();
 },{immediate:true});
-watch(()=>param('task'),loadDetail,{immediate:true});
+watch(()=>param('task'),()=>{detailTab.value='curves';void loadDetail()},{immediate:true});
+watch(detailTab,tab=>{if(tab==='curves'&&task.value?.kind==='TRAINING'&&!reads.busy.curves&&!detailHistory.value.length)loadCurves(task.value)});
 function prev() {
   const cursor = previousCursors.get(param('cursor')) || param('previous');
   navigate({...listParams(),cursor,previous:previousCursors.get(cursor)||''});
@@ -578,7 +614,7 @@ async function deleteTask(){
 </script>
 <template><section class="training-tasks"><header>
   <div class="task-page-actions">
-    <el-button type="primary" :tag="RouterLink" :to="{name:'training-create',params:{projectId}}">新建训练</el-button>
+    <el-button type="primary" @click="createAlgorithm='';creating=true">新建训练</el-button>
     <el-button tag="a" class="workspace-action-ghost" :href="bridge('')">完整训练任务工作台</el-button>
   </div>
 </header>
@@ -592,12 +628,18 @@ async function deleteTask(){
     <div class="task-row-actions">
       <el-button link type="primary" @click="open(row.task_id)">详情</el-button>
       <OverflowActionMenu v-if="row.kind==='TRAINING'" :label="`更多任务操作：${row.task_id}`">
-        <el-dropdown-item @click="router.push(reportLink(row))">训练报告</el-dropdown-item>
+        <el-dropdown-item @click="openReport(row)">训练报告</el-dropdown-item>
       </OverflowActionMenu>
     </div>
   </template>
 </el-table-column></el-table><footer><span>本页 {{page?.items.length||0}} 条</span><el-button :disabled="!param('cursor')" @click="prev">上一页</el-button><el-button :disabled="!page?.next_cursor" @click="next">下一页</el-button></footer>
-<el-drawer :model-value="!!param('task')" title="任务详情" size="min(680px,100vw)" @close="close">
+<el-dialog v-model="creating" append-to-body destroy-on-close class="training-workflow-dialog"
+  title="创建训练任务" width="min(1160px, calc(100vw - 24px))" align-center :close-on-click-modal="false">
+  <TrainingCreate :key="createAlgorithm" embedded :algorithm="createAlgorithm"
+    @algorithm="createAlgorithm=$event" @created="loadList" @view-task="viewCreatedTask"/>
+</el-dialog>
+<el-dialog :model-value="!!param('task')" append-to-body destroy-on-close class="training-workflow-dialog"
+  title="任务详情" width="min(1000px, calc(100vw - 24px))" align-center :close-on-click-modal="false" @close="close">
   <el-skeleton v-if="reads.busy.detail" :rows="8" animated/>
   <el-alert v-else-if="reads.errors.detail" :title="reads.errors.detail" type="error" :closable="false"/>
   <div v-else-if="task" class="task-detail">
@@ -643,38 +685,68 @@ async function deleteTask(){
       <p v-if="recoveryEligibility" class="recovery-eligibility" role="status"><strong>恢复资格</strong><span>{{recoveryEligibility}}</span></p>
       <div class="detail-actions"><el-button v-if="canPause" size="small" :loading="lifecycleBusy==='pause'" :disabled="!!lifecycleBusy" @click="lifecycleAction('pause')">暂停训练</el-button> <el-button v-if="canResume" size="small" :loading="lifecycleBusy==='resume'" :disabled="!!lifecycleBusy" @click="lifecycleAction('resume')">继续训练</el-button> <el-button v-if="canPromote" size="small" :loading="lifecycleBusy==='promote'" :disabled="!!lifecycleBusy" @click="lifecycleAction('promote')">插队（排到最前）</el-button> <el-button v-if="canStop(task)" type="danger" plain size="small" :loading="stopBusy" :disabled="stopPending" @click="stopTask()">{{ stopPending ? '停止待核验' : '停止任务' }}</el-button> <el-button v-if="canDeleteRecord" type="danger" text size="small" :loading="lifecycleBusy==='delete'" :disabled="!!lifecycleBusy" @click="deleteTask()">删除任务记录</el-button> <el-button v-if="recoverable" type="primary" plain size="small" :loading="recoveryBusy" @click="recoverResult()">恢复结果校验</el-button> <el-button v-if="task.kind==='TRAINING'&&(recoveryPendingTaskId===task.task_id||(recovery&&!recoverable))" size="small" @click="verifyRecovery()">核验恢复状态</el-button><el-button v-if="stopPending" size="small" @click="loadDetail">核验停止状态</el-button></div>
       <div class="detail-toolbar">
-        <router-link v-if="task.kind==='TRAINING'" :to="reportLink(task)">训练报告</router-link>
+        <el-button v-if="task.kind==='TRAINING'" link @click="openReport(task)">训练报告</el-button>
+        <el-button link @click="copyTaskId(task.task_id)">复制任务 ID</el-button>
+        <span v-if="clipboardNotice" role="status">{{clipboardNotice}}</span>
         <el-button link @click="loadDetail">刷新详情</el-button>
-        <el-button v-if="task.kind==='TRAINING'" link @click="taskLog?.scrollIntoView()">训练日志</el-button>
-        <el-button v-if="task.kind==='TRAINING'" link @click="initializationSection?.scrollIntoView()">模型初始化回执</el-button>
+        <el-button v-if="task.kind==='TRAINING'" link @click="showDetailTab('diagnostics',taskLog)">训练日志</el-button>
+        <el-button v-if="task.kind==='TRAINING'" link @click="showDetailTab('data',initializationSection)">模型初始化回执</el-button>
       </div>
     </section>
-    <section v-if="task.kind==='TRAINING'" ref="taskLog" class="diagnostic-section" aria-label="训练日志"><div class="detail-section-heading"><h3>训练日志</h3><el-button @click="loadLog(task.task_id)">刷新日志</el-button></div><p v-if="reads.busy.log" role="status">正在加载日志<span v-if="log">，以下为上次读取内容</span></p><p v-else-if="reads.errors.log" role="alert">{{reads.errors.log}}<span v-if="log">；以下为上次读取内容</span></p><pre v-if="log" tabindex="0" aria-label="训练日志">{{log}}</pre><p v-else-if="!reads.busy.log&&!reads.errors.log">暂无日志</p></section>
-    <section v-if="task.kind==='TRAINING'" ref="initializationSection" class="diagnostic-section" aria-label="模型初始化回执">
-      <TrainingInitializationReceipt :key="task.task_id" :evidence="initialization"
-        :loading="!!reads.busy.initialization" :error="reads.errors.initialization||''"
-        @refresh="loadInitialization(task.task_id)"/>
-    </section>
+    <el-tabs v-if="task.kind==='TRAINING'" v-model="detailTab" aria-label="训练详情视图">
+      <el-tab-pane label="训练曲线" name="curves" lazy>
+        <el-skeleton v-if="reads.busy.curves" :rows="4" animated/>
+        <el-alert v-else-if="reads.errors.curves" :title="reads.errors.curves" type="error" :closable="false"/>
+        <template v-else>
+          <ReadOnlyFacts v-if="Object.keys(detailBest).length" :fields="Object.entries(detailBest)"/>
+          <NativeReportCharts :history="detailHistory"/>
+        </template>
+      </el-tab-pane>
+      <el-tab-pane label="训练资源" name="resources" lazy>
+        <ReadOnlyFacts :fields="[['Worker',task.worker_id],['资源',task.resource_key],['等待原因',task.resource_wait_reason],...Object.entries(task.execution||{})]"/>
+      </el-tab-pane>
+      <el-tab-pane label="数据与配置" name="data">
+        <section ref="initializationSection" class="diagnostic-section" aria-label="模型初始化回执">
+          <TrainingInitializationReceipt :key="task.task_id" :evidence="initialization"
+            :loading="!!reads.busy.initialization" :error="reads.errors.initialization||''"
+            @refresh="loadInitialization(task.task_id)"/>
+        </section>
+        <h3>实际执行配置</h3><ReadOnlyFacts :fields="Object.entries(task.configuration||{})"/>
+        <h3>请求的执行配置</h3><ReadOnlyFacts :fields="Object.entries(task.requested_execution||{})"/>
+      </el-tab-pane>
+      <el-tab-pane label="日志与诊断" name="diagnostics">
+    <section ref="taskLog" class="diagnostic-section" aria-label="训练日志"><div class="detail-section-heading"><h3>训练日志</h3><el-button @click="loadLog(task.task_id)">刷新日志</el-button></div><p v-if="reads.busy.log" role="status">正在加载日志<span v-if="log">，以下为上次读取内容</span></p><p v-else-if="reads.errors.log" role="alert">{{reads.errors.log}}<span v-if="log">；以下为上次读取内容</span></p><pre v-if="log" tabindex="0" aria-label="训练日志">{{log}}</pre><p v-else-if="!reads.busy.log&&!reads.errors.log">暂无日志</p></section>
+
     <details class="detail-config">
       <summary>技术诊断</summary>
       <ReadOnlyFacts v-if="task.error||recovery?.primary_error_code||recovery?.failure_reason" :fields="[
         ['错误码',recovery?.primary_error_code||failureDiagnosis?.code],['任务原始错误',task.error],['恢复服务诊断',recovery?.failure_reason]
       ]"/>
       <ReadOnlyFacts :fields="[['任务 ID',task.task_id],['类型',task.kind],['状态',`${labels[task.status]||task.status} (${task.status})`],['持久状态',task.persisted_status],['进度（%）',task.progress_percent],['阶段',task.phase],['算法',task.algorithm_name||task.algorithm_id],['版本',task.version_id],['创建',task.created_at],['开始',task.started_at],['结束',task.finished_at],['耗时',elapsed(task)+'（'+elapsedHint(task)+'）'],['预计剩余',eta(task)],['Worker',task.worker_id],['资源',task.resource_key],['等待原因',task.resource_wait_reason],...Object.entries(task.execution||{})]"/>
-      <h3>实际执行配置</h3><ReadOnlyFacts :fields="Object.entries(task.configuration||{})"/>
-      <h3>请求的执行配置</h3><ReadOnlyFacts :fields="Object.entries(task.requested_execution||{})"/>
       <p v-if="recovery">恢复证据：{{ recovery.available ? (recovery.recoverable ? '证据可用，服务端标记可恢复' : '证据可用，服务端未标记可恢复') : '证据不可用' }}{{ recovery.task_status ? ' · 任务状态 ' + recovery.task_status : '' }}{{ recovery.failure_stage ? ' · 阶段 ' + recovery.failure_stage : '' }}</p>
     </details>
+      </el-tab-pane>
+    </el-tabs>
     <div class="detail-toolbar">
       <el-button v-if="task.related_task_id" link type="primary" @click="open(task.related_task_id!)">{{task.related_task_id}}</el-button>
       <a v-if="task.kind==='TRAINING'" :href="bridge('task-detail',task.task_id)">完整任务操作与恢复</a>
       <a v-if="canStop(task)" :href="bridge('task-stop',task.task_id)">前往停止任务</a>
     </div>
   </div>
-</el-drawer>
+</el-dialog>
+<el-dialog :model-value="!!reportJobId" append-to-body destroy-on-close class="training-workflow-dialog"
+  title="训练报告" width="min(1160px, calc(100vw - 24px))" align-center :close-on-click-modal="false" @close="reportJobId=''">
+  <NativeTrainingReport v-if="reportJobId" :key="reportJobId" embedded :job-id="reportJobId"
+    @change-job="reportJobId=$event" @close="reportJobId=''"/>
+</el-dialog>
 </section>
 </template>
 <style scoped>
+:global(.training-workflow-dialog.el-dialog){max-height:calc(100dvh - 24px);display:flex;flex-direction:column;margin:0;padding:0;overflow:hidden}
+:global(.training-workflow-dialog > .el-dialog__header){padding:16px 48px 14px 20px;margin:0;border-bottom:1px solid var(--el-border-color-lighter)}
+:global(.training-workflow-dialog > .el-dialog__body){padding:16px 20px;min-height:0;overflow:auto;overscroll-behavior:contain}
+@media(max-width:600px){:global(.training-workflow-dialog > .el-dialog__body){padding:12px}}
+
 .training-tasks{padding:0}
 .detail-toolbar,.detail-section-heading,.detail-actions{display:flex;align-items:center;flex-wrap:wrap;gap:var(--ui-space-2)}
 .detail-section-heading{justify-content:space-between}
