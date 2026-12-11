@@ -395,3 +395,60 @@ test('training task overview presents authoritative state at common viewports', 
     }
   }
 });
+
+test('training detail and report are independent overlays with scoped history', async ({page},info) => {
+  await serveApp(page);
+  const row={task_id:'t',project_id:'p',kind:'TRAINING',status:'RUNNING',algorithm_name:'园区巡检检测',worker_id:'隔离节点 A'};
+  const list='/app/#/projects/p/training/tasks?query=t';
+  await page.route('**/api/**',route=>{
+    const {pathname,searchParams}=new URL(route.request().url());
+    if(pathname==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'测试'}}});
+    if(pathname==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离工业项目'}]});
+    if(pathname==='/api/v62/projects/p/tasks')return route.fulfill({json:{ok:true,project_id:'p',items:[row],next_cursor:null,filter_options:{}}});
+    if(pathname==='/api/v62/projects/p/tasks/t')return route.fulfill({json:{ok:true,project_id:'p',task:row}});
+    if(pathname==='/api/projects/p/jobs/t'){
+      expect(searchParams.get('include_history')).toBe('true');
+      return route.fulfill({json:{id:'t',project_id:'p',runtime_metrics:{epochs:[{epoch:1,map50:0.42}],latest:{gpu_utilization:28}}}});
+    }
+    if(pathname.endsWith('/jobs/t/log'))return route.fulfill({contentType:'text/plain',body:'epoch 1 · metrics saved'});
+    if(pathname.endsWith('/jobs/t/report'))return route.fulfill({json:{ok:true,project_id:'p',job_id:'t',state:'AVAILABLE',source:'隔离报告',history:[{epoch:1,map50:0.42}]}});
+    return route.fulfill({status:404,json:{detail:'未配置证据'}});
+  });
+  for(const [width,height] of [[1440,900],[390,844]]){
+    await page.setViewportSize({width,height});
+    await page.goto(list);
+    const screenshot=(name:string)=>page.screenshot({path:info.outputPath('vue-'+name+'-'+width+'x'+height+'.png'),animations:'disabled'});
+    const detail=page.getByRole('dialog',{name:'任务详情',exact:true});
+    const report=page.getByRole('dialog',{name:'训练报告',exact:true});
+    await expect(page.getByRole('cell',{name:'园区巡检检测',exact:true})).toBeVisible();
+    await screenshot('task-list');
+    await page.getByRole('button',{name:'详情',exact:true}).click();
+    await expect(detail.locator('.training-workflow-dialog.el-dialog')).toBeVisible();
+    await expect(detail.getByRole('img',{name:'Val 指标（原记录数值）'})).toBeVisible();
+    await screenshot('curves');
+    await detail.getByRole('tab',{name:'训练资源'}).click();
+    await expect(detail.getByRole('tabpanel')).toContainText('28');
+    await screenshot('resources');
+    await detail.getByRole('tab',{name:'日志与诊断'}).click();
+    await expect(detail.getByRole('region',{name:'训练日志'})).toContainText('epoch 1 · metrics saved');
+    await screenshot('diagnostics');
+    const detailURL=page.url();
+    await detail.getByRole('button',{name:'训练报告'}).click();
+    await expect(report.getByText(/隔离报告/)).toBeVisible();
+    await expect(page).toHaveURL(detailURL);
+    await screenshot('report');
+    await report.getByRole('button',{name:'返回来源'}).click();
+    await expect(report).toBeHidden();
+    await expect(detail.getByRole('tab',{name:'日志与诊断'})).toHaveAttribute('aria-selected','true');
+    await page.keyboard.press('Escape');
+    await expect(detail).toBeHidden();
+    await expect(page).toHaveURL(/training\/tasks\?query=t$/);
+    await page.getByRole('button',{name:'更多任务操作：t'}).click();
+    await page.getByRole('menuitem',{name:'训练报告'}).click();
+    await expect(report).toBeVisible();
+    await expect(page).toHaveURL(/training\/tasks\?query=t$/);
+    await report.getByRole('button',{name:'查看模型初始化回执'}).click();
+    await expect(report).toBeHidden();
+    await expect(detail.getByRole('tab',{name:'数据与配置'})).toHaveAttribute('aria-selected','true');
+  }
+});

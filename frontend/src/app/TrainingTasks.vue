@@ -4,7 +4,7 @@ import {Refresh} from '@element-plus/icons-vue';
 import {useRoute,useRouter} from 'vue-router';
 import {request,requestText} from './http';
 import {legacyUrl} from './navigation';
-import {trainingReaderApi,type ModelInitializationEvidence,type TrainingTask,type TaskPage} from '../api/training-reader';
+import {trainingReaderApi,type ModelInitializationEvidence,type TrainingJobTelemetry,type TrainingTask,type TaskPage} from '../api/training-reader';
 import {deleteTrainingTaskRecord,deleteTrainingTaskRecords,fetchTrainingRecovery,readTrainingDeletionStatus,requestTrainingRecovery,runTrainingLifecycleAction,stopTrainingTask,type TrainingRecoveryTruth} from '../api/training-actions';
 import {useReadScope} from '../composables/useReadScope';
 import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
@@ -26,6 +26,9 @@ const detailTab=ref('curves');
 const detailHistory=ref<Record<string,unknown>[]>([]);
 const detailBest=ref<Record<string,string|number|boolean|null|undefined>>({});
 const clipboardNotice=ref('');
+const telemetry=ref<TrainingJobTelemetry|null>(null);
+let detailTimer:number|undefined;
+const hasLiveDetail=(row:TrainingTask)=>row.kind==='TRAINING'&&!TERMINAL_STATUSES.includes(row.status);
 const page = ref<TaskPage | null>(null);
 const task = ref<TrainingTask | null>(null);
 const log = ref('');
@@ -53,7 +56,7 @@ const kind = ref('');
 const previousCursors = new Map<string, string>();
 const param = (name: string) => typeof route.query[name] === 'string' ? String(route.query[name]) : '';
 const listParams = () => ({query: param('query'), status: param('status'), kind: param('kind'), cursor: param('cursor')});
-onBeforeUnmount(()=>{alive=false;controller.abort();mutationController?.abort();mutationController=null;stopPolling()});
+onBeforeUnmount(()=>{alive=false;controller.abort();mutationController?.abort();mutationController=null;stopPolling();stopDetailRefresh()});
 
 function navigate(values: Record<string, string>) {
   void router.push({
@@ -65,14 +68,19 @@ function search() {
   previousCursors.clear();
   navigate({query:query.value,status:status.value,kind:kind.value});
 }
-function open(id:string) {
-  navigate({...listParams(), previous:param('previous'), task:id});
+function open(id:string,detail='') {
+  navigate({...listParams(), previous:param('previous'), task:id, detail});
 }
 function close() {
   if (param('task')) open('');
 }
 function openReport(row:TrainingTask) {
   reportJobId.value=row.report_job_id||row.task_id;
+}
+function viewReportReceipt(id:string){
+  reportJobId.value='';
+  if(param('task')===id)showDetailTab('data');
+  else open(id,'data');
 }
 function viewCreatedTask(id:string){
   creating.value=false;
@@ -83,11 +91,42 @@ function showDetailTab(name:string,section?:HTMLElement){
   if(section)requestAnimationFrame(()=>section.scrollIntoView({block:'nearest'}));
 }
 function loadCurves(row:TrainingTask){
-  void reads.run('curves',signal=>api.report({jobId:row.report_job_id||row.task_id,returnPage:'tasks'},signal),result=>{
-    if(param('task')!==row.task_id)return;
-    detailHistory.value=result.history||[];
-    detailBest.value=result.best_metrics||{};
+  const id=row.task_id,epoch=detailEpoch;
+  void reads.run('curves',async signal=>{
+    const live=await api.telemetry(id,signal).catch(error=>{
+      if(signal.aborted)throw error;
+      return null;
+    });
+    if(live?.runtime_metrics?.epochs?.length||hasLiveDetail(row)&&live){
+      return {live,history:live.runtime_metrics?.epochs||[],best:{}};
+    }
+    if(live&&!signal.aborted&&epoch===detailEpoch&&param('task')===id)telemetry.value=live;
+    const report=await api.report({jobId:row.report_job_id||id,returnPage:'tasks'},signal);
+    return {live,history:report.history||[],best:report.best_metrics||{}};
+  },result=>{
+    if(epoch!==detailEpoch||param('task')!==id)return;
+    telemetry.value=result.live;
+    detailHistory.value=result.history;
+    detailBest.value=result.best;
   });
+}
+function stopDetailRefresh(){
+  window.clearTimeout(detailTimer);
+  detailTimer=undefined;
+  reads.cancel('detail-status');
+}
+function scheduleDetailRefresh(id:string,epoch=detailEpoch){
+  detailTimer=window.setTimeout(async()=>{
+    if(!alive||epoch!==detailEpoch||param('task')!==id||task.value?.task_id!==id)return;
+    if(!document.hidden&&!stopPending.value&&!lifecycleBusy.value&&!stopBusy.value){
+      await reads.run('detail-status',signal=>api.task(id,signal),value=>{
+        if(param('task')!==id)return;
+        task.value=value;
+        if(!reads.busy.curves&&(detailTab.value==='curves'||detailTab.value==='resources'))loadCurves(value);
+      }).catch(()=>{});
+    }
+    if(alive&&epoch===detailEpoch&&task.value?.task_id===id&&param('task')===id&&hasLiveDetail(task.value))scheduleDetailRefresh(id,epoch);
+  },5000);
 }
 async function copyTaskId(id:string){
   try { await navigator.clipboard.writeText(id); }
@@ -111,7 +150,9 @@ function loadInitialization(id:string) {
 }
 async function loadDetail() {
   const id = param('task');
+  stopDetailRefresh();
   reads.cancel('detail');
+  telemetry.value=null;
   reads.cancel('curves');
   detailHistory.value=[];
   detailBest.value={};
@@ -127,8 +168,8 @@ async function loadDetail() {
   actionNotice.value = '';
   if(stopPendingTaskId.value&&stopPendingTaskId.value!==id)stopPendingTaskId.value='';
   if(recoveryPendingTaskId.value&&recoveryPendingTaskId.value!==id)recoveryPendingTaskId.value='';
-  if (!id) return;
   const epoch = ++detailEpoch;
+  if (!id) return;
   await reads.run('detail',signal=>api.task(id,signal),value=>{
     if(!alive||epoch!==detailEpoch||param('task')!==id)return;
     task.value = value;
@@ -137,7 +178,8 @@ async function loadDetail() {
       else startStatusPolling(id);
     }
     if (value.kind === 'TRAINING') {
-      if(detailTab.value==='curves')loadCurves(value);
+      if(detailTab.value==='curves'||detailTab.value==='resources')loadCurves(value);
+      if(hasLiveDetail(value))scheduleDetailRefresh(id);
       loadLog(value.task_id);
       void loadRecovery(value.task_id,epoch);
       void loadInitialization(value.task_id);
@@ -145,6 +187,7 @@ async function loadDetail() {
   });
 }
 function mutationSignal(){
+  reads.cancel('detail-status');
   mutationController?.abort();
   mutationController=new AbortController();
   return mutationController.signal;
@@ -446,8 +489,8 @@ watch(()=>[param('query'),param('status'),param('kind'),param('cursor')].join('\
   page.value = null;
   void loadList();
 },{immediate:true});
-watch(()=>param('task'),()=>{detailTab.value='curves';void loadDetail()},{immediate:true});
-watch(detailTab,tab=>{if(tab==='curves'&&task.value?.kind==='TRAINING'&&!reads.busy.curves&&!detailHistory.value.length)loadCurves(task.value)});
+watch(()=>param('task'),()=>{detailTab.value=param('detail')==='data'?'data':'curves';void loadDetail()},{immediate:true});
+watch(detailTab,tab=>{if((tab==='curves'||tab==='resources')&&task.value?.kind==='TRAINING'&&!reads.busy.curves&&!telemetry.value&&!detailHistory.value.length)loadCurves(task.value)});
 function prev() {
   const cursor = previousCursors.get(param('cursor')) || param('previous');
   navigate({...listParams(),cursor,previous:previousCursors.get(cursor)||''});
@@ -703,7 +746,12 @@ async function deleteTask(){
         </template>
       </el-tab-pane>
       <el-tab-pane label="训练资源" name="resources" lazy>
-        <ReadOnlyFacts :fields="[['Worker',task.worker_id],['资源',task.resource_key],['等待原因',task.resource_wait_reason],...Object.entries(task.execution||{})]"/>
+        <ReadOnlyFacts :fields="[['Worker',task.worker_id],['资源',task.resource_key],['等待原因',task.resource_wait_reason],...Object.entries(task.execution||{}),...Object.entries(telemetry?.runtime_resources||telemetry?.resolved_resources||{})]"/>
+        <template v-if="telemetry?.runtime_metrics?.latest">
+          <h3>最近采样</h3>
+          <ReadOnlyFacts :fields="Object.entries(telemetry.runtime_metrics.latest)"/>
+        </template>
+        <p v-else-if="!reads.busy.curves">暂无可读取的运行采样。</p>
       </el-tab-pane>
       <el-tab-pane label="数据与配置" name="data">
         <section ref="initializationSection" class="diagnostic-section" aria-label="模型初始化回执">
@@ -737,7 +785,7 @@ async function deleteTask(){
 <el-dialog :model-value="!!reportJobId" append-to-body destroy-on-close class="training-workflow-dialog"
   title="训练报告" width="min(1160px, calc(100vw - 24px))" align-center :close-on-click-modal="false" @close="reportJobId=''">
   <NativeTrainingReport v-if="reportJobId" :key="reportJobId" embedded :job-id="reportJobId"
-    @change-job="reportJobId=$event" @close="reportJobId=''"/>
+    @change-job="reportJobId=$event" @view-task="viewReportReceipt" @close="reportJobId=''"/>
 </el-dialog>
 </section>
 </template>

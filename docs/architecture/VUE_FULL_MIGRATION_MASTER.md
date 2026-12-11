@@ -31,6 +31,10 @@
 
 本批 Chrome 定向用例 `native training: overlay`、`model initialization follows the current training task`、`native training tasks preserve cursor, detail identity and cancellation truth`、`training detail retains previous logs and distinguishes evidence from recovery permission` 共 4 项通过，使用隔离 HTTP 替身。类型检查与独立 SPA 构建通过。截图在 `test-results/training-architecture-batch02`，覆盖创建三步，第三步为 390×844。Legacy 同条件截图、活动任务曲线与完整批量操作尚待验收。
 
+### P0 训练任务交互回归 · BATCH 03
+
+详情仍由 v62 正式任务读取负责状态。活动详情在浏览器可见时定向刷新当前任务，关闭、身份变化或卸载时清除计时和读请求。曲线、资源采样补用 Legacy 已在用的单任务 GET 历史投影，核对任务及可用项目身份；历史报告仍走 v44 正式读取。报告关闭后保留详情选中标签，从报告回读初始化回执会定位到同任务的「数据与配置」。未修改后端路由、恢复资格和幂等。隔离 Chrome 三项通过，覆盖活动曲线、资源、日志与诊断、报告返回、同任务回执跳转和授权恢复。类型检查及构建通过。BATCH 02 远端已核验为 `e263fe55cc0c2ef16e5b052d357f5e794ae4ec23`，准确 SHA 首查尚无 Run。
+
 ### VUE-UX-DESIGN-03 · CI 基线修复
 
 开工核对本地、远端均为 `bc819fcfe58382105c4aa6f9ca65630067d8065f`，工作区干净。基线 Push 和 PR 均已完成且失败。PR 的 Chrome 日志确认芯片原生选择器重绘后为不可见，原 Run 未上传 Trace 与截图，附件仅保留在 GitHub Runner。已在隔离环境取得同流程修复前 Trace，并核对修复后可见控件、截图和 Trace。平台对接父壳保持同项目中的厂商面板，由发布模块保留开合状态。保存、失败、恢复与平台重绘均复用原接口和映射回执。测试操作带名称的可见原生选择器，保留三次写入尝试、草稿、版本与既有远端映射断言。原五项 Chrome 测试与 51 项相关 Node 测试通过。PR 工作流改用测试输出路径并保留截图和 Trace，以供新 Run 取证。 [基线 PR Job](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48713112660/job/149741021152)
