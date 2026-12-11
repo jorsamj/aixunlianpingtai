@@ -396,7 +396,7 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
   <div class="page-toolbar">
    <p>外部平台配置 / 平台对接</p>
    <div>
-    <el-button :loading="reads.busy.platform||reads.busy.publish" @click="load">刷新</el-button>
+    <el-button class="workspace-action-ghost" :loading="reads.busy.platform||reads.busy.publish" @click="load">刷新对接配置</el-button>
     <router-link :to="{name:'external-migration',params:{projectId}}">新畅联迁移</router-link>
     <el-button tag="a" :href="legacyHref" size="small" plain>旧版平台对接（兼容）</el-button>
    </div>
@@ -525,7 +525,7 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
     <el-select v-model="interactionStatus" class="log-status" size="small" aria-label="日志状态" @change="readInteractionLogs">
      <el-option value="" label="全部状态"/><el-option value="SUCCESS" label="成功"/><el-option value="FAILED" label="失败"/><el-option value="UNKNOWN" label="未知"/>
     </el-select>
-    <el-button size="small" :loading="reads.busy.logs" @click="readInteractionLogs">刷新日志</el-button>
+    <el-button class="workspace-action-ghost" size="small" :loading="reads.busy.logs" @click="readInteractionLogs">刷新日志</el-button>
    </div></header>
    <p v-if="interactionSummary" class="platform-note">最近 24 小时：共 {{interactionSummary.total}} 次 · 成功 {{interactionSummary.success}} · 失败 {{interactionSummary.failed}} · 未知 {{interactionSummary.unknown}} · 平均 {{interactionSummary.avg_duration_ms}} ms</p>
    <el-alert v-if="reads.errors.logs||reads.errors.logSummary" :title="reads.errors.logs||reads.errors.logSummary" type="warning" :closable="false"/>
@@ -542,7 +542,7 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
   </section>
   <section class="version-panel" aria-label="平台发布对账">
    <header><div><h2>发布对账</h2><h3>本地模型产物与算法版本的归属核对；只读，不触发发布</h3></div>
-    <el-button size="small" :loading="reads.busy.publishPending" @click="readPublishReconciliation">刷新对账</el-button></header>
+    <el-button class="workspace-action-ghost" size="small" :loading="reads.busy.publishPending" @click="readPublishReconciliation">刷新对账</el-button></header>
    <el-alert v-if="reads.errors.publishPending" :title="reads.errors.publishPending" type="warning" :closable="false"/>
    <template v-if="publishPending">
     <p class="platform-note">未归属算法版本的本地模型：<strong>{{publishPending.total}}</strong> 个<template v-if="publishPending.hasNext">（仅显示前 20 个，请在原发布页查看全部）</template>。</p>

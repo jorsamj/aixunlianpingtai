@@ -598,7 +598,7 @@ function downloadUrl(output:ConversionJobOutput){
    <template v-if="unregistered.length"><h4>未登记为模型资产的原始输出</h4><ReadOnlyFacts :fields="unregistered.slice(0,20).map(row=>[row.name||row.rel||'输出',`${row.delivery_presentation||'未提供'}${row.archive_download_allowed?' · 允许归档下载':' · 不可下载'}`])"/></template>
   </section>
   <section class="card" aria-label="转换日志">
-   <header class="card-head"><h3>转换日志</h3><el-button size="small" :loading="reads.busy.log" @click="loadLog">刷新日志</el-button></header>
+   <header class="card-head"><h3>转换日志</h3><el-button class="workspace-action-ghost" size="small" :loading="reads.busy.log" @click="loadLog">刷新日志</el-button></header>
    <el-alert v-if="reads.errors.log" :title="reads.errors.log" type="error" :closable="false"/>
    <pre class="log">{{ log||'暂无转换日志' }}</pre>
   </section>

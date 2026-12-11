@@ -320,7 +320,7 @@ loadAll();
   <header class="env-head">
    <h2>训练环境与母模型</h2>
    <div class="env-actions">
-    <el-button tag="a" :href="legacy">原节点与资源配置</el-button>
+    <a :href="legacy">原节点与资源配置</a>
    </div>
   </header>
   <el-alert v-if="actionError" :title="actionError" type="error" :closable="false"/>
@@ -367,7 +367,7 @@ loadAll();
    <header class="env-card-head">
     <h3>母模型资产</h3>
     <div class="env-actions">
-     <el-button :loading="reads.busy.assets" @click="loadAssets">刷新母模型资产</el-button>
+     <el-button class="workspace-action-ghost" :loading="reads.busy.assets" @click="loadAssets">刷新母模型资产</el-button>
      <el-button type="primary" :loading="uploading" @click="uploadInput?.click()">上传 .pt 母模型</el-button>
      <input ref="uploadInput" hidden type="file" accept=".pt" :disabled="uploading" @change="uploadAsset">
     </div>
@@ -416,7 +416,7 @@ loadAll();
   <el-tab-pane label="节点与安装" name="nodes" lazy>
   <div class="env-node-panels">
   <section class="env-card workspace-panel" aria-label="节点母模型清单">
-   <header class="env-card-head"><h3>节点已发现母模型</h3><el-button size="small" :loading="reads.busy.inventory" @click="loadInventory">刷新</el-button></header>
+   <header class="env-card-head"><h3>节点已发现母模型</h3><el-button size="small" class="workspace-action-ghost" :loading="reads.busy.inventory" @click="loadInventory">刷新节点清单</el-button></header>
    <p class="env-note">{{ distributionStatus }}。本机可用的母模型可直接用于本机训练。</p>
    <el-alert v-if="reads.errors.inventory" :title="reads.errors.inventory" type="error" :closable="false"/>
    <el-table :data="inventory" row-key="node_id" size="small" :empty-text="inventoryLoaded?'没有 Agent 上报母模型路径':'尚未读取节点清单'">
@@ -428,7 +428,7 @@ loadAll();
   </section>
 
   <section class="env-card workspace-panel" aria-label="母模型安装任务">
-   <header class="env-card-head"><h3>母模型安装任务</h3><el-button size="small" :loading="reads.busy.installations" @click="loadInstallations(installCursors.at(-1)||'')">刷新</el-button></header>
+   <header class="env-card-head"><h3>母模型安装任务</h3><el-button size="small" class="workspace-action-ghost" :loading="reads.busy.installations" @click="loadInstallations(installCursors.at(-1)||'')">刷新安装任务</el-button></header>
    <p class="env-note">安装任务属于全局资源任务，不随项目切换；安装与取消都是显式人工动作，本页不会自动重试。</p>
    <div class="env-actions install-controls">
     <el-select v-model="installAssetId" filterable size="small" aria-label="选择母模型资产" placeholder="选择已校验母模型" :disabled="installing||!installableAssets.length"><el-option v-for="row in installableAssets" :key="row.asset_id" :value="String(row.asset_id)" :label="`${assetName(row)} · ${String(row.sha256||'').slice(0,10)}`"/></el-select>
@@ -477,7 +477,7 @@ loadAll();
       <dd>项目 {{selectedAsset.algorithm_scope.project_id||'未提供'}} / 算法 {{selectedAsset.algorithm_scope.algorithm_id||'未提供'}}</dd>
      </div>
      <div class="asset-sha"><dt>SHA256</dt><dd><code>{{selectedAsset.sha256||'未提供'}}</code>
-      <el-button v-if="selectedAsset.sha256" link type="primary" @click="copyAssetSha">复制 SHA256</el-button>
+      <el-button v-if="selectedAsset.sha256" link @click="copyAssetSha">复制 SHA256</el-button>
      </dd></div>
     </dl>
     <el-alert v-if="selectedAsset.validation_error" :title="verificationReasonText(selectedAsset.validation_error)" type="warning" :closable="false"/>
@@ -488,8 +488,8 @@ loadAll();
      <header class="env-card-head">
       <h4>公共资格证据</h4>
       <div v-if="!selectedAsset.algorithm_scope" class="env-actions">
-       <el-button size="small" :disabled="qualifying" @click="recheckPublic(selectedAsset)">重新核对资格</el-button>
-       <el-button v-if="selectedAsset.public_unproven_versions?.length" size="small" :disabled="qualifying" @click="recheckPublic(selectedAsset,true)">补齐历史摘要</el-button>
+       <el-button size="small" class="workspace-action-secondary" :disabled="qualifying" @click="recheckPublic(selectedAsset)">重新核对资格</el-button>
+       <el-button v-if="selectedAsset.public_unproven_versions?.length" size="small" class="workspace-action-ghost" :disabled="qualifying" @click="recheckPublic(selectedAsset,true)">补齐历史摘要</el-button>
       </div>
      </header>
      <p v-if="qualifying" role="status" class="env-note">{{qualificationReceipt?'正在刷新资产…':'正在核对公共资格…'}}</p>

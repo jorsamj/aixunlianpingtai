@@ -174,7 +174,7 @@ watch(()=>projectId,()=>{
       <p v-if="selectionLabel" class="weight-context">列表位置 · {{selectionLabel}} · Weight ID {{selected?.weightId}}</p>
       <div v-if="reads.errors.detail" class="detail-section">
         <el-alert :title="reads.errors.detail" type="error" :closable="false"/>
-        <el-button @click="loadDetail">重新加载</el-button>
+        <el-button class="workspace-action-secondary" @click="loadDetail">重新加载</el-button>
       </div>
       <el-skeleton v-else-if="reads.busy.detail" :rows="4" animated/>
       <p v-else-if="detail===null">远端没有返回详情。</p>
@@ -190,7 +190,7 @@ watch(()=>projectId,()=>{
               <el-tag v-for="(tag,index) in detailTags.items" :key="index" type="info">{{tag===''?'空字符串':tag}}</el-tag>
             </div>
             <el-alert v-if="detail.tagsError" :title="'标签查询失败：'+detail.tagsError" type="error" :closable="false"/>
-            <el-button v-if="detail.tagsError" @click="loadDetail">重新加载</el-button>
+            <el-button v-if="detail.tagsError" class="workspace-action-ghost" @click="loadDetail">重新加载</el-button>
           </section>
           <section v-for="group in weightDetailGroups" :key="group.name" class="detail-section">
             <h3>{{group.name}}</h3>
@@ -209,7 +209,7 @@ watch(()=>projectId,()=>{
           <details @toggle="showEvidence=($event.currentTarget as HTMLDetailsElement).open">
             <summary>完整原始数据</summary>
             <template v-if="showEvidence">
-              <el-button @click="copy(rawEvidence)">复制原始数据</el-button>
+              <el-button class="workspace-action-ghost" @click="copy(rawEvidence)">复制原始数据</el-button>
               <pre class="raw-evidence">{{rawEvidence}}</pre>
             </template>
           </details>

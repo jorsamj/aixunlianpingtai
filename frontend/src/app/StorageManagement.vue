@@ -263,7 +263,7 @@ onUnmounted(() => { scope.abort(); clearCredentials(); });
       <header>
         <div><h2>素材存储</h2><h3>本地存储、阿里云 OSS、S3 兼容对象存储与其他服务器</h3></div>
         <div>
-          <el-button :disabled="busy || loading" @click="load">刷新</el-button>
+          <el-button class="workspace-action-ghost" :disabled="busy || loading" @click="load">刷新存储源</el-button>
           <el-button :disabled="busy || loading" @click="importOpen = true">从存储导入素材</el-button>
           <el-button tag="a" :href="legacy" size="small" plain>旧版导入入口</el-button>
           <el-button type="primary" :disabled="busy || loading" @click="openEditor()">新增存储源</el-button>

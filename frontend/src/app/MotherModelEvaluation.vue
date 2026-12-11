@@ -419,9 +419,9 @@ onBeforeUnmount(()=>{window.clearInterval(poll);controller.abort();clearImages()
        <dt>冻结图片 SHA-256</dt><dd>{{sample?.sha256||'未取得'}}</dd></dl>
       <p v-if="run.category_mapping?.unsupported_categories?.length">模型未覆盖 {{run.category_mapping.unsupported_categories.join('、')}}</p>
      </details>
-     <div class="mme-actions">
-      <el-button size="small" :disabled="busy||evidence==='missing'" @click="download">导出 CSV</el-button>
-      <el-button v-if="stoppable(run.status)" size="small" type="danger" plain :disabled="busy" @click="cancel(run)">取消此运行</el-button>
+     <el-button size="small" class="workspace-action-ghost" :disabled="busy||evidence==='missing'" @click="download">导出 CSV</el-button>
+     <div v-if="stoppable(run.status)" class="mme-run-danger">
+      <el-button size="small" type="danger" plain :disabled="busy" @click="cancel(run)">取消此运行</el-button>
      </div>
     </template>
    </aside>
@@ -535,6 +535,8 @@ onBeforeUnmount(()=>{window.clearInterval(poll);controller.abort();clearImages()
 .mme :is(.mme-queue-list button,.mme-runs button,summary):focus-visible{outline:2px solid var(--ui-focus);outline-offset:-2px}
 .mme-image-empty{min-height:calc(var(--mme-canvas-height) + 45px);display:grid;place-content:center;justify-items:center;background:#202b3a;color:#e4eaf2;border-radius:var(--ui-radius-control);padding:12px;text-align:center;overflow-wrap:anywhere}
 .mme-inspector-title{padding-top:var(--ui-space-2);border-top:1px solid var(--ui-border)}
+.mme-inspector > .workspace-action-ghost{justify-self:start}
+.mme-run-danger{border-block-start:1px solid var(--ui-border-soft);padding-block-start:var(--ui-space-2)}
 .mme-result{padding:var(--ui-space-2);background:var(--ui-surface-muted);border-radius:var(--ui-radius-control);overflow-wrap:anywhere}
 .mme-threshold{display:flex;gap:var(--ui-space-2);align-items:center;justify-content:space-between;flex-wrap:wrap;font-size:var(--ui-font-small)}
 .mme-detections{max-height:132px;margin:0;padding:0;list-style:none}
