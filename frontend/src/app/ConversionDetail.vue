@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {computed,onBeforeUnmount,onMounted,ref} from 'vue';
+import {computed,onBeforeUnmount,onMounted,ref,watch} from 'vue';
 import {useRoute,useRouter} from 'vue-router';
 import {legacyUrl} from './navigation';
 import {readWorkspaceSession,useWorkspace,workspaceActorKey} from './main';
@@ -8,8 +8,8 @@ import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
 import ConversionHardwareValidation from '../components/ConversionHardwareValidation.vue';
 import {browseError} from '../api/model-browse';
 import {digestHex,sha256Bytes} from '../api/file-digest';
-import {createNumericValidation,findNumericValidation,loadConversionJob,loadConversionLog,loadConversionNumericHistory,loadNumericValidation,newConversionRequestId,resolveNumericVerificationId,stopConversionJob} from '../api/conversion-jobs';
-import type {ConversionJobDetail,ConversionJobOutput,ConversionNumericHistoryEntry} from '../types/conversion-job';
+import {canRecoverSophon,createNumericValidation,findNumericValidation,findSophonRecovery,loadConversionJob,loadConversionLog,loadConversionNumericHistory,loadNumericValidation,newConversionRequestId,resolveNumericVerificationId,stopConversionJob,submitSophonRecovery} from '../api/conversion-jobs';
+import type {ConversionJobDetail,ConversionJobOutput,ConversionNumericHistoryEntry,SophonRecoveryIntent,SophonRecoveryMode} from '../types/conversion-job';
 const props=defineProps<{projectId:string;jobId:string}>();
 const projectId=props.projectId,jobId=props.jobId,route=useRoute(),router=useRouter();
 const controller=new AbortController(),reads=useReadScope(controller);
@@ -125,6 +125,146 @@ async function sampleDigests(files:File[]){
     digests.push(digestHex(await sha256Bytes(await file.arrayBuffer())));
   }
   return digests;
+}
+
+const sophonLabels:Record<SophonRecoveryMode,string>={onnx:'从 ONNX 续跑',bmodel:'从 BModel 续跑',diagnostic:'发起诊断样本验证'};
+const sophonModes:SophonRecoveryMode[]=['onnx','bmodel','diagnostic'];
+const sophonActions=computed(()=>actor&&!reads.errors.job?sophonModes.filter(mode=>canRecoverSophon(job.value,projectId,mode)):[]);
+const sophonKey='sophon-recovery:'+JSON.stringify([actor,projectId,jobId]);
+const sophonIntent=ref<SophonRecoveryIntent|null>(null),sophonReceipt=ref<ConversionJobDetail|null>(null);
+const sophonMode=ref<SophonRecoveryMode|null>(null),sophonFiles=ref<File[]>([]);
+const sophonBusy=ref(false),sophonMissing=ref(false),sophonJournalError=ref(false);
+const sophonError=ref(''),sophonDialogError=ref(''),sophonStatus=ref('');
+const sophonOriginal=ref<ConversionJobDetail|null>(null);
+const validSophonInput=computed(()=>sophonFiles.value.length>=3&&sophonFiles.value.length<=6&&sophonFiles.value.every(
+  file=>file.size>0&&file.size<=10*1024*1024&&/\.(jpe?g|png|webp|bmp)$/i.test(file.name),
+));
+const sophonPreviews=ref<{name:string;url:string}[]>([]);
+watch(sophonFiles,(files,_previous,onCleanup)=>{
+  const previews=files.slice(0,6).map(file=>({name:file.name,url:URL.createObjectURL(file)}));
+  sophonPreviews.value=previews;
+  onCleanup(()=>{for(const item of previews)URL.revokeObjectURL(item.url)});
+});
+const sophonSourceJob=computed(()=>traceText(job.value?.requested_params?.sophon_resume_bmodel_from)||traceText(job.value?.requested_params?.sophon_resume_onnx_from));
+const sophonSourceKind=computed(()=>job.value?.requested_params?.sophon_resume_bmodel_from?'BModel':'ONNX');
+const conversionRoute=(id:string)=>({name:'conversion-detail-native',params:{projectId,jobId:id}});
+
+function restoreSophonIntent(){
+  if(!actor)return;
+  try{
+    const raw=sessionStorage.getItem(sophonKey);
+    if(!raw)return;
+    const value=JSON.parse(raw) as SophonRecoveryIntent|null;
+    const isDigest=(item:unknown)=>typeof item==='string'&&/^[a-f0-9]{64}$/.test(item);
+    if(!value||typeof value.requestId!=='string'||!/^[A-Za-z0-9_-]{12,80}$/.test(value.requestId)||
+        value.jobId!==jobId||!sophonModes.includes(value.mode)||!isDigest(value.binding)||!isDigest(value.sourceSha256)||
+        typeof value.sourceId!=='string'||!value.sourceId||typeof value.resourceId!=='string'||!value.resourceId||
+        !Array.isArray(value.sampleDigests)||!value.sampleDigests.every(isDigest)||
+        (value.mode==='diagnostic'?(value.sampleDigests.length<3||value.sampleDigests.length>6||new Set(value.sampleDigests).size!==value.sampleDigests.length):value.sampleDigests.length!==0))
+      throw new Error('invalid intent');
+    sophonIntent.value=value;
+  }catch{
+    sophonJournalError.value=true;
+    sophonError.value='无法读取此账号的原请求记录，请先核对转换记录。';
+  }
+}
+async function verifySophonActor(){
+  if(!actor||workspaceActorKey(await readWorkspaceSession(controller.signal))!==actor)
+    throw new Error('登录账号已变化，请刷新后重新进入转换工作台。');
+}
+function openSophon(mode:SophonRecoveryMode){
+  if(!sophonActions.value.includes(mode)||sophonBusy.value||sophonJournalError.value||
+      (sophonIntent.value&&(sophonIntent.value.mode!==mode||!sophonMissing.value)))return;
+  sophonOriginal.value=job.value;
+  sophonFiles.value=[];
+  sophonDialogError.value='';
+  sophonMode.value=mode;
+}
+function selectSophonFiles(event:Event){
+  sophonFiles.value=Array.from((event.target as HTMLInputElement).files||[]);
+  sophonDialogError.value='';
+}
+function closeSophon(){
+  sophonMode.value=null;
+  sophonFiles.value=[];
+}
+async function sophonBinding(source:ConversionJobDetail){
+  const fields=[source.id,source.task_id,source.source_id,source.source_trace?.version_id,source.source_trace?.sha256,
+    source.resource_id,source.requested_params];
+  return digestHex(await sha256Bytes(new TextEncoder().encode(JSON.stringify(fields)).buffer));
+}
+function acceptSophonReceipt(value:ConversionJobDetail){
+  sophonReceipt.value=value;
+  sophonMissing.value=false;
+  sophonStatus.value='已受理新转换任务';
+}
+async function checkSophonIntent(){
+  const intent=sophonIntent.value;
+  if(!intent||sophonBusy.value)return;
+  sophonBusy.value=true;
+  sophonMissing.value=false;
+  sophonError.value='';
+  if(!sophonReceipt.value)sophonStatus.value='';
+  try{
+    await verifySophonActor();
+    const outcome=await findSophonRecovery(projectId,intent,controller.signal);
+    if(!alive)return;
+    if(outcome.job)acceptSophonReceipt(outcome.job);
+    else if(sophonReceipt.value)throw new Error('此次核对未返回已保存的回执，请从新任务详情复核。');
+    else{
+      sophonMissing.value=!outcome.pending;
+      sophonStatus.value=outcome.pending?'服务端正在处理原请求。':'服务端尚未登记，可重试同一请求。';
+    }
+  }catch(error){if(alive)sophonError.value=browseError(error)}
+  finally{if(alive)sophonBusy.value=false}
+}
+async function confirmSophon(){
+  const mode=sophonMode.value,original=sophonOriginal.value,previous=sophonIntent.value,files=[...sophonFiles.value];
+  if(!mode||!original||sophonBusy.value||!sophonActions.value.includes(mode)||
+      (previous&&(!sophonMissing.value||previous.mode!==mode))||(mode==='diagnostic'&&!validSophonInput.value))return;
+  sophonBusy.value=true;
+  sophonDialogError.value='';
+  sophonError.value='';
+  let sent=false;
+  try{
+    await verifySophonActor();
+    const digests=await sampleDigests(files);
+    if(new Set(digests).size!==digests.length)throw new Error('诊断图片内容必须互不相同');
+    if(previous&&JSON.stringify(digests)!==JSON.stringify(previous.sampleDigests))throw new Error('诊断图片内容或顺序与原请求不同');
+    const latest=await loadConversionJob(projectId,jobId,controller.signal);
+    const binding=await sophonBinding(latest);
+    if(!canRecoverSophon(latest,projectId,mode)||binding!==(previous?.binding??await sophonBinding(original)))
+      throw new Error('原任务、源模型或转换参数已变化，请刷新后核对正式检查点。');
+    await verifySophonActor();
+    if(!alive)return;
+    const intent=previous??{
+      requestId:newConversionRequestId(),mode,jobId,sourceId:latest.source_id!,sourceSha256:String(latest.source_trace?.sha256),
+      resourceId:latest.resource_id!,binding,sampleDigests:digests,
+    };
+    try{sessionStorage.setItem(sophonKey,JSON.stringify(intent))}
+    catch{throw new Error('无法保存原请求编号，本次未提交。')}
+    sophonIntent.value=intent;
+    sophonMissing.value=false;
+    sophonStatus.value='';
+    sophonReceipt.value=null;
+    closeSophon();
+    sent=true;
+    const value=await submitSophonRecovery(projectId,latest,intent,files,controller.signal);
+    if(alive)acceptSophonReceipt(value);
+  }catch(error){
+    if(alive&&sent)sophonError.value=browseError(error);
+    else if(alive)sophonDialogError.value=browseError(error);
+  }finally{if(alive)sophonBusy.value=false}
+}
+function clearAcceptedSophon(){
+  if(!sophonReceipt.value||sophonBusy.value)return;
+  try{sessionStorage.removeItem(sophonKey)}catch{
+    sophonError.value='无法更新原请求记录，请保留该请求编号。';
+    return;
+  }
+  sophonIntent.value=null;
+  sophonReceipt.value=null;
+  sophonStatus.value='';
 }
 function verificationBody(files:File[],requestId:string,params:NumericSamples){
   const body=new FormData();
@@ -271,7 +411,7 @@ async function confirmStop(){
   }
 }
 function back(){void router.push(algorithmId.value&&versionId.value?{name:'version-conversions',params:{projectId,algorithmId:algorithmId.value,versionId:versionId.value}}:{name:'algorithms',params:{projectId}})}
-onMounted(()=>{void loadJob();void loadLog();restoreNumericIntent()});
+onMounted(()=>{void loadJob();void loadLog();restoreNumericIntent();restoreSophonIntent()});
 const progress=computed(()=>{const value=Number(job.value?.progress||0);return Number.isFinite(value)?Math.max(0,Math.min(100,value)):0});
 const status=computed(()=>String(job.value?.status||''));
 const quality=computed(()=>job.value?.delivery_quality);
@@ -362,6 +502,28 @@ function downloadUrl(output:ConversionJobOutput){
    <p v-if="stopError&&(!stopReceipt||(stopReceipt==='unknown'&&ACTIVE.has(status.toLowerCase())&&!cancellationRequested(job)))" role="alert">{{ stopError }}</p>
    <el-alert v-if="job.error" :title="`转换错误：${job.error}`" type="error" :closable="false"/>
    <el-alert v-else-if="job.message" :title="job.message" type="info" :closable="false"/>
+  </section>
+  <section v-if="job.target==='sophon'&&(job.status==='failed'||sophonSourceJob||sophonIntent)" class="card" aria-label="Sophon 检查点与诊断">
+   <h3>Sophon 检查点与诊断</h3>
+   <ReadOnlyFacts :fields="[['转换任务',job.id],['芯片',job.params?.chip||job.requested_params?.chip],['精度',job.params?.precision||job.requested_params?.precision],['源模型',job.source_name||job.source_id],['源模型 SHA256',job.source_trace?.sha256],['转换资源',job.resource?.name||job.resource_id]]"/>
+   <p v-if="sophonSourceJob" class="evidence-note sophon-lineage">请求使用 {{ sophonSourceKind }} 检查点，<RouterLink :to="conversionRoute(sophonSourceJob)">查看原任务 {{ sophonSourceJob }}</RouterLink>。执行阶段以正式任务日志与 Manifest 为准。</p>
+   <ReadOnlyFacts v-if="job.execution_evidence?.compiler_numeric_status" :fields="[['编译器数值验证',job.execution_evidence.compiler_numeric_status],['数值证据范围',job.execution_evidence.compiler_numeric_scope]]"/>
+   <p v-if="sophonActions.length" class="evidence-note">服务端会在受理时复核原尝试、源模型、资源及检查点摘要。续跑或诊断会启动独立转换任务，保留原失败记录。</p>
+   <p v-else-if="!sophonIntent&&job.status==='failed'" class="evidence-note">当前未取得可操作的正式检查点。</p>
+   <div v-if="!sophonIntent&&!sophonJournalError&&sophonActions.length" class="sophon-actions">
+    <el-button v-for="mode in sophonActions" :key="mode" :disabled="sophonBusy||reads.busy.job" @click="openSophon(mode)">{{ sophonLabels[mode] }}</el-button>
+   </div>
+   <div v-if="sophonIntent" class="sophon-receipt">
+    <p v-if="!sophonReceipt" role="status">{{ sophonStatus || '提交回执待核验' }}</p>
+    <p>原请求编号 <code>{{ sophonIntent.requestId }}</code></p>
+    <p v-if="sophonReceipt" role="status">{{ sophonStatus }} · <RouterLink :to="conversionRoute(sophonReceipt.id)">查看新任务 {{ sophonReceipt.id }}</RouterLink></p>
+    <div class="sophon-actions">
+     <el-button :loading="sophonBusy" @click="checkSophonIntent">核对原请求</el-button>
+     <el-button v-if="sophonMissing&&sophonActions.includes(sophonIntent.mode)" :disabled="sophonBusy||reads.busy.job" @click="openSophon(sophonIntent.mode)">重试同一请求</el-button>
+     <el-button v-if="sophonReceipt&&sophonActions.length" :disabled="sophonBusy" @click="clearAcceptedSophon">返回检查点操作</el-button>
+    </div>
+   </div>
+   <el-alert v-if="sophonError" :title="sophonError" type="error" :closable="false"/>
   </section>
   <section class="card" aria-label="质量与验证投影">
    <h3>质量与验证</h3>
@@ -462,8 +624,31 @@ function downloadUrl(output:ConversionJobOutput){
    <el-button type="primary" :disabled="!canStartNumeric||!validNumericInput" @click="confirmNumeric">确认发起验证</el-button>
   </template>
  </el-dialog>
+ <el-dialog v-if="sophonMode" :model-value="true" title="确认 Sophon 转换请求" width="min(600px, 92vw)" :show-close="!sophonBusy" :close-on-click-modal="false" :close-on-press-escape="!sophonBusy" @close="closeSophon">
+  <ReadOnlyFacts :fields="[['操作',sophonLabels[sophonMode]],['原任务',jobId],['源模型',sophonOriginal?.source_name||sophonOriginal?.source_id],['资源',sophonOriginal?.resource?.name||sophonOriginal?.resource_id]]"/>
+  <template v-if="sophonMode==='diagnostic'">
+   <p id="sophon-image-rules" class="evidence-note">请选 3～6 张内容不同的 JPG、PNG、WebP 或 BMP，单张最多 10 MB。样本应覆盖正检出、无检出和阈值附近预测。诊断结果仅用于候选验证，正式 Test 精度与板端验收各有独立证据。</p>
+   <label class="sophon-files">诊断图片 <input type="file" multiple accept=".jpg,.jpeg,.png,.webp,.bmp" aria-describedby="sophon-image-rules" :disabled="sophonBusy" @change="selectSophonFiles"></label>
+   <p role="status">已选 {{ sophonFiles.length }} 张<span v-if="sophonFiles.length&&!validSophonInput">，请按上传要求调整</span></p>
+   <ul v-if="sophonPreviews.length" class="sophon-previews">
+    <li v-for="(item,index) in sophonPreviews" :key="item.url"><img :src="item.url" alt=""><span>{{ index+1 }}. {{ item.name }}</span></li>
+   </ul>
+  </template>
+  <el-alert v-if="sophonDialogError" :title="sophonDialogError" type="error" :closable="false"/>
+  <template #footer>
+   <el-button :disabled="sophonBusy" @click="closeSophon">返回</el-button>
+   <el-button type="primary" :loading="sophonBusy" :disabled="sophonMode==='diagnostic'&&!validSophonInput" @click="confirmSophon">确认提交</el-button>
+  </template>
+ </el-dialog>
 </section>
 </template>
 <style scoped>
+.sophon-actions{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}.sophon-actions :deep(.el-button){margin:0}
+.sophon-receipt{margin:12px 0;padding:12px;background:var(--workspace-page,#f7f8fa);border-radius:var(--workspace-radius,8px);overflow-wrap:anywhere}
+.sophon-receipt p{margin:0 0 6px}.sophon-receipt .sophon-actions{margin-bottom:0}
+.sophon-receipt a,.sophon-lineage a{text-decoration:underline;text-underline-offset:.18em}
+.sophon-files{display:grid;gap:8px;margin-top:12px}.sophon-files input{max-width:100%}
+.sophon-previews{display:grid;grid-template-columns:repeat(auto-fit,minmax(100px,1fr));gap:8px;padding:0;list-style:none}
+.sophon-previews li{min-width:0;overflow-wrap:anywhere}.sophon-previews img{display:block;width:100%;height:68px;object-fit:contain;background:var(--workspace-page,#f7f8fa)}
 .conversion-detail-page{padding:0;min-width:0}.detail-head{display:flex;justify-content:space-between;gap:16px;align-items:flex-start;margin-bottom:16px}.detail-head h2{margin:8px 0 6px;font-size:20px}.detail-head p{margin:0;color:var(--workspace-muted,#52525b);line-height:1.7;max-width:860px}.head-actions{display:flex;align-items:center;gap:12px;flex-shrink:0}.back{border:0;background:transparent;color:var(--workspace-accent,#242424);cursor:pointer;padding:0;text-decoration:underline}.card{background:var(--workspace-surface,#fff);border:1px solid var(--workspace-line,#e4e4e7);border-radius:var(--workspace-radius,8px);padding:16px;margin-bottom:16px;min-width:0}.card h3{margin:0 0 14px;font-size:16px}.card h4{margin:16px 0 8px;font-size:14px}.card-head{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:12px}.card-head h3{margin:0}.status-line{display:flex;flex-wrap:wrap;gap:12px;align-items:center;font-size:13px;color:var(--workspace-muted,#52525b);margin-bottom:12px}.status-line strong{color:var(--workspace-ink,#171717)}.evidence-ladder{margin:0 0 12px;font-size:12px;color:var(--workspace-muted,#52525b);line-height:1.7}.card :deep(.readonly-facts){grid-template-columns:minmax(120px,.8fr) minmax(0,1.6fr);font-size:13px;gap:8px}.evidence-note{color:var(--workspace-muted,#52525b);font-size:12px;line-height:1.7;margin:10px 0 0}.reasons{margin:10px 0;padding-left:20px;color:var(--el-color-warning);font-size:13px;line-height:1.7;overflow-wrap:anywhere}.log{white-space:pre-wrap;overflow:auto;max-height:360px;background:var(--workspace-page,#f7f8fa);padding:12px;border-radius:6px;font-size:12px}.card small{display:block;color:var(--workspace-muted,#52525b);font-size:11px;line-height:1.5}details{margin-top:10px}summary{cursor:pointer;font-size:13px;color:var(--workspace-ink,#171717);margin-bottom:8px}code{font-size:11px;overflow-wrap:anywhere}@media(max-width:760px){.detail-head{flex-wrap:wrap}.head-actions{flex-wrap:wrap}}
 </style>

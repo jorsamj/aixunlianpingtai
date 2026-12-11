@@ -72,7 +72,7 @@ SPA 路由基于 `frontend/src/app/main.ts`，表内省略 `/app/#/projects/:pro
 | G18 · R12、R17 | 训练与版本报告 | `/training/reports/:jobId`、版本 `/report` | 报告、Artifact、评测读模型 | Val/Test 与 best/final 分离、缺失状态 |
 | G19 · R9、R17 | 算法评测、场景实测 | `/scenario-validation`、报告内评测 | 部署场景实测、独立评测 Owner | 正式冻结 Test、比较及跨页浏览 |
 | G20 · R15 H、R16 H | 在线反馈、难样本 | 场景实测和训练入口关联，动作待核 | v64 困难样本、在线反馈 Owner | 来源版本、部分采纳及独立 Test 隔离 |
-| G21 · R16 H、R20 C | 转换创建、历史、验证与交付 | `/conversions/new`、`/conversions/:jobId`、版本转换/交付 | v39、MODEL_CONVERSION、Manifest、Artifact | BM1688 续验、诊断图片晋升、硬件分离 |
+| G21 · R16 H、R20 C | 转换创建、历史、验证与交付 | `/conversions/new`、`/conversions/:jobId`、版本转换/交付 | v39、MODEL_CONVERSION、Manifest、Artifact | PARTIAL。ONNX 续转、BModel 续验、候选图片诊断及同请求恢复已接入，结构化检测、交付回执和硬件证据待补 |
 | G22 · R9、R20 P | 畅联云数据、平台对接、迁移 | `/changlian-data`、`/external-publish`、`/platform-integration`、`/migration-center` | v63/v64 对接、发布、迁移 | 原提交回执、对账及字典映射 |
 | G23 · R9、R20 F | 存储管理 | `/storage` | v61 Storage Sources | 扫描/导入、未知凭据写入与安全删除 |
 | G24 · R9、R17 | 算力与节点、转换环境 | `/nodes`、`/nodes/environments`、`/conversion-environment` | v63 Service Nodes、v39 环境及厂商芯片字典 | 安装、心跳、离线及未知状态 |
@@ -114,6 +114,13 @@ G05 · 质量中心的母模型评测入口进入独立 SPA。项目与批次深
 
 - 使用 `ui-ux-pro-max` 的信息分组及键盘交互规范，复用现有工作区色彩、间距、Element Plus 和素材预览。Chrome 1440×900 实图检查了图像主区、同图运行切换和零检测状态。截图索引 `mother-evaluation-result-1440x900.png`。浏览器使用 API 替身，隔离 FastAPI 定向通过幂等创建、取消、CSV 和关闭策略 4 项，前端适配器定向通过 4 项。
 - 正式 API 展示已冻结的服务端文件名，当前 Owner 在创建后可能返回存储文件名。仍需真实 Worker、多模型现场与三端视觉证据。执行提交为本条引入提交，CI 以推送的准确 SHA 为准。
+
+### VUE-MASS-02-CLOSE · VUE-06 BM1688 原生恢复
+
+G21 · 转换任务详情按正式资格显示 ONNX、BModel 或诊断图片操作。沿用转换创建及原请求查询，保持原失败任务独立，新任务用正式回执深链。诊断输入按现行数量、尺寸及内容要求确认，原请求恢复核对图片顺序与摘要。真实检查点核验、候选晋升和交付归属维持现行 Worker 与发布 Owner。
+
+- Chrome 3 条定向用例验证重载、原 ID 查回、跨项目拒绝、缺少资格、重复图片与 390×844 视口。浏览器使用正式 API 形状的替身。隔离后端通过 `test_local_sophon_resume_rejects_other_project_before_reading_checkpoint`、`test_worker_resumes_bmodel_without_export_or_compilation`、`test_sophon_candidate_does_not_enter_artifact_oss_or_external_publish_owners` 共 5 项。截图索引 `sophon-{onnx,bmodel,diagnostic}-receipt.png` 和 `sophon-diagnostic-confirmation.png`。
+- 状态 PARTIAL。检查点尝试及摘要的安全读取、结构化数值差异、Artifact/OSS/Weight 独立回执与完整隔离端到端待补。现场硬件仍为 HARDWARE_PENDING，MLIR 单独续转继续延期。本条引入提交对应实现，远端 CI 待核。
 
 ### VUE-MASS-03 前置复核
 

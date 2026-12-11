@@ -188,6 +188,18 @@ export interface ConversionJobRequest {
   request_id?: string;
 }
 
+export type SophonRecoveryMode = 'onnx' | 'bmodel' | 'diagnostic';
+export interface SophonRecoveryIntent {
+  requestId: string;
+  mode: SophonRecoveryMode;
+  jobId: string;
+  sourceId: string;
+  sourceSha256: string;
+  resourceId: string;
+  binding: string;
+  sampleDigests: string[];
+}
+
 export interface ConversionJobOutput {
   name?: string;
   path?: string;
@@ -286,6 +298,7 @@ export interface ConversionNumericHistoryEntry {
 // returns it, including the read-only `delivery_quality` projection.
 export interface ConversionJobDetail {
   id: string;
+  request_id?: string;
   project_id?: string;
   source_id?: string;
   source_name?: string;
@@ -309,6 +322,8 @@ export interface ConversionJobDetail {
   calibration_split?: string;
   params?: Record<string, unknown>;
   requested_params?: Record<string, unknown>;
+  sophon_resume?: Array<'onnx' | 'bmodel'>;
+  sophon_diagnostic_available?: boolean;
   source_trace?: Record<string, unknown>;
   source_meta?: Record<string, unknown>;
   outputs?: ConversionJobOutput[];
