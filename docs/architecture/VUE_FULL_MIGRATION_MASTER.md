@@ -435,3 +435,82 @@ G08 · Uppy、上传会话锁及 v55 上传回执保持同一 Owner。浏览器�
 - ui-ux-pro-max 的数据密集型工作台及键盘、可读性设计检查已用于基线选择。沿用项目中文字体、中性色与既有蓝色，运营型落地页、外链字体和多强调色不纳入工作台。Frontend Design 用于保持训练/图像的专业操作布局，Vue Best Practices 用于复用现有状态与传输边界。
 - 主模型负责设计、复杂业务、安全、架构和最终截图/代码审查。低风险清册、控件及定向测试可按实际权限分派给 Terra/Luna 等模型。当前由主模型执行，索引、哈希与路径比对使用脚本。
 - 每批执行实际开发、定向测试、真实浏览器及人工视审、更新本页、提交并推送。推送后仅查一次准确 SHA，下一次有效更新补录实际 CI。接续先核对远端 HEAD 和工作区，再读本页、相关原始审计 ID、当前实现和 CI。
+
+---
+
+## GPT 独立验收 · BATCH 05A–05C 与 BATCH 05D–05F 接续（2026-12-11）
+
+### 1. 当前证据与验收裁决
+
+- 核验对象：`3eceeaa53701050234ae12366d853f4e8ad48103`（以下简称 3eceeaa）。PR #18 Open Draft，未合并，目标 `refactor/frontend-runtime-stabilization`；`VERSION.txt=42.24.592`。
+- 该精确 SHA 的 GitHub Actions：Push 28/28 SUCCESS，PR 22/22 SUCCESS，0 FAILURE、0 queued/in_progress；这指返回的工作流运行数，不是所有业务用例数。Frontend Runtime Stabilization [Push Run 48741714947](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48741714947)，6/6 Job SUCCESS；frontend Job 149835498954 日志记录 `168 passed (8.6m)`，原报告回执失败已通过。该前端工作流当前只监听 push/workflow_dispatch，不存在同名 PR Run；不将 Push 结果冒充 PR 事件结果，也不为重复触发而擅改 CI。
+- 开发报告：05A `832003bf`，05B `0b4457a3`，05C `3eceeaa5`；本地 clean 是开发者报告，GPT 未读取本地 Git 工作区。远端 HEAD 已独立核验。
+- 上传的原主台账字节的 Git blob SHA 为 `f8c518f9ad4dab02559158835bec01cb6e33713b`，与上述 SHA 上仓库文件的 blob 一致。
+- `batch05b-evidence.zip`：36 个文件项，CRC 检查通过，SHA256 `45c68b02e8579c4fb68e8a1096bf4cf4dd208075cf8a6a461d9e81fab41683be`。`batch05c-evidence.zip`：68 个文件项，CRC 检查通过，SHA256 `c3a5beb274f605fd8a2eb129acb0acc86764467eb71aa92ac3215abe06bcc597`。均与原台账登记值一致。GPT 已读取 JSON 回执，并查看列表/分组、创建第二/三步、隔离列表/报告/初始化的代表性 Legacy/Vue 对照原图汇总；不是每一张截图都逐像素核对。
+- `batch05b-matched/receipt.json` 明确任务列表及状态为同一套 HTTP 替身。`batch05c-matched/receipt.json` 明确算法元数据为真实隔离 API，硬件、训练选项和推荐为替身。`batch05c-isolated/receipt.json` 明确为隔离登记数据的 GET，无真实训练或任务状态写入。此 JSON 中 tasks 返回20条、jobs摘要返回25条；这本身可由分页造成，不能当作数据丢失证明。`knownTask` 在多个记录中为 false，未定义该字段判定逻辑，不能将其直接认定为身份验证失败，也不能把该字段当成成功身份绑定证明。JSON 未单列 model-initialization 请求；初始化截图和开发报告不替代原请求与响应身份、摘要、attempt 的正式证据。
+- 05A：IMPLEMENTED / CI_PASS；报告普通点击回执和 Loading/Empty/Error 定向测试通过，深链接及独立浮层完整性待补。05B：IMPLEMENTED / CI_PASS / PARTIAL；六组、组合筛选、跨页生命周期已实现；列表查询范围及互斥需修。05C：IMPLEMENTED / CI_PASS / PARTIAL；优先级及报告字段已有投影和测试，实际调度与 Checkpoint 恢复仍 FIELD_PENDING。整体 G15–G18 PARTIAL；全站 G01–G24 不得因本次 CI 全绿标记为 VERIFIED。
+
+### 2. 源码发现、优先级及依据（固定 SHA）
+
+| ID | 级别 | 确认状态 | 代码/证据 | 整改及验收 |
+|---|---|---|---|---|
+| T05-01 | P1 | 双查询路径已确认，具体历史任务丢失待隔离复现 | `TrainingTasks.vue:73–118,213–225` 的 `useJobFilters`、`projectTrainingPage`、`loadList`；`platform_core/task_runtime/query_api.py:25–43,190–205`；`training_management_service.py:56–70` | 默认 v62 TaskRepository 含 TRAINING/PREPARE，组合筛选走 jobs 摘要且投影为 TRAINING；点击全部/查询会改变路径，显式 PREPARE 时反而忽略 group/algorithm/priority。定义统一主任务范围、准备任务关联与明确类型筛选；验证 Legacy-only、Durable-only、同 ID、准备任务、跨项目。既有 Legacy-only 详情与生命周期 Owner 仍要可达，不做无依据迁移、不伪造 TaskRecord。筛选、分页、计数及权限一致。 |
+| T05-02 | P1 | 单项/批量缺少共享互斥已确认，实际重复写入待测试 | `TrainingTasks.vue:287–310,501–535,561–592,714–775`；`useTrainingLifecycleBatch.ts` | 批量 pending 存储后，详情单项 stop/pause/resume/promote 等没有完整消费同一任务的 pending。反方向也需核查：单项 UNKNOWN、恢复/删除与批量的冲突。建立按 actor/project/task/action 的统一写入保护，进行中与待核验不同；同一任务拒绝重复/冲突，未涉及任务可安全操作，不能覆盖旧 pending。保留正式 Owner。 |
+| T05-03 | P1/P2 | 目标状态与动作回执概念混用风险 | `useTrainingLifecycleBatch.ts` 的 `targetObserved/observe/start/verify` | 单纯 GET 到目标状态不能证明是本次请求导致；保持“已观察目标状态”与“服务端已确认本次动作”不同。检查 408/429/5xx/断网、身份变化、存储失败、重放、终态变化；不自动补发 UNKNOWN POST，不把未到目标误判为失败。跨标签页/设备或持久幂等需要正式服务端契约，当前不擅自扩需求。 |
+| T05-04 | P2 | 游标链仅组件内存已确认 | `TrainingTasks.vue:118,616–625` | v62 cursor 与摘要 offset 语义不同；筛选和切换范围不能复用旧 cursor。至少 3 页（最好 4 页）、刷新连续返回、前进后退、弹窗返回、权限变更、空末页。保持项目/查询/排序作用域，不能用臆造 cursor。 |
+| T05-05 | P2 | 优先级两套字段处理已确认；异常记录顺序待实测 | `TrainingTasks.vue:85,101–115`；`static/modules/training-task-runtime.js:180–214` | 显示和筛选优先 canonical_queue_priority，排序按 queue_priority+priority_scheme 换算。建立共享规范化，保留 1–999、50 默认、真实队列位置优先和 Legacy 映射，检验历史字段、缺失和持久优先级不一致。未提供不得伪造；不修改 Scheduler。 |
+| T05-06 | P2 | 可导航 href 不含 detail=data 已确认 | `NativeTrainingReport.vue:33–40,228` | 普通点击拦截会定位数据配置，Ctrl/中键/复制链接/新标签页走真实 href 却仅带 task。真实链接应完整携带项目、任务、目标 Tab，保留旧深链兼容。更新原断言为更强的语义而非删除。 |
+| T05-07 | P2 | 分组摘要独立请求错误缺少明确反馈待实测 | `TrainingTasks.vue:81,95–97,213–225,788–819` | 区分列表与摘要读取、旧数据时间、未知分组计数、局部重试；保留最后可信结果；切换 scope 不显示前项目统计。检查显示态 PAUSED/WAITING_RESOURCE 与查询底层枚举的映射，不假设同名即同语义。 |
+| T05-08 | P2 | Legacy/Vue 视觉差异实际存在 | 对照证据包 05B matched list/group；05C matched create-plan/confirm | Vue 列表默认更偏任务 ID 和技术信息；Legacy 有明显名称、阶段进度、分组与独立表格面板。Vue 桌面筛选、分页和底部留白层级不同；390px Vue 首屏显示 ID、类型、状态，算法/操作需横滚。创建第二步由 Legacy 卡片选择+右侧持续摘要变为 Vue 下拉/折叠与单列，第三步 Vue 名值表占大宽度但信息密度不佳。不是像素级对齐。优先业务对象、进度、状态和动作；恢复有价值的卡片/摘要、明确对齐、合理留白，不复制无益的旧布局。 |
+| T05-09 | P1 验收门禁 | FIELD_PENDING，不等同已证实缺陷 | 05C 隔离 GET receipt；05B 替身 Chrome | 受控 Worker 的真实暂停、继续、停止、权限、真实 Checkpoint 资格与恢复、创建实际优先级/调度、原任务与 attempt 回执尚未证明。环境不具备则保留 FIELD_PENDING，禁止用生产替代隔离验证。 |
+
+参考固定 SHA 源文件：
+- https://github.com/jorsamj/aixunlianpingtai/blob/3eceeaa53701050234ae12366d853f4e8ad48103/frontend/src/app/TrainingTasks.vue
+- https://github.com/jorsamj/aixunlianpingtai/blob/3eceeaa53701050234ae12366d853f4e8ad48103/frontend/src/composables/useTrainingLifecycleBatch.ts
+- https://github.com/jorsamj/aixunlianpingtai/blob/3eceeaa53701050234ae12366d853f4e8ad48103/frontend/src/app/NativeTrainingReport.vue
+- https://github.com/jorsamj/aixunlianpingtai/blob/3eceeaa53701050234ae12366d853f4e8ad48103/platform_core/task_runtime/query_api.py
+- https://github.com/jorsamj/aixunlianpingtai/blob/3eceeaa53701050234ae12366d853f4e8ad48103/static/modules/training-task-runtime.js
+
+### 3. 下一轮 Codex 完整执行指令（可直接复制，或让 Codex 读本节）
+
+你是畅联云算法训练平台主开发，GPT 为独立审计/验收负责人。执行 BATCH 05D–05F，一轮内尽可能完成三个相互关联的批次，每批独立提交并推送。以本文件及 R21、EXISTING_FEATURE_PRESERVATION.md 为正式范围，先核对远端实际 HEAD 与工作区；审计基线 3eceeaa53701050234ae12366d853f4e8ad48103 已取得 Push 28/28、PR 22/22、前端 168 passed。不得重复开发已实现的 05A–05C。若 HEAD 更新，先比较差异，已修复项仅复验。
+
+#### 05D · 正式任务读取与身份统一（T05-01、04、05、07）
+
+1. 对照 Legacy `static/modules/training-task-visibility-runtime.js`、`training-task-runtime.js`、v62 TaskRepository 与 jobs summary Owner，先用实际隔离 SQLite 登记至少 Legacy-only、Durable-only、同一任务双来源、独立 PREPARE/关联父任务、其他项目、旧优先级记录、终态/活动态。证明当前问题或注明不可复现。不能用两个接口返回同一组 HTTP fixtures 代替本测试。
+2. 明确训练主任务与准备任务范围：六组计数应以同一正式主任务集合为基准；独立 PREPARE 不应混计，显式类型筛选必须可读，且所选组合条件要有效或明确禁用并解释。默认列表/点击全部/搜索/组合/重置/刷新之间不得无提示改变主任务身份集合。若保留兼容读投影，按权威 ID 去重并明确状态、历史、权限优先级；正式 v62 任务不伪造，历史兼容任务不得提供不可用按钮，详情/报告/原 Owner 必须可达。优先扩展/复用现有正式查询 Owner，不新建第二份任务状态库，不做破坏性历史迁移，不直接从浏览器扫描 jobs 文件，不前端无界拉取多页。保持稳定分页、筛选前后总数口径清晰，性能按现有1000历史任务目标有界验证。
+3. 统一 canonical 优先级显示/筛选/排序；精确资源队列位置仍优先，Legacy 数值换算及原调度合同不变。检查显示态和持久态过滤映射。列表与分组摘要错误独立，计数不可用显示未知，旧值注明上次成功，支持局部重试。
+4. 完整分页恢复：三至四页、浏览器刷新、上一页/下一页、back/forward、列表弹窗开关、切换查询、空末页、旧游标与项目隔离。避免 opaque cursor 和 offset 相互误用。
+5. 验收：真实隔离 API/SQLite 测试＋现有 Playwright 定向回归；检查 Legacy/Vue 主任务 ID 集合、各过滤与统计、详情/报告和资格读回。不要删除历史覆盖；如果原测试假定两套数据源一致，增强断言并保留原行为覆盖。提交 `BATCH-05D ...`，更新台账及证据索引，正常 push。
+
+#### 05E · 操作互斥与受控 Worker 验收（T05-02、03、09）
+
+1. 沿用 v48/v62 正式生命周期、恢复及删除 Owner、权限/lease/attempt/fencing/CAS；不得绕过 Scheduler/Worker，禁止把直接修改状态字段冒充执行。建立统一的项目+actor+task_id 写入准入；批量进行时保护实际涉及身份，单任务和批量互斥；待核时只保护冲突任务，其他任务可以正常操作，不能通过新批覆盖原 pending 记录。确认后再写，发 POST 前记录身份。单项、批量、回执查询、任务恢复、插队、删除等方法与 UI 双层检查。无权限/身份不匹配必须在服务端拒绝，前端不是授权边界。
+2. 同一任务批量停止503/断网后，从详情再点停止/暂停/继续/删除不得重复写；反向单项未知时批量也不能覆盖。测试网络超时、408/429、4xx 明确拒绝、5xx/断网、请求取消、服务端提交成功但客户端丢回执、部分成功/全部失败、planned 未发送、pending 恢复、重复点击、切换账号/provider/project、刷新、存储不可用。按已发送请求原身份读取，不盲重试；明确“观察到目标状态”并不等价于“本次动作已被服务端证明”，不得声称跨任务原子事务、跨设备恢复或全局幂等。必要时限制/标记不能验证的边界，保留正式工作台。跨设备持久批次系统如需新增，列为独立产品架构事项，不在本批擅自大改。
+3. 用既有授权隔离 Worker/测试执行器及正式 Owner 验证真实状态写入/读回、pause/resume/stop 的实际进程行为、Checkpoint 可恢复/缺失/摘要不一致/其他项目、真实 attempt 身份和权限组合、实际优先级调度。若仅有隔离登记、mock Worker 或 CPU 测试执行器，应分别标注，不冒充真实 GPU 或生产训练。无环境时列出具体 FIELD_PENDING，继续可完成的代码和 CI，不阻塞后续视觉批，不启动生产 Worker。
+4. 验收实际 POST 次数、同任务原 ID、账号/项目权限、进程状态及对应日志/回执。保留原测试，增加能复现缺陷的最小回归。提交 `BATCH-05E ...`，更新同一主台账、push。
+
+#### 05F · UI/UX、真实深链与报告完整性收口（T05-06、08，G15–G18）
+
+1. 恢复 Legacy 成熟布局及专业交互而非只凑字段。状态分组清晰、筛选区有独立表面及已应用条件、列表表头与列对齐、算法/任务名称为首要识别信息、任务 ID 作为次级信息可复制、进度/阶段/状态/优先级/剩余时间口径清晰，操作按钮重点突出、批量回执就地可展开，分页明确页码/游标和范围。避免列表首屏呈现无关技术 ID、大片空白、机械堆叠和过窄控件。390px 下允许表格内部横滚，但名称/状态/主要操作必须容易触达，整页不横溢；长名称和 SHA 使用可访问完整值及 tooltip。不得隐藏已有正式入口。
+2. 创建三步保留弹窗，不跳页。第二步恢复易懂的训练模式选择卡片、资源/优先级/训练设置的明确区块，保留右侧/窄屏折叠的方案摘要；高级参数可折叠但常用参数直接可找。第三步摘要用清晰双区/适度单列分组，素材来源、角色、模型、关键超参及优先级可确认；请求配置和实际执行不混写。保留全部现有字段、原草稿/冻结/回执逻辑，勿重复改优先级 Owner。
+3. 详情四 Tab、报告独立弹窗、来源返回、Esc 层级、焦点恢复。初始化回执链接 href 本身携带 `detail=data` 语义，普通点击、Ctrl/中键/复制链接、新窗口、刷新都回原任务；保留旧 URL，不删除原 CI 检测，增强路由与 DOM 断言。报告按 Val/Test/版本/历史/曲线观测/计划/实际区分，Precision/Recall/mAP50/mAP50-95/Epoch/最佳值/角色/产物/Checkpoint/异常样本/溯源/独立评测保持真实可读；0 与缺失分开。核对实际初始化 API 路径、响应 task_id/project_id、状态、attempt、SHA/核验字段；证据 JSON 不只写 200 或含义不明的 knownTask。
+4. 使用现有 workspace token、Element Plus 共享控件、可用的 ui-ux-pro-max/Frontend Design skill（只有环境实际存在才记录使用）。限定毛玻璃在弹层/浮层/顶栏，正文图表和数据清晰；按钮层级、边框、圆角、间距、色彩、字体、Hover/Focus、动效/reduced-motion、Loading/Empty/Error、局部刷新与空末页统一。桌面 1440×900、390×844 必验；建议同批覆盖 1366×768、1920×1080、长内容及125%/150%实际或注明等效缩放；Legacy/SPA 同账号项目/数据/DPR/字体，逐动作截图与实看，不止截图存在。若嵌入入口可用，补宿主挂载/卸载及同数据复验；否则保留 PARTIAL。
+5. 输出新证据包（明确固定 SHA、路径、视口、DPR、API 来源、请求/响应身份、测试名、截图/trace、SHA256 和人工视觉结论）；基线图及历史证据不覆盖。提交 `BATCH-05F ...`，更新主台账 G15–G18 对应矩阵、全局当前状态及历史分批证据，push。
+
+#### 全批共同红线、CI 和回执
+
+- 开发只在 `feature/external-algorithm-publishing`，PR #18 保持 Open Draft、现有 base；VERSION 42.24.592 不变；禁止合并/关闭、强推、破坏性操作、删除已有测试/入口。不要部署 A800、改生产数据库、真实新畅联发布或 BM1688 现场转换。
+- 维护历史 Train 对独立 Test 终身排除（含 SHA 别名）、负样本 Train-only、首次纯负样本阻断、选中集/负样本池及冻结 SEL、TransferPlan/标签顺序、首训和继承基座、外部身份与产物/回执。仅修与本批相关 Owner，避免范围扩大。
+- 本地执行必要类型检查、构建、最小定向复现/Chrome；全量回归尽量交现有 GitHub CI。每批独立 commit 与普通 push；精确 SHA 分开查 Push/PR；旧 SHA 不能替代新 SHA。仅 CI 等待时可以停，明确 run、job、sha 和待验证项，不制造无关提交。
+- `docs/architecture/VUE_FULL_MIGRATION_MASTER.md` 是唯一 Vue 实时主台账。合并本节的独立审计内容，更新顶端最新 HEAD/CI、G17/G18 与有关矩阵，保留旧记录与旧截图，勿将 PARTIAL/FIELD_PENDING 改 VERIFIED。若上传版与最新仓库有差异，逐项追加，不覆盖更新的远端历史。
+- 最终回执逐批列起始/最终 SHA、工作区、改动文件、缺陷 ID、复现与修复证据、实际 API/Worker/权限/浏览器测试结果、GitHub Run/Job/截图包和未完成项。无 Worker 环境/无证据直接写 BLOCKED/FIELD_PENDING；不以 mock 冒充真实业务。
+- 05D–05F 完成后，GPT 独立复查代码与准确 SHA 的 CI，不要自行宣告全站 Vue 迁移完成。后续按 G01–G24 逐域验收，优先 G06–G12 素材/负样本/标注/AI/ZIP（已有部分实现），随后 G04/G05/G15/G16/G19/G20 与 G21–G24，现有 G02/G03/G13/G14 同样不得漏掉。具体优先级随下一次正式审计决定。
+
+### 4. 台账写入说明
+
+本轮 GPT 只读 GitHub、核对上传证据并生成本地完整主台账更新稿，未直接创建远端提交，避免与 Codex 的开发分支写入竞争。上游 3eceeaa 的原记录全部保留，下方新增审计及接续计划；该稿不代表新代码或新 CI 已产生。由 Codex 下一批按实际远端内容追加并正常提交。
+
+### BATCH 05D · 统一训练读取
+
+以 3eceeaa 为基线合入 GPT 审计。Vue 统一使用 v62 训练列表投影。实际 SQLite 定向测试覆盖 62 个训练身份、历史记录、重复身份、准备任务、异项目和四页往返，2 项通过。定向 Chrome 2 项通过，类型检查与离线构建通过。聚合上限 1200 个持久训练或准备记录，越界明确报错并保留完整工作台。1000 条性能和真实浏览器前进后退矩阵尚待取证。

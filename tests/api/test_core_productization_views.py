@@ -180,3 +180,35 @@ def test_task_list_batch_positions_avoid_scalar_reads(tmp_path, monkeypatch):
     body = endpoint('p', kind=None, limit=10, cursor=None)
     assert sorted(row['resource_queue_position'] for row in body['items']) == list(range(1, 11))
     assert all(row['resource_queue_position_exact'] is False for row in body['items'])
+
+def test_training_wall_combines_history_with_durable_rows_and_scopes_page_tokens(tmp_path):
+    from types import SimpleNamespace
+    from platform_core.task_runtime import TaskRepository, TaskRecord, TaskKind
+    from platform_core.task_runtime.artifacts import ArtifactStore
+    from platform_core.training_wall_reader import fetch_wall
+    repo = TaskRepository(tmp_path/'tasks.sqlite3')
+    artifacts = ArtifactStore(tmp_path/'artifacts')
+    for idx in range(61):
+        repo.create(TaskRecord.new(f'job-{idx:02}', 'p', TaskKind.TRAINING, 'payload.json', 'training:auto', priority=37))
+    repo.create(TaskRecord.new('trainprep_job-00', 'p', TaskKind.TRAINING_PREPARE, 'payload.json', 'training:auto'))
+    repo.create(TaskRecord.new('foreign', 'q', TaskKind.TRAINING, 'payload.json', 'training:auto'))
+    alg = SimpleNamespace(training_display_refs=lambda ids: {})
+    def load(cursor=None, **overrides):
+        return fetch_wall('p', repo, artifacts, alg, lambda _: [
+            {'id':'old', 'status':'done', 'queue_priority':80},
+            {'id':'job-00','status':'done','queue_priority':80},
+        ], limit=20, cursor=cursor, **({'kind':'','status':'','query':'','group':'','algorithm':'','priority_filter':''}|overrides))
+    first=load()
+    second=load(first['next_cursor'])
+    third=load(second['next_cursor'])
+    fourth=load(third['next_cursor'])
+    assert [p['offset'] for p in (first,second,third,fourth)]==[0,20,40,60]
+    assert load(fourth['previous_cursor'])==third
+    assert first['counts']['all']==62 and first['counts']['completed']==1
+    ids=[r['task_id'] for p in (first,second,third,fourth) for r in p['items']]
+    assert len(ids)==len(set(ids))==62 and 'foreign' not in ids
+    assert load(group='completed')['items'][0]['queue_priority']==20
+    assert load(query='job-00',priority_filter='37')['items'][0]['status']=='QUEUED'
+    assert load(kind='TRAINING_PREPARE')['items'][0]['task_id']=='trainprep_job-00'
+    with pytest.raises(ValueError):
+        load(first['next_cursor'],group='queued')

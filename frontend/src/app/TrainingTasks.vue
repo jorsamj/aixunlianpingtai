@@ -4,7 +4,7 @@ import {Refresh} from '@element-plus/icons-vue';
 import {useRoute,useRouter} from 'vue-router';
 import {request,requestText} from './http';
 import {legacyUrl} from './navigation';
-import {trainingReaderApi,type ModelInitializationEvidence,type TrainingJobTelemetry,type TrainingJobSummary,type TrainingTask,type TaskPage} from '../api/training-reader';
+import {trainingReaderApi,type ModelInitializationEvidence,type TrainingJobTelemetry,type TrainingTask,type TaskPage} from '../api/training-reader';
 import {deleteTrainingTaskRecord,deleteTrainingTaskRecords,fetchTrainingRecovery,readTrainingDeletionStatus,requestTrainingRecovery,runTrainingLifecycleAction,stopTrainingTask,type TrainingRecoveryTruth} from '../api/training-actions';
 import {useReadScope} from '../composables/useReadScope';
 import {batchActions,eligibleTrainingLifecycle,useTrainingLifecycleBatch,type BatchLifecycleAction} from '../composables/useTrainingLifecycleBatch';
@@ -12,9 +12,8 @@ import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
 import TaskStatusTag from '../components/TaskStatusTag.vue';
 import OverflowActionMenu from '../components/OverflowActionMenu.vue';
 import TrainingInitializationReceipt from '../components/TrainingInitializationReceipt.vue';
-import {trainingBatchActionEligible,visibleTrainingJobs} from '../../../static/modules/training-task-runtime.js';
+import {trainingBatchActionEligible} from '../../../static/modules/training-task-runtime.js';
 import {useWorkspace} from './main';
-import {groupStatus,statusBucket,trainingTaskStatusCounts} from '../../../static/modules/training-list-status.js';
 import {trainingDisplayStatus} from '../../../static/modules/task-runtime-truth.js';
 const route=useRoute(),router=useRouter(),projectId=String(route.params.projectId),controller=new AbortController();
 const reads=useReadScope(controller),api=trainingReaderApi({projectId,get:request,memory:{}});
@@ -70,7 +69,6 @@ const status = ref('');
 const kind = ref('');
 const algorithmFilter=ref('');
 const priorityFilter=ref('');
-const jobSummaries=ref<TrainingJobSummary[]|null>(null);
 const narrowTable=ref(false);
 const tableViewport=window.matchMedia('(max-width: 640px)');
 function syncTableViewport(){narrowTable.value=tableViewport.matches;}
@@ -78,43 +76,9 @@ syncTableViewport();
 tableViewport.addEventListener('change',syncTableViewport);
 onBeforeUnmount(()=>tableViewport.removeEventListener('change',syncTableViewport));
 const groups=[['all','全部'],['running','进行中'],['queued','排队中'],['completed','已完成'],['failed','失败'],['stopped','已停止']] as const;
-const groupCounts=computed(()=>jobSummaries.value?trainingTaskStatusCounts(jobSummaries.value):null);
-const summariesByTask=computed(()=>new Map(jobSummaries.value?.map(row=>[row.task_id||row.id,row])));
-const algorithmId=(row:TrainingJobSummary)=>row.asset_algorithm_id||row.algorithm_id||'';
-const algorithmName=(row:TrainingJobSummary)=>row.asset_algorithm_name||row.algorithm_name||algorithmId(row);
-const jobPriority=(row:TrainingJobSummary)=>row.canonical_queue_priority??row.queue_priority??row.priority;
-const algorithmOptions=computed(()=>[...new Map((jobSummaries.value||[]).flatMap(row=>{
-  const id=algorithmId(row);
-  return id?[[id,algorithmName(row)] as const]:[];
-})).entries()].sort((a,b)=>a[1].localeCompare(b[1],'zh-CN')));
-const priorityOptions=computed(()=>[...new Set((jobSummaries.value||[]).flatMap(row=>{
-  const value=jobPriority(row);
-  return typeof value==='number'&&Number.isInteger(value)&&value>=1&&value<=999?[value]:[];
-}))].sort((a,b)=>a-b));
-const useJobFilters=()=>!!(param('group')||param('algorithm')||param('priority'))&&param('kind')!=='TRAINING_PREPARE';
-function loadJobSummaries(){
-  return reads.run('job-summaries',signal=>api.listTrainingJobs(signal),rows=>{jobSummaries.value=rows});
-}
-function projectTrainingPage(rows:TrainingJobSummary[],filters:ReturnType<typeof listParams>):TaskPage {
-  const keyword=filters.query.trim().toLowerCase();
-  const matched=visibleTrainingJobs(rows).filter(row=>
-    (!filters.group||filters.group==='all'||statusBucket(row)===filters.group)&&
-    (!filters.status||groupStatus(row)===filters.status)&&
-    (!filters.algorithm||algorithmId(row)===filters.algorithm)&&
-    (!filters.priority||String(jobPriority(row))===filters.priority)&&
-    (!keyword||[row.task_id||row.id,algorithmName(row),row.task_name||row.run_name||row.auto_version_name,row.phase||row.task_stage]
-      .some(value=>String(value||'').toLowerCase().includes(keyword))));
-  const size=20;
-  const parsed=Number(filters.cursor);
-  const offset=Number.isSafeInteger(parsed)&&parsed>=0&&parsed%size===0?parsed:0;
-  const items=matched.slice(offset,offset+size).map(row=>({
-    ...row,task_id:(row.task_id||row.id)!,project_id:projectId,kind:'TRAINING',status:groupStatus(row),
-    algorithm_id:algorithmId(row),algorithm_name:algorithmName(row),version_id:row.version_id||row.auto_version_id,
-    queue_priority:jobPriority(row),phase:row.phase||row.task_stage,
-  }));
-  return {ok:true,project_id:projectId,items,next_cursor:offset+size<matched.length?String(offset+size):null,
-    filter_options:{status:[...new Set(rows.map(groupStatus).filter(Boolean))],kind:['TRAINING','TRAINING_PREPARE']}};
-}
+const groupCounts=computed(()=>!reads.errors.tasks?page.value?.counts:null);
+const algorithmOptions=computed(()=>Object.entries(page.value?.algorithms||{}).sort((a,b)=>a[1].localeCompare(b[1],'zh-CN')));
+const priorityOptions=computed(()=>page.value?.priorities||[]);
 const previousCursors = new Map<string, string>();
 const param = (name: string) => typeof route.query[name] === 'string' ? String(route.query[name]) : '';
 const listParams = () => ({query:param('query'),status:param('status'),kind:param('kind'),cursor:param('cursor'),
@@ -212,16 +176,7 @@ function bridge(action = '', id = '') {
 }
 function loadList() {
   const filters=listParams();
-  if(useJobFilters()){
-    reads.cancel('job-summaries');
-    return reads.run('tasks',signal=>api.listTrainingJobs(signal),rows=>{
-      jobSummaries.value=rows;
-      page.value=projectTrainingPage(rows,filters);
-    });
-  }
-  void loadJobSummaries();
-  const {query,status,kind,cursor}=filters;
-  return reads.run('tasks',signal=>api.tasks({query,status,kind,cursor},signal),value=>{page.value=value});
+  return reads.run('tasks',signal=>api.tasks({...filters,wall_view:'true'},signal),value=>{page.value=value});
 }
 function loadInitialization(id:string) {
   if (param('task')!==id||task.value?.task_id!==id||task.value.kind!=='TRAINING') return;
@@ -290,7 +245,7 @@ const managingLifecycle=ref(false),selectedLifecycle=ref(new Map<string,Training
 const selectedActions=computed(()=>batchActions.map(([action,label])=>({
   action,label,ids:[...selectedLifecycle.value.values()].filter(row=>eligibleTrainingLifecycle(row,action)).map(row=>row.task_id),
 })));
-const hasLifecycleAction=(row:TrainingTask)=>batchActions.some(([action])=>eligibleTrainingLifecycle(row,action));
+const hasLifecycleAction=(row:TrainingTask)=>!row.legacy_only&&batchActions.some(([action])=>eligibleTrainingLifecycle(row,action));
 const lifecycleRows=computed(()=>(page.value?.items||[]).filter(hasLifecycleAction));
 const verifiedCount=computed(()=>actionJournal.value?.items.filter(item=>item.state==='verified').length??0);
 const rejectedCount=computed(()=>actionJournal.value?.items.filter(item=>item.state==='rejected').length??0);
@@ -320,7 +275,7 @@ ${ids.join('、')}
 watch(()=>workspace.actorKey,()=>{selectedLifecycle.value.clear();managingLifecycle.value=false;});
 const actorKey=computed(()=>workspace.actorKey||'');
 const pendingBatchKey=computed(()=>`training-batch-delete:${projectId}:${actorKey.value||'anonymous'}`);
-const deletableRow=(row:TrainingTask)=>row.kind==='TRAINING'&&trainingBatchActionEligible(row as unknown as Record<string,unknown>,'delete');
+const deletableRow=(row:TrainingTask)=>!row.legacy_only&&row.kind==='TRAINING'&&trainingBatchActionEligible(row as unknown as Record<string,unknown>,'delete');
 // A batch request in flight blocks every training write; an unverified result
 // only blocks the operations that would touch the same records.
 const batchInFlight=computed(()=>batchBusy.value);
@@ -613,7 +568,7 @@ watch(()=>Object.values(listParams()).join('\0'),()=>{
 watch(()=>param('task'),()=>{detailTab.value=param('detail')==='data'?'data':'curves';void loadDetail()},{immediate:true});
 watch(detailTab,tab=>{if((tab==='curves'||tab==='resources')&&task.value?.kind==='TRAINING'&&!reads.busy.curves&&!telemetry.value&&!detailHistory.value.length)loadCurves(task.value)});
 function prev() {
-  const cursor = previousCursors.get(param('cursor')) || param('previous');
+  const cursor = page.value?.offset!=null?page.value.previous_cursor||'':previousCursors.get(param('cursor'))||param('previous');
   navigate({...listParams(),cursor,previous:previousCursors.get(cursor)||''});
 }
 function next() {
@@ -824,19 +779,19 @@ async function deleteTask(){
     @change="(value:unknown)=>lifecycleRows.forEach(row=>selectLifecycle(row,!!value))"/></template>
   <template #default="{row}"><el-checkbox :aria-label="'选择训练任务 '+row.task_id"
     :model-value="selectedLifecycle.has(row.task_id)"
-    :disabled="!hasLifecycleAction(row)||actionBlocked||reads.busy.tasks||!!reads.errors.tasks"
+    :disabled="row.legacy_only||!hasLifecycleAction(row)||actionBlocked||reads.busy.tasks||!!reads.errors.tasks"
     @change="(value:unknown)=>selectLifecycle(row,!!value)"/></template>
 </el-table-column>
-<el-table-column v-else type="selection" width="44" :selectable="(row:TrainingTask)=>!reads.busy.tasks&&!reads.errors.tasks&&!actionBlocked&&deletableRow(row)"/><el-table-column prop="task_id" label="任务 ID" min-width="146" show-overflow-tooltip/><el-table-column label="类型" min-width="88"><template #default="{row}">{{ kinds[row.kind]||row.kind }}</template></el-table-column><el-table-column label="状态" min-width="100"><template #default="{row}"><TaskStatusTag :status="row.status"/></template></el-table-column><el-table-column label="优先级" width="80"><template #default="{row}">{{row.queue_priority??jobPriority(summariesByTask.get(row.task_id)||{})??'—'}}</template></el-table-column><el-table-column label="进度 / 阶段" min-width="150"><template #default="{row}">{{row.progress_percent==null?'未提供':row.progress_percent+'%'}} · {{row.phase||'—'}}<small v-if="row.error" class="task-error">{{row.error}}</small></template></el-table-column><el-table-column label="算法 / 版本" min-width="165"><template #default="{row}">{{row.algorithm_name||row.algorithm_id||'—'}}<small v-if="row.version_id" class="task-version">{{row.version_id}}</small></template></el-table-column><el-table-column label="运行设备" min-width="105"><template #default="{row}">{{row.worker_id||row.resource_key||'未提供'}}</template></el-table-column><el-table-column label="耗时" min-width="118"><template #default="{row}"><span :title="elapsedHint(row)">{{elapsed(row)}}</span></template></el-table-column><el-table-column label="预计剩余" min-width="150"><template #default="{row}">{{eta(row)}}</template></el-table-column><el-table-column prop="created_at" label="创建时间" min-width="170"/><el-table-column label="操作" width="112" :fixed="narrowTable?false:'right'">
+<el-table-column v-else type="selection" width="44" :selectable="(row:TrainingTask)=>!reads.busy.tasks&&!reads.errors.tasks&&!actionBlocked&&deletableRow(row)"/><el-table-column prop="task_id" label="任务 ID" min-width="146" show-overflow-tooltip/><el-table-column label="类型" min-width="88"><template #default="{row}">{{ kinds[row.kind]||row.kind }}</template></el-table-column><el-table-column label="状态" min-width="100"><template #default="{row}"><TaskStatusTag :status="row.status"/></template></el-table-column><el-table-column label="优先级" width="80"><template #default="{row}">{{row.queue_priority??'—'}}</template></el-table-column><el-table-column label="进度 / 阶段" min-width="150"><template #default="{row}">{{row.progress_percent==null?'未提供':row.progress_percent+'%'}} · {{row.phase||'—'}}<small v-if="row.error" class="task-error">{{row.error}}</small></template></el-table-column><el-table-column label="算法 / 版本" min-width="165"><template #default="{row}">{{row.algorithm_name||row.algorithm_id||'—'}}<small v-if="row.version_id" class="task-version">{{row.version_id}}</small></template></el-table-column><el-table-column label="运行设备" min-width="105"><template #default="{row}">{{row.worker_id||row.resource_key||'未提供'}}</template></el-table-column><el-table-column label="耗时" min-width="118"><template #default="{row}"><span :title="elapsedHint(row)">{{elapsed(row)}}</span></template></el-table-column><el-table-column label="预计剩余" min-width="150"><template #default="{row}">{{eta(row)}}</template></el-table-column><el-table-column prop="created_at" label="创建时间" min-width="170"/><el-table-column label="操作" width="112" :fixed="narrowTable?false:'right'">
   <template #default="{row}">
     <div class="task-row-actions">
-      <el-button link type="primary" @click="open(row.task_id)">详情</el-button>
+      <a v-if="row.legacy_only" :href="bridge('task-detail',row.task_id)">详情</a><el-button v-else link type="primary" @click="open(row.task_id)">详情</el-button>
       <OverflowActionMenu v-if="row.kind==='TRAINING'" :label="`更多任务操作：${row.task_id}`">
         <el-dropdown-item @click="openReport(row)">训练报告</el-dropdown-item>
       </OverflowActionMenu>
     </div>
   </template>
-</el-table-column></el-table><footer v-if="page"><span>本页 {{page.items.length}} 条</span><el-button :disabled="reads.busy.tasks||!param('cursor')" @click="prev">上一页</el-button><el-button :disabled="reads.busy.tasks||!page?.next_cursor" @click="next">下一页</el-button></footer>
+</el-table-column></el-table><footer v-if="page"><span>本页 {{page.items.length}} 条<template v-if="page.total!=null"> · 共 {{page.total}} 条</template></span><el-button :disabled="reads.busy.tasks||!(page.previous_cursor??param('cursor'))" @click="prev">上一页</el-button><el-button :disabled="reads.busy.tasks||!page?.next_cursor" @click="next">下一页</el-button></footer>
 <el-dialog v-model="creating" append-to-body destroy-on-close class="training-workflow-dialog"
   title="创建训练任务" width="min(1160px, calc(100vw - 24px))" align-center :close-on-click-modal="false">
   <TrainingCreate :key="createAlgorithm" embedded :algorithm="createAlgorithm"

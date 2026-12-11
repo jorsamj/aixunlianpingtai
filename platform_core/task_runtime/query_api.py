@@ -18,6 +18,7 @@ def create_task_query_router(
     algorithms_file: Callable,
     _runtime_task_for_project: Callable,
     actor_resolver: Callable | None = None,
+    training_jobs: Callable | None = None,
 ) -> APIRouter:
     router = APIRouter()
 
@@ -28,8 +29,20 @@ def create_task_query_router(
         limit: int = Query(default=50, ge=1, le=100),
         cursor: Optional[str] = Query(default=None),
         reader_view: bool = False, status: str = '', query: str = '',
+        wall_view: bool = False, group: str = '', algorithm: str = '', priority: str = '',
     ):
         get_project(project_id)
+        if reader_view and wall_view:
+            from platform_core.training_wall_reader import fetch_wall
+            try:
+                return fetch_wall(project_id, shared_task_repository(), shared_task_artifacts(),
+                                  open_algorithm_repository(algorithms_file(project_id)), training_jobs,
+                                  kind=kind or '', status=status, query=query, group=group,
+                                  algorithm=algorithm, priority_filter=priority, limit=limit, cursor=cursor)
+            except ValueError as error:
+                raise HTTPException(422, detail=str(error)) from error
+            except OverflowError as error:
+                raise HTTPException(409, detail=str(error)) from error
         if reader_view:
             from platform_core.training_reader_views import task_display,attach_version_refs
             try:

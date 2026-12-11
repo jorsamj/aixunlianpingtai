@@ -795,6 +795,7 @@ _task_query_router = create_task_query_router(
     algorithms_file=lambda project_id: algorithms_file(project_id),
     _runtime_task_for_project=lambda project_id, task_id: _runtime_task_for_project(project_id, task_id),
     actor_resolver=lambda request, project_id: _material_governance_actor(request, project_id),
+    training_jobs=lambda project_id: _v53_fast_jobs_summary(project_id),
 )
 app.include_router(_task_query_router)
 

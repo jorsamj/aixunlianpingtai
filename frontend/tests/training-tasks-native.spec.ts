@@ -507,7 +507,21 @@ test('training job groups and facets cover the project beyond the first page',as
       expect(url.searchParams.get('summary_only')).toBe('true');
       return route.fulfill({json:jobs});
     }
-    if(url.pathname==='/api/v62/projects/p/tasks')return route.fulfill({json:{ok:true,project_id:'p',items:jobs.slice(0,20),next_cursor:'next',filter_options:{}}});
+    if(url.pathname==='/api/v62/projects/p/tasks'){
+      expect(url.searchParams.get('wall_view')).toBe('true');
+      const group=url.searchParams.get('group')||'all', algorithm=url.searchParams.get('algorithm');
+      const priority=url.searchParams.get('priority'), query=url.searchParams.get('query');
+      const groups:Record<string,string[]>={running:['RUNNING','PAUSED'],queued:['QUEUED','WAITING_RESOURCE'],
+        completed:['SUCCEEDED'],failed:['FAILED'],stopped:['CANCELLED']};
+      const matched=jobs.filter(row=>(group==='all'||groups[group].includes(row.status))&&
+        (!algorithm||row.asset_algorithm_id===algorithm)&&(!priority||String(row.queue_priority)===priority)&&
+        (!query||row.task_name.includes(query))).sort((left,right)=>left.status==='WAITING_RESOURCE'?-1:right.status==='WAITING_RESOURCE'?1:0);
+      const offset=Number(url.searchParams.get('cursor')||0);
+      return route.fulfill({json:{ok:true,project_id:'p',items:matched.slice(offset,offset+20),total:matched.length,
+        counts:{all:27,running:2,queued:22,completed:1,failed:1,stopped:1},
+        algorithms:{a:'焊缝巡检',b:'管线巡检'},priorities:[20,50,77],
+        next_cursor:offset+20<matched.length?'20':null,previous_cursor:null,filter_options:{}}});
+    }
     return route.fulfill({status:404,json:{detail:'unhandled'}});
   });
   await page.setViewportSize({width:1440,height:900});
