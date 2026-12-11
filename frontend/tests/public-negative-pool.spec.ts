@@ -16,7 +16,7 @@ test('public pool paging trusts the server and a slow read never wins', async ({
   if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
   if(path==='/api/system/version')return route.fulfill({json:{version:'42.24.592'}});
   if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'}]});
-  if(path===pool+'/categories')return route.fulfill({json:{items:[]}});
+  if(path===pool+'/categories')return route.fulfill({status:503,json:{detail:'分类读取失败'}});
   if(path===pool){
    if(query==='slow')await slow;
    if(query==='fail')return route.fulfill({status:500,json:{detail:'公共池读取失败'}});
@@ -29,6 +29,9 @@ test('public pool paging trusts the server and a slow read never wins', async ({
  });
  await page.goto('/app/#/projects/p/materials/negative-pool');
  await expect(page.getByText('page-one.jpg',{exact:true})).toBeVisible();
+ await expect(page.getByText('分类暂不可用。')).toBeVisible();
+ await page.getByRole('checkbox',{name:/page-one/}).press('Space');
+ await expect(page.getByRole('group',{name:'已选素材操作'})).toContainText('已选 1 张');
  // The total and the next-page affordance come from the server contract.
  await expect(page.getByText('第 1 页 · 共 60 张')).toBeVisible();
  await expect(page.getByRole('button',{name:'下一页',exact:true})).toBeEnabled();
@@ -38,6 +41,7 @@ test('public pool paging trusts the server and a slow read never wins', async ({
  await page.locator('.project-pool form .el-select__wrapper').first().click();
  await page.getByRole('option',{name:'从素材库选择入池'}).click();
  await expect(page.getByText('catalog-row.jpg',{exact:true})).toBeVisible();
+ await expect(page.getByRole('group',{name:'已选素材操作'})).toHaveCount(0);
  releaseSlow();
  await expect(page.getByText('slow-page.jpg',{exact:true})).toHaveCount(0);
  await expect(page.getByText('catalog-row.jpg',{exact:true})).toBeVisible();

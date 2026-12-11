@@ -28,7 +28,7 @@ const gtPending=ref(false),journalIssue=ref('');
 const visibleNames=computed(()=>rows.value.filter(row=>selected.value.includes(row.id)).map(row=>row.filename));
 const pageCurrent=ref(false);
 const canChangeMembers=computed(()=>pageCurrent.value&&!busy.value&&!journalIssue.value&&!pending.value&&selected.value.length>0);
-const transferIdentity=()=>JSON.stringify([revision.value,selected.value,assigned.value]);
+const transferIdentity=()=>JSON.stringify([catalog.value,revision.value,selected.value,assigned.value]);
 const canConfirm=computed(()=>canChangeMembers.value&&(confirmation.value!=='add'||(
   preflight.value?.signature===transferIdentity()&&(!preflight.value.items.length||clearConfirmed.value)
 )));
@@ -94,6 +94,21 @@ async function loadRows(signal:AbortSignal,pageNumber=page.value){
  if(signal.aborted)return;
  rows.value=value.items;total.value=value.total;page.value=value.page;pageSize.value=value.pageSize;
  hasNext.value=value.hasNext;revision.value=value.revision;loaded.value=true;pageCurrent.value=true;
+}
+function changeBrowseDomain(value:unknown){
+ if(typeof value!=='boolean'||catalog.value===value)return;
+ catalog.value=value;
+ selected.value=[];
+ assigned.value=[];
+ confirmation.value=null;
+ preflight.value=null;
+ preflightEpoch++;
+ clearConfirmed.value=false;
+ rows.value=[];
+ total.value=0;
+ hasNext.value=false;
+ loaded.value=false;
+ void browse(1);
 }
 async function browse(pageNumber?:number){
  const seq=++browseSeq;
@@ -194,7 +209,8 @@ function resumeTransfer(){
   await accept(await request<Receipt>(base+'/members',{method:'POST',signal:controller.signal,body:JSON.stringify(packet)}),packet);
  });
 }
-void run(async()=>{await fetchCategories(controller.signal);await loadRows(controller.signal)});
+void fetchCategories(controller.signal).catch(()=>{});
+void browse(1);
 const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',annotated:'已标注',unannotated:'未标注',partial:'范围不完整',stale:'待复核',needs_review:'待审核'};
 </script>
 
@@ -209,7 +225,7 @@ const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',ann
   <p v-if="message" role="status">{{message}}</p>
   <div v-if="pending" class="pool-tools"><el-button :disabled="busy" @click="recover">查询待确认操作回执</el-button><el-button v-if="gtPending" :disabled="busy" @click="resumeTransfer">按原请求继续处理</el-button></div>
   <form class="pool-query material-pool-controls" @submit.prevent="browse()">
-   <el-select v-model="catalog" aria-label="浏览范围" @change="browse()"><el-option :value="false" label="公共池"/><el-option :value="true" label="从素材库选择入池"/></el-select>
+   <el-select :model-value="catalog" aria-label="浏览范围" :disabled="!!confirmation" @change="changeBrowseDomain"><el-option :value="false" label="公共池"/><el-option :value="true" label="从素材库选择入池"/></el-select>
    <el-input v-model="query" aria-label="搜索素材" placeholder="搜索素材名称"/>
    <el-select v-if="!catalog" v-model="category" aria-label="分类筛选" placeholder="全部分类" filterable><el-option value="" label="全部分类"/><el-option v-for="row in categories" :key="row.id" :value="row.id" :label="row.name"/></el-select>
    <el-select v-if="!catalog" v-model="review" aria-label="审核状态" placeholder="全部审核状态"><el-option value="" label="全部状态"/><el-option value="confirmed_empty" label="已确认无目标"/><el-option value="annotated" label="已标注"/><el-option value="unannotated" label="未标注"/><el-option value="stale" label="待复核"/></el-select>
@@ -223,6 +239,7 @@ const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',ann
      :aria-pressed="category===row.id" :title="row.name" @click="selectCategory(row.id)">
      <span class="pool-category-label">{{row.name}}</span><small>{{typeof row.material_count==='number'?row.material_count+' 张':'—'}}</small>
     </el-button>
+    <p v-if="categoryError" class="category-note" role="alert">分类暂不可用。<el-button link :loading="categoryBusy" @click="fetchCategories().catch(()=>{})">重试分类</el-button></p>
     <p v-if="catalog" class="category-note">从素材库入池时按素材库范围浏览，公共池分类筛选不生效。</p>
     <p v-else-if="categoryError" class="category-note">分类读取失败：{{categoryError}}</p>
     <el-button class="workspace-action-secondary" size="small" :disabled="categoryBusy" @click="categoryManaging=true">管理分类</el-button>
@@ -230,7 +247,7 @@ const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',ann
    <div class="pool-main">
   <div v-if="selected.length" class="pool-tools pool-selection" role="group" aria-label="已选素材操作">
    <div class="pool-selection-summary">
-    <strong>已选 {{selected.length}} 张</strong>
+    <strong>{{catalog?'素材库':'公共池'}}已选 {{selected.length}} 张</strong><small v-if="selected.length>visibleNames.length">不在当前页 {{selected.length-visibleNames.length}} 张</small>
     <el-button class="workspace-action-ghost" :disabled="busy" @click="selected=[]">清除选择</el-button>
    </div>
    <div class="pool-selection-classification">
@@ -261,7 +278,7 @@ const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',ann
    </div>
   </div>
   <el-dialog v-model="categoryManaging" title="负样本分类管理" width="min(820px,95vw)" append-to-body>
-   <NegativePoolCategories :project-id="projectId" :categories="categories" :loading="categoryBusy" :read-error="categoryError" expanded @refresh="()=>void fetchCategories()"/>
+   <NegativePoolCategories :project-id="projectId" :categories="categories" :loading="categoryBusy" :read-error="categoryError" expanded @refresh="()=>void fetchCategories().catch(()=>{})"/>
   </el-dialog>
   <el-dialog :model-value="!!confirmation" title="确认公共池操作" width="min(620px, calc(100vw - 24px))" @close="confirmation=null">
    <p>已选 {{selected.length}} 张<span v-if="selected.length>visibleNames.length">，其中 {{selected.length-visibleNames.length}} 张来自其他页</span>。</p>
