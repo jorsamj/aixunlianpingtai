@@ -26,6 +26,16 @@ const detailTab=ref('curves');
 const detailHistory=ref<Record<string,unknown>[]>([]);
 const detailBest=ref<Record<string,string|number|boolean|null|undefined>>({});
 const clipboardNotice=ref('');
+const observedBest=computed(()=>{
+  let best:{epoch:number;map50:number}|undefined;
+  for(const row of detailHistory.value){
+    const metrics=row.metrics as Record<string,unknown>|undefined;
+    const map50=row.map50??metrics?.['metrics/mAP50(B)'];
+    if(typeof row.epoch==='number'&&typeof map50==='number'&&Number.isFinite(map50)&&
+      (!best||map50>best.map50))best={epoch:row.epoch,map50};
+  }
+  return best;
+});
 const telemetry=ref<TrainingJobTelemetry|null>(null);
 let detailTimer:number|undefined;
 const hasLiveDetail=(row:TrainingTask)=>row.kind==='TRAINING'&&!TERMINAL_STATUSES.includes(row.status);
@@ -691,7 +701,7 @@ async function deleteTask(){
         <div>
           <span class="task-brief-kind">{{ kinds[task.kind]||task.kind }}</span>
           <h2>{{ task.algorithm_name||task.algorithm_id||task.task_id }}</h2>
-          <p v-if="task.version_id">版本 {{ task.version_id }}</p>
+          <p class="task-identity">任务 ID <code>{{task.task_id}}</code><span v-if="task.version_id"> · 版本 {{task.version_id}}</span></p>
         </div>
         <TaskStatusTag :status="task.status"/>
       </div>
@@ -720,11 +730,13 @@ async function deleteTask(){
       </div>
       <div v-else-if="detailState==='result'" class="task-state-context">
         <h3>{{ task.status==='SUCCEEDED'?'执行结果':'部分结果' }}</h3>
+        <p v-if="detailProgress(task)!==null">整体进度 {{detailProgress(task)}}%</p>
         <p v-if="task.version_id">模型版本 · {{ task.version_id }}</p>
         <p v-if="task.finished_at">耗时 · {{ elapsed(task) }}</p>
         <router-link v-if="task.algorithm_id&&task.version_id" :to="{name:'algorithms',params:{projectId},query:{algorithm:task.algorithm_id,version:task.version_id}}">查看版本</router-link>
       </div>
       <p v-else-if="task.resource_wait_reason||task.error" class="task-state-context">{{ task.resource_wait_reason||task.error }}</p>
+      <p v-if="observedBest" class="task-observed-metric">已读取曲线最高 Val mAP50 <strong>{{(observedBest.map50*100).toFixed(1)}}%</strong> · Epoch {{observedBest.epoch}}</p>
       <p v-if="recoveryEligibility" class="recovery-eligibility" role="status"><strong>恢复资格</strong><span>{{recoveryEligibility}}</span></p>
       <div class="detail-actions"><el-button v-if="canPause" size="small" :loading="lifecycleBusy==='pause'" :disabled="!!lifecycleBusy" @click="lifecycleAction('pause')">暂停训练</el-button> <el-button v-if="canResume" size="small" :loading="lifecycleBusy==='resume'" :disabled="!!lifecycleBusy" @click="lifecycleAction('resume')">继续训练</el-button> <el-button v-if="canPromote" size="small" :loading="lifecycleBusy==='promote'" :disabled="!!lifecycleBusy" @click="lifecycleAction('promote')">插队（排到最前）</el-button> <el-button v-if="canStop(task)" type="danger" plain size="small" :loading="stopBusy" :disabled="stopPending" @click="stopTask()">{{ stopPending ? '停止待核验' : '停止任务' }}</el-button> <el-button v-if="canDeleteRecord" type="danger" text size="small" :loading="lifecycleBusy==='delete'" :disabled="!!lifecycleBusy" @click="deleteTask()">删除任务记录</el-button> <el-button v-if="recoverable" type="primary" plain size="small" :loading="recoveryBusy" @click="recoverResult()">恢复结果校验</el-button> <el-button v-if="task.kind==='TRAINING'&&(recoveryPendingTaskId===task.task_id||(recovery&&!recoverable))" size="small" @click="verifyRecovery()">核验恢复状态</el-button><el-button v-if="stopPending" size="small" @click="loadDetail">核验停止状态</el-button></div>
       <div class="detail-toolbar">
@@ -790,6 +802,10 @@ async function deleteTask(){
 </section>
 </template>
 <style scoped>
+.task-identity{overflow-wrap:anywhere}
+.task-observed-metric{margin:0;padding:0 16px 12px;color:var(--workspace-muted)}
+.task-observed-metric strong{color:var(--workspace-text)}
+
 :global(.training-workflow-dialog.el-dialog){max-height:calc(100dvh - 32px);display:flex;flex-direction:column;margin:auto;padding:0;overflow:hidden}
 :global(.training-workflow-dialog > .el-dialog__header){padding:16px 48px 14px 20px;margin:0;border-bottom:1px solid var(--el-border-color-lighter)}
 :global(.training-workflow-dialog > .el-dialog__body){padding:16px 20px;min-height:0;overflow:auto;overscroll-behavior:contain}

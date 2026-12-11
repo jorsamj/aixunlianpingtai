@@ -425,6 +425,8 @@ test('training detail and report are independent overlays with scoped history', 
     await page.getByRole('button',{name:'详情',exact:true}).click();
     await expect(detail.locator('.training-workflow-dialog.el-dialog')).toBeVisible();
     await expect(detail.getByRole('img',{name:'Val 指标（原记录数值）'})).toBeVisible();
+    await expect(detail.getByText('已读取曲线最高 Val mAP50')).toContainText('42.0%');
+    await expect(detail.locator('.task-identity code')).toHaveText('t');
     await screenshot('curves');
     await detail.getByRole('tab',{name:'训练资源'}).click();
     await expect(detail.getByRole('tabpanel')).toContainText('28');

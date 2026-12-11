@@ -5,12 +5,12 @@
 | 项目 | 当前证据 |
 |---|---|
 | 唯一开发分支 | `feature/external-algorithm-publishing` |
-| 起始 / 最近核验远端 SHA | DESIGN-03 起始 `bc819fcfe58382105c4aa6f9ca65630067d8065f`，导航整改远端 `fe1982317e56b9f75fbf83830b47920e12fcd67b` |
+| 起始 / 最近核验远端 SHA | 训练 P0 起始 `80ced0ba7d4987c915c847589c1ae00e92531a0a`，最近核验 `76c1eb40a148acd7333c315cecf9ae5e5d1ff992` |
 | 稳定基线 | `main` at `6de2c129faa09738366dcd36f6ae0506225b3440`，VERSION `42.24.592`，PR #18 按启动指令保留 Draft 与现有目标 |
 | 已完成批次 / 在研 | VUE-SHELL-VISUAL 公共框架及代表性评测页完成隔离视觉验收。VUE-MASS-02-CLOSE 进行中，母模型评测、BM1688 恢复、扫描账号隔离、精确历史 Train 与高级标签已有实施证据 |
 | 最近 CI | `cceff697` 的 External Algorithm Publish Push、PR 均通过。导航 `fe198231` 首查前端 Push 排队、发布 PR 进行中。 [发布修复 Push](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48715813069) · [发布修复 PR](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48715823414) · [导航 Push](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48716676930) · [导航 PR](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48716683982) |
 | 业务与视觉阻断 | 独立 SPA 仍有 Legacy 兼容入口。公共框架已取得 Legacy/SPA 同条件基准，全站三端逐动作回执及验收仍待补 |
-| 下一批 | P0 训练任务回归 BATCH 03 核对活动曲线、资源、恢复和回执衔接，随后补做 Legacy/原生 Vue 视觉验收。 |
+| 下一批 | P0 原生列表的 Legacy 状态分组、算法与优先级筛选和批量暂停/继续/停止仍需补齐。现保留「完整训练任务工作台」正式入口。 |
 | 已确认延期 | MLIR 单独续转。母模型评测正式 GT 写入、人工复核、生成指标报告和重试保持现行关闭，历史指标报告保留只读入口 |
 | 待裁决 | 正式默认入口切换、生产发布与现场验证单独授权 |
 
@@ -39,7 +39,11 @@
 
 同一隔离 FastAPI、同账号项目、同算法元数据和 DPR 1，Chrome 在 1440×900 与 390×844 对照 Legacy/Vue 列表和创建三步。两端共用训练资源、设备与建议替身。视觉审查发现 Vue 弹窗在左上，已修正为居中并实测边界，限制正文高度独立滚动。设备和训练模式归入第二步，第三步集中展示方案与已知素材证据，取消及下一步可从底部触达。补充的 Vue 详情、曲线、日志、报告及跨页素材选择截图来自单独的 HTTP 替身。定向 Chrome 三项通过，增加素材选择器截图断言后单独复跑创建用例通过；类型检查和 SPA 构建通过。
 
-证据包 `test-results/training-architecture-evidence.zip`，SHA256 `48EFD790E435217DB3677CB3B225C149480F78656497CC449365ACAA96709CD6`。资料包含配对截图及接口采样记录，以及标记为替身的详情/报告和素材测试截图。Legacy 详情与报告尚无配对截图。BATCH 03 远端为 `0cefd1423f16233b789f4eeb0e1d258e6c1b2ebc`，首查前端 CI 进行中。 [BATCH 03 CI](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48728328434)
+证据包 `test-results/training-architecture-evidence.zip`，SHA256 `48EFD790E435217DB3677CB3B225C149480F78656497CC449365ACAA96709CD6`。资料包含配对截图及接口采样记录，以及标记为替身的详情/报告和素材测试截图。Legacy 详情与报告的配对证据见下段。BATCH 03 远端为 `0cefd1423f16233b789f4eeb0e1d258e6c1b2ebc`，首查前端 CI 进行中。 [BATCH 03 CI](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48728328434)
+
+#### 详情与报告的同条件补验
+
+使用同一项目、同一训练任务身份和相同曲线/日志/报告 HTTP 替身，在 1440×900 和 390×844 取证 Legacy 与 Vue 的详情、日志、报告，Chrome 实际渲染并查看。对照后为 Vue 摘要补齐始终可见的任务 ID、服务端提供的终态进度，以及明确标注为「已读取曲线最高」的 Val mAP50 与 Epoch。证据 `test-results/training-architecture-history-evidence.zip`，SHA256 `65F2B2BA7B5CB2B766D29BB9206F4F5106AED5D3F60D32204889E90165DEFF70`。三项 Chrome 定向用例通过，含任务游标与身份、常用视口提交状态、详情与报告层叠。该隔离测试不包含真实训练。BATCH 04 样式提交 `76c1eb40a148acd7333c315cecf9ae5e5d1ff992` 已推送，准确 SHA 首查尚未返回 Run。
 
 ### VUE-UX-DESIGN-03 · CI 基线修复
 
