@@ -4,15 +4,17 @@ import {Refresh} from '@element-plus/icons-vue';
 import {useRoute,useRouter} from 'vue-router';
 import {request,requestText} from './http';
 import {legacyUrl} from './navigation';
-import {trainingReaderApi,type ModelInitializationEvidence,type TrainingJobTelemetry,type TrainingTask,type TaskPage} from '../api/training-reader';
+import {trainingReaderApi,type ModelInitializationEvidence,type TrainingJobTelemetry,type TrainingJobSummary,type TrainingTask,type TaskPage} from '../api/training-reader';
 import {deleteTrainingTaskRecord,deleteTrainingTaskRecords,fetchTrainingRecovery,readTrainingDeletionStatus,requestTrainingRecovery,runTrainingLifecycleAction,stopTrainingTask,type TrainingRecoveryTruth} from '../api/training-actions';
 import {useReadScope} from '../composables/useReadScope';
+import {batchActions,eligibleTrainingLifecycle,useTrainingLifecycleBatch,type BatchLifecycleAction} from '../composables/useTrainingLifecycleBatch';
 import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
 import TaskStatusTag from '../components/TaskStatusTag.vue';
 import OverflowActionMenu from '../components/OverflowActionMenu.vue';
 import TrainingInitializationReceipt from '../components/TrainingInitializationReceipt.vue';
-import {trainingBatchActionEligible} from '../../../static/modules/training-task-runtime.js';
+import {trainingBatchActionEligible,visibleTrainingJobs} from '../../../static/modules/training-task-runtime.js';
 import {useWorkspace} from './main';
+import {groupStatus,statusBucket,trainingTaskStatusCounts} from '../../../static/modules/training-list-status.js';
 import {trainingDisplayStatus} from '../../../static/modules/task-runtime-truth.js';
 const route=useRoute(),router=useRouter(),projectId=String(route.params.projectId),controller=new AbortController();
 const reads=useReadScope(controller),api=trainingReaderApi({projectId,get:request,memory:{}});
@@ -66,9 +68,57 @@ let alive = true;
 const query = ref('');
 const status = ref('');
 const kind = ref('');
+const algorithmFilter=ref('');
+const priorityFilter=ref('');
+const jobSummaries=ref<TrainingJobSummary[]|null>(null);
+const narrowTable=ref(false);
+const tableViewport=window.matchMedia('(max-width: 640px)');
+function syncTableViewport(){narrowTable.value=tableViewport.matches;}
+syncTableViewport();
+tableViewport.addEventListener('change',syncTableViewport);
+onBeforeUnmount(()=>tableViewport.removeEventListener('change',syncTableViewport));
+const groups=[['all','全部'],['running','进行中'],['queued','排队中'],['completed','已完成'],['failed','失败'],['stopped','已停止']] as const;
+const groupCounts=computed(()=>jobSummaries.value?trainingTaskStatusCounts(jobSummaries.value):null);
+const summariesByTask=computed(()=>new Map(jobSummaries.value?.map(row=>[row.task_id||row.id,row])));
+const algorithmId=(row:TrainingJobSummary)=>row.asset_algorithm_id||row.algorithm_id||'';
+const algorithmName=(row:TrainingJobSummary)=>row.asset_algorithm_name||row.algorithm_name||algorithmId(row);
+const jobPriority=(row:TrainingJobSummary)=>row.queue_priority??row.priority;
+const algorithmOptions=computed(()=>[...new Map((jobSummaries.value||[]).flatMap(row=>{
+  const id=algorithmId(row);
+  return id?[[id,algorithmName(row)] as const]:[];
+})).entries()].sort((a,b)=>a[1].localeCompare(b[1],'zh-CN')));
+const priorityOptions=computed(()=>[...new Set((jobSummaries.value||[]).flatMap(row=>{
+  const value=jobPriority(row);
+  return typeof value==='number'&&Number.isInteger(value)&&value>=1&&value<=999?[value]:[];
+}))].sort((a,b)=>a-b));
+const useJobFilters=()=>!!(param('group')||param('algorithm')||param('priority'))&&param('kind')!=='TRAINING_PREPARE';
+function loadJobSummaries(){
+  return reads.run('job-summaries',signal=>api.listTrainingJobs(signal),rows=>{jobSummaries.value=rows});
+}
+function projectTrainingPage(rows:TrainingJobSummary[],filters:ReturnType<typeof listParams>):TaskPage {
+  const keyword=filters.query.trim().toLowerCase();
+  const matched=visibleTrainingJobs(rows).filter(row=>
+    (!filters.group||filters.group==='all'||statusBucket(row)===filters.group)&&
+    (!filters.status||groupStatus(row)===filters.status)&&
+    (!filters.algorithm||algorithmId(row)===filters.algorithm)&&
+    (!filters.priority||String(jobPriority(row))===filters.priority)&&
+    (!keyword||[row.task_id||row.id,algorithmName(row),row.task_name||row.run_name||row.auto_version_name,row.phase||row.task_stage]
+      .some(value=>String(value||'').toLowerCase().includes(keyword))));
+  const size=20;
+  const parsed=Number(filters.cursor);
+  const offset=Number.isSafeInteger(parsed)&&parsed>=0&&parsed%size===0?parsed:0;
+  const items=matched.slice(offset,offset+size).map(row=>({
+    ...row,task_id:(row.task_id||row.id)!,project_id:projectId,kind:'TRAINING',status:groupStatus(row),
+    algorithm_id:algorithmId(row),algorithm_name:algorithmName(row),version_id:row.version_id||row.auto_version_id,
+    queue_priority:jobPriority(row),phase:row.phase||row.task_stage,
+  }));
+  return {ok:true,project_id:projectId,items,next_cursor:offset+size<matched.length?String(offset+size):null,
+    filter_options:{status:[...new Set(rows.map(groupStatus).filter(Boolean))],kind:['TRAINING','TRAINING_PREPARE']}};
+}
 const previousCursors = new Map<string, string>();
 const param = (name: string) => typeof route.query[name] === 'string' ? String(route.query[name]) : '';
-const listParams = () => ({query: param('query'), status: param('status'), kind: param('kind'), cursor: param('cursor')});
+const listParams = () => ({query:param('query'),status:param('status'),kind:param('kind'),cursor:param('cursor'),
+  group:param('group'),algorithm:param('algorithm'),priority:param('priority')});
 onBeforeUnmount(()=>{alive=false;controller.abort();mutationController?.abort();mutationController=null;stopPolling();stopDetailRefresh()});
 
 function navigate(values: Record<string, string>) {
@@ -79,7 +129,16 @@ function navigate(values: Record<string, string>) {
 }
 function search() {
   previousCursors.clear();
-  navigate({query:query.value,status:status.value,kind:kind.value});
+  navigate({query:query.value,status:status.value,kind:kind.value,group:param('group')||'all',
+    algorithm:algorithmFilter.value,priority:priorityFilter.value});
+}
+function pickGroup(group:string){
+  previousCursors.clear();
+  navigate({...listParams(),group,status:'',kind:'',cursor:''});
+}
+function resetFilters(){
+  previousCursors.clear();
+  navigate({});
 }
 function open(id:string,detail='') {
   navigate({...listParams(), previous:param('previous'), task:id, detail});
@@ -152,7 +211,17 @@ function bridge(action = '', id = '') {
   return base + '&' + new URLSearchParams({...listParams(),previous:param('previous'),task_id:id});
 }
 function loadList() {
-  return reads.run('tasks',signal=>api.tasks(listParams(),signal),value=>{page.value=value});
+  const filters=listParams();
+  if(useJobFilters()){
+    reads.cancel('job-summaries');
+    return reads.run('tasks',signal=>api.listTrainingJobs(signal),rows=>{
+      jobSummaries.value=rows;
+      page.value=projectTrainingPage(rows,filters);
+    });
+  }
+  void loadJobSummaries();
+  const {query,status,kind,cursor}=filters;
+  return reads.run('tasks',signal=>api.tasks({query,status,kind,cursor},signal),value=>{page.value=value});
 }
 function loadInitialization(id:string) {
   if (param('task')!==id||task.value?.task_id!==id||task.value.kind!=='TRAINING') return;
@@ -214,6 +283,41 @@ const batchBusy=ref(false),batchNotice=ref(''),batchError=ref('');
 const pendingBatch=ref<{ids:string[];requestedAt:string;actor:string;project:string}|null>(null);
 const batchVerifyBusy=ref(false),batchVerifyResult=ref<Record<string,number>|null>(null);
 const workspace=useWorkspace();
+const lifecycleBatch=useTrainingLifecycleBatch({actor:()=>workspace.actorKey,project:projectId,signal:controller.signal,
+  read:api.task,refresh:loadList});
+const {journal:actionJournal,busy:actionBatchBusy,error:actionBatchError,pending:actionBatchPending}=lifecycleBatch;
+const managingLifecycle=ref(false),selectedLifecycle=ref(new Map<string,TrainingTask>());
+const selectedActions=computed(()=>batchActions.map(([action,label])=>({
+  action,label,ids:[...selectedLifecycle.value.values()].filter(row=>eligibleTrainingLifecycle(row,action)).map(row=>row.task_id),
+})));
+const hasLifecycleAction=(row:TrainingTask)=>batchActions.some(([action])=>eligibleTrainingLifecycle(row,action));
+const lifecycleRows=computed(()=>(page.value?.items||[]).filter(hasLifecycleAction));
+const verifiedCount=computed(()=>actionJournal.value?.items.filter(item=>item.state==='verified').length??0);
+const rejectedCount=computed(()=>actionJournal.value?.items.filter(item=>item.state==='rejected').length??0);
+const pendingCount=computed(()=>actionJournal.value?.items.filter(item=>item.state==='pending').length??0);
+const actionBlocked=computed(()=>actionBatchBusy.value||actionBatchPending.value||batchBusy.value||!!pendingBatch.value||!!lifecycleBusy.value||stopBusy.value);
+function toggleLifecycleMode(){
+  managingLifecycle.value=!managingLifecycle.value;
+  selectedLifecycle.value.clear();
+  clearBatchSelection();
+}
+function selectLifecycle(row:TrainingTask,selected:boolean){
+  if(selected&&selectedLifecycle.value.size<200&&hasLifecycleAction(row))selectedLifecycle.value.set(row.task_id,row);
+  if(!selected)selectedLifecycle.value.delete(row.task_id);
+}
+async function runLifecycleBatch(action:BatchLifecycleAction){
+  const group=selectedActions.value.find(item=>item.action===action);
+  if(!group?.ids.length||actionBlocked.value)return;
+  const {ids,label}=group;
+  if(!window.confirm(`确认${label} ${ids.length} 个训练任务？
+${ids.join('、')}
+提交前逐项核对状态，状态已变化的任务会跳过。`))return;
+  await lifecycleBatch.start(action,ids);
+  for(const item of actionJournal.value?.items||[]){
+    if(item.state==='verified')selectedLifecycle.value.delete(item.id);
+  }
+}
+watch(()=>workspace.actorKey,()=>{selectedLifecycle.value.clear();managingLifecycle.value=false;});
 const actorKey=computed(()=>workspace.actorKey||'');
 const pendingBatchKey=computed(()=>`training-batch-delete:${projectId}:${actorKey.value||'anonymous'}`);
 const deletableRow=(row:TrainingTask)=>row.kind==='TRAINING'&&trainingBatchActionEligible(row as unknown as Record<string,unknown>,'delete');
@@ -497,8 +601,13 @@ function refresh() {
   void loadList();
   loadDetail();
 }
-watch(()=>[param('query'),param('status'),param('kind'),param('cursor')].join('\0'),()=>{
-  ({query:query.value,status:status.value,kind:kind.value}=listParams());
+watch(()=>Object.values(listParams()).join('\0'),()=>{
+  const filters=listParams();
+  query.value=filters.query;
+  status.value=filters.status;
+  kind.value=filters.kind;
+  algorithmFilter.value=filters.algorithm;
+  priorityFilter.value=filters.priority;
   void loadList();
 },{immediate:true});
 watch(()=>param('task'),()=>{detailTab.value=param('detail')==='data'?'data':'curves';void loadDetail()},{immediate:true});
@@ -671,14 +780,54 @@ async function deleteTask(){
   <div class="task-page-actions">
     <el-button type="primary" @click="createAlgorithm='';creating=true">新建训练</el-button>
     <el-button tag="a" class="workspace-action-ghost" :href="bridge('')">完整训练任务工作台</el-button>
+    <el-button :aria-pressed="managingLifecycle" :disabled="actionBatchBusy||batchBusy" @click="toggleLifecycleMode">
+      {{managingLifecycle?'退出批量':'批量操作'}}
+    </el-button>
   </div>
 </header>
-<form @submit.prevent="search"><el-input v-model="query" aria-label="搜索任务 ID 或阶段" placeholder="搜索任务 ID 或阶段"/><div class="task-filters" role="group" aria-label="任务筛选"><el-select v-model="status" aria-label="状态" placeholder="状态"><el-option label="全部状态" value=""/><el-option v-for="v in page?.filter_options.status||[]" :key="v" :label="labels[v]||v" :value="v"/></el-select><el-select v-model="kind" aria-label="类型" placeholder="类型"><el-option label="全部类型" value=""/><el-option v-for="v in page?.filter_options.kind||[]" :key="v" :label="kinds[v]||v" :value="v"/></el-select></div><el-button native-type="submit" class="workspace-action-secondary">查询</el-button><el-button class="workspace-action-icon" :icon="Refresh" aria-label="刷新任务" title="刷新任务" @click="refresh"/></form>
+<nav class="training-status-groups" aria-label="训练任务状态分组">
+  <button v-for="[key,label] in groups" :key="key" type="button" :aria-pressed="(param('group')||'all')===key" @click="pickGroup(key)">
+    {{label}} <span>{{groupCounts?.[key]??'—'}}</span>
+  </button>
+</nav>
+<form @submit.prevent="search"><el-input v-model="query" aria-label="搜索任务 ID 或阶段" placeholder="搜索任务 ID 或阶段"/><div class="task-filters" role="group" aria-label="任务筛选"><el-select v-model="status" aria-label="状态" placeholder="状态"><el-option label="全部状态" value=""/><el-option v-for="v in page?.filter_options.status||[]" :key="v" :label="labels[v]||v" :value="v"/></el-select><el-select v-model="algorithmFilter" aria-label="所属算法" placeholder="所属算法" filterable>
+  <el-option value="" label="全部算法"/><el-option v-for="[id,name] in algorithmOptions" :key="id" :value="id" :label="name"/>
+</el-select><el-select v-model="priorityFilter" aria-label="优先级" placeholder="优先级">
+  <el-option value="" label="全部优先级"/><el-option v-for="value in priorityOptions" :key="value" :value="String(value)" :label="String(value)"/>
+</el-select><el-select v-model="kind" aria-label="类型"  placeholder="类型"><el-option label="全部类型" value=""/><el-option v-for="v in page?.filter_options.kind||[]" :key="v" :label="kinds[v]||v" :value="v"/></el-select></div><el-button native-type="submit" class="workspace-action-secondary">查询</el-button><el-button class="workspace-action-ghost" @click="resetFilters">重置</el-button><el-button class="workspace-action-icon" :icon="Refresh" aria-label="刷新任务" title="刷新任务" @click="refresh"/></form>
+<div v-if="managingLifecycle&&selectedLifecycle.size" class="training-batch-bar" role="group" aria-label="训练任务批量操作">
+  <span>已选 {{selectedLifecycle.size}} 项，选择跨页保留</span>
+  <el-button v-for="item in selectedActions" :key="item.action" size="small"
+    :type="item.action==='stop'?'danger':undefined" plain
+    :disabled="!item.ids.length||actionBlocked||reads.busy.tasks||!!reads.errors.tasks" @click="runLifecycleBatch(item.action)">
+    批量{{item.label}}（{{item.ids.length}}）
+  </el-button>
+  <el-button size="small" :disabled="actionBatchBusy" @click="selectedLifecycle.clear()">清空选择</el-button>
+</div>
+<p v-if="actionBatchError" role="alert">{{actionBatchError}}</p>
+<section v-if="actionJournal" class="training-batch-bar" aria-label="批量任务回执">
+  <span role="status">已核验 {{verifiedCount}} · 未执行或拒绝 {{rejectedCount}} · 待核验 {{pendingCount}}</span>
+  <el-button v-if="actionBatchPending" :loading="actionBatchBusy" size="small" @click="lifecycleBatch.verify()">核验原任务状态</el-button>
+  <details>
+    <summary>逐项结果</summary>
+    <ul><li v-for="item in actionJournal.items" :key="item.id"><code>{{item.id}}</code> · {{item.message}}</li></ul>
+  </details>
+</section>
 <el-alert v-if="reads.errors.tasks" :title="reads.errors.tasks" type="error" :closable="false"/><el-alert v-if="lifecycleError" :title="lifecycleError" type="error" :closable="false"/><el-alert v-if="lifecycleNotice" :title="lifecycleNotice" type="info" :closable="false"/><div v-if="pendingBatch" class="training-batch-bar training-batch-pending" role="alert"><span>批量删除结果待核验：{{pendingBatch.ids.length}} 条记录（提交于 {{pendingBatch.requestedAt}}）</span><el-button size="small" type="primary" :loading="batchVerifyBusy" :disabled="batchBusy" @click="verifyBatchDeletion">核对删除状态</el-button><span v-if="batchVerifyResult">已删除 {{batchVerifyResult.deleted||0}} · 仍存在 {{batchVerifyResult.terminal||0}} · 执行中 {{batchVerifyResult.active||0}} · 未找到 {{batchVerifyResult.missing||0}}</span><el-button size="small" :disabled="batchBusy||batchVerifyBusy" @click="endBatchVerification">结束本次核验</el-button></div><div v-if="batchSelected.length" class="training-batch-bar" role="group" aria-label="已选任务操作">
   <span role="status">已选 {{batchSelected.length}} 条已结束记录</span>
   <el-button size="small" class="workspace-action-ghost" :disabled="batchBusy" @click="clearBatchSelection">清空选择</el-button>
-  <el-button class="training-batch-danger" size="small" type="danger" plain :loading="batchBusy" :disabled="!!pendingBatch||batchInFlight" @click="batchDelete">删除所选训练记录</el-button>
-</div><p v-if="batchNotice" role="status">{{batchNotice}}</p><p v-if="batchError" role="alert">{{batchError}}</p><p v-if="reads.busy.tasks" role="status">{{page?'正在更新任务，暂时保留上次结果':'正在读取训练任务'}}</p><p v-else-if="reads.errors.tasks&&page" role="status">更新失败，以下为上次成功读取的结果。</p><el-table v-if="page" ref="tableRef" :aria-busy="!!reads.busy.tasks" :data="page?.items||[]" row-key="task_id" empty-text="暂无任务" @selection-change="onBatchSelection"><el-table-column type="selection" width="44" :selectable="(row:TrainingTask)=>!reads.busy.tasks&&!reads.errors.tasks&&deletableRow(row)"/><el-table-column prop="task_id" label="任务 ID" min-width="182" show-overflow-tooltip/><el-table-column label="类型" min-width="88"><template #default="{row}">{{ kinds[row.kind]||row.kind }}</template></el-table-column><el-table-column label="状态" min-width="100"><template #default="{row}"><TaskStatusTag :status="row.status"/></template></el-table-column><el-table-column label="进度 / 阶段" min-width="150"><template #default="{row}">{{row.progress_percent==null?'未提供':row.progress_percent+'%'}} · {{row.phase||'—'}}<small v-if="row.error" class="task-error">{{row.error}}</small></template></el-table-column><el-table-column label="算法 / 版本" min-width="165"><template #default="{row}">{{row.algorithm_name||row.algorithm_id||'—'}}<small v-if="row.version_id" class="task-version">{{row.version_id}}</small></template></el-table-column><el-table-column label="运行设备" min-width="105"><template #default="{row}">{{row.worker_id||row.resource_key||'未提供'}}</template></el-table-column><el-table-column label="耗时" min-width="118"><template #default="{row}"><span :title="elapsedHint(row)">{{elapsed(row)}}</span></template></el-table-column><el-table-column label="预计剩余" min-width="150"><template #default="{row}">{{eta(row)}}</template></el-table-column><el-table-column prop="created_at" label="创建时间" min-width="170"/><el-table-column label="操作" width="112" fixed="right">
+  <el-button class="training-batch-danger" size="small" type="danger" plain :loading="batchBusy" :disabled="!!pendingBatch||batchInFlight||actionBatchBusy||actionBatchPending" @click="batchDelete">删除所选训练记录</el-button>
+</div><p v-if="batchNotice" role="status">{{batchNotice}}</p><p v-if="batchError" role="alert">{{batchError}}</p><p v-if="reads.busy.tasks" role="status">{{page?'正在更新任务，暂时保留上次结果':'正在读取训练任务'}}</p><p v-else-if="reads.errors.tasks&&page" role="status">更新失败，以下为上次成功读取的结果。</p><p v-if="narrowTable&&page?.items.length" class="training-scroll-hint">左右滑动表格查看全部列</p><el-table v-if="page" ref="tableRef" :aria-busy="!!reads.busy.tasks" :data="page?.items||[]" row-key="task_id" empty-text="暂无任务" @selection-change="onBatchSelection"><el-table-column v-if="managingLifecycle" width="54">
+  <template #header><el-checkbox aria-label="选择当前页可操作任务"
+    :model-value="!!lifecycleRows.length&&lifecycleRows.every(row=>selectedLifecycle.has(row.task_id))"
+    :disabled="!lifecycleRows.length||actionBlocked||reads.busy.tasks||!!reads.errors.tasks"
+    @change="(value:unknown)=>lifecycleRows.forEach(row=>selectLifecycle(row,!!value))"/></template>
+  <template #default="{row}"><el-checkbox :aria-label="'选择训练任务 '+row.task_id"
+    :model-value="selectedLifecycle.has(row.task_id)"
+    :disabled="!hasLifecycleAction(row)||actionBlocked||reads.busy.tasks||!!reads.errors.tasks"
+    @change="(value:unknown)=>selectLifecycle(row,!!value)"/></template>
+</el-table-column>
+<el-table-column v-else type="selection" width="44" :selectable="(row:TrainingTask)=>!reads.busy.tasks&&!reads.errors.tasks&&!actionBlocked&&deletableRow(row)"/><el-table-column prop="task_id" label="任务 ID" min-width="146" show-overflow-tooltip/><el-table-column label="类型" min-width="88"><template #default="{row}">{{ kinds[row.kind]||row.kind }}</template></el-table-column><el-table-column label="状态" min-width="100"><template #default="{row}"><TaskStatusTag :status="row.status"/></template></el-table-column><el-table-column label="优先级" width="80"><template #default="{row}">{{row.queue_priority??jobPriority(summariesByTask.get(row.task_id)||{})??'—'}}</template></el-table-column><el-table-column label="进度 / 阶段" min-width="150"><template #default="{row}">{{row.progress_percent==null?'未提供':row.progress_percent+'%'}} · {{row.phase||'—'}}<small v-if="row.error" class="task-error">{{row.error}}</small></template></el-table-column><el-table-column label="算法 / 版本" min-width="165"><template #default="{row}">{{row.algorithm_name||row.algorithm_id||'—'}}<small v-if="row.version_id" class="task-version">{{row.version_id}}</small></template></el-table-column><el-table-column label="运行设备" min-width="105"><template #default="{row}">{{row.worker_id||row.resource_key||'未提供'}}</template></el-table-column><el-table-column label="耗时" min-width="118"><template #default="{row}"><span :title="elapsedHint(row)">{{elapsed(row)}}</span></template></el-table-column><el-table-column label="预计剩余" min-width="150"><template #default="{row}">{{eta(row)}}</template></el-table-column><el-table-column prop="created_at" label="创建时间" min-width="170"/><el-table-column label="操作" width="112" :fixed="narrowTable?false:'right'">
   <template #default="{row}">
     <div class="task-row-actions">
       <el-button link type="primary" @click="open(row.task_id)">详情</el-button>
@@ -804,6 +953,14 @@ async function deleteTask(){
 </section>
 </template>
 <style scoped>
+.training-status-groups{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}
+.training-status-groups button{cursor:pointer;border:1px solid transparent;border-radius:8px;padding:7px 11px;background:transparent;color:var(--workspace-muted)}
+.training-status-groups button:hover{background:var(--el-fill-color-light)}
+.training-status-groups button[aria-pressed="true"]{border-color:var(--el-color-primary-light-8);background:var(--el-color-primary-light-9);color:var(--el-color-primary);font-weight:600}
+.training-status-groups span{margin-inline-start:4px;font-variant-numeric:tabular-nums}
+.task-filters{flex-wrap:wrap}
+.training-scroll-hint{margin:4px 0;color:var(--workspace-muted);font-size:12px}
+
 .task-identity{overflow-wrap:anywhere}
 .task-observed-metric{margin:0;padding:0 16px 12px;color:var(--workspace-muted)}
 .task-observed-metric strong{color:var(--workspace-text)}

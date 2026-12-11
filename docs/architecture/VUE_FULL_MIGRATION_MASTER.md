@@ -10,7 +10,7 @@
 | 已完成批次 / 在研 | VUE-SHELL-VISUAL 公共框架及代表性评测页完成隔离视觉验收。VUE-MASS-02-CLOSE 进行中，母模型评测、BM1688 恢复、扫描账号隔离、精确历史 Train 与高级标签已有实施证据 |
 | 最近 CI | `cceff697` 的 External Algorithm Publish Push、PR 均通过。导航 `fe198231` 首查前端 Push 排队、发布 PR 进行中。 [发布修复 Push](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48715813069) · [发布修复 PR](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48715823414) · [导航 Push](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48716676930) · [导航 PR](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48716683982) |
 | 业务与视觉阻断 | 独立 SPA 仍有 Legacy 兼容入口。公共框架已取得 Legacy/SPA 同条件基准，全站三端逐动作回执及验收仍待补 |
-| 下一批 | P0 原生列表的 Legacy 状态分组、算法与优先级筛选和批量暂停/继续/停止仍需补齐。现保留「完整训练任务工作台」正式入口。 |
+| 下一批 | P0 原生列表状态分组、组合筛选、批量生命周期与核验已实现并通过定向替身测试。BATCH 05C 验证训练优先级和报告模型产物、Checkpoint 字段。 |
 | 已确认延期 | MLIR 单独续转。母模型评测正式 GT 写入、人工复核、生成指标报告和重试保持现行关闭，历史指标报告保留只读入口 |
 | 待裁决 | 正式默认入口切换、生产发布与现场验证单独授权 |
 
@@ -51,6 +51,13 @@
 
 类型检查、独立 SPA 构建和三项隔离 Chrome 用例通过，包含原 CI 失败用例。空态截图见 `test-results/batch05a`，使用 HTTP 替身。全量分组、筛选及批量操作在后续 BATCH 05B，优先级及报告字段验收在 BATCH 05C。
 
+### P0 训练任务 · BATCH 05B
+
+状态组复用 Legacy 的分类规则，从项目正式 jobs 摘要计算六组数量，排除独立准备任务，区别于当前页条数。列的现有 v62 游标入口仍可访问，组合筛选以完整摘要应用算法 ID、实际优先级和搜索，在筛选后再分页。切换分组清除旧游标，重置返回默认列表。窄屏取消右列固定，让状态和 ID 同时可见，表格内部滚动。
+
+Legacy 批量选择跨页保留；其暂停、继续和停止调用正式单项 Owner，只有删除有正式批量接口。Vue 批量操作逐项读取 v62 确认资格，再在原项目和操作者的会话台账记录原任务身份、状态及结果。每项只发一次，服务端目标状态单独回读，失败和待核验分别保留；刷新只核验原任务。沿用 v48 暂停/继续与原生 v62 停止、批量删除合同，保留「完整训练任务工作台」。该实现提供逐项回执，无跨任务原子事务；若需跨设备共享批次或服务端动作级幂等，需独立后端批次契约。
+
+独立 SPA、类型检查、59 项 Legacy Node 定向用例、4 项 Chrome 定向用例通过。隔离 Chrome 覆盖分组计数、跨页组合筛选、空态、失败保留、跨页选择、暂停部分成功、继续完全失败和成功、停止回执未知及刷新只查证。Legacy/Vue 使用同隔离后端和相同 HTTP 任务替身在 1440×900 与 390×844 核对，已查看手机列表与批量回执。证据包 `test-results/batch05b-evidence.zip`，SHA256 `45C68B02E8579C4FB68E8A1096BF4CF4DD208075CF8A6A461D9E81FAB41683BE`。05A 远端首查未返回 CI Run。
 ### VUE-UX-DESIGN-03 · CI 基线修复
 
 开工核对本地、远端均为 `bc819fcfe58382105c4aa6f9ca65630067d8065f`，工作区干净。基线 Push 和 PR 均已完成且失败。PR 的 Chrome 日志确认芯片原生选择器重绘后为不可见，原 Run 未上传 Trace 与截图，附件仅保留在 GitHub Runner。已在隔离环境取得同流程修复前 Trace，并核对修复后可见控件、截图和 Trace。平台对接父壳保持同项目中的厂商面板，由发布模块保留开合状态。保存、失败、恢复与平台重绘均复用原接口和映射回执。测试操作带名称的可见原生选择器，保留三次写入尝试、草稿、版本与既有远端映射断言。原五项 Chrome 测试与 51 项相关 Node 测试通过。PR 工作流改用测试输出路径并保留截图和 Trace，以供新 Run 取证。 [基线 PR Job](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48713112660/job/149741021152)

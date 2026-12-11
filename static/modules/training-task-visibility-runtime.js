@@ -1,6 +1,9 @@
 import {formatTrainingDuration, trainingBatchActionEligible, trainingProgressView, trainingStageView, visibleTrainingJobs} from './training-task-runtime.js?v=42.25.571';
 import {canonicalTaskProgressPercent, canonicalTaskStatus, trainingDisplayStatus} from './task-runtime-truth.js?v=422424';
 
+import {statusBucket, trainingTaskStatusCounts} from './training-list-status.js';
+export {trainingTaskStatusCounts};
+
 const TRAINING_PAGE = '训练任务';
 const ACTIVE_STATUSES = new Set([
   'queued',
@@ -33,16 +36,6 @@ const FAILURE_STAGE_LABELS = Object.freeze({
   final_validation: '最终模型验证失败',
 });
 
-function statusBucket(job) {
-  const status = trainingDisplayStatus(job);
-  if (['running', 'starting', 'pausing', 'paused', 'resuming', 'stopping', 'cancel_requested'].includes(status)) return 'running';
-  if (['queued', 'waiting', 'pending'].includes(status)) return 'queued';
-  if (['done', 'finished', 'completed', 'succeeded', 'success'].includes(status)) return 'completed';
-  if (['failed', 'blocked_by_environment', 'blocked_by_hardware'].includes(status)) return 'failed';
-  if (['stopped', 'cancelled', 'canceled'].includes(status)) return 'stopped';
-  return TERMINAL_STATUSES.has(status) ? 'stopped' : 'queued';
-}
-
 export function reconcileTrainingBatchSelection(selectedIds, result) {
   if (!(selectedIds instanceof Set) || !result || result.cancelled || result.busy) return false;
   if (!Array.isArray(result.succeeded_ids)) return false;
@@ -50,15 +43,6 @@ export function reconcileTrainingBatchSelection(selectedIds, result) {
   return selectedIds.size === 0 && Number(result.succeeded || 0) > 0
     && Number(result.failed || 0) === 0 && Number(result.skipped || 0) === 0
     && !result.refreshError && result.ok === true;
-}
-
-export function trainingTaskStatusCounts(jobs = []) {
-  const result = {all: 0, running: 0, queued: 0, completed: 0, failed: 0, stopped: 0};
-  for (const job of Array.isArray(jobs) ? jobs : []) {
-    result.all += 1;
-    result[statusBucket(job)] += 1;
-  }
-  return result;
 }
 
 export function filterTrainingTaskJobs(jobs = [], {tab = 'all', query = '', algorithm = 'all', priority = 'all', status = 'all'} = {}) {
