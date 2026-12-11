@@ -147,3 +147,33 @@ test('mother model details separate verified weights from pending public eligibi
  await page.setViewportSize({width:390,height:844});
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(391);
 });
+
+test('mother model asset deep link filters independent evidence and fits a compact viewport',async({page},info)=>{
+ await serveSpa(page);
+ const {calls}=mock(page,{assetItems:[asset,pendingAsset]});
+ await page.setViewportSize({width:390,height:844});
+ await page.goto('/app/#/projects/p/nodes/environments?section=assets');
+ await expect(page.getByRole('tab',{name:'母模型资产',selected:true})).toBeVisible();
+ const summary=page.locator('.asset-summary');
+ await expect(summary).toContainText('已读取资产2');
+ await expect(summary).toContainText('安全校验通过2');
+ await expect(summary).toContainText('公共资格待核验1');
+ const list=page.getByRole('list',{name:'母模型清单'});
+ await expect(list.getByRole('listitem')).toHaveCount(2);
+ await page.screenshot({path:info.outputPath('mother-assets-390x844.png'),animations:'disabled'});
+ await page.locator('.asset-filters summary').click();
+ await page.locator('.asset-filter-fields label').filter({hasText:'公共资格'}).locator('.el-select').click();
+ await page.getByRole('option',{name:'公共资格待核验',exact:true}).click();
+ await expect(list.getByRole('listitem')).toHaveCount(1);
+ const open=list.getByRole('button',{name:'工业检测母模型',exact:true});
+ await open.click();
+ const dialog=page.getByRole('dialog',{name:'母模型详情'});
+ await expect(dialog.getByRole('button',{name:'关闭详情'})).toBeInViewport();
+ await page.screenshot({path:info.outputPath('mother-detail-390x844.png'),animations:'disabled'});
+ await dialog.getByRole('button',{name:'关闭详情'}).click();
+ await expect(list.getByRole('listitem')).toHaveCount(1);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(391);
+ await page.getByRole('button',{name:'重置筛选'}).click();
+ await expect(list.getByRole('listitem')).toHaveCount(2);
+ expect(calls).toEqual([]);
+});

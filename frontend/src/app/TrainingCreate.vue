@@ -82,7 +82,7 @@ const unionStorageKey=computed(()=>'training-selection-union:'+draftScope.value)
 // so the block points at the owners that can actually diagnose or re-verify it.
 const projectRoute=computed(()=>`/app/#/projects/${encodeURIComponent(projectId)}`);
 const algorithmsRoute=computed(()=>`${projectRoute.value}/algorithms`);
-const environmentsRoute=computed(()=>`${projectRoute.value}/nodes/environments`);
+const environmentsRoute=computed(()=>`${projectRoute.value}/nodes/environments?section=assets`);
 const platformIntegrationRoute=computed(()=>`${projectRoute.value}/platform-integration`);
 const externalAlgorithm=computed(()=>['EXTERNAL','EXTERNAL_IMPORT'].includes(String(asset.value?.source_type||'').toUpperCase()));
 const algorithmHasVersions=computed(()=>Boolean((asset.value?.versions||[]).length));

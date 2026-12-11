@@ -2,6 +2,7 @@
 import WorkspaceStatus, {type StatusTone} from '../components/WorkspaceStatus.vue';
 import {computed,onBeforeUnmount,ref,shallowRef,useTemplateRef} from 'vue';
 import {ElMessageBox} from 'element-plus';
+import {useRoute} from 'vue-router';
 import {browseError} from '../api/model-browse';
 import {useReadScope} from '../composables/useReadScope';
 import {request} from './http';
@@ -13,7 +14,7 @@ const {projectId}=defineProps<{projectId:string}>();
 const controller=new AbortController(),reads=useReadScope(controller);
 onBeforeUnmount(()=>controller.abort());
 const legacy=computed(()=>legacyUrl(projectId,'服务节点'));
-const section=shallowRef('environment');
+const section=shallowRef(useRoute().query.section==='assets'?'assets':'environment');
 const uploadInput=useTemplateRef<HTMLInputElement>('uploadInput');
 
 interface GpuRow {id?:string;name?:string;available?:boolean;memory_total_mb?:number;error?:string}
@@ -59,12 +60,38 @@ const assetsLoaded=ref(false),installationsLoaded=ref(false),inventoryLoaded=ref
 const assetQuery=shallowRef(''),classQuery=shallowRef(''),selectedAssetId=shallowRef('');
 const qualifying=shallowRef(false),qualificationReceipt=shallowRef<PublicReceipt>();
 const detailMessage=shallowRef(''),detailError=shallowRef('');
+const assetRows=computed(()=>assets.value?.items||[]);
+const assetFacets=[
+  {key:'source',label:'来源',value:assetSource},
+  {key:'architecture',label:'架构',value:(asset:MotherAsset)=>asset.architecture||asset.framework||'未核验'},
+  {key:'scope',label:'作用域',value:(asset:MotherAsset)=>asset.algorithm_scope?'算法专属':'无专属限制'},
+  {key:'validation',label:'安全校验',value:(asset:MotherAsset)=>validationState(asset.validation_status).label},
+  {key:'qualification',label:'公共资格',value:(asset:MotherAsset)=>publicState(asset).label},
+] as const;
+const assetFilters=ref<Record<(typeof assetFacets)[number]['key'],string>>({
+  source:'',architecture:'',scope:'',validation:'',qualification:'',
+});
+const facetOptions=computed(()=>assetFacets.map(facet=>({
+  ...facet,options:[...new Set(assetRows.value.map(facet.value))].sort((a,b)=>a.localeCompare(b,'zh-CN')),
+})));
+const inventorySummary=computed(()=>[
+  {label:'已读取资产',count:assetRows.value.length},
+  {label:'安全校验通过',count:assetRows.value.filter(row=>row.validation_status==='VERIFIED').length},
+  {label:'公共资格待核验',count:assetRows.value.filter(row=>!row.algorithm_scope&&row.public_mother_code==='PUBLIC_ELIGIBILITY_UNPROVEN').length},
+  {label:'待安全校验',count:assetRows.value.filter(row=>row.validation_status==='UNVERIFIED').length},
+]);
+const hasAssetFilters=computed(()=>!!assetQuery.value.trim()||Object.values(assetFilters.value).some(Boolean));
+function resetAssetFilters(){
+  assetQuery.value='';
+  for(const {key} of assetFacets)assetFilters.value[key]='';
+}
 const selectedAsset=computed(()=>assets.value?.items?.find(row=>row.asset_id===selectedAssetId.value));
 const assetDialog=computed({get:()=>!!selectedAssetId.value,set:open=>{if(!open)selectedAssetId.value=''}});
 const filteredAssets=computed(()=>{
   const query=assetQuery.value.trim().toLowerCase();
-  const items=assets.value?.items||[];
-  return query?items.filter(row=>[row.file_name,row.name,row.asset_id,row.sha256].some(value=>value?.toLowerCase().includes(query))):items;
+  return assetRows.value.filter(row=>
+    (!query||[row.file_name,row.name,row.asset_id,row.sha256].some(value=>value?.toLowerCase().includes(query)))&&
+    assetFacets.every(facet=>!assetFilters.value[facet.key]||facet.value(row)===assetFilters.value[facet.key]));
 });
 const originalClasses=computed(()=>Array.isArray(selectedAsset.value?.names)
   ?selectedAsset.value.names.map((name,classId)=>({classId,name})) : []);
@@ -372,15 +399,29 @@ loadAll();
      <input ref="uploadInput" hidden type="file" accept=".pt" :disabled="uploading" @change="uploadAsset">
     </div>
    </header>
+   <dl v-if="assetsLoaded" class="asset-summary" aria-label="已读取资产概况">
+    <div v-for="{label,count} in inventorySummary" :key="label"><dt>{{label}}</dt><dd>{{count}}</dd></div>
+   </dl>
    <div class="asset-catalog-controls">
     <el-input v-model="assetQuery" class="env-search" clearable aria-label="搜索母模型" placeholder="搜索名称、资产 ID 或 SHA256"/>
-    <span v-if="assetsLoaded" class="asset-match-count" role="status">{{assetQuery?'匹配':'清单'}} {{filteredAssets.length}} 项</span>
+    <span v-if="assetsLoaded&&hasAssetFilters" class="asset-match-count" role="status">匹配 {{filteredAssets.length}} / {{assetRows.length}} 项</span>
     <span v-if="assets?.verification_environment?.status" class="asset-environment">
      {{assets.verification_environment.status==='CONFIGURED'?'隔离校验环境已配置':verificationReasonText(assets.verification_environment.code||assets.verification_environment.status)}}
     </span>
    </div>
+   <details v-if="assetsLoaded" class="asset-filters">
+    <summary>筛选条件</summary>
+    <div class="asset-filter-fields">
+     <label v-for="facet in facetOptions" :key="facet.key">{{facet.label}}
+      <el-select v-model="assetFilters[facet.key]" :aria-label="facet.label" placeholder="全部" clearable value-on-clear="">
+       <el-option v-for="option in facet.options" :key="option" :label="option" :value="option"/>
+      </el-select>
+     </label>
+     <el-button v-if="hasAssetFilters" @click="resetAssetFilters">重置筛选</el-button>
+    </div>
+   </details>
    <el-alert v-if="reads.errors.assets" :title="reads.errors.assets" type="error" :closable="false"/>
-   <el-table v-loading="reads.busy.assets&&!assetsLoaded" :data="filteredAssets" row-key="asset_id" size="small" :empty-text="assetsLoaded?(assetQuery?'没有匹配的母模型':'暂无已登记母模型'):'尚未读取母模型资产'">
+   <el-table class="asset-table" v-loading="reads.busy.assets&&!assetsLoaded" :data="filteredAssets" row-key="asset_id" size="small" :empty-text="assetsLoaded?(hasAssetFilters?'没有匹配的母模型':'暂无已登记母模型'):'尚未读取母模型资产'">
     <el-table-column label="母模型" min-width="220">
      <template #default="{row}">
       <el-button link type="primary" class="asset-link" :disabled="!row.asset_id" @click="openAsset(row)">{{assetName(row)}}</el-button>
@@ -405,6 +446,19 @@ loadAll();
      <template #default="{row}"><el-button link :loading="verifying===row.asset_id" :disabled="!row.asset_id||!!verifying||row.validation_status==='CHECKING'" @click="verifyAsset(row)">安全校验</el-button></template>
     </el-table-column>
    </el-table>
+   <div class="asset-mobile">
+    <el-skeleton v-if="reads.busy.assets&&!assetsLoaded" :rows="4" animated/>
+    <el-empty v-else-if="!filteredAssets.length" :description="hasAssetFilters?'没有匹配的母模型':'暂无已登记母模型'"/>
+    <ul v-else aria-label="母模型清单">
+     <li v-for="row in filteredAssets" :key="row.asset_id||row.file_name">
+      <el-button link type="primary" class="asset-link" :disabled="!row.asset_id" @click="openAsset(row)">{{assetName(row)}}</el-button>
+      <small>{{row.architecture||row.framework||'架构未核验'}} · {{typeof row.nc==='number'?`${row.nc} 类`:'类别数未核验'}} · {{assetSource(row)}} · {{sizeText(row.size_bytes)}}</small>
+      <div class="asset-mobile-status"><WorkspaceStatus v-bind="validationState(row.validation_status)"/><WorkspaceStatus v-bind="publicState(row)"/></div>
+      <small>{{localState(row)}}</small>
+      <el-button link :loading="verifying===row.asset_id" :disabled="!row.asset_id||!!verifying||row.validation_status==='CHECKING'" @click="verifyAsset(row)">安全校验</el-button>
+     </li>
+    </ul>
+   </div>
    <p class="env-note asset-catalog-note">资产分为公共与算法专属。支持上传 1 KiB 至 1 GiB 的 .pt 文件。</p>
   </section>
   </el-tab-pane>
@@ -584,6 +638,19 @@ loadAll();
 .asset-match-count{font-variant-numeric:tabular-nums;}
 .asset-environment{margin-inline-start:auto;overflow-wrap:anywhere;}
 .asset-catalog .asset-catalog-note{margin:var(--ui-space-2) 0 0;}
+.asset-summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--ui-space-2);margin:var(--ui-space-3) 0;}
+.asset-summary>div{padding:var(--ui-space-3);border:1px solid var(--ui-border);border-radius:var(--ui-radius-control);background:var(--ui-bg);}
+.asset-summary dt{color:var(--ui-text-secondary);font-size:var(--ui-font-small);}
+.asset-summary dd{margin:4px 0 0;color:var(--ui-text);font-size:22px;font-weight:var(--ui-weight-heading);font-variant-numeric:tabular-nums;}
+.asset-filters{margin:0 0 var(--ui-space-3);}
+.asset-filters summary{cursor:pointer;color:var(--ui-text-secondary);}
+.asset-filter-fields{display:flex;flex-wrap:wrap;align-items:end;gap:var(--ui-space-2);margin-top:var(--ui-space-2);}
+.asset-filter-fields label{display:grid;gap:4px;width:min(100%,162px);font-size:var(--ui-font-small);}
+.asset-mobile{display:none;}
+.asset-mobile ul{list-style:none;margin:0;padding:0;}
+.asset-mobile li{display:grid;justify-items:start;gap:6px;padding:12px 0;border-top:1px solid var(--ui-border);}
+.asset-mobile .asset-link,.asset-mobile li>.el-button{min-height:34px;}
+.asset-mobile-status{display:flex;flex-wrap:wrap;gap:6px;}
 .asset-detail{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--ui-space-3);min-width:0}
 .asset-detail>*{min-width:0}
 .asset-detail-head{display:flex;align-items:start;justify-content:space-between;flex-wrap:wrap;gap:var(--ui-space-2)}
@@ -607,4 +674,10 @@ loadAll();
 .asset-subsection{padding-block-start:var(--ui-space-3);border-top:1px solid var(--ui-border-soft)}
 .asset-failures{padding-inline-start:var(--ui-space-4);margin-block:var(--ui-space-2);overflow-wrap:anywhere}
 @media(max-width:600px){.env-card{padding:12px}.env-facts{grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr))}}
+@media(max-width:700px){
+ .asset-summary{grid-template-columns:repeat(2,minmax(0,1fr));}
+ .asset-table{display:none;}
+ .asset-mobile{display:block;}
+ .asset-environment{margin-inline-start:0;}
+}
 </style>
