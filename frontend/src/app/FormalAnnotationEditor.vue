@@ -81,15 +81,16 @@ function mayLeave(){
 }
 function rememberDraft(){
   const current=row.value;
-  if(!sameActor.value||!draftKey||!current)return;
+  if(!sameActor.value||!draftKey||!current)return false;
   try{
     const packet=inFlight||pending.value;
-    if(!dirty.value&&!packet){sessionStorage.removeItem(draftKey);return}
+    if(!dirty.value&&!packet){sessionStorage.removeItem(draftKey);return true}
     const draft:LocalDraft={sha:current.image.content_sha256,
       version:packet?.payload.expected_version??current.annotation.version,
       boxes:packet?.payload.boxes??boxes.value,reviewed:reviewed.value,pending:packet};
     sessionStorage.setItem(draftKey,JSON.stringify(draft));
-  }catch{draftMessage.value='浏览器无法保留草稿，离开前请先保存。'}
+    return true;
+  }catch{draftMessage.value='浏览器无法保留草稿或待核对请求。';return false}
 }
 function restoreDraft(current:NonNullable<typeof row.value>){
   if(!sameActor.value||!draftKey)return;
@@ -171,7 +172,11 @@ async function save(confirmReview=false,advance=false){
   const prior=payload.annotation_state==='annotated'?current.annotation.annotation_scope||[]:[];
   const scope=[...new Set([...prior,...payload.reviewed_label_codes])].sort();
   inFlight={payload,scope,advance};
-  rememberDraft();
+  if(!rememberDraft()){
+    inFlight=undefined;
+    error.value='无法记录待核对请求，未提交正式标注。';
+    return;
+  }
   saving.value=true;sync();
   try{
     const result=await writeFormalAnnotation(props.projectId,props.imageId,payload);

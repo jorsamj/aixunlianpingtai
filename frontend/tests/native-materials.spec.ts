@@ -155,6 +155,19 @@ test('native material library keeps scoped browsing, selection and original work
   await expect(editor.getByRole('button',{name:'选择第2个框'})).toBeVisible();
   expect(written).toHaveLength(0);
   await editor.getByLabel('显示类别').selectOption('smoke');
+  await page.evaluate(()=>{
+    const set=Storage.prototype.setItem;
+    Storage.prototype.setItem=function(key,value){
+      if(key.startsWith('formal-annotation-draft:')&&JSON.parse(value).pending){
+        Storage.prototype.setItem=set;
+        throw new DOMException('Storage unavailable','QuotaExceededError');
+      }
+      return set.call(this,key,value);
+    };
+  });
+  await editor.getByRole('button',{name:'保存标注',exact:true}).click();
+  await expect(editor.getByRole('alert')).toContainText('未提交正式标注');
+  expect(written).toHaveLength(0);
   await editor.getByRole('button',{name:'保存标注',exact:true}).click();
   await expect(editor.getByRole('button',{name:'核对保存结果'})).toBeVisible();
   await editor.getByRole('button',{name:'核对保存结果'}).click();
