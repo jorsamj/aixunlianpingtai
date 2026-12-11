@@ -278,22 +278,34 @@ watch(()=>workspace.actorKey,()=>{selectedLifecycle.value.clear();managingLifecy
 const actorKey=computed(()=>workspace.actorKey||'');
 type SingleAction='pause'|'resume'|'stop'|'promote'|'recover'|'delete';
 const singleKey=computed(()=>JSON.stringify(['training-single-v1',projectId,actorKey.value]));
-const singlePending=ref<Record<string,SingleAction>>({});
+type SingleJournalState=SingleAction|'recover-accepted';
+const allowedSingleStates=new Set(['pause','resume','stop','promote','recover','delete','recover-accepted']);
+const singlePending=ref<Record<string,SingleJournalState>>({});
+const singleJournalInvalid=ref(false);
+const singleCheckBusy=ref(false);
+const singleCheckMessage=ref('');
 const singleActive=new Set<string>();
 watch(singleKey,key=>{
-  try{singlePending.value=JSON.parse(sessionStorage.getItem(key)||'{}')||{};}
-  catch{singlePending.value={};}
+  singleCheckMessage.value='';
+  try{
+    const stored=JSON.parse(sessionStorage.getItem(key)||'{}');
+    if(!stored||Array.isArray(stored)||typeof stored!=='object'||
+      Object.values(stored).some(state=>typeof state!=='string'||!allowedSingleStates.has(state)))
+      throw new Error('invalid journal');
+    singlePending.value=Object.assign(Object.create(null),stored);
+    singleJournalInvalid.value=false;
+  }catch{singlePending.value={};singleJournalInvalid.value=true;}
 },{immediate:true});
 function taskWriteBlocked(id:string){
-  return !!singlePending.value[id]||singleActive.has(id)||pendingIds.value.has(id)||
+  return singleJournalInvalid.value||Object.hasOwn(singlePending.value,id)||singleActive.has(id)||pendingIds.value.has(id)||
     !!actionJournal.value?.items.some(item=>item.id===id&&
       (item.state==='pending'||(actionBatchBusy.value&&item.state==='planned')));
 }
 function knownWriteRejection(error:unknown){
-  const status=(error as {httpStatus?:number}|null)?.httpStatus;
-  return status!==undefined&&[400,403,404,409,422].includes(status);
+  const receipt=error as {httpStatus?:number;outcome?:string}|null;
+  return receipt?.outcome!=='UNKNOWN'&&receipt?.httpStatus!==undefined&&[400,403,404,409,422].includes(receipt.httpStatus);
 }
-function saveSingle(key:string,entries:Record<string,SingleAction>){
+function saveSingle(key:string,entries:Record<string,SingleJournalState>){
   sessionStorage.setItem(key,JSON.stringify(entries));
   if(singleKey.value===key)singlePending.value=entries;
 }
@@ -311,6 +323,8 @@ async function guardedWrite<T>(id:string,action:SingleAction,write:()=>Promise<T
   try{
     const result=await write();
     if(!keep?.(result))clear();
+    else if(action==='recover'&&singleKey.value===key)
+      saveSingle(key,{...singlePending.value,[id]:'recover-accepted'});
     return result;
   }catch(error){
     if(knownWriteRejection(error))clear();
@@ -533,8 +547,7 @@ async function stopTask(){
     await loadList();
   }catch(cause){
     if(!alive||param('task')!==id||task.value?.task_id!==id)return;
-    const httpStatus=(cause as {httpStatus?:number}).httpStatus;
-    if(httpStatus!==undefined&&[400,403,404,409,422].includes(httpStatus)){
+    if(knownWriteRejection(cause)){
       actionNotice.value=`停止请求未受理：${cause instanceof Error?cause.message:'请求失败'}`;
       return;
     }
@@ -579,7 +592,7 @@ async function recoverResult(){
   if(!window.confirm('对该任务执行“恢复结果校验”？这会核验既有检查点，不会继续训练，也不会新建训练任务。'))return;
   recoveryBusy.value=true;actionNotice.value='';
   try{
-    const result=await guardedWrite(id,'recover',()=>requestTrainingRecovery(projectId,id,'revalidate_checkpoint',mutationSignal()));
+    const result=await guardedWrite(id,'recover',()=>requestTrainingRecovery(projectId,id,'revalidate_checkpoint',mutationSignal()),()=>true);
     if(!alive||param('task')!==id||task.value?.task_id!==id)return;
     if(result.task_id!==id){actionNotice.value='恢复受理回执与当前任务不一致，已停止采信。';return}
     await loadDetail();
@@ -589,8 +602,7 @@ async function recoverResult(){
     startStatusPolling(id);
   }catch(cause){
     if(!alive||param('task')!==id||task.value?.task_id!==id)return;
-    const httpStatus=(cause as {httpStatus?:number}).httpStatus;
-    if(httpStatus!==undefined&&[400,403,404,409,422].includes(httpStatus)){
+    if(knownWriteRejection(cause)){
       actionNotice.value=`恢复请求未受理：${cause instanceof Error?cause.message:'请求失败'}`;
     }else{
       actionNotice.value='恢复请求结果待核验：未收到服务端回执，不会重复提交；请核验原任务与恢复证据。';
@@ -599,6 +611,34 @@ async function recoverResult(){
     }
     await loadRecovery(id);
   }finally{recoveryBusy.value=false}
+}
+async function verifySingleOperation(id:string){
+  const action=singlePending.value[id],key=singleKey.value;
+  if(!id||singleCheckBusy.value||singleActive.has(id)||singleJournalInvalid.value)return;
+  if(action!=='delete'&&action!=='promote'&&action!=='recover'&&action!=='recover-accepted'){
+    await loadDetail();return;
+  }
+  singleCheckBusy.value=true;singleCheckMessage.value='';
+  try{
+    if(action==='delete'){
+      const result=await readTrainingDeletionStatus(projectId,[id],controller.signal);
+      if(key!==singleKey.value||singlePending.value[id]!==action)return;
+      if(result.items.some(item=>item.job_id===id&&item.state==='deleted')){
+        const entries={...singlePending.value};delete entries[id];saveSingle(key,entries);
+        if(param('task')===id)close();
+        lifecycleNotice.value='删除登记已确认。';await loadList();return;
+      }
+      singleCheckMessage.value='未取得删除登记，继续保留待核记录。';
+    }else{
+      if(action==='promote')await api.task(id,controller.signal);
+      else await loadRecovery(id);
+      if(key!==singleKey.value||param('task')!==id)return;
+      singleCheckMessage.value=action==='promote'?'当前队列状态不能证明原插队操作已执行，请核对原工作台。':
+        '当前恢复证据不能确认原请求已结束，请核对原工作台中的尝试记录。';
+    }
+  }catch(cause){
+    if(key===singleKey.value)singleCheckMessage.value=cause instanceof Error?cause.message:'原任务证据读取失败';
+  }finally{singleCheckBusy.value=false;}
 }
 async function verifyRecovery(){
   const id=task.value?.task_id;
@@ -734,8 +774,7 @@ const canResume=computed(()=>!!task.value&&task.value.kind==='TRAINING'&&trainin
 const canPromote=computed(()=>!!task.value&&task.value.kind==='TRAINING'&&['queued','waiting','pending'].includes(trainingDisplayStatus(task.value))&&!transitionalPhase(task.value));
 const canDeleteRecord=computed(()=>!!task.value&&trainingBatchActionEligible(task.value,'delete'));
 function lifecycleFailure(kind:string,error:unknown){
-  const httpStatus=(error as {httpStatus?:number}).httpStatus;
-  if(httpStatus!==undefined&&[400,403,404,409,422].includes(httpStatus)){lifecycleError.value=`${kind}请求未受理：${error instanceof Error?error.message:'请求失败'}`;return}
+  if(knownWriteRejection(error)){lifecycleError.value=`${kind}请求未受理：${error instanceof Error?error.message:'请求失败'}`;return}
   lifecycleError.value='';
   lifecycleNotice.value=`${kind}结果待核验：未收到服务端确认回执；不会重复提交，已按原任务身份核验状态。`;
 }
@@ -862,7 +901,7 @@ async function deleteTask(){
 <el-dialog :model-value="!!param('task')" append-to-body destroy-on-close class="training-workflow-dialog"
   title="任务详情" width="min(1000px, calc(100vw - 24px))" align-center :close-on-click-modal="false" @close="close">
   <el-skeleton v-if="reads.busy.detail" :rows="8" animated/>
-  <el-alert v-else-if="reads.errors.detail" :title="reads.errors.detail" type="error" :closable="false"/>
+  <template v-else-if="reads.errors.detail"><el-alert :title="reads.errors.detail" type="error" :closable="false"/><el-button v-if="singlePending[param('task')]==='delete'" :loading="singleCheckBusy" @click="verifySingleOperation(param('task'))">核对删除登记</el-button><p v-if="singleCheckMessage" role="status">{{singleCheckMessage}}</p></template>
   <div v-else-if="task" class="task-detail">
     <section class="task-brief" :data-state="detailState" aria-label="当前任务状态">
       <div class="task-brief-header">
@@ -906,7 +945,7 @@ async function deleteTask(){
       <p v-else-if="task.resource_wait_reason||task.error" class="task-state-context">{{ task.resource_wait_reason||task.error }}</p>
       <p v-if="observedBest" class="task-observed-metric">已读取曲线最高 Val mAP50 <strong>{{(observedBest.map50*100).toFixed(1)}}%</strong> · Epoch {{observedBest.epoch}}</p>
       <p v-if="recoveryEligibility" class="recovery-eligibility" role="status"><strong>恢复资格</strong><span>{{recoveryEligibility}}</span></p>
-      <p v-if="taskWriteBlocked(task.task_id)" role="status">该任务有操作正在执行或待核验。<el-button link @click="loadDetail">查询原任务状态</el-button></p><div class="detail-actions"><el-button v-if="canPause" size="small" :loading="lifecycleBusy==='pause'" :disabled="!!lifecycleBusy||taskWriteBlocked(task.task_id)" @click="lifecycleAction('pause')">暂停训练</el-button> <el-button v-if="canResume" size="small" :loading="lifecycleBusy==='resume'" :disabled="!!lifecycleBusy||taskWriteBlocked(task.task_id)" @click="lifecycleAction('resume')">继续训练</el-button> <el-button v-if="canPromote" size="small" :loading="lifecycleBusy==='promote'" :disabled="!!lifecycleBusy||taskWriteBlocked(task.task_id)" @click="lifecycleAction('promote')">插队（排到最前）</el-button> <el-button v-if="canStop(task)" type="danger" plain size="small" :loading="stopBusy" :disabled="stopPending||taskWriteBlocked(task.task_id)" @click="stopTask()">{{ stopPending ? '停止待核验' : '停止任务' }}</el-button> <el-button v-if="canDeleteRecord" type="danger" text size="small" :loading="lifecycleBusy==='delete'" :disabled="!!lifecycleBusy||taskWriteBlocked(task.task_id)" @click="deleteTask()">删除任务记录</el-button> <el-button v-if="recoverable" type="primary" plain size="small" :loading="recoveryBusy" :disabled="taskWriteBlocked(task.task_id)" @click="recoverResult()">恢复结果校验</el-button> <el-button v-if="task.kind==='TRAINING'&&(recoveryPendingTaskId===task.task_id||(recovery&&!recoverable))" size="small" @click="verifyRecovery()">核验恢复状态</el-button><el-button v-if="stopPending" size="small" @click="loadDetail">核验停止状态</el-button></div>
+      <p v-if="taskWriteBlocked(task.task_id)" role="status">{{singlePending[task.task_id]==='recover-accepted'?'恢复已受理，等待正式证据。':'该任务有操作正在执行或待核验。'}}<el-button link :loading="singleCheckBusy" @click="verifySingleOperation(task.task_id)">查询原任务状态</el-button></p><p v-if="singleCheckMessage" role="status">{{singleCheckMessage}}</p><div class="detail-actions"><el-button v-if="canPause" size="small" :loading="lifecycleBusy==='pause'" :disabled="!!lifecycleBusy||taskWriteBlocked(task.task_id)" @click="lifecycleAction('pause')">暂停训练</el-button> <el-button v-if="canResume" size="small" :loading="lifecycleBusy==='resume'" :disabled="!!lifecycleBusy||taskWriteBlocked(task.task_id)" @click="lifecycleAction('resume')">继续训练</el-button> <el-button v-if="canPromote" size="small" :loading="lifecycleBusy==='promote'" :disabled="!!lifecycleBusy||taskWriteBlocked(task.task_id)" @click="lifecycleAction('promote')">插队（排到最前）</el-button> <el-button v-if="canStop(task)" type="danger" plain size="small" :loading="stopBusy" :disabled="stopPending||taskWriteBlocked(task.task_id)" @click="stopTask()">{{ stopPending ? '停止待核验' : '停止任务' }}</el-button> <el-button v-if="canDeleteRecord" type="danger" text size="small" :loading="lifecycleBusy==='delete'" :disabled="!!lifecycleBusy||taskWriteBlocked(task.task_id)" @click="deleteTask()">删除任务记录</el-button> <el-button v-if="recoverable" type="primary" plain size="small" :loading="recoveryBusy" :disabled="taskWriteBlocked(task.task_id)" @click="recoverResult()">恢复结果校验</el-button> <el-button v-if="task.kind==='TRAINING'&&(recoveryPendingTaskId===task.task_id||(recovery&&!recoverable))" size="small" @click="verifyRecovery()">核验恢复状态</el-button><el-button v-if="stopPending" size="small" @click="loadDetail">核验停止状态</el-button></div>
       <div class="detail-toolbar">
         <el-button v-if="task.kind==='TRAINING'" link @click="openReport(task)">训练报告</el-button>
         <el-button link @click="copyTaskId(task.task_id)">复制任务 ID</el-button>

@@ -214,6 +214,10 @@ test('native training recovery posts only a server-authorized checkpoint revalid
   await expect(drawer).toContainText('恢复请求已受理', {timeout:10000});
   expect(posts).toBe(1);
   expect(payload).toEqual({action:'revalidate_checkpoint'});
+  await page.reload();
+  await expect(drawer).toContainText('恢复已受理，等待正式证据。');
+  await expect(recover).toBeDisabled();
+  expect(posts).toBe(1);
   await expect(drawer).toContainText('FAILED');
 });
 
