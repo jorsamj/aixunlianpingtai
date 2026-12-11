@@ -97,6 +97,50 @@ test('leaving the native ZIP page destroys the runtime poller and stops list req
  expect(runtime).toBe(false);
 });
 
+test('ZIP task deep link opens native progress and cancellation verifies the same task',async({page},info)=>{
+ let current=job(),posts=0;
+ await assets(page);
+ await page.route('**/api/**',route=>{
+  const path=new URL(route.request().url()).pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+  if(path==='/api/projects/p')return route.fulfill({json:{id:'p',labels:[]}});
+  if(path==='/api/v19/projects/p/import/jobs')return route.fulfill({json:{items:[current]}});
+  if(path==='/api/v19/projects/p/import/jobs/up-1')return route.fulfill({json:current});
+  if(path==='/api/v19/projects/p/import/jobs/up-1/cancel'&&route.request().method()==='POST'){
+   posts++;
+   current=job({status:'cancelled'});
+   return route.fulfill({json:current});
+  }
+  return route.fulfill({status:404,json:{detail:'unexpected '+path}});
+ });
+ page.on('dialog',()=>{throw new Error('Vue ZIP cancellation opened a browser dialog')});
+ await page.goto('/app/#/projects/p/materials/zip?job=up-1');
+ const detail=page.getByRole('dialog',{name:'ZIP 导入详情'});
+ await expect(detail.getByRole('progressbar')).toHaveAttribute('aria-valuenow','40');
+ await expect(page.locator('.native-zip-modal')).toHaveCount(0);
+ await page.keyboard.press('Escape');
+ const row=page.getByRole('row',{name:/raw-dataset.zip/});
+ await row.getByRole('button',{name:'取消任务',exact:true}).click();
+ const dialog=page.getByRole('dialog',{name:'取消 ZIP 导入'});
+ await expect(dialog).toContainText('raw-dataset.zip');
+ await dialog.getByRole('button',{name:'返回',exact:true}).click();
+ expect(posts).toBe(0);
+ await row.getByRole('button',{name:'取消任务',exact:true}).click();
+ for(const [width,height] of [[1440,900],[390,844]]){
+  await page.setViewportSize({width,height});
+  await expect(dialog.getByRole('button',{name:'确认取消任务'})).toBeInViewport();
+  await page.screenshot({path:info.outputPath(`zip-cancel-${width}x${height}.png`),animations:'disabled'});
+ }
+ await dialog.getByRole('button',{name:'确认取消任务'}).click();
+ await expect(row.getByText('已取消',{exact:true})).toBeVisible();
+ expect(posts).toBe(1);
+ await page.reload();
+ await expect(detail.getByText('已取消',{exact:true})).toBeVisible();
+ await expect(detail.getByRole('progressbar')).toHaveCount(0);
+ expect(posts).toBe(1);
+});
+
 test('upload and receipt surfaces keep the project-scoped entry points',async({page})=>{
  await assets(page);
  await page.route('**/api/**',route=>{

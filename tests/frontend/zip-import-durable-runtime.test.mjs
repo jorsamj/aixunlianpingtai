@@ -41,6 +41,45 @@ import {
 const running={id:'job-a',status:'running',created_at:'2026-09-16T10:00:00Z',stage:'正在解压数据集',progress:54.28,message:'解压 3140/10000',zip_display_progress:{phase:'EXTRACT',phase_label:'解压导入范围',phase_progress:31.4,overall_progress:54.28,completed:3140,total:10000,unit:'files',eta_seconds:18}};
 const selecting={id:'job-b',status:'selecting',created_at:'2026-09-16T10:05:00Z',progress:48,message:'上传与ZIP校验完成，等待开始后台导入',zip_display_progress:{phase:'READY',phase_label:'等待启动后台导入',phase_progress:100,overall_progress:48,completed:1,total:1,unit:'step',eta_seconds:null}};
 
+test('ZIP deep links read the original job with optional legacy presentation',async()=>{
+  const previous={window:globalThis.window,document:globalThis.document};
+  const methods=[],modalCalls=[],notices=[];
+  const dock={classList:{add(){},remove(){}},querySelector:()=>null,remove(){}};
+  let detail=running;
+  globalThis.document={
+    getElementById:id=>id==='zipImportDurableDock'?dock:null,
+    querySelector:()=>null,querySelectorAll:()=>[],
+  };
+  globalThis.window={
+    modal:(...args)=>modalCalls.push(args),UploadTaskCenterRuntime:{upsert(){}},
+    PollRegistryRuntime:{clear(){},startTimeout(){}},
+  };
+  const runtime=installZipImportRuntime({projectId:()=> 'p1',notify:message=>notices.push(message),
+    fetchImpl:async(url,options)=>{
+      methods.push([url,options?.method||'GET']);
+      if(url.endsWith('/jobs'))return Response.json({items:[]});
+      return detail?Response.json(detail):Response.json({detail:'暂不可用'},{status:503});
+    }});
+  try{
+    assert.equal((await runtime.openTask('zip:job-a',{present:false})).status,'running');
+    assert.equal(modalCalls.length,0);
+    for(const status of ['done','failed','cancelled']){
+      detail={...running,status};
+      assert.equal((await runtime.openTask('job-a',{present:false})).status,status);
+    }
+    assert.equal(modalCalls.length,0);
+    detail=null;
+    assert.equal((await runtime.openTask('job-a',{present:false})).status,'unknown');
+    assert.equal(await runtime.openTask('missing',{present:false}),null);
+    assert.equal(notices.length,1);
+    detail={...running,status:'done'};
+    assert.equal((await runtime.openTask('job-a')).status,'done');
+    assert.equal(modalCalls.length,1);
+    assert.equal(modalCalls[0][0],'ZIP 数据导入');
+    assert.ok(methods.every(([,method])=>method==='GET'));
+  }finally{runtime.destroy();Object.assign(globalThis,previous)}
+});
+
 test('refresh restoration picks server running job',()=>assert.equal(pickZipJob([selecting,running]).id,'job-a'));
 test('server-accepted ZIP exposes server-owned FIFO position',()=>{const second={...running,phase:'QUEUE',queue_position:2};const v=zipView(second,[selecting,second]);assert.equal(v.stage,'等待项目正式导入队列');assert.equal(v.queue.position,2);assert.match(v.message,/前面还有 1 个任务/)});
 test('unconfirmed ZIP does not block later ready ZIP',()=>{const blocked={...selecting,label_confirmation_required:true,external_classes:[{class_id:'0',name:'class_0'}]},ready={...selecting,id:'ready'};assert.equal(zipQueueInfo(blocked,[blocked,ready]).canStart,false);assert.equal(zipQueueInfo(ready,[blocked,ready]).canStart,true);assert.equal(zipQueueInfo(ready,[blocked,ready]).position,null)});
@@ -168,7 +207,7 @@ test('ZIP runtime exposes recoverable reopen and visible confirmation state',()=
   assert.doesNotMatch(source,/__create__/);
   assert.match(source,/data-zip-confirm-button/);
   assert.match(source,/button\.textContent='正在确认…'/);
-  assert.match(source,/async function openTask\(taskId\)/);
+  assert.match(source,/async function openTask\(taskId,\{present=true\}=\{\}\)/);
   assert.match(source,/openTask,confirmLabels/);
   assert.match(source,/labelMappingReviewPage/);
   assert.match(source,/buildManualLabelMapping/);

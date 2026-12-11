@@ -37,6 +37,7 @@ async function retryUpload(id:string){
 }
 const jobs=ref<ZipJob[]>([]),error=ref(''),notice=ref(''),busy=ref(false);
 const detailJob=ref<ZipJob|null>(null),detailVisible=ref(false);
+const cancelTarget=ref<ZipJob|null>(null),cancelVisible=ref(false);
 const jobsReadError=ref(''),jobsRefreshing=ref(false),jobsPage=ref(1);
 const JOBS_PER_PAGE=10;
 const jobsPageCount=computed(()=>Math.max(1,Math.ceil(jobs.value.length/JOBS_PER_PAGE)));
@@ -141,26 +142,35 @@ function jobProgress(job:ZipJob){
   const value=zipDisplayProgress(job)?.overall_progress??job.progress;
   return typeof value==='number'&&Number.isFinite(value)?Math.max(0,Math.min(100,Math.round(value))):null;
 }
-async function openJob(job:ZipJob){
+async function openJob(job:Pick<ZipJob,'id'|'status'>, review=job.status==='selecting'){
   if(busy.value)return;
   busy.value=true;
   try{
-    if(job.status==='selecting'){await runtime?.openTask(job.id);return}
     const detail=await runtime?.openTask(job.id,{present:false});
     if(!alive())return;
     if(!detail||detail.id!==job.id)throw new Error('当前任务详情不可用，请刷新后重试');
+    if(review&&detail.status==='selecting'){
+      detailVisible.value=false;
+      await runtime?.openTask(job.id);
+      return;
+    }
     detailJob.value=detail;
     detailVisible.value=true;
   }
   catch(cause){error.value=cause instanceof Error?cause.message:'打开 ZIP 任务失败'}
   finally{busy.value=false;syncJobs()}
 }
-async function cancelJob(job:ZipJob){
-  if(!runtime)return;
+function confirmCancellation(job:ZipJob){
+  cancelTarget.value=job;
+  cancelVisible.value=true;
+}
+async function cancelJob(){
+  const job=cancelTarget.value;
+  if(!runtime||!job||busy.value)return;
   busy.value=true;
-  try{await runtime.cancelJob?.(job.id);syncJobs()}
+  try{await runtime.cancelJob?.(job.id,true);syncJobs()}
   catch(cause){error.value=cause instanceof Error?cause.message:'取消 ZIP 任务失败'}
-  finally{busy.value=false}
+  finally{busy.value=false;cancelVisible.value=false}
 }
 function viewImported(job:ZipJob){
   void router.push({name:'materials',params:{projectId},query:{...materialQuery,page:undefined,detail:undefined,source_batch_id:job.batch_id||job.id}});
@@ -221,7 +231,7 @@ onMounted(async()=>{
   await loadJobs('native-page-bootstrap');
   if(!alive())return;
   const requested=String(route.query.job||'').trim();
-  if(requested){await runtime?.openTask?.(requested);syncJobs()}
+  if(requested)await openJob({id:requested},false);
   if(!alive())return;
   mirrorTimer=window.setInterval(syncJobs,MIRROR_INTERVAL_MS);
 });
@@ -253,9 +263,19 @@ onBeforeUnmount(()=>{
       <p>任务编号 <code>{{detailJob.id}}</code></p>
     </template>
     <template #footer>
-      <el-button v-if="detailJob" :loading="busy" @click="openJob(detailJob)">刷新任务详情</el-button>
+      <el-button v-if="detailJob" :loading="busy" @click="openJob(detailJob,false)">刷新任务详情</el-button>
       <el-button v-if="detailJob?.status==='done'" type="primary" @click="viewImported(detailJob)">查看入库素材</el-button>
-      <el-button v-if="detailJob?.status==='selecting'" type="primary" @click="detailVisible=false;openJob(detailJob)">确认标签与用途</el-button>
+      <el-button v-if="detailJob?.status==='selecting'" type="primary" @click="openJob(detailJob)">确认标签与用途</el-button>
+    </template>
+  </el-dialog>
+  <el-dialog v-model="cancelVisible" append-to-body align-center title="取消 ZIP 导入"
+    width="min(480px, calc(100vw - 24px))" :close-on-click-modal="false"
+    :close-on-press-escape="!busy" :show-close="!busy" @closed="cancelTarget=null">
+    <p v-if="cancelTarget"><strong>{{cancelTarget.file_name||cancelTarget.id}}</strong></p>
+    <p>服务器将清理此任务尚未提交的 ZIP、分片和临时解析缓存。已入库的素材与标签会保留。</p>
+    <template #footer>
+      <el-button :disabled="busy" @click="cancelVisible=false">返回</el-button>
+      <el-button type="danger" :loading="busy" @click="cancelJob">确认取消任务</el-button>
     </template>
   </el-dialog>
   <section class="zip-upload-shell" aria-label="添加 ZIP 文件">
@@ -320,7 +340,7 @@ onBeforeUnmount(()=>{
      <template #default="{row}">
       <div class="zip-actions">
        <el-button link type="primary" :disabled="busy" @click="openJob(row)">{{ row.status==='selecting'?'确认标签与用途':row.status==='unknown'?'核验任务':'查看任务' }}</el-button>
-       <el-button v-if="['selecting','queued','waiting','running','uploading','paused','validating','merging'].includes(String(row.status))" link type="danger" :disabled="busy" @click="cancelJob(row)">取消任务</el-button>
+       <el-button v-if="['selecting','queued','waiting','running','uploading','paused','validating','merging'].includes(String(row.status))" link type="danger" :disabled="busy" @click="confirmCancellation(row)">取消任务</el-button>
        <el-button v-if="row.status==='done'" link @click="viewImported(row)">查看入库素材</el-button>
        <el-button v-if="row.status==='done'&&/^[0-9a-f]{10}$/.test(String(row.batch_id||row.id))" link tag="router-link" :to="{name:'ai-create',params:{projectId},query:{zip_batch:String(row.batch_id||row.id)}}">生成 AI 候选</el-button>
        <label v-if="row.status==='paused'&&!uploadSync(row)&&bySession.get(row.upload_id||row.id)?.phase!=='paused'" class="zip-resume">重新选择原文件继续<input type="file" accept=".zip,application/zip" @change="resumeJob(row,$event)"></label>

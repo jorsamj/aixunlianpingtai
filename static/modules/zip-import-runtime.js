@@ -1582,14 +1582,23 @@ export function installZipImportRuntime({getState=()=>({}),projectId=()=>getStat
 
   async function openTask(taskId,{present=true}={}){
     const id=String(taskId||'').replace(/^zip:/,'');
-    let job=jobs.find(row=>String(row?.id||'')===id)||knownJobs.get(id);
-    if(!job){await reconcile('open-task');job=jobs.find(row=>String(row?.id||'')===id)||knownJobs.get(id)}
-    if(!job){notify?.('该导入任务已结束或不存在');return null}
     const project=pid();
+    if(!project||!id||destroyed)return null;
+    resetProjectState(project);
+    let job=jobs.find(row=>String(row?.id||'')===id)||knownJobs.get(id);
     if(!batchTransfers.get(id)?.localOnly){
-      try{const detail=await getZipJob(project,id,{fetchImpl});if(!isCurrentProject(project))return null;if(detail?.id){job={...job,...detail};knownJobs.set(id,job);jobs=mergeJobs(jobs.filter(row=>String(row.id)!==id))}}
-      catch(error){if(!isCurrentProject(project))return null;job=markUnknown(job,error);knownJobs.set(id,job);jobs=mergeJobs(jobs.filter(row=>String(row.id)!==id));publishTaskCenterJob(project,job)}
+      try{
+        const detail=await getZipJob(project,id,{fetchImpl});
+        if(!isCurrentProject(project))return null;
+        if(String(detail?.id||'')!==id)throw new Error('ZIP 任务响应身份不一致');
+        job={...job,...detail};knownJobs.set(id,job);jobs=mergeJobs(jobs.filter(row=>String(row.id)!==id));
+      }catch(error){
+        if(!isCurrentProject(project))return null;
+        if(!job){notify?.(error.message||'该导入任务暂无法读取');return null}
+        job=markUnknown(job,error);knownJobs.set(id,job);jobs=mergeJobs(jobs.filter(row=>String(row.id)!==id));publishTaskCenterJob(project,job);
+      }
     }
+    if(!job)return null;
     if(!present){arm();return job}
     const source=autoReviewCandidates.get(id);
     if(source?.projectId===project&&topModal()===source.layer&&!source.closed){const layer=source.layer;source.onHandoff?.();closeOwnedLayer(layer,'handoff');uploadViews.delete(layer);source.layer=null;source.onHandoff=null}
