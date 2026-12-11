@@ -5,12 +5,12 @@
 | 项目 | 当前证据 |
 |---|---|
 | 唯一开发分支 | `feature/external-algorithm-publishing` |
-| 起始 / 最近核验远端 SHA | DESIGN-03 起始 `bc819fcfe58382105c4aa6f9ca65630067d8065f`，发布基线修复远端 `cceff697044904fc9306b4cbbeaf4a2ed00185a2` |
+| 起始 / 最近核验远端 SHA | DESIGN-03 起始 `bc819fcfe58382105c4aa6f9ca65630067d8065f`，导航整改远端 `fe1982317e56b9f75fbf83830b47920e12fcd67b` |
 | 稳定基线 | `main` at `6de2c129faa09738366dcd36f6ae0506225b3440`，VERSION `42.24.592`，PR #18 按启动指令保留 Draft 与现有目标 |
 | 已完成批次 / 在研 | VUE-SHELL-VISUAL 公共框架及代表性评测页完成隔离视觉验收。VUE-MASS-02-CLOSE 进行中，母模型评测、BM1688 恢复、扫描账号隔离、精确历史 Train 与高级标签已有实施证据 |
-| 最近 CI | `cceff697` 的 External Algorithm Publish Push 和 PR 均通过。该 SHA 的 Frontend Runtime Stabilization 首查排队。 [Push](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48715813069) · [PR](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48715823414) · [Frontend](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48715813090) |
+| 最近 CI | `cceff697` 的 External Algorithm Publish Push、PR 均通过。导航 `fe198231` 首查前端 Push 排队、发布 PR 进行中。 [发布修复 Push](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48715813069) · [发布修复 PR](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48715823414) · [导航 Push](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48716676930) · [导航 PR](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48716683982) |
 | 业务与视觉阻断 | 独立 SPA 仍有 Legacy 兼容入口。公共框架已取得 Legacy/SPA 同条件基准，全站三端逐动作回执及验收仍待补 |
-| 下一批 | VUE-UX-ACTION-HIERARCHY-01 已建立操作清册。按迁移矩阵继续补未核实的角色、其他入口回归及素材工作台验收 |
+| 下一批 | VUE-DESIGN-03B 已实施母模型详情与训练摘要。继续核验训练策略、输出映射、历史与初始化回执的跨屏组合，然后按 03C–03F 推进。 |
 | 已确认延期 | MLIR 单独续转。母模型评测正式 GT 写入、人工复核、生成指标报告和重试保持现行关闭，历史指标报告保留只读入口 |
 | 待裁决 | 正式默认入口切换、生产发布与现场验证单独授权 |
 
@@ -29,6 +29,12 @@
 控件核对按已有 Token 与 Element Plus 入口进行。Button、Select、Cascader、Dropdown、Popover、Tooltip 沿用原键盘和浮层。DatePicker、Dialog、Drawer、MessageBox 沿用既有定位和局部滚动，新增 MessageBox 关闭与分页项的显式焦点。Table、Tag、Badge、Empty、Loading、Alert 都沿用当前数据和反馈语义。本次隔离实测覆盖项目选择长名称、导航 Hover、展开折叠、键盘回焦和沉浸式深链；其余控件组合及全部角色逐项实测待补。
 
 `vue-shell-visual.spec.mjs` 使用同一隔离 FastAPI、项目、Chrome 会话、DPR 1 与相同字体加载条件。在 1366×768、1440×900、1920×1080 与 390×844 取得 Legacy、基线 `bc819fcf` Vue 和候选 Vue 的 67 张截图。桌面三个窗口取正常、悬浮、键盘、分组关闭、整个侧栏收起，补充长项目名称、项目切换与手机菜单。Legacy 在该角色没有可见项目选择器，通过其既有首选项目读取进入同一第二项目以作画面对比。主模型已查看 Legacy、基线、候选及窄屏。归档 `test-results/vue-design03-navigation-evidence.zip`，SHA256 `F56670A7B172289E218183EC1C3F609D98B80FD10B04DEE5410A53E4FA619816`。该段引入提交对应导航实现。
+
+### VUE-DESIGN-03B · 母模型详情与训练摘要首批
+
+母模型详情加宽桌面可读区，文件与来源元数据用对齐布局，SHA 作为独立技术信息，保留既有独立的安全核验及公共资格。按原始 ID 或名称筛选时显示当前匹配数及已读取类别数。训练资源摘要把名值对对齐，保留基座、Train/Val/Test、标签与实际执行证据的原字段。没有改动任务、训练数据、模型资格、正式标签和回执合同。该段引入提交对应首批实现。
+
+真实隔离 FastAPI 的 `/api/v63/base-models/assets` 提供测试登记资产元数据。使用同一会话、同一夹具在 1440×900 和 390×844 比较修改前后，校验仍显示待校验，查询原始 ID 1 得到原类别和匹配 1/4。主模型已看对照和手机结果。另有四项定向 Chrome 替身验证，覆盖母模型校验与资格区分、首次外部算法、历史 Train 和冻结范围回执。类型检查、前端构建通过。证据包 `test-results/vue-design03b-training-evidence.zip`，SHA256 `EACD82C1AC19482A7D8745F47C344580236223165283EDA7DE61BA432697CAF4`。其中训练页为替身，资产读取使用正式隔离 API，未验证实际模型、训练执行或硬件。03B 剩余视觉场景及 03C–03F 尚待逐批取证。
 
 ## 产品目标与资料归属
 

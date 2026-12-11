@@ -455,7 +455,7 @@ loadAll();
   </el-tab-pane>
   </el-tabs>
 
-  <el-dialog v-model="assetDialog" title="母模型详情" width="min(760px, calc(100vw - 24px))" append-to-body
+  <el-dialog v-model="assetDialog" title="母模型详情" width="min(860px, calc(100vw - 24px))" append-to-body
              :show-close="!qualifying" :close-on-click-modal="!qualifying" :close-on-press-escape="!qualifying" destroy-on-close>
    <div v-if="selectedAsset" class="asset-detail">
     <header class="asset-detail-head">
@@ -465,7 +465,7 @@ loadAll();
       <div><small>公共资格</small><WorkspaceStatus v-bind="publicState(selectedAsset)"/></div>
      </div>
     </header>
-    <dl class="env-facts">
+    <dl class="env-facts asset-attributes">
      <div><dt>文件名</dt><dd>{{selectedAsset.file_name||'未提供'}}</dd></div>
      <div><dt>来源</dt><dd>{{assetSource(selectedAsset)}}</dd></div>
      <div><dt>文件大小</dt><dd>{{sizeText(selectedAsset.size_bytes)}}</dd></div>
@@ -520,6 +520,7 @@ loadAll();
       <el-input v-if="originalClasses.length" v-model="classQuery" class="env-search" clearable
                 aria-label="搜索原始类别" placeholder="搜索名称或原始 ID"/>
      </header>
+     <p v-if="classQuery.trim()" class="env-note" role="status">匹配 {{ filteredClasses.length }} / {{ originalClasses.length }} 个已读取类别</p>
      <el-table v-if="originalClasses.length" :data="filteredClasses" row-key="classId" size="small" max-height="260" empty-text="没有匹配的类别">
       <el-table-column label="原始 ID" prop="classId" width="100"/>
       <el-table-column label="原始类别名称" prop="name"/>
@@ -591,10 +592,19 @@ loadAll();
 .asset-eligibility>div{display:grid;justify-items:start;gap:4px;padding:6px 8px;border-radius:var(--ui-radius-control);background:var(--ui-bg);}
 .asset-eligibility small{color:var(--ui-text-secondary);font-size:var(--ui-font-small);}
 .asset-detail-head h3,.asset-subsection h4{margin:0;color:var(--ui-text)}
+.asset-detail-head h3{font-size:var(--ui-font-card);font-weight:var(--ui-weight-heading);}
+.asset-attributes{
+  grid-template-columns:repeat(auto-fit,minmax(min(100%,156px),1fr));
+  gap:var(--ui-space-1) var(--ui-space-4);margin:0;
+}
+.asset-attributes>div{min-inline-size:0;padding:var(--ui-space-2) 0;border:0;border-radius:0;background:transparent;}
 .asset-detail code{overflow-wrap:anywhere}
-.asset-sha{grid-column:1/-1}
+.asset-attributes .asset-sha{
+  grid-column:1/-1;padding:var(--ui-space-2) var(--ui-space-3);
+  border-radius:var(--ui-radius-control);background:var(--ui-field-bg);
+}
 .asset-sha dd{display:flex;align-items:center;flex-wrap:wrap;gap:var(--ui-space-2)}
-.asset-subsection{padding-block-start:var(--ui-space-3);border-top:1px solid var(--ui-border)}
+.asset-subsection{padding-block-start:var(--ui-space-3);border-top:1px solid var(--ui-border-soft)}
 .asset-failures{padding-inline-start:var(--ui-space-4);margin-block:var(--ui-space-2);overflow-wrap:anywhere}
 @media(max-width:600px){.env-card{padding:12px}.env-facts{grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr))}}
 </style>

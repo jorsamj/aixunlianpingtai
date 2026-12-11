@@ -120,6 +120,7 @@ test('mother model details separate verified weights from pending public eligibi
  const classSearch=dialog.getByRole('textbox',{name:'搜索原始类别'});
  await classSearch.fill('1');
  const classes=dialog.getByRole('region',{name:'原始类别'});
+ await expect(classes.getByRole('status')).toHaveText('匹配 1 / 3 个已读取类别');
  await expect(classes.getByRole('row',{name:'1 Fire'})).toBeVisible();
  await expect(classes.getByRole('row',{name:/Smoke/})).toHaveCount(0);
  await classSearch.clear();
