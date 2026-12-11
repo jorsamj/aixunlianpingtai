@@ -5,12 +5,12 @@
 | 项目 | 当前证据 |
 |---|---|
 | 唯一开发分支 | `feature/external-algorithm-publishing` |
-| 起始 / 最近核验远端 SHA | VUE-MIGRATION-08 起始及 fetch 核验 `a93a18a93038f22e42b76ed0b29836686c7ef81b`，本轮实施提交见文末。 |
+| 起始 / 最近核验远端 SHA | VUE-MIGRATION-09 基线 `391900bd3a1cafd08249f52926d31d89754b7897`，本次台账提交前远端 `38a12b784598f958e862e69bc377d82e34902676`。 |
 | 稳定基线 | `main` at `6de2c129faa09738366dcd36f6ae0506225b3440`，VERSION `42.24.592`，PR #18 按启动指令保留 Draft 与现有目标 |
-| 已完成批次 / 在研 | 05H、ASSET-08A、ASSET-08B、ANNOTATION-08C、UX-08D 已做定向整改，专项仍 PARTIAL。 |
-| 最近 CI | 基线 a93a18a9 的 PR 22/22 成功，Push frontend Job 失败。ZIP 单 Owner 测试仍匹配旧源码形态，修复后本地 5/5。 |
-| 业务与视觉阻断 | 受控 Worker、真实 Checkpoint FIELD_PENDING。素材冻结及 GT 写后读回、完整导入和标注链路、Legacy/Embedded 等价仍待取证。 |
-| 下一批 | 优先素材冻结与正式写后读回、ZIP 原生确认弹窗、真实小样导入、人工标注与 AI 正式 GT 回读。 |
+| 已完成批次 / 在研 | 09A–09E 均有定向实施或证据，专项仍 PARTIAL。 |
+| 最近 CI | 09 基线 391900bd 的 PR 22/22 成功，Push 首查运行中。最终 SHA 对应 CI 以 GitHub 首查为准。 |
+| 业务与视觉阻断 | 受控 Worker 与现场 Checkpoint FIELD_PENDING。恢复动作 operation ID 尚缺事务绑定；ZIP 标签与用途仍用现有流程，AI 创建、清洗和完整三端对照未验。 |
+| 下一批 | 优先接入恢复受理事务与原操作身份、补 ZIP 原生标签与用途流程，并在隔离 Chrome 做真实 ZIP 入库与 AI 审核、清洗验证。 |
 | 已确认延期 | MLIR 单独续转。母模型评测正式 GT 写入、人工复核、生成指标报告和重试保持现行关闭，历史指标报告保留只读入口 |
 | 待裁决 | 正式默认入口切换、生产发布与现场验证单独授权 |
 
@@ -657,3 +657,17 @@ Chrome 最终定向 4 项通过，类型检查通过。1440×900 与 390×844 �
 - **UX-08D**。同一隔离项目、账号、DPR 1、合成素材，Chrome 手工查看 Legacy、Embedded、Vue 两视口。Embedded 筛选图标由裸 SVG 固定在文字尺寸，两种视口复拍通过，无整页横向溢出。Embedded 的统计提示仍显示只读入口限制。其余工作台三端对照待补。证据 `test-results/vue-migration08-visual-evidence.zip`，SHA256 `0934C51BEEA9CC3496D6FDC8FB8E2788E720C3CA714C9559D973AB0C2C71E054`。
 
 本地类型检查和离线构建通过。窄范围 Node 定向 8 项、后端 pytest 28 项通过。基线 a93a18a9 的前端 Push Job 有 1/1912 单测失败，阻止构建，随后 Artifact 报告缺文件。修复刷新源码断言并保留单 Runtime 验证。最终 SHA 以 GitHub 首查为准。
+
+## VUE-MIGRATION-09 · 2026-12-11
+
+| 批次 | 提交 | 证据和未完成项 |
+|---|---|---|
+| 09A | `4bf6bdb5ead4ad8d3babb9faf0c573616277231c` | 检查点分支在现有 Worker 写入带 task、project、attempt、检查点 SHA 的受执行身份保护证据。成功投影同时校验权威终态及 result ref，旧 attempt、错任务、错项目和缺凭证在定向测试中拒绝。现行 `TaskRepository.retry` 缺少 operation ID 与预期 attempt 的原子绑定；受理锁继续保留，现场 Worker/Checkpoint 为 FIELD_PENDING。 |
+| 09B · G06/G07 | `5eb5087f9fc8bcbae843d330fa41a405352fe226` | 公共池按原写入修订和显式 ID 独立读回。隔离 HTTP/SQLite 验证批量加入、改分类、移除、幂等回放及旧修订 409。Chrome HTTP 替身验证成员错配时不解除待核。素材目录显式选材沿用项目账号槽位，读取到同一正式修订后才恢复。20k/30k 完整引用消费用例均已收集，规模执行交现有 CI。真实并行更新与端到端浏览器增删改待验。 |
+| 09D · G10/G11/G12 | `de59ba5e5a23e57a42ff08f7e55c4d0740f8e6f1` | 人工标注 CAS 应答后独立读回当前原图代际、版本、标注范围和框，核对后才释放待核和继续下一张。实际隔离 FastAPI 检查正式版本及框持久化，Chrome 以 HTTP 替身覆盖成功应答后旧读、断网及刷新。AI 创建、审核与清洗完整业务链仍待验，实际模型/Worker 为 FIELD_PENDING。 |
+| 09C · G08/G09 | `38a12b784598f958e862e69bc377d82e34902676` | 原 Runtime 继续唯一取数，Vue 原生呈现任务进度、结果和失败。完成状态去除残留的旧进度。Chrome 双视口核对结果和 Escape；最近 50 条仍有明确范围。原生标签、用途及文件夹归集未迁，真实 ZIP/视频导入本轮未验。 |
+| 09E · G06–G12 | 清洗工具栏与本次台账同提交 | 导航和操作独立排列，刷新降为辅助，窄屏仍保留回原工作台链接。隔离 FastAPI 合成项目用 Chrome 捕获 16 个 Vue 入口的 1440×900、390×844 共 32 张截图，未检测到整页横向溢出。已查看代表页面、清洗前后及 ZIP 双视口。AI 审核详情、训练详情/报告及完整 Legacy、Embedded 配对待验。 |
+
+TypeScript、Vite 离线构建、Node ZIP owner 定向 5 项、Chrome 定向 7 项均通过。pytest 分组 44、2、19 全部通过，其中正式标注 HTTP 路径有一次复验。生产环境、GPU 和真实 Worker 均未用于验收。
+
+证据包 `test-results/vue-migration09-evidence.zip`，SHA256 `B1406F174AC01E665270CE5D52245BD90A397289568D67043BA4276C4500F045`。工作台截图来自真实隔离 FastAPI，ZIP 回执截图使用 HTTP 替身。

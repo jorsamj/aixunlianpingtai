@@ -398,12 +398,16 @@ onBeforeUnmount(()=>{lifetime.abort();clearTimeout(timer)});
 
 <template>
   <section class="cleaning" aria-label="素材清洗任务">
-    <header class="cleaning-head"><div>
-      <router-link :to="{name:'materials',params:{projectId}}">返回素材库</router-link>
-      <el-button @click="refresh" :loading="refreshing">刷新任务</el-button>
-      <el-button type="primary" :disabled="inheritedRequested&&!inherited" @click="form=true">创建自动清洗任务</el-button>
-      <el-button tag="a" :href="legacy">完整清洗工作台</el-button>
-    </div></header>
+    <header class="cleaning-head">
+      <nav class="cleaning-head-links" aria-label="清洗工作台导航">
+        <router-link :to="{name:'materials',params:{projectId}}">返回素材库</router-link>
+        <a :href="legacy">完整清洗工作台</a>
+      </nav>
+      <div class="cleaning-head-actions">
+        <el-button class="workspace-action-ghost" @click="refresh" :loading="refreshing">刷新任务</el-button>
+        <el-button type="primary" :disabled="inheritedRequested&&!inherited" @click="form=true">创建自动清洗任务</el-button>
+      </div>
+    </header>
     <el-alert v-if="inheritedRequested&&!inherited" title="无法核对素材库交接范围，请返回素材库重新进入。" type="warning" :closable="false"/>
     <el-alert v-if="error" :title="error" type="error" @close="error=''" />
     <el-alert v-if="notice" :title="notice" type="success" @close="notice=''" />
@@ -572,6 +576,9 @@ onBeforeUnmount(()=>{lifetime.abort();clearTimeout(timer)});
 </template>
 
 <style scoped>
+.cleaning-head-links,.cleaning-head-actions{display:flex;flex-wrap:wrap;align-items:center;gap:var(--ui-space-2)}
+.cleaning-head-links a{padding-block:var(--ui-space-1)}
+.cleaning-head-actions :deep(.el-button){margin:0}
 .cleaning{display:grid;gap:16px}.cleaning-head,.cleaning-controls{display:flex;align-items:center;flex-wrap:wrap;gap:12px}.cleaning-head{justify-content:space-between}.cleaning-head a{font-size:13px}.cleaning-controls>*{max-width:260px}.cleaning-summary{display:flex;flex-wrap:wrap;gap:6px 14px;margin:0;font-size:12px;color:var(--workspace-muted,#52525b)}.cleaning-summary span{white-space:nowrap}.cleaning-section{border:1px solid var(--workspace-line,#e4e4e7);border-radius:8px;padding:16px}.cleaning-section .el-progress{margin:12px 0}.cleaning-options{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:4px 14px}.cleaning fieldset{border:1px solid var(--workspace-line,#e4e4e7);border-radius:6px;padding:10px 14px;margin:10px 0;min-width:0}.cleaning-heatmap{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:3px;max-width:250px;text-align:center}.cleaning-heatmap span{padding:4px}
 .cleaning-result-summary{display:flex;flex-wrap:wrap;gap:10px}.cleaning-result-summary>div{min-width:105px;padding:8px 12px;border:1px solid var(--ui-border,#e2e8f0);border-radius:6px;background:var(--workspace-surface)}.cleaning-result-summary dd{margin:3px 0 0;font-weight:650}.cleaning-result-summary dt{font-size:12px;color:var(--workspace-muted)}.cleaning fieldset.cleaning-inherited{background:var(--ui-primary-soft,#eff6ff);border-color:var(--ui-primary,#2563eb)}
 .cleaning-detail-heading{display:flex;align-items:center;justify-content:space-between;gap:var(--ui-space-2)}
