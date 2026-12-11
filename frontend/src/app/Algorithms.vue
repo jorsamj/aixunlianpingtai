@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import {Aim, ArrowDown, Grid, InfoFilled, MoreFilled, Search, TrendCharts} from '@element-plus/icons-vue';
+import {Aim, ArrowDown, InfoFilled, MoreFilled, Search, TrendCharts} from '@element-plus/icons-vue';
+import {ElDialog,ElDrawer} from 'element-plus';
 import {computed,defineAsyncComponent,onUnmounted,reactive,ref,watch} from 'vue';
 import {useRoute,useRouter,type LocationQuery} from 'vue-router';
 import {modelBrowseApi,browseError} from '../api/model-browse';
@@ -39,6 +40,7 @@ const owner={projectId,algorithmLibrary:true,algorithmPageSize:10,get:<T,>(url:s
 const api=modelBrowseApi(owner),management=algorithmManagementApi(owner),reads=useReadScope(scope);
 const filterKeys=['query','algorithm_type','industry','source_type','training_state','category_ids','sort'] as const;
 const filterLabels={query:'搜索',algorithm_type:'算法类型',industry:'行业',source_type:'来源',training_state:'训练状态',category_ids:'外部分类',sort:'排序'};
+const algorithmTypeLabel=(type:string)=>type==='yolo_ultralytics'?'YOLO / Ultralytics':type;
 const trainingLabels:Record<string,string>={all:'全部',trainable:'可训练',training:'训练中',trained:'已有训练版本',untrained:'尚未训练',blocked:'不可训练'};
 const sourceLabels:Record<string,string>={internal:'本平台',external:'外部平台'};
 const sortLabels:Record<string,string>={comprehensive:'综合排序',updated:'最近更新',training:'训练次数',metric:'mAP50',created:'最近创建',name:'名称升序',name_desc:'名称降序'};
@@ -51,9 +53,10 @@ function routeFilters(routeQuery:LocationQuery){
  if(Number.isSafeInteger(page)&&page>0)result.page=page;
  return result;
 }
-const filterStorageKey='cl_vue_algorithm_library_filters_v1:'+projectId;
+const filterStorageKey='cl_vue_algorithm_library_filters_v2:'+JSON.stringify([useWorkspace().actorKey,projectId]);
 const appliedFilters=computed(()=>routeFilters(route.query));
 const filters=reactive({...appliedFilters.value});
+const additionalFiltersOpen=ref(Boolean(filters.category_ids));
 const categorySelection=computed({
  get:()=>filters.category_ids.split(',').filter(Boolean),
  set:(value:string[])=>{filters.category_ids=(value||[]).join(',')},
@@ -85,7 +88,8 @@ const appliedTags=computed(()=>filterKeys.flatMap(key=>{
  const value=appliedFilters.value[key];
  if(value===defaults[key])return [];
  const labels=key==='source_type'?sourceLabels:key==='training_state'?trainingLabels:key==='sort'?sortLabels:undefined;
- const text=key==='category_ids'?value.split(',').map(id=>algorithms.value?.categories?.find(item=>String(item.id)===id)?.name||id).join('、'):labels?.[value]||value;
+ const text=key==='category_ids'?value.split(',').map(id=>algorithms.value?.categories?.find(item=>String(item.id)===id)?.name||id).join('、')
+   :key==='algorithm_type'?algorithmTypeLabel(value):labels?.[value]||value;
  return [{key,label:filterLabels[key]+' · '+text}];
 }));
 function external(algorithm:AlgorithmSummary){return algorithm.source_type?.toLowerCase()==='external'}
@@ -386,7 +390,13 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
 },{immediate:true});
 </script>
 <template><section class="algorithm-library" aria-label="算法库卡片管理">
- <div class="page-toolbar algorithm-toolbar"><el-button tag="a" :href="original('','')">完整算法管理</el-button><el-button type="primary" :disabled="unconfirmed" @click="edit()">新增本地算法</el-button></div>
+ <header class="algorithm-library-heading">
+  <div><h2>项目算法</h2><p>管理正式版本、查看训练结果和发起训练。</p></div>
+  <div class="algorithm-toolbar">
+   <el-button tag="a" :href="original('','')">完整算法管理</el-button>
+   <el-button type="primary" :disabled="unconfirmed" @click="edit()">新增本地算法</el-button>
+  </div>
+ </header>
  <el-alert v-if="lifecycleStorageProblem" title="版本操作待核记录无法读取，请到完整算法管理核对。" type="error" :closable="false"/>
  <el-alert v-if="lifecyclePending && !lifecycleTarget" title="版本操作待核对。" type="warning" :closable="false">
   <el-button @click="lifecycleTarget=lifecyclePending">核对版本操作</el-button>
@@ -396,73 +406,100 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
   <el-button v-if="incompleteCleanup" :loading="cleanupBusy" @click="retryCleanup">重试产物清理</el-button>
  </el-alert>
  <form class="algorithm-filters" @submit.prevent="search()">
-  <el-input v-model="filters.query" aria-label="搜索算法" placeholder="搜索算法名称 / ID" :prefix-icon="Search" clearable/>
-  <el-select v-for="key in ['algorithm_type','industry'] as const" :key="key" v-model="filters[key]" :aria-label="filterLabels[key]" :placeholder="filterLabels[key]" clearable>
-   <el-option label="全部" value=""/><el-option v-for="value in algorithms?.filter_options?.[key]||[]" :key="value" :label="value" :value="value"/>
+  <div class="algorithm-query-row">
+   <el-input v-model="filters.query" aria-label="搜索算法" placeholder="搜索算法名称 / ID" :prefix-icon="Search" clearable/>
+   <el-button :aria-pressed="appliedFilters.training_state==='trainable'" class="algorithm-trainable-toggle" @click="toggleTrainable">仅看可训练</el-button>
+   <div class="algorithm-filter-actions">
+    <el-button native-type="submit" :loading="reads.busy.algorithms" class="workspace-action-secondary">查询</el-button>
+    <el-button text @click="applyFilters({...defaults})">重置</el-button>
+   </div>
+  </div>
+  <div class="algorithm-filter-list">
+  <el-select v-for="key in ['algorithm_type','industry'] as const" :key="key" v-model="filters[key]" :aria-label="filterLabels[key]" :placeholder="filterLabels[key]" placement="top-start" :fallback-placements="['bottom-start']" filterable clearable>
+   <el-option label="全部" value=""/><el-option v-for="value in algorithms?.filter_options?.[key]||[]" :key="value" :label="key==='algorithm_type'?algorithmTypeLabel(value):value" :value="value"/>
   </el-select>
-  <el-select v-model="filters.source_type" aria-label="来源" placeholder="来源" clearable>
+  <el-select v-model="filters.source_type" aria-label="来源" placeholder="来源" placement="top-start" :fallback-placements="['bottom-start']" clearable>
    <el-option label="全部来源" value=""/><el-option v-for="(label,value) in sourceLabels" :key="value" :label="label" :value="value"/>
   </el-select>
-  <el-select v-model="filters.training_state" aria-label="训练状态">
+  <el-select v-model="filters.training_state" aria-label="训练状态" placement="top-start" :fallback-placements="['bottom-start']">
    <el-option v-for="(label,value) in trainingLabels" :key="value" :label="value==='all'?'全部训练状态':label" :value="value"/>
   </el-select>
-  <el-cascader v-model="categorySelection" :options="categoryTree" :props="categoryProps" aria-label="外部分类" placeholder="外部分类" clearable filterable collapse-tags collapse-tags-tooltip/>
-  <el-select v-model="filters.sort" aria-label="排序">
-   <el-option v-for="(label,value) in sortLabels" :key="value" :label="label" :value="value"/>
-  </el-select>
-  <div class="algorithm-filter-actions"><el-button native-type="submit" type="primary" :loading="reads.busy.algorithms">查询</el-button><el-button @click="load">刷新</el-button></div>
+  <el-button class="algorithm-advanced-trigger" text :icon="ArrowDown" :aria-expanded="additionalFiltersOpen"
+    aria-controls="algorithm-advanced-filters" @click="additionalFiltersOpen=!additionalFiltersOpen">更多筛选</el-button>
+  </div>
+  <div v-show="additionalFiltersOpen" id="algorithm-advanced-filters" class="algorithm-advanced-filters">
+   <el-cascader v-model="categorySelection" :options="categoryTree" :props="categoryProps" aria-label="外部分类"
+    placeholder="选择外部分类" placement="top-start" clearable filterable collapse-tags collapse-tags-tooltip/>
+  </div>
  </form>
- <div class="algorithm-filter-meta">
-  <el-button :aria-pressed="appliedFilters.training_state==='trainable'" :type="appliedFilters.training_state==='trainable'?'primary':'default'" @click="toggleTrainable">仅看可训练</el-button>
-  <el-tag v-for="tag in appliedTags" :key="tag.key" closable @close="clearTag(tag.key)">{{ tag.label }}</el-tag>
-  <el-button v-if="appliedTags.length" link @click="applyFilters({...defaults})">清空筛选</el-button>
-  <el-tooltip content="卡片显示当前版本保存的 mAP50。指标可能来自训练 Val 或独立评测，不同基准不可直接比较。" placement="bottom-end">
-   <el-button class="algorithm-metric-note" link :icon="InfoFilled">指标口径</el-button>
-  </el-tooltip>
+ <div class="algorithm-results-bar">
+  <div class="algorithm-filter-meta">
+   <span v-if="algorithms" class="algorithm-result-count" aria-live="polite">共 <strong>{{algorithms.total}}</strong> 个算法</span>
+   <el-tag v-for="tag in appliedTags" :key="tag.key" closable @close="clearTag(tag.key)">{{ tag.label }}</el-tag>
+   <el-button v-if="appliedTags.length" link @click="applyFilters({...defaults})">清空筛选</el-button>
+  </div>
+  <div class="algorithm-result-tools">
+   <el-select v-model="filters.sort" aria-label="排序" placement="top-start" :fallback-placements="['bottom-start']" @change="search()">
+    <el-option v-for="(label,value) in sortLabels" :key="value" :label="label" :value="value"/>
+   </el-select>
+   <el-tooltip content="卡片显示当前版本保存的 mAP50。指标可能来自训练 Val 或独立评测，不同基准不可直接比较。" placement="top-end">
+    <el-button class="algorithm-metric-note" link :icon="InfoFilled">指标口径</el-button>
+   </el-tooltip>
+   <el-button class="algorithm-results-refresh" text @click="load">刷新</el-button>
+  </div>
  </div>
  <div v-if="unconfirmed"><el-alert title="保存结果尚未核验，请先核对，勿重复提交。" type="warning" :closable="false"/><p v-if="pending?.versionId">待核算法 {{ pending.algorithmId }} · 版本 {{ pending.versionId }}</p><p v-else-if="pending">{{ pending.algorithmId?'编辑或创建回执已记录，将读取该算法核对。':'创建回执未返回算法 ID，请从完整算法管理核对后填写对应 ID。' }}</p><el-input v-if="pending" v-model="checkId" aria-label="待核算法 ID" placeholder="待核算法 ID" :disabled="!!pending.algorithmId||checking"/><el-button v-if="pending" :loading="checking" :disabled="!(pending.algorithmId||checkId.trim())" @click="verifyPending">核对保存结果</el-button><el-alert v-if="pendingError" :title="pendingError" type="error" :closable="false"/></div>
- <el-alert v-if="reads.errors.algorithms" :title="reads.errors.algorithms" type="error" :closable="false"/>
+ <el-alert v-if="reads.errors.algorithms" :title="reads.errors.algorithms"
+  :description="algorithms?'保留上次读取成功的算法列表。':''" type="error" :closable="false"/>
  <el-skeleton v-if="!algorithms&&reads.busy.algorithms" :rows="6" animated/>
- <div v-else class="algorithm-cards" v-loading="reads.busy.algorithms">
+ <div v-else class="algorithm-cards" :aria-busy="reads.busy.algorithms">
   <article v-for="algorithm in displayedAlgorithms" :key="algorithm.id" class="algorithm-card" :class="{selected:selected===algorithm.id}">
    <div class="algorithm-card-overview" @click.self="toggle(algorithm.id)">
     <div class="algorithm-identity">
-     <el-icon class="algorithm-mark" aria-hidden="true"><component :is="external(algorithm)?Aim:Grid"/></el-icon>
+     <span class="algorithm-mark" :class="{'algorithm-mark-external':external(algorithm)}" aria-hidden="true">
+      <el-icon v-if="external(algorithm)"><Aim/></el-icon>
+      <template v-else>{{ Array.from(algorithm.name.trim())[0]||'算' }}</template>
+     </span>
      <div class="algorithm-copy"><h2><button class="title-button" :aria-expanded="selected===algorithm.id" @click="toggle(algorithm.id)">{{ algorithm.name }}</button></h2>
-     <div class="card-heading">
-    <el-tag type="info">{{ sourceLabel(algorithm) }}</el-tag>
-    <el-tag :type="algorithm.trainable?'success':'info'" :title="algorithm.trainability_message">{{ algorithm.trainable===true?'可训练':algorithm.trainable===false?'不可训练':'训练条件未提供' }}</el-tag>
-   </div>
-     <p v-if="algorithm.algorithm_type||algorithm.industry" class="algorithm-meta">{{ [algorithm.algorithm_type,algorithm.industry].filter(Boolean).join(' · ') }}</p>
+     <div class="algorithm-identity-meta">
+      <span v-if="algorithm.algorithm_type">{{algorithmTypeLabel(algorithm.algorithm_type)}}</span>
+      <span>{{sourceLabel(algorithm)}}</span>
+      <span v-if="algorithm.industry">{{algorithm.industry}}</span>
+     </div>
      <p v-if="algorithm.remark" class="algorithm-meta algorithm-card-remark" :title="algorithm.remark">{{ algorithm.remark }}</p>
-     <small v-if="algorithm.updated_at" class="algorithm-update">更新于 {{ dateLabel(algorithm.updated_at) }}</small>
      <p v-if="algorithm.trainable===false&&algorithm.trainability_message" class="algorithm-blocked">{{ algorithm.trainability_message }}</p></div>
     </div>
-    <div class="algorithm-summary">
-     <div class="algorithm-summary-heading">
-      <span>版本与训练</span>
-      <el-tag :type="trainingTone(algorithm.training_status)" effect="plain" size="small">{{ algorithmState(algorithm) }}</el-tag>
-     </div>
+    <div class="algorithm-summary" aria-label="版本与训练">
      <dl class="algorithm-metrics">
-      <div v-if="algorithm.current_version?.version_name||algorithm.current_version_id"><dt>当前版本</dt><dd>{{algorithm.current_version?.version_name||algorithm.current_version_id}}</dd></div>
-      <div v-if="algorithm.latest_created_version?.version_name||algorithm.latest_created_version?.id"><dt>最新创建</dt><dd>{{algorithm.latest_created_version?.version_name||algorithm.latest_created_version?.id}}</dd></div>
-      <div class="algorithm-score" v-if="algorithm.map50_percent!=null"><dt>当前版本 mAP50</dt><dd>{{algorithm.map50_percent.toFixed(1)}}%</dd></div>
-      <div v-if="algorithm.version_count!=null"><dt>模型版本</dt><dd>{{algorithm.version_count}}</dd></div>
-      <div v-if="algorithm.successful_training_count!=null"><dt>成功训练</dt><dd>{{algorithm.successful_training_count}} 次</dd></div>
+      <div><dt>当前版本</dt>
+       <dd v-if="algorithm.current_version?.version_name||algorithm.current_version_id" :title="algorithm.current_version?.version_name||algorithm.current_version_id">{{algorithm.current_version?.version_name||algorithm.current_version_id}}</dd>
+       <dd v-else><el-tag :type="trainingTone(algorithm.training_status)" effect="plain" size="small">{{algorithmState(algorithm)}}</el-tag></dd>
+       <small v-if="algorithm.version_count!=null"><span>模型版本</span> {{algorithm.version_count}} 个</small>
+       <small v-if="(algorithm.current_version?.version_name||algorithm.current_version_id)&&algorithm.training_status">{{algorithmState(algorithm)}}</small>
+      </div>
+      <div class="algorithm-score"><dt>当前版本 mAP50</dt><dd v-if="algorithm.map50_percent!=null">{{algorithm.map50_percent.toFixed(1)}}%</dd><dd v-else class="algorithm-metric-missing">暂无指标</dd></div>
+      <div><dt>成功训练</dt><dd v-if="algorithm.successful_training_count!=null">{{algorithm.successful_training_count}} 次</dd><dd v-else class="algorithm-metric-missing">未提供</dd></div>
+      <div v-if="algorithm.latest_created_version?.version_name||algorithm.latest_created_version?.id"><dt>最新创建</dt><dd :title="algorithm.latest_created_version?.version_name||algorithm.latest_created_version?.id">{{algorithm.latest_created_version?.version_name||algorithm.latest_created_version?.id}}</dd></div>
      </dl>
     </div>
     <footer>
+     <div class="algorithm-card-status">
+      <el-tag :type="algorithm.trainable?'success':'info'" effect="plain" :title="algorithm.trainability_message" size="small">{{ algorithm.trainable===true?'可训练':algorithm.trainable===false?'不可训练':'训练条件未提供' }}</el-tag>
+      <small v-if="algorithm.updated_at" class="algorithm-update">更新于 {{ dateLabel(algorithm.updated_at) }}</small>
+     </div>
+     <div class="algorithm-card-actions">
      <el-button v-if="algorithm.trainable===true" type="primary" tag="a" :href="'/app/#/projects/'+encodeURIComponent(projectId)+'/training/create?algorithm='+encodeURIComponent(algorithm.id)">训练</el-button>
-     <el-button class="card-detail-button" :type="algorithm.trainable===true?'default':'primary'" :aria-expanded="selected===algorithm.id" @click="toggle(algorithm.id)">{{ selected===algorithm.id?'收起详情':'详情与版本' }}</el-button>
+     <el-button class="card-detail-button workspace-action-secondary" :aria-expanded="selected===algorithm.id" @click="toggle(algorithm.id)">{{ selected===algorithm.id?'收起详情':'详情与版本' }}</el-button>
      <el-button link :icon="TrendCharts" @click="reportTarget=algorithm.id">算法报告</el-button>
      <el-dropdown trigger="click">
-      <el-button :icon="MoreFilled" :aria-label="`更多操作：${algorithm.name}`">更多</el-button>
+      <el-button class="workspace-action-icon" :icon="MoreFilled" :aria-label="`更多操作：${algorithm.name}`" title="更多操作"/>
       <template #dropdown><el-dropdown-menu>
        <el-dropdown-item :disabled="unconfirmed&&!external(algorithm)" @click="edit(algorithm.id)">{{ external(algorithm)?'基本信息':'基本编辑' }}</el-dropdown-item>
        <el-dropdown-item v-if="external(algorithm)"><a :href="original('','','','平台对接')">外部同步与联调</a></el-dropdown-item>
-       <el-dropdown-item v-else divided @click="catalogOperations={id:algorithm.id,name:algorithm.name,mode:'deletion'}">删除算法</el-dropdown-item>
+       <el-dropdown-item v-else divided class="workspace-menu-danger" @click="catalogOperations={id:algorithm.id,name:algorithm.name,mode:'deletion'}">删除算法</el-dropdown-item>
       </el-dropdown-menu></template>
      </el-dropdown>
+     </div>
     </footer>
    </div>
    <section v-if="selected===algorithm.id" class="version-panel" aria-label="算法详情与版本">
@@ -513,8 +550,11 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
   </article>
  </div>
  <el-empty v-if="algorithms&&!algorithms.items.length" description="暂无匹配算法"/>
- <div v-if="algorithms" class="pagination"><span>共 {{ algorithms.total }} 个算法</span><el-pagination :current-page="appliedFilters.page" :page-size="10" :total="algorithms.total" layout="prev, pager, next" @current-change="paginate"/></div>
- <el-drawer v-model="editing" class="algorithm-editor" :title="editingId?(readOnlyAlgorithm?'算法基本信息':'编辑算法'):'新增本地算法'" size="min(560px,100vw)" :close-on-click-modal="!saving" :show-close="!saving" :close-on-press-escape="!saving">
+ <div v-if="algorithms" class="pagination"><el-pagination :current-page="appliedFilters.page" :page-size="10" :total="algorithms.total" layout="prev, pager, next" @current-change="paginate"/></div>
+ <component :is="editingId?ElDrawer:ElDialog" v-model="editing" class="algorithm-editor" append-to-body
+  :title="editingId?(readOnlyAlgorithm?'算法基本信息':'编辑算法'):'新增本地算法'"
+  v-bind="editingId?{size:'min(560px,100vw)'}:{width:'min(560px,calc(100vw - 24px))',alignCenter:true}"
+  :close-on-click-modal="!saving" :show-close="!saving" :close-on-press-escape="!saving">
   <el-alert v-if="writeError||reads.errors.basic" :title="writeError||reads.errors.basic" type="error" :closable="false"/>
   <el-skeleton v-if="reads.busy.basic" :rows="5"/>
   <form v-else-if="!reads.errors.basic" id="algorithm-editor-form" class="algorithm-form" @submit.prevent="save">
@@ -532,7 +572,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
    <el-button :disabled="saving" @click="editing=false">{{readOnlyAlgorithm?'关闭':'取消'}}</el-button>
    <el-button v-if="!readOnlyAlgorithm" native-type="submit" form="algorithm-editor-form" type="primary" :loading="saving" :disabled="unconfirmed||reads.busy.basic||!!reads.errors.basic">保存并核验</el-button>
   </template>
- </el-drawer>
+ </component>
  <el-drawer :model-value="drawer" title="模型版本详情" size="min(720px,100vw)" :show-close="!saving" :close-on-click-modal="!saving" :close-on-press-escape="!saving" :before-close="closeDetail">
   <el-skeleton v-if="reads.busy.detail" :rows="8"/>
   <el-alert v-else-if="reads.errors.detail" :title="reads.errors.detail" type="error"/>
@@ -560,35 +600,58 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
 </section></template>
 
 <style scoped>
-.algorithm-toolbar { justify-content: flex-end; }
+.algorithm-library { padding-block-end:var(--ui-space-6); }
+.algorithm-library-heading {
+  display:flex;align-items:flex-end;justify-content:space-between;gap:var(--ui-space-4);
+  margin-block-end:var(--ui-space-4);padding-block:var(--ui-space-1) var(--ui-space-3);
+  border-block-end:1px solid var(--ui-border);
+}
+.algorithm-library-heading h2 {margin:0;font-size:24px;font-weight:760;letter-spacing:-.025em;line-height:1.25;}
+.algorithm-library-heading p {margin:6px 0 0;color:var(--ui-text-secondary);font-size:var(--ui-font-small);}
+.algorithm-toolbar { display:flex;flex:none;flex-wrap:wrap;justify-content:flex-end;gap:var(--ui-space-2); }
 .algorithm-toolbar .el-button + .el-button { margin: 0; }
-.algorithm-filter-actions { display: flex; gap: var(--ui-space-2); }
+.algorithm-filter-actions { display:flex; gap:var(--ui-space-2); }
 .algorithm-filter-actions .el-button + .el-button { margin: 0; }
-.algorithm-filters > .el-input { width: 188px; }
-.algorithm-filters > .el-select { width: 116px; }
-.algorithm-filters > .el-cascader :deep(.el-input) { width: 160px; }
-.algorithm-library .algorithm-cards { grid-template-columns: minmax(0, 1fr); gap: var(--ui-space-3); }
+.algorithm-filter-actions .el-button:first-child { min-inline-size:72px; }
+.algorithm-filters { display:grid;gap:var(--ui-space-2);padding:var(--ui-space-3);margin-block-end:var(--ui-space-3);border-radius:var(--ui-radius-panel);box-shadow:var(--ui-shadow-panel); }
+.algorithm-query-row { display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:var(--ui-space-2);align-items:center; }
+.algorithm-trainable-toggle[aria-pressed=true] { color:var(--ui-primary-strong);border-color:var(--ui-control-hover-border);background:var(--ui-primary-soft); }
+.algorithm-filter-list { display:grid;grid-template-columns:repeat(4,minmax(0,1fr)) auto;gap:var(--ui-space-2);align-items:center;padding-block-start:var(--ui-space-2);border-block-start:1px solid var(--ui-border); }
+.algorithm-query-row .el-input,.algorithm-filter-list :is(.el-select,.el-cascader),.algorithm-filter-list :deep(.el-cascader .el-input){width:100%;min-inline-size:0;}
+.algorithm-advanced-filters{display:flex;justify-content:flex-end;border-block-start:1px solid var(--ui-border);padding-block-start:var(--ui-space-2);}
+.algorithm-advanced-filters .el-cascader{inline-size:min(100%,280px);}
+.algorithm-advanced-trigger[aria-expanded=true] :deep(.el-icon){rotate:180deg;}
+.algorithm-results-bar,.algorithm-result-tools{display:flex;align-items:center;gap:var(--ui-space-2);flex-wrap:wrap;}
+.algorithm-results-bar{justify-content:space-between;margin-block-end:var(--ui-space-2);}
+.algorithm-result-tools .el-select{inline-size:128px;}
+.algorithm-result-tools .el-button+.el-button{margin:0;}
+.algorithm-result-count{color:var(--ui-text-secondary);font-size:var(--ui-font-small);}
+.algorithm-result-count strong{color:var(--ui-text);font-variant-numeric:tabular-nums;}
+.algorithm-filter-meta{gap:var(--ui-space-1) var(--ui-space-2);margin:0;}
+.algorithm-library .algorithm-cards { grid-template-columns:minmax(0,1fr);gap:10px; }
 .algorithm-card {
   padding: 0;
   overflow: hidden;
-  border-radius: 12px;
+  border-radius: var(--ui-radius-panel);
   box-shadow: var(--ui-shadow-panel);
+  transition: border-color var(--ui-motion-fast) var(--ui-ease),box-shadow var(--ui-motion-fast) var(--ui-ease);
 }
+.algorithm-card:hover,.algorithm-card:focus-within {border-color:var(--ui-control-hover-border);box-shadow:0 5px 16px rgb(15 23 42 / 6%);}
 .algorithm-card.selected { border-color: var(--el-color-primary-light-7); }
 .algorithm-card.selected .algorithm-card-overview { box-shadow: inset 3px 0 var(--ui-primary); }
-.algorithm-filters { border-radius: 12px; box-shadow: var(--ui-shadow-panel); }
-.algorithm-filter-meta .algorithm-metric-note { margin-inline-start:auto; color:var(--workspace-muted); }
+.algorithm-metric-note { color:var(--workspace-muted); }
 
 .algorithm-card-overview {
   display: grid;
-  grid-template-columns: minmax(205px, 1fr) minmax(0, 1.65fr) minmax(160px,auto);
+  grid-template-columns:minmax(215px,1fr) minmax(264px,1.12fr) minmax(264px,auto);
   align-items: center;
   gap: var(--ui-space-4);
-  padding: var(--ui-space-4) var(--ui-space-6);
+  padding:14px var(--ui-space-4);
 }
 .algorithm-identity { min-width: 0; display: flex; align-items: start; gap: 10px; }
 .algorithm-copy { min-width: 0; }
-.algorithm-mark { display: grid; place-items: center; flex: 0 0 38px; width: 38px; height: 38px; border: 1px solid var(--ui-border); border-radius: var(--ui-radius-panel); background: var(--ui-primary-soft); color: var(--ui-primary); font-size: 19px; }
+.algorithm-mark { display:grid;place-items:center;flex:0 0 41px;height:41px;border:1px solid var(--ui-border);border-radius:var(--ui-radius-panel);background:var(--ui-primary-soft);color:var(--ui-primary-strong);font-size:17px;font-weight:800; }
+.algorithm-mark-external{background:var(--ui-surface-muted);}
 .algorithm-card-remark { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .algorithm-update { color: var(--ui-text-secondary); font-size: 11px; }
 .algorithm-form-columns { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: var(--ui-space-3); }
@@ -596,31 +659,33 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
 .version-related { margin-top: 14px; border: 1px solid var(--ui-border); border-radius: var(--ui-radius-panel); padding: var(--ui-space-3); }
 .version-related h3 { margin: 0 0 6px; font-size: 14px; }
 .version-related a { margin-right: 12px; color: var(--ui-primary-strong); }
-.algorithm-card h2 { margin: 0 0 6px; overflow-wrap: anywhere; }
-.title-button { color: var(--ui-text); }
+.algorithm-card h2 { margin:0 0 5px;overflow-wrap:anywhere;font-weight:750;line-height:1.3; }
+.title-button { color:var(--ui-text);font-weight:inherit; }
 .title-button:hover { color: var(--ui-primary); }
-.card-heading { justify-content: flex-start; flex-wrap: wrap; gap: 6px; }
+.algorithm-identity-meta{display:flex;flex-wrap:wrap;gap:2px 7px;color:var(--ui-text-secondary);font-size:11px;}
+.algorithm-identity-meta span+span::before{display:inline-block;content:"";inline-size:3px;block-size:3px;border-radius:50%;background:currentColor;margin-inline-end:7px;vertical-align:middle;}
 .algorithm-meta, .algorithm-blocked { margin: 6px 0 0; font-size: 12px; color: var(--ui-text-secondary); }
 .algorithm-blocked { color: var(--ui-warning); }
-.algorithm-summary { min-width:0;display:grid;gap:10px;padding-inline:16px;border-inline-start:1px solid var(--workspace-line); }
-.algorithm-summary-heading { display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px;font-weight:650;color:var(--ui-text-secondary); }
-.algorithm-card .algorithm-metrics { display:flex;flex-wrap:wrap;gap:8px 18px;margin:0;padding:0;background:transparent; }
-.algorithm-card .algorithm-metrics > div { display:grid;gap:2px;min-width:0;max-width:100%; }
+.algorithm-summary { min-width:0; }
+.algorithm-card .algorithm-metrics { display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,85px),1fr));gap:10px 0;margin:0;padding:3px 0; }
+.algorithm-card .algorithm-metrics > div { display:grid;align-content:start;gap:3px;min-width:0;padding-inline:10px;border-inline-start:1px solid var(--ui-border); }
 .algorithm-metrics dt { white-space:normal; }
-.algorithm-metrics dd { font-size:14px;font-weight:var(--ui-weight-heading);font-variant-numeric:tabular-nums;overflow-wrap:anywhere; }
-.algorithm-metrics .algorithm-score dd { color:var(--ui-primary-strong); }
+.algorithm-metrics dd { font-size:14px;font-weight:var(--ui-weight-heading);font-variant-numeric:tabular-nums;overflow-wrap:anywhere;line-height:1.25; }
+.algorithm-metrics .algorithm-score dd:not(.algorithm-metric-missing) { color:var(--ui-primary-strong);font-size:17px; }
+.algorithm-metrics dd.algorithm-metric-missing,.algorithm-metrics small {color:var(--ui-text-secondary);font-size:11px;font-weight:500;}
 .algorithm-version-actions > a { color: var(--ui-primary-strong); font-weight: 550; }
 .algorithm-card .version-panel > header { color: var(--workspace-ink); }
 .algorithm-card .version-panel :deep(.el-table) { border: 1px solid var(--workspace-line); border-radius: var(--ui-radius-control); }
 
 .algorithm-card footer {
-  justify-content: flex-end;
-  gap: 6px;
-  max-width: 218px;
-  margin: 0;
-  padding: 0;
-  border: 0;
+  display:grid;align-content:center;gap:6px;justify-content:stretch;
+  margin:0;padding:0 0 0 var(--ui-space-3);border:0;border-inline-start:1px solid var(--ui-border);
 }
+.algorithm-card-status,.algorithm-card-actions{display:flex;align-items:center;flex-wrap:wrap;justify-content:flex-end;gap:5px;}
+.algorithm-card-actions{--workspace-action-height:var(--ui-action-compact-height);--workspace-action-inline:9px;}
+.algorithm-card-actions .el-button{font-size:12px;}
+.algorithm-card-actions .el-button.is-link{padding-inline:4px;color:var(--ui-text-secondary);}
+.algorithm-card-actions .workspace-action-icon{padding-inline:0;}
 .algorithm-card footer .el-button { margin: 0; }
 .algorithm-card .version-panel {
   border: 0;
@@ -636,13 +701,21 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
 .algorithm-version-actions { gap: 3px 10px; }
 .algorithm-version-actions :deep(.el-button + .el-button) { margin: 0; }
 .version-id { margin-top: 4px; }
-@media (max-width: 1050px) {
-  .algorithm-card-overview { grid-template-columns: minmax(145px, 1fr) minmax(0, 2fr); }
-  .algorithm-card footer { grid-column: 1 / -1; }
+.algorithm-library .pagination {justify-content:flex-end;margin-block:14px 0;}
+@media (min-width:761px) and (max-width:1150px) {
+  .algorithm-filter-list{grid-template-columns:repeat(2,minmax(0,1fr)) auto;}
+  .algorithm-card-overview{grid-template-columns:minmax(155px,1fr) minmax(0,1.1fr);}
+  .algorithm-card footer{grid-column:1/-1;border-inline-start:0;padding-inline-start:0;}
 }
-@media (max-width: 680px) {
+@media (max-width:760px) {
+  .algorithm-library-heading{align-items:flex-start;flex-wrap:wrap;}
+  .algorithm-toolbar{justify-content:flex-start;}
+  .algorithm-filter-list{grid-template-columns:repeat(2,minmax(0,1fr));}
+  .algorithm-query-row{grid-template-columns:1fr auto;}
+  .algorithm-query-row .el-input{grid-column:1/-1;}
+  .algorithm-query-row .algorithm-filter-actions{justify-content:flex-end;}
   .algorithm-card-overview { grid-template-columns: minmax(0, 1fr); }
-  .algorithm-summary { border-inline-start:0;border-block-start:1px solid var(--workspace-line);padding:10px 0 0; }
-  .algorithm-card footer { justify-content: flex-start; }
+  .algorithm-card footer{border-inline-start:0;padding-inline-start:0;}
+  .algorithm-card-status,.algorithm-card-actions{justify-content:flex-start;}
 }
 </style>

@@ -1,13 +1,41 @@
 /* Both Vue entries load this stylesheet. Popper and modal styles apply to
    Element Plus surfaces teleported outside either application container. */
 .el-button, .el-form-item__label { font-weight: var(--ui-weight-label); }
+.el-button:not(.el-button--small,.el-button--large,.is-link,.is-text,.is-circle,.workspace-action-icon,.el-dropdown__caret-button) {
+  min-block-size:var(--workspace-action-height,var(--ui-control-height));
+  padding-inline:var(--workspace-action-inline,var(--ui-action-inline));
+}
+.el-button > .el-icon + span { margin-inline-start:var(--ui-action-gap); }
+.el-button.el-button--primary:not(.is-plain):not(.is-link):not(.is-text) {
+  --el-button-hover-bg-color:var(--ui-action-primary-hover);
+  --el-button-hover-border-color:var(--ui-action-primary-hover);
+  --el-button-active-bg-color:var(--ui-action-primary-active);
+  --el-button-active-border-color:var(--ui-action-primary-active);
+}
 .el-button.is-loading { cursor: progress; }
 .el-button:not(.is-disabled):not(.is-loading):active { filter: brightness(.98); }
-.el-button:not(.is-disabled):not(.is-loading):not(.is-link):not(.is-text).el-button--default:hover {
+.el-button:not(.is-disabled):not(.is-loading):not(.is-link):not(.is-text):not(.is-plain):not(.el-button--primary,.el-button--danger,.el-button--warning,.el-button--success,.el-button--info):hover {
   color: var(--ui-primary-strong);
   border-color: var(--ui-control-hover-border);
   background: var(--ui-control-hover);
 }
+.el-button.workspace-action-secondary:not(.is-disabled) {
+  --el-button-bg-color:var(--ui-action-secondary);
+  --el-button-text-color:var(--ui-text);
+  --el-button-border-color:var(--ui-border);
+  --el-button-hover-bg-color:var(--ui-control-hover);
+  --el-button-hover-border-color:var(--ui-control-hover-border);
+}
+.el-button.workspace-action-icon:not(.is-round):not(.is-circle) {
+  inline-size:var(--ui-control-height);
+  min-inline-size:var(--ui-control-height);
+  min-block-size:var(--ui-control-height);
+  padding-inline:0;
+}
+.el-button.workspace-action-icon .el-icon{font-size:var(--ui-icon-size);}
+.el-dropdown-menu__item.workspace-menu-danger:not(.is-disabled){color:var(--ui-danger);}
+.el-dropdown-menu__item.workspace-menu-danger:not(.is-disabled):focus{background:var(--el-color-danger-light-9);}
+.el-dropdown .el-button-group > .el-dropdown__caret-button {padding-inline:9px;}
 .el-button:focus-visible,
 .el-dropdown-menu__item:focus-visible,
 .el-tabs__item:focus-visible,

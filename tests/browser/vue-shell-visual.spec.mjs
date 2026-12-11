@@ -63,6 +63,11 @@ test('compare the actual legacy and Vue workspace shell at matched viewports',as
   expect(['before','candidate']).toContain(stage);
   const vueKey=`vue-${stage}`;
   await legacy.addInitScript(()=>localStorage.setItem('cl_v427_advanced','1'));
+  await legacy.route('**/api/v53/bootstrap/snapshot**',route=>{
+    const url=new URL(route.request().url());
+    url.searchParams.set('preferred_project_id',project.id);
+    return route.continue({url:url.toString()});
+  });
   await legacy.goto('/');
   await expect.poll(()=>legacy.evaluate(()=>typeof state!=='undefined'&&state.uiReady&&state.project?.id)).toBe(project.id);
   await legacy.locator(selectors.legacy.active).click();

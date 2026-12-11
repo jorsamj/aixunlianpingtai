@@ -1,0 +1,202 @@
+import {expect,test} from '@playwright/test';
+import {writeFile} from 'node:fs/promises';
+
+const viewports=[
+  {width:1366,height:768},
+  {width:1440,height:900},
+  {width:1920,height:1080},
+];
+const examples=[
+  {name:'装配线零件外观缺陷检测',industry:'工业质检',algorithm_type:'yolo_ultralytics',remark:'复核输送线上零件的划痕、缺口与装配位置，支持不同工位的图像采集。'},
+  {name:'作业区安全帽与反光衣识别',industry:'安全生产',algorithm_type:'yolo_ultralytics',remark:'夜班场景先复核低照度、反光和人员遮挡条件。'},
+  {name:'分拣工位包装完整性检查',industry:'仓储物流',algorithm_type:'yolo_ultralytics',remark:'识别外箱破损与缺件，兼顾跨班次和相机角度变化。'},
+];
+const longName='视觉复核·装配线多相机螺栓与封签位置核验并分工位记录跨班次遮挡异常与读码失败样本';
+
+test('capture nonempty algorithm libraries from the same isolated project',async({browser,request},info)=>{
+  const stage=process.env.MC_VUE_ALGORITHM_STAGE||'candidate';
+  expect(['before','candidate']).toContain(stage);
+  const projectResponse=await request.post('/api/projects',{data:{name:'算法库产品视觉对照',labels:[{code:'part',display_name:'零件'}]}});
+  expect(projectResponse.ok()).toBe(true);
+  const {id}=await projectResponse.json();
+  const projectPath=encodeURIComponent(id);
+  const algorithmApi=`/api/v12/projects/${projectPath}/algorithms`;
+  const algorithmPath=`/app/#/projects/${projectPath}/algorithms`;
+  async function register(data){
+    const response=await request.post(algorithmApi,{data});
+    expect(response.ok()).toBe(true);
+    const {algorithm}=await response.json();
+    expect(algorithm).toMatchObject({id:expect.any(String),name:data.name,industry:data.industry});
+    return algorithm.id;
+  }
+  const registered=[];
+  for(const data of examples)registered.push(await register(data));
+  expect(new Set(registered).size).toBe(examples.length);
+  const context=await browser.newContext({deviceScaleFactor:1,viewport:viewports[1]});
+  const legacy=await context.newPage();
+  const vue=await context.newPage();
+  await legacy.route('**/api/v53/bootstrap/snapshot**',route=>{
+    const url=new URL(route.request().url());
+    url.searchParams.set('preferred_project_id',id);
+    return route.continue({url:url.toString()});
+  });
+  await legacy.goto('/');
+  await expect.poll(()=>legacy.evaluate(()=>typeof state!=='undefined'&&state.uiReady&&state.project?.id)).toBe(id);
+  await legacy.locator('[data-nav-page="算法列表"]').click();
+  await expect(legacy.locator('#title')).toHaveText('算法库');
+  await vue.goto(algorithmPath);
+  await expect(vue.getByRole('heading',{name:'算法库',exact:true}).first()).toBeVisible();
+  const measured={};
+  for(const [source,page,cardSelector] of [
+    ['legacy',legacy,'.alg428-card'],
+    [`vue-${stage}`,vue,'.algorithm-card'],
+  ]){
+    const cards=page.locator(cardSelector);
+    await expect(cards).toHaveCount(examples.length);
+    for(const algorithm of examples){
+      const card=cards.filter({hasText:algorithm.name});
+      await expect(card).toBeVisible();
+      await expect(card).toContainText(algorithm.industry);
+      if(source==='vue-candidate'){
+        await expect(card).toContainText('YOLO / Ultralytics');
+        await expect(card).toContainText('尚未训练');
+        await expect(card).toContainText('暂无指标');
+      }
+    }
+    measured[source]={};
+    for(const viewport of viewports){
+      const dimensions=`${viewport.width}x${viewport.height}`;
+      await page.setViewportSize(viewport);
+      await page.mouse.move(viewport.width-5,viewport.height-5);
+      const result=await cards.evaluateAll(nodes=>({
+        scale:visualViewport.scale,dpr:devicePixelRatio,windowWidth:innerWidth,
+        viewportWidth:document.documentElement.scrollWidth,
+        cards:nodes.map(node=>{
+          const bounds=node.getBoundingClientRect(),style=getComputedStyle(node);
+          return {x:bounds.x,y:bounds.y,width:bounds.width,height:bounds.height,
+            background:style.backgroundColor,border:style.border,corner:style.borderRadius,shadow:style.boxShadow};
+        }),
+      }));
+      expect(result).toMatchObject({scale:1,dpr:1,windowWidth:viewport.width});
+      expect(result.viewportWidth).toBeLessThanOrEqual(viewport.width);
+      measured[source][dimensions]=result;
+      await page.screenshot({path:info.outputPath(`algorithm-library-${source}-${dimensions}.png`),animations:'disabled'});
+    }
+    await page.setViewportSize(viewports[1]);
+    const hovered=cards.filter({hasText:examples[0].name});
+    const normalHeight=(await hovered.boundingBox()).height;
+    await hovered.hover();
+    await page.screenshot({path:info.outputPath(`algorithm-library-${source}-1440x900-hover.png`),animations:'disabled'});
+    measured[source].hover=await hovered.evaluate(node=>{
+      const style=getComputedStyle(node);
+      return {height:node.getBoundingClientRect().height,border:style.border,shadow:style.boxShadow};
+    });
+    expect(measured[source].hover.height).toBe(normalHeight);
+  }
+  if(stage==='candidate'){
+    const controls=vue.locator('.algorithm-filters');
+    for(const zoom of [125,150]){
+      const width=Math.round(1366/(zoom/100)),height=Math.round(768/(zoom/100));
+      await vue.setViewportSize({width,height});
+      expect(await vue.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+      await expect(controls.getByRole('textbox',{name:'搜索算法',exact:true})).toBeVisible();
+      await vue.screenshot({path:info.outputPath(`algorithm-library-vue-candidate-equivalent-${zoom}pct-${width}x${height}.png`),animations:'disabled'});
+    }
+    await vue.setViewportSize(viewports[1]);
+    const typeSelector=controls.getByRole('combobox',{name:'算法类型',exact:true});
+    await typeSelector.focus();
+    await vue.keyboard.press('ArrowDown');
+    await expect(typeSelector).toHaveAttribute('aria-expanded','true');
+    const listbox=vue.getByRole('listbox').filter({has:vue.getByRole('option',{name:'YOLO / Ultralytics',exact:true})});
+    await expect(listbox).toBeVisible();
+    const box=await listbox.boundingBox();
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x+box.width).toBeLessThanOrEqual(1440);
+    const firstTitle=await vue.locator('.algorithm-card h2').first().boundingBox();
+    expect(box.y+box.height).toBeLessThanOrEqual(firstTitle.y);
+    await vue.screenshot({path:info.outputPath('algorithm-library-vue-candidate-1440x900-select-keyboard.png'),animations:'disabled'});
+    await vue.keyboard.press('Escape');
+    await expect(typeSelector).toHaveAttribute('aria-expanded','false');
+    await expect(typeSelector).toBeFocused();
+    const management=vue.getByRole('link',{name:'完整算法管理'});
+    const legacyTarget=await management.evaluate(node=>new URL(node.href).pathname+new URL(node.href).search);
+    const destination=new URL(legacyTarget,vue.url());
+    expect(destination.pathname).toBe('/');
+    expect(Object.fromEntries(destination.searchParams)).toMatchObject({spa_handoff:'1',project_id:id,page:'算法列表'});
+    await vue.getByRole('button',{name:'新增本地算法',exact:true}).click();
+    const editor=vue.getByRole('dialog',{name:'新增本地算法',exact:true});
+    await expect(editor.getByRole('textbox',{name:'算法名称',exact:true})).toBeVisible();
+    await vue.screenshot({path:info.outputPath('algorithm-library-vue-candidate-1440x900-create.png'),animations:'disabled'});
+    const dialogBounds=await editor.locator('.el-dialog').boundingBox();
+    expect(dialogBounds.height).toBeLessThan(650);
+    expect(dialogBounds.y).toBeGreaterThan(0);
+    expect(dialogBounds.y+dialogBounds.height).toBeLessThan(900);
+    measured['vue-candidate'].createDialog=dialogBounds;
+    await vue.keyboard.press('Escape');
+    await expect(editor).toBeHidden();
+    await typeSelector.click();
+    await typeSelector.fill('未登记类型xyz');
+    await expect(vue.getByRole('option',{name:'YOLO / Ultralytics',exact:true})).toBeHidden();
+    await expect(vue.getByText('无匹配数据',{exact:true}).filter({visible:true})).toBeVisible();
+    await vue.screenshot({path:info.outputPath('algorithm-library-vue-candidate-1440x900-filter-no-matches.png'),animations:'disabled'});
+    await vue.keyboard.press('Escape');
+    await typeSelector.click();
+    await vue.getByRole('option',{name:'YOLO / Ultralytics',exact:true}).click();
+    await controls.getByRole('combobox',{name:'行业',exact:true}).click();
+    await vue.getByRole('option',{name:'工业质检',exact:true}).click();
+    const search=vue.getByRole('textbox',{name:'搜索算法',exact:true});
+    await search.fill('装配线零件');
+    const filteredResponse=vue.waitForResponse(response=>{
+      const url=new URL(response.url());
+      return response.ok()&&url.pathname===algorithmApi&&url.searchParams.get('query')==='装配线零件'&&
+        url.searchParams.get('algorithm_type')==='yolo_ultralytics'&&url.searchParams.get('industry')==='工业质检';
+    });
+    await search.press('Enter');
+    await filteredResponse;
+    const cards=vue.locator('.algorithm-card');
+    await expect(cards).toHaveCount(1);
+    await vue.screenshot({path:info.outputPath('algorithm-library-vue-candidate-1440x900-combined-filters.png'),animations:'disabled'});
+    const card=cards.first();
+    await expect(card).toContainText(examples[0].name);
+    const detailsResponse=vue.waitForResponse(response=>{
+      const url=new URL(response.url());
+      return response.ok()&&url.pathname===`${algorithmApi}/${registered[0]}`&&url.searchParams.get('asset_view')==='true';
+    });
+    await card.getByRole('button',{name:'详情与版本',exact:true}).click();
+    await detailsResponse;
+    await expect(card.getByRole('region',{name:'算法详情与版本',exact:true})).toBeVisible();
+    await vue.screenshot({path:info.outputPath('algorithm-library-vue-candidate-1440x900-details.png'),animations:'disabled'});
+    await card.getByRole('button',{name:'收起详情',exact:true}).click();
+    await expect(card.getByRole('region',{name:'算法详情与版本',exact:true})).toBeHidden();
+    await card.getByRole('button',{name:`更多操作：${examples[0].name}`,exact:true}).click();
+    await expect(vue.getByRole('menuitem',{name:'基本编辑',exact:true})).toBeVisible();
+    await vue.screenshot({path:info.outputPath('algorithm-library-vue-candidate-1440x900-actions.png'),animations:'disabled'});
+    await search.fill('当前项目未登记的算法-xyz');
+    await search.press('Enter');
+    await expect(cards).toHaveCount(0);
+    await expect(vue.getByText('暂无匹配算法',{exact:true})).toBeVisible();
+    await vue.screenshot({path:info.outputPath('algorithm-library-vue-candidate-1440x900-empty.png'),animations:'disabled'});
+
+    for(let number=4;number<=12;number++){
+      await register({...examples[number%examples.length],name:number===12?longName:`视觉复核·作业工位 ${number}`});
+    }
+    await vue.goto(algorithmPath);
+    await expect(vue.getByText('共 12 个算法',{exact:true})).toBeVisible();
+    await expect(cards).toHaveCount(10);
+    const longTitle=vue.getByRole('button',{name:longName,exact:true});
+    await expect(longTitle).toBeVisible();
+    await vue.screenshot({path:info.outputPath('algorithm-library-vue-candidate-1440x900-12-items.png'),animations:'disabled',fullPage:true});
+    const pageTwoResponse=vue.waitForResponse(response=>{
+      const url=new URL(response.url());
+      return response.ok()&&url.pathname===algorithmApi&&url.searchParams.get('page')==='2';
+    });
+    await vue.locator('.el-pagination .el-pager li').filter({hasText:/^2$/}).click();
+    await pageTwoResponse;
+    await expect(cards).toHaveCount(2);
+    await expect(vue.getByText('共 12 个算法',{exact:true})).toBeVisible();
+    await vue.evaluate(()=>scrollTo(0,0));
+    await vue.screenshot({path:info.outputPath('algorithm-library-vue-candidate-1440x900-page-2.png'),animations:'disabled'});
+  }
+  await writeFile(info.outputPath(`algorithm-library-${stage}-layout.json`),JSON.stringify(measured,null,2));
+  await context.close();
+});

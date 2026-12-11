@@ -101,8 +101,13 @@ const collapsed = defineModel<boolean>('collapsed', {required:true});
 .shell-nav-icon svg{inline-size:17px;block-size:17px}
 .shell-nav-chevron{flex:none;inline-size:12px;block-size:12px;margin-inline-start:auto;color:var(--ui-shell-icon)}
 .shell-nav-link[aria-current=page] {
+  position:relative;
   color:var(--ui-primary-strong);border-color:var(--ui-shell-hover-border);
   background:linear-gradient(105deg,var(--ui-shell-active),var(--ui-primary-soft));font-weight:720;
+}
+.shell-nav-link[aria-current=page]::before{
+  position:absolute;content:"";inset-block:8px;inset-inline-start:0;inline-size:3px;border-radius:3px;
+  background:var(--ui-primary);
 }
 .shell-nav-link[aria-current=page] .shell-nav-icon{
   background:var(--ui-surface);color:var(--ui-primary-strong);box-shadow:0 2px 8px rgb(46 87 161 / 13%);
