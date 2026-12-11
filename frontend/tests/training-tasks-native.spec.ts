@@ -619,6 +619,14 @@ test('training lifecycle bulk actions journal partial, failed and unknown receip
   await expect(journal).toContainText('待核验 1');
   await expect(page.getByRole('button',{name:'批量停止（1）'})).toBeDisabled();
   await page.screenshot({path:info.outputPath('vue-batch-390x844.png'),animations:'disabled'});
+  const row=page.getByRole('row').filter({has:page.getByRole('cell',{name:'one',exact:true})});
+  await row.getByRole('button',{name:'详情',exact:true}).click();
+  const detail=page.getByRole('dialog',{name:'任务详情'});
+  await expect(detail.getByRole('button',{name:'停止任务',exact:true})).toBeDisabled();
+  await expect(detail.getByRole('button',{name:'暂停训练',exact:true})).toBeDisabled();
+  expect(writes).toHaveLength(5);
+  await page.keyboard.press('Escape');
+  await expect(detail).toBeHidden();
   await page.reload();
   await expect(journal).toContainText('待核验 1');
   expect(writes).toEqual(['one:pause','two:pause','one:resume','one:resume','one:cancel']);

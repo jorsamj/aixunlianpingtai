@@ -53,7 +53,7 @@ export function useTrainingLifecycleBatch(options:{
     try{
       const current=await options.read(item.id,options.signal);
       item.state=targetObserved(current,entry.action)?'verified':'pending';
-      item.message=item.state==='verified'?'已读取到目标状态':`当前状态 ${current.status}，继续核验原身份`;
+      item.message=item.state==='verified'?'已观察到目标状态，无法确认是否由本次请求触发':`当前状态 ${current.status}，继续核验原身份`;
     }catch(error){item.message=messageOf(error);}
     if(sameActor(entry))store(entry);
   }

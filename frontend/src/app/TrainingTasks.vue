@@ -158,6 +158,7 @@ function scheduleDetailRefresh(id:string,epoch=detailEpoch){
       await reads.run('detail-status',signal=>api.task(id,signal),value=>{
         if(param('task')!==id)return;
         task.value=value;
+        observeSingle(value);
         if(!reads.busy.curves&&(detailTab.value==='curves'||detailTab.value==='resources'))loadCurves(value);
       }).catch(()=>{});
     }
@@ -210,6 +211,7 @@ async function loadDetail() {
   await reads.run('detail',signal=>api.task(id,signal),value=>{
     if(!alive||epoch!==detailEpoch||param('task')!==id)return;
     task.value = value;
+    observeSingle(value);
     if(stopPendingTaskId.value===id){
       if(TERMINAL_STATUSES.includes(value.status))stopPendingTaskId.value='';
       else startStatusPolling(id);
@@ -262,7 +264,7 @@ function selectLifecycle(row:TrainingTask,selected:boolean){
 }
 async function runLifecycleBatch(action:BatchLifecycleAction){
   const group=selectedActions.value.find(item=>item.action===action);
-  if(!group?.ids.length||actionBlocked.value)return;
+  if(!group?.ids.length||actionBlocked.value||group.ids.some(taskWriteBlocked))return;
   const {ids,label}=group;
   if(!window.confirm(`确认${label} ${ids.length} 个训练任务？
 ${ids.join('、')}
@@ -274,6 +276,59 @@ ${ids.join('、')}
 }
 watch(()=>workspace.actorKey,()=>{selectedLifecycle.value.clear();managingLifecycle.value=false;});
 const actorKey=computed(()=>workspace.actorKey||'');
+type SingleAction='pause'|'resume'|'stop'|'promote'|'recover'|'delete';
+const singleKey=computed(()=>JSON.stringify(['training-single-v1',projectId,actorKey.value]));
+const singlePending=ref<Record<string,SingleAction>>({});
+const singleActive=new Set<string>();
+watch(singleKey,key=>{
+  try{singlePending.value=JSON.parse(sessionStorage.getItem(key)||'{}')||{};}
+  catch{singlePending.value={};}
+},{immediate:true});
+function taskWriteBlocked(id:string){
+  return !!singlePending.value[id]||singleActive.has(id)||pendingIds.value.has(id)||
+    !!actionJournal.value?.items.some(item=>item.id===id&&
+      (item.state==='pending'||(actionBatchBusy.value&&item.state==='planned')));
+}
+function knownWriteRejection(error:unknown){
+  const status=(error as {httpStatus?:number}|null)?.httpStatus;
+  return status!==undefined&&[400,403,404,409,422].includes(status);
+}
+function saveSingle(key:string,entries:Record<string,SingleAction>){
+  sessionStorage.setItem(key,JSON.stringify(entries));
+  if(singleKey.value===key)singlePending.value=entries;
+}
+async function guardedWrite<T>(id:string,action:SingleAction,write:()=>Promise<T>,keep?:(result:T)=>boolean){
+  if(!actorKey.value||taskWriteBlocked(id))throw new Error('该任务有操作正在执行或待核验');
+  const key=singleKey.value;
+  saveSingle(key,{...singlePending.value,[id]:action});
+  singleActive.add(id);
+  function clear(){
+    if(singleKey.value!==key)return;
+    const entries={...singlePending.value};
+    delete entries[id];
+    saveSingle(key,entries);
+  }
+  try{
+    const result=await write();
+    if(!keep?.(result))clear();
+    return result;
+  }catch(error){
+    if(knownWriteRejection(error))clear();
+    throw error;
+  }finally{singleActive.delete(id)}
+}
+function observeSingle(row:TrainingTask){
+  const action=singlePending.value[row.task_id];
+  if(!action||singleActive.has(row.task_id))return;
+  const observed=(action==='stop'&&row.status==='CANCELLED')||
+    (action==='pause'&&row.status==='PAUSED')||
+    (action==='resume'&&['QUEUED','WAITING_RESOURCE','RUNNING'].includes(row.status));
+  if(!observed)return;
+  const entries={...singlePending.value};
+  delete entries[row.task_id];
+  try{saveSingle(singleKey.value,entries);actionNotice.value='已观察到目标状态，无法确认是否由本次请求触发。';}
+  catch{actionNotice.value='已观察到目标状态，但无法保存核验记录。';}
+}
 const pendingBatchKey=computed(()=>`training-batch-delete:${projectId}:${actorKey.value||'anonymous'}`);
 const deletableRow=(row:TrainingTask)=>!row.legacy_only&&row.kind==='TRAINING'&&trainingBatchActionEligible(row as unknown as Record<string,unknown>,'delete');
 // A batch request in flight blocks every training write; an unverified result
@@ -322,7 +377,7 @@ function batchMessage(result:Awaited<ReturnType<typeof deleteTrainingTaskRecords
 async function batchDelete(){
   // Batch deletion is mutually exclusive with every single-task write, in both
   // directions, so one action can never overwrite another's receipt.
-  if(!batchSelected.value.length||batchBusy.value||pendingBatch.value||otherMutationBusy.value)return;
+  if(!batchSelected.value.length||batchBusy.value||pendingBatch.value||otherMutationBusy.value||batchSelected.value.some(taskWriteBlocked))return;
   if(!actorKey.value){batchError.value='当前会话身份未确认，不能提交批量删除。';return}
   const ids=[...batchSelected.value];
   if(!window.confirm(`确认删除 ${ids.length} 条已结束训练任务记录？记录删除后不可恢复，算法版本与按原规则保留的证据不受影响。`))return;
@@ -433,6 +488,7 @@ function startStatusPolling(id:string){
       const latest=await api.task(id,pollController.signal);
       if(!alive||param('task')!==id||task.value?.task_id!==id)return;
       task.value=latest;
+      observeSingle(latest);
       if(TERMINAL_STATUSES.includes(latest.status)){
         stopPolling();
         if(stopPendingTaskId.value===id)stopPendingTaskId.value='';
@@ -456,12 +512,12 @@ async function loadRecovery(id:string,epoch=detailEpoch){
 async function stopTask(){
   const current=task.value;
   if(batchInFlight.value){batchError.value='批量删除正在执行，请稍后再操作。';return}
-  if(!current||!canStop(current)||stopBusy.value||stopPendingTaskId.value===current.task_id)return;
+  if(!current||taskWriteBlocked(current.task_id)||!canStop(current)||stopBusy.value||stopPendingTaskId.value===current.task_id)return;
   if(!window.confirm('确认停止该训练任务？停止请求会记录到原任务，进程安全终止后才进入取消终态。'))return;
   const id=current.task_id;
   stopBusy.value=true;actionNotice.value='';
   try{
-    const updated=await stopTrainingTask(projectId,id,mutationSignal());
+    const updated=await guardedWrite(id,'stop',()=>stopTrainingTask(projectId,id,mutationSignal()),row=>row.status!=='CANCELLED');
     if(!alive||param('task')!==id||task.value?.task_id!==id)return;
     task.value=updated;
     if(TERMINAL_STATUSES.includes(updated.status)){
@@ -478,7 +534,7 @@ async function stopTask(){
   }catch(cause){
     if(!alive||param('task')!==id||task.value?.task_id!==id)return;
     const httpStatus=(cause as {httpStatus?:number}).httpStatus;
-    if(httpStatus!==undefined&&httpStatus<500){
+    if(httpStatus!==undefined&&[400,403,404,409,422].includes(httpStatus)){
       actionNotice.value=`停止请求未受理：${cause instanceof Error?cause.message:'请求失败'}`;
       return;
     }
@@ -518,12 +574,12 @@ async function recoverResult(){
   if(batchInFlight.value||(current&&pendingIds.value.has(current.task_id))){
     batchError.value='该任务存在未核验的批量删除或批量删除正在执行，请先核对后再做恢复校验。';return;
   }
-  if(!current||!recoverable.value||recoveryBusy.value)return;
+  if(!current||taskWriteBlocked(current.task_id)||!recoverable.value||recoveryBusy.value)return;
   const id=current.task_id;
   if(!window.confirm('对该任务执行“恢复结果校验”？这会核验既有检查点，不会继续训练，也不会新建训练任务。'))return;
   recoveryBusy.value=true;actionNotice.value='';
   try{
-    const result=await requestTrainingRecovery(projectId,id,'revalidate_checkpoint',mutationSignal());
+    const result=await guardedWrite(id,'recover',()=>requestTrainingRecovery(projectId,id,'revalidate_checkpoint',mutationSignal()));
     if(!alive||param('task')!==id||task.value?.task_id!==id)return;
     if(result.task_id!==id){actionNotice.value='恢复受理回执与当前任务不一致，已停止采信。';return}
     await loadDetail();
@@ -534,7 +590,7 @@ async function recoverResult(){
   }catch(cause){
     if(!alive||param('task')!==id||task.value?.task_id!==id)return;
     const httpStatus=(cause as {httpStatus?:number}).httpStatus;
-    if(httpStatus!==undefined&&httpStatus<500){
+    if(httpStatus!==undefined&&[400,403,404,409,422].includes(httpStatus)){
       actionNotice.value=`恢复请求未受理：${cause instanceof Error?cause.message:'请求失败'}`;
     }else{
       actionNotice.value='恢复请求结果待核验：未收到服务端回执，不会重复提交；请核验原任务与恢复证据。';
@@ -679,20 +735,20 @@ const canPromote=computed(()=>!!task.value&&task.value.kind==='TRAINING'&&['queu
 const canDeleteRecord=computed(()=>!!task.value&&trainingBatchActionEligible(task.value,'delete'));
 function lifecycleFailure(kind:string,error:unknown){
   const httpStatus=(error as {httpStatus?:number}).httpStatus;
-  if(httpStatus!==undefined&&httpStatus<500){lifecycleError.value=`${kind}请求未受理：${error instanceof Error?error.message:'请求失败'}`;return}
+  if(httpStatus!==undefined&&[400,403,404,409,422].includes(httpStatus)){lifecycleError.value=`${kind}请求未受理：${error instanceof Error?error.message:'请求失败'}`;return}
   lifecycleError.value='';
   lifecycleNotice.value=`${kind}结果待核验：未收到服务端确认回执；不会重复提交，已按原任务身份核验状态。`;
 }
 async function lifecycleAction(action:'pause'|'resume'|'promote'){
   const current=task.value;
   if(batchInFlight.value){batchError.value='批量删除正在执行，请稍后再操作。';return}
-  if(!current||lifecycleBusy.value)return;
+  if(!current||taskWriteBlocked(current.task_id)||lifecycleBusy.value)return;
   if((action==='pause'&&!canPause.value)||(action==='resume'&&!canResume.value)||(action==='promote'&&!canPromote.value))return;
   const id=current.task_id;
   lifecycleBusy.value=action;lifecycleNotice.value='';lifecycleError.value='';actionNotice.value='';
   const signal=mutationSignal();
   try{
-    await runTrainingLifecycleAction(projectId,id,action,signal);
+    await guardedWrite(id,action,()=>runTrainingLifecycleAction(projectId,id,action,signal));
     if(!alive||param('task')!==id)return;
     await loadDetail();
     if(!alive||param('task')!==id||task.value?.task_id!==id)return;
@@ -713,13 +769,13 @@ async function deleteTask(){
   // unrelated pending batch must not block other records.
   if(current&&pendingIds.value.has(current.task_id)){batchError.value='该任务存在未核验的批量删除，请先核对后再删除记录。';return}
   if(batchInFlight.value){batchError.value='批量删除正在执行，请稍后再操作。';return}
-  if(!current||!canDeleteRecord.value||lifecycleBusy.value)return;
+  if(!current||taskWriteBlocked(current.task_id)||!canDeleteRecord.value||lifecycleBusy.value)return;
   if(!window.confirm('确认删除这条已结束训练任务记录？已经生成的算法版本不会删除。'))return;
   const id=current.task_id;
   lifecycleBusy.value='delete';lifecycleNotice.value='';lifecycleError.value='';actionNotice.value='';
   const signal=mutationSignal();
   try{
-    await deleteTrainingTaskRecord(projectId,id,signal);
+    await guardedWrite(id,'delete',()=>deleteTrainingTaskRecord(projectId,id,signal));
     if(!alive)return;
     lifecycleNotice.value='已结束的训练任务记录已删除；已生成的算法版本不受影响。';
     close();
@@ -754,7 +810,7 @@ async function deleteTask(){
   <span>已选 {{selectedLifecycle.size}} 项，选择跨页保留</span>
   <el-button v-for="item in selectedActions" :key="item.action" size="small"
     :type="item.action==='stop'?'danger':undefined" plain
-    :disabled="!item.ids.length||actionBlocked||reads.busy.tasks||!!reads.errors.tasks" @click="runLifecycleBatch(item.action)">
+    :disabled="!item.ids.length||item.ids.some(taskWriteBlocked)||actionBlocked||reads.busy.tasks||!!reads.errors.tasks" @click="runLifecycleBatch(item.action)">
     批量{{item.label}}（{{item.ids.length}}）
   </el-button>
   <el-button size="small" :disabled="actionBatchBusy" @click="selectedLifecycle.clear()">清空选择</el-button>
@@ -844,7 +900,7 @@ async function deleteTask(){
       <p v-else-if="task.resource_wait_reason||task.error" class="task-state-context">{{ task.resource_wait_reason||task.error }}</p>
       <p v-if="observedBest" class="task-observed-metric">已读取曲线最高 Val mAP50 <strong>{{(observedBest.map50*100).toFixed(1)}}%</strong> · Epoch {{observedBest.epoch}}</p>
       <p v-if="recoveryEligibility" class="recovery-eligibility" role="status"><strong>恢复资格</strong><span>{{recoveryEligibility}}</span></p>
-      <div class="detail-actions"><el-button v-if="canPause" size="small" :loading="lifecycleBusy==='pause'" :disabled="!!lifecycleBusy" @click="lifecycleAction('pause')">暂停训练</el-button> <el-button v-if="canResume" size="small" :loading="lifecycleBusy==='resume'" :disabled="!!lifecycleBusy" @click="lifecycleAction('resume')">继续训练</el-button> <el-button v-if="canPromote" size="small" :loading="lifecycleBusy==='promote'" :disabled="!!lifecycleBusy" @click="lifecycleAction('promote')">插队（排到最前）</el-button> <el-button v-if="canStop(task)" type="danger" plain size="small" :loading="stopBusy" :disabled="stopPending" @click="stopTask()">{{ stopPending ? '停止待核验' : '停止任务' }}</el-button> <el-button v-if="canDeleteRecord" type="danger" text size="small" :loading="lifecycleBusy==='delete'" :disabled="!!lifecycleBusy" @click="deleteTask()">删除任务记录</el-button> <el-button v-if="recoverable" type="primary" plain size="small" :loading="recoveryBusy" @click="recoverResult()">恢复结果校验</el-button> <el-button v-if="task.kind==='TRAINING'&&(recoveryPendingTaskId===task.task_id||(recovery&&!recoverable))" size="small" @click="verifyRecovery()">核验恢复状态</el-button><el-button v-if="stopPending" size="small" @click="loadDetail">核验停止状态</el-button></div>
+      <p v-if="taskWriteBlocked(task.task_id)" role="status">该任务有操作正在执行或待核验。<el-button link @click="loadDetail">查询原任务状态</el-button></p><div class="detail-actions"><el-button v-if="canPause" size="small" :loading="lifecycleBusy==='pause'" :disabled="!!lifecycleBusy||taskWriteBlocked(task.task_id)" @click="lifecycleAction('pause')">暂停训练</el-button> <el-button v-if="canResume" size="small" :loading="lifecycleBusy==='resume'" :disabled="!!lifecycleBusy||taskWriteBlocked(task.task_id)" @click="lifecycleAction('resume')">继续训练</el-button> <el-button v-if="canPromote" size="small" :loading="lifecycleBusy==='promote'" :disabled="!!lifecycleBusy||taskWriteBlocked(task.task_id)" @click="lifecycleAction('promote')">插队（排到最前）</el-button> <el-button v-if="canStop(task)" type="danger" plain size="small" :loading="stopBusy" :disabled="stopPending||taskWriteBlocked(task.task_id)" @click="stopTask()">{{ stopPending ? '停止待核验' : '停止任务' }}</el-button> <el-button v-if="canDeleteRecord" type="danger" text size="small" :loading="lifecycleBusy==='delete'" :disabled="!!lifecycleBusy||taskWriteBlocked(task.task_id)" @click="deleteTask()">删除任务记录</el-button> <el-button v-if="recoverable" type="primary" plain size="small" :loading="recoveryBusy" :disabled="taskWriteBlocked(task.task_id)" @click="recoverResult()">恢复结果校验</el-button> <el-button v-if="task.kind==='TRAINING'&&(recoveryPendingTaskId===task.task_id||(recovery&&!recoverable))" size="small" @click="verifyRecovery()">核验恢复状态</el-button><el-button v-if="stopPending" size="small" @click="loadDetail">核验停止状态</el-button></div>
       <div class="detail-toolbar">
         <el-button v-if="task.kind==='TRAINING'" link @click="openReport(task)">训练报告</el-button>
         <el-button link @click="copyTaskId(task.task_id)">复制任务 ID</el-button>
