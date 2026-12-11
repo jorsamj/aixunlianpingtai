@@ -251,6 +251,7 @@ test('ChangLian data preview reads products, versions and weights only on explic
   const request=route.request(),url=new URL(request.url()),path=url.pathname;
   if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
   if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+  if(path==='/api/system/version')return route.fulfill({json:{version:'fixture'}});
   expect(path.startsWith(provider)).toBe(true);
   expect(request.method()).toBe('GET');
   calls.push(path.slice(provider.length)+url.search);

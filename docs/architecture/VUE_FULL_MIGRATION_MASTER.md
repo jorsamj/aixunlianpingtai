@@ -14,6 +14,12 @@
 | 已确认延期 | MLIR 单独续转。母模型评测正式 GT 写入、人工复核、生成指标报告和重试保持现行关闭，历史指标报告保留只读入口 |
 | 待裁决 | 正式默认入口切换、生产发布与现场验证单独授权 |
 
+### VUE-UX-DESIGN-03 · CI 基线修复
+
+开工核对本地、远端均为 `bc819fcfe58382105c4aa6f9ca65630067d8065f`，工作区干净。基线 Push 和 PR 均已完成且失败。PR 的 Chrome 日志确认芯片原生选择器重绘后为不可见，原 Run 未上传 Trace 与截图，附件仅保留在 GitHub Runner。已在隔离环境取得同流程修复前 Trace，并核对修复后可见控件、截图和 Trace。平台对接父壳保持同项目中的厂商面板，由发布模块保留开合状态。保存、失败、恢复与平台重绘均复用原接口和映射回执。测试操作带名称的可见原生选择器，保留三次写入尝试、草稿、版本与既有远端映射断言。原五项 Chrome 测试与 51 项相关 Node 测试通过。PR 工作流改用测试输出路径并保留截图和 Trace，以供新 Run 取证。 [基线 PR Job](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48713112660/job/149741021152)
+
+基线 Push 还暴露两个前端测试不匹配。畅联云只读测试补充公共 Shell 的版本接口夹具，转换测试改用算法名称的真实链接。两项定向 Chrome 替身测试通过。所有取证不调用外部发布、线上存储或真实算力。证据位于 `test-results/vue-design03-publish-before/`、`test-results/vue-design03-publish-after/` 与 `test-results/vue-design03-ci-regressions/`。本段首个提交为修复实现。 [基线 Push Job](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48713103558/job/149741092948)
+
 ## 产品目标与资料归属
 
 畅联云面向工业视觉算法团队，覆盖素材、标注、训练、评测、转换和模型交付。独立 Vue SPA `/app/` 最终应能完整承接所有正式业务及深链接。Legacy `/` 是迁移基准与回退入口，Legacy 内嵌 Vue 还需独立验证宿主挂载、卸载、状态与样式。原生业务使用 Vue Router、Pinia、Element Plus 和现有正式 API，不以 iframe、Legacy DOM、整包旧脚本、跳转或 mock 作为全量交付。待 E1–E8 和人工验收通过后准备可逆切换，生产发布、合并与回退执行遵守单独授权。

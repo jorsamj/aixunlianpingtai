@@ -296,7 +296,7 @@ test('changlian manual publish succeeds through the canonical algorithm version 
 });
 
 
-test('stable vendor mapping uses formal tab, preserves drafts and locks returning panels during one save', async ({page}) => {
+test('stable vendor mapping uses formal tab, preserves drafts and locks returning panels during one save', async ({page},info) => {
   let writes=0, releaseSave, startedSave, failSave=false, rollbackSave=false;
   const started=new Promise(resolve=>startedSave=resolve);
   let config={mapping_history:[{revision:2,target_mappings:{original:{compute_platform_id:'generic',enabled:true}}}],mapping_revision:3,target_mappings:{original:{compute_platform_id:'generic',enabled:true},rockchip:{compute_platform_id:'legacy',chip_mappings:{RK3568:'legacy-child'},enabled:true}}};
@@ -324,28 +324,40 @@ test('stable vendor mapping uses formal tab, preserves drafts and locks returnin
     await expect(page.locator('[data-external-publish-panel="1"]')).toBeVisible();
   };
   await enter();
-  let vendor=page.locator('[data-local-vendor="local-s"]');await vendor.locator('summary').click();
-  await vendor.locator('[data-publish-platform]').selectOption('s-parent');
-  await vendor.locator('[data-publish-chip-child]').selectOption('s-child');
+  const vendor=page.locator('[data-local-vendor="local-s"]');
+  const chip=vendor.getByRole('combobox',{name:/对应的新畅联芯片$/});
+  const openVendor=async()=>{
+    if(!await vendor.evaluate(row=>row.open))await vendor.locator('summary').click();
+    await expect(chip).toBeVisible();
+  };
+  await openVendor();
+  await vendor.getByRole('combobox',{name:'新畅联厂商 / 父级分类'}).selectOption('s-parent');
+  await chip.selectOption('s-child');
   await page.evaluate(()=>window.setPage('工作台'));await enter();
-  vendor=page.locator('[data-local-vendor="local-s"]');await vendor.locator('summary').click();
-  await expect(vendor.locator('[data-publish-chip-child]')).toHaveValue('s-child');
+  await openVendor();
+  await expect(chip).toHaveValue('s-child');
   await page.locator('#externalPublishSave').click();await started;
   await page.evaluate(()=>window.setPage('工作台'));await enter();
   await expect(page.locator('#externalPublishSave')).toBeDisabled();
+  await openVendor();
+  await expect(chip).toBeDisabled();
   releaseSave();await expect(page.locator('#externalPublishSave')).toBeEnabled();
+  await expect(chip).toBeVisible();
+  await expect(chip).toHaveValue('s-child');
   expect(writes).toBe(1);
   await page.reload();await expect.poll(()=>page.evaluate(()=>typeof window.setPage==='function'&&state.uiReady===true)).toBe(true);await enter();
-  vendor=page.locator('[data-local-vendor="local-s"]');await vendor.locator('summary').click();
-  await expect(vendor.locator('[data-publish-chip-child]')).toHaveValue('s-child');
+  await openVendor();
+  await page.evaluate(()=>window.ExternalAlgorithmPlatformRuntime.render({reload:false}));
+  await expect(chip).toBeVisible();
+  await expect(chip).toHaveValue('s-child');
   await expect(page.locator('[data-local-vendor]')).toHaveCount(2);
-  await page.screenshot({path:'C:/Users/jorsam/.codex/visualizations/2026/10/20/01a156ca-1ca0-7b70-8497-bd255da4345e/stable-vendor-mapping-20261021.png',fullPage:true});
+  await page.screenshot({path:info.outputPath('stable-vendor-mapping.png'),fullPage:true});
   failSave=true;
-  await vendor.locator('[data-publish-chip-child]').selectOption('');
+  await chip.selectOption({label:'尚未绑定'});
   await page.locator('#externalPublishSave').click();
   await expect(page.locator('#externalPublishSave')).toBeEnabled();
   await expect(page.locator('[data-mapping-dirty]')).toContainText('未保存');
-  await expect(page.locator('[data-local-vendor="local-s"] [data-publish-chip-child]')).toHaveValue('');
+  await expect(chip).toHaveValue('');
   expect(config.target_mappings['vendor:local-s'].chip_mappings).toEqual({chip84:'s-child'});
   failSave=false;rollbackSave=true;
   await page.locator('.external-vendor-advanced > summary').click();

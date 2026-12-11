@@ -409,7 +409,7 @@ test('conversion selectors preserve source identity and invalidate parameters wh
   if(initialViewport)await page.setViewportSize(initialViewport);
  }
  await page.goto('/app/#/projects/p/algorithms');
- await page.getByRole('button',{name:'设备巡检',exact:true}).click();
+ await page.getByRole('link',{name:'设备巡检',exact:true}).click();
  const launcher=page.getByRole('row',{name:/版本 V1/}).getByRole('link',{name:'创建转换',exact:true});
  await launcher.click();
  const dialog=page.getByRole('dialog',{name:'创建模型转换'});
