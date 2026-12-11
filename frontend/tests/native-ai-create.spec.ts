@@ -9,7 +9,7 @@ test('AI create freezes a large selection, excludes one image and recovers the o
   await page.addInitScript(()=>{
     const seeded='materials.selection:'+JSON.stringify([JSON.stringify(['local','operator']),'p']);
     if(sessionStorage.getItem(seeded)===null)
-      sessionStorage.setItem(seeded,JSON.stringify(['visible-b',...Array.from({length:19999},(_,i)=>'off-page-'+i)]));
+      sessionStorage.setItem(seeded,JSON.stringify({revision:3,ids:['visible-b',...Array.from({length:19999},(_,i)=>'off-page-'+i)]}));
   });
   await page.route('**/app/**',route=>{
     const name=new URL(route.request().url()).pathname.slice('/app/'.length)||'index.html';
@@ -22,7 +22,7 @@ test('AI create freezes a large selection, excludes one image and recovers the o
     if(path.endsWith('/model-configs'))return route.fulfill({json:{items:[{id:'vision',default_for_annotation:true,name:'视觉模型'}]}});
     if(path.endsWith('/prompt-templates'))return route.fulfill({json:{items:[]}});
     if(path.endsWith('/labels'))return route.fulfill({json:{items:[{code:'smoke',class_id:0,display_name:'烟雾'}]}});
-    if(path.endsWith('/materials'))return route.fulfill({json:{ok:true,project_id:'p',items:rows,page:1,page_size:48,total:20001,total_pages:417,has_next:true}});
+    if(path.endsWith('/materials'))return route.fulfill({json:{ok:true,project_id:'p',items:rows,page:1,page_size:48,total:20001,total_pages:417,has_next:true,repository_revision:3}});
     if(path.endsWith('/annotation-selections'))return route.fulfill({json:{selection_ref:'ref-large',count:20001}});
     if(path.endsWith('/annotation-selections/membership')){
       const request=route.request().postDataJSON();
@@ -31,7 +31,11 @@ test('AI create freezes a large selection, excludes one image and recovers the o
       return route.fulfill({json:{items:request.image_ids}});
     }
     if(path.endsWith('/annotation-selections/summary')){
-      expect(route.request().postDataJSON()).toEqual({image_ids:[],previous_ref:'ref-large',excluded_image_ids:['visible-a']});
+      const scope=route.request().postDataJSON();
+      if (!scope.previous_ref) {
+        expect(scope.image_ids).toEqual(['visible-b',...Array.from({length:19999},(_,i)=>'off-page-'+i)]);
+        expect(scope.excluded_image_ids).toEqual([]);
+      } else expect(scope).toEqual({image_ids:[],previous_ref:'ref-large',excluded_image_ids:['visible-a']});
       return route.fulfill({json:{count:20000,state_counts:{unannotated:20000},repository_revision:3}});
     }
     if(path.endsWith('/annotation-preview')){
@@ -57,6 +61,7 @@ test('AI create freezes a large selection, excludes one image and recovers the o
     return route.fulfill({status:404,json:{detail:'unexpected route'}});
   });
   await page.goto('/app/#/projects/p/materials');
+  await expect(page.locator('.selection-count')).toHaveText('已选 20000 张');
   await page.getByRole('button',{name:'AI 预标注'}).click();
   await expect(page.getByText('已从素材库带入 20000 张已选素材。筛选只改变浏览范围。')).toBeVisible();
   expect(page.url()).not.toContain('visible-b');

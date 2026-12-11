@@ -4,6 +4,7 @@ import {useRoute,useRouter} from 'vue-router';
 import {request} from './http';
 import {legacyUrl} from './navigation';
 import {useWorkspace} from './main';
+import {confirmMaterialSelection,saveMaterialSelection} from './material-selection';
 import {getUploadBatchReceipt,projectLabels} from '../api/upload-batches';
 import {materialMediaUrl} from '../api/materials';
 import {mountImageUppyView} from '../../../static/modules/uppy-image-view.js';
@@ -286,13 +287,17 @@ async function recoverSessionLocked(){
     if(!unresolved.value)await mountUppy();
   }finally{busy.value=false}
 }
-function viewUploaded(){
-  if(!uploadedIds.value.length)return;
+async function viewUploaded(){
+  if(!uploadedIds.value.length||busy.value)return;
+  const actor=workspace.actorKey,ids=uploadedIds.value.slice(0,200);
+  busy.value=true;error.value='';
   try{
-    sessionStorage.setItem('materials.selection:'+JSON.stringify([workspace.actorKey,projectId]),
-      JSON.stringify(uploadedIds.value.slice(0,200)));
-  }catch{/* selection is optional */}
-  void router.push({name:'materials',params:{projectId}});
+    const revision=await confirmMaterialSelection(projectId,ids,controller.signal);
+    if(!alive()||workspace.actorKey!==actor)return;
+    saveMaterialSelection(actor,projectId,ids,revision);
+    await router.push({name:'materials',params:{projectId}});
+  }catch(cause){if(alive())error.value='无法核对已上传素材：'+(cause as Error).message}
+  finally{busy.value=false}
 }
 async function fresh(){
   if(uploading){

@@ -12,12 +12,13 @@ import {useWorkspace} from './main';
 import {legacyUrl} from './navigation';
 import {freezeAiMaterials,summarizeAiMaterials} from '../api/ai-annotation-create';
 import {browseError} from '../api/model-browse';
+import {materialSelectionKey,readMaterialSelection,saveMaterialSelection,validMaterialRevision} from './material-selection';
 
 const route=useRoute(),router=useRouter(),controller=new AbortController();
 onBeforeUnmount(()=>controller.abort());
 const projectId=String(route.params.projectId);
 const workspace=useWorkspace(),actorKey=workspace.actorKey;
-const selectionKey='materials.selection:'+JSON.stringify([actorKey,projectId]);
+const selectionKey=materialSelectionKey(actorKey,projectId);
 const storageFailed=ref(false);
 const aiHandoffError=ref('');
 const aiHandoffBusy=ref(false);
@@ -30,14 +31,15 @@ let explicitRevision:number|undefined;
 const scopeKey=selectionKey+':filtered';
 let filteredScope:{filters?:MaterialFilters;excludedItems?:string[];selectionRevision?:number}|undefined;
 try {
-  const stored=JSON.parse(sessionStorage.getItem(selectionKey)||'null');
-  if(actorKey&&Number.isSafeInteger(stored?.revision)&&stored.revision>=0&&Array.isArray(stored.ids)){
+  const stored=readMaterialSelection(actorKey,projectId);
+  if(stored){
     explicitRevision=stored.revision;
-    restoredExplicit=[...new Set<string>(stored.ids.filter((id:unknown)=>typeof id==='string'&&id.length>0))];
+    restoredExplicit=stored.ids;
   }
   filteredScope=JSON.parse(sessionStorage.getItem(scopeKey)||'null')||undefined;
 }catch{storageFailed.value=true}
-const restoredScope=filteredScope?.filters&&filterKeys.every(key=>(filteredScope?.filters?.[key]??'')===filters[key]);
+const restoredScope=!!actorKey&&!restoredExplicit&&validMaterialRevision(filteredScope?.selectionRevision)&&
+  filteredScope?.filters&&filterKeys.every(key=>(filteredScope?.filters?.[key]??'')===filters[key]);
 let current:MaterialMemory={
   filters,page:Number.isSafeInteger(page)&&page>=1?page:1,
   layout:queryValue('layout')==='list'?'list':'grid',detailId:queryValue('detail'),selectedItems:[],restoredExplicit,explicitRevision,
@@ -75,12 +77,10 @@ const context:MaterialContext={
   memory:{
     get materials(){return current},
     set materials(value:MaterialMemory|undefined){
-      if(!value||controller.signal.aborted)return;
+      if(!value||controller.signal.aborted||workspace.actorKey!==actorKey)return;
       if(actorKey&&!value.restoredExplicit&&(value.selectedItems!==current.selectedItems||value.explicitRevision!==current.explicitRevision||current.restoredExplicit)){
         try{
-          if(value.selectedItems.length&&Number.isSafeInteger(value.explicitRevision))
-            sessionStorage.setItem(selectionKey,JSON.stringify({ids:value.selectedItems,revision:value.explicitRevision}));
-          else sessionStorage.removeItem(selectionKey);
+          saveMaterialSelection(actorKey,projectId,value.selectedItems,value.explicitRevision);
           storageFailed.value=false;
         }
         catch{storageFailed.value=true}

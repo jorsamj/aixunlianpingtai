@@ -3,6 +3,7 @@ import {computed,onBeforeUnmount,onMounted,ref} from 'vue';
 import {useRoute,useRouter} from 'vue-router';
 import {request} from './http';
 import {useWorkspace} from './main';
+import {confirmMaterialSelection,saveMaterialSelection} from './material-selection';
 import {getUploadBatchReceipt,type UploadBatchReceipt} from '../api/upload-batches';
 import {
   isUploadSessionUnresolved,listUploadSessions,readOwnedUploadSession,updateUploadIndex,
@@ -171,6 +172,7 @@ async function continueSession(row:ImageSessionRow){
   if(switched)void router.push({name:'material-upload',params:{projectId}});
 }
 async function viewImages(row:ImageSessionRow){
+  const actor=workspace.actorKey;
   const ids:string[]=[];
   for(const requestId of row.session.requestIds.slice(0,100)){
     try{
@@ -183,10 +185,12 @@ async function viewImages(row:ImageSessionRow){
   }
   if(!ids.length){error.value='服务器回执没有可定位的已入库素材。';return}
   try{
-    sessionStorage.setItem('materials.selection:'+JSON.stringify([workspace.actorKey,projectId]),
-      JSON.stringify([...new Set(ids)].slice(0,200)));
-  }catch{/* selection is optional */}
-  void router.push({name:'materials',params:{projectId}});
+    const selected=[...new Set(ids)].slice(0,200);
+    const revision=await confirmMaterialSelection(projectId,selected,controller.signal);
+    if(!alive()||workspace.actorKey!==actor)return;
+    saveMaterialSelection(actor,projectId,selected,revision);
+    await router.push({name:'materials',params:{projectId}});
+  }catch(cause){if(alive())error.value='无法核对上传回执中的素材：'+(cause as Error).message}
 }
 function zipProgress(job:ZipJob){const value=job.zip_display_progress??job.progress;
   return typeof value==='number'&&Number.isFinite(value)?Math.max(0,Math.min(100,Math.round(value))):0}

@@ -5,6 +5,7 @@ import type {MaterialContext,MaterialRow,MaterialFilters,MaterialDetail,Material
 import {type AnnotationCounts,materialsApi} from '../api/materials';
 import {useReadScope} from '../composables/useReadScope';
 import {useMaterialDelete} from '../composables/useMaterialDelete';
+import {confirmMaterialSelection,validMaterialRevision} from '../app/material-selection';
 import PageHeader from '../components/PageHeader.vue';
 import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
 import MaterialPreview from '../components/MaterialPreview.vue';
@@ -24,11 +25,13 @@ const deletion=useMaterialDelete({
      statsStale.value=true;loadCounts();
     }
     selected.value=selected.value.filter(id=>!deleted.has(id));
+    if(restoredExplicit)restoredExplicit=restoredExplicit.filter(id=>!deleted.has(id));
     selectionPage.value=Math.min(selectionPage.value,Math.max(1,Math.ceil(selected.value.length/50)));
     if(detailId.value&&deleted.has(detailId.value))resetDetail();
    }
-   if(result.terminal&&!result.unknown){filteredAll.value=false;excluded.value=[];remember()}
-   await load(true,true);
+   if(result.unknown){remember();return}
+   if(result.terminal){filteredAll.value=false;excluded.value=[];remember()}
+   await load(true,true,true);
   },
 });
 const deletePending=computed(()=>deletion.pending.value);
@@ -74,7 +77,7 @@ function remember(){props.context.memory.materials={filters:{...applied},page:nu
 function resetDetail(){detailId.value='';reads.cancel('detail');reads.cancel('history');drawer.value=false;detail.value=null;history.value=null;historyAlgorithm.value='';historyAlgorithms.value=[]}
 function close(){resetDetail();remember()}
 function contextKey(){return JSON.stringify([applied,number.value])}
-function load(clamp=false,refreshCounts=false){
+function load(clamp=false,refreshCounts=false,verifyDeleteSurvivors=false){
  remember();
  const countsFilter={...applied};
  activeAnnotation.value=countsFilter.annotation_state;
@@ -93,19 +96,33 @@ function load(clamp=false,refreshCounts=false){
  const key=contextKey();
  if(loadedContext.value!==key)page.value=null;
  const read=clamp?api.listAtOrBefore:api.list;
- return reads.run('materials',signal=>read(applied,number.value,signal),value=>{
+ const previousSelection=restoredExplicit??selected.value;
+ return reads.run('materials',async signal=>{
+  const value=await read(applied,number.value,signal);
+  let verified=false;
+  const revision=value.repository_revision;
+  if(props.standalone&&previousSelection.length&&validMaterialRevision(revision)&&
+     (verifyDeleteSurvivors||(restoredExplicit&&revision===explicitRevision.value))){
+   try{verified=await confirmMaterialSelection(props.context.projectId,previousSelection,signal)===revision}
+   catch{/* A failed membership read cannot authorize restoration. */}
+  }
+  return {value,verified};
+ },({value,verified})=>{
   if(contextKey()!==key)return;
   if(props.standalone){
    const revision=value.repository_revision;
-   if(filteredAll.value&&Number.isSafeInteger(revision)&&selectionRevision.value!==revision){
+   if(filteredAll.value&&(!validMaterialRevision(revision)||selectionRevision.value!==revision)){
     clearSelectionScope();selectionNote.value='素材库修订已变化，请重新选择筛选范围。';
    }
-   if(restoredExplicit&&Number.isSafeInteger(revision)&&revision===explicitRevision.value&&!filteredAll.value)selected.value=restoredExplicit;
-   else if((restoredExplicit||selected.value.length)&&explicitRevision.value!==revision){
+   const awaitingDelete=!!restoredExplicit&&deletePending.value&&!verifyDeleteSurvivors&&!verified;
+   if(verified&&previousSelection===(restoredExplicit??selected.value)&&!filteredAll.value)selected.value=previousSelection;
+   else if(!awaitingDelete&&(restoredExplicit||(selected.value.length&&explicitRevision.value!==revision))){
     selected.value=[];selectionNote.value='素材库修订已变化，请重新选择素材。';
    }
-   restoredExplicit=undefined;
-   explicitRevision.value=revision;
+   if(!awaitingDelete){
+    restoredExplicit=undefined;
+    explicitRevision.value=revision;
+   }
   }
   page.value=value;loadedContext.value=key;statsStale.value=false;
   if(number.value!==value.page){number.value=value.page;loadedContext.value=contextKey()}

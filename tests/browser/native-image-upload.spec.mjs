@@ -59,7 +59,7 @@ const session = page => page.evaluate(() => {
   return key ? JSON.parse(localStorage.getItem(key)) : null;
 });
 
-test('native Vue uploads five images through the original request_id runtime and confirmation owner', async ({page, request}) => {
+test('native Vue uploads five images through the original request_id runtime and confirmation owner', async ({page, request}, info) => {
   test.setTimeout(180_000);
   const data = mkdtempSync(join(tmpdir(), 'xjalgo-native-upload-'));
   const env = {...process.env, MC_TRAIN_DATA_DIR: data, MC_PLATFORM_VERSION: 'browser-test',
@@ -88,9 +88,25 @@ test('native Vue uploads five images through the original request_id runtime and
     const list = await (await request.get(
       `${origin}/api/v61/projects/${project.id}/materials?reader_view=true&page=1&page_size=48`)).json();
     expect(list.total).toBe(5);
+    const ids = receipt.items.map(item => item.image?.id || item.image_id).sort();
+    expect(ids).toEqual(list.items.map(item => item.id).sort());
     await page.getByRole('button', {name: '查看已上传素材（5 张）', exact: true}).click();
     await expect(page).toHaveURL(new RegExp(`/projects/${project.id}/materials$`));
     await expect(page.getByText(/已选 5 张/)).toBeVisible({timeout: 30000});
+    for (const item of list.items)
+      await expect(page.getByRole('checkbox', {name: `选择 ${item.filename}`})).toBeChecked();
+    await page.goto(`${origin}/app/#/projects/${project.id}/materials/algorithm-negative-pool`);
+    await expect(page.getByText(/素材库明确选择 5 张/)).toBeVisible();
+    await page.getByRole('button', {name:'返回素材库', exact:true}).click();
+    await expect(page.getByText(/已选 5 张/)).toBeVisible();
+    for (const [width,height] of [[390,844],[1440,900]]) {
+      await page.setViewportSize({width,height});
+      await page.screenshot({path:info.outputPath(`materials-uploaded-${width}x${height}.png`),animations:'disabled'});
+    }
+    const estimate = page.waitForRequest(req => req.method() === 'POST' &&
+      new URL(req.url()).pathname.endsWith('/material-batches/estimate'));
+    await page.getByRole('button', {name:'删除所选 5 张', exact:true}).click();
+    expect((await estimate).postDataJSON().selection_spec.image_ids.sort()).toEqual(ids);
     expect(external).toEqual([]);
   } finally { child.kill(); }
 });

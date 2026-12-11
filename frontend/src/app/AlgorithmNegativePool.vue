@@ -8,19 +8,16 @@ import {frozenPoolPacket} from '../api/negative-pool';
 import {request} from './http';
 import {readWorkspaceSession,useWorkspace,workspaceActorKey} from './main';
 import {legacyUrl} from './navigation';
+import {confirmMaterialSelection,readMaterialSelection,saveMaterialSelection} from './material-selection';
 
 const {projectId}=defineProps<{projectId:string}>();
-const router=useRouter(),actor=useWorkspace().actorKey,controller=new AbortController();
-const selectionKey='materials.selection:'+JSON.stringify([actor,projectId]);
+const router=useRouter(),workspace=useWorkspace(),actor=workspace.actorKey,controller=new AbortController();
 const pendingKey='algorithm-negative-pool:'+JSON.stringify([actor,projectId]);
 const filters={query:'',label:'',annotation_state:'',quality_status:'',storage_source_id:'',
   source_batch_id:'',created_from:'',created_to:''};
-let selected:string[]=[];
-try{
-  const stored:unknown=JSON.parse(sessionStorage.getItem(selectionKey)||'[]');
-  if(Array.isArray(stored))selected=[...new Set(stored.filter((id):id is string=>typeof id==='string'&&!!id))];
-}catch{}
-const memory:PoolContext['memory']={materials:{filters,page:1,layout:'grid',selectedItems:selected}};
+let stored:ReturnType<typeof readMaterialSelection>;
+try{stored=readMaterialSelection(actor,projectId)}catch{}
+const memory:PoolContext['memory']={materials:{filters,page:1,layout:'grid',selectedItems:[...(stored?.ids??[])]}};
 // The workbench parent owns the single category source: the management panel and
 // the member filter both read it, so a rename or enable toggle is visible at once
 // without a second loader or a global store.
@@ -56,9 +53,22 @@ const context:PoolContext={
     return request(`/api/v61/projects/${encodeURIComponent(project_id)}/negative-pool/members`,
       {method:'POST',signal:controller.signal,body:JSON.stringify(body)});
   },
+  async verifyMaterialSelection(ids,signal){
+    if(!stored||workspace.actorKey!==actor||
+      await confirmMaterialSelection(projectId,ids,signal)!==stored.revision||
+      workspace.actorKey!==actor)
+      throw new Error('素材库修订已变化，请返回素材库重新选择。');
+  },
   legacyPool(){location.assign(legacyUrl(projectId,'数据集','','','material-negative'))},
   openMaterials(){
-    try{sessionStorage.setItem(selectionKey,JSON.stringify(memory.materials?.selectedItems||[]))}catch{}
+    const remaining=memory.materials?.selectedItems||[];
+    if(stored&&remaining.length!==stored.ids.length&&workspace.actorKey===actor){
+      try{
+        const current=readMaterialSelection(actor,projectId);
+        if(JSON.stringify(current)===JSON.stringify(stored))
+          saveMaterialSelection(actor,projectId,remaining,stored.revision);
+      }catch{}
+    }
     void router.push({name:'materials',params:{projectId}});
   },
 };
