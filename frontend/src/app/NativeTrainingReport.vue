@@ -30,7 +30,7 @@ const query=(key:string)=>{
   const value=route.query[props.embedded&&key==='tab'?'report_tab':key];
   return typeof value==='string'?value:'';
 };
-const receiptTarget=computed(()=>({name:'training-tasks',params:{projectId},query:{task:selection.value?.jobId}}));
+const receiptTarget=computed(()=>({name:'training-tasks',params:{projectId},query:{task:selection.value?.jobId,detail:'data'}}));
 function visitReceipt(event:MouseEvent){
   if(event.metaKey||event.ctrlKey||event.shiftKey||event.altKey||event.button!==0)return;
   const id=selection.value?.jobId;

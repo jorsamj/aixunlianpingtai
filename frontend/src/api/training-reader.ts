@@ -13,6 +13,7 @@ export interface TrainingJobTelemetry {
 export interface TaskPage {total?:number;offset?:number;previous_cursor?:string|null;counts?:Record<string,number>;algorithms?:Record<string,string>;priorities?:number[];ok:boolean;project_id:string;items:TrainingTask[];next_cursor:string|null;filter_options:Record<string,string[]>}
 export interface ReportSelection {jobId:string;algorithmId?:string;versionId?:string;returnPage:'assets'|'tasks'|'workbench'}
 export interface ModelInitializationEvidence {
+ project_id?:string;
  ok: boolean;
  task_id: string;
  status: string;
@@ -55,7 +56,7 @@ export function trainingReaderApi(context:Pick<BrowseContext,'projectId'|'get'|'
  async task(id:string,signal:AbortSignal){const result=await context.get<{ok:boolean;project_id:string;task:TrainingTask}>(`${base}/${encodeURIComponent(id)}?reader_view=true`,{signal});identity(result);if(result.task?.task_id!==id||result.task.project_id!==context.projectId)throw new Error('任务详情身份不一致');return result.task},
  async modelInitialization(id:string,signal:AbortSignal){
   const result=await context.get<ModelInitializationEvidence>(`${base}/${encodeURIComponent(id)}/model-initialization`,{signal});
-  if(result?.ok!==true||result.task_id!==id)throw new Error('初始化回执的任务身份不一致');
+  if(result?.ok!==true||result.task_id!==id||(result.project_id!=null&&result.project_id!==context.projectId))throw new Error('初始化回执的任务身份不一致');
   if(result.status==='verified'&&(
    result.available!==true||result.verification?.valid!==true||result.receipt?.status!=='verified'||
    result.receipt.task_id!==id||!Array.isArray(result.receipt.class_results)

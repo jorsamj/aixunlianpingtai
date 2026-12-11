@@ -838,12 +838,18 @@ async function deleteTask(){
     :disabled="row.legacy_only||!hasLifecycleAction(row)||actionBlocked||reads.busy.tasks||!!reads.errors.tasks"
     @change="(value:unknown)=>selectLifecycle(row,!!value)"/></template>
 </el-table-column>
-<el-table-column v-else type="selection" width="44" :selectable="(row:TrainingTask)=>!reads.busy.tasks&&!reads.errors.tasks&&!actionBlocked&&deletableRow(row)"/><el-table-column prop="task_id" label="任务 ID" min-width="146" show-overflow-tooltip/><el-table-column label="类型" min-width="88"><template #default="{row}">{{ kinds[row.kind]||row.kind }}</template></el-table-column><el-table-column label="状态" min-width="100"><template #default="{row}"><TaskStatusTag :status="row.status"/></template></el-table-column><el-table-column label="优先级" width="80"><template #default="{row}">{{row.queue_priority??'—'}}</template></el-table-column><el-table-column label="进度 / 阶段" min-width="150"><template #default="{row}">{{row.progress_percent==null?'未提供':row.progress_percent+'%'}} · {{row.phase||'—'}}<small v-if="row.error" class="task-error">{{row.error}}</small></template></el-table-column><el-table-column label="算法 / 版本" min-width="165"><template #default="{row}">{{row.algorithm_name||row.algorithm_id||'—'}}<small v-if="row.version_id" class="task-version">{{row.version_id}}</small></template></el-table-column><el-table-column label="运行设备" min-width="105"><template #default="{row}">{{row.worker_id||row.resource_key||'未提供'}}</template></el-table-column><el-table-column label="耗时" min-width="118"><template #default="{row}"><span :title="elapsedHint(row)">{{elapsed(row)}}</span></template></el-table-column><el-table-column label="预计剩余" min-width="150"><template #default="{row}">{{eta(row)}}</template></el-table-column><el-table-column prop="created_at" label="创建时间" min-width="170"/><el-table-column label="操作" width="112" :fixed="narrowTable?false:'right'">
+<el-table-column v-else type="selection" width="44" :selectable="(row:TrainingTask)=>!reads.busy.tasks&&!reads.errors.tasks&&!actionBlocked&&deletableRow(row)"/><el-table-column label="算法 / 任务" :min-width="narrowTable?130:180">
+  <template #default="{row}">
+    <strong class="task-list-name" :title="row.algorithm_name||row.algorithm_id">{{row.algorithm_name||row.algorithm_id||'—'}}</strong>
+    <small v-if="row.task_name||row.version_id" class="task-version" :title="row.task_name||row.version_id">{{row.task_name||row.version_id}}</small>
+  </template>
+</el-table-column><el-table-column label="状态" min-width="100"><template #default="{row}"><TaskStatusTag :status="row.status"/></template></el-table-column><el-table-column prop="task_id" label="任务 ID" min-width="146" show-overflow-tooltip/><el-table-column label="类型" min-width="88"><template #default="{row}">{{ kinds[row.kind]||row.kind }}</template></el-table-column><el-table-column label="优先级" width="80"><template #default="{row}">{{row.queue_priority??'—'}}</template></el-table-column><el-table-column label="进度 / 阶段" min-width="150"><template #default="{row}">{{row.progress_percent==null?'未提供':row.progress_percent+'%'}} · {{row.phase||'—'}}<small v-if="row.error" class="task-error">{{row.error}}</small></template></el-table-column><el-table-column label="运行设备" min-width="105"><template #default="{row}">{{row.worker_id||row.resource_key||'未提供'}}</template></el-table-column><el-table-column label="耗时" min-width="118"><template #default="{row}"><span :title="elapsedHint(row)">{{elapsed(row)}}</span></template></el-table-column><el-table-column label="预计剩余" min-width="150"><template #default="{row}">{{eta(row)}}</template></el-table-column><el-table-column prop="created_at" label="创建时间" min-width="170"/><el-table-column label="操作" :width="narrowTable?92:112" fixed="right">
   <template #default="{row}">
     <div class="task-row-actions">
       <a v-if="row.legacy_only" :href="bridge('task-detail',row.task_id)">详情</a><el-button v-else link type="primary" @click="open(row.task_id)">详情</el-button>
       <OverflowActionMenu v-if="row.kind==='TRAINING'" :label="`更多任务操作：${row.task_id}`">
         <el-dropdown-item @click="openReport(row)">训练报告</el-dropdown-item>
+        <el-dropdown-item @click="copyTaskId(row.task_id)">复制任务 ID</el-dropdown-item>
       </OverflowActionMenu>
     </div>
   </template>
@@ -965,6 +971,9 @@ async function deleteTask(){
 </section>
 </template>
 <style scoped>
+.task-list-name,.task-version{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.task-list-name{line-height:1.4}
+
 .training-status-groups{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}
 .training-status-groups button{cursor:pointer;border:1px solid transparent;border-radius:8px;padding:7px 11px;background:transparent;color:var(--workspace-muted)}
 .training-status-groups button:hover{background:var(--el-fill-color-light)}

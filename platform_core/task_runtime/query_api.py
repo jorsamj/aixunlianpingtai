@@ -196,6 +196,7 @@ def create_task_query_router(
             'plan': _public_plan_summary(plan),
             'contract': {'status': decision_status,
                          'source': str(decision.get('source') or '')},
+            'project_id': project_id,
             'attempt': int(getattr(task, 'attempt', 0) or 0),
         }
 
