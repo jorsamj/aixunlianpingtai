@@ -148,6 +148,25 @@ declare module '*static/modules/zip-import-runtime.js' {
     verificationReason?: string;
   }
   export function zipDisplayProgress(job: ZipImportSnapshotJob): ZipImportSnapshotJob['zip_display_progress'] | null;
+  export interface ZipReviewPurpose {purpose:string;category_id?:string}
+  export interface ZipReviewGroup {group_id:string;state:string;image_count:number;example_path?:string}
+  export interface ZipReviewFolder {folder_key:string;folder_path:string;annotated_count:number;suggested_usage?:string;annotation_groups?:ZipReviewGroup[]}
+  export interface ZipReviewSnapshot {
+    rows:{classId:string;name:string;boxCount:number;imageCount:number}[];
+    mapping:Record<string,string>;pendingCreate:Record<string,string>;
+    labels:{code:string;display_name?:string}[];
+    modern:boolean;folderRequired:boolean;
+    folders:{rows:ZipReviewFolder[];offset:number;next:number|null;total:number|null;error:string}|null;
+    rules:Record<string,{usage_intent:string;sample_type:string;intended_label_codes:string[];negative_category_ids:string[]}>;
+    classPurposes:Record<string,ZipReviewPurpose>;groupPurposes:Record<string,ZipReviewPurpose>;
+    categories:{id:string;name:string}[];
+    sampleRequired:boolean;sample:{kind:string;labels:string[];categories:string[]};
+    imageCount:number|null;pending:boolean;conflict:boolean;
+  }
+  export interface ZipReviewSample {
+    preview_url?:string;filename?:string;bbox?:ZipReviewBox;bboxes?:ZipReviewBox[];
+  }
+  export interface ZipReviewBox {x?:number;y?:number;w?:number;h?:number;cx?:number;cy?:number}
   export interface ZipImportRuntime {
     getProjectId(): string;
     uploadBatch(input: unknown): Promise<unknown>;
@@ -158,6 +177,21 @@ declare module '*static/modules/zip-import-runtime.js' {
     reconcile(reason?: string): Promise<unknown>;
       openTask(taskId: string, options?: {present?: boolean}): Promise<ZipImportSnapshotJob | null>;
     cancelJob(taskId: string, skipConfirm?: boolean): Promise<unknown>;
+    reviewSnapshot(id:string): ZipReviewSnapshot|null;
+    readReviewSamples(id:string,classId:string): Promise<ZipReviewSample[]>;
+    loadFolderPage(id:string,offset?:number): Promise<void>;
+    loadZipCategories(): Promise<void>;
+    setLabelMapping(id:string,classId:string,code:string): void;
+    stageNewLabel(id:string,classId:string,code:string): void;
+    useSourceLabel(id:string,classId:string): void;
+    previewOriginalLabels(id:string): void;
+    setZipPurpose(id:string,key:string,kind:'class'|'group',purpose:string): void;
+    setZipPurposeCategory(id:string,key:string,kind:'class'|'group',category:string): void;
+    createReviewCategory(id:string,key:string,kind:'class'|'group'|'sample',name:string): Promise<void>;
+    setSampleKind(id:string,kind:string): void;
+    toggleSampleChoice(id:string,kind:string,code:string,checked:boolean): void;
+    changeFolder(id:string,key:string,field:string,value:string|string[]): void;
+    confirmLabels(id:string): Promise<unknown>;
     pauseUpload(uploadId?: string): Promise<unknown>;
     resumeTransfer(file: File, uploadId: string): Promise<unknown>;
     resumeFromFile(input: HTMLInputElement, uploadId: string): Promise<unknown>;
@@ -171,6 +205,8 @@ declare module '*static/modules/zip-import-runtime.js' {
     notify?: (message: string) => void;
     fetchImpl?: typeof fetch;
     pollMs?: number;
+    onReview?: (job:ZipImportSnapshotJob)=>boolean;
+    refreshLabels?: ()=>Promise<unknown>;
   }): ZipImportRuntime | null;
 }
 

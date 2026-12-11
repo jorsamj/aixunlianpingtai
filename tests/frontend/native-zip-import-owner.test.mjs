@@ -28,7 +28,7 @@ test('native ZIP mirror reads the single owner snapshot and explicit reconcile o
   assert.match(page,/finally\{jobsRefreshing\.value=false;syncJobs\(\)\}/);
   // A successful upload must not trigger an extra list read from the page.
   assert.match(page,/if\(event\.type==='success'\)syncJobs\(\)/);
-  assert.equal((page.match(/loadJobs\(/g)||[]).length,4,'definition, mount bootstrap, legacy shim and manual refresh only');
+  assert.equal((page.match(/loadJobs\(/g)||[]).length,3,'definition, mount bootstrap and manual refresh only');
 });
 
 test('native ZIP page cancels its polling and destroys its runtime on unmount',()=>{
@@ -36,7 +36,8 @@ test('native ZIP page cancels its polling and destroys its runtime on unmount',(
   assert.match(unmount,/controller\.abort\(\);if\(mirrorTimer!==undefined\)\{window\.clearInterval\(mirrorTimer\);mirrorTimer=undefined\}/);
   assert.match(unmount,/handle\?\.destroy\(\);handle=null;/);
   assert.match(unmount,/runtime\?\.destroy\?\.\(\);runtime=null;/);
-  assert.match(unmount,/restoreShims\(\);/);
+  assert.doesNotMatch(page,/innerHTML|installShims|runtime\?\.openTask\(job.id\)/);
+  assert.match(page,/onReview:showReview,refreshLabels:loadLabels/);
 });
 
 test('Uppy chunked upload, resume and pause owners remain intact on the native page',()=>{

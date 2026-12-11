@@ -32,12 +32,14 @@ async function startIsolated(env) {
 }
 function zipBuffer() {
   return execFileSync('python', ['-c', `
-import base64, io, sys, zipfile
-jpeg = base64.b64decode('''${JPEG.toString('base64')}''')
+import io, sys, zipfile
+from PIL import Image
+jpeg = io.BytesIO()
+Image.new("RGB", (48, 32), "#526b82").save(jpeg, format="JPEG")
 z = io.BytesIO()
 with zipfile.ZipFile(z, 'w', compression=zipfile.ZIP_STORED) as archive:
-    archive.writestr('images/one.jpg', jpeg)
-    archive.writestr('images/two.jpg', jpeg)
+    archive.writestr('images/one.jpg', jpeg.getvalue())
+    archive.writestr('images/two.jpg', jpeg.getvalue())
 sys.stdout.buffer.write(z.getvalue())
 `], {maxBuffer: 4 * 1024 * 1024});
 }
@@ -69,7 +71,7 @@ test('native upload task center keeps image receipts, ZIP jobs and project ident
     const archive = zipBuffer();
     const session = await request.post(
       `${origin}/api/v19/projects/${project.id}/datasets/default/import/uploads`,
-      {data: {file_name: 'raw-e2e.zip', file_size: archive.length, fingerprint: 'e2e-zip-fingerprint'}});
+      {data: {file_name: 'raw-e2e.zip', file_size: archive.length, fingerprint: 'e2e-zip-fingerprint', folder_confirmation:true}});
     expect(session.ok()).toBeTruthy();
     const uploadId = (await session.json()).upload_id;
     const part = await request.put(
@@ -101,8 +103,18 @@ test('native upload task center keeps image receipts, ZIP jobs and project ident
 
     await zipRow.getByRole('button', {name: '查看 / 标签确认'}).click();
     await expect(page).toHaveURL(new RegExp(`/materials/zip\\?job=${uploadId}`));
-    await expect(page.locator('#native-zip-modal-root .modal')).toBeVisible({timeout: 45000});
-    await expect(page.locator('#native-zip-modal-root')).toContainText('raw-e2e.zip');
+    const review = page.getByRole('dialog',{name:'ZIP 导入确认'});
+    await expect(review).toBeVisible({timeout: 45000});
+    await expect(review).toContainText('raw-e2e.zip');
+    await expect(review.locator('[data-review-key]')).toHaveAttribute('data-review-key',uploadId);
+    await expect(review.getByRole('button',{name:'核对导入范围',exact:true})).toBeEnabled();
+    await review.getByRole('button',{name:'核对导入范围',exact:true}).click();
+    await review.getByRole('button',{name:'确认用途并导入',exact:true}).click();
+    await expect.poll(async()=> (await (await request.get(`${origin}/api/v19/projects/${project.id}/import/jobs/${uploadId}`)).json()).status,
+      {timeout:60000}).toBe('done');
+    await page.goto(`${origin}/app/#/projects/${other.id}/materials/zip?job=${uploadId}`);
+    await expect(page.getByText('当前任务详情不可用，请刷新后重试')).toBeVisible();
+    await expect(review).toHaveCount(0);
 
     await page.goto(`${origin}/app/?p=${other.id}#/projects/${other.id}/materials/tasks`);
     await expect(page.getByRole('heading', {name: '上传任务', level: 1})).toBeVisible();

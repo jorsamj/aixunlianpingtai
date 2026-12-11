@@ -2,14 +2,14 @@
 import {computed,nextTick,onBeforeUnmount,onMounted,ref} from 'vue';
 import {Document, UploadFilled} from '@element-plus/icons-vue';
 import {useRoute,useRouter} from 'vue-router';
-import '../../../static/zip-review-presentation.css';
+import ZipImportReview from './ZipImportReview.vue';
 import {legacyUrl} from './navigation';
 import {projectLabels} from '../api/upload-batches';
 import {mountUppyZipAdapter,type ZipUploadControls,type ZipUploadFile} from '../../../static/modules/uppy-zip-adapter.js';
 import {installZipImportRuntime,zipDisplayProgress} from '../../../static/modules/zip-import-runtime.js';
 import type {ZipImportRuntime,ZipImportSnapshotJob as ZipJob} from '../../../static/modules/zip-import-runtime.js';
 const route=useRoute(),router=useRouter(),projectId=String(route.params.projectId);
-const target=ref<HTMLElement|null>(null),modalRoot=ref<HTMLElement|null>(null);
+const target=ref<HTMLElement|null>(null);
 const picker=ref<HTMLInputElement|null>(null);
 const files=ref<ZipUploadFile[]>([]), uploadReady=ref(false);
 const readyToUpload=computed(()=>files.value.some(file=>file.phase==='ready'));
@@ -37,6 +37,7 @@ async function retryUpload(id:string){
 }
 const jobs=ref<ZipJob[]>([]),error=ref(''),notice=ref(''),busy=ref(false);
 const detailJob=ref<ZipJob|null>(null),detailVisible=ref(false);
+const reviewJob=ref<ZipJob|null>(null);
 const cancelTarget=ref<ZipJob|null>(null),cancelVisible=ref(false);
 const jobsReadError=ref(''),jobsRefreshing=ref(false),jobsPage=ref(1);
 const JOBS_PER_PAGE=10;
@@ -54,55 +55,15 @@ const MIRROR_INTERVAL_MS=1000, MAX_JOBS=50;
 let runtime:ZipImportRuntime|null=null,handle:{uppy:unknown;controls?:ZipUploadControls;destroy:()=>void}|null=null,mirrorTimer:number|undefined;
 const controller=new AbortController();
 const alive=()=>!controller.signal.aborted;
-const savedGlobals:{[key:string]:unknown}={};
-const GLOBAL_KEYS=['modal','closeModal','setPage','refreshLabels414','reloadMaterialPage61',
-  'ZipImportRuntime','doUploadZip426','doImportData'];
 const STATUS:Record<string,string>={uploading:'正在上传',paused:'已暂停',merging:'服务端合并',validating:'校验与扫描',selecting:'等待标签确认',queued:'后台排队',waiting:'等待处理',running:'正在解压与入库',done:'导入完成',failed:'失败',cancelled:'已取消',unknown:'状态待核验'};
 const legacy=legacyUrl(projectId,'数据集','','','material-zip')+'&'+new URLSearchParams({return_query:new URLSearchParams(materialQuery).toString()});
 
-let restoreFocus:HTMLElement|null=null;
-function closeModal(){
-  const root=modalRoot.value;
-  const layer=root?.querySelector<HTMLElement>('.modal:last-child');
-  if(!layer)return;
-  try{runtime?.beforeModalClose(layer)}catch{/* owner already closed */}
-  layer.remove();
-  if(restoreFocus?.isConnected)restoreFocus.focus({preventScroll:true});
-  else target.value?.focus({preventScroll:true});
-  restoreFocus=null;
+function showReview(job:ZipJob){
+  if(!alive()||reviewJob.value||cancelVisible.value||detailVisible.value)return false;
+  reviewJob.value=job;
+  return true;
 }
-function openModal(title:string,html:string){
-  const root=modalRoot.value;
-  if(!root)return;
-  if(!root.firstChild)restoreFocus=document.activeElement as HTMLElement|null;
-  root.replaceChildren();
-  const layer=document.createElement('div');
-  layer.className='modal native-zip-modal';
-  layer.setAttribute('role','dialog');
-  layer.setAttribute('aria-modal','true');
-  layer.setAttribute('aria-labelledby','zip-modal-heading');
-  layer.innerHTML='<div class="modal-title"><b id="zip-modal-heading"></b><button type="button" data-native-zip-close aria-label="关闭">×</button></div><div class="modal-body"></div>';
-  const heading=layer.querySelector<HTMLElement>('#zip-modal-heading')!;
-  const body=layer.querySelector<HTMLElement>('.modal-body')!;
-  const close=layer.querySelector<HTMLButtonElement>('[data-native-zip-close]')!;
-  body.innerHTML=html;
-  heading.textContent=body.querySelector('.zip-label-heading h2')?.textContent||title||'ZIP 数据导入';
-  root.appendChild(layer);
-  close.addEventListener('click',closeModal);
-  layer.addEventListener('keydown',event=>{
-    if(event.key==='Escape'){
-      event.preventDefault();
-      closeModal();
-    }else if(event.key==='Tab'){
-      const nodes=Array.from(layer.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select:not(:disabled), a[href], summary, [tabindex="0"]')).filter(node=>node.getClientRects().length);
-      const first=nodes[0],last=nodes.at(-1);
-      if(event.shiftKey&&document.activeElement===first){event.preventDefault();last?.focus()}
-      if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first?.focus()}
-    }
-  });
-  close.focus({preventScroll:true});
-  return layer;
-}
+function closeReview(){reviewJob.value=null;syncJobs()}
 async function loadLabels(){
   try{
     const detail=await projectLabels(projectId,controller.signal);
@@ -149,9 +110,9 @@ async function openJob(job:Pick<ZipJob,'id'|'status'>, review=job.status==='sele
     const detail=await runtime?.openTask(job.id,{present:false});
     if(!alive())return;
     if(!detail||detail.id!==job.id)throw new Error('当前任务详情不可用，请刷新后重试');
-    if(review&&detail.status==='selecting'){
+    if(review&&detail.status==='selecting'&&runtime?.reviewSnapshot(detail.id)){
       detailVisible.value=false;
-      await runtime?.openTask(job.id);
+      showReview(detail);
       return;
     }
     detailJob.value=detail;
@@ -175,28 +136,6 @@ async function cancelJob(){
 function viewImported(job:ZipJob){
   void router.push({name:'materials',params:{projectId},query:{...materialQuery,page:undefined,detail:undefined,source_batch_id:job.batch_id||job.id}});
 }
-function installShims(){
-  const globalWindow=globalThis as unknown as Record<string,unknown>;
-  for(const key of GLOBAL_KEYS)savedGlobals[key]=globalWindow[key];
-  globalWindow.modal=openModal;
-  globalWindow.closeModal=closeModal;
-  globalWindow.setPage=(page:string)=>{compat.page=String(page||'数据集')};
-  globalWindow.refreshLabels414=async()=>{await loadLabels();return true};
-  globalWindow.reloadMaterialPage61=async()=>{await loadJobs();return true};
-}
-function restoreShims(){
-  const globalWindow=globalThis as unknown as Record<string,unknown>;
-  for(const [key,value] of Object.entries(savedGlobals)){
-    if(value===undefined)delete globalWindow[key];else globalWindow[key]=value;
-  }
-  const saved=savedGlobals.ZipImportRuntime as {__nativeVueZipRuntime?:boolean}|undefined;
-  if(saved?.__nativeVueZipRuntime){
-    // Never reattach a destroyed runtime from the previous visit.
-    delete globalWindow.ZipImportRuntime;
-    delete globalWindow.doUploadZip426;
-    delete globalWindow.doImportData;
-  }
-}
 async function resumeJob(job:ZipJob,event:Event){  const input=event.target as HTMLInputElement;
   if(!input.files?.length)return;
   const owner=runtime as unknown as {resumeFromFile?:(input:HTMLInputElement,id:string)=>Promise<unknown>};
@@ -208,12 +147,8 @@ async function resumeJob(job:ZipJob,event:Event){  const input=event.target as H
 onMounted(async()=>{
   await loadLabels();
   if(!alive())return;
-  const existing=(globalThis as unknown as {ZipImportRuntime?:ZipImportRuntime&{__nativeVueZipRuntime?:boolean}}).ZipImportRuntime;
-  if(existing?.__nativeVueZipRuntime)try{existing.destroy?.()}catch{/* previous page owner is replaced below */}
-  installShims();
   runtime=installZipImportRuntime({getState:()=>compat,projectId:()=>projectId,
-    notify:message=>{notice.value=String(message||'')}});
-  if(runtime)(runtime as unknown as {__nativeVueZipRuntime?:boolean}).__nativeVueZipRuntime=true;
+    notify:message=>{notice.value=String(message||'')},onReview:showReview,refreshLabels:loadLabels});
   await nextTick();
   if(target.value){
     try{
@@ -239,7 +174,6 @@ onBeforeUnmount(()=>{
   controller.abort();if(mirrorTimer!==undefined){window.clearInterval(mirrorTimer);mirrorTimer=undefined}
   handle?.destroy();handle=null;
   runtime?.destroy?.();runtime=null;
-  restoreShims();
 });
 </script>
 <template>
@@ -355,7 +289,10 @@ onBeforeUnmount(()=>{
    </div>
    <p class="zip-note">此处显示当前已读取的最近记录，最多 {{MAX_JOBS}} 条。<a :href="legacy">在完整 ZIP 工作台核查历史</a></p>
   </section>
-  <div ref="modalRoot" id="native-zip-modal-root"></div>
+  <div id="native-zip-modal-root">
+    <ZipImportReview v-if="reviewJob&&runtime" :key="reviewJob.id" :job="reviewJob" :runtime="runtime" :project-id="projectId"
+      @close="closeReview" @accepted="closeReview"/>
+  </div>
  </section>
 </template>
 <style scoped>
@@ -399,20 +336,4 @@ onBeforeUnmount(()=>{
 .zip-error { color: var(--ui-danger); overflow-wrap: anywhere; }
 </style>
 <style>
-#native-zip-modal-root { position: fixed; inset: 0; z-index: 3000; background: rgb(23 32 51 / 43%); display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; padding: 14px; }
-#native-zip-modal-root:empty { display: none; }
-@supports (backdrop-filter:blur(4px)) {
- #native-zip-modal-root { backdrop-filter:blur(4px); }
-}
-#native-zip-modal-root .modal { width: min(1120px, 100%); max-height: 100%; display: flex; flex-direction: column; background: var(--ui-surface); border: 1px solid var(--ui-border); border-radius: var(--ui-radius-dialog); box-shadow: var(--ui-shadow-dialog); overflow: hidden; }
-#native-zip-modal-root .modal-title { display: flex; align-items: center; justify-content: space-between; padding: 10px 16px; border-bottom: 1px solid var(--ui-border); font-size: 17px; }
-#native-zip-modal-root .modal-title button { min-width: 32px; min-height: 32px; border: 0; border-radius: var(--ui-radius-control); background: var(--ui-surface-muted); cursor: pointer; font-size: 19px; }
-#native-zip-modal-root .modal-body { min-height: 0; padding: 0 16px; overflow: auto; }
-#native-zip-modal-root .modal-body > :not(.zip411) { margin-block: 12px; }
-#native-zip-modal-root .modal-body .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-#native-zip-modal-root .modal-body .alert { padding: 8px 10px; border-radius: var(--ui-radius-control); background: var(--ui-surface-muted); }
-#native-zip-modal-root .modal-body .alert.err { color: var(--ui-danger); }
-#native-zip-modal-root .modal-body .alert.warn { color: var(--ui-warning); }
-#native-zip-modal-root .modal-body .alert.ok { color: var(--ui-success); }
-#native-zip-modal-root .modal-body .hidden, #native-zip-modal-root .modal-body [hidden] { display: none; }
 </style>

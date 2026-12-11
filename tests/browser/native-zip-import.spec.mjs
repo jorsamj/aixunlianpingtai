@@ -104,13 +104,14 @@ test('native Vue opens the real Uppy ZIP dashboard, confirms raw labels and impo
     await expect(upload).toBeVisible({timeout: 15000});
     await upload.click();
 
-    await expect(page.locator('#native-zip-modal-root .modal')).toBeVisible({timeout: 90000});
-    await expect(page.locator('#native-zip-modal-root')).toContainText('标签统一');
+    await expect(page.locator('#native-zip-modal-root [role="dialog"]')).toBeVisible({timeout: 90000});
+    await expect(page.locator('#native-zip-modal-root')).toContainText('映射与用途');
     const taskRow = page.getByRole('row').filter({hasText:'raw-dataset.zip'});
     await expect(taskRow.getByText('等待标签确认')).toBeVisible();
     await expect(taskRow.locator('details')).not.toHaveAttribute('open', '');
     const modal = page.locator('#native-zip-modal-root');
     await expect(modal.getByRole('combobox',{name:'无标注图片用途'})).toHaveValue('unclassified');
+    await modal.getByRole('button',{name:'核对导入范围',exact:true}).click();
     const confirm = modal.locator('[data-zip-confirm-button]');
     await expect(confirm).toBeEnabled({timeout: 15000});
     await expect(confirm).toContainText('确认用途并导入');
