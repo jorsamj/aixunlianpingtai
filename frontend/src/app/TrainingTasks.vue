@@ -82,7 +82,7 @@ const groupCounts=computed(()=>jobSummaries.value?trainingTaskStatusCounts(jobSu
 const summariesByTask=computed(()=>new Map(jobSummaries.value?.map(row=>[row.task_id||row.id,row])));
 const algorithmId=(row:TrainingJobSummary)=>row.asset_algorithm_id||row.algorithm_id||'';
 const algorithmName=(row:TrainingJobSummary)=>row.asset_algorithm_name||row.algorithm_name||algorithmId(row);
-const jobPriority=(row:TrainingJobSummary)=>row.queue_priority??row.priority;
+const jobPriority=(row:TrainingJobSummary)=>row.canonical_queue_priority??row.queue_priority??row.priority;
 const algorithmOptions=computed(()=>[...new Map((jobSummaries.value||[]).flatMap(row=>{
   const id=algorithmId(row);
   return id?[[id,algorithmName(row)] as const]:[];
@@ -852,7 +852,7 @@ async function deleteTask(){
         <div>
           <span class="task-brief-kind">{{ kinds[task.kind]||task.kind }}</span>
           <h2>{{ task.algorithm_name||task.algorithm_id||task.task_id }}</h2>
-          <p class="task-identity">任务 ID <code>{{task.task_id}}</code><span v-if="task.version_id"> · 版本 {{task.version_id}}</span></p>
+          <p class="task-identity">任务 ID <code>{{task.task_id}}</code><span v-if="task.version_id"> · 版本 {{task.version_id}}</span><span v-if="task.queue_priority!=null"> · 队列优先级 {{task.queue_priority}}</span></p>
         </div>
         <TaskStatusTag :status="task.status"/>
       </div>
@@ -922,7 +922,8 @@ async function deleteTask(){
             :loading="!!reads.busy.initialization" :error="reads.errors.initialization||''"
             @refresh="loadInitialization(task.task_id)"/>
         </section>
-        <h3>实际执行配置</h3><ReadOnlyFacts :fields="Object.entries(task.configuration||{})"/>
+        <h3>任务提交配置</h3><ReadOnlyFacts :fields="Object.keys(task.configuration||{}).length?Object.entries(task.configuration||{}):[['配置记录',null]]"/>
+        <h3>已记录执行信息</h3><ReadOnlyFacts :fields="Object.keys(task.execution||{}).length?Object.entries(task.execution||{}):[['执行记录',null]]"/>
         <h3>请求的执行配置</h3><ReadOnlyFacts :fields="Object.entries(task.requested_execution||{})"/>
       </el-tab-pane>
       <el-tab-pane label="日志与诊断" name="diagnostics">

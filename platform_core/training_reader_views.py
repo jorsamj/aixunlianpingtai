@@ -70,6 +70,7 @@ def task_display(task,artifacts,detail=False):
     limit = 512 * 1024 if detail else 32 * 1024
     payload, state = _read_task_payload(task, artifacts, limit)
     result['metadata_state']=state
+    result['queue_priority']=task.priority
     identity=payload.get('algorithm_identity') or {}
     ids={str(value) for value in (payload.get('asset_algorithm_id'),payload.get('algorithm_asset_id'),identity.get('id')) if value}
     result['algorithm_id']=text(next(iter(ids))) if len(ids)==1 else None

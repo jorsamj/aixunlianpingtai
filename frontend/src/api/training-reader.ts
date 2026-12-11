@@ -2,7 +2,7 @@ import type {BrowseContext,Fact} from '../types/model-browse';
 export interface TrainingTask {queue_priority?:number;task_id:string;project_id:string;kind:string;related_task_id?:string;status:string;persisted_status?:string;phase?:string;progress_percent?:number;current_epoch?:number;total_epochs?:number;training_display_progress?:{current_epoch?:number;total_epochs?:number;phase_progress?:number;overall_progress?:number;phase?:string;eta_seconds?:number;eta_stale?:boolean;eta_display?:string};algorithm_id?:string;algorithm_name?:string;version_id?:string;created_at?:string;started_at?:string;finished_at?:string;worker_id?:string;resource_key?:string;resource_wait_reason?:string;error?:string;metadata_state?:string;report_job_id?:string;configuration?:Record<string,Fact>;requested_execution?:Record<string,Fact>;execution?:Record<string,Fact>}
 export interface TrainingJobSummary extends Partial<TrainingTask> {
  id?:string; task_status?:string; task_name?:string; run_name?:string; asset_algorithm_id?:string;
- asset_algorithm_name?:string; auto_version_id?:string; auto_version_name?:string; queue_priority?:number; priority?:number;task_stage?:string;
+ asset_algorithm_name?:string; auto_version_id?:string; auto_version_name?:string; queue_priority?:number; priority?:number;canonical_queue_priority?:number;task_stage?:string;
 }
 export interface TrainingJobTelemetry {
  id?:string; task_id?:string; project_id?:string;

@@ -22,7 +22,7 @@ def test_training_reader_uses_task_owner_without_queue_scan_and_report_is_scoped
     from platform_core.task_runtime import TaskRepository,TaskRecord,TaskKind
     from platform_core.task_runtime.artifacts import ArtifactStore
     repo=TaskRepository(tmp_path/'tasks.sqlite3');artifacts=ArtifactStore(tmp_path/'artifacts')
-    repo.create(TaskRecord.new('t','p',TaskKind.TRAINING,'payload.json','training:auto'))
+    repo.create(TaskRecord.new('t','p',TaskKind.TRAINING,'payload.json','training:auto',priority=37))
     artifacts.atomic_write_json('t','payload.json',{'asset_algorithm_id':'a','epochs':2})
     artifacts.atomic_write_json('t','result.json',{'training_report':{'metrics':{'map50':0}},'evaluation':{'metrics':{'map50':.7}}})
     path=tmp_path/'p'/'algorithms.json';path.parent.mkdir();save_algorithms(path,[{'id':'a','name':'A','versions':[{'id':'v','job_id':'t'}]}])
@@ -35,7 +35,10 @@ def test_training_reader_uses_task_owner_without_queue_scan_and_report_is_scoped
     page=list_tasks('p',kind='',limit=1,cursor=None,reader_view=True,query='t')
     assert page['items'][0]['task_id']=='t' and page['items'][0]['status']=='QUEUED'
     assert page['items'][0]['version_id']=='v'
-    assert get_task('p','t',reader_view=True)['task']['configuration']['epochs']==2
+    assert page['items'][0]['queue_priority']==37
+    detail=get_task('p','t',reader_view=True)['task']
+    assert detail['configuration']['epochs']==2 and detail['queue_priority']==37
+    assert api._v53_fast_jobs_summary('p')[0]['canonical_queue_priority']==37
     report=api.v44_training_report('p','t',algorithm_id='a',version_id='v',reader_view=True)
     assert report['val_metrics']['map50']==0 and report['test_metrics']['map50']==.7
     with pytest.raises(api.HTTPException):get_task('other','t',reader_view=True)

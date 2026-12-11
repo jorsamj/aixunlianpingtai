@@ -3,6 +3,8 @@ import {computed,nextTick,onBeforeUnmount,ref,watch} from 'vue';
 import {useRoute,useRouter} from 'vue-router';
 import {trainingReaderApi,type ReportSelection,type TrainingReport} from '../api/training-reader';
 import {browseError} from '../api/model-browse';
+import {fetchTrainingRecovery,type TrainingRecoveryTruth} from '../api/training-actions';
+import type {VersionDetail} from '../types/model-browse';
 import {modelBrowseApi} from '../api/model-browse';
 import {useReadScope} from '../composables/useReadScope';
 import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
@@ -65,7 +67,20 @@ const pane=computed(()=>PANES.includes(query('tab') as typeof PANES[number])?que
 // value and error is stored with the algorithm/version scope it was read for, so a
 // late response or a route change can never show another version's lineage.
 type TraceVersion={base_version_id?:string;parent_version_id?:string;training_lineage?:Record<string,unknown>;training_parameters?:Record<string,unknown>;snapshot_id?:string;dataset_revision_id?:string;metrics?:Record<string,unknown>};
-type TraceDetail={scope:string;version:TraceVersion};
+type TraceDetail={scope:string;version:TraceVersion;artifacts:VersionDetail['artifacts']};
+const checkpoint=ref<TrainingRecoveryTruth|null>(null);
+function readCheckpoint(){
+  const id=selection.value?.jobId;
+  if(!id||reads.busy.checkpoint)return;
+  void reads.run('checkpoint',signal=>fetchTrainingRecovery(projectId,id,signal),value=>{
+    if(selection.value?.jobId===id)checkpoint.value=value;
+  });
+}
+const checkpointText=computed(()=>{
+  if(!checkpoint.value)return '尚未核验';
+  if(checkpoint.value.checkpoint_available===true)return '服务端已记录可用 Checkpoint';
+  return checkpoint.value.available===true?'服务端未提供可用 Checkpoint':'未提供 Checkpoint 可用性证据';
+});
 const traceDetail=ref<TraceDetail|null>(null),traceFailure=ref<{scope:string;message:string}|null>(null),traceBusy=ref(false);
 let traceToken=0;
 const traceScope=computed(()=>canonical.value?canonical.value.algorithmId+'/'+canonical.value.versionId:'');
@@ -82,7 +97,7 @@ async function loadTrace(){
   try{
     const value=await versions.detail(current.algorithmId,current.versionId,controller.signal);
     if(!live())return;
-    traceDetail.value={scope,version:value.version};
+    traceDetail.value={scope,version:value.version,artifacts:value.artifacts};
   }catch(cause){if(live())traceFailure.value={scope,message:browseError(cause)}}
   finally{if(token===traceToken)traceBusy.value=false}
 }
@@ -142,6 +157,8 @@ function page(start:number){
 }
 function load(){
   reads.cancel('report');
+  reads.cancel('checkpoint');
+  checkpoint.value=null;
   report.value=null;
   selection.value=null;
   offset.value=0;
@@ -153,7 +170,7 @@ function load(){
       job.value=selection.value.jobId;
       // The version route already returned this exact version detail; reuse it for
       // the trace pane under the same scope key instead of a second identical read.
-      traceDetail.value={scope:algorithmId+'/'+versionId,version:value.version};
+      traceDetail.value={scope:algorithmId+'/'+versionId,version:value.version,artifacts:value.artifacts};
       if(pane.value==='trace')void loadTrace();
       if(job.value)page(0);
       else {
@@ -242,6 +259,28 @@ watch(routeKey,()=>{void nextTick(()=>root.value?.scrollIntoView({block:'start'}
         <ReadOnlyFacts :fields="timingFacts"/>
         <p>自然经过时间包含排队与等待；有效训练时间只统计 Trainer 记录的实际训练秒数，记录不完整时不做补齐。</p>
       </section>
+      <section v-if="pane==='overview'" class="report-panel" aria-label="模型产物和 Checkpoint">
+        <h3>模型产物与 Checkpoint</h3>
+        <p v-if="!canonical">报告未关联正式算法版本，暂无可读取的版本产物。</p>
+        <p v-else-if="traceBusy" role="status">正在读取版本产物。</p>
+        <p v-else-if="traceError" role="alert">版本产物读取失败。<el-button link @click="loadTrace">重试</el-button></p>
+        <template v-else-if="trace">
+          <ul v-if="trace.artifacts.items.length" class="report-artifacts">
+            <li v-for="artifact in trace.artifacts.items" :key="artifact.artifact_id">
+              <strong>{{artifact.file_name||artifact.artifact_id}}</strong>
+              <span>{{artifact.artifact_kind}}<template v-if="artifact.storage_status"> · {{artifact.storage_status}}</template></span>
+            </li>
+          </ul>
+          <p v-else>正式版本未登记产物。</p>
+          <p v-if="trace.artifacts.truncated">当前仅展示已读取的产物摘要。</p>
+          <router-link :to="{name:'algorithms',params:{projectId},query:{algorithm:canonical.algorithmId,version:canonical.versionId}}">查看正式版本与产物</router-link>
+        </template>
+        <div class="report-actions" v-if="selection?.jobId">
+          <span role="status">{{checkpointText}}</span>
+          <el-button :loading="reads.busy.checkpoint" @click="readCheckpoint">核验 Checkpoint</el-button>
+        </div>
+        <p v-if="reads.errors.checkpoint" role="alert">Checkpoint 读取失败：{{reads.errors.checkpoint}}</p>
+      </section>
       <section v-if="pane==='overview'" class="report-panel">
         <h3>冻结快照的样本分布</h3>
         <template v-if="report.fixed_zip_split">
@@ -318,6 +357,10 @@ watch(routeKey,()=>{void nextTick(()=>root.value?.scrollIntoView({block:'start'}
 </template>
 
 <style scoped>
+.report-artifacts{list-style:none;padding:0;margin:0 0 8px}
+.report-artifacts li{display:flex;justify-content:space-between;flex-wrap:wrap;gap:4px 12px;padding:7px 0;overflow-wrap:anywhere}
+.report-artifacts span{color:var(--workspace-muted)}
+
 .native-report{min-width:0}.report-heading{display:flex;justify-content:space-between;align-items:end;gap:12px;flex-wrap:wrap}.report-heading h2{margin:0 0 4px;font-size:21px}.report-heading p{color:var(--workspace-muted);overflow-wrap:anywhere}
 .report-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.report-actions :deep(.el-input){max-width:190px}.report-actions :deep(.el-button){margin-left:0}.report-tabs{margin:16px 0}
 .report-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:12px}.report-panel{min-width:0;background:var(--workspace-surface);border-radius:var(--workspace-radius);padding:16px;margin-bottom:12px}.report-grid .report-panel{margin:0}.report-panel h3{margin-top:0;font-size:16px}.report-panel .report-actions{margin-top:12px}

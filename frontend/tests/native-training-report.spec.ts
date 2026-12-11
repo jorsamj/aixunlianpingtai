@@ -2,7 +2,7 @@ import {uxSample} from './ux-sample-evidence';
 import {expect,test} from '@playwright/test';
 import {resolve} from 'node:path';
 
-test('native report preserves task origin, pages history, and reads frozen evaluation',async({page})=>{
+test('native report preserves task origin, pages history, and reads frozen evaluation',async({page},info)=>{
   const version='/api/v12/projects/p/algorithms/a/versions/v/evaluation';
   const digest='a'.repeat(64);
   const image=version+'/images/frame.png?expected_evaluation_id=e&expected_image_id=i&expected_sha256='+digest;
@@ -23,9 +23,11 @@ test('native report preserves task origin, pages history, and reads frozen evalu
     if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
     if(path==='/api/v12/projects/p/algorithms')return route.fulfill({json:{ok:true,project_id:'p',items:[{id:'a',name:'A'}],total:1,page:1,page_size:10}});
     if(path==='/api/v12/projects/p/algorithms/a')return route.fulfill({json:{ok:true,project_id:'p',algorithm_id:'a',
-      algorithm:{id:'a',name:'A'},version:{id:'v',algorithm_id:'a',training_job_id:'t',has_evaluation:true,metrics:{map50:.27}},artifacts:{items:[]},
+      algorithm:{id:'a',name:'A'},version:{id:'v',algorithm_id:'a',training_job_id:'t',has_evaluation:true,metrics:{map50:.27}},artifacts:{items:[{artifact_id:'art',artifact_kind:'MODEL',file_name:'best.pt',storage_status:'AVAILABLE'}],total:1,truncated:false},
       items:[{id:'previous',algorithm_id:'a',version_name:'历史版本'}],total:21,page:Number(url.searchParams.get('page')||1),page_size:20}});
     if(path==='/api/v62/projects/p/tasks')return route.fulfill({json:{ok:true,project_id:'p',items:[{task_id:'t',project_id:'p',report_job_id:'t',kind:'TRAINING',status:'FAILED'}],filter_options:{status:['FAILED']}}});
+    if(path.endsWith('/training-tasks/t/recovery'))return route.fulfill({json:{ok:true,recovery:{
+      task_id:'t',project_id:'p',task_status:'FAILED',available:true,checkpoint_available:true,recoverable:false}}});
     if(path.includes('/jobs/')&&path.endsWith('/report')){
       const offset=Number(url.searchParams.get('history_offset'));
       expect(url.searchParams.get('reader_view')).toBe('true');
@@ -57,6 +59,13 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   await page.getByRole('menuitem',{name:'训练报告',exact:true}).click();
   await expect(page.getByRole('heading',{name:'报告已记录'})).toBeVisible();
   await expect(page.getByRole('link',{name:'查看模型初始化回执'})).toHaveAttribute('href',/#\/projects\/p\/training\/tasks\?task=t$/);
+  const artifacts=page.getByRole('region',{name:'模型产物和 Checkpoint'});
+  await expect(artifacts.getByText('best.pt')).toBeVisible();
+  await expect(artifacts.getByText('尚未核验')).toBeVisible();
+  await artifacts.getByRole('button',{name:'核验 Checkpoint'}).click();
+  await expect(artifacts.getByText('服务端已记录可用 Checkpoint')).toBeVisible();
+  await page.setViewportSize({width:1440,height:900});
+  await page.screenshot({path:info.outputPath('vue-report-receipt-1440x900.png'),animations:'disabled'});
   await expect(page.getByRole('region',{name:'版本保存指标'})).toContainText('0.27');
   await page.getByRole('button',{name:'训练溯源',exact:true}).click();
   await expect(page.getByRole('heading',{name:'身份与来源'})).toBeVisible();

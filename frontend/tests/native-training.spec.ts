@@ -19,6 +19,7 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
  const unions=new Map<string,string>();
  const unionIds:string[]=[];
  const freezeIds:string[]=[];let summaries=0;const poolScopes:string[]=[];
+ let createdId='',submittedPriority:number|undefined;
  let posts=0,resolutionCalls=0;const paths:string[]=[];const revision={repository_revision:1,annotation_revision:1,usage_revision:1,negative_pool_revision:1,negative_confirmation_revision:1};
  await page.route('**/app/**',route=>{const name=new URL(route.request().url()).pathname.slice(5)||'index.html';return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'})});
  page.on('request',r=>paths.push(new URL(r.url()).pathname));
@@ -26,6 +27,11 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
   const r=route.request(),url=new URL(r.url()),path=url.pathname,data=r.postDataJSON?.();
   const asset={id:'a',name:'原生训练算法',algorithm_type:'yolo_ultralytics',source_type:'local',versions:[]};
   if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,provider,user:{username:'测试'}}});
+  if(path==='/api/projects/p/jobs')return route.fulfill({json:[]});
+  if(path.endsWith('/log'))return route.fulfill({body:'',contentType:'text/plain'});
+  if(path.endsWith('/recovery')||path.endsWith('/model-initialization')||path.endsWith('/report')||path.includes('/api/projects/p/jobs/'))return route.fulfill({status:404,json:{detail:'无历史记录'}});
+  if(createdId&&path==='/api/v62/projects/p/tasks/'+createdId)return route.fulfill({json:{ok:true,project_id:'p',task:{
+    project_id:'p',task_id:createdId,kind:'TRAINING',status:'QUEUED',queue_priority:submittedPriority,algorithm_name:'原生训练算法'}}});
   if(path==='/api/v62/projects/p/tasks')return route.fulfill({json:{ok:true,project_id:'p',items:[],next_cursor:null,filter_options:{}}});
   if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'}]});
   if(path.endsWith('/algorithms')){
@@ -154,6 +160,11 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
   if(path.endsWith('/train/start')){
    posts++;
    expect(data.advanced_label_config).toEqual(advancedOutputs?expectedOutputLabels:undefined);
+   if(overlay){
+    expect(data.queue_priority).toBe(37);
+    createdId=data.task_id;
+    submittedPriority=data.queue_priority;
+   }
    expect(data.epochs).toBe(250);expect(data.training_mode).toBe('full');expect(data.train_image_ids).toEqual(frozen?[]:mixed?['one','two','background']:['one','two']);if(frozen)expect(data.train_selection_ref).toBe('isolated-ref');expect(data.train_labels).toEqual(['smoke']);expect(data.validation_percent).toBe(20);expect(data.experiment_percent).toBe(20);expect(data.gpu_policy).toBe('exclusive');expect(data.expected_material_revision).toBe(1);return route.fulfill({json:{ok:true,task:{task_id:data.task_id,kind:'TRAINING',task_type:'TRAINING',status:'QUEUED',project_id:'p'}}});
   }
   if(path.endsWith('/transfer-plan')){
@@ -524,13 +535,21 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
   await creation.getByRole('button',{name:'下一步'}).click();
   await expect(creation.locator('[aria-current=step]')).toHaveText('2 训练方案');
   await expect(creation.getByRole('button',{name:/选择训练素材/})).toBeHidden();
+  const priority=creation.getByRole('spinbutton',{name:'队列优先级'});
+  await expect(priority).toHaveValue('50');
+  await priority.fill('37');
+  await priority.press('Tab');
+  await expect(priority).toHaveValue('37');
+  await page.screenshot({path:info.outputPath('vue-training-priority-1440x900.png'),animations:'disabled'});
   await page.screenshot({path:info.outputPath('vue-creation-plan-1440x900.png'),animations:'disabled'});
   await creation.getByRole('button',{name:'上一步'}).click();
   await expect(creation.getByText(/合并后 2 张/)).toBeVisible();
   await creation.getByRole('button',{name:'下一步'}).click();
   await creation.getByRole('button',{name:'下一步'}).click();
   await expect(creation.locator('[aria-current=step]')).toHaveText('3 确认创建');
-  await expect(creation.getByRole('complementary',{name:'训练摘要'})).toContainText('2 张');
+  const summary=creation.getByRole('complementary',{name:'训练摘要'});
+  await expect(summary).toContainText('2 张');
+  await expect(summary).toContainText(/队列优先级\s*37/);
   await page.setViewportSize({width:390,height:844});
   await page.screenshot({path:info.outputPath('vue-creation-confirm-390x844.png'),animations:'disabled'});
  }
@@ -540,7 +559,13 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
  await expect.poll(()=>posts).toBe(1);
  if(overlay){
   await expect(creation.getByRole('button',{name:'查看训练任务'})).toBeVisible();
+  await creation.getByRole('button',{name:'查看训练任务'}).click();
+  const detail=page.getByRole('dialog',{name:'任务详情'});
+  await expect(detail.locator('.task-identity code')).toHaveText(createdId);
+  await expect(detail.locator('.task-identity')).toContainText('队列优先级 37');
+  expect(posts).toBe(1);
   await page.keyboard.press('Escape');
+  await expect(detail).toBeHidden();
   await expect(creation).toBeHidden();
   await expect(page).toHaveURL(/training\/tasks\?query=/);
   await page.reload();

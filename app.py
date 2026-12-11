@@ -18116,6 +18116,7 @@ def _v53_fast_jobs_summary(project_id: str) -> List[Dict[str, Any]]:
             elif public["status"] == "PAUSED":
                 legacy_status = "paused"
             apply_training_task_truth(row, public, legacy_status=legacy_status)
+            row["canonical_queue_priority"] = task.priority
             row["updated_at"] = task.updated_at
             row.setdefault("created_at", task.created_at)
             indexed[task_id] = row

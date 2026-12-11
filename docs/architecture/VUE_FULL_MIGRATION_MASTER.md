@@ -5,12 +5,12 @@
 | 项目 | 当前证据 |
 |---|---|
 | 唯一开发分支 | `feature/external-algorithm-publishing` |
-| 起始 / 最近核验远端 SHA | 训练 P0 起始 `80ced0ba7d4987c915c847589c1ae00e92531a0a`，最近核验 `76c1eb40a148acd7333c315cecf9ae5e5d1ff992` |
+| 起始 / 最近核验远端 SHA | 训练 P0 起始 `80ced0ba7d4987c915c847589c1ae00e92531a0a`，最近核验 `0b4457a3321e991c87ecc45fad6cddc5b7967dd0` |
 | 稳定基线 | `main` at `6de2c129faa09738366dcd36f6ae0506225b3440`，VERSION `42.24.592`，PR #18 按启动指令保留 Draft 与现有目标 |
 | 已完成批次 / 在研 | VUE-SHELL-VISUAL 公共框架及代表性评测页完成隔离视觉验收。VUE-MASS-02-CLOSE 进行中，母模型评测、BM1688 恢复、扫描账号隔离、精确历史 Train 与高级标签已有实施证据 |
 | 最近 CI | `cceff697` 的 External Algorithm Publish Push、PR 均通过。导航 `fe198231` 首查前端 Push 排队、发布 PR 进行中。 [发布修复 Push](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48715813069) · [发布修复 PR](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48715823414) · [导航 Push](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48716676930) · [导航 PR](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48716683982) |
 | 业务与视觉阻断 | 独立 SPA 仍有 Legacy 兼容入口。公共框架已取得 Legacy/SPA 同条件基准，全站三端逐动作回执及验收仍待补 |
-| 下一批 | P0 原生列表状态分组、组合筛选、批量生命周期与核验已实现并通过定向替身测试。BATCH 05C 验证训练优先级和报告模型产物、Checkpoint 字段。 |
+| 下一批 | P0 原生列表状态分组、组合筛选、批量生命周期与核验已实现并通过定向替身测试。BATCH 05C 已追加优先级、产物和 Checkpoint 验收。下一步以准确 SHA 的 CI、受控 Worker 现场动作和 Checkpoint 核验补齐全量验收。 |
 | 已确认延期 | MLIR 单独续转。母模型评测正式 GT 写入、人工复核、生成指标报告和重试保持现行关闭，历史指标报告保留只读入口 |
 | 待裁决 | 正式默认入口切换、生产发布与现场验证单独授权 |
 
@@ -58,6 +58,13 @@
 Legacy 批量选择跨页保留；其暂停、继续和停止调用正式单项 Owner，只有删除有正式批量接口。Vue 批量操作逐项读取 v62 确认资格，再在原项目和操作者的会话台账记录原任务身份、状态及结果。每项只发一次，服务端目标状态单独回读，失败和待核验分别保留；刷新只核验原任务。沿用 v48 暂停/继续与原生 v62 停止、批量删除合同，保留「完整训练任务工作台」。该实现提供逐项回执，无跨任务原子事务；若需跨设备共享批次或服务端动作级幂等，需独立后端批次契约。
 
 独立 SPA、类型检查、59 项 Legacy Node 定向用例、4 项 Chrome 定向用例通过。隔离 Chrome 覆盖分组计数、跨页组合筛选、空态、失败保留、跨页选择、暂停部分成功、继续完全失败和成功、停止回执未知及刷新只查证。Legacy/Vue 使用同隔离后端和相同 HTTP 任务替身在 1440×900 与 390×844 核对，已查看手机列表与批量回执。证据包 `test-results/batch05b-evidence.zip`，SHA256 `45C68B02E8579C4FB68E8A1096BF4CF4DD208075CF8A6A461D9E81FAB41683BE`。05A 远端首查未返回 CI Run。
+### P0 训练任务 · BATCH 05C
+
+保留原任务草稿的默认优先级 50、范围 1–999 和正式创建 `queue_priority`，把输入移出折叠区并在确认摘要展示。仅扩展 v62 和 Legacy jobs 摘要的只读优先级投影，读取持久 TaskRecord，未改写排队、创建或调度。现有真实隔离后端的任务、报告和初始化回执 GET 均核对，Chrome 读取隔离登记任务的优先级 50。定向 pytest 将 TaskRecord 设为 37，核对 v62 列表、详情及摘要一致。HTTP 替身另验证从表单默认 50 改到 37、确认摘要、单次实际 POST Payload 和用原 Task ID 回读。隔离环境未执行真实训练。
+
+报告保留概况、Precision、Recall、mAP50、mAP50-95、最佳 Epoch、曲线、角色分布和版本溯源。Val、独立 Test、已存版本指标和已读取曲线观测分开；零值保留，缺失显示未提供。补齐正式版本登记产物摘要和按需 Checkpoint 只读取证，异常样本仍进入原独立评测 Owner。详情明确分开任务提交配置和已记录执行信息。原报告、产物和任务身份的回退入口保留。
+
+本地验证包括类型检查、独立 SPA 构建、5 项定向 Chrome、详情最终版复跑、1 项定向 pytest 及 Node 24 的 8 项生命周期与日志用例。证据包 `test-results/batch05c-evidence.zip`，SHA256 `C3A5BEB274F605FD8A2EB129ACB0ACC86764467EB71AA92AC3215ABE06BCC597`，含 05A 空态、Legacy/Vue 同条件优先级对照、Vue 替身优先级回执及真实隔离报告/初始化回执截图。主模型已查看。05A `832003bf8491119ed503135dec0483b8a597ee71` 与 05B `0b4457a3321e991c87ecc45fad6cddc5b7967dd0` 已推送，首查均未返回 Run。现场 Worker 执行、Checkpoint 恢复、跨角色权限与真实超时场景仍待核验。
 ### VUE-UX-DESIGN-03 · CI 基线修复
 
 开工核对本地、远端均为 `bc819fcfe58382105c4aa6f9ca65630067d8065f`，工作区干净。基线 Push 和 PR 均已完成且失败。PR 的 Chrome 日志确认芯片原生选择器重绘后为不可见，原 Run 未上传 Trace 与截图，附件仅保留在 GitHub Runner。已在隔离环境取得同流程修复前 Trace，并核对修复后可见控件、截图和 Trace。平台对接父壳保持同项目中的厂商面板，由发布模块保留开合状态。保存、失败、恢复与平台重绘均复用原接口和映射回执。测试操作带名称的可见原生选择器，保留三次写入尝试、草稿、版本与既有远端映射断言。原五项 Chrome 测试与 51 项相关 Node 测试通过。PR 工作流改用测试输出路径并保留截图和 Trace，以供新 Run 取证。 [基线 PR Job](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48713112660/job/149741021152)
