@@ -5,14 +5,26 @@
 | 项目 | 当前证据 |
 |---|---|
 | 唯一开发分支 | `feature/external-algorithm-publishing` |
-| 起始 / 最近核验远端 SHA | 本轮审计基线 `49ef1718f51e00e07010fad14705d28c468b2dde`；本次台账更新前核验远端 ANNOTATION-07C `d29b25b460f760527343a9b97d5e07f361872e00` |
+| 起始 / 最近核验远端 SHA | VUE-MIGRATION-08 起始及 fetch 核验 `a93a18a93038f22e42b76ed0b29836686c7ef81b`，本轮实施提交见文末。 |
 | 稳定基线 | `main` at `6de2c129faa09738366dcd36f6ae0506225b3440`，VERSION `42.24.592`，PR #18 按启动指令保留 Draft 与现有目标 |
-| 已完成批次 / 在研 | 05G、ASSET-07A、ASSET-07B、ANNOTATION-07C 各有定向实现，专项仍 PARTIAL |
-| 最近 CI | 基线 49ef1718 的 Push 2/2、PR 22/22 成功；四批首次精确 SHA 检查见本文件末尾，均为 CI_PENDING。 |
+| 已完成批次 / 在研 | 05H、ASSET-08A、ASSET-08B、ANNOTATION-08C、UX-08D 已做定向整改，专项仍 PARTIAL。 |
+| 最近 CI | 基线 a93a18a9 的 PR 22/22 成功，Push frontend Job 失败。ZIP 单 Owner 测试仍匹配旧源码形态，修复后本地 5/5。 |
 | 业务与视觉阻断 | 受控 Worker、真实 Checkpoint FIELD_PENDING。素材冻结及 GT 写后读回、完整导入和标注链路、Legacy/Embedded 等价仍待取证。 |
 | 下一批 | 优先素材冻结与正式写后读回、ZIP 原生确认弹窗、真实小样导入、人工标注与 AI 正式 GT 回读。 |
 | 已确认延期 | MLIR 单独续转。母模型评测正式 GT 写入、人工复核、生成指标报告和重试保持现行关闭，历史指标报告保留只读入口 |
 | 待裁决 | 正式默认入口切换、生产发布与现场验证单独授权 |
+
+### VUE-MIGRATION-08 · G06–G12 当前增量
+
+| 域 | 本轮证据 | 状态和余项 |
+|---|---|---|
+| G06 素材库 | 同一隔离项目 Legacy、Embedded、Vue 的 Chrome 双视口；修复 Embedded 筛选图标尺寸。 | PARTIAL。显式选材的过期修订与跨端批量治理待补。 |
+| G07 负样本池 | 公共成员选择仅在匹配账号、项目、筛选及素材、GT、池三种修订时恢复。原回执与后端合同定向验证。 | PARTIAL。素材目录入池选择、实际页面增删改逐成员读回、2 万规模与算法池未完成。 |
+| G08 图片、ZIP | 最近 50 条镜像有范围说明与完整工作台入口；ZIP 定向及后端小样文件提取通过。 | PARTIAL。标签与用途沿用原弹层，原生替换和图像至 ZIP 端到端未完成。 |
+| G09 视频切帧 | 后端验证同原请求与上传身份复用。 | PARTIAL。本轮未验证 Chrome 真实切帧、拒绝及恢复。 |
+| G10 人工标注 | 正式提交前必须成功保存待核记录，Chrome 覆盖存储失败无 POST、原保存回执待核和恢复。 | PARTIAL。Chrome 使用 HTTP 替身，实际正式 GT/CAS 回读仍待验证。 |
+| G11 AI 创建 | 本轮未改写 AI 创建流程。 | FIELD_PENDING。现场模型与 Worker 暂缺；隔离流程亦待验。 |
+| G12 AI 审核与清洗 | 隔离 API 验证草稿冲突、冻结 Revision 过期、选中候选确认后正式 GT。 | PARTIAL。AI 全链路、清洗和真实 Element Plus 弹层键盘组合待验。 |
 
 ### P0 训练任务交互回归 · BATCH 01/02
 
@@ -635,3 +647,13 @@ Chrome 最终定向 4 项通过，类型检查通过。1440×900 与 390×844 �
 | ANNOTATION-07C | `d29b25b460f760527343a9b97d5e07f361872e00` | [排队](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48756952301) | 1 运行、21 排队 |
 
 05G 补核正式恢复响应字段。仅在请求标记和动作均匹配时展示已受理；同任务的 HTTP 200 缺少受理凭证时保持原任务待核。类型检查、离线构建及真实 Chrome 的三项 HTTP 替身回归通过，覆盖合法受理、503 和 200 缺少受理凭证。补交提交的精确 CI 结果待核。
+
+## VUE-MIGRATION-08 · 2026-12-11
+
+- **05H** `c37b40e7acb82a2043cbc5f65a6c470b585a6ed6` 及其后置证据保护提交。v48 `runTrainingLifecycleAction` 按暂停、继续、插队各自的任务记录字段判断回执。详情内显示反馈，单条未知回执不会仅因列表状态变化就清除。Chrome 使用 HTTP 替身覆盖 200、202、409、503、断网、错配、回执缺字段与刷新。恢复接口的 `completion_handshake` 来自 `failure.json` 失败描述；现有投影没有绑定原受理 attempt 的成功凭证，继续保留锁、查询原任务并标注终态待核。真实 Worker 和 Checkpoint FIELD_PENDING。
+- **ASSET-08A** `344f31b45cac58fe7ce1fa1d08610e2c92e7d4aa`。选择只在读取公共成员的项目、主体、筛选以及素材、标注、池修订匹配后恢复；缺少修订不持久化。Chrome 验证刷新恢复、池修订变化、跨域和原 operation ID 恢复。现有负样本和素材并发定向后端测试通过。素材目录入池选择、浏览器真实增删改成员核验及 SEL 大规模验证继续 PARTIAL。
+- **ASSET-08B** `1fb4187e7666d58e53fa27b78fec74bb3d1edfd1`。v19 任务历史未提供服务端分页参数，页面明确近 50 条镜像范围，由原 Runtime 保持联网所有权。单 Owner 定向测试 5/5，Chrome 2 项通过。后端小样验证 ZIP 所选文件提取、确认空标注语义和视频上传任务幂等；原生标签及用途弹层、浏览器真实导入依旧 PARTIAL。
+- **ANNOTATION-08C** `92445e2fb9812b03a67c8062ee173033687be6a9`。无法保存请求日志时阻断正式写入。Chrome 验证失败期间无 POST，恢复后仍只发送一次，保留原 CAS 路径。隔离 API 验证 AI 草稿冲突、冻结过期与人工确认后的选中目标正式 GT。人工 GT 的真实浏览器验收、AI 创建和清洗闭环仍为 PARTIAL。
+- **UX-08D**。同一隔离项目、账号、DPR 1、合成素材，Chrome 手工查看 Legacy、Embedded、Vue 两视口。Embedded 筛选图标由裸 SVG 固定在文字尺寸，两种视口复拍通过，无整页横向溢出。Embedded 的统计提示仍显示只读入口限制。其余工作台三端对照待补。证据 `test-results/vue-migration08-visual-evidence.zip`，SHA256 `0934C51BEEA9CC3496D6FDC8FB8E2788E720C3CA714C9559D973AB0C2C71E054`。
+
+本地类型检查和离线构建通过。窄范围 Node 定向 8 项、后端 pytest 28 项通过。基线 a93a18a9 的前端 Push Job 有 1/1912 单测失败，阻止构建，随后 Artifact 报告缺文件。修复刷新源码断言并保留单 Runtime 验证。最终 SHA 以 GitHub 首查为准。
