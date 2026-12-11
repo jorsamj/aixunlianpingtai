@@ -302,7 +302,7 @@ onBeforeUnmount(()=>{
      <span>第 {{jobsPage}} / {{jobsPageCount}} 页 · 已加载 {{jobs.length}} 条</span>
      <el-button size="small" :disabled="jobsPage>=jobsPageCount" @click="jobsPage++">下一页</el-button>
    </div>
-   <p v-if="jobs.length===MAX_JOBS" class="zip-note">此处最多显示 {{MAX_JOBS}} 条任务。<a :href="legacy">前往完整 ZIP 工作台核查其他记录</a></p>
+   <p class="zip-note">此处显示当前已读取的最近记录，最多 {{MAX_JOBS}} 条。<a :href="legacy">在完整 ZIP 工作台核查历史</a></p>
   </section>
   <div ref="modalRoot" id="native-zip-modal-root"></div>
  </section>

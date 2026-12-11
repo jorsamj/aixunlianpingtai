@@ -23,8 +23,9 @@ test('native ZIP mirror reads the single owner snapshot and explicit reconcile o
   assert.match(page,/const snapshot=runtime\?\.snapshot\?\.\(\);/);
   assert.match(page,/jobs\.value=Array\.isArray\(snapshot\?\.jobs\)\?snapshot\.jobs\.slice\(0,MAX_JOBS\):\[\];/);
   assert.match(page,/async function loadJobs\(reason='native-page-refresh'\)/);
-  assert.match(page,/await runtime\?\.reconcile\?\.\(reason\)/);
-  assert.match(page,/finally\{syncJobs\(\)\}/);
+  assert.match(page,/if\(!alive\(\)\|\|!runtime\|\|jobsRefreshing\.value\)return;/);
+  assert.match(page,/await runtime\.reconcile\?\.\(reason\)/);
+  assert.match(page,/finally\{jobsRefreshing\.value=false;syncJobs\(\)\}/);
   // A successful upload must not trigger an extra list read from the page.
   assert.match(page,/if\(event\.type==='success'\)syncJobs\(\)/);
   assert.equal((page.match(/loadJobs\(/g)||[]).length,4,'definition, mount bootstrap, legacy shim and manual refresh only');
