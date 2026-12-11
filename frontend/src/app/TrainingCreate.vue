@@ -229,7 +229,11 @@ const benchmark=ref<any>(null),backgroundConfirmed=ref(false),negativePreview=re
 const historicalScopeBlocked=computed(()=>draft.history_policy!=='include_history'&&
   Boolean(positive.value.reference||negative.value.reference||test.value.reference||draft.trainSelectionRef));
 watch(()=>JSON.stringify(fixedScope.value),()=>{fixedPreview.value=null;fixedSignature.value='';finalConfirm.value=false});
-function chooseTarget(){engineKey.value=target.value?.algorithms?.[0]?.key||'';draft.config.model=engine.value?.base_model||'';if(draft.config.imgsz==null)draft.config.imgsz=engine.value?.default_imgsz||640;}
+function chooseTarget(){
+  engineKey.value=target.value?.algorithms?.[0]?.key||'';
+  draft.config.model=baseMode.value==='mother'?motherOptions.value[0]?.value||'':engine.value?.base_model||'';
+  if(draft.config.imgsz==null)draft.config.imgsz=engine.value?.default_imgsz||640;
+}
 type SelectionContext = {
   identity: typeof identity.value;
   revision: trainingApi.TrainingRevision;
@@ -451,7 +455,50 @@ void load();
 <div class="training-main">
 <section aria-label="模型与训练资源"><h2><el-icon><Cpu /></el-icon>模型与训练资源</h2>
   <div v-if="baseMode==='authoritative'" class="base-card" aria-label="自动继承训练基座"><div class="base-card-head"><strong>自动继承训练基座</strong><span>自动继承，无需选择模型文件</span></div><dl class="base-facts"><div><dt>训练算法</dt><dd>{{asset?.name||algorithmId}}</dd></div><div><dt>算法来源</dt><dd>{{externalAlgorithm?'新畅联':'本平台'}}</dd></div><div><dt>正式继承版本</dt><dd>{{inheritedBaseFacts.versionLabel}}</dd></div><div><dt>模型文件</dt><dd class="mono">{{inheritedBaseFacts.modelFile}}</dd></div><div><dt>{{externalAlgorithm?'PT 下载及校验状态':'模型产物状态'}}</dt><dd>{{inheritedBaseFacts.status}}</dd></div><div><dt>模型框架</dt><dd>{{inheritedBaseFacts.framework}} · {{inheritedBaseFacts.task}}</dd></div><div><dt>继承标签</dt><dd>{{inheritedBaseFacts.classCount}} 类<template v-if="inheritedBaseFacts.labels.length"> · {{inheritedBaseFacts.labels.slice(0,8).join('、')}}{{inheritedBaseFacts.labels.length>8?'…':''}}</template></dd></div></dl><el-collapse class="base-technical"><el-collapse-item title="技术详情" name="base-technical"><dl class="base-facts"><div><dt>版本 ID</dt><dd class="mono">{{inheritedBaseFacts.versionId}}</dd></div><div v-if="inheritedBaseFacts.externalVersionNo"><dt>业务版本号</dt><dd>{{inheritedBaseFacts.externalVersionNo}}</dd></div><div v-if="inheritedBaseFacts.productId"><dt>外部产品 ID</dt><dd class="mono">{{inheritedBaseFacts.productId}}</dd></div><div v-if="inheritedBaseFacts.weightId"><dt>权重 ID</dt><dd class="mono">{{inheritedBaseFacts.weightId}}</dd></div><div v-if="inheritedBaseFacts.sha"><dt>SHA256</dt><dd class="mono">{{inheritedBaseFacts.sha}}</dd></div></dl><a :href="inheritedBaseFacts.libraryHref">在算法库查看该版本</a></el-collapse-item></el-collapse></div>
-  <div class="form-grid" :class="{'inherited-resource-grid':baseMode==='authoritative'}"><el-form-item label="训练资源"><el-select v-model="targetId" @change="chooseTarget"><el-option v-for="row in targets" :key="row.id" :value="row.id" :label="row.name||row.id" :disabled="row.status!=='ready'"/></el-select><p v-if="!targets.some(row=>row.status==='ready')">当前没有通过可用性核验的训练资源<template v-if="targets.some(row=>row.type==='local'&&row.environment_status&&row.environment_status!=='AVAILABLE')">，请检查本机训练环境</template>。</p></el-form-item><el-form-item label="算法引擎"><el-select v-model="engineKey" :disabled="base.hasPrevious"><el-option v-for="row in target?.algorithms||[]" :key="row.key" :value="row.key" :label="row.name||row.key"/></el-select></el-form-item><template v-if="baseMode==='mother'"><el-form-item label="母模型"><el-select v-model="draft.config.model" filterable placeholder="选择公共母模型"><el-option v-for="row in motherOptions" :key="row.value" :value="row.value" :label="(row.name||row.value)+' · '+motherSourceLabel(row)"><div class="mother-model-option"><strong>{{row.name||row.value}}</strong><span>{{motherSourceLabel(row)}} · 已取得公共使用资格</span></div></el-option></el-select><p class="base-hint">仅展示取得公共使用资格的母模型（本地检测 / 用户上传）。新畅联 PT 与其他算法专属 PT 不会出现在这里。</p><p v-if="!motherOptions.length" class="base-warning">暂无可用的公共母模型，请先在训练环境登记并完成安全校验与来源核对。</p></el-form-item></template><el-form-item label="训练模式"><el-select v-model="draft.trainingMode" @change="changeMode"><el-option value="quick" label="快速"/><el-option value="full" label="完整"/><el-option value="complex" label="复杂"/><el-option value="custom" label="自定义"/></el-select></el-form-item><el-form-item label="设备"><el-select v-model="draft.resource.device"><el-option value="auto" label="自动"/><el-option v-for="row in devices" :key="row.id" :value="row.id" :label="row.label" :disabled="row.available===false"/></el-select></el-form-item></div></section><section><h2><el-icon><Files /></el-icon>Train / Val / Test</h2><div class="split-fields"><el-form-item label="划分模式"><el-select v-model="draft.splitMode"><el-option value="random_test_from_training_pool" label="训练池随机 Test"/><el-option value="independent_test_set" label="独立 Test"/><el-option value="fixed_zip_train_val_test" label="按 ZIP 来源固定划分"/></el-select></el-form-item></div><template v-if="draft.splitMode==='fixed_zip_train_val_test'"><p>选择已归集的 ZIP 来源；未指定用途素材不会参与训练。</p><el-checkbox-group v-model="draft.zipSourceJobIds"><div v-for="source in fixedSources" :key="source.job_id"><el-checkbox :value="source.job_id">{{source.job_id}} · {{source.image_count}} 张</el-checkbox></div></el-checkbox-group><el-button v-if="fixedNext!==null" @click="loadFixedSources">加载更多来源</el-button><h3>正式 GT 标签</h3><el-checkbox-group v-model="draft.newLabelCodes"><el-checkbox v-for="code in projectLabels" :key="code" :value="code">{{code}}</el-checkbox></el-checkbox-group><el-checkbox v-model="backgroundConfirmed">我确认审核本次训练范围内全部背景素材</el-checkbox><el-button @click="previewFixed" :disabled="!draft.zipSourceJobIds.length">预览固定划分</el-button><div v-if="fixedPreview" aria-label="固定划分核验结果"><el-table :data="fixedRoleRows"><el-table-column prop="role" label="角色"/><el-table-column prop="total" label="素材"/><el-table-column prop="positive" label="正样本"/><el-table-column prop="negative" label="已确认负样本"/><el-table-column prop="pending" label="待确认"/><el-table-column prop="ineligible" label="资格不足"/></el-table><p>未指定 {{fixedPreview.unassigned}} 张 · 问题 {{fixedPreview.issue_count}} · 冲突 {{fixedPreview.conflict_count}}</p><ul v-if="fixedPreview.problems?.length"><li v-for="(problem,index) in fixedPreview.problems" :key="index">{{problem}}</li></ul></div></template><template v-else><el-button @click="picker='train'">选择训练素材 · 正样本组 {{positive.count}} 张</el-button><TrainingHistoricalMaterials v-if="draft.baseVersionId" :project-id="projectId" :algorithm-id="algorithmId"
+  <div class="form-grid" :class="{'inherited-resource-grid':baseMode==='authoritative'}">
+   <el-form-item label="训练资源">
+    <el-select v-model="targetId" @change="chooseTarget">
+     <el-option v-for="row in targets" :key="row.id" :value="row.id" :label="row.name||row.id" :disabled="row.status!=='ready'"/>
+    </el-select>
+   </el-form-item>
+   <el-form-item label="算法引擎">
+    <el-select v-model="engineKey" :disabled="base.hasPrevious">
+     <el-option v-for="row in target?.algorithms||[]" :key="row.key" :value="row.key" :label="row.name||row.key"/>
+    </el-select>
+   </el-form-item>
+   <el-form-item v-if="baseMode==='mother'" label="母模型">
+    <el-select v-model="draft.config.model" filterable placeholder="选择公共母模型">
+     <el-option v-for="row in motherOptions" :key="row.value" :value="row.value" :label="(row.name||row.value)+' · '+motherSourceLabel(row)">
+      <div class="mother-model-option"><strong>{{row.name||row.value}}</strong><span>{{motherSourceLabel(row)}} · 已取得公共使用资格</span></div>
+     </el-option>
+    </el-select>
+   </el-form-item>
+   <el-form-item label="训练模式">
+    <el-select v-model="draft.trainingMode" @change="changeMode">
+     <el-option value="quick" label="快速"/><el-option value="full" label="完整"/>
+     <el-option value="complex" label="复杂"/><el-option value="custom" label="自定义"/>
+    </el-select>
+   </el-form-item>
+   <el-form-item label="设备">
+    <el-select v-model="draft.resource.device">
+     <el-option value="auto" label="自动"/>
+     <el-option v-for="row in devices" :key="row.id" :value="row.id" :label="row.label" :disabled="row.available===false"/>
+    </el-select>
+   </el-form-item>
+  </div>
+  <div class="training-resource-notes">
+   <p v-if="!targets.some(row=>row.status==='ready')" class="base-warning">
+    当前没有通过可用性核验的训练资源<template v-if="targets.some(row=>row.type==='local'&&row.environment_status&&row.environment_status!=='AVAILABLE')">，请检查本机训练环境</template>。
+   </p>
+   <template v-if="baseMode==='mother'">
+    <p v-if="!motherOptions.length" class="base-warning">暂无可用的公共母模型，请先在训练环境登记并完成安全校验与来源核对。</p>
+    <details class="base-hint"><summary>母模型资格说明</summary>
+     <p>仅展示取得公共使用资格的母模型（本地检测 / 用户上传）。新畅联 PT 与其他算法专属 PT 不会出现在这里。</p>
+    </details>
+   </template>
+  </div>
+</section>
+<section><h2><el-icon><Files /></el-icon>Train / Val / Test</h2><div class="split-fields"><el-form-item label="划分模式"><el-select v-model="draft.splitMode"><el-option value="random_test_from_training_pool" label="训练池随机 Test"/><el-option value="independent_test_set" label="独立 Test"/><el-option value="fixed_zip_train_val_test" label="按 ZIP 来源固定划分"/></el-select></el-form-item></div><template v-if="draft.splitMode==='fixed_zip_train_val_test'"><p>选择已归集的 ZIP 来源；未指定用途素材不会参与训练。</p><el-checkbox-group v-model="draft.zipSourceJobIds"><div v-for="source in fixedSources" :key="source.job_id"><el-checkbox :value="source.job_id">{{source.job_id}} · {{source.image_count}} 张</el-checkbox></div></el-checkbox-group><el-button v-if="fixedNext!==null" @click="loadFixedSources">加载更多来源</el-button><h3>正式 GT 标签</h3><el-checkbox-group v-model="draft.newLabelCodes"><el-checkbox v-for="code in projectLabels" :key="code" :value="code">{{code}}</el-checkbox></el-checkbox-group><el-checkbox v-model="backgroundConfirmed">我确认审核本次训练范围内全部背景素材</el-checkbox><el-button @click="previewFixed" :disabled="!draft.zipSourceJobIds.length">预览固定划分</el-button><div v-if="fixedPreview" aria-label="固定划分核验结果"><el-table :data="fixedRoleRows"><el-table-column prop="role" label="角色"/><el-table-column prop="total" label="素材"/><el-table-column prop="positive" label="正样本"/><el-table-column prop="negative" label="已确认负样本"/><el-table-column prop="pending" label="待确认"/><el-table-column prop="ineligible" label="资格不足"/></el-table><p>未指定 {{fixedPreview.unassigned}} 张 · 问题 {{fixedPreview.issue_count}} · 冲突 {{fixedPreview.conflict_count}}</p><ul v-if="fixedPreview.problems?.length"><li v-for="(problem,index) in fixedPreview.problems" :key="index">{{problem}}</li></ul></div></template><template v-else><el-button @click="picker='train'">选择训练素材 · 正样本组 {{positive.count}} 张</el-button><TrainingHistoricalMaterials v-if="draft.baseVersionId" :project-id="projectId" :algorithm-id="algorithmId"
     :version-id="draft.baseVersionId" :new-labels="draft.newLabelCodes" :disabled="busy||historicalScopeBlocked||stage==='unknown'||stage==='created'"
     :apply-selection="applyHistoricalTrain" />
   <el-button @click="picker='negative'">从公共池添加负样本 · {{negative.count}} 张</el-button><p>合并后 {{train.count}} 张（去重）；正式角色以当前目标标签核验为准。</p>
@@ -510,7 +557,7 @@ void load();
 .identity-caption { color:var(--workspace-muted);font-size:12px;font-weight:600; }
 .training-layout { display:grid;grid-template-columns:minmax(0,1fr) clamp(220px,23%,290px);gap:16px;align-items:start;margin-top:12px; }
 .training-main, .training-summary { min-width:0; }
-.training-summary { position:sticky;top:16px;background:var(--workspace-surface);border:1px solid var(--workspace-line);border-radius:var(--workspace-radius);padding:16px; }
+.training-summary { position:sticky;top:calc(var(--ui-shell-header) + var(--ui-space-3));background:var(--workspace-surface);border:1px solid var(--workspace-line);border-radius:var(--workspace-radius);padding:16px; }
 .training-summary dl { margin:0; }
 .training-summary dl div { display:grid;gap:4px;padding:10px 0;border-top:1px solid var(--workspace-line); }
 .training-summary dt { color:var(--workspace-muted);font-size:12px; }
@@ -532,8 +579,13 @@ void load();
 .base-facts dt { font-size:12px;color:var(--workspace-muted); }
 .base-facts dd { margin:2px 0 0;font-size:13px;overflow-wrap:anywhere; }
 .base-facts .mono { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px; }
-.base-hint { margin:6px 0 0;font-size:12px;color:var(--workspace-muted); }
-.base-warning { margin:6px 0 0;font-size:12px;color:var(--el-color-warning-dark-2); }
+.training-resource-notes { display:grid;gap:var(--ui-space-1); }
+.base-hint { margin:0;font-size:12px;color:var(--workspace-muted); }
+.base-hint p { margin:6px 0 0; }
+.training-resource-notes .base-warning {
+  margin:0;padding:6px 9px;border-radius:var(--ui-radius-control);
+  background:var(--el-color-warning-light-9);color:var(--ui-warning);font-size:12px;
+}
 .base-block-code, .base-block-solution { margin:4px 0 0;font-size:12px;color:var(--workspace-muted);overflow-wrap:anywhere; }
 .base-technical { margin-top:8px; }
 .env-upload { display:flex;flex-direction:column;align-items:flex-start;gap:6px;margin-top:8px;font-size:12px;cursor:pointer; }
@@ -581,6 +633,12 @@ void load();
 .training-main > section:first-child .inherited-resource-grid { grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr)); }
 .training-main :deep(.el-form-item) { margin-bottom:14px; }
 .training-main :deep(.el-form-item__label) { line-height:1.4; padding-bottom:5px; }
+.training-main :deep(.el-checkbox) {
+  align-items:flex-start;max-inline-size:100%;block-size:auto;min-block-size:var(--ui-control-height);
+  padding-block:5px;white-space:normal;line-height:1.5;
+}
+.training-main :deep(.el-checkbox__input) { flex:none;margin-block-start:.2em; }
+.training-main :deep(.el-checkbox__label) { min-inline-size:0;white-space:normal;overflow-wrap:anywhere; }
 .training-summary { padding:14px; }
 .training-summary dl div { padding:7px 0; gap:3px; }
 .training-summary dd { line-height:1.4; }

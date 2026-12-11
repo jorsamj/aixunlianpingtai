@@ -922,7 +922,10 @@ test('native training: external algorithm without versions uses the same public 
  const mother=page.locator('.el-form-item').filter({hasText:'母模型'});
  await expect(mother).toBeVisible();
  await expect(mother.locator('.el-select')).toBeVisible();
- await expect(mother).toContainText('仅展示取得公共使用资格的母模型');
+ await expect(mother.getByText(/公共母模型 · 用户上传/)).toBeVisible();
+ await expect(page.getByRole('complementary',{name:'训练摘要'})).toContainText('asset:pt_public');
+ await page.locator('summary').filter({hasText:'母模型资格说明'}).click();
+ await expect(page.getByText(/仅展示取得公共使用资格的母模型/)).toBeVisible();
  await expect(page.locator('.base-card[aria-label="该算法专属 PT"]')).toHaveCount(0);
  await expect(page.getByText('只能使用本算法专属 PT')).toHaveCount(0);
  await expect(page.getByText('不会使用公共母模型池')).toHaveCount(0);

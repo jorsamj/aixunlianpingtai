@@ -360,22 +360,24 @@ loadAll();
   </el-tab-pane>
 
   <el-tab-pane label="母模型资产" name="assets" lazy>
-  <section class="env-card" aria-label="母模型资产">
+  <section class="env-card asset-catalog" aria-label="母模型资产">
    <header class="env-card-head">
     <h3>母模型资产</h3>
     <div class="env-actions">
-     <el-input v-model="assetQuery" class="env-search" clearable aria-label="搜索母模型" placeholder="搜索名称、资产 ID 或 SHA256"/>
      <el-button :loading="reads.busy.assets" @click="loadAssets">刷新母模型资产</el-button>
      <el-button type="primary" :loading="uploading" @click="uploadInput?.click()">上传 .pt 母模型</el-button>
      <input ref="uploadInput" hidden type="file" accept=".pt" :disabled="uploading" @change="uploadAsset">
     </div>
    </header>
-   <p class="env-note">平台资产按来源区分公共与算法专属。上传支持 1 KiB 至 1 GiB 的 .pt 文件。</p>
-   <p v-if="assets?.verification_environment?.status" class="env-note">
-    {{assets.verification_environment.status==='CONFIGURED'?'隔离校验环境已配置':verificationReasonText(assets.verification_environment.code||assets.verification_environment.status)}}
-   </p>
+   <div class="asset-catalog-controls">
+    <el-input v-model="assetQuery" class="env-search" clearable aria-label="搜索母模型" placeholder="搜索名称、资产 ID 或 SHA256"/>
+    <span v-if="assetsLoaded" class="asset-match-count" role="status">{{assetQuery?'匹配':'清单'}} {{filteredAssets.length}} 项</span>
+    <span v-if="assets?.verification_environment?.status" class="asset-environment">
+     {{assets.verification_environment.status==='CONFIGURED'?'隔离校验环境已配置':verificationReasonText(assets.verification_environment.code||assets.verification_environment.status)}}
+    </span>
+   </div>
    <el-alert v-if="reads.errors.assets" :title="reads.errors.assets" type="error" :closable="false"/>
-   <el-table v-loading="reads.busy.assets" :data="filteredAssets" row-key="asset_id" size="small" :empty-text="assetsLoaded?(assetQuery?'没有匹配的母模型':'暂无已登记母模型'):'尚未读取母模型资产'">
+   <el-table v-loading="reads.busy.assets&&!assetsLoaded" :data="filteredAssets" row-key="asset_id" size="small" :empty-text="assetsLoaded?(assetQuery?'没有匹配的母模型':'暂无已登记母模型'):'尚未读取母模型资产'">
     <el-table-column label="母模型" min-width="220">
      <template #default="{row}">
       <el-button link type="primary" class="asset-link" :disabled="!row.asset_id" @click="openAsset(row)">{{assetName(row)}}</el-button>
@@ -400,6 +402,7 @@ loadAll();
      <template #default="{row}"><el-button link :loading="verifying===row.asset_id" :disabled="!row.asset_id||!!verifying||row.validation_status==='CHECKING'" @click="verifyAsset(row)">安全校验</el-button></template>
     </el-table-column>
    </el-table>
+   <p class="env-note asset-catalog-note">资产分为公共与算法专属。支持上传 1 KiB 至 1 GiB 的 .pt 文件。</p>
   </section>
   </el-tab-pane>
 
@@ -453,10 +456,10 @@ loadAll();
              :show-close="!qualifying" :close-on-click-modal="!qualifying" :close-on-press-escape="!qualifying" destroy-on-close>
    <div v-if="selectedAsset" class="asset-detail">
     <header class="asset-detail-head">
-     <div><h3>{{assetName(selectedAsset)}}</h3><code>{{selectedAsset.asset_id}}</code></div>
-     <div class="env-actions">
-      <el-tag :type="validationState(selectedAsset.validation_status).tone" effect="plain">{{validationState(selectedAsset.validation_status).label}}</el-tag>
-      <el-tag :type="publicState(selectedAsset).tone" effect="plain">{{publicState(selectedAsset).label}}</el-tag>
+     <div class="asset-detail-identity"><h3>{{assetName(selectedAsset)}}</h3><code>{{selectedAsset.asset_id}}</code></div>
+     <div class="asset-eligibility">
+      <div><small>安全校验</small><el-tag :type="validationState(selectedAsset.validation_status).tone" effect="plain">{{validationState(selectedAsset.validation_status).label}}</el-tag></div>
+      <div><small>公共资格</small><el-tag :type="publicState(selectedAsset).tone" effect="plain">{{publicState(selectedAsset).label}}</el-tag></div>
      </div>
     </header>
     <dl class="env-facts">
@@ -567,8 +570,23 @@ loadAll();
 .env-card small{font-size:var(--ui-font-small);line-height:var(--ui-leading)}
 .asset-link{max-width:100%;height:auto;min-height:24px;white-space:normal;text-align:left;font-weight:var(--ui-weight-heading)}
 .asset-link :deep(span){overflow-wrap:anywhere}
-.asset-detail{max-height:calc(100dvh - 165px);overflow-y:auto;overscroll-behavior:contain;display:grid;gap:var(--ui-space-3);min-width:0}
+.asset-catalog-controls {
+  display:flex;align-items:center;flex-wrap:wrap;gap:var(--ui-space-2) var(--ui-space-3);
+  margin:var(--ui-space-3) 0;padding:var(--ui-space-2);
+  border:1px solid var(--ui-border);border-radius:var(--ui-radius-control);background:var(--ui-bg);
+}
+.asset-catalog-controls .env-search{width:min(100%,360px);}
+.asset-match-count,.asset-environment{color:var(--ui-text-secondary);font-size:var(--ui-font-small);}
+.asset-match-count{font-variant-numeric:tabular-nums;}
+.asset-environment{margin-inline-start:auto;overflow-wrap:anywhere;}
+.asset-catalog .asset-catalog-note{margin:var(--ui-space-2) 0 0;}
+.asset-detail{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--ui-space-3);min-width:0}
+.asset-detail>*{min-width:0}
 .asset-detail-head{display:flex;align-items:start;justify-content:space-between;flex-wrap:wrap;gap:var(--ui-space-2)}
+.asset-detail-identity{flex:1 1 16rem;min-width:0;overflow-wrap:anywhere;}
+.asset-eligibility{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--ui-space-2);}
+.asset-eligibility>div{display:grid;justify-items:start;gap:4px;padding:6px 8px;border-radius:var(--ui-radius-control);background:var(--ui-bg);}
+.asset-eligibility small{color:var(--ui-text-secondary);font-size:var(--ui-font-small);}
 .asset-detail-head h3,.asset-subsection h4{margin:0;color:var(--ui-text)}
 .asset-detail code{overflow-wrap:anywhere}
 .asset-sha{grid-column:1/-1}
