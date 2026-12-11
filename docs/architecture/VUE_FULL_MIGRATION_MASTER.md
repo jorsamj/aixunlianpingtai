@@ -5,10 +5,10 @@
 | 项目 | 当前证据 |
 |---|---|
 | 唯一开发分支 | `feature/external-algorithm-publishing` |
-| 起始 / 最近核验远端 SHA | 启动基线 `496d9896a29d78437686442d090430c3c71f4c41`，P0 算法库已核验远端 `fdc40ef526f25d0e83bbc6abd63c9cd28d4fcfd0` |
+| 起始 / 最近核验远端 SHA | 启动基线 `496d9896a29d78437686442d090430c3c71f4c41`，P0 二次整改已核验远端 `460da67f1b58039d25f9df3874e8b5edcdb71b35` |
 | 稳定基线 | `main` at `6de2c129faa09738366dcd36f6ae0506225b3440`，VERSION `42.24.592`，PR #18 按启动指令保留 Draft 与现有目标 |
 | 已完成批次 / 在研 | VUE-SHELL-VISUAL 公共框架及代表性评测页完成隔离视觉验收。VUE-MASS-02-CLOSE 进行中，母模型评测、BM1688 恢复、扫描账号隔离、精确历史 Train 与高级标签已有实施证据 |
-| 最近 CI | `fdc40ef5` 推送后首次查询，Frontend Runtime Stabilization 排队，登录的 Chrome Job 通过、登录合同失败。原校验禁止在登录脚本中使用浏览器存储。后续用不落盘的同源消息替代，定向合同已本地通过，新 SHA 另核。[前端 Run](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48699081548) · [登录合同 Job](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48699081356/job/149693775630) |
+| 最近 CI | `460da67f` 首次按 SHA 查询尚无 Run，CI_PENDING。前一版 `fdc40ef5` 登录合同禁止持久存储通知，本地在 `936c5ccf` 改用同源 BroadcastChannel，10 项定向合同及 Chrome 跨标签验证通过。[前一版前端 Run](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48699081548) · [前一版登录合同 Job](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48699081356/job/149693775630) |
 | 业务与视觉阻断 | 独立 SPA 仍有 Legacy 兼容入口。公共框架已取得 Legacy/SPA 同条件基准，全站三端逐动作回执及验收仍待补 |
 | 下一批 | P0-VISUAL-POLISH-02 算法库及公共样式已有隔离截图和代表页面回归。按用户最新范围继续 VUE-ASSET-WORKSPACE-01，优先图库和素材详情的前端交互 |
 | 已确认延期 | MLIR 单独续转。母模型评测正式 GT 写入、人工复核、生成指标报告和重试保持现行关闭，历史指标报告保留只读入口 |
@@ -151,6 +151,25 @@ SPA 路由基于 `frontend/src/app/main.ts`，表内省略 `/app/#/projects/:pro
 素材库将来源、数据集与质量细节收进卡片内现有信息组，照片与文件名优先。长名称保留完整可访问名称和提示。已选时工具栏随图库滚动留在顶栏下方。公共池分类列按名称与数量分列，窄窗与长名称不覆盖数量，卡片的入池与审核信息可换行。单项与批量入口和原回执沿用现有 Vue 实现。
 
 实际 Chrome 连接隔离 FastAPI，使用六张照片与记录，核对 1366×768、1440×900、1920×1080、390×844。素材网格、列表、详情、原人工标注入口和选择恢复已定向验证。选择栏滚动 529px 时顶边 y80，仍位于 y72 的全局顶栏下方。公共池的长类别、停用状态、确认弹窗和横向溢出已检查。另有 `public-negative-pool.spec.ts` 四项浏览器替身测试，覆盖分页与读请求竞态、初次读取错误、分类和未知写入回执。证据包 `test-results/vue-g06-materials-visual-evidence.zip` 与 `test-results/vue-g07-pool-visual-evidence.zip`。该条目的引入提交为实现提交。更完整的工作台整改进入 VUE-ASSET-WORKSPACE-01。
+
+#### VUE-ASSET-WORKSPACE-01 素材库专业工作台
+
+2026-12-11 补充需求以图像为中心，覆盖素材库、负样本池、数据集、入库、标注、批量工具和历史证据。按用户最新回复限定在前端 UI、UX 和验证。待核字段以现有 API 提供的信息为准，浏览器只渲染当前页，原始比例、已确认选择、排除及项目与账号身份由既有合同提供。
+
+| 批次与状态 | 原入口、已核现状及接续 |
+|---|---|
+| ASSET-01 · PARTIAL | `/materials` 与 Legacy 素材入口复用正式 v61 素材读 API，`reader_view` 单页 48。比较名称、标注、标签、质量、批次、来源、日期与数据集深链。图片 URL 与详情的项目及素材 ID 都需匹配。尚待把权限、空错、滚动和每项操作补齐为逐条证据 |
+| ASSET-02 · PARTIAL | 素材库网格与列表、按数据集恢复和 `/materials/negative-pool` 分类已有实现。图片卡片接入公共表面与标注状态，查询和重置使用次要按钮。下一步核查数据集导航、筛选已选条件逐项清除及触屏密度 |
+| ASSET-03 · PARTIAL | 复用 `MaterialPreview.vue` 及 `MaterialLibrary.vue`。桌面详情以左侧大画布和右侧来源信息为主，小窗单列。缩略图保持比例，点击和键盘均可打开详情。当前页内切换原图，沿用正式详情 GET 与过期响应保护；比例、适应、1:1、全屏使用同一预览。历史使用仍经 v62 原记录读取。下一步补异常图片和无权限取证 |
+| ASSET-04 · PARTIAL | 页内选择、反选、排除、过滤全集用现有选择与版本检查；未知写入用原操作 ID。负样本池成员与分类使用现有 v61 回执。可达性、跨页、刷新恢复已有定向证据，批量部分成功、只恢复失败项与角色组合继续核查 |
+| ASSET-05 · PARTIAL | 上传及 ZIP 复用上传和 v55 回执；视频使用 v33 任务。正式标注、AI 审核、训练、母模型评测、算法版本与报告沿用各自 Owner。未标注、已确认无目标、负样本资格分别展示。大规模与现场权限待验 |
+| ASSET-06 · PARTIAL | 当前材料使用定向浏览器与真实隔离照片。完整操作与 21 万规模通过现有 CI 或单独批准的现场证据验收 |
+
+设计参考从同一筛选空间进入素材详情的工作流，保留畅联云原图片及标注层。 [Cloudinary DAM](https://cloudinary.com/documentation/dam_digital_asset_management) · [搜索](https://cloudinary.com/documentation/dam_media_asset_search) · [素材详情](https://cloudinary.com/documentation/dam_manage_individual_assets) · [Material 3](https://m3.material.io/)
+
+主模型实看 1440×900 和 390×844 的实际图片及标注框。针对素材首批实现，真实 Chrome 连接隔离 FastAPI 及六张照片，1366×768、1440×900、1920×1080、390×844 验证适应视口时保留全图、标注框与原图等比例。1440 下适应宽 450px、125% 宽 562.5px、1:1 宽 512px，放大后可滚动到边缘。实测 SHA 绑定原图、页内从第 1 张切第 2 张再返回、退出详情后仍保留网格与已选。截图证据 `test-results/vue-g06-asset-preview.zip`，SHA256 `0F9AE6B921D26C4040EB8E2BD8B1E2E7DB986224B9525B086E020A53CA1B641D`。
+
+前端构建、离线资产校验和 `vue-tsc` 通过。`native-material-selection.spec.ts` 与 `native-materials.spec.ts` 共四项定向 Chrome 替身测试通过，包括键盘打开原图、1:1、详情导航及选择恢复。母模型评测、训练创建、转换入口与节点授权的四项定向 Chrome 替身测试通过。本批代码、验证与范围来自该条目的引入提交。完整材料专项保持 PARTIAL。
 
 | 记录 | 起始处置 | 证据或下一步 |
 |---|---|---|
