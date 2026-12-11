@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import {computed,onMounted,reactive,ref} from 'vue';
-import {Filter, Grid, List, Search} from '@element-plus/icons-vue';
+import {computed,nextTick,onMounted,reactive,ref} from 'vue';
+import {Close, Filter, Grid, List, Search} from '@element-plus/icons-vue';
 import type {MaterialContext,MaterialRow,MaterialFilters,MaterialDetail,MaterialPage,MaterialHistory} from '../types/materials';
 import {type AnnotationCounts,materialsApi} from '../api/materials';
 import {useReadScope} from '../composables/useReadScope';
@@ -43,8 +43,10 @@ const historyAlgorithms=ref<{id:string;name:string}[]>([]);
 const historyState:Record<string,string>={used:'已有实际训练证据',possible:'可能参与训练',selected:'有选材记录',unused:'索引内未发现匹配',unknown:'历史未知',test_reserved:'有 Test 保护记录',eval_only:'有评测使用证据'};
 const historyRole:Record<string,string>={train:'Train',validation:'Val',test:'Test'};
 const quality:Record<string,string>={pending_decision:'未检查',processed:'已处理',issue:'有问题'};
-const filterNames:Record<string,string>={query:'名称',label:'标签',annotation_state:'标注',quality_status:'质量',storage_source_id:'来源',source_batch_id:'批次',created_from:'起始日期',created_to:'截止日期',dataset_id:'数据集'};
-const appliedBadges=ref<[string,string][]>([]);
+const filterNames:Record<keyof MaterialFilters,string>={query:'名称',label:'标签',annotation_state:'标注',quality_status:'质量',storage_source_id:'来源',source_batch_id:'批次',created_from:'起始日期',created_to:'截止日期',dataset_id:'数据集'};
+const filterKeys=Object.keys(filterNames) as (keyof MaterialFilters)[];
+const appliedBadges=ref<{key:keyof MaterialFilters;name:string;label:string}[]>([]);
+const filterSearch=ref<{focus:()=>void}|null>(null);
 const activeAnnotation=ref('');
 function evidenceLabel(value?:number){
  return value===undefined?'证据未提供':value>=2?'已发生':value===1?'可能发生':'仅入选';
@@ -73,7 +75,12 @@ function load(clamp=false,refreshCounts=false){
  remember();
  const countsFilter={...applied};
  activeAnnotation.value=countsFilter.annotation_state;
- appliedBadges.value=Object.entries(countsFilter).filter(([,value])=>value.trim()).map(([key,value])=>[filterNames[key]||key,key==='annotation_state'?(status[value]||value):key==='quality_status'?(quality[value]||value):value]);
+ appliedBadges.value=filterKeys.flatMap(key=>{
+  const value=countsFilter[key]??'';
+  if(!value.trim())return [];
+  const label=key==='annotation_state'?(status[value]||value):key==='quality_status'?(quality[value]||value):value;
+  return [{key,name:filterNames[key],label}];
+ });
  const newCountsKey=JSON.stringify(countsFilter);
  if(refreshCounts||countsKey!==newCountsKey){
   countsKey=newCountsKey;
@@ -93,6 +100,12 @@ function load(clamp=false,refreshCounts=false){
 function resetFilters(){Object.assign(filters,{query:'',label:'',annotation_state:'',quality_status:'',storage_source_id:'',source_batch_id:'',created_from:'',created_to:'',dataset_id:''});search();}
 function loadCounts(){void reads.run('counts',signal=>api.statusCounts(signal),value=>{counts.value=value;statsStale.value=false})}
 function search(){Object.assign(applied,filters);number.value=1;resetDetail();clearSelectionScope();void load()}
+async function removeFilter(key:keyof MaterialFilters){
+ Object.assign(filters,applied,{[key]:''});
+ search();
+ await nextTick();
+ filterSearch.value?.focus();
+}
 function quickState(state:string){Object.assign(filters,applied,{annotation_state:state});search()}
 function turn(delta:number){number.value+=delta;resetDetail();void load(true)}
 function batchFilters(){const {label,storage_source_id,...values}=applied;return {...Object.fromEntries(Object.entries(values).filter(([,value])=>!!value.trim())),...(label.trim()?{labels:[label.trim()]}:{}),...(storage_source_id.trim()?{storage_source_ids:[storage_source_id.trim()]}:{})}}
@@ -153,8 +166,14 @@ defineExpose({async refresh(){await load(true,true);if(detailId.value)open(detai
 </script>
 <template><section class="catalog-preview material-library" :class="{'material-library-standalone':standalone}" :aria-label="standalone?'素材库':'素材库只读浏览'"><PageHeader v-if="!standalone" title="素材库" eyebrow="数据管理 / 素材" description="浏览原素材库与正式标注；上传、标注和管理沿用原工作台。" badge="只读" @back="legacy('manage')"/>
 <slot name="actions" :refresh="() => load(false,true)" :loading="reads.busy.materials"/><el-alert v-if="deletePending" type="warning" :closable="false" title="存在未完成的素材删除任务；请先核验原任务，不能新建删除计划。"><el-button size="small" @click="deletion.openTask()">查看删除任务</el-button></el-alert><div v-if="!$slots.actions" class="preview-actions library-actions"><el-button v-if="context.openNativeUpload" type="primary" @click="context.openNativeUpload()">上传图片</el-button><el-button v-if="context.openNativeZip" @click="context.openNativeZip()">ZIP 数据集导入</el-button><el-button v-if="context.openUploadTasks" @click="context.openUploadTasks()">上传任务</el-button><el-button v-if="context.openImports" @click="remember();context.openImports()">上传与治理</el-button><el-button v-if="context.legacyMaterials" @click="legacy('upload')">上传素材</el-button><el-button v-if="context.openNegativePool" @click="remember();context.openNegativePool()">负样本池</el-button><el-button :disabled="reads.busy.materials" @click="load(false,true)">刷新素材</el-button></div>
-<form class="filters" @submit.prevent="search"><el-input v-model="filters.query" aria-label="素材名称" placeholder="搜索图片名称" :prefix-icon="Search" clearable/><el-select v-model="filters.annotation_state" aria-label="标注状态"><el-option label="全部标注状态" value=""/><el-option v-for="(label,value) in status" :key="value" :label="label" :value="value"/></el-select><el-button class="workspace-action-secondary" native-type="submit">查询素材</el-button><el-button class="workspace-action-ghost" native-type="button" @click="resetFilters">重置筛选</el-button><details><summary><el-icon><Filter/></el-icon>更多筛选条件</summary><div class="extra-filters"><label>标签编码<el-input v-model="filters.label" placeholder="任一标签编码"/></label><label>来源 ID<el-input v-model="filters.storage_source_id"/></label><label>导入批次<el-input v-model="filters.source_batch_id"/></label><label>质量状态<el-select v-model="filters.quality_status"><el-option label="全部" value=""/><el-option label="未检查" value="pending_decision"/><el-option label="已处理" value="processed"/><el-option label="有问题" value="issue"/></el-select></label><label>起始日期<el-date-picker v-model="filters.created_from" type="date" value-format="YYYY-MM-DD" value-on-clear="" placeholder="选择起始日期" aria-label="起始日期"/></label><label>截止日期<el-date-picker v-model="filters.created_to" type="date" value-format="YYYY-MM-DD" value-on-clear="" placeholder="选择截止日期" aria-label="截止日期"/></label></div></details></form>
-<div v-if="appliedBadges.length" class="applied-filters" aria-label="已应用筛选"><el-tag v-for="[key,value] in appliedBadges" :key="key" size="small" effect="plain">{{key}}：{{value}}</el-tag></div>
+<form class="filters" @submit.prevent="search"><el-input ref="filterSearch" v-model="filters.query" aria-label="素材名称" placeholder="搜索图片名称" :prefix-icon="Search" clearable/><el-select v-model="filters.annotation_state" aria-label="标注状态"><el-option label="全部标注状态" value=""/><el-option v-for="(label,value) in status" :key="value" :label="label" :value="value"/></el-select><el-button class="workspace-action-secondary" native-type="submit">查询素材</el-button><el-button class="workspace-action-ghost" native-type="button" @click="resetFilters">重置筛选</el-button><details><summary><el-icon><Filter/></el-icon>更多筛选条件</summary><div class="extra-filters"><label>标签编码<el-input v-model="filters.label" placeholder="任一标签编码"/></label><label>来源 ID<el-input v-model="filters.storage_source_id"/></label><label>导入批次<el-input v-model="filters.source_batch_id"/></label><label>质量状态<el-select v-model="filters.quality_status"><el-option label="全部" value=""/><el-option label="未检查" value="pending_decision"/><el-option label="已处理" value="processed"/><el-option label="有问题" value="issue"/></el-select></label><label>起始日期<el-date-picker v-model="filters.created_from" type="date" value-format="YYYY-MM-DD" value-on-clear="" placeholder="选择起始日期" aria-label="起始日期"/></label><label>截止日期<el-date-picker v-model="filters.created_to" type="date" value-format="YYYY-MM-DD" value-on-clear="" placeholder="选择截止日期" aria-label="截止日期"/></label></div></details></form>
+<div v-if="appliedBadges.length" class="applied-filters" role="group" aria-label="已应用筛选">
+ <span>已应用筛选</span>
+ <el-button v-for="{key,name,label} in appliedBadges" :key="key" class="workspace-action-ghost filter-chip" size="small"
+  :aria-label="'移除筛选 '+name+'：'+label" :title="name+'：'+label" @click="removeFilter(key)">
+  <span class="filter-chip-label">{{name}}：{{label}}</span><el-icon aria-hidden="true"><Close/></el-icon>
+ </el-button>
+</div>
 <el-alert v-if="reads.errors.materials" :title="reads.errors.materials" type="error" :closable="false"/><p v-if="reads.errors.materials&&page">当前显示上次读取结果，请重试刷新。</p><el-alert v-if="reads.errors.selection" :title="reads.errors.selection" type="error" :closable="false"/><p v-if="selectionNote" class="selection-feedback" role="status">{{selectionNote}}</p>
 <div class="material-status-strip"><p class="range-counts" role="status"><template v-if="reads.busy.annotationCounts">正在读取标注状态统计</template><template v-else-if="reads.errors.annotationCounts">标注状态统计读取失败 · {{reads.errors.annotationCounts}}</template><template v-else-if="annotationCounts">当前范围已标注 {{annotationCounts.annotated}} · 未标注 {{annotationCounts.unannotated}} · 已确认无目标 {{annotationCounts.confirmed_empty}} · 未知 {{annotationCounts.unknown}}</template></p>
 <nav v-if="standalone" class="material-quick-states" aria-label="标注状态快捷筛选">
@@ -196,7 +215,11 @@ defineExpose({async refresh(){await load(true,true);if(detailId.value)open(detai
 .material-quick-states :deep(.el-button) { margin:0; }
 .material-quick-states :deep([aria-pressed="true"]) { color:var(--ui-primary-strong,#1d4ed8); border-color:var(--ui-primary,#2563eb); background:var(--ui-primary-soft,#eff6ff); }
 .range-counts { margin:0; color:var(--ui-text-secondary,#475569); font-size:var(--ui-font-small); }
-.applied-filters { display:flex; flex-wrap:wrap; gap:6px; margin-block:8px 12px; }
+.applied-filters { display:flex;align-items:center;flex-wrap:wrap;gap:var(--ui-space-2);margin-block:8px 12px;color:var(--ui-text-secondary);font-size:var(--ui-font-small); }
+.applied-filters .filter-chip { --action-bg:var(--ui-action-secondary);--action-ink:var(--ui-text);margin:0;max-inline-size:100%; }
+.filter-chip-label { overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
+.filter-chip :deep(> span) { display:flex;align-items:center;gap:var(--ui-space-1);min-inline-size:0; }
+.filter-chip :deep(.el-icon) { flex:none; }
 .selection-feedback { margin:8px 0; color:var(--ui-primary-strong,#1d4ed8); font-size:13px; }
 .detail-navigation { display:flex;align-items:center;justify-content:space-between;gap:var(--ui-space-2);flex-wrap:wrap;margin-block-end:var(--ui-space-3); }
 .detail-navigation > span { color:var(--ui-text-secondary);font-size:var(--ui-font-secondary);font-variant-numeric:tabular-nums; }

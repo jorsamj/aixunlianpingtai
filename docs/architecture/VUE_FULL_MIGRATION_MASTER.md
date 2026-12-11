@@ -71,6 +71,14 @@ ACTION-05 调整母模型管理与评测、标签、转换日志、节点、AI �
 
 ACTION 的 Git HTTPS 传输超时后，通过 GitHub Git 数据 API 核对并上传相同的 Git 对象，使用非强制快进更新。三个提交的原 SHA 保留。精确 SHA `bfde9cc95800f9d3949d953a48ac7c4cf2edf5d1` 的失败 Job 只涉及静态测试断言及其产物依赖。训练初始化原接口仍由服务端计算，静态测试核对框架是 payload 字段，并验证实际传入的生效模型与框架。AI 的续跑依然只在业务允许时从详情发起，测试核对详情按钮及方法的两层权威准入。两份定向测试共 9 项通过。[GitHub Actions Job](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48706166438/job/149718000225)
 
+### VUE-UX-PRODUCT-DESIGN-02 外部参考与首批落地
+
+2026-12-11 按指定优先级实际打开 Semi Design、Ant Design Pro、Linear、Vercel、shadcn/ui 与 SaaSUI。Vercel Dashboard 重定向至登入页面，部署和运行日志参考其公开官方文档。参考组件、实际 URL、截图日期、访问限制、平台的模块映射和设计决定见 [参考档案](ui-ux-reference/navigation-reference.md)。继续使用既有 Vue、Element Plus 和项目 Token。
+
+首批将 Semi 的可移除标签和 Linear 的已应用筛选提示落到正式素材库，维持原数据集和文件浏览身份。根据 Ant Design Pro 的表单与结果分区，把筛选标签置于查询与结果之间。删除某条件时仅用上次已应用的其他条件读取，键盘焦点回到搜索框，结果由原 v61 GET 更新。
+
+实际 Chrome 用同一套数据集夹具比较 `project-comparison` 的 1440×900 前后图，比较的是标签和工具栏，图片为替身。另有真实隔离 FastAPI 的 `vue-material-filter-visual.spec.mjs`，确认移除名称条件后标签仍留在原请求、URL 与界面，并按键盘顺序回焦。两项素材定向替身测试、前端构建和类型检查通过。证据包 `test-results/vue-product-design-02.zip` SHA256 `E71383B2C0C486997C042E6E4FE0A3C6E00B55FD48BE3B4E966C888BEC54A836`，包括外部参考、同条件前后截图和真实隔离截图。现有 CI 设计证据阶段纳入这个定向测试。该条引入提交对应此批，其他模块的参考规则随各自代码批次实施。
+
 | 范围 | 基线与决策 |
 |---|---|
 | 色彩与字体 | 页面 #F6F7FA，白色面板，边线 #DEE4ED，正文 #172033，辅助 #596579，主色 #2563EB。成功、警告、错误配文字。Inter / 微软雅黑 / Noto Sans CJK SC / 系统回退，12/14/21px 基线，行高 1.5 |

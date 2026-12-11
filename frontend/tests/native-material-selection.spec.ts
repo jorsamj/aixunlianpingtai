@@ -188,6 +188,8 @@ test('dataset deep links bind restored filtered selections and reject a wider AI
   await governance.getByRole('button',{name:'预检范围',exact:true}).click();
   await expect(governance.getByRole('button',{name:'确认执行'})).toBeEnabled();
   await governance.getByRole('button',{name:'关闭此对话框'}).click();
+  await expect(governance).toBeHidden();
+  await expect(page.locator('.el-overlay:visible')).toHaveCount(0);
   await page.screenshot({path:info.outputPath('materials-dataset-restored-1440x900.png'),animations:'disabled'});
 
   await page.goto(base+'?dataset_id=ds-smoke');
@@ -202,6 +204,14 @@ test('dataset deep links bind restored filtered selections and reject a wider AI
   await expect(page).toHaveURL(/image=smoke-2/);
   await expect(page.getByRole('region',{name:'正式人工标注编辑'})).toBeVisible();
   await page.screenshot({path:info.outputPath('formal-annotation-dataset-queue-1440x900.png'),animations:'disabled'});
+  await page.goto(base+'?dataset_id=ds-smoke');
+  const datasetFilter=page.getByRole('button',{name:'移除筛选 数据集：ds-smoke',exact:true});
+  await expect(datasetFilter).toBeVisible();
+  await page.screenshot({path:info.outputPath('materials-applied-filter-1440x900.png'),animations:'disabled'});
+  await datasetFilter.press('Enter');
+  await expect(page).toHaveURL(/\/materials$/);
+  await expect(page.getByRole('textbox',{name:'素材名称',exact:true})).toBeFocused();
+  await expect(page.getByText('fire-1.png',{exact:true})).toBeVisible();
   await page.goto(base+'?dataset_id=ds-smoke');
   await page.getByRole('button',{name:'重置筛选',exact:true}).click();
   await expect(page).toHaveURL(/\/materials$/);
