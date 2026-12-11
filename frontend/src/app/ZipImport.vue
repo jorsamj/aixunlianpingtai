@@ -231,7 +231,7 @@ onMounted(async()=>{
   await loadJobs('native-page-bootstrap');
   if(!alive())return;
   const requested=String(route.query.job||'').trim();
-  if(requested)await openJob({id:requested},false);
+  if(requested)await openJob({id:requested},true);
   if(!alive())return;
   mirrorTimer=window.setInterval(syncJobs,MIRROR_INTERVAL_MS);
 });

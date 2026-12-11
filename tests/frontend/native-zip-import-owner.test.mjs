@@ -45,7 +45,10 @@ test('Uppy chunked upload, resume and pause owners remain intact on the native p
   assert.match(adapter,/runtime\.pauseUpload\(record\.uploadId\)/);
   assert.match(adapter,/runtime\.resumeTransfer\(record\.file, record\.uploadId\)/);
   assert.match(page,/resumeFromFile\?\.\(input,String\(job\.upload_id\|\|job\.id\)\)/);
-  assert.match(page,/await runtime\.cancelJob\?\.\(job\.id\);syncJobs\(\)/);
+  assert.match(page,/const job=cancelTarget\.value;/);
+  assert.match(page,/await runtime\.cancelJob\?\.\(job\.id,true\);syncJobs\(\)/);
+  assert.match(runtime,/if\(!skipConfirm&&!window\.confirm/);
+  assert.match(page,/@click="cancelJob">确认取消任务/);
   assert.match(page,/const legacy=legacyUrl\(projectId,'数据集','','','material-zip'\)\+'&'/);
   assert.match(page,/完整 ZIP 工作台/);
   // The original runtime/adapter contracts stay untouched.
