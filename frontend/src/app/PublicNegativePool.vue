@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {computed,onBeforeUnmount,ref} from 'vue';
+import {computed,onBeforeUnmount,ref,watch} from 'vue';
 import {readWorkspaceSession,useWorkspace,workspaceActorKey} from './main';
 import MaterialPreview from '../components/MaterialPreview.vue';
 import NegativePoolCategories from './NegativePoolCategories.vue';
@@ -15,6 +15,7 @@ const {projectId}=defineProps<{projectId:string}>();
 const project=encodeURIComponent(projectId),workspace=useWorkspace(),actorKey=workspace.actorKey;
 const base=`/api/v61/projects/${project}/negative-pool`;
 const key=actorKey?'public-negative-pool:v2:'+JSON.stringify([actorKey,projectId]):'';
+const selectionKey=key?key+':member-selection':'';
 const controller=new AbortController();
 onBeforeUnmount(()=>controller.abort());
 const categories=ref<Category[]>([]),rows=ref<PoolRow[]>([]),selected=ref<string[]>([]),assigned=ref<string[]>([]);
@@ -27,6 +28,17 @@ let preflightEpoch=0;
 const gtPending=ref(false),journalIssue=ref('');
 const visibleNames=computed(()=>rows.value.filter(row=>selected.value.includes(row.id)).map(row=>row.filename));
 const pageCurrent=ref(false);
+const selectionNote=ref('');
+const currentFilter=()=>JSON.stringify([query.value,category.value,review.value]);
+let selectionScope:{filter:string;revision:string}|undefined;
+watch(selected,ids=>{
+ if(!selectionKey||catalog.value||!pageCurrent.value||!selectionScope?.revision)return;
+ try{
+  const storageKey=selectionKey+':'+selectionScope.filter;
+  if(ids.length)sessionStorage.setItem(storageKey,JSON.stringify({revision:selectionScope.revision,ids}));
+  else sessionStorage.removeItem(storageKey);
+ }catch{selectionNote.value='此浏览器无法保留刷新前的选择。'}
+});
 const canChangeMembers=computed(()=>pageCurrent.value&&!busy.value&&!journalIssue.value&&!pending.value&&selected.value.length>0);
 const transferIdentity=()=>JSON.stringify([catalog.value,revision.value,selected.value,assigned.value]);
 const canConfirm=computed(()=>canChangeMembers.value&&(confirmation.value!=='add'||(
@@ -64,7 +76,7 @@ function selectCategory(id:string){
  category.value=id;
  void browse(1);
 }
-type PoolPage={project_id?:string;items?:PoolRow[];total?:number;page?:number;page_size?:number;total_pages?:number;has_next?:boolean;negative_pool_revision?:string};
+type PoolPage={project_id?:string;items?:PoolRow[];total?:number;page?:number;page_size?:number;total_pages?:number;has_next?:boolean;negative_pool_revision?:string;material_revision?:number;annotation_revision?:number};
 // A page read is pure: it validates the whole response and returns the truth, so
 // a failed or superseded read can never partially overwrite the visible gallery.
 async function readRows(signal:AbortSignal,pageNumber:number){
@@ -83,21 +95,41 @@ async function readRows(signal:AbortSignal,pageNumber:number){
   if(!/^\d+$/.test(String(current.negative_pool_revision||'')))throw new Error('负样本池修订号响应无效');
   poolRevision=String(current.negative_pool_revision);
  }
+ if(!/^\d+$/.test(poolRevision))throw new Error('负样本池修订号响应无效');
+ const selectionRevision=[result.material_revision,result.annotation_revision,poolRevision];
+ const revisionKey=selectionRevision.every(value=>/^\d+$/.test(String(value)))?selectionRevision.join(':'):'';
  const size=Number(result.page_size)>0?Number(result.page_size):pageSize.value;
  const serverPage=Number(result.page)>0?Number(result.page):pageNumber;
  const totalPages=Number(result.total_pages)>0?Number(result.total_pages):Math.max(1,Math.ceil(serverTotal/size));
  const next=typeof result.has_next==='boolean'?result.has_next:(Number(result.total_pages)>0?serverPage<totalPages:serverPage*size<serverTotal);
- return {items:result.items,total:serverTotal,page:serverPage,pageSize:size,hasNext:next,revision:poolRevision};
+ return {items:result.items,total:serverTotal,page:serverPage,pageSize:size,hasNext:next,revision:poolRevision,revisionKey};
 }
 async function loadRows(signal:AbortSignal,pageNumber=page.value){
+ const filter=currentFilter();
  const value=await readRows(signal,pageNumber);
  if(signal.aborted)return;
+ if(!catalog.value&&(!selectionScope||selectionScope.filter!==filter||selectionScope.revision!==value.revisionKey)){
+  selected.value=[];
+  if(selectionKey&&value.revisionKey)try{
+   const storageKey=selectionKey+':'+filter;
+   const saved=JSON.parse(sessionStorage.getItem(storageKey)||'null');
+   if(saved?.revision===value.revisionKey&&Array.isArray(saved.ids)
+      &&saved.ids.length<=200&&saved.ids.every((id:unknown)=>typeof id==='string'&&id.length>0)){
+    selected.value=[...new Set<string>(saved.ids)];
+   }else if(saved&&saved.revision!==value.revisionKey){
+    sessionStorage.removeItem(storageKey);
+    selectionNote.value='负样本池修订已变化，请重新选择素材。';
+   }
+  }catch{selectionNote.value='刷新前的选择无法读取，请重新选择素材。'}
+  selectionScope={filter,revision:value.revisionKey};
+ }
  rows.value=value.items;total.value=value.total;page.value=value.page;pageSize.value=value.pageSize;
  hasNext.value=value.hasNext;revision.value=value.revision;loaded.value=true;pageCurrent.value=true;
 }
 function changeBrowseDomain(value:unknown){
  if(typeof value!=='boolean'||catalog.value===value)return;
  catalog.value=value;
+ selectionScope=undefined;
  selected.value=[];
  assigned.value=[];
  confirmation.value=null;
@@ -167,6 +199,9 @@ async function accept(result:Receipt,packet:Packet){
  journal(null);
  if(controller.signal.aborted)return;
  gtPending.value=false;
+ if(selectionScope&&selectionKey)try{
+  sessionStorage.removeItem(selectionKey+':'+selectionScope.filter);
+ }catch{selectionNote.value='浏览器未能清除已提交的选择记录。'}
  selected.value=[];
  message.value='操作已核实';
  pageCurrent.value=false;
@@ -220,6 +255,7 @@ const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',ann
    <router-link :to="{name:'algorithm-negative-pool',params:{projectId}}">算法负样本池</router-link></header>
   <p>分类用于管理素材。训练角色按当前任务的正式 GT 和确认凭证核验。</p>
   <el-alert v-if="journalIssue" :title="journalIssue" type="warning" :closable="false"/>
+  <p v-if="selectionNote" role="status">{{selectionNote}}</p>
   <el-alert v-if="error" :title="error" type="error" :closable="false"/>
   <p v-if="error&&rows.length" class="stale-note">以下仍是上一次成功读取的结果，不代表当前筛选条件。</p>
   <p v-if="message" role="status">{{message}}</p>

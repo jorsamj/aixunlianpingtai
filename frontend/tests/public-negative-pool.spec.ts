@@ -1,6 +1,7 @@
 import {uxSample} from './ux-sample-evidence';
 test('public pool paging trusts the server and a slow read never wins', async ({page}) => {
  const pool='/api/v61/projects/p/negative-pool';
+ let revision='5';
  let releaseSlow:()=>void=()=>{};
  const slow=new Promise<void>(resolve=>{releaseSlow=resolve});
  const row=(id:string)=>({id,filename:id+'.jpg',width:640,height:480,
@@ -21,7 +22,7 @@ test('public pool paging trusts the server and a slow read never wins', async ({
    if(query==='slow')await slow;
    if(query==='fail')return route.fulfill({status:500,json:{detail:'公共池读取失败'}});
    const items=[row(query==='slow'?'slow-page':'page-one')];
-   return route.fulfill({json:{project_id:'p',items,total:60,page:1,page_size:48,total_pages:2,has_next:true,negative_pool_revision:'5'}});
+   return route.fulfill({json:{project_id:'p',items,total:60,page:1,page_size:48,total_pages:2,has_next:true,negative_pool_revision:revision,material_revision:1,annotation_revision:2}});
   }
   if(path==='/api/v61/projects/p/materials')return route.fulfill({json:{project_id:'p',items:[row('catalog-row')],total:1,page:1,page_size:48,total_pages:1,has_next:false}});
   if(path.includes('/content'))return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>'});
@@ -32,6 +33,13 @@ test('public pool paging trusts the server and a slow read never wins', async ({
  await expect(page.getByText('分类暂不可用。')).toBeVisible();
  await page.getByRole('checkbox',{name:/page-one/}).press('Space');
  await expect(page.getByRole('group',{name:'已选素材操作'})).toContainText('已选 1 张');
+ await page.reload();
+ await expect(page.getByRole('checkbox',{name:/page-one/})).toBeChecked();
+ revision='6';
+ await page.reload();
+ await expect(page.getByText('负样本池修订已变化，请重新选择素材。')).toBeVisible();
+ await expect(page.getByRole('checkbox',{name:/page-one/})).not.toBeChecked();
+ await page.getByRole('checkbox',{name:/page-one/}).press('Space');
  // The total and the next-page affordance come from the server contract.
  await expect(page.getByText('第 1 页 · 共 60 张')).toBeVisible();
  await expect(page.getByRole('button',{name:'下一页',exact:true})).toBeEnabled();
