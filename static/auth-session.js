@@ -95,12 +95,15 @@
       refreshTimer = null;
     }
     try {
-      await fetch('/api/auth/logout', {
+      const response = await fetch('/api/auth/logout', {
         method: 'POST',
         credentials: 'same-origin',
         headers: {'Content-Type': 'application/json'},
         body: '{}',
       });
+      if (response.ok) {
+        try { localStorage.setItem('changlian-session-changed', Date.now()+'-'+Math.random()); } catch (_) {}
+      }
     } finally {
       window.location.replace('/login');
     }

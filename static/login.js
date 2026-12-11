@@ -104,6 +104,7 @@
         throw new Error(body.message || body.detail || '账号登录失败');
       }
       password.value = '';
+      try { localStorage.setItem('changlian-session-changed', Date.now()+'-'+Math.random()); } catch (_) {}
       window.location.replace(safeNext());
     } catch (error) {
       showError(error && error.message ? error.message : error);

@@ -99,6 +99,56 @@ test('anonymous shell returns to the existing login with its route preserved',as
  await assets(page);await page.route('**/api/auth/session',route=>route.fulfill({json:{authenticated:false}}));await page.goto('/app/#/projects/p/algorithms');await expect(page).toHaveURL(/\/login\?next=.*app/);
 });
 
+test('workspace revalidates a sibling tab session change and removes a revoked project',async({page,context})=>{
+ await assets(page);
+ let provider='local',projects=[{id:'p',name:'项目 P'}],hold=false,readHeld=false,aborted=false;
+ let releaseRead=()=>{};
+ page.on('requestfailed',request=>{
+  if(request.url().includes('/projects/p/algorithms'))aborted=true;
+ });
+ await page.route('**/api/**',async route=>{
+  const path=new URL(route.request().url()).pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,provider,user:{username:'同名操作人'}}});
+  if(path==='/api/system/version')return route.fulfill({json:{version:'browser-test'}});
+  if(path==='/api/projects')return route.fulfill({json:projects});
+  if(path==='/api/v12/projects/p/algorithms'&&hold){
+   readHeld=true;
+   await new Promise<void>(resolve=>{releaseRead=resolve});
+  }
+  return route.fulfill({json:{ok:true,project_id:'p',items:[],total:0,page:1,page_size:20}}).catch(()=>{});
+ });
+ const sibling=await context.newPage();
+ await sibling.route('**/session-change-fixture',route=>route.fulfill({body:'另一标签页'}));
+ await sibling.goto('/session-change-fixture');
+ const announce=()=>sibling.evaluate(()=>localStorage.setItem('changlian-session-changed',String(performance.now())));
+ hold=true;
+ await page.goto('/app/#/projects/p/algorithms');
+ await expect(page.getByText('本地账号',{exact:true})).toBeVisible();
+ await expect.poll(()=>readHeld).toBe(true);
+
+ projects=[];
+ await announce();
+ await expect(page.getByText('页面不存在，请从侧栏选择业务入口。')).toBeVisible();
+ await expect(page.getByRole('button',{name:'新增本地算法'})).toHaveCount(0);
+ await expect.poll(()=>aborted).toBe(true);
+ releaseRead();
+
+ hold=false;
+ projects=[{id:'p',name:'项目 P'},{id:'q',name:'项目 Q'}];
+ const granted=page.waitForResponse(response=>new URL(response.url()).pathname==='/api/projects'&&response.ok());
+ await announce();
+ await granted;
+ await expect(page.locator('.app-content')).toHaveAttribute('aria-busy','false');
+ await page.goto('/app/#/projects/p/algorithms');
+ await expect(page.getByRole('heading',{name:'算法库',exact:true})).toBeVisible();
+ provider='changlian';
+ projects=[{id:'q',name:'项目 Q'}];
+ await announce();
+ await expect(page.getByText('畅联云账号',{exact:true})).toBeVisible();
+ await expect(page.getByText('页面不存在，请从侧栏选择业务入口。')).toBeVisible();
+ await expect(page.getByRole('button',{name:'新增本地算法'})).toHaveCount(0);
+});
+
 
 test('unknown algorithm writes survive refresh, stay project scoped and clear only after authoritative verification',async({page})=>{
  await assets(page);let writes=0,failRead=true,rejectWrite=false;

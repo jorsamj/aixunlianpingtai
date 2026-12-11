@@ -18,9 +18,16 @@ export function workspaceActorKey(session:WorkspaceSession){
   return session.authenticated&&session.user?.username
     ? JSON.stringify([session.provider||'',session.user.username]) : '';
 }
+export const workspaceSessionNotice='changlian-session-changed';
+export function notifyWorkspaceSessionChange(){
+  try{localStorage.setItem(workspaceSessionNotice,Date.now()+'-'+Math.random())}catch{/* Focus also rechecks the session. */}
+}
 export const useWorkspace=defineStore('workspace',()=>{
   const projects=ref<Project[]>([]),username=ref(''),actorKey=ref('');
+  const checking=ref(false),invalidated=ref(false);
   let ready:Promise<void>|undefined;
+  let accessCheck:Promise<void>|undefined;
+  let accessController:AbortController|undefined;
   function load(){return ready??=(async()=>{
     const session=await readWorkspaceSession();
     if(!session.authenticated){login();throw new Error('请先登录')}
@@ -30,7 +37,45 @@ export const useWorkspace=defineStore('workspace',()=>{
     actorKey.value=workspaceActorKey(session);
     projects.value=await request<Project[]>('/api/projects');
   })().catch(error=>{ready=undefined;throw error})}
-  return {projects,username,actorKey,load};
+  function invalidate(){
+    invalidated.value=true;
+    projects.value=[];
+    username.value='';
+    actorKey.value='';
+  }
+  function refreshAccess(replacePending=false){
+    if(invalidated.value||!ready||!actorKey.value)return Promise.resolve();
+    if(accessCheck&&!replacePending)return accessCheck;
+    accessController?.abort();
+    const controller=new AbortController();
+    accessController=controller;
+    checking.value=true;
+    const currentActor=actorKey.value;
+    const check=(async()=>{
+      try{
+        const session=await readWorkspaceSession(controller.signal);
+        controller.signal.throwIfAborted();
+        if(!session.authenticated){invalidate();login();return}
+        if(workspaceActorKey(session)!==currentActor){invalidate();location.reload();return}
+        const allowed=await request<Project[]>('/api/projects',{signal:controller.signal,cache:'no-store'});
+        controller.signal.throwIfAborted();
+        projects.value=allowed;
+      }catch(error){
+        if(controller.signal.aborted)return;
+        if((error as {httpStatus?:number}).httpStatus===401)invalidate();
+        else throw error;
+      }finally{
+        if(accessController===controller){accessCheck=undefined;checking.value=false}
+      }
+    })();
+    accessCheck=check;
+    return check;
+  }
+  async function waitForAccess(){
+    await load();
+    while(accessCheck)await accessCheck;
+  }
+  return {projects,username,actorKey,checking,invalidated,load,refreshAccess,waitForAccess};
 });
 export const router=createRouter({history:createWebHashHistory('/app/'),routes:[
   {path:'/',component:{render:()=>h('p','当前账号没有可用项目。')}},
@@ -77,7 +122,8 @@ export const router=createRouter({history:createWebHashHistory('/app/'),routes:[
 // Root layout is outside RouterView; each project/route gets a fresh page scope.
 router.beforeEach(async to=>{
   const store=useWorkspace();
-  try{await store.load()}catch{return false}
+  try{await store.waitForAccess()}catch{return false}
+  if(store.invalidated)return false;
   if(to.path==='/')return store.projects.length?{name:'algorithms',params:{projectId:store.projects[0].id}}:true;
   if(to.params.projectId&&!store.projects.some(project=>project.id===to.params.projectId))return {name:'not-found',params:{pathMatch:['unknown-project']}};
 });

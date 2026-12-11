@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import {computed,ref,onMounted,watch} from 'vue';
+import {computed,ref,onBeforeUnmount,onMounted,watch} from 'vue';
 import {useRoute,useRouter} from 'vue-router';
 import {ArrowRight, FolderOpened, Refresh, SwitchButton, User} from '@element-plus/icons-vue';
-import {useWorkspace} from './main';
+import {notifyWorkspaceSessionChange,useWorkspace,workspaceSessionNotice} from './main';
 import {request,login} from './http';
 import {menus,legacyUrl} from './navigation';
 import WorkspaceNavigation from './WorkspaceNavigation.vue';
@@ -14,6 +14,10 @@ const advanced=ref(preference('workspace-navigation-advanced')),collapsed=ref(pr
 const version=ref('');
 const projectId=computed(()=>String(route.params.projectId||store.projects[0]?.id||''));
 const immersive=computed(()=>route.meta.immersive===true);
+const projectAllowed=computed(()=>!route.params.projectId||store.projects.some(project=>project.id===route.params.projectId));
+watch(projectAllowed,allowed=>{
+ if(!allowed&&!store.invalidated)void router.replace({name:'not-found',params:{pathMatch:['unknown-project']}});
+});
 const nativePreviews:Record<string,string>={
   '质量中心':'quality-centre','部署资源':'conversion-environment','模型配置':'ai-configuration',
   '存储配置':'storage-management','畅联云数据':'changlian-data','服务节点':'service-nodes-native',
@@ -83,15 +87,32 @@ watch([advanced,collapsed],([showAdvanced,folded])=>{
   localStorage.setItem('workspace-navigation-collapsed',folded?'1':'0');
  }catch{/* Navigation remains operable when preferences cannot be stored. */}
 });
-async function logout(){if(immersive.value&&!window.dispatchEvent(new Event('workspace-before-logout',{cancelable:true})))return;try{await request('/api/auth/logout',{method:'POST'});store.actorKey='';login()}catch(cause){error.value=(cause as Error).message}}
+async function logout(){if(immersive.value&&!window.dispatchEvent(new Event('workspace-before-logout',{cancelable:true})))return;try{await request('/api/auth/logout',{method:'POST'});notifyWorkspaceSessionChange();store.actorKey='';login()}catch(cause){error.value=(cause as Error).message}}
 function refresh(){window.location.reload()}
+function verifyWorkspace(replacePending=false){
+ if(document.visibilityState==='hidden'&&!replacePending)return;
+ void store.refreshAccess(replacePending).catch(cause=>{error.value=(cause as Error).message});
+}
+function windowFocused(){verifyWorkspace()}
+function sessionChanged(event:StorageEvent){if(event.key===workspaceSessionNotice)verifyWorkspace(true)}
+function pageRestored(event:PageTransitionEvent){if(event.persisted)verifyWorkspace()}
 onMounted(async()=>{
  try{await store.load()}
  catch(cause){error.value=(cause as Error).message;return}
+ window.addEventListener('focus',windowFocused);
+ window.addEventListener('storage',sessionChanged);
+ window.addEventListener('pageshow',pageRestored);
+ document.addEventListener('visibilitychange',windowFocused);
  try{
   const metadata=await request<{version:string}>('/api/system/version');
   if(typeof metadata.version==='string'&&/^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/.test(metadata.version))version.value=metadata.version;
  }catch{/* The session and routed workspaces do not depend on version metadata. */}
+});
+onBeforeUnmount(()=>{
+ window.removeEventListener('focus',windowFocused);
+ window.removeEventListener('storage',sessionChanged);
+ window.removeEventListener('pageshow',pageRestored);
+ document.removeEventListener('visibilitychange',windowFocused);
 });
 </script>
 <template><div class="application-shell">
@@ -127,9 +148,11 @@ onMounted(async()=>{
     </button>
    </div>
   </header>
-  <main class="app-content" :class="{immersive}"><el-alert v-if="error" :title="error" type="error" :closable="false"/>
+  <main class="app-content" :class="{immersive}" :aria-busy="store.checking"><el-alert v-if="error" :title="error" type="error" :closable="false"/>
+   <div v-if="projectAllowed&&!store.invalidated" :inert="store.checking">
    <section v-if="route.name==='legacy'" class="legacy-page"><router-link v-if="nativePreviews[String(route.params.page)]" :to="{name:nativePreviews[String(route.params.page)],params:{projectId}}">{{ route.params.page==='服务节点'?'服务节点总览':title+'概览' }}</router-link><router-link v-if="route.params.page==='训练任务'" :to="{name:'training-create',params:{projectId}}">创建训练任务</router-link><router-link v-if="route.params.page==='自动标注及清洗'" :to="{name:'ai-tasks',params:{projectId}}">AI 标注任务</router-link><router-link v-if="route.params.page==='平台对接'" :to="{name:'platform-integration',params:{projectId}}">平台对接配置</router-link><p v-if="route.params.page==='平台对接'">打开平台对接工作台可管理总开关、立即同步、测试连接和查看联调诊断。</p><el-button tag="a" :href="legacyUrl(projectId,String(route.params.page))" type="primary">打开{{ title }}工作台</el-button><router-link :to="target('算法列表')">返回算法库</router-link></section>
    <router-view v-else :key="route.name==='training-create'?route.fullPath:route.path"/>
+   </div>
   </main>
  </div>
 </div></template>

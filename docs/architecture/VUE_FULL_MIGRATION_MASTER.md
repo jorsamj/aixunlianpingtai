@@ -5,10 +5,10 @@
 | 项目 | 当前证据 |
 |---|---|
 | 唯一开发分支 | `feature/external-algorithm-publishing` |
-| 起始 / 最近核验远端 SHA | VUE-MASS-02-CLOSE 接续基线 `496d9896a29d78437686442d090430c3c71f4c41`；本轮推送按实际回执补登 |
+| 起始 / 最近核验远端 SHA | 启动基线 `496d9896a29d78437686442d090430c3c71f4c41`，VUE-SHELL-VISUAL 已核验远端 `f3dc4db9430198f59bd11757853764a9646f3f9e` |
 | 稳定基线 | `main` at `6de2c129faa09738366dcd36f6ae0506225b3440`，VERSION `42.24.592`，PR #18 按启动指令保留 Draft 与现有目标 |
 | 已完成批次 / 在研 | VUE-SHELL-VISUAL 公共框架及代表性评测页完成隔离视觉验收。VUE-MASS-02-CLOSE 进行中，母模型评测、BM1688 恢复、扫描账号隔离、精确历史 Train 与高级标签已有实施证据 |
-| 已确认 CI 失败 | 启动指令提供基线 `496d9896` 对应 23 个 Job 通过。前期 `a609682d` 的日志 Accept 及纯文本错误已修。本轮提交另按准确 SHA 核对。[基线 Run](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48595350077) · [历史失败 Job](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48579066098/job/149267841849) |
+| 最近 CI | `f3dc4db9` 推送后首次查询，Frontend Runtime Stabilization 排队、Remote Training Runtime 运行、Task Runtime Truth 通过。[前端 Run](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48694810128) · [训练 Run](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48694810142) · [任务 Run](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48694810127) |
 | 业务与视觉阻断 | 独立 SPA 仍有 Legacy 兼容入口。公共框架已取得 Legacy/SPA 同条件基准，全站三端逐动作回执及验收仍待补 |
 | 下一批 | 继续 CLOSE 的全局会话、ZIP/视频剩余场景、正式标注与 AI、转换交付和真实评测。VUE-MASS-03 整体验收待 CLOSE 闭环 |
 | 已确认延期 | MLIR 单独续转。母模型评测正式 GT 写入、人工复核、生成指标报告和重试保持现行关闭，历史指标报告保留只读入口 |
@@ -95,7 +95,7 @@ SPA 路由基于 `frontend/src/app/main.ts`，表内省略 `/app/#/projects/:pro
 | 批次 | 状态 | 实际进度与下一项 |
 |---|---|---|
 | VUE-00 设计及基线 | PARTIAL | 原件归档及接续入口 `64ad14638098cba225d147891d2c22e680f707d5`。24 域起始矩阵及 token 已登记，继续补逐动作清册和同夹具三端基准 |
-| VUE-01 公共基础设施 | PARTIAL | R20-H01/H02/H03 已修，算法创建原回执纵切片通过。VUE-01B 训练草稿与转换回执隔离、转换 429、预览及重入保护已落地。扫描身份、全局多标签页会话、撤权与编辑保护仍待实施 |
+| VUE-01 公共基础设施 | PARTIAL | R20-H01/H02/H03 已修。训练草稿和转换回执隔离、扫描账号、跨标签页登录退出信号、项目撤权和晚到读取消已通过定向验证。旧待核回执和普通配置编辑保护待补 |
 | VUE-02 母模型与训练 | PARTIAL | VUE-02D 精确历史 Train 与高级输出标签已接入并通过定向测试。真实 GPU 初始化、正式训练回执及三端视觉矩阵待验 |
 | VUE-03 素材与负样本 | PARTIAL | 公共池恢复从原 ID 获取正式回执。回执已核实、读列表失败时独立展示状态并暂缓成员写入。SEL、GT 转入、导入与视频继续核对 |
 | VUE-04 标注与 AI | PARTIAL | VUE-04A 数据集标注队列范围已接线。三栏画布完整验收、正式 GT、VUE-04B 审核/配置/标签待继续 |
@@ -128,6 +128,12 @@ G01/G04 · Legacy 和独立 SPA 共用系统级母模型回执键，按 provider
 
 - `native-mother-model-scan-session.spec.ts` 在 Chrome 验证同名不同 provider 的旧回执无法自动恢复，旧页面发起新写入被拦截。API 响应使用替身。真实隔离 FastAPI 与 Worker 的 `mother-model scan submits the real bounded task and restores its receipt after reload` 通过，覆盖 Legacy 发起扫描、登记，Vue 同身份读取两种原回执及复用正式安全校验。
 - 状态 PARTIAL。系统任务读接口返回系统范围和任务类型，缺少旧任务原账号的归属证据，旧键不能自动认领。全站跨标签页会话同步、撤销项目权限、旧训练及转换回执和普通配置编辑保护待继续。本条引入提交对应实现，远端 CI 待核。
+
+### VUE-MASS-02-CLOSE · VUE-01C 跨标签页会话
+
+工作区在账号登录退出通知、窗口重新获得焦点、可见性变化和浏览器恢复时从正式会话及项目列表核验权限。通知没有账号、凭据或项目数据，也不新增认证定时器。核验期间暂停当前工作区交互。Provider 或账号主体变化时卸载旧页面并重载深链，原项目被移除时立即卸载并跳到拒绝页。旧任务状态及待核回执由各业务 Owner 继续管理。
+
+`app-shell.spec.ts` 定向通过跨标签页变化及主动切项目，覆盖服务端项目撤销、挂起的旧读取被取消、同名不同 provider 的页面切换和拒绝保留旧项目。使用隔离 API 替身。已有真实隔离 Chrome 验证项目切换与未知项目拒绝。生产统一登录、所有已发出写操作、旧回执认领和普通配置编辑保护仍待验证。本条引入提交对应实现，远端 CI 待核。
 
 ### VUE-MASS-02-CLOSE · VUE-02D 高级输出标签及历史 Train
 
