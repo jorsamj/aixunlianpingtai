@@ -205,9 +205,9 @@ function locateMaterial(imageId:string){
 onMounted(()=>void load());
 </script>
 <template><section class="ai-tasks" aria-label="AI 标注任务">
- <header class="ai-list-toolbar"><div class="ai-tasks-links"><el-button tag="router-link" type="primary" :to="createTarget">创建任务</el-button><el-button tag="router-link" :to="{name:'native-cleaning',params:{projectId}}">清洗任务</el-button><a :href="legacyHref">原完整自动标注</a></div></header>
+ <header class="ai-list-toolbar"><div class="ai-tasks-links"><el-button tag="router-link" type="primary" :to="createTarget">创建任务</el-button><el-button class="workspace-action-tertiary" tag="router-link" :to="{name:'native-cleaning',params:{projectId}}">清洗任务</el-button><a :href="legacyHref">原完整自动标注</a></div></header>
  <el-alert v-if="typeof route.query.created==='string'" :title="`任务已创建：${route.query.created}`" type="success" :closable="false"/>
- <form @submit.prevent="search"><el-select v-model="status" aria-label="AI任务状态"><el-option label="全部状态" value=""/><el-option v-for="(name,code) in statuses" :key="code" :label="name" :value="code"/></el-select><el-button native-type="submit" type="primary" :disabled="reads.busy.tasks">查询</el-button><el-button :disabled="reads.busy.tasks" @click="load">刷新</el-button></form>
+ <form @submit.prevent="search"><el-select v-model="status" aria-label="AI任务状态"><el-option label="全部状态" value=""/><el-option v-for="(name,code) in statuses" :key="code" :label="name" :value="code"/></el-select><el-button native-type="submit" class="workspace-action-secondary" :disabled="reads.busy.tasks">查询</el-button><el-button class="workspace-action-ghost" :disabled="reads.busy.tasks" @click="load">刷新任务列表</el-button></form>
  <el-alert v-if="reads.errors.tasks" :title="reads.errors.tasks" type="error" :closable="false"/>
  <p v-if="reads.errors.tasks&&page" class="ai-tasks-note">下方为上次读取的快照，不能作为最新任务状态。</p>
  <el-alert v-if="page?.indexing" :title="`历史搜索索引准备中：已索引 ${shown(page.indexed)}，待处理 ${shown(page.remaining)}；当前空列表不代表没有任务。`" type="info" :closable="false"/>
@@ -218,7 +218,7 @@ onMounted(()=>void load());
   <el-table-column label="进度" min-width="150"><template #default="{row}">{{progress(row)}}<small class="ai-tasks-secondary">已处理 {{shown(row.completed_count)}} / 总数 {{shown(row.total_count)}}</small></template></el-table-column>
   <el-table-column label="失败数" width="110"><template #default="{row}">{{shown(row.counts?.failed)}}</template></el-table-column>
   <el-table-column label="创建时间" min-width="180"><template #default="{row}">{{created(row.created_at)}}</template></el-table-column>
-  <el-table-column label="操作" min-width="210"><template #default="{row}"><div class="ai-tasks-actions"><el-button link type="primary" @click.stop="openDetail(row)">查看进度</el-button><el-button v-if="view(row).canRetry" link @click.stop="openDetail(row)">继续任务</el-button><el-button v-if="view(row).canReview" link type="primary" @click.stop="router.push({name:'ai-review-native',params:{projectId,taskId:row.id}})">进入审核</el-button></div></template></el-table-column>
+  <el-table-column label="操作" min-width="210"><template #default="{row}"><div class="ai-tasks-actions"><el-button link type="primary" @click.stop="openDetail(row)">查看进度</el-button><el-button v-if="view(row).canReview" link type="primary" @click.stop="router.push({name:'ai-review-native',params:{projectId,taskId:row.id}})">进入审核</el-button></div></template></el-table-column>
  </el-table>
  <footer v-if="page"><span>第 {{index+1}} 页 · 本页 {{page.items.length}} 条</span><el-button :disabled="index<1||reads.busy.tasks" @click="previous">上一页</el-button><el-button :disabled="!page.next_cursor||reads.busy.tasks" @click="next">下一页</el-button></footer>
  <el-dialog :model-value="detailOpen" title="AI 标注任务：进度与写操作" width="min(820px,100vw)" :append-to-body="false" :lock-scroll="false" @close="closeDetail">

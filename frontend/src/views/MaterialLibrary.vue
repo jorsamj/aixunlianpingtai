@@ -163,8 +163,14 @@ defineExpose({async refresh(){await load(true,true);if(detailId.value)open(detai
  <div class="result-summary"><span v-if="counts" class="result-statistics">已标注 {{counts.annotated}} · 待处理 {{counts.unprocessed}} · 检测框 {{counts.boxes}}<template v-if="statsStale">（刷新中）</template></span><span>{{ page?`共 ${page.total} 张素材${statsStale?'（删除后统计待刷新）':''}`:reads.busy.materials?'正在读取素材':'素材列表未加载' }}</span><strong class="selection-count" :class="{active:filteredAll||selected.length>0}"><template v-if="filteredAll&&excluded.length">预计</template>已选 {{ filteredAll ? Math.max(0,(page?.total||0)-excluded.length) : selected.length }} 张<template v-if="filteredAll">（筛选范围 · 已排除 {{ excluded.length }} 张）</template></strong></div><div class="result-view-options" role="group" aria-label="素材展示">
        <div class="layout-controls" role="group" aria-label="素材展示方式"><el-button :icon="Grid" :aria-pressed="layout==='grid'" @click="layout='grid';remember()">网格</el-button><el-button :icon="List" :aria-pressed="layout==='list'" @click="layout='list';remember()">列表</el-button></div><el-checkbox v-model="showBoxes">标注框</el-checkbox>
      </div>
-     <div class="batch-strip">
-       <div class="preview-actions" role="group" aria-label="批量选择"><el-button @click="choosePage" :disabled="!page||reads.busy.materials">选择本页</el-button><el-button @click="invertPage" :disabled="!page||reads.busy.materials">反选本页</el-button><el-button @click="excludePageSelected" :disabled="!page||reads.busy.materials||(!filteredAll&&!selected.length)">排除本页已选</el-button><el-button v-if="standalone" @click="selectFiltered" :loading="reads.busy.selection" :disabled="!page||reads.busy.materials">全选筛选结果</el-button><el-button @click="clearSelection">清除选择</el-button></div>
+     <div v-if="page?.items.length||filteredAll||selected.length" class="batch-strip">
+       <div class="preview-actions" role="group" aria-label="批量选择">
+        <el-button class="workspace-action-secondary" @click="choosePage" :disabled="!page?.items.length||reads.busy.materials">选择本页</el-button>
+        <el-button class="workspace-action-tertiary" @click="invertPage" :disabled="!page?.items.length||reads.busy.materials">反选本页</el-button>
+        <el-button v-if="filteredAll||selected.length" class="workspace-action-tertiary" @click="excludePageSelected" :disabled="!page?.items.length||reads.busy.materials">排除本页已选</el-button>
+        <el-button v-if="standalone" class="workspace-action-tertiary" @click="selectFiltered" :loading="reads.busy.selection" :disabled="!page?.total||reads.busy.materials">全选筛选结果</el-button>
+        <el-button v-if="filteredAll||selected.length" class="workspace-action-ghost" @click="clearSelection">清除选择</el-button>
+       </div>
        <div v-if="standalone&&deleteEnabled&&(filteredAll?(page&&page.total>excluded.length):selected.length)" class="batch-danger" role="group" aria-label="危险操作"><el-button v-if="standalone&&deleteEnabled&&(filteredAll?(page&&page.total>excluded.length):selected.length)" type="danger" plain :disabled="deletion.state.busy" @click="startDelete">删除所选 {{ filteredAll ? Math.max(0,(page?.total||0)-excluded.length) : selected.length }} 张</el-button></div>
      </div>
    </div>

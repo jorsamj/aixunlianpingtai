@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {computed,ref,watch,onBeforeUnmount} from 'vue';
-import {useRoute,useRouter} from 'vue-router';
+import {Refresh} from '@element-plus/icons-vue';
+import {RouterLink,useRoute,useRouter} from 'vue-router';
 import {request,requestText} from './http';
 import {legacyUrl} from './navigation';
 import {trainingReaderApi,type ModelInitializationEvidence,type TrainingTask,type TaskPage} from '../api/training-reader';
@@ -8,6 +9,7 @@ import {deleteTrainingTaskRecord,deleteTrainingTaskRecords,fetchTrainingRecovery
 import {useReadScope} from '../composables/useReadScope';
 import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
 import TaskStatusTag from '../components/TaskStatusTag.vue';
+import OverflowActionMenu from '../components/OverflowActionMenu.vue';
 import TrainingInitializationReceipt from '../components/TrainingInitializationReceipt.vue';
 import {trainingBatchActionEligible} from '../../../static/modules/training-task-runtime.js';
 import {useWorkspace} from './main';
@@ -574,9 +576,27 @@ async function deleteTask(){
   }finally{lifecycleBusy.value=''}
 }
 </script>
-<template><section class="training-tasks"><header><div><span>任务列表</span></div><div><a :href="bridge('')">完整训练任务工作台</a>　<router-link :to="{name:'training-create',params:{projectId}}">新建训练</router-link></div></header>
-<form @submit.prevent="search"><el-input v-model="query" aria-label="搜索任务 ID 或阶段" placeholder="搜索任务 ID 或阶段"/><div class="task-filters" role="group" aria-label="任务筛选"><el-select v-model="status" aria-label="状态" placeholder="状态"><el-option label="全部状态" value=""/><el-option v-for="v in page?.filter_options.status||[]" :key="v" :label="labels[v]||v" :value="v"/></el-select><el-select v-model="kind" aria-label="类型" placeholder="类型"><el-option label="全部类型" value=""/><el-option v-for="v in page?.filter_options.kind||[]" :key="v" :label="kinds[v]||v" :value="v"/></el-select></div><el-button native-type="submit" type="primary">查询</el-button><el-button @click="refresh">刷新</el-button></form>
-<el-alert v-if="reads.errors.tasks" :title="reads.errors.tasks" type="error" :closable="false"/><el-alert v-if="lifecycleError" :title="lifecycleError" type="error" :closable="false"/><el-alert v-if="lifecycleNotice" :title="lifecycleNotice" type="info" :closable="false"/><div v-if="pendingBatch" class="training-batch-bar training-batch-pending" role="alert"><span>批量删除结果待核验：{{pendingBatch.ids.length}} 条记录（提交于 {{pendingBatch.requestedAt}}）</span><el-button size="small" type="primary" :loading="batchVerifyBusy" :disabled="batchBusy" @click="verifyBatchDeletion">核对删除状态</el-button><span v-if="batchVerifyResult">已删除 {{batchVerifyResult.deleted||0}} · 仍存在 {{batchVerifyResult.terminal||0}} · 执行中 {{batchVerifyResult.active||0}} · 未找到 {{batchVerifyResult.missing||0}}</span><el-button size="small" :disabled="batchBusy||batchVerifyBusy" @click="endBatchVerification">结束本次核验</el-button></div><div v-if="batchSelected.length" class="training-batch-bar" role="status"><span>已选 {{batchSelected.length}} 条已结束记录</span><el-button size="small" type="danger" plain :loading="batchBusy" :disabled="!!pendingBatch||batchInFlight" @click="batchDelete">删除所选训练记录</el-button><el-button size="small" :disabled="batchBusy" @click="clearBatchSelection">清空选择</el-button></div><p v-if="batchNotice" role="status">{{batchNotice}}</p><p v-if="batchError" role="alert">{{batchError}}</p><el-table ref="tableRef" v-loading="reads.busy.tasks" :data="page?.items||[]" row-key="task_id" empty-text="暂无任务" @selection-change="onBatchSelection"><el-table-column type="selection" width="44" :selectable="deletableRow"/><el-table-column prop="task_id" label="任务 ID" min-width="182" show-overflow-tooltip/><el-table-column label="类型" min-width="88"><template #default="{row}">{{ kinds[row.kind]||row.kind }}</template></el-table-column><el-table-column label="状态" min-width="100"><template #default="{row}"><TaskStatusTag :status="row.status"/></template></el-table-column><el-table-column label="进度 / 阶段" min-width="150"><template #default="{row}">{{row.progress_percent==null?'未提供':row.progress_percent+'%'}} · {{row.phase||'—'}}<small v-if="row.error" class="task-error">{{row.error}}</small></template></el-table-column><el-table-column label="算法 / 版本" min-width="165"><template #default="{row}">{{row.algorithm_name||row.algorithm_id||'—'}}<small v-if="row.version_id" class="task-version">{{row.version_id}}</small></template></el-table-column><el-table-column label="运行设备" min-width="105"><template #default="{row}">{{row.worker_id||row.resource_key||'未提供'}}</template></el-table-column><el-table-column label="耗时" min-width="118"><template #default="{row}"><span :title="elapsedHint(row)">{{elapsed(row)}}</span></template></el-table-column><el-table-column label="预计剩余" min-width="150"><template #default="{row}">{{eta(row)}}</template></el-table-column><el-table-column prop="created_at" label="创建时间" min-width="170"/><el-table-column label="操作" width="152" fixed="right"><template #default="{row}"><el-button link type="primary" @click="open(row.task_id)">详情</el-button> <router-link v-if="row.kind==='TRAINING'" :to="reportLink(row)">训练报告</router-link></template></el-table-column></el-table><footer><span>本页 {{page?.items.length||0}} 条</span><el-button :disabled="!param('cursor')" @click="prev">上一页</el-button><el-button :disabled="!page?.next_cursor" @click="next">下一页</el-button></footer>
+<template><section class="training-tasks"><header>
+  <div class="task-page-actions">
+    <el-button type="primary" :tag="RouterLink" :to="{name:'training-create',params:{projectId}}">新建训练</el-button>
+    <el-button tag="a" class="workspace-action-ghost" :href="bridge('')">完整训练任务工作台</el-button>
+  </div>
+</header>
+<form @submit.prevent="search"><el-input v-model="query" aria-label="搜索任务 ID 或阶段" placeholder="搜索任务 ID 或阶段"/><div class="task-filters" role="group" aria-label="任务筛选"><el-select v-model="status" aria-label="状态" placeholder="状态"><el-option label="全部状态" value=""/><el-option v-for="v in page?.filter_options.status||[]" :key="v" :label="labels[v]||v" :value="v"/></el-select><el-select v-model="kind" aria-label="类型" placeholder="类型"><el-option label="全部类型" value=""/><el-option v-for="v in page?.filter_options.kind||[]" :key="v" :label="kinds[v]||v" :value="v"/></el-select></div><el-button native-type="submit" class="workspace-action-secondary">查询</el-button><el-button class="workspace-action-icon" :icon="Refresh" aria-label="刷新任务" title="刷新任务" @click="refresh"/></form>
+<el-alert v-if="reads.errors.tasks" :title="reads.errors.tasks" type="error" :closable="false"/><el-alert v-if="lifecycleError" :title="lifecycleError" type="error" :closable="false"/><el-alert v-if="lifecycleNotice" :title="lifecycleNotice" type="info" :closable="false"/><div v-if="pendingBatch" class="training-batch-bar training-batch-pending" role="alert"><span>批量删除结果待核验：{{pendingBatch.ids.length}} 条记录（提交于 {{pendingBatch.requestedAt}}）</span><el-button size="small" type="primary" :loading="batchVerifyBusy" :disabled="batchBusy" @click="verifyBatchDeletion">核对删除状态</el-button><span v-if="batchVerifyResult">已删除 {{batchVerifyResult.deleted||0}} · 仍存在 {{batchVerifyResult.terminal||0}} · 执行中 {{batchVerifyResult.active||0}} · 未找到 {{batchVerifyResult.missing||0}}</span><el-button size="small" :disabled="batchBusy||batchVerifyBusy" @click="endBatchVerification">结束本次核验</el-button></div><div v-if="batchSelected.length" class="training-batch-bar" role="group" aria-label="已选任务操作">
+  <span role="status">已选 {{batchSelected.length}} 条已结束记录</span>
+  <el-button size="small" class="workspace-action-ghost" :disabled="batchBusy" @click="clearBatchSelection">清空选择</el-button>
+  <el-button class="training-batch-danger" size="small" type="danger" plain :loading="batchBusy" :disabled="!!pendingBatch||batchInFlight" @click="batchDelete">删除所选训练记录</el-button>
+</div><p v-if="batchNotice" role="status">{{batchNotice}}</p><p v-if="batchError" role="alert">{{batchError}}</p><el-table ref="tableRef" v-loading="reads.busy.tasks" :data="page?.items||[]" row-key="task_id" empty-text="暂无任务" @selection-change="onBatchSelection"><el-table-column type="selection" width="44" :selectable="deletableRow"/><el-table-column prop="task_id" label="任务 ID" min-width="182" show-overflow-tooltip/><el-table-column label="类型" min-width="88"><template #default="{row}">{{ kinds[row.kind]||row.kind }}</template></el-table-column><el-table-column label="状态" min-width="100"><template #default="{row}"><TaskStatusTag :status="row.status"/></template></el-table-column><el-table-column label="进度 / 阶段" min-width="150"><template #default="{row}">{{row.progress_percent==null?'未提供':row.progress_percent+'%'}} · {{row.phase||'—'}}<small v-if="row.error" class="task-error">{{row.error}}</small></template></el-table-column><el-table-column label="算法 / 版本" min-width="165"><template #default="{row}">{{row.algorithm_name||row.algorithm_id||'—'}}<small v-if="row.version_id" class="task-version">{{row.version_id}}</small></template></el-table-column><el-table-column label="运行设备" min-width="105"><template #default="{row}">{{row.worker_id||row.resource_key||'未提供'}}</template></el-table-column><el-table-column label="耗时" min-width="118"><template #default="{row}"><span :title="elapsedHint(row)">{{elapsed(row)}}</span></template></el-table-column><el-table-column label="预计剩余" min-width="150"><template #default="{row}">{{eta(row)}}</template></el-table-column><el-table-column prop="created_at" label="创建时间" min-width="170"/><el-table-column label="操作" width="112" fixed="right">
+  <template #default="{row}">
+    <div class="task-row-actions">
+      <el-button link type="primary" @click="open(row.task_id)">详情</el-button>
+      <OverflowActionMenu v-if="row.kind==='TRAINING'" :label="`更多任务操作：${row.task_id}`">
+        <el-dropdown-item @click="router.push(reportLink(row))">训练报告</el-dropdown-item>
+      </OverflowActionMenu>
+    </div>
+  </template>
+</el-table-column></el-table><footer><span>本页 {{page?.items.length||0}} 条</span><el-button :disabled="!param('cursor')" @click="prev">上一页</el-button><el-button :disabled="!page?.next_cursor" @click="next">下一页</el-button></footer>
 <el-drawer :model-value="!!param('task')" title="任务详情" size="min(680px,100vw)" @close="close">
   <el-skeleton v-if="reads.busy.detail" :rows="8" animated/>
   <el-alert v-else-if="reads.errors.detail" :title="reads.errors.detail" type="error" :closable="false"/>
@@ -685,7 +705,10 @@ async function deleteTask(){
 .diagnostic-section{overflow-wrap:anywhere}
 header,form,footer{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 header{justify-content:space-between}
-header span{font-size:16px;font-weight:650}
+.task-page-actions{display:flex;align-items:center;flex-wrap:wrap;gap:var(--ui-space-2)}
+.task-page-actions .el-button{margin:0}
+.task-row-actions{display:flex;align-items:center;gap:var(--ui-space-2)}
+.task-row-actions .el-button{margin:0}
 form{margin:12px 0;padding:12px;background:var(--workspace-surface);border:1px solid var(--workspace-line);border-radius:var(--workspace-radius)}
 form .el-input{max-width:280px}
 form .el-select{width:150px}
@@ -694,6 +717,7 @@ form .el-select{width:150px}
 .diagnostic-section h3{margin-top:0}
 footer{justify-content:flex-end;margin-top:12px;color:var(--workspace-muted);font-size:12px}
 .training-batch-bar{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:0 0 8px;padding:8px 12px;background:var(--workspace-hover);border-radius:6px;font-size:12px;color:var(--workspace-ink)}
+.training-batch-bar .training-batch-danger{margin-inline-start:auto}
 .training-batch-pending{background:var(--el-color-warning-light-9);border:1px solid var(--el-color-warning-light-7)}
 .task-error{display:block;margin-top:2px;color:var(--el-color-danger);font-size:12px;overflow-wrap:anywhere}
 .task-version{display:block;color:var(--workspace-subtle);font-size:11px;overflow-wrap:anywhere}

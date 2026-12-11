@@ -176,7 +176,9 @@ test('project pool restores an unknown write by scoped receipt', async ({page}) 
  await page.locator('.project-pool form .el-select__wrapper').first().click();
  await page.getByRole('option',{name:'从素材库选择入池'}).click();
  await uxSample(page,'public-negative-pool-material-selection');
+ await expect(page.getByRole('group',{name:'已选素材操作'})).toHaveCount(0);
  await page.getByText('reflection.jpg',{exact:true}).click();
+ await expect(page.getByRole('group',{name:'已选素材操作'})).toContainText('已选 1 张');
  await uxSample(page,'public-negative-pool-selected');
  await page.getByRole('button',{name:'加入公共池'}).click();
  const transfer=page.getByRole('dialog',{name:'确认公共池操作'});

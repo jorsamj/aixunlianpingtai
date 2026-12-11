@@ -5,6 +5,7 @@ import {Collection, EditPen, Files, MagicStick, Refresh, Upload} from '@element-
 import MaterialLibrary from '../views/MaterialLibrary.vue';
 import MaterialBatchGovernance from '../components/MaterialBatchGovernance.vue';
 import MaterialDatasets from '../components/MaterialDatasets.vue';
+import OverflowActionMenu from '../components/OverflowActionMenu.vue';
 import type {MaterialContext,MaterialFilters,MaterialHistory,MaterialMemory} from '../types/materials';
 import {request} from './http';
 import {useWorkspace} from './main';
@@ -191,7 +192,6 @@ const primaryActions=[
 ] as const;
 
 const secondaryActions=[
-  ['素材清洗','material-clean','自动标注及清洗'],
   ['算法负样本池','material-negative','数据集'],
   ['标签管理','material-labels','标签管理'],
   ['删除与安全审核','material-integrity','数据集'],
@@ -203,7 +203,7 @@ const secondaryActions=[
     <template #actions="{refresh,loading}">
       <nav class="material-actions" aria-label="素材操作">
         <div class="material-action-group" role="group" aria-label="导入与标注">
-          <el-button v-for="[label,action,page,icon] in primaryActions" :icon="icon" :key="label" :type="action==='material-upload'?'primary':'default'" :loading="action==='material-ai'&&aiHandoffBusy" @click="locationFor(action,page)">{{label}}</el-button>
+          <el-button v-for="[label,action,page,icon] in primaryActions" :icon="icon" :key="label" :type="action==='material-upload'?'primary':'default'" :class="{'workspace-action-tertiary':action!=='material-upload'}" :loading="action==='material-ai'&&aiHandoffBusy" @click="locationFor(action,page)">{{label}}</el-button>
         </div>
         <div class="material-action-group material-action-utilities">
           <el-button link @click="context.openUploadTasks?.()">上传任务</el-button>
@@ -212,9 +212,12 @@ const secondaryActions=[
         <div class="material-action-group material-action-more" role="group" aria-label="目录与治理">
           <el-button :icon="Collection" link @click="openDatasets">数据集目录</el-button>
           <el-button tag="router-link" link :to="{name:'public-negative-pool',params:{projectId}}">项目公共负样本池</el-button>
-          <el-button v-for="[label,action,page] in secondaryActions" :key="label" link @click="locationFor(action,page)">{{label}}</el-button>
+          <el-button link @click="locationFor('material-clean','自动标注及清洗')">素材清洗</el-button>
           <el-button link @click="locationFor('material-manage','数据集')">批量治理</el-button>
-          <el-button tag="a" link :href="original('material-manage')">素材治理工作台</el-button>
+          <OverflowActionMenu label="更多素材操作">
+            <el-dropdown-item v-for="[label,action,page] in secondaryActions" :key="label" @click="locationFor(action,page)">{{label}}</el-dropdown-item>
+            <el-dropdown-item><a tabindex="-1" :href="original('material-manage')">素材治理工作台</a></el-dropdown-item>
+          </OverflowActionMenu>
         </div>
       </nav>
       <el-alert v-if="storageFailed" title="浏览器无法保留选择，刷新或离开页面后需重新核对。" type="warning" :closable="false"/>

@@ -213,7 +213,7 @@ const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',ann
    <el-input v-model="query" aria-label="搜索素材" placeholder="搜索素材名称"/>
    <el-select v-if="!catalog" v-model="category" aria-label="分类筛选" placeholder="全部分类" filterable><el-option value="" label="全部分类"/><el-option v-for="row in categories" :key="row.id" :value="row.id" :label="row.name"/></el-select>
    <el-select v-if="!catalog" v-model="review" aria-label="审核状态" placeholder="全部审核状态"><el-option value="" label="全部状态"/><el-option value="confirmed_empty" label="已确认无目标"/><el-option value="annotated" label="已标注"/><el-option value="unannotated" label="未标注"/><el-option value="stale" label="待复核"/></el-select>
-   <el-button type="primary" native-type="submit" :disabled="busy">查询</el-button>
+   <el-button class="workspace-action-secondary" native-type="submit" :disabled="busy">查询</el-button>
   </form>
   <div class="pool-layout">
    <aside class="pool-sidebar" aria-label="负样本分类导航">
@@ -228,14 +228,20 @@ const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',ann
     <el-button class="workspace-action-secondary" size="small" :disabled="categoryBusy" @click="categoryManaging=true">管理分类</el-button>
    </aside>
    <div class="pool-main">
-  <div class="pool-tools pool-selection material-pool-controls">
-   <strong>已选 {{selected.length}} 张</strong>
-   <el-button :disabled="busy || !selected.length" @click="selected=[]">清除选择</el-button>
-   <el-select v-model="assigned" multiple collapse-tags aria-label="操作分类" placeholder="选择要设置的分类">
-    <el-option v-for="row in categories.filter(row=>row.enabled)" :key="row.id" :label="row.name" :value="row.id"/>
-   </el-select>
-   <el-button v-if="catalog" :disabled="!canChangeMembers" @click="openTransfer">加入公共池</el-button>
-   <template v-else><el-button :disabled="!canChangeMembers" @click="confirmation='set'">替换所选素材分类</el-button><el-button type="danger" plain :disabled="!canChangeMembers" @click="confirmation='remove'">移出公共池</el-button></template>
+  <div v-if="selected.length" class="pool-tools pool-selection" role="group" aria-label="已选素材操作">
+   <div class="pool-selection-summary">
+    <strong>已选 {{selected.length}} 张</strong>
+    <el-button class="workspace-action-ghost" :disabled="busy" @click="selected=[]">清除选择</el-button>
+   </div>
+   <div class="pool-selection-classification">
+    <el-select v-model="assigned" multiple collapse-tags aria-label="操作分类" placeholder="选择要设置的分类">
+     <el-option v-for="row in categories.filter(row=>row.enabled)" :key="row.id" :label="row.name" :value="row.id"/>
+    </el-select>
+    <el-button v-if="catalog" type="primary" :disabled="!canChangeMembers" @click="openTransfer">加入公共池</el-button>
+    <el-button v-else class="workspace-action-soft" :disabled="!canChangeMembers" @click="confirmation='set'">替换所选素材分类</el-button>
+   </div>
+   <el-button v-if="!catalog" class="pool-selection-danger" type="danger" plain :disabled="!canChangeMembers"
+    @click="confirmation='remove'">移出公共池</el-button>
   </div>
   <el-checkbox-group v-model="selected" :max="200">
    <div v-loading="busy" class="pool-grid material-pool-gallery">
@@ -293,7 +299,10 @@ const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',ann
 .pool-grid :deep(.el-checkbox__label){min-inline-size:0;white-space:normal;overflow-wrap:anywhere;line-height:1.4}
 .pool-member-meta{display:flex;align-items:center;flex-wrap:wrap;gap:4px}
 .pool-member-categories{color:var(--ui-text-secondary);overflow-wrap:anywhere;line-height:1.45}
-.pool-selection{background:var(--workspace-surface);gap:var(--ui-space-2)}
+.pool-selection{background:var(--workspace-surface);gap:var(--ui-space-3)}
+.pool-selection-summary,.pool-selection-classification{display:flex;align-items:center;flex-wrap:wrap;gap:var(--ui-space-2)}
+.pool-selection-danger{margin-inline-start:auto}
+.pool-selection-classification :deep(.el-select){max-inline-size:100%}
 .pool-selection strong{color:var(--ui-primary-strong)}
 .pool-selection :deep(.el-button),.pool-query :deep(.el-button){margin:0}
 .pool-query :deep(.el-input){flex:1;min-width:min(180px,100%)}

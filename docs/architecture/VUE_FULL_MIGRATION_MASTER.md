@@ -65,6 +65,8 @@ ACTION-01、ACTION-03 使用现有 `?algorithm=` 深链接作为独立详情，�
 
 ACTION-01 通过 `vue-algorithm-library-visual.spec.mjs` 与 `vue-algorithm-receipt.spec.mjs` 的真实隔离 FastAPI/Chrome 定向验证。1366×768、1440×900、1920×1080 的卡片、名称键盘导航、独立详情、更多、报告及空版本都有截图。无训练资格与失败状态仅由明确标注的只读替身提供。版本详情、转换入口、版本备注和丢失回执恢复另有定向替身测试。主模型已查看三档截图。最终证据 `test-results/vue-action-01-final-algorithm.zip`，SHA256 `7A10AA98382765AFB5F0AE545B18794530DE5D86DE2EF308E3FB951B334D3745`。本记录引入提交对应 ACTION-01/03，表中其他实现以 ACTION-04/05 后续提交及取证记录为准。
 
+ACTION-04 使用真实隔离 FastAPI 验证训练任务、素材库、公共负样本池、AI 标注任务与视频切帧。训练列表的终态记录来自隔离仓库夹具，未调用训练执行器。公共负样本池使用照片与正式隔离查询，选中才显示批量栏、移出沿用确认。素材空状态收起选择栏，选中后显示排除及清除，键盘打开治理工作台保留同项目身份。AI 与视频的正式隔离列表为空，仅作为页面操作层级与原列表读取的证据。主模型已经查看上述截图。证据 `test-results/vue-action-hierarchy-representative.zip`，SHA256 `B276020EACD551878E4841EE418C1B87C05B47AE8BC92F9881E880E9400B019A`，另有 `vue-action04-training.zip` 与 `vue-action04-negative-pool.zip`。素材四项定向替身回归通过，包括实际选择、跨页状态、详情和恢复。该段引入提交对应 ACTION-04。
+
 | 范围 | 基线与决策 |
 |---|---|
 | 色彩与字体 | 页面 #F6F7FA，白色面板，边线 #DEE4ED，正文 #172033，辅助 #596579，主色 #2563EB。成功、警告、错误配文字。Inter / 微软雅黑 / Noto Sans CJK SC / 系统回退，12/14/21px 基线，行高 1.5 |

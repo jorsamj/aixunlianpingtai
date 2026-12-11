@@ -107,6 +107,6 @@ test('native AI task list rejects foreign project rows and shows an honest empty
  await expect(page.getByText('AI任务分页身份不一致',{exact:true})).toBeVisible();
  await expect(page.getByText('other',{exact:true})).toHaveCount(0);
  foreign=false;
- await page.getByRole('button',{name:'刷新',exact:true}).click();
+ await page.getByRole('button',{name:'刷新任务列表',exact:true}).click();
  await expect(page.getByText('当前条件下没有 AI 标注任务',{exact:true})).toBeVisible();
 });

@@ -325,7 +325,7 @@ async function stop(task: VideoTask) {
 <template>
   <section aria-label="切帧任务记录" class="video-workspace">
     <div class="page-toolbar">
-      <div><el-button @click="refresh()">刷新任务</el-button>
+      <div><el-button class="workspace-action-ghost" @click="refresh()">刷新任务</el-button>
         <router-link :to="{name:'materials', params:{projectId}}">查看素材库</router-link>
       </div>
       <el-button type="primary" :disabled="uncertain" @click="openCreate">＋ 创建切帧任务</el-button>
