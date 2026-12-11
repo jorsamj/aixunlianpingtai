@@ -14,6 +14,7 @@ test('public pool paging trusts the server and a slow read never wins', async ({
   const request=route.request(),url=new URL(request.url()),path=url.pathname;
   const query=url.searchParams.get('query')||'';
   if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
+  if(path==='/api/system/version')return route.fulfill({json:{version:'42.24.592'}});
   if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'}]});
   if(path===pool+'/categories')return route.fulfill({json:{items:[]}});
   if(path===pool){
@@ -63,6 +64,7 @@ test('an initial public-pool read failure is not rendered as an empty pool', asy
  await page.route('**/api/**',async route=>{
   const path=new URL(route.request().url()).pathname;
   if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
+  if(path==='/api/system/version')return route.fulfill({json:{version:'42.24.592'}});
   if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'}]});
   if(path===pool+'/categories')return route.fulfill({json:{items:[]}});
   if(path===pool)return route.fulfill({status:500,json:{detail:'公共池读取失败'}});
@@ -90,6 +92,7 @@ test('public pool category sidebar drives the filter and reuses the category man
  await page.route('**/api/**',async route=>{
   const url=new URL(route.request().url()),path=url.pathname;
   if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
+  if(path==='/api/system/version')return route.fulfill({json:{version:'42.24.592'}});
   if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'}]});
   if(path===pool+'/categories')return route.fulfill({json:{items:[{id:'c',name:'反光',enabled:true,material_count:3}]}});
   if(path===pool){
@@ -128,6 +131,7 @@ test('project pool restores an unknown write by scoped receipt', async ({page}) 
  await page.route('**/api/**',async route=>{
   const request=route.request(),url=new URL(request.url()),path=url.pathname;
   if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:account}}});
+  if(path==='/api/system/version')return route.fulfill({json:{version:'42.24.592'}});
   if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'},{id:'q',name:'第二项目'}]});
   if(path===pool+'/categories')return route.fulfill({json:{items:[{id:'c',name:'反光',enabled:true}]}});
   if(path==='/api/v61/projects/q/negative-pool/categories')return route.fulfill({json:{items:[]}});
