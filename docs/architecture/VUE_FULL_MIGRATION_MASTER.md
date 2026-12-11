@@ -7,10 +7,10 @@
 | 唯一开发分支 | `feature/external-algorithm-publishing` |
 | 起始 / 最近核验远端 SHA | VUE-MASS-02-CLOSE 接续基线 `496d9896a29d78437686442d090430c3c71f4c41`；本轮推送按实际回执补登 |
 | 稳定基线 | `main` at `6de2c129faa09738366dcd36f6ae0506225b3440`，VERSION `42.24.592`，PR #18 按启动指令保留 Draft 与现有目标 |
-| 已完成批次 / 在研 | VUE-MASS-02-CLOSE 进行中。母模型评测、BM1688 恢复、扫描账号隔离、精确历史 Train 与高级标签已产生实施证据，完整业务验收待补。VUE-SHELL-VISUAL 插入优先整改 |
+| 已完成批次 / 在研 | VUE-SHELL-VISUAL 公共框架及代表性评测页完成隔离视觉验收。VUE-MASS-02-CLOSE 进行中，母模型评测、BM1688 恢复、扫描账号隔离、精确历史 Train 与高级标签已有实施证据 |
 | 已确认 CI 失败 | 启动指令提供基线 `496d9896` 对应 23 个 Job 通过。前期 `a609682d` 的日志 Accept 及纯文本错误已修。本轮提交另按准确 SHA 核对。[基线 Run](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48595350077) · [历史失败 Job](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48579066098/job/149267841849) |
-| 业务与视觉阻断 | 独立 SPA 仍有 Legacy 兼容入口。三端同夹具截图、逐动作正式回执和视觉基准尚未取得 |
-| 下一批 | 先交付 VUE-SHELL-VISUAL，再继续 CLOSE 的全局会话、ZIP/视频剩余场景、正式标注与 AI、转换交付和评测。VUE-MASS-03 整体验收待 CLOSE 闭环 |
+| 业务与视觉阻断 | 独立 SPA 仍有 Legacy 兼容入口。公共框架已取得 Legacy/SPA 同条件基准，全站三端逐动作回执及验收仍待补 |
+| 下一批 | 继续 CLOSE 的全局会话、ZIP/视频剩余场景、正式标注与 AI、转换交付和真实评测。VUE-MASS-03 整体验收待 CLOSE 闭环 |
 | 已确认延期 | MLIR 单独续转。母模型评测正式 GT 写入、人工复核、生成指标报告和重试保持现行关闭，历史指标报告保留只读入口 |
 | 待裁决 | 正式默认入口切换、生产发布与现场验证单独授权 |
 
@@ -141,6 +141,17 @@ G01/G04 · Legacy 和独立 SPA 共用系统级母模型回执键，按 provider
 使用真实 Chrome、隔离 FastAPI、正式 Uppy/ZIP Owner，`annotated ZIP maps two original classes and preserves real boxes and labels`、`ZIP label pager, search and staged creation work before mixed-purpose import` 两项通过，覆盖标签搜索分页、确认前待创建、空 TXT、正负用途及真实入库。使用真实隔离后端与小型视频，`Legacy and Vue preview real video frames before confirming a filtered batch` 通过，核对实际切帧、预览、排除、回执与实存素材。
 
 状态 PARTIAL。三种切帧模式、异常及取消、归集剩余场景、SEL 与公共池真实闭环仍需逐项验证。已通过场景沿用既有实现。
+
+### VUE-SHELL-VISUAL 公共框架与母模型评测
+
+原生 `WorkspaceNavigation` 使用现有正式菜单矩阵及路由，复用 Legacy 实测的 244/76 px 侧栏、39 px 渐变品牌徽记和 72 px 毛玻璃顶栏。菜单分组、灰蓝图标、浅蓝选中层及白色图标底板取自本项目视觉语言。将高级菜单开关放在对应区域前，并把 AI 算法底座、版本和收起动作固定在底部。顶栏统一面包屑、项目选择器、正式版本、账号、刷新和退出。沉浸页顶栏保持正常文档流，避免覆盖工作台检查面板。将色彩、字号、间距、控件圆角、浮层及焦点统一到工作区 Token。
+
+母模型工作台使用暗色适应画布、缩略图队列、位置及尺寸、跨页同图对照、缩放、全屏、置信度筛选和折叠运行身份。只为可见的小图预取已核验内容，总并发至多 2，单页缓存离开即回收，超过 1 MiB 的图在选中时读取原图。图片、检测框与结果状态继续按正式证据绘制。
+
+- `tests/browser/vue-shell-visual.spec.mjs` 使用同一隔离 FastAPI、项目、DPR 1 与展开状态，对照 1366×768、1440×900、1920×1080，另验 390×844。核对普通、选中、Hover、键盘焦点、两类收起、AI 算法底座、顶栏和页脚。逐一核对 16 个导航目标，实际操作深链刷新、切换项目、未知项目拒绝。截图与计算样式进入本地 `test-results/vue-shell-visual-evidence.zip`。
+- `frontend/tests/native-mother-model-evaluation.spec.ts` 在四档视口核对图框、分页、同图切换、缩放及无横向溢出。照片是 NASA 公共领域素材，检测结果及请求回执为测试夹具。截图索引 `mother-evaluation-result-{1366x768,1440x900,1920x1080,390x844}.png`。
+- `app-shell.spec.ts` 四项定向通过，覆盖项目切换、旧请求取消、两种 401 和未登录深链。AI 审核真实隔离回归曾发现 768px 时固定顶栏遮挡检查面板。沉浸页修正后，`native-ai-review-decision.spec.mjs` 原场景通过，覆盖原回执、真实候选和正式 GT。另一个真实草稿 API 的 Annotorious 保存、丢失回执与冲突用例通过。F 批其余业务保持 PARTIAL。
+- 使用 ui-ux-pro-max 查询状态、层级、导航与密度，结合 Frontend Design、Vue Best Practices、Frontend UI Engineering 和 Playwright 核查。代码及截图证据位于本条引入的提交及本地证据包。其他业务的完整三端检查继续按各批记录。
 
 ### VUE-MASS-03 前置复核
 

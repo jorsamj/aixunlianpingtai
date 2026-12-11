@@ -1,5 +1,5 @@
 :root {
-  --ui-bg: #f6f7fa;
+  --ui-bg: #f6f8fc;
   --ui-surface: #fff;
   --ui-surface-muted: #eef1f6;
   --ui-text: #172033;
@@ -12,10 +12,10 @@
   --ui-success: #166534;
   --ui-warning: #92400e;
   --ui-danger: #b91c1c;
-  --ui-radius-control: 8px;
-  --ui-radius-panel: 8px;
+  --ui-radius-control: 10px;
+  --ui-radius-panel: 12px;
   --ui-radius-dialog: 16px;
-  --ui-font: Inter, "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
+  --ui-font: "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
   --ui-font-small: 12px;
   --ui-font-body: 14px;
   --ui-font-heading: 21px;
@@ -40,6 +40,22 @@
   --ui-motion-fast: 140ms;
   --ui-motion-enter: 200ms;
   --ui-ease: cubic-bezier(.2, .7, .3, 1);
+  --ui-shell-rail: 244px;
+  --ui-shell-rail-compact: 76px;
+  --ui-shell-header: 72px;
+  --ui-shell-z: 20;
+  --ui-shell-menu: #526079;
+  --ui-shell-muted: #64748b;
+  --ui-shell-icon: #647791;
+  --ui-shell-scrollbar: #c5cfde;
+  --ui-shell-hover: #edf4ff;
+  --ui-shell-hover-border: #c9daf7;
+  --ui-shell-active: #e3efff;
+  --ui-shell-brand-gradient: linear-gradient(135deg,#111b35,#6557f3);
+  --ui-shell-brand-shadow: 0 5px 14px rgb(79 70 229 / 18%);
+  --ui-shell-demo: linear-gradient(125deg,#f0f5ff,#eaf9ff);
+  --ui-shell-demo-hover: linear-gradient(125deg,#e6efff,#ddf7ff);
+  --ui-shell-demo-border: #cce2ff;
   --workspace-ink: var(--ui-text);
   --workspace-muted: var(--ui-text-secondary);
   --workspace-subtle: var(--ui-text-secondary);

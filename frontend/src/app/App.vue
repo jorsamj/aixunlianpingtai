@@ -1,11 +1,17 @@
 <script setup lang="ts">
 import {computed,ref,onMounted,watch} from 'vue';
 import {useRoute,useRouter} from 'vue-router';
-import {FolderOpened, SwitchButton, User} from '@element-plus/icons-vue';
+import {ArrowRight, FolderOpened, Refresh, SwitchButton, User} from '@element-plus/icons-vue';
 import {useWorkspace} from './main';
 import {request,login} from './http';
-import {menus,menuIcons,legacyUrl} from './navigation';
-const store=useWorkspace(),route=useRoute(),router=useRouter(),error=ref(''),advanced=ref(false),collapsed=ref(false);
+import {menus,legacyUrl} from './navigation';
+import WorkspaceNavigation from './WorkspaceNavigation.vue';
+const store=useWorkspace(),route=useRoute(),router=useRouter(),error=ref('');
+function preference(key:string){
+ try{return localStorage.getItem(key)==='1'}catch{return false}
+}
+const advanced=ref(preference('workspace-navigation-advanced')),collapsed=ref(preference('workspace-navigation-collapsed'));
+const version=ref('');
 const projectId=computed(()=>String(route.params.projectId||store.projects[0]?.id||''));
 const immersive=computed(()=>route.meta.immersive===true);
 const nativePreviews:Record<string,string>={
@@ -62,30 +68,45 @@ function activePage(page:string){
  if(page==='训练策略')return path.startsWith('/training-presets');
  return page==='平台对接'&&path.startsWith('/platform-integration/');
 }
+const activeGroup=computed(()=>menus.find(group=>group.pages.some(([,page])=>activePage(page))));
+const activeMenu=computed(()=>activeGroup.value?.pages.find(([,page])=>activePage(page)));
+const accountProvider=computed(()=>{
+ const provider=store.actorKey?JSON.parse(store.actorKey)[0]:'';
+ return provider==='local'?'本地账号':provider==='changlian'?'畅联云账号':'已登录';
+});
 watch(()=>route.path,()=>{
  if(menus.slice(3).some(group=>group.pages.some(([,page])=>activePage(page))))advanced.value=true;
 },{immediate:true});
+watch([advanced,collapsed],([showAdvanced,folded])=>{
+ try{
+  localStorage.setItem('workspace-navigation-advanced',showAdvanced?'1':'0');
+  localStorage.setItem('workspace-navigation-collapsed',folded?'1':'0');
+ }catch{/* Navigation remains operable when preferences cannot be stored. */}
+});
 async function logout(){if(immersive.value&&!window.dispatchEvent(new Event('workspace-before-logout',{cancelable:true})))return;try{await request('/api/auth/logout',{method:'POST'});store.actorKey='';login()}catch(cause){error.value=(cause as Error).message}}
-onMounted(()=>{void store.load().catch(cause=>{error.value=cause.message})});
+function refresh(){window.location.reload()}
+onMounted(async()=>{
+ try{await store.load()}
+ catch(cause){error.value=(cause as Error).message;return}
+ try{
+  const metadata=await request<{version:string}>('/api/system/version');
+  if(typeof metadata.version==='string'&&/^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/.test(metadata.version))version.value=metadata.version;
+ }catch{/* The session and routed workspaces do not depend on version metadata. */}
+});
 </script>
-<template><div class="application-shell" :class="{'sidebar-collapsed':collapsed}">
- <aside v-if="!immersive" class="sidebar">
-  <a class="brand" href="/app/" aria-label="畅联云算法训练平台"><span class="brand-mark" aria-hidden="true">AI</span><span class="brand-copy"><span class="brand-name">算法训练</span><span class="brand-caption">畅联云</span></span></a>
-  <nav v-if="projectId" aria-label="主导航">
-   <section v-for="(group,index) in menus" v-show="index<3||advanced" :key="group.name" :class="{'sidebar-advanced-group':index===3}">
-    <h2>{{ group.name }}</h2>
-    <router-link v-for="[label,page] in group.pages" :key="page" :to="target(page)" :aria-current="activePage(page)?'page':undefined" :title="collapsed?label:undefined" :aria-label="label">
-     <el-icon class="menu-icon" aria-hidden="true"><component :is="menuIcons[page as keyof typeof menuIcons]"/></el-icon><span class="menu-label">{{ label }}</span>
-    </router-link>
-   </section>
-   <button class="sidebar-control" type="button" :aria-expanded="advanced" :title="advanced?'收起高级功能':'展开高级功能'" :aria-label="advanced?'收起高级功能':'展开高级功能'" @click="advanced=!advanced"><el-icon class="menu-icon" aria-hidden="true"><component :is="advanced?menuIcons.fold:menuIcons.expand"/></el-icon><span class="menu-label">{{ advanced?'收起高级功能':'展开高级功能' }}</span></button>
-   <a class="demo-link" :href="legacyUrl(projectId,'AI算法底座')" aria-label="AI算法底座 · 独立业务演示系统" title="AI算法底座 · 独立业务演示系统"><el-icon class="menu-icon" aria-hidden="true"><component :is="menuIcons['AI算法底座']"/></el-icon><span class="menu-label">AI算法底座<small>独立业务演示系统</small></span></a>
-  </nav>
-  <button type="button" class="sidebar-control collapse-control" :aria-expanded="!collapsed" :aria-label="collapsed?'展开菜单':'收起菜单'" :title="collapsed?'展开菜单':'收起菜单'" @click="collapsed=!collapsed"><el-icon class="menu-icon" aria-hidden="true"><component :is="collapsed?menuIcons.restore:menuIcons.collapse"/></el-icon><span class="menu-label">收起菜单</span></button>
- </aside>
+<template><div class="application-shell">
+ <WorkspaceNavigation v-if="!immersive" v-model:advanced="advanced" v-model:collapsed="collapsed"
+   :project-id="projectId" :version="version" :target="target" :active-page="activePage"/>
  <div class="application-main">
-  <header class="app-header">
+  <header class="app-header" :class="{'app-header-immersive':immersive}">
    <div class="app-page-heading">
+    <nav v-if="activeGroup" class="app-crumb" aria-label="当前位置">
+     <span>{{activeGroup.name}}</span>
+     <template v-if="activeMenu&&activeMenu[0]!==title">
+      <ArrowRight aria-hidden="true"/>
+      <router-link :to="target(activeMenu[1])">{{activeMenu[0]}}</router-link>
+     </template>
+    </nav>
     <h1>{{ title }}</h1>
    </div>
    <div class="session-tools">
@@ -93,8 +114,17 @@ onMounted(()=>{void store.load().catch(cause=>{error.value=cause.message})});
      <template #prefix><el-icon aria-hidden="true"><FolderOpened/></el-icon></template>
      <el-option v-for="project in store.projects" :key="project.id" :label="project.name" :value="project.id"><span class="project-option-label" :title="project.name">{{project.name}}</span></el-option>
     </el-select>
-    <span v-if="store.username" class="session-user" :title="store.username"><el-icon aria-hidden="true"><User/></el-icon><span>{{ store.username }}</span></span>
-    <el-button text :icon="SwitchButton" @click="logout">退出</el-button>
+    <span v-if="version" class="app-version" aria-label="平台版本">v{{version}}</span>
+    <span v-if="store.username" class="session-user" :title="store.username">
+     <span class="session-avatar" aria-hidden="true"><User/></span>
+     <span class="session-name"><strong>{{store.username}}</strong><small>{{accountProvider}}</small></span>
+    </span>
+    <button class="app-header-action" type="button" aria-label="刷新" title="刷新" @click="refresh">
+     <Refresh aria-hidden="true"/><span>刷新</span>
+    </button>
+    <button class="app-header-action" type="button" aria-label="退出" title="退出" @click="logout">
+     <SwitchButton aria-hidden="true"/><span>退出</span>
+    </button>
    </div>
   </header>
   <main class="app-content" :class="{immersive}"><el-alert v-if="error" :title="error" type="error" :closable="false"/>
