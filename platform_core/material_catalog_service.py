@@ -67,6 +67,7 @@ class MaterialCatalogService:
         try:
             from .material_selection import MaterialFilters
             repository = self.dependencies.material_store(project_id)
+            revision = repository.current_revision() if reader_view else None
             filters = dict(
                 query=query, dataset_id=dataset_id, storage_source_ids=storage_source_id or (), processing_status=processing_status,
                 labels=label or (), annotated=annotated, annotation_state=annotation_state,
@@ -105,6 +106,8 @@ class MaterialCatalogService:
             })
         if reader_view:
             response.update(ok=True,project_id=project_id)
+            if revision is not None and repository.current_revision() == revision:
+                response["repository_revision"] = revision
         return response
 
     def list_material_ids_v61(self,

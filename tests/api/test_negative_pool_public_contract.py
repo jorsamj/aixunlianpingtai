@@ -11,10 +11,13 @@ import json
 import sqlite3
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 from platform_core.annotation_repository import AnnotationRepository
 from platform_core.material_repository import MaterialRepository
 from platform_core.negative_pool import NegativePool, NegativePoolAnnotationConflict
+from platform_core.negative_pool_api import create_negative_pool_router
 
 
 def _material(index: int) -> dict:
@@ -40,6 +43,45 @@ def _fixture(tmp_path):
          "boxes": [{"id": "b1", "label": "person", "x1": 1, "y1": 2, "x2": 8, "y2": 9}]},
     ])
     return repository, annotations, NegativePool(repository)
+
+
+def test_public_member_write_readback_is_identity_and_revision_bound(tmp_path):
+    repository, _, pool = _fixture(tmp_path)
+    category = pool.category(name="背景")
+    app = FastAPI()
+    app.include_router(create_negative_pool_router(
+        lambda _project: repository, lambda _project: {}, lambda _project, row: row,
+    ))
+    url = "/api/v61/projects/example/negative-pool/members"
+    with TestClient(app) as client:
+        prior = pool.revision()
+        for action, categories, expected in (
+            ("add", [category["id"]], True),
+            ("set", [], True),
+            ("remove", [], False),
+        ):
+            packet = {
+                "image_ids": ["m0002", "m0003"], "action": action,
+                "category_ids": categories, "expected_revision": prior,
+                "categories_only": action == "set", "operation_id": f"scope-check-{action}",
+                "operation_kind": "negative_pool.members.v2",
+            }
+            written = client.post(url, json=packet)
+            assert written.status_code == 200, written.text
+            revision = written.json()["negative_pool_revision"]
+            assert client.post(url, json=packet).json() == written.json()
+            actual = client.post(url + "/readback", json={
+                "image_ids": packet["image_ids"], "expected_revision": revision,
+            })
+            assert actual.json() == {
+                "project_id": "example", "negative_pool_revision": revision,
+                "items": [{"image_id": image_id, "is_member": expected, "category_ids": categories}
+                          for image_id in packet["image_ids"]],
+            }
+            assert client.post(url + "/readback", json={
+                "image_ids": packet["image_ids"], "expected_revision": prior,
+            }).status_code == 409
+            prior = revision
 
 
 def test_public_pool_add_needs_confirmation_then_clears_only_current_gt(tmp_path):

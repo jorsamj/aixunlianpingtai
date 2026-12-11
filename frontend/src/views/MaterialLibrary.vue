@@ -37,6 +37,8 @@ const filters=reactive<MaterialFilters>({query:'',label:'',annotation_state:'',q
 const number=ref(saved?.page||1),layout=ref<'grid'|'list'>(saved?.layout||'grid'),selected=ref<string[]>(saved?.selectedItems||[]),page=ref<MaterialPage|null>(null),loadedContext=ref(''),statsStale=ref(false),counts=ref<{total:number;annotated:number;boxes:number;unprocessed:number;processed:number}|null>(null),detail=ref<MaterialDetail|null>(null),drawer=ref(false),showBoxes=ref(true),history=ref<MaterialHistory|null>(null),selectionNote=ref(''),filteredAll=ref(saved?.filteredAll===true),excluded=ref<string[]>(Array.isArray(saved?.excludedItems)?saved.excludedItems.filter((id:unknown)=>typeof id==='string'):[]);
 const annotationCounts=ref<AnnotationCounts|null>(null);
 const selectionRevision=ref(saved?.selectionRevision);
+const explicitRevision=ref(saved?.explicitRevision);
+let restoredExplicit=saved?.restoredExplicit;
 let countsKey='';
 const historyAlgorithm=ref('');
 const historyAlgorithms=ref<{id:string;name:string}[]>([]);
@@ -68,7 +70,7 @@ const status:Record<string,string>={unannotated:'未标注',annotated:'已标注
 const annotationTones:Partial<Record<string,StatusTone>>={
  unannotated:'pending',annotated:'success',confirmed_empty:'success',partial:'warning',needs_review:'warning',
 };
-function remember(){props.context.memory.materials={filters:{...applied},page:number.value,layout:layout.value,selectedItems:selected.value,detailId:props.standalone?detailId.value:undefined,filteredAll:filteredAll.value,excludedItems:[...excluded.value],resultTotal:contextKey()===loadedContext.value?page.value?.total:undefined,selectionRevision:filteredAll.value?selectionRevision.value:undefined}}
+function remember(){props.context.memory.materials={filters:{...applied},page:number.value,layout:layout.value,selectedItems:selected.value,detailId:props.standalone?detailId.value:undefined,filteredAll:filteredAll.value,excludedItems:[...excluded.value],resultTotal:contextKey()===loadedContext.value?page.value?.total:undefined,selectionRevision:filteredAll.value?selectionRevision.value:undefined,explicitRevision:explicitRevision.value,restoredExplicit}}
 function resetDetail(){detailId.value='';reads.cancel('detail');reads.cancel('history');drawer.value=false;detail.value=null;history.value=null;historyAlgorithm.value='';historyAlgorithms.value=[]}
 function close(){resetDetail();remember()}
 function contextKey(){return JSON.stringify([applied,number.value])}
@@ -93,6 +95,18 @@ function load(clamp=false,refreshCounts=false){
  const read=clamp?api.listAtOrBefore:api.list;
  return reads.run('materials',signal=>read(applied,number.value,signal),value=>{
   if(contextKey()!==key)return;
+  if(props.standalone){
+   const revision=value.repository_revision;
+   if(filteredAll.value&&Number.isSafeInteger(revision)&&selectionRevision.value!==revision){
+    clearSelectionScope();selectionNote.value='素材库修订已变化，请重新选择筛选范围。';
+   }
+   if(restoredExplicit&&Number.isSafeInteger(revision)&&revision===explicitRevision.value&&!filteredAll.value)selected.value=restoredExplicit;
+   else if((restoredExplicit||selected.value.length)&&explicitRevision.value!==revision){
+    selected.value=[];selectionNote.value='素材库修订已变化，请重新选择素材。';
+   }
+   restoredExplicit=undefined;
+   explicitRevision.value=revision;
+  }
   page.value=value;loadedContext.value=key;statsStale.value=false;
   if(number.value!==value.page){number.value=value.page;loadedContext.value=contextKey()}
   remember()

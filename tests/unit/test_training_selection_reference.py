@@ -93,8 +93,9 @@ def test_submitted_ref_releases_draft_quota_and_unused_expiry_is_explicit(tmp_pa
     assert third['selection_ref']!=second['selection_ref']
 
 
-def test_streaming_frozen_20k_ids_keep_digest_retry_and_worker_identity(tmp_path, monkeypatch):
-    """20k frozen IDs remain immutable and Worker-verified after streaming inserts."""
+@pytest.mark.parametrize("size", [20_000, 30_000])
+def test_streaming_frozen_20k_ids_keep_digest_retry_and_worker_identity(tmp_path, monkeypatch, size):
+    """Large frozen selections remain immutable and Worker-verified after streaming inserts."""
     import hashlib
     import json
     import sqlite3
@@ -104,13 +105,13 @@ def test_streaming_frozen_20k_ids_keep_digest_retry_and_worker_identity(tmp_path
     context = {'project_id': 'project-scale', 'algorithm_id': 'algorithm-scale',
         'role': 'train', 'history_policy': 'include_history', 'revisions': [1, 2, 3, 4, 5],
         'contract': 'contract-scale'}
-    ids = [f'image-{i:06d}' for i in range(20_000)]
+    ids = [f'image-{i:06d}' for i in range(size)]
     request_id = str(uuid.uuid4())
     # Duplicate IDs cannot inflate the frozen count or change the ordered digest.
     items = (image_id for image_id in [*reversed(ids), *ids[:500]])
     receipt = refs.freeze_selection(tmp_path, context, items, request_id=request_id,
         request_scope='selected-all')
-    assert receipt['count'] == 20_000
+    assert receipt['count'] == size
     assert set(receipt) == {'selection_ref', 'count'}
     manifest = refs._path(tmp_path, receipt['selection_ref'])
     with sqlite3.connect(manifest) as db:
@@ -120,7 +121,7 @@ def test_streaming_frozen_20k_ids_keep_digest_retry_and_worker_identity(tmp_path
         assert db.execute("SELECT value FROM meta WHERE key='frozen'").fetchone()[0] == '1'
     expected_digest = hashlib.sha256(''.join(image_id + '\0' for image_id in ids).encode()).hexdigest()
     assert recorded['sha256'] == expected_digest
-    assert recorded['count'] == 20_000
+    assert recorded['count'] == size
     assert refs.read_selection(tmp_path, receipt['selection_ref'], context) == ids
 
     # Replaying the same scope must not consume/rewrite the original selection.

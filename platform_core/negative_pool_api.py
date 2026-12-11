@@ -146,6 +146,33 @@ def create_negative_pool_router(material_store, get_project, public_material, us
         """Read-only conflict/version preflight for an explicit pool transfer."""
         return invoke(lambda: pool(project_id).annotation_conflicts(body.get('image_ids', [])))
 
+    @router.post('/members/readback')
+    def member_readback(project_id: str, body: dict = Body(...)):
+        """Read explicit members at the exact public pool revision."""
+        ids = body.get('image_ids')
+        revision = body.get('expected_revision')
+        if (
+            not isinstance(ids, list) or not 1 <= len(ids) <= 200
+            or any(not isinstance(value, str) or not value or len(value) > 256 for value in ids)
+            or len(set(ids)) != len(ids)
+            or not isinstance(revision, str) or not revision.isdecimal()
+        ):
+            raise HTTPException(422, 'invalid member readback scope')
+        owner = pool(project_id)
+        if owner.revision() != revision:
+            raise HTTPException(409, 'negative pool revision changed before readback')
+        items = []
+        for image_id in ids:
+            snapshot = owner.member_snapshot(image_id)
+            items.append({
+                'image_id': image_id,
+                'is_member': snapshot['member'] is not None,
+                'category_ids': sorted(snapshot['categories']),
+            })
+        if owner.revision() != revision:
+            raise HTTPException(409, 'negative pool revision changed during readback')
+        return {'project_id': project_id, 'negative_pool_revision': revision, 'items': items}
+
     @router.get('/operations/{operation_id}')
     def member_operation(project_id: str, operation_id: str, algorithm_id: str = '', operation_kind: str = ''):
         get_project(project_id)

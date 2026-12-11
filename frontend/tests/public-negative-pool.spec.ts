@@ -129,7 +129,7 @@ test('public pool category sidebar drives the filter and reuses the category man
 
 test('project pool restores an unknown write by scoped receipt', async ({page}) => {
  const pool='/api/v61/projects/p/negative-pool';
- let writes=0, receipts=0, operationId='', present=false, account='tester';
+ let writes=0, receipts=0, readbacks=0, operationId='', present=false, account='tester';
  let failReadAfterReceipt=false;
  let releaseRead:()=>void=()=>{};
  const delayedRead=new Promise<void>(resolve=>{releaseRead=resolve});
@@ -179,7 +179,13 @@ test('project pool restores an unknown write by scoped receipt', async ({page}) 
    expect(account).toBe('tester');
    expect(url.searchParams.get('operation_kind')).toBe('negative_pool.members.v2');
    return route.fulfill({json:{project_id:'p',operation_id:operationId,operation_kind:'negative_pool.members.v2',
-    action:'add',affected:1,added:1,already_present:0,negative_pool_revision:'1',gt_conversion_status:'pending'}});
+    action:'add',affected:1,added:1,already_present:0,negative_pool_revision:'1',gt_conversion_status:writes===1?'pending':'completed'}});
+  }
+  if(path===pool+'/members/readback'){
+   expect(request.postDataJSON()).toEqual({image_ids:['reflection'],expected_revision:'1'});
+   readbacks++;
+   return route.fulfill({json:{project_id:'p',negative_pool_revision:'1',
+    items:[{image_id:'reflection',is_member:readbacks>1,category_ids:['c']}]}});
   }
   throw new Error('Unexpected request '+path);
  });
@@ -233,6 +239,10 @@ test('project pool restores an unknown write by scoped receipt', async ({page}) 
  await expect(page.getByRole('status')).toHaveText(/已入池，当前正式标注尚待清理/);
  await page.screenshot({path:'../test-results/vue-catalog/public-pool-gt-pending-1440x900.png',animations:'disabled'});
  await page.getByRole('button',{name:'按原请求继续处理'}).click();
+ await expect(page.getByRole('alert')).toContainText('已保留待核请求');
+ await expect(recover).toBeVisible();
+ expect(writes).toBe(2);
+ await recover.click();
  await expect(page.getByRole('status')).toHaveText('操作已核实');
  await expect(page.getByText('操作已生效，图库暂时无法刷新',{exact:true})).toBeVisible();
  await expect(recover).toHaveCount(0);
@@ -247,5 +257,6 @@ test('project pool restores an unknown write by scoped receipt', async ({page}) 
  await uxSample(page,'public-negative-pool');
  await expect(page.getByText('reflection.jpg',{exact:true})).toBeVisible();
  expect(writes).toBe(2);
- expect(receipts).toBe(1);
+ expect(receipts).toBe(2);
+ expect(readbacks).toBe(2);
 });

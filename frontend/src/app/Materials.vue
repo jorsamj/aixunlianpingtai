@@ -25,18 +25,22 @@ const filterKeys=['query','label','annotation_state','quality_status','storage_s
 const queryValue=(key:string)=>typeof route.query[key]==='string'?route.query[key] as string:'';
 const filters=Object.fromEntries(filterKeys.map(key=>[key,queryValue(key)])) as unknown as MaterialFilters;
 const page=Number(queryValue('page'));
-let selectedItems:string[]=[];
+let restoredExplicit:string[]|undefined;
+let explicitRevision:number|undefined;
 const scopeKey=selectionKey+':filtered';
 let filteredScope:{filters?:MaterialFilters;excludedItems?:string[];selectionRevision?:number}|undefined;
 try {
-  const stored:unknown=JSON.parse(sessionStorage.getItem(selectionKey)||'[]');
-  if(Array.isArray(stored))selectedItems=[...new Set(stored.filter((id):id is string=>typeof id==='string'&&id.length>0))];
+  const stored=JSON.parse(sessionStorage.getItem(selectionKey)||'null');
+  if(actorKey&&Number.isSafeInteger(stored?.revision)&&stored.revision>=0&&Array.isArray(stored.ids)){
+    explicitRevision=stored.revision;
+    restoredExplicit=[...new Set<string>(stored.ids.filter((id:unknown)=>typeof id==='string'&&id.length>0))];
+  }
   filteredScope=JSON.parse(sessionStorage.getItem(scopeKey)||'null')||undefined;
 }catch{storageFailed.value=true}
 const restoredScope=filteredScope?.filters&&filterKeys.every(key=>(filteredScope?.filters?.[key]??'')===filters[key]);
 let current:MaterialMemory={
   filters,page:Number.isSafeInteger(page)&&page>=1?page:1,
-  layout:queryValue('layout')==='list'?'list':'grid',detailId:queryValue('detail'),selectedItems,
+  layout:queryValue('layout')==='list'?'list':'grid',detailId:queryValue('detail'),selectedItems:[],restoredExplicit,explicitRevision,
   filteredAll:!!restoredScope,
   excludedItems:restoredScope&&Array.isArray(filteredScope?.excludedItems)?filteredScope.excludedItems:[],
   selectionRevision:restoredScope?filteredScope?.selectionRevision:undefined,
@@ -72,8 +76,13 @@ const context:MaterialContext={
     get materials(){return current},
     set materials(value:MaterialMemory|undefined){
       if(!value||controller.signal.aborted)return;
-      if(value.selectedItems!==current.selectedItems){
-        try{sessionStorage.setItem(selectionKey,JSON.stringify(value.selectedItems));storageFailed.value=false}
+      if(actorKey&&!value.restoredExplicit&&(value.selectedItems!==current.selectedItems||value.explicitRevision!==current.explicitRevision||current.restoredExplicit)){
+        try{
+          if(value.selectedItems.length&&Number.isSafeInteger(value.explicitRevision))
+            sessionStorage.setItem(selectionKey,JSON.stringify({ids:value.selectedItems,revision:value.explicitRevision}));
+          else sessionStorage.removeItem(selectionKey);
+          storageFailed.value=false;
+        }
         catch{storageFailed.value=true}
       }
       if(value.filteredAll||current.filteredAll){

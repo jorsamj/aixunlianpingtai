@@ -196,9 +196,27 @@ async function accept(result:Receipt,packet:Packet){
   return;
  }
  if(packet.clear_annotations&&result.gt_conversion_status!=='completed')throw new Error('回执未确认标注清理结果，请继续核验原请求。');
+ gtPending.value=false;
+ const readback=await request<{project_id:string;negative_pool_revision:string;
+   items:{image_id:string;is_member:boolean;category_ids:string[]}[]}>(base+'/members/readback',{
+   method:'POST',signal:controller.signal,
+   body:JSON.stringify({image_ids:packet.image_ids,expected_revision:result.negative_pool_revision}),
+ });
+ if(readback.project_id!==projectId||readback.negative_pool_revision!==result.negative_pool_revision
+    ||!Array.isArray(readback.items)||readback.items.length!==packet.image_ids.length)
+  throw new Error('成员读回的项目、修订或范围不一致，已保留待核请求。');
+ const actual=new Map(readback.items.map(item=>[item.image_id,item]));
+ const expectedCategories=new Set(packet.category_ids);
+ if(actual.size!==packet.image_ids.length||packet.image_ids.some(id=>{
+  const item=actual.get(id);
+  if(!item||!Array.isArray(item.category_ids))return true;
+  if(packet.action==='remove')return item.is_member!==false;
+  const categories=new Set(item.category_ids);
+  return item.is_member!==true||[...expectedCategories].some(category=>!categories.has(category))
+    ||(packet.action==='set'&&categories.size!==expectedCategories.size);
+ }))throw new Error('读回的成员或分类与请求不一致，已保留待核请求。');
  journal(null);
  if(controller.signal.aborted)return;
- gtPending.value=false;
  if(selectionScope&&selectionKey)try{
   sessionStorage.removeItem(selectionKey+':'+selectionScope.filter);
  }catch{selectionNote.value='浏览器未能清除已提交的选择记录。'}
