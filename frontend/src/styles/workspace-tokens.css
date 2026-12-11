@@ -15,6 +15,7 @@
   --ui-radius-control: 10px;
   --ui-radius-panel: 12px;
   --ui-radius-dialog: 16px;
+  --ui-radius-popover: 12px;
   --ui-font: "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
   --ui-font-small: 12px;
   --ui-font-body: 14px;
@@ -23,6 +24,13 @@
   --ui-weight-label: 550;
   --ui-weight-heading: 650;
   --ui-control-height: 34px;
+  --ui-option-height: 34px;
+  --ui-option-gap: 2px;
+  --ui-option-inline: 10px;
+  --ui-control-muted: #64748b;
+  --ui-control-disabled: #f3f5f8;
+  --ui-control-hover: #edf4ff;
+  --ui-control-hover-border: #b9cdea;
   --ui-icon-size: 16px;
   --ui-space-1: 4px;
   --ui-space-2: 8px;
@@ -37,6 +45,7 @@
   --ui-scrim: rgb(16 24 40 / 43%);
   --ui-frost: rgb(255 255 255 / 92%);
   --ui-blur: 4px;
+  --ui-blur-popover: 8px;
   --ui-motion-fast: 140ms;
   --ui-motion-enter: 200ms;
   --ui-ease: cubic-bezier(.2, .7, .3, 1);
@@ -75,6 +84,9 @@
   --el-text-color-regular: var(--ui-text);
   --el-text-color-secondary: var(--ui-text-secondary);
   --el-text-color-placeholder: var(--ui-text-secondary);
+  --el-disabled-bg-color: var(--ui-control-disabled);
+  --el-disabled-text-color: var(--ui-control-muted);
+  --el-disabled-border-color: var(--ui-border);
   --el-border-color: var(--ui-border);
   --el-border-color-light: var(--ui-border);
   --el-border-radius-base: var(--ui-radius-control);

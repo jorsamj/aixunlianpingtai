@@ -10,7 +10,7 @@
 | 已完成批次 / 在研 | VUE-SHELL-VISUAL 公共框架及代表性评测页完成隔离视觉验收。VUE-MASS-02-CLOSE 进行中，母模型评测、BM1688 恢复、扫描账号隔离、精确历史 Train 与高级标签已有实施证据 |
 | 最近 CI | `f3dc4db9` 推送后首次查询，Frontend Runtime Stabilization 排队、Remote Training Runtime 运行、Task Runtime Truth 通过。[前端 Run](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48694810128) · [训练 Run](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48694810142) · [任务 Run](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48694810127) |
 | 业务与视觉阻断 | 独立 SPA 仍有 Legacy 兼容入口。公共框架已取得 Legacy/SPA 同条件基准，全站三端逐动作回执及验收仍待补 |
-| 下一批 | 继续 CLOSE 的全局会话、ZIP/视频剩余场景、正式标注与 AI、转换交付和真实评测。VUE-MASS-03 整体验收待 CLOSE 闭环 |
+| 下一批 | VUE-GLOBAL-DESIGN-QUALITY 先定公共控件和算法库基准，再推广至母模型管理、训练、素材与专业工作台。同时推进 CLOSE 的 ZIP/视频剩余场景、正式标注与 AI、转换交付和真实评测 |
 | 已确认延期 | MLIR 单独续转。母模型评测正式 GT 写入、人工复核、生成指标报告和重试保持现行关闭，历史指标报告保留只读入口 |
 | 待裁决 | 正式默认入口切换、生产发布与现场验证单独授权 |
 
@@ -78,6 +78,45 @@ SPA 路由基于 `frontend/src/app/main.ts`，表内省略 `/app/#/projects/:pro
 | G24 · R9、R17 | 算力与节点、转换环境 | `/nodes`、`/nodes/environments`、`/conversion-environment` | v63 Service Nodes、v39 环境及厂商芯片字典 | 安装、心跳、离线及未知状态 |
 
 ## R21 整改与验收记录
+
+### VUE-GLOBAL-DESIGN-QUALITY 全站设计验收
+
+沿用上方 G01–G24 的页面与正式 Owner 清册。本表追踪同一主台账内的视觉与交互证据。每个页面验收需核对五列中的具体维度，分别记录功能、UI、UX、视觉、真实业务、CI、现场状态及准确 SHA。空白证据或“待核”表示本专项尚未完成该页面所列维度。共享样式覆盖独立 SPA 和原 Vue 预览的 Element Plus 控件，逐页验收仍按实际入口记录。R21 C01–C36、OF01–OF20、UX01–UX12 为覆盖范围。
+
+| 域 · 页面（Legacy → 独立 Vue） | 布局、层级、留白、字体、颜色 | 控件、下拉、弹窗、抽屉、磨砂、图标、图表 | 正常/异常、操作流畅度、响应式、防溢出、可访问性 | 状态、截图、实现与 CI |
+|---|---|---|---|---|
+| G01 · 登录、项目、应用框架 → `/login`、`/app/` | 框架同数据对照。登录页待核 | 品牌、侧栏、顶栏、版本、项目选择器。登录控件待核 | 16 个路由目标、键盘、深链、项目切换、401；三桌面及 390px。登录细节及实际缩放待核 | 框架 UI/UX 和视觉已定向核验，`f3dc4db9`；会话 `e1656621` |
+| G02 · 总览、质量中心 → `/overview`、`/quality` | 待核 | 指标图和钻取待核 | 待核 | 已有页面，视觉待核 |
+| G03 · 算法库 → `/algorithms` | 同数据三视口基线已采集 | 筛选与卡片视为 VUE-DESIGN-03 首个代表页 | 筛选、展开、详情与异常按用例核对 | 基线 `vue-algorithm-before`，候选证据见批次 |
+| G04 · 训练资源、母模型管理 → `/nodes/environments` | 资产、扫描、安装四区待视觉复核 | 资格与安全状态、类别列表、回执待核 | 扫描恢复有隔离真实证据，其余待核 | 业务 PARTIAL，视觉待核 |
+| G05 · 质量中心母模型评测 → `/quality/mother-model-evaluations` | 队列、暗色画布、运行对照四尺寸已审 | 分页、缩放、全屏、历史报告及脱敏技术细节 | 同图、跨页、缩放、零检测与窄屏；错误和长内容扩展待核 | UI/UX 定向、视觉已审。浏览器替身，真实 Worker FIELD_PENDING，`f3dc4db9` |
+| G06 · 数据集 → `/materials` | 图库、筛选、批量栏待核 | 缩略图、治理二级弹层待核 | 数据集范围已有局部证据，其他待核 | PARTIAL |
+| G07 · 公共负样本池 → `/materials/negative-pool` | 批量选择、图库、统计待核 | 分类、确认及回执待核 | 完整真实浏览器闭环待核 | PARTIAL |
+| G08 · 图片上传、ZIP 导入、任务 → `/materials/upload`、`/materials/zip`、`/materials/tasks` | 列表、上传及映射待视觉复核 | Uppy、筛选及确认弹层待核 | ZIP 混合入库与图片回执已隔离业务核验，其余待核 | PARTIAL |
+| G09 · 视频切帧 → `/video-tasks` | 参数、暂存预览待核 | 上传、进度及失败操作待核 | 真实切帧及过滤归集定向通过 | PARTIAL |
+| G10 · 正式人工标注 → `/materials/annotate` | 画布、标签面板及连续操作待核 | 图层、快捷键、变更面板待核 | 数据集队列定向，完整保存与草稿待核 | PARTIAL |
+| G11 · AI 预标注创建 → `/ai/create` | 预标注创建工作台待核 | 模型、Prompt、选材和参考图待核 | 正式待核 | PARTIAL |
+| G12 · AI 任务、审核、清洗 → `/ai/tasks`、`/ai/tasks/:taskId/review`、`/ai/cleaning` | 三栏广度待对照 | 画布、候选、GT、审核面板待核 | 真实草稿保存、冲突、接续与单图 GT 已定向验证 | PARTIAL |
+| G13 · AI 辅助配置 → `/ai-configuration` | 待核 | 配置表单、保存确认待核 | 待核 | 视觉待核 |
+| G14 · 标签管理 → `/labels` | 待核 | 分类、颜色、表格与风险确认待核 | 待核 | 视觉待核 |
+| G15 · 训练创建、训练策略 → `/training/create`、`/training-presets` | 高级标签与历史成员窄宽已定向校验，整页待核 | 模型、映射及弹窗有定向截图 | 现行定向预览、配置与提交核验，真实 GPU 待验 | PARTIAL，`ccc3d5bd` |
+| G16 · 版本继续训练 → `/training/create?source_version=…` | 历史 Train 分页、快照、小屏已定向 | 正式冻结及确认待整体复核 | 保护成员、跨页、引用定向，Worker 待验 | PARTIAL，`ccc3d5bd` |
+| G17 · 训练任务 → `/training/tasks` | 任务列表、详情待核 | 日志、进度、初始化和恢复待核 | 定向初始化回执，其他待核 | PARTIAL |
+| G18 · 训练报告、版本报告 → `/training/reports/:jobId`、版本 `/report` | 待核 | 指标、类别、图例待核 | 缺少指标、真实回执待核 | 视觉待核 |
+| G19 · 算法评测、场景实测 → `/scenario-validation`、报告内评测 | 待核 | 准入口径、冻结、对照图与证据待核 | 待核 | 视觉待核 |
+| G20 · 在线反馈与难样本 → 场景实测及训练入口 | 待核 | 难样本选择与反馈待核 | 来源、部分采纳与隔离待核 | PARTIAL |
+| G21 · 模型转换 → `/conversions/new`、`/conversions/:jobId`、版本转换与交付 | 恢复动作与回执已做代表截图，完整任务页待核 | 检查点、诊断、确认已定向，证据对比待核 | 三恢复场景 Chrome，隔离 SDK 及真实硬件仍待验 | PARTIAL，`3feedaa3` |
+| G22 · 畅联云数据、发布、对接、迁移 → `/changlian-data`、`/external-publish`、`/platform-integration`、`/migration-center` | 待核 | 对接字段、选择及状态待核 | 待核 | 视觉待核 |
+| G23 · 存储管理 → `/storage` | 待核 | 凭据、扫描、导入及危险确认待核 | 待核 | 视觉待核 |
+| G24 · 节点、转换环境 → `/nodes`、`/conversion-environment` | 待核 | 芯片、资源与安装状态待核 | 待核 | 视觉待核 |
+
+实施依次为 VUE-DESIGN-01 框架（按 VUE-SHELL-VISUAL 的实机证据）、02 Token 与公共控件、03 算法/母模型/训练、04 素材/公共池/导入、05 标注/AI/评测、06 任务/报告/转换/对接/系统、07 全站响应式及细节收口。本专项随各业务批交付。现阶段代表页面的视觉通过范围以实际报告和尺寸为准。
+
+#### VUE-DESIGN-02 公共控件首批
+
+`workspace-tokens.css` 定义弹层圆角、34px 下拉选项、行距、Hover、禁用对比及 8px 局部模糊。通过 `workspace-controls.css` 应用到 Element Plus 的选择器、级联、操作菜单、Popover、Dialog、Drawer 和 MessageBox。轻量毛玻璃限于小型浮层和操作区，浏览器不支持时使用不透明表面。多选标签截断限制在控件内，级联列在浮层内横向滚动，保留菜单键盘导航和原焦点恢复。弹窗正文独立滚动，关闭按钮保留可见焦点。
+
+已有定向证据为算法类型下拉的方向键展开、Escape 关闭、焦点与视口边界，及高级标签、母模型评测、BM1688 诊断确认继续通过。UI/UX 验收在上述入口定向通过，其他 R21 C01–C36 状态、长列表、弹层嵌套、实际浏览器缩放及全部业务页待按矩阵逐项补证。本条引入提交对应实现。
 
 保留历史 ID 与固定 SHA。记录分类为已修复、当前仍存在、已部分整改、待验证风险、历史结论已失效、产品设计建议、明确延期、待用户确认。新增动作记录使用 `域.页面.区域.动作.入口`，登记路由/控件/权限、API/Owner、读回、实现 SHA、迁移/UI/UX/测试状态、截图与剩余项。
 
