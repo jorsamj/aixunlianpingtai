@@ -86,7 +86,8 @@ test('ZIP labels have one batch source plan with explicit durable creation and r
   assert.ok(create>=0&&create<verify&&verify<submit,
     'final confirmation creates and verifies canonical labels before admitting the ZIP import');
   const previewBranch=confirmation.slice(confirmation.indexOf('if(previewOnly)'),submit);
-  assert.match(previewBranch,/return await withRequestDeadline\([\s\S]*?await fetchImpl\([\s\S]*?\/impact-preview/);
+  assert.match(confirmation,/const previewImpact=[\s\S]*?await fetchImpl\([\s\S]*?\/impact-preview/);
+  assert.match(previewBranch,/return await previewImpact\(\)/);
   assert.match(previewBranch,/confirmation\.impact_token=impactToken/);
   assert.doesNotMatch(previewBranch,/await startZipJob\(/);
   assert.match(zip,/zip-label-workspace/);

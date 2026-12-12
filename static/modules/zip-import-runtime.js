@@ -151,7 +151,7 @@ export function zipStartDisposition(job,jobs,{intent='',eligibleForMs=0,graceMs=
 
 async function json(response) {
   let body={}; try{body=await response.json()}catch(_){}
-  if(!response.ok){const error=new Error(String(body?.detail||body?.message||`HTTP ${response.status}`));error.status=response.status;throw error}
+  if(!response.ok){const error=new Error(String(body?.detail||body?.message||`HTTP ${response.status}`));error.status=response.status;error.code=body?.code||body?.detail?.code;throw error}
   return body;
 }
 export async function listZipJobs(projectId,{fetchImpl=globalThis.fetch}={}) {
@@ -528,6 +528,63 @@ export function installZipImportRuntime({getState=()=>({}),projectId=()=>getStat
     if(!existing)applyExactLabelCodeMatches(review,labelItems());
     labelReviews.set(id,review);
     return review;
+  }
+
+  function restoreModernDraft(job,mapping,folders){
+    if(!onReview||!job?.purpose_confirmation_supported||!folders||folders.localDraft)return;
+    const actor=String(getState()?.actorKey||'');
+    if(!actor||!job.source_zip_sha256||!folders.digest)return;
+    const key='mc_zip_review_v1:'+JSON.stringify([actor,pid(),String(job.id)]);
+    const state={key,revision:0,error:'',raw:null};
+    folders.localDraft=state;
+    try{
+      const raw=localStorage.getItem(key);
+      if(!raw)return;
+      const saved=JSON.parse(raw);
+      if(saved.archive!==job.source_zip_sha256||saved.scan!==folders.digest||!Number.isSafeInteger(saved.revision)){
+        state.error='已有草稿与当前 ZIP 扫描不一致，已保留原草稿。';
+        return;
+      }
+      const known=new Set(mapping.rows.map(row=>row.classId));
+      for(const [id,code] of Object.entries(saved.mapping||{})){
+        if(known.has(id)&&typeof code==='string')setLabelMapping(mapping,id,code);
+      }
+      mapping.pendingCreate=Object.fromEntries(Object.entries(saved.pendingCreate||{}).filter(([id,code])=>
+        known.has(id)&&mapping.mapping[id]===code&&PLATFORM_LABEL_CODE_RE.test(code)));
+      for(const field of ['classPurposes','groupPurposes','imagePurposes']){
+        const entries=Object.entries(saved[field]||{}).slice(0,field==='imagePurposes'?500:2000);
+        folders[field]=new Map(entries.filter(([key,rule])=>key&&rule&&
+          ['positive','negative','unclassified','exclude'].includes(rule.purpose)&&typeof rule.category_id==='string'));
+      }
+      state.revision=saved.revision;state.raw=raw;
+    }catch(_){state.error='无法读取本机 ZIP 草稿。';}
+  }
+
+  function checkModernDraft(job,folders){
+    const stored=folders?.localDraft;
+    if(!stored)return true;
+    try{
+      if(stored.key!=='mc_zip_review_v1:'+JSON.stringify([String(getState()?.actorKey||''),pid(),String(job.id)])
+        || localStorage.getItem(stored.key)!==stored.raw){
+        stored.error='此草稿已在其他窗口修改，请关闭并刷新原任务后核对。';
+      }
+    }catch(_){stored.error='无法核对本机 ZIP 草稿。';}
+    return !stored.error;
+  }
+
+  function saveModernDraft(job){
+    if(!onReview||!job?.purpose_confirmation_supported)return;
+    const folders=folderReview(job),mapping=mappingReview(job);
+    restoreModernDraft(job,mapping,folders);
+    const stored=folders.localDraft;
+    if(!stored||!checkModernDraft(job,folders))return;
+    try{
+      const raw=JSON.stringify({archive:job.source_zip_sha256,scan:folders.digest,revision:stored.revision+1,
+        mapping:mapping.mapping,pendingCreate:mapping.pendingCreate,classPurposes:Object.fromEntries(folders.classPurposes),
+        groupPurposes:Object.fromEntries(folders.groupPurposes),imagePurposes:Object.fromEntries(folders.imagePurposes)});
+      if(raw.length>512_000)throw new Error('draft too large');
+      localStorage.setItem(stored.key,raw);stored.raw=raw;stored.revision++;
+    }catch(_){stored.error='本机草稿无法保存，请保留当前窗口并核对浏览器存储。';}
   }
 
   const folderUsage={train:'Train',val:'Val',test:'Test',unassigned:'未指定'};
@@ -975,7 +1032,7 @@ export function installZipImportRuntime({getState=()=>({}),projectId=()=>getStat
   }
   function reviewJob(jobId){const id=String(jobId||'');return jobs.find(row=>String(row?.id||'')===id)||knownJobs.get(id)}
   function rerenderLabelMapping(jobId){
-    if(onReview)return false;
+    if(onReview){saveModernDraft(reviewJob(jobId));return false}
     const id=String(jobId||''),job=reviewJob(id),node=document.querySelector('.zip-label-confirm[data-review-key]');
     if(!job||!node||String(node.getAttribute('data-review-key')||'')!==id)return false;
     // Preserve the original evidence panel while the mapping form re-renders;
@@ -1132,10 +1189,10 @@ export function installZipImportRuntime({getState=()=>({}),projectId=()=>getStat
   }
 
   const submittingLabelJobs=new Set();
-  async function confirmLabels(jobId,{previewOnly=false,impactToken=''}={}){
+  async function confirmLabels(jobId,{previewOnly=false,impactToken='',authorizeLabels}={}){
     const project=pid(),id=String(jobId||''),job=jobs.find(row=>String(row?.id||'')===id)||knownJobs.get(id);
     if(!project||!job||!zipNeedsLabelConfirmation(job)||submittingLabelJobs.has(id)||acceptedReview(id))return null;
-    if(onReview&&['submitting','ambiguous'].includes(readIntent(project,id)))throw new Error('原导入请求结果待核验，请刷新任务');
+    if(['submitting','ambiguous'].includes(readIntent(project,id)))throw new Error('原导入请求结果待核验，请刷新任务');
     submittingLabelJobs.add(id);
     const owned=presentation?.projectId===project&&presentation.jobId===id?presentation.layer:null;
     const ownedContent=owned?.querySelector('.zip411[data-zip-runtime="1"]');
@@ -1152,6 +1209,7 @@ export function installZipImportRuntime({getState=()=>({}),projectId=()=>getStat
       const modern=Boolean(job.purpose_confirmation_supported);
       if(modern){
         if(!folders||folders.total===null||folders.error||job.folder_mapping_conflict)throw new Error('请先读取当前扫描的图片分组及标注证据');
+        if(!checkModernDraft(job,folders))throw new Error(folders.localDraft.error);
         if([...folders.classPurposes.values(),...folders.groupPurposes.values()].some(rule=>rule.purpose==='negative'&&!rule.category_id))throw new Error('请为所有负样本用途选择有效分类');
       }else if(folders&&(!folders.total||confirmedFolders(folders)!==folders.total||job.folder_mapping_conflict))throw new Error('请先确认全部文件夹及外部标注来源');
       if(!folders&&job.sample_classification_required && !(
@@ -1168,6 +1226,18 @@ export function installZipImportRuntime({getState=()=>({}),projectId=()=>getStat
           throw new Error(`平台标签 ${code} 不存在，请重新选择已有标签或点击“使用原标签”`);
         }
         toCreate.set(code,String(row.name||code));
+      }
+      if(toCreate.size){
+        const labels=[...toCreate].map(([code,name])=>({code,name}));
+        const consent=authorizeLabels
+          ? await authorizeLabels(labels)
+          : window.confirm(`正式创建 ${labels.length} 个平台标签？取消导入也会保留已登记的标签。\n${labels.map(item=>item.code).join('、')}`);
+        if(!consent){
+          if(button){button.disabled=false;button.textContent='创建标签并导入'}
+          if(!onReview)document.querySelectorAll('.zip-label-confirm select,.zip-label-confirm input').forEach(input=>{input.disabled=false});
+          return null;
+        }
+        if(!checkModernDraft(job,folders))throw new Error(folders.localDraft.error);
       }
       if(toCreate.size&&statusNode)statusNode.textContent=`正在正式创建 ${toCreate.size} 个平台标签…`;
       for(const [code,name] of toCreate){
@@ -1190,14 +1260,28 @@ export function installZipImportRuntime({getState=()=>({}),projectId=()=>getStat
         intended_label_codes:selectedKind==='positive'?[...sample.labels]:[],
         negative_category_ids:selectedKind==='negative'?[...sample.categories]:[],
       }:{})})};
-      if(modern&&(previewOnly||impactToken))confirmation.image_purposes=Object.fromEntries(folders.imagePurposes);
+      const legacySigned=!onReview&&modern&&job.impact_required&&!impactToken;
+      if(modern&&(previewOnly||impactToken||legacySigned))confirmation.image_purposes=Object.fromEntries(folders.imagePurposes);
+      const previewImpact=()=>withRequestDeadline(async signal=>json(await fetchImpl(folderJobUrl(project,id)+'/impact-preview',{
+        method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify(confirmation),signal,
+      })),{label:'ZIP 正式影响预检'});
       if(previewOnly){
         if(!modern)throw new Error('当前扫描不支持正式影响预检');
-        return await withRequestDeadline(async signal=>json(await fetchImpl(folderJobUrl(project,id)+'/impact-preview',{
-          method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},
-          body:JSON.stringify(confirmation),signal,
-        })),{label:'ZIP 正式影响预检'});
+        return await previewImpact();
       }
+      if(legacySigned){
+        const proof=await previewImpact(),impact=proof.impact;
+        if(!impact||!proof.impact_token)throw new Error('未收到正式影响预检');
+        const prompt=`确认导入 ${impact.importable_images} 张？正样本 ${impact.positive} 张，负样本 ${impact.negative} 张，待处理 ${impact.unclassified} 张。`;
+        if(!window.confirm(prompt)){
+          if(button){button.disabled=false;button.textContent='确认用途并导入'}
+          document.querySelectorAll('.zip-label-confirm select,.zip-label-confirm input').forEach(input=>{input.disabled=false});
+          return null;
+        }
+        impactToken=proof.impact_token;
+      }
+      if(modern&&job.impact_required&&!impactToken)throw new Error('正式导入需要先核对本次导入范围');
       if(impactToken)confirmation.impact_token=impactToken;
       foregroundImports.add(id);started.add(id);writeIntent(project,id,'submitting');
       startRequested=true;
@@ -1213,7 +1297,8 @@ export function installZipImportRuntime({getState=()=>({}),projectId=()=>getStat
       if(!accepted&&!previewOnly){
         started.delete(id);
         const status=Number(error?.status);
-        writeIntent(project,id,onReview&&startRequested&&(!status||status>=500)?'ambiguous':'');
+        writeIntent(project,id,startRequested&&(!status||[408,425,429].includes(status)||status>=500
+          ||/UNKNOWN|UNCONFIRMED/.test(String(error?.code||'')))?'ambiguous':'');
       }
       if(!isCurrentProject(project))throw error;
       if(button){button.disabled=false;button.textContent='确认标签并导入'}
@@ -1225,6 +1310,8 @@ export function installZipImportRuntime({getState=()=>({}),projectId=()=>getStat
   async function maybeStart(project){const next=orderZipJobs(jobs).find(row=>status(row)==='selecting'&&!zipNeedsLabelConfirmation(row)&&!started.has(String(row.id||'')));if(!next||!isCurrentProject(project))return false;const id=String(next.id||'');if(started.has(id))return false;const now=Date.now();if(!eligibleSince.has(id))eligibleSince.set(id,now);const action=zipStartDisposition(next,jobs,{intent:readIntent(project,id),eligibleForMs:now-eligibleSince.get(id)});if(!['start','start-legacy-recovery'].includes(action))return false;started.add(id);writeIntent(project,id,'submitting');try{await startZipJob(project,id,{fetchImpl});if(!isCurrentProject(project))return false;writeIntent(project,id,'submitted');return true}catch(e){if(isCurrentProject(project))started.delete(id);writeIntent(project,id,'ambiguous');throw e}}
   async function applyCompletion(project,job,reason){
     if(!isCurrentProject(project)||!job||status(job)!=='done')return;const id=String(job.id||'');
+    const actor=String(getState()?.actorKey||'');
+    if(actor)try{localStorage.removeItem('mc_zip_review_v1:'+JSON.stringify([actor,project,id]))}catch(_){}
     // Recovered jobs must never auto-open a finished import or cleaning modal.
     if(!foregroundImports.has(id)||completionEffects.has(id))return;
     completionEffects.add(id);foregroundImports.delete(id);
@@ -1471,7 +1558,7 @@ export function installZipImportRuntime({getState=()=>({}),projectId=()=>getStat
         if(fingerprintRow?.duplicateOf){failLocalUpload(entry,'本批次已选择内容相同的 ZIP 文件');return null}
         let item=null;
         try{
-            const session=await createZipUploadSession(project,file,{fetchImpl,expectedUploadId:String(input.resumeUploadId||''),algorithmId:String(input.negativePoolAlgorithmId||''),sampleClassification:Boolean(input.sampleClassification),impactRequired:Boolean(onReview)});
+            const session=await createZipUploadSession(project,file,{fetchImpl,expectedUploadId:String(input.resumeUploadId||''),algorithmId:String(input.negativePoolAlgorithmId||''),sampleClassification:Boolean(input.sampleClassification),impactRequired:true});
             const id=String(session.upload_id||'');
             if(!id)throw new Error('服务器未返回 ZIP 上传会话 ID');
             if(input.resumeUploadId&&id!==String(input.resumeUploadId))throw new Error('原ZIP身份未匹配历史会话，未发送任何分片');
@@ -1622,6 +1709,9 @@ export function installZipImportRuntime({getState=()=>({}),projectId=()=>getStat
         const detail=await getZipJob(project,id,{fetchImpl});
         if(!isCurrentProject(project))return null;
         if(String(detail?.id||'')!==id)throw new Error('ZIP 任务响应身份不一致');
+        if(detail.status==='selecting'&&detail.reopened_impact_sequence!=null){
+          writeIntent(project,id,'');started.delete(id);
+        }
         job={...job,...detail};knownJobs.set(id,job);jobs=mergeJobs(jobs.filter(row=>String(row.id)!==id));
       }catch(error){
         if(!isCurrentProject(project))return null;
@@ -1641,10 +1731,13 @@ export function installZipImportRuntime({getState=()=>({}),projectId=()=>getStat
     if(!job||!zipNeedsLabelConfirmation(job))return null;
     const review=mappingReview(job);
     const folders=job.folder_confirmation_required?folderReview(job):null;
+    restoreModernDraft(job,review,folders);
+    checkModernDraft(job,folders);
     const sample=sampleChoice(id);
     return {
       rows:review.rows,mapping:review.mapping,pendingCreate:review.pendingCreate,labels:labelItems(),
-      modern:!!job.purpose_confirmation_supported,folderRequired:!!folders,
+      modern:!!job.purpose_confirmation_supported,folderRequired:!!folders,scanDigest:String(folders?.digest||''),
+      draftError:folders?.localDraft?.error||'',
       folders:folders?{rows:folders.rows,offset:folders.offset,next:folders.next,total:folders.total,error:folders.error}:null,
       rules:Object.fromEntries(folders?.rules||[]),classPurposes:Object.fromEntries(folders?.classPurposes||[]),
       groupPurposes:Object.fromEntries(folders?.groupPurposes||[]),
@@ -1662,6 +1755,7 @@ export function installZipImportRuntime({getState=()=>({}),projectId=()=>getStat
     const {imagePurposes}=folderReview(job);
     if(rule)imagePurposes.set(path,{...rule});
     else imagePurposes.delete(path);
+    saveModernDraft(job);
   }
   async function readReviewSamples(id,classId){
     const project=pid(),job=reviewJob(id);

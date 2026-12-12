@@ -4,11 +4,13 @@ import {Document, UploadFilled} from '@element-plus/icons-vue';
 import {useRoute,useRouter} from 'vue-router';
 import ZipImportReview from './ZipImportReview.vue';
 import {legacyUrl} from './navigation';
+import {useWorkspace} from './main';
+import {request} from './http';
 import {projectLabels} from '../api/upload-batches';
 import {mountUppyZipAdapter,type ZipUploadControls,type ZipUploadFile} from '../../../static/modules/uppy-zip-adapter.js';
 import {installZipImportRuntime,zipDisplayProgress} from '../../../static/modules/zip-import-runtime.js';
 import type {ZipImportRuntime,ZipImportSnapshotJob as ZipJob} from '../../../static/modules/zip-import-runtime.js';
-const route=useRoute(),router=useRouter(),projectId=String(route.params.projectId);
+const route=useRoute(),router=useRouter(),workspace=useWorkspace(),projectId=String(route.params.projectId);
 const target=ref<HTMLElement|null>(null);
 const picker=ref<HTMLInputElement|null>(null);
 const files=ref<ZipUploadFile[]>([]), uploadReady=ref(false);
@@ -122,6 +124,20 @@ async function openJob(job:Pick<ZipJob,'id'|'status'>, review=job.status==='sele
   catch(cause){error.value=cause instanceof Error?cause.message:'打开 ZIP 任务失败'}
   finally{busy.value=false;syncJobs()}
 }
+async function recoverImpact(job:ZipJob){
+  if(busy.value)return;
+  busy.value=true;error.value='';
+  const actor=workspace.actorKey;
+  try{
+    const path=`/api/v19/projects/${encodeURIComponent(projectId)}/import/jobs/${encodeURIComponent(job.id)}/impact-recovery`;
+    await request(path,{method:'POST',signal:controller.signal});
+  }catch(cause){
+    if(alive()&&workspace.actorKey===actor)error.value=(cause as Error).message;
+  }finally{
+    busy.value=false;
+  }
+  if(alive()&&workspace.actorKey===actor)await openJob(job,true);
+}
 function confirmCancellation(job:ZipJob){
   cancelTarget.value=job;
   cancelVisible.value=true;
@@ -148,7 +164,7 @@ async function resumeJob(job:ZipJob,event:Event){  const input=event.target as H
 onMounted(async()=>{
   await loadLabels();
   if(!alive())return;
-  runtime=installZipImportRuntime({getState:()=>compat,projectId:()=>projectId,
+  runtime=installZipImportRuntime({getState:()=>({...compat,actorKey:workspace.actorKey}),projectId:()=>projectId,
     notify:message=>{notice.value=String(message||'')},onReview:showReview,refreshLabels:loadLabels});
   await nextTick();
   if(target.value){
@@ -200,6 +216,8 @@ onBeforeUnmount(()=>{
     <template #footer>
       <el-button v-if="detailJob" :loading="busy" @click="openJob(detailJob,false)">刷新任务详情</el-button>
       <el-button v-if="detailJob?.status==='done'" type="primary" @click="viewImported(detailJob)">查看入库素材</el-button>
+      <el-button v-if="detailJob?.status==='failed'&&detailJob.impact_recovery_sequence!=null" type="primary" :loading="busy"
+        @click="recoverImpact(detailJob)">重新核对原导入范围</el-button>
       <el-button v-if="detailJob?.status==='selecting'" type="primary" @click="openJob(detailJob)">确认标签与用途</el-button>
     </template>
   </el-dialog>

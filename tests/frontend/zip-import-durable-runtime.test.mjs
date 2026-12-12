@@ -313,7 +313,8 @@ test('ZIP source label selection only stages an explicit mapping until final con
   assert.ok(create>=0 && create<verify && verify<submit,'new labels must be created and verified before import admission');
   const preview=confirmation.indexOf('if(previewOnly)');
   assert.ok(preview>verify && preview<submit,'the preview stage reads the verified labels without starting import');
-  assert.match(confirmation,/if\(previewOnly\)\{[\s\S]*?\/impact[\s\S]*?return /);
+  assert.match(confirmation,/const previewImpact=[\s\S]*?\/impact-preview/);
+  assert.match(confirmation,/if\(previewOnly\)\{[\s\S]*?return await previewImpact\(\)/);
   assert.match(confirmation,/if\(impactToken\)confirmation\.impact_token=impactToken/);
 });
 

@@ -448,6 +448,31 @@ class MaterialIngestionService:
             ]),
         }
 
+    def v19_impact_recovery(self, project_id, job_id, *, actor):
+        self.dependencies._authorize_business_file_project(project_id)
+        with self.dependencies._v19_stop_fence(project_id, job_id):
+            job = self.dependencies.v19_read_job(project_id, job_id)
+            previous = job.get('impact_accepted') or {}
+            sequence = job.get('impact_recovery_sequence')
+            if (not actor or job.get('status') != 'failed' or job.get('history_hidden') or job.get('cancel_requested')
+                    or job.get('formal_commit_completed') is not False or sequence is None
+                    or sequence != job.get('enqueue_sequence')
+                    or previous.get('actor') != hashlib.sha256(actor.encode('utf-8')).hexdigest()):
+                raise HTTPException(409, detail='原尝试尚无可恢复的零写入证据')
+            report = self.dependencies.v19_read_import_report(project_id, job_id, job)
+            material_ids = list(report.get('imported_image_ids') or [])
+            store = self.dependencies.material_store(project_id)
+            for offset in range(0, len(material_ids), 500):
+                if store.get_many(material_ids[offset:offset + 500]):
+                    raise HTTPException(409, detail='任务已有素材写入，请通过原完整性恢复流程核对')
+            job['reopened_impact_sequence'] = sequence
+            for key in ('impact_accepted', 'impact_signature', 'impact_preview', 'impact_recovery_sequence', 'finished_at', 'error'):
+                job.pop(key, None)
+            job.update(status='selecting', phase='SELECTING', stage='等待重新核对',
+                       message='原尝试未写入，按原范围重新核对。')
+            self.dependencies.v19_write_job(project_id, job, allow_restart=True)
+            return self.v19_public_job(project_id, job)
+
     def v19_impact_preview(self, project_id, job_id, payload, *, actor, sign_impact):
         self.dependencies._authorize_business_file_project(project_id)
         with self.dependencies._v19_stop_fence(project_id, job_id):
@@ -485,7 +510,7 @@ class MaterialIngestionService:
                 'actor': hashlib.sha256(actor.encode('utf-8')).hexdigest(),
                 'scan_digest': payload.source_scan_digest, 'archive_digest': job['source_zip_sha256'],
                 'intent_digest': zip_folders.digest(payload.model_dump(exclude={'impact_token'})),
-                'plan_digest': zip_folders.digest(plan), 'revisions': revisions,
+                'plan_digest': self._v19_impact_plan_digest(plan), 'revisions': revisions,
                 'impact': impact, 'expires_at': int(time.time()) + 600,
             }
             token = sign_impact(evidence)
@@ -499,12 +524,27 @@ class MaterialIngestionService:
         if job.get('status') != 'selecting' or not job.get('purpose_confirmation_supported'):
             raise HTTPException(409, detail='当前 ZIP 无可编辑的扫描图片')
         needle = query.strip().casefold()
-        rows = [row for row in self.dependencies.v19_read_scan_images(project_id, job_id)
-                if row.get('content_sha256') and row.get('annotation_state') != 'INVALID_IMAGE'
-                and needle in row['path'].casefold()]
-        items = [{key: row.get(key) for key in ('path', 'annotation_state', 'split', 'class_ids')}
-                 for row in rows[offset:offset + limit]]
-        return {'scan_digest': job['source_scan_digest'], 'items': items, 'total': len(rows), 'offset': offset}
+        fields = ('path', 'annotation_state', 'split', 'class_ids')
+        items, total = [], 0
+        for row in self.dependencies.v19_read_scan_images(project_id, job_id):
+            if not row.get('content_sha256') or row.get('annotation_state') == 'INVALID_IMAGE' or needle not in row['path'].casefold():
+                continue
+            if offset <= total < offset + limit:
+                items.append({key: row.get(key) for key in fields})
+            total += 1
+        return {'scan_digest': job['source_scan_digest'], 'items': items, 'total': total, 'offset': offset}
+
+    def v19_impact_image_content(self, project_id, job_id, path, scan_digest):
+        self.dependencies._authorize_business_file_project(project_id)
+        job = self.dependencies.v19_read_job(project_id, job_id)
+        if (job.get('status') != 'selecting' or not job.get('purpose_confirmation_supported')
+                or job.get('source_scan_digest') != scan_digest):
+            raise HTTPException(409, detail='当前任务扫描已变化，请重新读取')
+        row = next((item for item in self.dependencies.v19_read_scan_images(project_id, job_id)
+                    if item['path'] == path and item.get('annotation_state') != 'INVALID_IMAGE'), None)
+        if not row or not row.get('content_sha256'):
+            raise HTTPException(404, detail='当前扫描没有此图片')
+        return self._v19_zip_preview_content(project_id, job_id, path, expected_sha256=row['content_sha256'])
 
     def _v19_verify_impact(self, project_id, job_id, job, payload, plan, actor, sign_impact):
         bound = job.get('impact_accepted')
@@ -517,10 +557,15 @@ class MaterialIngestionService:
                 or evidence['scan_digest'] != payload.source_scan_digest
                 or evidence['intent_digest'] != zip_folders.digest(payload.model_dump(exclude={'impact_token'}))):
             raise HTTPException(409, detail='正式影响预检与当前任务、账号或用途不匹配')
-        if not bound and (evidence['expires_at'] < time.time() or evidence['plan_digest'] != zip_folders.digest(plan)
+        if not bound and (evidence['expires_at'] < time.time() or evidence['plan_digest'] != self._v19_impact_plan_digest(plan)
                           or evidence['revisions'] != self.v19_impact_revisions(project_id)):
             raise HTTPException(409, detail='正式影响预检已过期或依据变化，请重新核对')
         return evidence
+
+    @staticmethod
+    def _v19_impact_plan_digest(plan):
+        return zip_folders.digest({key: value for key, value in plan.items()
+                                   if key not in {'label_mapping', 'source_zip_sha256', 'project_id', 'job_id'}})
 
     def v19_label_samples(self, project_id: str, job_id: str, class_id: str):
         self.dependencies.get_project(project_id)
@@ -564,7 +609,7 @@ class MaterialIngestionService:
             raise HTTPException(404, detail='当前扫描没有此图片分组')
         return self._v19_zip_preview_content(project_id, job_id, sample)
 
-    def _v19_zip_preview_content(self, project_id: str, job_id: str, image_path: str):
+    def _v19_zip_preview_content(self, project_id: str, job_id: str, image_path: str, *, expected_sha256: str = ''):
         suffix = Path(image_path).suffix.lower()
         content_types = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}
         if suffix not in content_types:
@@ -589,8 +634,10 @@ class MaterialIngestionService:
                     raise HTTPException(status_code=413, detail="预览图片超过 12 MiB 限制")
         except (KeyError, zipfile.BadZipFile, RuntimeError, OSError) as error:
             raise HTTPException(status_code=404, detail="ZIP 样本已不可用") from error
+        if expected_sha256 and hashlib.sha256(content).hexdigest() != expected_sha256:
+            raise HTTPException(status_code=409, detail="ZIP 原图与当前扫描证据不一致")
         return Response(content=content, media_type=content_types[suffix], headers={
-            "Cache-Control": "private, max-age=60",
+            "Cache-Control": "private, no-store" if expected_sha256 else "private, max-age=60",
             "X-Content-Type-Options": "nosniff",
         })
 
@@ -1028,6 +1075,8 @@ class MaterialIngestionService:
         result.pop('impact_preview', None)
         result.pop('impact_accepted', None)
         result.pop('impact_signature', None)
+        if result.get('impact_recovery_sequence') is not None or result.get('reopened_impact_sequence') is not None:
+            result['report'] = {'imported_images': 0}
         if result.get('folder_confirmation_required'):
             image_limit = 0
         # A readable but stale job.json is not proof that a worker still runs after
@@ -1333,6 +1382,8 @@ class MaterialIngestionService:
 
     def _v19_start_import_job_locked(self, project_id: str, job_id: str, payload: V19ImportStartReq, *, actor='', sign_impact=None):
         job = self.dependencies.v19_read_job(project_id, job_id)
+        if job.get('status') == 'failed' and job.get('impact_accepted'):
+            raise HTTPException(409, detail='已受理的签名任务只能按原任务恢复证据重新核对')
         if job.get("history_hidden"):
             raise HTTPException(status_code=409, detail="该记录已清空历史并释放临时文件，不能重复启动")
         if job.get("cancel_requested"):
@@ -1510,6 +1561,8 @@ class MaterialIngestionService:
             selected_count=len(selected_paths) or job.get("image_count", 0),
             message="标签确认已冻结，正在等待项目级导入锁",
         )
+        job.pop('impact_recovery_sequence', None)
+        job.pop('reopened_impact_sequence', None)
         self.dependencies.v19_write_job(project_id, job, allow_restart=True)
         th = threading.Thread(
             target=self.dependencies.v19_import_worker,

@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import {computed,nextTick,onMounted,ref,shallowRef,watch} from 'vue';
+import {computed,h,nextTick,onBeforeUnmount,onMounted,ref,shallowRef,watch} from 'vue';
+import {ElMessageBox} from 'element-plus';
 import type {ZipImagePurpose,ZipImportRuntime,ZipImportSnapshotJob,ZipReviewBox,ZipReviewSample,ZipReviewSnapshot} from '../../../static/modules/zip-import-runtime.js';
 import NegativeCategorySelect from '../components/NegativeCategorySelect.vue';
 import {request} from './http';
@@ -31,6 +32,12 @@ const imagesOpen=ref(false),imagesLoading=ref(false),imagesQuery=ref(''),imagesO
 const scannedImages=shallowRef<ScannedImage[]>([]),imagesError=ref('');
 const limit=20;
 let imageRead=0;
+let imageController:AbortController|undefined;
+const individualPreview=shallowRef<ScannedImage>();
+const individualUrl=computed(()=>individualPreview.value
+  ?`${base}/impact-image-content?${new URLSearchParams({path:individualPreview.value.path,scan_digest:draft.value?.scanDigest||''})}`:'');
+onBeforeUnmount(()=>{imageRead++;imageController?.abort()});
+watch(imagesOpen,open=>{if(!open){imageRead++;imageController?.abort();imagesLoading.value=false;individualPreview.value=undefined}});
 const purposeNames:Record<string,string>={MISSING_SIDECAR:'缺失 TXT',EMPTY_SIDECAR:'空 TXT',INVALID_ANNOTATION:'标注损坏'};
 const classPurpose=(key:string)=>draft.value?.classPurposes[key]?.purpose||'positive';
 const groupPurpose=(key:string)=>draft.value?.groupPurposes[key]?.purpose||'unclassified';
@@ -62,6 +69,7 @@ const selectedOnPage=computed(()=>rows.value.filter(row=>selected.value.includes
 const entirePageSelected=computed(()=>rows.value.length>0&&rows.value.length===selectedOnPage.value);
 const missingCategory=computed(()=>Object.values(draft.value?.groupPurposes||{}).some(rule=>rule.purpose==='negative'&&!rule.category_id));
 const canConfirm=computed(()=>!!draft.value&&!loading.value&&!submitting.value&&!draft.value.pending&&!draft.value.conflict
+  &&!draft.value.draftError
   &&!unresolved.value&&!missingCategory.value&&!Object.values(imagePurposes.value).some(rule=>rule.purpose==='negative'&&!rule.category_id)
   &&(!draft.value.folderRequired||draft.value.folders?.total!=null&&!draft.value.folders.error));
 watch(pageSize,()=>{page.value=1});
@@ -69,15 +77,35 @@ watch(pageCount,total=>{page.value=Math.min(page.value,total)});
 function sync(){draft.value=props.runtime.reviewSnapshot(id)}
 function edit(work:()=>void){work();sync();impact.value=undefined;confirming.value=false}
 async function loadImages(offset=0){
+  const digest=draft.value?.scanDigest;
+  if(!digest)return;
   const read=++imageRead;
+  imageController?.abort();
+  const controller=new AbortController();
+  imageController=controller;
+  scannedImages.value=[];
   imagesLoading.value=true;imagesError.value='';
   try{
-    const response=await request<{items:ScannedImage[];total:number;offset:number}>(
-      `${base}/impact-images?${new URLSearchParams({offset:String(offset),limit:String(limit),query:imagesQuery.value})}`);
+    const response=await request<{items:ScannedImage[];total:number;offset:number;scan_digest:string}>(
+      `${base}/impact-images?${new URLSearchParams({offset:String(offset),limit:String(limit),query:imagesQuery.value})}`,
+      {signal:controller.signal});
     if(read!==imageRead)return;
+    if(response.scan_digest!==digest||props.runtime.reviewSnapshot(id)?.scanDigest!==digest){
+      throw new Error('扫描记录已变化，请重新打开原任务。');
+    }
     scannedImages.value=response.items;imagesTotal.value=response.total;imagesOffset.value=response.offset;
   }catch(cause){if(read===imageRead)imagesError.value=(cause as Error).message}
   finally{if(read===imageRead)imagesLoading.value=false}
+}
+async function authorizeLabels(labels:{code:string;name:string}[]){
+  try{
+    await ElMessageBox.confirm(h('div',[
+      h('p',`将正式登记 ${labels.length} 个平台标签。稍后取消导入也会保留这些标签。`),
+      h('ul',{style:{maxHeight:'180px',overflow:'auto',overflowWrap:'anywhere'}},
+        labels.map(({code,name})=>h('li',{key:code},name===code?code:`${name}（${code}）`))),
+    ]),'正式创建标签',{confirmButtonText:'创建标签',cancelButtonText:'返回映射',type:'warning',closeOnClickModal:false});
+    return true;
+  }catch{return false}
 }
 function changeImagePurpose(path:string,purpose:string){
   if(!purpose)props.runtime.setZipImagePurpose(id,path,null);
@@ -101,7 +129,8 @@ async function reviewImpact(){
   if(!draft.value?.modern){confirming.value=true;return}
   submitting.value=true;error.value='';impact.value=undefined;
   try{
-    const result=await props.runtime.confirmLabels(id,{previewOnly:true}) as ImpactPreview|null;
+    const result=await props.runtime.confirmLabels(id,{previewOnly:true,authorizeLabels}) as ImpactPreview|null;
+    if(!result)return;
     if(!result?.impact_token||!result.impact)throw new Error('未收到正式影响预检');
     impact.value=result;confirming.value=true;sync();
   }catch(cause){error.value=(cause as Error).message}
@@ -131,8 +160,7 @@ async function submit(){
   if(!canConfirm.value||(draft.value?.modern&&!impact.value))return;
   submitting.value=true;error.value='';
   try{
-    const receipt=await props.runtime.confirmLabels(id,impact.value
-      ?{impactToken:impact.value.impact_token}:undefined);
+    const receipt=await props.runtime.confirmLabels(id,{impactToken:impact.value?.impact_token,authorizeLabels});
     if(receipt)emit('accepted');
     else {submitting.value=false;await verify()}
   }catch(cause){sync();if(draft.value?.modern){confirming.value=false;impact.value=undefined}error.value=(cause as Error).message}
@@ -416,7 +444,8 @@ onMounted(()=>void load());
   <template #footer>
    <el-button :disabled="submitting" aria-label="关闭窗口" @click="emit('close')">稍后处理</el-button>
    <el-button v-if="confirming" :disabled="submitting" @click="confirming=false">返回映射</el-button>
-   <span v-if="!confirming&&draft?.modern&&Object.keys(draft.pendingCreate).length" class="review-staged">核对时先登记已选新标签</span>
+   <span v-if="draft?.draftError" class="review-staged" role="alert">{{draft.draftError}}</span>
+   <span v-else-if="!confirming&&draft?.modern&&Object.keys(draft.pendingCreate).length" class="review-staged">新标签需单独确认创建</span>
    <el-button v-if="!confirming" type="primary" :disabled="!canConfirm" :loading="submitting" @click="reviewImpact">核对导入范围</el-button>
    <el-button v-else type="primary" data-zip-confirm-button :disabled="!canConfirm" :loading="submitting" @click="submit">确认导入</el-button>
   </template>
@@ -428,7 +457,11 @@ onMounted(()=>void load());
     </form>
     <el-alert v-if="imagesError" :title="imagesError" type="error" :closable="false"/>
     <el-table :data="scannedImages" row-key="path" v-loading="imagesLoading" max-height="48vh" aria-label="ZIP 扫描图片">
-     <el-table-column prop="path" label="图片路径" min-width="210" show-overflow-tooltip/>
+     <el-table-column prop="path" label="图片路径" min-width="210" show-overflow-tooltip>
+      <template #default="{row}">
+       <el-button link type="primary" :title="row.path" @click="individualPreview=row">{{row.path}}</el-button>
+      </template>
+     </el-table-column>
      <el-table-column label="标注证据" width="104"><template #default="{row}">{{row.annotation_state==='VALID_GT'?'有效标注':purposeNames[row.annotation_state]||'待核验'}}</template></el-table-column>
      <el-table-column label="用途" width="150"><template #default="{row}">
       <select :aria-label="`逐图用途 ${row.path}`" :value="imagePurposes[row.path]?.purpose||''" @change="changeImagePurpose(row.path,value($event))">
@@ -451,6 +484,14 @@ onMounted(()=>void load());
     </nav>
    </section>
    <template #footer><el-button type="primary" @click="imagesOpen=false">完成</el-button></template>
+  </el-dialog>
+  <el-dialog :model-value="!!individualPreview" append-to-body title="扫描原图" width="min(760px,92vw)" align-center @close="individualPreview=undefined">
+   <div v-if="individualPreview" class="individual-preview">
+    <p>{{individualPreview.path}}</p>
+    <el-image :src="individualUrl" :alt="individualPreview.path" fit="contain">
+     <template #error><el-alert title="原图暂不可用，请核对当前任务扫描记录。" type="warning" :closable="false"/></template>
+    </el-image>
+   </div>
   </el-dialog>
   <el-dialog :model-value="!!sampleClass" append-to-body title="原图与标注" width="min(760px, 92vw)" align-center @close="closePreview">
    <section class="review-section" aria-label="样本内容">
@@ -480,6 +521,9 @@ onMounted(()=>void load());
 </template>
 
 <style scoped>
+.individual-preview p{margin:0 0 12px;overflow-wrap:anywhere}
+.individual-preview :deep(.el-image){display:flex;justify-content:center;width:100%;max-height:60vh}
+.individual-preview :deep(.el-image__inner){max-height:60vh}
 .zip-label-confirm{display:grid;gap:12px;min-width:0}
 .review-head,.review-actions{display:flex;align-items:center;gap:8px;min-width:0}
 .review-actions{flex-wrap:wrap}

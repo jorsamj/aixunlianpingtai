@@ -77,10 +77,21 @@ def create_material_ingestion_router_2(service: Callable[[], MaterialIngestionSe
         return service().v19_impact_preview(project_id, job_id, payload,
                                             actor=actor(request, project_id), sign_impact=sign_impact)
 
+    @router.post('/api/v19/projects/{project_id}/import/jobs/{job_id}/impact-recovery')
+    def v19_impact_recovery(project_id: str, job_id: str, request: Request):
+        if not actor:
+            raise HTTPException(503, detail='正式恢复暂不可用')
+        return service().v19_impact_recovery(project_id, job_id, actor=actor(request, project_id))
+
     @router.get('/api/v19/projects/{project_id}/import/jobs/{job_id}/impact-images')
     def v19_impact_images(project_id: str, job_id: str, offset: int=Query(0, ge=0),
                           limit: int=Query(20, ge=1, le=50), query: str=Query('', max_length=200)):
         return service().v19_impact_images(project_id, job_id, offset, limit, query)
+
+    @router.get('/api/v19/projects/{project_id}/import/jobs/{job_id}/impact-image-content')
+    def v19_impact_image_content(project_id: str, job_id: str, path: str=Query(min_length=1, max_length=4096),
+                                 scan_digest: str=Query(pattern=r'^[0-9a-f]{64}$')):
+        return service().v19_impact_image_content(project_id, job_id, path, scan_digest)
 
     @router.get('/api/v19/projects/{project_id}/import/jobs/{job_id}/classes/{class_id}/samples')
     def v19_label_samples(project_id: str, job_id: str, class_id: str):

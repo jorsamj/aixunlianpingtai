@@ -131,6 +131,7 @@ declare module '*static/modules/uppy-zip-adapter.js' {
 
 declare module '*static/modules/zip-import-runtime.js' {
   export interface ZipImportSnapshotJob {
+    impact_recovery_sequence?:number;
     id: string;
     batch_id?: string;
     file_name?: string;
@@ -153,6 +154,8 @@ declare module '*static/modules/zip-import-runtime.js' {
   export interface ZipReviewGroup {group_id:string;state:string;image_count:number;example_path?:string}
   export interface ZipReviewFolder {folder_key:string;folder_path:string;annotated_count:number;suggested_usage?:string;annotation_groups?:ZipReviewGroup[]}
   export interface ZipReviewSnapshot {
+    scanDigest:string;
+    draftError:string;
     rows:{classId:string;name:string;boxCount:number;imageCount:number}[];
     mapping:Record<string,string>;pendingCreate:Record<string,string>;
     labels:{code:string;display_name?:string}[];
@@ -195,6 +198,7 @@ declare module '*static/modules/zip-import-runtime.js' {
     toggleSampleChoice(id:string,kind:string,code:string,checked:boolean): void;
     changeFolder(id:string,key:string,field:string,value:string|string[]): void;
     confirmLabels(id:string,options?:{
+      authorizeLabels?:(labels:{code:string;name:string}[])=>Promise<boolean>;
       previewOnly?:boolean;impactToken?:string;
     }): Promise<unknown>;
     pauseUpload(uploadId?: string): Promise<unknown>;

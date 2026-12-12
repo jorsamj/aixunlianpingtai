@@ -24,6 +24,83 @@ def _zip_with_opaque_class_names():
     return raw.getvalue(), red, blue
 
 
+def test_signed_zip_reopens_only_the_original_uncommitted_attempt(client, seeded_project, monkeypatch):
+    import hashlib
+    import time
+    from threading import Event
+
+    import app as platform
+
+    project_id, _ = seeded_project
+    actor = '["test","first-account"]'
+    monkeypatch.setattr(platform, "_project_browser_actor", lambda *_: actor)
+    worker = platform.v19_import_worker
+    enter, release = Event(), Event()
+
+    def gated_worker(*args):
+        enter.set()
+        if release.wait(10):
+            worker(*args)
+
+    monkeypatch.setattr(platform, "v19_import_worker", gated_worker)
+    raw, picture = BytesIO(), _image("seagreen")
+    with zipfile.ZipFile(raw, "w") as archive:
+        archive.writestr("images/train/recovery.jpg", picture)
+    created = client.post(f"/api/v19/projects/{project_id}/datasets/default/import/jobs",
+                          data={"folder_confirmation": "true"}, files={"file": ("recovery.zip", raw.getvalue(), "application/zip")})
+    assert created.status_code == 200, created.text
+    job = created.json()
+    url = f"/api/v19/projects/{project_id}/import/jobs/{job['id']}"
+    packet = {"source_scan_digest": job["source_scan_digest"], "class_purposes": {}, "group_purposes": {},
+              "image_purposes": {}}
+    proof = client.post(url + "/impact-preview", json=packet)
+    assert proof.status_code == 200, proof.text
+    signed = {**packet, "impact_token": proof.json()["impact_token"]}
+    first = client.post(url + "/start", json=signed)
+    assert first.status_code == 200, first.text
+    assert enter.wait(5)
+    try:
+        assert client.post(url + "/impact-recovery").status_code == 409
+        changed = client.post(f"/api/v61/projects/{project_id}/negative-pool/categories", json={"name": "Revision drift"})
+        assert changed.status_code in (200, 201), changed.text
+    finally:
+        release.set()
+
+    def wait_for(predicate):
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            current = client.get(url).json()
+            if predicate(current):
+                return current
+            time.sleep(0.03)
+        raise AssertionError(current)
+
+    failure = wait_for(lambda current: current.get("impact_recovery_sequence") is not None)
+    assert failure["status"] == "failed"
+    assert failure["formal_commit_completed"] is False
+    checksum = hashlib.sha256(picture).hexdigest()
+    assert platform.material_store(project_id).find_existing_content_hashes([checksum]) == set()
+    assert client.post(url + "/start", json=signed).status_code == 409
+    actor = '["test","other-account"]'
+    assert client.post(url + "/impact-recovery").status_code == 409
+    actor = '["test","first-account"]'
+    recovered = client.post(url + "/impact-recovery")
+    assert recovered.status_code == 200, recovered.text
+    assert recovered.json()["status"] == "selecting"
+    assert recovered.json()["id"] == job["id"]
+    assert client.post(url + "/start", json=signed).status_code == 409
+    preview = client.post(url + "/impact-preview", json=packet)
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["impact"]["importable_images"] == 1
+    retried = client.post(url + "/start", json={**packet, "impact_token": preview.json()["impact_token"]})
+    assert retried.status_code == 200, retried.text
+    done = wait_for(lambda current: current.get("status") in {"done", "failed"})
+    assert done["status"] == "done", done
+    assert done["report"]["imported_images"] == 1
+    assert platform.material_store(project_id).find_existing_content_hashes([checksum]) == {checksum}
+    assert client.post(url + "/impact-recovery").status_code == 409
+
+
 def test_zip_label_mapping_can_preview_each_opaque_class_before_material_commit(client, seeded_project):
     import app as platform
 

@@ -12035,6 +12035,10 @@ def v19_import_worker(project_id: str, dataset_id: str, job_id: str, selected_pa
 def _v19_apply_folder_classification(project_id, job, report):
     return _material_ingestion_service()._v19_apply_folder_classification(project_id, job, report)
 
+class _V19ImpactRevisionChanged(ValueError):
+    pass
+
+
 def _v19_assert_import_impact(project_id, job_id, job, folder_plan):
     import hmac
 
@@ -12046,9 +12050,10 @@ def _v19_assert_import_impact(project_id, job_id, job, folder_plan):
             or evidence['project_id'] != project_id or evidence['job_id'] != job_id
             or evidence['scan_digest'] != folder_plan['scan_digest']
             or evidence['archive_digest'] != folder_plan['source_zip_sha256']
-            or evidence['plan_digest'] != zip_folders.digest(original_plan)
-            or evidence['revisions'] != _material_ingestion_service().v19_impact_revisions(project_id)):
+            or evidence['plan_digest'] != zip_folders.digest(original_plan)):
         raise ValueError('正式导入影响证据已失效，未写入本批素材，请重新核验')
+    if evidence['revisions'] != _material_ingestion_service().v19_impact_revisions(project_id):
+        raise _V19ImpactRevisionChanged('素材、标签或分类修订已变化，本次尚未写入正式素材')
 
 
 def v19_retry_folder_classification(project_id: str, job_id: str):
@@ -12061,6 +12066,7 @@ def _v19_import_worker_impl(project_id: str, dataset_id: str, job_id: str, selec
         return
     processing_started = time.time()
     committed = False
+    revision_rejected = False
     job_dir = v19_job_dir(project_id, job_id)
     zip_path = job_dir / "source.zip"
     extracted = job_dir / "extracted"
@@ -12373,12 +12379,23 @@ def _v19_import_worker_impl(project_id: str, dataset_id: str, job_id: str, selec
                 _v19_job_diagnostic(project_id, job_id, rollback_error, operation="rollback", job=job, report=report)
         _v19_fail_worker(project_id, job_id, e, job=job, report=report,
                           started=processing_started, committed=committed)
+        revision_rejected = isinstance(e, _V19ImpactRevisionChanged) and not committed
     finally:
         try:
             if extracted.exists():
                 shutil.rmtree(extracted)
         except OSError as error:
             _v19_job_diagnostic(project_id, job_id, error, operation="extracted_cleanup", job=job, report=report, committed=committed)
+        else:
+            if revision_rejected:
+                with _v19_stop_fence(project_id, job_id):
+                    failed = v19_read_job(project_id, job_id)
+                    sequence = job.get('enqueue_sequence')
+                    if (failed.get('status') == 'failed' and failed.get('formal_commit_completed') is False
+                            and sequence is not None and sequence == failed.get('enqueue_sequence')
+                            and not failed.get('cancel_requested')):
+                        failed['impact_recovery_sequence'] = sequence
+                        v19_write_job(project_id, failed)
 
 
 
