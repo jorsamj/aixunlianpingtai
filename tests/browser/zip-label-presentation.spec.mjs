@@ -21,6 +21,29 @@ test('ZIP foreground scan automatically opens the original review without a task
  await expect(review(page)).toHaveAttribute('data-review-key',id);
 });
 
+test('ZIP does not submit when the original start cannot be journaled',async({page,request})=>{
+ const {project,id}=await uploadOne(page,request,'unavailable-journal.zip');
+ let starts=0;
+ page.on('request',req=>{if(req.method()==='POST'&&req.url().endsWith(`/import/jobs/${id}/start`))starts++});
+ const scope=review(page);
+ await selectZipPositiveSample(scope);
+ await scope.locator('[data-zip-target]').selectOption('object');
+ await page.evaluate(({projectId,jobId})=>{
+   const key=`mc_zip_import_start_v1:${projectId}:${jobId}`;
+   const original=Storage.prototype.setItem;
+   Storage.prototype.setItem=function(name,value){
+     if(this===localStorage&&name===key)throw new DOMException('isolation: storage quota','QuotaExceededError');
+     return original.call(this,name,value);
+   };
+ },{projectId:project.id,jobId:id});
+ const dialog=page.waitForEvent('dialog',{predicate:item=>item.type()==='confirm'&&item.message().startsWith('确认导入')});
+ await Promise.all([scope.locator('[data-zip-confirm-button]').click(),dialog.then(item=>item.accept())]);
+ await expect(scope).toContainText('无法保存原导入请求，尚未提交');
+ expect(starts).toBe(0);
+ const original=await (await request.get(`/api/v19/projects/${project.id}/import/jobs/${id}`)).json();
+ expect(original.status).toBe('selecting');
+});
+
 test('confirmed ZIP closes its own window and cannot reopen or POST start twice from stale selecting lists',async({page,request})=>{
  const {project,id}=await uploadOne(page,request,'close-once.zip');
  await page.evaluate(id=>window.ZipImportRuntime.openTask(id),id);
