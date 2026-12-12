@@ -34,6 +34,16 @@ with closing(repository._connect()) as connection, connection:
 app.shared_task_artifacts().atomic_write_json('wall-0000', 'request.json', {
     'asset_algorithm_id': 'archived-vision', 'asset_algorithm_name': '历史产线检测'
 })
+app.write_json(app.project_dir(project) / 'jobs' / 'wall-0000' / 'job.json', {
+    'id': 'wall-0000', 'asset_algorithm_id': 'archived-vision', 'status': 'finished',
+    'completed_epochs': 2, 'best_epoch': 1,
+    'training_report': {
+        'metrics': {'precision': 0, 'recall': 0.65, 'map50': 0.82},
+        'best_metrics': {'map50': 0.91},
+        'history': [{'epoch': 1, 'map50': 0.91}, {'epoch': 2, 'map50': 0.82}]
+    },
+    'evaluation': {'status': 'completed', 'metrics': {'map50': 0.73}},
+})
 app.write_json(app.project_dir(project) / 'jobs' / 'index.json', [
     {'id': 'legacy-only-scale', 'task_name': '旧流程报告', 'status': 'done'},
     {'id': 'wall-0000', 'task_name': '检查低序号归档记录', 'status': 'failed'},
@@ -95,7 +105,15 @@ test('the real desktop training wall pages 1500+ tasks with scoped history and d
     const detail=page.getByRole('dialog',{name:'任务详情',exact:true});
     await expect(detail).toBeVisible();
     await detail.getByRole('button',{name:'训练报告',exact:true}).click();
-    await expect(page.getByRole('dialog',{name:'训练报告',exact:true})).toBeVisible();
+    const report=page.getByRole('dialog',{name:'训练报告',exact:true});
+    await expect(report.getByRole('heading',{name:'Val 指标',exact:true})).toBeVisible();
+    const validation=report.locator('section').filter({has:report.getByRole('heading',{name:'Val 指标',exact:true})}).last();
+    const independent=report.locator('section').filter({has:report.getByRole('heading',{name:'独立 Test 指标',exact:true})}).last();
+    await expect(validation.getByText('0',{exact:true})).toBeVisible();
+    await expect(validation.getByText('0.82',{exact:true})).toBeVisible();
+    await expect(independent.getByText('0.73',{exact:true})).toBeVisible();
+    await expect(independent.getByText('未提供',{exact:true}).first()).toBeVisible();
+    await page.screenshot({path:info.outputPath('training-wall-historical-report-1280x720.png'),animations:'disabled'});
     await page.goto(`${url}?cursor=${encodeURIComponent(prefix+'.1500')}`);
     await expect(page.getByText('本页 2 条 · 共 1502 条',{exact:true})).toBeVisible();
     for(const [width,height] of [[1280,720],[1366,768],[1440,900],[1920,1080]]){
