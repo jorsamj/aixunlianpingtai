@@ -116,15 +116,9 @@ test('a real registered and verified non-default mother model reaches the isolat
   if(process.platform!=='linux'){
     await expect(scan.getByText(/登记成功 0，失败 2/)).toBeVisible();
     await expect(scan.getByText(/PT_SANDBOX_NOT_CONFIGURED/)).toHaveCount(2);
-    test.skip(true,'The formal checkpoint probe requires Linux bubblewrap. Windows verified the fail-closed outcome.');
   }
-  await expect(scan.getByText(/登记成功 2，失败 0/),await scan.innerText()).toBeVisible();
-  const listed=await request.get('/api/v63/base-models/assets');
-  const assets=(await listed.json()).items.filter(item=>Object.values(input.digests).includes(item.sha256));
-  expect(assets).toHaveLength(2);
-  expect(assets.every(item=>item.validation_status==='VERIFIED'&&item.trainable&&item.public_mother_eligible)).toBe(true);
   const images=[];
-  let independent,negative;
+  let independent,negative,negativeImage;
   for(const [i,content] of input.images.entries()){
     const uploaded=await request.post(`/api/projects/${project}/images`,{multipart:{
       dataset_id:'default',files:{name:i===4?'independent-test.png':i===5?'negative-pool.png':`train-gate-${i}.png`,
@@ -132,7 +126,7 @@ test('a real registered and verified non-default mother model reaches the isolat
     }});
     expect(uploaded.ok()).toBe(true);
     const image=(await uploaded.json()).uploaded[0];
-    if(i===5){negative=image.id;continue}
+    if(i===5){negative=image.id;negativeImage=image;continue}
     if(i===4)independent=image.id;
     else images.push(image.id);
     const gt=await request.post(`/api/projects/${project}/annotations/${image.id}`,{data:{
@@ -141,7 +135,7 @@ test('a real registered and verified non-default mother model reaches the isolat
     }});
     expect(gt.ok(),await gt.text()).toBe(true);
   }
-  const ready=await request.post(`/api/v52/projects/${project}/images/mark-ready`,{data:{image_ids:[...images,independent]}});
+  const ready=await request.post(`/api/v52/projects/${project}/images/mark-ready`,{data:{image_ids:[...images,independent,negative]}});
   expect(ready.ok()).toBe(true);
   const pool=`/api/v61/projects/${project}/negative-pool`;
   const category=await request.post(pool+'/categories',{data:{name:'排除背景目标的负样本'}});
@@ -159,6 +153,28 @@ test('a real registered and verified non-default mother model reaches the isolat
   const scopedMembers=await request.get(pool,{params:{algorithm_id:algorithm,membership_scope:'algorithm',page:1,page_size:10}});
   expect(scopedMembers.ok(),await scopedMembers.text()).toBe(true);
   expect(await scopedMembers.json()).toMatchObject({scope_kind:'algorithm',total:0,items:[]});
+  const annotations=`/api/projects/${project}/annotations/${negative}`;
+  const beforeReview=await request.get(annotations);
+  expect(beforeReview.ok(),await beforeReview.text()).toBe(true);
+  const before=(await beforeReview.json()).annotation;
+  const review=await request.post(`/api/v62/projects/${project}/training-materials/review-negative`,{data:{
+    algorithm_asset_id:algorithm,train_labels:[label],confirmed:true,items:[{
+      image_id:negative,expected_version:before.version,source_content_sha256:negativeImage.content_sha256,
+    }],
+  }});
+  expect(review.ok(),await review.text()).toBe(true);
+  expect(await review.json()).toMatchObject({succeeded:[negative]});
+  const reviewed=await request.get(annotations);
+  expect(reviewed.ok(),await reviewed.text()).toBe(true);
+  const truth=await reviewed.json();
+  expect(truth.image.content_sha256).toBe(negativeImage.content_sha256);
+  expect(truth.annotation).toMatchObject({annotation_state:'confirmed_empty',boxes:[]});
+  test.skip(process.platform!=='linux','Windows verified the fail-closed checkpoint probe and real negative review. PREPARE requires Linux bubblewrap.');
+  await expect(scan.getByText(/登记成功 2，失败 0/),await scan.innerText()).toBeVisible();
+  const listed=await request.get('/api/v63/base-models/assets');
+  const assets=(await listed.json()).items.filter(item=>Object.values(input.digests).includes(item.sha256));
+  expect(assets).toHaveLength(2);
+  expect(assets.every(item=>item.validation_status==='VERIFIED'&&item.trainable&&item.public_mother_eligible)).toBe(true);
   const training=page.getByRole('dialog',{name:'创建训练任务',exact:true});
   const mother=training.locator('.el-form-item').filter({hasText:'母模型'});
   const enter=async()=>{
