@@ -153,7 +153,10 @@ test('late accepted start cannot close a newer business modal',async({page,reque
   await confirm(page);await expect.poll(()=>received).toBe(true);
   await page.evaluate(()=>{window.closeModal();window.modal('新业务窗口','<button id="new-business">保持打开</button>')});
   release();await expect(page.locator('#new-business')).toBeVisible();
-  await expect.poll(()=>page.evaluate(({project,id})=>localStorage.getItem(`mc_zip_import_start_v1:${project.id}:${id}`),{project,id})).toBe('submitted');
+  await expect.poll(()=>page.evaluate(({project,id})=>{
+    const raw=localStorage.getItem(`mc_zip_import_start_v1:${project.id}:${id}`);
+    return raw&&JSON.parse(raw).state;
+  },{project,id})).toBe('submitted');
   await page.evaluate(()=>window.ZipImportRuntime.reconcile('late-start'));
   await expect(page.locator('#new-business')).toBeVisible();await expect(review(page)).toHaveCount(0);
  }finally{release();}

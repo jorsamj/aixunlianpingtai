@@ -486,24 +486,47 @@ export function installZipImportRuntime({getState=()=>({}),projectId=()=>getStat
   }
   const isCurrentProject=project=>!destroyed&&Boolean(project)&&runtimeProject===String(project)&&pid()===String(project);
   const intentKey=(p,id)=>`mc_zip_import_start_v1:${p}:${id}`;
-  const readIntent=(p,id)=>{try{return localStorage.getItem(intentKey(p,id))||''}catch(_){return 'ambiguous'}};
-  const writeIntent=(p,id,v)=>{try{v?localStorage.setItem(intentKey(p,id),v):localStorage.removeItem(intentKey(p,id))}catch(_){}};
-  const startGenerationKey=(p,id)=>`${intentKey(p,id)}:generation`;
+  const intentStates=new Set(['deferred','submitting','submitted','ambiguous']);
+  function startJournal(project,id){
+    const key=intentKey(project,id),raw=localStorage.getItem(key);
+    if(!raw)return {state:'',generation:null};
+    if(intentStates.has(raw)){
+      const previous=localStorage.getItem(`${key}:generation`);
+      const generation=previous!==null&&/^\d+$/.test(previous)?Number(previous):null;
+      return {state:raw,generation:Number.isSafeInteger(generation)?generation:null};
+    }
+    const parsed=JSON.parse(raw);
+    if(!intentStates.has(parsed?.state)||(parsed.generation!==null&&(!Number.isSafeInteger(parsed.generation)||parsed.generation<0))){
+      throw new Error('invalid ZIP request journal');
+    }
+    return parsed;
+  }
+  function readIntent(project,id){
+    try{return startJournal(project,id).state}catch(_){return 'ambiguous'}
+  }
+  function writeIntent(project,id,state,expected){
+    try{
+      const key=intentKey(project,id),journal=startJournal(project,id);
+      if(expected&&localStorage.getItem(key)!==expected)return;
+      if(state==='deferred'&&journal.state&&journal.state!=='deferred')return;
+      if(state)localStorage.setItem(key,JSON.stringify({state,generation:journal.generation}));
+      else localStorage.removeItem(key);
+    }catch(_){/* Retain the original journal if storage is unavailable. */}
+  }
   function persistStartIntent(project,id,job){
     try{
-      localStorage.setItem(startGenerationKey(project,id),String(job?.reopened_impact_sequence??0));
-      localStorage.setItem(intentKey(project,id),'submitting');
-      if(localStorage.getItem(intentKey(project,id))!=='submitting')throw new Error('write rejected');
+      const key=intentKey(project,id),generation=job?.reopened_impact_sequence??0;
+      const intent=JSON.stringify({state:'submitting',generation});
+      localStorage.setItem(key,intent);
+      if(localStorage.getItem(key)!==intent)throw new Error('write rejected');
+      return intent;
     }catch(_){throw new Error('无法保存原导入请求，尚未提交。请检查浏览器存储。')}
   }
   function consumeImpactRecovery(project,id,detail){
     if(detail.status!=='selecting'||!Number.isSafeInteger(detail.reopened_impact_sequence))return;
     try{
-      const key=startGenerationKey(project,id);
-      const generation=localStorage.getItem(key);
-      if(generation===null||!/^\d+$/.test(generation)||!Number.isSafeInteger(Number(generation))
-        ||detail.reopened_impact_sequence<=Number(generation))return;
-      localStorage.setItem(key,String(detail.reopened_impact_sequence));
+      const {generation}=startJournal(project,id);
+      if(generation===null||detail.reopened_impact_sequence<=generation)return;
       localStorage.removeItem(intentKey(project,id));
       started.delete(id);
     }catch(_){/* A failed local write leaves the original request pending. */}
@@ -1260,7 +1283,7 @@ export function installZipImportRuntime({getState=()=>({}),projectId=()=>getStat
     submittingLabelJobs.add(id);
     const owned=presentation?.projectId===project&&presentation.jobId===id?presentation.layer:null;
     const ownedContent=owned?.querySelector('.zip411[data-zip-runtime="1"]');
-    let accepted=false,startRequested=false;
+    let accepted=false,startRequested=false,startIntent;
     const button=onReview?null:document.querySelector('.zip-label-confirm [data-zip-confirm-button]'),statusNode=onReview?null:document.querySelector('.zip-label-confirm [data-zip-confirm-status]'),review=mappingReview(job);
     const existing=new Set(labelItems().map(row=>String(row.code)));
     if(button){button.disabled=true;button.textContent='正在确认…'}
@@ -1367,11 +1390,11 @@ export function installZipImportRuntime({getState=()=>({}),projectId=()=>getStat
         if(['submitting','ambiguous','submitted'].includes(readIntent(project,id))){
           throw new Error('原导入请求结果待核验，请刷新任务');
         }
-        persistStartIntent(project,id,knownJobs.get(id)||job);
+        startIntent=persistStartIntent(project,id,knownJobs.get(id)||job);
         foregroundImports.add(id);started.add(id);
         startRequested=true;
         const receipt=await startZipJob(project,id,{fetchImpl,confirmation});
-        accepted=true;writeIntent(project,id,'submitted');
+        accepted=true;writeIntent(project,id,'submitted',startIntent);
         return receipt;
       };
       const locks=globalThis.navigator?.locks;
@@ -1387,7 +1410,7 @@ export function installZipImportRuntime({getState=()=>({}),projectId=()=>getStat
         started.delete(id);
         const status=Number(error?.status);
         writeIntent(project,id,(!status||[408,425,429].includes(status)||status>=500
-          ||/UNKNOWN|UNCONFIRMED/.test(String(error?.code||'')))?'ambiguous':'');
+          ||/UNKNOWN|UNCONFIRMED/.test(String(error?.code||'')))?'ambiguous':'',startIntent);
       }
       if(!isCurrentProject(project))throw error;
       if(button){button.disabled=false;button.textContent='确认标签并导入'}
@@ -1396,7 +1419,25 @@ export function installZipImportRuntime({getState=()=>({}),projectId=()=>getStat
       notify?.(error?.message||error);throw error;
     }finally{submittingLabelJobs.delete(id);if(isCurrentProject(project))autoPresentReview()}
   }
-  async function maybeStart(project){const next=orderZipJobs(jobs).find(row=>status(row)==='selecting'&&!zipNeedsLabelConfirmation(row)&&!started.has(String(row.id||'')));if(!next||!isCurrentProject(project))return false;const id=String(next.id||'');if(started.has(id))return false;const now=Date.now();if(!eligibleSince.has(id))eligibleSince.set(id,now);const action=zipStartDisposition(next,jobs,{intent:readIntent(project,id),eligibleForMs:now-eligibleSince.get(id)});if(!['start','start-legacy-recovery'].includes(action))return false;persistStartIntent(project,id,next);started.add(id);try{await startZipJob(project,id,{fetchImpl});if(!isCurrentProject(project))return false;writeIntent(project,id,'submitted');return true}catch(e){if(isCurrentProject(project))started.delete(id);writeIntent(project,id,'ambiguous');throw e}}
+  async function maybeStart(project){
+    const next=orderZipJobs(jobs).find(row=>status(row)==='selecting'&&!zipNeedsLabelConfirmation(row)&&!started.has(String(row.id||'')));
+    if(!next||!isCurrentProject(project))return false;
+    const id=String(next.id||''),now=Date.now();
+    if(!eligibleSince.has(id))eligibleSince.set(id,now);
+    const action=zipStartDisposition(next,jobs,{intent:readIntent(project,id),eligibleForMs:now-eligibleSince.get(id)});
+    if(!['start','start-legacy-recovery'].includes(action))return false;
+    const intent=persistStartIntent(project,id,next);
+    started.add(id);
+    try{
+      await startZipJob(project,id,{fetchImpl});
+      writeIntent(project,id,'submitted',intent);
+      return isCurrentProject(project);
+    }catch(error){
+      if(isCurrentProject(project))started.delete(id);
+      writeIntent(project,id,'ambiguous',intent);
+      throw error;
+    }
+  }
   async function applyCompletion(project,job,reason){
     if(!isCurrentProject(project)||!job||status(job)!=='done')return;const id=String(job.id||'');
     const actor=String(getState()?.actorKey||'');
