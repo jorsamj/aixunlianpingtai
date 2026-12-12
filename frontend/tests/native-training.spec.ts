@@ -724,7 +724,7 @@ test('native multi-source freeze combines ordinary and both pools compactly',asy
  await page.route('**/api/**',async route=>{
   const r=route.request(),path=new URL(r.url()).pathname,data=r.postDataJSON?.();
   if(path.endsWith('/content/thumbnail')){
-   const x=30+Number(path.match(/bg(\d+)/)?.[1]||1)*35;
+   const x=30+(Number(path.match(/(?:bg|warehouse-)(\d+)/)?.[1]||1)*7)%180;
    return route.fulfill({contentType:'image/svg+xml',body:`<svg xmlns="http://www.w3.org/2000/svg" width="300" height="180"><path fill="#51636b" d="M0 0h300v180H0z"/><path fill="#9b9480" d="M0 116h300v64H0z"/><path fill="#a78a66" d="M12 28h74v77H12zM111 28h74v77h-74zM210 28h74v77h-74z"/><rect x="${x}" y="91" width="60" height="33" rx="4" fill="#dba944"/><rect x="${x+8}" y="77" width="22" height="27" fill="#bbcbce"/><circle cx="${x+12}" cy="124" r="9" fill="#222b32"/><circle cx="${x+47}" cy="124" r="9" fill="#222b32"/></svg>`});
   }
   if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
@@ -763,6 +763,15 @@ test('native multi-source freeze combines ordinary and both pools compactly',asy
   }
   if(path.endsWith('/train/start'))return route.fulfill({json:{ok:true,task:{task_id:data.task_id,kind:'TRAINING',status:'QUEUED',project_id:'p'}}});
   if(path.endsWith('/page')||path.endsWith('/role-page')){
+   if(data?.negative_pool_scope==='algorithm'&&data.query==='warehouse'){
+    const number=Number(data.page)||1;
+    const items=Array.from({length:12},(_,index)=>{
+     const id=`warehouse-${(number-1)*12+index+1}`;
+     return {id,filename:id+'.jpg',width:300,height:180,thumbnail_url:`/api/v61/projects/p/materials/${id}/content/thumbnail`,
+      annotation_state:'confirmed_empty',sample_role:'confirmed_negative',box_count:0,selectable:true};
+    });
+    return route.fulfill({json:{...revision,items,page:number,page_size:12,has_next:number<4,total:48}});
+   }
    const ids=data?.negative_pool_scope==='algorithm'?['bg1','bg2']:data?.negative_pool_only?['bg1','bg2','bg3']:['m1','m2','m3','m4'];
    return route.fulfill({json:{...revision,items:ids.map(id=>({id,filename:id+'.jpg',width:300,height:180,thumbnail_url:`/api/v61/projects/p/materials/${id}/content/thumbnail`,annotation_state:data?.negative_pool_only?'confirmed_empty':'annotated',sample_role:data?.negative_pool_only?'confirmed_negative':undefined,box_count:1,selectable:true})),page:1,page_size:40,has_next:false,total:ids.length}});
   }
@@ -778,9 +787,34 @@ test('native multi-source freeze combines ordinary and both pools compactly',asy
  await expect(page.getByRole('button',{name:'核验并创建训练',exact:true})).toBeVisible();
  await page.getByRole('button',{name:'选择训练素材'}).click();
  let picker=page.locator('.training-materials');
+ const sourceSelect=picker.locator('.el-select__wrapper').filter({has:page.getByRole('combobox',{name:'素材来源'})});
+ await sourceSelect.click();
+ await page.getByRole('option',{name:'算法池',exact:true}).click();
+ await picker.getByRole('textbox',{name:'图片名称'}).fill('warehouse');
+ await picker.getByRole('button',{name:'搜索',exact:true}).click();
+ const denseGallery=picker.locator('.training-pool-gallery');
+ await expect(denseGallery.locator('article')).toHaveCount(12);
+ await page.setViewportSize({width:1280,height:720});
+ await expect(denseGallery.locator('article').first()).toBeInViewport({ratio:1});
+ await expect(denseGallery.getByRole('img',{name:'warehouse-1.jpg'})).toHaveJSProperty('naturalWidth',300);
+ await uxSample(page,'training-picker-48');
+ await picker.getByRole('checkbox',{name:'选择 warehouse-1.jpg',exact:true}).press('Space');
+ for(const number of [2,3,4]){
+  await picker.getByRole('button',{name:'下一页',exact:true}).click();
+  await expect(picker.getByRole('navigation',{name:'素材分页'})).toContainText(`第 ${number} 页`);
+  await expect(denseGallery).toContainText(`warehouse-${(number-1)*12+1}.jpg`);
+ }
+ await picker.getByRole('button',{name:'查看已选 1',exact:true}).click();
+ const earlier=page.getByRole('dialog',{name:'已选素材'});
+ await expect(earlier.getByRole('row').filter({hasText:'warehouse-1'})).toContainText('当前算法负样本池');
+ await earlier.getByRole('button',{name:'关闭',exact:true}).click();
+ await expect(earlier).toBeHidden();
+ await picker.getByRole('button',{name:'清除选择',exact:true}).click();
+ await sourceSelect.click();
+ await page.getByRole('option',{name:'普通素材',exact:true}).click();
+ await picker.getByRole('textbox',{name:'图片名称'}).fill('');
  await picker.getByRole('button',{name:'冻结全部筛选结果',exact:true}).click();
  await expect(picker.locator('.frozen-range')).toContainText('已冻结 4 张');
- const sourceSelect=picker.locator('.el-select__wrapper').filter({has:page.getByRole('combobox',{name:'素材来源'})});
  await sourceSelect.click();
  await page.getByRole('option',{name:'公共池'}).click();
  await picker.getByRole('button',{name:'冻结筛选中的正式负样本',exact:true}).click();

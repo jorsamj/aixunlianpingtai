@@ -36,7 +36,12 @@ const reviewLabels:Record<string,string>={unannotated:'未标注',annotated:'已
 function remember(){props.context.memory.negativePool={algorithmId:algorithm.value,filters:{...filters},page:number.value,selected:[...selected.value]} as PoolMemory}
 function load(target=number.value){if(!algorithm.value)return;return reads.run('pool',signal=>api.list(algorithm.value,{...filters},target,signal),value=>{page.value=value;const serverPage=Number(value.page);number.value=Number.isFinite(serverPage)&&serverPage>0?serverPage:target;remember()})}
 function search(){void load(1)}
-function changeAlgorithm(){algorithmPopover.value=false;reads.cancel('pool');reads.cancel('write');page.value=null;selected.value=[];number.value=1;confirm.value=null;receipt.value=null;void load()}
+function chooseAlgorithm(id:string){
+ algorithmPopover.value=false;
+ if(id===algorithm.value)return;
+ algorithm.value=id;
+ reads.cancel('pool');reads.cancel('write');page.value=null;selected.value=[];number.value=1;confirm.value=null;receipt.value=null;void load();
+}
 function loadAlgorithms(){void reads.run('algorithms',signal=>catalog.algorithms({page:algorithmPage.value,query:algorithmQuery.value},signal),value=>{algorithms.value=value})}
 function choose(id:string,value:boolean){if(value&&!selected.value.includes(id)){if(selected.value.length===200){note.value='最多选择 200 张';return}selected.value.push(id)}if(!value)selected.value=selected.value.filter(x=>x!==id);remember()}
 function prepare(action:'add'|'remove'){if(blocked.value||!algorithm.value||!page.value||reads.busy.pool||reads.errors.pool)return;const ids=action==='add'?candidateIds.value:selected.value;if(!ids.length)return;if(ids.length>200){note.value='一次成员操作最多 200 张，请返回素材库缩小明确选择。';return}confirm.value={project_id:props.context.projectId,algorithm_id:algorithm.value,image_ids:[...ids],action,expected_revision:page.value.negative_pool_revision,operation_id:props.context.createOperationId(),report_counts:true};note.value=''}
@@ -85,7 +90,7 @@ onMounted(()=>{
    <el-button :loading="reads.busy.algorithms" @click="algorithmPage=1;loadAlgorithms()">搜索</el-button>
    <el-alert v-if="reads.errors.algorithms" :title="reads.errors.algorithms" type="error" :closable="false"/>
    <div class="algorithm-options">
-    <el-button v-for="item in algorithms?.items||[]" :key="item.id" text :title="item.name" :aria-pressed="item.id===algorithm" @click="algorithm=item.id;changeAlgorithm()"><span class="workspace-ellipsis">{{item.name}}</span></el-button>
+    <el-button v-for="item in algorithms?.items||[]" :key="item.id" text :title="item.name" :aria-pressed="item.id===algorithm" @click="chooseAlgorithm(item.id)"><span class="workspace-ellipsis">{{item.name}}</span></el-button>
     <p v-if="algorithms&&!algorithms.items.length">没有匹配算法</p>
    </div>
    <div v-if="algorithms&&algorithms.total>algorithms.page_size" class="preview-actions">
