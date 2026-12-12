@@ -33,14 +33,14 @@ function mockApi(page:Page,state:{task:Record<string,unknown>;writes:string[];pa
   if(path==='/api/v48/projects/p/jobs/t/pause'&&method==='POST'){
    if(state.pauseStatus&&state.pauseStatus>=400)return route.fulfill({status:state.pauseStatus,json:{detail:'只有训练中的任务可以暂停'}});
    state.task={...state.task,status:'PAUSED',phase:'paused'};
-   return route.fulfill({json:{status:'paused'}});
+   return route.fulfill({json:{id:'t',project_id:'p',status:'paused',paused_at:'2026-11-24T09:05:00Z'}});
   }
   if(path==='/api/v48/projects/p/jobs/t/resume'&&method==='POST'){
    state.task={...state.task,status:'RUNNING',phase:'training'};
-   return route.fulfill({json:{status:'running'}});
+   return route.fulfill({json:{id:'t',project_id:'p',status:'running',resumed_at:'2026-11-24T09:06:00Z'}});
   }
   if(path==='/api/v48/projects/p/jobs/t/promote'&&method==='POST')
-   return route.fulfill({json:{status:'queued'}});
+   return route.fulfill({json:{id:'t',project_id:'p',status:'queued',promoted_at:'2026-11-24T09:05:00Z',queue_priority:0}});
   if(path==='/api/v12/projects/p/jobs/t'&&method==='DELETE'){
    state.task={...state.task,status:'SUCCEEDED'};
    return route.fulfill({json:{ok:true}});

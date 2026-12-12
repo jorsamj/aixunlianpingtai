@@ -17,7 +17,7 @@ test('material selection supports invert page and exclude page selected',async({
       expect(new URL(route.request().url()).searchParams.get('limit')).toBe('1');
       return route.fulfill({json:{items:['m1'],total:2,repository_revision:7}});
     }
-    if(path.endsWith('/materials'))return route.fulfill({json:{ok:true,project_id:'p',page:1,page_size:48,total:2,total_pages:1,has_next:false,items:[row('m1'),row('m2')]}});
+    if(path.endsWith('/materials'))return route.fulfill({json:{ok:true,project_id:'p',page:1,page_size:48,total:2,total_pages:1,has_next:false,repository_revision:7,items:[row('m1'),row('m2')]}});
     if(path.endsWith('/annotation-selections')){
       expect(route.request().postDataJSON()).toEqual({query:'',labels:[],annotation_state:null,image_ids:[],excluded_image_ids:[]});
       return route.fulfill({json:{selection_ref:'materials-frozen',count:2,repository_revision:freezeRevision}});
@@ -52,7 +52,8 @@ test('material selection supports invert page and exclude page selected',async({
   await expect(page.getByText('m1.png')).toBeVisible();
   await expect(page.getByText('已标注 2 · 待处理 0 · 检测框 2')).toBeVisible();
   const firstCard=page.locator('.material-card').filter({hasText:'m1.png'});
-  await firstCard.getByText('来源与质量').click();
+  await firstCard.getByText('素材信息',{exact:true}).click();
+  await expect(firstCard.getByText('质量 已处理 · 来源 local')).toBeVisible();
   await expect(firstCard.getByText('数据集 ds-fire · 批次 batch-7')).toBeVisible();
   await page.getByLabel('素材名称').fill('m1');
   await page.getByRole('button',{name:'重置筛选'}).click();
@@ -144,7 +145,7 @@ test('dataset deep links bind restored filtered selections and reject a wider AI
     if(path.endsWith('/materials')){
       const ids=dataset==='ds-fire'?['fire-1','fire-2']:dataset==='ds-smoke'?['smoke-1','smoke-2']:['fire-1','smoke-1'];
       return route.fulfill({json:{ok:true,project_id:'p',page:1,page_size:48,total:2,total_pages:1,has_next:false,
-        items:ids.map(id=>row(id,dataset))}});
+        repository_revision:7,items:ids.map(id=>row(id,dataset))}});
     }
     if(path.endsWith('/labels'))return route.fulfill({json:{items:[{code:'smoke',class_id:0}]}});
     if(path.includes('/annotations/')){
@@ -181,6 +182,7 @@ test('dataset deep links bind restored filtered selections and reject a wider AI
   await expect(page.getByRole('checkbox',{name:'选择 fire-1.png',exact:true})).not.toBeChecked();
   await page.getByRole('button',{name:'AI 预标注',exact:true}).click();
   await expect(page.getByRole('alert').filter({hasText:'当前筛选包含 AI 冻结接口未支持的条件'})).toBeVisible();
+  await expect(page).toHaveURL(/\/materials\?dataset_id=ds-fire/);
   expect(calls.some(call=>call.path.endsWith('/annotation-selections'))).toBe(false);
   await page.getByRole('button',{name:'批量治理',exact:true}).click();
   const governance=page.getByRole('dialog',{name:'素材批量治理'});
