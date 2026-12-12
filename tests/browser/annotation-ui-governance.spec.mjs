@@ -1,9 +1,21 @@
 import {test,expect} from '@playwright/test';
+import {readFile} from 'node:fs/promises';
 
 function bmp(w,h){const row=Math.ceil(w*3/4)*4,b=Buffer.alloc(54+row*h);b.fill(125,54);b.write('BM');b.writeUInt32LE(b.length,2);b.writeUInt32LE(54,10);b.writeUInt32LE(40,14);b.writeInt32LE(w,18);b.writeInt32LE(h,22);b.writeUInt16LE(1,26);b.writeUInt16LE(24,28);b.writeUInt32LE(row*h,34);return b;}
-async function fixture(page,request){
- const created=await request.post('/api/projects',{data:{name:`ANN UI ${Date.now()} ${Math.random()}`,labels:[{code:'person',display_name:'人员',color:'#cf2345'},{code:'vehicle',display_name:'车辆',color:'#137faa'}]}});expect(created.ok()).toBeTruthy();const project=await created.json(),images=[];
- for(const [i,[w,h]]of [[900,450],[450,900],[640,640]].entries()){const r=await request.post(`/api/projects/${project.id}/images`,{multipart:{dataset_id:'default',files:{name:`ann-ui-${i}.bmp`,mimeType:'image/bmp',buffer:bmp(w,h)}}});expect(r.ok()).toBeTruthy();images.push((await r.json()).uploaded[0]);}
+async function fixture(page,request,{photograph=false}={}){
+ const labels=[{code:'person',display_name:'人员',color:'#cf2345'},{code:'vehicle',display_name:'车辆',color:'#137faa'}];
+ if(photograph)labels.push({code:'helmet',display_name:'头盔',color:'#447780'});
+ const created=await request.post('/api/projects',{data:{name:`ANN UI ${Date.now()} ${Math.random()}`,labels}});
+ expect(created.ok()).toBe(true);
+ const project=await created.json(),images=[];
+ for(const [i,[w,h]]of [[900,450],[450,900],[640,640]].entries()){
+  const file=photograph&&i===0
+   ?{name:'ann-ui-photograph.jpg',mimeType:'image/jpeg',buffer:await readFile(new URL('../../frontend/tests/fixtures/mother-model-evaluation-nasa-astronaut.jpg',import.meta.url))}
+   :{name:`ann-ui-${i}.bmp`,mimeType:'image/bmp',buffer:bmp(w,h)};
+  const result=await request.post(`/api/projects/${project.id}/images`,{multipart:{dataset_id:'default',files:file}});
+  expect(result.ok()).toBeTruthy();
+  images.push((await result.json()).uploaded[0]);
+ }
  expect((await request.post(`/api/v52/projects/${project.id}/images/mark-ready`,{data:{image_ids:images.map(i=>i.id)}})).ok()).toBeTruthy();
  await page.route('**/api/v53/bootstrap/snapshot**',route=>{const u=new URL(route.request().url());u.searchParams.set('preferred_project_id',project.id);return route.continue({url:u.toString()});});
  await page.addInitScript(()=>localStorage.setItem('mc_train_ui_state_v34',JSON.stringify({page:'数据集'})));await page.goto('/');await expect.poll(()=>page.evaluate(()=>state.uiReady)).toBe(true);await page.getByRole('button',{name:/已处理/}).click();
@@ -25,6 +37,45 @@ test('ANN UI has one explicit right review owner and centered image across deskt
 });
 test('ANN landscape portrait square fit and manual viewport survive resize using original editor',async({page,request})=>{
  const fx=await fixture(page,request);for(let i=0;i<3;i++){const dialog=await fx.open(i);await centered(page);await dialog.getByRole('button',{name:'100%',exact:true}).click();await dialog.locator('[data-ann-mode="pan"]').click();const viewport=await dialog.locator('.ann-canvas-wrap').boundingBox();await page.mouse.move(viewport.x+100,viewport.y+100);await page.mouse.down();await page.mouse.move(viewport.x+125,viewport.y+120,{steps:4});await page.mouse.up();const transform=await dialog.locator('#annStage').getAttribute('style');const before=await page.evaluate(()=>state.annotationEditor.snapshot());await page.setViewportSize({width:1440+i*20,height:900});const after=await page.evaluate(()=>state.annotationEditor.snapshot());expect(after.scale).toBeCloseTo(before.scale,4);await expect(dialog.locator('#annStage')).toHaveAttribute('style',transform);await dialog.getByRole('button',{name:'适应窗口',exact:true}).click();await centered(page);await dialog.getByRole('button',{name:'关闭',exact:true}).click();}
+});
+
+test('ANN saves and reopens two formal labels on a real photograph',async({page,request},info)=>{
+ await page.setViewportSize({width:1280,height:720});
+ const fx=await fixture(page,request,{photograph:true});
+ const dialog=await fx.open(0);
+ const image=dialog.locator('#annImg');
+ await expect(image).toHaveJSProperty('naturalWidth',512);
+ await centered(page);
+ async function draw(label,x1,y1,x2,y2){
+  await dialog.locator(`[data-ann-label-code="${label}"]`).click();
+  const rect=await image.boundingBox();
+  await page.mouse.move(rect.x+rect.width*x1,rect.y+rect.height*y1);
+  await page.mouse.down();
+  await page.mouse.move(rect.x+rect.width*x2,rect.y+rect.height*y2,{steps:8});
+  await page.mouse.up();
+ }
+ await draw('person',.16,.04,.76,.95);
+ await draw('helmet',.60,.71,.99,.99);
+ const boxCount=()=>page.evaluate(()=>state.ann.boxes.length);
+ await expect.poll(boxCount).toBe(2);
+ await dialog.getByRole('button',{name:'撤销',exact:true}).click();
+ await expect.poll(boxCount).toBe(1);
+ await dialog.getByRole('button',{name:'重做',exact:true}).click();
+ await expect.poll(boxCount).toBe(2);
+ await page.keyboard.press('Control+s');
+ const persisted=async()=>await (await request.get(fx.url(0))).json();
+ await expect.poll(async()=>(await persisted()).boxes?.map(box=>box.label).sort()).toEqual(['helmet','person']);
+ expect((await persisted()).annotation_state).toBe('annotated');
+ expect((await (await request.get(fx.url(1))).json()).annotation_state).not.toBe('annotated');
+ await dialog.getByRole('button',{name:'关闭',exact:true}).click();
+ await fx.open(0);
+ await expect.poll(boxCount).toBe(2);
+ for(const [width,height] of [[1280,720],[1366,768],[1440,900],[1920,1080]]){
+  await page.setViewportSize({width,height});
+  await dialog.getByRole('button',{name:'适应窗口',exact:true}).click();
+  await centered(page);
+  await page.screenshot({path:info.outputPath(`annotation-photo-gt-${width}x${height}.png`),animations:'disabled'});
+ }
 });
 
 test('ANN formal label color follows management edit in class list object and official projection',async({page,request})=>{

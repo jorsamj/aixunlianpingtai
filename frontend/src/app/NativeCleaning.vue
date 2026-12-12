@@ -541,13 +541,18 @@ onBeforeUnmount(()=>{lifetime.abort();clearTimeout(timer)});
         <el-radio-group v-model="scope"><el-radio value="all">全部图片</el-radio><el-radio value="selected">选定图片</el-radio><el-radio value="labels">选定标签</el-radio></el-radio-group>
         <div v-if="scope==='selected'">
           <div class="cleaning-controls"><el-select v-model="datasetId" aria-label="清洗数据集" @change="changeDataset"><el-option value="" label="全部数据集"/><el-option v-for="row in datasets" :key="row.id" :value="row.id" :label="row.name||row.id"/></el-select><el-input v-model="pickerQuery" aria-label="图片名称" placeholder="搜索图片名称" @keyup.enter="searchPicker" /><el-button @click="searchPicker">查询</el-button></div>
-          <el-button @click="selectPage">全选当前页</el-button><el-button @click="invertPage">反选当前页</el-button><el-button @click="filtered=true;excludedIds=[]">全选当前筛选结果</el-button><el-button @click="imageIds=[];filtered=false;excludedIds=[]">取消选择</el-button>
+          <div class="cleaning-scope-actions">
+           <el-button @click="selectPage">全选当前页</el-button>
+           <el-button text @click="invertPage">反选当前页</el-button>
+           <el-button @click="filtered=true;excludedIds=[]">全选当前筛选结果</el-button>
+           <el-button text :disabled="!filtered&&!imageIds.length" @click="imageIds=[];filtered=false;excludedIds=[]">取消选择</el-button>
+          </div>
           <p>{{filtered?`按当前筛选结果冻结范围，已排除 ${excludedIds.length} 张`:'跨页已选 '+imageIds.length+' 张'}}</p>
           <p v-if="filtered&&excludedIds.length===maximumExclusions">已达到 500 张排除上限，可勾回已排除的图片。</p>
           <div class="cleaning-options"><el-checkbox v-for="row in pickerRows" :key="row.id"
             :model-value="filtered?!excludedIds.includes(row.id):imageIds.includes(row.id)"
             :disabled="filtered&&excludedIds.length===maximumExclusions&&!excludedIds.includes(row.id)"
-            @change="toggleImage(row.id)">{{row.filename||row.id}}</el-checkbox></div>
+            :title="row.filename||row.id" @change="toggleImage(row.id)">{{row.filename||row.id}}</el-checkbox></div>
           <el-pagination :current-page="pickerPage" :page-count="pickerTotal" layout="prev, pager, next" @current-change="loadPicker" />
         </div>
         <el-select v-if="scope==='labels'" v-model="labelCodes" multiple aria-label="标签" placeholder="选择标签，任一命中">
@@ -560,7 +565,7 @@ onBeforeUnmount(()=>{lifetime.abort();clearTimeout(timer)});
       <fieldset :disabled="busy">
         <legend>执行位置</legend>
         <el-radio-group v-model="execution"><el-radio value="local">中央 Worker</el-radio><el-radio value="agent" :disabled="!runtime?.agent_available">远程清洗节点</el-radio></el-radio-group>
-        <p v-if="runtime&&!runtime.agent_available&&runtime.reason">{{runtime.reason}}</p>
+        <details v-if="runtime&&!runtime.agent_available&&runtime.reason"><summary>查看远程节点不可用原因</summary><p>{{runtime.reason}}</p></details>
         <div v-if="execution==='agent'" class="cleaning-controls">
           <el-select v-model="scheduling" aria-label="调度方式"><el-option label="自动调度" value="auto"/><el-option label="指定节点" value="node"/></el-select>
           <el-select v-if="scheduling==='node'" v-model="node" aria-label="指定节点"><el-option v-for="entry in runtime?.eligible_nodes||[]" :key="entry.node_id" :value="entry.node_id" :label="entry.display_name||entry.name||entry.node_id"/></el-select>
@@ -569,7 +574,7 @@ onBeforeUnmount(()=>{lifetime.abort();clearTimeout(timer)});
       </fieldset>
       <fieldset :disabled="busy">
         <legend>清洗规则</legend>
-        <el-checkbox v-for="(label,key) in ruleLabels" :key="key" v-model="rules[key]">{{label}}</el-checkbox>
+        <div class="cleaning-rule-grid"><el-checkbox v-for="(label,key) in ruleLabels" :key="key" v-model="rules[key]">{{label}}</el-checkbox></div>
         <details><summary>高级阈值</summary><div class="cleaning-options"><label v-for="(label,key) in thresholdLabels" :key="key">{{label}} <el-input-number v-model="thresholds[key]" /></label></div></details>
       </fieldset>
       <template #footer><el-button :disabled="busy" @click="form=false">取消</el-button><el-button type="primary" :disabled="checking||!runtime?.selected_count||uncertain" :loading="busy" @click="submit">开始清洗</el-button></template>
@@ -588,4 +593,12 @@ onBeforeUnmount(()=>{lifetime.abort();clearTimeout(timer)});
 .cleaning-detail-actions{margin-block:var(--ui-space-3)}
 .cleaning-detail-actions :deep(.el-button){margin:0}
 .cleaning-result-summary>div{background:var(--workspace-page)}
+@media(min-width:740px){
+ .cleaning-scope-actions{display:flex;flex-wrap:wrap;gap:8px;margin-block:8px}
+ .cleaning-scope-actions :deep(.el-button){margin:0}
+ .cleaning-rule-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:4px 12px;margin-bottom:8px}
+ .cleaning-options :deep(.el-checkbox){min-width:0;margin:0}
+ .cleaning-options :deep(.el-checkbox__label){min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ .cleaning fieldset summary{cursor:pointer;color:var(--ui-text-secondary)}
+}
 </style>
