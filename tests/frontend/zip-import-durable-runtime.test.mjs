@@ -3,6 +3,26 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {installZipImportRuntime} from '../../static/modules/zip-import-runtime.js';
 
+test('native ZIP teardown leaves the mounted host owner and its poll registry alone',async()=>{
+  const previous={window:globalThis.window,document:globalThis.document};
+  const host={};
+  let touched=0;
+  globalThis.window={ZipImportRuntime:host,PollRegistryRuntime:{clear(){touched++},startTimeout(){touched++}}};
+  globalThis.document={querySelectorAll:()=>[]};
+  const runtime=installZipImportRuntime({projectId:()=> 'p1',onReview:()=>false,
+    fetchImpl:async()=>Response.json({items:[{id:'active',status:'running'}]})});
+  try{
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(runtime.snapshot().jobs[0]?.id,'active');
+    assert.equal(touched,0);
+  }finally{
+    runtime.destroy();
+    assert.equal(window.ZipImportRuntime,host);
+    assert.equal(touched,0);
+    Object.assign(globalThis,previous);
+  }
+});
+
 test('destroy during pending ZIP reconciliation prevents late task-center and dock effects',async()=>{
   const previous={window:globalThis.window,document:globalThis.document};
   let respond,upserts=0,dockCreates=0,completionEffects=0;

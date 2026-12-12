@@ -925,8 +925,8 @@ export function installZipImportRuntime({getState=()=>({}),projectId=()=>getStat
     updateOpenModal(current,active);
     autoPresentReview();
   }
-  function clearPoll(){if(window.PollRegistryRuntime?.clear)window.PollRegistryRuntime.clear('zip-import-runtime');else if(timer)clearTimeout(timer);timer=null}
-  function arm(){clearPoll();const unknown=jobs.filter(job=>status(job)==='unknown'&&!['RECORD_MISSING','RECORD_MISSING_CONFIRMED'].includes(job.verificationReason));if(destroyed||(!activeZipJobs(jobs).length&&!unknown.length))return;const delay=activeZipJobs(jobs).length?pollMs:Math.max(pollMs,Math.min(...unknown.map(job=>Number(job.nextVerifyAt||0)-Date.now())));const callback=()=>reconcile('poll').catch(()=>{});if(window.PollRegistryRuntime?.startTimeout){timer=window.PollRegistryRuntime.startTimeout('zip-import-runtime',[String((getState()||{}).page||'数据集')],callback,delay)}else timer=setTimeout(callback,delay)}
+  function clearPoll(){if(!onReview&&window.PollRegistryRuntime?.clear)window.PollRegistryRuntime.clear('zip-import-runtime');else if(timer)clearTimeout(timer);timer=null}
+  function arm(){clearPoll();const unknown=jobs.filter(job=>status(job)==='unknown'&&!['RECORD_MISSING','RECORD_MISSING_CONFIRMED'].includes(job.verificationReason));if(destroyed||(!activeZipJobs(jobs).length&&!unknown.length))return;const delay=activeZipJobs(jobs).length?pollMs:Math.max(pollMs,Math.min(...unknown.map(job=>Number(job.nextVerifyAt||0)-Date.now())));const callback=()=>reconcile('poll').catch(()=>{});if(!onReview&&window.PollRegistryRuntime?.startTimeout){timer=window.PollRegistryRuntime.startTimeout('zip-import-runtime',[String((getState()||{}).page||'数据集')],callback,delay)}else timer=setTimeout(callback,delay)}
   async function refreshKnown(project,server,{forceMissing=false}={}){
     const listed=new Map(server.map(job=>[String(job.id),job]));
     const ids=[...knownJobs.keys()];
