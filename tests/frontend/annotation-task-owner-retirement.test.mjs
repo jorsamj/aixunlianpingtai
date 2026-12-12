@@ -40,7 +40,7 @@ test('canonical AI creation selects a saved model config and never exposes a tem
   assert.match(createBlock, /任务创建时冻结/);
   assert.match(createBlock, /只展示已配置模型/);
   assert.match(createBlock, /参考图片（可选）/);
-  assert.match(createBlock, /仅作为视觉示例，不会自动添加或改变本次标签/);
+  assert.match(createBlock, /参考图片仅记录在任务配置中，不发送给模型，也不会自动更改本次标签/);
   assert.doesNotMatch(createBlock, /id="preUrl"|id="preModelCfg"/);
 
   const submitStart = app.indexOf('window.submitAiLabel429=async function');

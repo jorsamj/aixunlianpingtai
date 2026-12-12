@@ -134,7 +134,7 @@ test('vision providers, candidate review, and vendor target parameters are expli
   await reference.click();
   await expect.poll(()=>page.evaluate(()=>state.ai429RefSelected.size)).toBe(1);
   await expect(createAiDialog.locator('#ai429Labels')).toHaveValue('fire');
-  await expect(createAiDialog.locator('#ai429ReferenceCount')).toContainText('仅作视觉示例，不改变任务标签');
+  await expect(createAiDialog.locator('#ai429ReferenceCount')).toContainText('仅记录，不发送给模型，不改变任务标签');
   await createAiDialog.getByRole('button', {name: '取消'}).click();
 
   await page.route(`**/api/v60/projects/${project.id}/annotation-tasks/fake-task/candidates?*`, route => route.fulfill({
@@ -157,7 +157,8 @@ test('vision providers, candidate review, and vendor target parameters are expli
   // the safety statement still must exist in the canonical page contract.
   await expect(reviewPage.getByText(/不会自动写入正式标注/)).toHaveText(/不会自动写入正式标注/);
   await expect(reviewPage.locator('.data412-box')).toBeVisible();
-  await expect(reviewPage.getByRole('button', {name:/审核剩余/})).toBeVisible();
+  await reviewPage.getByText('整批任务操作',{exact:true}).click();
+  await expect(reviewPage.getByRole('button',{name:/通过剩余全部/})).toBeVisible();
   await reviewPage.getByRole('button', {name: '暂不处理'}).click();
   await expect(reviewPage).toHaveCount(0);
 
