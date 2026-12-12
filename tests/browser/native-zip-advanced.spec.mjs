@@ -269,10 +269,16 @@ test('ZIP label pager, search and staged creation work before mixed-purpose impo
     await review.getByRole('button',{name:'搜索',exact:true}).click();
     const table=review.getByRole('table',{name:'ZIP 标签映射'});
     await expect(table.getByRole('columnheader')).toHaveCount(6);
+    const dialogBody=page.locator('.zip-vue-review > .el-dialog__body');
+    const aboveFooter=async locator=>await locator.evaluate(node=>{
+      const body=node.closest('.el-dialog__body');
+      return node.getBoundingClientRect().bottom<=body.getBoundingClientRect().bottom+1;
+    });
     for(const [width,height] of [[1280,720],[1366,768],[1920,1080],[1440,900]]){
       await page.setViewportSize({width,height});
+      await dialogBody.evaluate(node=>{node.scrollTop=0});
       await expect(page.getByRole('button',{name:'核对导入范围',exact:true})).toBeInViewport();
-      await table.getByRole('columnheader',{name:'原始类别',exact:true}).scrollIntoViewIfNeeded();
+      await expect.poll(()=>aboveFooter(pager)).toBe(true);
       const sizing=await table.evaluate(element=>({
         rows:[...element.querySelectorAll('tbody tr')].map(row=>row.getBoundingClientRect().height),
         overflow:element.parentElement.scrollWidth-element.parentElement.clientWidth,
@@ -288,8 +294,11 @@ test('ZIP label pager, search and staged creation work before mixed-purpose impo
       await settings.evaluate(value=>chrome.settingsPrivate.setDefaultZoom(value),zoom);
       await expect.poll(()=>page.evaluate(()=>devicePixelRatio)).toBe(zoom);
       await expect.poll(async()=>Math.abs(await page.evaluate(()=>innerWidth)-1280/zoom)).toBeLessThan(1);
+      await dialogBody.evaluate(node=>{node.scrollTop=0});
       await expect(page.getByRole('button',{name:'核对导入范围',exact:true})).toBeInViewport();
       await expect(table.getByRole('columnheader',{name:'图片／框数量'})).toBeVisible();
+      await expect.poll(()=>aboveFooter(table.locator('tbody tr').first())).toBe(true);
+      await expect.poll(()=>aboveFooter(pager)).toBe(true);
       await page.screenshot({path:info.outputPath(`zip-mapping-1280x720-zoom-${zoom*100}.png`),animations:'disabled'});
     }
     await settings.evaluate(()=>chrome.settingsPrivate.setDefaultZoom(1));

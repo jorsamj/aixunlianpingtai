@@ -387,7 +387,7 @@ onMounted(()=>void load());
 .review-actions>.el-button,.review-row-actions>.el-button{margin-inline-start:0}
 .review-bulk{padding:8px;background:var(--ui-bg);border-radius:var(--ui-radius-control)}
 .review-bulk .el-select{width:172px}
-.review-table-scroll{min-width:0;max-block-size:clamp(150px,calc(100dvh - 444px),540px);overflow:auto;overscroll-behavior:contain;border:1px solid var(--ui-border);border-radius:var(--ui-radius-control)}
+.review-table-scroll{min-width:0;max-block-size:clamp(126px,calc(100dvh - 472px),540px);overflow:auto;overscroll-behavior:contain;border:1px solid var(--ui-border);border-radius:var(--ui-radius-control)}
 .review-mapping{width:100%;min-width:665px;table-layout:fixed;border-collapse:collapse;font-size:13px}
 .review-mapping .select-col{width:36px}
 .review-mapping .counts-col{width:106px}
@@ -417,7 +417,20 @@ select{max-width:100%;height:34px;color:var(--ui-text);background:var(--ui-surfa
 .group-preview{max-height:125px}
 .review-samples i{position:absolute;border:2px solid var(--ui-danger);pointer-events:none}
 .review-plan{margin:0;padding-inline-start:1.3rem}
-@media(max-width:1000px){
+@media(min-width:760px) and (max-width:1000px){
+ .zip-label-confirm{gap:8px}
+ .review-workspace{grid-template-columns:minmax(0,1fr) 152px;gap:10px}
+ .review-evidence{padding:10px}
+ .review-summary>div{gap:6px;padding:6px 0}
+ .review-mapping{min-width:602px}
+ .review-mapping .counts-col{width:91px}
+ .review-mapping .purpose-col{width:90px}
+ .review-mapping .actions-col{width:113px}
+ .review-mapping :is(td,th){padding-inline:6px}
+ .review-row-actions{gap:6px}
+ :global(.zip-vue-review>.el-dialog__body){padding-block:10px}
+}
+@media(max-width:759px){
  .review-workspace{grid-template-columns:minmax(0,1fr)}
  .review-evidence{grid-column:1;grid-row:1;position:static}
  .review-editor{grid-row:2}
