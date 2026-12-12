@@ -5,6 +5,7 @@
 | 项目 | 当前证据 |
 |---|---|
 | 唯一开发分支 | `feature/external-algorithm-publishing` |
+| VUE-MIGRATION-21 | 开工远端 `6ce1d770a7286b2e8d45f87237c5b02794c51ab1`，PR 22 成功，Push 5 成功 1 失败，P1Z 通过。原 `bb0de0500cfb3df921c1eee7acac495c8328dd47` 已按原 SHA 正常快进推送。独立 Vue 与 Embedded 本轮离线构建 `34de795664712328a0ecd47e0669a198f3222de9`。精确交付 SHA 的托管结果独立核验，RC **IN_PROGRESS**。 |
 | VUE-MIGRATION-20 | 开工本地及远端为 `0006229913b6657edd533acd6d11fc20bf140a9d`。基线 PR 22/22，前端 Push 导航分片 2 为 149 通过、1 失败，P1Z 在该 SHA 成功。独立 Vue 与 Embedded 最新本地离线构建 `d01883a625f5174b2a826f2d4fb626062bcc064e`。交付工作流按包含本台账的精确 SHA 核验。RC **IN_PROGRESS**。 |
 | VUE-MIGRATION-19 | 开工本地与远端均为 `975decc280e2d3c60b2acaa80c32cfbc694397bb`。本轮最后一次独立 Vue 离线构建 `5d290cd1fcef2ceb91bae09901973ac87de796ff`。 |
 | 已验证代码点 | `bf8da0af0efaa211723cf79f9b2e2b9d117494e7` 的混合任务托管 Job 成功。`ce16acbfcd3a5433c544a0de234274201c765c5a` 增加正式 AI 审核跨页与原回执隔离 Chrome 证据。 |
@@ -974,7 +975,7 @@ RC 状态为 IN_PROGRESS。精确交付 SHA 的 Push、PR 与 P1Z 真执行均�
 | G14.1 跨页影响、批量修复原回执及合并类别 ID | 独立 Vue、Embedded，正式标签治理 | 已实现待验。沿用引用保护历史证据。 |
 | G15.1 首训公共及专属 PT、续用已有版本 | 独立 Vue，SEL 冻结和 TrainingPrepare | 公共链 CI 待验证；专属及继承同浏览器正式读回待验。首训纯负拒绝沿用既有 API 证据。 |
 | G16.1 历史 Train 和 SHA 别名永久拒绝进入 Test，原 class ID 顺序和 TransferPlan | 独立 Vue，训练选材及 TrainingPrepare | 已实现待验，需同浏览器链精确读回。 |
-| G17.1 高比例摘要 Payload 与持续读取 | 请求级投影，既有 GitHub 托管工作流 | 20C 已实现，待托管测量。历史 1506 任务结果仅限历史采样。 |
+| G17.1 高比例摘要 Payload 与持续读取 | 请求级投影，既有 GitHub 托管工作流 | 第 21 轮确认 `6ce1d770` 的隔离性能门禁 CI_PASS。1506 Durable 主任务、1 Legacy-only、1069 个绑定摘要的 Payload，双并发 30 热读，342.1／835.3／891.3ms。详见 21A。 |
 | G17.2 实际 attempt、日志和实时偏移 | 独立 Vue，训练读取投影 | 已实现待验。执行安全核心独立授权。 |
 | G18.1 真实训练曲线、best/final、版本血缘与样本诊断 | 独立 Vue，训练报告及产物 Owner | 已实现待验，缺隔离实际训练产物的完整浏览器读回。 |
 | G19.1 固定 Test、实际模型输出、多页诊断、零和缺失 | 独立 Vue，独立评测 | 已实现待验，确定性预测合同证据限于合同。 |
@@ -1025,3 +1026,26 @@ RC 状态为 IN_PROGRESS。精确交付 SHA 的 Push、PR 与 P1Z 真执行均�
 | `r20-verified\material-workflows-Vue-for-8093d-same-GT-against-a-stale-tab\vue-formal-annotation-cas.png` | 独立 Vue，标注冲突 | `bc62d3af61997591bdae3f8b61a4427385d64d13b3ea7bf96559f72c14a64f48` |
 | `r20-embedded-final\ai-review-api-roundtrip-Em-0a6c9-ted-candidates-to-formal-GT\ai-review-cross-page-formal-gt-embedded.png` | Embedded，1280×720，100%，分页整改后 | `387c49cb20c980928b3958ea82ec89af2fea16be7a37d9f8779f2edf7889b8cf` |
 | `r20-review-transfer\ai-review-api-roundtrip-Vu-9ff8d-ted-candidates-to-formal-GT\vue-review-formal-transfer.png` | 独立 Vue，1280×720，100%，正式转池回执；构建 `d01883a625f5174b2a826f2d4fb626062bcc064e`，后续仅扩充验证 | `dea0f859dfc750c03cc6faa5c813701d239eb8d34b39d1a0e6245b7fc571a957` |
+
+## VUE-MIGRATION-21 · 核心业务集中核验
+
+沿用原 42 个编号及关闭条件。新增关闭 **G17.1 隔离性能门禁**。累计 5 项本地正式核验和 1 项历史精确 SHA 的专题 CI 门禁通过，仍有 36 项未达相应关闭条件，其中 G05.2 已明确延期，RC.2 继续独立授权。G12.1 的三宿主本地验证与托管门禁独立。应用发布门槛仍为 IN_PROGRESS。
+
+| 原编号 | 本轮实证与剩余动作 |
+|---|---|
+| G04.1、G07.1 | `03faa9c8` 使用正式分页 `membership_scope`。隔离 API 定向通过，公共池会员与算法池范围分别验证；Windows 浏览器履行 sandbox fail-closed 后跳过 Linux 训练段。公共 PT 登记名、模型 SHA、五张 Train、一张独立 Test、一张 Train-only 和 PREPARE 原回执尚待 Linux 托管日志，禁止当成本地通过。G04.2、G15.1、G16.1 的专属、无版本、继承与历史 SHA 别名完整链仍待验。 |
+| G12.1 | 精确基线 `6ce1d770` 的分片 1 trace 中 `catalog-preview.js` 和 CSS 均 404，本地只提供独立 SPA 时复现同一挂载失败。全量离线双构建后，Legacy、独立 Vue、Embedded 3 个定向 Chrome 通过。Embedded 验证真实 catalog manifest 动态入口及三个资源 HTTP 200，保留 25 张跨页、两张正式 GT、未选 GT 原状、掉 ACK 只读原请求、一次写入及首图验证。新提交托管门禁仍待结果。 |
+| G12.5 | 原提交 `bb0de050` 已正常推送，独立 Vue 再验正式转池及同请求撤销。池成员实际变化，原 SHA 和正式 GT 不变。 |
+| G17.1 | [Algorithm SQL Store Job 150683443698](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48990426947/job/150683443698) 在 `6ce1d770` 成功。1506 Durable 加 1 Legacy-only，1069 摘要绑定，双并发 30 热读，冷 342.1ms，p50 835.3ms，p95 891.3ms，RSS 206426112→220811264 B，最大热响应 12388 B。32 次读取验证 34208 个摘要。这是隔离性能证据，样本、执行核心和生产 SLO 口径保持原合同。 |
+| G18.1、G19.1 | `70c1458e` 验证实际 CPU 一轮训练，读取真实 `results.csv` 及 `best.pt` 和 `last.pt`，训练曲线由现有报告读取层投影。使用正式评测推理器和评分器对独立留出测试夹具实跑，person mAP50 为 0.0，fire 无测试真值为 null，原图与 checkpoint SHA 不变。该实验走 TransferPlan 训练适配器及推理评分，缺正式 TRAINING 任务版本归档和独立 Test 冻结、完整正式浏览器报告及多页诊断。G17.2、G19.2、G20.1 本轮未完成。 |
+| G21.1、G21.2 | 现有部署 Worker 的真实 PT→ONNX 同图数值和检测比较通过，另验证 FP16 证据进入质量预检，`hardware_verified=false`。FP32 ONNX SHA `1a721ba15757f5e2aa41569beb0fbc6c93e9fd598523658fa639d694b9aca2ea`，FP16 ONNX SHA `186c07b8f9fd543b239f25bcebba6b08ccb2cbdf68ff2bbdf26a12709fa9bd15`。正式候选晋升、Artifact/Weight 原回执仍待验。BM1688 实件/板端、真实 OSS、真实新畅联发布保留现场边界。 |
+| G23.1、G24.1 | 隔离正式存储仍有活跃素材引用时拒绝删除，定向通过。安装过期 SHA 拒绝、同 ID 原回执、重复意图及跨 provider 查询隔离通过既有合同用例，受控用例替代模型和节点探针。正式归档恢复、双进程真实受理和真实 Agent 执行仍分别待验。 |
+| G10.2 | `87f959bf` 独立 Vue Chrome，49 张真实存储素材和 48 张正式队列页，保存第 48 张后到第二页，核对新图解码尺寸和 SHA、正式 GT 及另一 Tab 409。Embedded 与迟到读取仍待验。 |
+| G12.4 | `7d19bd57` 真 Worker 完成删除计划，确认 POST 正式写入后丢弃 ACK，刷新按原清洗任务查到 done，未产生第二次确认提交；核对未选素材、保留成员、原字节 SHA。部分失败组合仍待验。 |
+| G14.1 | 独立 Vue 标签定向用例实证改名保留原 class ID，重读同一删除回执。跨页合并影响和批量修复未关闭。 |
+| R21.1、R21.2 | 实看 Chrome 新图，覆盖四档 PC、1280 真 125%/150% 和两侧栏，含 Legacy、独立 Vue、Embedded。修复场景实测的重复标题和返回入口，并把缺失训练报告提示提升至首屏，保留有效报告指标及原操作。缺非空正式训练报告、独立评测、转换交付和角色矩阵的完整 PC 门禁。已有 C/OF/UX/V/E 索引与未测组合继续保留。 |
+| 其余原编号 | 前表各项缺口维持原状态，现场与任务执行核心仍独立授权。 |
+
+21A 基线证据：[Embedded 分片](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48990426939/job/150683532361)、[母模型分片](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48990426939/job/150683532336)、[P1Z](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48990426939/job/150687013698)。P1Z 仅对应基线 SHA。
+
+21E 审计包 `VUE-MIGRATION-21-PC-20261213.zip` 在共享工作区交付，含 21 张本轮 Chrome 截图、4 份真实 CPU/ONNX 证据文件及 manifest。包 SHA256 `3abc009b3d4f8bf8fe960b8a8f33b5b81616a78c00088f9845510d59c0a0a74b`。逐图区分实际构建、场景、尺寸、CSS 视口、真缩放和宿主。整改前对照和最新构建分目录保存。
