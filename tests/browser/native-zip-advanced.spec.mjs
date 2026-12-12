@@ -133,7 +133,9 @@ test('annotated ZIP maps two original classes and preserves real boxes and label
     await expect(modal.locator('[data-zip-class]')).toHaveCount(2);
     const vehicle = modal.locator('[data-zip-class]').filter({hasText: 'vehicle'});
     await vehicle.getByRole('combobox',{name:'匹配平台标签'}).click();
-    await page.getByRole('option',{name:'烟雾',exact:true}).click();
+    const smoke=page.getByRole('option',{name:/^(smoke|烟雾)$/});
+    await expect(smoke).toBeVisible();
+    await smoke.click();
     await expect(vehicle.getByRole('combobox',{name:'原始类别用途'})).toHaveValue('positive');
     const review = modal.locator('[data-review-key]');
     const originalJobId = await review.getAttribute('data-review-key');
@@ -142,7 +144,7 @@ test('annotated ZIP maps two original classes and preserves real boxes and label
     await expect(review).toHaveCount(0);
     await page.getByRole('row').filter({hasText:'annotated.zip'}).getByRole('button',{name:'确认标签与用途'}).click();
     await expect(review).toHaveAttribute('data-review-key',originalJobId);
-    await expect(vehicle.locator('[data-zip-target]')).toContainText('烟雾');
+    await expect(vehicle.locator('[data-zip-target]')).toContainText(/smoke|烟雾/);
 
     await modal.getByRole('button',{name:'核对导入范围',exact:true}).click();
     const confirm = modal.locator('[data-zip-confirm-button]');

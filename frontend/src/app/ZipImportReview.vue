@@ -179,8 +179,9 @@ onMounted(async()=>{
       </details>
       <div class="review-row review-row-heading" :class="{'review-row-legacy':!draft.modern}"><span>原始类别</span><span v-if="draft.modern">素材用途</span><span>目标标签／分类</span></div>
       <article v-for="row in rows" :key="row.classId" class="review-row" :class="{'review-row-legacy':!draft.modern}" data-zip-class :data-source-name="row.name">
-       <div><label><input v-model="selected" type="checkbox" :value="row.classId" aria-label="批量选择"></label>
-        <strong>{{row.name}}</strong><small>类别 {{row.classId}} · {{row.imageCount}} 张 · {{row.boxCount}} 框</small>
+       <div class="review-source">
+        <label><input v-model="selected" type="checkbox" :value="row.classId" aria-label="批量选择"><strong :title="row.name">{{row.name}}</strong></label>
+        <small>ID {{row.classId}} · {{row.imageCount}} 张 · {{row.boxCount}} 框</small>
         <el-button link @click="preview(row.classId,row.name)">查看原图与框</el-button>
        </div>
        <select v-if="draft.modern" aria-label="原始类别用途" :value="classPurpose(row.classId)" @change="edit(()=>runtime.setZipPurpose(id,row.classId,'class',value($event)))">
@@ -315,7 +316,7 @@ onMounted(async()=>{
 .review-evidence summary{cursor:pointer;font-weight:600;margin-bottom:8px}
 .review-evidence p{font-size:12px;color:var(--ui-text-secondary);margin:8px 0 0}
 .review-summary{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:0}
-.review-summary>div{background:var(--ui-bg);border:1px solid var(--ui-border);border-radius:var(--ui-radius-control);padding:8px}
+.review-summary>div{background:var(--ui-bg);border:1px solid var(--ui-border);border-radius:var(--ui-radius-control);padding:8px 5px}
 .review-summary dt{font-size:12px}.review-summary dd{margin:0;font-weight:650}
 .review-section{display:grid;gap:8px;min-width:0}.review-section h3{margin:0;font-size:15px}
 .review-actions .el-input{width:min(280px,100%)}
@@ -326,7 +327,11 @@ onMounted(async()=>{
 .review-actions>.el-button{margin-inline-start:0}
 .review-bulk{padding:8px 0}.review-bulk .el-select{width:200px}
 .review-row>div{display:grid;align-content:start;gap:5px;min-width:0}
-select{max-width:100%;min-height:32px;color:var(--ui-text);background:var(--ui-surface);border:1px solid var(--ui-border);border-radius:var(--ui-radius-control)}
+.review-source label{display:flex;align-items:baseline;gap:8px}.review-source input{margin:0}
+.review-source strong{overflow-wrap:anywhere}
+.review-source small,.review-source>.el-button{margin-inline-start:21px}
+.review-row :deep(.el-select__wrapper){min-height:34px}
+select{max-width:100%;min-height:34px;color:var(--ui-text);background:var(--ui-surface);border:1px solid var(--ui-border);border-radius:var(--ui-radius-control);padding-inline:8px}
 .review-samples{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px}
 .review-samples span{position:relative;display:inline-block;max-width:100%}
 .review-samples img,.group-preview{display:block;max-width:100%;max-height:150px;object-fit:contain}
