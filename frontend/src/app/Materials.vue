@@ -31,6 +31,7 @@ const filterKeys=['query','label','annotation_state','quality_status','storage_s
 const queryValue=(key:string)=>typeof route.query[key]==='string'?route.query[key] as string:'';
 const filters=Object.fromEntries(filterKeys.map(key=>[key,queryValue(key)])) as unknown as MaterialFilters;
 const page=Number(queryValue('page'));
+const returnScroll=Math.max(0,Math.min(Number(queryValue('return_scroll'))||0,1000000));
 let restoredExplicit:string[]|undefined;
 let explicitRevision:number|undefined;
 const scopeKey=selectionKey+':filtered';
@@ -126,12 +127,12 @@ const context:MaterialContext={
 };
 
 function openAnnotation(image?:string){
-  void router.push({name:'formal-annotation',params:{projectId},query:{...routeQuery(current),image}});
+  void router.push({name:'formal-annotation',params:{projectId},query:{...routeQuery(current),image,return_scroll:String(window.scrollY)}});
 }
 function annotateSelection(){
   if(storageFailed.value||current.filteredAll||!current.selectedItems.length)return;
   void router.push({name:'formal-annotation',params:{projectId},query:{
-    ...routeQuery(current),image:current.selectedItems[0],selected:'1',
+    ...routeQuery(current),image:current.selectedItems[0],selected:'1',return_scroll:String(window.scrollY),
   }});
 }
 async function locationFor(action:string,page:string){
@@ -219,7 +220,7 @@ const secondaryActions=[
 </script>
 
 <template>
-  <MaterialLibrary ref="library" :context="context" :compact="compact" standalone delete-enabled>
+  <MaterialLibrary ref="library" :context="context" :compact="compact" :restore-scroll="returnScroll" standalone delete-enabled>
     <template #actions="{refresh,loading}">
       <nav class="material-actions" aria-label="素材操作">
         <div class="material-action-group" role="group" aria-label="导入与标注">
@@ -230,6 +231,7 @@ const secondaryActions=[
           <el-dropdown-item @click="context.openUploadTasks?.()">上传任务</el-dropdown-item>
           <el-dropdown-item :disabled="loading" @click="refresh()">刷新素材</el-dropdown-item>
           <el-dropdown-item @click="openDatasets">数据集目录</el-dropdown-item>
+          <el-dropdown-item @click="locationFor('material-manage','数据集')">批量治理</el-dropdown-item>
           <el-dropdown-item @click="router.push({name:'public-negative-pool',params:{projectId}})">项目公共负样本池</el-dropdown-item>
           <el-dropdown-item v-for="[label,action,page] in secondaryActions" :key="label" @click="locationFor(action,page)">{{label}}</el-dropdown-item>
           <el-dropdown-item><a tabindex="-1" :href="original('material-manage')">素材治理工作台</a></el-dropdown-item>

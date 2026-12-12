@@ -44,7 +44,7 @@ const originals=computed(()=>{
 });
 function returnQuery(){
   const query:Record<string,string>={};
-  for(const key of [...Object.keys(filters),'page','layout','detail']){
+  for(const key of [...Object.keys(filters),'page','layout','detail','return_scroll']){
     const value=route.query[key];if(typeof value==='string'&&value)query[key]=value;
   }
   return query;

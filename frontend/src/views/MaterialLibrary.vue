@@ -12,7 +12,8 @@ import MaterialPreview from '../components/MaterialPreview.vue';
 import MaterialRename from '../components/MaterialRename.vue';
 import OverflowActionMenu from '../components/OverflowActionMenu.vue';
 import WorkspaceStatus, {type StatusTone} from '../components/WorkspaceStatus.vue';
-const props=defineProps<{context:MaterialContext;standalone?:boolean;deleteEnabled?:boolean;compact?:boolean}>(),api=materialsApi(props.context),reads=useReadScope(props.context),saved=props.context.memory.materials;
+const props=defineProps<{context:MaterialContext;standalone?:boolean;deleteEnabled?:boolean;compact?:boolean;restoreScroll?:number}>(),api=materialsApi(props.context),reads=useReadScope(props.context),saved=props.context.memory.materials;
+let scrollToRestore=props.restoreScroll||0;
 const deletion=useMaterialDelete({
  enabled:()=>!!props.standalone&&!!props.deleteEnabled,
  projectId:()=>props.context.projectId,
@@ -128,6 +129,11 @@ function load(clamp=false,refreshCounts=false,verifyDeleteSurvivors=false){
   page.value=value;loadedContext.value=key;statsStale.value=false;
   if(number.value!==value.page){number.value=value.page;loadedContext.value=contextKey()}
   remember()
+  if(scrollToRestore){
+   const top=scrollToRestore;
+   scrollToRestore=0;
+   void nextTick(()=>window.requestAnimationFrame(()=>window.scrollTo({top,behavior:'instant'})));
+  }
  });
 }
 function resetFilters(){Object.assign(filters,{query:'',label:'',annotation_state:'',quality_status:'',storage_source_id:'',source_batch_id:'',created_from:'',created_to:'',dataset_id:''});search();}
@@ -199,7 +205,7 @@ defineExpose({async refresh(){await load(true,true);if(detailId.value)open(detai
 </script>
 <template><section class="catalog-preview material-library" :class="{'material-library-standalone':standalone}" :aria-label="standalone?'素材库':'素材库只读浏览'"><PageHeader v-if="!standalone" title="素材库" eyebrow="数据管理 / 素材" description="浏览原素材库与正式标注；上传、标注和管理沿用原工作台。" badge="只读" @back="legacy('manage')"/>
 <slot name="actions" :refresh="() => load(false,true)" :loading="reads.busy.materials"/><el-alert v-if="deletePending" type="warning" :closable="false" title="存在未完成的素材删除任务；请先核验原任务，不能新建删除计划。"><el-button size="small" @click="deletion.openTask()">查看删除任务</el-button></el-alert><div v-if="!$slots.actions" class="preview-actions library-actions"><el-button v-if="context.openNativeUpload" type="primary" @click="context.openNativeUpload()">上传图片</el-button><el-button v-if="context.openNativeZip" @click="context.openNativeZip()">ZIP 数据集导入</el-button><el-button v-if="context.openUploadTasks" @click="context.openUploadTasks()">上传任务</el-button><el-button v-if="context.openImports" @click="remember();context.openImports()">上传与治理</el-button><el-button v-if="context.legacyMaterials" @click="legacy('upload')">上传素材</el-button><el-button v-if="context.openNegativePool" @click="remember();context.openNegativePool()">负样本池</el-button><el-button :disabled="reads.busy.materials" @click="load(false,true)">刷新素材</el-button></div>
-<form class="filters" @submit.prevent="search"><el-input ref="filterSearch" v-model="filters.query" aria-label="素材名称" placeholder="搜索图片名称" :prefix-icon="Search" clearable/><el-select v-model="filters.annotation_state" aria-label="标注状态"><el-option label="全部标注状态" value=""/><el-option v-for="(label,value) in status" :key="value" :label="label" :value="value"/></el-select><el-button class="workspace-action-secondary" native-type="submit">查询素材</el-button><el-button class="workspace-action-ghost" native-type="button" @click="resetFilters">重置筛选</el-button><details><summary><Filter class="material-filter-icon" aria-hidden="true"/>更多筛选条件</summary><div class="extra-filters"><label>标签编码<el-input v-model="filters.label" placeholder="任一标签编码"/></label><label>来源 ID<el-input v-model="filters.storage_source_id"/></label><label>导入批次<el-input v-model="filters.source_batch_id"/></label><label>质量状态<el-select v-model="filters.quality_status"><el-option label="全部" value=""/><el-option label="未检查" value="pending_decision"/><el-option label="已处理" value="processed"/><el-option label="有问题" value="issue"/></el-select></label><label>起始日期<el-date-picker v-model="filters.created_from" type="date" value-format="YYYY-MM-DD" value-on-clear="" placeholder="选择起始日期" aria-label="起始日期"/></label><label>截止日期<el-date-picker v-model="filters.created_to" type="date" value-format="YYYY-MM-DD" value-on-clear="" placeholder="选择截止日期" aria-label="截止日期"/></label></div></details></form>
+<form class="filters" @submit.prevent="search"><el-input ref="filterSearch" v-model="filters.query" aria-label="素材名称" placeholder="搜索图片名称" :prefix-icon="Search" clearable/><el-select v-model="filters.annotation_state" aria-label="标注状态"><el-option label="全部标注状态" value=""/><el-option v-for="(label,value) in status" :key="value" :label="label" :value="value"/></el-select><el-input v-if="standalone&&!compact" class="primary-label-filter" v-model="filters.label" aria-label="标签" placeholder="标签编码" clearable/><el-button class="workspace-action-secondary" native-type="submit">查询素材</el-button><el-button class="workspace-action-ghost" native-type="button" @click="resetFilters">重置筛选</el-button><details><summary><Filter class="material-filter-icon" aria-hidden="true"/>更多筛选条件</summary><div class="extra-filters"><label v-if="!standalone||compact">标签编码<el-input v-model="filters.label" placeholder="任一标签编码"/></label><label>来源 ID<el-input v-model="filters.storage_source_id"/></label><label>导入批次<el-input v-model="filters.source_batch_id"/></label><label>质量状态<el-select v-model="filters.quality_status"><el-option label="全部" value=""/><el-option label="未检查" value="pending_decision"/><el-option label="已处理" value="processed"/><el-option label="有问题" value="issue"/></el-select></label><label>起始日期<el-date-picker v-model="filters.created_from" type="date" value-format="YYYY-MM-DD" value-on-clear="" placeholder="选择起始日期" aria-label="起始日期"/></label><label>截止日期<el-date-picker v-model="filters.created_to" type="date" value-format="YYYY-MM-DD" value-on-clear="" placeholder="选择截止日期" aria-label="截止日期"/></label></div></details></form>
 <div v-if="appliedBadges.length" class="applied-filters" role="group" aria-label="已应用筛选">
  <span>已应用筛选</span>
  <el-button v-for="{key,name,label} in appliedBadges" :key="key" class="workspace-action-ghost filter-chip" size="small"
@@ -216,17 +222,19 @@ defineExpose({async refresh(){await load(true,true);if(detailId.value)open(detai
        <div class="layout-controls" role="group" aria-label="素材展示方式"><el-button :icon="Grid" :aria-pressed="layout==='grid'" @click="layout='grid';remember()">网格</el-button><el-button :icon="List" :aria-pressed="layout==='list'" @click="layout='list';remember()">列表</el-button></div><el-checkbox v-model="showBoxes">标注框</el-checkbox>
      </div>
      <slot v-if="filteredAll||selected.length" name="selection-actions" :explicit="!filteredAll&&selected.length>0"/>
+     <el-button v-if="standalone&&!compact&&page?.items.length" class="workspace-action-secondary" @click="choosePage" :disabled="reads.busy.materials">选择本页</el-button>
+     <el-button v-if="standalone&&!compact&&deleteEnabled&&(filteredAll?(page&&page.total>excluded.length):selected.length)" type="danger" plain :disabled="deletion.state.busy" @click="startDelete">删除所选 {{ filteredAll ? Math.max(0,(page?.total||0)-excluded.length) : selected.length }} 张</el-button>
      <details v-if="page?.items.length||filteredAll||selected.length" class="material-batch-actions" :class="{compact:compact||standalone}" :open="standalone?undefined:!compact">
       <summary>批量选择与操作</summary>
       <div class="batch-strip">
        <div class="preview-actions" role="group" aria-label="批量选择">
-        <el-button class="workspace-action-secondary" @click="choosePage" :disabled="!page?.items.length||reads.busy.materials">选择本页</el-button>
+        <el-button v-if="!standalone||compact" class="workspace-action-secondary" @click="choosePage" :disabled="!page?.items.length||reads.busy.materials">选择本页</el-button>
         <el-button class="workspace-action-tertiary" @click="invertPage" :disabled="!page?.items.length||reads.busy.materials">反选本页</el-button>
         <el-button v-if="filteredAll||selected.length" class="workspace-action-tertiary" @click="excludePageSelected" :disabled="!page?.items.length||reads.busy.materials">排除本页已选</el-button>
         <el-button v-if="standalone" class="workspace-action-tertiary" @click="selectFiltered" :loading="reads.busy.selection" :disabled="!page?.total||reads.busy.materials">全选筛选结果</el-button>
         <el-button v-if="filteredAll||selected.length" class="workspace-action-ghost" @click="clearSelection">清除选择</el-button>
        </div>
-       <div v-if="standalone&&deleteEnabled&&(filteredAll?(page&&page.total>excluded.length):selected.length)" class="batch-danger" role="group" aria-label="危险操作"><el-button v-if="standalone&&deleteEnabled&&(filteredAll?(page&&page.total>excluded.length):selected.length)" type="danger" plain :disabled="deletion.state.busy" @click="startDelete">删除所选 {{ filteredAll ? Math.max(0,(page?.total||0)-excluded.length) : selected.length }} 张</el-button></div>
+       <div v-if="standalone&&compact&&deleteEnabled&&(filteredAll?(page&&page.total>excluded.length):selected.length)" class="batch-danger" role="group" aria-label="危险操作"><el-button type="danger" plain :disabled="deletion.state.busy" @click="startDelete">删除所选 {{ filteredAll ? Math.max(0,(page?.total||0)-excluded.length) : selected.length }} 张</el-button></div>
       </div>
      </details>
    </div>
@@ -361,7 +369,8 @@ defineExpose({async refresh(){await load(true,true);if(detailId.value)open(detai
 .filters { display:flex; flex-wrap:wrap; gap:var(--ui-space-2); margin:var(--ui-space-4) 0; align-items:center; }
 .filters :deep(.el-button + .el-button) { margin:0; }
 .filters > .el-input { flex: 1; min-width: min(180px, 100%); }
-.filters > .el-select { width: 190px; }
+.filters > .el-select { width: min(190px, 24%); min-width: 108px; }
+.filters > .primary-label-filter { flex: 0 1 120px; min-width: 105px; }
 .filters details { border:1px solid var(--ui-border,#e2e8f0); border-radius:6px; padding:7px 10px; background:var(--workspace-surface,#fff); font-size:13px; }
 .filters details[open] { flex-basis:100%; }
 .extra-filters { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; padding-top: 16px; }
