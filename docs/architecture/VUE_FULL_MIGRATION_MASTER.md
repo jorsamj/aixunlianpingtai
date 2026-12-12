@@ -5,12 +5,12 @@
 | 项目 | 当前证据 |
 |---|---|
 | 唯一开发分支 | `feature/external-algorithm-publishing` |
-| VUE-MIGRATION-14 | 开工基线 `6a034edf9c1cafa9885a6b1b0152dace1e3720ce`，本轮最新应用构建 `0be4f82959f5936fdc585501f3f66728a5612980`。 |
+| VUE-MIGRATION-15 | 开工基线 `0147a29db1b9bac4c4937c7e88806b74df7139d4`，全构建 `3982b5e1739ee506ecdadd6db75ca98352a5946e`，末次应用构建 `39e3df8ec9163ad65c13f55c75bb2bbc761900a4`。 |
 | 稳定基线 | VERSION `42.24.592`，PR #18 Draft。 |
-| 已实施批次 / 在研 | 14A 回归修复、14B–E 核心 PC 整改、14F 增量与定向验收已实施。全量 PARTIAL。 |
-| CI 证据 | 14 开工 SHA 的前端 Chrome 四项失败，P1Z 跳过。四项在本地修复后通过。以本轮交付提交对应的 GitHub Push、PR 和 P1Z 为准。 |
-| 业务与视觉阻断 | ZIP start 合同仅有 class/group/folder/selected_paths，缺单图用途和签名预检。安装 API 缺可按客户端操作 ID 查回执的协议。真实 Agent、Worker 与硬件 FIELD_PENDING。 |
-| 待收口 | ZIP 逐图用途与签名预检、分类和母模型安装原请求查证、母模型扫描及训练草稿往返。G01–G24 完整业务与 PC 验收矩阵仍需补齐。 |
+| 已实施批次 / 在研 | 15A 前端回归、15B 三类正式合同、15C 五个工作台、15D 人工 GT/清洗、15E 母模型和选材回归、15F 逐域增量。全量 PARTIAL。 |
+| CI 证据 | 开工 SHA 的上传导航一项和训练选材两项失败已定向复验，P1Z 当时跳过。完整回归以本轮推送对应的 GitHub Push、PR 和 P1Z 为准。 |
+| 业务与视觉阻断 | 真实 Agent 安装、外部推理及转换/交付硬件 FIELD_PENDING。ZIP 浏览器刷新后未提交的逐图草稿仍需补；入队后发生修订漂移时素材提交拒绝，原任务恢复至可重新签发待补。 |
+| 待收口 | G01–G24 逐动作完整权限矩阵、原生/Embedded/Legacy 配对及 ZIP 以外的 125%/150% 浏览器缩放。各域剩余动作见下表。 |
 | 已确认延期 | MLIR 单独续转。母模型评测正式 GT 写入、人工复核、生成指标报告和重试保持现行关闭，历史指标报告保留只读入口 |
 | 待裁决 | 正式默认入口切换、生产发布与现场验证单独授权 |
 
@@ -183,27 +183,27 @@ SPA 路由基于 `frontend/src/app/main.ts`，表内省略 `/app/#/projects/:pro
 | G01 · R20 H/S | 登录、项目、主导航 | 工作区壳与项目路由 | `/api/auth/session`、`/api/projects`、会话 Owner | 非 JSON 响应、账号切换、撤权及错误恢复 |
 | G02 · R10 SA / R17 | 总览、质量中心 | `/overview`、`/quality` | v53 快照、任务摘要、素材质量 | 智能审计及指标钻取 |
 | G03 · R10 LC | 算法库 | `/algorithms` | v12 Algorithm Catalog | 各版本治理与正式回执 |
-| G04 · R13 M/D/E、R16 | 训练环境、母模型管理 | `/nodes/environments` 同路由四个页签 | `/api/v63/base-models/assets`、`/public-eligibility`、原扫描/登记/安装 Owner | 11C 详情四页签、上传确认、绑定摘要的安装确认已接通。扫描专页、安装结果跨页恢复及现场 Agent 待验 |
+| G04 · R13 M/D/E、R16 | 训练环境、母模型管理 | `/nodes/environments` 同路由四个页签 | `/api/v63/base-models/assets`、`/public-eligibility`、原扫描/登记/安装 Owner | 15B 隔离 API 验原安装受理，跨 provider 拒绝，浏览器夹具验跨刷新查证。隔离扫描以临时目录验正式 Owner。扫描登记完整 Chrome 及现场 Agent 待验。 |
 | G05 · R16 E、R19 | 母模型评测 | `/quality/mother-model-evaluations?batch=…` | v62 母模型评测、冻结图片、评测任务与结果 Owner | PARTIAL，原生创建、历史、同图分页对照与结果读取已接通。真实浏览器与评测 Worker 联动待验 |
-| G06 · R12、R17 | 素材库 | `/materials` | v61 素材列表与治理预检、现有 SEL | 11D 桌面四列、手机两列、页外素材可查与移除。上传原 5 ID 和删除后保留 2 ID 已隔离验证。大规模冻结消费及全状态视觉待核。 |
-| G07 · R14 N、R15 N | 公共负样本池 | `/materials/negative-pool` 预检与影响确认 | v61 `members/preflight`、`members` 与 `operations/{operation_id}`、AnnotationRepository | 原标注版本、影响范围及原回执恢复已定向核验。多分类、加入时间、正式端到端写后读回和真实样本 UI 待验 07A 隔离公共池与素材库选择域，分类失败可重试。 |
-| G08 · R10 Z | 上传、ZIP 导入 | `/materials/upload`、`/materials/zip`、`/materials/tasks` | Uppy、v55 原上传回执、ZipImportRuntime | 原 request ID 核验通过真实隔离后端验证，错误回执不会解锁。12B 保留 Vue 原生确认，桌面并列解析摘要及工作区，默认预览首个有框类别。小 ZIP 真实隔离复验。单图用途、正式预检及全状态回退待补。 |
-| G09 · R11 VD | 视频切帧 | `/video-tasks` | v33 切帧/暂存任务 | 三种模式、暂存归集及恢复 视频上传接受/未登记两种替身回执回归通过。 |
-| G10 · R12、R17 | 素材库人工标注 | `/materials/annotate` | AnnotationRepository、Annotorious | 已核验数据集队列与下一张不扩大范围。快捷键、图层、草稿与正式 GT 的完整专项仍待做 07C 窄屏改为可展开素材队列，真实隔离只读画布已检查。 |
+| G06 · R12、R17 | 素材库 | `/materials` | v61 素材列表与治理预检、现有 SEL | 15A 真隔离浏览器验五张上传身份、返回原范围和原删除预检。部分删除精确余二。数据集归属沿用 14F 证据。大规模冻结消费及全状态视觉待核。 |
+| G07 · R14 N、R15 N | 公共负样本池 | `/materials/negative-pool` 预检与影响确认 | v61 `members/preflight`、`members`、`operations/{operation_id}`、分类事务及 AnnotationRepository | 15A/B 真实写后读回算法成员、原分类请求及 100/300 分类。停用后保留多分类关联。大型图库权限变体、全宿主配对待验。 |
+| G08 · R10 Z | 上传、ZIP 导入 | `/materials/upload`、`/materials/zip`、`/materials/tasks` | Uppy、v55 原上传回执、v19 签名影响及素材入库 Owner | 15B 实测逐图用途、改范围或修订需重签、正式素材和负样本精确读回。尚需补未提交草稿跨刷新及入队后冲突的重新核验入口。 |
+| G09 · R11 VD | 视频切帧 | `/video-tasks` | v33 切帧/暂存任务 | 15D 用隔离本地 Worker 与生成的小型 AVI 真实切帧。Legacy/原生预览、勾选四张、排除一张、确认及原回执通过。三种取样全部异常态与权限待验。 |
+| G10 · R12、R17 | 素材库人工标注 | `/materials/annotate` | AnnotationRepository、Annotorious | 15D 实读人员与头盔两框、边缘、撤销、重做及 Ctrl+S，并重新打开。既有数据集队列权限沿用。批量队列、跨 Tab 冲突和角色组合仍待验。 |
 | G11 · R10 A | 自动标注创建 | `/ai/create` | AI 预标注与冻结素材选择 | 参考图、模型 Prompt、回执 本轮未追加正式 AI 创建写入验收。 |
-| G12 · R10 CL、R19 | AI 任务、审核、清洗 | `/ai/tasks`、`/ai/tasks/:taskId/review`、`/ai/cleaning` | CandidateStore、v60 审核、正式 GT | 歧义转移、真实批量核验 07C 确认弹层保护审核快捷键，正式 GT 写后读回仍待验。 |
-| G13 · R11 AM、R20 F | AI 辅助配置 | `/ai-configuration` | v35、SecretStore、Prompt | 未知保存、坐标诊断与账号隔离 |
+| G12 · R10 CL、R19 | AI 任务、审核、清洗 | `/ai/tasks`、`/ai/tasks/:taskId/review`、`/ai/cleaning` | CandidateStore、v60 审核、正式 GT | 15D 隔离候选 CAS、选中正式 GT 和本地围栏清洗 Worker 定向通过。浏览器清洗排除与原计划为 HTTP 夹具。角色、候选多页和真实外部推理待验。 |
+| G13 · R11 AM、R20 F | AI 辅助配置 | `/ai-configuration` | v35、SecretStore、Prompt | 15F 隔离 Chrome 保存、刷新、编辑读回、凭据不可见、删除保护及停用。真实模型连接、坐标诊断、模板业务和角色组合待验。 |
 | G14 · R11 LG | 标签管理 | `/labels` | 标签目录、引用审计与 GT 修复 | 批量影响范围及修复回执 |
-| G15 · R12–R16、R19 | 训练创建 | `/training/create`、`/training-presets` | TrainReq、SEL、TransferPlan、训练预设 | 继承基座布局、单一选择与预览竞态已局部验证。高级类别、正式初始化与待确认回执继续核对 |
-| G16 · R14 H、R16 H | 迭代训练、历史 Train | `/training/create` 及算法版本入口 | 正式版本、Train Snapshot、PREPARE | 快照精确成员与来源隔离 |
+| G15 · R12–R16、R19 | 训练创建 | `/training/create`、`/training-presets` | TrainReq、SEL、TransferPlan、训练预设 | 15A 选材页外总数与完整工作台深链通过。15E 无历史时拒绝恢复非法基座的草稿通过夹具。有效草稿整链、正式初始化与角色组合待验。 |
+| G16 · R14 H、R16 H | 迭代训练、历史 Train | `/training/create` 及算法版本入口 | 正式版本、Train Snapshot、PREPARE | 15E 夹具验精确历史 Train 重新核对、冻结引用提交与外部历史只读基座。真实 Chrome 到 PREPARE 和历史权限待验。 |
 | G17 · R12、R17 | 训练任务 | `/training/tasks` 详情及报告深链 | TaskRepository、状态与任务摘要、`/api/v62/projects/{project_id}/tasks/{task_id}/model-initialization` | 初始化回执已接入，区分计划与已核验执行；有界历史、ETA、暂停恢复继续核对 |
-| G18 · R12、R17 | 训练与版本报告 | `/training/reports/:jobId`、版本 `/report` | 报告、Artifact、评测读模型 | Val/Test 与 best/final 分离、缺失状态 |
-| G19 · R9、R17 | 算法评测、场景实测 | `/scenario-validation`、报告内评测 | 部署场景实测、独立评测 Owner | 正式冻结 Test、比较及跨页浏览 |
-| G20 · R15 H、R16 H | 在线反馈、难样本 | 场景实测和训练入口关联，动作待核 | v64 困难样本、在线反馈 Owner | 来源版本、部分采纳及独立 Test 隔离 |
-| G21 · R16 H、R20 C | 转换创建、历史、验证与交付 | `/conversions/new`、`/conversions/:jobId`、版本转换/交付 | v39、MODEL_CONVERSION、Manifest、Artifact | PARTIAL。ONNX 续转、BModel 续验、候选图片诊断及同请求恢复已接入，结构化检测、交付回执和硬件证据待补 |
-| G22 · R9、R20 P | 畅联云数据、平台对接、迁移 | `/changlian-data`、`/external-publish`、`/platform-integration`、`/migration-center` | v63/v64 对接、发布、迁移 | 原提交回执、对账及字典映射 |
-| G23 · R9、R20 F | 存储管理 | `/storage` | v61 Storage Sources | 扫描/导入、未知凭据写入与安全删除 |
-| G24 · R9、R17 | 算力与节点、转换环境 | `/nodes`、`/nodes/environments`、`/conversion-environment` | v63 Service Nodes、v39 环境及厂商芯片字典 | 安装、心跳、离线及未知状态 |
+| G18 · R12、R17 | 训练与版本报告 | `/training/reports/:jobId`、版本 `/report` | 报告、Artifact、评测读模型 | 15C 主报告与独立评测、Val/Test 深链通过夹具。真实完成/缺失报告与 best/final 对照仍需配对取证。 |
+| G19 · R9、R17 | 算法评测、场景实测 | `/scenario-validation`、报告内评测 | 部署场景实测、独立评测 Owner | 15C 冻结 Test 身份、已有版本选择和打开评测回归夹具通过。真实执行、离线历史恢复及全权限待验。 |
+| G20 · R15 H、R16 H | 在线反馈、难样本 | 场景实测和训练入口关联 | v64 困难样本、在线反馈 Owner | 服务端隔离测试通过原候选、采纳及进入冻结训练溯源。真实 Chrome 来源版本、部分采纳及独立 Test 的组合待验。 |
+| G21 · R16 H、R20 C | 转换创建、历史、验证与交付 | `/conversions/new`、`/conversions/:jobId`、版本转换/交付 | v39、MODEL_CONVERSION、Manifest、Artifact | 15C 历史抽屉、验证、分发及证据按需呈现。HTTP 夹具复验旧链接、原案恢复和 SHA。实际质量准入、交付回执和硬件保持待现场。 |
+| G22 · R9、R20 P | 畅联云数据、平台对接、迁移 | `/changlian-data`、`/external-publish`、`/platform-integration`、`/migration-center` | v63/v64 对接、发布、迁移 | 15C 四分区与旧深链、配置保存及回滚夹具通过。正式对账字典、多租户权限及远端写查证待验。 |
+| G23 · R9、R20 F | 存储管理 | `/storage` | v61 Storage Sources | 15C 保留扫描、导入质量与索引确认，HTTP 夹具验证原请求。正式未知凭据、引用变动与物理回收保持待验。 |
+| G24 · R9、R17 | 算力与节点、转换环境 | `/nodes`、`/nodes/environments`、`/conversion-environment` | v63 Service Nodes、v39 环境及厂商芯片字典 | 15B 安装受理可按原操作查证。Agent 心跳、离线安装恢复与真实硬件未实测。 |
 
 ## R21 整改与验收记录
 
@@ -744,3 +744,6 @@ PC 证据包 `R19-migration14-PC-3c054b07.zip` 含 139 张图，SHA256 `83ACF7D5
 - **15B · G08 · LOCALLY_VERIFIED**。原 v19 Owner 提供逐图正负、待处理与排除，有界扫描列表沿用原任务。Vue 现代分片任务要求正式影响预检。签名绑定账号/provider、项目、任务、源 ZIP 与扫描摘要、映射与逐图意图、标签身份、分类/素材修订，有效期十分钟。入队与最终素材事务两处核验。保留旧任务合同，预检已启用的任务不能退回无签名确认。负样本关联仍由原分类 Owner 独立提交、报告和恢复。真实 Chrome 覆盖三图混合、缺失 TXT 逐图入池、空 TXT、无签名/改意图/修订变化拒绝、排除预检、重签与原任务重放，读回三张正式素材和精确负样本 ID/分类；人工标注与原标签写入渠道保持。
 - **15B/15E · G04/G24 · LOCALLY_VERIFIED**。现有母模型安装受理支持账号/provider、原操作 ID、资产、节点和 SHA256 绑定，保存同一不可变安装请求。等价在途任务复用形成自己的查证回执，同一操作改意图拒绝。隔离 API 证明原任务只有一条、相同提交与原 GET 返回同一身份、跨 provider 查证拒绝、摘要过期在查节点前拒绝。HTTP 夹具复核 429、跨刷新只读恢复；未核验到受理记录时保持待核。旧无 ID 调用兼容。Agent 分发、传输及现场安装资格为 FIELD_PENDING。
 - **15D · G10/G12 · LOCALLY_VERIFIED**。用可辨识照片在实际隔离 Chrome 绘制人员与头盔两个框，其中一个贴近边缘，撤销、重做、快捷保存后从正式 API 读回两类并重新打开。清洗仅重排范围、规则及确认动作，保留单独删除确认。隔离后端的正式 AI 指定范围写入、实际清洗 Worker 与浏览器跨页排除/原删除计划定向通过。真实外部模型和完整异步业务矩阵待验。
+- **15D/15E · G09/G15/G16 · LOCALLY_VERIFIED**。在干净应用构建 `3982b5e1` 上复验 ZIP、100/300 类和 Legacy/原生视频三条隔离 Chrome。实际本地 Worker 从小型生成视频切出五帧，原生按范围排除一帧、正式写后读回。训练与母模型四条夹具验证原 provider、账号会话、历史 Train 精确冻结提交、无历史拒绝非法草稿和外部继承基座只读。母模型隔离扫描使用临时目录。
+- **15F · G13/G20 · LOCALLY_VERIFIED**。`3982b5e1`、`39e3df8e`。AI 辅助配置折叠安全说明，保留诊断、编辑、停用与删除。查看 1280×720 截图后收紧行内动作并以自然语言显示协议，再用 Chrome 复拍确认。真实隔离配置保存、刷新及重新编辑，读回隐藏凭据。服务端拒绝删除有冻结引用风险的配置，停用后原配置精确读回。G20 在隔离服务验证原候选及冻结训练溯源，浏览器端的版本切换、部分采纳和独立 Test 组合仍待验证。
+- **PC 截图证据**。`R19-migration15-PC-39e3df8e.zip` 含 63 张图，SHA256 `E581FD4555A1B106C1F8D0CE1FEF53ADC94BE9170A9E349914879EC9FFA9ECBF`。逐图校验 SHA256 和 ZIP CRC，清单区分隔离真实 API、生成视频、本地照片和 HTTP 夹具，分别标注关联变更、可确定的干净检出、图片尺寸及真缩放。ZIP 覆盖四个 PC 视口及映射真缩放；以 1280×720 检查确认、分类末页、视频、AI 配置、转换和人工标注等关键状态。母模型、报告/对接/存储的真实权限与历史、其它页面高缩放同条件配对仍为 PARTIAL。
