@@ -69,7 +69,7 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
    expect(data.algorithm_asset_id).toBe('a');
    if(data.negative_pool_scope)poolScopes.push(String(data.negative_pool_scope));
    const items=['background',...(union?['other-background']:[])].map(id=>({id,filename:id+'.jpg',annotation_state:'confirmed_empty',sample_role:'confirmed_negative'}));
-   return route.fulfill({json:{...revision,items,page:1,page_size:40,has_next:false,total:items.length}});
+   return route.fulfill({json:{...revision,items,page:1,page_size:40,has_next:union,total:union?42:items.length}});
   }
   if(path.endsWith('/negative-preview'))return route.fulfill({json:{counts:{positive:0,confirmed_negative:1,pending_review:0},pending_count:0,proof_digest:'proof'}});
   if(derived&&path.endsWith('/page')){
@@ -405,9 +405,12 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
  if(variant==='negative-first')await selectBackground();
  await page.getByRole('button',{name:/选择训练素材/}).click();
  if(variant==='ordinary'){
+  await picker.getByText('范围详情',{exact:true}).click();
   const full=picker.getByRole('link',{name:'完整训练选材工作台'});
+  await expect(full).toBeVisible();
   const target=new URL((await full.getAttribute('href'))!,page.url());
   expect(Object.fromEntries(target.searchParams)).toMatchObject({project_id:'p',algorithm_id:'a',action:'train'});
+  await picker.getByText('范围详情',{exact:true}).click();
   if(process.env.MC_UI3B_EVIDENCE){
    const status=picker.getByRole('combobox',{name:'标注状态'});
    for(const [width,height] of [[1280,720],[1440,900],[1920,1080]]){
@@ -441,7 +444,8 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
     // Negative materials are Train-only and the entrance must offer both pools.
     await expect(picker.getByText('仅供 Train',{exact:true})).toBeVisible();
     // The server total is shown as-is; the page never derives it from page length.
-    await expect(picker).toContainText('共 2 条');
+    await expect(picker.getByText('匹配 42 张',{exact:true})).toBeVisible();
+    await expect(picker.getByRole('button',{name:'下一页',exact:true})).toBeEnabled();
     const sourceSelect=()=>picker.locator('.el-select__wrapper').filter({has:page.getByRole('combobox',{name:'素材来源'})});
     const chooseSource=async(label:string)=>{const option=page.getByRole('option',{name:label,exact:true});await option.scrollIntoViewIfNeeded();await option.click();};
     await sourceSelect().click();

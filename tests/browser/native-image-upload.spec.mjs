@@ -66,8 +66,11 @@ test('native Vue uploads five images through the original request_id runtime and
     MC_ALLOW_MULTIPLE_PROJECTS_FOR_TESTS: '1', YOLO_CONFIG_DIR: join(data, 'ultralytics')};
   const {origin, child} = await startIsolated(env);
   const external = [];
+  const uploadPosts = [], poolPosts = [];
   page.on('request', req => {
     const url = new URL(req.url());
+    if (req.method() === 'POST' && /^\/api\/projects\/[^/]+\/images$/.test(url.pathname)) uploadPosts.push(req);
+    if (req.method() === 'POST' && url.pathname.endsWith('/negative-pool/members')) poolPosts.push(req);
     if (!['http:', 'https:'].includes(url.protocol)) return;
     if (url.hostname !== '127.0.0.1' && url.hostname !== 'localhost') external.push(url.href);
   });
@@ -106,11 +109,19 @@ image.save(sys.stdout.buffer, "JPEG")
     await expect(page.getByText(/已选 5 张/)).toBeVisible({timeout: 30000});
     for (const item of list.items)
       await expect(page.getByRole('checkbox', {name: `选择 ${item.filename}`})).toBeChecked();
-    await page.goto(`${origin}/app/#/projects/${project.id}/materials/algorithm-negative-pool`);
-    await expect(page.getByText(/素材库明确选择 5 张/)).toBeVisible();
+    const poolPath = `${origin}/app/#/projects/${project.id}/materials/algorithm-negative-pool`;
+    const selectionSummary = page.waitForResponse(response => response.request().method() === 'POST' &&
+      new URL(response.url()).pathname.endsWith('/annotation-selections/summary'));
+    await page.goto(poolPath);
+    const summary = await selectionSummary;
+    expect(summary.ok()).toBe(true);
+    expect(summary.request().postDataJSON().image_ids.sort()).toEqual(ids);
+    expect(await summary.json()).toMatchObject({count:5, repository_revision:list.repository_revision});
+    await expect(page.getByTestId('pool-inherited-selection')).toHaveText('素材库已选 5 张');
     await page.getByRole('button', {name:'返回素材库', exact:true}).click();
     await expect(page.getByText(/已选 5 张/)).toBeVisible();
-    for (const [width,height] of [[390,844],[1440,900]]) {
+    const viewports = process.env.MC_PC_LAYOUT_ONLY === '1' ? [[1440,900]] : [[390,844],[1440,900]];
+    for (const [width,height] of viewports) {
       await page.setViewportSize({width,height});
       if (width === 390) {
         const images = page.locator('.material-results .material-card img');
@@ -133,6 +144,37 @@ image.save(sys.stdout.buffer, "JPEG")
       new URL(req.url()).pathname.endsWith('/material-batches/estimate'));
     await page.getByRole('button', {name:'删除所选 5 张', exact:true}).click();
     expect((await estimate).postDataJSON().selection_spec.image_ids.sort()).toEqual(ids);
+    const algorithmName = '五张素材范围核对';
+    const created = await request.post(`${origin}/api/v12/projects/${project.id}/algorithms`,
+      {data:{name:algorithmName, algorithm_type:'yolo_ultralytics'}});
+    expect(created.ok()).toBe(true);
+    const algorithmId = (await created.json()).algorithm.id;
+    const poolApi = `${origin}/api/v61/projects/${project.id}/negative-pool`;
+    const scopedPool = `${poolApi}?membership_scope=algorithm&algorithm_id=${algorithmId}`;
+    const before = await (await request.get(scopedPool)).json();
+    await page.goto(poolPath);
+    await page.getByRole('button',{name:'选择算法',exact:true}).click();
+    await page.getByRole('button',{name:algorithmName,exact:true}).click();
+    await expect(page.getByTestId('pool-inherited-selection')).toHaveText('素材库已选 5 张');
+    await page.getByRole('button',{name:'加入已选素材',exact:true}).click();
+    await page.getByRole('button',{name:'确认加入',exact:true}).click();
+    await expect(page.getByRole('checkbox',{name:/^选择池素材 /})).toHaveCount(5);
+    expect(poolPosts).toHaveLength(1);
+    const packet = poolPosts[0].postDataJSON();
+    expect(packet).toMatchObject({action:'add',algorithm_id:algorithmId,expected_revision:before.negative_pool_revision});
+    expect(packet.image_ids.sort()).toEqual(ids);
+    const operation = await request.get(`${poolApi}/operations/${packet.operation_id}?algorithm_id=${algorithmId}`);
+    expect(operation.ok()).toBe(true);
+    expect(await operation.json()).toMatchObject({operation_id:packet.operation_id,added:5});
+    const after = await (await request.get(scopedPool)).json();
+    expect(after.items.map(item=>item.id).sort()).toEqual(ids);
+    for (const item of list.items) {
+      const card = page.locator('.pool-grid article').filter({hasText:item.filename});
+      await expect(card).toBeVisible();
+      await expect(card.getByRole('checkbox',{name:`选择池素材 ${item.filename}`})).not.toBeChecked();
+    }
+    await page.screenshot({path:info.outputPath('five-confirmed-algorithm-members-1440x900.png'),animations:'disabled'});
+    expect(uploadPosts).toHaveLength(1);
     expect(external).toEqual([]);
   } finally { child.kill(); }
 });

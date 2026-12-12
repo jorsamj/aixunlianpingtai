@@ -113,13 +113,11 @@ onMounted(()=>{
  </template>
 </form>
 <el-alert v-if="categoryError" :title="categoryError" type="warning" :closable="false"/>
-<el-empty v-if="!algorithm" description="请先选择算法">
- <p v-if="reads.busy.materialSelection" role="status">正在核对素材库选择</p>
- <p v-else-if="candidateIds.length" role="status">素材库已选 {{candidateIds.length}} 张</p>
-</el-empty><template v-else>
-<div class="pool-summary">
+<div v-if="algorithm||reads.busy.materialSelection||candidateIds.length" class="pool-summary">
+ <span v-if="reads.busy.materialSelection" role="status">正在核对素材库选择</span>
+ <span v-else-if="candidateIds.length" role="status" data-testid="pool-inherited-selection">素材库已选 {{candidateIds.length}} 张</span>
+ <template v-if="algorithm">
  <span v-if="selected.length">池内已选 {{selected.length}} 张</span>
- <span v-if="candidateIds.length">素材库已选 {{candidateIds.length}} 张</span>
  <template v-if="selected.length">
   <el-button type="danger" plain :disabled="blocked||!page||reads.busy.pool||!!confirm" @click="prepare('remove')">移出池内选择</el-button>
   <el-button text @click="selected=[];remember()">清除池内选择</el-button>
@@ -131,7 +129,10 @@ onMounted(()=>{
   <p>{{ receipt.action==='add'?('新增 '+receipt.added+' 张，已在池中 '+receipt.already_present+' 张'):('移出 '+receipt.removed+' 张，原已不在池中 '+receipt.already_absent+' 张') }}</p>
   <p>操作 {{receipt.operation_id}} · 修订 {{receipt.negative_pool_revision}}</p>
  </details>
+ </template>
 </div>
+<el-empty v-if="!algorithm" description="请先选择算法"/>
+<template v-else>
 <section v-if="confirm" class="confirm-panel"><h3>确认{{ confirm.action==='add'?'加入':'移出' }}当前算法负样本池</h3><p>算法 {{ confirm.algorithm_id }} · {{ confirm.image_ids.length }} 张明确选择。此操作仅修改池成员关系。</p><el-button type="primary" @click="execute('submit')">确认{{ confirm.action==='add'?'加入':'移出' }}</el-button><el-button @click="confirm=null">取消</el-button></section>
 <el-alert v-if="reads.errors.pool" :title="reads.errors.pool" type="error" :closable="false"/><p v-if="reads.errors.pool&&page">下方为上次读取的结果，请刷新后操作。</p><el-skeleton v-if="!page&&reads.busy.pool" :rows="8" animated/><el-empty v-else-if="page&&!page.items.length&&!reads.errors.pool" description="当前算法与条件下没有池成员"/><div v-if="page" class="pool-grid material-pool-gallery" :aria-busy="reads.busy.pool"><article v-for="row in page.items" :key="row.id" :class="{selectedMember:selected.includes(row.id)}"><MaterialPreview framed :image="row" :project-id="context.projectId" :boxes="row.annotation_preview"/><div class="pool-copy"><el-checkbox :disabled="reads.busy.write" :model-value="selected.includes(row.id)" :title="filename(row.filename)" :aria-label="`选择池素材 ${filename(row.filename)}`" @change="(value:unknown)=>choose(row.id,!!value)">{{ filename(row.filename) }}</el-checkbox><div class="pool-card-status"><el-tag effect="plain" size="small">{{ reviewLabels[row.negative_pool.review_status||'']||row.negative_pool.review_status||'未知' }}</el-tag><span>{{ row.negative_pool.categories?.map(c=>c.name).join('、')||'未分类' }}</span></div><p>{{qualificationLabels[row.negative_pool.algorithm_qualification||row.negative_pool.qualification||'']||'资格待核验'}}</p><details class="pool-card-evidence"><summary>成员详情</summary><p>资格原值：{{row.negative_pool.algorithm_qualification||row.negative_pool.qualification||'未提供'}}</p><p>训练使用：{{ trainingUsage(row.negative_pool.training_usage) }}</p><p v-if="row.negative_pool.joined_at">加入：{{ row.negative_pool.joined_at }}</p></details></div></article></div><footer v-if="page" class="preview-pagination"><span>第 {{page.page}} 页 · 共 {{page.total}} 张</span><div class="preview-actions"><el-button :disabled="page.page<=1||reads.busy.pool||reads.busy.write||!!reads.errors.pool" @click="load(page.page-1)">上一页</el-button><el-button :disabled="page.page*page.page_size>=page.total||reads.busy.pool||reads.busy.write||!!reads.errors.pool" @click="load(page.page+1)">下一页</el-button></div></footer></template></section></template>
 <style scoped>
