@@ -109,7 +109,7 @@ test('native upload task center keeps image receipts, ZIP jobs and project ident
     await expect(review.locator('[data-review-key]')).toHaveAttribute('data-review-key',uploadId);
     await expect(review.getByRole('button',{name:'核对导入范围',exact:true})).toBeEnabled();
     await review.getByRole('button',{name:'核对导入范围',exact:true}).click();
-    await review.getByRole('button',{name:'确认用途并导入',exact:true}).click();
+    await review.getByRole('button',{name:'确认导入',exact:true}).click();
     await expect.poll(async()=> (await (await request.get(`${origin}/api/v19/projects/${project.id}/import/jobs/${uploadId}`)).json()).status,
       {timeout:60000}).toBe('done');
     await page.goto(`${origin}/app/#/projects/${other.id}/materials/zip?job=${uploadId}`);

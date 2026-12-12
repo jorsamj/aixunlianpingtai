@@ -12,6 +12,7 @@ const onlyUnresolved=ref(false),mappingSection=ref<HTMLElement>();
 type Editor={key:string;kind:'label'|'class'|'group'|'sample'};
 const selected=ref<string[]>([]),editor=ref<Editor|null>(null),editorInput=ref(''),editorError=ref('');
 const bulkLabel=ref('');
+const groupingSection=ref<HTMLElement>();
 const sampleClass=ref(''),sampleName=ref(''),samples=ref<ZipReviewSample[]>([]),sampleError=ref('');
 const sampleLoading=ref(false);
 let previewRequest=0;
@@ -37,6 +38,13 @@ function optionsFor(key:string){
     ? [...labelOptions.value,{value:staged,label:staged}] : labelOptions.value;
 }
 const unresolved=computed(()=>draft.value?.rows.filter(row=>needsMapping(row.classId)).length||0);
+const categoryNames=computed(()=>new Map(draft.value?.categories.map(item=>[item.id,item.name])));
+const labelNames=computed(()=>new Map(labelOptions.value.map(item=>[item.value,item.label])));
+function mappedTarget(key:string){
+ const rule=draft.value?.classPurposes[key], code=draft.value?.mapping[key];
+ if(rule?.purpose==='negative')return categoryNames.value.get(rule.category_id||'')||rule.category_id||'待选择';
+ return code?labelNames.value.get(code)||code:'待选择';
+}
 const selectedOnPage=computed(()=>rows.value.filter(row=>selected.value.includes(row.classId)).length);
 const entirePageSelected=computed(()=>rows.value.length>0&&rows.value.length===selectedOnPage.value);
 const missingCategory=computed(()=>Object.values(draft.value?.groupPurposes||{}).some(rule=>rule.purpose==='negative'&&!rule.category_id));
@@ -153,7 +161,12 @@ onMounted(()=>void load());
  <el-dialog :model-value="true" title="ZIP 导入确认" align-center width="min(1180px, calc(100vw - 32px))"
    class="zip-vue-review" :close-on-click-modal="false" :close-on-press-escape="!submitting" :show-close="!submitting" @close="emit('close')">
   <section class="zip-label-confirm" :data-review-key="id">
-   <header class="review-head"><strong class="workspace-ellipsis" :title="job.file_name||id">{{job.file_name||id}}</strong><small>任务 {{id}}</small></header>
+   <header class="review-head"><strong class="workspace-ellipsis" :title="job.file_name||id">{{job.file_name||id}}</strong>
+    <el-popover trigger="click" placement="bottom-start" :width="260">
+     <template #reference><el-button link>任务详情</el-button></template>
+     <p>任务 ID</p><input class="review-task-id" aria-label="任务 ID" :value="id" readonly @focus="($event.target as HTMLInputElement).select()"/>
+    </el-popover>
+   </header>
    <ol class="review-steps" aria-label="ZIP 导入步骤">
     <li><span aria-label="已完成">✓</span>上传与解析</li>
     <li :aria-current="confirming?undefined:'step'"><span>2</span>映射与用途</li>
@@ -176,6 +189,7 @@ onMounted(()=>void load());
        <div><dt>待确认类别</dt><dd>{{unresolved}}</dd></div>
       </dl>
       <el-button v-if="unresolved&&!confirming" link type="primary" @click="showUnresolved">定位待确认类别</el-button>
+      <el-button v-if="draft.folderRequired&&!confirming" link @click="groupingSection?.scrollIntoView({block:'start'})">查看目录归集</el-button>
       <p v-if="missingCategory">有无标注分组待选分类。</p>
       <p>用途数量待正式核验</p>
      </aside>
@@ -255,7 +269,7 @@ onMounted(()=>void load());
        <el-button :disabled="page<=1" @click="page--">上一页</el-button><span>{{page}} / {{pageCount}}</span><el-button :disabled="page>=pageCount" @click="page++">下一页</el-button>
       </nav>
      </section>
-     <section v-if="draft.folderRequired" class="review-section">
+     <section v-if="draft.folderRequired" ref="groupingSection" class="review-section review-grouping">
       <h3>{{draft.modern?'文件夹归集与无标注图片':'文件夹归集'}}</h3>
       <el-alert v-if="draft.folders?.error" :title="draft.folders.error" type="error"><el-button @click="load(draft.folders?.offset)">重试</el-button></el-alert>
       <template v-if="draft.modern">
@@ -317,8 +331,14 @@ onMounted(()=>void load());
     </template>
     <section v-else class="review-section" aria-label="导入范围">
      <h3>导入范围</h3>
-     <p>任务 {{id}} 将按已确认的类别映射及用途提交。有标注素材保留经映射的原始框，无标注素材按所选用途处理。</p>
-     <ul class="review-plan"><li v-for="row in draft.rows" :key="row.classId">{{row.name}} → {{classPurpose(row.classId)==='negative'?'负样本':draft.mapping[row.classId]}}</li></ul>
+     <el-alert title="实际导入影响尚未核验" type="info" :closable="false" description="图片去重、正负样本数量及冲突以导入结果为准。"/>
+     <el-table v-if="draft.rows.length" :data="draft.rows" row-key="classId" max-height="min(42vh,420px)" aria-label="已选类别映射">
+      <el-table-column prop="name" label="原始类别" min-width="150" show-overflow-tooltip/>
+      <el-table-column label="用途" width="92"><template #default="{row}">{{classPurpose(row.classId)==='negative'?'负样本':'正样本'}}</template></el-table-column>
+      <el-table-column label="目标标签或分类" min-width="160" show-overflow-tooltip><template #default="{row}">{{mappedTarget(row.classId)}}</template></el-table-column>
+      <el-table-column v-if="Object.keys(draft.pendingCreate).length" label="标签状态" width="114"><template #default="{row}">{{draft.pendingCreate[row.classId]?'待新建':'—'}}</template></el-table-column>
+     </el-table>
+     <el-button v-if="draft.folderRequired" link @click="confirming=false; nextTick(()=>groupingSection?.scrollIntoView({block:'start'}))">查看与修改目录归集</el-button>
     </section>
      </main>
     </div>
@@ -328,7 +348,7 @@ onMounted(()=>void load());
    <el-button :disabled="submitting" aria-label="关闭窗口" @click="emit('close')">稍后处理</el-button>
    <el-button v-if="confirming" :disabled="submitting" @click="confirming=false">返回映射</el-button>
    <el-button v-if="!confirming" type="primary" :disabled="!canConfirm" @click="confirming=true">核对导入范围</el-button>
-   <el-button v-else type="primary" data-zip-confirm-button :disabled="!canConfirm" :loading="submitting" @click="submit">确认用途并导入</el-button>
+   <el-button v-else type="primary" data-zip-confirm-button :disabled="!canConfirm" :loading="submitting" @click="submit">确认导入</el-button>
   </template>
   <el-dialog :model-value="!!sampleClass" append-to-body title="原图与标注" width="min(760px, 92vw)" align-center @close="closePreview">
    <section class="review-section" aria-label="样本内容">
@@ -416,7 +436,11 @@ select{max-width:100%;height:34px;color:var(--ui-text);background:var(--ui-surfa
 .review-samples img{max-height:380px}
 .group-preview{max-height:125px}
 .review-samples i{position:absolute;border:2px solid var(--ui-danger);pointer-events:none}
-.review-plan{margin:0;padding-inline-start:1.3rem}
+.review-task-id{width:100%;padding:8px;border:1px solid var(--ui-border);border-radius:var(--ui-radius-control)}
+.review-grouping{scroll-margin-top:92px}
+.review-head{gap:12px}
+.review-head strong{max-width:70%}
+.review-evidence>.el-button + .el-button{margin-inline-start:0}
 @media(min-width:760px) and (max-width:1000px){
  .zip-label-confirm{gap:8px}
  .review-workspace{grid-template-columns:minmax(0,1fr) 152px;gap:10px}

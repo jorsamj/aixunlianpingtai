@@ -114,7 +114,7 @@ test('native Vue opens the real Uppy ZIP dashboard, confirms raw labels and impo
     await modal.getByRole('button',{name:'核对导入范围',exact:true}).click();
     const confirm = modal.locator('[data-zip-confirm-button]');
     await expect(confirm).toBeEnabled({timeout: 15000});
-    await expect(confirm).toContainText('确认用途并导入');
+    await expect(confirm).toContainText('确认导入');
     await confirm.click();
 
     await expect.poll(async () => {

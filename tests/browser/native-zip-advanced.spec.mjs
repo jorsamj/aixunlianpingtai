@@ -310,6 +310,8 @@ test('ZIP label pager, search and staged creation work before mixed-purpose impo
     await page.getByRole('button',{name:'核对导入范围',exact:true}).click();
     const confirm=page.locator('[data-zip-confirm-button]');
     await expect(confirm).toBeEnabled();
+    await expect(review.getByRole('alert').filter({hasText:'实际导入影响尚未核验'})).toBeVisible();
+    await expect(review.getByRole('row').filter({hasText:'object_0'})).toContainText(category);
     await page.screenshot({path:info.outputPath('zip-confirm-1440x900.png'),animations:'disabled'});
     await confirm.click();
     const job=async()=> (await (await request.get(`${origin}/api/v19/projects/${project.id}/import/jobs/${id}`)).json());
