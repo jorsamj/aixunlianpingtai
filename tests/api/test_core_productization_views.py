@@ -212,3 +212,62 @@ def test_training_wall_combines_history_with_durable_rows_and_scopes_page_tokens
     assert load(kind='TRAINING_PREPARE')['items'][0]['task_id']=='trainprep_job-00'
     with pytest.raises(ValueError):
         load(first['next_cursor'],group='queued')
+
+
+def test_training_wall_real_api_pages_more_than_1500_project_tasks(client, seeded_project, tmp_path, monkeypatch):
+    from platform_core.task_runtime import ArtifactStore, TaskKind, TaskRecord, TaskRepository
+    from platform_core.training_wall_reader import fetch_wall
+    from time import perf_counter
+
+    project, _ = seeded_project
+    repo = TaskRepository(tmp_path / 'wall.sqlite3')
+    artifacts = ArtifactStore(tmp_path / 'wall-artifacts')
+    monkeypatch.setattr(api, 'shared_task_repository', lambda: repo)
+    monkeypatch.setattr(api, 'shared_task_artifacts', lambda: artifacts)
+    for index in range(1501):
+        repo.create(TaskRecord.new(f'wall-{index:04}', project, TaskKind.TRAINING, 'request.json',
+                                   'train:q1' if index % 2 else 'train:q2', priority=37))
+    for index in range(3):
+        repo.create(TaskRecord.new(f'prepare-{index}', project, TaskKind.TRAINING_PREPARE,
+                                   'request.json', 'train:prepare'))
+    repo.create(TaskRecord.new('foreign-task', 'foreign-project', TaskKind.TRAINING, 'request.json', 'train:q1'))
+    artifacts.atomic_write_json('wall-0000', 'request.json', {'asset_algorithm_id': 'a-archive', 'asset_algorithm_name': '历史检测'})
+    api.write_json(api.project_dir(project) / 'jobs' / 'index.json', [
+        {'id': 'local-only', 'status': 'done', 'priority': 80, 'task_name': '历史版本原报告'},
+        {'id': 'wall-0000', 'status': 'done', 'task_name': '故障边界检索'},
+        {'id': 'foreign-shadow', 'project_id': 'foreign-project', 'status': 'failed'},
+    ])
+    root = f'/api/v62/projects/{project}/tasks'
+    params = {'reader_view': 'true', 'wall_view': 'true', 'limit': 20}
+    elapsed = []
+
+    def get(**filters):
+        then = perf_counter()
+        response = client.get(root, params={**params, **filters})
+        elapsed.append((perf_counter() - then) * 1000)
+        assert response.status_code == 200, response.text
+        assert len(response.content) < 64000
+        return response.json()
+
+    first = get()
+    assert first['total'] == 1502
+    assert first['counts'] == dict(all=1502, running=0, queued=1501, completed=1, failed=0, stopped=0)
+    assert len(first['items']) == 20
+    assert not any(row['task_id'].startswith('foreign') for row in first['items'])
+    second = get(cursor=first['next_cursor'])
+    assert all(row['project_id'] == project for row in second['items'])
+    assert get(cursor=second['previous_cursor'])['items'] == first['items']
+    prefix = first['next_cursor'].rsplit('.', 1)[0]
+    last = get(cursor=f'{prefix}.1500')
+    assert len(last['items']) == 2 and not last['next_cursor']
+    assert {row['task_id'] for row in first['items']}.isdisjoint(row['task_id'] for row in last['items'])
+    matched = get(group='queued', status='QUEUED', query='故障边界', algorithm='a-archive', priority='37')
+    assert [row['task_id'] for row in matched['items']] == ['wall-0000']
+    assert matched['items'][0]['algorithm_name'] == '历史检测'
+    assert [row['task_id'] for row in get(group='completed')['items']] == ['local-only']
+    assert get(kind='TRAINING_PREPARE')['total'] == 3
+    assert client.get(root, params={**params, 'cursor': first['next_cursor'], 'group': 'queued'}).status_code == 422
+    detail = client.get(root + '/wall-0000', params={'reader_view': 'true'}).json()
+    assert detail['task']['task_id'] == 'wall-0000'
+    assert detail['task']['report_job_id'] == 'wall-0000'
+    print(f'wall cold={elapsed[0]:.1f}ms warm median={sorted(elapsed[1:])[len(elapsed[1:])//2]:.1f}ms')

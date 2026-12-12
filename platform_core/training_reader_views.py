@@ -1,5 +1,7 @@
 """Bounded presentation of existing Task artifacts; no task execution or GT reads."""
 import json
+import re
+from functools import lru_cache
 from pathlib import Path
 from .model_asset_views import fields,text,METRICS,PARAMETERS
 from .task_runtime.public import task_to_public
@@ -64,20 +66,57 @@ def _read_task_payload(task, artifacts, limit):
         payload, state = {}, 'ERROR'
     return payload, state
 
-def task_display(task,artifacts,detail=False):
+def _task_identity(payload,state):
+    identity=payload.get('algorithm_identity') or {}
+    identity=identity if isinstance(identity,dict) else {}
+    ids={str(value) for value in (payload.get('asset_algorithm_id'),payload.get('algorithm_asset_id'),identity.get('id')) if value}
+    return dict(metadata_state=state,algorithm_id=text(next(iter(ids))) if len(ids)==1 else None,
+                algorithm_name=text(payload.get('asset_algorithm_name') or identity.get('name')),
+                version_id=text(payload.get('auto_version_id') or payload.get('version_id')),identity_conflict=len(ids)>1)
+
+
+def _task_display_fields(task):
     raw=task_to_public(task)  # Original status owner; deliberately no queue/worker scan.
     result=fields(raw,('task_id','project_id','kind','status','persisted_status','phase','progress_percent','created_at','updated_at','finished_at','worker_id','resource_key','resource_wait_reason','error','attempt'))
+    result['queue_priority']=task.priority
+    result['report_job_id']=task.task_id if task.kind.value=='TRAINING' else None
+    return result
+
+
+@lru_cache(maxsize=4096)
+def _legacy_wall_identity(path, signature):
+    # Only this compact display metadata is memoized. Details always use the
+    # original artifact and digest-bound versions are always independently verified.
+    return _task_identity(*bounded_json(path,32 * 1024))
+
+
+def task_wall_display(task,artifacts):
+    result=_task_display_fields(task)
+    if VERSION_REF.fullmatch(task.payload_ref):
+        return {**result,**_task_identity(*_read_task_payload(task,artifacts,32 * 1024))}
+    try:
+        # Most historic queue rows either have a simple request filename or
+        # no local payload. Avoid resolving every ancestor for a missing file.
+        if re.fullmatch(r'[A-Za-z0-9_-]+',task.task_id) and re.fullmatch(r'[A-Za-z0-9_-]+\.json',task.payload_ref):
+            candidate=artifacts.root/task.task_id/task.payload_ref
+            stat=candidate.stat()
+            path=artifacts.artifact_path(task.task_id,task.payload_ref)
+        else:
+            path=artifacts.artifact_path(task.task_id,task.payload_ref)
+            stat=path.stat()
+        metadata=_legacy_wall_identity(path,(stat.st_mtime_ns,stat.st_ctime_ns,stat.st_size,stat.st_ino))
+    except FileNotFoundError:
+        metadata=_task_identity({},'MISSING')
+    except (OSError,ValueError):
+        metadata=_task_identity({},'ERROR')
+    return {**result,**metadata}
+
+
+def task_display(task,artifacts,detail=False):
+    result=_task_display_fields(task)
     limit = 512 * 1024 if detail else 32 * 1024
     payload, state = _read_task_payload(task, artifacts, limit)
-    result['metadata_state']=state
-    result['queue_priority']=task.priority
-    identity=payload.get('algorithm_identity') or {}
-    ids={str(value) for value in (payload.get('asset_algorithm_id'),payload.get('algorithm_asset_id'),identity.get('id')) if value}
-    result['algorithm_id']=text(next(iter(ids))) if len(ids)==1 else None
-    result['algorithm_name']=text(payload.get('asset_algorithm_name') or identity.get('name'))
-    result['version_id']=text(payload.get('auto_version_id') or payload.get('version_id'))
-    result['identity_conflict']=len(ids)>1
-    result['report_job_id']=task.task_id if task.kind.value=='TRAINING' else None
+    result.update(_task_identity(payload,state))
     if detail:
         if task.kind.value == 'TRAINING_PREPARE':
             parent_id = str(payload.get('training_task_id') or '')

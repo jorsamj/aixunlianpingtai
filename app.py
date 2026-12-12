@@ -795,7 +795,7 @@ _task_query_router = create_task_query_router(
     algorithms_file=lambda project_id: algorithms_file(project_id),
     _runtime_task_for_project=lambda project_id, task_id: _runtime_task_for_project(project_id, task_id),
     actor_resolver=lambda request, project_id: _material_governance_actor(request, project_id),
-    training_jobs=lambda project_id: _v53_fast_jobs_summary(project_id),
+    training_jobs=lambda project_id: _training_wall_legacy_summaries(project_id),
 )
 app.include_router(_task_query_router)
 
@@ -18108,6 +18108,23 @@ def _v53_job_summary(source: Mapping[str, Any]) -> Dict[str, Any]:
     if isinstance(data_summary, Mapping):
         row["data_summary"] = {key: value for key, value in data_summary.items() if key != "selected_ids"}
     return row
+
+
+def _training_wall_legacy_summaries(project_id: str):
+    """Read the existing history index; the wall overlays live tasks itself."""
+    snapshot = read_json(project_dir(project_id) / "jobs" / "index.json", [])
+    if not isinstance(snapshot, list):
+        return
+    repository = shared_task_repository()
+    for offset in range(0, len(snapshot), 100):
+        rows = [(str(row.get("task_id") or row.get("id")), row)
+                for row in snapshot[offset:offset + 100]
+                if isinstance(row, Mapping) and (row.get("task_id") or row.get("id"))]
+        try:
+            retired = repository.deleted_task_ids((identity for identity, _ in rows), project_id=project_id)
+        except Exception as error:
+            raise HTTPException(503, detail="TRAINING_TASK_DELETE_STATE_UNAVAILABLE: 任务删除身份暂时无法核验，请重试") from error
+        yield from (row for identity, row in rows if identity not in retired)
 
 
 def _v53_fast_jobs_summary(project_id: str) -> List[Dict[str, Any]]:

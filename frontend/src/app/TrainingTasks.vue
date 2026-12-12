@@ -1102,6 +1102,16 @@ form .el-select{width:150px}
 .diagnostic-section{margin:16px 0;padding:12px;border:1px solid var(--workspace-line);border-radius:var(--workspace-radius);background:var(--workspace-surface)}
 .diagnostic-section h3{margin-top:0}
 footer{justify-content:flex-end;margin-top:12px;color:var(--workspace-muted);font-size:12px}
+@media(min-width:800px){
+  .training-tasks > footer{
+    position:sticky;bottom:0;z-index:3;margin-top:0;padding:8px 0;
+    background:var(--workspace-surface);border-top:1px solid var(--workspace-line);
+  }
+}
+@media(min-width:800px) and (max-width:1050px){
+  .task-filters{display:grid;flex:1 1 100%;grid-template-columns:repeat(4,minmax(0,1fr))}
+  .task-filters :deep(.el-select){width:100%;min-width:0}
+}
 .training-batch-bar{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:0 0 8px;padding:8px 12px;background:var(--workspace-hover);border-radius:6px;font-size:12px;color:var(--workspace-ink)}
 .training-batch-bar .training-batch-danger{margin-inline-start:auto}
 .training-batch-pending{background:var(--el-color-warning-light-9);border:1px solid var(--el-color-warning-light-7)}
