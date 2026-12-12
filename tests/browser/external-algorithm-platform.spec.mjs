@@ -1,5 +1,72 @@
 import {test, expect} from '@playwright/test';
 
+test('real platform mapping revisions reject stale edits and reconciliation stays read-only',async({page,context,request},info)=>{
+  const created=await request.post('/api/projects',{data:{name:'平台对接隔离对账',labels:[{code:'person'}]}});
+  expect(created.ok()).toBe(true);
+  const project=(await created.json()).id;
+  const mappingEndpoint='/api/v64/external-publish/config';
+  const read=async()=>{
+    const response=await request.get(mappingEndpoint);
+    expect(response.ok()).toBe(true);
+    return response.json();
+  };
+  const initial=await read();
+  expect(initial.local_catalog.vendors).toEqual(expect.any(Array));
+  expect(initial.local_catalog.chips).toEqual(expect.any(Array));
+  expect(initial.config.target_mappings.onnx).toBeDefined();
+  const enabled=initial.config.target_mappings.onnx.enabled!==false;
+  const twin=await context.newPage();
+  const writes=[];
+  const watchWrites=tab=>tab.on('request',req=>{
+    if(!['GET','HEAD','OPTIONS'].includes(req.method()))writes.push(new URL(req.url()).pathname);
+  });
+  watchWrites(page);
+  watchWrites(twin);
+  const open=async tab=>{
+    await tab.setViewportSize({width:1280,height:720});
+    await tab.goto(`/app/#/projects/${project}/platform-integration`);
+    await tab.getByRole('button',{name:'同步与日志',exact:true}).click();
+    await expect(tab.getByRole('region',{name:'平台测试与同步'})).toBeVisible();
+    await tab.getByRole('button',{name:'迁移',exact:true}).click();
+    await expect(tab.getByRole('link',{name:/迁移/}).first()).toBeVisible();
+    await tab.getByRole('button',{name:'发布与对账',exact:true}).click();
+    const table=tab.getByRole('region',{name:'交付映射配置（只读）'});
+    return table.getByRole('row').filter({hasText:'通用 ONNX'});
+  };
+  const first=await open(page), stale=await open(twin);
+  const toggle=(row,value)=>row.getByRole('button',{name:value?'停用映射':'启用映射',exact:true});
+  await expect(toggle(stale,enabled)).toBeVisible();
+  const change=tab=>tab.waitForResponse(response=>response.request().method()==='PUT'&&new URL(response.url()).pathname===mappingEndpoint);
+  const accepted=change(page);
+  await toggle(first,enabled).click();
+  const write=await accepted;
+  expect(write.ok(),await write.text()).toBe(true);
+  const revision=initial.config.mapping_revision;
+  expect(write.request().postDataJSON().expected_revision).toBe(revision);
+  expect((await read()).config).toMatchObject({mapping_revision:revision+1,target_mappings:{onnx:{enabled:!enabled}}});
+  await expect(toggle(first,!enabled)).toBeVisible();
+  const mappingScroll=page.getByRole('region',{name:'交付映射配置（只读）'})
+    .locator('.el-table__body-wrapper .el-scrollbar__wrap').first();
+  expect(await mappingScroll.evaluate(node=>node.scrollWidth<=node.clientWidth+1)).toBe(true);
+  await page.screenshot({path:info.outputPath('platform-mapping-1280x720.png'),animations:'disabled'});
+  const conflict=change(twin);
+  await toggle(stale,enabled).click();
+  expect((await conflict).status()).toBe(409);
+  expect((await read()).config).toMatchObject({mapping_revision:revision+1,target_mappings:{onnx:{enabled:!enabled}}});
+  const pending=`/api/v12/projects/${project}/publish/pending`;
+  const reconciliation=page.waitForResponse(response=>new URL(response.url()).pathname===pending);
+  const region=page.getByRole('region',{name:'平台发布对账'});
+  await region.getByRole('button',{name:'刷新对账',exact:true}).click();
+  const response=await reconciliation;
+  expect(response.ok()).toBe(true);
+  expect(new URL(response.url()).searchParams.get('page_size')).toBe('20');
+  const result=await response.json();
+  expect(result.items.length).toBeLessThanOrEqual(20);
+  await expect(region.getByText(String(result.total),{exact:true})).toBeVisible();
+  expect(writes).toEqual([mappingEndpoint,mappingEndpoint]);
+  await page.screenshot({path:info.outputPath('platform-reconciliation-1280x720.png'),animations:'disabled'});
+});
+
 async function selectIsolatedTestProject(page, projectId) {
   await page.route('**/api/v53/bootstrap/snapshot**', async route => {
     const url = new URL(route.request().url());

@@ -496,11 +496,11 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
    <template v-if="publish?.config">
     <details><summary>查看映射版本和接口</summary><ReadOnlyFacts :fields="mappingFacts"/></details>
     <el-table :data="mappingRows" row-key="key" size="small" empty-text="尚无映射配置">
-     <el-table-column label="交付目标" min-width="190"><template #default="{row}"><strong>{{ row.label }}</strong><small>{{ row.key }}</small><small>发布启用：{{ row.enabled?'是':'否' }}</small></template></el-table-column>
-     <el-table-column label="畅联云算力环境" min-width="260"><template #default="{row}">{{ row.platform }}<small v-if="row.chip">固定芯片编码 {{ row.chip }}</small></template></el-table-column>
-     <el-table-column label="芯片绑定（本地 → 远端）" min-width="300"><template #default="{row}"><template v-if="row.chips.length"><p v-for="chip in row.chips" :key="chip.localId">{{ chip.local }} → {{ chip.remote }}</p></template><span v-else>未绑定芯片</span></template></el-table-column>
-     <el-table-column label="映射诊断" min-width="180"><template #default="{row}"><el-tag v-if="row.diagnostic" :type="row.diagnostic.status==='BOUND'?'success':row.diagnostic.status==='DISABLED'?'info':'warning'">{{ row.diagnostic.status||'未提供' }}</el-tag><small>{{ row.diagnostic?.reason||'未提供诊断' }}</small></template></el-table-column>
-     <el-table-column label="操作" min-width="180"><template #default="{row}"><el-button link :disabled="saving" @click="toggleMapping(row)">{{ row.enabled?'停用映射':'启用映射' }}</el-button><el-button link :disabled="saving" @click="editMapping(row)">编辑目标</el-button></template></el-table-column>
+     <el-table-column label="交付目标" min-width="160"><template #default="{row}"><strong class="mapping-target" :title="row.label===row.key?row.label:`${row.label} (${row.key})`">{{ row.label }}</strong><small class="mapping-availability">{{ row.enabled?'已启用':'已停用' }}</small></template></el-table-column>
+     <el-table-column label="畅联云算力环境" min-width="170"><template #default="{row}">{{ row.platform }}<small v-if="row.chip">固定芯片编码 {{ row.chip }}</small></template></el-table-column>
+     <el-table-column label="芯片绑定（本地 → 远端）" min-width="185"><template #default="{row}"><template v-if="row.chips.length"><p v-for="chip in row.chips" :key="chip.localId">{{ chip.local }} → {{ chip.remote }}</p></template><span v-else>未绑定芯片</span></template></el-table-column>
+     <el-table-column label="映射诊断" min-width="150"><template #default="{row}"><el-tag v-if="row.diagnostic" :type="row.diagnostic.status==='BOUND'?'success':row.diagnostic.status==='DISABLED'?'info':'warning'">{{ row.diagnostic.status||'未提供' }}</el-tag><small>{{ row.diagnostic?.reason||'未提供诊断' }}</small></template></el-table-column>
+     <el-table-column label="操作" width="152" fixed="right"><template #default="{row}"><el-button link :disabled="saving" @click="toggleMapping(row)">{{ row.enabled?'停用映射':'启用映射' }}</el-button><el-button link :disabled="saving" @click="editMapping(row)">编辑目标</el-button></template></el-table-column>
     </el-table>
     <template v-if="(publish.mapping_diagnostics?.legacy_proposals||[]).length">
      <h3>历史映射迁移建议（仅提示，不自动采用）</h3>
@@ -600,6 +600,9 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
  .platform-status{margin-block:8px 16px}
 }
 @media(min-width:740px){.page-toolbar{justify-content:flex-end}.auto-switch{grid-template-columns:minmax(0,1fr) auto}}
+.mapping-target,.mapping-availability{display:block}
+.mapping-target{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mapping-availability{color:var(--workspace-muted)}
 
 .platform-status {
   display: grid;
