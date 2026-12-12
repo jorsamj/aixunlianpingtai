@@ -42,6 +42,7 @@ const next = ref('');
 const loading = ref(false);
 const error = ref('');
 const detail = ref<VideoTask>();
+const stagedFooter = ref<HTMLElement>();
 const showDetail = ref(false);
 const showCreate = ref(false);
 const busy = ref(false);
@@ -400,8 +401,11 @@ async function stop(task: VideoTask) {
         <template v-if="detail.result?.output_ref"><dt>输出目录</dt><dd>{{ detail.result.output_ref }}</dd></template>
       </dl>
       <el-alert v-if="detail?.error" :title="detail.error" type="error" :closable="false"/>
-      <VideoStage v-if="showDetail&&detail?.result?.ingestion_mode==='preview'" :key="detail.id" :project-id="projectId" :task-id="detail.id" :split="detail.split" />
-      <template #footer><el-button v-if="detail?.result?.ingestion_mode!=='preview'" tag="a" :href="$router.resolve({name:'materials', params:{projectId}, query:detail?.source_video_task_id?{source_batch_id:detail.source_video_task_id}:{}}).href">查看素材库</el-button></template>
+      <VideoStage v-if="showDetail&&detail?.result?.ingestion_mode==='preview'" :key="detail.id" :project-id="projectId" :task-id="detail.id" :split="detail.split" :footer-target="stagedFooter" />
+      <template #footer>
+        <div v-if="detail?.result?.ingestion_mode==='preview'" ref="stagedFooter" class="video-staged-footer"></div>
+        <el-button v-else tag="a" :href="$router.resolve({name:'materials', params:{projectId}, query:detail?.source_video_task_id?{source_batch_id:detail.source_video_task_id}:{}}).href">查看素材库</el-button>
+      </template>
     </el-dialog>
   </section>
 </template>
@@ -436,4 +440,5 @@ async function stop(task: VideoTask) {
 .video-form input:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: 2px; }
 .video-facts dd { min-width: 0; overflow-wrap: anywhere; }
 .video-note { line-height: 1.6; }
+.video-staged-footer { text-align: start; }
 </style>

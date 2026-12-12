@@ -7,14 +7,21 @@ import type {PoolCategory} from '../types/negative-pool';
 import {request} from './http';
 import {readWorkspaceSession,useWorkspace,workspaceActorKey} from './main';
 
-const {projectId, taskId, split} = defineProps<{projectId:string;taskId:string;split:string}>();
+const {projectId, taskId, split, footerTarget} = defineProps<{projectId:string;taskId:string;split:string;footerTarget?:HTMLElement}>();
+const desktopViewport=window.matchMedia('(min-width: 800px)');
+const desktop=ref(desktopViewport.matches);
+const updateViewport=(event:MediaQueryListEvent)=>{desktop.value=event.matches};
+desktopViewport.addEventListener('change',updateViewport);
 const lifetime = new AbortController();
 const actor=useWorkspace().actorKey;
 const journalKey='video-stage-confirm:'+JSON.stringify([actor,projectId,taskId]);
 const pending=ref(''),checkedEmpty=ref(false),storageError=ref(false);
 try{pending.value=sessionStorage.getItem(journalKey)||''}catch{storageError.value=true}
 const reads = useReadScope(lifetime);
-onBeforeUnmount(() => lifetime.abort());
+onBeforeUnmount(() => {
+  lifetime.abort();
+  desktopViewport.removeEventListener('change',updateViewport);
+});
 const base = `/api/v33/projects/${encodeURIComponent(projectId)}/video-tasks/${encodeURIComponent(taskId)}/staged-frames`;
 const labelsUrl = `/api/projects/${encodeURIComponent(projectId)}`;
 const categoriesUrl = `/api/v61/projects/${encodeURIComponent(projectId)}/negative-pool/categories`;
@@ -153,6 +160,7 @@ void load();
       <el-button size="small" :disabled="!offset||reads.busy.frames" @click="load(Math.max(0,offset-24))">上一页</el-button>
       <el-button size="small" :disabled="page.next_offset===null||reads.busy.frames" @click="load(page.next_offset??offset)">下一页</el-button>
     </div>
+    <Teleport :to="footerTarget||'body'" :disabled="!desktop||!footerTarget">
     <div v-if="page&&!frozen&&!pending" class="stage-actions stage-confirm">
       <label>入库用途 <el-select v-model="purpose" aria-label="入库用途" @change="loadPurpose"><el-option label="原始待处理素材" value="unclassified" /><el-option label="正样本待标注" value="positive" /><el-option v-if="split!=='test'" label="负样本" value="negative" /></el-select></label>
       <label v-if="purpose==='positive'">目标标签 <el-select v-model="label" aria-label="目标标签" placeholder="搜索标签" clearable value-on-clear="" filterable><el-option v-for="option in labels" :key="option.code" :label="option.name" :value="option.code" /></el-select></label>
@@ -163,6 +171,7 @@ void load();
       </template>
       <el-button type="primary" :loading="submitting" :disabled="!canConfirm||storageError" @click="submit()">确认所选帧入库</el-button>
     </div>
+    </Teleport>
     <div v-if="activeFrame" role="group" aria-label="暂存帧图片详情">
       <div class="stage-actions"><strong>源帧 {{activeFrame.frame_index}} · {{activeFrame.frame_time_seconds.toFixed(3)}} 秒</strong><el-button @click="activeFrame=undefined">关闭图片详情</el-button></div>
       <MaterialPreview :image="picture(activeFrame)" :project-id="projectId" :staged-frame="{taskId,frameIndex:activeFrame.frame_index}" :show-boxes="false" full />

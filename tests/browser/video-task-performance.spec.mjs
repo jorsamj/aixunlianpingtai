@@ -71,7 +71,7 @@ assert scheduler.run_once()`,data],{timeout:20000});
     expect((await (await request.get(materials)).json()).total).toBe(0);
     await page.goto(`${origin}/app/#/projects/${project}/video-tasks`);
     const capture=async (name,open,focus)=>{
-      for(const [width,height] of [[1280,720],[1440,900],[1920,1080]]){
+      for(const [width,height] of [[1280,720],[1366,768],[1440,900],[1920,1080]]){
         await page.setViewportSize({width,height});
         if(focus)await focus.scrollIntoViewIfNeeded();
         if(open){
@@ -110,25 +110,28 @@ assert scheduler.run_once()`,data],{timeout:20000});
     await createDialog.getByRole('button',{name:'取消',exact:true}).click();
     await openFrames();
     const vue=page.getByRole('region',{name:'暂存切帧结果'});
+    const frameDialog=page.getByRole('dialog',{name:'切帧任务详情'});
+    const confirm=frameDialog.getByRole('button',{name:'确认所选帧入库'});
     await expect(vue.getByRole('status')).toContainText('待确认入库');
     await expect.poll(()=>vue.locator('img').evaluateAll(images=>images.filter(image=>image.complete&&image.naturalWidth>0).length)).toBe(5);
     await vue.getByRole('button',{name:'选择全部暂存帧'}).click();
     await vue.getByRole('checkbox',{name:'源帧 0'}).uncheck();
     await expect(vue.getByText(/已选 4 张/)).toBeVisible();
+    await page.setViewportSize({width:1280,height:720});
+    await expect(frameDialog.locator('.el-dialog__footer').getByRole('button',{name:'确认所选帧入库'})).toBeInViewport({ratio:1});
     await capture('video-selection');
     const purpose=page.getByRole('combobox',{name:'入库用途',exact:true});
     await capture('video-purpose-expanded',{name:'入库用途',combo:purpose});
     await trigger(purpose).click();
     await page.getByRole('option',{name:'正样本待标注',exact:true}).click();
-    await expect(vue.getByRole('combobox',{name:'目标标签',exact:true})).toBeVisible();
-    await expect(vue.getByRole('button',{name:'确认所选帧入库'})).toBeDisabled();
+    await expect(frameDialog.getByRole('combobox',{name:'目标标签',exact:true})).toBeVisible();
+    await expect(confirm).toBeDisabled();
     await trigger(purpose).click();
     await page.getByRole('option',{name:'负样本',exact:true}).click();
-    await expect(vue.getByRole('combobox',{name:'负样本分类',exact:true})).toBeVisible();
-    await expect(vue.getByRole('button',{name:'确认所选帧入库'})).toBeDisabled();
+    await expect(frameDialog.getByRole('combobox',{name:'负样本分类',exact:true})).toBeVisible();
+    await expect(confirm).toBeDisabled();
     await trigger(purpose).click();
     await page.getByRole('option',{name:'原始待处理素材',exact:true}).click();
-    const confirm=vue.getByRole('button',{name:'确认所选帧入库'});
     await expect(confirm).toBeEnabled();
     await capture('video-confirm-ingestion',undefined,confirm);
     let writes=0, confirmStatus;
