@@ -149,6 +149,7 @@ declare module '*static/modules/zip-import-runtime.js' {
   }
   export function zipDisplayProgress(job: ZipImportSnapshotJob): ZipImportSnapshotJob['zip_display_progress'] | null;
   export interface ZipReviewPurpose {purpose:string;category_id?:string}
+  export interface ZipImagePurpose {purpose:'positive'|'negative'|'unclassified'|'exclude';category_id:string}
   export interface ZipReviewGroup {group_id:string;state:string;image_count:number;example_path?:string}
   export interface ZipReviewFolder {folder_key:string;folder_path:string;annotated_count:number;suggested_usage?:string;annotation_groups?:ZipReviewGroup[]}
   export interface ZipReviewSnapshot {
@@ -159,6 +160,7 @@ declare module '*static/modules/zip-import-runtime.js' {
     folders:{rows:ZipReviewFolder[];offset:number;next:number|null;total:number|null;error:string}|null;
     rules:Record<string,{usage_intent:string;sample_type:string;intended_label_codes:string[];negative_category_ids:string[]}>;
     classPurposes:Record<string,ZipReviewPurpose>;groupPurposes:Record<string,ZipReviewPurpose>;
+    imagePurposes:Record<string,ZipImagePurpose>;
     categories:{id:string;name:string}[];
     sampleRequired:boolean;sample:{kind:string;labels:string[];categories:string[]};
     imageCount:number|null;pending:boolean;conflict:boolean;
@@ -178,6 +180,7 @@ declare module '*static/modules/zip-import-runtime.js' {
       openTask(taskId: string, options?: {present?: boolean}): Promise<ZipImportSnapshotJob | null>;
     cancelJob(taskId: string, skipConfirm?: boolean): Promise<unknown>;
     reviewSnapshot(id:string): ZipReviewSnapshot|null;
+    setZipImagePurpose(id:string,path:string,rule:ZipImagePurpose|null): void;
     readReviewSamples(id:string,classId:string): Promise<ZipReviewSample[]>;
     loadFolderPage(id:string,offset?:number): Promise<void>;
     loadZipCategories(): Promise<void>;
@@ -191,7 +194,9 @@ declare module '*static/modules/zip-import-runtime.js' {
     setSampleKind(id:string,kind:string): void;
     toggleSampleChoice(id:string,kind:string,code:string,checked:boolean): void;
     changeFolder(id:string,key:string,field:string,value:string|string[]): void;
-    confirmLabels(id:string): Promise<unknown>;
+    confirmLabels(id:string,options?:{
+      previewOnly?:boolean;impactToken?:string;
+    }): Promise<unknown>;
     pauseUpload(uploadId?: string): Promise<unknown>;
     resumeTransfer(file: File, uploadId: string): Promise<unknown>;
     resumeFromFile(input: HTMLInputElement, uploadId: string): Promise<unknown>;

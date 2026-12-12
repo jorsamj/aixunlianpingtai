@@ -1,11 +1,16 @@
 """v19 scan confirmation freezes upload kind independently from formal GT."""
 from platform_core.material_ingestion_service import MaterialIngestionService
 import copy
+import hashlib
+import hmac
 import threading
+from types import SimpleNamespace
 
 import pytest
 
 from tests.unit.test_negative_pool import setup
+from platform_core.material_ingestion_contracts import V19ImportStartReq
+from platform_core.storage import zip_folders
 
 
 def test_new_classless_zip_waits_for_kind_and_freezes_negative_category(tmp_path, monkeypatch):
@@ -49,3 +54,37 @@ def test_new_classless_zip_waits_for_kind_and_freezes_negative_category(tmp_path
     with pytest.raises(api.HTTPException) as changed:
         start(sample_type='positive', intended_label_codes=['fire'])
     assert changed.value.status_code == 409
+
+
+def test_signed_zip_impact_rejects_wrong_actor_project_or_expired_confirmation(monkeypatch):
+    from fastapi import HTTPException
+    from platform_core import material_ingestion_service
+
+    service = MaterialIngestionService(SimpleNamespace())
+    revisions = {'material': '5', 'categories': '7', 'labels': 'd' * 64}
+    monkeypatch.setattr(service, 'v19_impact_revisions', lambda _project: revisions)
+    monkeypatch.setattr(material_ingestion_service.time, 'time', lambda: 1000)
+    request = V19ImportStartReq(source_scan_digest='scan-digest', class_purposes={}, image_purposes={})
+    plan = {'selected_paths': ['train/example.jpg'], 'image_rules': {'train/example.jpg': {'sample_type': 'negative'}}}
+    actor = '["local","auditor"]'
+    evidence = {'actor': hashlib.sha256(actor.encode()).hexdigest(), 'project_id': 'p', 'job_id': 'zip',
+                'archive_digest': 'zip-sha', 'scan_digest': request.source_scan_digest,
+                'intent_digest': zip_folders.digest(request.model_dump(exclude={'impact_token'})),
+                'plan_digest': zip_folders.digest(plan), 'revisions': revisions, 'expires_at': 1001}
+
+    def signer(value):
+        return hmac.new(b'test-only', zip_folders.digest(value).encode(), hashlib.sha256).hexdigest()
+
+    request.impact_token = signer(evidence)
+    job = {'source_zip_sha256': 'zip-sha', 'impact_preview': evidence}
+    assert service._v19_verify_impact('p', 'zip', job, request, plan, actor, signer) == evidence
+    for project_id, identity in (('other', actor), ('p', '["test","auditor"]')):
+        with pytest.raises(HTTPException) as rejected:
+            service._v19_verify_impact(project_id, 'zip', job, request, plan, identity, signer)
+        assert rejected.value.status_code == 409
+    monkeypatch.setattr(material_ingestion_service.time, 'time', lambda: 1002)
+    with pytest.raises(HTTPException) as expired:
+        service._v19_verify_impact('p', 'zip', job, request, plan, actor, signer)
+    assert expired.value.status_code == 409
+    job['impact_accepted'] = evidence
+    assert service._v19_verify_impact('p', 'zip', job, request, plan, actor, signer) == evidence

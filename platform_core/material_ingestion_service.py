@@ -7,11 +7,13 @@ from .material_ingestion_contracts import V19ImportStartReq, V19MultipartUploadR
 
 import json
 import hashlib
+import hmac
 import os
 import shutil
 import time
 import uuid
 import zipfile
+from collections import Counter
 from urllib.parse import quote
 from io import BytesIO
 from pathlib import Path
@@ -205,6 +207,7 @@ class MaterialIngestionService:
                 "id": job_id, "project_id": project_id, "dataset_id": dataset_id,
                 "batch_id": job_id, "file_name": filename,
                 "folder_confirmation_requested": payload.folder_confirmation and not payload.algorithm_id,
+                "signed_impact_requested": payload.signed_impact and payload.folder_confirmation and not payload.algorithm_id,
                 "upload_classification_requested": bool(payload.sample_classification) and not payload.algorithm_id,
                 "file_size_mb": round(int(payload.file_size) / 1024 / 1024, 2),
                 "uploaded_bytes": int(session.get("received_bytes") or 0),
@@ -422,14 +425,102 @@ class MaterialIngestionService:
         # Backward-compatible alias for historical clients; one service owns safety.
         return self._v19_cancel_import_job(project_id, job_id)
 
-    def v19_start_import_job(self, project_id: str, job_id: str, payload: V19ImportStartReq):
+    def v19_start_import_job(self, project_id: str, job_id: str, payload: V19ImportStartReq, *, actor='', sign_impact=None):
         # Same-project submit is one atomic operation even across API processes.
         with FileLock(str(self.dependencies.v19_import_jobs_dir(project_id) / ".enqueue.lock"), timeout=120):
             # Starting and cancelling share the same per-job fence.  Once a
             # cancellation request is durable no concurrent tab/process can queue
             # the job or freeze a new label mapping behind it.
             with self.dependencies._v19_stop_fence(project_id, job_id):
-                return self._v19_start_import_job_locked(project_id, job_id, payload)
+                return self._v19_start_import_job_locked(project_id, job_id, payload, actor=actor, sign_impact=sign_impact)
+
+    def v19_impact_revisions(self, project_id):
+        from .negative_pool import open_negative_pool
+
+        store = self.dependencies.material_store(project_id)
+        labels = self.dependencies.project_label_items(self.dependencies.get_project(project_id))
+        return {
+            'material': str(store.current_revision()),
+            'categories': open_negative_pool(store).revision(),
+            'labels': zip_folders.digest([
+                [row.get(key) for key in ('class_id', 'code', 'active', 'status', 'display_name')]
+                for row in labels
+            ]),
+        }
+
+    def v19_impact_preview(self, project_id, job_id, payload, *, actor, sign_impact):
+        self.dependencies._authorize_business_file_project(project_id)
+        with self.dependencies._v19_stop_fence(project_id, job_id):
+            job = self.dependencies.v19_read_job(project_id, job_id)
+            if (job.get('status') != 'selecting' or job.get('cancel_requested')
+                    or not job.get('purpose_confirmation_supported') or not actor):
+                raise HTTPException(409, detail='当前 ZIP 无法生成正式影响预检')
+            if payload.create_labels or payload.impact_token:
+                raise HTTPException(422, detail='请先登记新标签，再核对本次导入')
+            revisions = self.v19_impact_revisions(project_id)
+            plan = self._v19_confirm_folder_rules(project_id, job_id, job, payload)
+            rules = plan.get('image_rules')
+            if not rules:
+                raise HTTPException(422, detail='正式预检需要明确的逐图用途范围')
+            hashes = self.dependencies.material_store(project_id).find_existing_content_hashes(
+                rule['source_content_sha256'] for rule in rules.values()
+            )
+            effective = [rule for rule in rules.values() if rule['source_content_sha256'] not in hashes]
+            if revisions != self.v19_impact_revisions(project_id):
+                raise HTTPException(409, detail='预检期间标签、分类或素材已变化，请重新核对')
+            impact = {
+                'selected_paths': plan['source_selected_count'],
+                'unique_images': len(rules), 'importable_images': len(effective),
+                'excluded_paths': job['valid_source_images'] - plan['source_selected_count'],
+                'archive_duplicates': plan['source_selected_count'] - len(rules),
+                'existing_duplicates': len(hashes),
+                'positive': sum(rule['sample_type'] == 'positive' for rule in effective),
+                'negative': sum(rule['sample_type'] == 'negative' for rule in effective),
+                'unclassified': sum(rule['sample_type'] == 'unclassified' for rule in effective),
+                'conflicts': sum(bool(rule.get('conflict')) for rule in rules.values()),
+                'category_counts': dict(Counter(category for rule in effective for category in rule['negative_category_ids'])),
+            }
+            evidence = {
+                'version': 1, 'project_id': project_id, 'job_id': job_id,
+                'actor': hashlib.sha256(actor.encode('utf-8')).hexdigest(),
+                'scan_digest': payload.source_scan_digest, 'archive_digest': job['source_zip_sha256'],
+                'intent_digest': zip_folders.digest(payload.model_dump(exclude={'impact_token'})),
+                'plan_digest': zip_folders.digest(plan), 'revisions': revisions,
+                'impact': impact, 'expires_at': int(time.time()) + 600,
+            }
+            token = sign_impact(evidence)
+            job.update(impact_required=True, impact_preview=evidence)
+            self.dependencies.v19_write_job(project_id, job)
+            return {'impact_token': token, 'impact': impact, 'expires_at': evidence['expires_at']}
+
+    def v19_impact_images(self, project_id, job_id, offset, limit, query):
+        self.dependencies._authorize_business_file_project(project_id)
+        job = self.dependencies.v19_read_job(project_id, job_id)
+        if job.get('status') != 'selecting' or not job.get('purpose_confirmation_supported'):
+            raise HTTPException(409, detail='当前 ZIP 无可编辑的扫描图片')
+        needle = query.strip().casefold()
+        rows = [row for row in self.dependencies.v19_read_scan_images(project_id, job_id)
+                if row.get('content_sha256') and row.get('annotation_state') != 'INVALID_IMAGE'
+                and needle in row['path'].casefold()]
+        items = [{key: row.get(key) for key in ('path', 'annotation_state', 'split', 'class_ids')}
+                 for row in rows[offset:offset + limit]]
+        return {'scan_digest': job['source_scan_digest'], 'items': items, 'total': len(rows), 'offset': offset}
+
+    def _v19_verify_impact(self, project_id, job_id, job, payload, plan, actor, sign_impact):
+        bound = job.get('impact_accepted')
+        evidence = bound or job.get('impact_preview')
+        if (not evidence or not actor or not sign_impact or not payload.impact_token
+                or not hmac.compare_digest(payload.impact_token, sign_impact(evidence))
+                or evidence['actor'] != hashlib.sha256(actor.encode('utf-8')).hexdigest()
+                or evidence['project_id'] != project_id or evidence['job_id'] != job_id
+                or evidence['archive_digest'] != job.get('source_zip_sha256')
+                or evidence['scan_digest'] != payload.source_scan_digest
+                or evidence['intent_digest'] != zip_folders.digest(payload.model_dump(exclude={'impact_token'}))):
+            raise HTTPException(409, detail='正式影响预检与当前任务、账号或用途不匹配')
+        if not bound and (evidence['expires_at'] < time.time() or evidence['plan_digest'] != zip_folders.digest(plan)
+                          or evidence['revisions'] != self.v19_impact_revisions(project_id)):
+            raise HTTPException(409, detail='正式影响预检已过期或依据变化，请重新核对')
+        return evidence
 
     def v19_label_samples(self, project_id: str, job_id: str, class_id: str):
         self.dependencies.get_project(project_id)
@@ -934,6 +1025,9 @@ class MaterialIngestionService:
         result = dict(job or {})
         result.pop("images", None)
         result.pop('folder_confirmation', None)
+        result.pop('impact_preview', None)
+        result.pop('impact_accepted', None)
+        result.pop('impact_signature', None)
         if result.get('folder_confirmation_required'):
             image_limit = 0
         # A readable but stale job.json is not proof that a worker still runs after
@@ -1201,9 +1295,11 @@ class MaterialIngestionService:
                 raise HTTPException(409, detail='当前 ZIP 扫描没有可用的逐图用途证据')
             class_purposes = {key: value.model_dump() for key, value in (payload.class_purposes or {}).items()}
             group_purposes = {key: value.model_dump() for key, value in (payload.group_purposes or {}).items()}
+            image_purposes = {key: value.model_dump() for key, value in (payload.image_purposes or {}).items()}
             if frozen:
                 criteria = sorted(set(payload.selected_paths)) if payload.selected_paths is not None else None
                 if (frozen['class_purposes'] != class_purposes or frozen['group_purposes'] != group_purposes
+                        or frozen.get('image_purposes', {}) != image_purposes
                         or frozen.get('requested_paths') != criteria or frozen['label_mapping'] != payload.label_mapping):
                     raise HTTPException(409, detail='该任务的逐图用途和标签映射已冻结')
                 return frozen
@@ -1212,12 +1308,13 @@ class MaterialIngestionService:
             try:
                 selected, rules = zip_folders.normalize_purposes(
                     images, payload.selected_paths, class_purposes, group_purposes, payload.label_mapping,
-                    job.get('external_classes') or [], active, categories,
+                    job.get('external_classes') or [], active, categories, image_purposes,
                 )
             except (TypeError, ValueError) as error:
                 raise HTTPException(422, detail=str(error)) from error
             return {'scan_digest': payload.source_scan_digest, 'selected_paths': sorted(rules), 'image_rules': rules,
                     'source_selected_count': len(selected), 'class_purposes': class_purposes, 'group_purposes': group_purposes,
+                    'image_purposes': image_purposes,
                     'requested_paths': sorted(set(payload.selected_paths)) if payload.selected_paths is not None else None}
         if frozen:
             active = {code for rule in frozen['rules'].values() for code in rule['intended_label_codes']}
@@ -1234,7 +1331,7 @@ class MaterialIngestionService:
             raise HTTPException(409, detail='该任务的文件夹或标签映射已冻结，不能更改')
         return {'scan_digest': payload.source_scan_digest, 'selected_paths': selected, 'rules': rules}
 
-    def _v19_start_import_job_locked(self, project_id: str, job_id: str, payload: V19ImportStartReq):
+    def _v19_start_import_job_locked(self, project_id: str, job_id: str, payload: V19ImportStartReq, *, actor='', sign_impact=None):
         job = self.dependencies.v19_read_job(project_id, job_id)
         if job.get("history_hidden"):
             raise HTTPException(status_code=409, detail="该记录已清空历史并释放临时文件，不能重复启动")
@@ -1243,9 +1340,13 @@ class MaterialIngestionService:
         folder_plan = None
         if job.get('folder_confirmation_required'):
             folder_plan = self._v19_confirm_folder_rules(project_id, job_id, job, payload)
+            if job.get('impact_required') or payload.image_purposes is not None or payload.impact_token:
+                job['impact_accepted'] = self._v19_verify_impact(project_id, job_id, job, payload, folder_plan, actor, sign_impact)
+                job['impact_signature'] = payload.impact_token
             if job.get('folder_confirmation') and job.get('status') == 'done':
                 return self.v19_public_job(project_id, job)
-        elif payload.folder_rules is not None or payload.source_scan_digest or payload.class_purposes is not None or payload.group_purposes is not None:
+        elif (payload.folder_rules is not None or payload.source_scan_digest or payload.class_purposes is not None
+              or payload.group_purposes is not None or payload.image_purposes is not None or payload.impact_token):
             raise HTTPException(409, detail='该任务没有文件夹扫描证据')
         if job.get("status") == "running":
             return self.v19_public_job(project_id, job)

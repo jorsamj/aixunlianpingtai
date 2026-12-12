@@ -310,10 +310,43 @@ test('ZIP label pager, search and staged creation work before mixed-purpose impo
     await page.setViewportSize({width:1440,height:900});
 
     const id=await review.getAttribute('data-review-key');
+    const jobUrl=`${origin}/api/v19/projects/${project.id}/import/jobs/${id}`;
+    await review.getByRole('button',{name:'逐图用途',exact:true}).click();
+    const images=page.getByRole('dialog',{name:'逐图用途',exact:true});
+    const imagePath='images/train/missing.jpg';
+    await images.getByRole('combobox',{name:`逐图用途 ${imagePath}`,exact:true}).selectOption('negative');
+    await images.getByRole('combobox',{name:`逐图分类 ${imagePath}`,exact:true}).click();
+    await page.getByRole('option').filter({hasText:category}).click();
+    await expect(images.getByRole('row').filter({hasText:imagePath})).toContainText('缺失 TXT');
+    await page.screenshot({path:info.outputPath('zip-individual-purpose-1440x900.png'),animations:'disabled'});
+    await images.getByRole('button',{name:'完成',exact:true}).click();
+    const previewResponse=page.waitForResponse(response=>response.url()===jobUrl+'/impact-preview');
     await page.getByRole('button',{name:'核对导入范围',exact:true}).click();
+    const previewResult=await previewResponse;
+    expect(previewResult.ok()).toBe(true);
+    const previewPacket=previewResult.request().postDataJSON();
+    const proof=await previewResult.json();
+    expect(proof.impact).toMatchObject({unique_images:3,importable_images:3,negative:1,positive:1,unclassified:1});
+    expect((await request.post(jobUrl+'/start',{data:previewPacket})).status()).toBe(409);
+    expect((await request.post(jobUrl+'/start',{data:{...previewPacket,impact_token:proof.impact_token,image_purposes:{}}})).status()).toBe(409);
     const confirm=page.locator('[data-zip-confirm-button]');
     await expect(confirm).toBeEnabled();
-    await expect(review.getByRole('alert').filter({hasText:'实际导入影响尚未核验'})).toBeVisible();
+    const changed=await request.post(`${origin}/api/v61/projects/${project.id}/negative-pool/categories`,{data:{name:'令旧签名失效的分类修订'}});
+    expect(changed.ok()).toBe(true);
+    const stale=page.waitForResponse(response=>response.url()===jobUrl+'/start');
+    await confirm.click();
+    expect((await stale).status()).toBe(409);
+    await expect(review.getByRole('alert').filter({hasText:'正式影响预检已过期或依据变化'})).toBeVisible();
+    const excluded = await request.post(jobUrl+'/impact-preview',{data:{...previewPacket,image_purposes:{
+      ...previewPacket.image_purposes,'images/test/unlabeled.jpg':{purpose:'exclude',category_id:''},
+    }}});
+    expect(excluded.ok()).toBe(true);
+    expect((await excluded.json()).impact).toMatchObject({excluded_paths:1,importable_images:2,unclassified:0});
+    const refreshed=page.waitForResponse(response=>response.url()===jobUrl+'/impact-preview');
+    await page.getByRole('button',{name:'核对导入范围',exact:true}).click();
+    const nextProof=await (await refreshed).json();
+    expect(nextProof.impact_token).not.toBe(proof.impact_token);
+    await expect(review.getByLabel('正式影响预检')).toContainText('负样本1');
     await expect(review.getByRole('row').filter({hasText:'object_0'})).toContainText(category);
     for(const [width,height] of [[1280,720],[1366,768],[1440,900],[1920,1080]]){
       await page.setViewportSize({width,height});
@@ -326,6 +359,12 @@ test('ZIP label pager, search and staged creation work before mixed-purpose impo
     expect((await job()).report).toMatchObject({imported_images:3,boxes:10});
     const list=await (await request.get(`${origin}/api/v61/projects/${project.id}/materials?reader_view=true&page=1&page_size=48`)).json();
     expect(list.items.map(item=>item.filename).sort()).toEqual(['detection.jpg','missing.jpg','unlabeled.jpg']);
+    const pool=await (await request.get(`${origin}/api/v61/projects/${project.id}/negative-pool`)).json();
+    expect(pool.items.map(item=>item.id)).toEqual([list.items.find(item=>item.filename==='missing.jpg').id]);
+    expect(pool.items[0].negative_pool.categories.map(row=>row.name)).toEqual([category]);
+    const replay=await request.post(jobUrl+'/start',{data:{...previewPacket,impact_token:nextProof.impact_token}});
+    expect(replay.ok()).toBe(true);
+    expect((await replay.json()).id).toBe(id);
     expect((await readLabels()).map(label=>label.code||label)).toContain('audit_new');
   } finally { await context?.close();child.kill(); }
 });

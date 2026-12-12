@@ -2824,7 +2824,7 @@ def _v50_cleanup_buffered_image_batch_files(
     return errors
 
 
-def _v50_end_image_batch(save: bool = True):
+def _v50_end_image_batch(save: bool = True, *, validate_before_write=None):
     batch = _IMAGE_BATCH_CTX.get()
     _IMAGE_BATCH_CTX.set(None)
     if not batch:
@@ -2849,7 +2849,7 @@ def _v50_end_image_batch(save: bool = True):
                 "批量导入回滚失败：" + "; ".join(cleanup_errors)
             )
         return []
-    if not records and not patches and not deferred_annotations:
+    if not records and not patches and not deferred_annotations and validate_before_write is None:
         return []
 
     try:
@@ -2875,6 +2875,8 @@ def _v50_end_image_batch(save: bool = True):
                 _v50_assert_dataset_writable_locked(project_id, dataset_id)
             repository = material_store(project_id)
             with material_annotation_lifecycle_fence(project_dir(project_id)):
+                if validate_before_write is not None:
+                    validate_before_write()
                 if not patches:
                     persisted_materials = repository.upsert_many(records)
                 else:
@@ -11138,7 +11140,21 @@ def _v19_read_import_report_locked(project_id: str, job_id: str, job: Optional[D
     return dict(value) if isinstance(value, dict) else {}
 
 
-app.include_router(create_material_ingestion_router_2(_material_ingestion_service))
+def _v19_sign_import_impact(evidence):
+    import hmac
+
+    key = _CHANGLIAN_AUTH_SESSIONS.key_path.read_bytes()
+    if len(key) < 32:
+        raise RuntimeError('ZIP impact signing key unavailable')
+    message = b'zip-import-impact:v1\x00' + zip_folders.digest(evidence).encode('ascii')
+    return hmac.new(key, message, hashlib.sha256).hexdigest()
+
+
+app.include_router(create_material_ingestion_router_2(
+    _material_ingestion_service,
+    actor=lambda request, project_id: _project_browser_actor(request, project_id),
+    sign_impact=_v19_sign_import_impact,
+))
 
 
 def v19_unannotated_import_page(project_id: str, job_id: str, cursor: int=0, limit: int=150):
@@ -12018,6 +12034,21 @@ def v19_import_worker(project_id: str, dataset_id: str, job_id: str, selected_pa
 def _v19_apply_folder_classification(project_id, job, report):
     return _material_ingestion_service()._v19_apply_folder_classification(project_id, job, report)
 
+def _v19_assert_import_impact(project_id, job_id, job, folder_plan):
+    import hmac
+
+    evidence = job.get('impact_accepted')
+    signature = job.get('impact_signature') or ''
+    original_plan = {key: value for key, value in folder_plan.items()
+                     if key not in {'label_mapping', 'source_zip_sha256', 'project_id', 'job_id'}}
+    if (not evidence or not hmac.compare_digest(signature, _v19_sign_import_impact(evidence))
+            or evidence['project_id'] != project_id or evidence['job_id'] != job_id
+            or evidence['scan_digest'] != folder_plan['scan_digest']
+            or evidence['archive_digest'] != folder_plan['source_zip_sha256']
+            or evidence['plan_digest'] != zip_folders.digest(original_plan)
+            or evidence['revisions'] != _material_ingestion_service().v19_impact_revisions(project_id)):
+        raise ValueError('正式导入影响证据已失效，未写入本批素材，请重新核验')
+
 
 def v19_retry_folder_classification(project_id: str, job_id: str):
     return _material_ingestion_service().v19_retry_folder_classification(project_id, job_id)
@@ -12243,7 +12274,11 @@ def _v19_import_worker_impl(project_id: str, dataset_id: str, job_id: str, selec
                                 # Keep recovery IDs before the original material commit. The
                                 # retry path still verifies each ID against committed provenance.
                                 v19_update_job(project_id, job_id, report=report)
-                            _v50_end_image_batch(save=True)
+                            if job.get('impact_required'):
+                                _v50_end_image_batch(save=True, validate_before_write=lambda:
+                                    _v19_assert_import_impact(project_id, job_id, job, folder_plan))
+                            else:
+                                _v50_end_image_batch(save=True)
                             committed = True
                     except BaseException:
                         if _v50_active_image_batch(project_id):
@@ -12518,6 +12553,7 @@ def _v19_finalize_multipart_upload_impl(project_id: str, upload_id: str):
             "upload_progress": 100,
             "scan_seconds": scan_seconds,
             "status": "selecting",
+            "impact_required": bool(latest.get("signed_impact_requested") and scan.get("purpose_confirmation_supported")),
             "sample_classification_required": scan.get("scan_kind") != "RAW_UNANNOTATED" or bool(latest.get("upload_algorithm_id")) or bool(latest.get("upload_classification_requested")),
             "stage": "上传与校验完成",
             "progress": 48,
@@ -18652,15 +18688,19 @@ def _review_training_negative(project_id, item, effective_codes, actor):
 
 from platform_core.negative_pool_api import create_negative_pool_router
 
-def _negative_pool_category_actor(request: Request, project_id: str) -> str:
-    _authorize_business_file_project(project_id)
+def _verified_operation_actor(request: Request) -> str:
     if _auth_test_bypass_enabled():
         return json.dumps(['test', 'isolated-test-runtime'])
     claims = getattr(request.state, 'changlian_user', None) or {}
     username = str(claims.get('username') or '').strip()
     if not username:
-        raise HTTPException(401, '请先登录平台后管理负样本分类')
+        raise HTTPException(401, '请先登录平台后执行此操作')
     return json.dumps([str(claims.get('provider') or 'changlian'), username], ensure_ascii=False)
+
+
+def _project_browser_actor(request: Request, project_id: str) -> str:
+    _authorize_business_file_project(project_id)
+    return _verified_operation_actor(request)
 
 def _negative_pool_training_usage(project_id, rows):
     from platform_core.training_material_usage import TrainingMaterialUsage
@@ -18670,7 +18710,7 @@ def _negative_pool_training_usage(project_id, rows):
     return TrainingMaterialUsage(database).query_filter(project_id, '', rows, exclude_used=False)['by_image_id']
 
 app.include_router(create_negative_pool_router(material_store, _authorize_business_file_project,
-    public_material, usage_for_page=_negative_pool_training_usage, category_actor=_negative_pool_category_actor))
+    public_material, usage_for_page=_negative_pool_training_usage, category_actor=_project_browser_actor))
 
 app.include_router(training_material_picker_router(
     _authorize_business_file_project,

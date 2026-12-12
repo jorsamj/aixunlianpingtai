@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import {computed,nextTick,onMounted,ref,shallowRef,watch} from 'vue';
-import type {ZipImportRuntime,ZipImportSnapshotJob,ZipReviewBox,ZipReviewSample,ZipReviewSnapshot} from '../../../static/modules/zip-import-runtime.js';
+import type {ZipImagePurpose,ZipImportRuntime,ZipImportSnapshotJob,ZipReviewBox,ZipReviewSample,ZipReviewSnapshot} from '../../../static/modules/zip-import-runtime.js';
 import NegativeCategorySelect from '../components/NegativeCategorySelect.vue';
+import {request} from './http';
 
 const props=defineProps<{job:ZipImportSnapshotJob;runtime:ZipImportRuntime;projectId:string}>();
 const emit=defineEmits<{close:[];accepted:[]}>();
@@ -18,6 +19,18 @@ const sampleLoading=ref(false);
 let previewRequest=0;
 const id=props.job.id;
 const base=`/api/v19/projects/${encodeURIComponent(props.projectId)}/import/jobs/${encodeURIComponent(id)}`;
+type ScannedImage={path:string;annotation_state:string;split?:string};
+interface ImpactPreview {
+  impact_token:string;
+  impact:{importable_images:number;positive:number;negative:number;unclassified:number;
+    conflicts:number;excluded_paths:number;archive_duplicates:number;existing_duplicates:number};
+}
+const impact=shallowRef<ImpactPreview>();
+const imagePurposes=computed(()=>draft.value?.imagePurposes||{});
+const imagesOpen=ref(false),imagesLoading=ref(false),imagesQuery=ref(''),imagesOffset=ref(0),imagesTotal=ref(0);
+const scannedImages=shallowRef<ScannedImage[]>([]),imagesError=ref('');
+const limit=20;
+let imageRead=0;
 const purposeNames:Record<string,string>={MISSING_SIDECAR:'缺失 TXT',EMPTY_SIDECAR:'空 TXT',INVALID_ANNOTATION:'标注损坏'};
 const classPurpose=(key:string)=>draft.value?.classPurposes[key]?.purpose||'positive';
 const groupPurpose=(key:string)=>draft.value?.groupPurposes[key]?.purpose||'unclassified';
@@ -49,11 +62,51 @@ const selectedOnPage=computed(()=>rows.value.filter(row=>selected.value.includes
 const entirePageSelected=computed(()=>rows.value.length>0&&rows.value.length===selectedOnPage.value);
 const missingCategory=computed(()=>Object.values(draft.value?.groupPurposes||{}).some(rule=>rule.purpose==='negative'&&!rule.category_id));
 const canConfirm=computed(()=>!!draft.value&&!loading.value&&!submitting.value&&!draft.value.pending&&!draft.value.conflict
-  &&!unresolved.value&&!missingCategory.value&&(!draft.value.folderRequired||draft.value.folders?.total!=null&&!draft.value.folders.error));
+  &&!unresolved.value&&!missingCategory.value&&!Object.values(imagePurposes.value).some(rule=>rule.purpose==='negative'&&!rule.category_id)
+  &&(!draft.value.folderRequired||draft.value.folders?.total!=null&&!draft.value.folders.error));
 watch(pageSize,()=>{page.value=1});
 watch(pageCount,total=>{page.value=Math.min(page.value,total)});
 function sync(){draft.value=props.runtime.reviewSnapshot(id)}
-function edit(work:()=>void){work();sync();confirming.value=false}
+function edit(work:()=>void){work();sync();impact.value=undefined;confirming.value=false}
+async function loadImages(offset=0){
+  const read=++imageRead;
+  imagesLoading.value=true;imagesError.value='';
+  try{
+    const response=await request<{items:ScannedImage[];total:number;offset:number}>(
+      `${base}/impact-images?${new URLSearchParams({offset:String(offset),limit:String(limit),query:imagesQuery.value})}`);
+    if(read!==imageRead)return;
+    scannedImages.value=response.items;imagesTotal.value=response.total;imagesOffset.value=response.offset;
+  }catch(cause){if(read===imageRead)imagesError.value=(cause as Error).message}
+  finally{if(read===imageRead)imagesLoading.value=false}
+}
+function changeImagePurpose(path:string,purpose:string){
+  if(!purpose)props.runtime.setZipImagePurpose(id,path,null);
+  else {
+    if(!['positive','negative','unclassified','exclude'].includes(purpose))return;
+    if(!imagePurposes.value[path]&&Object.keys(imagePurposes.value).length>=500){
+      imagesError.value='一次最多覆盖 500 张逐图用途，请按类别或文件夹设置其余图片。';return;
+    }
+    props.runtime.setZipImagePurpose(id,path,{purpose:purpose as ZipImagePurpose['purpose'],category_id:''});
+  }
+  sync();
+  impact.value=undefined;
+}
+function changeImageCategory(path:string,category:string){
+  props.runtime.setZipImagePurpose(id,path,{purpose:'negative',category_id:category});
+  sync();
+  impact.value=undefined;
+}
+async function reviewImpact(){
+  if(!canConfirm.value)return;
+  if(!draft.value?.modern){confirming.value=true;return}
+  submitting.value=true;error.value='';impact.value=undefined;
+  try{
+    const result=await props.runtime.confirmLabels(id,{previewOnly:true}) as ImpactPreview|null;
+    if(!result?.impact_token||!result.impact)throw new Error('未收到正式影响预检');
+    impact.value=result;confirming.value=true;sync();
+  }catch(cause){error.value=(cause as Error).message}
+  finally{submitting.value=false}
+}
 async function load(offset=0){
   loading.value=true;error.value='';
   try{
@@ -75,13 +128,14 @@ async function verify(){
   finally{submitting.value=false}
 }
 async function submit(){
-  if(!canConfirm.value)return;
+  if(!canConfirm.value||(draft.value?.modern&&!impact.value))return;
   submitting.value=true;error.value='';
   try{
-    const receipt=await props.runtime.confirmLabels(id);
+    const receipt=await props.runtime.confirmLabels(id,impact.value
+      ?{impactToken:impact.value.impact_token}:undefined);
     if(receipt)emit('accepted');
     else {submitting.value=false;await verify()}
-  }catch(cause){sync();error.value=(cause as Error).message}
+  }catch(cause){sync();if(draft.value?.modern){confirming.value=false;impact.value=undefined}error.value=(cause as Error).message}
   finally{submitting.value=false}
 }
 function openEditor(key:string,kind:Editor['kind']){
@@ -191,7 +245,7 @@ onMounted(()=>void load());
       <el-button v-if="unresolved&&!confirming" link type="primary" @click="showUnresolved">定位待确认类别</el-button>
       <el-button v-if="draft.folderRequired&&!confirming" link @click="groupingSection?.scrollIntoView({block:'start'})">查看目录归集</el-button>
       <p v-if="missingCategory">有无标注分组待选分类。</p>
-      <p>用途数量待正式核验</p>
+      <p v-if="!impact">用途数量待正式核验</p>
      </aside>
      <main class="review-editor">
     <template v-if="!confirming">
@@ -269,6 +323,12 @@ onMounted(()=>void load());
        <el-button :disabled="page<=1" @click="page--">上一页</el-button><span>{{page}} / {{pageCount}}</span><el-button :disabled="page>=pageCount" @click="page++">下一页</el-button>
       </nav>
      </section>
+     <section v-if="draft.modern" class="review-section" aria-label="逐图用途">
+      <div class="review-actions">
+       <el-button @click="imagesOpen=true;loadImages()">逐图用途</el-button>
+       <span v-if="Object.keys(imagePurposes).length">已覆盖 {{Object.keys(imagePurposes).length}} 张</span>
+      </div>
+     </section>
      <section v-if="draft.folderRequired" ref="groupingSection" class="review-section review-grouping">
       <h3>{{draft.modern?'文件夹归集与无标注图片':'文件夹归集'}}</h3>
       <el-alert v-if="draft.folders?.error" :title="draft.folders.error" type="error"><el-button @click="load(draft.folders?.offset)">重试</el-button></el-alert>
@@ -331,7 +391,16 @@ onMounted(()=>void load());
     </template>
     <section v-else class="review-section" aria-label="导入范围">
      <h3>导入范围</h3>
-     <el-alert title="实际导入影响尚未核验" type="info" :closable="false" description="图片去重、正负样本数量及冲突以导入结果为准。"/>
+     <dl v-if="impact" class="workspace-inline-facts impact-summary" aria-label="正式影响预检">
+      <div><dt>可导入</dt><dd>{{impact.impact.importable_images}}</dd></div>
+      <div><dt>正样本</dt><dd>{{impact.impact.positive}}</dd></div>
+      <div><dt>负样本</dt><dd>{{impact.impact.negative}}</dd></div>
+      <div><dt>待处理</dt><dd>{{impact.impact.unclassified}}</dd></div>
+      <div><dt>重复</dt><dd>{{impact.impact.archive_duplicates+impact.impact.existing_duplicates}}</dd></div>
+      <div><dt>排除</dt><dd>{{impact.impact.excluded_paths}}</dd></div>
+      <div><dt>冲突</dt><dd>{{impact.impact.conflicts}}</dd></div>
+     </dl>
+     <el-alert v-else title="实际导入影响尚未核验" type="info" :closable="false" description="图片去重、正负样本数量及冲突以导入结果为准。"/>
      <el-table v-if="draft.rows.length" :data="draft.rows" row-key="classId" max-height="min(42vh,420px)" aria-label="已选类别映射">
       <el-table-column prop="name" label="原始类别" min-width="150" show-overflow-tooltip/>
       <el-table-column label="用途" width="92"><template #default="{row}">{{classPurpose(row.classId)==='negative'?'负样本':'正样本'}}</template></el-table-column>
@@ -347,9 +416,42 @@ onMounted(()=>void load());
   <template #footer>
    <el-button :disabled="submitting" aria-label="关闭窗口" @click="emit('close')">稍后处理</el-button>
    <el-button v-if="confirming" :disabled="submitting" @click="confirming=false">返回映射</el-button>
-   <el-button v-if="!confirming" type="primary" :disabled="!canConfirm" @click="confirming=true">核对导入范围</el-button>
+   <span v-if="!confirming&&draft?.modern&&Object.keys(draft.pendingCreate).length" class="review-staged">核对时先登记已选新标签</span>
+   <el-button v-if="!confirming" type="primary" :disabled="!canConfirm" :loading="submitting" @click="reviewImpact">核对导入范围</el-button>
    <el-button v-else type="primary" data-zip-confirm-button :disabled="!canConfirm" :loading="submitting" @click="submit">确认导入</el-button>
   </template>
+  <el-dialog v-model="imagesOpen" append-to-body title="逐图用途" width="min(840px,94vw)" align-center>
+   <section v-if="draft" class="review-section">
+    <form class="review-actions" @submit.prevent="loadImages()">
+     <el-input v-model="imagesQuery" aria-label="搜索 ZIP 图片路径" clearable maxlength="200"/>
+     <el-button native-type="submit" :loading="imagesLoading">搜索</el-button>
+    </form>
+    <el-alert v-if="imagesError" :title="imagesError" type="error" :closable="false"/>
+    <el-table :data="scannedImages" row-key="path" v-loading="imagesLoading" max-height="48vh" aria-label="ZIP 扫描图片">
+     <el-table-column prop="path" label="图片路径" min-width="210" show-overflow-tooltip/>
+     <el-table-column label="标注证据" width="104"><template #default="{row}">{{row.annotation_state==='VALID_GT'?'有效标注':purposeNames[row.annotation_state]||'待核验'}}</template></el-table-column>
+     <el-table-column label="用途" width="150"><template #default="{row}">
+      <select :aria-label="`逐图用途 ${row.path}`" :value="imagePurposes[row.path]?.purpose||''" @change="changeImagePurpose(row.path,value($event))">
+       <option value="">沿用映射</option><option value="positive" :disabled="row.annotation_state==='INVALID_ANNOTATION'">正样本</option>
+       <option value="negative" :disabled="row.split==='test'||row.annotation_state==='INVALID_ANNOTATION'">负样本</option>
+       <option value="unclassified">稍后处理</option><option value="exclude">排除</option>
+      </select>
+     </template></el-table-column>
+     <el-table-column label="负样本分类" min-width="160"><template #default="{row}">
+      <NegativeCategorySelect v-if="imagePurposes[row.path]?.purpose==='negative'" :label="`逐图分类 ${row.path}`"
+       :categories="draft.categories" assign :model-value="imagePurposes[row.path]?.category_id||''"
+       @update:model-value="category=>changeImageCategory(row.path,category)"/>
+      <span v-else>—</span>
+     </template></el-table-column>
+    </el-table>
+    <nav class="review-actions" aria-label="逐图用途分页">
+     <el-button :disabled="!imagesOffset||imagesLoading" @click="loadImages(imagesOffset-limit)">上一页</el-button>
+     <span>共 {{imagesTotal}} 张</span>
+     <el-button :disabled="imagesOffset+limit>=imagesTotal||imagesLoading" @click="loadImages(imagesOffset+limit)">下一页</el-button>
+    </nav>
+   </section>
+   <template #footer><el-button type="primary" @click="imagesOpen=false">完成</el-button></template>
+  </el-dialog>
   <el-dialog :model-value="!!sampleClass" append-to-body title="原图与标注" width="min(760px, 92vw)" align-center @close="closePreview">
    <section class="review-section" aria-label="样本内容">
     <h3 class="workspace-ellipsis" :title="sampleName">{{sampleName}}</h3>
@@ -442,6 +544,10 @@ select{max-width:100%;height:34px;color:var(--ui-text);background:var(--ui-surfa
 .review-head{gap:12px}
 .review-head strong{max-width:70%}
 .review-evidence>.el-button + .el-button{margin-inline-start:0}
+.impact-summary{display:flex;flex-wrap:wrap;gap:8px 16px}
+.impact-summary>div{display:flex;gap:6px;white-space:nowrap}
+.impact-summary dd{margin:0;font-weight:650}
+.review-staged{margin-inline-end:10px;font-size:12px;color:var(--ui-text-secondary)}
 @media(min-width:760px) and (max-width:1100px){
  .zip-label-confirm,.review-section{gap:6px}
  .review-steps{padding-bottom:5px}
