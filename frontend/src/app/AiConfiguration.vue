@@ -264,11 +264,13 @@ onBeforeUnmount(() => controller.abort());
           <el-button type="primary" :disabled="loadingModels || saving || modelWriteUnconfirmed || !!modelLoadError" @click="editModel()">新增视觉模型</el-button>
         </div>
       </header>
-      <p class="reference-note">通用模型的参考素材 ID 仅随任务保存。当前推理接口只接收待标注的单张图片。</p>
+      <details class="reference-note"><summary>参考素材与凭据说明</summary>
+        <p>通用模型的参考素材 ID 仅随任务保存，当前推理使用待标注的单张图片。凭据和删除引用保护由服务端执行。</p>
+      </details>
       <p v-if="modelLoadError" role="alert">{{ modelLoadError }}</p>
       <p v-if="!editOpen && modelError" role="alert">{{ modelError }}</p>
       <p v-if="modelNotice" role="status">{{ modelNotice }}</p>
-      <dl v-if="models.length" class="model-summary" aria-label="视觉模型概览">
+      <dl v-if="models.length" class="model-summary workspace-inline-facts" aria-label="视觉模型概览">
         <div><dt>模型配置</dt><dd>{{ modelSummary.total }}</dd></div>
         <div><dt>已启用</dt><dd>{{ modelSummary.enabled }}</dd></div>
         <div><dt>默认标注</dt><dd>{{ modelSummary.defaults }}</dd></div>
@@ -278,8 +280,8 @@ onBeforeUnmount(() => controller.abort());
       <el-table v-loading="loadingModels" :data="models" empty-text="暂无视觉模型">
         <el-table-column label="模型配置" min-width="172">
           <template #default="{ row }">
-            <strong>{{ row.name }}</strong>
-            <small>{{ row.model_name || '未填写模型 ID' }}</small>
+            <strong class="workspace-ellipsis" :title="row.name">{{ row.name }}</strong>
+            <small class="workspace-ellipsis" :title="row.model_name">{{ row.model_name || '未填写模型 ID' }}</small>
             <small v-if="row.default_for_annotation">默认标注</small>
           </template>
         </el-table-column>
@@ -298,7 +300,7 @@ onBeforeUnmount(() => controller.abort());
         </el-table-column>
         <el-table-column label="服务地址 / 最近测试" min-width="184">
           <template #default="{ row }">
-            <span class="service-url">{{ row.base_url || row.detect_url || '—' }}</span>
+            <span class="service-url workspace-ellipsis" :title="row.base_url || row.detect_url">{{ row.base_url || row.detect_url || '—' }}</span>
             <small>{{ row.last_test?.checked_at?.slice(0, 19).replace('T', ' ') || '尚无测试记录' }}</small>
           </template>
         </el-table-column>
@@ -313,7 +315,6 @@ onBeforeUnmount(() => controller.abort());
           </template>
         </el-table-column>
       </el-table>
-      <p v-if="models.length">删除使用原模型配置删除合同；凭据和引用保护由服务端执行。</p>
     </section>
     <AiPromptSettings :models="models" :prompts="prompts" :loading="loadingPrompts" :load-error="promptLoadError" @refresh="reloadPrompts" @retry="reloadPrompts" />
 
@@ -442,6 +443,11 @@ onBeforeUnmount(() => controller.abort());
 .query-section small { display: block; margin-top: 7px; }
 .query-row { display: grid; grid-template-columns: minmax(100px, 1fr) minmax(140px, 3fr) auto; gap: 8px; margin-bottom: 8px; }
 .advanced summary { cursor: pointer; margin-bottom: 12px; }
+@media(min-width:1000px){
+ .model-summary.workspace-inline-facts{display:flex;flex-wrap:wrap;gap:8px 20px}
+ .model-summary.workspace-inline-facts>div{display:flex;align-items:baseline;gap:6px;padding:0;border:0}
+ .model-summary.workspace-inline-facts dd{margin:0;font-size:14px}
+}
 @media (max-width: 540px) { .query-row { grid-template-columns: 1fr; } }
 </style>
 
