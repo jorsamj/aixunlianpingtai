@@ -537,24 +537,28 @@ def test_audit_exposes_final_active_merge_target_but_never_defaults_orphan(
 ):
     project_id, image = seeded_project
     project = app_module.get_project(project_id)
-    project["labels"].extend(["Helmet", "helmet_alias"])
-    project["label_meta"].extend(
-        [
-            {"status": "merged", "merged_into": "helmet_alias"},
-            {"status": "merged", "merged_into": "smoke"},
-        ]
-    )
+    legacy_class_id = len(project["labels"])
+    project["labels"].extend(["Helmet", "helmet_alias", "head"])
+    project["label_meta"].extend([{"status": "active"} for _ in range(3)])
     app_module.save_project(project)
     AnnotationRepository(app_module.project_dir(project_id)).upsert(
         image["id"],
         [
-            {"label": "Helmet", "class_id": 2},
-            {"label": "head", "class_id": 12},
+            {"label": "Helmet", "class_id": legacy_class_id},
+            {"label": "head", "class_id": legacy_class_id + 2},
         ],
         annotation_state="annotated",
         annotation_scope=["Helmet", "head"],
         project_material=False,
     )
+    # Model old GT surviving a catalog migration. The current writer correctly
+    # rejects using merged or missing labels for a new annotation.
+    project["labels"].pop()
+    project["label_meta"][legacy_class_id:] = [
+        {"status": "merged", "merged_into": "helmet_alias"},
+        {"status": "merged", "merged_into": "smoke"},
+    ]
+    app_module.save_project(project)
     _repository, _artifacts, scheduler = _isolated_runtime(tmp_path, monkeypatch)
     audit = client.post(
         f"/api/v54/projects/{project_id}/labels/integrity/audits"
