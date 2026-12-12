@@ -5,7 +5,7 @@ import {resolve} from 'node:path';
 test('清洗跨页全选在预检和创建使用相同手动排除范围', async ({page}) => {
   const project = 'clean-selection';
   const root = '/api/v47/projects/' + project;
-  let preview, creation;
+  let preview, creation, failNextPreflight=false;
   await page.route('**/app/**', route => {
     const name = new URL(route.request().url()).pathname.slice('/app/'.length) || 'index.html';
     return route.fulfill({path:resolve('../static/vue-app',name),
@@ -24,6 +24,10 @@ test('清洗跨页全选在预检和创建使用相同手动排除范围', async
     }
     if(pathname===root+'/clean-runtime/preflight'){
       preview=request.postDataJSON();
+      if(failNextPreflight){
+        failNextPreflight=false;
+        return route.fulfill({status:503,json:{detail:'范围暂时无法核对'}});
+      }
       return route.fulfill({json:{selected_count:49-(preview.selection_spec?.excluded_image_ids?.length||0),
         repository_revision:12,agent_available:false}});
     }
@@ -46,6 +50,13 @@ test('清洗跨页全选在预检和创建使用相同手动排除范围', async
   await expect(dialog).toContainText('最终匹配 48 张');
   await dialog.locator('.el-pager').getByText('2',{exact:true}).click();
   const second=dialog.getByText('第 2 页照片.jpg',{exact:true});
+  failNextPreflight=true;
+  await second.click();
+  await expect(dialog.getByRole('alert')).toContainText('范围暂时无法核对');
+  await expect(dialog.getByRole('button',{name:'开始清洗',exact:true})).toBeDisabled();
+  await second.click();
+  await expect(dialog).toContainText('最终匹配 48 张');
+  await expect(dialog.getByRole('alert')).toHaveCount(0);
   await second.click();
   await expect(dialog).toContainText('最终匹配 47 张');
   await uxSample(page,'cleaning-scope-confirmation');

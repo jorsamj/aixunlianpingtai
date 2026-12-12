@@ -28,6 +28,7 @@ const failure=ref<MaterialBatchTask>();
 const removalReceipt=ref<MaterialBatchTask>();
 const task=computed(()=>rows.value.find(row=>row.id===selected.value));
 const form=ref(!!inherited), error=ref(''), notice=ref(''), busy=ref(false), refreshing=ref(false), checking=ref(false);
+const preflightError=ref('');
 const uncertain=ref(false), confirmationUnknown=ref('');
 const createKey='clean-create:'+JSON.stringify([actor,projectId]);
 const keepKey=(id:string)=>'clean-confirm:'+JSON.stringify([actor,projectId,id]);
@@ -112,6 +113,7 @@ function selection(repositoryRevision?:number){
 async function preflight(){
   const generation=++checkGeneration;
   runtime.value=null;
+  preflightError.value='';
   checking.value=false;
   if(!form.value)return;
   if((inheritedRequested&&!inherited)||(!inherited&&scope.value==='selected'&&!filtered.value&&!imageIds.value.length))return;
@@ -124,14 +126,14 @@ async function preflight(){
       if(!hasLabels)return;
       if(inherited&&(result.selected_count!==inherited.count||!Number.isSafeInteger(result.repository_revision)
         ||(inherited.selection.scope==='FILTERED'&&result.repository_revision!==inherited.selection.repository_revision))){
-        error.value='继承范围或版本已变化，请返回素材库刷新并重新全选。';
+        preflightError.value='继承范围或版本已变化，请返回素材库刷新并重新全选。';
         return;
       }
       runtime.value=result;
       if(!result.agent_available)execution.value='local';
       if(!result.eligible_nodes?.some(row=>row.node_id===node.value))node.value=result.eligible_nodes?.[0]?.node_id||'';
     }
-  }catch(cause){if(generation===checkGeneration)reportError(cause)}
+  }catch(cause){if(generation===checkGeneration&&!lifetime.signal.aborted)preflightError.value=browseError(cause)}
   finally{if(generation===checkGeneration)checking.value=false}
 }
 async function loadPicker(page=1){
@@ -528,7 +530,7 @@ onBeforeUnmount(()=>{lifetime.abort();clearTimeout(timer)});
 
     <el-dialog v-model="form" title="创建自动清洗任务" width="min(850px, 95vw)" :close-on-click-modal="!busy" :close-on-press-escape="!busy" :show-close="!busy">
       <p>先确认扫描范围。图片删除需要单独确认。</p>
-      <el-alert v-if="error" :title="error" type="error" :closable="false" />
+      <el-alert v-if="preflightError||error" :title="preflightError||error" type="error" :closable="false" />
       <fieldset v-if="inherited" class="cleaning-inherited">
         <legend>从素材库继承的范围</legend>
         <p>{{inherited.selection.scope==='FILTERED'?'当前筛选范围':'逐项选择'}} · 预计 {{inherited.count}} 张<template v-if="inherited.selection.excluded_image_ids?.length"> · 排除 {{inherited.selection.excluded_image_ids.length}} 张</template></p>
