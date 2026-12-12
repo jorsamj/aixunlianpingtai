@@ -947,20 +947,35 @@ def test_negative_scope_extra_labels_do_not_pollute_frozen_class_mapping(tmp_pat
 
 @pytest.fixture(scope="module", autouse=True)
 def _preinstalled_mother_model():
-    """Same isolated preloaded .pt contract used by the existing training API suite."""
+    """Seed public qualification for testing material admission independently of PT verification."""
     import app as platform_app
+    from platform_core import mother_model_assets
 
     target = platform_app.DATA_DIR / "models" / "yolo11n.pt"
     target.parent.mkdir(parents=True, exist_ok=True)
     previous = target.read_bytes() if target.is_file() else None
-    target.write_bytes(b"preinstalled-w10-test-mother" * 128)
+    registry = mother_model_assets.registry_path(platform_app.DATA_DIR)
+    previous_registry = registry.read_bytes() if registry.is_file() else None
     try:
+        payload = b"preinstalled-w10-test-mother" * 128
+        target.write_bytes(payload)
+        asset = mother_model_assets.initial_asset(
+            platform_app.DATA_DIR, target, hashlib.sha256(payload).hexdigest(), source="upload",
+        )
+        mother_model_assets.put_asset(platform_app.DATA_DIR, {
+            **asset, "validation_status": "VERIFIED", "trainable": True,
+            "public_mother_eligible": True, "public_mother_code": "", "public_mother_detail": "",
+        })
         yield
     finally:
         if previous is None:
             target.unlink(missing_ok=True)
         else:
             target.write_bytes(previous)
+        if previous_registry is None:
+            registry.unlink(missing_ok=True)
+        else:
+            registry.write_bytes(previous_registry)
 
 
 def _training_ready_image(client, project_id: str, name: str, color: str) -> dict:

@@ -91,6 +91,7 @@ on:
       - 'tests/integration/test_ultralytics_loader_resource_contract.py'
       - 'tests/integration/test_uat_local_mother_model.py'
       - 'tests/api/test_training_request.py'
+      - 'tests/api/test_w10_negative_closed_loop.py'
       - 'tests/api/test_legacy_archive_cas.py'
       - 'tests/api/test_evaluation_diagnostic_image.py'
       - 'tests/api/test_mother_model_preinstall.py'
@@ -186,6 +187,7 @@ on:
       - 'tests/integration/test_ultralytics_loader_resource_contract.py'
       - 'tests/integration/test_uat_local_mother_model.py'
       - 'tests/api/test_training_request.py'
+      - 'tests/api/test_w10_negative_closed_loop.py'
       - 'tests/api/test_legacy_archive_cas.py'
       - 'tests/api/test_evaluation_diagnostic_image.py'
       - 'tests/api/test_mother_model_preinstall.py'
@@ -407,6 +409,11 @@ jobs:
           tests/unit/test_training_scheduler_target.py
           tests/api/test_training_ground_truth_gate.py::test_legacy_include_empty_cannot_reenable_unannotated_training_source
           tests/api/test_training_ground_truth_gate.py::test_remaining_model_inference_effective_http_contract
+      - name: Pure negative first-training rejection at API and preparation
+        run: >-
+          python -m pytest -q
+          tests/api/test_w10_negative_closed_loop.py::test_real_synchronous_create_first_training_pure_negative_returns_typed_code
+          tests/api/test_w10_negative_closed_loop.py::test_real_prepare_first_training_pure_negative_returns_typed_code
       - name: Permanent remote training preparation guards
         shell: bash
         run: |
