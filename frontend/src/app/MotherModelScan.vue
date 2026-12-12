@@ -222,7 +222,7 @@ void loadOperation();
   <section class="env-card" aria-label="本机母模型扫描">
     <header class="env-card-head"><h3>本机母模型扫描</h3></header>
     <el-alert v-if="hasUnscopedReceipt" title="此标签页有旧版扫描或登记记录。请由有权操作的管理员核对原任务。" type="info" :closable="false" />
-    <div class="env-actions">
+    <div class="env-actions scan-toolbar">
       <el-input v-model="root" aria-label="已配置的导入目录" placeholder="留空扫描默认母模型目录" />
       <el-button :loading="submitting" :disabled="reads.busy.scan || registering" @click="scan">扫描授权目录</el-button>
       <el-button :disabled="!taskId || submitting" :loading="reads.busy.scan" @click="loadTask">刷新扫描结果</el-button>
@@ -315,6 +315,8 @@ void loadOperation();
 .scan-detail { color: var(--workspace-muted); }
 .scan-reason { display: block; line-height: 1.4; overflow-wrap: anywhere; }
 @media (min-width: 740px) {
+  .scan-toolbar :deep(.el-input) { flex: 1 1 9rem; min-width: 8rem; }
+  .scan-toolbar :deep(.el-button) { flex: none; }
   .scan-results { margin-block: var(--ui-space-3); padding: var(--ui-space-3); border: 1px solid var(--workspace-line); border-radius: var(--ui-radius-panel); }
   .scan-result-heading, .scan-result-heading p { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--ui-space-2) var(--ui-space-3); }
   .scan-result-heading h4, .scan-result-heading p { margin: 0; }

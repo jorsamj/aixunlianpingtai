@@ -6,6 +6,7 @@ import {useReadScope} from '../composables/useReadScope';
 import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
 import {request} from './http';
 import {legacyUrl} from './navigation';
+import {storageHealthLabel} from './storage-management';
 import {readWorkspaceSession,useWorkspace,workspaceActorKey} from './main';
 interface CredentialState {configured?:boolean;masked?:string;available?:boolean;error?:string;backend?:string;writable?:boolean;environment_name?:string}
 interface PlatformConfig {
@@ -201,7 +202,7 @@ function loadPublish(){ void reads.run('publish',signal=>request<PublishConfigBo
   return body;
  }),value=>{publish.value=value});
 }
-async function toggleMapping(row:{key:string;enabled:boolean}){
+async function toggleMapping(row:{key:string;label:string;enabled:boolean}){
  if(saving.value||!publish.value?.config)return;
  saving.value=true;writeError.value='';notice.value='';
  const mapping=publish.value.config.target_mappings?.[row.key]||{};
@@ -209,7 +210,7 @@ async function toggleMapping(row:{key:string;enabled:boolean}){
   const body={expected_revision:publish.value.config.mapping_revision,target_mappings:{[row.key]:{...mapping,enabled:!row.enabled}}};
   const saved=await request<{ok:boolean;config:Record<string,unknown>}>(`/api/v64/external-publish/config`,{method:'PUT',body:JSON.stringify(body)});
   if(saved?.ok!==true||!saved.config)throw new Error('映射保存结果未返回权威配置，请刷新核对');
-  notice.value=`映射 ${row.key} 已${row.enabled?'停用':'启用'}。`;
+  notice.value=`${row.label}映射已${row.enabled?'停用':'启用'}。`;
   loadPublish();
  }catch(e){writeError.value=`映射保存失败：${e instanceof Error?e.message:'未知错误'}`}
  finally{saving.value=false}
@@ -334,7 +335,8 @@ const cacheFacts=computed<[string,unknown][]>(()=>{
  return [['主数据同步时间',date(value.synced_at)],['主数据摘要',value.master_data_digest],['算法品目',value.category_count],['算法产品',value.product_count],['分析方式',value.analysis_count],['算力环境',value.compute_platform_count]];
 });
 const endpointRows=computed(()=>Object.entries(config.value?.endpoints||{}).map(([key,path])=>({key,path})));
-const mappingLabels:Record<string,string>={original:'通用原始模型',onnx:'通用 ONNX',paddle_inference:'Paddle Inference'};
+const mappingLabels:Record<string,string>={original:'通用原始模型',onnx:'通用 ONNX',paddle_inference:'Paddle Inference',tensorrt:'NVIDIA TensorRT',ascend:'华为昇腾',rockchip:'瑞芯微',sophon:'算能'};
+const mappingStatus:Record<string,string>={BOUND:'已绑定',DISABLED:'已停用',INVALID:'映射无效',UNBOUND:'未绑定',REVIEW:'待核对',READY:'可采用'};
 function platformIndex(rows:ComputePlatformRow[]){
  const index=new Map<string,ComputePlatformRow>();
  for(const row of rows){const id=String(row.computePlatformId??row.id??'').trim();if(id&&!index.has(id))index.set(id,row)}
@@ -369,7 +371,7 @@ const mappingRows=computed(()=>{
   const vendor=key.startsWith('vendor:')?(publish.value?.local_catalog?.vendors||[]).find(row=>row.id===key.slice(7)):undefined;
   const chips=Object.entries(mapping.chip_mappings||{}).map(([localId,remoteId])=>({localId,local:chipLabel(localId),remote:platformPath(remoteId)}));
   const diagnostic=vendor?(publish.value?.mapping_diagnostics?.vendors||{})[vendor.id]:undefined;
-  return {key,label:vendor?.name||mappingLabels[key]||key,enabled:mapping.enabled!==false,platform:platformPath(mapping.compute_platform_id),chip:mapping.chip_code||'',chips,diagnostic};
+  return {key,label:mappingLabels[key]||vendor?.name||key,enabled:mapping.enabled!==false,platform:platformPath(mapping.compute_platform_id),chip:mapping.chip_code||'',chips,diagnostic};
  });
 });
 const platformOptions=computed(()=>(publish.value?.compute_platforms||[]).map(row=>({value:String(row.computePlatformId??row.id??''),label:String(row.computePlatformName??row.name??row.code??row.id??'')})).filter(row=>row.value));
@@ -491,7 +493,7 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
   </section>
 
   <section class="version-panel" v-loading="reads.busy.publish" :data-section-active="currentSection==='publish'" aria-label="交付映射配置（只读）">
-   <header><div><h2>交付映射配置</h2><h3>交付目标、芯片绑定与发布存储源 · 启用状态可编辑</h3></div><el-tag type="info">revision 校验</el-tag></header>
+   <header><h2>交付映射配置</h2></header>
    <el-alert v-if="reads.errors.publish" :title="reads.errors.publish" type="error" :closable="false"/>
    <template v-if="publish?.config">
     <details><summary>查看映射版本和接口</summary><ReadOnlyFacts :fields="mappingFacts"/></details>
@@ -499,7 +501,7 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
      <el-table-column label="交付目标" min-width="160"><template #default="{row}"><strong class="mapping-target" :title="row.label===row.key?row.label:`${row.label} (${row.key})`">{{ row.label }}</strong><small class="mapping-availability">{{ row.enabled?'已启用':'已停用' }}</small></template></el-table-column>
      <el-table-column label="畅联云算力环境" min-width="170"><template #default="{row}">{{ row.platform }}<small v-if="row.chip">固定芯片编码 {{ row.chip }}</small></template></el-table-column>
      <el-table-column label="芯片绑定（本地 → 远端）" min-width="185"><template #default="{row}"><template v-if="row.chips.length"><p v-for="chip in row.chips" :key="chip.localId">{{ chip.local }} → {{ chip.remote }}</p></template><span v-else>未绑定芯片</span></template></el-table-column>
-     <el-table-column label="映射诊断" min-width="150"><template #default="{row}"><el-tag v-if="row.diagnostic" :type="row.diagnostic.status==='BOUND'?'success':row.diagnostic.status==='DISABLED'?'info':'warning'">{{ row.diagnostic.status||'未提供' }}</el-tag><small>{{ row.diagnostic?.reason||'未提供诊断' }}</small></template></el-table-column>
+     <el-table-column label="映射诊断" min-width="150"><template #default="{row}"><el-tag v-if="row.diagnostic" :title="row.diagnostic.status" :type="row.diagnostic.status==='BOUND'?'success':row.diagnostic.status==='DISABLED'?'info':'warning'">{{ mappingStatus[row.diagnostic.status]||'状态待核对' }}</el-tag><small>{{ row.diagnostic?.reason||'未提供诊断' }}</small></template></el-table-column>
      <el-table-column label="操作" width="152" fixed="right"><template #default="{row}"><el-button link :disabled="saving" @click="toggleMapping(row)">{{ row.enabled?'停用映射':'启用映射' }}</el-button><el-button link :disabled="saving" @click="editMapping(row)">编辑目标</el-button></template></el-table-column>
     </el-table>
     <template v-if="(publish.mapping_diagnostics?.legacy_proposals||[]).length">
@@ -509,10 +511,10 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
     <h3>发布存储源</h3>
     <el-table :data="publish.storage_sources||[]" row-key="id" size="small" empty-text="尚无发布存储源">
      <el-table-column label="存储源" min-width="200"><template #default="{row}"><strong>{{ row.name||row.id }}</strong><small>{{ row.id }} · {{ row.type||'类型未提供' }}</small></template></el-table-column>
-     <el-table-column label="状态" min-width="180"><template #default="{row}"><el-tag :type="row.health_status==='HEALTHY'?'success':'info'">{{ row.health_status||'未提供' }}</el-tag><small>{{ row.is_default?'默认存储源':'非默认' }} · {{ row.enabled===false?'已停用':'已启用' }}</small></template></el-table-column>
+     <el-table-column label="状态" min-width="180"><template #default="{row}"><el-tag :title="row.health_status" :type="row.health_status==='HEALTHY'?'success':'info'">{{ storageHealthLabel(row.health_status) }}</el-tag><small>{{ row.is_default?'默认存储源':'非默认' }} · {{ row.enabled===false?'已停用':'已启用' }}</small></template></el-table-column>
      <el-table-column label="密钥状态" min-width="200"><template #default="{row}"><el-tag :type="row.secret_configured?'success':'warning'">{{ row.secret_configured?'已配置':'未配置' }}</el-tag><small>{{ row.secret_masked||'无脱敏标识' }}</small></template></el-table-column>
     </el-table>
-    <p><small>映射在此页按本地厂商/芯片与算力环境选择保存（携带 revision）；发布存储源与密钥的维护使用 <router-link :to="{name:'storage-management',params:{projectId}}">存储管理</router-link>。</small></p>
+    <p><router-link :to="{name:'storage-management',params:{projectId}}">维护发布存储源和密钥</router-link></p>
    </template>
   </section>
 
@@ -545,7 +547,7 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
     <el-table v-if="publishPending.items.length" :data="publishPending.items" row-key="model_key" size="small" max-height="240">
      <el-table-column label="模型" min-width="220"><template #default="{row}">{{row.name||row.file_name||row.path||'未提供'}}</template></el-table-column>
      <el-table-column label="类型" width="110"><template #default="{row}">{{row.type||row.format||'未提供'}}</template></el-table-column>
-     <el-table-column label="大小" width="110"><template #default="{row}">{{row.size_mb!=null?row.size_mb+' MB':(row.size_bytes!=null?row.size_bytes+' B':'未提供')}}</template></el-table-column>
+     <el-table-column label="大小" width="110"><template #default="{row}">{{row.size_mb>0?row.size_mb+' MB':row.size_bytes!=null?row.size_bytes+' B':row.size_mb===0?'不足 0.01 MB':'未提供'}}</template></el-table-column>
      <el-table-column label="生成时间" min-width="170"><template #default="{row}">{{row.created_at||row.updated_at||'未提供'}}</template></el-table-column>
     </el-table>
     <p v-else class="platform-note">本项目的模型产物均已归属算法版本，没有待归属模型。</p>

@@ -17,6 +17,7 @@ export interface CleaningRuntime {
 export interface CleaningIssue { code?:string; name?:string; message?:string }
 export interface CleaningItem {
   image_id:string; name?:string; filename?:string; url?:string; status?:string;
+  thumbnail_url?:string; content_sha256?:string; preview_stale?:boolean;
   item_state?:string; item_error?:string; issues?:CleaningIssue[]; suggest_delete?:boolean;
 }
 export interface CleaningAudit {

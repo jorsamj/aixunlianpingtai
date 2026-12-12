@@ -132,11 +132,9 @@ onMounted(()=>{void loadCore();void loadTraining();void loadAi();void loadFailed
             <el-button :loading="reads.busy.failed" @click="loadFailed">刷新</el-button>
           </div>
         </header>
-        <p class="overview-hint">最近 5 条失败记录，不代表全部范围；失败原因与恢复资格以任务详情为准。</p>
+        <details class="overview-hint"><summary>统计口径</summary><p>表格显示最近 5 条失败任务。失败原因与恢复资格以任务详情为准。近 7 天按创建时间统计，准备任务单列，已删除任务不计入。</p></details>
         <p v-if="trend" class="overview-trend" aria-label="近7天训练状态">
-          近 7 天训练任务 {{ trend.total }} 条（另有准备任务 {{ trend.prepare_total??0 }} 条，不计入训练次数）<template v-if="trendParts.length">：<span v-for="part in trendParts" :key="part.status">{{ part.label }} {{ part.count }}</span></template>
-          <template v-else>：窗口内没有任务</template>
-          <small>范围：本项目 created_at 落在最近 7 天内、仍在任务记录中的训练任务；准备任务单列，已删除任务不计入。</small>
+          近 7 天训练任务 {{ trend.total }} 条<template v-if="trend.prepare_total"> · 准备 {{ trend.prepare_total }} 条</template><template v-if="trendParts.length"> · <span v-for="part in trendParts" :key="part.status">{{ part.label }} {{ part.count }}</span></template>
         </p>
         <el-skeleton v-if="!trend&&reads.busy.trend" :rows="1" animated/>
         <p v-if="reads.errors.trend" class="overview-hint">近 7 天训练状态未读取：{{ reads.errors.trend }}</p>

@@ -132,7 +132,7 @@ onBeforeUnmount(()=>{
       <router-link :to="target(activeMenu[1])">{{activeMenu[0]}}</router-link>
      </template>
     </nav>
-    <h1>{{ title }}</h1>
+    <h1 :title="title">{{ title }}</h1>
    </div>
    <div class="session-tools">
     <el-select :model-value="projectId" aria-label="当前项目" placeholder="选择项目" filterable :fit-input-width="true" popper-class="workspace-project-picker" @change="projectChange">

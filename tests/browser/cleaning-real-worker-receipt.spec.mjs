@@ -75,6 +75,9 @@ for(const remove of [false,true])test(remove
   await page.getByRole('button',{name:'刷新任务',exact:true}).click();
   const keep=page.getByRole('button',{name:'保留全部并确认',exact:true});
   await expect(keep).toBeVisible();
+  await expect(page.getByRole('img',{name:names[0],exact:true})).toHaveJSProperty('naturalWidth',160);
+  await expect(page.getByRole('link',{name:names[0],exact:true})).toHaveAttribute('href',
+    `/api/v61/projects/${project}/materials/${images[0].id}/content?expected_sha256=${images[0].content_sha256}`);
   const createdTime=page.locator('time').first();
   await expect(createdTime).toHaveText(/^\d{4}\/\d{2}\/\d{2} \d{2}:\d{2}$/);
   await page.screenshot({path:info.outputPath('cleaning-real-worker-review-1280x720.png'),animations:'disabled'});

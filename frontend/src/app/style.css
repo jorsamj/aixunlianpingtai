@@ -91,6 +91,16 @@ button, a { touch-action: manipulation; }
 .app-header-action{cursor:pointer;background:transparent;border-color:transparent;font-family:inherit;font-weight:600}
 .app-header-action svg{width:14px;height:14px}
 .app-header-action:hover{background:var(--ui-shell-hover);color:var(--ui-primary-strong)}
+@media(min-width:761px){
+ .app-page-heading{flex:1 1 auto}
+ .app-header h1{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ .session-tools .el-select{min-width:120px;flex:0 1 auto}
+}
+@media(min-width:761px) and (max-width:900px){
+ .app-header{gap:var(--ui-space-2)}
+ .app-version{display:none}
+ .session-name{max-width:8ch}
+}
 @media(max-width:1050px){
  .app-header-action{justify-content:center;width:34px;padding:0}
  .app-header-action span{display:none}

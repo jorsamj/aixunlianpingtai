@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import {computed,onBeforeUnmount,onMounted,reactive,ref,watch} from 'vue';
 import {useRoute} from 'vue-router';
-import {cleaningApi,type CleaningAudit,type CleaningResult,type CleaningRuntime,type CleaningTask} from '../api/cleaning';
+import {cleaningApi,type CleaningAudit,type CleaningItem,type CleaningResult,type CleaningRuntime,type CleaningTask} from '../api/cleaning';
 import {materialsApi,materialMediaUrl} from '../api/materials';
+import MaterialPreview from '../components/MaterialPreview.vue';
 import {browseError} from '../api/model-browse';
 import {legacyUrl} from './navigation';
 import {request} from './http';
@@ -13,6 +14,17 @@ import type {MaterialBatchSelection} from '../api/material-batches';
 import {cleanScopeRequest,cleanTaskView} from '../../../static/modules/cleaning.js';
 
 const route=useRoute(), projectId=String(route.params.projectId);
+function resultImage(row:CleaningItem){
+  return {id:row.image_id,filename:row.name||row.filename||row.image_id,thumbnail_url:row.thumbnail_url,content_sha256:row.content_sha256};
+}
+function resultOriginal(row:CleaningItem){
+  const url=materialMediaUrl(row.url,projectId,row.image_id,'content');
+  if(row.preview_stale||!url)return '';
+  if(!row.content_sha256||!(/^[a-f0-9]{64}$/).test(row.content_sha256))return url;
+  const parsed=new URL(url,location.origin);
+  parsed.searchParams.set('expected_sha256',row.content_sha256);
+  return parsed.pathname+parsed.search;
+}
 const actor=useWorkspace().actorKey;
 const inheritedRequested=route.query.material_scope==='inherited';
 const incoming=history.state?.cleanMaterialScope;
@@ -472,7 +484,16 @@ onBeforeUnmount(()=>{lifetime.abort();clearTimeout(timer)});
                   :aria-label="'选择 '+(row.name||row.filename||row.image_id)"
                   @change="(value:unknown)=>{deleteSelection=value===true?[...new Set([...deleteSelection,row.image_id])]:deleteSelection.filter(id=>id!==row.image_id)}" /></template>
               </el-table-column>
-              <el-table-column label="图片"><template #default="{row}"><a v-if="materialMediaUrl(row.url,projectId,row.image_id,'content')" :href="materialMediaUrl(row.url,projectId,row.image_id,'content')" target="_blank" rel="noopener">{{row.name||row.filename||row.image_id}}</a><span v-else>{{row.name||row.filename||row.image_id}}</span></template></el-table-column>
+              <el-table-column label="图片" min-width="200"><template #default="{row}">
+                <div class="cleaning-result-image">
+                  <MaterialPreview v-if="row.thumbnail_url && !row.preview_stale" class="cleaning-thumbnail" :project-id="projectId" :image="resultImage(row)" :show-boxes="false" framed passive />
+                  <div class="cleaning-result-filename">
+                    <a v-if="resultOriginal(row)" :href="resultOriginal(row)" target="_blank" rel="noopener" :title="resultImage(row).filename">{{resultImage(row).filename}}</a>
+                    <span v-else :title="resultImage(row).filename">{{resultImage(row).filename}}</span>
+                    <small v-if="row.preview_stale">原图已变化</small>
+                  </div>
+                </div>
+              </template></el-table-column>
               <el-table-column label="问题"><template #default="{row}">{{row.issues?.map((issue: {name?:string;code?:string})=>issue.name||issue.code).join('、')||row.item_error}}</template></el-table-column>
               <el-table-column label="建议剔除"><template #default="{row}">{{row.suggest_delete?'是':'否'}}</template></el-table-column>
             </el-table>
@@ -604,6 +625,11 @@ onBeforeUnmount(()=>{lifetime.abort();clearTimeout(timer)});
 .cleaning-result-summary{display:flex;flex-wrap:wrap;gap:10px}.cleaning-result-summary>div{min-width:105px;padding:8px 12px;border:1px solid var(--ui-border,#e2e8f0);border-radius:6px;background:var(--workspace-surface)}.cleaning-result-summary dd{margin:3px 0 0;font-weight:650}.cleaning-result-summary dt{font-size:12px;color:var(--workspace-muted)}.cleaning fieldset.cleaning-inherited{background:var(--ui-primary-soft,#eff6ff);border-color:var(--ui-primary,#2563eb)}
 .cleaning-detail-heading{display:flex;align-items:center;justify-content:space-between;gap:var(--ui-space-2)}
 .cleaning-detail-heading h3{margin:0;overflow-wrap:anywhere}
+.cleaning-result-image{display:flex;align-items:center;gap:var(--ui-space-2);min-width:0}
+.cleaning-thumbnail{width:56px;flex:none}
+.cleaning-result-filename{min-width:0}
+.cleaning-result-filename :is(a,span){display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cleaning-result-filename small{display:block;color:var(--workspace-muted)}
 .cleaning-detail-actions{margin-block:var(--ui-space-3)}
 .cleaning-detail-actions :deep(.el-button){margin:0}
 .cleaning-result-summary>div{background:var(--workspace-page)}

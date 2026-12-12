@@ -31,7 +31,7 @@ onBeforeUnmount(()=>{alive=false;dispose()});
   <div class="create-layout" :class="{'standalone-confirmation':standalone&&s.step===3}"><div class="create-main">
    <section v-show="s.step===1" class="create-step" aria-label="待标注素材范围"><div ref="materials" data-ai-annotation-create-slot="materials"><slot name="materials"/></div></section>
    <section v-show="s.step===2" class="create-step" aria-label="模型服务标签与推理配置"><div class="protocol-note"><strong>{{ protocol }}</strong><p v-if="s.inferenceProtocol==='wevisone_detection'">本任务使用模型配置中的 Detection Query；通用 Prompt 不参与该服务推理。</p></div><div ref="configuration" data-ai-annotation-create-slot="configuration"><slot name="configuration"/></div><div ref="advanced" data-ai-annotation-create-slot="advanced"><slot name="advanced"/></div></section>
-   <section v-show="s.step===3" class="create-step" aria-label="AI 标注最终核对"><div v-if="!s.pending" class="confirmation-heading"><h3>核对本次任务</h3><p>{{ s.confirmationReady?'请核对下方实际提交配置后明确确认。':'请先在底栏核对当前配置，确认素材范围、模型服务与标签。' }}</p></div><div ref="confirmation" data-ai-annotation-create-slot="confirmation"><slot name="confirmation"/></div></section>
+   <section v-show="s.step===3" class="create-step" aria-label="AI 标注最终核对"><div v-if="!s.pending&&!s.confirmationReady" class="confirmation-heading"><h3>核对本次任务</h3><p>请在底栏核对素材范围、模型服务与标签。</p></div><div ref="confirmation" data-ai-annotation-create-slot="confirmation"><slot name="confirmation"/></div></section>
   </div><aside class="create-summary" aria-label="当前 AI 标注配置摘要">
    <h3>创建摘要</h3>
    <ReadOnlyFacts :fields="[['已选素材',s.selectedCount],['已核对素材',s.confirmedCount],['跨页排除数量',s.excludedCount],['模型服务',s.modelName],['置信度阈值',s.threshold],['标签',s.labelCodes===undefined?undefined:s.labelCodes.join('、')||'尚未选择']]"/>

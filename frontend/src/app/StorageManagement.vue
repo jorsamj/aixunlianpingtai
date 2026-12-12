@@ -7,7 +7,7 @@ import {request} from './http';
 import {legacyUrl} from './navigation';
 import StorageRescan from './StorageRescan.vue';
 import StorageImport from './StorageImport.vue';
-import {storageAddress, storageError, storageResponseUnknown, storageSourcesUrl, storageSourceUrl, type StorageSource} from './storage-management';
+import {storageAddress, storageError, storageHealthLabel, storageResponseUnknown, storageSourcesUrl, storageSourceUrl, type StorageSource} from './storage-management';
 
 const {projectId} = defineProps<{projectId: string}>();
 const route=useRoute(),router=useRouter();
@@ -73,7 +73,6 @@ const sourceSummary = computed(()=>{
   };
 });
 const healthTone=(status?:string)=>status==='OK'||status==='HEALTHY'?'success':status==='UNKNOWN'||!status?'info':'danger';
-const healthNames:Record<string,string>={OK:'连接正常',HEALTHY:'连接正常',UNKNOWN:'未检测',UNHEALTHY:'连接异常',ERROR:'检测失败',FAILED:'检测失败'};
 const lifecycle = computed(() => Object.entries(lifecycleLabels).map(([key, label]) => {
   const metric = sampled.value?.metrics?.[key];
   const tasks = key.endsWith('_tasks');
@@ -304,7 +303,7 @@ onUnmounted(() => { scope.abort(); clearCredentials(); });
         <el-table-column label="状态" min-width="150">
           <template #default="{row}">
             <el-tag :type="row.enabled ? 'success' : 'info'" effect="plain" size="small">{{ row.enabled ? '已启用' : '已停用' }}</el-tag>
-            <el-tag :type="healthTone(row.health_status)" effect="plain" size="small" :title="row.health_status">{{ healthNames[row.health_status||'UNKNOWN']||'状态待核对' }}</el-tag>
+            <el-tag :type="healthTone(row.health_status)" effect="plain" size="small" :title="row.health_status">{{ storageHealthLabel(row.health_status) }}</el-tag>
             <small>{{ row.last_checked_at || '—' }} · {{ row.secret_configured ? '已配置密钥' : '未配置密钥' }}</small>
           </template>
         </el-table-column>

@@ -1,5 +1,7 @@
 export const storageSourcesUrl = '/api/v61/storage-sources';
 export const storageSourceUrl = (id: string) => `${storageSourcesUrl}/${encodeURIComponent(id)}`;
+const healthNames:Record<string,string>={OK:'连接正常',HEALTHY:'连接正常',UNKNOWN:'未检测',UNHEALTHY:'连接异常',ERROR:'检测失败',FAILED:'检测失败'};
+export function storageHealthLabel(status?:string){return healthNames[status||'UNKNOWN']||'状态待核对';}
 
 export interface StorageSource {
   id: string;
