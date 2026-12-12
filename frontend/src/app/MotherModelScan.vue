@@ -61,6 +61,13 @@ const labels: Record<string, string> = {
   PARTIAL_SUCCESS: '扫描部分完成', FAILED: '扫描失败', CANCELLED: '扫描已取消',
   CANCEL_REQUESTED: '正在取消',
 };
+const sizeFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 });
+function displaySize(bytes: number) {
+  if (bytes >= 1024 ** 3) return `${sizeFormat.format(bytes / 1024 ** 3)} GiB`;
+  if (bytes >= 1024 ** 2) return `${sizeFormat.format(bytes / 1024 ** 2)} MiB`;
+  if (bytes >= 1024) return `${sizeFormat.format(bytes / 1024)} KiB`;
+  return `${bytes} B`;
+}
 
 async function verifyActor(signal: AbortSignal) {
   if (!keys || workspaceActorKey(await readWorkspaceSession(signal)) !== actor) {
@@ -220,19 +227,25 @@ void loadOperation();
       <el-button :loading="submitting" :disabled="reads.busy.scan || registering" @click="scan">扫描授权目录</el-button>
       <el-button :disabled="!taskId || submitting" :loading="reads.busy.scan" @click="loadTask">刷新扫描结果</el-button>
     </div>
-    <div class="env-actions">
-      <el-button :disabled="!task?.result || !pendingAssets" @click="switchCandidates(false)">扫描候选</el-button>
-      <el-button :disabled="pendingAssets" @click="switchCandidates(true)">已登记待校验</el-button>
-    </div>
-    <p v-if="task" role="status">中心 Worker · {{ labels[task.status] || task.status }}</p>
     <el-alert v-if="submitError || reads.errors.scan || reads.errors.candidates || reads.errors.operation"
       :title="submitError || reads.errors.scan || reads.errors.candidates || reads.errors.operation" type="error" :closable="false" />
+    <section class="scan-results" aria-label="扫描结果及待校验模型">
+      <div class="scan-result-heading">
+        <h4>{{ pendingAssets ? '已登记待校验' : '扫描结果' }}</h4>
+        <p v-if="task || candidates" role="status">
+          <span v-if="task">中心 Worker · {{ labels[task.status] || task.status }}</span>
+          <span v-if="candidates">{{ candidates.total }} 个{{ pendingAssets ? '待校验模型' : '未登记候选' }}</span>
+          <span v-if="task?.result?.skipped_entries">跳过 {{ task.result.skipped_entries }} 项</span>
+        </p>
+      </div>
+      <div class="env-actions">
+        <el-button :disabled="!task?.result || !pendingAssets" @click="switchCandidates(false)">扫描候选</el-button>
+        <el-button :disabled="pendingAssets" @click="switchCandidates(true)">已登记待校验</el-button>
+      </div>
     <ul v-if="task?.result?.diagnostics?.length">
       <li v-for="(entry, index) in task.result.diagnostics" :key="`${entry.code}-${index}`">{{ entry.message }}</li>
     </ul>
-    <p v-if="task?.result?.skipped_entries">跳过 {{ task.result.skipped_entries }} 项</p>
     <template v-if="candidates">
-      <h4>待处理模型</h4>
       <div class="env-actions">
         <el-input v-model="search" maxlength="160" aria-label="查找待处理模型" placeholder="文件名" @keyup.enter="searchCandidates" />
         <el-select v-if="pendingAssets" v-model="validationFilter" aria-label="校验状态" placeholder="校验状态" @change="searchCandidates">
@@ -244,15 +257,15 @@ void loadOperation();
         </el-select>
         <el-button @click="searchCandidates">查询</el-button>
       </div>
-      <p v-if="pendingAssets">当前范围有 {{ candidates.total }} 个已登记待校验模型。</p>
-      <p v-else>当前范围有 {{ candidates.total }} 个未登记候选。候选归属和安全资格待确认。</p>
-      <el-table v-if="candidates.total" :data="candidates.items" size="small">
+      <el-table v-if="candidates.total" :data="candidates.items" size="small" max-height="400">
         <el-table-column label="选择" width="65"><template #default="{ row }">
           <el-checkbox v-if="row.candidate_id" :aria-label="`选择 ${row.name}`" :model-value="filtered !== selected.has(row.candidate_id)"
             @change="toggleCandidate(row.candidate_id)" />
         </template></el-table-column>
-        <el-table-column prop="name" label="文件" />
-        <el-table-column prop="size_bytes" label="大小（字节）" width="150" />
+        <el-table-column prop="name" label="文件" min-width="180" show-overflow-tooltip />
+        <el-table-column label="大小" width="112" align="right"><template #default="{row}">
+          <span :title="`${row.size_bytes.toLocaleString('zh-CN')} 字节`">{{ displaySize(row.size_bytes) }}</span>
+        </template></el-table-column>
         <el-table-column v-if="pendingAssets" label="来源及摘要" min-width="160"><template #default="{row}">
           {{ row.source }} · {{ row.sha256?.slice(0,12) }}
         </template></el-table-column>
@@ -270,15 +283,16 @@ void loadOperation();
         <el-button @click="clearSelection">清除选择</el-button>
         <span>{{ filtered ? `筛选结果，排除 ${selected.size} 项` : `已选择 ${selected.size} 项` }}</span>
       </div>
-      <div v-if="filtered || selected.size" class="env-actions">
+      <div v-if="filtered || selected.size" class="env-actions scan-next-action">
         <el-button v-if="pendingAssets" :loading="registering" @click="register('verify')">安全校验所选模型</el-button>
         <template v-else>
           <el-checkbox v-model="confirmed">确认所选权重属于通用母模型</el-checkbox>
           <el-button :loading="registering" :disabled="!confirmed || submitting" @click="register('register')">登记所选模型</el-button>
-          <el-button :loading="registering" :disabled="!confirmed || submitting" @click="register('register_and_verify')">登记并安全校验</el-button>
+          <el-button type="primary" :loading="registering" :disabled="!confirmed || submitting" @click="register('register_and_verify')">登记并安全校验</el-button>
         </template>
       </div>
     </template>
+    </section>
     <div v-if="operationId" class="env-actions">
       <el-button :loading="reads.busy.operation" @click="loadOperation(); loadCandidates(page)">刷新{{ operation?.operation_type==='mother_model_verification'?'校验':'登记' }}结果</el-button>
       <span v-if="operationResults">{{ operation?.operation_type==='mother_model_verification'?'校验':'登记' }}成功 {{ operationResults.succeeded }}，失败 {{ operationResults.failed }}，跳过 {{ operationResults.skipped }}，待处理 {{ operationResults.pending }}</span>
@@ -292,4 +306,12 @@ void loadOperation();
 <style scoped>
 .env-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-block: .5rem; }
 .env-actions :deep(.el-input) { max-width: 24rem; }
+.env-actions :deep(.el-button) { margin: 0; }
+@media (min-width: 740px) {
+  .scan-results { margin-block: var(--ui-space-3); padding: var(--ui-space-3); border: 1px solid var(--workspace-line); border-radius: var(--ui-radius-panel); }
+  .scan-result-heading, .scan-result-heading p { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--ui-space-2) var(--ui-space-3); }
+  .scan-result-heading h4, .scan-result-heading p { margin: 0; }
+  .scan-result-heading p { color: var(--workspace-muted); font-size: 13px; }
+  .scan-next-action { border-top: 1px solid var(--workspace-line); padding-top: var(--ui-space-2); }
+}
 </style>

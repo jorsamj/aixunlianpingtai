@@ -391,9 +391,10 @@ onBeforeUnmount(()=>{window.removeEventListener('storage',journalChanged);contro
       </section>
     </template>
     <template #confirmation>
-      <div v-if="confirmed">
+      <div v-if="confirmed" class="confirmation-scope">
         <p v-if="confirmed.source_batch_id">来源 ZIP 批次 {{ confirmed.source_batch_id }}。创建时按原导入报告与正式标注确定范围。</p>
-        <ul v-else><li v-for="(total,state) in stateCounts" :key="state">{{ stateNames[state]||state }} {{ total }} 张</li></ul>
+        <ul v-else class="confirmation-counts" aria-label="已核对素材状态"><li v-for="(total,state) in stateCounts" :key="state">{{ stateNames[state]||state }} <strong>{{ total }} 张</strong></li></ul>
+        <p v-if="!dedicated">提示词 {{ confirmed.prompt_override ? '本次覆盖' : confirmed.prompt_template_id ? '已选模板' : '模型默认' }}</p>
         <p v-if="confirmed.overwrite">已有标注素材也可能生成候选，正式标注仍须人工审核。</p>
       </div>
     </template>
@@ -425,4 +426,9 @@ onBeforeUnmount(()=>{window.removeEventListener('storage',journalChanged);contro
 .material-scope-actions{padding:var(--ui-space-2);border-block:1px solid var(--workspace-line)}
 .material-choice article{background:var(--workspace-surface);border-radius:var(--ui-radius-panel)}
 .advanced-trial :deep(.btn){background:var(--workspace-surface);color:var(--workspace-ink);border-color:var(--workspace-line)}
+@media(min-width:761px){
+ .confirmation-scope{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--ui-space-2) var(--ui-space-3);font-size:13px;overflow-wrap:anywhere}
+ .confirmation-scope p,.confirmation-counts{margin:0}
+ .confirmation-counts{display:flex;flex-wrap:wrap;gap:var(--ui-space-2) var(--ui-space-3);padding:0;list-style:none}
+}
 </style>

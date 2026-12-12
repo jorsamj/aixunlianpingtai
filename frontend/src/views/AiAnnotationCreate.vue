@@ -28,7 +28,7 @@ onBeforeUnmount(()=>{alive=false;dispose()});
  <nav class="create-steps" aria-label="AI 标注创建步骤"><el-button v-for="item in steps" :key="item.id" :type="s.step===item.id?'primary':'default'" :aria-current="s.step===item.id?'step':undefined" :disabled="disabled" @click="context.actions.step(item.id)"><span class="step-index">{{ item.id }}</span><span><strong>{{ item.title }}</strong><small>{{ item.description }}</small></span></el-button></nav>
  <div ref="scrollBody" class="create-scroll"><div ref="hydration" class="hydration-slot" data-ai-annotation-create-slot="hydration"></div><div v-if="s.error" class="create-message error" role="alert">{{ s.error }}</div>
   <div v-if="s.pending" class="create-message pending" role="status"><strong>创建结果待核验</strong><p>{{ s.pending.message||'请先查询已有请求的结果，再决定后续操作。' }}</p><details v-if="s.pending.requestId||s.pending.state"><summary>请求记录</summary><ReadOnlyFacts :fields="[['请求 ID',s.pending.requestId],['状态',s.pending.state]]"/></details></div>
-  <div class="create-layout"><div class="create-main">
+  <div class="create-layout" :class="{'standalone-confirmation':standalone&&s.step===3}"><div class="create-main">
    <section v-show="s.step===1" class="create-step" aria-label="待标注素材范围"><div ref="materials" data-ai-annotation-create-slot="materials"><slot name="materials"/></div></section>
    <section v-show="s.step===2" class="create-step" aria-label="模型服务标签与推理配置"><div class="protocol-note"><strong>{{ protocol }}</strong><p v-if="s.inferenceProtocol==='wevisone_detection'">本任务使用模型配置中的 Detection Query；通用 Prompt 不参与该服务推理。</p></div><div ref="configuration" data-ai-annotation-create-slot="configuration"><slot name="configuration"/></div><div ref="advanced" data-ai-annotation-create-slot="advanced"><slot name="advanced"/></div></section>
    <section v-show="s.step===3" class="create-step" aria-label="AI 标注最终核对"><div v-if="!s.pending" class="confirmation-heading"><h3>核对本次任务</h3><p>{{ s.confirmationReady?'请核对下方实际提交配置后明确确认。':'请先在底栏核对当前配置，确认素材范围、模型服务与标签。' }}</p></div><div ref="confirmation" data-ai-annotation-create-slot="confirmation"><slot name="confirmation"/></div></section>
@@ -52,6 +52,11 @@ onBeforeUnmount(()=>{alive=false;dispose()});
 @media(max-width:760px){.vue-ai-annotation-create{max-height:calc(100dvh - 125px)}.create-layout{grid-template-columns:minmax(0,1fr)}.create-heading{flex-wrap:wrap;gap:8px}.create-heading h2{font-size:16px}.create-steps{gap:6px}.create-steps :deep(.el-button){padding:8px 5px}.create-steps :deep(.el-button>span){gap:5px}.create-steps strong{font-size:12px}.step-index{font-size:15px;min-width:14px}.create-step :deep(.form.two){grid-template-columns:minmax(0,1fr)}.create-footer{padding:10px 12px}.create-footer :deep(.ai-create-footer>span){font-size:12px}}
 .create-summary{position:sticky;top:0}.create-summary h3{padding-bottom:8px;border-bottom:1px solid var(--ui-border,#e2e8f0)}
 .standalone.vue-ai-annotation-create{max-height:calc(100dvh - 104px);border-radius:var(--ui-radius-panel);border:1px solid var(--workspace-line)}
+@media(min-width:761px){
+ .standalone-confirmation{grid-template-columns:minmax(0,1fr);gap:var(--ui-space-2)}
+ .standalone-confirmation .create-summary :deep(.readonly-facts){grid-template-columns:repeat(2,minmax(95px,max-content) minmax(0,1fr));column-gap:var(--ui-space-3)}
+ .standalone-confirmation .confirmation-heading{margin-bottom:var(--ui-space-2)}
+}
 .standalone .create-heading{padding:8px var(--ui-space-4);align-items:center}
 .standalone .create-heading>div:first-child:empty{display:none}
 .standalone .create-heading .heading-actions{margin-inline-start:auto}

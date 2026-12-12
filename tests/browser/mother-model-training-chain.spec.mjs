@@ -99,7 +99,13 @@ test('a real registered and verified non-default mother model reaches the isolat
   await scan.getByRole('button',{name:'刷新扫描结果'}).click();
   await expect(scan.getByRole('status')).toContainText('扫描完成');
   await expect(scan.getByText('bench-b.pt',{exact:true})).toBeVisible();
-  await page.screenshot({path:info.outputPath('mother-model-discovery-1280x720.png'),animations:'disabled'});
+  for(const [width,height] of [[1280,720],[1366,768],[1440,900],[1920,1080]]){
+    await page.setViewportSize({width,height});
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+    await expect(scan.getByText('bench-b.pt',{exact:true})).toBeInViewport();
+    await page.screenshot({path:info.outputPath(`mother-model-discovery-${width}x${height}.png`),animations:'disabled'});
+  }
+  await page.setViewportSize({width:1280,height:720});
   await scan.getByRole('button',{name:'选择本页',exact:true}).click();
   await scan.getByText('确认所选权重属于通用母模型',{exact:true}).click();
   const registration=received('POST',`/api/v63/base-models/discovered/scans/${scanId}/register`);
