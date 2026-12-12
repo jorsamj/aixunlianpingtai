@@ -448,8 +448,7 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
     await expect(picker.getByRole('button',{name:'下一页',exact:true})).toBeEnabled();
     const sourceSelect=()=>picker.locator('.el-select__wrapper').filter({has:page.getByRole('combobox',{name:'素材来源'})});
     const chooseSource=async(label:string)=>{const option=page.getByRole('option',{name:label,exact:true});await option.scrollIntoViewIfNeeded();await option.click();};
-    await sourceSelect().click();
-    await chooseSource('公共池');
+    await expect(sourceSelect()).toContainText('公共池');
     await expect.poll(()=>poolScopes).toContain('project');
     await sourceSelect().click();
     await chooseSource('算法池');
@@ -865,6 +864,8 @@ test('native multi-source freeze combines ordinary and both pools compactly',asy
  };
  await showNegative();
  await expect(picker.getByRole('combobox',{name:'素材来源'})).toBeVisible();
+ await expect(picker.locator('.el-select__wrapper').filter({has:page.getByRole('combobox',{name:'素材来源'})})).toContainText('公共池');
+ await switchPool('算法池');
  await picker.getByRole('button',{name:'冻结筛选中的正式负样本',exact:true}).click();
  await expect(picker.locator('.frozen-range')).toContainText('已冻结 2 张');
  await switchPool('公共池');
@@ -874,7 +875,6 @@ test('native multi-source freeze combines ordinary and both pools compactly',asy
  await page.reload();
  await showNegative();
  await expect(picker.locator('.frozen-sources')).toContainText('合计 5 张');
- await switchPool('公共池');
  await expect(picker.locator('.frozen-range')).toContainText('已冻结 3 张');
  expect(freezeBodies.slice(-2).map(body=>[body.negative_pool_scope,body.sample_role,body.role]))
   .toEqual([['algorithm','confirmed_negative','train'],['project','confirmed_negative','train']]);

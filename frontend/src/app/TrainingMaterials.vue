@@ -13,7 +13,7 @@ const emit=defineEmits<{confirm:[value:any];cancel:[]}>();
 type SourceKind='ordinary'|'project'|'algorithm';
 const SOURCE_KINDS:SourceKind[]=['ordinary','project','algorithm'];
 const selected=ref(new Set(props.initial?.ids||[])),reference=ref(props.initial?.reference||''),count=ref(props.initial?.count||0),rows=ref<any[]>([]),page=ref(1),hasNext=ref(false),total=ref<number|null>(null),query=ref(''),sort=ref('newest'),busy=ref(false),error=ref(''),summary=ref<any>(null),revision=ref<any>({}),members=ref<string[]>([]);
-const source=ref<SourceKind>(props.poolOnly?'algorithm':'ordinary');
+const source=ref<SourceKind>(props.poolOnly?'project':'ordinary');
 // Explicit-selection review: names are only known for the current page, so an
 // off-page member is shown by id and counted honestly instead of being invented.
 const selectedPanel=ref(false);
@@ -32,8 +32,7 @@ const unknownSelectedCount=computed(()=>selectedRows.value.filter(row=>!row.file
 const poolAllowed=computed(()=>props.role==='train'&&props.selectionPurpose!=='model_evaluation');
 const poolScope=computed(()=>{
   if(!poolAllowed.value)return '';
-  if(source.value==='ordinary')return props.poolOnly?'algorithm':'';
-  return source.value;
+  return source.value==='ordinary'?'':source.value;
 });
 const sourceLabel=(value:string)=>value==='project'?'项目公共负样本池':value==='algorithm'?'当前算法负样本池':'普通素材';
 // The training-history policy is one draft-level contract; the picker only makes
@@ -48,8 +47,16 @@ if(props.poolOnly&&!props.explicitOnly){
     const nextKey=journalKeyFor(previous.source);
     if(!readFrozenEdit(sessionStorage,nextKey))sessionStorage.setItem(nextKey,JSON.stringify(previous));
     sessionStorage.removeItem(previousKey);
-    if(props.initial?.reference===previous.parent.selection_ref||props.initial?.reference===previous.confirmed?.receipt.selection_ref)
-      source.value=previous.source;
+  }
+  const initialReference=props.initial?.reference;
+  if(initialReference){
+    for(const kind of ['project','algorithm'] as const){
+      const journal=readFrozenEdit(sessionStorage,journalKeyFor(kind));
+      if(initialReference===journal?.parent.selection_ref||initialReference===journal?.confirmed?.receipt.selection_ref){
+        source.value=kind;
+        break;
+      }
+    }
   }
 }
 const journalKey=()=>journalKeyFor(source.value);

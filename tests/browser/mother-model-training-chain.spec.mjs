@@ -150,6 +150,13 @@ test('a real registered and verified non-default mother model reaches the isolat
     image_ids:[negative],action:'add',category_ids:[(await category.json()).id],require_empty_gt:true,
   }});
   expect(membership.ok(),await membership.text()).toBe(true);
+  expect(await membership.json()).toMatchObject({affected:1});
+  const publicMembers=await request.get(pool+'/ids');
+  expect(publicMembers.ok(),await publicMembers.text()).toBe(true);
+  expect((await publicMembers.json()).items).toEqual([negative]);
+  const scopedMembers=await request.get(pool+'/ids',{params:{algorithm_id:algorithm,algorithm_membership:true}});
+  expect(scopedMembers.ok(),await scopedMembers.text()).toBe(true);
+  expect((await scopedMembers.json()).items).not.toContain(negative);
   const training=page.getByRole('dialog',{name:'创建训练任务',exact:true});
   const mother=training.locator('.el-form-item').filter({hasText:'母模型'});
   const enter=async()=>{
@@ -187,7 +194,17 @@ test('a real registered and verified non-default mother model reaches the isolat
   await picker.getByRole('button',{name:'确认选择',exact:true}).click();
   await expect(training.getByRole('button',{name:/正样本组 4 张/})).toBeVisible();
   await training.getByText(label,{exact:true}).click();
+  const negativePage=received('POST',`/api/v62/projects/${project}/training-materials/role-page`);
   await training.getByRole('button',{name:/从公共池添加负样本/}).click();
+  const poolPage=await negativePage;
+  expect(poolPage.ok(),await poolPage.text()).toBe(true);
+  expect(poolPage.request().postDataJSON()).toMatchObject({
+    algorithm_asset_id:algorithm,role:'train',negative_pool_only:true,negative_pool_scope:'project',
+    train_labels:[label],history_policy:'new_for_algorithm',
+  });
+  expect((await poolPage.json()).items).toEqual([expect.objectContaining({
+    id:negative,filename:'negative-pool.png',sample_role:'confirmed_negative',
+  })]);
   await expect(picker.getByText('negative-pool.png',{exact:true})).toBeVisible();
   await picker.getByRole('button',{name:'冻结筛选中的正式负样本',exact:true}).click();
   await expect(picker.getByText('已冻结 1 张',{exact:true})).toBeVisible();
@@ -196,6 +213,8 @@ test('a real registered and verified non-default mother model reaches the isolat
   await training.locator('.el-form-item').filter({hasText:'划分模式'}).locator('.el-select__wrapper').click();
   await page.getByRole('option',{name:'独立 Test',exact:true}).click();
   await training.getByRole('button',{name:/选择独立 Test/}).click();
+  await expect(picker.getByRole('combobox',{name:'素材来源'})).toHaveCount(0);
+  await expect(picker.getByText('negative-pool.png',{exact:true})).toHaveCount(0);
   await picker.getByRole('row').filter({hasText:'independent-test.png'}).locator('.el-checkbox').click();
   await picker.getByRole('button',{name:'确认选择',exact:true}).click();
   await expect(training.getByRole('button',{name:/选择独立 Test · 1 张/})).toBeVisible();
