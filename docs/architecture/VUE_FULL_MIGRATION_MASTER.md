@@ -944,7 +944,7 @@ RC 状态为 IN_PROGRESS。精确交付 SHA 的 Push、PR 与 P1Z 真执行均�
 
 ## VUE-MIGRATION-20 · 正式动作与剩余门禁
 
-正式隔离证据按宿主与 Owner 生效。下列含 G01–G24、R21 和 RC 共 41 个记录单元。4 个动作完成本地正式核验，分别为 G10.1、G12.1、G12.3、G22.1；其余 37 个记录单元为待验或有独立门禁，其中 G05.2 已明确延期、RC.2 维持授权阻断。全量 RC 门槛按交付 SHA 核验。
+正式隔离证据按宿主与 Owner 生效。下列含 G01–G24、R21 和 RC 共 42 个记录单元。5 个动作完成本地正式核验，分别为 G10.1、G12.1、G12.3、G12.5、G22.1。其余 37 个记录单元为待验或有独立门禁，其中 G05.2 已明确延期、RC.2 维持授权阻断。全量 RC 门槛按交付 SHA 核验。
 
 | 动作 | 宿主及正式 Owner | 本轮结果和余项 |
 |---|---|---|
@@ -966,9 +966,10 @@ RC 状态为 IN_PROGRESS。精确交付 SHA 的 Push、PR 与 P1Z 真执行均�
 | G10.2 跨页队列、Embedded、迟到读取 | Vue 与 Embedded，正式人工标注 | 已实现待验。G10.1 跨图证据只在同页队列内。 |
 | G11.1 多来源冻结、参考图记录与权限对照 | 三宿主，AI 创建与既有配置权限 | 已实现待验。参考图仅记录，真实模型消费无证据。 |
 | G12.1 跨页选两图、正式 GT、丢 ACK 原请求核验 | Legacy、独立 Vue、Embedded，CandidateStore / AnnotationRepository | 三宿主本地正式通过。核对单次写入、所选两图及未选图原状。 |
-| G12.2 部分成功、CAS、失败项恢复、转池撤销 | 独立 Vue、Embedded，正式审核及转池回执 | 已实现待验。 |
+| G12.2 部分成功、CAS、失败项恢复、Embedded 转池撤销 | 独立 Vue、Embedded，正式审核及转池回执 | 已实现待验。 |
 | G12.3 清洗选定删除、保留其余素材及原字节 | 独立 Vue，受控真实 Worker、原计划及素材删除 Owner | 本地正式通过。缩略图绑定扫描 SHA，原图按 SHA 读取。 |
 | G12.4 清洗部分失败及确认 ACK 丢失 | 独立 Vue、Embedded，原清洗回执 | 已实现待验。 |
+| G12.5 转入公共负样本池、按原操作撤销 | 独立 Vue，CandidateStore 与正式负样本池 | 本地正式通过。核对原请求 ID、成员实际加入与移除、候选转出筛选清空、原图 SHA 与正式 GT 不变。 |
 | G13.1 模板删除引用保护、坐标诊断、权限 | 三宿主，模板及诊断 | 已实现待验。真实外部推理现场待验。 |
 | G14.1 跨页影响、批量修复原回执及合并类别 ID | 独立 Vue、Embedded，正式标签治理 | 已实现待验。沿用引用保护历史证据。 |
 | G15.1 首训公共及专属 PT、续用已有版本 | 独立 Vue，SEL 冻结和 TrainingPrepare | 公共链 CI 待验证；专属及继承同浏览器正式读回待验。首训纯负拒绝沿用既有 API 证据。 |
@@ -1023,3 +1024,4 @@ RC 状态为 IN_PROGRESS。精确交付 SHA 的 Push、PR 与 P1Z 真执行均�
 | `r20-verified\external-algorithm-platfor-beb2b-onciliation-stays-read-only\platform-reconciliation-1280x720.png` | 独立 Vue，1280×720，100% | `62cee0a8b714ff8be79ab9e741707ef829835785ac4f04ceb32abcae129faeb0` |
 | `r20-verified\material-workflows-Vue-for-8093d-same-GT-against-a-stale-tab\vue-formal-annotation-cas.png` | 独立 Vue，标注冲突 | `bc62d3af61997591bdae3f8b61a4427385d64d13b3ea7bf96559f72c14a64f48` |
 | `r20-embedded-final\ai-review-api-roundtrip-Em-0a6c9-ted-candidates-to-formal-GT\ai-review-cross-page-formal-gt-embedded.png` | Embedded，1280×720，100%，分页整改后 | `387c49cb20c980928b3958ea82ec89af2fea16be7a37d9f8779f2edf7889b8cf` |
+| `r20-review-transfer\ai-review-api-roundtrip-Vu-9ff8d-ted-candidates-to-formal-GT\vue-review-formal-transfer.png` | 独立 Vue，1280×720，100%，正式转池回执；构建 `d01883a625f5174b2a826f2d4fb626062bcc064e`，后续仅扩充验证 | `dea0f859dfc750c03cc6faa5c813701d239eb8d34b39d1a0e6245b7fc571a957` |

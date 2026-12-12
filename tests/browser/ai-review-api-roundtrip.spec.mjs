@@ -193,4 +193,52 @@ repo.create(replace(record,status=TaskStatus.AWAITING_CONFIRMATION,stage='awaiti
  if(embedded)await expect(cards.first()).toContainText('已同意 · 正式入库');
  else await expect(page.getByText(native?/正式入库完成 · 2 张/:/已按所选范围正式入库 2 张/)).toBeVisible();
  await page.screenshot({path:info.outputPath(`ai-review-cross-page-formal-gt-${host.toLowerCase()}.png`),animations:'disabled'});
+ if(native){
+  const pool=`/api/v61/projects/${project}/negative-pool`;
+  const category=await request.post(pool+'/categories',{data:{name:'隔离转池复核'}});
+  expect(category.ok(),await category.text()).toBe(true);
+  const uncommitted=rows.find(row=>!selected.includes(row.id)&&row.filename!=='review-frame-24.png');
+  const candidate=cards.filter({hasText:uncommitted.filename});
+  await pagination.getByRole('button',{name:'上一页',exact:true}).click();
+  await candidate.getByRole('checkbox').check();
+  await page.getByRole('button',{name:'已选转负样本池',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:'转入负样本池',exact:true});
+  await dialog.locator('.negative-category-select .el-select__wrapper').click({timeout:5000});
+  await page.getByRole('option',{name:/隔离转池复核/}).click({timeout:5000});
+  await dialog.getByRole('button',{name:'预检转池',exact:true}).click();
+  await expect(dialog).toContainText('范围 1 张 · 可转池 1 张');
+  await dialog.getByText('确认转池范围及候选框弃用',{exact:true}).click({timeout:5000});
+  const transferAck=page.waitForResponse(response=>response.request().method()==='POST'&&response.url().endsWith(base+'/negative-transfer'));
+  await dialog.getByRole('button',{name:'确认转池',exact:true}).click();
+  const response=await transferAck;
+  expect(response.ok(),await response.text()).toBe(true);
+  const packet=response.request().postDataJSON();
+  expect(packet.image_ids).toEqual([uncommitted.id]);
+  expect(await response.json()).toMatchObject({request_id:packet.request_id,status:'completed'});
+  const transferReceipt=await request.get(base+'/negative-transfer/'+packet.request_id,{params:{own:true}});
+  expect(transferReceipt.ok(),await transferReceipt.text()).toBe(true);
+  expect(await transferReceipt.json()).toMatchObject({request_id:packet.request_id,status:'completed',transferred:1});
+  const readMembership=async()=>{
+   const response=await request.get(pool+'/ids');
+   expect(response.ok(),await response.text()).toBe(true);
+   return (await response.json()).items;
+  };
+  expect(await readMembership()).toContain(uncommitted.id);
+  await expect(dialog).toContainText('转池完成');
+  await page.screenshot({path:info.outputPath('vue-review-formal-transfer.png'),animations:'disabled'});
+  await dialog.getByText('确认按原回执核验撤销资格',{exact:true}).click({timeout:5000});
+  const undoAck=page.waitForResponse(response=>response.request().method()==='POST'&&
+   new URL(response.url()).pathname.endsWith(base+'/negative-transfer/'+packet.request_id+'/undo'));
+  await dialog.getByRole('button',{name:'撤销转池',exact:true}).click();
+  const undone=await undoAck;
+  expect(undone.ok(),await undone.text()).toBe(true);
+  await expect(dialog).toContainText('已撤销');
+  expect(await readMembership()).not.toContain(uncommitted.id);
+  const restored=await request.get(base+'/candidates?filter=transferred');
+  expect(restored.ok(),await restored.text()).toBe(true);
+  expect((await restored.json()).total).toBe(0);
+  const gt=await request.get(`/api/projects/${project}/annotations/${uncommitted.id}`);
+  expect(gt.ok(),await gt.text()).toBe(true);
+  expect(await gt.json()).toMatchObject({image:{content_sha256:uncommitted.content_sha256},boxes:[]});
+ }
 });
