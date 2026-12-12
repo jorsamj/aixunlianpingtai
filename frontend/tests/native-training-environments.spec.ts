@@ -144,6 +144,10 @@ test('mother model details separate verified weights from pending public eligibi
  await expect(row).toContainText('校验通过');
  await expect(row).toContainText('公共资格待核验');
  await expect(row).toContainText('本机文件与环境可用，公共资格尚未确认');
+ await page.setViewportSize({width:1280,height:720});
+ await expect(row.getByRole('button',{name:'工业检测母模型',exact:true})).toBeVisible();
+ await page.screenshot({path:info.outputPath('mother-assets-1280x720.png'),animations:'disabled'});
+ await page.setViewportSize({width:1440,height:900});
  await page.screenshot({path:info.outputPath('mother-assets-1440x900.png'),animations:'disabled'});
  await row.getByRole('button',{name:'工业检测母模型',exact:true}).click();
  const dialog=page.getByRole('dialog',{name:'母模型详情'});
@@ -209,6 +213,7 @@ test('mother model details separate verified weights from pending public eligibi
  await upload.getByRole('button',{name:'确认上传'}).click();
  await expect(upload).toContainText('同内容已复用原资产');
  await upload.getByRole('button',{name:'返回资产目录'}).click();
+ if(process.env.MC_PC_LAYOUT_ONLY)return;
  await page.setViewportSize({width:390,height:844});
  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(391);
 });

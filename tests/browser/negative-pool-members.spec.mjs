@@ -141,10 +141,10 @@ test('public pool desktop gallery pages 48 distinct isolated images and reviews 
  const seeded=await request.post(base+'/members',{data:{action:'add',image_ids:images.map(row=>row.id),
   operation_kind:'negative_pool.members.v2',operation_id:'desktop-48-frames',expected_revision:current}});
  expect(seeded.ok()).toBeTruthy();
- for(const width of [1366,1440,1920]){
-  const height={1366:768,1440:900,1920:1080}[width];
+ for(const width of [1280,1366,1440,1920]){
+  const height={1280:720,1366:768,1440:900,1920:1080}[width];
   await page.setViewportSize({width,height});
-  if(width===1366){
+  if(width===1280){
    await page.goto(`/app/#/projects/${project.id}/materials/negative-pool`);
    await expect(page.getByText('第 1 页 · 共 48 张')).toBeVisible();
    await page.locator('.pool-pagination .el-select__wrapper').click();

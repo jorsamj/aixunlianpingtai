@@ -40,7 +40,7 @@ test('label catalog preserves metadata, reference rejection and confirmed writes
  });
  await page.goto('/app/#/projects/p/labels');
  await expect(page.getByText('人员',{exact:true})).toBeVisible();expect(usageReads).toBe(0);
- for(const [width,height] of [[1366,768],[1920,1080],[2560,1440]]){
+ for(const [width,height] of [[1280,720],[1366,768],[1440,900],[1920,1080],[2560,1440]]){
   await page.setViewportSize({width,height});
   await expect(page.getByRole('button',{name:'新增标签',exact:true})).toBeInViewport();
   await page.screenshot({path:testInfo.outputPath(`labels-${width}.png`),fullPage:true});

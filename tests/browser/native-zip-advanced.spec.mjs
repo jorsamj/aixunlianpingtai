@@ -1,4 +1,4 @@
-import {test, expect} from '@playwright/test';
+import {chromium,test,expect} from '@playwright/test';
 import {execFileSync,spawn} from 'node:child_process';
 import {mkdtempSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -182,12 +182,17 @@ test('annotated ZIP maps two original classes and preserves real boxes and label
   } finally { child.kill(); }
 });
 
-test('ZIP label pager, search and staged creation work before mixed-purpose import', async ({page,request},info) => {
+test('ZIP label pager, search and staged creation work before mixed-purpose import', async ({request},info) => {
   const data = mkdtempSync(join(tmpdir(),'xjalgo-zip-review-audit-'));
   const env = {...process.env,MC_TRAIN_DATA_DIR:data,MC_PLATFORM_VERSION:'browser-test',
     MC_ALLOW_MULTIPLE_PROJECTS_FOR_TESTS:'1',YOLO_CONFIG_DIR:join(data,'ultralytics')};
   const {origin,child}=await startIsolated(env);
+  let context;
   try {
+    context=await chromium.launchPersistentContext(join(data,'chrome-pc-zoom'),{
+      channel:'chrome',viewport:{width:1280,height:720},
+    });
+    const page=context.pages()[0]||await context.newPage();
     const codes=Array.from({length:11},(_,i)=>`object_${i}`);
     const project=(await (await request.post(origin+'/api/projects',{data:{
       name:'ZIP 映射审计',labels:codes.map(code=>({code,display_name:code})),
@@ -247,12 +252,16 @@ test('ZIP label pager, search and staged creation work before mixed-purpose impo
     await page.getByRole('menuitem',{name:'将选中项设为负样本',exact:true}).click();
     await expect(negative.locator('[data-zip-target]')).toHaveCount(0);
     await expect(page.getByRole('button',{name:'核对导入范围',exact:true})).toBeDisabled();
+    await review.getByRole('button',{name:'定位待确认类别',exact:true}).click();
+    await expect(review.locator('[data-zip-class]')).toHaveCount(1);
+    await review.getByRole('button',{name:'显示全部类别',exact:true}).click();
     await negative.getByRole('button',{name:'更多操作'}).click();
     await page.getByRole('menuitem',{name:'新建负样本分类'}).click();
     const newCategory=page.getByRole('dialog',{name:'新建负样本分类'});
-    await newCategory.getByRole('textbox',{name:'新分类名称'}).fill('审计负样本');
+    const category='仓库照明遮挡与镜面反光的夜间巡检特殊素材分类';
+    await newCategory.getByRole('textbox',{name:'新分类名称'}).fill(category);
     await newCategory.getByRole('button',{name:'保存分类'}).click();
-    await expect(negative.locator('.negative-category-select')).toContainText('审计负样本');
+    await expect(negative.locator('.negative-category-select')).toHaveAttribute('title',category);
     const groups=review.locator('[data-zip-unannotated-group]');
     await expect(groups.filter({hasText:'空 TXT'})).toHaveCount(1);
     await expect(groups.filter({hasText:'缺失 TXT'})).toHaveCount(1);
@@ -272,6 +281,21 @@ test('ZIP label pager, search and staged creation work before mixed-purpose impo
       expect(sizing.rows.every(row=>row>=48&&row<=56)).toBeTruthy();
       await page.screenshot({path:info.outputPath(`zip-mapping-${width}x${height}.png`),animations:'disabled'});
     }
+    await page.setViewportSize({width:1280,height:720});
+    const settings=await context.newPage();
+    await settings.goto('chrome://settings/appearance',{waitUntil:'domcontentloaded'});
+    for(const zoom of [1.25,1.5]){
+      await settings.evaluate(value=>chrome.settingsPrivate.setDefaultZoom(value),zoom);
+      await expect.poll(()=>page.evaluate(()=>devicePixelRatio)).toBe(zoom);
+      await expect.poll(async()=>Math.abs(await page.evaluate(()=>innerWidth)-1280/zoom)).toBeLessThan(1);
+      await expect(page.getByRole('button',{name:'核对导入范围',exact:true})).toBeInViewport();
+      await expect(table.getByRole('columnheader',{name:'图片／框数量'})).toBeVisible();
+      await page.screenshot({path:info.outputPath(`zip-mapping-1280x720-zoom-${zoom*100}.png`),animations:'disabled'});
+    }
+    await settings.evaluate(()=>chrome.settingsPrivate.setDefaultZoom(1));
+    await expect.poll(()=>page.evaluate(()=>devicePixelRatio)).toBe(1);
+    await settings.close();
+    await page.setViewportSize({width:1440,height:900});
 
     const id=await review.getAttribute('data-review-key');
     await page.getByRole('button',{name:'核对导入范围',exact:true}).click();
@@ -285,7 +309,7 @@ test('ZIP label pager, search and staged creation work before mixed-purpose impo
     const list=await (await request.get(`${origin}/api/v61/projects/${project.id}/materials?reader_view=true&page=1&page_size=48`)).json();
     expect(list.items.map(item=>item.filename).sort()).toEqual(['detection.jpg','missing.jpg','unlabeled.jpg']);
     expect((await readLabels()).map(label=>label.code||label)).toContain('audit_new');
-  } finally { child.kill(); }
+  } finally { await context?.close();child.kill(); }
 });
 
 test('a paused ZIP reopened in a new page resumes the original upload id', async ({page, request}) => {
