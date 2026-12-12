@@ -1,6 +1,6 @@
 import {test,expect} from '@playwright/test';
 import {spawn,execFileSync} from 'node:child_process';
-import {mkdtempSync} from 'node:fs';
+import {existsSync,mkdtempSync,readdirSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createServer} from 'node:net';
@@ -79,4 +79,101 @@ test('真实API草稿刷新与转池撤销闭环（隔离候选，非模型实�
   await expect(page.locator('#ai60SelectFiltered')).toBeDisabled();
   await page.evaluate(()=>window.showAiTask60('browser-review-failed'));await expect(page.locator('[data-ai-failure-details]')).toContainText('HTTP 422');const download=page.waitForEvent('download');await page.locator('[data-ai-export-format="csv"]').click();expect((await download).suggestedFilename()).toBe('annotation-errors-browser-review-failed-1.csv');
  }finally{child.kill();}
+});
+
+test('real cross-page AI review commits only two selected candidates to formal GT',async({page,request},info)=>{
+ const created=await request.post('/api/projects',{data:{name:'跨页审核隔离证据',labels:[{code:'fire',display_name:'明火'}]}});
+ expect(created.ok()).toBe(true);
+ const project=(await created.json()).id,taskId='cross-page-review-'+project;
+ const generated=JSON.parse(execFileSync('python',['-c',String.raw`
+import base64,io,json
+from PIL import Image,ImageDraw
+images=[]
+for index in range(25):
+    image=Image.new('RGB',(160,120),'#d8dfe4')
+    draw=ImageDraw.Draw(image)
+    draw.rectangle((12,15,120,100),fill='#364b5a')
+    draw.rectangle((30,25,85,80),fill=(140+index,65,32))
+    draw.text((4,4),str(index),fill='black')
+    out=io.BytesIO()
+    image.save(out,'PNG')
+    images.append(base64.b64encode(out.getvalue()).decode())
+print(json.dumps(images))
+`],{encoding:'utf8'}));
+ const form=new FormData();form.set('dataset_id','default');
+ generated.forEach((content,index)=>form.append('files',new Blob([Buffer.from(content,'base64')],{type:'image/png'}),`review-frame-${index}.png`));
+ const upload=await request.post(`/api/projects/${project}/images`,{multipart:form});
+ expect(upload.ok(),await upload.text()).toBe(true);
+ const rows=(await upload.json()).uploaded;
+ expect(rows).toHaveLength(25);
+ const roots=readdirSync(tmpdir()).filter(name=>name.startsWith('xjalgo-browser-')).map(name=>join(tmpdir(),name))
+  .filter(root=>existsSync(join(root,'projects',project,'meta.json')));
+ expect(roots).toHaveLength(1);
+ execFileSync('python',['-c',String.raw`
+import app,json,sys
+from dataclasses import replace
+from platform_core.annotation_candidates import CandidateStore
+from platform_core.task_runtime import TaskKind,TaskRecord,TaskStatus
+task,project=sys.argv[1:]
+materials=json.load(sys.stdin)
+repo,artifacts=app.shared_task_repository(),app.shared_task_artifacts()
+artifacts.atomic_write_json(task,'request.json',{'image_ids':[row['id'] for row in materials],'labels':['fire']})
+store=CandidateStore(artifacts,task_id=task)
+store.initialize(labels=['fire'],total_images=len(materials))
+store.append_items([{'image_id':row['id'],'status':'success','width':160,'height':120,
+   'source_content_sha256':row['content_sha256'],'boxes':[{'id':'candidate-1','label':'fire','x1':30,'y1':25,'x2':85,'y2':80}]}
+   for row in materials])
+# The candidate fixture starts after inference. The browser commits through the
+# actual review router, CandidateStore and AnnotationRepository.
+record=TaskRecord.new(task,project,TaskKind.AI_ANNOTATION,'request.json','isolated-review')
+repo.create(replace(record,status=TaskStatus.AWAITING_CONFIRMATION,stage='awaiting_confirmation',result_ref='candidates/manifest.json'),artifacts=artifacts)
+`,taskId,project],{input:JSON.stringify(rows),env:{...process.env,MC_TRAIN_DATA_DIR:roots[0],MC_PLATFORM_VERSION:'browser-test',YOLO_CONFIG_DIR:join(roots[0],'ultralytics')}});
+ await page.route('**/api/v53/bootstrap/snapshot**',route=>{
+  const url=new URL(route.request().url());url.searchParams.set('preferred_project_id',project);return route.fallback({url:url.toString()});
+ });
+ await page.setViewportSize({width:1280,height:720});
+ await page.goto('/#ai-review/'+taskId);
+ const cards=page.locator('.ai66-candidate-card');
+ await expect(cards).toHaveCount(24);
+ const firstName=await cards.first().getAttribute('aria-label');
+ await cards.first().getByRole('checkbox').check();
+ await page.getByRole('navigation',{name:'AI标注审核分页'}).getByRole('button',{name:'下一页',exact:true}).click();
+ await expect(cards).toHaveCount(1);
+ const secondName=await cards.first().getAttribute('aria-label');
+ const selected=[firstName,secondName].map(name=>rows.find(row=>name?.includes(row.filename)).id).sort();
+ expect(new Set(selected).size).toBe(2);
+ await cards.first().getByRole('checkbox').check();
+ const approve=page.getByRole('button',{name:'确认入库已选 2 张',exact:true});
+ await expect(approve).toBeEnabled();
+ page.once('dialog',dialog=>dialog.accept());
+ const base=`/api/v60/projects/${project}/annotation-tasks/${taskId}`;
+ const attempts=[];
+ await page.route(`**${base}/decisions`,async route=>{
+  if(route.request().method()!=='POST')return route.continue();
+  attempts.push(route.request().postDataJSON());
+  const response=await route.fetch();
+  expect(response.ok(),await response.text()).toBe(true);
+  expect((await response.json()).applied_images).toBe(2);
+  await route.abort('failed');
+ });
+ const recovery=page.waitForResponse(response=>response.request().method()==='GET'&&
+   new URL(response.url()).pathname.startsWith(`${base}/decisions/by-request/`));
+ await approve.click();
+ const receipt=await recovery;
+ expect(receipt.ok(),await receipt.text()).toBe(true);
+ expect(attempts).toHaveLength(1);
+ expect(attempts[0].decisions.map(row=>row.image_id).sort()).toEqual(selected);
+ expect(await receipt.json()).toMatchObject({request_id:attempts[0].request_id,status:'completed',result:{applied_images:2}});
+ const recorded=await request.get(`${base}/candidates?filter=committed`);
+ expect(recorded.ok()).toBe(true);
+ expect((await recorded.json()).items.map(row=>row.image_id).sort()).toEqual(selected);
+ for(const row of [rows.find(row=>row.id===selected[0]),rows.find(row=>row.id===selected[1]),rows.find(row=>!selected.includes(row.id))]){
+  const gt=await request.get(`/api/projects/${project}/annotations/${row.id}`);
+  expect(gt.ok()).toBe(true);
+  const truth=await gt.json();
+  expect(truth.image.content_sha256).toBe(row.content_sha256);
+  expect(truth.boxes.map(box=>box.label)).toEqual(selected.includes(row.id)?['fire']:[]);
+ }
+ await expect(page.getByText(/已按所选范围正式入库 2 张/)).toBeVisible();
+ await page.screenshot({path:info.outputPath('ai-review-cross-page-formal-gt.png'),animations:'disabled'});
 });
