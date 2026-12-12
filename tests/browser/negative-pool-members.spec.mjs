@@ -89,6 +89,7 @@ test('Vue public pool preserves authoritative member state across two stale tabs
     await manager.getByRole('button',{name:'保存',exact:true}).click();
     const renamed=manager.getByRole('row').filter({hasText:'隔离改名分类'});
     await renamed.getByRole('button',{name:'停用',exact:true}).click();
+    await page.getByRole('button',{name:'确认停用',exact:true}).click();
     await expect(renamed.getByRole('button',{name:'启用',exact:true})).toBeVisible();
     const updated=await (await request.get(base+'/categories')).json();
     expect(updated.items.find(row=>row.id===createdId)).toMatchObject({name:'隔离改名分类',enabled:0});

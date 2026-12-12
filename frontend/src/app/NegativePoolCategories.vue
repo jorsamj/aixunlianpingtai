@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {computed,onBeforeUnmount,onMounted,ref,watch} from 'vue';
+import {ElMessage} from 'element-plus';
 import {request} from './http';
 import {readWorkspaceSession,useWorkspace,workspaceActorKey} from './main';
 import type {PoolCategory} from '../types/negative-pool';
@@ -9,7 +10,7 @@ import type {PoolCategory} from '../types/negative-pool';
 interface PendingWrite{intentId:string;operation:'create'|'rename'|'enable'|'disable';targetId:string;targetName:string;submitted:{name?:string;enabled?:boolean};at:string}
 const props=defineProps<{projectId:string;categories:PoolCategory[];loading:boolean;readError:string}>();
 const emit=defineEmits<{refresh:[]}>();
-const saving=ref(false),writeError=ref(''),notice=ref('');
+const saving=ref(false),writeError=ref('');
 const workspace=useWorkspace();
 const controller=new AbortController();
 const pendingWrite=ref<PendingWrite|null>(null),journalError=ref('');
@@ -64,7 +65,7 @@ const pendingText=computed(()=>{
 async function write(pending:Omit<PendingWrite,'at'|'intentId'>,action:()=>Promise<PoolCategory>,accept:(row:PoolCategory)=>boolean,success:(row:PoolCategory)=>string){
   if(blocked.value)return;
   const actor=workspace.actorKey,key=journalKey.value;
-  saving.value=true;writeError.value='';notice.value='';
+  saving.value=true;writeError.value='';
   const intentId=Array.from(crypto.getRandomValues(new Uint8Array(16)),byte=>byte.toString(16).padStart(2,'0')).join('');
   const record:PendingWrite={...pending,intentId,at:new Date().toLocaleString('zh-CN',{hour12:false,timeZone:'Asia/Shanghai'})};
   const encoded=JSON.stringify(record);
@@ -94,7 +95,7 @@ async function write(pending:Omit<PendingWrite,'at'|'intentId'>,action:()=>Promi
       return;
     }
     clear();
-    if(current()){notice.value=success(row);refresh()}
+    if(current()){ElMessage.success(success(row));refresh()}
   }
   try{
     if(navigator.locks)await navigator.locks.request(key,{signal:controller.signal},submit);
@@ -132,7 +133,6 @@ function saveEdit(row:PoolCategory){
  <section class="pool-categories" aria-label="分类列表">
   <el-alert v-if="writeError" :title="writeError" type="error" :closable="false"/>
   <el-alert v-if="readError" :title="`分类读取失败：${readError}`" type="warning" :closable="false"/>
-  <p v-if="notice" role="status">{{notice}}</p>
   <el-alert v-if="journalError" :title="journalError" type="warning" :closable="false"/>
   <p v-if="pendingWrite" class="pool-category-pending" role="alert">待核验写入 · {{pendingText}}。列表刷新仅供查看，分类写入已暂停。</p>
   <p v-if="readError&&!categories.length" class="pool-category-note">读取失败，当前没有可信分类列表。</p>
@@ -169,7 +169,10 @@ function saveEdit(row:PoolCategory){
         <el-button v-if="editing===row.id" link :loading="saving" :disabled="blocked" @click="saveEdit(row)">保存</el-button>
         <el-button v-else link :disabled="blocked" @click="startEdit(row)">改名</el-button>
         <el-button v-if="editing===row.id" link :disabled="saving" @click="editing=''">取消</el-button>
-        <el-button link :disabled="blocked" @click="patch(row,{enabled:!enabledOf(row)})">{{enabledOf(row)?'停用':'启用'}}</el-button>
+        <el-popconfirm v-if="enabledOf(row)" title="停用此分类？已有引用保留。" confirm-button-text="确认停用" cancel-button-text="取消" @confirm="patch(row,{enabled:false})">
+          <template #reference><el-button link :disabled="blocked">停用</el-button></template>
+        </el-popconfirm>
+        <el-button v-else link :disabled="blocked" @click="patch(row,{enabled:true})">启用</el-button>
       </template>
     </el-table-column>
   </el-table>
@@ -183,6 +186,7 @@ function saveEdit(row:PoolCategory){
 .pool-category-create{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0}
 .pool-category-create .el-input{width:min(100%,260px)}
 .category-status{width:130px}
+.pool-category-create .el-button--primary{margin-inline-start:auto}
 .pool-category-note{margin:8px 0 0;font-size:12px;color:var(--workspace-muted,#52525b)}
 .pool-category-pending{margin:8px 0 0;font-size:12px;color:var(--el-color-warning)}
 </style>

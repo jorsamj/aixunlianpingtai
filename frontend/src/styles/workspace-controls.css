@@ -106,6 +106,11 @@
 .el-pagination :is(.el-pagination__total,.el-pagination__jump,.el-pagination__sizes) { flex: none; white-space: nowrap; }
 .el-table .el-button, .el-dialog__footer .el-button, .el-pagination button { flex-shrink: 0; }
 .workspace-ellipsis { display: block; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (min-width: 1000px) {
+  .workspace-inline-facts { display:flex; flex-wrap:wrap; align-items:baseline; gap:8px 20px; margin:0 0 12px; }
+  .workspace-inline-facts > div { display:inline-flex; align-items:baseline; gap:6px; min-inline-size:0; }
+  .workspace-inline-facts dd { margin:0; font-weight:650; font-variant-numeric:tabular-nums; }
+}
 .workspace-sr-only { position:absolute; inline-size:1px; block-size:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
 .el-tag { --el-tag-border-radius: 6px; font-weight: var(--ui-weight-label); }
 .el-empty__description p, .el-pagination { color: var(--workspace-muted); }
