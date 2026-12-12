@@ -177,13 +177,24 @@ onBeforeUnmount(()=>controller.abort());
   <el-button v-if="cursor" :disabled="busy" @click="readResults(true)">下一页</el-button>
  </template>
  <template v-else>
-  <el-radio-group v-model="scope" aria-label="处理范围" :disabled="busy">
+  <el-radio-group v-model="scope" class="assignment-scope" aria-label="处理范围" :disabled="busy">
    <el-radio value="selected">已选 {{ids.length}} 张</el-radio>
    <el-radio value="filtered" :disabled="!filterAllowed">全部筛选结果<template v-if="filterExclusions?.length">（排除 {{filterExclusions.length}} 张）</template></el-radio>
    <el-radio value="excluded" :disabled="!filterAllowed || !ids.length || ids.length>500">筛选结果，排除已选</el-radio>
   </el-radio-group>
   <p v-if="estimate" role="status">将处理 {{estimate.count}} 张素材。</p>
-  <el-button :disabled="!ready || busy" @click="preflight">预检范围</el-button>
-  <el-button type="primary" :disabled="!estimate || busy" @click="submit">确认执行</el-button>
+  <span class="assignment-actions">
+   <el-button :disabled="!ready || busy" @click="preflight">预检范围</el-button>
+   <el-button type="primary" :disabled="!estimate || busy" @click="submit">确认执行</el-button>
+  </span>
  </template>
 </template>
+
+<style scoped>
+@media(min-width:1000px){
+ .assignment-scope{display:flex;gap:0 18px}
+ .assignment-scope :deep(.el-radio){margin-inline-end:0;white-space:nowrap}
+ .assignment-actions{display:flex;justify-content:flex-end;gap:8px;margin-block-start:10px}
+ .assignment-actions :deep(.el-button+.el-button){margin-inline-start:0}
+}
+</style>

@@ -35,10 +35,10 @@ onBeforeUnmount(()=>controller.abort());
   <el-alert v-if="error" :title="error" type="error" :closable="false" />
   <p>已选 {{selected.length}} 张素材<template v-if="filterExclusions!==undefined"> · 已继承筛选范围<template v-if="filterExclusions.length">，排除 {{filterExclusions.length}} 张</template></template></p>
   <el-table :data="rows" max-height="240" v-loading="busy" empty-text="暂无数据集">
-   <el-table-column label="数据集" prop="name" min-width="180" />
+   <el-table-column label="数据集" prop="name" min-width="180" show-overflow-tooltip />
    <el-table-column label="说明" prop="description" min-width="240" />
   </el-table>
-  <el-form label-position="top">
+  <el-form class="assignment-target" label-position="top">
    <el-form-item label="调整素材归属">
     <el-select v-model="destination" placeholder="选择目标数据集" aria-label="目标数据集" :disabled="busy">
      <el-option v-for="row in rows" :key="row.id" :label="row.name" :value="row.id" />
@@ -50,3 +50,10 @@ onBeforeUnmount(()=>controller.abort());
   <template #footer><el-button :loading="busy" @click="load">{{error ? '重试加载目录' : '刷新目录'}}</el-button></template>
  </el-dialog>
 </template>
+
+<style scoped>
+@media(min-width:1000px){
+ .assignment-target{margin-block-start:12px}
+ .assignment-target :deep(.el-form-item){margin-block-end:10px}
+}
+</style>

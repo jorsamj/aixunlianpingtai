@@ -60,6 +60,10 @@ test('native dataset membership moves an explicit selection and verifies an unre
   await page.getByRole('button',{name:'数据集目录'}).click();
   const dialog=page.getByRole('dialog',{name:'数据集目录'});
   await expect(dialog.getByRole('cell',{name:'质检素材'})).toBeVisible();
+  await page.setViewportSize({width:1280,height:720});
+  const scope=await dialog.getByRole('radiogroup',{name:'处理范围'}).boundingBox();
+  const preflight=await dialog.getByRole('button',{name:'预检范围'}).boundingBox();
+  expect(scope&&preflight&&scope.y+scope.height<=preflight.y).toBe(true);
   await uxSample(page,'material-dataset-catalog');
   const choose=async(name:string)=>{
     await dialog.getByRole('combobox',{name:'目标数据集'}).press('Enter');
