@@ -369,6 +369,11 @@ jobs:
       - name: Verify local mother model admission with the CPU runtime
         run: >-
           python -m pytest -q tests/integration/test_uat_local_mother_model.py
+      - name: Pure negative first-training rejection at API and preparation
+        run: >-
+          python -m pytest -q
+          tests/api/test_w10_negative_closed_loop.py::test_real_synchronous_create_first_training_pure_negative_returns_typed_code
+          tests/api/test_w10_negative_closed_loop.py::test_real_prepare_first_training_pure_negative_returns_typed_code
 
   api:
     runs-on: ubuntu-24.04
@@ -409,11 +414,6 @@ jobs:
           tests/unit/test_training_scheduler_target.py
           tests/api/test_training_ground_truth_gate.py::test_legacy_include_empty_cannot_reenable_unannotated_training_source
           tests/api/test_training_ground_truth_gate.py::test_remaining_model_inference_effective_http_contract
-      - name: Pure negative first-training rejection at API and preparation
-        run: >-
-          python -m pytest -q
-          tests/api/test_w10_negative_closed_loop.py::test_real_synchronous_create_first_training_pure_negative_returns_typed_code
-          tests/api/test_w10_negative_closed_loop.py::test_real_prepare_first_training_pure_negative_returns_typed_code
       - name: Permanent remote training preparation guards
         shell: bash
         run: |

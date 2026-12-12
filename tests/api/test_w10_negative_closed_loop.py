@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import sys
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -1047,6 +1048,9 @@ def test_real_synchronous_create_first_training_pure_negative_returns_typed_code
     """A real request with only confirmed_empty GT gets the earliest typed code."""
     import app as platform_app
 
+    selected = client.post("/api/ultralytics_env/select", json={"python_path": sys.executable})
+    assert selected.status_code == 200, selected.text
+    assert selected.json()["active"]["status"] == "AVAILABLE"
     project = client.post("/api/projects", json={
         "name": "w10-sync-negative-" + uuid.uuid4().hex[:8],
         "labels": [{"code": "fire", "class_id": 0}],
