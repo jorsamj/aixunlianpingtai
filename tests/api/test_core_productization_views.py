@@ -1,4 +1,5 @@
 import json
+import os
 import pytest
 import app as api
 from platform_core.algorithms import save_algorithms
@@ -271,3 +272,121 @@ def test_training_wall_real_api_pages_more_than_1500_project_tasks(client, seede
     assert detail['task']['task_id'] == 'wall-0000'
     assert detail['task']['report_job_id'] == 'wall-0000'
     print(f'wall cold={elapsed[0]:.1f}ms warm median={sorted(elapsed[1:])[len(elapsed[1:])//2]:.1f}ms')
+
+
+@pytest.mark.skipif(os.environ.get('GITHUB_ACTIONS') != 'true', reason='mixed 1500+ task IO and RSS measurements are hosted CI only')
+def test_training_wall_measures_mixed_durable_history_with_valid_request_files(client, seeded_project, tmp_path, monkeypatch):
+    from collections import Counter
+    from concurrent.futures import ThreadPoolExecutor
+    from dataclasses import replace
+    from math import ceil
+    from statistics import median
+    from threading import Event, Lock, Thread
+    from time import perf_counter
+
+    import psutil
+    from platform_core import training_reader_views, training_wall_reader
+    from platform_core.task_runtime import ArtifactStore, TaskKind, TaskRecord, TaskRepository, TaskStatus
+
+    project, _ = seeded_project
+    repo = TaskRepository(tmp_path / 'mixed-wall.sqlite3')
+    artifacts = ArtifactStore(tmp_path / 'mixed-wall-artifacts')
+    states = (TaskStatus.QUEUED, TaskStatus.WAITING_RESOURCE, TaskStatus.RUNNING,
+              TaskStatus.SUCCEEDED, TaskStatus.FAILED, TaskStatus.CANCELLED)
+    initial = {status: 0 for status in ('queued', 'running', 'completed', 'failed', 'stopped')}
+    legacy = [{'id': 'local-only-mixed', 'task_name': '历史归档', 'status': 'done'}]
+    for index in range(1506):
+        identity = f'mix-{index:04}'
+        state = states[index % len(states)]
+        initial[training_wall_reader.bucket(state.value)] += 1
+        queue = f'train:cpu-{index % 4}'
+        row = TaskRecord.new(identity, project, TaskKind.TRAINING, 'request.json', queue, priority=20 + index % 6)
+        stamp = f'2026-12-01T01:{index // 60:02}:00Z'
+        repo.create(replace(row, status=state, created_at=stamp, updated_at=stamp))
+        if index % 19 != 0:
+            artifacts.atomic_write_json(identity, 'request.json', {
+                'asset_algorithm_id': f'line-{index % 3}', 'asset_algorithm_name': f'检测产线 {index % 3}',
+                'version_id': f'v-{index % 5}', 'epochs': 30, 'imgsz': 640, 'batch': 4,
+                'seed': 42, 'deterministic': True, 'freeze': 0,
+            })
+        if index % 11 == 0:
+            legacy.append({'id': identity, 'task_name': f'归档说明 {index:04}', 'status': 'done'})
+    initial['completed'] += 1
+    repo.create(TaskRecord.new('prepare-mix', project, TaskKind.TRAINING_PREPARE, 'request.json', 'train:prepare'))
+    repo.create(TaskRecord.new('other-mix', 'other-project', TaskKind.TRAINING, 'request.json', 'train:cpu-0'))
+    api.write_json(api.project_dir(project) / 'jobs' / 'index.json', legacy)
+    monkeypatch.setattr(api, 'shared_task_repository', lambda: repo)
+    monkeypatch.setattr(api, 'shared_task_artifacts', lambda: artifacts)
+    measurements = Counter()
+    mutex = Lock()
+
+    def count(key):
+        with mutex:
+            measurements[key] += 1
+
+    connect = repo._connect
+    def traced_repository():
+        connection = connect()
+        connection.set_trace_callback(lambda sql: count('repository_' + sql.split(maxsplit=1)[0].lower()))
+        return connection
+
+    projection = training_wall_reader._read_projection
+    def traced_projection(connection, *args):
+        connection.set_trace_callback(lambda sql: count('projection_' + sql.split(maxsplit=1)[0].lower()))
+        return projection(connection, *args)
+
+    read = training_reader_views.bounded_json
+    def counted_file(path, *args, **kwargs):
+        count('payload_file_reads')
+        return read(path, *args, **kwargs)
+
+    training_reader_views._legacy_wall_identity.cache_clear()
+    monkeypatch.setattr(repo, '_connect', traced_repository)
+    monkeypatch.setattr(training_wall_reader, '_read_projection', traced_projection)
+    monkeypatch.setattr(training_reader_views, 'bounded_json', counted_file)
+    endpoint = f'/api/v62/projects/{project}/tasks'
+
+    def fetch(options=None):
+        t0 = perf_counter()
+        response = client.get(endpoint, params={'wall_view': 'true', 'reader_view': 'true', 'limit': 20, **(options or {})})
+        elapsed = (perf_counter() - t0) * 1000
+        assert response.status_code == 200, response.text
+        return response.json(), elapsed, len(response.content)
+
+    process = psutil.Process()
+    rss = [process.memory_info().rss]
+    stop = Event()
+    def sample_rss():
+        while not stop.wait(.01):
+            rss.append(process.memory_info().rss)
+
+    sampler = Thread(target=sample_rss, daemon=True)
+    sampler.start()
+    try:
+        first, cold, _ = fetch()
+        baseline = dict(measurements)
+        assert first['total'] == 1507
+        assert first['counts'] == {'all': 1507, **initial}
+        assert first['items'][0]['project_id'] == project
+        assert baseline['payload_file_reads'] > 1400
+        scope = first['next_cursor'].rsplit('.', 1)[0]
+        cases = [{}, {'cursor': f'{scope}.1500'}, {'algorithm': 'line-1', 'group': 'queued'},
+                 {'query': '归档说明 0000'}, {'kind': 'TRAINING_PREPARE'}]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            warm = list(pool.map(fetch, cases * 2))
+        assert warm[1][0]['total'] == 1507 and len(warm[1][0]['items']) == 7
+        assert warm[3][0]['items'][0]['task_id'] == 'mix-0000'
+        assert warm[4][0]['total'] == 1
+        # The same live offset is valid after a new matching item arrives, but
+        # describes the current projection. It does not reuse the old total.
+        repo.create(TaskRecord.new('arrived-mix', project, TaskKind.TRAINING, 'request.json', 'train:cpu-0'))
+        updated, _, _ = fetch({'cursor': f'{scope}.1500'})
+        assert updated['total'] == 1508 and len(updated['items']) == 8
+    finally:
+        stop.set()
+        sampler.join(timeout=1)
+    times = sorted(row[1] for row in warm)
+    print(json.dumps({'cold_ms': round(cold, 1), 'warm_p50_ms': round(median(times), 1),
+                      'warm_p95_ms': round(times[ceil(.95 * len(times))-1], 1), 'concurrent_readers': 2,
+                      'first_counts': baseline, 'all_counts': dict(measurements), 'rss_start': rss[0],
+                      'rss_sampled_peak': max(rss), 'largest_warm_response': max(row[2] for row in warm)}))
