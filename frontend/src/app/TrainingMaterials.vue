@@ -449,13 +449,28 @@ void load();
  <span v-if="selected.size&&(reference||frozenEntries.length)">另选 {{selected.size}} 张</span>
  <span v-if="total!==null">匹配 {{total}} 张</span>
  <el-tag v-if="poolScope" effect="plain" size="small">仅供 Train</el-tag>
- <details class="picker-more">
-  <summary>范围详情</summary>
+ <details class="picker-more" :open="parentExpired||undefined">
+  <summary>{{parentExpired?'原冻结范围已过期':'范围详情'}}</summary>
   <div class="picker-details">
    <p class="scope-summary">{{scopeSummary}}</p>
    <p>训练历史筛选：{{historyPolicyLabel}}</p>
    <p v-if="poolScope" class="train-only-note">负样本池素材仅用于 Train，不进入 Val/Test 或独立评测。负样本与普通素材使用同一策略。</p>
    <a v-if="fullWorkbench" :href="fullWorkbench">完整训练选材工作台</a>
+<div v-if="reference" class="frozen-range" aria-live="polite">
+  <strong>{{parentExpired?'原冻结范围已过期':`已冻结 ${edit?.parent.count ?? count} 张`}}{{editSource&&!parentExpired?' · '+sourceLabel(editSource):''}}</strong>
+  <span v-if="parentExpired&&unconfirmedEdit">已确认 {{confirmedCount}} 张；当前 {{count}} 张的排除修改尚未确认，原范围过期后无法提交。</span>
+  <span v-else-if="parentExpired&&confirmedCount">已确认 {{confirmedCount}} 张，可继续使用。重新编辑请先重新冻结。</span>
+  <span v-else-if="parentExpired">原范围尚未确认，过期后无法继续确认，请重新冻结。</span>
+  <span v-else-if="edit">已选 {{count}} 张 · 已排除 {{edit.excluded.length}} 张</span>
+  <span v-else>已确认 {{count}} 张。重新编辑请先重新冻结。</span>
+  <el-button v-if="parentExpired&&unconfirmedEdit" link type="primary" :disabled="busy" @click="useConfirmedRange">改用已确认的 {{confirmedCount}} 张</el-button>
+  <el-button v-if="edit?.excluded.length&&!parentExpired" link type="primary" :disabled="busy||!membershipReady" @click="changeExclusions([])">清空排除</el-button>
+</div><div v-if="frozenEntries.length>1||(frozenEntries.length===1&&frozenEntries[0][0]!==source)" class="frozen-sources" aria-live="polite">
+  <strong>已冻结来源</strong>
+  <span v-for="[kind,info] in frozenEntries" :key="kind">{{sourceLabel(kind)}} {{info.count}} 张<template v-if="info.excluded"> · 排除 {{info.excluded}}</template></span>
+  <span>合计 {{frozenSum}} 张 · 去重以合并核验为准</span>
+  <el-button link type="primary" :disabled="busy" @click="clearAllSources">清除全部来源</el-button>
+</div>
  </div></details>
 </div>
 <div class="actions bulk-actions">
@@ -465,21 +480,6 @@ void load();
  <el-button size="small" v-if="selected.size&&!reference" :disabled="busy" @click="selectedPanel=true">查看已选 {{selected.size}}</el-button>
  <el-button size="small" v-if="reference&&membershipReady" :disabled="busy" @click="selectedPanel=true">查看本页冻结成员</el-button>
 </div>
-<details v-if="reference" :open="parentExpired||undefined" class="picker-range-details"><summary>{{parentExpired?'原冻结范围已过期':'冻结范围'}}</summary><div class="frozen-range" aria-live="polite">
-  <strong>{{parentExpired?'原冻结范围已过期':`已冻结 ${edit?.parent.count ?? count} 张`}}{{editSource&&!parentExpired?' · '+sourceLabel(editSource):''}}</strong>
-  <span v-if="parentExpired&&unconfirmedEdit">已确认 {{confirmedCount}} 张；当前 {{count}} 张的排除修改尚未确认，原范围过期后无法提交。</span>
-  <span v-else-if="parentExpired&&confirmedCount">已确认 {{confirmedCount}} 张，可继续使用。重新编辑请先重新冻结。</span>
-  <span v-else-if="parentExpired">原范围尚未确认，过期后无法继续确认，请重新冻结。</span>
-  <span v-else-if="edit">已选 {{count}} 张 · 已排除 {{edit.excluded.length}} 张</span>
-  <span v-else>已确认 {{count}} 张。重新编辑请先重新冻结。</span>
-  <el-button v-if="parentExpired&&unconfirmedEdit" link type="primary" :disabled="busy" @click="useConfirmedRange">改用已确认的 {{confirmedCount}} 张</el-button>
-  <el-button v-if="edit?.excluded.length&&!parentExpired" link type="primary" :disabled="busy||!membershipReady" @click="changeExclusions([])">清空排除</el-button>
-</div></details><details v-if="frozenEntries.length>1||(frozenEntries.length===1&&frozenEntries[0][0]!==source)" class="picker-range-details"><summary>已冻结来源</summary><div class="frozen-sources" aria-live="polite">
-  <strong>已冻结来源</strong>
-  <span v-for="[kind,info] in frozenEntries" :key="kind">{{sourceLabel(kind)}} {{info.count}} 张<template v-if="info.excluded"> · 排除 {{info.excluded}}</template></span>
-  <span>合计 {{frozenSum}} 张 · 去重以合并核验为准</span>
-  <el-button link type="primary" :disabled="busy" @click="clearAllSources">清除全部来源</el-button>
-</div></details>
 <div v-if="poolScope" v-loading="busy" class="training-pool-gallery material-pool-gallery" aria-label="负样本图库">
  <article v-for="row in rows" :key="row.id" :class="{chosen:isSelected(row.id)}">
   <MaterialPreview :image="row" :project-id="projectId" framed/>
@@ -492,11 +492,11 @@ void load();
   <small v-if="row.sample_role_issue_type">{{row.sample_role_issue_type}}</small>
   <small v-if="row.training_usage?.excluded" class="history-block">当前范围受训练历史限制</small>
   <small v-else-if="row.training_usage?.state!=='unknown'&&row.training_usage?.training_task_count!=null">本算法已使用 {{row.training_usage.training_task_count}} 次<template v-if="row.training_usage.possible_training_task_count>0"> · 可能使用 {{row.training_usage.possible_training_task_count}} 次</template></small>
-  <small v-else>历史证据待核验</small>
+  
  </article>
  <el-empty v-if="!rows.length&&!busy" :description="error?'素材加载失败，请重试':'当前筛选条件下没有素材'"/>
 </div>
-<el-table v-else :data="rows" v-loading="busy" size="small" max-height="480" :empty-text="busy ? '正在加载素材' : error ? '素材加载失败，请重试' : '当前筛选条件下没有素材'"><el-table-column label="选择" width="70"><template #default="{row}"><el-checkbox :aria-label="`选择 ${row.filename||row.id}`" :model-value="isSelected(row.id)" :disabled="busy||(reference?(!edit||!membershipReady||!members.includes(row.id)):row.selectable===false)" @change="toggle(row.id)"/></template></el-table-column><el-table-column label="预览" width="110"><template #default="{row}"><img v-if="row.thumbnail_url" :src="row.thumbnail_url" loading="lazy" :alt="row.filename||row.name" style="width:80px;height:60px;object-fit:contain"/></template></el-table-column><el-table-column label="素材" prop="filename" min-width="160" show-overflow-tooltip/><el-table-column label="正式标注"><template #default="{row}">{{annotationLabels[row.annotation_state]||row.annotation_state||'待核验'}}</template></el-table-column><el-table-column label="标注框" prop="box_count"/><el-table-column label="正式角色"><template #default="{row}">{{roleLabels[row.sample_role]||row.sample_role||'待核验'}}</template></el-table-column><el-table-column label="训练历史" min-width="140"><template #default="{row}"><template v-if="row.training_usage && row.training_usage.state!=='unknown' && row.training_usage.training_task_count != null">本算法已使用 {{row.training_usage.training_task_count}} 次<span v-if="row.training_usage.possible_training_task_count != null && row.training_usage.possible_training_task_count > 0"> · 可能使用 {{row.training_usage.possible_training_task_count}} 次</span></template><span v-else>历史证据待核验</span><small v-if="row.training_usage?.excluded" class="history-block">当前范围受训练历史限制</small></template></el-table-column></el-table><div class="actions"><el-button :disabled="busy||page<=1" @click="page--;load()">上一页</el-button><span>第 {{page}} 页</span><el-button :disabled="busy||!hasNext" @click="page++;load()">下一页</el-button></div><footer><el-button :disabled="busy" @click="emit('cancel')">取消</el-button><el-button type="primary" :disabled="busy||(!count&&!frozenEntries.length&&!poolOnly&&!positiveOnly)" @click="confirm">{{confirmLabel}}</el-button></footer> <el-dialog v-model="selectedPanel"  :title="reference?'本页冻结成员':'已选素材'" width="min(680px,95vw)" append-to-body>
+<el-table v-else :data="rows" v-loading="busy" size="small" max-height="480" :empty-text="busy ? '正在加载素材' : error ? '素材加载失败，请重试' : '当前筛选条件下没有素材'"><el-table-column label="选择" width="70"><template #default="{row}"><el-checkbox :aria-label="`选择 ${row.filename||row.id}`" :model-value="isSelected(row.id)" :disabled="busy||(reference?(!edit||!membershipReady||!members.includes(row.id)):row.selectable===false)" @change="toggle(row.id)"/></template></el-table-column><el-table-column label="预览" width="110"><template #default="{row}"><img v-if="row.thumbnail_url" :src="row.thumbnail_url" loading="lazy" :alt="row.filename||row.name" style="width:80px;height:60px;object-fit:contain"/></template></el-table-column><el-table-column label="素材" prop="filename" min-width="160" show-overflow-tooltip/><el-table-column label="正式标注"><template #default="{row}">{{annotationLabels[row.annotation_state]||row.annotation_state||'待核验'}}</template></el-table-column><el-table-column label="标注框" prop="box_count"/><el-table-column label="正式角色"><template #default="{row}">{{roleLabels[row.sample_role]||row.sample_role||'待核验'}}</template></el-table-column><el-table-column label="训练历史" min-width="140"><template #default="{row}"><template v-if="row.training_usage && row.training_usage.state!=='unknown' && row.training_usage.training_task_count != null">本算法已使用 {{row.training_usage.training_task_count}} 次<span v-if="row.training_usage.possible_training_task_count != null && row.training_usage.possible_training_task_count > 0"> · 可能使用 {{row.training_usage.possible_training_task_count}} 次</span></template><span v-else>历史证据待核验</span><small v-if="row.training_usage?.excluded" class="history-block">当前范围受训练历史限制</small></template></el-table-column></el-table><footer><nav class="picker-pagination" aria-label="素材分页"><el-button :disabled="busy||page<=1" @click="page--;load()">上一页</el-button><span>第 {{page}} 页</span><el-button :disabled="busy||!hasNext" @click="page++;load()">下一页</el-button></nav><el-button :disabled="busy" @click="emit('cancel')">取消</el-button><el-button type="primary" :disabled="busy||(!count&&!frozenEntries.length&&!poolOnly&&!positiveOnly)" @click="confirm">{{confirmLabel}}</el-button></footer> <el-dialog v-model="selectedPanel"  :title="reference?'本页冻结成员':'已选素材'" width="min(680px,95vw)" append-to-body>
   <el-table v-if="reference" :data="rows.filter(row=>members.includes(row.id))" row-key="id" size="small" max-height="360" empty-text="当前页没有冻结成员">
    <el-table-column prop="filename" label="素材" min-width="220" show-overflow-tooltip/>
    <el-table-column label="状态" width="120"><template #default="{row}">{{edit?.excluded.includes(row.id)?'已排除':'在冻结范围'}}</template></el-table-column>
@@ -523,7 +523,7 @@ color:var(--el-text-color-secondary)}form,.actions,footer{display:flex;flex-wrap
 .picker-summary>span{color:var(--ui-text-secondary)}
 .picker-more,.picker-range-details{color:var(--ui-text-secondary);font-size:13px}
 .picker-more summary,.picker-range-details summary{cursor:pointer;white-space:nowrap}
-.picker-range-details{display:inline-block;vertical-align:top;margin:0 12px 8px 0}
+.picker-pagination{margin-right:auto;display:flex;gap:8px;align-items:center;font-size:13px;white-space:nowrap}
 .picker-details{padding:8px 0}
 .picker-details p{margin-block:4px}
 @media(min-width:1000px){
@@ -531,7 +531,7 @@ color:var(--el-text-color-secondary)}form,.actions,footer{display:flex;flex-wrap
  .training-materials form{margin:0 0 8px;padding:8px}
  .training-materials .bulk-actions{padding:3px 0;background:transparent;margin:5px 0}
  .training-pool-gallery{--media-frame:16 / 9}
- .training-pool-gallery.small{padding:3px}
+ 
 }
 .training-materials header { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 16px; padding-bottom:12px; border-bottom:1px solid var(--el-border-color-light); }
 .training-materials header h2 { margin:0; font-size:18px; }

@@ -99,14 +99,14 @@ test('an initial public-pool read failure is not rendered as an empty pool', asy
 import { expect, test } from '@playwright/test';
 import { resolve } from 'node:path';
 
-test('public pool searches 300 virtualized categories and preserves unresolved management writes', async ({page}) => {
+test('public pool searches 300 virtualized categories and preserves unresolved management writes', async ({page},info) => {
  const pool='/api/v61/projects/p/negative-pool';
  const categoryQueries:(string|null)[]=[];
  const longName='仓库照明遮挡与镜面反光等特殊采集环境分类';
  const categories=Array.from({length:300},(_,index)=>({
   id:index===299?'c':`cat-${index}`,name:index===299?longName:`分类 ${index}`,enabled:index!==298,material_count:index===299?3:0,
  }));
- let writes=0;
+ let writes=0,scale=100;
  const row={id:'reflection',filename:'reflection.jpg',width:640,height:480,
   thumbnail_url:'/api/v61/projects/p/materials/reflection/content/thumbnail',annotation_state:'confirmed_empty',
   negative_pool:{review_status:'confirmed_empty',categories:[{id:'c',name:'反光'}]}};
@@ -124,7 +124,7 @@ test('public pool searches 300 virtualized categories and preserves unresolved m
     writes++;
     return route.abort('failed');
    }
-   return route.fulfill({json:{items:categories}});
+   return route.fulfill({json:{items:categories.slice(0,scale)}});
   }
   if(path===pool){
    categoryQueries.push(url.searchParams.get('category_id'));
@@ -133,13 +133,21 @@ test('public pool searches 300 virtualized categories and preserves unresolved m
   if(path.includes('/content'))return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>'});
   throw new Error('Unexpected request '+path);
  });
+ await page.setViewportSize({width:1440,height:900});
  await page.goto('/app/#/projects/p/materials/negative-pool');
  const category=page.getByRole('combobox',{name:'分类筛选'});
+ await category.click();
+ await category.fill('分类 99');
+ await expect(page.getByRole('option',{name:/分类 99/})).toBeVisible();
+ await page.screenshot({path:info.outputPath('category-search-100-1440.png'),animations:'disabled'});
+ scale=300;
+ await page.reload();
  await category.click();
  expect(await page.getByRole('option').count()).toBeLessThan(40);
  await category.fill('镜面反光');
  const option=page.getByRole('option').filter({hasText:longName});
  await expect(option).toContainText('3 张');
+ await page.screenshot({path:info.outputPath('category-search-300-1440.png'),animations:'disabled'});
  await option.click();
  await page.getByRole('button',{name:'查询',exact:true}).click();
  await expect.poll(()=>categoryQueries.at(-1)).toBe('c');
@@ -147,6 +155,8 @@ test('public pool searches 300 virtualized categories and preserves unresolved m
  await page.getByRole('button',{name:'管理分类',exact:true}).click();
  const manager=page.getByRole('dialog',{name:'负样本分类管理'});
  await expect(manager).toBeVisible();
+ await expect(manager.getByText('共 300 条')).toBeVisible();
+ await page.screenshot({path:info.outputPath('category-management-300-1440.png'),animations:'disabled'});
  await manager.getByRole('textbox',{name:'搜索分类'}).fill('分类 298');
  await expect(manager.getByRole('row').filter({hasText:'分类 298'})).toContainText('停用');
  await manager.getByRole('button',{name:'新增分类',exact:true}).click();

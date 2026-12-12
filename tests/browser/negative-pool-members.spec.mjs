@@ -176,6 +176,32 @@ test('public pool desktop gallery pages 48 distinct isolated images and reviews 
  const review=page.getByRole('dialog',{name:'已选素材'});
  await review.getByRole('row').filter({hasText:name}).getByRole('button',{name:'查看详情'}).click();
  await expect(page.getByRole('dialog',{name:'素材详情'}).getByRole('img',{name,exact:true})).toHaveJSProperty('naturalWidth',240);
+ const algorithmName='仓库通道车辆与行人识别';
+ const created=await request.post(`/api/v12/projects/${project.id}/algorithms`,{
+  data:{name:algorithmName,algorithm_type:'yolo_ultralytics'},
+ });
+ expect(created.ok()).toBeTruthy();
+ const algorithm=(await created.json()).algorithm;
+ const revision=(await (await request.get(base)).json()).negative_pool_revision;
+ const added=await request.post(base+'/members',{data:{action:'add',image_ids:images.map(row=>row.id),
+  algorithm_id:algorithm.id,operation_id:'desktop-algorithm-48-frames',expected_revision:revision,report_counts:true}});
+ expect(added.ok()).toBeTruthy();
+ const algorithmPage=(await (await request.get(base+`?membership_scope=algorithm&algorithm_id=${algorithm.id}`)).json());
+ expect(algorithmPage).toMatchObject({scope_kind:'algorithm',total:48});
+ const pathname=`/app/#/projects/${project.id}/materials/algorithm-negative-pool`;
+ await page.goto(pathname);
+ await page.getByRole('button',{name:'选择算法',exact:true}).click();
+ const search=page.getByRole('textbox',{name:'搜索算法'});
+ await search.fill('车辆与行人');
+ await search.press('Enter');
+ await page.getByRole('button',{name:algorithmName,exact:true}).click();
+ const workbench=page.getByRole('region',{name:'算法负样本池'});
+ await expect(workbench.locator('.pool-grid article')).toHaveCount(48);
+ await expect(workbench.getByRole('button',{name:'移出池内选择'})).toHaveCount(0);
+ await expect(page.getByRole('navigation',{name:'负样本池导航'})).toBeVisible();
+ await expect(workbench.locator('.pool-grid img').first()).toHaveJSProperty('naturalWidth',240);
+ await page.setViewportSize({width:1280,height:720});
+ await page.screenshot({path:info.outputPath('algorithm-pool-native-shell-1280x720.png'),animations:'disabled'});
 });
 async function fixture(page,request,count=201){
  const project=await(await request.post('/api/projects',{data:{name:`Pool members ${Date.now()}`,labels:[{code:'person'}]}})).json();
