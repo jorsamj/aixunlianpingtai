@@ -31,6 +31,109 @@ function warehouseFrame(index){
  rect(x+32,y+17,x+43,y+30,[29,33,40]);
  return buffer;
 }
+test('real SQLite category catalog searches 100 and 300 entries and recovers the original category receipt',async({page,request},info)=>{
+ test.setTimeout(90000);
+ const created=await request.post('/api/projects',{data:{name:'真实分类目录规模',labels:[{code:'person'}]}});
+ expect(created.ok()).toBe(true);
+ const project=(await created.json()).id;
+ const base=`/api/v61/projects/${project}/negative-pool`;
+ const categoryUrl=base+'/categories';
+ const read=async()=>await (await request.get(categoryUrl)).json();
+ const longName='仓库照明遮挡与镜面反光条件下的叉车巡检负样本分类';
+ const nameAt=index=>`场景 ${String(index).padStart(3,'0')}${index===299?' '+longName:''}`;
+ const registered=[];
+ async function seed(until){
+  while(registered.length<until){
+   const result=await request.post(categoryUrl,{data:{name:nameAt(registered.length)}});
+   expect(result.ok()).toBe(true);
+   registered.push(await result.json());
+  }
+  const catalog=await read();
+  expect(catalog.items.map(item=>item.id)).toEqual(registered.map(item=>item.id));
+ }
+ await seed(100);
+ const uploaded=await request.post(`/api/projects/${project}/images`,{multipart:{
+  dataset_id:'default',files:{name:'warehouse-category.bmp',mimeType:'image/bmp',buffer:warehouseFrame(12)},
+ }});
+ expect(uploaded.ok()).toBe(true);
+ const imageId=(await uploaded.json()).uploaded[0].id;
+ const add=await request.post(base+'/members',{data:{action:'add',image_ids:[imageId],
+  category_ids:[registered[0].id,registered[99].id],operation_id:'category-scale-member',
+  expected_revision:(await read()).category_revision,operation_kind:'negative_pool.members.v2'}});
+ expect(add.ok()).toBe(true);
+ await page.setViewportSize({width:1280,height:720});
+ const route=`/app/#/projects/${project}/materials/negative-pool`;
+ const filter=page.getByRole('combobox',{name:'分类筛选'});
+ async function searchCategory(query,expected){
+  await filter.click();
+  expect(await page.getByRole('option').count()).toBeLessThan(40);
+  await filter.fill(query);
+  await expect(page.getByRole('option').filter({hasText:expected})).toBeVisible();
+ }
+ await page.goto(route);
+ await expect(page.getByRole('img',{name:'warehouse-category.bmp'})).toHaveJSProperty('naturalWidth',240);
+ await searchCategory('场景 099',nameAt(99));
+ await page.screenshot({path:info.outputPath('real-category-search-100-1280x720.png'),animations:'disabled'});
+ await filter.press('ArrowDown');
+ await filter.press('Enter');
+ await page.getByRole('button',{name:'查询',exact:true}).click();
+ await expect(page.locator('[aria-label="已应用筛选"]')).toContainText(nameAt(99));
+
+ await seed(300);
+ await page.reload();
+ await expect(page.getByRole('img',{name:'warehouse-category.bmp'})).toHaveJSProperty('naturalWidth',240);
+ await searchCategory('镜面反光',longName);
+ await expect(page.getByRole('option').filter({hasText:longName}).locator('.category-option')).toHaveAttribute('title',nameAt(299));
+ await page.screenshot({path:info.outputPath('real-category-search-300-1280x720.png'),animations:'disabled'});
+ await page.keyboard.press('Escape');
+ await page.getByRole('button',{name:'管理分类',exact:true}).click();
+ const manager=page.getByRole('dialog',{name:'负样本分类管理'});
+ await expect(manager.getByText('共 300 条')).toBeVisible();
+ await manager.locator('.el-pager').getByText('15',{exact:true}).click();
+ const last=manager.getByRole('row').filter({hasText:longName});
+ await expect(last.getByText(nameAt(299))).toHaveAttribute('title',nameAt(299));
+ await last.scrollIntoViewIfNeeded();
+ await page.screenshot({path:info.outputPath('real-category-last-page-1280x720.png'),animations:'disabled'});
+ const search=manager.getByRole('textbox',{name:'搜索分类'});
+ await search.fill(nameAt(99));
+ const referenced=manager.getByRole('row').filter({hasText:nameAt(99)});
+ await expect(referenced.getByRole('cell',{name:'1',exact:true})).toBeVisible();
+ let patchBody,patchCount=0;
+ await page.route(`**${categoryUrl}/${registered[99].id}`,async route=>{
+  patchCount++;
+  patchBody=route.request().postDataJSON();
+  const committed=await route.fetch();
+  expect(committed.ok()).toBe(true);
+  await route.abort();
+ });
+ await referenced.getByRole('button',{name:'停用',exact:true}).click();
+ await page.getByRole('button',{name:'确认停用',exact:true}).click();
+ await expect(manager.getByText(/待核验写入/)).toBeVisible();
+ await manager.getByRole('button',{name:'刷新',exact:true}).click();
+ await expect(referenced.getByRole('button',{name:'启用',exact:true})).toBeVisible();
+ await expect(manager.getByRole('button',{name:'新增分类',exact:true})).toBeDisabled();
+ await page.reload();
+ await page.getByRole('button',{name:'管理分类',exact:true}).click();
+ await manager.getByRole('button',{name:'查原操作回执',exact:true}).click();
+ await expect(manager.getByRole('button',{name:'新增分类',exact:true})).toBeEnabled();
+ expect(patchCount).toBe(1);
+ const current=await read();
+ expect(current.items.find(item=>item.id===registered[99].id)).toMatchObject({enabled:0,material_count:1});
+ const receipt=await (await request.get(base+'/category-operations/'+patchBody.operation_id)).json();
+ expect(receipt).toMatchObject({id:registered[99].id,previous_revision:patchBody.expected_revision,
+  negative_pool_revision:current.category_revision,enabled:0,project_id:project});
+ const replay=await request.patch(categoryUrl+'/'+registered[99].id,{data:patchBody});
+ expect(await replay.json()).toEqual(receipt);
+ const conflict=await request.patch(categoryUrl+'/'+registered[99].id,{data:{...patchBody,enabled:true}});
+ expect(conflict.status()).toBe(409);
+ const stale=await request.post(categoryUrl,{data:{name:'旧修订不可新建',operation_id:'category-stale',
+  expected_revision:patchBody.expected_revision}});
+ expect(stale.status()).toBe(409);
+ expect((await stale.json()).code).toBe('CATEGORY_REVISION_CHANGED');
+ expect((await request.post(categoryUrl,{data:{name:nameAt(99)}})).status()).toBe(400);
+ const linked=await request.post(base+'/members/readback',{data:{image_ids:[imageId],expected_revision:current.category_revision}});
+ expect((await linked.json()).items).toEqual([{image_id:imageId,is_member:true,category_ids:[registered[0].id,registered[99].id].sort()}]);
+});
 test('Vue public pool preserves authoritative member state across two stale tabs',async({page,request},info)=>{
  const response=await request.post('/api/projects',{data:{name:'公共池双页隔离',labels:[{code:'person'}]}});
  expect(response.ok()).toBeTruthy();

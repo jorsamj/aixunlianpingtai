@@ -18652,6 +18652,16 @@ def _review_training_negative(project_id, item, effective_codes, actor):
 
 from platform_core.negative_pool_api import create_negative_pool_router
 
+def _negative_pool_category_actor(request: Request, project_id: str) -> str:
+    _authorize_business_file_project(project_id)
+    if _auth_test_bypass_enabled():
+        return json.dumps(['test', 'isolated-test-runtime'])
+    claims = getattr(request.state, 'changlian_user', None) or {}
+    username = str(claims.get('username') or '').strip()
+    if not username:
+        raise HTTPException(401, '请先登录平台后管理负样本分类')
+    return json.dumps([str(claims.get('provider') or 'changlian'), username], ensure_ascii=False)
+
 def _negative_pool_training_usage(project_id, rows):
     from platform_core.training_material_usage import TrainingMaterialUsage
     database = DATA_DIR / 'task_runtime' / 'tasks.sqlite3'
@@ -18660,7 +18670,7 @@ def _negative_pool_training_usage(project_id, rows):
     return TrainingMaterialUsage(database).query_filter(project_id, '', rows, exclude_used=False)['by_image_id']
 
 app.include_router(create_negative_pool_router(material_store, _authorize_business_file_project,
-    public_material, usage_for_page=_negative_pool_training_usage))
+    public_material, usage_for_page=_negative_pool_training_usage, category_actor=_negative_pool_category_actor))
 
 app.include_router(training_material_picker_router(
     _authorize_business_file_project,

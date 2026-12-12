@@ -124,7 +124,7 @@ test('public pool searches 300 virtualized categories and preserves unresolved m
     writes++;
     return route.abort('failed');
    }
-   return route.fulfill({json:{items:categories.slice(0,scale)}});
+   return route.fulfill({json:{items:categories.slice(0,scale),category_revision:'4',category_operations_supported:true}});
   }
   if(path===pool){
    categoryQueries.push(url.searchParams.get('category_id'));

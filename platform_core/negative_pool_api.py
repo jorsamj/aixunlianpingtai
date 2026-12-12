@@ -1,12 +1,16 @@
 """Routes use the host application's existing project/session authorization."""
 import sqlite3
 from typing import Literal
-from fastapi import APIRouter, Body, HTTPException, Query
-from .negative_pool import NegativePool, open_negative_pool, MemberOperationConflict, MemberOperationScopeError, NegativePoolAnnotationConflict
+from fastapi import APIRouter, Body, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
+from .negative_pool import (
+    CategoryRevisionConflict, NegativePool, open_negative_pool,
+    MemberOperationConflict, MemberOperationScopeError, NegativePoolAnnotationConflict,
+)
 from .algorithm_repository import open_algorithm_repository
 
 
-def create_negative_pool_router(material_store, get_project, public_material, usage_for_page=None):
+def create_negative_pool_router(material_store, get_project, public_material, usage_for_page=None, category_actor=None):
     router = APIRouter(prefix='/api/v61/projects/{project_id}/negative-pool')
 
     def pool(project_id):
@@ -36,6 +40,12 @@ def create_negative_pool_router(material_store, get_project, public_material, us
     def invoke(call):
         try:
             return call()
+        except CategoryRevisionConflict as error:
+            return JSONResponse(status_code=409, content={
+                'ok': False, 'code': 'CATEGORY_REVISION_CHANGED',
+                'message': '分类已变化，请刷新后重新确认',
+                'detail': str(error),
+            })
         except MemberOperationConflict as error:
             raise HTTPException(409, str(error)) from error
         except MemberOperationScopeError as error:
@@ -123,15 +133,44 @@ def create_negative_pool_router(material_store, get_project, public_material, us
 
     @router.get('/categories')
     def categories(project_id: str, query: str = ''):
-        return {'items':invoke(lambda: pool(project_id).categories(query))}
+        owner = pool(project_id)
+        revision = owner.revision()
+        items = invoke(lambda: owner.categories(query))
+        if revision != owner.revision():
+            raise HTTPException(409, 'negative pool changed; refresh categories')
+        return {'items': items, 'category_revision': revision,
+                'category_operations_supported': isinstance(owner, NegativePool) and category_actor is not None}
+
+    def verified_category_actor(request, project_id, owner):
+        if category_actor is None:
+            raise HTTPException(401, 'category operation requires a verified browser session')
+        if not isinstance(owner, NegativePool):
+            raise HTTPException(501, 'category operation receipts are unavailable for the active material owner')
+        return category_actor(request, project_id)
+
+    def category_write(request, project_id, body, category_id=None, delete=False):
+        owner = pool(project_id)
+        options = {'name': body.get('name'), 'enabled': body.get('enabled') if category_id else None, 'delete': delete}
+        if 'operation_id' in body or 'expected_revision' in body:
+            if body.get('operation_id') is None or body.get('expected_revision') is None:
+                raise HTTPException(400, 'category operation requires paired revision/id')
+            options.update(operation_id=body['operation_id'], expected_revision=body['expected_revision'], project_id=project_id,
+                           actor=verified_category_actor(request, project_id, owner))
+        return invoke(lambda: owner.category(category_id, **options))
 
     @router.post('/categories')
-    def create(project_id: str, body: dict = Body(...)):
-        return invoke(lambda: pool(project_id).category(name=body.get('name')))
+    def create(project_id: str, request: Request, body: dict = Body(...)):
+        return category_write(request, project_id, body)
 
     @router.patch('/categories/{category_id}')
-    def edit(project_id: str, category_id: str, body: dict = Body(...)):
-        return invoke(lambda: pool(project_id).category(category_id,name=body.get('name'),enabled=body.get('enabled')))
+    def edit(project_id: str, category_id: str, request: Request, body: dict = Body(...)):
+        return category_write(request, project_id, body, category_id)
+
+    @router.get('/category-operations/{operation_id}')
+    def category_operation(project_id: str, operation_id: str, request: Request):
+        owner = pool(project_id)
+        actor = verified_category_actor(request, project_id, owner)
+        return invoke(lambda: owner.category_operation(operation_id, actor=actor, project_id=project_id))
 
     @router.delete('/categories/{category_id}')
     def delete(project_id: str, category_id: str):

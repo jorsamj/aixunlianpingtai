@@ -27,6 +27,9 @@ class MemberOperationConflict(ValueError):
 class MemberOperationScopeError(ValueError):
     """Receipt does not belong to the requested membership scope."""
 
+class CategoryRevisionConflict(MemberOperationConflict):
+    """A new category operation was rejected before any write."""
+
 
 class NegativePoolAnnotationConflict(ValueError):
     """Materials still keep current formal target boxes in this transfer.
@@ -196,6 +199,8 @@ class NegativePool:
                 if member_receipt:
                     revision = str(db.execute('SELECT revision FROM negative_pool_meta WHERE id=1').fetchone()[0])
                     if revision != member_receipt['expected_revision']:
+                        if member_receipt['operation_kind'] == 'negative_pool.category.v1':
+                            raise CategoryRevisionConflict('negative pool revision changed; refresh categories')
                         raise MemberOperationConflict('negative pool revision changed; refresh before retry')
                 result = operation(db)
                 if result_patch:
@@ -425,13 +430,36 @@ class NegativePool:
                 return []
             return [dict(r) for r in db.execute("SELECT c.*, (SELECT COUNT(*) FROM negative_pool_links l JOIN materials m ON m.id=l.material_id WHERE l.category_id=c.id AND " + _LIVE + ") AS material_count FROM negative_pool_categories c WHERE c.name LIKE ? ORDER BY c.name,c.id", ('%'+query+'%',))]
 
-    def category(self, category_id=None, *, name=None, enabled=None, delete=False):
+    def category(self, category_id=None, *, name=None, enabled=None, delete=False,
+                 operation_id=None, expected_revision=None, actor=None, project_id=None):
         if name is not None:
             name = str(name).strip()
             if not name or len(name) > 100:
                 raise ValueError('category name must contain 1–100 characters')
         if enabled is not None and not isinstance(enabled, bool):
             raise ValueError('enabled must be boolean')
+        receipt = None
+        actor_digest = None
+        if operation_id is not None or expected_revision is not None:
+            if (not actor or not isinstance(operation_id, str)
+                    or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', operation_id)
+                    or not isinstance(expected_revision, str)
+                    or not re.fullmatch(r'0|[1-9][0-9]{0,18}', expected_revision)):
+                raise ValueError('category operation requires an identity, actor and revision')
+            action = 'delete' if delete else 'update' if category_id else 'create'
+            actor_digest = hashlib.sha256(actor.encode('utf-8')).hexdigest()
+            project_id = str(project_id or self.materials.project_path.name)
+            intent = [actor_digest, project_id, action, category_id, name, enabled, expected_revision]
+            receipt = {
+                'operation_id': operation_id,
+                'operation_kind': 'negative_pool.category.v1',
+                'project_id': project_id,
+                'algorithm_id': '',
+                'action': action,
+                'identity': hashlib.sha256(json.dumps(intent, ensure_ascii=False).encode('utf-8')).hexdigest(),
+                'expected_revision': expected_revision,
+            }
+
         def write(db):
             identity = category_id or uuid.uuid4().hex
             if category_id:
@@ -455,7 +483,18 @@ class NegativePool:
                 db.execute('INSERT INTO negative_pool_categories VALUES (?,?,1)', (identity,name))
             self._emit_category(db, identity)
             return dict(db.execute('SELECT * FROM negative_pool_categories WHERE id=?', (identity,)).fetchone())
-        return self._mutate(write)
+        result = self._mutate(write, member_receipt=receipt,
+                              result_patch={'category_actor': actor_digest} if receipt else None)
+        result.pop('category_actor', None)
+        return result
+
+    def category_operation(self, operation_id, *, actor, project_id=None):
+        result = self.member_operation(operation_id, algorithm_id='', project_id=project_id,
+                                       operation_kind='negative_pool.category.v1')
+        if not result or result.get('category_actor') != hashlib.sha256(actor.encode('utf-8')).hexdigest():
+            raise MemberOperationScopeError('category operation receipt not found')
+        result.pop('category_actor')
+        return result
 
     def member_operation(self, operation_id, *, algorithm_id, project_id=None, operation_kind=None):
         if not isinstance(operation_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', operation_id):

@@ -37,6 +37,7 @@ const categories=ref<Category[]>([]),rows=ref<PoolRow[]>([]),selected=ref<string
 const selectedPanel=ref(false),selectedRows=ref(new Map<string,PoolRow>());
 const page=ref(1),pageSize=ref(48),total=ref(0),hasNext=ref(false),loaded=ref(false),revision=ref('0'),query=ref(''),category=ref(''),review=ref(''),catalog=ref(false);
 const categoryBusy=ref(false),categoryManaging=ref(false),categoryError=ref(''),busy=ref(false),error=ref(''),message=ref(''),pending=ref<Packet|null>(null);
+const categoryRevision=ref('');
 const confirmation=ref<Packet['action']|null>(null);
 const preflight=ref<{signature:string;items:AnnotationConflict[]}|null>(null);
 const preflighting=ref(false),preflightError=ref(''),clearConfirmed=ref(false);
@@ -87,9 +88,10 @@ async function run(action:()=>Promise<void>){
 async function fetchCategories(signal:AbortSignal=controller.signal){
  categoryBusy.value=true;
  try{
-  const result=await request<{items?:Category[]}>(base+'/categories',{signal});
+  const result=await request<{items?:Category[];category_revision?:string;category_operations_supported?:boolean}>(base+'/categories',{signal});
   if(!Array.isArray(result.items))throw new Error('负样本分类响应格式无效');
   categories.value=result.items;categoryError.value='';
+  categoryRevision.value=result.category_operations_supported ? result.category_revision||'' : '';
  }catch(error){
   if(!signal.aborted)categoryError.value=error instanceof Error?error.message:'分类读取失败';
   throw error;
@@ -378,7 +380,7 @@ const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',ann
    <template #footer><el-button @click="selectedPanel=false">关闭</el-button></template>
   </el-dialog>
   <el-dialog v-model="categoryManaging" title="负样本分类管理" width="min(960px,95vw)" align-center append-to-body>
-   <NegativePoolCategories :project-id="projectId" :categories="categories" :loading="categoryBusy" :read-error="categoryError" @refresh="()=>void fetchCategories().catch(()=>{})"/>
+   <NegativePoolCategories :project-id="projectId" :categories="categories" :revision="categoryRevision" :loading="categoryBusy" :read-error="categoryError" @refresh="()=>void fetchCategories().catch(()=>{})"/>
   </el-dialog>
   <el-dialog :model-value="!!previewRow" title="素材详情" width="min(920px, calc(100vw - 24px))" append-to-body @close="closePreview">
    <template v-if="previewRow">

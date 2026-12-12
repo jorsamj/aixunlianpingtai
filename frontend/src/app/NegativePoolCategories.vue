@@ -7,18 +7,22 @@ import type {PoolCategory} from '../types/negative-pool';
 
 // Reuses the existing v61 negative-pool category owner (GET/POST/PATCH). The
 // category list lives in the workbench parent so the member filter sees the same data.
-interface PendingWrite{intentId:string;operation:'create'|'rename'|'enable'|'disable';targetId:string;targetName:string;submitted:{name?:string;enabled?:boolean};at:string}
-const props=defineProps<{projectId:string;categories:PoolCategory[];loading:boolean;readError:string}>();
+interface PendingWrite{intentId:string;operation:'create'|'rename'|'enable'|'disable';targetId:string;targetName:string;submitted:{name?:string;enabled?:boolean};at:string;revision?:string}
+interface CategoryReceipt extends PoolCategory {
+  operation_id:string;operation_kind:string;project_id:string;action:string;previous_revision:string;negative_pool_revision:string;
+}
+const props=defineProps<{projectId:string;categories:PoolCategory[];loading:boolean;readError:string;revision:string}>();
 const emit=defineEmits<{refresh:[]}>();
 const saving=ref(false),writeError=ref('');
 const workspace=useWorkspace();
 const controller=new AbortController();
 const pendingWrite=ref<PendingWrite|null>(null),journalError=ref('');
 const journalKey=computed(()=>workspace.actorKey&&`negative-pool-category:v1:${encodeURIComponent(workspace.actorKey)}:${encodeURIComponent(props.projectId)}`);
-const blocked=computed(()=>saving.value||!!journalError.value||!!pendingWrite.value);
+const blocked=computed(()=>saving.value||props.loading||!!props.readError||!props.revision||!!journalError.value||!!pendingWrite.value);
 const creating=ref(false),query=ref(''),statusFilter=ref(''),page=ref(1),pageSize=20;
 const draftName=ref(''),editing=ref(''),editName=ref('');
 const root=()=>`/api/v61/projects/${encodeURIComponent(props.projectId)}/negative-pool/categories`;
+const categoryReceiptUrl=(id:string)=>`/api/v61/projects/${encodeURIComponent(props.projectId)}/negative-pool/category-operations/${encodeURIComponent(id)}`;
 const enabledOf=(row:PoolCategory)=>row.enabled!==false&&row.enabled!==0;
 // The v61 PATCH returns the stored row: SQLite keeps `enabled` as 1/0 and the repo
 // type is boolean|number. A receipt is only accepted with an explicit, matching
@@ -62,18 +66,56 @@ const pendingText=computed(()=>{
   const submitted=[pending.submitted.name!==undefined?`name=${pending.submitted.name}`:'',pending.submitted.enabled!==undefined?`enabled=${pending.submitted.enabled}`:''].filter(Boolean).join('、');
   return `${operation} · ${pending.targetId?`${pending.targetName}（${pending.targetId}）`:`${pending.targetName}（尚未分配 ID）`} · 提交字段 ${submitted||'未提供'} · ${pending.at}`;
 });
-async function write(pending:Omit<PendingWrite,'at'|'intentId'>,action:()=>Promise<PoolCategory>,accept:(row:PoolCategory)=>boolean,success:(row:PoolCategory)=>string){
+function acceptReceipt(record:PendingWrite,key:string,row:CategoryReceipt){
+  if(!row||typeof row.id!=='string'||!row.id||row.operation_kind!=='negative_pool.category.v1'
+      ||row.operation_id!==record.intentId||row.project_id!==props.projectId
+      ||!record.revision||row.previous_revision!==record.revision
+      ||row.negative_pool_revision!==String(BigInt(record.revision)+1n)
+      ||row.action!==(record.operation==='create'?'create':'update')
+      ||(record.targetId&&row.id!==record.targetId)
+      ||(record.submitted.name!==undefined&&row.name!==record.submitted.name)
+      ||(record.submitted.enabled!==undefined&&confirmedEnabled(row.enabled)!==record.submitted.enabled))
+    throw new Error('回执未确认原操作和分类身份。');
+  if(!clearJournal(record,key))return;
+  if(record.operation==='create'){draftName.value='';creating.value=false}
+  editing.value='';
+  writeError.value='';
+  ElMessage.success(record.operation==='create'?'已新增分类':'已更新分类');
+  refresh();
+}
+function clearJournal(record:PendingWrite,key:string){
+  if(key!==journalKey.value||controller.signal.aborted
+      ||localStorage.getItem(key)!==JSON.stringify(record))return false;
+  localStorage.removeItem(key);
+  readJournal();
+  return true;
+}
+async function verifyReceipt(){
+  const record=pendingWrite.value,key=journalKey.value,actor=workspace.actorKey;
+  if(saving.value||!record?.revision||!key)return;
+  saving.value=true;
+  writeError.value='';
+  try{
+    if(!actor||workspaceActorKey(await readWorkspaceSession(controller.signal))!==actor||key!==journalKey.value)return;
+    const row=await request<CategoryReceipt>(categoryReceiptUrl(record.intentId),{
+      signal:controller.signal,cache:'no-store',
+    });
+    acceptReceipt(record,key,row);
+  }catch(cause){
+    if(key===journalKey.value&&!controller.signal.aborted){
+      const failure=cause as Error & {httpStatus?:number};
+      writeError.value=failure.httpStatus===404?'尚未查到原操作回执，写入仍待核验。':failure.message;
+    }
+  }finally{saving.value=false}
+}
+async function write(pending:Omit<PendingWrite,'at'|'intentId'|'revision'>){
   if(blocked.value)return;
   const actor=workspace.actorKey,key=journalKey.value;
   saving.value=true;writeError.value='';
   const intentId=Array.from(crypto.getRandomValues(new Uint8Array(16)),byte=>byte.toString(16).padStart(2,'0')).join('');
-  const record:PendingWrite={...pending,intentId,at:new Date().toLocaleString('zh-CN',{hour12:false,timeZone:'Asia/Shanghai'})};
+  const record:PendingWrite={...pending,intentId,revision:props.revision,at:new Date().toLocaleString('zh-CN',{hour12:false,timeZone:'Asia/Shanghai'})};
   const encoded=JSON.stringify(record);
   const current=()=>key===journalKey.value&&!controller.signal.aborted;
-  const clear=()=>{
-    if(localStorage.getItem(key)===encoded)localStorage.removeItem(key);
-    if(current())readJournal();
-  };
   async function submit(){
     if(!current()||!actor||workspaceActorKey(await readWorkspaceSession(controller.signal))!==actor||!current())
       throw new Error('登录账号或项目已变化，请重新打开分类管理。');
@@ -81,21 +123,20 @@ async function write(pending:Omit<PendingWrite,'at'|'intentId'>,action:()=>Promi
     if(pendingWrite.value||journalError.value)return;
     localStorage.setItem(key,encoded);
     pendingWrite.value=record;
-    let row:PoolCategory;
     try{
-      row=await action();
+      const row=await request<CategoryReceipt>(pending.targetId?`${root()}/${encodeURIComponent(pending.targetId)}`:root(),{
+        method:pending.targetId?'PATCH':'POST',signal:controller.signal,
+        body:JSON.stringify({...record.submitted,operation_id:intentId,expected_revision:record.revision}),
+      });
+      acceptReceipt(record,key,row);
     }catch(cause){
-      const failure=cause as Error & {httpStatus?:number;outcome?:string};
-      if(failure.outcome!=='UNKNOWN'&&definite(failure.httpStatus))clear();
+      const failure=cause as Error & {httpStatus?:number;outcome?:string;code?:string};
+      if(failure.outcome!=='UNKNOWN'&&(definite(failure.httpStatus)||failure.code==='CATEGORY_REVISION_CHANGED')){
+        clearJournal(record,key);
+        if(failure.code==='CATEGORY_REVISION_CHANGED'&&current())refresh();
+      }
       if(current())writeError.value=failure.message;
-      return;
     }
-    if(!row||typeof row.id!=='string'||!row.id||!accept(row)){
-      if(current())writeError.value='回执未确认实际分类身份。';
-      return;
-    }
-    clear();
-    if(current()){ElMessage.success(success(row));refresh()}
   }
   try{
     if(navigator.locks)await navigator.locks.request(key,{signal:controller.signal},submit);
@@ -107,20 +148,13 @@ async function write(pending:Omit<PendingWrite,'at'|'intentId'>,action:()=>Promi
 function create(){
   const name=draftName.value.trim();
   if(!name||saving.value)return;
-  void write({operation:'create',targetId:'',targetName:name,submitted:{name}},
-    ()=>request<PoolCategory>(root(),{method:'POST',signal:controller.signal,body:JSON.stringify({name})}),
-    row=>typeof row.name==='string'&&row.name===name,(row)=>{draftName.value='';creating.value=false;return `已新增分类 ${row.name}（${row.id}）。`});
+  void write({operation:'create',targetId:'',targetName:name,submitted:{name}});
 }
 function patch(row:PoolCategory,body:{name?:string;enabled?:boolean}){
   if(saving.value)return;
   const operation:'rename'|'enable'|'disable'=body.name!==undefined?'rename':body.enabled?'enable':'disable';
   void write({operation,targetId:row.id,targetName:row.name,
-      submitted:{...(body.name!==undefined?{name:body.name}:{}),...(body.enabled!==undefined?{enabled:body.enabled}:{})}},
-    ()=>request<PoolCategory>(`${root()}/${encodeURIComponent(row.id)}`,{method:'PATCH',signal:controller.signal,body:JSON.stringify(body)}),
-    (result)=>result.id===row.id
-      &&(body.name===undefined||result.name===body.name)
-      &&(body.enabled===undefined||confirmedEnabled(result.enabled)===body.enabled),
-    (result)=>{editing.value='';return `已更新分类 ${result.name}。`});
+      submitted:body});
 }
 function startEdit(row:PoolCategory){editing.value=row.id;editName.value=row.name}
 function saveEdit(row:PoolCategory){
@@ -134,7 +168,10 @@ function saveEdit(row:PoolCategory){
   <el-alert v-if="writeError" :title="writeError" type="error" :closable="false"/>
   <el-alert v-if="readError" :title="`分类读取失败：${readError}`" type="warning" :closable="false"/>
   <el-alert v-if="journalError" :title="journalError" type="warning" :closable="false"/>
-  <p v-if="pendingWrite" class="pool-category-pending" role="alert">待核验写入 · {{pendingText}}。列表刷新仅供查看，分类写入已暂停。</p>
+  <p v-if="pendingWrite" class="pool-category-pending" role="alert">待核验写入 · {{pendingText}}。列表刷新仅供查看，分类写入已暂停。
+    <el-button v-if="pendingWrite.revision" link type="primary" :loading="saving" @click="verifyReceipt">查原操作回执</el-button>
+  </p>
+  <p v-else-if="!revision&&!loading&&!readError" class="pool-category-note">当前接口未提供可核验回执，分类写入不可用。</p>
   <p v-if="readError&&!categories.length" class="pool-category-note">读取失败，当前没有可信分类列表。</p>
   <p v-else-if="readError" class="pool-category-note">读取失败，下方为上次成功读取的分类状态。</p>
   <div class="pool-category-create">

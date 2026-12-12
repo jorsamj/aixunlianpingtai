@@ -22,14 +22,16 @@ const memory:PoolContext['memory']={materials:{filters,page:1,layout:'grid',sele
 // the member filter both read it, so a rename or enable toggle is visible at once
 // without a second loader or a global store.
 const categories=ref<PoolCategory[]>([]),categoryLoading=ref(false),categoryError=ref('');
+const categoryRevision=ref('');
 const categoryManaging=ref(false);
 async function loadCategories(){
   if(categoryLoading.value)return;
   categoryLoading.value=true;
   try{
-    const result=await request<{items:PoolCategory[]}>(`/api/v61/projects/${encodeURIComponent(projectId)}/negative-pool/categories`,{signal:controller.signal});
+    const result=await request<{items:PoolCategory[];category_revision?:string;category_operations_supported?:boolean}>(`/api/v61/projects/${encodeURIComponent(projectId)}/negative-pool/categories`,{signal:controller.signal});
     if(!Array.isArray(result.items))throw new Error('分类响应格式无效');
     categories.value=result.items;categoryError.value='';
+    categoryRevision.value=result.category_operations_supported ? result.category_revision||'' : '';
   }catch(cause){if(!controller.signal.aborted)categoryError.value=(cause as Error).message}
   finally{categoryLoading.value=false}
 }
@@ -85,7 +87,7 @@ onBeforeUnmount(()=>controller.abort());
   <el-button @click="categoryManaging=true">管理分类</el-button>
  </nav>
  <el-dialog v-model="categoryManaging" title="负样本分类管理" width="min(960px,95vw)" align-center append-to-body>
-  <NegativePoolCategories :project-id="projectId" :categories="categories" :loading="categoryLoading" :read-error="categoryError"
+  <NegativePoolCategories :project-id="projectId" :categories="categories" :revision="categoryRevision" :loading="categoryLoading" :read-error="categoryError"
    @refresh="loadCategories"/>
  </el-dialog>
  <el-alert v-if="categoryError" :title="`分类读取失败：${categoryError}`" type="warning" :closable="false"/>

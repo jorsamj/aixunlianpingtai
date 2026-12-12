@@ -45,6 +45,38 @@ def _fixture(tmp_path):
     ])
     return repository, annotations, NegativePool(repository)
 
+def test_category_operation_receipt_is_atomic_and_actor_project_scoped(tmp_path):
+    repositories = {project: MaterialRepository(tmp_path / project) for project in ("first", "second")}
+    app = FastAPI()
+    app.include_router(create_negative_pool_router(
+        repositories.__getitem__, lambda project: repositories[project], lambda _project, row: row,
+        category_actor=lambda request, _project: request.headers["x-test-actor"],
+    ))
+    base = "/api/v61/projects/first/negative-pool"
+    other = "/api/v61/projects/second/negative-pool"
+    owner = {"x-test-actor": '["local","owner"]'}
+    packet = {"name": "可查证分类", "operation_id": "category-create-1", "expected_revision": "0"}
+    with TestClient(app) as client:
+        created = client.post(base + "/categories", json=packet, headers=owner)
+        assert created.status_code == 200, created.text
+        receipt = created.json()
+        lookup = "/category-operations/category-create-1"
+        assert client.get(base + lookup, headers=owner).json() == receipt
+        assert client.post(base + "/categories", json=packet, headers=owner).json() == receipt
+        assert client.post(base + "/categories", json={**packet, "name": "改变意图"}, headers=owner).status_code == 409
+        assert client.get(other + lookup, headers=owner).status_code == 404
+        assert client.get(base + lookup, headers={"x-test-actor": '["changlian","owner"]'}).status_code == 404
+        assert client.get(base + lookup, headers={"x-test-actor": '["local","other"]'}).status_code == 404
+        assert client.get(base + "/operations/category-create-1?operation_kind=negative_pool.members.v2").status_code == 404
+        assert receipt["previous_revision"] == "0"
+        assert receipt["negative_pool_revision"] == "1"
+        assert "category_actor" not in receipt
+        stale = client.post(base + "/categories", json={**packet, "operation_id": "stale"}, headers=owner)
+        assert stale.status_code == 409
+        assert stale.json()["code"] == "CATEGORY_REVISION_CHANGED"
+        assert client.get(base + "/category-operations/stale", headers=owner).status_code == 404
+        assert client.get(base + "/categories").json()["category_revision"] == "1"
+
 
 def test_public_member_write_readback_is_identity_and_revision_bound(tmp_path):
     repository, _, pool = _fixture(tmp_path)
