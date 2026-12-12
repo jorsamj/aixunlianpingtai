@@ -1,4 +1,5 @@
 import {test, expect} from '@playwright/test';
+import {readFileSync} from 'node:fs';
 
 
 function bmp(width = 100, height = 80, rgb = [42, 120, 210]) {
@@ -839,4 +840,60 @@ test('a stale annotation tab cannot replace the formal GT saved by another tab',
   expect(staleWrite.request().postDataJSON().source_content_sha256).toBe(image.content_sha256);
   expect(await read()).toMatchObject({boxes: original.boxes, version: original.version});
   await other.screenshot({path: info.outputPath('annotation-formal-gt-conflict.png'), animations: 'disabled'});
+});
+
+test('Vue formal annotation saves and advances, and protects the same GT against a stale tab', async ({page,context,request},info) => {
+  const project=await createMaterialProject(request,`Vue 正式标注跨标签页-${Date.now()}`);
+  await uploadImage(request,project.id,'annotation-next.bmp',[66,95,130]);
+  const upload=await request.post(`/api/projects/${project.id}/images`,{multipart:{dataset_id:'default',files:{
+    name:'annotation-cas-photo.jpg',mimeType:'image/jpeg',
+    buffer:readFileSync('frontend/tests/fixtures/mother-model-evaluation-nasa-astronaut.jpg'),
+  }}});
+  expect(upload.ok()).toBe(true);
+  const ordered=await request.get(`/api/v61/projects/${project.id}/materials`,{params:{page:1,page_size:20}});
+  expect(ordered.ok()).toBe(true);
+  const [first,second]=(await ordered.json()).items;
+  const other=await context.newPage();
+  const path=`/app/#/projects/${project.id}/materials/annotate?image=${first.id}`;
+  async function open(tab){
+    await tab.setViewportSize({width:1280,height:720});
+    await tab.goto(path);
+    const editor=tab.getByRole('region',{name:'正式人工标注编辑'});
+    await editor.getByRole('button',{name:'画框',exact:true}).click();
+    return editor;
+  }
+  async function draw(tab,editor,from,to){
+    const frame=await annotationBounds(editor.locator('.editor-world img'));
+    await tab.mouse.move(frame.x+frame.width*from,frame.y+frame.height*from);
+    await tab.mouse.down();
+    await tab.mouse.move(frame.x+frame.width*to,frame.y+frame.height*to,{steps:6});
+    await tab.mouse.up();
+    await expect(editor.getByText('有未保存修改',{exact:true})).toBeVisible();
+  }
+  const primary=await open(page),stale=await open(other);
+  await draw(other,stale,.48,.80);
+  await draw(page,primary,.18,.45);
+  const guard=page.waitForEvent('dialog');
+  await Promise.all([page.getByRole('button',{name:'下一张',exact:true}).first().click(),guard.then(dialog=>{
+    expect(dialog.message()).toContain('未保存');return dialog.dismiss();
+  })]);
+  await expect(page).toHaveURL(new RegExp(`image=${first.id}`));
+  const endpoint=`/api/projects/${project.id}/annotations/${first.id}`;
+  const nextWrite=tab=>tab.waitForResponse(response=>response.request().method()==='POST'&&new URL(response.url()).pathname===endpoint);
+  const accepted=nextWrite(page);
+  await primary.getByRole('button',{name:'保存并继续',exact:true}).click();
+  const firstWrite=await accepted;
+  expect(firstWrite.ok(),await firstWrite.text()).toBe(true);
+  await expect(page).toHaveURL(new RegExp(`image=${second.id}`));
+  const saved=(await firstWrite.json()).annotation;
+  expect(saved.boxes).toHaveLength(1);
+  const rejected=nextWrite(other);
+  await stale.getByRole('button',{name:'保存标注',exact:true}).click();
+  const conflict=await rejected;
+  expect(conflict.status()).toBe(409);
+  expect(conflict.request().postDataJSON()).toMatchObject({expected_version:firstWrite.request().postDataJSON().expected_version,
+    source_content_sha256:first.content_sha256});
+  await expect(stale.getByText(/已检测到并发修改/)).toBeVisible();
+  expect((await (await request.get(endpoint)).json()).annotation).toEqual(saved);
+  await other.screenshot({path:info.outputPath('vue-formal-annotation-cas.png'),animations:'disabled'});
 });

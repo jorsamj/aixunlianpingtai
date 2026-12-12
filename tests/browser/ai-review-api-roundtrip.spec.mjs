@@ -81,7 +81,7 @@ test('真实API草稿刷新与转池撤销闭环（隔离候选，非模型实�
  }finally{child.kill();}
 });
 
-test('real cross-page AI review commits only two selected candidates to formal GT',async({page,request},info)=>{
+for(const host of ['Legacy','Vue','Embedded'])test(`${host} real cross-page AI review commits only two selected candidates to formal GT`,async({page,request},info)=>{
  const created=await request.post('/api/projects',{data:{name:'跨页审核隔离证据',labels:[{code:'fire',display_name:'明火'}]}});
  expect(created.ok()).toBe(true);
  const project=(await created.json()).id,taskId='cross-page-review-'+project;
@@ -132,20 +132,26 @@ repo.create(replace(record,status=TaskStatus.AWAITING_CONFIRMATION,stage='awaiti
   const url=new URL(route.request().url());url.searchParams.set('preferred_project_id',project);return route.fallback({url:url.toString()});
  });
  await page.setViewportSize({width:1280,height:720});
- await page.goto('/#ai-review/'+taskId);
- const cards=page.locator('.ai66-candidate-card');
+ const native=host==='Vue';
+ const embedded=host==='Embedded';
+ const workbench=page.locator('[data-vue-ai-review] .review-workbench');
+ await page.goto(native?`/app/#/projects/${project}/ai/tasks/${taskId}/review`:`/${embedded?'?vue_ai_review=1':''}#ai-review/${taskId}`);
+ if(embedded)await expect(workbench).toBeVisible();
+ const cards=embedded?workbench.locator('.candidate'):page.locator(native?'.review-candidate':'.ai66-candidate-card');
+ const candidateName=card=>embedded?card.locator('.candidate-title strong').textContent():native?card.locator('.review-image-link').textContent():card.getAttribute('aria-label');
  await expect(cards).toHaveCount(24);
- const firstName=await cards.first().getAttribute('aria-label');
+ const firstName=await candidateName(cards.first());
  await cards.first().getByRole('checkbox').check();
- await page.getByRole('navigation',{name:'AI标注审核分页'}).getByRole('button',{name:'下一页',exact:true}).click();
+ const pagination=embedded?workbench.locator('.pagination'):native?page.locator('.review-pagination'):page.getByRole('navigation',{name:'AI标注审核分页'});
+ await pagination.getByRole('button',{name:'下一页',exact:true}).click();
  await expect(cards).toHaveCount(1);
- const secondName=await cards.first().getAttribute('aria-label');
+ const secondName=await candidateName(cards.first());
  const selected=[firstName,secondName].map(name=>rows.find(row=>name?.includes(row.filename)).id).sort();
  expect(new Set(selected).size).toBe(2);
  await cards.first().getByRole('checkbox').check();
- const approve=page.getByRole('button',{name:'确认入库已选 2 张',exact:true});
+ const approve=page.getByRole('button',{name:native?'正式入库已选 2 张':'确认入库已选 2 张',exact:true});
  await expect(approve).toBeEnabled();
- page.once('dialog',dialog=>dialog.accept());
+ if(!native)page.once('dialog',dialog=>dialog.accept());
  const base=`/api/v60/projects/${project}/annotation-tasks/${taskId}`;
  const attempts=[];
  await page.route(`**${base}/decisions`,async route=>{
@@ -159,6 +165,12 @@ repo.create(replace(record,status=TaskStatus.AWAITING_CONFIRMATION,stage='awaiti
  const recovery=page.waitForResponse(response=>response.request().method()==='GET'&&
    new URL(response.url()).pathname.startsWith(`${base}/decisions/by-request/`));
  await approve.click();
+ if(native){
+  const confirmation=page.getByRole('dialog',{name:'确认正式 GT 入库'});
+  await expect(confirmation).toContainText('选中 2 张');
+  await confirmation.getByRole('button',{name:'确认写入正式 GT'}).click();
+  await page.getByRole('button',{name:'核验原入库请求',exact:true}).click();
+ }
  const receipt=await recovery;
  expect(receipt.ok(),await receipt.text()).toBe(true);
  expect(attempts).toHaveLength(1);
@@ -174,6 +186,7 @@ repo.create(replace(record,status=TaskStatus.AWAITING_CONFIRMATION,stage='awaiti
   expect(truth.image.content_sha256).toBe(row.content_sha256);
   expect(truth.boxes.map(box=>box.label)).toEqual(selected.includes(row.id)?['fire']:[]);
  }
- await expect(page.getByText(/已按所选范围正式入库 2 张/)).toBeVisible();
- await page.screenshot({path:info.outputPath('ai-review-cross-page-formal-gt.png'),animations:'disabled'});
+ if(embedded)await expect(cards.first()).toContainText('已同意 · 正式入库');
+ else await expect(page.getByText(native?/正式入库完成 · 2 张/:/已按所选范围正式入库 2 张/)).toBeVisible();
+ await page.screenshot({path:info.outputPath(`ai-review-cross-page-formal-gt-${host.toLowerCase()}.png`),animations:'disabled'});
 });
