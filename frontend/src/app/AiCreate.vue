@@ -250,7 +250,7 @@ async function create(){
       try{await withJournalLock(()=>clearJournal(id))}catch{/* The original record stays blocked. */}
       confirmed.value=undefined;
       error.value=browseError(cause);
-    }else error.value=sent?'创建结果待核对，请读取原请求回执。':browseError(cause);
+    }else if(!pending.value)error.value=sent?'创建结果待核对，请读取原请求回执。':browseError(cause);
   }finally{submitting.value=false}
 }
 function runPreview(){

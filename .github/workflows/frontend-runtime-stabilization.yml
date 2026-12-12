@@ -632,7 +632,7 @@ jobs:
           python -m pip install --disable-pip-version-check "torch==2.5.0+cpu" "torchvision==0.20.0+cpu" --index-url https://download.pytorch.org/whl/cpu
           python -m pip install --disable-pip-version-check "ultralytics==8.4.127"
       - name: Install the production checkpoint probe sandbox
-        run: sudo apt-get install -y --no-install-recommends bubblewrap
+        run: command -v bwrap || (sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap)
       - name: Install frontend dependencies
         run: npm ci
       - name: Verify local material presentation artifacts and notices
@@ -694,6 +694,7 @@ jobs:
           tests/browser/auto-label-polling.spec.mjs
           tests/browser/model-api-protocol.spec.mjs tests/browser/advanced-menu-integration.spec.mjs
           tests/browser/ai-create-experience.spec.mjs
+          tests/browser/ai-create-versioned-receipt.spec.mjs
           tests/browser/annotation-trial-geometry.spec.mjs
           tests/browser/wevisone-native-query-isolated.spec.mjs
           tests/browser/inference-capacity-config.spec.mjs
