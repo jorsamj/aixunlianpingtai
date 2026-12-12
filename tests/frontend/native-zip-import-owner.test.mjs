@@ -17,6 +17,8 @@ test('native ZIP page no longer runs a second list poller next to the durable ru
   // The runtime stays the only network/durable status owner for that upload task.
   assert.equal((runtime.match(/listZipJobs\(project/g)||[]).length>=1,true);
   assert.match(runtime,/pollOwner:'zip-import-runtime'/);
+  assert.match(page,/await runtime\?\.recoverImpact\(job\)/);
+  assert.equal((runtime.match(/\+'\/impact-recovery'/g)||[]).length,1,'the original Runtime alone dispatches recovery');
 });
 
 test('native ZIP mirror reads the single owner snapshot and explicit reconcile only',()=>{

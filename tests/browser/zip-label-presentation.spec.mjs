@@ -1,5 +1,5 @@
 import {test,expect} from '@playwright/test';
-import {archive,setup,open,add,upload,watch,successes,jobs,cleanupInputs,selectZipPositiveSample,storedZip,zipFixtureImage} from './helpers/uppy-zip.mjs';
+import {archive,setup,open,add,upload,watch,successes,jobs,cleanupInputs,selectZipPositiveSample,confirmSignedZip,storedZip,zipFixtureImage} from './helpers/uppy-zip.mjs';
 
 test.afterEach(()=>cleanupInputs());
 async function uploadOne(page,request,name='automatic.zip'){
@@ -13,7 +13,7 @@ async function confirm(page){
   await selectZipPositiveSample(review(page));
   const target=review(page).locator('[data-zip-target]');
   if(await target.count())await target.selectOption('object');
-  await review(page).locator('[data-zip-confirm-button]').click();
+  await confirmSignedZip(page,review(page));
 }
 
 test('ZIP foreground scan automatically opens the original review without a task-center click',async({page,request})=>{
@@ -89,6 +89,9 @@ test('three concurrent ZIPs keep distinct ordered reviews and each imports exact
   await expect(page.locator('[data-zip-review-id]')).toHaveText('任务编号 '+id);
   await confirm(page);await expect.poll(()=>starts.get(id)||0).toBe(1);
   await expect(page.locator(`.zip-label-confirm[data-review-key="${id}"]`)).toHaveCount(0);
+  // Uploads remain concurrent; wait for this import to settle before signing
+  // the next human confirmation against the new material revision.
+  await expect.poll(async()=>(await jobs(request,project.id)).find(row=>row.id===id)?.status).toBe('done');
  }
  expect(seen).toEqual(new Set(events.map(e=>e.jobId)));
  await expect.poll(async()=>(await jobs(request,project.id)).filter(j=>j.status==='done').length,{timeout:60000}).toBe(3);
@@ -152,7 +155,7 @@ test('raw ZIP groups default to pending review and support inline project pool c
  await negative.getByRole('textbox',{name:'新分类名称'}).fill('反光干扰');
  await negative.getByRole('button',{name:'新建负样本分类'}).click();
  await expect(negative.getByRole('option',{name:'反光干扰'})).toHaveJSProperty('selected',true);
- await pane.locator('[data-zip-confirm-button]').click();
+ await confirmSignedZip(page,pane);
  await expect.poll(async()=>(await (await request.get(endpoint)).json()).status).toBe('done');
  const final=await (await request.get(endpoint)).json();
  expect(final.report.pending_review_images).toBe(1);

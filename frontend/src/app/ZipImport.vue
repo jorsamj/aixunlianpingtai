@@ -5,7 +5,6 @@ import {useRoute,useRouter} from 'vue-router';
 import ZipImportReview from './ZipImportReview.vue';
 import {legacyUrl} from './navigation';
 import {useWorkspace} from './main';
-import {request} from './http';
 import {projectLabels} from '../api/upload-batches';
 import {mountUppyZipAdapter,type ZipUploadControls,type ZipUploadFile} from '../../../static/modules/uppy-zip-adapter.js';
 import {installZipImportRuntime,zipDisplayProgress} from '../../../static/modules/zip-import-runtime.js';
@@ -129,8 +128,7 @@ async function recoverImpact(job:ZipJob){
   busy.value=true;error.value='';
   const actor=workspace.actorKey;
   try{
-    const path=`/api/v19/projects/${encodeURIComponent(projectId)}/import/jobs/${encodeURIComponent(job.id)}/impact-recovery`;
-    await request(path,{method:'POST',signal:controller.signal});
+    await runtime?.recoverImpact(job);
   }catch(cause){
     if(alive()&&workspace.actorKey===actor)error.value=(cause as Error).message;
   }finally{

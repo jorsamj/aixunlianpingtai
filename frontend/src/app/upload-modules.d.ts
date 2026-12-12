@@ -173,6 +173,7 @@ declare module '*static/modules/zip-import-runtime.js' {
   }
   export interface ZipReviewBox {x?:number;y?:number;w?:number;h?:number;cx?:number;cy?:number}
   export interface ZipImportRuntime {
+    recoverImpact(job:ZipImportSnapshotJob):Promise<ZipImportSnapshotJob|null>;
     getProjectId(): string;
     uploadBatch(input: unknown): Promise<unknown>;
     subscribeTransfers(listener: (event: Record<string, unknown>) => void): () => void;
