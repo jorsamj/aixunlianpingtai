@@ -1283,10 +1283,20 @@ export function installZipImportRuntime({getState=()=>({}),projectId=()=>getStat
       }
       if(modern&&job.impact_required&&!impactToken)throw new Error('正式导入需要先核对本次导入范围');
       if(impactToken)confirmation.impact_token=impactToken;
-      foregroundImports.add(id);started.add(id);writeIntent(project,id,'submitting');
-      startRequested=true;
-      const response=await startZipJob(project,id,{fetchImpl,confirmation});
-      accepted=true;writeIntent(project,id,'submitted');
+      const dispatch=async()=>{
+        if(!isCurrentProject(project))throw new Error('当前项目已切换，已停止提交');
+        if(!checkModernDraft(job,folders))throw new Error(folders.localDraft.error);
+        if(['submitting','ambiguous','submitted'].includes(readIntent(project,id))){
+          throw new Error('原导入请求结果待核验，请刷新任务');
+        }
+        foregroundImports.add(id);started.add(id);writeIntent(project,id,'submitting');
+        startRequested=true;
+        const receipt=await startZipJob(project,id,{fetchImpl,confirmation});
+        accepted=true;writeIntent(project,id,'submitted');
+        return receipt;
+      };
+      const locks=globalThis.navigator?.locks;
+      const response=locks?await locks.request(intentKey(project,id),dispatch):await dispatch();
       if(!isCurrentProject(project))return response;
       knownJobs.set(id,{...job,...response});
       // The base modal node can be reused by a newer business window.
@@ -1294,10 +1304,10 @@ export function installZipImportRuntime({getState=()=>({}),projectId=()=>getStat
       await reconcile('label-confirmation').catch(error=>notify?.('标签已确认，任务列表同步失败：'+String(error.message||error)));
       return response;
     }catch(error){
-      if(!accepted&&!previewOnly){
+      if(!accepted&&startRequested){
         started.delete(id);
         const status=Number(error?.status);
-        writeIntent(project,id,startRequested&&(!status||[408,425,429].includes(status)||status>=500
+        writeIntent(project,id,(!status||[408,425,429].includes(status)||status>=500
           ||/UNKNOWN|UNCONFIRMED/.test(String(error?.code||'')))?'ambiguous':'');
       }
       if(!isCurrentProject(project))throw error;

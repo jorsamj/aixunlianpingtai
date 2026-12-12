@@ -379,10 +379,38 @@ test('ZIP label pager, search and staged creation work before mixed-purpose impo
       await expect(confirm).toBeInViewport();
       await page.screenshot({path:info.outputPath(`zip-confirm-${width}x${height}.png`),animations:'disabled'});
     }
-    await confirm.click();
+    const peer=await context.newPage();
+    await openZip(peer,origin,project.id);
+    const peerReview=peer.locator('#native-zip-modal-root [data-review-key]');
+    await expect(peer.getByRole('row').filter({hasText:'mixed-review.zip'})).toBeVisible();
+    if(!await peerReview.isVisible())await peer.getByRole('row').filter({hasText:'mixed-review.zip'}).getByRole('button',{name:'确认标签与用途'}).click();
+    await expect(peerReview).toHaveAttribute('data-review-key',id);
+    let allowStart, posts=0, acceptedStatus;
+    const gated=new Promise(resolve=>{allowStart=resolve});
+    await context.route(jobUrl+'/start', async route=>{
+      posts++;
+      await gated;
+      acceptedStatus=(await route.fetch()).status();
+      await route.fulfill({status:429,json:{code:'OUTCOME_UNKNOWN',message:'隔离回执被中断'}});
+    });
+    try{
+      const dispatched=page.waitForRequest(jobUrl+'/start');
+      await confirm.click();
+      await dispatched;
+      const blocked=await peer.evaluate(async ({jobId,token})=>{
+        try {await window.ZipImportRuntime.confirmLabels(jobId,{impactToken:token});return '';}
+        catch(error){return error.message;}
+      },{jobId:id,token:nextProof.impact_token});
+      expect(blocked).toContain('原导入请求结果待核验');
+      expect(posts).toBe(1);
+    }finally{allowStart()}
+    await expect.poll(()=>acceptedStatus).toBe(200);
+    await expect(review.getByRole('alert').filter({hasText:'隔离回执被中断'})).toBeVisible();
+    await peer.close();
     const job=async()=> (await (await request.get(`${origin}/api/v19/projects/${project.id}/import/jobs/${id}`)).json());
     await expect.poll(async()=>(await job()).status).toBe('done');
     expect((await job()).report).toMatchObject({imported_images:3,boxes:10});
+    expect(posts).toBe(1);
     const list=await (await request.get(`${origin}/api/v61/projects/${project.id}/materials?reader_view=true&page=1&page_size=48`)).json();
     expect(list.items.map(item=>item.filename).sort()).toEqual(['detection.jpg','missing.jpg','unlabeled.jpg']);
     const pool=await (await request.get(`${origin}/api/v61/projects/${project.id}/negative-pool`)).json();

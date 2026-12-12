@@ -157,6 +157,30 @@ def test_zip_pre_import_samples_do_not_guess_when_split_stems_are_ambiguous():
     assert evidence == {}
 
 
+def test_impact_image_paging_is_bounded_over_a_real_zip_scan(client, seeded_project):
+    project_id, _ = seeded_project
+    image = _image("cadetblue")
+    raw = BytesIO()
+    with zipfile.ZipFile(raw, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for index in range(241):
+            archive.writestr(f"images/train/camera-{index:03d}.jpg", image)
+    uploaded = client.post(f"/api/v19/projects/{project_id}/datasets/default/import/jobs",
+                           data={"folder_confirmation": "true"},
+                           files={"file": ("bounded-scan.zip", raw.getvalue(), "application/zip")})
+    assert uploaded.status_code == 200, uploaded.text
+    job = uploaded.json()
+    read = f"/api/v19/projects/{project_id}/import/jobs/{job['id']}/impact-images"
+    first = client.get(read, params={"limit": 50}).json()
+    last = client.get(read, params={"offset": 240, "limit": 50}).json()
+    assert first["total"] == last["total"] == 241
+    assert first["scan_digest"] == last["scan_digest"] == job["source_scan_digest"]
+    assert len(first["items"]) == 50
+    assert [row["path"] for row in last["items"]] == ["images/train/camera-240.jpg"]
+    match = client.get(read, params={"query": "CAMERA-240", "limit": 20}).json()
+    assert match["total"] == 1 and match["items"] == last["items"]
+    assert client.get(read, params={"limit": 51}).status_code == 422
+
+
 def test_zip_pre_import_samples_are_bounded_to_eight_and_do_not_choose_labels():
     from platform_core.zip_label_samples import build_zip_class_samples
 
