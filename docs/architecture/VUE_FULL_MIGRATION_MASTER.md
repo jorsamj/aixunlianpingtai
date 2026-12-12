@@ -703,3 +703,12 @@ TypeScript、Vite 离线构建、Node ZIP owner 定向 5 项、Chrome 定向 7 �
 - **12D** `558f2c5f` 及后续验证。公共负样本池使用正式素材详情和原图查看。真实隔离浏览器验证两个标签页、旧池修订 409、失败无回执、精确 ID 正式读回及刷新。多分类跨域和部分成功仍待专项验收。
 - **12E / 12F 定向回归**。三项隔离 API 测试覆盖候选草稿 CAS、原转移请求恢复和 TRAINING_PREPARE 修订漂移保护。未新增清洗或其它业务域实现。执行安全核心保持独立授权。
 - **视觉证据**。`R19-migration12-evidence.zip` 记录 ZIP 17 和公共池 08/09 的实测状态、视口及夹具。截图构建时含待提交修改，未形成同夹具的全套前后或 Embedded 对照。
+
+## VUE-MIGRATION-13 · 2026-12-12
+
+- **基线** `597e378f299b619a5931ecd142ead1f563244feb`。开工时本地、远端一致，工作区干净。Push 的 ZIP Import Durable Runtime 和 Label Normalization Contract 已成功，Frontend Runtime Stabilization 当时进行中。PR 的 Remote Training Runtime 后续核实 4 个 Job 均成功，包含 Ubuntu 和 Windows preparation-contract。 [基线 P1Z 相关运行](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48907209837)
+- **13A–13C · LOCALLY_VERIFIED**。`e8ceab79`、`0d11e058`、`764c0d6d`。公共池四列图库、筛选标签、跨页已选复核和分类管理弹窗落地。分类选择器同时覆盖算法池、训练、ZIP、AI 审核转池及视频帧归类。算法浏览显式请求 `membership_scope=algorithm`，后端在分页和计数前按实际成员关系过滤。既有项目级浏览继续读取全部公共成员。分类新增、改名、停用均有 API 读回，已关联类别停用后两条关联仍保留。双页旧修订返回 409，失败操作没有成员回执，最终正式读回确认成员移出。300 个分类、失败恢复与跨页竞态另有 HTTP 夹具验证。
+- **13D · LOCALLY_VERIFIED**。`e5f6402c`。训练负样本在原选材弹窗内按图库展示，公共池和算法池冻结记录分别恢复。定向测试核对 `confirmed_negative` 与 Train 请求、独立来源冻结、排除、补充、正式合并和丢失回执后原请求重放。大规模 PREPARE 证据仍按准确 CI 和既有隔离用例口径记录。
+- **13E · PARTIAL**。`a9a3bcd4`、`3b33ebe5`。紧凑映射、批量设置、可搜索目标、按需新建及样本框预览落地。两条真实隔离浏览器用例分别读回两张图三框和三张混合用途图十框，并验证原任务恢复、正式标签和空／缺失 TXT。逐图用途和签名预检为 `BLOCKED`，当前 `V19ImportStartReq` 的 `selected_paths` 只约束成员，服务端在提交时从类别／分组规则生成 `image_rules`，缺少独立逐图意图字段以及与最终写入绑定的已签名影响回执。
+- **13F · PARTIAL**。干净截图检出及 SPA 构建 `ff39ca009846646f209afc326245f16201fad402`。隔离后端浏览器 4 项、HTTP 夹具浏览器 10 项、隔离 API 3 项通过。证据包 `R19-migration13-PC-evidence-ff39ca00.zip` SHA256 `D7F5F990F1AF4F7DE7A3071EA64001AA6639F8C75578FD70017123A0ED4DD652`。包括图库和 ZIP 的 1366×768、1440×900、1920×1080，公共池侧栏两态共用同一夹具，48 张可解码图、正式四页与页外原图。Embedded 算法池和训练截图来自 HTTP 夹具。仍缺同数据整改前对照、125%／150% 真浏览器缩放及完整分类规模和异常态矩阵。
+- **待核与接续**。分类写入在请求前按 provider、账号及项目保存本地操作身份，成功列表读取只供核对现状。若要结清未知结果，分类 Owner 需在原事务内保存绑定请求身份和修订的回执，并按同一身份查询。当前 v61 分类写入没有该合同，待核继续保留。既有分类 DELETE 语义本轮未改。13G 的 AI 转池夹具验证了原范围、排除、回执查询及撤销，人工标注、清洗、母模型安装原操作查证、扫描登记、训练草稿往返及其余业务仍待完整收口。真实 Agent、Worker、GPU、BM1688 保持 `FIELD_PENDING`。
