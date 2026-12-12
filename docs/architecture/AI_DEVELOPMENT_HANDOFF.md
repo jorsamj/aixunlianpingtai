@@ -4,7 +4,7 @@
 
 接续本专项时先读 [Vue 全量迁移主文档](VUE_FULL_MIGRATION_MASTER.md)。其中维护实施状态、R21 索引、验收证据和下一批任务。全平台需求继续由 [产品需求与当前状态](PRODUCT_REQUIREMENTS_AND_CURRENT_STATE.md) 管理。
 
-R19 VUE-MIGRATION-11 已落地 ZIP 原生分组确认、母模型四区详情以及桌面图库和页外选材读取。接续点、证据路径和未结业务见同一主台账的 11A–11E。TaskRepository 的恢复事务仍属独立授权范围。
+R19 当前从唯一主台账 VUE-MIGRATION-12 接续。已验证 ZIP 宿主、母模型安装未知回执保护与公共池双标签页；正式 ZIP 单图用途及预检、安装原身份查证、扫描与全业务验收仍待结。TaskRepository 恢复事务保留独立授权。
 
 ## 2026-12-10 · Sophon BM1688 数值与模拟器
 

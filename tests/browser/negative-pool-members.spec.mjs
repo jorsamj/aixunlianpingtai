@@ -27,6 +27,16 @@ test('Vue public pool preserves authoritative member state across two stale tabs
  try{
   for(const tab of [page,second]){
    await tab.goto(route);
+   if(tab===page){
+    await page.setViewportSize({width:1440,height:900});
+    await expect(page.getByRole('img',{name:'isolation.bmp'})).toHaveJSProperty('naturalWidth',16);
+    await page.getByRole('button',{name:'预览 isolation.bmp',exact:true}).click();
+    const detail=page.getByRole('dialog',{name:'素材详情'});
+    await expect(detail.getByRole('img',{name:'isolation.bmp'})).toHaveJSProperty('naturalWidth',16);
+    await page.keyboard.press('Escape');
+    await expect(detail).toBeHidden();
+    await page.screenshot({path:info.outputPath('public-pool-1440x900.png')});
+   }
    await tab.locator('.el-checkbox').filter({hasText:'isolation.bmp'}).click({timeout:10000});
    await expect(tab.getByRole('checkbox',{name:'isolation.bmp'})).toBeChecked();
    await tab.getByRole('button',{name:'移出公共池',exact:true}).click();
