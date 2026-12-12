@@ -1,6 +1,6 @@
 import {test, expect} from '@playwright/test';
 
-test('default local login works offline, persists across refresh and logs out', async ({page, context}) => {
+test('default local login works offline, persists across refresh and logs out', async ({page, context, playwright}) => {
   await page.goto('/');
   await expect(page).toHaveURL(/\/login(?:\?|$)/);
   await expect(page.locator('[data-login-provider="local"]')).toHaveAttribute('aria-pressed', 'true');
@@ -40,6 +40,16 @@ test('default local login works offline, persists across refresh and logs out', 
   await page.locator('#logoutBtn').click();
   await expect(page).toHaveURL(/\/login(?:\?|$)/);
   expect((await page.request.get('/api/system/version')).status()).toBe(401);
+  const revoked=await playwright.request.newContext({baseURL:new URL(page.url()).origin,
+    extraHTTPHeaders:{Cookie:`${cookie.name}=${cookie.value}`}});
+  try{
+    expect((await revoked.get(`/api/v12/projects/${projectId}/algorithms`)).status()).toBe(401);
+    expect((await revoked.post(`/api/v12/projects/${projectId}/algorithms`,{data:{
+      name:'已撤权的旧会话操作',algorithm_type:'yolo_ultralytics',
+    }})).status()).toBe(401);
+  }finally{await revoked.dispose()}
+  await page.goto(`/app/#/projects/${projectId}/algorithms`);
+  await expect(page).toHaveURL(/\/login(?:\?|$)/);
 });
 
 test('refresh keeps optional ChangLian login session and logout closes it', async ({page, context}) => {
