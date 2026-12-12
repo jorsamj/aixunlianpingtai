@@ -683,7 +683,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
 .algorithm-remark, .algorithm-blocked { white-space:pre-wrap;overflow-wrap:anywhere; }
 .algorithm-blocked { color: var(--ui-warning); }
 .algorithm-summary { min-width:0; }
-.algorithm-card .algorithm-metrics { display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,76px),1fr));gap:10px 12px;margin:0; }
+.algorithm-card .algorithm-metrics { display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,98px),1fr));gap:10px 12px;margin:0; }
 .algorithm-card .algorithm-metrics > div { display:grid;align-content:start;gap:4px;min-width:0; }
 .algorithm-metrics dt { color:var(--ui-text-meta);font-size:var(--ui-font-small);white-space:nowrap; }
 .algorithm-metrics dd { margin:0;font-size:var(--ui-font-secondary);font-weight:600;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;line-height:1.25; }
