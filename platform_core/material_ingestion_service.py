@@ -207,7 +207,9 @@ class MaterialIngestionService:
                 "id": job_id, "project_id": project_id, "dataset_id": dataset_id,
                 "batch_id": job_id, "file_name": filename,
                 "folder_confirmation_requested": payload.folder_confirmation and not payload.algorithm_id,
-                "signed_impact_requested": payload.signed_impact and payload.folder_confirmation and not payload.algorithm_id,
+                # The modern multipart admission owns this marker. Older
+                # persisted sessions are read as they were originally created.
+                "signed_impact_requested": bool(payload.folder_confirmation and not payload.algorithm_id),
                 "upload_classification_requested": bool(payload.sample_classification) and not payload.algorithm_id,
                 "file_size_mb": round(int(payload.file_size) / 1024 / 1024, 2),
                 "uploaded_bytes": int(session.get("received_bytes") or 0),

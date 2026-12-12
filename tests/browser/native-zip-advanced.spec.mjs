@@ -311,6 +311,9 @@ test('ZIP label pager, search and staged creation work before mixed-purpose impo
 
     const id=await review.getAttribute('data-review-key');
     const jobUrl=`${origin}/api/v19/projects/${project.id}/import/jobs/${id}`;
+    const unconfirmed=await(await request.get(jobUrl)).json();
+    expect(unconfirmed.impact_required).toBe(true);
+    expect((await request.post(jobUrl+'/start',{data:{source_scan_digest:unconfirmed.source_scan_digest,class_purposes:{}}})).status()).toBe(409);
     await review.getByRole('button',{name:'逐图用途',exact:true}).click();
     const images=page.getByRole('dialog',{name:'逐图用途',exact:true});
     const imagePath='images/train/missing.jpg';
