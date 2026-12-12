@@ -259,6 +259,9 @@ jobs:
           opencv-python-headless onnx onnxruntime onnxslim psutil keyring filelock boto3 oss2
       - name: Install frontend dependencies
         run: npm ci
+      - name: Build Vue application for the browser workbench tests
+        working-directory: frontend
+        run: npm ci && npm run build:app
       - name: Real Chrome paged training material truth
         env:
           MC_PERF_AUDIT_OUTPUT: ${{ runner.temp }}/picker-browser-perf
