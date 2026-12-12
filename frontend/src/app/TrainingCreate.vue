@@ -132,8 +132,13 @@ const baseSummaryLabel=computed(()=>{
   if(baseMode.value==='authoritative')return inheritedBaseFacts.value.versionLabel;
   return draft.config.model||'尚未选择';
 });
-const motherOptions=computed(()=>((target.value?.base_models||[]) as any[]).filter((row:any)=>row.trainable===true&&row.source!=='algorithm_upload'));
-const motherSourceLabel=(row:any)=>row.source==='controller_discovery'?'本地检测':row.source==='upload'?'用户上传':row.source==='preinstalled'?'本机预置':'本机资源';
+const motherOptions=computed(()=>{
+  const publicRows=(target.value?.base_models||[]).filter((row:any)=>row.trainable===true&&row.source!=='algorithm_upload');
+  const scopedRows=(target.value?.algorithm_base_models||[]).filter((row:any)=>row.trainable===true&&
+    row.source==='algorithm_upload'&&row.algorithm_scope?.project_id===projectId&&row.algorithm_scope?.algorithm_id===algorithmId);
+  return [...publicRows,...scopedRows];
+});
+const motherSourceLabel=(row:any)=>row.source==='algorithm_upload'?'算法专属':row.source==='controller_discovery'?'本地检测':row.source==='upload'?'用户上传':row.source==='preinstalled'?'本机预置':'本机资源';
 // Inherited label evidence comes from the frozen base version itself; nothing is
 // removed just because the current material selection does not cover a class.
 const inheritedLabelCodes=computed<string[]>(()=>{

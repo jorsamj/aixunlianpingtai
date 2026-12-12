@@ -6278,6 +6278,7 @@ def training_options(project_id: Optional[str] = None, algorithm_id: Optional[st
         return rows
 
     prepared_models = _qualified_public_rows()
+    scoped_models = []
     if algorithm_id:
         if algorithm_row is None:
             # A failed/unknown algorithm read must not fall back to the generic
@@ -6285,19 +6286,16 @@ def training_options(project_id: Optional[str] = None, algorithm_id: Optional[st
             prepared_models = []
         elif has_versions:
             prepared_models = []
-        elif external_algorithm:
-            # A 新畅联 algorithm without any formal version is a normal first
-            # training: it may use the same qualified public mother models as a
-            # local algorithm. Algorithm-scoped PTs remain owned assets but are
-            # not a mandatory or separate first-training pool.
-            prepared_models = _qualified_public_rows()
-    if ultra or prepared_models:
-        algs = [a for a in TRAINING_CATALOG["algorithms"] if a.get("framework") == "ultralytics"]
-        models = []
+        elif external_algorithm and project_id:
+            scoped_models = [
+                row for row in _scoped_algorithm_pt_rows(project_id, algorithm_id)
+                if row["trainable"] is True
+            ]
+    if ultra or prepared_models or scoped_models:
         # The legacy environment scan is intentionally not a mother-model
         # source: an unregistered .pt has unknown provenance and therefore no
         # public cross-algorithm licence.
-        models.extend(prepared_models)
+        models = prepared_models
         runtime_status = local_training_runtime_status(ultra, DATA_DIR)
         # Iteration weights belong to the verified version resolver, not the
         # first-training mother-model catalog. Do not scan all historical job
@@ -6316,7 +6314,7 @@ def training_options(project_id: Optional[str] = None, algorithm_id: Optional[st
             "name": ultra.get("name") or "本机 Ultralytics",
             "type":"local",
             "framework":"ultralytics",
-            "status":"ready" if runtime_status == "AVAILABLE" and (any(model.get("trainable") is not False for model in models) or has_iteration_base) else "warning",
+            "status":"ready" if runtime_status == "AVAILABLE" and (any(model.get("trainable") is not False for model in models) or scoped_models or has_iteration_base) else "warning",
             "python_path": ultra.get("python_path"),
             "root": ultra.get("root"),
             "version": ultra.get("version"),
@@ -6324,6 +6322,8 @@ def training_options(project_id: Optional[str] = None, algorithm_id: Optional[st
             "algorithms": algs,
             "base_models": models,
         })
+        if scoped_models:
+            options[-1]["algorithm_base_models"] = scoped_models
     # Explicit Paddle activation owns config/weight discovery; ordinary GET
     # uses that saved evidence, never recursively walks configs or weights.
     paddle = get_active_paddle_env()

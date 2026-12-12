@@ -37,6 +37,7 @@ export interface TrainingTarget {
   scheduler_owned?: boolean;
   algorithms: TrainingEngine[];
   base_models: TrainingMotherModel[];
+  algorithm_base_models?: TrainingMotherModel[];
 }
 
 export interface TrainingRevision {

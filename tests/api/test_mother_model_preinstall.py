@@ -260,6 +260,7 @@ def test_external_without_versions_uses_public_mother_and_scoped_pt_stays_owned(
     with pytest.raises(HTTPException) as blocked:
         platform._ready_ultralytics_mother_model("p", f"asset:{asset_id}", algorithm_a)
     assert blocked.value.detail["code"] == "TRAINING_MOTHER_MODEL_NOT_VERIFIED"
+    assert all(not row.get("algorithm_base_models") for row in platform.training_options("p", "a")["targets"])
     mother_model_assets.put_asset(tmp_path, {
         "asset_id": asset_id, "validation_status": "VERIFIED", "trainable": True,
     })
@@ -273,6 +274,8 @@ def test_external_without_versions_uses_public_mother_and_scoped_pt_stays_owned(
     models = options["targets"][0]["base_models"]
     assert not any(row.get("source") == "algorithm_upload" for row in models)
     assert any(row.get("asset_id") == public["asset_id"] for row in models)
+    assert [row["asset_id"] for row in options["targets"][0]["algorithm_base_models"]] == [asset_id]
+    assert all(not row.get("algorithm_base_models") for row in platform.training_options("p", "b")["targets"])
     # The same asset never becomes a public mother model.
     with pytest.raises(HTTPException) as blocked:
         _upload(platform, "copied-again.pt", payload)
@@ -309,6 +312,7 @@ def test_local_first_training_requires_a_public_mother_model(tmp_path, monkeypat
     options = platform.training_options("p", "local")
     values = {row.get("value") for target in options["targets"] for row in target["base_models"]}
     assert f"asset:{scoped['asset_id']}" not in values
+    assert all(not row.get("algorithm_base_models") for row in options["targets"])
 
 
 def test_discovery_registration_rejects_an_external_pt_identity(tmp_path):
