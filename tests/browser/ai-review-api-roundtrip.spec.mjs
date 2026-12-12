@@ -145,6 +145,10 @@ repo.create(replace(record,status=TaskStatus.AWAITING_CONFIRMATION,stage='awaiti
  const pagination=embedded?workbench.locator('.pagination'):native?page.locator('.review-pagination'):page.getByRole('navigation',{name:'AI标注审核分页'});
  await pagination.getByRole('button',{name:'下一页',exact:true}).click();
  await expect(cards).toHaveCount(1);
+ if(embedded){
+  await expect.poll(()=>workbench.locator('.review-body').evaluate(body=>body.scrollTop)).toBe(0);
+  await expect.poll(()=>cards.first().locator('img').evaluate(img=>img.naturalWidth)).toBe(160);
+ }
  const secondName=await candidateName(cards.first());
  const selected=[firstName,secondName].map(name=>rows.find(row=>name?.includes(row.filename)).id).sort();
  expect(new Set(selected).size).toBe(2);

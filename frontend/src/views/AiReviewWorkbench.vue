@@ -1,12 +1,16 @@
 <script setup lang="ts">
-import {computed,onUnmounted,ref,shallowRef} from 'vue';
+import {computed,onUnmounted,ref,shallowRef,watch} from 'vue';
 import AnnotationEditor from '../components/AnnotationEditor.vue';
 import MaterialPreview from '../components/MaterialPreview.vue';
 import type {AiReviewContext,ReviewItem} from '../types/ai-review';
 const props=defineProps<{context:AiReviewContext}>(),s=shallowRef(props.context.snapshot()),a=props.context.actions;
 const stop=props.context.subscribe(value=>{s.value=value});onUnmounted(stop);
 const inspecting=ref('');
+const reviewBody=ref<HTMLElement>();
 const inspected=computed(()=>s.value.items.find(row=>row.image_id===inspecting.value));
+watch(()=>s.value.offset,()=>{
+  if(reviewBody.value)reviewBody.value.scrollTop=0;
+},{flush:'post'});
 const locked=computed(()=>s.value.busy||s.value.loading||!!s.value.pending||s.value.ambiguity.scanning||s.value.ambiguity.saving);
 const filters=[['all','全部候选'],['clean_boxes','有框 · 无歧义'],['ambiguous','有歧义'],['with_boxes','全部有框'],['zero','零框'],['empty','空目标'],['unreviewed','尚未审核'],['remaining','剩余可审核'],['failed','生成失败'],['edited','已有草稿'],['committed','已正式入库'],['transferred','已转池'],['blocked','流转受阻'],['rejected','已拒绝'],['low','低置信度'],['hard','难样本']];
 function selectable(row:ReviewItem){return row.selectable&&!row.gt_committed&&row.status!=='failed'&&(!row.review_state||row.review_state==='active')}
@@ -21,7 +25,7 @@ function stateName(row:ReviewItem){return row.gt_committed?'已同意 · 正式�
   <header class="review-header"><div><p class="eyebrow">AI 候选审核</p><h1>核对候选，确认所选素材</h1><p class="identity">项目 {{ s.projectId }} · 任务 {{ s.taskId }} <span v-if="s.status">· {{ s.status }}</span></p></div><div class="actions"><button :disabled="locked" @click="a.legacy()">使用原工作台</button><button :disabled="locked" @click="a.close()">关闭审核</button></div></header>
   <div v-if="s.pending" class="notice" role="status">操作 {{ s.pending.request_id }} 的结果尚待核验，请先查询原回执。<button @click="a.lookup()">核验提交回执</button></div>
   <div v-if="s.error" class="notice error" role="alert">{{ s.error }} <button :disabled="locked" @click="a.reload()">重新读取</button></div>
-  <div class="review-body">
+  <div ref="reviewBody" class="review-body">
     <aside class="filters"><h2>审核范围</h2><nav aria-label="候选筛选"><button v-for="[key,name] in filters" :key="key" :disabled="locked" :aria-pressed="s.filter===key" @click="a.filter(key)">{{ name }}<span v-if="s.summary[key]!=null">{{ s.summary[key] }}</span></button></nav><p class="hint">零框仅表示候选结果。正式负样本资格仍须人工确认。</p><button :disabled="locked" @click="a.resumeTransfer()">恢复原转池操作</button></aside>
     <main class="results"><div class="toolbar"><div class="actions"><button :disabled="locked" @click="a.pageSelect(true)">选择本页可操作项</button><button :disabled="locked" @click="a.filtered()">选择全部筛选结果</button><button :disabled="locked" @click="a.filtered('transfer')">选择筛选结果用于转池</button><button :disabled="locked" @click="a.clear()">清除选择</button></div><button :disabled="locked" @click="a.reload()">刷新</button></div>
       <div v-if="s.selection.id" class="frozen" role="status">筛选 {{ s.selection.filteredTotal??s.selection.frozenCount??s.selection.count }} 张 · 可操作 {{ s.selection.frozenCount??s.selection.count }} 张 · 当前已选 {{ s.selection.count }} 张</div>
