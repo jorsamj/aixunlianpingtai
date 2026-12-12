@@ -842,17 +842,27 @@ test('a stale annotation tab cannot replace the formal GT saved by another tab',
   await other.screenshot({path: info.outputPath('annotation-formal-gt-conflict.png'), animations: 'disabled'});
 });
 
-test('Vue formal annotation saves and advances, and protects the same GT against a stale tab', async ({page,context,request},info) => {
+test('Vue formal annotation saves across the real queue page boundary and rejects stale GT', async ({page,context,request},info) => {
   const project=await createMaterialProject(request,`Vue 正式标注跨标签页-${Date.now()}`);
-  await uploadImage(request,project.id,'annotation-next.bmp',[66,95,130]);
-  const upload=await request.post(`/api/projects/${project.id}/images`,{multipart:{dataset_id:'default',files:{
-    name:'annotation-cas-photo.jpg',mimeType:'image/jpeg',
-    buffer:readFileSync('frontend/tests/fixtures/mother-model-evaluation-nasa-astronaut.jpg'),
-  }}});
-  expect(upload.ok()).toBe(true);
-  const ordered=await request.get(`/api/v61/projects/${project.id}/materials`,{params:{page:1,page_size:20}});
-  expect(ordered.ok()).toBe(true);
-  const [first,second]=(await ordered.json()).items;
+  const batch=new FormData();
+  batch.set('dataset_id','default');
+  for(let i=0;i<48;i++){
+    batch.append('files',new Blob([bmp(100,80,[66+i,95,130])],{type:'image/bmp'}),`annotation-queue-${i}.bmp`);
+  }
+  batch.append('files',new Blob([readFileSync('frontend/tests/fixtures/mother-model-evaluation-nasa-astronaut.jpg')],{type:'image/jpeg'}),'annotation-cas-photo.jpg');
+  const upload=await request.post(`/api/projects/${project.id}/images`,{multipart:batch});
+  expect(upload.ok(),await upload.text()).toBe(true);
+  expect((await upload.json()).uploaded).toHaveLength(49);
+  const list=async page=>{
+    const response=await request.get(`/api/v61/projects/${project.id}/materials`,{params:{page,page_size:48,reader_view:true}});
+    expect(response.ok(),await response.text()).toBe(true);
+    return response.json();
+  };
+  const firstPage=await list(1),secondPage=await list(2);
+  expect(firstPage).toMatchObject({page:1,total:49,has_next:true});
+  expect(secondPage).toMatchObject({page:2,total:49,has_next:false});
+  expect(secondPage.items).toHaveLength(1);
+  const first=firstPage.items.at(-1),[second]=secondPage.items;
   const other=await context.newPage();
   const path=`/app/#/projects/${project.id}/materials/annotate?image=${first.id}`;
   async function open(tab){
@@ -885,6 +895,12 @@ test('Vue formal annotation saves and advances, and protects the same GT against
   const firstWrite=await accepted;
   expect(firstWrite.ok(),await firstWrite.text()).toBe(true);
   await expect(page).toHaveURL(new RegExp(`image=${second.id}`));
+  await expect(page).toHaveURL(/queue_page=2/);
+  await expect(primary.locator('.editor-world img')).toHaveAttribute('alt',second.filename);
+  await expect.poll(()=>primary.locator('.editor-world img').evaluate(image=>image.naturalWidth)).toBe(second.width);
+  const targetRead=await request.get(`/api/projects/${project.id}/annotations/${second.id}`);
+  expect(targetRead.ok(),await targetRead.text()).toBe(true);
+  expect(await targetRead.json()).toMatchObject({image:{content_sha256:second.content_sha256},boxes:[]});
   const saved=(await firstWrite.json()).annotation;
   expect(saved.boxes).toHaveLength(1);
   const rejected=nextWrite(other);
