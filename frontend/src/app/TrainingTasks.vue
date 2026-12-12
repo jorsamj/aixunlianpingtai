@@ -1114,7 +1114,7 @@ footer{justify-content:flex-end;margin-top:12px;color:var(--workspace-muted);fon
 }
 @media(min-width:800px) and (max-height:620px){
   .training-tasks > .el-table :deep(.el-table__body-wrapper .el-scrollbar__wrap){
-    max-height:max(96px,calc(100dvh - 350px));
+    max-height:max(96px,calc(100dvh - 370px));
   }
 }
 .training-batch-bar{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:0 0 8px;padding:8px 12px;background:var(--workspace-hover);border-radius:6px;font-size:12px;color:var(--workspace-ink)}
