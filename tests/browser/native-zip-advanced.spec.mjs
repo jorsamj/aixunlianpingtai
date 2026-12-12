@@ -342,7 +342,7 @@ test('ZIP label pager, search and staged creation work before mixed-purpose impo
     await page.getByRole('button',{name:'核对导入范围',exact:true}).click();
     const authorize=page.getByRole('dialog',{name:'正式创建标签',exact:true});
     await expect(authorize).toContainText('audit_new');
-    await expect.poll(async()=>(await authorize.boundingBox())?.width).toBeLessThanOrEqual(480);
+    await expect.poll(async()=>(await authorize.locator('.el-message-box').boundingBox())?.width).toBeLessThanOrEqual(480);
     await page.screenshot({path:info.outputPath('zip-label-consent-1440x900.png'),animations:'disabled'});
     await authorize.getByRole('button',{name:'返回映射',exact:true}).click();
     expect((await readLabels()).map(label=>label.code||label)).not.toContain('audit_new');
