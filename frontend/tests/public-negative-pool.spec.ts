@@ -29,8 +29,9 @@ test('public pool paging trusts the server and a slow read never wins', async ({
   if(path.includes('/content'))return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>'});
   throw new Error('Unexpected request '+path);
  });
+ const gallery=page.locator('.pool-grid');
  await page.goto('/app/#/projects/p/materials/negative-pool');
- await expect(page.getByRole('checkbox',{name:'page-one.jpg',exact:true})).toBeVisible();
+ await expect(gallery.getByText('page-one.jpg',{exact:true})).toBeVisible();
  await expect(page.getByRole('alert').filter({hasText:'分类读取失败'})).toBeVisible();
  await expect(page.getByRole('button',{name:'重试分类'})).toBeVisible();
  await page.getByRole('checkbox',{name:/page-one/}).press('Space');
@@ -67,12 +68,12 @@ test('public pool paging trusts the server and a slow read never wins', async ({
  await page.getByRole('option',{name:'公共池'}).click();
  await page.getByRole('textbox',{name:'搜索素材'}).fill('');
  await page.getByRole('button',{name:'查询',exact:true}).click();
- await expect(page.getByRole('checkbox',{name:'page-one.jpg',exact:true})).toBeVisible();
+ await expect(gallery.getByText('page-one.jpg',{exact:true})).toBeVisible();
  await page.getByRole('textbox',{name:'搜索素材'}).fill('fail');
  await page.getByRole('button',{name:'查询',exact:true}).click();
  await expect(page.getByText('公共池读取失败')).toBeVisible();
  await expect(page.getByText('以下仍是上一次成功读取的结果，不代表当前筛选条件。')).toBeVisible();
- await expect(page.getByRole('checkbox',{name:'page-one.jpg',exact:true})).toBeVisible();
+ await expect(gallery.getByText('page-one.jpg',{exact:true})).toBeVisible();
  await expect(page.getByText('第 1 页 · 共 60 张')).toBeVisible();
 });
 

@@ -152,11 +152,16 @@ test('public pool desktop gallery pages 48 distinct isolated images and reviews 
   }
   const gallery=page.locator('.project-pool .pool-grid');
   await expect(gallery.locator('article')).toHaveCount(12);
+  await page.locator('.pool-heading').scrollIntoViewIfNeeded();
   const first=gallery.getByRole('img').first();
   await expect(first).toHaveJSProperty('naturalWidth',240);
   expect(await gallery.evaluate(node=>getComputedStyle(node).gridTemplateColumns.split(' ').length)).toBe(4);
   await page.screenshot({path:info.outputPath(`public-pool-gallery-${width}x${height}.png`),animations:'disabled'});
  }
+ await page.setViewportSize({width:1440,height:900});
+ await page.getByRole('button',{name:'收起菜单',exact:true}).click();
+ await expect(page.getByRole('button',{name:'展开菜单',exact:true})).toBeVisible();
+ await page.screenshot({path:info.outputPath('public-pool-gallery-collapsed-1440x900.png'),animations:'disabled'});
  const name=await page.locator('.pool-grid img').first().getAttribute('alt');
  await page.getByRole('checkbox',{name,exact:true}).press('Space');
  await page.getByRole('button',{name:'下一页',exact:true}).click();
