@@ -529,7 +529,7 @@ onBeforeUnmount(()=>{lifetime.abort();clearTimeout(timer)});
     </el-dialog>
 
     <el-dialog v-model="form" title="创建自动清洗任务" width="min(850px, 95vw)" :close-on-click-modal="!busy" :close-on-press-escape="!busy" :show-close="!busy">
-      <p>先确认扫描范围。图片删除需要单独确认。</p>
+      <p class="cleaning-safety-intro">先确认扫描范围。图片删除需要单独确认。</p>
       <el-alert v-if="preflightError||error" :title="preflightError||error" type="error" :closable="false" />
       <fieldset v-if="inherited" class="cleaning-inherited">
         <legend>从素材库继承的范围</legend>
@@ -577,7 +577,13 @@ onBeforeUnmount(()=>{lifetime.abort();clearTimeout(timer)});
         <div class="cleaning-rule-grid"><el-checkbox v-for="(label,key) in ruleLabels" :key="key" v-model="rules[key]">{{label}}</el-checkbox></div>
         <details><summary>高级阈值</summary><div class="cleaning-options"><label v-for="(label,key) in thresholdLabels" :key="key">{{label}} <el-input-number v-model="thresholds[key]" /></label></div></details>
       </fieldset>
-      <template #footer><el-button :disabled="busy" @click="form=false">取消</el-button><el-button type="primary" :disabled="checking||!runtime?.selected_count||uncertain" :loading="busy" @click="submit">开始清洗</el-button></template>
+      <template #footer>
+       <div class="cleaning-create-footer">
+        <span class="cleaning-safety-footer">图片删除需要单独确认。</span>
+        <el-button :disabled="busy" @click="form=false">取消</el-button>
+        <el-button type="primary" :disabled="checking||!runtime?.selected_count||uncertain" :loading="busy" @click="submit">开始清洗</el-button>
+       </div>
+      </template>
     </el-dialog>
   </section>
 </template>
@@ -593,7 +599,12 @@ onBeforeUnmount(()=>{lifetime.abort();clearTimeout(timer)});
 .cleaning-detail-actions{margin-block:var(--ui-space-3)}
 .cleaning-detail-actions :deep(.el-button){margin:0}
 .cleaning-result-summary>div{background:var(--workspace-page)}
+.cleaning-safety-footer{display:none}
 @media(min-width:740px){
+ .cleaning-safety-intro{display:none}
+ .cleaning-create-footer{display:flex;align-items:center;justify-content:flex-end;gap:8px}
+ .cleaning-safety-footer{display:block;margin-inline-end:auto;color:var(--ui-text-secondary)}
+ .cleaning-create-footer :deep(.el-button){margin:0}
  .cleaning-scope-actions{display:flex;flex-wrap:wrap;gap:8px;margin-block:8px}
  .cleaning-scope-actions :deep(.el-button){margin:0}
  .cleaning-rule-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:4px 12px;margin-bottom:8px}
