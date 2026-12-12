@@ -30,8 +30,8 @@
       <section v-if="task" class="si-task" aria-label="导入任务状态">
         <dl class="si-facts">
           <div><dt>状态</dt><dd>{{ statusLabel }}</dd></div>
-          <div><dt>阶段</dt><dd>{{ task.stage || '未提供' }}</dd></div>
-          <div><dt>进度</dt><dd>{{ Math.round(Number(task.progress || 0) * 100) }}%</dd></div>
+          <div><dt>阶段</dt><dd :title="task.stage || undefined">{{ stageLabel }}</dd></div>
+          <div><dt>进度</dt><dd>{{ progressLabel }}</dd></div>
           <div><dt>已扫描</dt><dd>{{ count('scanned_files', 'scanned') }}</dd></div>
           <div><dt>可导入</dt><dd>{{ count('importable_images', 'importable') }}</dd></div>
           <div><dt>重复/跳过</dt><dd>{{ count('duplicates', 'duplicates') }}</dd></div>
@@ -46,7 +46,7 @@
           <h4>外部类别映射</h4>
           <p v-if="!mappingReady" class="si-error">外部类别未映射到平台标签，不能建立索引。</p>
           <div v-for="row in classes" :key="row.class_id ?? row.name" class="si-mapping-row">
-            <span>{{ row.name || row.class_id }}<small v-if="row.count !== undefined"> · {{ row.count }} 条</small></span>
+            <span :title="String(row.name || row.class_id)">{{ row.name || row.class_id }}<small v-if="row.count !== undefined"> · {{ row.count }} 条</small></span>
             <el-select v-model="mapping[String(row.class_id ?? row.name)]" filterable clearable placeholder="选择平台标签">
               <el-option v-for="label in labels" :key="label.code" :label="label.code" :value="label.code"/>
             </el-select>
@@ -84,9 +84,24 @@ const hasQuality=computed(()=>Boolean(quality.value));
 const classes=computed<Record<string, any>[]>(()=>{const rows=(task.value?.result as Record<string, any>|undefined)?.external_classes;return Array.isArray(rows)?rows.filter(row=>row&&typeof row==='object'):[]});
 const mappingReady=computed(()=>classes.value.every(row=>String(mapping[String(row.class_id ?? row.name)]||'').trim()));
 const statusLabel=computed(()=>({QUEUED:'排队中',RUNNING:'扫描中',AWAITING_CONFIRMATION:'待确认',SUCCEEDED:'已完成',PARTIAL_SUCCESS:'部分完成',FAILED:'失败',CANCELLED:'已取消',BLOCKED_BY_ENVIRONMENT:'环境阻塞'}[status.value]||status.value||'未提供'));
+const stageNames:Record<string,string>={
+  queued:'排队',scanning:'扫描文件',awaiting_confirmation:'核对映射',importing:'建立索引',done:'结束',
+};
+const stageLabel=computed(()=>{
+  const stage=String(task.value?.stage??'').trim();
+  return stage?(stageNames[stage]??'见阶段详情'):'未提供';
+});
+const progressLabel=computed(()=>{
+  const raw=task.value?.progress;
+  const progress=Number(raw);
+  return raw!=null&&raw!==''&&Number.isFinite(progress)?`${Math.round(progress*100)}%`:'—';
+});
 function count(...keys:string[]){
-  for(const key of keys){const value=Number(metrics.value[key]);if(Number.isFinite(value)&&value>=0)return value}
-  return 0;
+  for(const key of keys){
+    const raw=metrics.value[key],value=Number(raw);
+    if(raw!=null&&raw!==''&&Number.isFinite(value)&&value>=0)return value;
+  }
+  return '—';
 }
 function close(value=false){stopPolling();emit('update:modelValue',value)}
 function stopPolling(){if(timer!==undefined){window.clearTimeout(timer);timer=undefined}polling.value=false}
@@ -186,4 +201,11 @@ watch(()=>props.modelValue,value=>{
 .si-quality p{margin:0 0 6px;font-size:12px;color:var(--workspace-muted,#52525b)}
 .si-mapping-row{display:grid;grid-template-columns:minmax(140px,1fr) 220px;gap:10px;align-items:center;margin-bottom:8px;font-size:13px}
 .si-mapping-row small{color:var(--workspace-muted,#71717a)}
+@media(min-width:1000px){
+ .si-facts{grid-template-columns:repeat(6,minmax(0,1fr))}
+ .si-facts div{min-width:0}
+ .si-facts dd{overflow-wrap:anywhere}
+ .si-mapping-row{grid-template-columns:minmax(0,1fr) 220px}
+ .si-mapping-row>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+}
 </style>

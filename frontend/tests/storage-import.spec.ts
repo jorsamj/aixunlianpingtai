@@ -47,6 +47,7 @@ test('storage import wizard scans, maps and confirms through the real API contra
  await page.getByRole('option',{name:/本地素材盘/}).click();
  await page.getByRole('button',{name:'开始扫描',exact:true}).click();
  await expect(dialog.getByText('待确认',{exact:true})).toBeVisible();
+ await expect(dialog.getByText('核对映射',{exact:true})).toHaveAttribute('title','awaiting_confirmation');
  await expect(dialog).toContainText('已扫描');
  await expect(dialog).toContainText('12');
  await expect(dialog).toContainText('可导入');
@@ -54,7 +55,7 @@ test('storage import wizard scans, maps and confirms through the real API contra
  await expect(dialog.getByText('外部类别映射',{exact:true})).toBeVisible();
  await expect(dialog).toContainText('fire');
  await page.setViewportSize({width:1440,height:900});
- await page.screenshot({path:'../test-results/vue-catalog/storage-import-1440x900.png',fullPage:true,animations:'disabled'});
+ await page.screenshot({path:'../test-results/vue-catalog/storage-import-1440x900.png',animations:'disabled'});
  const confirmButton=dialog.getByRole('button',{name:'确认建立索引',exact:true});
  await expect(confirmButton).toBeDisabled();
  const qualityBox=dialog.locator('.si-quality .el-checkbox');
