@@ -202,12 +202,10 @@ function clearFilteredSelection(){
 }
 async function loadResult(row:CleaningTask,page=resultPage.value){
   const generation=++resultGeneration;
-  const firstRead=detail.value?.task.id!==row.id;
   try{
-    const value=await api.result(row.id,page,resultFilter.value,issueFilter.value,firstRead);
+    const value=await api.result(row.id,page,resultFilter.value,issueFilter.value,false);
     if(generation!==resultGeneration||selected.value!==row.id)return;
     if(value.task.id!==row.id)throw new Error('清洗结果身份不一致');
-    if(firstRead)deleteSelection.value=value.result.suggested_ids||[];
     resultPage.value=value.result.page;
     detail.value=value;
   }catch(cause){if(generation===resultGeneration)reportError(cause)}
@@ -437,11 +435,14 @@ onBeforeUnmount(()=>{lifetime.abort();clearTimeout(timer)});
     </el-table>
     <section v-if="task" class="cleaning-section">
       <div class="cleaning-detail-heading"><h3>{{task.name}}</h3><el-tag effect="plain" :type="statusTone(task.status)">{{task.status_text||task.status}}</el-tag></div>
-      <p :title="task.stage">{{task.processed_images}} / {{task.total_images}} · 待处理 {{Math.max(0,(task.total_images||0)-(task.processed_images||0))}} 张</p>
-      <p v-if="task.resource_wait_reason||task.current_item||task.worker_id">{{task.resource_wait_reason}} {{task.current_item}} {{task.worker_id}}</p>
-      <p v-if="cleanTaskView(task).runtimeText">{{cleanTaskView(task).runtimeText}}</p>
-      <el-progress :percentage="Math.min(100,Math.max(0,task.progress||0))" />
-      <div class="cleaning-controls cleaning-detail-actions">
+      <div v-if="active(task) || detail?.task.id!==task.id" class="cleaning-runtime">
+        <p :title="task.stage">{{task.processed_images}} / {{task.total_images}} · 待处理 {{Math.max(0,(task.total_images||0)-(task.processed_images||0))}} 张</p>
+        <p v-if="task.resource_wait_reason||task.current_item||task.worker_id">{{task.resource_wait_reason}} {{task.current_item}} {{task.worker_id}}</p>
+        <p v-if="cleanTaskView(task).runtimeText">{{cleanTaskView(task).runtimeText}}</p>
+        <el-progress :percentage="Math.min(100,Math.max(0,task.progress||0))" />
+      </div>
+      <div v-else-if="cleanTaskView(task).runtimeText" class="cleaning-runtime-details" :title="task.stage">{{cleanTaskView(task).runtimeText}}</div>
+      <div v-if="active(task)||retriable(task)" class="cleaning-controls cleaning-detail-actions">
       <el-button v-if="active(task)&&task.status_text!=='正在停止'" type="danger" plain :disabled="busy" @click="action('stop')">停止</el-button>
       <el-button v-if="retriable(task)" :disabled="busy" @click="action('retry')">重试失败项</el-button>
       <el-button v-if="retriable(task)" :disabled="busy" @click="readFailure">查看失败详情</el-button>
@@ -451,6 +452,12 @@ onBeforeUnmount(()=>{lifetime.abort();clearTimeout(timer)});
         <el-button v-if="failure.log_available" tag="a" :href="'/api/v62/projects/'+encodeURIComponent(projectId)+'/material-batches/'+encodeURIComponent(task.id)+'/log'" target="_blank" rel="noopener">任务日志</el-button>
       </section>
       <template v-if="detail?.task.id===task.id">
+        <div v-if="task.status==='awaiting_confirmation' && !linkedDelete" class="cleaning-controls cleaning-review-actions">
+          <el-button :disabled="busy || linkInvalid || confirmationUnknown===task.id" @click="action('keep')">保留全部并确认</el-button>
+          <el-button type="danger" plain :disabled="busy || linkInvalid || !deleteSelection.length || confirmationUnknown===task.id"
+            @click="prepareDeletion">预检删除已选 {{deleteSelection.length}} 张</el-button>
+          <span v-if="deletion.state.error" role="alert">{{deletion.state.error}}</span>
+        </div>
         <el-tabs v-model="resultTab">
           <el-tab-pane label="图片质量" name="image">
             <dl class="cleaning-result-summary"><div><dt>已扫描</dt><dd>{{detail.result.scanned}} 张</dd></div><div><dt>建议剔除</dt><dd>{{detail.result.suggested}} 张</dd></div><div><dt>扫描失败</dt><dd>{{detail.result.failed}} 张</dd></div></dl>
@@ -492,12 +499,6 @@ onBeforeUnmount(()=>{lifetime.abort();clearTimeout(timer)});
             <el-button v-else @click="loadAudit(1)">读取标注审计</el-button>
           </el-tab-pane>
         </el-tabs>
-        <template v-if="task.status==='awaiting_confirmation'">
-          <el-button :disabled="busy || !!linkedDelete || linkInvalid || confirmationUnknown===task.id" @click="action('keep')">保留全部并确认</el-button>
-          <el-button type="danger" plain :disabled="busy || !!linkedDelete || linkInvalid || !deleteSelection.length || confirmationUnknown===task.id"
-            @click="prepareDeletion">预检删除已选 {{deleteSelection.length}} 张</el-button>
-          <span v-if="deletion.state.error" role="alert">{{deletion.state.error}}</span>
-        </template>
         <template v-if="linkedDelete">
           <p>删除任务 {{linkedDelete.planId}} · {{deletion.state.task?.task_id===linkedDelete.planId ? deletion.statusLabel.value : '待核对'}}</p>
           <p v-if="deletion.state.task?.task_id===linkedDelete.planId">{{deletion.state.notice}}</p>
@@ -608,6 +609,12 @@ onBeforeUnmount(()=>{lifetime.abort();clearTimeout(timer)});
 .cleaning-result-summary>div{background:var(--workspace-page)}
 .cleaning-safety-footer{display:none}
 @media(min-width:740px){
+ .cleaning-review-actions{margin-top:var(--ui-space-2)}
+ .cleaning-review-actions :deep(.el-button){margin:0}
+ .cleaning-runtime-details{color:var(--workspace-muted);font-size:13px;margin-top:var(--ui-space-1)}
+ .cleaning-result-summary{gap:8px 18px;margin:0 0 var(--ui-space-2)}
+ .cleaning-result-summary>div{display:flex;gap:6px;align-items:baseline;min-width:0;padding:0;border:0;background:none}
+ .cleaning-result-summary dd{margin:0}
  .cleaning-safety-intro{display:none}
  .cleaning-create-footer{display:flex;align-items:center;justify-content:flex-end;gap:8px}
  .cleaning-safety-footer{display:block;margin-inline-end:auto;color:var(--ui-text-secondary)}

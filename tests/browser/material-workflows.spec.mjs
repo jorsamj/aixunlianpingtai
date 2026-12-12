@@ -779,3 +779,64 @@ test('previous and next navigation auto-save the current annotation', async ({pa
   await expect(dialog.locator('#annStage .a9s-annotation:is([data-id],.selected)')).toHaveCount(1);
   await expect(dialog.locator('#annSaveState')).toHaveText('已保存');
 });
+
+test('a stale annotation tab cannot replace the formal GT saved by another tab', async ({page, context, request}, info) => {
+  const project = await createMaterialProject(request, `标注跨标签页-${Date.now()}`);
+  const image = await uploadImage(request, project.id, 'annotation-cas.bmp', [38, 113, 192]);
+  const ready = await request.post(`/api/v52/projects/${project.id}/images/mark-ready`, {data: {image_ids: [image.id]}});
+  expect(ready.ok()).toBe(true);
+  await selectProject(page, project.id);
+
+  const other = await context.newPage();
+  async function open(tab) {
+    await tab.goto('/');
+    await tab.getByRole('button', {name: /数据集/}).click();
+    await tab.getByRole('button', {name: /已处理/}).click();
+    await tab.locator('.data412-card', {hasText: image.filename}).getByRole('button', {name: '标注'}).click();
+    const dialog = tab.getByRole('dialog', {name: '图片标注工作台', exact: true});
+    await expect(dialog.locator('#annSaveState')).toHaveText('已保存');
+    await expect(dialog.locator('#annStage svg.a9s-annotationlayer')).toHaveCount(1);
+    return dialog;
+  }
+  async function draw(tab, dialog, start, end) {
+    const viewport = await annotationBounds(dialog.locator('#annImg'));
+    await tab.mouse.move(viewport.x + viewport.width * start, viewport.y + viewport.height * start);
+    await tab.mouse.down();
+    await tab.mouse.move(viewport.x + viewport.width * end, viewport.y + viewport.height * end, {steps: 4});
+    await tab.mouse.up();
+    await expect(dialog.locator('#annSaveState')).toHaveText('未保存');
+  }
+  const primary = await open(page);
+  const stale = await open(other);
+  const endpoint = `/api/projects/${project.id}/annotations/${image.id}`;
+  const read = async () => {
+    const response = await request.get(endpoint);
+    expect(response.ok()).toBe(true);
+    return response.json();
+  };
+  const observeWrite = tab => tab.waitForResponse(response =>
+    response.request().method() === 'POST' && new URL(response.url()).pathname === endpoint);
+
+  await draw(other, stale, .52, .86);
+  await draw(page, primary, .18, .46);
+  const shapes = primary.locator('#annStage .a9s-annotation:is([data-id],.selected)');
+  await page.keyboard.press('Control+z');
+  await expect(shapes).toHaveCount(0);
+  await page.keyboard.press('Control+Shift+z');
+  await expect(shapes).toHaveCount(1);
+  const accepted = observeWrite(page);
+  await primary.getByRole('button', {name: '保存并继续'}).click();
+  const firstWrite = await accepted;
+  expect(firstWrite.ok(), await firstWrite.text()).toBe(true);
+  const original = await read();
+  expect(original.boxes).toHaveLength(1);
+
+  const rejected = observeWrite(other);
+  await stale.getByRole('button', {name: '保存并继续'}).click();
+  const staleWrite = await rejected;
+  expect(staleWrite.status()).toBe(409);
+  expect(staleWrite.request().postDataJSON().expected_version).toBe(firstWrite.request().postDataJSON().expected_version);
+  expect(staleWrite.request().postDataJSON().source_content_sha256).toBe(image.content_sha256);
+  expect(await read()).toMatchObject({boxes: original.boxes, version: original.version});
+  await other.screenshot({path: info.outputPath('annotation-formal-gt-conflict.png'), animations: 'disabled'});
+});

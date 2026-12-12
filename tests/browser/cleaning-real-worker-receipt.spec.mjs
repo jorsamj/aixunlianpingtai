@@ -18,12 +18,23 @@ task = repo.get(sys.argv[1])
 assert task.status.value == 'SUCCEEDED', (task.status.value, task.error)
 `;
 
-test('cleaning preflight, worker and keep receipt preserve the browser’s exact selected materials',async({page,request},info)=>{
+const retainedBytes=String.raw`
+import hashlib, json, sys
+from pathlib import Path
+root = Path(sys.argv[1]) / 'projects' / sys.argv[2]
+requested = set(sys.argv[3:])
+print(json.dumps(sorted({digest for path in root.rglob('*.png') if path.is_file()
+                        if (digest := hashlib.sha256(path.read_bytes()).hexdigest()) in requested})))
+`;
+
+for(const remove of [false,true])test(remove
+  ?'cleaning deletion cancellation and formal receipt preserve the other materials and original bytes'
+  :'cleaning preflight, worker and keep receipt preserve the browser’s exact selected materials',async({page,request},info)=>{
   await page.setViewportSize({width:1280,height:720});
   const setup=await request.post('/api/projects',{data:{name:'正式清洗隔离范围',labels:[{code:'person'}]}});
   expect(setup.ok()).toBe(true);
   const project=(await setup.json()).id;
-  const names=['clean-selected.png','clean-outside.png'];
+  const names=remove?['clean-selected.png','clean-keep.png','clean-outside.png']:['clean-selected.png','clean-outside.png'];
   const images=[];
   for(const [i,name] of names.entries()){
     const buffer=execFileSync('python',['-c',
@@ -39,31 +50,86 @@ test('cleaning preflight, worker and keep receipt preserve the browser’s exact
     .map(name=>join(tmpdir(),name)).filter(path=>existsSync(join(path,'projects',project,'meta.json')));
   expect(roots).toHaveLength(1);
   const base=`/api/v47/projects/${project}/clean-tasks`;
+  const runWorker=task=>execFileSync('python',['-c',worker,task],{encoding:'utf8',timeout:30000,
+    env:{...process.env,MC_TRAIN_DATA_DIR:roots[0],MC_PLATFORM_VERSION:'browser-test',YOLO_CONFIG_DIR:join(roots[0],'ultralytics')}});
+  const scope=images.slice(0,-1).map(image=>image.id);
   await page.goto(`/app/#/projects/${project}/ai/cleaning`);
   await page.getByRole('button',{name:'创建自动清洗任务',exact:true}).click();
   const dialog=page.getByRole('dialog',{name:'创建自动清洗任务',exact:true});
   await dialog.getByText('选定图片',{exact:true}).click();
   await dialog.getByText(names[0],{exact:true}).click();
-  await expect(dialog.getByText('最终匹配 1 张',{exact:true})).toBeVisible();
+  if(remove)await dialog.getByText(names[1],{exact:true}).click();
+  await expect(dialog.getByText(`最终匹配 ${scope.length} 张`,{exact:true})).toBeVisible();
   const create=page.waitForResponse(response=>response.request().method()==='POST'&&new URL(response.url()).pathname===base);
   await dialog.getByRole('button',{name:'开始清洗',exact:true}).click();
   const receipt=await create;
   expect(receipt.ok(),await receipt.text()).toBe(true);
   const task=(await receipt.json()).id;
-  expect(receipt.request().postDataJSON().selection_spec.image_ids).toEqual([images[0].id]);
-  execFileSync('python',['-c',worker,task],{encoding:'utf8',timeout:30000,
-    env:{...process.env,MC_TRAIN_DATA_DIR:roots[0],MC_PLATFORM_VERSION:'browser-test',YOLO_CONFIG_DIR:join(roots[0],'ultralytics')}});
+  expect(receipt.request().postDataJSON().selection_spec.image_ids.sort()).toEqual([...scope].sort());
+  runWorker(task);
   const result=await request.get(`${base}/${task}/result`);
   expect(result.ok()).toBe(true);
   const scanned=await result.json();
   expect(scanned.task.status).toBe('awaiting_confirmation');
-  expect(scanned.result.items.map(row=>row.image_id)).toEqual([images[0].id]);
+  expect(scanned.result.items.map(row=>row.image_id).sort()).toEqual([...scope].sort());
   await page.getByRole('button',{name:'刷新任务',exact:true}).click();
   const keep=page.getByRole('button',{name:'保留全部并确认',exact:true});
   await expect(keep).toBeVisible();
   const createdTime=page.locator('time').first();
   await expect(createdTime).toHaveText(/^\d{4}\/\d{2}\/\d{2} \d{2}:\d{2}$/);
   await page.screenshot({path:info.outputPath('cleaning-real-worker-review-1280x720.png'),animations:'disabled'});
+  if(remove){
+    const batch=`/api/v62/projects/${project}/material-batches`;
+    const observe=pathname=>page.waitForResponse(response=>response.request().method()==='POST'&&new URL(response.url()).pathname===pathname);
+    const mutations=[];
+    page.on('request',req=>{
+      if(req.method()==='POST'&&[batch,`${base}/${task}/confirm`].includes(new URL(req.url()).pathname))mutations.push(req);
+    });
+    const before=images.map(image=>image.content_sha256).sort();
+    const bytes=()=>JSON.parse(execFileSync('python',['-c',retainedBytes,roots[0],project,...before],{encoding:'utf8'}));
+    expect(bytes()).toEqual(before);
+    const removeCandidate=page.getByRole('checkbox',{name:`选择 ${names[0]}`,exact:true});
+    const keepCandidate=page.getByRole('checkbox',{name:`选择 ${names[1]}`,exact:true});
+    await expect(removeCandidate).not.toBeChecked();
+    await expect(keepCandidate).not.toBeChecked();
+    await expect(page.getByRole('button',{name:'预检删除已选 0 张',exact:true})).toBeDisabled();
+    await page.getByRole('row',{name:new RegExp(names[0])}).locator('.el-checkbox').click();
+    await expect(removeCandidate).toBeChecked();
+    const preflight=page.getByRole('button',{name:'预检删除已选 1 张',exact:true});
+    const deletion=page.getByRole('dialog',{name:'清洗素材删除',exact:true});
+    await preflight.click();
+    await expect(deletion.getByText(/保留原图字节/)).toBeVisible();
+    await deletion.getByRole('button',{name:'关闭',exact:true}).last().click();
+    await expect(deletion).toBeHidden();
+    expect(mutations).toHaveLength(0);
+    const estimate=observe(`${batch}/estimate`);
+    await preflight.click();
+    const preview=await (await estimate).json();
+    expect(preview.count).toBe(1);
+    const plan=preview.deletion_preview.plan_id;
+    const accepted=observe(batch);
+    await deletion.getByRole('button',{name:'确认删除',exact:true}).click();
+    expect(await (await accepted).json()).toMatchObject({task_id:plan,project_id:project,operation:'DELETE_INDEX'});
+    runWorker(plan);
+    const original=await request.get(`${batch}/${plan}/results`);
+    expect(original.ok()).toBe(true);
+    expect((await original.json()).items).toEqual([expect.objectContaining({image_id:images[0].id,item_state:'succeeded'})]);
+    await page.reload();
+    await page.getByRole('button',{name:'详情',exact:true}).first().click();
+    await page.getByRole('button',{name:'核验删除回执',exact:true}).click();
+    await expect(page.getByText(/已删除 1 · 失败 0/)).toBeVisible();
+    const confirm=observe(`${base}/${task}/confirm`);
+    await page.getByRole('button',{name:'核对删除任务并确认其余素材',exact:true}).click();
+    expect(await (await confirm).json()).toMatchObject({ok:true,deletion_plan_id:plan,processed_ids:[images[1].id]});
+    await expect(page.getByText(/已确认其余 1 张/)).toBeVisible();
+    expect(mutations.map(req=>new URL(req.url()).pathname)).toEqual([`${base}/${task}/confirm`,batch,`${base}/${task}/confirm`]);
+    const rows=(await (await request.get(`/api/v61/projects/${project}/materials`)).json()).items;
+    expect(rows.find(row=>row.id===images[0].id)).toBeUndefined();
+    expect(rows.find(row=>row.id===images[1].id)).toMatchObject({processing_status:'processed',content_sha256:images[1].content_sha256});
+    expect(rows.find(row=>row.id===images[2].id)).toMatchObject({processing_status:images[2].processing_status,content_sha256:images[2].content_sha256});
+    expect(bytes()).toEqual(before);
+    return;
+  }
   const consent=page.waitForEvent('dialog',{predicate:item=>item.type()==='confirm'&&item.message().startsWith('确认保留本次全部素材')});
   const confirmation=page.waitForResponse(response=>response.request().method()==='POST'&&new URL(response.url()).pathname===`${base}/${task}/confirm`);
   await Promise.all([keep.click(),consent.then(item=>item.accept())]);
