@@ -1639,7 +1639,7 @@ export function installZipImportRuntime({getState=()=>({}),projectId=()=>getStat
       groupPurposes:Object.fromEntries(folders?.groupPurposes||[]),
       sampleRequired:!!job.sample_classification_required,
       sample:{kind:sample.kind,labels:[...sample.labels],categories:[...sample.categories]},
-      categories:zipCategoryProject===pid()?zipCategories.filter(row=>row.enabled):[],
+      categories:zipCategoryProject===pid()?zipCategories:[],
       conflict:!!job.folder_mapping_conflict,imageCount:job.valid_source_images??job.image_count??null,
       pending:['submitting','submitted','ambiguous'].includes(readIntent(pid(),id)),
     };

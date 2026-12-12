@@ -204,17 +204,34 @@ test('ZIP label pager, search and staged creation work before mixed-purpose impo
     await choose(page,[{name:'mixed-review.zip',mimeType:'application/zip',buffer:archive}]);
     const review=page.locator('#native-zip-modal-root [data-review-key]');
     await expect(review).toBeVisible({timeout:30000});
-    await expect(review.getByRole('img',{name:'detection.jpg',exact:true})).toHaveJSProperty('naturalWidth',640);
+    await expect(page.getByRole('dialog',{name:'原图与标注'})).toHaveCount(0);
+    await review.locator('[data-zip-class]').first().getByRole('button',{name:'查看样本'}).click();
+    const preview=page.getByRole('dialog',{name:'原图与标注'});
+    await expect(preview.getByRole('img',{name:'detection.jpg',exact:true})).toHaveJSProperty('naturalWidth',640);
+    await expect(preview.locator('.review-samples i').first()).toBeVisible();
+    await page.setViewportSize({width:1280,height:720});
+    await page.screenshot({path:info.outputPath('zip-sample-1280x720.png'),animations:'disabled'});
+    await page.keyboard.press('Escape');
+    await expect(preview).toBeHidden();
     const pager=review.getByRole('navigation',{name:'ZIP 外部标签映射分页'});
     await pager.getByRole('combobox',{name:'每页条数'}).selectOption('10');
     await expect(review.locator('[data-zip-class]')).toHaveCount(10);
+    const selectPage=review.getByRole('checkbox',{name:'全选本页类别'});
+    await selectPage.check();
+    await expect(review.locator('[aria-label="批量操作"]')).toContainText('已选 10 项');
+    await review.getByRole('checkbox',{name:'批量选择'}).first().uncheck();
+    await expect(selectPage).toHaveJSProperty('indeterminate',true);
     await pager.getByRole('button',{name:'下一页'}).click();
     await expect(review.locator('[data-zip-class]')).toHaveCount(1);
+    await expect(selectPage).not.toBeChecked();
+    await expect(review.locator('[aria-label="批量操作"]')).toContainText('已选 9 项');
+    await review.getByRole('button',{name:'清除选择'}).click();
     await review.getByRole('textbox',{name:'搜索原始标签'}).fill('object_10');
     await review.getByRole('button',{name:'搜索',exact:true}).click();
     const target=review.locator('[data-source-name="object_10"]');
     await expect(target).toBeVisible();
-    await target.getByText('新建平台标签',{exact:true}).click();
+    await target.getByRole('button',{name:'更多操作'}).click();
+    await page.getByRole('menuitem',{name:'新建平台标签',exact:true}).click();
     const newLabel=page.getByRole('dialog',{name:'新建平台标签'});
     await newLabel.getByRole('textbox',{name:'英文标签编码'}).fill('audit_new');
     await newLabel.getByRole('button',{name:'加入待创建'}).click();
@@ -226,11 +243,12 @@ test('ZIP label pager, search and staged creation work before mixed-purpose impo
     await review.getByRole('button',{name:'搜索',exact:true}).click();
     const negative=review.locator('[data-source-name="object_0"]');
     await negative.getByRole('checkbox',{name:'批量选择'}).check();
-    await review.getByText('批量操作',{exact:true}).click();
-    await review.getByRole('button',{name:'将选中项设为负样本',exact:true}).click();
+    await review.getByRole('button',{name:'批量用途',exact:true}).click();
+    await page.getByRole('menuitem',{name:'将选中项设为负样本',exact:true}).click();
     await expect(negative.locator('[data-zip-target]')).toHaveCount(0);
     await expect(page.getByRole('button',{name:'核对导入范围',exact:true})).toBeDisabled();
-    await negative.getByRole('button',{name:'新建负样本分类'}).click();
+    await negative.getByRole('button',{name:'更多操作'}).click();
+    await page.getByRole('menuitem',{name:'新建负样本分类'}).click();
     const newCategory=page.getByRole('dialog',{name:'新建负样本分类'});
     await newCategory.getByRole('textbox',{name:'新分类名称'}).fill('审计负样本');
     await newCategory.getByRole('button',{name:'保存分类'}).click();
@@ -238,9 +256,20 @@ test('ZIP label pager, search and staged creation work before mixed-purpose impo
     const groups=review.locator('[data-zip-unannotated-group]');
     await expect(groups.filter({hasText:'空 TXT'})).toHaveCount(1);
     await expect(groups.filter({hasText:'缺失 TXT'})).toHaveCount(1);
-    for(const [width,height] of [[1366,768],[1920,1080],[1440,900]]){
+    await review.getByRole('textbox',{name:'搜索原始标签'}).fill('');
+    await review.getByRole('button',{name:'搜索',exact:true}).click();
+    const table=review.getByRole('table',{name:'ZIP 标签映射'});
+    await expect(table.getByRole('columnheader')).toHaveCount(6);
+    for(const [width,height] of [[1280,720],[1366,768],[1920,1080],[1440,900]]){
       await page.setViewportSize({width,height});
       await expect(page.getByRole('button',{name:'核对导入范围',exact:true})).toBeInViewport();
+      await table.getByRole('columnheader',{name:'原始类别',exact:true}).scrollIntoViewIfNeeded();
+      const sizing=await table.evaluate(element=>({
+        rows:[...element.querySelectorAll('tbody tr')].map(row=>row.getBoundingClientRect().height),
+        overflow:element.parentElement.scrollWidth-element.parentElement.clientWidth,
+      }));
+      expect(sizing.overflow).toBeLessThanOrEqual(1);
+      expect(sizing.rows.every(row=>row>=48&&row<=56)).toBeTruthy();
       await page.screenshot({path:info.outputPath(`zip-mapping-${width}x${height}.png`),animations:'disabled'});
     }
 

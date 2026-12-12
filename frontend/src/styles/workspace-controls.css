@@ -96,6 +96,17 @@
 }
 .el-table .el-table__cell { padding-block: 9px; }
 .el-table th.el-table__cell { font-weight: 600; }
+.el-table th.el-table__cell .cell {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.el-table .el-table__cell:has(.el-button, .el-checkbox, .el-select) { vertical-align: middle; }
+.el-pagination { flex-wrap: wrap; row-gap: 6px; min-inline-size: 0; }
+.el-pagination :is(.el-pagination__total,.el-pagination__jump,.el-pagination__sizes) { flex: none; white-space: nowrap; }
+.el-table .el-button, .el-dialog__footer .el-button, .el-pagination button { flex-shrink: 0; }
+.workspace-ellipsis { display: block; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.workspace-sr-only { position:absolute; inline-size:1px; block-size:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
 .el-tag { --el-tag-border-radius: 6px; font-weight: var(--ui-weight-label); }
 .el-empty__description p, .el-pagination { color: var(--workspace-muted); }
 .el-progress-bar__outer { background: var(--ui-surface-muted); }
