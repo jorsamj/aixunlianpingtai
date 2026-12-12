@@ -17,11 +17,19 @@ test('Vue public pool preserves authoritative member state across two stale tabs
  const cat=await request.post(base+'/categories',{data:{name:'同项目操作范围验证'}});
  expect(cat.ok()).toBeTruthy();
  const category=(await cat.json()).id;
+ const otherCategory=(await (await request.post(base+'/categories',{data:{name:'保留已有引用'}})).json()).id;
+ expect(otherCategory).toBeTruthy();
  const inventory=async()=> (await (await request.get(base+'?reader_view=true&page=1&page_size=48')).json());
  const prior=(await inventory()).negative_pool_revision;
- const seeded=await request.post(base+'/members',{data:{action:'add',image_ids:[id],category_ids:[category],
+ const seeded=await request.post(base+'/members',{data:{action:'add',image_ids:[id],category_ids:[category,otherCategory],
   operation_kind:'negative_pool.members.v2',operation_id:'isolated-initial-add',expected_revision:prior}});
  expect(seeded.ok()).toBeTruthy();
+ const disabled=await request.patch(base+'/categories/'+otherCategory,{data:{enabled:false}});
+ expect(disabled.ok()).toBeTruthy();
+ const stateBefore=(await inventory());
+ const linked=await request.post(base+'/members/readback',{data:{image_ids:[id],expected_revision:stateBefore.negative_pool_revision}});
+ expect(linked.ok()).toBeTruthy();
+ expect((await linked.json()).items).toEqual([{image_id:id,is_member:true,category_ids:[category,otherCategory].sort()}]);
  const route=`/app/#/projects/${project}/materials/negative-pool`;
  const second=await page.context().newPage();
  try{
@@ -36,6 +44,30 @@ test('Vue public pool preserves authoritative member state across two stale tabs
     await page.keyboard.press('Escape');
     await expect(detail).toBeHidden();
     await page.screenshot({path:info.outputPath('public-pool-1440x900.png')});
+    await page.getByRole('button',{name:'管理分类',exact:true}).click();
+    const manager=page.getByRole('dialog',{name:'负样本分类管理'});
+    await manager.getByRole('button',{name:'新增分类',exact:true}).click();
+    const editor=page.getByRole('dialog',{name:'新增分类'});
+    await editor.getByRole('textbox',{name:'新分类名称'}).fill('隔离新增分类');
+    await editor.getByRole('button',{name:'保存分类'}).click();
+    await expect(editor).toBeHidden();
+    const created=await (await request.get(base+'/categories')).json();
+    const createdId=created.items.find(row=>row.name==='隔离新增分类')?.id;
+    expect(createdId).toBeTruthy();
+    const createdRow=manager.getByRole('row').filter({hasText:'隔离新增分类'});
+    await createdRow.getByRole('button',{name:'改名',exact:true}).click();
+    await createdRow.getByRole('textbox',{name:'分类名称'}).fill('隔离改名分类');
+    await manager.getByRole('button',{name:'保存',exact:true}).click();
+    const renamed=manager.getByRole('row').filter({hasText:'隔离改名分类'});
+    await renamed.getByRole('button',{name:'停用',exact:true}).click();
+    await expect(renamed.getByRole('button',{name:'启用',exact:true})).toBeVisible();
+    const updated=await (await request.get(base+'/categories')).json();
+    expect(updated.items.find(row=>row.id===createdId)).toMatchObject({name:'隔离改名分类',enabled:0});
+    await page.screenshot({path:info.outputPath('category-management-1440x900.png')});
+    await page.keyboard.press('Escape');
+    await expect(manager).toBeHidden();
+    await page.getByRole('button',{name:'查询',exact:true}).click();
+    await expect(page.getByRole('img',{name:'isolation.bmp'})).toBeVisible();
    }
    await tab.locator('.el-checkbox').filter({hasText:'isolation.bmp'}).click({timeout:10000});
    await expect(tab.getByRole('checkbox',{name:'isolation.bmp'})).toBeChecked();
@@ -58,8 +90,8 @@ test('Vue public pool preserves authoritative member state across two stale tabs
   expect((await result.json()).items).toEqual([{image_id:id,is_member:false,category_ids:[]}]);
   await second.reload();
   await expect(second.getByText('当前条件下没有素材')).toBeVisible();
-  await second.setViewportSize({width:390,height:844});
-  await second.screenshot({path:info.outputPath('public-pool-stale-reload-390x844.png')});
+  await second.setViewportSize({width:1440,height:900});
+  await second.screenshot({path:info.outputPath('public-pool-stale-reload-1440x900.png')});
  }finally{await second.close()}
 });
 async function fixture(page,request,count=201){

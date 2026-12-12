@@ -788,12 +788,18 @@ class NegativePool:
         # revision. Existing training pool selections must not be invalidated.
         return self._mutate(write, initialize_pool=False)
 
-    def query(self, *, algorithm_id='', query='', category_ids=(), labels=(), joined_days=None, joined_from=None, joined_to=None, review_status=None, uncategorized=False, page=1, page_size=50, ids_only=False):
+    def query(self, *, algorithm_id='', query='', category_ids=(), labels=(), joined_days=None, joined_from=None, joined_to=None, review_status=None, uncategorized=False, page=1, page_size=50, ids_only=False, algorithm_membership=False):
         if page < 1 or not 1 <= page_size <= 1000:
             raise ValueError('invalid pagination')
         if type(uncategorized) is not bool:
             raise ValueError('uncategorized must be boolean')
         clauses, params = [_LIVE], []
+        if algorithm_membership:
+            if not str(algorithm_id).strip():
+                raise ValueError('algorithm membership scope requires algorithm_id')
+            available, membership, arguments = self.algorithm_scope_sql(algorithm_id)
+            clauses.append(membership if available else '0 = 1')
+            params.extend(arguments)
         if query:
             clauses.append("(m.filename LIKE ? OR m.id LIKE ? OR COALESCE(json_extract(m.payload_json,'$.name'),'') LIKE ?)")
             params.extend(['%'+query+'%']*3)

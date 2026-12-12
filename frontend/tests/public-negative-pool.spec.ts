@@ -21,8 +21,9 @@ test('public pool paging trusts the server and a slow read never wins', async ({
   if(path===pool){
    if(query==='slow')await slow;
    if(query==='fail')return route.fulfill({status:500,json:{detail:'公共池读取失败'}});
-   const items=[row(query==='slow'?'slow-page':'page-one')];
-   return route.fulfill({json:{project_id:'p',items,total:60,page:1,page_size:48,total_pages:2,has_next:true,negative_pool_revision:revision,material_revision:1,annotation_revision:2}});
+   const number=Number(url.searchParams.get('page')||1);
+   const items=[row(query==='slow'?'slow-page':number===2?'page-two':'page-one')];
+   return route.fulfill({json:{project_id:'p',items,total:60,page:number,page_size:48,total_pages:2,has_next:number===1,negative_pool_revision:revision,material_revision:1,annotation_revision:2}});
   }
   if(path==='/api/v61/projects/p/materials')return route.fulfill({json:{project_id:'p',items:[row('catalog-row')],total:1,page:1,page_size:48,total_pages:1,has_next:false}});
   if(path.includes('/content'))return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>'});
@@ -30,7 +31,8 @@ test('public pool paging trusts the server and a slow read never wins', async ({
  });
  await page.goto('/app/#/projects/p/materials/negative-pool');
  await expect(page.getByText('page-one.jpg',{exact:true})).toBeVisible();
- await expect(page.getByText('分类暂不可用。')).toBeVisible();
+ await expect(page.getByRole('alert').filter({hasText:'分类读取失败'})).toBeVisible();
+ await expect(page.getByRole('button',{name:'重试分类'})).toBeVisible();
  await page.getByRole('checkbox',{name:/page-one/}).press('Space');
  await expect(page.getByRole('group',{name:'已选素材操作'})).toContainText('已选 1 张');
  await page.reload();
@@ -43,6 +45,12 @@ test('public pool paging trusts the server and a slow read never wins', async ({
  // The total and the next-page affordance come from the server contract.
  await expect(page.getByText('第 1 页 · 共 60 张')).toBeVisible();
  await expect(page.getByRole('button',{name:'下一页',exact:true})).toBeEnabled();
+ await page.getByRole('button',{name:'下一页',exact:true}).click();
+ await expect(page.getByText('page-two.jpg',{exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'查看已选',exact:true}).click();
+ const selected=page.getByRole('dialog',{name:'已选素材'});
+ await expect(selected.getByRole('row').filter({hasText:'page-one.jpg'})).toBeVisible();
+ await selected.getByRole('button',{name:'关闭',exact:true}).click();
  // A read started earlier must not overwrite a newer browse.
  await page.getByRole('textbox',{name:'搜索素材'}).fill('slow');
  await page.getByRole('button',{name:'查询',exact:true}).click();
@@ -91,9 +99,14 @@ test('an initial public-pool read failure is not rendered as an empty pool', asy
 import { expect, test } from '@playwright/test';
 import { resolve } from 'node:path';
 
-test('public pool category sidebar drives the filter and reuses the category manager', async ({page}) => {
+test('public pool searches 300 virtualized categories and preserves unresolved management writes', async ({page}) => {
  const pool='/api/v61/projects/p/negative-pool';
  const categoryQueries:(string|null)[]=[];
+ const longName='仓库照明遮挡与镜面反光等特殊采集环境分类';
+ const categories=Array.from({length:300},(_,index)=>({
+  id:index===299?'c':`cat-${index}`,name:index===299?longName:`分类 ${index}`,enabled:index!==298,material_count:index===299?3:0,
+ }));
+ let writes=0;
  const row={id:'reflection',filename:'reflection.jpg',width:640,height:480,
   thumbnail_url:'/api/v61/projects/p/materials/reflection/content/thumbnail',annotation_state:'confirmed_empty',
   negative_pool:{review_status:'confirmed_empty',categories:[{id:'c',name:'反光'}]}};
@@ -106,7 +119,13 @@ test('public pool category sidebar drives the filter and reuses the category man
   if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
   if(path==='/api/system/version')return route.fulfill({json:{version:'42.24.592'}});
   if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'}]});
-  if(path===pool+'/categories')return route.fulfill({json:{items:[{id:'c',name:'反光',enabled:true,material_count:3}]}});
+  if(path===pool+'/categories'){
+   if(route.request().method()==='POST'){
+    writes++;
+    return route.abort('failed');
+   }
+   return route.fulfill({json:{items:categories}});
+  }
   if(path===pool){
    categoryQueries.push(url.searchParams.get('category_id'));
    return route.fulfill({json:{project_id:'p',items:[row],total:3,page:1,page_size:48,total_pages:1,has_next:false,negative_pool_revision:'4'}});
@@ -115,16 +134,32 @@ test('public pool category sidebar drives the filter and reuses the category man
   throw new Error('Unexpected request '+path);
  });
  await page.goto('/app/#/projects/p/materials/negative-pool');
- const sidebar=page.getByRole('complementary',{name:'负样本分类导航'});
- await expect(sidebar).toContainText('反光');
- await expect(sidebar).toContainText('3 张');
- await sidebar.getByRole('button',{name:/反光/}).click();
+ const category=page.getByRole('combobox',{name:'分类筛选'});
+ await category.click();
+ expect(await page.getByRole('option').count()).toBeLessThan(40);
+ await category.fill('镜面反光');
+ const option=page.getByRole('option').filter({hasText:longName});
+ await expect(option).toContainText('3 张');
+ await option.click();
+ await page.getByRole('button',{name:'查询',exact:true}).click();
  await expect.poll(()=>categoryQueries.at(-1)).toBe('c');
- await sidebar.getByRole('button',{name:'管理分类',exact:true}).click();
+ await expect(page.locator('[aria-label="已应用筛选"]')).toContainText(longName);
+ await page.getByRole('button',{name:'管理分类',exact:true}).click();
  const manager=page.getByRole('dialog',{name:'负样本分类管理'});
  await expect(manager).toBeVisible();
- await expect(manager.getByLabel('新分类名称')).toBeVisible();
+ await manager.getByRole('textbox',{name:'搜索分类'}).fill('分类 298');
+ await expect(manager.getByRole('row').filter({hasText:'分类 298'})).toContainText('停用');
+ await manager.getByRole('button',{name:'新增分类',exact:true}).click();
+ const editor=page.getByRole('dialog',{name:'新增分类'});
+ await editor.getByRole('textbox',{name:'新分类名称'}).fill('断网保留分类');
+ await editor.getByRole('button',{name:'保存分类'}).click();
+ await expect.poll(()=>writes).toBe(1);
+ await page.reload();
+ await page.getByRole('button',{name:'管理分类',exact:true}).click();
+ await expect(manager.getByRole('alert').filter({hasText:'待核验写入'})).toContainText('断网保留分类');
+ await manager.getByRole('button',{name:'刷新',exact:true}).click();
  await expect(manager.getByRole('button',{name:'新增分类',exact:true})).toBeDisabled();
+ expect(writes).toBe(1);
 });
 
 test('project pool restores an unknown write by scoped receipt', async ({page}) => {

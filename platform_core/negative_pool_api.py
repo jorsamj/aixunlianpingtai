@@ -1,5 +1,6 @@
 """Routes use the host application's existing project/session authorization."""
 import sqlite3
+from typing import Literal
 from fastapi import APIRouter, Body, HTTPException, Query
 from .negative_pool import NegativePool, open_negative_pool, MemberOperationConflict, MemberOperationScopeError, NegativePoolAnnotationConflict
 from .algorithm_repository import open_algorithm_repository
@@ -56,7 +57,7 @@ def create_negative_pool_router(material_store, get_project, public_material, us
     from fastapi import Depends
 
     @router.get('')
-    def listing(project_id: str, page: int = 1, page_size: int = 50, target_label: list[str] = Query(default=[]), selected: dict = Depends(filters), reader_view: bool = False):
+    def listing(project_id: str, page: int = 1, page_size: int = 50, target_label: list[str] = Query(default=[]), selected: dict = Depends(filters), reader_view: bool = False, membership_scope: Literal['project', 'algorithm'] = 'project'):
         get_project(project_id)
         if reader_view and page_size > 120:
             raise HTTPException(400, 'reader view page_size must not exceed 120')
@@ -65,13 +66,16 @@ def create_negative_pool_router(material_store, get_project, public_material, us
         annotations = AnnotationRepository(store.project_path)
         pool_owner = pool(project_id)
         revisions = (store.current_revision(), annotations.current_revision(), pool_owner.revision())
-        # The public pool is project-wide. Historical algorithm / target-scope
-        # parameters stay accepted for wire compatibility, but they never filter
-        # this listing and never resolve an external PT label contract: managing
-        # background material must not depend on an algorithm's latest PT.
-        result = invoke(lambda: pool_owner.query(page=page, page_size=page_size, **selected))
+        # Existing callers can still supply an algorithm id as display metadata.
+        # The algorithm workbench opts into filtering by stored membership.
+        if membership_scope == 'algorithm':
+            if not selected['algorithm_id']:
+                raise HTTPException(400, 'algorithm membership scope requires algorithm_id')
+            invoke(lambda: algorithm_scope(project_id, selected['algorithm_id']))
+        result = invoke(lambda: pool_owner.query(page=page, page_size=page_size,
+                                                algorithm_membership=membership_scope == 'algorithm', **selected))
         result['effective_label_codes'] = []
-        result['scope_kind'] = 'project'
+        result['scope_kind'] = membership_scope
         if result['items']:
             # Bounded page projection from the formal GT owner. It marks legacy
             # members whose current annotation was never transferred; those do

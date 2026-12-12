@@ -22,6 +22,7 @@ const memory:PoolContext['memory']={materials:{filters,page:1,layout:'grid',sele
 // the member filter both read it, so a rename or enable toggle is visible at once
 // without a second loader or a global store.
 const categories=ref<PoolCategory[]>([]),categoryLoading=ref(false),categoryError=ref('');
+const categoryManaging=ref(false);
 async function loadCategories(){
   if(categoryLoading.value)return;
   categoryLoading.value=true;
@@ -77,9 +78,16 @@ onBeforeUnmount(()=>controller.abort());
 </script>
 
 <template>
- <nav class="material-pool-controls" aria-label="负样本池导航"><router-link :to="{name:'public-negative-pool',params:{projectId}}">项目公共负样本池</router-link></nav>
- <NegativePoolCategories :project-id="projectId" :categories="categories" :loading="categoryLoading" :read-error="categoryError"
-  @refresh="loadCategories"/>
+ <nav class="material-pool-controls" aria-label="负样本池导航">
+  <router-link :to="{name:'materials',params:{projectId}}">素材库</router-link>
+  <router-link :to="{name:'public-negative-pool',params:{projectId}}">项目公共负样本池</router-link>
+  <span aria-current="page">算法负样本池</span>
+  <el-button @click="categoryManaging=true">管理分类</el-button>
+ </nav>
+ <el-dialog v-model="categoryManaging" title="负样本分类管理" width="min(960px,95vw)" append-to-body>
+  <NegativePoolCategories :project-id="projectId" :categories="categories" :loading="categoryLoading" :read-error="categoryError"
+   expanded @refresh="loadCategories"/>
+ </el-dialog>
  <el-alert v-if="categoryError" :title="`分类读取失败：${categoryError}`" type="warning" :closable="false"/>
  <NegativePool standalone :context="context" :pool-categories="categories"/>
 </template>

@@ -15,6 +15,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from platform_core.annotation_repository import AnnotationRepository
+from platform_core.algorithm_repository import open_algorithm_repository
 from platform_core.material_repository import MaterialRepository
 from platform_core.negative_pool import NegativePool, NegativePoolAnnotationConflict
 from platform_core.negative_pool_api import create_negative_pool_router
@@ -172,6 +173,34 @@ def test_legacy_algorithm_links_do_not_exclude_or_block_public_management(tmp_pa
     # Repeating removal reports already_absent instead of inventing a deletion.
     assert pool.members(["m0002"], action="remove", report_counts=True) == {
         "affected": 1, "removed": 0, "already_absent": 1}
+
+
+def test_algorithm_membership_scope_is_opt_in_and_applies_before_pagination(tmp_path):
+    repository, _, pool = _fixture(tmp_path)
+    algorithms = open_algorithm_repository(repository.project_path / "algorithms.json")
+    for algorithm_id in ("linked", "empty"):
+        algorithms.create_algorithm({"id": algorithm_id, "name": algorithm_id})
+    pool.members(["m0002"], algorithm_id="linked")
+    pool.members(["m0003"])
+    app = FastAPI()
+    app.include_router(create_negative_pool_router(
+        lambda _project: repository, lambda _project: {}, lambda _project, row: row,
+    ))
+    url = "/api/v61/projects/example/negative-pool"
+    with TestClient(app) as client:
+        public = client.get(url, params={"algorithm_id": "linked", "page_size": 1}).json()
+        assert public["scope_kind"] == "project"
+        assert public["total"] == 2
+        scoped = client.get(url, params={
+            "membership_scope": "algorithm", "algorithm_id": "linked", "page_size": 1,
+        }).json()
+        assert scoped["scope_kind"] == "algorithm"
+        assert scoped["total"] == 1
+        assert [row["id"] for row in scoped["items"]] == ["m0002"]
+        assert client.get(url, params={
+            "membership_scope": "algorithm", "algorithm_id": "empty",
+        }).json()["total"] == 0
+        assert client.get(url, params={"membership_scope": "algorithm"}).status_code == 400
 
 
 def test_category_filter_is_or_semantics_without_duplicate_counts_and_uncategorized(tmp_path):

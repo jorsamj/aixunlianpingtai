@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import NegativeCategorySelect from '../components/NegativeCategorySelect.vue';
 import {computed,onBeforeUnmount,ref,watch} from 'vue';
 import {materialsApi} from '../api/materials';
 import {readWorkspaceSession,useWorkspace,workspaceActorKey} from './main';
@@ -33,6 +34,7 @@ async function openPreview(row:PoolRow){
  }catch(cause){if(epoch===previewEpoch&&!controller.signal.aborted)previewError.value=(cause as Error).message}
 }
 const categories=ref<Category[]>([]),rows=ref<PoolRow[]>([]),selected=ref<string[]>([]),assigned=ref<string[]>([]);
+const selectedPanel=ref(false),selectedRows=ref(new Map<string,PoolRow>());
 const page=ref(1),pageSize=ref(48),total=ref(0),hasNext=ref(false),loaded=ref(false),revision=ref('0'),query=ref(''),category=ref(''),review=ref(''),catalog=ref(false);
 const categoryBusy=ref(false),categoryManaging=ref(false),categoryError=ref(''),busy=ref(false),error=ref(''),message=ref(''),pending=ref<Packet|null>(null);
 const confirmation=ref<Packet['action']|null>(null);
@@ -41,9 +43,19 @@ const preflighting=ref(false),preflightError=ref(''),clearConfirmed=ref(false);
 let preflightEpoch=0;
 const gtPending=ref(false),journalIssue=ref('');
 const visibleNames=computed(()=>rows.value.filter(row=>selected.value.includes(row.id)).map(row=>row.filename));
+const reviewRows=computed(()=>selected.value.map(id=>selectedRows.value.get(id)||{id,filename:id}));
+watch([rows,selected],([pageRows,ids])=>{
+ const known=new Map(pageRows.map(row=>[row.id,row]));
+ selectedRows.value=new Map(ids.flatMap(id=>{
+  const row=known.get(id)||selectedRows.value.get(id);
+  return row?[[id,row]]:[];
+ }));
+});
+const totalPages=ref(1);
 const pageCurrent=ref(false);
 const selectionNote=ref('');
-const currentFilter=()=>JSON.stringify([query.value,category.value,review.value]);
+const applied=ref({query:'',category:'',review:''});
+const currentFilter=()=>JSON.stringify([applied.value.query,applied.value.category,applied.value.review]);
 let selectionScope:{filter:string;revision:string}|undefined;
 watch(selected,ids=>{
  if(!selectionKey||catalog.value||!pageCurrent.value||!selectionScope?.revision)return;
@@ -83,20 +95,19 @@ async function fetchCategories(signal:AbortSignal=controller.signal){
   throw error;
  }finally{categoryBusy.value=false}
 }
-// The category sidebar is the single navigation owner; the management panel below
-// reuses the existing category component (same v61 owner, same write safety).
-function selectCategory(id:string){
- if(catalog.value)return;
- category.value=id;
- void browse(1);
+function clearFilter(field:'query'|'category'|'review'){
+ const next={...applied.value,[field]:''};
+ query.value=next.query;category.value=next.category;review.value=next.review;
+ void browse();
 }
 type PoolPage={project_id?:string;items?:PoolRow[];total?:number;page?:number;page_size?:number;total_pages?:number;has_next?:boolean;negative_pool_revision?:string;material_revision?:number;annotation_revision?:number};
 // A page read is pure: it validates the whole response and returns the truth, so
 // a failed or superseded read can never partially overwrite the visible gallery.
-async function readRows(signal:AbortSignal,pageNumber:number){
- const q=new URLSearchParams({reader_view:'true',page:String(pageNumber),page_size:String(pageSize.value),query:query.value});
- if(!catalog.value&&category.value)q.set('category_id',category.value);
- if(!catalog.value&&review.value)q.set('review_status',review.value);
+async function readRows(signal:AbortSignal,pageNumber:number,requestedSize:number){
+ const filter=applied.value;
+ const q=new URLSearchParams({reader_view:'true',page:String(pageNumber),page_size:String(requestedSize),query:filter.query});
+ if(!catalog.value&&filter.category)q.set('category_id',filter.category);
+ if(!catalog.value&&filter.review)q.set('review_status',filter.review);
  const result=await request<PoolPage>((catalog.value?`/api/v61/projects/${project}/materials`:base)+'?'+q,{signal});
  if(result.project_id!==projectId)throw new Error('素材项目不一致');
  if(!Array.isArray(result.items))throw new Error('素材列表响应格式无效');
@@ -112,15 +123,15 @@ async function readRows(signal:AbortSignal,pageNumber:number){
  if(!/^\d+$/.test(poolRevision))throw new Error('负样本池修订号响应无效');
  const selectionRevision=[result.material_revision,result.annotation_revision,poolRevision];
  const revisionKey=selectionRevision.every(value=>/^\d+$/.test(String(value)))?selectionRevision.join(':'):'';
- const size=Number(result.page_size)>0?Number(result.page_size):pageSize.value;
+ const size=Number(result.page_size)>0?Number(result.page_size):requestedSize;
  const serverPage=Number(result.page)>0?Number(result.page):pageNumber;
  const totalPages=Number(result.total_pages)>0?Number(result.total_pages):Math.max(1,Math.ceil(serverTotal/size));
  const next=typeof result.has_next==='boolean'?result.has_next:(Number(result.total_pages)>0?serverPage<totalPages:serverPage*size<serverTotal);
- return {items:result.items,total:serverTotal,page:serverPage,pageSize:size,hasNext:next,revision:poolRevision,revisionKey};
+ return {items:result.items,total:serverTotal,page:serverPage,pageSize:size,totalPages,hasNext:next,revision:poolRevision,revisionKey};
 }
-async function loadRows(signal:AbortSignal,pageNumber=page.value){
+async function loadRows(signal:AbortSignal,pageNumber=page.value,requestedSize=pageSize.value){
  const filter=currentFilter();
- const value=await readRows(signal,pageNumber);
+ const value=await readRows(signal,pageNumber,requestedSize);
  if(signal.aborted)return;
  if(!catalog.value&&(!selectionScope||selectionScope.filter!==filter||selectionScope.revision!==value.revisionKey)){
   selected.value=[];
@@ -138,13 +149,14 @@ async function loadRows(signal:AbortSignal,pageNumber=page.value){
   selectionScope={filter,revision:value.revisionKey};
  }
  rows.value=value.items;total.value=value.total;page.value=value.page;pageSize.value=value.pageSize;
- hasNext.value=value.hasNext;revision.value=value.revision;loaded.value=true;pageCurrent.value=true;
+ totalPages.value=value.totalPages;hasNext.value=value.hasNext;revision.value=value.revision;loaded.value=true;pageCurrent.value=true;
 }
 function changeBrowseDomain(value:unknown){
  if(typeof value!=='boolean'||catalog.value===value)return;
  catalog.value=value;
  selectionScope=undefined;
  selected.value=[];
+ selectedPanel.value=false;
  assigned.value=[];
  confirmation.value=null;
  preflight.value=null;
@@ -156,14 +168,15 @@ function changeBrowseDomain(value:unknown){
  loaded.value=false;
  void browse(1);
 }
-async function browse(pageNumber?:number){
+async function browse(pageNumber?:number,requestedSize=pageSize.value){
+ if(pageNumber===undefined)applied.value={query:query.value.trim(),category:category.value,review:review.value};
  const seq=++browseSeq;
  browseController?.abort();
  const local=new AbortController();browseController=local;
  const detach=()=>local.abort();controller.signal.addEventListener('abort',detach,{once:true});
  const target=pageNumber??1;
  busy.value=true;error.value='';pageCurrent.value=false;
- try{await loadRows(local.signal,target)}
+ try{await loadRows(local.signal,target,requestedSize)}
  catch(cause){
   if(local.signal.aborted||seq!==browseSeq)return;
   // Keep the last successful page visible but never pretend it is current.
@@ -283,9 +296,14 @@ const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',ann
 
 <template>
  <section class="project-pool">
-  <header aria-label="负样本池导航"><router-link :to="{name:'materials',params:{projectId}}">返回素材库</router-link>
-   <router-link :to="{name:'algorithm-negative-pool',params:{projectId}}">算法负样本池</router-link></header>
-  <p>分类用于管理素材。训练角色按当前任务的正式 GT 和确认凭证核验。</p>
+  <header class="pool-heading">
+   <nav aria-label="素材工作台"><router-link :to="{name:'materials',params:{projectId}}">素材库</router-link>
+    <span aria-current="page">公共负样本池</span><router-link :to="{name:'algorithm-negative-pool',params:{projectId}}">算法负样本池</router-link></nav>
+   <div class="pool-tools">
+    <el-button @click="categoryManaging=true">管理分类</el-button>
+    <el-button type="primary" :disabled="!!confirmation" @click="changeBrowseDomain(!catalog)">{{catalog?'返回公共池':'添加素材'}}</el-button>
+   </div>
+  </header>
   <el-alert v-if="journalIssue" :title="journalIssue" type="warning" :closable="false"/>
   <p v-if="selectionNote" role="status">{{selectionNote}}</p>
   <el-alert v-if="error" :title="error" type="error" :closable="false"/>
@@ -295,33 +313,27 @@ const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',ann
   <form class="pool-query material-pool-controls" @submit.prevent="browse()">
    <el-select :model-value="catalog" aria-label="浏览范围" :disabled="!!confirmation" @change="changeBrowseDomain"><el-option :value="false" label="公共池"/><el-option :value="true" label="从素材库选择入池"/></el-select>
    <el-input v-model="query" aria-label="搜索素材" placeholder="搜索素材名称"/>
-   <el-select v-if="!catalog" v-model="category" aria-label="分类筛选" placeholder="全部分类" filterable><el-option value="" label="全部分类"/><el-option v-for="row in categories" :key="row.id" :value="row.id" :label="row.name"/></el-select>
+   <NegativeCategorySelect v-if="!catalog" v-model="category" :categories="categories" :loading="categoryBusy" :read-error="categoryError" label="分类筛选"/>
    <el-select v-if="!catalog" v-model="review" aria-label="审核状态" placeholder="全部审核状态"><el-option value="" label="全部状态"/><el-option value="confirmed_empty" label="已确认无目标"/><el-option value="annotated" label="已标注"/><el-option value="unannotated" label="未标注"/><el-option value="stale" label="待复核"/></el-select>
    <el-button class="workspace-action-secondary" native-type="submit" :disabled="busy">查询</el-button>
   </form>
-  <div class="pool-layout">
-   <aside class="pool-sidebar" aria-label="负样本分类导航">
-    <strong>负样本分类</strong>
-    <el-button size="small" text :disabled="catalog" :class="{active:!category}" @click="selectCategory('')">全部类别</el-button>
-    <el-button v-for="row in categories" :key="row.id" size="small" text :disabled="catalog" :class="{active:category===row.id}"
-     :aria-pressed="category===row.id" :title="row.name" @click="selectCategory(row.id)">
-     <span class="pool-category-label">{{row.name}}</span><small>{{typeof row.material_count==='number'?row.material_count+' 张':'—'}}</small>
-    </el-button>
-    <p v-if="categoryError" class="category-note" role="alert">分类暂不可用。<el-button link :loading="categoryBusy" @click="fetchCategories().catch(()=>{})">重试分类</el-button></p>
-    <p v-if="catalog" class="category-note">从素材库入池时按素材库范围浏览，公共池分类筛选不生效。</p>
-    <p v-else-if="categoryError" class="category-note">分类读取失败：{{categoryError}}</p>
-    <el-button class="workspace-action-secondary" size="small" :disabled="categoryBusy" @click="categoryManaging=true">管理分类</el-button>
-   </aside>
+  <el-alert v-if="categoryError" :title="categoryError" type="warning" :closable="false">
+   <el-button link :loading="categoryBusy" @click="fetchCategories().catch(()=>{})">重试分类</el-button>
+  </el-alert>
+  <div v-if="applied.query||(!catalog&&(applied.category||applied.review))" class="pool-tools" aria-label="已应用筛选">
+   <el-tag v-if="applied.query" closable @close="clearFilter('query')">{{applied.query}}</el-tag>
+   <el-tag v-if="!catalog&&applied.category" closable @close="clearFilter('category')">{{categories.find(row=>row.id===applied.category)?.name||applied.category}}</el-tag>
+   <el-tag v-if="!catalog&&applied.review" closable @close="clearFilter('review')">{{reviewName[applied.review]||applied.review}}</el-tag>
+  </div>
    <div class="pool-main">
   <div v-if="selected.length" class="pool-tools pool-selection" role="group" aria-label="已选素材操作">
    <div class="pool-selection-summary">
     <strong>{{catalog?'素材库':'公共池'}}已选 {{selected.length}} 张</strong><small v-if="selected.length>visibleNames.length">不在当前页 {{selected.length-visibleNames.length}} 张</small>
+    <el-button class="workspace-action-ghost" :disabled="busy" @click="selectedPanel=true">查看已选</el-button>
     <el-button class="workspace-action-ghost" :disabled="busy" @click="selected=[]">清除选择</el-button>
    </div>
    <div class="pool-selection-classification">
-    <el-select v-model="assigned" multiple collapse-tags aria-label="操作分类" placeholder="选择要设置的分类">
-     <el-option v-for="row in categories.filter(row=>row.enabled)" :key="row.id" :label="row.name" :value="row.id"/>
-    </el-select>
+    <NegativeCategorySelect v-model="assigned" :categories="categories" :loading="categoryBusy" :read-error="categoryError" label="操作分类" placeholder="选择要设置的分类" multiple assign/>
     <el-button v-if="catalog" type="primary" :disabled="!canChangeMembers" @click="openTransfer">加入公共池</el-button>
     <el-button v-else class="workspace-action-soft" :disabled="!canChangeMembers" @click="confirmation='set'">替换所选素材分类</el-button>
    </div>
@@ -341,16 +353,37 @@ const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',ann
     </article>
    </div>
   </el-checkbox-group>
+  <p v-if="selected.length===200" role="status">已达到单次操作上限 200 张。</p>
   <el-empty v-if="loaded&&!busy&&!rows.length&&!error" description="当前条件下没有素材"/>
-  <div class="pool-tools"><el-button :disabled="busy||page<=1" @click="browse(page-1)">上一页</el-button><span>第 {{page}} 页 · 共 {{loaded?total:'—'}} 张</span><el-button :disabled="busy||!hasNext" @click="browse(page+1)">下一页</el-button></div>
-   </div>
+  <nav class="pool-tools pool-pagination" aria-label="素材分页">
+   <el-button :disabled="busy||page<=1" @click="browse(page-1)">上一页</el-button>
+   <el-pagination v-if="loaded&&totalPages>2" :current-page="page" :page-count="totalPages" :disabled="busy"
+    :pager-count="5" layout="pager" @current-change="browse"/>
+   <el-button :disabled="busy||!hasNext" @click="browse(page+1)">下一页</el-button>
+   <span>第 {{page}} 页 · 共 {{loaded?total:'—'}} 张</span>
+   <el-select aria-label="每页素材数量" :model-value="pageSize" :disabled="busy" @update:model-value="(size:number)=>browse(1,size)">
+    <el-option v-for="size in [...new Set([24,48,96,pageSize])].sort((a,b)=>a-b)" :key="size" :value="size" :label="`每页 ${size} 张`"/>
+   </el-select>
+  </nav>
   </div>
-  <el-dialog v-model="categoryManaging" title="负样本分类管理" width="min(820px,95vw)" append-to-body>
+  <el-dialog v-model="selectedPanel" title="已选素材" width="min(760px,95vw)" append-to-body>
+   <el-table :data="reviewRows" row-key="id" max-height="min(50vh,420px)" empty-text="尚未选择素材">
+    <el-table-column label="素材" prop="filename" min-width="220" show-overflow-tooltip/>
+    <el-table-column label="操作" width="170">
+     <template #default="{row}">
+      <el-button link @click="openPreview(row)">查看详情</el-button>
+      <el-button link :disabled="busy" @click="selected=selected.filter(id=>id!==row.id)">取消选择</el-button>
+     </template>
+    </el-table-column>
+   </el-table>
+   <template #footer><el-button @click="selectedPanel=false">关闭</el-button></template>
+  </el-dialog>
+  <el-dialog v-model="categoryManaging" title="负样本分类管理" width="min(960px,95vw)" append-to-body>
    <NegativePoolCategories :project-id="projectId" :categories="categories" :loading="categoryBusy" :read-error="categoryError" expanded @refresh="()=>void fetchCategories().catch(()=>{})"/>
   </el-dialog>
   <el-dialog :model-value="!!previewRow" title="素材详情" width="min(920px, calc(100vw - 24px))" append-to-body @close="closePreview">
    <template v-if="previewRow">
-    <h2>{{previewRow.filename}}</h2>
+    <h2>{{detail?.image.filename||previewRow.filename}}</h2>
     <p v-if="previewRow.negative_pool?.joined_at">入池时间 {{previewRow.negative_pool.joined_at}}</p>
     <p v-if="previewRow.negative_pool">资格 {{previewRow.negative_pool.qualification||'待核验'}}</p>
     <el-alert v-if="previewError" :title="previewError" type="error" :closable="false"><el-button @click="openPreview(previewRow)">重试</el-button></el-alert>
@@ -404,15 +437,12 @@ const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',ann
 .pool-query :deep(.el-input){flex:1;min-width:min(180px,100%)}
 .pool-grid article{background:var(--workspace-surface)}
 .stale-note{margin:6px 0;font-size:12px;color:var(--el-color-warning-dark-2)}
-.pool-layout{display:grid;grid-template-columns:minmax(170px,220px) minmax(0,1fr);gap:16px;align-items:start;margin-top:12px}
-.pool-sidebar{position:sticky;top:calc(var(--ui-shell-header) + 12px);display:grid;grid-template-columns:minmax(0,1fr);gap:4px;padding:12px;border:1px solid var(--ui-border);border-radius:var(--ui-radius-panel);background:var(--ui-surface);min-width:0}
-.pool-sidebar strong{font-size:13px;margin-bottom:6px}
-.pool-sidebar :deep(.el-button){justify-content:flex-start;width:100%;min-width:0;margin:0;height:auto;padding:7px 8px;text-align:start;font-size:13px;line-height:1.45}
-.pool-sidebar :deep(.el-button > span){display:flex;justify-content:space-between;align-items:flex-start;inline-size:100%;min-width:0}
-.pool-category-label{min-inline-size:0;white-space:normal;overflow-wrap:anywhere}
-.pool-sidebar :deep(.el-button.active){color:var(--ui-primary,#2563eb);background:var(--ui-primary-soft,#eff6ff);font-weight:600}
-.pool-sidebar :deep(.el-button small){flex:none;color:var(--workspace-muted);margin-inline-start:8px;font-variant-numeric:tabular-nums}
-.category-note{margin:6px 0;font-size:12px;line-height:1.6;color:var(--workspace-muted,#52525b)}
 .pool-main{min-width:0}
-@media(max-width:900px){.pool-layout{grid-template-columns:1fr}.pool-sidebar{position:static}}
+.pool-heading{justify-content:space-between}
+.pool-heading nav{display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+.pool-heading nav [aria-current=page]{font-weight:650;color:var(--ui-primary-strong)}
+.pool-heading .pool-tools{margin:0}
+.pool-query :deep(.negative-category-select),.pool-selection :deep(.negative-category-select){width:190px}
+.pool-pagination :deep(.el-select){width:125px}
+@media(min-width:1200px){.pool-grid.material-pool-gallery{grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}}
 </style>

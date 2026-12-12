@@ -14,8 +14,9 @@ test('algorithm pool unknown write recovers exact receipt, then scoped removal p
   if(path.endsWith('/members')){packet=r.request().postDataJSON();writes.push(packet);member=packet.action==='add';revision=String(Number(revision)+1);if(writes.length===1)return r.abort('failed');return r.fulfill({json:{...packet,project_id:'p',operation_kind:'negative_pool.members.v1',negative_pool_revision:revision,removed:1,already_absent:0}})}
   if(path.includes('/operations/'))return r.fulfill({json:{...packet,project_id:'p',operation_kind:'negative_pool.members.v1',negative_pool_revision:revision,added:1,already_present:0}});
   if(path==='/api/v61/projects/p/negative-pool'){
+   expect(u.searchParams.get('membership_scope')).toBe('algorithm');
    const items=member?[row,portrait].map(item=>({...item,negative_pool:{algorithm_id:'a',review_status:'confirmed_empty',qualification:'unconfirmed',categories:[{id:'background',name:'静态背景'}],training_usage:{state:'unknown'}}})):[];
-   return r.fulfill({json:{items,total:items.length,page:1,page_size:48,negative_pool_revision:revision}});
+   return r.fulfill({json:{items,total:items.length,page:1,page_size:48,negative_pool_revision:revision,scope_kind:'algorithm'}});
   }
   return r.fulfill({json:{ok:true,items:[],revision:0,templates:[],page:1,page_size:10,total:0}})
  });

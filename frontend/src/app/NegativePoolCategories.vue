@@ -1,18 +1,22 @@
 <script setup lang="ts">
-import {computed,ref,watch} from 'vue';
+import {computed,onBeforeUnmount,onMounted,ref,watch} from 'vue';
 import {request} from './http';
+import {readWorkspaceSession,useWorkspace,workspaceActorKey} from './main';
 import type {PoolCategory} from '../types/negative-pool';
 
 // Reuses the existing v61 negative-pool category owner (GET/POST/PATCH). The
 // category list itself lives in the workbench parent so the member filter always
 // sees the same data; category deletion keeps its original reference protection.
-// The parent's read error stays separate from this panel's write error, and an
-// unverified write keeps its real operation identity until a trusted read-back.
-interface PendingWrite{operation:'create'|'rename'|'enable'|'disable';targetId:string;targetName:string;submitted:{name?:string;enabled?:boolean};at:string}
+interface PendingWrite{intentId:string;operation:'create'|'rename'|'enable'|'disable';targetId:string;targetName:string;submitted:{name?:string;enabled?:boolean};at:string}
 const props=defineProps<{projectId:string;categories:PoolCategory[];loading:boolean;readError:string;expanded?:boolean}>();
 const emit=defineEmits<{refresh:[]}>();
 const saving=ref(false),writeError=ref(''),notice=ref('');
-const pendingWrite=ref<PendingWrite|null>(null),readBackTrusted=ref(false);
+const workspace=useWorkspace();
+const controller=new AbortController();
+const pendingWrite=ref<PendingWrite|null>(null),journalError=ref('');
+const journalKey=computed(()=>workspace.actorKey&&`negative-pool-category:v1:${encodeURIComponent(workspace.actorKey)}:${encodeURIComponent(props.projectId)}`);
+const blocked=computed(()=>saving.value||!!journalError.value||!!pendingWrite.value);
+const creating=ref(false),query=ref(''),statusFilter=ref(''),page=ref(1),pageSize=20;
 const draftName=ref(''),editing=ref(''),editName=ref('');
 const root=()=>`/api/v61/projects/${encodeURIComponent(props.projectId)}/negative-pool/categories`;
 const enabledOf=(row:PoolCategory)=>row.enabled!==false&&row.enabled!==0;
@@ -20,20 +24,36 @@ const enabledOf=(row:PoolCategory)=>row.enabled!==false&&row.enabled!==0;
 // type is boolean|number. A receipt is only accepted with an explicit, matching
 // value; a missing/null field is never read as "enabled".
 const confirmedEnabled=(value:PoolCategory['enabled'])=>(value===true||value===1)?true:(value===false||value===0)?false:null;
-const definite=(status?:number)=>status===400||status===404||status===409||status===422;
+const definite=(status?:number)=>status===400||status===404||status===422;
+const filtered=computed(()=>props.categories.filter(row=>
+  (!statusFilter.value||(statusFilter.value==='enabled')===enabledOf(row))
+  &&row.name.toLocaleLowerCase().includes(query.value.trim().toLocaleLowerCase())));
+const visible=computed(()=>filtered.value.slice((page.value-1)*pageSize,page.value*pageSize));
+watch([query,statusFilter],()=>{page.value=1});
+watch(()=>filtered.value.length,total=>{page.value=Math.min(page.value,Math.max(1,Math.ceil(total/pageSize)))});
+function readJournal(){
+  try{
+    const key=journalKey.value;
+    pendingWrite.value=key?JSON.parse(localStorage.getItem(key)||'null'):null;
+    journalError.value=key?'':'无法确认当前登录账号';
+  }catch{journalError.value='无法读取分类写入记录，分类写入已暂停。'}
+}
+function onStorage(event:StorageEvent){if(!event.key||event.key===journalKey.value)readJournal()}
+watch(journalKey,readJournal,{immediate:true});
+onMounted(()=>window.addEventListener('storage',onStorage));
+onBeforeUnmount(()=>{
+  controller.abort();
+  window.removeEventListener('storage',onStorage);
+});
 // A reload requested while the parent is already reading must not be dropped.
 const pendingReload=ref(false);
 function refresh(){
   if(props.loading){pendingReload.value=true;return}
   emit('refresh');
 }
-// The pending record may only be cleared after a read that started after the
-// unknown write finished successfully: the parent stopped loading with no read
-// error. A failed read leaves the record unverified.
 watch(()=>props.loading,(value:boolean)=>{
   if(value)return;
-  if(pendingReload.value){pendingReload.value=false;emit('refresh');return}
-  if(pendingWrite.value)readBackTrusted.value=!props.readError;
+  if(pendingReload.value){pendingReload.value=false;emit('refresh')}
 });
 const pendingText=computed(()=>{
   const pending=pendingWrite.value;
@@ -42,54 +62,67 @@ const pendingText=computed(()=>{
   const submitted=[pending.submitted.name!==undefined?`name=${pending.submitted.name}`:'',pending.submitted.enabled!==undefined?`enabled=${pending.submitted.enabled}`:''].filter(Boolean).join('、');
   return `${operation} · ${pending.targetId?`${pending.targetName}（${pending.targetId}）`:`${pending.targetName}（尚未分配 ID）`} · 提交字段 ${submitted||'未提供'} · ${pending.at}`;
 });
-function unknown(pending:Omit<PendingWrite,'at'>,message:string){
-  pendingWrite.value={...pending,at:new Date().toLocaleString('zh-CN',{hour12:false})};
-  readBackTrusted.value=false;
-  writeError.value=`写入结果未知：${message}。已保留待核记录并回读原分类状态，未重复提交。`;
-  refresh();
-}
-async function write(pending:Omit<PendingWrite,'at'>,action:()=>Promise<PoolCategory>,accept:(row:PoolCategory)=>boolean,success:(row:PoolCategory)=>string){
-  if(saving.value)return;
-  if(pendingWrite.value){
-    writeError.value=`已存在未核对的写入（${pendingText.value}）；请重新读取并核对分类列表后再提交，本次未发出请求。`;
-    return;
-  }
+async function write(pending:Omit<PendingWrite,'at'|'intentId'>,action:()=>Promise<PoolCategory>,accept:(row:PoolCategory)=>boolean,success:(row:PoolCategory)=>string){
+  if(blocked.value)return;
+  const actor=workspace.actorKey,key=journalKey.value;
   saving.value=true;writeError.value='';notice.value='';
+  const intentId=Array.from(crypto.getRandomValues(new Uint8Array(16)),byte=>byte.toString(16).padStart(2,'0')).join('');
+  const record:PendingWrite={...pending,intentId,at:new Date().toLocaleString('zh-CN',{hour12:false,timeZone:'Asia/Shanghai'})};
+  const encoded=JSON.stringify(record);
+  const current=()=>key===journalKey.value&&!controller.signal.aborted;
+  const clear=()=>{
+    if(localStorage.getItem(key)===encoded)localStorage.removeItem(key);
+    if(current())readJournal();
+  };
+  async function submit(){
+    if(!current()||!actor||workspaceActorKey(await readWorkspaceSession(controller.signal))!==actor||!current())
+      throw new Error('登录账号或项目已变化，请重新打开分类管理。');
+    readJournal();
+    if(pendingWrite.value||journalError.value)return;
+    localStorage.setItem(key,encoded);
+    pendingWrite.value=record;
+    let row:PoolCategory;
+    try{
+      row=await action();
+    }catch(cause){
+      const failure=cause as Error & {httpStatus?:number;outcome?:string};
+      if(failure.outcome!=='UNKNOWN'&&definite(failure.httpStatus))clear();
+      if(current())writeError.value=failure.message;
+      return;
+    }
+    if(!row||typeof row.id!=='string'||!row.id||!accept(row)){
+      if(current())writeError.value='回执未确认实际分类身份。';
+      return;
+    }
+    clear();
+    if(current()){notice.value=success(row);refresh()}
+  }
   try{
-    const row=await action();
-    if(!row||typeof row.id!=='string'||!row.id||!accept(row)){unknown(pending,'回执未确认实际分类身份');return}
-    notice.value=success(row);
-    refresh();
+    if(navigator.locks)await navigator.locks.request(key,{signal:controller.signal},submit);
+    else await submit();
   }catch(cause){
-    const status=(cause as {httpStatus?:number}).httpStatus;
-    if(definite(status))writeError.value=(cause as Error).message;
-    else unknown(pending,(cause as Error).message);
+    if(current()){readJournal();writeError.value=(cause as Error).message}
   }finally{saving.value=false}
 }
 function create(){
   const name=draftName.value.trim();
   if(!name||saving.value)return;
   void write({operation:'create',targetId:'',targetName:name,submitted:{name}},
-    ()=>request<PoolCategory>(root(),{method:'POST',body:JSON.stringify({name})}),
-    row=>typeof row.name==='string'&&row.name===name,(row)=>{draftName.value='';return `已新增分类 ${row.name}（${row.id}）。`});
+    ()=>request<PoolCategory>(root(),{method:'POST',signal:controller.signal,body:JSON.stringify({name})}),
+    row=>typeof row.name==='string'&&row.name===name,(row)=>{draftName.value='';creating.value=false;return `已新增分类 ${row.name}（${row.id}）。`});
 }
 function patch(row:PoolCategory,body:{name?:string;enabled?:boolean}){
   if(saving.value)return;
   const operation:'rename'|'enable'|'disable'=body.name!==undefined?'rename':body.enabled?'enable':'disable';
   void write({operation,targetId:row.id,targetName:row.name,
       submitted:{...(body.name!==undefined?{name:body.name}:{}),...(body.enabled!==undefined?{enabled:body.enabled}:{})}},
-    ()=>request<PoolCategory>(`${root()}/${encodeURIComponent(row.id)}`,{method:'PATCH',body:JSON.stringify(body)}),
+    ()=>request<PoolCategory>(`${root()}/${encodeURIComponent(row.id)}`,{method:'PATCH',signal:controller.signal,body:JSON.stringify(body)}),
     (result)=>result.id===row.id
       &&(body.name===undefined||result.name===body.name)
       &&(body.enabled===undefined||confirmedEnabled(result.enabled)===body.enabled),
     (result)=>{editing.value='';return `已更新分类 ${result.name}。`});
 }
 function startEdit(row:PoolCategory){editing.value=row.id;editName.value=row.name}
-function clearPending(){
-  if(!pendingWrite.value)return;
-  if(!readBackTrusted.value){writeError.value='分类列表尚未重新读取成功，不能清除待核记录。';return}
-  pendingWrite.value=null;writeError.value='';notice.value='已核对分类列表，待核记录已清除。';
-}
 function saveEdit(row:PoolCategory){
   const name=editName.value.trim();
   if(!name||name===row.name){editing.value='';return}
@@ -102,15 +135,29 @@ function saveEdit(row:PoolCategory){
   <el-alert v-if="writeError" :title="writeError" type="error" :closable="false"/>
   <el-alert v-if="readError" :title="`分类读取失败：${readError}`" type="warning" :closable="false"/>
   <p v-if="notice" role="status">{{notice}}</p>
-  <p v-if="pendingWrite" class="pool-category-pending" role="alert">待核验写入：{{pendingText}}。请重新读取并核对下方分类列表后再继续操作。<el-button link :disabled="!readBackTrusted" @click="clearPending">{{readBackTrusted?'已核对分类列表':'分类列表尚未重新读取'}}</el-button></p>
+  <el-alert v-if="journalError" :title="journalError" type="warning" :closable="false"/>
+  <p v-if="pendingWrite" class="pool-category-pending" role="alert">待核验写入 · {{pendingText}}。列表刷新仅供查看，分类写入已暂停。</p>
   <p v-if="readError&&!categories.length" class="pool-category-note">读取失败，当前没有可信分类列表。</p>
   <p v-else-if="readError" class="pool-category-note">读取失败，下方为上次成功读取的分类状态。</p>
-  <form class="pool-category-create" @submit.prevent="create">
-    <el-input v-model="draftName" aria-label="新分类名称" placeholder="新分类名称（1–100 字）" maxlength="100" :disabled="saving"/>
-    <el-button native-type="submit" :loading="saving" :disabled="!draftName.trim()||saving">新增分类</el-button>
-    <el-button :loading="loading" :disabled="saving" @click="emit('refresh')">刷新</el-button>
-  </form>
-  <el-table :data="categories" row-key="id" size="small" empty-text="暂无负样本分类" max-height="260">
+  <div class="pool-category-create">
+    <el-input v-model="query" aria-label="搜索分类" placeholder="搜索分类" clearable/>
+    <el-select v-model="statusFilter" aria-label="分类状态" class="category-status">
+      <el-option value="" label="全部状态"/><el-option value="enabled" label="已启用"/><el-option value="disabled" label="已停用"/>
+    </el-select>
+    <el-button :loading="loading" :disabled="saving" @click="refresh">刷新</el-button>
+    <el-button type="primary" :disabled="blocked" @click="creating=true">新增分类</el-button>
+  </div>
+  <el-dialog v-model="creating" append-to-body title="新增分类" width="440px" :close-on-click-modal="false">
+    <form @submit.prevent="create">
+      <el-input v-model="draftName" aria-label="新分类名称" placeholder="新分类名称（1–100 字）" maxlength="100" :disabled="blocked"/>
+      <el-alert v-if="writeError" :title="writeError" type="error" :closable="false"/>
+      <div class="pool-category-create">
+        <el-button @click="creating=false">取消</el-button>
+        <el-button native-type="submit" type="primary" :loading="saving" :disabled="!draftName.trim()||blocked">保存分类</el-button>
+      </div>
+    </form>
+  </el-dialog>
+  <el-table :data="visible" row-key="id" size="small" :empty-text="categories.length?'没有匹配的分类':'暂无负样本分类'" max-height="min(52vh, 520px)">
     <el-table-column label="分类" min-width="170">
       <template #default="{row}">
         <el-input v-if="editing===row.id" v-model="editName" aria-label="分类名称" maxlength="100" :disabled="saving" @keyup.enter="saveEdit(row)"/>
@@ -121,13 +168,14 @@ function saveEdit(row:PoolCategory){
     <el-table-column label="状态" width="90"><template #default="{row}"><el-tag :type="enabledOf(row)?'success':'info'" effect="plain" size="small">{{enabledOf(row)?'启用':'停用'}}</el-tag></template></el-table-column>
     <el-table-column label="操作" width="180">
       <template #default="{row}">
-        <el-button v-if="editing===row.id" link :loading="saving" @click="saveEdit(row)">保存</el-button>
-        <el-button v-else link :disabled="saving" @click="startEdit(row)">改名</el-button>
+        <el-button v-if="editing===row.id" link :loading="saving" :disabled="blocked" @click="saveEdit(row)">保存</el-button>
+        <el-button v-else link :disabled="blocked" @click="startEdit(row)">改名</el-button>
         <el-button v-if="editing===row.id" link :disabled="saving" @click="editing=''">取消</el-button>
-        <el-button link :disabled="saving" @click="patch(row,{enabled:!enabledOf(row)})">{{enabledOf(row)?'停用':'启用'}}</el-button>
+        <el-button link :disabled="blocked" @click="patch(row,{enabled:!enabledOf(row)})">{{enabledOf(row)?'停用':'启用'}}</el-button>
       </template>
     </el-table-column>
   </el-table>
+  <el-pagination v-model:current-page="page" :page-size="pageSize" :total="filtered.length" layout="total, prev, pager, next"/>
   <p class="pool-category-note">分类写入复用原负样本池事务与修订号，名称唯一性由服务端判定；分类删除涉及成员引用保护，仍在原管理入口处理。</p>
  </details>
 </template>
@@ -137,6 +185,7 @@ function saveEdit(row:PoolCategory){
 .pool-categories summary{cursor:pointer;font-size:13px;font-weight:600}
 .pool-category-create{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0}
 .pool-category-create .el-input{width:min(100%,260px)}
+.category-status{width:130px}
 .pool-category-note{margin:8px 0 0;font-size:12px;color:var(--workspace-muted,#52525b)}
 .pool-category-pending{margin:8px 0 0;font-size:12px;color:var(--el-color-warning)}
 </style>
