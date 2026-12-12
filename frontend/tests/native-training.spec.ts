@@ -763,7 +763,7 @@ test('native multi-source freeze combines ordinary and both pools compactly',asy
   }
   if(path.endsWith('/train/start'))return route.fulfill({json:{ok:true,task:{task_id:data.task_id,kind:'TRAINING',status:'QUEUED',project_id:'p'}}});
   if(path.endsWith('/page')||path.endsWith('/role-page')){
-   const ids=data?.negative_pool_only?['bg1','bg2','bg3']:['m1','m2','m3','m4'];
+   const ids=data?.negative_pool_scope==='algorithm'?['bg1','bg2']:data?.negative_pool_only?['bg1','bg2','bg3']:['m1','m2','m3','m4'];
    return route.fulfill({json:{...revision,items:ids.map(id=>({id,filename:id+'.jpg',width:300,height:180,thumbnail_url:`/api/v61/projects/p/materials/${id}/content/thumbnail`,annotation_state:data?.negative_pool_only?'confirmed_empty':'annotated',sample_role:data?.negative_pool_only?'confirmed_negative':undefined,box_count:1,selectable:true})),page:1,page_size:40,has_next:false,total:ids.length}});
   }
   if(path.endsWith('/transfer-plan'))return route.fulfill({json:{ok:true,preview:{resolved_strategy:'mapped_transfer',requested_strategy:'auto',explanation:'',mapped_class_count:0,new_class_count:1,plan_digest:'vue-fixture-plan',source:{label:'母模型',asset_id:'pt-fixture',nc:2},target:{nc:1},classes:[{target_class_id:0,target_code:'smoke',target_output_name:'smoke',source_class_id:null,source_name:null,status:'newly_initialized',decision:'unmatched'}],source_classes:[{class_id:0,name:'smoke'}]}}});
@@ -791,6 +791,7 @@ test('native multi-source freeze combines ordinary and both pools compactly',asy
  await expect(picker.locator('.frozen-sources')).toContainText('合计 9 张');
  await expect(picker.locator('.frozen-sources')).toContainText('当前算法负样本池 2 张');
  await page.setViewportSize({width:1280,height:720});
+ await expect(picker.locator('.training-pool-gallery article')).toHaveCount(2);
  await expect(picker.getByRole('img',{name:'bg1.jpg',exact:true})).toHaveJSProperty('naturalWidth',300);
  const apply=picker.getByRole('button',{name:'读取正式标签并核验选择',exact:true});
  await expect(apply).toBeInViewport({ratio:1});
