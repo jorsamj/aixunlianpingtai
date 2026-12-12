@@ -2,6 +2,7 @@ from __future__ import annotations
 from platform_core.training_management_service import TrainingManagementService
 
 import json
+import pytest
 
 from platform_core.task_runtime import TaskRepository
 
@@ -88,16 +89,19 @@ def test_training_job_missing_historical_project_does_not_break_projection(tmp_p
     assert job["asset_algorithm_name"] == "已删除算法"
 
 
-def test_training_job_index_keeps_all_active_tasks_beyond_history_limit():
+@pytest.mark.parametrize("terminal_count", [1200, 1201])
+def test_training_job_index_keeps_all_active_tasks_beyond_history_limit(terminal_count):
     import app as app_module
+    from datetime import datetime, timedelta, timezone
 
+    newest = datetime(2026, 9, 21, 12, 59, tzinfo=timezone.utc)
     jobs = [
         {
             "id": f"done-{index:02d}",
             "status": "done",
-            "created_at": f"2026-09-21T12:{59 - index:02d}:00Z",
+            "created_at": (newest - timedelta(minutes=index)).isoformat(),
         }
-        for index in range(55)
+        for index in range(terminal_count)
     ]
     jobs.append({
         "id": "old-running",
@@ -110,6 +114,7 @@ def test_training_job_index_keeps_all_active_tasks_beyond_history_limit():
 
     assert any(row["id"] == "old-running" for row in rows)
     assert len([row for row in rows if row["status"] == "done"]) == 50
+    assert [row["id"] for row in rows if row["status"] == "done"] == [f"done-{index:02d}" for index in range(50)]
     assert len(rows) == 51
 
 

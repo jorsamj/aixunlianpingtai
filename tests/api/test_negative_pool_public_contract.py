@@ -78,6 +78,43 @@ def test_category_operation_receipt_is_atomic_and_actor_project_scoped(tmp_path)
         assert client.get(base + "/categories").json()["category_revision"] == "1"
 
 
+def test_two_category_submissions_with_the_same_revision_have_one_receipt(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    repository = MaterialRepository(tmp_path)
+    app = FastAPI()
+    app.include_router(create_negative_pool_router(
+        lambda _project: repository, lambda _project: repository, lambda _project, row: row,
+        category_actor=lambda request, _project: request.headers["x-test-actor"],
+    ))
+    base = "/api/v61/projects/current/negative-pool"
+    barrier = Barrier(2)
+
+    def create(number):
+        identity = {"x-test-actor": f'["local","owner-{number}"]'}
+        packet = {"name": f"作业类别 {number}", "operation_id": f"category-{number}", "expected_revision": "0"}
+        with TestClient(app) as client:
+            barrier.wait(timeout=5)
+            response = client.post(base + "/categories", json=packet, headers=identity)
+            return number, identity, packet, response
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = sorted(executor.map(create, (1, 2)), key=lambda result: result[-1].status_code)
+    assert [response.status_code for _, _, _, response in results] == [200, 409]
+    with TestClient(app) as client:
+        winner, owner, packet, accepted = results[0]
+        loser, other, _, refused = results[1]
+        assert refused.json()["code"] == "CATEGORY_REVISION_CHANGED"
+        assert client.get(f"{base}/category-operations/category-{winner}", headers=owner).json() == accepted.json()
+        assert client.get(f"{base}/category-operations/category-{winner}", headers=other).status_code == 404
+        assert client.get(f"{base}/category-operations/category-{loser}", headers=other).status_code == 404
+        assert client.post(base + "/categories", json=packet, headers=owner).json() == accepted.json()
+        categories = client.get(base + "/categories").json()
+        assert len(categories["items"]) == 1
+        assert categories["category_revision"] == "1"
+
+
 def test_public_member_write_readback_is_identity_and_revision_bound(tmp_path):
     repository, _, pool = _fixture(tmp_path)
     category = pool.category(name="背景")
