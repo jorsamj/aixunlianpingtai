@@ -1,0 +1,705 @@
+import { expect, test } from '@playwright/test';
+import {uxSample} from './ux-sample-evidence';
+import { resolve } from 'node:path';
+
+test('model initialization follows the current training task', async ({page}) => {
+  const planDigest='a'.repeat(64), receiptDigest='b'.repeat(64), sourceSha='c'.repeat(64);
+  const plan={plan_digest:planDigest,requested_strategy:'auto',resolved_strategy:'mapped_transfer',
+    source_label:'母模型 80 类权重',source_kind:'mother_model',source_nc:80,target_nc:2,
+    mapped_class_count:1,new_class_count:1};
+  const classes=[
+    {target_class_id:0,target_code:'person',target_output_name:'人员',source_class_id:0,source_name:'person',result:'BIAS_ONLY'},
+    {target_class_id:1,target_code:'spark',target_output_name:'火花',source_class_id:null,source_name:null,result:'NEW_INITIALIZED'},
+  ];
+  const queries:string[]=[];
+  await page.route('**/app/**',route=>{
+    const path=new URL(route.request().url()).pathname.slice(5)||'index.html';
+    return route.fulfill({path:resolve('../static/vue-app',path),
+      contentType:path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'text/html'});
+  });
+  await page.route('**/api/**',route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,provider:'changlian',user:{username:'测试'}}});
+    if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'工业检测项目'}]});
+    const base='/api/v62/projects/p/tasks';
+    if(path===base)return route.fulfill({json:{ok:true,project_id:'p',items:[],next_cursor:null,filter_options:{}}});
+    const match=path.match(/^\/api\/v62\/projects\/p\/tasks\/(verified|history|invalid|prepare)(\/model-initialization)?$/);
+    if(!match)return route.fulfill({status:404,json:{detail:'未提供其他证据'}});
+    const taskId=match[1];
+    if(!match[2])return route.fulfill({json:{ok:true,project_id:'p',task:{
+      project_id:'p',task_id:taskId,algorithm_name:'光学外观检测',kind:taskId==='prepare'?'TRAINING_PREPARE':'TRAINING',
+      status:'SUCCEEDED',
+    }}});
+    expect(route.request().method()).toBe('GET');
+    queries.push(taskId);
+    const historical=taskId==='history';
+    const verified=taskId==='verified';
+    return route.fulfill({json:{ok:true,task_id:taskId,status:historical?'historical':verified?'verified':'invalid_evidence',
+      available:!historical,source:historical?'':'task_artifact',attempt:historical?0:2,
+      contract:{status:historical?'historical':'managed',source:'frozen_payload'},plan:historical?null:plan,
+      verification:{valid:verified,code:verified?'':historical?'TRANSFER_RECEIPT_MISSING':'TRANSFER_RECEIPT_ATTEMPT_MISMATCH'},
+      receipt:historical?null:{task_id:taskId,status:'verified',plan_digest:planDigest,receipt_digest:receiptDigest,
+        source_kind:'mother_model',source_sha256:sourceSha,execution_attempt:verified?2:1,actual_strategy:'mapped_transfer',class_results:classes},
+    }});
+  });
+  const entry='/app/#/projects/p/training/tasks?task=';
+  const dialog=page.getByRole('dialog',{name:'任务详情'});
+  const panel=dialog.getByRole('region',{name:'模型初始化回执',exact:true});
+  await page.goto(entry+'verified');
+  await dialog.getByRole('tab',{name:'数据与配置'}).click();
+  await expect(panel.getByText('已核验',{exact:true})).toBeVisible();
+  await expect(panel.getByText(sourceSha,{exact:true})).toBeVisible();
+  await panel.getByText('类别执行结果（2 类）',{exact:true}).click();
+  await expect(panel.getByRole('row',{name:/人员.*person.*仅迁移偏置/})).toBeVisible();
+  await expect(panel.getByRole('row',{name:/火花.*spark.*无来源类别.*新初始化/})).toBeVisible();
+  await panel.getByText('冻结的初始化计划',{exact:true}).click();
+  await expect(panel.getByText(planDigest,{exact:true})).toBeVisible();
+  await uxSample(page,'training-initialization-verified');
+  await panel.getByRole('button',{name:'刷新回执'}).click();
+  await expect.poll(()=>queries.filter(id=>id==='verified').length).toBe(2);
+
+  await page.goto(entry+'invalid');
+  await dialog.getByRole('tab',{name:'数据与配置'}).click();
+  await expect(panel.getByText('证据缺失或未通过核验',{exact:true})).toBeVisible();
+  await expect(panel.getByText('TRANSFER_RECEIPT_ATTEMPT_MISMATCH',{exact:false})).toBeVisible();
+  await expect(panel.getByText(sourceSha,{exact:true})).toHaveCount(0);
+  await expect(panel.getByRole('table')).toHaveCount(0);
+  await uxSample(page,'training-initialization-unverified');
+
+  await page.goto(entry+'history');
+  await dialog.getByRole('tab',{name:'数据与配置'}).click();
+  await expect(panel.getByText('历史任务不适用',{exact:true})).toBeVisible();
+  await expect(panel.getByText('冻结的初始化计划',{exact:true})).toHaveCount(0);
+  await page.goto(entry+'prepare');
+  await expect(dialog.getByRole('heading',{name:'光学外观检测',exact:true})).toBeVisible();
+  await expect(panel).toHaveCount(0);
+  expect(queries).not.toContain('prepare');
+});
+
+
+test('native training tasks preserve cursor, detail identity and cancellation truth', async ({page}) => {
+  const requests: string[] = [];
+  const parent = {project_id:'p',task_id:'t',kind:'TRAINING',status:'CANCEL_REQUESTED',phase:'cancelling',
+    progress_percent:100,worker_id:'worker-1',resource_key:'training:auto',error:'等待进程退出',related_task_id:'trainprep_t'};
+  const child = {project_id:'p',task_id:'trainprep_t',kind:'TRAINING_PREPARE',status:'SUCCEEDED',related_task_id:'t'};
+  await page.route('**/app/**', route => {
+    const path = new URL(route.request().url()).pathname.slice(5) || 'index.html';
+    return route.fulfill({path:resolve('../static/vue-app',path),
+      contentType:path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'text/html'});
+  });
+  await page.route('**/api/**', route => {
+    const url = new URL(route.request().url());
+    const path = url.pathname;
+    requests.push(path);
+    expect(route.request().method()).toBe('GET');
+    if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'测试'}}});
+    if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+    if(path==='/api/v62/projects/p/tasks'){
+      expect(url.searchParams.get('reader_view')).toBe('true');
+      expect(url.searchParams.get('limit')).toBe('20');
+      expect(url.searchParams.get('query')).toBe('train');
+      const next = url.searchParams.get('cursor')==='next';
+      return route.fulfill({json:{ok:true,project_id:'p',items:[next?child:parent],
+        next_cursor:next?null:'next',filter_options:{status:['QUEUED','CANCEL_REQUESTED'],kind:['TRAINING','TRAINING_PREPARE']}}});
+    }
+    if(path.endsWith('/jobs/t/log'))return route.fulfill({contentType:'text/plain',body:'checkpoint log'});
+    const task = path.endsWith('/trainprep_t') ? child : path.endsWith('/foreign') ? {...parent,task_id:'foreign',project_id:'q'} : parent;
+    return route.fulfill({json:{ok:true,project_id:'p',task}});
+  });
+
+  await page.goto('/app/#/projects/p/training/tasks?query=train');
+  await expect(page.getByRole('cell',{name:'已请求取消',exact:true})).toBeVisible();
+  await expect(page.getByText('100% · cancelling')).toBeVisible();
+  await page.getByRole('button',{name:'下一页'}).click();
+  await expect(page.getByRole('cell',{name:'trainprep_t',exact:true})).toBeVisible();
+  await expect(page).toHaveURL(/cursor=next/);
+  await page.getByRole('button',{name:'详情',exact:true}).click();
+  const drawer = page.getByRole('dialog',{name:'任务详情'});
+  await drawer.getByRole('button',{name:'t',exact:true}).click();
+  await expect(drawer).toContainText('worker-1');
+  await expect(drawer).toContainText('training:auto');
+  await expect(drawer).toContainText('等待进程退出');
+  await drawer.getByRole('tab',{name:'日志与诊断'}).click();
+  await expect(drawer.getByRole('region',{name:'训练日志'})).toContainText('checkpoint log');
+  await expect(drawer.getByRole('link',{name:'前往停止任务'})).toHaveCount(0);
+  await expect(drawer.getByRole('link',{name:'完整任务操作与恢复'})).toHaveAttribute('href', /action=task-detail.*query=train.*cursor=next.*task_id=t/);
+  await page.reload();
+  await expect(drawer).toContainText('已请求取消 (CANCEL_REQUESTED)');
+  await page.goto('/app/#/projects/p/training/tasks?query=train&task=foreign');
+  await expect(drawer).toContainText('任务详情身份不一致');
+  expect(requests).not.toContain('/api/projects/p/jobs/foreign/log');
+});
+
+
+test('native training stop requires confirmation and never reports CANCEL_REQUESTED as cancelled', async ({page}) => {
+  const task = {project_id:'p',task_id:'t',kind:'TRAINING',status:'RUNNING',phase:'training',progress_percent:40};
+  let stops = 0;
+  await page.route('**/app/**', route => {
+    const path = new URL(route.request().url()).pathname.slice(5) || 'index.html';
+    return route.fulfill({path:resolve('../static/vue-app',path),
+      contentType:path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'text/html'});
+  });
+  await page.route('**/api/**', route => {
+    const url = new URL(route.request().url()), path = url.pathname, method = route.request().method();
+    if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'测试'}}});
+    if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+    if(path==='/api/v62/projects/p/tasks'&&method==='GET')
+      return route.fulfill({json:{ok:true,project_id:'p',items:[task],next_cursor:null,
+        filter_options:{status:['RUNNING','CANCEL_REQUESTED'],kind:['TRAINING']}}});
+    if(path==='/api/v62/projects/p/tasks/t/cancel'&&method==='POST'){
+      stops += 1;
+      return route.fulfill({status:202,json:{...task,status:'CANCEL_REQUESTED',phase:'cancelling'}});
+    }
+    if(path==='/api/v62/projects/p/training-tasks/t/recovery')
+      return route.fulfill({json:{ok:true,recovery:{task_id:'t',project_id:'p',task_status:'RUNNING',
+        available:false,recoverable:false,checkpoint_available:false,recovery_action:null}}});
+    if(path==='/api/v62/projects/p/tasks/t'&&method==='GET')
+      return route.fulfill({json:{ok:true,project_id:'p',task}});
+    if(path.endsWith('/jobs/t/log'))return route.fulfill({contentType:'text/plain',body:''});
+    return route.fulfill({status:404,json:{detail:'unhandled'}});
+  });
+  await page.goto('/app/#/projects/p/training/tasks?task=t');
+  const drawer = page.getByRole('dialog',{name:'任务详情'});
+  await expect(drawer.getByRole('button',{name:'停止任务',exact:true})).toBeVisible();
+  expect(stops).toBe(0);
+  page.on('dialog', dialog => dialog.accept());
+  await drawer.getByRole('button',{name:'停止任务',exact:true}).click();
+  await expect(drawer).toContainText('停止请求已记录', {timeout:10000});
+  expect(stops).toBe(1);
+  await expect(drawer).toContainText('已请求取消 (CANCEL_REQUESTED)');
+  await expect(drawer).not.toContainText('已取消 (CANCELLED)');
+});
+
+test('native training recovery posts only a server-authorized checkpoint revalidation', async ({page}) => {
+  const task = {project_id:'p',task_id:'t',kind:'TRAINING',status:'FAILED',phase:'final_validation',
+    error:'final validation failed'};
+  let posts = 0, payload = null;
+  await page.route('**/app/**', route => {
+    const path = new URL(route.request().url()).pathname.slice(5) || 'index.html';
+    return route.fulfill({path:resolve('../static/vue-app',path),
+      contentType:path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'text/html'});
+  });
+  await page.route('**/api/**', route => {
+    const url = new URL(route.request().url()), path = url.pathname, method = route.request().method();
+    if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'测试'}}});
+    if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+    if(path==='/api/v62/projects/p/tasks'&&method==='GET')
+      return route.fulfill({json:{ok:true,project_id:'p',items:[task],next_cursor:null,
+        filter_options:{status:['FAILED'],kind:['TRAINING']}}});
+    if(path==='/api/v62/projects/p/training-tasks/t/recovery'&&method==='GET')
+      return route.fulfill({json:{ok:true,recovery:{task_id:'t',project_id:'p',task_status:'FAILED',
+        available:true,recoverable:true,checkpoint_available:true,
+        recovery_action:'revalidate_checkpoint',failure_stage:'final_validation'}}});
+    if(path==='/api/v62/projects/p/training-tasks/t/recovery'&&method==='POST'){
+      posts += 1; payload = route.request().postDataJSON();
+      return route.fulfill({status:202,json:{ok:true,task_id:'t',status:'FAILED',
+        stage:'recovery_queued',attempt:2,recovery_requested:true,recovery_action:'revalidate_checkpoint'}});
+    }
+    if(path==='/api/v62/projects/p/tasks/t'&&method==='GET')
+      return route.fulfill({json:{ok:true,project_id:'p',task}});
+    if(path.endsWith('/jobs/t/log'))return route.fulfill({contentType:'text/plain',body:''});
+    return route.fulfill({status:404,json:{detail:'unhandled'}});
+  });
+  await page.goto('/app/#/projects/p/training/tasks?task=t');
+  const drawer = page.getByRole('dialog',{name:'任务详情'});
+  await expect(drawer).toContainText('FAILED');
+  const failure = drawer.getByRole('region',{name:'当前任务状态'}).getByText('final validation failed');
+  await expect(failure).toBeInViewport();
+  await uxSample(page,'training-task-failed');
+  const recover = drawer.getByRole('button',{name:'恢复结果校验',exact:true});
+  await expect(recover).toBeVisible({timeout:10000});
+  expect(posts).toBe(0);
+  page.on('dialog', dialog => dialog.accept());
+  await recover.click();
+  await expect(drawer).toContainText('恢复请求已受理', {timeout:10000});
+  expect(posts).toBe(1);
+  expect(payload).toEqual({action:'revalidate_checkpoint'});
+  await page.reload();
+  await expect(drawer).toContainText('恢复结果仍待核验。');
+  await expect(recover).toBeDisabled();
+  expect(posts).toBe(1);
+  await expect(drawer).toContainText('FAILED');
+});
+
+async function serveApp(page) {
+  await page.route('**/app/**', route => {
+    const path = new URL(route.request().url()).pathname.slice(5) || 'index.html';
+    return route.fulfill({path:resolve('../static/vue-app',path),
+      contentType:path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'text/html'});
+  });
+}
+
+test('late recovery truth from the previous task never updates the current task', async ({page}) => {
+  const a = {project_id:'p',task_id:'a',kind:'TRAINING',status:'FAILED',phase:'final_validation'};
+  const b = {project_id:'p',task_id:'b',kind:'TRAINING',status:'RUNNING',phase:'training',progress_percent:12};
+  await serveApp(page);
+  await page.route('**/api/**', async route => {
+    const url = new URL(route.request().url()), path = url.pathname;
+    if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'测试'}}});
+    if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+    if(path==='/api/v62/projects/p/tasks')return route.fulfill({json:{ok:true,project_id:'p',items:[a,b],
+      next_cursor:null,filter_options:{status:['FAILED','RUNNING'],kind:['TRAINING']}}});
+    if(path.endsWith('/jobs/a/log')||path.endsWith('/jobs/b/log'))
+      return route.fulfill({contentType:'text/plain',body:''});
+    if(path==='/api/v62/projects/p/training-tasks/a/recovery'){
+      await new Promise(resolve => setTimeout(resolve, 1500));
+      try {
+        return await route.fulfill({json:{ok:true,recovery:{task_id:'a',project_id:'p',task_status:'FAILED',
+          available:true,recoverable:true,checkpoint_available:true,
+          recovery_action:'revalidate_checkpoint'}}});
+      } catch { return; }
+    }
+    if(path==='/api/v62/projects/p/training-tasks/b/recovery')
+      return route.fulfill({json:{ok:true,recovery:{task_id:'b',project_id:'p',task_status:'RUNNING',
+        available:false,recoverable:false,checkpoint_available:false,recovery_action:null}}});
+    if(path==='/api/v62/projects/p/tasks/a')return route.fulfill({json:{ok:true,project_id:'p',task:a}});
+    if(path==='/api/v62/projects/p/tasks/b')return route.fulfill({json:{ok:true,project_id:'p',task:b}});
+    return route.fulfill({status:404,json:{detail:'unhandled'}});
+  });
+
+  const slow = page.waitForRequest(request =>
+    new URL(request.url()).pathname.endsWith('/training-tasks/a/recovery'));
+  await page.goto('/app/#/projects/p/training/tasks?task=a');
+  const drawer = page.getByRole('dialog',{name:'任务详情'});
+  await slow;
+  await page.goto('/app/#/projects/p/training/tasks?task=b');
+  await expect(drawer).toContainText('RUNNING');
+  await page.waitForTimeout(2500);
+  await expect(drawer).toContainText('RUNNING');
+  await expect(drawer).not.toContainText('服务端确认可恢复');
+  await expect(drawer.getByRole('button',{name:'恢复结果校验',exact:true})).toHaveCount(0);
+});
+
+test('pause accepts only the original task action receipt and preserves ambiguous writes', async ({page}) => {
+  await serveApp(page);
+  const time='2026-12-11T09:00:00Z';
+  const responses=[
+    {status:200,json:{ok:true,id:'valid',status:'paused',paused_at:time}},
+    {status:202,json:{id:'accepted',status:'paused',paused_at:time}},
+    {status:409,json:{detail:'任务已经变化'}},
+    {status:200,json:{ok:false,id:'false',status:'paused',paused_at:time}},
+    {status:200,json:{ok:true,id:'missing',status:'paused'}},
+    {status:200,json:{id:'other',status:'paused',paused_at:time}},
+    {status:503,json:{detail:'结果未知'}},
+  ];
+  const ids=['valid','accepted','rejected','false','missing','mismatch','unavailable','offline'];
+  const rows=ids.map(task_id=>({task_id,project_id:'p',kind:'TRAINING',status:'RUNNING'}));
+  const writes:string[]=[];
+  await page.route('**/api/**', route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'测试'}}});
+    if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+    if(path==='/api/v62/projects/p/tasks')return route.fulfill({json:{ok:true,project_id:'p',items:rows,next_cursor:null,filter_options:{}}});
+    const matched=path.match(/\/tasks\/([^/]+)$/);
+    if(matched)return route.fulfill({json:{ok:true,project_id:'p',task:rows.find(row=>row.task_id===matched[1])}});
+    if(path.endsWith('/pause')){
+      const id=path.split('/').at(-2)!;
+      writes.push(id);
+      const response=responses[ids.indexOf(id)];
+      return response?route.fulfill(response):route.abort('connectionreset');
+    }
+    return route.fulfill({status:404,json:{detail:'unhandled'}});
+  });
+  const routeTo=(id:string)=>'/app/#/projects/p/training/tasks?task='+id;
+  for(const id of ids){
+    await page.goto(routeTo(id));
+    const drawer=page.getByRole('dialog',{name:'任务详情'});
+    const pause=drawer.getByRole('button',{name:'暂停训练',exact:true});
+    await expect(pause).toBeEnabled();
+    await pause.click();
+    if(id==='valid'||id==='accepted')await expect(drawer).toContainText('暂停请求已受理');
+    else if(id==='rejected')await expect(drawer).toContainText('暂停请求未受理');
+    else{
+      await expect(drawer).toContainText('暂停结果待核验');
+      await page.reload();
+      await expect(pause).toBeDisabled();
+      const verify=drawer.getByRole('button',{name:'查询原任务状态'});
+      await expect(verify).toBeVisible();
+      if(id==='offline'){
+        rows.find(row=>row.task_id===id)!.status='PAUSED';
+        await verify.click();
+        await expect(drawer).toContainText('当前状态无法关联本次写入');
+        await expect(drawer.getByRole('button',{name:'继续训练',exact:true})).toBeDisabled();
+      }
+    }
+  }
+  expect(writes).toEqual(ids);
+});
+
+test('an unconfirmed stop keeps the same task identity and reconciles without a second POST', async ({page}) => {
+  const task = {project_id:'p',task_id:'stop-lost',kind:'TRAINING',status:'RUNNING',phase:'training',progress_percent:30};
+  let stops = 0, gets = 0, stopSent = false;
+  await serveApp(page);
+  await page.route('**/api/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'测试'}}});
+    if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+    if(path==='/api/v62/projects/p/tasks')return route.fulfill({json:{ok:true,project_id:'p',items:[task],
+      next_cursor:null,filter_options:{status:['RUNNING'],kind:['TRAINING']}}});
+    if(path==='/api/v62/projects/p/tasks/stop-lost/cancel'){
+      stops += 1; stopSent = true;
+      return route.fulfill({status:503,json:{detail:'gateway lost the cancel receipt'}});
+    }
+    if(path==='/api/v62/projects/p/tasks/stop-lost'){
+      gets += 1;
+      const status = !stopSent ? 'RUNNING' : gets >= 3 ? 'CANCELLED' : 'CANCEL_REQUESTED';
+      return route.fulfill({json:{ok:true,project_id:'p',task:{...task,status,
+        phase:status==='CANCELLED'?'cancelled':status==='CANCEL_REQUESTED'?'cancelling':'training'}}});
+    }
+    if(path==='/api/v62/projects/p/training-tasks/stop-lost/recovery')
+      return route.fulfill({json:{ok:true,recovery:{task_id:'stop-lost',project_id:'p',task_status:'RUNNING',
+        available:false,recoverable:false,checkpoint_available:false,recovery_action:null}}});
+    if(path.endsWith('/jobs/stop-lost/log'))return route.fulfill({contentType:'text/plain',body:''});
+    return route.fulfill({status:404,json:{detail:'unhandled'}});
+  });
+  await page.goto('/app/#/projects/p/training/tasks?task=stop-lost');
+  const drawer = page.getByRole('dialog',{name:'任务详情'});
+  await expect(drawer.getByRole('button',{name:'停止任务',exact:true})).toBeVisible();
+  page.on('dialog', dialog => dialog.accept());
+  await drawer.getByRole('button',{name:'停止任务',exact:true}).click();
+  await expect(drawer).toContainText('停止状态待核验', {timeout:10000});
+  await uxSample(page,'training-task-stop-unknown');
+  await expect(drawer).not.toContainText('已取消 (CANCELLED)');
+  const pending = drawer.getByRole('button',{name:'停止待核验',exact:true});
+  await expect(pending).toBeDisabled();
+  await pending.click({force:true});
+  expect(stops).toBe(1);
+  await expect(drawer).toContainText('已取消 (CANCELLED)', {timeout:20000});
+  expect(stops).toBe(1);
+});
+
+for (const receiptStatus of [503, 200]) {
+test(`an unconfirmed recovery POST (${receiptStatus}) is not retried and is reconciled against the original task`, async ({page}) => {
+  const failed = {project_id:'p',task_id:'recover-lost',kind:'TRAINING',status:'FAILED',phase:'final_validation'};
+  let posts = 0, allow = true, current = {...failed};
+  await serveApp(page);
+  await page.route('**/api/**', route => {
+    const method = route.request().method(), path = new URL(route.request().url()).pathname;
+    if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'测试'}}});
+    if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+    if(path==='/api/v62/projects/p/tasks')return route.fulfill({json:{ok:true,project_id:'p',items:[current],
+      next_cursor:null,filter_options:{status:['FAILED','QUEUED'],kind:['TRAINING']}}});
+    if(path==='/api/v62/projects/p/training-tasks/recover-lost/recovery'&&method==='POST'){
+      posts += 1;
+      return route.fulfill({status:receiptStatus,json:receiptStatus===503
+        ? {detail:'recovery receipt unavailable'}
+        : {ok:true,task_id:'recover-lost',status:'FAILED',recovery_requested:false,
+          recovery_action:'revalidate_checkpoint'}});
+    }
+    if(path==='/api/v62/projects/p/training-tasks/recover-lost/recovery')
+      return route.fulfill({json:{ok:true,recovery:{task_id:'recover-lost',project_id:'p',
+        task_status:current.status,available:allow,recoverable:allow,checkpoint_available:allow,
+        recovery_action:allow?'revalidate_checkpoint':null}}});
+    if(path==='/api/v62/projects/p/tasks/recover-lost')
+      return route.fulfill({json:{ok:true,project_id:'p',task:current}});
+    if(path.endsWith('/jobs/recover-lost/log'))return route.fulfill({contentType:'text/plain',body:''});
+    return route.fulfill({status:404,json:{detail:'unhandled'}});
+  });
+  await page.goto('/app/#/projects/p/training/tasks?task=recover-lost');
+  const drawer = page.getByRole('dialog',{name:'任务详情'});
+  const recover = drawer.getByRole('button',{name:'恢复结果校验',exact:true});
+  await expect(recover).toBeVisible();
+  page.on('dialog', dialog => dialog.accept());
+  await recover.click();
+  await expect(drawer).toContainText('恢复请求结果待核验', {timeout:10000});
+  expect(posts).toBe(1);
+  await expect(recover).toHaveCount(0);
+  await expect(drawer.getByRole('button',{name:'核验恢复状态',exact:true})).toBeVisible();
+
+  allow = false;
+  current = {...failed,status:'QUEUED',phase:'queued'};
+  await drawer.getByRole('button',{name:'核验恢复状态',exact:true}).click();
+  await expect(drawer).toContainText('QUEUED', {timeout:10000});
+  await expect(drawer.getByRole('button',{name:'恢复结果校验',exact:true})).toHaveCount(0);
+  expect(posts).toBe(1);
+});
+}
+
+
+test('training task overview presents authoritative state at common viewports', async ({page}) => {
+  let task: Record<string, unknown>;
+  let revision=0;
+  await serveApp(page);
+  await page.route('**/api/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if(path==='/api/auth/session') return route.fulfill({json:{authenticated:true,user:{username:'测试'}}});
+    if(path==='/api/projects') return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+    if(path==='/api/v62/projects/p/tasks') return route.fulfill({json:{ok:true,project_id:'p',items:[task],next_cursor:null,filter_options:{status:[task.status],kind:['TRAINING']}}});
+    if(path==='/api/v62/projects/p/tasks/t') return route.fulfill({json:{ok:true,project_id:'p',task}});
+    if(path.endsWith('/recovery')) return route.fulfill({json:{ok:true,recovery:{task_id:'t',project_id:'p',task_status:task.status,available:false,recoverable:false}}});
+    if(path.endsWith('/jobs/t/log')) return route.fulfill({contentType:'text/plain',body:''});
+    return route.fulfill({status:404,json:{detail:'unhandled'}});
+  });
+  const scenarios = [
+    {status:'QUEUED',resource_wait_reason:'等待调度资源'},
+    {status:'WAITING_RESOURCE',resource_wait_reason:'等待空闲设备'},
+    {status:'RUNNING',phase:'training',progress_percent:40,current_epoch:4,total_epochs:10,worker_id:'隔离节点 A',resource_key:'GPU 0',training_display_progress:{phase:'training',eta_seconds:420}},
+    {status:'SUCCEEDED',algorithm_id:'a',version_id:'v1'},
+  ];
+  for(const viewport of [{width:1280,height:720},{width:1440,height:900},{width:1920,height:1080}]) {
+    await page.setViewportSize(viewport);
+    for(const scenario of scenarios) {
+      task = {project_id:'p',task_id:'t',algorithm_name:'园区巡检检测',kind:'TRAINING',...scenario};
+      await page.goto('/app/?fixture='+ ++revision +'#/projects/p/training/tasks?task=t');
+      const drawer = page.getByRole('dialog',{name:'任务详情'});
+      const overview = drawer.getByRole('region',{name:'当前任务状态'});
+      await expect(overview).toBeVisible();
+      if(scenario.resource_wait_reason) await expect(overview).toContainText(scenario.resource_wait_reason);
+      if(scenario.status==='RUNNING') {
+        await expect(overview).toContainText('Epoch');
+        await expect(overview).toContainText('40%');
+        await expect(overview).toContainText('预计剩余');
+      }
+      if(scenario.status==='SUCCEEDED') {
+        await expect(overview.getByRole('link',{name:'查看版本'})).toBeVisible();
+        await expect(overview.getByRole('button',{name:'训练报告'})).toBeVisible();
+      }
+      await drawer.getByRole('tab',{name:'日志与诊断'}).click();
+      await expect(drawer.locator('summary').filter({hasText:'技术诊断'})).toBeVisible();
+      if(viewport.width===1280) await uxSample(page,`training-task-${scenario.status.toLowerCase()}`);
+    }
+  }
+});
+
+test('training detail and report are independent overlays with scoped history', async ({page},info) => {
+  await serveApp(page);
+  const row={task_id:'t',project_id:'p',kind:'TRAINING',status:'RUNNING',algorithm_name:'园区巡检检测',worker_id:'隔离节点 A'};
+  const list='/app/#/projects/p/training/tasks?query=t';
+  await page.route('**/api/**',route=>{
+    const {pathname,searchParams}=new URL(route.request().url());
+    if(pathname==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'测试'}}});
+    if(pathname==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离工业项目'}]});
+    if(pathname==='/api/v62/projects/p/tasks')return route.fulfill({json:{ok:true,project_id:'p',items:[row],next_cursor:null,filter_options:{}}});
+    if(pathname==='/api/v62/projects/p/tasks/t')return route.fulfill({json:{ok:true,project_id:'p',task:row}});
+    if(pathname==='/api/projects/p/jobs/t'){
+      expect(searchParams.get('include_history')).toBe('true');
+      return route.fulfill({json:{id:'t',project_id:'p',runtime_metrics:{epochs:[{epoch:1,map50:0.42}],latest:{gpu_utilization:28}}}});
+    }
+    if(pathname.endsWith('/jobs/t/log'))return route.fulfill({contentType:'text/plain',body:'epoch 1 · metrics saved'});
+    if(pathname.endsWith('/jobs/t/report'))return route.fulfill({json:{ok:true,project_id:'p',job_id:'t',state:'AVAILABLE',source:'隔离报告',history:[{epoch:1,map50:0.42}]}});
+    return route.fulfill({status:404,json:{detail:'未配置证据'}});
+  });
+  for(const [width,height] of [[1440,900],[390,844]]){
+    await page.setViewportSize({width,height});
+    await page.goto(list);
+    const screenshot=(name:string)=>page.screenshot({path:info.outputPath('vue-'+name+'-'+width+'x'+height+'.png'),animations:'disabled'});
+    const detail=page.getByRole('dialog',{name:'任务详情',exact:true});
+    const report=page.getByRole('dialog',{name:'训练报告',exact:true});
+    await expect(page.getByRole('cell',{name:'园区巡检检测',exact:true})).toBeVisible();
+    await screenshot('task-list');
+    await page.getByRole('button',{name:'详情',exact:true}).click();
+    await expect(detail.locator('.training-workflow-dialog.el-dialog')).toBeVisible();
+    await expect(detail.getByRole('img',{name:'Val 指标（原记录数值）'})).toBeVisible();
+    await expect(detail.getByText('已读取曲线最高 Val mAP50')).toContainText('42.0%');
+    await expect(detail.locator('.task-identity code')).toHaveText('t');
+    await screenshot('curves');
+    await detail.getByRole('tab',{name:'训练资源'}).click();
+    await expect(detail.getByRole('tabpanel')).toContainText('28');
+    await screenshot('resources');
+    await detail.getByRole('tab',{name:'日志与诊断'}).click();
+    await expect(detail.getByRole('region',{name:'训练日志'})).toContainText('epoch 1 · metrics saved');
+    await screenshot('diagnostics');
+    const detailURL=page.url();
+    await detail.getByRole('button',{name:'训练报告'}).click();
+    await expect(report.getByText(/隔离报告/)).toBeVisible();
+    await expect(page).toHaveURL(detailURL+'&report=t');
+    await screenshot('report');
+    await report.getByRole('link',{name:'返回来源'}).click();
+    await expect(report).toBeHidden();
+    await expect(detail.getByRole('tab',{name:'日志与诊断'})).toHaveAttribute('aria-selected','true');
+    await page.keyboard.press('Escape');
+    await expect(detail).toBeHidden();
+    await expect(page).toHaveURL(/training\/tasks\?query=t$/);
+    await page.getByRole('button',{name:'更多任务操作：t'}).click();
+    await page.getByRole('menuitem',{name:'训练报告'}).click();
+    await expect(report).toBeVisible();
+    await expect(page).toHaveURL(/training\/tasks\?query=t&report=t$/);
+    await report.getByRole('link',{name:'查看模型初始化回执'}).click();
+    await expect(report).toBeHidden();
+    await expect(detail.getByRole('tab',{name:'数据与配置'})).toHaveAttribute('aria-selected','true');
+  }
+});
+
+test('training list distinguishes initial loading, empty, and failed refresh',async({page},info)=>{
+  await serveApp(page);
+  let release=()=>{}, fail=false;
+  const first=new Promise<void>(resolve=>release=resolve);
+  await page.route('**/api/**',async route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'测试'}}});
+    if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+    if(path==='/api/v62/projects/p/tasks'){
+      await first;
+      if(fail)return route.fulfill({status:503,json:{detail:'读取任务失败'}});
+      return route.fulfill({json:{ok:true,project_id:'p',items:[],next_cursor:null,filter_options:{}}});
+    }
+    return route.fulfill({status:404,json:{detail:'unhandled'}});
+  });
+  await page.setViewportSize({width:1440,height:900});
+  await page.goto('/app/#/projects/p/training/tasks');
+  await expect(page.getByRole('status').filter({hasText:'正在读取训练任务'})).toBeVisible();
+  await expect(page.getByText('本页 0 条')).toHaveCount(0);
+  release();
+  await expect(page.getByText('暂无任务',{exact:true})).toBeVisible();
+  await expect(page.getByText('正在读取训练任务')).toHaveCount(0);
+  await page.screenshot({path:info.outputPath('vue-empty-1440x900.png'),animations:'disabled'});
+  fail=true;
+  await page.getByRole('button',{name:'刷新任务'}).click();
+  await expect(page.getByRole('alert').filter({hasText:'读取任务失败'})).toBeVisible();
+  await expect(page.getByText('暂无任务',{exact:true})).toBeVisible();
+  await expect(page.getByText('更新失败，以下为上次成功读取的结果。')).toBeVisible();
+  fail=false;
+  await page.getByRole('button',{name:'刷新任务'}).click();
+  await expect(page.getByRole('alert').filter({hasText:'读取任务失败'})).toHaveCount(0);
+  await expect(page.getByText('暂无任务',{exact:true})).toBeVisible();
+});
+
+test('training job groups and facets cover the project beyond the first page',async({page},info)=>{
+  await serveApp(page);
+  const job=(id:string,status:string,algorithm:string,priority:number)=>({id,task_id:id,project_id:'p',kind:'TRAINING',
+    task_status:status,status,asset_algorithm_id:algorithm,asset_algorithm_name:algorithm==='a'?'焊缝巡检':'管线巡检',
+    task_name:'样本 '+id,queue_priority:priority,priority_scheme:'lower_number_first'});
+  const jobs=[
+    job('running','RUNNING','a',20),job('paused','PAUSED','a',20),
+    ...Array.from({length:21},(_,i)=>job('queue-'+i,'QUEUED','a',50)),job('waiting','WAITING_RESOURCE','b',77),
+    job('finished','SUCCEEDED','b',50),job('failed','FAILED','b',77),job('stopped','CANCELLED','a',50),
+  ];
+  await page.route('**/api/**',route=>{
+    const url=new URL(route.request().url());
+    if(url.pathname==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'测试'}}});
+    if(url.pathname==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+    if(url.pathname==='/api/projects/p/jobs'){
+      expect(url.searchParams.get('summary_only')).toBe('true');
+      return route.fulfill({json:jobs});
+    }
+    if(url.pathname==='/api/v62/projects/p/tasks'){
+      expect(url.searchParams.get('wall_view')).toBe('true');
+      const group=url.searchParams.get('group')||'all', algorithm=url.searchParams.get('algorithm');
+      const priority=url.searchParams.get('priority'), query=url.searchParams.get('query');
+      const groups:Record<string,string[]>={running:['RUNNING','PAUSED'],queued:['QUEUED','WAITING_RESOURCE'],
+        completed:['SUCCEEDED'],failed:['FAILED'],stopped:['CANCELLED']};
+      const matched=jobs.filter(row=>(group==='all'||groups[group].includes(row.status))&&
+        (!algorithm||row.asset_algorithm_id===algorithm)&&(!priority||String(row.queue_priority)===priority)&&
+        (!query||row.task_name.includes(query))).sort((left,right)=>left.status==='WAITING_RESOURCE'?-1:right.status==='WAITING_RESOURCE'?1:0);
+      const offset=Number(url.searchParams.get('cursor')||0);
+      return route.fulfill({json:{ok:true,project_id:'p',items:matched.slice(offset,offset+20),total:matched.length,
+        counts:{all:27,running:2,queued:22,completed:1,failed:1,stopped:1},
+        algorithms:{a:'焊缝巡检',b:'管线巡检'},priorities:[20,50,77],
+        next_cursor:offset+20<matched.length?'20':null,previous_cursor:null,filter_options:{}}});
+    }
+    return route.fulfill({status:404,json:{detail:'unhandled'}});
+  });
+  await page.setViewportSize({width:1440,height:900});
+  await page.goto('/app/#/projects/p/training/tasks');
+  const groups=page.getByRole('navigation',{name:'训练任务状态分组'});
+  for(const label of ['全部 27','进行中 2','排队中 22','已完成 1','失败 1','已停止 1'])
+    await expect(groups.getByRole('button',{name:label,exact:true})).toBeVisible();
+  for(const [group,id] of [['进行中','paused'],['已完成','finished'],['失败','failed'],['已停止','stopped'],['排队中','waiting']]){
+    await groups.getByRole('button',{name:new RegExp('^'+group)}).click();
+    await expect(groups.getByRole('button',{name:new RegExp('^'+group)})).toHaveAttribute('aria-pressed','true');
+    await expect(page.getByRole('cell',{name:id,exact:true})).toBeVisible();
+    await page.screenshot({path:info.outputPath('vue-group-'+id+'-1440x900.png'),animations:'disabled'});
+  }
+  await page.getByRole('button',{name:'下一页',exact:true}).click();
+  await expect(page).toHaveURL(/cursor=20/);
+  await expect(page.getByText('本页 2 条')).toBeVisible();
+  await page.getByRole('combobox',{name:'所属算法'}).click();
+  await page.getByRole('option',{name:'管线巡检',exact:true}).click();
+  await page.getByRole('combobox',{name:'优先级'}).press('ArrowDown');
+  await page.getByRole('option',{name:'77',exact:true}).click();
+  await page.getByRole('textbox',{name:/搜索任务 ID/}).fill('样本 waiting');
+  await page.getByRole('button',{name:'查询',exact:true}).click();
+  await expect(page).toHaveURL(/group=queued.*algorithm=b.*priority=77/);
+  await expect(page.getByText('本页 1 条')).toBeVisible();
+  await expect(page.getByRole('cell',{name:'waiting',exact:true})).toBeVisible();
+  await page.screenshot({path:info.outputPath('vue-combined-1440x900.png'),animations:'disabled'});
+  await page.setViewportSize({width:390,height:844});
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await page.screenshot({path:info.outputPath('vue-combined-390x844.png'),animations:'disabled'});
+  await page.getByRole('button',{name:'重置'}).click();
+  await expect(page).toHaveURL(/training\/tasks$/);
+  await expect(groups.getByRole('button',{name:'全部 27'})).toHaveAttribute('aria-pressed','true');
+});
+
+test('training lifecycle bulk actions journal partial, failed and unknown receipts across refresh', async({page},info)=>{
+  await serveApp(page);
+  const states:Record<string,string>={one:'RUNNING',two:'RUNNING',done:'SUCCEEDED'};
+  const rows=()=>Object.entries(states).map(([id,status])=>({id,task_id:id,project_id:'p',kind:'TRAINING',status}));
+  const writes:string[]=[];
+  let allowStop=false, failAllResumes=false;
+  await page.route('**/api/**',route=>{
+    const path=new URL(route.request().url()).pathname;
+    const method=route.request().method();
+    if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'测试'}}});
+    if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+    if(path==='/api/projects/p/jobs')return route.fulfill({json:rows()});
+    if(path==='/api/v62/projects/p/tasks'){
+      const second=new URL(route.request().url()).searchParams.get('cursor')==='next';
+      return route.fulfill({json:{ok:true,project_id:'p',items:rows().filter(row=>second?row.id==='two':row.id!=='two'),
+        next_cursor:second?null:'next',filter_options:{}}});
+    }
+    const id=path.split('/').at(-1)!;
+    if(method==='GET'&&states[id])return route.fulfill({json:{ok:true,project_id:'p',task:rows().find(row=>row.id===id)}});
+    if(method==='POST'){
+      const taskId=path.split('/').at(-2)!;
+      writes.push(taskId+':'+id);
+      if(id==='pause'&&taskId==='two')return route.fulfill({status:409,json:{detail:'任务已经变化'}});
+      if(id==='resume'&&failAllResumes)return route.fulfill({status:409,json:{detail:'暂不允许继续'}});
+      if(id==='cancel'&&!allowStop)return route.fulfill({status:503,json:{detail:'停止结果未知'}});
+      states[taskId]=id==='pause'?'PAUSED':id==='resume'?'RUNNING':'CANCELLED';
+      const time='2026-12-11T09:00:00Z';
+      if(id==='pause'||id==='resume')return route.fulfill({json:{id:taskId,
+        ...(id==='pause'?{status:'paused',paused_at:time}:{status:'running',resumed_at:time})}});
+      return route.fulfill({json:rows().find(row=>row.id===taskId)});
+    }
+    return route.fulfill({status:404,json:{detail:'unhandled'}});
+  });
+  page.on('dialog',dialog=>dialog.accept());
+  await page.setViewportSize({width:1440,height:900});
+  await page.goto('/app/#/projects/p/training/tasks');
+  const checkbox=(id:string)=>page.getByRole('checkbox',{name:'选择训练任务 '+id,exact:true});
+  const journal=page.getByRole('region',{name:'批量任务回执'});
+  await page.getByRole('button',{name:'批量操作',exact:true}).click();
+  await expect(checkbox('done')).toBeDisabled();
+  await checkbox('one').press('Space');
+  await expect(checkbox('one')).toBeChecked();
+  await page.getByRole('button',{name:'下一页',exact:true}).click();
+  await checkbox('two').press('Space');
+  await expect(checkbox('two')).toBeChecked();
+  await page.screenshot({path:info.outputPath('vue-batch-1440x900.png'),animations:'disabled'});
+  await page.getByRole('button',{name:'批量暂停（2）'}).click();
+  await expect(journal).toContainText('已核验 1 · 未执行或拒绝 1 · 待核验 0');
+  await checkbox('two').press('Space');
+  await expect(checkbox('two')).not.toBeChecked();
+  await page.getByRole('button',{name:'上一页',exact:true}).click();
+  await checkbox('one').press('Space');
+  await expect(checkbox('one')).toBeChecked();
+  failAllResumes=true;
+  await page.getByRole('button',{name:'批量继续（1）'}).click();
+  await expect(journal).toContainText('已核验 0 · 未执行或拒绝 1 · 待核验 0');
+  failAllResumes=false;
+  await page.getByRole('button',{name:'批量继续（1）'}).click();
+  await expect(journal).toContainText('已核验 1 · 未执行或拒绝 0 · 待核验 0');
+  await page.setViewportSize({width:390,height:844});
+  await checkbox('one').press('Space');
+  await expect(checkbox('one')).toBeChecked();
+  await page.getByRole('button',{name:'批量停止（1）'}).click();
+  await expect(journal).toContainText('待核验 1');
+  await expect(page.getByRole('button',{name:'批量停止（1）'})).toBeDisabled();
+  await page.screenshot({path:info.outputPath('vue-batch-390x844.png'),animations:'disabled'});
+  const row=page.getByRole('row').filter({has:page.getByRole('cell',{name:'one',exact:true})});
+  await row.getByRole('button',{name:'详情',exact:true}).click();
+  const detail=page.getByRole('dialog',{name:'任务详情'});
+  await expect(detail.getByRole('button',{name:'停止任务',exact:true})).toBeDisabled();
+  await expect(detail.getByRole('button',{name:'暂停训练',exact:true})).toBeDisabled();
+  expect(writes).toHaveLength(5);
+  await page.keyboard.press('Escape');
+  await expect(detail).toBeHidden();
+  await page.reload();
+  await expect(journal).toContainText('待核验 1');
+  expect(writes).toEqual(['one:pause','two:pause','one:resume','one:resume','one:cancel']);
+  states.one='CANCELLED';allowStop=true;
+  await journal.getByRole('button',{name:'核验原任务状态'}).click();
+  await expect(journal).toContainText('已核验 1 · 未执行或拒绝 0 · 待核验 0');
+  expect(writes).toHaveLength(5);
+});

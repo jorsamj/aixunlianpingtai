@@ -14,6 +14,8 @@ if not exist .venv (
 )
 call .venv\Scripts\activate.bat
 python -m pip install -U pip
-pip install -U ultralytics -i https://pypi.tuna.tsinghua.edu.cn/simple
+rem Keep the version pinned to requirements.txt; newer releases drift from the
+rem platform contract (yolo checks and model loading are validated against it).
+pip install "ultralytics==8.4.127" -i https://pypi.tuna.tsinghua.edu.cn/simple
 yolo checks
 pause

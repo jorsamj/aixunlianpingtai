@@ -1,0 +1,211 @@
+<template>
+  <el-dialog :model-value="modelValue" title="从存储导入素材" width="min(760px,96vw)"
+   :close-on-click-modal="false" @update:model-value="close" @closed="reset">
+    <div class="storage-import">
+      <p class="si-hint">扫描存储源中的图片并建立素材索引；具有外部标注（YOLO）时先核对类别映射。扫描与入库由既有导入 Worker 执行，不绕过安全校验。</p>
+      <el-alert v-if="error" :title="error" type="error" :closable="false"/>
+      <el-alert v-if="notice" :title="notice" type="success" :closable="false"/>
+      <section class="si-form">
+        <label>存储源
+          <el-select v-model="sourceId" filterable placeholder="选择已启用的存储源" :disabled="running">
+            <el-option v-for="row in enabledSources" :key="row.id" :label="`${row.name}（${row.type}）`" :value="row.id"/>
+          </el-select>
+        </label>
+        <label>目录前缀<el-input v-model="prefix" placeholder="例如 datasets/fire（留空为根目录）" :disabled="running"/></label>
+        <label class="si-inline">递归扫描<el-switch v-model="recursive" :disabled="running"/></label>
+        <label>素材格式
+          <el-select v-model="format" :disabled="running">
+            <el-option label="自动识别" value="auto"/>
+            <el-option label="仅图片" value="images"/>
+            <el-option label="YOLO 标注" value="yolo"/>
+          </el-select>
+        </label>
+        <label v-if="format==='yolo'">dataset.yaml（相对路径，可选）<el-input v-model="datasetYaml" placeholder="例如 data.yaml" :disabled="running"/></label>
+      </section>
+      <div class="si-actions">
+        <el-button :disabled="running || !sourceId" type="primary" @click="startScan">开始扫描</el-button>
+        <el-button v-if="canConfirm" type="primary" :disabled="confirming || (hasQuality && !acceptQuality) || !mappingReady" @click="confirmImport">确认建立索引</el-button>
+        <span v-if="running" class="si-running">正在处理，请稍候…</span>
+      </div>
+      <section v-if="task" class="si-task" aria-label="导入任务状态">
+        <dl class="si-facts">
+          <div><dt>状态</dt><dd>{{ statusLabel }}</dd></div>
+          <div><dt>阶段</dt><dd :title="task.stage || undefined">{{ stageLabel }}</dd></div>
+          <div><dt>进度</dt><dd>{{ progressLabel }}</dd></div>
+          <div><dt>已扫描</dt><dd>{{ count('scanned_files', 'scanned') }}</dd></div>
+          <div><dt>可导入</dt><dd>{{ count('importable_images', 'importable') }}</dd></div>
+          <div><dt>重复/跳过</dt><dd>{{ count('duplicates', 'duplicates') }}</dd></div>
+        </dl>
+        <p v-if="task.error" class="si-error">{{ task.error }}</p>
+        <section v-if="quality" class="si-quality">
+          <h4>标注数据质量</h4>
+          <p>有效框 {{ quality.boxes ?? 0 }} · 已标注 {{ quality.annotation_status?.annotated ?? 0 }} · 确认空标注 {{ quality.annotation_status?.confirmed_empty ?? 0 }}</p>
+          <el-checkbox v-if="canConfirm" v-model="acceptQuality">已查看并接受质量报告（无效标注行将跳过）</el-checkbox>
+        </section>
+        <section v-if="canConfirm && classes.length" class="si-mapping">
+          <h4>外部类别映射</h4>
+          <p v-if="!mappingReady" class="si-error">外部类别未映射到平台标签，不能建立索引。</p>
+          <div v-for="row in classes" :key="row.class_id ?? row.name" class="si-mapping-row">
+            <span :title="String(row.name || row.class_id)">{{ row.name || row.class_id }}<small v-if="row.count !== undefined"> · {{ row.count }} 条</small></span>
+            <el-select v-model="mapping[String(row.class_id ?? row.name)]" filterable clearable placeholder="选择平台标签">
+              <el-option v-for="label in labels" :key="label.code" :label="label.code" :value="label.code"/>
+            </el-select>
+          </div>
+        </section>
+        <p v-if="!canConfirm && terminal && !error" class="si-hint">任务已结束；如需继续导入请重新扫描。</p>
+      </section>
+    </div>
+    <template #footer><el-button @click="close(false)">关闭</el-button></template>
+  </el-dialog>
+</template>
+
+<script setup lang="ts">
+import {computed, reactive, ref, watch} from 'vue';
+import {request} from './http';
+import type {StorageSource} from './storage-management';
+
+const props=defineProps<{modelValue:boolean;projectId:string;sources:StorageSource[]}>();
+const emit=defineEmits<{(event:'update:modelValue',value:boolean):void;(event:'imported'):void}>();
+const project=encodeURIComponent(props.projectId);
+const sourceId=ref(''),prefix=ref(''),recursive=ref(true),format=ref<'auto'|'images'|'yolo'>('auto'),datasetYaml=ref('');
+const task=ref<Record<string, any>|null>(null),error=ref(''),notice=ref('');
+const scanning=ref(false),confirming=ref(false),polling=ref(false),acceptQuality=ref(false);
+const mapping=reactive<Record<string,string>>({});
+const labels=ref<{code:string}[]>([]);
+let timer:number|undefined;
+const enabledSources=computed(()=>props.sources.filter(row=>row.enabled!==false));
+const running=computed(()=>scanning.value||confirming.value||polling.value);
+const status=computed(()=>String(task.value?.status||'').toUpperCase());
+const terminal=computed(()=>['SUCCEEDED','PARTIAL_SUCCESS','FAILED','CANCELLED','BLOCKED_BY_ENVIRONMENT'].includes(status.value));
+const canConfirm=computed(()=>status.value==='AWAITING_CONFIRMATION');
+const metrics=computed<Record<string, any>>(()=>({...((task.value?.metrics as Record<string, any>)||{}),...((task.value?.result as Record<string, any>)||{})}));
+const quality=computed<Record<string, any>|null>(()=>{const value=(task.value?.result as Record<string, any>|undefined)?.quality;return value&&typeof value==='object'?value:null});
+const hasQuality=computed(()=>Boolean(quality.value));
+const classes=computed<Record<string, any>[]>(()=>{const rows=(task.value?.result as Record<string, any>|undefined)?.external_classes;return Array.isArray(rows)?rows.filter(row=>row&&typeof row==='object'):[]});
+const mappingReady=computed(()=>classes.value.every(row=>String(mapping[String(row.class_id ?? row.name)]||'').trim()));
+const statusLabel=computed(()=>({QUEUED:'排队中',RUNNING:'扫描中',AWAITING_CONFIRMATION:'待确认',SUCCEEDED:'已完成',PARTIAL_SUCCESS:'部分完成',FAILED:'失败',CANCELLED:'已取消',BLOCKED_BY_ENVIRONMENT:'环境阻塞'}[status.value]||status.value||'未提供'));
+const stageNames:Record<string,string>={
+  queued:'排队',scanning:'扫描文件',awaiting_confirmation:'核对映射',importing:'建立索引',done:'结束',
+};
+const stageLabel=computed(()=>{
+  const stage=String(task.value?.stage??'').trim();
+  return stage?(stageNames[stage]??'见阶段详情'):'未提供';
+});
+const progressLabel=computed(()=>{
+  const raw=task.value?.progress;
+  const progress=Number(raw);
+  return raw!=null&&raw!==''&&Number.isFinite(progress)?`${Math.round(progress*100)}%`:'—';
+});
+function count(...keys:string[]){
+  for(const key of keys){
+    const raw=metrics.value[key],value=Number(raw);
+    if(raw!=null&&raw!==''&&Number.isFinite(value)&&value>=0)return value;
+  }
+  return '—';
+}
+function close(value=false){stopPolling();emit('update:modelValue',value)}
+function stopPolling(){if(timer!==undefined){window.clearTimeout(timer);timer=undefined}polling.value=false}
+function reset(){
+  stopPolling();task.value=null;error.value='';notice.value='';acceptQuality.value=false;scanning.value=false;confirming.value=false;
+  for(const key of Object.keys(mapping))delete mapping[key];
+}
+async function loadLabels(){
+  if(labels.value.length)return;
+  try{
+    const result=await request<any>(`/api/v12/projects/${project}/labels`);
+    const rows=result?.project?.labels??result?.items??result?.labels??[];
+    labels.value=(Array.isArray(rows)?rows:[]).map((row:any)=>({code:String(typeof row==='string'?row:row?.code||'').trim()})).filter((row:{code:string})=>row.code);
+  }catch{labels.value=[]}
+}
+function applyTask(value:any){
+  if(!value||typeof value!=='object')throw new Error('导入任务响应格式无效');
+  task.value=value;
+  const rows=(value.result as Record<string,any>|undefined)?.external_classes;
+  if(Array.isArray(rows)){
+    for(const row of rows){
+      if(!row||typeof row!=='object')continue;
+      const key=String(row.class_id??row.name);
+      if(!mapping[key])mapping[key]=String(row.platform_code||row.mapped_code||row.name||'');
+    }
+  }
+  if(value.status==='SUCCEEDED'||value.status==='PARTIAL_SUCCESS'){
+    const imported=Number((value.result as Record<string,any>|undefined)?.imported);
+    notice.value=`素材索引已建立：${Number.isFinite(imported)&&imported>=0?imported:0} 条`;
+    emit('imported');
+  }
+}
+function schedule(){
+  stopPolling();
+  if(!task.value||terminal.value||canConfirm.value)return;
+  polling.value=true;
+  timer=window.setTimeout(()=>{void poll()},2000);
+}
+async function poll(){
+  try{
+    const current=await request<any>(`/api/v61/projects/${project}/storage-imports/${encodeURIComponent(String(task.value?.task_id||''))}`);
+    applyTask(current);
+  }catch(cause){error.value=(cause as Error).message}
+  finally{polling.value=false;schedule()}
+}
+async function startScan(){
+  if(running.value||!sourceId.value)return;
+  scanning.value=true;error.value='';notice.value='';task.value=null;acceptQuality.value=false;
+  for(const key of Object.keys(mapping))delete mapping[key];
+  try{
+    const source=enabledSources.value.find(row=>row.id===sourceId.value);
+    const mode=String(source?.type||'').toLowerCase()==='local'?'directory_scan':'storage_scan';
+    if(format.value==='yolo')await loadLabels();
+    const created=await request<any>(`/api/v61/projects/${project}/storage-imports/scan`,{method:'POST',body:JSON.stringify({
+      mode,execution_mode:'local',storage_source_id:sourceId.value,prefix:prefix.value.trim(),
+      recursive:recursive.value,import_format:format.value,
+      ...(format.value==='yolo'&&datasetYaml.value.trim()?{dataset_yaml:datasetYaml.value.trim()}:{}),
+    })});
+    if(!created?.task_id)throw new Error('导入任务未返回任务 ID');
+    applyTask(created);
+    schedule();
+  }catch(cause){error.value=(cause as Error).message}
+  finally{scanning.value=false}
+}
+async function confirmImport(){
+  if(!canConfirm.value||confirming.value)return;
+  confirming.value=true;error.value='';
+  try{
+    const label_mapping:Record<string,string>={};
+    for(const row of classes.value){const key=String(row.class_id??row.name);const code=String(mapping[key]||'').trim();if(!code)throw new Error(`请为外部类别 ${row.name||key} 选择平台标签`);label_mapping[key]=code}
+    const updated=await request<any>(`/api/v61/projects/${project}/storage-imports/${encodeURIComponent(String(task.value?.task_id||''))}/confirm`,{method:'POST',body:JSON.stringify({label_mapping,accept_quality_report:acceptQuality.value})});
+    applyTask(updated);
+    schedule();
+  }catch(cause){error.value=(cause as Error).message}
+  finally{confirming.value=false}
+}
+watch(()=>props.modelValue,value=>{
+  if(!value)stopPolling();
+});
+</script>
+
+<style scoped>
+.storage-import{display:grid;gap:12px}
+.si-hint{margin:0;color:var(--workspace-muted,#52525b);font-size:12px;line-height:1.7}
+.si-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px 14px;font-size:13px}
+.si-form label{display:grid;gap:4px}
+.si-inline{grid-template-columns:96px 64px;align-items:center}
+.si-actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.si-running{color:var(--workspace-muted,#52525b);font-size:12px}
+.si-task{display:grid;gap:10px;border-top:1px dashed var(--workspace-line,#e4e4e7);padding-top:12px}
+.si-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;margin:0}
+.si-facts div{display:grid;gap:2px;padding:8px 10px;border:1px solid var(--workspace-line,#e4e4e7);border-radius:8px}
+.si-facts dt{font-size:11px;color:var(--workspace-muted,#71717a)}
+.si-facts dd{margin:0;font-weight:600}
+.si-error{margin:0;color:var(--el-color-danger)}
+.si-quality h4,.si-mapping h4{margin:0 0 6px;font-size:13px}
+.si-quality p{margin:0 0 6px;font-size:12px;color:var(--workspace-muted,#52525b)}
+.si-mapping-row{display:grid;grid-template-columns:minmax(140px,1fr) 220px;gap:10px;align-items:center;margin-bottom:8px;font-size:13px}
+.si-mapping-row small{color:var(--workspace-muted,#71717a)}
+@media(min-width:1000px){
+ .si-facts{grid-template-columns:repeat(6,minmax(0,1fr))}
+ .si-facts div{min-width:0}
+ .si-facts dd{overflow-wrap:anywhere}
+ .si-mapping-row{grid-template-columns:minmax(0,1fr) 220px}
+ .si-mapping-row>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+}
+</style>

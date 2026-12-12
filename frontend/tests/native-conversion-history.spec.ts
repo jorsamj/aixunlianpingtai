@@ -1,0 +1,505 @@
+import {expect,test,type Page} from '@playwright/test';
+import {resolve} from 'node:path';
+import {createHash} from 'node:crypto';
+
+async function assets(page:Page){
+ await page.route('**/app/**',route=>{
+  const name=new URL(route.request().url()).pathname.slice('/app/'.length)||'index.html';
+  return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'});
+ });
+}
+const deployment={id:'job-1',target:'rknn',target_name:'RKNN',status:'done',stage:'finished',progress:100,
+ task_id:'conv-task',task_status:'SUCCEEDED',durable_status:'SUCCEEDED',conversion_status:'completed',
+ validation_status:'passed',numeric_status:'matched',publication_status:'recorded',runtime_verified:true,hardware_verified:true,
+ source_name:'版本 V1',resource_name:'隔离转换资源',worker_id:'worker-1',
+ created_at:'2026-11-24T08:00:00',started_at:'2026-11-24T08:01:00',finished_at:'2026-11-24T08:05:00',
+ source_identity:{source_id:'source-1',sha256:'a'.repeat(64),algorithm_id:'a',version_id:'v'},
+ params:{chip:'rk3588',precision:'fp16',sdk_version:'2.3.0',csc:'0'},
+ requested_params:{chip:'rk3588',precision:'int8'},execution_evidence:{node_id:'node-1'},hardware_verification:{status:'verified',verified:true,chip:'rk3588'},
+ outputs:[{file_name:'model.rknn',exists:true,sha256:'b'.repeat(64),size_mb:1.5,size_bytes:1572864,validation_status:'passed'}],
+ outputs_truncated:false,error:null,message:null,resource_wait_reason:null};
+const historyPage={ok:true,project_id:'p',algorithm_id:'a',version_id:'v',version:{id:'v',version_name:'版本 V1'},
+ total:1,page:1,page_size:20,complete:true,filter_options:{status:['done'],target:['rknn'],chip:['rk3588'],precision:['fp16'],csc:['0']},
+ diagnostics:[],items:[deployment]};
+
+test('native conversion detail reads bound numeric history without creating validation',async({page})=>{
+ await assets(page);
+ const endpoint='/api/v39/projects/p/deploy/jobs/job-1';
+ const recent={id:'nv_previous',conversion_job_id:'job-1',task:{task_id:'nv_previous',project_id:'p',kind:'MODEL_CONVERSION',status:'SUCCEEDED'},result:{verdict:'consistent',sample_count:3}};
+ let historyReads=0;
+ await page.route('**/api/**',route=>{
+  const path=new URL(route.request().url()).pathname;
+  expect(route.request().method()).toBe('GET');
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+  if(path===endpoint)return route.fulfill({json:{...deployment,project_id:'p',source_trace:deployment.source_identity}});
+  if(path===endpoint+'/log')return route.fulfill({contentType:'text/plain',body:'转换完成'});
+  if(path===endpoint+'/numeric-validations'){
+   historyReads++;
+   return route.fulfill({json:{ok:true,items:[historyReads===1?recent:{...recent,conversion_job_id:'other'}]}});
+  }
+  return route.fulfill({status:404,json:{detail:'unexpected '+path}});
+ });
+ await page.goto('/app/#/projects/p/conversions/job-1');
+ await expect(page.getByRole('heading',{name:'源模型身份'})).toBeVisible();
+ await expect(page.getByText('a'.repeat(64),{exact:true})).toBeVisible();
+ expect(historyReads).toBe(0);
+ await page.getByRole('button',{name:'读取数值验证历史'}).click();
+ await expect(page.getByRole('row').filter({hasText:'nv_previous'})).toContainText('consistent');
+ await page.getByRole('button',{name:'刷新数值验证历史'}).click();
+ await expect(page.getByText('数值验证历史响应身份不一致',{exact:true})).toBeVisible();
+ await expect(page.getByRole('row').filter({hasText:'nv_previous'})).toHaveCount(0);
+});
+
+test('native numeric validation sends the original multipart contract and recovers a lost receipt by ID after reload',async({page})=>{
+ await assets(page);
+ const endpoint='/api/v39/projects/p/deploy/jobs/job-1';
+ let writes=0;
+ let verificationId='',readbacks=0;
+ await page.route('**/api/**',route=>{
+  const request=route.request();
+  const path=new URL(request.url()).pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+  if(path===endpoint)return route.fulfill({json:{...deployment,project_id:'p',source_name:'frozen.pt',outputs:[{rel:'artifacts/model.onnx'}]}});
+  if(path===endpoint+'/log')return route.fulfill({contentType:'text/plain',body:'转换完成'});
+  if(path===endpoint+'/numeric-validations'&&request.method()==='POST'){
+   expect(request.headers()['content-type']).toContain('multipart/form-data');
+   expect(request.postData()).toContain('filename="sample.png"');
+   expect(request.postData()).toContain('name="request_id"');
+   expect(request.postData()).toContain('name="confidence"');
+   expect(request.postData()).toContain('name="nms_iou"');
+   const requestId=/name="request_id"\r\n\r\n([A-Za-z0-9_-]+)/.exec(request.postData()||'')?.[1];
+   expect(requestId).toBeTruthy();
+   verificationId='nv_'+createHash('sha256').update(`p:job-1:${requestId}`).digest('hex').slice(0,24);
+   writes++;
+   return route.abort();
+  }
+  if(path.startsWith(endpoint+'/numeric-validations/')&&request.method()==='GET'){
+   expect(path.split('/').at(-1)).toBe(verificationId);
+   readbacks++;
+   return route.fulfill({json:{ok:true,id:verificationId,conversion_job_id:'job-1',
+    task:{task_id:verificationId,project_id:'p',kind:'MODEL_CONVERSION',status:'SUCCEEDED'},
+    result:{verdict:'consistent',raw_verdict:'consistent',detection_status:'unavailable',sample_count:1}}});
+  }
+  return route.fulfill({status:404,json:{detail:'unexpected '+path}});
+ });
+ await page.goto('/app/#/projects/p/conversions/job-1');
+ await page.getByLabel('验证图片').setInputFiles({name:'sample.png',mimeType:'image/png',buffer:Buffer.from('fixture')});
+ await page.getByRole('button',{name:'开始数值验证'}).click();
+ expect(writes).toBe(0);
+ await page.getByRole('button',{name:'确认发起验证'}).click();
+ await expect(page.getByText('数值验证提交回执未知。')).toBeVisible();
+ await page.reload();
+ await expect.poll(()=>readbacks).toBe(1);
+ await expect(page.getByRole('button',{name:'刷新验证报告'})).toBeVisible();
+ await expect(page.getByText('unavailable',{exact:true})).toBeVisible();
+ expect(verificationId).toMatch(/^nv_[a-f0-9]{24}$/);
+ expect(writes).toBe(1);
+});
+
+test('native numeric validation resumes the same ordered samples on plain LAN HTTP',async({page})=>{
+ await assets(page);
+ const endpoint='/api/v39/projects/p/deploy/jobs/job-1';
+ const validations=endpoint+'/numeric-validations';
+ const files=['first','second'].map(text=>({name:text+'.png',mimeType:'image/png',buffer:Buffer.from(text)}));
+ const digests=files.map(file=>createHash('sha256').update(file.buffer).digest('hex')).join(',');
+ let writes=0,readbacks=0,requestId='',verificationId='';
+ await page.route('**/api/**',async route=>{
+  const request=route.request(),path=new URL(request.url()).pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+  if(path===endpoint)return route.fulfill({json:{...deployment,project_id:'p',source_name:'frozen.pt',outputs:[{rel:'artifacts/model.onnx'}]}});
+  if(path===endpoint+'/log')return route.fulfill({contentType:'text/plain',body:'转换完成'});
+  if(path===validations&&request.method()==='POST'){
+   const body=await new Response(request.postDataBuffer(),{headers:{'content-type':request.headers()['content-type']}}).formData();
+   expect(body.get('sample_sha256')).toBe(digests);
+   expect(body.get('confidence')).toBe('0.25');
+   expect(body.get('nms_iou')).toBe('0.7');
+   const supplied=String(body.get('request_id')||'');
+   expect(supplied).toMatch(/^[A-Za-z0-9_-]{12,80}$/);
+   if(writes===0){
+    requestId=supplied;
+    verificationId='nv_'+createHash('sha256').update(`p:job-1:${requestId}`).digest('hex').slice(0,24);
+   }
+   expect(supplied).toBe(requestId);
+   writes++;
+   if(writes===1)return route.abort();
+   return route.fulfill({json:{ok:true,id:verificationId,conversion_job_id:'job-1',
+    task:{task_id:verificationId,project_id:'p',kind:'MODEL_CONVERSION',status:'SUCCEEDED'},
+    result:{verdict:'consistent',sample_count:2}}});
+  }
+  if(path===validations+'/by-request/'+requestId){
+   readbacks++;
+   return route.fulfill({status:404,json:{detail:'尚未登记'}});
+  }
+  if(path===validations)return route.fulfill({json:{ok:true,items:[]}});
+  return route.fulfill({status:404,json:{detail:'unexpected '+path}});
+ });
+ await page.goto('http://training.test/app/#/projects/p/conversions/job-1');
+ await expect.poll(()=>page.evaluate(()=>globalThis.isSecureContext||!!crypto.subtle)).toBe(false);
+ await page.getByLabel('验证图片').setInputFiles(files);
+ await page.getByRole('button',{name:'开始数值验证'}).click();
+ await page.getByRole('button',{name:'确认发起验证'}).click();
+ await expect(page.getByText('数值验证提交回执未知。')).toBeVisible();
+ await page.reload();
+ await expect.poll(()=>readbacks).toBe(1);
+ expect(writes).toBe(1);
+ const original=page.getByLabel('按原顺序重选验证图片');
+ const retry=page.getByRole('button',{name:'核对图片并重试原请求'});
+ page.on('dialog',dialog=>dialog.accept());
+ await original.setInputFiles([...files].reverse());
+ await retry.click();
+ await expect(page.getByText('图片内容或顺序与原请求不同')).toBeVisible();
+ expect(writes).toBe(1);
+ await original.setInputFiles(files);
+ await retry.click();
+ await expect(page.getByRole('button',{name:'刷新验证报告'})).toBeVisible();
+ expect(writes).toBe(2);
+});
+
+test('native conversion stop requires confirmation and reads server state after a lost response',async({page})=>{
+ await assets(page);
+ const endpoint='/api/v39/projects/p/deploy/jobs/job-1';
+ let stops=0;
+ let stopped=false;
+ await page.route('**/api/**',route=>{
+  const path=new URL(route.request().url()).pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+  if(path===endpoint+'/stop'){
+   expect(route.request().method()).toBe('POST');
+   stops++;
+   return route.abort();
+  }
+  expect(route.request().method()).toBe('GET');
+  if(path===endpoint)return route.fulfill({json:{...deployment,project_id:'p',source_id:'source-1',status:stopped?'stopped':'running'}});
+  if(path===endpoint+'/log')return route.fulfill({contentType:'text/plain',body:'转换日志'});
+  return route.fulfill({status:404,json:{detail:'unexpected '+path}});
+ });
+ await page.goto('/app/#/projects/p/conversions/job-1');
+ await page.getByRole('button',{name:'停止转换',exact:true}).click();
+ const confirm=page.getByRole('dialog',{name:'停止转换'});
+ await expect(confirm).toContainText('job-1');
+ expect(stops).toBe(0);
+ await confirm.getByRole('button',{name:'确认停止转换'}).click();
+ await expect(page.getByText('停止回执未知。请刷新并核对当前任务状态。',{exact:true})).toBeVisible();
+ await expect(page.getByRole('button',{name:'停止转换',exact:true})).toHaveCount(0);
+ stopped=true;
+ await page.getByRole('button',{name:'刷新',exact:true}).click();
+ await expect(page.getByText('转换任务已停止',{exact:true})).toBeVisible();
+ expect(stops).toBe(1);
+});
+
+test('native conversion history reuses the pilot read-only view against the v42 asset projection',async({page})=>{
+ const writes:string[]=[];page.on('request',r=>{if(!['GET','HEAD'].includes(r.method()))writes.push(r.method()+' '+new URL(r.url()).pathname)});
+ await assets(page);
+ await page.route('**/api/**',route=>{
+  const url=new URL(route.request().url()),path=url.pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+  if(path==='/api/v42/projects/p/algorithms/a/versions/v/deployments'){
+   expect(url.searchParams.get('asset_view')).toBe('true');
+   expect(url.searchParams.get('page')).toBe('1');
+   expect(url.searchParams.get('page_size')).toBe('20');
+   return route.fulfill({json:historyPage});
+  }
+  return route.fulfill({status:404,json:{detail:'unexpected '+path}});
+ });
+ await page.goto('/app/#/projects/p/algorithms/a/versions/v/conversions?algorithm_name='+encodeURIComponent('算法 A')+'&version_name='+encodeURIComponent('版本 V1'));
+ await expect(page.getByRole('heading',{name:'转换记录与诊断',exact:true})).toHaveText('转换记录与诊断');
+ await expect(page.getByText('算法 A',{exact:true})).toBeVisible();
+ await expect(page.getByRole('row').filter({hasText:'job-1'})).toBeVisible();
+ await expect(page.getByRole('row').filter({hasText:'job-1'})).toContainText('RKNN');
+ await expect(page.getByText('共 1 条 · 当前版本范围',{exact:true})).toBeVisible();
+ // T2-C: creation is native now; the read-only pilot list still owns the records.
+ await expect(page.getByRole('button',{name:'创建版本转换',exact:true})).toBeVisible();
+ await expect(page.getByRole('button',{name:'完整版本转换与验证',exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'查看转换job-1详情',exact:true}).click();
+ const drawer=page.getByRole('dialog',{name:'转换任务诊断与证据'});
+ await expect(drawer).toBeVisible();
+ await expect(drawer).toContainText('数值一致性状态');
+ await expect(drawer.getByText('一致',{exact:true})).toBeVisible();
+ await drawer.getByText('原始状态证据',{exact:true}).click();
+ await expect(drawer.getByText('matched',{exact:true})).toBeVisible();
+ await drawer.getByText('原始状态证据',{exact:true}).click();
+ await expect(drawer).toContainText('model.rknn');
+ await expect(drawer).toContainText('2.3.0');
+ await drawer.getByText('源模型身份与摘要',{exact:true}).click();
+ await expect(drawer.getByText('a'.repeat(64),{exact:true})).toBeVisible();
+ await expect(drawer.getByRole('button',{name:'复制 SHA256',exact:true})).toBeVisible();
+ if(process.env.MC_UI3E_EVIDENCE)for(const [width,height] of [[1280,720],[1440,900],[1920,1080]]){
+  await page.setViewportSize({width,height});
+  await page.screenshot({path:resolve(process.env.MC_UI3E_EVIDENCE,`history-drawer-${width}x${height}.png`),animations:'disabled'});
+ }
+ await expect(drawer.getByRole('button',{name:'转换任务详情',exact:true})).toBeVisible();
+ await drawer.getByRole('button',{name:'返回当前记录列表',exact:true}).click();
+ await expect(drawer).toBeHidden();
+ expect(writes).toEqual([]);
+});
+
+test('algorithm library keeps conversion creation and opens the matching version history',async({page})=>{
+ await assets(page);
+ const algorithm={id:'a',name:'算法 A',algorithm_type:'yolo_ultralytics',source_type:'local',trainable:true,version_count:1,current_version_id:'v',current_version:{id:'v',version_name:'版本 V1'},editable:true};
+ const version={id:'v',algorithm_id:'a',version_name:'版本 V1',training_status:'SUCCEEDED',framework:'ultralytics',has_model:true};
+ await page.route('**/api/**',route=>{
+  const url=new URL(route.request().url()),path=url.pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+  if(path==='/api/v12/projects/p/algorithms')return route.fulfill({json:{ok:true,project_id:'p',items:[algorithm],total:1,page:1,page_size:10,filter_options:{algorithm_type:['yolo_ultralytics'],industry:[]}}});
+  if(path==='/api/v12/projects/p/algorithms/a')return route.fulfill({json:{ok:true,project_id:'p',algorithm,items:[version],total:1,page:1,page_size:20,versions_deferred:false}});
+  if(path==='/api/v42/projects/p/algorithms/a/versions/v/deployments')return route.fulfill({json:historyPage});
+  return route.fulfill({status:404,json:{detail:'unexpected '+path}});
+ });
+ await page.goto('/app/#/projects/p/algorithms');
+ await page.getByRole('link',{name:'算法 A',exact:true}).click();
+ const row=page.getByRole('row',{name:/版本 V1/});
+ const nativeLink=row.getByRole('link',{name:'转换记录',exact:true});
+ await expect(nativeLink).toBeVisible();
+ await expect(nativeLink).toHaveAttribute('href',/#\/projects\/p\/algorithms\/a\/versions\/v\/conversions\?.*algorithm_name=/);
+ await expect(row.getByRole('link',{name:'创建转换',exact:true})).toHaveAttribute('href',/algorithm=a&convert_version=v/);
+ await nativeLink.click();
+ await expect(page).toHaveURL(/\/app\/#\/projects\/p\/algorithms\/a\/versions\/v\/conversions\?/);
+ await expect(page.getByRole('heading',{name:'转换记录与诊断',exact:true})).toHaveText('转换记录与诊断');
+ await expect(page.getByRole('row').filter({hasText:'job-1'})).toBeVisible();
+});
+
+
+test('imported external conversion pages reset to page one when the filter is submitted',async({page})=>{
+ await assets(page);
+ const imports=Array.from({length:40},(_,index)=>({
+  id:`ext-${index+1}`,source:'changlian_import',status:'imported',algorithm_id:'a',version_id:'v',
+  target:'onnx',format:'onnx',chip_code:'',file_name:`m${index+1}.onnx`,sha256:'a'.repeat(64),size_bytes:10,
+  storage_status:'UPLOADED',available:true,external_version_id:'9001',external_weight_id:`w${index+1}`,
+  external_created_at:'2026-11-30T02:00:00Z',
+  created_at:`2026-12-01T00:${String(index%60).padStart(2,'0')}:00+00:00`,
+ }));
+ const requested:string[]=[];
+ await page.route('**/api/**',route=>{
+  const url=new URL(route.request().url()),path=url.pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+  if(path==='/api/v42/projects/p/algorithms/a/versions/v/deployments'){
+   const importPage=Number(url.searchParams.get('import_page')||'1');
+   requested.push(`${url.searchParams.get('page')}|${url.searchParams.get('import_page')}`);
+   const start=(importPage-1)*20;
+   return route.fulfill({json:{...historyPage,
+    version:{...historyPage.version,source_type:'EXTERNAL_IMPORT'},
+    page:Number(url.searchParams.get('page')||'1'),
+    external_imports:{items:imports.slice(start,start+20),total:imports.length,
+     page:importPage,page_size:20,complete:true,has_more:start+20<imports.length}}});
+  }
+  if(path.endsWith('/versions/v/external-weights'))return route.fulfill({json:{items:[{
+   weight_id:'w-failed',file_name:'unavailable.rknn',processing_status:'DOWNLOAD_FAILED',
+   processing_label:'下载失败',processing_reason:'下载服务未返回文件',
+  }]}});
+  return route.fulfill({status:404,json:{detail:'unexpected '+path}});
+ });
+ await page.goto('/app/#/projects/p/algorithms/a/versions/v/conversions?algorithm_name='+encodeURIComponent('算法 A')+'&version_name='+encodeURIComponent('版本 V1'));
+ const section=page.locator('.conversion-imports');
+ await expect(section).toBeVisible();
+ await expect(section.getByRole('row').filter({hasText:'m1.onnx'})).toContainText('9001 / w1');
+ await expect(section.getByRole('row').filter({hasText:'m1.onnx'})).toContainText('2026-11-30T02:00:00Z');
+ await expect(page.getByText(/unavailable\.rknn.*下载失败/)).toContainText('下载服务未返回文件');
+ await expect.poll(()=>requested.at(-1)).toBe('1|1');
+ // Walk to the second page of imported artifacts.
+ await section.getByRole('button',{name:'下一页'}).click();
+ await expect.poll(()=>requested.at(-1)).toBe('1|2');
+ await expect(section).toContainText('第 2');
+ // Submitting a filter must reset both pagers, not only the local one.
+ await page.locator('.history-filters input[type=date]').first().fill('2026-12-01');
+ await page.locator('.history-filters button[type=submit]').click();
+ await expect.poll(()=>requested.at(-1)).toBe('1|1');
+ await expect(section).toContainText('第 1');
+});
+
+
+test('conversion selectors preserve source identity and invalidate parameters when switching formats',async({page})=>{
+ await assets(page);
+ const sourceId='version::a::v';
+ const root='/api/v39/projects/p/deploy';
+ const algorithm={id:'a',name:'设备巡检',algorithm_type:'yolo_ultralytics',source_type:'local',trainable:true,version_count:1,current_version_id:'v',current_version:{id:'v',version_name:'版本 V1'},editable:true};
+ const version={id:'v',algorithm_id:'a',version_name:'版本 V1',training_status:'SUCCEEDED',framework:'ultralytics',has_model:true};
+ const resolved:Record<string,unknown>[]=[];
+ const created:Record<string,unknown>[]=[];
+ let lookups=0;
+ let provider='changlian';
+ await page.route('**/api/**',route=>{
+  const request=route.request(),url=new URL(request.url()),path=url.pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,provider,user:{username:'operator'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+  if(path==='/api/v12/projects/p/algorithms')return route.fulfill({json:{ok:true,project_id:'p',items:[algorithm],total:1,page:1,page_size:10}});
+  if(path==='/api/v12/projects/p/algorithms/a')return route.fulfill({json:{ok:true,project_id:'p',algorithm,items:[version],total:1,page:1,page_size:20,versions_deferred:false}});
+  if(path==='/api/v39/deploy/catalog')return route.fulfill({json:{
+   templates:[{id:'tpl',name:'RKNN',adapter:'rockchip',implemented:true,advanced_fields:[]}],
+   vendors:[{id:'rv',name:'瑞芯微',template_id:'tpl',enabled:true}],
+   chips:[{id:'rk',name:'RK3588',vendor_id:'rv',sdk_code:'rk3588',enabled:true}],
+   chip_capabilities:{rk:{allowed_precisions:['fp16','int8']}},
+  }});
+  if(path==='/api/v39/deploy/resources'){
+   expect(url.searchParams.get('detect_missing')).toBe('false');
+   return route.fulfill({json:{ok:true,items:[
+    {id:'onnx',name:'ONNX CPU 导出',kind:'onnx',status:'ready'},
+    {id:'rknn',name:'RKNN 工具链 · 生产线巡检与边缘推理适配环境（隔离验证）',kind:'rockchip',version:'2.3.0',status:'ready'},
+    {id:'offline',name:'RKNN 备用环境',kind:'rockchip',status:'unavailable',message:'未安装对应 SDK'},
+   ]}});
+  }
+  if(path===root+'/source-models')return route.fulfill({json:{ok:true,items:[
+   {id:sourceId,kind:'algorithm_version',label:'巡检检测模型',algorithm_name:'设备巡检',version_name:'版本 V1',framework:'Ultralytics',size_mb:12},
+   {id:'version::a::v2',kind:'algorithm_version',label:'巡检检测模型',algorithm_name:'设备巡检',version_name:'版本 V2（补充夜间低照度样本与密集目标）',framework:'Ultralytics'},
+  ]}});
+  if(path===root+'/resolve'){
+   expect(request.method()).toBe('POST');
+   const body=request.postDataJSON();
+   resolved.push(body);
+   return route.fulfill({json:{ready:true,status:'convertible',allowed_precisions:body.target==='rockchip'?['fp16','int8']:['fp32'],params:body.target==='rockchip'?{...body.params,precision:body.params.precision??'fp32',input_width:640}:{}}});
+  }
+  if(path.startsWith(root+'/jobs/by-request/')){
+   expect(request.method()).toBe('GET');
+   expect(decodeURIComponent(path.split('/').at(-1)!)).toBe(created[0].request_id);
+   lookups++;
+   return route.fulfill({json:{ok:true,found:false,pending:true}});
+  }
+  if(path===root+'/jobs'&&request.method()==='POST'){
+   created.push(request.postDataJSON());
+   return route.fulfill({status:429,body:'gateway response',contentType:'text/plain'});
+  }
+  return route.fulfill({status:404,json:{detail:'unexpected '+path}});
+ });
+ const combo=(name:string)=>page.getByRole('combobox',{name,exact:true});
+ const options=(name:string)=>page.getByRole('listbox',{name,exact:true});
+ const trigger=(name:string)=>page.locator('.el-select__wrapper').filter({has:combo(name)});
+ async function expectSelectClosed(name:string){
+  await expect(combo(name)).toHaveAttribute('aria-expanded','false');
+  await expect(options(name)).toBeHidden();
+ }
+ async function closeSelect(name:string){
+  await combo(name).press('Escape');
+  await expectSelectClosed(name);
+ }
+ async function choose(field:string,option:string|RegExp){
+  await trigger(field).click();
+  await options(field).getByRole('option',{name:option}).click();
+  await expectSelectClosed(field);
+ }
+ const evidence=process.env.MC_UI3E_EVIDENCE;
+ async function capture(scene:string,opened?:string){
+  if(!evidence)return;
+  const initialViewport=page.viewportSize();
+  for(const [width,height] of [[1280,720],[1440,900],[1920,1080]]){
+   await page.setViewportSize({width,height});
+   if(opened){
+    await combo(opened).click();
+    await expect(combo(opened)).toHaveAttribute('aria-expanded','true');
+    await expect(options(opened)).toBeVisible();
+    const bounds=await options(opened).boundingBox();
+    expect(bounds).not.toBeNull();
+    expect(bounds!.x).toBeGreaterThanOrEqual(0);
+    expect(bounds!.x+bounds!.width).toBeLessThanOrEqual(width+1);
+    expect(bounds!.y+bounds!.height).toBeLessThanOrEqual(height+1);
+   }
+   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+   const submitBounds=await page.getByRole('button',{name:'创建转换任务',exact:true}).boundingBox();
+   expect(submitBounds).not.toBeNull();
+   expect(submitBounds!.y+submitBounds!.height).toBeLessThanOrEqual(height);
+   const visible=await page.getByRole('button',{name:'创建转换任务',exact:true}).evaluate(el=>{
+    const rect=el.getBoundingClientRect(),hit=document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2);
+    return !!hit&&el.contains(hit);
+   });
+   expect(visible).toBe(true);
+   await page.screenshot({path:resolve(evidence,scene+'-'+width+'x'+height+'.png'),animations:'disabled'});
+   if(opened)await closeSelect(opened);
+  }
+  if(initialViewport)await page.setViewportSize(initialViewport);
+ }
+ await page.goto('/app/#/projects/p/algorithms');
+ await page.getByRole('link',{name:'设备巡检',exact:true}).click();
+ const launcher=page.getByRole('row',{name:/版本 V1/}).getByRole('link',{name:'创建转换',exact:true});
+ await launcher.click();
+ const dialog=page.getByRole('dialog',{name:'创建模型转换'});
+ await expect(dialog).toBeVisible();
+ await expect(dialog.getByRole('heading',{name:'创建模型转换'})).toBeVisible();
+ await expect(page).toHaveURL(/algorithms\?algorithm=a&convert_version=v/);
+ await expect(page.getByRole('link',{name:'完整转换工作台'})).toHaveAttribute('href',/algorithm_id=a&version_id=v&action=conversion/);
+ await combo('源模型').click();
+ await combo('源模型').fill('低照度');
+ await expect(page.getByRole('option',{name:/版本 V2/})).toBeVisible();
+ await expect(page.getByRole('option',{name:/版本 V1/})).toHaveCount(0);
+ await combo('源模型').press('Escape');
+ // Element Plus clears a populated filter before Escape dismisses the list.
+ await expect(combo('源模型')).toHaveValue('');
+ await expect(combo('源模型')).toHaveAttribute('aria-expanded','true');
+ const visibleSource=options('源模型').getByRole('option',{name:/版本 V1/});
+ await expect(visibleSource).toBeVisible();
+ await expect.poll(()=>visibleSource.evaluate(option=>{
+  const menu=option.closest('.el-popper')?.getBoundingClientRect();
+  const item=option.getBoundingClientRect();
+  return !!menu&&item.left>=menu.left-1&&item.right<=menu.right+1;
+ })).toBe(true);
+ await closeSelect('源模型');
+ await expect(dialog).toBeVisible();
+ await expect(combo('源模型')).toBeFocused();
+ await capture('source-expanded','源模型');
+ await choose('目标格式',/RKNN/);
+ await expect(combo('目标芯片')).toBeDisabled();
+ await choose('目标厂商','瑞芯微');
+ await trigger('目标芯片').click();
+ await expect(options('目标芯片').getByRole('option',{name:'RK3588'})).toBeVisible();
+ await trigger('转换资源').click();
+ await expectSelectClosed('目标芯片');
+ await expect(combo('转换资源')).toBeFocused();
+ await expect(options('转换资源').getByRole('option',{name:/备用环境.*未安装对应 SDK/})).toBeDisabled();
+ await closeSelect('转换资源');
+ await choose('目标芯片','RK3588');
+ await capture('resource-expanded','转换资源');
+ await choose('转换资源',/工具链/);
+ await choose('转换精度','INT8');
+ await expect.poll(()=>resolved.at(-1)).toMatchObject({
+  source_id:sourceId,target:'rockchip',resource_id:'rknn',params:{local_vendor_id:'rv',local_chip_id:'rk',precision:'int8'},
+ });
+ await expect(dialog.getByText('配置通过',{exact:true})).toBeVisible();
+ await dialog.getByText('实际参数与技术详情',{exact:true}).click();
+ await expect(dialog.getByRole('heading',{name:'实际转换参数'})).toBeVisible();
+ await expect(dialog.getByRole('complementary',{name:'配置检查'})).toContainText('int8');
+ await capture('resolved-rknn');
+ await dialog.getByText('高级参数',{exact:true}).click();
+ await page.getByRole('textbox',{name:'输入尺寸'}).fill('31');
+ await expect(page.getByText(/尺寸必须为 32 的倍数/)).toBeVisible();
+ const submit=page.getByRole('button',{name:'创建转换任务',exact:true});
+ await expect(submit).toBeDisabled();
+ await page.getByRole('textbox',{name:'输入尺寸'}).fill('640');
+ await dialog.getByRole('button',{name:'关闭',exact:true}).click();
+ await expect(dialog).toBeHidden();
+ await expect(launcher).toBeFocused();
+ await launcher.click();
+ await expect(dialog.getByRole('textbox',{name:'输入尺寸'})).toHaveValue('640');
+ await page.getByRole('textbox',{name:'输入尺寸'}).clear();
+ await choose('目标格式',/ONNX/);
+ await expect(combo('目标芯片')).toHaveCount(0);
+ await choose('转换资源','ONNX CPU 导出');
+ await expect.poll(()=>resolved.at(-1)).toEqual({source_id:sourceId,target:'onnx',resource_id:'onnx',params:{}});
+ await expect(dialog.getByText('配置通过',{exact:true})).toBeVisible();
+ await expect(dialog.getByText('配置未通过',{exact:true})).toHaveCount(0);
+ await capture('resolved-onnx');
+ const confirmation=page.getByRole('checkbox',{name:/我已核对源模型/});
+ await expect(confirmation).toBeEnabled();
+ await dialog.getByText('我已核对源模型、转换资源和解析参数。',{exact:true}).click();
+ await expect(confirmation).toBeChecked();
+ await submit.click();
+ await expect(page.getByText(/转换创建结果待核验：未收到有效回执/)).toBeVisible();
+ await expect(submit).toBeDisabled();
+ expect(created).toHaveLength(1);
+ expect(created[0]).toMatchObject({source_id:sourceId,target:'onnx',resource_id:'onnx',params:{},request_id:expect.any(String)});
+ const verify=dialog.getByRole('button',{name:'核验原请求',exact:true});
+ await expect(verify).toBeVisible();
+ await capture('receipt-unknown');
+ provider='local';
+ await verify.click();
+ await expect(dialog.getByText(/登录账号已变化/)).toBeVisible();
+ expect(lookups).toBe(0);
+ provider='changlian';
+ await verify.click();
+ await expect(dialog.getByText('服务器正在准备该转换请求，请稍后继续核验。')).toBeVisible();
+ expect(lookups).toBe(1);
+ expect(created).toHaveLength(1);
+});

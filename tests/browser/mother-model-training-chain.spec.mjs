@@ -1,0 +1,261 @@
+import {test,expect} from '@playwright/test';
+import {execFileSync} from 'node:child_process';
+import {writeFile} from 'node:fs/promises';
+import {basename,dirname,join,relative} from 'node:path';
+import {tmpdir} from 'node:os';
+
+const resources=String.raw`
+import base64, hashlib, io, json, sys
+from contextlib import redirect_stdout
+from pathlib import Path
+from PIL import Image, ImageDraw
+with redirect_stdout(sys.stderr):
+    import torch
+    from ultralytics import YOLO
+    model_root = Path(sys.argv[1]) / 'models'
+    model_root.mkdir(exist_ok=True)
+    digests = {}
+    for i, name in enumerate(('bench-a.pt', 'bench-b.pt')):
+        path = model_root / name
+        torch.manual_seed(91 + i)
+        YOLO('yolo11n.yaml').save(str(path))
+        digests[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+images = []
+for position in range(6):
+    image = Image.new('RGB', (96, 80), '#c4d6e5')
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((4, 10, 94, 64), fill='#4b6270')
+    draw.rectangle((15+position*7, 24, 32+position*7, 58), fill='#f0a25a')
+    draw.line((2, 71, 94, 71), fill='white', width=2)
+    data = io.BytesIO()
+    image.save(data, 'PNG')
+    images.append(base64.b64encode(data.getvalue()).decode())
+print(json.dumps({'digests': digests, 'images': images, 'python': sys.executable}))
+`;
+const discovery=String.raw`
+import app
+from platform_core.resource_discovery.tasks import ResourceDiscoveryHandler
+from platform_core.task_runtime import Scheduler, TaskKind
+scheduler = Scheduler(app.shared_task_repository(), app.shared_task_artifacts(), 'browser-discovery',
+                      {TaskKind.RESOURCE_DISCOVERY: ResourceDiscoveryHandler(app.DATA_DIR)}, {'resource.discovery'})
+assert scheduler.run_once()
+`;
+const prepare=String.raw`
+import app, json, sys
+from platform_core.remote_training_tasks import TrainingPrepareHandler
+from platform_core.task_runtime import Scheduler, TaskKind
+repo, artifacts = app.shared_task_repository(), app.shared_task_artifacts()
+task_id, preparation_id = sys.argv[2:]
+scheduler = Scheduler(repo, artifacts, 'browser-prepare',
+                      {TaskKind.TRAINING_PREPARE: TrainingPrepareHandler(app.DATA_DIR)}, {'training.prepare'})
+assert scheduler.run_once()
+child = repo.get(preparation_id)
+assert child.status.value == 'SUCCEEDED', (child.status.value, child.error)
+parent = repo.get(task_id)
+assert parent.status.value == 'QUEUED' and 'training.input.ready' in parent.required_capabilities
+payload = artifacts.read_json(task_id, parent.payload_ref)
+frozen = artifacts.read_json(task_id, payload['input_freeze_ref'])
+print(json.dumps({'child': child.task_id, 'parent': parent.task_id, 'model': payload['mother_model_asset'],
+                  'train': payload['train_image_ids'], 'test': payload['test_image_ids'],
+                  'selection': payload['train_selection_ref'], 'images': frozen['images'],
+                  'snapshot': frozen['snapshot_id'], 'train_only': frozen['split'].get('train_only_image_ids'),
+                  'plan': payload['label_contract']['transfer_plan']}))
+`;
+
+test('a real registered and verified non-default mother model reaches the isolated PREPARE in one browser',async({page,request},info)=>{
+  test.setTimeout(180000);
+  await page.setViewportSize({width:1280,height:720});
+  const label='person';
+  const name='门岗安全帽隔离首训';
+  const projectResponse=await request.post('/api/projects',{data:{name,labels:[{code:label,display_name:'行人'}]}});
+  expect(projectResponse.ok()).toBe(true);
+  const project=(await projectResponse.json()).id;
+  const api=`/api/v12/projects/${project}`;
+  const algorithmResponse=await request.post(api+'/algorithms',{data:{name,algorithm_type:'yolo_ultralytics',industry:'安全'}});
+  expect(algorithmResponse.ok()).toBe(true);
+  const algorithm=(await algorithmResponse.json()).algorithm.id;
+  const received=(method,pathname)=>page.waitForResponse(response=>
+    response.request().method()===method&&new URL(response.url()).pathname===pathname);
+  await page.goto(`/app/#/projects/${project}/nodes/environments`);
+  await page.getByRole('tab',{name:'本机扫描',exact:true}).click();
+  const scan=page.getByRole('region',{name:'本机母模型扫描',exact:true});
+  const scanResult=received('POST','/api/v63/base-models/discovered/scan');
+  await scan.getByRole('button',{name:'扫描授权目录',exact:true}).click();
+  const accepted=await scanResult;
+  expect(accepted.status()).toBe(202);
+  const {task_id:scanId,scan_roots:[root]}=await accepted.json();
+  const data=dirname(root);
+  expect(basename(data)).toMatch(/^xjalgo-browser-/);
+  expect(relative(tmpdir(),data)).toBe(basename(data));
+  const python=(source,...args)=>execFileSync('python',['-c',source,data,...args],{
+    env:{...process.env,MC_TRAIN_DATA_DIR:data,MC_PLATFORM_VERSION:'browser-test',
+      MC_ALLOW_MULTIPLE_PROJECTS_FOR_TESTS:'1',YOLO_CONFIG_DIR:join(data,'ultralytics')},
+    timeout:60000,encoding:'utf8',
+  }).trim();
+  const input=JSON.parse(python(resources));
+  const env=await request.post('/api/ultralytics_env/select',{data:{python_path:input.python}});
+  expect(env.ok(),await env.text()).toBe(true);
+  python(discovery);
+  await scan.getByRole('button',{name:'刷新扫描结果'}).click();
+  await expect(scan.getByRole('status')).toContainText('扫描完成');
+  await expect(scan.getByText('bench-b.pt',{exact:true})).toBeVisible();
+  for(const [width,height] of [[1280,720],[1366,768],[1440,900],[1920,1080]]){
+    await page.setViewportSize({width,height});
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+    await expect(scan.getByText('bench-b.pt',{exact:true})).toBeInViewport();
+    await page.screenshot({path:info.outputPath(`mother-model-discovery-${width}x${height}.png`),animations:'disabled'});
+  }
+  await page.setViewportSize({width:1280,height:720});
+  await scan.getByRole('button',{name:'选择本页',exact:true}).click();
+  await scan.getByText('确认所选权重属于通用母模型',{exact:true}).click();
+  const registration=received('POST',`/api/v63/base-models/discovered/scans/${scanId}/register`);
+  await scan.getByRole('button',{name:'登记并安全校验',exact:true}).click();
+  expect((await registration).status()).toBe(202);
+  python(discovery);
+  await scan.getByRole('button',{name:'刷新登记结果'}).click();
+  if(process.platform!=='linux'){
+    await expect(scan.getByText(/登记成功 0，失败 2/)).toBeVisible();
+    await expect(scan.getByText(/PT_SANDBOX_NOT_CONFIGURED/)).toHaveCount(2);
+    test.skip(true,'The formal checkpoint probe requires Linux bubblewrap. Windows verified the fail-closed outcome.');
+  }
+  await expect(scan.getByText(/登记成功 2，失败 0/),await scan.innerText()).toBeVisible();
+  const listed=await request.get('/api/v63/base-models/assets');
+  const assets=(await listed.json()).items.filter(item=>Object.values(input.digests).includes(item.sha256));
+  expect(assets).toHaveLength(2);
+  expect(assets.every(item=>item.validation_status==='VERIFIED'&&item.trainable&&item.public_mother_eligible)).toBe(true);
+  const images=[];
+  let independent,negative;
+  for(const [i,content] of input.images.entries()){
+    const uploaded=await request.post(`/api/projects/${project}/images`,{multipart:{
+      dataset_id:'default',files:{name:i===4?'independent-test.png':i===5?'negative-pool.png':`train-gate-${i}.png`,
+        mimeType:'image/png',buffer:Buffer.from(content,'base64')},
+    }});
+    expect(uploaded.ok()).toBe(true);
+    const image=(await uploaded.json()).uploaded[0];
+    if(i===5){negative=image.id;continue}
+    if(i===4)independent=image.id;
+    else images.push(image.id);
+    const gt=await request.post(`/api/projects/${project}/annotations/${image.id}`,{data:{
+      boxes:[{class_id:0,label,x1:15+i*7,y1:24,x2:32+i*7,y2:58}],annotation_state:'annotated',
+      reviewed_label_codes:[label],expected_version:image.annotation_version,source_content_sha256:image.content_sha256,
+    }});
+    expect(gt.ok(),await gt.text()).toBe(true);
+  }
+  const ready=await request.post(`/api/v52/projects/${project}/images/mark-ready`,{data:{image_ids:[...images,independent]}});
+  expect(ready.ok()).toBe(true);
+  const pool=`/api/v61/projects/${project}/negative-pool`;
+  const category=await request.post(pool+'/categories',{data:{name:'排除背景目标的负样本'}});
+  expect(category.ok()).toBe(true);
+  const membership=await request.post(pool+'/members',{data:{
+    image_ids:[negative],action:'add',category_ids:[(await category.json()).id],require_empty_gt:true,
+  }});
+  expect(membership.ok(),await membership.text()).toBe(true);
+  expect(await membership.json()).toMatchObject({affected:1});
+  const publicMembers=await request.get(pool+'/ids');
+  expect(publicMembers.ok(),await publicMembers.text()).toBe(true);
+  expect((await publicMembers.json()).items).toEqual([negative]);
+  const scopedMembers=await request.get(pool+'/ids',{params:{algorithm_id:algorithm,algorithm_membership:true}});
+  expect(scopedMembers.ok(),await scopedMembers.text()).toBe(true);
+  expect((await scopedMembers.json()).items).not.toContain(negative);
+  const training=page.getByRole('dialog',{name:'创建训练任务',exact:true});
+  const mother=training.locator('.el-form-item').filter({hasText:'母模型'});
+  const enter=async()=>{
+    await page.getByRole('button',{name:'新建训练',exact:true}).click();
+    await training.getByRole('button',{name:new RegExp(name)}).click();
+    await expect(mother.getByRole('combobox')).toBeVisible();
+  };
+  await page.goto(`/app/#/projects/${project}/training/tasks`);
+  await enter();
+  const optionsResponse=await request.get('/api/training_options',{params:{project_id:project,algorithm_id:algorithm}});
+  expect(optionsResponse.ok(),await optionsResponse.text()).toBe(true);
+  const target=(await optionsResponse.json()).targets.find(item=>item.status==='ready');
+  expect(target?.type).toBe('local');
+  const options=target.base_models.filter(item=>assets.some(asset=>asset.sha256===item.sha256));
+  expect(options).toHaveLength(2);
+  const selectedModel=mother.locator('.el-select__selected-item').filter({hasText:options[0].name});
+  await expect(selectedModel).toBeVisible();
+  const {name:selection}=options[1];
+  const model=assets.find(item=>item.sha256===options[1].sha256);
+  await mother.locator('.el-select__wrapper').click();
+  await page.getByRole('option',{name:new RegExp(selection)}).click();
+  await expect(mother).toContainText(selection);
+  await expect(training.getByRole('heading',{name:'数据与模型',exact:true})).toBeVisible();
+  await training.getByRole('button',{name:/选择训练素材 · 正样本组/}).click();
+  const picker=page.getByRole('dialog',{name:'选择训练素材',exact:true});
+  await picker.getByRole('textbox',{name:'图片名称',exact:true}).fill('train-gate');
+  await picker.getByRole('button',{name:'搜索',exact:true}).click();
+  await expect(picker.getByRole('row').filter({hasText:'train-gate-0.png'})).toBeVisible();
+  const freeze=received('POST',`/api/v62/projects/${project}/training-materials/selection-reference`);
+  await picker.getByRole('button',{name:'冻结全部筛选结果',exact:true}).click();
+  const receipt=await freeze;
+  expect(receipt.ok(),await receipt.text()).toBe(true);
+  const frozen=await receipt.json();
+  expect(frozen.count).toBe(images.length);
+  await picker.getByRole('button',{name:'确认选择',exact:true}).click();
+  await expect(training.getByRole('button',{name:/正样本组 4 张/})).toBeVisible();
+  await training.getByText(label,{exact:true}).click();
+  const negativePage=received('POST',`/api/v62/projects/${project}/training-materials/role-page`);
+  await training.getByRole('button',{name:/从公共池添加负样本/}).click();
+  const poolPage=await negativePage;
+  expect(poolPage.ok(),await poolPage.text()).toBe(true);
+  expect(poolPage.request().postDataJSON()).toMatchObject({
+    algorithm_asset_id:algorithm,role:'train',negative_pool_only:true,negative_pool_scope:'project',
+    train_labels:[label],history_policy:'new_for_algorithm',
+  });
+  expect((await poolPage.json()).items).toEqual([expect.objectContaining({
+    id:negative,filename:'negative-pool.png',sample_role:'confirmed_negative',
+  })]);
+  await expect(picker.getByText('negative-pool.png',{exact:true})).toBeVisible();
+  await picker.getByRole('button',{name:'冻结筛选中的正式负样本',exact:true}).click();
+  await expect(picker.getByText('已冻结 1 张',{exact:true})).toBeVisible();
+  await picker.getByRole('button',{name:'应用负样本选择',exact:true}).click();
+  await expect(training.getByRole('button',{name:/从公共池添加负样本 · 1 张/})).toBeVisible();
+  await training.locator('.el-form-item').filter({hasText:'划分模式'}).locator('.el-select__wrapper').click();
+  await page.getByRole('option',{name:'独立 Test',exact:true}).click();
+  await training.getByRole('button',{name:/选择独立 Test/}).click();
+  await expect(picker.getByRole('combobox',{name:'素材来源'})).toHaveCount(0);
+  await expect(picker.getByText('negative-pool.png',{exact:true})).toHaveCount(0);
+  await picker.getByRole('row').filter({hasText:'independent-test.png'}).locator('.el-checkbox').click();
+  await picker.getByRole('button',{name:'确认选择',exact:true}).click();
+  await expect(training.getByRole('button',{name:/选择独立 Test · 1 张/})).toBeVisible();
+  await training.getByRole('button',{name:'下一步',exact:true}).click();
+  await expect(training.getByRole('heading',{name:'训练方案',exact:true})).toBeVisible();
+  await training.getByRole('button',{name:'下一步',exact:true}).click();
+  await expect(training.getByRole('heading',{name:'确认创建',exact:true})).toBeVisible();
+  await training.getByRole('button',{name:'取消',exact:true}).click();
+  await expect(training).toBeHidden();
+  await page.reload();
+  await enter();
+  await expect(mother).toContainText(selection);
+  await page.screenshot({path:info.outputPath('mother-model-restored-draft-1280x720.png'),animations:'disabled'});
+  await expect(training.getByRole('button',{name:/正样本组 4 张/})).toBeVisible();
+  await expect(training.getByRole('checkbox',{name:label,exact:true})).toBeChecked();
+  await expect(training.getByRole('button',{name:/选择独立 Test · 1 张/})).toBeVisible();
+  await training.getByRole('button',{name:'下一步',exact:true}).click();
+  await training.getByRole('button',{name:'下一步',exact:true}).click();
+  await training.getByText('我确认审核本次训练范围内全部背景素材，允许后台正式资格核验',{exact:true}).click();
+  await training.getByRole('button',{name:'核验并创建训练',exact:true}).click();
+  const confirmation=page.getByRole('dialog',{name:'确认本次训练',exact:true});
+  const start=received('POST',api+'/train/start');
+  await confirmation.getByRole('button',{name:'确认核验并创建',exact:true}).click();
+  const admitted=await start;
+  expect(admitted.status(),await admitted.text()).toBe(202);
+  const {task,preparation_task_id:preparationId}=await admitted.json();
+  const taskId=task.task_id;
+  expect(admitted.request().postDataJSON().model).toBe(`asset:${model.asset_id}`);
+  const prepared=JSON.parse(python(prepare,taskId,preparationId));
+  expect(prepared).toMatchObject({child:preparationId,parent:taskId,model:{asset_id:model.asset_id,sha256:model.sha256}});
+  expect(prepared.snapshot).toMatch(/^[a-f0-9]{64}$/);
+  expect(prepared.selection).toBeTruthy();
+  expect(prepared.images.map(row=>row.id).sort()).toEqual([...images,independent,negative].sort());
+  expect(prepared.train.sort()).toEqual([...images,negative].sort());
+  expect(prepared.test).toEqual([independent]);
+  expect(prepared.train_only).toEqual([negative]);
+  expect(prepared.plan.source.sha256).toBe(model.sha256);
+  await training.getByRole('button',{name:'查看训练任务',exact:true}).click();
+  await expect(page.getByRole('dialog',{name:'任务详情',exact:true})).toBeVisible();
+  const evidence=info.outputPath('verified-training-input.json');
+  await writeFile(evidence,JSON.stringify(prepared,null,2));
+  await info.attach('verified-training-input.json',{path:evidence,contentType:'application/json'});
+  await page.screenshot({path:info.outputPath('mother-model-prepared-task-1280x720.png'),animations:'disabled'});
+});

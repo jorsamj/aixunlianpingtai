@@ -1,0 +1,69 @@
+import {messageFromApiError,withRequestDeadline} from '../../../static/modules/api.js';
+export function login(){location.replace('/login?next='+encodeURIComponent(location.pathname+location.search+location.hash))}
+function objectRecord(value:unknown):Record<string,unknown>{
+  return value&&typeof value==='object'?value as Record<string,unknown>:{};
+}
+function errorText(value:unknown){
+  return typeof value==='string'&&value.trim()?value:undefined;
+}
+async function apiError(response:Response,mutation:boolean,allowPlainText=false){
+  const status=response.status;
+  if(status===401)login();
+  let plainMessage:string|undefined;
+  let body:unknown;
+  const mime=response.headers.get('Content-Type')?.split(';',1)[0].trim().toLowerCase();
+  if(allowPlainText&&status!==401&&mime==='text/plain'){
+    const text=await response.text().catch(()=>'');
+    // Display short business messages only. Keep raw diagnostics out of the UI.
+    const message=text.trim();
+    if(message.length<=240&&!/[<>\x00-\x1f\x7f]/.test(message)&&
+        !/(?:https?:\/\/|[A-Z]:[\\/]|\\\\|\/[^\s/]+\/|\b(?:authorization|bearer|cookie|token|password|secret|api[-_ ]?key)\b|\beyJ[\w-]+\.[\w-]+\.[\w-]+)/i.test(message)){
+      plainMessage=errorText(message);
+    }
+  }else{
+    body=await response.json().catch(()=>undefined);
+  }
+  const record=objectRecord(body);
+  const error=objectRecord(record.error);
+  const detail=objectRecord(record.detail);
+  const message=messageFromApiError({
+    message:errorText(error.message)??errorText(record.message)??errorText(detail.message)
+      ??errorText(record.detail)??plainMessage??`请求失败（HTTP ${status}）`,
+    detail:errorText(error.detail)??errorText(detail.detail),
+    solution:errorText(error.solution)??errorText(record.solution)??errorText(detail.solution),
+  });
+  return Object.assign(new Error(message),{
+    httpStatus:status,
+    code:record.code??error.code??detail.code,
+    outcome:mutation&&(status===408||status===429||status>=500)?'UNKNOWN':undefined,
+  });
+}
+export function request<T>(url:string,options:RequestInit={},timeoutMs?:number):Promise<T>{
+  const mutation=!!options.method&&!['GET','HEAD'].includes(options.method.toUpperCase());
+  return withRequestDeadline(async signal=>{
+    const headers=new Headers(options.headers);
+    if(!(options.body instanceof FormData)&&!headers.has('Content-Type'))headers.set('Content-Type','application/json');
+    const response=await fetch(url,{...options,credentials:'same-origin',signal,headers});
+    if(!response.ok)throw await apiError(response,mutation);
+    try{return await response.json() as T}
+    catch{
+      // These callers require a JSON payload, including a receipt for writes.
+      throw Object.assign(new Error(`响应缺少有效 JSON（HTTP ${response.status}）`),{
+        httpStatus:response.status,
+        code:'INVALID_JSON_RESPONSE',
+        outcome:mutation?'UNKNOWN':undefined,
+      });
+    }
+  },{signal:options.signal||undefined,mutation,timeoutMs});
+}
+// Text responses (logs/reports) keep the same 401/deadline/cancel contract as JSON reads.
+export function requestText(url:string,options:RequestInit={}):Promise<string>{
+  const mutation=!!options.method&&!['GET','HEAD'].includes(options.method.toUpperCase());
+  return withRequestDeadline(async signal=>{
+    const headers=new Headers(options.headers);
+    if(!headers.has('Accept'))headers.set('Accept','text/plain');
+    const response=await fetch(url,{...options,credentials:'same-origin',signal,headers});
+    if(!response.ok)throw await apiError(response,mutation,true);
+    return await response.text();
+  },{signal:options.signal||undefined,mutation});
+}

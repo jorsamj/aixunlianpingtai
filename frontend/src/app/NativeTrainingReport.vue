@@ -1,0 +1,395 @@
+<script setup lang="ts">
+import {computed,nextTick,onBeforeUnmount,ref,watch} from 'vue';
+import {useRoute,useRouter} from 'vue-router';
+import {trainingReaderApi,type ReportSelection,type TrainingReport} from '../api/training-reader';
+import {browseError} from '../api/model-browse';
+import {fetchTrainingRecovery,type TrainingRecoveryTruth} from '../api/training-actions';
+import type {VersionDetail} from '../types/model-browse';
+import {modelBrowseApi} from '../api/model-browse';
+import {useReadScope} from '../composables/useReadScope';
+import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
+import {trainingMetricCredibility} from '../../../static/modules/training-report-credibility.js';
+import NativeReportCharts from './NativeReportCharts.vue';
+import NativeEvaluation from './NativeEvaluation.vue';
+import {request} from './http';
+import {legacyUrl} from './navigation';
+
+const props=defineProps<{embedded?:boolean;jobId?:string}>();
+const emit=defineEmits<{changeJob:[id:string];close:[];viewTask:[id:string]}>();
+const route=useRoute(),router=useRouter(),controller=new AbortController();
+onBeforeUnmount(()=>controller.abort());
+const projectId=String(route.params.projectId);
+const context={projectId,get:request,memory:{}};
+const reads=useReadScope(controller),api=trainingReaderApi(context),versions=modelBrowseApi(context);
+const report=ref<TrainingReport|null>(null),selection=ref<ReportSelection|null>(null),root=ref<HTMLElement|null>(null);
+// A near-perfect Val mAP is a warning, not a success claim; the helper only uses
+// facts the report already carries.
+const credibility=computed(()=>trainingMetricCredibility(report.value));
+const offset=ref(0),job=ref('');
+const query=(key:string)=>{
+  const value=route.query[props.embedded&&key==='tab'?'report_tab':key];
+  return typeof value==='string'?value:'';
+};
+const receiptTarget=computed(()=>({name:'training-tasks',params:{projectId},query:{task:selection.value?.jobId,detail:'data'}}));
+function visitReceipt(event:MouseEvent){
+  if(event.metaKey||event.ctrlKey||event.shiftKey||event.altKey||event.button!==0)return;
+  const id=selection.value?.jobId;
+  if(!id)return;
+  event.preventDefault();
+  if(props.embedded)emit('viewTask',id);
+  else void router.push({...receiptTarget.value,query:{task:id,detail:'data'}});
+}
+const sourceHref=computed(()=>router.resolve({name:'training-tasks',params:{projectId},query:Object.fromEntries(
+  Object.entries(route.query).filter(([key])=>!['report','report_tab','view','issue'].includes(key))
+)}).href);
+const selectedJobId=computed(()=>props.jobId||String(route.params.jobId||''));
+const PANES=['overview','history','evaluation','samples','trace'] as const;
+function durationText(value:unknown){
+ const seconds=Number(value);
+ if(value==null||!Number.isFinite(seconds)||seconds<0)return '未记录';
+ const total=Math.round(seconds),hours=Math.floor(total/3600),minutes=Math.floor((total%3600)/60),rest=total%60;
+ return hours?`${hours} 小时 ${minutes} 分`:(minutes?`${minutes} 分 ${rest} 秒`:`${rest} 秒`);
+}
+const timingFacts=computed<[string,unknown][]>(()=>{
+ const timing=report.value?.timing;
+ if(!timing)return[['训练计时','未记录']];
+ return [
+  ['自然经过时间',durationText(timing.wall_elapsed_seconds)],
+  ['有效训练时间',timing.active_training_seconds==null?'未记录':durationText(timing.active_training_seconds)+(timing.active_training_seconds_complete===true?'':'（记录不完整）')],
+  ['最近一次执行耗时',durationText(timing.attempt_elapsed_seconds)],
+  ['首次开始时间',timing.first_started_at||'未记录'],
+  ['计时状态',timing.timing_status==='verified'?'已核验':'未核验（缺少可靠起止时间）'],
+ ];
+});
+const pane=computed(()=>PANES.includes(query('tab') as typeof PANES[number])?query('tab'):'overview');
+// Saved metrics and lineage share one bounded version-detail read per report;
+// it never scans the version history or infers relationships from names. Every
+// value and error is stored with the algorithm/version scope it was read for, so a
+// late response or a route change can never show another version's lineage.
+type TraceVersion={base_version_id?:string;parent_version_id?:string;training_lineage?:Record<string,unknown>;training_parameters?:Record<string,unknown>;snapshot_id?:string;dataset_revision_id?:string;metrics?:Record<string,unknown>};
+type TraceDetail={scope:string;version:TraceVersion;artifacts:VersionDetail['artifacts']};
+const checkpoint=ref<TrainingRecoveryTruth|null>(null);
+function readCheckpoint(){
+  const id=selection.value?.jobId;
+  if(!id||reads.busy.checkpoint)return;
+  void reads.run('checkpoint',signal=>fetchTrainingRecovery(projectId,id,signal),value=>{
+    if(selection.value?.jobId===id)checkpoint.value=value;
+  });
+}
+const checkpointText=computed(()=>{
+  if(!checkpoint.value)return '尚未核验';
+  if(checkpoint.value.checkpoint_available===true)return '服务端已记录可用 Checkpoint';
+  return checkpoint.value.available===true?'服务端未提供可用 Checkpoint':'未提供 Checkpoint 可用性证据';
+});
+const traceDetail=ref<TraceDetail|null>(null),traceFailure=ref<{scope:string;message:string}|null>(null),traceBusy=ref(false);
+let traceToken=0;
+const traceScope=computed(()=>canonical.value?canonical.value.algorithmId+'/'+canonical.value.versionId:'');
+const routeKey=computed(()=>[String(route.name),projectId,String(route.params.algorithmId??''),String(route.params.versionId??''),selectedJobId.value].join('|'));
+const traceError=computed(()=>traceFailure.value&&traceFailure.value.scope===traceScope.value?traceFailure.value.message:'');
+const trace=computed(()=>traceDetail.value&&traceDetail.value.scope===traceScope.value?traceDetail.value:null);
+function resetTrace(){traceToken++;traceDetail.value=null;traceFailure.value=null;traceBusy.value=false}
+async function loadTrace(){
+  const current=canonical.value,scope=traceScope.value;
+  if(!current||!scope||traceBusy.value||traceDetail.value?.scope===scope)return;
+  const token=++traceToken,key=routeKey.value;
+  const live=()=>token===traceToken&&!controller.signal.aborted&&scope===traceScope.value&&key===routeKey.value;
+  traceBusy.value=true;traceFailure.value=null;
+  try{
+    const value=await versions.detail(current.algorithmId,current.versionId,controller.signal);
+    if(!live())return;
+    traceDetail.value={scope,version:value.version,artifacts:value.artifacts};
+  }catch(cause){if(live())traceFailure.value={scope,message:browseError(cause)}}
+  finally{if(token===traceToken)traceBusy.value=false}
+}
+function selectPane(name:string){
+  tab(name);
+  if((name==='trace'||name==='overview')&&!traceError.value)void loadTrace();
+}
+const canonical=computed(()=>{
+  const current=selection.value;
+  const algorithmId=report.value?.algorithm_id||current?.algorithmId;
+  const versionId=report.value?.version_id||current?.versionId;
+  return algorithmId&&versionId?{algorithmId,versionId,jobId:current?.jobId||''}:null;
+});
+// A changed canonical identity drops lineage read for a previous version/algorithm.
+watch(traceScope,()=>{
+  if(traceDetail.value&&traceDetail.value.scope!==traceScope.value)traceDetail.value=null;
+  if(traceFailure.value&&traceFailure.value.scope!==traceScope.value)traceFailure.value=null;
+  if(pane.value==='trace')void loadTrace();
+});
+const back=computed(()=>{
+  const source=query('back');
+  if(source.startsWith('/projects/')){
+    const original=router.resolve(source);
+    if(original.params.projectId===projectId&&(original.name==='algorithms'||original.name==='training-tasks'||original.name==='quality-centre'))return original.fullPath;
+  }
+  return {name:route.name==='version-report'?'algorithms':'training-tasks',params:{projectId}};
+});
+function versionBridge(action:'report'|'evaluation',algorithmId:string,versionId:string){
+  const source=typeof back.value==='string'?router.resolve(back.value):null;
+  const url=legacyUrl(projectId,'算法列表',algorithmId,versionId,action);
+  return source?.name==='algorithms'
+    ?url+'&'+new URLSearchParams({return_to:source.fullPath})
+    :url;
+}
+const originalEvaluation=computed(()=>canonical.value?versionBridge('evaluation',canonical.value.algorithmId,canonical.value.versionId):'');
+const originalReport=computed(()=>canonical.value
+  ?versionBridge('report',canonical.value.algorithmId,canonical.value.versionId)
+  :legacyUrl(projectId,'训练任务','','','task-report')+'&'+new URLSearchParams({task_id:selection.value?.jobId||String(route.params.jobId||'')}));
+const states:Record<string,string>={AVAILABLE:'报告已记录',PARTIAL:'仅有部分训练结果',NOT_GENERATED:'报告尚未生成',NOT_FOUND:'报告或任务记录不存在',ERROR:'报告读取异常',DEFERRED:'报告超出读取边界'};
+const reportSources:Record<string,string>={DURABLE_FINALIZED:'正式训练产物',LEGACY_RECORDED:'历史训练记录'};
+const resultLabels:Record<string,string>={SUCCEEDED:'已完成',FAILED:'失败',CANCELLED:'已取消',PARTIAL_SUCCESS:'部分成功',
+  RUNNING:'运行中',QUEUED:'排队中',NOT_GENERATED:'未生成',UNAVAILABLE:'不可用',COMPLETED:'已完成',FINISHED:'已完成',DONE:'已完成'};
+const statusText=(value?:string)=>value?resultLabels[value.toUpperCase()]||value:undefined;
+const metricFields=[['Precision','precision'],['Recall','recall'],['mAP50','map50'],['mAP50-95','map50_95']] as const;
+
+function tab(name:string){
+   if(props.embedded){void router.replace({query:{...route.query,report_tab:name==='overview'?undefined:name}});return;}
+  void router.replace({query:{...route.query,tab:name==='overview'?undefined:name}});
+}
+function page(start:number){
+  const current=selection.value;
+  if(!current?.jobId)return;
+  void reads.run('report',signal=>api.report(current,signal,start),value=>{
+    if(value.algorithm_id&&value.version_id){
+      selection.value={...current,algorithmId:value.algorithm_id,versionId:value.version_id};
+    }
+    report.value=value;
+    offset.value=value.history_offset??start;
+    if((pane.value==='trace'||pane.value==='overview')&&!traceError.value)void loadTrace();
+  });
+}
+function load(){
+  reads.cancel('report');
+  reads.cancel('checkpoint');
+  checkpoint.value=null;
+  report.value=null;
+  selection.value=null;
+  offset.value=0;
+  resetTrace();
+  if(route.name==='version-report'){
+    const algorithmId=String(route.params.algorithmId),versionId=String(route.params.versionId);
+    void reads.run('version',signal=>versions.detail(algorithmId,versionId,signal),value=>{
+      selection.value={algorithmId,versionId,jobId:value.version.training_job_id||'',returnPage:'assets'};
+      job.value=selection.value.jobId;
+      // The version route already returned this exact version detail; reuse it for
+      // the trace pane under the same scope key instead of a second identical read.
+      traceDetail.value={scope:algorithmId+'/'+versionId,version:value.version,artifacts:value.artifacts};
+      if(pane.value==='trace')void loadTrace();
+      if(job.value)page(0);
+      else {
+        const version=value.version;
+        report.value={
+          ok:true,project_id:projectId,job_id:'',algorithm_id:algorithmId,version_id:versionId,
+          state:'PARTIAL',source:'已保存算法版本',message:'此版本没有已绑定的训练任务。执行终态、停止条件及历史曲线未提供。',
+          val_metrics:version.val_metrics,test_metrics:version.test_metrics,
+          result:{snapshot_id:version.training_lineage?.snapshot_id,dataset_revision_id:version.training_lineage?.dataset_revision_id},
+        };
+      }
+    });
+  }else{
+    selection.value={jobId:selectedJobId.value,returnPage:'tasks'};
+    job.value=selection.value.jobId;
+    page(0);
+  }
+}
+function openTask(){
+   if(props.embedded){if(job.value.trim())emit('changeJob',job.value.trim());return;}
+  if(job.value.trim())void router.push({name:'training-report',params:{projectId,jobId:job.value.trim()},query:{back:query('back')||undefined}});
+}
+// Deep link into the evaluation samples of this same report, keeping the back target.
+function openSamples(kind:'tp'|'fp'|'fn'){
+  const current=canonical.value;
+  if(!current)return;
+  const search={tab:'evaluation',view:'samples',issue:kind,back:query('back')||undefined};
+   if(props.embedded){void router.replace({query:{...route.query,report_tab:'evaluation',view:'samples',issue:kind}});return;}
+  void router.push(route.name==='version-report'
+    ?{name:'version-report',params:{projectId,algorithmId:current.algorithmId,versionId:current.versionId},query:search}
+    :{name:'training-report',params:{projectId,jobId:selection.value?.jobId||String(route.params.jobId||'')},query:search});
+}
+watch(()=>props.embedded?selectedJobId.value:route.path,load,{immediate:true});
+watch(routeKey,()=>{void nextTick(()=>root.value?.scrollIntoView({block:'start'}))},{flush:'post'});
+</script>
+
+<template>
+  <section ref="root" class="native-report" aria-label="训练报告">
+    <header class="report-heading">
+      <div>
+        <a v-if="embedded" :href="sourceHref" @click.prevent="emit('close')">返回来源</a>
+        <router-link v-else :to="back">返回来源</router-link>
+        <h2>{{pane==='evaluation'?'独立评测':'训练报告'}}</h2>
+      </div>
+      <div class="report-actions">
+        <el-button @click="load">重新读取</el-button>
+        <el-popover trigger="click" placement="bottom-end" :width="360">
+          <template #reference><el-button>更多报告操作</el-button></template>
+          <div class="report-menu">
+            <form class="report-actions" @submit.prevent="openTask">
+              <el-input v-model="job" aria-label="切换训练任务 ID" placeholder="训练任务 ID"/>
+              <el-button native-type="submit" :disabled="!job.trim()">打开报告</el-button>
+            </form>
+            <a v-if="selection" :href="originalReport">完整训练报告</a>
+            <a v-if="canonical" :href="legacyUrl(projectId,'算法列表',canonical.algorithmId,canonical.versionId,'lineage')">完整训练溯源</a>
+            <ReadOnlyFacts :fields="[['项目',projectId],['任务',selection?.jobId],['算法',canonical?.algorithmId],['版本',canonical?.versionId]]"/>
+          </div>
+        </el-popover>
+      </div>
+    </header>
+    <nav class="report-actions report-tabs" aria-label="报告内容">
+      <el-button v-for="[key,label] in [['overview','训练概况'],['history','训练过程'],['evaluation','独立评测'],['samples','样本诊断'],['trace','训练溯源']]" :key="key" text :aria-current="pane===key?'page':undefined" :aria-pressed="pane===key" :disabled="key!=='overview'&&!canonical" @click="selectPane(key)">{{label}}</el-button>
+      <a v-if="report&&selection?.jobId" :href="router.resolve(receiptTarget).href" @click="visitReceipt">查看模型初始化回执</a>
+    </nav>
+    <el-alert v-if="reads.errors.version||reads.errors.report" :title="reads.errors.version||reads.errors.report" type="error" :closable="false"/>
+    <el-skeleton v-if="reads.busy.version||(reads.busy.report&&!report&&pane!=='evaluation')" :rows="6" animated/>
+    <NativeEvaluation v-if="pane==='evaluation'&&canonical" :key="canonical.algorithmId+'/'+canonical.versionId" :project-id="projectId" v-bind="canonical" :legacy-href="originalEvaluation"/>
+    <template v-else-if="report">
+      <div v-if="pane==='overview'" class="report-grid report-metric-grid" aria-label="主要评测指标">
+        <section class="report-panel"><h3>Val 指标</h3><ReadOnlyFacts :fields="metricFields.map(([label,key])=>[label,report?.val_metrics?.[key]])"/></section>
+        <section class="report-panel"><h3>独立 Test 指标</h3><ReadOnlyFacts :fields="[['正式评测状态',statusText(report.test_status)],...metricFields.map(([label,key]):[string,unknown]=>[label,report?.test_metrics?.[key]])]"/></section>
+        <section class="report-panel" aria-label="版本保存指标"><h3>版本保存指标</h3>
+          <p v-if="!canonical">此报告未绑定算法版本。</p>
+          <p v-else-if="traceError" role="alert">版本保存指标读取失败：{{traceError}} <el-button link type="primary" @click="loadTrace">重试</el-button></p>
+          <p v-else-if="traceBusy" role="status">正在读取已绑定版本。</p>
+          <ReadOnlyFacts v-else-if="trace?.version.metrics&&Object.keys(trace.version.metrics).length" :fields="metricFields.map(([label,key])=>[label,trace?.version.metrics?.[key]])"/>
+          <p v-else>已绑定版本未提供保存指标。</p>
+        </section>
+      </div>
+      <section v-if="pane==='overview'" class="report-panel report-record">
+        <h3>{{states[report.state]||report.state}}</h3>
+        <p v-if="report.message">{{report.message}}</p>
+        <ReadOnlyFacts :fields="[['记录来源',reportSources[report.source||'']||report.source],['任务状态',typeof report.result?.status==='string'?statusText(report.result.status):undefined],['失败记录',report.result?.error],['早停原因',report.result?.early_stopping_reason],['质量门禁',report.result?.quality_gate_reason],['训练结果',report.result?.training_outcome],['最终 Epoch',report.result?.completed_epochs??report.result?.current_epoch],['请求 Epoch',report.result?.requested_epochs],['最佳 Epoch',report.result?.best_epoch],['训练耗时（秒）',report.result?.elapsed_seconds],['开始时间',report.result?.started_at],['完成时间',report.result?.finished_at],['训练快照',report.result?.snapshot_id],['数据集修订',report.result?.dataset_revision_id]]"/>
+      </section>
+      <section v-if="pane==='overview'&&credibility" class="report-panel credibility-panel" aria-label="指标可信度提示">
+        <h3>指标可信度提示</h3>
+        <p>Val mAP50 记录为 {{credibility.display}}，接近满分。高 mAP 不等于现场可用：</p>
+        <ul><li v-for="note in credibility.notes" :key="note">{{note}}</li></ul>
+        <p class="report-note">当前 Val、已记录最佳结果与独立 Test 是不同基准，不能互相替代或直接比较。</p>
+      </section>
+      <section v-if="pane==='overview'" class="report-panel">
+        <h3>训练计时</h3>
+        <ReadOnlyFacts :fields="timingFacts"/>
+        <p>自然经过时间包含排队与等待；有效训练时间只统计 Trainer 记录的实际训练秒数，记录不完整时不做补齐。</p>
+      </section>
+      <section v-if="pane==='overview'" class="report-panel" aria-label="模型产物和 Checkpoint">
+        <h3>模型产物与 Checkpoint</h3>
+        <p v-if="!canonical">报告未关联正式算法版本，暂无可读取的版本产物。</p>
+        <p v-else-if="traceBusy" role="status">正在读取版本产物。</p>
+        <p v-else-if="traceError" role="alert">版本产物读取失败。<el-button link @click="loadTrace">重试</el-button></p>
+        <template v-else-if="trace">
+          <ul v-if="trace.artifacts.items.length" class="report-artifacts">
+            <li v-for="artifact in trace.artifacts.items" :key="artifact.artifact_id">
+              <strong>{{artifact.file_name||artifact.artifact_id}}</strong>
+              <span>{{artifact.artifact_kind}}<template v-if="artifact.storage_status"> · {{artifact.storage_status}}</template></span>
+            </li>
+          </ul>
+          <p v-else>正式版本未登记产物。</p>
+          <p v-if="trace.artifacts.truncated">当前仅展示已读取的产物摘要。</p>
+          <router-link :to="{name:'algorithms',params:{projectId},query:{algorithm:canonical.algorithmId,version:canonical.versionId}}">查看正式版本与产物</router-link>
+        </template>
+        <div class="report-actions" v-if="selection?.jobId">
+          <span role="status">{{checkpointText}}</span>
+          <el-button :loading="reads.busy.checkpoint" @click="readCheckpoint">核验 Checkpoint</el-button>
+        </div>
+        <p v-if="reads.errors.checkpoint" role="alert">Checkpoint 读取失败：{{reads.errors.checkpoint}}</p>
+      </section>
+      <section v-if="pane==='overview'" class="report-panel">
+        <h3>冻结快照的样本分布</h3>
+        <template v-if="report.fixed_zip_split">
+          <h3>按 ZIP 来源固定划分</h3>
+          <template v-if="report.fixed_zip_split.state==='VERIFIED'">
+            <ReadOnlyFacts :fields="[['Train',report.fixed_zip_split.counts?.train],['Val',report.fixed_zip_split.counts?.validation],['Test',report.fixed_zip_split.counts?.test],['输入冻结摘要',report.fixed_zip_split.input_freeze_id]]"/>
+            <details><summary>ZIP 来源规则</summary><ReadOnlyFacts :fields="Object.entries(report.fixed_zip_split.sources||{}).map(([job,source])=>[job,source.rule_digest])"/></details>
+          </template>
+          <p v-else>固定划分冻结证据不可用</p>
+        </template>
+        <ReadOnlyFacts v-if="Object.keys(report.sample_distribution||{}).length"
+          :fields="Object.entries(report.sample_distribution||{}).map(([role,counts])=>[role,`正样本 ${counts.positive} · 已确认负样本 ${counts.confirmed_negative}`])"/>
+        <p v-else>暂无可核验的分角色统计。</p>
+      </section>
+      <div v-if="pane==='overview'" class="report-grid">
+        <section class="report-panel"><h3>训练参数</h3><h4>请求配置</h4><ReadOnlyFacts :fields="Object.keys(report.configuration||{}).length?Object.entries(report.configuration||{}):[['参数记录',null]]"/><h4>实际执行参数</h4><ReadOnlyFacts :fields="Object.keys(report.actual_parameters||{}).length?Object.entries(report.actual_parameters||{}):[['参数记录',null]]"/><template v-if="Object.keys(report.historical_parameters||{}).length"><h4>历史参数（来源未标注）</h4><ReadOnlyFacts :fields="Object.entries(report.historical_parameters||{})"/></template></section>
+        <section class="report-panel"><h3>可信度与质量诊断</h3><ReadOnlyFacts :fields="[['质量状态',report.quality_status],...Object.entries(report.credibility||{})]"/><ul v-if="report.warnings?.length"><li v-for="(warning,index) in report.warnings" :key="index">{{warning}}</li></ul></section>
+        <section v-if="Object.keys(report.best_metrics||{}).length" class="report-panel"><h3>已记录最佳结果<template v-if="report.result?.best_epoch!=null">（Epoch {{report.result.best_epoch}}）</template></h3><ReadOnlyFacts :fields="metricFields.map(([label,key])=>[label,report?.best_metrics?.[key]])"/></section>
+        <section v-if="report.result" class="report-panel"><h3>最终训练结果</h3><ReadOnlyFacts :fields="[['状态',report.result.status],['完成原因',report.result.completion_reason],['完成 Epoch',report.result.completed_epochs],['请求 Epoch',report.result.requested_epochs],['最佳 Epoch',report.result.best_epoch],['错误',report.result.error]]"/><p>这里是最终训练结果，不是最终 epoch 的指标快照；最终 epoch 指标以下方训练过程记录为准。</p></section>
+      </div>
+      <section v-else-if="pane==='history'" class="report-panel">
+        <h3>已记录训练过程</h3>
+        <el-empty v-if="!report.history?.length" description="当前页没有已记录的 Epoch"/>
+        <NativeReportCharts v-else :history="report.history"/>
+        <el-table v-if="report.history?.length" :data="report.history" max-height="360" empty-text="当前页没有已记录的 Epoch">
+          <el-table-column v-for="[key,label] in [['epoch','Epoch'],['precision','Precision'],['recall','Recall'],['map50','mAP50'],['map50_95','mAP50-95'],['box_loss','Train box loss'],['val_box_loss','Val box loss'],['duration_seconds','耗时（秒）']]" :key="key" :label="label" min-width="105"><template #default="{row}">{{row[key]??'未提供'}}</template></el-table-column>
+        </el-table>
+        <div class="report-actions"><el-button :disabled="offset===0||reads.busy.report" @click="page(Math.max(0,offset-100))">上一页 Epoch</el-button><span>偏移 {{offset}} / {{report.history_total??'未提供'}}</span><el-button :disabled="!report.history_has_next||reads.busy.report" @click="page(offset+100)">下一页 Epoch</el-button></div>
+      </section>
+      <section v-else-if="pane==='samples'" class="report-panel" aria-label="样本诊断">
+        <h3>已记录的问题与异常</h3>
+        <ReadOnlyFacts :fields="[['任务状态',report.result?.status],['失败记录',report.result?.error],['早停原因',report.result?.early_stopping_reason],['质量门禁',report.result?.quality_gate_reason],['训练结果',report.result?.training_outcome],['质量状态',report.quality_status]]"/>
+        <ul v-if="report.warnings?.length" class="report-warnings"><li v-for="(warning,index) in report.warnings" :key="index">{{warning}}</li></ul>
+        <p v-if="Object.keys(report.credibility||{}).length" class="report-note">可信度诊断字段见“训练概况”中的可信度与质量诊断分区；本页只汇总可执行的问题线索。</p>
+        <h3>进入样本与后续处理</h3>
+        <p class="report-note">FP/FN、低置信度、类别退化与冻结图片证据在“独立评测”中按真实评测结果展示；困难样本、采纳与补数在“困难样本与继续训练”中处理。</p>
+        <div class="report-actions">
+          <el-button :disabled="!canonical" @click="openSamples('tp')">查看 TP 正确识别样本</el-button>
+          <el-button :disabled="!canonical" @click="openSamples('fp')">查看 FP 误检样本</el-button>
+          <el-button :disabled="!canonical" @click="openSamples('fn')">查看 FN 漏检样本</el-button>
+          <a v-if="canonical" :href="originalEvaluation">完整评测与样本证据</a>
+        </div>
+        <p v-if="report.test_status==='not_generated'" class="report-note">该任务没有独立 Test 评测记录，因此没有 Test 侧的 FP/FN 证据；正式 Test 不会因困难样本被重新用于训练。</p>
+      </section>
+      <section v-else-if="pane==='trace'" class="report-panel" aria-label="训练溯源">
+        <h3>身份与来源</h3>
+        <ReadOnlyFacts :fields="[['记录来源',report.source],['任务',selection?.jobId],['算法',canonical?.algorithmId],['版本',canonical?.versionId],['训练快照',report.result?.snapshot_id],['数据集修订',report.result?.dataset_revision_id],['固定 ZIP 划分',report.fixed_zip_split?.state]]"/>
+        <el-alert v-if="traceError" :title="traceError" type="error" :closable="false"/>
+        <el-skeleton v-if="traceBusy&&!trace" :rows="3" animated/>
+        <template v-else-if="trace">
+          <h3>版本血缘</h3>
+          <ReadOnlyFacts :fields="[['父版本 ID',trace.version.parent_version_id],['基础版本 ID',trace.version.base_version_id]]"/>
+          <ReadOnlyFacts v-if="Object.keys(trace.version.training_lineage||{}).length" :fields="Object.entries(trace.version.training_lineage||{})"/>
+          <p v-else class="report-note">未记录血缘字段；不根据版本名称推断父版本或母模型。</p>
+          <div v-if="trace.version.parent_version_id||trace.version.base_version_id" class="report-actions">
+            <router-link v-if="trace.version.parent_version_id&&canonical" :to="{name:'version-report',params:{projectId,algorithmId:canonical.algorithmId,versionId:String(trace.version.parent_version_id)},query:{back:query('back')||undefined}}">查看父版本报告</router-link>
+            <router-link v-if="trace.version.base_version_id&&canonical" :to="{name:'version-report',params:{projectId,algorithmId:canonical.algorithmId,versionId:String(trace.version.base_version_id)},query:{back:query('back')||undefined}}">查看基础版本报告</router-link>
+          </div>
+        </template>
+        <p v-else-if="!traceError" class="report-note">尚未读取版本血缘；打开本页按需读取一次，不扫描历史版本。</p>
+        <h3>冻结数据与评测基准</h3>
+        <ReadOnlyFacts :fields="[['Train/Val/Test 来源',report.fixed_zip_split?'按 ZIP 来源固定划分':(Object.keys(report.sample_distribution||{}).length?'按冻结快照样本角色':'未记录')],['输入冻结摘要',report.fixed_zip_split?.input_freeze_id],['独立 Test 评测状态',report.test_status]]"/>
+        <h3>后续证据链</h3>
+        <div class="report-actions">
+          <router-link v-if="canonical" :to="{name:'version-report',params:{projectId,algorithmId:canonical.algorithmId,versionId:canonical.versionId},query:{tab:'evaluation',back:query('back')||undefined}}">独立评测</router-link>
+          <router-link v-if="canonical" :to="{name:'version-conversions',params:{projectId,algorithmId:canonical.algorithmId,versionId:canonical.versionId}}">转换记录</router-link>
+          <router-link v-if="canonical" :to="{name:'external-publish-native',params:{projectId},query:{algorithm:canonical.algorithmId,version:canonical.versionId}}">交付记录</router-link>
+          <a v-if="canonical" :href="legacyUrl(projectId,'算法列表',canonical.algorithmId,canonical.versionId,'lineage')">原训练溯源</a>
+        </div>
+      </section>
+    </template>
+    <el-empty v-else-if="selection&&!selection.jobId" description="此版本没有已绑定的训练任务报告"/>
+  </section>
+</template>
+
+<style scoped>
+.report-artifacts{list-style:none;padding:0;margin:0 0 8px}
+.report-artifacts li{display:flex;justify-content:space-between;flex-wrap:wrap;gap:4px 12px;padding:7px 0;overflow-wrap:anywhere}
+.report-artifacts span{color:var(--workspace-muted)}
+
+.native-report{min-width:0}.report-heading{display:flex;justify-content:space-between;align-items:end;gap:12px;flex-wrap:wrap}.report-heading h2{margin:0 0 4px;font-size:21px}.report-heading p{color:var(--workspace-muted);overflow-wrap:anywhere}
+.report-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.report-actions :deep(.el-input){max-width:190px}.report-actions :deep(.el-button){margin-left:0}.report-tabs{margin:16px 0}
+.report-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:12px}.report-panel{min-width:0;background:var(--workspace-surface);border-radius:var(--workspace-radius);padding:16px;margin-bottom:12px}.report-grid .report-panel{margin:0}.report-panel h3{margin-top:0;font-size:16px}.report-panel .report-actions{margin-top:12px}
+.report-note{margin:8px 0;font-size:12px;color:var(--workspace-muted,#52525b)}
+.credibility-panel{border-color:var(--el-color-warning-light-5);background:var(--el-color-warning-light-9)}
+.credibility-panel ul{margin:6px 0;padding-left:20px;font-size:13px;line-height:1.7}
+.report-warnings{margin:8px 0;padding-left:20px;font-size:13px;color:var(--el-color-warning);line-height:1.7}
+.report-panel :deep(.readonly-facts){font-size:13px}
+.report-metric-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,245px),1fr));margin-block:var(--ui-space-3)}
+.report-metric-grid .report-panel{border:1px solid var(--workspace-line);padding:var(--ui-space-3) var(--ui-space-4)}
+.report-metric-grid h3{margin:0 0 var(--ui-space-2)}
+.report-metric-grid :deep(dd){font-variant-numeric:tabular-nums}
+.report-tabs{border-bottom:1px solid var(--workspace-line);gap:6px 14px}
+.report-tabs :deep(.el-button){border-radius:0;border-bottom:2px solid transparent;white-space:nowrap}
+.report-tabs :deep(.el-button[aria-current=page]){color:var(--ui-primary-strong);border-bottom-color:var(--ui-primary);font-weight:650}
+.report-tabs>a{margin-inline-start:auto;white-space:nowrap}
+.report-menu{display:grid;gap:10px;min-width:0}
+@media (min-width:800px){
+  .report-record :deep(.readonly-facts){grid-template-columns:repeat(2,max-content minmax(0,1fr))}
+}
+</style>
