@@ -297,7 +297,10 @@ test('ZIP label pager, search and staged creation work before mixed-purpose impo
       await dialogBody.evaluate(node=>{node.scrollTop=0});
       await expect(page.getByRole('button',{name:'核对导入范围',exact:true})).toBeInViewport();
       await expect(table.getByRole('columnheader',{name:'图片／框数量'})).toBeVisible();
-      await expect.poll(()=>aboveFooter(table.locator('tbody tr').first())).toBe(true);
+      await expect.poll(()=>table.locator('tbody tr').nth(1).evaluate(row=>{
+        const scroll=row.closest('.review-table-scroll');
+        return row.getBoundingClientRect().bottom<=scroll.getBoundingClientRect().bottom+1;
+      })).toBe(true);
       await expect.poll(()=>aboveFooter(pager)).toBe(true);
       await page.screenshot({path:info.outputPath(`zip-mapping-1280x720-zoom-${zoom*100}.png`),animations:'disabled'});
     }
@@ -312,7 +315,11 @@ test('ZIP label pager, search and staged creation work before mixed-purpose impo
     await expect(confirm).toBeEnabled();
     await expect(review.getByRole('alert').filter({hasText:'实际导入影响尚未核验'})).toBeVisible();
     await expect(review.getByRole('row').filter({hasText:'object_0'})).toContainText(category);
-    await page.screenshot({path:info.outputPath('zip-confirm-1440x900.png'),animations:'disabled'});
+    for(const [width,height] of [[1280,720],[1366,768],[1440,900],[1920,1080]]){
+      await page.setViewportSize({width,height});
+      await expect(confirm).toBeInViewport();
+      await page.screenshot({path:info.outputPath(`zip-confirm-${width}x${height}.png`),animations:'disabled'});
+    }
     await confirm.click();
     const job=async()=> (await (await request.get(`${origin}/api/v19/projects/${project.id}/import/jobs/${id}`)).json());
     await expect.poll(async()=>(await job()).status).toBe('done');
