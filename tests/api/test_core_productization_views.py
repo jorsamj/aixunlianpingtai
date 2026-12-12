@@ -302,7 +302,7 @@ def test_training_wall_measures_mixed_durable_history_with_valid_request_files(c
     )
     initial = {status: 0 for status in ('queued', 'running', 'completed', 'failed', 'stopped')}
     legacy = [{'id': 'local-only-mixed', 'task_name': '历史归档', 'status': 'done'}]
-    versioned_ids = {f'mix-{index:04}' for index in range(1, 13)}
+    versioned_ids = {f'mix-{index:04}' for index in range(1506) if index % 19 and index % 4}
     for index in range(1506):
         identity = f'mix-{index:04}'
         state, stage = states[index % len(states)]
@@ -398,7 +398,7 @@ def test_training_wall_measures_mixed_durable_history_with_valid_request_files(c
         cases = [{}, {'cursor': f'{scope}.1500'}, {'algorithm': 'line-1', 'group': 'queued'},
                  {'query': '归档说明 0000'}, {'kind': 'TRAINING_PREPARE'}]
         with ThreadPoolExecutor(max_workers=2) as pool:
-            warm = list(pool.map(fetch, cases * 2))
+            warm = list(pool.map(fetch, cases * 6))
         assert warm[1][0]['total'] == 1507 and len(warm[1][0]['items']) == 7
         queued = warm[2][0]['items']
         assert queued
@@ -416,6 +416,7 @@ def test_training_wall_measures_mixed_durable_history_with_valid_request_files(c
         stop.set()
         sampler.join(timeout=1)
     times = sorted(row[1] for row in warm)
+    assert measurements['verified_version_reads'] == len(versioned_ids) * (2 + len(warm))
     print(json.dumps({'cold_ms': round(cold, 1), 'warm_p50_ms': round(median(times), 1),
                       'warm_p95_ms': round(times[ceil(.95 * len(times))-1], 1), 'warm_sample_count': len(times),
                       'concurrent_readers': 2, 'digest_bound_task_count': len(versioned_ids),
