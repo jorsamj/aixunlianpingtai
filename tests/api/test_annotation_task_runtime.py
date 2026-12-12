@@ -316,11 +316,28 @@ def test_annotation_task_freezes_template_version_and_task_prompt_override(
         "id": "tpl-1", "name": "火焰模板", "version": 7, "version_id": "tpl-v7",
         "prompt": "模板 {{labels_json}} {{output_schema}}",
     }])
-    response = client.post(f"/api/v60/projects/{project_id}/annotation-tasks", json={
-        "image_ids": [image["id"]], "labels_text": "fire",
+    reference = io.BytesIO()
+    Image.new("RGB", (96, 64), "darkred").save(reference, format="JPEG")
+    uploaded = client.post(f"/api/projects/{project_id}/images",
+                           files=[("files", ("reference.jpg", reference.getvalue(), "image/jpeg"))],
+                           data={"dataset_id": "default"})
+    assert uploaded.status_code == 200, uploaded.text
+    reference_id = uploaded.json()["uploaded"][0]["id"]
+    materials = app_module.material_store(project_id)
+    reference_sha = materials.get_many([reference_id])[0]["content_sha256"]
+    annotations = AnnotationRepository(app_module.project_dir(project_id))
+    annotations.upsert(reference_id, [{"label": "fire", "x1": 5, "x2": 25, "y1": 6, "y2": 30}],
+                       "annotated", ["fire"], source_content_sha256=reference_sha)
+    base = f"/api/v60/projects/{project_id}"
+    selected = client.post(base + "/annotation-selections", json={})
+    assert selected.status_code == 200, selected.text
+    packet = {
+        "request_id": "frozen-ai-create-reference", "selection_ref": selected.json()["selection_ref"],
+        "image_ids": [], "excluded_image_ids": [reference_id], "reference_image_ids": [reference_id], "labels_text": "fire",
         "model_config_id": "model-1", "prompt_template_id": "tpl-1",
         "prompt_override": "本任务 {{labels_json}} {{output_schema}}",
-    })
+    }
+    response = client.post(base + "/annotation-tasks", json=packet)
     assert response.status_code == 202, response.text
     public = response.json()
     assert "rendered_prompt_preview" not in public
@@ -328,6 +345,14 @@ def test_annotation_task_freezes_template_version_and_task_prompt_override(
     assert request["prompt_template_snapshot"]["version_id"] == "tpl-v7"
     assert request["effective_prompt_template"].startswith("本任务")
     assert request["prompt_source"] == "task_override"
+    assert request["image_ids"] == [image["id"]]
+    assert request["reference_image_ids"] == [reference_id]
+    receipt = client.get(base + "/annotation-tasks/by-request/" + packet["request_id"])
+    assert receipt.status_code == 200 and receipt.json()["id"] == public["id"]
+    assert client.post(base + "/annotation-tasks", json=packet).json()["id"] == public["id"]
+    assert client.post(base + "/annotation-tasks", json={**packet, "reference_image_ids": []}).status_code == 409
+    only = isolated_task_runtime[0].list(project_id=project_id, kinds=(TaskKind.AI_ANNOTATION,)).items
+    assert [task.task_id for task in only] == [public["id"]]
 
 
 def test_annotation_task_detail_reads_real_worker_checkpoint_counts(client, seeded_project, isolated_task_runtime):
