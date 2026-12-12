@@ -1112,6 +1112,11 @@ footer{justify-content:flex-end;margin-top:12px;color:var(--workspace-muted);fon
   .task-filters{display:grid;flex:1 1 100%;grid-template-columns:repeat(4,minmax(0,1fr))}
   .task-filters :deep(.el-select){width:100%;min-width:0}
 }
+@media(min-width:800px) and (max-height:620px){
+  .training-tasks > .el-table :deep(.el-table__body-wrapper .el-scrollbar__wrap){
+    max-height:max(96px,calc(100dvh - 350px));
+  }
+}
 .training-batch-bar{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:0 0 8px;padding:8px 12px;background:var(--workspace-hover);border-radius:6px;font-size:12px;color:var(--workspace-ink)}
 .training-batch-bar .training-batch-danger{margin-inline-start:auto}
 .training-batch-pending{background:var(--el-color-warning-light-9);border:1px solid var(--el-color-warning-light-7)}

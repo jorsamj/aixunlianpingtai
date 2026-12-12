@@ -140,7 +140,26 @@ test('the real desktop training wall pages 1500+ tasks with scoped history and d
       await expect.poll(async()=>Math.abs(await page.evaluate(()=>innerWidth)-1280/zoom)).toBeLessThan(1);
       await expect(page.getByRole('button',{name:'上一页',exact:true})).toBeInViewport();
       await page.screenshot({path:info.outputPath(`training-wall-last-page-1280x720-zoom-${zoom*100}.png`),animations:'disabled'});
+      const lastRow=page.getByRole('row').filter({hasText:'legacy-only-scale'});
+      const legacyDetail=lastRow.getByRole('link',{name:'详情',exact:true});
+      await legacyDetail.scrollIntoViewIfNeeded();
+      await expect(legacyDetail).toBeInViewport({ratio:1});
+      await expect(page.getByRole('button',{name:'上一页',exact:true})).toBeInViewport();
     }
+    await page.goto(url);
+    await expect(page.getByText('本页 20 条 · 共 1502 条',{exact:true})).toBeVisible();
+    const rows=page.getByRole('row').filter({has:page.getByRole('button',{name:'详情',exact:true})});
+    await expect(rows).toHaveCount(20);
+    const lastDetails=rows.last().getByRole('button',{name:'详情',exact:true});
+    const tableScroll=page.locator('.training-tasks > .el-table .el-table__body-wrapper .el-scrollbar__wrap');
+    expect(await tableScroll.evaluate(node=>node.scrollHeight>node.clientHeight)).toBe(true);
+    await tableScroll.evaluate(node=>{node.scrollTop=node.scrollHeight});
+    await expect(lastDetails).toBeInViewport({ratio:1});
+    await expect(page.getByRole('heading',{name:'训练任务',exact:true})).toBeInViewport({ratio:1});
+    await expect(page.getByRole('button',{name:'下一页',exact:true})).toBeInViewport();
+    await page.screenshot({path:info.outputPath('training-wall-dense-last-action-1280x720-zoom-150.png'),animations:'disabled'});
+    await lastDetails.click();
+    await expect(page.getByRole('dialog',{name:'任务详情',exact:true})).toBeVisible();
     for(const response of starts){
       expect(response.ok()).toBe(true);
       expect((await response.json()).items.length).toBeLessThanOrEqual(20);
