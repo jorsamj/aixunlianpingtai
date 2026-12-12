@@ -471,7 +471,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
       <el-icon v-if="external(algorithm)"><Aim/></el-icon>
       <template v-else>{{ Array.from(algorithm.name.trim())[0]||'算' }}</template>
      </span>
-     <div class="algorithm-copy"><h2><router-link :id="'algorithm-link-'+algorithm.id" class="algorithm-title-link" :to="algorithmTarget(algorithm.id)">{{ algorithm.name }}</router-link></h2>
+     <div class="algorithm-copy"><h2><router-link :id="'algorithm-link-'+algorithm.id" class="algorithm-title-link workspace-ellipsis" :title="algorithm.name" :to="algorithmTarget(algorithm.id)">{{ algorithm.name }}</router-link></h2>
      <div class="algorithm-identity-meta">
       <span v-if="algorithm.algorithm_type">{{algorithmTypeLabel(algorithm.algorithm_type)}}</span>
       <span>{{sourceLabel(algorithm)}}</span>
@@ -685,7 +685,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
 .algorithm-summary { min-width:0; }
 .algorithm-card .algorithm-metrics { display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,76px),1fr));gap:10px 12px;margin:0; }
 .algorithm-card .algorithm-metrics > div { display:grid;align-content:start;gap:4px;min-width:0; }
-.algorithm-metrics dt { color:var(--ui-text-meta);font-size:var(--ui-font-small);white-space:normal; }
+.algorithm-metrics dt { color:var(--ui-text-meta);font-size:var(--ui-font-small);white-space:nowrap; }
 .algorithm-metrics dd { margin:0;font-size:var(--ui-font-secondary);font-weight:600;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;line-height:1.25; }
 .algorithm-metrics dd.algorithm-metric-value { font-size:var(--ui-font-metric); }
 .algorithm-metrics .algorithm-metric-value > span,.algorithm-metrics dd.algorithm-metric-missing,.algorithm-metrics dd.algorithm-metric-detail {

@@ -349,7 +349,7 @@ const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',ann
       <el-tag v-if="row.negative_pool" size="small" type="info" effect="plain">公共池</el-tag>
       <el-tag size="small" effect="plain">{{reviewName[row.negative_pool?.review_status||row.annotation_state||'']||'状态待核验'}}</el-tag>
      </p>
-     <p v-if="row.negative_pool" class="pool-member-categories">{{row.negative_pool.categories?.map(c=>c.name).join('、')||'未分类'}}</p>
+     <p v-if="row.negative_pool" class="pool-member-categories workspace-ellipsis" :title="row.negative_pool.categories?.map(c=>c.name).join('、')">{{row.negative_pool.categories?.map(c=>c.name).join('、')||'未分类'}}</p>
     </article>
    </div>
   </el-checkbox-group>
@@ -425,7 +425,7 @@ const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',ann
 .pool-grid article p{margin:5px 0;font-size:12px}
 .pool-grid :deep(.el-checkbox){align-items:flex-start;max-inline-size:100%;height:auto;min-block-size:32px;padding-block-start:5px;white-space:normal}
 .pool-grid :deep(.el-checkbox__input){flex:none;margin-block-start:.2em}
-.pool-grid :deep(.el-checkbox__label){min-inline-size:0;white-space:normal;overflow-wrap:anywhere;line-height:1.4}
+.pool-grid :deep(.el-checkbox__label){min-inline-size:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:1.4}
 .pool-member-meta{display:flex;align-items:center;flex-wrap:wrap;gap:4px}
 .pool-member-categories{color:var(--ui-text-secondary);overflow-wrap:anywhere;line-height:1.45}
 .pool-selection{background:var(--workspace-surface);gap:var(--ui-space-3)}

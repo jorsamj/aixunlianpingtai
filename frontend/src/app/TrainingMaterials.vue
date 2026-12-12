@@ -442,7 +442,7 @@ void load();
 <div v-if="poolScope" v-loading="busy" class="training-pool-gallery material-pool-gallery" aria-label="负样本图库">
  <article v-for="row in rows" :key="row.id" :class="{chosen:isSelected(row.id)}">
   <MaterialPreview :image="row" :project-id="projectId" framed/>
-  <el-checkbox :aria-label="`选择 ${row.filename||row.id}`" :model-value="isSelected(row.id)"
+  <el-checkbox :title="row.filename||row.id" :aria-label="`选择 ${row.filename||row.id}`" :model-value="isSelected(row.id)"
     :disabled="busy||(reference?(!edit||!membershipReady||!members.includes(row.id)):row.selectable===false)" @change="toggle(row.id)">{{row.filename||row.id}}</el-checkbox>
   <div class="training-pool-facts">
    <el-tag size="small" effect="plain">{{roleLabels[row.sample_role]||'资格待核验'}}</el-tag>
@@ -489,7 +489,7 @@ color:var(--el-text-color-secondary)}form,.actions,footer{display:flex;flex-wrap
 .training-pool-gallery article { min-width:0; padding:8px; border:1px solid var(--ui-border); background:var(--ui-surface); }
 .training-pool-gallery article.chosen { border-color:var(--ui-primary); background:var(--ui-primary-soft); }
 .training-pool-gallery :deep(.el-checkbox) { max-width:100%; height:auto; min-height:32px; white-space:normal; }
-.training-pool-gallery :deep(.el-checkbox__label) { overflow-wrap:anywhere; }
+.training-pool-gallery :deep(.el-checkbox__label) { min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
 .training-pool-facts { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
 .training-pool-facts span,.training-pool-gallery small { font-size:12px; overflow-wrap:anywhere; }
 .training-pool-gallery .el-empty { grid-column:1/-1; }

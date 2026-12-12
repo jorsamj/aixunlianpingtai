@@ -159,7 +159,7 @@ function saveEdit(row:PoolCategory){
     <el-table-column label="分类" min-width="170">
       <template #default="{row}">
         <el-input v-if="editing===row.id" v-model="editName" aria-label="分类名称" maxlength="100" :disabled="saving" @keyup.enter="saveEdit(row)"/>
-        <strong v-else>{{row.name}}</strong>
+        <strong v-else class="workspace-ellipsis" :title="row.name">{{row.name}}</strong>
       </template>
     </el-table-column>
     <el-table-column label="引用素材" width="100"><template #default="{row}">{{typeof row.material_count==='number'?row.material_count:'未提供'}}</template></el-table-column>

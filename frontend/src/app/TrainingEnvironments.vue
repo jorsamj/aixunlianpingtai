@@ -490,7 +490,7 @@ loadAll();
    <el-table class="asset-table" v-loading="reads.busy.assets&&!assetsLoaded" :data="filteredAssets" row-key="asset_id" size="small" :empty-text="assetsLoaded?(hasAssetFilters?'没有匹配的母模型':'暂无已登记母模型'):'尚未读取母模型资产'">
     <el-table-column label="母模型" min-width="220">
      <template #default="{row}">
-      <el-button link type="primary" class="asset-link" :disabled="!row.asset_id" @click="openAsset(row)">{{assetName(row)}}</el-button>
+      <el-button link type="primary" class="asset-link" :title="assetName(row)" :disabled="!row.asset_id" @click="openAsset(row)"><span class="workspace-ellipsis">{{assetName(row)}}</span></el-button>
       <small>{{assetSource(row)}} · {{sizeText(row.size_bytes)}}</small>
      </template>
     </el-table-column>
@@ -505,7 +505,7 @@ loadAll();
     <el-table-column label="公共资格" min-width="135">
      <template #default="{row}"><WorkspaceStatus v-bind="publicState(row)"/></template>
     </el-table-column>
-    <el-table-column label="本机文件与环境" min-width="185">
+    <el-table-column label="本机文件与环境" min-width="185" show-overflow-tooltip>
      <template #default="{row}">{{localState(row)}}</template>
     </el-table-column>
     <el-table-column label="操作" width="110">
@@ -763,7 +763,7 @@ loadAll();
 .asset-catalog .asset-catalog-note{margin:var(--ui-space-2) 0 0;}
 .asset-summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--ui-space-2);margin:var(--ui-space-3) 0;}
 .asset-summary>div{padding:var(--ui-space-3);border:1px solid var(--ui-border);border-radius:var(--ui-radius-control);background:var(--ui-bg);}
-.asset-summary dt{color:var(--ui-text-secondary);font-size:var(--ui-font-small);}
+.asset-summary dt{color:var(--ui-text-secondary);font-size:var(--ui-font-small);white-space:nowrap;}
 .asset-summary dd{margin:4px 0 0;color:var(--ui-text);font-size:22px;font-weight:var(--ui-weight-heading);font-variant-numeric:tabular-nums;}
 .asset-filters{margin:0 0 var(--ui-space-3);}
 .asset-filters summary{cursor:pointer;color:var(--ui-text-secondary);}

@@ -19,10 +19,14 @@ const options=computed(()=>props.categories.map(row=>({
   inactive:row.enabled===false||row.enabled===0,
   disabled:props.assign&&(row.enabled===false||row.enabled===0),
 })));
+const selectionTitle=computed(()=>{
+  const value=model.value;
+  return Array.isArray(value)?undefined:options.value.find(option=>option.value===value)?.label;
+});
 </script>
 
 <template>
- <el-select-v2 v-model="model" class="negative-category-select" :aria-label="label" :placeholder="placeholder"
+ <el-select-v2 v-model="model" class="negative-category-select" :aria-label="label" :placeholder="placeholder" :title="selectionTitle"
    :options="options" :multiple="multiple" :multiple-limit="multipleLimit" :disabled="disabled" :loading="loading"
    :no-data-text="readError?'分类读取失败':'暂无分类'" no-match-text="没有匹配的分类"
    clearable filterable collapse-tags :max-collapse-tags="1" :value-on-clear="''" :height="288" :item-height="36">
