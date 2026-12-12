@@ -78,7 +78,7 @@ onBeforeUnmount(()=>controller.abort());
 </script>
 
 <template>
- <nav class="material-pool-controls" aria-label="负样本池导航">
+ <nav class="material-pool-controls algorithm-pool-nav" aria-label="负样本池导航">
   <router-link :to="{name:'materials',params:{projectId}}">素材库</router-link>
   <router-link :to="{name:'public-negative-pool',params:{projectId}}">项目公共负样本池</router-link>
   <span aria-current="page">算法负样本池</span>
@@ -91,3 +91,12 @@ onBeforeUnmount(()=>controller.abort());
  <el-alert v-if="categoryError" :title="`分类读取失败：${categoryError}`" type="warning" :closable="false"/>
  <NegativePool standalone :context="context" :pool-categories="categories"/>
 </template>
+
+<style scoped>
+@media(min-width:1000px){
+ .algorithm-pool-nav{display:flex;align-items:center;gap:16px;margin-bottom:8px}
+ .algorithm-pool-nav>:is(a,span){white-space:nowrap}
+ .algorithm-pool-nav>[aria-current=page]{color:var(--ui-primary-strong);font-weight:650}
+ .algorithm-pool-nav>.el-button{margin-inline-start:auto}
+}
+</style>

@@ -199,8 +199,10 @@ test('public pool desktop gallery pages 48 distinct isolated images and reviews 
  await expect(workbench.locator('.pool-grid article')).toHaveCount(48);
  await expect(workbench.getByRole('button',{name:'移出池内选择'})).toHaveCount(0);
  await expect(page.getByRole('navigation',{name:'负样本池导航'})).toBeVisible();
- await expect(workbench.locator('.pool-grid img').first()).toHaveJSProperty('naturalWidth',240);
  await page.setViewportSize({width:1280,height:720});
+ for(let index=0;index<4;index++){
+  await expect(workbench.locator('.pool-grid img').nth(index)).toHaveJSProperty('naturalWidth',240);
+ }
  await page.screenshot({path:info.outputPath('algorithm-pool-native-shell-1280x720.png'),animations:'disabled'});
 });
 async function fixture(page,request,count=201){
