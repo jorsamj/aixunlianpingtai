@@ -468,10 +468,11 @@ loadAll();
    <dl v-if="assetsLoaded" class="asset-summary workspace-inline-facts" aria-label="已读取资产概况">
     <div v-for="{label,count} in inventorySummary" :key="label"><dt>{{label}}</dt><dd>{{count}}</dd></div>
    </dl>
+   <div class="asset-toolbar">
    <div class="asset-catalog-controls">
     <el-input v-model="assetQuery" class="env-search" clearable aria-label="搜索母模型" placeholder="搜索名称、资产 ID 或 SHA256"/>
     <span v-if="assetsLoaded&&hasAssetFilters" class="asset-match-count" role="status">匹配 {{filteredAssets.length}} / {{assetRows.length}} 项</span>
-    <span v-if="assets?.verification_environment?.status" class="asset-environment asset-environment-detail">
+    <span v-if="assets?.verification_environment?.status" class="asset-environment asset-environment-detail" :class="{'asset-environment-ready':assets.verification_environment.status==='CONFIGURED'}">
      {{assets.verification_environment.status==='CONFIGURED'?'隔离校验环境已配置':verificationReasonText(assets.verification_environment.code||assets.verification_environment.status)}}
     </span>
    </div>
@@ -486,6 +487,7 @@ loadAll();
      <el-button v-if="hasAssetFilters" @click="resetAssetFilters">重置筛选</el-button>
     </div>
    </details>
+   </div>
    <el-alert v-if="reads.errors.assets" :title="reads.errors.assets" type="error" :closable="false"/>
    <el-table class="asset-table" v-loading="reads.busy.assets&&!assetsLoaded" :data="filteredAssets" row-key="asset_id" size="small" :empty-text="assetsLoaded?(hasAssetFilters?'没有匹配的母模型':'暂无已登记母模型'):'尚未读取母模型资产'">
     <el-table-column label="母模型" min-width="220">
@@ -817,5 +819,18 @@ loadAll();
  .asset-summary.workspace-inline-facts{display:flex;flex-wrap:wrap;align-items:baseline;gap:8px 20px;margin-block:6px 12px}
  .asset-summary.workspace-inline-facts>div{display:flex;align-items:baseline;gap:6px;padding:0;background:none;border:0}
  .asset-summary.workspace-inline-facts dd{margin:0;font-size:14px}
+}
+@media(min-width:1100px){
+ .training-environments{position:relative}
+ .env-head{position:absolute;z-index:1;inset-block-start:0;inset-inline-end:0;min-height:40px;align-items:center}
+ .training-environments:has(>.el-alert) .env-head{position:static}
+ .asset-toolbar{display:flex;align-items:end;flex-wrap:wrap;gap:8px 12px;margin:0 0 12px}
+ .asset-catalog-controls{flex:1 1 190px;min-width:0;margin:0;padding:0;border:0;background:none;gap:4px}
+ .asset-catalog-controls .env-search{width:100%}
+ .asset-environment-ready{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+ .asset-filters{flex:1 1 600px;min-width:0;margin:0}
+ .asset-filter-fields label{flex:1 1 104px;width:auto;min-width:0}
+ .asset-table .asset-link{white-space:nowrap}
+ .asset-table .asset-link :deep(>span){min-width:0}
 }
 </style>

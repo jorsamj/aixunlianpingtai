@@ -57,6 +57,23 @@ test('label catalog preserves metadata, reference rejection and confirmed writes
  await expect(page.getByRole('dialog')).toContainText('仍被正式标注');await page.getByRole('button',{name:'取消',exact:true}).click();
  await row.getByRole('button',{name:'删除',exact:true}).click();await page.getByRole('button',{name:'确认删除',exact:true}).click();await expect(page.getByRole('dialog')).toHaveCount(0);await expect(page.getByText('安全帽',{exact:true})).toHaveCount(0);
  expect(writes).toBe(4);expect(errors).toEqual([]);
+ const longName='高速输送带与自动分拣工位西侧回流区域临时遮挡识别类别和夜间特征校对';
+ for(const count of [80,300]){
+  rows=[...initial(),...Array.from({length:count-3},(_,i)=>({
+   class_id:i+3,code:`line_${i+3}`,display_name:i===count-4?longName:`输送线区域 ${i+3}`,
+   color:'#404040',hotkey:'',aliases:[],affected_images:0,usage_boxes:0,
+  }))];
+  await page.setViewportSize({width:1280,height:720});
+  await page.getByRole('button',{name:'刷新标签',exact:true}).click();
+  await expect(page.getByLabel('标签概览')).toContainText(String(count));
+  await page.locator('.el-pager').getByText(String(Math.ceil(count/50)),{exact:true}).click();
+  const fullName=page.getByText(longName,{exact:true});
+  await expect(fullName).toHaveAttribute('title',longName);
+  await fullName.scrollIntoViewIfNeeded();
+  await expect(fullName).toBeInViewport();
+  expect(await fullName.evaluate(element=>getComputedStyle(element).whiteSpace)).toBe('nowrap');
+  await page.screenshot({path:testInfo.outputPath(`labels-${count}-1280x720.png`),animations:'disabled'});
+ }
 });
 
 test('label unification keeps exact sources, original task logs, task recovery and cancel truth',async({page},testInfo)=>{
