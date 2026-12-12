@@ -123,8 +123,11 @@ void load();
 
 <template>
   <section aria-label="暂存切帧结果" class="video-stage">
-    <div class="stage-actions">
-      <strong>暂存切帧结果</strong>
+    <div class="stage-actions stage-heading">
+      <p v-if="page" role="status">已抽取 {{page.total}} 张 · {{page.ingestion?statusLabels[page.ingestion.status]||page.ingestion.status:'待确认入库'}}
+        <template v-if="page.ingestion?.result"> · 已入库 {{page.ingestion.result.ingested_frames}} · 失败 {{page.ingestion.result.failed_frames}} · 已排除 {{page.ingestion.result.excluded_frames}}</template>
+      </p>
+      <strong v-else>暂存切帧结果</strong>
       <el-button size="small" :loading="reads.busy.frames" @click="load()">刷新入库状态</el-button>
       <a v-if="page?.ingestion?.result?.ingested_frames" :href="materialUrl">查看该视频入库素材</a>
     </div>
@@ -136,9 +139,6 @@ void load();
       <el-button :disabled="submitting||reads.busy.frames" @click="load()">核对原入库请求</el-button>
       <el-button v-if="checkedEmpty" :disabled="submitting||reads.busy.frames||storageError" @click="submit(false,true)">重试原入库请求</el-button>
     </el-alert>
-    <p v-if="page" role="status">已抽取 {{page.total}} 张 · {{page.ingestion?statusLabels[page.ingestion.status]||page.ingestion.status:'待确认入库'}}
-      <template v-if="page.ingestion?.result"> · 已入库 {{page.ingestion.result.ingested_frames}} · 失败 {{page.ingestion.result.failed_frames}} · 已排除 {{page.ingestion.result.excluded_frames}}</template>
-    </p>
     <el-button v-if="page?.ingestion&&['FAILED','PARTIAL_SUCCESS','CANCELLED'].includes(page.ingestion.status)" :loading="submitting" @click="submit(true)">重试未完成入库</el-button>
     <div v-if="page && !frozen && !pending" class="stage-actions">
       <el-button size="small" @click="selectPage">选择本页</el-button>
@@ -192,7 +192,7 @@ void load();
 
 <style scoped>
 .video-stage { gap: .8rem; }
-.video-stage > [role="status"] { margin: 0; padding: .65rem .8rem; border: 1px solid var(--ui-border); border-radius: 8px; background: var(--el-fill-color-light); line-height: 1.6; overflow-wrap: anywhere; }
+.stage-heading [role="status"] { margin: 0; line-height: 1.6; overflow-wrap: anywhere; }
 .stage-actions :deep(.el-button + .el-button) { margin-left: 0; }
 .frame-grid article { min-width: 0; background: var(--el-bg-color); align-content: start; }
 .frame-grid article label, .frame-grid article span, .frame-grid article small { overflow-wrap: anywhere; line-height: 1.5; }
@@ -208,6 +208,10 @@ void load();
     gap: .5rem;
     flex-basis: 240px;
   }
+}
+@media (min-width: 800px) and (max-width: 1050px) {
+  .video-stage { margin-top: .5rem; gap: .5rem; }
+  .frame-grid { grid-template-columns: repeat(auto-fill,minmax(170px,1fr)); gap: .5rem; }
 }
 @media (max-width: 600px) { .frame-grid { grid-template-columns: repeat(auto-fill,minmax(120px,1fr)); } .stage-confirm label:has(.el-select) { flex: 1 1 100%; } }
 </style>

@@ -326,11 +326,17 @@ test('ZIP label pager, search and staged creation work before mixed-purpose impo
     await page.screenshot({path:info.outputPath('zip-scan-image-1440x900.png'),animations:'disabled'});
     await page.keyboard.press('Escape');
     await expect(individual).toBeHidden();
+    await images.getByRole('checkbox',{name:'显示缩略图',exact:true}).check();
+    const thumbnail=images.getByRole('img',{name:imagePath,exact:true});
+    await expect.poll(()=>thumbnail.evaluate(image=>image.naturalWidth)).toBeGreaterThan(100);
     await images.getByRole('combobox',{name:`逐图用途 ${imagePath}`,exact:true}).selectOption('negative');
     await images.getByRole('combobox',{name:`逐图分类 ${imagePath}`,exact:true}).click();
     await page.getByRole('option').filter({hasText:category}).click();
     await expect(images.getByRole('row').filter({hasText:imagePath})).toContainText('缺失 TXT');
+    await images.getByRole('checkbox',{name:'仅本页已覆盖',exact:true}).check();
+    await expect(images.getByRole('row')).toHaveCount(2);
     await page.screenshot({path:info.outputPath('zip-individual-purpose-1440x900.png'),animations:'disabled'});
+    await images.getByRole('checkbox',{name:'仅本页已覆盖',exact:true}).uncheck();
     await images.getByRole('button',{name:'完成',exact:true}).click();
     await page.reload();
     await expect(page.getByRole('row').filter({hasText:'mixed-review.zip'})).toBeVisible();

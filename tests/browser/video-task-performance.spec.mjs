@@ -148,6 +148,7 @@ assert scheduler.run_once()`,data],{timeout:20000});
       await expect.poll(async()=>Math.abs(await page.evaluate(()=>innerWidth)-1280/zoom)).toBeLessThan(1);
       await expect(confirm).toBeInViewport({ratio:1});
       await expect(purpose).toBeInViewport({ratio:1});
+      await expect(vue.locator('img').first()).toBeInViewport({ratio:.7});
       await page.screenshot({path:info.outputPath(`video-confirm-ingestion-1280x720-zoom-${zoom*100}.png`),animations:'disabled'});
       const frameAction=vue.getByRole('button',{name:'查看详情',exact:true}).last();
       await frameAction.scrollIntoViewIfNeeded();

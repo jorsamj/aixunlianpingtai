@@ -29,6 +29,11 @@ interface ImpactPreview {
 }
 const impact=shallowRef<ImpactPreview>();
 const imagePurposes=computed(()=>draft.value?.imagePurposes||{});
+const showImageThumbnails=ref(false);
+const coveredOnPage=ref(false);
+const visibleScannedImages=computed(()=>coveredOnPage.value
+  ?scannedImages.value.filter(row=>Boolean(imagePurposes.value[row.path]))
+  :scannedImages.value);
 const imagesOpen=ref(false),imagesLoading=ref(false),imagesQuery=ref(''),imagesOffset=ref(0),imagesTotal=ref(0);
 const scannedImages=shallowRef<ScannedImage[]>([]),imagesError=ref('');
 const limit=20;
@@ -454,9 +459,18 @@ onMounted(()=>void load());
     <form class="review-actions" @submit.prevent="loadImages()">
      <el-input v-model="imagesQuery" aria-label="搜索 ZIP 图片路径" clearable maxlength="200"/>
      <el-button native-type="submit" :loading="imagesLoading">搜索</el-button>
+     <el-checkbox v-model="showImageThumbnails">显示缩略图</el-checkbox>
+     <el-checkbox v-model="coveredOnPage">仅本页已覆盖</el-checkbox>
     </form>
     <el-alert v-if="imagesError" :title="imagesError" type="error" :closable="false"/>
-    <el-table :data="scannedImages" row-key="path" v-loading="imagesLoading" max-height="48vh" aria-label="ZIP 扫描图片">
+    <el-table :data="visibleScannedImages" row-key="path" v-loading="imagesLoading" max-height="48vh"
+      :empty-text="coveredOnPage?'本页没有已覆盖图片':'未找到图片'" aria-label="ZIP 扫描图片">
+     <el-table-column v-if="showImageThumbnails" label="缩略图" width="84">
+      <template #default="{row}">
+       <MaterialPreview class="zip-scan-thumbnail" :image="{id:row.path,filename:row.path}" :project-id="projectId"
+         :zip-scan="{jobId:id,path:row.path,digest:draft?.scanDigest||''}" :show-boxes="false" framed passive />
+      </template>
+     </el-table-column>
      <el-table-column prop="path" label="图片路径" min-width="210" show-overflow-tooltip>
       <template #default="{row}">
        <el-button link type="primary" :title="row.path" @click="individualPreview=row">{{row.path}}</el-button>
@@ -592,6 +606,7 @@ select{max-width:100%;height:34px;color:var(--ui-text);background:var(--ui-surfa
 .impact-summary>div{display:flex;gap:6px;white-space:nowrap}
 .impact-summary dd{margin:0;font-weight:650}
 .review-staged{margin-inline-end:10px;font-size:12px;color:var(--ui-text-secondary)}
+.zip-scan-thumbnail{--media-frame:4 / 3}
 @media(min-width:760px) and (max-width:1100px){
  .zip-label-confirm,.review-section{gap:6px}
  .review-steps{padding-bottom:5px}

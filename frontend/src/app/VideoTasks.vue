@@ -391,7 +391,7 @@ async function stop(task: VideoTask) {
       <template #footer><el-button :disabled="busy" @click="showCreate = false">取消</el-button><el-button v-if="uncertain&&pendingId" :loading="checking" :disabled="busy" @click="checkReceipt">核对原请求</el-button><el-button type="primary" native-type="submit" form="video-task-form" :disabled="uncertain" :loading="busy">创建任务</el-button></template>
     </el-dialog>
     <el-dialog v-model="showDetail" title="切帧任务详情" :width="detail?.result?.ingestion_mode==='preview'?'min(1000px, 94vw)':'min(620px, 94vw)'" destroy-on-close>
-      <dl v-if="detail" class="readonly-facts video-facts">
+      <dl v-if="detail" class="readonly-facts video-facts" :class="{'video-staged-facts':detail.result?.ingestion_mode==='preview'}">
         <dt>视频</dt><dd>{{ detail.video_name }}</dd>
         <dt>状态</dt><dd>{{ detail.statusText }}</dd>
         <dt>素材归属</dt><dd>{{ splitLabel(detail.split) }}</dd>
@@ -441,4 +441,7 @@ async function stop(task: VideoTask) {
 .video-facts dd { min-width: 0; overflow-wrap: anywhere; }
 .video-note { line-height: 1.6; }
 .video-staged-footer { flex: 1; width: 100%; text-align: start; }
+@media (min-width:800px) and (max-width:1050px) {
+  .video-staged-facts { grid-template-columns:repeat(3,max-content minmax(0,1fr)); padding:6px 8px; gap:4px 8px; }
+}
 </style>
