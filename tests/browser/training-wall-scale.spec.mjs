@@ -18,7 +18,7 @@ project = sys.argv[1]
 repository = app.shared_task_repository()
 records = (
     replace(TaskRecord.new(f'wall-{i:04}', project, TaskKind.TRAINING, 'request.json', 'test:scale', priority=37),
-            status=TaskStatus.SUCCEEDED)
+            status=TaskStatus.SUCCEEDED, stage='finished', progress=100)
     for i in range(1501)
 )
 with closing(repository._connect()) as connection, connection:
@@ -34,6 +34,11 @@ with closing(repository._connect()) as connection, connection:
 app.shared_task_artifacts().atomic_write_json('wall-0000', 'request.json', {
     'asset_algorithm_id': 'archived-vision', 'asset_algorithm_name': '历史产线检测'
 })
+for index in range(1481, 1501):
+    app.shared_task_artifacts().atomic_write_json(f'wall-{index:04}', 'request.json', {
+        'asset_algorithm_id': 'inspection-line', 'asset_algorithm_name': '产线入口人员及防护装备检测',
+        'task_name': f'固定相机回归 · 批次 {index}',
+    })
 app.write_json(app.project_dir(project) / 'jobs' / 'wall-0000' / 'job.json', {
     'id': 'wall-0000', 'asset_algorithm_id': 'archived-vision', 'status': 'finished',
     'completed_epochs': 2, 'best_epoch': 1,
@@ -42,7 +47,7 @@ app.write_json(app.project_dir(project) / 'jobs' / 'wall-0000' / 'job.json', {
         'best_metrics': {'map50': 0.91},
         'history': [{'epoch': 1, 'map50': 0.91}, {'epoch': 2, 'map50': 0.82}]
     },
-    'evaluation': {'status': 'completed', 'metrics': {'map50': 0.73}},
+    'evaluation': {'status': 'succeeded', 'metrics': {'map50': 0.73}},
 })
 app.write_json(app.project_dir(project) / 'jobs' / 'index.json', [
     {'id': 'legacy-only-scale', 'task_name': '旧流程报告', 'status': 'done'},
