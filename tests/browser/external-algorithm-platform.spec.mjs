@@ -1,9 +1,35 @@
 import {test, expect} from '@playwright/test';
+import {execFileSync} from 'node:child_process';
+import {existsSync,readdirSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 
 test('real platform mapping revisions reject stale edits and reconciliation stays read-only',async({page,context,request},info)=>{
   const created=await request.post('/api/projects',{data:{name:'平台对接隔离对账',labels:[{code:'person'}]}});
   expect(created.ok()).toBe(true);
   const project=(await created.json()).id;
+  const projects=readdirSync(tmpdir()).filter(name=>name.startsWith('xjalgo-browser-'))
+    .map(name=>join(tmpdir(),name,'projects',project)).filter(path=>existsSync(join(path,'meta.json')));
+  expect(projects).toHaveLength(1);
+  const unassigned='isolated-unassigned.onnx';
+  const asset=join(projects[0],'models',unassigned);
+  const identity=execFileSync('python',['-c',String.raw`
+import hashlib,sys
+from pathlib import Path
+import numpy as np
+import onnx,onnxruntime
+from onnx import helper,TensorProto
+path=Path(sys.argv[1])
+x=helper.make_tensor_value_info('images',TensorProto.FLOAT,[1,1])
+y=helper.make_tensor_value_info('output',TensorProto.FLOAT,[1,1])
+model=helper.make_model(helper.make_graph([helper.make_node('Identity',['images'],['output'])],'reconciliation',[x],[y]),
+                        opset_imports=[helper.make_opsetid('',17)],ir_version=9)
+onnx.checker.check_model(model)
+onnx.save(model,path)
+session=onnxruntime.InferenceSession(str(path),providers=['CPUExecutionProvider'])
+np.testing.assert_array_equal(session.run(None,{'images':np.array([[0.75]],dtype=np.float32)})[0],[[0.75]])
+print(hashlib.sha256(path.read_bytes()).hexdigest())
+`,asset],{encoding:'utf8'}).trim();
   const mappingEndpoint='/api/v64/external-publish/config';
   const read=async()=>{
     const response=await request.get(mappingEndpoint);
@@ -61,9 +87,12 @@ test('real platform mapping revisions reject stale edits and reconciliation stay
   expect(response.ok()).toBe(true);
   expect(new URL(response.url()).searchParams.get('page_size')).toBe('20');
   const result=await response.json();
-  expect(result.items.length).toBeLessThanOrEqual(20);
+  expect(result).toMatchObject({total:1,has_next:false,items:[{name:unassigned,type:'onnx',model_key:`project::${unassigned}`}]});
   await expect(region.getByText(String(result.total),{exact:true})).toBeVisible();
+  await expect(region.getByRole('cell',{name:unassigned,exact:true})).toBeVisible();
   expect(writes).toEqual([mappingEndpoint,mappingEndpoint]);
+  const after=execFileSync('python',['-c','import hashlib,sys;print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())',asset],{encoding:'utf8'}).trim();
+  expect(after).toBe(identity);
   await page.screenshot({path:info.outputPath('platform-reconciliation-1280x720.png'),animations:'disabled'});
 });
 
