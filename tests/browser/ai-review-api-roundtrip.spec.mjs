@@ -135,8 +135,23 @@ repo.create(replace(record,status=TaskStatus.AWAITING_CONFIRMATION,stage='awaiti
  const native=host==='Vue';
  const embedded=host==='Embedded';
  const workbench=page.locator('[data-vue-ai-review] .review-workbench');
+ const catalogAssets=new Map();
+ if(embedded)page.on('response',response=>{
+  const path=new URL(response.url()).pathname;
+  if(path.startsWith('/static/vue-catalog/'))catalogAssets.set(path,response.status());
+ });
  await page.goto(native?`/app/#/projects/${project}/ai/tasks/${taskId}/review`:`/${embedded?'?vue_ai_review=1':''}#ai-review/${taskId}`);
- if(embedded)await expect(workbench).toBeVisible();
+ if(embedded){
+  await expect(workbench).toBeVisible();
+  const manifestResponse=await request.get('/static/vue-catalog/manifest.json');
+  expect(manifestResponse.ok(),await manifestResponse.text()).toBe(true);
+  const manifest=await manifestResponse.json();
+  const entry=manifest['src/views/AiReviewWorkbench.vue'];
+  expect(entry?.isDynamicEntry).toBe(true);
+  for(const file of ['catalog-preview.js','catalog-preview.css',entry.file]){
+   await expect.poll(()=>catalogAssets.get('/static/vue-catalog/'+file),{message:file}).toBe(200);
+  }
+ }
  const cards=embedded?workbench.locator('.candidate'):page.locator(native?'.review-candidate':'.ai66-candidate-card');
  const candidateName=card=>embedded?card.locator('.candidate-title strong').textContent():native?card.locator('.review-image-link').textContent():card.getAttribute('aria-label');
  await expect(cards).toHaveCount(24);

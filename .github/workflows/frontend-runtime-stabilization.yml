@@ -664,9 +664,9 @@ jobs:
       - name: Install standalone Vue dependencies
         working-directory: frontend
         run: npm ci
-      - name: Build standalone Vue app for real Chrome
+      - name: Build standalone Vue and Embedded catalog for real Chrome
         working-directory: frontend
-        run: npm run build:app
+        run: npm run build
       - name: Vue /app/ performance smoke
         if: matrix.shard == 1
         working-directory: frontend

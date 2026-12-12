@@ -151,12 +151,14 @@ test('a real registered and verified non-default mother model reaches the isolat
   }});
   expect(membership.ok(),await membership.text()).toBe(true);
   expect(await membership.json()).toMatchObject({affected:1});
-  const publicMembers=await request.get(pool+'/ids');
+  const publicMembers=await request.get(pool,{params:{membership_scope:'project',page:1,page_size:10}});
   expect(publicMembers.ok(),await publicMembers.text()).toBe(true);
-  expect((await publicMembers.json()).items).toEqual([negative]);
-  const scopedMembers=await request.get(pool+'/ids',{params:{algorithm_id:algorithm,algorithm_membership:true}});
+  const publicPage=await publicMembers.json();
+  expect(publicPage).toMatchObject({scope_kind:'project',total:1});
+  expect(publicPage.items.map(row=>row.id)).toEqual([negative]);
+  const scopedMembers=await request.get(pool,{params:{algorithm_id:algorithm,membership_scope:'algorithm',page:1,page_size:10}});
   expect(scopedMembers.ok(),await scopedMembers.text()).toBe(true);
-  expect((await scopedMembers.json()).items).not.toContain(negative);
+  expect(await scopedMembers.json()).toMatchObject({scope_kind:'algorithm',total:0,items:[]});
   const training=page.getByRole('dialog',{name:'创建训练任务',exact:true});
   const mother=training.locator('.el-form-item').filter({hasText:'母模型'});
   const enter=async()=>{
