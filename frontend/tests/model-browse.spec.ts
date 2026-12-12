@@ -50,7 +50,20 @@ test('summary, lazy versions and evidence details lead into paged version histor
  await page.getByText('技术详情与诊断',{exact:true}).click();
  await expect(page.getByText('未核验，请使用原授权入口',{exact:true})).toBeVisible();
  await page.getByRole('button',{name:'查看转换历史',exact:true}).click();await expect(page.getByText('共 105 条 · 当前版本范围',{exact:true})).toBeVisible();expect(h.requests.filter(row=>row.path.endsWith('/deployments')).length).toBe(1);
- const list=page.getByRole('region',{name:'版本转换记录列表',exact:true});await list.locator('.btn-next').click();await expect(page.getByRole('button',{name:'查看转换j20详情',exact:true})).toBeVisible();await page.getByRole('button',{name:'查看转换j20详情',exact:true}).click();await expect(page.getByText('未提供数值验证证据',{exact:true})).toBeVisible();await expect(page.getByText('未提供发布证据',{exact:true})).toBeVisible();await expect(page.getByText('文件不存在',{exact:true})).toBeVisible();await page.getByText('源模型身份与摘要',{exact:true}).click();await expect(page.getByText('immutable-source-sha',{exact:true})).toBeVisible();await page.getByRole('button',{name:'返回当前记录列表',exact:true}).click();
+ const list=page.getByRole('region',{name:'版本转换记录列表',exact:true});
+ await list.locator('.btn-next').click();
+ await list.getByRole('button',{name:'查看转换j20详情',exact:true}).click();
+ const evidence=page.getByRole('dialog',{name:'转换任务诊断与证据',exact:true});
+ const fact=(label:RegExp)=>evidence.locator('dt').filter({hasText:label}).locator('xpath=following-sibling::dd[1]');
+ await expect(fact(/^数值一致性状态$/).first()).toHaveText('未提供');
+ await expect(fact(/^发布状态$/).first()).toHaveText('未提供');
+ await expect(fact(/^目标硬件验证$/)).toHaveText('未记录通过');
+ await expect(fact(/^文件存在$/)).toHaveText('文件不存在');
+ await evidence.getByText('任务身份',{exact:true}).click();
+ await expect(fact(/^转换记录 ID$/)).toHaveText('j20');
+ await evidence.getByText('源模型身份与摘要',{exact:true}).click();
+ await expect(fact(/^SHA256$/).first()).toHaveText('immutable-source-sha');
+ await evidence.getByRole('button',{name:'返回当前记录列表',exact:true}).click();
  for(const width of [1366,768]){await page.setViewportSize({width,height:1000});await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);await page.screenshot({path:`../test-results/vue-catalog/conversion-history-${width}.png`,fullPage:true,animations:'disabled'})}
  await page.getByRole('button',{name:'返回版本浏览',exact:true}).click();await page.getByRole('button',{name:'查看版本v0-0转换历史',exact:true}).click();await expect(page.getByRole('button',{name:'查看转换j20详情',exact:true})).toBeVisible();expect(h.requests.filter(row=>row.path.endsWith('/deployments')).at(-1)?.query).toContain('page=2');
  await page.getByRole('button',{name:'返回版本浏览',exact:true}).click();

@@ -1053,8 +1053,11 @@ test('native training: an unreadable base blocks instead of offering a mother mo
  await page.screenshot({path:'../test-results/vue-catalog/training-base-blocked-1440x900.png',animations:'disabled'});
 });
 
-test('native training: external algorithm without versions uses the same public mother selector',async({page})=>{
+test('native training: external algorithm without versions offers only eligible public and own scoped weights',async({page})=>{
  const asset={id:'a',name:'无版本外部算法',algorithm_type:'yolo_ultralytics',source_type:'EXTERNAL_IMPORT',versions:[]};
+ const scoped=(name:string,suffix:string,project_id:string,algorithm_id:string,trainable=true)=>({
+  value:'asset:pt_'+suffix.repeat(24),name,source:'algorithm_upload',model_status:'FOUND',trainable,algorithm_scope:{project_id,algorithm_id},
+ });
  await page.route('**/app/**',route=>{const name=new URL(route.request().url()).pathname.slice(5)||'index.html';return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'})});
  await page.route('**/api/**',async route=>{
   const path=new URL(route.request().url()).pathname;
@@ -1067,7 +1070,8 @@ test('native training: external algorithm without versions uses the same public 
    blocked_reason:'NO_HISTORY',latest_block_detail:'',unorderable_version_ids:[],version_count:0,
    creation_base:{allowed:true,version_id:'',code:'',message:'',solution:''}}});
   if(path.endsWith('/pretrained-bases'))return route.fulfill({json:{ok:true,items:[]}});
-  if(path==='/api/training_options')return route.fulfill({json:{targets:[{id:'cpu',name:'隔离CPU',type:'local',status:'ready',framework:'ultralytics',algorithms:[{key:'yolo_detect',base_model:'yolo11n.pt'}],base_models:[{value:'asset:pt_public',name:'公共母模型',trainable:true,public_mother_eligible:true,source:'upload',model_status:'FOUND'}]}]}});
+  if(path==='/api/training_options')return route.fulfill({json:{targets:[{id:'cpu',name:'隔离CPU',type:'local',status:'ready',framework:'ultralytics',algorithms:[{key:'yolo_detect',base_model:'yolo11n.pt'}],base_models:[{value:'asset:pt_public',name:'公共母模型',trainable:true,public_mother_eligible:true,source:'upload',model_status:'FOUND'}],
+   algorithm_base_models:[scoped('本算法核验模型','a','p','a'),scoped('其他算法模型','b','p','b'),scoped('其他项目模型','c','q','a'),scoped('本算法未核验模型','d','p','a',false)]}]}});
   if(path==='/api/v62/training-devices')return route.fulfill({json:{recommended:'auto',options:[{id:'auto',label:'自动',available:true}]}});
   if(path==='/api/system/recommendation')return route.fulfill({json:{device:'cpu',batch:1,workers:0}});
   return route.fulfill({json:{items:[],total:0,page:1,page_size:40,has_next:false}});
@@ -1079,7 +1083,12 @@ test('native training: external algorithm without versions uses the same public 
  await expect(mother.getByText(/公共母模型 · 用户上传/)).toBeVisible();
  await expect(page.getByRole('complementary',{name:'训练摘要'})).toContainText('asset:pt_public');
  await page.locator('summary').filter({hasText:'母模型资格说明'}).click();
- await expect(page.getByText(/仅展示取得公共使用资格的母模型/)).toBeVisible();
+ await expect(page.getByText(/首训可选具有公共资格的母模型/)).toBeVisible();
+ await mother.getByRole('combobox').click();
+ await expect(page.getByRole('option',{name:/公共母模型/})).toBeVisible();
+ await expect(page.getByRole('option',{name:/其他算法模型|其他项目模型|本算法未核验模型/})).toHaveCount(0);
+ await page.getByRole('option',{name:/本算法核验模型/}).click();
+ await expect(page.getByRole('complementary',{name:'训练摘要'})).toContainText('asset:pt_'+'a'.repeat(24));
  await expect(page.locator('.base-card[aria-label="该算法专属 PT"]')).toHaveCount(0);
  await expect(page.getByText('只能使用本算法专属 PT')).toHaveCount(0);
  await expect(page.getByText('不会使用公共母模型池')).toHaveCount(0);
