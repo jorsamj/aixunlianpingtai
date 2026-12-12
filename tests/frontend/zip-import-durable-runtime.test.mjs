@@ -301,7 +301,7 @@ test('ZIP source label selection only stages an explicit mapping until final con
   assert.doesNotMatch(selection,/createPlatformLabel\(/,'selection cannot persist new labels');
   assert.doesNotMatch(selection,/startZipJob\(/,'selection cannot start import');
 
-  const confirmStart=source.indexOf('async function confirmLabels(jobId)');
+  const confirmStart=source.indexOf('async function confirmLabels(jobId,');
   const confirmEnd=source.indexOf('async function maybeStart(project)',confirmStart);
   assert.ok(confirmStart>=0 && confirmEnd>confirmStart,'canonical import confirmation exists');
   const confirmation=source.slice(confirmStart,confirmEnd);
@@ -311,6 +311,10 @@ test('ZIP source label selection only stages an explicit mapping until final con
   const verify=confirmation.indexOf('verified.has(String(code))');
   const submit=confirmation.indexOf('await startZipJob(project,id,{fetchImpl,confirmation})');
   assert.ok(create>=0 && create<verify && verify<submit,'new labels must be created and verified before import admission');
+  const preview=confirmation.indexOf('if(previewOnly)');
+  assert.ok(preview>verify && preview<submit,'the preview stage reads the verified labels without starting import');
+  assert.match(confirmation,/if\(previewOnly\)\{[\s\S]*?\/impact[\s\S]*?return /);
+  assert.match(confirmation,/if\(impactToken\)confirmation\.impact_token=impactToken/);
 });
 
 test('ZIP browser bootstrap loads the refreshed exact-code and side-evidence module',()=>{

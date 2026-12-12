@@ -74,7 +74,7 @@ test('ZIP labels have one batch source plan with explicit durable creation and r
   assert.match(preview,/setLabelMapping\(review,item\.classId,item\.code\)/);
   assert.match(preview,/review\.pendingCreate\[item\.classId\]=item\.code/);
   assert.doesNotMatch(preview,/createPlatformLabel\(/,'selection must not create platform labels prematurely');
-  const confirmStart=zip.indexOf('async function confirmLabels(jobId)');
+  const confirmStart=zip.indexOf('async function confirmLabels(jobId,');
   const confirmEnd=zip.indexOf('async function maybeStart(project)',confirmStart);
   assert.ok(confirmStart>=0&&confirmEnd>confirmStart,'ZIP final confirmation must exist');
   const confirmation=zip.slice(confirmStart,confirmEnd);
@@ -85,6 +85,10 @@ test('ZIP labels have one batch source plan with explicit durable creation and r
   const submit=confirmation.indexOf('await startZipJob(project,id,{fetchImpl,confirmation})');
   assert.ok(create>=0&&create<verify&&verify<submit,
     'final confirmation creates and verifies canonical labels before admitting the ZIP import');
+  const previewBranch=confirmation.slice(confirmation.indexOf('if(previewOnly)'),submit);
+  assert.match(previewBranch,/return await withRequestDeadline\([\s\S]*?await fetchImpl\([\s\S]*?\/impact-preview/);
+  assert.match(previewBranch,/confirmation\.impact_token=impactToken/);
+  assert.doesNotMatch(previewBranch,/await startZipJob\(/);
   assert.match(zip,/zip-label-workspace/);
   assert.match(css,/\.zip-label-confirm \.zip-label-workspace/);
 });

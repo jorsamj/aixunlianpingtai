@@ -144,6 +144,8 @@ def test_install_operation_reads_the_same_task_without_another_submission(client
                                     "effective_capabilities": ["model-upload"]})
     root = "/api/v63/base-models"
     path = f"{root}/assets/{asset_id}/install"
+    repository = platform.shared_task_repository()
+    before = {task.task_id for task in repository.list(project_id="__system__", kinds=(TaskKind.MODEL_INSTALL,)).items}
     packet = {"node_id": "isolated-node", "expected_sha256": sha, "operation_id": "request-1"}
     accepted = client.post(path, json=packet)
     assert accepted.status_code == 202, accepted.text
@@ -157,6 +159,10 @@ def test_install_operation_reads_the_same_task_without_another_submission(client
     assert linked["task_id"] == receipt["task_id"]
     assert linked["deduplicated"] is True
     assert client.get(root + "/install-operations/request-2").json() == linked
-    assert len(platform.shared_task_repository().list(project_id="__system__", kinds=(TaskKind.MODEL_INSTALL,)).items) == 1
+    after = {task.task_id for task in repository.list(project_id="__system__", kinds=(TaskKind.MODEL_INSTALL,)).items}
+    assert after == before | {receipt["task_id"]}
+    assert receipt["task_id"] not in before
     actor = '["another-provider","operator"]'
+    assert client.get(root + "/install-operations/request-1").status_code == 404
+    actor = '["test","another-operator"]'
     assert client.get(root + "/install-operations/request-1").status_code == 404

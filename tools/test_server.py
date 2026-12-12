@@ -4,6 +4,7 @@ import tempfile
 from pathlib import Path
 
 import uvicorn
+from cryptography.fernet import Fernet
 
 
 project_root = Path(__file__).resolve().parents[1]
@@ -12,6 +13,11 @@ test_data_dir = Path(tempfile.mkdtemp(prefix="xjalgo-browser-")).resolve()
 os.environ["MC_TRAIN_DATA_DIR"] = str(test_data_dir)
 os.environ["MC_PLATFORM_VERSION"] = "browser-test"
 os.environ["MC_ALLOW_MULTIPLE_PROJECTS_FOR_TESTS"] = "1"
+# Exercise the same encrypted file backend on desktop and isolated headless CI.
+# Keep both its random key and its encrypted records away from the host keyring.
+os.environ["PYTHON_KEYRING_BACKEND"] = "keyring.backends.fail.Keyring"
+os.environ["MC_SECRET_MASTER_KEY"] = Fernet.generate_key().decode("ascii")
+os.environ["MC_SECRET_FILE"] = str(test_data_dir / "secure" / "secrets.enc.json")
 # Runtime detection imports Ultralytics in a child process. Keep its settings
 # inside the isolated test repository as well, instead of depending on (or
 # modifying) the signed-in user's AppData configuration.

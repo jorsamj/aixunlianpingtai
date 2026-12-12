@@ -155,9 +155,19 @@ test('training dialog uses canonical wrapper-free label lifecycle and sole submi
 
   await page.getByRole('button', {name: /算法库/}).click();
   const card = page.locator('.alg428-card', {hasText: '烟火标签算法'});
+  let finishInitialBaseRead;
+  const initialBaseGate = new Promise(resolve => {finishInitialBaseRead = resolve;});
+  await page.route('**/base-resolution', async route => {
+    await initialBaseGate;
+    await route.fallback();
+  }, {times: 1});
   await card.getByRole('button', {name: '训练'}).click();
   const dialog = page.getByRole('dialog', {name: '创建训练任务'});
   await expect(dialog).toBeVisible({timeout: 10_000});
+  await expect(dialog.locator('#tr429MotherModel')).toBeDisabled();
+  await returnToTrainingConfiguration(page);
+  finishInitialBaseRead();
+  await expect(dialog.locator('#tr429MotherModel')).toHaveValue('yolo11n.pt');
   await returnToTrainingConfiguration(page);
   await expect(dialog.locator('.train-create-saas')).toBeVisible();
   await expect(dialog.locator('.train-create-layout')).toBeVisible();
@@ -331,6 +341,7 @@ test('training dialog uses canonical wrapper-free label lifecycle and sole submi
   await secondCard.getByRole('button', {name: '训练'}).click();
   const secondDialog = page.getByRole('dialog', {name: '创建训练任务'});
   await expect(secondDialog).toBeVisible({timeout: 10_000});
+  await expect(secondDialog.locator('#tr429MotherModel')).toHaveValue('yolo11n.pt');
   await returnToTrainingConfiguration(page);
   await secondDialog.getByRole('button', {name: '选择训练素材'}).click();
   const secondPicker = page.getByRole('dialog', {name: '选择本次训练素材'});
@@ -352,6 +363,7 @@ test('training dialog uses canonical wrapper-free label lifecycle and sole submi
   await secondCard.getByRole('button', {name: '训练'}).click();
   const failureDialog = page.getByRole('dialog', {name: '创建训练任务'});
   await expect(failureDialog).toBeVisible();
+  await expect(failureDialog.locator('#tr429MotherModel')).toHaveValue('yolo11n.pt');
   await returnToTrainingConfiguration(page);
   await page.evaluate(() => {
     window.setTrainingWorkbenchStep(3);

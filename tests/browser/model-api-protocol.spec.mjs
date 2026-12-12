@@ -60,6 +60,9 @@ test('Vue AI configuration saves a loopback model and hides its credential on re
  const receipt=await write;
  expect(receipt.ok()).toBe(true);
  const saved=await receipt.json();
+ expect(saved.has_api_key).toBe(true);
+ expect(saved.api_key).toBeUndefined();
+ expect(saved.secret_ref).toBeUndefined();
  expect(JSON.stringify(saved)).not.toContain(key);
  await page.reload();
  const row=page.getByRole('row').filter({hasText:name});
@@ -71,7 +74,7 @@ test('Vue AI configuration saves a loopback model and hides its credential on re
  await expect(edit.getByText('原凭据保留给已冻结任务。',{exact:false})).toBeVisible();
  await expect(edit.getByRole('textbox',{name:'新 API Key'})).toHaveCount(0);
  const list=await (await request.get('/api/v35/model-configs')).json();
- expect(list.items.some(item=>item.id===saved.id&&item.name===name)).toBe(true);
+ expect(list.items.find(item=>item.id===saved.id)).toMatchObject({name,has_api_key:true});
  expect(JSON.stringify(list)).not.toContain(key);
  const protectedDelete=await request.delete('/api/v35/model-configs/'+saved.id);
  expect(protectedDelete.status()).toBe(409);
