@@ -287,6 +287,7 @@ def test_training_wall_measures_mixed_durable_history_with_valid_request_files(c
     import psutil
     from platform_core import training_reader_views, training_wall_reader
     from platform_core.task_runtime import ArtifactStore, TaskKind, TaskRecord, TaskRepository, TaskStatus
+    from platform_core.task_runtime.payload_publications import PayloadPublicationIdentity
 
     project, _ = seeded_project
     repo = TaskRepository(tmp_path / 'mixed-wall.sqlite3')
@@ -301,20 +302,30 @@ def test_training_wall_measures_mixed_durable_history_with_valid_request_files(c
     )
     initial = {status: 0 for status in ('queued', 'running', 'completed', 'failed', 'stopped')}
     legacy = [{'id': 'local-only-mixed', 'task_name': '历史归档', 'status': 'done'}]
+    versioned_ids = {f'mix-{index:04}' for index in range(1, 13)}
     for index in range(1506):
         identity = f'mix-{index:04}'
         state, stage = states[index % len(states)]
         initial[training_wall_reader.bucket(state.value)] += 1
         queue = f'train:cpu-{index % 4}'
-        row = TaskRecord.new(identity, project, TaskKind.TRAINING, 'request.json', queue, priority=20 + index % 6)
-        stamp = f'2026-12-01T01:{index // 60:02}:00Z'
-        repo.create(replace(row, status=state, stage=stage, created_at=stamp, updated_at=stamp))
+        payload_ref = 'request.json'
         if index % 19 != 0:
-            artifacts.atomic_write_json(identity, 'request.json', {
+            payload = {
                 'asset_algorithm_id': f'line-{index % 3}', 'asset_algorithm_name': f'检测产线 {index % 3}',
                 'version_id': f'v-{index % 5}', 'epochs': 30, 'imgsz': 640, 'batch': 4,
                 'seed': 42, 'deterministic': True, 'freeze': 0,
-            })
+            }
+            if identity in versioned_ids:
+                publication = artifacts.prepare_payload_publication(PayloadPublicationIdentity(
+                    task_id=identity, project_id=project, kind='TRAINING', phase='create', expected_ref='',
+                    expected_parent_attempt=0, intent={'request_id': identity},
+                ), payload)
+                payload_ref = publication.version.payload_ref
+            else:
+                artifacts.atomic_write_json(identity, payload_ref, payload)
+        row = TaskRecord.new(identity, project, TaskKind.TRAINING, payload_ref, queue, priority=20 + index % 6)
+        stamp = f'2026-12-01T01:{index // 60:02}:00Z'
+        repo.create(replace(row, status=state, stage=stage, created_at=stamp, updated_at=stamp))
         if index % 11 == 0:
             legacy.append({'id': identity, 'task_name': f'归档说明 {index:04}', 'status': 'done'})
     initial['completed'] += 1
@@ -343,13 +354,20 @@ def test_training_wall_measures_mixed_durable_history_with_valid_request_files(c
 
     read = training_reader_views.bounded_json
     def counted_file(path, *args, **kwargs):
-        count('payload_file_reads')
+        count('legacy_request_file_reads')
         return read(path, *args, **kwargs)
+
+    read_version = artifacts.payload_reader.read_payload_version
+    def counted_version(task_id, ref, *args, **kwargs):
+        version = read_version(task_id, ref, *args, **kwargs)
+        count('verified_version_reads')
+        return version
 
     training_reader_views._legacy_wall_identity.cache_clear()
     monkeypatch.setattr(repo, '_connect', traced_repository)
     monkeypatch.setattr(training_wall_reader, '_read_projection', traced_projection)
     monkeypatch.setattr(training_reader_views, 'bounded_json', counted_file)
+    monkeypatch.setattr(artifacts.payload_reader, 'read_payload_version', counted_version)
     endpoint = f'/api/v62/projects/{project}/tasks'
 
     def fetch(options=None):
@@ -374,7 +392,8 @@ def test_training_wall_measures_mixed_durable_history_with_valid_request_files(c
         assert first['total'] == 1507
         assert first['counts'] == {'all': 1507, **initial}
         assert first['items'][0]['project_id'] == project
-        assert baseline['payload_file_reads'] > 1400
+        assert baseline['legacy_request_file_reads'] == 1426 - len(versioned_ids)
+        assert baseline['verified_version_reads'] == len(versioned_ids)
         scope = first['next_cursor'].rsplit('.', 1)[0]
         cases = [{}, {'cursor': f'{scope}.1500'}, {'algorithm': 'line-1', 'group': 'queued'},
                  {'query': '归档说明 0000'}, {'kind': 'TRAINING_PREPARE'}]
@@ -399,6 +418,6 @@ def test_training_wall_measures_mixed_durable_history_with_valid_request_files(c
     times = sorted(row[1] for row in warm)
     print(json.dumps({'cold_ms': round(cold, 1), 'warm_p50_ms': round(median(times), 1),
                       'warm_p95_ms': round(times[ceil(.95 * len(times))-1], 1), 'warm_sample_count': len(times),
-                      'concurrent_readers': 2, 'request_file_contract': 'legacy request.json',
+                      'concurrent_readers': 2, 'digest_bound_task_count': len(versioned_ids),
                       'first_counts': baseline, 'all_counts': dict(measurements), 'rss_start': rss[0],
                       'rss_sampled_peak': max(rss), 'largest_warm_response': max(row[2] for row in warm)}))
