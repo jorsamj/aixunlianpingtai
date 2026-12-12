@@ -314,7 +314,7 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
   const freeze=picker.getByRole('button',{name:'冻结全部筛选结果',exact:true});
   const confirm=picker.getByRole('button',{name:'读取正式标签并核验选择',exact:true});
   const showTrain=()=>page.getByRole('button',{name:/选择训练素材/}).click();
-  const byFile=(name:string)=>picker.getByRole('row',{name:new RegExp('^选择 '+name)}).locator('.el-checkbox');
+  const byFile=(name:string)=>picker.locator('.el-checkbox').filter({has:page.getByRole('checkbox',{name:new RegExp('^选择 '+name)})});
   await showTrain();
   const sourceSelect=picker.locator('.el-select__wrapper').filter({has:page.getByRole('combobox',{name:'素材来源'})});
   await sourceSelect.click();
@@ -454,7 +454,7 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
    }
    const apply=picker.getByRole('button',{name:'应用负样本选择'});
    await openPool();
-   await picker.getByRole('row').filter({hasText:'background.jpg'}).filter({hasNotText:'other-background.jpg'}).locator('label.el-checkbox').click();
+   await picker.locator('.el-checkbox').filter({has:page.getByRole('checkbox',{name:'选择 background.jpg',exact:true})}).click();
    // The explicit selection can be reviewed by name before applying it.
    await picker.getByRole('button',{name:/查看已选 1/}).click();
    const selectedDialog=page.getByRole('dialog',{name:'已选素材'});
@@ -469,7 +469,7 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
    await expect.poll(()=>unionIds.length).toBe(1);
    await page.reload();
    await openPool();
-   await picker.getByRole('row').filter({hasText:'background.jpg'}).filter({hasNotText:'other-background.jpg'}).locator('label.el-checkbox').click();
+   await picker.locator('.el-checkbox').filter({has:page.getByRole('checkbox',{name:'选择 background.jpg',exact:true})}).click();
    await apply.click();
    await expect(picker).toBeHidden();
    await expect(page.getByText(/合并后 22016 张/)).toBeVisible();
@@ -803,6 +803,27 @@ test('native multi-source freeze combines ordinary and both pools compactly',asy
  expect(JSON.stringify(unionBody).length).toBeLessThan(4000);
  expect(summaryBody.train_selection_ref).toBe('multi-combined');
  expect(freezeBodies.map(body=>body.negative_pool_scope||'ordinary').sort()).toEqual(['algorithm','ordinary','project']);
+
+ const showNegative=()=>page.getByRole('button',{name:/从公共池添加负样本/}).click();
+ const switchPool=async(name:string)=>{
+  await picker.locator('.el-select__wrapper').filter({has:page.getByRole('combobox',{name:'素材来源'})}).click();
+  await page.getByRole('option',{name,exact:true}).click();
+ };
+ await showNegative();
+ await expect(picker.getByRole('combobox',{name:'素材来源'})).toBeVisible();
+ await picker.getByRole('button',{name:'冻结筛选中的正式负样本',exact:true}).click();
+ await expect(picker.locator('.frozen-range')).toContainText('已冻结 2 张');
+ await switchPool('项目公共负样本池');
+ await picker.getByRole('button',{name:'冻结筛选中的正式负样本',exact:true}).click();
+ await expect(picker.locator('.frozen-sources')).toContainText('当前算法负样本池 2 张');
+ await expect(picker.locator('.frozen-sources')).toContainText('项目公共负样本池 3 张');
+ await page.reload();
+ await showNegative();
+ await expect(picker.locator('.frozen-sources')).toContainText('合计 5 张');
+ await switchPool('项目公共负样本池');
+ await expect(picker.locator('.frozen-range')).toContainText('已冻结 3 张');
+ expect(freezeBodies.slice(-2).map(body=>[body.negative_pool_scope,body.sample_role,body.role]))
+  .toEqual([['algorithm','confirmed_negative','train'],['project','confirmed_negative','train']]);
 });
 
 test('native frozen range accepts a bounded pool supplement and recovers a lost union receipt',async({page})=>{
@@ -869,8 +890,9 @@ test('native frozen range accepts a bounded pool supplement and recovers a lost 
  const sourceSelect=picker.locator('.el-select__wrapper').filter({has:page.getByRole('combobox',{name:'素材来源'})});
  await sourceSelect.click();
  await page.getByRole('option',{name:'项目公共负样本池'}).click();
- await expect(picker.locator('.el-table__body-wrapper .el-checkbox').first()).toBeEnabled();
- await picker.locator('.el-table__body-wrapper .el-checkbox').first().click();
+ const supplement=picker.locator('.training-pool-gallery .el-checkbox').first();
+ await expect(supplement).toBeEnabled();
+ await supplement.click();
  await expect(picker.locator('.scope-summary')).toContainText('另选 1 张待合并');
  await picker.getByRole('button',{name:'读取正式标签并核验选择',exact:true}).click();
  await expect(picker.getByRole('alert')).toBeVisible();
