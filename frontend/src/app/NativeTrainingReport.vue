@@ -242,6 +242,8 @@ watch(routeKey,()=>{void nextTick(()=>root.value?.scrollIntoView({block:'start'}
     <el-alert v-if="reads.errors.version||reads.errors.report" :title="reads.errors.version||reads.errors.report" type="error" :closable="false"/>
     <el-skeleton v-if="reads.busy.version||(reads.busy.report&&!report&&pane!=='evaluation')" :rows="6" animated/>
     <NativeEvaluation v-if="pane==='evaluation'&&canonical" :key="canonical.algorithmId+'/'+canonical.versionId" :project-id="projectId" v-bind="canonical" :legacy-href="originalEvaluation"/>
+    <el-alert v-else-if="report?.state==='NOT_FOUND'&&!canonical"
+      :title="states.NOT_FOUND" :description="report.message" type="info" :closable="false"/>
     <template v-else-if="report">
       <div v-if="pane==='overview'" class="report-grid report-metric-grid" aria-label="主要评测指标">
         <section class="report-panel"><h3>Val 指标</h3><ReadOnlyFacts :fields="metricFields.map(([label,key])=>[label,report?.val_metrics?.[key]])"/></section>
