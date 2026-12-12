@@ -46,9 +46,18 @@ const trainingLink=(task:string)=>({name:'training-tasks',params,query:{task}});
 const failedLink=computed(()=>({name:'training-tasks',params,query:{status:'FAILED'}}));
 
 function loadCore(){
-  return reads.run('core',signal=>request<CoreSnapshot>(
-    '/api/v53/bootstrap/snapshot?'+new URLSearchParams({preferred_project_id:projectId,core:'true'}),{signal},
-  ),snapshot=>{
+  const url='/api/v53/bootstrap/snapshot?'+new URLSearchParams({preferred_project_id:projectId,core:'true'});
+  return reads.run('core',async signal=>{
+    for(let retry=0;;retry++){
+      try{return await request<CoreSnapshot>(url,{signal});}
+      catch(cause){
+        // The bootstrap GET starts preparation and asks the caller to read again.
+        if((cause as {code?:string})?.code!=='BOOTSTRAP_PENDING'||retry===3)throw cause;
+        await new Promise(resolve=>setTimeout(resolve,1000));
+        signal.throwIfAborted();
+      }
+    }
+  },snapshot=>{
     if(snapshot.ok!==true||snapshot.project?.id!==projectId)
       throw new Error('项目概况响应身份不一致。');
     core.value=snapshot;

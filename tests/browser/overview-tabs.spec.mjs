@@ -1,4 +1,63 @@
 import {test, expect} from '@playwright/test';
+import {execFileSync} from 'node:child_process';
+
+test('real overview retains project-scoped GT metrics through a refresh failure',async({page,request},info)=>{
+  const create=async name=>{
+    const response=await request.post('/api/projects',{data:{name,labels:[{code:'person',display_name:'人员'}]}});
+    expect(response.ok()).toBe(true);
+    return (await response.json()).id;
+  };
+  const project=await create('总览隔离指标'),other=await create('总览对照项目');
+  const add=async (target,index)=>{
+    const buffer=execFileSync('python',['-c',
+      "from PIL import Image,ImageDraw; import sys; im=Image.new('RGB',(120,90),'#d8e4ed'); ImageDraw.Draw(im).rectangle((10+int(sys.argv[1])*4,12,72,68),fill='#3f6580'); im.save(sys.stdout.buffer,'PNG')",String(index)]);
+    const response=await request.post(`/api/projects/${target}/images`,{multipart:{dataset_id:'default',files:{
+      name:`overview-${index}.png`,mimeType:'image/png',buffer,
+    }}});
+    expect(response.ok()).toBe(true);
+    return (await response.json()).uploaded[0];
+  };
+  const annotated=await add(project,1);
+  await add(project,2);
+  await add(other,3);
+  const gt=await request.post(`/api/projects/${project}/annotations/${annotated.id}`,{data:{
+    boxes:[{class_id:0,label:'person',x1:14,y1:12,x2:72,y2:68}],annotation_state:'annotated',
+    expected_version:annotated.annotation_version,source_content_sha256:annotated.content_sha256,
+  }});
+  expect(gt.ok(),await gt.text()).toBe(true);
+  const algorithm=await request.post(`/api/v12/projects/${project}/algorithms`,{data:{
+    name:'总览指标归属核验',algorithm_type:'yolo_ultralytics',
+  }});
+  expect(algorithm.ok(),await algorithm.text()).toBe(true);
+  await page.setViewportSize({width:1280,height:720});
+  await page.goto(`/app/#/projects/${project}/overview`);
+  const metrics=page.locator('dl[aria-label="项目生产指标"]');
+  const amount=label=>metrics.locator('div').filter({has:page.getByText(label,{exact:true})}).locator('dd');
+  await expect(amount('素材')).toHaveText('2');
+  await expect(amount('已标注')).toHaveText('1');
+  await expect(amount('标注框')).toHaveText('1');
+  await expect(amount('标注率')).toHaveText('50.0%');
+  await expect(amount('算法总数')).toHaveText('1');
+  let fail=true;
+  await page.route('**/api/v53/bootstrap/snapshot**',route=>{
+    if(!fail||new URL(route.request().url()).searchParams.get('core')!=='true')return route.continue();
+    fail=false;
+    return route.abort('failed');
+  });
+  const overview=page.getByRole('region',{name:'算法生产总览',exact:true});
+  const refresh=overview.getByRole('button',{name:'刷新概况',exact:true});
+  await refresh.click();
+  await expect(overview.getByRole('alert')).toBeVisible();
+  await expect(amount('标注率')).toHaveText('50.0%');
+  await add(project,4);
+  await refresh.click();
+  await expect(overview.getByRole('alert')).toHaveCount(0);
+  await expect(amount('素材')).toHaveText('3');
+  await expect(amount('标注率')).toHaveText('33.3%');
+  await page.screenshot({path:info.outputPath('overview-formal-material-denominator.png'),animations:'disabled'});
+  await overview.getByRole('link',{name:'算法库',exact:true}).click();
+  await expect(page.getByText('总览指标归属核验',{exact:true})).toBeVisible();
+});
 
 test('three overview tabs preserve production owner, render scoped facts and fail closed on telemetry', async ({page}) => {
   const pageErrors=[];
