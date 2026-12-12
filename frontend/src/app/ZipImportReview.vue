@@ -102,7 +102,8 @@ async function authorizeLabels(labels:{code:string;name:string}[]){
       h('p',`将正式登记 ${labels.length} 个平台标签。稍后取消导入也会保留这些标签。`),
       h('ul',{style:{maxHeight:'180px',overflow:'auto',overflowWrap:'anywhere'}},
         labels.map(({code,name})=>h('li',{key:code},name===code?code:`${name}（${code}）`))),
-    ]),'正式创建标签',{confirmButtonText:'创建标签',cancelButtonText:'返回映射',type:'warning',closeOnClickModal:false});
+    ]),'正式创建标签',{confirmButtonText:'创建标签',cancelButtonText:'返回映射',type:'warning',
+      closeOnClickModal:false,customClass:'zip-label-consent'});
     return true;
   }catch{return false}
 }
@@ -519,6 +520,7 @@ onMounted(()=>void load());
 </template>
 
 <style scoped>
+:global(.el-message-box.zip-label-consent){width:min(480px,calc(100vw - 32px))}
 .individual-preview p{margin:0 0 12px;overflow-wrap:anywhere}
 .individual-preview :deep(.material-media){--media-fit-height:54vh}
 .individual-preview :deep(.media-scroll){max-height:54vh}

@@ -63,6 +63,32 @@ def test_signed_user_cannot_read_material_in_another_project(client,authenticate
     assert response.status_code in (403,404)
 
 
+def test_zip_scan_image_uses_the_same_real_project_authorization(client, authenticated_project_files):
+    import io
+    import zipfile
+
+    from PIL import Image
+
+    _, project_id, _, (other_project_id, _) = authenticated_project_files
+    picture, archive = io.BytesIO(), io.BytesIO()
+    Image.new("RGB", (32, 24), "steelblue").save(picture, format="JPEG")
+    path = "images/camera.jpg"
+    with zipfile.ZipFile(archive, "w") as package:
+        package.writestr(path, picture.getvalue())
+    uploaded = client.post(f"/api/v19/projects/{project_id}/datasets/default/import/jobs",
+                           data={"folder_confirmation": "true"},
+                           files={"file": ("preview.zip", archive.getvalue(), "application/zip")})
+    assert uploaded.status_code == 200, uploaded.text
+    job = uploaded.json()
+    suffix = f"/import/jobs/{job['id']}/impact-image-content"
+    params = {"path": path, "scan_digest": job["source_scan_digest"]}
+    allowed = client.get(f"/api/v19/projects/{project_id}" + suffix, params=params)
+    assert allowed.status_code == 200 and allowed.content == picture.getvalue()
+    assert client.get(f"/api/v19/projects/{other_project_id}" + suffix, params=params).status_code in (403, 404)
+    client.cookies.clear()
+    assert client.get(f"/api/v19/projects/{project_id}" + suffix, params=params).status_code == 401
+
+
 def test_registered_model_and_legacy_url_share_private_response(client,authenticated_project_files):
     platform,pid,image,other=authenticated_project_files
     root=platform.project_dir(pid)

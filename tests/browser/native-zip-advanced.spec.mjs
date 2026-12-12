@@ -342,6 +342,7 @@ test('ZIP label pager, search and staged creation work before mixed-purpose impo
     await page.getByRole('button',{name:'核对导入范围',exact:true}).click();
     const authorize=page.getByRole('dialog',{name:'正式创建标签',exact:true});
     await expect(authorize).toContainText('audit_new');
+    await expect.poll(async()=>(await authorize.boundingBox())?.width).toBeLessThanOrEqual(480);
     await page.screenshot({path:info.outputPath('zip-label-consent-1440x900.png'),animations:'disabled'});
     await authorize.getByRole('button',{name:'返回映射',exact:true}).click();
     expect((await readLabels()).map(label=>label.code||label)).not.toContain('audit_new');
@@ -385,7 +386,7 @@ test('ZIP label pager, search and staged creation work before mixed-purpose impo
     await expect(peer.getByRole('row').filter({hasText:'mixed-review.zip'})).toBeVisible();
     if(!await peerReview.isVisible())await peer.getByRole('row').filter({hasText:'mixed-review.zip'}).getByRole('button',{name:'确认标签与用途'}).click();
     await expect(peerReview).toHaveAttribute('data-review-key',id);
-    await expect(peerReview.getByRole('button',{name:'核对导入范围',exact:true})).toBeEnabled();
+    await expect(peer.getByRole('dialog',{name:'ZIP 导入确认',exact:true}).getByRole('button',{name:'核对导入范围',exact:true})).toBeEnabled();
     let allowStart, posts=0, acceptedStatus;
     const gated=new Promise(resolve=>{allowStart=resolve});
     await context.route(jobUrl+'/start', async route=>{
