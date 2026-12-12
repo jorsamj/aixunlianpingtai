@@ -289,7 +289,7 @@ onBeforeUnmount(() => controller.abort());
           <template #default="{ row }">
             {{ providerLabel(row) }}
             <small v-if="providerOf(row) === 'wevisone_vl'">检测 · 分割 · 抠图</small>
-            <small v-else-if="row.resolved_api_protocol">{{ row.resolved_api_protocol }}</small>
+            <small v-else-if="row.resolved_api_protocol">{{ row.resolved_api_protocol === 'responses' ? 'Responses API' : row.resolved_api_protocol === 'chat_completions' ? 'Chat Completions API' : '查看协议详情' }}</small>
           </template>
         </el-table-column>
         <el-table-column label="验证状态" min-width="145">
@@ -304,7 +304,7 @@ onBeforeUnmount(() => controller.abort());
             <small>{{ row.last_test?.checked_at?.slice(0, 19).replace('T', ' ') || '尚无测试记录' }}</small>
           </template>
         </el-table-column>
-        <el-table-column label="操作" min-width="224">
+        <el-table-column label="操作" min-width="224" class-name="model-action-column">
           <template #default="{ row }">
             <div class="actions">
               <el-button size="small" :disabled="saving || loadingModels" @click="showDiagnostics(row)">测试与诊断</el-button>
@@ -447,6 +447,9 @@ onBeforeUnmount(() => controller.abort());
  .model-summary.workspace-inline-facts{display:flex;flex-wrap:wrap;gap:8px 20px}
  .model-summary.workspace-inline-facts>div{display:flex;align-items:baseline;gap:6px;padding:0;border:0}
  .model-summary.workspace-inline-facts dd{margin:0;font-size:14px}
+ .model-action-column .actions{flex-wrap:nowrap;gap:6px}
+ .settings-panel :deep(.model-action-column .cell){padding-inline:8px}
+ .model-action-column .actions :deep(.el-button){padding-inline:7px}
 }
 @media (max-width: 540px) { .query-row { grid-template-columns: 1fr; } }
 </style>
