@@ -298,7 +298,7 @@ const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',ann
  <section class="project-pool">
   <header class="pool-heading">
    <nav aria-label="素材工作台"><router-link :to="{name:'materials',params:{projectId}}">素材库</router-link>
-    <span aria-current="page">公共负样本池</span><router-link :to="{name:'algorithm-negative-pool',params:{projectId}}">算法负样本池</router-link></nav>
+    <span aria-current="page">{{catalog?'选择入池素材':'公共负样本池'}}</span><router-link :to="{name:'algorithm-negative-pool',params:{projectId}}">算法负样本池</router-link></nav>
    <div class="pool-tools">
     <el-button @click="categoryManaging=true">管理分类</el-button>
     <el-button type="primary" :disabled="!!confirmation" @click="changeBrowseDomain(!catalog)">{{catalog?'返回公共池':'添加素材'}}</el-button>
@@ -311,7 +311,6 @@ const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',ann
   <p v-if="message" role="status">{{message}}</p>
   <div v-if="pending" class="pool-tools"><el-button :disabled="busy" @click="recover">查询待确认操作回执</el-button><el-button v-if="gtPending" :disabled="busy" @click="resumeTransfer">按原请求继续处理</el-button></div>
   <form class="pool-query material-pool-controls" @submit.prevent="browse()">
-   <el-select :model-value="catalog" aria-label="浏览范围" :disabled="!!confirmation" @change="changeBrowseDomain"><el-option :value="false" label="公共池"/><el-option :value="true" label="从素材库选择入池"/></el-select>
    <el-input v-model="query" aria-label="搜索素材" placeholder="搜索素材名称"/>
    <NegativeCategorySelect v-if="!catalog" v-model="category" :categories="categories" :loading="categoryBusy" :read-error="categoryError" label="分类筛选"/>
    <el-select v-if="!catalog" v-model="review" aria-label="审核状态" placeholder="全部审核状态"><el-option value="" label="全部状态"/><el-option value="confirmed_empty" label="已确认无目标"/><el-option value="annotated" label="已标注"/><el-option value="unannotated" label="未标注"/><el-option value="stale" label="待复核"/></el-select>
@@ -346,10 +345,10 @@ const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',ann
      <MaterialPreview framed openable :image="row" :project-id="projectId" :boxes="row.annotation_preview" @open="openPreview(row)"/>
      <el-checkbox :value="row.id" :title="row.filename">{{row.filename}}</el-checkbox>
      <p class="pool-member-meta">
-      <el-tag v-if="row.negative_pool" size="small" type="info" effect="plain">公共池</el-tag>
+      <el-tag v-if="catalog&&row.negative_pool" size="small" type="info" effect="plain">已入公共池</el-tag>
       <el-tag size="small" effect="plain">{{reviewName[row.negative_pool?.review_status||row.annotation_state||'']||'状态待核验'}}</el-tag>
+      <span v-if="row.negative_pool" class="pool-member-categories workspace-ellipsis" :title="row.negative_pool.categories?.map(c=>c.name).join('、')">{{row.negative_pool.categories?.map(c=>c.name).join('、')||'未分类'}}</span>
      </p>
-     <p v-if="row.negative_pool" class="pool-member-categories workspace-ellipsis" :title="row.negative_pool.categories?.map(c=>c.name).join('、')">{{row.negative_pool.categories?.map(c=>c.name).join('、')||'未分类'}}</p>
     </article>
    </div>
   </el-checkbox-group>
@@ -445,4 +444,5 @@ const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',ann
 .pool-query :deep(.negative-category-select),.pool-selection :deep(.negative-category-select){width:190px}
 .pool-pagination :deep(.el-select){width:125px}
 @media(min-width:1200px){.pool-grid.material-pool-gallery{grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}}
+@media(min-width:1200px){.pool-grid{max-width:1520px}.project-pool .pool-heading,.project-pool .pool-query{margin-block:8px}.pool-grid .pool-member-meta{display:flex;align-items:center;gap:8px;flex-wrap:nowrap}.pool-member-meta .el-tag{flex:none}}
 </style>

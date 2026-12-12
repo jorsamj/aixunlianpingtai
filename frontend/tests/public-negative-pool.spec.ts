@@ -56,16 +56,14 @@ test('public pool paging trusts the server and a slow read never wins', async ({
  // A read started earlier must not overwrite a newer browse.
  await page.getByRole('textbox',{name:'搜索素材'}).fill('slow');
  await page.getByRole('button',{name:'查询',exact:true}).click();
- await page.locator('.project-pool form .el-select__wrapper').first().click();
- await page.getByRole('option',{name:'从素材库选择入池'}).click();
+ await page.getByRole('button',{name:'添加素材',exact:true}).click();
  await expect(page.getByText('catalog-row.jpg',{exact:true})).toBeVisible();
  await expect(page.getByRole('group',{name:'已选素材操作'})).toHaveCount(0);
  releaseSlow();
  await expect(page.getByText('slow-page.jpg',{exact:true})).toHaveCount(0);
  await expect(page.getByText('catalog-row.jpg',{exact:true})).toBeVisible();
  // A failed read keeps the last successful page and says it is stale.
- await page.locator('.project-pool form .el-select__wrapper').first().click();
- await page.getByRole('option',{name:'公共池'}).click();
+ await page.getByRole('button',{name:'返回公共池',exact:true}).click();
  await page.getByRole('textbox',{name:'搜索素材'}).fill('');
  await page.getByRole('button',{name:'查询',exact:true}).click();
  await expect(gallery.getByText('page-one.jpg',{exact:true})).toBeVisible();
@@ -228,8 +226,7 @@ test('project pool restores an unknown write by scoped receipt', async ({page}) 
  });
  await page.goto('/app/#/projects/p/materials/negative-pool');
  await expect(page.getByRole('heading',{name:'项目公共负样本池'}).first()).toBeVisible();
- await page.locator('.project-pool form .el-select__wrapper').first().click();
- await page.getByRole('option',{name:'从素材库选择入池'}).click();
+ await page.getByRole('button',{name:'添加素材',exact:true}).click();
  await uxSample(page,'public-negative-pool-material-selection');
  await expect(page.getByRole('group',{name:'已选素材操作'})).toHaveCount(0);
  await page.getByText('reflection.jpg',{exact:true}).click();

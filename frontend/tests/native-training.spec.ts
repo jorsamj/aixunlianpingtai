@@ -312,21 +312,21 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
  const picker=page.locator('.training-materials');
  if(derived){
   const freeze=picker.getByRole('button',{name:'冻结全部筛选结果',exact:true});
-  const confirm=picker.getByRole('button',{name:'读取正式标签并核验选择',exact:true});
+  const confirm=picker.getByRole('button',{name:'确认选择',exact:true});
   const showTrain=()=>page.getByRole('button',{name:/选择训练素材/}).click();
   const byFile=(name:string)=>picker.locator('.el-checkbox').filter({has:page.getByRole('checkbox',{name:new RegExp('^选择 '+name)})});
   await showTrain();
   const sourceSelect=picker.locator('.el-select__wrapper').filter({has:page.getByRole('combobox',{name:'素材来源'})});
   await sourceSelect.click();
-  await page.getByRole('option',{name:'项目公共负样本池'}).click();
-  await expect(picker.locator('h2')).toHaveText('项目公共负样本池');
+  await page.getByRole('option',{name:'公共池'}).click();
+  await expect(sourceSelect).toContainText('公共池');
   await byFile('background').click();
   await expect(picker.locator('.scope-summary')).toContainText('项目公共负样本池 1 张');
   await expect(picker.locator('.scope-summary')).toContainText('去重后 1 张');
   await uxSample(page,'native-training-source-pool');
   await sourceSelect.click();
   await page.getByRole('option',{name:'普通素材'}).click();
-  await expect(picker.locator('h2')).toHaveText('训练素材');
+  await expect(sourceSelect).toContainText('普通素材');
   await expect(picker.locator('.scope-summary')).toContainText('项目公共负样本池 1 张');
   await uxSample(page,'native-training-source-combined');
   await picker.getByRole('button',{name:'清除选择'}).click();
@@ -423,7 +423,7 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
   const freeze=picker.getByRole('button',{name:'冻结全部筛选结果',exact:true});
   await freeze.click();await expect(picker).toContainText('暂时无法冻结');await freeze.click();
   await expect(picker).toContainText('已冻结 22015 张');expect(freezeIds).toHaveLength(2);expect(freezeIds[0]).toBe(freezeIds[1]);
-  await picker.getByRole('button',{name:'读取正式标签并核验选择',exact:true}).click();
+  await picker.getByRole('button',{name:'确认选择',exact:true}).click();
   await expect(page.getByRole('button',{name:/选择训练素材.*22015/})).toBeVisible();
   if(union){
    // No synced version: the page stays on the public mother model and a
@@ -439,16 +439,16 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
     await expect(picker).toContainText('训练历史筛选：仅本算法未训练素材');
     await expect(picker).toContainText('负样本与普通素材使用同一策略');
     // Negative materials are Train-only and the entrance must offer both pools.
-    await expect(picker.getByText('负样本池素材仅用于 Train',{exact:false})).toBeVisible();
+    await expect(picker.getByText('仅供 Train',{exact:true})).toBeVisible();
     // The server total is shown as-is; the page never derives it from page length.
     await expect(picker).toContainText('共 2 条');
-    const sourceSelect=()=>picker.locator('.el-select').filter({hasText:/负样本池/}).first();
+    const sourceSelect=()=>picker.locator('.el-select__wrapper').filter({has:page.getByRole('combobox',{name:'素材来源'})});
     const chooseSource=async(label:string)=>{const option=page.getByRole('option',{name:label,exact:true});await option.scrollIntoViewIfNeeded();await option.click();};
     await sourceSelect().click();
-    await chooseSource('项目公共负样本池');
+    await chooseSource('公共池');
     await expect.poll(()=>poolScopes).toContain('project');
     await sourceSelect().click();
-    await chooseSource('当前算法负样本池');
+    await chooseSource('算法池');
     await expect.poll(()=>poolScopes).toContain('algorithm');
     await expect(picker).toContainText('background.jpg');
    }
@@ -486,7 +486,7 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
    return;
   }
   await page.reload();await page.getByRole('button',{name:/选择训练素材.*22015/}).click();
-  await picker.getByRole('button',{name:'读取正式标签并核验选择',exact:true}).click();
+  await picker.getByRole('button',{name:'确认选择',exact:true}).click();
   await expect.poll(()=>summaries).toBe(2);
   await page.locator('label.el-checkbox').filter({hasText:'允许后台正式资格核验'}).click();
  }else{
@@ -499,7 +499,7 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
    await expect(page.getByRole('dialog',{name:'选择训练素材',exact:true})).toBeVisible();
    await page.screenshot({path:info.outputPath('vue-material-picker-1440x900.png'),animations:'disabled'});
   }
-  await picker.getByRole('button',{name:'读取正式标签并核验选择',exact:true}).click();
+  await picker.getByRole('button',{name:'确认选择',exact:true}).click();
  }
  if(mixed){
   if(variant==='mixed')await selectBackground();
@@ -782,18 +782,25 @@ test('native multi-source freeze combines ordinary and both pools compactly',asy
  await expect(picker.locator('.frozen-range')).toContainText('已冻结 4 张');
  const sourceSelect=picker.locator('.el-select__wrapper').filter({has:page.getByRole('combobox',{name:'素材来源'})});
  await sourceSelect.click();
- await page.getByRole('option',{name:'项目公共负样本池'}).click();
+ await page.getByRole('option',{name:'公共池'}).click();
  await picker.getByRole('button',{name:'冻结筛选中的正式负样本',exact:true}).click();
  await expect(picker.locator('.frozen-sources')).toContainText('项目公共负样本池 3 张');
  await sourceSelect.click();
- await page.getByRole('option',{name:'当前算法负样本池'}).click();
+ await page.getByRole('option',{name:'算法池'}).click();
  await picker.getByRole('button',{name:'冻结筛选中的正式负样本',exact:true}).click();
  await expect(picker.locator('.frozen-sources')).toContainText('合计 9 张');
  await expect(picker.locator('.frozen-sources')).toContainText('当前算法负样本池 2 张');
  await page.setViewportSize({width:1280,height:720});
  await expect(picker.locator('.training-pool-gallery article')).toHaveCount(2);
+ const firstCard=picker.locator('.training-pool-gallery article').first();
+ await expect(firstCard).toBeInViewport({ratio:1});
+ await picker.getByRole('button',{name:'查看本页冻结成员',exact:true}).click();
+ const frozenReview=page.getByRole('dialog',{name:'本页冻结成员'});
+ await expect(frozenReview.getByRole('row').filter({hasText:'bg1.jpg'})).toContainText('在冻结范围');
+ await frozenReview.getByRole('button',{name:'关闭',exact:true}).click();
+ await expect(frozenReview).toBeHidden();
  await expect(picker.getByRole('img',{name:'bg1.jpg',exact:true})).toHaveJSProperty('naturalWidth',300);
- const apply=picker.getByRole('button',{name:'读取正式标签并核验选择',exact:true});
+ const apply=picker.getByRole('button',{name:'确认选择',exact:true});
  await expect(apply).toBeInViewport({ratio:1});
  await uxSample(page,'native-multi-source-sources');
  await page.reload();
@@ -804,7 +811,7 @@ test('native multi-source freeze combines ordinary and both pools compactly',asy
  await page.getByRole('option',{name:'普通素材'}).click();
  await expect(picker.locator('.frozen-range')).toContainText('已冻结 4 张');
  await uxSample(page,'native-multi-source-restored');
- await picker.getByRole('button',{name:'读取正式标签并核验选择',exact:true}).click();
+ await picker.getByRole('button',{name:'确认选择',exact:true}).click();
  await expect(picker).toBeHidden();
  await expect.poll(()=>page.evaluate(key=>{const raw=sessionStorage.getItem(key);return raw?JSON.parse(raw).draft?.trainSelectionRef:''},'native-training:'+JSON.stringify([JSON.stringify(['training-v2',JSON.stringify(['','tester']),'p','a','','','','']), '']))).toBe('multi-combined');
  expect(unionBody.source_refs.map((row:any)=>row.kind).sort()).toEqual(['algorithm','ordinary','project']);
@@ -822,14 +829,14 @@ test('native multi-source freeze combines ordinary and both pools compactly',asy
  await expect(picker.getByRole('combobox',{name:'素材来源'})).toBeVisible();
  await picker.getByRole('button',{name:'冻结筛选中的正式负样本',exact:true}).click();
  await expect(picker.locator('.frozen-range')).toContainText('已冻结 2 张');
- await switchPool('项目公共负样本池');
+ await switchPool('公共池');
  await picker.getByRole('button',{name:'冻结筛选中的正式负样本',exact:true}).click();
  await expect(picker.locator('.frozen-sources')).toContainText('当前算法负样本池 2 张');
  await expect(picker.locator('.frozen-sources')).toContainText('项目公共负样本池 3 张');
  await page.reload();
  await showNegative();
  await expect(picker.locator('.frozen-sources')).toContainText('合计 5 张');
- await switchPool('项目公共负样本池');
+ await switchPool('公共池');
  await expect(picker.locator('.frozen-range')).toContainText('已冻结 3 张');
  expect(freezeBodies.slice(-2).map(body=>[body.negative_pool_scope,body.sample_role,body.role]))
   .toEqual([['algorithm','confirmed_negative','train'],['project','confirmed_negative','train']]);
@@ -898,12 +905,12 @@ test('native frozen range accepts a bounded pool supplement and recovers a lost 
  await expect(picker.locator('.frozen-range')).toContainText('已排除 1 张');
  const sourceSelect=picker.locator('.el-select__wrapper').filter({has:page.getByRole('combobox',{name:'素材来源'})});
  await sourceSelect.click();
- await page.getByRole('option',{name:'项目公共负样本池'}).click();
+ await page.getByRole('option',{name:'公共池'}).click();
  const supplement=picker.locator('.training-pool-gallery .el-checkbox').first();
  await expect(supplement).toBeEnabled();
  await supplement.click();
  await expect(picker.locator('.scope-summary')).toContainText('另选 1 张待合并');
- await picker.getByRole('button',{name:'读取正式标签并核验选择',exact:true}).click();
+ await picker.getByRole('button',{name:'确认选择',exact:true}).click();
  await expect(picker.getByRole('alert')).toBeVisible();
  expect(unionCalls).toBe(1);
  await page.reload();
@@ -911,7 +918,7 @@ test('native frozen range accepts a bounded pool supplement and recovers a lost 
  picker=page.locator('.training-materials');
  await expect(picker.locator('.frozen-range')).toContainText('已选 3 张');
  await expect(picker.locator('.scope-summary')).toContainText('另选 1 张待合并');
- await picker.getByRole('button',{name:'读取正式标签并核验选择',exact:true}).click();
+ await picker.getByRole('button',{name:'确认选择',exact:true}).click();
  await expect(picker).toBeHidden();
  expect(unionCalls).toBe(2);
  expect(unionBody.request_id).toBe(firstUnionId);
@@ -920,7 +927,7 @@ test('native frozen range accepts a bounded pool supplement and recovers a lost 
  expect(unionBody.source_refs.find((row:any)=>row.kind==='project').image_ids).toEqual(['bg1']);
  await page.getByRole('button',{name:'选择训练素材'}).click();
  picker=page.locator('.training-materials');
- await picker.getByRole('button',{name:'读取正式标签并核验选择',exact:true}).click();
+ await picker.getByRole('button',{name:'确认选择',exact:true}).click();
  await expect(picker).toBeHidden();
  expect(unionCalls).toBe(2);
 });
