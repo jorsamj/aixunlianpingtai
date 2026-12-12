@@ -3,6 +3,7 @@ import {computed,h,nextTick,onBeforeUnmount,onMounted,ref,shallowRef,watch} from
 import {ElMessageBox} from 'element-plus';
 import type {ZipImagePurpose,ZipImportRuntime,ZipImportSnapshotJob,ZipReviewBox,ZipReviewSample,ZipReviewSnapshot} from '../../../static/modules/zip-import-runtime.js';
 import NegativeCategorySelect from '../components/NegativeCategorySelect.vue';
+import MaterialPreview from '../components/MaterialPreview.vue';
 import {request} from './http';
 
 const props=defineProps<{job:ZipImportSnapshotJob;runtime:ZipImportRuntime;projectId:string}>();
@@ -34,8 +35,6 @@ const limit=20;
 let imageRead=0;
 let imageController:AbortController|undefined;
 const individualPreview=shallowRef<ScannedImage>();
-const individualUrl=computed(()=>individualPreview.value
-  ?`${base}/impact-image-content?${new URLSearchParams({path:individualPreview.value.path,scan_digest:draft.value?.scanDigest||''})}`:'');
 onBeforeUnmount(()=>{imageRead++;imageController?.abort()});
 watch(imagesOpen,open=>{if(!open){imageRead++;imageController?.abort();imagesLoading.value=false;individualPreview.value=undefined}});
 const purposeNames:Record<string,string>={MISSING_SIDECAR:'缺失 TXT',EMPTY_SIDECAR:'空 TXT',INVALID_ANNOTATION:'标注损坏'};
@@ -488,9 +487,8 @@ onMounted(()=>void load());
   <el-dialog :model-value="!!individualPreview" append-to-body title="扫描原图" width="min(760px,92vw)" align-center @close="individualPreview=undefined">
    <div v-if="individualPreview" class="individual-preview">
     <p>{{individualPreview.path}}</p>
-    <el-image :src="individualUrl" :alt="individualPreview.path" fit="contain">
-     <template #error><el-alert title="原图暂不可用，请核对当前任务扫描记录。" type="warning" :closable="false"/></template>
-    </el-image>
+    <MaterialPreview :image="{id:individualPreview.path,filename:individualPreview.path}" :project-id="projectId"
+      :zip-scan="{jobId:id,path:individualPreview.path,digest:draft?.scanDigest||''}" :show-boxes="false" full />
    </div>
   </el-dialog>
   <el-dialog :model-value="!!sampleClass" append-to-body title="原图与标注" width="min(760px, 92vw)" align-center @close="closePreview">
@@ -522,8 +520,8 @@ onMounted(()=>void load());
 
 <style scoped>
 .individual-preview p{margin:0 0 12px;overflow-wrap:anywhere}
-.individual-preview :deep(.el-image){display:flex;justify-content:center;width:100%;max-height:60vh}
-.individual-preview :deep(.el-image__inner){max-height:60vh}
+.individual-preview :deep(.material-media){--media-fit-height:54vh}
+.individual-preview :deep(.media-scroll){max-height:54vh}
 .zip-label-confirm{display:grid;gap:12px;min-width:0}
 .review-head,.review-actions{display:flex;align-items:center;gap:8px;min-width:0}
 .review-actions{flex-wrap:wrap}

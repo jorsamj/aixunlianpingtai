@@ -1390,6 +1390,8 @@ class MaterialIngestionService:
             raise HTTPException(status_code=409, detail="该记录已清空历史并释放临时文件，不能重复启动")
         if job.get("cancel_requested"):
             raise HTTPException(status_code=409, detail="该 ZIP 任务正在取消，不能确认标签或启动正式导入")
+        if job.get('impact_required') and not payload.impact_token:
+            raise HTTPException(409, detail='正式导入需要先核对本次导入范围')
         folder_plan = None
         if job.get('folder_confirmation_required'):
             folder_plan = self._v19_confirm_folder_rules(project_id, job_id, job, payload)

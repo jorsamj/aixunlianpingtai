@@ -3,7 +3,7 @@ import {computed,ref,watch} from 'vue';
 import {ZoomIn} from '@element-plus/icons-vue';
 import type {MaterialRow,MaterialBox} from '../types/materials';
 import {materialMediaUrl} from '../api/materials';
-const props=withDefaults(defineProps<{image:MaterialRow;projectId:string;boxes?:MaterialBox[];full?:boolean;showBoxes?:boolean;framed?:boolean;passive?:boolean;workbench?:boolean;openable?:boolean;nativeSize?:boolean;verifiedObjectUrl?:string;stagedFrame?:{taskId:string;frameIndex:number}}>(),{full:false,showBoxes:true,framed:false});
+const props=withDefaults(defineProps<{image:MaterialRow;projectId:string;boxes?:MaterialBox[];full?:boolean;showBoxes?:boolean;framed?:boolean;passive?:boolean;workbench?:boolean;openable?:boolean;nativeSize?:boolean;verifiedObjectUrl?:string;stagedFrame?:{taskId:string;frameIndex:number};zipScan?:{jobId:string;path:string;digest:string}}>(),{full:false,showBoxes:true,framed:false});
 const emit=defineEmits<{open:[]}>();
 const failed=ref(false),retry=ref(0),zoom=ref(1),natural=ref({width:0,height:0});
 const originalSize=ref(false);
@@ -20,6 +20,12 @@ function syncFullscreen(){fullscreen.value=document.fullscreenElement===surface.
 const url=computed(()=>{
   if(props.verifiedObjectUrl?.startsWith('blob:'))return props.verifiedObjectUrl;
   if(props.stagedFrame)return `/api/v33/projects/${encodeURIComponent(props.projectId)}/video-tasks/${encodeURIComponent(props.stagedFrame.taskId)}/staged-frames/${props.stagedFrame.frameIndex}/content${props.full?'':'?thumbnail=true'}`;
+  if(props.zipScan){
+    const {jobId,path,digest}=props.zipScan;
+    if(!/^[0-9a-f]{64}$/.test(digest))return '';
+    const query=new URLSearchParams({path,scan_digest:digest});
+    return `/api/v19/projects/${encodeURIComponent(props.projectId)}/import/jobs/${encodeURIComponent(jobId)}/impact-image-content?${query}`;
+  }
   const media=materialMediaUrl(props.full?props.image.content_url:props.image.thumbnail_url,props.projectId,props.image.id,props.full?'content':'thumbnail');
   if(!media||!props.full||!/^[0-9a-f]{64}$/i.test(props.image.content_sha256||''))return media;
   const parsed=new URL(media,'https://material.invalid');
