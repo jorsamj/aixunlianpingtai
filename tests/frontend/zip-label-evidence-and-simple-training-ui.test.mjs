@@ -80,7 +80,7 @@ test('ZIP labels have one batch source plan with explicit durable creation and r
   const confirmation=zip.slice(confirmStart,confirmEnd);
   assert.match(confirmation,/const positive=positiveReview\(job,review\);\s*const label_mapping=buildManualLabelMapping\(positive\)/);
   assert.match(confirmation,/for\(const row of positive\.rows\)/);
-  const create=confirmation.indexOf('await createPlatformLabel(project,code,name)');
+  const create=confirmation.indexOf('await createPlatformLabel(project,code,name,authorizedCodes.has(code))');
   const verify=confirmation.indexOf('verified.has(String(code))');
   const submit=confirmation.indexOf('await startZipJob(project,id,{fetchImpl,confirmation})');
   assert.ok(create>=0&&create<verify&&verify<submit,

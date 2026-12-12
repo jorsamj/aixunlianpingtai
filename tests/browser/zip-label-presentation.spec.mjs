@@ -44,6 +44,29 @@ test('ZIP does not submit when the original start cannot be journaled',async({pa
  expect(original.status).toBe('selecting');
 });
 
+test('ZIP does not treat a failed original journal read as permission to start',async({page,request})=>{
+ const {project,id}=await uploadOne(page,request,'unreadable-journal.zip');
+ const scope=review(page);
+ await selectZipPositiveSample(scope);
+ await scope.locator('[data-zip-target]').selectOption('object');
+ const starts=[];
+ page.on('request',req=>{if(req.method()==='POST'&&req.url().endsWith(`/import/jobs/${id}/start`))starts.push(req)});
+ const result=await page.evaluate(async({projectId,jobId})=>{
+   const key=`mc_zip_import_start_v1:${projectId}:${jobId}`;
+   const get=Storage.prototype.getItem;
+   Storage.prototype.getItem=function(name){
+     if(this===localStorage&&name===key)throw new DOMException('isolated read failure','SecurityError');
+     return get.call(this,name);
+   };
+   try{await window.ZipImportRuntime.confirmLabels(jobId);return ''}
+   catch(error){return error.message}
+   finally{Storage.prototype.getItem=get;}
+ },{projectId:project.id,jobId:id});
+ expect(result).toContain('原导入请求结果待核验');
+ expect(starts).toHaveLength(0);
+ expect((await (await request.get(`/api/v19/projects/${project.id}/import/jobs/${id}`)).json()).status).toBe('selecting');
+});
+
 test('confirmed ZIP closes its own window and cannot reopen or POST start twice from stale selecting lists',async({page,request})=>{
  const {project,id}=await uploadOne(page,request,'close-once.zip');
  await page.evaluate(id=>window.ZipImportRuntime.openTask(id),id);
