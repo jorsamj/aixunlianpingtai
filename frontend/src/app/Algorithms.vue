@@ -650,7 +650,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
 
 .algorithm-card-overview {
   display: grid;
-  grid-template-columns:minmax(200px,1.1fr) minmax(260px,1fr) minmax(200px,auto);
+  grid-template-columns:minmax(200px,1fr) minmax(310px,1.1fr) minmax(154px,auto);
   align-items: center;
   gap:clamp(16px,2.2vw,30px);
   min-block-size:104px;
@@ -702,6 +702,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
 .algorithm-card-status,.algorithm-card-actions{display:flex;align-items:center;flex-wrap:wrap;justify-content:flex-end;gap:5px;}
 .algorithm-card-actions{--workspace-action-height:var(--ui-action-compact-height);--workspace-action-inline:8px;}
 .algorithm-card-actions .el-button{font-size:var(--ui-font-secondary);}
+@media(min-width:1200px){.algorithm-cards{max-inline-size:1400px}.algorithm-card-overview{gap:20px}}
 .algorithm-card-actions .workspace-action-icon{padding-inline:0;}
 .algorithm-card footer .el-button { margin: 0; }
 .version-panel header { flex-wrap: wrap; }

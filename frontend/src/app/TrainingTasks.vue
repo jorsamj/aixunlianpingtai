@@ -974,11 +974,16 @@ async function deleteTask(){
       <p v-if="taskWriteBlocked(task.task_id)" role="status">{{recoveryProgress||'该任务有操作正在执行或待核验。'}}<el-button link :loading="singleCheckBusy" @click="verifySingleOperation(task.task_id)">查询原任务状态</el-button></p><p v-if="singleCheckMessage" role="status">{{singleCheckMessage}}</p><div class="detail-actions"><el-button v-if="canPause" size="small" :loading="lifecycleBusy==='pause'" :disabled="!!lifecycleBusy||taskWriteBlocked(task.task_id)" @click="lifecycleAction('pause')">暂停训练</el-button> <el-button v-if="canResume" size="small" :loading="lifecycleBusy==='resume'" :disabled="!!lifecycleBusy||taskWriteBlocked(task.task_id)" @click="lifecycleAction('resume')">继续训练</el-button> <el-button v-if="canPromote" size="small" :loading="lifecycleBusy==='promote'" :disabled="!!lifecycleBusy||taskWriteBlocked(task.task_id)" @click="lifecycleAction('promote')">插队（排到最前）</el-button> <el-button v-if="canStop(task)" type="danger" plain size="small" :loading="stopBusy" :disabled="stopPending||taskWriteBlocked(task.task_id)" @click="stopTask()">{{ stopPending ? '停止待核验' : '停止任务' }}</el-button> <el-button v-if="canDeleteRecord" type="danger" text size="small" :loading="lifecycleBusy==='delete'" :disabled="!!lifecycleBusy||taskWriteBlocked(task.task_id)" @click="deleteTask()">删除任务记录</el-button> <el-button v-if="recoverable" type="primary" plain size="small" :loading="recoveryBusy" :disabled="taskWriteBlocked(task.task_id)" @click="recoverResult()">恢复结果校验</el-button> <el-button v-if="task.kind==='TRAINING'&&(recoveryPendingTaskId===task.task_id||(recovery&&!recoverable))" size="small" @click="verifyRecovery()">核验恢复状态</el-button><el-button v-if="stopPending" size="small" @click="loadDetail">核验停止状态</el-button></div>
       <div class="detail-toolbar">
         <el-button v-if="task.kind==='TRAINING'" link @click="openReport(task)">训练报告</el-button>
-        <el-button link @click="copyTaskId(task.task_id)">复制任务 ID</el-button>
-        <span v-if="clipboardNotice" role="status">{{clipboardNotice}}</span>
         <el-button link @click="loadDetail">刷新详情</el-button>
-        <el-button v-if="task.kind==='TRAINING'" link @click="showDetailTab('diagnostics',taskLog)">训练日志</el-button>
-        <el-button v-if="task.kind==='TRAINING'" link @click="showDetailTab('data',initializationSection)">模型初始化回执</el-button>
+        <el-dropdown trigger="click">
+          <el-button link>更多任务操作</el-button>
+          <template #dropdown><el-dropdown-menu>
+            <el-dropdown-item @click="copyTaskId(task.task_id)">复制任务 ID</el-dropdown-item>
+            <el-dropdown-item v-if="task.kind==='TRAINING'" @click="showDetailTab('diagnostics',taskLog)">训练日志</el-dropdown-item>
+            <el-dropdown-item v-if="task.kind==='TRAINING'" @click="showDetailTab('data',initializationSection)">模型初始化回执</el-dropdown-item>
+          </el-dropdown-menu></template>
+        </el-dropdown>
+        <span v-if="clipboardNotice" role="status">{{clipboardNotice}}</span>
       </div>
     </section>
     <el-tabs v-if="task.kind==='TRAINING'" v-model="detailTab" aria-label="训练详情视图">

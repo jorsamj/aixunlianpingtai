@@ -465,13 +465,13 @@ loadAll();
      <el-button type="primary" :loading="uploading" @click="uploadDialog=true">上传 .pt 母模型</el-button>
     </div>
    </header>
-   <dl v-if="assetsLoaded" class="asset-summary" aria-label="已读取资产概况">
+   <dl v-if="assetsLoaded" class="asset-summary workspace-inline-facts" aria-label="已读取资产概况">
     <div v-for="{label,count} in inventorySummary" :key="label"><dt>{{label}}</dt><dd>{{count}}</dd></div>
    </dl>
    <div class="asset-catalog-controls">
     <el-input v-model="assetQuery" class="env-search" clearable aria-label="搜索母模型" placeholder="搜索名称、资产 ID 或 SHA256"/>
     <span v-if="assetsLoaded&&hasAssetFilters" class="asset-match-count" role="status">匹配 {{filteredAssets.length}} / {{assetRows.length}} 项</span>
-    <span v-if="assets?.verification_environment?.status" class="asset-environment">
+    <span v-if="assets?.verification_environment?.status" class="asset-environment asset-environment-detail">
      {{assets.verification_environment.status==='CONFIGURED'?'隔离校验环境已配置':verificationReasonText(assets.verification_environment.code||assets.verification_environment.status)}}
     </span>
    </div>
@@ -812,5 +812,10 @@ loadAll();
  .asset-table{display:none;}
  .asset-mobile{display:block;}
  .asset-environment{margin-inline-start:0;}
+}
+@media(min-width:1000px){
+ .asset-summary.workspace-inline-facts{display:flex;flex-wrap:wrap;align-items:baseline;gap:8px 20px;margin-block:6px 12px}
+ .asset-summary.workspace-inline-facts>div{display:flex;align-items:baseline;gap:6px;padding:0;background:none;border:0}
+ .asset-summary.workspace-inline-facts dd{margin:0;font-size:14px}
 }
 </style>
