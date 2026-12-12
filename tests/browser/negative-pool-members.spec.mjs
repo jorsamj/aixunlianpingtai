@@ -3,7 +3,34 @@ import {mkdir} from 'node:fs/promises';
 
 async function screenshot(page,name){await mkdir('test-results-pool559',{recursive:true});await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);const form=page.locator('#negativePoolMembers');const rect=await form.boundingBox();expect(rect.x).toBeGreaterThanOrEqual(0);expect(rect.x+rect.width).toBeLessThanOrEqual(page.viewportSize().width);await page.screenshot({path:`test-results-pool559/${name}.png`})}
 
-function bitmap(index){const w=16,h=16,b=Buffer.alloc(54+w*h*3,index%200+30);b.fill(0,0,54);b.write('BM');b.writeUInt32LE(b.length,2);b.writeUInt32LE(54,10);b.writeUInt32LE(40,14);b.writeInt32LE(w,18);b.writeInt32LE(h,22);b.writeUInt16LE(1,26);b.writeUInt16LE(24,28);b.writeUInt32LE(index,54);return b}
+function bitmap(index,width=16,height=16){
+ const b=Buffer.alloc(54+width*height*3,index%200+30);
+ b.fill(0,0,54);b.write('BM');b.writeUInt32LE(b.length,2);b.writeUInt32LE(54,10);b.writeUInt32LE(40,14);
+ b.writeInt32LE(width,18);b.writeInt32LE(height,22);b.writeUInt16LE(1,26);b.writeUInt16LE(24,28);b.writeUInt32LE(index,54);
+ return b;
+}
+function warehouseFrame(index){
+ const width=240,height=160,buffer=bitmap(index,width,height);
+ const rect=(left,top,right,bottom,[r,g,b])=>{
+  for(let y=top;y<bottom;y++)for(let x=left;x<right;x++){
+   const offset=54+((height-y-1)*width+x)*3;
+   buffer[offset]=b;buffer[offset+1]=g;buffer[offset+2]=r;
+  }
+ };
+ rect(0,0,width,103,[67,82,93]);rect(0,103,width,height,[132,129,113]);
+ for(let x=8;x<210;x+=52){
+  rect(x,18,x+47,102,[39,51,63]);
+  for(let y=35;y<103;y+=22){
+   rect(x+3,y-12,x+19,y,[162,121,77]);rect(x+22,y-15,x+42,y,[187,155,102]);
+   rect(x,y,x+47,y+2,[198,201,193]);
+  }
+ }
+ const x=18+(index*17)%165,y=88+Math.floor(index/6)*3;
+ rect(x,y,x+52,y+22,[226,169,49]);rect(x+6,y-13,x+22,y+7,[166,193,199]);
+ rect(x+42,y-14,x+47,y+27,[37,47,53]);rect(x+5,y+17,x+17,y+30,[29,33,40]);
+ rect(x+32,y+17,x+43,y+30,[29,33,40]);
+ return buffer;
+}
 test('Vue public pool preserves authoritative member state across two stale tabs',async({page,request},info)=>{
  const response=await request.post('/api/projects',{data:{name:'公共池双页隔离',labels:[{code:'person'}]}});
  expect(response.ok()).toBeTruthy();
@@ -56,7 +83,9 @@ test('Vue public pool preserves authoritative member state across two stale tabs
     expect(createdId).toBeTruthy();
     const createdRow=manager.getByRole('row').filter({hasText:'隔离新增分类'});
     await createdRow.getByRole('button',{name:'改名',exact:true}).click();
-    await createdRow.getByRole('textbox',{name:'分类名称'}).fill('隔离改名分类');
+    const nameInput=manager.getByRole('textbox',{name:'分类名称'});
+    await expect(nameInput).toHaveValue('隔离新增分类');
+    await nameInput.fill('隔离改名分类');
     await manager.getByRole('button',{name:'保存',exact:true}).click();
     const renamed=manager.getByRole('row').filter({hasText:'隔离改名分类'});
     await renamed.getByRole('button',{name:'停用',exact:true}).click();
@@ -93,6 +122,53 @@ test('Vue public pool preserves authoritative member state across two stale tabs
   await second.setViewportSize({width:1440,height:900});
   await second.screenshot({path:info.outputPath('public-pool-stale-reload-1440x900.png')});
  }finally{await second.close()}
+});
+test('public pool desktop gallery pages 48 distinct isolated images and reviews off-page selections',async({page,request},info)=>{
+ const project=await (await request.post('/api/projects',{data:{name:'公共池图库四页',labels:[{code:'person'}]}})).json();
+ const base=`/api/v61/projects/${project.id}/negative-pool`;
+ const multipart=new FormData();
+ for(let index=0;index<48;index++){
+  multipart.append('files',new Blob([warehouseFrame(index)],{type:'image/bmp'}),`warehouse-${String(index+1).padStart(2,'0')}.bmp`);
+ }
+ const encoded=new Response(multipart);
+ const uploaded=await request.post(`/api/projects/${project.id}/images`,{
+  data:Buffer.from(await encoded.arrayBuffer()),headers:{'Content-Type':encoded.headers.get('content-type')},
+ });
+ expect(uploaded.ok()).toBeTruthy();
+ const images=(await uploaded.json()).uploaded;
+ expect(images).toHaveLength(48);
+ const current=(await (await request.get(base)).json()).negative_pool_revision;
+ const seeded=await request.post(base+'/members',{data:{action:'add',image_ids:images.map(row=>row.id),
+  operation_kind:'negative_pool.members.v2',operation_id:'desktop-48-frames',expected_revision:current}});
+ expect(seeded.ok()).toBeTruthy();
+ for(const width of [1366,1440,1920]){
+  const height={1366:768,1440:900,1920:1080}[width];
+  await page.setViewportSize({width,height});
+  if(width===1366){
+   await page.goto(`/app/#/projects/${project.id}/materials/negative-pool`);
+   await page.getByRole('combobox',{name:'每页素材数量'}).click();
+   await page.getByRole('option',{name:'每页 12 张',exact:true}).click();
+  }
+  const gallery=page.locator('.project-pool .pool-grid');
+  await expect(gallery.locator('article')).toHaveCount(12);
+  const first=gallery.getByRole('img').first();
+  await expect(first).toHaveJSProperty('naturalWidth',240);
+  expect(await gallery.evaluate(node=>getComputedStyle(node).gridTemplateColumns.split(' ').length)).toBe(4);
+  await page.screenshot({path:info.outputPath(`public-pool-gallery-${width}x${height}.png`),animations:'disabled'});
+ }
+ const name=await page.locator('.pool-grid img').first().getAttribute('alt');
+ await page.getByRole('checkbox',{name,exact:true}).press('Space');
+ await page.getByRole('button',{name:'下一页',exact:true}).click();
+ await expect(page.getByText('第 2 页 · 共 48 张')).toBeVisible();
+ await page.getByRole('button',{name:'下一页',exact:true}).click();
+ await expect(page.getByText('第 3 页 · 共 48 张')).toBeVisible();
+ await page.getByRole('button',{name:'下一页',exact:true}).click();
+ await expect(page.getByText('第 4 页 · 共 48 张')).toBeVisible();
+ await expect(page.getByRole('button',{name:'下一页',exact:true})).toBeDisabled();
+ await page.getByRole('button',{name:'查看已选',exact:true}).click();
+ const review=page.getByRole('dialog',{name:'已选素材'});
+ await review.getByRole('row').filter({hasText:name}).getByRole('button',{name:'查看详情'}).click();
+ await expect(page.getByRole('dialog',{name:'素材详情'}).getByRole('img',{name,exact:true})).toHaveJSProperty('naturalWidth',240);
 });
 async function fixture(page,request,count=201){
  const project=await(await request.post('/api/projects',{data:{name:`Pool members ${Date.now()}`,labels:[{code:'person'}]}})).json();

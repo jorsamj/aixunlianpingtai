@@ -5,10 +5,9 @@ import {readWorkspaceSession,useWorkspace,workspaceActorKey} from './main';
 import type {PoolCategory} from '../types/negative-pool';
 
 // Reuses the existing v61 negative-pool category owner (GET/POST/PATCH). The
-// category list itself lives in the workbench parent so the member filter always
-// sees the same data; category deletion keeps its original reference protection.
+// category list lives in the workbench parent so the member filter sees the same data.
 interface PendingWrite{intentId:string;operation:'create'|'rename'|'enable'|'disable';targetId:string;targetName:string;submitted:{name?:string;enabled?:boolean};at:string}
-const props=defineProps<{projectId:string;categories:PoolCategory[];loading:boolean;readError:string;expanded?:boolean}>();
+const props=defineProps<{projectId:string;categories:PoolCategory[];loading:boolean;readError:string}>();
 const emit=defineEmits<{refresh:[]}>();
 const saving=ref(false),writeError=ref(''),notice=ref('');
 const workspace=useWorkspace();
@@ -130,8 +129,7 @@ function saveEdit(row:PoolCategory){
 }</script>
 
 <template>
- <details class="pool-categories" aria-label="负样本分类管理" :open="props.expanded===true">
-  <summary>负样本分类（{{categories.length}}）</summary>
+ <section class="pool-categories" aria-label="分类列表">
   <el-alert v-if="writeError" :title="writeError" type="error" :closable="false"/>
   <el-alert v-if="readError" :title="`分类读取失败：${readError}`" type="warning" :closable="false"/>
   <p v-if="notice" role="status">{{notice}}</p>
@@ -141,7 +139,7 @@ function saveEdit(row:PoolCategory){
   <p v-else-if="readError" class="pool-category-note">读取失败，下方为上次成功读取的分类状态。</p>
   <div class="pool-category-create">
     <el-input v-model="query" aria-label="搜索分类" placeholder="搜索分类" clearable/>
-    <el-select v-model="statusFilter" aria-label="分类状态" class="category-status">
+    <el-select v-model="statusFilter" aria-label="分类状态" placeholder="全部状态" class="category-status">
       <el-option value="" label="全部状态"/><el-option value="enabled" label="已启用"/><el-option value="disabled" label="已停用"/>
     </el-select>
     <el-button :loading="loading" :disabled="saving" @click="refresh">刷新</el-button>
@@ -176,13 +174,12 @@ function saveEdit(row:PoolCategory){
     </el-table-column>
   </el-table>
   <el-pagination v-model:current-page="page" :page-size="pageSize" :total="filtered.length" layout="total, prev, pager, next"/>
-  <p class="pool-category-note">分类写入复用原负样本池事务与修订号，名称唯一性由服务端判定；分类删除涉及成员引用保护，仍在原管理入口处理。</p>
- </details>
+ </section>
 </template>
 
 <style scoped>
-.pool-categories{border:1px solid var(--workspace-line,#e4e4e7);border-radius:8px;padding:10px 12px;margin:10px 0;background:var(--workspace-surface,#fff)}
-.pool-categories summary{cursor:pointer;font-size:13px;font-weight:600}
+.pool-categories{min-width:0}
+.pool-categories :deep(.el-pagination){margin-top:10px}
 .pool-category-create{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0}
 .pool-category-create .el-input{width:min(100%,260px)}
 .category-status{width:130px}

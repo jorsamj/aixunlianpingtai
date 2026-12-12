@@ -84,9 +84,9 @@ onBeforeUnmount(()=>controller.abort());
   <span aria-current="page">算法负样本池</span>
   <el-button @click="categoryManaging=true">管理分类</el-button>
  </nav>
- <el-dialog v-model="categoryManaging" title="负样本分类管理" width="min(960px,95vw)" append-to-body>
+ <el-dialog v-model="categoryManaging" title="负样本分类管理" width="min(960px,95vw)" align-center append-to-body>
   <NegativePoolCategories :project-id="projectId" :categories="categories" :loading="categoryLoading" :read-error="categoryError"
-   expanded @refresh="loadCategories"/>
+   @refresh="loadCategories"/>
  </el-dialog>
  <el-alert v-if="categoryError" :title="`分类读取失败：${categoryError}`" type="warning" :closable="false"/>
  <NegativePool standalone :context="context" :pool-categories="categories"/>

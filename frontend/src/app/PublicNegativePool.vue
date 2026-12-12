@@ -362,7 +362,7 @@ const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',ann
    <el-button :disabled="busy||!hasNext" @click="browse(page+1)">下一页</el-button>
    <span>第 {{page}} 页 · 共 {{loaded?total:'—'}} 张</span>
    <el-select aria-label="每页素材数量" :model-value="pageSize" :disabled="busy" @update:model-value="(size:number)=>browse(1,size)">
-    <el-option v-for="size in [...new Set([24,48,96,pageSize])].sort((a,b)=>a-b)" :key="size" :value="size" :label="`每页 ${size} 张`"/>
+    <el-option v-for="size in [...new Set([12,24,48,96,pageSize])].sort((a,b)=>a-b)" :key="size" :value="size" :label="`每页 ${size} 张`"/>
    </el-select>
   </nav>
   </div>
@@ -378,8 +378,8 @@ const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',ann
    </el-table>
    <template #footer><el-button @click="selectedPanel=false">关闭</el-button></template>
   </el-dialog>
-  <el-dialog v-model="categoryManaging" title="负样本分类管理" width="min(960px,95vw)" append-to-body>
-   <NegativePoolCategories :project-id="projectId" :categories="categories" :loading="categoryBusy" :read-error="categoryError" expanded @refresh="()=>void fetchCategories().catch(()=>{})"/>
+  <el-dialog v-model="categoryManaging" title="负样本分类管理" width="min(960px,95vw)" align-center append-to-body>
+   <NegativePoolCategories :project-id="projectId" :categories="categories" :loading="categoryBusy" :read-error="categoryError" @refresh="()=>void fetchCategories().catch(()=>{})"/>
   </el-dialog>
   <el-dialog :model-value="!!previewRow" title="素材详情" width="min(920px, calc(100vw - 24px))" append-to-body @close="closePreview">
    <template v-if="previewRow">
