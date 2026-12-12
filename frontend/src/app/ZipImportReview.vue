@@ -442,7 +442,7 @@ select{max-width:100%;height:34px;color:var(--ui-text);background:var(--ui-surfa
 .review-head{gap:12px}
 .review-head strong{max-width:70%}
 .review-evidence>.el-button + .el-button{margin-inline-start:0}
-@media(min-width:760px) and (max-width:1000px){
+@media(min-width:760px) and (max-width:1100px){
  .zip-label-confirm,.review-section{gap:6px}
  .review-steps{padding-bottom:5px}
  .review-workspace{grid-template-columns:minmax(0,1fr) 152px;gap:10px}
