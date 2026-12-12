@@ -579,9 +579,14 @@ export function installZipImportRuntime({getState=()=>({}),projectId=()=>getStat
     const stored=folders.localDraft;
     if(!stored||!checkModernDraft(job,folders))return;
     try{
-      const raw=JSON.stringify({archive:job.source_zip_sha256,scan:folders.digest,revision:stored.revision+1,
+      const intent={archive:job.source_zip_sha256,scan:folders.digest,
         mapping:mapping.mapping,pendingCreate:mapping.pendingCreate,classPurposes:Object.fromEntries(folders.classPurposes),
-        groupPurposes:Object.fromEntries(folders.groupPurposes),imagePurposes:Object.fromEntries(folders.imagePurposes)});
+        groupPurposes:Object.fromEntries(folders.groupPurposes),imagePurposes:Object.fromEntries(folders.imagePurposes)};
+      if(stored.raw){
+        const {revision,...previous}=JSON.parse(stored.raw);
+        if(JSON.stringify(previous)===JSON.stringify(intent))return;
+      }
+      const raw=JSON.stringify({...intent,revision:stored.revision+1});
       if(raw.length>512_000)throw new Error('draft too large');
       localStorage.setItem(stored.key,raw);stored.raw=raw;stored.revision++;
     }catch(_){stored.error='本机草稿无法保存，请保留当前窗口并核对浏览器存储。';}

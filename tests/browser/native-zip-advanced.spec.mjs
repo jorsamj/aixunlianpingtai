@@ -385,6 +385,7 @@ test('ZIP label pager, search and staged creation work before mixed-purpose impo
     await expect(peer.getByRole('row').filter({hasText:'mixed-review.zip'})).toBeVisible();
     if(!await peerReview.isVisible())await peer.getByRole('row').filter({hasText:'mixed-review.zip'}).getByRole('button',{name:'确认标签与用途'}).click();
     await expect(peerReview).toHaveAttribute('data-review-key',id);
+    await expect(peerReview.getByRole('button',{name:'核对导入范围',exact:true})).toBeEnabled();
     let allowStart, posts=0, acceptedStatus;
     const gated=new Promise(resolve=>{allowStart=resolve});
     await context.route(jobUrl+'/start', async route=>{
@@ -394,9 +395,8 @@ test('ZIP label pager, search and staged creation work before mixed-purpose impo
       await route.fulfill({status:429,json:{code:'OUTCOME_UNKNOWN',message:'隔离回执被中断'}});
     });
     try{
-      const dispatched=page.waitForRequest(jobUrl+'/start');
       await confirm.click();
-      await dispatched;
+      await expect.poll(()=>posts).toBe(1);
       const blocked=await peer.evaluate(async ({jobId,token})=>{
         try {await window.ZipImportRuntime.confirmLabels(jobId,{impactToken:token});return '';}
         catch(error){return error.message;}
