@@ -1,10 +1,8 @@
 <script setup lang="ts">
 import {computed,onBeforeUnmount,onMounted,ref} from 'vue';
-import {useRouter} from 'vue-router';
-import PageHeader from '../components/PageHeader.vue';
 import {request} from './http';
 const props=defineProps<{projectId:string}>();
-const router=useRouter(),controller=new AbortController();
+const controller=new AbortController();
 const items=ref<Record<string,unknown>[]>([]),next=ref(''),busy=ref(false),error=ref(''),notice=ref('');
 const detail=ref<Record<string,unknown>|null>(null),detailId=ref(''),detailBusy=ref(false),detailError=ref('');
 const pendingCreations=ref<{id:string;status:string;batchId?:string;index?:number;side?:string;algorithmId?:string;versionId?:string;modelLabel?:string}[]>([]);
@@ -204,10 +202,9 @@ function resultImages(value:Record<string,unknown>|null){
   return ['result_image_url','output_image_url','annotated_image_url','image_url']
     .map(key=>row[key]).filter((url):url is string=>typeof url==='string'&&/^(\/api\/|https?:\/\/)/.test(url));
 }
-function back(){router.push({name:'quality-centre',params:{projectId:props.projectId}})}
 onMounted(()=>{loadPending();void load();void loadAlgorithms();void loadEnvs();});onBeforeUnmount(()=>controller.abort());
 </script>
-<template><main class="scenario-validation"><PageHeader title="场景实测" eyebrow="质量中心 / 场景实测" description="选择正式算法版本与待检测图片，读取既有部署检测任务、结果与反馈入口；本页不启动 GPU。" badge="部署检测" @back="back"/>
+<template><main class="scenario-validation">
 <div class="scenario-actions"><el-button type="primary" plain :disabled="busy" @click="createOpen=!createOpen">新建场景检测</el-button><el-button v-if="pendingCreations.length" :loading="createBusy" @click="recoverCreation">核验待确认创建（{{pendingCreations.length}}）</el-button><el-button v-if="pendingCorrupt || (pendingCreations.length && !pendingCreations.some(row => row.status === 'PENDING'))" @click="clearPending">清除已确认未创建记录</el-button><el-button :loading="busy" @click="load()">刷新</el-button><router-link :to="{name:'quality-centre',params:{projectId}}">返回质量中心</router-link></div>
 <el-dialog v-model="createOpen" title="新建场景检测" width="min(760px,96vw)" :close-on-click-modal="false" :close-on-press-escape="!createBusy" :show-close="!createBusy">
 <div class="scenario-create" role="group" aria-label="检测配置">
