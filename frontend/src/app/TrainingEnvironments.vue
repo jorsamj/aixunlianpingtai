@@ -9,8 +9,10 @@ import {request} from './http';
 import {legacyUrl} from './navigation';
 import {verificationReasonText} from './verification-reasons';
 import MotherModelScan from './MotherModelScan.vue';
+import {useWorkspace} from './main';
 
 const {projectId}=defineProps<{projectId:string}>();
+const installActor=useWorkspace().actorKey;
 const controller=new AbortController(),reads=useReadScope(controller);
 onBeforeUnmount(()=>controller.abort());
 const legacy=computed(()=>legacyUrl(projectId,'服务节点'));
@@ -128,6 +130,13 @@ const distributionStatus=computed(()=>{  if(!inventoryLoaded.value)return '远�
 const installAssetId=ref(''),installNodeId=ref(''),installing=ref(false),cancellingTask=ref('');
 const installDialog=ref(false),boundInstall=shallowRef<{id:string;sha:string;name:string}>();
 const installDialogNode=ref(''),installDialogError=ref(''),installDialogReceipt=ref(''),installUncertain=ref(false);
+const installJournalKey=installActor?'mother-model-install:v1:'+installActor:'';
+try{
+  if(installJournalKey&&localStorage.getItem(installJournalKey)!==null){
+    installUncertain.value=true;
+    installDialogError.value='原安装请求结果待核验，请查阅安装任务记录。';
+  }
+}catch{installUncertain.value=true;installDialogError.value='无法读取安装请求记录。'}
 const installableAssets=computed(()=>(assets.value?.items||[]).filter(row=>row.validation_status==='VERIFIED'&&row.trainable===true));
 const installTargets=computed(()=>inventory.value.filter(row=>row.online===true&&row.install_available===true));
 const installBlockedReason=computed(()=>{
@@ -148,16 +157,23 @@ async function installModel(bound=false){
   if(installing.value||installUncertain.value)return;
   const input=bound?boundInstall.value:undefined;
   const assetId=input?.id||installAssetId.value,nodeId=bound?installDialogNode.value:installNodeId.value;
+  const asset=installableAssets.value.find(row=>row.asset_id===assetId);
   if(!assetId||!nodeId||!installTargets.value.some(node=>node.node_id===nodeId))return;
-  if(bound&&(!input||!installableAssets.value.some(row=>row.asset_id===input.id&&row.sha256===input.sha))){
+  if(!asset?.sha256||!/^[a-f0-9]{64}$/.test(asset.sha256)||(bound&&input?.sha!==asset.sha256)){
     installDialogError.value='资产或摘要已变化，请重新读取资产。';return;
   }
   installing.value=true;actionError.value='';notice.value='';
+  let sent=false;
   try{
+    if(!installJournalKey||localStorage.getItem(installJournalKey)!==null)throw new Error('无法确认当前账号，或原安装请求仍待核验');
+    localStorage.setItem(installJournalKey,JSON.stringify({assetId,nodeId,sha256:asset.sha256,startedAt:new Date().toISOString()}));
+    sent=true;
     const result=await request<{ok?:boolean;task_id?:string;status?:string;deduplicated?:boolean}>(
       `/api/v63/base-models/assets/${encodeURIComponent(assetId)}/install`,
-      {method:'POST',signal:controller.signal,body:JSON.stringify({node_id:nodeId,...(input?{expected_sha256:input.sha}:{})})});
+      {method:'POST',signal:controller.signal,body:JSON.stringify({node_id:nodeId,expected_sha256:asset.sha256})});
     if(result.ok!==true||!result.task_id||!result.status)throw new Error('安装受理回执不完整');
+    localStorage.removeItem(installJournalKey);
+    sent=false;
     const message=result.deduplicated
       ?`已存在同一资产与节点的安装任务 ${result.task_id}（${result.status}）`
       :`安装任务已提交：${result.task_id}（${result.status}）`;
@@ -165,12 +181,16 @@ async function installModel(bound=false){
     else notice.value=message;
     await loadInstallations(installCursors.value.at(-1)||'');
   }catch(e){
-    const cause=e as Error&{httpStatus?:number};
-    if(bound){
-      installUncertain.value=!cause.httpStatus||cause.httpStatus>=500;
-      installDialogError.value=installUncertain.value?`安装结果待核验：${cause.message}`:cause.message;
-      if(installUncertain.value)await loadInstallations('');
-    }else actionError.value=`提交安装任务失败：${cause.message}`;
+    const cause=e as Error&{httpStatus?:number;outcome?:string};
+    if(sent&&cause.outcome!=='UNKNOWN'&&[400,401,403,404,422].includes(cause.httpStatus??0)){
+      try{localStorage.removeItem(installJournalKey);sent=false}catch{/* retain the original request */}
+    }
+    if(sent){
+      installUncertain.value=true;
+      installDialogError.value=`安装结果待核验：${cause.message}`;
+      await loadInstallations('');
+    }else installDialogError.value=cause.message;
+    if(!bound)actionError.value=installDialogError.value;
   }
   finally{installing.value=false}
 }
@@ -200,7 +220,12 @@ const validationStates:Partial<Record<string,{label:string;tone:StatusTone}>> = 
   INTERRUPTED:{label:'校验中断',tone:'warning'},
 };
 const validationState=(status?:string)=>validationStates[String(status||'')]??{label:status||'未提供',tone:'unknown' as const};
-const sizeText=(value?:number)=>typeof value==='number'&&Number.isFinite(value)&&value>=0?`${(value/1048576).toFixed(1)} MB`:'未提供';
+function sizeText(value?:number){
+  if(typeof value!=='number'||!Number.isFinite(value)||value<0)return '未提供';
+  if(value<1024)return `${value} B`;
+  if(value<1048576)return `${(value/1024).toFixed(1)} KiB`;
+  return `${(value/1048576).toFixed(1)} MiB`;
+}
 const assetName=(asset:MotherAsset)=>asset.name||asset.file_name||asset.asset_id||'未命名资产';
 function publicState(asset:MotherAsset){
   if(asset.algorithm_scope||asset.public_mother_code==='PUBLIC_ELIGIBILITY_SCOPED')return {label:'算法专属',tone:'disabled' as const};
@@ -530,6 +555,7 @@ loadAll();
     <el-select v-model="installNodeId" filterable size="small" aria-label="选择安装节点" placeholder="选择在线安装节点" :disabled="installing||!installTargets.length"><el-option v-for="row in installTargets" :key="row.node_id" :value="String(row.node_id)" :label="row.display_name||row.node_id"/></el-select>
     <el-button size="small" type="primary" :loading="installing" :disabled="!!installBlockedReason||!installAssetId||!installNodeId||installUncertain" @click="installModel()">安装到节点</el-button>
    </div>
+   <el-alert v-if="installUncertain" type="warning" :title="installDialogError" :closable="false"/>
    <p v-if="installBlockedReason" class="env-note">安装不可用：{{installBlockedReason}}</p>
    <el-alert v-if="reads.errors.installations" :title="reads.errors.installations" type="error" :closable="false"/>
    <el-table :data="installations" row-key="task_id" size="small" :empty-text="installationsLoaded?'暂无母模型安装任务':'尚未读取安装任务'">

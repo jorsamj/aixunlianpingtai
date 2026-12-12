@@ -28,6 +28,30 @@ const inventory={node_id:'node-a',display_name:'训练节点A',online:true,insta
 const installation={task_id:'minstall_1',asset_id:asset.asset_id,node_id:'node-a',status:'QUEUED',stage:'排队中',
  progress:0,created_at:'2026-12-06T00:00:00Z',installed:false};
 
+test('an uncertain installation stays blocked across refresh without another POST',async({page})=>{
+ await serveSpa(page);
+ mock(page);
+ let posts=0;
+ await page.route('**/base-models/assets/*/install',route=>{
+  posts++;
+  expect(route.request().postDataJSON()).toEqual({node_id:'node-a',expected_sha256:asset.sha256});
+  return route.fulfill({status:429,json:{detail:'原请求正在核验'}});
+ });
+ await page.goto('/app/#/projects/p/nodes/environments?section=assets');
+ await page.getByRole('button',{name:'已校验母模型甲',exact:true}).click();
+ await page.getByRole('dialog',{name:'母模型详情'}).getByRole('button',{name:'安装到节点'}).click();
+ const install=page.getByRole('dialog',{name:'安装母模型到节点'});
+ await install.locator('.el-select').click();
+ await page.getByRole('option',{name:'训练节点A',exact:true}).click();
+ await install.getByRole('button',{name:'确认安装'}).click();
+ await expect(install.getByText(/安装结果待核验/)).toBeVisible();
+ await page.reload();
+ await page.getByRole('tab',{name:'节点与安装',exact:true}).click();
+ await expect(page.getByText('原安装请求结果待核验，请查阅安装任务记录。')).toBeVisible();
+ await expect(page.getByRole('button',{name:'安装到节点',exact:true})).toBeDisabled();
+ expect(posts).toBe(1);
+});
+
 function mock(page:Page,{installable=true,installations=[installation] as any[],assetItems=[asset]}={}){
  const calls:{path:string;body:any;search:string}[]=[];
  let backfilled=false;
@@ -72,7 +96,7 @@ test('training environment page cancels a queued mother-model installation expli
  await page.getByRole('option',{name:/训练节点A/}).click();
  await page.getByRole('button',{name:'安装到节点',exact:true}).click();
  await expect.poll(()=>calls.filter(call=>call.path.endsWith('/install'))).toHaveLength(1);
- expect(calls.find(call=>call.path.endsWith('/install'))?.body).toEqual({node_id:'node-a'});
+ expect(calls.find(call=>call.path.endsWith('/install'))?.body).toEqual({node_id:'node-a',expected_sha256:asset.sha256});
  await expect(page.getByText(/安装任务已提交/).first()).toBeVisible();
  await page.getByRole('button',{name:'取消',exact:true}).first().click();
  await page.getByRole('button',{name:'取消任务',exact:true}).click();
