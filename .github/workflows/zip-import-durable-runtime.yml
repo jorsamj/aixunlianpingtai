@@ -213,7 +213,7 @@ jobs:
           tests/unit/test_audit_v19_partial_import.py
       - name: Durable v19 persistence and bounded 10k hot-state tests
         run: >-
-          python -m pytest -q
+          python -m pytest -q -rP
           tests/api/test_v19_job_atomic_persistence.py
           tests/api/test_v19_import_scalability.py
           tests/api/test_v19_import_report_externalization.py

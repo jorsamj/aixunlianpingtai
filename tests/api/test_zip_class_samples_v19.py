@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from io import BytesIO
+import os
 from pathlib import Path
 import zipfile
 
 from PIL import Image
+import pytest
 
 
 def _image(color):
@@ -179,6 +181,62 @@ def test_impact_image_paging_is_bounded_over_a_real_zip_scan(client, seeded_proj
     match = client.get(read, params={"query": "CAMERA-240", "limit": 20}).json()
     assert match["total"] == 1 and match["items"] == last["items"]
     assert client.get(read, params={"limit": 51}).status_code == 422
+
+
+@pytest.mark.skipif(os.environ.get("GITHUB_ACTIONS") != "true", reason="30k scan metadata verification runs on GitHub-hosted CI")
+def test_impact_images_queries_30000_saved_rows_without_returning_the_manifest(client, seeded_project):
+    from hashlib import sha256
+    import json
+    from math import ceil
+    from time import perf_counter
+
+    import psutil
+    import app as platform
+
+    project_id, _ = seeded_project
+    archive, red, _ = _zip_with_opaque_class_names()
+    upload = client.post(f"/api/v19/projects/{project_id}/datasets/default/import/jobs",
+                         data={"folder_confirmation": "true"},
+                         files={"file": ("metadata-scan.zip", archive, "application/zip")})
+    upload.raise_for_status()
+    identity = upload.json()["id"]
+    job = platform.v19_read_job(project_id, identity)
+    images = platform.v19_read_scan_images(project_id, identity)
+    assert len(images) == 2
+    original_path = "dataset/train/images/first.jpg"
+    original = next(row for row in images if row["path"] == original_path)
+    images.extend({**original, "path": f"generated/train/camera-{index:05}.jpg"} for index in range(29998))
+    # Only the two original members have ZIP bytes. Synthetic rows measure the
+    # persisted manifest read path and are never submitted to the import Worker.
+    job["source_scan_digest"] = sha256(json.dumps(images, sort_keys=True).encode()).hexdigest()
+    platform.v19_write_scan_images(project_id, identity, images)
+    platform.v19_write_job(project_id, job)
+    api = f"/api/v19/projects/{project_id}/import/jobs/{identity}"
+    process = psutil.Process()
+    del images
+    rss = process.memory_info().rss
+    times = []
+    for offset in (0, 29950, 0, 29950, 0, 29950, 0, 29950):
+        start = perf_counter()
+        response = client.get(api + "/impact-images", params={"offset": offset, "limit": 50})
+        times.append((perf_counter() - start) * 1000)
+        response.raise_for_status()
+        assert len(response.content) < 24 * 1024
+        data = response.json()
+        assert data["total"] == 30000 and len(data["items"]) == 50
+        assert data["scan_digest"] == job["source_scan_digest"]
+        if offset:
+            assert data["items"][-1]["path"] == "generated/train/camera-29997.jpg"
+    filtered = client.get(api + "/impact-images", params={"query": "CAMERA-29997"})
+    filtered.raise_for_status()
+    assert filtered.json()["total"] == 1
+    assert [item["path"] for item in filtered.json()["items"]] == ["generated/train/camera-29997.jpg"]
+    image = client.get(api + "/impact-image-content", params={"path": original_path, "scan_digest": job["source_scan_digest"]})
+    assert image.status_code == 200 and image.content == red
+    warm = sorted(times[1:])
+    print(f"ZIP 30k metadata: first={times[0]:.1f} ms, warm median={warm[len(warm)//2]:.1f} ms, "
+          f"warm p95={warm[ceil(len(warm)*.95)-1]:.1f} ms, page={len(response.content)} bytes, "
+          f"process RSS before={rss}, after={process.memory_info().rss}")
 
 
 def test_zip_pre_import_samples_are_bounded_to_eight_and_do_not_choose_labels():
