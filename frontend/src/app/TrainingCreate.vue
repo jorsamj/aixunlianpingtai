@@ -209,6 +209,11 @@ const identity=computed(()=>({algorithm_asset_id:algorithmId,base_version_id:dra
 const transferPreview=ref<TransferPreview|null>(null);
 const transferFramework=computed(()=>target.value?.framework==='paddle'?'paddle':'ultralytics');
 const effectiveTransferModel=computed(()=>String(draft.config.model||engine.value?.base_model||''));
+watch([targetId,engineKey,effectiveTransferModel],()=>{
+  if(!ready.value)return;
+  draft.config.base_label_mapping=[];
+  transferPreview.value=null;
+});
 const outputLabelScope=computed(()=>JSON.stringify([
   draft.baseVersionId,targetId.value,engineKey.value,transferFramework.value,effectiveTransferModel.value,
   draft.newLabelCodes,draft.config.transfer_strategy||'auto',draft.config.pretrained!==false,
@@ -490,9 +495,9 @@ void load();
     </el-select>
    </el-form-item>
    <el-form-item v-if="baseMode==='mother'" label="母模型">
-    <el-select v-model="draft.config.model" filterable placeholder="选择公共母模型">
+    <el-select v-model="draft.config.model" filterable placeholder="选择母模型">
      <el-option v-for="row in motherOptions" :key="row.value" :value="row.value" :label="(row.name||row.value)+' · '+motherSourceLabel(row)">
-      <div class="mother-model-option"><strong>{{row.name||row.value}}</strong><span>{{motherSourceLabel(row)}} · 已取得公共使用资格</span></div>
+      <div class="mother-model-option"><strong>{{row.name||row.value}}</strong><span>{{motherSourceLabel(row)}} · {{row.source==='algorithm_upload'?'已通过安全校验':'已取得公共使用资格'}}</span></div>
      </el-option>
     </el-select>
    </el-form-item>
@@ -503,9 +508,9 @@ void load();
     当前没有通过可用性核验的训练资源<template v-if="targets.some(row=>row.type==='local'&&row.environment_status&&row.environment_status!=='AVAILABLE')">，请检查本机训练环境</template>。
    </p>
    <template v-if="baseMode==='mother'">
-    <p v-if="!motherOptions.length" class="base-warning">暂无可用的公共母模型，请先在训练环境登记并完成安全校验与来源核对。</p>
+    <p v-if="!motherOptions.length" class="base-warning">暂无可用母模型，请先登记并完成安全校验与来源核对。</p>
     <details class="base-hint"><summary>母模型资格说明</summary>
-     <p>仅展示取得公共使用资格的母模型（本地检测 / 用户上传）。新畅联 PT 与其他算法专属 PT 不会出现在这里。</p>
+     <p>首训可选具有公共资格的母模型。新畅联算法首次训练时也可使用该算法自己的已核验 PT。</p>
     </details>
    </template>
   </div>
