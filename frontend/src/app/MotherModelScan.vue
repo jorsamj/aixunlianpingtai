@@ -246,7 +246,7 @@ void loadOperation();
       <li v-for="(entry, index) in task.result.diagnostics" :key="`${entry.code}-${index}`">{{ entry.message }}</li>
     </ul>
     <template v-if="candidates">
-      <div class="env-actions">
+      <div class="env-actions scan-filters">
         <el-input v-model="search" maxlength="160" aria-label="查找待处理模型" placeholder="文件名" @keyup.enter="searchCandidates" />
         <el-select v-if="pendingAssets" v-model="validationFilter" aria-label="校验状态" placeholder="校验状态" @change="searchCandidates">
           <el-option label="全部待处理状态" value="" />
@@ -258,19 +258,23 @@ void loadOperation();
         <el-button @click="searchCandidates">查询</el-button>
       </div>
       <el-table v-if="candidates.total" :data="candidates.items" size="small" max-height="400">
-        <el-table-column label="选择" width="65"><template #default="{ row }">
+        <el-table-column label="选择" width="58"><template #default="{ row }">
           <el-checkbox v-if="row.candidate_id" :aria-label="`选择 ${row.name}`" :model-value="filtered !== selected.has(row.candidate_id)"
             @change="toggleCandidate(row.candidate_id)" />
         </template></el-table-column>
-        <el-table-column prop="name" label="文件" min-width="180" show-overflow-tooltip />
-        <el-table-column label="大小" width="112" align="right"><template #default="{row}">
+        <el-table-column label="文件" min-width="145"><template #default="{row}">
+          <span class="scan-cell-text" :title="row.name">{{ row.name }}</span>
+          <small v-if="pendingAssets && (row.source || row.sha256)" class="scan-cell-text scan-detail"
+            :title="[row.source, row.sha256].filter(Boolean).join(' · ')">
+            {{ row.source === 'controller_discovery' ? '本机扫描' : row.source }}<template v-if="row.sha256"> · {{ row.sha256.slice(0,12) }}</template>
+          </small>
+        </template></el-table-column>
+        <el-table-column label="大小" width="90" align="right"><template #default="{row}">
           <span :title="`${row.size_bytes.toLocaleString('zh-CN')} 字节`">{{ displaySize(row.size_bytes) }}</span>
         </template></el-table-column>
-        <el-table-column v-if="pendingAssets" label="来源及摘要" min-width="160"><template #default="{row}">
-          {{ row.source }} · {{ row.sha256?.slice(0,12) }}
-        </template></el-table-column>
-        <el-table-column v-if="pendingAssets" label="校验状态" min-width="240"><template #default="{row}">
-          {{ verificationStatusLabel(row.validation_status) }}<small v-if="row.validation_error"> · {{ verificationReasonText(row.validation_error) }}</small>
+        <el-table-column v-if="pendingAssets" label="校验状态" min-width="160"><template #default="{row}">
+          <span>{{ verificationStatusLabel(row.validation_status) }}</span>
+          <small v-if="row.validation_error" class="scan-detail scan-reason">{{ verificationReasonText(row.validation_error) }}</small>
         </template></el-table-column>
       </el-table>
       <div v-if="candidates.has_next || page > 1" class="env-actions">
@@ -307,11 +311,16 @@ void loadOperation();
 .env-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-block: .5rem; }
 .env-actions :deep(.el-input) { max-width: 24rem; }
 .env-actions :deep(.el-button) { margin: 0; }
+.scan-cell-text { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scan-detail { color: var(--workspace-muted); }
+.scan-reason { display: block; line-height: 1.4; overflow-wrap: anywhere; }
 @media (min-width: 740px) {
   .scan-results { margin-block: var(--ui-space-3); padding: var(--ui-space-3); border: 1px solid var(--workspace-line); border-radius: var(--ui-radius-panel); }
   .scan-result-heading, .scan-result-heading p { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--ui-space-2) var(--ui-space-3); }
   .scan-result-heading h4, .scan-result-heading p { margin: 0; }
   .scan-result-heading p { color: var(--workspace-muted); font-size: 13px; }
+  .scan-filters :deep(.el-input) { flex: 1 1 10rem; min-width: 8rem; }
+  .scan-filters :deep(.el-select) { flex: 0 1 11rem; min-width: 8rem; }
   .scan-next-action { border-top: 1px solid var(--workspace-line); padding-top: var(--ui-space-2); }
 }
 </style>
