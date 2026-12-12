@@ -1213,11 +1213,18 @@ export function installZipImportRuntime({getState=()=>({}),projectId=()=>getStat
   }
   async function maybeStart(project){const next=orderZipJobs(jobs).find(row=>status(row)==='selecting'&&!zipNeedsLabelConfirmation(row)&&!started.has(String(row.id||'')));if(!next||!isCurrentProject(project))return false;const id=String(next.id||'');if(started.has(id))return false;const now=Date.now();if(!eligibleSince.has(id))eligibleSince.set(id,now);const action=zipStartDisposition(next,jobs,{intent:readIntent(project,id),eligibleForMs:now-eligibleSince.get(id)});if(!['start','start-legacy-recovery'].includes(action))return false;started.add(id);writeIntent(project,id,'submitting');try{await startZipJob(project,id,{fetchImpl});if(!isCurrentProject(project))return false;writeIntent(project,id,'submitted');return true}catch(e){if(isCurrentProject(project))started.delete(id);writeIntent(project,id,'ambiguous');throw e}}
   async function applyCompletion(project,job,reason){
-    if(!job||status(job)!=='done')return;const id=String(job.id||'');
+    if(!isCurrentProject(project)||!job||status(job)!=='done')return;const id=String(job.id||'');
     // Recovered jobs must never auto-open a finished import or cleaning modal.
     if(!foregroundImports.has(id)||completionEffects.has(id))return;
     completionEffects.add(id);foregroundImports.delete(id);
-    window.completeZipImportReview412?.(id,{autoOpen:false});window.invalidateQuality411?.();await refreshLabels();if(!isCurrentProject(project))return;if((getState()||{}).page==='数据集')await window.reloadMaterialPage61?.();if(isCurrentProject(project))notify?.(`后台导入完成：${Number(job?.report?.imported_images||0)} 张图片`);
+    if(!onReview){
+      window.completeZipImportReview412?.(id,{autoOpen:false});
+      window.invalidateQuality411?.();
+    }
+    await refreshLabels();
+    if(!isCurrentProject(project))return;
+    if(!onReview&&(getState()||{}).page==='数据集')await window.reloadMaterialPage61?.();
+    if(isCurrentProject(project))notify?.(`后台导入完成：${Number(job?.report?.imported_images||0)} 张图片`);
   }
   function publishTaskCenterJob(project,job){
     const v=zipView(job,jobs),s=status(job),localUpload=Boolean(uploading?.uploadId)&&String(uploading.uploadId)===String(job.id||'');
@@ -1654,7 +1661,7 @@ export function installZipImportRuntime({getState=()=>({}),projectId=()=>getStat
   }
   const reportUploadBatchError=error=>{notify?.(`ZIP 批次处理失败：${error?.message||error}`);return null};
   const runtime={reviewSnapshot,readReviewSamples,createReviewCategory,loadZipCategories,registerUploadView,beforeModalClose,upload,uploadBatch,subscribeTransfers,resumeTransfer,getProjectId:pid,previewOriginalLabels,confirmOriginalLabels,cancelOriginalLabels,matchExistingLabels,toggleManualLabels,setAdvancedExpanded,setSampleKind,toggleSampleChoice,createNegativeCategory,loadFolderPage,selectFolder,changeFolder,filterFolderOptions,applyFolderBatch,createFolderCategory,setZipPurpose,setZipPurposeCategory,createZipPurposeCategory,setSelectedZipPurpose,retryFolderClassification,pauseUpload,cancelUpload,cancelQueuedUpload,stopImport,cancelJob,cancelAllActive,promptResume,resumeFromFile,reconcile,open,openTask,confirmLabels,stageNewLabel,setReviewFilters,startBatchAction,forgetTerminal,forgetInvalid,showLabelSamples,useSourceLabel,setReviewSearch,setTargetSearch,setReviewPage,toggleLabelRow,setLabelMapping:setReviewLabelMapping,bulkMapLabels,snapshot:()=>({jobs:[...jobs],current,labelReviews,busy}),destroy(){destroyed=true;presentation=null;activeUploadView=null;uploadViews.clear();autoReviewCandidates.clear();shownReviews.clear();transferObservers.clear();clearPoll();if(onReview){if(window.ZipImportRuntime===runtime)delete window.ZipImportRuntime}else document.getElementById('zipImportDurableDock')?.remove()}};
-  window.ZipImportRuntime=runtime;
+  if(!onReview||!Object.hasOwn(window,'ZipImportRuntime'))window.ZipImportRuntime=runtime;
   if(!onReview)window.doUploadZip426=input=>uploadBatch(input).catch(reportUploadBatchError);
   if(!onReview)window.doImportData=()=>{const input=document.getElementById('importFile');if(!input?.files?.length){notify?.('请选择 ZIP 压缩包');return null}return uploadBatch(input).catch(reportUploadBatchError)};
   const initialProject=pid();

@@ -1,6 +1,6 @@
 import {test, expect} from '@playwright/test';
 
-test('Vue upload pages restore legacy globals and do not reattach a destroyed ZIP runtime', async ({page, request}) => {
+test('Vue ZIP preserves the host and does not reattach a destroyed runtime', async ({page, request}) => {
   test.setTimeout(120_000);
   const projects = await (await request.get('/api/projects')).json();
   let project = projects[0];
@@ -30,11 +30,10 @@ test('Vue upload pages restore legacy globals and do not reattach a destroyed ZI
   await expect(page.getByRole('button', {name: '选择文件', exact: true})).toBeEnabled({timeout: 45000});
   const installed = await page.evaluate(() => {
     window.__lifecycleProbe = window.ZipImportRuntime;
-    return {runtime: typeof window.ZipImportRuntime, modal: typeof window.modal,
-      marker: window.ZipImportRuntime?.__nativeVueZipRuntime === true,
-      upload: typeof window.doUploadZip426};
+    return {ownerProject: window.ZipImportRuntime?.getProjectId(), modal: typeof window.modal,
+      upload: typeof window.doUploadZip426, legacyImport: typeof window.doImportData};
   });
-  expect(installed).toEqual({runtime: 'object', modal: 'function', marker: true, upload: 'function'});
+  expect(installed).toEqual({ownerProject:project.id,modal:'undefined',upload:'undefined',legacyImport:'undefined'});
 
   await page.goto(`/app/#/projects/${project.id}/materials`);
   await expect.poll(() => page.evaluate(() => (
@@ -47,8 +46,26 @@ test('Vue upload pages restore legacy globals and do not reattach a destroyed ZI
   await page.goto(`/app/#/projects/${project.id}/materials/zip`);
   await expect(page.getByRole('button', {name: '选择文件', exact: true})).toBeEnabled({timeout: 45000});
   const reentered = await page.evaluate(() => ({
-    marker: window.ZipImportRuntime?.__nativeVueZipRuntime === true,
+    ownerProject: window.ZipImportRuntime?.getProjectId(),
     reusedDestroyed: window.ZipImportRuntime === window.__lifecycleProbe,
   }));
-  expect(reentered).toEqual({marker: true, reusedDestroyed: false});
+  expect(reentered).toEqual({ownerProject:project.id,reusedDestroyed:false});
+  await page.goto(`/app/#/projects/${project.id}/materials`);
+  await expect.poll(()=>page.evaluate(()=>window.ZipImportRuntime===undefined)).toBe(true);
+  await page.evaluate(()=>{
+    const host={runtime:{},modal:()=>{},upload:()=>{},legacyImport:()=>{}};
+    window.__zipHost=host;
+    Object.assign(window,{ZipImportRuntime:host.runtime,modal:host.modal,doUploadZip426:host.upload,doImportData:host.legacyImport});
+  });
+  const hostIntact=()=>page.evaluate(()=>{
+    const host=window.__zipHost;
+    return window.ZipImportRuntime===host.runtime&&window.modal===host.modal
+      &&window.doUploadZip426===host.upload&&window.doImportData===host.legacyImport;
+  });
+  await page.goto(`/app/#/projects/${project.id}/materials/zip`);
+  await expect(page.getByRole('button',{name:'选择文件',exact:true})).toBeEnabled();
+  expect(await hostIntact()).toBe(true);
+  await page.goto(`/app/#/projects/${project.id}/materials`);
+  await expect(page.getByRole('heading',{name:'素材库',exact:true})).toBeVisible();
+  expect(await hostIntact()).toBe(true);
 });

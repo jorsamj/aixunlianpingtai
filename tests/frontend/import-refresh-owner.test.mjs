@@ -4,6 +4,7 @@ import {readFileSync} from 'node:fs';
 
 const app = readFileSync(new URL('../../static/app.js', import.meta.url), 'utf8');
 const zipRuntime = readFileSync(new URL('../../static/modules/zip-import-runtime.js', import.meta.url), 'utf8');
+const native = readFileSync(new URL('../../frontend/src/app/ZipImport.vue', import.meta.url), 'utf8');
 
 function region(source,startToken,endToken) {
   const start=source.indexOf(startToken);
@@ -15,8 +16,13 @@ function region(source,startToken,endToken) {
 test('durable ZIP completion keeps review ownership and refreshes only label/material domains', () => {
   const owner=region(zipRuntime,'async function applyCompletion(project,job,reason)','function publishTaskCenterJob');
   assert.match(owner,/completeZipImportReview412\?\.\(id,\{autoOpen:false\}\)/);
-  assert.match(owner,/refreshLabels414\?\.\(false\)/);
-  assert.match(owner,/reloadMaterialPage61\?\.\(\)/);
+  assert.match(zipRuntime,/refreshLabels=\(\)=>window\.refreshLabels414\?\.\(false\)/);
+  assert.match(owner,/completionEffects\.has\(id\)/);
+  assert.match(owner,/completionEffects\.add\(id\);foregroundImports\.delete\(id\)/);
+  assert.match(owner,/await refreshLabels\(\);\s*if\(!isCurrentProject\(project\)\)return/);
+  assert.match(owner,/if\(!onReview&&[^\n]+await window\.reloadMaterialPage61\?\.\(\)/);
+  assert.match(native,/onReview:showReview,refreshLabels:loadLabels/);
+  assert.match(native,/await projectLabels\(projectId,controller\.signal\);\s*if\(!alive\(\)\)return/);
   assert.doesNotMatch(owner,/loadRelated\s*\(/);
   assert.doesNotMatch(owner,/loadAll\s*\(/);
   assert.equal((zipRuntime.match(/window\.doUploadZip426=/g)||[]).length,1);

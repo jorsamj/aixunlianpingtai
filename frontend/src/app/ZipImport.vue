@@ -67,6 +67,7 @@ function closeReview(){reviewJob.value=null;syncJobs()}
 async function loadLabels(){
   try{
     const detail=await projectLabels(projectId,controller.signal);
+    if(!alive())return;
     const rows=detail.project?.labels??detail.labels;
     labels.value=Array.isArray(rows)?rows:[];
     compat.labels=labels.value;

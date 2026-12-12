@@ -24,24 +24,30 @@ def test_distinct_requests_cannot_admit_against_the_same_quota_snapshot(tmp_path
 
     monkeypatch.setattr(refs, '_draft_quota_count', pause_first_after_count)
 
+    context = {'project_id': 'p'}
+    requests = {member: str(uuid4()) for member in ('first', 'second')}
+
     def freeze(member):
         if member == 'second':
             second_started.set()
-        return freeze_selection(tmp_path, {'project_id': 'p'}, [member], request_id=str(uuid4()))
+        return freeze_selection(tmp_path, context, [member], request_id=requests[member])
 
     with ThreadPoolExecutor(max_workers=2) as executor:
         first = executor.submit(freeze, 'first')
         assert first_counted.wait(5)
         second = executor.submit(freeze, 'second')
-        outcomes = []
-        for attempt in (first, second):
-            try:
-                outcomes.append(attempt.result())
-            except ValueError as error:
-                assert '配额' in str(error)
-    assert len(outcomes) == 1
+        receipt = first.result()
+        with pytest.raises(ValueError, match='配额|冻结选择正在发布，请用原请求重试'):
+            second.result()
     root = tmp_path / 'task_runtime' / 'artifacts'
-    assert len(list(root.glob('trainselection_*'))) == 1
+    assert sorted(path.name for path in root.glob('trainselection_*')) == [receipt['selection_ref']]
+    assert not list(root.glob('.selection-stage-*'))
+    assert read_selection(tmp_path, receipt['selection_ref'], context) == ['first']
+    assert freeze('first') == receipt
+    with pytest.raises(ValueError, match='配额'):
+        freeze('second')
+    assert sorted(path.name for path in root.glob('trainselection_*')) == [receipt['selection_ref']]
+    assert not list(root.glob('.selection-stage-*'))
     assert count_quota(tmp_path, root, 'p') == 1
 
 def test_large_selection_is_server_only_and_bound_to_identity(tmp_path):
