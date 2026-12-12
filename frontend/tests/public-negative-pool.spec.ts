@@ -51,6 +51,7 @@ test('public pool paging trusts the server and a slow read never wins', async ({
  const selected=page.getByRole('dialog',{name:'已选素材'});
  await expect(selected.getByRole('row').filter({hasText:'page-one.jpg'})).toBeVisible();
  await selected.getByRole('button',{name:'关闭',exact:true}).click();
+ await expect(selected).toBeHidden();
  // A read started earlier must not overwrite a newer browse.
  await page.getByRole('textbox',{name:'搜索素材'}).fill('slow');
  await page.getByRole('button',{name:'查询',exact:true}).click();

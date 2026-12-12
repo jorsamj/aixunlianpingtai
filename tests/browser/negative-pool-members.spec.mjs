@@ -146,7 +146,8 @@ test('public pool desktop gallery pages 48 distinct isolated images and reviews 
   await page.setViewportSize({width,height});
   if(width===1366){
    await page.goto(`/app/#/projects/${project.id}/materials/negative-pool`);
-   await page.getByRole('combobox',{name:'每页素材数量'}).click();
+   await expect(page.getByText('第 1 页 · 共 48 张')).toBeVisible();
+   await page.locator('.pool-pagination .el-select__wrapper').click();
    await page.getByRole('option',{name:'每页 12 张',exact:true}).click();
   }
   const gallery=page.locator('.project-pool .pool-grid');

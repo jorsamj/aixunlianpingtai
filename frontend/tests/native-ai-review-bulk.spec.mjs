@@ -166,7 +166,7 @@ test('转池保留冻结排除及原预检身份，丢失响应后只读核验�
   await page.getByRole('checkbox',{name:'选择 候选 24.jpg',exact:true}).uncheck();
   await page.getByRole('button',{name:'已选转负样本池'}).click();
   const dialog=page.getByRole('dialog',{name:'转入负样本池'});
-  await dialog.getByRole('combobox',{name:'负样本分类'}).click();
+  await dialog.locator('.negative-category-select').click();
   await page.getByRole('option',{name:'困难负样本'}).click();
   await dialog.getByRole('button',{name:'预检转池'}).click();
   await expect(dialog).toContainText('可转池 29 张');
