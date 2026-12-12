@@ -126,3 +126,37 @@ def test_install_rejects_a_stale_asset_digest_before_resolving_the_node(client, 
     assert stale.status_code == 409
     matching = client.post(path, json={"node_id": "nonexistent", "expected_sha256": "a" * 64})
     assert matching.status_code == 404
+
+
+def test_install_operation_reads_the_same_task_without_another_submission(client, monkeypatch):
+    import app as platform
+    from platform_core import runtime_catalog_service
+    from platform_core.task_runtime import TaskKind
+
+    sha = "a" * 64
+    asset_id = "pt_" + "b" * 24
+    actor = '["test","operator"]'
+    monkeypatch.setattr(platform, "_verified_operation_actor", lambda _request: actor)
+    monkeypatch.setattr(runtime_catalog_service, "_verified_mother_model_asset",
+                        lambda *_: {"sha256": sha, "size_bytes": 4096})
+    monkeypatch.setattr(runtime_catalog_service.ServiceNodeRepository, "get_public",
+                        lambda *_: {"connection_mode": "agent", "online": True,
+                                    "effective_capabilities": ["model-upload"]})
+    root = "/api/v63/base-models"
+    path = f"{root}/assets/{asset_id}/install"
+    packet = {"node_id": "isolated-node", "expected_sha256": sha, "operation_id": "request-1"}
+    accepted = client.post(path, json=packet)
+    assert accepted.status_code == 202, accepted.text
+    receipt = accepted.json()
+    assert receipt["operation_id"] == "request-1"
+    assert receipt["sha256"] == sha
+    assert client.get(root + "/install-operations/request-1").json() == receipt
+    assert client.post(path, json=packet).json() == receipt
+    assert client.post(path, json={**packet, "node_id": "other-node"}).status_code == 409
+    linked = client.post(path, json={**packet, "operation_id": "request-2"}).json()
+    assert linked["task_id"] == receipt["task_id"]
+    assert linked["deduplicated"] is True
+    assert client.get(root + "/install-operations/request-2").json() == linked
+    assert len(platform.shared_task_repository().list(project_id="__system__", kinds=(TaskKind.MODEL_INSTALL,)).items) == 1
+    actor = '["another-provider","operator"]'
+    assert client.get(root + "/install-operations/request-1").status_code == 404

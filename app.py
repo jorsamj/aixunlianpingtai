@@ -6087,7 +6087,8 @@ def select_ultralytics_env(payload: UltralyticsEnvSelectReq):
     return {"ok": True, "active": found}
 
 
-app.include_router(create_runtime_catalog_router_4(_runtime_catalog_service))
+app.include_router(create_runtime_catalog_router_4(_runtime_catalog_service,
+    browser_actor=lambda request: _verified_operation_actor(request)))
 
 
 def get_resource_discovery_task(task_id: str):

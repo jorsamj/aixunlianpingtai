@@ -31,10 +31,19 @@ const installation={task_id:'minstall_1',asset_id:asset.asset_id,node_id:'node-a
 test('an uncertain installation stays blocked across refresh without another POST',async({page})=>{
  await serveSpa(page);
  mock(page);
- let posts=0;
+ let posts=0,operationId='';
+ let receiptReady=false;
+ await page.route('**/base-models/install-operations/*',route=>{
+  expect(new URL(route.request().url()).pathname.split('/').at(-1)).toBe(operationId);
+  if(!receiptReady)return route.fulfill({status:404,json:{detail:'没有回执'}});
+  return route.fulfill({json:{ok:true,operation_id:operationId,asset_id:asset.asset_id,node_id:'node-a',
+   sha256:asset.sha256,task_id:'minstall_2',status:'QUEUED'}});
+ });
  await page.route('**/base-models/assets/*/install',route=>{
   posts++;
-  expect(route.request().postDataJSON()).toEqual({node_id:'node-a',expected_sha256:asset.sha256});
+  const payload=route.request().postDataJSON();
+  expect(payload).toMatchObject({node_id:'node-a',expected_sha256:asset.sha256,operation_id:expect.stringMatching(/^[a-f0-9]{32}$/)});
+  operationId=payload.operation_id;
   return route.fulfill({status:429,json:{detail:'原请求正在核验'}});
  });
  await page.goto('/app/#/projects/p/nodes/environments?section=assets');
@@ -49,6 +58,16 @@ test('an uncertain installation stays blocked across refresh without another POS
  await page.getByRole('tab',{name:'节点与安装',exact:true}).click();
  await expect(page.getByText('原安装请求结果待核验，请查阅安装任务记录。')).toBeVisible();
  await expect(page.getByRole('button',{name:'安装到节点',exact:true})).toBeDisabled();
+ await page.getByRole('button',{name:'查原安装回执',exact:true}).click();
+ await expect(page.getByText('尚未查到原安装回执，写入仍待核验。')).toBeVisible();
+ receiptReady=true;
+ await page.getByRole('button',{name:'查原安装回执',exact:true}).click();
+ await expect(page.getByText(/安装任务已提交：minstall_2/)).toBeVisible();
+ await page.getByRole('combobox',{name:'选择母模型资产'}).click();
+ await page.getByRole('option',{name:/已校验母模型甲/}).click();
+ await page.getByRole('combobox',{name:'选择安装节点'}).click();
+ await page.getByRole('option',{name:'训练节点A',exact:true}).click();
+ await expect(page.getByRole('button',{name:'安装到节点',exact:true})).toBeEnabled();
  expect(posts).toBe(1);
 });
 
@@ -75,7 +94,11 @@ function mock(page:Page,{installable=true,installations=[installation] as any[],
    weights_dir:'/srv/weights',datasets_dir:'/srv/datasets',runs_dir:'/srv/runs',probed_at:'2026-12-06T09:00:00Z'}});
   if(path==='/api/v63/base-models/node-inventory')return route.fulfill({json:{items:[{...inventory,install_available:installable}]}});
   if(path==='/api/v63/base-models/installations')return route.fulfill({json:{items:installations,next_cursor:null}});
-  if(path.endsWith('/install'))return route.fulfill({status:202,json:{ok:true,deduplicated:false,task_id:'minstall_2',status:'QUEUED'}});
+  if(path.endsWith('/install')){
+   const body=request.postDataJSON();
+   return route.fulfill({status:202,json:{ok:true,deduplicated:false,task_id:'minstall_2',status:'QUEUED',
+    asset_id:path.split('/').at(-2),node_id:body.node_id,sha256:body.expected_sha256,operation_id:body.operation_id}});
+  }
   if(path.endsWith('/upload'))return route.fulfill({json:{ok:true,asset_id:asset.asset_id,sha256:asset.sha256,reused:true,
    validation_status:'VERIFIED',public_mother_eligible:true}});
   if(path.endsWith('/cancel'))return route.fulfill({json:{ok:true,task_id:'minstall_1'}});
@@ -96,7 +119,7 @@ test('training environment page cancels a queued mother-model installation expli
  await page.getByRole('option',{name:/训练节点A/}).click();
  await page.getByRole('button',{name:'安装到节点',exact:true}).click();
  await expect.poll(()=>calls.filter(call=>call.path.endsWith('/install'))).toHaveLength(1);
- expect(calls.find(call=>call.path.endsWith('/install'))?.body).toEqual({node_id:'node-a',expected_sha256:asset.sha256});
+ expect(calls.find(call=>call.path.endsWith('/install'))?.body).toEqual({node_id:'node-a',expected_sha256:asset.sha256,operation_id:expect.any(String)});
  await expect(page.getByText(/安装任务已提交/).first()).toBeVisible();
  await page.getByRole('button',{name:'取消',exact:true}).first().click();
  await page.getByRole('button',{name:'取消任务',exact:true}).click();
@@ -182,7 +205,7 @@ test('mother model details separate verified weights from pending public eligibi
  await expect(install).toContainText('minstall_2');
  expect(calls.find(call=>call.path.endsWith('/install'))).toMatchObject({
   path:`/api/v63/base-models/assets/${pendingAsset.asset_id}/install`,
-  body:{node_id:'node-a',expected_sha256:pendingAsset.sha256},
+  body:{node_id:'node-a',expected_sha256:pendingAsset.sha256,operation_id:expect.any(String)},
  });
  await install.getByRole('button',{name:'返回资产详情'}).click();
 

@@ -1,6 +1,6 @@
 """HTTP adapters registered at their original positions to retain matching order."""
 from typing import Any, Callable, Dict, Optional
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 from .runtime_catalog_service import RuntimeCatalogService
 from .runtime_catalog_contracts import LocalModelScanReq, MotherModelRegisterReq, MotherModelScanReq, MotherModelVerifyReq, PaddleDetectReq, PaddleEnvReq, TrainServerReq, TrainingRobustnessPolicyReq, UltralyticsEnvDetectReq
 
@@ -65,7 +65,7 @@ def create_runtime_catalog_router_3(service: Callable[[], RuntimeCatalogService]
     return router
 
 
-def create_runtime_catalog_router_4(service: Callable[[], RuntimeCatalogService]) -> APIRouter:
+def create_runtime_catalog_router_4(service: Callable[[], RuntimeCatalogService], *, browser_actor=None) -> APIRouter:
     router = APIRouter()
 
     @router.get('/api/resource-discovery/tasks/{task_id}')
@@ -122,9 +122,18 @@ def create_runtime_catalog_router_4(service: Callable[[], RuntimeCatalogService]
         return service().create_mother_verification(payload)
 
     @router.post('/api/v63/base-models/assets/{asset_id}/install', status_code=202)
-    def install_mother_model_to_node(asset_id: str, payload: Dict[str, Any]):
+    def install_mother_model_to_node(asset_id: str, payload: Dict[str, Any], request: Request):
         """Queue an Agent-owned installation; never write to a remote path in Web."""
-        return service().install_mother_model_to_node(asset_id, payload)
+        if 'operation_id' in payload and not browser_actor:
+            raise HTTPException(401, detail="原安装操作需要登录账号")
+        identity = browser_actor(request) if 'operation_id' in payload else ''
+        return service().install_mother_model_to_node(asset_id, payload, actor=identity)
+
+    @router.get('/api/v63/base-models/install-operations/{operation_id}')
+    def mother_model_install_operation(operation_id: str, request: Request):
+        if not browser_actor:
+            raise HTTPException(401, detail="原安装操作需要登录账号")
+        return service().mother_model_install_operation(operation_id, actor=browser_actor(request))
 
     @router.get('/api/v63/base-models/installations')
     def list_mother_model_installations(cursor: Optional[str]=None):

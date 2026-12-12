@@ -9,10 +9,10 @@ import {request} from './http';
 import {legacyUrl} from './navigation';
 import {verificationReasonText} from './verification-reasons';
 import MotherModelScan from './MotherModelScan.vue';
-import {useWorkspace} from './main';
+import {readWorkspaceSession,useWorkspace,workspaceActorKey} from './main';
 
 const {projectId}=defineProps<{projectId:string}>();
-const installActor=useWorkspace().actorKey;
+const installWorkspace=useWorkspace(),installActor=installWorkspace.actorKey;
 const controller=new AbortController(),reads=useReadScope(controller);
 onBeforeUnmount(()=>controller.abort());
 const legacy=computed(()=>legacyUrl(projectId,'服务节点'));
@@ -131,12 +131,50 @@ const installAssetId=ref(''),installNodeId=ref(''),installing=ref(false),cancell
 const installDialog=ref(false),boundInstall=shallowRef<{id:string;sha:string;name:string}>();
 const installDialogNode=ref(''),installDialogError=ref(''),installDialogReceipt=ref(''),installUncertain=ref(false);
 const installJournalKey=installActor?'mother-model-install:v1:'+installActor:'';
+interface InstallIntent {assetId:string;nodeId:string;sha256:string;startedAt:string;operationId?:string}
+interface InstallReceipt {ok:boolean;task_id:string;status:string;deduplicated?:boolean;
+ operation_id:string;asset_id:string;node_id:string;sha256:string}
+const originalInstall=shallowRef<InstallIntent>();
 try{
-  if(installJournalKey&&localStorage.getItem(installJournalKey)!==null){
+  const stored=installJournalKey?localStorage.getItem(installJournalKey):null;
+  if(stored!==null){
+    originalInstall.value=JSON.parse(stored);
     installUncertain.value=true;
     installDialogError.value='原安装请求结果待核验，请查阅安装任务记录。';
   }
 }catch{installUncertain.value=true;installDialogError.value='无法读取安装请求记录。'}
+function acceptInstall(receipt:InstallReceipt,intent:InstallIntent){
+  if(controller.signal.aborted||installWorkspace.actorKey!==installActor)
+    throw new Error('登录账号已变化，原安装回执仍待当前操作者核验。');
+  if(!receipt?.ok||!receipt.task_id||!receipt.status||receipt.operation_id!==intent.operationId
+      ||receipt.asset_id!==intent.assetId||receipt.node_id!==intent.nodeId||receipt.sha256!==intent.sha256)
+    throw new Error('安装受理回执未匹配原操作、资产、节点与摘要');
+  if(localStorage.getItem(installJournalKey)===JSON.stringify(intent))localStorage.removeItem(installJournalKey);
+  originalInstall.value=undefined;
+  installUncertain.value=false;
+  installDialogError.value='';
+  return receipt.deduplicated
+    ?`已存在同一资产与节点的安装任务 ${receipt.task_id}（${receipt.status}）`
+    :`安装任务已提交：${receipt.task_id}（${receipt.status}）`;
+}
+async function verifyInstall(){
+  const intent=originalInstall.value;
+  if(!intent?.operationId||installing.value)return;
+  installing.value=true;
+  try{
+    if(workspaceActorKey(await readWorkspaceSession(controller.signal))!==installActor)
+      throw new Error('登录账号已变化，请重新打开安装记录。');
+    const receipt=await request<InstallReceipt>(`/api/v63/base-models/install-operations/${encodeURIComponent(intent.operationId)}`,
+      {signal:controller.signal,cache:'no-store'});
+    const message=acceptInstall(receipt,intent);
+    if(installDialog.value)installDialogReceipt.value=message;
+    else notice.value=message;
+    await loadInstallations('');
+  }catch(e){
+    const failure=e as Error&{httpStatus?:number};
+    installDialogError.value=failure.httpStatus===404?'尚未查到原安装回执，写入仍待核验。':failure.message;
+  }finally{installing.value=false}
+}
 const installableAssets=computed(()=>(assets.value?.items||[]).filter(row=>row.validation_status==='VERIFIED'&&row.trainable===true));
 const installTargets=computed(()=>inventory.value.filter(row=>row.online===true&&row.install_available===true));
 const installBlockedReason=computed(()=>{
@@ -164,26 +202,35 @@ async function installModel(bound=false){
   }
   installing.value=true;actionError.value='';notice.value='';
   let sent=false;
+  let intent:InstallIntent|undefined;
   try{
+    if(workspaceActorKey(await readWorkspaceSession(controller.signal))!==installActor)
+      throw new Error('登录账号已变化，请重新打开安装记录。');
     if(!installJournalKey||localStorage.getItem(installJournalKey)!==null)throw new Error('无法确认当前账号，或原安装请求仍待核验');
-    localStorage.setItem(installJournalKey,JSON.stringify({assetId,nodeId,sha256:asset.sha256,startedAt:new Date().toISOString()}));
-    sent=true;
-    const result=await request<{ok?:boolean;task_id?:string;status?:string;deduplicated?:boolean}>(
-      `/api/v63/base-models/assets/${encodeURIComponent(assetId)}/install`,
-      {method:'POST',signal:controller.signal,body:JSON.stringify({node_id:nodeId,expected_sha256:asset.sha256})});
-    if(result.ok!==true||!result.task_id||!result.status)throw new Error('安装受理回执不完整');
-    localStorage.removeItem(installJournalKey);
-    sent=false;
-    const message=result.deduplicated
-      ?`已存在同一资产与节点的安装任务 ${result.task_id}（${result.status}）`
-      :`安装任务已提交：${result.task_id}（${result.status}）`;
+    const operationId=Array.from(crypto.getRandomValues(new Uint8Array(16)),byte=>byte.toString(16).padStart(2,'0')).join('');
+    const record={assetId,nodeId,sha256:asset.sha256,startedAt:new Date().toISOString(),operationId};
+    intent=record;
+    async function submit(){
+      if(localStorage.getItem(installJournalKey)!==null)throw new Error('原安装请求仍待核验');
+      localStorage.setItem(installJournalKey,JSON.stringify(record));
+      originalInstall.value=record;sent=true;
+      const result=await request<InstallReceipt>(`/api/v63/base-models/assets/${encodeURIComponent(assetId)}/install`,
+        {method:'POST',signal:controller.signal,body:JSON.stringify({node_id:nodeId,expected_sha256:record.sha256,operation_id:operationId})});
+      const message=acceptInstall(result,record);
+      sent=false;
+      return message;
+    }
+    const message=navigator.locks?await navigator.locks.request(installJournalKey,{signal:controller.signal},submit):await submit();
     if(bound)installDialogReceipt.value=message;
     else notice.value=message;
     await loadInstallations(installCursors.value.at(-1)||'');
   }catch(e){
     const cause=e as Error&{httpStatus?:number;outcome?:string};
     if(sent&&cause.outcome!=='UNKNOWN'&&[400,401,403,404,422].includes(cause.httpStatus??0)){
-      try{localStorage.removeItem(installJournalKey);sent=false}catch{/* retain the original request */}
+      try{
+        if(localStorage.getItem(installJournalKey)===JSON.stringify(intent))localStorage.removeItem(installJournalKey);
+        originalInstall.value=undefined;sent=false;
+      }catch{/* retain the original request */}
     }
     if(sent){
       installUncertain.value=true;
@@ -558,6 +605,7 @@ loadAll();
     <el-button size="small" type="primary" :loading="installing" :disabled="!!installBlockedReason||!installAssetId||!installNodeId||installUncertain" @click="installModel()">安装到节点</el-button>
    </div>
    <el-alert v-if="installUncertain" type="warning" :title="installDialogError" :closable="false"/>
+   <el-button v-if="installUncertain&&originalInstall?.operationId" :loading="installing" @click="verifyInstall">查原安装回执</el-button>
    <p v-if="installBlockedReason" class="env-note">安装不可用：{{installBlockedReason}}</p>
    <el-alert v-if="reads.errors.installations" :title="reads.errors.installations" type="error" :closable="false"/>
    <el-table :data="installations" row-key="task_id" size="small" :empty-text="installationsLoaded?'暂无母模型安装任务':'尚未读取安装任务'">
@@ -715,6 +763,7 @@ loadAll();
     </el-select>
     <p v-if="!installTargets.length">{{distributionStatus}}</p>
     <el-alert v-if="installDialogError" type="error" :title="installDialogError" :closable="false"/>
+    <el-button v-if="installUncertain&&originalInstall?.operationId" :loading="installing" @click="verifyInstall">查原安装回执</el-button>
     <el-alert v-if="installDialogReceipt" type="success" :title="installDialogReceipt" :closable="false"/>
    </div>
    <template #footer>

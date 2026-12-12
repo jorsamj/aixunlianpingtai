@@ -524,17 +524,75 @@ class RuntimeCatalogService:
             ))
             return self.dependencies._public_discovery_task(task)
 
-    def install_mother_model_to_node(self, asset_id: str, payload: Dict[str, Any]):
+    @staticmethod
+    def _install_operation_task_id(operation_id, actor):
+        if (not actor or not isinstance(operation_id, str)
+                or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', operation_id)):
+            raise HTTPException(422, detail="母模型安装原操作 ID 无效")
+        return 'minstall_' + hashlib.sha256(json.dumps([actor, operation_id]).encode()).hexdigest()[:32]
+
+    def _install_operation_record(self, task_id):
+        repository = self.dependencies.shared_task_repository()
+        artifacts = self.dependencies.shared_task_artifacts()
+        record = artifacts.read_json(task_id, 'install-receipt.json', default=None)
+        chosen = record.get('task_id') if isinstance(record, dict) else task_id
+        if not isinstance(chosen, str) or not chosen.startswith('minstall_'):
+            return None
+        task = repository.get(chosen)
+        if not task or task.kind is not TaskKind.MODEL_INSTALL or task.project_id != '__system__':
+            return None
+        packet = artifacts.read_json(task.task_id, task.payload_ref, default={})
+        if not isinstance(packet, dict):
+            return None
+        identity = (packet if record is None else record).get('install_operation')
+        if not isinstance(identity, dict) or any(packet.get(key) != identity.get(key) for key in ('asset_id', 'node_id', 'sha256')):
+            return None
+        return {**identity, 'ok': True, 'task_id': task.task_id, 'status': task.status.value,
+                'deduplicated': record is not None}
+
+    def mother_model_install_operation(self, operation_id, *, actor):
+        task_id = self._install_operation_task_id(operation_id, actor)
+        receipt = self._install_operation_record(task_id)
+        if (not receipt or receipt['operation_id'] != operation_id
+                or receipt['actor_digest'] != hashlib.sha256(actor.encode()).hexdigest()):
+            raise HTTPException(404, detail="原安装操作回执不存在")
+        return {key: value for key, value in receipt.items() if key != 'actor_digest'}
+
+    def install_mother_model_to_node(self, asset_id: str, payload: Dict[str, Any], *, actor=''):
         """Queue an Agent-owned installation; never write to a remote path in Web."""
         if not re.fullmatch(r"pt_[0-9a-f]{24}", asset_id):
             raise HTTPException(422, detail="母模型资产编号无效")
         node_id = str(payload.get("node_id") or "").strip()
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", node_id):
             raise HTTPException(422, detail="请从现有服务节点中选择目标服务器")
+        operation_id = payload.get('operation_id')
+        if 'operation_id' in payload:
+            task_id = self._install_operation_task_id(operation_id, actor)
+            expected = payload.get('expected_sha256')
+            if not isinstance(expected, str) or not re.fullmatch(r'[a-f0-9]{64}', expected):
+                raise HTTPException(422, detail="原安装操作需要准确的母模型文件摘要")
+            operation = {'operation_id': operation_id, 'actor_digest': hashlib.sha256(actor.encode()).hexdigest(),
+                         'asset_id': asset_id, 'node_id': node_id, 'sha256': expected}
+        else:
+            task_id, operation = "minstall_" + uuid.uuid4().hex, None
+        lock_dir = self.dependencies.DATA_DIR() / 'task_runtime'
+        lock_dir.mkdir(parents=True, exist_ok=True)
+        with FileLock(str(lock_dir / '.mother-model-install-admission.lock'), timeout=30):
+            if operation:
+                prior = self._install_operation_record(task_id)
+                if prior:
+                    if any(prior.get(key) != value for key, value in operation.items()):
+                        raise HTTPException(409, detail="原安装操作身份和请求内容不一致")
+                    return {key: value for key, value in prior.items() if key != 'actor_digest'}
+                orphan = self.dependencies.shared_task_artifacts().read_json(task_id, 'request.json', default=None)
+                if orphan is not None and (not isinstance(orphan, dict) or orphan.get('install_operation') != operation):
+                    raise HTTPException(409, detail="原安装操作身份和请求内容不一致")
+            return self._admit_mother_model_install(asset_id, node_id, payload.get('expected_sha256'), task_id, operation)
+
+    def _admit_mother_model_install(self, asset_id, node_id, expected_sha, task_id, operation):
         asset = _verified_mother_model_asset(self.dependencies.DATA_DIR(), asset_id)
         if asset is None:
             raise HTTPException(409, detail="母模型尚未通过安全校验，或文件已变化；请先重新校验")
-        expected_sha = payload.get("expected_sha256")
         if expected_sha is not None:
             if not isinstance(expected_sha, str) or not re.fullmatch(r"[a-f0-9]{64}", expected_sha):
                 raise HTTPException(422, detail="母模型文件摘要无效")
@@ -553,26 +611,43 @@ class RuntimeCatalogService:
         if "model-upload" not in (node.get("effective_capabilities") or []):
             raise HTTPException(409, detail="目标 Agent 未启用模型安装能力 model-upload")
         repository = self.dependencies.shared_task_repository()
-        for candidate in repository.list(project_id="__system__", kinds=(TaskKind.MODEL_INSTALL,), limit=100).items:
-            if candidate.status not in {TaskStatus.QUEUED, TaskStatus.RUNNING, TaskStatus.CANCEL_REQUESTED}:
-                continue
-            previous = self.dependencies.shared_task_artifacts().read_json(candidate.task_id, candidate.payload_ref, default={})
-            if (isinstance(previous, dict) and previous.get("asset_id") == asset_id
-                    and previous.get("node_id") == node_id):
-                return {"ok": True, "deduplicated": True, "task_id": candidate.task_id,
-                        "status": candidate.status.value}
-        task_id = "minstall_" + uuid.uuid4().hex
+        artifacts = self.dependencies.shared_task_artifacts()
+        cursor = None
+        while True:
+            page = repository.list(project_id="__system__", kinds=(TaskKind.MODEL_INSTALL,), limit=100, cursor=cursor,
+                                   statuses=(TaskStatus.QUEUED, TaskStatus.RUNNING, TaskStatus.CANCEL_REQUESTED))
+            for candidate in page.items:
+                previous = artifacts.read_json(candidate.task_id, candidate.payload_ref, default={})
+                if (isinstance(previous, dict) and previous.get("asset_id") == asset_id
+                        and previous.get("node_id") == node_id):
+                    if operation and previous.get('sha256') != operation['sha256']:
+                        raise HTTPException(409, detail="该节点正在处理另一份文件摘要的安装")
+                    if operation:
+                        artifacts.atomic_write_json(task_id, 'install-receipt.json',
+                                                    {'task_id': candidate.task_id, 'install_operation': operation})
+                    return {"ok": True, "deduplicated": True, "task_id": candidate.task_id,
+                            "status": candidate.status.value,
+                            **({key: value for key, value in operation.items() if key != 'actor_digest'} if operation else {})}
+            cursor = page.next_cursor
+            if not cursor:
+                break
         request = {"asset_id": asset_id, "node_id": node_id, "sha256": asset["sha256"],
                    "size_bytes": int(asset["size_bytes"]), "execution_mode": "agent",
                    "scheduling": {"mode": "node", "node_id": node_id},
                    "remote_execution": {"version": 1, "task_kind": "MODEL_INSTALL",
                                         "transport": "agent-artifact-v1"}}
-        self.dependencies.shared_task_artifacts().atomic_write_json(task_id, "request.json", request)
+        if operation:
+            request['install_operation'] = operation
+            existing = artifacts.read_json(task_id, 'request.json', default=None)
+            if existing is not None and existing != request:
+                raise HTTPException(409, detail="原安装请求已冻结，无法替换其内容")
+        artifacts.atomic_write_json(task_id, "request.json", request)
         task = repository.create(TaskRecord.new(
             task_id, "__system__", TaskKind.MODEL_INSTALL, "request.json",
             f"model-install:{node_id}", required_capabilities=("agent.model.install",),
         ))
-        return {"ok": True, "deduplicated": False, "task_id": task.task_id, "status": task.status.value}
+        return {"ok": True, "deduplicated": False, "task_id": task.task_id, "status": task.status.value,
+                **({key: value for key, value in operation.items() if key != 'actor_digest'} if operation else {})}
 
     def list_mother_model_installations(self, cursor: Optional[str] = None):
         """Project only authoritative task status and same-generation Agent receipt."""
