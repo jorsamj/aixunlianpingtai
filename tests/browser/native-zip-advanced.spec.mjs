@@ -1,11 +1,37 @@
 import {test, expect} from '@playwright/test';
-import {spawn} from 'node:child_process';
+import {execFileSync,spawn} from 'node:child_process';
 import {mkdtempSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createServer} from 'node:net';
 
 import {zipFixtureImage} from './helpers/uppy-zip.mjs';
+
+function reviewScene(index) {
+  return execFileSync('python', ['-c', `
+from PIL import Image, ImageDraw
+import sys
+index = int(sys.argv[1])
+image = Image.new('RGB', (640, 400), '#525e65')
+draw = ImageDraw.Draw(image)
+draw.rectangle((0, 245, 640, 400), fill='#8c8b80')
+for x in (22, 178, 345, 510):
+    draw.rectangle((x, 34, x + 120, 237), fill='#323d44', outline='#a8b3be', width=5)
+    for y in (103, 165, 226):
+        draw.line((x, y, x + 120, y), fill='#b29f76', width=6)
+        draw.rectangle((x + 7, y - 43, x + 58, y - 4), fill='#977854')
+        draw.rectangle((x + 63, y - 48, x + 114, y - 4), fill='#b4976f')
+x = 254 + 68 * index
+draw.rounded_rectangle((x, 176, x + 115, 267), radius=8, fill='#d8a042')
+draw.rectangle((x + 12, 181, x + 54, 224), fill='#768a93')
+draw.rectangle((x + 92, 152, x + 101, 275), fill='#293135')
+draw.ellipse((x + 4, 246, x + 40, 282), fill='#252b2f')
+draw.ellipse((x + 69, 246, x + 105, 282), fill='#252b2f')
+draw.line((187, 253, 96, 400), fill='#e8cf82', width=5)
+draw.line((468, 253, 573, 400), fill='#e8cf82', width=5)
+image.save(sys.stdout.buffer, format='JPEG', quality=87)
+`, String(index)]);
+}
 
 function freePort() {
   return new Promise(resolve => {
@@ -106,7 +132,8 @@ test('annotated ZIP maps two original classes and preserves real boxes and label
     await expect(modal.locator('.zip-label-confirm')).toBeVisible({timeout: 90000});
     await expect(modal.locator('[data-zip-class]')).toHaveCount(2);
     const vehicle = modal.locator('[data-zip-class]').filter({hasText: 'vehicle'});
-    await vehicle.locator('select[data-zip-target]').selectOption('smoke');
+    await vehicle.getByRole('combobox',{name:'匹配平台标签'}).click();
+    await page.getByRole('option',{name:'烟雾',exact:true}).click();
     await expect(vehicle.getByRole('combobox',{name:'原始类别用途'})).toHaveValue('positive');
     const review = modal.locator('[data-review-key]');
     const originalJobId = await review.getAttribute('data-review-key');
@@ -115,7 +142,7 @@ test('annotated ZIP maps two original classes and preserves real boxes and label
     await expect(review).toHaveCount(0);
     await page.getByRole('row').filter({hasText:'annotated.zip'}).getByRole('button',{name:'确认标签与用途'}).click();
     await expect(review).toHaveAttribute('data-review-key',originalJobId);
-    await expect(vehicle.locator('select[data-zip-target]')).toHaveValue('smoke');
+    await expect(vehicle.locator('[data-zip-target]')).toContainText('烟雾');
 
     await modal.getByRole('button',{name:'核对导入范围',exact:true}).click();
     const confirm = modal.locator('[data-zip-confirm-button]');
@@ -164,17 +191,18 @@ test('ZIP label pager, search and staged creation work before mixed-purpose impo
       name:'ZIP 映射审计',labels:codes.map(code=>({code,display_name:code})),
     }})).json());
     const archive=storedZip([
-      {name:'images/train/detection.jpg',buffer:zipFixtureImage('detection')},
+      {name:'images/train/detection.jpg',buffer:reviewScene(0)},
       {name:'labels/train/detection.txt',buffer:codes.map((_,i)=>`${i} 0.5 0.5 0.2 0.2`).join('\n')},
-      {name:'images/test/unlabeled.jpg',buffer:zipFixtureImage('unlabeled')},
+      {name:'images/test/unlabeled.jpg',buffer:reviewScene(1)},
       {name:'labels/test/unlabeled.txt',buffer:''},
-      {name:'images/train/missing.jpg',buffer:zipFixtureImage('missing')},
+      {name:'images/train/missing.jpg',buffer:reviewScene(2)},
       {name:'classes.txt',buffer:codes.join('\n')},
     ]);
     await openZip(page,origin,project.id);
     await choose(page,[{name:'mixed-review.zip',mimeType:'application/zip',buffer:archive}]);
     const review=page.locator('#native-zip-modal-root [data-review-key]');
     await expect(review).toBeVisible({timeout:30000});
+    await expect(review.getByRole('img',{name:'detection.jpg',exact:true})).toHaveJSProperty('naturalWidth',640);
     const pager=review.getByRole('navigation',{name:'ZIP 外部标签映射分页'});
     await pager.getByRole('combobox',{name:'每页条数'}).selectOption('10');
     await expect(review.locator('[data-zip-class]')).toHaveCount(10);
@@ -185,8 +213,9 @@ test('ZIP label pager, search and staged creation work before mixed-purpose impo
     const target=review.locator('[data-source-name="object_10"]');
     await expect(target).toBeVisible();
     await target.getByText('新建平台标签',{exact:true}).click();
-    await target.getByRole('textbox',{name:'英文标签编码'}).fill('audit_new');
-    await target.getByRole('button',{name:'加入待创建'}).click();
+    const newLabel=page.getByRole('dialog',{name:'新建平台标签'});
+    await newLabel.getByRole('textbox',{name:'英文标签编码'}).fill('audit_new');
+    await newLabel.getByRole('button',{name:'加入待创建'}).click();
     await expect(review.getByRole('status').filter({hasText:'确认导入时将新建'})).toContainText('audit_new');
     const readLabels=async()=> (await (await request.get(origin+'/api/projects/'+project.id)).json()).project.labels;
     expect((await readLabels()).map(label=>label.code||label)).not.toContain('audit_new');
@@ -199,13 +228,15 @@ test('ZIP label pager, search and staged creation work before mixed-purpose impo
     await review.getByRole('button',{name:'将选中项设为负样本',exact:true}).click();
     await expect(negative.locator('[data-zip-target]')).toHaveCount(0);
     await expect(page.getByRole('button',{name:'核对导入范围',exact:true})).toBeDisabled();
-    await negative.getByRole('textbox',{name:'新分类名称'}).fill('审计负样本');
     await negative.getByRole('button',{name:'新建负样本分类'}).click();
-    await expect(negative.getByRole('option',{name:'审计负样本'})).toHaveJSProperty('selected',true);
+    const newCategory=page.getByRole('dialog',{name:'新建负样本分类'});
+    await newCategory.getByRole('textbox',{name:'新分类名称'}).fill('审计负样本');
+    await newCategory.getByRole('button',{name:'保存分类'}).click();
+    await expect(negative.locator('.negative-category-select')).toContainText('审计负样本');
     const groups=review.locator('[data-zip-unannotated-group]');
     await expect(groups.filter({hasText:'空 TXT'})).toHaveCount(1);
     await expect(groups.filter({hasText:'缺失 TXT'})).toHaveCount(1);
-    for(const [width,height] of [[1440,900],[390,844]]){
+    for(const [width,height] of [[1366,768],[1920,1080],[1440,900]]){
       await page.setViewportSize({width,height});
       await expect(page.getByRole('button',{name:'核对导入范围',exact:true})).toBeInViewport();
       await page.screenshot({path:info.outputPath(`zip-mapping-${width}x${height}.png`),animations:'disabled'});
@@ -215,7 +246,7 @@ test('ZIP label pager, search and staged creation work before mixed-purpose impo
     await page.getByRole('button',{name:'核对导入范围',exact:true}).click();
     const confirm=page.locator('[data-zip-confirm-button]');
     await expect(confirm).toBeEnabled();
-    await page.screenshot({path:info.outputPath('zip-confirm-390x844.png'),animations:'disabled'});
+    await page.screenshot({path:info.outputPath('zip-confirm-1440x900.png'),animations:'disabled'});
     await confirm.click();
     const job=async()=> (await (await request.get(`${origin}/api/v19/projects/${project.id}/import/jobs/${id}`)).json());
     await expect.poll(async()=>(await job()).status).toBe('done');
