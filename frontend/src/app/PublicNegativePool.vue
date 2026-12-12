@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {computed,onBeforeUnmount,ref,watch} from 'vue';
+import {materialsApi} from '../api/materials';
 import {readWorkspaceSession,useWorkspace,workspaceActorKey} from './main';
 import MaterialPreview from '../components/MaterialPreview.vue';
 import NegativePoolCategories from './NegativePoolCategories.vue';
@@ -7,7 +8,7 @@ import type {MaterialRow} from '../types/materials';
 import {request} from './http';
 
 type Category={id:string;name:string;enabled:boolean;material_count?:number};
-type PoolRow=MaterialRow&{negative_pool?:{categories?:Category[];review_status?:string}};
+type PoolRow=MaterialRow&{negative_pool?:{categories?:Category[];review_status?:string;joined_at?:string;qualification?:string}};
 type Packet={operation_kind:'negative_pool.members.v2';operation_id:string;expected_revision:string;action:'add'|'remove'|'set';image_ids:string[];category_ids:string[];categories_only:boolean;clear_annotations?:boolean;annotation_versions?:Record<string,number>};
 type Receipt={project_id:string;operation_id:string;operation_kind:string;action:string;affected:number;negative_pool_revision:string;gt_conversion_status?:'pending'|'completed';cleared_annotations?:number};
 type AnnotationConflict={image_id:string;version:number;box_count:number};
@@ -18,6 +19,19 @@ const key=actorKey?'public-negative-pool:v2:'+JSON.stringify([actorKey,projectId
 const selectionKey=key?key+':member-selection':'';
 const controller=new AbortController();
 onBeforeUnmount(()=>controller.abort());
+const materialReader=materialsApi({projectId,get:request,signal:controller.signal,memory:{}});
+const previewRow=ref<PoolRow|null>(null),detail=ref<Awaited<ReturnType<typeof materialReader.detail>>|null>(null);
+const previewError=ref('');
+let previewEpoch=0;
+function closePreview(){previewEpoch++;previewRow.value=null;detail.value=null;previewError.value=''}
+async function openPreview(row:PoolRow){
+ const epoch=++previewEpoch;
+ previewRow.value=row;detail.value=null;previewError.value='';
+ try{
+  const value=await materialReader.detail(row.id,controller.signal);
+  if(epoch===previewEpoch&&!controller.signal.aborted)detail.value=value;
+ }catch(cause){if(epoch===previewEpoch&&!controller.signal.aborted)previewError.value=(cause as Error).message}
+}
 const categories=ref<Category[]>([]),rows=ref<PoolRow[]>([]),selected=ref<string[]>([]),assigned=ref<string[]>([]);
 const page=ref(1),pageSize=ref(48),total=ref(0),hasNext=ref(false),loaded=ref(false),revision=ref('0'),query=ref(''),category=ref(''),review=ref(''),catalog=ref(false);
 const categoryBusy=ref(false),categoryManaging=ref(false),categoryError=ref(''),busy=ref(false),error=ref(''),message=ref(''),pending=ref<Packet|null>(null);
@@ -317,7 +331,7 @@ const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',ann
   <el-checkbox-group v-model="selected" :max="200">
    <div v-loading="busy" class="pool-grid material-pool-gallery">
     <article v-for="row in rows" :key="row.id" :class="{selectedMember:selected.includes(row.id)}">
-     <MaterialPreview framed :image="row" :project-id="projectId" :boxes="row.annotation_preview"/>
+     <MaterialPreview framed openable :image="row" :project-id="projectId" :boxes="row.annotation_preview" @open="openPreview(row)"/>
      <el-checkbox :value="row.id" :title="row.filename">{{row.filename}}</el-checkbox>
      <p class="pool-member-meta">
       <el-tag v-if="row.negative_pool" size="small" type="info" effect="plain">公共池</el-tag>
@@ -333,6 +347,17 @@ const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',ann
   </div>
   <el-dialog v-model="categoryManaging" title="负样本分类管理" width="min(820px,95vw)" append-to-body>
    <NegativePoolCategories :project-id="projectId" :categories="categories" :loading="categoryBusy" :read-error="categoryError" expanded @refresh="()=>void fetchCategories().catch(()=>{})"/>
+  </el-dialog>
+  <el-dialog :model-value="!!previewRow" title="素材详情" width="min(920px, calc(100vw - 24px))" append-to-body @close="closePreview">
+   <template v-if="previewRow">
+    <h2>{{previewRow.filename}}</h2>
+    <p v-if="previewRow.negative_pool?.joined_at">入池时间 {{previewRow.negative_pool.joined_at}}</p>
+    <p v-if="previewRow.negative_pool">资格 {{previewRow.negative_pool.qualification||'待核验'}}</p>
+    <el-alert v-if="previewError" :title="previewError" type="error" :closable="false"><el-button @click="openPreview(previewRow)">重试</el-button></el-alert>
+    <MaterialPreview v-else-if="detail" full workbench :image="detail.image" :project-id="projectId" :boxes="detail.annotation.boxes"/>
+    <el-skeleton v-else :rows="3" animated/>
+    <p v-if="detail?.boxes_truncated">仅展示当前接口返回的标注框。正式框数 {{detail.boxes_total}}。</p>
+   </template>
   </el-dialog>
   <el-dialog :model-value="!!confirmation" title="确认公共池操作" width="min(620px, calc(100vw - 24px))" @close="confirmation=null">
    <p>已选 {{selected.length}} 张<span v-if="selected.length>visibleNames.length">，其中 {{selected.length-visibleNames.length}} 张来自其他页</span>。</p>

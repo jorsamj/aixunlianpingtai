@@ -4,6 +4,54 @@ import {mkdir} from 'node:fs/promises';
 async function screenshot(page,name){await mkdir('test-results-pool559',{recursive:true});await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);const form=page.locator('#negativePoolMembers');const rect=await form.boundingBox();expect(rect.x).toBeGreaterThanOrEqual(0);expect(rect.x+rect.width).toBeLessThanOrEqual(page.viewportSize().width);await page.screenshot({path:`test-results-pool559/${name}.png`})}
 
 function bitmap(index){const w=16,h=16,b=Buffer.alloc(54+w*h*3,index%200+30);b.fill(0,0,54);b.write('BM');b.writeUInt32LE(b.length,2);b.writeUInt32LE(54,10);b.writeUInt32LE(40,14);b.writeInt32LE(w,18);b.writeInt32LE(h,22);b.writeUInt16LE(1,26);b.writeUInt16LE(24,28);b.writeUInt32LE(index,54);return b}
+test('Vue public pool preserves authoritative member state across two stale tabs',async({page,request},info)=>{
+ const response=await request.post('/api/projects',{data:{name:'公共池双页隔离',labels:[{code:'person'}]}});
+ expect(response.ok()).toBeTruthy();
+ const project=(await response.json()).id;
+ const base=`/api/v61/projects/${project}/negative-pool`;
+ const upload=await request.post(`/api/projects/${project}/images`,{multipart:{
+  files:{name:'isolation.bmp',mimeType:'image/bmp',buffer:bitmap(11)},dataset_id:'default',
+ }});
+ expect(upload.ok()).toBeTruthy();
+ const id=(await upload.json()).uploaded[0].id;
+ const cat=await request.post(base+'/categories',{data:{name:'同项目操作范围验证'}});
+ expect(cat.ok()).toBeTruthy();
+ const category=(await cat.json()).id;
+ const inventory=async()=> (await (await request.get(base+'?reader_view=true&page=1&page_size=48')).json());
+ const prior=(await inventory()).negative_pool_revision;
+ const seeded=await request.post(base+'/members',{data:{action:'add',image_ids:[id],category_ids:[category],
+  operation_kind:'negative_pool.members.v2',operation_id:'isolated-initial-add',expected_revision:prior}});
+ expect(seeded.ok()).toBeTruthy();
+ const route=`/app/#/projects/${project}/materials/negative-pool`;
+ const second=await page.context().newPage();
+ try{
+  for(const tab of [page,second]){
+   await tab.goto(route);
+   await tab.locator('.el-checkbox').filter({hasText:'isolation.bmp'}).click({timeout:10000});
+   await expect(tab.getByRole('checkbox',{name:'isolation.bmp'})).toBeChecked();
+   await tab.getByRole('button',{name:'移出公共池',exact:true}).click();
+  }
+  const remove=tab=>tab.getByRole('dialog',{name:'确认公共池操作'}).getByRole('button',{name:'确认',exact:true});
+  await remove(page).click();
+  await expect(page.getByText('操作已核实',{exact:true})).toBeVisible();
+  const collision=second.waitForResponse(r=>r.url().endsWith(base+'/members')&&r.request().method()==='POST');
+  await remove(second).click();
+  const failed=await collision;
+  expect(failed.status()).toBe(409);
+  const packet=failed.request().postDataJSON();
+  expect(packet.image_ids).toEqual([id]);
+  expect((await request.get(base+'/operations/'+packet.operation_id+'?operation_kind=negative_pool.members.v2')).status()).toBe(404);
+  const state=await inventory();
+  expect(state.total).toBe(0);
+  const result=await request.post(base+'/members/readback',{data:{image_ids:[id],expected_revision:state.negative_pool_revision}});
+  expect(result.ok()).toBeTruthy();
+  expect((await result.json()).items).toEqual([{image_id:id,is_member:false,category_ids:[]}]);
+  await second.reload();
+  await expect(second.getByText('当前条件下没有素材')).toBeVisible();
+  await second.setViewportSize({width:390,height:844});
+  await second.screenshot({path:info.outputPath('public-pool-stale-reload-390x844.png')});
+ }finally{await second.close()}
+});
 async function fixture(page,request,count=201){
  const project=await(await request.post('/api/projects',{data:{name:`Pool members ${Date.now()}`,labels:[{code:'person'}]}})).json();
  const algorithm=(await(await request.post(`/api/v12/projects/${project.id}/algorithms`,{data:{name:'pool algorithm',algorithm_type:'yolo_ultralytics'}})).json()).algorithm;
