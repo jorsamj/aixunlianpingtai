@@ -440,5 +440,5 @@ async function stop(task: VideoTask) {
 .video-form input:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: 2px; }
 .video-facts dd { min-width: 0; overflow-wrap: anywhere; }
 .video-note { line-height: 1.6; }
-.video-staged-footer { text-align: start; }
+.video-staged-footer { flex: 1; width: 100%; text-align: start; }
 </style>

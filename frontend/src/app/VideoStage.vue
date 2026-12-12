@@ -200,5 +200,14 @@ void load();
 .frame-grid article .stage-actions { justify-content: space-between; }
 .stage-confirm { gap: .75rem; }
 .stage-confirm label { line-height: 1.5; }
+@media (min-width: 800px) {
+  .stage-confirm { justify-content: flex-end; align-items: center; padding: 0; border: 0; background: none; }
+  .stage-confirm label:has(.el-select) {
+    grid-template-columns: max-content minmax(135px,1fr);
+    align-items: center;
+    gap: .5rem;
+    flex-basis: 240px;
+  }
+}
 @media (max-width: 600px) { .frame-grid { grid-template-columns: repeat(auto-fill,minmax(120px,1fr)); } .stage-confirm label:has(.el-select) { flex: 1 1 100%; } }
 </style>
