@@ -27,9 +27,12 @@ print(json.dumps(sorted({digest for path in root.rglob('*.png') if path.is_file(
                         if (digest := hashlib.sha256(path.read_bytes()).hexdigest()) in requested})))
 `;
 
-for(const remove of [false,true])test(remove
-  ?'cleaning deletion cancellation and formal receipt preserve the other materials and original bytes'
-  :'cleaning preflight, worker and keep receipt preserve the browser’s exact selected materials',async({page,request},info)=>{
+for(const outcome of ['keep','delete','delete-lost-ack'])test({
+  keep:'cleaning preflight, worker and keep receipt preserve the browser’s exact selected materials',
+  delete:'cleaning deletion cancellation and formal receipt preserve the other materials and original bytes',
+  'delete-lost-ack':'cleaning verifies original completion after the deletion confirmation ACK is lost',
+}[outcome],async({page,request},info)=>{
+  const remove=outcome!=='keep';
   await page.setViewportSize({width:1280,height:720});
   const setup=await request.post('/api/projects',{data:{name:'正式清洗隔离范围',labels:[{code:'person'}]}});
   expect(setup.ok()).toBe(true);
@@ -121,10 +124,30 @@ for(const remove of [false,true])test(remove
     await page.getByRole('button',{name:'详情',exact:true}).first().click();
     await page.getByRole('button',{name:'核验删除回执',exact:true}).click();
     await expect(page.getByText(/已删除 1 · 失败 0/)).toBeVisible();
-    const confirm=observe(`${base}/${task}/confirm`);
-    await page.getByRole('button',{name:'核对删除任务并确认其余素材',exact:true}).click();
-    expect(await (await confirm).json()).toMatchObject({ok:true,deletion_plan_id:plan,processed_ids:[images[1].id]});
-    await expect(page.getByText(/已确认其余 1 张/)).toBeVisible();
+    const finalPath=`${base}/${task}/confirm`;
+    const confirmButton=page.getByRole('button',{name:'核对删除任务并确认其余素材',exact:true});
+    const expected={ok:true,deletion_plan_id:plan,processed_ids:[images[1].id]};
+    if(outcome==='delete-lost-ack'){
+      await page.route(`**${finalPath}`,async route=>{
+        const response=await route.fetch();
+        expect(response.ok(),await response.text()).toBe(true);
+        expect(await response.json()).toMatchObject(expected);
+        await route.abort('failed');
+      },{times:1});
+      await confirmButton.click();
+      await expect(page.getByText('确认结果待核对，请刷新任务。',{exact:true}).first()).toBeVisible();
+      await page.screenshot({path:info.outputPath('cleaning-confirmation-unknown-1280x720.png'),animations:'disabled'});
+      await page.getByRole('button',{name:'刷新任务',exact:true}).click();
+      await expect(page.getByText('确认结果待核对，请刷新任务。',{exact:true})).toHaveCount(0);
+      const completed=await request.get(`${base}/${task}/result`);
+      expect(completed.ok(),await completed.text()).toBe(true);
+      expect((await completed.json()).task).toMatchObject({id:task,status:'done'});
+    }else{
+      const confirm=observe(finalPath);
+      await confirmButton.click();
+      expect(await (await confirm).json()).toMatchObject(expected);
+      await expect(page.getByText(/已确认其余 1 张/)).toBeVisible();
+    }
     expect(mutations.map(req=>new URL(req.url()).pathname)).toEqual([`${base}/${task}/confirm`,batch,`${base}/${task}/confirm`]);
     const rows=(await (await request.get(`/api/v61/projects/${project}/materials`)).json()).items;
     expect(rows.find(row=>row.id===images[0].id)).toBeUndefined();
