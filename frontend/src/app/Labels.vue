@@ -40,7 +40,7 @@ async function remove(){
   deleteUnknown.value=true;
   try{await removeLabel(projectId,deleting.value.class_id)}catch(cause){const status=(cause as {httpStatus?:number}).httpStatus;if(status&&[400,401,403,404,409,422].includes(status))deleteUnknown.value=false;throw cause}
   await verifyDelete();
- }catch(cause){if(!controller.signal.aborted)deleteError.value=browseError(cause)}finally{deleteBusy.value=false}
+ }catch(cause){if(!controller.signal.aborted&&!deleteUnknown.value)deleteError.value=browseError(cause)}finally{deleteBusy.value=false}
 }
 async function checkDeletion(){deleteBusy.value=true;deleteError.value='';try{await verifyDelete()}catch(cause){if(!controller.signal.aborted)deleteError.value=browseError(cause)}finally{deleteBusy.value=false}}
 function openUnify(){if(blocked.value)return;tab.value='unify';if(!usageReady.value)void load(true)}

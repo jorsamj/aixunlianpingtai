@@ -679,6 +679,7 @@ jobs:
           tests/browser/navigation-readiness.spec.mjs
           tests/browser/frontend-lifecycle-races.spec.mjs
           tests/browser/training-label-selector.spec.mjs
+          tests/browser/label-catalog-receipt.spec.mjs
           tests/browser/training-base-mapping.spec.mjs
           tests/browser/training-create-scroll.spec.mjs
           tests/browser/algorithm-report-scope.spec.mjs
