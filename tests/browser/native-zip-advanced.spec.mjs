@@ -108,6 +108,70 @@ async function choose(page, zips) {
   await upload.click();
 }
 
+test('ZIP partial label creation preserves the first label and reconciles the original missing acknowledgement', async ({page,request})=>{
+  const data=mkdtempSync(join(tmpdir(),'xjalgo-zip-label-partial-'));
+  const env={...process.env,MC_TRAIN_DATA_DIR:data,MC_PLATFORM_VERSION:'browser-test',
+    MC_ALLOW_MULTIPLE_PROJECTS_FOR_TESTS:'1',YOLO_CONFIG_DIR:join(data,'ultralytics')};
+  const {origin,child}=await startIsolated(env);
+  try{
+    const projectResponse=await request.post(origin+'/api/projects',{data:{name:'正式标签部分登记隔离',labels:[{code:'existing',display_name:'现有标签'}]}});
+    expect(projectResponse.ok()).toBe(true);
+    const project=(await projectResponse.json()).id;
+    const archive=storedZip([
+      {name:'images/train/paired.jpg',buffer:reviewScene(0)},
+      {name:'labels/train/paired.txt',buffer:'0 0.4 0.5 0.3 0.3\n1 0.8 0.5 0.2 0.2\n'},
+      {name:'data.yaml',buffer:'train: images/train\nnames: [audit_a, audit_b]\n'},
+    ]);
+    await openZip(page,origin,project);
+    await choose(page,[{name:'partial-labels.zip',mimeType:'application/zip',buffer:archive}]);
+    const review=page.locator('.zip-label-confirm[data-review-key]');
+    await expect(review).toBeVisible();
+    const id=await review.getAttribute('data-review-key');
+    const job=`${origin}/api/v19/projects/${project}/import/jobs/${id}`;
+    const row=code=>review.locator(`[data-source-name="${code}"]`);
+    for(const code of ['audit_a','audit_b']){
+      const trigger=row(code).getByRole('button',{name:'更多操作'});
+      await trigger.click();
+      await expect(trigger).toHaveAttribute('aria-expanded','true');
+      const popup=await trigger.getAttribute('aria-controls');
+      await page.locator(`[id="${popup}"]`).getByRole('menuitem',{name:'使用原标签',exact:true}).click();
+      await expect(trigger).toHaveAttribute('aria-expanded','false');
+      await expect(row(code).getByText(`确认导入时将新建 ${code}`,{exact:true})).toHaveCount(1);
+    }
+    const writes=[];
+    const labels=`${origin}/api/projects/${project}/labels`;
+    await page.route(labels,route=>{
+      if(route.request().method()!=='POST')return route.continue();
+      const code=route.request().postDataJSON().label;
+      writes.push(code);
+      return code==='audit_b'?route.abort('failed'):route.continue();
+    });
+    const consent=page.getByRole('dialog',{name:'正式创建标签',exact:true});
+    const confirmNames=async()=>{
+      await page.getByRole('button',{name:'核对导入范围',exact:true}).click();
+      await consent.getByRole('button',{name:'创建标签',exact:true}).click();
+      await expect(review.getByRole('alert').filter({hasText:'标签 audit_b 的登记结果待核验'})).toBeVisible();
+    };
+    await confirmNames();
+    expect(writes).toEqual(['audit_a','audit_b']);
+    const catalog=await (await request.get(`${origin}/api/v12/projects/${project}/labels`)).json();
+    expect(catalog.items.map(item=>item.code).sort()).toEqual(['audit_a','existing']);
+    await confirmNames();
+    expect(writes).toEqual(['audit_a','audit_b']);
+    expect((await (await request.get(job)).json()).status).toBe('selecting');
+    await row('audit_b').getByRole('combobox',{name:'匹配平台标签'}).click();
+    await page.getByRole('option',{name:/^(existing|现有标签)$/}).click();
+    await page.getByRole('button',{name:'核对导入范围',exact:true}).click();
+    await page.locator('[data-zip-confirm-button]').click();
+    await expect.poll(async()=>(await (await request.get(job)).json()).status).toBe('done');
+    expect(writes).toEqual(['audit_a','audit_b']);
+    const materials=await (await request.get(`${origin}/api/v61/projects/${project}/materials`)).json();
+    expect(materials.total).toBe(1);
+    const gt=await (await request.get(`${origin}/api/projects/${project}/annotations/${materials.items[0].id}?reader_view=true`)).json();
+    expect(gt.annotation.boxes.map(box=>box.label).sort()).toEqual(['audit_a','existing']);
+  }finally{child.kill()}
+});
+
 test('annotated ZIP maps two original classes and preserves real boxes and labels', async ({page, request}) => {
   test.setTimeout(240_000);
   const data = mkdtempSync(join(tmpdir(), 'xjalgo-zip-annotated-'));
