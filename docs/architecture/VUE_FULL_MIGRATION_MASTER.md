@@ -5,6 +5,7 @@
 | 项目 | 当前证据 |
 |---|---|
 | 唯一开发分支 | `feature/external-algorithm-publishing` |
+| VUE-MIGRATION-22 | 基线 `4de14de29e7d6563342e43d32ddfce3245148a27`，Push 2 成功 1 失败，PR 22 成功，P1Z 成功。当前 PC 实测构建 `17e3864787243f10572877ccae6c5f2297e2a7b9`。RC **IN_PROGRESS**。 |
 | VUE-MIGRATION-21 | 开工远端 `6ce1d770a7286b2e8d45f87237c5b02794c51ab1`，PR 22 成功，Push 5 成功 1 失败，P1Z 通过。原 `bb0de0500cfb3df921c1eee7acac495c8328dd47` 已按原 SHA 正常快进推送。独立 Vue 与 Embedded 本轮离线构建 `34de795664712328a0ecd47e0669a198f3222de9`。精确交付 SHA 的托管结果独立核验，RC **IN_PROGRESS**。 |
 | VUE-MIGRATION-20 | 开工本地及远端为 `0006229913b6657edd533acd6d11fc20bf140a9d`。基线 PR 22/22，前端 Push 导航分片 2 为 149 通过、1 失败，P1Z 在该 SHA 成功。独立 Vue 与 Embedded 最新本地离线构建 `d01883a625f5174b2a826f2d4fb626062bcc064e`。交付工作流按包含本台账的精确 SHA 核验。RC **IN_PROGRESS**。 |
 | VUE-MIGRATION-19 | 开工本地与远端均为 `975decc280e2d3c60b2acaa80c32cfbc694397bb`。本轮最后一次独立 Vue 离线构建 `5d290cd1fcef2ceb91bae09901973ac87de796ff`。 |
@@ -1049,3 +1050,18 @@ RC 状态为 IN_PROGRESS。精确交付 SHA 的 Push、PR 与 P1Z 真执行均�
 21A 基线证据：[Embedded 分片](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48990426939/job/150683532361)、[母模型分片](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48990426939/job/150683532336)、[P1Z](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48990426939/job/150687013698)。P1Z 仅对应基线 SHA。
 
 21E 审计包 `VUE-MIGRATION-21-PC-20261213.zip` 在共享工作区交付，含 21 张本轮 Chrome 截图、4 份真实 CPU/ONNX 证据文件及 manifest。包 SHA256 `3abc009b3d4f8bf8fe960b8a8f33b5b81616a78c00088f9845510d59c0a0a74b`。逐图区分实际构建、场景、尺寸、CSS 视口、真缩放和宿主。整改前对照和最新构建分目录保存。
+
+## VUE-MIGRATION-22 · 正式资格、同源转换与 PC 操作
+
+沿用原 42 项，维持原关闭 6 项 G10.1、G12.1、G12.3、G12.5、G17.1、G22.1。其余 36 项原关闭条件尚未满足，其中 G05.2 明确延期、RC.2 独立授权。
+
+| 批次与原编号 | 证据及未关闭范围 |
+|---|---|
+| 22A · G04.1 / G07.1 | 基线 [失败分片](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48996922301/job/150704328062) 的项目池选材返回空集合。`7c677fce` 用正式就绪及负样本审核接口绑定版本、训练标签及原图 SHA；Windows 定向已执行到公共池审核成功和零框真值读回，PT 安全检查继续 fail-closed。Linux 沙箱及 PREPARE 精确成员仍需 CI；专属、外部首训、继承、历史 SHA 别名尚未关闭。 |
+| 22B · G18.1 / G19.1 | `f03fb0f2` 断言 Train、Val、留出图 SHA 隔离，实际 CPU 适配器训练与评分通过，并纳入现有托管分片，保留真实 checkpoint 和曲线证据。正式 TRAINING 主任务、版本归档、固定 Test、报告分页和难样本冻结仍缺正式端到端证据。 |
+| 22C · G21.1 / G21.2 | `d7ff45ba` 同源同图数值回归通过。另使用 22B 实际 best.pt（SHA `2724970a48bac39b1558597e9ab277ed80c819e94c6c3cd8f8195d39c6fcd394`）运行正式转换工具的隔离作业，FP32 报告 consistent，FP16 报告 difference_detected，保留原报告。既有质量门禁的拒绝用例和本地正式 Artifact 读取用例通过。该 checkpoint 尚无正式版本绑定，未晋升或发布。正式候选、Weight/OSS 原回执、归档恢复、安装受理仍待验。 |
+| 22D · G06.1 / G10.2 / G12.2 / G14.1 | PC 独立 Vue 实测明确选择进入两张专属队列，返回恢复筛选和选中；跨页 CAS 与候选跨页 GT/原回执均定向通过，另有选择排除、治理和目录的 UI 合同验证。负样本转池部分失败恢复测试通过。两项标签修复旧夹具在准备阶段被正式活跃标签保护拒绝，未放宽规则，合并及批量修复仍待正式核验。Legacy、Embedded 的新增 PC 操作未完成。 |
+| 22E · R21.1 / R21.2 | 独立 Vue 素材库四档 PC、Chrome 真 125%/150% 和两侧栏，AI 审核 1280 下 100%/125%/150%，实看 12 张新图并对照 2 张历史图。标签、操作分层和正式队列变更可见。全站、三宿主及非空正式训练/交付仍缺 PC 证据。 |
+| RC.1 | 精确基线 P1Z 成功。最新交付按其精确 SHA 查询，未把基线成功转移到新提交。 |
+
+证据包 `VUE-MIGRATION-22-PC-20261213.zip` 共 14 张截图及 6 份证据，SHA256 `0ecf8eaff47f3555e4605b12e816c93c58243927cc1b56a9009aef3f46b57a6f`。内外 manifest 与各成员哈希已核验。
