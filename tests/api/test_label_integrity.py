@@ -433,23 +433,36 @@ def test_batch_repair_aggregates_mappings_per_image_and_writes_once(
         }
     )
     annotations = AnnotationRepository(app_module.project_dir(project_id))
-    annotations.upsert(
-        first["id"],
-        [
-            {"label": "head", "code": "head", "class_id": 12},
-            {"label": "Helmet", "code": "Helmet", "class_id": 13},
-        ],
-        annotation_state="annotated",
-        annotation_scope=["head", "Helmet", "No_Helmet"],
-        project_material=False,
-    )
-    annotations.upsert(
-        second_id,
-        [],
-        annotation_state="confirmed_empty",
-        annotation_scope=["Persona", "No_Helmet"],
-        project_material=False,
-    )
+    # Restore a historical catalogue only while writing its original GT.
+    # The audit starts after those obsolete labels leave the active catalogue.
+    meta_path = app_module.project_dir(project_id) / "meta.json"
+    current = app_module.get_project(project_id)
+    legacy = [{"code": code, "class_id": identity} for identity, code in
+              enumerate(("head", "Helmet", "No_Helmet", "Persona"), start=12)]
+    app_module.write_json(meta_path, {
+        **current, "labels": [*(current.get("labels") or []), *(row["code"] for row in legacy)],
+        "label_meta": [*(current.get("label_meta") or []), *legacy],
+    })
+    try:
+        annotations.upsert(
+            first["id"],
+            [
+                {"label": "head", "code": "head", "class_id": 12},
+                {"label": "Helmet", "code": "Helmet", "class_id": 13},
+            ],
+            annotation_state="annotated",
+            annotation_scope=["head", "Helmet", "No_Helmet"],
+            project_material=False,
+        )
+        annotations.upsert(
+            second_id,
+            [],
+            annotation_state="confirmed_empty",
+            annotation_scope=["Persona", "No_Helmet"],
+            project_material=False,
+        )
+    finally:
+        app_module.write_json(meta_path, current)
     first_version = annotations.get(first["id"])["version"]
     repository, artifacts, scheduler = _isolated_runtime(tmp_path, monkeypatch)
     audit = client.post(
