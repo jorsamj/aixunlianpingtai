@@ -83,7 +83,11 @@ function overlay(box:ZipReviewBox){
 }
 const value=(event:Event)=>(event.target as HTMLInputElement).value;
 const checked=(event:Event)=>(event.target as HTMLInputElement).checked;
-onMounted(()=>load());
+onMounted(async()=>{
+  await load();
+  const first=draft.value?.rows[0];
+  if(first)void preview(first.classId,first.name);
+});
 </script>
 
 <template>
@@ -103,10 +107,27 @@ onMounted(()=>load());
    <el-alert v-if="draft?.conflict" title="原始类别或路径冲突，请修正 ZIP 后重新上传" type="error" :closable="false"/>
    <el-skeleton v-if="loading&&!draft" :rows="5" animated/>
    <template v-if="draft">
+    <div class="review-workspace">
+     <aside class="review-evidence" aria-label="解析摘要">
+      <details open><summary>解析摘要</summary>
     <dl class="review-summary"><div><dt>有效图片</dt><dd>{{draft.imageCount??'待核验'}}</dd></div><div><dt>原始类别</dt><dd>{{draft.rows.length}}</dd></div><div><dt>待确认类别</dt><dd>{{unresolved}}</dd></div></dl>
+       <p v-if="draft.folders?.total!=null">目录 {{draft.folders.total}} 个</p>
+       <p v-if="confirming">确认范围以当前任务的映射和用途为准。</p>
+      </details>
+     </aside>
+     <main class="review-editor">
     <template v-if="!confirming">
      <section v-if="draft.rows.length" class="review-section">
       <h3>标签统一</h3>
+      <section v-if="sampleClass" class="review-section" aria-label="原图与标注">
+       <div class="review-actions"><strong>{{sampleName}} · 原始标注</strong><el-button link @click="sampleClass=''">收起</el-button></div>
+       <p v-if="sampleError" role="alert">{{sampleError}}</p>
+       <div class="review-samples"><article v-for="item in samples" :key="item.preview_url">
+        <a :href="item.preview_url" target="_blank" rel="noopener"><span><img :src="item.preview_url" :alt="item.filename||'原图'">
+         <i v-for="(box,index) in (item.bboxes||[item.bbox]).filter(Boolean).slice(0,256)" :key="index" :style="overlay(box!)"/></span></a>
+        <small>{{item.filename}}</small>
+       </article></div>
+      </section>
       <form class="review-actions" @submit.prevent="query=search.trim();page=1">
        <el-input v-model="search" aria-label="搜索原始标签" placeholder="搜索原始标签或类别 ID" clearable @clear="query='';page=1"/>
        <el-button native-type="submit">搜索</el-button><el-button @click="edit(()=>runtime.previewOriginalLabels(id))">一键使用原始标签</el-button>
@@ -143,15 +164,6 @@ onMounted(()=>load());
        <label>每页条数 <select v-model.number="pageSize" aria-label="每页条数"><option :value="10">10</option><option :value="25">25</option><option :value="50">50</option></select></label>
        <el-button :disabled="page<=1" @click="page--">上一页</el-button><span>{{page}} / {{pageCount}}</span><el-button :disabled="page>=pageCount" @click="page++">下一页</el-button>
       </nav>
-      <section v-if="sampleClass" class="review-section" aria-label="原图与标注">
-       <div class="review-actions"><strong>{{sampleName}} · 原始标注</strong><el-button link @click="sampleClass=''">收起</el-button></div>
-       <p v-if="sampleError" role="alert">{{sampleError}}</p>
-       <div class="review-samples"><article v-for="item in samples" :key="item.preview_url">
-        <a :href="item.preview_url" target="_blank" rel="noopener"><span><img :src="item.preview_url" :alt="item.filename||'原图'">
-         <i v-for="(box,index) in (item.bboxes||[item.bbox]).filter(Boolean).slice(0,256)" :key="index" :style="overlay(box!)"/></span></a>
-        <small>{{item.filename}}</small>
-       </article></div>
-      </section>
      </section>
      <section v-if="draft.folderRequired" class="review-section">
       <h3>{{draft.modern?'文件夹归集与无标注图片':'文件夹归集'}}</h3>
@@ -214,6 +226,8 @@ onMounted(()=>load());
      <p>任务 {{id}} 将按已确认的类别映射及用途提交。有标注素材保留经映射的原始框，无标注素材按所选用途处理。</p>
      <ul class="review-plan"><li v-for="row in draft.rows" :key="row.classId">{{row.name}} → {{classPurpose(row.classId)==='negative'?'负样本':draft.mapping[row.classId]}}</li></ul>
     </section>
+     </main>
+    </div>
    </template>
   </section>
   <template #footer>
@@ -234,6 +248,14 @@ onMounted(()=>load());
 .review-steps li{display:flex;align-items:center;gap:5px;min-width:0;font-size:12px;color:var(--ui-text-secondary)}
 .review-steps span{display:grid;place-items:center;flex:0 0 20px;height:20px;border-radius:50%;background:var(--ui-bg)}
 .review-steps li[aria-current=step]{color:var(--ui-primary-strong);font-weight:650}
+.review-head,.review-steps{position:sticky;top:0;z-index:2;background:var(--ui-surface)}
+.review-head{min-height:34px}
+.review-steps{top:34px}
+.review-workspace{display:grid;grid-template-columns:minmax(0,1fr) minmax(190px,24%);gap:16px;align-items:start}
+.review-editor{grid-column:1;grid-row:1;min-width:0}
+.review-evidence{grid-column:2;grid-row:1;position:sticky;top:84px;border:1px solid var(--ui-border);border-radius:var(--ui-radius-control);padding:12px}
+.review-evidence summary{cursor:pointer;font-weight:600;margin-bottom:8px}
+.review-evidence p{font-size:12px;color:var(--ui-text-secondary);margin:8px 0 0}
 .review-summary{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:0}
 .review-summary>div{background:var(--ui-bg);border:1px solid var(--ui-border);border-radius:var(--ui-radius-control);padding:8px}
 .review-summary dt{font-size:12px}.review-summary dd{margin:0;font-weight:650}
@@ -247,5 +269,5 @@ select{max-width:100%;min-height:32px;color:var(--ui-text);background:var(--ui-s
 .review-samples img,.group-preview{display:block;max-width:100%;max-height:150px;object-fit:contain}
 .review-samples i{position:absolute;border:2px solid var(--ui-danger);pointer-events:none}
 .review-plan{margin:0;padding-inline-start:1.3rem}
-@media(max-width:600px){.zip-label-confirm{max-height:62dvh}.review-row{grid-template-columns:1fr}.review-actions{gap:5px}}
+@media(max-width:700px){.review-workspace{display:flex;flex-direction:column;gap:10px}.review-editor,.review-evidence{width:100%;min-width:0}.review-evidence{position:static}.zip-label-confirm{max-height:62dvh}.review-row{grid-template-columns:1fr}.review-actions{gap:5px}}
 </style>
