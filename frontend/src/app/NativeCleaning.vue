@@ -24,6 +24,11 @@ const inherited: {selection:MaterialBatchSelection;count:number}|undefined=
 const lifetime=new AbortController(), api=cleaningApi(projectId,lifetime.signal);
 const materials=materialsApi({projectId,get:request,signal:lifetime.signal,memory:{}});
 const rows=ref<CleaningTask[]>([]), selected=ref(String(route.query.task_id||'')), detail=ref<CleaningResult|null>(null);
+const createdAtFormat=new Intl.DateTimeFormat('zh-CN',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+function createdAt(value?:string){
+  const timestamp=Date.parse(value||'');
+  return Number.isFinite(timestamp)?createdAtFormat.format(timestamp):'未提供';
+}
 const failure=ref<MaterialBatchTask>();
 const removalReceipt=ref<MaterialBatchTask>();
 const task=computed(()=>rows.value.find(row=>row.id===selected.value));
@@ -421,16 +426,18 @@ onBeforeUnmount(()=>{lifetime.abort();clearTimeout(timer)});
       <span v-for="item in taskBreakdown" :key="item.label">{{item.label}} {{item.count}}</span>
     </p>
     <el-table :data="rows" empty-text="暂无清洗任务">
-      <el-table-column prop="name" label="任务" />
+      <el-table-column prop="name" label="任务" min-width="220" show-overflow-tooltip />
       <el-table-column label="状态"><template #default="{row}"><el-tag :type="statusTone(row.status)" effect="plain" size="small">{{row.status_text||row.status}}</el-tag></template></el-table-column>
       <el-table-column label="进度"><template #default="{row}">{{row.processed_images}} / {{row.total_images}}</template></el-table-column>
       <el-table-column prop="flagged_images" label="需复核" />
-      <el-table-column prop="created_at" label="创建时间" />
+      <el-table-column label="创建时间" width="160"><template #default="{row}">
+        <time :datetime="row.created_at" :title="row.created_at">{{createdAt(row.created_at)}}</time>
+      </template></el-table-column>
       <el-table-column label="操作"><template #default="{row}"><el-button text :disabled="busy || deletion.state.dialog" @click="selectTask(row)">详情</el-button></template></el-table-column>
     </el-table>
     <section v-if="task" class="cleaning-section">
       <div class="cleaning-detail-heading"><h3>{{task.name}}</h3><el-tag effect="plain" :type="statusTone(task.status)">{{task.status_text||task.status}}</el-tag></div>
-      <p>{{task.processed_images}} / {{task.total_images}} · 待处理 {{Math.max(0,(task.total_images||0)-(task.processed_images||0))}} 张 <span v-if="task.stage">· {{task.stage}}</span></p>
+      <p :title="task.stage">{{task.processed_images}} / {{task.total_images}} · 待处理 {{Math.max(0,(task.total_images||0)-(task.processed_images||0))}} 张</p>
       <p v-if="task.resource_wait_reason||task.current_item||task.worker_id">{{task.resource_wait_reason}} {{task.current_item}} {{task.worker_id}}</p>
       <p v-if="cleanTaskView(task).runtimeText">{{cleanTaskView(task).runtimeText}}</p>
       <el-progress :percentage="Math.min(100,Math.max(0,task.progress||0))" />
