@@ -20,7 +20,7 @@ with redirect_stdout(sys.stderr):
         YOLO('yolo11n.yaml').save(str(path))
         digests[name] = hashlib.sha256(path.read_bytes()).hexdigest()
 images = []
-for position in range(4):
+for position in range(6):
     image = Image.new('RGB', (96, 80), '#c4d6e5')
     draw = ImageDraw.Draw(image)
     draw.rectangle((4, 10, 94, 64), fill='#4b6270')
@@ -57,7 +57,8 @@ frozen = artifacts.read_json(task_id, payload['input_freeze_ref'])
 print(json.dumps({'child': child.task_id, 'parent': parent.task_id, 'model': payload['mother_model_asset'],
                   'train': payload['train_image_ids'], 'test': payload['test_image_ids'],
                   'selection': payload['train_selection_ref'], 'images': frozen['images'],
-                  'snapshot': frozen['snapshot_id'], 'plan': frozen.get('transfer_plan') or payload.get('transfer_plan')}))
+                  'snapshot': frozen['snapshot_id'], 'train_only': frozen['split'].get('train_only_image_ids'),
+                  'plan': payload['label_contract']['transfer_plan']}))
 `;
 
 test('a real registered and verified non-default mother model reaches the isolated PREPARE in one browser',async({page,request},info)=>{
@@ -116,21 +117,32 @@ test('a real registered and verified non-default mother model reaches the isolat
   expect(assets).toHaveLength(2);
   expect(assets.every(item=>item.validation_status==='VERIFIED'&&item.trainable&&item.public_mother_eligible)).toBe(true);
   const images=[];
+  let independent,negative;
   for(const [i,content] of input.images.entries()){
     const uploaded=await request.post(`/api/projects/${project}/images`,{multipart:{
-      dataset_id:'default',files:{name:`train-gate-${i}.png`,mimeType:'image/png',buffer:Buffer.from(content,'base64')},
+      dataset_id:'default',files:{name:i===4?'independent-test.png':i===5?'negative-pool.png':`train-gate-${i}.png`,
+        mimeType:'image/png',buffer:Buffer.from(content,'base64')},
     }});
     expect(uploaded.ok()).toBe(true);
     const image=(await uploaded.json()).uploaded[0];
-    images.push(image.id);
+    if(i===5){negative=image.id;continue}
+    if(i===4)independent=image.id;
+    else images.push(image.id);
     const gt=await request.post(`/api/projects/${project}/annotations/${image.id}`,{data:{
       boxes:[{class_id:0,label,x1:15+i*7,y1:24,x2:32+i*7,y2:58}],annotation_state:'annotated',
       reviewed_label_codes:[label],expected_version:image.annotation_version,source_content_sha256:image.content_sha256,
     }});
     expect(gt.ok(),await gt.text()).toBe(true);
   }
-  const ready=await request.post(`/api/v52/projects/${project}/images/mark-ready`,{data:{image_ids:images}});
+  const ready=await request.post(`/api/v52/projects/${project}/images/mark-ready`,{data:{image_ids:[...images,independent]}});
   expect(ready.ok()).toBe(true);
+  const pool=`/api/v61/projects/${project}/negative-pool`;
+  const category=await request.post(pool+'/categories',{data:{name:'排除背景目标的负样本'}});
+  expect(category.ok()).toBe(true);
+  const membership=await request.post(pool+'/members',{data:{
+    image_ids:[negative],action:'add',category_ids:[(await category.json()).id],require_empty_gt:true,
+  }});
+  expect(membership.ok(),await membership.text()).toBe(true);
   const training=page.getByRole('dialog',{name:'创建训练任务',exact:true});
   const mother=training.locator('.el-form-item').filter({hasText:'母模型'});
   const enter=async()=>{
@@ -150,6 +162,8 @@ test('a real registered and verified non-default mother model reaches the isolat
   await training.getByRole('button',{name:'下一步',exact:true}).click();
   await training.getByRole('button',{name:/选择训练素材 · 正样本组/}).click();
   const picker=page.getByRole('dialog',{name:'选择训练素材',exact:true});
+  await picker.getByRole('textbox',{name:'图片名称',exact:true}).fill('train-gate');
+  await picker.getByRole('button',{name:'搜索',exact:true}).click();
   await expect(picker.getByRole('row').filter({hasText:'train-gate-0.png'})).toBeVisible();
   const freeze=received('POST',`/api/v62/projects/${project}/training-materials/selection-reference`);
   await picker.getByRole('button',{name:'冻结全部筛选结果',exact:true}).click();
@@ -160,6 +174,18 @@ test('a real registered and verified non-default mother model reaches the isolat
   await picker.getByRole('button',{name:'确认选择',exact:true}).click();
   await expect(training.getByRole('button',{name:/正样本组 4 张/})).toBeVisible();
   await training.getByText(label,{exact:true}).click();
+  await training.getByRole('button',{name:/从公共池添加负样本/}).click();
+  await expect(picker.getByText('negative-pool.png',{exact:true})).toBeVisible();
+  await picker.getByRole('button',{name:'冻结筛选中的正式负样本',exact:true}).click();
+  await expect(picker.getByText('已冻结 1 张',{exact:true})).toBeVisible();
+  await picker.getByRole('button',{name:'应用负样本选择',exact:true}).click();
+  await expect(training.getByRole('button',{name:/从公共池添加负样本 · 1 张/})).toBeVisible();
+  await training.locator('.el-form-item').filter({hasText:'划分模式'}).locator('.el-select__wrapper').click();
+  await page.getByRole('option',{name:'独立 Test',exact:true}).click();
+  await training.getByRole('button',{name:/选择独立 Test/}).click();
+  await picker.getByRole('row').filter({hasText:'independent-test.png'}).locator('.el-checkbox').click();
+  await picker.getByRole('button',{name:'确认选择',exact:true}).click();
+  await expect(training.getByRole('button',{name:/选择独立 Test · 1 张/})).toBeVisible();
   await training.getByRole('button',{name:'下一步',exact:true}).click();
   await training.getByRole('button',{name:'取消',exact:true}).click();
   await expect(training).toBeHidden();
@@ -185,7 +211,11 @@ test('a real registered and verified non-default mother model reaches the isolat
   expect(prepared).toMatchObject({child:preparationId,parent:taskId,model:{asset_id:model.asset_id,sha256:model.sha256}});
   expect(prepared.snapshot).toMatch(/^[a-f0-9]{64}$/);
   expect(prepared.selection).toBeTruthy();
-  expect(prepared.images.map(row=>row.id).sort()).toEqual([...images].sort());
+  expect(prepared.images.map(row=>row.id).sort()).toEqual([...images,independent,negative].sort());
+  expect(prepared.train.sort()).toEqual([...images,negative].sort());
+  expect(prepared.test).toEqual([independent]);
+  expect(prepared.train_only).toEqual([negative]);
+  expect(prepared.plan.source.sha256).toBe(model.sha256);
   await training.getByRole('button',{name:'查看训练任务',exact:true}).click();
   await expect(page.getByRole('dialog',{name:'任务详情',exact:true})).toBeVisible();
   await info.attach('verified-training-input.json',{body:JSON.stringify(prepared,null,2),contentType:'application/json'});
