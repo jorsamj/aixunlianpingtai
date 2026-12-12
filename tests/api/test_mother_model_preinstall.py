@@ -232,6 +232,9 @@ def test_external_without_versions_uses_public_mother_and_scoped_pt_stays_owned(
 
     monkeypatch.setattr(platform, "DATA_DIR", tmp_path)
     monkeypatch.setattr(platform, "get_active_ultralytics_env", lambda: {})
+    monkeypatch.setattr(platform, "_auth_test_bypass_enabled", lambda: False)
+    monkeypatch.setattr(platform, "list_projects", lambda: [{"id": "p"}])
+    platform.write_json(tmp_path / "projects" / "p" / "meta.json", {"id": "p", "name": "隔离项目"})
     _save_project_algorithms(tmp_path, [
         {"id": "a", "name": "外部A", "source_type": "EXTERNAL_IMPORT", "versions": []},
         {"id": "b", "name": "外部B", "source_type": "EXTERNAL_IMPORT", "versions": []},
@@ -276,6 +279,8 @@ def test_external_without_versions_uses_public_mother_and_scoped_pt_stays_owned(
     assert any(row.get("asset_id") == public["asset_id"] for row in models)
     assert [row["asset_id"] for row in options["targets"][0]["algorithm_base_models"]] == [asset_id]
     assert all(not row.get("algorithm_base_models") for row in platform.training_options("p", "b")["targets"])
+    monkeypatch.setattr(platform, "list_projects", lambda: [{"id": "another-project"}])
+    assert all(not row.get("algorithm_base_models") for row in platform.training_options("p", "a")["targets"])
     # The same asset never becomes a public mother model.
     with pytest.raises(HTTPException) as blocked:
         _upload(platform, "copied-again.pt", payload)

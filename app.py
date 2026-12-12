@@ -6287,10 +6287,15 @@ def training_options(project_id: Optional[str] = None, algorithm_id: Optional[st
         elif has_versions:
             prepared_models = []
         elif external_algorithm and project_id:
-            scoped_models = [
-                row for row in _scoped_algorithm_pt_rows(project_id, algorithm_id)
-                if row["trainable"] is True
-            ]
+            try:
+                _authorize_business_file_project(project_id)
+            except HTTPException:
+                pass  # This options route also serves the public resource list.
+            else:
+                scoped_models = [
+                    row for row in _scoped_algorithm_pt_rows(project_id, algorithm_id)
+                    if row["trainable"] is True
+                ]
     if ultra or prepared_models or scoped_models:
         # The legacy environment scan is intentionally not a mother-model
         # source: an unregistered .pt has unknown provenance and therefore no
