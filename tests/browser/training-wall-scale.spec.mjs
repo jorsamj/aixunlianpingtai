@@ -91,6 +91,11 @@ test('the real desktop training wall pages 1500+ tasks with scoped history and d
     await expect(page.getByText('本页 1 条 · 共 1 条',{exact:true})).toBeVisible();
     expect((await starts.at(-1).json()).items[0]).toMatchObject({task_id:'wall-0000',status:'SUCCEEDED',queue_priority:37});
     await page.screenshot({path:info.outputPath('training-wall-exact-search-1280x720.png'),animations:'disabled'});
+    await page.getByRole('row').filter({hasText:'wall-0000'}).getByRole('button',{name:'详情',exact:true}).click();
+    const detail=page.getByRole('dialog',{name:'任务详情',exact:true});
+    await expect(detail).toBeVisible();
+    await detail.getByRole('button',{name:'训练报告',exact:true}).click();
+    await expect(page.getByRole('dialog',{name:'训练报告',exact:true})).toBeVisible();
     await page.goto(`${url}?cursor=${encodeURIComponent(prefix+'.1500')}`);
     await expect(page.getByText('本页 2 条 · 共 1502 条',{exact:true})).toBeVisible();
     for(const [width,height] of [[1280,720],[1366,768],[1440,900],[1920,1080]]){

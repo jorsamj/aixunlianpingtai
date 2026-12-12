@@ -698,6 +698,7 @@ jobs:
           tests/browser/row-action-menu.spec.mjs
           tests/browser/enterprise-list-navigation-focused.spec.mjs
           tests/browser/training-task-performance.spec.mjs
+          tests/browser/training-wall-scale.spec.mjs
           tests/browser/material-pagination-performance.spec.mjs
           tests/browser/material-summary-nonblocking.spec.mjs
           tests/browser/material-library-flow.spec.mjs
