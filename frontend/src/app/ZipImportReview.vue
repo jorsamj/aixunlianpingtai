@@ -428,6 +428,7 @@ select{max-width:100%;height:34px;color:var(--ui-text);background:var(--ui-surfa
  .review-mapping .actions-col{width:113px}
  .review-mapping :is(td,th){padding-inline:6px}
  .review-row-actions{gap:6px}
+ :global(.zip-vue-review.el-dialog){max-height:calc(100dvh - 24px)}
  :global(.zip-vue-review>.el-dialog__body){padding-block:10px}
 }
 @media(max-width:759px){
