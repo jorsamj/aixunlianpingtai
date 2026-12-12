@@ -16,6 +16,8 @@ on:
       - static/login.js
       - static/auth-session.js
       - static/auth.css
+      - frontend/**
+      - tools/verify_vue_app_offline.mjs
       - tools/test_auth_server.py
       - playwright.auth.config.mjs
       - tests/browser/changlian-login-auth.spec.mjs
@@ -42,6 +44,8 @@ on:
       - static/login.js
       - static/auth-session.js
       - static/auth.css
+      - frontend/**
+      - tools/verify_vue_app_offline.mjs
       - tools/test_auth_server.py
       - playwright.auth.config.mjs
       - tests/browser/changlian-login-auth.spec.mjs
@@ -112,6 +116,12 @@ jobs:
         run: python -m pytest -q tests/unit/test_business_files.py tests/api/test_controlled_business_files.py tests/unit/test_intranet_algorithm_creation.py
       - name: Install frontend dependencies
         run: npm ci
+      - name: Install standalone Vue dependencies
+        working-directory: frontend
+        run: npm ci
+      - name: Build and verify the offline Vue app for login deep links
+        working-directory: frontend
+        run: npm run build:app
       - name: Real browser login persistence
         run: npx playwright test --config=playwright.auth.config.mjs
       - name: Browser auth permanent guards

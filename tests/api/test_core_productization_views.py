@@ -291,18 +291,24 @@ def test_training_wall_measures_mixed_durable_history_with_valid_request_files(c
     project, _ = seeded_project
     repo = TaskRepository(tmp_path / 'mixed-wall.sqlite3')
     artifacts = ArtifactStore(tmp_path / 'mixed-wall-artifacts')
-    states = (TaskStatus.QUEUED, TaskStatus.WAITING_RESOURCE, TaskStatus.RUNNING,
-              TaskStatus.SUCCEEDED, TaskStatus.FAILED, TaskStatus.CANCELLED)
+    states = (
+        (TaskStatus.QUEUED, 'queued'),
+        (TaskStatus.QUEUED, 'resource_waiting'),
+        (TaskStatus.RUNNING, 'running'),
+        (TaskStatus.SUCCEEDED, 'succeeded'),
+        (TaskStatus.FAILED, 'failed'),
+        (TaskStatus.CANCELLED, 'cancelled'),
+    )
     initial = {status: 0 for status in ('queued', 'running', 'completed', 'failed', 'stopped')}
     legacy = [{'id': 'local-only-mixed', 'task_name': '历史归档', 'status': 'done'}]
     for index in range(1506):
         identity = f'mix-{index:04}'
-        state = states[index % len(states)]
+        state, stage = states[index % len(states)]
         initial[training_wall_reader.bucket(state.value)] += 1
         queue = f'train:cpu-{index % 4}'
         row = TaskRecord.new(identity, project, TaskKind.TRAINING, 'request.json', queue, priority=20 + index % 6)
         stamp = f'2026-12-01T01:{index // 60:02}:00Z'
-        repo.create(replace(row, status=state, created_at=stamp, updated_at=stamp))
+        repo.create(replace(row, status=state, stage=stage, created_at=stamp, updated_at=stamp))
         if index % 19 != 0:
             artifacts.atomic_write_json(identity, 'request.json', {
                 'asset_algorithm_id': f'line-{index % 3}', 'asset_algorithm_name': f'检测产线 {index % 3}',
@@ -375,6 +381,11 @@ def test_training_wall_measures_mixed_durable_history_with_valid_request_files(c
         with ThreadPoolExecutor(max_workers=2) as pool:
             warm = list(pool.map(fetch, cases * 2))
         assert warm[1][0]['total'] == 1507 and len(warm[1][0]['items']) == 7
+        queued = warm[2][0]['items']
+        assert queued
+        assert all(row['algorithm_id'] == 'line-1' for row in queued)
+        assert all(row['persisted_status'] == 'QUEUED' and row['status'] == 'WAITING_RESOURCE'
+                   and row['phase'] == 'resource_waiting' for row in queued)
         assert warm[3][0]['items'][0]['task_id'] == 'mix-0000'
         assert warm[4][0]['total'] == 1
         # The same live offset is valid after a new matching item arrives, but
@@ -387,6 +398,7 @@ def test_training_wall_measures_mixed_durable_history_with_valid_request_files(c
         sampler.join(timeout=1)
     times = sorted(row[1] for row in warm)
     print(json.dumps({'cold_ms': round(cold, 1), 'warm_p50_ms': round(median(times), 1),
-                      'warm_p95_ms': round(times[ceil(.95 * len(times))-1], 1), 'concurrent_readers': 2,
+                      'warm_p95_ms': round(times[ceil(.95 * len(times))-1], 1), 'warm_sample_count': len(times),
+                      'concurrent_readers': 2, 'request_file_contract': 'legacy request.json',
                       'first_counts': baseline, 'all_counts': dict(measurements), 'rss_start': rss[0],
                       'rss_sampled_peak': max(rss), 'largest_warm_response': max(row[2] for row in warm)}))

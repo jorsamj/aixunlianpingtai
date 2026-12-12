@@ -632,7 +632,31 @@ jobs:
           python -m pip install --disable-pip-version-check "torch==2.5.0+cpu" "torchvision==0.20.0+cpu" --index-url https://download.pytorch.org/whl/cpu
           python -m pip install --disable-pip-version-check "ultralytics==8.4.127"
       - name: Install the production checkpoint probe sandbox
-        run: command -v bwrap || (sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap)
+        run: |
+          command -v bwrap || (sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap)
+          check_namespaces() {
+            bwrap --die-with-parent --unshare-all --new-session --ro-bind / / \
+              --proc /proc --dev /dev --uid 65534 --gid 65534 /usr/bin/true
+          }
+          if ! check_namespaces; then
+            # Ubuntu 24.04 restricts user namespace creation. Keep that policy
+            # enabled and grant only the packaged sandbox executable access.
+            test "$(command -v bwrap)" = /usr/bin/bwrap
+            test "$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns)" = 1
+            profile=/usr/share/apparmor/extra-profiles/bwrap-userns-restrict
+            if test -f "$profile"; then
+              sudo apparmor_parser --replace "$profile"
+            else
+              sudo apparmor_parser --replace <<'PROFILE'
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile bwrap /usr/bin/bwrap flags=(unconfined) {
+            userns,
+          }
+          PROFILE
+            fi
+            check_namespaces
+          fi
       - name: Install frontend dependencies
         run: npm ci
       - name: Verify local material presentation artifacts and notices
@@ -751,6 +775,8 @@ jobs:
             test-results/**/ai-create-*.png
             test-results/**/ai-inline-review-*.png
             test-results/**/ai-review-*.png
+            test-results/**/mother-model-*.png
+            test-results/**/verified-training-input.json
             test-results/**/trace.zip
             test-results/**/report-first-paint-fixture-measurements.json
             test-results/**/algorithm-report-paint-fixture-measurements.json

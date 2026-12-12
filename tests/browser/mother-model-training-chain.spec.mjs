@@ -1,5 +1,6 @@
 import {test,expect} from '@playwright/test';
 import {execFileSync} from 'node:child_process';
+import {writeFile} from 'node:fs/promises';
 import {basename,dirname,join,relative} from 'node:path';
 import {tmpdir} from 'node:os';
 
@@ -44,7 +45,7 @@ import app, json, sys
 from platform_core.remote_training_tasks import TrainingPrepareHandler
 from platform_core.task_runtime import Scheduler, TaskKind
 repo, artifacts = app.shared_task_repository(), app.shared_task_artifacts()
-task_id, preparation_id = sys.argv[1:]
+task_id, preparation_id = sys.argv[2:]
 scheduler = Scheduler(repo, artifacts, 'browser-prepare',
                       {TaskKind.TRAINING_PREPARE: TrainingPrepareHandler(app.DATA_DIR)}, {'training.prepare'})
 assert scheduler.run_once()
@@ -111,7 +112,7 @@ test('a real registered and verified non-default mother model reaches the isolat
     await expect(scan.getByText(/PT_SANDBOX_NOT_CONFIGURED/)).toHaveCount(2);
     test.skip(true,'The formal checkpoint probe requires Linux bubblewrap. Windows verified the fail-closed outcome.');
   }
-  await expect(scan.getByText(/登记成功 2，失败 0/)).toBeVisible();
+  await expect(scan.getByText(/登记成功 2，失败 0/),await scan.innerText()).toBeVisible();
   const listed=await request.get('/api/v63/base-models/assets');
   const assets=(await listed.json()).items.filter(item=>Object.values(input.digests).includes(item.sha256));
   expect(assets).toHaveLength(2);
@@ -218,6 +219,8 @@ test('a real registered and verified non-default mother model reaches the isolat
   expect(prepared.plan.source.sha256).toBe(model.sha256);
   await training.getByRole('button',{name:'查看训练任务',exact:true}).click();
   await expect(page.getByRole('dialog',{name:'任务详情',exact:true})).toBeVisible();
-  await info.attach('verified-training-input.json',{body:JSON.stringify(prepared,null,2),contentType:'application/json'});
+  const evidence=info.outputPath('verified-training-input.json');
+  await writeFile(evidence,JSON.stringify(prepared,null,2));
+  await info.attach('verified-training-input.json',{path:evidence,contentType:'application/json'});
   await page.screenshot({path:info.outputPath('mother-model-prepared-task-1280x720.png'),animations:'disabled'});
 });
