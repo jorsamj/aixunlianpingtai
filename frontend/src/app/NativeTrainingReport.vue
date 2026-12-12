@@ -239,11 +239,6 @@ watch(routeKey,()=>{void nextTick(()=>root.value?.scrollIntoView({block:'start'}
     <el-skeleton v-if="reads.busy.version||(reads.busy.report&&!report&&pane!=='evaluation')" :rows="6" animated/>
     <NativeEvaluation v-if="pane==='evaluation'&&canonical" :key="canonical.algorithmId+'/'+canonical.versionId" :project-id="projectId" v-bind="canonical" :legacy-href="originalEvaluation"/>
     <template v-else-if="report">
-      <section v-if="pane==='overview'" class="report-panel">
-        <h3>{{states[report.state]||report.state}}</h3>
-        <p v-if="report.message">{{report.message}}</p>
-        <ReadOnlyFacts :fields="[['记录来源',report.source],['任务状态',report.result?.status],['失败记录',report.result?.error],['早停原因',report.result?.early_stopping_reason],['质量门禁',report.result?.quality_gate_reason],['训练结果',report.result?.training_outcome],['最终 Epoch',report.result?.completed_epochs??report.result?.current_epoch],['请求 Epoch',report.result?.requested_epochs],['最佳 Epoch',report.result?.best_epoch],['训练耗时（秒）',report.result?.elapsed_seconds],['开始时间',report.result?.started_at],['完成时间',report.result?.finished_at],['训练快照',report.result?.snapshot_id],['数据集修订',report.result?.dataset_revision_id]]"/>
-      </section>
       <div v-if="pane==='overview'" class="report-grid report-metric-grid" aria-label="主要评测指标">
         <section class="report-panel"><h3>Val 指标</h3><ReadOnlyFacts :fields="metricFields.map(([label,key])=>[label,report?.val_metrics?.[key]])"/></section>
         <section class="report-panel"><h3>独立 Test 指标</h3><ReadOnlyFacts :fields="[['正式评测状态',report.test_status],...metricFields.map(([label,key]):[string,unknown]=>[label,report?.test_metrics?.[key]])]"/></section>
@@ -255,6 +250,11 @@ watch(routeKey,()=>{void nextTick(()=>root.value?.scrollIntoView({block:'start'}
           <p v-else>已绑定版本未提供保存指标。</p>
         </section>
       </div>
+      <section v-if="pane==='overview'" class="report-panel report-record">
+        <h3>{{states[report.state]||report.state}}</h3>
+        <p v-if="report.message">{{report.message}}</p>
+        <ReadOnlyFacts :fields="[['记录来源',report.source],['任务状态',report.result?.status],['失败记录',report.result?.error],['早停原因',report.result?.early_stopping_reason],['质量门禁',report.result?.quality_gate_reason],['训练结果',report.result?.training_outcome],['最终 Epoch',report.result?.completed_epochs??report.result?.current_epoch],['请求 Epoch',report.result?.requested_epochs],['最佳 Epoch',report.result?.best_epoch],['训练耗时（秒）',report.result?.elapsed_seconds],['开始时间',report.result?.started_at],['完成时间',report.result?.finished_at],['训练快照',report.result?.snapshot_id],['数据集修订',report.result?.dataset_revision_id]]"/>
+      </section>
       <section v-if="pane==='overview'&&credibility" class="report-panel credibility-panel" aria-label="指标可信度提示">
         <h3>指标可信度提示</h3>
         <p>Val mAP50 记录为 {{credibility.display}}，接近满分。高 mAP 不等于现场可用：</p>
@@ -385,4 +385,7 @@ watch(routeKey,()=>{void nextTick(()=>root.value?.scrollIntoView({block:'start'}
 .report-tabs :deep(.el-button[aria-current=page]){color:var(--ui-primary-strong);border-bottom-color:var(--ui-primary);font-weight:650}
 .report-tabs>a{margin-inline-start:auto;white-space:nowrap}
 .report-menu{display:grid;gap:10px;min-width:0}
+@media (min-width:800px){
+  .report-record :deep(.readonly-facts){grid-template-columns:repeat(2,max-content minmax(0,1fr))}
+}
 </style>

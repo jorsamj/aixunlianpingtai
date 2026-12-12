@@ -82,6 +82,11 @@ test('the real desktop training wall pages 1500+ tasks with scoped history and d
     const url=`${origin}/app/#/projects/${project}/training/tasks`;
     await page.goto(url);
     await expect(page.getByText('本页 20 条 · 共 1502 条',{exact:true})).toBeVisible();
+    await page.screenshot({path:info.outputPath('training-wall-dense-1280x720.png'),animations:'disabled'});
+    await page.getByRole('button',{name:'收起菜单',exact:true}).click();
+    await expect(page.getByRole('button',{name:'展开菜单',exact:true})).toBeVisible();
+    await page.screenshot({path:info.outputPath('training-wall-collapsed-1280x720.png'),animations:'disabled'});
+    await page.getByRole('button',{name:'展开菜单',exact:true}).click();
     const first=await starts[0].json();
     expect(first.counts).toMatchObject({all:1502,completed:1502,failed:0});
     await page.getByRole('button',{name:'下一页',exact:true}).click();
@@ -112,6 +117,7 @@ test('the real desktop training wall pages 1500+ tasks with scoped history and d
     await expect(validation.getByText('0',{exact:true})).toBeVisible();
     await expect(validation.getByText('0.82',{exact:true})).toBeVisible();
     await expect(independent.getByText('0.73',{exact:true})).toBeVisible();
+    await expect(independent.getByText('0.73',{exact:true})).toBeInViewport();
     await expect(independent.getByText('未提供',{exact:true}).first()).toBeVisible();
     await page.screenshot({path:info.outputPath('training-wall-historical-report-1280x720.png'),animations:'disabled'});
     await page.goto(`${url}?cursor=${encodeURIComponent(prefix+'.1500')}`);
