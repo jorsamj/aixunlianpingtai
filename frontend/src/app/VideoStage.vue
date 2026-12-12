@@ -2,6 +2,8 @@
 import {computed, onBeforeUnmount, ref} from 'vue';
 import {useReadScope} from '../composables/useReadScope';
 import MaterialPreview from '../components/MaterialPreview.vue';
+import NegativeCategorySelect from '../components/NegativeCategorySelect.vue';
+import type {PoolCategory} from '../types/negative-pool';
 import {request} from './http';
 import {readWorkspaceSession,useWorkspace,workspaceActorKey} from './main';
 
@@ -28,7 +30,7 @@ const selected = ref(new Set<number>());
 const all = ref(false);
 const purpose = ref<'unclassified'|'positive'|'negative'>('unclassified');
 const label = ref(''), category = ref(''), affirmative = ref(false);
-const labels = ref<{code:string;name:string}[]>([]), categories = ref<{id:string;name:string}[]>([]);
+const labels = ref<{code:string;name:string}[]>([]), categories = ref<PoolCategory[]>([]);
 const submitting = ref(false), error = ref('');
 const frozen = computed(() => Boolean(page.value?.ingestion));
 const selectedCount = computed(() => all.value ? (page.value?.total || 0) - selected.value.size : selected.value.size);
@@ -73,8 +75,8 @@ async function loadPurpose() {
     });
   }
   if (purpose.value === 'negative' && !categories.value.length) {
-    await reads.run('categories', signal => request<{items:{id:string;name:string;enabled:boolean}[]}>(categoriesUrl,{signal}), value => {
-      categories.value = value.items.filter(row=>row.enabled);
+    await reads.run('categories', signal => request<{items:PoolCategory[]}>(categoriesUrl,{signal}), value => {
+      categories.value = value.items;
     });
   }
 }
@@ -155,7 +157,8 @@ void load();
       <label>入库用途 <el-select v-model="purpose" aria-label="入库用途" @change="loadPurpose"><el-option label="原始待处理素材" value="unclassified" /><el-option label="正样本待标注" value="positive" /><el-option v-if="split!=='test'" label="负样本" value="negative" /></el-select></label>
       <label v-if="purpose==='positive'">目标标签 <el-select v-model="label" aria-label="目标标签" placeholder="搜索标签" clearable value-on-clear="" filterable><el-option v-for="option in labels" :key="option.code" :label="option.name" :value="option.code" /></el-select></label>
       <template v-if="purpose==='negative'">
-        <label>负样本分类 <el-select v-model="category" aria-label="负样本分类" placeholder="搜索分类" clearable value-on-clear="" filterable><el-option v-for="option in categories" :key="option.id" :label="option.name" :value="option.id" /></el-select></label>
+        <label>负样本分类 <NegativeCategorySelect v-model="category" :categories="categories" label="负样本分类"
+          placeholder="搜索分类" assign :loading="reads.busy.categories" :read-error="reads.errors.categories"/></label>
         <label><input v-model="affirmative" type="checkbox"> 已核对所选帧，不含需保留的标注目标</label>
       </template>
       <el-button type="primary" :loading="submitting" :disabled="!canConfirm||storageError" @click="submit()">确认所选帧入库</el-button>

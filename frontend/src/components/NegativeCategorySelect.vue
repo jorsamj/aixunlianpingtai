@@ -8,6 +8,7 @@ const props=withDefaults(defineProps<{
   label:string;
   placeholder?:string;
   multiple?:boolean;
+  multipleLimit?:number;
   assign?:boolean;
   loading?:boolean;
   disabled?:boolean;
@@ -22,7 +23,7 @@ const options=computed(()=>props.categories.map(row=>({
 
 <template>
  <el-select-v2 v-model="model" class="negative-category-select" :aria-label="label" :placeholder="placeholder"
-   :options="options" :multiple="multiple" :disabled="disabled" :loading="loading"
+   :options="options" :multiple="multiple" :multiple-limit="multipleLimit" :disabled="disabled" :loading="loading"
    :no-data-text="readError?'分类读取失败':'暂无分类'" no-match-text="没有匹配的分类"
    clearable filterable collapse-tags :max-collapse-tags="1" :value-on-clear="''" :height="288" :item-height="36">
   <template #default="{item}">

@@ -4,6 +4,8 @@ import {request} from './http';
 import {readWorkspaceSession,workspaceActorKey} from './main';
 import {browseError,modelBrowseApi} from '../api/model-browse';
 import {transferReviewApi} from '../api/ai-review';
+import NegativeCategorySelect from '../components/NegativeCategorySelect.vue';
+import type {PoolCategory} from '../types/negative-pool';
 import type {ReviewAddress,TransferHistory,TransferPacket,TransferPreview,TransferRange,TransferReceipt} from '../api/ai-review';
 import type {AlgorithmSummary} from '../types/model-browse';
 
@@ -13,7 +15,7 @@ const emit=defineEmits<{settled:[];busy:[value:boolean]}>();
 const scope={...props.scope},actor=props.actorKey;
 const catalog=modelBrowseApi({projectId:scope.projectId,get:request});
 const key='cl:review-transfer:'+JSON.stringify([actor,scope.projectId,scope.taskId]);
-const categories=ref<{id:string;name:string;enabled:boolean}[]>([]);
+const categories=ref<PoolCategory[]>([]);
 const algorithms=ref<AlgorithmSummary[]>([]),algorithmPage=ref(1),algorithmTotal=ref(0);
 const categoryIds=ref<string[]>([]),algorithmId=ref(''),confirmAbsent=ref(false),confirmed=ref(false);
 const selectedAlgorithm=shallowRef<AlgorithmSummary>();
@@ -85,7 +87,7 @@ async function loadTargets(page=1){
       catalog.algorithms({page},signal),
     ]);
     if(signal.aborted)return;
-    if(pool)categories.value=pool.items.filter(item=>item.enabled);
+    if(pool)categories.value=pool.items;
     algorithms.value=options.items;algorithmPage.value=options.page;algorithmTotal.value=options.total;
   }catch(cause){if(!signal.aborted)targetError.value=browseError(cause)}
 }
@@ -299,9 +301,8 @@ onBeforeUnmount(()=>controller.abort());
    <el-alert v-if="targetError" type="error" :closable="false" :title="targetError" />
    <el-form label-position="top">
     <el-form-item label="负样本分类">
-     <el-select v-model="categoryIds" multiple filterable :multiple-limit="100" placeholder="选择分类" style="width:100%">
-      <el-option v-for="category in categories" :key="category.id" :label="category.name" :value="category.id" />
-     </el-select>
+     <NegativeCategorySelect v-model="categoryIds" :categories="categories" label="负样本分类"
+      placeholder="选择分类" multiple assign :multiple-limit="100" :read-error="targetError"/>
     </el-form-item>
     <el-form-item label="目标算法（可选）">
      <el-select v-model="algorithmId" clearable placeholder="不指定算法" style="width:100%"
