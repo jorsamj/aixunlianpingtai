@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {computed, onMounted, onUnmounted, reactive, ref} from 'vue';
 import {ElMessageBox} from 'element-plus';
+import {useRoute,useRouter} from 'vue-router';
 import {buildStorageSourcePayload, STORAGE_TYPE_LABELS} from '../../../static/modules/storage.js';
 import {request} from './http';
 import {legacyUrl} from './navigation';
@@ -9,6 +10,12 @@ import StorageImport from './StorageImport.vue';
 import {storageAddress, storageError, storageResponseUnknown, storageSourcesUrl, storageSourceUrl, type StorageSource} from './storage-management';
 
 const {projectId} = defineProps<{projectId: string}>();
+const route=useRoute(),router=useRouter();
+const sections={sources:'存储源',archive:'产物归档',lifecycle:'容量与生命周期',imports:'导入任务'};
+const currentSection=computed(()=>Object.hasOwn(sections,String(route.query.section))?String(route.query.section):'sources');
+function setSection(section:string){
+  void router.replace({query:{...route.query,section:section==='sources'?undefined:section}});
+}
 const legacy = legacyUrl(projectId, '存储配置');
 const legacyMaterials = legacyUrl(projectId, '数据集', '', '', 'material-integrity');
 const project = encodeURIComponent(projectId);
@@ -66,6 +73,7 @@ const sourceSummary = computed(()=>{
   };
 });
 const healthTone=(status?:string)=>status==='OK'||status==='HEALTHY'?'success':status==='UNKNOWN'||!status?'info':'danger';
+const healthNames:Record<string,string>={OK:'连接正常',HEALTHY:'连接正常',UNKNOWN:'未检测',UNHEALTHY:'连接异常',ERROR:'检测失败',FAILED:'检测失败'};
 const lifecycle = computed(() => Object.entries(lifecycleLabels).map(([key, label]) => {
   const metric = sampled.value?.metrics?.[key];
   const tasks = key.endsWith('_tasks');
@@ -259,7 +267,10 @@ onUnmounted(() => { scope.abort(); clearCredentials(); });
 
 <template>
   <section aria-label="存储管理">
-    <section class="version-panel" v-loading="loading" aria-label="素材存储">
+    <nav class="workspace-section-nav" aria-label="存储管理分区">
+      <el-button v-for="(title,key) in sections" :key="key" text :aria-current="currentSection===key?'page':undefined" @click="setSection(key)">{{title}}</el-button>
+    </nav>
+    <section class="version-panel" v-loading="loading" :data-section-active="currentSection==='sources'" aria-label="素材存储">
       <header>
         <div><h2>素材存储</h2><h3>本地存储、阿里云 OSS、S3 兼容对象存储与其他服务器</h3></div>
         <div>
@@ -271,7 +282,7 @@ onUnmounted(() => { scope.abort(); clearCredentials(); });
       </header>
       <el-alert v-if="error && !editOpen" :title="error" type="error" :closable="false"/>
       <el-alert v-if="notice" :title="notice" type="success" :closable="false"/>
-      <dl v-if="sources.length" class="storage-summary" aria-label="存储源概览">
+      <dl v-if="sources.length" class="storage-summary workspace-inline-facts" aria-label="存储源概览">
         <div><dt>存储源</dt><dd>{{ sourceSummary.total }}</dd></div>
         <div><dt>已启用</dt><dd>{{ sourceSummary.enabled }}</dd></div>
         <div><dt>已配置密钥</dt><dd>{{ sourceSummary.secrets }}</dd></div>
@@ -293,19 +304,24 @@ onUnmounted(() => { scope.abort(); clearCredentials(); });
         <el-table-column label="状态" min-width="150">
           <template #default="{row}">
             <el-tag :type="row.enabled ? 'success' : 'info'" effect="plain" size="small">{{ row.enabled ? '已启用' : '已停用' }}</el-tag>
-            <el-tag :type="healthTone(row.health_status)" effect="plain" size="small">{{ row.health_status === 'UNKNOWN' || !row.health_status ? '未检测' : row.health_status }}</el-tag>
+            <el-tag :type="healthTone(row.health_status)" effect="plain" size="small" :title="row.health_status">{{ healthNames[row.health_status||'UNKNOWN']||'状态待核对' }}</el-tag>
             <small>{{ row.last_checked_at || '—' }} · {{ row.secret_configured ? '已配置密钥' : '未配置密钥' }}</small>
           </template>
         </el-table-column>
-        <el-table-column label="操作" min-width="290">
+        <el-table-column label="操作" width="215">
           <template #default="{row}">
             <el-button link :disabled="busy || loading" @click="openEditor(row)">编辑</el-button>
             <el-button link :disabled="busy || loading" @click="testConnection(row)">测试连接</el-button>
-            <el-button v-if="row.enabled && !row.is_default" link :disabled="busy || loading" @click="setDefault(row)">设为默认</el-button>
-            <el-button v-if="row.id !== 'default_local'" link :disabled="busy || loading" @click="toggle(row)">{{ row.enabled ? '停用' : '启用' }}</el-button>
-            <el-button v-if="row.id !== 'default_local' && !row.is_default" link type="danger" :disabled="busy || loading" @click="removeSource(row)">删除来源</el-button>
-            <el-button link @click="readReferences(row)">引用</el-button>
-            <el-button v-if="row.enabled" link @click="scanSource = row">重新扫描 / 恢复</el-button>
+            <el-dropdown trigger="click" :disabled="busy||loading">
+              <el-button link>更多</el-button>
+              <template #dropdown><el-dropdown-menu>
+                <el-dropdown-item v-if="row.enabled&&!row.is_default" @click="setDefault(row)">设为默认</el-dropdown-item>
+                <el-dropdown-item @click="readReferences(row)">查看引用</el-dropdown-item>
+                <el-dropdown-item v-if="row.enabled" @click="scanSource=row">重新扫描 / 恢复</el-dropdown-item>
+                <el-dropdown-item v-if="row.id!=='default_local'" divided @click="toggle(row)">{{ row.enabled?'停用':'启用' }}</el-dropdown-item>
+                <el-dropdown-item v-if="row.id!=='default_local'&&!row.is_default" @click="removeSource(row)">删除来源</el-dropdown-item>
+              </el-dropdown-menu></template>
+            </el-dropdown>
           </template>
         </el-table-column>
       </el-table>
@@ -313,7 +329,7 @@ onUnmounted(() => { scope.abort(); clearCredentials(); });
       <el-alert v-if="reviewSource" :title="`${reviewSource.name} · 当前项目素材索引引用 ${refsCount ?? '未获取'} 条`"
         :description="refsError || '全局引用和删除资格由原服务在执行时核查。'" :closable="false"/>
     </section>
-    <section class="version-panel" aria-label="算法产物归档">
+    <section class="version-panel" :data-section-active="currentSection==='archive'" aria-label="算法产物归档">
       <header><div><h2>算法产物归档</h2><h3>训练模型及转换结果</h3></div>
         <div><el-button @click="readArtifactStorage">刷新归档配置</el-button>
           <el-button tag="a" :href="legacy">原归档配置与连接测试</el-button></div>
@@ -327,7 +343,7 @@ onUnmounted(() => { scope.abort(); clearCredentials(); });
         <dt>凭据</dt><dd>{{ artifacts.artifact_storage?.credential_configured ? '已配置' : '未显示配置记录' }}</dd>
       </dl>
     </section>
-    <section class="version-panel" v-loading="usageLoading" aria-label="存储生命周期占用">
+    <section class="version-panel" v-loading="usageLoading" :data-section-active="currentSection==='lifecycle'" aria-label="存储生命周期占用">
       <header><div><h2>存储生命周期占用</h2><h3>各项为对应范围的逻辑量，分别读取。</h3></div>
         <el-button :loading="usageLoading" @click="readUsage">刷新占用信息</el-button>
       </header>
@@ -347,12 +363,19 @@ onUnmounted(() => { scope.abort(); clearCredentials(); });
       </el-table>
       <small>采样时间 {{ sampled?.sampled_at || '未获取' }}</small>
     </section>
-    <section class="version-panel" aria-label="素材完整性诊断">
+    <section class="version-panel" :data-section-active="currentSection==='lifecycle'" aria-label="素材完整性诊断">
       <header><div><h2>素材完整性诊断</h2><h3>读取当前项目的最近审计</h3></div>
         <div><el-button @click="readDiagnostics">读取最近审计</el-button>
           <el-button tag="a" :href="legacyMaterials">原素材库 · 重复与异常素材</el-button></div>
       </header>
       <p v-if="diagnostics" role="status">{{ diagnostics }}</p>
+    </section>
+    <section class="version-panel workspace-desktop-zone" :data-section-active="currentSection==='imports'" aria-label="存储导入任务">
+      <header>
+        <h2>从存储导入素材</h2>
+        <div><el-button tag="a" :href="legacy">旧版导入入口</el-button>
+          <el-button type="primary" :disabled="busy||loading" @click="importOpen=true">开始导入</el-button></div>
+      </header>
     </section>
     <el-dialog v-model="editOpen" :title="editing ? '编辑存储源' : '新增存储源'" width="min(680px, 94vw)"
       :close-on-click-modal="!busy" :close-on-press-escape="!busy" :show-close="!busy" @closed="closeEditor">
@@ -430,6 +453,11 @@ onUnmounted(() => { scope.abort(); clearCredentials(); });
 }
 .storage-summary dd.warn {
   color: var(--el-color-warning);
+}
+@media(min-width:1000px){
+ .storage-summary.workspace-inline-facts{display:flex;flex-wrap:wrap;gap:8px 20px}
+ .storage-summary.workspace-inline-facts>div{display:flex;align-items:baseline;gap:6px;border:0;padding:0}
+ .storage-summary.workspace-inline-facts dd{font-size:14px;margin:0}
 }
 .storage-note {
   margin: 0 0 12px;

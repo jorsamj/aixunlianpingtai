@@ -351,3 +351,19 @@
   }
   .el-drawer, .el-overlay, .el-skeleton.is-animated .el-skeleton__item { transition-duration: 0ms; animation-duration: .01ms; }
 }
+.workspace-section-nav,.workspace-desktop-zone{display:none}
+@media(min-width:740px){
+  .workspace-section-nav{
+    display:flex;align-items:center;gap:18px;overflow-x:auto;
+    border-bottom:1px solid var(--ui-border);margin-block:8px 16px;
+  }
+  .workspace-section-nav .el-button{
+    margin:0;flex:none;border-radius:0;border-bottom:2px solid transparent;
+    color:var(--ui-text-secondary);white-space:nowrap;
+  }
+  .workspace-section-nav .el-button[aria-current=page]{
+    color:var(--ui-primary-strong);border-bottom-color:var(--ui-primary);font-weight:650;
+  }
+  [data-section-active=false]{display:none!important}
+  .workspace-desktop-zone[data-section-active=true]{display:block}
+}

@@ -34,6 +34,16 @@ function load(force=false){if(!selection?.algorithmId||!selection.versionId)retu
 function search(){filters.page=1;importPage.value=1;void load()}
 function changePage(value:number){filters.page=value;void load()}
 const evidence=(value:boolean|undefined)=>value===true?'已有通过字段':value===false?'未记录通过':'未提供证据';
+const stateLabels:Record<string,string>={queued:'排队中',running:'执行中',done:'已结束',completed:'已完成',
+  succeeded:'已完成',failed:'失败',cancelled:'已取消',passed:'通过',matched:'一致',mismatched:'不一致',hardware_pending:'待硬件验证'};
+const stateLabel=(value?:string)=>value?stateLabels[value.toLowerCase()]||'状态待核验':'未提供';
+const copied=ref('');
+async function copySourceDigest(){
+ const digest=record.value?.source_identity?.sha256;
+ if(typeof digest!=='string'||!digest)return;
+ try{await navigator.clipboard.writeText(digest);copied.value='已复制 SHA256'}
+ catch{copied.value='复制失败，可从完整摘要中选取'}
+}
 onMounted(()=>void load());
 </script>
 <template><section class="catalog-preview conversion-history" aria-label="版本转换历史与诊断只读中心">
@@ -54,11 +64,33 @@ onMounted(()=>void load());
   <el-table-column label="" width="65"><template #default="{row}"><el-button link type="primary" :aria-label="`查看转换${row.id}详情`" @click="record=row">详情</el-button></template></el-table-column>
  </el-table><footer v-if="history" class="preview-pagination"><span>共 {{ history.total }} 条 · 当前版本范围</span><el-pagination layout="prev, pager, next" :pager-count="5" :page-size="20" :total="history.total" :current-page="history.page" @current-change="changePage"/></footer></section></template>
  <el-drawer :model-value="!!record" title="转换任务诊断与证据" size="min(700px, 100vw)" :append-to-body="false" :lock-scroll="false" :before-close="close"><div v-if="record" class="evidence-details">
-  <h3>任务身份</h3><ReadOnlyFacts :fields="[['转换记录 ID',record.id],['Durable Task ID',record.task_id],['算法 ID',selection?.algorithmId],['版本 ID',selection?.versionId],['来源模型',record.source_name]]"/><details><summary>源模型身份与摘要</summary><ReadOnlyFacts :fields="[['源模型引用',record.source_identity?.source_id],['源算法 ID',record.source_identity?.algorithm_id],['源版本 ID',record.source_identity?.version_id],['版本产物 ID',record.source_identity?.artifact_id],['SHA256',record.source_identity?.sha256]]"/></details>
-  <h3>独立状态证据</h3><ReadOnlyFacts :fields="[['转换执行状态',record.status],['转换阶段状态',record.conversion_status],['产物完整性状态',record.validation_status||'未提供完整性证据'],['数值一致性状态',record.numeric_status||'未提供数值验证证据'],['目标硬件验证',evidence(record.hardware_verified)],['Runtime 验证字段',evidence(record.runtime_verified)],['发布状态',record.publication_status||'未提供发布证据']]"/>
+  <section class="conversion-evidence-overview">
+   <h3>{{record.target_name||record.target||'转换记录'}}</h3>
+   <dl class="workspace-inline-facts conversion-evidence-facts">
+    <div><dt>来源模型</dt><dd>{{record.source_name||'未提供'}}</dd></div>
+    <div><dt>执行状态</dt><dd :title="record.status">{{stateLabel(record.status)}}</dd></div>
+    <div><dt>进度</dt><dd>{{record.progress==null?'未提供':record.progress+'%'}}</dd></div>
+   </dl>
+  </section>
+  <h3>验证与交付</h3>
+  <ReadOnlyFacts :fields="[['产物完整性状态',stateLabel(record.validation_status)],['数值一致性状态',stateLabel(record.numeric_status)],['目标硬件验证',evidence(record.hardware_verified)],['发布状态',stateLabel(record.publication_status)]]"/>
+  <details><summary>原始状态证据</summary><ReadOnlyFacts :fields="[['转换执行状态',record.status],['转换阶段状态',record.conversion_status],['产物完整性状态',record.validation_status],['数值一致性状态',record.numeric_status],['Runtime 验证字段',evidence(record.runtime_verified)],['发布状态',record.publication_status]]"/></details>
+  <details><summary>任务身份</summary><ReadOnlyFacts :fields="[['转换记录 ID',record.id],['Durable Task ID',record.task_id],['算法 ID',selection?.algorithmId],['版本 ID',selection?.versionId]]"/></details>
+  <details @toggle="copied=''"><summary>源模型身份与摘要</summary><ReadOnlyFacts :fields="[['源模型引用',record.source_identity?.source_id],['源算法 ID',record.source_identity?.algorithm_id],['源版本 ID',record.source_identity?.version_id],['版本产物 ID',record.source_identity?.artifact_id],['SHA256',record.source_identity?.sha256]]"/>
+   <el-button v-if="record.source_identity?.sha256" link @click="copySourceDigest">复制 SHA256</el-button><span v-if="copied" role="status">{{copied}}</span>
+  </details>
   <h3>实际转换参数</h3><ReadOnlyFacts :fields="Object.entries(record.params||{})"/><details><summary>原请求参数</summary><ReadOnlyFacts :fields="Object.entries(record.requested_params||{})"/></details>
   <h3>执行信息</h3><ReadOnlyFacts :fields="[['任务状态',record.task_status],['Durable 状态',record.durable_status],['当前阶段',record.stage],['进度',record.progress],['执行资源',record.resource_name],['Worker',record.worker_id],['创建',record.created_at],['开始',record.started_at],['完成',record.finished_at]]"/><ReadOnlyFacts :fields="Object.entries(record.execution_evidence||{})"/>
   <h3>输出产物</h3><p v-if="!record.outputs?.length" class="evidence-note">没有提供产物证据，不能据此生成下载链接。</p><article v-for="(output,index) in record.outputs||[]" :key="index" class="artifact-evidence"><strong>{{ output.file_name||'文件名未提供' }}</strong><ReadOnlyFacts :fields="[['文件存在',output.exists===true?'文件存在（不代表完整性通过）':output.exists===false?'文件不存在':'未核验'],['SHA256',output.sha256],['大小（MB）',output.size_mb],['大小（字节）',output.size_bytes],['完整性记录',output.validation_status]]"/></article><p v-if="record.outputs_truncated">仅展示前20个输出，完整记录请使用原管理入口。</p>
   <h3>诊断</h3><ReadOnlyFacts :fields="[['错误代码',record.error_code],['错误',record.error],['消息',record.message],['建议',record.solution],['等待原因',record.resource_wait_reason]]"/><ReadOnlyFacts :fields="Object.entries(record.hardware_verification||{})"/>
  </div><template #footer><el-button @click="close">返回当前记录列表</el-button><el-button v-if="record&&context.openConversionDetail" @click="openNativeDetail">转换任务详情</el-button><el-button v-if="record&&context.openConversionLog" @click="log">任务日志</el-button><el-button @click="manage">完整操作与验证</el-button></template></el-drawer>
 </section></template>
+
+<style scoped>
+.conversion-evidence-overview{border:1px solid var(--ui-border);border-radius:var(--ui-radius-panel);padding:14px}
+.conversion-evidence-overview h3{margin:0 0 8px}
+.conversion-evidence-facts{display:flex;flex-wrap:wrap;gap:8px 16px;margin:0}
+.conversion-evidence-facts>div{display:flex;gap:6px}
+.conversion-evidence-facts dd{margin:0}
+.evidence-details summary{cursor:pointer;color:var(--ui-text-secondary)}
+</style>

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {computed,onBeforeUnmount,reactive,ref} from 'vue';
+import {useRoute,useRouter} from 'vue-router';
 import {browseError} from '../api/model-browse';
 import {useReadScope} from '../composables/useReadScope';
 import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
@@ -30,6 +31,12 @@ interface PublishConfigBody {
   mapping_diagnostics?:{vendors?:Record<string,{status?:string;reason?:string}>;legacy_proposals?:{legacy_target?:string;local_vendor_id?:string;status?:string;reason?:string}[]};
 }
 const props=defineProps<{projectId:string}>();
+const route=useRoute(),router=useRouter();
+const sections={connection:'连接配置',sync:'同步与日志',publish:'发布与对账',migration:'迁移'};
+const currentSection=computed(()=>Object.hasOwn(sections,String(route.query.section))?String(route.query.section):'connection');
+function setSection(section:string){
+ void router.replace({query:{...route.query,section:section==='connection'?undefined:section}});
+}
 const controller=new AbortController();
 onBeforeUnmount(()=>controller.abort());
 const reads=useReadScope(controller);
@@ -394,7 +401,6 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
 <template>
  <section aria-label="外部平台配置（原生只读与既有保存契约）">
   <div class="page-toolbar">
-   <p>外部平台配置 / 平台对接</p>
    <div>
     <el-button class="workspace-action-ghost" :loading="reads.busy.platform||reads.busy.publish" @click="load">刷新对接配置</el-button>
     <router-link :to="{name:'external-migration',params:{projectId}}">新畅联迁移</router-link>
@@ -402,58 +408,48 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
    </div>
   </div>
 
-  <el-alert title="Secret 仅由后端安全存储持有。本页只显示后端返回的已配置布尔值与脱敏标识，不读取、不回显、不写入 localStorage 或 URL。" type="warning" :closable="false"/>
+  <nav class="workspace-section-nav" aria-label="平台对接分区">
+   <el-button v-for="(title,key) in sections" :key="key" text :aria-current="currentSection===key?'page':undefined" @click="setSection(key)">{{title}}</el-button>
+  </nav>
   <el-alert v-if="writeError" :title="writeError" type="error" :closable="false"/>
   <el-alert v-if="notice" :title="notice" type="success" :closable="false"/>
   <dl v-if="config" class="platform-status" aria-label="平台对接状态">
    <div v-for="[label,value] in statusFacts" :key="label"><dt>{{ label }}</dt><dd>{{ value }}</dd></div>
   </dl>
-  <h2 class="platform-group">对接概览与连接</h2>
-  <section class="version-panel" v-loading="reads.busy.platform" aria-label="平台配置概览">
-   <header><div><h2>平台配置</h2><h3>平台身份、对接模式与最近同步</h3></div><el-tag :type="external?'success':'info'">{{ modeLabel }}</el-tag></header>
-   <el-alert v-if="reads.errors.platform" :title="reads.errors.platform" type="error" :closable="false"/>
-   <template v-if="config">
-    <ReadOnlyFacts :fields="configurationFacts"/>
-    <h3>最近同步</h3>
-    <el-alert v-if="!config.last_sync" title="尚无同步记录。" type="info" :closable="false"/>
-    <template v-else>
-     <ReadOnlyFacts :fields="syncFacts"/>
-     <el-alert v-if="config.last_sync.error" :title="safe(config.last_sync.error)" type="error" :closable="false"/>
-    </template>
-    <h3>已同步主数据缓存</h3>
-    <ReadOnlyFacts :fields="cacheFacts"/>
-   </template>
-  </section>
-  <section class="version-panel" v-loading="reads.busy.platform" aria-label="连接配置">
-   <header><div><h2>连接配置</h2><h3>{{ locked?'当前配置已锁定；点击“编辑配置”后才能修改':'保存成功后立即重新锁定' }}</h3></div>
+
+  <section class="version-panel" v-loading="reads.busy.platform" :data-section-active="currentSection==='connection'" aria-label="连接配置">
+   <header><h2>连接配置</h2>
     <div><el-button v-if="locked" type="primary" @click="startEdit">编辑配置</el-button><template v-else><el-button type="primary" :loading="saving" :disabled="!config" @click="save">保存配置</el-button><el-button v-if="savedConnectionReady" :disabled="saving" @click="cancelEdit">取消编辑</el-button></template></div>
    </header>
-   <form v-if="config" class="algorithm-form" @submit.prevent="save">
+   <form v-if="config" class="algorithm-form connection-form" @submit.prevent="save">
     <label>外部平台<el-input :model-value="config.provider_name||config.provider||'未提供'" aria-label="外部平台" disabled/></label>
     <label>API 服务地址<el-input v-model="form.base_url" aria-label="API 服务地址" placeholder="https://api.example.com" maxlength="500" :disabled="locked||saving"/></label>
     <label>AccessKey<el-input v-model="form.access_key" aria-label="AccessKey" autocomplete="off" spellcheck="false" :disabled="locked||saving||credentialManaged||credentialUnavailable" :placeholder="credentialManaged?'由环境变量管理':credential.configured?'已配置，留空表示继续使用原 AccessKey':'请输入 AccessKey'"/></label>
     <label>AccessSecret<el-input v-model="form.access_secret" aria-label="AccessSecret" type="password" autocomplete="new-password" spellcheck="false" :disabled="locked||saving||credentialManaged||credentialUnavailable" :placeholder="credentialManaged?'由环境变量管理':credential.configured?'已配置，编辑时留空表示继续使用原 Secret':'请输入 AccessSecret'"/></label>
     <p>凭据状态：{{ credentialText }} · 存储后端：{{ credential.backend||'未提供' }}。{{ credentialUnavailable?'安全存储不可用，保存凭据会失败关闭，不会降级为明文。':credentialManaged?'凭据由环境变量管理，本页不覆盖。':'AccessSecret 仅提交给后端安全存储，保存后立即清空输入。' }}</p>
     <el-alert v-if="credentialUnavailable" title="安全存储不可用：只能查看公开配置，不能保存新的 AccessKey / AccessSecret。" type="warning" :closable="false"/>
-    <p><small>连接配置、自动同步/自动发布开关与交付映射均在本页维护；存储源与密钥在 <router-link :to="{name:'storage-management',params:{projectId}}">存储管理</router-link> 维护。</small></p>
+    <details><summary>凭据与存储说明</summary>
+     <p>凭据仅保存在后端安全存储，界面只读取脱敏状态。</p>
+     <router-link :to="{name:'storage-management',params:{projectId}}">管理存储源和密钥</router-link>
+    </details>
    </form>
    <el-alert v-else-if="!reads.busy.platform" title="平台配置尚未读取成功，暂不提供编辑。" type="info" :closable="false"/>
   </section>
-  <h2 class="platform-group">同步设置</h2>
-  <section class="version-panel" aria-label="平台自动化开关">
+
+  <section class="version-panel" :data-section-active="currentSection==='connection'" aria-label="平台自动化开关">
    <header><div><h2>自动化</h2><h3>开关随「保存配置」生效；失败时开关回滚到已保存状态</h3></div></header>
    <div class="auto-switches">
     <label class="auto-switch"><span>自动同步</span>
      <el-switch v-model="autoSync" :disabled="locked||saving" aria-label="自动同步"/>
-     <small>开启后平台按配置的计划自动同步新畅联算法与版本；关闭后只能手动同步。当前生效：{{autoSnapshot.sync?'已开启':'已关闭'}}。</small>
+     <small>按计划同步算法及版本。当前生效：{{autoSnapshot.sync?'已开启':'已关闭'}}。</small>
     </label>
     <label class="auto-switch"><span>自动发布</span>
      <el-switch v-model="autoPublish" :disabled="locked||saving" aria-label="自动发布"/>
-     <small>开启后满足正式发布规则的新版本会自动交付到目标平台；关闭后只能手动发布。当前生效：{{autoSnapshot.publish?'已开启':'已关闭'}}。</small>
+     <small>符合发布规则的版本自动交付。当前生效：{{autoSnapshot.publish?'已开启':'已关闭'}}。</small>
     </label>
    </div>
   </section>
-  <section class="version-panel" aria-label="平台测试与同步">
+  <section class="version-panel" :data-section-active="currentSection==='sync'" aria-label="平台测试与同步">
    <header><h2>平台测试与同步</h2><div>
     <el-button :disabled="!locked||!!runningAction||syncPending!==null||syncActive" :loading="runningAction==='sync'" @click="runPlatformAction('sync')">同步当前项目</el-button>
     <el-button :loading="reads.busy.sync" @click="readSync">核对同步状态</el-button>
@@ -493,12 +489,12 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
     <p v-else class="platform-note">当前项目没有远程权重记录。</p>
    </template>
   </section>
-  <h2 class="platform-group">发布配置</h2>
-  <section class="version-panel" v-loading="reads.busy.publish" aria-label="交付映射配置（只读）">
+
+  <section class="version-panel" v-loading="reads.busy.publish" :data-section-active="currentSection==='publish'" aria-label="交付映射配置（只读）">
    <header><div><h2>交付映射配置</h2><h3>交付目标、芯片绑定与发布存储源 · 启用状态可编辑</h3></div><el-tag type="info">revision 校验</el-tag></header>
    <el-alert v-if="reads.errors.publish" :title="reads.errors.publish" type="error" :closable="false"/>
    <template v-if="publish?.config">
-    <ReadOnlyFacts :fields="mappingFacts"/>
+    <details><summary>查看映射版本和接口</summary><ReadOnlyFacts :fields="mappingFacts"/></details>
     <el-table :data="mappingRows" row-key="key" size="small" empty-text="尚无映射配置">
      <el-table-column label="交付目标" min-width="190"><template #default="{row}"><strong>{{ row.label }}</strong><small>{{ row.key }}</small><small>发布启用：{{ row.enabled?'是':'否' }}</small></template></el-table-column>
      <el-table-column label="畅联云算力环境" min-width="260"><template #default="{row}">{{ row.platform }}<small v-if="row.chip">固定芯片编码 {{ row.chip }}</small></template></el-table-column>
@@ -519,8 +515,8 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
     <p><small>映射在此页按本地厂商/芯片与算力环境选择保存（携带 revision）；发布存储源与密钥的维护使用 <router-link :to="{name:'storage-management',params:{projectId}}">存储管理</router-link>。</small></p>
    </template>
   </section>
-  <h2 class="platform-group">高级诊断</h2>
-  <section class="version-panel" aria-label="平台交互日志">
+
+  <section class="version-panel" :data-section-active="currentSection==='sync'" aria-label="平台交互日志">
    <header><div><h2>交互日志</h2><h3>最近 24 小时外部调用；仅展示元数据，不展示请求/响应体</h3></div><div>
     <el-select v-model="interactionStatus" class="log-status" size="small" aria-label="日志状态" @change="readInteractionLogs">
      <el-option value="" label="全部状态"/><el-option value="SUCCESS" label="成功"/><el-option value="FAILED" label="失败"/><el-option value="UNKNOWN" label="未知"/>
@@ -540,7 +536,7 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
    </el-table>
    <p v-else-if="!reads.busy.logs&&!reads.errors.logs" class="platform-note">当前筛选下没有交互日志。</p>
   </section>
-  <section class="version-panel" aria-label="平台发布对账">
+  <section class="version-panel" :data-section-active="currentSection==='publish'" aria-label="平台发布对账">
    <header><div><h2>发布对账</h2><h3>本地模型产物与算法版本的归属核对；只读，不触发发布</h3></div>
     <el-button class="workspace-action-ghost" size="small" :loading="reads.busy.publishPending" @click="readPublishReconciliation">刷新对账</el-button></header>
    <el-alert v-if="reads.errors.publishPending" :title="reads.errors.publishPending" type="warning" :closable="false"/>
@@ -555,14 +551,32 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
     <p v-else class="platform-note">本项目的模型产物均已归属算法版本，没有待归属模型。</p>
    </template>
   </section>
-  <section class="version-panel" aria-label="平台联调诊断">
+  <section class="version-panel" v-loading="reads.busy.platform" :data-section-active="currentSection==='connection'" aria-label="平台配置概览">
+   <header><div><h2>平台配置</h2><h3>平台身份、对接模式与最近同步</h3></div><el-tag :type="external?'success':'info'">{{ modeLabel }}</el-tag></header>
+   <el-alert v-if="reads.errors.platform" :title="reads.errors.platform" type="error" :closable="false"/>
+   <template v-if="config">
+    <details>
+     <summary>查看平台身份及缓存明细</summary>
+     <ReadOnlyFacts :fields="configurationFacts"/>
+    <h3>最近同步</h3>
+    <el-alert v-if="!config.last_sync" title="尚无同步记录。" type="info" :closable="false"/>
+    <template v-else>
+     <ReadOnlyFacts :fields="syncFacts"/>
+     <el-alert v-if="config.last_sync.error" :title="safe(config.last_sync.error)" type="error" :closable="false"/>
+    </template>
+    <h3>已同步主数据缓存</h3>
+    <ReadOnlyFacts :fields="cacheFacts"/>
+    </details>
+   </template>
+  </section>
+  <section class="version-panel" :data-section-active="currentSection==='connection'" aria-label="平台联调诊断">
    <header><div><h2>联调诊断</h2><h3>连接测试与联调诊断只读取已保存配置，不会隐式触发同步或发布</h3></div><div>
     <el-button :disabled="!locked||!!runningAction" :loading="runningAction==='test'" @click="runPlatformAction('test')">测试已保存连接</el-button>
     <el-button :disabled="!locked||!!runningAction" :loading="runningAction==='diagnostics'" @click="runPlatformAction('diagnostics')">读取联调诊断</el-button>
    </div></header>
    <p class="platform-note">诊断结果按真实返回展示；未知或失败不会被写成成功。接口路径为后端权威只读快照。</p>
   </section>
-  <section class="version-panel" v-loading="reads.busy.platform" aria-label="平台接口路径配置">
+  <section class="version-panel" v-loading="reads.busy.platform" :data-section-active="currentSection==='connection'" aria-label="平台接口路径配置">
    <header><div><h2>平台接口路径</h2><h3>高级：后端权威路径只读展示，保存时原样回传</h3></div></header>
    <details>
     <summary>展开 {{ endpointRows.length }} 项固定路径</summary>
@@ -572,11 +586,21 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
     </el-table>
    </details>
   </section>
+  <section class="version-panel workspace-desktop-zone" :data-section-active="currentSection==='migration'" aria-label="迁移">
+   <header><h2>新畅联迁移</h2><router-link :to="{name:'external-migration',params:{projectId}}">打开迁移工作台</router-link></header>
+  </section>
  </section>
 <el-dialog :model-value="!!mappingEdit" title="编辑交付映射" width="min(560px,95vw)" :close-on-click-modal="!mappingSaving" @close="mappingEdit=null"><template v-if="mappingEdit"><p>映射 <strong>{{mappingEdit.key}}</strong> · 保存时携带当前 revision。</p><label>畅联云算力环境<el-select v-model="mappingEdit.platform" filterable allow-create default-first-option aria-label="算力环境" placeholder="选择或输入算力环境 ID"><el-option v-for="row in platformOptions" :key="row.value" :label="row.label" :value="row.value"/></el-select></label><label>固定芯片编码<el-select v-model="mappingEdit.chip" filterable allow-create default-first-option aria-label="固定芯片编码" placeholder="选择或输入芯片编码"><el-option v-for="code in chipOptions" :key="code" :label="code" :value="code"/></el-select></label><div class="chip-binding"><div class="chip-binding-head"><strong>芯片绑定</strong><small>本地芯片 → 畅联云算力环境</small><el-button link @click="toggleAdvanced">{{mappingEdit.advanced?'返回选择器':'高级 JSON'}}</el-button></div><el-input v-if="mappingEdit.advanced" v-model="mappingEdit.advancedJson" type="textarea" :rows="5" aria-label="芯片绑定 JSON" placeholder='{"local-chip":"remote-id"}'/><template v-else><p v-if="!editableChips.length" class="platform-note">本地字典没有可绑定的芯片，请先在“算力环境”维护厂商与芯片。</p><div v-for="chip in editableChips" :key="chip.id" class="chip-binding-row"><span>{{chip.label}}</span><el-select :model-value="mappingEdit.chips[chip.id]||''" filterable clearable aria-label="远端算力环境" placeholder="未绑定" @update:model-value="onChipBindingChange(chip.id,$event)"><el-option v-for="option in platformChoiceOptions" :key="option.value" :label="option.label" :value="option.value"/></el-select></div></template></div><p v-if="writeError" role="alert">{{writeError}}</p><div class="preview-actions"><el-button :disabled="mappingSaving" @click="mappingEdit=null">取消</el-button><el-button type="primary" :loading="mappingSaving" @click="saveMappingEdit">保存映射</el-button></div></template></el-dialog>
 </template>
 
 <style scoped>
+@media(min-width:1000px){
+ .connection-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 20px}
+ .connection-form>:is(p,details,.el-alert){grid-column:1/-1;margin:0}
+ .platform-status{margin-block:8px 16px}
+}
+@media(min-width:740px){.page-toolbar{justify-content:flex-end}.auto-switch{grid-template-columns:minmax(0,1fr) auto}}
+
 .platform-status {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
@@ -604,12 +628,6 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
   font-size: 13px;
   font-weight: 600;
   overflow-wrap: anywhere;
-}
-.platform-group {
-  margin: 20px 0 8px;
-  font-size: 16px;
-  font-weight: 650;
-  color: var(--workspace-ink, #171717);
 }
 .platform-note {
   margin: 0 0 10px;

@@ -219,11 +219,15 @@ test('native conversion history reuses the pilot read-only view against the v42 
  const drawer=page.getByRole('dialog',{name:'转换任务诊断与证据'});
  await expect(drawer).toBeVisible();
  await expect(drawer).toContainText('数值一致性状态');
- await expect(drawer).toContainText('matched');
+ await expect(drawer.getByText('一致',{exact:true})).toBeVisible();
+ await drawer.getByText('原始状态证据',{exact:true}).click();
+ await expect(drawer.getByText('matched',{exact:true})).toBeVisible();
+ await drawer.getByText('原始状态证据',{exact:true}).click();
  await expect(drawer).toContainText('model.rknn');
  await expect(drawer).toContainText('2.3.0');
  await drawer.getByText('源模型身份与摘要',{exact:true}).click();
  await expect(drawer.getByText('a'.repeat(64),{exact:true})).toBeVisible();
+ await expect(drawer.getByRole('button',{name:'复制 SHA256',exact:true})).toBeVisible();
  if(process.env.MC_UI3E_EVIDENCE)for(const [width,height] of [[1280,720],[1440,900],[1920,1080]]){
   await page.setViewportSize({width,height});
   await page.screenshot({path:resolve(process.env.MC_UI3E_EVIDENCE,`history-drawer-${width}x${height}.png`),animations:'disabled'});

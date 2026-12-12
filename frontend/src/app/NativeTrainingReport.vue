@@ -214,19 +214,26 @@ watch(routeKey,()=>{void nextTick(()=>root.value?.scrollIntoView({block:'start'}
         <a v-if="embedded" :href="sourceHref" @click.prevent="emit('close')">返回来源</a>
         <router-link v-else :to="back">返回来源</router-link>
         <h2>{{pane==='evaluation'?'独立评测':'训练报告'}}</h2>
-        <p>项目 {{projectId}} · 任务 {{selection?.jobId||'未关联'}} · 算法 {{canonical?.algorithmId||'未关联'}} · 版本 {{canonical?.versionId||'未关联'}}</p>
       </div>
-      <form class="report-actions" @submit.prevent="openTask">
-        <el-input v-model="job" aria-label="切换训练任务 ID" placeholder="训练任务 ID"/>
-        <el-button native-type="submit" :disabled="!job.trim()">打开报告</el-button>
+      <div class="report-actions">
         <el-button @click="load">重新读取</el-button>
-      </form>
+        <el-popover trigger="click" placement="bottom-end" :width="360">
+          <template #reference><el-button>更多报告操作</el-button></template>
+          <div class="report-menu">
+            <form class="report-actions" @submit.prevent="openTask">
+              <el-input v-model="job" aria-label="切换训练任务 ID" placeholder="训练任务 ID"/>
+              <el-button native-type="submit" :disabled="!job.trim()">打开报告</el-button>
+            </form>
+            <a v-if="selection" :href="originalReport">完整训练报告</a>
+            <a v-if="canonical" :href="legacyUrl(projectId,'算法列表',canonical.algorithmId,canonical.versionId,'lineage')">完整训练溯源</a>
+            <ReadOnlyFacts :fields="[['项目',projectId],['任务',selection?.jobId],['算法',canonical?.algorithmId],['版本',canonical?.versionId]]"/>
+          </div>
+        </el-popover>
+      </div>
     </header>
     <nav class="report-actions report-tabs" aria-label="报告内容">
-      <el-button v-for="[key,label] in [['overview','训练概况'],['history','训练过程'],['evaluation','独立评测'],['samples','样本诊断'],['trace','训练溯源']]" :key="key" :type="pane===key?'primary':'default'" :aria-pressed="pane===key" :disabled="key!=='overview'&&!canonical" @click="selectPane(key)">{{label}}</el-button>
-      <a v-if="selection" :href="originalReport">完整训练报告</a>
+      <el-button v-for="[key,label] in [['overview','训练概况'],['history','训练过程'],['evaluation','独立评测'],['samples','样本诊断'],['trace','训练溯源']]" :key="key" text :aria-current="pane===key?'page':undefined" :aria-pressed="pane===key" :disabled="key!=='overview'&&!canonical" @click="selectPane(key)">{{label}}</el-button>
       <a v-if="report&&selection?.jobId" :href="router.resolve(receiptTarget).href" @click="visitReceipt">查看模型初始化回执</a>
-      <a v-if="canonical" :href="legacyUrl(projectId,'算法列表',canonical.algorithmId,canonical.versionId,'lineage')">完整训练溯源</a>
     </nav>
     <el-alert v-if="reads.errors.version||reads.errors.report" :title="reads.errors.version||reads.errors.report" type="error" :closable="false"/>
     <el-skeleton v-if="reads.busy.version||(reads.busy.report&&!report&&pane!=='evaluation')" :rows="6" animated/>
@@ -373,5 +380,9 @@ watch(routeKey,()=>{void nextTick(()=>root.value?.scrollIntoView({block:'start'}
 .report-metric-grid .report-panel{border:1px solid var(--workspace-line);padding:var(--ui-space-3) var(--ui-space-4)}
 .report-metric-grid h3{margin:0 0 var(--ui-space-2)}
 .report-metric-grid :deep(dd){font-variant-numeric:tabular-nums}
-.report-tabs{padding-block:var(--ui-space-2);border-block:1px solid var(--workspace-line)}
+.report-tabs{border-bottom:1px solid var(--workspace-line);gap:6px 14px}
+.report-tabs :deep(.el-button){border-radius:0;border-bottom:2px solid transparent;white-space:nowrap}
+.report-tabs :deep(.el-button[aria-current=page]){color:var(--ui-primary-strong);border-bottom-color:var(--ui-primary);font-weight:650}
+.report-tabs>a{margin-inline-start:auto;white-space:nowrap}
+.report-menu{display:grid;gap:10px;min-width:0}
 </style>

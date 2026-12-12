@@ -48,32 +48,38 @@ test('platform integration is grouped into overview, sync, publish and diagnosti
   return route.fulfill({status:404,json:{detail:'unexpected '+path}});
  });
  await page.goto('/app/#/projects/p/platform-integration');
- const headings=page.locator('h2.platform-group');
- await expect(headings).toHaveText(['对接概览与连接','同步设置','发布配置','高级诊断']);
- // Advanced technical material stays available but is grouped under diagnostics.
- const diagnosticsZone=page.locator('h2.platform-group').nth(3);
- const logs=diagnosticsZone.locator('xpath=following-sibling::*[1]');
- await expect(logs).toHaveAttribute('aria-label','平台交互日志');
- const reconciliation=diagnosticsZone.locator('xpath=following-sibling::*[2]');
- await expect(reconciliation).toHaveAttribute('aria-label','平台发布对账');
- await expect(reconciliation).toContainText('未归属算法版本的本地模型：');
- await expect(reconciliation).toContainText('deliverable.pt');
- const diagnostics=diagnosticsZone.locator('xpath=following-sibling::*[3]');
- await expect(diagnostics).toHaveAttribute('aria-label','平台联调诊断');
+ const navigation=page.getByRole('navigation',{name:'平台对接分区'});
+ const open=async(name:string)=>await navigation.getByRole('button',{name,exact:true}).click();
+ await page.setViewportSize({width:1440,height:900});
+ await expect(page.getByRole('heading',{name:'连接配置',exact:true})).toBeVisible();
+ const diagnostics=page.locator('[aria-label="平台联调诊断"]');
  await expect(diagnostics.getByRole('button',{name:'测试已保存连接',exact:true})).toBeVisible();
  await expect(diagnostics.getByRole('button',{name:'读取联调诊断',exact:true})).toBeVisible();
- // The legacy page stays available only as an explicit compatibility link.
+ await expect(page.getByRole('heading',{name:'平台接口路径',exact:true})).toBeVisible();
  await expect(page.getByRole('link',{name:'旧版平台对接（兼容）',exact:true})).toBeVisible();
- // Real interaction-log metadata is shown; request/response bodies never are.
+ await page.screenshot({path:'../test-results/vue-catalog/platform-connection-1440x900.png',animations:'disabled'});
+
+ await open('发布与对账');
+ const reconciliation=page.locator('[aria-label="平台发布对账"]');
+ await expect(reconciliation).toBeVisible();
+ await expect(reconciliation).toContainText('未归属算法版本的本地模型：');
+ await expect(reconciliation).toContainText('deliverable.pt');
+ await page.screenshot({path:'../test-results/vue-catalog/platform-publish-1440x900.png',animations:'disabled'});
+ await open('迁移');
+ await expect(page.getByRole('link',{name:'打开迁移工作台'})).toHaveAttribute('href',/migration/);
+ await page.screenshot({path:'../test-results/vue-catalog/platform-migration-1440x900.png',animations:'disabled'});
+
+ await open('同步与日志');
+ await expect(page).toHaveURL(/section=sync/);
+ await page.reload();
+ await expect(navigation.getByRole('button',{name:'同步与日志'})).toHaveAttribute('aria-current','page');
+ const logs=page.locator('[aria-label="平台交互日志"]');
+ await expect(logs).toBeVisible();
  await expect(logs).toContainText('最近 24 小时：共 3 次');
  await expect(logs).toContainText('weight_create');
  await expect(logs).toContainText('EXTERNAL_UPSTREAM_FAILED');
  await expect(page.getByText('super-secret-value')).toHaveCount(0);
- // Connection tests/diagnostics live in 高级诊断, not in the sync business flow.
  await expect(page.locator('[aria-label="平台测试与同步"]').getByRole('button',{name:'测试已保存连接'})).toHaveCount(0);
- const endpoints=page.locator('[aria-label="平台接口路径配置"]');
- await expect(endpoints).toBeAttached();
- await expect(page.getByRole('heading',{name:'平台接口路径',exact:true})).toBeVisible();
  // Sync history is a real read-only server view inside 同步设置.
  const sync=page.locator('[aria-label="平台测试与同步"]');
  await expect(sync.getByText('最近同步历史',{exact:true})).toBeVisible();
@@ -88,7 +94,7 @@ test('platform integration is grouped into overview, sync, publish and diagnosti
  await expect(sync).toContainText('/srv/pt-b.pt');
  // Visual evidence for the final acceptance (uploaded with the CI artifacts).
  await page.setViewportSize({width:1440,height:900});
- await page.screenshot({path:'../test-results/vue-catalog/platform-integration-zones-1440x900.png',fullPage:true,animations:'disabled'});
+ await page.screenshot({path:'../test-results/vue-catalog/platform-sync-1440x900.png',animations:'disabled'});
 });
 
 test('auto sync and publish switches save with rollback on failure',async({page})=>{

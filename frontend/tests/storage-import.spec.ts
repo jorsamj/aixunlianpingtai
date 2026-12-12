@@ -39,8 +39,21 @@ test('storage import wizard scans, maps and confirms through the real API contra
  // The legacy entry stays as an explicit compatibility link.
  await expect(page.getByRole('link',{name:'旧版导入入口',exact:true})).toBeVisible();
  await page.setViewportSize({width:1440,height:900});
- await page.screenshot({path:'../test-results/vue-catalog/storage-management-1440x900.png',fullPage:true,animations:'disabled'});
- await page.getByRole('button',{name:'从存储导入素材',exact:true}).click();
+ await page.screenshot({path:'../test-results/vue-catalog/storage-management-1440x900.png',animations:'disabled'});
+ const navigation=page.getByRole('navigation',{name:'存储管理分区'});
+ await expect(page.locator('.el-tag[title="HEALTHY"]')).toHaveText('连接正常');
+ await page.getByRole('button',{name:'更多',exact:true}).click();
+ await expect(page.getByText('查看引用',{exact:true})).toBeVisible();
+ await page.keyboard.press('Escape');
+ await navigation.getByRole('button',{name:'产物归档',exact:true}).click();
+ await expect(page.getByRole('heading',{name:'算法产物归档',exact:true})).toBeVisible();
+ await page.screenshot({path:'../test-results/vue-catalog/storage-archive-1440x900.png',animations:'disabled'});
+ await navigation.getByRole('button',{name:'容量与生命周期',exact:true}).click();
+ await expect(page.getByText(/逻辑量来自服务端采样/)).toBeVisible();
+ await page.screenshot({path:'../test-results/vue-catalog/storage-lifecycle-1440x900.png',animations:'disabled'});
+ await navigation.getByRole('button',{name:'导入任务',exact:true}).click();
+ await expect(page).toHaveURL(/section=imports/);
+ await page.getByRole('button',{name:'开始导入',exact:true}).click();
  const dialog=page.getByRole('dialog',{name:'从存储导入素材'});
  await expect(dialog).toBeVisible();
  await dialog.locator('.el-select').first().click();
