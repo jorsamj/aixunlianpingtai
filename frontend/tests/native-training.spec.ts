@@ -723,6 +723,10 @@ test('native multi-source freeze combines ordinary and both pools compactly',asy
  await page.route('**/app/**',route=>{const name=new URL(route.request().url()).pathname.slice(5)||'index.html';return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'})});
  await page.route('**/api/**',async route=>{
   const r=route.request(),path=new URL(r.url()).pathname,data=r.postDataJSON?.();
+  if(path.endsWith('/content/thumbnail')){
+   const x=30+Number(path.match(/bg(\d+)/)?.[1]||1)*35;
+   return route.fulfill({contentType:'image/svg+xml',body:`<svg xmlns="http://www.w3.org/2000/svg" width="300" height="180"><path fill="#51636b" d="M0 0h300v180H0z"/><path fill="#9b9480" d="M0 116h300v64H0z"/><path fill="#a78a66" d="M12 28h74v77H12zM111 28h74v77h-74zM210 28h74v77h-74z"/><rect x="${x}" y="91" width="60" height="33" rx="4" fill="#dba944"/><rect x="${x+8}" y="77" width="22" height="27" fill="#bbcbce"/><circle cx="${x+12}" cy="124" r="9" fill="#222b32"/><circle cx="${x+47}" cy="124" r="9" fill="#222b32"/></svg>`});
+  }
   if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
   if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'}]});
   if(path.endsWith('/algorithms'))return route.fulfill({json:{ok:true,project_id:'p',items:[{id:'a',name:'多来源算法',algorithm_type:'yolo_ultralytics',source_type:'local',versions:[]}],total:1,page:1,page_size:20}});
@@ -760,7 +764,7 @@ test('native multi-source freeze combines ordinary and both pools compactly',asy
   if(path.endsWith('/train/start'))return route.fulfill({json:{ok:true,task:{task_id:data.task_id,kind:'TRAINING',status:'QUEUED',project_id:'p'}}});
   if(path.endsWith('/page')||path.endsWith('/role-page')){
    const ids=data?.negative_pool_only?['bg1','bg2','bg3']:['m1','m2','m3','m4'];
-   return route.fulfill({json:{...revision,items:ids.map(id=>({id,filename:id+'.jpg',annotation_state:data?.negative_pool_only?'confirmed_empty':'annotated',sample_role:data?.negative_pool_only?'confirmed_negative':undefined,box_count:1,selectable:true})),page:1,page_size:40,has_next:false,total:ids.length}});
+   return route.fulfill({json:{...revision,items:ids.map(id=>({id,filename:id+'.jpg',width:300,height:180,thumbnail_url:`/api/v61/projects/p/materials/${id}/content/thumbnail`,annotation_state:data?.negative_pool_only?'confirmed_empty':'annotated',sample_role:data?.negative_pool_only?'confirmed_negative':undefined,box_count:1,selectable:true})),page:1,page_size:40,has_next:false,total:ids.length}});
   }
   if(path.endsWith('/transfer-plan'))return route.fulfill({json:{ok:true,preview:{resolved_strategy:'mapped_transfer',requested_strategy:'auto',explanation:'',mapped_class_count:0,new_class_count:1,plan_digest:'vue-fixture-plan',source:{label:'母模型',asset_id:'pt-fixture',nc:2},target:{nc:1},classes:[{target_class_id:0,target_code:'smoke',target_output_name:'smoke',source_class_id:null,source_name:null,status:'newly_initialized',decision:'unmatched'}],source_classes:[{class_id:0,name:'smoke'}]}}});
   if(path==='/api/system/version')return route.fulfill({json:{version:'42.24.592'}});
@@ -786,6 +790,10 @@ test('native multi-source freeze combines ordinary and both pools compactly',asy
  await picker.getByRole('button',{name:'冻结筛选中的正式负样本',exact:true}).click();
  await expect(picker.locator('.frozen-sources')).toContainText('合计 9 张');
  await expect(picker.locator('.frozen-sources')).toContainText('当前算法负样本池 2 张');
+ await page.setViewportSize({width:1280,height:720});
+ await expect(picker.getByRole('img',{name:'bg1.jpg',exact:true})).toHaveJSProperty('naturalWidth',300);
+ const apply=picker.getByRole('button',{name:'读取正式标签并核验选择',exact:true});
+ await expect(apply).toBeInViewport({ratio:1});
  await uxSample(page,'native-multi-source-sources');
  await page.reload();
  await page.getByRole('button',{name:'选择训练素材'}).click();

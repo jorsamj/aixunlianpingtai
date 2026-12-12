@@ -85,6 +85,10 @@ onMounted(()=>{
 @media(min-width:1200px){.pool-grid.material-pool-gallery{grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}}
 .pool-grid .selectedMember{border-color:var(--ui-primary,#2563eb);background:var(--ui-primary-soft,#eff6ff)}
 .pool-filters details:not([open]){width:auto;padding:6px 10px}
+.algorithm-picker{gap:8px;margin-block:12px}
+.algorithm-picker>.el-input{flex:1 1 220px;min-width:160px;width:auto}
+.algorithm-picker>.el-select{flex:0 1 230px;min-width:170px;width:230px}
+.algorithm-picker>.el-button{flex:none;margin:0}
 .pool-summary{gap:var(--ui-space-2);padding:var(--ui-space-3)}
 .pool-card-status{display:flex;align-items:center;gap:6px;flex-wrap:wrap;color:var(--workspace-muted);font-size:12px}
 .pool-card-evidence{font-size:12px;color:var(--workspace-muted)}

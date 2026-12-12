@@ -478,13 +478,17 @@ color:var(--el-text-color-secondary)}form,.actions,footer{display:flex;flex-wrap
 .training-materials header h2 { margin:0; font-size:18px; }
 .scope-summary { margin:0; font-size:13px; line-height:1.6; }
 .training-materials form { gap:8px; padding:12px; margin:12px 0; border:1px solid var(--el-border-color-light); border-radius:var(--el-border-radius-base); background:var(--el-fill-color-lighter); }
+@media(min-width:1000px) {
+ .training-materials form>.el-input { flex:1 1 140px; min-width:120px; width:auto; }
+ .training-materials form>.el-select { flex:0 1 150px; min-width:125px; width:150px; }
+}
 .training-materials .actions { gap:8px; margin:12px 0; }
 .training-materials :deep(.el-button + .el-button) { margin-left:0; }
 .training-materials :deep(.el-table th.el-table__cell) { background:var(--el-fill-color-light); }
 .training-materials :deep(.el-table .cell) { line-height:1.5; overflow-wrap:anywhere; }
 .frozen-range { display:flex; gap:var(--ui-space-2) var(--ui-space-4); align-items:center; flex-wrap:wrap; padding:var(--ui-space-3); border:1px solid var(--workspace-line); border-radius:var(--ui-radius-control); background:var(--workspace-page); }
 .frozen-sources { display:flex; gap:var(--ui-space-2) var(--ui-space-4); align-items:center; flex-wrap:wrap; margin-top:var(--ui-space-2); padding:var(--ui-space-3); border:1px dashed var(--workspace-line); border-radius:var(--ui-radius-control); background:var(--el-fill-color-lighter); font-size:13px; }
-.training-materials footer { margin-bottom:0; padding-top:12px; border-top:1px solid var(--el-border-color-light); }
+.training-materials footer { position:sticky;bottom:-16px;z-index:2;margin-bottom:0;padding:12px 0;border-top:1px solid var(--el-border-color-light);background:var(--ui-surface); }
 .training-pool-gallery { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,205px),1fr)); gap:12px; max-height:52vh; overflow:auto; padding:4px; }
 .training-pool-gallery article { min-width:0; padding:8px; border:1px solid var(--ui-border); background:var(--ui-surface); }
 .training-pool-gallery article.chosen { border-color:var(--ui-primary); background:var(--ui-primary-soft); }
