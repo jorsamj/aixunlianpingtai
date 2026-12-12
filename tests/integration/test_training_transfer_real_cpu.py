@@ -38,11 +38,11 @@ SOURCE_CODES = ["person", "car", "truck"] + [f"c{index}" for index in range(3, 8
 def _write_dataset(root: Path) -> Path:
     from PIL import Image
 
-    for split in ("train", "val"):
+    for split_index, split in enumerate(("train", "val")):
         (root / "images" / split).mkdir(parents=True, exist_ok=True)
         (root / "labels" / split).mkdir(parents=True, exist_ok=True)
         for index in range(4):
-            image = Image.new("RGB", (64, 64), (index * 40 % 255, 90, 160))
+            image = Image.new("RGB", (64, 64), (index * 40 % 255, 90 + split_index * 50, 160))
             image.save(root / "images" / split / f"{index}.jpg")
             label = 0 if index % 2 == 0 else 1
             (root / "labels" / split / f"{index}.txt").write_text(
@@ -78,6 +78,13 @@ def _source_checkpoint(root: Path) -> tuple[Path, DetectionModel]:
 
 def test_real_cpu_training_uses_the_verified_initialization(tmp_path):
     dataset = _write_dataset(tmp_path / "dataset")
+    def split_shas(split):
+        return {hashlib.sha256(path.read_bytes()).hexdigest()
+                for path in (dataset.parent / "images" / split).glob("*.jpg")}
+
+    train_shas, val_shas = split_shas("train"), split_shas("val")
+    assert len(train_shas) == len(val_shas) == 4
+    assert train_shas.isdisjoint(val_shas)
     source_path, source_model = _source_checkpoint(tmp_path)
     source_sha = hashlib.sha256(source_path.read_bytes()).hexdigest()
     plan = resolve_transfer_plan(
@@ -155,6 +162,7 @@ def test_real_cpu_training_uses_the_verified_initialization(tmp_path):
     picture.save(sample)
     (truth / "held-out.txt").write_text("0 0.5 0.5 0.5 0.5\n", encoding="utf-8")
     sample_sha = hashlib.sha256(sample.read_bytes()).hexdigest()
+    assert sample_sha not in train_shas | val_shas
     predict = ModelEvaluationHandler(tmp_path)._predict_for(str(best))
     evaluated = evaluate_blind_detection(images, truth, predict, names=TARGET_CODES)
     assert evaluated["status"] == "succeeded" and evaluated["image_count"] == 1

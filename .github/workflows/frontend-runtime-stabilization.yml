@@ -631,6 +631,16 @@ jobs:
         run: |
           python -m pip install --disable-pip-version-check "torch==2.5.0+cpu" "torchvision==0.20.0+cpu" --index-url https://download.pytorch.org/whl/cpu
           python -m pip install --disable-pip-version-check "ultralytics==8.4.127"
+      - name: Verify real CPU training history and held-out model scoring
+        if: matrix.shard == 2
+        env:
+          OMP_NUM_THREADS: '2'
+          MKL_NUM_THREADS: '2'
+          YOLO_CONFIG_DIR: ${{ runner.temp }}/r22-ultralytics
+        run: |
+          python -m pip install --disable-pip-version-check pytest
+          python -c "import torch; import ultralytics"
+          python -m pytest -v tests/integration/test_training_transfer_real_cpu.py
       - name: Install the production checkpoint probe sandbox
         run: |
           command -v bwrap || (sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap)
