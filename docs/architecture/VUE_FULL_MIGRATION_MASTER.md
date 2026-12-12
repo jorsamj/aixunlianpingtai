@@ -5,6 +5,7 @@
 | 项目 | 当前证据 |
 |---|---|
 | 唯一开发分支 | `feature/external-algorithm-publishing` |
+| VUE-MIGRATION-20 | 开工本地及远端为 `0006229913b6657edd533acd6d11fc20bf140a9d`。基线 PR 22/22，前端 Push 导航分片 2 为 149 通过、1 失败，P1Z 在该 SHA 成功。独立 Vue 与 Embedded 最新本地离线构建 `d01883a625f5174b2a826f2d4fb626062bcc064e`。交付工作流按包含本台账的精确 SHA 核验。RC **IN_PROGRESS**。 |
 | VUE-MIGRATION-19 | 开工本地与远端均为 `975decc280e2d3c60b2acaa80c32cfbc694397bb`。本轮最后一次独立 Vue 离线构建 `5d290cd1fcef2ceb91bae09901973ac87de796ff`。 |
 | 已验证代码点 | `bf8da0af0efaa211723cf79f9b2e2b9d117494e7` 的混合任务托管 Job 成功。`ce16acbfcd3a5433c544a0de234274201c765c5a` 增加正式 AI 审核跨页与原回执隔离 Chrome 证据。 |
 | 稳定基线 | VERSION `42.24.592`，PR #18 Draft。 |
@@ -940,3 +941,85 @@ RC 状态为 IN_PROGRESS。精确交付 SHA 的 Push、PR 与 P1Z 真执行均�
 
 - 本地 `npm run build --prefix frontend` 含类型检查、离线构建及 125 个本地资源校验。证据包 `R19-migration19-PC-evidence.zip` 包含 16 张已逐张查看截图和 SHA256 清单，包 SHA256 `33aaa1dac58a640710e312a18fcf50e19f102ebf39afdf9eae4799dacdcadd7c`。`a5226846` 是历史构建，包含四尺寸母模型扫描与 1280×720 AI、清洗、标签、标注。`77148068` 是母模型高缩放修复构建，1280×720 Chrome 真 125%/150%、侧栏展开和收起全部保留，检测无横向裁切，安全校验按钮可经滚动全部进入视口。`74667ea2` 为平台映射及只读对账截图构建，1280×720 检查映射表无横向滚动、目标与操作均可见。`bf8da0af` 为 Legacy AI 跨页正式 GT 原回执截图源码。`5d290cd1` 为总览断线后重读真实指标构建。生成素材、丢 ACK 测试及现场沙箱边界见证据清单。
 - R21 的 C01–C36、OF01–OF20、UX01–UX12、V01–V12、E1–E8 全矩阵仍待验。本增量仅覆盖上述动作及 G01–G24 表项所列证据，三宿主同条件和所有工作台真缩放尚无完整证据。状态 **IN_PROGRESS**。精确交付 SHA 的 Push、PR、P1Z 与未关闭的非现场关键业务仍为 RC 门禁。
+
+## VUE-MIGRATION-20 · 正式动作与剩余门禁
+
+正式隔离证据按宿主与 Owner 生效。下列含 G01–G24、R21 和 RC 共 41 个记录单元。4 个动作完成本地正式核验，分别为 G10.1、G12.1、G12.3、G22.1；其余 37 个记录单元为待验或有独立门禁，其中 G05.2 已明确延期、RC.2 维持授权阻断。全量 RC 门槛按交付 SHA 核验。
+
+| 动作 | 宿主及正式 Owner | 本轮结果和余项 |
+|---|---|---|
+| G01.1 同名不同 provider、撤权后的读与直接 API 拒绝 | 三宿主，认证及项目 ACL | 已实现待验。历史登录退出沿用原证据。 |
+| G02.1 质量任务指标分母、明细钻取 | 独立 Vue，质量中心 | 已实现待验。 |
+| G02.2 失败任务恢复、权限 | 三宿主，原任务 Owner | 已实现待验，执行安全核心改动独立授权。 |
+| G03.1 版本备注、回退原回执、引用保护 | 三宿主，算法版本库 | 已实现待验，待同浏览器完成正式回执读回。 |
+| G04.1 公共合法 PT 扫描至真实 PREPARE | 独立 Vue，母模型安全扫描及 TrainingPrepare | CI 待验证。已确认原失败源自入口错选算法池，修复见 20A。 |
+| G04.2 合法专属 PT、跨项目及跨算法拒绝 | 独立 Vue，母模型资格与项目 ACL | 已实现待验，需正式 Linux 沙箱。同权重 Agent 安装仍现场待验。 |
+| G05.1 同图历史跨页、原取消及 CSV | 三宿主，母模型评测 | 已实现待验。 |
+| G05.2 正式 GT、人工复核、生成指标、重试 | 母模型评测 | 明确延期，保留历史只读。 |
+| G06.1 跨页排除、冻结及读回 | 独立 Vue、Embedded，选择引用 | 已实现待验。大集合引用消费和 PREPARE 需各自证据。 |
+| G06.2 部分删除、冻结计划与成员读回 | 独立 Vue、Embedded，正式素材删除 Owner | 已实现待验。 |
+| G07.1 公共池默认、显式算法池、跨来源去重 | 独立 Vue，正式负样本池及选材 | 定向本地验证通过。正式 Linux 读回及训练消费仍待 CI，暂不关闭此项。 |
+| G07.2 分类并发、停用后多分类保留、跨算法拒绝 | 三宿主，正式负样本治理 | 已实现待验。 |
+| G08.1 同源三宿主比较、跨账号未知确认、无 Web Locks | ZIP 写入 Owner | 已实现待验。沿用历史签名、30k 元数据和代际证据。 |
+| G09.1 停止、跨宿主恢复、全帧高缩放可达 | 三宿主，视频任务及正式入库 | 已实现待验。三用途历史已验证。 |
+| G10.1 保存继续、未保存保护、跨 Tab CAS | 独立 Vue，Annotorious 和 AnnotationRepository | 本地正式通过。两个真实图像，实际 GT 读回，旧 Tab 409 后仍为新版本。 |
+| G10.2 跨页队列、Embedded、迟到读取 | Vue 与 Embedded，正式人工标注 | 已实现待验。G10.1 跨图证据只在同页队列内。 |
+| G11.1 多来源冻结、参考图记录与权限对照 | 三宿主，AI 创建与既有配置权限 | 已实现待验。参考图仅记录，真实模型消费无证据。 |
+| G12.1 跨页选两图、正式 GT、丢 ACK 原请求核验 | Legacy、独立 Vue、Embedded，CandidateStore / AnnotationRepository | 三宿主本地正式通过。核对单次写入、所选两图及未选图原状。 |
+| G12.2 部分成功、CAS、失败项恢复、转池撤销 | 独立 Vue、Embedded，正式审核及转池回执 | 已实现待验。 |
+| G12.3 清洗选定删除、保留其余素材及原字节 | 独立 Vue，受控真实 Worker、原计划及素材删除 Owner | 本地正式通过。缩略图绑定扫描 SHA，原图按 SHA 读取。 |
+| G12.4 清洗部分失败及确认 ACK 丢失 | 独立 Vue、Embedded，原清洗回执 | 已实现待验。 |
+| G13.1 模板删除引用保护、坐标诊断、权限 | 三宿主，模板及诊断 | 已实现待验。真实外部推理现场待验。 |
+| G14.1 跨页影响、批量修复原回执及合并类别 ID | 独立 Vue、Embedded，正式标签治理 | 已实现待验。沿用引用保护历史证据。 |
+| G15.1 首训公共及专属 PT、续用已有版本 | 独立 Vue，SEL 冻结和 TrainingPrepare | 公共链 CI 待验证；专属及继承同浏览器正式读回待验。首训纯负拒绝沿用既有 API 证据。 |
+| G16.1 历史 Train 和 SHA 别名永久拒绝进入 Test，原 class ID 顺序和 TransferPlan | 独立 Vue，训练选材及 TrainingPrepare | 已实现待验，需同浏览器链精确读回。 |
+| G17.1 高比例摘要 Payload 与持续读取 | 请求级投影，既有 GitHub 托管工作流 | 20C 已实现，待托管测量。历史 1506 任务结果仅限历史采样。 |
+| G17.2 实际 attempt、日志和实时偏移 | 独立 Vue，训练读取投影 | 已实现待验。执行安全核心独立授权。 |
+| G18.1 真实训练曲线、best/final、版本血缘与样本诊断 | 独立 Vue，训练报告及产物 Owner | 已实现待验，缺隔离实际训练产物的完整浏览器读回。 |
+| G19.1 固定 Test、实际模型输出、多页诊断、零和缺失 | 独立 Vue，独立评测 | 已实现待验，确定性预测合同证据限于合同。 |
+| G19.2 取消、原回执与无效 Test 拒绝 | 三宿主，评测任务及固定集合 | 已实现待验，需正式浏览器链配对证据。 |
+| G20.1 来源版本、部分采纳、冻结及 Test 永久排除 | 独立 Vue、Embedded，难样本与训练对应 Owner | 已实现待验。 |
+| G21.1 实图质量、候选晋升、原 ONNX/BModel 产物 | 独立 Vue，转换及证据库 | 已实现待验。实际 BM1688 板端现场待验，MLIR 单独续转明确延期。 |
+| G21.2 Artifact/OSS/Weight 原回执 | 独立 Vue，模型交付及存储 | 已实现待验，需隔离原回执；生产交付现场待验。 |
+| G22.1 非空本地模型归属对账，确认纯读 | 独立 Vue，平台发布归属读取 | 本地正式通过，真实可执行 ONNX，读取前后原 SHA 一致。 |
+| G22.2 授权角色、芯片字典及映射原请求 | 三宿主，平台配置 | 映射版本实际冲突及读回通过；其余动作已实现待验。真实新畅联发布现场待验。 |
+| G23.1 隔离归档及恢复、ACK、凭据、活跃引用 | 独立 Vue，存储及产物 Owner | 已实现待验，缺有活动引用的原归档和恢复浏览器对照。 |
+| G24.1 环境、芯片字典、安装受理及原回执 | 独立 Vue，环境目录、安装任务 Owner | 已实现待验。Agent、GPU、真实硬件现场待验。 |
+| R21.1 四分辨率、125%/150% 和两侧栏 | 独立 Vue，PC 浏览器 | 母模型扫描全部指定分辨率、缩放和侧栏状态通过；整站矩阵待验。 |
+| R21.2 Embedded、长文本、异常、焦点、滚动 | 三宿主，PC 浏览器 | 各宿主正式业务与视觉应分别登记；C01–C36、OF01–OF20、UX01–UX12、V01–V12、E1–E8 沿用本台账现有条目，缺本轮完整映射。 |
+| RC.1 精确交付 SHA 的 Push、PR、P1Z 与 PC 门禁 | GitHub 托管 CI 与验收 | 当前 IN_PROGRESS。 |
+| RC.2 生产与执行安全红线 | 生产环境、任务执行安全 Owner | 独立授权阻断。生产默认入口保持试点合同。 |
+
+### 20A–20E 证据索引
+
+- 20A，`e663124509afa67d17561d2b9ce9d8fbff78860e`。基线真实入池回执 affected=1，公共成员 `a92997e0017f4eba`。实际选材 POST 发送 `negative_pool_scope=algorithm`，响应空页，界面因此不可选中。改为公共默认，保留算法显式切换、已确认的草稿按原来源恢复及跨来源冻结、去重和 Test 禁池。3 项定向 Chrome 及离线构建通过，真实 Linux 沙箱链待托管验证。[失败分片](https://github.com/jorsamj/aixunlianpingtai/actions/runs/48983962082/job/150663159973)
+- 20B，`1656e5a32c0aacfc79fbba53ea6cdd952d3f7fd5`。复用真实隔离项目、CandidateStore、正式 GT 和权限路径；推理后的候选由夹具生成。旧请求回执测试在正式写入后丢弃 ACK。人工标注单独读回新 GT、SHA 和旧 Tab 409。
+- 20C，`61d4a48d87ff842b860922d6a9a8e450b41b60df`。复用 1506 durable 主任务和 1 个 Legacy-only，绑定摘要的有效 Payload 从 12 份提高至 1069 份，30 热读和两次初始读逐次核计验证次数。测量交现有托管 Job，未改 Scheduler。历史短样本数据不作为生产 SLO。
+- 20D，`fad80333fac992e0d2412e4bf006ec55cb845d8c`。真实 ONNX 在 CPU 输出 0.75，平台对账显示一条未归属模型，读回 SHA 未变化。证据覆盖对账，不覆盖模型转换、晋升或远端交付。
+- 20E，`ae0a70d47ef7e9eda9d6a2ad40770139c373e2fe`。PC 标题和扫描控件紧凑布局、清洗 SHA 绑定缩略图、AI 审核前说明、对接状态及总览错误层级。离线构建校验 126 项本地资源。截图来自隔离项目 Chrome；最终截图清单见本节后续记录。
+
+`ae0a70d47ef7e9eda9d6a2ad40770139c373e2fe` 隔离 Chrome 6 项定向用例全部通过。实看发现 Embedded 换页后遮住新页首图，`d01883a625f5174b2a826f2d4fb626062bcc064e` 改为在新页回到顶部，重新离线构建与定向 Chrome 通过，截图复核首图与标注框完整。其余截图是上一构建证据，相关独立 Vue、Legacy 页面及其业务文件在这两个构建之间无变化。
+
+以下路径相对于本机临时目录，文件未提交。使用隔离项目授权操作者。母模型扫描为两个本机登记且待校验的合法测试权重，Windows 缺少 Linux 沙箱时正确禁用使用，截图只证明 PC 布局。Chrome 设置真缩放以页面 DPR 和 CSS 视口共同核验；动作实际滚动到安全校验按钮。其余截图只证明对应视口及业务状态。旧版 Embedded 裁切截图已由下方修正图替代。
+
+| 截图文件 | 宿主与场景 | SHA256 |
+|---|---|---|
+| `r20-zoom\mother-model-pending-1280x720-zoom-100-collapsed.png` | 独立 Vue，分辨率、真缩放和侧栏见文件名 | `3a57b28414f28cb7e652637da00d1f286edcca311499f430d994a54bbacd335d` |
+| `r20-zoom\mother-model-pending-1280x720-zoom-100-expanded.png` | 独立 Vue，分辨率、真缩放和侧栏见文件名 | `75594093a059ccbd722df4ed12e1dd272e85b45e27c7ee99b500e3a852db217a` |
+| `r20-zoom\mother-model-pending-1280x720-zoom-125-collapsed.png` | 独立 Vue，分辨率、真缩放和侧栏见文件名 | `196311906895d44bc626b5e74b319da404d8c21f68c8b1ef52ff6e9c3bba0454` |
+| `r20-zoom\mother-model-pending-1280x720-zoom-125-expanded.png` | 独立 Vue，分辨率、真缩放和侧栏见文件名 | `ba5a03d0b166dab7ef9f40d28257aa02fbef021cce4f9dd3ad92d552b377ac45` |
+| `r20-zoom\mother-model-pending-1280x720-zoom-150-collapsed.png` | 独立 Vue，分辨率、真缩放和侧栏见文件名 | `437ba47a7bd485a835c73184403cdb0b3dfa08b915bf4fcb14cd6ac61e3ca23f` |
+| `r20-zoom\mother-model-pending-1280x720-zoom-150-expanded.png` | 独立 Vue，分辨率、真缩放和侧栏见文件名 | `bddeb254023bca112675a6cdfad55c62bb0fc048e0473b0a5748f052a80e6819` |
+| `r20-zoom\mother-model-pending-1366x768-zoom-100-collapsed.png` | 独立 Vue，分辨率、真缩放和侧栏见文件名 | `eb96aeea0fdf0a027f2601abfa8b0b393e038efa2cb21141faaf9311f7ce05e0` |
+| `r20-zoom\mother-model-pending-1366x768-zoom-100-expanded.png` | 独立 Vue，分辨率、真缩放和侧栏见文件名 | `b34919f42888cb8125cacab5437e57979964cf91d81d1b24bc0630526d37e39d` |
+| `r20-zoom\mother-model-pending-1440x900-zoom-100-collapsed.png` | 独立 Vue，分辨率、真缩放和侧栏见文件名 | `3cb00c43b6ce043614696e674267eb90e40a822f9454c71e30a2eadf25de916a` |
+| `r20-zoom\mother-model-pending-1440x900-zoom-100-expanded.png` | 独立 Vue，分辨率、真缩放和侧栏见文件名 | `60da4587b651fa40c56a384c6b1754306ec22de1af6c4979a08c7a1af98a365b` |
+| `r20-zoom\mother-model-pending-1920x1080-zoom-100-collapsed.png` | 独立 Vue，分辨率、真缩放和侧栏见文件名 | `4c2d2ecc7e68caeb3f0dea09fe4edaa2262b744f04afd5446617c459b952d303` |
+| `r20-zoom\mother-model-pending-1920x1080-zoom-100-expanded.png` | 独立 Vue，分辨率、真缩放和侧栏见文件名 | `0cf88000457853a5a390b201a6ef7c2a67de6fa887ee33e168abc6db23d40c75` |
+| `r20-verified\ai-review-api-roundtrip-Le-f1742-ted-candidates-to-formal-GT\ai-review-cross-page-formal-gt-legacy.png` | Legacy，1280×720，100% | `61cf43988c0b63e9b2d1b6d10bda10603981431873facde600b6417ee8509dab` |
+| `r20-verified\ai-review-api-roundtrip-Vu-9ff8d-ted-candidates-to-formal-GT\ai-review-cross-page-formal-gt-vue.png` | 独立 Vue，1280×720，100% | `0fa3cee5c89e3b74a14216263a7c36f2239ac5a74d9853ace0b3da876cf44002` |
+| `r20-verified\cleaning-real-worker-recei-081b5-aterials-and-original-bytes\cleaning-real-worker-review-1280x720.png` | 独立 Vue，1280×720，100% | `ea209cab022e9b885a357fe84ba4677b2ed427d691fe86e6070142788e03f5f1` |
+| `r20-verified\external-algorithm-platfor-beb2b-onciliation-stays-read-only\platform-mapping-1280x720.png` | 独立 Vue，1280×720，100% | `abc9d163c983ecd9f04f09466e1ef2e9839c26afce77f0593781bd1f96ae9ea3` |
+| `r20-verified\external-algorithm-platfor-beb2b-onciliation-stays-read-only\platform-reconciliation-1280x720.png` | 独立 Vue，1280×720，100% | `62cee0a8b714ff8be79ab9e741707ef829835785ac4f04ceb32abcae129faeb0` |
+| `r20-verified\material-workflows-Vue-for-8093d-same-GT-against-a-stale-tab\vue-formal-annotation-cas.png` | 独立 Vue，标注冲突 | `bc62d3af61997591bdae3f8b61a4427385d64d13b3ea7bf96559f72c14a64f48` |
+| `r20-embedded-final\ai-review-api-roundtrip-Em-0a6c9-ted-candidates-to-formal-GT\ai-review-cross-page-formal-gt-embedded.png` | Embedded，1280×720，100%，分页整改后 | `387c49cb20c980928b3958ea82ec89af2fea16be7a37d9f8779f2edf7889b8cf` |

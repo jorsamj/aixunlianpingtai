@@ -4,7 +4,7 @@
 
 接续本专项时先读 [Vue 全量迁移主文档](VUE_FULL_MIGRATION_MASTER.md)。其中维护实施状态、R21 索引、验收证据和下一批任务。全平台需求继续由 [产品需求与当前状态](PRODUCT_REQUIREMENTS_AND_CURRENT_STATE.md) 管理。
 
-从主台账末节 VUE-MIGRATION-19 接续。当前实现、精确 SHA 验证、未验动作及证据索引以该节为准。任务执行安全核心仍按长期规则单独授权。
+从主台账末节 VUE-MIGRATION-20 接续。当前实现、精确 SHA 验证、未验动作及证据索引以该节为准。任务执行安全核心仍按长期规则单独授权。
 
 ## 2026-12-10 · Sophon BM1688 数值与模拟器
 
