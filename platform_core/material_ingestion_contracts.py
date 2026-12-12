@@ -29,6 +29,8 @@ class V19ImportStartReq(BaseModel):
     negative_category_ids: List[str] = Field(default_factory=list)
     algorithm_id: str = ""
 
+class V19ImpactRecoveryReq(BaseModel):
+    expected_sequence: int = Field(gt=0, strict=True)
 
 class V19MultipartUploadReq(BaseModel):
     folder_confirmation: bool = False

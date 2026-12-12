@@ -62,7 +62,7 @@ def test_signed_zip_reopens_only_the_original_uncommitted_attempt(client, seeded
     assert first.status_code == 200, first.text
     assert enter.wait(5)
     try:
-        assert client.post(url + "/impact-recovery").status_code == 409
+        assert client.post(url + "/impact-recovery", json={"expected_sequence": first.json()["enqueue_sequence"]}).status_code == 409
         changed = client.post(f"/api/v61/projects/{project_id}/negative-pool/categories", json={"name": "Revision drift"})
         assert changed.status_code in (200, 201), changed.text
     finally:
@@ -83,24 +83,44 @@ def test_signed_zip_reopens_only_the_original_uncommitted_attempt(client, seeded
     checksum = hashlib.sha256(picture).hexdigest()
     assert platform.material_store(project_id).find_existing_content_hashes([checksum]) == set()
     assert client.post(url + "/start", json=signed).status_code == 409
+    original = {"expected_sequence": failure["impact_recovery_sequence"]}
+    assert client.post(url + "/impact-recovery").status_code == 422
     actor = '["test","other-account"]'
-    assert client.post(url + "/impact-recovery").status_code == 409
+    assert client.post(url + "/impact-recovery", json=original).status_code == 409
     actor = '["test","first-account"]'
-    recovered = client.post(url + "/impact-recovery")
+    recovered = client.post(url + "/impact-recovery", json=original)
     assert recovered.status_code == 200, recovered.text
     assert recovered.json()["status"] == "selecting"
     assert recovered.json()["id"] == job["id"]
+    assert client.post(url + "/impact-recovery", json=original).status_code == 409
     assert client.post(url + "/start", json=signed).status_code == 409
     preview = client.post(url + "/impact-preview", json=packet)
     assert preview.status_code == 200, preview.text
     assert preview.json()["impact"]["importable_images"] == 1
-    retried = client.post(url + "/start", json={**packet, "impact_token": preview.json()["impact_token"]})
+    enter.clear()
+    release.clear()
+    second = client.post(url + "/start", json={**packet, "impact_token": preview.json()["impact_token"]})
+    assert second.status_code == 200, second.text
+    assert enter.wait(5)
+    try:
+        changed = client.post(f"/api/v61/projects/{project_id}/negative-pool/categories", json={"name": "Second revision drift"})
+        assert changed.status_code in (200, 201), changed.text
+    finally:
+        release.set()
+    second_failure = wait_for(lambda current: current.get("impact_recovery_sequence") is not None)
+    assert second_failure["impact_recovery_sequence"] > original["expected_sequence"]
+    current = {"expected_sequence": second_failure["impact_recovery_sequence"]}
+    assert client.post(url + "/impact-recovery", json=original).status_code == 409
+    assert client.get(url).json()["impact_recovery_sequence"] == current["expected_sequence"]
+    assert client.post(url + "/impact-recovery", json=current).status_code == 200
+    proof = client.post(url + "/impact-preview", json=packet)
+    retried = client.post(url + "/start", json={**packet, "impact_token": proof.json()["impact_token"]})
     assert retried.status_code == 200, retried.text
     done = wait_for(lambda current: current.get("status") in {"done", "failed"})
     assert done["status"] == "done", done
     assert done["report"]["imported_images"] == 1
     assert platform.material_store(project_id).find_existing_content_hashes([checksum]) == {checksum}
-    assert client.post(url + "/impact-recovery").status_code == 409
+    assert client.post(url + "/impact-recovery", json=current).status_code == 409
 
 
 def test_zip_label_mapping_can_preview_each_opaque_class_before_material_commit(client, seeded_project):

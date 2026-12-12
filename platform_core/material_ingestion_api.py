@@ -2,7 +2,7 @@
 from typing import Callable, List, Optional
 from fastapi import APIRouter, HTTPException, Query, Request
 from .material_ingestion_service import MaterialIngestionService
-from .material_ingestion_contracts import V19ImportStartReq, V19MultipartUploadReq, V36SourceImportScanReq, V36SourceImportStartReq, V55UploadDecisionsReq
+from .material_ingestion_contracts import V19ImpactRecoveryReq, V19ImportStartReq, V19MultipartUploadReq, V36SourceImportScanReq, V36SourceImportStartReq, V55UploadDecisionsReq
 
 from fastapi import File, Form, UploadFile
 
@@ -78,10 +78,11 @@ def create_material_ingestion_router_2(service: Callable[[], MaterialIngestionSe
                                             actor=actor(request, project_id), sign_impact=sign_impact)
 
     @router.post('/api/v19/projects/{project_id}/import/jobs/{job_id}/impact-recovery')
-    def v19_impact_recovery(project_id: str, job_id: str, request: Request):
+    def v19_impact_recovery(project_id: str, job_id: str, payload: V19ImpactRecoveryReq, request: Request):
         if not actor:
             raise HTTPException(503, detail='正式恢复暂不可用')
-        return service().v19_impact_recovery(project_id, job_id, actor=actor(request, project_id))
+        return service().v19_impact_recovery(project_id, job_id,
+                                             actor=actor(request, project_id), expected_sequence=payload.expected_sequence)
 
     @router.get('/api/v19/projects/{project_id}/import/jobs/{job_id}/impact-images')
     def v19_impact_images(project_id: str, job_id: str, offset: int=Query(0, ge=0),

@@ -486,7 +486,7 @@ export function installZipImportRuntime({getState=()=>({}),projectId=()=>getStat
   }
   const isCurrentProject=project=>!destroyed&&Boolean(project)&&runtimeProject===String(project)&&pid()===String(project);
   const intentKey=(p,id)=>`mc_zip_import_start_v1:${p}:${id}`;
-  const readIntent=(p,id)=>{try{return localStorage.getItem(intentKey(p,id))||''}catch(_){return''}};
+  const readIntent=(p,id)=>{try{return localStorage.getItem(intentKey(p,id))||''}catch(_){return 'ambiguous'}};
   const writeIntent=(p,id,v)=>{try{v?localStorage.setItem(intentKey(p,id),v):localStorage.removeItem(intentKey(p,id))}catch(_){}};
   const startGenerationKey=(p,id)=>`${intentKey(p,id)}:generation`;
   function persistStartIntent(project,id,job){
@@ -1031,7 +1031,7 @@ export function installZipImportRuntime({getState=()=>({}),projectId=()=>getStat
     }
     return true;
   }
-  async function createPlatformLabel(project,code,displayName=''){
+  async function createPlatformLabel(project,code,displayName,allowCreate){
     const labelCode=String(code||'').trim();
     if(!isCurrentProject(project))throw new Error('当前项目已切换，已停止本次标签确认');
     if(!PLATFORM_LABEL_CODE_RE.test(labelCode))throw new Error(`文件标签“${labelCode}”不能直接作为平台英文标签，请手动新建一个合法英文标签后映射`);
@@ -1047,12 +1047,22 @@ export function installZipImportRuntime({getState=()=>({}),projectId=()=>getStat
     };
     const create=async()=>{
       const current=()=>isCurrentProject(project)&&String(getState()?.actorKey||'')===actor;
-      const pending=localStorage.getItem(key);
+      const saved=localStorage.getItem(key);
+      if(saved){
+        let pending;
+        try{pending=JSON.parse(saved)}catch(_){throw new Error(`标签 ${labelCode} 有待核的登记记录，请先核对正式标签目录。`)}
+        if(pending?.actor!==actor||pending?.name!==name){
+          throw new Error(`标签 ${labelCode} 有其他账号或其他名称的待核登记，请核对目录后明确选择已有标签。`);
+        }
+      }
       let row=await readCanonical();
       if(!current())throw new Error('当前项目或账号已切换，已停止登记标签');
       if(!row){
-        if(pending)throw new Error(`标签 ${labelCode} 的登记结果待核验，尚未重新提交。`);
-        localStorage.setItem(key,JSON.stringify({actor,name}));
+        if(saved)throw new Error(`标签 ${labelCode} 的登记结果待核验，尚未重新提交。`);
+        if(!allowCreate)throw new Error(`标签 ${labelCode} 已不在正式目录中，请刷新后重新确认。`);
+        const intent=JSON.stringify({actor,name});
+        localStorage.setItem(key,intent);
+        if(localStorage.getItem(key)!==intent)throw new Error(`无法保存标签 ${labelCode} 的原登记请求，尚未提交。`);
         try{
           await withRequestDeadline(async signal=>json(await fetchImpl(`/api/projects/${encodeURIComponent(project)}/labels`,{
             method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},
@@ -1272,17 +1282,23 @@ export function installZipImportRuntime({getState=()=>({}),projectId=()=>getStat
       ))throw new Error('请选择原图暂存、正样本标签或负样本分类');
       const positive=positiveReview(job,review);
       const label_mapping=buildManualLabelMapping(positive);
-      const toCreate=new Map();
+      const stagedLabels=new Map(),toCreate=[];
       for(const row of positive.rows){
         const code=String(label_mapping[row.classId]||'');
-        if(existing.has(code))continue;
-        if(review.pendingCreate?.[row.classId]!==code||!PLATFORM_LABEL_CODE_RE.test(code)){
+        const staged=review.pendingCreate?.[row.classId]===code;
+        if(!staged&&existing.has(code))continue;
+        if(!staged||!PLATFORM_LABEL_CODE_RE.test(code)){
           throw new Error(`平台标签 ${code} 不存在，请重新选择已有标签或点击“使用原标签”`);
         }
-        toCreate.set(code,String(row.name||code));
+        const name=String(row.name||code);
+        if(stagedLabels.has(code)&&stagedLabels.get(code)!==name){
+          throw new Error(`新建标签 ${code} 对应多个名称，请明确选择已有标签或分别登记。`);
+        }
+        stagedLabels.set(code,name);
       }
-      if(toCreate.size){
-        const labels=[...toCreate].map(([code,name])=>({code,name}));
+      for(const [code,name] of stagedLabels)if(!existing.has(code))toCreate.push({code,name});
+      if(toCreate.length){
+        const labels=toCreate;
         const consent=authorizeLabels
           ? await authorizeLabels(labels)
           : window.confirm(`正式创建 ${labels.length} 个平台标签？取消导入也会保留已登记的标签。\n${labels.map(item=>item.code).join('、')}`);
@@ -1293,11 +1309,19 @@ export function installZipImportRuntime({getState=()=>({}),projectId=()=>getStat
         }
         if(!checkModernDraft(job,folders))throw new Error(folders.localDraft.error);
       }
-      if(toCreate.size&&statusNode)statusNode.textContent=`正在正式创建 ${toCreate.size} 个平台标签…`;
-      for(const [code,name] of toCreate){
+      if(toCreate.length&&statusNode)statusNode.textContent=`正在正式创建 ${toCreate.length} 个平台标签…`;
+      const checkedLabels=[];
+      const authorizedCodes=new Set(toCreate.map(row=>row.code));
+      for(const [code,name] of stagedLabels){
         if(cancellingJobs.has(id))throw new Error('该 ZIP 已请求取消，已停止创建后续标签');
         await assertLabelConfirmationOpen(project,id);
-        await createPlatformLabel(project,code,name);
+        try{
+          await createPlatformLabel(project,code,name,authorizedCodes.has(code));
+          checkedLabels.push(code);
+        }catch(error){
+          if(checkedLabels.length)throw new Error(`已核对目录标签：${checkedLabels.join('、')}，已存在的标签将保留。${error.message||error}`);
+          throw error;
+        }
       }
       if(cancellingJobs.has(id))throw new Error('该 ZIP 已请求取消，不再启动正式导入');
       await assertLabelConfirmationOpen(project,id);
@@ -1797,9 +1821,11 @@ export function installZipImportRuntime({getState=()=>({}),projectId=()=>getStat
       if(!isCurrentProject(project))return null;
       if(localStorage.getItem(key))return openTask(id,{present:false});
       localStorage.setItem(key,'submitting');
+      if(localStorage.getItem(key)!=='submitting')throw new Error('无法保存原恢复请求，尚未提交。请检查浏览器存储。');
       try{
         await withRequestDeadline(async signal=>json(await fetchImpl(folderJobUrl(project,id)+'/impact-recovery',{
-          method:'POST',credentials:'same-origin',signal,
+          method:'POST',credentials:'same-origin',signal,headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({expected_sequence:sequence}),
         })),{label:'ZIP 原任务恢复'});
       }catch(error){
         const detail=await openTask(id,{present:false});

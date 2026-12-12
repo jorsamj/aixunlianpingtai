@@ -307,10 +307,11 @@ test('ZIP source label selection only stages an explicit mapping until final con
   const confirmation=source.slice(confirmStart,confirmEnd);
   assert.match(confirmation,/const positive=positiveReview\(job,review\);\s*const label_mapping=buildManualLabelMapping\(positive\)/);
   assert.match(confirmation,/for\(const row of positive\.rows\)/);
-  const create=confirmation.indexOf('await createPlatformLabel(project,code,name)');
+  const consent=confirmation.indexOf('await authorizeLabels(labels)');
+  const create=confirmation.indexOf('await createPlatformLabel(project,code,name,authorizedCodes.has(code))');
   const verify=confirmation.indexOf('verified.has(String(code))');
   const submit=confirmation.indexOf('await startZipJob(project,id,{fetchImpl,confirmation})');
-  assert.ok(create>=0 && create<verify && verify<submit,'new labels must be created and verified before import admission');
+  assert.ok(consent>=0 && consent<create && create<verify && verify<submit,'new labels must be authorized, registered and verified before import admission');
   const preview=confirmation.indexOf('if(previewOnly)');
   assert.ok(preview>verify && preview<submit,'the preview stage reads the verified labels without starting import');
   assert.match(confirmation,/const previewImpact=[\s\S]*?\/impact-preview/);
@@ -431,7 +432,8 @@ test('ZIP label mapping is editable immediately and creates labels only upon fin
   const css=readFileSync(new URL('../../static/styles.css',import.meta.url),'utf8');
   assert.match(source,/review\.pendingCreate=Object\.fromEntries/);
   assert.match(source,/for\(const item of \[\.\.\.plan\.reuse,\.\.\.plan\.create\]\)setLabelMapping/);
-  assert.match(source,/for\(const \[code,name\] of toCreate\)\{[\s\S]*?await createPlatformLabel\(project,code,name\)/);
+  assert.match(source,/for\(const \[code,name\] of stagedLabels\)\{[\s\S]*?await createPlatformLabel\(project,code,name,authorizedCodes\.has\(code\)\)/);
+  assert.match(source,/if\(!allowCreate\)throw new Error/);
   assert.match(source,/const confirmation=\{label_mapping,/);
   assert.match(source,/await startZipJob\(project,id,\{fetchImpl,confirmation\}\)/);
   assert.match(source,/submittingLabelJobs\.has\(id\)/);

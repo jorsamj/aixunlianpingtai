@@ -450,14 +450,14 @@ class MaterialIngestionService:
             ]),
         }
 
-    def v19_impact_recovery(self, project_id, job_id, *, actor):
+    def v19_impact_recovery(self, project_id, job_id, *, actor, expected_sequence):
         self.dependencies._authorize_business_file_project(project_id)
         with self.dependencies._v19_stop_fence(project_id, job_id):
             job = self.dependencies.v19_read_job(project_id, job_id)
             previous = job.get('impact_accepted') or {}
             sequence = job.get('impact_recovery_sequence')
             if (not actor or job.get('status') != 'failed' or job.get('history_hidden') or job.get('cancel_requested')
-                    or job.get('formal_commit_completed') is not False or sequence is None
+                    or job.get('formal_commit_completed') is not False or sequence != expected_sequence
                     or sequence != job.get('enqueue_sequence')
                     or previous.get('actor') != hashlib.sha256(actor.encode('utf-8')).hexdigest()):
                 raise HTTPException(409, detail='原尝试尚无可恢复的零写入证据')
