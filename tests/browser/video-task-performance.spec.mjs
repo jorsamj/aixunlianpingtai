@@ -1,11 +1,11 @@
-import {test, expect} from '@playwright/test';
+import {chromium, test, expect} from '@playwright/test';
 import {execFileSync, spawn} from 'node:child_process';
 import {mkdtempSync, readFileSync} from 'node:fs';
 import {createServer} from 'node:net';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
-test('Legacy and Vue preview real video frames before confirming a filtered batch', async ({page,request},info) => {
+test('Legacy and Vue preview real video frames before confirming a filtered batch', async ({request},info) => {
   const data=mkdtempSync(join(tmpdir(),'xjalgo-video-preview-'));
   const socket=createServer();
   await new Promise(resolve=>socket.listen(0,'127.0.0.1',resolve));
@@ -14,7 +14,12 @@ test('Legacy and Vue preview real video frames before confirming a filtered batc
   const origin=`http://127.0.0.1:${port}`;
   const env={...process.env,MC_TRAIN_DATA_DIR:data,MC_PLATFORM_VERSION:'browser-test',MC_ALLOW_MULTIPLE_PROJECTS_FOR_TESTS:'1'};
   const server=spawn('python',['-m','uvicorn','app:app','--host','127.0.0.1','--port',String(port)],{env,windowsHide:true,stdio:'ignore'});
+  let context;
   try{
+    context=await chromium.launchPersistentContext(join(data,'chrome-pc-zoom'),{
+      channel:'chrome',viewport:{width:1280,height:720},
+    });
+    const page=context.pages()[0]||await context.newPage();
     await expect.poll(async()=>{try{return (await request.get(origin+'/api/health')).status();}catch{return 0;}},{timeout:30000}).toBe(200);
     const projectResponse=await request.post(origin+'/api/projects',{data:{name:'isolated preview video',labels:[]}});
     expect(projectResponse.ok()).toBe(true);
@@ -134,6 +139,25 @@ assert scheduler.run_once()`,data],{timeout:20000});
     await page.getByRole('option',{name:'原始待处理素材',exact:true}).click();
     await expect(confirm).toBeEnabled();
     await capture('video-confirm-ingestion',undefined,confirm);
+    await page.setViewportSize({width:1280,height:720});
+    const settings=await context.newPage();
+    await settings.goto('chrome://settings/appearance',{waitUntil:'domcontentloaded'});
+    for(const zoom of [1.25,1.5]){
+      await settings.evaluate(value=>chrome.settingsPrivate.setDefaultZoom(value),zoom);
+      await expect.poll(()=>page.evaluate(()=>devicePixelRatio)).toBe(zoom);
+      await expect.poll(async()=>Math.abs(await page.evaluate(()=>innerWidth)-1280/zoom)).toBeLessThan(1);
+      await expect(confirm).toBeInViewport({ratio:1});
+      await expect(purpose).toBeInViewport({ratio:1});
+      await page.screenshot({path:info.outputPath(`video-confirm-ingestion-1280x720-zoom-${zoom*100}.png`),animations:'disabled'});
+      const frameAction=vue.getByRole('button',{name:'查看详情',exact:true}).last();
+      await frameAction.scrollIntoViewIfNeeded();
+      await expect(frameAction).toBeInViewport({ratio:1});
+      await expect(confirm).toBeInViewport({ratio:1});
+      await frameDialog.locator('.el-dialog__body').evaluate(body=>{body.scrollTop=0});
+    }
+    await settings.evaluate(()=>chrome.settingsPrivate.setDefaultZoom(1));
+    await expect.poll(()=>page.evaluate(()=>devicePixelRatio)).toBe(1);
+    await settings.close();
     let writes=0, confirmStatus;
     await page.route('**/staged-frames/confirm',async route=>{
       writes++;
@@ -145,7 +169,7 @@ assert scheduler.run_once()`,data],{timeout:20000});
     await page.reload();
     await openFrames();
     await expect(vue.getByRole('status')).toContainText('等待入库');
-    await expect(vue.getByRole('button',{name:'确认所选帧入库'})).toHaveCount(0);
+    await expect(confirm).toHaveCount(0);
     expect(writes).toBe(1);
     runWorker();
     await vue.getByRole('button',{name:'刷新入库状态'}).click();
@@ -153,7 +177,10 @@ assert scheduler.run_once()`,data],{timeout:20000});
     await expect(vue.getByRole('link',{name:'查看该视频入库素材'})).toHaveAttribute('href',new RegExp(`source_batch_id=${taskId}$`));
     await capture('video-ingestion-receipt');
     expect((await (await request.get(materials)).json()).total).toBe(4);
-  }finally{server.kill();}
+  }finally{
+    await context?.close();
+    server.kill();
+  }
 });
 
 test('video progress delta keeps row and progress nodes stable', async ({page}) => {
