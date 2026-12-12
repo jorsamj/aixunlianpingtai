@@ -284,7 +284,7 @@ const diagnosticFacts=computed(()=>{
         <template v-if="review.frozenSelection">筛选 {{ review.frozenSelection.filtered_total }} 张 ·
          可操作 {{ review.frozenSelection.count }} 张 · </template>已选 {{ review.selectedCount }} 张
        </p>
-       <el-button type="primary" :disabled="!review.canPrepareFormal" @click="review.prepareFormal()">
+       <el-button v-if="review.selectedCount" type="primary" :disabled="!review.canPrepareFormal" @click="review.prepareFormal()">
         正式入库已选 {{ review.selectedCount }} 张
        </el-button>
       </div>
@@ -301,8 +301,8 @@ const diagnosticFacts=computed(()=>{
        <el-button v-if="review.frozenSelection?.purpose==='gt'" :disabled="!review.canBulkFormal" @click="review.openBulkFormal()">
         后台正式入库 {{ review.selectedCount }} 张
        </el-button>
-       <el-button :disabled="!!editing || !review.transferRange()" @click="openTransfer('selection')">已选转负样本池</el-button>
-       <el-button :disabled="review.formalLocked||(!review.frozenSelection&&!review.selectedCount&&!review.selectionBusy)"
+       <el-button v-if="review.selectedCount" :disabled="!!editing || !review.transferRange()" @click="openTransfer('selection')">已选转负样本池</el-button>
+       <el-button v-if="review.frozenSelection||review.selectedCount||review.selectionBusy" :disabled="review.formalLocked"
         @click="review.clearSelection()">清空选择</el-button>
       </div>
       <p v-if="review.frozenSelection && Object.keys(review.frozenSelection.reasons).length">

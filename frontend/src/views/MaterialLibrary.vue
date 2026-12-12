@@ -215,7 +215,8 @@ defineExpose({async refresh(){await load(true,true);if(detailId.value)open(detai
  <div class="result-summary"><span v-if="counts" class="result-statistics">已标注 {{counts.annotated}} · 待处理 {{counts.unprocessed}} · 检测框 {{counts.boxes}}<template v-if="statsStale">（刷新中）</template></span><span>{{ page?`共 ${page.total} 张素材${statsStale?'（删除后统计待刷新）':''}`:reads.busy.materials?'正在读取素材':'素材列表未加载' }}</span><strong class="selection-count" :class="{active:filteredAll||selected.length>0}"><template v-if="filteredAll&&excluded.length">预计</template>已选 {{ filteredAll ? Math.max(0,(page?.total||0)-excluded.length) : selected.length }} 张<template v-if="filteredAll">（筛选范围 · 已排除 {{ excluded.length }} 张）</template></strong><small v-if="!filteredAll&&selected.length">当前页 {{selectedOnPage}} 张<template v-if="selected.length>selectedOnPage"> · 不在当前页 {{selected.length-selectedOnPage}} 张（包含其他筛选下保留的显式选择）</template></small></div><div class="result-view-options" role="group" aria-label="素材展示">
        <div class="layout-controls" role="group" aria-label="素材展示方式"><el-button :icon="Grid" :aria-pressed="layout==='grid'" @click="layout='grid';remember()">网格</el-button><el-button :icon="List" :aria-pressed="layout==='list'" @click="layout='list';remember()">列表</el-button></div><el-checkbox v-model="showBoxes">标注框</el-checkbox>
      </div>
-     <details v-if="page?.items.length||filteredAll||selected.length" class="material-batch-actions" :class="{compact}" :open="!compact">
+     <slot v-if="filteredAll||selected.length" name="selection-actions" :explicit="!filteredAll&&selected.length>0"/>
+     <details v-if="page?.items.length||filteredAll||selected.length" class="material-batch-actions" :class="{compact:compact||standalone}" :open="standalone?undefined:!compact">
       <summary>批量选择与操作</summary>
       <div class="batch-strip">
        <div class="preview-actions" role="group" aria-label="批量选择">

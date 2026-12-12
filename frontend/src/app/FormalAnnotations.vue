@@ -9,6 +9,8 @@ import {useReadScope} from '../composables/useReadScope';
 import type {MaterialFilters,MaterialPage} from '../types/materials';
 import {request} from './http';
 import {legacyUrl} from './navigation';
+import {useWorkspace} from './main';
+import {readMaterialSelection} from './material-selection';
 
 const route=useRoute(),router=useRouter(),projectId=String(route.params.projectId);
 const controller=new AbortController(),reads=useReadScope(controller),api=materialsApi({projectId,get:request,signal:controller.signal,memory:{}});
@@ -21,7 +23,12 @@ if(typeof route.query.queue_query==='string')filters.query=route.query.queue_que
 if(typeof route.query.queue_state==='string')filters.annotation_state=route.query.queue_state;
 const search=ref(filters.query),annotationState=ref(filters.annotation_state);
 const active=computed(()=>typeof route.query.image==='string'?route.query.image:'');
-const start=Number(route.query.queue_page??route.query.page);
+const selectionOnly=route.query.selected==='1';
+let selectionIds:string[]=[];
+if(selectionOnly){
+  try{selectionIds=readMaterialSelection(useWorkspace().actorKey,projectId)?.ids??[]}catch{/* Show the empty selection error below. */}
+}
+const start=Number(route.query.queue_page??(selectionOnly?1:route.query.page));
 const pageNumber=ref(Number.isSafeInteger(start)&&start>0?start:1);
 const queueSettling=ref(false),mobileQueueOpen=ref(false);
 const page=shallowRef<MaterialPage>(),labels=shallowRef<ReviewLabel[]>();
@@ -45,9 +52,20 @@ function returnQuery(){
 function select(id:string){
   if(id!==active.value)return router.replace({query:{...route.query,image:id}});
 }
+async function readQueue(query:MaterialFilters,number:number,signal:AbortSignal):Promise<MaterialPage>{
+  if(!selectionOnly)return api.listAtOrBefore(query,number,signal);
+  const pageSize=12,total=selectionIds.length,totalPages=Math.max(1,Math.ceil(total/pageSize));
+  if(!total)throw new Error('当前标注选择不可恢复，请返回素材库重新选择。');
+  const target=Math.min(number,totalPages);
+  const items=await Promise.all(selectionIds.slice((target-1)*pageSize,target*pageSize).map(async id=>{
+    const detail=await api.detail(id,signal);
+    return detail.image;
+  }));
+  return {ok:true,project_id:projectId,items,total,page:target,page_size:pageSize,total_pages:totalPages,has_next:target<totalPages};
+}
 async function loadPage(number:number,edge?:'first'|'last',nextFilters=filters){
   let loaded:MaterialPage|undefined;
-  await reads.run('page',signal=>api.listAtOrBefore(nextFilters,number,signal),result=>{loaded=result});
+  await reads.run('page',signal=>readQueue(nextFilters,number,signal),result=>{loaded=result});
   if(!loaded||controller.signal.aborted)return;
   const target=edge==='last'?loaded.items.at(-1):(edge||!active.value?loaded.items[0]:undefined);
   const queueQuery={...route.query,image:target?.id??(edge?'':active.value),
@@ -64,7 +82,7 @@ async function refreshAfterSave(id:string,advance:boolean){
   const oldIndex=prior.findIndex(row=>row.id===id);
   let fresh:MaterialPage|undefined;
   try{
-    await reads.run('page',signal=>api.listAtOrBefore(filters,requested,signal),result=>{fresh=result});
+    await reads.run('page',signal=>readQueue(filters,requested,signal),result=>{fresh=result});
     if(!fresh||controller.signal.aborted||active.value!==id)return;
     const current=fresh.items.findIndex(row=>row.id===id);
     page.value=fresh;pageNumber.value=fresh.page;
@@ -125,8 +143,8 @@ onBeforeUnmount(()=>{window.removeEventListener('workspace-before-logout',before
     </div>
     <aside id="formal-material-queue" class="formal-queue" :class="{'mobile-open':mobileQueueOpen}">
       <div class="queue-title"><h2>素材队列</h2><span v-if="page">{{page.total}} 张</span></div>
-      <div class="queue-tools"><el-button v-if="!active||!labels" link @click="back">返回素材库</el-button><el-button link @click="exitToLegacy">完整标注台</el-button><router-link class="queue-link" :to="{name:'labels',params:{projectId}}">标签管理</router-link></div>
-      <form class="queue-filter" @submit.prevent="searchQueue">
+      <div class="queue-tools"><el-button v-if="!active||!labels||(selectionOnly&&!page)" link @click="back">返回素材库</el-button><el-button class="mobile-legacy-annotation" link @click="exitToLegacy">完整标注台</el-button><router-link class="queue-link" :to="{name:'labels',params:{projectId}}">标签管理</router-link></div>
+      <form v-if="!selectionOnly" class="queue-filter" @submit.prevent="searchQueue">
         <el-input v-model="search" aria-label="队列名称" placeholder="搜索图片"/>
         <el-select v-model="annotationState" aria-label="队列标注状态">
           <el-option label="全部状态" value=""/><el-option label="待标注" value="unannotated"/>
@@ -155,7 +173,7 @@ onBeforeUnmount(()=>{window.removeEventListener('workspace-before-logout',before
       </div>
     </aside>
     <section class="formal-stage">
-      <FormalAnnotationEditor v-if="active&&labels" :key="active" ref="editor" :project-id="projectId"
+      <FormalAnnotationEditor v-if="active&&labels&&(!selectionOnly||index>=0)" :key="active" ref="editor" :project-id="projectId"
         :image-id="active" :labels="labels" :has-next="hasNext" @back="back" @navigate="navigate" @settled="refreshAfterSave"/>
       <div v-else class="queue-empty">
         <el-alert v-if="reads.errors.labels" :title="reads.errors.labels" type="error" :closable="false"/>
@@ -168,6 +186,7 @@ onBeforeUnmount(()=>{window.removeEventListener('workspace-before-logout',before
 </template>
 
 <style scoped>
+@media(min-width:601px){.mobile-legacy-annotation{display:none;}}
 .mobile-queue-control{display:none}
 @media(max-width:600px){
  .formal-workbench{display:flex!important;flex-direction:column;height:auto!important;min-height:0!important}

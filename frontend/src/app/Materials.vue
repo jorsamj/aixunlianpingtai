@@ -128,6 +128,12 @@ const context:MaterialContext={
 function openAnnotation(image?:string){
   void router.push({name:'formal-annotation',params:{projectId},query:{...routeQuery(current),image}});
 }
+function annotateSelection(){
+  if(storageFailed.value||current.filteredAll||!current.selectedItems.length)return;
+  void router.push({name:'formal-annotation',params:{projectId},query:{
+    ...routeQuery(current),image:current.selectedItems[0],selected:'1',
+  }});
+}
 async function locationFor(action:string,page:string){
   if(action==='material-upload'){context.openNativeUpload?.();return}
   if(action==='material-zip'){context.openNativeZip?.();return}
@@ -217,9 +223,18 @@ const secondaryActions=[
     <template #actions="{refresh,loading}">
       <nav class="material-actions" aria-label="素材操作">
         <div class="material-action-group" role="group" aria-label="导入与标注">
-          <el-button v-for="[label,action,page,icon] in primaryActions" :icon="icon" :key="label" :type="action==='material-upload'?'primary':'default'" :class="{'workspace-action-tertiary':action!=='material-upload'}" :loading="action==='material-ai'&&aiHandoffBusy" @click="locationFor(action,page)">{{label}}</el-button>
+          <el-button v-for="[label,action,page,icon] in compact?primaryActions:primaryActions.slice(0,1)" :icon="icon" :key="label" :type="action==='material-upload'?'primary':'default'" :class="{'workspace-action-tertiary':action!=='material-upload'}" :loading="action==='material-ai'&&aiHandoffBusy" @click="locationFor(action,page)">{{label}}</el-button>
         </div>
-        <details class="material-auxiliary" :open="!compact">
+        <OverflowActionMenu v-if="!compact" label="更多素材操作">
+          <el-dropdown-item @click="locationFor('material-zip','数据集')">ZIP 数据集导入</el-dropdown-item>
+          <el-dropdown-item @click="context.openUploadTasks?.()">上传任务</el-dropdown-item>
+          <el-dropdown-item :disabled="loading" @click="refresh()">刷新素材</el-dropdown-item>
+          <el-dropdown-item @click="openDatasets">数据集目录</el-dropdown-item>
+          <el-dropdown-item @click="router.push({name:'public-negative-pool',params:{projectId}})">项目公共负样本池</el-dropdown-item>
+          <el-dropdown-item v-for="[label,action,page] in secondaryActions" :key="label" @click="locationFor(action,page)">{{label}}</el-dropdown-item>
+          <el-dropdown-item><a tabindex="-1" :href="original('material-manage')">素材治理工作台</a></el-dropdown-item>
+        </OverflowActionMenu>
+        <details v-else class="material-auxiliary">
          <summary>目录、任务与治理</summary>
          <div class="material-action-group material-action-utilities">
           <el-button link @click="context.openUploadTasks?.()">上传任务</el-button>
@@ -239,6 +254,11 @@ const secondaryActions=[
       </nav>
       <el-alert v-if="storageFailed" title="浏览器无法保留选择，刷新或离开页面后需重新核对。" type="warning" :closable="false"/>
       <el-alert v-if="aiHandoffError" :title="aiHandoffError" type="error" :closable="false"/>
+    </template>
+    <template v-if="!compact" #selection-actions="{explicit}">
+      <el-button v-if="explicit" :disabled="storageFailed" type="primary" @click="annotateSelection">标注</el-button>
+      <el-button :loading="aiHandoffBusy" @click="locationFor('material-ai','自动标注及清洗')">AI 标注</el-button>
+      <el-button @click="locationFor('material-clean','自动标注及清洗')">清洗</el-button>
     </template>
   </MaterialLibrary>
   <MaterialBatchGovernance v-if="governanceScope" v-model:open="governance" :project-id="projectId" :actor-key="actorKey"

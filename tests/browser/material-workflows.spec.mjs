@@ -842,6 +842,44 @@ test('a stale annotation tab cannot replace the formal GT saved by another tab',
   await other.screenshot({path: info.outputPath('annotation-formal-gt-conflict.png'), animations: 'disabled'});
 });
 
+test('desktop Vue opens the exact selected annotation queue and restores selection',async({page,request},info)=>{
+  const project=await createMaterialProject(request,`选择后直接标注-${Date.now()}`);
+  const photo=await request.post(`/api/projects/${project.id}/images`,{multipart:{dataset_id:'default',files:{
+    name:'pick-first.jpg',mimeType:'image/jpeg',
+    buffer:readFileSync('frontend/tests/fixtures/mother-model-evaluation-nasa-astronaut.jpg'),
+  }}});
+  expect(photo.ok(),await photo.text()).toBe(true);
+  await uploadImage(request,project.id,'pick-second.bmp',[81,95,130]);
+  await uploadImage(request,project.id,'pick-outside.bmp',[101,95,130]);
+  await page.setViewportSize({width:1280,height:720});
+  const path=`/app/#/projects/${project.id}/materials?query=pick`;
+  await page.goto(path);
+  const cards=page.locator('.material-card');
+  await expect(cards).toHaveCount(3);
+  await expect.poll(()=>cards.first().locator('img').evaluate(img=>img.naturalWidth)).toBeGreaterThan(0);
+  const actions=page.locator('.result-tools');
+  await expect(actions.getByRole('button',{name:'标注',exact:true})).toHaveCount(0);
+  await page.screenshot({path:info.outputPath('r22-materials-unselected.png'),animations:'disabled'});
+  for(const name of ['pick-first.jpg','pick-second.bmp']){
+    await cards.filter({hasText:name}).locator('.el-checkbox').click();
+  }
+  await expect(actions).toContainText('已选 2 张');
+  await page.screenshot({path:info.outputPath('r22-materials-selected.png'),animations:'disabled'});
+  await actions.getByRole('button',{name:'标注',exact:true}).click();
+  const queue=page.getByRole('group',{name:'可标注素材'});
+  const items=page.locator('.queue-list button');
+  await expect(items).toHaveCount(2);
+  await expect(items.first()).toHaveAccessibleName('pick-first.jpg');
+  await expect(items.last()).toHaveAccessibleName('pick-second.bmp');
+  await expect(queue.getByRole('button',{name:'pick-outside.bmp'})).toHaveCount(0);
+  await expect(page.getByRole('region',{name:'正式人工标注编辑'})).toBeVisible();
+  await expect.poll(()=>page.locator('.editor-world img').evaluate(img=>img.naturalWidth)).toBeGreaterThan(100);
+  await page.screenshot({path:info.outputPath('r22-annotation-queue.png'),animations:'disabled'});
+  await page.getByRole('button',{name:'返回素材库',exact:true}).first().click();
+  await expect(page).toHaveURL(/materials\?query=pick$/);
+  await expect(page.locator('.material-card.is-selected')).toHaveCount(2);
+});
+
 test('Vue formal annotation saves across the real queue page boundary and rejects stale GT', async ({page,context,request},info) => {
   const project=await createMaterialProject(request,`Vue 正式标注跨标签页-${Date.now()}`);
   const batch=new FormData();
