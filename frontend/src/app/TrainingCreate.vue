@@ -242,9 +242,9 @@ function changeMode(){const selectedSize=Number(draft.config.imgsz),explicitSize
   // Preset values may exceed the custom CPU contract (workers 0..4); the manual
   // fields therefore fall back to the recorded configuration defaults, not to a preset.
   const manual=trainingConfigurationDefaults();
-  draft.resource.batch??=manual.batch;
-  draft.resource.workers??=manual.workers;
-  draft.resource.cache??=manual.cache;
+  if(!Number.isInteger(draft.resource.workers)||draft.resource.workers<0||draft.resource.workers>4)draft.resource.workers=manual.workers;
+  if(!Number.isInteger(draft.resource.batch)||draft.resource.batch<1||draft.resource.batch>4096)draft.resource.batch=manual.batch;
+  if(draft.resource.cache==null)draft.resource.cache=manual.cache;
  }}
 const diagnosis=ref<any>(null),diagnosisSelected=ref<string[]>([]),resolvedExclusion=ref<any>(null),exclusionConfirmed=ref(false),diagnosisSignature=ref('');
 const previewSignature=ref('');
