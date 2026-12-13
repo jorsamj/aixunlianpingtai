@@ -299,7 +299,7 @@ test('a real registered and verified non-default mother model reaches the isolat
     await training.getByText('自定义',{exact:true}).click();
     await training.locator('.el-form-item').filter({has:page.getByText('设备',{exact:true})}).locator('.el-select__wrapper').click();
     await page.getByRole('option',{name:/^CPU/}).click();
-    for(const [label,value] of [['Epochs','1'],['图像尺寸','96']]){
+    for(const [label,value] of [['Epochs','1'],['图像尺寸','96'],['Batch','1']]){
       const input=training.getByRole('region',{name:'常用训练参数'}).locator('.el-form-item')
         .filter({has:page.getByText(label,{exact:true})}).getByRole('spinbutton');
       await input.fill(value);
