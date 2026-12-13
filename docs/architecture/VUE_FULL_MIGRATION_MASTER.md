@@ -1089,7 +1089,8 @@ RC 状态为 IN_PROGRESS。精确交付 SHA 的 Push、PR 与 P1Z 真执行均�
 |---|---|---|
 | `caed8c70`（基线） | frontend 单元 1914/1（`native-app-entry-contract.test.mjs:30`）；nav1 3 失败（素材删除 5 处「已选 0 张」）；nav2 3 失败（训练确认 + 两处素材删除）；nav3、PR 22/22 通过；P1Z SKIPPED | CI_FAILED |
 | `9d10b2da` | 单元与 Vue 构建通过；Chrome 验收 167 通过 / 7 失败（全部为旧占位与旧文案断言）；nav1 SUCCESS；nav3 SUCCESS；nav2 151 通过 / 1 失败（仅训练链）；P1Z 因 frontend 失败而 SKIPPED | CI_FAILED，失败集合已收敛 |
-| `69939064` | 提交并推送，精确 SHA 状态待本轮末核对 | CI_PENDING |
+| `69939064` | prepare SUCCESS；frontend SUCCESS（单元 + 双构建 + Chrome 验收全部通过）；nav1 SUCCESS；nav3 SUCCESS；nav2 FAILURE（`Real Chrome runtime regressions` 仅剩 `mother-model-training-chain.spec.mjs:106`）；P1Z 首次实际执行：`One isolated P1Z real-entry acceptance` SUCCESS，`Native AI single-image review against the real API`（`native-ai-review-decision.spec.mjs`/`native-ai-review-draft.spec.mjs`）FAILURE，后续设计证据步骤 SKIPPED | CI_FAILED（2 个真实失败点，已精确到步骤与文件） |
+| `c8be7d07` | 仅追加本台账与 handoff 的 23A 证据，应用源码与 `69939064` 相同；精确 SHA 状态独立核验，不继承上一条 | 文档提交 |
 
 训练创建确认阻断根因（实测，非猜测）：`TrainingCreate.vue` 的 `<el-form>` 未声明 `novalidate`，Element Plus 将 `el-input-number` 渲染为原生 `input[type=number] step="1"`；自定义模式下 `lr0/lrf/momentum/...` 的小数默认值落在折叠的高级参数区内，触发原生 `stepMismatch`，Chrome 拒绝派发 submit（trace 记录 10 次 `An invalid form control with name='' is not focusable.`，无 `POST /train/start`，无确认弹窗，无任何错误提示）。`9d10b2da` 由草稿自身承担准入校验（`inspect`/`submit` + 服务端准入），保留原 202、PREPARE、冻结成员、TransferPlan 与 SHA 断言。
 
