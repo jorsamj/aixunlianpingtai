@@ -155,7 +155,7 @@ onBeforeUnmount(()=>{
   <main class="app-content" :class="{immersive}" :aria-busy="store.checking"><el-alert v-if="error" :title="error" type="error" :closable="false"/>
    <div v-if="projectAllowed&&!store.invalidated" :inert="store.checking">
    <section v-if="route.name==='legacy'" class="legacy-page"><router-link v-if="nativePreviews[String(route.params.page)]" :to="{name:nativePreviews[String(route.params.page)],params:{projectId}}">{{ route.params.page==='服务节点'?'服务节点总览':title+'概览' }}</router-link><router-link v-if="route.params.page==='训练任务'" :to="{name:'training-create',params:{projectId}}">创建训练任务</router-link><router-link v-if="route.params.page==='自动标注及清洗'" :to="{name:'ai-tasks',params:{projectId}}">AI 标注任务</router-link><router-link v-if="route.params.page==='平台对接'" :to="{name:'platform-integration',params:{projectId}}">平台对接配置</router-link><p v-if="route.params.page==='平台对接'">打开平台对接工作台可管理总开关、立即同步、测试连接和查看联调诊断。</p><el-button tag="a" :href="legacyUrl(projectId,String(route.params.page))" type="primary">打开{{ title }}工作台</el-button><router-link :to="target('算法列表')">返回算法库</router-link></section>
-   <router-view v-else :key="route.name==='training-create'?route.fullPath:route.path"/>
+   <router-view v-else :key="route.name==='training-create'?route.fullPath:route.name==='formal-annotation'?JSON.stringify([route.path,route.query.selected]):route.path"/>
    </div>
   </main>
  </div>

@@ -122,7 +122,7 @@ function back(){
 function beforeLogout(event:Event){if(editor.value&&!editor.value.mayLeave())event.preventDefault()}
 onBeforeRouteLeave(()=>editor.value?.mayLeave()??true);
 onBeforeRouteUpdate((to,from)=>
-  (to.params.projectId===from.params.projectId&&to.query.image===from.query.image)||(editor.value?.mayLeave()??true));
+  (to.params.projectId===from.params.projectId&&to.query.image===from.query.image&&to.query.selected===from.query.selected)||(editor.value?.mayLeave()??true));
 onMounted(()=>{window.addEventListener('workspace-before-logout',beforeLogout);void loadLabels();void loadPage(pageNumber.value)});
 onBeforeUnmount(()=>{window.removeEventListener('workspace-before-logout',beforeLogout);controller.abort()});
 </script>
