@@ -35,6 +35,13 @@
 
 - G04.2 关闭（服务端 scope 证据 + Linux 沙箱链路）；G06.1/G07.2/G15.1/G17.2/G18.1 均保持 PARTIAL 并写明具体缺口（Embedded 实景、续用版本整链、真实后端 attempt/日志、样本诊断浏览器读回）。
 
+### 继续（同日晚间：宿主证据复核与两项关闭）
+
+- **G06.1 关闭**：核实 `training-picker.spec.ts` 的 `/picker-fixture` 通过 `preview.mountTrainingPicker` 挂载 **catalog（Embedded）构建**并由 Legacy 壳驱动，4 个跨页/联合/丢响应场景即 Legacy+Embedded 证据；独立 Vue 由 `native-training.spec.ts` 覆盖；配合 120 成员跨页冻结/排除测试与 PREPARE 实消费。此前「Embedded 缺证」判断已更正。
+- **G07.2 关闭**：并发 revision、停用保留另一分类（新增测试）、跨算法拒绝 + 独立 Vue `public-negative-pool.spec.ts`（服务端真值分页、分类失败不渲染空池、300 分类含停用）+ Legacy/Embedded `negative-pool.spec.ts`（本地 5 passed/14.9s）。
+- 累计 **10/42**。报告侧另修两处真实缺陷：终态 `final_epoch` 回退（`5d586643`）、`best_epoch` 从同一遥测补齐（`716847a2`，CI 已证实原为 `missing`）。
+- CI 现状：代码侧最后全绿基线仍为 `d3966e5a`；`5d586643` 之后因 Runner 队列积压全部 `CI_PENDING`。下次会话第一步只读查询 `d4bfc207`（或更新 SHA）的 nav2，确认 5 条链级断言。
+
 ## 2026-12-13 · VUE-MIGRATION-23-CLOSE-FINAL 接续状态
 
 基线 `aa2d1348`（GPT 独立核验失败分片 2：PREPARE 之后仍是准备前断言）。本轮推送：
