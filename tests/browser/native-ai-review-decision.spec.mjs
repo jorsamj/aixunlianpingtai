@@ -239,7 +239,14 @@ test('原生单图决定按真实回执恢复，保留逐图范围、候选隔�
         (req.method()!=='GET'&&(/annotations\//.test(url.pathname)||req.postDataJSON()?.commit)))forbidden.push(url.pathname);
     });
     const selection=page.getByRole('region',{name:'候选选择'});
-    const countSelected=n=>expect(selection.locator('p[aria-live]').filter({hasText:new RegExp('已选 '+n+' 张')})).toBeVisible();
+    const selectionHeading=()=>selection.locator('p[aria-live]');
+    const countSelected=n=>expect(selectionHeading().filter({hasText:new RegExp('已选 '+n+' 张')})).toBeVisible();
+    // With no explicit selection and no frozen range the compact PC review must render no
+    // selection surface at all, instead of a permanent "selected 0" placeholder.
+    const noSelection=async()=>{
+      await expect(selectionHeading()).toHaveCount(0);
+      await expect(selection.getByRole('button',{name:/正式入库/})).toHaveCount(0);
+    };
     const lastBox=page.getByRole('checkbox',{name:'选择 selectable-page.jpg',exact:true});
     const freezeButton=selection.getByRole('button',{name:'选择全部筛选结果'});
     const selectCurrent=selection.getByRole('button',{name:'选择本页'});
@@ -284,7 +291,7 @@ test('原生单图决定按真实回执恢复，保留逐图范围、候选隔�
     await previous.click();
     expect(await (await stale).json()).toMatchObject({selection_stale:true});
     await expect(selection).toContainText('筛选快照已失效，请重新选择');
-    await countSelected(0);
+    await noSelection();
     expect(freezeRequests).toHaveLength(1);
     expect(postBodies).toHaveLength(1);
     expect(forbidden).toEqual([]);
@@ -302,9 +309,10 @@ test('原生单图决定按真实回执恢复，保留逐图范围、候选隔�
     await expect(failed).toBeDisabled();
     await expect(selection.getByRole('button',{name:'清空选择'})).toBeEnabled();
     await page.goto(origin+'/app/#/projects/'+project+'/ai/tasks/'+task+'/review');
-    await countSelected(0);
+    await noSelection();
     await expect(selection.getByText('可操作 0 张',{exact:false})).toHaveCount(0);
-    await expect(selection.getByRole('button',{name:'清空选择'})).toBeDisabled();
+    // Nothing is selected, so there is no clear-selection action to render either.
+    await expect(selection.getByRole('button',{name:'清空选择'})).toHaveCount(0);
     expect(await page.evaluate(key=>sessionStorage.getItem(key),otherKey)).toBe(otherPacket);
     expect(await gt()).toEqual(initialGt);
 
