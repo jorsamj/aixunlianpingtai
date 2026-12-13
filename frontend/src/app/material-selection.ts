@@ -22,6 +22,25 @@ export function readMaterialSelection(actor: string, project: string): ExplicitS
   return value;
 }
 
+// Keep one explicit editor queue per actor/project per browser tab. Replacing
+// it invalidates old routes instead of reinterpreting them as a new selection.
+export function startAnnotationQueue(actor: string, project: string): { id: string; ids: string[] } | undefined {
+  const selection = readMaterialSelection(actor, project);
+  if (!selection) return;
+  const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, '0')).join('');
+  sessionStorage.setItem(materialSelectionKey(actor, project) + ':annotation', JSON.stringify({id, ...selection}));
+  return {id, ids: selection.ids};
+}
+
+export function readAnnotationQueue(actor: string, project: string, id: unknown): string[] {
+  if (!actor || !project || typeof id !== 'string' || !/^[a-f0-9]{32}$/.test(id)) return [];
+  const value = JSON.parse(sessionStorage.getItem(materialSelectionKey(actor, project) + ':annotation') || 'null');
+  if (value?.id !== id || !validMaterialRevision(value.revision) || !Array.isArray(value.ids) ||
+      value.ids.some((item: unknown) => typeof item !== 'string' || !item.trim()) ||
+      new Set(value.ids).size !== value.ids.length) return [];
+  return value.ids;
+}
+
 export function saveMaterialSelection(actor: string, project: string, ids: string[], revision?: number) {
   if (!actor || !project) throw new Error('无法确认素材选择所属账号和项目');
   const key = materialSelectionKey(actor, project);

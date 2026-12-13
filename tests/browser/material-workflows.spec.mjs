@@ -1,5 +1,5 @@
 import {test, expect} from '@playwright/test';
-import {readFileSync} from 'node:fs';
+import {readFileSync,writeFileSync} from 'node:fs';
 
 
 function bmp(width = 100, height = 80, rgb = [42, 120, 210]) {
@@ -874,10 +874,20 @@ test('desktop Vue opens the exact selected annotation queue and restores selecti
   await expect(queue.getByRole('button',{name:'pick-outside.bmp'})).toHaveCount(0);
   await expect(page.getByRole('region',{name:'正式人工标注编辑'})).toBeVisible();
   await expect.poll(()=>page.locator('.editor-world img').evaluate(img=>img.naturalWidth)).toBeGreaterThan(100);
+  const originalQueue=page.url();
   await page.screenshot({path:info.outputPath('r22-annotation-queue.png'),animations:'disabled'});
+  await page.reload();
+  await expect(items).toHaveCount(2);
   await page.getByRole('button',{name:'返回素材库',exact:true}).first().click();
   await expect(page).toHaveURL(/materials\?query=pick$/);
   await expect(page.locator('.material-card.is-selected')).toHaveCount(2);
+  await cards.filter({hasText:'pick-second.bmp'}).locator('.el-checkbox').click();
+  await actions.getByRole('button',{name:'标注',exact:true}).click();
+  await expect(items).toHaveCount(1);
+  await page.goto(originalQueue);
+  await expect(page.getByRole('alert')).toContainText('当前标注选择不可恢复');
+  await expect(page.getByRole('region',{name:'正式人工标注编辑'})).toHaveCount(0);
+  writeFileSync(info.outputPath('r23-project.json'),JSON.stringify({project:project.id}));
 });
 
 test('Vue formal annotation saves across the real queue page boundary and rejects stale GT', async ({page,context,request},info) => {

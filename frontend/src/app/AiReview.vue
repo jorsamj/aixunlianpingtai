@@ -224,12 +224,10 @@ const diagnosticFacts=computed(()=>{
 <template>
  <section class="review-workspace" aria-label="原生 AI 候选审核">
   <header class="review-heading">
-   <div><h2>{{ review.task?.name || '候选审核' }}</h2>
-    <p>任务 {{ taskId }} <template v-if="taskStatus"> · {{ taskStatus }}</template></p>
-   </div>
+   <p :title="taskId">{{ review.task?.name || taskId }} <template v-if="taskStatus"> · {{ taskStatus }}</template></p>
    <div class="review-heading-actions"><router-link :to="{name:'ai-tasks',params:{projectId}}">返回任务列表</router-link>
     <el-button v-if="review.task" :disabled="!!editing" @click="openTransfer('receipt')">转池回执</el-button>
-    <el-button tag="a" :href="legacy">完整审核工作台</el-button></div>
+    <details><summary>其他入口</summary><a :href="legacy">完整审核工作台</a></details></div>
   </header>
   <div v-if="sessionError" role="alert" class="review-notice">
    {{ sessionError }} <el-button @click="verifySession()">重试会话核验</el-button>
@@ -279,7 +277,7 @@ const diagnosticFacts=computed(()=>{
      </section>
      <section v-if="review.task.status.toUpperCase()==='AWAITING_CONFIRMATION'" class="review-selection"
       aria-label="候选选择">
-      <div class="review-selection-heading">
+      <div v-if="review.selectedCount||review.frozenSelection" class="review-selection-heading">
        <p aria-live="polite">
         <template v-if="review.frozenSelection">筛选 {{ review.frozenSelection.filtered_total }} 张 ·
          可操作 {{ review.frozenSelection.count }} 张 · </template>已选 {{ review.selectedCount }} 张

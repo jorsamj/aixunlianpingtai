@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {onBeforeUnmount,ref} from 'vue';
 import {useRoute,useRouter} from 'vue-router';
-import {Collection, EditPen, Files, MagicStick, Refresh, Upload} from '@element-plus/icons-vue';
+import {Collection, Files, MagicStick, Refresh, Upload} from '@element-plus/icons-vue';
 import MaterialLibrary from '../views/MaterialLibrary.vue';
 import MaterialBatchGovernance from '../components/MaterialBatchGovernance.vue';
 import MaterialDatasets from '../components/MaterialDatasets.vue';
@@ -12,7 +12,7 @@ import {useWorkspace} from './main';
 import {legacyUrl} from './navigation';
 import {freezeAiMaterials,summarizeAiMaterials} from '../api/ai-annotation-create';
 import {browseError} from '../api/model-browse';
-import {materialSelectionKey,readMaterialSelection,saveMaterialSelection,validMaterialRevision} from './material-selection';
+import {materialSelectionKey,readMaterialSelection,saveMaterialSelection,startAnnotationQueue,validMaterialRevision} from './material-selection';
 
 const route=useRoute(),router=useRouter(),controller=new AbortController();
 onBeforeUnmount(()=>controller.abort());
@@ -131,14 +131,18 @@ function openAnnotation(image?:string){
 }
 function annotateSelection(){
   if(storageFailed.value||current.filteredAll||!current.selectedItems.length)return;
+  let queue;
+  try{queue=startAnnotationQueue(actorKey,projectId)}catch{storageFailed.value=true;return}
+  if(!queue||queue.ids.length!==current.selectedItems.length||queue.ids.some((id,index)=>id!==current.selectedItems[index])){
+    aiHandoffError.value='当前选择无法恢复。请重新选择要标注的图片。';return;
+  }
   void router.push({name:'formal-annotation',params:{projectId},query:{
-    ...routeQuery(current),image:current.selectedItems[0],selected:'1',return_scroll:String(window.scrollY),
+    ...routeQuery(current),image:queue.ids[0],selected:queue.id,return_scroll:String(window.scrollY),
   }});
 }
 async function locationFor(action:string,page:string){
   if(action==='material-upload'){context.openNativeUpload?.();return}
   if(action==='material-zip'){context.openNativeZip?.();return}
-  if(action==='material-manual'){openAnnotation();return}
   if(action==='material-clean'){
     aiHandoffError.value='';
     if(!current.filteredAll&&!current.selectedItems.length){await router.push({name:'native-cleaning',params:{projectId}});return}
@@ -207,7 +211,6 @@ async function locationFor(action:string,page:string){
 
 const primaryActions=[
   ['上传图片','material-upload','数据集',Upload],
-  ['标注台','material-manual','数据集',EditPen],
   ['ZIP 数据集导入','material-zip','数据集',Files],
   ['AI 预标注','material-ai','自动标注及清洗',MagicStick],
 ] as const;
@@ -259,6 +262,7 @@ const secondaryActions=[
     </template>
     <template v-if="!compact" #selection-actions="{explicit}">
       <el-button v-if="explicit" :disabled="storageFailed" type="primary" @click="annotateSelection">标注</el-button>
+      <small v-else>筛选全选可用于批量任务。逐张标注请在保留筛选的情况下明确勾选素材。</small>
       <el-button :loading="aiHandoffBusy" @click="locationFor('material-ai','自动标注及清洗')">AI 标注</el-button>
       <el-button @click="locationFor('material-clean','自动标注及清洗')">清洗</el-button>
     </template>

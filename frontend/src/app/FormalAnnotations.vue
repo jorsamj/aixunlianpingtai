@@ -8,9 +8,8 @@ import {materialsApi} from '../api/materials';
 import {useReadScope} from '../composables/useReadScope';
 import type {MaterialFilters,MaterialPage} from '../types/materials';
 import {request} from './http';
-import {legacyUrl} from './navigation';
 import {useWorkspace} from './main';
-import {readMaterialSelection} from './material-selection';
+import {readAnnotationQueue} from './material-selection';
 
 const route=useRoute(),router=useRouter(),projectId=String(route.params.projectId);
 const controller=new AbortController(),reads=useReadScope(controller),api=materialsApi({projectId,get:request,signal:controller.signal,memory:{}});
@@ -23,10 +22,10 @@ if(typeof route.query.queue_query==='string')filters.query=route.query.queue_que
 if(typeof route.query.queue_state==='string')filters.annotation_state=route.query.queue_state;
 const search=ref(filters.query),annotationState=ref(filters.annotation_state);
 const active=computed(()=>typeof route.query.image==='string'?route.query.image:'');
-const selectionOnly=route.query.selected==='1';
+const selectionOnly=typeof route.query.selected==='string';
 let selectionIds:string[]=[];
 if(selectionOnly){
-  try{selectionIds=readMaterialSelection(useWorkspace().actorKey,projectId)?.ids??[]}catch{/* Show the empty selection error below. */}
+  try{selectionIds=readAnnotationQueue(useWorkspace().actorKey,projectId,route.query.selected)}catch{/* Show the empty selection error below. */}
 }
 const start=Number(route.query.queue_page??(selectionOnly?1:route.query.page));
 const pageNumber=ref(Number.isSafeInteger(start)&&start>0?start:1);
@@ -36,12 +35,6 @@ const editor=ref<InstanceType<typeof FormalAnnotationEditor>>();
 const index=computed(()=>page.value?.items.findIndex(row=>row.id===active.value)??-1);
 const hasNext=computed(()=>index.value>=0&&!!page.value&&(index.value+1<page.value.items.length||page.value.has_next));
 const queueStatus:Record<string,string>={annotated:'已标注',unannotated:'待标注',confirmed_empty:'已确认无目标',partial:'范围不完整',needs_review:'待审核'};
-const originals=computed(()=>{
-  const query=new URLSearchParams(returnQuery());
-  if(active.value)query.set('detail',active.value);
-  const path=legacyUrl(projectId,'数据集','','',active.value?'material-annotate':'material-manual');
-  return path+'&'+new URLSearchParams({material_id:active.value,return_query:query.toString()});
-});
 function returnQuery(){
   const query:Record<string,string>={};
   for(const key of [...Object.keys(filters),'page','layout','detail','return_scroll']){
@@ -126,7 +119,6 @@ function back(){
   }
   void router.push({name:'materials',params:{projectId},query:returnQuery()})
 }
-function exitToLegacy(){if(!editor.value||editor.value.mayLeave())location.assign(originals.value)}
 function beforeLogout(event:Event){if(editor.value&&!editor.value.mayLeave())event.preventDefault()}
 onBeforeRouteLeave(()=>editor.value?.mayLeave()??true);
 onBeforeRouteUpdate((to,from)=>
@@ -143,7 +135,7 @@ onBeforeUnmount(()=>{window.removeEventListener('workspace-before-logout',before
     </div>
     <aside id="formal-material-queue" class="formal-queue" :class="{'mobile-open':mobileQueueOpen}">
       <div class="queue-title"><h2>素材队列</h2><span v-if="page">{{page.total}} 张</span></div>
-      <div class="queue-tools"><el-button v-if="!active||!labels||(selectionOnly&&!page)" link @click="back">返回素材库</el-button><el-button class="mobile-legacy-annotation" link @click="exitToLegacy">完整标注台</el-button><router-link class="queue-link" :to="{name:'labels',params:{projectId}}">标签管理</router-link></div>
+      <div class="queue-tools"><el-button v-if="!active||!labels||(selectionOnly&&!page)" link @click="back">返回素材库</el-button><router-link class="queue-link" :to="{name:'labels',params:{projectId}}">标签管理</router-link></div>
       <form v-if="!selectionOnly" class="queue-filter" @submit.prevent="searchQueue">
         <el-input v-model="search" aria-label="队列名称" placeholder="搜索图片"/>
         <el-select v-model="annotationState" aria-label="队列标注状态">
@@ -186,7 +178,6 @@ onBeforeUnmount(()=>{window.removeEventListener('workspace-before-logout',before
 </template>
 
 <style scoped>
-@media(min-width:601px){.mobile-legacy-annotation{display:none;}}
 .mobile-queue-control{display:none}
 @media(max-width:600px){
  .formal-workbench{display:flex!important;flex-direction:column;height:auto!important;min-height:0!important}

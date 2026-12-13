@@ -121,6 +121,7 @@ test('原生审核读取 24 张分页及失败诊断，三个视口保留原工�
   expect(reads.filter(([operation])=>operation==='diagnostics')).toHaveLength(1);
   expect(writes).toEqual([]);
   await page.getByRole('button',{name:'关闭检查'}).click();
+  await page.getByText('其他入口',{exact:true}).click();
   const legacy=page.getByRole('link',{name:'完整审核工作台'});
   const destination=new URL(await legacy.getAttribute('href'),page.url());
   expect(destination.pathname).toBe('/');
