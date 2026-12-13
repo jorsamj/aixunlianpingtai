@@ -95,7 +95,12 @@ for name in ('best', 'last'):
     assert any(row['ref'] == ref and row['sha256'] == digest for row in result['verified_models'])
     models[name] = {'sha256': digest, 'size_bytes': path.stat().st_size}
 assert result['training_report']['history']
-print(json.dumps({'task':task_id,'attempt':after.attempt,'version':version['id'],'snapshot':result['snapshot_id'],'models':models}))
+evaluated = result['evaluation']
+assert evaluated['status'] == 'succeeded' and evaluated['image_count'] == 1
+assert evaluated['benchmark_scope']['test_image_count'] == 1
+assert evaluated['benchmark_scope']['binding_level'] == 'bundle_verified'
+print(json.dumps({'task':task_id,'attempt':after.attempt,'version':version['id'],
+                  'snapshot':result['snapshot_id'],'models':models,'test':evaluated['benchmark_scope']}))
 `;
 
 test('a real registered and verified non-default mother model reaches the isolated PREPARE in one browser',async({page,request},info)=>{
