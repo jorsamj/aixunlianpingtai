@@ -227,6 +227,7 @@ def report_display(job_id,task,artifacts,legacy_path,algorithm_id='',version_id=
     original_history=report.get('history') or []
     original_history=original_history if isinstance(original_history,list) else []
     history_source='report' if original_history else 'missing'
+    telemetry_summary={}
     if not original_history and task is not None:
         # Durable trainings keep their epoch telemetry in the task metrics
         # database, not inside training_report. Reuse the same read-only owner
@@ -241,6 +242,7 @@ def report_display(job_id,task,artifacts,legacy_path,algorithm_id='',version_id=
         if isinstance(epochs,list):
             original_history=[_flat_history_row(row) for row in epochs if isinstance(row,dict)]
             history_source='telemetry' if original_history else 'missing'
+        telemetry_summary=dict(telemetry) if isinstance(telemetry,dict) else {}
     original_history=_dedupe_history(original_history)
     history_total=len(original_history)
     history_start=max(0,history_total-200) if history_offset is None else history_offset
@@ -299,6 +301,12 @@ def report_display(job_id,task,artifacts,legacy_path,algorithm_id='',version_id=
         telemetry=finalized.get('training_metrics') or {}
         if isinstance(telemetry,dict):
             result.update(fields(telemetry,('best_epoch',)))
+    if result.get('best_epoch') is None and history_source=='telemetry':
+        # The same recorded telemetry that produced the curve also names the best
+        # epoch; never infer it from the row order.
+        recorded_best=telemetry_summary.get('best_epoch') if isinstance(telemetry_summary,dict) else None
+        if type(recorded_best) is int:
+            result['best_epoch']=recorded_best
     sample_distribution = {}
     snapshot_id = finalized.get('snapshot_id')
     if task and isinstance(snapshot_id, str) and len(snapshot_id) == 64 and all(c in '0123456789abcdef' for c in snapshot_id):

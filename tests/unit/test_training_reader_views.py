@@ -335,3 +335,40 @@ def test_terminal_task_uses_its_last_recorded_epoch_as_the_final_epoch(tmp_path)
     assert done['result']['final_epoch']==2
     assert done['final_metrics']['map50']==0.3
     assert done['best_metrics']['map50']==0.3 and done['metric_source']=='history'
+
+
+def test_durable_report_matches_the_hosted_chain_contract(tmp_path):
+    """Mirror the real durable task: worker job.json + handler result.json + telemetry."""
+    from dataclasses import replace
+    from platform_core.task_runtime import TaskRecord,TaskKind,TaskStatus
+    from platform_core.training_reader_views import report_display
+
+    store,_=_metrics_store(tmp_path,[
+        {'epoch':1,'attempt':1,'duration_seconds':2.5,'images_per_second':1.2,
+         'metrics':{'metrics/mAP50(B)':0.125,'metrics/precision(B)':0.5},
+         'losses':{'train/box_loss':1.5,'val/box_loss':1.25}},
+    ],{'attempt':1,'best_epoch':1})
+    legacy=tmp_path/'job.json'
+    legacy.write_text(json.dumps({'id':'t','task_id':'t','status':'SUCCEEDED','current_epoch':1,
+        'total_epochs':1,'actual_train_params':{'epochs':1,'imgsz':96,'batch':1,'workers':0,'device':'cpu'}}),encoding='utf-8')
+    store.atomic_write_json('t','result.json',{
+        'task_id':'t','snapshot_id':'a'*64,
+        'training_report':{'metrics':{'metrics/mAP50(B)':0.125,'metrics/precision(B)':0.5}},
+        'evaluation':{'status':'succeeded','image_count':1,'ground_truth_box_count':1,
+            'prediction_box_count':1,'error_sample_count':0,'error_samples':[],
+            'benchmark_scope':{'schema_version':1,'test_image_count':1,'binding_level':'bundle_verified'}},
+        'training_lineage':{'task_id':'t','algorithm_id':'a','version_id':'v'}})
+    task=replace(TaskRecord.new('t','p',TaskKind.TRAINING,'payload.json','training:auto'),
+                 status=TaskStatus.SUCCEEDED)
+    report=report_display('t',task,store,legacy)
+    # Exactly what the hosted chain asserts on the formal report response.
+    assert report['history_source']=='telemetry'
+    assert [row['epoch'] for row in report['history']]==[1]
+    assert report['metric_source']=='history'
+    assert report['result']['best_epoch']==1
+    assert report['result']['final_epoch']==1
+    assert report['best_metrics']['map50']==0.125
+    assert report['final_metrics']['map50']==0.125
+    assert report['evaluation_summary']['status']=='succeeded'
+    assert report['evaluation_summary']['image_count']==1
+    assert report['actual_parameters']['epochs']==1
