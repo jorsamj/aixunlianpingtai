@@ -61,9 +61,46 @@ print(json.dumps({'child': child.task_id, 'parent': parent.task_id, 'model': pay
                   'snapshot': frozen['snapshot_id'], 'train_only': frozen['split'].get('train_only_image_ids'),
                   'plan': payload['label_contract']['transfer_plan']}))
 `;
+const train=String.raw`
+import app, hashlib, json, os, subprocess, sys
+from pathlib import Path
+from platform_core.algorithms import list_algorithms
+root, task_id, project_id, algorithm_id = sys.argv[1:]
+assert os.environ.get('GITHUB_ACTIONS') == 'true' and os.environ.get('RUNNER_ENVIRONMENT') == 'github-hosted'
+assert Path(root).name.startswith('xjalgo-browser-') and app.DATA_DIR.resolve() == Path(root).resolve()
+repo, artifacts = app.shared_task_repository(), app.shared_task_artifacts()
+before = repo.get(task_id)
+assert before.project_id == project_id and before.status.value == 'QUEUED', before
+payload = artifacts.read_json(task_id, before.payload_ref)
+assert payload.get('target', 'local') == 'local', payload.get('target')
+assert payload.get('requested_device', payload.get('device')) == 'cpu'
+assert payload['epochs'] == 1 and payload['imgsz'] == 96
+completed = subprocess.run(
+    [sys.executable, 'task_worker.py', '--data-dir', root, '--roles', 'training', '--once'],
+    capture_output=True, text=True, timeout=150,
+    env={**os.environ, 'OMP_NUM_THREADS': '2', 'MKL_NUM_THREADS': '2'},
+)
+after = repo.get(task_id)
+assert completed.returncode == 0 and after.status.value == 'SUCCEEDED', (after.status.value, after.error, completed.stderr[-2500:])
+result = artifacts.read_json(task_id, after.result_ref)
+version = next(row for item in list_algorithms(Path(root) / 'projects' / project_id / 'algorithms.json')
+               if item['id'] == algorithm_id for row in item['versions'] if row['id'] == result['version_id'])
+assert version['training_lineage']['task_id'] == task_id and version['snapshot_id'] == result['snapshot_id']
+assert version['artifact_verified'] is True
+models = {}
+for name in ('best', 'last'):
+    ref = result[f'{name}_model_ref']
+    path = artifacts.artifact_path(task_id, ref)
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    assert any(row['ref'] == ref and row['sha256'] == digest for row in result['verified_models'])
+    models[name] = {'sha256': digest, 'size_bytes': path.stat().st_size}
+assert result['training_report']['history']
+print(json.dumps({'task':task_id,'attempt':after.attempt,'version':version['id'],'snapshot':result['snapshot_id'],'models':models}))
+`;
 
 test('a real registered and verified non-default mother model reaches the isolated PREPARE in one browser',async({page,request},info)=>{
-  test.setTimeout(180000);
+  const hostedTraining=process.env.GITHUB_ACTIONS==='true'&&process.env.RUNNER_ENVIRONMENT==='github-hosted';
+  test.setTimeout(hostedTraining?330000:180000);
   await page.setViewportSize({width:1280,height:720});
   const label='person';
   const name='门岗安全帽隔离首训';
@@ -90,7 +127,7 @@ test('a real registered and verified non-default mother model reaches the isolat
   const python=(source,...args)=>execFileSync('python',['-c',source,data,...args],{
     env:{...process.env,MC_TRAIN_DATA_DIR:data,MC_PLATFORM_VERSION:'browser-test',
       MC_ALLOW_MULTIPLE_PROJECTS_FOR_TESTS:'1',YOLO_CONFIG_DIR:join(data,'ultralytics')},
-    timeout:60000,encoding:'utf8',
+    timeout:source===train?170000:60000,encoding:'utf8',
   }).trim();
   const input=JSON.parse(python(resources));
   const env=await request.post('/api/ultralytics_env/select',{data:{python_path:input.python}});
@@ -238,6 +275,17 @@ test('a real registered and verified non-default mother model reaches the isolat
   await expect(training.getByRole('button',{name:/选择独立 Test · 1 张/})).toBeVisible();
   await training.getByRole('button',{name:'下一步',exact:true}).click();
   await expect(training.getByRole('heading',{name:'训练方案',exact:true})).toBeVisible();
+  if(hostedTraining){
+    await training.getByText('自定义',{exact:true}).click();
+    await training.locator('.el-form-item').filter({has:page.getByText('设备',{exact:true})}).locator('.el-select__wrapper').click();
+    await page.getByRole('option',{name:/^CPU/}).click();
+    for(const [label,value] of [['Epochs','1'],['图像尺寸','96']]){
+      const input=training.getByRole('region',{name:'常用训练参数'}).locator('.el-form-item')
+        .filter({has:page.getByText(label,{exact:true})}).getByRole('spinbutton');
+      await input.fill(value);
+      await input.press('Tab');
+    }
+  }
   await training.getByRole('button',{name:'下一步',exact:true}).click();
   await expect(training.getByRole('heading',{name:'确认创建',exact:true})).toBeVisible();
   await training.getByRole('button',{name:'取消',exact:true}).click();
@@ -282,4 +330,16 @@ test('a real registered and verified non-default mother model reaches the isolat
   await writeFile(evidence,JSON.stringify(prepared,null,2));
   await info.attach('verified-training-input.json',{path:evidence,contentType:'application/json'});
   await page.screenshot({path:info.outputPath('mother-model-prepared-task-1280x720.png'),animations:'disabled'});
+  if(hostedTraining){
+    const archived=JSON.parse(python(train,taskId,project,algorithm));
+    expect(archived).toMatchObject({task:taskId,snapshot:prepared.snapshot});
+    const report=await request.get(`/api/v44/projects/${project}/jobs/${taskId}/report`,{
+      params:{reader_view:true,algorithm_id:algorithm,version_id:archived.version},
+    });
+    expect(report.ok(),await report.text()).toBe(true);
+    expect(await report.json()).toMatchObject({
+      job_id:taskId,version_id:archived.version,history:[expect.objectContaining({epoch:1})],
+    });
+    await info.attach('verified-training-archive.json',{body:JSON.stringify(archived),contentType:'application/json'});
+  }
 });
