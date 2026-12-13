@@ -1284,3 +1284,9 @@ Artifact（GPT 可直接取用目视/证据审查）：
 - 修复：`AiConfigurationService.v35_delete_prompt_template` 现先查活动引用；`app._v35_active_prompt_template_references` 以只读方式按 `AI_ANNOTATION` 活动状态（QUEUED/RUNNING/AWAITING_CONFIRMATION/CANCEL_REQUESTED）分页扫描任务载荷中的冻结模板 ID；存在引用 → 409 `AI_PROMPT_TEMPLATE_REFERENCES_ACTIVE`，扫描超过 500 条活动任务 → 409 `AI_PROMPT_TEMPLATE_REFERENCES_UNVERIFIED`（fail-closed，不猜）。
 - 回归：`tests/api/test_prompt_templates.py` 2 passed（有引用拒绝且模板仍在；无引用时原删除合同不变）。
 - 仍缺：坐标诊断的浏览器实景（宽高/坐标空间/错误坐标拒绝，服务端已有 `test_annotation_coordinate_contract.py` 64 项）、模板版本冻结在旧任务中的 UI 读回、角色与直接 API 权限的三宿主取证。按原标准不关闭。
+
+**G17.2 保持 PARTIAL（软件可验证面已覆盖，真实后端实景仍缺）**
+
+- 已实现并取证：任务详情显示真实「执行尝试」「重试自」与「准备子任务 ID」（`e8606386`/`70811974`）；「训练曲线」按排队/等待资源/运行中未出首 epoch/失败/取消/无记录给出不同空态（`d6aea25a`）；日志读取为整段替换而非追加，且回调以 `param('task')` 与 `task.value.task_id` 双重校验，旧任务日志不会写入新任务；切换任务会 `stopPolling` 并 abort 旧轮询。
+- 本地 Chrome：`frontend/tests/training-tasks-native.spec.ts` **15 passed**（含游标、详情身份、取消真值、恢复、暂停 CAS、迟到恢复、尝试与空态）。
+- 仍缺：真实后端任务的 attempt/日志/实时偏移三宿主实景截图；执行安全核心相关改动仍为独立授权。
