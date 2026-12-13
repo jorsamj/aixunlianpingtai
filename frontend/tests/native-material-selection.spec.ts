@@ -45,12 +45,13 @@ test('material selection supports invert page and exclude page selected',async({
       return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"/>'});
     }
     if(path.endsWith('/status-counts'))return route.fulfill({json:{total:2,annotated:2,boxes:2,unprocessed:0,processed:2,revision:1}});
+    if(path.endsWith('/annotation-counts'))return route.fulfill({json:{total:2,annotated:2,unannotated:0,confirmed_empty:0,unknown:0}});
     if(path.endsWith('/labels'))return route.fulfill({json:{items:[{code:'fire',class_id:0}]}});
     return route.fulfill({json:{ok:true,items:[]}});
   });
   await page.goto('/app/#/projects/p/materials');
   await expect(page.getByText('m1.png')).toBeVisible();
-  await expect(page.getByText('已标注 2 · 待处理 0 · 检测框 2')).toBeVisible();
+  await expect(page.getByText('当前范围 共 2 张 · 已标注 2 · 未标注 0 · 已确认无目标 0 · 未知 0')).toBeVisible();
   const firstCard=page.locator('.material-card').filter({hasText:'m1.png'});
   await firstCard.getByText('素材信息',{exact:true}).click();
   await expect(firstCard.getByText('质量 已处理 · 来源 local')).toBeVisible();
@@ -126,7 +127,9 @@ test('material selection supports invert page and exclude page selected',async({
   await page.goto('/app/#/projects/p/materials');
   await page.getByRole('textbox',{name:'素材名称'}).fill('m2');
   await page.getByRole('button',{name:'查询素材'}).click();
-  await expect(page.locator('.selection-count')).toHaveText('已选 0 张');
+  // Changing the query drops the explicit selection; no empty selection surface may stay.
+  await expect(page.locator('.selection-count')).toHaveCount(0);
+  await expect(page.getByRole('button',{name:/^删除所选 \d+ 张$/})).toHaveCount(0);
 });
 
 test('dataset deep links bind restored filtered selections and reject a wider AI handoff',async({page},info)=>{
@@ -201,7 +204,8 @@ test('dataset deep links bind restored filtered selections and reject a wider AI
   await page.goto(base+'?dataset_id=ds-smoke');
   await page.reload();
   await expect(page.getByText('smoke-2.png',{exact:true})).toBeVisible();
-  await expect(page.locator('.selection-count')).toHaveText('已选 0 张');
+  await expect(page.locator('.selection-count')).toHaveCount(0);
+  await expect(page.getByRole('button',{name:/^删除所选 \d+ 张$/})).toHaveCount(0);
   await page.goto(base+'/annotate?dataset_id=ds-smoke&image=smoke-1');
   const queue=page.getByRole('complementary').filter({has:page.getByRole('heading',{name:'素材队列'})});
   await expect(queue.getByRole('button',{name:'smoke-2.png',exact:true})).toBeVisible();

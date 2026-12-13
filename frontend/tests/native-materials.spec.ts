@@ -97,13 +97,13 @@ test(`native material library keeps scoped browsing, selection and original work
     return route.fulfill({status:404,json:{detail:'unexpected request'}});
   });
   await page.goto('/app/#/projects/p/materials?label=smoke&annotation_state=needs_review&quality_status=processed&source_batch_id=zip-1');
-  await expect(page.getByRole('status').filter({hasText:'当前范围已标注 55'})).toContainText('未标注 35');
+  await expect(page.getByRole('status').filter({hasText:'当前范围 共 96 张'})).toContainText('已标注 55');
   await expect(page.getByRole('heading',{name:'素材库',exact:true})).toBeVisible();
   const image=page.getByRole('img',{name:'p1.png',exact:true});
   await expect(image).toHaveAttribute('loading','lazy');
   for(const [key,value] of Object.entries({label:'smoke',annotation_state:'needs_review',quality_status:'processed',source_batch_id:'zip-1'}))
     expect(queries[0].searchParams.get(key)).toBe(value);
-  await expect(page.locator('.material-card').getByRole('button',{name:'人工标注',exact:true})).toBeVisible();
+  await expect(page.locator('.material-card').getByRole('button',{name:'标注',exact:true})).toBeVisible();
   await page.getByRole('button',{name:'更多操作 p1.png',exact:true}).click();
   await page.getByRole('menuitem',{name:'改名',exact:true}).click();
   await page.getByRole('textbox',{name:'新素材名称'}).fill('现场照片.png');
@@ -140,7 +140,7 @@ test(`native material library keeps scoped browsing, selection and original work
   await page.reload();
   await expect(drawer.getByRole('heading',{name:'p2.png'})).toBeVisible();
   await expect(page.getByText('已选 2 张',{exact:false}).first()).toBeVisible();
-  await drawer.getByRole('button',{name:'人工标注',exact:true}).click();
+  await drawer.getByRole('button',{name:'标注',exact:true}).click();
   await expect(page).toHaveURL(/materials\/annotate.*image=p2/);
   const editor=page.getByRole('region',{name:'正式人工标注编辑'});
   const draw=editor.getByRole('button',{name:'画框',exact:true});
@@ -217,13 +217,18 @@ test(`native material library keeps scoped browsing, selection and original work
   await page.getByRole('option',{name:'项目乙',exact:true}).click();
   await expect(page).toHaveURL(/projects\/q\/materials/);
   await expect(page.getByRole('img',{name:'q1.png',exact:true})).toBeVisible();
-  await expect(page.getByText('已选 0 张',{exact:false})).toBeVisible();
+  // The previous project's explicit selection must not leak into the new project as an empty bar.
+  await expect(page.locator('.selection-count')).toHaveCount(0);
+  await expect(page.locator('.selected-materials')).toHaveCount(0);
+  await expect(page.getByRole('button',{name:/^删除所选 \d+ 张$/})).toHaveCount(0);
   await page.goto('/app/#/projects/p/materials?detail=foreign');
   await expect(drawer.getByText('素材响应项目身份不一致')).toBeVisible();
   materialRevision++;
   await page.reload();
   await expect(page.getByText('素材库修订已变化，请重新选择素材。')).toBeVisible();
-  await expect(page.getByText('已选 0 张',{exact:false})).toBeVisible();
+  await expect(page.locator('.selection-count')).toHaveCount(0);
+  await expect(page.locator('.selected-materials')).toHaveCount(0);
+  await expect(page.getByRole('button',{name:/^删除所选 \d+ 张$/})).toHaveCount(0);
 });
 }
 

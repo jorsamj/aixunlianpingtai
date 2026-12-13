@@ -164,7 +164,9 @@ test('原生审核拒绝错配身份，切项目与离页取消在途读取',asy
   const cancelled=page.waitForEvent('requestfailed',{predicate:r=>r.url().includes('/slow/candidates')});
   await navigate(route('empty',other.id));
   await cancelled;
-  await expect(page.getByText('任务 empty · 失败')).toBeVisible();
+  const emptyIdentity=page.locator('.review-heading').getByTitle('empty',{exact:true});
+  await expect(emptyIdentity).toBeVisible();
+  await expect(emptyIdentity).toContainText('失败');
   await expect(page.getByText('尚未生成候选结果')).toBeVisible();
   await expect(page.getByText('0 张',{exact:true})).toHaveCount(0);
 
@@ -211,7 +213,8 @@ test('原生审核拒绝错配身份，切项目与离页取消在途读取',asy
     review_revision:1,filtered_total:1,count:1,reasons:{}}}).catch(()=>{});
   await expect(page.getByText('reviewer-three',{exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:'候选 3.jpg'})).toBeVisible();
-  await expect(page.getByText('已选 0 张',{exact:true})).toBeVisible();
+  // Switching account drops the in-flight freeze instead of showing a zero-count selection surface.
+  await expect(page.locator('.review-selection').getByText(/已选 \d+ 张/)).toHaveCount(0);
   await expect(page.getByText(/可操作 1 张/)).toHaveCount(0);
 });
 

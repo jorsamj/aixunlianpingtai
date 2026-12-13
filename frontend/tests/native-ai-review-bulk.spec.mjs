@@ -226,7 +226,9 @@ test('冻结→排除→封存→确认→进度→成功，随后可发起第�
   await expect(confirm).toHaveCount(0);
   await dialog.getByRole('button',{name:'完成',exact:true}).click();
   expect(state.executes).toBe(1);
-  await expect(page.locator('.review-selection').getByText(/已选 0 张/).first()).toBeVisible();
+  // The completed batch clears the explicit selection: no empty heading and no formal action stays.
+  await expect(page.locator('.review-selection').getByText(/已选 \d+ 张/)).toHaveCount(0);
+  await expect(page.locator('.review-selection').getByRole('button',{name:/正式入库/})).toHaveCount(0);
 
   // Second operation after a terminal result: fresh identity, last result kept.
   await page.getByRole('button',{name:'选择全部筛选结果'}).click();

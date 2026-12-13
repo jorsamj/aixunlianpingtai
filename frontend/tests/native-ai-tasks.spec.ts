@@ -79,6 +79,7 @@ test('native AI task list opens the existing review route and links back to the 
  await expect(page).toHaveURL(/\/app\/#\/projects\/p\/ai\/tasks\/task-1\/review$/);
  const back=page.getByRole('link',{name:'返回任务列表',exact:true});
  await expect(back).toHaveAttribute('href','#/projects/p/ai/tasks');
+ await page.getByText('其他入口',{exact:true}).click();
  const fullWorkbench=page.getByRole('link',{name:'完整审核工作台',exact:true});
  await expect(fullWorkbench).toBeVisible();
  const destination=new URL((await fullWorkbench.getAttribute('href'))!,page.url());
