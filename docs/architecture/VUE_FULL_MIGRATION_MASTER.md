@@ -2,9 +2,20 @@
 
 ## 当前状态
 
+> 2026-12-14 有效状态（顶部统一，历史行保留）。
+>
+> - 最新远端与本地 HEAD：`105522c9e742646eb9e05464214b90691aa4e063`（VUE-MIGRATION-24 进行中；随后前端提交待推送）。
+> - 最近一次全绿代码基线：`44037dae`（Run 49125802458 六个 Job 全 SUCCESS + `Training Input Integrity` / `Remote Conversion Runtime` / `Task Runtime Truth`）；仅文档变动的 `725e727c` Run 49128209474 六 Job 亦 SUCCESS。
+> - 已关闭 7/42：G04.1、G10.1、G12.1、G12.3、G12.5、G17.1、G22.1。剩余 35 项（G05.2 DEFERRED、RC.2 独立授权阻断）。
+> - 真实视觉状态：`VISUAL_NOT_VERIFIED`（证据 Artifact 已交付，目视裁决由 GPT 执行）。
+> - Legacy 依赖：独立 Vue 仍保留合法历史回退入口（任务完整操作、停止任务原页面、完整训练溯源、完整审核工作台等）；这些按「合法历史回退」保留，不得删除冒充原生化。
+> - 真实业务已 CI_PASS：正式训练创建 → PREPARE → 真实 CPU 训练 → 版本/best-last/Artifact → 正式报告曲线 → 固定 Test 评测；冻结引用负样本消费与冻结 Test 成员校验（Linux）。
+> - 现场/硬件边界：生产、真实 GPU/Agent/OSS/新畅联、BM1688 = `FIELD_PENDING` / `HARDWARE_PENDING`；任务执行安全核心与生产操作维持独立授权。
+
 | 项目 | 当前证据 |
 |---|---|
 | 唯一开发分支 | `feature/external-algorithm-publishing` |
+| VUE-MIGRATION-24 | 进行中。24A（报告 best/final 分离、重试 attempt 遥测隔离、0 与缺失语义）、24C（冻结 Test 成员服务端校验）、24G（训练摘要与任务详情操作层级）已提交。原 42 项分母不变。 |
 | VUE-MIGRATION-23-CLOSE | 基线 `48dc33bd8c71192617643e39e0b156b46ee95382`，Push 1 成功 1 失败、PR 22 成功、P1Z SKIPPED。当前实测 UI 构建 `82e4fa5fd0f3ee4afc0ff3d5ecd446db3048ad8e`。RC **IN_PROGRESS**。 |
 | VUE-MIGRATION-22 | 基线 `4de14de29e7d6563342e43d32ddfce3245148a27`，Push 2 成功 1 失败，PR 22 成功，P1Z 成功。当前 PC 实测构建 `17e3864787243f10572877ccae6c5f2297e2a7b9`。RC **IN_PROGRESS**。 |
 | VUE-MIGRATION-21 | 开工远端 `6ce1d770a7286b2e8d45f87237c5b02794c51ab1`，PR 22 成功，Push 5 成功 1 失败，P1Z 通过。原 `bb0de0500cfb3df921c1eee7acac495c8328dd47` 已按原 SHA 正常快进推送。独立 Vue 与 Embedded 本轮离线构建 `34de795664712328a0ecd47e0669a198f3222de9`。精确交付 SHA 的托管结果独立核验，RC **IN_PROGRESS**。 |
@@ -1192,3 +1203,37 @@ Artifact（GPT 可直接取用目视/证据审查）：
 
 - 已验证：真实 CPU 训练 `SUCCEEDED`；`training_lineage.task_id`、`snapshot_id`、`artifact_verified=True`、best/last 权重实际文件 SHA256 与 `verified_models` 逐条一致；正式报告 `GET /api/v44/.../report?reader_view=true` 返回 `job_id`/`version_id` 与 `history:[{epoch:1}]`，曲线来自任务遥测 Owner（`history_source=telemetry`，新增拍平与来源标注）；固定 Test 评测 `status=succeeded`、`image_count=1`、`benchmark_scope.test_image_count=1`、`binding_level=bundle_verified`、`protocol.predict_imgsz=128`（正式盲测下限）。
 - 未验证：`error_samples` 样本诊断在正式报告中的显式断言、best epoch 与 final epoch 的分离断言。按原标准保持 PARTIAL，不提前关闭。
+
+## VUE-MIGRATION-24 · Legacy 依赖分级（有效状态）
+
+原则：**存在 Legacy 链接不等于迁移失败**；只有「Vue 已部分实现、正常业务仍需跳回 Legacy」或「Vue 未实现」才计入待补。禁止删除合法的历史回退入口。
+
+| 业务域 | Vue 原生实际承接（证据） | Legacy 入口角色 | 分级 |
+|---|---|---|---|
+| 训练创建 | 三步弹窗、正式 202、PREPARE/READY、冻结引用（`44037dae` CI） | 无必需回退 | A |
+| 训练任务 | 列表/详情四 Tab、暂停/继续/停止/恢复/核验（`training-tasks-native` 本地 8 项通过；本批把低频回退收进「更多任务操作」） | 完整任务操作、停止任务**原页面**（历史回退，语义不同） | A |
+| 训练报告 | 曲线/best/final/独立评测/样本诊断/溯源入口；真实非空报告已 CI 读回 | 「完整训练溯源 / 原训练溯源」= 历史深链 | A |
+| AI 任务 / 审核 / 清洗 | 三栏审核、批量 GT、真实清洗 Worker 与原回执 | 「完整审核工作台 / 完整清洗工作台」= 历史回退 | A |
+| 素材库 / 上传 / ZIP / 标注 | 浏览、直接标注、ZIP 6 列复核、批量与恢复 | 「完整上传工作台」= 历史回退 | A（上传正式确认路径本批未重验 → 见下） |
+| 负样本池（公共/算法） | 原生池页与分类治理 | 原池入口 = 历史回退 | A（成员逐成员读回本批未重验） |
+| 算法库 / 版本 / 报告 | 卡片式算法库、版本详情、版本报告、回退 | 版本 `conversion/delivery/lineage` 原页 = 历史与深度操作回退 | A |
+| 转换 | 创建、详情、历史、环境四页 | 「完整转换工作台」= 历史回退 | A（正式产物交付见 24F） |
+| 交付与发布 | `ModelDeliveryNative`、`ExternalPublish` | 「完整新畅联交付工作台」= 历史回退 | A（现场发布 FIELD_PENDING） |
+| 节点与环境 | `ServiceNodes`、`TrainingEnvironments`、`ConversionEnvironment` | 原部署资源页 = 历史回退 | 尚未核实（轮换/安装受理未逐项重验） |
+| 平台对接 / 迁移 | `PlatformIntegration`、`ExternalMigration`、`MigrationCenter` | 原平台对接工作台 = 历史回退 | 尚未核实 |
+| 存储 | `StorageManagement` | 原存储配置页 = 历史回退 | 尚未核实（非空归档场景待验） |
+| 畅联云数据 | `ChangLianData` | 「原数据查看」= 历史只读回退 | A |
+| 视频切帧 | `VideoTasks` | 原切帧工作台 = 历史回退 | 尚未核实（暂停/停止后已生成帧与用途归集待验） |
+| 场景验证 / 困难样本 | `ScenarioValidation`、训练报告的困难样本入口 | 历史评测回执 | 尚未核实 |
+
+- **B/C 类待补**（正常业务仍需 Legacy 的项）本清单尚未确认存在；在 24A–24F 逐批实测中如发现，按域补齐并在本表更新。
+- 「尚未核实」不得作为通过；每项须在对应批次取得真实浏览器证据后改为 A 或 B/C。
+- 本次不新增分母，不另建台账；本表即 Legacy 依赖的有效状态。
+
+### 24G/24A/24C 本轮已交付（有效）
+
+- 训练摘要以真实母模型名称领衔，原始资产引用降为可查看的独立技术行；Embedded 步骤标题不再与步骤条重复（`70811974`）。
+- 任务详情底部技术链接与重复停止入口收进「更多任务操作」；准备子任务 ID 以数据行展示、支持查看（`70811974`）。
+- 报告新增「最终 Epoch 记录」与 `best≠final` 明示、缺失态声明「缺失不等于 0」；新增 `final_metrics`、`metric_source`、`final_epoch`（`cc96e600`）。
+- 遥测按最新 attempt 隔离、重复 epoch 去重保留最后记录、分页边界显式（`cc96e600` 单测 15 项）。
+- 负样本证明对冻结 Test 做服务端真实校验（project/算法/基座/角色/五个 revision/成员），并绑定展开成员（`e426dcc8`）。
