@@ -6,6 +6,22 @@
 
 从主台账末节 VUE-MIGRATION-23-CLOSE 接续。沿用原 42 个动作编号。任务执行安全核心仍按长期规则单独授权。
 
+## 2026-12-14 · VUE-MIGRATION-24-PRODUCT-CLOSE 接续状态
+
+基线 `725e727c`（其 Run 49128209474 六 Job 全 SUCCESS）。本轮推送：
+
+- `cc96e600` 报告 best/final 分离：`final_epoch`/`final_metrics`/`metric_source`，最佳指标只取**记录的 best_epoch 行**而非最后一行；遥测按最新 `attempt` 隔离（`_latest_attempt_epochs`），重复 epoch 去重保留最后记录；0 值保留、缺失为 None；前端新增「最终 Epoch 记录」与最佳≠最终明示、缺失声明。
+- `e426dcc8` 负样本证明前**服务端真实校验冻结 Test**（project/算法/基座/角色/五 revision/成员），并把展开成员写入摘要；`105522c9` 纳入既有训练 CI Job。
+- `70811974` 24G：训练摘要以真实母模型名领衔（原始 `asset:` 引用降为独立技术行）、Embedded 步骤标题去重；任务详情把底部技术链接与重复停止入口收进「更多任务操作」，准备子任务 ID 改为数据行。
+- `4f7b0f78` 报告「样本诊断」暴露已记录的评测计数（0 保持 0、缺失不虚构），并用正式评分器证明 FP/FN 样本身份（image_id、内容 SHA、GT/预测框、类别、置信度）。
+- `10cc7cd5` 台账顶部状态统一 + Legacy 依赖分级表（A/B/C/D，未核实项如实标注）。
+- `d3966e5a` **G04.2 关闭**（服务端 scope 证据：72 项 API 测试 + 真实 Linux 沙箱链路）。
+- `63cf2b39` **G06.1 服务端合同证据**：120 成员 50/50/20 三次分页 + 跨页排除 8 名 + 精确读回 + revision 失配 409；G06.1 仍因 Embedded 宿主实景缺证保持 PARTIAL。
+
+当前：已关闭 **8/42**（原 6 + G04.1 + G04.2）；剩余 34（G05.2 DEFERRED、RC.2 独立授权）。本地定向验证：`test_training_reader_views` 12、`test_training_evaluation` 40、`test_w10_negative_closed_loop` 27、`test_mother_model_preinstall` 72、登录 auth 26、`npm run build --prefix frontend` 双构建、`training-tasks-native`/`native-training`/`native-training-report` 本地 Chrome 通过。
+
+下一步：等 `63cf2b39` 的前端 CI；随后按 24D/24E 补 Embedded 宿主与项目切换/角色证据；24F 需正式 best.pt 传递（未授权下载/重建，保持待办）；视觉仍 `VISUAL_NOT_VERIFIED`。
+
 ## 2026-12-13 · VUE-MIGRATION-23-CLOSE-FINAL 接续状态
 
 基线 `aa2d1348`（GPT 独立核验失败分片 2：PREPARE 之后仍是准备前断言）。本轮推送：
