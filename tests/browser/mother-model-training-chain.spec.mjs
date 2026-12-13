@@ -133,7 +133,12 @@ for name in ('best', 'last'):
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
     assert any(row['ref'] == ref and row['sha256'] == digest for row in result['verified_models'])
     models[name] = {'sha256': digest, 'size_bytes': path.stat().st_size}
-assert result['training_report']['history']
+assert result['training_report']['metrics'], result['training_report'].get('metrics')
+# Durable trainings keep epoch telemetry in the task metrics database; the formal
+# report reader reuses that same owner instead of inventing a report history.
+from platform_core.training_metrics import read_metrics
+telemetry = read_metrics(artifacts.artifact_path(task_id, 'training-metrics.sqlite3'), include_history=True)
+assert telemetry.get('epochs'), telemetry
 evaluated = result['evaluation']
 assert evaluated['status'] == 'succeeded' and evaluated['image_count'] == 1
 assert evaluated['benchmark_scope']['test_image_count'] == 1

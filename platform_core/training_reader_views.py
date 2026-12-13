@@ -11,6 +11,37 @@ CONFIG=PARAMETERS+('framework','model','requested_device','gpu_policy','precisio
 # Verifiable execution parameters only. Resolution-derived fields (for example a
 # requested "auto" device) are skipped rather than reported as inconsistencies.
 _COMPARABLE_PARAMS=('device','batch','workers','cache','precision','imgsz','epochs')
+# The epoch telemetry owner stores Ultralytics keys (``metrics/mAP50(B)``,
+# ``train/box_loss``). The report history contract is flat, so the reader view
+# normalizes one recorded row instead of teaching the UI two shapes.
+_HISTORY_METRICS=(
+    ('map50',('map50','metrics/mAP50(B)','metrics/map50(B)')),
+    ('map50_95',('map50_95','map5095','metrics/mAP50-95(B)','metrics/map50-95(B)')),
+    ('precision',('precision','metrics/precision(B)','metrics/precision(b)')),
+    ('recall',('recall','metrics/recall(B)','metrics/recall(b)')),
+)
+
+
+def _flat_history_row(row):
+    """One recorded epoch row in the flat report-history shape (never invented)."""
+    from collections.abc import Mapping
+    if not isinstance(row, Mapping):
+        return {}
+    nested=row.get('metrics') if isinstance(row.get('metrics'),Mapping) else {}
+    losses=row.get('losses') if isinstance(row.get('losses'),Mapping) else {}
+    flat={key:value for key,value in row.items() if key not in {'metrics','losses','learning_rates','sampled_at'}}
+    for target,aliases in _HISTORY_METRICS:
+        for alias in aliases:
+            if alias in nested: flat[target]=nested[alias]; break
+            if alias in row: flat[target]=row[alias]; break
+    for key,value in losses.items():
+        name=str(key)
+        flat[name.split('/',1)[1] if name.startswith('train/') else
+             'val_'+name.split('/',1)[1] if name.startswith('val/') else name]=value
+    learning_rates=row.get('learning_rates')
+    if isinstance(learning_rates,Mapping) and learning_rates:
+        flat.setdefault('learning_rate',next(iter(learning_rates.values())))
+    return flat
 
 
 def _comparable_param(value):
@@ -178,6 +209,21 @@ def report_display(job_id,task,artifacts,legacy_path,algorithm_id='',version_id=
         'metric_credibility':finalized.get('metric_credibility') if task else None})
     original_history=report.get('history') or []
     original_history=original_history if isinstance(original_history,list) else []
+    history_source='report' if original_history else 'missing'
+    if not original_history and task is not None:
+        # Durable trainings keep their epoch telemetry in the task metrics
+        # database, not inside training_report. Reuse the same read-only owner
+        # the legacy report already reads, so the reader view shows the real
+        # curve instead of an empty one; still never invents a row.
+        from .training_metrics import read_metrics
+        try:
+            telemetry=read_metrics(artifacts.artifact_path(job_id,'training-metrics.sqlite3'),include_history=True)
+        except (OSError,ValueError):
+            telemetry={}
+        epochs=telemetry.get('epochs') if isinstance(telemetry,dict) else None
+        if isinstance(epochs,list):
+            original_history=[_flat_history_row(row) for row in epochs if isinstance(row,dict)]
+            history_source='telemetry' if original_history else 'missing'
     history_total=len(original_history)
     history_start=max(0,history_total-200) if history_offset is None else history_offset
     history=[fields(row,('epoch','map50','map50_95','mAP50_95','map5095','precision','recall','f1','F1','box_loss','val_box_loss','cls_loss','val_cls_loss','dfl_loss','val_dfl_loss','learning_rate','duration_seconds','images_per_second')) for row in original_history[history_start:history_start+history_limit] if isinstance(row,dict)]
@@ -298,4 +344,4 @@ def report_display(job_id,task,artifacts,legacy_path,algorithm_id='',version_id=
         'credibility':fields(canonical.get('metric_credibility'),('status','level','message','reason','note','source')),
         'warnings':[value for value in warnings if value], 'quality_status':quality['status'],
         'timing':timing_payload,
-        'history':history,'history_truncated':history_start>0 or history_start+history_limit<history_total,'history_total':history_total,'history_offset':history_start,'history_limit':history_limit,'history_has_next':history_start+history_limit<history_total}
+        'history':history,'history_truncated':history_start>0 or history_start+history_limit<history_total,'history_total':history_total,'history_offset':history_start,'history_limit':history_limit,'history_has_next':history_start+history_limit<history_total,'history_source':history_source}

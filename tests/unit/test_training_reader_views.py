@@ -97,3 +97,45 @@ def test_report_display_warns_on_requested_actual_parameter_drift(tmp_path):
         'actual_train_params':{**actual,'batch':4}})
     consistent=report_display('t',task,store,tmp_path/'missing.json')
     assert not [value for value in consistent['warnings'] if '冻结/请求值' in value]
+
+
+def test_reader_history_falls_back_to_the_real_epoch_telemetry(tmp_path):
+    """A durable training keeps its curve in the metrics owner, not the report."""
+    import sqlite3
+    from platform_core.task_runtime import TaskRecord,TaskKind
+    from platform_core.task_runtime.artifacts import ArtifactStore
+    from platform_core.training_reader_views import report_display
+
+    store=ArtifactStore(tmp_path/'artifacts')
+    task=TaskRecord.new('t','p',TaskKind.TRAINING,'payload.json','training:auto')
+    store.atomic_write_json('t','result.json',{'training_report':{'metrics':{'metrics/mAP50(B)':0.0}}})
+    metrics=store.artifact_path('t','training-metrics.sqlite3')
+    db=sqlite3.connect(metrics)
+    try:
+        db.execute('CREATE TABLE summary(id INTEGER PRIMARY KEY, value TEXT)')
+        db.execute("INSERT INTO summary VALUES(1,'{}')")
+        db.execute('CREATE TABLE epochs(id INTEGER PRIMARY KEY, value TEXT)')
+        db.execute('INSERT INTO epochs(value) VALUES(?)',(json.dumps({
+            'epoch':1,'duration_seconds':2.5,'images_per_second':1.2,
+            'metrics':{'metrics/mAP50(B)':0.125,'metrics/precision(B)':0.5},
+            'losses':{'train/box_loss':1.5,'val/box_loss':1.25},
+            'learning_rates':{'lr/pg0':0.01},
+        }),))
+        db.commit()
+    finally:
+        db.close()
+    report=report_display('t',task,store,tmp_path/'missing.json')
+    # The telemetry row is normalized into the flat report-history contract, so the
+    # real measured curve and losses reach the page instead of epoch-only rows.
+    assert report['history']==[{'epoch':1,'duration_seconds':2.5,'images_per_second':1.2,
+        'map50':0.125,'precision':0.5,'box_loss':1.5,'val_box_loss':1.25,'learning_rate':0.01}]
+    assert report['history_source']=='telemetry' and report['history_total']==1
+    # A report that already owns its history keeps that authoritative source.
+    store.atomic_write_json('t','result.json',{'training_report':{'history':[{'epoch':1,'map50':0.25}]}})
+    own=report_display('t',task,store,tmp_path/'missing.json')
+    assert own['history']==[{'epoch':1,'map50':0.25}] and own['history_source']=='report'
+    # Neither report history nor telemetry stays an honest missing state.
+    metrics.unlink()
+    store.atomic_write_json('t','result.json',{'training_report':{}})
+    missing=report_display('t',task,store,tmp_path/'missing.json')
+    assert missing['history']==[] and missing['history_source']=='missing'
