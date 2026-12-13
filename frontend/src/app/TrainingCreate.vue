@@ -370,7 +370,7 @@ function payload(){
  // 手动批大小不得超过本次训练图片数；负样本池素材不计入该批大小口径，
  // 否则请求值会大于服务端实际 train image count。
  const explicitTrain=Math.max(0,(draft.materialIds||[]).length-negative.value.count);
- const trainCount=draft.trainSelectionRef?Number(draft.trainSelectionCount)||explicitTrain:explicitTrain;
+ const trainCount=explicitTrain>0?explicitTrain:(Number(draft.trainSelectionCount)||0);
  if(draft.trainingMode==='custom'&&trainCount>0&&Number(draft.resource.batch)>trainCount)
   draft.resource.batch=trainCount;
  return buildTrainingStartPayload({draft,target:target.value,algorithm:engine.value,trainingDraftToRequest,serverPresets:serverPresets.value});}
