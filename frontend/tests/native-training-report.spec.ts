@@ -9,8 +9,10 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   const paths:string[]=[];
   const reportBase={ok:true,project_id:'p',job_id:'t',algorithm_id:'a',version_id:'v',state:'AVAILABLE',
     val_metrics:{map50:0,map50_95:.4},test_metrics:{},best_metrics:{map50:.5},test_status:'not_generated',
+    final_metrics:{map50:.45,precision:.61,recall:0},metric_source:'history',history_source:'telemetry',
+    evaluation_summary:{status:'succeeded',image_count:2,ground_truth_box_count:3,prediction_box_count:1,error_sample_count:1},
     configuration:{workers:4},actual_parameters:{workers:0},historical_parameters:{batch:16},
-    result:{status:'FAILED',best_epoch:1,completed_epochs:2,completion_reason:'recorded_failure'}};
+    result:{status:'FAILED',best_epoch:1,completed_epochs:2,final_epoch:2,completion_reason:'recorded_failure'}};
   await page.route('**/app/**',route=>{
     const path=new URL(route.request().url()).pathname.slice(5)||'index.html';
     return route.fulfill({path:resolve('../static/vue-app',path),contentType:path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'text/html'});
@@ -74,6 +76,17 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   await expect(page.getByText('recorded_failure',{exact:true})).toBeVisible();
   await expect(page.getByText('（Epoch 1）')).toBeVisible();
   await expect(page.getByRole('heading',{name:'独立 Test 指标'}).locator('..')).toContainText('未提供');
+  // best (Epoch 1) and final (Epoch 2) are separate recorded rows, and the page says so.
+  const finalPanel=page.getByRole('heading',{name:/最终 Epoch 记录/}).locator('..');
+  await expect(finalPanel).toContainText('Epoch 2');
+  await expect(finalPanel).toContainText('最佳 Epoch 与最终 Epoch 不同');
+  await expect(page.getByRole('heading',{name:'已记录最佳结果'}).locator('..')).toContainText('Epoch 1');
+  // The samples pane shows the recorded evaluation counts, including a real zero.
+  await page.getByRole('button',{name:'样本诊断',exact:true}).click();
+  const samplesPanel=page.getByRole('region',{name:'样本诊断'});
+  await expect(samplesPanel).toContainText('评测图片数');
+  await expect(samplesPanel).toContainText('已记录误差样本');
+  await page.getByRole('button',{name:'训练概况',exact:true}).click();
   for(const [label,value] of [['请求配置','4'],['实际执行参数','0'],['历史参数（来源未标注）','16']]){
     await expect(page.getByRole('heading',{name:label,exact:true}).locator('xpath=following-sibling::dl[1]').locator('dd')).toHaveText(value);
   }
