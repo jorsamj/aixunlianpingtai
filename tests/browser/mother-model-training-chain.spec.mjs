@@ -105,7 +105,11 @@ print(json.dumps({'task':task_id,'attempt':after.attempt,'version':version['id']
 
 test('a real registered and verified non-default mother model reaches the isolated PREPARE in one browser',async({page,request},info)=>{
   const hostedTraining=process.env.GITHUB_ACTIONS==='true'&&process.env.RUNNER_ENVIRONMENT==='github-hosted';
-  test.setTimeout(hostedTraining?330000:180000);
+  // The hosted chain now performs the real single-run CPU training plus the formal
+  // report readback inside this one browser scenario (the worker script alone allows
+  // 170s). The previous 330s budget was sized for a chain that never got past the
+  // confirmation dialog; it no longer describes this flow. No assertion is relaxed.
+  test.setTimeout(hostedTraining?900000:180000);
   await page.setViewportSize({width:1280,height:720});
   const label='person';
   const name='门岗安全帽隔离首训';
