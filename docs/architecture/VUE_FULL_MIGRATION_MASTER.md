@@ -5,6 +5,7 @@
 | 项目 | 当前证据 |
 |---|---|
 | 唯一开发分支 | `feature/external-algorithm-publishing` |
+| VUE-MIGRATION-23-CLOSE | 基线 `48dc33bd8c71192617643e39e0b156b46ee95382`，Push 1 成功 1 失败、PR 22 成功、P1Z SKIPPED。当前实测 UI 构建 `82e4fa5fd0f3ee4afc0ff3d5ecd446db3048ad8e`。RC **IN_PROGRESS**。 |
 | VUE-MIGRATION-22 | 基线 `4de14de29e7d6563342e43d32ddfce3245148a27`，Push 2 成功 1 失败，PR 22 成功，P1Z 成功。当前 PC 实测构建 `17e3864787243f10572877ccae6c5f2297e2a7b9`。RC **IN_PROGRESS**。 |
 | VUE-MIGRATION-21 | 开工远端 `6ce1d770a7286b2e8d45f87237c5b02794c51ab1`，PR 22 成功，Push 5 成功 1 失败，P1Z 通过。原 `bb0de0500cfb3df921c1eee7acac495c8328dd47` 已按原 SHA 正常快进推送。独立 Vue 与 Embedded 本轮离线构建 `34de795664712328a0ecd47e0669a198f3222de9`。精确交付 SHA 的托管结果独立核验，RC **IN_PROGRESS**。 |
 | VUE-MIGRATION-20 | 开工本地及远端为 `0006229913b6657edd533acd6d11fc20bf140a9d`。基线 PR 22/22，前端 Push 导航分片 2 为 149 通过、1 失败，P1Z 在该 SHA 成功。独立 Vue 与 Embedded 最新本地离线构建 `d01883a625f5174b2a826f2d4fb626062bcc064e`。交付工作流按包含本台账的精确 SHA 核验。RC **IN_PROGRESS**。 |
@@ -1065,3 +1066,17 @@ RC 状态为 IN_PROGRESS。精确交付 SHA 的 Push、PR 与 P1Z 真执行均�
 | RC.1 | 精确基线 P1Z 成功。最新交付按其精确 SHA 查询，未把基线成功转移到新提交。 |
 
 证据包 `VUE-MIGRATION-22-PC-20261213.zip` 共 14 张截图及 6 份证据，SHA256 `0ecf8eaff47f3555e4605b12e816c93c58243927cc1b56a9009aef3f46b57a6f`。内外 manifest 与各成员哈希已核验。
+
+## VUE-MIGRATION-23-CLOSE · 业务与 PC 收口证据
+
+保持原 42 项关闭条件。关闭 6 项 G10.1、G12.1、G12.3、G12.5、G17.1、G22.1，36 项尚未关闭。
+
+| 批次与原编号 | 正式证据与余项 |
+|---|---|
+| A · G04.1 / G07.1 / G08.1 / G11.1 | `d43ed064` 按现行 AI 标注按钮和真实 ZIP 菜单入口通过定向 Chrome，保留原请求与入库。训练冻结后提交仍要求背景审核确认，测试在第二步真实勾选并核验提交字段；Windows 验证资格及沙箱拒绝，Linux 实际 202、PREPARE、精确成员和 TransferPlan 等待托管。专属、继承和历史 SHA 链保留原余项。 |
+| B · G17.2 / G18.1 / G19.1 / G19.2 / G20.1 | `1287be7c`、`82e4fa5f` 将同一 Linux 浏览器链接入现行 `task_worker.py --roles training --once`，仅 GitHub 托管隔离环境，限定 CPU、1 epoch、96px，并校验 attempt、冻结、正式训练版本、best/last 摘要、报告曲线和固定 Test。用例本地未执行训练段，不能认定归档或固定 Test 通过。多页诊断、难样本迭代冻结和非法 Test 组合仍待验。 |
+| C · G21.1 / G21.2 | `b682a355` 在原比较器输出候选置信度排序、精确并列数及实际候选索引交集；区分输入框越界与还原越界。重放 R22 实件，FP32 每图排序相同、保留索引交集 29；FP16 排序不同，每图相邻并列由 162 增至 186、保留索引交集 2。全部拒绝原因是输入框超界，FP32 116、FP16 132，当前阈值及准入结果未改变。FP16 仍阻断，FP32 尚无正式版本、Artifact 和类别合同，晋升、隔离 OSS/Weight、归档恢复与现场仍待验。 |
+| D · G06.1 / G10.2 / G14.1 | 逐张标注绑定账号、项目、浏览器队列令牌。真实 Chrome 验证明确两张成员、刷新、返回保留筛选及选中，以及新选中后旧路线拒绝。筛选全选仍保留正式批量范围，逐张标注要求明确勾选。正式标注保护不变。两个标签修复用例用正式项目目录和标注 Owner 建立历史数据，验证合并、一次正式范围冻结、外部 CAS，以及拒绝直写非活跃标签。跨页正式治理和 Embedded 等原关闭条件仍待验。 |
+| E · R21.1 / R21.2 | 独立 Vue 素材库四档 PC、真 125%/150% 及两侧栏；AI 审核 1280 下三种真缩放。合并重复快捷筛选、增加可搜索标签名，收起空批量区和旧审核工作台入口。实看 14 张新图，同一隔离项目的 R22 两张高缩放图作为历史对照。全站 G01–G24、三宿主及正式训练/评测/交付 PC 门禁尚未完成。 |
+
+证据包 `VUE-MIGRATION-23-CLOSE-PC-20261213.zip` 共 16 张截图及 2 份重放报告。SHA256 `8aeee60f7624776b46c77635794ceeb1db579489f4619ed2b6a29342e134920f`。已核对 manifest 和成员哈希。基线 P1Z 为 SKIPPED；新交付 SHA 的状态独立核验。
