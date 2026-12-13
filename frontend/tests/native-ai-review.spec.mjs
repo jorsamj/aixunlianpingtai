@@ -58,7 +58,9 @@ test('原生审核读取 24 张分页及失败诊断，三个视口保留原工�
   });
   await page.setViewportSize({width:1920,height:1080});
   await page.goto(route());
-  await expect(page.getByText('任务 review-a · 待人工审核')).toBeVisible();
+  const taskIdentity=page.locator('.review-heading').getByTitle('review-a',{exact:true});
+  await expect(taskIdentity).toBeVisible();
+  await expect(taskIdentity).toContainText('待人工审核');
   const cards=page.locator('.review-candidate');
   await expect(cards).toHaveCount(24);
   await expect(page.getByText('20000 张',{exact:true})).toBeVisible();
