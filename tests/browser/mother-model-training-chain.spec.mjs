@@ -270,6 +270,17 @@ test('a real registered and verified non-default mother model reaches the isolat
   await expect(picker.getByText('已冻结 1 张',{exact:true})).toBeVisible();
   await picker.getByRole('button',{name:'应用负样本选择',exact:true}).click();
   await expect(training.getByRole('button',{name:/从公共池添加负样本 · 1 张/})).toBeVisible();
+  // A project-pool negative is Train-only evidence. Admitted training requires the task-level
+  // formal negative receipt, so the create flow must confirm it through the existing owner.
+  await training.getByRole('button',{name:'核验任务级负样本回执',exact:true}).click();
+  await expect(training.getByText(/本次将确认 \d+ 张任务级正式负样本/)).toBeVisible();
+  await training.getByRole('checkbox',{name:'我确认在目标算法上下文中正式确认本次负样本',exact:true}).check();
+  const negativeReceipt=received('POST',`/api/v62/projects/${project}/training-materials/confirm-negatives`);
+  await training.getByRole('button',{name:'确认负样本范围',exact:true}).click();
+  const receiptResponse=await negativeReceipt;
+  expect(receiptResponse.ok(),await receiptResponse.text()).toBe(true);
+  expect((await receiptResponse.json()).receipt_ids).toEqual([expect.any(String)]);
+  await expect(training.getByText(/已写入 1 条任务级正式负样本回执/)).toBeVisible();
   await training.locator('.el-form-item').filter({hasText:'划分模式'}).locator('.el-select__wrapper').click();
   await page.getByRole('option',{name:'独立 Test',exact:true}).click();
   await training.getByRole('button',{name:/选择独立 Test/}).click();
