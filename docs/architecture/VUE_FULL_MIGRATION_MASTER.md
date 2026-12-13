@@ -1112,3 +1112,8 @@ RC 状态为 IN_PROGRESS。精确交付 SHA 的 Push、PR 与 P1Z 真执行均�
   1. `mother-model-training-chain.spec.mjs:317` 收到 `BAD_REQUEST: 自定义训练模式必须使用手动资源策略`。确认弹窗已正常打开、submit 已派发（前一阻断已解除），但 `createTrainingDraft` 允许把预设模式遗留的 `resource.strategy='auto'` 带入自定义模式，而 `platform_core/training_create_api.py:206-211` 明确要求 `custom → manual`、`manual → 1≤batch≤4096`。`e76fba42` 在草稿规范化层强制 `custom → manual` 并加入单元回归（`tests/frontend/training-draft.test.mjs`，90/90 通过）。
   2. `native-ai-review-decision.spec.mjs` 仍在断言被删除的「已选 0 张」与可用的「清空选择」按钮。`c3ed2e72` 改为断言该状态下没有选择面、没有正式入库动作、没有清空动作（本地真实隔离后端 Chrome 2/2 通过，含 draft 用例）。
 - `c3ed2e72` 已推送，精确 SHA 的 Frontend Runtime Stabilization（frontend / nav1 / nav2 / nav3 / P1Z）状态待独立核验，不继承 `69939064` 结论。
+### 23A 第二轮结果（精确 SHA `c3ed2e72` / `f9667b10`）
+
+- `c3ed2e72`：frontend SUCCESS（单元、双构建、Chrome 验收）；nav1 SUCCESS；nav3 SUCCESS；**P1Z SUCCESS**（`One isolated P1Z real-entry acceptance`、`Native AI single-image review against the real API`、设计证据采集均通过）；nav2 FAILURE，但训练链已由 `POST /train/start` 的 400 推进到 **PREPARE 阶段**，实际错误为 `RemoteTrainingPreparationError: 以下显式提交的正式负样本无法证明属于目标算法: ef8e9ce1b3f04742`。
+- 根因：`TrainingCreate.vue` 定义了 `previewNegatives` / `confirmNegatives`，但没有任何控件绑定它们；公共池负样本只能被“应用”，任务级正式负样本回执（`/negative-preview` + `/confirm-negatives`，`AnnotationRepository.confirm_task_negatives`）从未写入，因此 PREPARE 按合同拒绝。
+- `f9667b10`：在训练创建中补出「核验任务级负样本回执 → 勾选确认 → 确认负样本范围」的真实正式入口，回执与确切负样本成员集绑定，训练链用例改为断言真实回执并读回「已写入 1 条」；`vue-tsc --noEmit` 通过。精确 SHA CI：frontend SUCCESS，整体 FAILURE，nav2 仍有失败（失败点待下一轮按 `f9667b10` 的 nav2 日志确认，不得沿用 `c3ed2e72` 结论）。
