@@ -1128,3 +1128,30 @@ RC 状态为 IN_PROGRESS。精确交付 SHA 的 Push、PR 与 P1Z 真执行均�
 5. `aca618b5`：仍为同一 422，因冻结选择引用时规范 start payload 会删除 `train_image_ids`/`test_image_ids`（`static/modules/training-draft.js:327`），而负样本 Owner 的 SplitRequest 校验要求显式成员 → `f0ef5cf2` 显式补充两组成员 ID。
 
 `f0ef5cf2` 已推送，精确 SHA 的 Frontend Runtime Stabilization 待核验。`156513c8`/`aca618b5` 的 nav1/nav3/P1Z/frontend 均通过，唯一失败项始终是 `mother-model-training-chain.spec.mjs`。
+
+## VUE-MIGRATION-23-CLOSE-FINAL · 23A/23B 真实链路逐段收口（2026-12-13）
+
+基线 `aa2d1348`（GPT 独立核验：nav2 151 passed / 1 failed，失败为 `mother-model-training-chain.spec.mjs` 的 PREPARE 后父任务断言）。本轮按真实合同逐段前移，全部失败点均由 CI 实测给出，不靠猜测。
+
+### 精确 SHA 逐段事实
+
+| 精确 SHA | 实测结果 | 处置 |
+|---|---|---|
+| `79b1cfc1` | nav2 151/1：PREPARE 阶段全部断言通过，失败点前移到 `JSON.parse(python(prepare,...))`，报 `SyntaxError: Unexpected token '资'` | `4840a41c` 把 `resolve_resources` 的 `[资源决议]` 诊断改走 stderr，浏览器链只读 stdout 最后一个 JSON 文档 |
+| `4840a41c` | nav2 151/1：真实训练已领取并执行，任务 `FAILED`，错误 `ValueError: evaluation predict_imgsz is invalid` | `65b45484`：正式盲测下限收敛为 `FORMAL_BLIND_EVALUATION_MIN_IMGSZ=128`，`train_worker.py`/`checkpoint_validation_worker.py` 的盲测推理与回执统一提升到该下限，不再让已成功训练因小尺寸评测失败 |
+| `65b45484` | nav2 151/1：PREPARE `SUCCEEDED`、父任务 `QUEUED`/`queued`/`capabilities=["training.ultralytics"]`/`resource_key="training:cpu"`、`training.ready` 回执一致、`training_input_state=READY`；真实训练 `SUCCEEDED`，版本血缘、`snapshot_id`、`artifact_verified`、best/last SHA256 与 `verified_models` 全部通过；失败点为 `training_report['history']` `KeyError` | `44037dae`：reader 报告在自带 history 缺失时回退到任务遥测 Owner，并把 Ultralytics 键拍平为报告历史合同，附 `history_source` 如实标注 |
+| `65b45484` | `v42.25 Release Regression` 1 failed / 420 passed，唯一失败为既有源守卫仍要求 `imgsz=int(args.imgsz)` | `28ac833b`：守卫改为断言两个 worker 的 `blind_imgsz = max(训练尺寸, 下限)` 且回执记录该下限 |
+
+### 23C/23D/23E 本轮实件
+
+- `e84c9e1d`：坐标合同拆分——`auto_label.adapt_coordinates` 新增显式 `clip`（默认 `reject`，AI 候选路径语义不变），检测验证允许合法画布边缘裁剪并报告 `coordinate_clipping`；padding-only、反向、零面积、非有限、错误 scale/padding 仍拒绝；`numeric_consistency` 输出 `coordinate_clipped` 与 `original_coordinates.clipped`。
+- `bd532829`：负样本证据改为服务端消费冻结引用（`train_selection_ref` 在同一 `selection_context` 围栏内展开），前端不再分页物化 2 万级成员；`5228fa20` 进一步把冻结 Test 引用纳入任务级负样本证明摘要，切换 Test 范围即令旧 proof 失效（409）。
+- `5228fa20` 的 `Remote Training Runtime`（push Run 49122867843）**SUCCESS**：新增三个冻结引用/Test 绑定用例在 Linux CI 实际执行通过。
+- `1c47d683`：训练证据写成真实文件 `verified-training-archive.json`（build_sha、报告身份、评测身份）并纳入 shard-2 Artifact。
+- 23E 沿用现有 `p1z-workbench-<sha>`、`vue-catalog-preview-<sha>`、`ai-annotation-ui-<sha>-shard-1/2/3` Artifact；本执行模型无图像输入能力，视觉结论保持 `VISUAL_NOT_VERIFIED`。
+
+### 原 42 项判定
+
+- 本轮**不新增**分母，**不降低**原关闭标准；G04.1/G18.1 的关闭判定以「同一条浏览器链完整通过」为前提，待 `44037dae` 分片 2 实际结果确认后再写入。
+- G06.1/G07.1 的「大集合引用消费、正式 Linux 读回、训练消费」已取得本条 23D 实件与 Linux CI 通过证据，但原标准要求的跨页排除/冻结/成员读回实景证据仍按原口径判定，不提前关闭。
+- FP16 继续阻断、BM1688 保持 `HARDWARE_PENDING`、RC.2 保持独立授权阻断。
