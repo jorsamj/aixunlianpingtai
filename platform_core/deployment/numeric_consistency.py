@@ -99,19 +99,28 @@ def compare_tensors(reference, converted, *, precision: str = "fp32") -> dict:
 
 
 def _restore_box(box, *, adapt, geometry, original_size):
-    """Reuse auto_label.adapt_coordinates; never a second geometry kernel."""
+    """Reuse auto_label.adapt_coordinates; never a second geometry kernel.
+
+    Detection verification uses the documented ``clip`` mode: a predicted box
+    may cross the processed-canvas border and is then clamped, while a box with
+    no positive overlap, a reversed box or a zero-size box is still refused. The
+    clipping is reported so a caller never mistakes it for an exact mapping.
+    """
     if adapt is None or not geometry or not original_size:
-        return None, "PREPROCESSING_GEOMETRY_UNAVAILABLE", ""
+        return None, "PREPROCESSING_GEOMETRY_UNAVAILABLE", "", {}
+    clipping = {}
     try:
         width, height = int(original_size[0]), int(original_size[1])
         restored = adapt(list(map(float, box)), width=width, height=height,
                          coordinate_space="pixel", coordinate_order="xyxy",
-                         coordinate_origin="top_left", geometry=dict(geometry))
+                         coordinate_origin="top_left", geometry=dict(geometry),
+                         clip="clip", diagnostics=clipping)
     except (TypeError, ValueError) as error:
         code, _, reason = str(error).partition(":")
         known = {"UNVERIFIED_CONTRACT", "COORDINATE_CONVERSION_ERROR"}
-        return None, code if code in known else "COORDINATE_CONVERSION_ERROR", reason.strip() if code in known else "invalid coordinate input"
-    return [round(float(value), 3) for value in restored], "", ""
+        # A refused box has no coordinates at all, so it is never reported as clipped.
+        return None, code if code in known else "COORDINATE_CONVERSION_ERROR", reason.strip() if code in known else "invalid coordinate input", {}
+    return [round(float(value), 3) for value in restored], "", "", clipping
 
 
 def compare_yolo_detections(reference, converted, *, class_count: int, confidence: float = 0.25,
@@ -249,7 +258,8 @@ def compare_yolo_detections(reference, converted, *, class_count: int, confidenc
 
     def detection_row(category, score, box):
         input_box = [round(float(value), 3) for value in box]
-        restored, error_code, error_reason = _restore_box(box, adapt=adapt, geometry=geometry, original_size=original_size)
+        restored, error_code, error_reason, clipping = _restore_box(
+            box, adapt=adapt, geometry=geometry, original_size=original_size)
         return {
             "class_id": category,
             "confidence": round(score, 6),
@@ -258,6 +268,8 @@ def compare_yolo_detections(reference, converted, *, class_count: int, confidenc
             "box_xyxy_original": restored,
             "coordinate_error": error_code,
             "coordinate_error_reason": error_reason,
+            "coordinate_clipped": bool(any(clipping.values())),
+            "coordinate_clipping": clipping,
         }
 
     reference_rows = [detection_row(*row) for row in boxes_a]
@@ -275,7 +287,10 @@ def compare_yolo_detections(reference, converted, *, class_count: int, confidenc
     else:
         original_status = "unmapped"
     error_codes: dict[str, int] = {}
+    clipped_boxes = 0
     for row in reference_rows + converted_rows:
+        if row["coordinate_clipped"]:
+            clipped_boxes += 1
         if row["coordinate_error"]:
             error_codes[row["coordinate_error"]] = error_codes.get(row["coordinate_error"], 0) + 1
     return {
@@ -303,6 +318,7 @@ def compare_yolo_detections(reference, converted, *, class_count: int, confidenc
             "status": original_status,
             "mapped": mapped,
             "unmapped": total_boxes - mapped,
+            "clipped": clipped_boxes,
             "error_codes": error_codes,
             "original_size": [int(original_size[0]), int(original_size[1])] if original_size else None,
             "geometry": dict(geometry) if isinstance(geometry, Mapping) else None,

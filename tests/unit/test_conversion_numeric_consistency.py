@@ -390,21 +390,52 @@ def test_detection_diagnostics_distinguish_outside_input_from_letterbox_padding(
     geometry = {"width": 64, "height": 64, "scale_x": 1, "scale_y": 1,
                 "pad_x": 0, "pad_y": 16, "crop_x": 0, "crop_y": 0}
     source = _detection_tensor([
-        ([1, 30, 8, 8], [0.9, 0.0]),
-        ([30, 6, 8, 8], [0.9, 0.0]),
+        ([1, 30, 8, 8], [0.9, 0.0]),   # crosses the left canvas border but overlaps real content
+        ([30, 6, 8, 8], [0.9, 0.0]),   # lives entirely inside the letterbox padding band
     ])
     converted = source.copy()
     converted[0, 4, 1] = 0.95
     result = compare_yolo_detections(source, converted, class_count=2,
                                     geometry=geometry, original_size=[64, 32])
-    assert result["original_coordinates"]["status"] == "unmapped"
+    # A legal edge prediction is clipped and reported, never silently dropped…
+    assert result["original_coordinates"]["status"] == "partial"
+    assert result["original_coordinates"]["mapped"] == 2
+    assert result["original_coordinates"]["unmapped"] == 2
+    assert result["original_coordinates"]["clipped"] == 2
+    assert result["original_coordinates"]["error_codes"] == {"COORDINATE_CONVERSION_ERROR": 2}
     assert [row["coordinate_error_reason"] for row in result["reference_detections"]] == [
-        "reversed or out-of-bounds box", "inverse mapping outside original pixels",
+        "", "box outside original image",
     ]
+    edge = result["reference_detections"][0]
+    assert edge["coordinate_error"] == ""
+    assert edge["coordinate_clipped"] is True
+    assert edge["coordinate_clipping"] == {"input_canvas": True, "original_image": False}
+    assert edge["box_xyxy_original"] == [0.0, 10.0, 5.0, 18.0]
+    # …while a padding-only detection is refused instead of being clamped to a fake box.
+    padding_only = result["reference_detections"][1]
+    assert padding_only["box_xyxy_original"] is None
+    assert padding_only["coordinate_clipped"] is False
     assert result["nms_diagnostics"] == {
         "same_pre_nms_score_order": False, "adjacent_score_ties_reference": 1,
         "adjacent_score_ties_converted": 0, "kept_candidate_index_overlap": 2,
     }
+
+
+def test_detection_restoration_never_clips_a_reversed_or_zero_area_box():
+    from platform_core.deployment.numeric_consistency import compare_yolo_detections
+
+    geometry = {"width": 64, "height": 64, "scale_x": 1, "scale_y": 1,
+                "pad_x": 0, "pad_y": 0, "crop_x": 0, "crop_y": 0}
+    source = _detection_tensor([
+        ([32, 32, 8, 8], [0.9, 0.0]),
+        ([32, 32, 8, 8], [0.8, 0.0]),
+    ])
+    # XYWH decoding of a zero-width/zero-height box is refused before geometry.
+    source[0, 2, 0] = 0.0
+    result = compare_yolo_detections(source, source.copy(), class_count=2,
+                                     geometry=geometry, original_size=[64, 64])
+    assert result["comparable"] is False
+    assert "尺寸不是正数" in result["reason"]
 
 
 def test_detection_comparison_reports_mean_iou_and_per_class_counts():

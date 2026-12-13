@@ -66,3 +66,86 @@ def test_known_letterbox_crop_inverse_and_unknown_geometry_rejected():
     with pytest.raises(ValueError,match='incomplete preprocessing'):
         adapt_coordinates([0,0,1,1],width=1280,height=960,coordinate_space='pixel',coordinate_order='xyxy',geometry={})
     assert adapt_coordinates([100,100,200,200],width=1280,height=960,coordinate_space='pixel',coordinate_order='xyxy',coordinate_origin='bottom_left')==(100,760,200,860)
+
+
+# The detection-verification path is the only caller allowed to clamp a box that
+# crosses the processed canvas, and it must still refuse a box that has no real
+# overlap. Annotation candidates keep the strict default.
+_LETTERBOX=dict(width=64,height=64,scale_x=1.0,scale_y=1.0,pad_x=0.0,pad_y=16.0,crop_x=0.0,crop_y=0.0)
+
+
+def test_detection_coordinate_clip_reports_legal_edge_clipping():
+    from platform_core.auto_label import adapt_coordinates
+    diagnostics={}
+    restored=adapt_coordinates([-3,26,5,34],width=64,height=32,coordinate_space='pixel',
+                               coordinate_order='xyxy',geometry=dict(_LETTERBOX),clip='clip',
+                               diagnostics=diagnostics)
+    assert restored==pytest.approx((0.0,10.0,5.0,18.0))
+    assert diagnostics=={'input_canvas':True,'original_image':False}
+
+
+def test_detection_coordinate_clip_is_not_applied_to_an_inside_box():
+    from platform_core.auto_label import adapt_coordinates
+    diagnostics={}
+    restored=adapt_coordinates([2,20,10,28],width=64,height=32,coordinate_space='pixel',
+                               coordinate_order='xyxy',geometry=dict(_LETTERBOX),clip='clip',
+                               diagnostics=diagnostics)
+    assert restored==pytest.approx((2.0,4.0,10.0,12.0))
+    assert diagnostics=={'input_canvas':False,'original_image':False}
+
+
+@pytest.mark.parametrize('box,reason',[
+    ([70,20,10,10],'box outside input canvas'),          # entirely right of the canvas
+    ([-20,20,10,10],'box outside input canvas'),         # entirely left of the canvas
+    ([32,32,8,0],'box outside input canvas'),            # zero height after decoding
+    ([40,10,-20,20],'box outside input canvas'),         # reversed box is never repaired
+    ([26,2,34,10],'box outside original image'),         # only letterbox padding, no real overlap
+])
+def test_detection_coordinate_clip_refuses_boxes_without_real_overlap(box,reason):
+    from platform_core.auto_label import adapt_coordinates
+    with pytest.raises(ValueError,match=reason):
+        adapt_coordinates(list(box),width=64,height=32,coordinate_space='pixel',
+                          coordinate_order='xyxy',geometry=dict(_LETTERBOX),clip='clip')
+
+
+def test_detection_coordinate_clip_still_refuses_wrong_scale_and_wrong_padding():
+    from platform_core.auto_label import adapt_coordinates
+    wrong_scale=dict(width=64,height=64,scale_x=.1,scale_y=.1,pad_x=0.0,pad_y=0.0,crop_x=0.0,crop_y=0.0)
+    with pytest.raises(ValueError,match='box outside original image'):
+        adapt_coordinates([20,20,30,30],width=100,height=100,coordinate_space='pixel',
+                          coordinate_order='xyxy',geometry=wrong_scale,clip='clip')
+    wrong_padding=dict(width=64,height=64,scale_x=1.0,scale_y=1.0,pad_x=200.0,pad_y=0.0,crop_x=0.0,crop_y=0.0)
+    with pytest.raises(ValueError,match='box outside original image'):
+        adapt_coordinates([10,10,20,20],width=100,height=100,coordinate_space='pixel',
+                          coordinate_order='xyxy',geometry=wrong_padding,clip='clip')
+
+
+def test_detection_coordinate_clip_reports_original_image_clipping():
+    from platform_core.auto_label import adapt_coordinates
+    diagnostics={}
+    identity=dict(width=64,height=64,scale_x=1.0,scale_y=1.0,pad_x=0.0,pad_y=0.0,crop_x=0.0,crop_y=0.0)
+    restored=adapt_coordinates([40,10,60,30],width=50,height=50,coordinate_space='pixel',
+                               coordinate_order='xyxy',geometry=identity,clip='clip',
+                               diagnostics=diagnostics)
+    assert restored==pytest.approx((40.0,10.0,50.0,30.0))
+    assert diagnostics=={'input_canvas':False,'original_image':True}
+
+
+@pytest.mark.parametrize('box',[
+    (float('nan'),0,10,10),(0,float('inf'),10,10),(0,0,10,float('-inf')),
+])
+def test_detection_coordinate_clip_never_accepts_non_finite_values(box):
+    from platform_core.auto_label import adapt_coordinates
+    with pytest.raises(ValueError,match='non-finite coordinate'):
+        adapt_coordinates(list(box),width=64,height=32,coordinate_space='pixel',
+                          coordinate_order='xyxy',geometry=dict(_LETTERBOX),clip='clip')
+
+
+def test_annotation_candidates_keep_the_strict_default_and_reject_edge_boxes():
+    from platform_core.auto_label import adapt_coordinates
+    with pytest.raises(ValueError,match='reversed or out-of-bounds box'):
+        adapt_coordinates([-3,26,5,34],width=64,height=32,coordinate_space='pixel',
+                          coordinate_order='xyxy',geometry=dict(_LETTERBOX))
+    with pytest.raises(ValueError,match='unsupported clipping mode'):
+        adapt_coordinates([1,2,3,4],width=64,height=32,coordinate_space='pixel',
+                          coordinate_order='xyxy',clip='auto')
