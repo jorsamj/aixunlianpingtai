@@ -369,7 +369,7 @@ function payload(){
  // 手动批大小不得超过本次训练图片数；服务端按真实 runtime batch 校验，请求值必须与之一致。
  // 手动批大小不得超过本次训练图片数；负样本池素材不计入该批大小口径，
  // 否则请求值会大于服务端实际 train image count。
- const explicitTrain=Math.max(0,(draft.materialIds||[]).length-negative.value.count);
+ const explicitTrain=Math.max(0,(draft.materialIds||[]).length-(negative.value.ids||[]).length);
  const trainCount=explicitTrain>0?explicitTrain:(Number(draft.trainSelectionCount)||0);
  if(draft.trainingMode==='custom'&&trainCount>0&&Number(draft.resource.batch)>trainCount)
   draft.resource.batch=trainCount;
