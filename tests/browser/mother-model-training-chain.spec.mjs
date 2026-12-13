@@ -191,6 +191,15 @@ test('a real registered and verified non-default mother model reaches the isolat
   }});
   expect(membership.ok(),await membership.text()).toBe(true);
   expect(await membership.json()).toMatchObject({affected:1});
+  // The project pool is the training-only source; the target algorithm pool is the formal
+  // negative qualification admitted by PREPARE. Promote the reviewed negative through the same
+  // owner instead of relying on the project-wide association.
+  const algorithmMembership=await request.post(pool+'/members',{data:{
+    image_ids:[negative],action:'add',category_ids:[(await category.json()).id],
+    algorithm_id:algorithm,require_empty_gt:true,
+  }});
+  expect(algorithmMembership.ok(),await algorithmMembership.text()).toBe(true);
+  expect(await algorithmMembership.json()).toMatchObject({affected:1});
   const publicMembers=await request.get(pool,{params:{membership_scope:'project',page:1,page_size:10}});
   expect(publicMembers.ok(),await publicMembers.text()).toBe(true);
   const publicPage=await publicMembers.json();
@@ -198,7 +207,9 @@ test('a real registered and verified non-default mother model reaches the isolat
   expect(publicPage.items.map(row=>row.id)).toEqual([negative]);
   const scopedMembers=await request.get(pool,{params:{algorithm_id:algorithm,membership_scope:'algorithm',page:1,page_size:10}});
   expect(scopedMembers.ok(),await scopedMembers.text()).toBe(true);
-  expect(await scopedMembers.json()).toMatchObject({scope_kind:'algorithm',total:0,items:[]});
+  const scopedPage=await scopedMembers.json();
+  expect(scopedPage).toMatchObject({scope_kind:'algorithm',total:1});
+  expect(scopedPage.items.map(row=>row.id)).toEqual([negative]);
   const annotations=`/api/projects/${project}/annotations/${negative}`;
   const beforeReview=await request.get(annotations);
   expect(beforeReview.ok(),await beforeReview.text()).toBe(true);
@@ -274,25 +285,6 @@ test('a real registered and verified non-default mother model reaches the isolat
   await expect(picker.getByText('已冻结 1 张',{exact:true})).toBeVisible();
   await picker.getByRole('button',{name:'应用负样本选择',exact:true}).click();
   await expect(training.getByRole('button',{name:/从公共池添加负样本 · 1 张/})).toBeVisible();
-  // A project-pool negative is Train-only evidence. Admitted training requires the task-level
-  // formal negative receipt, so the create flow must confirm it through the existing owner.
-  const negativePreview=page.waitForResponse(r=>r.url().includes('/training-materials/negative-preview'));
-  await training.getByRole('button',{name:'核验任务级负样本回执',exact:true}).click();
-  const previewResponse=await negativePreview;
-  const previewBody=await previewResponse.text();
-  expect(previewResponse.ok(),`negative preview rejected: ${previewResponse.status()} ${previewBody}`).toBe(true);
-  await expect(training.getByText(/本次将确认 \d+ 张任务级正式负样本/)).toBeVisible({timeout:15000});
-  // Element Plus renders the native checkbox input as visually hidden; clicking the visible
-  // confirmation text toggles that labelled checkbox, then the input state is asserted.
-  const negativeConfirmation=training.getByRole('checkbox',{name:'我确认在目标算法上下文中正式确认本次负样本',exact:true});
-  await training.getByText('我确认在目标算法上下文中正式确认本次负样本',{exact:true}).click();
-  await expect(negativeConfirmation).toBeChecked();
-  const negativeReceipt=received('POST',`/api/v62/projects/${project}/training-materials/confirm-negatives`);
-  await training.getByRole('button',{name:'确认负样本范围',exact:true}).click();
-  const receiptResponse=await negativeReceipt;
-  expect(receiptResponse.ok(),await receiptResponse.text()).toBe(true);
-  expect((await receiptResponse.json()).receipt_ids).toEqual([expect.any(String)]);
-  await expect(training.getByText(/已写入 1 条任务级正式负样本回执/)).toBeVisible();
   await training.locator('.el-form-item').filter({hasText:'划分模式'}).locator('.el-select__wrapper').click();
   await page.getByRole('option',{name:'独立 Test',exact:true}).click();
   await training.getByRole('button',{name:/选择独立 Test/}).click();
