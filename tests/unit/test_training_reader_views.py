@@ -266,3 +266,26 @@ def test_report_history_pagination_boundaries_are_explicit(tmp_path):
     assert tail['history_has_next'] is False
     default=report_display('t',task,store,tmp_path/'missing.json')
     assert default['history_offset']==0 and len(default['history'])==5
+
+
+def test_report_exposes_recorded_evaluation_summary_without_inventing_samples(tmp_path):
+    from platform_core.task_runtime import TaskRecord,TaskKind
+    from platform_core.training_reader_views import report_display
+
+    store,_=_metrics_store(tmp_path,[{'epoch':1,'attempt':1,'metrics':{'metrics/mAP50(B)':0.3}}],{'attempt':1})
+    task=TaskRecord.new('t','p',TaskKind.TRAINING,'payload.json','training:auto')
+    store.atomic_write_json('t','result.json',{
+        'completed_epochs':1,
+        'evaluation':{'status':'succeeded','image_count':1,'ground_truth_box_count':2,
+            'prediction_box_count':0,'error_sample_count':0,'error_samples':[]},
+        'training_report':{'metrics':{'metrics/mAP50(B)':0.3}}})
+    report=report_display('t',task,store,tmp_path/'missing.json')
+    assert report['evaluation_summary']=={'status':'succeeded','image_count':1,
+        'ground_truth_box_count':2,'prediction_box_count':0,'error_sample_count':0}
+    # A recorded zero stays a zero; it is never reported as missing.
+    assert report['evaluation_summary']['prediction_box_count']==0
+    assert report['evaluation_summary']['error_sample_count']==0
+    # Without a recorded evaluation the summary stays empty instead of fabricated.
+    store.atomic_write_json('t','result.json',{'completed_epochs':1,'training_report':{'metrics':{}}})
+    empty=report_display('t',task,store,tmp_path/'missing.json')
+    assert empty['evaluation_summary']=={}

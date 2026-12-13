@@ -370,6 +370,14 @@ def report_display(job_id,task,artifacts,legacy_path,algorithm_id='',version_id=
         'active_training_seconds_complete', 'attempt_started_at',
         'attempt_elapsed_seconds', 'timing_observed_at',
     )}
+    # The independent-Test sample diagnostics stay owned by the evaluation surface;
+    # the report only exposes the recorded counts so a page never invents a sample.
+    evaluation_summary = {}
+    if isinstance(evaluation, dict):
+        for key in ('status', 'image_count', 'ground_truth_box_count', 'prediction_box_count',
+                    'error_sample_count', 'historical_independence'):
+            if key in evaluation:
+                evaluation_summary[key] = text(evaluation[key])
     return {'state':state,'source':'DURABLE_FINALIZED' if committed else 'LEGACY_RECORDED',
         'message':'仅展示已记录结果，未生成完整报告' if state in ('PARTIAL','NOT_GENERATED') else '',
         'configuration':configuration,'actual_parameters':actual,'historical_parameters':historical,'result':result,'sample_distribution':sample_distribution,
@@ -379,6 +387,7 @@ def report_display(job_id,task,artifacts,legacy_path,algorithm_id='',version_id=
         'metric_source':metric_source,
         'val_metrics':metrics(canonical['metrics']),'test_metrics':metrics(evaluation.get('metrics') if isinstance(evaluation,dict) else {}),
         'test_status':text(evaluation.get('status')) if isinstance(evaluation,dict) else None,
+        'evaluation_summary':evaluation_summary,
         'credibility':fields(canonical.get('metric_credibility'),('status','level','message','reason','note','source')),
         'warnings':[value for value in warnings if value], 'quality_status':quality['status'],
         'timing':timing_payload,

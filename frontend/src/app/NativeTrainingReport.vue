@@ -331,6 +331,8 @@ watch(routeKey,()=>{void nextTick(()=>root.value?.scrollIntoView({block:'start'}
         <ul v-if="report.warnings?.length" class="report-warnings"><li v-for="(warning,index) in report.warnings" :key="index">{{warning}}</li></ul>
         <p v-if="Object.keys(report.credibility||{}).length" class="report-note">可信度诊断字段见“训练概况”中的可信度与质量诊断分区；本页只汇总可执行的问题线索。</p>
         <h3>进入样本与后续处理</h3>
+        <ReadOnlyFacts v-if="Object.keys(report.evaluation_summary||{}).length" :fields="[['评测状态',report.evaluation_summary?.status],['评测图片数',report.evaluation_summary?.image_count],['GT 框数',report.evaluation_summary?.ground_truth_box_count],['预测框数',report.evaluation_summary?.prediction_box_count],['已记录误差样本',report.evaluation_summary?.error_sample_count],['历史独立性',report.evaluation_summary?.historical_independence]]"/>
+        <p v-else class="report-note">该任务没有已记录的独立评测计数（未提供）；缺失不代表误差样本为 0。</p>
         <p class="report-note">FP/FN、低置信度、类别退化与冻结图片证据在“独立评测”中按真实评测结果展示；困难样本、采纳与补数在“困难样本与继续训练”中处理。</p>
         <div class="report-actions">
           <el-button :disabled="!canonical" @click="openSamples('tp')">查看 TP 正确识别样本</el-button>
