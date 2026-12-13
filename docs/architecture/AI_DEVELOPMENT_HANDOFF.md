@@ -2128,3 +2128,10 @@ C/最终见本节所在提交及交付消息：推理/模型 6、数据集导出
 - EVAL-03：新增 `ModelEvaluationWorkspace.vue` 与 `useModelEvaluationWorkspace`，入口挂在既有 `NativeEvaluation.vue`，未新增顶层菜单。
 - 验证：本地 `tests/unit/test_retirement_asset_evidence.py`（22）与 `tests/unit/test_model_evaluation.py`（11）通过；退役相关 172 项与评测相关 51 项通过；`vue-tsc` 干净；前端合同测试 1821 通过（10 项为 Node 20 无法导入 .ts 的环境性失败）。CI：**CI_PENDING**，真实新畅联/OSS/板端部署与 A800 仍 NOT_VERIFIED / PRODUCTION_BLOCKED。
 
+
+## R23 continue · 接续点（2026-12-13）
+
+- 当前分支 `feature/external-algorithm-publishing`；接续提交 `9d10b2da`（训练确认原生校验阻断修复 + 素材/审核入口对齐）、`69939064`（前端 PC 验收套件对齐真实交互）。VERSION 42.24.592 未变，PR #18 保持 Open Draft。
+- 23A 已收敛：基线 7 项失败全部按真实交互裁决；`9d10b2da` 仅剩 nav2 训练链失败，frontend 单元/构建已通过且 Chrome 验收套件的 7 项旧断言在 `69939064` 修正。
+- 下一步接续点：核对 `69939064` 精确 SHA 的 Frontend Runtime Stabilization（frontend / nav1 / nav2 / nav3 / P1Z）；若训练链在确认门禁后继续失败，读取该 SHA 的 shard-2 失败用例上下文后再改，不复用旧 SHA 结论。
+- 未完成：23B 正式 202/PREPARE/实际 TRAINING/归档/固定 Test；23C 正式版本与 Artifact 绑定、类别合同与坐标还原；23D 各业务域；23E 截图（当前模型无图像输入，需图像能力执行者复核）。

@@ -1080,3 +1080,28 @@ RC 状态为 IN_PROGRESS。精确交付 SHA 的 Push、PR 与 P1Z 真执行均�
 | E · R21.1 / R21.2 | 独立 Vue 素材库四档 PC、真 125%/150% 及两侧栏；AI 审核 1280 下三种真缩放。合并重复快捷筛选、增加可搜索标签名，收起空批量区和旧审核工作台入口。实看 14 张新图，同一隔离项目的 R22 两张高缩放图作为历史对照。全站 G01–G24、三宿主及正式训练/评测/交付 PC 门禁尚未完成。 |
 
 证据包 `VUE-MIGRATION-23-CLOSE-PC-20261213.zip` 共 16 张截图及 2 份重放报告。SHA256 `8aeee60f7624776b46c77635794ceeb1db579489f4619ed2b6a29342e134920f`。已核对 manifest 和成员哈希。基线 P1Z 为 SKIPPED；新交付 SHA 的状态独立核验。
+
+## VUE-MIGRATION-23-CLOSE-CONTINUE · 23A 精确 SHA 结果与判定
+
+基线 `caed8c70` 的 7 项失败已按真实交互裁决，不再以旧按钮/旧占位满足测试。
+
+| 精确 SHA | 实际结果 | 裁决 |
+|---|---|---|
+| `caed8c70`（基线） | frontend 单元 1914/1（`native-app-entry-contract.test.mjs:30`）；nav1 3 失败（素材删除 5 处「已选 0 张」）；nav2 3 失败（训练确认 + 两处素材删除）；nav3、PR 22/22 通过；P1Z SKIPPED | CI_FAILED |
+| `9d10b2da` | 单元与 Vue 构建通过；Chrome 验收 167 通过 / 7 失败（全部为旧占位与旧文案断言）；nav1 SUCCESS；nav3 SUCCESS；nav2 151 通过 / 1 失败（仅训练链）；P1Z 因 frontend 失败而 SKIPPED | CI_FAILED，失败集合已收敛 |
+| `69939064` | 提交并推送，精确 SHA 状态待本轮末核对 | CI_PENDING |
+
+训练创建确认阻断根因（实测，非猜测）：`TrainingCreate.vue` 的 `<el-form>` 未声明 `novalidate`，Element Plus 将 `el-input-number` 渲染为原生 `input[type=number] step="1"`；自定义模式下 `lr0/lrf/momentum/...` 的小数默认值落在折叠的高级参数区内，触发原生 `stepMismatch`，Chrome 拒绝派发 submit（trace 记录 10 次 `An invalid form control with name='' is not focusable.`，无 `POST /train/start`，无确认弹窗，无任何错误提示）。`9d10b2da` 由草稿自身承担准入校验（`inspect`/`submit` + 服务端准入），保留原 202、PREPARE、冻结成员、TransferPlan 与 SHA 断言。
+
+素材库与审核的 PC 收口：删除成功后不再渲染空选择面（`已选 0 张` 及空批量栏），`9d10b2da` 的删除用例改为断言真实契约——已删行消失、无选择计数、无删除所选操作、显式选择存储被清理；`69939064` 同步修正 5 个前端验收用例，并把「完整审核工作台」保留为低频「其他入口」回退链接（同一 legacy 页面与项目范围），不作为常驻按钮。素材库统计合并为单一「当前范围」行（含共 N 张、已标注、未标注、已确认无目标、未知），移除整项目重复统计与仅紧凑模式的快捷状态块，`status-counts` 轮询随之移除；卡片与详情统一「标注」文案。
+
+定向本地验证（L3，Windows，隔离静态宿主）：`native-material-selection`、`native-materials` 5/5；`native-ai-review`、`native-ai-review-bulk` 12/12 与 3/3；`native-ai-tasks`、`native-ai-create`、`app-shell` 全部通过；`native-training` 18/18；`node --test tests/frontend/native-app-entry-contract.test.mjs` 3/3；`vue-tsc --noEmit` 通过；`npm run build --prefix frontend` 双构建与离线校验通过。上述为独立 Vue 静态宿主证据，不等于正式后端或三宿主验收。
+
+剩余余项（本轮未推进项，不冒充通过）：23B 正式 202/PREPARE/实际 TRAINING/版本归档/固定 Test 在 `9d10b2da` 仍未执行到（确认门禁此前阻断）；23C 无新增实件，FP16 继续阻断、FP32 仍无正式版本/Artifact/类别合同；23D 各业务域未开展新验证；23E 未生成新截图。
+
+## VUE-MIGRATION-23-CLOSE-CONTINUE · 本轮证据与现场边界
+
+- 开工：HEAD = 远端 `caed8c70`，工作区干净，无 Codex 未提交/未推送遗留；四份受保护未跟踪文档未触碰。
+- 精确 SHA CI 事实：`9d10b2da` nav2 的 `Verify real CPU training history and held-out model scoring` 步骤 SUCCESS（真实 CPU 适配器在托管隔离环境实际执行），但浏览器训练链在确认门禁前失败，因此正式训练、版本归档、best/last、报告与固定 Test 仍为 NOT_VERIFIED。
+- 无法实际查看截图的限制：当前执行模型无图像输入能力，本轮新增截图无法由主 Agent 目视复核；PC 视觉验收（R21.1/R21.2）需要具备图像能力的执行者复核托管截图产物，或由用户确认。DOM/计算样式级断言与精确 SHA 日志为当前可提供的最高等级证据。
+- 现场与独立授权边界保持不变：真实 BM1688、生产 GPU、生产 Agent、真实 OSS、真实新畅联发布、生产库与 Task 执行安全核心均未触碰；RC.2 继续 BLOCKED。
