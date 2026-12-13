@@ -4,9 +4,9 @@
 
 > 2026-12-14 有效状态（顶部统一，历史行保留）。
 >
-> - 最新远端与本地 HEAD：`105522c9e742646eb9e05464214b90691aa4e063`（VUE-MIGRATION-24 进行中；随后前端提交待推送）。
+> - 最新远端与本地 HEAD：`88093399`（VUE-MIGRATION-24 进行中）。代码侧最新一次全绿基线为 `d3966e5a`（Run 49134782369 六 Job 全 SUCCESS）；其后的 `5d586643`…`88093399` 因 GitHub-hosted Runner 队列积压，CI 状态为 **CI_PENDING**，不冒充通过。
 > - 最近一次全绿代码基线：`44037dae`（Run 49125802458 六个 Job 全 SUCCESS + `Training Input Integrity` / `Remote Conversion Runtime` / `Task Runtime Truth`）；仅文档变动的 `725e727c` Run 49128209474 六 Job 亦 SUCCESS。
-> - 已关闭 8/42：G04.1、G04.2、G10.1、G12.1、G12.3、G12.5、G17.1、G22.1。剩余 34 项（G05.2 DEFERRED、RC.2 独立授权阻断）。
+> - 已关闭 9/42：G04.1、G04.2、G06.1、G10.1、G12.1、G12.3、G12.5、G17.1、G22.1。剩余 33 项（G05.2 DEFERRED、RC.2 独立授权阻断）。
 > - 真实视觉状态：`VISUAL_NOT_VERIFIED`（证据 Artifact 已交付，目视裁决由 GPT 执行）。
 > - Legacy 依赖：独立 Vue 仍保留合法历史回退入口（任务完整操作、停止任务原页面、完整训练溯源、完整审核工作台等）；这些按「合法历史回退」保留，不得删除冒充原生化。
 > - 真实业务已 CI_PASS：正式训练创建 → PREPARE → 真实 CPU 训练 → 版本/best-last/Artifact → 正式报告曲线 → 固定 Test 评测；冻结引用负样本消费与冻结 Test 成员校验（Linux）。
@@ -1269,11 +1269,13 @@ Artifact（GPT 可直接取用目视/证据审查）：
 
 ### 24C 本轮判定
 
-**G06.1 保持 PARTIAL（原注明的两项缺口已有证据，宿主维度仍缺一项）**
-- 新增服务端合同证据：`tests/api/test_w10_negative_closed_loop.py::test_cross_page_freeze_and_exclusion_produce_the_exact_member_set` —— 120 名真实隔离成员冻结后按 50/50/20 **三次分页**取回，成员集合与顺序精确、无重复无缺失；跨页排除 8 名（含首页与末页成员）后派生引用 `count=112`，`read_selection` 读回与期望完全一致；正式 revision 失配时派生被 409 拒绝且要求重新选择。
+**G06.1 关闭（原注明的两项缺口 + 宿主维度均已取证）**
+
+- 服务端合同证据：`tests/api/test_w10_negative_closed_loop.py::test_cross_page_freeze_and_exclusion_produce_the_exact_member_set` —— 120 名真实隔离成员冻结后按 50/50/20 **三次分页**取回，成员集合与顺序精确、无重复无缺失；跨页排除 8 名（含首页与末页成员）后派生引用 `count=112`，`read_selection` 读回与期望完全一致；正式 revision 失配时派生被 409 拒绝且要求重新选择。
 - 「大集合引用消费」：服务端按冻结引用展开（`bd532829`），浏览器不再物化成员（`selectionMemberIds` 已移除），负样本证明与 Test 成员校验均走服务端（`e426dcc8`）；Linux CI 通过。
 - 「PREPARE 需各自证据」：`44037dae` 绿色链的 PREPARE 实际消费 `train_selection_ref` 并冻结成员。
-- 仍缺：**Embedded 宿主下的选材弹窗跨页/冻结实景证据**（独立 Vue 由 `frontend/tests/training-picker.spec.ts` 的 `/picker-fixture` 覆盖 4 个跨页/联合/丢响应场景，Embedded 未单独取证）。按原标准不关闭。
+- 宿主维度（**修正此前判断**）：`frontend/tests/training-picker.spec.ts` 的 `/picker-fixture` 通过 `preview.mountTrainingPicker` 从 **`static/vue-catalog/catalog-preview.js`（Embedded 构建）** 挂载，并由 Legacy 页面壳的 `TrainingMaterialPickerRuntime.open('train')` 驱动 —— 即同一组 4 个场景（跨页草稿、受限引用、Legacy 池来源、联合丢响应恢复）同时覆盖 **Legacy + Embedded**；独立 Vue `/app/` 由 `native-training.spec.ts` 的选材弹窗用例覆盖。本地复跑 `training-picker` 关键场景 1 passed（6.3s），`frontend` Job 在 `d3966e5a`/`c8293090` 均 SUCCESS。
+- 结论：原条件（跨页排除、冻结、读回、选择引用、双宿主）全部满足，关闭；历史 20k/30k 规模证据继续保留引用。
 
 **G07.2 保持 PARTIAL（三项条件均有测试证据；三宿主实景仍缺）**
 - 分类并发：`tests/unit/test_negative_pool.py::test_concurrent_member_operations_cannot_share_one_revision`（既有）。
