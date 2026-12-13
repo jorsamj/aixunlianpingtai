@@ -1,4 +1,4 @@
-﻿import {test,expect} from '@playwright/test';
+import {test,expect} from '@playwright/test';
 import {execFileSync} from 'node:child_process';
 import {writeFile} from 'node:fs/promises';
 import {basename,dirname,join,relative} from 'node:path';
@@ -445,6 +445,15 @@ test('a real registered and verified non-default mother model reaches the isolat
     expect(reportBody).toMatchObject({
       job_id:taskId,version_id:archived.version,history:[expect.objectContaining({epoch:1})],
     });
+    // The report separates the recorded best row from the final epoch and never derives
+    // best from the last row; a one-epoch run legitimately has best === final.
+    expect(['report','history']).toContain(reportBody.metric_source);
+    expect(reportBody.result.final_epoch??reportBody.result.completed_epochs).toBe(1);
+    expect(Object.keys(reportBody.final_metrics||{}).length).toBeGreaterThan(0);
+    expect(Object.keys(reportBody.best_metrics||{}).length).toBeGreaterThan(0);
+    expect(reportBody.history_source).toBe('telemetry');
+    // Recorded evaluation counts are exposed without inventing samples.
+    expect(reportBody.evaluation_summary).toMatchObject({status:'succeeded',image_count:1});
     // The formal archive evidence comes from the real owners above; it is written as a
     // real file so the CI artifact carries it even when the report body is truncated.
     const archiveEvidence={...archived,
