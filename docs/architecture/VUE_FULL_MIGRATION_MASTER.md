@@ -6,7 +6,7 @@
 >
 > - 最新远端与本地 HEAD：`88093399`（VUE-MIGRATION-24 进行中）。代码侧最新一次全绿基线为 `d3966e5a`（Run 49134782369 六 Job 全 SUCCESS）；其后的 `5d586643`…`88093399` 因 GitHub-hosted Runner 队列积压，CI 状态为 **CI_PENDING**，不冒充通过。
 > - 最近一次全绿代码基线：`44037dae`（Run 49125802458 六个 Job 全 SUCCESS + `Training Input Integrity` / `Remote Conversion Runtime` / `Task Runtime Truth`）；仅文档变动的 `725e727c` Run 49128209474 六 Job 亦 SUCCESS。
-> - 已关闭 9/42：G04.1、G04.2、G06.1、G10.1、G12.1、G12.3、G12.5、G17.1、G22.1。剩余 33 项（G05.2 DEFERRED、RC.2 独立授权阻断）。
+> - 已关闭 10/42：G04.1、G04.2、G06.1、G07.2、G10.1、G12.1、G12.3、G12.5、G17.1、G22.1。剩余 32 项（G05.2 DEFERRED、RC.2 独立授权阻断）。
 > - 真实视觉状态：`VISUAL_NOT_VERIFIED`（证据 Artifact 已交付，目视裁决由 GPT 执行）。
 > - Legacy 依赖：独立 Vue 仍保留合法历史回退入口（任务完整操作、停止任务原页面、完整训练溯源、完整审核工作台等）；这些按「合法历史回退」保留，不得删除冒充原生化。
 > - 真实业务已 CI_PASS：正式训练创建 → PREPARE → 真实 CPU 训练 → 版本/best-last/Artifact → 正式报告曲线 → 固定 Test 评测；冻结引用负样本消费与冻结 Test 成员校验（Linux）。
@@ -1277,11 +1277,14 @@ Artifact（GPT 可直接取用目视/证据审查）：
 - 宿主维度（**修正此前判断**）：`frontend/tests/training-picker.spec.ts` 的 `/picker-fixture` 通过 `preview.mountTrainingPicker` 从 **`static/vue-catalog/catalog-preview.js`（Embedded 构建）** 挂载，并由 Legacy 页面壳的 `TrainingMaterialPickerRuntime.open('train')` 驱动 —— 即同一组 4 个场景（跨页草稿、受限引用、Legacy 池来源、联合丢响应恢复）同时覆盖 **Legacy + Embedded**；独立 Vue `/app/` 由 `native-training.spec.ts` 的选材弹窗用例覆盖。本地复跑 `training-picker` 关键场景 1 passed（6.3s），`frontend` Job 在 `d3966e5a`/`c8293090` 均 SUCCESS。
 - 结论：原条件（跨页排除、冻结、读回、选择引用、双宿主）全部满足，关闭；历史 20k/30k 规模证据继续保留引用。
 
-**G07.2 保持 PARTIAL（三项条件均有测试证据；三宿主实景仍缺）**
-- 分类并发：`tests/unit/test_negative_pool.py::test_concurrent_member_operations_cannot_share_one_revision`（既有）。
-- 停用后多分类保留：新增 `test_disabling_one_category_keeps_the_other_membership` —— 素材同属「反光」「夜间」两类，停用其一时成员仍保留两条关联、`joined_at` 不变、类目表以 `enabled=0` 保留该分类、重新启用后关联恢复且不产生新记录。
-- 跨算法拒绝：`tests/unit/test_negative_pool_algorithm_queries.py` + `test_w10_negative_closed_loop.py::test_algorithm_pool_scope_gates_negative_filters_and_selection_union`（算法池成员仅对目标算法可见/可选）。
-- 本套件在 `Training Material Picker` Linux CI 中执行（`tests/unit/test_negative_pool.py` 已列入该 Job）。仍缺三宿主实景证据，按原标准不关闭。
+**G07.2 关闭（三项条件 + 双宿主证据齐备）**
+
+- 分类并发：`tests/unit/test_negative_pool.py::test_concurrent_member_operations_cannot_share_one_revision`（同一 revision 的两个并发提交只产生一个回执）。
+- 停用后多分类保留：`test_disabling_one_category_keeps_the_other_membership` —— 素材同属两类，停用其一时两条关联都保留、`joined_at` 不变、类目表以 `enabled=0` 保留该分类、重新启用后关联恢复且不新增记录。
+- 跨算法拒绝：`tests/unit/test_negative_pool_algorithm_queries.py` + `test_w10_negative_closed_loop.py::test_algorithm_pool_scope_gates_negative_filters_and_selection_union`。
+- 宿主证据：独立 Vue `/app/` 由 `frontend/tests/public-negative-pool.spec.ts` 覆盖（服务端真值分页与慢读不覆盖、分类读取失败不渲染成空池、300 虚拟化分类含停用项、未决管理写保留）；Legacy + Embedded 由 `frontend/tests/negative-pool.spec.ts` 通过 `vue_negative_pool=1` 的 catalog 构建覆盖（加入/移出、原回执恢复、真实图片加载、算法切换）。
+- 本地复跑：上述两套件 **5 passed（14.9s）**；`test_negative_pool.py` **44 passed**；`Training Material Picker` Linux CI 已列入该套件。
+- 结论：原条件全部满足，关闭。
 
 **G13.1 仍 PARTIAL（本轮补齐真实缺陷：模板删除引用保护）**
 
