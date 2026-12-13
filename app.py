@@ -5160,6 +5160,7 @@ def _ai_configuration_service() -> AiConfigurationService:
         normalize_label=lambda *args, **kwargs: normalize_label(*args, **kwargs),
         now_iso=lambda *args, **kwargs: now_iso(*args, **kwargs),
         write_json=lambda *args, **kwargs: write_json(*args, **kwargs),
+        active_prompt_references=lambda *args, **kwargs: _v35_active_prompt_template_references(*args, **kwargs),
     ))
 
 
@@ -13430,6 +13431,47 @@ def _v35_items(file_path: Path) -> List[Dict[str, Any]]:
 
 def _v35_save_items(file_path: Path, items: List[Dict[str, Any]]):
     write_json(file_path, items)
+
+
+def _v35_active_prompt_template_references(template_id: str) -> List[str]:
+    """Active AI annotation tasks that froze this prompt template.
+
+    Bounded read-only scan: the delete contract must not silently drop a template
+    that a queued or running task still names. Above the scan cap the answer is
+    unverified, so deletion fails closed instead of guessing.
+    """
+    reference = str(template_id or "").strip()
+    if not reference:
+        return []
+    from platform_core.task_runtime import TaskKind, TaskStatus
+    repository, artifacts = shared_task_repository(), shared_task_artifacts()
+    active = (TaskStatus.QUEUED, TaskStatus.RUNNING, TaskStatus.AWAITING_CONFIRMATION,
+              TaskStatus.CANCEL_REQUESTED)
+    found: List[str] = []
+    cursor = None
+    scanned = 0
+    while True:
+        page = repository.list(kinds=(TaskKind.AI_ANNOTATION,), statuses=active, limit=100, cursor=cursor)
+        for task in page.items:
+            scanned += 1
+            try:
+                payload = artifacts.read_json(task.task_id, task.payload_ref, default={}) or {}
+            except (OSError, ValueError):
+                payload = {}
+            if isinstance(payload, dict) and str(payload.get("prompt_template_id") or "") == reference:
+                found.append(task.task_id)
+        cursor = page.next_cursor
+        if not cursor:
+            break
+        if scanned >= 500:
+            raise PlatformError(
+                "AI_PROMPT_TEMPLATE_REFERENCES_UNVERIFIED",
+                "活动 AI 标注任务过多，无法完成模板引用核验",
+                "本次未删除模板。请先等待活动任务收敛，或停用而非删除该模板。",
+                "可复制为新模板供后续任务使用。",
+                status_code=409,
+            )
+    return found
 
 
 def _v35_prompt_items() -> List[Dict[str, Any]]:

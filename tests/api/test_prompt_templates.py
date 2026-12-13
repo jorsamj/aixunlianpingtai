@@ -1,5 +1,7 @@
 import uuid
 
+import pytest
+
 
 def _payload(name: str, prompt: str) -> dict:
     return {
@@ -56,3 +58,34 @@ def test_prompt_template_versions_preview_and_rejects_unknown_variables(client):
     )
     assert rejected.status_code == 400
     assert "未知模板变量" in rejected.text
+
+
+def test_prompt_template_delete_refuses_an_active_ai_task_reference(tmp_path):
+    """G13.1: a template frozen by an active AI task is not silently deletable."""
+    from types import SimpleNamespace
+    from platform_core.ai_configuration_service import AiConfigurationService
+    from platform_core.errors import PlatformError
+
+    library = {'items': [{'id': 'tpl', 'name': '门岗提示词'}]}
+    saved = {}
+    def items():
+        return [dict(row) for row in library['items']]
+    def save(_path, value):
+        saved['items'] = [dict(row) for row in value]
+        library['items'] = saved['items']
+    base = dict(
+        _v35_prompt_items=items,
+        _v35_save_items=save,
+        PROMPT_LIBRARY_FILE=lambda: tmp_path / 'prompts.json',
+        active_prompt_references=lambda template_id: ['task-1', 'task-2'] if template_id == 'tpl' else [],
+    )
+    service = AiConfigurationService(SimpleNamespace(**base))
+    with pytest.raises(PlatformError) as blocked:
+        service.v35_delete_prompt_template('tpl')
+    assert blocked.value.code == 'AI_PROMPT_TEMPLATE_REFERENCES_ACTIVE'
+    assert blocked.value.status_code == 409
+    assert [row['id'] for row in items()] == ['tpl']
+    # With no active reference the original delete contract still applies.
+    service.dependencies.active_prompt_references = lambda template_id: []
+    assert service.v35_delete_prompt_template('tpl') == {'ok': True}
+    assert items() == []

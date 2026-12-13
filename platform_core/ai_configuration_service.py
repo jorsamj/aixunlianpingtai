@@ -41,6 +41,8 @@ class AiConfigurationDependencies:
     normalize_label: Callable[..., Any]
     now_iso: Callable[..., Any]
     write_json: Callable[..., Any]
+    # Optional read-only lookup of still-active AI tasks that froze this template.
+    active_prompt_references: Callable[..., Any] | None = None
 
 
 class AiConfigurationService:
@@ -351,6 +353,16 @@ class AiConfigurationService:
         raise HTTPException(status_code=404, detail="提示词模板不存在")
 
     def v35_delete_prompt_template(self, template_id: str):
+        lookup = getattr(self.dependencies, "active_prompt_references", None)
+        if callable(lookup):
+            active = list(lookup(template_id) or [])
+            if active:
+                raise PlatformError(
+                    "AI_PROMPT_TEMPLATE_REFERENCES_ACTIVE",
+                    "该提示词模板仍被活动中的 AI 标注任务引用",
+                    "本次未删除模板。请等待相关任务结束，或先复制为新模板供后续任务使用。",
+                    status_code=409,
+                )
         items = [x for x in self.dependencies._v35_prompt_items() if x.get("id") != template_id]
         self.dependencies._v35_save_items(self.dependencies.PROMPT_LIBRARY_FILE(), items)
         return {"ok": True}

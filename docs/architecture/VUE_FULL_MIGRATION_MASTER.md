@@ -1273,8 +1273,14 @@ Artifact（GPT 可直接取用目视/证据审查）：
 - 仍缺：**Embedded 宿主下的选材弹窗跨页/冻结实景证据**（独立 Vue 由 `frontend/tests/training-picker.spec.ts` 的 `/picker-fixture` 覆盖 4 个跨页/联合/丢响应场景，Embedded 未单独取证）。按原标准不关闭。
 
 **G07.2 保持 PARTIAL（三项条件均有测试证据；三宿主实景仍缺）**
-
 - 分类并发：`tests/unit/test_negative_pool.py::test_concurrent_member_operations_cannot_share_one_revision`（既有）。
 - 停用后多分类保留：新增 `test_disabling_one_category_keeps_the_other_membership` —— 素材同属「反光」「夜间」两类，停用其一时成员仍保留两条关联、`joined_at` 不变、类目表以 `enabled=0` 保留该分类、重新启用后关联恢复且不产生新记录。
 - 跨算法拒绝：`tests/unit/test_negative_pool_algorithm_queries.py` + `test_w10_negative_closed_loop.py::test_algorithm_pool_scope_gates_negative_filters_and_selection_union`（算法池成员仅对目标算法可见/可选）。
 - 本套件在 `Training Material Picker` Linux CI 中执行（`tests/unit/test_negative_pool.py` 已列入该 Job）。仍缺三宿主实景证据，按原标准不关闭。
+
+**G13.1 仍 PARTIAL（本轮补齐真实缺陷：模板删除引用保护）**
+
+- 实测缺陷：`DELETE /api/v35/prompt-templates/{id}` 原先**无条件删除**，即使活动 AI 标注任务在创建时已冻结该 `prompt_template_id`（`annotation_task_service.py` 把该字段写入任务载荷）。
+- 修复：`AiConfigurationService.v35_delete_prompt_template` 现先查活动引用；`app._v35_active_prompt_template_references` 以只读方式按 `AI_ANNOTATION` 活动状态（QUEUED/RUNNING/AWAITING_CONFIRMATION/CANCEL_REQUESTED）分页扫描任务载荷中的冻结模板 ID；存在引用 → 409 `AI_PROMPT_TEMPLATE_REFERENCES_ACTIVE`，扫描超过 500 条活动任务 → 409 `AI_PROMPT_TEMPLATE_REFERENCES_UNVERIFIED`（fail-closed，不猜）。
+- 回归：`tests/api/test_prompt_templates.py` 2 passed（有引用拒绝且模板仍在；无引用时原删除合同不变）。
+- 仍缺：坐标诊断的浏览器实景（宽高/坐标空间/错误坐标拒绝，服务端已有 `test_annotation_coordinate_contract.py` 64 项）、模板版本冻结在旧任务中的 UI 读回、角色与直接 API 权限的三宿主取证。按原标准不关闭。
