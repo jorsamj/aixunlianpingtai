@@ -235,7 +235,14 @@ const defaults=trainingConfigurationDefaults(),recommendation=ref<any>(null);
 void trainingApi.loadTrainingRecommendation(controller.signal).then(value=>{if(!controller.signal.aborted)recommendation.value=value}).catch(()=>{});
 function robustnessMode(){if(draft.robustness_policy.mode==='enabled'){draft.robustness_policy={selection:{mode:'ratio',ratio:20,count:100,image_ids:[]},copies:1,seed:0,presets:['bt601_limited','bt601_full','bt709_limited','bt709_full'],...draft.robustness_policy};}}
 
-function changeMode(){const selectedSize=Number(draft.config.imgsz),explicitSize=Number.isInteger(selectedSize)&&selectedSize>0&&selectedSize!==640;Object.assign(draft,createTrainingDraft({...draft,trainingMode:draft.trainingMode}));if(preset.value){Object.assign(draft.config,trainingInheritedDefaults(asset.value),preset.value);if(explicitSize)draft.config.imgsz=selectedSize;}else{draft.resource.batch??=draft.config.batch;draft.resource.workers??=draft.config.workers;draft.resource.cache??=draft.config.cache;}}
+function changeMode(){const selectedSize=Number(draft.config.imgsz),explicitSize=Number.isInteger(selectedSize)&&selectedSize>0&&selectedSize!==640;Object.assign(draft,createTrainingDraft({...draft,trainingMode:draft.trainingMode}));if(preset.value){Object.assign(draft.config,trainingInheritedDefaults(asset.value),preset.value);if(explicitSize)draft.config.imgsz=selectedSize;}else{draft.resource.batch??=draft.config.batch;draft.resource.workers??=draft.config.workers;draft.resource.cache??=draft.config.cache;}
+ // 自定义模式要求手动资源策略的 batch/workers/cache 有具体值；preset 分支也必须给出合法默认，
+ // 否则创建会被 RESOURCE_MANUAL_INVALID 拒绝。
+ if(draft.trainingMode==='custom'){
+  draft.resource.batch??=draft.config.batch??8;
+  draft.resource.workers??=draft.config.workers??0;
+  draft.resource.cache??=draft.config.cache??'False';
+ }}
 const diagnosis=ref<any>(null),diagnosisSelected=ref<string[]>([]),resolvedExclusion=ref<any>(null),exclusionConfirmed=ref(false),diagnosisSignature=ref('');
 const previewSignature=ref('');
 const fixedSources=ref<any[]>([]),fixedNext=ref<number|null>(0),fixedPreview=ref<any>(null),fixedSignature=ref(''),fixedRequestId=ref(''),projectLabels=ref<string[]>([]);
