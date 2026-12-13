@@ -887,6 +887,7 @@ test('desktop Vue opens the exact selected annotation queue and restores selecti
   await page.goto(originalQueue);
   await expect(page.getByRole('alert')).toContainText('当前标注选择不可恢复');
   await expect(page.getByRole('region',{name:'正式人工标注编辑'})).toHaveCount(0);
+  await page.screenshot({path:info.outputPath('r23-expired-annotation-queue.png'),animations:'disabled'});
   writeFileSync(info.outputPath('r23-project.json'),JSON.stringify({project:project.id}));
 });
 
