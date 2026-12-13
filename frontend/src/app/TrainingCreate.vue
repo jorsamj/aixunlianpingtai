@@ -424,17 +424,18 @@ function negativeScope(){
   image_ids:draft.trainSelectionRef?negative.value.ids:draft.materialIds,
   rebind_train_reference:negative.value.count?positive.value.reference:undefined};
 }
-// The negative evidence owners validate explicit split members, so a frozen reference must be
-// materialized through the owner before asking for a task-level negative receipt.
+// The negative evidence owners consume a frozen train selection by reference, so the
+// browser never materializes the whole frozen member list; only the small explicit
+// negative additions travel with the request.
 async function negativeEvidenceScope(){
  const base=negativeScope();
- // `negativeScope` still reports the canonical start payload for the actual submit path.
  const scope={...payload()};
- let trainIds=[...((draft.materialIds||[]) as string[])];
- if(draft.trainSelectionRef)
-  trainIds=[...await trainingApi.selectionMemberIds(projectId,{...identity.value,selection_ref:draft.trainSelectionRef,role:'train'},controller.signal)];
- if(controller.signal.aborted)throw new Error('训练创建已离开，请重新进入');
- scope.train_image_ids=[...new Set([...trainIds,...negative.value.ids])];
+ if(draft.trainSelectionRef){
+  scope.train_selection_ref=draft.trainSelectionRef;
+  scope.train_image_ids=[...new Set([...((negative.value.ids||[]) as string[])])];
+ }else{
+  scope.train_image_ids=[...new Set([...((draft.materialIds||[]) as string[]),...negative.value.ids])];
+ }
  scope.test_image_ids=[...((draft.testMaterialIds||[]) as string[])];
  scope.image_ids=base.image_ids;
  scope.rebind_train_reference=base.rebind_train_reference;

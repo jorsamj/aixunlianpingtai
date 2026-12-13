@@ -2029,9 +2029,23 @@ def training_material_picker_router(
         annotations = open_annotation_repository(repository.project_path)
         revisions = (repository.current_revision(), annotations.current_revision())
         contract = task_contract(project_id, payload, repository)
-        ids = _normalize_selection_ids([*(payload.get("train_image_ids") or []),
+        explicit_ids = _normalize_selection_ids([*(payload.get("train_image_ids") or []),
             *(payload.get("val_image_ids") or []), *(payload.get("selected_image_ids") or []), *(payload.get("image_ids") or []),
         ])
+        train_reference = str(payload.get("train_selection_ref") or "").strip()
+        frozen_train_ids: list[str] = []
+        if train_reference:
+            # The negative evidence owners consume a frozen train selection by
+            # reference. The browser no longer materializes the whole member
+            # list: this owner expands the same immutable manifest under the
+            # freeze's own context/revision fence, and the digest below binds
+            # the expanded identities together with the reference itself.
+            from .training_selection_reference import read_selection, selection_context
+            frozen_train_ids = read_selection(
+                data_dir(), train_reference,
+                selection_context(data_dir(), project_id, payload, "train"),
+            )
+        ids = _normalize_selection_ids([*explicit_ids, *frozen_train_ids])
         rows = _ORIGINAL_SELECTED_PROJECT_IMAGES(repository, repository.project_path, ids)
         counts = dict(positive=0, confirmed_negative=0, pending_negative=0, pending_review=0)
         pending, pending_negatives, pending_partials, problems = [], [], [], []
@@ -2120,6 +2134,7 @@ def training_material_picker_router(
             "test_image_ids":sorted(_normalize_selection_ids(payload.get("test_image_ids") or [])),
             "revisions": revisions, "selected":sorted(ids),
             **({"rebind_train_reference":payload["rebind_train_reference"]} if payload.get("rebind_train_reference") else {}),
+            **({"train_selection_ref":train_reference} if train_reference else {}),
             "identities":[task_negative_identity(row, contract) for row in rows], "pending":pending}, sort_keys=True).encode()).hexdigest()
         return repository, contract, counts, pending, digest, coverage
 

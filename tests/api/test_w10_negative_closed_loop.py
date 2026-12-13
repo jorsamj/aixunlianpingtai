@@ -1390,3 +1390,95 @@ def test_picker_union_explicit_ids_frozen_selection_and_worker_contract_agree(tm
     assert negative["annotation_state"] == "confirmed_empty"
     assert negative["box_count"] == 0
     assert set(roles) == explicit_ids | {"image-4"}
+
+
+# ---------------------------------------------------------------------------
+# 9. Negative evidence consumes the frozen train selection by reference
+# ---------------------------------------------------------------------------
+
+
+def test_negative_evidence_consumes_a_frozen_train_selection_without_member_ids(tmp_path):
+    """The negative owners expand the frozen manifest; the browser sends no id list."""
+    from platform_core.training_selection_reference import freeze_selection, selection_context
+
+    data_dir = tmp_path / "data"
+    project_id = _build_project(data_dir, count=3)
+    project = _project_path(data_dir, project_id)
+    _paint_fire_gt(project, ["image-0", "image-1"])
+    base = {
+        "algorithm_asset_id": ALGORITHM_ID,
+        "train_labels": ["fire"],
+        "model": "yolo11n.pt",
+        "framework": "ultralytics",
+        "base_version_id": "",
+        "history_policy": "new_for_algorithm",
+    }
+    reference = freeze_selection(
+        data_dir, selection_context(data_dir, project_id, base, "train"), ["image-0", "image-1"],
+    )
+    client = _picker_client(data_dir, project_id)
+    url = f"/api/v62/projects/{project_id}/training-materials/negative-preview"
+
+    by_reference = client.post(url, json={**base, "train_selection_ref": reference["selection_ref"]})
+    assert by_reference.status_code == 200, by_reference.text
+    coverage = by_reference.json()["coverage"]
+    assert coverage["selected_count"] == reference["count"] == 2
+    # No browser-side member list was required to reach the frozen scope.
+    explicit = client.post(url, json={
+        **base, "train_selection_ref": reference["selection_ref"],
+        "train_image_ids": ["image-0", "image-1"],
+    })
+    assert explicit.status_code == 200, explicit.text
+    assert explicit.json()["proof_digest"] == by_reference.json()["proof_digest"]
+    confirm_url = f"/api/v62/projects/{project_id}/training-materials/confirm-negatives"
+    confirmed = client.post(confirm_url, json={
+        **base, "train_selection_ref": reference["selection_ref"], "confirmed": True,
+        "proof_digest": by_reference.json()["proof_digest"],
+    })
+    assert confirmed.status_code == 200, confirmed.text
+    assert confirmed.json()["confirmed_count"] == 0
+
+    # The frozen reference is authoritative: dropping members from the request can never
+    # narrow the frozen scope, so the same preview stays valid and the confirm stays idempotent.
+    narrowed = client.post(url, json={
+        **base, "train_selection_ref": reference["selection_ref"], "train_image_ids": ["image-0"],
+    })
+    assert narrowed.status_code == 200, narrowed.text
+    assert narrowed.json()["coverage"]["selected_count"] == 2
+    assert narrowed.json()["proof_digest"] == by_reference.json()["proof_digest"]
+    replay = client.post(confirm_url, json={
+        **base, "train_selection_ref": reference["selection_ref"], "confirmed": True,
+        "proof_digest": explicit.json()["proof_digest"], "train_image_ids": ["image-0"],
+    })
+    assert replay.status_code == 200, replay.text
+    assert replay.json()["confirmed_count"] == 0
+
+
+def test_negative_evidence_refuses_an_unknown_stale_or_wrong_role_reference(tmp_path):
+    from platform_core.training_selection_reference import freeze_selection, selection_context
+
+    data_dir = tmp_path / "data"
+    project_id = _build_project(data_dir, count=2)
+    project = _project_path(data_dir, project_id)
+    _paint_fire_gt(project, ["image-0"])
+    base = {"algorithm_asset_id": ALGORITHM_ID, "train_labels": ["fire"],
+            "model": "yolo11n.pt", "framework": "ultralytics", "base_version_id": ""}
+    train_reference = freeze_selection(
+        data_dir, selection_context(data_dir, project_id, base, "train"), ["image-0"],
+    )
+    test_reference = freeze_selection(
+        data_dir, selection_context(data_dir, project_id, base, "test"), ["image-1"],
+    )
+    client = _picker_client(data_dir, project_id)
+    url = f"/api/v62/projects/{project_id}/training-materials/negative-preview"
+    unknown = client.post(url, json={**base, "train_selection_ref": "trainselection_" + "0" * 32})
+    assert unknown.status_code == 422, unknown.text
+    # A Test-role freeze never becomes the Train scope of the same algorithm.
+    wrong_role = client.post(url, json={**base, "train_selection_ref": test_reference["selection_ref"]})
+    assert wrong_role.status_code == 422, wrong_role.text
+    assert "重新选择" in wrong_role.json()["detail"]
+    # Any frozen evidence revision change invalidates the same reference.
+    _set_annotation(project, "image-0", boxes=[{**FIRE_BOX, "x2": 50}], scope=["fire"])
+    stale = client.post(url, json={**base, "train_selection_ref": train_reference["selection_ref"]})
+    assert stale.status_code == 422, stale.text
+    assert "重新选择" in stale.json()["detail"]
