@@ -315,6 +315,11 @@ test('a real registered and verified non-default mother model reaches the isolat
     await batch.fill('1');
     await batch.press('Tab');
     await expect(batch).toHaveValue('1',{timeout:10000});
+    const workers=advanced.locator('.el-form-item').filter({has:page.getByText('Workers',{exact:true})}).getByRole('spinbutton');
+    await expect(workers).toBeVisible({timeout:10000});
+    await workers.fill('0');
+    await workers.press('Tab');
+    await expect(workers).toHaveValue('0',{timeout:10000});
   }
   await training.getByRole('button',{name:'下一步',exact:true}).click();
   await expect(training.getByRole('heading',{name:'确认创建',exact:true})).toBeVisible();
@@ -327,15 +332,17 @@ test('a real registered and verified non-default mother model reaches the isolat
   await expect(training.getByRole('button',{name:/正样本组 4 张/})).toBeVisible();
   await expect(training.getByRole('checkbox',{name:label,exact:true})).toBeChecked();
   await expect(training.getByRole('button',{name:/选择独立 Test · 1 张/})).toBeVisible();
-  // 刷新恢复后，正式参数必须与刷新前一致，而不是回落到默认值。
+  // 刷新恢复后必须先回到「训练方案」步骤，才能核验该步骤的真实控件。
+  await training.getByRole('button',{name:'下一步',exact:true}).click();
+  await expect(training.getByRole('heading',{name:'训练方案',exact:true})).toBeVisible();
   const restoredCommon=training.getByRole('region',{name:'常用训练参数'});
+  await expect(restoredCommon).toBeVisible({timeout:10000});
   for(const [label,value] of [['Epochs','1'],['图像尺寸','96']])
     await expect(restoredCommon.locator('.el-form-item').filter({has:page.getByText(label,{exact:true})}).getByRole('spinbutton')).toHaveValue(value,{timeout:10000});
   const restoredAdvanced=training.locator('details.training-advanced').filter({hasText:'高级参数'}).first();
   await restoredAdvanced.locator('summary').click();
   await expect(restoredAdvanced.locator('.el-form-item').filter({has:page.getByText('Batch',{exact:true})}).getByRole('spinbutton')).toHaveValue('1',{timeout:10000});
-  await training.getByRole('button',{name:'下一步',exact:true}).click();
-  await expect(training.getByRole('heading',{name:'训练方案',exact:true})).toBeVisible();
+  await expect(restoredAdvanced.locator('.el-form-item').filter({has:page.getByText('Workers',{exact:true})}).getByRole('spinbutton')).toHaveValue('0',{timeout:10000});
   const backgroundReview=training.getByText('我确认审核本次训练范围内全部背景素材，允许后台正式资格核验',{exact:true});
   await expect(backgroundReview).toBeVisible();
   await backgroundReview.click();
@@ -351,7 +358,7 @@ test('a real registered and verified non-default mother model reaches the isolat
   const taskId=task.task_id;
   expect(admitted.request().postDataJSON()).toMatchObject({
     model:`asset:${model.asset_id}`,review_all_training_backgrounds:true,
-    epochs:1,imgsz:96,batch:1,device:'cpu',resource_strategy:'manual',
+    epochs:1,imgsz:96,batch:1,workers:0,device:'cpu',resource_strategy:'manual',
   });
   const prepared=JSON.parse(python(prepare,taskId,preparationId));
   expect(prepared).toMatchObject({child:preparationId,parent:taskId,model:{asset_id:model.asset_id,sha256:model.sha256}});

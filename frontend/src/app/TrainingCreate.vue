@@ -370,10 +370,9 @@ function assertManualResources(){
  if(draft.trainingMode!=='custom'||draft.resource.strategy!=='manual')return;
  const batch=Number(draft.resource.batch),workers=Number(draft.resource.workers);
  if(!Number.isInteger(batch)||batch<1||batch>4096)throw new Error('自定义 Batch 必须是 1~4096 的整数');
- if(!Number.isInteger(workers)||workers<0||workers>4)throw new Error('自定义 Workers 必须是 0~4 的整数（CPU 目标最多 4）');
- const trainImages=Math.max(0,(draft.materialIds||[]).length-(negative.value.ids||[]).length);
- if(trainImages>0&&batch>trainImages)
-  throw new Error(`自定义 Batch 不能超过本次训练图片数（当前 ${trainImages} 张）；请调小 Batch 后重试`);
+ // 与正式 API 一致：workers 只要求非负；目标资源上限由正式资源策略与运行环境核验，
+ // 不在此处硬编码 CPU 夹具的上限（A800 等目标允许更大的 workers）。
+ if(!Number.isInteger(workers)||workers<0)throw new Error('自定义 Workers 必须是大于等于 0 的整数');
 }
 async function loadSource(epoch=loadEpoch){
  if(!source)return;
