@@ -89,3 +89,19 @@ def test_prompt_template_delete_refuses_an_active_ai_task_reference(tmp_path):
     service.dependencies.active_prompt_references = lambda template_id: []
     assert service.v35_delete_prompt_template('tpl') == {'ok': True}
     assert items() == []
+
+
+def test_prompt_template_delete_runs_the_active_reference_lookup(client):
+    """The wired lookup must allow a real delete when nothing active references it."""
+    created = client.post(
+        "/api/v35/prompt-templates",
+        json=_payload(f"prompt-{uuid.uuid4().hex[:8]}", "检测 {{labels_json}}。{{output_schema}}"),
+    )
+    assert created.status_code == 200, created.text
+    template = created.json()
+    deleted = client.delete(f"/api/v35/prompt-templates/{template['id']}")
+    assert deleted.status_code == 200, deleted.text
+    assert deleted.json() == {"ok": True}
+    remaining = client.get("/api/v35/prompt-templates")
+    assert remaining.status_code == 200, remaining.text
+    assert all(row.get("id") != template["id"] for row in remaining.json().get("items", []))
