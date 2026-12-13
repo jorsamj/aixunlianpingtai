@@ -596,7 +596,10 @@ jobs:
   browser-navigation:
     needs: prepare-browser-environment
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # Shard 2 now includes the hosted mother-model training chain: formal negative
+    # receipt, PREPARE, a real single-run CPU training and the report readback.
+    # 20 minutes cancelled that shard mid-chain, so the budget matches the chain.
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
