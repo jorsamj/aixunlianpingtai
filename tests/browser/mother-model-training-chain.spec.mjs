@@ -44,22 +44,61 @@ const prepare=String.raw`
 import app, json, sys
 from platform_core.remote_training_tasks import TrainingPrepareHandler
 from platform_core.task_runtime import Scheduler, TaskKind
+from platform_core.task_runtime.payload_publications import VERSION_REF
 repo, artifacts = app.shared_task_repository(), app.shared_task_artifacts()
 task_id, preparation_id = sys.argv[2:]
 scheduler = Scheduler(repo, artifacts, 'browser-prepare',
                       {TaskKind.TRAINING_PREPARE: TrainingPrepareHandler(app.DATA_DIR)}, {'training.prepare'})
 assert scheduler.run_once()
 child = repo.get(preparation_id)
-assert child.status.value == 'SUCCEEDED', (child.status.value, child.error)
+assert child.status.value == 'SUCCEEDED', (child.status.value, child.error, child.attempt)
 parent = repo.get(task_id)
-assert parent.status.value == 'QUEUED' and 'training.input.ready' in parent.required_capabilities
 payload = artifacts.read_json(task_id, parent.payload_ref)
+# The READY publication transfers the frozen target contract onto the parent:
+# the preparation gate is replaced by the real execution capability, stage
+# becomes 'queued', and the resource key is the one frozen at admission.
+expected_capabilities = sorted(set(payload.get('target_required_capabilities') or ['training.ultralytics']))
+expected_resource_key = str(payload.get('target_resource_key') or '')
+match = VERSION_REF.fullmatch(parent.payload_ref)
+receipt = (artifacts.payload_reader.read_payload_publication_receipt(task_id, match['operation'])
+           if match else None)
+activation = (receipt.metadata or {}).get('activation') if receipt is not None else None
+gate_capabilities = {'training.input.ready', 'deployment.input.pending',
+                     'training.prepare', 'deployment.prepare'}
+diagnostic = {
+    'child': {'task_id': child.task_id, 'kind': child.kind.value, 'status': child.status.value,
+              'error': child.error, 'attempt': child.attempt},
+    'parent': {'task_id': parent.task_id, 'project_id': parent.project_id, 'status': parent.status.value,
+               'stage': parent.stage, 'required_capabilities': list(parent.required_capabilities),
+               'resource_key': parent.resource_key, 'payload_ref': parent.payload_ref,
+               'attempt': parent.attempt, 'error': parent.error},
+    'expected': {'stage': 'queued', 'required_capabilities': expected_capabilities,
+                 'resource_key': expected_resource_key},
+    'publication': {'phase': receipt.identity.data['phase'] if receipt is not None else None,
+                    'activation': activation,
+                    'fingerprint': receipt.identity.operation_id if receipt is not None else None},
+    'training_input_state': payload.get('training_input_state'),
+    'input_freeze_ref': payload.get('input_freeze_ref'),
+}
+print(json.dumps(diagnostic), file=sys.stderr)
+assert parent.status.value == 'QUEUED', diagnostic
+assert parent.stage == 'queued', diagnostic
+assert list(parent.required_capabilities) == expected_capabilities, diagnostic
+assert parent.resource_key == expected_resource_key, diagnostic
+assert not gate_capabilities.intersection(parent.required_capabilities), diagnostic
+assert match is not None and receipt is not None, diagnostic
+assert receipt.identity.data['phase'] == 'training.ready', diagnostic
+assert receipt.identity.task_id == task_id, diagnostic
+assert activation is not None and set(activation) == {'resource_key', 'required_capabilities', 'stage'}, diagnostic
+assert activation['resource_key'] == expected_resource_key and activation['stage'] == 'queued', diagnostic
+assert sorted(set(activation['required_capabilities'])) == expected_capabilities, diagnostic
+assert str(payload.get('training_input_state') or '').upper() == 'READY', diagnostic
 frozen = artifacts.read_json(task_id, payload['input_freeze_ref'])
 print(json.dumps({'child': child.task_id, 'parent': parent.task_id, 'model': payload['mother_model_asset'],
                   'train': payload['train_image_ids'], 'test': payload['test_image_ids'],
                   'selection': payload['train_selection_ref'], 'images': frozen['images'],
                   'snapshot': frozen['snapshot_id'], 'train_only': frozen['split'].get('train_only_image_ids'),
-                  'plan': payload['label_contract']['transfer_plan']}))
+                  'plan': payload['label_contract']['transfer_plan'], 'diagnostic': diagnostic}))
 `;
 const train=String.raw`
 import app, hashlib, json, os, subprocess, sys
