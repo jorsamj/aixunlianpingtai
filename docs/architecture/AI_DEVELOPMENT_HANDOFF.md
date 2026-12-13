@@ -40,7 +40,18 @@
 - **G06.1 关闭**：核实 `training-picker.spec.ts` 的 `/picker-fixture` 通过 `preview.mountTrainingPicker` 挂载 **catalog（Embedded）构建**并由 Legacy 壳驱动，4 个跨页/联合/丢响应场景即 Legacy+Embedded 证据；独立 Vue 由 `native-training.spec.ts` 覆盖；配合 120 成员跨页冻结/排除测试与 PREPARE 实消费。此前「Embedded 缺证」判断已更正。
 - **G07.2 关闭**：并发 revision、停用保留另一分类（新增测试）、跨算法拒绝 + 独立 Vue `public-negative-pool.spec.ts`（服务端真值分页、分类失败不渲染空池、300 分类含停用）+ Legacy/Embedded `negative-pool.spec.ts`（本地 5 passed/14.9s）。
 - 累计 **10/42**。报告侧另修两处真实缺陷：终态 `final_epoch` 回退（`5d586643`）、`best_epoch` 从同一遥测补齐（`716847a2`，CI 已证实原为 `missing`）。
-- CI 现状：代码侧最后全绿基线仍为 `d3966e5a`；`5d586643` 之后因 Runner 队列积压全部 `CI_PENDING`。下次会话第一步只读查询 `d4bfc207`（或更新 SHA）的 nav2，确认 5 条链级断言。
+- CI 现状：代码侧最后全绿基线仍为 `d3966e5a`；`5d586643` 之后因 Runner 队列积压全部 `CI_PENDING`。下次会话第一步只读查询 `86762842`（或更新 SHA）的 nav2，确认 5 条链级断言。
+
+### 继续（同日晚间第二轮：按既有正式证据集中收口）
+
+本阶段再关闭 4 项，累计 **13/42**：
+
+- **G07.1**：`Training Material Picker` Run 49139247280（`dd88784a`）SUCCESS（含 `test_negative_pool.py`/picker API/冻结选择合同与 20k/30k 专项）+ `44037dae` 链中公共池正式负样本进入 Train。
+- **G16.1**：内容/SHA 别名拒绝 Test（`test_negative_pool_source_contract.py`、`test_training_create_payload.py`）、母模型类别顺序经 HTTP+PREPARE 冻结（`model_class_order=["water","fire","smoke"]`）、链上 TransferPlan SHA 与三段精确划分读回。
+- **G19.1**：固定 Test `bundle_verified`、真实推理评分（非替身）、Embedded `report-detail.spec.ts` 的 FP/FN 有界分页与冻结预览身份、0 与「未提供」语义、`class_coverage.train_labels_without_test_positive`。
+- **G06.1 / G07.2**（前一轮）：见上文。
+
+仍 PARTIAL 的关键项与缺口：G15.1（续用已有版本整链）、G17.2（真实后端 attempt/日志三宿主）、G18.1（报告链级 best/final 断言待 CI）、G20.1（困难样本部分采纳 UI）、G10.2（Embedded 标注宿主为沉浸式独立路由）、G12.2/G12.4（Embedded 部分成功用例）、G02.1/G02.2（质量中心下钻与失败恢复的完整组合）、G03.1（真实后端版本备注/回退）、G05.1（母模型评测三宿主）、G01.1（角色权限矩阵）。
 
 ## 2026-12-13 · VUE-MIGRATION-23-CLOSE-FINAL 接续状态
 
