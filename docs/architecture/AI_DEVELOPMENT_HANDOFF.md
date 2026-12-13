@@ -2197,3 +2197,14 @@ C/最终见本节所在提交及交付消息：推理/模型 6、数据集导出
 - 23A 已收敛：基线 7 项失败全部按真实交互裁决；`9d10b2da` 仅剩 nav2 训练链失败，frontend 单元/构建已通过且 Chrome 验收套件的 7 项旧断言在 `69939064` 修正。
 - 下一步接续点：核对 `69939064` 精确 SHA 的 Frontend Runtime Stabilization（frontend / nav1 / nav2 / nav3 / P1Z）；若训练链在确认门禁后继续失败，读取该 SHA 的 shard-2 失败用例上下文后再改，不复用旧 SHA 结论。
 - 未完成：23B 正式 202/PREPARE/实际 TRAINING/归档/固定 Test；23C 正式版本与 Artifact 绑定、类别合同与坐标还原；23D 各业务域；23E 截图（当前模型无图像输入，需图像能力执行者复核）。
+## 2026-12-14 · VUE-MIGRATION-24 当前接续点（精确）
+
+- 远端/本地 HEAD：`d93b2dbea4124863ead8058d29d981192d38d7b3`；工作区干净；VERSION `42.24.592`；四份受保护文档未触碰。
+- 已关闭 **13/42**：G04.1、G04.2、G06.1、G07.1、G07.2、G10.1、G12.1、G12.3、G12.5、G16.1、G17.1、G19.1、G22.1；剩余 29（G05.2 DEFERRED、RC.2 独立授权阻断）。
+- 最后全绿代码基线：`d3966e5a`（Run 49134782369 六 Job SUCCESS）；`Training Material Picker` 在 `dd88784a`/`709a5a19` SUCCESS。
+- **CI 待判定**（Runner 2026-12-13T18:13Z 恢复出队）：
+  - Run 49140446405 / SHA `5d586643` 的 `browser-navigation (2)` job `151171176843`：18:13:25 起，18:15:24 进入 152 项执行；该 SHA **缺** `716847a2` 的 best_epoch 遥测补齐，预期仍在 `metric_source` 断言失败。
+  - `716847a2`（Run 49140995541）与 `1fd9fd88`（Run 49141872871）含两处修复，其 nav2 才是链级 5 条断言（`metric_source`/`final_epoch`/`final_metrics`/`best_metrics`/`history_source`/`evaluation_summary`）的决定性证据；通过后据实更新 G18.1。
+- CI 失败历史：`c8293090` nav2 = `expect(['report','history']).toContain(reportBody.metric_source)`，实测 `"missing"`（151 passed / 1 failed）。
+- 本地最近实测：后端合并 245 passed；前端 Chrome 合并 24 passed；`npm run build --prefix frontend` 双构建通过。
+- 待产品/GPT 裁决：Embedded 挂载清单不含正式人工标注、母模型评测、转换详情/算法版本、标签治理；这些编号的「三宿主」是否按「Legacy + 独立 Vue」认定需明确，未裁决前保持 PARTIAL。
