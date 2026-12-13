@@ -402,6 +402,10 @@ function negativeScope(){
  // request as training creation (train_image_ids, split mode and percentages);
  // sending only `image_ids` is rejected before any evidence is computed.
  return {...payload(),
+  // The canonical start payload drops explicit ids when a frozen selection reference is used;
+  // the split-request validators behind the negative owners still require the member ids.
+  train_image_ids:draft.trainSelectionRef?train.value.ids:draft.materialIds,
+  test_image_ids:draft.testSelectionRef?test.value.ids:draft.testMaterialIds,
   image_ids:draft.trainSelectionRef?negative.value.ids:draft.materialIds,
   rebind_train_reference:negative.value.count?positive.value.reference:undefined};
 }
