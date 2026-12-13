@@ -179,6 +179,11 @@ test('mode lives in canonical draft; preset selection drops hidden manual overri
   assert.equal(legacy.resource.batch, 64);
   assert.equal(legacy.resource.workers, 0);
   assert.equal(legacy.resource.cache, false);
+  // Switching a preset draft into 自定义 must not keep the preset "auto" strategy that the
+  // create API rejects for custom mode.
+  const switched = createTrainingDraft({...preset, trainingMode:'custom', resource:{...preset.resource, batch:8}});
+  assert.equal(switched.resource.strategy, 'manual');
+  assert.equal(trainingDraftToRequest({...switched, algorithmId:'alg-1', materialIds:['m1'], newLabelCodes:['fire']}).resource_strategy, 'manual');
 });
 
 test('preset draft still retains explicit labels and version base without remapping', () => {
