@@ -250,8 +250,12 @@ test('a real registered and verified non-default mother model reaches the isolat
   await expect(training.getByRole('checkbox',{name:label,exact:true})).toBeChecked();
   await expect(training.getByRole('button',{name:/选择独立 Test · 1 张/})).toBeVisible();
   await training.getByRole('button',{name:'下一步',exact:true}).click();
+  await expect(training.getByRole('heading',{name:'训练方案',exact:true})).toBeVisible();
+  const backgroundReview=training.getByText('我确认审核本次训练范围内全部背景素材，允许后台正式资格核验',{exact:true});
+  await expect(backgroundReview).toBeVisible();
+  await backgroundReview.click();
   await training.getByRole('button',{name:'下一步',exact:true}).click();
-  await training.getByText('我确认审核本次训练范围内全部背景素材，允许后台正式资格核验',{exact:true}).click();
+  await expect(training.getByRole('heading',{name:'确认创建',exact:true})).toBeVisible();
   await training.getByRole('button',{name:'核验并创建训练',exact:true}).click();
   const confirmation=page.getByRole('dialog',{name:'确认本次训练',exact:true});
   const start=received('POST',api+'/train/start');
@@ -260,7 +264,9 @@ test('a real registered and verified non-default mother model reaches the isolat
   expect(admitted.status(),await admitted.text()).toBe(202);
   const {task,preparation_task_id:preparationId}=await admitted.json();
   const taskId=task.task_id;
-  expect(admitted.request().postDataJSON().model).toBe(`asset:${model.asset_id}`);
+  expect(admitted.request().postDataJSON()).toMatchObject({
+    model:`asset:${model.asset_id}`,review_all_training_backgrounds:true,
+  });
   const prepared=JSON.parse(python(prepare,taskId,preparationId));
   expect(prepared).toMatchObject({child:preparationId,parent:taskId,model:{asset_id:model.asset_id,sha256:model.sha256}});
   expect(prepared.snapshot).toMatch(/^[a-f0-9]{64}$/);

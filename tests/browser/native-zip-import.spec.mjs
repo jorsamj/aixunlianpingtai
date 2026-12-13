@@ -87,7 +87,8 @@ test('native Vue opens the real Uppy ZIP dashboard, confirms raw labels and impo
       data: {name: '原生 ZIP 导入', labels: [{code: 'fire', display_name: '明火'}]},
     })).json();
     await page.goto(`${origin}/app/#/projects/${project.id}/materials`);
-    const zipEntry = page.getByRole('button', {name: 'ZIP 数据集导入', exact: true});
+    await page.getByRole('button', {name: '更多素材操作', exact: true}).click();
+    const zipEntry = page.getByRole('menuitem', {name: 'ZIP 数据集导入', exact: true});
     await expect(zipEntry).toHaveCount(1);
     await zipEntry.click();
     await expect(page).toHaveURL(new RegExp(`/projects/${project.id}/materials/zip`));

@@ -62,7 +62,7 @@ test('AI create freezes a large selection, excludes one image and recovers the o
   });
   await page.goto('/app/#/projects/p/materials');
   await expect(page.locator('.selection-count')).toHaveText('已选 20000 张');
-  await page.getByRole('button',{name:'AI 预标注'}).click();
+  await page.getByRole('button',{name:'AI 标注',exact:true}).click();
   await expect(page.getByText('已从素材库带入 20000 张已选素材。筛选只改变浏览范围。')).toBeVisible();
   expect(page.url()).not.toContain('visible-b');
   await expect(page.locator('article').filter({hasText:'visible-b.jpg'}).getByRole('checkbox')).toBeChecked();
