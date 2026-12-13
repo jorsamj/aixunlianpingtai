@@ -1267,8 +1267,14 @@ Artifact（GPT 可直接取用目视/证据审查）：
 ### 24C 本轮判定
 
 **G06.1 保持 PARTIAL（原注明的两项缺口已有证据，宿主维度仍缺一项）**
-
 - 新增服务端合同证据：`tests/api/test_w10_negative_closed_loop.py::test_cross_page_freeze_and_exclusion_produce_the_exact_member_set` —— 120 名真实隔离成员冻结后按 50/50/20 **三次分页**取回，成员集合与顺序精确、无重复无缺失；跨页排除 8 名（含首页与末页成员）后派生引用 `count=112`，`read_selection` 读回与期望完全一致；正式 revision 失配时派生被 409 拒绝且要求重新选择。
 - 「大集合引用消费」：服务端按冻结引用展开（`bd532829`），浏览器不再物化成员（`selectionMemberIds` 已移除），负样本证明与 Test 成员校验均走服务端（`e426dcc8`）；Linux CI 通过。
 - 「PREPARE 需各自证据」：`44037dae` 绿色链的 PREPARE 实际消费 `train_selection_ref` 并冻结成员。
 - 仍缺：**Embedded 宿主下的选材弹窗跨页/冻结实景证据**（独立 Vue 由 `frontend/tests/training-picker.spec.ts` 的 `/picker-fixture` 覆盖 4 个跨页/联合/丢响应场景，Embedded 未单独取证）。按原标准不关闭。
+
+**G07.2 保持 PARTIAL（三项条件均有测试证据；三宿主实景仍缺）**
+
+- 分类并发：`tests/unit/test_negative_pool.py::test_concurrent_member_operations_cannot_share_one_revision`（既有）。
+- 停用后多分类保留：新增 `test_disabling_one_category_keeps_the_other_membership` —— 素材同属「反光」「夜间」两类，停用其一时成员仍保留两条关联、`joined_at` 不变、类目表以 `enabled=0` 保留该分类、重新启用后关联恢复且不产生新记录。
+- 跨算法拒绝：`tests/unit/test_negative_pool_algorithm_queries.py` + `test_w10_negative_closed_loop.py::test_algorithm_pool_scope_gates_negative_filters_and_selection_union`（算法池成员仅对目标算法可见/可选）。
+- 本套件在 `Training Material Picker` Linux CI 中执行（`tests/unit/test_negative_pool.py` 已列入该 Job）。仍缺三宿主实景证据，按原标准不关闭。

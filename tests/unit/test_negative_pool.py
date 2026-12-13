@@ -582,3 +582,26 @@ def test_restricted_identity_is_empty_without_pool_tables(tmp_path):
     """An uninitialised pool answers empty instead of failing or scanning."""
     repo, pool = setup(tmp_path)
     assert pool.restricted_identity(["0", "1"]) == {"member_ids": set(), "alias_ids": set()}
+
+
+def test_disabling_one_category_keeps_the_other_membership(tmp_path):
+    """G07.2: a disabled category must not erase another legal association."""
+    repo, pool = setup(tmp_path)
+    first = pool.category(name='反光')['id']
+    second = pool.category(name='夜间')['id']
+    pool.members(['0'], category_ids=[first, second])
+    joined = pool.query()['items'][0]['negative_pool']
+    disabled = pool.category(first, enabled=False)
+    assert disabled['enabled'] in (False, 0)
+    member = next(row for row in pool.query()['items'] if row['id'] == '0')
+    remaining = {row['id'] for row in member['negative_pool']['categories']}
+    assert second in remaining and first in remaining, member['negative_pool']
+    assert member['negative_pool']['joined_at'] == joined['joined_at']
+    # The disabled category stays visible with its flag off; the member keeps the row.
+    offered = {row['id']: int(row['enabled']) for row in pool.categories()}
+    assert offered[second] == 1 and offered[first] == 0
+    # Re-enabling restores the same association instead of creating a new one.
+    assert pool.category(first, enabled=True)['enabled'] in (True, 1)
+    restored = next(row for row in pool.query()['items'] if row['id'] == '0')
+    assert {row['id'] for row in restored['negative_pool']['categories']} == {first, second}
+    assert restored['negative_pool']['joined_at'] == joined['joined_at']
