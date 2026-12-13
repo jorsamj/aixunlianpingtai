@@ -1254,3 +1254,12 @@ Artifact（GPT 可直接取用目视/证据审查）：
 - 公共链首训（公共母模型 → PREPARE → 训练）已 `CI_PASS`（同上 Run）。
 - 专属 PT 首训的服务端准入口径已由上述 API 证据覆盖。
 - 仍缺：同一算法已有正式版本时「续用已有版本」的真实创建 + PREPARE 读回（版本 ID、权重 SHA、类别顺序、TransferPlan、初始化回执）的浏览器/HTTP 证据；`tests/unit/test_training_create_payload.py` 仅覆盖冻结 payload 的 `effective_base_version_id`，不足以证明整链。按原标准不关闭。
+
+### 24C 本轮判定
+
+**G06.1 保持 PARTIAL（原注明的两项缺口已有证据，宿主维度仍缺一项）**
+
+- 新增服务端合同证据：`tests/api/test_w10_negative_closed_loop.py::test_cross_page_freeze_and_exclusion_produce_the_exact_member_set` —— 120 名真实隔离成员冻结后按 50/50/20 **三次分页**取回，成员集合与顺序精确、无重复无缺失；跨页排除 8 名（含首页与末页成员）后派生引用 `count=112`，`read_selection` 读回与期望完全一致；正式 revision 失配时派生被 409 拒绝且要求重新选择。
+- 「大集合引用消费」：服务端按冻结引用展开（`bd532829`），浏览器不再物化成员（`selectionMemberIds` 已移除），负样本证明与 Test 成员校验均走服务端（`e426dcc8`）；Linux CI 通过。
+- 「PREPARE 需各自证据」：`44037dae` 绿色链的 PREPARE 实际消费 `train_selection_ref` 并冻结成员。
+- 仍缺：**Embedded 宿主下的选材弹窗跨页/冻结实景证据**（独立 Vue 由 `frontend/tests/training-picker.spec.ts` 的 `/picker-fixture` 覆盖 4 个跨页/联合/丢响应场景，Embedded 未单独取证）。按原标准不关闭。

@@ -1566,3 +1566,62 @@ def test_negative_proof_validates_the_frozen_test_cohort_server_side(tmp_path):
     assert switched.status_code == 200, switched.text
     assert switched.json()["coverage"]["test_selection_count"] == 1
     assert switched.json()["proof_digest"] != preview.json()["proof_digest"]
+
+
+def test_cross_page_freeze_and_exclusion_produce_the_exact_member_set(tmp_path):
+    """G06.1 server contract: paginated members, cross-page exclusion, exact readback."""
+    import uuid
+    from platform_core.training_selection_reference import (
+        freeze_selection, read_selection, selection_context,
+    )
+
+    data_dir = tmp_path / "data"
+    project_id = _build_project(data_dir, count=120)
+    base = {"algorithm_asset_id": ALGORITHM_ID, "train_labels": ["fire"],
+            "model": "yolo11n.pt", "framework": "ultralytics", "base_version_id": ""}
+    expected_ids = sorted(f"image-{index}" for index in range(120))
+    reference = freeze_selection(data_dir, selection_context(data_dir, project_id, base, "train"), expected_ids)
+    client = _picker_client(data_dir, project_id)
+    members_url = f"/api/v62/projects/{project_id}/training-materials/selection-members"
+
+    collected, offset, pages = [], 0, 0
+    while offset is not None:
+        page = client.post(members_url, json={**base, "role": "train",
+            "selection_ref": reference["selection_ref"], "offset": offset, "limit": 50})
+        assert page.status_code == 200, page.text
+        body = page.json()
+        assert body["total"] == 120
+        collected.extend(body["items"])
+        pages += 1
+        offset = body["next_offset"]
+        assert pages <= 3
+    assert pages == 3
+    assert collected == expected_ids
+    assert len(set(collected)) == 120
+
+    revision = client.get(f"/api/v62/projects/{project_id}/training-materials/revision",
+        params={"algorithm_asset_id": ALGORITHM_ID}).json()
+    excluded = sorted([collected[3], collected[17], collected[49], collected[60],
+                       collected[101], collected[110], collected[118], collected[119]])
+    derived = client.post(f"/api/v62/projects/{project_id}/training-materials/selection-derive", json={
+        **base, "role": "train", "parent_ref": reference["selection_ref"],
+        "excluded_image_ids": excluded, "expected_revisions": revision,
+        "request_id": str(uuid.uuid4()), "confirm": True,
+    })
+    assert derived.status_code == 200, derived.text
+    result = derived.json()
+    assert result["count"] == 112
+    readback = read_selection(data_dir, result["selection_ref"],
+        selection_context(data_dir, project_id, base, "train"))
+    assert readback == [image_id for image_id in expected_ids if image_id not in set(excluded)]
+    assert not set(readback) & set(excluded)
+
+    # The same evidence revision fence still rejects a stale derivation.
+    _set_annotation(_project_path(data_dir, project_id), "image-0", boxes=[FIRE_BOX], scope=["fire"])
+    stale = client.post(f"/api/v62/projects/{project_id}/training-materials/selection-derive", json={
+        **base, "role": "train", "parent_ref": reference["selection_ref"],
+        "excluded_image_ids": excluded[:1], "expected_revisions": revision,
+        "request_id": str(uuid.uuid4()), "confirm": True,
+    })
+    assert stale.status_code == 409, stale.text
+    assert "重新选择" in stale.json()["detail"]
