@@ -14,8 +14,10 @@
 - `e84c9e1d` 转换坐标合同：`auto_label.adapt_coordinates` 新增显式 `clip="clip"`（默认仍为 `reject`，AI 候选路径语义不变），检测验证允许合法画布边缘裁剪并报告 `coordinate_clipping`，完全落在 padding、反向、零面积、非有限值、错误 scale/padding 仍拒绝；`numeric_consistency` 输出 `coordinate_clipped` 与 `original_coordinates.clipped`。
 - `bd532829` 负样本证据改为服务端消费冻结引用：`negative-preview`/`confirm-negatives` 接受 `train_selection_ref` 并在同一 `selection_context` 围栏内展开，摘要绑定展开成员与引用；前端不再分页物化 2 万级成员，`selectionMemberIds` 已移除。
 - `4840a41c` `training_metrics.resolve_resources` 的 `[资源决议]` 诊断改走 stderr，避免污染机器可读 stdout；浏览器链改为读取 stdout 上最后一个 JSON 文档。
+- `1c47d683` 正式训练证据改写成真实文件 `verified-training-archive.json`（含 build_sha、报告身份、评测身份）并纳入 shard-2 Artifact；`remote-training-runtime.yml` 增加冻结引用负样本合同的两个定向用例与 `training_material_picker_api.py` 路径触发；`frontend-runtime-stabilization.yml` 归档该证据文件。
+- `65b45484` 真实缺陷修复：训练完成后正式盲测若以小于正式下限的推理尺寸记录，报告构建抛 `evaluation predict_imgsz is invalid` 并让整条训练任务 `FAILED`。现将下限收敛为 `training_evaluation.FORMAL_BLIND_EVALUATION_MIN_IMGSZ = 128`，`train_worker.py` 与 `checkpoint_validation_worker.py` 的盲测推理与回执统一提升到该下限（不再让已成功训练因小尺寸评测失败），并新增边界回归。
 
-验证边界：坐标合同与冻结引用消费 `LOCALLY_VERIFIED`（`tests/unit/test_annotation_coordinate_contract.py` 64 项、`tests/unit/test_conversion_numeric_consistency.py` 50 项、`tests/api/test_w10_negative_closed_loop.py` 24 项、`frontend/tests/native-training.spec.ts` 两个冻结/池场景、`npm run build --prefix frontend` 双构建）。正式 CPU TRAINING → 版本/best/last/Artifact/报告/固定 Test 仍待 `4840a41c` 的 hosted Chrome 分片 2 实际结果；FP16 继续阻断，BM1688 保持 `HARDWARE_PENDING`。
+验证边界：坐标合同与冻结引用消费 `LOCALLY_VERIFIED`（`tests/unit/test_annotation_coordinate_contract.py` 64 项、`tests/unit/test_conversion_numeric_consistency.py` 50 项、`tests/api/test_w10_negative_closed_loop.py` 24 项、`tests/unit/test_training_evaluation.py` 39 项、`frontend/tests/native-training.spec.ts` 18 项、`npm run build --prefix frontend` 双构建）。`4840a41c` 的 hosted Chrome 分片 2 已实测：PREPARE 子任务 `SUCCEEDED`、父任务 `QUEUED`/`queued`、`training.ready` 回执与激活合同一致、`training_input_state=READY`，随后真实 CPU 训练任务执行到盲测阶段因上述缺陷 `FAILED`（`ValueError: evaluation predict_imgsz is invalid`），已由 `65b45484` 修复，23B 正式产物读回仍待该 SHA 的 CI 结果。FP16 继续阻断，BM1688 保持 `HARDWARE_PENDING`。
 
 ## 2026-12-10 · Sophon BM1688 数值与模拟器
 
