@@ -1106,3 +1106,9 @@ RC 状态为 IN_PROGRESS。精确交付 SHA 的 Push、PR 与 P1Z 真执行均�
 - 精确 SHA CI 事实：`9d10b2da` nav2 的 `Verify real CPU training history and held-out model scoring` 步骤 SUCCESS（真实 CPU 适配器在托管隔离环境实际执行），但浏览器训练链在确认门禁前失败，因此正式训练、版本归档、best/last、报告与固定 Test 仍为 NOT_VERIFIED。
 - 无法实际查看截图的限制：当前执行模型无图像输入能力，本轮新增截图无法由主 Agent 目视复核；PC 视觉验收（R21.1/R21.2）需要具备图像能力的执行者复核托管截图产物，或由用户确认。DOM/计算样式级断言与精确 SHA 日志为当前可提供的最高等级证据。
 - 现场与独立授权边界保持不变：真实 BM1688、生产 GPU、生产 Agent、真实 OSS、真实新畅联发布、生产库与 Task 执行安全核心均未触碰；RC.2 继续 BLOCKED。
+### 23A 收口（第二轮接续）
+
+- `69939064` 实测两处剩余失败的真实根因（非猜测）：
+  1. `mother-model-training-chain.spec.mjs:317` 收到 `BAD_REQUEST: 自定义训练模式必须使用手动资源策略`。确认弹窗已正常打开、submit 已派发（前一阻断已解除），但 `createTrainingDraft` 允许把预设模式遗留的 `resource.strategy='auto'` 带入自定义模式，而 `platform_core/training_create_api.py:206-211` 明确要求 `custom → manual`、`manual → 1≤batch≤4096`。`e76fba42` 在草稿规范化层强制 `custom → manual` 并加入单元回归（`tests/frontend/training-draft.test.mjs`，90/90 通过）。
+  2. `native-ai-review-decision.spec.mjs` 仍在断言被删除的「已选 0 张」与可用的「清空选择」按钮。`c3ed2e72` 改为断言该状态下没有选择面、没有正式入库动作、没有清空动作（本地真实隔离后端 Chrome 2/2 通过，含 draft 用例）。
+- `c3ed2e72` 已推送，精确 SHA 的 Frontend Runtime Stabilization（frontend / nav1 / nav2 / nav3 / P1Z）状态待独立核验，不继承 `69939064` 结论。
