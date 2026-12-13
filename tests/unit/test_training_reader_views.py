@@ -289,3 +289,25 @@ def test_report_exposes_recorded_evaluation_summary_without_inventing_samples(tm
     store.atomic_write_json('t','result.json',{'completed_epochs':1,'training_report':{'metrics':{}}})
     empty=report_display('t',task,store,tmp_path/'missing.json')
     assert empty['evaluation_summary']=={}
+
+
+def test_report_keeps_an_honest_missing_state_when_telemetry_is_unreadable(tmp_path):
+    from platform_core.task_runtime import TaskRecord,TaskKind
+    from platform_core.task_runtime.artifacts import ArtifactStore
+    from platform_core.training_metrics import read_metrics
+    from platform_core.training_reader_views import report_display
+
+    store=ArtifactStore(tmp_path/'artifacts')
+    path=store.artifact_path('t','training-metrics.sqlite3')
+    path.parent.mkdir(parents=True,exist_ok=True)
+    path.write_bytes(b'not-a-sqlite-database')
+    assert read_metrics(path,include_history=True)=={}
+    task=TaskRecord.new('t','p',TaskKind.TRAINING,'payload.json','training:auto')
+    store.atomic_write_json('t','result.json',{'completed_epochs':3,'training_report':{'metrics':{'metrics/mAP50(B)':0.4}}})
+    report=report_display('t',task,store,tmp_path/'missing.json')
+    # Verified report data stays readable; only the curve is honestly missing.
+    assert report['state'] in {'AVAILABLE','PARTIAL'}
+    assert report['history']==[] and report['history_total']==0
+    assert report['history_source']=='missing' and report['metric_source']=='missing'
+    assert report['val_metrics']['map50']==0.4
+    assert report['result']['completed_epochs']==3
