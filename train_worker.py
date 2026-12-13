@@ -1415,6 +1415,7 @@ def main():
             resolved,
             gpu_uuid=resource_context.get("gpu_uuid"),
             task_id=read_json(job_file, {}).get("id"),
+            attempt=int(getattr(args, "execution_attempt", 0) or 0),
         )
         telemetry.start()
         publish_startup_stage(job_file, "initializing_trainer", "初始化训练器与数据加载器", 26)

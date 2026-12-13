@@ -189,6 +189,23 @@ def _split_sample_evidence(snapshot, snapshot_id):
     return counts if all(sum(values.values()) == totals.get(role) for role, values in counts.items()) else {}
 
 
+def _dedupe_history(rows):
+    """One row per recorded epoch; the last recorded value wins, order preserved."""
+    seen = set()
+    kept = []
+    for row in reversed(rows):
+        if not isinstance(row, dict):
+            continue
+        epoch = row.get('epoch')
+        if type(epoch) is int:
+            if epoch in seen:
+                continue
+            seen.add(epoch)
+        kept.append(row)
+    kept.reverse()
+    return kept
+
+
 def report_display(job_id,task,artifacts,legacy_path,algorithm_id='',version_id='',history_offset=None,history_limit=200):
     from .reports import build_version_report,diagnose_training_history
     legacy,legacy_state=bounded_json(legacy_path)
@@ -224,6 +241,7 @@ def report_display(job_id,task,artifacts,legacy_path,algorithm_id='',version_id=
         if isinstance(epochs,list):
             original_history=[_flat_history_row(row) for row in epochs if isinstance(row,dict)]
             history_source='telemetry' if original_history else 'missing'
+    original_history=_dedupe_history(original_history)
     history_total=len(original_history)
     history_start=max(0,history_total-200) if history_offset is None else history_offset
     history=[fields(row,('epoch','map50','map50_95','mAP50_95','map5095','precision','recall','f1','F1','box_loss','val_box_loss','cls_loss','val_cls_loss','dfl_loss','val_dfl_loss','learning_rate','duration_seconds','images_per_second')) for row in original_history[history_start:history_start+history_limit] if isinstance(row,dict)]
@@ -313,7 +331,25 @@ def report_display(job_id,task,artifacts,legacy_path,algorithm_id='',version_id=
                                        'sources': frozen['zip_source_proof']['jobs'], 'counts': snapshot['counts']}
             except (OSError, ValueError, TypeError, KeyError, PayloadPublicationError):
                 pass
+    def recorded_row(epoch):
+        """The recorded row of one explicit epoch; never the last row by default."""
+        if type(epoch) is not int:
+            return None
+        for row in reversed(original_history):
+            if isinstance(row, dict) and row.get('epoch') == epoch:
+                return row
+        return None
+
+    result['final_epoch'] = result.get('completed_epochs') if type(result.get('completed_epochs')) is int else None
     best = report.get('best_metrics')
+    if isinstance(best, dict) and best:
+        metric_source = 'report'
+    else:
+        best = recorded_row(result.get('best_epoch'))
+        metric_source = 'history' if isinstance(best, dict) else 'missing'
+    final_metrics = report.get('final_metrics')
+    if not (isinstance(final_metrics, dict) and final_metrics):
+        final_metrics = recorded_row(result.get('final_epoch'))
     # Timing is read from the existing durable/attempt records; wall time, active
     # training time and the latest attempt stay separate facts, and unknown
     # values stay None instead of being guessed.
@@ -339,6 +375,8 @@ def report_display(job_id,task,artifacts,legacy_path,algorithm_id='',version_id=
         'configuration':configuration,'actual_parameters':actual,'historical_parameters':historical,'result':result,'sample_distribution':sample_distribution,
         **({'fixed_zip_split': fixed_split} if fixed_split is not None else {}),
         'best_metrics':metrics(best) if isinstance(best,dict) and best else {},
+        'final_metrics':metrics(final_metrics) if isinstance(final_metrics,dict) and final_metrics else {},
+        'metric_source':metric_source,
         'val_metrics':metrics(canonical['metrics']),'test_metrics':metrics(evaluation.get('metrics') if isinstance(evaluation,dict) else {}),
         'test_status':text(evaluation.get('status')) if isinstance(evaluation,dict) else None,
         'credibility':fields(canonical.get('metric_credibility'),('status','level','message','reason','note','source')),

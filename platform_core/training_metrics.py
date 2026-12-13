@@ -698,6 +698,26 @@ def diagnose_window(samples, oom=False):
                 gpu_utilization=gpu, gpu_memory_percent=memory, window_samples=len(samples))
 
 
+def _latest_attempt_epochs(epochs, summary_attempt=None):
+    """Keep only the newest recorded execution attempt of one task metrics store.
+
+    A retried task reuses the same ``training-metrics.sqlite3``, so rows from the
+    previous attempt would otherwise mix into the current curve. Rows written by
+    older workers carry no ``attempt``; they stay readable and are never dropped
+    merely because a newer attempt exists.
+    """
+    attempts = [row.get('attempt') for row in epochs
+                if isinstance(row, dict) and type(row.get('attempt')) is int]
+    if not attempts:
+        return epochs
+    newest = max(attempts)
+    if type(summary_attempt) is int and summary_attempt > newest:
+        newest = summary_attempt
+    selected = [row for row in epochs
+                if not (isinstance(row, dict) and type(row.get('attempt')) is int) or row['attempt'] == newest]
+    return selected
+
+
 def read_metrics(path, *, include_history=False):
     path = Path(path)
     if not path.is_file():
@@ -709,8 +729,12 @@ def read_metrics(path, *, include_history=False):
             if include_history:
                 tables = {item[0] for item in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
                 if 'epochs' in tables:
-                    result['epochs'] = [json.loads(item[0]) for item in reversed(list(
+                    epochs = [json.loads(item[0]) for item in reversed(list(
                         db.execute('SELECT value FROM epochs ORDER BY id DESC LIMIT 1000')))]
+                    result['epochs'] = _latest_attempt_epochs(epochs, result.get('attempt'))
+                    result['epoch_attempt'] = max(
+                        (row['attempt'] for row in epochs
+                         if isinstance(row, dict) and type(row.get('attempt')) is int), default=None)
                 if 'samples' in tables:
                     result['samples'] = [json.loads(item[0]) for item in reversed(list(
                         db.execute('SELECT value FROM samples ORDER BY id DESC LIMIT 720')))]
@@ -792,10 +816,14 @@ def _trainer_total_epochs(trainer, completed):
 
 
 class TrainingMetrics:
-    def __init__(self, path, resolved, gpu_uuid=None, interval=5, task_id=None):
+    def __init__(self, path, resolved, gpu_uuid=None, interval=5, task_id=None, attempt=None):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.resolved = dict(resolved)
+        self.attempt = attempt if type(attempt) is int and attempt >= 0 else None
+        if self.attempt is not None:
+            # Bound to every summary/epoch row so a retried attempt is separable.
+            self.resolved['attempt'] = self.attempt
         self.gpu_uuid = gpu_uuid
         self.task_id = str(task_id or resolved.get("task_id") or "") or None
         self.interval = max(5, float(interval))
@@ -981,6 +1009,7 @@ class TrainingMetrics:
             eta_seconds = round(average_duration * max(0, total - completed), 3)
             epoch = {
                 "epoch": completed,
+                "attempt": self.attempt,
                 "total_epochs": total,
                 "duration_seconds": self.epoch_duration,
                 "average_epoch_duration_seconds": average_duration,

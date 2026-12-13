@@ -139,3 +139,130 @@ def test_reader_history_falls_back_to_the_real_epoch_telemetry(tmp_path):
     store.atomic_write_json('t','result.json',{'training_report':{}})
     missing=report_display('t',task,store,tmp_path/'missing.json')
     assert missing['history']==[] and missing['history_source']=='missing'
+
+
+def _metrics_store(tmp_path, rows, summary=None):
+    """Real telemetry sqlite in the existing reader shape (no mocked reader)."""
+    import sqlite3
+    from platform_core.task_runtime.artifacts import ArtifactStore
+    store=ArtifactStore(tmp_path/'artifacts')
+    path=store.artifact_path('t','training-metrics.sqlite3')
+    path.parent.mkdir(parents=True,exist_ok=True)
+    db=sqlite3.connect(path)
+    try:
+        db.execute('CREATE TABLE IF NOT EXISTS summary (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL)')
+        db.execute('CREATE TABLE IF NOT EXISTS epochs (id INTEGER PRIMARY KEY, value TEXT NOT NULL)')
+        db.execute('INSERT OR REPLACE INTO summary VALUES (1,?)',(json.dumps(summary or {}),))
+        for row in rows:
+            db.execute('INSERT INTO epochs(value) VALUES (?)',(json.dumps(row),))
+        db.commit()
+    finally:
+        db.close()
+    return store, path
+
+
+def test_report_separates_best_and_final_epochs_from_recorded_rows(tmp_path):
+    """best is the recorded best epoch, never the last row."""
+    from platform_core.task_runtime import TaskRecord,TaskKind
+    from platform_core.training_reader_views import report_display
+
+    store,_=_metrics_store(tmp_path,[
+        {'epoch':1,'attempt':2,'metrics':{'metrics/mAP50(B)':0.1}},
+        {'epoch':2,'attempt':2,'metrics':{'metrics/mAP50(B)':0.5}},
+        {'epoch':3,'attempt':2,'metrics':{'metrics/mAP50(B)':0.4}},
+    ],{'attempt':2})
+    task=TaskRecord.new('t','p',TaskKind.TRAINING,'payload.json','training:auto')
+    store.atomic_write_json('t','result.json',{'best_epoch':2,'completed_epochs':3,
+        'training_report':{'metrics':{'metrics/mAP50(B)':0.4}}})
+    report=report_display('t',task,store,tmp_path/'missing.json')
+    assert report['history_source']=='telemetry'
+    assert [row['epoch'] for row in report['history']]==[1,2,3]
+    assert report['metric_source']=='history'
+    assert report['best_metrics']['map50']==0.5
+    assert report['final_metrics']['map50']==0.4
+    assert report['result']['best_epoch']==2 and report['result']['final_epoch']==3
+    assert report['best_metrics']!=report['final_metrics']
+
+
+def test_report_never_infers_best_from_the_last_row(tmp_path):
+    from platform_core.task_runtime import TaskRecord,TaskKind
+    from platform_core.training_reader_views import report_display
+
+    store,_=_metrics_store(tmp_path,[
+        {'epoch':1,'attempt':1,'metrics':{'metrics/mAP50(B)':0.1}},
+        {'epoch':2,'attempt':1,'metrics':{'metrics/mAP50(B)':0.9}},
+    ],{'attempt':1})
+    task=TaskRecord.new('t','p',TaskKind.TRAINING,'payload.json','training:auto')
+    store.atomic_write_json('t','result.json',{'completed_epochs':2,'training_report':{}})
+    report=report_display('t',task,store,tmp_path/'missing.json')
+    assert report['best_metrics']=={}
+    assert report['metric_source']=='missing'
+    assert report['final_metrics']['map50']==0.9 and report['result']['final_epoch']==2
+
+
+def test_report_keeps_a_real_zero_metric_distinct_from_missing(tmp_path):
+    from platform_core.task_runtime import TaskRecord,TaskKind
+    from platform_core.training_reader_views import report_display
+
+    store,_=_metrics_store(tmp_path,[{'epoch':1,'attempt':1,'metrics':{'metrics/mAP50(B)':0.0}}],{'attempt':1})
+    task=TaskRecord.new('t','p',TaskKind.TRAINING,'payload.json','training:auto')
+    store.atomic_write_json('t','result.json',{'best_epoch':1,'completed_epochs':1})
+    report=report_display('t',task,store,tmp_path/'missing.json')
+    assert report['best_metrics']['map50']==0
+    assert report['final_metrics']['map50']==0
+    assert report['best_metrics']['precision'] is None
+
+
+def test_telemetry_history_excludes_a_previous_execution_attempt(tmp_path):
+    from platform_core.task_runtime import TaskRecord,TaskKind
+    from platform_core.training_metrics import read_metrics
+    from platform_core.training_reader_views import report_display
+
+    store,path=_metrics_store(tmp_path,[
+        {'epoch':1,'attempt':1,'metrics':{'metrics/mAP50(B)':0.9}},
+        {'epoch':2,'attempt':1,'metrics':{'metrics/mAP50(B)':0.95}},
+        {'epoch':1,'attempt':2,'metrics':{'metrics/mAP50(B)':0.2}},
+    ],{'attempt':2})
+    telemetry=read_metrics(path,include_history=True)
+    assert [row['epoch'] for row in telemetry['epochs']]==[1]
+    assert telemetry['epoch_attempt']==2
+    task=TaskRecord.new('t','p',TaskKind.TRAINING,'payload.json','training:auto')
+    store.atomic_write_json('t','result.json',{'best_epoch':1,'completed_epochs':1})
+    report=report_display('t',task,store,tmp_path/'missing.json')
+    assert report['history_total']==1 and report['history'][0]['map50']==0.2
+
+
+def test_report_history_dedupes_duplicate_epochs_keeping_the_last_value(tmp_path):
+    from platform_core.task_runtime import TaskRecord,TaskKind
+    from platform_core.training_reader_views import report_display
+
+    store,_=_metrics_store(tmp_path,[
+        {'epoch':1,'attempt':1,'metrics':{'metrics/mAP50(B)':0.1}},
+        {'epoch':1,'attempt':1,'metrics':{'metrics/mAP50(B)':0.3}},
+        {'epoch':2,'attempt':1,'metrics':{'metrics/mAP50(B)':0.4}},
+    ],{'attempt':1})
+    task=TaskRecord.new('t','p',TaskKind.TRAINING,'payload.json','training:auto')
+    store.atomic_write_json('t','result.json',{'completed_epochs':2})
+    report=report_display('t',task,store,tmp_path/'missing.json')
+    assert report['history_total']==2
+    assert [row['map50'] for row in report['history']]==[0.3,0.4]
+
+
+def test_report_history_pagination_boundaries_are_explicit(tmp_path):
+    from platform_core.task_runtime import TaskRecord,TaskKind
+    from platform_core.training_reader_views import report_display
+
+    store,_=_metrics_store(tmp_path,[
+        {'epoch':index,'attempt':1,'metrics':{'metrics/mAP50(B)':index/10}} for index in range(1,6)
+    ],{'attempt':1})
+    task=TaskRecord.new('t','p',TaskKind.TRAINING,'payload.json','training:auto')
+    store.atomic_write_json('t','result.json',{'completed_epochs':5})
+    page=report_display('t',task,store,tmp_path/'missing.json',history_offset=1,history_limit=2)
+    assert page['history_total']==5 and page['history_offset']==1 and page['history_limit']==2
+    assert [row['epoch'] for row in page['history']]==[2,3]
+    assert page['history_truncated'] is True and page['history_has_next'] is True
+    tail=report_display('t',task,store,tmp_path/'missing.json',history_offset=4,history_limit=2)
+    assert [row['epoch'] for row in tail['history']]==[5]
+    assert tail['history_has_next'] is False
+    default=report_display('t',task,store,tmp_path/'missing.json')
+    assert default['history_offset']==0 and len(default['history'])==5
