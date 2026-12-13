@@ -272,8 +272,12 @@ test('a real registered and verified non-default mother model reaches the isolat
   await expect(training.getByRole('button',{name:/从公共池添加负样本 · 1 张/})).toBeVisible();
   // A project-pool negative is Train-only evidence. Admitted training requires the task-level
   // formal negative receipt, so the create flow must confirm it through the existing owner.
+  const negativePreview=page.waitForResponse(r=>r.url().includes('/training-materials/negative-preview'));
   await training.getByRole('button',{name:'核验任务级负样本回执',exact:true}).click();
-  await expect(training.getByText(/本次将确认 \d+ 张任务级正式负样本/)).toBeVisible();
+  const previewResponse=await negativePreview;
+  const previewBody=await previewResponse.text();
+  expect(previewResponse.ok(),`negative preview rejected: ${previewResponse.status()} ${previewBody}`).toBe(true);
+  await expect(training.getByText(/本次将确认 \d+ 张任务级正式负样本/)).toBeVisible({timeout:15000});
   await training.getByRole('checkbox',{name:'我确认在目标算法上下文中正式确认本次负样本',exact:true}).check();
   const negativeReceipt=received('POST',`/api/v62/projects/${project}/training-materials/confirm-negatives`);
   await training.getByRole('button',{name:'确认负样本范围',exact:true}).click();
