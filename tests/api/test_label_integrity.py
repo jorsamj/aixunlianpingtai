@@ -582,6 +582,13 @@ def test_batch_repair_submits_only_configured_sources_and_keeps_external_cas(
 ):
     project_id, image = seeded_project
     annotations = AnnotationRepository(app_module.project_dir(project_id))
+    project = app_module.get_project(project_id)
+    historical_catalog = {
+        **project,
+        "labels": [*project["labels"], "head", "unconfigured"],
+        "label_meta": [*project.get("label_meta", []), {"class_id": 12}, {"class_id": 13}],
+    }
+    app_module.save_project(historical_catalog)
     annotations.upsert(
         image["id"],
         [
@@ -592,6 +599,7 @@ def test_batch_repair_submits_only_configured_sources_and_keeps_external_cas(
         annotation_scope=["head", "unconfigured"],
         project_material=False,
     )
+    app_module.save_project(project)
     _repository, artifacts, scheduler = _isolated_runtime(tmp_path, monkeypatch)
     audit = client.post(
         f"/api/v54/projects/{project_id}/labels/integrity/audits"
@@ -612,6 +620,7 @@ def test_batch_repair_submits_only_configured_sources_and_keeps_external_cas(
             ).fetchone()[0]
         )
     assert [item["source_label"] for item in frozen["mappings"]] == ["head"]
+    app_module.save_project(historical_catalog)
     annotations.upsert(
         image["id"],
         [
@@ -622,6 +631,7 @@ def test_batch_repair_submits_only_configured_sources_and_keeps_external_cas(
         annotation_scope=["head", "unconfigured"],
         project_material=False,
     )
+    app_module.save_project(project)
 
     assert scheduler.run_once() is True
     final = client.get(
@@ -790,16 +800,14 @@ def test_merged_scope_fixture_repairs_once_and_stays_clean_across_full_audits(
         annotation_scope=active_scope,
         project_material=True,
     )
-    empty_payload = annotations._content_payload([], "confirmed_empty", [])
-    with closing(annotations._connect()) as database, database:
-        database.execute(
-            "UPDATE annotations SET scope_json='[]',content_digest=? WHERE image_id=?",
-            (empty_payload["content_digest"], "empty-scope-history"),
-        )
     merged_sources = [
         "Helmet", "No_Helmet", "No_helmet_detected", "Persona",
         "Safety_helmet_detected", "helmet", "safetyhelmet2",
     ]
+    app_module.save_project({
+        **project,
+        "label_meta": [{**row, "status": "active"} for row in project["label_meta"]],
+    })
     annotations.upsert(
         "persisted-merged-scope",
         [],
@@ -807,7 +815,15 @@ def test_merged_scope_fixture_repairs_once_and_stays_clean_across_full_audits(
         annotation_scope=merged_sources,
         project_material=True,
     )
+    app_module.save_project(project)
     assert annotations.get("empty-scope-history")["annotation_scope"] == sorted(active_scope)
+    from platform_core.annotation_repository import AnnotationLabelStateError
+
+    with pytest.raises(AnnotationLabelStateError):
+        annotations.upsert(
+            "persisted-merged-scope", [], annotation_state="confirmed_empty",
+            annotation_scope=merged_sources, project_material=True,
+        )
 
     _repository, _artifacts, scheduler = _isolated_runtime(tmp_path, monkeypatch)
 
