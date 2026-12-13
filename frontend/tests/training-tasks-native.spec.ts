@@ -176,8 +176,8 @@ test('native training stop requires confirmation and never reports CANCEL_REQUES
 });
 
 test('the curves tab names the real stage instead of one empty chart', async ({page}) => {
-  const queued = {project_id:'p',task_id:'q',kind:'TRAINING',status:'QUEUED',phase:'training_input_pending'};
-  const running = {project_id:'p',task_id:'r',kind:'TRAINING',status:'RUNNING',phase:'training'};
+  const queued = {project_id:'p',task_id:'q',kind:'TRAINING',status:'QUEUED',phase:'training_input_pending',attempt:0};
+  const running = {project_id:'p',task_id:'r',kind:'TRAINING',status:'RUNNING',phase:'training',attempt:2,retry_of:'q'};
   await page.route('**/app/**', route => {
     const path = new URL(route.request().url()).pathname.slice(5) || 'index.html';
     return route.fulfill({path:resolve('../static/vue-app',path),
@@ -210,6 +210,9 @@ test('the curves tab names the real stage instead of one empty chart', async ({p
   await expect(drawer.getByText('任务尚未开始训练，暂无已记录的 Epoch 指标；开始后会按 Epoch 追加。')).toBeVisible();
   await page.goto('/app/#/projects/p/training/tasks?task=r');
   await expect(page.getByRole('dialog',{name:'任务详情'})).toContainText('训练已开始，但还没有记录到第一个 Epoch 指标');
+  // The real current attempt and its retry origin stay visible, not inferred.
+  await expect(page.getByRole('dialog',{name:'任务详情'})).toContainText('执行尝试');
+  await expect(page.getByRole('dialog',{name:'任务详情'})).toContainText('重试自');
 });
 
 
