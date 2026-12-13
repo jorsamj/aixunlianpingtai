@@ -365,7 +365,12 @@ async function checkPool(){
  }catch(cause){if(!controller.signal.aborted)error.value=(cause as Error).message}
  finally{busy.value=false}
 }
-function payload(){return buildTrainingStartPayload({draft,target:target.value,algorithm:engine.value,trainingDraftToRequest,serverPresets:serverPresets.value});}
+function payload(){
+ // 手动批大小不得超过本次训练图片数；服务端按真实 runtime batch 校验，请求值必须与之一致。
+ const trainCount=Number(draft.trainSelectionCount)||train.value.count||(draft.materialIds||[]).length;
+ if(draft.trainingMode==='custom'&&Number(draft.resource.batch)>trainCount&&trainCount>0)
+  draft.resource.batch=trainCount;
+ return buildTrainingStartPayload({draft,target:target.value,algorithm:engine.value,trainingDraftToRequest,serverPresets:serverPresets.value});}
 async function loadSource(epoch=loadEpoch){
  if(!source)return;
  if(!source.versionId||!isDigest(source.actionId)||!isDigest(source.evaluationId)
