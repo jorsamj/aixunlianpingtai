@@ -1519,3 +1519,50 @@ def test_negative_evidence_refuses_an_unknown_stale_or_wrong_role_reference(tmp_
     stale = client.post(url, json={**base, "train_selection_ref": train_reference["selection_ref"]})
     assert stale.status_code == 422, stale.text
     assert "重新选择" in stale.json()["detail"]
+
+
+def test_negative_proof_validates_the_frozen_test_cohort_server_side(tmp_path):
+    """A Test reference is expanded and fenced, not merely carried as a string."""
+    from platform_core.training_selection_reference import freeze_selection, selection_context
+
+    data_dir = tmp_path / "data"
+    project_id = _build_project(data_dir, count=3)
+    project = _project_path(data_dir, project_id)
+    _paint_fire_gt(project, ["image-0", "image-1"])
+    base = {"algorithm_asset_id": ALGORITHM_ID, "train_labels": ["fire"],
+            "model": "yolo11n.pt", "framework": "ultralytics", "base_version_id": ""}
+    train_reference = freeze_selection(
+        data_dir, selection_context(data_dir, project_id, base, "train"), ["image-0", "image-1"],
+    )
+    test_reference = freeze_selection(
+        data_dir, selection_context(data_dir, project_id, base, "test"), ["image-2"],
+    )
+    client = _picker_client(data_dir, project_id)
+    url = f"/api/v62/projects/{project_id}/training-materials/negative-preview"
+    scope = {**base, "train_selection_ref": train_reference["selection_ref"],
+             "test_selection_ref": test_reference["selection_ref"]}
+    preview = client.post(url, json=scope)
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["coverage"]["test_selection_count"] == 1
+    # A Test freeze bound to a different context never becomes this task's Test cohort.
+    other_base = {**base, "base_version_id": "v-other"}
+    foreign_test = freeze_selection(
+        data_dir, selection_context(data_dir, project_id, other_base, "test"), ["image-2"],
+    )
+    foreign = client.post(url, json={**scope, "test_selection_ref": foreign_test["selection_ref"]})
+    assert foreign.status_code == 422, foreign.text
+    assert "重新选择" in foreign.json()["detail"]
+    # A Test freeze consumed under the Train role is refused too.
+    wrong_role = client.post(url, json={**scope, "test_selection_ref": train_reference["selection_ref"]})
+    assert wrong_role.status_code == 422, wrong_role.text
+    # The proof is bound to the exact expanded cohort: the same reference keeps the same
+    # digest, while a different valid cohort changes it.
+    again = client.post(url, json=scope)
+    assert again.json()["proof_digest"] == preview.json()["proof_digest"]
+    alternate = freeze_selection(
+        data_dir, selection_context(data_dir, project_id, base, "test"), ["image-1"],
+    )
+    switched = client.post(url, json={**scope, "test_selection_ref": alternate["selection_ref"]})
+    assert switched.status_code == 200, switched.text
+    assert switched.json()["coverage"]["test_selection_count"] == 1
+    assert switched.json()["proof_digest"] != preview.json()["proof_digest"]

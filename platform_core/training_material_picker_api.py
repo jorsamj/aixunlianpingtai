@@ -2046,6 +2046,17 @@ def training_material_picker_router(
                 selection_context(data_dir(), project_id, payload, "train"),
             )
         ids = _normalize_selection_ids([*explicit_ids, *frozen_train_ids])
+        test_reference = str(payload.get("test_selection_ref") or "").strip()
+        frozen_test_ids: list[str] = []
+        if test_reference:
+            # The frozen independent Test is validated as a real cohort, not only
+            # carried as a string: project, algorithm, base version, role, the
+            # five evidence revisions and the exact members must still match.
+            from .training_selection_reference import read_selection, selection_context
+            frozen_test_ids = read_selection(
+                data_dir(), test_reference,
+                selection_context(data_dir(), project_id, payload, "test"),
+            )
         rows = _ORIGINAL_SELECTED_PROJECT_IMAGES(repository, repository.project_path, ids)
         counts = dict(positive=0, confirmed_negative=0, pending_negative=0, pending_review=0)
         pending, pending_negatives, pending_partials, problems = [], [], [], []
@@ -2128,7 +2139,8 @@ def training_material_picker_router(
             "pending_negative_count": len(pending_negatives),
             "pending_partial_count": len(pending_partials),
             "pending_negative_preview": pending_negatives,
-            "material_revision": revisions[0], "annotation_revision": revisions[1]}
+            "material_revision": revisions[0], "annotation_revision": revisions[1],
+            "test_selection_count": len(frozen_test_ids)}
         digest = hashlib.sha256(json.dumps({"context":task_negative_context(contract),
             "base_version_id":str(payload.get("base_version_id") or ""),
             "test_image_ids":sorted(_normalize_selection_ids(payload.get("test_image_ids") or [])),
@@ -2136,6 +2148,7 @@ def training_material_picker_router(
             # switching it must invalidate an already issued proof digest instead of
             # letting a receipt confirm against a different Test cohort.
             **({"test_selection_ref":str(payload.get("test_selection_ref"))} if payload.get("test_selection_ref") else {}),
+            **({"test_selection_ids":sorted(frozen_test_ids)} if frozen_test_ids else {}),
             "revisions": revisions, "selected":sorted(ids),
             **({"rebind_train_reference":payload["rebind_train_reference"]} if payload.get("rebind_train_reference") else {}),
             **({"train_selection_ref":train_reference} if train_reference else {}),
