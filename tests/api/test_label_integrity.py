@@ -817,6 +817,7 @@ def test_merged_scope_fixture_repairs_once_and_stays_clean_across_full_audits(
     )
     app_module.save_project(project)
     assert annotations.get("empty-scope-history")["annotation_scope"] == sorted(active_scope)
+    import pytest
     from platform_core.annotation_repository import AnnotationLabelStateError
 
     with pytest.raises(AnnotationLabelStateError):
