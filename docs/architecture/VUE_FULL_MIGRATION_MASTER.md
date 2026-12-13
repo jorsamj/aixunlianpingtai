@@ -6,7 +6,7 @@
 >
 > - 最新远端与本地 HEAD：`88093399`（VUE-MIGRATION-24 进行中）。代码侧最新一次全绿基线为 `d3966e5a`（Run 49134782369 六 Job 全 SUCCESS）；其后的 `5d586643`…`88093399` 因 GitHub-hosted Runner 队列积压，CI 状态为 **CI_PENDING**，不冒充通过。
 > - 最近一次全绿代码基线：`44037dae`（Run 49125802458 六个 Job 全 SUCCESS + `Training Input Integrity` / `Remote Conversion Runtime` / `Task Runtime Truth`）；仅文档变动的 `725e727c` Run 49128209474 六 Job 亦 SUCCESS。
-> - 已关闭 10/42：G04.1、G04.2、G06.1、G07.2、G10.1、G12.1、G12.3、G12.5、G17.1、G22.1。剩余 32 项（G05.2 DEFERRED、RC.2 独立授权阻断）。
+> - 已关闭 11/42：G04.1、G04.2、G06.1、G07.1、G07.2、G10.1、G12.1、G12.3、G12.5、G17.1、G22.1。剩余 31 项（G05.2 DEFERRED、RC.2 独立授权阻断）。
 > - 真实视觉状态：`VISUAL_NOT_VERIFIED`（证据 Artifact 已交付，目视裁决由 GPT 执行）。
 > - Legacy 依赖：独立 Vue 仍保留合法历史回退入口（任务完整操作、停止任务原页面、完整训练溯源、完整审核工作台等）；这些按「合法历史回退」保留，不得删除冒充原生化。
 > - 真实业务已 CI_PASS：正式训练创建 → PREPARE → 真实 CPU 训练 → 版本/best-last/Artifact → 正式报告曲线 → 固定 Test 评测；冻结引用负样本消费与冻结 Test 成员校验（Linux）。
@@ -1285,6 +1285,13 @@ Artifact（GPT 可直接取用目视/证据审查）：
 - 宿主证据：独立 Vue `/app/` 由 `frontend/tests/public-negative-pool.spec.ts` 覆盖（服务端真值分页与慢读不覆盖、分类读取失败不渲染成空池、300 虚拟化分类含停用项、未决管理写保留）；Legacy + Embedded 由 `frontend/tests/negative-pool.spec.ts` 通过 `vue_negative_pool=1` 的 catalog 构建覆盖（加入/移出、原回执恢复、真实图片加载、算法切换）。
 - 本地复跑：上述两套件 **5 passed（14.9s）**；`test_negative_pool.py` **44 passed**；`Training Material Picker` Linux CI 已列入该套件。
 - 结论：原条件全部满足，关闭。
+
+**G07.1 关闭（原注明的两项 CI 缺口已补齐）**
+
+- 公共池默认、显式算法池、跨来源去重：`tests/api/test_w10_negative_closed_loop.py` 的算法池 scope/union 用例（显式算法池只在目标算法可见、项目公共池默认范围、普通+两池联合去重）+ `tests/unit/test_negative_pool.py` 的 OR 分类/未分类/跨来源去重/冻结只收已确认负样本。
+- 「正式 Linux 读回」：`Training Material Picker` Run 49139247280（SHA `dd88784a`，含本轮全部 24C 改动）**SUCCESS**，其 pytest 列表明确包含 `tests/unit/test_negative_pool.py`、`tests/api/test_training_material_picker_api.py`、`tests/unit/test_training_selection_reference.py`，并有「Frozen 20k/30k HTTP freeze-summary-create-Worker」专项。
+- 「训练消费」：`44037dae` 绿色链中，公共池正式负样本经任务级回执进入 Train，PREPARE 冻结并实际消费。
+- 结论：原关闭条件满足，关闭（历史 20k/30k 规模证据继续保留）。
 
 **G13.1 仍 PARTIAL（本轮补齐真实缺陷：模板删除引用保护）**
 
