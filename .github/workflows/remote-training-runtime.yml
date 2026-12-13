@@ -41,6 +41,7 @@ on:
       - 'node_agent.py'
       - 'platform_core/remote_training_tasks.py'
       - 'platform_core/training_selection_reference.py'
+      - 'platform_core/training_material_picker_api.py'
       - 'tests/unit/test_training_selection_reference.py'
       - 'platform_core/remote_training_inputs.py'
       - 'platform_core/training_tasks.py'
@@ -137,6 +138,7 @@ on:
       - 'node_agent.py'
       - 'platform_core/remote_training_tasks.py'
       - 'platform_core/training_selection_reference.py'
+      - 'platform_core/training_material_picker_api.py'
       - 'tests/unit/test_training_selection_reference.py'
       - 'platform_core/remote_training_inputs.py'
       - 'platform_core/training_tasks.py'
@@ -414,6 +416,8 @@ jobs:
           tests/unit/test_training_scheduler_target.py
           tests/api/test_training_ground_truth_gate.py::test_legacy_include_empty_cannot_reenable_unannotated_training_source
           tests/api/test_training_ground_truth_gate.py::test_remaining_model_inference_effective_http_contract
+          tests/api/test_w10_negative_closed_loop.py::test_negative_evidence_consumes_a_frozen_train_selection_without_member_ids
+          tests/api/test_w10_negative_closed_loop.py::test_negative_evidence_refuses_an_unknown_stale_or_wrong_role_reference
       - name: Permanent remote training preparation guards
         shell: bash
         run: |

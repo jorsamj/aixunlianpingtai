@@ -6,6 +6,17 @@
 
 从主台账末节 VUE-MIGRATION-23-CLOSE 接续。沿用原 42 个动作编号。任务执行安全核心仍按长期规则单独授权。
 
+## 2026-12-13 · VUE-MIGRATION-23-CLOSE-FINAL 接续状态
+
+基线 `aa2d1348`（GPT 独立核验失败分片 2：PREPARE 之后仍是准备前断言）。本轮推送：
+
+- `79b1cfc1` 修正 PREPARE 后父任务断言：按正式 READY 发布合同核验 stage=`queued`、capabilities 等于冻结 `target_required_capabilities`、resource_key 等于 `target_resource_key`、准备门禁已移除、`training.ready` 不可变回执与 activation 一致、`training_input_state=READY`；诊断 JSON 写入 `verified-training-input.json` Artifact。CI 结果：该链已越过 PREPARE 全部门禁，失败点前移到 `JSON.parse`。
+- `e84c9e1d` 转换坐标合同：`auto_label.adapt_coordinates` 新增显式 `clip="clip"`（默认仍为 `reject`，AI 候选路径语义不变），检测验证允许合法画布边缘裁剪并报告 `coordinate_clipping`，完全落在 padding、反向、零面积、非有限值、错误 scale/padding 仍拒绝；`numeric_consistency` 输出 `coordinate_clipped` 与 `original_coordinates.clipped`。
+- `bd532829` 负样本证据改为服务端消费冻结引用：`negative-preview`/`confirm-negatives` 接受 `train_selection_ref` 并在同一 `selection_context` 围栏内展开，摘要绑定展开成员与引用；前端不再分页物化 2 万级成员，`selectionMemberIds` 已移除。
+- `4840a41c` `training_metrics.resolve_resources` 的 `[资源决议]` 诊断改走 stderr，避免污染机器可读 stdout；浏览器链改为读取 stdout 上最后一个 JSON 文档。
+
+验证边界：坐标合同与冻结引用消费 `LOCALLY_VERIFIED`（`tests/unit/test_annotation_coordinate_contract.py` 64 项、`tests/unit/test_conversion_numeric_consistency.py` 50 项、`tests/api/test_w10_negative_closed_loop.py` 24 项、`frontend/tests/native-training.spec.ts` 两个冻结/池场景、`npm run build --prefix frontend` 双构建）。正式 CPU TRAINING → 版本/best/last/Artifact/报告/固定 Test 仍待 `4840a41c` 的 hosted Chrome 分片 2 实际结果；FP16 继续阻断，BM1688 保持 `HARDWARE_PENDING`。
+
 ## 2026-12-10 · Sophon BM1688 数值与模拟器
 
 - Legacy 转换日志可为有正式回执的补充候选提交 3 至 6 张独立诊断图。现有数值验证上传入口以 promote_sophon=true 创建同一个 MODEL_CONVERSION Owner 的新任务，重新核验候选、合成输入与真实图片后封存推广证据。原始 TOP 官方失败与 0.99,0.99 保留，硬件状态仍待现场证据。

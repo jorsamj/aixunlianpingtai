@@ -432,9 +432,20 @@ test('a real registered and verified non-default mother model reaches the isolat
       params:{reader_view:true,algorithm_id:algorithm,version_id:archived.version},
     });
     expect(report.ok(),await report.text()).toBe(true);
-    expect(await report.json()).toMatchObject({
+    const reportBody=await report.json();
+    expect(reportBody).toMatchObject({
       job_id:taskId,version_id:archived.version,history:[expect.objectContaining({epoch:1})],
     });
-    await info.attach('verified-training-archive.json',{body:JSON.stringify(archived),contentType:'application/json'});
+    // The formal archive evidence comes from the real owners above; it is written as a
+    // real file so the CI artifact carries it even when the report body is truncated.
+    const archiveEvidence={...archived,
+      build_sha:process.env.GITHUB_SHA||'',
+      report_identity:{job_id:reportBody.job_id,version_id:reportBody.version_id,
+        history_total:reportBody.history_total??null,history_limit:reportBody.history_limit??null},
+      evaluation_identity:archived.test??null,
+      actual_status:'SUCCEEDED'};
+    const archivePath=info.outputPath('verified-training-archive.json');
+    await writeFile(archivePath,JSON.stringify(archiveEvidence,null,2));
+    await info.attach('verified-training-archive.json',{path:archivePath,contentType:'application/json'});
   }
 });
