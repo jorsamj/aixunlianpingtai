@@ -128,9 +128,17 @@ const inheritedBaseFacts=computed(()=>{
     libraryHref:`${algorithmsRoute.value}?algorithm=${encodeURIComponent(algorithmId)}&version=${encodeURIComponent(versionId)}`,
   };
 });
+const selectedMotherLabel=computed(()=>{
+  const reference=String(draft.config.model||'');
+  if(!reference)return '';
+  const row=motherOptions.value.find((item:any)=>String(item.value||'')===reference);
+  return row?String(row.name||row.value||''):'';
+});
 const baseSummaryLabel=computed(()=>{
   if(baseMode.value==='authoritative')return inheritedBaseFacts.value.versionLabel;
-  return draft.config.model||'尚未选择';
+  // A friendly mother-model name leads; the raw asset reference stays available as a
+  // separate technical line so the formal identity is never lost.
+  return selectedMotherLabel.value||draft.config.model||'尚未选择';
 });
 const motherOptions=computed(()=>{
   const publicRows=(target.value?.base_models||[]).filter((row:any)=>row.trainable===true&&row.source!=='algorithm_upload');
@@ -491,7 +499,7 @@ void load();
   <ol v-if="embedded" class="creation-steps" aria-label="训练创建步骤">
     <li v-for="(label,index) in steps" :key="label" :aria-current="step===index+1?'step':undefined"><span>{{index+1}}</span> {{label}}</li>
   </ol>
-  <h2 v-if="embedded" ref="stepHeading" class="creation-step-heading" tabindex="-1">{{steps[step-1]}}</h2>
+  <h2 v-if="embedded" ref="stepHeading" class="creation-step-heading workspace-sr-only" tabindex="-1">{{steps[step-1]}}</h2>
   <header class="training-identity">
     <div>
       <span class="identity-caption">训练算法</span>
@@ -616,6 +624,7 @@ void load();
     <div v-if="currentVersionName"><dt>当前使用版本</dt><dd>{{currentVersionName}}</dd></div>
     <div v-if="latestVersion&&currentVersionName!==(latestVersion.version_name||latestVersion.version_id)"><dt>最新业务版本</dt><dd>{{latestVersion.version_name||latestVersion.version_id}}</dd></div>
     <div><dt>本次训练基座</dt><dd>{{baseSummaryLabel}}</dd></div>
+    <div v-if="baseMode==='mother'&&draft.config.model&&selectedMotherLabel&&selectedMotherLabel!==draft.config.model"><dt>母模型资产引用</dt><dd class="workspace-ellipsis" :title="draft.config.model"><code>{{draft.config.model}}</code></dd></div>
     <div><dt>运行资源</dt><dd>{{target?.name||'尚未选择'}}</dd></div>
     <template v-if="embedded&&step>=2">
       <div><dt>训练算法</dt><dd>{{asset?.name||algorithmId}}</dd></div>

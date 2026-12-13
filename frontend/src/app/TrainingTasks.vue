@@ -981,6 +981,13 @@ async function deleteTask(){
             <el-dropdown-item @click="copyTaskId(task.task_id)">复制任务 ID</el-dropdown-item>
             <el-dropdown-item v-if="task.kind==='TRAINING'" @click="showDetailTab('diagnostics',taskLog)">训练日志</el-dropdown-item>
             <el-dropdown-item v-if="task.kind==='TRAINING'" @click="showDetailTab('data',initializationSection)">模型初始化回执</el-dropdown-item>
+            <el-dropdown-item v-if="task.related_task_id" @click="open(task.related_task_id!)">打开准备子任务</el-dropdown-item>
+            <el-dropdown-item v-if="task.kind==='TRAINING'" divided>
+              <a :href="bridge('task-detail',task.task_id)">完整任务操作与恢复（原页面）</a>
+            </el-dropdown-item>
+            <el-dropdown-item v-if="canStop(task)">
+              <a :href="bridge('task-stop',task.task_id)">前往停止任务（原页面）</a>
+            </el-dropdown-item>
           </el-dropdown-menu></template>
         </el-dropdown>
         <span v-if="clipboardNotice" role="status">{{clipboardNotice}}</span>
@@ -1021,16 +1028,11 @@ async function deleteTask(){
       <ReadOnlyFacts v-if="task.error||recovery?.primary_error_code||recovery?.failure_reason" :fields="[
         ['错误码',recovery?.primary_error_code||failureDiagnosis?.code],['任务原始错误',task.error],['恢复服务诊断',recovery?.failure_reason]
       ]"/>
-      <ReadOnlyFacts :fields="[['任务 ID',task.task_id],['类型',task.kind],['状态',`${labels[task.status]||task.status} (${task.status})`],['持久状态',task.persisted_status],['进度（%）',task.progress_percent],['阶段',task.phase],['算法',task.algorithm_name||task.algorithm_id],['版本',task.version_id],['创建',task.created_at],['开始',task.started_at],['结束',task.finished_at],['耗时',elapsed(task)+'（'+elapsedHint(task)+'）'],['预计剩余',eta(task)],['Worker',task.worker_id],['资源',task.resource_key],['等待原因',task.resource_wait_reason],...Object.entries(task.execution||{})]"/>
+      <ReadOnlyFacts :fields="[['任务 ID',task.task_id],...(task.related_task_id?[['准备子任务 ID',task.related_task_id] as [string,string]]:([] as [string,string][])),['类型',task.kind],['状态',`${labels[task.status]||task.status} (${task.status})`],['持久状态',task.persisted_status],['进度（%）',task.progress_percent],['阶段',task.phase],['算法',task.algorithm_name||task.algorithm_id],['版本',task.version_id],['创建',task.created_at],['开始',task.started_at],['结束',task.finished_at],['耗时',elapsed(task)+'（'+elapsedHint(task)+'）'],['预计剩余',eta(task)],['Worker',task.worker_id],['资源',task.resource_key],['等待原因',task.resource_wait_reason],...Object.entries(task.execution||{})]"/>
       <p v-if="recovery">恢复证据：{{ recovery.available ? (recovery.recoverable ? '证据可用，服务端标记可恢复' : '证据可用，服务端未标记可恢复') : '证据不可用' }}{{ recovery.task_status ? ' · 任务状态 ' + recovery.task_status : '' }}{{ recovery.failure_stage ? ' · 阶段 ' + recovery.failure_stage : '' }}</p>
     </details>
       </el-tab-pane>
     </el-tabs>
-    <div class="detail-toolbar">
-      <el-button v-if="task.related_task_id" link type="primary" @click="open(task.related_task_id!)">{{task.related_task_id}}</el-button>
-      <a v-if="task.kind==='TRAINING'" :href="bridge('task-detail',task.task_id)">完整任务操作与恢复</a>
-      <a v-if="canStop(task)" :href="bridge('task-stop',task.task_id)">前往停止任务</a>
-    </div>
   </div>
 </el-dialog>
 <el-dialog :model-value="!!reportJobId" append-to-body destroy-on-close class="training-workflow-dialog"

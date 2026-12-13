@@ -115,14 +115,19 @@ test('native training tasks preserve cursor, detail identity and cancellation tr
   await expect(page).toHaveURL(/cursor=next/);
   await page.getByRole('button',{name:'详情',exact:true}).click();
   const drawer = page.getByRole('dialog',{name:'任务详情'});
-  await drawer.getByRole('button',{name:'t',exact:true}).click();
+  await drawer.getByRole('button',{name:'更多任务操作'}).click();
+  await page.getByRole('menuitem',{name:'打开准备子任务'}).click();
   await expect(drawer).toContainText('worker-1');
   await expect(drawer).toContainText('training:auto');
   await expect(drawer).toContainText('等待进程退出');
   await drawer.getByRole('tab',{name:'日志与诊断'}).click();
   await expect(drawer.getByRole('region',{name:'训练日志'})).toContainText('checkpoint log');
   await expect(drawer.getByRole('link',{name:'前往停止任务'})).toHaveCount(0);
-  await expect(drawer.getByRole('link',{name:'完整任务操作与恢复'})).toHaveAttribute('href', /action=task-detail.*query=train.*cursor=next.*task_id=t/);
+  // Low-frequency legacy bridges live in 更多任务操作; the header keeps its primary actions.
+  await drawer.getByRole('button',{name:'更多任务操作'}).click();
+  const legacy=page.getByRole('link',{name:/完整任务操作与恢复/});
+  await expect(legacy).toHaveAttribute('href', /action=task-detail.*query=train.*cursor=next.*task_id=t/);
+  await drawer.getByRole('button',{name:'更多任务操作'}).click();
   await page.reload();
   await expect(drawer).toContainText('已请求取消 (CANCEL_REQUESTED)');
   await page.goto('/app/#/projects/p/training/tasks?query=train&task=foreign');
