@@ -187,7 +187,9 @@ test('repeated result cursors never prove deletion and keep the plan for verific
     await page.unroute('**/api/v62/projects/*/material-batches/*/results*');
     await waitBackendTerminal(request, origin, project.id, planId);
     await page.locator('.el-dialog').getByRole('button', {name: '核验删除结果'}).click();
-    await expect(page.getByText(/已选 0 张/)).toBeVisible({timeout: 30000});
+    await expect(page.locator('.material-card')).toHaveCount(0, {timeout: 30000});
+    await expect(page.getByText(/已选 \d+ 张/)).toHaveCount(0);
+    await expect(page.getByRole('button', {name: /^删除所选 \d+ 张$/})).toHaveCount(0);
     expect(await hasRecord(page)).toBe(false);
     expect(creates).toBe(1);
   } finally {
@@ -231,7 +233,9 @@ test('result rows outside the frozen scope are an identity error and never clean
     await page.unroute('**/api/v62/projects/*/material-batches/*/results*');
     await waitBackendTerminal(request, origin, project.id, planId);
     await page.locator('.el-dialog').getByRole('button', {name: '核验删除结果'}).click();
-    await expect(page.getByText(/已选 0 张/)).toBeVisible({timeout: 30000});
+    await expect(page.locator('.material-card')).toHaveCount(0, {timeout: 30000});
+    await expect(page.getByText(/已选 \d+ 张/)).toHaveCount(0);
+    await expect(page.getByRole('button', {name: /^删除所选 \d+ 张$/})).toHaveCount(0);
     expect(await hasRecord(page)).toBe(false);
   } finally {
     worker?.kill();

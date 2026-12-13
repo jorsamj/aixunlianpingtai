@@ -27,7 +27,10 @@ test('conversion create and history retain separate owner links and the existing
  assert.ok(algorithms.includes('转换记录'),'native conversion entry missing');
  assert.ok(algorithms.includes("name:'version-conversions'"),'native conversion route target missing');
  assert.match(review, /legacyUrl\(props\.projectId,'自动标注及清洗'\)/,'Legacy review must open in the current project');
- assert.match(review, /<el-button\s+tag="a"\s+:href="legacy">完整审核工作台<\/el-button>/,'Legacy workbench link must stay');
+ // PC UX: the complete legacy workbench is a low-frequency fallback, not a standing primary
+ // button. It must stay reachable in the explicit fallback group with the same legacy page.
+ assert.match(review, /<details><summary>其他入口<\/summary><a :href="legacy">完整审核工作台<\/a><\/details>/,'Legacy workbench fallback must stay reachable');
+ assert.doesNotMatch(review, /<el-button[^>]*>\s*完整审核工作台\s*<\/el-button>/,'Legacy workbench must not stay a standing button');
  assert.match(review, /<router-link\s+:to="\{name:'ai-tasks',params:\{projectId\}\}">返回任务列表<\/router-link>/,'native task-list link must keep the current project');
  assert.match(navigation, /new URLSearchParams\(\{spa_handoff:'1',project_id:projectId,page,/,'Legacy handoff must encode project and page');
  assert.ok(app.includes("route.name==='ai-tasks'")&&app.includes("route.name==='version-conversions'")&&app.includes("route.name==='service-nodes-native'"),'native page titles missing from shell');
@@ -35,4 +38,15 @@ test('conversion create and history retain separate owner links and the existing
  assert.ok(app.includes("if(page==='训练任务')return {name:'training-tasks',params:project};"),'menu target mapping for training tasks changed');
  assert.ok(navigation.includes("['算力与节点','服务节点']"),'service-node menu name/hierarchy changed');
  assert.ok(navigation.includes("['自动标注及清洗','自动标注及清洗']"),'AI annotation menu name/hierarchy changed');
+});
+
+test('training creation keeps app-owned validation instead of native constraint blocking',()=>{
+ const training=source('app/TrainingCreate.vue');
+ // Decimal custom hyper-parameters (lr0/lrf/momentum…) render as native number inputs with
+ // step="1"; native constraint validation must not swallow the submit event, otherwise
+ // 「核验并创建训练」 becomes a dead button with no preview, no POST and no feedback.
+ assert.match(training,/<el-form[^>]*\bnovalidate\b[^>]*@submit\.prevent=/,'training form must not be blocked by native constraint validation');
+ assert.match(training,/numericFields=\[\['epochs','Epochs'\]/,'custom hyper-parameters must stay configurable');
+ const draft=readFileSync(new URL('../../static/modules/training-draft.js',import.meta.url),'utf8');
+ assert.match(draft,/lr0:\s*\.?0*1\b/,'decimal custom defaults must stay available');
 });

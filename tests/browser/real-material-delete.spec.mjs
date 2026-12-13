@@ -132,7 +132,10 @@ test('Vue standalone material library deletes one material through the v62 plan 
     expect(task.task_id).toBe(planId);
 
     await expect(card).toHaveCount(0, {timeout: 120000});
-    await expect(page.getByText(/已选 0 张/)).toBeVisible();
+    await expect(page.getByText(/已选 \d+ 张/)).toHaveCount(0);
+    await expect(page.getByRole('button', {name: /^删除所选 \d+ 张$/})).toHaveCount(0);
+    await expect.poll(() => page.evaluate(() => Object.keys(sessionStorage)
+      .filter(key => key.startsWith('materials.selection:')).length)).toBe(0);
     const finished = await (await request.get(
       `${origin}/api/v62/projects/${project.id}/material-batches/${task.task_id}`,
     )).json();
@@ -433,7 +436,10 @@ test('selected bulk delete uses one frozen plan and keeps unproven results', asy
     expect(await page.evaluate(() => Object.keys(localStorage).some(key => key.startsWith('ai-material-delete:v1:')))).toBe(true);
     await page.locator('.el-dialog').getByRole('button', {name: '核验删除结果'}).click();
     for (const index of [0, 1]) await expect(card(index)).toHaveCount(0, {timeout: 60000});
-    expect(await page.getByText(/已选 0 张/).count()).toBeGreaterThan(0);
+    expect(await page.getByText(/已选 \d+ 张/).count()).toBe(0);
+    expect(await page.getByRole('button', {name: /^删除所选 \d+ 张$/}).count()).toBe(0);
+    expect(await page.evaluate(() => Object.keys(sessionStorage)
+      .filter(key => key.startsWith('materials.selection:')).length)).toBe(0);
     expect(await page.evaluate(() => Object.keys(localStorage).some(key => key.startsWith('ai-material-delete:v1:')))).toBe(false);
     for (const row of rows) {
       const state = inspect(env, project.id, row.id);
