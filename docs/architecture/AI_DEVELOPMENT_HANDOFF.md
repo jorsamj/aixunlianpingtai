@@ -22,6 +22,19 @@
 
 下一步：等 `63cf2b39` 的前端 CI；随后按 24D/24E 补 Embedded 宿主与项目切换/角色证据；24F 需正式 best.pt 传递（未授权下载/重建，保持待办）；视觉仍 `VISUAL_NOT_VERIFIED`。
 
+### 继续（同日第二轮：24A/24C/24G 追加）
+
+- `d6aea25a` 训练曲线按阶段空态；`e8606386` 显示执行尝试/重试自；`8ebd4566` 遥测不可读时缺失态。
+- `c8293090` 真实训练链新增断言：`metric_source∈{report,history}`、`result.final_epoch=1`、`best_metrics`/`final_metrics` 非空、`history_source=telemetry`、`evaluation_summary.status=succeeded&image_count=1`（等 CI 验证）。
+- `709a5a19` G07.2 新增「停用分类保留另一合法关联」测试（`test_negative_pool.py` 44 passed）。
+- `dd88784a` 修复真实缺陷：`DELETE /api/v35/prompt-templates/{id}` 原先无条件删除；现按活动 AI 任务冻结的 `prompt_template_id` 做有界只读核验，有引用 → 409 `AI_PROMPT_TEMPLATE_REFERENCES_ACTIVE`，超过 500 条活动任务 → 409 `AI_PROMPT_TEMPLATE_REFERENCES_UNVERIFIED`（fail-closed）；`tests/api/test_prompt_templates.py` 2 passed。
+- `d03fa34f` 台账记录 G17.2 任务详情证据与真实后端实景缺口。
+- CI 事实：`d3966e5a` Run 49134782369 六个 Job 全 SUCCESS（含真实训练链），验证了报告 best/final、评测计数与新 UI；后续提交在队列中。
+
+### 继续（24B/24C 判定）
+
+- G04.2 关闭（服务端 scope 证据 + Linux 沙箱链路）；G06.1/G07.2/G15.1/G17.2/G18.1 均保持 PARTIAL 并写明具体缺口（Embedded 实景、续用版本整链、真实后端 attempt/日志、样本诊断浏览器读回）。
+
 ## 2026-12-13 · VUE-MIGRATION-23-CLOSE-FINAL 接续状态
 
 基线 `aa2d1348`（GPT 独立核验失败分片 2：PREPARE 之后仍是准备前断言）。本轮推送：
