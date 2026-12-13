@@ -1248,6 +1248,7 @@ Artifact（GPT 可直接取用目视/证据审查）：
 - 遥测库不可读时保持明确缺失态，报告其他可信数据仍可读（`8ebd4566`）。
 - 终态任务的 `final_epoch` 按既有 `reports.py` 口径回退到最后记录的 epoch（`5d586643`），非终态保持 None；`best_epoch` 在 handler 未复制 `training_metrics` 时从同一条遥测补齐（`716847a2`），绝不由行序推断。
 - 报告页 UI 断言：最终 Epoch 记录/最佳≠最终明示/样本诊断计数（`ad322e2f`）。
+- 真实 CI 证实缺口（`c8293090` Run 49138177447 分片 2，151 passed / 1 failed）：链级断言 `metric_source` 实测为 `missing`，即 handler 未复制 `training_metrics` 时报告丢失 best 记录 —— 与 `716847a2` 的修复方向完全一致；同一轮 `frontend` Job SUCCESS。
 
 ### 24B 本轮判定
 
