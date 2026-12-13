@@ -1,4 +1,4 @@
-import {test,expect} from '@playwright/test';
+﻿import {test,expect} from '@playwright/test';
 import {execFileSync} from 'node:child_process';
 import {writeFile} from 'node:fs/promises';
 import {basename,dirname,join,relative} from 'node:path';
@@ -303,8 +303,8 @@ test('a real registered and verified non-default mother model reaches the isolat
     for(const [label,value] of [['Epochs','1'],['图像尺寸','96']]){
       const input=common.locator('.el-form-item').filter({has:page.getByText(label,{exact:true})}).getByRole('spinbutton');
       await expect(input).toBeVisible({timeout:10000});
-      await input.fill(value);
-      await input.press('Tab');
+      await input.fill(value,{timeout:10000});
+      await input.press('Tab',{timeout:10000});
       await expect(input).toHaveValue(value,{timeout:10000});
     }
     // Batch 位于折叠的高级参数区，必须先展开真实可见的 summary，不能假设它在常用参数里。
@@ -312,13 +312,13 @@ test('a real registered and verified non-default mother model reaches the isolat
     await advanced.locator('summary').click();
     const batch=advanced.locator('.el-form-item').filter({has:page.getByText('Batch',{exact:true})}).getByRole('spinbutton');
     await expect(batch).toBeVisible({timeout:10000});
-    await batch.fill('1');
-    await batch.press('Tab');
+    await batch.fill('1',{timeout:10000});
+    await batch.press('Tab',{timeout:10000});
     await expect(batch).toHaveValue('1',{timeout:10000});
     const workers=advanced.locator('.el-form-item').filter({has:page.getByText('Workers',{exact:true})}).getByRole('spinbutton');
     await expect(workers).toBeVisible({timeout:10000});
-    await workers.fill('0');
-    await workers.press('Tab');
+    await workers.fill('0',{timeout:10000});
+    await workers.press('Tab',{timeout:10000});
     await expect(workers).toHaveValue('0',{timeout:10000});
   }
   await training.getByRole('button',{name:'下一步',exact:true}).click();
@@ -332,32 +332,35 @@ test('a real registered and verified non-default mother model reaches the isolat
   await expect(training.getByRole('button',{name:/正样本组 4 张/})).toBeVisible();
   await expect(training.getByRole('checkbox',{name:label,exact:true})).toBeChecked();
   await expect(training.getByRole('button',{name:/选择独立 Test · 1 张/})).toBeVisible();
-  // 刷新恢复后必须先回到「训练方案」步骤，才能核验该步骤的真实控件。
-  await training.getByRole('button',{name:'下一步',exact:true}).click();
+  // 刷新恢复后必须先回到「训练方案」步骤，才能核验该步骤的真实控件；仅托管环境有自定义参数。
+  await training.getByRole('button',{name:'下一步',exact:true}).click({timeout:15000});
   await expect(training.getByRole('heading',{name:'训练方案',exact:true})).toBeVisible();
-  const restoredCommon=training.getByRole('region',{name:'常用训练参数'});
-  await expect(restoredCommon).toBeVisible({timeout:10000});
-  for(const [label,value] of [['Epochs','1'],['图像尺寸','96']])
-    await expect(restoredCommon.locator('.el-form-item').filter({has:page.getByText(label,{exact:true})}).getByRole('spinbutton')).toHaveValue(value,{timeout:10000});
-  const restoredAdvanced=training.locator('details.training-advanced').filter({hasText:'高级参数'}).first();
-  await restoredAdvanced.locator('summary').click();
-  await expect(restoredAdvanced.locator('.el-form-item').filter({has:page.getByText('Batch',{exact:true})}).getByRole('spinbutton')).toHaveValue('1',{timeout:10000});
-  await expect(restoredAdvanced.locator('.el-form-item').filter({has:page.getByText('Workers',{exact:true})}).getByRole('spinbutton')).toHaveValue('0',{timeout:10000});
+  if(hostedTraining){
+    const restoredCommon=training.getByRole('region',{name:'常用训练参数'});
+    await expect(restoredCommon).toBeVisible({timeout:10000});
+    for(const [label,value] of [['Epochs','1'],['图像尺寸','96']])
+      await expect(restoredCommon.locator('.el-form-item').filter({has:page.getByText(label,{exact:true})}).getByRole('spinbutton')).toHaveValue(value,{timeout:10000});
+    const restoredAdvanced=training.locator('details.training-advanced').filter({hasText:'高级参数'}).first();
+    await restoredAdvanced.locator('summary').click({timeout:10000});
+    await expect(restoredAdvanced.locator('.el-form-item').filter({has:page.getByText('Batch',{exact:true})}).getByRole('spinbutton')).toHaveValue('1',{timeout:10000});
+    await expect(restoredAdvanced.locator('.el-form-item').filter({has:page.getByText('Workers',{exact:true})}).getByRole('spinbutton')).toHaveValue('0',{timeout:10000});
+  }
   const backgroundReview=training.getByText('我确认审核本次训练范围内全部背景素材，允许后台正式资格核验',{exact:true});
   await expect(backgroundReview).toBeVisible();
   await backgroundReview.click();
   await training.getByRole('button',{name:'下一步',exact:true}).click();
   await expect(training.getByRole('heading',{name:'确认创建',exact:true})).toBeVisible();
-  await training.getByRole('button',{name:'核验并创建训练',exact:true}).click();
+  await training.getByRole('button',{name:'核验并创建训练',exact:true}).click({timeout:15000});
   const confirmation=page.getByRole('dialog',{name:'确认本次训练',exact:true});
   const start=received('POST',api+'/train/start');
-  await confirmation.getByRole('button',{name:'确认核验并创建',exact:true}).click();
+  await confirmation.getByRole('button',{name:'确认核验并创建',exact:true}).click({timeout:15000});
   const admitted=await start;
   expect(admitted.status(),await admitted.text()).toBe(202);
   const {task,preparation_task_id:preparationId}=await admitted.json();
   const taskId=task.task_id;
-  expect(admitted.request().postDataJSON()).toMatchObject({
-    model:`asset:${model.asset_id}`,review_all_training_backgrounds:true,
+  const startBody=admitted.request().postDataJSON();
+  expect(startBody).toMatchObject({model:`asset:${model.asset_id}`,review_all_training_backgrounds:true});
+  if(hostedTraining)expect(startBody).toMatchObject({
     epochs:1,imgsz:96,batch:1,workers:0,device:'cpu',resource_strategy:'manual',
   });
   const prepared=JSON.parse(python(prepare,taskId,preparationId));
