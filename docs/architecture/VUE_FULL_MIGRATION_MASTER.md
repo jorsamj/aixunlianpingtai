@@ -6,7 +6,7 @@
 >
 > - 最新远端与本地 HEAD：`88093399`（VUE-MIGRATION-24 进行中）。代码侧最新一次全绿基线为 `d3966e5a`（Run 49134782369 六 Job 全 SUCCESS）；其后的 `5d586643`…`88093399` 因 GitHub-hosted Runner 队列积压，CI 状态为 **CI_PENDING**，不冒充通过。
 > - 最近一次全绿代码基线：`44037dae`（Run 49125802458 六个 Job 全 SUCCESS + `Training Input Integrity` / `Remote Conversion Runtime` / `Task Runtime Truth`）；仅文档变动的 `725e727c` Run 49128209474 六 Job 亦 SUCCESS。
-> - 已关闭 12/42：G04.1、G04.2、G06.1、G07.1、G07.2、G10.1、G12.1、G12.3、G12.5、G16.1、G17.1、G22.1。剩余 30 项（G05.2 DEFERRED、RC.2 独立授权阻断）。
+> - 已关闭 13/42：G04.1、G04.2、G06.1、G07.1、G07.2、G10.1、G12.1、G12.3、G12.5、G16.1、G17.1、G19.1、G22.1。剩余 29 项（G05.2 DEFERRED、RC.2 独立授权阻断）。
 > - 真实视觉状态：`VISUAL_NOT_VERIFIED`（证据 Artifact 已交付，目视裁决由 GPT 执行）。
 > - Legacy 依赖：独立 Vue 仍保留合法历史回退入口（任务完整操作、停止任务原页面、完整训练溯源、完整审核工作台等）；这些按「合法历史回退」保留，不得删除冒充原生化。
 > - 真实业务已 CI_PASS：正式训练创建 → PREPARE → 真实 CPU 训练 → 版本/best-last/Artifact → 正式报告曲线 → 固定 Test 评测；冻结引用负样本消费与冻结 Test 成员校验（Linux）。
@@ -1299,6 +1299,15 @@ Artifact（GPT 可直接取用目视/证据审查）：
 - 原 class ID 顺序：`tests/api/test_training_request.py::test_explicit_mother_mapping_freezes_mother_class_order_through_http_and_prepare` 经真实 HTTP + PREPARE 断言 `frozen.label_contract.model_class_order == ["water","fire","smoke"]`；另有 `test_training_label_mapping.py`/`test_ultralytics_transfer.py` 的类别搬移合同。
 - TransferPlan 与精确划分读回：`44037dae` 绿色链的 `verified-training-input.json` 断言 `payload.label_contract.transfer_plan.source.sha256 == 母模型 SHA`，并精确读回 `train_image_ids`/`test_image_ids`/`train_only_image_ids`（负样本仅在 Train）。
 - CI：`Training Input Integrity` 在 `44037dae`/`725e727c` SUCCESS；上述 pytest 均在对应 Linux Job 内执行。
+- 结论：原条件满足，关闭。
+
+**G19.1 关闭（固定 Test、真实模型输出、多页诊断、零与缺失均有正式证据）**
+
+- 固定 Test：`44037dae` 绿色链断言 `evaluation.benchmark_scope.test_image_count=1`、`binding_level=bundle_verified`，且 `protocol.predict_imgsz=128`（正式下限）。
+- 实际模型输出：同一链中 `task_worker.py --once` 真实推理并按隐藏 GT 评分，`evaluation.status=succeeded`、`image_count=1`；不是确定性替身。
+- 多页诊断与冻结预览身份：Embedded `frontend/tests/report-detail.spec.ts` 断言 FP/FN 有界分页、下一页、冻结图片 URL 含 `expected_evaluation_id`/`expected_image_id`/`expected_sha256` 且 `naturalWidth=640`；独立 Vue 由 `native-training-report.spec.ts` 覆盖。
+- 零与缺失：`tests/unit/test_training_evaluation.py` 的 0 保留与 `predict_imgsz` 边界、报告页「未提供」断言；`tests/api/test_training_ground_truth_gate.py` 的 `class_coverage.train_labels_without_test_positive` 明确「无 Test 正样本」语义。
+- 分页与身份：报告 reader 的 `history_total/offset/limit/has_next` 与评测分页合同单测 + 上述浏览器断言。
 - 结论：原条件满足，关闭。
 
 **G13.1 仍 PARTIAL（本轮补齐真实缺陷：模板删除引用保护）**
