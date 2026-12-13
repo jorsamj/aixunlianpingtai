@@ -6,7 +6,7 @@
 >
 > - 最新远端与本地 HEAD：`105522c9e742646eb9e05464214b90691aa4e063`（VUE-MIGRATION-24 进行中；随后前端提交待推送）。
 > - 最近一次全绿代码基线：`44037dae`（Run 49125802458 六个 Job 全 SUCCESS + `Training Input Integrity` / `Remote Conversion Runtime` / `Task Runtime Truth`）；仅文档变动的 `725e727c` Run 49128209474 六 Job 亦 SUCCESS。
-> - 已关闭 7/42：G04.1、G10.1、G12.1、G12.3、G12.5、G17.1、G22.1。剩余 35 项（G05.2 DEFERRED、RC.2 独立授权阻断）。
+> - 已关闭 8/42：G04.1、G04.2、G10.1、G12.1、G12.3、G12.5、G17.1、G22.1。剩余 34 项（G05.2 DEFERRED、RC.2 独立授权阻断）。
 > - 真实视觉状态：`VISUAL_NOT_VERIFIED`（证据 Artifact 已交付，目视裁决由 GPT 执行）。
 > - Legacy 依赖：独立 Vue 仍保留合法历史回退入口（任务完整操作、停止任务原页面、完整训练溯源、完整审核工作台等）；这些按「合法历史回退」保留，不得删除冒充原生化。
 > - 真实业务已 CI_PASS：正式训练创建 → PREPARE → 真实 CPU 训练 → 版本/best-last/Artifact → 正式报告曲线 → 固定 Test 评测；冻结引用负样本消费与冻结 Test 成员校验（Linux）。
@@ -1237,3 +1237,20 @@ Artifact（GPT 可直接取用目视/证据审查）：
 - 报告新增「最终 Epoch 记录」与 `best≠final` 明示、缺失态声明「缺失不等于 0」；新增 `final_metrics`、`metric_source`、`final_epoch`（`cc96e600`）。
 - 遥测按最新 attempt 隔离、重复 epoch 去重保留最后记录、分页边界显式（`cc96e600` 单测 15 项）。
 - 负样本证明对冻结 Test 做服务端真实校验（project/算法/基座/角色/五个 revision/成员），并绑定展开成员（`e426dcc8`）。
+
+### 24B 本轮判定
+
+**G04.2 关闭（软件可验证部分全部满足；Agent 安装属 G24.1 现场边界）**
+
+- 原需求：合法专属 PT 可作首训基座；其他项目、其他算法及同权重复用必须拒绝；不能只依赖前端隐藏。
+- 正式 Owner：`app._ready_ultralytics_mother_model`、`platform_core.mother_model_assets`（asset/scope/eligibility）、`training_options` 投影。
+- 实际证据：
+  - `tests/api/test_mother_model_preinstall.py` **72 passed**：公共母模型对两个外部算法均可准入；专属 PT 未校验 → `TRAINING_MOTHER_MODEL_NOT_VERIFIED`；校验后**本算法**准入、**其他算法** → `TRAINING_ALGORITHM_PT_SCOPE_REQUIRED`；跨项目切换后 `algorithm_base_models` 消失；专属 PT 从不出现在公共首训选项；同一 SHA 再次上传 → 409（不因 SHA 相同获得跨项目公共资格）。
+  - 真实 Linux 沙箱登记：`44037dae` Run 49125802458 分片 2 的 `Install the production checkpoint probe sandbox` + 链路断言 `validation_status=VERIFIED`、`trainable`、`public_mother_eligible`。
+- 未覆盖（另一编号）：同权重 Agent 现场安装 = G24.1 `FIELD_PENDING`。
+
+**G15.1 保持 PARTIAL**
+
+- 公共链首训（公共母模型 → PREPARE → 训练）已 `CI_PASS`（同上 Run）。
+- 专属 PT 首训的服务端准入口径已由上述 API 证据覆盖。
+- 仍缺：同一算法已有正式版本时「续用已有版本」的真实创建 + PREPARE 读回（版本 ID、权重 SHA、类别顺序、TransferPlan、初始化回执）的浏览器/HTTP 证据；`tests/unit/test_training_create_payload.py` 仅覆盖冻结 payload 的 `effective_base_version_id`，不足以证明整链。按原标准不关闭。
