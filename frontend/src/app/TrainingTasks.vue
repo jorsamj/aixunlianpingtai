@@ -29,6 +29,18 @@ const reportJobId=computed({get:()=>param('report'),set:id=>{
 const detailTab=ref('curves');
 const detailHistory=ref<Record<string,unknown>[]>([]);
 const detailBest=ref<Record<string,string|number|boolean|null|undefined>>({});
+// A queued/running/failed task must not all look like the same empty chart.
+const curvesEmptyText=computed(()=>{
+  const status=String(task.value?.status||'');
+  const stage=String((task.value as any)?.phase||'');
+  if(status==='QUEUED'||stage==='training_input_pending'||stage==='preparation_pending')
+    return '任务尚未开始训练，暂无已记录的 Epoch 指标；开始后会按 Epoch 追加。';
+  if(status==='WAITING_RESOURCE')return '任务正在等待资源，尚未开始训练，暂无 Epoch 指标。';
+  if(status==='RUNNING')return '训练已开始，但还没有记录到第一个 Epoch 指标；稍后刷新即可看到曲线。';
+  if(status==='FAILED')return '任务在记录任何 Epoch 指标前失败；失败原因见「日志与诊断」。';
+  if(status==='CANCELLED'||status==='CANCEL_REQUESTED')return '任务已取消，没有已记录的 Epoch 指标。';
+  return '当前任务没有已记录的 Epoch 指标（未提供）。';
+});
 const clipboardNotice=ref('');
 const observedBest=computed(()=>{
   let best:{epoch:number;map50:number}|undefined;
@@ -999,7 +1011,8 @@ async function deleteTask(){
         <el-alert v-else-if="reads.errors.curves" :title="reads.errors.curves" type="error" :closable="false"/>
         <template v-else>
           <ReadOnlyFacts v-if="Object.keys(detailBest).length" :fields="Object.entries(detailBest)"/>
-          <NativeReportCharts :history="detailHistory"/>
+          <NativeReportCharts v-if="detailHistory.length" :history="detailHistory"/>
+          <p v-else role="status" class="detail-empty">{{curvesEmptyText}}</p>
         </template>
       </el-tab-pane>
       <el-tab-pane label="训练资源" name="resources" lazy>

@@ -175,6 +175,44 @@ test('native training stop requires confirmation and never reports CANCEL_REQUES
   await expect(drawer).not.toContainText('已取消 (CANCELLED)');
 });
 
+test('the curves tab names the real stage instead of one empty chart', async ({page}) => {
+  const queued = {project_id:'p',task_id:'q',kind:'TRAINING',status:'QUEUED',phase:'training_input_pending'};
+  const running = {project_id:'p',task_id:'r',kind:'TRAINING',status:'RUNNING',phase:'training'};
+  await page.route('**/app/**', route => {
+    const path = new URL(route.request().url()).pathname.slice(5) || 'index.html';
+    return route.fulfill({path:resolve('../static/vue-app',path),
+      contentType:path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'text/html'});
+  });
+  await page.route('**/api/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'测试'}}});
+    if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+    if(path==='/api/v62/projects/p/tasks')return route.fulfill({json:{ok:true,project_id:'p',
+      items:[queued,running],next_cursor:null,filter_options:{status:['QUEUED','RUNNING'],kind:['TRAINING']}}});
+    if(path==='/api/v62/projects/p/tasks/q')return route.fulfill({json:{ok:true,project_id:'p',task:queued}});
+    if(path==='/api/v62/projects/p/tasks/r')return route.fulfill({json:{ok:true,project_id:'p',task:running}});
+    if(path==='/api/v62/projects/p/training-tasks/q/recovery'||path==='/api/v62/projects/p/training-tasks/r/recovery')
+      return route.fulfill({json:{ok:true,recovery:{}}});
+    if(path.startsWith('/api/projects/p/jobs/')){
+      const id=path.split('/')[4]||'q';
+      return route.fulfill({json:{id,task_id:id,project_id:'p',runtime_metrics:{epochs:[]}}});
+    }
+    if(path.includes('/jobs/')&&path.endsWith('/report')){
+      const id=path.split('/')[6]||'q';
+      return route.fulfill({json:{ok:true,project_id:'p',job_id:id,algorithm_id:'',version_id:'',
+        state:'NOT_GENERATED',history:[],history_total:0,result:{status:'QUEUED'}}});
+    }
+    return route.fulfill({status:404,json:{detail:'unhandled'}});
+  });
+  await page.goto('/app/#/projects/p/training/tasks?task=q');
+  const drawer = page.getByRole('dialog',{name:'任务详情'});
+  await expect(drawer.getByRole('tab',{name:'训练曲线'})).toBeVisible();
+  await expect(drawer.getByText('任务尚未开始训练，暂无已记录的 Epoch 指标；开始后会按 Epoch 追加。')).toBeVisible();
+  await page.goto('/app/#/projects/p/training/tasks?task=r');
+  await expect(page.getByRole('dialog',{name:'任务详情'})).toContainText('训练已开始，但还没有记录到第一个 Epoch 指标');
+});
+
+
 test('native training recovery posts only a server-authorized checkpoint revalidation', async ({page}) => {
   const task = {project_id:'p',task_id:'t',kind:'TRAINING',status:'FAILED',phase:'final_validation',
     error:'final validation failed'};
