@@ -239,12 +239,11 @@ function changeMode(){const selectedSize=Number(draft.config.imgsz),explicitSize
  // 自定义模式要求手动资源策略的 batch/workers/cache 有具体值；preset 分支也必须给出合法默认，
  // 否则创建会被 RESOURCE_MANUAL_INVALID 拒绝。
  if(draft.trainingMode==='custom'){
-  // Preset values may exceed the custom CPU contract (workers 0..4); the manual
-  // fields therefore fall back to the recorded configuration defaults, not to a preset.
+  // 只补空值；用户已填写的数值不做静默改写，非法值由 assertManualResources 明确提示。
   const manual=trainingConfigurationDefaults();
-  if(!Number.isInteger(draft.resource.workers)||draft.resource.workers<0||draft.resource.workers>4)draft.resource.workers=manual.workers;
-  if(!Number.isInteger(draft.resource.batch)||draft.resource.batch<1||draft.resource.batch>4096)draft.resource.batch=manual.batch;
-  if(draft.resource.cache==null)draft.resource.cache=manual.cache;
+  draft.resource.batch??=manual.batch;
+  draft.resource.workers??=manual.workers;
+  draft.resource.cache??=manual.cache;
  }}
 const diagnosis=ref<any>(null),diagnosisSelected=ref<string[]>([]),resolvedExclusion=ref<any>(null),exclusionConfirmed=ref(false),diagnosisSignature=ref('');
 const previewSignature=ref('');
@@ -365,15 +364,17 @@ async function checkPool(){
  }catch(cause){if(!controller.signal.aborted)error.value=(cause as Error).message}
  finally{busy.value=false}
 }
-function payload(){
- // 手动批大小不得超过本次训练图片数；服务端按真实 runtime batch 校验，请求值必须与之一致。
- // 手动批大小不得超过本次训练图片数；负样本池素材不计入该批大小口径，
- // 否则请求值会大于服务端实际 train image count。
- const explicitTrain=Math.max(0,(draft.materialIds||[]).length-(negative.value.ids||[]).length);
- const trainCount=explicitTrain>0?explicitTrain:(Number(draft.trainSelectionCount)||0);
- if(draft.trainingMode==='custom'&&trainCount>0&&Number(draft.resource.batch)>trainCount)
-  draft.resource.batch=trainCount;
- return buildTrainingStartPayload({draft,target:target.value,algorithm:engine.value,trainingDraftToRequest,serverPresets:serverPresets.value});}
+function payload(){return buildTrainingStartPayload({draft,target:target.value,algorithm:engine.value,trainingDraftToRequest,serverPresets:serverPresets.value});}
+// 自定义模式的手动资源必须符合正式合同；不合格时明确提示，绝不静默改写用户填写值。
+function assertManualResources(){
+ if(draft.trainingMode!=='custom'||draft.resource.strategy!=='manual')return;
+ const batch=Number(draft.resource.batch),workers=Number(draft.resource.workers);
+ if(!Number.isInteger(batch)||batch<1||batch>4096)throw new Error('自定义 Batch 必须是 1~4096 的整数');
+ if(!Number.isInteger(workers)||workers<0||workers>4)throw new Error('自定义 Workers 必须是 0~4 的整数（CPU 目标最多 4）');
+ const trainImages=Math.max(0,(draft.materialIds||[]).length-(negative.value.ids||[]).length);
+ if(trainImages>0&&batch>trainImages)
+  throw new Error(`自定义 Batch 不能超过本次训练图片数（当前 ${trainImages} 张）；请调小 Batch 后重试`);
+}
 async function loadSource(epoch=loadEpoch){
  if(!source)return;
  if(!source.versionId||!isDigest(source.actionId)||!isDigest(source.evaluationId)
@@ -411,7 +412,7 @@ async function loadSource(epoch=loadEpoch){
 
 let loadEpoch=0;
 async function load(){const epoch=++loadEpoch;busy.value=true;try{if(!algorithmId){await searchAlgorithms();return;}const response=await request<any>(`/api/v12/projects/${encodeURIComponent(projectId)}/algorithms/${encodeURIComponent(algorithmId)}`,{signal:controller.signal});if(epoch!==loadEpoch)return;asset.value=response.algorithm;try{const pb:any=await request(`/api/v63/external-algorithm-platform/projects/${encodeURIComponent(projectId)}/algorithms/${encodeURIComponent(algorithmId)}/pretrained-bases`,{signal:controller.signal});pretrainedBases.value=pb.items||[];}catch{pretrainedBases.value=[];}let resolution:any=null;try{resolution=await request(`/api/v63/external-algorithm-platform/projects/${encodeURIComponent(projectId)}/algorithms/${encodeURIComponent(algorithmId)}/base-resolution`,{signal:controller.signal});}catch{resolution=null;}if(epoch!==loadEpoch)return;baseResolution.value=resolution;applyCreationBase(resolution);Object.assign(draft.config,defaults,{imgsz:null},trainingInheritedDefaults(asset.value));const [options,deviceResult,benchmarkView]:any=await Promise.all([trainingApi.loadTrainingOptions(projectId,algorithmId,controller.signal),trainingApi.loadTrainingDevices(controller.signal),trainingApi.loadTrainingBenchmark(projectId,algorithmId,controller.signal).catch((cause:Error)=>({available:false,reason:'固定 Test 基准读取失败，请刷新后再启用复用：'+cause.message}))]);if(epoch!==loadEpoch)return;targets.value=options.targets||[];serverPresets.value=options.training_presets||null;targetId.value=targets.value.find(row=>row.status==='ready')?.id||'';chooseTarget();devices.value=deviceResult.options||[];changeMode();benchmark.value=benchmarkView;try{const saved=JSON.parse(sessionStorage.getItem(draftStorageKey.value)||'null');if(saved?.draft?.algorithmId===algorithmId){Object.assign(draft,createTrainingDraft(saved.draft));if(baseMode.value==='authoritative'){draft.baseVersionId=String(creationBase.value?.version_id||'');}else{draft.baseVersionId='';}if(saved.targetId){targetId.value=targets.value.some(t=>t.id===saved.targetId)?saved.targetId:'';engineKey.value=target.value?.algorithms?.some((a:any)=>a.key===saved.engineKey)?saved.engineKey:'';}train.value=saved.train||train.value;positive.value=saved.positive||train.value;negative.value=saved.negative||negative.value;test.value=saved.test||test.value;labels.value=train.value.summary?.positive_label_codes||[];if(saved.outputLabelScope!==outputLabelScope.value)draft.advancedLabelConfig=[];if(saved.historicalEvidence?.versionId===draft.baseVersionId&&saved.historicalEvidence.positiveRef&&saved.historicalEvidence.positiveRef===positive.value.reference)historicalEvidence.value=saved.historicalEvidence;}}catch{}await loadSource(epoch);if(epoch!==loadEpoch)return;if(trainingApi.pendingTrainingCreation(projectId,receiptScope))stage.value='unknown';legacyReceiptWarning.value=sessionStorage.getItem('training-create-pending:'+legacyReceiptScope)!==null;ready.value=true;}catch(e){if(epoch===loadEpoch)error.value=(e as Error).message}finally{if(epoch===loadEpoch)busy.value=false}}
-async function inspect(){if(legacyReceiptWarning.value)return;try{requireConfirmedOutputLabels();if(source&&benchmark.value?.available&&benchmark.value.source_version_id===source.versionId&&(!draft.benchmarkReuseEnabled||draft.splitMode==='fixed_zip_train_val_test'||draft.testMaterialIds.length||draft.testSelectionRef))throw new Error('请保留来源版本的固定 Test 基准');if(draft.splitMode==='fixed_zip_train_val_test'&&(!fixedPreview.value||fixedSignature.value!==JSON.stringify(fixedScope.value)||fixedPreview.value.issue_count||fixedPreview.value.conflict_count))throw new Error('请先完成无问题的固定 ZIP 划分预览');preview.value=payload();previewSignature.value=JSON.stringify(draft);finalConfirm.value=true;error.value='';}catch(e){error.value=(e as Error).message}}
+async function inspect(){if(legacyReceiptWarning.value)return;try{requireConfirmedOutputLabels();assertManualResources();if(source&&benchmark.value?.available&&benchmark.value.source_version_id===source.versionId&&(!draft.benchmarkReuseEnabled||draft.splitMode==='fixed_zip_train_val_test'||draft.testMaterialIds.length||draft.testSelectionRef))throw new Error('请保留来源版本的固定 Test 基准');if(draft.splitMode==='fixed_zip_train_val_test'&&(!fixedPreview.value||fixedSignature.value!==JSON.stringify(fixedScope.value)||fixedPreview.value.issue_count||fixedPreview.value.conflict_count))throw new Error('请先完成无问题的固定 ZIP 划分预览');preview.value=payload();previewSignature.value=JSON.stringify(draft);finalConfirm.value=true;error.value='';}catch(e){error.value=(e as Error).message}}
 async function diagnose(){busy.value=true;try{const signature=JSON.stringify(draft);const response=await trainingApi.trainingCompatibility(projectId,{...payload(),...identity.value,limit:50},controller.signal);if(controller.signal.aborted||JSON.stringify(draft)!==signature)return;diagnosis.value=response;diagnosisSignature.value=signature;diagnosisSelected.value=[];}catch(e){error.value=(e as Error).message}finally{busy.value=false}}
 async function resolveExclusion(){if(draft.trainSelectionRef||!diagnosisSelected.value.length)return;if((diagnosis.value?.items||[]).some((row:any)=>row.issue_type==='content_hash_leakage'&&diagnosisSelected.value.includes(row.image_id))){error.value='内容重叠需要审核 Train / Test 角色调整';return;}busy.value=true;try{if(JSON.stringify(draft)!==diagnosisSignature.value)throw new Error('草稿已变化，请重新诊断');const response:any=await trainingApi.trainingCompatibility(projectId,{...payload(),...identity.value,selection_action:'RESOLVE_SELECTION',expected_material_revision:diagnosis.value.material_revision,expected_annotation_revision:diagnosis.value.annotation_revision,selection:{image_ids:diagnosisSelected.value}},controller.signal);if(controller.signal.aborted||JSON.stringify(draft)!==diagnosisSignature.value)return;resolvedExclusion.value=response;exclusionConfirmed.value=false;}catch(e){error.value=(e as Error).message}finally{busy.value=false}}
 async function applyExclusion(){if(!resolvedExclusion.value||!exclusionConfirmed.value)return;busy.value=true;try{if(JSON.stringify(draft)!==diagnosisSignature.value)throw new Error('草稿已变化，请重新诊断');removeResolvedTrainingMaterials({update:(patch:any)=>Object.assign(draft,patch)},draft,resolvedExclusion.value.matching_image_ids,resolvedExclusion.value);for(const selection of [positive,negative]){const ids=selection.value.ids.filter(id=>draft.materialIds.includes(id));selection.value={...selection.value,ids,count:ids.length};}train.value={...train.value,ids:[...draft.materialIds],count:draft.materialIds.length,summary:null};test.value={...test.value,ids:[...draft.testMaterialIds],count:draft.testMaterialIds.length,summary:null};resolvedExclusion.value=null;for(const role of ['train','test'] as const){const selection=role==='train'?train:test;if(!selection.value.count)continue;const revision=await trainingApi.trainingMaterialRevision(projectId,algorithmId,controller.signal);const summary=await trainingApi.verifyTrainingSelection(projectId,{...identity.value,algorithm_asset_id:algorithmId,role,image_ids:selection.value.ids},revision,selection.value.count,controller.signal);if(controller.signal.aborted)return;selection.value={...selection.value,revision,summary};}diagnosis.value=null;error.value='已审计调整本次选择；创建前将重新执行全部准入核验';}catch(e){error.value=(e as Error).message}finally{busy.value=false}}

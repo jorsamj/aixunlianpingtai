@@ -299,12 +299,22 @@ test('a real registered and verified non-default mother model reaches the isolat
     await training.getByText('自定义',{exact:true}).click();
     await training.locator('.el-form-item').filter({has:page.getByText('设备',{exact:true})}).locator('.el-select__wrapper').click();
     await page.getByRole('option',{name:/^CPU/}).click();
-    for(const [label,value] of [['Epochs','1'],['图像尺寸','96'],['Batch','1']]){
-      const input=training.getByRole('region',{name:'常用训练参数'}).locator('.el-form-item')
-        .filter({has:page.getByText(label,{exact:true})}).getByRole('spinbutton');
+    const common=training.getByRole('region',{name:'常用训练参数'});
+    for(const [label,value] of [['Epochs','1'],['图像尺寸','96']]){
+      const input=common.locator('.el-form-item').filter({has:page.getByText(label,{exact:true})}).getByRole('spinbutton');
+      await expect(input).toBeVisible({timeout:10000});
       await input.fill(value);
       await input.press('Tab');
+      await expect(input).toHaveValue(value,{timeout:10000});
     }
+    // Batch 位于折叠的高级参数区，必须先展开真实可见的 summary，不能假设它在常用参数里。
+    const advanced=training.locator('details.training-advanced').filter({hasText:'高级参数'}).first();
+    await advanced.locator('summary').click();
+    const batch=advanced.locator('.el-form-item').filter({has:page.getByText('Batch',{exact:true})}).getByRole('spinbutton');
+    await expect(batch).toBeVisible({timeout:10000});
+    await batch.fill('1');
+    await batch.press('Tab');
+    await expect(batch).toHaveValue('1',{timeout:10000});
   }
   await training.getByRole('button',{name:'下一步',exact:true}).click();
   await expect(training.getByRole('heading',{name:'确认创建',exact:true})).toBeVisible();
@@ -317,6 +327,13 @@ test('a real registered and verified non-default mother model reaches the isolat
   await expect(training.getByRole('button',{name:/正样本组 4 张/})).toBeVisible();
   await expect(training.getByRole('checkbox',{name:label,exact:true})).toBeChecked();
   await expect(training.getByRole('button',{name:/选择独立 Test · 1 张/})).toBeVisible();
+  // 刷新恢复后，正式参数必须与刷新前一致，而不是回落到默认值。
+  const restoredCommon=training.getByRole('region',{name:'常用训练参数'});
+  for(const [label,value] of [['Epochs','1'],['图像尺寸','96']])
+    await expect(restoredCommon.locator('.el-form-item').filter({has:page.getByText(label,{exact:true})}).getByRole('spinbutton')).toHaveValue(value,{timeout:10000});
+  const restoredAdvanced=training.locator('details.training-advanced').filter({hasText:'高级参数'}).first();
+  await restoredAdvanced.locator('summary').click();
+  await expect(restoredAdvanced.locator('.el-form-item').filter({has:page.getByText('Batch',{exact:true})}).getByRole('spinbutton')).toHaveValue('1',{timeout:10000});
   await training.getByRole('button',{name:'下一步',exact:true}).click();
   await expect(training.getByRole('heading',{name:'训练方案',exact:true})).toBeVisible();
   const backgroundReview=training.getByText('我确认审核本次训练范围内全部背景素材，允许后台正式资格核验',{exact:true});
@@ -334,6 +351,7 @@ test('a real registered and verified non-default mother model reaches the isolat
   const taskId=task.task_id;
   expect(admitted.request().postDataJSON()).toMatchObject({
     model:`asset:${model.asset_id}`,review_all_training_backgrounds:true,
+    epochs:1,imgsz:96,batch:1,device:'cpu',resource_strategy:'manual',
   });
   const prepared=JSON.parse(python(prepare,taskId,preparationId));
   expect(prepared).toMatchObject({child:preparationId,parent:taskId,model:{asset_id:model.asset_id,sha256:model.sha256}});
