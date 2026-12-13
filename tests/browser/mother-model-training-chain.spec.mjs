@@ -282,7 +282,11 @@ test('a real registered and verified non-default mother model reaches the isolat
   const previewBody=await previewResponse.text();
   expect(previewResponse.ok(),`negative preview rejected: ${previewResponse.status()} ${previewBody}`).toBe(true);
   await expect(training.getByText(/本次将确认 \d+ 张任务级正式负样本/)).toBeVisible({timeout:15000});
-  await training.getByRole('checkbox',{name:'我确认在目标算法上下文中正式确认本次负样本',exact:true}).check();
+  // Element Plus renders the native checkbox input as visually hidden; the visible
+  // control is the surrounding label, which is how the rest of this suite toggles them.
+  const negativeConfirmation=training.getByRole('checkbox',{name:'我确认在目标算法上下文中正式确认本次负样本',exact:true});
+  await training.locator('label.el-checkbox').filter({has:negativeConfirmation}).click();
+  await expect(negativeConfirmation).toBeChecked();
   const negativeReceipt=received('POST',`/api/v62/projects/${project}/training-materials/confirm-negatives`);
   await training.getByRole('button',{name:'确认负样本范围',exact:true}).click();
   const receiptResponse=await negativeReceipt;
