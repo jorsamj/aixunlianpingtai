@@ -2657,6 +2657,30 @@ def training_material_picker_router(
             return {'items':selection_membership(data_dir(),payload.get('selection_ref'),context,payload.get('image_ids') or [])}
         except (ValueError,TypeError) as error:raise HTTPException(422,str(error)) from error
 
+    @router.post('/selection-members')
+    def training_selection_members(project_id: str, payload: dict):
+        """Read-only member enumeration of one frozen selection reference.
+
+        The negative evidence owners validate a split request from explicit member
+        ids, while a frozen reference intentionally omits the browser-side id list.
+        Administered selections therefore need an owner-side read that returns the
+        frozen members under the same context/revision fence as the freeze.
+        """
+        from .training_selection_reference import read_selection, selection_context
+        materials(project_id)
+        try:
+            context = selection_context(data_dir(), project_id, payload, str(payload.get('role') or 'train'))
+            offset = int(payload.get('offset') or 0)
+            limit = int(payload.get('limit') or 500)
+            if offset < 0 or not 1 <= limit <= 500:
+                raise ValueError('selection member page is invalid')
+            ids = sorted(read_selection(data_dir(), payload.get('selection_ref'), context))
+            page = ids[offset:offset + limit]
+            next_offset = offset + limit if offset + limit < len(ids) else None
+            return {'items': page, 'total': len(ids), 'offset': offset, 'next_offset': next_offset}
+        except (ValueError, TypeError) as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+
     @router.get('/zip-fixed-sources')
     def fixed_zip_sources(project_id: str, offset: int = 0, limit: int = 30):
         from .zip_fixed_training import sources_page

@@ -275,6 +275,22 @@ export function selectionMembership(projectId: string, payload: Record<string, u
   return post<{items: string[]}>(materialsPath(projectId) + '/selection-membership', payload, signal);
 }
 
+// A frozen selection reference deliberately omits the browser-side id list. Evidence
+// owners that validate explicit split members need the frozen members from the owner.
+export async function selectionMemberIds(projectId: string, payload: Record<string, unknown>, signal?: AbortSignal) {
+  const ids: string[] = [];
+  let offset = 0;
+  for (;;) {
+    const page = await post<{items: string[]; total: number; next_offset: number | null}>(
+      materialsPath(projectId) + '/selection-members', {...payload, offset, limit: 500}, signal);
+    ids.push(...page.items);
+    if (page.next_offset == null) break;
+    if (page.next_offset <= offset) throw new Error('冻结成员分页未前进，请重新冻结选择');
+    offset = page.next_offset;
+  }
+  return ids;
+}
+
 export function trainingCompatibility<T = Record<string, unknown>>(projectId: string, payload: Record<string, unknown>, signal?: AbortSignal) {
   return post<T>(materialsPath(projectId) + '/compatibility', payload, signal);
 }
