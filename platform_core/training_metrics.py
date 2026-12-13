@@ -10,6 +10,7 @@ import math
 import os
 import shutil
 import sqlite3
+import sys
 import threading
 import time
 from contextlib import closing
@@ -660,6 +661,8 @@ def resolve_resources(request, context, model, torch):
         f"requested(batch={requested_batch}, workers={requested_workers}, cache={requested_cache}); "
         f"effective(batch={batch}, workers={workers}, cache={cache}); "
         f"adjustments={adjustments or ['none']}",
+        # Diagnostics never share stdout with a machine-readable command result.
+        file=sys.stderr,
         flush=True,
     )
     return resolved

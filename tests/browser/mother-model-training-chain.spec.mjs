@@ -177,7 +177,15 @@ test('a real registered and verified non-default mother model reaches the isolat
       MC_ALLOW_MULTIPLE_PROJECTS_FOR_TESTS:'1',YOLO_CONFIG_DIR:join(data,'ultralytics')},
     timeout:source===train?170000:60000,encoding:'utf8',
   }).trim();
-  const input=JSON.parse(python(resources));
+  // Product owners keep diagnostics on stderr; the helper still reads the last JSON
+  // document on stdout so a stray informational line can never break the chain.
+  const asJson=text=>{
+    const line=text.split('\n').reverse()
+      .find(row=>row.trim().startsWith('{')&&row.trim().endsWith('}'));
+    if(line===undefined)throw new Error('no JSON document on the helper stdout: '+text.slice(-800));
+    return JSON.parse(line);
+  };
+  const input=asJson(python(resources));
   const env=await request.post('/api/ultralytics_env/select',{data:{python_path:input.python}});
   expect(env.ok(),await env.text()).toBe(true);
   python(discovery);
@@ -402,7 +410,7 @@ test('a real registered and verified non-default mother model reaches the isolat
   if(hostedTraining)expect(startBody).toMatchObject({
     epochs:1,imgsz:96,batch:1,workers:0,device:'cpu',resource_strategy:'manual',
   });
-  const prepared=JSON.parse(python(prepare,taskId,preparationId));
+  const prepared=asJson(python(prepare,taskId,preparationId));
   expect(prepared).toMatchObject({child:preparationId,parent:taskId,model:{asset_id:model.asset_id,sha256:model.sha256}});
   expect(prepared.snapshot).toMatch(/^[a-f0-9]{64}$/);
   expect(prepared.selection).toBeTruthy();
@@ -418,7 +426,7 @@ test('a real registered and verified non-default mother model reaches the isolat
   await info.attach('verified-training-input.json',{path:evidence,contentType:'application/json'});
   await page.screenshot({path:info.outputPath('mother-model-prepared-task-1280x720.png'),animations:'disabled'});
   if(hostedTraining){
-    const archived=JSON.parse(python(train,taskId,project,algorithm));
+    const archived=asJson(python(train,taskId,project,algorithm));
     expect(archived).toMatchObject({task:taskId,snapshot:prepared.snapshot});
     const report=await request.get(`/api/v44/projects/${project}/jobs/${taskId}/report`,{
       params:{reader_view:true,algorithm_id:algorithm,version_id:archived.version},
