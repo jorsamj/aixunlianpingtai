@@ -239,9 +239,12 @@ function changeMode(){const selectedSize=Number(draft.config.imgsz),explicitSize
  // 自定义模式要求手动资源策略的 batch/workers/cache 有具体值；preset 分支也必须给出合法默认，
  // 否则创建会被 RESOURCE_MANUAL_INVALID 拒绝。
  if(draft.trainingMode==='custom'){
-  draft.resource.batch??=draft.config.batch??8;
-  draft.resource.workers??=draft.config.workers??0;
-  draft.resource.cache??=draft.config.cache??'False';
+  // Preset values may exceed the custom CPU contract (workers 0..4); the manual
+  // fields therefore fall back to the recorded configuration defaults, not to a preset.
+  const manual=trainingConfigurationDefaults();
+  draft.resource.batch??=manual.batch;
+  draft.resource.workers??=manual.workers;
+  draft.resource.cache??=manual.cache;
  }}
 const diagnosis=ref<any>(null),diagnosisSelected=ref<string[]>([]),resolvedExclusion=ref<any>(null),exclusionConfirmed=ref(false),diagnosisSignature=ref('');
 const previewSignature=ref('');
