@@ -398,9 +398,12 @@ async function diagnose(){busy.value=true;try{const signature=JSON.stringify(dra
 async function resolveExclusion(){if(draft.trainSelectionRef||!diagnosisSelected.value.length)return;if((diagnosis.value?.items||[]).some((row:any)=>row.issue_type==='content_hash_leakage'&&diagnosisSelected.value.includes(row.image_id))){error.value='内容重叠需要审核 Train / Test 角色调整';return;}busy.value=true;try{if(JSON.stringify(draft)!==diagnosisSignature.value)throw new Error('草稿已变化，请重新诊断');const response:any=await trainingApi.trainingCompatibility(projectId,{...payload(),...identity.value,selection_action:'RESOLVE_SELECTION',expected_material_revision:diagnosis.value.material_revision,expected_annotation_revision:diagnosis.value.annotation_revision,selection:{image_ids:diagnosisSelected.value}},controller.signal);if(controller.signal.aborted||JSON.stringify(draft)!==diagnosisSignature.value)return;resolvedExclusion.value=response;exclusionConfirmed.value=false;}catch(e){error.value=(e as Error).message}finally{busy.value=false}}
 async function applyExclusion(){if(!resolvedExclusion.value||!exclusionConfirmed.value)return;busy.value=true;try{if(JSON.stringify(draft)!==diagnosisSignature.value)throw new Error('草稿已变化，请重新诊断');removeResolvedTrainingMaterials({update:(patch:any)=>Object.assign(draft,patch)},draft,resolvedExclusion.value.matching_image_ids,resolvedExclusion.value);for(const selection of [positive,negative]){const ids=selection.value.ids.filter(id=>draft.materialIds.includes(id));selection.value={...selection.value,ids,count:ids.length};}train.value={...train.value,ids:[...draft.materialIds],count:draft.materialIds.length,summary:null};test.value={...test.value,ids:[...draft.testMaterialIds],count:draft.testMaterialIds.length,summary:null};resolvedExclusion.value=null;for(const role of ['train','test'] as const){const selection=role==='train'?train:test;if(!selection.value.count)continue;const revision=await trainingApi.trainingMaterialRevision(projectId,algorithmId,controller.signal);const summary=await trainingApi.verifyTrainingSelection(projectId,{...identity.value,algorithm_asset_id:algorithmId,role,image_ids:selection.value.ids},revision,selection.value.count,controller.signal);if(controller.signal.aborted)return;selection.value={...selection.value,revision,summary};}diagnosis.value=null;error.value='已审计调整本次选择；创建前将重新执行全部准入核验';}catch(e){error.value=(e as Error).message}finally{busy.value=false}}
 function negativeScope(){
- return {...identity.value,test_image_ids:draft.testMaterialIds,
-   image_ids:draft.trainSelectionRef?negative.value.ids:draft.materialIds,
-   rebind_train_reference:negative.value.count?positive.value.reference:undefined};
+ // The negative preview and confirmation owners consume the same canonical split
+ // request as training creation (train_image_ids, split mode and percentages);
+ // sending only `image_ids` is rejected before any evidence is computed.
+ return {...payload(),
+  image_ids:draft.trainSelectionRef?negative.value.ids:draft.materialIds,
+  rebind_train_reference:negative.value.count?positive.value.reference:undefined};
 }
 async function previewNegatives(){
  busy.value=true;
