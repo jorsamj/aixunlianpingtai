@@ -384,6 +384,29 @@ def test_letterbox_geometry_maps_real_boxes_back_to_original_pixels(tmp_path, or
     assert compared["original_coordinates"]["mapped"] == 2
 
 
+def test_detection_diagnostics_distinguish_outside_input_from_letterbox_padding():
+    from platform_core.deployment.numeric_consistency import compare_yolo_detections
+
+    geometry = {"width": 64, "height": 64, "scale_x": 1, "scale_y": 1,
+                "pad_x": 0, "pad_y": 16, "crop_x": 0, "crop_y": 0}
+    source = _detection_tensor([
+        ([1, 30, 8, 8], [0.9, 0.0]),
+        ([30, 6, 8, 8], [0.9, 0.0]),
+    ])
+    converted = source.copy()
+    converted[0, 4, 1] = 0.95
+    result = compare_yolo_detections(source, converted, class_count=2,
+                                    geometry=geometry, original_size=[64, 32])
+    assert result["original_coordinates"]["status"] == "unmapped"
+    assert [row["coordinate_error_reason"] for row in result["reference_detections"]] == [
+        "reversed or out-of-bounds box", "inverse mapping outside original pixels",
+    ]
+    assert result["nms_diagnostics"] == {
+        "same_pre_nms_score_order": False, "adjacent_score_ties_reference": 1,
+        "adjacent_score_ties_converted": 0, "kept_candidate_index_overlap": 2,
+    }
+
+
 def test_detection_comparison_reports_mean_iou_and_per_class_counts():
     from platform_core.deployment.numeric_consistency import compare_yolo_detections
 

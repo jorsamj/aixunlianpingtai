@@ -101,16 +101,17 @@ def compare_tensors(reference, converted, *, precision: str = "fp32") -> dict:
 def _restore_box(box, *, adapt, geometry, original_size):
     """Reuse auto_label.adapt_coordinates; never a second geometry kernel."""
     if adapt is None or not geometry or not original_size:
-        return None, "PREPROCESSING_GEOMETRY_UNAVAILABLE"
+        return None, "PREPROCESSING_GEOMETRY_UNAVAILABLE", ""
     try:
         width, height = int(original_size[0]), int(original_size[1])
         restored = adapt(list(map(float, box)), width=width, height=height,
                          coordinate_space="pixel", coordinate_order="xyxy",
                          coordinate_origin="top_left", geometry=dict(geometry))
     except (TypeError, ValueError) as error:
-        code = str(error).split(":", 1)[0].strip() or "COORDINATE_CONVERSION_ERROR"
-        return None, code
-    return [round(float(value), 3) for value in restored], ""
+        code, _, reason = str(error).partition(":")
+        known = {"UNVERIFIED_CONTRACT", "COORDINATE_CONVERSION_ERROR"}
+        return None, code if code in known else "COORDINATE_CONVERSION_ERROR", reason.strip() if code in known else "invalid coordinate input"
+    return [round(float(value), 3) for value in restored], "", ""
 
 
 def compare_yolo_detections(reference, converted, *, class_count: int, confidence: float = 0.25,
@@ -165,6 +166,9 @@ def compare_yolo_detections(reference, converted, *, class_count: int, confidenc
         xyxy = np.column_stack((boxes[:, 0] - boxes[:, 2] / 2, boxes[:, 1] - boxes[:, 3] / 2,
                                 boxes[:, 0] + boxes[:, 2] / 2, boxes[:, 1] + boxes[:, 3] / 2))
         order = np.argsort(-score[active], kind="stable")
+        ranked = active[order]
+        sorted_scores = score[ranked]
+        ties = int(np.count_nonzero(sorted_scores[1:] == sorted_scores[:-1]))
         kept = []
         while order.size and len(kept) < 300:
             current = int(order[0]); kept.append(current)
@@ -182,11 +186,11 @@ def compare_yolo_detections(reference, converted, *, class_count: int, confidenc
             order = rest[(category[active][rest] != category[active][current]) | (iou <= nms_iou)]
         if order.size:
             raise ValueError("NMS 后超过 300 个框，禁止截断结果后冒称一致")
-        return int(active.size), [(int(category[active][i]), float(score[active][i]), xyxy[i]) for i in kept]
+        return ranked, active[kept], ties, [(int(category[active][i]), float(score[active][i]), xyxy[i]) for i in kept]
 
     try:
-        count_a, boxes_a = decode(lhs)
-        count_b, boxes_b = decode(rhs)
+        ranked_a, kept_a, ties_a, boxes_a = decode(lhs)
+        ranked_b, kept_b, ties_b, boxes_b = decode(rhs)
     except ValueError as error:
         return unsupported(str(error))
     before_a = lhs[:, 4:].max(axis=1)
@@ -245,7 +249,7 @@ def compare_yolo_detections(reference, converted, *, class_count: int, confidenc
 
     def detection_row(category, score, box):
         input_box = [round(float(value), 3) for value in box]
-        restored, error_code = _restore_box(box, adapt=adapt, geometry=geometry, original_size=original_size)
+        restored, error_code, error_reason = _restore_box(box, adapt=adapt, geometry=geometry, original_size=original_size)
         return {
             "class_id": category,
             "confidence": round(score, 6),
@@ -253,6 +257,7 @@ def compare_yolo_detections(reference, converted, *, class_count: int, confidenc
             "box_xyxy_input": input_box,
             "box_xyxy_original": restored,
             "coordinate_error": error_code,
+            "coordinate_error_reason": error_reason,
         }
 
     reference_rows = [detection_row(*row) for row in boxes_a]
@@ -276,7 +281,13 @@ def compare_yolo_detections(reference, converted, *, class_count: int, confidenc
     return {
         "comparable": True, "confidence_threshold": confidence, "nms_iou": nms_iou,
         "match_iou_threshold": match_iou,
-        "before_nms_reference": count_a, "before_nms_converted": count_b,
+        "before_nms_reference": len(ranked_a), "before_nms_converted": len(ranked_b),
+        "nms_diagnostics": {
+            "same_pre_nms_score_order": bool(np.array_equal(ranked_a, ranked_b)),
+            "adjacent_score_ties_reference": ties_a,
+            "adjacent_score_ties_converted": ties_b,
+            "kept_candidate_index_overlap": len(set(kept_a.tolist()) & set(kept_b.tolist())),
+        },
         "after_nms_reference": len(boxes_a), "after_nms_converted": len(boxes_b),
         "threshold_crossings": threshold_crossings,
         "unmatched_reference": unmatched_a, "unmatched_converted": unmatched_b,
