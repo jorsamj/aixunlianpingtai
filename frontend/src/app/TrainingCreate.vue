@@ -367,8 +367,11 @@ async function checkPool(){
 }
 function payload(){
  // 手动批大小不得超过本次训练图片数；服务端按真实 runtime batch 校验，请求值必须与之一致。
- const trainCount=Number(draft.trainSelectionCount)||train.value.count||(draft.materialIds||[]).length;
- if(draft.trainingMode==='custom'&&Number(draft.resource.batch)>trainCount&&trainCount>0)
+ // 手动批大小不得超过本次训练图片数；负样本池素材不计入该批大小口径，
+ // 否则请求值会大于服务端实际 train image count。
+ const explicitTrain=Math.max(0,(draft.materialIds||[]).length-negative.value.count);
+ const trainCount=draft.trainSelectionRef?Number(draft.trainSelectionCount)||explicitTrain:explicitTrain;
+ if(draft.trainingMode==='custom'&&trainCount>0&&Number(draft.resource.batch)>trainCount)
   draft.resource.batch=trainCount;
  return buildTrainingStartPayload({draft,target:target.value,algorithm:engine.value,trainingDraftToRequest,serverPresets:serverPresets.value});}
 async function loadSource(epoch=loadEpoch){
