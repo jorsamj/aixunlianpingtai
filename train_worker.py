@@ -1658,7 +1658,13 @@ def main():
             training_report.update(build_report_from_metrics(val_metrics,getattr(best_model,"names",None)))
             try:
                 import yaml
-                from platform_core.training_evaluation import evaluate_blind_detection
+                from platform_core.training_evaluation import (
+                    FORMAL_BLIND_EVALUATION_MIN_IMGSZ, evaluate_blind_detection,
+                )
+                # The formal blind benchmark never runs below its documented inference
+                # floor: a small training size is raised for the Test inference instead
+                # of failing an already successful training.
+                blind_imgsz = max(int(args.imgsz), FORMAL_BLIND_EVALUATION_MIN_IMGSZ)
 
                 runtime_spec=yaml.safe_load(Path(args.data).read_text(encoding="utf-8")) or {}
                 dataset_root=Path(str(runtime_spec.get("path") or "."))
@@ -1694,7 +1700,7 @@ def main():
                         test_inference_started=True
                     results=best_model.predict(
                         source=str(image_path),
-                        imgsz=int(args.imgsz),
+                        imgsz=blind_imgsz,
                         conf=0.001,
                         iou=0.7,
                         device=args.device,
@@ -1725,7 +1731,7 @@ def main():
                 )
                 if blind_result.get("status") == "succeeded":
                     blind_result["protocol"].update({
-                        "predict_imgsz": int(args.imgsz),
+                        "predict_imgsz": int(blind_imgsz),
                         "predict_conf": 0.001,
                         "predict_nms_iou": 0.7,
                     })

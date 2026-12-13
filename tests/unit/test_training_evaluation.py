@@ -2,6 +2,8 @@ from pathlib import Path
 
 from PIL import Image
 
+import pytest
+
 import platform_core.training_evaluation as evaluation
 
 
@@ -226,6 +228,31 @@ def test_inference_size_is_part_of_evaluation_protocol_identity():
     assert b["protocol"]["predict_imgsz"] == 640
     assert a["evaluation_protocol_id"] != b["evaluation_protocol_id"]
     assert a["evaluation_id"] != b["evaluation_id"]
+
+
+def test_formal_blind_benchmark_keeps_its_minimum_inference_size():
+    """The documented floor is a shareable constant, not a duplicated magic number."""
+    assert evaluation.FORMAL_BLIND_EVALUATION_MIN_IMGSZ == 128
+    raw = {
+        "status": "succeeded", "image_count": 1,
+        "metrics": {"metrics/mAP50(B)": 0.5},
+        "protocol": {
+            "mode": "blind_image_only_inference_then_hidden_ground_truth_scoring",
+            "predict_imgsz": 127, "predict_conf": 0.001, "predict_nms_iou": 0.7,
+        },
+    }
+    with pytest.raises(ValueError, match="predict_imgsz is invalid"):
+        evaluation.build_evaluation_truth(raw, task_id="imgsz-floor")
+    raw["protocol"]["predict_imgsz"] = evaluation.FORMAL_BLIND_EVALUATION_MIN_IMGSZ
+    accepted = evaluation.build_evaluation_truth(raw, task_id="imgsz-floor")
+    assert accepted["protocol"]["predict_imgsz"] == 128
+    # Both blind-benchmark producers raise their prediction size to that floor
+    # instead of failing an already successful training.
+    for path in ("train_worker.py", "checkpoint_validation_worker.py"):
+        source = Path(path).read_text(encoding="utf-8")
+        assert "FORMAL_BLIND_EVALUATION_MIN_IMGSZ" in source
+        assert "blind_imgsz" in source
+        assert '"predict_imgsz": int(blind_imgsz)' in source
 
 
 def test_evaluation_truth_is_deterministic_public_safe_and_bound_to_model_revision():

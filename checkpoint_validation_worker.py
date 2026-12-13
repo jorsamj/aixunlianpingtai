@@ -92,7 +92,12 @@ def _copy_verified_models(project_dir: Path, run_name: str, checkpoint_sha256: s
 
 def _blind_test(best_model, data_yaml: Path, device: str, imgsz: int = 640) -> dict:
     import yaml
-    from platform_core.training_evaluation import evaluate_blind_detection
+    from platform_core.training_evaluation import (
+        FORMAL_BLIND_EVALUATION_MIN_IMGSZ, evaluate_blind_detection,
+    )
+    # The same formal floor as the training worker: a small probe/training size is
+    # raised for the blind inference rather than failing the whole validation.
+    blind_imgsz = max(int(imgsz), FORMAL_BLIND_EVALUATION_MIN_IMGSZ)
 
     runtime_spec = yaml.safe_load(data_yaml.read_text(encoding="utf-8")) or {}
     dataset_root = Path(str(runtime_spec.get("path") or "."))
@@ -111,7 +116,7 @@ def _blind_test(best_model, data_yaml: Path, device: str, imgsz: int = 640) -> d
     def blind_predict(image_path):
         results = best_model.predict(
             source=str(image_path),
-            imgsz=int(imgsz),
+            imgsz=blind_imgsz,
             conf=0.001,
             iou=0.7,
             device=device,
@@ -142,7 +147,7 @@ def _blind_test(best_model, data_yaml: Path, device: str, imgsz: int = 640) -> d
     )
     if blind_result.get("status") == "succeeded":
         blind_result["protocol"].update({
-            "predict_imgsz": int(imgsz),
+            "predict_imgsz": int(blind_imgsz),
             "predict_conf": 0.001,
             "predict_nms_iou": 0.7,
         })
