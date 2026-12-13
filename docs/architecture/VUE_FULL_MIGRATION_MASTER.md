@@ -1155,3 +1155,40 @@ RC 状态为 IN_PROGRESS。精确交付 SHA 的 Push、PR 与 P1Z 真执行均�
 - 本轮**不新增**分母，**不降低**原关闭标准；G04.1/G18.1 的关闭判定以「同一条浏览器链完整通过」为前提，待 `44037dae` 分片 2 实际结果确认后再写入。
 - G06.1/G07.1 的「大集合引用消费、正式 Linux 读回、训练消费」已取得本条 23D 实件与 Linux CI 通过证据，但原标准要求的跨页排除/冻结/成员读回实景证据仍按原口径判定，不提前关闭。
 - FP16 继续阻断、BM1688 保持 `HARDWARE_PENDING`、RC.2 保持独立授权阻断。
+
+### 23B 正式编排闭环通过（精确 SHA `44037dae`）
+
+Run 49125802458（Frontend Runtime Stabilization，push，SHA `44037daed4ae96d12fa0d1cf046eb19d81005a4a`）：
+
+| Job | 结果 |
+|---|---|
+| prepare-browser-environment | SUCCESS |
+| frontend（单元、双构建、Chrome 验收、隔离截图） | SUCCESS（15:19:16） |
+| browser-navigation (1) | SUCCESS |
+| **browser-navigation (2)**（152 项，含真实训练链） | **SUCCESS（15:23:31）** |
+| browser-navigation (3) | SUCCESS |
+| P1Z（`p1z-workbench-44037dae…` ≥12 MB） | 已产出 Artifact |
+
+同 SHA 另三个 Workflow 亦 SUCCESS：`Training Input Integrity`（49125807524）、`Remote Conversion Runtime`（49125807603）、`Task Runtime Truth`（49125807410）。
+
+Artifact（GPT 可直接取用目视/证据审查）：
+
+- `ai-annotation-ui-44037daed4ae96d12fa0d1cf046eb19d81005a4a-shard-2`，ID `16681875846`：`verified-training-input.json`、`verified-training-archive.json`、`mother-model-*.png`（四档视口/恢复草稿/已准备任务）；
+- `ai-annotation-ui-…-shard-1`，ID `16681063562`；
+- `p1z-workbench-44037daed4ae96d12fa0d1cf046eb19d81005a4a`，ID `16680988900`；
+- `vue-catalog-preview-44037daed4ae96d12fa0d1cf046eb19d81005a4a`，ID `16681561600`；
+- `vue-app-perf-…`，ID `16681302819`；`browser-fonts-…`，ID `16681126536`。
+
+### 本轮编号判定（按原关闭标准，不扩分母）
+
+**G04.1 关闭（满足原关闭条件）**
+
+- 原需求：公共合法 PT 扫描至真实 PREPARE；Owner：独立 Vue 母模型安全扫描 + TrainingPrepare。
+- 实际证据：同一次真实 Chrome 链路；Artifact `16681875846` 的 `verified-training-input.json`。
+- 实际业务结果：`POST /api/v63/base-models/discovered/scan` 返回 202 → 正式登记得到 2 个 `VERIFIED` 且 `trainable`、`public_mother_eligible` 的公共母模型资产 → 选择**非默认**母模型 → `POST /train/start` 202 → PREPARE 子任务 `SUCCEEDED`（attempt=1）→ 父任务 `QUEUED`/`stage=queued`/`capabilities=["training.ultralytics"]`/`resource_key="training:cpu"`、`training.ready` 回执激活一致、`training_input_state=READY`。
+- 未验证边界（不属 G04.1）：专属/同权重 PT、跨项目与跨算法拒绝（G04.2）、现场 Agent 安装。
+
+**G18.1 PARTIAL（真实曲线/产物已通过，样本诊断仍待显式证据）**
+
+- 已验证：真实 CPU 训练 `SUCCEEDED`；`training_lineage.task_id`、`snapshot_id`、`artifact_verified=True`、best/last 权重实际文件 SHA256 与 `verified_models` 逐条一致；正式报告 `GET /api/v44/.../report?reader_view=true` 返回 `job_id`/`version_id` 与 `history:[{epoch:1}]`，曲线来自任务遥测 Owner（`history_source=telemetry`，新增拍平与来源标注）；固定 Test 评测 `status=succeeded`、`image_count=1`、`benchmark_scope.test_image_count=1`、`binding_level=bundle_verified`、`protocol.predict_imgsz=128`（正式盲测下限）。
+- 未验证：`error_samples` 样本诊断在正式报告中的显式断言、best epoch 与 final epoch 的分离断言。按原标准保持 PARTIAL，不提前关闭。
