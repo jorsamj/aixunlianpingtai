@@ -138,8 +138,12 @@ evaluated = result['evaluation']
 assert evaluated['status'] == 'succeeded' and evaluated['image_count'] == 1
 assert evaluated['benchmark_scope']['test_image_count'] == 1
 assert evaluated['benchmark_scope']['binding_level'] == 'bundle_verified'
+# The formal blind benchmark keeps its documented minimum inference size: a small
+# training size is raised for the Test inference instead of failing the training.
+assert int(evaluated['protocol'].get('predict_imgsz') or 0) >= 128, evaluated.get('protocol')
 print(json.dumps({'task':task_id,'attempt':after.attempt,'version':version['id'],
-                  'snapshot':result['snapshot_id'],'models':models,'test':evaluated['benchmark_scope']}))
+                  'snapshot':result['snapshot_id'],'models':models,'test':evaluated['benchmark_scope'],
+                  'protocol':evaluated['protocol']}))
 `;
 
 test('a real registered and verified non-default mother model reaches the isolated PREPARE in one browser',async({page,request},info)=>{
