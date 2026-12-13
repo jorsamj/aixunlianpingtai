@@ -341,6 +341,14 @@ def report_display(job_id,task,artifacts,legacy_path,algorithm_id='',version_id=
         return None
 
     result['final_epoch'] = result.get('completed_epochs') if type(result.get('completed_epochs')) is int else None
+    if result['final_epoch'] is None and str(result.get('status') or '').upper() in {
+        'SUCCEEDED', 'PARTIAL_SUCCESS', 'FAILED', 'CANCELLED',
+        'BLOCKED_BY_ENVIRONMENT', 'BLOCKED_BY_HARDWARE',
+    }:
+        # Same fallback the legacy version report already uses: a terminal task's
+        # last recorded epoch is its final epoch. A running task stays None.
+        if type(result.get('current_epoch')) is int:
+            result['final_epoch'] = result['current_epoch']
     best = report.get('best_metrics')
     if isinstance(best, dict) and best:
         metric_source = 'report'

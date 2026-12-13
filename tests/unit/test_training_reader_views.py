@@ -311,3 +311,27 @@ def test_report_keeps_an_honest_missing_state_when_telemetry_is_unreadable(tmp_p
     assert report['history_source']=='missing' and report['metric_source']=='missing'
     assert report['val_metrics']['map50']==0.4
     assert report['result']['completed_epochs']==3
+
+
+def test_terminal_task_uses_its_last_recorded_epoch_as_the_final_epoch(tmp_path):
+    """A durable worker records current_epoch; the report names it the final epoch."""
+    from dataclasses import replace
+    from platform_core.task_runtime import TaskRecord,TaskKind,TaskStatus
+    from platform_core.training_reader_views import report_display
+
+    store,_=_metrics_store(tmp_path,[
+        {'epoch':1,'attempt':1,'metrics':{'metrics/mAP50(B)':0.2}},
+        {'epoch':2,'attempt':1,'metrics':{'metrics/mAP50(B)':0.3}},
+    ],{'attempt':1})
+    queued=TaskRecord.new('t','p',TaskKind.TRAINING,'payload.json','training:auto')
+    store.atomic_write_json('t','result.json',{'current_epoch':2,'best_epoch':2,
+        'training_report':{'metrics':{'metrics/mAP50(B)':0.3}}})
+    pending=report_display('t',queued,store,tmp_path/'missing.json')
+    # A queued task must not claim a final epoch from a partial counter.
+    assert pending['result']['final_epoch'] is None
+    assert pending['final_metrics']=={}
+    finished=replace(queued,status=TaskStatus.SUCCEEDED)
+    done=report_display('t',finished,store,tmp_path/'missing.json')
+    assert done['result']['final_epoch']==2
+    assert done['final_metrics']['map50']==0.3
+    assert done['best_metrics']['map50']==0.3 and done['metric_source']=='history'
