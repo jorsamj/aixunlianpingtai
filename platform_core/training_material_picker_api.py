@@ -2132,6 +2132,10 @@ def training_material_picker_router(
         digest = hashlib.sha256(json.dumps({"context":task_negative_context(contract),
             "base_version_id":str(payload.get("base_version_id") or ""),
             "test_image_ids":sorted(_normalize_selection_ids(payload.get("test_image_ids") or [])),
+            # An independent-Test frozen reference is part of the previewed scope:
+            # switching it must invalidate an already issued proof digest instead of
+            # letting a receipt confirm against a different Test cohort.
+            **({"test_selection_ref":str(payload.get("test_selection_ref"))} if payload.get("test_selection_ref") else {}),
             "revisions": revisions, "selected":sorted(ids),
             **({"rebind_train_reference":payload["rebind_train_reference"]} if payload.get("rebind_train_reference") else {}),
             **({"train_selection_ref":train_reference} if train_reference else {}),

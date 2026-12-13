@@ -418,6 +418,7 @@ jobs:
           tests/api/test_training_ground_truth_gate.py::test_remaining_model_inference_effective_http_contract
           tests/api/test_w10_negative_closed_loop.py::test_negative_evidence_consumes_a_frozen_train_selection_without_member_ids
           tests/api/test_w10_negative_closed_loop.py::test_negative_evidence_refuses_an_unknown_stale_or_wrong_role_reference
+          tests/api/test_w10_negative_closed_loop.py::test_negative_proof_binds_the_independent_test_reference
       - name: Permanent remote training preparation guards
         shell: bash
         run: |

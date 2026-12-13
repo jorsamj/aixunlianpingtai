@@ -1454,6 +1454,43 @@ def test_negative_evidence_consumes_a_frozen_train_selection_without_member_ids(
     assert replay.json()["confirmed_count"] == 0
 
 
+def test_negative_proof_binds_the_independent_test_reference(tmp_path):
+    """Switching the frozen Test cohort invalidates an already issued negative proof."""
+    from platform_core.training_selection_reference import freeze_selection, selection_context
+
+    data_dir = tmp_path / "data"
+    project_id = _build_project(data_dir, count=3)
+    project = _project_path(data_dir, project_id)
+    _paint_fire_gt(project, ["image-0", "image-1"])
+    base = {"algorithm_asset_id": ALGORITHM_ID, "train_labels": ["fire"],
+            "model": "yolo11n.pt", "framework": "ultralytics", "base_version_id": ""}
+    train_reference = freeze_selection(
+        data_dir, selection_context(data_dir, project_id, base, "train"), ["image-0", "image-1"],
+    )
+    first_test = freeze_selection(
+        data_dir, selection_context(data_dir, project_id, base, "test"), ["image-2"],
+    )
+    second_test = freeze_selection(
+        data_dir, selection_context(data_dir, project_id, base, "test"), ["image-1"],
+    )
+    client = _picker_client(data_dir, project_id)
+    url = f"/api/v62/projects/{project_id}/training-materials/negative-preview"
+    scope = {**base, "train_selection_ref": train_reference["selection_ref"],
+             "test_selection_ref": first_test["selection_ref"]}
+    preview = client.post(url, json=scope)
+    assert preview.status_code == 200, preview.text
+    switched = client.post(url, json={**scope, "test_selection_ref": second_test["selection_ref"]})
+    assert switched.status_code == 200, switched.text
+    assert switched.json()["proof_digest"] != preview.json()["proof_digest"]
+    confirm_url = f"/api/v62/projects/{project_id}/training-materials/confirm-negatives"
+    stale = client.post(confirm_url, json={
+        **scope, "test_selection_ref": second_test["selection_ref"], "confirmed": True,
+        "proof_digest": preview.json()["proof_digest"],
+    })
+    assert stale.status_code == 409, stale.text
+    assert "重新检查" in stale.json()["detail"]
+
+
 def test_negative_evidence_refuses_an_unknown_stale_or_wrong_role_reference(tmp_path):
     from platform_core.training_selection_reference import freeze_selection, selection_context
 

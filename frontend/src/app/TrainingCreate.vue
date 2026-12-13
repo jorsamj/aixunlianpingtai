@@ -437,6 +437,9 @@ async function negativeEvidenceScope(){
   scope.train_image_ids=[...new Set([...((draft.materialIds||[]) as string[]),...negative.value.ids])];
  }
  scope.test_image_ids=[...((draft.testMaterialIds||[]) as string[])];
+ // The independent Test reference belongs to the previewed scope too, so a Test
+ // change between preview and confirmation must invalidate the old receipt.
+ if(draft.testSelectionRef)scope.test_selection_ref=draft.testSelectionRef;
  scope.image_ids=base.image_ids;
  scope.rebind_train_reference=base.rebind_train_reference;
  return scope;
