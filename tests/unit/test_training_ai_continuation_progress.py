@@ -263,9 +263,13 @@ def test_the_continuation_callback_keeps_final_eval_out_of_the_epoch_curve(tmp_p
     job_file.write_text('{"id":"ai-cont","progress_percent":90}', encoding="utf-8")
     recorder = _recorder(tmp_path)
     trainer = _RealTrainer(epoch=0, total=2)
+    best = tmp_path / "cont-best.pt"
+    best.write_bytes(b"real-continuation-best")
+    trainer.best = best
 
     def fake_final_eval():
         trainer.epoch += 1
+        trainer.metrics = {"metrics/mAP50(B)": 0.61}
         model.callbacks["on_fit_epoch_end"](trainer)
 
     trainer.final_eval = fake_final_eval

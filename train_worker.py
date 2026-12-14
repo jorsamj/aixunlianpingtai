@@ -899,8 +899,8 @@ def attach_ai_continuation_callbacks(
         if telemetry.final_eval_active:
             # Ultralytics final_eval re-enters this callback with a temporarily
             # incremented epoch; it is validation of the saved best model, not a
-            # new training epoch, so it must not publish progress or gate.
-            telemetry.record_final_validation(trainer)
+            # new training epoch. The recorder captures that validation from the
+            # completed final_eval itself, so nothing is recorded or published here.
             return None
         return publish_ai_continuation_epoch_progress(
             job_file, telemetry, trainer,
@@ -1436,9 +1436,9 @@ def main():
         def on_fit_epoch_end(trainer):
             nonlocal gate_reason, ai_plan, ai_rounds
             if telemetry.final_eval_active:
-                # Final validation of the saved best model: keep it as separate
-                # evidence instead of an extra training epoch.
-                telemetry.record_final_validation(trainer)
+                # Final validation of the saved best model: the recorder records
+                # it from the completed final_eval itself, so this callback must
+                # not publish an epoch or gate on it.
                 return
             progress = publish_epoch_progress(job_file, telemetry, trainer, int(args.epochs))
             update_job(job_file, usage_completed_epoch=True)

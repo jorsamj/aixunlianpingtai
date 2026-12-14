@@ -423,6 +423,32 @@ def test_evidence_survives_the_recorder_thread_and_close(tmp_path):
     assert summary.get("best_checkpoint_epoch") == 1
 
 
+def test_final_validation_is_recorded_without_any_project_callback(tmp_path):
+    """The recorder owns this evidence; callback dispatch is not the source of truth."""
+    best = _weights(tmp_path)
+    trainer = _Trainer(epoch=0, total=1, best_path=best, fitness=0.7,
+                       stopper=_stopper(1, 0.7))
+    recorder = _recorder(tmp_path)
+
+    def final_eval():
+        trainer.epoch += 1  # what BaseTrainer.final_eval does
+        trainer.metrics = {"metrics/mAP50(B)": 0.42}
+
+    trainer.final_eval = final_eval
+    recorder.bind_trainer(trainer)
+    trainer.save_model()
+    recorder.on_epoch_end(trainer)
+    trainer.final_eval()  # no on_fit_epoch_end callback is registered at all
+
+    summary = _summary(recorder)
+    assert summary["final_validation"]["phase"] == "training"
+    assert summary["final_validation"]["metrics"] == {"metrics/mAP50(B)": 0.42}
+    assert summary["final_validations"][-1]["checkpoint"]["checkpoint_epoch"] == 1
+    # The guarded re-entry never becomes a training epoch row.
+    history = read_metrics(recorder.path, include_history=True)
+    assert [row["epoch"] for row in history["epochs"]] == [1]
+
+
 # --- Attempt isolation ------------------------------------------------------
 
 

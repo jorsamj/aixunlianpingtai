@@ -1232,11 +1232,25 @@ class TrainingMetrics:
         recorder = self
 
         def guarded_final_eval(*args, **kwargs):
+            # Mirror Ultralytics: final_eval validates only when best.pt exists.
+            best = getattr(trainer, "best", None)
+            try:
+                will_validate = bool(best) and Path(best).exists()
+            except (OSError, TypeError):
+                will_validate = False
             recorder.final_eval_active = True
             try:
-                return original(*args, **kwargs)
+                result = original(*args, **kwargs)
             finally:
                 recorder.final_eval_active = False
+            # The post-training validation of best.pt is recorded from the
+            # completed call itself, not from whichever project callback happens
+            # to be registered on this trainer. ``trainer.metrics`` now holds
+            # the real validation result and the guarded epoch never became a
+            # training epoch.
+            if will_validate:
+                recorder.record_final_validation(trainer)
+            return result
 
         guarded_final_eval._platform_metrics_guarded = True
         try:

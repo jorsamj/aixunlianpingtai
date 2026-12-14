@@ -240,9 +240,9 @@ def test_a_real_cpu_training_binds_the_archived_best_to_its_recorded_save(tmp_pa
         recorder.bind_trainer(trainer, epoch_offset=0, phase="training")
 
     def on_fit_epoch_end(trainer):
-        # Production callback shape: final_eval is validation evidence, not an epoch.
+        # Production callback shape: final_eval is validation evidence recorded by
+        # the recorder from the completed call, not an epoch.
         if recorder.final_eval_active:
-            recorder.record_final_validation(trainer)
             return
         recorder.on_epoch_end(trainer, epoch_offset=0, phase="training")
 
