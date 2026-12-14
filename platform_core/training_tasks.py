@@ -3399,7 +3399,14 @@ class TrainingHandler:
             snapshot_id=snapshot_id,
             dataset_revision_id=dataset_revision_id,
             framework=str(payload.get("framework") or "ultralytics"),
-            base_version_id=job.get("base_version_id"),
+            base_version_id=(
+                job.get("base_version_id")
+                or job.get("reference_version_id")
+                or job.get("effective_base_version_id")
+                or payload.get("base_version_id")
+                or payload.get("reference_version_id")
+                or ""
+            ),
             base_version_name=job.get("base_version_name"),
             base_model=job.get("model") or payload.get("model"),
             base_selection_reason=job.get("base_selection_reason"),
