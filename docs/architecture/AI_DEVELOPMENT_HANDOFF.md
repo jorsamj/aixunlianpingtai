@@ -10,8 +10,9 @@
 
 - 开工：远端 `df147845`，本地 `e84b7861` 未推送提交已保留；四份受保护未跟踪文档 SHA 未变；VERSION 仍 `42.24.592`。
 - 本轮提交顺序：`5569baf0`（P0-A 轮次真值 + P0-B checkpoint 绑定 + P0-C attempt 隔离）、`bfa4f735`（G13.1 fail-closed/坐标）、`13baff68`（G18.1 报告绑定 UI）、`9d216149`（Recorder 包装能力证据）、`64f488f6`（G18.1 真实浏览器报告流程）、`dd7250d5`（新测试纳入既有 Workflow）、`b870d16f`（报告截图纳入 Artifact）、`0edf7b9b`（模板版本读回 UI）、`2aca79e8`（归档读取重试）、`3f24fea4`（当前/历史 attempt 区分）、`73ba09e1`（final_eval 重写绑定 + 真实 CPU 合同）、`377bea0e8`（逐阶段重写绑定用例）、`64de065a2`（提示词库版本读回与拒绝删除 UI 用例）。
-- 精确 SHA CI（最终）：最新 Head `e113c0112` 的 **23 个 Workflow 全部 SUCCESS（0 失败）**，含 FRS `49242570083` 六个 Job；`756a0ccdd` Release Regression `49218518072`、Remote Training Runtime `49218517867`/`49218528492`、SQL Store、Final Validation Hardening 全 SUCCESS；`73ba09e1` AI Annotation Recovery/Auth 全 SUCCESS。
+- 精确 SHA CI（最终）：最新 Head `213a75b40` 的 **28 个 Workflow 全部 SUCCESS（0 失败）**，含 Release Regression、Remote Training Runtime `49248601711`（真实 CPU）、Training Final Validation Hardening、FRS `49248591492` 六个 Job（真实训练链 + G18.1 报告 UI + G17.2 日志/attempt + G02.1 质量中心）、AI Annotation Recovery、Changlian Auth、Training Input Integrity。此前 `e113c0112` 亦 23/23 全绿。
 - G02.1 **关闭（14/42）**：`overview-tabs.spec.mjs` 真实隔离后端 Chrome 验证总览与质量中心同一分母（3 素材/1 已标注 → 33.3%）、质量中心 `aria-valuenow=33`、素材下钻只含本项目真实文件并保留 material identity、跨项目不计入。G17.2 新增真实日志/attempt 证据（`执行尝试=1`、`重试自=未提供`、真实 Ultralytics 日志），三宿主实景仍缺，保持 PARTIAL。
+- 中央归档绑定增加远端保护：远端 run dir 不在控制端本地时保留 worker 已记录的 `model_archive`/`best_metrics`，不用未绑定结果覆盖；本地普通/硬化路径仍由 finalization 计算校验。
 - G18.1 Artifact `16722064564` / `16729989532` 已下载核验：报告/恢复详情截图与五份 verified JSON 均在；`model_archive.best.identity=post_save_rewrite`、epoch=1、SHA/size 一致、`metrics_basis=archived_best_checkpoint_validation`、`metric_source=report`。当前会话模型无图像输入，截图未人工目视，视觉仍 `VISUAL_NOT_VERIFIED`，G18.1 待 GPT/人工看图后关闭。
 - 本轮浏览器链捕获并修复三个真实缺陷：采样线程整体覆盖 summary；final_eval 回调未派发；硬化运行在 strip 后终止 worker 导致 worker 归档代码不执行。归档绑定集中于任务 finalization，覆盖普通与硬化两条路径。
 - 视觉仍 `VISUAL_NOT_VERIFIED`：本轮未查看新截图，`training-report-nonempty-1280x720.png` 生成后需人工审计。
