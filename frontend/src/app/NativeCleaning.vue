@@ -374,17 +374,15 @@ async function submitDeletion(){
   finally{busy.value=false}
 }
 async function refreshAfterUnknown(){
+  await refresh();
   const link=linkedDelete.value, current=task.value;
   // An explicit refresh is the user's verification step: only then may a lost-ACK
   // marker be cleared, and only when the authoritative task is terminal.
-  if(link?.confirmationPending&&current){
-    if(current.status==='done'){
-      const cleared={...link};delete cleared.confirmationPending;
-      localStorage.setItem(linkKey(current.id),JSON.stringify(cleared));linkedDelete.value=cleared;
-      notice.value='确认已由服务端完成，已按任务终态核验。';
-    }
+  if(link?.confirmationPending&&current?.status==='done'){
+    const cleared={...link};delete cleared.confirmationPending;
+    localStorage.setItem(linkKey(current.id),JSON.stringify(cleared));linkedDelete.value=cleared;
+    notice.value='确认已由服务端完成，已按任务终态核验。';
   }
-  await refresh();
 }
 async function acknowledgeRemaining(){
   const row=task.value,link=linkedDelete.value;

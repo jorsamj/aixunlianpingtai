@@ -11,7 +11,20 @@ const props=defineProps<{detail:VersionDetail;versionNames?:Record<string,string
 // resolved only when the server returned its id and the caller already loaded that
 // page; otherwise the raw id is shown as unresolved.
 const resolve=(id?:string)=>id?(props.versionNames?.[id]||''):'';
-const lineageFacts=computed(()=>Object.entries(props.detail.version.training_lineage||{}));
+// Schema v1 lineage is nested; a generic Object.entries would render objects as
+// [object Object]. Surface the real owner fields and keep unknown values absent.
+const lineageFacts=computed<[string,unknown][]>(()=>{
+ const lineage=(props.detail.version.training_lineage||{}) as Record<string,unknown>;
+ const base=(lineage.base||{}) as Record<string,unknown>;
+ const execution=(lineage.execution||{}) as Record<string,unknown>;
+ const artifacts=Array.isArray(lineage.artifacts)?lineage.artifacts as Record<string,unknown>[]:[];
+ return ([
+  ['任务 ID',lineage.task_id],['快照 ID',lineage.snapshot_id],['数据集修订',lineage.dataset_revision_id],
+  ['基础版本 ID',base.version_id],['基础版本名称',base.version_name],['基础模型',base.model],
+  ['执行模式',execution.mode],['执行设备',execution.requested_device||execution.actual_device],
+  ['主产物 SHA256',artifacts[0]?.sha256],
+ ] as [string,unknown][]).filter(([,value])=>value!==undefined&&value!==null&&value!=='');
+});
 const trainingStatus=computed(()=>{
  const reported=props.detail.version.training_status?.toUpperCase();
  if(reported&&['SUCCESS','COMPLETED','TRAINED','FINISHED'].includes(reported))return 'SUCCEEDED';
@@ -123,7 +136,7 @@ watch(()=>[props.projectId,props.detail.algorithm_id,props.detail.version.id],()
  </section>
  <details class="version-section version-technical"><summary>技术详情与诊断</summary>
   <ReadOnlyFacts :fields="[['稳定版本 ID',detail.version.id],['归属算法 ID',detail.algorithm_id],['原来源字段',detail.version.source_type],['原训练状态',detail.version.training_status],['原版本状态',detail.version.status],['记录格式',detail.version.model_file?.format],['文件后缀（不代表兼容）',detail.version.model_file?.extension],['大小（字节）',detail.version.model_file?.size_bytes],['SHA256',detail.version.model_file?.sha256||detail.version.model_file?.model_sha256],['文件可下载性','未核验，请使用原授权入口'],['原版本产物校验字段',detail.version.artifact_verified===true?'已记录校验':detail.version.artifact_verified===false?'未记录通过':'未提供'],['训练任务 ID',detail.version.training_job_id],['父版本 ID',detail.version.parent_version_id],['基础版本 ID',detail.version.base_version_id],['ModelArtifact ID',detail.version.artifact_id]]"/>
-  <ReadOnlyFacts v-if="lineageFacts.length" :fields="lineageFacts"/>
+  <ReadOnlyFacts v-if="lineageFacts.length" :truncate="['任务 ID','快照 ID','数据集修订','基础版本 ID','主产物 SHA256']" :fields="lineageFacts"/>
   <p v-else class="evidence-note">服务端未记录该版本的血缘字段。</p>
  <p class="evidence-note">登记记录、文件校验、OSS 上传和发布是独立证据。版本发布字段：{{ shownValue(detail.version.external_publish_status) }}。</p>
  </details>
