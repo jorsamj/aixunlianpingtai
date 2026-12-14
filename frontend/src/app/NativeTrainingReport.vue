@@ -302,6 +302,7 @@ watch(routeKey,()=>{void nextTick(()=>root.value?.scrollIntoView({block:'start'}
           <p v-else>已绑定版本未提供保存指标。</p>
         </section>
       </div>
+      <p v-if="pane==='overview'&&!Object.keys(report.val_metrics||{}).length&&!Object.keys(report.test_metrics||{}).length&&!Object.keys(trace?.version.metrics||{}).length" class="report-note">本次记录未提供 Val、独立 Test 或版本保存指标；不会以 0 或推算值填充。</p>
       <p v-if="pane==='overview'" class="report-note">Val、独立 Test 与版本保存指标来自不同记录基准，不能横向替代或直接比较；缺失保持“未提供”。</p>
       <section v-if="pane==='overview'" class="report-panel report-record">
         <h3>{{states[report.state]||report.state}}</h3>
