@@ -472,6 +472,17 @@ def report_display(job_id,task,artifacts,legacy_path,algorithm_id='',version_id=
         'history_best': fields(model_archive.get('history_best'), ('epoch', 'phase', 'fitness', 'basis')),
         'phase_checkpoints': _checkpoint_rows_view(phase_checkpoints)[-20:],
         'final_validations': _final_validation_rows_view(final_validations)[-10:],
+        # The current attempt is the report's own identity; earlier attempts are
+        # readable history and were already removed from the current attempt's
+        # best/checkpoint facts by the recorder.
+        'current_attempt': result.get('attempt'),
+        'attempt_history': [
+            fields(row, ('attempt', 'best_epoch', 'best_epoch_phase', 'best_epoch_fitness',
+                         'best_checkpoint_epoch', 'best_checkpoint_phase',
+                         'best_checkpoint_fitness'))
+            for row in (telemetry_evidence.get('previous_attempts') or [])
+            if isinstance(row, dict)
+        ][-5:],
     }
     return {'state':state,'source':'DURABLE_FINALIZED' if committed else 'LEGACY_RECORDED',
         'message':'仅展示已记录结果，未生成完整报告' if state in ('PARTIAL','NOT_GENERATED') else '',

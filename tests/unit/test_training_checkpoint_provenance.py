@@ -458,3 +458,52 @@ def test_an_unbound_archive_never_borrows_the_stopping_epoch(tmp_path):
     assert report["best_checkpoint_epoch"] is None
     assert report["model_binding"]["identity"] == "unrecorded"
     assert any("checkpoint" in value or "归档" in value for value in report["warnings"])
+
+
+def test_the_reader_keeps_previous_attempts_as_history(tmp_path):
+    import sqlite3
+
+    store = ArtifactStore(tmp_path / "artifacts")
+    store.atomic_write_json("t", "result.json", {
+        "training_report": {
+            "best_metrics": {"metrics/mAP50(B)": 0.72},
+            "model_archive": {
+                "selection_rule": "final_segment_best_else_last",
+                "archived_phase": "training",
+                "best": {"identity": "recorded_save", "role": "best",
+                         "file_name": "run_best.pt", "size_bytes": 10,
+                         "phase": "training", "checkpoint_epoch": 1},
+            },
+        },
+        "completed_epochs": 1,
+        "current_epoch": 1,
+    })
+    metrics = store.artifact_path("t", "training-metrics.sqlite3")
+    db = sqlite3.connect(metrics)
+    try:
+        db.execute("CREATE TABLE summary(id INTEGER PRIMARY KEY, value TEXT)")
+        db.execute("INSERT INTO summary VALUES(1,?)", (json.dumps({
+            "attempt": 2, "attempt_isolated_from": 1,
+            "previous_attempts": [{
+                "attempt": 1, "best_epoch": 5, "best_epoch_fitness": 0.9,
+                "best_checkpoint_epoch": 5, "best_checkpoint_fitness": 0.9,
+            }],
+        }),))
+        db.execute("CREATE TABLE epochs(id INTEGER PRIMARY KEY, value TEXT)")
+        db.commit()
+    finally:
+        db.close()
+    task = replace(
+        TaskRecord.new("t", "p", TaskKind.TRAINING, "payload.json", "training:auto"),
+        status=TaskStatus.SUCCEEDED, attempt=2,
+    )
+    report = report_display("t", task, store, store.root.parent / "missing.json")
+    assert report["result"]["attempt"] == 2
+    assert report["model_binding"]["current_attempt"] == 2
+    previous = report["model_binding"]["attempt_history"]
+    assert [row["attempt"] for row in previous] == [1]
+    assert previous[0]["best_epoch"] == 5
+    assert previous[0]["best_epoch_fitness"] == 0.9
+    # The current best is the current attempt's own archived checkpoint.
+    assert report["best_checkpoint_epoch"] == 1
+
