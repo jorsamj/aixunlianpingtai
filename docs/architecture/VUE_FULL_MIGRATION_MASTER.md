@@ -2,15 +2,15 @@
 
 ## 当前状态
 
-> 2026-12-15 01:10 有效状态（本块优先；下方 12-14 块保留为历史）。
+> 2026-12-15 01:30 有效状态（本块优先；下方 12-14 块保留为历史）。
 >
-> - 远端 `9c331fa12`（PR #18 head），本地另有 `b953e96a2`（PC 矩阵加强）未推送；VERSION `42.24.592`，唯一开发分支不变。
-> - **P0-A 血缘根因已核实并修正**：FRS 失败断言读取了 Schema v1 不存在的扁平 `lineage.base_version_id`；真实字段是 `training_lineage.base.version_id`。本轮不改后端，只把浏览器链改为先输出第二版本诊断、精确断言嵌套基座、版本行顶层投影、冻结计划来源与归档权重 SHA、初始化回执任务/计划摘要，并把当前版本 DELETE 收紧为正式 409 `ALGORITHM_CURRENT_VERSION_DELETE_FORBIDDEN`。单测 `test_training_lineage`/`test_training_lineage_identity` 13 passed；托管真实训练链 `CI_PENDING`。
-> - **G12.2 独立 Vue“结束整批”已补齐**：复用既有 `/annotation-tasks/{task}/decisions`（保留已采用、按服务端规则拒绝未决、恢复正式提交），确认弹窗显示已入库/已采用待提交/未决/已拒绝/失败数量；本地请求身份先持久化，丢 ACK 只查原回执不重复 POST。真实隔离 FastAPI + 真实 annotation worker 的 `native-ai-review-finish` 1 passed（取消不产生 POST、丢 ACK 按原回执恢复、终态 `PARTIAL_SUCCESS`、`gt_committed=1`、`failed=1`）。G12.2 三宿主/Embedded 其余范围仍未关闭。
+> - 远端 `13e1eef60`（PR #18 head，FRS `49347732076` 进行中）；`9c331fa12` 的 FRS shard 2 真实训练链 Job `151831648753` SUCCESS，Remote Training Runtime `49339730268` SUCCESS；`3d3951a91` 的前端修复已被 `13e1eef60` 取代。VERSION `42.24.592`，唯一开发分支不变。
+> - **P0-A 血缘根因已核实并修正**：FRS 失败断言读取了 Schema v1 不存在的扁平 `lineage.base_version_id`；真实字段是 `training_lineage.base.version_id`。本轮不改后端，只把浏览器链改为先输出第二版本诊断、精确断言嵌套基座、版本行顶层投影、冻结计划来源与归档权重 SHA、初始化回执任务/计划摘要，并把当前版本 DELETE 收紧为正式 409 `ALGORITHM_CURRENT_VERSION_DELETE_FORBIDDEN`。单测 `test_training_lineage`/`test_training_lineage_identity` 13 passed；`9c331fa12` 的 FRS shard 2 真实训练链 Job `151831648753` SUCCESS，证明嵌套基座、第二版本、当前版本拒绝与回退回执在 hosted 真实 CPU 链通过。
+> - **G12.2 独立 Vue“结束整批”已补齐**：复用既有 `/annotation-tasks/{task}/decisions`（保留已采用、按服务端规则拒绝未决、恢复正式提交），确认弹窗显示已入库/已采用待提交/未决/已拒绝/失败数量；本地请求身份先持久化，丢 ACK 只查原回执不重复 POST；逐图补审策略下不提供该操作（服务端本来禁止整批拒绝未查看分页）。真实隔离 FastAPI + 真实 annotation worker 的 `native-ai-review-finish` 1 passed（取消不产生 POST、丢 ACK 按原回执恢复、终态 `PARTIAL_SUCCESS`、`gt_committed=1`、`failed=1`）。G12.2 三宿主/Embedded 其余范围仍未关闭。
 > - **G18.1 报告 UI 精修**：Embedded 不再重复父层标题；记录与计时合并为紧凑双列事实；状态/ISO 时间转中文业务语义；`ReadOnlyFacts` 新增 compact/twoColumn/truncate 变体，只有 SHA/ID 省略且完整文本仍可选择复制；训练溯源按 Schema v1 读取 `base.version_id`、归档权重 SHA 与真实参数，不再渲染 `[object Object]`。`native-training-report` 带真实嵌套血缘夹具 1280×720 通过且无页面横向溢出。视觉仍 `VISUAL_NOT_VERIFIED`。
 > - **训练任务与创建精修**：详情把报告/刷新/更多与暂停/继续/插队/停止合并为单一工具栏，删除记录收入菜单并保留确认；结果态改用紧凑事实网格。创建第三步改为展示真实算法/基座/资源/模式/设备/Train-Val-Test/标签/常用参数/素材冻结引用。`training-tasks-native` 15 passed、`native-training` 18 passed。
 > - **PC 几何矩阵加强**：每条路由等待自身 ready 标记而非固定 sleep；创建弹窗增加纵向边界与固定底栏可达断言；桌面侧栏收起控件缺失即失败。本地 `pc-layout-matrix` 1 passed（8 路由 × 4 视口，25s）。真实 Chrome 125/150% 缩放仍 `NOT_VERIFIED`。
-> - **CI 观察**：`9c331fa12` 的 Remote Training Runtime `49339730268` SUCCESS；FRS `49339730267` 仍 `in_progress`；其他 Workflow 在队列中。未把旧 SHA 绿灯外推到本轮。
+> - **CI 观察**：`9c331fa12` 的 Remote Training Runtime `49339730268` SUCCESS、FRS shard 2 真实训练链 `151831648753` SUCCESS；该 SHA 的 FRS 整体 FAILURE 仅因 `frontend` Job 的三项既有断言受“结束整批”入口与删除按钮层级变化影响（已确认非业务回归），`3d3951a91` 与 `13e1eef60` 已修正选择条、逐图补审禁用和删除菜单断言。`13e1eef60` 的 FRS `49347732076` 进行中；未把任何旧 SHA 绿灯外推到它。
 > - **关闭口径不变**：开发者台账仍 14/42；G15.1/G03.1/G18.1/G12.2/R21 的关闭等待本轮精确 SHA 的 FRS、Artifact 与人工目视，不以本地通过替代。
 >
 > 2026-12-14 17:xx 历史状态（已被上方 12-15 块取代）。

@@ -285,7 +285,7 @@ const diagnosticFacts=computed(()=>{
      <section v-if="review.task.status.toUpperCase()==='AWAITING_CONFIRMATION'" class="review-selection"
       aria-label="候选选择">
       <div class="review-finish-bar" role="group" aria-label="整批审核">
-       <p>整批审核 · 待处理 {{ review.page?.summary?.remaining_reviewable ?? '未提供' }} 张</p>
+       <p>整批审核 · 待落定 {{ review.page?.summary?.remaining_reviewable ?? '未提供' }} 张</p>
        <div class="review-selection-actions">
         <el-button v-if="!review.finishOperation" :disabled="!review.canFinishBatch" @click="review.openFinish()">结束整批</el-button>
        </div>
@@ -468,7 +468,7 @@ const diagnosticFacts=computed(()=>{
         <div><dt>生成失败</dt><dd>{{ review.finishPlan.counts.failed }}</dd></div>
        </dl>
        <p>确认后结束本任务整批审核：已采用候选提交正式 GT；未决候选按原规则标记为拒绝，不写入正式 GT；生成失败项保持失败，不会被伪造成成功。</p>
-       <p>范围按审核修订 {{ review.finishPlan.revision }}、待处理 {{ review.finishPlan.expectedRemaining }} 张核对；范围变化时服务端会拒绝，不会静默改变。</p>
+       <p>范围按审核修订 {{ review.finishPlan.revision }}、待落定 {{ review.finishPlan.expectedRemaining }} 张核对；范围变化时服务端会拒绝，不会静默改变。</p>
       </template>
       <template #footer>
        <el-button :disabled="review.finishBusy" @click="review.cancelFinish()">取消</el-button>
