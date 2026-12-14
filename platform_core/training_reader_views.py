@@ -324,6 +324,10 @@ def report_display(job_id,task,artifacts,legacy_path,algorithm_id='',version_id=
         current=task_to_public(task)
         result['status']=current['status']
         result.update(fields(current,('error',)))
+        # The attempt that produced this report stays explicit instead of being
+        # inferred from the newest row or from another attempt's record.
+        if type(getattr(task,'attempt',None)) is int:
+            result['attempt']=task.attempt
         if not result.get('finished_at'):
             result.update(fields(current,('finished_at',)))
     if result.get('elapsed_seconds') is None:
