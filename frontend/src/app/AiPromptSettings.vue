@@ -100,16 +100,26 @@ onBeforeUnmount(() => controller.abort());
     <p v-if="!open && error" role="alert">{{ error }}</p>
     <p v-if="status" role="status">{{ status }}</p>
     <el-table v-loading="loading" :data="prompts" empty-text="暂无提示词模板">
-      <el-table-column prop="name" label="名称" min-width="165" />
-      <el-table-column prop="framework" label="框架" min-width="110" />
-      <el-table-column label="标签" min-width="130">
+      <el-table-column prop="name" label="名称" min-width="150" show-overflow-tooltip />
+      <el-table-column label="版本" min-width="118">
+        <template #default="{ row }">
+          <span v-if="row.version">v{{ row.version }}</span>
+          <span v-else>未提供</span>
+          <small v-if="row.version_id" class="prompt-version-id" :title="row.version_id">{{ row.version_id.slice(0, 10) }}</small>
+        </template>
+      </el-table-column>
+      <el-table-column prop="framework" label="框架" min-width="100" />
+      <el-table-column label="标签" min-width="120" show-overflow-tooltip>
         <template #default="{ row }">{{ row.labels?.join('、') || '—' }}</template>
       </el-table-column>
-      <el-table-column prop="save_format" label="保存格式" min-width="105" />
-      <el-table-column label="关联模型" min-width="150">
+      <el-table-column prop="save_format" label="保存格式" min-width="98" />
+      <el-table-column label="关联模型" min-width="140" show-overflow-tooltip>
         <template #default="{ row }">{{ row.model_config_id ? models.find(model => model.id === row.model_config_id)?.name || row.model_config_id : '不指定' }}</template>
       </el-table-column>
-      <el-table-column label="操作" width="170">
+      <el-table-column label="最近更新" min-width="150" show-overflow-tooltip>
+        <template #default="{ row }">{{ row.updated_at || '未提供' }}</template>
+      </el-table-column>
+      <el-table-column label="操作" width="160" fixed="right">
         <template #default="{ row }">
           <el-button size="small" :disabled="busy" @click="edit(row)">编辑</el-button>
           <el-button size="small" :disabled="busy" @click="remove(row)">删除</el-button>
@@ -166,4 +176,5 @@ onBeforeUnmount(() => controller.abort());
 .prompt-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: 0 16px; }
 .full { grid-column: 1 / -1; }
 .ai-prompt pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 260px; overflow: auto; }
+.prompt-version-id { display: block; color: var(--workspace-muted, #71717a); font-size: 11px; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 </style>

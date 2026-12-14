@@ -64,7 +64,13 @@ export interface PromptSettings {
   output_schema: string;
   overwrite: boolean;
 }
-export interface PromptConfig extends AiCreatePrompt, Partial<Omit<PromptSettings, keyof AiCreatePrompt>> {}
+export interface PromptConfig extends AiCreatePrompt, Partial<Omit<PromptSettings, keyof AiCreatePrompt>> {
+  version?: number;
+  version_id?: string;
+  updated_at?: string;
+  created_at?: string;
+  history?: { version?: number; version_id?: string; prompt?: string; updated_at?: string }[];
+}
 
 export interface DiagnosticResult {
   model?: string;
