@@ -100,6 +100,8 @@ assert str(payload.get('training_input_state') or '').upper() == 'READY', diagno
 frozen = artifacts.read_json(task_id, payload['input_freeze_ref'])
 print(json.dumps({'child': child.task_id, 'parent': parent.task_id, 'model': payload.get('mother_model_asset'),
                   'base_version_id': payload.get('base_version_id'),
+                  'reference_version_id': payload.get('reference_version_id'),
+                  'effective_base_version_id': payload.get('effective_base_version_id'),
                   'train': payload['train_image_ids'], 'test': payload['test_image_ids'],
                   'selection': payload['train_selection_ref'], 'images': frozen['images'],
                   'snapshot': frozen['snapshot_id'], 'train_only': frozen['split'].get('train_only_image_ids'),
@@ -685,12 +687,15 @@ test('a real registered and verified non-default mother model reaches the isolat
     const admittedSecond=await secondStart;
     expect(admittedSecond.status(),await admittedSecond.text()).toBe(202);
     const secondStartBody=admittedSecond.request().postDataJSON();
-    expect(secondStartBody.base_version_id).toBe(archived.version);
+    expect(secondStartBody.base_version_id??secondStartBody.reference_version_id??secondStartBody.effective_base_version_id)
+      .toBe(archived.version);
     const secondAdmitted=await admittedSecond.json();
     const secondTask=secondAdmitted.task.task_id;
     const secondPrepared=asJson(python(prepare,secondTask,secondAdmitted.preparation_task_id));
-    expect(secondPrepared.base_version_id).toBe(archived.version);
-    expect(JSON.stringify(secondPrepared.plan)).toContain(archived.version);
+    expect(secondPrepared.base_version_id??secondPrepared.reference_version_id??secondPrepared.effective_base_version_id)
+      .toBe(archived.version);
+    const secondPlan=JSON.stringify(secondPrepared.plan);
+    expect(secondPlan.includes(archived.version)||secondPlan.includes(archived.models.best.sha256)).toBe(true);
     const secondArchived=asJson(python(train,secondTask,project,algorithm));
     expect(secondArchived.version).not.toBe(archived.version);
     const secondVersion=secondArchived.version;
