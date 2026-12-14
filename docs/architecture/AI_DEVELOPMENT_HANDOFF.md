@@ -17,8 +17,8 @@
 - **Embedded**：`AiReviewWorkbench` 增加结束整批（复用原 Legacy 审核 Owner 的 `/decisions` 与 TaskRepository 终态）与直接“撤销原转池”；逐图补审按 items 的 `review_scope_policy` 禁用整批。新增真实隔离测试证明实际落定 `PARTIAL_SUCCESS`、`gt_committed=1`、`failed=1`，并断言同一 Embedded 宿主在 per-image 任务上结束整批按钮 disabled。`cdff`/`53ca66eb8` 的最终 FRS 以精确 SHA 回执为准。
 - **cleaning ACK 定点**：bfc 失败 trace 证明 POST 实际到达服务端并返回 200，浏览器响应被丢弃；但 UI 因 `task.status==='done'` 隐藏待核对提示，只剩 `Failed to fetch`。修复为待核对标记始终可见，仅在用户显式刷新且权威任务 done 后清除。历史失败 SHA 仍 FAILURE，不改写。
 - **报告/PC**：报告指标改为紧凑三列矩阵并注明口径；最佳结果标注非最终/Test；截断 SHA 增加复制按钮。PC 矩阵在每条主路由验证侧栏收起/展开、溢出与主内容边界；创建弹窗增加标题关闭按钮验证。
-- **其他页面**：算法版本详情的嵌套 `training_lineage` 不再显示 `[object Object]`，改为真实 base/execution/artifact 字段并截断长身份。
-- 本地验证：build exit 0；`native-ai-review-finish`+decision 2 passed；`embedded-ai-review-finish` passed；`ai-review-api-roundtrip` 4 passed；cleaning lost-ACK passed；`native-ai-review` 5 passed（含跨任务迟到回执与同编号 404 重试）；`native-training-report` passed；`pc-layout-matrix` passed（39.9s）；`model-browse` 2 passed。
+- **其他页面**：算法版本详情的嵌套 `training_lineage` 不再显示 `[object Object]`，改为真实 base/execution/artifact 字段并截断长身份；训练任务资源与技术诊断中的任务/版本/Worker/资源长身份改用既有截断+复制合同（无 API 变更）。
+- 本地验证：build exit 0；`native-ai-review-finish`+decision 2 passed；`embedded-ai-review-finish` passed；`ai-review-api-roundtrip` 4 passed；cleaning lost-ACK passed；`native-ai-review` 6 passed（含跨任务迟到回执、同编号 404 重试、无跨标签锁提前禁用）；`native-training-report` passed；`pc-layout-matrix` passed（39.9s）；`model-browse` 2 passed；`training-tasks-native`+`native-training-actions` 20 passed；`model-evaluation-workspace` 4 passed。
 - 待办：精确 SHA FRS 必须证明两个新测试实际执行并收集截图 Artifact；G12.2 Embedded 三宿主/角色矩阵、G18.1 人工目视、R21 真实缩放仍未关闭；其余页面仅做了源码核对，未做无价值的批量 CSS 改动。
 
 ## 2026-12-15 · VUE-MIGRATION-27-R2 接续点（血缘根因、结束整批、训练 UI、PC 矩阵）
