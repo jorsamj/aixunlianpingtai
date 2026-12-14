@@ -48,6 +48,8 @@ test('summary, lazy versions and evidence details lead into paged version histor
  await expect(converted.getByText('converted-artifact',{exact:true})).toBeVisible();
  await expect(page.getByText('未核验，请使用原授权入口',{exact:true})).toBeHidden();
  await page.getByText('技术详情与诊断',{exact:true}).click();
+  // Flat legacy lineage remains readable beside schema-v1 nested fields.
+  await expect(page.getByText('base-stable',{exact:true})).toBeVisible();
  await expect(page.getByText('未核验，请使用原授权入口',{exact:true})).toBeVisible();
  await page.getByRole('button',{name:'查看转换历史',exact:true}).click();await expect(page.getByText('共 105 条 · 当前版本范围',{exact:true})).toBeVisible();expect(h.requests.filter(row=>row.path.endsWith('/deployments')).length).toBe(1);
  const list=page.getByRole('region',{name:'版本转换记录列表',exact:true});
