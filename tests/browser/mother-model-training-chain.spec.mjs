@@ -574,7 +574,7 @@ test('a real registered and verified non-default mother model reaches the isolat
     await expect(reportDialog.getByText(/已记录的真实保存|final_eval 验证模型|保存后最终校验副本/)).toBeVisible();
     await expect(reportDialog.getByRole('heading',{name:/归档 best\.pt 指标/})).toBeVisible();
     await page.screenshot({path:info.outputPath('training-report-nonempty-1280x720.png'),animations:'disabled'});
-    await reportDialog.getByRole('button',{name:'关闭',exact:true}).click();
+    await reportDialog.getByRole('button',{name:'关闭此对话框',exact:true}).click({timeout:15000});
     await expect(reportDialog).toBeHidden();
     await expect(detailDialog).toBeVisible();
     await expect(originalTab).toHaveAttribute('aria-selected','true');
