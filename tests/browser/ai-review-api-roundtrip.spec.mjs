@@ -256,4 +256,45 @@ repo.create(replace(record,status=TaskStatus.AWAITING_CONFIRMATION,stage='awaiti
   expect(gt.ok(),await gt.text()).toBe(true);
   expect(await gt.json()).toMatchObject({image:{content_sha256:uncommitted.content_sha256},boxes:[]});
  }
+ if(embedded){
+  // Embedded now exposes the same transfer-undo owner; prove the direct control
+  // against the real negative-pool membership, not only a rendered button.
+  const pool=`/api/v61/projects/${project}/negative-pool`;
+  const category=await request.post(pool+'/categories',{data:{name:'隔离Embedded转池'}});
+  expect(category.ok(),await category.text()).toBe(true);
+  const uncommitted=rows.find(row=>!selected.includes(row.id)&&row.filename!=='review-frame-24.png');
+  const candidate=cards.filter({hasText:uncommitted.filename});
+  await pagination.getByRole('button',{name:'上一页',exact:true}).click();
+  await expect(candidate).toHaveCount(1);
+  await candidate.getByRole('checkbox').check();
+  await workbench.getByRole('button',{name:'转入负样本池',exact:true}).click();
+  const panel=page.locator('#ai60TransferPanel');
+  await expect(panel.getByRole('heading',{name:'转入负样本池'})).toBeVisible();
+  await panel.locator('#ai60TransferCategory').selectOption({label:'隔离Embedded转池'});
+  await panel.getByRole('button',{name:'预检影响范围',exact:true}).click();
+  await expect(panel).toContainText('可转入 1 张');
+  const transferAck=page.waitForResponse(response=>response.request().method()==='POST'&&response.url().endsWith(base+'/negative-transfer'));
+  await panel.getByRole('button',{name:'确认转入可用 1 张',exact:true}).click();
+  const response=await transferAck;
+  expect(response.ok(),await response.text()).toBe(true);
+  const packet=response.request().postDataJSON();
+  expect(packet.image_ids).toEqual([uncommitted.id]);
+  const readMembership=async()=>{
+   const result=await request.get(pool+'/ids');
+   expect(result.ok(),await result.text()).toBe(true);
+   return (await result.json()).items;
+  };
+  expect(await readMembership()).toContain(uncommitted.id);
+  await workbench.getByRole('button',{name:/已转池/}).click();
+  const transferred=cards.filter({hasText:uncommitted.filename});
+  await expect(transferred).toHaveCount(1);
+  await transferred.getByRole('button',{name:'查看详情',exact:true}).click();
+  page.once('dialog',dialog=>void dialog.accept());
+  const undoAck=page.waitForResponse(response=>response.request().method()==='POST'&&
+   new URL(response.url()).pathname.endsWith(base+'/negative-transfer/'+packet.request_id+'/undo'));
+  await workbench.getByRole('button',{name:'撤销原转池',exact:true}).click();
+  const undo=await undoAck;
+  expect(undo.ok(),await undo.text()).toBe(true);
+  expect(await readMembership()).not.toContain(uncommitted.id);
+ }
 });
