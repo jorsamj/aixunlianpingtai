@@ -2,12 +2,13 @@
 
 ## 当前状态
 
-> 2026-12-14 09:xx 有效状态（顶部统一，历史行保留；上一次的 `CI_PENDING` 判断已按独立审计更正）。
+> 2026-12-14 11:xx 有效状态（顶部统一，历史行保留；上一次的 `CI_PENDING` 判断已按独立审计更正）。
 >
-> - 最新远端/PR Head：`0c549d96`（上一代码提交 `d93b2dbe`）。**最新交付 SHA 的 Push 前端 CI 为 FAILURE**：Run `49145788896`，`browser-navigation (2)` 在 `mother-model-training-chain.spec.mjs` 的 `metric_source` 断言失败（152 项 151 passed / 1 failed）；同 Run 的 `frontend`/nav1/nav3/P1Z 均 SUCCESS；PR 侧 22 个 Workflow 全 SUCCESS。不得用 PR 全绿或旧 SHA 全绿冒充该 SHA 通过。
-> - 最近一次全绿代码基线：`d3966e5a`（Run `49134782369` 六个 Job 全 SUCCESS）。`44037dae`（Run 49125802458）与仅文档的 `725e727c`（Run 49128209474）亦为历史全绿。
-> - **已关闭 12/42**：G04.2、G06.1、G07.1、G07.2、G10.1、G12.1、G12.3、G12.5、G16.1、G17.1、G19.1、G22.1。剩余 30 项（G05.2 DEFERRED、RC.2 独立授权阻断、G18.1 因报告链未通过保持 PARTIAL）。G04.1 由完整关闭降级为 **CONTRACT_PASS / REAL_PRETRAINED_FIXTURE_PENDING**（当前链使用 `YOLO('yolo11n.yaml')` 随机初始化 PT，只能证明结构/沙箱/登记/PREPARE，不能证明官方预训练母模型准入）。
-> - 真实视觉状态：`VISUAL_NOT_VERIFIED`。最新 Artifact `16692145685` 仅含母模型扫描 4 视口、草稿恢复、已准备任务各截图，缺 Chrome 125%/150%、真实非空训练报告、AI 审核/负样本池、独立评测、转换/交付与全站三宿主矩阵。
+> - 开工远端 HEAD `df147845`（上一基线 `6667cd16`），本地未推送提交 `e84b7861` 已在原目录保留并接续。本轮本地提交 `5569baf0`（P0-A/B/C 训练真值）、`bfa4f735`（G13.1 引用核验/坐标）、`13baff68`（G18.1 报告绑定）、`9d216149`（Recorder 包装能力证据）、`64f488f6`（G18.1 真实浏览器报告流程）、`dd7250d5`（新测试纳入既有 Workflow）。远端最后确认 HEAD `64f488f6`；`dd7250d5` 因 GitHub 连接重置尚未推送成功，恢复网络后正常快进推送。
+> - **P0-A 已关闭**：`df147845` 的 Release Regression 两个真实失败（`base` 未定义、`_Telemetry.final_eval_active` 合同不一致）已修复，`9d216149` 的 v42.25 Release Regression Run `49201379647` **SUCCESS**。累计轮次现在由 `offset + 阶段计划` 计算，不再随当前 epoch 漂移。
+> - `bfa4f735` 的 Algorithm SQL Store Run `49200543910` **SUCCESS**。`64f488f6` 的 Frontend Runtime Stabilization（Run `49201595094`）与 Remote Training Runtime（Run `49201604265`）在查询时为 **queued**，不得写成通过。
+> - **已关闭 12/42**：G04.2、G06.1、G07.1、G07.2、G10.1、G12.1、G12.3、G12.5、G16.1、G17.1、G19.1、G22.1。G13.1 与 G18.1 本轮成为**关闭候选**（软件证据已补齐，待精确 SHA 的 AI Annotation Recovery / Frontend Runtime Stabilization 结果与独立审计）。其余 28 项仍 PARTIAL/待验（G05.2 DEFERRED、RC.2 独立授权阻断）。G04.1 维持 **CONTRACT_PASS / REAL_PRETRAINED_FIXTURE_PENDING**。
+> - 真实视觉状态：`VISUAL_NOT_VERIFIED`。本轮未查看任何新截图；G18.1 的 `training-report-nonempty-1280x720.png` 由托管浏览器生成后仍需人工目视审计，不能以脚本通过代替视觉验收。
 > - Embedded 宿主口径（产品裁决）：原要求三宿主的页面必须三宿主验收；不在 `catalog-preview-runtime.js` 挂载清单不等于通过。明确不属于 Embedded 范围的页面只能标 `N/A_BY_DESIGN` 并给出业务理由与 Legacy 回退，未经产品确认保持 PARTIAL。
 > - Legacy 依赖：独立 Vue 仍保留合法历史回退入口（任务完整操作、停止任务原页面、完整训练溯源、完整审核工作台等）；不得删除冒充原生化。
 > - 现场/硬件边界：生产、真实 GPU/Agent/OSS/新畅联、BM1688 = `FIELD_PENDING` / `HARDWARE_PENDING`；任务执行安全核心与生产操作维持独立授权。
@@ -15,6 +16,8 @@
 | 项目 | 当前证据 |
 |---|---|
 | 唯一开发分支 | `feature/external-algorithm-publishing` |
+| VUE-MIGRATION-26 | 进行中。P0-A 训练真值、P0-B checkpoint/归档绑定、P0-C attempt 隔离与 final_eval、G13.1 模板引用/坐标、G18.1 报告绑定与真实浏览器流程已提交；原 42 项分母不变。 |
+| VUE-MIGRATION-25 | 交接基线 `df147845`，本地 `e84b7861`（Prompt 模板锁与引用核验）保留。 |
 | VUE-MIGRATION-24 | 进行中。24A（报告 best/final 分离、重试 attempt 遥测隔离、0 与缺失语义）、24C（冻结 Test 成员服务端校验）、24G（训练摘要与任务详情操作层级）已提交。原 42 项分母不变。 |
 | VUE-MIGRATION-23-CLOSE | 基线 `48dc33bd8c71192617643e39e0b156b46ee95382`，Push 1 成功 1 失败、PR 22 成功、P1Z SKIPPED。当前实测 UI 构建 `82e4fa5fd0f3ee4afc0ff3d5ecd446db3048ad8e`。RC **IN_PROGRESS**。 |
 | VUE-MIGRATION-22 | 基线 `4de14de29e7d6563342e43d32ddfce3245148a27`，Push 2 成功 1 失败，PR 22 成功，P1Z 成功。当前 PC 实测构建 `17e3864787243f10572877ccae6c5f2297e2a7b9`。RC **IN_PROGRESS**。 |
@@ -1341,3 +1344,76 @@ Artifact（GPT 可直接取用目视/证据审查）：
 **证据先行（P0-C）**
 - `mother-model-training-chain.spec.mjs` 改为：训练成功后先写 `verified-training-archive.json`、`verified-model-artifacts.json`（含 `fixture_kind`/`pretrained_fixture`）、`verified-test-evaluation.json`；随后才读正式报告，报告结果（成功或失败原因）单独写 `verified-report-reader.json`，报告失败不吞掉已完成的训练/模型/评测证据。
 - CI Artifact 路径新增上述三份报告前证据与报告读取文件。
+
+## VUE-MIGRATION-26 · 训练真值、checkpoint 绑定与 G13.1/G18.1 收口
+
+### 开工保护（原目录，未重新 clone）
+
+- 分支 `feature/external-algorithm-publishing`，本地 HEAD `e84b7861`（ahead 1），远端 `df147845`，工作区干净。
+- 四份受保护未跟踪文档 SHA256 与 AGENTS.md 完全一致；`VERSION.txt` 保持 `42.24.592`；未执行 reset/clean/stash/rebase/merge。
+- `e84b7861` 的 Prompt 模板锁整改完整保留并在本轮继续加固。
+
+### P0-A · AI 追加训练轮次真值（已关闭）
+
+- 根因一：`publish_ai_continuation_epoch_progress` 在调用 Recorder 时使用未定义的 `base`（NameError）。
+- 根因二：`_trainer_total_epochs` 忽略 `epoch_offset`，把「本阶段计划」当成累计目标，导致第一轮报 `11/11` 而不是 `11/12`，总轮次随当前 epoch 变化。
+- 修复：初始化 `base/extra`；累计目标 = `offset + 本阶段计划`；`phase_total = total - base`；测试替身改为真实 Recorder 合同（`epoch_offset`/`phase`/`final_eval_active`），保留原断言；新增真实 Recorder 用例验证 10+2 轮的 `11/12`、早停只记录实际完成轮次、`final_eval` 不写入 epoch 行。
+- 证据：本地 11 passed；`9d216149` 的 **v42.25 Release Regression Run `49201379647` SUCCESS**（原两个失败用例通过）。
+
+### P0-B · best.pt 与正式报告严格绑定
+
+- Recorder 记录每次真实 `save_model` 后的 checkpoint 身份：累计/阶段轮次、保存时模型自身 `fitness`（优先 `trainer.fitness`）、路径、size、mtime_ns、attempt；弱阶段被拒绝时仍保留该阶段自己的保存证据。
+- 未知 fitness 不能覆盖已证明的更强历史最佳；内存 `best_checkpoint_epoch/phase` 与 SQLite 严格一致（不再无条件写内存）。
+- 每阶段 `final_validations` 独立保存并绑定被验证的权重文件；`final_validation` 仅作兼容的最近值。
+- `train_worker` 归档时用 `checkpoint_binding` 把最终 `best.pt` 绑定到真实保存事件，写入 `training_report.model_archive`（含 selection_rule、archived_phase、best/last、history_best、phase_checkpoints、final_validations）。
+- 只有主归档文件确实是 best 时才写 `training_report.best_metrics`（对归档文件真实 `val` 的结果），并写 `metrics_basis`；仅有 last 时不得冒充 best。
+- 报告读取层新增 `model_binding`：`basis=archived_checkpoint` 时以归档保存轮次为准；归档无法绑定时 `best_checkpoint_epoch=null` 并给出警告，不回退 EarlyStopping 轮次；历史任务保留 `legacy_summary` 兼容语义。
+- 新增 `tests/unit/test_training_checkpoint_provenance.py`（15 项）：并列 fitness、弱/强阶段、零 fitness、未知 fitness、保存失败、未重写、文件被改写、每阶段 final validation、早停计划/实际、attempt 隔离、同 attempt 重启、reader 绑定与未绑定。以上均通过。
+- 真实 CPU 训练取证已加入 `tests/integration/test_training_metrics_best_epoch_contract.py`（CI）：真实 `YOLO` 训练后断言归档 `best.pt` 绑定 `recorded_save`、epoch=1、`last.pt` 不得声称保存轮次、`final_validations` 的 size/mtime 与归档文件一致、`recorder_capabilities` 两项包装均为 True。本地未执行该真实训练（遵守本机硬件保护），由 Remote Training Runtime 执行。
+- 浏览器证据新增：`verified-model-artifacts.json` 写入 `model_archive`/`metrics_basis`/`recorder_capabilities`；`verified-report-reader.json` 写入 `model_binding`。
+
+### P0-C · attempt 隔离与 final_eval
+
+- 同一 SQLite 由 attempt=1、attempt=2 复用时，新 attempt 启动即把旧 attempt 的 `best_*/best_checkpoint_*/final_validation(s)/checkpoint_history` 移入 `previous_attempts`（有界 10）并清空；旧 epoch 行保留且 `read_metrics` 仍按最新 attempt 过滤。
+- attempt=2 无最佳时保持未知，不继承 attempt=1 的 `best_epoch/fitness`；同一 attempt 的 Worker 重启保留身份。
+- `bind_trainer` 持久化 `recorder_capabilities`，证明 `final_eval` 包装与 `save_model` 包装真实安装；未安装时报告不会声称 final validation/checkpoint 证据。
+- `final_eval` 仍只记录验证证据，不增加训练轮次、不触发 AI 补样/门禁/进度。
+
+### P0-E · G13.1（关闭候选）
+
+- 实测缺陷：活动任务输入读取失败时，旧扫描把它当作「无引用」继续删除（fail-open）。现改为 `AI_PROMPT_TEMPLATE_REFERENCES_UNVERIFIED` 409；缺少引用核验能力同样 fail-closed。
+- 锁超时改为 `AI_PROMPT_TEMPLATE_LIBRARY_BUSY` 409，`with` 保证释放；锁内复查引用。
+- 冻结模板快照自包含：模板后续更新或删除不改变已提交任务的有效提示词与 `version_id`；无快照的任务遇到已删除模板返回 `AI_PROMPT_NOT_FOUND`，不得静默改用其它提示词。
+- 坐标诊断新增真实服务合同用例（`test_ai_coordinate_validation.py` 4 项）：样本返回 `unverified` 回执（sample SHA/revision/过期/框数），人工确认必须同时匹配 receipt/revision/sample SHA，过期与空框拒绝，回执消费后不可重放，legacy 坐标合同在推理前拒绝。
+- 权限：断言 `/api/v35/prompt-templates*` 与 `verify/confirm-coordinates` 均要求会话（非 public/machine）。
+- 新增测试已纳入既有 `AI Annotation Recovery` Workflow（未创建新 Workflow）；推送 `dd7250d5` 后取精确 SHA 结果。
+
+### P0-D · G18.1（关闭候选，待浏览器 Artifact）
+
+- 正式报告新增「归档模型绑定证据」面板：指标来源、归档身份/阶段/文件/大小、真实保存轮次与阶段、保存 Fitness、最近权重；历史最高指标单独折叠并明确「不等同于归档模型指标」；各阶段真实保存记录可展开。
+- 最佳指标标题在绑定成功时改为「归档 best.pt 指标（归档 Epoch N）」，未绑定时明确未知。
+- 报告记录区显示当前执行尝试；Val/Test、best/final、0 与缺失、请求/实际参数、版本血缘、样本诊断保持原所有者。
+- `mother-model-training-chain.spec.mjs` 在真实 CPU 训练与 API 报告读取后追加产品流程：任务列表 → 任务详情（保持「数据与配置」Tab）→ 独立报告弹窗 → 断言 Val/Test、归档绑定、归档 best 指标 → 截图 `training-report-nonempty-1280x720.png` → 关闭报告 → 恢复原详情 Tab → 截图 `training-detail-restored-1280x720.png`。
+- 当前 FRS Run `49201595094` 仍 queued；截图尚未人工查看，视觉状态保持 `VISUAL_NOT_VERIFIED`。
+
+### 本地验证（真实执行）
+
+- `pytest -q tests/unit/test_training_ai_continuation_progress.py tests/unit/test_training_metrics_phase_contract.py tests/unit/test_training_reader_views.py`：41 passed。
+- `pytest -q tests/unit/test_training_checkpoint_provenance.py`：15 passed（首轮 13 passed/2 断言修正后全绿）。
+- `tests/api/test_prompt_templates.py + tests/unit/test_annotation_runtime.py`：21 passed。
+- `tests/unit/test_ai_coordinate_validation.py`：4 passed。
+- `tests/unit/test_changlian_login_auth.py + prompt/annotation/coordinate`：46 passed。
+- `npm run build --prefix frontend`：类型检查 + 独立/Embedded 双构建通过，校验 126 项本地资源。
+- 全量训练 unit 扫查（非全仓）：786 passed / 22 failed / 5 skipped；22 项失败均为既有 Windows 环境问题（`test_training_bundle_cache.py` 21 项长路径 WinError 206、`test_training_material_picker_history_sql.py` 1 项 `file:///` SQLite URI），与本轮改动无关；`test_training_startup_performance_contract.py` 另有 1 项既有 Windows worker 上限失败。以上不冒充通过。
+
+### 精确 SHA CI
+
+- `bfa4f735`：Algorithm SQL Store Run `49200543910` SUCCESS；v42.25 Release Regression Run `49200544149` SUCCESS。
+- `9d216149`：v42.25 Release Regression Run `49201379647` SUCCESS。
+- `64f488f6`：Frontend Runtime Stabilization Run `49201595094`、Remote Training Runtime Run `49201604265` 查询时 queued。
+- `dd7250d5`：尚未推送（GitHub 连接重置），恢复后正常快进推送并取结果。
+
+### 后悔药与边界
+
+- 未修改 VERSION、未关闭/合并 PR #18、未强推、未部署、未触碰生产数据/模型/硬件、未修改执行安全核心。
+- 未下载预训练权重、未传递生产 best.pt、未读取生产服务器模型；G04.1 仍 `REAL_PRETRAINED_FIXTURE_PENDING`，FP16 一致性仍 BLOCKED。
