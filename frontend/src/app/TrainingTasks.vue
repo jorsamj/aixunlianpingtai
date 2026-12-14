@@ -975,16 +975,18 @@ async function deleteTask(){
       </div>
       <div v-else-if="detailState==='result'" class="task-state-context">
         <h3>{{ task.status==='SUCCEEDED'?'执行结果':'部分结果' }}</h3>
-        <p v-if="detailProgress(task)!==null">整体进度 {{detailProgress(task)}}%</p>
-        <p v-if="task.version_id">模型版本 · {{ task.version_id }}</p>
-        <p v-if="task.finished_at">耗时 · {{ elapsed(task) }}</p>
+        <dl class="task-key-facts">
+          <div v-if="detailProgress(task)!==null"><dt>整体进度</dt><dd>{{detailProgress(task)}}%</dd></div>
+          <div v-if="task.version_id"><dt>模型版本</dt><dd>{{task.version_id}}</dd></div>
+          <div v-if="task.finished_at"><dt>耗时</dt><dd :title="elapsedHint(task)">{{elapsed(task)}}</dd></div>
+          <div v-if="task.worker_id||task.resource_key"><dt>运行资源</dt><dd>{{[task.worker_id,task.resource_key].filter(Boolean).join(' · ')}}</dd></div>
+        </dl>
         <router-link v-if="task.algorithm_id&&task.version_id" :to="{name:'algorithms',params:{projectId},query:{algorithm:task.algorithm_id,version:task.version_id}}">查看版本</router-link>
       </div>
       <p v-else-if="task.resource_wait_reason||task.error" class="task-state-context">{{ task.resource_wait_reason||task.error }}</p>
       <p v-if="observedBest" class="task-observed-metric">已读取曲线最高 Val mAP50 <strong>{{(observedBest.map50*100).toFixed(1)}}%</strong> · Epoch {{observedBest.epoch}}</p>
       <p v-if="recoveryEligibility" class="recovery-eligibility" role="status"><strong>恢复资格</strong><span>{{recoveryEligibility}}</span></p>
-      <p v-if="taskWriteBlocked(task.task_id)" role="status">{{recoveryProgress||'该任务有操作正在执行或待核验。'}}<el-button link :loading="singleCheckBusy" @click="verifySingleOperation(task.task_id)">查询原任务状态</el-button></p><p v-if="singleCheckMessage" role="status">{{singleCheckMessage}}</p><div class="detail-actions"><el-button v-if="canPause" size="small" :loading="lifecycleBusy==='pause'" :disabled="!!lifecycleBusy||taskWriteBlocked(task.task_id)" @click="lifecycleAction('pause')">暂停训练</el-button> <el-button v-if="canResume" size="small" :loading="lifecycleBusy==='resume'" :disabled="!!lifecycleBusy||taskWriteBlocked(task.task_id)" @click="lifecycleAction('resume')">继续训练</el-button> <el-button v-if="canPromote" size="small" :loading="lifecycleBusy==='promote'" :disabled="!!lifecycleBusy||taskWriteBlocked(task.task_id)" @click="lifecycleAction('promote')">插队（排到最前）</el-button> <el-button v-if="canStop(task)" type="danger" plain size="small" :loading="stopBusy" :disabled="stopPending||taskWriteBlocked(task.task_id)" @click="stopTask()">{{ stopPending ? '停止待核验' : '停止任务' }}</el-button> <el-button v-if="canDeleteRecord" type="danger" text size="small" :loading="lifecycleBusy==='delete'" :disabled="!!lifecycleBusy||taskWriteBlocked(task.task_id)" @click="deleteTask()">删除任务记录</el-button> <el-button v-if="recoverable" type="primary" plain size="small" :loading="recoveryBusy" :disabled="taskWriteBlocked(task.task_id)" @click="recoverResult()">恢复结果校验</el-button> <el-button v-if="task.kind==='TRAINING'&&(recoveryPendingTaskId===task.task_id||(recovery&&!recoverable))" size="small" @click="verifyRecovery()">核验恢复状态</el-button><el-button v-if="stopPending" size="small" @click="loadDetail">核验停止状态</el-button></div>
-      <div class="detail-toolbar">
+      <p v-if="taskWriteBlocked(task.task_id)" role="status">{{recoveryProgress||'该任务有操作正在执行或待核验。'}}<el-button link :loading="singleCheckBusy" @click="verifySingleOperation(task.task_id)">查询原任务状态</el-button></p><p v-if="singleCheckMessage" role="status">{{singleCheckMessage}}</p><div class="detail-toolbar"><div class="detail-actions"><el-button v-if="canPause" size="small" :loading="lifecycleBusy==='pause'" :disabled="!!lifecycleBusy||taskWriteBlocked(task.task_id)" @click="lifecycleAction('pause')">暂停训练</el-button> <el-button v-if="canResume" size="small" :loading="lifecycleBusy==='resume'" :disabled="!!lifecycleBusy||taskWriteBlocked(task.task_id)" @click="lifecycleAction('resume')">继续训练</el-button> <el-button v-if="canPromote" size="small" :loading="lifecycleBusy==='promote'" :disabled="!!lifecycleBusy||taskWriteBlocked(task.task_id)" @click="lifecycleAction('promote')">插队（排到最前）</el-button> <el-button v-if="canStop(task)" type="danger" plain size="small" :loading="stopBusy" :disabled="stopPending||taskWriteBlocked(task.task_id)" @click="stopTask()">{{ stopPending ? '停止待核验' : '停止任务' }}</el-button> <el-button v-if="recoverable" type="primary" plain size="small" :loading="recoveryBusy" :disabled="taskWriteBlocked(task.task_id)" @click="recoverResult()">恢复结果校验</el-button> <el-button v-if="task.kind==='TRAINING'&&(recoveryPendingTaskId===task.task_id||(recovery&&!recoverable))" size="small" @click="verifyRecovery()">核验恢复状态</el-button><el-button v-if="stopPending" size="small" @click="loadDetail">核验停止状态</el-button></div><div class="detail-secondary">
         <el-button v-if="task.kind==='TRAINING'" link @click="openReport(task)">训练报告</el-button>
         <el-button link @click="loadDetail">刷新详情</el-button>
         <el-dropdown trigger="click">
@@ -994,7 +996,8 @@ async function deleteTask(){
             <el-dropdown-item v-if="task.kind==='TRAINING'" @click="showDetailTab('diagnostics',taskLog)">训练日志</el-dropdown-item>
             <el-dropdown-item v-if="task.kind==='TRAINING'" @click="showDetailTab('data',initializationSection)">模型初始化回执</el-dropdown-item>
             <el-dropdown-item v-if="task.related_task_id" @click="open(task.related_task_id!)">打开准备子任务</el-dropdown-item>
-            <el-dropdown-item v-if="task.kind==='TRAINING'" divided>
+            <el-dropdown-item v-if="canDeleteRecord" divided @click="deleteTask()">删除任务记录</el-dropdown-item>
+            <el-dropdown-item v-if="task.kind==='TRAINING'" :divided="!canDeleteRecord">
               <a :href="bridge('task-detail',task.task_id)">完整任务操作与恢复（原页面）</a>
             </el-dropdown-item>
             <el-dropdown-item v-if="canStop(task)">
@@ -1003,6 +1006,7 @@ async function deleteTask(){
           </el-dropdown-menu></template>
         </el-dropdown>
         <span v-if="clipboardNotice" role="status">{{clipboardNotice}}</span>
+      </div>
       </div>
     </section>
     <el-tabs v-if="task.kind==='TRAINING'" v-model="detailTab" aria-label="训练详情视图">
@@ -1078,6 +1082,9 @@ async function deleteTask(){
 
 .training-tasks{padding:0}
 .detail-toolbar,.detail-section-heading,.detail-actions{display:flex;align-items:center;flex-wrap:wrap;gap:var(--ui-space-2)}
+.detail-toolbar{justify-content:space-between;gap:var(--ui-space-3)}
+.detail-secondary{display:flex;align-items:center;flex-wrap:wrap;gap:var(--ui-space-2)}
+.detail-toolbar .detail-actions{padding:0;border-top:0}
 .detail-section-heading{justify-content:space-between}
 .task-brief{border:1px solid var(--workspace-line);border-radius:12px;background:var(--workspace-surface);box-shadow:var(--ui-shadow-panel);overflow:hidden}
 .task-brief-header{display:flex;align-items:flex-start;justify-content:space-between;gap:var(--ui-space-3);padding:var(--ui-space-4);background:var(--workspace-page)}
@@ -1098,8 +1105,8 @@ async function deleteTask(){
 .task-key-facts dd{margin:2px 0 0;font-variant-numeric:tabular-nums;font-weight:600;overflow-wrap:anywhere}
 .detail-config{margin:var(--ui-space-4) 0;padding:var(--ui-space-3);border:1px solid var(--workspace-line);border-radius:var(--workspace-radius)}
 .detail-config summary{cursor:pointer;font-weight:650}
-.task-brief .detail-toolbar,.detail-actions{padding:var(--ui-space-2) var(--ui-space-4)}
-.detail-actions:not(:empty){border-top:1px solid var(--workspace-line)}
+.task-brief .detail-toolbar{padding:var(--ui-space-2) var(--ui-space-4)}
+.task-brief .detail-toolbar{border-top:1px solid var(--workspace-line)}
 .detail-toolbar a,.task-state-context a{color:var(--ui-primary-strong);font-weight:550}
 .detail-actions :deep(.el-button + .el-button){margin-left:0}
 .detail-section-heading h3{margin:0}
