@@ -2,7 +2,15 @@
 
 ## 当前状态
 
-> 2026-12-15 01:30 有效状态（本块优先；下方 12-14 块保留为历史）。
+> 2026-12-15 03:05 · VUE-MIGRATION-28 独立审计整改（本块优先于下方 R2 块）。
+>
+> - 基线 `a7cd63700`；新增提交 `96cdbe76c`（FRS 接入 + 异步/跨Tab/404 + Embedded 结束整批/转销 + cleaning ACK 修复）、`5aad9cf9f`（报告矩阵、SHA 复制、PC 矩阵、跨任务/404 定向测试）、`cdff020a2`（cleaning 显式刷新顺序、版本血缘嵌套修正）；远端推送状态以最终回执为准。
+> - `native-ai-review-finish.spec.mjs`、`embedded-ai-review-finish.spec.mjs` 已进入现有 FRS `browser-navigation` 清单，未新增 Workflow；两个截图 glob 已加入现有 Artifact。
+> - 精确 SHA FRS 尚待结果；`a7cd63700` 的 FRS 失败已由 trace 定位为 cleaning 丢 ACK 后 UI 隐藏待核对提示，不属于 cleaning 业务写失败，历史 SHA 保持 FAILURE。
+> - Embedded `AiReviewWorkbench` 已增加结束整批与直接撤销转池；SPA/Embedded 共用正式 `/decisions`、CandidateStore、GT 与 TaskRepository 终态；逐图补审禁用整批。
+> - 视觉仍 `VISUAL_NOT_VERIFIED`；G12.2 三宿主/角色矩阵、G18.1 人工目视、R21 真实 125/150% 缩放未关闭；台账不宣称 42/42。
+
+> 2026-12-15 01:30 · VUE-MIGRATION-27-R2（已被上方 28 块取代）。
 >
 > - 最后完整绿灯代码 SHA `12c61e67a`（FRS `49348484778` **SUCCESS**，全部 Job 通过）；其后 `92bf4a5e3`（损坏恢复记录出口）与 `bfc5130e4`（质量中心重试 + 证据文档）尚未取得同等 FRS 结论。PR #18 保持 Open Draft，不把文档 SHA 当作代码 SHA；VERSION `42.24.592`，唯一开发分支不变。
 > - **P0-A 血缘根因已核实并修正**：FRS 失败断言读取了 Schema v1 不存在的扁平 `lineage.base_version_id`；真实字段是 `training_lineage.base.version_id`。本轮不改后端，只把浏览器链改为先输出第二版本诊断、精确断言嵌套基座、版本行顶层投影、冻结计划来源与归档权重 SHA、初始化回执任务/计划摘要，并把当前版本 DELETE 收紧为正式 409 `ALGORITHM_CURRENT_VERSION_DELETE_FORBIDDEN`。单测 `test_training_lineage`/`test_training_lineage_identity` 13 passed；`9c331fa12` 的 FRS shard 2 真实训练链 Job `151831648753` SUCCESS，证明嵌套基座、第二版本、当前版本拒绝与回退回执在 hosted 真实 CPU 链通过。
