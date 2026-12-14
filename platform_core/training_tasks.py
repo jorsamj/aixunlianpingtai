@@ -50,7 +50,7 @@ from .storage import StorageManager
 from .task_runtime import ProcessController, TaskKind, TaskStatus, launch_process
 from .training_splits import SplitMode, SplitRequest, build_split_manifest, assert_training_duplicate_safety, training_annotation_digest
 from .training_devices import normalize_training_device, training_python, validate_training_device
-from .training_metrics import read_metrics
+from .training_metrics import checkpoint_binding, read_metrics
 from .training_bundle_cache import TrainingBundleCache
 from .training_lineage import build_training_lineage
 from .training_evaluation import build_evaluation_truth, build_iteration_decision, build_training_metric_credibility, build_evaluation_benchmark_scope
@@ -3287,6 +3287,94 @@ class TrainingHandler:
             model for model in verified_models
             if str(model.get("ref") or "") == str(primary_ref)
         )
+        # Formal archive binding, owned here so it also covers the hardened path
+        # where the trainer is stopped as soon as best.pt is stripped and the
+        # final validation/archival happens in a separate process.
+        telemetry_summary = result.get("training_metrics")
+        telemetry_summary = telemetry_summary if isinstance(telemetry_summary, Mapping) else {}
+        run_dir_value = str(job.get("run_dir") or "").strip()
+        run_dir_path = Path(run_dir_value) if run_dir_value else None
+        archived_phase = "ai_continuation" if isinstance(job.get("ai_continuation"), dict) else "training"
+        # The hardened validator records this marker; only then may a rewritten
+        # best.pt be attributed to the last recorded save of the same path.
+        post_save_rewrite_allowed = bool(job.get("final_validation_resource_profile"))
+
+        def _archived_weight(name: str, ref: str | None) -> dict[str, Any]:
+            source = (run_dir_path / "weights" / name) if run_dir_path else None
+            binding = (
+                checkpoint_binding(source, telemetry_summary,
+                                   allow_post_save_rewrite=post_save_rewrite_allowed)
+                if source is not None else {"identity": "unrecorded"}
+            )
+            evidence = next(
+                (row for row in verified_models
+                 if str(row.get("ref") or "") == str(ref)), None)
+            binding = dict(binding)
+            binding.update(
+                role=name.split(".", 1)[0],
+                file_name=name,
+                sha256=str(evidence["sha256"]) if evidence else None,
+                size_bytes=int(evidence["size_bytes"]) if evidence else None,
+                archived_run=run_dir_path.name if run_dir_path else None,
+                archived_phase=archived_phase,
+            )
+            if not binding.get("phase"):
+                binding["phase"] = archived_phase
+            return binding
+
+        def _checkpoint_row(row: Mapping[str, Any]) -> dict[str, Any]:
+            return {key: row.get(key) for key in (
+                "epoch", "local_epoch", "phase", "attempt", "fitness",
+                "size_bytes", "mtime_ns", "recorded_at", "accepted_as_best",
+            ) if key in row}
+
+        def _validation_row(row: Mapping[str, Any]) -> dict[str, Any]:
+            checkpoint = row.get("checkpoint") if isinstance(row.get("checkpoint"), Mapping) else {}
+            return {
+                "phase": row.get("phase"),
+                "attempt": row.get("attempt"),
+                "metrics": dict(row.get("metrics") or {}) if isinstance(row.get("metrics"), Mapping) else {},
+                "at": row.get("at"),
+                "checkpoint": {key: checkpoint.get(key) for key in (
+                    "size_bytes", "mtime_ns", "fitness", "phase", "attempt",
+                    "checkpoint_epoch", "checkpoint_fitness", "derived_from_epoch",
+                    "rewritten_by_final_eval",
+                ) if key in checkpoint},
+            }
+
+        report_body = result.get("training_report") if isinstance(result.get("training_report"), dict) else {}
+        report_body = dict(report_body)
+        report_body["model_archive"] = {
+            "selection_rule": "final_segment_best_else_last",
+            "archived_phase": archived_phase,
+            "archived_run": run_dir_path.name if run_dir_path else None,
+            "best": _archived_weight("best.pt", result["best_model_ref"]),
+            "last": _archived_weight("last.pt", result["last_model_ref"]),
+            "history_best": {
+                "epoch": telemetry_summary.get("best_epoch"),
+                "phase": telemetry_summary.get("best_epoch_phase"),
+                "fitness": telemetry_summary.get("best_epoch_fitness"),
+                "basis": "training_history",
+            },
+            "phase_checkpoints": [
+                _checkpoint_row(row)
+                for row in (telemetry_summary.get("checkpoint_history") or ())
+                if isinstance(row, Mapping)
+            ][-20:],
+            "final_validations": [
+                _validation_row(row)
+                for row in (telemetry_summary.get("final_validations") or ())
+                if isinstance(row, Mapping)
+            ][-10:],
+        }
+        report_metrics = report_body.get("metrics")
+        if result["best_model_ref"] and isinstance(report_metrics, Mapping) and report_metrics:
+            # The formal validation above ran on the archived best file.
+            report_body["best_metrics"] = dict(report_metrics)
+            report_body["metrics_basis"] = "archived_best_checkpoint_validation"
+        elif isinstance(report_metrics, Mapping) and report_metrics:
+            report_body["metrics_basis"] = "archived_last_checkpoint_validation"
+        result["training_report"] = report_body
         finished_at = str(job.get("finished_at") or datetime.now(timezone.utc).isoformat())
         model_sha256 = str(primary_evidence["sha256"])
         model_size_bytes = int(primary_evidence["size_bytes"])

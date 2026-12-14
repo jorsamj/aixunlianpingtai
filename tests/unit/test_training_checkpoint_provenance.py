@@ -449,6 +449,51 @@ def test_final_validation_is_recorded_without_any_project_callback(tmp_path):
     assert [row["epoch"] for row in history["epochs"]] == [1]
 
 
+def test_a_documented_post_save_rewrite_binds_to_the_recorded_save_only_when_allowed(tmp_path):
+    """The hardened finalizer stops the worker after strip_optimizer rewrote best.pt."""
+    best = _weights(tmp_path)
+    trainer = _Trainer(epoch=0, total=1, best_path=best, fitness=0.7,
+                       stopper=_stopper(1, 0.7))
+    recorder = _recorder(tmp_path)
+    recorder.bind_trainer(trainer)
+    trainer.save_model()
+    recorder.on_epoch_end(trainer)
+    summary = _summary(recorder)
+    assert checkpoint_binding(best, summary)["identity"] == "recorded_save"
+
+    best.write_bytes(b"stripped-by-hardened-finalizer")
+    strict = checkpoint_binding(best, summary)
+    assert strict["identity"] == "stamp_mismatch"
+    assert strict["checkpoint_epoch"] is None
+
+    bound = checkpoint_binding(best, summary, allow_post_save_rewrite=True)
+    assert bound["identity"] == "post_save_rewrite"
+    assert bound["evidence"] == "checkpoint_history"
+    assert bound["phase"] == "training"
+    assert bound["checkpoint_epoch"] == 1
+    assert bound["checkpoint_fitness"] == 0.7
+    assert bound["rewritten_after_save"] is True
+
+
+def test_the_reader_accepts_the_hardened_post_save_rewrite_epoch(tmp_path):
+    store = ArtifactStore(tmp_path / "artifacts")
+    archive = {
+        "selection_rule": "final_segment_best_else_last",
+        "archived_phase": "training",
+        "best": {
+            "identity": "post_save_rewrite", "role": "best", "file_name": "best.pt",
+            "size_bytes": 4096, "phase": "training", "checkpoint_epoch": 1,
+            "checkpoint_fitness": 0.0, "rewritten_after_save": True,
+            "evidence": "checkpoint_history",
+        },
+    }
+    report = _report_for_archive(store, archive, current_epoch=1)
+    assert report["metric_source"] == "report"
+    assert report["best_checkpoint_epoch"] == 1
+    assert report["model_binding"]["identity"] == "post_save_rewrite"
+    assert report["model_binding"]["best"]["rewritten_after_save"] is True
+
+
 # --- Attempt isolation ------------------------------------------------------
 
 

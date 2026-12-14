@@ -879,7 +879,7 @@ def _trainer_best_epoch(trainer):
     return None
 
 
-def checkpoint_binding(path, summary):
+def checkpoint_binding(path, summary, *, allow_post_save_rewrite=False):
     """Bind one archived weight file to the recorder's own save evidence.
 
     A file name or a fresh mtime is not proof of which epoch produced the
@@ -888,6 +888,13 @@ def checkpoint_binding(path, summary):
     so an archived file is bound only when it is still that exact version. The
     archived copy's own SHA256 is computed by the finalization owner; this
     function only answers *which* recorded save the bytes belong to.
+
+    ``allow_post_save_rewrite`` is reserved for the hardened finalization path:
+    the runtime stops the trainer as soon as Ultralytics logs
+    ``Optimizer stripped from .../best.pt`` and validates that rewritten copy in
+    a separate process. In that one documented case the last recorded save of the
+    same path is the origin of the rewritten file, so the binding reports a
+    ``post_save_rewrite`` identity with the recorded epoch instead of guessing.
     """
     binding = {
         "identity": "unrecorded",
@@ -898,6 +905,7 @@ def checkpoint_binding(path, summary):
         "evidence": None,
         "derived_from_epoch": None,
         "rewritten_by_final_eval": False,
+        "rewritten_after_save": False,
     }
     if not isinstance(summary, dict):
         return binding
@@ -918,7 +926,7 @@ def checkpoint_binding(path, summary):
         if isinstance(checkpoint, dict):
             candidates.append(("final_validation", checkpoint, "final_validation_model",
                                row.get("at")))
-    path_matched = False
+    path_matched = None
     for evidence, row, identity, recorded_at in candidates:
         recorded_path = row.get("best_path")
         if not recorded_path:
@@ -929,7 +937,6 @@ def checkpoint_binding(path, summary):
             continue
         if recorded != target:
             continue
-        path_matched = True
         if (stamp is not None and row.get("size_bytes") == stamp[0]
                 and row.get("mtime_ns") == stamp[1]):
             if evidence == "checkpoint_history":
@@ -952,7 +959,23 @@ def checkpoint_binding(path, summary):
                 evidence=evidence,
             )
             return binding
-    if path_matched:
+        # Remember the latest recorded save for this path in case a documented
+        # post-save rewrite is allowed below.
+        path_matched = (evidence, row, recorded_at)
+    if path_matched is not None:
+        evidence, row, recorded_at = path_matched
+        if allow_post_save_rewrite and evidence == "checkpoint_history":
+            binding.update(
+                identity="post_save_rewrite",
+                phase=row.get("phase"),
+                checkpoint_epoch=row.get("epoch") if type(row.get("epoch")) is int else None,
+                checkpoint_fitness=_finite_float(row.get("fitness")),
+                recorded_at=recorded_at,
+                evidence="checkpoint_history",
+                derived_from_epoch=row.get("epoch"),
+                rewritten_after_save=True,
+            )
+            return binding
         # The recorded checkpoint was rewritten after the save the recorder saw;
         # the bytes are not that evidence, so no epoch may be claimed.
         binding["identity"] = "stamp_mismatch"

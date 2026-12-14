@@ -153,15 +153,12 @@ assert telemetry.get('recorder_capabilities') == {
 # Only real training epochs may appear: final_eval re-enters on_fit_epoch_end with a
 # temporarily incremented epoch, which must stay separate validation evidence.
 assert [row['epoch'] for row in telemetry['epochs']] == list(range(1, len(telemetry['epochs']) + 1)), telemetry['epochs']
-assert telemetry.get('final_validation'), {
-    'epochs': telemetry.get('epochs'),
-    'final_validations': telemetry.get('final_validations'),
-    'checkpoint_history': telemetry.get('checkpoint_history'),
-    'best_epoch': telemetry.get('best_epoch'),
-    'best_checkpoint_epoch': telemetry.get('best_checkpoint_epoch'),
-    'recorder_capabilities': telemetry.get('recorder_capabilities'),
-    'keys': sorted(telemetry.keys()),
-}
+# The hardened runtime stops the trainer once best.pt is stripped and performs the
+# formal validation in a separate process, so a worker-side final_validation is
+# not a product invariant. When it exists it must describe this phase's real run.
+final_validation = telemetry.get('final_validation')
+if final_validation is not None:
+    assert final_validation.get('phase') == 'training', final_validation
 # The archived best.pt identity is recorded from the real save, not inferred.
 assert telemetry.get('best_epoch') == 1, telemetry.get('best_epoch')
 assert telemetry.get('best_checkpoint_epoch') == 1, telemetry.get('best_checkpoint_epoch')
@@ -173,12 +170,14 @@ assert archive.get('archived_phase') == 'training', archive
 # final_eval strips the optimizer from best.pt before validating it, so the
 # archived bytes may bind through the recorded final validation. The epoch must
 # still be the real save epoch, never an invented one.
-assert archive['best']['identity'] in {'recorded_save', 'final_validation_model'}, archive
+assert archive['best']['identity'] in {
+    'recorded_save', 'final_validation_model', 'post_save_rewrite'}, archive
 assert archive['best']['evidence'] in {'checkpoint_history', 'final_validation'}, archive
 assert archive['best']['phase'] == 'training', archive
 assert archive['best']['checkpoint_epoch'] == 1, archive
 assert archive['best']['size_bytes'] == models['best']['size_bytes'], archive
-assert archive['last']['identity'] in {'unrecorded', 'recorded_save'}, archive
+assert archive['best'].get('sha256'), archive
+assert archive['last']['identity'] in {'unrecorded', 'recorded_save', 'post_save_rewrite'}, archive
 assert result['training_report'].get('best_metrics'), result['training_report'].get('metrics')
 assert result['training_report'].get('metrics_basis') == 'archived_best_checkpoint_validation'
 evaluated = result['evaluation']
@@ -534,7 +533,7 @@ test('a real registered and verified non-default mother model reaches the isolat
       expect(reportBody.model_binding).toMatchObject({
         basis:'archived_checkpoint',archived_phase:'training',
       });
-      expect(['recorded_save','final_validation_model']).toContain(reportBody.model_binding.identity);
+      expect(['recorded_save','final_validation_model','post_save_rewrite']).toContain(reportBody.model_binding.identity);
       expect(reportBody.model_binding.best).toMatchObject({
         checkpoint_epoch:1,phase:'training',file_name:'best.pt',
       });
@@ -572,7 +571,7 @@ test('a real registered and verified non-default mother model reaches the isolat
     await expect(reportDialog.getByRole('heading',{name:'Val 指标',exact:true})).toBeVisible({timeout:30000});
     await expect(reportDialog.getByRole('heading',{name:'独立 Test 指标',exact:true})).toBeVisible();
     await expect(reportDialog.getByRole('heading',{name:'归档模型绑定证据',exact:true})).toBeVisible();
-    await expect(reportDialog.getByText(/已记录的真实保存|final_eval 验证模型/)).toBeVisible();
+    await expect(reportDialog.getByText(/已记录的真实保存|final_eval 验证模型|保存后最终校验副本/)).toBeVisible();
     await expect(reportDialog.getByRole('heading',{name:/归档 best\.pt 指标/})).toBeVisible();
     await page.screenshot({path:info.outputPath('training-report-nonempty-1280x720.png'),animations:'disabled'});
     await reportDialog.getByRole('button',{name:'关闭',exact:true}).click();
