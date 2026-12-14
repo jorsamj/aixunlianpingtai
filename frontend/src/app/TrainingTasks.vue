@@ -1020,7 +1020,7 @@ async function deleteTask(){
         </template>
       </el-tab-pane>
       <el-tab-pane label="训练资源" name="resources" lazy>
-        <ReadOnlyFacts :fields="[['Worker',task.worker_id],['资源',task.resource_key],['等待原因',task.resource_wait_reason],...Object.entries(task.execution||{}),...Object.entries(telemetry?.runtime_resources||telemetry?.resolved_resources||{})]"/>
+        <ReadOnlyFacts :truncate="['Worker','资源']" :fields="[['Worker',task.worker_id],['资源',task.resource_key],['等待原因',task.resource_wait_reason],...Object.entries(task.execution||{}),...Object.entries(telemetry?.runtime_resources||telemetry?.resolved_resources||{})]"/>
         <template v-if="telemetry?.runtime_metrics?.latest">
           <h3>最近采样</h3>
           <ReadOnlyFacts :fields="Object.entries(telemetry.runtime_metrics.latest)"/>
@@ -1045,7 +1045,7 @@ async function deleteTask(){
       <ReadOnlyFacts v-if="task.error||recovery?.primary_error_code||recovery?.failure_reason" :fields="[
         ['错误码',recovery?.primary_error_code||failureDiagnosis?.code],['任务原始错误',task.error],['恢复服务诊断',recovery?.failure_reason]
       ]"/>
-      <ReadOnlyFacts :fields="[['任务 ID',task.task_id],...(task.related_task_id?[['准备子任务 ID',task.related_task_id] as [string,string]]:([] as [string,string][])),['执行尝试',task.attempt??null],['重试自',task.retry_of||null],['类型',task.kind],['状态',`${labels[task.status]||task.status} (${task.status})`],['持久状态',task.persisted_status],['进度（%）',task.progress_percent],['阶段',task.phase],['算法',task.algorithm_name||task.algorithm_id],['版本',task.version_id],['创建',task.created_at],['开始',task.started_at],['结束',task.finished_at],['耗时',elapsed(task)+'（'+elapsedHint(task)+'）'],['预计剩余',eta(task)],['Worker',task.worker_id],['资源',task.resource_key],['等待原因',task.resource_wait_reason],...Object.entries(task.execution||{})]"/>
+      <ReadOnlyFacts :truncate="['任务 ID','准备子任务 ID','版本','Worker','资源']" :fields="[['任务 ID',task.task_id],...(task.related_task_id?[['准备子任务 ID',task.related_task_id] as [string,string]]:([] as [string,string][])),['执行尝试',task.attempt??null],['重试自',task.retry_of||null],['类型',task.kind],['状态',`${labels[task.status]||task.status} (${task.status})`],['持久状态',task.persisted_status],['进度（%）',task.progress_percent],['阶段',task.phase],['算法',task.algorithm_name||task.algorithm_id],['版本',task.version_id],['创建',task.created_at],['开始',task.started_at],['结束',task.finished_at],['耗时',elapsed(task)+'（'+elapsedHint(task)+'）'],['预计剩余',eta(task)],['Worker',task.worker_id],['资源',task.resource_key],['等待原因',task.resource_wait_reason],...Object.entries(task.execution||{})]"/>
       <p v-if="recovery">恢复证据：{{ recovery.available ? (recovery.recoverable ? '证据可用，服务端标记可恢复' : '证据可用，服务端未标记可恢复') : '证据不可用' }}{{ recovery.task_status ? ' · 任务状态 ' + recovery.task_status : '' }}{{ recovery.failure_stage ? ' · 阶段 ' + recovery.failure_stage : '' }}</p>
     </details>
       </el-tab-pane>
