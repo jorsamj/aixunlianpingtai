@@ -561,6 +561,9 @@ test('a real registered and verified non-default mother model reaches the isolat
     // original task detail tab restored.
     await page.setViewportSize({width:1280,height:720});
     await page.goto(`/app/#/projects/${project}/training/tasks?task=${encodeURIComponent(taskId)}`);
+    // Reload so the detail mounts after training and loads the current log instead
+    // of the creation-time log cached by the pre-training dialog.
+    await page.reload();
     const detailDialog=page.getByRole('dialog',{name:'任务详情',exact:true});
     await expect(detailDialog).toBeVisible({timeout:30000});
     // G17.2 real-backend evidence: the task detail shows this task's real

@@ -58,8 +58,9 @@ test('real overview retains project-scoped GT metrics through a refresh failure'
   await overview.getByRole('link',{name:'算法库',exact:true}).click();
   await expect(page.getByText('总览指标归属核验',{exact:true})).toBeVisible();
   // G02.1 real-backend quality centre: the coverage denominator is the same
-  // project-scoped 3/1 truth, the drill-down lists only this project's real
-  // materials, and the detail link keeps the real material identity.
+  // project-scoped 3/1 truth. The material tab defaults to 质量问题, so choose
+  // 全部 to inspect the real drill-down set; only this project's files appear and
+  // the detail link keeps the real material identity.
   await page.goto(`/app/#/projects/${project}/quality`);
   const coverage=page.getByRole('progressbar',{name:'素材标注覆盖率'});
   await expect(coverage).toHaveAttribute('aria-valuenow','33');
@@ -67,6 +68,9 @@ test('real overview retains project-scoped GT metrics through a refresh failure'
   await expect(measures.locator('div').filter({has:page.getByText('素材',{exact:true})}).locator('dd')).toHaveText('3');
   await expect(measures.locator('div').filter({has:page.getByText('已标注',{exact:true})}).locator('dd')).toHaveText('1');
   await page.getByRole('tab',{name:'素材与标注',exact:true}).click();
+  const filterSelect=page.locator('.quality-centre .tools .el-select').first();
+  await filterSelect.click();
+  await page.getByRole('option',{name:'全部',exact:true}).click();
   const materialRow=page.getByRole('row').filter({hasText:'overview-1.png'});
   await expect(materialRow).toBeVisible({timeout:30000});
   await expect(page.getByRole('row').filter({hasText:'overview-3.png'})).toHaveCount(0);
