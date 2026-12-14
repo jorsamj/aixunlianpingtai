@@ -143,16 +143,28 @@ assert result['training_report']['metrics'], result['training_report'].get('metr
 from platform_core.training_metrics import read_metrics
 telemetry = read_metrics(artifacts.artifact_path(task_id, 'training-metrics.sqlite3'), include_history=True)
 assert telemetry.get('epochs'), telemetry
+# The real trainer had both lifecycle wrappers installed, not just intended.
+assert telemetry.get('recorder_capabilities') == {
+    'final_eval_guard': True, 'checkpoint_recorder': True}, {
+    'recorder_capabilities': telemetry.get('recorder_capabilities'),
+    'runtime_batch': telemetry.get('runtime_batch'),
+    'keys': sorted(telemetry.keys()),
+}
 # Only real training epochs may appear: final_eval re-enters on_fit_epoch_end with a
 # temporarily incremented epoch, which must stay separate validation evidence.
 assert [row['epoch'] for row in telemetry['epochs']] == list(range(1, len(telemetry['epochs']) + 1)), telemetry['epochs']
-assert telemetry.get('final_validation'), 'final validation evidence missing'
+assert telemetry.get('final_validation'), {
+    'epochs': telemetry.get('epochs'),
+    'final_validations': telemetry.get('final_validations'),
+    'checkpoint_history': telemetry.get('checkpoint_history'),
+    'best_epoch': telemetry.get('best_epoch'),
+    'best_checkpoint_epoch': telemetry.get('best_checkpoint_epoch'),
+    'recorder_capabilities': telemetry.get('recorder_capabilities'),
+    'keys': sorted(telemetry.keys()),
+}
 # The archived best.pt identity is recorded from the real save, not inferred.
 assert telemetry.get('best_epoch') == 1, telemetry.get('best_epoch')
 assert telemetry.get('best_checkpoint_epoch') == 1, telemetry.get('best_checkpoint_epoch')
-# The real trainer had both lifecycle wrappers installed, not just intended.
-assert telemetry.get('recorder_capabilities') == {
-    'final_eval_guard': True, 'checkpoint_recorder': True}, telemetry.get('recorder_capabilities')
 # The archive carries the recorded save identity: the delivered file is the one
 # the recorder saw, at this epoch/phase, with the real size and SHA.
 archive = result['training_report'].get('model_archive') or {}
