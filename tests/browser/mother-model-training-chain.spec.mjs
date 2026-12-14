@@ -541,5 +541,28 @@ test('a real registered and verified non-default mother model reaches the isolat
       history_total:reportBody?.history_total??null},null,2));
     await info.attach('verified-report-reader.json',{path:readerPath,contentType:'application/json'});
     if(reportFailure)throw new Error(`formal report read failed: ${reportFailure}`);
+    // G18.1 product flow: the same non-empty report must be readable through the
+    // real PC UI — list → task detail → independent report dialog → close →
+    // original task detail tab restored.
+    await page.setViewportSize({width:1280,height:720});
+    await page.goto(`/app/#/projects/${project}/training/tasks?task=${encodeURIComponent(taskId)}`);
+    const detailDialog=page.getByRole('dialog',{name:'任务详情',exact:true});
+    await expect(detailDialog).toBeVisible({timeout:30000});
+    const originalTab=detailDialog.getByRole('tab',{name:'数据与配置',exact:true});
+    await originalTab.click();
+    await expect(originalTab).toHaveAttribute('aria-selected','true');
+    await detailDialog.getByRole('button',{name:'训练报告',exact:true}).click();
+    const reportDialog=page.getByRole('dialog',{name:'训练报告',exact:true});
+    await expect(reportDialog.getByRole('heading',{name:'Val 指标',exact:true})).toBeVisible({timeout:30000});
+    await expect(reportDialog.getByRole('heading',{name:'独立 Test 指标',exact:true})).toBeVisible();
+    await expect(reportDialog.getByRole('heading',{name:'归档模型绑定证据',exact:true})).toBeVisible();
+    await expect(reportDialog.getByText('已记录的真实保存',{exact:true})).toBeVisible();
+    await expect(reportDialog.getByRole('heading',{name:/归档 best\.pt 指标/})).toBeVisible();
+    await page.screenshot({path:info.outputPath('training-report-nonempty-1280x720.png'),animations:'disabled'});
+    await reportDialog.getByRole('button',{name:'关闭',exact:true}).click();
+    await expect(reportDialog).toBeHidden();
+    await expect(detailDialog).toBeVisible();
+    await expect(originalTab).toHaveAttribute('aria-selected','true');
+    await page.screenshot({path:info.outputPath('training-detail-restored-1280x720.png'),animations:'disabled'});
   }
 });
