@@ -106,6 +106,39 @@ print('SEEDED')
     expect(candidates.items.find(row => row.image_id === 'missing-image').status).toBe('failed');
     await page.screenshot({path: info.outputPath('embedded-ai-review-finish-1280x720.png'),
       animations: 'disabled'});
+
+    // A per-image review policy must not expose the batch finish in Embedded either.
+    const perImageTask = 'embedded-finish-per-image';
+    const seedPerImage = String.raw`
+import app, sys
+from platform_core.task_runtime import TaskRecord, TaskKind, TaskStatus
+from platform_core.annotation_candidates import CandidateStore
+project, task, image, sha = sys.argv[1:]
+r = app.shared_task_repository(); art = app.shared_task_artifacts()
+art.atomic_write_json(task, 'request.json', {'image_ids': [image], 'labels': ['fire'],
+  'review_scope_policy': 'per_image_required',
+  'per_image_missing_review_scopes': {image: ['fire']},
+  'per_image_annotation_versions': {image: 0},
+  'per_image_source_hashes': {image: sha}})
+r.create(TaskRecord.new(task, project, TaskKind.AI_ANNOTATION, 'request.json', 'isolated-per-image'))
+store = CandidateStore(art, task_id=task); store.initialize(labels=['fire'], total_images=1)
+store.append_items([{'image_id': image, 'filename': 'embed-finish.jpg', 'status': 'success',
+  'boxes': [{'id': 'box-a', 'label': 'fire', 'x1': 40, 'y1': 50, 'x2': 400, 'y2': 430}],
+  'width': 640, 'height': 480, 'source_content_sha256': sha,
+  'review_scope_policy': 'per_image_required', 'missing_review_scope': ['fire']}])
+lease = r.claim_next('fixture', {TaskKind.AI_ANNOTATION}, set())
+r.finish(task, lease.lease_token, TaskStatus.AWAITING_CONFIRMATION, 'candidates/manifest.json')
+print('SEEDED')
+`;
+    const perImageSeed = execFileSync('python',
+      ['-c', seedPerImage, project.id, perImageTask, image.id, image.content_sha256],
+      {encoding: 'utf8', env});
+    expect(perImageSeed.trim()).toBe('SEEDED');
+    await page.goto(origin + `/?vue_ai_review=1#ai-review/${perImageTask}`);
+    await expect(workbench).toBeVisible({timeout: 45000});
+    await expect(workbench.getByRole('button', {name: '结束整批', exact: true})).toBeDisabled();
+    await page.screenshot({path: info.outputPath('embedded-ai-review-finish-per-image-1280x720.png'),
+      animations: 'disabled'});
   } finally {
     server.kill();
   }
