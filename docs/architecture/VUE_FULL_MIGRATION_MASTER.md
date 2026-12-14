@@ -2,11 +2,12 @@
 
 ## 当前状态
 
-> 2026-12-14 14:xx 有效状态（顶部统一，历史行保留）。
+> 2026-12-14 16:xx 有效状态（顶部统一，历史行保留）。
 >
-> - 最新远端/PR Head：`e9bc9c0c0`（代码交付 `756a0ccdd`）。本轮 FRS Run `49223388143` 六个 Job 全 SUCCESS（含真实 CPU 训练浏览器链与 G18.1 报告 UI 流程）；`756a0ccdd` 的 Release Regression `49218518072`、Remote Training Runtime `49218517867`/`49218528492`、Algorithm SQL Store、Training Final Validation Hardening 均 **SUCCESS**；`73ba09e1` 的 AI Annotation Recovery 与 ChangLian Login Auth **SUCCESS**；`e9bc9c0c0` 的 Training Input Integrity、AI Annotation Recovery、Auth **SUCCESS**。
-> - **已关闭 13/42**：新增 **G13.1**（模板引用 fail-closed、锁语义、冻结版本自包含、坐标诊断、会话权限、版本读回 API/UI 均有 CI 证据）。其余 29 项：G18.1 为**关闭候选**（业务/浏览器/证据链已通过，截图待人工目视）；G05.2 DEFERRED、RC.2 独立授权阻断；G04.1 维持 `CONTRACT_PASS / REAL_PRETRAINED_FIXTURE_PENDING`。
-> - G18.1 证据：FRS Artifact `16722064564` 含 `training-report-nonempty-1280x720.png`、`training-detail-restored-1280x720.png` 与五份 verified JSON（`model_archive.best.identity=post_save_rewrite`、epoch=1、SHA/size 与归档一致、`metrics_basis=archived_best_checkpoint_validation`、`metric_source=report`、真实 Test 计数）。**当前模型无图像输入能力，本人未能目视截图**；视觉状态保持 `VISUAL_NOT_VERIFIED`，由 GPT/人工凭 Artifact 审计后再关闭。
+> - 最新远端/PR Head：`e113c0112`（代码交付 `756a0ccdd`）。该 SHA 的 **23 个 Workflow 全部 SUCCESS（0 失败）**，含 Frontend Runtime Stabilization 六个 Job、真实 CPU 训练浏览器链、真实后端质量中心/训练日志断言、AI Annotation Recovery、Changlian Auth、Training Input Integrity 等。此前 `756a0ccdd` 的 Release Regression `49218518072`、Remote Training Runtime `49218517867`/`49218528492`、Algorithm SQL Store、Training Final Validation Hardening 均 SUCCESS。
+> - **已关闭 14/42**：本轮新增 **G13.1**、**G02.1**。G02.1 由真实隔离后端 Chrome 证据关闭：同一项目 3 素材/1 已标注 → 覆盖率 33%、质量中心分母一致、素材下钻只含本项目真实文件且保留真实 material identity、跨项目素材不计入分母。其余 28 项：G18.1 为**关闭候选**（业务/浏览器/五份证据全通过，截图待人工目视）；G05.2 DEFERRED、RC.2 独立授权阻断；G04.1 维持 `CONTRACT_PASS / REAL_PRETRAINED_FIXTURE_PENDING`。
+> - G17.2 证据增强：真实训练链在任务详情「日志与诊断」读取到真实训练日志（含 Ultralytics 输出），并断言 `执行尝试=1`、`重试自=未提供`；Legacy/Embedded 宿主实景仍缺，保持 PARTIAL。
+> - G18.1 证据：FRS Artifact `16722064564`（另 `16729989532` 为最新绿跑）含 `training-report-nonempty-1280x720.png`、`training-detail-restored-1280x720.png` 与五份 verified JSON；`model_archive.best.identity=post_save_rewrite`、epoch=1、SHA/size 与归档一致、`metrics_basis=archived_best_checkpoint_validation`、`metric_source=report`、真实 Test 计数。**当前模型无图像输入能力，本人未能目视截图**；视觉状态保持 `VISUAL_NOT_VERIFIED`，由 GPT/人工凭 Artifact 审计后再关闭。
 > - 本轮浏览器链连续捕获三个真实缺陷：采样线程覆盖 summary、final_eval 回调未派发、硬化训练在 strip 后杀进程导致归档代码不执行；最终归档绑定已集中到任务 finalization，覆盖普通与硬化两条路径。
 > - Embedded 宿主口径（产品裁决）：原要求三宿主的页面必须三宿主验收；不在 `catalog-preview-runtime.js` 挂载清单不等于通过。明确不属于 Embedded 范围的页面只能标 `N/A_BY_DESIGN` 并给出业务理由与 Legacy 回退，未经产品确认保持 PARTIAL。
 > - Legacy 依赖：独立 Vue 仍保留合法历史回退入口（任务完整操作、停止任务原页面、完整训练溯源、完整审核工作台等）；不得删除冒充原生化。
@@ -1416,13 +1417,16 @@ Artifact（GPT 可直接取用目视/证据审查）：
 - `73ba09e1`：Release Regression `49205703015`、Remote Training Runtime `49205703123`（真实 CPU + final_eval 重写绑定）、Algorithm SQL Store `49205703003`、Training Final Validation Hardening `49205703110`、AI Annotation Recovery `49205709663`（模板引用/坐标/冻结版本）、Local and ChangLian Login Auth `49205709712` 全部 **SUCCESS**。
 - `64de065a2`：FRS `frontend` Job SUCCESS（新增 `ai-prompt-library.spec.ts`：模板版本/version_id/更新时间读回 + 活动引用拒绝删除可见）；同 Run 的 browser-navigation(2) 因当时的采样覆盖缺陷失败，已由后续修复取代。
 - `756a0ccdd`（中央归档绑定）：Release Regression `49218518072`、Remote Training Runtime `49218517867`/`49218528492`、Algorithm SQL Store、Training Final Validation Hardening 全部 **SUCCESS**。
-- `e9bc9c0c0`（最终 Head，仅关闭按钮选择器）：FRS Run `49223388143` 六个 Job 全 **SUCCESS**（shard 2 真实 CPU 训练 + 归档/报告/UI 闭环）；AI Annotation Recovery、Changlian Login Auth、Training Input Integrity 均 **SUCCESS**。
-- G18.1 Artifact `16722064564`：`training-report-nonempty-1280x720.png`、`training-detail-restored-1280x720.png` 及五份 verified JSON 已生成并下载核验（JSON 字段与 SHA/size/epoch 一致）；截图内容待人工/GPT 目视，视觉状态 `VISUAL_NOT_VERIFIED`。
+- `e9bc9c0c0`（仅关闭按钮选择器）：FRS Run `49223388143` 六个 Job 全 **SUCCESS**（shard 2 真实 CPU 训练 + 归档/报告/UI 闭环）。
+- `e113c0112`（G17.2 日志/attempt + G02.1 真实质量中心）：该 SHA **23 个 Workflow 全部 SUCCESS（0 失败）**；FRS Run `49242570083` 六个 Job 全 SUCCESS，shard 2 真实训练链同时通过日志/attempt 与质量中心分母/下钻断言；Artifact `16729989532`。
+- G18.1 Artifact `16722064564` / `16729989532`：截图与五份 verified JSON 已下载核验；截图内容待人工/GPT 目视，视觉状态 `VISUAL_NOT_VERIFIED`。
 
 ### 最终判定
 
 - **G13.1 关闭（13/42）**：模板引用读取失败 fail-closed（`AI_PROMPT_TEMPLATE_REFERENCES_UNVERIFIED`）；锁超时 `AI_PROMPT_TEMPLATE_LIBRARY_BUSY` 409 且必释放；冻结模板快照自包含、版本不变；无快照任务遇已删除模板拒绝；坐标样本回执/确认/过期/空框/重放/legacy 合同用例；AI 配置治理路由会话权限；模板版本/version_id/更新时间读回 UI 用例。证据：`49205709663`、`49205709712`、`64de065a2` FRS frontend、`e9bc9c0c0` FRS。真实外部推理现场仍属 FIELD 证据，不影响本项软件/浏览器关闭条件。
-- **G18.1 关闭候选**：真实 CPU 训练 → 归档绑定 → 正式报告 → 浏览器列表/详情/报告/关闭恢复 全链在 `e9bc9c0c0` FRS SUCCESS；证据 Artifact `16722064564`。报告读取为 `metric_source=report`、`best_metrics`/`final_metrics` 真实 0 值、`model_binding.identity=post_save_rewrite`、`checkpoint_epoch=1`、归档 SHA/size 一致、`history_source=telemetry`、Test 评测 `succeeded/image_count=1` 且 `predict_imgsz=128`。**唯一未完成**：截图的人工目视（本会话模型无图像输入）；在 GPT/人工凭 Artifact 审计前不写成已关闭。
+- **G02.1 关闭（14/42）**：真实隔离后端 Chrome（`tests/browser/overview-tabs.spec.mjs`，FRS `49242570083` shard 2）验证总览与质量中心同一项目分母：3 素材/1 已标注 → 覆盖率 100%→50%→33.3% 重试保留旧值、跨项目素材不计入；质量中心覆盖率 `aria-valuenow=33`、素材与标注页切换「全部」后只列出本项目真实文件、素材详情下钻保留真实 material identity、另一项目文件不出现。原 G02.1 关条件（指标分母、明细钻取）满足；失败恢复/权限属 G02.2，仍 PARTIAL。
+- **G17.2 证据增强（仍 PARTIAL）**：真实训练链 `mother-model-training-chain` 在任务详情「日志与诊断」读取真实 `train.log`（含 Ultralytics 输出），`执行尝试=1`、`重试自=未提供`；切换/迟到读取身份保护沿用既有本地 Chrome 证据。仍缺 Legacy/Embedded 宿主真实 attempt/日志实景，故不关闭。
+- **G18.1 关闭候选**：真实 CPU 训练 → 归档绑定 → 正式报告 → 浏览器列表/详情/报告/关闭恢复 全链在 `e9bc9c0c0` 与 `e113c0112` FRS SUCCESS；证据 Artifact `16722064564`/`16729989532`。报告读取为 `metric_source=report`、`best_metrics`/`final_metrics` 真实 0 值、`model_binding.identity=post_save_rewrite`、`checkpoint_epoch=1`、归档 SHA/size 一致、`history_source=telemetry`、Test 评测 `succeeded/image_count=1` 且 `predict_imgsz=128`。**唯一未完成**：截图的人工目视（本会话模型无图像输入）；在 GPT/人工凭 Artifact 审计前不写成已关闭。
 - 三个真实缺陷均由托管真实链暴露并已修复：采样线程覆盖 summary；final_eval 回调未派发（改为守卫直接记录）；硬化运行在 `strip_optimizer` 后终止 worker（归档绑定移至任务 finalization，覆盖两条路径）。
 
 ### 后悔药与边界
