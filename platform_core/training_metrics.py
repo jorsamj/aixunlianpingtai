@@ -1191,6 +1191,15 @@ class TrainingMetrics:
             return
         self._guard_final_eval(trainer)
         self._record_best_checkpoint(trainer)
+        # The report may only claim final-validation / checkpoint provenance when
+        # the wrappers were really installed on this trainer, never because a
+        # callback was merely intended.
+        self._merge_summary({"recorder_capabilities": {
+            "final_eval_guard": bool(getattr(
+                getattr(trainer, "final_eval", None), "_platform_metrics_guarded", False)),
+            "checkpoint_recorder": bool(getattr(
+                getattr(trainer, "save_model", None), "_platform_metrics_recording", False)),
+        }})
         try:
             trainer._platform_metrics_bound = self
         except Exception:

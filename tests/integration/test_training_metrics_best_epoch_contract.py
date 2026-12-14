@@ -265,6 +265,10 @@ def test_a_real_cpu_training_binds_the_archived_best_to_its_recorded_save(tmp_pa
     assert summary["best_checkpoint_epoch"] == 1
     assert summary["best_checkpoint_phase"] == "training"
     assert [row["epoch"] for row in summary["epochs"]] == [1]
+    # Both real lifecycle wrappers were installed on the actual trainer.
+    assert summary["recorder_capabilities"] == {
+        "final_eval_guard": True, "checkpoint_recorder": True,
+    }
 
     binding = checkpoint_binding(best, summary)
     assert binding["identity"] == "recorded_save", binding

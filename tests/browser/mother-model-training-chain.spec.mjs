@@ -150,6 +150,9 @@ assert telemetry.get('final_validation'), 'final validation evidence missing'
 # The archived best.pt identity is recorded from the real save, not inferred.
 assert telemetry.get('best_epoch') == 1, telemetry.get('best_epoch')
 assert telemetry.get('best_checkpoint_epoch') == 1, telemetry.get('best_checkpoint_epoch')
+# The real trainer had both lifecycle wrappers installed, not just intended.
+assert telemetry.get('recorder_capabilities') == {
+    'final_eval_guard': True, 'checkpoint_recorder': True}, telemetry.get('recorder_capabilities')
 # The archive carries the recorded save identity: the delivered file is the one
 # the recorder saw, at this epoch/phase, with the real size and SHA.
 archive = result['training_report'].get('model_archive') or {}
@@ -181,6 +184,7 @@ print(json.dumps({'task':task_id,'attempt':after.attempt,'version':version['id']
                     'final_validation':telemetry.get('final_validation'),
                     'final_validations':telemetry.get('final_validations'),
                     'checkpoint_history':telemetry.get('checkpoint_history'),
+                    'recorder_capabilities':telemetry.get('recorder_capabilities'),
                     'epochs':len(telemetry.get('epochs') or [])},
                   'evaluation':{'status':evaluated.get('status'),'image_count':evaluated.get('image_count'),
                     'ground_truth_box_count':evaluated.get('ground_truth_box_count'),

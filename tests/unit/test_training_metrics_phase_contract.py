@@ -83,3 +83,7 @@ def test_binding_a_trainer_twice_does_not_double_wrap_its_lifecycle(tmp_path):
     assert trainer.final_eval is guarded
     assert trainer.save_model is saving
     assert trainer._platform_metrics_bound is recorder
+    # The persisted capability record proves both wrappers were really installed.
+    assert read_metrics(recorder.path)["recorder_capabilities"] == {
+        "final_eval_guard": True, "checkpoint_recorder": True,
+    }
