@@ -7114,6 +7114,15 @@ def _ensure_training_create_job(
                 {"reference_version_id": request_payload["reference_version_id"]}
                 if "reference_version_id" in request_payload else {}
             ),
+            # Persist the base/current version identity for version lineage even
+            # when the client posted base_version_id/effective_base_version_id
+            # instead of the CAS reference field.
+            "base_version_id": str(
+                request_payload.get("base_version_id")
+                or request_payload.get("reference_version_id")
+                or request_payload.get("effective_base_version_id")
+                or ""
+            ).strip(),
             "external_provider": (asset_algorithm or {}).get("provider_type", ""),
             "external_product_id": (asset_algorithm or {}).get("external_product_id", ""),
             "external_analysis_id": str(payload.external_analysis_id or ""),
