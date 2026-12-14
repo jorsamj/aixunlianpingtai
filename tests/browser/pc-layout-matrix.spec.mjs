@@ -6,7 +6,7 @@ import {execFileSync} from 'node:child_process';
 // sidebar must not push content out of the viewport. Visual quality is reviewed
 // separately; this gate only protects verifiable geometry.
 test('PC layout matrix keeps every primary route inside the viewport',async({page,request},info)=>{
-  test.setTimeout(180000);
+  test.setTimeout(360000);
   const setup=await request.post('/api/projects',{data:{name:'PC布局矩阵',labels:[{code:'person'}]}});
   expect(setup.ok()).toBe(true);
   const project=(await setup.json()).id;
@@ -19,12 +19,18 @@ test('PC layout matrix keeps every primary route inside the viewport',async({pag
   const algorithm=await request.post(`/api/v12/projects/${project}/algorithms`,{data:{name:'PC布局算法',algorithm_type:'yolo_ultralytics'}});
   expect(algorithm.ok(),await algorithm.text()).toBe(true);
   const routes=['overview','quality','algorithms','training/tasks','materials','ai/cleaning','labels','nodes/environments'];
+  const ready={
+    overview:'.overview', quality:'.quality-centre', algorithms:'.algorithm-library-heading',
+    'training/tasks':'.training-tasks', materials:'.material-library', 'ai/cleaning':'.cleaning',
+    labels:'.label-tabs', 'nodes/environments':'.training-environments',
+  };
   const viewports=[[1280,720],[1366,768],[1440,900],[1920,1080]];
   for(const [width,height] of viewports){
     await page.setViewportSize({width,height});
     for(const route of routes){
       await page.goto(`/app/#/projects/${project}/${route}`);
-      await page.waitForTimeout(800);
+      // A route-owned ready marker, not a fixed sleep, is the page-loaded evidence.
+      await expect(page.locator(ready[route])).toBeVisible({timeout:20000});
       const geometry=await page.evaluate(()=>{
         const width=window.innerWidth;
         const overflow=document.documentElement.scrollWidth-width;
@@ -55,23 +61,26 @@ test('PC layout matrix keeps every primary route inside the viewport',async({pag
     expect(Math.abs(createBox.x+createBox.width/2-width/2)).toBeLessThanOrEqual(2);
     expect(createBox.x).toBeGreaterThanOrEqual(0);
     expect(createBox.x+createBox.width).toBeLessThanOrEqual(width+1);
+    expect(createBox.y).toBeGreaterThanOrEqual(0);
+    expect(createBox.y+createBox.height).toBeLessThanOrEqual(height+1);
+    // The fixed footer must stay reachable without losing the dialog body.
+    const createCancel=createDialog.getByRole('button',{name:'取消',exact:true});
+    await expect(createCancel).toBeInViewport();
     await page.screenshot({path:info.outputPath(`pc-create-dialog-${width}x${height}.png`),animations:'disabled'});
     await page.reload();
-    // Both sidebar states keep the same geometry contract.
+    // Both sidebar states keep the same geometry contract; a missing desktop
+    // collapse control is a failure, never a silently skipped check.
     await page.goto(`/app/#/projects/${project}/training/tasks`);
-    await page.waitForTimeout(600);
+    await expect(page.locator('main')).not.toHaveAttribute('aria-busy','true',{timeout:30000});
     const collapse=page.getByRole('button',{name:'收起菜单',exact:true});
-    if(await collapse.isVisible().catch(()=>false)){
-      await collapse.click();
-      await page.waitForTimeout(300);
-      const collapsed=await page.evaluate(()=>document.documentElement.scrollWidth-window.innerWidth);
-      expect(collapsed,`collapsed ${width}x${height}`).toBeLessThanOrEqual(1);
-      await expect(page.getByRole('button',{name:'展开菜单',exact:true})).toBeVisible();
-      await page.getByRole('button',{name:'展开菜单',exact:true}).click();
-      await page.waitForTimeout(300);
-      const expanded=await page.evaluate(()=>document.documentElement.scrollWidth-window.innerWidth);
-      expect(expanded,`expanded ${width}x${height}`).toBeLessThanOrEqual(1);
-    }
+    await expect(collapse).toBeVisible({timeout:30000});
+    await collapse.click();
+    const collapsed=await page.evaluate(()=>document.documentElement.scrollWidth-window.innerWidth);
+    expect(collapsed,`collapsed ${width}x${height}`).toBeLessThanOrEqual(1);
+    await expect(page.getByRole('button',{name:'展开菜单',exact:true})).toBeVisible();
+    await page.getByRole('button',{name:'展开菜单',exact:true}).click();
+    const expanded=await page.evaluate(()=>document.documentElement.scrollWidth-window.innerWidth);
+    expect(expanded,`expanded ${width}x${height}`).toBeLessThanOrEqual(1);
     await page.screenshot({path:info.outputPath(`pc-layout-${width}x${height}.png`),animations:'disabled'});
   }
 });
