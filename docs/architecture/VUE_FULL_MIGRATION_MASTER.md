@@ -7,6 +7,9 @@
 > - 最新远端/PR Head：`213a75b40`（代码交付 `213a75b40`）。该 SHA 的 **28 个 Workflow 全部 SUCCESS（0 失败）**，含 Release Regression、Remote Training Runtime（真实 CPU）、Training Final Validation Hardening、Frontend Runtime Stabilization 六个 Job（真实训练链 + 报告 UI + 日志/attempt + 质量中心）、AI Annotation Recovery、Changlian Auth、Training Input Integrity 等。
 > - **已关闭 14/42**：本轮新增 **G13.1**、**G02.1**。G02.1 由真实隔离后端 Chrome 证据关闭：同一项目 3 素材/1 已标注 → 覆盖率 33%、质量中心分母一致、素材下钻只含本项目真实文件且保留真实 material identity、跨项目素材不计入分母。其余 28 项：G18.1 为**关闭候选**（业务/浏览器/五份证据全通过，截图待人工目视）；G05.2 DEFERRED、RC.2 独立授权阻断；G04.1 维持 `CONTRACT_PASS / REAL_PRETRAINED_FIXTURE_PENDING`。
 > - G17.2 证据增强：真实训练链在任务详情「日志与诊断」读取到真实训练日志（含 Ultralytics 输出），并断言 `执行尝试=1`、`重试自=未提供`；Legacy/Embedded 宿主实景仍缺，保持 PARTIAL。
+> - **G12.4 证据增强（独立 Vue 真实 worker）**：`cleaning-real-worker-receipt.spec.mjs` 新增部分失败与保留确认丢 ACK 两项，本地 5/5、FRS `49254669156` SUCCESS；部分失败只失败损坏素材、保留成功证据并提供重试，重试后仍真实失败不伪造成功；丢 ACK 后刷新核对 done、素材已处理且确认 POST 仅一次。清洗页不在 Embedded 挂载清单，`N/A_BY_DESIGN` 待产品确认。
+> - **G03.1 证据增强（CI 待验）**：真实训练链新增版本备注写入/刷新读回，以及“当前版本”普通 DELETE 拒绝与版本仍可读断言；回退需第二版本，仍未覆盖。
+> - **G01.1 证据增强**：新增同名不同 provider 独立会话单测（sid/provider 不同，撤销 local 不影响 changlian）；撤权后读/写 401 已有真实浏览器证据。
 > - 中央归档绑定增加远端保护：远端结果的 run dir 不在控制端本地时，保留 worker 已记录的 `model_archive`/`best_metrics`，不再用未绑定结果覆盖。
 > - G18.1 证据：FRS Artifact `16722064564`（另 `16729989532` 为绿跑）含 `training-report-nonempty-1280x720.png`、`training-detail-restored-1280x720.png` 与五份 verified JSON；`model_archive.best.identity=post_save_rewrite`、epoch=1、SHA/size 与归档一致、`metrics_basis=archived_best_checkpoint_validation`、`metric_source=report`、真实 Test 计数。**当前模型无图像输入能力，本人未能目视截图**；视觉状态保持 `VISUAL_NOT_VERIFIED`，由 GPT/人工凭 Artifact 审计后再关闭。
 > - 本轮浏览器链连续捕获三个真实缺陷：采样线程覆盖 summary、final_eval 回调未派发、硬化训练在 strip 后杀进程导致归档代码不执行；最终归档绑定已集中到任务 finalization，覆盖普通、硬化与远端三条路径。

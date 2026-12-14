@@ -791,6 +791,11 @@ jobs:
             test-results/**/mother-model-*.png
             test-results/**/training-report-*.png
             test-results/**/training-detail-restored-*.png
+            test-results/**/algorithm-version-remark-*.png
+            test-results/**/quality-centre-*.png
+            test-results/**/cleaning-partial-*.png
+            test-results/**/cleaning-keep-ack-*.png
+            test-results/**/cleaning-confirmation-*.png
             test-results/**/verified-training-input.json
             test-results/**/verified-training-archive.json
             test-results/**/verified-report-reader.json

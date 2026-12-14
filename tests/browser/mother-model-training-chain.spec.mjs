@@ -601,5 +601,30 @@ test('a real registered and verified non-default mother model reaches the isolat
     await expect(detailDialog).toBeVisible();
     await expect(originalTab).toHaveAttribute('aria-selected','true');
     await page.screenshot({path:info.outputPath('training-detail-restored-1280x720.png'),animations:'disabled'});
+    // G03.1: the version remark is written and read back through the real UI,
+    // and the version that is still the algorithm's current version cannot be
+    // deleted without the explicit rollback contract.
+    await page.goto(`/app/#/projects/${project}/algorithms?algorithm=${encodeURIComponent(algorithm)}&version=${encodeURIComponent(archived.version)}`);
+    const remark=page.getByRole('textbox',{name:'版本备注',exact:true});
+    await expect(remark).toBeVisible({timeout:30000});
+    const remarkValue=`隔离版本备注 ${taskId.slice(-8)}`;
+    const remarkSave=page.waitForResponse(response=>response.request().method()==='PUT'
+      &&new URL(response.url()).pathname.endsWith(`/versions/${archived.version}`));
+    await remark.fill(remarkValue);
+    await page.getByRole('button',{name:'保存版本备注并核验',exact:true}).click();
+    const saved=await remarkSave;
+    expect(saved.ok(),await saved.text()).toBe(true);
+    await page.reload();
+    const reloadedRemark=page.getByRole('textbox',{name:'版本备注',exact:true});
+    await expect(reloadedRemark).toBeVisible({timeout:30000});
+    await expect(reloadedRemark).toHaveValue(remarkValue);
+    const versionUrl=`/api/v12/projects/${project}/algorithms/${encodeURIComponent(algorithm)}/versions/${encodeURIComponent(archived.version)}`;
+    const currentDelete=await request.delete(versionUrl);
+    // The current version is the reference target for training/evaluation; a
+    // plain delete must be refused and the version must still be readable.
+    expect(currentDelete.status()).toBeGreaterThanOrEqual(400);
+    const stillThere=await request.get(`/api/v12/projects/${project}/algorithms/${encodeURIComponent(algorithm)}?version_id=${encodeURIComponent(archived.version)}`);
+    expect(stillThere.ok(),await stillThere.text()).toBe(true);
+    await page.screenshot({path:info.outputPath('algorithm-version-remark-1280x720.png'),animations:'disabled'});
   }
 });

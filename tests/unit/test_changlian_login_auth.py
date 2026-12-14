@@ -121,6 +121,25 @@ def test_signed_session_is_http_cookie_payload_safe_and_tamper_evident(tmp_path:
     assert manager.verify(token, now=1600) is None
 
 
+def test_same_username_under_different_providers_keeps_independent_sessions(tmp_path: Path):
+    manager = SignedSessionManager(tmp_path / "auth-providers", ttl_seconds=600)
+    local = manager.issue(
+        "alice", provider="local", upstream_expiry_source="local", now=1000)
+    changlian = manager.issue(
+        "alice", provider="changlian", upstream_expiry_source="expires_in", now=1000)
+    assert local != changlian
+    local_claims = manager.verify(local, now=1100)
+    changlian_claims = manager.verify(changlian, now=1100)
+    assert local_claims["username"] == changlian_claims["username"] == "alice"
+    assert local_claims["provider"] == "local"
+    assert changlian_claims["provider"] == "changlian"
+    # Session identity is not the bare username: providers never share a session.
+    assert local_claims["sid"] != changlian_claims["sid"]
+    assert manager.revoke(local, now=1200) is True
+    assert manager.verify(local, now=1200) is None
+    assert manager.verify(changlian, now=1200) is not None
+
+
 def test_browser_guard_keeps_agent_protocol_alive_but_protects_ui_apis():
     assert auth_guard_decision("/static/login.js") == "public"
     assert auth_guard_decision("/login") == "public"
