@@ -1,5 +1,11 @@
 # 既有功能保护与 Vue 试点边界
 
+## VUE-MIGRATION-28（2026-12-15）
+
+- **保持一致**。AI 结束整批仍只走 `/annotation-tasks/{task}/decisions`、CandidateStore、正式 GT 与 TaskRepository；SPA/Embedded 未复制第二套 Store。Embedded 结束整批复用原 Legacy 审核 Owner，转池撤销复用原 `undoAiTransfer60`；逐图补审仍由服务端策略禁止整批拒绝。训练报告继续读取 v44/v12，Val/Test、best/final、归档绑定与缺失语义未改；训练任务与版本详情未改 API、任务状态或权限。
+- **发现差异**。SPA 结束整批补充任务/迭代过期回执保护、跨 Tab 精确删除、损坏记录原值保护、无 Web Locks/安全上下文提前禁用、回执 404 原编号重试；Embedded `AiReviewWorkbench` 原来没有结束整批与直接撤销转池，现已补入口并通过真实隔离测试（per-image 任务按钮禁用）。cleaning 丢失删除确认 ACK 后原先隐藏待核对标记，现始终显示且只在显式刷新确认任务 done 后清除。报告指标改为紧凑三列矩阵并标注口径，截断 SHA 增加复制，指标全缺显示一条说明；训练任务资源/诊断长身份增加截断；版本详情嵌套 `training_lineage` 不再显示 `[object Object]`。
+- **尚未核实**。Embedded 直接“撤销原转池”尚无独立浏览器断言；G12.2 三宿主/角色权限完整矩阵；G18.1 全部截图人工目视；R21 真实 Chrome 125%/150% 缩放；最新精确 SHA 的 FRS 结果。视觉结论保持 `VISUAL_NOT_VERIFIED`。
+
 ## VUE-MIGRATION-27-R2（2026-12-15）
 
 - **保持一致**。AI 审核“结束整批”复用既有 `/annotation-tasks/{task}/decisions`、CandidateStore、正式 GT Owner 与 TaskRepository 终态，不改变拒绝语义、权限、CAS 或任务终态；训练任务仍复用原暂停/继续/停止/删除/恢复 API 与确认；训练报告仍读取 v44 报告与 v12 版本详情，Val/Test/最佳/最终/归档绑定字段未删；训练创建保留三步、全部字段、默认值、草稿、跨页选择、冻结引用与原请求。
