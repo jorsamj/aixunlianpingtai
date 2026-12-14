@@ -2752,6 +2752,21 @@ def _completion_int(*values: Any) -> int:
     return 0
 
 
+def _training_base_version_id(job: Mapping[str, Any], payload: Mapping[str, Any]) -> str:
+    """The base/current version identity recorded in training lineage.
+
+    Inherited training stores the CAS base as ``reference_version_id`` while
+    historical rows may carry ``base_version_id`` or
+    ``effective_base_version_id``; all three name the same owner fact.
+    """
+    for source in (job, payload):
+        for key in ("base_version_id", "reference_version_id", "effective_base_version_id"):
+            value = str(source.get(key) or "").strip()
+            if value:
+                return value
+    return ""
+
+
 def _training_completion_metadata(job: Mapping[str, Any], payload: Mapping[str, Any]) -> dict[str, Any]:
     progress = job.get("training_progress") if isinstance(job.get("training_progress"), dict) else {}
     completed_epochs = _completion_int(job.get("completed_epochs"), progress.get("epoch"), job.get("current_epoch"))
@@ -3399,14 +3414,7 @@ class TrainingHandler:
             snapshot_id=snapshot_id,
             dataset_revision_id=dataset_revision_id,
             framework=str(payload.get("framework") or "ultralytics"),
-            base_version_id=(
-                job.get("base_version_id")
-                or job.get("reference_version_id")
-                or job.get("effective_base_version_id")
-                or payload.get("base_version_id")
-                or payload.get("reference_version_id")
-                or ""
-            ),
+            base_version_id=_training_base_version_id(job, payload),
             base_version_name=job.get("base_version_name"),
             base_model=job.get("model") or payload.get("model"),
             base_selection_reason=job.get("base_selection_reason"),
