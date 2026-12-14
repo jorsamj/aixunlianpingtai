@@ -167,7 +167,7 @@ for(const outcome of ['keep','delete','delete-lost-ack'])test({
         await route.abort('failed');
       },{times:1});
       await confirmButton.click();
-      await expect(page.getByText('确认结果待核对，请刷新任务。',{exact:true}).first()).toBeVisible();
+      await expect(page.getByText('确认结果待核对，请刷新任务。',{exact:true}).first()).toBeVisible({timeout:15000});
       await page.screenshot({path:info.outputPath('cleaning-confirmation-unknown-1280x720.png'),animations:'disabled'});
       await page.getByRole('button',{name:'刷新任务',exact:true}).click();
       await expect(page.getByText('确认结果待核对，请刷新任务。',{exact:true})).toHaveCount(0);

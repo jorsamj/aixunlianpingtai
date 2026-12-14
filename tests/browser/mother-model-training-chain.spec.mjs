@@ -645,12 +645,20 @@ test('a real registered and verified non-default mother model reaches the isolat
     await training.getByRole('button',{name:'上一版本训练素材',exact:true}).click();
     const historical=page.getByRole('dialog',{name:'上一版本训练素材',exact:true});
     await expect(historical.getByText(/历史 Train [45] 张/)).toBeVisible({timeout:30000});
-    for(const name of ['train-gate-0.png','train-gate-1.png','train-gate-2.png','train-gate-3.png']){
-      const row=historical.getByRole('row').filter({hasText:name});
-      await row.locator('label.el-checkbox').click({timeout:10000});
+    // The server marks members that are no longer reusable; select exactly the
+    // enabled rows and use their real count instead of assuming all four names.
+    const historicalStatus=await historical.getByText(/历史 Train \d+ 张 · 本页可复用 \d+ 张/).innerText();
+    const reusable=Number(/本页可复用 (\d+) 张/.exec(historicalStatus)?.[1]||0);
+    expect(reusable).toBeGreaterThan(0);
+    const historicalRows=historical.locator('tbody tr');
+    for(let index=0;index<await historicalRows.count();index++){
+      const label=historicalRows.nth(index).locator('label.el-checkbox');
+      if(((await label.getAttribute('class'))||'').includes('is-disabled'))continue;
+      await label.click({timeout:10000});
     }
+    await expect(historical.getByText(new RegExp(`已选 ${reusable} 张`))).toBeVisible({timeout:10000});
     await historical.getByRole('button',{name:/冻结并加入本次选择/}).click();
-    await expect(training.getByRole('button',{name:/正样本组 4 张/})).toBeVisible({timeout:30000});
+    await expect(training.getByRole('button',{name:new RegExp(`正样本组 ${reusable} 张`)})).toBeVisible({timeout:30000});
     const negativeButton=training.getByRole('button',{name:/从公共池添加负样本/});
     if(!(await negativeButton.innerText()).includes('1 张')){
       await negativeButton.click();
