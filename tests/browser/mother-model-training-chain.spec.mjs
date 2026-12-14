@@ -563,6 +563,22 @@ test('a real registered and verified non-default mother model reaches the isolat
     await page.goto(`/app/#/projects/${project}/training/tasks?task=${encodeURIComponent(taskId)}`);
     const detailDialog=page.getByRole('dialog',{name:'任务详情',exact:true});
     await expect(detailDialog).toBeVisible({timeout:30000});
+    // G17.2 real-backend evidence: the task detail shows this task's real
+    // execution attempt and retry identity, and the log tab renders the real
+    // training log instead of an empty placeholder.
+    const diagnosticsTab=detailDialog.getByRole('tab',{name:'日志与诊断',exact:true});
+    await diagnosticsTab.click();
+    await expect(diagnosticsTab).toHaveAttribute('aria-selected','true');
+    const logPanel=detailDialog.locator('pre[aria-label="训练日志"]');
+    await expect(logPanel).toBeVisible({timeout:30000});
+    await expect(logPanel).not.toBeEmpty();
+    expect((await logPanel.textContent())||'').toMatch(/Ultralytics|epochs completed|Epoch/i);
+    const attemptValue=detailDialog.locator('dt').filter({hasText:'执行尝试'})
+      .locator('xpath=following-sibling::dd[1]');
+    await expect(attemptValue).toHaveText('1');
+    const retryValue=detailDialog.locator('dt').filter({hasText:'重试自'})
+      .locator('xpath=following-sibling::dd[1]');
+    await expect(retryValue).toHaveText('未提供');
     const originalTab=detailDialog.getByRole('tab',{name:'数据与配置',exact:true});
     await originalTab.click();
     await expect(originalTab).toHaveAttribute('aria-selected','true');
