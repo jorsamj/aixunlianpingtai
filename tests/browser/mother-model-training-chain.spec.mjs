@@ -717,10 +717,14 @@ test('a real registered and verified non-default mother model reaches the isolat
     const secondArchived=asJson(python(train,secondTask,project,algorithm));
     expect(secondArchived.version).not.toBe(archived.version);
     const secondVersion=secondArchived.version;
-    const secondDetail=await request.get(`/api/v12/projects/${project}/algorithms/${encodeURIComponent(algorithm)}?version_id=${encodeURIComponent(secondVersion)}`);
+    const secondDetail=await request.get(`/api/v12/projects/${project}/algorithms/${encodeURIComponent(algorithm)}?asset_view=true&version_id=${encodeURIComponent(secondVersion)}`);
     expect(secondDetail.ok(),await secondDetail.text()).toBe(true);
-    const secondVersionBody=(await secondDetail.json()).version;
-    expect(secondVersionBody.training_lineage.base_version_id).toBe(archived.version);
+    const secondDetailBody=await secondDetail.json();
+    const secondVersionBody=secondDetailBody.version
+      ??(secondDetailBody.items||[]).find(row=>row.id===secondVersion)
+      ??(secondDetailBody.versions||[]).find(row=>row.id===secondVersion)
+      ??{};
+    expect(secondVersionBody.training_lineage?.base_version_id).toBe(archived.version);
     // G03.1 reference protection now targets the new current version.
     const currentDelete=await request.delete(`/api/v12/projects/${project}/algorithms/${encodeURIComponent(algorithm)}/versions/${encodeURIComponent(secondVersion)}`);
     expect(currentDelete.status()).toBeGreaterThanOrEqual(400);
