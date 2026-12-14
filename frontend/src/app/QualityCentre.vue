@@ -92,7 +92,9 @@ onMounted(()=>{void loadOverview();switchTab(tab.value)});
       <el-tab-pane name="overview" label="质量概览">
         <div class="quality-summary-head"><h3>标注覆盖</h3><el-button :loading="reads.busy.summary" @click="loadOverview">刷新概况</el-button></div>
         <el-skeleton v-if="reads.busy.summary&&!summary" :rows="2" animated/>
-        <el-alert v-if="reads.errors.summary" :title="reads.errors.summary" type="error" :closable="false"/>
+        <el-alert v-if="reads.errors.summary" :title="reads.errors.summary" type="error" :closable="false">
+          <el-button size="small" :loading="reads.busy.summary" @click="loadOverview">重试概况</el-button>
+        </el-alert>
         <dl v-if="summary" class="measures">
           <div><dt>素材</dt><dd>{{summary.material_summary.total.toLocaleString()}}</dd></div>
           <div><dt>已标注</dt><dd>{{summary.material_summary.annotated.toLocaleString()}}</dd></div>
@@ -112,7 +114,10 @@ onMounted(()=>{void loadOverview();switchTab(tab.value)});
           <el-button :loading="reads.busy.check" :disabled="!page?.items.length||reads.busy.issues" @click="checkVisible">检查本页素材</el-button>
           <span class="scope-note">仅检查当前页最多 30 张，不是全库审计</span>
         </div>
-        <el-alert v-if="reads.errors.issues||reads.errors.check" :title="reads.errors.issues||reads.errors.check" type="error" :closable="false"/>
+        <el-alert v-if="reads.errors.issues||reads.errors.check" :title="reads.errors.issues||reads.errors.check" type="error" :closable="false">
+          <el-button size="small" :loading="reads.busy.issues" @click="loadIssues(cursor)">重试素材读取</el-button>
+          <el-button v-if="page?.items.length" size="small" :loading="reads.busy.check" :disabled="reads.busy.issues" @click="checkVisible">重试本页检查</el-button>
+        </el-alert>
         <el-table :data="page?.items||[]" v-loading="reads.busy.issues" row-key="id" empty-text="此范围暂无素材">
           <el-table-column label="素材" min-width="230"><template #default="{row}">{{row.filename||row.name||row.id}}</template></el-table-column>
           <el-table-column prop="split" label="用途" min-width="100"/>
@@ -139,7 +144,9 @@ onMounted(()=>{void loadOverview();switchTab(tab.value)});
       <el-tab-pane name="training" label="训练与评测">
         <div class="tools"><el-button :loading="reads.busy.training" @click="loadTraining">刷新近期训练</el-button><el-button :loading="reads.busy.trend" @click="loadTrend">读取近 7 天状态</el-button>
           <router-link :to="{name:'training-tasks',params,query:{kind:'TRAINING'}}">全部训练任务</router-link></div>
-        <el-alert v-if="reads.errors.training" :title="reads.errors.training" type="error" :closable="false"/><p v-if="trend" class="scope-note">近 7 天训练任务 {{ trend.total }} 条（另有准备任务 {{ trend.prepare_total??0 }} 条）<template v-if="trendParts.length">：<template v-for="part in trendParts" :key="part.status">{{ part.label }} {{ part.count }} · </template></template><template v-else>：窗口内没有任务</template></p><p v-if="reads.errors.trend" class="scope-note">近 7 天状态未读取：{{ reads.errors.trend }}</p>
+        <el-alert v-if="reads.errors.training" :title="reads.errors.training" type="error" :closable="false">
+          <el-button size="small" :loading="reads.busy.training" @click="loadTraining">重试训练列表</el-button>
+        </el-alert><p v-if="trend" class="scope-note">近 7 天训练任务 {{ trend.total }} 条（另有准备任务 {{ trend.prepare_total??0 }} 条）<template v-if="trendParts.length">：<template v-for="part in trendParts" :key="part.status">{{ part.label }} {{ part.count }} · </template></template><template v-else>：窗口内没有任务</template></p><p v-if="reads.errors.trend" class="scope-note">近 7 天状态未读取：{{ reads.errors.trend }} <el-button link size="small" :loading="reads.busy.trend" @click="loadTrend">重试状态</el-button></p>
         <el-table :data="tasks?.items||[]" v-loading="reads.busy.training" row-key="task_id" empty-text="暂无训练任务">
           <el-table-column label="算法" min-width="190"><template #default="{row}">{{row.algorithm_name||row.algorithm_id||row.task_id}}</template></el-table-column>
           <el-table-column label="状态" min-width="110"><template #default="{row}"><TaskStatusTag :status="row.status"/></template></el-table-column>
