@@ -1367,6 +1367,7 @@ Artifact（GPT 可直接取用目视/证据审查）：
 - 每阶段 `final_validations` 独立保存并绑定被验证的权重文件；`final_validation` 仅作兼容的最近值。
 - `train_worker` 归档时用 `checkpoint_binding` 把最终 `best.pt` 绑定到真实保存事件，写入 `training_report.model_archive`（含 selection_rule、archived_phase、best/last、history_best、phase_checkpoints、final_validations）。
 - 只有主归档文件确实是 best 时才写 `training_report.best_metrics`（对归档文件真实 `val` 的结果），并写 `metrics_basis`；仅有 last 时不得冒充 best。
+- **final_eval 重写发现的真实语义冲突**：Ultralytics 8.4.127 `final_eval` 在验证前先对 `best.pt` 执行 `strip_optimizer`，归档字节不再是保存瞬间的同一版本，旧的 size/mtime 身份会失配。现由 `record_final_validation` 记录来源保存轮的 epoch/fitness 与 `rewritten_by_final_eval` 标记，`checkpoint_binding` 将该副本绑定回真实保存轮次（`identity=final_validation_model`、`evidence=final_validation`），而不是宣布未绑定或猜测轮次；报告显式展示该重写事实。新增 unit 用例与真实 CPU 合同断言覆盖该路径。
 - 报告读取层新增 `model_binding`：`basis=archived_checkpoint` 时以归档保存轮次为准；归档无法绑定时 `best_checkpoint_epoch=null` 并给出警告，不回退 EarlyStopping 轮次；历史任务保留 `legacy_summary` 兼容语义。
 - 新增 `tests/unit/test_training_checkpoint_provenance.py`（15 项）：并列 fitness、弱/强阶段、零 fitness、未知 fitness、保存失败、未重写、文件被改写、每阶段 final validation、早停计划/实际、attempt 隔离、同 attempt 重启、reader 绑定与未绑定。以上均通过。
 - 真实 CPU 训练取证已加入 `tests/integration/test_training_metrics_best_epoch_contract.py`（CI）：真实 `YOLO` 训练后断言归档 `best.pt` 绑定 `recorded_save`、epoch=1、`last.pt` 不得声称保存轮次、`final_validations` 的 size/mtime 与归档文件一致、`recorder_capabilities` 两项包装均为 True。本地未执行该真实训练（遵守本机硬件保护），由 Remote Training Runtime 执行。
@@ -1409,9 +1410,9 @@ Artifact（GPT 可直接取用目视/证据审查）：
 ### 精确 SHA CI
 
 - `bfa4f735`：Algorithm SQL Store Run `49200543910` SUCCESS；v42.25 Release Regression Run `49200544149` SUCCESS。
-- `9d216149`：v42.25 Release Regression Run `49201379647` SUCCESS（含原两个失败用例与包装能力断言）。此后仅前端/报告投影/文档/Workflow 路径变化，Release Regression 选择集内的训练真值代码未再改变。
-- `64f488f6`、`b870d16f`、`0edf7b9b`、`2aca79e8`：已正常快进推送。查询时 Frontend Runtime Stabilization、Remote Training Runtime、AI Annotation Recovery 均在 queued（GitHub 托管 Runner 排队）；`2aca79e8` 的 Release Regression Run `49204044965` 亦为 queued。
-- 结论：以最新 `2aca79e8` 的托管结果为准；旧 SHA 队列与 PR 侧绿灯不得替代该 SHA 的真实训练链/浏览器证据。未取得结果前，G13.1/G18.1 只保持关闭候选。
+- `9d216149`：v42.25 Release Regression Run `49201379647` SUCCESS（含原两个失败用例与包装能力断言）。
+- `2aca79e8`：v42.25 Release Regression Run `49204044965` **SUCCESS**。
+- 最新远端 HEAD `73ba09e1`（final_eval 重写绑定 + 历史 attempt 报告投影）：v42.25 Release Regression、Remote Training Runtime、Frontend Runtime Stabilization、AI Annotation Recovery 在查询时均 queued（GitHub 托管 Runner 队列积压）。旧 SHA 结果与 PR 侧绿灯不得替代该 SHA 的真实训练链/浏览器证据；未取得结果前 G13.1/G18.1 只保持关闭候选。
 
 ### 后悔药与边界
 
