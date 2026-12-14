@@ -715,6 +715,7 @@ jobs:
           tests/browser/annotation-ui-governance.spec.mjs
           tests/browser/ai-review-workbench.spec.mjs
           tests/browser/ai-review-api-roundtrip.spec.mjs
+          tests/browser/native-ai-review-partial.spec.mjs
           tests/browser/training-evaluation-diagnostics.spec.mjs
           tests/browser/navigation-readiness.spec.mjs
           tests/browser/frontend-lifecycle-races.spec.mjs
@@ -800,6 +801,7 @@ jobs:
             test-results/**/cleaning-confirmation-*.png
             test-results/**/pc-layout-*.png
             test-results/**/mother-model-eval-cancelled-*.png
+            test-results/**/ai-review-partial-*.png
             test-results/**/verified-training-input.json
             test-results/**/verified-training-archive.json
             test-results/**/verified-report-reader.json
