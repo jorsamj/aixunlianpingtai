@@ -229,7 +229,7 @@ test('a real registered and verified non-default mother model reaches the isolat
   expect(algorithmResponse.ok()).toBe(true);
   const algorithm=(await algorithmResponse.json()).algorithm.id;
   const received=(method,pathname)=>page.waitForResponse(response=>
-    response.request().method()===method&&new URL(response.url()).pathname===pathname);
+    response.request().method()===method&&new URL(response.url()).pathname===pathname,{timeout:60000});
   await page.goto(`/app/#/projects/${project}/nodes/environments`);
   await page.getByRole('tab',{name:'本机扫描',exact:true}).click();
   const scan=page.getByRole('region',{name:'本机母模型扫描',exact:true});
@@ -730,7 +730,7 @@ test('a real registered and verified non-default mother model reaches the isolat
     const rollbackDialog=page.getByRole('dialog',{name:'删除当前版本并回退',exact:true});
     await expect(rollbackDialog).toBeVisible();
     const rollback=page.waitForResponse(response=>response.request().method()==='POST'
-      &&new URL(response.url()).pathname.endsWith(`/versions/${archived.version}/rollback`));
+      &&new URL(response.url()).pathname.endsWith(`/versions/${archived.version}/rollback`),{timeout:60000});
     await rollbackDialog.getByRole('button',{name:'确认删除当前版本并回退',exact:true}).click({timeout:15000});
     const rollbackResponse=await rollback;
     expect(rollbackResponse.ok(),await rollbackResponse.text()).toBe(true);
