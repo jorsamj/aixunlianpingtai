@@ -10,6 +10,7 @@ import TrainingMaterials from './TrainingMaterials.vue';
 import ModelTransferPlan from './ModelTransferPlan.vue';
 import TrainingAdvancedLabels from './TrainingAdvancedLabels.vue';
 import TrainingHistoricalMaterials from './TrainingHistoricalMaterials.vue';
+import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
 import {previewMatchesOutputLabels,type AdvancedOutputLabel,type TransferPreview} from './training-output-labels';
 import {removeResolvedTrainingMaterials} from '../../../static/modules/training-material-summary-runtime.js';
 import {createTrainingDraft,trainingConfigurationDefaults,trainingInheritedDefaults,trainingInheritedActual,trainingBaseVersionFromAlgorithm,trainingDraftToRequest} from '../../../static/modules/training-draft.js';
@@ -178,6 +179,27 @@ const parameterSources=computed(()=>{
   ];
 });
 const target=computed(()=>targets.value.find(row=>String(row.id)===targetId.value)),engine=computed(()=>target.value?.algorithms?.find((row:any)=>String(row.key)===engineKey.value)),base=computed(()=>trainingBaseVersionFromAlgorithm(asset.value||{})),preset=computed(()=>trainingModePresetFrom(draft.trainingMode,Boolean(draft.baseVersionId),serverPresets.value));
+const trainingModeLabels:Record<string,string>={quick:'快速',full:'完整',complex:'复杂',custom:'自定义'};
+// Step 3 confirms the real submitted scope, not a decorative summary: split mode,
+// frozen material references, base identity and the common parameters that the
+// server will receive.
+const confirmFacts=computed<[string,unknown][]>(()=>[
+  ['训练算法',asset.value?.name||algorithmId],
+  ['训练基座',baseSummaryLabel.value],
+  ['运行资源',target.value?.name||'尚未选择'],
+  ['训练模式',trainingModeLabels[draft.trainingMode]||draft.trainingMode],
+  ['设备',devices.value.find((row:any)=>String(row.id)===String(draft.resource.device))?.label||draft.resource.device||'自动'],
+  ['队列优先级',draft.priority],
+  ['Train 素材',draft.splitMode==='fixed_zip_train_val_test'
+    ?`${draft.zipSourceJobIds.length} 个 ZIP 来源`:`${train.value.count} 张`],
+  ['Val',draft.splitMode==='fixed_zip_train_val_test'?'按 ZIP 来源固定划分':`${draft.validationPercent}%`],
+  ['Test',draft.splitMode==='independent_test_set'?`${test.value.count} 张`
+    :draft.splitMode==='random_test_from_training_pool'?`${draft.experimentPercent}%`:'按 ZIP 来源固定划分'],
+  ['正式 GT 标签',draft.newLabelCodes.join('、')||'继承版本合同'],
+  ['Epochs',draft.config.epochs],['图像尺寸',draft.config.imgsz],
+  ['Batch',draft.resource.batch],['精度',draft.config.precision||'自动'],
+  ['素材冻结引用',draft.trainSelectionRef||positive.value.reference||'未提供'],
+]);
 function motherModelUnavailable(row:any){
   if(target.value?.type==='local'&&target.value.environment_status&&target.value.environment_status!=='AVAILABLE')return '本机训练环境尚不可用';
   if(row.public_mother_eligible===false)return row.public_mother_code==='PUBLIC_ELIGIBILITY_UNREGISTERED'?'未登记为公共母模型，请先登记并核对来源':'未取得公共母模型资格';
@@ -663,7 +685,7 @@ void load();
   <p class="summary-status" role="status">{{stage==='idle'?'提交前核验训练资格与素材范围':stageLabel}}</p>
 </aside>
 </div>
-<el-dialog append-to-body v-model="finalConfirm" title="确认本次训练" :close-on-click-modal="false"><p>素材 {{train.count}} 张；标签 {{draft.newLabelCodes.join('、')||'继承版本合同'}}；实际 Worker 与冻结划分在任务创建后确认。</p><details class="training-confirm-evidence"><summary>查看本次核验证据</summary><pre>{{JSON.stringify(preview,null,2)}}</pre></details><template #footer><el-button @click="finalConfirm=false" :disabled="busy">返回修改</el-button><el-button type="primary" @click="submit" :loading="busy">确认核验并创建</el-button></template></el-dialog><footer v-if="embedded" class="creation-footer">
+<el-dialog append-to-body v-model="finalConfirm" title="确认本次训练" width="min(720px, 94vw)" :close-on-click-modal="false"><ReadOnlyFacts compact two-column :truncate="['素材冻结引用']" :fields="confirmFacts"/><p>实际 Worker、冻结划分与类别顺序在任务创建后由服务端确认；此处不会提前宣称训练成功。</p><details class="training-confirm-evidence"><summary>查看本次核验证据</summary><pre>{{JSON.stringify(preview,null,2)}}</pre></details><template #footer><el-button @click="finalConfirm=false" :disabled="busy">返回修改</el-button><el-button type="primary" @click="submit" :loading="busy">确认核验并创建</el-button></template></el-dialog><footer v-if="embedded" class="creation-footer">
  <el-button class="creation-cancel" @click="emit('cancel')">{{stage==='created'?'关闭':'取消'}}</el-button>
  <el-button v-if="step>1&&stage==='idle'" :disabled="busy" @click="changeStep(step-1)">上一步</el-button>
  <el-button v-if="step<3" type="primary" :disabled="busy" @click="changeStep(step+1)">下一步</el-button>
