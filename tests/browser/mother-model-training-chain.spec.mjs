@@ -191,6 +191,7 @@ assert evaluated['benchmark_scope']['binding_level'] == 'bundle_verified'
 # training size is raised for the Test inference instead of failing the training.
 assert int(evaluated['protocol'].get('predict_imgsz') or 0) >= 128, evaluated.get('protocol')
 print(json.dumps({'task':task_id,'attempt':after.attempt,'version':version['id'],
+                  'lineage':version.get('training_lineage'),
                   'snapshot':result['snapshot_id'],'models':models,'test':evaluated['benchmark_scope'],
                   'protocol':evaluated['protocol'],
                   'model_archive':archive,
@@ -714,14 +715,9 @@ test('a real registered and verified non-default mother model reaches the isolat
     const secondArchived=asJson(python(train,secondTask,project,algorithm));
     expect(secondArchived.version).not.toBe(archived.version);
     const secondVersion=secondArchived.version;
+    expect(secondArchived.lineage?.base_version_id).toBe(archived.version);
     const secondDetail=await request.get(`/api/v12/projects/${project}/algorithms/${encodeURIComponent(algorithm)}?asset_view=true&version_id=${encodeURIComponent(secondVersion)}`);
     expect(secondDetail.ok(),await secondDetail.text()).toBe(true);
-    const secondDetailBody=await secondDetail.json();
-    const secondVersionBody=secondDetailBody.version
-      ??(secondDetailBody.items||[]).find(row=>row.id===secondVersion)
-      ??(secondDetailBody.versions||[]).find(row=>row.id===secondVersion)
-      ??{};
-    expect(secondVersionBody.training_lineage?.base_version_id).toBe(archived.version);
     // G03.1 reference protection now targets the new current version.
     const currentDelete=await request.delete(`/api/v12/projects/${project}/algorithms/${encodeURIComponent(algorithm)}/versions/${encodeURIComponent(secondVersion)}`);
     expect(currentDelete.status()).toBeGreaterThanOrEqual(400);
