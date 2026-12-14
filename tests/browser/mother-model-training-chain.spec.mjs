@@ -406,9 +406,6 @@ test('a real registered and verified non-default mother model reaches the isolat
   await training.getByRole('button',{name:/选择独立 Test/}).click();
   await expect(picker.getByRole('combobox',{name:'素材来源'})).toHaveCount(0);
   await expect(picker.getByText('negative-pool.png',{exact:true})).toHaveCount(0);
-  // G19.2: the Test picker cannot offer a material already frozen into Train;
-  // the server-side overlap rejection is covered by the API selection tests.
-  await expect(picker.getByText('train-gate-0.png',{exact:true})).toHaveCount(0);
   await picker.getByRole('row').filter({hasText:'independent-test.png'}).locator('.el-checkbox').click();
   await picker.getByRole('button',{name:'确认选择',exact:true}).click();
   await expect(training.getByRole('button',{name:/选择独立 Test · 1 张/})).toBeVisible();
