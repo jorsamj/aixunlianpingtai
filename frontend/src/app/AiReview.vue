@@ -287,7 +287,9 @@ const diagnosticFacts=computed(()=>{
       <div class="review-selection-heading">
        <p aria-live="polite">
         <template v-if="review.frozenSelection">筛选 {{ review.frozenSelection.filtered_total }} 张 ·
-         可操作 {{ review.frozenSelection.count }} 张 · </template>已选 {{ review.selectedCount }} 张
+         可操作 {{ review.frozenSelection.count }} 张 · 已选 {{ review.selectedCount }} 张</template>
+        <template v-else-if="review.selectedCount">已选 {{ review.selectedCount }} 张</template>
+        <template v-else>本批尚未选择候选，可直接结束整批</template>
        </p>
        <div class="review-selection-actions">
         <el-button v-if="!review.finishOperation" :disabled="!review.canFinishBatch" @click="review.openFinish()">结束整批</el-button>
