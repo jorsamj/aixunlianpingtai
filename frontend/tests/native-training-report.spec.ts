@@ -84,6 +84,16 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   await expect(page.locator('.native-report')).not.toContainText('[object Object]');
   await page.setViewportSize({width:1280,height:720});
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+  // Report content may wrap, but no panel or non-truncated fact may push its own
+  // text box horizontally; only explicitly ellipsized SHA/ID values may clip.
+  const reportOverflow=await page.evaluate(()=>{
+    const root=document.querySelector('.native-report');
+    if(!root)return ['missing report'];
+    return [...root.querySelectorAll('.report-panel, .readonly-facts dt, .readonly-facts dd:not(.ellipsis)')]
+      .filter(element=>element.scrollWidth>element.clientWidth+1)
+      .map(element=>`${element.tagName}:${(element.textContent||'').slice(0,50)}`);
+  });
+  expect(reportOverflow).toEqual([]);
   await page.screenshot({path:info.outputPath('vue-report-trace-1280x720.png'),animations:'disabled'});
   expect(paths.filter(path=>path==='/api/v12/projects/p/algorithms/a')).toHaveLength(1);
   await page.getByRole('button',{name:'训练概况',exact:true}).click();

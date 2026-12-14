@@ -107,6 +107,9 @@ test('原生单图决定按真实回执恢复，保留逐图范围、候选隔�
     const reviewState=inspector.getByRole('status',{name:'审核状态'});
     await page.setViewportSize({width:1366,height:768});
     await page.goto(origin+'/app/#/projects/'+project+'/ai/tasks/'+task+'/review');
+    // A per-image review task must not offer the batch finish the server forbids.
+    await expect(page.getByRole('button',{name:'结束整批',exact:true})).toBeDisabled();
+    await expect(page.getByText(/逐图补审任务需逐张处理/)).toBeVisible();
     await select(names[0]);
     await expect(reject).toBeEnabled();
     await expect(adopt).toBeDisabled();

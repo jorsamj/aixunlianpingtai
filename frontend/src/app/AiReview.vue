@@ -284,15 +284,19 @@ const diagnosticFacts=computed(()=>{
      </section>
      <section v-if="review.task.status.toUpperCase()==='AWAITING_CONFIRMATION'" class="review-selection"
       aria-label="候选选择">
-      <div class="review-selection-heading">
-       <p aria-live="polite">
-        <template v-if="review.frozenSelection">筛选 {{ review.frozenSelection.filtered_total }} 张 ·
-         可操作 {{ review.frozenSelection.count }} 张 · 已选 {{ review.selectedCount }} 张</template>
-        <template v-else-if="review.selectedCount">已选 {{ review.selectedCount }} 张</template>
-        <template v-else>本批尚未选择候选，可直接结束整批</template>
-       </p>
+      <div class="review-finish-bar" role="group" aria-label="整批审核">
+       <p>整批审核 · 待处理 {{ review.page?.summary?.remaining_reviewable ?? '未提供' }} 张</p>
        <div class="review-selection-actions">
         <el-button v-if="!review.finishOperation" :disabled="!review.canFinishBatch" @click="review.openFinish()">结束整批</el-button>
+       </div>
+       <small v-if="review.finishUnavailable" class="review-unavailable">{{ review.finishUnavailable }}</small>
+      </div>
+      <div v-if="review.selectedCount || review.frozenSelection" class="review-selection-heading">
+       <p aria-live="polite">
+        <template v-if="review.frozenSelection">筛选 {{ review.frozenSelection.filtered_total }} 张 ·
+         可操作 {{ review.frozenSelection.count }} 张 · </template>已选 {{ review.selectedCount }} 张
+       </p>
+       <div class="review-selection-actions">
         <el-button v-if="review.selectedCount" type="primary" :disabled="!review.canPrepareFormal" @click="review.prepareFormal()">
          正式入库已选 {{ review.selectedCount }} 张
         </el-button>
@@ -344,25 +348,6 @@ const diagnosticFacts=computed(()=>{
        <template #footer>
         <el-button :disabled="review.formalBusy" @click="review.cancelFormal()">取消</el-button>
         <el-button :loading="review.formalBusy" @click="review.confirmFormal()">确认写入正式 GT</el-button>
-       </template>
-      </el-dialog>
-      <el-dialog :model-value="!!review.finishPlan" title="结束本批审核" width="min(520px, 92vw)"
-       :close-on-click-modal="false" :close-on-press-escape="!review.finishBusy"
-       :show-close="!review.finishBusy" @close="review.cancelFinish()">
-       <template v-if="review.finishPlan">
-        <dl class="review-dialog-metrics">
-         <div><dt>已正式入库</dt><dd>{{ review.finishPlan.counts.committed }}</dd></div>
-         <div><dt>已采用待提交</dt><dd>{{ review.finishPlan.counts.accepted }}</dd></div>
-         <div><dt>未决候选</dt><dd>{{ review.finishPlan.counts.unreviewed }}</dd></div>
-         <div><dt>已拒绝</dt><dd>{{ review.finishPlan.counts.rejected }}</dd></div>
-         <div><dt>生成失败</dt><dd>{{ review.finishPlan.counts.failed }}</dd></div>
-        </dl>
-        <p>确认后结束本任务整批审核：已采用候选提交正式 GT；未决候选按原规则标记为拒绝，不写入正式 GT；生成失败项保持失败，不会被伪造成成功。</p>
-        <p>范围按审核修订 {{ review.finishPlan.revision }}、待处理 {{ review.finishPlan.expectedRemaining }} 张核对；范围变化时服务端会拒绝，不会静默改变。</p>
-       </template>
-       <template #footer>
-        <el-button :disabled="review.finishBusy" @click="review.cancelFinish()">取消</el-button>
-        <el-button type="primary" :loading="review.finishBusy" @click="review.submitFinish()">确认结束整批</el-button>
        </template>
       </el-dialog>
       <div v-if="review.bulkIntent || review.bulkExecution || review.bulkPendingUnknown || review.bulkCreatePending || review.bulkConflict || review.lastBulkResult" class="review-bulk" role="status">
@@ -471,6 +456,25 @@ const diagnosticFacts=computed(()=>{
       </template>
       </el-dialog>
      </section>
+     <el-dialog :model-value="!!review.finishPlan" title="结束本批审核" width="min(520px, 92vw)"
+      :close-on-click-modal="false" :close-on-press-escape="!review.finishBusy"
+      :show-close="!review.finishBusy" @close="review.cancelFinish()">
+      <template v-if="review.finishPlan">
+       <dl class="review-dialog-metrics">
+        <div><dt>已正式入库</dt><dd>{{ review.finishPlan.counts.committed }}</dd></div>
+        <div><dt>已采用待提交</dt><dd>{{ review.finishPlan.counts.accepted }}</dd></div>
+        <div><dt>未决候选</dt><dd>{{ review.finishPlan.counts.unreviewed }}</dd></div>
+        <div><dt>已拒绝</dt><dd>{{ review.finishPlan.counts.rejected }}</dd></div>
+        <div><dt>生成失败</dt><dd>{{ review.finishPlan.counts.failed }}</dd></div>
+       </dl>
+       <p>确认后结束本任务整批审核：已采用候选提交正式 GT；未决候选按原规则标记为拒绝，不写入正式 GT；生成失败项保持失败，不会被伪造成成功。</p>
+       <p>范围按审核修订 {{ review.finishPlan.revision }}、待处理 {{ review.finishPlan.expectedRemaining }} 张核对；范围变化时服务端会拒绝，不会静默改变。</p>
+      </template>
+      <template #footer>
+       <el-button :disabled="review.finishBusy" @click="review.cancelFinish()">取消</el-button>
+       <el-button type="primary" :loading="review.finishBusy" @click="review.submitFinish()">确认结束整批</el-button>
+      </template>
+     </el-dialog>
      <p v-if="review.pageBusy" role="status">正在读取候选…</p>
      <div v-else-if="review.pageError" role="alert">{{ review.pageError }} <el-button @click="review.reloadPage()">重试</el-button></div>
      <div v-else-if="review.page?.task_error" role="status">{{ review.page.task_error.message }}
@@ -655,9 +659,13 @@ const diagnosticFacts=computed(()=>{
 .review-inspector dl { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 5px 10px; }
 .review-inspector dd { margin: 0; }
 .review-selection { margin-top:10px;padding:var(--ui-space-2) var(--ui-space-3);border:1px solid var(--workspace-line);border-radius:var(--ui-radius-control);background:var(--workspace-page); }
+.review-finish-bar { display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-top:10px;padding:var(--ui-space-2) var(--ui-space-3);border:1px solid var(--workspace-line);border-radius:var(--ui-radius-control);background:var(--workspace-page); }
+.review-selection .review-finish-bar { margin:0 0 8px;padding:0 0 8px;border:0;border-bottom:1px solid var(--workspace-line);border-radius:0;background:transparent; }
+.review-finish-bar p { margin:0;font-weight:600; }
 .review-selection-heading { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-bottom:8px; font-weight:600; }
 .review-selection-actions { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
 .review-selection-actions :deep(.el-button) { margin:0; }
+.review-unavailable { display:block; color:var(--workspace-muted); font-size:12px; }
 .review-notice, .review-bulk { margin-block: 8px; padding: 8px 10px; border-radius: 6px; background: var(--workspace-page); }
 .review-finish-status {
   display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;

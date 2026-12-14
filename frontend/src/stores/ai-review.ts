@@ -68,7 +68,12 @@ export const useAiReviewStore=defineStore('ai-review-native',()=>{
   const canSelect=computed(()=>task.value?.status.toUpperCase()==='AWAITING_CONFIRMATION'&&!!page.value
     &&!pageBusy.value&&!pageError.value&&!selectionBusy.value&&!page.value.task_error&&!formalLocked.value);
   const canBulkFormal=computed(()=>frozenSelection.value?.purpose==='gt'&&canSelect.value&&selectedCount.value>0&&!bulkBusy.value);
-  const canFinishBatch=computed(()=>task.value?.status.toUpperCase()==='AWAITING_CONFIRMATION'
+  // The existing server contract forbids accept_unmentioned/reject_unmentioned on
+  // per-image review tasks; the UI must not offer an operation the server rejects.
+  const finishUnavailable=computed(()=>task.value?.review_scope_policy==='per_image_required'
+    ?'逐图补审任务需逐张处理；服务端禁止整批拒绝未查看的其他分页。':'');
+  const canFinishBatch=computed(()=>!finishUnavailable.value
+    &&task.value?.status.toUpperCase()==='AWAITING_CONFIRMATION'
     &&!!page.value&&!pageBusy.value&&!pageError.value&&!page.value.task_error
     &&validRevision(page.value.review_revision)&&!decisionBusy.value&&!decision.value
     &&!draftOutstanding.value&&!formalLocked.value&&!bulkBusy.value);
@@ -1166,7 +1171,7 @@ export const useAiReviewStore=defineStore('ai-review-native',()=>{
     formalPlan,formalOperation,formalBusy,formalLocked,formalNotice,formalUnavailable,canPrepareFormal,
     prepareFormal,cancelFormal,confirmFormal,recoverFormal,
     finishPlan,finishOperation,finishBusy,finishNotice,finishError,finishStorageError,lastFinishResult,
-    canFinishBatch,openFinish,cancelFinish,submitFinish,verifyFinish,
+    canFinishBatch,finishUnavailable,openFinish,cancelFinish,submitFinish,verifyFinish,
     bulkIntent,bulkExecution,bulkBusy,bulkNotice,bulkError,bulkDialog,bulkStatus,bulkTerminal,bulkRunning,
     bulkSealed,bulkPendingUnknown,bulkCreatePending,bulkConflict,lastBulkResult,
     canBulkFormal,openBulkFormal,closeBulkFormal,preflightBulkFormal,confirmBulkFormal,refreshBulkFormal,
