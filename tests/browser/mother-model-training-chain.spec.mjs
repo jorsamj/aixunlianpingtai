@@ -190,8 +190,26 @@ assert evaluated['benchmark_scope']['binding_level'] == 'bundle_verified'
 # The formal blind benchmark keeps its documented minimum inference size: a small
 # training size is raised for the Test inference instead of failing the training.
 assert int(evaluated['protocol'].get('predict_imgsz') or 0) >= 128, evaluated.get('protocol')
+# Diagnostic evidence for the inherited version: the formal Schema v1 lineage keeps
+# its base identity nested at training_lineage.base.version_id, while the version
+# row separately carries the top-level base_version_id. Both must name the same
+# base; this diagnostic is printed before any browser assertion consumes it.
+initialization_path = artifacts.artifact_path(task_id, 'model-initialization.json')
+initialization = (
+    json.loads(initialization_path.read_text(encoding='utf-8'))
+    if initialization_path.exists() else None)
+lineage = version.get('training_lineage') or {}
 print(json.dumps({'task':task_id,'attempt':after.attempt,'version':version['id'],
-                  'lineage':version.get('training_lineage'),
+                  'lineage':lineage,
+                  'lineage_base':lineage.get('base'),
+                  'version_base_version_id':version.get('base_version_id'),
+                  'version_parent_version_id':version.get('parent_version_id'),
+                  'initialization':({
+                      key: initialization.get(key) for key in (
+                          'status','task_id','execution_attempt','source_sha256',
+                          'plan_digest','resolved_strategy','target_nc')
+                  } | {'verified': (initialization.get('verification') or {}).get('verified')}
+                  ) if isinstance(initialization, dict) else None,
                   'snapshot':result['snapshot_id'],'models':models,'test':evaluated['benchmark_scope'],
                   'protocol':evaluated['protocol'],
                   'model_archive':archive,
@@ -710,17 +728,53 @@ test('a real registered and verified non-default mother model reaches the isolat
     const secondPrepared=asJson(python(prepare,secondTask,secondAdmitted.preparation_task_id));
     expect(secondPrepared.base_version_id??secondPrepared.reference_version_id??secondPrepared.effective_base_version_id)
       .toBe(archived.version);
-    const secondPlan=JSON.stringify(secondPrepared.plan);
-    expect(secondPlan.includes(archived.version)||secondPlan.includes(archived.models.best.sha256)).toBe(true);
+    // Precise frozen initialization contract: the plan's own source identity must
+    // name the first version and its archived weight bytes. A substring match over
+    // the whole plan JSON is not evidence that the base weights are consumed.
+    expect(secondPrepared.plan?.source?.kind).toBe('previous_version');
+    expect(secondPrepared.plan?.source?.base_version_id).toBe(archived.version);
+    expect(secondPrepared.plan?.source?.sha256).toBe(archived.models.best.sha256);
+    expect(secondPrepared.plan?.plan_digest?.length).toBeGreaterThan(0);
     const secondArchived=asJson(python(train,secondTask,project,algorithm));
+    // Print the real second-version evidence before asserting it so a missing
+    // formal field yields an inspectable trace instead of another blind fix.
+    console.log('[inherited-training-second-archive] '+JSON.stringify({
+      version:secondArchived.version,
+      lineage_base:secondArchived.lineage_base,
+      lineage_task:secondArchived.lineage?.task_id,
+      version_base_version_id:secondArchived.version_base_version_id,
+      version_parent_version_id:secondArchived.version_parent_version_id,
+      initialization:secondArchived.initialization,
+    }));
     expect(secondArchived.version).not.toBe(archived.version);
     const secondVersion=secondArchived.version;
-    expect(secondArchived.lineage?.base_version_id).toBe(archived.version);
+    // Schema v1 keeps the base identity nested at training_lineage.base.version_id.
+    // A flat lineage.base_version_id never existed; reading it reported a false
+    // backend defect while PREPARE had already proven the inherited base.
+    expect(secondArchived.lineage?.schema_version).toBe(1);
+    expect(secondArchived.lineage?.task_id).toBe(secondTask);
+    expect(secondArchived.lineage?.base?.version_id).toBe(archived.version);
+    // The version row's own top-level projection must agree with the nested
+    // lineage: a mismatch here is a real persistence gap, not a test shape issue.
+    expect(secondArchived.version_base_version_id).toBe(archived.version);
+    expect(secondArchived.version_parent_version_id).toBe(archived.version);
+    // The verified initialization receipt consumed the first version's archived
+    // weights under exactly the plan PREPARE froze for this second task.
+    expect(secondArchived.initialization?.status).toBe('verified');
+    expect(secondArchived.initialization?.verified).toBe(true);
+    expect(secondArchived.initialization?.task_id).toBe(secondTask);
+    expect(secondArchived.initialization?.source_sha256).toBe(archived.models.best.sha256);
+    expect(secondArchived.initialization?.plan_digest).toBe(secondPrepared.plan?.plan_digest);
     const secondDetail=await request.get(`/api/v12/projects/${project}/algorithms/${encodeURIComponent(algorithm)}?asset_view=true&version_id=${encodeURIComponent(secondVersion)}`);
     expect(secondDetail.ok(),await secondDetail.text()).toBe(true);
-    // G03.1 reference protection now targets the new current version.
+    // G03.1 reference protection now targets the new current version: the formal
+    // contract is HTTP 409 with this exact error code, not any generic 4xx.
     const currentDelete=await request.delete(`/api/v12/projects/${project}/algorithms/${encodeURIComponent(algorithm)}/versions/${encodeURIComponent(secondVersion)}`);
-    expect(currentDelete.status()).toBeGreaterThanOrEqual(400);
+    expect(currentDelete.status()).toBe(409);
+    expect(await currentDelete.json()).toMatchObject({code:'ALGORITHM_CURRENT_VERSION_DELETE_FORBIDDEN'});
+    const stillCurrent=await request.get(`/api/v12/projects/${project}/algorithms/${encodeURIComponent(algorithm)}`);
+    expect(stillCurrent.ok(),await stillCurrent.text()).toBe(true);
+    expect((await stillCurrent.json()).algorithm.current_version_id).toBe(secondVersion);
     // G03.1 rollback to the first version returns the original operation receipt.
     await page.goto(`/app/#/projects/${project}/algorithms?algorithm=${encodeURIComponent(algorithm)}`);
     const targetRow=page.getByRole('row').filter({hasText:archived.version});

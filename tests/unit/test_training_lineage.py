@@ -63,6 +63,27 @@ def test_training_lineage_is_public_safe_and_derives_agent_node():
     assert lineage["parameters"]["actual"]["time"] == 2.5
 
 
+def test_training_lineage_base_identity_is_nested_schema_v1():
+    lineage = build_training_lineage(
+        task_id="train-base",
+        snapshot_id="snapshot-base",
+        base_version_id="version-prev",
+        base_version_name="20261201010101",
+        base_model="best.pt",
+        base_selection_reason="current_verified_version",
+    )
+    assert lineage["schema_version"] == 1
+    assert lineage["base"] == {
+        "version_id": "version-prev",
+        "version_name": "20261201010101",
+        "model": "best.pt",
+        "selection_reason": "current_verified_version",
+    }
+    # Schema v1 has no flat lineage.base_version_id; the version row carries its
+    # own top-level base_version_id projection separately.
+    assert "base_version_id" not in lineage
+
+
 def test_training_lineage_rejects_invalid_dataset_revision():
     with pytest.raises(ValueError, match="dataset_revision_id"):
         build_training_lineage(task_id="train-2", dataset_revision_id="not-a-sha")
