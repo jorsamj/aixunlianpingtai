@@ -2,7 +2,40 @@
 
 ## 当前状态
 
-> 2026-12-14 17:xx 有效状态（顶部统一，历史行保留）。
+> 2026-12-15 01:10 有效状态（本块优先；下方 12-14 块保留为历史）。
+>
+> - 远端 `9c331fa12`（PR #18 head），本地另有 `b953e96a2`（PC 矩阵加强）未推送；VERSION `42.24.592`，唯一开发分支不变。
+> - **P0-A 血缘根因已核实并修正**：FRS 失败断言读取了 Schema v1 不存在的扁平 `lineage.base_version_id`；真实字段是 `training_lineage.base.version_id`。本轮不改后端，只把浏览器链改为先输出第二版本诊断、精确断言嵌套基座、版本行顶层投影、冻结计划来源与归档权重 SHA、初始化回执任务/计划摘要，并把当前版本 DELETE 收紧为正式 409 `ALGORITHM_CURRENT_VERSION_DELETE_FORBIDDEN`。单测 `test_training_lineage`/`test_training_lineage_identity` 13 passed；托管真实训练链 `CI_PENDING`。
+> - **G12.2 独立 Vue“结束整批”已补齐**：复用既有 `/annotation-tasks/{task}/decisions`（保留已采用、按服务端规则拒绝未决、恢复正式提交），确认弹窗显示已入库/已采用待提交/未决/已拒绝/失败数量；本地请求身份先持久化，丢 ACK 只查原回执不重复 POST。真实隔离 FastAPI + 真实 annotation worker 的 `native-ai-review-finish` 1 passed（取消不产生 POST、丢 ACK 按原回执恢复、终态 `PARTIAL_SUCCESS`、`gt_committed=1`、`failed=1`）。G12.2 三宿主/Embedded 其余范围仍未关闭。
+> - **G18.1 报告 UI 精修**：Embedded 不再重复父层标题；记录与计时合并为紧凑双列事实；状态/ISO 时间转中文业务语义；`ReadOnlyFacts` 新增 compact/twoColumn/truncate 变体，只有 SHA/ID 省略且完整文本仍可选择复制；训练溯源按 Schema v1 读取 `base.version_id`、归档权重 SHA 与真实参数，不再渲染 `[object Object]`。`native-training-report` 带真实嵌套血缘夹具 1280×720 通过且无页面横向溢出。视觉仍 `VISUAL_NOT_VERIFIED`。
+> - **训练任务与创建精修**：详情把报告/刷新/更多与暂停/继续/插队/停止合并为单一工具栏，删除记录收入菜单并保留确认；结果态改用紧凑事实网格。创建第三步改为展示真实算法/基座/资源/模式/设备/Train-Val-Test/标签/常用参数/素材冻结引用。`training-tasks-native` 15 passed、`native-training` 18 passed。
+> - **PC 几何矩阵加强**：每条路由等待自身 ready 标记而非固定 sleep；创建弹窗增加纵向边界与固定底栏可达断言；桌面侧栏收起控件缺失即失败。本地 `pc-layout-matrix` 1 passed（8 路由 × 4 视口，25s）。真实 Chrome 125/150% 缩放仍 `NOT_VERIFIED`。
+> - **CI 观察**：`9c331fa12` 的 Remote Training Runtime `49339730268` SUCCESS；FRS `49339730267` 仍 `in_progress`；其他 Workflow 在队列中。未把旧 SHA 绿灯外推到本轮。
+> - **关闭口径不变**：开发者台账仍 14/42；G15.1/G03.1/G18.1/G12.2/R21 的关闭等待本轮精确 SHA 的 FRS、Artifact 与人工目视，不以本地通过替代。
+>
+> 2026-12-14 17:xx 历史状态（已被上方 12-15 块取代）。
+
+### 动作级接管矩阵（VUE-MIGRATION-27-R2 源码入口 + 已执行浏览器链）
+
+依赖类别只用：`NATIVE`、`LEGACY_COMPATIBLE`（历史合法回退）、`LEGACY_REQUIRED`（正常业务仍需旧页）、`ADAPTER`、`IMMERSIVE`、`N/A_PENDING_PRODUCT`。本表不把“链接存在”当缺陷，也不把未执行的三宿主/角色组合写成通过。
+
+| 页面/动作 | Vue 实际入口 | 正常操作现状 | 依赖类别 | 剩余 |
+|---|---|---|---|---|
+| 算法库：版本备注/回退/删除/转换/交付/报告 | `Algorithms.vue`、`ModelDeliveryNative.vue`、`ConversionHistory.vue` | 版本列表、备注核验、回退确认、删除、转换与交付入口均在 Vue；原“完整算法管理”保留 | `NATIVE` + `LEGACY_COMPATIBLE` | 角色/三宿主组合未全量执行 |
+| 训练任务：列表/详情/暂停/继续/插队/停止/删除/恢复/报告 | `TrainingTasks.vue`、`training-actions.ts` | 原生动作与确认、未知回执核验、日志/初始化回执/报告弹窗均在 Vue；原完整任务操作保留 | `NATIVE` + `LEGACY_COMPATIBLE` | 现场 Worker 与跨设备批量未执行 |
+| 训练创建三步/素材选择/冻结引用/第三步确认 | `TrainingCreate.vue`、`TrainingMaterials.vue` | 第一步数据与基座、第二步参数、第三步真实范围确认；字段/默认值/草稿/跨页选择保留 | `NATIVE` | 真实 125/150% 缩放未验证 |
+| 训练报告五 pane/溯源/评测样本 | `NativeTrainingReport.vue`、`NativeReportCharts.vue`、`NativeEvaluation.vue` | 概况/过程/独立评测/样本/溯源原生；嵌套血缘与初始化证据已修正；原报告/溯源入口保留 | `NATIVE` + `LEGACY_COMPATIBLE` | 非空报告人工目视、1280/1920 新证据 |
+| AI 审核：单图决定/正式入库/结束整批/转池/消歧 | `AiReview.vue`、`ai-review.ts`、`stores/ai-review*.ts` | 单图、批量正式入库、结束整批、转池、消歧均为原生；结束整批已用真实 worker 验证 | `IMMERSIVE`（SPA 路由） | Embedded 转池撤销、三宿主、角色矩阵 |
+| 素材库/上传/ZIP/上传任务/删除/标注入口 | `Materials.vue`、`MaterialUpload.vue`、`ZipImport.vue`、`UploadTasks.vue` | 原生图库、上传、ZIP、任务中心、批量删除与人工标注入口；原上传治理为兼容回退 | `NATIVE` + `LEGACY_COMPATIBLE` | 20k 级与真实生产存储未执行 |
+| 负样本池/公共池/算法池 | `PublicNegativePool.vue`、`AlgorithmNegativePool.vue`、`NegativePoolCategories.vue` | 原生筛选、入池/移出、跨页选择与回执 | `NATIVE` | 并发/大池组合未全量执行 |
+| AI 任务/创建/清洗/配置/Prompt | `AiTasks.vue`、`AiCreate.vue`、`NativeCleaning.vue`、`AiConfiguration.vue`、`AiPromptSettings.vue` | 原生创建、任务读回、清洗确认与恢复、Prompt 版本与拒绝删除 | `NATIVE` | Embedded 清洗未挂载，`N/A_BY_DESIGN` 待产品确认 |
+| 母模型评测/场景实测/质量中心 | `MotherModelEvaluation.vue`、`ScenarioValidation.vue`、`QualityCentre.vue` | 原生评测、样本对照、取消回执、质量下钻 | `NATIVE` | 正式 GT 写入/人工复核延期；三宿主证据 |
+| 视频切帧/节点/环境/训练策略/转换环境 | `VideoTasks.vue`、`ServiceNodes.vue`、`TrainingEnvironments.vue`、`TrainingPresets.vue`、`ConversionEnvironment.vue` | 原生任务/停止/恢复、节点扫描、环境安装受理、策略编辑、转换资源 | `NATIVE` | 真实 Agent/SDK/硬件为 `FIELD_PENDING`/`HARDWARE_PENDING` |
+| 转换创建/历史/详情/交付/外部发布 | `ConversionCreate.vue`、`ConversionHistory.vue`、`ConversionDetail.vue`、`ExternalPublish.vue`、`ModelDeliveryNative.vue` | 原生创建、证据分层、交付回执与错误；原转换/交付入口保留 | `NATIVE` + `LEGACY_COMPATIBLE` | 真实 OSS/新畅联发布禁止执行 |
+| 平台对接/畅联数据/迁移中心/存储管理 | `PlatformIntegration.vue`、`ChangLianData.vue`、`MigrationCenter.vue`、`ExternalMigration.vue`、`StorageManagement.vue` | 原生配置保存/测试/同步/映射/迁移读回/存储来源；原数据查看保留 | `NATIVE` + `LEGACY_COMPATIBLE` | 生产同步与删除禁止执行 |
+| AI 算法底座演示入口 | `WorkspaceNavigation.vue` | 独立演示系统，非正常业务路由 | `LEGACY_COMPATIBLE` | 产品决定是否保留 |
+| Embedded 宿主挂载清单 | `static/modules/catalog-preview-runtime.js` | 只覆盖已登记页面；未挂载页面不等于通过 | `ADAPTER` / `N/A_PENDING_PRODUCT` | 三宿主同条件与产品裁决 |
+
 >
 > - 最新远端/PR Head：`213a75b40`（代码交付 `213a75b40`）。该 SHA 的 **28 个 Workflow 全部 SUCCESS（0 失败）**，含 Release Regression、Remote Training Runtime（真实 CPU）、Training Final Validation Hardening、Frontend Runtime Stabilization 六个 Job（真实训练链 + 报告 UI + 日志/attempt + 质量中心）、AI Annotation Recovery、Changlian Auth、Training Input Integrity 等。
 > - **已关闭 14/42**：本轮新增 **G13.1**、**G02.1**。G02.1 由真实隔离后端 Chrome 证据关闭：同一项目 3 素材/1 已标注 → 覆盖率 33%、质量中心分母一致、素材下钻只含本项目真实文件且保留真实 material identity、跨项目素材不计入分母。其余 28 项：G18.1 为**关闭候选**（业务/浏览器/五份证据全通过，截图待人工目视）；G05.2 DEFERRED、RC.2 独立授权阻断；G04.1 维持 `CONTRACT_PASS / REAL_PRETRAINED_FIXTURE_PENDING`。
