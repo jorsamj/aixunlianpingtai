@@ -14,7 +14,7 @@
 - **跨 Tab/损坏记录**：删除恢复记录前在导航锁内比对 digest/request_id；损坏记录记住原始 raw 值，只有仍是同一 raw 时才允许清除，不能删除另一标签页的新合法记录。
 - **安全上下文**：`navigator.locks` 或 `crypto.subtle` 不可用时提前禁用并显示原因，不再等用户点击确认才报错。
 - **404 合同**：原回执 404 时显示“重试原提交（同编号）”，只重发同一 request_id/body，不创建新编号、不通过删除本地记录绕过未知结果。
-- **Embedded**：`AiReviewWorkbench` 增加结束整批（复用原 Legacy 审核 Owner 的 `/decisions` 与 TaskRepository 终态）与直接“撤销原转池”；逐图补审按 items 的 `review_scope_policy` 禁用整批。新增真实隔离测试证明实际落定 `PARTIAL_SUCCESS`、`gt_committed=1`、`failed=1`。
+- **Embedded**：`AiReviewWorkbench` 增加结束整批（复用原 Legacy 审核 Owner 的 `/decisions` 与 TaskRepository 终态）与直接“撤销原转池”；逐图补审按 items 的 `review_scope_policy` 禁用整批。新增真实隔离测试证明实际落定 `PARTIAL_SUCCESS`、`gt_committed=1`、`failed=1`，并断言同一 Embedded 宿主在 per-image 任务上结束整批按钮 disabled。`cdff`/`53ca66eb8` 的最终 FRS 以精确 SHA 回执为准。
 - **cleaning ACK 定点**：bfc 失败 trace 证明 POST 实际到达服务端并返回 200，浏览器响应被丢弃；但 UI 因 `task.status==='done'` 隐藏待核对提示，只剩 `Failed to fetch`。修复为待核对标记始终可见，仅在用户显式刷新且权威任务 done 后清除。历史失败 SHA 仍 FAILURE，不改写。
 - **报告/PC**：报告指标改为紧凑三列矩阵并注明口径；最佳结果标注非最终/Test；截断 SHA 增加复制按钮。PC 矩阵在每条主路由验证侧栏收起/展开、溢出与主内容边界；创建弹窗增加标题关闭按钮验证。
 - **其他页面**：算法版本详情的嵌套 `training_lineage` 不再显示 `[object Object]`，改为真实 base/execution/artifact 字段并截断长身份。
