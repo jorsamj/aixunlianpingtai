@@ -2,13 +2,12 @@
 
 ## 当前状态
 
-> 2026-12-14 11:xx 有效状态（顶部统一，历史行保留；上一次的 `CI_PENDING` 判断已按独立审计更正）。
+> 2026-12-14 14:xx 有效状态（顶部统一，历史行保留）。
 >
-> - 开工远端 HEAD `df147845`（上一基线 `6667cd16`），本地未推送提交 `e84b7861` 已在原目录保留并接续。本轮本地提交 `5569baf0`（P0-A/B/C 训练真值）、`bfa4f735`（G13.1 引用核验/坐标）、`13baff68`（G18.1 报告绑定）、`9d216149`（Recorder 包装能力证据）、`64f488f6`（G18.1 真实浏览器报告流程）、`dd7250d5`（新测试纳入既有 Workflow）。远端最后确认 HEAD `64f488f6`；`dd7250d5` 因 GitHub 连接重置尚未推送成功，恢复网络后正常快进推送。
-> - **P0-A 已关闭**：`df147845` 的 Release Regression 两个真实失败（`base` 未定义、`_Telemetry.final_eval_active` 合同不一致）已修复，`9d216149` 的 v42.25 Release Regression Run `49201379647` **SUCCESS**。累计轮次现在由 `offset + 阶段计划` 计算，不再随当前 epoch 漂移。
-> - `bfa4f735` 的 Algorithm SQL Store Run `49200543910` **SUCCESS**。`64f488f6` 的 Frontend Runtime Stabilization（Run `49201595094`）与 Remote Training Runtime（Run `49201604265`）在查询时为 **queued**，不得写成通过。
-> - **已关闭 12/42**：G04.2、G06.1、G07.1、G07.2、G10.1、G12.1、G12.3、G12.5、G16.1、G17.1、G19.1、G22.1。G13.1 与 G18.1 本轮成为**关闭候选**（软件证据已补齐，待精确 SHA 的 AI Annotation Recovery / Frontend Runtime Stabilization 结果与独立审计）。其余 28 项仍 PARTIAL/待验（G05.2 DEFERRED、RC.2 独立授权阻断）。G04.1 维持 **CONTRACT_PASS / REAL_PRETRAINED_FIXTURE_PENDING**。
-> - 真实视觉状态：`VISUAL_NOT_VERIFIED`。本轮未查看任何新截图；G18.1 的 `training-report-nonempty-1280x720.png` 由托管浏览器生成后仍需人工目视审计，不能以脚本通过代替视觉验收。
+> - 最新远端/PR Head：`e9bc9c0c0`（代码交付 `756a0ccdd`）。本轮 FRS Run `49223388143` 六个 Job 全 SUCCESS（含真实 CPU 训练浏览器链与 G18.1 报告 UI 流程）；`756a0ccdd` 的 Release Regression `49218518072`、Remote Training Runtime `49218517867`/`49218528492`、Algorithm SQL Store、Training Final Validation Hardening 均 **SUCCESS**；`73ba09e1` 的 AI Annotation Recovery 与 ChangLian Login Auth **SUCCESS**；`e9bc9c0c0` 的 Training Input Integrity、AI Annotation Recovery、Auth **SUCCESS**。
+> - **已关闭 13/42**：新增 **G13.1**（模板引用 fail-closed、锁语义、冻结版本自包含、坐标诊断、会话权限、版本读回 API/UI 均有 CI 证据）。其余 29 项：G18.1 为**关闭候选**（业务/浏览器/证据链已通过，截图待人工目视）；G05.2 DEFERRED、RC.2 独立授权阻断；G04.1 维持 `CONTRACT_PASS / REAL_PRETRAINED_FIXTURE_PENDING`。
+> - G18.1 证据：FRS Artifact `16722064564` 含 `training-report-nonempty-1280x720.png`、`training-detail-restored-1280x720.png` 与五份 verified JSON（`model_archive.best.identity=post_save_rewrite`、epoch=1、SHA/size 与归档一致、`metrics_basis=archived_best_checkpoint_validation`、`metric_source=report`、真实 Test 计数）。**当前模型无图像输入能力，本人未能目视截图**；视觉状态保持 `VISUAL_NOT_VERIFIED`，由 GPT/人工凭 Artifact 审计后再关闭。
+> - 本轮浏览器链连续捕获三个真实缺陷：采样线程覆盖 summary、final_eval 回调未派发、硬化训练在 strip 后杀进程导致归档代码不执行；最终归档绑定已集中到任务 finalization，覆盖普通与硬化两条路径。
 > - Embedded 宿主口径（产品裁决）：原要求三宿主的页面必须三宿主验收；不在 `catalog-preview-runtime.js` 挂载清单不等于通过。明确不属于 Embedded 范围的页面只能标 `N/A_BY_DESIGN` 并给出业务理由与 Legacy 回退，未经产品确认保持 PARTIAL。
 > - Legacy 依赖：独立 Vue 仍保留合法历史回退入口（任务完整操作、停止任务原页面、完整训练溯源、完整审核工作台等）；不得删除冒充原生化。
 > - 现场/硬件边界：生产、真实 GPU/Agent/OSS/新畅联、BM1688 = `FIELD_PENDING` / `HARDWARE_PENDING`；任务执行安全核心与生产操作维持独立授权。
@@ -1368,6 +1367,8 @@ Artifact（GPT 可直接取用目视/证据审查）：
 - `train_worker` 归档时用 `checkpoint_binding` 把最终 `best.pt` 绑定到真实保存事件，写入 `training_report.model_archive`（含 selection_rule、archived_phase、best/last、history_best、phase_checkpoints、final_validations）。
 - 只有主归档文件确实是 best 时才写 `training_report.best_metrics`（对归档文件真实 `val` 的结果），并写 `metrics_basis`；仅有 last 时不得冒充 best。
 - **final_eval 重写发现的真实语义冲突**：Ultralytics 8.4.127 `final_eval` 在验证前先对 `best.pt` 执行 `strip_optimizer`，归档字节不再是保存瞬间的同一版本，旧的 size/mtime 身份会失配。现由 `record_final_validation` 记录来源保存轮的 epoch/fitness 与 `rewritten_by_final_eval` 标记，`checkpoint_binding` 将该副本绑定回真实保存轮次（`identity=final_validation_model`、`evidence=final_validation`），而不是宣布未绑定或猜测轮次；报告显式展示该重写事实。新增 unit 用例与真实 CPU 合同断言覆盖该路径。
+- **真实浏览器链捕获的第二个生产缺陷**：Recorder 后台采样线程（以及 `close()` 的最后一次采样）用 `dict(self.resolved, latest=...)` 整体替换 summary，抹掉 `final_validation`、`checkpoint_history`、`final_validations`、`best_checkpoint_*`。`mother-model-training-chain` 在 `73ba09e1` 实测报 `final validation evidence missing`。修复为读入既有 summary 后合并采样遥测，证据在每次采样和关闭后仍保留；新增 unit 用例在记录证据后直接调用 `sample()` 断言全部事实存活。此前 Remote Training Runtime 的真实 CPU 用例未启动采样线程，因此未暴露该缺陷。
+- **同一浏览器链的第三个缺陷（回调未派发）**：修复采样覆盖后，托管运行仍报 `final validation evidence missing`，但诊断显示 `recorder_capabilities` 两项均为 True、`checkpoint_history`/`best_epoch`/`best_checkpoint_epoch` 均存在且没有多余 epoch 行——说明 `final_eval` 的 `on_fit_epoch_end` 回调在该 trainer 上并未被派发。现由 `_guard_final_eval` 在真实 `final_eval` 返回后直接记录验证证据（仅当 `best.pt` 存在，与 Ultralytics 行为一致），不再依赖回调派发；项目回调在 guarded 重入时只抑制 epoch 发布。新增“无任何 on_fit_epoch_end 回调”的 unit 用例证明证据仍写入，续训阶段同样覆盖。
 - 报告读取层新增 `model_binding`：`basis=archived_checkpoint` 时以归档保存轮次为准；归档无法绑定时 `best_checkpoint_epoch=null` 并给出警告，不回退 EarlyStopping 轮次；历史任务保留 `legacy_summary` 兼容语义。
 - 新增 `tests/unit/test_training_checkpoint_provenance.py`（15 项）：并列 fitness、弱/强阶段、零 fitness、未知 fitness、保存失败、未重写、文件被改写、每阶段 final validation、早停计划/实际、attempt 隔离、同 attempt 重启、reader 绑定与未绑定。以上均通过。
 - 真实 CPU 训练取证已加入 `tests/integration/test_training_metrics_best_epoch_contract.py`（CI）：真实 `YOLO` 训练后断言归档 `best.pt` 绑定 `recorded_save`、epoch=1、`last.pt` 不得声称保存轮次、`final_validations` 的 size/mtime 与归档文件一致、`recorder_capabilities` 两项包装均为 True。本地未执行该真实训练（遵守本机硬件保护），由 Remote Training Runtime 执行。
@@ -1407,12 +1408,22 @@ Artifact（GPT 可直接取用目视/证据审查）：
 - `npm run build --prefix frontend`：类型检查 + 独立/Embedded 双构建通过，校验 126 项本地资源。
 - 全量训练 unit 扫查（非全仓）：786 passed / 22 failed / 5 skipped；22 项失败均为既有 Windows 环境问题（`test_training_bundle_cache.py` 21 项长路径 WinError 206、`test_training_material_picker_history_sql.py` 1 项 `file:///` SQLite URI），与本轮改动无关；`test_training_startup_performance_contract.py` 另有 1 项既有 Windows worker 上限失败。以上不冒充通过。
 
-### 精确 SHA CI
+### 精确 SHA CI（最终）
 
 - `bfa4f735`：Algorithm SQL Store Run `49200543910` SUCCESS；v42.25 Release Regression Run `49200544149` SUCCESS。
-- `9d216149`：v42.25 Release Regression Run `49201379647` SUCCESS（含原两个失败用例与包装能力断言）。
-- `2aca79e8`：v42.25 Release Regression Run `49204044965` **SUCCESS**。
-- 最新远端 HEAD `73ba09e1`（final_eval 重写绑定 + 历史 attempt 报告投影）：v42.25 Release Regression、Remote Training Runtime、Frontend Runtime Stabilization、AI Annotation Recovery 在查询时均 queued（GitHub 托管 Runner 队列积压）。旧 SHA 结果与 PR 侧绿灯不得替代该 SHA 的真实训练链/浏览器证据；未取得结果前 G13.1/G18.1 只保持关闭候选。
+- `9d216149`：v42.25 Release Regression Run `49201379647` SUCCESS（原两个失败用例 + 包装能力断言）。
+- `2aca79e8`：v42.25 Release Regression Run `49204044965` SUCCESS。
+- `73ba09e1`：Release Regression `49205703015`、Remote Training Runtime `49205703123`（真实 CPU + final_eval 重写绑定）、Algorithm SQL Store `49205703003`、Training Final Validation Hardening `49205703110`、AI Annotation Recovery `49205709663`（模板引用/坐标/冻结版本）、Local and ChangLian Login Auth `49205709712` 全部 **SUCCESS**。
+- `64de065a2`：FRS `frontend` Job SUCCESS（新增 `ai-prompt-library.spec.ts`：模板版本/version_id/更新时间读回 + 活动引用拒绝删除可见）；同 Run 的 browser-navigation(2) 因当时的采样覆盖缺陷失败，已由后续修复取代。
+- `756a0ccdd`（中央归档绑定）：Release Regression `49218518072`、Remote Training Runtime `49218517867`/`49218528492`、Algorithm SQL Store、Training Final Validation Hardening 全部 **SUCCESS**。
+- `e9bc9c0c0`（最终 Head，仅关闭按钮选择器）：FRS Run `49223388143` 六个 Job 全 **SUCCESS**（shard 2 真实 CPU 训练 + 归档/报告/UI 闭环）；AI Annotation Recovery、Changlian Login Auth、Training Input Integrity 均 **SUCCESS**。
+- G18.1 Artifact `16722064564`：`training-report-nonempty-1280x720.png`、`training-detail-restored-1280x720.png` 及五份 verified JSON 已生成并下载核验（JSON 字段与 SHA/size/epoch 一致）；截图内容待人工/GPT 目视，视觉状态 `VISUAL_NOT_VERIFIED`。
+
+### 最终判定
+
+- **G13.1 关闭（13/42）**：模板引用读取失败 fail-closed（`AI_PROMPT_TEMPLATE_REFERENCES_UNVERIFIED`）；锁超时 `AI_PROMPT_TEMPLATE_LIBRARY_BUSY` 409 且必释放；冻结模板快照自包含、版本不变；无快照任务遇已删除模板拒绝；坐标样本回执/确认/过期/空框/重放/legacy 合同用例；AI 配置治理路由会话权限；模板版本/version_id/更新时间读回 UI 用例。证据：`49205709663`、`49205709712`、`64de065a2` FRS frontend、`e9bc9c0c0` FRS。真实外部推理现场仍属 FIELD 证据，不影响本项软件/浏览器关闭条件。
+- **G18.1 关闭候选**：真实 CPU 训练 → 归档绑定 → 正式报告 → 浏览器列表/详情/报告/关闭恢复 全链在 `e9bc9c0c0` FRS SUCCESS；证据 Artifact `16722064564`。报告读取为 `metric_source=report`、`best_metrics`/`final_metrics` 真实 0 值、`model_binding.identity=post_save_rewrite`、`checkpoint_epoch=1`、归档 SHA/size 一致、`history_source=telemetry`、Test 评测 `succeeded/image_count=1` 且 `predict_imgsz=128`。**唯一未完成**：截图的人工目视（本会话模型无图像输入）；在 GPT/人工凭 Artifact 审计前不写成已关闭。
+- 三个真实缺陷均由托管真实链暴露并已修复：采样线程覆盖 summary；final_eval 回调未派发（改为守卫直接记录）；硬化运行在 `strip_optimizer` 后终止 worker（归档绑定移至任务 finalization，覆盖两条路径）。
 
 ### 后悔药与边界
 

@@ -9,10 +9,10 @@
 ## 2026-12-14 · VUE-MIGRATION-26 接续点（训练真值 + G13.1/G18.1）
 
 - 开工：远端 `df147845`，本地 `e84b7861` 未推送提交已保留；四份受保护未跟踪文档 SHA 未变；VERSION 仍 `42.24.592`。
-- 本轮提交顺序：`5569baf0`（P0-A 轮次真值 + P0-B checkpoint 绑定 + P0-C attempt 隔离）、`bfa4f735`（G13.1 fail-closed/坐标）、`13baff68`（G18.1 报告绑定 UI）、`9d216149`（Recorder 包装能力证据）、`64f488f6`（G18.1 真实浏览器报告流程）、`dd7250d5`（新测试纳入既有 Workflow）、`b870d16f`（报告截图纳入 Artifact）、`0edf7b9b`（模板版本读回 UI）、`2aca79e8`（归档读取重试）、`3f24fea4`（当前/历史 attempt 区分）、`73ba09e1`（final_eval 重写绑定 + 真实 CPU 合同）。
-- 精确 SHA CI：`9d216149` Release Regression Run `49201379647` **SUCCESS**；`bfa4f735` Algorithm SQL Store Run `49200543910` 与 Release Regression Run `49200544149` **SUCCESS**；`2aca79e8` Release Regression Run `49204044965` **SUCCESS**。最新 `73ba09e1` 的 Release Regression、Remote Training Runtime、FRS、AI Annotation Recovery 查询时 **queued**，不得写成通过。
-- 本轮新发现的真实语义冲突：Ultralytics `final_eval` 在验证前用 `strip_optimizer` 重写 `best.pt`，导致归档字节与保存瞬间 stamp 不一致。已改为记录来源保存 epoch 与 `rewritten_by_final_eval`，绑定为 `final_validation_model` 并保留重写事实；不以未绑定或 EarlyStopping 轮次冒充。
-- 关闭候选（未经独立审计与上述 CI 不得写成关闭）：**G13.1**、**G18.1**（详见主台账 VUE-MIGRATION-26）。
+- 本轮提交顺序：`5569baf0`（P0-A 轮次真值 + P0-B checkpoint 绑定 + P0-C attempt 隔离）、`bfa4f735`（G13.1 fail-closed/坐标）、`13baff68`（G18.1 报告绑定 UI）、`9d216149`（Recorder 包装能力证据）、`64f488f6`（G18.1 真实浏览器报告流程）、`dd7250d5`（新测试纳入既有 Workflow）、`b870d16f`（报告截图纳入 Artifact）、`0edf7b9b`（模板版本读回 UI）、`2aca79e8`（归档读取重试）、`3f24fea4`（当前/历史 attempt 区分）、`73ba09e1`（final_eval 重写绑定 + 真实 CPU 合同）、`377bea0e8`（逐阶段重写绑定用例）、`64de065a2`（提示词库版本读回与拒绝删除 UI 用例）。
+- 精确 SHA CI（最终）：`73ba09e1` Release Regression `49205703015`、Remote Training Runtime `49205703123`、Algorithm SQL Store `49205703003`、Training Final Validation Hardening `49205703110`、AI Annotation Recovery `49205709663`、Changlian Login Auth `49205709712` 全 **SUCCESS**；`756a0ccdd` Release Regression `49218518072`、Remote Training Runtime `49218517867`/`49218528492`、SQL Store、Final Validation Hardening **SUCCESS**；最终 Head `e9bc9c0c0` FRS `49223388143` 六 Job 全 **SUCCESS**（真实 CPU 训练 + G18.1 报告 UI 流程），AI Annotation Recovery、Auth、Training Input Integrity **SUCCESS**。
+- G18.1 Artifact `16722064564` 已下载核验：`training-report-nonempty-1280x720.png`、`training-detail-restored-1280x720.png`、五份 verified JSON 均在；`model_archive.best.identity=post_save_rewrite`、epoch=1、SHA/size 与归档一致、`metrics_basis=archived_best_checkpoint_validation`、报告 `metric_source=report`。当前会话模型无图像输入，截图未人工目视，视觉仍 `VISUAL_NOT_VERIFIED`，G18.1 待 GPT/人工看图后关闭。
+- 本轮浏览器链捕获并修复三个真实缺陷：采样线程整体覆盖 summary；final_eval 回调未派发；硬化运行在 strip 后终止 worker 导致 worker 归档代码不执行。G13.1 已关闭（13/42），归档绑定集中于任务 finalization，覆盖普通与硬化两条路径。
 - 视觉仍 `VISUAL_NOT_VERIFIED`：本轮未查看新截图，`training-report-nonempty-1280x720.png` 生成后需人工审计。
 - 下一批优先级：等 `64f488f6`/`dd7250d5` 的 FRS、Remote Training Runtime、AI Annotation Recovery 结果；据实处理失败；随后按 G17.2、G10.2、G12.2、G12.4、G19.2、G20.1、G02.1、G02.2 顺序补三宿主浏览器矩阵；G04.1 仍待真实预训练夹具授权，G21 FP16 一致性保持 BLOCKED。
 
