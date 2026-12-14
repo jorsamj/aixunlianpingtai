@@ -401,6 +401,28 @@ def test_a_runtime_sample_never_erases_checkpoint_or_final_validation_evidence(t
     assert after.get("latest")  # runtime telemetry still updated
 
 
+def test_evidence_survives_the_recorder_thread_and_close(tmp_path):
+    """The real lifecycle starts the sampler thread and closes it after training."""
+    import time as _time
+
+    best = _weights(tmp_path)
+    trainer = _Trainer(epoch=0, total=1, best_path=best, fitness=0.7,
+                       stopper=_stopper(1, 0.7))
+    recorder = _recorder(tmp_path)
+    recorder.bind_trainer(trainer)
+    trainer.save_model()
+    recorder.on_epoch_end(trainer)
+    recorder.record_final_validation(trainer)
+    recorder.start()
+    _time.sleep(0.3)  # the thread samples immediately on start
+    recorder.close()
+
+    summary = _summary(recorder)
+    assert summary.get("final_validation"), summary.keys()
+    assert summary.get("checkpoint_history")
+    assert summary.get("best_checkpoint_epoch") == 1
+
+
 # --- Attempt isolation ------------------------------------------------------
 
 
