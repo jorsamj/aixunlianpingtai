@@ -20,6 +20,11 @@
 - **其他页面**：算法版本详情的嵌套 `training_lineage` 不再显示 `[object Object]`，改为真实 base/execution/artifact 字段并截断长身份；训练任务资源与技术诊断中的任务/版本/Worker/资源长身份改用既有截断+复制合同（无 API 变更）。
 - 本地验证：build exit 0；`native-ai-review-finish`+decision 2 passed；`embedded-ai-review-finish` passed；`ai-review-api-roundtrip` 4 passed；cleaning lost-ACK passed；`native-ai-review` 6 passed（含跨任务迟到回执、同编号 404 重试、无跨标签锁提前禁用）；`native-training-report` passed；`pc-layout-matrix` passed（39.9s）；`model-browse` 2 passed；`training-tasks-native`+`native-training-actions` 20 passed；`model-evaluation-workspace` 4 passed。
 - 待办：精确 SHA FRS 必须证明两个新测试实际执行并收集截图 Artifact；G12.2 Embedded 三宿主/角色矩阵、G18.1 人工目视、R21 真实缩放仍未关闭；其余页面仅做了源码核对，未做无价值的批量 CSS 改动。
+- **人工验收清单（全部 `VISUAL_NOT_VERIFIED`，当前会话无图像输入）**：
+  1. `96cdbe76c` Artifact `16797749422`（shard-2）：`native-ai-review-finish-dialog-1280x720.png` 与 `native-ai-review-finish-final-1280x720.png`，核对结束整批弹窗按钮/计数/取消路径、最终 PARTIAL_SUCCESS 与失败成员保留；
+  2. `96cdbe76c` Artifact `16798940534`（shard-1）：`embedded-ai-review-finish-1280x720.png`，核对 Embedded 结束整批入口、无旧页面嵌套、同一业务字段；
+  3. 最新成功 FRS 的 Artifact：`embedded-ai-review-finish-per-image-1280x720.png`（逐图补审禁用）、`pc-create-dialog-*` 与报告矩阵/溯源截图；需等该 SHA 的真实 Artifact 后再逐张确认；
+  4. 人工在真实 Chrome 以 125%/150% 缩放复核 PC 矩阵、侧栏两态与弹窗滚动；R21 仍不因代码通过而关闭。
 
 ## 2026-12-15 · VUE-MIGRATION-27-R2 接续点（血缘根因、结束整批、训练 UI、PC 矩阵）
 
