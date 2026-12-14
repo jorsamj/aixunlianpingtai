@@ -9,9 +9,13 @@ import {tmpdir} from 'node:os';
 // committed independently.
 test('AI review shows a partial-success task and commits only the succeeded candidate',async({page,request},info)=>{
   await page.setViewportSize({width:1280,height:720});
-  const snapshot=await request.get('/api/v53/bootstrap/snapshot');
-  expect(snapshot.ok()).toBe(true);
-  const project=(await snapshot.json()).project.id;
+  // The shared isolated server may have another active project than the
+  // bootstrap default after earlier tests; bind the seed to the project the
+  // Legacy review page actually resolves from its own state.
+  await page.goto('/');
+  const activeProject=()=>page.evaluate(()=>typeof state==='undefined'?null:state.project?.id||null);
+  await expect.poll(activeProject,{timeout:30000}).not.toBeNull();
+  const project=await activeProject();
   await request.post(`/api/projects/${project}/labels`,{data:{label:'fire',display_name:'明火'}});
   const buffer=execFileSync('python',['-c',
     "from PIL import Image,ImageDraw; import sys; im=Image.new('RGB',(640,480),'#dde5ed'); ImageDraw.Draw(im).rectangle((40,50,400,430),fill='#c05030'); im.save(sys.stdout.buffer,'JPEG')"]);
@@ -45,6 +49,8 @@ print('SEEDED')
   const seeded=execFileSync('python',['-c',seed,project,task,image.id,image.content_sha256],{encoding:'utf8',
     env:{...process.env,MC_TRAIN_DATA_DIR:roots[0],MC_PLATFORM_VERSION:'browser-test'}});
   expect(seeded.trim()).toBe('SEEDED');
+  const taskCheck=await request.get(`/api/v60/projects/${project}/annotation-tasks/${task}`);
+  expect(taskCheck.ok(),await taskCheck.text()).toBe(true);
   await page.goto(`/#ai-review/${task}`);
   await expect(page.getByText('待处理 1 张',{exact:false})).toBeVisible({timeout:30000});
   await expect(page.getByText('处理失败',{exact:true})).toBeVisible();

@@ -635,7 +635,8 @@ test('a real registered and verified non-default mother model reaches the isolat
     const historical=page.getByRole('dialog',{name:'上一版本训练素材',exact:true});
     await expect(historical.getByText(/历史 Train [45] 张/)).toBeVisible({timeout:30000});
     for(const name of ['train-gate-0.png','train-gate-1.png','train-gate-2.png','train-gate-3.png']){
-      await historical.getByRole('checkbox',{name:`选择 ${name}`,exact:true}).check({force:true,timeout:10000});
+      const row=historical.getByRole('row').filter({hasText:name});
+      await row.locator('label.el-checkbox').click({timeout:10000});
     }
     await historical.getByRole('button',{name:/冻结并加入本次选择/}).click();
     await expect(training.getByRole('button',{name:/正样本组 4 张/})).toBeVisible({timeout:30000});
