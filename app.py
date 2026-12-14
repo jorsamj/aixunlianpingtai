@@ -13450,15 +13450,27 @@ def _v35_active_prompt_template_references(template_id: str) -> List[str]:
     found: List[str] = []
     cursor = None
     scanned = 0
+    missing = object()
     while True:
         page = repository.list(kinds=(TaskKind.AI_ANNOTATION,), statuses=active, limit=100, cursor=cursor)
         for task in page.items:
             scanned += 1
             try:
-                payload = artifacts.read_json(task.task_id, task.payload_ref, default={}) or {}
-            except (OSError, ValueError):
-                payload = {}
-            if isinstance(payload, dict) and str(payload.get("prompt_template_id") or "") == reference:
+                payload = artifacts.read_json(task.task_id, task.payload_ref, default=missing)
+            except Exception:
+                payload = missing
+            if not isinstance(payload, dict):
+                # An active task whose input cannot be read may still name this
+                # template. The delete cannot prove otherwise, so it fails closed
+                # instead of silently dropping a referenced template.
+                raise PlatformError(
+                    "AI_PROMPT_TEMPLATE_REFERENCES_UNVERIFIED",
+                    f"活动 AI 标注任务 {task.task_id} 的输入无法完整读取",
+                    "本次未删除模板。请稍后重试核验，或先停用而非删除该模板。",
+                    "可复制为新模板供后续任务使用。",
+                    status_code=409,
+                )
+            if str(payload.get("prompt_template_id") or "") == reference:
                 found.append(task.task_id)
         cursor = page.next_cursor
         if not cursor:

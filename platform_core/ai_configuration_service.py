@@ -1,5 +1,6 @@
 """Domain orchestration over the existing persistence, worker and receipt owners."""
 from __future__ import annotations
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Callable
 from fastapi import HTTPException
@@ -15,6 +16,7 @@ from io import BytesIO
 import requests
 from PIL import Image
 from filelock import FileLock
+from filelock import Timeout as FileLockTimeout
 from platform_core import auto_label as auto_label_core
 from platform_core.errors import PlatformError
 from platform_core.prompts import render_prompt, template_version_id, version_template
@@ -322,8 +324,28 @@ class AiConfigurationService:
         return {"items": self.dependencies._v35_prompt_items()}
 
     def _prompt_library_lock(self):
-        """Serialize prompt-library mutations (save/update/delete) on one lock file."""
-        return FileLock(str(self.dependencies.PROMPT_LIBRARY_FILE()) + ".lock", timeout=10)
+        """Serialize prompt-library mutations (save/update/delete) on one lock file.
+
+        A busy library is a typed 409, never an unhandled 500: the operator can
+        tell that nothing was written and can retry safely. The ``with`` block
+        always releases the lock, including on a refused reference or a write
+        failure.
+        """
+        @contextmanager
+        def _lock():
+            lock = FileLock(str(self.dependencies.PROMPT_LIBRARY_FILE()) + ".lock", timeout=10)
+            try:
+                with lock:
+                    yield
+            except FileLockTimeout as error:
+                raise PlatformError(
+                    "AI_PROMPT_TEMPLATE_LIBRARY_BUSY",
+                    "提示词模板库正在被其他操作修改",
+                    "本次未修改模板。请稍后重试；如持续出现，请检查是否有卡住的管理操作。",
+                    status_code=409,
+                ) from error
+
+        return _lock()
 
     def v35_save_prompt_template(self, payload: V35PromptTemplateReq):
         name = (payload.name or "").strip()
@@ -363,15 +385,23 @@ class AiConfigurationService:
         # The reference check and the removal happen under the same library lock, so a
         # concurrent edit/delete can never interleave between them.
         with self._prompt_library_lock():
-            if callable(lookup):
-                active = list(lookup(template_id) or [])
-                if active:
-                    raise PlatformError(
-                        "AI_PROMPT_TEMPLATE_REFERENCES_ACTIVE",
-                        "该提示词模板仍被活动中的 AI 标注任务引用",
-                        "本次未删除模板。请等待相关任务结束，或先复制为新模板供后续任务使用。",
-                        status_code=409,
-                    )
+            if not callable(lookup):
+                # Without the read-only reference owner the delete cannot prove that
+                # no active AI task still names this template. Fail closed.
+                raise PlatformError(
+                    "AI_PROMPT_TEMPLATE_REFERENCES_UNVERIFIED",
+                    "当前部署缺少活动 AI 标注任务引用核验能力",
+                    "本次未删除模板。请先恢复活动引用核验能力后再删除。",
+                    status_code=409,
+                )
+            active = list(lookup(template_id) or [])
+            if active:
+                raise PlatformError(
+                    "AI_PROMPT_TEMPLATE_REFERENCES_ACTIVE",
+                    "该提示词模板仍被活动中的 AI 标注任务引用",
+                    "本次未删除模板。请等待相关任务结束，或先复制为新模板供后续任务使用。",
+                    status_code=409,
+                )
             items = [x for x in self.dependencies._v35_prompt_items() if x.get("id") != template_id]
             self.dependencies._v35_save_items(self.dependencies.PROMPT_LIBRARY_FILE(), items)
         return {"ok": True}

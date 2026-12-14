@@ -144,6 +144,19 @@ def test_browser_guard_keeps_agent_protocol_alive_but_protects_ui_apis():
     ) == "session_api"
 
 
+def test_prompt_template_and_coordinate_governance_require_a_session():
+    """G13.1: AI configuration governance is a session API, never public/machine."""
+    for path in (
+        "/api/v35/prompt-templates",
+        "/api/v35/prompt-templates/tpl-1",
+        "/api/v35/prompt-templates/preview",
+        "/api/v35/model-configs/m1/verify-coordinates",
+        "/api/v35/model-configs/m1/confirm-coordinates",
+    ):
+        assert auth_guard_decision(path) == "session_api", path
+        assert auth_guard_decision(path, authorization="Bearer agent-token") == "session_api", path
+
+
 def test_login_extracts_explicit_upstream_expiry_without_returning_token():
     session = FakeSession(
         FakeResponse(
