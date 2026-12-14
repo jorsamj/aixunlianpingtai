@@ -14,6 +14,7 @@ export interface ReviewAddress {projectId:string;taskId:string}
 export interface ReviewTask {
   id:string;project_id:string;review_scope_policy?:"task_uniform_legacy"|"per_image_required";name?:string;status:string;persisted_status?:string;
   error?:string;phase?:string;total_count?:number|null;generation_interruption_code?:string;
+  statistics_known?:boolean;counts?:Partial<Record<'total'|'success'|'empty'|'failed'|'accepted'|'rejected'|'unreviewed'|'boxes'|'gt_committed',number|null>>;
 }
 export interface ReviewCandidate {
   image_id:string;filename?:string;width?:number;height?:number;status:string;boxes?:MaterialBox[];
@@ -160,6 +161,27 @@ export function sendSingleDecision(scope:ReviewAddress, body:SingleDecision, sig
 }
 export function getDecisionReceipt(scope:ReviewAddress, requestId:string, signal:AbortSignal) {
   return request<DecisionReceipt>(root(scope)+'/decisions/by-request/'+enc(requestId),{signal});
+}
+
+// ---- Task-level batch finish (G12.2) ----
+// The existing /decisions contract: explicitly accepted candidates stay
+// accepted, unmentioned undecided candidates are rejected, and the durable
+// review commit resumes. Per-image decisions are already persisted, so no
+// expanded candidate list is sent.
+export interface BatchFinishResult {
+  ok?:true; queued_for_commit?:boolean; committed_selected?:boolean;
+  applied_images?:number; boxes_added?:number;
+  task?:{id:string;project_id:string;status:string;counts?:Partial<Record<string,number>>};
+  review?:Record<string,number>;
+}
+export type FinishReceipt = PendingDecision|RejectedDecision|{status:'completed';request_id:string;result:BatchFinishResult};
+export function submitBatchFinish(scope:ReviewAddress,body:unknown,signal:AbortSignal){
+  return request<BatchFinishResult|PendingDecision>(root(scope)+'/decisions',{
+    method:'POST',body:JSON.stringify(body),signal,
+  });
+}
+export function getFinishReceipt(scope:ReviewAddress,requestId:string,signal:AbortSignal){
+  return request<FinishReceipt>(root(scope)+'/decisions/by-request/'+enc(requestId),{signal});
 }
 
 export interface FormalDecision {

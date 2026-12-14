@@ -249,6 +249,13 @@ const diagnosticFacts=computed(()=>{
    <p v-if="review.task.error || review.task.generation_interruption_code" class="review-notice" role="status">
     {{ review.task.error || review.task.generation_interruption_code }}
    </p>
+   <div v-if="review.finishNotice||review.finishError||review.finishStorageError||review.finishOperation"
+    class="review-finish-status" :role="review.finishError||review.finishStorageError?'alert':'status'">
+    <p v-if="review.finishNotice">{{ review.finishNotice }}</p>
+    <p v-if="review.finishError">{{ review.finishError }}</p>
+    <p v-if="review.finishStorageError">{{ review.finishStorageError }}</p>
+    <el-button v-if="review.finishOperation" :loading="review.finishBusy" @click="review.verifyFinish()">核验原操作</el-button>
+   </div>
    <div class="review-columns">
     <nav aria-label="候选筛选" class="review-filters">
      <h3>审核范围</h3>
@@ -277,14 +284,17 @@ const diagnosticFacts=computed(()=>{
      </section>
      <section v-if="review.task.status.toUpperCase()==='AWAITING_CONFIRMATION'" class="review-selection"
       aria-label="候选选择">
-      <div v-if="review.selectedCount||review.frozenSelection" class="review-selection-heading">
+      <div class="review-selection-heading">
        <p aria-live="polite">
         <template v-if="review.frozenSelection">筛选 {{ review.frozenSelection.filtered_total }} 张 ·
          可操作 {{ review.frozenSelection.count }} 张 · </template>已选 {{ review.selectedCount }} 张
        </p>
-       <el-button v-if="review.selectedCount" type="primary" :disabled="!review.canPrepareFormal" @click="review.prepareFormal()">
-        正式入库已选 {{ review.selectedCount }} 张
-       </el-button>
+       <div class="review-selection-actions">
+        <el-button v-if="!review.finishOperation" :disabled="!review.canFinishBatch" @click="review.openFinish()">结束整批</el-button>
+        <el-button v-if="review.selectedCount" type="primary" :disabled="!review.canPrepareFormal" @click="review.prepareFormal()">
+         正式入库已选 {{ review.selectedCount }} 张
+        </el-button>
+       </div>
       </div>
       <div class="review-actions" role="group" aria-label="批量选择与处置">
        <el-button :disabled="!review.canSelect||!review.page?.items.length" @click="review.selectPage()">选择本页</el-button>
@@ -332,6 +342,25 @@ const diagnosticFacts=computed(()=>{
        <template #footer>
         <el-button :disabled="review.formalBusy" @click="review.cancelFormal()">取消</el-button>
         <el-button :loading="review.formalBusy" @click="review.confirmFormal()">确认写入正式 GT</el-button>
+       </template>
+      </el-dialog>
+      <el-dialog :model-value="!!review.finishPlan" title="结束本批审核" width="min(520px, 92vw)"
+       :close-on-click-modal="false" :close-on-press-escape="!review.finishBusy"
+       :show-close="!review.finishBusy" @close="review.cancelFinish()">
+       <template v-if="review.finishPlan">
+        <dl class="review-dialog-metrics">
+         <div><dt>已正式入库</dt><dd>{{ review.finishPlan.counts.committed }}</dd></div>
+         <div><dt>已采用待提交</dt><dd>{{ review.finishPlan.counts.accepted }}</dd></div>
+         <div><dt>未决候选</dt><dd>{{ review.finishPlan.counts.unreviewed }}</dd></div>
+         <div><dt>已拒绝</dt><dd>{{ review.finishPlan.counts.rejected }}</dd></div>
+         <div><dt>生成失败</dt><dd>{{ review.finishPlan.counts.failed }}</dd></div>
+        </dl>
+        <p>确认后结束本任务整批审核：已采用候选提交正式 GT；未决候选按原规则标记为拒绝，不写入正式 GT；生成失败项保持失败，不会被伪造成成功。</p>
+        <p>范围按审核修订 {{ review.finishPlan.revision }}、待处理 {{ review.finishPlan.expectedRemaining }} 张核对；范围变化时服务端会拒绝，不会静默改变。</p>
+       </template>
+       <template #footer>
+        <el-button :disabled="review.finishBusy" @click="review.cancelFinish()">取消</el-button>
+        <el-button type="primary" :loading="review.finishBusy" @click="review.submitFinish()">确认结束整批</el-button>
        </template>
       </el-dialog>
       <div v-if="review.bulkIntent || review.bulkExecution || review.bulkPendingUnknown || review.bulkCreatePending || review.bulkConflict || review.lastBulkResult" class="review-bulk" role="status">
@@ -625,7 +654,16 @@ const diagnosticFacts=computed(()=>{
 .review-inspector dd { margin: 0; }
 .review-selection { margin-top:10px;padding:var(--ui-space-2) var(--ui-space-3);border:1px solid var(--workspace-line);border-radius:var(--ui-radius-control);background:var(--workspace-page); }
 .review-selection-heading { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-bottom:8px; font-weight:600; }
+.review-selection-actions { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+.review-selection-actions :deep(.el-button) { margin:0; }
 .review-notice, .review-bulk { margin-block: 8px; padding: 8px 10px; border-radius: 6px; background: var(--workspace-page); }
+.review-finish-status {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;
+  margin-block: 8px; padding: 8px 10px; border: 1px solid var(--workspace-line);
+  border-radius: var(--ui-radius-control); background: var(--workspace-page);
+}
+.review-finish-status p { margin: 0; }
+.review-finish-status :deep(.el-button) { margin: 0; }
 .review-bulk p, .review-selection p { margin-block: 5px; }
 .review-selection p span+span::before { content: ' · '; }
 .review-actions, .review-scope { display: flex; flex-wrap: wrap; gap: 6px; }
