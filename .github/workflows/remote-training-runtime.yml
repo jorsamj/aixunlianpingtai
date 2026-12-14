@@ -81,6 +81,7 @@ on:
       - 'tests/unit/test_gpu_node_scoped_reservations.py'
       - 'tests/unit/test_training_metrics_fd.py'
       - 'tests/unit/test_training_metrics_phase_contract.py'
+      - 'tests/unit/test_training_checkpoint_provenance.py'
       - 'tests/unit/test_training_realtime_progress.py'
       - 'tests/unit/test_training_precision_contract.py'
       - 'tests/unit/test_training_completion_metadata.py'
@@ -180,6 +181,7 @@ on:
       - 'tests/unit/test_gpu_node_scoped_reservations.py'
       - 'tests/unit/test_training_metrics_fd.py'
       - 'tests/unit/test_training_metrics_phase_contract.py'
+      - 'tests/unit/test_training_checkpoint_provenance.py'
       - 'tests/unit/test_training_realtime_progress.py'
       - 'tests/unit/test_training_precision_contract.py'
       - 'tests/unit/test_training_completion_metadata.py'
@@ -283,6 +285,7 @@ jobs:
           tests/unit/test_gpu_node_scoped_reservations.py
           tests/unit/test_training_metrics_fd.py
           tests/unit/test_training_metrics_phase_contract.py
+          tests/unit/test_training_checkpoint_provenance.py
           tests/unit/test_training_realtime_progress.py
           tests/unit/test_training_precision_contract.py
           tests/unit/test_training_completion_metadata.py
@@ -304,6 +307,7 @@ jobs:
           tests/unit/test_gpu_node_scoped_reservations.py
           tests/unit/test_training_metrics_fd.py
           tests/unit/test_training_metrics_phase_contract.py
+          tests/unit/test_training_checkpoint_provenance.py
           tests/unit/test_training_realtime_progress.py
           tests/unit/test_training_precision_contract.py
           tests/unit/test_training_completion_metadata.py

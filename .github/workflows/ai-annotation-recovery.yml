@@ -52,6 +52,8 @@ on:
       - tests/unit/test_annotation_candidates.py
       - tests/unit/test_annotation_task_service.py
       - tests/unit/test_annotation_runtime.py
+      - tests/api/test_prompt_templates.py
+      - tests/unit/test_ai_coordinate_validation.py
       - tests/frontend/annotation-task-view.test.mjs
       - tests/frontend/annotation-runtime-source.test.mjs
       - tests/frontend/ai-review-label-usability.test.mjs
@@ -102,6 +104,8 @@ on:
       - tests/unit/test_annotation_candidates.py
       - tests/unit/test_annotation_task_service.py
       - tests/unit/test_annotation_runtime.py
+      - tests/api/test_prompt_templates.py
+      - tests/unit/test_ai_coordinate_validation.py
       - tests/frontend/annotation-task-view.test.mjs
       - tests/frontend/annotation-runtime-source.test.mjs
       - tests/frontend/ai-review-label-usability.test.mjs
@@ -223,6 +227,8 @@ jobs:
         run: >-
           python -m pytest -q
           tests/unit/test_annotation_runtime.py
+          tests/unit/test_ai_coordinate_validation.py
+          tests/api/test_prompt_templates.py
           tests/api/test_annotation_task_runtime.py
           tests/api/test_ai_review_workbench.py
           tests/unit/test_negative_pool.py
