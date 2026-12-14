@@ -1,0 +1,62 @@
+import {test,expect} from '@playwright/test';
+import {execFileSync} from 'node:child_process';
+
+// Objective PC layout matrix: the page itself must never overflow horizontally,
+// the application sidebar must stay reachable, and collapsing/expanding the
+// sidebar must not push content out of the viewport. Visual quality is reviewed
+// separately; this gate only protects verifiable geometry.
+test('PC layout matrix keeps every primary route inside the viewport',async({page,request},info)=>{
+  const setup=await request.post('/api/projects',{data:{name:'PC布局矩阵',labels:[{code:'person'}]}});
+  expect(setup.ok()).toBe(true);
+  const project=(await setup.json()).id;
+  for(const [i,name] of ['matrix-a.png','matrix-b.png'].entries()){
+    const buffer=execFileSync('python',['-c',
+      "from PIL import Image,ImageDraw; import sys; i=int(sys.argv[1]); im=Image.new('RGB',(320,240),'#d8e4ed'); ImageDraw.Draw(im).rectangle((10+i*20,20,200,200),fill='#3f6580'); im.save(sys.stdout.buffer,'PNG')",
+      String(i)]);
+    await request.post(`/api/projects/${project}/images`,{multipart:{dataset_id:'default',files:{name,mimeType:'image/png',buffer}}});
+  }
+  const algorithm=await request.post(`/api/v12/projects/${project}/algorithms`,{data:{name:'PC布局算法',algorithm_type:'yolo_ultralytics'}});
+  expect(algorithm.ok(),await algorithm.text()).toBe(true);
+  const routes=['overview','quality','algorithms','training/tasks','materials','ai/cleaning','labels','nodes/environments'];
+  const viewports=[[1280,720],[1366,768],[1440,900],[1920,1080]];
+  for(const [width,height] of viewports){
+    await page.setViewportSize({width,height});
+    for(const route of routes){
+      await page.goto(`/app/#/projects/${project}/${route}`);
+      await page.waitForTimeout(800);
+      const geometry=await page.evaluate(()=>{
+        const width=window.innerWidth;
+        const overflow=document.documentElement.scrollWidth-width;
+        const main=document.querySelector('main');
+        const mainRight=main?Math.round(main.getBoundingClientRect().right):null;
+        const sidebar=document.querySelector('[aria-label="应用侧栏"]');
+        const sidebarBox=sidebar?sidebar.getBoundingClientRect():null;
+        return {
+          overflow, mainRight,
+          sidebarVisible:!!sidebarBox&&sidebarBox.width>0&&sidebarBox.height>0,
+          sidebarInside:sidebarBox?sidebarBox.left>=-1&&sidebarBox.right<=width+1:false,
+        };
+      });
+      expect(geometry.overflow,`${route} ${width}x${height} page overflow`).toBeLessThanOrEqual(1);
+      expect(geometry.mainRight,`${route} ${width}x${height} main right`).toBeLessThanOrEqual(width+1);
+      expect(geometry.sidebarVisible,`${route} ${width}x${height} sidebar visible`).toBe(true);
+      expect(geometry.sidebarInside,`${route} ${width}x${height} sidebar inside viewport`).toBe(true);
+    }
+    // Both sidebar states keep the same geometry contract.
+    await page.goto(`/app/#/projects/${project}/training/tasks`);
+    await page.waitForTimeout(600);
+    const collapse=page.getByRole('button',{name:'收起菜单',exact:true});
+    if(await collapse.isVisible().catch(()=>false)){
+      await collapse.click();
+      await page.waitForTimeout(300);
+      const collapsed=await page.evaluate(()=>document.documentElement.scrollWidth-window.innerWidth);
+      expect(collapsed,`collapsed ${width}x${height}`).toBeLessThanOrEqual(1);
+      await expect(page.getByRole('button',{name:'展开菜单',exact:true})).toBeVisible();
+      await page.getByRole('button',{name:'展开菜单',exact:true}).click();
+      await page.waitForTimeout(300);
+      const expanded=await page.evaluate(()=>document.documentElement.scrollWidth-window.innerWidth);
+      expect(expanded,`expanded ${width}x${height}`).toBeLessThanOrEqual(1);
+    }
+    await page.screenshot({path:info.outputPath(`pc-layout-${width}x${height}.png`),animations:'disabled'});
+  }
+});

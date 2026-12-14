@@ -700,6 +700,7 @@ jobs:
           tests/browser/modal-scroll-stability.spec.mjs
           tests/browser/core-actions.spec.mjs
           tests/browser/overview-tabs.spec.mjs
+          tests/browser/pc-layout-matrix.spec.mjs
           tests/browser/prison-night-isolation.spec.mjs
           tests/browser/quality-detection-workbench.spec.mjs
           tests/browser/scenario-evaluation-workspace.spec.mjs
@@ -796,6 +797,7 @@ jobs:
             test-results/**/cleaning-partial-*.png
             test-results/**/cleaning-keep-ack-*.png
             test-results/**/cleaning-confirmation-*.png
+            test-results/**/pc-layout-*.png
             test-results/**/verified-training-input.json
             test-results/**/verified-training-archive.json
             test-results/**/verified-report-reader.json
