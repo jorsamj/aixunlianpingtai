@@ -26,6 +26,38 @@ requested = set(sys.argv[3:])
 print(json.dumps(sorted({digest for path in root.rglob('*.png') if path.is_file()
                         if (digest := hashlib.sha256(path.read_bytes()).hexdigest()) in requested})))
 `;
+const corruptImage=String.raw`
+import hashlib, sys
+from pathlib import Path
+root = Path(sys.argv[1]) / 'projects' / sys.argv[2]
+target = sys.argv[3]
+for path in root.rglob('*'):
+    if not path.is_file():
+        continue
+    try:
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        continue
+    if digest == target:
+        path.write_bytes(b'corrupted-image-bytes')
+        print('CORRUPTED ' + str(path))
+        break
+else:
+    raise SystemExit('IMAGE_FILE_NOT_FOUND')
+`;
+const workerAllowPartial=String.raw`
+import app, sys
+from platform_core.task_runtime import ArtifactStore, FencedTaskRepository, Scheduler
+from platform_core.worker_registry import build_worker_registration
+runtime = app.DATA_DIR / 'task_runtime'
+repo = FencedTaskRepository(runtime / 'tasks.sqlite3')
+artifacts = ArtifactStore(runtime / 'artifacts')
+handlers, capabilities = build_worker_registration(app.DATA_DIR, {'materials'})
+scheduler = Scheduler(repo, artifacts, 'isolated-browser-cleaning', handlers, capabilities)
+assert scheduler.run_once()
+task = repo.get(sys.argv[1])
+assert task.status.value in ('SUCCEEDED', 'PARTIAL_SUCCESS'), (task.status.value, task.error)
+`;
 
 for(const outcome of ['keep','delete','delete-lost-ack'])test({
   keep:'cleaning preflight, worker and keep receipt preserve the browser’s exact selected materials',
@@ -166,4 +198,140 @@ for(const outcome of ['keep','delete','delete-lost-ack'])test({
   const rows=(await materials.json()).items;
   expect(rows.find(row=>row.id===images[0].id)).toMatchObject({processing_status:'processed',content_sha256:images[0].content_sha256});
   expect(rows.find(row=>row.id===images[1].id)).toMatchObject({processing_status:images[1].processing_status,content_sha256:images[1].content_sha256});
+});
+
+test('cleaning partial worker failure preserves succeeded evidence and retries without faking success',async({page,request},info)=>{
+  await page.setViewportSize({width:1280,height:720});
+  const setup=await request.post('/api/projects',{data:{name:'正式清洗部分失败',labels:[{code:'person'}]}});
+  expect(setup.ok()).toBe(true);
+  const project=(await setup.json()).id;
+  const names=['partial-ok.png','partial-failed.png','partial-outside.png'];
+  const images=[];
+  for(const [i,name] of names.entries()){
+    const buffer=execFileSync('python',['-c',
+      "from PIL import Image,ImageDraw; import sys; i=int(sys.argv[1]); im=Image.new('RGB',(160,120),'#aec4d0'); ImageDraw.Draw(im).rectangle((12+i*20,14,94,98),fill='#bc7c42'); im.save(sys.stdout.buffer,format='PNG')",
+      String(i)]);
+    const upload=await request.post(`/api/projects/${project}/images`,{multipart:{
+      dataset_id:'default',files:{name,mimeType:'image/png',buffer},
+    }});
+    expect(upload.ok()).toBe(true);
+    images.push((await upload.json()).uploaded[0]);
+  }
+  const roots=readdirSync(tmpdir()).filter(name=>name.startsWith('xjalgo-browser-'))
+    .map(name=>join(tmpdir(),name)).filter(path=>existsSync(join(path,'projects',project,'meta.json')));
+  expect(roots).toHaveLength(1);
+  const base=`/api/v47/projects/${project}/clean-tasks`;
+  const runWorker=task=>execFileSync('python',['-c',workerAllowPartial,task],{encoding:'utf8',timeout:30000,
+    env:{...process.env,MC_TRAIN_DATA_DIR:roots[0],MC_PLATFORM_VERSION:'browser-test',YOLO_CONFIG_DIR:join(roots[0],'ultralytics')}});
+  await page.goto(`/app/#/projects/${project}/ai/cleaning`);
+  await page.getByRole('button',{name:'创建自动清洗任务',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:'创建自动清洗任务',exact:true});
+  await dialog.getByText('选定图片',{exact:true}).click();
+  await dialog.getByText(names[0],{exact:true}).click();
+  await dialog.getByText(names[1],{exact:true}).click();
+  const create=page.waitForResponse(response=>response.request().method()==='POST'&&new URL(response.url()).pathname===base);
+  await dialog.getByRole('button',{name:'开始清洗',exact:true}).click();
+  const receipt=await create;
+  expect(receipt.ok(),await receipt.text()).toBe(true);
+  const task=(await receipt.json()).id;
+  // The stored bytes of the second selected image change after registration, so
+  // the real worker must fail that item only and keep the first one's evidence.
+  execFileSync('python',['-c',corruptImage,roots[0],project,images[1].content_sha256],{encoding:'utf8'});
+  runWorker(task);
+  const result=await request.get(`${base}/${task}/result`);
+  expect(result.ok(),await result.text()).toBe(true);
+  const body=await result.json();
+  expect(body.task).toMatchObject({id:task,status:'failed',stage:'partial_success'});
+  const succeeded=body.result.items.find(item=>item.image_id===images[0].id);
+  const failed=body.result.items.find(item=>item.image_id===images[1].id);
+  expect(succeeded).toMatchObject({status:'succeeded',item_state:'succeeded'});
+  expect(failed).toMatchObject({status:'failed',item_state:'failed'});
+  expect(String(failed.item_error||'')).toContain('本地文件已发生变化');
+  await page.getByRole('button',{name:'刷新任务',exact:true}).click();
+  await expect(page.getByText('部分失败，请重试',{exact:true}).first()).toBeVisible();
+  await expect(page.getByRole('button',{name:'重试失败项',exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'查看失败详情',exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'查看失败详情',exact:true}).click();
+  await expect(page.getByText(/本地文件已发生变化/).first()).toBeVisible();
+  await page.screenshot({path:info.outputPath('cleaning-partial-failure-1280x720.png'),animations:'disabled'});
+  const retry=page.waitForResponse(response=>response.request().method()==='POST'
+    &&new URL(response.url()).pathname===`/api/v62/projects/${project}/material-batches/${task}/retry`);
+  await page.getByRole('button',{name:'重试失败项',exact:true}).click();
+  const retried=await retry;
+  expect(retried.ok(),await retried.text()).toBe(true);
+  expect(await retried.json()).toMatchObject({task_id:task,project_id:project,operation:'CLEAN'});
+  // A retried task must not fabricate success: the same changed bytes still fail
+  // while the untouched item remains succeeded.
+  runWorker(task);
+  const again=await (await request.get(`${base}/${task}/result`)).json();
+  expect(again.task).toMatchObject({id:task,status:'failed',stage:'partial_success'});
+  expect(again.result.items.find(item=>item.image_id===images[0].id).item_state).toBe('succeeded');
+  expect(again.result.items.find(item=>item.image_id===images[1].id).item_state).toBe('failed');
+});
+
+test('cleaning keep confirmation ACK loss verifies the original completion after refresh',async({page,request},info)=>{
+  await page.setViewportSize({width:1280,height:720});
+  const setup=await request.post('/api/projects',{data:{name:'正式清洗保留丢ACK',labels:[{code:'person'}]}});
+  expect(setup.ok()).toBe(true);
+  const project=(await setup.json()).id;
+  const images=[];
+  for(const [i,name] of ['keep-ack.png','keep-ack-outside.png'].entries()){
+    const buffer=execFileSync('python',['-c',
+      "from PIL import Image,ImageDraw; import sys; i=int(sys.argv[1]); im=Image.new('RGB',(160,120),'#aec4d0'); ImageDraw.Draw(im).rectangle((12+i*20,14,94,98),fill='#bc7c42'); im.save(sys.stdout.buffer,format='PNG')",
+      String(i)]);
+    const upload=await request.post(`/api/projects/${project}/images`,{multipart:{
+      dataset_id:'default',files:{name,mimeType:'image/png',buffer},
+    }});
+    expect(upload.ok()).toBe(true);
+    images.push((await upload.json()).uploaded[0]);
+  }
+  const roots=readdirSync(tmpdir()).filter(name=>name.startsWith('xjalgo-browser-'))
+    .map(name=>join(tmpdir(),name)).filter(path=>existsSync(join(path,'projects',project,'meta.json')));
+  expect(roots).toHaveLength(1);
+  const base=`/api/v47/projects/${project}/clean-tasks`;
+  const runWorker=task=>execFileSync('python',['-c',worker,task],{encoding:'utf8',timeout:30000,
+    env:{...process.env,MC_TRAIN_DATA_DIR:roots[0],MC_PLATFORM_VERSION:'browser-test',YOLO_CONFIG_DIR:join(roots[0],'ultralytics')}});
+  await page.goto(`/app/#/projects/${project}/ai/cleaning`);
+  await page.getByRole('button',{name:'创建自动清洗任务',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:'创建自动清洗任务',exact:true});
+  await dialog.getByText('选定图片',{exact:true}).click();
+  await dialog.getByText('keep-ack.png',{exact:true}).click();
+  const create=page.waitForResponse(response=>response.request().method()==='POST'&&new URL(response.url()).pathname===base);
+  await dialog.getByRole('button',{name:'开始清洗',exact:true}).click();
+  const receipt=await create;
+  expect(receipt.ok(),await receipt.text()).toBe(true);
+  const task=(await receipt.json()).id;
+  runWorker(task);
+  await page.getByRole('button',{name:'刷新任务',exact:true}).click();
+  const keep=page.getByRole('button',{name:'保留全部并确认',exact:true});
+  await expect(keep).toBeVisible();
+  const finalPath=`${base}/${task}/confirm`;
+  let confirmPosts=0;
+  page.on('request',req=>{
+    if(req.method()==='POST'&&new URL(req.url()).pathname===finalPath)confirmPosts++;
+  });
+  await page.route(`**${finalPath}`,async route=>{
+    const response=await route.fetch();
+    expect(response.ok(),await response.text()).toBe(true);
+    expect(await response.json()).toMatchObject({ok:true,processed_ids:[images[0].id]});
+    await route.abort('failed');
+  },{times:1});
+  const consent=page.waitForEvent('dialog',{predicate:item=>item.type()==='confirm'&&item.message().startsWith('确认保留本次全部素材')});
+  await Promise.all([keep.click(),consent.then(item=>item.accept())]);
+  // The response was lost after the server committed the confirmation. The page
+  // must verify the original completion on refresh instead of re-POSTing.
+  await page.getByRole('button',{name:'刷新任务',exact:true}).click();
+  const completed=await request.get(`${base}/${task}/result`);
+  expect(completed.ok(),await completed.text()).toBe(true);
+  expect((await completed.json()).task).toMatchObject({id:task,status:'done'});
+  const rows=(await (await request.get(`/api/v61/projects/${project}/materials`)).json()).items;
+  expect(rows.find(row=>row.id===images[0].id)).toMatchObject({
+    processing_status:'processed',content_sha256:images[0].content_sha256,
+  });
+  await expect(page.getByRole('button',{name:'保留全部并确认',exact:true})).toHaveCount(0);
+  expect(confirmPosts).toBe(1);
+  await page.reload();
+  await expect(page.getByText(/已完成/).first()).toBeVisible();
+  expect(confirmPosts).toBe(1);
+  await page.screenshot({path:info.outputPath('cleaning-keep-ack-verified-1280x720.png'),animations:'disabled'});
 });
