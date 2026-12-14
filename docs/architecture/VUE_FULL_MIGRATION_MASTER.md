@@ -10,7 +10,7 @@
 > - **G18.1 报告 UI 精修**：Embedded 不再重复父层标题；记录与计时合并为紧凑双列事实；状态/ISO 时间转中文业务语义；`ReadOnlyFacts` 新增 compact/twoColumn/truncate 变体，只有 SHA/ID 省略且完整文本仍可选择复制；训练溯源按 Schema v1 读取 `base.version_id`、归档权重 SHA 与真实参数，不再渲染 `[object Object]`。`native-training-report` 带真实嵌套血缘夹具 1280×720 通过且无页面横向溢出。视觉仍 `VISUAL_NOT_VERIFIED`。
 > - **训练任务与创建精修**：详情把报告/刷新/更多与暂停/继续/插队/停止合并为单一工具栏，删除记录收入菜单并保留确认；结果态改用紧凑事实网格。创建第三步改为展示真实算法/基座/资源/模式/设备/Train-Val-Test/标签/常用参数/素材冻结引用。`training-tasks-native` 15 passed、`native-training` 18 passed。
 > - **PC 几何矩阵加强**：每条路由等待自身 ready 标记而非固定 sleep；创建弹窗增加纵向边界与固定底栏可达断言；桌面侧栏收起控件缺失即失败。本地 `pc-layout-matrix` 1 passed（8 路由 × 4 视口，25s）。真实 Chrome 125/150% 缩放仍 `NOT_VERIFIED`。
-> - **CI 观察**：`12c61e67a` 的 FRS `49348484778` **整体 SUCCESS**：prepare、frontend `151863095592`、nav1 `151863095516`、nav2 `151863095751`（含真实训练链）、nav3 `151863095529` 全部通过；该 SHA 含 P0-A 嵌套血缘、G12.2 结束整批、报告/任务/创建精修与 PC 矩阵。`9c331fa12` 的 Remote Training Runtime `49339730268` SUCCESS、FRS shard 2 `151831648753` SUCCESS。`92bf4a5e3`/`bfc5130e4` 的 FRS 仍为 `CI_PENDING`；不把 `12c` 绿灯外推到它们。
+> - **CI 观察**：`12c61e67a` 的 FRS `49348484778` **整体 SUCCESS**：prepare、frontend `151863095592`、nav1 `151863095516`、nav2 `151863095751`（含真实训练链）、nav3 `151863095529` 全部通过；该 SHA 含 P0-A 嵌套血缘、G12.2 结束整批、报告/任务/创建精修与 PC 矩阵。`9c331fa12` 的 Remote Training Runtime `49339730268` SUCCESS、FRS shard 2 `151831648753` SUCCESS。`bfc5130e4` 的 FRS `49352468563` 为 156 passed / 1 failed，仅 cleaning 删除确认丢 ACK 文本未出现；同一测试在 `12c` 与本地均通过，改动不涉及 cleaning，按 flaky 记录，bfc 保持 `CI_PENDING`。`92bf4a5e3` 仍未收口；不把任何旧 SHA 绿灯外推。
 > - **关闭口径不变**：开发者台账仍 14/42；G15.1/G03.1/G18.1/G12.2/R21 的关闭等待本轮精确 SHA 的 FRS、Artifact 与人工目视，不以本地通过替代。
 >
 > 2026-12-14 17:xx 历史状态（已被上方 12-15 块取代）。
