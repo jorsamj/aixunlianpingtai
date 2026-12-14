@@ -4,9 +4,9 @@
 
 > 2026-12-15 03:05 · VUE-MIGRATION-28 独立审计整改（本块优先于下方 R2 块）。
 >
-> - 基线 `a7cd63700`；新增提交 `96cdbe76c`（FRS 接入 + 异步/跨Tab/404 + Embedded 结束整批/转销 + cleaning ACK 修复）、`5aad9cf9f`（报告矩阵、SHA 复制、PC 矩阵、跨任务/404 定向测试）、`cdff020a2`（cleaning 显式刷新顺序、版本血缘嵌套修正）；远端推送状态以最终回执为准。
+> - 基线 `a7cd63700`；`96cdbe76c` 的 FRS `49365209589` **整体 SUCCESS**：nav1 158 passed（实际执行 `embedded-ai-review-finish.spec.mjs`）、nav2 156 passed（实际执行 `native-ai-review-finish.spec.mjs`）、frontend SUCCESS；Artifact `16798940534`/`16797749422` 实际包含三张结束整批截图。`5aad9cf9f`（报告矩阵、SHA 复制、PC 矩阵、跨任务/404 测试）、`cdff020a2`（cleaning 显式刷新、版本血缘）、`5ecc6809b`（文档）已推送，后两者 FRS 以最终回执为准。
 > - `native-ai-review-finish.spec.mjs`、`embedded-ai-review-finish.spec.mjs` 已进入现有 FRS `browser-navigation` 清单，未新增 Workflow；两个截图 glob 已加入现有 Artifact。
-> - 精确 SHA FRS 尚待结果；`a7cd63700` 的 FRS 失败已由 trace 定位为 cleaning 丢 ACK 后 UI 隐藏待核对提示，不属于 cleaning 业务写失败，历史 SHA 保持 FAILURE。
+> - `a7cd63700` 的 FRS 失败已由 trace 定位为 cleaning 丢 ACK 后 UI 隐藏待核对提示；POST 实际到达服务端返回 200，修复为待核对标记始终可见、仅在显式刷新且任务 done 后清除。历史 SHA 保持 FAILURE。
 > - Embedded `AiReviewWorkbench` 已增加结束整批与直接撤销转池；SPA/Embedded 共用正式 `/decisions`、CandidateStore、GT 与 TaskRepository 终态；逐图补审禁用整批。
 > - 视觉仍 `VISUAL_NOT_VERIFIED`；G12.2 三宿主/角色矩阵、G18.1 人工目视、R21 真实 125/150% 缩放未关闭；台账不宣称 42/42。
 

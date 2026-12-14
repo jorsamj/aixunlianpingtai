@@ -9,7 +9,7 @@
 ## 2026-12-15 · VUE-MIGRATION-28 独立审计整改（P0 专项）
 
 - 基线：远端 `a7cd63700`，PR #18 Open Draft，VERSION `42.24.592`；四份受保护未跟踪文档 SHA 未变。
-- **P0 结束整批真实测试接入 FRS**：`tests/browser/native-ai-review-finish.spec.mjs` 与新增 `embedded-ai-review-finish.spec.mjs` 已加入现有 `browser-navigation` 的显式测试清单，未新增 Workflow；截图 glob 增加 `native-ai-review-finish-*.png` 与 `embedded-ai-review-finish-*.png`。实际托管执行/Artifact 仍待精确 SHA 结果。
+- **P0 托管证据已闭环**：`96cdbe76c` 的 FRS `49365209589` **整体 SUCCESS**。nav2 `151923099040` 156 passed（9.4m），日志实际出现 `[35/156] native-ai-review-finish.spec.mjs`；nav1 `151923098880` 158 passed（7.7m），日志实际出现 `[102/158] embedded-ai-review-finish.spec.mjs`；frontend `151923098945` SUCCESS。Artifact `16798940534`（shard-1 3.6MB）实际包含 `embedded-ai-review-finish-1280x720.png`，`16797749422`（shard-2 2.2MB）实际包含 `native-ai-review-finish-dialog-1280x720.png` 与 `native-ai-review-finish-final-1280x720.png`。未新增 Workflow。
 - **P0 异步与恢复边界**：结束整批的 submit/verify/apply/reject 现在在每次 await 前捕获任务 `scope`+`generation`；旧任务回执只能清理自身匹配记录，不能更新新任务 task/notice/error/候选列表。轮询已有同一 guard。
 - **跨 Tab/损坏记录**：删除恢复记录前在导航锁内比对 digest/request_id；损坏记录记住原始 raw 值，只有仍是同一 raw 时才允许清除，不能删除另一标签页的新合法记录。
 - **安全上下文**：`navigator.locks` 或 `crypto.subtle` 不可用时提前禁用并显示原因，不再等用户点击确认才报错。
