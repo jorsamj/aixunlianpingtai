@@ -7,6 +7,8 @@
 > - 最新远端/PR Head：`213a75b40`（代码交付 `213a75b40`）。该 SHA 的 **28 个 Workflow 全部 SUCCESS（0 失败）**，含 Release Regression、Remote Training Runtime（真实 CPU）、Training Final Validation Hardening、Frontend Runtime Stabilization 六个 Job（真实训练链 + 报告 UI + 日志/attempt + 质量中心）、AI Annotation Recovery、Changlian Auth、Training Input Integrity 等。
 > - **已关闭 14/42**：本轮新增 **G13.1**、**G02.1**。G02.1 由真实隔离后端 Chrome 证据关闭：同一项目 3 素材/1 已标注 → 覆盖率 33%、质量中心分母一致、素材下钻只含本项目真实文件且保留真实 material identity、跨项目素材不计入分母。其余 28 项：G18.1 为**关闭候选**（业务/浏览器/五份证据全通过，截图待人工目视）；G05.2 DEFERRED、RC.2 独立授权阻断；G04.1 维持 `CONTRACT_PASS / REAL_PRETRAINED_FIXTURE_PENDING`。
 > - G17.2 证据增强：真实训练链在任务详情「日志与诊断」读取到真实训练日志（含 Ultralytics 输出），并断言 `执行尝试=1`、`重试自=未提供`；Legacy/Embedded 宿主实景仍缺，保持 PARTIAL。
+> - **G15.1 托管链进展**：继承第二训练已在托管链真实创建并执行、生成第二版本（`867933606` shard 2），剩余为血缘断言、当前版本删除拒绝与回退回执；链通过后再记录完整 CI 证据（类别顺序/初始化回执仍待补则保持 PARTIAL）。
+> - **G19.2 Test 选择器行为**：独立 Test 选择器仍会列出 Train 素材（资格由行/选择与服务端判定处理），不是隐藏式拒绝；非法 Test 拒绝以既有 API 选择测试为准，UI 侧保留负样本排除断言。
 > - **G12.2 独立 Vue 差异（待产品裁决）**：真实混合任务在独立 Vue 审核页可显示 `失败 1` 与失败占位，成功候选可经“正式入库已选 → 确认写入正式 GT”单独入库（`gt_committed=1`，失败项不变）；但该页面**没有“结束整批”入口**，提交后任务停留在 `AWAITING_CONFIRMATION`（`unreviewed=0`、`failed=1`），而 Legacy 工作台可用“结束整批并拒绝其余未决候选”落定 `PARTIAL_SUCCESS`。新增操作入口属产品级改动，未擅自实施，待产品/GPT 裁决。
 > - **G12.2 部分成功（Legacy 工作台，本地通过，CI 待验）**：真实隔离后端 + 真实 annotation worker；任务含 1 个成功候选与 1 个失败成员，审核台显示 `待处理 1 张 / 失败 1` 与真实失败原因，成功候选可单独入库；结束整批后由真实 worker 落定 `PARTIAL_SUCCESS`，`summary.gt_committed=1`、`summary.failed=1`，失败成员不被当作成功。
 > - **G19.2 评测取消（部分）**：真实隔离后端 + Chrome 创建 pending 母模型评测批次，UI「取消批次」→ 二次确认 → 取消回执 `{ok:true,cancelled:1}`，刷新后显示服务端原状态（已取消/取消中）且不再提供二次取消；本地通过（18.4s），**非法 Test 拒绝仍未覆盖**，故不关闭。
