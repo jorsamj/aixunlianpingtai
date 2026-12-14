@@ -98,7 +98,8 @@ assert activation['resource_key'] == expected_resource_key and activation['stage
 assert sorted(set(activation['required_capabilities'])) == expected_capabilities, diagnostic
 assert str(payload.get('training_input_state') or '').upper() == 'READY', diagnostic
 frozen = artifacts.read_json(task_id, payload['input_freeze_ref'])
-print(json.dumps({'child': child.task_id, 'parent': parent.task_id, 'model': payload['mother_model_asset'],
+print(json.dumps({'child': child.task_id, 'parent': parent.task_id, 'model': payload.get('mother_model_asset'),
+                  'base_version_id': payload.get('base_version_id'),
                   'train': payload['train_image_ids'], 'test': payload['test_image_ids'],
                   'selection': payload['train_selection_ref'], 'images': frozen['images'],
                   'snapshot': frozen['snapshot_id'], 'train_only': frozen['split'].get('train_only_image_ids'),
@@ -618,13 +619,105 @@ test('a real registered and verified non-default mother model reaches the isolat
     const reloadedRemark=page.getByRole('textbox',{name:'版本备注',exact:true});
     await expect(reloadedRemark).toBeVisible({timeout:30000});
     await expect(reloadedRemark).toHaveValue(remarkValue);
-    const versionUrl=`/api/v12/projects/${project}/algorithms/${encodeURIComponent(algorithm)}/versions/${encodeURIComponent(archived.version)}`;
-    const currentDelete=await request.delete(versionUrl);
-    // The current version is the reference target for training/evaluation; a
-    // plain delete must be refused and the version must still be readable.
+    // G15.1: train again from the real first version in the same browser chain.
+    await page.goto(`/app/#/projects/${project}/training/tasks`);
+    await page.getByRole('button',{name:'新建训练',exact:true}).click();
+    await training.getByRole('button',{name:new RegExp(name)}).click();
+    const inheritedBase=training.locator('[aria-label="自动继承训练基座"]');
+    await expect(inheritedBase).toBeVisible({timeout:30000});
+    await expect(training.locator('.el-form-item').filter({hasText:'母模型'})).toHaveCount(0);
+    await training.getByRole('button',{name:/选择训练素材 · 正样本组/}).click();
+    await picker.getByRole('textbox',{name:'图片名称',exact:true}).fill('train-gate');
+    await picker.getByRole('button',{name:'搜索',exact:true}).click();
+    const secondFreeze=received('POST',`/api/v62/projects/${project}/training-materials/selection-reference`);
+    await picker.getByRole('button',{name:'冻结全部筛选结果',exact:true}).click();
+    const secondFrozen=await secondFreeze;
+    expect(secondFrozen.ok(),await secondFrozen.text()).toBe(true);
+    await picker.getByRole('button',{name:'确认选择',exact:true}).click();
+    await expect(training.getByRole('button',{name:/正样本组 4 张/})).toBeVisible({timeout:30000});
+    const negativeButton=training.getByRole('button',{name:/从公共池添加负样本/});
+    if(!(await negativeButton.innerText()).includes('1 张')){
+      await negativeButton.click();
+      await expect(picker.getByText('negative-pool.png',{exact:true})).toBeVisible();
+      await picker.getByRole('button',{name:'冻结筛选中的正式负样本',exact:true}).click();
+      await expect(picker.getByText('已冻结 1 张',{exact:true})).toBeVisible();
+      await picker.getByRole('button',{name:'应用负样本选择',exact:true}).click();
+      await expect(training.getByRole('button',{name:/从公共池添加负样本 · 1 张/})).toBeVisible();
+    }
+    await training.locator('.el-form-item').filter({hasText:'划分模式'}).locator('.el-select__wrapper').click();
+    await page.getByRole('option',{name:'独立 Test',exact:true}).click();
+    await training.getByRole('button',{name:/选择独立 Test/}).click();
+    await picker.getByRole('row').filter({hasText:'independent-test.png'}).locator('.el-checkbox').click();
+    await picker.getByRole('button',{name:'确认选择',exact:true}).click();
+    await expect(training.getByRole('button',{name:/选择独立 Test · 1 张/})).toBeVisible({timeout:30000});
+    await training.getByRole('button',{name:'下一步',exact:true}).click();
+    await expect(training.getByRole('heading',{name:'训练方案',exact:true})).toBeVisible();
+    if(hostedTraining){
+      await training.getByText('自定义',{exact:true}).click();
+      await training.locator('.el-form-item').filter({has:page.getByText('设备',{exact:true})}).locator('.el-select__wrapper').click();
+      await page.getByRole('option',{name:/^CPU/}).click();
+      const secondCommon=training.getByRole('region',{name:'常用训练参数'});
+      for(const [field,value] of [['Epochs','1'],['图像尺寸','96']]){
+        const input=secondCommon.locator('.el-form-item').filter({has:page.getByText(field,{exact:true})}).getByRole('spinbutton');
+        await input.fill(value,{timeout:10000});
+        await input.press('Tab',{timeout:10000});
+        await expect(input).toHaveValue(value,{timeout:10000});
+      }
+      const secondAdvanced=training.locator('details.training-advanced').filter({hasText:'高级参数'}).first();
+      await secondAdvanced.locator('summary').click();
+      for(const [field,value] of [['Batch','1'],['Workers','0']]){
+        const input=secondAdvanced.locator('.el-form-item').filter({has:page.getByText(field,{exact:true})}).getByRole('spinbutton');
+        await input.fill(value,{timeout:10000});
+        await input.press('Tab',{timeout:10000});
+        await expect(input).toHaveValue(value,{timeout:10000});
+      }
+    }
+    const secondBackground=training.getByText('我确认审核本次训练范围内全部背景素材，允许后台正式资格核验',{exact:true});
+    if(await secondBackground.isVisible().catch(()=>false))await secondBackground.click();
+    await training.getByRole('button',{name:'下一步',exact:true}).click();
+    await expect(training.getByRole('heading',{name:'确认创建',exact:true})).toBeVisible();
+    await training.getByRole('button',{name:'核验并创建训练',exact:true}).click({timeout:15000});
+    const secondConfirmation=page.getByRole('dialog',{name:'确认本次训练',exact:true});
+    const secondStart=received('POST',api+'/train/start');
+    await secondConfirmation.getByRole('button',{name:'确认核验并创建',exact:true}).click({timeout:15000});
+    const admittedSecond=await secondStart;
+    expect(admittedSecond.status(),await admittedSecond.text()).toBe(202);
+    const secondStartBody=admittedSecond.request().postDataJSON();
+    expect(secondStartBody.base_version_id).toBe(archived.version);
+    const secondAdmitted=await admittedSecond.json();
+    const secondTask=secondAdmitted.task.task_id;
+    const secondPrepared=asJson(python(prepare,secondTask,secondAdmitted.preparation_task_id));
+    expect(secondPrepared.base_version_id).toBe(archived.version);
+    expect(JSON.stringify(secondPrepared.plan)).toContain(archived.version);
+    const secondArchived=asJson(python(train,secondTask,project,algorithm));
+    expect(secondArchived.version).not.toBe(archived.version);
+    const secondVersion=secondArchived.version;
+    const secondDetail=await request.get(`/api/v12/projects/${project}/algorithms/${encodeURIComponent(algorithm)}?version_id=${encodeURIComponent(secondVersion)}`);
+    expect(secondDetail.ok(),await secondDetail.text()).toBe(true);
+    const secondVersionBody=(await secondDetail.json()).version;
+    expect(secondVersionBody.training_lineage.base_version_id).toBe(archived.version);
+    // G03.1 reference protection now targets the new current version.
+    const currentDelete=await request.delete(`/api/v12/projects/${project}/algorithms/${encodeURIComponent(algorithm)}/versions/${encodeURIComponent(secondVersion)}`);
     expect(currentDelete.status()).toBeGreaterThanOrEqual(400);
-    const stillThere=await request.get(`/api/v12/projects/${project}/algorithms/${encodeURIComponent(algorithm)}?version_id=${encodeURIComponent(archived.version)}`);
-    expect(stillThere.ok(),await stillThere.text()).toBe(true);
+    // G03.1 rollback to the first version returns the original operation receipt.
+    await page.goto(`/app/#/projects/${project}/algorithms?algorithm=${encodeURIComponent(algorithm)}`);
+    const targetRow=page.getByRole('row').filter({hasText:archived.version});
+    await expect(targetRow).toBeVisible({timeout:30000});
+    await targetRow.locator('button[aria-label^="版本操作"]').click();
+    await page.getByRole('menuitem',{name:'回退',exact:true}).click();
+    const rollbackDialog=page.getByRole('dialog',{name:'删除当前版本并回退',exact:true});
+    await expect(rollbackDialog).toBeVisible();
+    const rollback=page.waitForResponse(response=>response.request().method()==='POST'
+      &&new URL(response.url()).pathname.endsWith(`/versions/${archived.version}/rollback`));
+    await rollbackDialog.getByRole('button',{name:'确认删除当前版本并回退',exact:true}).click();
+    const rollbackResponse=await rollback;
+    expect(rollbackResponse.ok(),await rollbackResponse.text()).toBe(true);
+    expect(await rollbackResponse.json()).toMatchObject({
+      action:'rollback_and_delete',deleted_version_id:secondVersion,current_version_id:archived.version,
+    });
+    const afterRollback=await request.get(`/api/v12/projects/${project}/algorithms/${encodeURIComponent(algorithm)}`);
+    expect(afterRollback.ok(),await afterRollback.text()).toBe(true);
+    expect((await afterRollback.json()).algorithm.current_version_id).toBe(archived.version);
     await page.screenshot({path:info.outputPath('algorithm-version-remark-1280x720.png'),animations:'disabled'});
   }
 });
