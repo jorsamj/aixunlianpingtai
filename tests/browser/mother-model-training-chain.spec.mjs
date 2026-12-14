@@ -1,4 +1,4 @@
-﻿import {test,expect} from '@playwright/test';
+import {test,expect} from '@playwright/test';
 import {execFileSync} from 'node:child_process';
 import {writeFile} from 'node:fs/promises';
 import {basename,dirname,join,relative} from 'node:path';
@@ -150,6 +150,19 @@ assert telemetry.get('final_validation'), 'final validation evidence missing'
 # The archived best.pt identity is recorded from the real save, not inferred.
 assert telemetry.get('best_epoch') == 1, telemetry.get('best_epoch')
 assert telemetry.get('best_checkpoint_epoch') == 1, telemetry.get('best_checkpoint_epoch')
+# The archive carries the recorded save identity: the delivered file is the one
+# the recorder saw, at this epoch/phase, with the real size and SHA.
+archive = result['training_report'].get('model_archive') or {}
+assert archive.get('selection_rule') == 'final_segment_best_else_last', archive
+assert archive.get('archived_phase') == 'training', archive
+assert archive['best']['identity'] == 'recorded_save', archive
+assert archive['best']['evidence'] == 'checkpoint_history', archive
+assert archive['best']['phase'] == 'training', archive
+assert archive['best']['checkpoint_epoch'] == 1, archive
+assert archive['best']['size_bytes'] == models['best']['size_bytes'], archive
+assert archive['last']['identity'] in {'unrecorded', 'recorded_save'}, archive
+assert result['training_report'].get('best_metrics'), result['training_report'].get('metrics')
+assert result['training_report'].get('metrics_basis') == 'archived_best_checkpoint_validation'
 evaluated = result['evaluation']
 assert evaluated['status'] == 'succeeded' and evaluated['image_count'] == 1
 assert evaluated['benchmark_scope']['test_image_count'] == 1
@@ -160,10 +173,14 @@ assert int(evaluated['protocol'].get('predict_imgsz') or 0) >= 128, evaluated.ge
 print(json.dumps({'task':task_id,'attempt':after.attempt,'version':version['id'],
                   'snapshot':result['snapshot_id'],'models':models,'test':evaluated['benchmark_scope'],
                   'protocol':evaluated['protocol'],
+                  'model_archive':archive,
+                  'metrics_basis':result['training_report'].get('metrics_basis'),
                   'training_metrics':{'best_epoch':telemetry.get('best_epoch'),
                     'best_checkpoint_epoch':telemetry.get('best_checkpoint_epoch'),
                     'best_checkpoint_phase':telemetry.get('best_checkpoint_phase'),
                     'final_validation':telemetry.get('final_validation'),
+                    'final_validations':telemetry.get('final_validations'),
+                    'checkpoint_history':telemetry.get('checkpoint_history'),
                     'epochs':len(telemetry.get('epochs') or [])},
                   'evaluation':{'status':evaluated.get('status'),'image_count':evaluated.get('image_count'),
                     'ground_truth_box_count':evaluated.get('ground_truth_box_count'),
@@ -468,6 +485,8 @@ test('a real registered and verified non-default mother model reaches the isolat
     const modelPath=info.outputPath('verified-model-artifacts.json');
     await writeFile(modelPath,JSON.stringify({build_sha:buildSha,task:taskId,attempt:archived.attempt,
       version:archived.version,snapshot:archived.snapshot,models:archived.models,
+      model_archive:archived.model_archive,metrics_basis:archived.metrics_basis,
+      training_metrics:archived.training_metrics,
       fixture_kind:input.kinds,pretrained_fixture:'REAL_PRETRAINED_FIXTURE_PENDING'},null,2));
     await info.attach('verified-model-artifacts.json',{path:modelPath,contentType:'application/json'});
     const evaluationPath=info.outputPath('verified-test-evaluation.json');
@@ -492,6 +511,13 @@ test('a real registered and verified non-default mother model reaches the isolat
       expect(Object.keys(reportBody.final_metrics||{}).length).toBeGreaterThan(0);
       expect(Object.keys(reportBody.best_metrics||{}).length).toBeGreaterThan(0);
       expect(reportBody.best_checkpoint_epoch).toBe(1);
+      // The report's best metrics are bound to the archived checkpoint identity.
+      expect(reportBody.model_binding).toMatchObject({
+        basis:'archived_checkpoint',identity:'recorded_save',archived_phase:'training',
+      });
+      expect(reportBody.model_binding.best).toMatchObject({
+        checkpoint_epoch:1,phase:'training',file_name:'best.pt',
+      });
       expect(reportBody.history_source).toBe('telemetry');
       // Recorded evaluation counts are exposed without inventing samples.
       expect(reportBody.evaluation_summary).toMatchObject({status:'succeeded',image_count:1});
@@ -506,6 +532,7 @@ test('a real registered and verified non-default mother model reaches the isolat
       final_epoch:reportBody?.result?.final_epoch??null,
       best_epoch:reportBody?.result?.best_epoch??null,
       final_metrics:reportBody?.final_metrics??null,best_metrics:reportBody?.best_metrics??null,
+      model_binding:reportBody?.model_binding??null,
       evaluation_summary:reportBody?.evaluation_summary??null,
       history_total:reportBody?.history_total??null},null,2));
     await info.attach('verified-report-reader.json',{path:readerPath,contentType:'application/json'});

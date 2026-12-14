@@ -194,3 +194,89 @@ def test_the_continuation_phase_writes_global_epochs_without_hijacking_the_best(
     assert [row["phase"] for row in history["epochs"]] == ["training", "ai_continuation"]
     assert history["best_epoch"] == 2
     assert history["best_epoch_phase"] == "training"
+
+
+# --- Real CPU training: the archive contract -------------------------------
+# Simulated saves prove the recorder logic; only a real Ultralytics run proves
+# that the file the trainer writes is the file the recorder binds and the file
+# the formal report later delivers.
+
+
+def _write_real_dataset(root):
+    from PIL import Image
+
+    for split in ("train", "val"):
+        (root / "images" / split).mkdir(parents=True, exist_ok=True)
+        (root / "labels" / split).mkdir(parents=True, exist_ok=True)
+        for index in range(2):
+            Image.new("RGB", (64, 64), (index * 40 % 255, 90, 160)).save(
+                root / "images" / split / f"{index}.jpg")
+            (root / "labels" / split / f"{index}.txt").write_text(
+                "0 0.5 0.5 0.4 0.4\n", encoding="utf-8")
+    data = root / "data.yaml"
+    data.write_text(
+        "\n".join([
+            f"path: {root.as_posix()}",
+            "train: images/train",
+            "val: images/val",
+            "names:",
+            "  0: person",
+        ]) + "\n",
+        encoding="utf-8",
+    )
+    return data
+
+
+def test_a_real_cpu_training_binds_the_archived_best_to_its_recorded_save(tmp_path):
+    from platform_core.training_metrics import checkpoint_binding, read_metrics
+    from ultralytics import YOLO
+
+    data = _write_real_dataset(tmp_path / "dataset")
+    recorder = TrainingMetrics(
+        tmp_path / "metrics" / "training-metrics.sqlite3", {"resolved_batch": 1}, attempt=1,
+    )
+
+    def on_train_start(trainer):
+        recorder.bind_trainer(trainer, epoch_offset=0, phase="training")
+
+    def on_fit_epoch_end(trainer):
+        # Production callback shape: final_eval is validation evidence, not an epoch.
+        if recorder.final_eval_active:
+            recorder.record_final_validation(trainer)
+            return
+        recorder.on_epoch_end(trainer, epoch_offset=0, phase="training")
+
+    model = YOLO("yolo11n.yaml")  # structure-only fixture: no download
+    model.add_callback("on_train_start", on_train_start)
+    model.add_callback("on_fit_epoch_end", on_fit_epoch_end)
+    model.train(
+        data=str(data), epochs=1, imgsz=64, batch=1, workers=0, device="cpu",
+        amp=False, plots=False, cache=False, project=str(tmp_path / "runs"),
+        name="archive", exist_ok=True, verbose=False, deterministic=True, seed=0,
+    )
+
+    run_dir = tmp_path / "runs" / "archive"
+    best = run_dir / "weights" / "best.pt"
+    last = run_dir / "weights" / "last.pt"
+    assert best.is_file() and last.is_file()
+
+    summary = read_metrics(recorder.path, include_history=True)
+    assert summary["best_epoch"] == 1
+    assert summary["best_checkpoint_epoch"] == 1
+    assert summary["best_checkpoint_phase"] == "training"
+    assert [row["epoch"] for row in summary["epochs"]] == [1]
+
+    binding = checkpoint_binding(best, summary)
+    assert binding["identity"] == "recorded_save", binding
+    assert binding["evidence"] == "checkpoint_history"
+    assert binding["phase"] == "training"
+    assert binding["checkpoint_epoch"] == 1
+    # last.pt is not a recorded "best" save and must not claim an epoch.
+    assert checkpoint_binding(last, summary)["identity"] == "unrecorded"
+
+    # The final validation belongs to the very files that were archived.
+    final = summary["final_validations"][-1]
+    assert final["phase"] == "training"
+    assert final["checkpoint"]["size_bytes"] == best.stat().st_size
+    assert final["checkpoint"]["mtime_ns"] == best.stat().st_mtime_ns
+

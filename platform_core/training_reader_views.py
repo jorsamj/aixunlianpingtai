@@ -206,6 +206,39 @@ def _dedupe_history(rows):
     return kept
 
 
+def _checkpoint_binding_view(value):
+    """One archived weight's checkpoint binding, without internal file paths."""
+    value = value if isinstance(value, dict) else {}
+    return fields(value, ('identity', 'role', 'file_name', 'size_bytes', 'phase',
+                          'checkpoint_epoch', 'checkpoint_fitness', 'recorded_at',
+                          'archived_run', 'evidence'))
+
+
+def _checkpoint_rows_view(rows):
+    result = []
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict):
+            continue
+        result.append(fields(row, ('epoch', 'local_epoch', 'phase', 'attempt', 'fitness',
+                                   'size_bytes', 'mtime_ns', 'recorded_at',
+                                   'accepted_as_best')))
+    return result
+
+
+def _final_validation_rows_view(rows):
+    result = []
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict):
+            continue
+        view = fields(row, ('phase', 'attempt', 'at'))
+        metrics_row = row.get('metrics') if isinstance(row.get('metrics'), dict) else {}
+        view['metrics'] = metrics(metrics_row)
+        checkpoint = row.get('checkpoint') if isinstance(row.get('checkpoint'), dict) else {}
+        view['checkpoint'] = fields(checkpoint, ('size_bytes', 'mtime_ns', 'fitness', 'phase', 'attempt'))
+        result.append(view)
+    return result
+
+
 def report_display(job_id,task,artifacts,legacy_path,algorithm_id='',version_id='',history_offset=None,history_limit=200):
     from .reports import build_version_report,diagnose_training_history
     legacy,legacy_state=bounded_json(legacy_path)
@@ -308,10 +341,14 @@ def report_display(job_id,task,artifacts,legacy_path,algorithm_id='',version_id=
         recorded_best=telemetry_summary.get('best_epoch') if isinstance(telemetry_summary,dict) else None
         if type(recorded_best) is int:
             result['best_epoch']=recorded_best
+    model_archive = report.get('model_archive') if isinstance(report.get('model_archive'), dict) else {}
+    archived_best = model_archive.get('best') if isinstance(model_archive.get('best'), dict) else {}
+    archived_best_binding = text(archived_best.get('identity')) or 'unrecorded'
+    archived_best_epoch = archived_best.get('checkpoint_epoch')
+    archived_best_epoch = archived_best_epoch if type(archived_best_epoch) is int else None
     if result.get('best_checkpoint_epoch') is None and isinstance(telemetry_summary,dict):
-        # Ultralytics re-saves best.pt on a positive-fitness tie while EarlyStopping
-        # keeps the earlier epoch, so the archived checkpoint identity is recorded
-        # separately from the stopping epoch.
+        # Historical fallback only: this is superseded below whenever the formal
+        # report carries its own archived-weight binding.
         recorded_checkpoint=telemetry_summary.get('best_checkpoint_epoch')
         if type(recorded_checkpoint) is int:
             result['best_checkpoint_epoch']=recorded_checkpoint
@@ -373,6 +410,17 @@ def report_display(job_id,task,artifacts,legacy_path,algorithm_id='',version_id=
         # epoch is only a fallback when no checkpoint identity was recorded.
         best = recorded_row(result.get('best_checkpoint_epoch') or result.get('best_epoch'))
         metric_source = 'history' if isinstance(best, dict) else 'missing'
+    if model_archive and metric_source == 'report':
+        # The report metrics were produced by validating the archived primary
+        # file, so its identity must come from the checkpoint save evidence the
+        # recorder wrote. Never borrow EarlyStopping's epoch for a new formal
+        # task whose archive cannot be bound to a recorded save.
+        if archived_best_epoch is not None and archived_best_binding in {'recorded_save', 'legacy_summary'}:
+            result['best_checkpoint_epoch'] = archived_best_epoch
+            result['best_epoch_phase'] = text(archived_best.get('phase')) or result.get('best_epoch_phase')
+        else:
+            result['best_checkpoint_epoch'] = None
+            warnings.append('归档权重未能绑定到已记录的 checkpoint 保存轮次，最佳归档轮次保持未知。')
     final_metrics = report.get('final_metrics')
     if not (isinstance(final_metrics, dict) and final_metrics):
         final_metrics = recorded_row(result.get('final_epoch'))
@@ -404,12 +452,30 @@ def report_display(job_id,task,artifacts,legacy_path,algorithm_id='',version_id=
                     'error_sample_count', 'historical_independence'):
             if key in evaluation:
                 evaluation_summary[key] = text(evaluation[key])
+    # Checkpoint provenance: which recorded save the archived weights came from,
+    # per phase, kept apart from the run's historical highest metric.
+    telemetry_evidence = telemetry_summary if isinstance(telemetry_summary, dict) else {}
+    phase_checkpoints = model_archive.get('phase_checkpoints') or telemetry_evidence.get('checkpoint_history') or []
+    final_validations = model_archive.get('final_validations') or telemetry_evidence.get('final_validations') or []
+    model_binding = {
+        'basis': ('archived_checkpoint' if model_archive and metric_source == 'report'
+                  else 'recorded_history' if metric_source == 'history' else 'none'),
+        'identity': archived_best_binding if model_archive else None,
+        'best': _checkpoint_binding_view(archived_best),
+        'last': _checkpoint_binding_view(model_archive.get('last')),
+        'archived_phase': text(model_archive.get('archived_phase')),
+        'selection_rule': text(model_archive.get('selection_rule')),
+        'history_best': fields(model_archive.get('history_best'), ('epoch', 'phase', 'fitness', 'basis')),
+        'phase_checkpoints': _checkpoint_rows_view(phase_checkpoints)[-20:],
+        'final_validations': _final_validation_rows_view(final_validations)[-10:],
+    }
     return {'state':state,'source':'DURABLE_FINALIZED' if committed else 'LEGACY_RECORDED',
         'message':'仅展示已记录结果，未生成完整报告' if state in ('PARTIAL','NOT_GENERATED') else '',
         'configuration':configuration,'actual_parameters':actual,'historical_parameters':historical,'result':result,'sample_distribution':sample_distribution,
         **({'fixed_zip_split': fixed_split} if fixed_split is not None else {}),
         'best_metrics':metrics(best) if isinstance(best,dict) and best else {},
         'best_checkpoint_epoch':result.get('best_checkpoint_epoch'),
+        'model_binding':model_binding,
         'final_metrics':metrics(final_metrics) if isinstance(final_metrics,dict) and final_metrics else {},
         'metric_source':metric_source,
         'val_metrics':metrics(canonical['metrics']),'test_metrics':metrics(evaluation.get('metrics') if isinstance(evaluation,dict) else {}),

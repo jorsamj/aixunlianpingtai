@@ -850,15 +850,18 @@ def publish_epoch_progress(job_file, telemetry, trainer, requested_total_epochs)
 def publish_ai_continuation_epoch_progress(
     job_file, telemetry, trainer, *, base_completed_epochs, extra_epochs,
 ):
+    base = max(0, int(base_completed_epochs or 0))
+    extra = max(1, int(extra_epochs or 1))
     telemetry.on_epoch_end(trainer, epoch_offset=base, phase="ai_continuation")
     progress = dict(telemetry.latest_epoch or {})
     epoch = int(progress.get("epoch") or (base + int(getattr(trainer, "epoch", 0)) + 1))
     phase_epoch = max(1, epoch - base)
-    phase_total = max(
-        phase_epoch,
-        int(progress.get("total_epochs") or extra_epochs or phase_epoch) - base,
-    )
-    total = max(epoch, base + phase_total)
+    # ``latest_epoch["total_epochs"]`` is the cumulative target the recorder
+    # derives from base + this phase's planned epochs, so the phase length is
+    # the remainder instead of the whole cumulative number.
+    recorded_total = int(progress.get("total_epochs") or 0)
+    total = max(epoch, recorded_total, base + extra)
+    phase_total = max(phase_epoch, total - base)
     percent = _training_phase_percent(
         phase_epoch, phase_total, phase_start=90.0, phase_end=95.0,
     )
@@ -1305,6 +1308,8 @@ def main():
         from ultralytics import YOLO
         from platform_core.training_metrics import (
             TrainingMetrics,
+            checkpoint_binding,
+            read_metrics,
             validate_frozen_gpu_budget,
             validate_frozen_resource_budget,
         )
@@ -1612,6 +1617,7 @@ def main():
                 ) from train_error
             raise
         first_run_dir=runs_dir/args.run_name
+        archived_phase = "training"
         if not (time_cap_state or {}).get("reached") and ai_plan and str(args.ai_action_mode).lower()=="auto" and ai_plan.get("action") in {"supplement_and_retrain","extend_epochs"}:
             first_last=first_run_dir/"weights"/"last.pt"; first_best=first_run_dir/"weights"/"best.pt"
             resume_model=first_last if first_last.is_file() else first_best
@@ -1634,6 +1640,7 @@ def main():
                     train_result=model.train(**cont_args)
                 update_job(job_file, training_segment_finished_at=now_iso())
                 phase["finished_at"]=now_iso()
+                archived_phase = "ai_continuation"
                 update_job(job_file,ai_continuation=phase,progress_percent=95.0,current_epoch=cumulative_total_epochs,total_epochs=cumulative_total_epochs,current_batch=None,total_batches=None,current_item="AI追加训练完成，正在校验模型产物",message="AI追加训练完成，正在校验模型产物")
         run_dir = Path(getattr(model.trainer,"save_dir",runs_dir/args.run_name))
         best = run_dir / "weights" / "best.pt"
@@ -1661,11 +1668,86 @@ def main():
         best_path = next((path for path in verified if Path(path).stem.endswith("_best")), "")
         last_path = next((path for path in verified if Path(path).stem.endswith("_last")), "")
 
-        training_report={"generated_at":now_iso(),"gate_events":gate_events,"quality_gate_reason":gate_reason,"metrics":{},"per_class":[],"weak_labels":[],"test_metrics":{},"test_result":{"status":"not_requested","metrics":{}},"ai_intervention_events":ai_events}
+        # Bind each archived weight to the checkpoint the recorder actually saw.
+        # The archive is the final segment's own best.pt (or last.pt when no best
+        # was produced); a base-phase historical best may be a different file and
+        # must never be presented as this archive's identity.
+        try:
+            telemetry_summary = read_metrics(telemetry.path)
+        except Exception:
+            telemetry_summary = {}
+
+        def _archived_weight(src, role):
+            binding = checkpoint_binding(src, telemetry_summary) if src.is_file() else {"identity": "missing"}
+            binding.update(
+                role=role,
+                file_name=src.name,
+                size_bytes=int(src.stat().st_size) if src.is_file() else None,
+                archived_run=Path(run_dir).name,
+            )
+            if not binding.get("phase"):
+                # last.pt has no per-save history; its phase is the archived segment.
+                binding["phase"] = archived_phase
+            return binding
+
+        def _checkpoint_view(row):
+            return {key: row.get(key) for key in (
+                "epoch", "local_epoch", "phase", "attempt", "fitness",
+                "size_bytes", "mtime_ns", "recorded_at", "accepted_as_best",
+            ) if key in row} if isinstance(row, dict) else {}
+
+        def _validation_view(row):
+            if not isinstance(row, dict):
+                return {}
+            checkpoint = row.get("checkpoint") if isinstance(row.get("checkpoint"), dict) else {}
+            return {
+                "phase": row.get("phase"),
+                "attempt": row.get("attempt"),
+                "metrics": row.get("metrics") or {},
+                "at": row.get("at"),
+                "checkpoint": {key: checkpoint.get(key) for key in (
+                    "size_bytes", "mtime_ns", "fitness", "phase", "attempt",
+                ) if key in checkpoint},
+            }
+
+        model_archive = {
+            "selection_rule": "final_segment_best_else_last",
+            "archived_phase": archived_phase,
+            "archived_run": Path(run_dir).name,
+            "best": _archived_weight(best, "best"),
+            "last": _archived_weight(last, "last"),
+            # Shown separately: the run's historical highest metric is not the
+            # formal metric of the delivered checkpoint.
+            "history_best": {
+                "epoch": telemetry_summary.get("best_epoch"),
+                "phase": telemetry_summary.get("best_epoch_phase"),
+                "fitness": telemetry_summary.get("best_epoch_fitness"),
+                "basis": "training_history",
+            },
+            "phase_checkpoints": [
+                _checkpoint_view(row)
+                for row in (telemetry_summary.get("checkpoint_history") or ())
+                if isinstance(row, dict)
+            ][-20:],
+            "final_validations": [
+                _validation_view(row)
+                for row in (telemetry_summary.get("final_validations") or ())
+                if isinstance(row, dict)
+            ][-10:],
+        }
+
+        training_report={"generated_at":now_iso(),"gate_events":gate_events,"quality_gate_reason":gate_reason,"metrics":{},"per_class":[],"weak_labels":[],"test_metrics":{},"test_result":{"status":"not_requested","metrics":{}},"ai_intervention_events":ai_events,"model_archive":model_archive}
         try:
             best_model=YOLO(verified[0])
             val_metrics=best_model.val(data=args.data, split="val", imgsz=int(args.imgsz), device=args.device, verbose=False)
             training_report.update(build_report_from_metrics(val_metrics,getattr(best_model,"names",None)))
+            # The validation above ran on the archived primary file. It may only
+            # be labelled "best metrics" when that file really is the best weight.
+            if best_path and verified and str(verified[0]) == str(best_path):
+                training_report["best_metrics"] = dict(training_report.get("metrics") or {})
+                training_report["metrics_basis"] = "archived_best_checkpoint_validation"
+            else:
+                training_report["metrics_basis"] = "archived_last_checkpoint_validation"
             try:
                 import yaml
                 from platform_core.training_evaluation import (
