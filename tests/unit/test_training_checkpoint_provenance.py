@@ -337,6 +337,43 @@ def test_a_final_eval_rewritten_best_still_binds_to_its_recorded_epoch(tmp_path)
         saved["size_bytes"], saved["mtime_ns"])
 
 
+def test_each_phase_binds_its_own_rewritten_best_to_its_own_epoch(tmp_path):
+    """A weaker continuation archive never borrows the base phase's epoch."""
+    base_best = _weights(tmp_path, "base-best.pt")
+    recorder = _recorder(tmp_path)
+    base = _Trainer(epoch=4, total=5, best_path=base_best, fitness=0.8,
+                    stopper=_stopper(5, 0.8))
+    recorder.bind_trainer(base, epoch_offset=0, phase="training")
+    base.save_model()
+    recorder.on_epoch_end(base)
+    base_best.write_bytes(b"base-stripped-by-final-eval")
+    recorder.record_final_validation(base)
+
+    cont_best = _weights(tmp_path, "cont-best.pt")
+    continuation = _Trainer(epoch=0, total=2, best_path=cont_best, fitness=0.65,
+                            stopper=_stopper(1, 0.65))
+    recorder.bind_trainer(continuation, epoch_offset=5, phase="ai_continuation")
+    continuation.save_model()
+    recorder.on_epoch_end(continuation, epoch_offset=5, phase="ai_continuation")
+    cont_best.write_bytes(b"cont-stripped-by-final-eval")
+    recorder.record_final_validation(continuation)
+
+    summary = _summary(recorder)
+    base_binding = checkpoint_binding(base_best, summary)
+    cont_binding = checkpoint_binding(cont_best, summary)
+    assert (base_binding["identity"], base_binding["phase"],
+            base_binding["checkpoint_epoch"]) == (
+        "final_validation_model", "training", 5)
+    assert (cont_binding["identity"], cont_binding["phase"],
+            cont_binding["checkpoint_epoch"]) == (
+        "final_validation_model", "ai_continuation", 6)
+    # The stronger base phase keeps the published best identity; the archived
+    # continuation file still has its own real save identity.
+    assert summary["best_checkpoint_epoch"] == 5
+    assert summary["best_checkpoint_phase"] == "training"
+    assert recorder.best_checkpoint_epoch == 5
+
+
 # --- Attempt isolation ------------------------------------------------------
 
 
