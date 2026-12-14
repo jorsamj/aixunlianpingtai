@@ -742,6 +742,18 @@ export const useAiReviewStore=defineStore('ai-review-native',()=>{
       }
     }catch(cause){if(scope===address)finishStorageError.value=message(cause)}
   }
+  function discardFinishRecord(){
+    const address=scope;
+    finishStorageError.value='';
+    finishOperation.value=undefined;
+    finishPlan.value=undefined;
+    if(address){
+      try{localStorage.removeItem(finishKey(address))}
+      catch{finishStorageError.value='无法清除浏览器中的整批结束记录，请手动清理站点存储。';return}
+    }
+    finishNotice.value='已清除无效的整批结束记录；服务端任务状态未改变。';
+    void readPage(filter.value,[null]);
+  }
 
   // ---- C2-B durable bulk formal GT (Vue wiring) ----
   function bulkFormalKey(address:Scope){
@@ -1171,7 +1183,7 @@ export const useAiReviewStore=defineStore('ai-review-native',()=>{
     formalPlan,formalOperation,formalBusy,formalLocked,formalNotice,formalUnavailable,canPrepareFormal,
     prepareFormal,cancelFormal,confirmFormal,recoverFormal,
     finishPlan,finishOperation,finishBusy,finishNotice,finishError,finishStorageError,lastFinishResult,
-    canFinishBatch,finishUnavailable,openFinish,cancelFinish,submitFinish,verifyFinish,
+    canFinishBatch,finishUnavailable,openFinish,cancelFinish,submitFinish,verifyFinish,discardFinishRecord,
     bulkIntent,bulkExecution,bulkBusy,bulkNotice,bulkError,bulkDialog,bulkStatus,bulkTerminal,bulkRunning,
     bulkSealed,bulkPendingUnknown,bulkCreatePending,bulkConflict,lastBulkResult,
     canBulkFormal,openBulkFormal,closeBulkFormal,preflightBulkFormal,confirmBulkFormal,refreshBulkFormal,
