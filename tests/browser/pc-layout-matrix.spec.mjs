@@ -6,6 +6,7 @@ import {execFileSync} from 'node:child_process';
 // sidebar must not push content out of the viewport. Visual quality is reviewed
 // separately; this gate only protects verifiable geometry.
 test('PC layout matrix keeps every primary route inside the viewport',async({page,request},info)=>{
+  test.setTimeout(180000);
   const setup=await request.post('/api/projects',{data:{name:'PC布局矩阵',labels:[{code:'person'}]}});
   expect(setup.ok()).toBe(true);
   const project=(await setup.json()).id;
@@ -42,6 +43,20 @@ test('PC layout matrix keeps every primary route inside the viewport',async({pag
       expect(geometry.sidebarVisible,`${route} ${width}x${height} sidebar visible`).toBe(true);
       expect(geometry.sidebarInside,`${route} ${width}x${height} sidebar inside viewport`).toBe(true);
     }
+    // R21.2: the real training-create dialog must stay horizontally centered,
+    // inside the viewport and never exceed its width at every PC size.
+    await page.goto(`/app/#/projects/${project}/training/tasks`);
+    await page.getByRole('button',{name:'新建训练',exact:true}).click();
+    const createDialog=page.getByRole('dialog',{name:'创建训练任务',exact:true});
+    await createDialog.getByRole('button',{name:/PC布局算法/}).click();
+    await expect(createDialog.getByRole('heading',{name:'数据与模型',exact:true})).toBeVisible({timeout:30000});
+    const createBox=await createDialog.boundingBox();
+    expect(createBox).not.toBeNull();
+    expect(Math.abs(createBox.x+createBox.width/2-width/2)).toBeLessThanOrEqual(2);
+    expect(createBox.x).toBeGreaterThanOrEqual(0);
+    expect(createBox.x+createBox.width).toBeLessThanOrEqual(width+1);
+    await page.screenshot({path:info.outputPath(`pc-create-dialog-${width}x${height}.png`),animations:'disabled'});
+    await page.reload();
     // Both sidebar states keep the same geometry contract.
     await page.goto(`/app/#/projects/${project}/training/tasks`);
     await page.waitForTimeout(600);
