@@ -15,7 +15,7 @@
 - **G18.1**：报告内重复标题移除；记录+计时合并紧凑双列；中文状态/时间和 0/缺失语义保留；SHA/ID 省略可完整选择；嵌套血缘按真实 Schema 展示。`native-training-report` 带嵌套血缘夹具 1280×720 通过；`training-tasks-native` + `model-evaluation-workspace` 19 passed。视觉 `VISUAL_NOT_VERIFIED`。
 - **训练任务/创建**：详情单一工具栏（报告/刷新/更多 + 暂停/继续/插队/停止），删除记录入菜单且保留确认；结果态事实网格。创建第三步展示真实 Train/Val/Test、基座、参数和素材冻结引用。`training-tasks-native` 15 passed、`native-training` 18 passed。
 - **R21**：`pc-layout-matrix` 改为路由 ready 标记，增加创建弹窗纵向边界与底栏可达、桌面侧栏不可跳过；本地 8 路由 × 4 视口 1 passed（25s）。真实 Chrome 125/150% 缩放无受支持机制，保持 `NOT_VERIFIED`。
-- **CI**：`9c331fa12` 的 Remote Training Runtime `49339730268` SUCCESS，FRS shard 2 真实训练链 Job `151831648753` SUCCESS（嵌套基座、第二版本、当前版本拒绝、回退回执均通过）；该 SHA 的 FRS 整体失败仅因 `frontend` Job 三项已有断言受选择条/删除入口变化影响，非业务回归。`13e1eef60` 的 FRS `49347732076` 观察时为 `in_progress`；未把旧 SHA 结果当作本轮通过。
+- **CI**：`9c331fa12` 的 Remote Training Runtime `49339730268` SUCCESS，FRS shard 2 真实训练链 Job `151831648753` SUCCESS（嵌套基座、第二版本、当前版本拒绝、回退回执均通过）。`12c61e67a` 的 FRS `49348484778` 中 frontend Job `151863095592`、nav1 `151863095516`、nav3 `151863095529` 均 SUCCESS；nav2 `151863095751` 观察时仍在真实 Chrome 回归。`13e1eef60` 的 `49347732076` 已被后续提交取代。未把旧 SHA 结果当作当前 SHA 通过。
 - 下一步：按精确 SHA 查 FRS shard 2 的真实训练链；若失败只看失败 Job/Artifact 的真实字段，不重复改后端。随后补 G12.2 Embedded/三宿主、G18.1 人工看图与 1280/1920 非空报告、R21 缩放能力；更新主台账关闭状态只能在证据齐全后。
 
 ## 2026-12-14 · VUE-MIGRATION-26 接续点（训练真值 + G13.1/G18.1）

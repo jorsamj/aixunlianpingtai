@@ -10,7 +10,7 @@
 > - **G18.1 报告 UI 精修**：Embedded 不再重复父层标题；记录与计时合并为紧凑双列事实；状态/ISO 时间转中文业务语义；`ReadOnlyFacts` 新增 compact/twoColumn/truncate 变体，只有 SHA/ID 省略且完整文本仍可选择复制；训练溯源按 Schema v1 读取 `base.version_id`、归档权重 SHA 与真实参数，不再渲染 `[object Object]`。`native-training-report` 带真实嵌套血缘夹具 1280×720 通过且无页面横向溢出。视觉仍 `VISUAL_NOT_VERIFIED`。
 > - **训练任务与创建精修**：详情把报告/刷新/更多与暂停/继续/插队/停止合并为单一工具栏，删除记录收入菜单并保留确认；结果态改用紧凑事实网格。创建第三步改为展示真实算法/基座/资源/模式/设备/Train-Val-Test/标签/常用参数/素材冻结引用。`training-tasks-native` 15 passed、`native-training` 18 passed。
 > - **PC 几何矩阵加强**：每条路由等待自身 ready 标记而非固定 sleep；创建弹窗增加纵向边界与固定底栏可达断言；桌面侧栏收起控件缺失即失败。本地 `pc-layout-matrix` 1 passed（8 路由 × 4 视口，25s）。真实 Chrome 125/150% 缩放仍 `NOT_VERIFIED`。
-> - **CI 观察**：`9c331fa12` 的 Remote Training Runtime `49339730268` SUCCESS、FRS shard 2 真实训练链 `151831648753` SUCCESS；该 SHA 的 FRS 整体 FAILURE 仅因 `frontend` Job 的三项既有断言受“结束整批”入口与删除按钮层级变化影响（已确认非业务回归），`3d3951a91` 与 `13e1eef60` 已修正选择条、逐图补审禁用和删除菜单断言。`13e1eef60` 的 FRS `49347732076` 进行中；未把任何旧 SHA 绿灯外推到它。
+> - **CI 观察**：`9c331fa12` 的 Remote Training Runtime `49339730268` SUCCESS、FRS shard 2 真实训练链 `151831648753` SUCCESS。`12c61e67a` 的 FRS `49348484778` 中 frontend `151863095592`、nav1 `151863095516`、nav3 `151863095529` 均 SUCCESS，nav2 `151863095751` 仍在真实 Chrome 回归；若 nav2 通过，则该 SHA 的 FRS 可记 CI_PASS。`13e1eef60` 的 `49347732076` 已被后续提交取代；不把任何旧 SHA 绿灯外推到新 SHA。
 > - **关闭口径不变**：开发者台账仍 14/42；G15.1/G03.1/G18.1/G12.2/R21 的关闭等待本轮精确 SHA 的 FRS、Artifact 与人工目视，不以本地通过替代。
 >
 > 2026-12-14 17:xx 历史状态（已被上方 12-15 块取代）。
