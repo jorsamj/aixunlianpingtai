@@ -19,10 +19,12 @@ const lineageFacts=computed<[string,unknown][]>(()=>{
  const execution=(lineage.execution||{}) as Record<string,unknown>;
  const artifacts=Array.isArray(lineage.artifacts)?lineage.artifacts as Record<string,unknown>[]:[];
  return ([
-  ['任务 ID',lineage.task_id],['快照 ID',lineage.snapshot_id],['数据集修订',lineage.dataset_revision_id],
-  ['基础版本 ID',base.version_id],['基础版本名称',base.version_name],['基础模型',base.model],
-  ['执行模式',execution.mode],['执行设备',execution.requested_device||execution.actual_device],
-  ['主产物 SHA256',artifacts[0]?.sha256],
+  ['任务 ID',lineage.task_id??lineage.training_job_id],['快照 ID',lineage.snapshot_id],['数据集修订',lineage.dataset_revision_id],
+  ['基础版本 ID',base.version_id??lineage.base_version_id],['基础版本名称',base.version_name??lineage.base_version_name],
+  ['基础模型',base.model??lineage.base_model],
+  ['执行模式',execution.mode??lineage.execution_mode],
+  ['执行设备',execution.requested_device||execution.actual_device||lineage.requested_device||lineage.actual_device],
+  ['主产物 SHA256',artifacts[0]?.sha256??lineage.artifact_sha256],
  ] as [string,unknown][]).filter(([,value])=>value!==undefined&&value!==null&&value!=='');
 });
 const trainingStatus=computed(()=>{
