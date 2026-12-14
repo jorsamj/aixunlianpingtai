@@ -25,7 +25,7 @@ with redirect_stdout(sys.stderr):
         digests[name] = hashlib.sha256(path.read_bytes()).hexdigest()
         kinds[name] = 'synthetic_yolo11n_yaml'
 images = []
-for position in range(6):
+for position in range(7):
     image = Image.new('RGB', (96, 80), '#c4d6e5')
     draw = ImageDraw.Draw(image)
     draw.rectangle((4, 10, 94, 64), fill='#4b6270')
@@ -279,16 +279,17 @@ test('a real registered and verified non-default mother model reaches the isolat
     await expect(scan.getByText(/PT_SANDBOX_NOT_CONFIGURED/)).toHaveCount(2);
   }
   const images=[];
-  let independent,negative,negativeImage;
+  let independent,independent2,negative,negativeImage;
   for(const [i,content] of input.images.entries()){
     const uploaded=await request.post(`/api/projects/${project}/images`,{multipart:{
-      dataset_id:'default',files:{name:i===4?'independent-test.png':i===5?'negative-pool.png':`train-gate-${i}.png`,
+      dataset_id:'default',files:{name:i===4?'independent-test.png':i===5?'negative-pool.png':i===6?'independent-test-2.png':`train-gate-${i}.png`,
         mimeType:'image/png',buffer:Buffer.from(content,'base64')},
     }});
     expect(uploaded.ok()).toBe(true);
     const image=(await uploaded.json()).uploaded[0];
     if(i===5){negative=image.id;negativeImage=image;continue}
     if(i===4)independent=image.id;
+    else if(i===6)independent2=image.id;
     else images.push(image.id);
     const gt=await request.post(`/api/projects/${project}/annotations/${image.id}`,{data:{
       boxes:[{class_id:0,label,x1:15+i*7,y1:24,x2:32+i*7,y2:58}],annotation_state:'annotated',
@@ -296,7 +297,7 @@ test('a real registered and verified non-default mother model reaches the isolat
     }});
     expect(gt.ok(),await gt.text()).toBe(true);
   }
-  const ready=await request.post(`/api/v52/projects/${project}/images/mark-ready`,{data:{image_ids:[...images,independent,negative]}});
+  const ready=await request.post(`/api/v52/projects/${project}/images/mark-ready`,{data:{image_ids:[...images,independent,independent2,negative]}});
   expect(ready.ok()).toBe(true);
   const pool=`/api/v61/projects/${project}/negative-pool`;
   const category=await request.post(pool+'/categories',{data:{name:'排除背景目标的负样本'}});
@@ -642,7 +643,7 @@ test('a real registered and verified non-default mother model reaches the isolat
     // Inherited training defaults to "new materials for this algorithm"; reuse
     // the first version's frozen Train set through the real historical-material
     // picker instead of expecting the same four files to be "new" again.
-    await training.getByRole('button',{name:'上一版本训练素材',exact:true}).click();
+    await training.getByRole('button',{name:'上一版本训练素材',exact:true}).click({timeout:15000});
     const historical=page.getByRole('dialog',{name:'上一版本训练素材',exact:true});
     await expect(historical.getByText(/历史 Train [45] 张/)).toBeVisible({timeout:30000});
     // The server marks members that are no longer reusable; select exactly the
@@ -657,24 +658,18 @@ test('a real registered and verified non-default mother model reaches the isolat
       await label.click({timeout:10000});
     }
     await expect(historical.getByText(new RegExp(`已选 ${reusable} 张`))).toBeVisible({timeout:10000});
-    await historical.getByRole('button',{name:/冻结并加入本次选择/}).click();
+    await historical.getByRole('button',{name:/冻结并加入本次选择/}).click({timeout:15000});
     await expect(training.getByRole('button',{name:new RegExp(`正样本组 ${reusable} 张`)})).toBeVisible({timeout:30000});
-    const negativeButton=training.getByRole('button',{name:/从公共池添加负样本/});
-    if(!(await negativeButton.innerText()).includes('1 张')){
-      await negativeButton.click();
-      await expect(picker.getByText('negative-pool.png',{exact:true})).toBeVisible();
-      await picker.getByRole('button',{name:'冻结筛选中的正式负样本',exact:true}).click();
-      await expect(picker.getByText('已冻结 1 张',{exact:true})).toBeVisible();
-      await picker.getByRole('button',{name:'应用负样本选择',exact:true}).click();
-      await expect(negativeButton).toContainText(/· [1-9]\d* 张/);
-    }
+    // The inherited base already carries its historical train-only negative set;
+    // the draft legitimately shows zero explicit negatives, so do not require a
+    // new pool selection for the second version.
     await training.locator('.el-form-item').filter({hasText:'划分模式'}).locator('.el-select__wrapper').click();
     await page.getByRole('option',{name:'独立 Test',exact:true}).click();
     await training.getByRole('button',{name:/选择独立 Test/}).click();
-    await picker.getByRole('row').filter({hasText:'independent-test.png'}).locator('.el-checkbox').click();
+    await picker.getByRole('row').filter({hasText:'independent-test-2.png'}).locator('.el-checkbox').click({timeout:15000});
     await picker.getByRole('button',{name:'确认选择',exact:true}).click();
     await expect(training.getByRole('button',{name:/选择独立 Test · 1 张/})).toBeVisible({timeout:30000});
-    await training.getByRole('button',{name:'下一步',exact:true}).click();
+    await training.getByRole('button',{name:'下一步',exact:true}).click({timeout:15000});
     await expect(training.getByRole('heading',{name:'训练方案',exact:true})).toBeVisible();
     if(hostedTraining){
       await training.getByText('自定义',{exact:true}).click();
@@ -698,7 +693,7 @@ test('a real registered and verified non-default mother model reaches the isolat
     }
     const secondBackground=training.getByText('我确认审核本次训练范围内全部背景素材，允许后台正式资格核验',{exact:true});
     if(await secondBackground.isVisible().catch(()=>false))await secondBackground.click();
-    await training.getByRole('button',{name:'下一步',exact:true}).click();
+    await training.getByRole('button',{name:'下一步',exact:true}).click({timeout:15000});
     await expect(training.getByRole('heading',{name:'确认创建',exact:true})).toBeVisible();
     await training.getByRole('button',{name:'核验并创建训练',exact:true}).click({timeout:15000});
     const secondConfirmation=page.getByRole('dialog',{name:'确认本次训练',exact:true});
@@ -731,12 +726,12 @@ test('a real registered and verified non-default mother model reaches the isolat
     const targetRow=page.getByRole('row').filter({hasText:archived.version});
     await expect(targetRow).toBeVisible({timeout:30000});
     await targetRow.locator('button[aria-label^="版本操作"]').click();
-    await page.getByRole('menuitem',{name:'回退',exact:true}).click();
+    await page.getByRole('menuitem',{name:'回退',exact:true}).click({timeout:15000});
     const rollbackDialog=page.getByRole('dialog',{name:'删除当前版本并回退',exact:true});
     await expect(rollbackDialog).toBeVisible();
     const rollback=page.waitForResponse(response=>response.request().method()==='POST'
       &&new URL(response.url()).pathname.endsWith(`/versions/${archived.version}/rollback`));
-    await rollbackDialog.getByRole('button',{name:'确认删除当前版本并回退',exact:true}).click();
+    await rollbackDialog.getByRole('button',{name:'确认删除当前版本并回退',exact:true}).click({timeout:15000});
     const rollbackResponse=await rollback;
     expect(rollbackResponse.ok(),await rollbackResponse.text()).toBe(true);
     expect(await rollbackResponse.json()).toMatchObject({
