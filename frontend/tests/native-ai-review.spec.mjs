@@ -288,3 +288,71 @@ test('正式入库仅接受有权威策略的有界显式范围',async({page})=>
   await expect(recover).toHaveCount(0);
   expect(writes).toEqual([]);
 });
+
+test('迟到的结束整批回执不能污染已切换的任务',async({page})=>{
+  await fixture(page);
+  const state={task:'review-a'};
+  let release;
+  const held=new Promise(resolve=>{release=resolve});
+  const finishBodies=[];
+  await page.route('**/api/v60/projects/*/annotation-tasks/**',async r=>{
+    const {pathname}=new URL(r.request().url()),method=r.request().method();
+    if(method==='GET'&&pathname.endsWith('/'+state.task))return r.fulfill({json:task(state.task,project.id)});
+    if(method==='GET'&&pathname.endsWith('/candidates'))return r.fulfill({json:{items:[candidate(0)],total:1,next_cursor:null,review_revision:1,summary:{remaining_reviewable:1}}});
+    if(method==='POST'&&pathname.endsWith('/decisions')){
+      finishBodies.push(r.request().postDataJSON());
+      await held;
+      return r.fulfill({json:{ok:true,queued_for_commit:false,applied_images:1,boxes_added:1,
+        task:{id:'review-a',project_id:project.id,status:'SUCCEEDED'}}});
+    }
+    if(method==='GET'&&pathname.includes('/candidates/image-0'))return r.fulfill({json:{item:candidate(0),review_revision:1}});
+    return r.fulfill({json:{ok:true}});
+  });
+  await page.goto(route('review-a'));
+  await expect(page.locator('.review-heading').getByTitle('review-a')).toBeVisible();
+  await page.getByRole('button',{name:'结束整批',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:'结束本批审核'});
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button',{name:'确认结束整批',exact:true}).click();
+  await expect.poll(()=>finishBodies.length).toBe(1);
+  state.task='review-b';
+  await page.evaluate(()=>{location.hash='#/projects/review-project/ai/tasks/review-b/review'});
+  await expect(page.locator('.review-heading').getByTitle('review-b')).toBeVisible();
+  release();
+  await page.waitForTimeout(150);
+  await expect(page.locator('.review-heading').getByTitle('review-b')).toBeVisible();
+  await expect(page.getByText(/整批已结束/)).toHaveCount(0);
+  expect(finishBodies[0].reject_unmentioned).toBe(true);
+});
+
+test('结束整批回执 404 只允许同一请求编号重试',async({page})=>{
+  await fixture(page);
+  const posts=[];
+  await page.route('**/api/v60/projects/*/annotation-tasks/**',async r=>{
+    const {pathname}=new URL(r.request().url()),method=r.request().method();
+    if(method==='GET'&&pathname.endsWith('/review-missing'))return r.fulfill({json:task('review-missing',project.id)});
+    if(method==='GET'&&pathname.endsWith('/candidates'))return r.fulfill({json:{items:[candidate(0)],total:1,next_cursor:null,review_revision:1,summary:{remaining_reviewable:1}}});
+    if(method==='GET'&&pathname.includes('/candidates/image-0'))return r.fulfill({json:{item:candidate(0),review_revision:1}});
+    if(method==='GET'&&pathname.includes('/decisions/by-request/'))return r.fulfill({status:404,json:{detail:'尚无该审核操作的持久回执'}});
+    if(method==='POST'&&pathname.endsWith('/decisions')){
+      posts.push(r.request().postDataJSON());
+      if(posts.length===1)return r.abort('failed');
+      return r.fulfill({json:{ok:true,queued_for_commit:false,applied_images:0,boxes_added:0,
+        task:{id:'review-missing',project_id:project.id,status:'SUCCEEDED'}}});
+    }
+    return r.fulfill({json:{ok:true}});
+  });
+  await page.goto(route('review-missing'));
+  await page.getByRole('button',{name:'结束整批',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:'结束本批审核'});
+  await dialog.getByRole('button',{name:'确认结束整批',exact:true}).click();
+  await expect(page.getByText(/提交结果未确认/)).toBeVisible();
+  expect(posts).toHaveLength(1);
+  await page.getByRole('button',{name:'核验原操作',exact:true}).click();
+  const retry=page.getByRole('button',{name:'重试原提交（同编号）',exact:true});
+  await expect(retry).toBeVisible();
+  await retry.click();
+  await expect(page.getByText(/整批已结束/)).toBeVisible();
+  expect(posts).toHaveLength(2);
+  expect(posts[1].request_id).toBe(posts[0].request_id);
+});

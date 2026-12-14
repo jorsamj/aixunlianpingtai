@@ -48,6 +48,23 @@ test('PC layout matrix keeps every primary route inside the viewport',async({pag
       expect(geometry.mainRight,`${route} ${width}x${height} main right`).toBeLessThanOrEqual(width+1);
       expect(geometry.sidebarVisible,`${route} ${width}x${height} sidebar visible`).toBe(true);
       expect(geometry.sidebarInside,`${route} ${width}x${height} sidebar inside viewport`).toBe(true);
+      // Verify both sidebar states on every primary route, not only training.
+      const expand=page.getByRole('button',{name:'展开菜单',exact:true});
+      if(await expand.isVisible().catch(()=>false))await expand.click();
+      const collapse=page.getByRole('button',{name:'收起菜单',exact:true});
+      await expect(collapse).toBeVisible({timeout:10000});
+      await collapse.click();
+      const collapsedLayout=await page.evaluate(()=>{
+        const width=window.innerWidth,main=document.querySelector('main');
+        const sidebar=document.querySelector('[aria-label="应用侧栏"]')?.getBoundingClientRect();
+        return {overflow:document.documentElement.scrollWidth-width,
+          mainRight:main?Math.round(main.getBoundingClientRect().right):null,
+          sidebarInside:sidebar?sidebar.left>=-1&&sidebar.right<=width+1:false};
+      });
+      expect(collapsedLayout.overflow,`${route} ${width}x${height} collapsed overflow`).toBeLessThanOrEqual(1);
+      expect(collapsedLayout.mainRight,`${route} ${width}x${height} collapsed main`).toBeLessThanOrEqual(width+1);
+      expect(collapsedLayout.sidebarInside,`${route} ${width}x${height} collapsed sidebar`).toBe(true);
+      await page.getByRole('button',{name:'展开菜单',exact:true}).click();
     }
     // R21.2: the real training-create dialog must stay horizontally centered,
     // inside the viewport and never exceed its width at every PC size.
@@ -67,6 +84,8 @@ test('PC layout matrix keeps every primary route inside the viewport',async({pag
     const createCancel=createDialog.getByRole('button',{name:'取消',exact:true});
     await expect(createCancel).toBeInViewport();
     await page.screenshot({path:info.outputPath(`pc-create-dialog-${width}x${height}.png`),animations:'disabled'});
+    await createDialog.locator('.el-dialog__headerbtn').click();
+    await expect(createDialog).toBeHidden();
     await page.reload();
     // Both sidebar states keep the same geometry contract; a missing desktop
     // collapse control is a failure, never a silently skipped check.
