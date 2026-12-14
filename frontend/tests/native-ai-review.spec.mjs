@@ -356,3 +356,20 @@ test('结束整批回执 404 只允许同一请求编号重试',async({page})=>{
   expect(posts).toHaveLength(2);
   expect(posts[1].request_id).toBe(posts[0].request_id);
 });
+
+test('缺少跨标签锁时提前禁用结束整批',async({page})=>{
+  await page.addInitScript(()=>{
+    try{Object.defineProperty(Navigator.prototype,'locks',{value:undefined,configurable:true})}catch{}
+  });
+  await fixture(page);
+  await page.route('**/api/v60/projects/*/annotation-tasks/**',r=>{
+    const {pathname}=new URL(r.request().url());
+    if(pathname.endsWith('/review-no-lock'))return r.fulfill({json:task('review-no-lock',project.id)});
+    if(pathname.endsWith('/candidates'))return r.fulfill({json:{items:[candidate(0)],total:1,next_cursor:null,review_revision:1,summary:{remaining_reviewable:1}}});
+    if(pathname.includes('/candidates/image-0'))return r.fulfill({json:{item:candidate(0),review_revision:1}});
+    return r.fulfill({json:{ok:true}});
+  });
+  await page.goto(route('review-no-lock'));
+  await expect(page.getByRole('button',{name:'结束整批',exact:true})).toBeDisabled();
+  await expect(page.getByText(/不支持跨标签恢复锁/)).toBeVisible();
+});
