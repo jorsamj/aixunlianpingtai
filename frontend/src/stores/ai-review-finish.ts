@@ -65,6 +65,15 @@ export async function loadFinishOperation(scope:FinishScope):Promise<FinishOpera
   return record;
 }
 
+// A tab may only remove the exact operation it read. A different digest/request
+// means another tab has already advanced the record and must not be overwritten.
+export function isSameFinishOperation(value:unknown,operation:FinishOperation){
+  const record=value as Partial<FinishOperation>|null;
+  return !!record&&record.digest===operation.digest
+    &&record.body?.request_id===operation.body.request_id
+    &&!!record.scope&&finishKey(record.scope as FinishScope)===finishKey(operation.scope);
+}
+
 export function matchesFinishResult(scope:FinishScope,result:unknown){
   if(!result||typeof result!=='object')return false;
   const row=result as {ok?:boolean;queued_for_commit?:boolean;applied_images?:number;

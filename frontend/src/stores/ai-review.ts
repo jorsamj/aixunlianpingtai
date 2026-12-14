@@ -6,7 +6,7 @@ import type {ReviewAddress,ReviewTask,ReviewPage,ReviewCandidate,ReviewDiagnosti
 
 import {bodyDigest,formalBody,formalKey,loadFormalOperation,matchesFormalReceipt,readSelected,withFormalStorage} from './ai-review-formal';
 import type {FormalOperation} from './ai-review-formal';
-import {finishBody,finishDigest,finishKey,loadFinishOperation,matchesFinishResult,withFinishStorage} from './ai-review-finish';
+import {finishBody,finishDigest,finishKey,isSameFinishOperation,loadFinishOperation,matchesFinishResult,withFinishStorage} from './ai-review-finish';
 import type {FinishOperation} from './ai-review-finish';
 import {draftRecoveryKey} from '../app/ai-draft-recovery';
 import {canAdopt,decisionKey,hasUnresolvedAmbiguity,loadDecision,matchesCompletion,validRevision} from './ai-review-decision';
@@ -56,6 +56,15 @@ export const useAiReviewStore=defineStore('ai-review-native',()=>{
   const finishOperation=shallowRef<FinishOperation>();
   const lastFinishResult=shallowRef<BatchFinishResult>();
   const finishBusy=ref(false),finishNotice=ref(''),finishError=ref(''),finishStorageError=ref('');
+  // A 404 after a lost ACK means the server has no receipt yet; retrying the
+  // exact same request_id is the only legal recovery. A new id would be a blind
+  // duplicate. The raw corrupt value is remembered so a tab may only clear the
+  // exact record it judged invalid, never a newer record from another tab.
+  const finishMissing=ref(false),finishCorruptRaw=ref('');
+  const finishContextError=!globalThis.navigator?.locks
+    ?'当前浏览器不支持跨标签恢复锁，已禁用整批结束。'
+    :!globalThis.crypto?.subtle
+      ?'整批结束需要 HTTPS 或 localhost 才能核验请求摘要，已禁用该操作。':'';
   let finishPoll:number|undefined,finishPollBusy=false;
   const formalLocked=computed(()=>formalBusy.value||!!formalPlan.value||!!formalOperation.value||formalStorageError.value||bulkRunning.value||bulkSealed.value||bulkPendingUnknown.value||bulkSealing.value||bulkCreatePending.value||!!finishPlan.value||!!finishOperation.value||finishBusy.value||!!finishStorageError.value);
   const explicitSelection=ref(new Set<string>());
@@ -70,8 +79,8 @@ export const useAiReviewStore=defineStore('ai-review-native',()=>{
   const canBulkFormal=computed(()=>frozenSelection.value?.purpose==='gt'&&canSelect.value&&selectedCount.value>0&&!bulkBusy.value);
   // The existing server contract forbids accept_unmentioned/reject_unmentioned on
   // per-image review tasks; the UI must not offer an operation the server rejects.
-  const finishUnavailable=computed(()=>task.value?.review_scope_policy==='per_image_required'
-    ?'逐图补审任务需逐张处理；服务端禁止整批拒绝未查看的其他分页。':'');
+  const finishUnavailable=computed(()=>finishContextError||(task.value?.review_scope_policy==='per_image_required'
+    ?'逐图补审任务需逐张处理；服务端禁止整批拒绝未查看的其他分页。':''));
   const canFinishBatch=computed(()=>!finishUnavailable.value
     &&task.value?.status.toUpperCase()==='AWAITING_CONFIRMATION'
     &&!!page.value&&!pageBusy.value&&!pageError.value&&!page.value.task_error
@@ -105,6 +114,7 @@ export const useAiReviewStore=defineStore('ai-review-native',()=>{
     stopFinishPoll();
     finishPlan.value=finishOperation.value=lastFinishResult.value=undefined;
     finishBusy.value=false;finishNotice.value=finishError.value=finishStorageError.value='';
+    finishMissing.value=false;finishCorruptRaw.value='';
     stopBulkPoll();bulkAbort?.abort();
     bulkIntent.value=bulkExecution.value=undefined;lastBulkResult.value=undefined;
     bulkBusy.value=false;bulkError.value=bulkNotice.value='';bulkDialog.value=false;bulkRequestId.value='';
@@ -627,18 +637,34 @@ export const useAiReviewStore=defineStore('ai-review-native',()=>{
     finishError.value='';finishNotice.value='';
   }
   function cancelFinish(){if(!finishBusy.value)finishPlan.value=undefined}
+  const finishCurrent=(address:Scope,epoch:number)=>scope===address&&generation===epoch;
   function clearFinishRecord(operation:FinishOperation){
-    return withFinishStorage(operation.scope,new AbortController().signal,
-      ()=>localStorage.removeItem(finishKey(operation.scope)));
+    return withFinishStorage(operation.scope,new AbortController().signal,()=>{
+      const raw=localStorage.getItem(finishKey(operation.scope));
+      if(raw===null)return true;
+      let saved:unknown;try{saved=JSON.parse(raw)}catch{return false}
+      // A different request/digest means another tab advanced the record; never
+      // delete it from this stale caller.
+      if(!isSameFinishOperation(saved,operation))return false;
+      localStorage.removeItem(finishKey(operation.scope));return true;
+    });
   }
-  async function rejectFinish(operation:FinishOperation,reason:string){
-    try{await clearFinishRecord(operation)}catch{/* keep the local record only if it matters */}
-    finishOperation.value=undefined;finishError.value=reason||'整批结束未执行。';
+  async function rejectFinish(operation:FinishOperation,reason:string,address:Scope,epoch:number){
+    try{await clearFinishRecord(operation)}catch{/* terminal receipt remains in the server owner */}
+    if(!finishCurrent(address,epoch))return;
+    finishOperation.value=undefined;finishMissing.value=false;
+    finishError.value=reason||'整批结束未执行。';
     await readPage(filter.value,[null]);
   }
-  async function applyFinishResult(operation:FinishOperation,result:BatchFinishResult){
+  async function applyFinishResult(operation:FinishOperation,result:BatchFinishResult,address:Scope,epoch:number){
     if(!matchesFinishResult(operation.scope,result))throw new Error('整批结束回执与当前任务身份不一致。');
-    lastFinishResult.value=result;
+    if(!finishCurrent(address,epoch)){
+      // The server result is real, but this page now belongs to another task.
+      // Clear only the exact old record; never touch the current task/notice.
+      try{await clearFinishRecord(operation)}catch{}
+      return;
+    }
+    lastFinishResult.value=result;finishMissing.value=false;
     finishOperation.value=undefined;
     try{await clearFinishRecord(operation)}catch{/* terminal receipt remains in the server owner */}
     if(task.value&&result.task)
@@ -682,7 +708,8 @@ export const useAiReviewStore=defineStore('ai-review-native',()=>{
   async function submitFinish(){
     const plan=finishPlan.value,address=scope;
     if(!plan||!address||finishBusy.value||finishOperation.value)return;
-    finishBusy.value=true;finishError.value='';finishNotice.value='';
+    const epoch=generation;
+    finishBusy.value=true;finishError.value='';finishNotice.value='';finishMissing.value=false;
     try{
       if(page.value?.review_revision!==plan.revision||!validRevision(plan.revision))
         throw new Error('审核范围已变化，请重新核对后结束整批。');
@@ -693,44 +720,81 @@ export const useAiReviewStore=defineStore('ai-review-native',()=>{
         localStorage.setItem(finishKey(address),JSON.stringify(operation));return true;
       });
       if(!saved)throw new Error('本任务已有未核验的整批结束操作，请先核验原操作。');
+      if(!finishCurrent(address,epoch)){try{await clearFinishRecord(operation)}catch{};return}
       finishOperation.value=operation;finishPlan.value=undefined;
       let result;
       try{result=await submitBatchFinish(address,body,new AbortController().signal)}
       catch(cause){
-        if(finishOperation.value!==operation)return;
         const status=(cause as {httpStatus?:number}).httpStatus;
-        if(status===400||status===409||status===422){await rejectFinish(operation,message(cause));return}
+        if(!finishCurrent(address,epoch)){
+          if(status&&status>=400&&status<500){try{await clearFinishRecord(operation)}catch{}}
+          return;
+        }
+        if(status===400||status===409||status===422){await rejectFinish(operation,message(cause),address,epoch);return}
         finishNotice.value='提交结果未确认：请核验原操作，勿重复提交。';return;
+      }
+      if(!finishCurrent(address,epoch)){
+        await clearFinishRecord(operation).catch(()=>{});
+        return;
       }
       if((result as {status?:string})?.status==='pending'){
         finishNotice.value='整批结束已受理，正在核对持久回执。';return;
       }
-      await applyFinishResult(operation,result as BatchFinishResult);
-    }catch(cause){finishError.value=message(cause)}
-    finally{finishBusy.value=false}
+      await applyFinishResult(operation,result as BatchFinishResult,address,epoch);
+    }catch(cause){if(finishCurrent(address,epoch))finishError.value=message(cause)}
+    finally{if(finishCurrent(address,epoch))finishBusy.value=false}
   }
   async function verifyFinish(){
     const operation=finishOperation.value;
     if(!operation||finishBusy.value)return;
+    const address=operation.scope,epoch=generation;
     finishBusy.value=true;finishNotice.value='';finishError.value='';
     try{
       let receipt;
-      try{receipt=await getFinishReceipt(operation.scope,operation.body.request_id,new AbortController().signal)}
+      try{receipt=await getFinishReceipt(address,operation.body.request_id,new AbortController().signal)}
       catch(cause){
         if((cause as {httpStatus?:number}).httpStatus===404){
-          finishNotice.value='暂未查到原操作回执，请稍后再次核验。';
+          if(finishCurrent(address,epoch)){
+            finishMissing.value=true;
+            finishNotice.value='暂未查到原操作回执：原请求可能未受理，可用同一请求编号重试。';
+          }
           return;
         }
         throw cause;
       }
       if(receipt.request_id!==operation.body.request_id)throw new Error('原操作回执编号不一致。');
-      if(receipt.status==='completed')await applyFinishResult(operation,receipt.result);
+      if(receipt.status==='completed')await applyFinishResult(operation,receipt.result,address,epoch);
       else if(receipt.status==='rejected')
         await rejectFinish(operation,(typeof receipt.detail==='string'?receipt.detail:receipt.detail?.message)
-          ||'服务端拒绝了整批结束操作。');
-      else finishNotice.value='原操作仍待服务端核验，请稍后再次核验。';
-    }catch(cause){finishError.value=message(cause)}
-    finally{finishBusy.value=false}
+          ||'服务端拒绝了整批结束操作。',address,epoch);
+      else if(finishCurrent(address,epoch)){
+        finishMissing.value=false;
+        finishNotice.value='原操作仍待服务端核验，请稍后再次核验。';
+      }
+    }catch(cause){if(finishCurrent(address,epoch))finishError.value=message(cause)}
+    finally{if(finishCurrent(address,epoch))finishBusy.value=false}
+  }
+  async function retryFinishSubmit(){
+    const operation=finishOperation.value;
+    if(!operation||!finishMissing.value||finishBusy.value)return;
+    const address=operation.scope,epoch=generation;
+    finishBusy.value=true;finishNotice.value='';finishError.value='';
+    try{
+      let result;
+      try{result=await submitBatchFinish(address,operation.body,new AbortController().signal)}
+      catch(cause){
+        if(!finishCurrent(address,epoch))return;
+        const status=(cause as {httpStatus?:number}).httpStatus;
+        if(status===400||status===409||status===422){await rejectFinish(operation,message(cause),address,epoch);return}
+        finishNotice.value='原请求仍未确认：保留同一请求编号，稍后再次核验。';return;
+      }
+      if(!finishCurrent(address,epoch))return;
+      if((result as {status?:string})?.status==='pending'){
+        finishNotice.value='原请求仍在服务端核验，请稍后再次核验。';return;
+      }
+      await applyFinishResult(operation,result as BatchFinishResult,address,epoch);
+    }catch(cause){if(finishCurrent(address,epoch))finishError.value=message(cause)}
+    finally{if(finishCurrent(address,epoch))finishBusy.value=false}
   }
   async function restoreFinish(address:Scope){
     try{
@@ -740,19 +804,38 @@ export const useAiReviewStore=defineStore('ai-review-native',()=>{
         finishOperation.value=saved;
         finishNotice.value='存在未核验的整批结束操作，请先核验原操作。';
       }
-    }catch(cause){if(scope===address)finishStorageError.value=message(cause)}
-  }
-  function discardFinishRecord(){
-    const address=scope;
-    finishStorageError.value='';
-    finishOperation.value=undefined;
-    finishPlan.value=undefined;
-    if(address){
-      try{localStorage.removeItem(finishKey(address))}
-      catch{finishStorageError.value='无法清除浏览器中的整批结束记录，请手动清理站点存储。';return}
+    }catch(cause){
+      if(scope!==address)return;
+      try{finishCorruptRaw.value=localStorage.getItem(finishKey(address))??''}catch{finishCorruptRaw.value=''}
+      finishStorageError.value=message(cause);
     }
-    finishNotice.value='已清除无效的整批结束记录；服务端任务状态未改变。';
-    void readPage(filter.value,[null]);
+  }
+  async function discardFinishRecord(){
+    const address=scope;
+    if(!address)return;
+    const operation=finishOperation.value,corrupt=finishCorruptRaw.value;
+    finishStorageError.value='';
+    try{
+      const removed=await withFinishStorage(address,new AbortController().signal,()=>{
+        const raw=localStorage.getItem(finishKey(address));
+        if(raw===null)return true;
+        if(operation){
+          let saved:unknown;try{saved=JSON.parse(raw)}catch{return false}
+          if(!isSameFinishOperation(saved,operation))return false;
+        }else if(corrupt){
+          if(raw!==corrupt)return false;
+        }else return false;
+        localStorage.removeItem(finishKey(address));return true;
+      });
+      if(!removed){
+        finishStorageError.value='恢复记录已被其他标签页更新，请重新核验后再处理。';
+        return;
+      }
+      if(scope!==address)return;
+      finishOperation.value=undefined;finishPlan.value=undefined;finishCorruptRaw.value='';
+      finishNotice.value='已清除无效的整批结束记录；服务端任务状态未改变。';
+      await readPage(filter.value,[null]);
+    }catch(cause){if(scope===address)finishStorageError.value=message(cause)}
   }
 
   // ---- C2-B durable bulk formal GT (Vue wiring) ----
@@ -1182,8 +1265,8 @@ export const useAiReviewStore=defineStore('ai-review-native',()=>{
     selectionBusy,selectionNotice,selectionReason,isSelected,selectCandidate,selectPage,freezeSelection,clearSelection,transferRange,ambiguityRange,refreshAfterCandidateMutation,
     formalPlan,formalOperation,formalBusy,formalLocked,formalNotice,formalUnavailable,canPrepareFormal,
     prepareFormal,cancelFormal,confirmFormal,recoverFormal,
-    finishPlan,finishOperation,finishBusy,finishNotice,finishError,finishStorageError,lastFinishResult,
-    canFinishBatch,finishUnavailable,openFinish,cancelFinish,submitFinish,verifyFinish,discardFinishRecord,
+    finishPlan,finishOperation,finishBusy,finishNotice,finishError,finishStorageError,lastFinishResult,finishMissing,
+    canFinishBatch,finishUnavailable,openFinish,cancelFinish,submitFinish,verifyFinish,retryFinishSubmit,discardFinishRecord,
     bulkIntent,bulkExecution,bulkBusy,bulkNotice,bulkError,bulkDialog,bulkStatus,bulkTerminal,bulkRunning,
     bulkSealed,bulkPendingUnknown,bulkCreatePending,bulkConflict,lastBulkResult,
     canBulkFormal,openBulkFormal,closeBulkFormal,preflightBulkFormal,confirmBulkFormal,refreshBulkFormal,

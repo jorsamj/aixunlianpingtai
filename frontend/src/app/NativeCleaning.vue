@@ -373,6 +373,19 @@ async function submitDeletion(){
   }catch(cause){reportError(cause)}
   finally{busy.value=false}
 }
+async function refreshAfterUnknown(){
+  const link=linkedDelete.value, current=task.value;
+  // An explicit refresh is the user's verification step: only then may a lost-ACK
+  // marker be cleared, and only when the authoritative task is terminal.
+  if(link?.confirmationPending&&current){
+    if(current.status==='done'){
+      const cleared={...link};delete cleared.confirmationPending;
+      localStorage.setItem(linkKey(current.id),JSON.stringify(cleared));linkedDelete.value=cleared;
+      notice.value='确认已由服务端完成，已按任务终态核验。';
+    }
+  }
+  await refresh();
+}
 async function acknowledgeRemaining(){
   const row=task.value,link=linkedDelete.value;
   if(busy.value||!row||!link||link.confirmationPending||row.status!=='awaiting_confirmation')return;
@@ -421,7 +434,7 @@ onBeforeUnmount(()=>{lifetime.abort();clearTimeout(timer)});
         <a :href="legacy">完整清洗工作台</a>
       </nav>
       <div class="cleaning-head-actions">
-        <el-button class="workspace-action-ghost" @click="refresh" :loading="refreshing">刷新任务</el-button>
+        <el-button class="workspace-action-ghost" @click="refreshAfterUnknown" :loading="refreshing">刷新任务</el-button>
         <el-button type="primary" :disabled="inheritedRequested&&!inherited" @click="form=true">创建自动清洗任务</el-button>
       </div>
     </header>
@@ -530,7 +543,7 @@ onBeforeUnmount(()=>{lifetime.abort();clearTimeout(timer)});
           <el-button v-if="deletion.state.pendingPlanId===linkedDelete.planId" :disabled="busy" @click="deletion.openTask()">查看删除任务</el-button>
           <el-button v-if="task.status==='awaiting_confirmation'" :disabled="busy || linkedDelete.confirmationPending"
             @click="acknowledgeRemaining">核对删除任务并确认其余素材</el-button>
-          <p v-if="linkedDelete.confirmationPending && task.status!=='done'">确认结果待核对，请刷新任务。</p>
+          <p v-if="linkedDelete.confirmationPending">确认结果待核对，请刷新任务。</p>
         </template>
         <el-button v-if="legacyTask" tag="a" :href="legacyTask">原清洗任务</el-button>
         <p v-if="confirmationUnknown===task.id">确认结果待核对，请刷新任务。</p>

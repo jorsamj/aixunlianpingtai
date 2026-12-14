@@ -255,6 +255,7 @@ const diagnosticFacts=computed(()=>{
     <p v-if="review.finishError">{{ review.finishError }}</p>
     <p v-if="review.finishStorageError">{{ review.finishStorageError }}</p>
     <el-button v-if="review.finishOperation" :loading="review.finishBusy" @click="review.verifyFinish()">核验原操作</el-button>
+    <el-button v-if="review.finishMissing" :loading="review.finishBusy" @click="review.retryFinishSubmit()">重试原提交（同编号）</el-button>
     <el-button v-if="review.finishStorageError" @click="review.discardFinishRecord()">清除无效记录</el-button>
    </div>
    <div class="review-columns">
