@@ -1134,7 +1134,14 @@ class TrainingMetrics:
             db.execute("INSERT INTO samples(value) VALUES (?)", (json.dumps(sample),))
             db.execute("DELETE FROM samples WHERE id NOT IN (SELECT id FROM samples ORDER BY id DESC LIMIT 720)")
             rows = [json.loads(row[0]) for row in db.execute("SELECT value FROM samples ORDER BY id DESC LIMIT 6")]
-            summary = dict(self.resolved, latest=sample, diagnostic=diagnose_window(rows, self.oom),
+            # The sampler only owns runtime telemetry. Merge into the persisted
+            # summary instead of replacing it: checkpoint, final-validation and
+            # attempt evidence written by the callbacks must survive every sample
+            # (including the one close() performs after training).
+            row = db.execute("SELECT value FROM summary WHERE id=1").fetchone()
+            summary = _summary_dict(row[0] if row else None)
+            summary.update(self.resolved)
+            summary.update(latest=sample, diagnostic=diagnose_window(rows, self.oom),
                            epoch_duration_seconds=self.epoch_duration, images_per_second=self.images_per_second,
                            latest_epoch=self.latest_epoch,
                            total_duration_seconds=round(time.monotonic() - self.started, 3),

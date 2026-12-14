@@ -374,6 +374,33 @@ def test_each_phase_binds_its_own_rewritten_best_to_its_own_epoch(tmp_path):
     assert recorder.best_checkpoint_epoch == 5
 
 
+def test_a_runtime_sample_never_erases_checkpoint_or_final_validation_evidence(tmp_path):
+    """The background sampler owns telemetry only; evidence must survive it."""
+    best = _weights(tmp_path)
+    trainer = _Trainer(epoch=0, total=1, best_path=best, fitness=0.7,
+                       stopper=_stopper(1, 0.7))
+    recorder = _recorder(tmp_path)
+    recorder.bind_trainer(trainer)
+    trainer.save_model()
+    recorder.on_epoch_end(trainer)
+    best.write_bytes(b"stripped-by-final-eval")
+    recorder.record_final_validation(trainer)
+    before = _summary(recorder)
+    assert before["final_validation"]["phase"] == "training"
+
+    recorder.sample()  # exactly what the recorder thread does every interval
+
+    after = _summary(recorder)
+    assert after["final_validation"] == before["final_validation"]
+    assert after["final_validations"] == before["final_validations"]
+    assert after["checkpoint_history"] == before["checkpoint_history"]
+    assert after["best_checkpoint_epoch"] == before["best_checkpoint_epoch"] == 1
+    assert after["best_epoch"] == before["best_epoch"] == 1
+    assert after["recorder_capabilities"] == before["recorder_capabilities"]
+    assert after["attempt"] == 1
+    assert after.get("latest")  # runtime telemetry still updated
+
+
 # --- Attempt isolation ------------------------------------------------------
 
 
