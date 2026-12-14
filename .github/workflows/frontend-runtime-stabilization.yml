@@ -769,6 +769,7 @@ jobs:
           tests/browser/training-admission-governance.spec.mjs
           tests/browser/training-on-demand-admission.spec.mjs
           tests/browser/mother-model-training-chain.spec.mjs
+          tests/browser/mother-model-eval-cancel.spec.mjs
           tests/browser/training-duplicate-conflicts.spec.mjs
           tests/browser/source-import-completion-scope.spec.mjs
           tests/browser/zip-label-presentation.spec.mjs
@@ -798,6 +799,7 @@ jobs:
             test-results/**/cleaning-keep-ack-*.png
             test-results/**/cleaning-confirmation-*.png
             test-results/**/pc-layout-*.png
+            test-results/**/mother-model-eval-cancelled-*.png
             test-results/**/verified-training-input.json
             test-results/**/verified-training-archive.json
             test-results/**/verified-report-reader.json
