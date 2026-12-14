@@ -306,6 +306,37 @@ def test_early_stopping_keeps_the_plan_and_the_completed_epochs_apart(tmp_path):
     assert all(row["epoch"] <= 2 for row in summary["checkpoint_history"])
 
 
+def test_a_final_eval_rewritten_best_still_binds_to_its_recorded_epoch(tmp_path):
+    """Ultralytics strips the optimizer from best.pt before final validation."""
+    best = _weights(tmp_path)
+    trainer = _Trainer(epoch=0, total=1, best_path=best, fitness=0.7,
+                       stopper=_stopper(1, 0.7))
+    recorder = _recorder(tmp_path)
+    recorder.bind_trainer(trainer)
+    trainer.save_model()  # real save at epoch 1
+    recorder.on_epoch_end(trainer)
+    saved = _summary(recorder)["checkpoint_history"][-1]
+
+    # final_eval rewrites the file (strip_optimizer) and only then validates it.
+    best.write_bytes(b"stripped-by-final-eval")
+    recorder.record_final_validation(trainer)
+    summary = _summary(recorder)
+    final = summary["final_validations"][-1]
+    assert final["checkpoint"]["rewritten_by_final_eval"] is True
+    assert final["checkpoint"]["checkpoint_epoch"] == 1
+
+    binding = checkpoint_binding(best, summary)
+    assert binding["identity"] == "final_validation_model"
+    assert binding["evidence"] == "final_validation"
+    assert binding["checkpoint_epoch"] == 1
+    assert binding["checkpoint_fitness"] == 0.7
+    assert binding["rewritten_by_final_eval"] is True
+    # The bytes really changed; the epoch comes from the recorded save, not from
+    # the rewritten file's own metadata.
+    assert (final["checkpoint"]["size_bytes"], final["checkpoint"]["mtime_ns"]) != (
+        saved["size_bytes"], saved["mtime_ns"])
+
+
 # --- Attempt isolation ------------------------------------------------------
 
 

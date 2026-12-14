@@ -211,7 +211,8 @@ def _checkpoint_binding_view(value):
     value = value if isinstance(value, dict) else {}
     return fields(value, ('identity', 'role', 'file_name', 'size_bytes', 'phase',
                           'checkpoint_epoch', 'checkpoint_fitness', 'recorded_at',
-                          'archived_run', 'evidence'))
+                          'archived_run', 'evidence', 'derived_from_epoch',
+                          'rewritten_by_final_eval'))
 
 
 def _checkpoint_rows_view(rows):
@@ -234,7 +235,10 @@ def _final_validation_rows_view(rows):
         metrics_row = row.get('metrics') if isinstance(row.get('metrics'), dict) else {}
         view['metrics'] = metrics(metrics_row)
         checkpoint = row.get('checkpoint') if isinstance(row.get('checkpoint'), dict) else {}
-        view['checkpoint'] = fields(checkpoint, ('size_bytes', 'mtime_ns', 'fitness', 'phase', 'attempt'))
+        view['checkpoint'] = fields(checkpoint, ('size_bytes', 'mtime_ns', 'fitness', 'phase',
+                                                 'attempt', 'checkpoint_epoch',
+                                                 'checkpoint_fitness', 'derived_from_epoch',
+                                                 'rewritten_by_final_eval'))
         result.append(view)
     return result
 
@@ -419,7 +423,8 @@ def report_display(job_id,task,artifacts,legacy_path,algorithm_id='',version_id=
         # file, so its identity must come from the checkpoint save evidence the
         # recorder wrote. Never borrow EarlyStopping's epoch for a new formal
         # task whose archive cannot be bound to a recorded save.
-        if archived_best_epoch is not None and archived_best_binding in {'recorded_save', 'legacy_summary'}:
+        if archived_best_epoch is not None and archived_best_binding in {
+                'recorded_save', 'legacy_summary', 'final_validation_model'}:
             result['best_checkpoint_epoch'] = archived_best_epoch
             result['best_epoch_phase'] = text(archived_best.get('phase')) or result.get('best_epoch_phase')
         else:

@@ -1715,6 +1715,8 @@ def main():
                 "at": row.get("at"),
                 "checkpoint": {key: checkpoint.get(key) for key in (
                     "size_bytes", "mtime_ns", "fitness", "phase", "attempt",
+                    "checkpoint_epoch", "checkpoint_fitness", "derived_from_epoch",
+                    "rewritten_by_final_eval",
                 ) if key in checkpoint},
             }
 

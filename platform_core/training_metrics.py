@@ -896,6 +896,8 @@ def checkpoint_binding(path, summary):
         "checkpoint_fitness": None,
         "recorded_at": None,
         "evidence": None,
+        "derived_from_epoch": None,
+        "rewritten_by_final_eval": False,
     }
     if not isinstance(summary, dict):
         return binding
@@ -930,11 +932,22 @@ def checkpoint_binding(path, summary):
         path_matched = True
         if (stamp is not None and row.get("size_bytes") == stamp[0]
                 and row.get("mtime_ns") == stamp[1]):
+            if evidence == "checkpoint_history":
+                recorded_epoch = row.get("epoch")
+                recorded_fitness = row.get("fitness")
+            else:
+                # final_eval validated a strip_optimizer rewrite of the save;
+                # its epoch is the originating recorded save, never guessed.
+                recorded_epoch = row.get("checkpoint_epoch")
+                recorded_fitness = row.get("checkpoint_fitness")
+                binding["derived_from_epoch"] = row.get("derived_from_epoch")
+                binding["rewritten_by_final_eval"] = bool(
+                    row.get("rewritten_by_final_eval"))
             binding.update(
                 identity=identity,
                 phase=row.get("phase"),
-                checkpoint_epoch=row.get("epoch"),
-                checkpoint_fitness=_finite_float(row.get("fitness")),
+                checkpoint_epoch=recorded_epoch if type(recorded_epoch) is int else None,
+                checkpoint_fitness=_finite_float(recorded_fitness),
                 recorded_at=recorded_at,
                 evidence=evidence,
             )
@@ -1292,6 +1305,35 @@ class TrainingMetrics:
             "attempt": self.attempt,
         }
 
+    def _read_summary(self):
+        with self.lock, closing(self.connect()) as db:
+            row = db.execute("SELECT value FROM summary WHERE id=1").fetchone()
+        return _summary_dict(row[0] if row else None)
+
+    def _latest_saved_checkpoint(self, best_path):
+        """The recorded save of this phase that produced the current best file."""
+        if not best_path:
+            return None
+        try:
+            target = str(Path(best_path).resolve())
+        except (OSError, TypeError):
+            return None
+        summary = self._read_summary()
+        for row in reversed(summary.get("checkpoint_history") or ()):
+            if not isinstance(row, dict):
+                continue
+            if row.get("phase") != self.phase or row.get("attempt") != self.attempt:
+                continue
+            recorded = row.get("best_path")
+            if not recorded:
+                continue
+            try:
+                if str(Path(recorded).resolve()) == target:
+                    return row
+            except (OSError, TypeError):
+                continue
+        return None
+
     def record_best_checkpoint(self, local_epoch, *, fitness=None, best_path=None):
         """Record the epoch and fitness Ultralytics actually wrote to ``best.pt``.
 
@@ -1344,12 +1386,26 @@ class TrainingMetrics:
         Each phase keeps its own entry, linked to the checkpoint file that was
         actually validated, so a continuation phase cannot overwrite the base
         phase's final validation (or vice versa).
+
+        Ultralytics ``final_eval`` calls ``strip_optimizer`` on ``best.pt``
+        before validating it, so the validated bytes are a rewritten copy of the
+        recorded save. The entry therefore carries the originating save epoch and
+        flags the rewrite instead of pretending the file is byte-identical.
         """
+        checkpoint = self._checkpoint_identity(trainer)
+        source = self._latest_saved_checkpoint(checkpoint.get("best_path"))
+        if source is not None:
+            checkpoint["checkpoint_epoch"] = source.get("epoch")
+            checkpoint["checkpoint_fitness"] = _finite_float(source.get("fitness"))
+            checkpoint["derived_from_epoch"] = source.get("epoch")
+            if (source.get("size_bytes"), source.get("mtime_ns")) != (
+                    checkpoint.get("size_bytes"), checkpoint.get("mtime_ns")):
+                checkpoint["rewritten_by_final_eval"] = True
         validation = {
             "phase": self.phase,
             "attempt": self.attempt,
             "metrics": _numeric_mapping(getattr(trainer, "metrics", None)),
-            "checkpoint": self._checkpoint_identity(trainer),
+            "checkpoint": checkpoint,
             "at": datetime.now(timezone.utc).isoformat(),
         }
         self.final_validation = validation

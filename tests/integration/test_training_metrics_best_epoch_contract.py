@@ -271,16 +271,26 @@ def test_a_real_cpu_training_binds_the_archived_best_to_its_recorded_save(tmp_pa
     }
 
     binding = checkpoint_binding(best, summary)
-    assert binding["identity"] == "recorded_save", binding
-    assert binding["evidence"] == "checkpoint_history"
+    # final_eval strips the optimizer from best.pt before validating it, so the
+    # archived bytes can be that rewritten copy. It must still bind to the real
+    # recorded save epoch, never to an invented one.
+    assert binding["identity"] in {"recorded_save", "final_validation_model"}, binding
+    assert binding["evidence"] in {"checkpoint_history", "final_validation"}, binding
     assert binding["phase"] == "training"
     assert binding["checkpoint_epoch"] == 1
     # last.pt is not a recorded "best" save and must not claim an epoch.
     assert checkpoint_binding(last, summary)["identity"] == "unrecorded"
 
     # The final validation belongs to the very files that were archived.
+    saved = summary["checkpoint_history"][-1]
     final = summary["final_validations"][-1]
     assert final["phase"] == "training"
     assert final["checkpoint"]["size_bytes"] == best.stat().st_size
     assert final["checkpoint"]["mtime_ns"] == best.stat().st_mtime_ns
+    if binding["identity"] == "final_validation_model":
+        assert binding["rewritten_by_final_eval"] is True
+        assert final["checkpoint"]["rewritten_by_final_eval"] is True
+        assert final["checkpoint"]["checkpoint_epoch"] == saved["epoch"] == 1
+        assert (final["checkpoint"]["size_bytes"], final["checkpoint"]["mtime_ns"]) != (
+            saved["size_bytes"], saved["mtime_ns"])
 

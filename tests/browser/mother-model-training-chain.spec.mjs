@@ -158,8 +158,11 @@ assert telemetry.get('recorder_capabilities') == {
 archive = result['training_report'].get('model_archive') or {}
 assert archive.get('selection_rule') == 'final_segment_best_else_last', archive
 assert archive.get('archived_phase') == 'training', archive
-assert archive['best']['identity'] == 'recorded_save', archive
-assert archive['best']['evidence'] == 'checkpoint_history', archive
+# final_eval strips the optimizer from best.pt before validating it, so the
+# archived bytes may bind through the recorded final validation. The epoch must
+# still be the real save epoch, never an invented one.
+assert archive['best']['identity'] in {'recorded_save', 'final_validation_model'}, archive
+assert archive['best']['evidence'] in {'checkpoint_history', 'final_validation'}, archive
 assert archive['best']['phase'] == 'training', archive
 assert archive['best']['checkpoint_epoch'] == 1, archive
 assert archive['best']['size_bytes'] == models['best']['size_bytes'], archive
@@ -517,8 +520,9 @@ test('a real registered and verified non-default mother model reaches the isolat
       expect(reportBody.best_checkpoint_epoch).toBe(1);
       // The report's best metrics are bound to the archived checkpoint identity.
       expect(reportBody.model_binding).toMatchObject({
-        basis:'archived_checkpoint',identity:'recorded_save',archived_phase:'training',
+        basis:'archived_checkpoint',archived_phase:'training',
       });
+      expect(['recorded_save','final_validation_model']).toContain(reportBody.model_binding.identity);
       expect(reportBody.model_binding.best).toMatchObject({
         checkpoint_epoch:1,phase:'training',file_name:'best.pt',
       });
@@ -556,7 +560,7 @@ test('a real registered and verified non-default mother model reaches the isolat
     await expect(reportDialog.getByRole('heading',{name:'Val 指标',exact:true})).toBeVisible({timeout:30000});
     await expect(reportDialog.getByRole('heading',{name:'独立 Test 指标',exact:true})).toBeVisible();
     await expect(reportDialog.getByRole('heading',{name:'归档模型绑定证据',exact:true})).toBeVisible();
-    await expect(reportDialog.getByText('已记录的真实保存',{exact:true})).toBeVisible();
+    await expect(reportDialog.getByText(/已记录的真实保存|final_eval 验证模型/)).toBeVisible();
     await expect(reportDialog.getByRole('heading',{name:/归档 best\.pt 指标/})).toBeVisible();
     await page.screenshot({path:info.outputPath('training-report-nonempty-1280x720.png'),animations:'disabled'});
     await reportDialog.getByRole('button',{name:'关闭',exact:true}).click();
