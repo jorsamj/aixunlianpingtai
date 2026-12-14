@@ -1672,10 +1672,18 @@ def main():
         # The archive is the final segment's own best.pt (or last.pt when no best
         # was produced); a base-phase historical best may be a different file and
         # must never be presented as this archive's identity.
-        try:
-            telemetry_summary = read_metrics(telemetry.path)
-        except Exception:
-            telemetry_summary = {}
+        # The recorder thread may be writing its summary while the archive is
+        # bound; a transient read must not turn real checkpoint evidence into
+        # "unrecorded".
+        telemetry_summary = {}
+        for _attempt in range(3):
+            try:
+                telemetry_summary = read_metrics(telemetry.path)
+            except Exception:
+                telemetry_summary = {}
+            if telemetry_summary.get("latest_epoch") or telemetry_summary.get("checkpoint_history"):
+                break
+            time.sleep(0.2)
 
         def _archived_weight(src, role):
             binding = checkpoint_binding(src, telemetry_summary) if src.is_file() else {"identity": "missing"}
