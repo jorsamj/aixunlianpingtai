@@ -105,3 +105,35 @@ def test_prompt_template_delete_runs_the_active_reference_lookup(client):
     remaining = client.get("/api/v35/prompt-templates")
     assert remaining.status_code == 200, remaining.text
     assert all(row.get("id") != template["id"] for row in remaining.json().get("items", []))
+
+
+def test_prompt_template_mutations_share_one_lock_and_recheck_references(tmp_path):
+    """G13.1: the reference check happens inside the library lock, not before it."""
+    from types import SimpleNamespace
+    from platform_core.ai_configuration_service import AiConfigurationService
+    from platform_core.errors import PlatformError
+
+    state = {'items': [{'id': 'tpl', 'name': '门岗提示词'}], 'saves': 0, 'active': []}
+    def items():
+        return [dict(row) for row in state['items']]
+    def save(_path, value):
+        state['saves'] += 1
+        state['items'] = [dict(row) for row in value]
+    service = AiConfigurationService(SimpleNamespace(
+        _v35_prompt_items=items,
+        _v35_save_items=save,
+        PROMPT_LIBRARY_FILE=lambda: tmp_path / 'prompts.json',
+        active_prompt_references=lambda template_id: list(state['active']),
+    ))
+    # The lock file is the same one used by save/update/delete.
+    lock_path = tmp_path / 'prompts.json.lock'
+    with service._prompt_library_lock():
+        assert lock_path.exists(), 'the prompt library lock must be a real file lock'
+    state['active'] = ['task-9']
+    with pytest.raises(PlatformError) as blocked:
+        service.v35_delete_prompt_template('tpl')
+    assert blocked.value.code == 'AI_PROMPT_TEMPLATE_REFERENCES_ACTIVE'
+    assert state['saves'] == 0
+    state['active'] = []
+    assert service.v35_delete_prompt_template('tpl') == {'ok': True}
+    assert state['items'] == [] and state['saves'] == 1

@@ -321,6 +321,10 @@ class AiConfigurationService:
     def v35_list_prompt_templates(self, ):
         return {"items": self.dependencies._v35_prompt_items()}
 
+    def _prompt_library_lock(self):
+        """Serialize prompt-library mutations (save/update/delete) on one lock file."""
+        return FileLock(str(self.dependencies.PROMPT_LIBRARY_FILE()) + ".lock", timeout=10)
+
     def v35_save_prompt_template(self, payload: V35PromptTemplateReq):
         name = (payload.name or "").strip()
         if not name:
@@ -331,9 +335,10 @@ class AiConfigurationService:
         data = payload.model_dump() if hasattr(payload, "model_dump") else payload.dict()
         data["name"] = name
         item = version_template(data, template_id=uuid.uuid4().hex[:12], now=self.dependencies.now_iso())
-        items = self.dependencies._v35_prompt_items()
-        items.insert(0, item)
-        self.dependencies._v35_save_items(self.dependencies.PROMPT_LIBRARY_FILE(), items[:200])
+        with self._prompt_library_lock():
+            items = self.dependencies._v35_prompt_items()
+            items.insert(0, item)
+            self.dependencies._v35_save_items(self.dependencies.PROMPT_LIBRARY_FILE(), items[:200])
         return item
 
     def v35_update_prompt_template(self, template_id: str, payload: V35PromptTemplateReq):
@@ -342,29 +347,33 @@ class AiConfigurationService:
         if not (payload.prompt or "").strip():
             raise HTTPException(status_code=400, detail="提示词不能为空")
         self.dependencies._v35_validate_prompt(payload.prompt)
-        items = self.dependencies._v35_prompt_items()
-        for i, item in enumerate(items):
-            if item.get("id") == template_id:
-                payload_data = payload.model_dump() if hasattr(payload, "model_dump") else payload.dict()
-                data = version_template(payload_data, template_id=template_id, now=self.dependencies.now_iso(), previous=item)
-                items[i] = data
-                self.dependencies._v35_save_items(self.dependencies.PROMPT_LIBRARY_FILE(), items)
-                return data
+        with self._prompt_library_lock():
+            items = self.dependencies._v35_prompt_items()
+            for i, item in enumerate(items):
+                if item.get("id") == template_id:
+                    payload_data = payload.model_dump() if hasattr(payload, "model_dump") else payload.dict()
+                    data = version_template(payload_data, template_id=template_id, now=self.dependencies.now_iso(), previous=item)
+                    items[i] = data
+                    self.dependencies._v35_save_items(self.dependencies.PROMPT_LIBRARY_FILE(), items)
+                    return data
         raise HTTPException(status_code=404, detail="提示词模板不存在")
 
     def v35_delete_prompt_template(self, template_id: str):
         lookup = getattr(self.dependencies, "active_prompt_references", None)
-        if callable(lookup):
-            active = list(lookup(template_id) or [])
-            if active:
-                raise PlatformError(
-                    "AI_PROMPT_TEMPLATE_REFERENCES_ACTIVE",
-                    "该提示词模板仍被活动中的 AI 标注任务引用",
-                    "本次未删除模板。请等待相关任务结束，或先复制为新模板供后续任务使用。",
-                    status_code=409,
-                )
-        items = [x for x in self.dependencies._v35_prompt_items() if x.get("id") != template_id]
-        self.dependencies._v35_save_items(self.dependencies.PROMPT_LIBRARY_FILE(), items)
+        # The reference check and the removal happen under the same library lock, so a
+        # concurrent edit/delete can never interleave between them.
+        with self._prompt_library_lock():
+            if callable(lookup):
+                active = list(lookup(template_id) or [])
+                if active:
+                    raise PlatformError(
+                        "AI_PROMPT_TEMPLATE_REFERENCES_ACTIVE",
+                        "该提示词模板仍被活动中的 AI 标注任务引用",
+                        "本次未删除模板。请等待相关任务结束，或先复制为新模板供后续任务使用。",
+                        status_code=409,
+                    )
+            items = [x for x in self.dependencies._v35_prompt_items() if x.get("id") != template_id]
+            self.dependencies._v35_save_items(self.dependencies.PROMPT_LIBRARY_FILE(), items)
         return {"ok": True}
 
     def v35_preview_prompt_template(self, payload: V35PromptPreviewReq):
