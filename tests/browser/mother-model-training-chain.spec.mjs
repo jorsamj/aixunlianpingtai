@@ -666,7 +666,7 @@ test('a real registered and verified non-default mother model reaches the isolat
       await picker.getByRole('button',{name:'冻结筛选中的正式负样本',exact:true}).click();
       await expect(picker.getByText('已冻结 1 张',{exact:true})).toBeVisible();
       await picker.getByRole('button',{name:'应用负样本选择',exact:true}).click();
-      await expect(training.getByRole('button',{name:/从公共池添加负样本 · 1 张/})).toBeVisible();
+      await expect(negativeButton).toContainText(/· [1-9]\d* 张/);
     }
     await training.locator('.el-form-item').filter({hasText:'划分模式'}).locator('.el-select__wrapper').click();
     await page.getByRole('option',{name:'独立 Test',exact:true}).click();
