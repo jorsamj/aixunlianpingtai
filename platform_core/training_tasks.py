@@ -3344,7 +3344,9 @@ class TrainingHandler:
 
         report_body = result.get("training_report") if isinstance(result.get("training_report"), dict) else {}
         report_body = dict(report_body)
-        report_body["model_archive"] = {
+        existing_archive = report_body.get("model_archive") if isinstance(
+            report_body.get("model_archive"), dict) else {}
+        computed_archive = {
             "selection_rule": "final_segment_best_else_last",
             "archived_phase": archived_phase,
             "archived_run": run_dir_path.name if run_dir_path else None,
@@ -3367,11 +3369,23 @@ class TrainingHandler:
                 if isinstance(row, Mapping)
             ][-10:],
         }
+        computed_bound = str((computed_archive.get("best") or {}).get("identity") or "") not in {
+            "", "unrecorded", "stamp_mismatch", "missing"}
+        # Remote results carry the worker's own archive binding (its run dir is
+        # not local here). Never replace a real binding with an unbound rewrite;
+        # keep the recorded evidence and only fall back when nothing was recorded.
+        archive = computed_archive if computed_bound or not existing_archive else existing_archive
+        report_body["model_archive"] = archive
         report_metrics = report_body.get("metrics")
-        if result["best_model_ref"] and isinstance(report_metrics, Mapping) and report_metrics:
+        existing_best_metrics = report_body.get("best_metrics")
+        if (result["best_model_ref"] and isinstance(report_metrics, Mapping) and report_metrics
+                and (computed_bound or existing_archive)):
             # The formal validation above ran on the archived best file.
             report_body["best_metrics"] = dict(report_metrics)
-            report_body["metrics_basis"] = "archived_best_checkpoint_validation"
+            report_body["metrics_basis"] = (
+                report_body.get("metrics_basis") or "archived_best_checkpoint_validation")
+        elif isinstance(existing_best_metrics, Mapping) and existing_best_metrics:
+            report_body["best_metrics"] = dict(existing_best_metrics)
         elif isinstance(report_metrics, Mapping) and report_metrics:
             report_body["metrics_basis"] = "archived_last_checkpoint_validation"
         result["training_report"] = report_body
