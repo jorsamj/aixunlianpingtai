@@ -74,6 +74,14 @@ test('cancel a pending mother-model evaluation batch through the real UI and kee
   expect(reread.ok(),await reread.text()).toBe(true);
   const after=(await reread.json()).batch;
   expect(['cancelled','cancelling']).toContain(after.runs[0].status);
+  // The durable TaskRepository is the original cancellation receipt: the run's
+  // task must be CANCELLED, not merely missing from the batch projection.
+  const taskState=JSON.parse(execFileSync('python',['-c',[
+    'import app, json, sys',
+    'task = app.shared_task_repository().get(sys.argv[1])',
+    'print(json.dumps({"status": task.status.value if task else None, "attempt": task.attempt if task else None}))',
+  ].join('\n'),run.task_id],{encoding:'utf8',env:{...process.env,MC_TRAIN_DATA_DIR:roots[0],MC_PLATFORM_VERSION:'browser-test'}}));
+  expect(taskState.status).toBe('CANCELLED');
   // Reload: the server's original status is shown and no second cancel is offered.
   await page.reload();
   await expect(page.getByRole('button',{name:'取消批次',exact:true})).toHaveCount(0);
