@@ -626,14 +626,16 @@ test('a real registered and verified non-default mother model reaches the isolat
     const inheritedBase=training.locator('[aria-label="自动继承训练基座"]');
     await expect(inheritedBase).toBeVisible({timeout:30000});
     await expect(training.locator('.el-form-item').filter({hasText:'母模型'})).toHaveCount(0);
-    await training.getByRole('button',{name:/选择训练素材 · 正样本组/}).click();
-    await picker.getByRole('textbox',{name:'图片名称',exact:true}).fill('train-gate');
-    await picker.getByRole('button',{name:'搜索',exact:true}).click();
-    const secondFreeze=received('POST',`/api/v62/projects/${project}/training-materials/selection-reference`);
-    await picker.getByRole('button',{name:'冻结全部筛选结果',exact:true}).click();
-    const secondFrozen=await secondFreeze;
-    expect(secondFrozen.ok(),await secondFrozen.text()).toBe(true);
-    await picker.getByRole('button',{name:'确认选择',exact:true}).click();
+    // Inherited training defaults to "new materials for this algorithm"; reuse
+    // the first version's frozen Train set through the real historical-material
+    // picker instead of expecting the same four files to be "new" again.
+    await training.getByRole('button',{name:'上一版本训练素材',exact:true}).click();
+    const historical=page.getByRole('dialog',{name:'上一版本训练素材',exact:true});
+    await expect(historical.getByText(/历史 Train [45] 张/)).toBeVisible({timeout:30000});
+    for(const name of ['train-gate-0.png','train-gate-1.png','train-gate-2.png','train-gate-3.png']){
+      await historical.getByRole('checkbox',{name:`选择 ${name}`,exact:true}).check();
+    }
+    await historical.getByRole('button',{name:/冻结并加入本次选择/}).click();
     await expect(training.getByRole('button',{name:/正样本组 4 张/})).toBeVisible({timeout:30000});
     const negativeButton=training.getByRole('button',{name:/从公共池添加负样本/});
     if(!(await negativeButton.innerText()).includes('1 张')){
