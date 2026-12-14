@@ -576,10 +576,13 @@ test('a real registered and verified non-default mother model reaches the isolat
     await expect(logPanel).toBeVisible({timeout:30000});
     await expect(logPanel).not.toBeEmpty();
     expect((await logPanel.textContent())||'').toMatch(/Ultralytics|epochs completed|Epoch/i);
-    const attemptValue=detailDialog.locator('dt').filter({hasText:'执行尝试'})
+    // The same labels exist in the model-initialization receipt pane; scope the
+    // attempt/retry assertions to the diagnostics pane.
+    const diagnosticsPane=detailDialog.getByRole('tabpanel').filter({hasText:'技术诊断'});
+    const attemptValue=diagnosticsPane.locator('dt').filter({hasText:'执行尝试'})
       .locator('xpath=following-sibling::dd[1]');
     await expect(attemptValue).toHaveText('1');
-    const retryValue=detailDialog.locator('dt').filter({hasText:'重试自'})
+    const retryValue=diagnosticsPane.locator('dt').filter({hasText:'重试自'})
       .locator('xpath=following-sibling::dd[1]');
     await expect(retryValue).toHaveText('未提供');
     const originalTab=detailDialog.getByRole('tab',{name:'数据与配置',exact:true});
