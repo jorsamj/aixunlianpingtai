@@ -25,7 +25,12 @@ test('native report preserves task origin, pages history, and reads frozen evalu
     if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
     if(path==='/api/v12/projects/p/algorithms')return route.fulfill({json:{ok:true,project_id:'p',items:[{id:'a',name:'A'}],total:1,page:1,page_size:10}});
     if(path==='/api/v12/projects/p/algorithms/a')return route.fulfill({json:{ok:true,project_id:'p',algorithm_id:'a',
-      algorithm:{id:'a',name:'A'},version:{id:'v',algorithm_id:'a',training_job_id:'t',has_evaluation:true,metrics:{map50:.27}},artifacts:{items:[{artifact_id:'art',artifact_kind:'MODEL',file_name:'best.pt',storage_status:'AVAILABLE'}],total:1,truncated:false},
+      algorithm:{id:'a',name:'A'},version:{id:'v',algorithm_id:'a',training_job_id:'t',has_evaluation:true,metrics:{map50:.27},
+        training_lineage:{schema_version:1,task_id:'t',snapshot_id:'snap-1',dataset_revision_id:'a'.repeat(64),
+          base:{version_id:'v0',version_name:'首版',model:'best.pt',selection_reason:'current_verified_version'},
+          parameters:{requested:{epochs:10},actual:{epochs:8,imgsz:640,precision:'fp32'}},
+          artifacts:[{file_name:'best.pt',sha256:'b'.repeat(64),size_bytes:123}]}},
+      artifacts:{items:[{artifact_id:'art',artifact_kind:'MODEL',file_name:'best.pt',storage_status:'AVAILABLE'}],total:1,truncated:false},
       items:[{id:'previous',algorithm_id:'a',version_name:'历史版本'}],total:21,page:Number(url.searchParams.get('page')||1),page_size:20}});
     if(path==='/api/v62/projects/p/tasks')return route.fulfill({json:{ok:true,project_id:'p',items:[{task_id:'t',project_id:'p',report_job_id:'t',kind:'TRAINING',status:'FAILED'}],filter_options:{status:['FAILED']}}});
     if(path.endsWith('/training-tasks/t/recovery'))return route.fulfill({json:{ok:true,recovery:{
@@ -71,6 +76,15 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   await expect(page.getByRole('region',{name:'版本保存指标'})).toContainText('0.27');
   await page.getByRole('button',{name:'训练溯源',exact:true}).click();
   await expect(page.getByRole('heading',{name:'身份与来源'})).toBeVisible();
+  // Schema v1 lineage is nested: the trace pane must read base.version_id and the
+  // archived weight facts instead of rendering a generic object placeholder.
+  await expect(page.getByText('v0',{exact:true})).toBeVisible();
+  await expect(page.getByText('current_verified_version',{exact:true})).toBeVisible();
+  await expect(page.getByText('b'.repeat(64),{exact:true})).toBeVisible();
+  await expect(page.locator('.native-report')).not.toContainText('[object Object]');
+  await page.setViewportSize({width:1280,height:720});
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+  await page.screenshot({path:info.outputPath('vue-report-trace-1280x720.png'),animations:'disabled'});
   expect(paths.filter(path=>path==='/api/v12/projects/p/algorithms/a')).toHaveLength(1);
   await page.getByRole('button',{name:'训练概况',exact:true}).click();
   await expect(page.getByText('recorded_failure',{exact:true})).toBeVisible();
