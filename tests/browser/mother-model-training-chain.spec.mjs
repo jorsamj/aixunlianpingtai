@@ -569,6 +569,12 @@ test('a real registered and verified non-default mother model reaches the isolat
     await page.reload();
     const detailDialog=page.getByRole('dialog',{name:'任务详情',exact:true});
     await expect(detailDialog).toBeVisible({timeout:30000});
+    const detailBox=await detailDialog.boundingBox();
+    const viewport=page.viewportSize();
+    expect(detailBox).not.toBeNull();
+    expect(Math.abs(detailBox.x+detailBox.width/2-viewport.width/2)).toBeLessThanOrEqual(2);
+    expect(detailBox.x).toBeGreaterThanOrEqual(0);
+    expect(detailBox.x+detailBox.width).toBeLessThanOrEqual(viewport.width+1);
     // G17.2 real-backend evidence: the task detail shows this task's real
     // execution attempt and retry identity, and the log tab renders the real
     // training log instead of an empty placeholder.
@@ -594,6 +600,11 @@ test('a real registered and verified non-default mother model reaches the isolat
     await detailDialog.getByRole('button',{name:'训练报告',exact:true}).click();
     const reportDialog=page.getByRole('dialog',{name:'训练报告',exact:true});
     await expect(reportDialog.getByRole('heading',{name:'Val 指标',exact:true})).toBeVisible({timeout:30000});
+    const reportBox=await reportDialog.boundingBox();
+    expect(reportBox).not.toBeNull();
+    expect(Math.abs(reportBox.x+reportBox.width/2-viewport.width/2)).toBeLessThanOrEqual(2);
+    expect(reportBox.x).toBeGreaterThanOrEqual(0);
+    expect(reportBox.x+reportBox.width).toBeLessThanOrEqual(viewport.width+1);
     await expect(reportDialog.getByRole('heading',{name:'独立 Test 指标',exact:true})).toBeVisible();
     await expect(reportDialog.getByRole('heading',{name:'归档模型绑定证据',exact:true})).toBeVisible();
     await expect(reportDialog.getByText(/已记录的真实保存|final_eval 验证模型|保存后最终校验副本/)).toBeVisible();
