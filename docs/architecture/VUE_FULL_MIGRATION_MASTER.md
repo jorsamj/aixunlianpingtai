@@ -25,7 +25,7 @@
 | 训练任务：列表/详情/暂停/继续/插队/停止/删除/恢复/报告 | `TrainingTasks.vue`、`training-actions.ts` | 原生动作与确认、未知回执核验、日志/初始化回执/报告弹窗均在 Vue；原完整任务操作保留 | `NATIVE` + `LEGACY_COMPATIBLE` | 现场 Worker 与跨设备批量未执行 |
 | 训练创建三步/素材选择/冻结引用/第三步确认 | `TrainingCreate.vue`、`TrainingMaterials.vue` | 第一步数据与基座、第二步参数、第三步真实范围确认；字段/默认值/草稿/跨页选择保留 | `NATIVE` | 真实 125/150% 缩放未验证 |
 | 训练报告五 pane/溯源/评测样本 | `NativeTrainingReport.vue`、`NativeReportCharts.vue`、`NativeEvaluation.vue` | 概况/过程/独立评测/样本/溯源原生；嵌套血缘与初始化证据已修正；原报告/溯源入口保留 | `NATIVE` + `LEGACY_COMPATIBLE` | 非空报告人工目视、1280/1920 新证据 |
-| AI 审核：单图决定/正式入库/结束整批/转池/消歧 | `AiReview.vue`、`ai-review.ts`、`stores/ai-review*.ts` | 单图、批量正式入库、结束整批、转池、消歧均为原生；结束整批已用真实 worker 验证 | `IMMERSIVE`（SPA 路由） | Embedded 转池撤销、三宿主、角色矩阵 |
+| AI 审核：单图决定/正式入库/结束整批/转池/消歧 | `AiReview.vue`、`ai-review.ts`、`stores/ai-review*.ts` | 单图、批量正式入库、结束整批、转池、消歧均为原生；结束整批已用真实 worker 验证 | `IMMERSIVE`（SPA 路由） | Embedded 使用独立 `AiReviewWorkbench.vue`，尚无结束整批与转池撤销；三宿主、角色矩阵 |
 | 素材库/上传/ZIP/上传任务/删除/标注入口 | `Materials.vue`、`MaterialUpload.vue`、`ZipImport.vue`、`UploadTasks.vue` | 原生图库、上传、ZIP、任务中心、批量删除与人工标注入口；原上传治理为兼容回退 | `NATIVE` + `LEGACY_COMPATIBLE` | 20k 级与真实生产存储未执行 |
 | 负样本池/公共池/算法池 | `PublicNegativePool.vue`、`AlgorithmNegativePool.vue`、`NegativePoolCategories.vue` | 原生筛选、入池/移出、跨页选择与回执 | `NATIVE` | 并发/大池组合未全量执行 |
 | AI 任务/创建/清洗/配置/Prompt | `AiTasks.vue`、`AiCreate.vue`、`NativeCleaning.vue`、`AiConfiguration.vue`、`AiPromptSettings.vue` | 原生创建、任务读回、清洗确认与恢复、Prompt 版本与拒绝删除 | `NATIVE` | Embedded 清洗未挂载，`N/A_BY_DESIGN` 待产品确认 |
