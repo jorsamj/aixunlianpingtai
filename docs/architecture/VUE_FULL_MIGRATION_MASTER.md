@@ -1409,9 +1409,9 @@ Artifact（GPT 可直接取用目视/证据审查）：
 ### 精确 SHA CI
 
 - `bfa4f735`：Algorithm SQL Store Run `49200543910` SUCCESS；v42.25 Release Regression Run `49200544149` SUCCESS。
-- `9d216149`：v42.25 Release Regression Run `49201379647` SUCCESS。
-- `64f488f6`：Frontend Runtime Stabilization Run `49201595094`、Remote Training Runtime Run `49201604265` 查询时 queued。
-- `dd7250d5`：尚未推送（GitHub 连接重置），恢复后正常快进推送并取结果。
+- `9d216149`：v42.25 Release Regression Run `49201379647` SUCCESS（含原两个失败用例与包装能力断言）。此后仅前端/报告投影/文档/Workflow 路径变化，Release Regression 选择集内的训练真值代码未再改变。
+- `64f488f6`、`b870d16f`、`0edf7b9b`、`2aca79e8`：已正常快进推送。查询时 Frontend Runtime Stabilization、Remote Training Runtime、AI Annotation Recovery 均在 queued（GitHub 托管 Runner 排队）；`2aca79e8` 的 Release Regression Run `49204044965` 亦为 queued。
+- 结论：以最新 `2aca79e8` 的托管结果为准；旧 SHA 队列与 PR 侧绿灯不得替代该 SHA 的真实训练链/浏览器证据。未取得结果前，G13.1/G18.1 只保持关闭候选。
 
 ### 后悔药与边界
 

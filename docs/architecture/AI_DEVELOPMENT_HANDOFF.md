@@ -9,10 +9,9 @@
 ## 2026-12-14 · VUE-MIGRATION-26 接续点（训练真值 + G13.1/G18.1）
 
 - 开工：远端 `df147845`，本地 `e84b7861` 未推送提交已保留；四份受保护未跟踪文档 SHA 未变；VERSION 仍 `42.24.592`。
-- 本轮提交顺序：`5569baf0`（P0-A 轮次真值 + P0-B checkpoint 绑定 + P0-C attempt 隔离）、`bfa4f735`（G13.1 fail-closed/坐标）、`13baff68`（G18.1 报告绑定 UI）、`9d216149`（Recorder 包装能力证据）、`64f488f6`（G18.1 真实浏览器报告流程）、`dd7250d5`（新测试纳入既有 Workflow）。
-- 精确 SHA CI：`9d216149` 的 v42.25 Release Regression Run `49201379647` **SUCCESS**（原两个真实失败已关闭；P0-A 关闭）。`bfa4f735` 的 Algorithm SQL Store Run `49200543910` 与 Release Regression Run `49200544149` 均 **SUCCESS**。`64f488f6` 的 Frontend Runtime Stabilization Run `49201595094`、Remote Training Runtime Run `49201604265` 查询时仍 queued，**不得写成通过**。
-- 未推送：`dd7250d5`（GitHub 连接重置），网络恢复后正常快进推送并取精确 SHA 结果。
-- 关闭候选（未经独立审计与上述 CI 不得写成关闭）：**G13.1**（活动引用 fail-closed、锁超时 409、冻结模板自包含/版本不变、坐标回执/确认/过期/重放、会话权限；服务端软件证据齐全，真实外部推理仍属现场）；**G18.1**（归档 best.pt 与报告 best_metrics 严格绑定、attempt/阶段/保存轮次、真实浏览器列表→详情→报告→关闭→原 Tab 流程已加入托管链，待 FRS Artifact 与人工看图）。
+- 本轮提交顺序：`5569baf0`（P0-A 轮次真值 + P0-B checkpoint 绑定 + P0-C attempt 隔离）、`bfa4f735`（G13.1 fail-closed/坐标）、`13baff68`（G18.1 报告绑定 UI）、`9d216149`（Recorder 包装能力证据）、`64f488f6`（G18.1 真实浏览器报告流程）、`dd7250d5`（新测试纳入既有 Workflow）、`b870d16f`（报告截图纳入 Artifact）、`0edf7b9b`（模板版本读回 UI）、`2aca79e8`（归档读取重试）。
+- 精确 SHA CI：`9d216149` 的 v42.25 Release Regression Run `49201379647` **SUCCESS**（原两个真实失败已关闭；P0-A 关闭）。`bfa4f735` 的 Algorithm SQL Store Run `49200543910` 与 Release Regression Run `49200544149` 均 **SUCCESS**。远端 HEAD `2aca79e8` 的 Release Regression Run `49204044965`、Frontend Runtime Stabilization、Remote Training Runtime、AI Annotation Recovery 查询时仍 **queued**，**不得写成通过**。
+- 关闭候选（未经独立审计与上述 CI 不得写成关闭）：**G13.1**、**G18.1**（详见主台账 VUE-MIGRATION-26）。
 - 视觉仍 `VISUAL_NOT_VERIFIED`：本轮未查看新截图，`training-report-nonempty-1280x720.png` 生成后需人工审计。
 - 下一批优先级：等 `64f488f6`/`dd7250d5` 的 FRS、Remote Training Runtime、AI Annotation Recovery 结果；据实处理失败；随后按 G17.2、G10.2、G12.2、G12.4、G19.2、G20.1、G02.1、G02.2 顺序补三宿主浏览器矩阵；G04.1 仍待真实预训练夹具授权，G21 FP16 一致性保持 BLOCKED。
 
