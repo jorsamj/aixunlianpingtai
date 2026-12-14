@@ -284,7 +284,8 @@ def report_display(job_id,task,artifacts,legacy_path,algorithm_id='',version_id=
     historical={key:value for key,value in fields(legacy,CONFIG).items()
                 if key not in configuration and key not in actual}
     result=fields({**legacy,**finalized},('status','created_at','started_at','finished_at','elapsed_seconds',
-        'completed_epochs','requested_epochs','current_epoch','best_epoch','completion_reason','completion_message',
+        'completed_epochs','requested_epochs','current_epoch','best_epoch','best_checkpoint_epoch',
+        'completion_reason','completion_message',
         'quality_gate_reason','early_stopping_reason','training_outcome','snapshot_id','dataset_revision_id'))
     if task:
         current=task_to_public(task)
@@ -307,6 +308,13 @@ def report_display(job_id,task,artifacts,legacy_path,algorithm_id='',version_id=
         recorded_best=telemetry_summary.get('best_epoch') if isinstance(telemetry_summary,dict) else None
         if type(recorded_best) is int:
             result['best_epoch']=recorded_best
+    if result.get('best_checkpoint_epoch') is None and isinstance(telemetry_summary,dict):
+        # Ultralytics re-saves best.pt on a positive-fitness tie while EarlyStopping
+        # keeps the earlier epoch, so the archived checkpoint identity is recorded
+        # separately from the stopping epoch.
+        recorded_checkpoint=telemetry_summary.get('best_checkpoint_epoch')
+        if type(recorded_checkpoint) is int:
+            result['best_checkpoint_epoch']=recorded_checkpoint
     sample_distribution = {}
     snapshot_id = finalized.get('snapshot_id')
     if task and isinstance(snapshot_id, str) and len(snapshot_id) == 64 and all(c in '0123456789abcdef' for c in snapshot_id):
@@ -361,7 +369,9 @@ def report_display(job_id,task,artifacts,legacy_path,algorithm_id='',version_id=
     if isinstance(best, dict) and best:
         metric_source = 'report'
     else:
-        best = recorded_row(result.get('best_epoch'))
+        # Prefer the epoch Ultralytics actually archived to best.pt; the stopping
+        # epoch is only a fallback when no checkpoint identity was recorded.
+        best = recorded_row(result.get('best_checkpoint_epoch') or result.get('best_epoch'))
         metric_source = 'history' if isinstance(best, dict) else 'missing'
     final_metrics = report.get('final_metrics')
     if not (isinstance(final_metrics, dict) and final_metrics):
@@ -399,6 +409,7 @@ def report_display(job_id,task,artifacts,legacy_path,algorithm_id='',version_id=
         'configuration':configuration,'actual_parameters':actual,'historical_parameters':historical,'result':result,'sample_distribution':sample_distribution,
         **({'fixed_zip_split': fixed_split} if fixed_split is not None else {}),
         'best_metrics':metrics(best) if isinstance(best,dict) and best else {},
+        'best_checkpoint_epoch':result.get('best_checkpoint_epoch'),
         'final_metrics':metrics(final_metrics) if isinstance(final_metrics,dict) and final_metrics else {},
         'metric_source':metric_source,
         'val_metrics':metrics(canonical['metrics']),'test_metrics':metrics(evaluation.get('metrics') if isinstance(evaluation,dict) else {}),

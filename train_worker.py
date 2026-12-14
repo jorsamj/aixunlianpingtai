@@ -850,17 +850,14 @@ def publish_epoch_progress(job_file, telemetry, trainer, requested_total_epochs)
 def publish_ai_continuation_epoch_progress(
     job_file, telemetry, trainer, *, base_completed_epochs, extra_epochs,
 ):
-    telemetry.on_epoch_end(trainer)
+    telemetry.on_epoch_end(trainer, epoch_offset=base, phase="ai_continuation")
     progress = dict(telemetry.latest_epoch or {})
-    phase_epoch = int(
-        progress.get("epoch") or (int(getattr(trainer, "epoch", 0)) + 1)
-    )
+    epoch = int(progress.get("epoch") or (base + int(getattr(trainer, "epoch", 0)) + 1))
+    phase_epoch = max(1, epoch - base)
     phase_total = max(
         phase_epoch,
-        int(progress.get("total_epochs") or extra_epochs or phase_epoch),
+        int(progress.get("total_epochs") or extra_epochs or phase_epoch) - base,
     )
-    base = max(0, int(base_completed_epochs or 0))
-    epoch = base + phase_epoch
     total = max(epoch, base + phase_total)
     percent = _training_phase_percent(
         phase_epoch, phase_total, phase_start=90.0, phase_end=95.0,
@@ -896,6 +893,12 @@ def attach_ai_continuation_callbacks(
     total = base + extra
 
     def on_fit_epoch_end(trainer):
+        if telemetry.final_eval_active:
+            # Ultralytics final_eval re-enters this callback with a temporarily
+            # incremented epoch; it is validation of the saved best model, not a
+            # new training epoch, so it must not publish progress or gate.
+            telemetry.record_final_validation(trainer)
+            return None
         return publish_ai_continuation_epoch_progress(
             job_file, telemetry, trainer,
             base_completed_epochs=base, extra_epochs=extra,
@@ -1427,6 +1430,11 @@ def main():
         ai_cfg=read_json(Path(args.ai_config),{}) if ai_enabled and args.ai_config else {}
         def on_fit_epoch_end(trainer):
             nonlocal gate_reason, ai_plan, ai_rounds
+            if telemetry.final_eval_active:
+                # Final validation of the saved best model: keep it as separate
+                # evidence instead of an extra training epoch.
+                telemetry.record_final_validation(trainer)
+                return
             progress = publish_epoch_progress(job_file, telemetry, trainer, int(args.epochs))
             update_job(job_file, usage_completed_epoch=True)
             epoch = int(progress.get("epoch") or (int(getattr(trainer,"epoch",0))+1))
@@ -1468,7 +1476,7 @@ def main():
             model.add_callback("on_fit_epoch_end", on_fit_epoch_end)
         except Exception as cb_err:
             print(f"[WARN] 阶段质量门禁回调未启用: {cb_err}",flush=True)
-        def attach_resource_callbacks(target, effective_args=None):
+        def attach_resource_callbacks(target, effective_args=None, *, epoch_offset=0, phase="training"):
             runtime_args = recorded_train_params(effective_args or train_args)
             first_batch_seen = False
 
@@ -1476,6 +1484,7 @@ def main():
                 publish_startup_stage(job_file, "initializing_dataloader", "初始化训练数据加载器", 27)
 
             def verify_runtime(trainer):
+                telemetry.bind_trainer(trainer, epoch_offset=epoch_offset, phase=phase)
                 update_job(job_file, training_segment_started_at=now_iso())
                 runtime_resources = telemetry.on_train_start(trainer)
                 if str(trainer.device) != runtime_device:
@@ -1619,7 +1628,7 @@ def main():
                 print(f"[AI执行] {phase['action']} · 追加 {extra} 轮 · 补充数据 {len(supplemented)} 张",flush=True)
                 cont_args=dict(train_args);cont_args.update({"data":next_data,"epochs":extra,"name":args.run_name+f"_ai{ai_rounds}","project":str(runs_dir),"exist_ok":True})
                 model=YOLO(str(resume_model))
-                attach_ai_continuation_callbacks(model,job_file,telemetry,base_completed_epochs=base_completed_epochs,extra_epochs=extra,attach_resource_callbacks=lambda target: attach_resource_callbacks(target,cont_args))
+                attach_ai_continuation_callbacks(model,job_file,telemetry,base_completed_epochs=base_completed_epochs,extra_epochs=extra,attach_resource_callbacks=lambda target: attach_resource_callbacks(target,cont_args,epoch_offset=base_completed_epochs,phase="ai_continuation"))
                 attach_training_time_cap(model, time_cap_hours, budget=time_cap_state)
                 with scoped_worker_amp_check(amp_decision):
                     train_result=model.train(**cont_args)

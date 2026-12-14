@@ -80,6 +80,7 @@ on:
       - 'tests/unit/test_local_auto_resource_admission.py'
       - 'tests/unit/test_gpu_node_scoped_reservations.py'
       - 'tests/unit/test_training_metrics_fd.py'
+      - 'tests/unit/test_training_metrics_phase_contract.py'
       - 'tests/unit/test_training_realtime_progress.py'
       - 'tests/unit/test_training_precision_contract.py'
       - 'tests/unit/test_training_completion_metadata.py'
@@ -90,6 +91,7 @@ on:
       - 'tests/integration/test_remote_training_prepare_task.py'
       - 'tests/integration/test_training_task_worker.py'
       - 'tests/integration/test_ultralytics_loader_resource_contract.py'
+      - 'tests/integration/test_training_metrics_best_epoch_contract.py'
       - 'tests/integration/test_uat_local_mother_model.py'
       - 'tests/api/test_training_request.py'
       - 'tests/api/test_w10_negative_closed_loop.py'
@@ -177,6 +179,7 @@ on:
       - 'tests/unit/test_local_auto_resource_admission.py'
       - 'tests/unit/test_gpu_node_scoped_reservations.py'
       - 'tests/unit/test_training_metrics_fd.py'
+      - 'tests/unit/test_training_metrics_phase_contract.py'
       - 'tests/unit/test_training_realtime_progress.py'
       - 'tests/unit/test_training_precision_contract.py'
       - 'tests/unit/test_training_completion_metadata.py'
@@ -187,6 +190,7 @@ on:
       - 'tests/integration/test_remote_training_prepare_task.py'
       - 'tests/integration/test_training_task_worker.py'
       - 'tests/integration/test_ultralytics_loader_resource_contract.py'
+      - 'tests/integration/test_training_metrics_best_epoch_contract.py'
       - 'tests/integration/test_uat_local_mother_model.py'
       - 'tests/api/test_training_request.py'
       - 'tests/api/test_w10_negative_closed_loop.py'
@@ -278,6 +282,7 @@ jobs:
           tests/unit/test_local_auto_resource_admission.py
           tests/unit/test_gpu_node_scoped_reservations.py
           tests/unit/test_training_metrics_fd.py
+          tests/unit/test_training_metrics_phase_contract.py
           tests/unit/test_training_realtime_progress.py
           tests/unit/test_training_precision_contract.py
           tests/unit/test_training_completion_metadata.py
@@ -298,6 +303,7 @@ jobs:
           tests/unit/test_local_auto_resource_admission.py
           tests/unit/test_gpu_node_scoped_reservations.py
           tests/unit/test_training_metrics_fd.py
+          tests/unit/test_training_metrics_phase_contract.py
           tests/unit/test_training_realtime_progress.py
           tests/unit/test_training_precision_contract.py
           tests/unit/test_training_completion_metadata.py
@@ -364,6 +370,10 @@ jobs:
         run: >-
           python -m pytest -q --confcutdir=tests/integration
           tests/integration/test_ultralytics_loader_resource_contract.py
+      - name: Verify the real EarlyStopping best epoch reaches the formal report
+        run: >-
+          python -m pytest -q --confcutdir=tests/integration
+          tests/integration/test_training_metrics_best_epoch_contract.py
       - name: Verify algorithm negative pool against actual YOLO dataset loader
         run: >-
           python -m pytest -q tests/api/test_training_negative_review.py

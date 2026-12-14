@@ -815,6 +815,23 @@ def _trainer_total_epochs(trainer, completed):
         return int(completed)
 
 
+def _finite_float(value):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _file_stamp(path):
+    """Cheap identity of a checkpoint file, used to detect a real rewrite."""
+    try:
+        stat = Path(path).stat()
+    except (OSError, TypeError):
+        return None
+    return (int(stat.st_size), int(stat.st_mtime_ns))
+
+
 def _trainer_best_epoch(trainer):
     """Return the recorded best epoch, or None when no epoch is known yet.
 
@@ -852,6 +869,12 @@ class TrainingMetrics:
         self.epoch_duration = self.images_per_second = None
         self.epoch_durations = []
         self.latest_epoch = None
+        self.epoch_offset = 0
+        self.phase = "training"
+        self.final_eval_active = False
+        self.final_validation = None
+        self.best_checkpoint_epoch = None
+        self._trainer = None
         self.oom = False
         self.stop_event = threading.Event()
         self.lock = threading.Lock()
@@ -1009,17 +1032,127 @@ class TrainingMetrics:
         if actual is None or int(actual) != self.resolved["resolved_batch"]:
             raise RuntimeError("RESOURCE_RUNTIME_MISMATCH: runtime changed batch; explicit worker retry required")
 
-    def on_epoch_end(self, trainer):
+    def bind_trainer(self, trainer, *, epoch_offset=0, phase="training"):
+        """Bind the recorder to the real trainer once per trainer instance.
+
+        Two facts cannot be read from the finished PT: which epoch Ultralytics
+        actually wrote to ``best.pt`` (it re-saves on a positive-fitness tie while
+        EarlyStopping keeps the earlier epoch), and that ``final_eval`` re-enters
+        ``on_fit_epoch_end`` with a temporarily incremented epoch. Both are
+        captured here from the live trainer instead of being inferred later.
+        """
+        self._trainer = trainer
+        self.epoch_offset = max(0, int(epoch_offset or 0))
+        self.phase = str(phase or "training")
+        if getattr(trainer, "_platform_metrics_bound", None) is self:
+            return
+        self._guard_final_eval(trainer)
+        self._record_best_checkpoint(trainer)
+        try:
+            trainer._platform_metrics_bound = self
+        except Exception:
+            pass
+
+    def _guard_final_eval(self, trainer):
+        original = getattr(trainer, "final_eval", None)
+        if not callable(original) or getattr(original, "_platform_metrics_guarded", False):
+            return
+        recorder = self
+
+        def guarded_final_eval(*args, **kwargs):
+            recorder.final_eval_active = True
+            try:
+                return original(*args, **kwargs)
+            finally:
+                recorder.final_eval_active = False
+
+        guarded_final_eval._platform_metrics_guarded = True
+        try:
+            trainer.final_eval = guarded_final_eval
+        except Exception:
+            pass
+
+    def _record_best_checkpoint(self, trainer):
+        original = getattr(trainer, "save_model", None)
+        if not callable(original) or getattr(original, "_platform_metrics_recording", False):
+            return
+        recorder = self
+
+        def recording_save_model(*args, **kwargs):
+            best_path = getattr(trainer, "best", None)
+            before = _file_stamp(best_path)
+            result = original(*args, **kwargs)
+            after = _file_stamp(best_path)
+            if after is not None and after != before:
+                recorder.record_best_checkpoint(int(getattr(trainer, "epoch", 0)) + 1)
+            return result
+
+        recording_save_model._platform_metrics_recording = True
+        try:
+            trainer.save_model = recording_save_model
+        except Exception:
+            pass
+
+    def _merge_summary(self, values, *, only_higher_fitness_for=None):
+        """Merge into the persisted summary; the best evidence keeps the higher fitness."""
+        with self.lock, closing(self.connect()) as db, db:
+            row = db.execute("SELECT value FROM summary WHERE id=1").fetchone()
+            try:
+                summary = json.loads(row[0]) if row else {}
+            except (TypeError, ValueError, json.JSONDecodeError):
+                summary = {}
+            if only_higher_fitness_for is not None:
+                recorded = _finite_float(summary.get(only_higher_fitness_for))
+                incoming = _finite_float(values.get(only_higher_fitness_for))
+                if recorded is not None and incoming is not None and incoming < recorded:
+                    return summary
+            summary.update(values)
+            db.execute("INSERT OR REPLACE INTO summary VALUES (1,?)", (json.dumps(summary),))
+        return summary
+
+    def record_best_checkpoint(self, local_epoch):
+        """Record the epoch Ultralytics actually wrote to ``best.pt``."""
+        epoch = max(1, int(local_epoch) + self.epoch_offset)
+        stopper = getattr(self._trainer, "stopper", None)
+        fitness = _finite_float(getattr(stopper, "best_fitness", None))
+        self._merge_summary({
+            "best_checkpoint_epoch": epoch,
+            "best_checkpoint_phase": self.phase,
+            "best_checkpoint_fitness": fitness,
+        }, only_higher_fitness_for="best_checkpoint_fitness")
+        self.best_checkpoint_epoch = epoch
+
+    def record_final_validation(self, trainer):
+        """Keep the post-training best-model validation as separate evidence."""
+        validation = {
+            "phase": self.phase,
+            "metrics": _numeric_mapping(getattr(trainer, "metrics", None)),
+            "at": datetime.now(timezone.utc).isoformat(),
+        }
+        self.final_validation = validation
+        self._merge_summary({"final_validation": validation})
+
+    def on_epoch_end(self, trainer, *, epoch_offset=None, phase=None):
         now = time.monotonic()
+        offset = self.epoch_offset if epoch_offset is None else max(0, int(epoch_offset or 0))
+        phase_name = str(phase or self.phase)
+        self._trainer = trainer
         duration = max(0.001, now - self.epoch_started)
         count = len(trainer.train_loader.dataset)
-        completed = int(trainer.epoch) + 1
+        completed = int(trainer.epoch) + 1 + offset
         total = _trainer_total_epochs(trainer, completed)
         sampled_at = datetime.now(timezone.utc).isoformat()
         with self.lock, closing(self.connect()) as db, db:
             best_epoch = _trainer_best_epoch(trainer)
             if best_epoch is not None:
-                self.resolved['best_epoch'] = best_epoch
+                stopper = getattr(trainer, "stopper", None)
+                fitness = _finite_float(getattr(stopper, "best_fitness", None))
+                recorded = _finite_float(self.resolved.get("best_epoch_fitness"))
+                # A later phase or attempt must not replace a better recorded best.
+                if recorded is None or fitness is None or fitness >= recorded:
+                    self.resolved['best_epoch'] = best_epoch + offset
+                    self.resolved['best_epoch_fitness'] = fitness
+                    self.resolved['best_epoch_phase'] = phase_name
             self.epoch_duration = round(duration, 3)
             self.images_per_second = round(count / duration, 3)
             self.epoch_durations.append(self.epoch_duration)
@@ -1030,6 +1163,8 @@ class TrainingMetrics:
             epoch = {
                 "epoch": completed,
                 "attempt": self.attempt,
+                "phase": phase_name,
+                "epoch_offset": offset,
                 "total_epochs": total,
                 "duration_seconds": self.epoch_duration,
                 "average_epoch_duration_seconds": average_duration,

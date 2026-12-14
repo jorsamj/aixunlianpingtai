@@ -143,6 +143,13 @@ assert result['training_report']['metrics'], result['training_report'].get('metr
 from platform_core.training_metrics import read_metrics
 telemetry = read_metrics(artifacts.artifact_path(task_id, 'training-metrics.sqlite3'), include_history=True)
 assert telemetry.get('epochs'), telemetry
+# Only real training epochs may appear: final_eval re-enters on_fit_epoch_end with a
+# temporarily incremented epoch, which must stay separate validation evidence.
+assert [row['epoch'] for row in telemetry['epochs']] == list(range(1, len(telemetry['epochs']) + 1)), telemetry['epochs']
+assert telemetry.get('final_validation'), 'final validation evidence missing'
+# The archived best.pt identity is recorded from the real save, not inferred.
+assert telemetry.get('best_epoch') == 1, telemetry.get('best_epoch')
+assert telemetry.get('best_checkpoint_epoch') == 1, telemetry.get('best_checkpoint_epoch')
 evaluated = result['evaluation']
 assert evaluated['status'] == 'succeeded' and evaluated['image_count'] == 1
 assert evaluated['benchmark_scope']['test_image_count'] == 1
@@ -154,6 +161,9 @@ print(json.dumps({'task':task_id,'attempt':after.attempt,'version':version['id']
                   'snapshot':result['snapshot_id'],'models':models,'test':evaluated['benchmark_scope'],
                   'protocol':evaluated['protocol'],
                   'training_metrics':{'best_epoch':telemetry.get('best_epoch'),
+                    'best_checkpoint_epoch':telemetry.get('best_checkpoint_epoch'),
+                    'best_checkpoint_phase':telemetry.get('best_checkpoint_phase'),
+                    'final_validation':telemetry.get('final_validation'),
                     'epochs':len(telemetry.get('epochs') or [])},
                   'evaluation':{'status':evaluated.get('status'),'image_count':evaluated.get('image_count'),
                     'ground_truth_box_count':evaluated.get('ground_truth_box_count'),
@@ -481,6 +491,7 @@ test('a real registered and verified non-default mother model reaches the isolat
       expect(reportBody.result.final_epoch??reportBody.result.completed_epochs).toBe(1);
       expect(Object.keys(reportBody.final_metrics||{}).length).toBeGreaterThan(0);
       expect(Object.keys(reportBody.best_metrics||{}).length).toBeGreaterThan(0);
+      expect(reportBody.best_checkpoint_epoch).toBe(1);
       expect(reportBody.history_source).toBe('telemetry');
       // Recorded evaluation counts are exposed without inventing samples.
       expect(reportBody.evaluation_summary).toMatchObject({status:'succeeded',image_count:1});
