@@ -815,6 +815,26 @@ def _trainer_total_epochs(trainer, completed):
         return int(completed)
 
 
+def _trainer_best_epoch(trainer):
+    """Return the recorded best epoch, or None when no epoch is known yet.
+
+    Ultralytics 8.x keeps the best epoch on EarlyStopping
+    (``trainer.stopper.best_epoch``), already 1-based: ``BaseTrainer._do_train``
+    calls ``self.stopper(epoch + 1, self.fitness)`` before ``on_fit_epoch_end``.
+    ``best_epoch == 0`` means no improvement has been recorded, so it must stay
+    unknown instead of being turned into epoch 1.
+    """
+    stopper = getattr(trainer, "stopper", None)
+    recorded = getattr(stopper, "best_epoch", None)
+    if type(recorded) is int and recorded > 0:
+        return recorded
+    # Compatibility for trainers that publish their own 0-based counter.
+    legacy = getattr(trainer, "best_epoch", None)
+    if type(legacy) is int and legacy >= 0:
+        return legacy + 1
+    return None
+
+
 class TrainingMetrics:
     def __init__(self, path, resolved, gpu_uuid=None, interval=5, task_id=None, attempt=None):
         self.path = Path(path)
@@ -997,9 +1017,9 @@ class TrainingMetrics:
         total = _trainer_total_epochs(trainer, completed)
         sampled_at = datetime.now(timezone.utc).isoformat()
         with self.lock, closing(self.connect()) as db, db:
-            best_epoch = getattr(trainer, 'best_epoch', None)
-            if type(best_epoch) is int and best_epoch >= 0:
-                self.resolved['best_epoch'] = best_epoch + 1
+            best_epoch = _trainer_best_epoch(trainer)
+            if best_epoch is not None:
+                self.resolved['best_epoch'] = best_epoch
             self.epoch_duration = round(duration, 3)
             self.images_per_second = round(count / duration, 3)
             self.epoch_durations.append(self.epoch_duration)

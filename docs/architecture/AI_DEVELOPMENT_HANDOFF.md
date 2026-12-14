@@ -2208,3 +2208,32 @@ C/最终见本节所在提交及交付消息：推理/模型 6、数据集导出
 - CI 失败历史：`c8293090` nav2 = `expect(['report','history']).toContain(reportBody.metric_source)`，实测 `"missing"`（151 passed / 1 failed）。
 - 本地最近实测：后端合并 245 passed；前端 Chrome 合并 24 passed；`npm run build --prefix frontend` 双构建通过。
 - 待产品/GPT 裁决：Embedded 挂载清单不含正式人工标注、母模型评测、转换详情/算法版本、标签治理；这些编号的「三宿主」是否按「Legacy + 独立 Vue」认定需明确，未裁决前保持 PARTIAL。
+## 2026-12-14 · 独立审计更正与 best_epoch 定点修复
+
+**CI 事实更正（此前 handoff 的 CI_PENDING 判断错误）**
+- 最新交付 SHA `0c549d96`：Push Run `49145788896` **FAILURE**（`browser-navigation (2)` 在 `metric_source` 断言失败，152 项 151 passed / 1 failed）；同 Run 的 prepare/frontend/nav1/nav3/P1Z 全 SUCCESS；PR 22/22 SUCCESS。
+- `716847a2`（Run 49140995541）与 `1fd9fd88`（Run 49141872871）实际均已完成且**失败**，失败点同为 `metric_source`。此前记为 CI_PENDING 属于误判，已更正。
+- 最近全绿代码基线仍为 `d3966e5a`（Run 49134782369 六 Job SUCCESS）。旧 SHA 全绿不得冒充新 SHA 通过。
+
+**根因（已在本地 Ultralytics 8.4.127 源码复现）**
+- `BaseTrainer` 无 `best_epoch`；`self.stopper(epoch + 1, self.fitness)` 把 1-based 值写入 `EarlyStopping.best_epoch`（初值 0），随后才 `on_fit_epoch_end`。
+- 旧 `training_metrics.py` 读 `trainer.best_epoch` 永远为空，故遥测 summary 无 `best_epoch` → 报告 `metric_source='missing'`。
+- 修复：`_trainer_best_epoch` 读 `trainer.stopper.best_epoch`（>0 才记录），保留显式 0-based 兼容分支；读取层未放宽。
+
+**测试**
+- 新增 `tests/unit/test_training_metrics_best_epoch.py` 5 项（真实 EarlyStopping：1-based、后改进、0 未知、val=False 不伪造、attempt 绑定）。
+- `test_training_reader_views.py` 新增真实 Recorder → SQLite → 报告端到端用例；两文件合计 21 passed。
+
+**证据先行（P0-C）**
+- 链路先写 `verified-training-archive.json` / `verified-model-artifacts.json`（含 `fixture_kind=synthetic_yolo11n_yaml`、`pretrained_fixture=REAL_PRETRAINED_FIXTURE_PENDING`）/ `verified-test-evaluation.json`，再读报告并单独写 `verified-report-reader.json`；报告失败不再吞掉训练证据。
+- CI Artifact 路径已加入这三份报告前证据与报告读取文件。
+
+**编号变化**
+- 已关闭降为 **12/42**：G04.1 改记 `CONTRACT_PASS / REAL_PRETRAINED_FIXTURE_PENDING`（随机初始化 PT 不能证明官方预训练母模型准入）。
+- G18.1 保持 PARTIAL，直到报告链在该 SHA 真实通过。
+
+**下一步（本批 CI 完成后）**
+1. 读取本批精确 SHA 的 Push Run：nav2 必须通过 `metric_source` 等 5 条链级断言，并产出 4 份证据文件。
+2. 若仍失败，按 `verified-report-reader.json` 的实际字段与失败原因定点修复，不改动已通过环节。
+3. 真实预训练 PT 夹具（G04.1）另起一批，固定来源/SHA 后补齐。
+4. Embedded 三宿主口径按产品裁决执行，未确认页面保持 PARTIAL 或标 `N/A_BY_DESIGN`。

@@ -372,3 +372,39 @@ def test_durable_report_matches_the_hosted_chain_contract(tmp_path):
     assert report['evaluation_summary']['status']=='succeeded'
     assert report['evaluation_summary']['image_count']==1
     assert report['actual_parameters']['epochs']==1
+
+
+def test_the_reader_consumes_the_best_epoch_the_recorder_actually_wrote(tmp_path):
+    """End to end: real Ultralytics EarlyStopping -> recorder SQLite -> formal report."""
+    from dataclasses import replace
+    from ultralytics.utils.torch_utils import EarlyStopping
+    from platform_core.task_runtime import TaskRecord,TaskKind,TaskStatus
+    from platform_core.task_runtime.artifacts import ArtifactStore
+    from platform_core.training_metrics import TrainingMetrics
+    from platform_core.training_reader_views import report_display
+
+    class _Dataset:
+        def __len__(self): return 4
+    class _Loader:
+        def __init__(self): self.dataset=_Dataset(); self.batch_size=1
+    class _Trainer:
+        def __init__(self, epoch, stopper):
+            self.epoch=epoch; self.epochs=1; self.train_loader=_Loader()
+            self.metrics={'metrics/mAP50(B)':0.37}; self.stopper=stopper
+
+    store=ArtifactStore(tmp_path/'artifacts')
+    path=store.artifact_path('t','training-metrics.sqlite3')
+    stopper=EarlyStopping(patience=0)
+    stopper(1,0.37)
+    recorder=TrainingMetrics(path,{'resolved_batch':1},attempt=1)
+    recorder.on_epoch_end(_Trainer(0,stopper))
+    store.atomic_write_json('t','result.json',{'current_epoch':1,'training_report':{'metrics':{}}})
+    task=replace(TaskRecord.new('t','p',TaskKind.TRAINING,'payload.json','training:auto'),
+                 status=TaskStatus.SUCCEEDED)
+    report=report_display('t',task,store,tmp_path/'missing.json')
+    assert report['metric_source']=='history',report['metric_source']
+    assert report['result']['best_epoch']==1
+    assert report['result']['final_epoch']==1
+    assert report['best_metrics']['map50']==0.37
+    assert report['final_metrics']['map50']==0.37
+    assert report['history_source']=='telemetry'

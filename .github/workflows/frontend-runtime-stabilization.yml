@@ -791,6 +791,9 @@ jobs:
             test-results/**/mother-model-*.png
             test-results/**/verified-training-input.json
             test-results/**/verified-training-archive.json
+            test-results/**/verified-report-reader.json
+            test-results/**/verified-model-artifacts.json
+            test-results/**/verified-test-evaluation.json
             test-results/**/trace.zip
             test-results/**/report-first-paint-fixture-measurements.json
             test-results/**/algorithm-report-paint-fixture-measurements.json

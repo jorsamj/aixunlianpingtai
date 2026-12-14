@@ -2,14 +2,14 @@
 
 ## 当前状态
 
-> 2026-12-14 有效状态（顶部统一，历史行保留）。
+> 2026-12-14 09:xx 有效状态（顶部统一，历史行保留；上一次的 `CI_PENDING` 判断已按独立审计更正）。
 >
-> - 最新远端与本地 HEAD：`88093399`（VUE-MIGRATION-24 进行中）。代码侧最新一次全绿基线为 `d3966e5a`（Run 49134782369 六 Job 全 SUCCESS）；其后的 `5d586643`…`88093399` 因 GitHub-hosted Runner 队列积压，CI 状态为 **CI_PENDING**，不冒充通过。
-> - 最近一次全绿代码基线：`44037dae`（Run 49125802458 六个 Job 全 SUCCESS + `Training Input Integrity` / `Remote Conversion Runtime` / `Task Runtime Truth`）；仅文档变动的 `725e727c` Run 49128209474 六 Job 亦 SUCCESS。
-> - 已关闭 13/42：G04.1、G04.2、G06.1、G07.1、G07.2、G10.1、G12.1、G12.3、G12.5、G16.1、G17.1、G19.1、G22.1。剩余 29 项（G05.2 DEFERRED、RC.2 独立授权阻断）。
-> - 真实视觉状态：`VISUAL_NOT_VERIFIED`（证据 Artifact 已交付，目视裁决由 GPT 执行）。
-> - Legacy 依赖：独立 Vue 仍保留合法历史回退入口（任务完整操作、停止任务原页面、完整训练溯源、完整审核工作台等）；这些按「合法历史回退」保留，不得删除冒充原生化。
-> - 真实业务已 CI_PASS：正式训练创建 → PREPARE → 真实 CPU 训练 → 版本/best-last/Artifact → 正式报告曲线 → 固定 Test 评测；冻结引用负样本消费与冻结 Test 成员校验（Linux）。
+> - 最新远端/PR Head：`0c549d96`（上一代码提交 `d93b2dbe`）。**最新交付 SHA 的 Push 前端 CI 为 FAILURE**：Run `49145788896`，`browser-navigation (2)` 在 `mother-model-training-chain.spec.mjs` 的 `metric_source` 断言失败（152 项 151 passed / 1 failed）；同 Run 的 `frontend`/nav1/nav3/P1Z 均 SUCCESS；PR 侧 22 个 Workflow 全 SUCCESS。不得用 PR 全绿或旧 SHA 全绿冒充该 SHA 通过。
+> - 最近一次全绿代码基线：`d3966e5a`（Run `49134782369` 六个 Job 全 SUCCESS）。`44037dae`（Run 49125802458）与仅文档的 `725e727c`（Run 49128209474）亦为历史全绿。
+> - **已关闭 12/42**：G04.2、G06.1、G07.1、G07.2、G10.1、G12.1、G12.3、G12.5、G16.1、G17.1、G19.1、G22.1。剩余 30 项（G05.2 DEFERRED、RC.2 独立授权阻断、G18.1 因报告链未通过保持 PARTIAL）。G04.1 由完整关闭降级为 **CONTRACT_PASS / REAL_PRETRAINED_FIXTURE_PENDING**（当前链使用 `YOLO('yolo11n.yaml')` 随机初始化 PT，只能证明结构/沙箱/登记/PREPARE，不能证明官方预训练母模型准入）。
+> - 真实视觉状态：`VISUAL_NOT_VERIFIED`。最新 Artifact `16692145685` 仅含母模型扫描 4 视口、草稿恢复、已准备任务各截图，缺 Chrome 125%/150%、真实非空训练报告、AI 审核/负样本池、独立评测、转换/交付与全站三宿主矩阵。
+> - Embedded 宿主口径（产品裁决）：原要求三宿主的页面必须三宿主验收；不在 `catalog-preview-runtime.js` 挂载清单不等于通过。明确不属于 Embedded 范围的页面只能标 `N/A_BY_DESIGN` 并给出业务理由与 Legacy 回退，未经产品确认保持 PARTIAL。
+> - Legacy 依赖：独立 Vue 仍保留合法历史回退入口（任务完整操作、停止任务原页面、完整训练溯源、完整审核工作台等）；不得删除冒充原生化。
 > - 现场/硬件边界：生产、真实 GPU/Agent/OSS/新畅联、BM1688 = `FIELD_PENDING` / `HARDWARE_PENDING`；任务执行安全核心与生产操作维持独立授权。
 
 | 项目 | 当前证据 |
@@ -1192,11 +1192,12 @@ Artifact（GPT 可直接取用目视/证据审查）：
 
 ### 本轮编号判定（按原关闭标准，不扩分母）
 
-**G04.1 关闭（满足原关闭条件）**
+**G04.1 CONTRACT_PASS / REAL_PRETRAINED_FIXTURE_PENDING（独立审计后降级，不按完整关闭计）**
 
 - 原需求：公共合法 PT 扫描至真实 PREPARE；Owner：独立 Vue 母模型安全扫描 + TrainingPrepare。
-- 实际证据：同一次真实 Chrome 链路；Artifact `16681875846` 的 `verified-training-input.json`。
-- 实际业务结果：`POST /api/v63/base-models/discovered/scan` 返回 202 → 正式登记得到 2 个 `VERIFIED` 且 `trainable`、`public_mother_eligible` 的公共母模型资产 → 选择**非默认**母模型 → `POST /train/start` 202 → PREPARE 子任务 `SUCCEEDED`（attempt=1）→ 父任务 `QUEUED`/`stage=queued`/`capabilities=["training.ultralytics"]`/`resource_key="training:cpu"`、`training.ready` 回执激活一致、`training_input_state=READY`。
+- 已证明（合同与流程）：同一次真实 Chrome 链；`POST /api/v63/base-models/discovered/scan` 202 → 登记得到 2 个 `VERIFIED`/`trainable`/`public_mother_eligible` 资产 → 选择**非默认**母模型 → `POST /train/start` 202 → PREPARE 子任务 `SUCCEEDED`（attempt=1）→ 父任务 `QUEUED`/`stage=queued`/`capabilities=["training.ultralytics"]`/`resource_key="training:cpu"`、`training_input_state=READY`；Artifact `16681875846`。
+- **不能证明**：真实官方预训练母模型的公共资格与预训练权重继承。当前夹具为 `YOLO('yolo11n.yaml')` 随机初始化 PT（类别名为 "0"…"79"），只能证明 PT 结构、安全沙箱、登记与 PREPARE；证据文件已显式写入 `fixture_kind=synthetic_yolo11n_yaml` 与 `pretrained_fixture=REAL_PRETRAINED_FIXTURE_PENDING`，不得描述为真实预训练母模型。
+- 补齐条件：固定来源/固定 SHA 的官方预训练 PT（如 `yolo11n.pt`）完成扫描→登记→沙箱→非默认选择→PREPARE→真实类别名/ID 与 TransferPlan 读回，方可按完整关闭计。
 - 未验证边界（不属 G04.1）：专属/同权重 PT、跨项目与跨算法拒绝（G04.2）、现场 Agent 安装。
 
 **G18.1 PARTIAL（真实曲线/产物已通过，样本诊断仍待显式证据）**
@@ -1321,4 +1322,22 @@ Artifact（GPT 可直接取用目视/证据审查）：
 
 - 已实现并取证：任务详情显示真实「执行尝试」「重试自」与「准备子任务 ID」（`e8606386`/`70811974`）；「训练曲线」按排队/等待资源/运行中未出首 epoch/失败/取消/无记录给出不同空态（`d6aea25a`）；日志读取为整段替换而非追加，且回调以 `param('task')` 与 `task.value.task_id` 双重校验，旧任务日志不会写入新任务；切换任务会 `stopPolling` 并 abort 旧轮询。
 - 本地 Chrome：`frontend/tests/training-tasks-native.spec.ts` **15 passed**（含游标、详情身份、取消真值、恢复、暂停 CAS、迟到恢复、尝试与空态）。
-- 仍缺：真实后端任务的 attempt/日志/实时偏移三宿主实景截图；执行安全核心相关改动仍为独立授权。
+- 仍缺：真实后端任务的 attempt/日志/实时偏移三宿主实景截图；执行安全核心相关改动仍为独立授权。### 2026-12-14 · 独立审计后的定点修复（best_epoch 真实来源）
+
+**根因（独立复现，非采信）**
+- `BaseTrainer`（Ultralytics 8.4.127）**没有** `best_epoch` 属性；`_do_train` 调 `self.stopper(epoch + 1, self.fitness)`，`EarlyStopping.__call__` 把该 **1-based** 值写入 `self.best_epoch`（初值 0），随后才触发 `on_fit_epoch_end`。
+- 平台旧代码 `getattr(trainer, 'best_epoch', None)` 永远取不到值，+1 也从未执行 → 遥测 summary 无 `best_epoch` → 报告 `metric_source='missing'`，与 CI 实测一致。
+- 同仓 `train_worker.py` 早已按 `stopper.best_epoch` 的 1-based 语义处理 patience，本次把 `training_metrics.py` 对齐到同一事实源。
+
+**修复**
+- 新增 `_trainer_best_epoch(trainer)`：优先 `trainer.stopper.best_epoch`（>0 才记录，0 视为未知）；保留显式 0-based `trainer.best_epoch` 的兼容分支。
+- `on_epoch_end` 以该函数写入 `self.resolved['best_epoch']`，保留 attempt 绑定、epoch 去重与 summary 持久化。
+- 报告读取层不放宽：`metric_source` 仍要求 report|history；`best_metrics`/`final_metrics` 只按记录的 best/final 行取值。
+
+**测试（真实 Recorder，不预置伪造值）**
+- 新增 `tests/unit/test_training_metrics_best_epoch.py`（5 项）：真实 `EarlyStopping` 的 1-based 记录、后一次改进记录更晚 epoch、`best_epoch=0` 保持未知、`val=False`（fitness None）不得伪造、attempt 与 epoch 行绑定。
+- `tests/unit/test_training_reader_views.py` 新增「真实 EarlyStopping → Recorder SQLite → 正式报告」端到端用例（16 项合计）。
+
+**证据先行（P0-C）**
+- `mother-model-training-chain.spec.mjs` 改为：训练成功后先写 `verified-training-archive.json`、`verified-model-artifacts.json`（含 `fixture_kind`/`pretrained_fixture`）、`verified-test-evaluation.json`；随后才读正式报告，报告结果（成功或失败原因）单独写 `verified-report-reader.json`，报告失败不吞掉已完成的训练/模型/评测证据。
+- CI Artifact 路径新增上述三份报告前证据与报告读取文件。

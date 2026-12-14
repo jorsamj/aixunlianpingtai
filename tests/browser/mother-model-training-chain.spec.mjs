@@ -1,4 +1,4 @@
-import {test,expect} from '@playwright/test';
+﻿import {test,expect} from '@playwright/test';
 import {execFileSync} from 'node:child_process';
 import {writeFile} from 'node:fs/promises';
 import {basename,dirname,join,relative} from 'node:path';
@@ -15,11 +15,15 @@ with redirect_stdout(sys.stderr):
     model_root = Path(sys.argv[1]) / 'models'
     model_root.mkdir(exist_ok=True)
     digests = {}
+    kinds = {}
     for i, name in enumerate(('bench-a.pt', 'bench-b.pt')):
         path = model_root / name
         torch.manual_seed(91 + i)
+        # Synthetic structure-only checkpoint: it proves PT scanning, the safety
+        # sandbox, registration and PREPARE, not an official pretrained mother model.
         YOLO('yolo11n.yaml').save(str(path))
         digests[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+        kinds[name] = 'synthetic_yolo11n_yaml'
 images = []
 for position in range(6):
     image = Image.new('RGB', (96, 80), '#c4d6e5')
@@ -30,7 +34,7 @@ for position in range(6):
     data = io.BytesIO()
     image.save(data, 'PNG')
     images.append(base64.b64encode(data.getvalue()).decode())
-print(json.dumps({'digests': digests, 'images': images, 'python': sys.executable}))
+print(json.dumps({'digests': digests, 'images': images, 'python': sys.executable, 'kinds': kinds}))
 `;
 const discovery=String.raw`
 import app
@@ -148,7 +152,14 @@ assert evaluated['benchmark_scope']['binding_level'] == 'bundle_verified'
 assert int(evaluated['protocol'].get('predict_imgsz') or 0) >= 128, evaluated.get('protocol')
 print(json.dumps({'task':task_id,'attempt':after.attempt,'version':version['id'],
                   'snapshot':result['snapshot_id'],'models':models,'test':evaluated['benchmark_scope'],
-                  'protocol':evaluated['protocol']}))
+                  'protocol':evaluated['protocol'],
+                  'training_metrics':{'best_epoch':telemetry.get('best_epoch'),
+                    'epochs':len(telemetry.get('epochs') or [])},
+                  'evaluation':{'status':evaluated.get('status'),'image_count':evaluated.get('image_count'),
+                    'ground_truth_box_count':evaluated.get('ground_truth_box_count'),
+                    'prediction_box_count':evaluated.get('prediction_box_count'),
+                    'error_sample_count':evaluated.get('error_sample_count'),
+                    'protocol':evaluated.get('protocol')}}))
 `;
 
 test('a real registered and verified non-default mother model reaches the isolated PREPARE in one browser',async({page,request},info)=>{
@@ -437,33 +448,56 @@ test('a real registered and verified non-default mother model reaches the isolat
   if(hostedTraining){
     const archived=asJson(python(train,taskId,project,algorithm));
     expect(archived).toMatchObject({task:taskId,snapshot:prepared.snapshot});
-    const report=await request.get(`/api/v44/projects/${project}/jobs/${taskId}/report`,{
-      params:{reader_view:true,algorithm_id:algorithm,version_id:archived.version},
-    });
-    expect(report.ok(),await report.text()).toBe(true);
-    const reportBody=await report.json();
-    expect(reportBody).toMatchObject({
-      job_id:taskId,version_id:archived.version,history:[expect.objectContaining({epoch:1})],
-    });
-    // The report separates the recorded best row from the final epoch and never derives
-    // best from the last row; a one-epoch run legitimately has best === final.
-    expect(['report','history']).toContain(reportBody.metric_source);
-    expect(reportBody.result.final_epoch??reportBody.result.completed_epochs).toBe(1);
-    expect(Object.keys(reportBody.final_metrics||{}).length).toBeGreaterThan(0);
-    expect(Object.keys(reportBody.best_metrics||{}).length).toBeGreaterThan(0);
-    expect(reportBody.history_source).toBe('telemetry');
-    // Recorded evaluation counts are exposed without inventing samples.
-    expect(reportBody.evaluation_summary).toMatchObject({status:'succeeded',image_count:1});
-    // The formal archive evidence comes from the real owners above; it is written as a
-    // real file so the CI artifact carries it even when the report body is truncated.
-    const archiveEvidence={...archived,
-      build_sha:process.env.GITHUB_SHA||'',
-      report_identity:{job_id:reportBody.job_id,version_id:reportBody.version_id,
-        history_total:reportBody.history_total??null,history_limit:reportBody.history_limit??null},
-      evaluation_identity:archived.test??null,
-      actual_status:'SUCCEEDED'};
+    // Evidence first: the completed training, model artifacts and the frozen Test evaluation
+    // are written before the report read, so a report defect can never hide them.
+    const buildSha=process.env.GITHUB_SHA||'';
+    const archiveEvidence={...archived,build_sha:buildSha,actual_status:'SUCCEEDED'};
     const archivePath=info.outputPath('verified-training-archive.json');
     await writeFile(archivePath,JSON.stringify(archiveEvidence,null,2));
     await info.attach('verified-training-archive.json',{path:archivePath,contentType:'application/json'});
+    const modelPath=info.outputPath('verified-model-artifacts.json');
+    await writeFile(modelPath,JSON.stringify({build_sha:buildSha,task:taskId,attempt:archived.attempt,
+      version:archived.version,snapshot:archived.snapshot,models:archived.models,
+      fixture_kind:input.kinds,pretrained_fixture:'REAL_PRETRAINED_FIXTURE_PENDING'},null,2));
+    await info.attach('verified-model-artifacts.json',{path:modelPath,contentType:'application/json'});
+    const evaluationPath=info.outputPath('verified-test-evaluation.json');
+    await writeFile(evaluationPath,JSON.stringify({build_sha:buildSha,task:taskId,version:archived.version,
+      evaluation:archived.evaluation,benchmark_scope:archived.test,training_metrics:archived.training_metrics},null,2));
+    await info.attach('verified-test-evaluation.json',{path:evaluationPath,contentType:'application/json'});
+    let reportBody=null,reportFailure=null;
+    try{
+      const report=await request.get(`/api/v44/projects/${project}/jobs/${taskId}/report`,{
+        params:{reader_view:true,algorithm_id:algorithm,version_id:archived.version},
+      });
+      const text=await report.text();
+      expect(report.ok(),text).toBe(true);
+      reportBody=JSON.parse(text);
+      expect(reportBody).toMatchObject({
+        job_id:taskId,version_id:archived.version,history:[expect.objectContaining({epoch:1})],
+      });
+      // The report separates the recorded best row from the final epoch and never derives
+      // best from the last row; a one-epoch run legitimately has best === final.
+      expect(['report','history']).toContain(reportBody.metric_source);
+      expect(reportBody.result.final_epoch??reportBody.result.completed_epochs).toBe(1);
+      expect(Object.keys(reportBody.final_metrics||{}).length).toBeGreaterThan(0);
+      expect(Object.keys(reportBody.best_metrics||{}).length).toBeGreaterThan(0);
+      expect(reportBody.history_source).toBe('telemetry');
+      // Recorded evaluation counts are exposed without inventing samples.
+      expect(reportBody.evaluation_summary).toMatchObject({status:'succeeded',image_count:1});
+      // The recorded best identity must match the telemetry the recorder actually wrote.
+      expect(archived.training_metrics.best_epoch).toBe(1);
+    }catch(error){reportFailure=String(error?.message||error)}
+    // The report read is recorded even when it fails; the training evidence above stays valid.
+    const readerPath=info.outputPath('verified-report-reader.json');
+    await writeFile(readerPath,JSON.stringify({build_sha:buildSha,task:taskId,ok:!reportFailure,
+      failure:reportFailure,metric_source:reportBody?.metric_source??null,
+      history_source:reportBody?.history_source??null,
+      final_epoch:reportBody?.result?.final_epoch??null,
+      best_epoch:reportBody?.result?.best_epoch??null,
+      final_metrics:reportBody?.final_metrics??null,best_metrics:reportBody?.best_metrics??null,
+      evaluation_summary:reportBody?.evaluation_summary??null,
+      history_total:reportBody?.history_total??null},null,2));
+    await info.attach('verified-report-reader.json',{path:readerPath,contentType:'application/json'});
+    if(reportFailure)throw new Error(`formal report read failed: ${reportFailure}`);
   }
 });
