@@ -57,6 +57,21 @@ test('real overview retains project-scoped GT metrics through a refresh failure'
   await page.screenshot({path:info.outputPath('overview-formal-material-denominator.png'),animations:'disabled'});
   await overview.getByRole('link',{name:'算法库',exact:true}).click();
   await expect(page.getByText('总览指标归属核验',{exact:true})).toBeVisible();
+  // G02.1 real-backend quality centre: the coverage denominator is the same
+  // project-scoped 3/1 truth, the drill-down lists only this project's real
+  // materials, and the detail link keeps the real material identity.
+  await page.goto(`/app/#/projects/${project}/quality`);
+  const coverage=page.getByRole('progressbar',{name:'素材标注覆盖率'});
+  await expect(coverage).toHaveAttribute('aria-valuenow','33');
+  const measures=page.locator('dl.measures');
+  await expect(measures.locator('div').filter({has:page.getByText('素材',{exact:true})}).locator('dd')).toHaveText('3');
+  await expect(measures.locator('div').filter({has:page.getByText('已标注',{exact:true})}).locator('dd')).toHaveText('1');
+  await page.getByRole('tab',{name:'素材与标注',exact:true}).click();
+  const materialRow=page.getByRole('row').filter({hasText:'overview-1.png'});
+  await expect(materialRow).toBeVisible({timeout:30000});
+  await expect(page.getByRole('row').filter({hasText:'overview-3.png'})).toHaveCount(0);
+  await expect(materialRow.getByRole('link',{name:'素材详情',exact:true})).toHaveAttribute('href',/detail=/);
+  await page.screenshot({path:info.outputPath('quality-centre-real-coverage-drilldown.png'),animations:'disabled'});
 });
 
 test('three overview tabs preserve production owner, render scoped facts and fail closed on telemetry', async ({page}) => {
