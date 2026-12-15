@@ -105,7 +105,7 @@ print(json.dumps({'child': child.task_id, 'parent': parent.task_id, 'model': pay
                   'reference_version_id': payload.get('reference_version_id'),
                   'effective_base_version_id': payload.get('effective_base_version_id'),
                   'train': payload['train_image_ids'], 'test': payload['test_image_ids'],
-                  'selection': payload['train_selection_ref'], 'images': frozen['images'],
+                  'selection': payload.get('train_selection_ref'), 'images': frozen['images'],
                   'snapshot': frozen['snapshot_id'], 'train_only': frozen['split'].get('train_only_image_ids'),
                   'plan': payload['label_contract']['transfer_plan'], 'diagnostic': diagnostic}))
 `;
@@ -647,7 +647,16 @@ test('a real registered and verified non-default mother model reaches the isolat
     expect(reportBox.x+reportBox.width).toBeLessThanOrEqual(viewport.width+1);
     await expect(reportDialog.getByRole('heading',{name:'独立 Test 指标',exact:true})).toBeVisible();
     await expect(reportDialog.getByRole('heading',{name:'归档模型绑定证据',exact:true})).toBeVisible();
-    await expect(reportDialog.getByText(/已记录的真实保存|final_eval 验证模型|保存后最终校验副本/)).toBeVisible();
+    const bindingPanel=reportDialog.getByRole('region',{name:'归档模型绑定证据'});
+    await expect(bindingPanel).toBeVisible();
+    await expect(bindingPanel.locator('dt').filter({hasText:'归档身份'})
+      .locator('xpath=following-sibling::dd[1]'))
+      .toHaveText(/已记录的真实保存|final_eval 验证模型|保存后最终校验副本/);
+    await expect(bindingPanel.locator('dt').filter({hasText:'最近权重身份'})
+      .locator('xpath=following-sibling::dd[1]'))
+      .toHaveText(/已记录的真实保存|保存后最终校验副本/);
+    await expect(bindingPanel.locator('dt').filter({hasText:'最近权重保存轮次'})
+      .locator('xpath=following-sibling::dd[1]')).toHaveText('1');
     await expect(reportDialog.getByRole('heading',{name:/归档 best\.pt 指标/})).toBeVisible();
     await page.screenshot({path:info.outputPath('training-report-nonempty-1280x720.png'),animations:'disabled'});
     await reportDialog.getByRole('button',{name:'关闭此对话框',exact:true}).click({timeout:15000});
