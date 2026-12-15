@@ -6,6 +6,10 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   const version='/api/v12/projects/p/algorithms/a/versions/v/evaluation';
   const digest='a'.repeat(64);
   const image=version+'/images/frame.png?expected_evaluation_id=e&expected_image_id=i&expected_sha256='+digest;
+  const iterationTask='hm0123456789abcd';
+  const adoptPath=`/api/v12/projects/p/algorithms/a/versions/v/hard-sample-mining/${iterationTask}/adopt`;
+  let adoptedRequest:Record<string,unknown>|null=null;
+  let adopted=false;
   const paths:string[]=[];
   const reportBase={ok:true,project_id:'p',job_id:'t',algorithm_id:'a',version_id:'v',state:'AVAILABLE',
     val_metrics:{map50:0,map50_95:.4},test_metrics:{},best_metrics:{map50:.5},test_status:'not_generated',
@@ -20,8 +24,14 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   await page.route('**/api/**',route=>{
     const url=new URL(route.request().url()),path=url.pathname;
     paths.push(path);
-    expect(route.request().method()).toBe('GET');
-    if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true}});
+    const method=route.request().method();
+    if(method!=='GET'&&!(method==='POST'&&path===adoptPath))expect(method).toBe('GET');
+    if(method==='POST'&&path===adoptPath){
+      adoptedRequest=route.request().postDataJSON();
+      adopted=true;
+      return route.fulfill({json:{ok:true}});
+    }
+    if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,provider:'local',user:{username:'隔离审核员'}}});
     if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
     if(path==='/api/v12/projects/p/algorithms')return route.fulfill({json:{ok:true,project_id:'p',items:[{id:'a',name:'A'}],total:1,page:1,page_size:10}});
     if(path==='/api/v12/projects/p/algorithms/a')return route.fulfill({json:{ok:true,project_id:'p',algorithm_id:'a',
@@ -49,7 +59,22 @@ test('native report preserves task origin, pages history, and reads frozen evalu
       return route.fulfill({json:{...reportBase,job_id:path.includes('/wrong/')?'another':'t',history_offset:offset,history_total:101,history_has_next:offset===0,history}});
     }
     const identity={ok:true,project_id:'p',algorithm_id:'a',version_id:'v',evaluation_id:'e',state:'AVAILABLE'};
-    if(path===version+'/report')return route.fulfill({json:{...identity,evaluation:{evaluation_id:'e',status:'succeeded',metrics:{map50:.62},benchmark_scope:{scope_id:'scope-frozen'},per_class:[{class_id:0,label:'烟雾',false_negative:1}]}}});
+    if(path===version+'/report'){
+      if(url.searchParams.get('section')==='iteration')return route.fulfill({json:{...identity,current_version_id:'v',
+        model_sha256:'f'.repeat(64),decision:{decision_id:'d'.repeat(64),decision:'needs_data',weak_labels:['烟雾']},
+        action:{action_id:'act-supplement',action:'supplement_data',status:'confirmed',automatic_execution:false,
+          source:{decision_id:'d'.repeat(64),evaluation_id:'e',algorithm_id:'a',version_id:'v',
+            dataset_revision_id:'r'.repeat(64),snapshot_id:'snap-1'}},
+        candidate_set:adopted?{candidate_set_id:'cs1',material_ids:['train-a']}:null}});
+      return route.fulfill({json:{...identity,evaluation:{evaluation_id:'e',status:'succeeded',metrics:{map50:.62},benchmark_scope:{scope_id:'scope-frozen'},per_class:[{class_id:0,label:'烟雾',false_negative:1}]}}});
+    }
+    if(path===`/api/v60/projects/p/annotation-tasks/${iterationTask}`&&method==='GET')
+      return route.fulfill({json:{project_id:'p',task:{id:iterationTask,project_id:'p',name:'隔离困难样本任务',status:'SUCCEEDED'}}});
+    if(path===`/api/v12/projects/p/algorithms/a/versions/v/hard-sample-mining/${iterationTask}/reviewed`&&method==='GET')
+      return route.fulfill({json:{ok:true,items:[
+        {image_id:'train-a',eligible:true,candidate_digest:'b'.repeat(64)},
+        {image_id:'train-b',eligible:false,reason:'尚未人工审核'},
+        {image_id:'train-c',eligible:true,candidate_digest:'c'.repeat(64)}],has_more:false}});
     if(path===version+'/compare/previous')return route.fulfill({json:{...identity,comparison:{current_version_id:'v',source_version_id:'previous',
       comparable:false,reason_codes:['benchmark_scope_mismatch'],metrics:{map50:{delta:0.99}}}}});
     if(path===version+'/samples'){
@@ -156,6 +181,28 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   expect(paths).not.toContain('/api/materials/unsafe.png');
   await expect(page.getByRole('button',{name:'困难样本与继续训练',exact:true})).toBeVisible();
   await expect(page.getByRole('link',{name:'原高级评测',exact:true})).toHaveAttribute('href',/algorithm_id=a&version_id=v&action=evaluation&expected_evaluation_id=e/);
+  await page.getByRole('button',{name:'困难样本与继续训练',exact:true}).click();
+  const iteration=page.locator('section.iteration');
+  await expect(iteration).toBeVisible();
+  await iteration.getByRole('textbox',{name:'困难样本任务 ID',exact:true}).fill(iterationTask);
+  await iteration.getByRole('button',{name:'核验任务',exact:true}).click();
+  await iteration.getByRole('button',{name:'读取已审核候选',exact:true}).click();
+  const reviewed=iteration.locator('.iteration-list .el-checkbox');
+  await expect(reviewed.filter({hasText:'train-a'})).toBeVisible();
+  await expect(reviewed.filter({hasText:'train-b'})).toHaveClass(/is-disabled/);
+  await reviewed.filter({hasText:'train-a'}).click();
+  await iteration.locator('.el-checkbox').filter({hasText:'已核对范围，确认冻结所选补数候选'}).click();
+  const adoptButton=iteration.getByRole('button',{name:'采纳已审核挖掘样本（1/50）',exact:true});
+  await expect(adoptButton).toBeEnabled();
+  const adopt=page.waitForResponse(response=>response.request().method()==='POST'&&new URL(response.url()).pathname.endsWith('/adopt'));
+  await adoptButton.click();
+  expect((await adopt).ok()).toBe(true);
+  expect(adoptedRequest).toEqual({candidates:[{image_id:'train-a',candidate_digest:'b'.repeat(64)}],confirmed:true});
+  await expect(iteration.getByText('原补数回执 cs1 · 1 张',{exact:true})).toBeVisible();
+  await expect(iteration.getByRole('button',{name:/采纳已审核挖掘样本/})).toHaveCount(0);
+  await page.setViewportSize({width:1440,height:900});
+  await page.screenshot({path:info.outputPath('vue-report-hard-sample-partial-1440x900.png'),animations:'disabled'});
+  await page.setViewportSize({width:1280,height:720});
   await page.getByRole('button',{name:'版本对比',exact:true}).click();
   await page.getByRole('combobox',{name:'对照版本'}).press('ArrowDown');
   const other=page.getByRole('option',{name:/previous/});
