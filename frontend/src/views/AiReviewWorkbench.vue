@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {computed,onUnmounted,ref,shallowRef,watch} from 'vue';
+import {computed,nextTick,onUnmounted,ref,shallowRef,watch} from 'vue';
 import AnnotationEditor from '../components/AnnotationEditor.vue';
 import MaterialPreview from '../components/MaterialPreview.vue';
 import type {AiReviewContext,ReviewItem} from '../types/ai-review';
@@ -15,11 +15,14 @@ const locked=computed(()=>s.value.busy||s.value.loading||!!s.value.pending||s.va
 const perImage=computed(()=>s.value.items.some(row=>row.review_scope_policy==='per_image_required'));
 const canFinish=computed(()=>!perImage.value&&!locked.value&&Number(s.value.summary.remaining_reviewable??0)>0);
 const finishOpen=ref(false);
+const finishButton=ref<HTMLButtonElement>(),confirmButton=ref<HTMLButtonElement>();
+watch(finishOpen,async open=>{if(open){await nextTick();confirmButton.value?.focus()}});
 const finishCounts=computed(()=>[
   ['已正式入库',s.value.summary.committed??s.value.summary.gt_committed],
   ['失败',s.value.summary.failed],
   ['待处理',s.value.summary.remaining_reviewable],
 ] as [string,number|null|undefined][]);
+function closeFinish(){finishOpen.value=false;nextTick(()=>finishButton.value?.focus())}
 function confirmFinish(){if(!canFinish.value)return;finishOpen.value=false;a.finishConfirmed()}
 const filters=[['all','全部候选'],['clean_boxes','有框 · 无歧义'],['ambiguous','有歧义'],['with_boxes','全部有框'],['zero','零框'],['empty','空目标'],['unreviewed','尚未审核'],['remaining','剩余可审核'],['failed','生成失败'],['edited','已有草稿'],['committed','已正式入库'],['transferred','已转池'],['blocked','流转受阻'],['rejected','已拒绝'],['low','低置信度'],['hard','难样本']];
 function selectable(row:ReviewItem){return row.selectable&&!row.gt_committed&&row.status!=='failed'&&(!row.review_state||row.review_state==='active')}
@@ -47,14 +50,14 @@ function stateName(row:ReviewItem){return row.gt_committed?'已同意 · 正式�
     <aside v-if="inspected" class="inspector"><div class="actions"><h2>当前图检查</h2><button @click="inspecting=''">收起详情</button></div><MaterialPreview :image="media(inspected)" :project-id="s.projectId" :boxes="inspected.boxes"/><button @click="a.preview(inspected.image_id)">原图放大与平移</button><h3>{{ inspected.filename||inspected.image_id }}</h3><p>{{ stateName(inspected) }}</p><p class="hint">当前框为有界只读预览，完整编辑使用原标注组件。</p><details v-if="inspected.conflicts?.length"><summary>原跨标签冲突证据</summary><p v-for="(conflict,index) in inspected.conflicts" :key="index">{{ conflict.labels.join(' / ') }} · IoU {{ conflict.iou }}</p></details><details><summary>当前候选框与置信度（最多 32 框）</summary><p v-for="(box,index) in inspected.boxes||[]" :key="index">{{ box.label }} · 置信度 {{ box.confidence??'未提供' }} · [{{ box.x1 }}, {{ box.y1 }}, {{ box.x2 }}, {{ box.y2 }}]</p></details><details><summary>原始候选框预览</summary><MaterialPreview :image="media(inspected)" :project-id="s.projectId" :boxes="inspected.original_boxes"/></details><button @click="diagnosis($event,inspected.image_id)">查看原标注诊断</button><button v-if="inspected.review_state==='transferred'||inspected.review_state==='blocked'" :disabled="locked||!inspected.review_operation_id" @click="a.transferReceipt(inspected.review_operation_id!)">查看原转池回执</button><button v-if="inspected.review_state==='transferred'&&inspected.review_operation_id" :disabled="locked" @click="undoTransfer(inspected.review_operation_id!)">撤销原转池</button></aside>
   </div>
   <section id="ai60TransferPanel" hidden v-once></section>
-  <footer class="review-footer"><div><strong>已选 {{ s.selection.count }} 张</strong><p>仅处理本次明确选择，正式入库需再次确认。</p></div><div class="actions"><button :disabled="!canFinish" title="结束整批并拒绝其余未决候选；失败成员保持失败，已入库保持不变" @click="finishOpen=true">结束整批</button><button :disabled="locked||!s.selection.count" @click="a.openTransfer()">转入负样本池</button><button class="primary" :disabled="locked||!s.selection.count||s.filter==='ambiguous'||(!!s.selection.purpose&&s.selection.purpose!=='gt')" @click="a.approve()">确认入库已选 {{ s.selection.count }} 张</button></div></footer>
-  <div v-if="finishOpen" class="review-confirm-backdrop" @keyup.esc="finishOpen=false">
+  <footer class="review-footer"><div><strong>已选 {{ s.selection.count }} 张</strong><p>仅处理本次明确选择，正式入库需再次确认。</p></div><div class="actions"><button ref="finishButton" :disabled="!canFinish" title="结束整批并拒绝其余未决候选；失败成员保持失败，已入库保持不变" @click="finishOpen=true">结束整批</button><button :disabled="locked||!s.selection.count" @click="a.openTransfer()">转入负样本池</button><button class="primary" :disabled="locked||!s.selection.count||s.filter==='ambiguous'||(!!s.selection.purpose&&s.selection.purpose!=='gt')" @click="a.approve()">确认入库已选 {{ s.selection.count }} 张</button></div></footer>
+  <div v-if="finishOpen" class="review-confirm-backdrop" @keyup.esc="closeFinish">
    <section class="review-confirm" role="dialog" aria-modal="true" aria-label="结束整批审核">
     <h2>结束整批审核</h2>
     <p>保留已经通过的图片，并将剩余未作决定的候选拒绝。失败成员保持失败，已入库保持不变；这不是“仅通过已选”。</p>
     <dl><div v-for="[label,value] in finishCounts" :key="label"><dt>{{ label }}</dt><dd>{{ value==null?'未知':value }}</dd></div></dl>
     <p class="hint">服务端仍会核对当前审核修订与剩余数量；若范围已变化，会要求重新核对。</p>
-    <div class="actions"><button :disabled="locked" @click="finishOpen=false">取消</button><button class="primary" :disabled="locked" @click="confirmFinish">确认结束整批</button></div>
+    <div class="actions"><button :disabled="locked" @click="closeFinish">取消</button><button ref="confirmButton" class="primary" :disabled="locked" @click="confirmFinish">确认结束整批</button></div>
    </section>
   </div>
 </section>

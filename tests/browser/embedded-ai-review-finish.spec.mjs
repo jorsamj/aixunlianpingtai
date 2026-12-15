@@ -89,6 +89,7 @@ print('SEEDED')
     const dialog = page.getByRole('dialog', {name: '结束整批审核'});
     await expect(dialog).toBeVisible({timeout: 15000});
     await expect(dialog).toContainText('不是“仅通过已选”');
+    await expect(dialog.getByRole('button', {name: '确认结束整批', exact: true})).toBeFocused();
     await page.screenshot({path: info.outputPath('embedded-ai-review-finish-confirm-1280x720.png'),
       animations: 'disabled'});
     const submit = page.waitForResponse(response => response.request().method() === 'POST'
