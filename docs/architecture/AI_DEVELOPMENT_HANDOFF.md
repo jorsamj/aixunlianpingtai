@@ -6,6 +6,15 @@
 
 从主台账末节 VUE-MIGRATION-26 接续。沿用原 42 个动作编号。任务执行安全核心仍按长期规则单独授权。
 
+## 2026-12-16 · VUE-FINAL-GPT-REVIEW-REMEDIATION（最新，收口中）
+
+- 上一精确 SHA `c73fd546e5fc38c3713303cba3b658acb8db8528` 已由 GPT 核验全部 28/28 CI 通过，FRS `49591031145` 六 Job SUCCESS；本轮不等待、不重触发该 SHA、不修改历史 FAILURE 记录。
+- 本轮视觉整改代码/截图提交 `8ad8a5e3b304ce996d6bf96e2e061e73af078b83`，测试断言补充提交 `9064483d6...`；最终证据提交 SHA 以最终回执为准，其 FRS 由最终推送触发（不等待）。改动保持现有业务/API/Owner：困难样本候选通过 `MaterialPreview` 读取现有素材 Owner；转换详情与训练报告只调整信息层级与展示；训练策略/模型交付仅局部布局和状态文案；Embedded AI 失败标签使用危险色；PC 缩放测试等待真实表单与 Skeleton 消失。
+- 本地轻量验证：`native-training-report.spec.ts` 2 passed；转换/策略/交付/AI 任务目标前端 21 passed；模型交付/AI 任务追加断言 5 passed；真实 Chrome 125/150 创建弹窗测试 1 passed（35.8s）；标签完整性与 durable remap 35 passed；build exit 0。没有全量/重训练/大规模测试。
+- 截图仓库目录 `docs/architecture/ui-evidence/vue-final/` 共 14 张，manifest 逐图记录源码 SHA、视口、真实缩放与夹具类型。训练报告成功图明确为隔离合成夹具；PC 创建弹窗为真实 Chrome 125/150，已不是 Skeleton。此前 c73 Artifact 与真实缩放 Artifact `16907565616` 已登记；本轮新 SHA Artifact 以新 Run 为准。
+- 清册重算 **20/42**：新增软件关闭 G03.1、G15.1、G18.1、G20.1；剩余 22 项（C=11、D=3、E=7、F=1）。G14.1 夹具修复本地 35 passed 但不在当前 FRS 清单，原跨页/Embedded 范围未全量；G19.2 服务端非法 Test 证据通过但三宿主/UI 配对未齐；G17.2 真实训练 attempt/日志过 c73，但 Legacy/Embedded 实景与偏移未齐。其余 C/D/E/F 原条件保持未关闭。
+- 下一步只需：核对最终证据提交的新 FRS/Artifact 并交付 `SOFTWARE_FREEZE_CANDIDATE_PENDING_REVIEW`；由 GPT 目视 14 张仓库截图；产品裁决 G12.4/G11.1/G05.2；现场/硬件/生产/外部交付按独立授权。不要为 CI_PENDING 继续制造无价值修改。
+
 ## 2026-12-16 · VUE-FINAL-SOFTWARE-DELIVERY（最新，待最终 CI/收口）
 
 - 接续以主台账顶部 `VUE-FINAL-SOFTWARE-DELIVERY` 块为准；起始基线 `b72bda01d4808429bd4ef2fbf2cf64086dd8dc20`，VERSION `42.24.592`，PR #18 Open Draft。远端提交从 `d42a10107` 至 `506df4a5b`（21 个）；本地另有 G14.1 标签夹具修复 `b90cccf56`（35 passed）待最终证据提交一起推送；最终证据提交 SHA 见本轮最终回执。

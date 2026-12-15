@@ -2,6 +2,18 @@
 
 ## 当前状态
 
+> 2026-12-16 02:35 · VUE-FINAL-GPT-REVIEW-REMEDIATION（本块优先于下方全部块；本轮提交 CI 待结果、GPT 目视待复核）。
+>
+> - GPT 已实际核验上一精确 SHA `c73fd546e5fc38c3713303cba3b658acb8db8528`：Push 6/6、PR 22/22，合计 **28/28 SUCCESS**；FRS `49591031145` 六 Job 全部 SUCCESS，browser-navigation (1)(2)(3) 为 159/158/148、合计 **465 passed**，frontend **192 passed**，P1Z SUCCESS。该 Run 的 Artifact 清单已读取；本轮未等待或重复触发该 SHA。
+> - 本轮视觉整改代码/截图提交：`8ad8a5e3b304ce996d6bf96e2e061e73af078b83`；测试断言补充提交：`9064483d60b2b3f9be7b6342ca09b2d720137180`。最终台账/证据提交 SHA 以最终交付回执为准；其 FRS 由本次推送触发（`CI_PENDING`，不等待）。
+> - **视觉整改**：`TrainingIteration.vue` 复用 `MaterialPreview` 与既有 v61 素材内容/缩略图读取合同，候选展示文件名、预览、审核状态、资格与选择，数量/分页/任务核验分组并保留原采纳 Owner 与永久排除；`ConversionDetail.vue` 增加紧凑结果/质量摘要网格、折叠详细证据并保留全部技术字段；`NativeTrainingReport.vue` 增加成功训练结果摘要（独立 Test、最佳/最终 Epoch、best.pt/last.pt 身份）并重排溯源为两列、去重重复身份字段、长 SHA 截断可复制；`TrainingPresets.vue` 固定 patience/early_stopping 局部网格并保留原始 ISO 更新时间；`ModelDelivery.vue` 区分“仅预检/尚未发布”、补充 AUTOMATIC_CURRENT 中文化与紧凑可复制资产身份；`AiAnnotationTasks.vue` 失败状态使用危险色；其他既有业务与 API 未改。
+> - **PC 缩放证据**：`pc-layout-matrix.spec.mjs` 等待 Skeleton 消失、实际模型/素材表单加载，验证内部滚动、底部取消/下一步、两步真实业务表单、步骤焦点与关闭后焦点恢复；本地真实 Chrome 125%/150% 用例 **1 passed（35.8s）**。没有另建缩放系统或重做 17 路由矩阵；新创建弹窗截图在 125/150 下均非 Skeleton/空壳。
+> - **本地轻量验证**：`native-training-report.spec.ts` 2 passed（含隔离成功报告、真实素材预览与部分采纳）；转换/策略/交付/AI 任务目标前端测试合计 **21 passed**；补充断言后交付/AI 任务 **5 passed**；标签完整性与 durable remap **35 passed**；`npm run build` 通过。未执行全量 pytest/Playwright/真实训练/大规模压力测试。
+> - **截图**：`docs/architecture/ui-evidence/vue-final/` 共 **14 张**，manifest 已更新（逐图记录源码 SHA、视口、浏览器缩放、夹具类型与入口）。训练报告成功图明确是隔离合成夹具，不是真实训练指标；真实 hosted 训练证据仍在精确 SHA Artifact 中。此前 c73 Artifact 编号与真实 125/150 缩放 Artifact `16907565616` 已写入 manifest；本轮新 SHA 的 Artifact 由新 Run 生成，不冒充旧编号。
+> - **清册重新计算：20/42**。新增软件关闭：**G03.1**（hosted 版本备注/当前版本删除拒绝/回退原回执，配合 Legacy/SPA 回退与 handoff 证据）、**G15.1**（专属 PT 真实隔离首训全链随 c73 FRS 通过）、**G18.1**（真实 best/last/独立 Test 权重与归档证据、报告 best/final/Test 与样本诊断软件合同关闭；产品目视另列）、**G20.1**（部分采纳 UI/原回执与永久排除 Owner 证据闭合）。仍未整体关闭 **22 项**（保守分类 C=11、D=3、E=7、F=1）：G02.2/G05.1/G06.2/G08.1/G10.2/G11.1/G12.4/G14.1/G17.2/G19.2/RC.1（C）、G09.1/R21.1/R21.2（D）、G04.1/G21.1/G21.2/G22.2/G23.1/G24.1/RC.2（E）、G05.2（F）。G14.1 本地夹具 35 passed 已修复，但不在当前 FRS 清单且原跨页/Embedded 正式治理未全量收口；G19.2 服务端非法 Test 预览/负例测试通过，但原三宿主/UI 配对范围未齐；G17.2 真实训练日志/attempt 已过 c73，但 Legacy/Embedded 实景与偏移边界未齐。
+> - **三状态**：SOFTWARE_ACCEPTANCE=`CI_PENDING`（本轮新代码/证据 SHA 的 FRS 结果待收取；上一 SHA c73 已由 GPT 核验 28/28 SUCCESS；G12.4 产品裁决与剩余 C/D/E/F 未完成）；PRODUCT_VISUAL_ACCEPTANCE=`VISUAL_NOT_VERIFIED / PARTIAL`（14 张仓库截图与新增成功报告夹具待 GPT 目视，R21 未全量）；FIELD_ACCEPTANCE=`BLOCKED / 独立授权`（生产、真实 GPU/硬件、Agent/SDK、OSS、新畅联及 BM1688）。
+> - **最终候选裁决**：`SOFTWARE_FREEZE_CANDIDATE_PENDING_REVIEW`。这是最终定点整改后的待审候选，不是正式冻结、不是 42/42，也不代表现场或硬件通过；PR #18 保持 Open Draft。
+
 > 2026-12-16 00:22 · VUE-FINAL-SOFTWARE-DELIVERY（本块优先于下方 31 块；最终证据收口/冻结候选待审）。
 >
 > - 起始基线 `b72bda01d4808429bd4ef2fbf2cf64086dd8dc20`；本轮远端提交从 `d42a10107` 至 `506df4a5b`（21 个提交），当前远端/PR head 为 `506df4a5bafaf130452d7c99ae61edc27a60bdef`；本地另有 G14.1 标签夹具修复 `b90cccf56`（`test_label_integrity.py` + `test_durable_label_remap.py` **35 passed**）待最终证据提交一起推送。VERSION `42.24.592`；PR #18 Open Draft。`506df4a5b` 的 FRS `49585708230` 已于 16:10:38Z 触发，待最终读取（不写成通过）；历史 FAILURE 全部保留。
