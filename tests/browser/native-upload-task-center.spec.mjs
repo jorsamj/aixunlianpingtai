@@ -44,7 +44,7 @@ sys.stdout.buffer.write(z.getvalue())
 `], {maxBuffer: 4 * 1024 * 1024});
 }
 
-test('native upload task center keeps image receipts, ZIP jobs and project identity separate', async ({page, request}) => {
+test('native upload task center keeps image receipts, ZIP jobs and project identity separate', async ({page, request}, info) => {
   test.setTimeout(240_000);
   const data = mkdtempSync(join(tmpdir(), 'xjalgo-upload-tasks-'));
   const env = {...process.env, MC_TRAIN_DATA_DIR: data, MC_PLATFORM_VERSION: 'browser-test',
@@ -100,6 +100,8 @@ test('native upload task center keeps image receipts, ZIP jobs and project ident
     await expect(zipRow).toContainText('等待标签确认');
     await expect(zipRow).toContainText(`import_job_id ${uploadId}`);
     await expect(zipRow).toContainText('查看 / 标签确认');
+    await page.setViewportSize({width: 1280, height: 720});
+    await page.screenshot({path: info.outputPath('upload-task-center-1280x720.png'), animations: 'disabled'});
 
     await zipRow.getByRole('button', {name: '查看 / 标签确认'}).click();
     await expect(page).toHaveURL(new RegExp(`/materials/zip\\?job=${uploadId}`));
