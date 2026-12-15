@@ -279,7 +279,7 @@ test('material evidence shows varied images, GT and cross-page selection',async(
   await expect(first.getByRole('img',{name:'warehouse.svg'})).toHaveJSProperty('naturalWidth',640);
   await expect(first.locator('svg.box-layer')).toHaveAttribute('viewBox','0 0 640 360');
   await expect(first.locator('svg.box-layer rect')).toHaveCount(2);
-  for(const [width,height,columns] of [[1440,900,4],[390,844,2]]){
+  for(const [width,height,columns] of [[1280,720,3],[1440,900,4],[390,844,2]]){
     await page.setViewportSize({width,height});
     await expect.poll(()=>page.locator('.material-results').evaluate(node=>getComputedStyle(node).gridTemplateColumns.split(' ').length)).toBe(columns);
     await page.screenshot({path:info.outputPath(`gallery-${width}x${height}.png`),animations:'disabled'});
