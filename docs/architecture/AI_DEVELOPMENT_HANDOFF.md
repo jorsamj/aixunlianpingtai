@@ -10,6 +10,7 @@
 
 - 接续以主台账顶部 `VUE-FINAL-SOFTWARE-DELIVERY` 块为准；起始基线 `b72bda01d4808429bd4ef2fbf2cf64086dd8dc20`，VERSION `42.24.592`，PR #18 Open Draft。已推送 `d42a10107`（G15.1 验证用例）、`ddc86b569`（AI 导出身份与 Embedded UX）、`2b94f0dab`（UI 精修与缩放 Artifact glob）；最终证据提交 SHA 见本轮最终回执。
 - **P0-01**：专属 PT 验证由 Web 进程内 fenced 沙箱探针执行，不创建 RESOURCE_DISCOVERY 任务；用例已改为绑定真实 verify 请求的资产身份并补齐初始化/归档断言。`2b94f0dab` 的 FRS `49558807987` 已触发但未收口；hosted-only 用例必须等最新精确 SHA 的 shard 2 结果，本地按安全边界跳过。
+- **G15.1 CI 二阶段**：`2b94f0dab` 的 FRS `49558807987` 完成 FAILURE，仅 shard 2 的该用例失败（157 passed/1 failed）；日志确认 verify 已完成，失败点后移到 `training_options` target 非 ready。根因是隔离 Web 进程未显式选择 `/api/ultralytics_env/select`；已补齐与公共母模型链相同的环境选择，历史 FAILURE 保留，待最新精确 SHA 结果。
 - **P0-02**：AI 失败全量导出不再由前端伪造 full 响应身份；服务端 `ok=false`/错配 project/task 拒绝，缺失 revision 拒绝，游标精确约束，`task_error` 与零失败区分。本地定向 AI 导出 11 passed，真实隔离 v60 Owner 101 条跨页导出（CSV/JSON 实际下载文件）1 passed，后端脱敏/响应摘要 2 passed、专属 PT 范围拒绝 4 passed；`tests/frontend/native-ai-task-write-owner.test.mjs` 新增用例待 CI Node 24。
 - **P0-03**：Embedded AI 只读目录的正常操作已命名为新建任务/任务工作区/清洗任务/查看详情/进入审核，Legacy 入口收进 OverflowActionMenu；共享 `nativeWorkspaceHref`/`safeReturnHref` 同源业务路径校验。Embedded 清洗走同一正式原生工作区与项目/返回上下文，独立 Embedded 挂载仍待产品裁决（不关闭 G12.4）。
 - **P0-03 补充（本轮继续）**：`AiReview.vue`、`NativeCleaning.vue` 增加经 `safeReturnHref` 校验的“返回来源”；`native-ai-review.spec.mjs` 增加 returnTo 正反回归，AI 任务/审核定向测试 18 passed。`cleaning-real-worker-receipt.spec.mjs` 的 keep 用例真实从 Embedded AI 任务目录进入同一原生清洗工作区并完成真实 worker/保留回执，本地 1 passed（14.0s）；Embedded 独立清洗挂载仍待产品裁决，不关闭 G12.4 整体。

@@ -846,6 +846,12 @@ save_algorithms(algorithms,[{
     const algorithm='scoped-pt-first';
     python(seedAlgorithm,project,algorithm);
     const input=asJson(python(resources));
+    // The isolated Web process has not selected an Ultralytics interpreter yet.
+    // Without the same explicit environment selection the public chain performs,
+    // training_options reports the local target as warning instead of ready and
+    // admission cannot prove the local training runtime.
+    const selectedEnv=await request.post(origin+'/api/ultralytics_env/select',{data:{python_path:input.python}});
+    expect(selectedEnv.ok(),await selectedEnv.text()).toBe(true);
     const trainIds=[];
     let testId='';
     for(const [index,content] of input.images.slice(0,5).entries()){
