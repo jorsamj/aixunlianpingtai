@@ -4,12 +4,11 @@
 
 > 2026-12-15 11:30 · VUE-MIGRATION-29-PRODUCT-FINISH（本块优先于下方 28 块；进行中）。
 >
-> - 基线 `8f43cdb22`。GPT 独立核验 `FRS 49375195860` 为 FAILURE（157 passed / 1 failed）；失败根因不是转池业务写失败，而是结果回执面板按设计保留并覆盖右侧检查器，原测试未关闭回执就点击“撤销原转池”。未等待/未取消已完成 Run，也不再记 CI_PENDING。
-> - `5c9048359` 保留合法回执并补“关闭回执”，测试按正常流程关闭后执行真实撤销；同时终态任务优先显示最终状态，屏蔽残留 `APPLYING_REVIEW` 主提示，并在任务弹窗区分“最终状态/任务已结束 · 失败 N 张”与“已处理（含失败） / 总计”。其后 Embedded 结束整批改为 Vue 确认弹窗（真实计数、未知不填 0、确认仍由原 Legacy Owner 执行），SPA 五项统计单行对齐、技术修订依据折叠。本地 12 单测 + 4 三宿主 roundtrip + Embedded/SPA 结束整批各 1 passed；终态和确认截图已生成。
-> - 视觉批次：`MigrationCenter`（去重 h1、折叠 JSON、中文状态/Token/长 ID）、`TrainingPresets`（去重 h1）、`MotherModelEvaluation`（状态色/时间）、`AiTasks`（截断/Token）、`MaterialUpload`/`UploadTasks`（Token）、`ConversionDetail`（状态/时间中文化）、Embedded 审核工作台（Token）；本地视觉页 6 passed、上传 1 passed、上传任务中心 1 passed、转换历史 8 passed、12 路由 PC 矩阵通过（含焦点回退，最近一次 1.3m）。
-> - G12.2 只核对既有权限模型：无通用角色表；训练策略/迁移中心使用显式用户名 allowlist，训练策略 API 无权限 403 与前端只读态已有验证（API 4 passed、前端 3 passed）；会话 provider 独立/logout 吊销 28 passed；未新增虚构角色，完整角色/跨项目矩阵仍部分。
-> - CI 里程碑：`5c9048359` FRS `49443771839` SUCCESS、`96a479efd` FRS `49449096278` SUCCESS、`e4258c5d4` FRS `49449718524` SUCCESS、`5d5727934` FRS `49454532445` SUCCESS；其后提交（Embedded 确认弹窗/焦点与 Token、SPA 对话整理、PC 12 路由焦点回退、上传任务中心 Token、ZIP 截图 glob 等）的精确 Run 尚未全部收口，最新 SHA 不能写成 `CI_PASS`。旧 `96cdbe76c` 绿灯不能外推。
-> - 视觉仍 `VISUAL_NOT_VERIFIED`，R21 真实 125%/150% 未验证，G12.2 完整角色/跨项目矩阵部分，未宣称 42/42。
+> - 基线 `17b298b71c59e62b6fb20a9eb0521c84ba737212` 已由 GPT 独立核验：FRS `49461143326` 六个 Job 全部 SUCCESS，nav1 158、nav2 156、nav3 148，合计 462/0；Push/PR 合计 37/37 SUCCESS。该 SHA 可作为软件门禁基线，不再等待。
+> - GPT 已实际查看 17b 的 Artifact `16842998114`/`16842698514`/`16842748414`：Embedded 结束整批确认与任务终态基础视觉通过；SPA 确认结构保持不变；ZIP 保留现有结构；素材库列为下一阶段重点；母模型评测需真实非空多模型/实际预测框/多页截图；报告可继续轻量压缩但不做大范围重构。
+> - 本轮后续视觉最小整改：Embedded 确认统一五项统计、默认焦点取消、Tab 约束、Esc 取消并回焦；素材库收紧批量区、取消整卡淡蓝填充、收紧辅助信息并放大首屏图片框；补充 1280×720 素材、迁移中心、AI 任务、转换详情、上传任务中心及母模型评测截图收集。`b163d9d42`、`6d9dcd4f1`、`5125db3ed`、`a29c37326` 等后续提交的精确 CI 尚待收口，不写成 `CI_PASS`。
+> - 仍需独立完成：42 项清册逐项 A–F 复核（不机械维持 14/42，也不降低关闭条件）；最新提交的 FRS/Artifact 核验；人工视觉验收；真实 125%/150% 缩放；通用只读角色/跨项目完整矩阵（无通用 RBAC，不虚构角色）。
+> - 旧 `96cdbe76c` 与 `5c9048359` 等更早绿灯保留为历史证据，不外推。视觉仍 `VISUAL_NOT_VERIFIED`，不宣称 42/42。
 
 > 2026-12-15 03:05 · VUE-MIGRATION-28 独立审计整改（已被上方 29 块取代）。
 >

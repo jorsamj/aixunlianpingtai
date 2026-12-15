@@ -9,6 +9,7 @@
 ## 2026-12-15 · VUE-MIGRATION-29-PRODUCT-FINISH（进行中）
 
 - 基线：`8f43cdb22`，VERSION `42.24.592`，PR #18 Open Draft；旧 FRS `49375195860` 已由 GPT 独立核验为 FAILURE（157 passed / 1 failed，失败为 Embedded roundtrip 面板遮挡），不等待、不取消、不再记 CI_PENDING。
+- **当前门禁基线**：GPT 独立核验 `17b298b71` 的 FRS `49461143326` 六个 Job 全部 SUCCESS（nav1 158 / nav2 156 / nav3 148 = 462/0；Push/PR 合计 37/37）。GPT 已实际查看 Artifact `16842998114`/`16842698514`/`16842748414`：Embedded 确认基础视觉通过、终态通过；SPA 确认结构保留；ZIP 保持；素材库列为下一阶段重点；母模型评测需真实非空/多模型/预测框/多页截图。该基线可作为软件门禁；其后 `b163d9d42`/`6d9dcd4f1`/`5125db3ed`/`a29c37326` 的精确 CI 仍需单独收口。
 - **P0 Embedded 转池撤销遮挡**：根因是转池回执面板按产品设计保留并覆盖右侧检查器，原测试直接点击被遮挡的检查器按钮；回执结果阶段缺少稳定关闭入口。已在真实转池结果中保留“撤销本次转出”回执，并补“关闭回执”按钮；测试按正常流程校验回执、显式关闭面板，再点击“撤销原转池”，真实撤销请求成功、负样本成员移除、GT 保持原状态。未删除合法回执、未用 force/z-index/sleep。
 - **P0 终态展示**：`annotationTaskView` 对 SUCCEEDED/PARTIAL_SUCCESS/FAILED/CANCELLED/BLOCKED 终态优先使用最终状态，屏蔽残留 `APPLYING_REVIEW` 主提示；任务详情弹窗将“当前处理”改为“最终状态”，终态显示“任务已结束 · 失败 N 张”，并把进度口径改为“已处理（含失败） / 总计”，避免 100% 被误读为成功率。
 - **P0 Embedded 确认操作**：Embedded 结束整批不再只靠浏览器原生 confirm；工作台提供 Vue 确认弹窗，与 SPA 统一使用已正式入库/已采用待提交/未决候选/已拒绝/生成失败五项统计（缺失显示未知，不填 0）和“不是仅通过已选”说明；打开时焦点落到取消按钮，Tab 在取消/确认间约束，Esc 取消并返回结束整批按钮；确认后通过原 Legacy Owner 执行，Legacy 宿主仍保留原 confirm。新增真实截图 `embedded-ai-review-finish-workbench-1280x720.png`、`embedded-ai-review-finish-confirm-1280x720.png` 与最终结果截图。
