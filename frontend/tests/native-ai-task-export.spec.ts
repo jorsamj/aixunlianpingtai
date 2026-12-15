@@ -3,7 +3,7 @@ import {readFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {fixture} from './fixture';
 
-const task={id:'task-export',project_id:'p',name:'导出隔离任务',status:'PARTIAL_SUCCESS',phase:'awaiting_confirmation',progress_percent:100,created_at:'2026-12-15T09:30:00',finished_at:'2026-12-15T09:31:00',statistics_known:true,total_count:3,completed_count:3,remaining_count:0,counts:{total:3,success:0,empty:0,failed:3,accepted:0,rejected:0,unreviewed:0,boxes:0,gt_committed:0}};
+const task={id:'task-export',project_id:'p',name:'导出隔离任务',status:'AWAITING_CONFIRMATION',phase:'awaiting_confirmation',progress_percent:100,created_at:'2026-12-15T09:30:00',finished_at:'2026-12-15T09:31:00',statistics_known:true,total_count:3,completed_count:3,remaining_count:0,counts:{total:3,success:0,empty:0,failed:3,accepted:0,rejected:0,unreviewed:0,boxes:0,gt_committed:0}};
 
 const failure=(id:string)=>({
   image_id:id,status:'failed',filename:`${id}.png`,error:'隔离失败：模型返回无法解析',error_code:'MODEL_RESPONSE_INVALID',
@@ -162,6 +162,7 @@ test('Embedded AI task directory enters the same native workspace with project a
   await page.evaluate(()=>window.setPage('AI标注任务正式浏览'));
   const workspace=page.getByRole('link',{name:'原生AI任务工作区',exact:true});
   await expect(workspace).toBeVisible();
+  await expect(page.getByRole('link',{name:'原生审核',exact:true})).toHaveAttribute('href',/\/app\/#\/projects\/p\/ai\/tasks\/task-export\/review\?returnTo=/);
   const href=await workspace.getAttribute('href');
   expect(href).toContain('/app/#/projects/p/ai/tasks?returnTo=');
   expect(await page.getByRole('link',{name:'原生创建',exact:true}).getAttribute('href')).toContain('/app/#/projects/p/ai/create?returnTo=');
