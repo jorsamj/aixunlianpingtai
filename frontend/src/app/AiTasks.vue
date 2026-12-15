@@ -182,7 +182,7 @@ async function runRetry(){
   const updated=await retryAiTask(projectId,current.id,c.signal);
   if(!alive)return;
   if(detail.value?.id===updated.id)detail.value={...detail.value,...updated};
-  actionNotice.value='继续生成请求已受理，任务状态以原 v60 任务 Owner 为准。';
+  actionNotice.value='重试请求已受理，任务状态以服务端为准。';
   await refreshAfterAction();
  }catch(error){if(!c.signal.aborted&&alive)actionFailure('继续任务',error)}
  finally{actionBusy.value=''}
@@ -292,7 +292,7 @@ onMounted(async()=>{
    <dl class="ai-detail-counts"><div><dt>候选</dt><dd>{{detailView.generated}}</dd></div><div><dt>失败</dt><dd>{{detailView.failed}}</dd></div><div><dt>待审核</dt><dd>{{shown(detail.counts?.unreviewed)}}</dd></div></dl>
    <div class="ai-detail-actions">
     <el-button v-if="detailView.canCancel" type="danger" plain :loading="actionBusy==='cancel'" :disabled="!!actionBusy" @click="runCancel">取消任务</el-button>
-    <el-button v-if="detailView.canRetry" type="primary" plain :loading="actionBusy==='retry'" :disabled="!!actionBusy" @click="runRetry">继续任务（合法重试）</el-button>
+    <el-button v-if="detailView.canRetry" type="primary" plain :loading="actionBusy==='retry'" :disabled="!!actionBusy" @click="runRetry">重试任务</el-button>
     <el-button v-if="detailView.canRecoverReview" :loading="actionBusy==='recover'" :disabled="!!actionBusy" @click="runRecoverReview">审核已完成（恢复审核）</el-button>
     <el-button v-if="detailView.canReview" type="primary" @click="enterReview">进入审核</el-button>
     <el-button :disabled="!!actionBusy" @click="loadDetail">刷新进度</el-button>

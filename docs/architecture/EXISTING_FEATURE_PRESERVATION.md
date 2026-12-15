@@ -6,6 +6,7 @@
 - **发现差异 / 已补齐（Embedded AI UX）**。`AiAnnotationTasks.vue` 原先同时展示原生创建/原创建、详情/原生详情/原管理、审核候选/原生审核，操作列拥挤。现正常操作统一为“新建任务 / 任务工作区 / 清洗任务 / 查看详情 / 进入审核”，Legacy 创建、审核、管理收进现有 `OverflowActionMenu`（仍可到达）；原 Legacy 入口未删除。共享 `nativeWorkspaceHref`，新增同源业务路径 `safeReturnHref` 校验；`AiTasks.vue` 与 `MaterialLibrary.vue` 复用共享构建，未新增路由框架或第二套状态机。
 - **发现差异 / 已补齐（返回来源）**。`AiReview.vue` 与 `NativeCleaning.vue` 原先没有消费 returnTo，从 Embedded 进入后无法直接返回来源。现两页都只在 `safeReturnHref` 校验通过时显示“返回来源”；AI 任务、审核与清洗继续保持原业务 Owner，未建立第二套路由或状态机。
 - **发现差异 / 已补齐（UI 精修）**。`ConversionDetail` 去掉与 Shell 重复的转换任务详情标题，普通业务状态/阶段/时间中文化，转换产物前置，技术 ID/原始状态/Worker/Manifest/日志折叠保留；`TrainingPresets` 仅调整分组层级、双语标签、控件宽度、粘性保存栏与内联保存反馈；`ModelDelivery` 仅将 DRAFT/PENDING/PUBLISHED/PARTIAL/UNKNOWN 等显示中文化并保留长文件名查看。训练参数/默认值/权限/保存合同、转换 Evidence 分层与 API 原值、交付发布准入与 Artifact/Weight 绑定均未改。
+- **发现差异 / 名称统一**。SPA AI 任务详情的重试按钮由“继续任务（合法重试）”统一为“重试任务”，受理反馈改为“重试请求已受理，任务状态以服务端为准”；仍只调用原 `/retry`、原状态门控与原回执，未改变重试权限或任务状态机。
 - **保持一致**。AI 任务状态机、候选/正式 GT/清洗回执、母模型资格与作用域 Owner、训练/转换/交付 API 路径、HTTP 语义与项目隔离未改；未新增通用 RBAC、第二套前端、第二套主题或第二套业务 Store。
 - **尚未核实**。G12.4 Embedded 独立清洗挂载仍待产品裁决（当前 Embedded 清洗入口进入同一正式原生工作区并带项目/返回上下文）；G15.1/G03.1/G18.1 等需最新精确 SHA 的 hosted 证据；新截图需 GPT 人工目视（本模型无图像输入）；剩余 C/D/E/F 项不因本轮 UI 与文档工作关闭。
 

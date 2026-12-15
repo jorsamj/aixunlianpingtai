@@ -67,10 +67,10 @@ test('native AI task detail shows real progress and writes through the existing 
  await page.getByRole('row').filter({hasText:'失败任务'}).getByRole('button',{name:'查看进度',exact:true}).click();
  await expect(drawer).toContainText('失败 / 未完成素材（1）');
  await expect(drawer).toContainText('one.jpg');
- await drawer.getByRole('button',{name:'继续任务（合法重试）',exact:true}).click();
+ await drawer.getByRole('button',{name:'重试任务',exact:true}).click();
  await expect.poll(()=>writes.filter(row=>row.path.endsWith('/retry')).length).toBe(1);
  expect(writes.filter(row=>row.path.endsWith('/retry'))[0]).toMatchObject({method:'POST',body:null});
- await expect(drawer.getByText('继续生成请求已受理')).toBeVisible();
+ await expect(drawer.getByText('重试请求已受理')).toBeVisible();
  expect(listQueries.length).toBeGreaterThan(1);
 });
 
