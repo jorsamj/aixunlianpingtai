@@ -557,7 +557,7 @@ color:var(--el-text-color-secondary)}form,.actions,footer{display:flex;flex-wrap
 .training-materials footer { position:sticky;bottom:-16px;z-index:2;margin-bottom:0;padding:12px 0;border-top:1px solid var(--el-border-color-light);background:var(--ui-surface); }
 .training-pool-gallery { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,205px),1fr)); gap:12px; max-height:52vh; overflow:auto; padding:4px; }
 .training-pool-gallery article { min-width:0; padding:8px; border:1px solid var(--ui-border); background:var(--ui-surface); }
-.training-pool-gallery article.chosen { border-color:var(--ui-primary); background:var(--ui-primary-soft); }
+.training-pool-gallery article.chosen { border-color:var(--ui-primary); background:var(--workspace-surface); box-shadow:0 0 0 1px var(--ui-primary); }
 .training-pool-gallery :deep(.el-checkbox) { max-width:100%; height:auto; min-height:32px; white-space:normal; }
 .training-pool-gallery :deep(.el-checkbox__label) { min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
 .training-pool-facts { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
