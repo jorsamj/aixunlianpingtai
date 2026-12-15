@@ -139,6 +139,7 @@ test('native mother-model evaluation submits a frozen batch and compares the sam
   await expect(page.getByRole('heading',{name:samples[24].filename})).toBeVisible();
   await expect(page.getByText('2 个检测结果')).toBeVisible();
   await expect(page.getByLabel('标注框预览').getByText('人员 95%',{exact:true})).toBeVisible();
+  await page.screenshot({path:info.outputPath('mother-evaluation-result-page2-1440x900.png'),animations:'disabled'});
   await page.getByRole('button',{name:/Beta.*640/}).click();
   await expect(page.getByRole('heading',{name:samples[24].filename})).toBeVisible();
   await expect(page.getByText('无检测结果',{exact:true})).toBeVisible();
