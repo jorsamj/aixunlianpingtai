@@ -20,5 +20,5 @@ export interface AiReviewContext {
     pageSelect(on:boolean):unknown;filtered(purpose?:"gt"|"transfer"|"ambiguity"):unknown;clear():unknown;decision(id:string,accepted:boolean):unknown;
     edit(id:string):unknown;close():unknown;approve():unknown;lookup():unknown;ambiguityMode(value:string):unknown;
     ambiguityLabel(code:string):unknown;ambiguityThreshold(value:string):unknown;ambiguityPreview():unknown;ambiguityApply():unknown;
-    preview(id:string):unknown;legacy():unknown;openTransfer():unknown;resumeTransfer():unknown;transferReceipt(id:string):unknown;transferUndo(id:string):unknown;diagnostics(button:HTMLButtonElement,id:string):unknown;finish():unknown;};
+    preview(id:string):unknown;legacy():unknown;openTransfer():unknown;resumeTransfer():unknown;transferReceipt(id:string):unknown;transferUndo(id:string):unknown;diagnostics(button:HTMLButtonElement,id:string):unknown;finish():unknown;finishConfirmed():unknown;};
 }

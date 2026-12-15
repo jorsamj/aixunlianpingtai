@@ -10912,12 +10912,12 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
     }catch(error){if(state.ai60Review===review&&!review.closed&&(review.projectId==null||String(review.projectId)===String(pid())))toast(String(error.message||error));}
     finally{aiReviewSetSubmitting60(review,false);}
   };
-  window.completeAiReview60=async mode=>{
+  window.completeAiReview60=async (mode,options={})=>{
     const review=state.ai60Review;if(!review||review.closed||review.submitting||review.decisionSaving||review.ambiguitySaving)return;
     if(review.projectId!=null&&String(review.projectId)!==String(pid()))return toast('审核项目已切换，请重新打开原任务');
     const originalPending=review.pendingRequest||aiReviewReadPending60(review.id);
     if(['selected','ambiguity'].includes(originalPending?.kind))return window.lookupAiReviewReceipt60();
-    const ownerPage=String(state.page||''),action=window.NavigationStability?.action?.(state.page);
+    const ownerPage=String(state.page||''),action=window.NavigationStability?.action?.(state.page),confirmed=options?.confirmed===true;
     aiReviewSetSubmitting60(review,true);
     try{
       let pending=review.pendingRequest||aiReviewReadPending60(review.id);
@@ -10933,9 +10933,9 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
         }
         return;
       }
-      if(mode==='accept'&&!window.confirm('这是整批操作：将通过所有尚未明确处理、且符合安全条件的候选，范围包含未选择的其他筛选条件及分页。若只想通过勾选图片，请使用“通过已选”。确认继续整批审核吗？'))return;
-      if(mode==='partial'&&!window.confirm('这是结束整批审核：保留已经通过的图片，并将剩余未作决定的候选拒绝。不是“仅通过已选”。确认结束吗？'))return;
-      if(mode==='reject'&&!window.confirm('将拒绝整批尚未处理的候选，确定继续吗？'))return;
+      if(!confirmed&&mode==='accept'&&!window.confirm('这是整批操作：将通过所有尚未明确处理、且符合安全条件的候选，范围包含未选择的其他筛选条件及分页。若只想通过勾选图片，请使用“通过已选”。确认继续整批审核吗？'))return;
+      if(!confirmed&&mode==='partial'&&!window.confirm('这是结束整批审核：保留已经通过的图片，并将剩余未作决定的候选拒绝。不是“仅通过已选”。确认结束吗？'))return;
+      if(!confirmed&&mode==='reject'&&!window.confirm('将拒绝整批尚未处理的候选，确定继续吗？'))return;
       const decisions=mode==='partial'?[...review.decisions].map(([image_id,accepted])=>({image_id,accepted,...(review.edits.has(image_id)?{boxes:review.edits.get(image_id)}:{})})):mode==='accept'?[...review.decisions].filter(([image_id,accepted])=>accepted===false||review.edits.has(image_id)).filter(([image_id])=>!review.seen.has(image_id)||!review.seen.get(image_id).review_state||review.seen.get(image_id).review_state==='active').map(([image_id,accepted])=>({image_id,accepted,...(review.edits.has(image_id)?{boxes:review.edits.get(image_id)}:{})})):[];
       const label_mapping=Object.fromEntries([...review.labelMapping].filter(([source])=>review.labelSummary.some(row=>String(row.label)===source)).filter(([source,target])=>source&&target&&source!==target));
       const body={decisions,reject_unmentioned:mode!=='accept',accept_unmentioned:mode==='accept',commit:true,label_mapping,request_id:newAiCreateRequestId429(),review_revision:review.reviewRevision,expected_remaining:review.summary?.remaining_reviewable};

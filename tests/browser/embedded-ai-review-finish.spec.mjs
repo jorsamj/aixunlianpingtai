@@ -85,15 +85,15 @@ print('SEEDED')
     await expect(finish).toBeEnabled({timeout: 15000});
     await page.screenshot({path: info.outputPath('embedded-ai-review-finish-workbench-1280x720.png'),
       animations: 'disabled'});
+    await finish.click();
+    const dialog = page.getByRole('dialog', {name: '结束整批审核'});
+    await expect(dialog).toBeVisible({timeout: 15000});
+    await expect(dialog).toContainText('不是“仅通过已选”');
+    await page.screenshot({path: info.outputPath('embedded-ai-review-finish-confirm-1280x720.png'),
+      animations: 'disabled'});
     const submit = page.waitForResponse(response => response.request().method() === 'POST'
       && response.url() === decisions, {timeout: 60000});
-    const confirmation = page.waitForEvent('dialog');
-    const click = finish.click();
-    const dialog = await confirmation;
-    expect(dialog.message()).toContain('结束整批审核');
-    expect(dialog.message()).toContain('不是“仅通过已选”');
-    await dialog.accept();
-    await click;
+    await dialog.getByRole('button', {name: '确认结束整批', exact: true}).click();
     const body = (await submit).request().postDataJSON();
     expect(body).toMatchObject({commit: true, accept_unmentioned: false, reject_unmentioned: true});
     expect(body.single_candidate ?? false).toBe(false);
