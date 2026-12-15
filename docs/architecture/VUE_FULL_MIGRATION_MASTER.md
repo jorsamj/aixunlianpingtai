@@ -2,6 +2,17 @@
 
 ## 当前状态
 
+> 2026-12-15 22:20 · VUE-FINAL-SOFTWARE-DELIVERY（本块优先于下方 31 块；CI 待最终精确 SHA 收口）。
+>
+> - 起始基线 `b72bda01d4808429bd4ef2fbf2cf64086dd8dc20`；本轮已推送代码提交 `d42a10107`、`ddc86b569`、`2b94f0dab`，VERSION `42.24.592`，PR #18 Open Draft。`2b94f0dab` 的 FRS `49558807987` 已触发（CI_PENDING，不等待、不轮询）；本块落盘时工作树还包含真实后端 AI 导出用例、少量证据与文档，最终精确 SHA 以本轮推送后的远端 HEAD 与最终回执为准。
+> - **P0-01 G15.1 根因与修复**：单资产 `POST /api/v63/base-models/assets/{asset_id}/verify` 由 Web 进程内的 fenced 沙箱探针执行，不创建 `RESOURCE_DISCOVERY` 任务；旧用例误执行资源发现调度器并 `assert scheduler.run_once()`。现用例绑定实际 verify 响应的 `asset_id`/`sha256`/`algorithm_scope`/`validation_started_at`，不再借用无关任务；复用原 hosted CPU 训练夹具并补充初始化 `status/verified/task_id/source_sha256/plan_digest`、快照/冻结素材身份以及正式详情 `project_id`/`algorithm_id`/`artifact_verified` 断言。未改 Scheduler/TaskRepository/Worker 安全核心。本地 `node --check` 通过；hosted-only 用例本地按安全边界跳过，需精确 SHA 的 FRS shard 2 结果，未记 `CI_PASS`。
+> - **P0-02 AI 失败全量导出一致性修复**：删除 full 分支对 `ok/project_id/task_id` 的前端覆盖；旧 full 合同无响应身份字段时，其身份来源明确为请求路径 + 服务端 `_require_annotation_review_task` 任务绑定。服务端返回 `ok=false`、不一致 `project_id`/`task_id` 一律拒绝；缺少或非法 `review_revision` 拒绝；游标必须等于 offset+items.length 且不超过 total；`task_error` 与零失败区分；行级身份仍拒绝。客户端仅保留旧合同既有的行 `task_id` 展示投影。`native-ai-task-export.spec.ts` 11 passed；新增 `tests/frontend/native-ai-task-write-owner.test.mjs` full 身份回归（本地 Node 20 不能加载 TS，待 CI Node 24）；新增真实隔离 v60 Owner 跨页 101 条导出用例，实际读取下载的 CSV/JSON，验证 BOM、公式注入防护与 `error_history`/`response_summary`/`allowed_labels`/`configured_queries`/追踪号，本地 **1 passed（11.7s）**，该用例随本轮最终提交走精确 CI。
+> - **安全与诊断数据**：复用既有 v60 Owner 脱敏/白名单（`_failure_evidence`、`_public_error`、候选接口剥离 `diagnostics`）；本轮不重写脱敏系统。后端既有测试 `test_annotation_task_service` 脱敏/响应摘要 **2 passed**；专属 PT 作用域/跨算法拒绝既有测试 **4 passed**。
+> - **P0-03 Embedded AI 与正常入口**：`AiAnnotationTasks.vue` 删除同一操作重复按钮；正常操作统一为“新建任务 / 任务工作区 / 清洗任务 / 查看详情 / 进入审核”，Legacy 创建、审核、管理统一收进 `OverflowActionMenu` 保持可达；`nativeWorkspaceHref` 复用共享 URL 构建，新增 `safeReturnHref` 同源业务路径校验（拒绝协议相对、反斜杠/控制字符、`/api`、`/app`、`/static`），`AiTasks.vue` 与 `MaterialLibrary` 复用该合同。`ai-tasks.spec.ts` + `native-ai-task-export.spec.ts` 合计 **12 passed**。Embedded 清洗入口已指向同一正式原生清洗工作区并携带项目与返回上下文；独立 Embedded 清洗挂载仍待产品裁决，不关闭 G12.4 整体。
+> - **UI 定点精修**：`ConversionDetail` 删除与 Shell 重复的页面标题，业务状态/阶段/时间中文化，紧凑概况并前置转换产物，数值一致性/检测一致性/硬件验收/准入分层保留，技术 ID/原始状态/日志/Manifest 折叠且不删字段；`TrainingPresets` 强化分组层级、双语参数名、控件宽度、粘性保存栏与内联保存反馈，不改变参数/默认值/权限/保存合同；`ModelDelivery` 将 DRAFT/PENDING/PUBLISHED/PARTIAL/UNKNOWN 等普通用户状态中文化，保留发布准入、Artifact/Weight 绑定与幂等合同。定向 `native-conversion-history`/`native-model-delivery`/`training-presets-config` 等本地合计 **15 passed**（与 AI 任务/导出合计 **27 passed**，build exit 0）。
+> - **截图证据补齐**：FRS browser Artifact glob 新增 `pc-zoom-*.png`（修正上一轮 shard Artifact 找不到 17 路由高缩放截图的路径遗漏），并补 conversion-detail/training-presets/model-delivery/ai-tasks 文件名；`vue-catalog-preview-<sha>` 仍上传整个 `test-results/vue-catalog/`。新增 `docs/architecture/ui-evidence/vue-final/` 5 张代表截图与 manifest（截图生成源码 `2b94f0dab`；本模型无图像输入，尺寸/非空/来源已核对，最终视觉判断保持 `VISUAL_NOT_VERIFIED` 待 GPT）。Artifact 精确编号以最终回执为准，不写虚构 Run/Artifact ID。
+> - **清册口径不变**：仍 **16/42**；本轮不把 G15.1、G03.1 或其他 C 类项提前关闭，待最新精确 SHA 的 hosted 结果与人工目视后按原口径裁决。**SOFTWARE_ACCEPTANCE=IN_PROGRESS/CI_PENDING**（最新最终 SHA 的正式 CI 尚未收口；G12.4 产品裁决、剩余 C/D 未完成）；**PRODUCT_VISUAL_ACCEPTANCE=VISUAL_NOT_VERIFIED/PARTIAL**（新截图与 R21 未全量）；**FIELD_ACCEPTANCE=BLOCKED/独立授权**（生产、真实 GPU/硬件、Agent、SDK、OSS、新畅联、BM1688）。
+
 > 2026-12-15 18:50 · VUE-FINAL-NATIVE-TAKEOVER（本块优先于下方 30 块；进行中）。
 >
 > - 基线 `5f60296fc1a7a394f5df7625580d73075041e935`；GPT 已核验 FRS `49505555060` 六个 Job 全 SUCCESS（含 P1Z），PR 22/22；不等待该 Run。
