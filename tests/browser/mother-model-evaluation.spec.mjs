@@ -232,12 +232,14 @@ async function prepare(page, request) {
 }
 
 test('mother model evaluation workspace runs the real UI flow', async ({page, request}) => {
-  await prepare(page, request);
+  const project = await prepare(page, request);
   await page.evaluate(() => window.MotherModelEvaluationRuntime.open());
   const panel = page.locator('[data-mother-model-evaluation]');
   await expect(panel).toBeVisible();
   await expect(panel).toContainText('母模型评测');
   await expect(panel.locator('.mmeval-table')).toContainText('浏览器评测');
+  await expect(panel.getByRole('link',{name:'原生母模型评测工作区',exact:true}))
+    .toHaveAttribute('href',new RegExp(`/app/#/projects/${project.id}/quality/mother-model-evaluations\\?returnTo=`));
 
   await panel.locator('[data-mmeval-tab="new"]').click();
   await expect(panel.locator('[data-mmeval-body]')).toContainText('1. 评测素材');

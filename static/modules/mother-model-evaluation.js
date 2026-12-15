@@ -310,6 +310,24 @@ function render() {
     body.prepend(alert);
   }
   drawBoxes();
+  updateNativeEntry();
+}
+
+function updateNativeEntry() {
+  const link = root?.querySelector?.('[data-mmeval-native]');
+  if (!link) return;
+  if (!state.projectId) {
+    link.hidden = true;
+    link.removeAttribute('href');
+    return;
+  }
+  const base = new URL(window.location.href);
+  base.hash = '';
+  base.searchParams.set('spa_handoff', '1');
+  base.searchParams.set('project_id', state.projectId);
+  base.searchParams.set('page', '质量中心');
+  link.hidden = false;
+  link.href = `/app/#/projects/${encodeURIComponent(state.projectId)}/quality/mother-model-evaluations?returnTo=${encodeURIComponent(base.pathname + base.search)}`;
 }
 
 function gtStateText() {
@@ -831,6 +849,7 @@ function mount() {
       <nav class="mmeval-tabs">
         <button class="btn mini" data-mmeval-tab="history">历史评测</button>
         <button class="btn mini" data-mmeval-tab="new">新建评测</button>
+        <a class="btn mini" data-mmeval-native hidden>原生母模型评测工作区</a>
         <button class="btn mini" data-mmeval-close>关闭</button>
       </nav>
     </header>
