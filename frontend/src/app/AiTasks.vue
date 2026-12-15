@@ -81,6 +81,22 @@ function openDetail(row:AiTask){
  resetFailureExport();
  void loadDetail();void loadFailures();
 }
+async function openTaskById(id:string){
+ if(!id)return;
+ detailOpen.value=true;detail.value=null;detailError.value='';actionError.value='';actionNotice.value='';
+ failures.value=[];failuresTotal.value=0;failuresNext.value=null;failuresError.value='';
+ resetFailureExport();
+ detailController?.abort();
+ const c=new AbortController();detailController=c;detailBusy.value=true;
+ try{
+  const next=await fetchAiTaskDetail(projectId,id,c.signal);
+  if(!alive||!detailOpen.value||detailController!==c)return;
+  detail.value=next;detailBusy.value=false;scheduleDetailPoll(id);void loadFailures();
+ }catch(error){
+  if(c.signal.aborted||!alive||!detailOpen.value||detailController!==c)return;
+  detailError.value=browseError(error);
+ }finally{if(detailController===c){detailController=null;detailBusy.value=false}}
+}
 function closeDetail(){
  detailOpen.value=false;stopDetailPoll();
  detailController?.abort();detailController=null;
@@ -244,7 +260,11 @@ async function startFailureExport(format:string){
   if(exportController===c){exportController=null;exportBusy.value=false}
  }
 }
-onMounted(()=>void load());
+onMounted(async()=>{
+ await load();
+ const id=typeof route.query.task==='string'?route.query.task:'';
+ if(id)await openTaskById(id);
+});
 </script>
 <template><section class="ai-tasks" aria-label="AI 标注任务">
  <header class="ai-list-toolbar"><div class="ai-tasks-links"><el-button tag="router-link" type="primary" :to="createTarget">创建任务</el-button><el-button class="workspace-action-tertiary" tag="router-link" :to="{name:'native-cleaning',params:{projectId}}">清洗任务</el-button><el-button v-if="returnHref" tag="a" :href="returnHref">返回来源</el-button><a :href="legacyHref">原完整自动标注</a></div></header>

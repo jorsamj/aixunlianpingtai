@@ -10,6 +10,7 @@
 > - **Embedded 入口扩展**：`MaterialLibrary` 增加原生标签管理入口，`ConversionHistory` 增加原生转换任务详情入口，`ModelAssets` 版本详情增加原生版本详情入口；Legacy 母模型评测页新增原生母模型评测工作区入口；均带 project/returnTo，Legacy 原入口保留。`model-browse.spec.ts` 2 passed、`material-library.spec.ts` 1 passed、`mother-model-evaluation.spec.mjs` 1 passed。
 > - **真实 Chrome 缩放证据增强**：`pc-layout-matrix.spec.mjs` 新增 17 路由 × 125%/150% 真缩放矩阵（含训练创建弹窗和非沉浸路由两侧栏），使用 `chrome.settingsPrivate.setDefaultZoom` 并断言 DPR/宽度；本地 1 passed（41.2s），`2aceb49b4` FRS `49530229400` SUCCESS。R21 仍因三宿主、母模型扫描缩放及转换详情/交付等未全量而保持部分。
 > - **Embedded AI 审核入口**：`AiAnnotationTasks.vue` 对等待确认任务新增直达 `/app/#/projects/:projectId/ai/tasks/:taskId/review` 的“原生审核/进入原生审核”链接，带 returnTo；原 Legacy 审核兼容入口保留。
+> - **Embedded AI 任务详情入口**：只读目录新增“原生详情/原生任务详情”，进入 `/app/#/projects/:projectId/ai/tasks?task=:taskId`；SPA 支持任务 query 深链，读取原 v60 详情与失败分页。AI 导出测试 9 passed。
 > - 清册关闭仍 16/42；G12.4/G15.1 仍为关闭候选；下一步 G15.1 专属 PT 软件链、C 类证据、真实缩放与必要视觉。
 > - **清册口径修正**：VUE-30 的 A=0 不能继续沿用。VUE-FINAL 实际发现两项功能缺口：AI 全量失败导出缺失、Embedded 只读目录正常业务依赖 Legacy；现均已补齐/接入原生 Vue 入口。修复后仍按原 42 项合同保持 16/42，不把功能补齐伪造为关闭项。
 

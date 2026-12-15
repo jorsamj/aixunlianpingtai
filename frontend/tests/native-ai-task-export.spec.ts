@@ -162,6 +162,7 @@ test('Embedded AI task directory enters the same native workspace with project a
   await page.evaluate(()=>window.setPage('AI标注任务正式浏览'));
   const workspace=page.getByRole('link',{name:'原生AI任务工作区',exact:true});
   await expect(workspace).toBeVisible();
+  await expect(page.getByRole('link',{name:'原生详情',exact:true})).toHaveAttribute('href',/\/app\/#\/projects\/p\/ai\/tasks\?task=task-export&returnTo=/);
   await expect(page.getByRole('link',{name:'原生审核',exact:true})).toHaveAttribute('href',/\/app\/#\/projects\/p\/ai\/tasks\/task-export\/review\?returnTo=/);
   const href=await workspace.getAttribute('href');
   expect(href).toContain('/app/#/projects/p/ai/tasks?returnTo=');
@@ -185,4 +186,12 @@ test('Embedded AI task directory carries project context into the native cleanin
   await page.getByRole('link',{name:'原生清洗工作区',exact:true}).click();
   await expect(page).toHaveURL(/\/app\/#\/projects\/p\/ai\/cleaning\?returnTo=/);
   await expect(page.locator('section.cleaning')).toBeVisible();
+});
+
+test('native AI task deep link opens the requested task detail and failure evidence',async({page})=>{
+  await assets(page);
+  await mockTask(page);
+  await page.goto('/app/#/projects/p/ai/tasks?task=task-export');
+  await expect(page.getByRole('dialog',{name:'AI 标注任务：进度与写操作',exact:true})).toBeVisible();
+  await expect(page.getByText('失败 / 未完成素材（3）',{exact:true})).toBeVisible();
 });
