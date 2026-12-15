@@ -184,7 +184,9 @@ assert archive['best']['size_bytes'] == models['best']['size_bytes'], archive
 assert archive['best'].get('sha256'), archive
 assert archive['last']['identity'] in {'recorded_save', 'post_save_rewrite'}, archive
 assert archive['last']['evidence'] == 'last_checkpoint_history', archive
-assert archive['last']['checkpoint_epoch'] == int(telemetry.get('latest_epoch') or 0), archive
+latest_epoch = telemetry.get('latest_epoch')
+assert isinstance(latest_epoch, dict), latest_epoch
+assert archive['last']['checkpoint_epoch'] == int(latest_epoch.get('epoch') or 0), archive
 assert archive['last']['phase'] == 'training', archive
 assert archive['last']['size_bytes'] == models['last']['size_bytes'], archive
 assert result['training_report'].get('best_metrics'), result['training_report'].get('metrics')
