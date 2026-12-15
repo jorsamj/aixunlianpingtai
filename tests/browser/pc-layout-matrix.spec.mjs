@@ -18,17 +18,20 @@ test('PC layout matrix keeps every primary route inside the viewport',async({pag
   }
   const algorithm=await request.post(`/api/v12/projects/${project}/algorithms`,{data:{name:'PC布局算法',algorithm_type:'yolo_ultralytics'}});
   expect(algorithm.ok(),await algorithm.text()).toBe(true);
-  const routes=['overview','quality','algorithms','training/tasks','materials','ai/cleaning','labels','nodes/environments'];
+  const routes=['overview','quality','algorithms','training/tasks','materials','ai/cleaning','labels','nodes/environments','migration-center','training-presets','storage','changlian-data'];
   const ready={
     overview:'.overview', quality:'.quality-centre', algorithms:'.algorithm-library-heading',
     'training/tasks':'.training-tasks', materials:'.material-library', 'ai/cleaning':'.cleaning',
     labels:'.label-tabs', 'nodes/environments':'.training-environments',
+    'migration-center':'.migration-center', 'training-presets':'.preset-page',
+    storage:'section[aria-label="存储管理"]', 'changlian-data':'.cloud-browser',
   };
   const viewports=[[1280,720],[1366,768],[1440,900],[1920,1080]];
   for(const [width,height] of viewports){
     await page.setViewportSize({width,height});
     for(const route of routes){
       await page.goto(`/app/#/projects/${project}/${route}`);
+      await page.evaluate(()=>window.scrollTo(0,0));
       // A route-owned ready marker, not a fixed sleep, is the page-loaded evidence.
       await expect(page.locator(ready[route])).toBeVisible({timeout:20000});
       const geometry=await page.evaluate(()=>{
@@ -69,6 +72,7 @@ test('PC layout matrix keeps every primary route inside the viewport',async({pag
     // R21.2: the real training-create dialog must stay horizontally centered,
     // inside the viewport and never exceed its width at every PC size.
     await page.goto(`/app/#/projects/${project}/training/tasks`);
+    await page.evaluate(()=>window.scrollTo(0,0));
     await page.getByRole('button',{name:'新建训练',exact:true}).click();
     const createDialog=page.getByRole('dialog',{name:'创建训练任务',exact:true});
     await createDialog.getByRole('button',{name:/PC布局算法/}).click();
