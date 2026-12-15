@@ -13,16 +13,16 @@
     </header>
 
     <el-alert v-if="error" :title="error" type="error" :closable="false" class="preset-alert"/>
-    <el-alert v-if="notice" :title="notice" type="success" :closable="false" class="preset-alert"/>
     <el-alert v-if="conflict" title="训练策略已被其他管理员修改，请重新读取后再保存。" type="warning" :closable="false" class="preset-alert">
       <el-button size="small" @click="load">重新读取</el-button>
     </el-alert>
 
-    <div class="preset-toolbar">
+    <div class="preset-toolbar" role="group" aria-label="训练策略操作">
       <el-button :loading="busy" @click="load">刷新</el-button>
       <el-button :disabled="!canEdit || busy" @click="resetDefaults">恢复平台默认值</el-button>
       <el-button type="primary" :disabled="!canEdit || busy || !dirty" :loading="saving" @click="save">保存训练策略</el-button>
       <span class="preset-dirty" v-if="dirty">有未保存的修改</span>
+      <span class="preset-saved" v-else-if="notice" role="status">{{ notice }}</span>
     </div>
 
     <el-tabs v-model="mode" class="preset-tabs">
@@ -87,21 +87,21 @@ const stages=[
   {key:'iteration',label:'迭代训练',detail:'继承正式当前有效版本时使用'},
 ];
 const fields=[
-  {key:'epochs',label:'Epochs',type:'int',min:1,max:2000,hint:'本次训练最大轮数'},
-  {key:'imgsz',label:'图像尺寸',type:'int',min:32,max:4096,step:32,hint:'必须是 32 的倍数'},
-  {key:'workers',label:'DataLoader Workers',type:'int',min:0,max:64,hint:'默认数据加载线程数'},
-  {key:'precision',label:'精度',type:'choice',options:['auto','fp16','bf16','fp32'],hint:'任务实际精度以创建页冻结值为准'},
-  {key:'amp',label:'AMP',type:'bool',hint:'fp32 精度下必须关闭'},
-  {key:'patience',label:'早停耐心',type:'int',min:1,max:500,hint:'连续无提升的最大轮数'},
-  {key:'early_stopping_enabled',label:'启用早停',type:'bool',hint:'达到耐心后提前结束'},
-  {key:'time',label:'最长训练时长（小时）',type:'time',min:0,max:100000,step:0.5,hint:'0 表示不限制'},
-  {key:'optimizer',label:'优化器',type:'choice',options:['auto','SGD','Adam','AdamW','Adamax','NAdam','RAdam','RMSProp'],hint:'auto 交给 Ultralytics 选择'},
-  {key:'lr0',label:'初始学习率',type:'float',min:0,max:1,step:0.001,hint:'lr0'},
-  {key:'weight_decay',label:'权重衰减',type:'float',min:0,max:1,step:0.0005,hint:'weight_decay'},
-  {key:'mosaic',label:'Mosaic',type:'float',min:0,max:1,step:0.05,hint:'0～1'},
-  {key:'fliplr',label:'左右翻转',type:'float',min:0,max:1,step:0.05,hint:'0～1'},
-  {key:'hsv_s',label:'HSV 饱和度',type:'float',min:0,max:1,step:0.05,hint:'0～1'},
-  {key:'degrees',label:'旋转角度',type:'float',min:0,max:180,step:1,hint:'0～180'},
+  {key:'epochs',label:'训练轮数 Epochs',type:'int',min:1,max:2000,hint:'本次训练最大轮数'},
+  {key:'imgsz',label:'图像尺寸 imgsz',type:'int',min:32,max:4096,step:32,hint:'必须是 32 的倍数'},
+  {key:'workers',label:'数据加载线程 Workers',type:'int',min:0,max:64,hint:'默认数据加载线程数'},
+  {key:'precision',label:'训练精度 precision',type:'choice',options:['auto','fp16','bf16','fp32'],hint:'任务实际精度以创建页冻结值为准'},
+  {key:'amp',label:'混合精度 AMP',type:'bool',hint:'fp32 精度下必须关闭'},
+  {key:'patience',label:'早停耐心 patience',type:'int',min:1,max:500,hint:'连续无提升的最大轮数'},
+  {key:'early_stopping_enabled',label:'启用早停 early_stopping',type:'bool',hint:'达到耐心后提前结束'},
+  {key:'time',label:'最长训练时长 time（小时）',type:'time',min:0,max:100000,step:0.5,hint:'0 表示不限制'},
+  {key:'optimizer',label:'优化器 optimizer',type:'choice',options:['auto','SGD','Adam','AdamW','Adamax','NAdam','RAdam','RMSProp'],hint:'auto 交给 Ultralytics 选择'},
+  {key:'lr0',label:'初始学习率 lr0',type:'float',min:0,max:1,step:0.001,hint:'相对初始学习率'},
+  {key:'weight_decay',label:'权重衰减 weight_decay',type:'float',min:0,max:1,step:0.0005,hint:'权重衰减系数'},
+  {key:'mosaic',label:'Mosaic 拼接增强',type:'float',min:0,max:1,step:0.05,hint:'0～1'},
+  {key:'fliplr',label:'水平翻转 fliplr',type:'float',min:0,max:1,step:0.05,hint:'0～1'},
+  {key:'hsv_s',label:'HSV 饱和度 hsv_s',type:'float',min:0,max:1,step:0.05,hint:'0～1'},
+  {key:'degrees',label:'旋转角度 degrees',type:'float',min:0,max:180,step:1,hint:'0～180'},
 ];
 const fieldGroups=[
   {key:'basic',label:'训练基础',keys:['epochs','imgsz','workers','precision','amp','time']},
@@ -156,19 +156,22 @@ onMounted(()=>{void load()});
 .preset-head{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;align-items:flex-start}
 .preset-hint{margin:0;max-width:760px;color:var(--workspace-muted,#52525b);line-height:1.6;font-size:13px}
 .preset-meta{display:flex;flex-wrap:wrap;gap:10px;align-items:center;color:var(--workspace-muted,#52525b);font-size:12px}
-.preset-toolbar{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.preset-toolbar{position:sticky;top:var(--ui-shell-header,52px);z-index:2;display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:8px 10px;margin:0 -10px;background:var(--ui-frost,rgba(255,255,255,.92));border:1px solid var(--workspace-line,#e4e4e7);border-radius:10px;backdrop-filter:blur(var(--ui-blur-popover,10px))}
+.preset-toolbar :deep(.el-button){margin:0}
 .preset-dirty{font-size:12px;color:#b45309}
+.preset-saved{font-size:12px;color:var(--el-color-success,#16a34a)}
 .preset-tabs{background:var(--workspace-surface,#fff);border:1px solid var(--workspace-line,#e4e4e7);border-radius:10px;padding:8px 16px 16px}
 .preset-card{padding:12px 0;border-top:1px dashed var(--workspace-line,#e4e4e7)}
 .preset-card:first-of-type{border-top:0}
 .preset-card-head{display:flex;gap:10px;align-items:baseline;margin-bottom:10px}
-.preset-card-head h2{margin:0;font-size:15px}
+.preset-card-head h2{margin:0;font-size:16px;font-weight:700}
 .preset-card-head small{color:var(--workspace-muted,#52525b)}
-.preset-group{margin-top:12px}
-.preset-group>h3{margin:0 0 8px;font-size:13px;color:var(--workspace-muted,#52525b);font-weight:600}
-.preset-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px 16px}
-.preset-field{display:grid;gap:4px;font-size:13px}
-.preset-field>span{color:var(--workspace-text,#18181b)}
+.preset-group{margin-top:14px;padding-left:12px;border-left:2px solid var(--ui-border,#dee4ed)}
+.preset-group>h3{margin:0 0 10px;font-size:14px;color:var(--workspace-text,#18181b);font-weight:700;letter-spacing:.01em}
+.preset-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px 18px;align-items:start}
+.preset-field{display:grid;gap:6px;font-size:13px;min-width:0}
+.preset-field>span{color:var(--workspace-text,#18181b);font-weight:600}
+.preset-field :deep(.el-input-number),.preset-field :deep(.el-select){width:100%;max-width:320px;min-width:0}
 .preset-field-hint{color:var(--workspace-muted,#71717a);font-size:11px;line-height:1.5}
 .preset-alert{max-width:980px}
 </style>

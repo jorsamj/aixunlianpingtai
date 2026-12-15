@@ -809,6 +809,11 @@ jobs:
             test-results/**/cleaning-confirmation-*.png
             test-results/**/pc-layout-*.png
             test-results/**/pc-create-dialog-*.png
+            test-results/**/pc-zoom-*.png
+            test-results/**/conversion-detail-*.png
+            test-results/**/training-presets-*.png
+            test-results/**/model-delivery-*.png
+            test-results/**/ai-tasks-*.png
             test-results/**/mother-model-eval-cancelled-*.png
             test-results/**/ai-review-partial-*.png
             test-results/**/native-ai-review-finish-*.png
