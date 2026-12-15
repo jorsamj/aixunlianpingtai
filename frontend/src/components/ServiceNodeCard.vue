@@ -26,7 +26,7 @@ const cuda=computed(()=>props.node.runtime?.cuda_available===true?'CUDA 已上�
   :props.node.runtime?.cuda_version?`CUDA ${props.node.runtime.cuda_version}（可用性未核验）`:'运行环境未上报');
 </script>
 <template><article class="node-card" :aria-label="node.display_name||node.node_id">
- <header><div><h2>{{ node.display_name||'未命名节点' }}</h2><small>{{ node.node_id }}</small></div><el-tag :type="node.status==='ONLINE'?'success':'info'" effect="plain">{{ nodeStatusMeta(node.status).label }}</el-tag></header>
+ <header><div><h2>{{ node.display_name||'未命名节点' }}</h2><small :title="node.node_id">{{ node.node_id }}</small></div><el-tag :type="node.status==='ONLINE'?'success':'info'" effect="plain">{{ nodeStatusMeta(node.status).label }}</el-tag></header>
  <p class="node-summary">
   <span :class="{stale:heartbeat.stale}">心跳 {{ heartbeat.text }}</span>
   <span>{{ cuda }}</span>
@@ -35,7 +35,7 @@ const cuda=computed(()=>props.node.runtime?.cuda_available===true?'CUDA 已上�
   <span>任务 中央 {{ durableTasks.length }} · Agent 上报 {{ reportedTasks.length }}</span>
   <span>调度准入：需独立证据</span>
  </p>
- <dl class="node-meta"><div><dt>连接类型</dt><dd>{{ node.connection_mode==='local'?'本地 Agent':node.connection_mode==='agent'?'远程 Agent':'未上报' }}</dd></div><div><dt>节点地址</dt><dd>{{ node.agent_url||'未登记（仅心跳）' }}</dd></div><div><dt>操作系统 / CPU 架构</dt><dd>{{ node.os_name||'系统未上报' }} / {{ node.architecture||'架构未上报' }}</dd></div><div><dt>最近心跳</dt><dd>{{ node.last_heartbeat_at||'未上报' }}</dd></div><div><dt>Agent 版本</dt><dd>{{ node.agent_version||'未上报' }}<small v-if="node.build_id"> / {{ node.build_id }}</small></dd></div></dl>
+ <dl class="node-meta"><div><dt>连接类型</dt><dd>{{ node.connection_mode==='local'?'本地 Agent':node.connection_mode==='agent'?'远程 Agent':'未上报' }}</dd></div><div><dt>节点地址</dt><dd :title="node.agent_url||''">{{ node.agent_url||'未登记（仅心跳）' }}</dd></div><div><dt>操作系统 / CPU 架构</dt><dd>{{ node.os_name||'系统未上报' }} / {{ node.architecture||'架构未上报' }}</dd></div><div><dt>最近心跳</dt><dd>{{ node.last_heartbeat_at||'未上报' }}</dd></div><div><dt>Agent 版本</dt><dd>{{ node.agent_version||'未上报' }}<small v-if="node.build_id"> / {{ node.build_id }}</small></dd></div></dl>
  <section class="node-capabilities"><div v-for="[key,label] in groups" :key="key" :aria-label="label"><span>{{ label }}</span><div><el-tag v-for="cap in node[key]||[]" :key="cap" type="info" effect="plain">{{ cap }}</el-tag><small v-if="!node[key]?.length">{{ key==='effective_capabilities'?'暂无有效能力':key==='allowed_capabilities'?'未授权能力':'未上报能力' }}</small></div></div><div aria-label="当前可调度能力"><span>当前可调度能力</span><div><small>未提供独立调度准入证据</small></div></div></section>
  <div class="node-meters"><ResourceMeter label="CPU 使用率" :value="node.resources?.cpu?.usage_percent" :detail="`${node.resources?.cpu?.physical_cores??'未上报'} 物理核 / ${node.resources?.cpu?.logical_cores??'未上报'} 逻辑核`"/><ResourceMeter label="内存使用率" :value="node.resources?.memory?.usage_percent" :detail="`${bytes(node.resources?.memory?.used_bytes)} / ${bytes(node.resources?.memory?.total_bytes)}，可用 ${bytes(node.resources?.memory?.available_bytes)}`"/></div>
  <section class="node-gpus" aria-label="已上报 GPU 信息"><h3>已上报 GPU</h3><p v-if="!node.resources?.gpu?.gpus?.length">未上报 GPU 设备信息</p><p v-if="node.resources?.gpu?.error">{{ node.resources.gpu.error }}</p><div v-for="(gpu,index) in node.resources?.gpu?.gpus||[]" :key="gpu.id||index" class="node-device"><strong>{{ gpu.name||'设备名称未上报' }}</strong><small>{{ gpu.id||`上报序号 ${gpu.index??index}` }}</small><ResourceMeter label="GPU 使用率" :value="gpu.utilization_percent" :detail="`显存 ${bytes(gpu.memory_used_bytes)} / ${bytes(gpu.memory_total_bytes)}，空闲 ${bytes(gpu.memory_free_bytes)}`"/></div></section>
@@ -45,6 +45,7 @@ const cuda=computed(()=>props.node.runtime?.cuda_available===true?'CUDA 已上�
 </article></template>
 <style scoped>
 .node-summary{display:flex;flex-wrap:wrap;gap:4px 12px;margin:0 0 10px;font-size:12px;color:var(--workspace-muted,#52525b)}
+.node-card>header small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .node-summary span{white-space:nowrap}
 .node-summary .stale{color:var(--el-color-warning)}
 </style>
