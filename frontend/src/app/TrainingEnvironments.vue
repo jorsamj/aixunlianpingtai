@@ -493,10 +493,10 @@ loadAll();
     </dl>
     <el-alert v-if="devices.error" :title="devices.error" type="warning" :closable="false"/>
     <el-table v-if="devices.gpus?.length" :data="devices.gpus" row-key="id" size="small" max-height="260">
-     <el-table-column label="GPU" min-width="200"><template #default="{row}">{{row.id||'未提供'}} · {{row.name||'名称未提供'}}</template></el-table-column>
+     <el-table-column label="GPU" min-width="200" show-overflow-tooltip><template #default="{row}">{{row.id||'未提供'}} · {{row.name||'名称未提供'}}</template></el-table-column>
      <el-table-column label="可用" width="90"><template #default="{row}"><el-tag :type="row.available?'success':'info'" effect="plain" size="small">{{row.available?'可用':'不可用'}}</el-tag></template></el-table-column>
      <el-table-column label="显存" width="110"><template #default="{row}">{{row.memory_total_mb?row.memory_total_mb+' MB':'未提供'}}</template></el-table-column>
-     <el-table-column label="错误" min-width="160"><template #default="{row}">{{row.error||'—'}}</template></el-table-column>
+     <el-table-column label="错误" min-width="160" show-overflow-tooltip><template #default="{row}">{{row.error||'—'}}</template></el-table-column>
     </el-table>
     <p v-else class="env-note">本次探测没有上报 GPU；CPU 训练资格与可调度性仍由调度与资源证据决定。</p>
    </template>
@@ -543,7 +543,7 @@ loadAll();
       <small>{{assetSource(row)}} · {{sizeText(row.size_bytes)}}</small>
      </template>
     </el-table-column>
-    <el-table-column label="模型结构" min-width="155">
+    <el-table-column label="模型结构" min-width="155" show-overflow-tooltip>
      <template #default="{row}">{{row.architecture||row.framework||'未验证'}}
       <small>{{row.task||'任务未验证'}} · {{typeof row.nc==='number'?`${row.nc} 类`:'类别数未验证'}}</small>
      </template>
