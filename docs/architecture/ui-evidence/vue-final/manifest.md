@@ -37,7 +37,7 @@
 - `vue-app-perf-c73fd546e5fc38c3713303cba3b658acb8db8528`：ID `16905019287`
 - `browser-fonts-c73fd546e5fc38c3713303cba3b658acb8db8528`：ID `16902604802`
 
-本轮视觉整改代码/截图提交 `8ad8a5e3b304ce996d6bf96e2e061e73af078b83` 的 FRS 由本次推送触发，Artifact 名称以 `vue-catalog-preview-8ad8a5e3…`、`ai-annotation-ui-8ad8a5e3…-shard-1/2/3`、`p1z-workbench-8ad8a5e3…` 上传；精确编号在最终交付回执中按新 Run 记录，不把旧 SHA 的 Artifact 冒充新 SHA。训练报告成功截图是明确标记的隔离合成夹具，非真实训练指标；真实 hosted 训练证据仍在精确 SHA 的 shard Artifact 中。
+本轮推送（包含视觉整改代码/截图提交 `8ad8a5e3b304ce996d6bf96e2e061e73af078b83` 与台账/证据更新）触发新的 FRS；其 Artifact 名称按该次最终推送 SHA 生成（`vue-catalog-preview-<final-sha>`、`ai-annotation-ui-<final-sha>-shard-1/2/3`、`p1z-workbench-<final-sha>`），精确编号在最终交付回执中按新 Run 记录，不把旧 SHA 的 Artifact 冒充新 SHA。训练报告成功截图是明确标记的隔离合成夹具，非真实训练指标；真实 hosted 训练证据仍在精确 SHA 的 shard Artifact 中。
 
 `tests/browser/pc-layout-matrix.spec.mjs` 的高缩放截图文件名仍为 `pc-zoom-<route>-1280x720-zoom-<125|150>.png`；本轮新增的创建弹窗截图文件名为 `pc-create-dialog-1280x720-zoom-<125|150>.png`、`pc-create-dialog-actions-1280x720-zoom-<125|150>.png` 与 `pc-create-dialog-step3-1280x720-zoom-150.png`，现有 `pc-create-dialog-*.png` glob 已覆盖，未另建工作流或 Artifact 机制。
 
