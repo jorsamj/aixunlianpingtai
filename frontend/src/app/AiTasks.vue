@@ -243,8 +243,8 @@ onMounted(()=>void load());
    <h3 class="ai-failures-title">失败 / 未完成素材（{{failuresTotal}}）</h3>
    <el-alert v-if="failuresError" :title="failuresError" type="error" :closable="false"/>
    <el-table v-loading="failuresBusy" :data="failures" size="small" empty-text="没有可核验的失败素材（候选未生成或全部成功）">
-    <el-table-column label="文件名" min-width="170"><template #default="{row}">{{row.filename||row.image_id}}</template></el-table-column>
-    <el-table-column label="错误证据" min-width="220"><template #default="{row}">{{row.retry_suggestion||row.error||row.error_code||'未提供'}}</template></el-table-column>
+    <el-table-column label="文件名" min-width="170" show-overflow-tooltip><template #default="{row}">{{row.filename||row.image_id}}</template></el-table-column>
+    <el-table-column label="错误证据" min-width="220" show-overflow-tooltip><template #default="{row}">{{row.retry_suggestion||row.error||row.error_code||'未提供'}}</template></el-table-column>
     <el-table-column label="操作" width="200"><template #default="{row}"><el-button link type="primary" @click="locateMaterial(row.image_id)">在素材库定位</el-button><el-button v-if="detailView.canRetry" link :loading="actionBusy==='retry:'+row.image_id" :disabled="!!actionBusy" @click="runRetryFailed(row.image_id)">重试该图</el-button></template></el-table-column>
    </el-table>
    <el-button v-if="failuresNext" size="small" :disabled="failuresBusy" @click="loadFailures(failuresNext)">加载更多失败素材</el-button>
@@ -253,7 +253,7 @@ onMounted(()=>void load());
  </el-dialog>
 </section></template>
 <style scoped>
-.ai-tasks{min-width:0}header,form,footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{justify-content:space-between}header h2{margin:0}header p{margin:6px 0 0;color:#777;font-size:13px;max-width:820px}.ai-tasks-links{display:flex;align-items:center;gap:12px}form{margin:20px 0}form .el-select{width:190px}footer{justify-content:flex-end;margin-top:16px}.ai-tasks-secondary{display:block;color:#777;font-size:12px;margin-top:4px;overflow-wrap:anywhere}.ai-tasks-note{font-size:13px;color:#955323}.ai-tasks-actions{display:flex;flex-direction:column;align-items:flex-start;gap:2px}.ai-tasks-actions :deep(.el-button){margin:0}.ai-tasks :deep(.el-table__row){cursor:pointer}.ai-detail-head{display:flex;align-items:center;gap:10px;margin-bottom:10px}.ai-detail-head small{color:#777;overflow-wrap:anywhere}.ai-detail-line{font-size:13px;color:#475569}.ai-detail-actions{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0}.ai-detail-actions :deep(.el-button){margin:0}.ai-action-notice{font-size:13px;color:#166534}.ai-failures-title{margin:18px 0 8px;font-size:15px}
+.ai-tasks{min-width:0}header,form,footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{justify-content:space-between}header h2{margin:0}header p{margin:6px 0 0;color:var(--workspace-muted);font-size:13px;max-width:820px}.ai-tasks-links{display:flex;align-items:center;gap:12px}form{margin:20px 0}form .el-select{width:190px}footer{justify-content:flex-end;margin-top:16px}.ai-tasks-secondary{display:block;color:var(--workspace-muted);font-size:12px;margin-top:4px;overflow-wrap:anywhere}.ai-tasks-note{font-size:13px;color:var(--el-color-warning)}.ai-tasks-actions{display:flex;flex-direction:column;align-items:flex-start;gap:2px}.ai-tasks-actions :deep(.el-button){margin:0}.ai-tasks :deep(.el-table__row){cursor:pointer}.ai-detail-head{display:flex;align-items:center;gap:10px;margin-bottom:10px}.ai-detail-head small{color:var(--workspace-muted);overflow-wrap:anywhere}.ai-detail-line{font-size:13px;color:var(--workspace-muted)}.ai-detail-actions{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0}.ai-detail-actions :deep(.el-button){margin:0}.ai-action-notice{font-size:13px;color:var(--el-color-success)}.ai-failures-title{margin:18px 0 8px;font-size:15px}
 .ai-list-toolbar{justify-content:flex-end}
 .ai-tasks-links{flex-wrap:wrap}
 .ai-tasks-links :deep(.el-button){margin:0}

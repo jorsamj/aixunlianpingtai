@@ -36,6 +36,11 @@ const statusTones:Partial<Record<string,StatusTone>>={
 const active=(value:string)=>['creating','pending','running','cancelling'].includes(value);
 const stoppable=(value:string)=>['pending','running'].includes(value);
 const label=(value:string)=>statusLabels[value]||'状态未核实';
+const formatTime=(value?:string)=>{
+ if(!value)return '';
+ const date=new Date(value);
+ return Number.isNaN(date.getTime())?value:date.toLocaleString('zh-CN',{hour12:false,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'});
+};
 const sampleIndex=ref(0),runId=ref('');
 const sample=computed(()=>batch.value?.samples[sampleIndex.value]);
 const run=computed(()=>batch.value?.runs.find(row=>row.run_id===runId.value));
@@ -335,10 +340,10 @@ onBeforeUnmount(()=>{window.clearInterval(poll);controller.abort();clearImages()
    <div class="mme-panel">
     <el-table :data="history" v-loading="reads.busy.history" empty-text="暂无评测批次">
      <el-table-column label="评测批次" prop="name" min-width="240" show-overflow-tooltip/>
-     <el-table-column label="状态" min-width="115"><template #default="{row}">{{ label(row.status) }}</template></el-table-column>
+     <el-table-column label="状态" min-width="115"><template #default="{row}"><WorkspaceStatus :tone="statusTones[row.status]||'unknown'" :label="label(row.status)"/></template></el-table-column>
      <el-table-column label="运行数" min-width="90"><template #default="{row}">{{ row.runs.length }}</template></el-table-column>
      <el-table-column label="图片数" prop="sample_count" min-width="90"/>
-     <el-table-column label="创建时间" prop="created_at" min-width="190"/>
+     <el-table-column label="创建时间" prop="created_at" min-width="190"><template #default="{row}">{{formatTime(row.created_at)}}</template></el-table-column>
      <el-table-column label="操作" width="120"><template #default="{row}">
       <el-button link type="primary" @click="locationFor(row.batch_id)">查看批次</el-button>
      </template></el-table-column>
@@ -432,7 +437,7 @@ onBeforeUnmount(()=>{window.clearInterval(poll);controller.abort();clearImages()
    <p v-else-if="reads.busy.reports||reads.busy.report" role="status">正在读取历史报告</p>
    <p v-else-if="reportsOpen&&!reports.length">暂无历史指标报告</p>
    <div v-if="reports.length" class="mme-actions">
-    <el-button v-for="item in reports" :key="item.report_id" @click="showReport(item.report_id)">{{item.created_at||item.report_id}}</el-button>
+    <el-button v-for="item in reports" :key="item.report_id" @click="showReport(item.report_id)">{{formatTime(item.created_at)||item.report_id}}</el-button>
    </div>
    <section v-if="report">
     <p>{{report.evidence_status==='formal'?'正式历史报告':'历史报告，证据待核验'}}

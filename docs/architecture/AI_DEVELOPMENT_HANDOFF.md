@@ -11,8 +11,9 @@
 - 基线：`8f43cdb22`，VERSION `42.24.592`，PR #18 Open Draft；旧 FRS `49375195860` 已由 GPT 独立核验为 FAILURE（157 passed / 1 failed，失败为 Embedded roundtrip 面板遮挡），不等待、不取消、不再记 CI_PENDING。
 - **P0 Embedded 转池撤销遮挡**：根因是转池回执面板按产品设计保留并覆盖右侧检查器，原测试直接点击被遮挡的检查器按钮；回执结果阶段缺少稳定关闭入口。已在真实转池结果中保留“撤销本次转出”回执，并补“关闭回执”按钮；测试按正常流程校验回执、显式关闭面板，再点击“撤销原转池”，真实撤销请求成功、负样本成员移除、GT 保持原状态。未删除合法回执、未用 force/z-index/sleep。
 - **P0 终态展示**：`annotationTaskView` 对 SUCCEEDED/PARTIAL_SUCCESS/FAILED/CANCELLED/BLOCKED 终态优先使用最终状态，屏蔽残留 `APPLYING_REVIEW` 主提示；任务详情弹窗将“当前处理”改为“最终状态”，终态显示“任务已结束 · 失败 N 张”，并把进度口径改为“已处理（含失败） / 总计”，避免 100% 被误读为成功率。
-- 本地验证：`node --test tests/frontend/annotation-task-view.test.mjs` 12 passed；三宿主 roundtrip 4 passed（含 Embedded 回执关闭后撤销）；Embedded 结束整批 1 passed（含真实 workbench 截图、确认文案断言、终态无“正在统一标签”断言）；SPA 结束整批 1 passed；前端 build exit 0。
-- 待办：G12.2 权限、全站视觉 A–E 组、截图与最新精确 SHA CI。
+- **P1 视觉批次**：`MigrationCenter` 去除与 Shell 重复的 h1，改用隐藏 JSON 诊断、中文任务状态、设计 Token 和长 ID 安全布局，新增 `migration-center-1280x720.png`；`TrainingPresets` 去除重复 h1，保留只读/并发回执；`MotherModelEvaluation` 历史状态改为带色调状态标识并本地化时间；`AiTasks` 错误/文件列增加截断提示并替换硬编码颜色；`MaterialUpload` 硬编码颜色改回共享 Token。对应本地测试 6 passed（migration-center、training-presets ×3、ai-tasks、native-mother-model-evaluation）。
+- 本地验证：`node --test tests/frontend/annotation-task-view.test.mjs` 12 passed；三宿主 roundtrip 4 passed（含 Embedded 回执关闭后撤销）；Embedded 结束整批 1 passed（含真实 workbench 截图、确认文案断言、终态无“正在统一标签”断言）；SPA 结束整批 1 passed；视觉批次 6 passed；前端 build exit 0。
+- 待办：G12.2 权限、视觉 B/D 组复核、全站截图与最新精确 SHA CI。
 
 ## 2026-12-15 · VUE-MIGRATION-28 独立审计整改（P0 专项）
 

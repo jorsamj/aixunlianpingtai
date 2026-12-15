@@ -2,7 +2,6 @@
   <section class="preset-page" aria-label="训练策略配置">
     <header class="preset-head">
       <div>
-        <h1>训练策略</h1>
         <p class="preset-hint">快速、完整、复杂三种训练模式由平台统一维护；创建训练时按模式读取并冻结到任务中，之后修改模板不会改变已创建的任务。</p>
       </div>
       <div class="preset-meta">
@@ -144,8 +143,7 @@ onMounted(()=>{void load()});
 <style scoped>
 .preset-page{display:grid;gap:14px;padding:16px 20px 32px}
 .preset-head{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;align-items:flex-start}
-.preset-head h1{margin:0;font-size:20px}
-.preset-hint{margin:6px 0 0;max-width:760px;color:var(--workspace-muted,#52525b);line-height:1.6;font-size:13px}
+.preset-hint{margin:0;max-width:760px;color:var(--workspace-muted,#52525b);line-height:1.6;font-size:13px}
 .preset-meta{display:flex;flex-wrap:wrap;gap:10px;align-items:center;color:var(--workspace-muted,#52525b);font-size:12px}
 .preset-toolbar{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
 .preset-dirty{font-size:12px;color:#b45309}

@@ -41,7 +41,8 @@ test('an administrator edits and saves the platform training policy',async({page
   return route.fulfill({status:404,json:{detail:'unexpected '+path}});
  });
  await page.goto('/app/#/projects/p/training-presets');
- await expect(page.locator('.preset-page h1')).toHaveText('训练策略');
+ await expect(page.locator('.preset-page h1')).toHaveCount(0);
+ await expect(page.getByRole('banner').getByRole('heading',{name:'训练策略',exact:true})).toHaveCount(1);
  await expect(page.getByText('版本 3')).toBeVisible();
  await page.getByRole('tab',{name:'快速训练',exact:true}).click();
  const firstStage=page.locator('[aria-label="快速训练 · 首次训练"]');
