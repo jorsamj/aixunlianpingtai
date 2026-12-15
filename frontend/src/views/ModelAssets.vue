@@ -4,6 +4,7 @@ import type {BrowseContext,AlgorithmSummary,Paged,VersionPage,ModelVersion,Versi
 import {modelBrowseApi,shownValue} from '../api/model-browse';
 import {useReadScope} from '../composables/useReadScope';
 import PageHeader from '../components/PageHeader.vue';
+import {nativeWorkspaceHref} from './native-workspace';
 import AlgorithmEditor from '../components/AlgorithmEditor.vue';
 import ModelVersionDetails from '../components/ModelVersionDetails.vue';
 const props=defineProps<{context:BrowseContext}>(),api=modelBrowseApi(props.context),reads=useReadScope(props.context);
@@ -26,6 +27,12 @@ function reportVersion(row:ModelVersion){closeDetail();if(row.training_job_id)pr
 function delivery(row:ModelVersion){closeDetail();props.context.openDelivery?.({algorithmId:selected.value,versionId:row.id,algorithmName:versions.value?.algorithm.name,versionName:row.version_name})}
 function history(row:ModelVersion){closeDetail();props.context.openHistory({algorithmId:selected.value,versionId:row.id,algorithmName:versions.value?.algorithm.name,versionName:row.version_name})}
 onMounted(()=>{void loadAlgorithms();if(selected.value)void loadVersions()});
+function nativeVersionHref(id:string){
+ return nativeWorkspaceHref(props.context.projectId,'algorithms','算法列表',{
+  query:{algorithm:selected.value,version:id},
+  returnQuery:{algorithm_id:selected.value,version_id:id},
+ });
+}
 </script>
 <template><section class="catalog-preview model-assets" aria-label="模型资产与算法版本只读浏览">
  <PageHeader :title="context.algorithmManagement?'算法管理与模型版本':'模型资产与算法版本'" eyebrow="模型管理 / 版本浏览" description="按项目浏览版本身份、已有元数据与转换关系。" :badge="context.algorithmManagement?'正式管理':'只读浏览'" @back="context.returnToManagement"/>
@@ -43,5 +50,5 @@ onMounted(()=>{void loadAlgorithms();if(selected.value)void loadVersions()});
   <footer v-if="versions" class="preview-pagination"><span>共 {{ versions.total }} 个版本</span><el-pagination layout="prev, pager, next" :pager-count="5" :page-size="20" :total="versions.total" :current-page="versions.page" @current-change="changeVersionPage"/></footer>
  </section></div>
  <el-drawer v-if="editor" :model-value="true" :title="editingId?'算法详情与基本编辑':'新增本地算法'" size="min(620px, 100vw)" :append-to-body="false" :lock-scroll="false" :before-close="closeEditor"><AlgorithmEditor :context="context" :algorithm-id="editingId" @close="closeEditor" @saved="saved"/></el-drawer>
- <el-drawer :model-value="drawer" title="模型版本详情" size="min(680px, 100vw)" :append-to-body="false" :lock-scroll="false" :before-close="closeDetail"><el-skeleton v-if="reads.busy.detail" :rows="8" animated/><el-alert v-else-if="reads.errors.detail" :title="reads.errors.detail" type="error" :closable="false"/><ModelVersionDetails v-else-if="detail" :detail="detail"/><template #footer><el-button @click="closeDetail">关闭版本详情</el-button><el-button v-if="detail" @click="context.openLegacy({algorithmId:selected,versionId:detail.version.id})">原版本转换 / 验证</el-button><el-button v-if="detail&&context.openDelivery" @click="delivery(detail.version)">模型交付</el-button><el-button v-if="detail" type="primary" @click="history(detail.version)">查看转换历史</el-button></template></el-drawer>
+ <el-drawer :model-value="drawer" title="模型版本详情" size="min(680px, 100vw)" :append-to-body="false" :lock-scroll="false" :before-close="closeDetail"><el-skeleton v-if="reads.busy.detail" :rows="8" animated/><el-alert v-else-if="reads.errors.detail" :title="reads.errors.detail" type="error" :closable="false"/><ModelVersionDetails v-else-if="detail" :detail="detail"/><template #footer><el-button @click="closeDetail">关闭版本详情</el-button><el-button v-if="detail&&!context.algorithmManagement" tag="a" type="primary" :href="nativeVersionHref(detail.version.id)">进入原生版本详情</el-button><el-button v-if="detail" @click="context.openLegacy({algorithmId:selected,versionId:detail.version.id})">原版本转换 / 验证</el-button><el-button v-if="detail&&context.openDelivery" @click="delivery(detail.version)">模型交付</el-button><el-button v-if="detail" type="primary" @click="history(detail.version)">查看转换历史</el-button></template></el-drawer>
 </section></template>

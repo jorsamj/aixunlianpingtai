@@ -34,6 +34,7 @@ test('summary, lazy versions and evidence details lead into paged version histor
  await page.getByRole('button',{name:'选择算法算法 00',exact:true}).click();await expect(page.getByRole('region',{name:'模型版本列表',exact:true}).getByText('当前版本',{exact:true})).toHaveCount(2);
  expect(h.requests.filter(row=>row.query.includes('version_id=')).length).toBe(0);
  await page.getByRole('button',{name:'查看版本v0-0详情',exact:true}).click();
+ await expect(page.getByRole('link',{name:'进入原生版本详情',exact:true})).toHaveAttribute('href',/\/app\/#\/projects\/p\/algorithms\?algorithm=a0&version=v0-0/);
  const metrics=page.getByRole('region',{name:'质量指标',exact:true});
  await expect(metrics.getByRole('region',{name:'版本保存指标',exact:true}).getByText('未提供',{exact:true})).toBeVisible();
  await expect(metrics.getByRole('region',{name:'Val 指标',exact:true}).getByText('0',{exact:true})).toBeVisible();
@@ -56,6 +57,7 @@ test('summary, lazy versions and evidence details lead into paged version histor
  await list.locator('.btn-next').click();
  await list.getByRole('button',{name:'查看转换j20详情',exact:true}).click();
  const evidence=page.getByRole('dialog',{name:'转换任务诊断与证据',exact:true});
+ await expect(evidence.getByRole('link',{name:'原生转换任务详情',exact:true})).toHaveAttribute('href',/\/app\/#\/projects\/p\/conversions\/j20\?returnTo=/);
  const fact=(label:RegExp)=>evidence.locator('dt').filter({hasText:label}).locator('xpath=following-sibling::dd[1]');
  await expect(fact(/^数值一致性状态$/).first()).toHaveText('未提供');
  await expect(fact(/^发布状态$/).first()).toHaveText('未提供');
