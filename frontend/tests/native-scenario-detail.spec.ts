@@ -18,6 +18,7 @@ test('scene detail shows authoritative detections and result image',async({page}
   });
   await page.goto('/app/#/projects/p/scenario-validation');
   await expect(page.getByRole('row').filter({hasText:'task-1'})).toBeVisible();
+  await expect(page.getByRole('row').filter({hasText:'task-1'})).toContainText('已完成');
   await page.setViewportSize({width:1280,height:720});
   await page.screenshot({path:info.outputPath('scenario-validation-table-1280x720.png'),animations:'disabled'});
   await page.getByRole('button',{name:'详情'}).click();
