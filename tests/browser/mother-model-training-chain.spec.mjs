@@ -189,6 +189,12 @@ evaluated = result['evaluation']
 assert evaluated['status'] == 'succeeded' and evaluated['image_count'] == 1
 assert evaluated['benchmark_scope']['test_image_count'] == 1
 assert evaluated['benchmark_scope']['binding_level'] == 'bundle_verified'
+# The independent blind Test must have consumed the archived primary inference
+# weight: best.pt when present, otherwise the archived last.pt. This is the
+# actual weight identity, not the training base or a filename suffix.
+primary_inference_sha256 = models['best']['sha256'] if result.get('best_model_ref') else models['last']['sha256']
+assert evaluated.get('model_sha256') == primary_inference_sha256, (
+    evaluated.get('model_sha256'), primary_inference_sha256)
 # The formal blind benchmark keeps its documented minimum inference size: a small
 # training size is raised for the Test inference instead of failing the training.
 assert int(evaluated['protocol'].get('predict_imgsz') or 0) >= 128, evaluated.get('protocol')
@@ -228,6 +234,7 @@ print(json.dumps({'task':task_id,'attempt':after.attempt,'version':version['id']
                     'ground_truth_box_count':evaluated.get('ground_truth_box_count'),
                     'prediction_box_count':evaluated.get('prediction_box_count'),
                     'error_sample_count':evaluated.get('error_sample_count'),
+                    'model_sha256':evaluated.get('model_sha256'),
                     'protocol':evaluated.get('protocol')}}))
 `;
 
@@ -567,6 +574,8 @@ test('a real registered and verified non-default mother model reaches the isolat
       expect(reportBody.evaluation_summary).toMatchObject({status:'succeeded',image_count:1});
       // The recorded best identity must match the telemetry the recorder actually wrote.
       expect(archived.training_metrics.best_epoch).toBe(1);
+      // The independent Test consumed the same archived primary weight bytes.
+      expect(archived.evaluation.model_sha256).toBe(archived.models.best.sha256);
     }catch(error){reportFailure=String(error?.message||error)}
     // The report read is recorded even when it fails; the training evidence above stays valid.
     const readerPath=info.outputPath('verified-report-reader.json');
@@ -940,6 +949,7 @@ save_algorithms(algorithms,[{
     expect(archived).toMatchObject({task:taskId,snapshot:prepared.snapshot});
     expect(archived.models.best.sha256).toMatch(/^[a-f0-9]{64}$/);
     expect(archived.models.last.sha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(archived.evaluation.model_sha256).toBe(archived.models.best.sha256);
     expect(archived.initialization).toMatchObject({
       status:'verified',verified:true,task_id:taskId,
       source_sha256:input.digests['bench-b.pt'],plan_digest:prepared.plan.plan_digest,
