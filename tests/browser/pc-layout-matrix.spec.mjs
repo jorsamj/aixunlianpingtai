@@ -90,6 +90,7 @@ test('PC layout matrix keeps every primary route inside the viewport',async({pag
     await page.screenshot({path:info.outputPath(`pc-create-dialog-${width}x${height}.png`),animations:'disabled'});
     await createDialog.locator('.el-dialog__headerbtn').click();
     await expect(createDialog).toBeHidden();
+    await expect(page.getByRole('button',{name:'新建训练',exact:true})).toBeFocused();
     await page.reload();
     // Both sidebar states keep the same geometry contract; a missing desktop
     // collapse control is a failure, never a silently skipped check.
