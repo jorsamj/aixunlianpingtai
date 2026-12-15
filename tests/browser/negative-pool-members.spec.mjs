@@ -268,6 +268,7 @@ test('public pool desktop gallery pages 48 distinct isolated images and reviews 
  await page.screenshot({path:info.outputPath('public-pool-gallery-collapsed-1440x900.png'),animations:'disabled'});
  const name=await page.locator('.pool-grid img').first().getAttribute('alt');
  await page.getByRole('checkbox',{name,exact:true}).press('Space');
+ await page.screenshot({path:info.outputPath('public-pool-selected-1440x900.png'),animations:'disabled'});
  await page.getByRole('button',{name:'下一页',exact:true}).click();
  await expect(page.getByText('第 2 页 · 共 48 张')).toBeVisible();
  await page.getByRole('button',{name:'下一页',exact:true}).click();
