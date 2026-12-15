@@ -1,5 +1,11 @@
 # 既有功能保护与 Vue 试点边界
 
+## VUE-MIGRATION-29-PRODUCT-FINISH（2026-12-15）
+
+- **保持一致**。Embedded 转池仍由原 `openAiTransfer60` / `submitAiTransfer60` / `undoAiTransfer60` 与负样本池 Owner 执行；回执与撤销请求、正式 GT 状态未改。AI 任务终态仍来自 TaskRepository，未改 API 或任务状态机。
+- **发现差异**。转池结果回执原先缺少稳定关闭入口，面板覆盖检查器导致“撤销原转池”无法按正常流程点击；现保留回执“撤销本次转出”并补“关闭回执”，关闭后可走检查器撤销。终态任务原先仍把 `APPLYING_REVIEW.current_item` 当“当前处理”显示，现终态优先并显示“最终状态 / 任务已结束 · 失败 N 张”，进度标注为“已处理（含失败） / 总计”。
+- **尚未核实**。G12.2 权限矩阵；全站 A–E 组视觉人工验收；最新 SHA FRS。
+
 ## VUE-MIGRATION-28（2026-12-15）
 
 - **保持一致**。AI 结束整批仍只走 `/annotation-tasks/{task}/decisions`、CandidateStore、正式 GT 与 TaskRepository；SPA/Embedded 未复制第二套 Store。Embedded 结束整批复用原 Legacy 审核 Owner，转池撤销复用原 `undoAiTransfer60`；逐图补审仍由服务端策略禁止整批拒绝。训练报告继续读取 v44/v12，Val/Test、best/final、归档绑定与缺失语义未改；训练任务与版本详情未改 API、任务状态或权限。

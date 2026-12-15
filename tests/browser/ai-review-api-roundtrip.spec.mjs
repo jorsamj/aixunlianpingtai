@@ -279,6 +279,10 @@ repo.create(replace(record,status=TaskStatus.AWAITING_CONFIRMATION,stage='awaiti
   expect(response.ok(),await response.text()).toBe(true);
   const packet=response.request().postDataJSON();
   expect(packet.image_ids).toEqual([uncommitted.id]);
+  await expect(panel).toContainText('已转入 1 张');
+  await expect(panel.getByRole('button',{name:'撤销本次转出',exact:true})).toBeVisible();
+  await panel.getByRole('button',{name:'关闭回执',exact:true}).click();
+  await expect(panel).toBeHidden();
   const readMembership=async()=>{
    const result=await request.get(pool+'/ids');
    expect(result.ok(),await result.text()).toBe(true);

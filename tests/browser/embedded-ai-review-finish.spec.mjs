@@ -83,10 +83,17 @@ print('SEEDED')
 
     const finish = workbench.getByRole('button', {name: '结束整批', exact: true});
     await expect(finish).toBeEnabled({timeout: 15000});
+    await page.screenshot({path: info.outputPath('embedded-ai-review-finish-workbench-1280x720.png'),
+      animations: 'disabled'});
     const submit = page.waitForResponse(response => response.request().method() === 'POST'
       && response.url() === decisions, {timeout: 60000});
-    page.on('dialog', dialog => void dialog.accept());
-    await finish.click();
+    const confirmation = page.waitForEvent('dialog');
+    const click = finish.click();
+    const dialog = await confirmation;
+    expect(dialog.message()).toContain('结束整批审核');
+    expect(dialog.message()).toContain('不是“仅通过已选”');
+    await dialog.accept();
+    await click;
     const body = (await submit).request().postDataJSON();
     expect(body).toMatchObject({commit: true, accept_unmentioned: false, reject_unmentioned: true});
     expect(body.single_candidate ?? false).toBe(false);
@@ -104,6 +111,11 @@ print('SEEDED')
     const candidates = await (await request.get(base + '/candidates')).json();
     expect(candidates.items.filter(row => row.gt_committed).map(row => row.image_id)).toEqual([image.id]);
     expect(candidates.items.find(row => row.image_id === 'missing-image').status).toBe('failed');
+    // Terminal truth must replace the stale APPLYING_REVIEW runtime text.
+    await expect(page.getByText('正在统一标签并写入正式标注')).toHaveCount(0);
+    await expect(page.locator('#ai60Status')).toHaveText('部分成功');
+    await expect(page.locator('#ai60CurrentLabel')).toHaveText('最终状态');
+    await expect(page.locator('#ai60Current')).toContainText('任务已结束 · 失败 1 张');
     await page.screenshot({path: info.outputPath('embedded-ai-review-finish-1280x720.png'),
       animations: 'disabled'});
 

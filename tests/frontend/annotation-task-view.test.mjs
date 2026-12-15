@@ -134,6 +134,25 @@ test('review commit stages are explicit and remain active', () => {
   assert.equal(applying.percent, 84);
 });
 
+test('terminal task truth wins over a stale review phase', () => {
+  const partial = annotationTaskView({
+    status: 'PARTIAL_SUCCESS', phase: 'APPLYING_REVIEW',
+    current_item: '正在统一标签并写入正式标注 1/1',
+    completed_count: 2, total_count: 2, failed_count: 1,
+    summary: {success: 1, failed: 1, accepted: 1, gt_committed: 1},
+  });
+  assert.equal(partial.statusText, '部分成功');
+  assert.equal(partial.runtimeText, '');
+  assert.equal(partial.failed, 1);
+  assert.equal(partial.remaining, 0);
+  const succeeded = annotationTaskView({
+    status: 'SUCCEEDED', phase: 'REVIEW_QUEUED', current_item: '正在统一标签并写入正式标注 2/2',
+    completed_count: 2, total_count: 2, summary: {success: 2, accepted: 2, gt_committed: 2},
+  });
+  assert.equal(succeeded.statusText, '已完成');
+  assert.equal(succeeded.runtimeText, '');
+});
+
 
 test('hard-sample signals reuse the canonical review owner rather than a second annotation UI', () => {
   const app = readFileSync(new URL('../../static/app.js', import.meta.url), 'utf8');
