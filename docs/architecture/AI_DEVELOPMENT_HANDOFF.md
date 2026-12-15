@@ -6,9 +6,9 @@
 
 从主台账末节 VUE-MIGRATION-26 接续。沿用原 42 个动作编号。任务执行安全核心仍按长期规则单独授权。
 
-## 2026-12-15 · VUE-FINAL-SOFTWARE-DELIVERY（最新，进行中）
+## 2026-12-16 · VUE-FINAL-SOFTWARE-DELIVERY（最新，待最终 CI/收口）
 
-- 接续以主台账顶部 `VUE-FINAL-SOFTWARE-DELIVERY` 块为准；起始基线 `b72bda01d4808429bd4ef2fbf2cf64086dd8dc20`，VERSION `42.24.592`，PR #18 Open Draft。已推送 `d42a10107`（G15.1 验证用例）、`ddc86b569`（AI 导出身份与 Embedded UX）、`2b94f0dab`（UI 精修与缩放 Artifact glob）；最终证据提交 SHA 见本轮最终回执。
+- 接续以主台账顶部 `VUE-FINAL-SOFTWARE-DELIVERY` 块为准；起始基线 `b72bda01d4808429bd4ef2fbf2cf64086dd8dc20`，VERSION `42.24.592`，PR #18 Open Draft。远端提交从 `d42a10107` 至 `506df4a5b`（21 个）；本地另有 G14.1 标签夹具修复 `b90cccf56`（35 passed）待最终证据提交一起推送；最终证据提交 SHA 见本轮最终回执。
 - **P0-01**：专属 PT 验证由 Web 进程内 fenced 沙箱探针执行，不创建 RESOURCE_DISCOVERY 任务；用例已改为绑定真实 verify 请求的资产身份并补齐初始化/归档断言。`2b94f0dab` 的 FRS `49558807987` 已触发但未收口；hosted-only 用例必须等最新精确 SHA 的 shard 2 结果，本地按安全边界跳过。
 - **G15.1 CI 二阶段**：`2b94f0dab` 的 FRS `49558807987` 完成 FAILURE，仅 shard 2 的该用例失败（157 passed/1 failed）；日志确认 verify 已完成，失败点后移到 `training_options` target 非 ready。根因是隔离 Web 进程未显式选择 `/api/ultralytics_env/select`；已补齐与公共母模型链相同的环境选择，历史 FAILURE 保留，待最新精确 SHA 结果。
 - **G15.1 CI 三阶段**：`8b9e158d9` 的 FRS `49564716926` 完成 FAILURE，仅 shard 2 Job `152613887394` 的该用例失败（其余 Job/P1Z 成功）；验证与环境选择已通过，新失败是测试 JSON 在独立 Test 模式下传了 `experiment_percent=20`，被既有服务端合同拒绝（400）。冻结请求模型默认仍为 20.0，夹具现显式提交 `experiment_percent:null`（与正常 UI 一致）并保留 `validation_percent=20`，不放宽服务端规则。
@@ -16,6 +16,7 @@
 - **G18.1 证据**：复用同一 hosted 真实 CPU 训练，train 证据增加独立 Test `model_sha256` 并断言等于归档 best/primary 推理权重 SHA。训练记录器现记录 last.pt 自身 save epoch/phase/fitness/path/stamp（last_checkpoint_history）与 final_eval strip_optimizer 重写证据；`checkpoint_binding(role="last")`、training_tasks 归档和 train_worker 使用独立 last 身份，不借用 best epoch。本地真实 CPU 集成测试文件 10 passed、checkpoint provenance 24 passed、training reader 15 passed；报告 UI 的“归档模型绑定证据”显示 last 身份/保存轮次/阶段/Fitness 与 final_eval 重写说明，native-training-report.spec 1 passed（8.5s）。hosted 链已加入 `archive.last.checkpoint_epoch == latest_epoch` 断言，最新精确 CI 待收口。
 - **G15.1/G18.1 CI 五阶段**：`1956b3fbb` FRS `49575747797` 只有 shard 2 Job `152658294418` 失败；真实训练与 last 绑定已完成，失败在测试断言对 `telemetry['latest_epoch']` 这个 epoch 记录 dict 直接 `int()`。已改为取 `latest_epoch['epoch']`，生产代码与断言标准不变，最新提交待精确 CI。
 - **G15.1/G18.1 CI 六阶段**：`a9b80c4dd` FRS `49580792567` 仍仅 shard 2 失败（2 failed/156 passed）；公共链已通过 last 绑定断言并渲染报告，失败是报告身份正则同时匹配 best/last 两个正确显示，已改为分别断言 best 身份、last 身份与 last 保存轮次=1；专属链 prepare 诊断脚本已改为 `payload.get('train_selection_ref')`（显式选择无该字段）。未改生产代码，最新提交待精确 CI。
+- **G15.1/G18.1 CI 七阶段**：`506df4a5b` FRS `49585708230` 仍仅 shard 2 失败（157 passed/1 failed）；公共链通过，专属链 prepare 已成功，训练 Worker 报 `frozen algorithm-scoped PT is not owned by this algorithm`。根因是执行期用冻结 payload 的 `project_id` 校验 scoped 资产，而该字段不在训练 payload；已改为用 `context.task.project_id` 权威项目校验（保留测试直接调用兼容），未放宽资产归属检查。`test_mother_model_preinstall.py` 整文件 72 passed；新精确 SHA CI 待收口。
 - **G19.2/G20.1 复核**：本地既有服务端 Owner 测试 8 passed：正式评测资格排除 historically exposed 素材并区分 assumed_unseen/verified_independent；训练 usage 永久排除内容别名/派生版本/development role/已观测 Test；普通 Test 入口拒绝池成员及内容 SHA 别名。未新增代码，G20.1 难样本部分采纳 UI 与最新精确 CI 仍待收口，不提前关闭。
 - **G20.1 部分采纳 UI 证据**：`native-training-report.spec.ts` 覆盖困难样本审核候选部分选择、not-eligible 禁用、确认后仅提交所选候选（adopt 原 payload）、刷新显示原补数回执、禁止重复采纳；本地 1 passed（8.6s），新增 `vue-report-hard-sample-partial-1440x900.png` 截图。服务端永久排除既有测试 8 passed；最新精确 CI 待收口，不提前关闭 G20.1。
 - **G19.2 评测预览拒绝补核**：`test_evaluation_selection_bridge.py` 2 passed（祖先训练暴露在预览阶段排除、未知祖先不宣称 verified independence）；`test_hard_sample_mining_api.py` 8 passed（采纳/原任务/重复请求语义）。生产代码未改，G19.2/G20.1 不提前关闭。
@@ -24,7 +25,7 @@
 - **P0-03**：Embedded AI 只读目录的正常操作已命名为新建任务/任务工作区/清洗任务/查看详情/进入审核，Legacy 入口收进 OverflowActionMenu；共享 `nativeWorkspaceHref`/`safeReturnHref` 同源业务路径校验。Embedded 清洗走同一正式原生工作区与项目/返回上下文，独立 Embedded 挂载仍待产品裁决（不关闭 G12.4）。
 - **P0-03 补充（本轮继续）**：`AiReview.vue`、`NativeCleaning.vue` 增加经 `safeReturnHref` 校验的“返回来源”；`native-ai-review.spec.mjs` 增加 returnTo 正反回归，AI 任务/审核定向测试 18 passed。`cleaning-real-worker-receipt.spec.mjs` 的 keep 用例真实从 Embedded AI 任务目录进入同一原生清洗工作区并完成真实 worker/保留回执，本地 1 passed（14.0s）；Embedded 独立清洗挂载仍待产品裁决，不关闭 G12.4 整体。
 - **名称统一**：SPA AI 任务重试按钮改为“重试任务”，反馈改为“重试请求已受理，任务状态以服务端为准”；原 `/retry` 合同与权限不变，AI 任务/导出/目录本地定向 15 passed。
-- **UI/证据**：ConversionDetail 去重标题/中文状态/折叠技术信息/产物前置；TrainingPresets 分组、双语参数、粘性保存栏；ModelDelivery 状态中文化。本地定向 27 passed，build exit 0。`docs/architecture/ui-evidence/vue-final/` 已归档 5 张隔离真实截图与 manifest（生成源码 `2b94f0dab`）；本模型无图像输入，视觉保持 `VISUAL_NOT_VERIFIED` 待 GPT。FRS Artifact glob 已加入 `pc-zoom-*.png`。
+- **UI/证据**：ConversionDetail 去重标题/中文状态/折叠技术信息/产物前置；TrainingPresets 分组、双语参数、粘性保存栏；ModelDelivery 状态中文化。本地定向 27 passed，build exit 0。`docs/architecture/ui-evidence/vue-final/` 已归档 **8 张**隔离真实截图与 manifest（首批 5 张生成源码 `2b94f0dab`，训练报告/难样本 3 张对应 `df9c5de09`）；本模型无图像输入，视觉保持 `VISUAL_NOT_VERIFIED` 待 GPT。FRS Artifact glob 已加入 `pc-zoom-*.png`。
 - 下一接续：查询最终推送 SHA 的 FRS 六 Job/P1Z、PR 与 Artifact，按真实结果更新清册与三状态；不把旧 SHA 绿灯冒充新 SHA，不空等/轮询；剩余 C/D、G12.4 产品裁决、G05.2 延期与现场授权保持如实状态。
 
 ## 2026-12-15 · VUE-FINAL-NATIVE-TAKEOVER（历史，已被上方 SW-DELIVERY 块取代）

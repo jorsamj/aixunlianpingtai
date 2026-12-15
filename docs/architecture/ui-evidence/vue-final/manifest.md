@@ -1,6 +1,6 @@
 # Vue Final 代表性 UI 截图清单
 
-更新日期：2026-12-15（Asia/Shanghai）。
+更新日期：2026-12-16（Asia/Shanghai）。
 
 - 截图真实生成方式：实际构建后的独立 Vue SPA / Embedded 页面，真实 Chrome 1280×720 或 1440×900，CSS 缩放 100%，由 `frontend/tests` 下的现有隔离浏览器用例截取。
 - 首批 5 张截图生成时工作树对应的 UI 源码：`2b94f0dab026c149bb3ee0102ea4f3a6c7ccea96`（后续只追加真实后端导出用例与文档/证据，未再修改这些页面的 UI 源码）；后续训练报告/难样本截图生成对应 `df9c5de09`，逐行见 `source_commit_sha`。
