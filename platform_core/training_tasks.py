@@ -3316,9 +3316,11 @@ class TrainingHandler:
 
         def _archived_weight(name: str, ref: str | None) -> dict[str, Any]:
             source = (run_dir_path / "weights" / name) if run_dir_path else None
+            role = "last" if name.startswith("last") else "best"
             binding = (
                 checkpoint_binding(source, telemetry_summary,
-                                   allow_post_save_rewrite=post_save_rewrite_allowed)
+                                   allow_post_save_rewrite=post_save_rewrite_allowed,
+                                   role=role)
                 if source is not None else {"identity": "unrecorded"}
             )
             evidence = next(

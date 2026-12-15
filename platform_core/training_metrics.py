@@ -34,6 +34,8 @@ from .training_resource_policy import (
 _ATTEMPT_SCOPED_SUMMARY_KEYS = (
     "best_epoch", "best_epoch_fitness", "best_epoch_phase",
     "best_checkpoint_epoch", "best_checkpoint_phase", "best_checkpoint_fitness",
+    "last_checkpoint_epoch", "last_checkpoint_phase", "last_checkpoint_fitness",
+    "last_checkpoint_history",
     "final_validation", "final_validations", "checkpoint_history",
 )
 
@@ -879,15 +881,16 @@ def _trainer_best_epoch(trainer):
     return None
 
 
-def checkpoint_binding(path, summary, *, allow_post_save_rewrite=False):
+def checkpoint_binding(path, summary, *, allow_post_save_rewrite=False, role="best"):
     """Bind one archived weight file to the recorder's own save evidence.
 
     A file name or a fresh mtime is not proof of which epoch produced the
     weights. The recorder captures the path, size and nanosecond mtime of every
-    real ``best.pt`` save (and the checkpoint file each ``final_eval`` validated),
-    so an archived file is bound only when it is still that exact version. The
-    archived copy's own SHA256 is computed by the finalization owner; this
-    function only answers *which* recorded save the bytes belong to.
+    real ``best.pt`` and ``last.pt`` save (and the checkpoint file each
+    ``final_eval`` validated), so an archived file is bound only when it is
+    still that exact version. The archived copy's own SHA256 is computed by the
+    finalization owner; this function only answers *which* recorded save the
+    bytes belong to.
 
     ``allow_post_save_rewrite`` is reserved for the hardened finalization path:
     the runtime stops the trainer as soon as Ultralytics logs
@@ -896,6 +899,10 @@ def checkpoint_binding(path, summary, *, allow_post_save_rewrite=False):
     same path is the origin of the rewritten file, so the binding reports a
     ``post_save_rewrite`` identity with the recorded epoch instead of guessing.
     """
+    role = "last" if str(role or "").lower() == "last" else "best"
+    history_key = "last_checkpoint_history" if role == "last" else "checkpoint_history"
+    history_evidence = "last_checkpoint_history" if role == "last" else "checkpoint_history"
+    path_field = "last_path" if role == "last" else "best_path"
     binding = {
         "identity": "unrecorded",
         "phase": None,
@@ -917,18 +924,19 @@ def checkpoint_binding(path, summary, *, allow_post_save_rewrite=False):
     if target is None:
         return binding
     candidates = []
-    for row in summary.get("checkpoint_history") or ():
+    for row in summary.get(history_key) or ():
         if isinstance(row, dict):
-            candidates.append(("checkpoint_history", row, "recorded_save",
+            candidates.append((history_evidence, row, "recorded_save",
                                row.get("recorded_at")))
-    for row in summary.get("final_validations") or ():
-        checkpoint = row.get("checkpoint") if isinstance(row, dict) else None
-        if isinstance(checkpoint, dict):
-            candidates.append(("final_validation", checkpoint, "final_validation_model",
-                               row.get("at")))
+    if role == "best":
+        for row in summary.get("final_validations") or ():
+            checkpoint = row.get("checkpoint") if isinstance(row, dict) else None
+            if isinstance(checkpoint, dict):
+                candidates.append(("final_validation", checkpoint, "final_validation_model",
+                                   row.get("at")))
     path_matched = None
     for evidence, row, identity, recorded_at in candidates:
-        recorded_path = row.get("best_path")
+        recorded_path = row.get(path_field)
         if not recorded_path:
             continue
         try:
@@ -939,9 +947,14 @@ def checkpoint_binding(path, summary, *, allow_post_save_rewrite=False):
             continue
         if (stamp is not None and row.get("size_bytes") == stamp[0]
                 and row.get("mtime_ns") == stamp[1]):
-            if evidence == "checkpoint_history":
+            if evidence in {"checkpoint_history", "last_checkpoint_history"}:
                 recorded_epoch = row.get("epoch")
                 recorded_fitness = row.get("fitness")
+                rewritten_by_final_eval = bool(row.get("rewritten_by_final_eval"))
+                if rewritten_by_final_eval:
+                    binding["derived_from_epoch"] = row.get("derived_from_epoch")
+                    binding["rewritten_by_final_eval"] = True
+                    binding["rewritten_after_save"] = True
             else:
                 # final_eval validated a strip_optimizer rewrite of the save;
                 # its epoch is the originating recorded save, never guessed.
@@ -951,7 +964,9 @@ def checkpoint_binding(path, summary, *, allow_post_save_rewrite=False):
                 binding["rewritten_by_final_eval"] = bool(
                     row.get("rewritten_by_final_eval"))
             binding.update(
-                identity=identity,
+                identity="post_save_rewrite" if (
+                    evidence in {"checkpoint_history", "last_checkpoint_history"}
+                    and bool(row.get("rewritten_by_final_eval"))) else identity,
                 phase=row.get("phase"),
                 checkpoint_epoch=recorded_epoch if type(recorded_epoch) is int else None,
                 checkpoint_fitness=_finite_float(recorded_fitness),
@@ -964,14 +979,14 @@ def checkpoint_binding(path, summary, *, allow_post_save_rewrite=False):
         path_matched = (evidence, row, recorded_at)
     if path_matched is not None:
         evidence, row, recorded_at = path_matched
-        if allow_post_save_rewrite and evidence == "checkpoint_history":
+        if allow_post_save_rewrite and evidence == history_evidence:
             binding.update(
                 identity="post_save_rewrite",
                 phase=row.get("phase"),
                 checkpoint_epoch=row.get("epoch") if type(row.get("epoch")) is int else None,
                 checkpoint_fitness=_finite_float(row.get("fitness")),
                 recorded_at=recorded_at,
-                evidence="checkpoint_history",
+                evidence=history_evidence,
                 derived_from_epoch=row.get("epoch"),
                 rewritten_after_save=True,
             )
@@ -979,20 +994,21 @@ def checkpoint_binding(path, summary, *, allow_post_save_rewrite=False):
         # The recorded checkpoint was rewritten after the save the recorder saw;
         # the bytes are not that evidence, so no epoch may be claimed.
         binding["identity"] = "stamp_mismatch"
-        binding["evidence"] = "checkpoint_history"
+        binding["evidence"] = evidence
         return binding
     # Historical stores wrote only the summary identity, with no per-save row.
     # A store that does have per-save history must not fall back: the file is
     # simply not one of the recorded saves.
-    recorded_epoch = summary.get("best_checkpoint_epoch")
-    if not candidates and type(recorded_epoch) is int:
-        binding.update(
-            identity="legacy_summary",
-            phase=summary.get("best_checkpoint_phase"),
-            checkpoint_epoch=recorded_epoch,
-            checkpoint_fitness=_finite_float(summary.get("best_checkpoint_fitness")),
-            evidence="summary",
-        )
+    if role == "best":
+        recorded_epoch = summary.get("best_checkpoint_epoch")
+        if not candidates and type(recorded_epoch) is int:
+            binding.update(
+                identity="legacy_summary",
+                phase=summary.get("best_checkpoint_phase"),
+                checkpoint_epoch=recorded_epoch,
+                checkpoint_fitness=_finite_float(summary.get("best_checkpoint_fitness")),
+                evidence="summary",
+            )
     return binding
 
 
@@ -1019,6 +1035,8 @@ class TrainingMetrics:
         self.final_validation = None
         self.best_checkpoint_epoch = None
         self.best_checkpoint_phase = None
+        self.last_checkpoint_epoch = None
+        self.last_checkpoint_phase = None
         self._trainer = None
         self.oom = False
         self.stop_event = threading.Event()
@@ -1289,11 +1307,16 @@ class TrainingMetrics:
 
         def recording_save_model(*args, **kwargs):
             best_path = getattr(trainer, "best", None)
-            before = _file_stamp(best_path)
+            last_path = getattr(trainer, "last", None)
+            before_best = _file_stamp(best_path)
+            before_last = _file_stamp(last_path)
             result = original(*args, **kwargs)
-            after = _file_stamp(best_path)
-            if after is not None and after != before:
+            after_best = _file_stamp(best_path)
+            if after_best is not None and after_best != before_best:
                 recorder.record_best_checkpoint(int(getattr(trainer, "epoch", 0)) + 1)
+            after_last = _file_stamp(last_path)
+            if after_last is not None and after_last != before_last:
+                recorder.record_last_checkpoint(int(getattr(trainer, "epoch", 0)) + 1)
             return result
 
         recording_save_model._platform_metrics_recording = True
@@ -1378,6 +1401,30 @@ class TrainingMetrics:
                 continue
         return None
 
+    def _latest_saved_last_checkpoint(self, last_path):
+        """The recorded ``last.pt`` save of this phase/attempt for the same path."""
+        if not last_path:
+            return None
+        try:
+            target = str(Path(last_path).resolve())
+        except (OSError, TypeError):
+            return None
+        summary = self._read_summary()
+        for row in reversed(summary.get("last_checkpoint_history") or ()):
+            if not isinstance(row, dict):
+                continue
+            if row.get("phase") != self.phase or row.get("attempt") != self.attempt:
+                continue
+            recorded = row.get("last_path")
+            if not recorded:
+                continue
+            try:
+                if str(Path(recorded).resolve()) == target:
+                    return row
+            except (OSError, TypeError):
+                continue
+        return None
+
     def record_best_checkpoint(self, local_epoch, *, fitness=None, best_path=None):
         """Record the epoch and fitness Ultralytics actually wrote to ``best.pt``.
 
@@ -1424,6 +1471,49 @@ class TrainingMetrics:
         self.best_checkpoint_epoch = recorded_epoch if type(recorded_epoch) is int else None
         self.best_checkpoint_phase = str(recorded_phase) if recorded_phase else None
 
+    def record_last_checkpoint(self, local_epoch, *, fitness=None, last_path=None,
+                               rewritten_by_final_eval=False, derived_from_epoch=None):
+        """Record the epoch and fitness Ultralytics actually wrote to ``last.pt``.
+
+        ``last.pt`` is rewritten every saved epoch even when ``best.pt`` does not
+        change. Its own recorded save identity must never borrow the best
+        checkpoint epoch (for example an earlier best in a continuation phase).
+        """
+        trainer = self._trainer
+        epoch = max(1, int(local_epoch) + self.epoch_offset)
+        actual = _finite_float(fitness)
+        if actual is None and trainer is not None:
+            actual = _finite_float(getattr(trainer, "fitness", None))
+        if last_path is None and trainer is not None:
+            last_path = getattr(trainer, "last", None)
+        stamp = _file_stamp(last_path) if last_path else None
+        fact = {
+            "epoch": epoch,
+            "local_epoch": int(local_epoch),
+            "phase": self.phase,
+            "attempt": self.attempt,
+            "fitness": actual,
+            "last_path": str(Path(last_path)) if last_path else None,
+            "size_bytes": stamp[0] if stamp else None,
+            "mtime_ns": stamp[1] if stamp else None,
+            "recorded_at": datetime.now(timezone.utc).isoformat(),
+            "rewritten_by_final_eval": bool(rewritten_by_final_eval),
+            "derived_from_epoch": derived_from_epoch,
+        }
+        summary = self._merge_summary(
+            {
+                "last_checkpoint_epoch": epoch,
+                "last_checkpoint_phase": self.phase,
+                "last_checkpoint_fitness": actual,
+            },
+            history=("last_checkpoint_history", fact,
+                     ("attempt", "phase", "epoch", "size_bytes", "mtime_ns")),
+        )
+        recorded_epoch = summary.get("last_checkpoint_epoch")
+        recorded_phase = summary.get("last_checkpoint_phase")
+        self.last_checkpoint_epoch = recorded_epoch if type(recorded_epoch) is int else None
+        self.last_checkpoint_phase = str(recorded_phase) if recorded_phase else None
+
     def record_final_validation(self, trainer):
         """Keep the post-training best-model validation as separate evidence.
 
@@ -1453,6 +1543,21 @@ class TrainingMetrics:
             "at": datetime.now(timezone.utc).isoformat(),
         }
         self.final_validation = validation
+        last_path = getattr(trainer, "last", None)
+        last_stamp = _file_stamp(last_path) if last_path else None
+        last_source = self._latest_saved_last_checkpoint(last_path)
+        if (last_source is not None and last_stamp is not None and
+                (last_source.get("size_bytes"), last_source.get("mtime_ns")) != last_stamp):
+            # Ultralytics final_eval strips optimizer state from last.pt as well.
+            # Record that documented rewrite with the originating save epoch; the
+            # raw save row above remains intact for audit.
+            self.record_last_checkpoint(
+                int(last_source.get("local_epoch") or 0),
+                fitness=_finite_float(last_source.get("fitness")),
+                last_path=last_path,
+                rewritten_by_final_eval=True,
+                derived_from_epoch=last_source.get("epoch"),
+            )
         self._merge_summary(
             {"final_validation": validation},
             history=("final_validations", validation, ("attempt", "phase")),

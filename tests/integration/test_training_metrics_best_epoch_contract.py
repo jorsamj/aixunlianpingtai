@@ -278,8 +278,14 @@ def test_a_real_cpu_training_binds_the_archived_best_to_its_recorded_save(tmp_pa
     assert binding["evidence"] in {"checkpoint_history", "final_validation"}, binding
     assert binding["phase"] == "training"
     assert binding["checkpoint_epoch"] == 1
-    # last.pt is not a recorded "best" save and must not claim an epoch.
-    assert checkpoint_binding(last, summary)["identity"] == "unrecorded"
+    # last.pt has its own recorded save identity; it must bind to its real
+    # epoch, not borrow the best checkpoint's epoch.
+    last_binding = checkpoint_binding(last, summary, role="last")
+    assert last_binding["identity"] == "post_save_rewrite", last_binding
+    assert last_binding["evidence"] == "last_checkpoint_history", last_binding
+    assert last_binding["checkpoint_epoch"] == 1, last_binding
+    assert last_binding["phase"] == "training", last_binding
+    assert last_binding["rewritten_by_final_eval"] is True, last_binding
 
     # The final validation belongs to the very files that were archived.
     saved = summary["checkpoint_history"][-1]
@@ -293,4 +299,3 @@ def test_a_real_cpu_training_binds_the_archived_best_to_its_recorded_save(tmp_pa
         assert final["checkpoint"]["checkpoint_epoch"] == saved["epoch"] == 1
         assert (final["checkpoint"]["size_bytes"], final["checkpoint"]["mtime_ns"]) != (
             saved["size_bytes"], saved["mtime_ns"])
-

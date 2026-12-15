@@ -39,12 +39,13 @@ class _Trainer:
     """Minimal trainer surface; ``save_model`` really rewrites best.pt."""
 
     def __init__(self, epoch=0, total=2, best_path=None, fitness=None, stopper=None,
-                 metrics=None):
+                 metrics=None, last_path=None):
         self.epoch = epoch
         self.epochs = total
         self.train_loader = _Loader()
         self.metrics = metrics if metrics is not None else {"metrics/mAP50(B)": 0.5}
         self.best = best_path
+        self.last = last_path
         self.fitness = fitness
         if stopper is not None:
             self.stopper = stopper
@@ -52,6 +53,8 @@ class _Trainer:
 
     def save_model(self):
         self.best.write_bytes(f"epoch-{int(self.epoch) + 1}".encode())
+        if self.last is not None:
+            self.last.write_bytes(f"last-epoch-{int(self.epoch) + 1}".encode())
         self.saved.append(int(self.epoch) + 1)
         return True
 
@@ -113,6 +116,35 @@ def test_the_saved_checkpoints_own_fitness_beats_the_stopping_fitness(tmp_path):
     assert binding["evidence"] == "checkpoint_history"
     assert binding["checkpoint_epoch"] == 3
     assert binding["checkpoint_fitness"] == 0.6
+
+
+def test_last_pt_records_its_own_save_epoch_not_the_best_epoch(tmp_path):
+    best = _weights(tmp_path, "best.pt")
+    last = _weights(tmp_path, "last.pt")
+    trainer = _Trainer(
+        epoch=4, total=6, best_path=best, last_path=last, fitness=0.4,
+        stopper=_stopper(3, 0.7),
+    )
+    recorder = _recorder(tmp_path)
+    recorder.bind_trainer(trainer)
+    trainer.save_model()
+    recorder.on_epoch_end(trainer)
+
+    summary = _summary(recorder)
+    assert summary["last_checkpoint_epoch"] == 5
+    assert summary["last_checkpoint_phase"] == "training"
+    assert summary["last_checkpoint_fitness"] == 0.4
+    assert [(row["epoch"], row["last_path"]) for row in summary["last_checkpoint_history"]] == [
+        (5, str(last)),
+    ]
+    binding = checkpoint_binding(last, summary, role="last")
+    assert binding["identity"] == "recorded_save"
+    assert binding["evidence"] == "last_checkpoint_history"
+    assert binding["checkpoint_epoch"] == 5
+    assert binding["checkpoint_fitness"] == 0.4
+    # The best file retained its own recorded epoch (best did not change here).
+    best_binding = checkpoint_binding(best, summary)
+    assert best_binding["checkpoint_epoch"] == 5
 
 
 def test_a_weaker_continuation_keeps_its_own_checkpoint_but_not_the_best_identity(tmp_path):
@@ -694,4 +726,3 @@ def test_the_reader_keeps_previous_attempts_as_history(tmp_path):
     assert previous[0]["best_epoch_fitness"] == 0.9
     # The current best is the current attempt's own archived checkpoint.
     assert report["best_checkpoint_epoch"] == 1
-

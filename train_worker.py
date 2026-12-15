@@ -1686,7 +1686,7 @@ def main():
             time.sleep(0.2)
 
         def _archived_weight(src, role):
-            binding = checkpoint_binding(src, telemetry_summary) if src.is_file() else {"identity": "missing"}
+            binding = checkpoint_binding(src, telemetry_summary, role=role) if src.is_file() else {"identity": "missing"}
             binding.update(
                 role=role,
                 file_name=src.name,

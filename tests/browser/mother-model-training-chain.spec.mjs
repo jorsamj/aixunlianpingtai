@@ -182,7 +182,11 @@ assert archive['best']['phase'] == 'training', archive
 assert archive['best']['checkpoint_epoch'] == 1, archive
 assert archive['best']['size_bytes'] == models['best']['size_bytes'], archive
 assert archive['best'].get('sha256'), archive
-assert archive['last']['identity'] in {'unrecorded', 'recorded_save', 'post_save_rewrite'}, archive
+assert archive['last']['identity'] in {'recorded_save', 'post_save_rewrite'}, archive
+assert archive['last']['evidence'] == 'last_checkpoint_history', archive
+assert archive['last']['checkpoint_epoch'] == int(telemetry.get('latest_epoch') or 0), archive
+assert archive['last']['phase'] == 'training', archive
+assert archive['last']['size_bytes'] == models['last']['size_bytes'], archive
 assert result['training_report'].get('best_metrics'), result['training_report'].get('metrics')
 assert result['training_report'].get('metrics_basis') == 'archived_best_checkpoint_validation'
 evaluated = result['evaluation']
@@ -225,6 +229,9 @@ print(json.dumps({'task':task_id,'attempt':after.attempt,'version':version['id']
                   'training_metrics':{'best_epoch':telemetry.get('best_epoch'),
                     'best_checkpoint_epoch':telemetry.get('best_checkpoint_epoch'),
                     'best_checkpoint_phase':telemetry.get('best_checkpoint_phase'),
+                    'last_checkpoint_epoch':telemetry.get('last_checkpoint_epoch'),
+                    'last_checkpoint_phase':telemetry.get('last_checkpoint_phase'),
+                    'last_checkpoint_history':telemetry.get('last_checkpoint_history'),
                     'final_validation':telemetry.get('final_validation'),
                     'final_validations':telemetry.get('final_validations'),
                     'checkpoint_history':telemetry.get('checkpoint_history'),
