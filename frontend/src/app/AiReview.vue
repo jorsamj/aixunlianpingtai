@@ -462,7 +462,7 @@ const diagnosticFacts=computed(()=>{
       :close-on-click-modal="false" :close-on-press-escape="!review.finishBusy"
       :show-close="!review.finishBusy" @close="review.cancelFinish()">
       <template v-if="review.finishPlan">
-       <dl class="review-dialog-metrics">
+       <dl class="review-dialog-metrics finish-metrics">
         <div><dt>已正式入库</dt><dd>{{ review.finishPlan.counts.committed }}</dd></div>
         <div><dt>已采用待提交</dt><dd>{{ review.finishPlan.counts.accepted }}</dd></div>
         <div><dt>未决候选</dt><dd>{{ review.finishPlan.counts.unreviewed }}</dd></div>
@@ -470,7 +470,7 @@ const diagnosticFacts=computed(()=>{
         <div><dt>生成失败</dt><dd>{{ review.finishPlan.counts.failed }}</dd></div>
        </dl>
        <p>确认后结束本任务整批审核：已采用候选提交正式 GT；未决候选按原规则标记为拒绝，不写入正式 GT；生成失败项保持失败，不会被伪造成成功。</p>
-       <p>范围按审核修订 {{ review.finishPlan.revision }}、待落定 {{ review.finishPlan.expectedRemaining }} 张核对；范围变化时服务端会拒绝，不会静默改变。</p>
+       <details class="review-finish-evidence"><summary>核对依据（技术）</summary><p>范围按审核修订 {{ review.finishPlan.revision }}、待落定 {{ review.finishPlan.expectedRemaining }} 张核对；范围变化时服务端会拒绝，不会静默改变。</p></details>
       </template>
       <template #footer>
        <el-button :disabled="review.finishBusy" @click="review.cancelFinish()">取消</el-button>
@@ -692,6 +692,11 @@ const diagnosticFacts=computed(()=>{
 }
 .review-dialog-metrics dt, .review-dialog-detail { color: var(--workspace-muted); font-size: 12px; }
 .review-dialog-metrics dd { margin: 0; font-size: 20px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.review-dialog-metrics.finish-metrics { grid-template-columns: repeat(5,minmax(0,1fr)); gap: 8px; }
+.review-finish-evidence { margin-top: 8px; color: var(--workspace-muted); font-size: 12px; }
+.review-finish-evidence summary { cursor: pointer; }
+.review-finish-evidence p { margin: 6px 0 0; }
+@media (max-width: 640px) { .review-dialog-metrics.finish-metrics { grid-template-columns: repeat(3,minmax(0,1fr)); } }
 .review-dialog-count { margin: 5px 0 9px; font-variant-numeric: tabular-nums; }
 @media (max-width: 1199px) {
   .review-columns { grid-template-columns: 145px minmax(0,1fr); }
