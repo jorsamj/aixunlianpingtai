@@ -2,7 +2,7 @@ import {uxSample} from './ux-sample-evidence';
 import {expect,test} from '@playwright/test';
 import {resolve} from 'node:path';
 
-test('native delivery reads the existing publish status and assets',async({page})=>{
+test('native delivery reads the existing publish status and assets',async({page},info)=>{
   let posts=0;
   await page.route('**/app/**',route=>{
     const path=new URL(route.request().url()).pathname.slice(5)||'index.html';
@@ -20,6 +20,8 @@ test('native delivery reads the existing publish status and assets',async({page}
   await expect(page.locator('.model-delivery')).toBeVisible();
   await expect(page.getByText('model.onnx')).toBeVisible();
   await expect(page.getByText('原发布预检通过')).toBeVisible();
+  await page.setViewportSize({width:1280,height:720});
+  await page.screenshot({path:info.outputPath('model-delivery-1280x720.png'),animations:'disabled'});
   await page.getByRole('button',{name:/确认同步/}).click();
   const confirm=page.getByRole('dialog',{name:'确认版本交付'});
   await expect(confirm).toBeVisible();
