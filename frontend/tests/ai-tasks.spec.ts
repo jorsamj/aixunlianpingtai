@@ -21,7 +21,7 @@ test('AI task reader keeps unknown facts, original cursors, lazy failure pages a
   return route.fulfill({json:{ok:true,items:[],page:1,page_size:10,total:0,revision:1,templates:[]}});
  });
  await page.goto('/ai-fixture?vue_ai_tasks=1');await page.waitForFunction(()=>window.fixtureReady);await page.evaluate(()=>window.setPage('AI标注任务正式浏览'));
- await expect(page.getByRole('heading',{name:'AI 标注任务',exact:true})).toBeVisible();const first=page.getByRole('row').filter({hasText:'隔离任务 unknown'});await expect(first).toContainText('已处理 未知 / 未知');await expect(first).toContainText('失败 未知');await expect(first).not.toContainText('失败 0');await expect(page.getByText('第 1 页 · 本页 1 条 · 总数未提供')).toBeVisible();expect(reads.some(url=>url.includes('/candidates'))).toBe(false);
+ await expect(page.getByRole('heading',{name:'AI 标注任务',exact:true})).toBeVisible();const first=page.getByRole('row').filter({hasText:'隔离任务 unknown'});await expect(first).toContainText('已处理 未知 / 未知');await expect(first).toContainText('失败 未知');await expect(first).not.toContainText('失败 0');await expect(first.locator('.el-tag').first()).toHaveClass(/el-tag--danger/);await expect(page.getByText('第 1 页 · 本页 1 条 · 总数未提供')).toBeVisible();expect(reads.some(url=>url.includes('/candidates'))).toBe(false);
  await page.setViewportSize({width:1280,height:720});
  await page.screenshot({path:'../test-results/vue-catalog/ai-tasks-1280x720.png',fullPage:true,animations:'disabled'});
  await page.getByRole('button',{name:'下一页',exact:true}).click();await expect(page.getByText('隔离任务 next',{exact:true})).toBeVisible();expect(reads.some(url=>url.includes('cursor=original-next'))).toBe(true);
