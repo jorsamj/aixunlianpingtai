@@ -87,3 +87,31 @@ test('AI task requests are cancellable before dispatch',async()=>{
     assert.equal(fetched,0,'cancel-aborted requests must not be dispatched');
   }finally{globalThis.fetch=original}
 });
+
+test('full failure pagination never fabricates or overrides server identity',async()=>{
+  const failed={image_id:'a',status:'failed'};
+  const full=(extra={})=>json({items:[failed],total:1,next_cursor:null,review_revision:1,...extra});
+  let restore=()=>{};
+  try{
+    ({restore}=capture(()=>full()));
+    const page=await fetchAiTaskFailures('p','t',signal(),'',{full:true});
+    assert.equal(page.items.length,1);
+    assert.equal(page.project_id,undefined,'legacy full page has no server identity to fabricate');
+    assert.equal(page.task_id,undefined,'the client request path is not turned into task identity');
+    assert.equal(page.ok,undefined);
+    restore();
+    for(const [name,extra] of [
+      ['ok=false',{ok:false}],
+      ['foreign project',{project_id:'q'}],
+      ['foreign task',{task_id:'q'}],
+    ]){
+      ({restore}=capture(()=>full(extra)));
+      await assert.rejects(()=>fetchAiTaskFailures('p','t',signal(),'',{full:true}),/状态异常|身份不一致/,name);
+      restore();
+    }
+    ({restore}=capture(()=>full({ok:true,project_id:'p',task_id:'t'})));
+    const projected=await fetchAiTaskFailures('p','t',signal(),'',{full:true});
+    assert.equal(projected.project_id,'p');
+    assert.equal(projected.task_id,'t');
+  }finally{restore()}
+});

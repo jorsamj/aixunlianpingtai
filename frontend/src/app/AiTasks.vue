@@ -10,6 +10,7 @@ import {useReadScope} from '../composables/useReadScope';
 import {request} from './http';
 import {legacyUrl} from './navigation';
 import {annotationTaskView,type AnnotationTaskViewModel} from '../../../static/modules/annotation-task-view.js';
+import {safeReturnHref} from '../views/native-workspace';
 import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
 
 const route=useRoute(),router=useRouter(),projectId=String(route.params.projectId);
@@ -69,10 +70,7 @@ const detailFacts=computed<[string,unknown][]>(()=>{
 });
 const createTarget={name:'ai-create',params:{projectId}};
 const legacyHref=legacyUrl(projectId,'自动标注及清洗');
-const returnHref=computed(()=>{
- const value=route.query.returnTo;
- return typeof value==='string'&&value.startsWith('/')&&!value.startsWith('//')?value:'';
-});
+const returnHref=computed(()=>safeReturnHref(route.query.returnTo));
 onBeforeUnmount(()=>{alive=false;controller.abort();stopDetailPoll();detailController?.abort();failureController?.abort();actionController?.abort()});
 onBeforeUnmount(()=>{exportController?.abort();exportController=null});
 function openDetail(row:AiTask){

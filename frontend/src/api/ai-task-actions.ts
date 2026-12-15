@@ -1,5 +1,5 @@
 import {request} from '../app/http.ts';
-import type {AiFailurePage,AiTask} from '../types/ai-tasks';
+import type {AiFailureFullPage,AiFailurePage,AiTask} from '../types/ai-tasks';
 
 // Write/read owner for the existing v60 annotation-task endpoints. Parameter
 // names, receipts and idempotency stay those of the original workbench; this
@@ -38,24 +38,30 @@ export async function fetchAiTaskFailures(
   const query = new URLSearchParams({filter: 'failed', limit: String(limit)});
   if (!options.full) query.set('reader_view', 'true');
   if (cursor) query.set('cursor', cursor);
-  const value = await request<AiFailurePage & {project_id?: string; task_id?: string; ok?: boolean}>(
+  const value = await request<AiFailureFullPage>(
     `${base(projectId)}/${encodeURIComponent(taskId)}/candidates?${query}`, {signal});
   if (options.full) {
+    // The legacy full contract does not echo ok/project_id/task_id. Never
+    // fabricate them: reject any conflicting value the server did return, and
+    // keep the response untouched so identity validation cannot be spoofed by
+    // the client. Missing identity is bound by the request path and the server's
+    // own project+task task lookup (_require_annotation_review_task).
+    if (value?.ok !== undefined && value.ok !== true)
+      throw new Error('AI任务失败分页响应状态异常');
+    if (value?.project_id != null && value.project_id !== projectId)
+      throw new Error('AI任务失败分页项目身份不一致');
+    if (value?.task_id != null && value.task_id !== taskId)
+      throw new Error('AI任务失败分页任务身份不一致');
     if (!value || !Array.isArray(value.items)
         || value.items.some(row => row.status !== 'failed'))
       throw new Error('AI任务失败分页身份不一致');
-    return {
-      ...value,
-      ok: true,
-      project_id: projectId,
-      task_id: taskId,
-    } as AiFailurePage;
+    return value;
   }
-  identity(value, projectId);
-  if (value.task_id !== taskId || !Array.isArray(value.items)
-      || value.items.some(row => row.status !== 'failed'))
+  const verified = identity(value as AiFailurePage, projectId);
+  if (verified.task_id !== taskId || !Array.isArray(verified.items)
+      || verified.items.some(row => row.status !== 'failed'))
     throw new Error('AI任务失败分页身份不一致');
-  return value;
+  return verified;
 }
 
 export async function cancelAiTask(projectId: string, taskId: string, signal: AbortSignal) {

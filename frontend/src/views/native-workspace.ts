@@ -21,3 +21,33 @@ export function nativeWorkspaceHref(
   targetQuery.set('returnTo', base.pathname + base.search);
   return `${base.origin}/app/#/projects/${encodeURIComponent(projectId)}/${path}?${targetQuery}`;
 }
+
+// Accept only a same-origin Legacy business path for "返回来源". A leading
+// slash alone is not enough: protocol-relative URLs, backslashes, control
+// characters, credentials, API/static paths and the /app/ shell itself are
+// rejected instead of being navigated to with a lost or foreign context.
+const BUSINESS_RETURN_MAX_LENGTH = 4000;
+export function safeReturnHref(
+  value: unknown, origin: string = window.location.origin,
+): string {
+  if (typeof value !== 'string' || !value || value.length > BUSINESS_RETURN_MAX_LENGTH)
+    return '';
+  if (value !== value.trim() || !value.startsWith('/') || value.startsWith('//')
+      || value.startsWith('/\\') || /[\\\u0000-\u001f\u007f]/.test(value))
+    return '';
+  let parsed: URL;
+  try {
+    parsed = new URL(value, origin);
+  } catch {
+    return '';
+  }
+  if (parsed.origin !== origin || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:'))
+    return '';
+  if (parsed.username || parsed.password || !parsed.pathname.startsWith('/'))
+    return '';
+  if (parsed.pathname === '/app' || parsed.pathname.startsWith('/app/')
+      || parsed.pathname === '/api' || parsed.pathname.startsWith('/api/')
+      || parsed.pathname.startsWith('/static/'))
+    return '';
+  return parsed.pathname + parsed.search + parsed.hash;
+}

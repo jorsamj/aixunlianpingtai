@@ -1,4 +1,3 @@
-import type {AiFailurePage} from '../types/ai-tasks';
 import {fetchAiTaskFailures} from './ai-task-actions';
 
 // Same export projection as the Legacy workbench. The v60 candidate page is
@@ -43,14 +42,23 @@ export async function collectAiTaskFailureRows(
 
   for (;;) {
     if (signal.aborted || !isCurrent()) throw cancelled();
-    const page: AiFailurePage = await fetchAiTaskFailures(
+    const page = await fetchAiTaskFailures(
       projectId, taskId, signal, cursor, {limit, full: true});
     if (signal.aborted || !isCurrent()) throw cancelled();
-    if (page.project_id !== projectId || page.task_id !== taskId)
+    if (page.ok !== undefined && page.ok !== true)
+      throw new Error('失败记录分页响应状态异常，已停止导出');
+    if (page.project_id != null && page.project_id !== projectId)
+      throw new Error('AI任务失败分页项目身份不一致');
+    if (page.task_id != null && page.task_id !== taskId)
       throw new Error('AI任务失败分页身份不一致');
+    if (page.task_error)
+      throw new Error(`任务未生成可导出的失败记录：${page.task_error.message || page.task_error.code || '候选结果不可用'}`);
 
     const pageTotal = Number(page.total);
-    const pageRevision = String(page.review_revision ?? '');
+    const rawRevision = page.review_revision;
+    if (typeof rawRevision !== 'number' || !Number.isSafeInteger(rawRevision) || rawRevision < 0)
+      throw new Error('失败记录修订号缺失或异常，无法保证导出快照一致，已停止导出');
+    const pageRevision = String(rawRevision);
     if (!Number.isSafeInteger(pageTotal) || pageTotal < 0)
       throw new Error('失败记录总数异常，请稍后重试');
     if (total === null) {
@@ -78,7 +86,9 @@ export async function collectAiTaskFailureRows(
     onProgress(rows.length, total);
     if (page.next_cursor == null) break;
     const next = String(page.next_cursor);
-    if (!page.items.length || !/^\d+$/.test(next) || Number(next) <= Number(cursor))
+    const nextOffset = Number(next);
+    if (!page.items.length || !/^\d+$/.test(next)
+        || nextOffset !== Number(cursor) + page.items.length || nextOffset > total)
       throw new Error('失败图片分页游标异常，已停止导出');
     cursor = next;
   }

@@ -204,13 +204,9 @@ function readHistory(targetPage=1){
 function chooseHistoryAlgorithm(){history.value=null;readHistory()}
 function legacy(action:'manage'|'upload'|'annotate',id?:string){remember();if(!props.standalone)close();props.context.legacyMaterials?.(action,id)}
 function nativeAnnotateHref(id:string){
- const base=new URL(window.location.href);base.hash='';
- base.searchParams.set('spa_handoff','1');
- base.searchParams.set('project_id',props.context.projectId);
- base.searchParams.set('page','数据集');
- base.searchParams.set('vue_material_library','1');
- const returnTo=encodeURIComponent(base.pathname+base.search);
- return `${base.origin}/app/#/projects/${encodeURIComponent(props.context.projectId)}/materials/annotate?image=${encodeURIComponent(id)}&returnTo=${returnTo}`;
+ return nativeWorkspaceHref(props.context.projectId,'materials/annotate','数据集',{
+  query:{image:id},returnQuery:{vue_material_library:'1'},
+ });
 }
 const nativeLabelsHref=nativeWorkspaceHref(props.context.projectId,'labels','标签管理');
 onMounted(()=>{void load(true);if(props.standalone&&!props.compact)void reads.run('labels',signal=>getReviewLabels(props.context.projectId,signal),result=>{labelChoices.value=result});if(detailId.value)open(detailId.value);if(props.standalone&&props.deleteEnabled)void deletion.recover()});
