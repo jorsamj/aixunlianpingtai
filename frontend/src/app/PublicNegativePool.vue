@@ -420,9 +420,9 @@ const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',ann
  </section>
 </template>
 <style scoped>
-.project-pool{min-width:0}.project-pool header,.project-pool form,.pool-tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:12px 0}.project-pool :deep(.el-input),.project-pool :deep(.el-select){width:190px}.pool-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(185px,1fr));gap:12px}.pool-grid article{border:1px solid var(--ui-border,#e2e8f0);border-radius:8px;padding:8px;min-width:0;overflow-wrap:anywhere}
+.project-pool{min-width:0}.project-pool header,.project-pool form,.pool-tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:12px 0}.project-pool :deep(.el-input),.project-pool :deep(.el-select){width:190px}.pool-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(185px,1fr));gap:12px;--media-frame:3 / 2}.pool-grid article{border:1px solid var(--ui-border,#e2e8f0);border-radius:8px;padding:8px;min-width:0;overflow-wrap:anywhere}
 .pool-query,.pool-selection{padding:10px 12px;background:var(--workspace-surface,#fff);border:1px solid var(--ui-border,#e2e8f0);border-radius:8px}
-.pool-grid article.selectedMember{border-color:var(--ui-primary,#2563eb);background:var(--ui-primary-soft,#eff6ff)}
+.pool-grid article.selectedMember{border-color:var(--ui-primary,#2563eb);background:var(--workspace-surface);box-shadow:0 0 0 1px var(--ui-primary,#2563eb)}
 .pool-grid article p{margin:5px 0;font-size:12px}
 .pool-grid :deep(.el-checkbox){align-items:flex-start;max-inline-size:100%;height:auto;min-block-size:32px;padding-block-start:5px;white-space:normal}
 .pool-grid :deep(.el-checkbox__input){flex:none;margin-block-start:.2em}
