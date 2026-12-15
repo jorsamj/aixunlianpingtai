@@ -10,6 +10,7 @@
 > - **Embedded 入口扩展**：`MaterialLibrary` 增加原生标签管理入口，`ConversionHistory` 增加原生转换任务详情入口，`ModelAssets` 版本详情增加原生版本详情入口；Legacy 母模型评测页新增原生母模型评测工作区入口；均带 project/returnTo，Legacy 原入口保留。`model-browse.spec.ts` 2 passed、`material-library.spec.ts` 1 passed、`mother-model-evaluation.spec.mjs` 1 passed。
 > - **真实 Chrome 缩放证据增强**：`pc-layout-matrix.spec.mjs` 新增 17 路由 × 125%/150% 真缩放矩阵（含训练创建弹窗），使用 `chrome.settingsPrivate.setDefaultZoom` 并断言 DPR/宽度；本地 1 passed（21.9s）。R21 仍因三宿主、侧栏/母模型扫描全分辨率及转换详情/交付等未全量而保持部分。
 > - 清册关闭仍 16/42；G12.4/G15.1 仍为关闭候选；下一步 G15.1 专属 PT 软件链、C 类证据、真实缩放与必要视觉。
+> - **清册口径修正**：VUE-30 的 A=0 不能继续沿用。VUE-FINAL 实际发现两项功能缺口：AI 全量失败导出缺失、Embedded 只读目录正常业务依赖 Legacy；现均已补齐/接入原生 Vue 入口。修复后仍按原 42 项合同保持 16/42，不把功能补齐伪造为关闭项。
 
 > 2026-12-15 15:55 · VUE-MIGRATION-30-SOFTWARE-ACCEPTANCE（本块优先于下方 29 块；进行中）。
 >

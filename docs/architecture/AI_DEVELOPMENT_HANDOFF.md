@@ -15,6 +15,7 @@
 - **真实 Chrome 缩放回归已补**：`tests/browser/pc-layout-matrix.spec.mjs` 新增独立真实缩放用例，使用 Persistent Chrome + `chrome://settings/appearance` + `chrome.settingsPrivate.setDefaultZoom(1.25/1.5)`，断言 `devicePixelRatio` 和 `innerWidth===1280/zoom`；覆盖原 12 路由 + ZIP、AI任务、正式人工标注、母模型评测、视频切帧，共 17 路由 × 125%/150%，并检查训练创建弹窗在两种真实缩放下的边界；本地 **1 passed（21.9s）**，生成 `pc-zoom-*` 与 `pc-create-dialog-1280x720-zoom-*` 截图。R21 仍保留为部分：三宿主、侧栏缩放、母模型扫描全分辨率和转换详情/交付等未全量。
 - **e484 CI 真实失败已分析**：FRS `49522109947` 的 browser-navigation 分片全部成功，但 frontend Job 在 `tests/frontend/native-ai-task-page-contract.test.mjs` 失败，原因是新增导出中止逻辑改变了原 `onBeforeUnmount` 精确 source-contract 行。已保留原行不变并追加独立 `onBeforeUnmount` 清理导出 controller；该 source-contract 测试 5 passed，导出浏览器测试 8 passed。`9e05902d0` FRS `49525437564` 查询时为 queued，未记通过；修复提交另查精确 SHA。
 - **未改变关闭口径**：VUE-30 当前正式关闭仍 16/42；G12.4/G15.1 仍为关闭候选，需正式产品范围裁决/真实专属 PT 证据。全量测试与重型训练留 GitHub-hosted。
+- **清册口径修正**：VUE-30 曾登记 A=0，但 VUE-FINAL 实际发现两项功能缺口：AI 全量失败导出缺失、Embedded 只读目录正常业务依赖 Legacy。现前者已在 SPA 原生补齐，后者已新增原生任务/创建/清洗/标注等入口；修复不伪造新的关闭项，42 项关闭数仍按原合同保持 16/42，不能以功能补齐冒充原关闭项。
 
 ## 2026-12-15 · VUE-MIGRATION-30-SOFTWARE-ACCEPTANCE（进行中）
 
