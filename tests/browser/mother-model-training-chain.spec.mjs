@@ -929,7 +929,7 @@ save_algorithms(algorithms,[{
       admission_mode:'background',framework:'ultralytics',algorithm_asset_id:algorithm,
       model:`asset:${assetId}`,split_mode:'independent_test_set',
       train_image_ids:trainIds,test_image_ids:[testId],train_labels:['person'],
-      experiment_percent:20,validation_percent:20,device:'cpu',epochs:1,imgsz:96,
+      validation_percent:20,device:'cpu',epochs:1,imgsz:96,
       batch:1,workers:0,resource_strategy:'manual',review_all_training_backgrounds:true,
     }});
     expect(started.status(),await started.text()).toBe(202);
