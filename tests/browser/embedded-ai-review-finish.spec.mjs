@@ -89,7 +89,15 @@ print('SEEDED')
     const dialog = page.getByRole('dialog', {name: '结束整批审核'});
     await expect(dialog).toBeVisible({timeout: 15000});
     await expect(dialog).toContainText('不是“仅通过已选”');
-    await expect(dialog.getByRole('button', {name: '确认结束整批', exact: true})).toBeFocused();
+    for (const label of ['已正式入库', '已采用待提交', '未决候选', '已拒绝', '生成失败']) {
+      await expect(dialog).toContainText(label);
+    }
+    await expect(dialog.getByRole('button', {name: '取消', exact: true})).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect(finish).toBeFocused();
+    await finish.click();
+    await expect(dialog).toBeVisible({timeout: 15000});
     await page.screenshot({path: info.outputPath('embedded-ai-review-finish-confirm-1280x720.png'),
       animations: 'disabled'});
     const submit = page.waitForResponse(response => response.request().method() === 'POST'

@@ -15,13 +15,25 @@ const locked=computed(()=>s.value.busy||s.value.loading||!!s.value.pending||s.va
 const perImage=computed(()=>s.value.items.some(row=>row.review_scope_policy==='per_image_required'));
 const canFinish=computed(()=>!perImage.value&&!locked.value&&Number(s.value.summary.remaining_reviewable??0)>0);
 const finishOpen=ref(false);
-const finishButton=ref<HTMLButtonElement>(),confirmButton=ref<HTMLButtonElement>();
-watch(finishOpen,async open=>{if(open){await nextTick();confirmButton.value?.focus()}});
-const finishCounts=computed(()=>[
-  ['已正式入库',s.value.summary.committed??s.value.summary.gt_committed],
-  ['失败',s.value.summary.failed],
-  ['待处理',s.value.summary.remaining_reviewable],
-] as [string,number|null|undefined][]);
+const finishButton=ref<HTMLButtonElement>(),cancelButton=ref<HTMLButtonElement>(),confirmButton=ref<HTMLButtonElement>();
+watch(finishOpen,async open=>{if(open){await nextTick();cancelButton.value?.focus()}});
+const finishCounts=computed(()=>{
+  const committed=s.value.summary.committed??null;
+  const accepted=s.value.summary.accepted??null;
+  return [
+    ['已正式入库',committed],
+    ['已采用待提交',committed!=null&&accepted!=null?Math.max(0,accepted-committed):null],
+    ['未决候选',s.value.summary.unreviewed],
+    ['已拒绝',s.value.summary.rejected],
+    ['生成失败',s.value.summary.failed],
+  ] as [string,number|null][];
+});
+function trapFinishFocus(event:KeyboardEvent){
+  const first=cancelButton.value,last=confirmButton.value;
+  if(!first||!last)return;
+  if(event.shiftKey&&document.activeElement===first){event.preventDefault();last.focus()}
+  else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first.focus()}
+}
 function closeFinish(){finishOpen.value=false;nextTick(()=>finishButton.value?.focus())}
 function confirmFinish(){if(!canFinish.value)return;finishOpen.value=false;a.finishConfirmed()}
 const filters=[['all','全部候选'],['clean_boxes','有框 · 无歧义'],['ambiguous','有歧义'],['with_boxes','全部有框'],['zero','零框'],['empty','空目标'],['unreviewed','尚未审核'],['remaining','剩余可审核'],['failed','生成失败'],['edited','已有草稿'],['committed','已正式入库'],['transferred','已转池'],['blocked','流转受阻'],['rejected','已拒绝'],['low','低置信度'],['hard','难样本']];
@@ -52,12 +64,12 @@ function stateName(row:ReviewItem){return row.gt_committed?'已同意 · 正式�
   <section id="ai60TransferPanel" hidden v-once></section>
   <footer class="review-footer"><div><strong>已选 {{ s.selection.count }} 张</strong><p>仅处理本次明确选择，正式入库需再次确认。</p></div><div class="actions"><button ref="finishButton" :disabled="!canFinish" title="结束整批并拒绝其余未决候选；失败成员保持失败，已入库保持不变" @click="finishOpen=true">结束整批</button><button :disabled="locked||!s.selection.count" @click="a.openTransfer()">转入负样本池</button><button class="primary" :disabled="locked||!s.selection.count||s.filter==='ambiguous'||(!!s.selection.purpose&&s.selection.purpose!=='gt')" @click="a.approve()">确认入库已选 {{ s.selection.count }} 张</button></div></footer>
   <div v-if="finishOpen" class="review-confirm-backdrop" @keyup.esc="closeFinish">
-   <section class="review-confirm" role="dialog" aria-modal="true" aria-label="结束整批审核">
+   <section class="review-confirm" role="dialog" aria-modal="true" aria-label="结束整批审核" @keydown.tab="trapFinishFocus">
     <h2>结束整批审核</h2>
     <p>保留已经通过的图片，并将剩余未作决定的候选拒绝。失败成员保持失败，已入库保持不变；这不是“仅通过已选”。</p>
     <dl><div v-for="[label,value] in finishCounts" :key="label"><dt>{{ label }}</dt><dd>{{ value==null?'未知':value }}</dd></div></dl>
     <p class="hint">服务端仍会核对当前审核修订与剩余数量；若范围已变化，会要求重新核对。</p>
-    <div class="actions"><button :disabled="locked" @click="closeFinish">取消</button><button ref="confirmButton" class="primary" :disabled="locked" @click="confirmFinish">确认结束整批</button></div>
+    <div class="actions"><button ref="cancelButton" :disabled="locked" @click="closeFinish">取消</button><button ref="confirmButton" class="primary" :disabled="locked" @click="confirmFinish">确认结束整批</button></div>
    </section>
   </div>
 </section>
@@ -68,9 +80,11 @@ function stateName(row:ReviewItem){return row.gt_committed?'已同意 · 正式�
 .review-confirm{width:min(520px,100%);max-height:calc(100vh - 48px);overflow:auto;background:var(--ui-surface,#fff);color:var(--ui-text,#222);border:1px solid var(--ui-border,#ddd);border-radius:12px;padding:20px;box-shadow:0 24px 80px #0004}
 .review-confirm h2{margin:0 0 10px;font-size:18px}
 .review-confirm p{margin:0;line-height:1.7;color:var(--ui-text-secondary,#555)}
-.review-confirm dl{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:14px 0}
-.review-confirm dl div{padding:10px;border:1px solid var(--ui-border,#ddd);border-radius:8px;background:var(--ui-surface-muted,#f4f4f4)}
-.review-confirm dt{font-size:12px;color:var(--ui-text-secondary,#666)}
+.review-confirm dl{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px;margin:14px 0}
+.review-confirm dl div{padding:9px 8px;border:1px solid var(--ui-border,#ddd);border-radius:8px;background:var(--ui-surface-muted,#f4f4f4)}
+.review-confirm dt{font-size:12px;color:var(--ui-text-secondary,#666);line-height:1.35}
+.review-confirm dd{margin:0;font-size:19px;font-weight:650}
+@media(max-width:520px){.review-confirm dl{grid-template-columns:repeat(3,minmax(0,1fr))}}
 .review-confirm dd{margin:0;font-size:20px;font-weight:650}
 .review-confirm .actions{justify-content:flex-end;margin-top:14px}
 </style>
