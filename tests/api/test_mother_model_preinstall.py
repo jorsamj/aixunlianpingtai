@@ -640,6 +640,17 @@ def test_prepare_rechecks_the_registered_mother_model_identity_and_scope(tmp_pat
         tmp_path, payload={"project_id": "p"}, algorithm=external_algorithm,
         model_path=str(scoped["path"]),
     )
+    # Execution uses the task's project as the authoritative owner when the
+    # frozen training payload no longer carries a project_id field.
+    _assert_prepare_mother_model_identity(
+        tmp_path, payload={}, algorithm=external_algorithm,
+        model_path=str(scoped["path"]), project_id="p",
+    )
+    with pytest.raises(ValueError):
+        _assert_prepare_mother_model_identity(
+            tmp_path, payload={"project_id": "p"}, algorithm=external_algorithm,
+            model_path=str(scoped["path"]), project_id="other",
+        )
 
 
 def test_discovery_and_scoped_upload_share_one_identity_owner(tmp_path, monkeypatch):

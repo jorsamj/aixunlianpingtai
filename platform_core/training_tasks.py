@@ -2806,6 +2806,7 @@ def _training_completion_metadata(job: Mapping[str, Any], payload: Mapping[str, 
 
 def _assert_prepare_mother_model_identity(
     data_dir: Path, *, payload: Mapping[str, Any], algorithm: Mapping[str, Any], model_path: str,
+    project_id: str | None = None,
 ) -> None:
     """Re-check the registered asset and its source scope at execution time."""
     from .mother_model_assets import list_assets, public_mother_model_identity_conflict
@@ -2828,8 +2829,13 @@ def _assert_prepare_mother_model_identity(
     }
     scope = asset.get("algorithm_scope")
     if scope:
+        effective_project_id = (
+            str(project_id or "")
+            if project_id is not None
+            else str(payload.get("project_id") or "")
+        )
         if not external or (
-            str(scope.get("project_id") or "") != str(payload.get("project_id") or "")
+            str(scope.get("project_id") or "") != effective_project_id
             or str(scope.get("algorithm_id") or "") != str(algorithm.get("id") or "")
         ):
             raise ValueError("frozen algorithm-scoped PT is not owned by this algorithm")
@@ -3944,6 +3950,7 @@ class TrainingHandler:
             _assert_prepare_mother_model_identity(
                 self.data_dir, payload=payload, algorithm=algorithm,
                 model_path=str(base.get("base_model_path") or mother),
+                project_id=str(context.task.project_id),
             )
         if base is None:
             # Compatibility for tasks created before submit-time base freezing.
