@@ -1,8 +1,10 @@
 import {test,expect} from '@playwright/test';
-import {execFileSync} from 'node:child_process';
+import {execFileSync,spawn} from 'node:child_process';
+import {mkdtempSync,readFileSync} from 'node:fs';
 import {writeFile} from 'node:fs/promises';
 import {basename,dirname,join,relative} from 'node:path';
 import {tmpdir} from 'node:os';
+import {createServer} from 'node:net';
 
 const resources=String.raw`
 import base64, hashlib, io, json, sys
@@ -795,5 +797,126 @@ test('a real registered and verified non-default mother model reaches the isolat
     expect(afterRollback.ok(),await afterRollback.text()).toBe(true);
     expect((await afterRollback.json()).algorithm.current_version_id).toBe(archived.version);
     await page.screenshot({path:info.outputPath('algorithm-version-remark-1280x720.png'),animations:'disabled'});
+  }
+});
+
+test('a scoped uploaded PT reaches real CPU first training, initialization and formal version archive',async({request},info)=>{
+  const hostedTraining=process.env.GITHUB_ACTIONS==='true'&&process.env.RUNNER_ENVIRONMENT==='github-hosted';
+  test.skip(!hostedTraining,'GitHub-hosted Linux CPU fixture only');
+  test.setTimeout(900000);
+  const data=mkdtempSync(join(tmpdir(),'xjalgo-browser-exclusive-'));
+  const env={...process.env,MC_TRAIN_DATA_DIR:data,MC_PLATFORM_VERSION:'browser-test',
+    MC_ALLOW_MULTIPLE_PROJECTS_FOR_TESTS:'1',YOLO_CONFIG_DIR:join(data,'ultralytics')};
+  const socket=createServer();
+  await new Promise(resolve=>socket.listen(0,'127.0.0.1',resolve));
+  const {port}=socket.address();
+  await new Promise(resolve=>socket.close(resolve));
+  const origin=`http://127.0.0.1:${port}`;
+  const child=spawn('python',['-m','uvicorn','app:app','--host','127.0.0.1','--port',String(port)],
+    {env,windowsHide:true,stdio:'ignore'});
+  const python=(source,...args)=>execFileSync('python',['-c',source,data,...args],{
+    env,timeout:source===train?170000:60000,encoding:'utf8',
+  }).trim();
+  const asJson=text=>{
+    const line=text.split('\n').reverse().find(row=>row.trim().startsWith('{')&&row.trim().endsWith('}'));
+    if(line===undefined)throw new Error('no JSON document: '+text.slice(-800));
+    return JSON.parse(line);
+  };
+  const seedAlgorithm=String.raw`
+import sys
+from pathlib import Path
+from platform_core.algorithms import save_algorithms
+root=Path(sys.argv[1]); project=sys.argv[2]; algorithm=sys.argv[3]
+save_algorithms(root/'projects'/project/'algorithms.json',[{
+    'id':algorithm,'name':'专属PT首训算法','source_type':'EXTERNAL_IMPORT',
+    'provider_type':'CHANGLIAN','versions':[],
+}])
+`;
+  try{
+    await expect.poll(async()=>{
+      try{return (await request.get(origin+'/api/health')).status()}catch{return 0}
+    },{timeout:30000}).toBe(200);
+    const projectResponse=await request.post(origin+'/api/projects',{data:{
+      name:'专属PT首训隔离',labels:[{code:'person',display_name:'行人'}],
+    }});
+    expect(projectResponse.ok(),await projectResponse.text()).toBe(true);
+    const project=(await projectResponse.json()).id;
+    const algorithm='scoped-pt-first';
+    python(seedAlgorithm,project,algorithm);
+    const input=asJson(python(resources));
+    const trainIds=[];
+    let testId='';
+    for(const [index,content] of input.images.slice(0,5).entries()){
+      const uploaded=await request.post(origin+`/api/projects/${project}/images`,{multipart:{
+        dataset_id:'default',files:{name:`exclusive-${index}.png`,mimeType:'image/png',buffer:Buffer.from(content,'base64')},
+      }});
+      expect(uploaded.ok(),await uploaded.text()).toBe(true);
+      const image=(await uploaded.json()).uploaded[0];
+      if(index===4){testId=image.id;continue}
+      trainIds.push(image.id);
+      const gt=await request.post(origin+`/api/projects/${project}/annotations/${image.id}`,{data:{
+        boxes:[{class_id:0,label:'person',x1:15+index*7,y1:24,x2:32+index*7,y2:58}],
+        annotation_state:'annotated',reviewed_label_codes:['person'],
+        expected_version:image.annotation_version,source_content_sha256:image.content_sha256,
+      }});
+      expect(gt.ok(),await gt.text()).toBe(true);
+    }
+    const ready=await request.post(origin+`/api/v52/projects/${project}/images/mark-ready`,{
+      data:{image_ids:[...trainIds,testId]},
+    });
+    expect(ready.ok(),await ready.text()).toBe(true);
+    const payload=readFileSync(join(data,'models','bench-b.pt'));
+    const uploaded=await request.post(origin+'/api/v63/base-models/upload',{multipart:{
+      project_id:project,algorithm_id:algorithm,
+      file:{name:'exclusive.pt',mimeType:'application/octet-stream',buffer:payload},
+    }});
+    expect(uploaded.ok(),await uploaded.text()).toBe(true);
+    const uploadedAsset=await uploaded.json();
+    expect(uploadedAsset).toMatchObject({
+      algorithm_scope:{project_id:project,algorithm_id:algorithm},public_mother_eligible:false,
+    });
+    const assetId=uploadedAsset.asset_id;
+    const verify=await request.post(origin+`/api/v63/base-models/assets/${assetId}/verify`);
+    expect(verify.status(),await verify.text()).toBe(202);
+    python(discovery);
+    await expect.poll(async()=>{
+      const assets=await request.get(origin+'/api/v63/base-models/assets');
+      return (await assets.json()).items.find(row=>row.asset_id===assetId)?.validation_status;
+    },{timeout:60000}).toBe('VERIFIED');
+    const optionsResponse=await request.get(origin+'/api/training_options',{
+      params:{project_id:project,algorithm_id:algorithm},
+    });
+    expect(optionsResponse.ok(),await optionsResponse.text()).toBe(true);
+    const target=(await optionsResponse.json()).targets.find(row=>row.status==='ready');
+    expect(target?.algorithm_base_models?.some(row=>row.asset_id===assetId)).toBe(true);
+    const started=await request.post(origin+`/api/v12/projects/${project}/train/start`,{data:{
+      admission_mode:'background',framework:'ultralytics',algorithm_asset_id:algorithm,
+      model:`asset:${assetId}`,split_mode:'independent_test_set',
+      train_image_ids:trainIds,test_image_ids:[testId],train_labels:['person'],
+      experiment_percent:20,validation_percent:20,device:'cpu',epochs:1,imgsz:96,
+      batch:1,workers:0,resource_strategy:'manual',review_all_training_backgrounds:true,
+    }});
+    expect(started.status(),await started.text()).toBe(202);
+    const admission=await started.json();
+    const taskId=admission.task?.task_id||admission.task_id;
+    const preparationId=admission.preparation_task_id;
+    expect(taskId).toBeTruthy();expect(preparationId).toBeTruthy();
+    const prepared=asJson(python(prepare,taskId,preparationId));
+    expect(prepared.model).toMatchObject({asset_id:assetId,sha256:input.digests['bench-b.pt']});
+    expect(prepared.plan.source.sha256).toBe(input.digests['bench-b.pt']);
+    expect(prepared.train.sort()).toEqual([...trainIds].sort());
+    expect(prepared.test).toEqual([testId]);
+    const archived=asJson(python(train,taskId,project,algorithm));
+    expect(archived).toMatchObject({task:taskId,snapshot:prepared.snapshot});
+    expect(archived.models.best.sha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(archived.models.last.sha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(archived.initialization?.source_sha256).toBe(input.digests['bench-b.pt']);
+    const version=await request.get(origin+`/api/v12/projects/${project}/algorithms/${encodeURIComponent(algorithm)}?asset_view=true&version_id=${encodeURIComponent(archived.version)}`);
+    expect(version.ok(),await version.text()).toBe(true);
+    expect((await version.json()).version).toMatchObject({
+      id:archived.version,artifact_verified:true,
+    });
+  }finally{
+    child.kill();
   }
 });
