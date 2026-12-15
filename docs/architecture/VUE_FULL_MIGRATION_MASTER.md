@@ -8,6 +8,7 @@
 > - **P0 已落地**：独立 SPA `AiTasks.vue` 失败诊断新增全量 CSV/JSON 导出；`ai-task-export.ts` 复用 v60 候选 Owner，多页校验 project/task/status/total/revision/cursor/重复记录，保留 `error_history` 等历史证据；支持进度、取消、无失败/分页失败/403 不入文件、关闭详情中止旧导出。`native-ai-task-export.spec.ts` 8 passed，相关 AI 任务测试合计 13 passed；build exit 0。
 > - **Embedded 首批入口**：`AiAnnotationTasks.vue` 保留只读目录预览，新增原生 AI 任务/创建/清洗入口（project + returnTo + spa_handoff 返回页）；`MaterialLibrary` 只读预览新增原生标注链接，Legacy 原入口保留；对应浏览器测试通过。其余 Embedded 只读页继续逐项核查，不宣称全部收口。
 > - **Embedded 入口扩展**：`MaterialLibrary` 增加原生标签管理入口，`ConversionHistory` 增加原生转换任务详情入口，`ModelAssets` 版本详情增加原生版本详情入口；Legacy 母模型评测页新增原生母模型评测工作区入口；均带 project/returnTo，Legacy 原入口保留。`model-browse.spec.ts` 2 passed、`material-library.spec.ts` 1 passed、`mother-model-evaluation.spec.mjs` 1 passed。
+> - **真实 Chrome 缩放证据增强**：`pc-layout-matrix.spec.mjs` 新增 17 路由 × 125%/150% 真缩放矩阵（含训练创建弹窗），使用 `chrome.settingsPrivate.setDefaultZoom` 并断言 DPR/宽度；本地 1 passed（21.9s）。R21 仍因三宿主、侧栏/母模型扫描全分辨率及转换详情/交付等未全量而保持部分。
 > - 清册关闭仍 16/42；G12.4/G15.1 仍为关闭候选；下一步 G15.1 专属 PT 软件链、C 类证据、真实缩放与必要视觉。
 
 > 2026-12-15 15:55 · VUE-MIGRATION-30-SOFTWARE-ACCEPTANCE（本块优先于下方 29 块；进行中）。

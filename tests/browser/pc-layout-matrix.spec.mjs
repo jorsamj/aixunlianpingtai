@@ -1,5 +1,9 @@
 import {test,expect} from '@playwright/test';
 import {execFileSync} from 'node:child_process';
+import {mkdtempSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {chromium} from 'playwright';
 
 // Objective PC layout matrix: the page itself must never overflow horizontally,
 // the application sidebar must stay reachable, and collapsing/expanding the
@@ -106,5 +110,76 @@ test('PC layout matrix keeps every primary route inside the viewport',async({pag
     const expanded=await page.evaluate(()=>document.documentElement.scrollWidth-window.innerWidth);
     expect(expanded,`expanded ${width}x${height}`).toBeLessThanOrEqual(1);
     await page.screenshot({path:info.outputPath(`pc-layout-${width}x${height}.png`),animations:'disabled'});
+  }
+});
+
+test('real Chrome 125 and 150 percent zoom keeps key router-owned desktop pages usable',async({request},info)=>{
+  test.setTimeout(240000);
+  const setup=await request.post('/api/projects',{data:{name:'PC真实缩放矩阵',labels:[{code:'person'}]}});
+  expect(setup.ok()).toBe(true);
+  const project=(await setup.json()).id;
+  for(const [i,name] of ['zoom-a.png','zoom-b.png'].entries()){
+    const buffer=execFileSync('python',['-c',
+      "from PIL import Image,ImageDraw; import sys; i=int(sys.argv[1]); im=Image.new('RGB',(320,240),'#d8e4ed'); ImageDraw.Draw(im).rectangle((10+i*20,20,200,200),fill='#3f6580'); im.save(sys.stdout.buffer,'PNG')",
+      String(i)]);
+    await request.post(`/api/projects/${project}/images`,{multipart:{dataset_id:'default',files:{name,mimeType:'image/png',buffer}}});
+  }
+  const algorithm=await request.post(`/api/v12/projects/${project}/algorithms`,{data:{name:'PC缩放算法',algorithm_type:'yolo_ultralytics'}});
+  expect(algorithm.ok(),await algorithm.text()).toBe(true);
+  const health=await request.get('/api/health');
+  const origin=new URL(health.url()).origin;
+  const directory=mkdtempSync(join(tmpdir(),'pc-zoom-'));
+  let context;
+  try{
+    context=await chromium.launchPersistentContext(join(directory,'chrome-pc-zoom'),{
+      channel:'chrome',viewport:{width:1280,height:720},
+    });
+    const page=context.pages()[0];
+    const settings=await context.newPage();
+    await settings.goto('chrome://settings/appearance',{waitUntil:'domcontentloaded'});
+    const routes=[
+      ['overview','.overview'],['quality','.quality-centre'],['algorithms','.algorithm-library-heading'],
+      ['training/tasks','.training-tasks'],['materials','.material-library'],
+      ['ai/cleaning','.cleaning'],['labels','.label-tabs'],
+      ['storage','section[aria-label="存储管理"]'],['nodes/environments','.training-environments'],
+      ['migration-center','.migration-center'],['training-presets','.preset-page'],['changlian-data','.cloud-browser'],
+      ['materials/zip','.zip-native'],['ai/tasks','.ai-tasks'],['materials/annotate','.formal-workbench'],
+      ['quality/mother-model-evaluations','.mme'],['video-tasks','.video-workspace'],
+    ];
+    for(const zoom of [1.25,1.5]){
+      await settings.evaluate(value=>chrome.settingsPrivate.setDefaultZoom(value),zoom);
+      await expect.poll(()=>page.evaluate(()=>devicePixelRatio)).toBe(zoom);
+      await expect.poll(async()=>Math.abs(await page.evaluate(()=>innerWidth)-1280/zoom)).toBeLessThan(1);
+      for(const [route,ready] of routes){
+        await page.goto(`${origin}/app/#/projects/${project}/${route}`);
+        await expect(page.locator(ready)).toBeVisible({timeout:30000});
+        const geometry=await page.evaluate(()=>({
+          overflow:document.documentElement.scrollWidth-window.innerWidth,
+          mainRight:Math.round(document.querySelector('main')?.getBoundingClientRect().right||0),
+          width:window.innerWidth,
+        }));
+        expect(geometry.overflow,`${route} zoom ${zoom*100} overflow`).toBeLessThanOrEqual(1);
+        expect(geometry.mainRight,`${route} zoom ${zoom*100} main right`).toBeLessThanOrEqual(geometry.width+1);
+        await page.screenshot({path:info.outputPath(`pc-zoom-${route.replaceAll('/','-')}-1280x720-zoom-${zoom*100}.png`),animations:'disabled'});
+      }
+      await page.goto(`${origin}/app/#/projects/${project}/training/tasks`);
+      await page.getByRole('button',{name:'新建训练',exact:true}).click();
+      const create=page.getByRole('dialog',{name:'创建训练任务',exact:true});
+      await create.getByRole('button',{name:/PC缩放算法/}).click();
+      await expect(create.getByRole('heading',{name:'数据与模型',exact:true})).toBeVisible({timeout:30000});
+      const box=await create.boundingBox();
+      const innerWidth=await page.evaluate(()=>window.innerWidth);
+      expect(box).not.toBeNull();
+      expect(box.x,`create zoom ${zoom*100} left`).toBeGreaterThanOrEqual(-1);
+      expect(box.x+box.width,`create zoom ${zoom*100} right`).toBeLessThanOrEqual(innerWidth+1);
+      expect(box.y,`create zoom ${zoom*100} top`).toBeGreaterThanOrEqual(-1);
+      await page.screenshot({path:info.outputPath(`pc-create-dialog-1280x720-zoom-${zoom*100}.png`),animations:'disabled'});
+      await create.locator('.el-dialog__headerbtn').click();
+    }
+    await settings.evaluate(()=>chrome.settingsPrivate.setDefaultZoom(1));
+    await expect.poll(()=>page.evaluate(()=>devicePixelRatio)).toBe(1);
+    await settings.close();
+  }finally{
+    await context?.close();
   }
 });
