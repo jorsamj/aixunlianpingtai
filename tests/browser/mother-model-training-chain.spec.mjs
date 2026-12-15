@@ -876,8 +876,7 @@ save_algorithms(algorithms,[{
       }});
       expect(uploaded.ok(),await uploaded.text()).toBe(true);
       const image=(await uploaded.json()).uploaded[0];
-      if(index===4){testId=image.id;continue}
-      trainIds.push(image.id);
+      if(index===4){testId=image.id}else{trainIds.push(image.id)}
       const gt=await request.post(origin+`/api/projects/${project}/annotations/${image.id}`,{data:{
         boxes:[{class_id:0,label:'person',x1:15+index*7,y1:24,x2:32+index*7,y2:58}],
         annotation_state:'annotated',reviewed_label_codes:['person'],
