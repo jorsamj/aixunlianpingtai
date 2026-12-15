@@ -827,7 +827,9 @@ import sys
 from pathlib import Path
 from platform_core.algorithms import save_algorithms
 root=Path(sys.argv[1]); project=sys.argv[2]; algorithm=sys.argv[3]
-save_algorithms(root/'projects'/project/'algorithms.json',[{
+algorithms=root/'projects'/project/'algorithms.json'
+algorithms.parent.mkdir(parents=True, exist_ok=True)
+save_algorithms(algorithms,[{
     'id':algorithm,'name':'专属PT首训算法','source_type':'EXTERNAL_IMPORT',
     'provider_type':'CHANGLIAN','versions':[],
 }])
