@@ -806,6 +806,7 @@ jobs:
             test-results/**/cleaning-keep-ack-*.png
             test-results/**/cleaning-confirmation-*.png
             test-results/**/pc-layout-*.png
+            test-results/**/pc-create-dialog-*.png
             test-results/**/mother-model-eval-cancelled-*.png
             test-results/**/ai-review-partial-*.png
             test-results/**/native-ai-review-finish-*.png
