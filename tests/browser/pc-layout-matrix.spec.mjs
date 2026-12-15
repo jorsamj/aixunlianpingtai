@@ -161,6 +161,15 @@ test('real Chrome 125 and 150 percent zoom keeps key router-owned desktop pages 
         expect(geometry.overflow,`${route} zoom ${zoom*100} overflow`).toBeLessThanOrEqual(1);
         expect(geometry.mainRight,`${route} zoom ${zoom*100} main right`).toBeLessThanOrEqual(geometry.width+1);
         await page.screenshot({path:info.outputPath(`pc-zoom-${route.replaceAll('/','-')}-1280x720-zoom-${zoom*100}.png`),animations:'disabled'});
+        if(route!=='materials/annotate'){
+          const expand=page.getByRole('button',{name:'展开菜单',exact:true});
+          if(await expand.isVisible().catch(()=>false))await expand.click();
+          const collapse=page.getByRole('button',{name:'收起菜单',exact:true});
+          await expect(collapse).toBeVisible({timeout:10000});
+          await collapse.click();
+          expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1),`${route} zoom ${zoom*100} collapsed overflow`).toBe(true);
+          await page.getByRole('button',{name:'展开菜单',exact:true}).click();
+        }
       }
       await page.goto(`${origin}/app/#/projects/${project}/training/tasks`);
       await page.getByRole('button',{name:'新建训练',exact:true}).click();
