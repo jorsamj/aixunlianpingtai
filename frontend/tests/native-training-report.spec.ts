@@ -16,7 +16,10 @@ test('native report preserves task origin, pages history, and reads frozen evalu
     final_metrics:{map50:.45,precision:.61,recall:0},metric_source:'history',history_source:'telemetry',
     evaluation_summary:{status:'succeeded',image_count:2,ground_truth_box_count:3,prediction_box_count:1,error_sample_count:1},
     configuration:{workers:4},actual_parameters:{workers:0},historical_parameters:{batch:16},
-    result:{status:'FAILED',best_epoch:1,completed_epochs:2,final_epoch:2,completion_reason:'recorded_failure'}};
+    result:{status:'FAILED',best_epoch:1,completed_epochs:2,final_epoch:2,completion_reason:'recorded_failure'},
+    model_binding:{basis:'recorded_history',identity:'recorded_save',current_attempt:1,archived_phase:'training',
+      best:{file_name:'best.pt',size_bytes:123,checkpoint_epoch:1,phase:'training',checkpoint_fitness:.5},
+      last:{file_name:'last.pt',identity:'post_save_rewrite',checkpoint_epoch:1,phase:'training',checkpoint_fitness:.5,rewritten_by_final_eval:true}}};
   await page.route('**/app/**',route=>{
     const path=new URL(route.request().url()).pathname.slice(5)||'index.html';
     return route.fulfill({path:resolve('../static/vue-app',path),contentType:path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'text/html'});
@@ -90,6 +93,10 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   await page.getByRole('button',{name:'更多任务操作：t',exact:true}).click();
   await page.getByRole('menuitem',{name:'训练报告',exact:true}).click();
   await expect(page.getByRole('heading',{name:'报告已记录'})).toBeVisible();
+  const bindingPanel=page.getByRole('region',{name:'归档模型绑定证据'});
+  await expect(bindingPanel).toContainText('最近权重保存轮次');
+  await expect(bindingPanel).toContainText('保存后最终校验副本（权重未变）');
+  await expect(bindingPanel).toContainText('最近权重是 final_eval 对 last.pt 做优化器剥离后的副本');
   await expect(page.getByRole('link',{name:'查看模型初始化回执'})).toHaveAttribute('href',/#\/projects\/p\/training\/tasks\?task=t&detail=data$/);
   const artifacts=page.getByRole('region',{name:'模型产物和 Checkpoint'});
   await expect(artifacts.getByText('best.pt')).toBeVisible();
