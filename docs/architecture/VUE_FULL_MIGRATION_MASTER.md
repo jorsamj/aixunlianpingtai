@@ -1043,13 +1043,13 @@ RC 状态为 IN_PROGRESS。精确交付 SHA 的 Push、PR 与 P1Z 真执行均�
 | G10.2 跨页队列、Embedded、迟到读取 | Vue 与 Embedded，正式人工标注 | 已实现待验。G10.1 跨图证据只在同页队列内。 |
 | G11.1 多来源冻结、参考图记录与权限对照 | 三宿主，AI 创建与既有配置权限 | 已实现待验。参考图仅记录，真实模型消费无证据。 |
 | G12.1 跨页选两图、正式 GT、丢 ACK 原请求核验 | Legacy、独立 Vue、Embedded，CandidateStore / AnnotationRepository | 三宿主本地正式通过。核对单次写入、所选两图及未选图原状。 |
-| G12.2 部分成功、CAS、失败项恢复、Embedded 转池撤销 | 独立 Vue、Embedded，正式审核及转池回执 | 已实现待验。 |
+| G12.2 部分成功、CAS、失败项恢复、Embedded 转池撤销 | 独立 Vue、Embedded，正式审核及转池回执 | 功能与 17b 托管门禁通过；最新确认五项统计/焦点取消改动待最新 FRS 与视觉确认，保持关闭候选。 |
 | G12.3 清洗选定删除、保留其余素材及原字节 | 独立 Vue，受控真实 Worker、原计划及素材删除 Owner | 本地正式通过。缩略图绑定扫描 SHA，原图按 SHA 读取。 |
-| G12.4 清洗部分失败及确认 ACK 丢失 | 独立 Vue、Embedded，原清洗回执 | 已实现待验。 |
+| G12.4 清洗部分失败及确认 ACK 丢失 | 独立 Vue、Embedded，原清洗回执 | 已通过；按 GPT 指令不再重复开发，不重复计入新增关闭。 |
 | G12.5 转入公共负样本池、按原操作撤销 | 独立 Vue，CandidateStore 与正式负样本池 | 本地正式通过。核对原请求 ID、成员实际加入与移除、候选转出筛选清空、原图 SHA 与正式 GT 不变。 |
 | G13.1 模板删除引用保护、坐标诊断、权限 | 三宿主，模板及诊断 | 已实现待验。真实外部推理现场待验。 |
 | G14.1 跨页影响、批量修复原回执及合并类别 ID | 独立 Vue、Embedded，正式标签治理 | 已实现待验。沿用引用保护历史证据。 |
-| G15.1 首训公共及专属 PT、续用已有版本 | 独立 Vue，SEL 冻结和 TrainingPrepare | 公共链 CI 待验证；专属及继承同浏览器正式读回待验。首训纯负拒绝沿用既有 API 证据。 |
+| G15.1 首训公共及专属 PT、续用已有版本 | 独立 Vue，SEL 冻结和 TrainingPrepare | **CLOSED（17b FRS 49461143326 全绿；继承训练链在 462 passed 中）**。 |
 | G16.1 历史 Train 和 SHA 别名永久拒绝进入 Test，原 class ID 顺序和 TransferPlan | 独立 Vue，训练选材及 TrainingPrepare | 已实现待验，需同浏览器链精确读回。 |
 | G17.1 高比例摘要 Payload 与持续读取 | 请求级投影，既有 GitHub 托管工作流 | 第 21 轮确认 `6ce1d770` 的隔离性能门禁 CI_PASS。1506 Durable 主任务、1 Legacy-only、1069 个绑定摘要的 Payload，双并发 30 热读，342.1／835.3／891.3ms。详见 21A。 |
 | G17.2 实际 attempt、日志和实时偏移 | 独立 Vue，训练读取投影 | 已实现待验。执行安全核心独立授权。 |
