@@ -12,6 +12,9 @@ import {canRecoverSophon,createNumericValidation,findNumericValidation,findSopho
 import type {ConversionJobDetail,ConversionJobOutput,ConversionNumericHistoryEntry,SophonRecoveryIntent,SophonRecoveryMode} from '../types/conversion-job';
 const props=defineProps<{projectId:string;jobId:string}>();
 const projectId=props.projectId,jobId=props.jobId,route=useRoute(),router=useRouter();
+const conversionStatusLabels:Record<string,string>={QUEUED:'排队中',RUNNING:'转换中',SUCCEEDED:'已完成',FAILED:'失败',CANCELLED:'已取消',CANCEL_REQUESTED:'正在停止',REVIEW_QUEUED:'等待标注入库',APPLYING_REVIEW:'统一标签并入库'};
+const conversionStatusLabel=(value?:string)=>{const raw=String(value||'');return conversionStatusLabels[raw.toUpperCase()]||raw||'未提供'};
+const displayTime=(value?:string)=>{if(!value)return '未提供';const date=new Date(value);return Number.isNaN(date.getTime())?value:date.toLocaleString('zh-CN',{hour12:false,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})};
 const controller=new AbortController(),reads=useReadScope(controller);
 const job=ref<ConversionJobDetail|null>(null),log=ref('');
 const numericHistory=ref<ConversionNumericHistoryEntry[]|null>(null);
@@ -494,7 +497,7 @@ function downloadUrl(output:ConversionJobOutput){
  <template v-else-if="job">
   <section class="card" aria-label="转换任务状态与进度">
    <header class="card-head"><h3>任务状态与进度</h3><el-tag :type="tagType" effect="plain">{{ job.status||'未提供' }}</el-tag></header>
-   <div class="status-line"><strong>{{ job.stage||'阶段未提供' }}</strong><span v-if="job.task_status">任务状态 {{ job.task_status }}</span><span v-if="job.durable_status">持久状态 {{ job.durable_status }}</span></div>
+   <div class="status-line"><strong>{{ job.stage||'阶段未提供' }}</strong><span v-if="job.task_status">任务状态 {{ conversionStatusLabel(job.task_status) }}</span><span v-if="job.durable_status">持久状态 {{ conversionStatusLabel(job.durable_status) }}</span></div>
    <el-progress :percentage="progress" :stroke-width="10"/>
    <ReadOnlyFacts :fields="statusFacts"/>
    <el-button v-if="canStop" type="danger" plain :loading="stopBusy" :disabled="reads.busy.job" @click="openStopDialog">停止转换</el-button>
@@ -568,8 +571,8 @@ function downloadUrl(output:ConversionJobOutput){
    <p v-if="numericHistory" class="evidence-note">最多显示 20 条近期记录。当前产物的有效绑定与交付准入见本节上方。</p>
    <el-table v-if="numericHistory" :data="numericHistory" row-key="id" max-height="400" empty-text="近期范围内没有数值验证记录">
     <el-table-column prop="id" label="验证任务 ID" min-width="180"/>
-    <el-table-column label="创建时间" min-width="160"><template #default="{row}">{{row.created_at||'未提供'}}</template></el-table-column>
-    <el-table-column label="任务状态" min-width="130"><template #default="{row}">{{row.task.status||'未提供'}}</template></el-table-column>
+    <el-table-column label="创建时间" min-width="160"><template #default="{row}">{{displayTime(row.created_at)}}</template></el-table-column>
+    <el-table-column label="任务状态" min-width="130"><template #default="{row}">{{conversionStatusLabel(row.task.status)}}</template></el-table-column>
     <el-table-column label="历史报告结论" min-width="140"><template #default="{row}">{{row.result?.verdict||'未提供'}}</template></el-table-column>
     <el-table-column label="样本数" min-width="90"><template #default="{row}">{{row.result?.sample_count??'未提供'}}</template></el-table-column>
     <el-table-column label="任务错误" min-width="150"><template #default="{row}">{{row.task.error||row.result?.error||'未提供'}}</template></el-table-column>
