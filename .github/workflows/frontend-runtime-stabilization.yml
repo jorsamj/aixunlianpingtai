@@ -796,6 +796,7 @@ jobs:
             test-results/**/mother-model-*.png
             test-results/**/mother-evaluation-result-*.png
             test-results/**/materials-uploaded-*.png
+            test-results/**/zip-*.png
             test-results/**/training-report-*.png
             test-results/**/training-detail-restored-*.png
             test-results/**/algorithm-version-remark-*.png
