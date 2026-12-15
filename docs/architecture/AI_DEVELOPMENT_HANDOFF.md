@@ -23,6 +23,7 @@
   - frontend `vue-catalog-preview-<sha>`：`migration-center-1280x720.png`、`ai-tasks-1280x720.png`、`gallery-1280x720.png`/`gallery-1440x900.png`/`gallery-390x844.png`、`conversion-detail-1280x720.png`、`training-presets-1440x900.png`、`mother-evaluation-result-*`、`platform-*`；
   - browser `ai-annotation-ui-<sha>-shard-*`：`embedded-ai-review-finish-workbench-1280x720.png`、`embedded-ai-review-finish-confirm-1280x720.png`、`embedded-ai-review-finish-1280x720.png`、`embedded-ai-review-finish-per-image-1280x720.png`、`native-ai-review-finish-dialog-1280x720.png`、`native-ai-review-finish-final-1280x720.png`、`pc-create-dialog-*`、`upload-task-center-1280x720.png`、`materials-uploaded-*`、`zip-*`。
   - 以上截图均为隔离真实 UI/真实后端或明确夹具，不把 Legacy 截图冒充 Vue，不把 SPA 内部嵌属性冒充 Embedded；人工目视仍 `VISUAL_NOT_VERIFIED`。
+  - **已实际下载核验**：`6d9dcd4f1` 的 frontend Artifact `16844164252` 包含 `migration-center-1280x720.png`、`ai-tasks-1280x720.png`、`conversion-detail-1280x720.png`、`gallery-1280x720/1440x900/390x844.png`、`training-presets-1440x900.png`、`mother-evaluation-result-1366/1440/1920/390.png`、`platform-*.png`；shard-1 `16845247711` 包含四个 `embedded-ai-review-finish-*.png`；shard-3 `16844039861` 包含 `zip-mapping-*` 与 ZIP 映射截图；`a29c37326` shard-2 `16845591290` 包含 `upload-task-center-1280x720.png`。`b84f37bd8` 才补入 `pc-create-dialog-*` glob，其 Artifact 仍需最终下载核验。
 - 待办：G12.2 权限、视觉 B/D 组复核、全站截图与最新精确 SHA CI。
 
 ## 2026-12-15 · VUE-MIGRATION-28 独立审计整改（P0 专项）
@@ -60,7 +61,7 @@
   1. `12c61e67a` Artifact `16790392168` / `16789612521` 中的报告与训练链截图：1280×720 与目标 1920×1080 非空报告，检查重复标题、双列事实、SHA 省略、中文状态/时间；
   2. 训练任务详情：单一工具栏、结果态事实网格、删除记录在“更多任务操作”内且确认可达（1366×768/1920×1080）；
   3. AI 审核：结束整批确认弹窗的已入库/已采用待提交/未决/已拒绝/失败计数，丢 ACK 后的原操作核验，终态部分成功；
-  4. PC 矩阵 `pc-layout-*` 与 `pc-create-dialog-*`：8 路由 × 4 视口、侧栏两态、创建弹窗纵向边界与固定底栏；
+  4. PC 矩阵 `pc-layout-*` 与 `pc-create-dialog-*`：12 路由 × 4 视口、侧栏两态、创建弹窗纵向边界与固定底栏、关闭后焦点回退；
   5. Embedded `AiReviewWorkbench`：当前无结束整批/转池撤销，不得用 SPA 截图代替；
   6. 真实 Chrome 125%/150% 缩放：环境无受支持机制，保持 `NOT_VERIFIED`。
 
