@@ -10912,12 +10912,13 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
     }catch(error){if(state.ai60Review===review&&!review.closed&&(review.projectId==null||String(review.projectId)===String(pid())))toast(String(error.message||error));}
     finally{aiReviewSetSubmitting60(review,false);}
   };
-  window.completeAiReview60=async (mode,options={})=>{
+  let aiReviewConfirmed60=false;
+  window.completeAiReview60=async mode=>{
     const review=state.ai60Review;if(!review||review.closed||review.submitting||review.decisionSaving||review.ambiguitySaving)return;
     if(review.projectId!=null&&String(review.projectId)!==String(pid()))return toast('审核项目已切换，请重新打开原任务');
     const originalPending=review.pendingRequest||aiReviewReadPending60(review.id);
     if(['selected','ambiguity'].includes(originalPending?.kind))return window.lookupAiReviewReceipt60();
-    const ownerPage=String(state.page||''),action=window.NavigationStability?.action?.(state.page),confirmed=options?.confirmed===true;
+    const ownerPage=String(state.page||''),action=window.NavigationStability?.action?.(state.page),confirmed=aiReviewConfirmed60;
     aiReviewSetSubmitting60(review,true);
     try{
       let pending=review.pendingRequest||aiReviewReadPending60(review.id);
@@ -10960,6 +10961,11 @@ window.openTrainSettings429=function openTrainingSettingsCanonical429(){
       }catch(_lookupError){/* A missing/failed lookup cannot prove the POST never executed. */}
       if(state.ai60Review===review&&!review.closed&&(review.projectId==null||String(review.projectId)===String(pid())))toast(`${error.message||error}。审核结果尚不确定，请查询原操作编号或查看任务状态，勿再次提交`);
     }finally{aiReviewSetSubmitting60(review,false)}
+  };
+  window.completeAiReview60Confirmed=async mode=>{
+    aiReviewConfirmed60=true;
+    try{return await window.completeAiReview60(mode)}
+    finally{aiReviewConfirmed60=false}
   };
   // Retired UI entrypoints remain only as compatibility aliases. They must
   // never recreate the legacy v47 annotation task/confirm flow.
