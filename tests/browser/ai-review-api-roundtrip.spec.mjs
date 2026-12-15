@@ -1,6 +1,6 @@
 import {test,expect} from '@playwright/test';
 import {spawn,execFileSync} from 'node:child_process';
-import {existsSync,mkdtempSync,readdirSync} from 'node:fs';
+import {existsSync,mkdtempSync,readFileSync,readdirSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createServer} from 'node:net';
@@ -301,4 +301,94 @@ repo.create(replace(record,status=TaskStatus.AWAITING_CONFIRMATION,stage='awaiti
   expect(undo.ok(),await undo.text()).toBe(true);
   expect(await readMembership()).not.toContain(uncommitted.id);
  }
+});
+
+test('真实v60 Owner 跨页导出 CSV 与 JSON 保留历史诊断（隔离后端）',async({page,request},info)=>{
+ test.setTimeout(120000);
+ const data=mkdtempSync(join(tmpdir(),'xjalgo-browser-export-'));
+ const env={...process.env,MC_TRAIN_DATA_DIR:data,MC_PLATFORM_VERSION:'browser-test',
+  MC_ALLOW_MULTIPLE_PROJECTS_FOR_TESTS:'1',YOLO_CONFIG_DIR:join(data,'ultralytics')};
+ const socket=createServer();
+ await new Promise(resolve=>socket.listen(0,'127.0.0.1',resolve));
+ const {port}=socket.address();
+ await new Promise(resolve=>socket.close(resolve));
+ const origin=`http://127.0.0.1:${port}`;
+ const child=spawn('python',['-m','uvicorn','app:app','--host','127.0.0.1','--port',String(port)],
+  {env,stdio:['ignore','pipe','pipe'],windowsHide:true});
+ const ready=new Promise((resolve,reject)=>{
+  const timer=setTimeout(()=>reject(new Error('isolated export server startup timeout')),30000);
+  child.once('exit',code=>{clearTimeout(timer);reject(new Error(`isolated export server exited ${code}`))});
+  const onData=chunk=>{if(String(chunk).includes('Uvicorn running on')){clearTimeout(timer);resolve()}};
+  child.stdout.on('data',onData);child.stderr.on('data',onData);
+ });
+ try{
+  await ready;
+  await expect.poll(async()=>{try{return (await request.get(origin+'/api/health')).status()}catch{return 0}},{timeout:30000}).toBe(200);
+  const created=await request.post(origin+'/api/projects',{data:{name:'导出真实Owner隔离',labels:[{code:'person',display_name:'行人'}]}});
+  expect(created.ok(),await created.text()).toBe(true);
+  const project=(await created.json()).id,task='export-owner-101';
+  execFileSync('python',['-c',String.raw`
+import app, sys
+from dataclasses import replace
+from platform_core.annotation_candidates import CandidateStore
+from platform_core.task_runtime import TaskKind, TaskRecord, TaskStatus
+project, task = sys.argv[1:]
+repo, artifacts = app.shared_task_repository(), app.shared_task_artifacts()
+items = []
+for index in range(101):
+    items.append({
+        'image_id': f'failed-{index}', 'filename': f'导出失败-{index}.jpg', 'status': 'failed', 'boxes': [],
+        'error': '=HYPERLINK("http://evil.example","点击")' if index == 0 else f'隔离失败 {index}',
+        'error_code': 'MODEL_RESPONSE_INVALID', 'error_stage': 'response_parse', 'http_status': 422,
+        'attempt_count': 2, 'retry_suggestion': '核对模型返回与标签配置。',
+        'returned_label': 'person', 'allowed_labels': ['person', 'vehicle'],
+        'configured_queries': {'person': 'person query', 'vehicle': 'vehicle query'},
+        'label_match_status': 'rejected', 'parser_source': 'model', 'zero_box': False,
+        'response_summary': {'parser_source': 'model', 'structured_box_count': 0},
+        'request_trace_id': f'trace-{index}', 'request_id': f'req-{index}',
+        'error_history': [{'error_code': 'MODEL_TIMEOUT', 'returned_label': 'person',
+                           'request_trace_id': f'past-{index}', 'error': '历史超时'}],
+    })
+artifacts.atomic_write_json(task, 'request.json', {'image_ids': [row['image_id'] for row in items], 'labels': ['person']})
+store = CandidateStore(artifacts, task_id=task)
+store.initialize(labels=['person'], total_images=len(items))
+store.append_items(items)
+record = TaskRecord.new(task, project, TaskKind.AI_ANNOTATION, 'request.json', 'isolated-export')
+repo.create(replace(record, status=TaskStatus.AWAITING_CONFIRMATION, stage='awaiting_confirmation',
+                    result_ref='candidates/manifest.json'), artifacts=artifacts)
+`,project,task],{env,encoding:'utf8'});
+  await page.goto(`${origin}/app/#/projects/${project}/ai/tasks?task=${task}`);
+  const drawer=page.getByRole('dialog',{name:'AI 标注任务：进度与写操作',exact:true});
+  await expect(drawer).toBeVisible({timeout:30000});
+  const exportButton=drawer.getByRole('button',{name:'导出全部失败记录',exact:true});
+  await expect(exportButton).toBeVisible({timeout:30000});
+  const csvDownload=page.waitForEvent('download');
+  await exportButton.click();
+  await page.getByRole('menuitem',{name:'导出 CSV',exact:true}).click();
+  const csv=await csvDownload;
+  expect(csv.suggestedFilename()).toBe(`annotation-errors-${task}-101.csv`);
+  const csvText=readFileSync(await csv.path(),'utf8');
+  expect(csvText.startsWith('\ufeff')).toBe(true);
+  for(const field of ['task_id','image_id','request_trace_id','error_code','error_stage',
+    'retry_suggestion','allowed_labels','configured_queries','response_summary','error_history'])
+    expect(csvText).toContain(`"${field}"`);
+  expect(csvText).toContain('"failed-0"');
+  expect(csvText).toContain('"failed-100"');
+  expect(csvText).toContain('"\'=HYPERLINK(""http://evil.example"",""点击"")"');
+  expect(csvText).toContain('"past-0"');
+  const jsonDownload=page.waitForEvent('download');
+  await exportButton.click();
+  await page.getByRole('menuitem',{name:'导出 JSON',exact:true}).click();
+  const json=await jsonDownload;
+  expect(json.suggestedFilename()).toBe(`annotation-errors-${task}-101.json`);
+  const rows=JSON.parse(readFileSync(await json.path(),'utf8'));
+  expect(rows).toHaveLength(101);
+  expect(rows[0]).toMatchObject({task_id:task,image_id:'failed-0',
+    error:'=HYPERLINK("http://evil.example","点击")',
+    allowed_labels:['person','vehicle'],
+    configured_queries:{person:'person query',vehicle:'vehicle query'},
+    response_summary:{parser_source:'model',structured_box_count:0}});
+  expect(rows[0].error_history[0]).toMatchObject({error_code:'MODEL_TIMEOUT',request_trace_id:'past-0'});
+  expect(rows[100]).toMatchObject({task_id:task,image_id:'failed-100'});
+ }finally{child.kill();}
 });
