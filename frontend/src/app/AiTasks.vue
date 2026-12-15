@@ -4,6 +4,7 @@ import {useRoute,useRouter} from 'vue-router';
 import type {AiFailure,AiTask,AiTaskPage} from '../types/ai-tasks';
 import {aiTaskReaderApi} from '../api/ai-task-reader';
 import {cancelAiTask,fetchAiTaskDetail,fetchAiTaskFailures,recoverAiTaskReview,retryAiTask} from '../api/ai-task-actions';
+import {collectAiTaskFailureRows,downloadAiFailureExport,type AiFailureExportFormat} from '../api/ai-task-export';
 import {browseError} from '../api/model-browse';
 import {useReadScope} from '../composables/useReadScope';
 import {request} from './http';
@@ -52,8 +53,9 @@ function previous(){if(index.value<1)return;index.value-=1;page.value=null;void 
 const detailOpen=ref(false),detail=ref<AiTask|null>(null),detailBusy=ref(false),detailError=ref('');
 const failures=ref<AiFailure[]>([]),failuresTotal=ref(0),failuresNext=ref<string|null>(null),failuresBusy=ref(false),failuresError=ref('');
 const actionBusy=ref(''),actionError=ref(''),actionNotice=ref('');
+const exportBusy=ref(false),exportNotice=ref(''),exportError=ref(''),exportDone=ref(0),exportTotal=ref<number|null>(null);
 let alive=true,detailTimer:number|undefined;
-let detailController:AbortController|null=null,failureController:AbortController|null=null,actionController:AbortController|null=null;
+let detailController:AbortController|null=null,failureController:AbortController|null=null,actionController:AbortController|null=null,exportController:AbortController|null=null;
 const detailView=computed(()=>detail.value?view(detail.value):null);
 const detailFacts=computed<[string,unknown][]>(()=>{
  const row=detail.value,model=detailView.value;
@@ -67,16 +69,22 @@ const detailFacts=computed<[string,unknown][]>(()=>{
 });
 const createTarget={name:'ai-create',params:{projectId}};
 const legacyHref=legacyUrl(projectId,'自动标注及清洗');
-onBeforeUnmount(()=>{alive=false;controller.abort();stopDetailPoll();detailController?.abort();failureController?.abort();actionController?.abort()});
+const returnHref=computed(()=>{
+ const value=route.query.returnTo;
+ return typeof value==='string'&&value.startsWith('/')&&!value.startsWith('//')?value:'';
+});
+onBeforeUnmount(()=>{alive=false;controller.abort();stopDetailPoll();detailController?.abort();failureController?.abort();actionController?.abort();exportController?.abort();exportController=null});
 function openDetail(row:AiTask){
  detailOpen.value=true;detail.value=row;detailError.value='';actionError.value='';actionNotice.value='';
  failures.value=[];failuresTotal.value=0;failuresNext.value=null;failuresError.value='';
+ resetFailureExport();
  void loadDetail();void loadFailures();
 }
 function closeDetail(){
  detailOpen.value=false;stopDetailPoll();
  detailController?.abort();detailController=null;
  failureController?.abort();failureController=null;
+ resetFailureExport();
  detailBusy.value=false;failuresBusy.value=false;
  detail.value=null;failures.value=[];failuresNext.value=null;failuresError.value='';
 }
@@ -202,10 +210,43 @@ function locateMaterial(imageId:string){
  closeDetail();
  void router.push({name:'materials',params:{projectId},query:{detail:imageId}});
 }
+function cancelFailureExport(){exportController?.abort()}
+function resetFailureExport(){
+ exportController?.abort();exportController=null;
+ exportBusy.value=false;exportNotice.value='';exportError.value='';exportDone.value=0;exportTotal.value=null;
+}
+async function startFailureExport(format:string){
+ if(exportBusy.value)return;
+ const current=detail.value;
+ if(!current)return;
+ const outputFormat:AiFailureExportFormat=format==='json'?'json':'csv';
+ const id=current.id,c=new AbortController();
+ exportController=c;exportBusy.value=true;exportError.value='';exportNotice.value='';exportDone.value=0;exportTotal.value=failuresTotal.value;
+ try{
+  const rows=await collectAiTaskFailureRows(projectId,id,c.signal,{
+   limit:100,
+   isCurrent:()=>alive&&detailOpen.value&&detail.value?.id===id,
+   onProgress:(done,total)=>{
+    if(exportController!==c||!detailOpen.value||detail.value?.id!==id)return;
+    exportDone.value=done;exportTotal.value=total;
+   },
+  });
+  if(c.signal.aborted||exportController!==c||!alive||!detailOpen.value||detail.value?.id!==id)return;
+  if(!rows.length)throw new Error('当前没有可导出的失败图片');
+  downloadAiFailureExport(rows,outputFormat,id);
+  exportNotice.value=`已生成完整 ${outputFormat.toUpperCase()}：共 ${rows.length} 张失败图片，包含全部历史错误证据。`;
+ }catch(error){
+  if(exportController!==c||!alive||!detailOpen.value||detail.value?.id!==id)return;
+  if(c.signal.aborted)exportNotice.value='已取消导出，未生成文件';
+  else exportError.value=`导出失败：${(error as Error)?.message||String(error)}`;
+ }finally{
+  if(exportController===c){exportController=null;exportBusy.value=false}
+ }
+}
 onMounted(()=>void load());
 </script>
 <template><section class="ai-tasks" aria-label="AI 标注任务">
- <header class="ai-list-toolbar"><div class="ai-tasks-links"><el-button tag="router-link" type="primary" :to="createTarget">创建任务</el-button><el-button class="workspace-action-tertiary" tag="router-link" :to="{name:'native-cleaning',params:{projectId}}">清洗任务</el-button><a :href="legacyHref">原完整自动标注</a></div></header>
+ <header class="ai-list-toolbar"><div class="ai-tasks-links"><el-button tag="router-link" type="primary" :to="createTarget">创建任务</el-button><el-button class="workspace-action-tertiary" tag="router-link" :to="{name:'native-cleaning',params:{projectId}}">清洗任务</el-button><el-button v-if="returnHref" tag="a" :href="returnHref">返回来源</el-button><a :href="legacyHref">原完整自动标注</a></div></header>
  <el-alert v-if="typeof route.query.created==='string'" :title="`任务已创建：${route.query.created}`" type="success" :closable="false"/>
  <form @submit.prevent="search"><el-select v-model="status" aria-label="AI任务状态"><el-option label="全部状态" value=""/><el-option v-for="(name,code) in statuses" :key="code" :label="name" :value="code"/></el-select><el-button native-type="submit" class="workspace-action-secondary" :disabled="reads.busy.tasks">查询</el-button><el-button class="workspace-action-ghost" :disabled="reads.busy.tasks" @click="load">刷新任务列表</el-button></form>
  <el-alert v-if="reads.errors.tasks" :title="reads.errors.tasks" type="error" :closable="false"/>
@@ -241,6 +282,16 @@ onMounted(()=>void load());
    <el-alert v-if="actionError" :title="actionError" type="error" :closable="false"/>
    <details class="ai-task-evidence"><summary>任务配置与运行记录</summary><ReadOnlyFacts :fields="detailFacts"/></details>
    <h3 class="ai-failures-title">失败 / 未完成素材（{{failuresTotal}}）</h3>
+   <div class="ai-export-tools">
+    <el-dropdown trigger="click" :disabled="exportBusy" @command="startFailureExport">
+     <el-button :loading="exportBusy">导出全部失败记录</el-button>
+     <template #dropdown><el-dropdown-menu><el-dropdown-item command="csv">导出 CSV</el-dropdown-item><el-dropdown-item command="json">导出 JSON</el-dropdown-item></el-dropdown-menu></template>
+    </el-dropdown>
+    <span class="ai-export-hint">覆盖全部页失败记录，包含历史错误证据；默认不导出成功候选。</span>
+   </div>
+   <p v-if="exportBusy" class="ai-export-status" role="status">正在读取全部失败图片… 已读取 {{exportDone}} / {{exportTotal ?? '未知'}} 张失败图片… <el-button link type="primary" @click="cancelFailureExport">取消导出</el-button></p>
+   <p v-else-if="exportError" class="ai-export-error" role="alert">{{exportError}}</p>
+   <p v-else-if="exportNotice" class="ai-export-status" role="status">{{exportNotice}}</p>
    <el-alert v-if="failuresError" :title="failuresError" type="error" :closable="false"/>
    <el-table v-loading="failuresBusy" :data="failures" size="small" empty-text="没有可核验的失败素材（候选未生成或全部成功）">
     <el-table-column label="文件名" min-width="170" show-overflow-tooltip><template #default="{row}">{{row.filename||row.image_id}}</template></el-table-column>
@@ -253,7 +304,7 @@ onMounted(()=>void load());
  </el-dialog>
 </section></template>
 <style scoped>
-.ai-tasks{min-width:0}header,form,footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{justify-content:space-between}header h2{margin:0}header p{margin:6px 0 0;color:var(--workspace-muted);font-size:13px;max-width:820px}.ai-tasks-links{display:flex;align-items:center;gap:12px}form{margin:20px 0}form .el-select{width:190px}footer{justify-content:flex-end;margin-top:16px}.ai-tasks-secondary{display:block;color:var(--workspace-muted);font-size:12px;margin-top:4px;overflow-wrap:anywhere}.ai-tasks-ellipsis{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ai-tasks-note{font-size:13px;color:var(--el-color-warning)}.ai-tasks-actions{display:flex;flex-direction:column;align-items:flex-start;gap:2px}.ai-tasks-actions :deep(.el-button){margin:0}.ai-tasks :deep(.el-table__row){cursor:pointer}.ai-detail-head{display:flex;align-items:center;gap:10px;margin-bottom:10px}.ai-detail-head small{color:var(--workspace-muted);overflow-wrap:anywhere}.ai-detail-line{font-size:13px;color:var(--workspace-muted)}.ai-detail-actions{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0}.ai-detail-actions :deep(.el-button){margin:0}.ai-action-notice{font-size:13px;color:var(--el-color-success)}.ai-failures-title{margin:18px 0 8px;font-size:15px}
+.ai-tasks{min-width:0}header,form,footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{justify-content:space-between}header h2{margin:0}header p{margin:6px 0 0;color:var(--workspace-muted);font-size:13px;max-width:820px}.ai-tasks-links{display:flex;align-items:center;gap:12px}form{margin:20px 0}form .el-select{width:190px}footer{justify-content:flex-end;margin-top:16px}.ai-tasks-secondary{display:block;color:var(--workspace-muted);font-size:12px;margin-top:4px;overflow-wrap:anywhere}.ai-tasks-ellipsis{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ai-tasks-note{font-size:13px;color:var(--el-color-warning)}.ai-tasks-actions{display:flex;flex-direction:column;align-items:flex-start;gap:2px}.ai-tasks-actions :deep(.el-button){margin:0}.ai-tasks :deep(.el-table__row){cursor:pointer}.ai-detail-head{display:flex;align-items:center;gap:10px;margin-bottom:10px}.ai-detail-head small{color:var(--workspace-muted);overflow-wrap:anywhere}.ai-detail-line{font-size:13px;color:var(--workspace-muted)}.ai-detail-actions{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0}.ai-detail-actions :deep(.el-button){margin:0}.ai-action-notice{font-size:13px;color:var(--el-color-success)}.ai-failures-title{margin:18px 0 8px;font-size:15px}.ai-export-tools{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-block:var(--ui-space-2)}.ai-export-tools :deep(.el-button){margin:0}.ai-export-hint{color:var(--workspace-muted);font-size:12px}.ai-export-status{margin:0;font-size:13px;color:var(--el-color-success)}.ai-export-error{margin:0;font-size:13px;color:var(--el-color-danger)}
 .ai-list-toolbar{justify-content:flex-end}
 .ai-tasks-links{flex-wrap:wrap}
 .ai-tasks-links :deep(.el-button){margin:0}

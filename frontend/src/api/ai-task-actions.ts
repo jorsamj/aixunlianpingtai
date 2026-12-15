@@ -30,11 +30,27 @@ export async function fetchAiTaskDetail(projectId: string, taskId: string, signa
 
 export async function fetchAiTaskFailures(
   projectId: string, taskId: string, signal: AbortSignal, cursor = '',
+  options: {limit?: number; full?: boolean} = {},
 ) {
-  const query = new URLSearchParams({reader_view: 'true', filter: 'failed', limit: '12'});
+  const limit = options.limit ?? 12;
+  if (!Number.isInteger(limit) || limit < 1 || limit > 100)
+    throw new Error('AI任务失败分页数量超出边界');
+  const query = new URLSearchParams({filter: 'failed', limit: String(limit)});
+  if (!options.full) query.set('reader_view', 'true');
   if (cursor) query.set('cursor', cursor);
-  const value = await request<AiFailurePage>(
+  const value = await request<AiFailurePage & {project_id?: string; task_id?: string; ok?: boolean}>(
     `${base(projectId)}/${encodeURIComponent(taskId)}/candidates?${query}`, {signal});
+  if (options.full) {
+    if (!value || !Array.isArray(value.items)
+        || value.items.some(row => row.status !== 'failed'))
+      throw new Error('AI任务失败分页身份不一致');
+    return {
+      ...value,
+      ok: true,
+      project_id: projectId,
+      task_id: taskId,
+    } as AiFailurePage;
+  }
   identity(value, projectId);
   if (value.task_id !== taskId || !Array.isArray(value.items)
       || value.items.some(row => row.status !== 'failed'))
