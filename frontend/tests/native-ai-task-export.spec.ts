@@ -198,6 +198,7 @@ test('Embedded AI task directory carries project context into the native cleanin
   await page.getByRole('link',{name:'清洗任务',exact:true}).click();
   await expect(page).toHaveURL(/\/app\/#\/projects\/p\/ai\/cleaning\?returnTo=/);
   await expect(page.locator('section.cleaning')).toBeVisible();
+  await expect(page.getByRole('link',{name:'返回来源',exact:true})).toHaveAttribute('href',/spa_handoff=1/);
 });
 
 test('native AI task deep link opens the requested task detail and failure evidence',async({page})=>{

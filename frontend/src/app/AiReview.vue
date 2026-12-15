@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import {computed,defineAsyncComponent,nextTick,onBeforeUnmount,onMounted,ref,watch} from 'vue';
-import {onBeforeRouteLeave,onBeforeRouteUpdate} from 'vue-router';
+import {onBeforeRouteLeave,onBeforeRouteUpdate,useRoute} from 'vue-router';
 import {readWorkspaceSession,useWorkspace,workspaceActorKey} from './main';
 import {legacyUrl} from './navigation';
+import {safeReturnHref} from '../views/native-workspace';
 import {login} from './http';
 import {ambiguityKey,reviewFilters} from '../api/ai-review';
 import type {ReviewCandidate,ReviewSelection,TransferRange} from '../api/ai-review';
@@ -11,6 +12,8 @@ import {useAiReviewStore} from '../stores/ai-review';
 import MaterialPreview from '../components/MaterialPreview.vue';
 
 const props=defineProps<{projectId:string;taskId:string}>();
+const route=useRoute();
+const returnHref=computed(()=>safeReturnHref(route.query.returnTo));
 const workspace=useWorkspace(),review=useAiReviewStore();
 const NativeAiCandidateEditor=defineAsyncComponent(()=>import('./NativeAiCandidateEditor.vue'));
 const NativeReviewTransfer=defineAsyncComponent(()=>import('./NativeReviewTransfer.vue'));
@@ -226,6 +229,7 @@ const diagnosticFacts=computed(()=>{
   <header class="review-heading">
    <p :title="taskId">{{ review.task?.name || taskId }} <template v-if="taskStatus"> · {{ taskStatus }}</template></p>
    <div class="review-heading-actions"><router-link :to="{name:'ai-tasks',params:{projectId}}">返回任务列表</router-link>
+    <a v-if="returnHref" :href="returnHref">返回来源</a>
     <el-button v-if="review.task" :disabled="!!editing" @click="openTransfer('receipt')">转池回执</el-button>
     <details><summary>其他入口</summary><a :href="legacy">完整审核工作台</a></details></div>
   </header>

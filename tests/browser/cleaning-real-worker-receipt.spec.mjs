@@ -60,7 +60,7 @@ assert task.status.value in ('SUCCEEDED', 'PARTIAL_SUCCESS'), (task.status.value
 `;
 
 for(const outcome of ['keep','delete','delete-lost-ack'])test({
-  keep:'cleaning preflight, worker and keep receipt preserve the browser’s exact selected materials',
+  keep:'Embedded AI task entry reaches the same native cleaning workspace and real worker keep receipt',
   delete:'cleaning deletion cancellation and formal receipt preserve the other materials and original bytes',
   'delete-lost-ack':'cleaning verifies original completion after the deletion confirmation ACK is lost',
 }[outcome],async({page,request},info)=>{
@@ -88,7 +88,25 @@ for(const outcome of ['keep','delete','delete-lost-ack'])test({
   const runWorker=task=>execFileSync('python',['-c',worker,task],{encoding:'utf8',timeout:30000,
     env:{...process.env,MC_TRAIN_DATA_DIR:roots[0],MC_PLATFORM_VERSION:'browser-test',YOLO_CONFIG_DIR:join(roots[0],'ultralytics')}});
   const scope=images.slice(0,-1).map(image=>image.id);
-  await page.goto(`/app/#/projects/${project}/ai/cleaning`);
+  if(outcome==='keep'){
+    await page.route('**/api/v53/bootstrap/snapshot**',route=>{
+      const url=new URL(route.request().url());
+      url.searchParams.set('preferred_project_id',project);
+      return route.fallback({url:url.toString()});
+    });
+    await page.goto('/?vue_ai_tasks=1');
+    await expect.poll(()=>page.evaluate(()=>Boolean(window.state?.uiReady||(typeof state!=='undefined'&&state.uiReady)))).toBe(true);
+    await expect.poll(()=>page.evaluate(()=>window.state?.project?.id||(typeof state!=='undefined'?state.project?.id:''))).toBe(project);
+    await page.evaluate(()=>window.setPage('AI标注任务正式浏览'));
+    const directory=page.locator('section.ai-tasks');
+    await expect(directory).toBeVisible({timeout:30000});
+    await directory.getByRole('link',{name:'清洗任务',exact:true}).click();
+    await expect(page).toHaveURL(new RegExp(`/app/#/projects/${project}/ai/cleaning\\?returnTo=`));
+    await expect(page.locator('section.cleaning')).toBeVisible();
+    await expect(page.getByRole('link',{name:'返回来源',exact:true})).toHaveAttribute('href',/spa_handoff=1/);
+  }else{
+    await page.goto(`/app/#/projects/${project}/ai/cleaning`);
+  }
   await page.getByRole('button',{name:'创建自动清洗任务',exact:true}).click();
   const dialog=page.getByRole('dialog',{name:'创建自动清洗任务',exact:true});
   await dialog.getByText('选定图片',{exact:true}).click();

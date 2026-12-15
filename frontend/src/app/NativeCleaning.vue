@@ -8,12 +8,14 @@ import {browseError} from '../api/model-browse';
 import {legacyUrl} from './navigation';
 import {request} from './http';
 import {readWorkspaceSession,useWorkspace,workspaceActorKey} from './main';
+import {safeReturnHref} from '../views/native-workspace';
 import {useMaterialDelete} from '../composables/useMaterialDelete';
 import {getMaterialBatch,type MaterialBatchTask} from '../api/material-batches';
 import type {MaterialBatchSelection} from '../api/material-batches';
 import {cleanScopeRequest,cleanTaskView} from '../../../static/modules/cleaning.js';
 
 const route=useRoute(), projectId=String(route.params.projectId);
+const returnHref=computed(()=>safeReturnHref(route.query.returnTo));
 function resultImage(row:CleaningItem){
   return {id:row.image_id,filename:row.name||row.filename||row.image_id,thumbnail_url:row.thumbnail_url,content_sha256:row.content_sha256};
 }
@@ -429,6 +431,7 @@ onBeforeUnmount(()=>{lifetime.abort();clearTimeout(timer)});
     <header class="cleaning-head">
       <nav class="cleaning-head-links" aria-label="清洗工作台导航">
         <router-link :to="{name:'materials',params:{projectId}}">返回素材库</router-link>
+        <a v-if="returnHref" :href="returnHref">返回来源</a>
         <a :href="legacy">完整清洗工作台</a>
       </nav>
       <div class="cleaning-head-actions">

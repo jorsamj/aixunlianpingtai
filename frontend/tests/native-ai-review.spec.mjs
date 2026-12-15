@@ -373,3 +373,21 @@ test('缺少跨标签锁时提前禁用结束整批',async({page})=>{
   await expect(page.getByRole('button',{name:'结束整批',exact:true})).toBeDisabled();
   await expect(page.getByText(/不支持跨标签恢复锁/)).toBeVisible();
 });
+
+test('原生审核仅在 returnTo 为同源业务路径时显示返回来源',async({page})=>{
+  await fixture(page);
+  await page.route('**/api/v60/projects/*/annotation-tasks/**',r=>{
+    const {pathname}=new URL(r.request().url());
+    if(pathname.endsWith('/review-return'))return r.fulfill({json:task('review-return',project.id)});
+    if(pathname.endsWith('/candidates'))return r.fulfill({json:{items:[candidate(0)],total:1,next_cursor:null,review_revision:1,summary:{remaining_reviewable:1}}});
+    if(pathname.includes('/candidates/image-0'))return r.fulfill({json:{item:candidate(0),review_revision:1}});
+    return r.fulfill({json:{ok:true}});
+  });
+  const valid='/legacy/workbench?page=%E6%A0%87%E6%B3%A8&project_id=review-project';
+  await page.goto(`${route('review-return')}?returnTo=${encodeURIComponent(valid)}`);
+  await expect(page.getByRole('link',{name:'返回来源',exact:true})).toHaveAttribute('href',valid);
+  for(const bad of ['//evil.example/x','https://evil.example/x','/api/v60/projects/review-project','/app/#/projects/review-project']){
+    await page.goto(`${route('review-return')}?returnTo=${encodeURIComponent(bad)}`);
+    await expect(page.getByRole('link',{name:'返回来源',exact:true})).toHaveCount(0);
+  }
+});
