@@ -73,7 +73,8 @@ const returnHref=computed(()=>{
  const value=route.query.returnTo;
  return typeof value==='string'&&value.startsWith('/')&&!value.startsWith('//')?value:'';
 });
-onBeforeUnmount(()=>{alive=false;controller.abort();stopDetailPoll();detailController?.abort();failureController?.abort();actionController?.abort();exportController?.abort();exportController=null});
+onBeforeUnmount(()=>{alive=false;controller.abort();stopDetailPoll();detailController?.abort();failureController?.abort();actionController?.abort()});
+onBeforeUnmount(()=>{exportController?.abort();exportController=null});
 function openDetail(row:AiTask){
  detailOpen.value=true;detail.value=row;detailError.value='';actionError.value='';actionNotice.value='';
  failures.value=[];failuresTotal.value=0;failuresNext.value=null;failuresError.value='';
