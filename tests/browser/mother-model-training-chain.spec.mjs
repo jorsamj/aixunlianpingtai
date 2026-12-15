@@ -876,15 +876,34 @@ save_algorithms(algorithms,[{
     const uploadedAsset=await uploaded.json();
     expect(uploadedAsset).toMatchObject({
       algorithm_scope:{project_id:project,algorithm_id:algorithm},public_mother_eligible:false,
+      validation_status:'UNVERIFIED',
     });
     const assetId=uploadedAsset.asset_id;
+    const verifyStartedAt=Date.now()/1000;
     const verify=await request.post(origin+`/api/v63/base-models/assets/${assetId}/verify`);
     expect(verify.status(),await verify.text()).toBe(202);
-    python(discovery);
+    // This endpoint owns a fenced sandbox probe inside the real Web process; it
+    // deliberately creates no RESOURCE_DISCOVERY task. Bind the observation to
+    // the exact asset identity, SHA and scope returned by the upload, not to an
+    // unrelated scheduler task.
+    expect(await verify.json()).toMatchObject({
+      accepted:true,asset_id:assetId,validation_status:'CHECKING',
+    });
+    let verifiedAsset=null;
     await expect.poll(async()=>{
       const assets=await request.get(origin+'/api/v63/base-models/assets');
-      return (await assets.json()).items.find(row=>row.asset_id===assetId)?.validation_status;
-    },{timeout:60000}).toBe('VERIFIED');
+      const row=(await assets.json()).items.find(row=>row.asset_id===assetId);
+      verifiedAsset=row?{status:row.validation_status,sha256:row.sha256,
+        scope:row.algorithm_scope,started:row.validation_started_at,
+        error:row.validation_error,trainable:row.trainable,
+        public_mother_eligible:row.public_mother_eligible}:null;
+      return verifiedAsset;
+    },{timeout:120000,intervals:[250,500,1000,2000]}).toMatchObject({
+      status:'VERIFIED',sha256:input.digests['bench-b.pt'],
+      scope:{project_id:project,algorithm_id:algorithm},error:'',trainable:true,
+      public_mother_eligible:false,
+    });
+    expect(verifiedAsset.started).toBeGreaterThanOrEqual(verifyStartedAt-1);
     const optionsResponse=await request.get(origin+'/api/training_options',{
       params:{project_id:project,algorithm_id:algorithm},
     });
@@ -906,18 +925,33 @@ save_algorithms(algorithms,[{
     const prepared=asJson(python(prepare,taskId,preparationId));
     expect(prepared.model).toMatchObject({asset_id:assetId,sha256:input.digests['bench-b.pt']});
     expect(prepared.plan.source.sha256).toBe(input.digests['bench-b.pt']);
+    expect(prepared.snapshot).toMatch(/^[a-f0-9]{64}$/);
+    expect(prepared.plan.plan_digest).toBeTruthy();
+    expect(prepared.images.map(row=>row.id).sort()).toEqual([...trainIds,testId].sort());
     expect(prepared.train.sort()).toEqual([...trainIds].sort());
     expect(prepared.test).toEqual([testId]);
     const archived=asJson(python(train,taskId,project,algorithm));
     expect(archived).toMatchObject({task:taskId,snapshot:prepared.snapshot});
     expect(archived.models.best.sha256).toMatch(/^[a-f0-9]{64}$/);
     expect(archived.models.last.sha256).toMatch(/^[a-f0-9]{64}$/);
-    expect(archived.initialization?.source_sha256).toBe(input.digests['bench-b.pt']);
-    const version=await request.get(origin+`/api/v12/projects/${project}/algorithms/${encodeURIComponent(algorithm)}?asset_view=true&version_id=${encodeURIComponent(archived.version)}`);
+    expect(archived.initialization).toMatchObject({
+      status:'verified',verified:true,task_id:taskId,
+      source_sha256:input.digests['bench-b.pt'],plan_digest:prepared.plan.plan_digest,
+    });
+    expect(archived.lineage?.task_id).toBe(taskId);
+    const versionUrl=`/api/v12/projects/${project}/algorithms/${encodeURIComponent(algorithm)}`;
+    const version=await request.get(origin+versionUrl+`?asset_view=true&version_id=${encodeURIComponent(archived.version)}`);
     expect(version.ok(),await version.text()).toBe(true);
-    expect((await version.json()).version).toMatchObject({
+    const versionBody=await version.json();
+    expect(versionBody).toMatchObject({
+      project_id:project,algorithm_id:algorithm,
+    });
+    expect(versionBody.version).toMatchObject({
       id:archived.version,artifact_verified:true,
     });
+    // The same version id is never readable through another project's owner.
+    const otherProject=await request.get(origin+`/api/v12/projects/not-${project}/algorithms/${encodeURIComponent(algorithm)}?asset_view=true&version_id=${encodeURIComponent(archived.version)}`);
+    expect(otherProject.status()).toBe(404);
   }finally{
     child.kill();
   }
