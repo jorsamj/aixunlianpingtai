@@ -2,6 +2,13 @@
 
 ## 当前状态
 
+> 2026-12-15 18:50 · VUE-FINAL-NATIVE-TAKEOVER（本块优先于下方 30 块；进行中）。
+>
+> - 基线 `5f60296fc1a7a394f5df7625580d73075041e935`；GPT 已核验 FRS `49505555060` 六个 Job 全 SUCCESS（含 P1Z），PR 22/22；不等待该 Run。
+> - **P0 已落地**：独立 SPA `AiTasks.vue` 失败诊断新增全量 CSV/JSON 导出；`ai-task-export.ts` 复用 v60 候选 Owner，多页校验 project/task/status/total/revision/cursor/重复记录，保留 `error_history` 等历史证据；支持进度、取消、无失败/分页失败/403 不入文件、关闭详情中止旧导出。`native-ai-task-export.spec.ts` 8 passed，相关 AI 任务测试合计 13 passed；build exit 0。
+> - **Embedded 首批入口**：`AiAnnotationTasks.vue` 保留只读目录预览，新增原生 AI 任务/创建/清洗入口（project + returnTo + spa_handoff 返回页）；`MaterialLibrary` 只读预览新增原生标注链接，Legacy 原入口保留；对应浏览器测试通过。其余 Embedded 只读页继续逐项核查，不宣称全部收口。
+> - 清册关闭仍 16/42；G12.4/G15.1 仍为关闭候选；下一步 G15.1 专属 PT 软件链、C 类证据、真实缩放与必要视觉。
+
 > 2026-12-15 15:55 · VUE-MIGRATION-30-SOFTWARE-ACCEPTANCE（本块优先于下方 29 块；进行中）。
 >
 > - 基线 `17b298b71c59e62b6fb20a9eb0521c84ba737212` 已由 GPT 独立核验：FRS `49461143326` 六个 Job 全部 SUCCESS，nav1 158、nav2 156、nav3 148，合计 462/0；Push/PR 合计 37/37 SUCCESS。该 SHA 可作为软件门禁基线，不再等待。
@@ -11,7 +18,7 @@
 > - **剩余 26 项保守分类**：A=0、B=0；C=14（G02.2、G03.1、G05.1、G06.2、G08.1、G10.2、G11.1、G12.4、G14.1、G15.1、G17.2、G19.2、G20.1、RC.1）；D=4（G09.1、G18.1、R21.1、R21.2）；E=7（G04.1、G21.1、G21.2、G22.2、G23.1、G24.1、RC.2）；F=1（G05.2）。分类不改变关闭口径，C/D 不写成通过。
 > - **VUE-30 三状态**：SOFTWARE_ACCEPTANCE=IN_PROGRESS（关闭 16/42；A=0/B=0/C=14/D=4/E=7/F=1）；PRODUCT_VISUAL_ACCEPTANCE=PARTIAL（本轮三个 UI 改动与既有选中态截图待人工目视，R21 真缩放整站未全量）；FIELD_ACCEPTANCE=BLOCKED/独立授权（生产、真实硬件、真实 Agent/SDK 与安全核心）。
 > - **软件/现场拆分**：G21.1/G21.2/G22.2/G23.1/G24.1 的软件子合同继续按 C 收口（隔离转换、Artifact/OSS/Weight、配置映射、归档恢复/活跃引用、环境安装受理与原回执），真实 BM1688、生产 OSS/新畅联、真实外部写入、生产存储、真实 Agent/SDK 硬件仍为 E；G04.1 公共 PT 授权 E 与安全扫描/PREPARE 软件合同分开；RC.2 生产安全 E，软件精确 CI 归 RC.1。软件通过不得写成现场通过。
-> - **动作级 Legacy**：独立 SPA `AiTasks.vue` 的创建/详情/审核/失败图重试为原生；全部失败记录导出只由 Legacy `exportAllAiFailures60` 提供；Embedded `AiAnnotationTasks.vue` 是只读目录预览，创建/重试/导出走原工作台。两者按宿主分开记录，单列 `LEGACY_REQUIRED`；其余保留兼容回退/未挂载页面不删除、不冒充接管。
+> - **动作级 Legacy（已更新）**：独立 SPA `AiTasks.vue` 创建/详情/审核/失败图重试与**全量失败 CSV/JSON 导出均为原生**；Embedded `AiAnnotationTasks.vue` 仍为只读目录预览，但已有原生 AI 任务/创建/清洗入口（保留 Legacy 兼容入口）；`MaterialLibrary` 只读预览已有原生标注入口。其余保留 `LEGACY_COMPATIBLE`/`IMMERSIVE` 或未挂载页面产品裁决，不删除、不冒充接管。
 > - 旧 `96cdbe76c` 与 `5c9048359` 等更早绿灯保留为历史证据，不外推。视觉仍 `VISUAL_NOT_VERIFIED`，不宣称 42/42。
 
 > 2026-12-15 03:05 · VUE-MIGRATION-28 独立审计整改（已被上方 29 块取代）。
@@ -48,7 +55,7 @@
 | AI 审核：单图决定/正式入库/结束整批/转池/消歧 | `AiReview.vue`、`ai-review.ts`、`stores/ai-review*.ts`、Embedded `AiReviewWorkbench.vue` | 单图、批量正式入库、结束整批、转池、消歧均为原生；结束整批与转池撤销已由 SPA/Embedded 真实 worker/回执验证；Embedded 使用独立确认弹窗并经原 Legacy Owner 执行 | `IMMERSIVE`（SPA 路由）+ `ADAPTER`（Embedded） | 三宿主/角色矩阵与最新完整视觉人工复核 |
 | 素材库/上传/ZIP/上传任务/删除/标注入口 | `Materials.vue`、`MaterialUpload.vue`、`ZipImport.vue`、`UploadTasks.vue` | 原生图库、上传、ZIP、任务中心、批量删除与人工标注入口；原上传治理为兼容回退 | `NATIVE` + `LEGACY_COMPATIBLE` | 20k 级与真实生产存储未执行 |
 | 负样本池/公共池/算法池 | `PublicNegativePool.vue`、`AlgorithmNegativePool.vue`、`NegativePoolCategories.vue` | 原生筛选、入池/移出、跨页选择与回执 | `NATIVE` | 并发/大池组合未全量执行 |
-| AI 任务/创建/清洗/配置/Prompt | `AiTasks.vue`、`AiCreate.vue`、`NativeCleaning.vue`、`AiConfiguration.vue`、`AiPromptSettings.vue`；Embedded `AiAnnotationTasks.vue` | 独立 SPA 原生创建、任务读回、失败图片重试、清洗确认与恢复、Prompt 版本与拒绝删除；全部失败记录导出仅由 Legacy `exportAllAiFailures60`；Embedded `AiAnnotationTasks.vue` 是只读目录预览，创建/重试/导出走原工作台 | `NATIVE` + `LEGACY_REQUIRED`（全量失败导出；Embedded 目录创建/重试） | Embedded 清洗未挂载，`N/A_BY_DESIGN` 待产品确认 |
+| AI 任务/创建/清洗/配置/Prompt | `AiTasks.vue`、`AiCreate.vue`、`NativeCleaning.vue`、`AiConfiguration.vue`、`AiPromptSettings.vue`；Embedded `AiAnnotationTasks.vue` | 独立 SPA 原生创建、任务读回、失败图片重试、**全量失败 CSV/JSON 导出**、清洗确认与恢复、Prompt 版本与拒绝删除；Embedded 保留只读目录预览并新增原生 AI 任务/创建/清洗入口（Legacy 原入口兼容） | `NATIVE`（Legacy 兼容回退保留） | Embedded 目录本身仍是只读预览；G12.4 原宿主范围由产品确认 |
 | 母模型评测/场景实测/质量中心 | `MotherModelEvaluation.vue`、`ScenarioValidation.vue`、`QualityCentre.vue` | 原生评测、样本对照、取消回执、质量下钻 | `NATIVE` | 正式 GT 写入/人工复核延期；三宿主证据 |
 | 视频切帧/节点/环境/训练策略/转换环境 | `VideoTasks.vue`、`ServiceNodes.vue`、`TrainingEnvironments.vue`、`TrainingPresets.vue`、`ConversionEnvironment.vue` | 原生任务/停止/恢复、节点扫描、环境安装受理、策略编辑、转换资源 | `NATIVE` | 真实 Agent/SDK/硬件为 `FIELD_PENDING`/`HARDWARE_PENDING` |
 | 转换创建/历史/详情/交付/外部发布 | `ConversionCreate.vue`、`ConversionHistory.vue`、`ConversionDetail.vue`、`ExternalPublish.vue`、`ModelDeliveryNative.vue` | 原生创建、证据分层、交付回执与错误；原转换/交付入口保留 | `NATIVE` + `LEGACY_COMPATIBLE` | 真实 OSS/新畅联发布禁止执行 |
@@ -1049,7 +1056,7 @@ RC 状态为 IN_PROGRESS。精确交付 SHA 的 Push、PR 与 P1Z 真执行均�
 | G12.1 跨页选两图、正式 GT、丢 ACK 原请求核验 | Legacy、独立 Vue、Embedded，CandidateStore / AnnotationRepository | 三宿主本地正式通过。核对单次写入、所选两图及未选图原状。 |
 | G12.2 部分成功、CAS、失败项恢复、Embedded 转池撤销 | 独立 Vue、Embedded，正式审核及转池回执 | **CLOSED（17b FRS 49461143326 + 6d9 FRS 49465637726 SUCCESS；SPA/Embedded 结束整批、五项统计、焦点取消、转池撤销/回执均覆盖）**。 |
 | G12.3 清洗选定删除、保留其余素材及原字节 | 独立 Vue，受控真实 Worker、原计划及素材删除 Owner | 本地正式通过。缩略图绑定扫描 SHA，原图按 SHA 读取。 |
-| G12.4 清洗部分失败及确认 ACK 丢失 | 独立 Vue、Embedded，原清洗回执 | **关闭候选**：独立 Vue 真实 Worker 部分失败/ACK 丢失通过；Embedded 清洗未挂载，`N/A_BY_DESIGN` 待产品确认，不把未覆盖当通过。 |
+| G12.4 清洗部分失败及确认 ACK 丢失 | 独立 Vue、Embedded，原清洗回执 | **关闭候选**：独立 Vue 真实 Worker 部分失败/ACK 丢失通过；Embedded 原清洗页仍未挂载，但 AI 任务只读目录已提供原生清洗入口（项目与 returnTo 已验证）；`N/A_BY_DESIGN` 仍待产品正式确认，不把未覆盖当通过。 |
 | G12.5 转入公共负样本池、按原操作撤销 | 独立 Vue，CandidateStore 与正式负样本池 | 本地正式通过。核对原请求 ID、成员实际加入与移除、候选转出筛选清空、原图 SHA 与正式 GT 不变。 |
 | G13.1 模板删除引用保护、坐标诊断、权限 | 三宿主，模板及诊断 | 已实现待验。真实外部推理现场待验。 |
 | G14.1 跨页影响、批量修复原回执及合并类别 ID | 独立 Vue、Embedded，正式标签治理 | 已实现待验。沿用引用保护历史证据。 |

@@ -1,5 +1,12 @@
 # 既有功能保护与 Vue 试点边界
 
+## VUE-FINAL-NATIVE-TAKEOVER（2026-12-15）
+
+- **发现差异 / 已补齐**。独立 SPA `AiTasks.vue` 原先只能按页读取失败图片，缺少 Legacy 的全量失败导出；现新增原生“导出全部失败记录”CSV/JSON，复用 v60 候选分页，导出全部失败页与历史错误字段，支持进度、取消、项目/任务切换中止、零失败和错误不生成文件。Legacy `exportAllAiFailures60` 原入口未改，继续保留。
+- **发现差异 / 已补齐**。Embedded `AiAnnotationTasks.vue` 只读预览原先创建、重试、导出全部跳 Legacy；现新增原生 AI 任务/创建/清洗入口，携带当前项目与返回上下文；`MaterialLibrary` 只读预览新增原生标注入口。原 Legacy 创建、工作台、标注入口全部保留，不把只读预览伪装成完整工作台。
+- **保持一致**。AI 候选、正式 GT、清洗回执、任务状态机、素材与标签 Owner 未改；上述入口只复用既有 Vue 业务页面和既有 API。
+- **尚未核实**。其他 Embedded 只读页（母模型评测、算法版本详情完整操作、转换详情完整操作、标签治理）是否全部接入原生入口；G12.4/G15.1 原验收范围和剩余 C 类证据仍未关闭。
+
 ## VUE-MIGRATION-29-PRODUCT-FINISH（2026-12-15）
 
 - **保持一致**。Embedded 转池仍由原 `openAiTransfer60` / `submitAiTransfer60` / `undoAiTransfer60` 与负样本池 Owner 执行；回执与撤销请求、正式 GT 状态未改。AI 任务终态仍来自 TaskRepository，未改 API 或任务状态机。

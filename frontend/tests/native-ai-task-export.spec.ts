@@ -173,3 +173,15 @@ test('Embedded AI task directory enters the same native workspace with project a
   const returnLink=page.getByRole('link',{name:'返回来源',exact:true});
   await expect(returnLink).toHaveAttribute('href',/spa_handoff=1/);
 });
+
+test('Embedded AI task directory carries project context into the native cleaning workspace',async({page})=>{
+  await assets(page);
+  await mockTask(page);
+  await page.route('**/ai-fixture*',route=>route.fulfill({contentType:'text/html',body:fixture}));
+  await page.goto('/ai-fixture?vue_ai_tasks=1');
+  await page.waitForFunction(()=>window.fixtureReady);
+  await page.evaluate(()=>window.setPage('AI标注任务正式浏览'));
+  await page.getByRole('link',{name:'原生清洗工作区',exact:true}).click();
+  await expect(page).toHaveURL(/\/app\/#\/projects\/p\/ai\/cleaning\?returnTo=/);
+  await expect(page.locator('section.cleaning')).toBeVisible();
+});
