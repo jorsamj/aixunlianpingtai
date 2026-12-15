@@ -295,8 +295,8 @@ onUnmounted(() => { scope.abort(); clearCredentials(); });
         </el-table-column>
         <el-table-column label="地址 / Bucket" min-width="240">
           <template #default="{row}">
-            <span>{{ storageAddress(row.config.endpoint || row.config.base_url || row.config.root) }}</span>
-            <small>{{ storageAddress(row.config.bucket || row.config.namespace || row.config.prefix) }}</small>
+            <span class="storage-address" :title="storageAddress(row.config.endpoint || row.config.base_url || row.config.root)">{{ storageAddress(row.config.endpoint || row.config.base_url || row.config.root) }}</span>
+            <small class="storage-address" :title="storageAddress(row.config.bucket || row.config.namespace || row.config.prefix)">{{ storageAddress(row.config.bucket || row.config.namespace || row.config.prefix) }}</small>
             <small v-if="row.type === 'oss' || row.type === 's3'">{{ row.config.protect_existing_objects === false ? '允许原地覆盖' : '禁止平台原地覆盖对象' }}</small>
           </template>
         </el-table-column>
@@ -350,15 +350,15 @@ onUnmounted(() => { scope.abort(); clearCredentials(); });
       <p class="storage-note">逻辑量来自服务端采样，不等于物理文件大小；“可回收逻辑量”不代表已确认释放，物理释放需由原服务执行并回执。</p>
       <h3>逻辑占用</h3>
       <el-table :data="lifecycle.filter(row=>!row.tasks)" row-key="key">
-        <el-table-column prop="label" label="项目" min-width="170"/>
-        <el-table-column prop="value" label="逻辑量" min-width="200"/>
-        <el-table-column prop="scope" label="采样范围" min-width="245"/>
+        <el-table-column prop="label" label="项目" min-width="170" show-overflow-tooltip/>
+        <el-table-column prop="value" label="逻辑量" min-width="200" show-overflow-tooltip/>
+        <el-table-column prop="scope" label="采样范围" min-width="245" show-overflow-tooltip/>
       </el-table>
       <h3>清理任务</h3>
       <el-table :data="lifecycle.filter(row=>row.tasks)" row-key="key" empty-text="暂无清理任务统计">
-        <el-table-column prop="label" label="项目" min-width="170"/>
-        <el-table-column prop="value" label="任务数" min-width="120"/>
-        <el-table-column prop="scope" label="采样范围" min-width="245"/>
+        <el-table-column prop="label" label="项目" min-width="170" show-overflow-tooltip/>
+        <el-table-column prop="value" label="任务数" min-width="120" show-overflow-tooltip/>
+        <el-table-column prop="scope" label="采样范围" min-width="245" show-overflow-tooltip/>
       </el-table>
       <small>采样时间 {{ sampled?.sampled_at || '未获取' }}</small>
     </section>
@@ -413,9 +413,10 @@ onUnmounted(() => { scope.abort(); clearCredentials(); });
 <style scoped>
 .el-table small {
   display: block;
-  color: #666;
+  color: var(--workspace-muted, #666);
   overflow-wrap: anywhere;
 }
+.storage-address{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .version-panel header {
   flex-wrap: wrap;
   gap: 12px;
