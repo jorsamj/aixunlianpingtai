@@ -43,6 +43,7 @@ test('native conversion detail reads bound numeric history without creating vali
  await page.goto('/app/#/projects/p/conversions/job-1');
  await expect(page.getByRole('heading',{name:'源模型身份'})).toBeVisible();
  await expect(page.getByText('a'.repeat(64),{exact:true})).toBeVisible();
+ await expect(page.locator('details.technical-disclosure').first()).not.toHaveAttribute('open','');
  await page.setViewportSize({width:1280,height:720});
  await page.screenshot({path:'../test-results/vue-catalog/conversion-detail-1280x720.png',fullPage:true,animations:'disabled'});
  expect(historyReads).toBe(0);
