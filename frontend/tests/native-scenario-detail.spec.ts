@@ -1,7 +1,7 @@
 import {expect,test} from '@playwright/test';
 import {resolve} from 'node:path';
 
-test('scene detail shows authoritative detections and result image',async({page})=>{
+test('scene detail shows authoritative detections and result image',async({page},info)=>{
   const task={task_id:'task-1',status:'SUCCEEDED',model_name:'模型 A',input_image_url:'/api/v61/projects/p/deployment-tests/task-1/input',
     detection_batch:{batch_id:'batch-1',item_index:0,item_total:1,side:'A'}};
   await page.route('**/app/**',route=>{
@@ -17,6 +17,9 @@ test('scene detail shows authoritative detections and result image',async({page}
     return route.fulfill({json:{ok:true,items:[]}});
   });
   await page.goto('/app/#/projects/p/scenario-validation');
+  await expect(page.getByRole('row').filter({hasText:'task-1'})).toBeVisible();
+  await page.setViewportSize({width:1280,height:720});
+  await page.screenshot({path:info.outputPath('scenario-validation-table-1280x720.png'),animations:'disabled'});
   await page.getByRole('button',{name:'详情'}).click();
   const drawer=page.getByRole('dialog',{name:'场景检测详情'});
   await expect(drawer).toBeVisible();
