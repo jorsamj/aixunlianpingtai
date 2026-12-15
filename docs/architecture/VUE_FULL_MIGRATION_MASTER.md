@@ -9,6 +9,8 @@
 > - 本轮后续视觉最小整改：Embedded 确认统一五项统计、默认焦点取消、Tab 约束、Esc 取消并回焦；素材库收紧批量区、取消整卡淡蓝填充、收紧辅助信息并放大首屏图片框；补充 1280×720 素材、迁移中心、AI 任务、转换详情、上传任务中心及母模型评测截图收集。`b163d9d42`、`6d9dcd4f1`、`5125db3ed`、`a29c37326` 等后续提交的精确 CI 尚待收口，不写成 `CI_PASS`。
 > - **42 项清册复核（VUE-30 复核口径）**：保留正式关闭 **G01.1（provider/撤权/项目 ACL）** 与 **G12.2（部分成功/CAS/失败项恢复/Embedded 转池撤销）**，累计 **16/42**。G01.1 证据为同名不同 provider 会话隔离、logout 全续租吊销、直接 API 拒绝（auth 28 passed）及跨项目/跨 actor 读写 404（`test_ai_review_workbench.py`），均在 `17b298b71` 的 37/37 Workflow SUCCESS 范围内；G12.2 证据为 17b/6d9 FRS 全绿、SPA/Embedded 结束整批、CAS 409、失败项恢复、真实转池/撤销/原回执与逐图补审限制。**重新打开 G12.4 与 G15.1 为关闭候选**：G12.4 独立 Vue 真实 Worker/ACK 已通过，独立原生入口 `/projects/:projectId/ai/cleaning` 存在，但 Embedded 清洗未挂载，`N/A_BY_DESIGN` 仍待产品确认（不得把 Embedded 未覆盖当作通过）；G15.1 公共 PT 首训、公共链与继承链已通过，但合法专属 PT 的实际首训/真实权重授权初始化证据未收齐，仅服务端准入口径不足。G18.1/G03.1/R21 等仍需各自视觉、权限或缩放证据；G05.2 为 F，RC.2 与真实硬件项为 E。未删除历史 FAILURE，不降低关闭条件。
 > - **剩余 26 项保守分类**：A=0、B=0；C=14（G02.2、G03.1、G05.1、G06.2、G08.1、G10.2、G11.1、G12.4、G14.1、G15.1、G17.2、G19.2、G20.1、RC.1）；D=4（G09.1、G18.1、R21.1、R21.2）；E=7（G04.1、G21.1、G21.2、G22.2、G23.1、G24.1、RC.2）；F=1（G05.2）。分类不改变关闭口径，C/D 不写成通过。
+> - **软件/现场拆分**：G21.1/G21.2/G22.2/G23.1/G24.1 的软件子合同继续按 C 收口（隔离转换、Artifact/OSS/Weight、配置映射、归档恢复/活跃引用、环境安装受理与原回执），真实 BM1688、生产 OSS/新畅联、真实外部写入、生产存储、真实 Agent/SDK 硬件仍为 E；G04.1 公共 PT 授权 E 与安全扫描/PREPARE 软件合同分开；RC.2 生产安全 E，软件精确 CI 归 RC.1。软件通过不得写成现场通过。
+> - **动作级 Legacy**：独立 SPA `AiTasks.vue` 的创建/详情/审核/失败图重试为原生；全部失败记录导出只由 Legacy `exportAllAiFailures60` 提供，单列 `LEGACY_REQUIRED`；其余保留兼容回退/未挂载页面不删除、不冒充接管。
 > - 旧 `96cdbe76c` 与 `5c9048359` 等更早绿灯保留为历史证据，不外推。视觉仍 `VISUAL_NOT_VERIFIED`，不宣称 42/42。
 
 > 2026-12-15 03:05 · VUE-MIGRATION-28 独立审计整改（已被上方 29 块取代）。
@@ -45,7 +47,7 @@
 | AI 审核：单图决定/正式入库/结束整批/转池/消歧 | `AiReview.vue`、`ai-review.ts`、`stores/ai-review*.ts`、Embedded `AiReviewWorkbench.vue` | 单图、批量正式入库、结束整批、转池、消歧均为原生；结束整批与转池撤销已由 SPA/Embedded 真实 worker/回执验证；Embedded 使用独立确认弹窗并经原 Legacy Owner 执行 | `IMMERSIVE`（SPA 路由）+ `ADAPTER`（Embedded） | 三宿主/角色矩阵与最新完整视觉人工复核 |
 | 素材库/上传/ZIP/上传任务/删除/标注入口 | `Materials.vue`、`MaterialUpload.vue`、`ZipImport.vue`、`UploadTasks.vue` | 原生图库、上传、ZIP、任务中心、批量删除与人工标注入口；原上传治理为兼容回退 | `NATIVE` + `LEGACY_COMPATIBLE` | 20k 级与真实生产存储未执行 |
 | 负样本池/公共池/算法池 | `PublicNegativePool.vue`、`AlgorithmNegativePool.vue`、`NegativePoolCategories.vue` | 原生筛选、入池/移出、跨页选择与回执 | `NATIVE` | 并发/大池组合未全量执行 |
-| AI 任务/创建/清洗/配置/Prompt | `AiTasks.vue`、`AiCreate.vue`、`NativeCleaning.vue`、`AiConfiguration.vue`、`AiPromptSettings.vue` | 原生创建、任务读回、清洗确认与恢复、Prompt 版本与拒绝删除 | `NATIVE` | Embedded 清洗未挂载，`N/A_BY_DESIGN` 待产品确认 |
+| AI 任务/创建/清洗/配置/Prompt | `AiTasks.vue`、`AiCreate.vue`、`NativeCleaning.vue`、`AiConfiguration.vue`、`AiPromptSettings.vue` | 原生创建、任务读回、失败图片重试、清洗确认与恢复、Prompt 版本与拒绝删除；全部失败记录导出仅由 Legacy `exportAllAiFailures60` 提供 | `NATIVE` + `LEGACY_REQUIRED`（全量失败导出） | Embedded 清洗未挂载，`N/A_BY_DESIGN` 待产品确认 |
 | 母模型评测/场景实测/质量中心 | `MotherModelEvaluation.vue`、`ScenarioValidation.vue`、`QualityCentre.vue` | 原生评测、样本对照、取消回执、质量下钻 | `NATIVE` | 正式 GT 写入/人工复核延期；三宿主证据 |
 | 视频切帧/节点/环境/训练策略/转换环境 | `VideoTasks.vue`、`ServiceNodes.vue`、`TrainingEnvironments.vue`、`TrainingPresets.vue`、`ConversionEnvironment.vue` | 原生任务/停止/恢复、节点扫描、环境安装受理、策略编辑、转换资源 | `NATIVE` | 真实 Agent/SDK/硬件为 `FIELD_PENDING`/`HARDWARE_PENDING` |
 | 转换创建/历史/详情/交付/外部发布 | `ConversionCreate.vue`、`ConversionHistory.vue`、`ConversionDetail.vue`、`ExternalPublish.vue`、`ModelDeliveryNative.vue` | 原生创建、证据分层、交付回执与错误；原转换/交付入口保留 | `NATIVE` + `LEGACY_COMPATIBLE` | 真实 OSS/新畅联发布禁止执行 |

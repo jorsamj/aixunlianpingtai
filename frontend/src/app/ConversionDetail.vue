@@ -496,7 +496,7 @@ function downloadUrl(output:ConversionJobOutput){
  <el-skeleton v-if="reads.busy.job&&!job" :rows="10" animated/>
  <template v-else-if="job">
   <section class="card" aria-label="转换任务状态与进度">
-   <header class="card-head"><h3>任务状态与进度</h3><el-tag :type="tagType" effect="plain">{{ job.status||'未提供' }}</el-tag></header>
+   <header class="card-head"><h3>业务概况与进度</h3><el-tag :type="tagType" effect="plain">{{ job.status||'未提供' }}</el-tag></header>
    <div class="status-line"><strong>{{ job.stage||'阶段未提供' }}</strong><span v-if="job.task_status">任务状态 {{ conversionStatusLabel(job.task_status) }}</span><span v-if="job.durable_status">持久状态 {{ conversionStatusLabel(job.durable_status) }}</span></div>
    <el-progress :percentage="progress" :stroke-width="10"/>
    <ReadOnlyFacts :fields="statusFacts"/>
@@ -529,7 +529,7 @@ function downloadUrl(output:ConversionJobOutput){
    <el-alert v-if="sophonError" :title="sophonError" type="error" :closable="false"/>
   </section>
   <section class="card" aria-label="质量与验证投影">
-   <h3>质量与验证</h3>
+   <h3>质量准入与验证</h3>
    <p class="evidence-ladder">证据分层：转换结果 → 结构验证 → 张量与检测框一致性 → 板端验证 → 交付准入。各阶段独立记录，未记录一律显示未验证；转换成功不等于准确率或硬件验证通过。</p>
    <ReadOnlyFacts :fields="qualityFacts"/>
    <ul v-if="quality?.reasons?.length" class="reasons"><li v-for="(reason,index) in quality.reasons" :key="index">{{ reason }}</li></ul>
@@ -579,13 +579,15 @@ function downloadUrl(output:ConversionJobOutput){
     <el-table-column label="报告" width="100"><template #default="{row}"><el-button link @click="readNumericResult(row.id)">查看报告</el-button></template></el-table-column>
    </el-table>
   </section>
-  <section class="card" aria-label="Manifest 摘要">
+  <section class="card technical-card" aria-label="技术诊断：Manifest 与执行证据">
    <h3>Manifest 摘要</h3>
    <h4>源模型身份</h4>
    <ReadOnlyFacts :fields="sourceFacts"/>
+   <details class="technical-disclosure"><summary><strong>Manifest 与执行证据</strong><span>技术诊断</span></summary>
    <ReadOnlyFacts :fields="manifestFacts"/>
    <p class="evidence-note">本页只投影转换任务记录中的 manifest 身份与完整性字段；后端当前没有独立的 manifest 汇总读取接口，完整 manifest 内容仍由原转换任务目录与原管理入口持有。</p>
    <template v-if="executionFacts.length"><h4>执行证据</h4><ReadOnlyFacts :fields="executionFacts"/></template>
+   </details>
   </section>
   <section class="card" aria-label="转换产物">
    <h3>转换产物</h3>
@@ -600,13 +602,13 @@ function downloadUrl(output:ConversionJobOutput){
    <template v-if="artifacts.length"><h4>已登记模型资产（交付质量投影）</h4><el-table :data="artifacts" max-height="360"><el-table-column prop="artifact_id" label="Artifact ID" min-width="150"/><el-table-column label="文件" min-width="160"><template #default="{row}">{{ row.file_name||'未提供' }}</template></el-table-column><el-table-column label="交付呈现" min-width="150"><template #default="{row}">{{ row.delivery_presentation||'未提供' }}</template></el-table-column><el-table-column label="正式交付准入" min-width="110"><template #default="{row}">{{ row.formal_activation_eligible===true?'允许':'不允许' }}</template></el-table-column><el-table-column label="硬件验收" min-width="110"><template #default="{row}">{{ row.hardware_acceptance||'NOT_VERIFIED' }}</template></el-table-column><el-table-column label="原因" min-width="200"><template #default="{row}">{{ (row.reasons||[]).join('；')||'未提供' }}</template></el-table-column></el-table></template>
    <template v-if="unregistered.length"><h4>未登记为模型资产的原始输出</h4><ReadOnlyFacts :fields="unregistered.slice(0,20).map(row=>[row.name||row.rel||'输出',`${row.delivery_presentation||'未提供'}${row.archive_download_allowed?' · 允许归档下载':' · 不可下载'}`])"/></template>
   </section>
-  <section class="card" aria-label="转换日志">
-   <header class="card-head"><h3>转换日志</h3><el-button class="workspace-action-ghost" size="small" :loading="reads.busy.log" @click="loadLog">刷新日志</el-button></header>
+  <section class="card technical-card" aria-label="技术诊断：转换日志">
+   <header class="card-head"><h3>转换日志（技术诊断）</h3><el-button class="workspace-action-ghost" size="small" :loading="reads.busy.log" @click="loadLog">刷新日志</el-button></header>
    <el-alert v-if="reads.errors.log" :title="reads.errors.log" type="error" :closable="false"/>
    <pre class="log">{{ log||'暂无转换日志' }}</pre>
   </section>
-  <section class="card" aria-label="转换参数">
-   <h3>转换参数</h3>
+  <section class="card technical-card" aria-label="技术诊断：转换参数">
+   <h3>转换参数（技术诊断）</h3>
    <details :open="paramFacts.length<=12"><summary>实际转换参数</summary><ReadOnlyFacts :fields="paramFacts"/><p v-if="paramFacts.length>=80" class="evidence-note">仅展示前 80 个字段，完整参数以原任务记录为准。</p></details>
    <details><summary>原请求参数</summary><ReadOnlyFacts :fields="requestedParamFacts"/></details>
   </section>
@@ -654,4 +656,10 @@ function downloadUrl(output:ConversionJobOutput){
 .sophon-previews{display:grid;grid-template-columns:repeat(auto-fit,minmax(100px,1fr));gap:8px;padding:0;list-style:none}
 .sophon-previews li{min-width:0;overflow-wrap:anywhere}.sophon-previews img{display:block;width:100%;height:68px;object-fit:contain;background:var(--workspace-page,#f7f8fa)}
 .conversion-detail-page{padding:0;min-width:0}.detail-head{display:flex;justify-content:space-between;gap:16px;align-items:flex-start;margin-bottom:16px}.detail-head h2{margin:8px 0 6px;font-size:20px}.detail-head p{margin:0;color:var(--workspace-muted,#52525b);line-height:1.7;max-width:860px}.head-actions{display:flex;align-items:center;gap:12px;flex-shrink:0}.back{border:0;background:transparent;color:var(--workspace-accent,#242424);cursor:pointer;padding:0;text-decoration:underline}.card{background:var(--workspace-surface,#fff);border:1px solid var(--workspace-line,#e4e4e7);border-radius:var(--workspace-radius,8px);padding:16px;margin-bottom:16px;min-width:0}.card h3{margin:0 0 14px;font-size:16px}.card h4{margin:16px 0 8px;font-size:14px}.card-head{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:12px}.card-head h3{margin:0}.status-line{display:flex;flex-wrap:wrap;gap:12px;align-items:center;font-size:13px;color:var(--workspace-muted,#52525b);margin-bottom:12px}.status-line strong{color:var(--workspace-ink,#171717)}.evidence-ladder{margin:0 0 12px;font-size:12px;color:var(--workspace-muted,#52525b);line-height:1.7}.card :deep(.readonly-facts){grid-template-columns:minmax(120px,.8fr) minmax(0,1.6fr);font-size:13px;gap:8px}.evidence-note{color:var(--workspace-muted,#52525b);font-size:12px;line-height:1.7;margin:10px 0 0}.reasons{margin:10px 0;padding-left:20px;color:var(--el-color-warning);font-size:13px;line-height:1.7;overflow-wrap:anywhere}.log{white-space:pre-wrap;overflow:auto;max-height:360px;background:var(--workspace-page,#f7f8fa);padding:12px;border-radius:6px;font-size:12px}.card small{display:block;color:var(--workspace-muted,#52525b);font-size:11px;line-height:1.5}details{margin-top:10px}summary{cursor:pointer;font-size:13px;color:var(--workspace-ink,#171717);margin-bottom:8px}code{font-size:11px;overflow-wrap:anywhere}@media(max-width:760px){.detail-head{flex-wrap:wrap}.head-actions{flex-wrap:wrap}}
+.technical-card{border-style:dashed;background:var(--ui-field-bg)}
+.technical-disclosure>summary{display:flex;align-items:center;justify-content:space-between;gap:10px;cursor:pointer;list-style:none}
+.technical-disclosure>summary::-webkit-details-marker{display:none}
+.technical-disclosure>summary strong{font-size:15px}
+.technical-disclosure>summary span{font-size:12px;color:var(--workspace-muted)}
+.technical-disclosure[open]>summary{margin-bottom:8px}
 </style>
