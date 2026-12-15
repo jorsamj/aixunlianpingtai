@@ -73,11 +73,19 @@ test('native report preserves task origin, pages history, and reads frozen evalu
     }
     if(path===`/api/v60/projects/p/annotation-tasks/${iterationTask}`&&method==='GET')
       return route.fulfill({json:{project_id:'p',task:{id:iterationTask,project_id:'p',name:'隔离困难样本任务',status:'SUCCEEDED'}}});
+    if(path===`/api/v64/projects/p/algorithms/a/versions/v/hard-sample-mining/eligible`&&method==='GET')
+      return route.fulfill({json:{returned:2,has_more:false,next_cursor:null,scanned:2,
+        items:['mine-a','mine-b'],display_items:[
+          {image_id:'mine-a',filename:'待挖掘素材-a.jpg',content_sha256:'9'.repeat(64)},
+          {image_id:'mine-b',filename:'待挖掘素材-b.jpg',content_sha256:'8'.repeat(64)}]}});
     if(path===`/api/v12/projects/p/algorithms/a/versions/v/hard-sample-mining/${iterationTask}/reviewed`&&method==='GET')
       return route.fulfill({json:{ok:true,items:[
-        {image_id:'train-a',eligible:true,candidate_digest:'b'.repeat(64)},
+        {image_id:'train-a',eligible:true,candidate_digest:'b'.repeat(64),
+          evidence:{original_filename:'已审核候选-a.jpg',width:96,height:80,input_sha256:'a'.repeat(64)}},
         {image_id:'train-b',eligible:false,reason:'尚未人工审核'},
         {image_id:'train-c',eligible:true,candidate_digest:'c'.repeat(64)}],has_more:false}});
+    if(path.startsWith('/api/v61/projects/p/materials/')&&(path.endsWith('/content/thumbnail')||path.endsWith('/content')))
+      return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 80"><rect width="120" height="80" fill="#dbe7f3"/><rect x="18" y="14" width="38" height="50" rx="8" fill="#486b8a"/><circle cx="82" cy="38" r="18" fill="#8aa9c4"/></svg>'});
     if(path===version+'/compare/previous')return route.fulfill({json:{...identity,comparison:{current_version_id:'v',source_version_id:'previous',
       comparable:false,reason_codes:['benchmark_scope_mismatch'],metrics:{map50:{delta:0.99}}}}});
     if(path===version+'/samples'){
@@ -129,7 +137,7 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   await page.screenshot({path:info.outputPath('vue-report-trace-1280x720.png'),animations:'disabled'});
   expect(paths.filter(path=>path==='/api/v12/projects/p/algorithms/a')).toHaveLength(1);
   await page.getByRole('button',{name:'训练概况',exact:true}).click();
-  await expect(page.getByText('recorded_failure',{exact:true})).toBeVisible();
+  await expect(page.getByText('记录为失败',{exact:true})).toBeVisible();
   await expect(page.getByText('（Epoch 1）')).toBeVisible();
   await expect(page.getByRole('heading',{name:'独立 Test 指标'}).locator('..')).toContainText('未提供');
   // best (Epoch 1) and final (Epoch 2) are separate recorded rows, and the page says so.
@@ -192,6 +200,8 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   const iteration=page.locator('section.iteration');
   await expect(iteration).toBeVisible();
   await iteration.getByRole('textbox',{name:'困难样本任务 ID',exact:true}).fill(iterationTask);
+  await iteration.getByRole('button',{name:'读取可挖掘素材',exact:true}).click();
+  await expect(iteration.getByText('待挖掘素材-a.jpg',{exact:true})).toBeVisible();
   await iteration.getByRole('button',{name:'核验任务',exact:true}).click();
   await iteration.getByRole('button',{name:'读取已审核候选',exact:true}).click();
   const reviewed=iteration.locator('.iteration-list .el-checkbox');
@@ -201,11 +211,15 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   await iteration.locator('.el-checkbox').filter({hasText:'已核对范围，确认冻结所选补数候选'}).click();
   const adoptButton=iteration.getByRole('button',{name:'采纳已审核挖掘样本（1/50）',exact:true});
   await expect(adoptButton).toBeEnabled();
+  await iteration.scrollIntoViewIfNeeded();
+  await page.setViewportSize({width:1440,height:900});
+  await page.screenshot({path:info.outputPath('vue-report-hard-sample-review-1440x900.png'),animations:'disabled'});
   const adopt=page.waitForResponse(response=>response.request().method()==='POST'&&new URL(response.url()).pathname.endsWith('/adopt'));
   await adoptButton.click();
   expect((await adopt).ok()).toBe(true);
   expect(adoptedRequest).toEqual({candidates:[{image_id:'train-a',candidate_digest:'b'.repeat(64)}],confirmed:true});
   await expect(iteration.getByText('原补数回执 cs1 · 1 张',{exact:true})).toBeVisible();
+  await expect(iteration.getByRole('button',{name:'使用已冻结补数进入训练',exact:true})).toBeVisible();
   await expect(iteration.getByRole('button',{name:/采纳已审核挖掘样本/})).toHaveCount(0);
   await page.setViewportSize({width:1440,height:900});
   await page.screenshot({path:info.outputPath('vue-report-hard-sample-partial-1440x900.png'),animations:'disabled'});
@@ -240,4 +254,83 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   await page.getByRole('link',{name:'返回来源'}).click();
   await expect(page).toHaveURL('/app/#'+source);
   await expect(page.getByRole('dialog',{name:'模型版本详情'})).toBeVisible();
+});
+
+test('isolated successful report fixture shows best, last and independent Test evidence',async({page},info)=>{
+  // Isolated HTTP fixture with synthetic values; this is a UI contract screenshot,
+  // not a real hosted training result. Real training evidence stays in FRS artifacts.
+  const digest='a'.repeat(64);
+  const versionDetail={ok:true,project_id:'p',algorithm_id:'a',
+    algorithm:{id:'a',name:'隔离成功训练算法'},
+    version:{id:'v',algorithm_id:'a',training_job_id:'t',version_name:'v3',has_evaluation:true,metrics:{map50:.93},
+      training_lineage:{schema_version:1,task_id:'t',snapshot_id:'snap-success',dataset_revision_id:digest,framework:'ultralytics',
+        base:{version_id:'v2',version_name:'上一版本',model:'best.pt',selection_reason:'current_verified_version'},
+        execution:{mode:'local',requested_device:'cpu',actual_device:'cpu'},
+        parameters:{requested:{epochs:8},actual:{epochs:6,imgsz:640,precision:'fp32'}},
+        artifacts:[{file_name:'best.pt',sha256:'b'.repeat(64),size_bytes:6144000}]}},
+    artifacts:{items:[{artifact_id:'art-best',artifact_kind:'MODEL',file_name:'best.pt',storage_status:'AVAILABLE'}],total:1,truncated:false},
+    items:[],total:0,page:1,page_size:20};
+  const report={
+    ok:true,project_id:'p',job_id:'t',algorithm_id:'a',version_id:'v',state:'AVAILABLE',source:'DURABLE_FINALIZED',
+    val_metrics:{precision:.91,recall:.88,map50:.93,map50_95:.71},
+    test_metrics:{precision:.87,recall:.85,map50:.89,map50_95:.66},test_status:'succeeded',
+    best_metrics:{precision:.92,recall:.9,map50:.95,map50_95:.73},best_checkpoint_epoch:3,
+    final_metrics:{precision:.91,recall:.88,map50:.93,map50_95:.71},metric_source:'history',history_source:'telemetry',
+    timing:{wall_elapsed_seconds:2551,active_training_seconds:2480,attempt_elapsed_seconds:2551,
+      first_started_at:'2026-12-15T10:00:00Z',timing_status:'verified'},
+    evaluation_summary:{status:'succeeded',image_count:120,ground_truth_box_count:360,
+      prediction_box_count:348,error_sample_count:12},
+    configuration:{epochs:8,imgsz:640,batch:16,workers:4},
+    actual_parameters:{epochs:6,imgsz:640,batch:16,workers:0},historical_parameters:{},
+    result:{status:'SUCCEEDED',attempt:1,best_epoch:3,final_epoch:6,completed_epochs:6,requested_epochs:8,
+      training_outcome:'target_reached',completion_reason:'quality_target_reached',
+      started_at:'2026-12-15T10:00:00Z',finished_at:'2026-12-15T10:42:31Z',elapsed_seconds:2551,
+      snapshot_id:'snap-success',dataset_revision_id:digest},
+    model_binding:{basis:'archived_checkpoint',identity:'recorded_save',current_attempt:1,archived_phase:'training',
+      best:{file_name:'best.pt',size_bytes:6144000,checkpoint_epoch:3,phase:'training',checkpoint_fitness:.95},
+      last:{file_name:'last.pt',identity:'post_save_rewrite',checkpoint_epoch:6,phase:'training',
+        checkpoint_fitness:.93,rewritten_by_final_eval:true}}};
+  await page.route('**/app/**',route=>{
+    const path=new URL(route.request().url()).pathname.slice(5)||'index.html';
+    return route.fulfill({path:resolve('../static/vue-app',path),contentType:path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'text/html'});
+  });
+  await page.route('**/api/**',route=>{
+    const url=new URL(route.request().url()),path=url.pathname;
+    if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,provider:'local',user:{username:'隔离审核员'}}});
+    if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+    if(path==='/api/v12/projects/p/algorithms')return route.fulfill({json:{ok:true,project_id:'p',items:[{id:'a',name:'隔离成功训练算法'}],total:1,page:1,page_size:10}});
+    if(path==='/api/v12/projects/p/algorithms/a')return route.fulfill({json:versionDetail});
+    if(path==='/api/v62/projects/p/tasks')return route.fulfill({json:{ok:true,project_id:'p',items:[{task_id:'t',project_id:'p',
+      report_job_id:'t',kind:'TRAINING',status:'SUCCEEDED',algorithm_id:'a',version_id:'v',algorithm_name:'隔离成功训练算法'}],
+      filter_options:{status:['SUCCEEDED']}}});
+    if(path.includes('/jobs/')&&path.endsWith('/report')){
+      expect(url.searchParams.get('reader_view')).toBe('true');
+      expect(url.searchParams.get('history_limit')).toBe('100');
+      return route.fulfill({json:report});
+    }
+    return route.fulfill({status:404,json:{detail:'unexpected success fixture route'}});
+  });
+  await page.goto('/app/#/projects/p/training/tasks?query=needle&status=SUCCEEDED');
+  await page.getByRole('button',{name:'更多任务操作：t',exact:true}).click();
+  await page.getByRole('menuitem',{name:'训练报告',exact:true}).click();
+  const summary=page.getByRole('region',{name:'训练结果摘要'});
+  await expect(summary).toBeVisible();
+  await expect(summary.locator('.summary-metric').filter({hasText:'独立 Test'})).toContainText('已完成');
+  await expect(summary.locator('.summary-metric').filter({hasText:'独立 Test'})).toContainText('0.89');
+  await expect(summary.locator('.summary-metric').filter({hasText:'最佳 Epoch'})).toContainText('Epoch 3');
+  await expect(summary.locator('.summary-metric').filter({hasText:'最佳 Epoch'})).toContainText('0.95');
+  await expect(summary.locator('.summary-metric').filter({hasText:'最终 Epoch'})).toContainText('Epoch 6');
+  await expect(summary.locator('.summary-metric').filter({hasText:'最终 Epoch'})).toContainText('0.93');
+  await expect(summary.locator('.weight-summary-card').filter({hasText:'归档 best.pt'})).toContainText('Epoch 3');
+  await expect(summary.locator('.weight-summary-card').filter({hasText:'最近 last.pt'})).toContainText('Epoch 6');
+  await expect(summary).toContainText('已记录的真实保存');
+  await expect(summary).toContainText('保存后最终校验副本（权重未变）');
+  await page.setViewportSize({width:1440,height:900});
+  await page.screenshot({path:info.outputPath('vue-report-success-1440x900.png'),animations:'disabled'});
+  await page.getByRole('button',{name:'训练溯源',exact:true}).click();
+  await expect(page.getByRole('heading',{name:'身份与来源'})).toBeVisible();
+  await expect(page.locator('.native-report')).not.toContainText('[object Object]');
+  await expect(page.getByRole('button',{name:'复制主产物 SHA256',exact:true})).toHaveCount(1);
+  await page.setViewportSize({width:1280,height:720});
+  await page.screenshot({path:info.outputPath('vue-report-trace-success-1280x720.png'),animations:'disabled'});
 });

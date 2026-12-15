@@ -81,6 +81,10 @@ test('PC layout matrix keeps every primary route inside the viewport',async({pag
     const createDialog=page.getByRole('dialog',{name:'创建训练任务',exact:true});
     await createDialog.getByRole('button',{name:/PC布局算法/}).click();
     await expect(createDialog.getByRole('heading',{name:'数据与模型',exact:true})).toBeVisible({timeout:30000});
+    await expect(createDialog.locator('.el-skeleton')).toHaveCount(0,{timeout:30000});
+    await expect(createDialog.getByRole('heading',{name:'模型与训练资源',exact:true})).toBeVisible();
+    await expect(createDialog.getByRole('heading',{name:'Train / Val / Test',exact:true})).toBeVisible();
+    await expect(createDialog.locator('.training-layout')).toBeVisible();
     const createBox=await createDialog.boundingBox();
     expect(createBox).not.toBeNull();
     expect(Math.abs(createBox.x+createBox.width/2-width/2)).toBeLessThanOrEqual(2);
@@ -176,6 +180,29 @@ test('real Chrome 125 and 150 percent zoom keeps key router-owned desktop pages 
       const create=page.getByRole('dialog',{name:'创建训练任务',exact:true});
       await create.getByRole('button',{name:/PC缩放算法/}).click();
       await expect(create.getByRole('heading',{name:'数据与模型',exact:true})).toBeVisible({timeout:30000});
+      // The step heading is present while the real form is still loading. Wait for
+      // the Skeleton to disappear and for both real business sections before
+      // judging geometry or taking the screenshot.
+      await expect(create.locator('.el-skeleton')).toHaveCount(0,{timeout:30000});
+      await expect(create.getByRole('heading',{name:'模型与训练资源',exact:true})).toBeVisible();
+      await expect(create.getByRole('heading',{name:'Train / Val / Test',exact:true})).toBeVisible();
+      await expect(create.locator('.training-layout')).toBeVisible();
+      const dialogBody=create.locator('.el-dialog__body');
+      const body=await dialogBody.evaluate(element=>({
+        overflowY:getComputedStyle(element).overflowY,
+        horizontal:element.scrollWidth-element.clientWidth,
+        scrollHeight:element.scrollHeight,
+        clientHeight:element.clientHeight,
+      }));
+      expect(body.overflowY,'create dialog body must own internal scrolling').toBe('auto');
+      expect(body.horizontal,'create dialog body horizontal overflow').toBeLessThanOrEqual(1);
+      await dialogBody.evaluate(element=>{element.scrollTop=element.scrollHeight});
+      const createCancel=create.getByRole('button',{name:'取消',exact:true});
+      const createNext=create.getByRole('button',{name:'下一步',exact:true});
+      await expect(createCancel).toBeInViewport();
+      await expect(createNext).toBeInViewport();
+      await page.screenshot({path:info.outputPath(`pc-create-dialog-actions-1280x720-zoom-${zoom*100}.png`),animations:'disabled'});
+      await dialogBody.evaluate(element=>{element.scrollTop=0});
       const box=await create.boundingBox();
       const innerWidth=await page.evaluate(()=>window.innerWidth);
       expect(box).not.toBeNull();
@@ -183,7 +210,22 @@ test('real Chrome 125 and 150 percent zoom keeps key router-owned desktop pages 
       expect(box.x+box.width,`create zoom ${zoom*100} right`).toBeLessThanOrEqual(innerWidth+1);
       expect(box.y,`create zoom ${zoom*100} top`).toBeGreaterThanOrEqual(-1);
       await page.screenshot({path:info.outputPath(`pc-create-dialog-1280x720-zoom-${zoom*100}.png`),animations:'disabled'});
+      const stepHeading=create.locator('.creation-step-heading');
+      await createNext.click();
+      await expect(stepHeading).toHaveText('训练方案');
+      await expect(stepHeading).toBeFocused();
+      await expect(create.getByRole('heading',{name:'训练模式与设备',exact:true})).toBeVisible();
+      await create.getByRole('button',{name:'下一步',exact:true}).click();
+      await expect(stepHeading).toHaveText('确认创建');
+      await expect(stepHeading).toBeFocused();
+      await expect(create.getByText('本次训练基座',{exact:true})).toBeVisible();
+      if(zoom===1.5){
+        await dialogBody.evaluate(element=>{element.scrollTop=0});
+        await page.screenshot({path:info.outputPath('pc-create-dialog-step3-1280x720-zoom-150.png'),animations:'disabled'});
+      }
       await create.locator('.el-dialog__headerbtn').click();
+      await expect(create).toBeHidden();
+      await expect(page.getByRole('button',{name:'新建训练',exact:true})).toBeFocused();
     }
     await settings.evaluate(()=>chrome.settingsPrivate.setDefaultZoom(1));
     await expect.poll(()=>page.evaluate(()=>devicePixelRatio)).toBe(1);

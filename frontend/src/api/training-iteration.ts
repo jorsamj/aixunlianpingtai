@@ -15,7 +15,11 @@ export interface IterationView {
 export interface MiningSample {image_id:string;filename?:string;content_sha256:string}
 export interface MiningTask {task_id:string;status:string;created_at:string;model_sha256:string}
 interface MiningPage {returned:number;has_more:boolean;next_cursor:string|null}
-export interface ReviewedSample {image_id:string;eligible:boolean;reason?:string;input_sha256?:string;candidate_digest?:string}
+export interface ReviewedSample {
+  image_id:string;eligible:boolean;reason?:string;input_sha256?:string;candidate_digest?:string;
+  annotation_hash?:string;annotation_state?:string;
+  evidence?:{image_id?:string;original_filename?:string;input_sha256?:string;width?:number;height?:number;model_sha256?:string};
+}
 export interface FeedbackSample {feedback_id:string;material_id?:string;eligible:boolean;reason_codes:string[];candidate_digest:string}
 export interface IterationSource extends IterationAddress {actionId:string;evaluationId:string;candidateSetId:string}
 

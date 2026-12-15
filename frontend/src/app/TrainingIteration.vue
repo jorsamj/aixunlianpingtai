@@ -5,6 +5,7 @@ import {useReadScope} from '../composables/useReadScope';
 import {getReviewTask,type ReviewTask} from '../api/ai-review';
 import {adoptReviewed,confirmIteration,freezeFeedbackCandidates,isDigest,loadMiningMaterials,readFeedbackCandidates,readIteration,readMiningHistory,readReviewed,readTrainingSource,startMining} from '../api/training-iteration';
 import type {FeedbackSample,IterationView,MiningSample,MiningTask,ReviewedSample} from '../api/training-iteration';
+import MaterialPreview from '../components/MaterialPreview.vue';
 import {readWorkspaceSession,useWorkspace,workspaceActorKey} from './main';
 
 const props=defineProps<{projectId:string;algorithmId:string;versionId:string;evaluationId:string}>();
@@ -16,7 +17,7 @@ const eligibleCursors=ref<string[]>([]),eligibleNext=ref(''),eligibleScanned=ref
 const history=ref<MiningTask[]>([]),historyCursors=ref<string[]>([]),historyNext=ref(''),historyUnverified=ref(0);
 const task=ref<ReviewTask>(),taskId=ref(''),taskInput=ref(''),reviewed=ref<ReviewedSample[]>([]),more=ref(false),offset=ref(0);
 const miningChoices=ref<ReviewedSample[]>([]),feedback=ref<FeedbackSample[]>([]),feedbackChoices=ref<FeedbackSample[]>([]);
-const truncated=ref(false),writing=ref(false),error=ref(''),notice=ref(''),consent=ref(false);
+const truncated=ref(false),writing=ref(false),error=ref(''),notice=ref(''),consent=ref(false),copied=ref('');
 const scope='mining-request:'+JSON.stringify([actor,...Object.values(address),props.evaluationId]);
 interface MiningRequest {image_ids:string[];source:'existing';request_key:string;expected_model_sha256:string;expected_source_hashes:Record<string,string>}
 const pending=ref<MiningRequest>();
@@ -32,6 +33,21 @@ const params={projectId:props.projectId};
 const taskLink=computed(()=>({name:'ai-review-native',params:{...params,taskId:taskId.value}}));
 const selectedPage=computed(()=>eligible.value.filter(row=>selected.value.has(row.image_id)).map(row=>row.image_id));
 const canSelectPage=computed(()=>selected.value.size-selectedPage.value.length+eligible.value.length<=500);
+const reviewedName=(row:ReviewedSample)=>row.evidence?.original_filename||row.image_id;
+const shortDigest=(value?:string,head=10,tail=6)=>{const raw=String(value||'');return raw.length>head+tail+1?`${raw.slice(0,head)}…${raw.slice(-tail)}`:raw||'未提供'};
+function candidateMedia(row:{image_id:string;filename?:string;content_sha256?:string}){
+  return {
+    id:row.image_id,filename:row.filename||row.image_id,content_sha256:row.content_sha256||'',
+    thumbnail_url:`/api/v61/projects/${encodeURIComponent(props.projectId)}/materials/${encodeURIComponent(row.image_id)}/content/thumbnail`,
+    content_url:`/api/v61/projects/${encodeURIComponent(props.projectId)}/materials/${encodeURIComponent(row.image_id)}/content`,
+  };
+}
+const reviewedMedia=(row:ReviewedSample)=>candidateMedia({image_id:row.image_id,filename:reviewedName(row),
+  content_sha256:row.evidence?.input_sha256||row.input_sha256||''});
+async function copyDigest(value?:string,label=''){
+  if(!value)return;
+  try{await navigator.clipboard.writeText(value);copied.value=label}catch{copied.value=''}
+}
 function load(){
   return reads.run('iteration',signal=>readIteration(address,signal),value=>{
     if(value.evaluation_id!==props.evaluationId)throw new Error('冻结评测已变化，请重新打开报告');
@@ -177,79 +193,130 @@ onUnmounted(()=>controller.abort());
 
 <template>
  <section class="iteration">
-  <header><h3>困难样本与下一轮训练</h3><el-button :loading="reads.busy.iteration" :disabled="writing" @click="load">核对原决策与补数记录</el-button></header>
+  <header class="iteration-head">
+   <div><h3>困难样本与下一轮训练</h3><p class="iteration-hint">挖掘非 Test 素材、核验已审核候选，并冻结为原版本的补数范围。</p></div>
+   <el-button :loading="reads.busy.iteration" :disabled="writing" @click="load">核对原决策与补数记录</el-button>
+  </header>
   <el-alert v-if="error||reads.errors.iteration" :title="error||reads.errors.iteration" type="error" :closable="false"/>
   <p v-if="notice" role="status">{{notice}}</p>
-  <p v-if="view&&!current">当前报告为历史版本。</p>
-  <p v-if="view">来源模型 SHA256 {{view.model_sha256||'未提供'}}</p>
-  <div v-if="actionCode&&view" class="iteration-actions">
-   <span>评测建议 {{actionNames[actionCode]}} · {{view.decision.weak_labels?.join('、')||'无额外标签'}}</span>
+  <p v-if="view&&!current" class="iteration-warning">当前报告为历史版本。</p>
+  <div v-if="view" class="iteration-summary" aria-label="困难样本任务状态">
+   <span v-if="actionCode" class="summary-fact"><span>评测建议</span><strong>{{actionNames[actionCode]}} · {{view.decision.weak_labels?.join('、')||'无额外标签'}}</strong></span>
+   <span class="summary-fact"><span>任务状态</span><strong>{{taskId?(task?(states[task.status]||task.status):'待核验'):'未核验'}}</strong></span>
+   <span class="summary-fact"><span>已采纳</span><strong>{{view.candidate_set?`${view.candidate_set.material_ids.length} 张`:'未冻结'}}</strong></span>
+   <span class="summary-fact summary-sha"><span>来源模型</span><code :title="view.model_sha256">{{shortDigest(view.model_sha256)}}</code><el-button link size="small" :disabled="!view.model_sha256" @click="copyDigest(view.model_sha256,'source')">{{copied==='source'?'已复制':'复制'}}</el-button></span>
+   <p v-if="view.candidate_set" class="iteration-receipt">原补数回执 {{view.candidate_set.candidate_set_id}} · {{view.candidate_set.material_ids.length}} 张</p>
+  </div>
+  <div v-if="actionCode&&view" class="iteration-actions iteration-decision">
    <el-button v-if="current&&!view.action" :disabled="writing" @click="confirmDecision">确认{{actionNames[actionCode]}}建议</el-button>
    <el-button v-if="canOpenTraining" type="primary" :disabled="writing" @click="openTraining">{{view.candidate_set?'使用已冻结补数进入训练':'带来源继续训练'}}</el-button>
   </div>
-  <p v-if="view?.candidate_set">原补数回执 {{view.candidate_set.candidate_set_id}} · {{view.candidate_set.material_ids.length}} 张</p>
   <section v-if="view" class="iteration-panel">
-   <h4>挖掘非 Test 素材</h4>
+   <header class="iteration-panel-head"><h4>挖掘可补充素材</h4><span v-if="selected.size" class="iteration-count">已选 {{selected.size}} / 500 张</span></header>
    <p>冻结 Test 的问题样本可在评测中复核。挖掘范围由原服务按素材和内容摘要排除历史 Test。</p>
    <div class="iteration-actions">
     <el-button :loading="reads.busy.eligible" :disabled="writing||!!pending" @click="loadEligible()">读取可挖掘素材</el-button>
     <el-button :loading="writing" :disabled="!pending&&!selected.size" @click="createMining">{{pending?'重试原挖掘请求':'挖掘所选素材'}}</el-button>
     <span v-if="pending">原请求待核验 · {{pending.image_ids.length}} 张</span>
-    <span v-else-if="selected.size">已选 {{selected.size}} / 500 张</span>
     <el-button v-if="selected.size&&!pending" :disabled="writing" @click="selected.clear()">清空选择</el-button>
     <el-checkbox v-if="eligible.length" :model-value="selectedPage.length===eligible.length" :disabled="!!pending||writing||!canSelectPage"
      @change="(checked:unknown)=>selectEligible(checked?eligible.map(row=>row.image_id):[])">选中当前批次</el-checkbox>
    </div>
    <el-alert v-if="reads.errors.eligible" :title="reads.errors.eligible" type="warning" :closable="false"/>
-   <el-checkbox-group v-if="eligible.length" :model-value="selectedPage" class="iteration-list" :disabled="!!pending||writing"
+   <el-checkbox-group v-if="eligible.length" :model-value="selectedPage" class="candidate-grid" :disabled="!!pending||writing"
     @change="(keys:string[])=>selectEligible(keys)">
-    <el-checkbox v-for="row in eligible" :key="row.image_id" :value="row.image_id"
-     :disabled="selected.size>=500&&!selected.has(row.image_id)">{{row.filename||row.image_id}}</el-checkbox>
+    <div v-for="row in eligible" :key="row.image_id" class="candidate-row">
+     <MaterialPreview class="candidate-media" :image="candidateMedia(row)" :project-id="projectId" framed passive :show-boxes="false"/>
+     <div class="candidate-body">
+      <el-checkbox :value="row.image_id" :disabled="selected.size>=500&&!selected.has(row.image_id)">
+       <span class="candidate-name" :title="row.filename||row.image_id">{{row.filename||row.image_id}}</span>
+      </el-checkbox>
+      <div class="candidate-meta"><code :title="row.content_sha256">{{shortDigest(row.content_sha256)}}</code>
+       <el-button link size="small" @click.stop="copyDigest(row.content_sha256,'eligible:'+row.image_id)">{{copied==='eligible:'+row.image_id?'已复制':'复制摘要'}}</el-button>
+      </div>
+     </div>
+    </div>
    </el-checkbox-group>
-   <div v-if="eligibleCursors.length" class="iteration-actions">
+   <p v-else-if="!reads.busy.eligible" class="iteration-empty">尚未读取可挖掘素材。</p>
+   <div v-if="eligibleCursors.length" class="iteration-pager">
     <span>第 {{eligibleCursors.length}} 批 · 已检查 {{eligibleScanned}} 张 · 可挖掘 {{eligible.length}} 张</span>
-    <el-button :disabled="eligibleCursors.length<2||reads.busy.eligible||writing||!!pending" @click="loadEligible(eligibleCursors.length-2)">上一批素材</el-button>
-    <el-button :disabled="!eligibleNext||reads.busy.eligible||writing||!!pending" @click="loadEligible(eligibleCursors.length)">下一批素材</el-button>
+    <div class="pager-buttons">
+     <el-button :disabled="eligibleCursors.length<2||reads.busy.eligible||writing||!!pending" @click="loadEligible(eligibleCursors.length-2)">上一批素材</el-button>
+     <el-button :disabled="!eligibleNext||reads.busy.eligible||writing||!!pending" @click="loadEligible(eligibleCursors.length)">下一批素材</el-button>
+    </div>
    </div>
-   <div class="iteration-actions">
+  </section>
+  <section v-if="view" class="iteration-panel">
+   <header class="iteration-panel-head">
+    <h4>挖掘任务历史与核验</h4>
     <el-button :loading="reads.busy.history" :disabled="writing" @click="loadHistory()">读取挖掘任务历史</el-button>
-    <template v-if="historyCursors.length">
-     <span>第 {{historyCursors.length}} 批 · {{history.length}} 条任务</span>
+   </header>
+   <div v-if="historyCursors.length" class="iteration-pager">
+    <span>第 {{historyCursors.length}} 批 · {{history.length}} 条任务</span>
+    <div class="pager-buttons">
      <el-button :disabled="historyCursors.length<2||reads.busy.history||writing" @click="loadHistory(historyCursors.length-2)">上一批任务</el-button>
      <el-button :disabled="!historyNext||reads.busy.history||writing" @click="loadHistory(historyCursors.length)">下一批任务</el-button>
-    </template>
+    </div>
    </div>
    <el-alert v-if="reads.errors.history" :title="reads.errors.history" type="warning" :closable="false"/>
    <p v-if="historyUnverified">本批存在 {{historyUnverified}} 条来源无法核验的挖掘记录。</p>
-   <div v-for="row in history" :key="row.task_id" class="iteration-actions">
-    <el-button link :disabled="writing||reads.busy.task" @click="taskInput=row.task_id;findTask()">{{row.task_id}}</el-button>
-    <time :datetime="row.created_at">{{row.created_at}}</time>
-    <span>{{states[row.status]||row.status}}</span>
+   <div v-if="history.length" class="history-list">
+    <button v-for="row in history" :key="row.task_id" type="button" class="history-row" :disabled="writing||reads.busy.task"
+     @click="taskInput=row.task_id;findTask()">
+     <code :title="row.task_id">{{shortDigest(row.task_id,14,6)}}</code>
+     <time :datetime="row.created_at">{{row.created_at}}</time>
+     <span>{{states[row.status]||row.status}}</span>
+    </button>
    </div>
-   <form class="iteration-actions" @submit.prevent="findTask">
+   <form class="task-verify" @submit.prevent="findTask">
     <el-input v-model="taskInput" aria-label="困难样本任务 ID" placeholder="困难样本任务 ID" :disabled="writing"/>
-    <el-button native-type="submit" :loading="reads.busy.task">核验任务</el-button>
-    <router-link v-if="taskId&&task?.status==='AWAITING_CONFIRMATION'" :to="taskLink">人工审核候选</router-link>
-    <span v-if="task">{{states[task.status]||task.status}}<template v-if="task.phase"> · {{task.phase}}</template></span>
+    <div class="task-verify-actions">
+     <el-button native-type="submit" :loading="reads.busy.task">核验任务</el-button>
+     <el-button v-if="task?.status==='SUCCEEDED'" :loading="reads.busy.reviewed" @click="previewReviewed(0)">读取已审核候选</el-button>
+     <router-link v-if="taskId&&task?.status==='AWAITING_CONFIRMATION'" :to="taskLink">人工审核候选</router-link>
+     <span v-if="task" class="iteration-count">{{states[task.status]||task.status}}<template v-if="task.phase"> · {{task.phase}}</template></span>
+    </div>
    </form>
    <el-alert v-if="reads.errors.task||reads.errors.reviewed" :title="reads.errors.task||reads.errors.reviewed" type="warning" :closable="false"/>
-   <el-button v-if="task?.status==='SUCCEEDED'" :loading="reads.busy.reviewed" @click="previewReviewed(0)">读取已审核候选</el-button>
+   <div v-if="reviewed.length||offset" class="reviewed-head">
+    <h4>已审核候选</h4>
+    <span class="iteration-count">待采纳已选 {{miningChoices.length}} / 50 张</span>
+   </div>
    <template v-if="reviewed.length||offset">
-    <el-checkbox-group class="iteration-list" :model-value="miningChoices.map(row=>row.image_id)"
+    <el-checkbox-group class="iteration-list candidate-grid" :model-value="miningChoices.map(row=>row.image_id)"
      @change="(keys:string[])=>selectReviewed(reviewed.filter(row=>keys.includes(row.image_id)))">
-     <el-checkbox v-for="row in reviewed" :key="row.image_id" :value="row.image_id" :disabled="!row.eligible||writing||!!view.candidate_set">
-      {{row.image_id}} · {{row.eligible?'正式 GT 已审核':row.reason}}
-     </el-checkbox>
+     <div v-for="row in reviewed" :key="row.image_id" class="candidate-row" :class="{ineligible:!row.eligible}">
+      <MaterialPreview class="candidate-media" :image="reviewedMedia(row)" :project-id="projectId" framed passive :show-boxes="false"/>
+      <div class="candidate-body">
+       <p class="candidate-file" :title="reviewedName(row)">{{reviewedName(row)}}</p>
+       <el-checkbox :value="row.image_id" :disabled="!row.eligible||writing||!!view.candidate_set" :aria-label="`选择 ${reviewedName(row)}`">
+        <span class="candidate-id" :title="row.image_id">{{row.image_id}}</span>
+       </el-checkbox>
+       <p class="candidate-status" :class="{blocked:!row.eligible}">{{row.eligible?'正式 GT 已审核':(row.reason||'未通过资格核验')}}</p>
+       <div v-if="row.candidate_digest" class="candidate-meta">
+        <code :title="row.candidate_digest">{{shortDigest(row.candidate_digest)}}</code>
+        <el-button link size="small" @click.stop="copyDigest(row.candidate_digest,'reviewed:'+row.image_id)">{{copied==='reviewed:'+row.image_id?'已复制':'复制摘要'}}</el-button>
+       </div>
+      </div>
+     </div>
     </el-checkbox-group>
-    <el-button :disabled="!offset||reads.busy.reviewed" @click="previewReviewed(Math.max(0,offset-24))">上一批</el-button>
-    <el-button :disabled="!more||reads.busy.reviewed" @click="previewReviewed(offset+24)">下一批</el-button>
+    <div class="iteration-pager">
+     <span>本批 {{reviewed.length}} 条</span>
+     <div class="pager-buttons">
+      <el-button :disabled="!offset||reads.busy.reviewed" @click="previewReviewed(Math.max(0,offset-24))">上一批</el-button>
+      <el-button :disabled="!more||reads.busy.reviewed" @click="previewReviewed(offset+24)">下一批</el-button>
+     </div>
+    </div>
    </template>
+   <p v-else-if="task?.status==='SUCCEEDED'&&!reads.busy.reviewed" class="iteration-empty">尚未读取已审核候选。</p>
   </section>
   <section v-if="canSupplement&&!view?.candidate_set" class="iteration-panel">
-   <h4>确认补充范围</h4>
-   <el-button :loading="reads.busy.feedback" @click="loadFeedback">读取已确认反馈</el-button>
-   <el-alert v-if="reads.errors.feedback" :title="reads.errors.feedback" type="warning" :closable="false"/>
-   <p v-if="truncated">本次展示前 500 条已确认反馈。</p>
+   <header class="iteration-panel-head"><h4>确认补充范围</h4><span class="iteration-count">待采纳已选 {{miningChoices.length}} / 50 张</span></header>
+   <div class="iteration-actions">
+    <el-button :loading="reads.busy.feedback" @click="loadFeedback">读取已确认反馈</el-button>
+    <el-alert v-if="reads.errors.feedback" :title="reads.errors.feedback" type="warning" :closable="false"/>
+    <p v-if="truncated">本次展示前 500 条已确认反馈。</p>
+   </div>
    <el-table v-if="feedback.length" :data="feedback" row-key="feedback_id" max-height="280"
     @selection-change="(rows:FeedbackSample[])=>{feedbackChoices=rows;consent=false}">
     <el-table-column type="selection" :selectable="(row:FeedbackSample)=>row.eligible&&!writing"/>
@@ -265,15 +332,63 @@ onUnmounted(()=>controller.abort());
     <el-button :loading="writing" :disabled="!consent||!feedbackChoices.length||!!miningChoices.length" @click="freeze(false)">冻结选中反馈（{{feedbackChoices.length}}）</el-button>
    </div>
   </section>
+  <!-- Legacy feedback and pagination actions are intentionally kept in their original owners. -->
  </section>
 </template>
 
 <style scoped>
-.iteration,.iteration-panel{display:grid;gap:10px;min-width:0}
-.iteration header,.iteration-actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
-.iteration header{justify-content:space-between}
-.iteration h3,.iteration h4,.iteration p{margin:0;overflow-wrap:anywhere}
-.iteration-panel{border:1px solid var(--el-border-color-light);padding:14px;border-radius:8px}
-.iteration-list{display:grid;max-height:260px;overflow:auto}
-.iteration-actions .el-input{width:min(100%,250px)}
+.iteration{display:grid;gap:10px;min-width:0}
+.iteration-head{display:flex;gap:12px;align-items:flex-start;justify-content:space-between;flex-wrap:wrap}
+.iteration-head h3{margin:0;font-size:17px;line-height:1.35}
+.iteration-hint{margin:3px 0 0;color:var(--workspace-muted);font-size:12px;line-height:1.5;overflow-wrap:anywhere}
+.iteration h4,.iteration p{margin:0;overflow-wrap:anywhere}
+.iteration>p,.iteration-panel>p{font-size:12.5px;line-height:1.6;color:var(--workspace-muted)}
+.iteration-warning{color:var(--el-color-warning-dark-2);font-size:12px}
+.iteration-summary{display:flex;flex-wrap:wrap;gap:7px 18px;align-items:center;padding:10px 12px;border:1px solid var(--el-border-color-lighter);border-radius:8px;background:var(--workspace-surface,#fff);min-width:0}
+.summary-fact{display:flex;align-items:center;gap:6px;min-width:0;font-size:12px}
+.summary-fact>span:first-child{color:var(--workspace-muted);white-space:nowrap}
+.summary-fact strong{font-weight:600;white-space:nowrap}
+.summary-sha code{font-size:11px;overflow-wrap:anywhere}
+.iteration-receipt{flex-basis:100%;padding-top:6px;border-top:1px dashed var(--el-border-color-lighter);font-size:12px;color:var(--workspace-muted);overflow-wrap:anywhere}
+.iteration-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;min-width:0}
+.iteration-actions .el-input{width:min(100%,260px)}
+.iteration-actions .el-button{margin-left:0}
+.iteration-decision{justify-content:flex-start}
+.iteration-panel{display:grid;gap:8px;min-width:0;border:1px solid var(--el-border-color-light);padding:12px 14px;border-radius:8px}
+.iteration-panel-head,.reviewed-head{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}
+.iteration-panel-head h4,.reviewed-head h4{font-size:14px;line-height:1.35}
+.iteration-count{font-size:12px;color:var(--workspace-muted);white-space:nowrap}
+.iteration-panel>p{font-size:12px;line-height:1.55;color:var(--workspace-muted)}
+.iteration-empty{font-size:12px;color:var(--workspace-muted)}
+.candidate-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:6px;max-height:320px;overflow:auto;padding:2px;min-width:0}
+.candidate-row{display:flex;align-items:flex-start;gap:8px;min-width:0;padding:6px 8px;border:1px solid var(--el-border-color-lighter);border-radius:7px;background:var(--workspace-surface,#fff)}
+.candidate-row.ineligible{background:var(--el-fill-color-lighter,#fafafa)}
+.candidate-media{width:56px;flex:none;border-radius:6px;overflow:hidden}
+.candidate-media :deep(.media-scroll){max-height:none}
+.candidate-media :deep(.media-failed){min-height:0;padding:2px;font-size:10px;text-align:center}
+.candidate-body{min-width:0;display:grid;gap:2px;flex:1}
+.candidate-body .el-checkbox{height:auto;margin-right:0;align-items:flex-start;min-width:0}
+.candidate-body .el-checkbox :deep(.el-checkbox__label){white-space:normal;line-height:1.35;overflow-wrap:anywhere;padding-left:6px;font-size:12px}
+.candidate-name,.candidate-id,.candidate-file{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px}
+.candidate-name{font-weight:600}
+.candidate-id{color:var(--workspace-muted);font-size:11px}
+.candidate-file{font-weight:600;color:var(--workspace-ink)}
+.candidate-status{font-size:11.5px;line-height:1.4;color:var(--workspace-muted)}
+.candidate-status.blocked{color:var(--el-color-warning-dark-2,#b45309)}
+.candidate-meta{display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap}
+.candidate-meta code{font-size:10.5px;color:var(--workspace-muted);overflow-wrap:anywhere}
+.candidate-meta .el-button{margin-left:0}
+.iteration-pager{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--workspace-muted)}
+.pager-buttons{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.pager-buttons .el-button{margin-left:0}
+.history-list{display:grid;gap:4px;max-height:160px;overflow:auto}
+.history-row{display:flex;gap:10px;align-items:center;justify-content:space-between;min-width:0;padding:4px 6px;border:1px solid var(--el-border-color-lighter);border-radius:6px;background:var(--workspace-surface,#fff);font-size:12px;cursor:pointer;text-align:left}
+.history-row:hover{border-color:var(--el-color-primary-light-5)}
+.history-row:disabled{cursor:default;opacity:.7}
+.history-row code{font-size:11px;overflow-wrap:anywhere}
+.task-verify{display:grid;gap:6px;min-width:0}
+.task-verify-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;min-width:0}
+.task-verify-actions .el-button{margin-left:0}
+.iteration-panel .el-alert{min-width:0}
+@media(max-width:760px){.candidate-grid{grid-template-columns:minmax(0,1fr)}.iteration-panel-head,.iteration-pager,.task-verify-actions{align-items:flex-start}.candidate-media{width:48px}}
 </style>

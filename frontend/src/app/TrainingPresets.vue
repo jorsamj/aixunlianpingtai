@@ -6,7 +6,7 @@
       </div>
       <div class="preset-meta">
         <span>版本 {{ config?.revision || '—' }}</span>
-        <span v-if="config?.updated_at">更新于 {{ config.updated_at }}</span>
+        <time v-if="config?.updated_at" :datetime="config.updated_at" :title="config.updated_at">更新于 {{ config.updated_at }}</time>
         <span v-if="config?.updated_by">操作者 {{ config.updated_by }}</span>
         <el-tag v-if="!canEdit" type="info">只读：当前账号无配置权限</el-tag>
       </div>
@@ -34,7 +34,7 @@
           </header>
           <div v-for="group in groupedFields" :key="group.key" class="preset-group">
             <h3>{{ group.label }}</h3>
-            <div class="preset-grid">
+            <div :class="['preset-grid',group.key==='control'?'preset-control-grid':'']">
               <label v-for="field in group.fields" :key="field.key" class="preset-field">
                 <span>{{ field.label }}</span>
                 <el-input-number
@@ -169,6 +169,7 @@ onMounted(()=>{void load()});
 .preset-group{margin-top:14px;padding-left:12px;border-left:2px solid var(--ui-border,#dee4ed)}
 .preset-group>h3{margin:0 0 10px;font-size:14px;color:var(--workspace-text,#18181b);font-weight:700;letter-spacing:.01em}
 .preset-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px 18px;align-items:start}
+.preset-control-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 14px}
 .preset-field{display:grid;gap:6px;font-size:13px;min-width:0}
 .preset-field>span{color:var(--workspace-text,#18181b);font-weight:600}
 .preset-field :deep(.el-input-number),.preset-field :deep(.el-select){width:100%;max-width:320px;min-width:0}

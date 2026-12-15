@@ -61,8 +61,11 @@ const outcomeLabels:Record<string,string>={completed:'已完成训练',target_re
 const outcomeText=(value?:string)=>value?outcomeLabels[value.toLowerCase()]||value:'未记录';
 const completionLabels:Record<string,string>={requested_epochs_completed:'已完成请求轮次',
  early_stopping:'触发早停',quality_target_reached:'达到质量目标',
- quality_gate_below_continue_threshold:'质量门禁低于继续阈值',completed:'正常完成'};
+ quality_gate_below_continue_threshold:'质量门禁低于继续阈值',completed:'正常完成',recorded_failure:'记录为失败'};
 const completionText=(value?:string)=>value?completionLabels[value]||value:'未记录';
+const qualityLabels:Record<string,string>={passed:'通过',failed:'未通过',unknown:'未知',warning:'警告',blocked:'已阻断',not_evaluated:'未评估'};
+const qualityText=(value?:string)=>value?qualityLabels[String(value).toLowerCase()]||value:'未记录';
+const fixedSplitText=(value?:string)=>{const raw=String(value||'');return raw?({VERIFIED:'已验证',PENDING:'待验证',MISSING:'缺失',UNAVAILABLE:'不可用'}[raw.toUpperCase()]||raw):'未记录'};
 const timingFacts=computed<[string,unknown][]>(()=>{
  const timing=report.value?.timing;
  if(!timing)return[['训练计时','未记录']];
@@ -112,10 +115,9 @@ const lineageFacts=computed<[string,unknown][]>(()=>{
  const actual=(parameters.actual||{}) as Record<string,unknown>;
  const artifacts=Array.isArray(lineage.artifacts)?lineage.artifacts as Record<string,unknown>[]:[];
  const primary=artifacts[0]||{};
- const ancestry=Array.isArray(lineage.model_ancestry)?lineage.model_ancestry:[];
- return ([
-  ['任务 ID',lineage.task_id],['快照 ID',lineage.snapshot_id],['数据集修订',lineage.dataset_revision_id],
-  ['框架',lineage.framework],['基础版本 ID',base.version_id],['基础版本名称',base.version_name],
+  const ancestry=Array.isArray(lineage.model_ancestry)?lineage.model_ancestry:[];
+  return ([
+   ['框架',lineage.framework],['基础版本 ID',base.version_id],['基础版本名称',base.version_name],
   ['基础模型',base.model],['基座选择原因',base.selection_reason],
   ['执行模式',execution.mode],['执行设备',execution.requested_device||execution.actual_device],
   ['请求 Epoch',requested.epochs],['实际 Epoch',actual.epochs],['实际图像尺寸',actual.imgsz],
@@ -147,6 +149,8 @@ const canonical=computed(()=>{
   const versionId=report.value?.version_id||current?.versionId;
   return algorithmId&&versionId?{algorithmId,versionId,jobId:current?.jobId||''}:null;
 });
+const bestEpoch=computed(()=>report.value?.best_checkpoint_epoch??report.value?.result?.best_epoch);
+const finalEpoch=computed(()=>report.value?.result?.final_epoch??report.value?.result?.completed_epochs??report.value?.result?.current_epoch);
 // A changed canonical identity drops lineage read for a previous version/algorithm.
 watch(traceScope,()=>{
   if(traceDetail.value&&traceDetail.value.scope!==traceScope.value)traceDetail.value=null;
@@ -304,6 +308,18 @@ watch(routeKey,()=>{void nextTick(()=>root.value?.scrollIntoView({block:'start'}
       </div>
       <p v-if="pane==='overview'&&!Object.keys(report.val_metrics||{}).length&&!Object.keys(report.test_metrics||{}).length&&!Object.keys(trace?.version.metrics||{}).length" class="report-note">本次记录未提供 Val、独立 Test 或版本保存指标；不会以 0 或推算值填充。</p>
       <p v-if="pane==='overview'" class="report-note">Val、独立 Test 与版本保存指标来自不同记录基准，不能横向替代或直接比较；缺失保持“未提供”。</p>
+      <section v-if="pane==='overview'" class="report-panel result-summary" aria-label="训练结果摘要">
+        <header class="summary-heading"><h3>训练结果摘要</h3><span class="report-badge">最佳 Epoch、最终 Epoch 与独立 Test 分开记录</span></header>
+        <div class="summary-metrics">
+          <section class="summary-metric"><h4>独立 Test</h4><p class="summary-status">{{ statusText(report.test_status)||'未提供' }}</p><ReadOnlyFacts compact :fields="metricFields.map(([label,key])=>[label,report?.test_metrics?.[key]])"/></section>
+          <section class="summary-metric"><h4>最佳 Epoch</h4><p class="summary-status">Epoch {{ bestEpoch??'未提供' }}</p><ReadOnlyFacts compact :fields="metricFields.map(([label,key])=>[label,report?.best_metrics?.[key]])"/></section>
+          <section class="summary-metric"><h4>最终 Epoch</h4><p class="summary-status">Epoch {{ finalEpoch??'未提供' }}</p><ReadOnlyFacts compact :fields="metricFields.map(([label,key])=>[label,report?.final_metrics?.[key]])"/></section>
+        </div>
+        <div v-if="report.model_binding" class="weight-summary" aria-label="best.pt 与 last.pt 保存摘要">
+          <div class="weight-summary-card"><span>归档 best.pt</span><strong>{{ report.model_binding.best?.file_name||'未提供' }}</strong><small>Epoch {{ report.model_binding.best?.checkpoint_epoch??'未提供' }} · {{ phaseText(report.model_binding.best?.phase) }} · {{ bindingText(report.model_binding.identity) }}</small></div>
+          <div class="weight-summary-card"><span>最近 last.pt</span><strong>{{ report.model_binding.last?.file_name||'未提供' }}</strong><small>Epoch {{ report.model_binding.last?.checkpoint_epoch??'未提供' }} · {{ phaseText(report.model_binding.last?.phase) }} · {{ bindingText(report.model_binding.last?.identity) }}</small></div>
+        </div>
+      </section>
       <section v-if="pane==='overview'" class="report-panel report-record">
         <h3>{{states[report.state]||report.state}}</h3>
         <p v-if="report.message">{{report.message}}</p>
@@ -372,7 +388,7 @@ watch(routeKey,()=>{void nextTick(()=>root.value?.scrollIntoView({block:'start'}
       </section>
       <div v-if="pane==='overview'" class="report-grid">
         <section class="report-panel"><h3>训练参数</h3><h4>请求配置</h4><ReadOnlyFacts compact :fields="Object.keys(report.configuration||{}).length?Object.entries(report.configuration||{}):[['参数记录',null]]"/><h4>实际执行参数</h4><ReadOnlyFacts compact :fields="Object.keys(report.actual_parameters||{}).length?Object.entries(report.actual_parameters||{}):[['参数记录',null]]"/><template v-if="Object.keys(report.historical_parameters||{}).length"><h4>历史参数（来源未标注）</h4><ReadOnlyFacts compact :fields="Object.entries(report.historical_parameters||{})"/></template></section>
-        <section class="report-panel"><h3>可信度与质量诊断</h3><ReadOnlyFacts compact :fields="[['质量状态',report.quality_status],...Object.entries(report.credibility||{})]"/><ul v-if="report.warnings?.length"><li v-for="(warning,index) in report.warnings" :key="index">{{warning}}</li></ul></section>
+        <section class="report-panel"><h3>可信度与质量诊断</h3><ReadOnlyFacts compact :fields="[['质量状态',qualityText(report.quality_status)],...Object.entries(report.credibility||{})]"/><ul v-if="report.warnings?.length"><li v-for="(warning,index) in report.warnings" :key="index">{{warning}}</li></ul></section>
         <section v-if="Object.keys(report.best_metrics||{}).length" class="report-panel report-best-metric"><h3>{{archivedBasis?'归档 best.pt 指标':'已记录最佳结果'}}<template v-if="archivedBasis&&report.best_checkpoint_epoch!=null">（归档 Epoch {{report.best_checkpoint_epoch}}）</template><template v-else-if="report.result?.best_epoch!=null">（Epoch {{report.result.best_epoch}}）</template></h3><ReadOnlyFacts compact :fields="metricFields.map(([label,key])=>[label,report?.best_metrics?.[key]])"/><p class="report-note">这是记录中的最佳 Epoch 结果，不是最终 Epoch 指标，也不是独立 Test 结果。</p><p v-if="archivedBasis" class="report-note">指标来自对最终归档权重的真实验证；归档 Epoch 取自实际写入 best.pt 的 checkpoint，不是 EarlyStopping 的停止轮次。</p><p v-else-if="report.model_binding?.identity&&report.model_binding.identity!=='recorded_save'" class="report-note">归档权重未绑定到已记录的保存轮次：最佳归档轮次保持未知，未回退使用 EarlyStopping 轮次。</p></section>
         <section v-if="pane==='overview'&&report.model_binding" class="report-panel" aria-label="归档模型绑定证据"><h3>归档模型绑定证据</h3><ReadOnlyFacts compact two-column :fields="[['指标来源',bindingText(report.model_binding.basis)],['当前执行尝试',report.model_binding.current_attempt],['归档身份',bindingText(report.model_binding.identity)],['归档阶段',phaseText(report.model_binding.archived_phase)],['归档文件',report.model_binding.best?.file_name],['归档大小（字节）',report.model_binding.best?.size_bytes],['保存轮次',report.model_binding.best?.checkpoint_epoch],['保存阶段',phaseText(report.model_binding.best?.phase)],['保存 Fitness',report.model_binding.best?.checkpoint_fitness],['最近权重',report.model_binding.last?.file_name],['最近权重身份',bindingText(report.model_binding.last?.identity)],['最近权重保存轮次',report.model_binding.last?.checkpoint_epoch],['最近权重保存阶段',phaseText(report.model_binding.last?.phase)],['最近权重保存 Fitness',report.model_binding.last?.checkpoint_fitness]]"/><p v-if="report.model_binding.best?.rewritten_by_final_eval" class="report-note">归档权重是 final_eval 对 best.pt 做优化器剥离后的副本；保存轮次来自其原始记录保存，不是从文件元数据推断。</p><p v-else-if="report.model_binding.best?.rewritten_after_save" class="report-note">归档权重是硬化最终校验流程对 best.pt 做优化器剥离后的副本（权重未变）；保存轮次来自同路径最后一次记录的保存。</p><p v-if="report.model_binding.last?.rewritten_by_final_eval" class="report-note">最近权重是 final_eval 对 last.pt 做优化器剥离后的副本；保存轮次来自其原始记录保存。</p><p v-else-if="report.model_binding.last?.rewritten_after_save" class="report-note">最近权重是硬化最终校验流程对 last.pt 做优化器剥离后的副本（权重未变）；保存轮次来自同路径最后一次记录的保存。</p><details v-if="report.model_binding.history_best"><summary>训练过程历史最高指标（不等同于归档模型指标）</summary><ReadOnlyFacts :fields="[['历史最高 Epoch',report.model_binding.history_best?.epoch],['历史最高阶段',phaseText(report.model_binding.history_best?.phase)],['历史最高 Fitness',report.model_binding.history_best?.fitness]]"/></details><details v-if="report.model_binding.attempt_history?.length"><summary>历史执行尝试（不并入当前 attempt 指标）</summary><ul class="report-checkpoints"><li v-for="(row,index) in report.model_binding.attempt_history" :key="index">第 {{row.attempt}} 次 · 最佳 Epoch {{row.best_epoch??'未提供'}} · 归档 Epoch {{row.best_checkpoint_epoch??'未提供'}} · Fitness {{row.best_epoch_fitness??'未提供'}}</li></ul></details><details v-if="report.model_binding.phase_checkpoints?.length"><summary>各阶段真实保存记录</summary><ul class="report-checkpoints"><li v-for="(row,index) in report.model_binding.phase_checkpoints" :key="index">Epoch {{row.epoch}} · {{phaseText(row.phase)}} · Fitness {{row.fitness??'未提供'}} · {{row.accepted_as_best?'已作为最佳':'较弱阶段未覆盖最佳'}}</li></ul></details></section>
         <section v-if="Object.keys(report.final_metrics||{}).length" class="report-panel report-final-metric"><h3>最终 Epoch 记录<template v-if="report.result?.final_epoch!=null">（Epoch {{report.result.final_epoch}}）</template></h3><ReadOnlyFacts compact :fields="metricFields.map(([label,key])=>[label,report?.final_metrics?.[key]])"/><p v-if="report.result?.best_epoch!=null&&report.result?.final_epoch!=null&&report.result.best_epoch!==report.result.final_epoch">最佳 Epoch 与最终 Epoch 不同；两者指标分别取自各自已记录的 Epoch 行。</p></section>
@@ -390,7 +406,7 @@ watch(routeKey,()=>{void nextTick(()=>root.value?.scrollIntoView({block:'start'}
       </section>
       <section v-else-if="pane==='samples'" class="report-panel" aria-label="样本诊断">
         <h3>已记录的问题与异常</h3>
-        <ReadOnlyFacts compact two-column :fields="[['任务状态',statusText(typeof report.result?.status==='string'?report.result.status:undefined)],['失败记录',report.result?.error],['早停原因',report.result?.early_stopping_reason],['质量门禁',report.result?.quality_gate_reason],['训练结果',outcomeText(typeof report.result?.training_outcome==='string'?report.result.training_outcome:undefined)],['质量状态',report.quality_status]]"/>
+        <ReadOnlyFacts compact two-column :fields="[['任务状态',statusText(typeof report.result?.status==='string'?report.result.status:undefined)],['失败记录',report.result?.error],['早停原因',report.result?.early_stopping_reason],['质量门禁',report.result?.quality_gate_reason],['训练结果',outcomeText(typeof report.result?.training_outcome==='string'?report.result.training_outcome:undefined)],['质量状态',qualityText(report.quality_status)]]"/>
         <ul v-if="report.warnings?.length" class="report-warnings"><li v-for="(warning,index) in report.warnings" :key="index">{{warning}}</li></ul>
         <p v-if="Object.keys(report.credibility||{}).length" class="report-note">可信度诊断字段见“训练概况”中的可信度与质量诊断分区；本页只汇总可执行的问题线索。</p>
         <h3>进入样本与后续处理</h3>
@@ -406,30 +422,36 @@ watch(routeKey,()=>{void nextTick(()=>root.value?.scrollIntoView({block:'start'}
         <p v-if="report.test_status==='not_generated'" class="report-note">该任务没有独立 Test 评测记录，因此没有 Test 侧的 FP/FN 证据；正式 Test 不会因困难样本被重新用于训练。</p>
       </section>
       <section v-else-if="pane==='trace'" class="report-panel" aria-label="训练溯源">
-        <h3>身份与来源</h3>
-        <ReadOnlyFacts compact two-column :truncate="['任务','训练快照','数据集修订']" :fields="[['记录来源',report.source],['任务',selection?.jobId],['算法',canonical?.algorithmId],['版本',canonical?.versionId],['训练快照',report.result?.snapshot_id],['数据集修订',report.result?.dataset_revision_id],['固定 ZIP 划分',report.fixed_zip_split?.state]]"/>
+        <div class="trace-grid">
+          <section class="trace-card"><h3>身份与来源</h3><ReadOnlyFacts compact two-column :truncate="['任务','训练快照','数据集修订']" :fields="[['记录来源',reportSources[report.source||'']||report.source],['任务',selection?.jobId],['算法',canonical?.algorithmId],['版本',canonical?.versionId],['训练快照',report.result?.snapshot_id],['数据集修订',report.result?.dataset_revision_id],['固定 ZIP 划分',fixedSplitText(report.fixed_zip_split?.state)]]"/></section>
+          <section class="trace-card"><h3>冻结数据与评测基准</h3><ReadOnlyFacts compact two-column :truncate="['输入冻结摘要']" :fields="[['Train/Val/Test 来源',report.fixed_zip_split?'按 ZIP 来源固定划分':(Object.keys(report.sample_distribution||{}).length?'按冻结快照样本角色':'未记录')],['输入冻结摘要',report.fixed_zip_split?.input_freeze_id],['独立 Test 评测状态',statusText(report.test_status)||'未提供']]"/></section>
+        </div>
         <el-alert v-if="traceError" :title="traceError" type="error" :closable="false"/>
         <el-skeleton v-if="traceBusy&&!trace" :rows="3" animated/>
         <template v-else-if="trace">
-          <h3>版本血缘</h3>
-          <ReadOnlyFacts compact two-column :truncate="['父版本 ID','基础版本 ID']" :fields="[['父版本 ID',trace.version.parent_version_id],['基础版本 ID',trace.version.base_version_id]]"/>
-          <ReadOnlyFacts v-if="lineageFacts.length" compact :truncate="['任务 ID','快照 ID','数据集修订','基础版本 ID','主产物 SHA256']" :fields="lineageFacts"/>
-          <p v-else class="report-note">未记录血缘字段；不根据版本名称推断父版本或母模型。</p>
-          <div v-if="trace.version.parent_version_id||trace.version.base_version_id" class="report-actions">
-            <router-link v-if="trace.version.parent_version_id&&canonical" :to="{name:'version-report',params:{projectId,algorithmId:canonical.algorithmId,versionId:String(trace.version.parent_version_id)},query:{back:query('back')||undefined}}">查看父版本报告</router-link>
-            <router-link v-if="trace.version.base_version_id&&canonical" :to="{name:'version-report',params:{projectId,algorithmId:canonical.algorithmId,versionId:String(trace.version.base_version_id)},query:{back:query('back')||undefined}}">查看基础版本报告</router-link>
+          <div class="trace-grid">
+            <section class="trace-card"><h3>版本关系</h3>
+              <ReadOnlyFacts compact two-column :truncate="['父版本 ID','基础版本 ID']" :fields="[['父版本 ID',trace.version.parent_version_id],['基础版本 ID',trace.version.base_version_id]]"/>
+              <div v-if="trace.version.parent_version_id||trace.version.base_version_id" class="report-actions">
+                <router-link v-if="trace.version.parent_version_id&&canonical" :to="{name:'version-report',params:{projectId,algorithmId:canonical.algorithmId,versionId:String(trace.version.parent_version_id)},query:{back:query('back')||undefined}}">查看父版本报告</router-link>
+                <router-link v-if="trace.version.base_version_id&&canonical" :to="{name:'version-report',params:{projectId,algorithmId:canonical.algorithmId,versionId:String(trace.version.base_version_id)},query:{back:query('back')||undefined}}">查看基础版本报告</router-link>
+              </div>
+            </section>
+            <section class="trace-card"><h3>版本血缘</h3>
+              <ReadOnlyFacts v-if="lineageFacts.length" compact two-column :truncate="['基础版本 ID','主产物 SHA256']" :fields="lineageFacts"/>
+              <p v-else class="report-note">未记录血缘字段；不根据版本名称推断父版本或母模型。</p>
+            </section>
           </div>
         </template>
         <p v-else-if="!traceError" class="report-note">尚未读取版本血缘；打开本页按需读取一次，不扫描历史版本。</p>
-        <h3>冻结数据与评测基准</h3>
-        <ReadOnlyFacts compact :truncate="['输入冻结摘要']" :fields="[['Train/Val/Test 来源',report.fixed_zip_split?'按 ZIP 来源固定划分':(Object.keys(report.sample_distribution||{}).length?'按冻结快照样本角色':'未记录')],['输入冻结摘要',report.fixed_zip_split?.input_freeze_id],['独立 Test 评测状态',report.test_status]]"/>
-        <h3>后续证据链</h3>
-        <div class="report-actions">
-          <router-link v-if="canonical" :to="{name:'version-report',params:{projectId,algorithmId:canonical.algorithmId,versionId:canonical.versionId},query:{tab:'evaluation',back:query('back')||undefined}}">独立评测</router-link>
-          <router-link v-if="canonical" :to="{name:'version-conversions',params:{projectId,algorithmId:canonical.algorithmId,versionId:canonical.versionId}}">转换记录</router-link>
-          <router-link v-if="canonical" :to="{name:'external-publish-native',params:{projectId},query:{algorithm:canonical.algorithmId,version:canonical.versionId}}">交付记录</router-link>
-          <a v-if="canonical" :href="legacyUrl(projectId,'算法列表',canonical.algorithmId,canonical.versionId,'lineage')">原训练溯源</a>
-        </div>
+        <section class="trace-card"><h3>后续证据链</h3>
+          <div class="report-actions">
+            <router-link v-if="canonical" :to="{name:'version-report',params:{projectId,algorithmId:canonical.algorithmId,versionId:canonical.versionId},query:{tab:'evaluation',back:query('back')||undefined}}">独立评测</router-link>
+            <router-link v-if="canonical" :to="{name:'version-conversions',params:{projectId,algorithmId:canonical.algorithmId,versionId:canonical.versionId}}">转换记录</router-link>
+            <router-link v-if="canonical" :to="{name:'external-publish-native',params:{projectId},query:{algorithm:canonical.algorithmId,version:canonical.versionId}}">交付记录</router-link>
+            <a v-if="canonical" :href="legacyUrl(projectId,'算法列表',canonical.algorithmId,canonical.versionId,'lineage')">原训练溯源</a>
+          </div>
+        </section>
       </section>
     </template>
     <el-empty v-else-if="selection&&!selection.jobId" description="此版本没有已绑定的训练任务报告"/>
@@ -463,4 +485,22 @@ watch(routeKey,()=>{void nextTick(()=>root.value?.scrollIntoView({block:'start'}
 .report-tabs :deep(.el-button[aria-current=page]){color:var(--ui-primary-strong);border-bottom-color:var(--ui-primary);font-weight:650}
 .report-tabs>a{margin-inline-start:auto;white-space:nowrap}
 .report-menu{display:grid;gap:10px;min-width:0}
+.result-summary{padding:12px 14px}
+.summary-heading{display:flex;justify-content:space-between;align-items:baseline;gap:10px;flex-wrap:wrap;margin-bottom:8px}
+.summary-heading h3{margin:0}
+.report-badge{font-size:11.5px;color:var(--workspace-muted);line-height:1.4}
+.summary-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px}
+.summary-metric{min-width:0;border:1px solid var(--workspace-line);border-radius:7px;padding:8px 10px;background:var(--workspace-page,#f7f8fa)}
+.summary-metric h4{margin:0;font-size:12px;color:var(--workspace-muted)}
+.summary-status{margin:2px 0 4px;font-size:12.5px;font-weight:600;color:var(--workspace-ink)}
+.weight-summary{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:8px}
+.weight-summary-card{display:grid;gap:2px;min-width:0;padding:7px 10px;border-left:3px solid var(--ui-primary);background:var(--workspace-page,#f7f8fa);border-radius:0 6px 6px 0;font-size:12px}
+.weight-summary-card>span{font-size:11.5px;color:var(--workspace-muted)}
+.weight-summary-card strong{font-size:12.5px;overflow-wrap:anywhere}
+.weight-summary-card small{color:var(--workspace-muted);line-height:1.45;overflow-wrap:anywhere}
+.trace-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:10px}
+.trace-card{min-width:0;border:1px solid var(--workspace-line);border-radius:7px;padding:10px 12px;background:var(--workspace-page,#f7f8fa)}
+.trace-card h3{margin:0 0 6px;font-size:14px}
+.trace-card .report-actions{margin-top:6px}
+@media(max-width:900px){.trace-grid,.weight-summary{grid-template-columns:minmax(0,1fr)}}
 </style>

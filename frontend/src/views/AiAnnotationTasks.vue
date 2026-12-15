@@ -11,6 +11,10 @@ import {nativeWorkspaceHref} from './native-workspace';
 const props=defineProps<{context:AiTaskContext}>(),reads=useReadScope(props.context),api=aiTasksApi(props.context),saved=props.context.memory.aiTasks;
 const filters=reactive({q:saved?.q||'',status:saved?.status||''}),cursors=ref(saved?.cursors||['']),index=ref(saved?.index||0),page=ref<AiTaskPage|null>(null),task=ref<AiTask|null>(null),drawer=ref(false),failures=ref<AiFailurePage|null>(null),failureCursors=ref(['0']),failureIndex=ref(0);
 const statuses:Record<string,string>={QUEUED:'排队中',WAITING_RESOURCE:'等待资源',RUNNING:'运行中',CANCEL_REQUESTED:'正在取消',AWAITING_CONFIRMATION:'等待确认',PARTIAL_SUCCESS:'部分成功',SUCCEEDED:'已完成',CANCELLED:'已取消',FAILED:'失败',BLOCKED_BY_ENVIRONMENT:'环境不可用',BLOCKED_BY_HARDWARE:'硬件不可用'};
+const statusTone=(value?:string):'success'|'warning'|'danger'|'info'=>({
+  SUCCEEDED:'success',FAILED:'danger',BLOCKED_BY_ENVIRONMENT:'danger',BLOCKED_BY_HARDWARE:'danger',
+  QUEUED:'warning',WAITING_RESOURCE:'warning',CANCEL_REQUESTED:'warning',AWAITING_CONFIRMATION:'warning',PARTIAL_SUCCESS:'warning',
+}[String(value||'').toUpperCase()] as 'success'|'warning'|'danger'|'info'|undefined)||'info';
 const display=(value:unknown)=>value===null||value===undefined?'未知':String(value);
 // One shared builder for every Embedded -> SPA handoff. The return target keeps
 // the original Legacy context (including the task-page marker) for the formal
@@ -67,7 +71,7 @@ onMounted(()=>void load());
     </el-table-column>
     <el-table-column label="状态" min-width="140">
       <template #default="{row}">
-        <el-tag effect="plain">{{ statuses[row.status]||row.status }}</el-tag>
+        <el-tag effect="plain" :type="statusTone(row.status)">{{ statuses[row.status]||row.status }}</el-tag>
         <small class="ai-secondary">{{ row.phase||'阶段未提供' }}</small>
       </template>
     </el-table-column>

@@ -426,6 +426,23 @@ const status=computed(()=>String(job.value?.status||''));
 const quality=computed(()=>job.value?.delivery_quality);
 const numeric=computed(()=>job.value?.numeric_validation);
 const numericLabel=computed(()=>{const value=String(job.value?.numeric_status||'');if(!value)return '未验证（尚无已发布的数值验证摘要）';const key=value.toLowerCase();return `${verdictLabels[key]||value}${NUMERIC_HINTS[key]?'（'+NUMERIC_HINTS[key]+'）':''}`});
+const numericShort=computed(()=>{const value=String(numeric.value?.verdict||job.value?.numeric_status||'').toLowerCase();return value?verdictLabel(value):'未验证'});
+const detectionLabel=computed(()=>{const value=String(numeric.value?.detection_status||'').toLowerCase();return value?verdictLabel(value):'未验证'});
+const conversionCompleteLabel=computed(()=>job.value?.conversion_status?validationStatusLabel(job.value.conversion_status):'未提供');
+const hardwareSummary=computed(()=>{
+  const acceptance=String(quality.value?.hardware_acceptance||'').toUpperCase();
+  if(acceptance==='VERIFIED')return '已通过';
+  if(!acceptance)return job.value?.hardware_verified===true?'已通过':'未验证';
+  if(acceptance==='HARDWARE_PENDING'||acceptance==='PENDING')return '硬件待验证';
+  if(acceptance==='FAILED')return '未通过';
+  return `${validationStatusLabels[acceptance.toLowerCase()]||acceptance}（未完成实机验收）`;
+});
+const qualitySummary=computed<[string,unknown][]>(()=>[
+  ['编译/转换完成',conversionCompleteLabel.value],
+  ['数值一致性',numericShort.value],
+  ['检测一致性',detectionLabel.value],
+  ['硬件验证',hardwareSummary.value],
+]);
 const runtimeLabel=computed(()=>{
   const validation=String(job.value?.validation_status||'').toLowerCase();
   if(job.value?.runtime_verified===true)return '已验证（已记录目标 Runtime 真实加载验证）';
@@ -508,6 +525,13 @@ const requestedParamFacts=computed<[string,unknown][]>(()=>facts(job.value?.requ
 const outputs=computed(()=>job.value?.outputs||[]);
 const artifacts=computed(()=>quality.value?.artifacts||[]);
 const unregistered=computed(()=>quality.value?.unregistered_outputs||[]);
+const resultFacts=computed<[string,unknown][]>(()=>[
+  ['目标格式',job.value?.target_name||job.value?.target||'未提供'],
+  ['源模型',job.value?.source_name||job.value?.source_id||'未提供'],
+  ['耗时',durationLabel.value],
+  ['质量准入',eligibilityLabel.value],
+  ['转换产物',outputs.value.length?`${outputs.value.length} 个`:'未提供产物记录'],
+]);
 function downloadUrl(output:ConversionJobOutput){
   const rel=String(output.rel||'');
   if(!rel)return '';
@@ -525,12 +549,21 @@ function downloadUrl(output:ConversionJobOutput){
  <template v-else-if="job">
   <section class="card" aria-label="转换任务状态与进度">
    <header class="card-head"><h3>转换概况</h3><el-tag :type="tagType" effect="plain">{{ conversionStatusLabel(job.status) }}</el-tag></header>
-   <div class="status-line"><strong>{{ conversionStageLabel(job.stage) }}</strong><span v-if="job.task_status">任务状态 {{ conversionStatusLabel(job.task_status) }}</span><span v-if="job.durable_status">持久状态 {{ conversionStatusLabel(job.durable_status) }}</span></div>
+   <div class="status-line"><strong>{{ conversionStageLabel(job.stage) }}</strong><span v-if="job.task_status&&job.task_status!==job.status">任务状态 {{ conversionStatusLabel(job.task_status) }}</span></div>
    <el-progress :percentage="progress" :stroke-width="10"/>
-   <ReadOnlyFacts :fields="overviewFacts" compact :truncate="['源模型','创建时间','完成时间']"/>
+   <div class="overview-grid" aria-label="转换结果摘要">
+    <div v-for="[label,value] in resultFacts" :key="label" class="overview-fact" :class="{admission:label==='质量准入'}">
+     <span>{{ label }}</span><strong :title="String(value)">{{ value||'未提供' }}</strong>
+    </div>
+   </div>
+   <div class="quality-summary" aria-label="质量准入摘要">
+    <span v-for="[label,value] in qualitySummary" :key="label" class="summary-chip"><small>{{ label }}</small><strong>{{ value }}</strong></span>
+   </div>
    <details class="technical-disclosure">
     <summary><strong>任务执行与技术诊断</strong><span>技术信息</span></summary>
     <ReadOnlyFacts :fields="statusFacts" compact :truncate="['转换任务 ID','Durable Task ID','Worker']"/>
+    <h4>完整概况字段</h4>
+    <ReadOnlyFacts :fields="overviewFacts" compact :truncate="['源模型','创建时间','完成时间']"/>
    </details>
    <el-button v-if="canStop" type="danger" plain :loading="stopBusy" :disabled="reads.busy.job" @click="openStopDialog">停止转换</el-button>
    <p v-if="stopNotice" role="status">{{ stopNotice }}</p>
@@ -541,14 +574,14 @@ function downloadUrl(output:ConversionJobOutput){
   <section class="card" aria-label="转换产物">
    <header class="card-head"><h3>转换产物</h3><span v-if="outputs.length" class="evidence-note">共 {{ outputs.length }} 个</span></header>
    <p v-if="!outputs.length" class="evidence-note">没有提供产物证据，不能据此生成下载链接。</p>
-   <el-table v-else :data="outputs.slice(0,20)" empty-text="没有提供产物证据">
+   <el-table v-else :data="outputs.slice(0,20)" empty-text="没有提供产物证据" size="small" max-height="260">
     <el-table-column label="产物" min-width="200"><template #default="{row}"><strong>{{ row.name||'名称未提供' }}</strong><small>{{ row.rel||'相对路径未提供' }}</small></template></el-table-column>
     <el-table-column label="大小" min-width="90"><template #default="{row}">{{ row.size_mb!=null?row.size_mb+' MB':row.size_bytes!=null?row.size_bytes+' B':'未提供' }}</template></el-table-column>
     <el-table-column label="SHA256" min-width="170"><template #default="{row}"><code :title="row.sha256">{{ row.sha256?String(row.sha256).slice(0,16)+'…':'未提供' }}</code></template></el-table-column>
     <el-table-column label="完整性记录" min-width="120"><template #default="{row}">{{ validationStatusLabel(row.validation_status) }}</template></el-table-column>
     <el-table-column label="" width="110"><template #default="{row}"><a v-if="downloadUrl(row)" :href="downloadUrl(row)">归档下载</a></template></el-table-column>
    </el-table>
-   <template v-if="artifacts.length"><h4>已登记模型资产（交付质量投影）</h4><el-table :data="artifacts" max-height="360"><el-table-column prop="artifact_id" label="Artifact ID" min-width="150"/><el-table-column label="文件" min-width="160"><template #default="{row}">{{ row.file_name||'未提供' }}</template></el-table-column><el-table-column label="交付呈现" min-width="150"><template #default="{row}">{{ row.delivery_presentation||'未提供' }}</template></el-table-column><el-table-column label="正式交付准入" min-width="110"><template #default="{row}">{{ row.formal_activation_eligible===true?'允许':'不允许' }}</template></el-table-column><el-table-column label="硬件验收" min-width="110"><template #default="{row}">{{ row.hardware_acceptance==='VERIFIED'?'已通过实机验收':row.hardware_acceptance?'未完成实机验收':'未验证' }}</template></el-table-column><el-table-column label="原因" min-width="200"><template #default="{row}">{{ (row.reasons||[]).join('；')||'未提供' }}</template></el-table-column></el-table></template>
+   <template v-if="artifacts.length"><h4>已登记模型资产（交付质量投影）</h4><el-table :data="artifacts" max-height="260" size="small"><el-table-column prop="artifact_id" label="Artifact ID" min-width="150"/><el-table-column label="文件" min-width="160"><template #default="{row}">{{ row.file_name||'未提供' }}</template></el-table-column><el-table-column label="交付呈现" min-width="150"><template #default="{row}">{{ row.delivery_presentation||'未提供' }}</template></el-table-column><el-table-column label="正式交付准入" min-width="110"><template #default="{row}">{{ row.formal_activation_eligible===true?'允许':'不允许' }}</template></el-table-column><el-table-column label="硬件验收" min-width="110"><template #default="{row}">{{ row.hardware_acceptance==='VERIFIED'?'已通过实机验收':row.hardware_acceptance?'未完成实机验收':'未验证' }}</template></el-table-column><el-table-column label="原因" min-width="200"><template #default="{row}">{{ (row.reasons||[]).join('；')||'未提供' }}</template></el-table-column></el-table></template>
    <template v-if="unregistered.length"><h4>未登记为模型资产的原始输出</h4><ReadOnlyFacts :fields="unregistered.slice(0,20).map(row=>[row.name||row.rel||'输出',`${row.delivery_presentation||'未提供'}${row.archive_download_allowed?' · 允许归档下载':' · 不可下载'}`])"/></template>
   </section>
   <section v-if="job.target==='sophon'&&(job.status==='failed'||sophonSourceJob||sophonIntent)" class="card" aria-label="Sophon 检查点与诊断">
@@ -576,11 +609,14 @@ function downloadUrl(output:ConversionJobOutput){
   <section class="card" aria-label="质量与验证投影">
    <h3>质量准入与验证</h3>
    <p class="evidence-ladder">转换结果、数值一致性、检测一致性、硬件验证与交付准入分别独立记录；未记录的阶段不会显示为通过。</p>
-   <ReadOnlyFacts :fields="qualityFacts" compact/>
-   <ul v-if="quality?.reasons?.length" class="reasons"><li v-for="(reason,index) in quality.reasons" :key="index">{{ reason }}</li></ul>
-   <h4 v-if="hardwareFacts.length">目标硬件验收字段</h4>
-   <ReadOnlyFacts v-if="hardwareFacts.length" :fields="hardwareFacts"/>
-   <p class="evidence-note">数值一致、Runtime 加载与目标硬件验收分别记录、互不代替；未知或未记录一律显示未验证，数值状态不会单独构成正式交付准入。</p>
+   <details class="technical-disclosure">
+    <summary><strong>质量准入详细证据</strong><span>展开查看</span></summary>
+    <ReadOnlyFacts :fields="qualityFacts" compact/>
+    <ul v-if="quality?.reasons?.length" class="reasons"><li v-for="(reason,index) in quality.reasons" :key="index">{{ reason }}</li></ul>
+    <h4 v-if="hardwareFacts.length">目标硬件验收字段</h4>
+    <ReadOnlyFacts v-if="hardwareFacts.length" :fields="hardwareFacts"/>
+    <p class="evidence-note">数值一致、Runtime 加载与目标硬件验收分别记录、互不代替；未知或未记录一律显示未验证，数值状态不会单独构成正式交付准入。</p>
+   </details>
    <ConversionHardwareValidation v-if="supportsBoardVerification" :project-id="projectId" :job-id="jobId" :verified="job.hardware_verified===true" :stale="!!reads.errors.job" @refresh="refresh"/>
    <section v-if="canStartNumeric" aria-label="发起数值验证">
     <h4>PT／ONNX 数值验证</h4>
@@ -694,4 +730,14 @@ function downloadUrl(output:ConversionJobOutput){
 .technical-disclosure>summary strong{font-size:15px}
 .technical-disclosure>summary span{font-size:12px;color:var(--workspace-muted)}
 .technical-disclosure[open]>summary{margin-bottom:8px}
+.overview-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px;margin:10px 0 8px}
+.overview-fact{display:grid;gap:3px;min-width:0;padding:8px 10px;border:1px solid var(--workspace-line,#e4e4e7);border-radius:7px;background:var(--workspace-page,#f7f8fa)}
+.overview-fact span{font-size:11.5px;color:var(--workspace-muted)}
+.overview-fact strong{font-size:13px;font-weight:600;overflow-wrap:anywhere}
+.overview-fact.admission{border-color:var(--el-color-primary-light-7);background:var(--el-color-primary-light-9)}
+.quality-summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin:6px 0 10px}
+.summary-chip{display:grid;gap:2px;min-width:0;padding:6px 8px;border:1px solid var(--el-border-color-lighter);border-radius:6px}
+.summary-chip small{font-size:11px;color:var(--workspace-muted)}
+.summary-chip strong{font-size:12px;font-weight:600;overflow-wrap:anywhere}
+@media(max-width:760px){.quality-summary{grid-template-columns:repeat(2,minmax(0,1fr))}}
 </style>
