@@ -20,6 +20,7 @@
 - **VUE-FINAL 精确 CI 里程碑**：`375ee61c2` FRS `49526249846` SUCCESS；`7f8fe1b49` FRS `49527858260` SUCCESS；`a8fa269a9` FRS `49528579129` SUCCESS；`2aceb49b4` FRS `49530229400` SUCCESS；`3e48eca83` FRS `49534136025` SUCCESS（含真实缩放下非沉浸路由侧栏）。`036de77b4`/`810fd9f44` 的 FRS 尚未完成，不记通过。
 - **未改变关闭口径**：VUE-30 当前正式关闭仍 16/42；G12.4/G15.1 仍为关闭候选，需正式产品范围裁决/真实专属 PT 证据。全量测试与重型训练留 GitHub-hosted。
 - **清册口径修正**：VUE-30 曾登记 A=0，但 VUE-FINAL 实际发现两项功能缺口：AI 全量失败导出缺失、Embedded 只读目录正常业务依赖 Legacy。现前者已在 SPA 原生补齐，后者已新增原生任务/创建/清洗/标注等入口；修复不伪造新的关闭项，42 项关闭数仍按原合同保持 16/42，不能以功能补齐冒充原关闭项。
+- **VUE-FINAL 三份独立状态（当前）**：**SOFTWARE_ACCEPTANCE = IN_PROGRESS**（AI 全量失败导出和 Embedded 正常业务入口已补齐并有本地/精确 CI 证据；G15.1 hosted 专属 PT 首训、G12.4 产品范围、剩余 C/D 与最新 CI 未完成）；**PRODUCT_VISUAL_ACCEPTANCE = PARTIAL**（17 路由真实浏览器缩放、侧栏、弹窗和截图已有自动化与本地证据，新版本截图待 GPT 人工目视；R21 仅部分）；**FIELD_ACCEPTANCE = BLOCKED/独立授权**（真实生产、A800/双4070、Agent、SDK、OSS、新畅联、BM1688 均独立授权，不由软件绿灯替代）。未宣称 42/42。
 
 ## 2026-12-15 · VUE-MIGRATION-30-SOFTWARE-ACCEPTANCE（进行中）
 

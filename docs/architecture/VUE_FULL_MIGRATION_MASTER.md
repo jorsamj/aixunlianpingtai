@@ -14,6 +14,7 @@
 > - **G15.1 软件验收脚手架（hosted-only）**：新增隔离 YOLO11n 专属 PT 托管用例，覆盖 scoped upload、验证、training_options、首训 admission、PREPARE、真实单轮 CPU 训练、初始化 source SHA、best/last SHA 与正式版本归档；本地按安全边界跳过，尚未取得 hosted CI，不记通过。
 > - 清册关闭仍 16/42；G12.4/G15.1 仍为关闭候选；下一步 G15.1 专属 PT 软件链、C 类证据、真实缩放与必要视觉。
 > - **清册口径修正**：VUE-30 的 A=0 不能继续沿用。VUE-FINAL 实际发现两项功能缺口：AI 全量失败导出缺失、Embedded 只读目录正常业务依赖 Legacy；现均已补齐/接入原生 Vue 入口。修复后仍按原 42 项合同保持 16/42，不把功能补齐伪造为关闭项。
+> - **VUE-FINAL 三状态（最新）**：SOFTWARE_ACCEPTANCE=IN_PROGRESS（导出、Embedded 入口、真实缩放已有新增证据；G15.1 hosted 专属 PT、G12.4 产品裁决、剩余 C/D 和最新精确 CI 未完成）；PRODUCT_VISUAL_ACCEPTANCE=PARTIAL（当前构建新截图待 GPT 人工目视，R21 未全量）；FIELD_ACCEPTANCE=BLOCKED/独立授权（生产、真实 GPU/硬件、Agent、SDK、OSS、新畅联、BM1688）。
 
 > 2026-12-15 15:55 · VUE-MIGRATION-30-SOFTWARE-ACCEPTANCE（本块优先于下方 29 块；进行中）。
 >
