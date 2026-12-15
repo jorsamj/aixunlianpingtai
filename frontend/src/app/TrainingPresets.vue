@@ -32,37 +32,40 @@
             <h2>{{ stage.label }}</h2>
             <small>{{ stage.detail }}</small>
           </header>
-          <div class="preset-grid">
-            <label v-for="field in fields" :key="field.key" class="preset-field">
-              <span>{{ field.label }}</span>
-              <el-input-number
-                v-if="field.type === 'int' || field.type === 'float' || field.type === 'time'"
-                v-model="draft.modes[row.key][stage.key][field.key]"
-                :min="field.min" :max="field.max" :step="field.step || 1"
-                :precision="field.type === 'float' ? 3 : 0"
-                :disabled="!canEdit || saving"
-                controls-position="right"/>
-              <el-select
-                v-else-if="field.type === 'choice'"
-                v-model="draft.modes[row.key][stage.key][field.key]"
-                :disabled="!canEdit || saving">
-                <el-option v-for="option in field.options" :key="option" :label="option" :value="option"/>
-              </el-select>
-              <el-switch
-                v-else
-                v-model="draft.modes[row.key][stage.key][field.key]"
-                :disabled="!canEdit || saving"/>
-              <small class="preset-field-hint">{{ field.hint }}</small>
-            </label>
-            <label class="preset-field">
-              <span>资源档位</span>
-              <el-select v-model="draft.modes[row.key].resource.profile" :disabled="!canEdit || saving">
-                <el-option label="性能优先" value="performance"/>
-                <el-option label="均衡" value="balanced"/>
-                <el-option label="稳定优先" value="stability"/>
-              </el-select>
-              <small class="preset-field-hint">任务领取时仍由 Worker 按节点剩余资源安全解析，模板不固定覆盖资源结果。</small>
-            </label>
+          <div v-for="group in groupedFields" :key="group.key" class="preset-group">
+            <h3>{{ group.label }}</h3>
+            <div class="preset-grid">
+              <label v-for="field in group.fields" :key="field.key" class="preset-field">
+                <span>{{ field.label }}</span>
+                <el-input-number
+                  v-if="field.type === 'int' || field.type === 'float' || field.type === 'time'"
+                  v-model="draft.modes[row.key][stage.key][field.key]"
+                  :min="field.min" :max="field.max" :step="field.step || 1"
+                  :precision="field.type === 'float' ? 3 : 0"
+                  :disabled="!canEdit || saving"
+                  controls-position="right"/>
+                <el-select
+                  v-else-if="field.type === 'choice'"
+                  v-model="draft.modes[row.key][stage.key][field.key]"
+                  :disabled="!canEdit || saving">
+                  <el-option v-for="option in field.options" :key="option" :label="option" :value="option"/>
+                </el-select>
+                <el-switch
+                  v-else
+                  v-model="draft.modes[row.key][stage.key][field.key]"
+                  :disabled="!canEdit || saving"/>
+                <small class="preset-field-hint">{{ field.hint }}</small>
+              </label>
+              <label v-if="group.key==='resource'" class="preset-field">
+                <span>资源档位</span>
+                <el-select v-model="draft.modes[row.key].resource.profile" :disabled="!canEdit || saving">
+                  <el-option label="性能优先" value="performance"/>
+                  <el-option label="均衡" value="balanced"/>
+                  <el-option label="稳定优先" value="stability"/>
+                </el-select>
+                <small class="preset-field-hint">任务领取时仍由 Worker 按节点剩余资源安全解析，模板不固定覆盖资源结果。</small>
+              </label>
+            </div>
           </div>
         </section>
       </el-tab-pane>
@@ -100,6 +103,14 @@ const fields=[
   {key:'hsv_s',label:'HSV 饱和度',type:'float',min:0,max:1,step:0.05,hint:'0～1'},
   {key:'degrees',label:'旋转角度',type:'float',min:0,max:180,step:1,hint:'0～180'},
 ];
+const fieldGroups=[
+  {key:'basic',label:'训练基础',keys:['epochs','imgsz','workers','precision','amp','time']},
+  {key:'control',label:'训练控制',keys:['patience','early_stopping_enabled']},
+  {key:'optimizer',label:'优化器与学习率',keys:['optimizer','lr0','weight_decay']},
+  {key:'augment',label:'数据增强',keys:['mosaic','fliplr','hsv_s','degrees']},
+  {key:'resource',label:'资源与调度',keys:[]},
+];
+const groupedFields=computed(()=>fieldGroups.map(group=>({...group,fields:fields.filter(field=>group.keys.includes(field.key))})));
 
 function clone(value:any){return JSON.parse(JSON.stringify(value));}
 
@@ -153,6 +164,8 @@ onMounted(()=>{void load()});
 .preset-card-head{display:flex;gap:10px;align-items:baseline;margin-bottom:10px}
 .preset-card-head h2{margin:0;font-size:15px}
 .preset-card-head small{color:var(--workspace-muted,#52525b)}
+.preset-group{margin-top:12px}
+.preset-group>h3{margin:0 0 8px;font-size:13px;color:var(--workspace-muted,#52525b);font-weight:600}
 .preset-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px 16px}
 .preset-field{display:grid;gap:4px;font-size:13px}
 .preset-field>span{color:var(--workspace-text,#18181b)}
