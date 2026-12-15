@@ -287,6 +287,7 @@ test('material evidence shows varied images, GT and cross-page selection',async(
   await page.setViewportSize({width:1440,height:900});
   await page.locator('label.el-checkbox').filter({has:page.getByRole('checkbox',{name:'选择 warehouse.svg'})}).click();
   await expect(page.getByRole('checkbox',{name:'选择 warehouse.svg'})).toBeChecked();
+  await page.screenshot({path:info.outputPath('gallery-selected-1440x900.png'),animations:'disabled'});
   await page.getByRole('button',{name:'下一页',exact:true}).click();
   await expect(page.getByRole('img',{name:'helmets.svg'})).toHaveJSProperty('naturalHeight',500);
   await page.locator('label.el-checkbox').filter({has:page.getByRole('checkbox',{name:'选择 helmets.svg'})}).click();
