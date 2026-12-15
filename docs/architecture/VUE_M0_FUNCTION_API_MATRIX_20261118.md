@@ -1,5 +1,21 @@
 # 功能/API迁移矩阵（M0基线2026-11-18）
 
+## VUE-MIGRATION-29 动作级补充（2026-12-15，进行中）
+
+实际新增/修复的动作与宿主证据如下；未列出的历史动作不因本轮而自动关闭。
+
+|动作|当前状态|既有 Owner / 本轮证据|未完成|
+|---|---|---|---|
+|Embedded 结束整批|NATIVE_VERIFIED（隔离）|原 `/decisions`、CandidateStore、GT、TaskRepository；`embedded-ai-review-finish` 证明 PARTIAL_SUCCESS、1 采用/1 失败、per-image 禁用|真实托管历史 SHA 的最新 FRS；正式发布证据|
+|Embedded 转池撤销|NATIVE_VERIFIED（隔离）|原转池/负池 Owner；roundtrip 关闭回执后真实撤销，成员移除、GT 为空|真实远端/生产人工验收|
+|AI 任务终态展示|NATIVE_PARTIAL|`annotationTaskView` + 任务弹窗终态优先；取消/失败/部分成功不显示旧 `APPLYING_REVIEW`|真实大规模任务与三档视觉人工验收|
+|迁移中心|NATIVE_PARTIAL|`MigrationCenter` 去重 h1、折叠 JSON 诊断、中文任务状态、Token 与长 ID；`migration-center` 测试通过|真实 PostgreSQL 迁移与人工视觉|
+|训练策略|NATIVE_PARTIAL|`TrainingPresets` 去重 h1；前端只读/admin/并发 3 passed；API 无权限 403 与版本 CAS 4 passed|真实账号角色矩阵|
+|母模型评测|NATIVE_PARTIAL|`MotherModelEvaluation` 状态色调/本地时间；`native-mother-model-evaluation` 通过|真实归档 best/Test 绑定与人工视觉|
+|AI 标注任务列表|NATIVE_PARTIAL|`AiTasks` 失败/文件名截断、Token；现有 403/分页/身份测试通过|真实规模与人工视觉|
+|素材上传|NATIVE_PARTIAL|`MaterialUpload` 使用共享 Token；上传五图定向通过|真实生产上传与人工视觉|
+|转换详情|NATIVE_PARTIAL|`ConversionDetail` 状态/时间中文化，原值保留；转换历史 8 passed|真实转换/硬件与人工视觉|
+
 ## 14 个正式菜单及后台闭环（2026-11-26，当前）
 
 训练报告工作台候选（2026-11-26）。报告扩为训练概况/训练过程/独立评测/样本诊断/训练溯源五区，溯源按真实父/基础版本 ID 直达其报告并按需读取一次；分类写入增加核验与待核；`tasks/summary` 分列训练与准备任务，总览与质量中心按新口径展示。菜单、名称、顺序、默认入口与原 API/Owner 未变。运行期与视觉为 `CI_PENDING / VISUAL_PENDING`。未完成：质量中心异常样本联动、Smart Audit、母模型安装/取消/登记、训练批量暂停/恢复/停止、算法卡片最佳评测摘要。

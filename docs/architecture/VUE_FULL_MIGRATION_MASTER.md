@@ -2,7 +2,15 @@
 
 ## 当前状态
 
-> 2026-12-15 03:05 · VUE-MIGRATION-28 独立审计整改（本块优先于下方 R2 块）。
+> 2026-12-15 11:30 · VUE-MIGRATION-29-PRODUCT-FINISH（本块优先于下方 28 块；进行中）。
+>
+> - 基线 `8f43cdb22`。GPT 独立核验 `FRS 49375195860` 为 FAILURE（157 passed / 1 failed）；失败根因不是转池业务写失败，而是结果回执面板按设计保留并覆盖右侧检查器，原测试未关闭回执就点击“撤销原转池”。未等待/未取消已完成 Run，也不再记 CI_PENDING。
+> - `5c9048359` 保留合法回执并补“关闭回执”，测试按正常流程关闭后执行真实撤销；同时终态任务优先显示最终状态，屏蔽残留 `APPLYING_REVIEW` 主提示，并在任务弹窗区分“最终状态/任务已结束 · 失败 N 张”与“已处理（含失败） / 总计”。本地 12 单测 + 4 三宿主 roundtrip + Embedded/SPA 结束整批各 1 passed。
+> - 视觉批次：`MigrationCenter`（去重 h1、折叠 JSON、中文状态/Token/长 ID）、`TrainingPresets`（去重 h1）、`MotherModelEvaluation`（状态色/时间）、`AiTasks`（截断/Token）、`MaterialUpload`（Token）、`ConversionDetail`（状态/时间中文化）；本地视觉页 6 passed、上传 1 passed、转换历史 8 passed、12 路由 PC 矩阵 1 passed（49.3s）。
+> - G12.2 只核对既有权限模型：无通用角色表；训练策略/迁移中心使用显式用户名 allowlist，训练策略 API 无权限 403 与前端只读态已有验证；会话 provider 独立/logout 吊销 28 passed；未新增虚构角色，完整角色/跨项目矩阵仍部分。
+> - 最新推送 SHA 的 FRS 尚未取得最终结论；不能把旧 `96cdbe76c` 绿灯或本地通过写成当前 `CI_PASS`。视觉仍 `VISUAL_NOT_VERIFIED`，R21 真实 125%/150% 未验证，未宣称 42/42。
+
+> 2026-12-15 03:05 · VUE-MIGRATION-28 独立审计整改（已被上方 29 块取代）。
 >
 > - 基线 `a7cd63700`；`96cdbe76c` 的 FRS `49365209589` **整体 SUCCESS**：nav1 158 passed（实际执行 `embedded-ai-review-finish.spec.mjs`）、nav2 156 passed（实际执行 `native-ai-review-finish.spec.mjs`）、frontend SUCCESS；Artifact `16798940534`/`16797749422` 实际包含三张结束整批截图。`5aad9cf9f`（报告矩阵、SHA 复制、PC 矩阵、跨任务/404 测试）、`cdff020a2`（cleaning 显式刷新、版本血缘）、`53ca66eb8`（Embedded per-image 禁用断言）已推送；其精确 SHA 的 FRS 以最终回执为准。
 > - `native-ai-review-finish.spec.mjs`、`embedded-ai-review-finish.spec.mjs` 已进入现有 FRS `browser-navigation` 清单，未新增 Workflow；两个截图 glob 已加入现有 Artifact。
