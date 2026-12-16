@@ -3,7 +3,7 @@
 更新日期：2026-12-16（Asia/Shanghai）。
 
 - 截图生成方式：实际构建后的独立 Vue SPA / Embedded 页面；普通页面使用真实 Chrome 与隔离 HTTP 夹具；训练创建弹窗使用真实 Chrome 浏览器缩放 125%/150%（`chrome.settingsPrivate.setDefaultZoom`，真实 `devicePixelRatio`），不使用 CSS zoom 冒充。
-- 本轮视觉整改的页面源码对应提交：`8ad8a5e3b304ce996d6bf96e2e061e73af078b83`；未修改的 AI 失败导出截图仍来自 `2b94f0dab026c149bb3ee0102ea4f3a6c7ccea96`。逐图见 `source_commit_sha`。
+- 本轮视觉整改的页面源码对应提交：`8ad8a5e3b304ce996d6bf96e2e061e73af078b83`；训练报告语义修复与合法配置真实 150% 创建场景的 Python 源码提交：`bbdc4ae7ca19f0e5445d8d73a6d54a1b099f7e03`；未修改的 AI 失败导出截图仍来自 `2b94f0dab026c149bb3ee0102ea4f3a6c7ccea96`。逐图见 `source_commit_sha`。
 - 表中 `source_commit_sha` 是截图生成时页面/测试源码对应的提交；截图在提交前生成但内容与对应提交一致，随后只追加文档/证据，未再改所截页面源码。
 - 隔离夹具：全部为合成测试夹具（HTTP mock 或隔离测试服务器），不含真实用户数据、生产素材、生产数据库、真实凭据、真实第三方账户或私有生产地址。
 - 这些仓库截图是便于直接读取的代表图；完整视觉证据以精确 SHA 的 GitHub Actions Artifact 为准（`vue-catalog-preview-<sha>`、`ai-annotation-ui-<sha>-shard-*`、`p1z-workbench-<sha>`）。
@@ -15,8 +15,8 @@
 | `conversion-detail-spa-finished-1280x720-z100.png` | 转换任务详情 | 独立 SPA | `/app/#/projects/p/conversions/job-1` | 视口 1280×720 / 整页 1280×1688 | 100% | 紧凑多列概况、质量准入摘要前置、详细证据折叠、产物与技术信息保持可查 | 隔离 HTTP 夹具 | `8ad8a5e3b304ce996d6bf96e2e061e73af078b83` |
 | `training-presets-spa-configured-1440x900-z100.png` | 训练策略 | 独立 SPA | `/app/#/projects/p/training-presets` | 视口 1440×900 / 整页 1440×1940 | 100% | 参数分组保留；patience/early_stopping 同组相邻本地网格；原始 ISO 更新时间可见 | 隔离 HTTP 夹具 | `8ad8a5e3b304ce996d6bf96e2e061e73af078b83` |
 | `model-delivery-spa-pending-1280x720-z100.png` | 模型交付工作台 | 独立 SPA | `/app/#/projects/p/algorithms/a/versions/v/delivery` | 1280×720 | 100% | 预检通过明确为“仅预检，尚未发布”；自动当前交付角色中文化；Artifact/Weight/SHA 紧凑且可复制 | 隔离 HTTP 夹具 | `8ad8a5e3b304ce996d6bf96e2e061e73af078b83` |
-| `training-report-spa-receipt-1440x900-z100.png` | 训练报告 | 独立 SPA | `/app/#/projects/p/training/tasks?query=needle&status=SUCCEEDED` → 训练报告 | 1440×900 | 100% | 成功训练摘要：独立 Test、最佳 Epoch、最终 Epoch 分开呈现；best.pt/last.pt 身份独立展示、保存轮次/阶段清楚 | **隔离 HTTP 夹具（合成指标，非真实训练结果）** | `8ad8a5e3b304ce996d6bf96e2e061e73af078b83` |
-| `training-report-spa-trace-1280x720-z100.png` | 训练报告训练溯源 | 独立 SPA | 同一训练报告 → 训练溯源 | 1280×720 | 100% | 身份/冻结基准与版本关系/血缘分栏；长 SHA 省略且可复制；无 `[object Object]` | **隔离 HTTP 夹具（合成指标，非真实训练结果）** | `8ad8a5e3b304ce996d6bf96e2e061e73af078b83` |
+| `training-report-spa-receipt-1440x900-z100.png` | 训练报告 | 独立 SPA | `/app/#/projects/p/training/tasks?query=needle&status=SUCCEEDED` → 训练报告 | 1440×900 | 100% | 成功训练摘要：独立 Test、归档 best.pt 指标（归档 Epoch 3）与最终 Epoch 分开呈现；归档轮次=真实归档轮次；best.pt/last.pt 身份独立展示 | **隔离 HTTP 夹具（合成指标，非真实训练结果）** | `bbdc4ae7ca19f0e5445d8d73a6d54a1b099f7e03` |
+| `training-report-spa-trace-1280x720-z100.png` | 训练报告训练溯源 | 独立 SPA | 同一训练报告 → 训练溯源 | 1280×720 | 100% | 身份/冻结基准与版本关系/血缘分栏；长 SHA 省略且可复制；无 `[object Object]` | **隔离 HTTP 夹具（合成指标，非真实训练结果）** | `bbdc4ae7ca19f0e5445d8d73a6d54a1b099f7e03` |
 | `hard-sample-review-spa-1440x900-z100.png` | 困难样本与下一轮训练（待采纳） | 独立 SPA | 独立评测 → 困难样本与继续训练 | 1440×900 | 100% | 任务状态/已选数量摘要；可挖掘素材与已审核候选带素材预览、文件名/ID、资格/选择状态；部分采纳确认前 | 隔离 HTTP 夹具（合成任务/候选） | `8ad8a5e3b304ce996d6bf96e2e061e73af078b83` |
 | `hard-sample-partial-adoption-spa-1440x900-z100.png` | 困难样本与下一轮训练（部分采纳回执） | 独立 SPA | 同上 | 1440×900 | 100% | 只采纳所选候选后显示原补数回执 `cs1 · 1 张` 与继续训练入口；不再显示采纳入口 | 隔离 HTTP 夹具（合成任务/候选） | `8ad8a5e3b304ce996d6bf96e2e061e73af078b83` |
 | `pc-create-dialog-1280x720-browserzoom-125.png` | 训练创建三步弹窗（步骤1） | 独立 SPA | 训练任务 → 新建训练 → 选择算法 | 1280×720 | **真实 Chrome 125%** | 实际 Skeleton 消失，模型/素材业务表单加载完成 | 真实 Chrome + 隔离测试服务器（合成算法/素材） | `8ad8a5e3b304ce996d6bf96e2e061e73af078b83` |
@@ -24,10 +24,17 @@
 | `pc-create-dialog-actions-1280x720-browserzoom-125.png` | 训练创建弹窗底部操作区 | 独立 SPA | 同上 → 滚动到弹窗内部底部 | 1280×720 | **真实 Chrome 125%** | 弹窗内部滚动；取消与下一步实际可达 | 真实 Chrome + 隔离测试服务器（合成算法/素材） | `8ad8a5e3b304ce996d6bf96e2e061e73af078b83` |
 | `pc-create-dialog-actions-1280x720-browserzoom-150.png` | 训练创建弹窗底部操作区 | 独立 SPA | 同上 | 1280×720 | **真实 Chrome 150%** | 弹窗内部滚动；取消与下一步实际可达 | 真实 Chrome + 隔离测试服务器（合成算法/素材） | `8ad8a5e3b304ce996d6bf96e2e061e73af078b83` |
 | `pc-create-dialog-step3-1280x720-browserzoom-150.png` | 训练创建三步弹窗（步骤3） | 独立 SPA | 同上 → 下一步 ×2 → 确认创建 | 1280×720 | **真实 Chrome 150%** | 三步真实业务表单；步骤标题焦点切换；确认创建摘要可见 | 真实 Chrome + 隔离测试服务器（合成算法/素材） | `8ad8a5e3b304ce996d6bf96e2e061e73af078b83` |
+| `pc-create-dialog-valid-1280x720-zoom-150.png` | 训练创建三步弹窗（合法配置步骤1） | 独立 SPA | 训练任务 → 新建训练 → 选择算法 | 1280×720 | **真实 Chrome 150%** | 已选择合规 CPU 资源、合法母模型乙和两张已标注/就绪素材，选择 person 正式标签；Skeleton 消失，内部滚动区与底部取消/下一步可达 | 真实 Chrome + 隔离测试服务器（**真实已标注/就绪素材**；合法母模型/资源 HTTP 夹具；不提交训练/不启动 Worker） | `bbdc4ae7ca19f0e5445d8d73a6d54a1b099f7e03` |
+| `pc-create-dialog-valid-actions-1280x720-zoom-150.png` | 合法训练创建弹窗底部操作区 | 独立 SPA | 同一合法配置 → 内部滚动到底 | 1280×720 | **真实 Chrome 150%** | 真实内部滚动，取消/下一步在视口内，确认前无提交 | 真实 Chrome + 隔离测试服务器（**真实已标注/就绪素材**；合法母模型/资源 HTTP 夹具；不提交训练/不启动 Worker） | `bbdc4ae7ca19f0e5445d8d73a6d54a1b099f7e03` |
+| `pc-create-dialog-valid-confirm-1280x720-zoom-150.png` | 合法训练创建确认页（步骤3） | 独立 SPA | 同一合法配置 → 下一步 ×2 | 1280×720 | **真实 Chrome 150%** | 到达“确认创建”；训练摘要显示合法母模型乙、合规 CPU 资源、已选 2 张训练素材、正式 GT 标签 1 项；未提交训练 | 真实 Chrome + 隔离测试服务器（**真实已标注/就绪素材**；合法母模型/资源 HTTP 夹具；不提交训练/不启动 Worker） | `bbdc4ae7ca19f0e5445d8d73a6d54a1b099f7e03` |
 
 ## 精确 SHA CI Artifact 证据
 
-此前由 GPT 核验的最新正式 SHA `c73fd546e5fc38c3713303cba3b658acb8db8528`：FRS Run `49591031145` 六个 Job 全部 SUCCESS，浏览器 465 passed（shard 1/2/3 = 159/158/148）、frontend 192 passed、P1Z SUCCESS。对应 Artifact：
+已由 GPT 核验的最新正式 SHA `4826711a4ecbc8e6f2838dd4de935a44ade7a953`：Push 1/1、PR 22/22，合计 **23/23 SUCCESS**；FRS Run `49618509726` 六个 Job 全部 SUCCESS，浏览器 465 passed（shard 1/2/3 = 159/158/148）、frontend 193 passed、P1Z SUCCESS。对应 Artifact：
+
+- 用户/GPT 核验的 `4826711a4` Artifacts：Vue 页面证据 `16918069495`、shard-1 `16918383724`、shard-2 `16917174515`、shard-3 `16919545335`、P1Z `16916549963`、Vue 性能 `16916233885`、字体 `16917426545`。
+
+此前 `c73fd546e5fc38c3713303cba3b658acb8db8528` 的 FRS Run `49591031145` 也全部 SUCCESS，其 Artifact 作为历史证据保留：
 
 - `vue-catalog-preview-c73fd546e5fc38c3713303cba3b658acb8db8528`：ID `16906082034`
 - `ai-annotation-ui-c73fd546e5fc38c3713303cba3b658acb8db8528-shard-1`：ID `16906296694`
@@ -37,11 +44,11 @@
 - `vue-app-perf-c73fd546e5fc38c3713303cba3b658acb8db8528`：ID `16905019287`
 - `browser-fonts-c73fd546e5fc38c3713303cba3b658acb8db8528`：ID `16902604802`
 
-本轮推送（包含视觉整改代码/截图提交 `8ad8a5e3b304ce996d6bf96e2e061e73af078b83` 与台账/证据更新）触发新的 FRS；其 Artifact 名称按该次最终推送 SHA 生成（`vue-catalog-preview-<final-sha>`、`ai-annotation-ui-<final-sha>-shard-1/2/3`、`p1z-workbench-<final-sha>`），精确编号在最终交付回执中按新 Run 记录，不把旧 SHA 的 Artifact 冒充新 SHA。训练报告成功截图是明确标记的隔离合成夹具，非真实训练指标；真实 hosted 训练证据仍在精确 SHA 的 shard Artifact 中。
+本轮代码/截图提交 `bbdc4ae7ca19f0e5445d8d73a6d54a1b099f7e03`（以及随后台账提交）的 FRS 由本次最终推送触发；其 Artifact 名称按最终推送 SHA 生成（`vue-catalog-preview-<final-sha>`、`ai-annotation-ui-<final-sha>-shard-1/2/3`、`p1z-workbench-<final-sha>`），精确编号在最终交付回执中按新 Run 记录，不把旧 SHA 的 Artifact 冒充新 SHA。训练报告成功截图是明确标记的隔离合成夹具，非真实训练指标；真实 hosted 训练证据仍在精确 SHA 的 shard Artifact 中。
 
-`tests/browser/pc-layout-matrix.spec.mjs` 的高缩放截图文件名仍为 `pc-zoom-<route>-1280x720-zoom-<125|150>.png`；本轮新增的创建弹窗截图文件名为 `pc-create-dialog-1280x720-zoom-<125|150>.png`、`pc-create-dialog-actions-1280x720-zoom-<125|150>.png` 与 `pc-create-dialog-step3-1280x720-zoom-150.png`，现有 `pc-create-dialog-*.png` glob 已覆盖，未另建工作流或 Artifact 机制。
+`tests/browser/pc-layout-matrix.spec.mjs` 的高缩放截图文件名仍为 `pc-zoom-<route>-1280x720-zoom-<125|150>.png`；前轮创建弹窗截图为 `pc-create-dialog-1280x720-zoom-<125|150>.png`、`pc-create-dialog-actions-1280x720-zoom-<125|150>.png` 与 `pc-create-dialog-step3-1280x720-zoom-150.png`；本轮新增合法配置代表性场景 `pc-create-dialog-valid-1280x720-zoom-150.png`、`pc-create-dialog-valid-actions-1280x720-zoom-150.png` 与 `pc-create-dialog-valid-confirm-1280x720-zoom-150.png`，现有 `pc-create-dialog-*.png` glob 已覆盖，未另建工作流或 Artifact 机制。
 
 ## 尚未截图 / 仍需人工目视
 
 - 母模型扫描与安装弹窗、训练详情完整弹窗、ZIP 确认、人工标注/AI 审核复杂弹窗的本轮新增精修未全部重新截图；沿用精确历史 Artifact 或由最新 FRS Run 补齐。
-- 本轮新增/修改的 14 张仓库截图仍需 GPT 独立目视复核；本模型文本会话无图像输入能力，只核对了尺寸、非空、来源和界面断言，视觉最终判断保持 `VISUAL_NOT_VERIFIED`。
+- 仓库截图共 17 张；本轮新增/修改截图待 GPT 独立目视复核；本模型文本会话无图像输入能力，只核对了尺寸、非空、来源和界面断言，视觉最终判断保持 `VISUAL_NOT_VERIFIED`。更新后的成功报告图只改软件摘要语义，`training-report-spa-trace-1280x720-z100.png` 保留同字节内容但由新源码构建生成。

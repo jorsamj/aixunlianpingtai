@@ -2,6 +2,29 @@
 
 ## 当前状态
 
+> 2026-12-16 12:05 · VUE-FINAL-ACCEPTANCE-CLOSE（本块优先于下方全部块；最终 SHA CI 与 GPT 目视待审）。
+>
+> - **核验起点**：`4826711a4ecbc8e6f2838dd4de935a44ade7a953`，Push 1/1、PR 22/22，合计 23/23 SUCCESS；FRS `49618509726` 六 Job SUCCESS，browser 465 passed、frontend 193 passed、P1Z SUCCESS。Artifact：Vue 页面 `16918069495`、shard-1 `16918383724`、shard-2 `16917174515`、shard-3 `16919545335`、P1Z `16916549963`、性能 `16916233885`、字体 `16917426545`。不等待、不重复触发该 SHA。
+> - **本轮实际代码/证据提交** `bbdc4ae7ca19f0e5445d8d73a6d54a1b099f7e03`（训练报告摘要语义修复、真实 Chrome 150% 合法训练创建场景、对应回归与新截图）；台账/证据提交 SHA 以最终交付回执为准。`frontend npm run build` 通过；`native-training-report.spec.ts` 2 passed；`pc-layout-matrix.spec.mjs -g "valid training configuration"` 1 passed（11.8s）。没有重跑 17 路由矩阵、没有提交真实训练/Worker、没有修改后端训练指标计算。最终 SHA 的 FRS 由本次推送触发，结果待回执。
+> - **G18.1 报告摘要语义修复**：`bestEpoch` 原在 `archived_checkpoint` 指标下会回退到历史 `result.best_epoch`；现归档指标只使用真实 `best_checkpoint_epoch`，缺失显示“归档 Epoch 未提供”，不借用历史/EarlyStopping 轮次。历史最佳指标按读取层实际行使用 `best_checkpoint_epoch ?? result.best_epoch`，摘要/报告标题区分归档与历史；`finalEpoch` 仅使用正式 `result.final_epoch`，移除 UI 对 `completed_epochs/current_epoch` 的额外回退，非终态缺失保持未知。修复只在前端报告投影，未改后端训练指标计算。
+> - **150% 合法训练创建**：新增独立场景使用真实已标注且已就绪素材、合法母模型/资源夹具；真实 Chrome 150% 下实际选择合规 CPU 资源、合法母模型乙、两张训练素材与 person 正式 GT 标签，到达确认页，确认摘要显示所选内容；验证内部滚动及取消/下一步可达；未提交训练。生成 `pc-create-dialog-valid-1280x720-zoom-150.png`、`pc-create-dialog-valid-actions-1280x720-zoom-150.png`、`pc-create-dialog-valid-confirm-1280x720-zoom-150.png`。原有 17 路由矩阵未重跑。
+> - **关闭清册重新核对：20/42，数字保留但组成纠正**。原 16 项继续关闭；**G15.1、G18.1 保留关闭**；本轮**新增 G17.2**（原合同仅独立 Vue 训练读取投影：真实 hosted 训练链已证明实际 attempt/日志，任务详情的轮询/身份保护与报告分页偏移有测试，Node Agent 日志偏移转发为既有执行核心源码且未改；执行安全核心仍独立授权，未扩大 Legacy/Embedded 宿主范围）与 **G11.1**（多来源冻结、参考图记录、actor/既有配置权限均有真实/定向证据；参考图实际模型消费不声称，单列产品/模型边界）；**撤销 G03.1、G20.1**（原合同分别要求三宿主/Embedded，目前只有独立 Vue 完整操作及 Embedded 入口/回退证据；在产品正式批准统一 Vue 工作区口径前不能按原三宿主关闭）。剩余 22 项分类：C=11（G02.2、G03.1、G05.1、G06.2、G08.1、G10.2、G12.4、G14.1、G19.2、G20.1、RC.1）、D=3（G09.1、R21.1、R21.2）、E=7（G04.1、G21.1、G21.2、G22.2、G23.1、G24.1、RC.2）、F=1（G05.2）。
+> - **逐项待关闭动作**：G02.2 失败任务恢复/权限的 SPA 路径已实现，缺原三宿主组合与权限验收；G03.1 版本备注/回退/引用保护在独立 Vue 完整，Embedded 只有进入原生版本详情的入口，缺在宿主操作；G05.1 母模型同图历史/取消/CSV 在独立 Vue 完整，Embedded 未挂载；G06.2 部分删除/冻结/成员读回在 SPA/API 已有，缺 Embedded 与组合验收；G08.1 代码已有跨账号待核提示与无 Web Locks 回退，缺同源三宿主比较、跨账号未知确认和无 Web Locks 的组合浏览器证据；G10.2 独立 Vue 跨页队列与迟到读取已过，缺 Embedded 正式标注宿主；G12.4 独立 Vue 真实 Worker/ACK 已过，Embedded 独立清洗挂载/`N/A_BY_DESIGN` 待产品；G14.1 标签目录/统一/审计与后端标签完整性证据已具备，缺跨页正式治理、批量修复原回执的完整 UI 收口及 Embedded 宿主；G19.2 取消/原回执与非法 Test 服务端拒绝已有证据，缺原三宿主/UI 配对；G20.1 难样本部分采纳/冻结与 Test 永久排除有证据，缺 Embedded 宿主依据；RC.1 为最终新 SHA CI/P1Z/PC 门禁；D=3 中 G09.1 缺三宿主停止/恢复/全帧高缩放，R21 为全量视觉/缩放，非功能按钮缺失。
+> - **E/F 拆分**：G21.1（转换质量/数值/正式候选与转换交付链）、G21.2（隔离 Artifact/交付质量/Weight 回执）、G22.2（权限/芯片字典/映射读回）、G23.1（隔离归档/恢复/活跃引用/ACK）、G24.1（环境/安装受理/原回执）的可隔离软件子合同**已有现有测试与 CI 证据**（如 `test_model_conversion_quality.py`、`test_conversion_numeric_consistency.py`、`test_conversion_tasks.py`、`test_conversion_delivery_chain.py`、`test_model_artifacts.py`、`test_delivery_quality_read_only.py`、`test_storage_source_lifecycle.py`、`test_storage_import_worker.py`、`test_legacy_archive_cas.py`、`test_agent_model_install_runtime.py`，以及现有 `native-model-delivery`、`native-platform-integration`、`native-training-environments`、`storage-source` 等浏览器用例；最新 23/23 PR/Push 成功。**真实 BM1688/BModel 板端、生产 OSS/新畅联发布、生产存储、真实 Agent/GPU/SDK 与 RC.2 生产安全仍为独立现场授权，不把软件绿灯写成现场通过。G04.1 真实公共 PT 授权同样为现场边界。** 42 项整数仍不把 E 子合同冒充关闭。G05.2 保持明确延期。
+> - **产品裁决表（原三宿主不擅自改口径；以下为待用户决定的新验收范围，不是既成关闭）**：
+>
+> | 合同/编号 | 原宿主与当前实际路径 | 完整操作 / 权限与返回 | 建议用户裁决的范围 | 保留的兼容能力 |
+> |---|---|---|---|---|
+> | G03.1 | 三宿主；独立 Vue 版本备注、回退、引用保护完整；Embedded `ModelAssets` 提供“进入原生版本详情”入口 | 独立 Vue 完整；入口携带原项目/返回上下文；Embedded 内无独立备注/回退操作 | 接受“唯一原生 Vue 工作区 + Legacy/Embedded 合法入口/回退”口径，或在 Embedded 再挂载完整版本操作 | Legacy 回退、Embedded 只读模型资产与只读详情、现有原生版本库 |
+> | G05.1 | 三宿主；独立 Vue 母模型评测历史/取消/CSV/同图对照完整；Legacy 母模型评测页保留并带原生入口 | 独立 Vue 完整；Legacy 入口带项目和返回；Embedded 未挂载独立页 | 接受原生工作区 + 入口口径，或批准独立 Embedded 页面 | Legacy 母模型评测兼容入口/原页面 |
+> | G12.4 | 独立 Vue、Embedded 清洗；AI 任务只读目录已能携带项目/returnTo 进入同一原生清洗工作区，真实 Worker/ACK 已过 | 独立 Vue 完整；Embedded 只读目录入口可用；Embedded 独立清洗页未挂载 | 将 Embedded 独立清洗正式登记 `N/A_BY_DESIGN` 并接受原生入口，或要求挂载独立 Embedded 清洗页 | 原 Legacy 清洗与 AI 任务入口、原生清洗工作区 |
+> | G20.1 | 独立 Vue + Embedded 困难样本；独立 Vue 报告内部分采纳/冻结/永久排除完整；Embedded 仅有入口路径 | 独立 Vue 完整；Embedded 独立困难样本宿主未证明 | 接受原生报告/嵌入式报告对话框为唯一工作区，或要求 Embedded 独立挂载 | Legacy 困难样本/评测回退入口 |
+> | G02.2/G06.2/G08.1/G09.1/G10.2/G14.1/G19.2/G22.2 | 原合同多为三宿主或 Vue+Embedded；独立 Vue 的恢复/删除/视频/ZIP/标注/标签/评测/平台配置功能已实现并各有既有测试；Legacy/Embedded 保留兼容入口 | 独立 Vue 主路径可用；原宿主内的完整操作或组合证据未全量；入口权限/返回身份沿用原合同 | 逐项接受唯一原生 Vue 工作区 + Legacy/Embedded 入口/回退作为新验收范围，或指定仍需在 Embedded 内挂载的合同 | 所有 Legacy/Embedded 原入口、只读页和兼容回退，不删除 |
+> | G11.1（剩余边界） | 多来源冻结与参考图记录/权限软件合同已关闭；参考图只记录，当前模型接口不读取参考图 | 记录与取回完整；实际模型消费无证据 | 决定是否接受“参考图仅记录”作为最终产品边界，或另立模型/provider 消费能力需求 | 原始参考图 ID 与权限/actor 证据、Legacy/SPA/Embedded 入口 |
+> | G05.2 | 母模型评测正式 GT/人工复核/生成指标/重试 | 既有能力保留；明确延期 | 维持延期或正式立项 | 历史只读与兼容入口 |
+>
+> - **三状态与裁决**：SOFTWARE_ACCEPTANCE=`CI_PENDING / IN_PROGRESS`（新代码 `bbdc4ae7` 本地 build/定向通过；最终台账提交的 FRS 在推送后查询一次，未等待；20/42 正式关闭；无新增已证实的正常 SPA 业务不可用，但原宿主/产品范围与特定组合证据仍未闭合）；PRODUCT_VISUAL_ACCEPTANCE=`VISUAL_NOT_VERIFIED / PARTIAL`（17 张仓库截图，新增报告摘要/合法 150% 场景待 GPT 目视）；FIELD_ACCEPTANCE=`BLOCKED / 独立授权`。最终提交为 `SOFTWARE_FREEZE_CANDIDATE_PENDING_REVIEW` 待审候选：不正式冻结、不宣布 42/42、不替代现场/产品裁决；PR #18 保持 Open Draft，VERSION `42.24.592`。
+
 > 2026-12-16 02:35 · VUE-FINAL-GPT-REVIEW-REMEDIATION（本块优先于下方全部块；本轮提交 CI 待结果、GPT 目视待复核）。
 >
 > - GPT 已实际核验上一精确 SHA `c73fd546e5fc38c3713303cba3b658acb8db8528`：Push 6/6、PR 22/22，合计 **28/28 SUCCESS**；FRS `49591031145` 六 Job 全部 SUCCESS，browser-navigation (1)(2)(3) 为 159/158/148、合计 **465 passed**，frontend **192 passed**，P1Z SUCCESS。该 Run 的 Artifact 清单已读取；本轮未等待或重复触发该 SHA。

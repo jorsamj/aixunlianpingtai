@@ -6,6 +6,15 @@
 
 从主台账末节 VUE-MIGRATION-26 接续。沿用原 42 个动作编号。任务执行安全核心仍按长期规则单独授权。
 
+## 2026-12-16 · VUE-FINAL-ACCEPTANCE-CLOSE（最新，最终定点整改及清册纠偏）
+
+- 起点精确 SHA `4826711a4ecbc8e6f2838dd4de935a44ade7a953` 已由 GPT 核验：Push 1/1、PR 22/22，共 23/23 SUCCESS；FRS `49618509726` 六 Job 全 SUCCESS，browser 465 passed、frontend 193 passed、P1Z SUCCESS；最新 Artifact 已登记在截图 manifest。未等待、未重触发该 SHA。
+- 本轮代码/截图提交 `bbdc4ae7ca19f0e5445d8d73a6d54a1b099f7e03`：修复 `NativeTrainingReport.vue` 报告摘要轮次语义（归档缺失不借用历史最佳、历史最佳行按正式读取投影、最终 Epoch 只用 `result.final_epoch`）；新增真实 Chrome 150% 合法训练创建场景（真实已标注/就绪素材、合法母模型与资源、到确认页并校验摘要，不提交/不启动 Worker）；本地 `npm run build`、报告用例 2 passed、150% 场景 1 passed（11.8s）。未重跑 17 路由矩阵、无真实训练。
+- 关闭清册纠正为 **20/42（数字保留、组成变更）**：保留 G15.1、G18.1；新增 G17.2（按原合同独立 Vue 训练读取投影关闭，未扩大宿主）与 G11.1（多来源冻结/参考图记录/actor 与既有配置权限；参考图实际模型消费单列产品/模型边界）；撤销 G03.1、G20.1（原三宿主/Embedded 条件未得到产品批准，当前只有独立 Vue 完整操作和兼容入口证据）。剩余 22 项及具体缺项、E类软件/现场拆分、统一 Vue 工作区产品裁决表见主台账新顶层块；G03.1/G20.1 不再计入正式关闭数。
+- G21.1/G21.2/G22.2/G23.1/G24.1 的隔离软件子合同已有现有测试/CI 证据，但整体 E 类现场项继续不关闭；G04.1 真实公共 PT 授权、BM1688/BModel、生产 OSS/新畅联、生产存储、真实 Agent/GPU/SDK、RC.2 安全生产均保留独立授权。G05.2 延期。
+- 截图 `docs/architecture/ui-evidence/vue-final/` 现 17 张：更新训练报告成功摘要图，新增合法配置 150% 三步/操作区图；manifest 记录源码 SHA、真实缩放和夹具类型。成功报告图仍是隔离合成夹具，非真实训练结果；新增图待 GPT 独立目视。
+- 最终台账/证据提交 SHA 与 FRS Run 以最终回执为准（推送后只查询一次，不等待）。当前可进入 `SOFTWARE_FREEZE_CANDIDATE_PENDING_REVIEW` 待审候选，不是正式冻结、不是 42/42；PR #18 保持 Open Draft，VERSION `42.24.592`。若用户不接受主台账产品裁决表中的宿主/消费范围，相关合同保持未关闭。
+
 ## 2026-12-16 · VUE-FINAL-GPT-REVIEW-REMEDIATION（最新，收口中）
 
 - 上一精确 SHA `c73fd546e5fc38c3713303cba3b658acb8db8528` 已由 GPT 核验全部 28/28 CI 通过，FRS `49591031145` 六 Job SUCCESS；本轮不等待、不重触发该 SHA、不修改历史 FAILURE 记录。
