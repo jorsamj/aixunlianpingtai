@@ -54,6 +54,8 @@ export interface ModelDeliveryContext {
   actions: {
     refresh(): unknown;
     publish(): unknown;
+    remoteCheck?(): unknown;
+    rollback?(): unknown;
     close?(): unknown;
     legacy?(): unknown;
     configure?(): unknown;

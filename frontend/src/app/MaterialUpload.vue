@@ -17,6 +17,8 @@ import type {ImageUppyEvent,ImageUppyUploadOptions,ImageUploadRuntime} from '../
 import type {UploadConfirmationRuntime} from '../../../static/modules/upload-confirmation.js';
 import type {UploadSessionRecord} from '../../../static/modules/material-upload-session.js';
 
+const props=defineProps<{embedded?:boolean;targetSource?:string}>();
+const emit=defineEmits<{close:[]}>();
 interface FailedFile {name: string; reason: string}
 interface PreviewImage {url: string; name: string}
 
@@ -38,7 +40,7 @@ const actorKey=computed(()=>String(workspace.actorKey||workspace.username||''));
 const unresolved=computed(()=>isUploadSessionUnresolved(session.value));
 const recoverable=computed(()=>!!session.value?.requestIds.length&&unresolved.value);
 const storageSourceId=ref('default_local'),storageSourceName=ref('平台本地存储');
-const requestedSource=typeof route.query.target_storage_source_id==='string'?route.query.target_storage_source_id:'';
+const requestedSource=props.targetSource||(typeof route.query.target_storage_source_id==='string'?route.query.target_storage_source_id:'');
 async function loadUploadSource(){
   try{
     const result=await request<{items:StorageSource[]}>(storageSourcesUrl,{signal:controller.signal});
@@ -54,7 +56,7 @@ async function loadUploadSource(){
     if(!controller.signal.aborted)notice.value='保存位置读取失败，本次使用平台本地存储。';
   }
 }
-const materialQueryKeys=['query','label','annotation_state','processing_status','quality_status','storage_source_id','source_batch_id','created_from','created_to','dataset_id','page','layout','detail'];
+const materialQueryKeys=['query','label','annotation_state','processing_status','quality_status','storage_source_id','source_batch_id','created_from','created_to','dataset_id','page','layout','density','detail'];
 function materialsTarget(extra:Record<string,string|undefined>={}){
   const back=typeof route.query.back==='string'?route.query.back:'';
   if(back.startsWith('/projects/')){
@@ -69,7 +71,7 @@ function materialsTarget(extra:Record<string,string|undefined>={}){
 }
 function aiBatchTarget(){
   const batch=batchIds.value[batchIds.value.length-1];
-  return {name:'ai-create',params:{projectId},query:{source_batch_id:batch,back:route.fullPath,
+  return {name:'ai-tasks',params:{projectId},query:{source_batch_id:batch,back:route.fullPath,create:'1',
     ...(typeof route.query.returnTo==='string'?{returnTo:route.query.returnTo}:{})}};
 }
 const pct=computed(()=>summary.total?Math.round(summary.confirmed/summary.total*100):0);
@@ -230,7 +232,7 @@ async function mountUppy(){
   try{
     handle=await mountImageUppyView({
       target:host.value,runtime,projectId,getProjectId:()=>projectId,
-      storageSourceId:storageSourceId.value,retryNames:retryNames.value,beforeConfirmation:()=>true,
+      storageSourceId:storageSourceId.value,retryNames:retryNames.value,beforeConfirmation:()=>true,height:props.embedded?196:390,
       onEvent:event=>observe(event as ImageUppyEvent),
       onFallback:()=>{fallback.value=true;error.value='Uppy 图片上传界面加载失败；可使用本机文件选择，仍走原 request_id 上传合同。'},
     });
@@ -254,6 +256,16 @@ function retryFailed(){
   void mountUppy();
 }
 function retry(){void mountUppy()}
+function openBatchFilter(){
+ const batch=batchIds.value[batchIds.value.length-1];
+ if(!batch)return;
+ if(props.embedded)emit('close');
+ void router.push(materialsTarget({source_batch_id:batch}));
+}
+function openAiBatch(){
+ if(props.embedded)emit('close');
+ void router.push(aiBatchTarget());
+}
 
 async function recoverSession(){
   try{await withUploadLock(()=>recoverSessionLocked())}
@@ -326,6 +338,7 @@ async function viewUploaded(){
     const revision=await confirmMaterialSelection(projectId,ids,controller.signal);
     if(!alive()||workspace.actorKey!==actor)return;
     saveMaterialSelection(actor,projectId,ids,revision);
+    if(props.embedded)emit('close');
     await router.push(materialsTarget());
   }catch(cause){if(alive())error.value='无法核对已上传素材：'+(cause as Error).message}
   finally{busy.value=false}
@@ -468,6 +481,7 @@ function installConfirmation(){
   });
 }
 
+defineExpose({hasActiveWork:()=>uploading||unresolved.value||busy.value});
 onMounted(async()=>{
   loadSession();
   await loadLabels();
@@ -508,8 +522,8 @@ window.addEventListener('workspace-before-leave',beforeLeave);
 window.addEventListener('beforeunload',beforeUnload);
 onBeforeRouteLeave(()=>!uploading||(notice.value='上传正在进行中，请等待当前批次完成或先核验原请求。',false));
 </script>
-<template><section class="material-upload-page">
- <div class="upload-head"><p>保存位置：<strong>{{storageSourceName}}</strong></p></div>
+ <template><section class="material-upload-page" :class="{'material-upload-embedded':embedded}">
+  <div v-if="!embedded" class="upload-head"><p>保存位置：<strong>{{storageSourceName}}</strong></p></div>
  <el-alert v-if="error" :title="error" type="error" :closable="false"/>
  <el-alert v-if="notice" :title="notice" type="info" :closable="false"/>
  <section class="upload-shell"><div v-if="!unresolved" ref="host" class="uppy-host" aria-label="Uppy 图片上传"></div><div v-else class="blocked"><b>原上传请求尚未核验</b><p>新上传已暂停。核验原请求后可继续处理已入库素材。</p><el-button v-if="recoverable" :loading="busy" @click="recoverSession">核验原上传请求</el-button></div>
@@ -517,7 +531,7 @@ onBeforeRouteLeave(()=>!uploading||(notice.value='上传正在进行中，请等
   <div class="upload-progress" aria-live="polite"><div class="progress-line"><span>{{ stage }}</span><b>{{ pct }}%</b></div><el-progress :percentage="pct" :stroke-width="8" :show-text="false"/><p>服务器已确认 {{ summary.confirmed }} / {{ summary.total }} 张 · 成功 {{ summary.uploaded }} · 失败 {{ summary.failed }}<template v-if="summary.chunks"> · 第 {{ summary.chunk }}/{{ summary.chunks }} 批</template></p><p v-if="summary.totalBytes">当前批网络传输 {{ Math.round(summary.ratio*100) }}% · {{ Math.round(summary.loaded/1024) }} / {{ Math.round(summary.totalBytes/1024) }} KB</p></div>
  </section>
  <section v-if="failedFiles.length" class="failed"><h3>失败文件（{{ failedFiles.length }}）</h3><ul><li v-for="row in failedFiles" :key="row.name+row.reason"><b>{{ row.name }}</b>：{{ row.reason }}</li></ul><small>仅展示前 50 条；重试只能基于服务器已确认的失败范围。</small><el-button size="small" @click="retryFailed">重试失败文件</el-button></section>
- <section class="after-upload"><el-button v-if="uploadedIds.length" type="primary" @click="viewUploaded">查看已上传素材（{{ uploadedIds.length }} 张）</el-button><el-button v-if="batchIds.length" @click="continueConfirmation">继续处理上传确认</el-button><el-button v-if="batchIds.length" @click="router.push(materialsTarget({source_batch_id:batchIds[batchIds.length-1]}))">按批次筛选</el-button><el-button v-if="batchIds.length" @click="router.push(aiBatchTarget())">本批次 AI 预标注</el-button><el-button :disabled="busy||unresolved" @click="fresh">再选一批</el-button><el-button v-if="!batchIds.length&&!unresolved" @click="retry">重新加载上传界面</el-button></section>
+  <section class="after-upload"><el-button v-if="uploadedIds.length" type="primary" @click="viewUploaded">查看已上传素材（{{ uploadedIds.length }} 张）</el-button><el-button v-if="batchIds.length" @click="continueConfirmation">继续处理上传确认</el-button><el-button v-if="batchIds.length" @click="openBatchFilter">按批次筛选</el-button><el-button v-if="batchIds.length" @click="openAiBatch">本批次 AI 预标注</el-button><el-button v-if="!embedded&&(batchIds.length||uploadedIds.length)" :disabled="busy||unresolved" @click="fresh">再选一批</el-button></section>
  <section ref="confirmationHost" class="confirmation-host" aria-label="上传后处理"></section>
  <el-dialog :model-value="!!preview" :title="preview?.name||'素材预览'" width="min(960px,94vw)" @close="preview=null"><img v-if="preview" :src="preview.url" :alt="preview.name" class="preview-image"></el-dialog>
 </section></template>
@@ -533,6 +547,7 @@ onBeforeRouteLeave(()=>!uploading||(notice.value='上传正在进行中，请等
 <style scoped>
 /* Compact surfaces retain the existing upload and recovery hosts. */
 .upload-head h2{font-size:20px;line-height:1.3}.upload-head p{font-size:13px;line-height:1.6}.back:focus-visible{outline:2px solid var(--el-color-primary,var(--ui-primary));outline-offset:3px;border-radius:2px}.upload-shell{border-color:var(--el-border-color-light,var(--ui-border));border-radius:8px;padding:16px;background:var(--el-bg-color,var(--ui-surface))}.upload-progress{padding:12px 14px;border:1px solid var(--el-border-color-light,var(--ui-border));border-radius:8px;background:var(--el-fill-color-light,var(--ui-surface-muted))}.progress-line{align-items:baseline;line-height:1.5}.fallback,.failed,.blocked{overflow-wrap:anywhere}.after-upload{gap:8px}.after-upload :deep(.el-button + .el-button){margin-left:0}
+.material-upload-embedded .upload-shell{margin:0 0 12px}.material-upload-embedded .uppy-host{min-height:196px}.material-upload-embedded :deep(.uppy-Dashboard-inner){min-height:196px}.material-upload-embedded .after-upload{margin:12px 0 0}
 @media(max-width:720px){.upload-shell{padding:12px}.progress-line{flex-wrap:wrap}.uppy-host{min-height:320px}}
 
 </style>

@@ -116,7 +116,7 @@ function imageFailed(event:Event){if((event.target as HTMLImageElement).dataset.
   .media-open-button span { opacity:0;transition:opacity var(--ui-motion-fast) var(--ui-ease); }
   .media-open-button:is(:hover,:focus-visible) span { opacity:1; }
 }
-.material-media.workbench{background:#202b3a;border:1px solid var(--ui-border);border-radius:var(--ui-radius-control)}
+.material-media.workbench{background:#17212e;border:1px solid var(--ui-border);border-radius:var(--ui-radius-control)}
 .workbench .zoom-tools{flex-wrap:wrap;gap:6px;padding:8px 10px;border-bottom:1px solid var(--ui-border-soft);color:var(--ui-text);background:var(--ui-surface)}
 .workbench .zoom-tools button{color:inherit;background:var(--ui-surface);border-color:var(--ui-border);min-width:28px;min-height:28px;padding:3px 8px}
 .workbench .zoom-tools button:is(:hover,[aria-pressed="true"]){background:var(--ui-primary-soft)}
@@ -126,7 +126,7 @@ function imageFailed(event:Event){if((event.target as HTMLImageElement).dataset.
 .workbench .media-scroll{display:grid;align-items:safe center;container-type:size;height:var(--material-canvas-height,var(--mme-canvas-height,480px));max-height:none}
 .workbench .media-world{width:var(--media-original-width,calc(var(--media-zoom,1) * min(100cqi, 100cqb * var(--media-ratio))))}
 .workbench .preview-status,.workbench .media-failed{color:#e4eaf2}
-.workbench .media-world .preview-status{position:absolute;inset:auto 0 0;background:#202b3ae0}
+.workbench .media-world .preview-status{position:absolute;inset:auto 0 0;background:#17212ee0}
 .workbench :is(.media-failed,.preview-status) button{color:var(--ui-text)}
 .workbench:fullscreen{border:none;border-radius:0;--material-canvas-height:calc(100dvh - 46px)}
 </style>

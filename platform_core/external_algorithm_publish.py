@@ -3687,6 +3687,43 @@ class ExternalAlgorithmPublishService:
             "conversion_active": conversion_active,
         }
 
+    def remote_check(self, project_id: str, algorithm_id: str, version_id: str) -> Dict[str, Any]:
+        """Read-only reconciliation of a published version against ChangLian.
+
+        This method never attempts to repair or republish drifted weights. It
+        only reads the bounded remote version/weight projection and lets the
+        existing reconciliation owner record what is still verifiable.
+        """
+        algorithm, version = self._algorithm_version(project_id, algorithm_id, version_id)
+        publication = self._version_publication(project_id, algorithm, version, create=False)
+        if not publication:
+            return {
+                "ok": True, "checked": False, "reason": "not_published",
+                "message": "该版本尚未发布到新畅联，没有可核对的远端交付对象。",
+            }
+        publication_key = str(publication["publication_key"])
+        product_id = str(algorithm.get("external_product_id") or "").strip()
+        if not product_id:
+            self._mark_remote_check(publication_key, error="EXTERNAL_PRODUCT_ID_MISSING")
+            return {
+                "ok": False, "checked": False, "reason": "missing_product_identity",
+                "error": "本地算法缺少新畅联产品 ID，无法核对远端版本。",
+            }
+        try:
+            client = self._external_client()
+            remote_versions = extract_items(client.list_product_versions(product_id))
+        except Exception as error:
+            self._mark_remote_check(publication_key, error=str(error)[:2000])
+            return {
+                "ok": False, "checked": False, "reason": "remote_unavailable",
+                "error": str(error)[:2000] or "新畅联远端不可达，本次状态保持未核实。",
+            }
+        result = self.reconcile_published_remote(
+            project_id=project_id, algorithm_id=algorithm_id, version_id=version_id,
+            client=client, remote_versions=remote_versions,
+        )
+        return {"ok": True, "checked": bool(result.get("checked")), "result": result}
+
     def publish(self, *, project_id: str, algorithm_id: str, version_id: str, automatic: bool = False, request_id: str = "") -> Dict[str, Any]:
         with model_delivery_version_fence(
             self.data_dir, project_id, algorithm_id, version_id,
@@ -4903,6 +4940,11 @@ def external_algorithm_publish_router(
     def select_weight_artifact(project_id: str, algorithm_id: str, version_id: str, payload: WeightArtifactSelection):
         get_project(project_id)
         return service.select_publication_artifact(project_id,algorithm_id,version_id,**payload.model_dump())
+
+    @router.post("/api/v64/external-publish/projects/{project_id}/algorithms/{algorithm_id}/versions/{version_id}/remote-check")
+    def remote_check_publication(project_id: str, algorithm_id: str, version_id: str):
+        get_project(project_id)
+        return service.remote_check(project_id, algorithm_id, version_id)
 
     @router.post("/api/v64/external-publish/projects/{project_id}/algorithms/{algorithm_id}/versions/{version_id}/publish")
     def publish_version(project_id: str, algorithm_id: str, version_id: str, payload: ExternalPublishRequest | None = None):

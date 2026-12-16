@@ -54,6 +54,12 @@ const filterSearch=ref<{focus:()=>void}|null>(null);
 const filterOpen=ref(false),selectionOpen=ref(false);
 const labelChoices=ref<ReviewLabel[]>([]),sources=ref<StorageSource[]>([]),datasets=ref<{id:string;name:string}[]>([]);
 const number=ref(saved?.page||1),layout=ref<'grid'|'list'>(saved?.layout||'grid'),selected=ref<string[]>(saved?.selectedItems||[]);
+const density=ref<'large'|'standard'|'compact'>(saved?.density||'standard');
+const selectMode=ref(false);
+const jumpPage=ref(''),jumpError=ref('');
+const bulkReserve=ref(0);
+let bulkObserver:ResizeObserver|undefined;
+const bulkBar=ref<HTMLElement|null>(null);
 const page=ref<MaterialPage|null>(null),loadedContext=ref(''),detail=ref<MaterialDetail|null>(null),drawer=ref(false),showBoxes=ref(true),history=ref<MaterialHistory|null>(null),selectionNote=ref('');
 const filteredAll=ref(saved?.filteredAll===true),excluded=ref<string[]>(Array.isArray(saved?.excludedItems)?saved.excludedItems.filter((id:unknown)=>typeof id==='string'):[]);
 const selectionRevision=ref(saved?.selectionRevision),explicitRevision=ref(saved?.explicitRevision);
@@ -92,6 +98,19 @@ const selectedSet=computed(()=>filteredAll.value?new Set((page.value?.items||[])
 const selectedCount=computed(()=>filteredAll.value?Math.max(0,(page.value?.total||0)-excluded.value.length):selected.value.length);
 const hasSelection=computed(()=>filteredAll.value||selected.value.length>0);
 const visibleSelection=computed(()=>selected.value.slice((selectionPage.value-1)*50,selectionPage.value*50));
+const pageButtons=computed<(number|null)[]>(()=>{
+  const total=page.value?.total_pages||0,current=page.value?.page||1;
+  if(total<=0)return [];
+  if(total<=7)return Array.from({length:total},(_,index)=>index+1);
+  const wanted=[1,current-1,current,current+1,total].filter(value=>value>=1&&value<=total);
+  const unique=[...new Set(wanted)].sort((a,b)=>a-b);
+  const result:(number|null)[]=[];
+  for(const value of unique){
+    if(result.length&&typeof result[result.length-1]==='number'&&value-(result[result.length-1] as number)>1)result.push(null);
+    result.push(value);
+  }
+  return result;
+});
 const appliedBadges=computed(()=>{
   const result:{key:keyof MaterialFilters;name:string;label:string;value?:string}[]=[];
   for(const [key,name] of Object.entries(filterNames) as [keyof MaterialFilters,string][]){
@@ -153,7 +172,7 @@ function primaryAction(row:MaterialRow){const state=row.annotation_state||'';if(
 function remember(){
   if(!props.context.memory)return;
   props.context.memory.materials={
-    filters:{...applied},page:number.value,layout:layout.value,selectedItems:selected.value,detailId:props.standalone?detailId.value:undefined,
+    filters:{...applied},page:number.value,layout:layout.value,density:density.value,selectedItems:selected.value,detailId:props.standalone?detailId.value:undefined,
     tab:tab.value,filteredAll:filteredAll.value,excludedItems:[...excluded.value],resultTotal:contextKey()===loadedContext.value?page.value?.total:undefined,
     selectionRevision:filteredAll.value?selectionRevision.value:undefined,explicitRevision:explicitRevision.value,restoredExplicit,
   };
@@ -206,15 +225,24 @@ function load(clamp=false,refreshCounts=false,verifyDeleteSurvivors=false){
   });
 }
 function refresh(){return load(false,true);}
-function syncTab(){const next=tabFilters(tab.value,filters);filters.annotation_state=next.annotation_state;filters.processing_status=next.processing_status;}
+function syncTab(){
+  const next=tabFilters(tab.value,filters);
+  filters.annotation_state=next.annotation_state;filters.processing_status=next.processing_status;
+}
+function syncAppliedTab(){
+  const next=tabFilters(tab.value,applied);
+  applied.annotation_state=next.annotation_state;applied.processing_status=next.processing_status;
+}
 function setTab(next:MaterialTab){
   if(tab.value===next)return;
   tab.value=next;
   syncTab();
+  syncAppliedTab();
   number.value=1;
   resetDetail();
   clearSelectionScope();
-  void search();
+  remember();
+  void load();
 }
 async function search(){
   Object.assign(filters,tabFilters(tab.value,filters));
@@ -226,23 +254,60 @@ async function search(){
   filterOpen.value=false;
   await load();
 }
+/** Immediate server filters never apply the filter-popover draft. Only the
+ *  named field changes; labels, batch, quality and date stay draft until the
+ *  popover's explicit Apply action. */
+async function applyImmediate(key:'query'|'storage_source_id'){
+  const value=(filters as unknown as Record<string,string>)[key]||'';
+  if((applied as unknown as Record<string,string>)[key]===value)return;
+  (applied as unknown as Record<string,string>)[key]=value;
+  number.value=1;
+  resetDetail();
+  clearSelectionScope();
+  remember();
+  await load();
+}
 async function resetFilters(){
   Object.assign(filters,defaults);
   syncTab();
   filterOpen.value=false;
   await search();
 }
+function cancelFilters(){
+  Object.assign(filters,applied);
+  filters.labels=[...(applied.labels||[])];
+  filterOpen.value=false;
+  filterSearch.value?.focus();
+}
 async function removeFilter(key:keyof MaterialFilters,value?:string){
   const next:MaterialFilters={...applied};
   if(key==='labels')next.labels=(applied.labels||[]).filter(item=>item!==value);
   else if(key==='label')next.label='';
   else (next as unknown as Record<string,unknown>)[key]='';
-  Object.assign(filters,next);
-  await search();
+  for(const field of ['query','storage_source_id','source_batch_id','quality_status','dataset_id','created_from','created_to','labels'] as const){
+    if(field==='labels')filters.labels=[...(next.labels||[])];
+    else (filters as unknown as Record<string,unknown>)[field]=(next as unknown as Record<string,unknown>)[field];
+  }
+  Object.assign(applied,next);
+  applied.labels=[...(next.labels||[])];
+  number.value=1;
+  resetDetail();
+  clearSelectionScope();
+  filterOpen.value=false;
+  remember();
+  await load();
   await nextTick();
   filterSearch.value?.focus();
 }
 function turn(delta:number){number.value+=delta;resetDetail();void load(true);}
+function goToPage(target:number){
+  const total=page.value?.total_pages||0;
+  if(!Number.isSafeInteger(target)||target<1||target>total){jumpError.value=`请输入 1 至 ${total} 之间的页码`;return}
+  jumpError.value='';jumpPage.value='';
+  if(target===number.value)return;
+  number.value=target;resetDetail();void load();
+}
+function skipJump(){const target=Number(jumpPage.value);goToPage(target)}
 function clearSelectionScope(){reads.cancel('selection');filteredAll.value=false;excluded.value=[];selectionRevision.value=undefined;}
 function clearSelection(){clearSelectionScope();selected.value=[];selectionPage.value=1;selectionNote.value='';selectionOpen.value=false;remember();}
 function batchFilters(){
@@ -383,8 +448,22 @@ let queryTimer:number|undefined;
 watch(()=>filters.query,value=>{
   if(value===applied.query)return;
   window.clearTimeout(queryTimer);
-  queryTimer=window.setTimeout(()=>{if(filters.query===value)void search()},250);
+  queryTimer=window.setTimeout(()=>{if(filters.query===value)void applyImmediate('query')},250);
 });
+watch(()=>filters.storage_source_id,value=>{
+  if(value===applied.storage_source_id)return;
+  void applyImmediate('storage_source_id');
+});
+function observeBulkBar(){
+  bulkObserver?.disconnect();bulkObserver=undefined;
+  if(!bulkBar.value){bulkReserve.value=0;return}
+  bulkReserve.value=bulkBar.value.getBoundingClientRect().height;
+  if(typeof ResizeObserver==='undefined')return;
+  const target=bulkBar.value;
+  bulkObserver=new ResizeObserver(entries=>{const height=entries[0]?.contentRect.height;if(typeof height==='number')bulkReserve.value=Math.ceil(height)});
+  bulkObserver.observe(target);
+}
+watch([hasSelection,()=>page.value?.items.length,layout,density],async()=>{await nextTick();observeBulkBar()},{flush:'post'});
 onMounted(()=>{
   void load(true);
   void reads.run('labels',signal=>getReviewLabels(props.context.projectId,signal),value=>{labelChoices.value=value});
@@ -399,12 +478,13 @@ onMounted(()=>{
   }),value=>{datasets.value=value});
   if(props.standalone&&props.deleteEnabled)void deletion.recover();
   if(detailId.value)open(detailId.value);
+  void nextTick(observeBulkBar);
 });
-onBeforeUnmount(()=>window.clearTimeout(queryTimer));
+onBeforeUnmount(()=>{window.clearTimeout(queryTimer);bulkObserver?.disconnect()});
 defineExpose({refresh,openClearProject,selectFiltered,clearSelection});
 </script>
 <template>
-<section class="catalog-preview material-library" :class="{'material-library-standalone':standalone,'has-bulk':standalone&&hasSelection}" :aria-label="standalone?'素材库':'素材库浏览'">
+<section class="catalog-preview material-library" :class="{'material-library-standalone':standalone,'has-bulk':standalone&&hasSelection}" :style="standalone&&hasSelection?{'--material-bulk-reserve':bulkReserve+'px'}:undefined" :aria-label="standalone?'素材库':'素材库浏览'">
  <div class="material-topbar">
   <div v-if="!standalone" class="compat-heading"><h2>素材库</h2><span>浏览素材与标注状态</span></div>
   <div class="material-top-actions">
@@ -431,13 +511,18 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection});
   <button v-for="[key,label] in tabs" :key="key" type="button" role="tab" :aria-selected="tab===key" :class="{active:tab===key}" @click="setTab(key as MaterialTab)">{{ label }}</button>
  </div>
  <div class="material-toolbar">
-  <el-input ref="filterSearch" v-model="filters.query" class="material-search" aria-label="素材名称" placeholder="搜索素材名称" :prefix-icon="Search" clearable @keydown.enter.prevent="search"/>
+  <el-input ref="filterSearch" v-model="filters.query" class="material-search" aria-label="素材名称" placeholder="搜索素材名称" :prefix-icon="Search" clearable @keydown.enter.prevent="applyImmediate('query')"/>
   <el-select v-model="filters.storage_source_id" class="material-source" aria-label="全部来源" placeholder="全部来源" clearable :value-on-clear="''">
    <el-option label="全部来源" value=""/><el-option v-for="row in sourceOptions" :key="row.id" :label="row.name" :value="row.id"/>
   </el-select>
   <div class="layout-controls" role="group" aria-label="素材展示方式">
    <el-button :icon="Grid" :aria-pressed="layout==='grid'" @click="layout='grid';remember()">网格</el-button>
    <el-button :icon="List" :aria-pressed="layout==='list'" @click="layout='list';remember()">列表</el-button>
+  </div>
+  <div v-if="layout==='grid'" class="density-controls" role="group" aria-label="图库显示密度">
+   <el-button :aria-pressed="density==='large'" title="大图，每张素材优先看清目标" @click="density='large';remember()">大图</el-button>
+   <el-button :aria-pressed="density==='standard'" title="标准图库密度" @click="density='standard';remember()">标准</el-button>
+   <el-button :aria-pressed="density==='compact'" title="紧凑浏览更多素材" @click="density='compact';remember()">紧凑</el-button>
   </div>
   <el-checkbox v-model="showBoxes">显示标注框</el-checkbox>
   <el-popover v-model:visible="filterOpen" trigger="click" placement="bottom-end" :width="360">
@@ -453,7 +538,7 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection});
     <label>质量状态<el-select v-model="filters.quality_status" aria-label="质量状态" placeholder="全部"><el-option label="全部" value=""/><el-option label="未检查" value="pending_decision"/><el-option label="已处理" value="processed"/><el-option label="有问题" value="issue"/></el-select></label>
     <label>数据集<el-select v-model="filters.dataset_id" aria-label="数据集" placeholder="全部数据集" filterable clearable :value-on-clear="''"><el-option label="全部数据集" value=""/><el-option v-for="row in datasets" :key="row.id" :label="row.name||row.id" :value="row.id"/></el-select></label>
     <div class="date-row"><label>起始日期<input v-model="filters.created_from" class="native-input" type="date" aria-label="起始日期"/></label><label>截止日期<input v-model="filters.created_to" class="native-input" type="date" aria-label="截止日期"/></label></div>
-    <div class="filter-actions"><el-button native-type="button" @click="resetFilters">重置</el-button><el-button type="primary" native-type="submit">应用筛选</el-button></div>
+    <div class="filter-actions"><el-button native-type="button" @click="resetFilters">重置</el-button><el-button native-type="button" @click="cancelFilters">取消</el-button><el-button type="primary" native-type="submit">应用筛选</el-button></div>
    </form>
   </el-popover>
  </div>
@@ -472,6 +557,7 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection});
  <div class="result-tools">
   <div class="result-summary"><strong>素材浏览</strong><span v-if="page">共 {{ page.total }} 张</span><span v-else-if="reads.busy.materials">正在读取素材</span><span v-else>素材列表未加载</span></div>
   <div v-if="standalone" class="selection-tools" role="group" aria-label="选择工具">
+   <el-button class="workspace-action-secondary" :aria-pressed="selectMode" @click="selectMode=!selectMode">{{selectMode?'退出多选':'多选'}}</el-button>
    <el-button :disabled="!page?.items.length||reads.busy.materials" @click="choosePage">选择本页</el-button>
    <el-button :disabled="!page?.items.length||reads.busy.materials" @click="invertPage">反选本页</el-button>
    <el-dropdown trigger="click" placement="bottom-end">
@@ -486,18 +572,18 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection});
  </div>
  <el-skeleton v-if="!page&&reads.busy.materials" :rows="8" animated/>
  <el-empty v-else-if="page&&!page.items.length" description="当前条件下没有素材"/>
- <div v-if="page" class="material-results" :class="layout" :aria-busy="reads.busy.materials">
+ <div v-if="page" class="material-results" :class="[layout,'density-'+density,{'selection-mode':selectMode}]" :aria-busy="reads.busy.materials">
   <template v-if="layout==='grid'">
    <article v-for="row in page.items" :key="row.id" class="material-card" :class="{'is-selected':selectedSet.has(row.id)}">
     <div class="material-image-wrap">
      <MaterialPreview framed :openable="true" :image="row" :project-id="context.projectId" :boxes="row.annotation_preview" :show-boxes="showBoxes" @open="open(row.id)"/>
-     <el-checkbox v-if="standalone" class="material-card-check" :model-value="selectedSet.has(row.id)" :aria-label="`选择 ${row.filename}`" :title="row.filename" @click.stop @change="(value:unknown)=>choose(row.id,!!value)"/>
+      <el-checkbox v-if="standalone" class="material-card-check" :model-value="selectedSet.has(row.id)" :aria-label="`选择 ${row.filename}`" :title="row.filename" @click.stop @change="(value:unknown)=>choose(row.id,!!value)"/>
     </div>
     <div class="material-card-copy">
      <div class="material-card-name" :title="row.filename">{{ row.filename }}</div>
      <div class="material-card-status"><WorkspaceStatus :tone="annotationTones[row.annotation_state||'']||'unknown'" :label="stateLabel(row)"/><span v-if="row.annotation_state==='annotated'||row.annotation_state==='confirmed_empty'">{{ boxText(row) }}</span></div>
      <div v-if="standalone" class="material-card-actions">
-      <el-button link type="primary" @click="cardAction(primaryAction(row).action,row)">{{ primaryAction(row).label }}</el-button>
+      <el-button class="workspace-action-soft" @click="cardAction(primaryAction(row).action,row)">{{ primaryAction(row).label }}</el-button>
       <OverflowActionMenu :label="`更多操作 ${row.filename}`">
        <el-dropdown-item @click="cardAction('view',row)">查看图片</el-dropdown-item>
        <el-dropdown-item @click="cardAction('ai',row)">AI 预标注</el-dropdown-item>
@@ -512,21 +598,38 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection});
    </article>
   </template>
   <template v-else>
-   <div class="material-list-head" aria-hidden="true"><span></span><span>素材</span><span>标注状态</span><span>标签 / 框数</span><span>来源</span><span>更新时间</span><span>操作</span></div>
+   <div class="material-list-head" aria-hidden="true"><span></span><span>素材</span><span>标注状态</span><span>标签 / 框数</span><span>来源</span><span>创建时间</span><span>操作</span></div>
    <article v-for="row in page.items" :key="row.id" class="material-list-row" :class="{'is-selected':selectedSet.has(row.id)}">
-    <el-checkbox v-if="standalone" :model-value="selectedSet.has(row.id)" :aria-label="`选择 ${row.filename}`" :title="row.filename" @change="(value:unknown)=>choose(row.id,!!value)"/>
+    <el-checkbox v-if="standalone" class="material-list-check" :model-value="selectedSet.has(row.id)" :aria-label="`选择 ${row.filename}`" :title="row.filename" @change="(value:unknown)=>choose(row.id,!!value)"/>
     <div class="list-file"><div class="list-thumb"><MaterialPreview framed :openable="true" :image="row" :project-id="context.projectId" :boxes="row.annotation_preview" :show-boxes="showBoxes" @open="open(row.id)"/></div><span class="material-list-name" :title="row.filename">{{ row.filename }}</span></div>
     <WorkspaceStatus :tone="annotationTones[row.annotation_state||'']||'unknown'" :label="stateLabel(row)"/>
-    <span class="material-list-meta" :title="'标签或框数量'">{{ row.labels?.length?row.labels.join('、'):boxText(row) }}</span>
+    <span class="material-list-meta" :title="[row.labels?.length?row.labels.join('、'):'无标签',boxText(row)].join(' · ')">{{ row.labels?.length?row.labels.join('、'):'无标签' }} · {{ boxText(row) }}</span>
     <span class="material-list-meta" :title="row.storage_source_id">{{ sourceName(row.storage_source_id) }}</span>
     <span class="material-list-meta" :title="row.created_at">{{ dateText(row.created_at) }}</span>
-    <div v-if="standalone" class="list-actions"><el-button link type="primary" @click="cardAction(primaryAction(row).action,row)">{{ primaryAction(row).label }}</el-button><OverflowActionMenu :label="`更多操作 ${row.filename}`"><el-dropdown-item @click="cardAction('view',row)">查看图片</el-dropdown-item><el-dropdown-item @click="cardAction('ai',row)">AI 预标注</el-dropdown-item><el-dropdown-item @click="cardAction(row.annotation_state==='needs_review'?'review':'annotate',row)">{{ row.annotation_state==='needs_review'?'审核':'人工标注' }}</el-dropdown-item><el-dropdown-item @click="cardAction('quality',row)">质量检查</el-dropdown-item><el-dropdown-item @click="cardAction('negative',row)">加入负样本池</el-dropdown-item><el-dropdown-item v-if="context.renameMaterial" divided @click="cardAction('rename',row)">改名</el-dropdown-item><el-dropdown-item v-if="deleteEnabled" divided :disabled="deletion.state.busy" @click="cardAction('delete',row)">删除</el-dropdown-item></OverflowActionMenu></div>
+    <div v-if="standalone" class="list-actions"><el-button class="workspace-action-soft" @click="cardAction(primaryAction(row).action,row)">{{ primaryAction(row).label }}</el-button><OverflowActionMenu :label="`更多操作 ${row.filename}`"><el-dropdown-item @click="cardAction('view',row)">查看图片</el-dropdown-item><el-dropdown-item @click="cardAction('ai',row)">AI 预标注</el-dropdown-item><el-dropdown-item @click="cardAction(row.annotation_state==='needs_review'?'review':'annotate',row)">{{ row.annotation_state==='needs_review'?'审核':'人工标注' }}</el-dropdown-item><el-dropdown-item @click="cardAction('quality',row)">质量检查</el-dropdown-item><el-dropdown-item @click="cardAction('negative',row)">加入负样本池</el-dropdown-item><el-dropdown-item v-if="context.renameMaterial" divided @click="cardAction('rename',row)">改名</el-dropdown-item><el-dropdown-item v-if="deleteEnabled" divided :disabled="deletion.state.busy" @click="cardAction('delete',row)">删除</el-dropdown-item></OverflowActionMenu></div>
     <span v-else class="list-actions"><el-button link type="primary" @click="open(row.id)">查看图片</el-button></span>
    </article>
   </template>
  </div>
- <footer v-if="page" class="preview-pagination"><span>第 {{ page.page }} / {{ page.total_pages }} 页 · 每页 {{ page.page_size }} 张</span><div class="preview-actions"><el-button :disabled="number<=1||reads.busy.materials" @click="turn(-1)">上一页</el-button><el-button :disabled="!page.has_next||reads.busy.materials" @click="turn(1)">下一页</el-button></div></footer>
- <div v-if="standalone&&hasSelection" class="material-bulk-bar" role="region" aria-label="已选素材操作">
+ <footer v-if="page" class="preview-pagination">
+  <span>第 {{ page.page }} / {{ page.total_pages }} 页 · 每页 {{ page.page_size }} 张</span>
+  <nav class="page-navigation" aria-label="素材分页">
+   <el-button :disabled="number<=1||reads.busy.materials" @click="turn(-1)">上一页</el-button>
+   <template v-for="(item,index) in pageButtons" :key="index">
+    <span v-if="item===null" class="page-gap" aria-hidden="true">…</span>
+    <el-button v-else class="page-number" :class="{current:item===page.page}" :aria-current="item===page.page?'page':undefined" :aria-label="`第 ${item} 页`" :disabled="reads.busy.materials" @click="goToPage(item)">{{ item }}</el-button>
+   </template>
+   <el-button :disabled="!page.has_next||reads.busy.materials" @click="turn(1)">下一页</el-button>
+   <el-button :disabled="number>=page.total_pages||reads.busy.materials" @click="goToPage(page.total_pages)">末页</el-button>
+  </nav>
+  <form class="page-jump" @submit.prevent="skipJump">
+   <label for="material-jump-1">跳至</label>
+   <input id="material-jump-1" v-model="jumpPage" class="native-input" type="number" min="1" :max="page.total_pages" inputmode="numeric" aria-label="跳转页码" :aria-invalid="!!jumpError" :title="jumpError||'输入页码后按 Enter'"/>
+   <span>页</span>
+   <el-button native-type="submit" :disabled="reads.busy.materials">跳页</el-button>
+  </form>
+ </footer>
+ <div v-if="standalone&&hasSelection" ref="bulkBar" class="material-bulk-bar" role="region" aria-label="已选素材操作">
   <div class="bulk-summary"><button type="button" class="bulk-count" @click="selectionOpen=true">已选 {{ selectedCount }} 张</button><span>{{ filteredAll?'筛选全选':'跨页选择' }}</span><span v-if="filteredAll&&excluded.length">已排除 {{ excluded.length }} 张</span><el-button link @click="clearSelection">清除选择</el-button></div>
   <div class="bulk-actions" role="group" aria-label="批量操作">
    <el-button type="primary" :disabled="filteredAll||!selected.length" :title="filteredAll?'筛选全选不能直接逐张标注，请保留筛选并明确勾选素材':''" @click="emit('bulk','annotate')">人工标注</el-button>
@@ -547,31 +650,48 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection});
   <p v-if="filteredAll" class="bulk-hint">筛选全选可执行批量任务；逐张人工标注请在保留筛选的情况下明确勾选素材。</p>
  </div>
  <MaterialRename v-if="renameTarget&&context.renameMaterial" :image="renameTarget" :context="context" @saved="renamed" @close="renameTarget=null"/>
- <el-drawer :model-value="drawer" title="素材详情" size="min(1080px,100vw)" :append-to-body="false" :lock-scroll="false" :before-close="close">
-  <nav v-if="detailPosition>=0&&page" class="detail-navigation" aria-label="浏览当前页素材"><span aria-live="polite">本页 {{ detailPosition+1 }} / {{ page.items.length }} 张</span><div class="preview-actions"><el-button class="workspace-action-tertiary" :disabled="detailPosition===0" @click="browseDetail(-1)">上一张</el-button><el-button class="workspace-action-tertiary" :disabled="detailPosition>=page.items.length-1" @click="browseDetail(1)">下一张</el-button></div></nav>
-  <el-skeleton v-if="reads.busy.detail" :rows="8" animated/><el-alert v-else-if="reads.errors.detail" :title="reads.errors.detail" type="error" :closable="false"/>
-  <template v-else-if="detail">
-   <h2 class="detail-filename">{{ detail.image.filename }}</h2>
-   <div class="detail-overview">
-    <div><MaterialPreview class="detail-media" :image="detail.image" :project-id="context.projectId" :boxes="detail.annotation.boxes" full :workbench="standalone" :native-size="standalone"/><el-alert v-if="detail.boxes_truncated" :title="`共 ${detail.boxes_total} 框，当前仅展示 ${detail.annotation.boxes.length} 框`" type="warning" :closable="false"/></div>
-    <section class="detail-facts" aria-label="标注与素材来源"><h3>标注与素材来源</h3>
-     <ReadOnlyFacts :fields="[['标注状态',status[detail.annotation.annotation_state]||detail.annotation.annotation_state],['正式标注框数',detail.boxes_total],['标注版本',detail.annotation.annotation_version],['最近标注时间',detail.annotation.updated_at],['已审核标签',detail.annotation.reviewed_label_codes],['图片宽度',detail.image.width],['图片高度',detail.image.height],['数据集',detail.image.dataset_id],['来源',sourceName(detail.image.storage_source_id)],['导入批次',detail.image.source_batch_id||detail.image.import_batch_id],['存储类型',detail.image.storage_type],['源文件可用性',detail.image.source_available===true?'后端确认可用':detail.image.source_available===false?'后端确认不可用':'未提供'],['标注异常',detail.image.annotation_issue_type],['创建时间',dateText(detail.image.created_at)],['质量状态',quality[detail.image.quality_status||'']||detail.image.quality_status]]"/>
-     <details><summary>技术详情</summary><ReadOnlyFacts :fields="[['素材 ID',detail.image.id],['大小（字节）',detail.image.size_bytes],['SHA256',detail.image.content_sha256]]"/></details>
-    </section>
+ <el-dialog :model-value="drawer" :title="detail?.image.filename||'素材详情'" width="min(1240px,calc(100vw - 48px))" align-center append-to-body
+  class="material-detail-dialog" :close-on-click-modal="false" @close="close">
+  <template #header="{titleId,titleClass}">
+   <div class="detail-dialog-title">
+    <h2 :id="titleId" :class="titleClass">{{ detail?.image.filename||'素材详情' }}</h2>
+    <p v-if="detail">{{detail.image.width||'未知'}} × {{detail.image.height||'未知'}} · {{status[detail.annotation.annotation_state]||detail.annotation.annotation_state||'状态待核对'}} · {{typeof detail.boxes_total==='number'?`${detail.boxes_total} 框`:'框数未知'}}</p>
    </div>
-   <section v-if="context.history" class="detail-history"><h3>历史使用</h3><el-button :loading="reads.busy.history" @click="readHistory()">读取历史使用记录</el-button><el-alert v-if="reads.errors.history" :title="reads.errors.history" type="error" :closable="false"/>
-    <div v-if="history||historyAlgorithms.length" class="history-filter"><label>算法范围<el-select v-model="historyAlgorithm" aria-label="历史算法范围" @change="chooseHistoryAlgorithm"><el-option label="项目内全部算法" value=""/><el-option v-for="row in historyAlgorithms" :key="row.id" :value="row.id" :label="row.name"/></el-select></label></div>
-    <div v-if="history"><p v-if="historyAlgorithm">当前算法：{{historyState[history.state||'']||'历史待核验'}} · 其他算法：{{history.other_algorithm_trained===true?'有训练暴露证据':history.coverage==='complete'&&history.other_algorithm_trained===false?'索引内未检出':'待核验'}}</p><p>已有训练证据 {{history.summary?.training_task_count??'未提供'}} 项 · 可能参与训练 {{history.summary?.possible_training_task_count??'未提供'}} 项 · 共 {{history.total}} 条</p><p>历史覆盖{{history.coverage==='complete'?'完整':'待核验'}}。训练和评测资格以服务端准入为准。</p><el-table :data="history.items" empty-text="未查询到使用记录；历史覆盖范围需以原记录为准"><el-table-column prop="task_id" label="训练任务" min-width="160"/><el-table-column prop="algorithm_name" label="算法" min-width="120"/><el-table-column label="样本角色" width="100"><template #default="{row}">{{historyRole[row.role]||row.role||'未提供'}}</template></el-table-column><el-table-column label="使用证据" min-width="105"><template #default="{row}">{{['证据未提供','仅入选','可能发生','已发生'][Math.min(3,Math.max(0,row.evidence??0))]}}</template></el-table-column><el-table-column prop="status" label="任务状态"/></el-table><div class="preview-actions"><el-button :disabled="history.page<=1||reads.busy.history" @click="readHistory(history.page-1)">上一页历史</el-button><span>第 {{ history.page }} 页</span><el-button :disabled="history.page*history.page_size>=history.total||reads.busy.history" @click="readHistory(history.page+1)">下一页历史</el-button></div></div>
-    <p v-else>点击后读取原历史记录。</p>
-   </section>
   </template>
+  <el-skeleton v-if="reads.busy.detail" :rows="8" animated/><el-alert v-else-if="reads.errors.detail" :title="reads.errors.detail" type="error" :closable="false"/>
+  <div v-else-if="detail" class="detail-overview">
+   <div class="detail-canvas">
+    <MaterialPreview class="detail-media" :image="detail.image" :project-id="context.projectId" :boxes="detail.annotation.boxes" full workbench :native-size="standalone"/>
+    <el-alert v-if="detail.boxes_truncated" :title="`共 ${detail.boxes_total} 框，当前仅展示 ${detail.annotation.boxes.length} 框`" type="warning" :closable="false"/>
+   </div>
+   <aside class="detail-sidebar">
+    <section class="detail-facts" aria-label="标注与素材来源"><h3>素材信息</h3>
+     <ReadOnlyFacts :fields="[['标注状态',status[detail.annotation.annotation_state]||detail.annotation.annotation_state],['正式标注框数',detail.boxes_total],['标注版本',detail.annotation.annotation_version],['最近标注时间',detail.annotation.updated_at],['已审核标签',detail.annotation.reviewed_label_codes],['图片宽度',detail.image.width],['图片高度',detail.image.height],['数据集',detail.image.dataset_id],['来源',sourceName(detail.image.storage_source_id)],['导入批次',detail.image.source_batch_id||detail.image.import_batch_id],['存储类型',detail.image.storage_type],['源文件可用性',detail.image.source_available===true?'后端确认可用':detail.image.source_available===false?'后端确认不可用':'未提供'],['标注异常',detail.image.annotation_issue_type],['创建时间',dateText(detail.image.created_at)],['质量状态',quality[detail.image.quality_status||'']||detail.image.quality_status]]"/>
+     <details class="detail-technical"><summary>技术详情</summary><ReadOnlyFacts :fields="[['素材 ID',detail.image.id],['大小（字节）',detail.image.size_bytes],['SHA256',detail.image.content_sha256]]"/></details>
+    </section>
+    <section v-if="context.history" class="detail-history"><h3>使用记录</h3><el-button :loading="reads.busy.history" @click="readHistory()">读取历史使用记录</el-button><el-alert v-if="reads.errors.history" :title="reads.errors.history" type="error" :closable="false"/>
+     <div v-if="history||historyAlgorithms.length" class="history-filter"><label>算法范围<el-select v-model="historyAlgorithm" aria-label="历史算法范围" @change="chooseHistoryAlgorithm"><el-option label="项目内全部算法" value=""/><el-option v-for="row in historyAlgorithms" :key="row.id" :value="row.id" :label="row.name"/></el-select></label></div>
+     <div v-if="history"><p v-if="historyAlgorithm">当前算法：{{historyState[history.state||'']||'历史待核验'}} · 其他算法：{{history.other_algorithm_trained===true?'有训练暴露证据':history.coverage==='complete'&&history.other_algorithm_trained===false?'索引内未检出':'待核验'}}</p><p>已有训练证据 {{history.summary?.training_task_count??'未提供'}} 项 · 可能参与训练 {{history.summary?.possible_training_task_count??'未提供'}} 项 · 共 {{history.total}} 条</p><p>历史覆盖{{history.coverage==='complete'?'完整':'待核验'}}。训练和评测资格以服务端准入为准。</p><el-table :data="history.items" empty-text="未查询到使用记录；历史覆盖范围需以原记录为准"><el-table-column prop="task_id" label="训练任务" min-width="140"/><el-table-column prop="algorithm_name" label="算法" min-width="100"/><el-table-column label="样本角色" width="84"><template #default="{row}">{{historyRole[row.role]||row.role||'未提供'}}</template></el-table-column><el-table-column label="使用证据" min-width="90"><template #default="{row}">{{['证据未提供','仅入选','可能发生','已发生'][Math.min(3,Math.max(0,row.evidence??0))]}}</template></el-table-column></el-table><div class="preview-actions"><el-button :disabled="history.page<=1||reads.busy.history" @click="readHistory(history.page-1)">上一页历史</el-button><span>第 {{ history.page }} 页</span><el-button :disabled="history.page*history.page_size>=history.total||reads.busy.history" @click="readHistory(history.page+1)">下一页历史</el-button></div></div>
+     <p v-else>点击后读取原历史记录。</p>
+    </section>
+   </aside>
+  </div>
   <template #footer>
-   <el-button @click="close">关闭</el-button>
-   <el-button v-if="detail&&standalone" type="primary" @click="cardAction(detail.annotation.annotation_state==='needs_review'?'review':'annotate',detail.image)">{{ detail.annotation.annotation_state==='needs_review'?'审核':'编辑标注' }}</el-button>
-   <el-button v-if="detail&&standalone&&deleteEnabled" type="danger" plain :disabled="deletion.state.busy" @click="deletion.prepare(detail.image.id)">删除该素材</el-button>
-   <el-button v-if="detail&&!standalone" tag="a" :href="nativeMaterialsHref">在素材库打开</el-button>
+   <div class="detail-dialog-footer">
+    <nav v-if="detailPosition>=0&&page" class="detail-navigation" aria-label="浏览当前页素材">
+     <el-button :disabled="detailPosition===0" @click="browseDetail(-1)">上一张</el-button>
+     <span aria-live="polite">本页 {{ detailPosition+1 }} / {{ page.items.length }} 张</span>
+     <el-button :disabled="detailPosition>=page.items.length-1" @click="browseDetail(1)">下一张</el-button>
+    </nav>
+    <div class="detail-footer-actions">
+     <el-button v-if="detail&&standalone&&deleteEnabled" type="danger" plain :disabled="deletion.state.busy" @click="deletion.prepare(detail.image.id)">删除该素材</el-button>
+     <el-button v-if="detail&&!standalone" tag="a" :href="nativeMaterialsHref">在素材库打开</el-button>
+     <el-button @click="close">关闭</el-button>
+     <el-button v-if="detail&&standalone" type="primary" @click="cardAction(detail.annotation.annotation_state==='needs_review'?'review':'annotate',detail.image)">{{ detail.annotation.annotation_state==='needs_review'?'审核':'编辑标注' }}</el-button>
+    </div>
+   </div>
   </template>
- </el-drawer>
+ </el-dialog>
  <el-dialog v-if="standalone" :model-value="selectionOpen" title="已选素材摘要" width="min(720px,94vw)" :close-on-click-modal="true" @close="selectionOpen=false">
   <p v-if="filteredAll">已选择全部筛选结果，跨页保留；当前已排除 {{ excluded.length }} 张，预计选择 {{ selectedCount }} 张。选择以服务端筛选范围为准。</p>
   <template v-else><p>已选 {{ selected.length }} 张，跨页保留。</p><ul class="selection-list"><li v-for="id in visibleSelection" :key="id"><span>{{ page?.items.find(row=>row.id===id)?.filename||id }}</span><el-button link @click="choose(id,false)">移除</el-button></li></ul><el-empty v-if="!selected.length" description="当前没有明确选择的素材"/><div v-if="selected.length>50" class="preview-actions"><el-button :disabled="selectionPage===1" @click="selectionPage--">上一页已选</el-button><el-button :disabled="selectionPage*50>=selected.length" @click="selectionPage++">下一页已选</el-button></div></template>
@@ -615,8 +735,9 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection});
 .material-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;margin:10px 0;padding:10px 12px;border:1px solid var(--ui-border-soft);border-radius:var(--ui-radius-panel);background:var(--workspace-surface)}
 .material-search{flex:1 1 210px;min-width:180px;max-width:360px}
 .material-source{width:min(210px,24%);min-width:140px}
-.layout-controls{display:flex;gap:2px}
-.layout-controls :deep([aria-pressed="true"]){background:var(--ui-shell-selected);color:var(--ui-primary-strong);border-color:var(--ui-shell-selected-border)}
+.layout-controls,.density-controls{display:flex;flex-wrap:wrap;gap:2px}
+.layout-controls :deep([aria-pressed="true"]),.density-controls :deep([aria-pressed="true"]){background:var(--ui-shell-selected);color:var(--ui-primary-strong);border-color:var(--ui-shell-selected-border)}
+.density-controls{padding-inline-start:4px}
 .filter-trigger{display:inline-flex;align-items:center;gap:5px}
 .filter-count{display:inline-grid;place-items:center;min-width:18px;height:18px;padding:0 5px;border-radius:999px;background:var(--ui-primary-soft);color:var(--ui-primary-strong);font-size:11px;font-weight:700}
 .applied-filters{display:flex;align-items:center;flex-wrap:wrap;gap:var(--ui-space-2);margin-block:6px 10px;color:var(--ui-text-secondary);font-size:var(--ui-font-small)}
@@ -630,16 +751,19 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection});
 .result-summary strong{color:var(--ui-text);font-size:14px}
 .selection-tools{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
 .selection-tools :deep(.el-button){margin:0}
-.material-results.grid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px;align-items:start}
-@media(max-width:1320px){.material-results.grid{grid-template-columns:repeat(5,minmax(0,1fr))}}
-@media(max-width:1100px){.material-results.grid{grid-template-columns:repeat(4,minmax(0,1fr))}}
-@media(max-width:840px){.material-results.grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
-@media(max-width:580px){.material-results.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.material-results.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,var(--material-card-min,200px)),1fr));gap:var(--material-grid-gap,12px);align-items:start}
+.material-results.grid.density-large{--material-card-min:260px;--material-grid-gap:16px}
+.material-results.grid.density-standard{--material-card-min:200px;--material-grid-gap:12px}
+.material-results.grid.density-compact{--material-card-min:150px;--material-grid-gap:8px}
 .material-card{display:flex;flex-direction:column;min-width:0;overflow:hidden;border:1px solid var(--ui-border-soft);border-radius:var(--ui-radius-panel);background:var(--workspace-surface);box-shadow:var(--ui-shadow-panel);transition:border-color var(--ui-motion-fast) var(--ui-ease),box-shadow var(--ui-motion-fast) var(--ui-ease)}
 .material-card.is-selected,.material-list-row.is-selected{border-color:var(--ui-primary);box-shadow:0 0 0 1px var(--ui-primary)}
 .material-image-wrap{position:relative;min-width:0;background:var(--ui-field-bg)}
 .material-image-wrap :deep(.material-media){--media-frame:4 / 3;border-radius:0}
-.material-card-check{position:absolute;inset-block-start:7px;inset-inline-start:7px;z-index:2;display:inline-flex;align-items:center;justify-content:center;min-width:26px;min-height:26px;padding:0;border:1px solid rgb(255 255 255 / 80%);border-radius:7px;background:rgb(255 255 255 / 92%);box-shadow:var(--ui-shadow-panel)}
+.material-card-check{position:absolute;inset-block-start:7px;inset-inline-start:7px;z-index:2;display:inline-flex;align-items:center;justify-content:center;min-width:26px;min-height:26px;padding:0;border:1px solid rgb(255 255 255 / 80%);border-radius:7px;background:rgb(255 255 255 / 92%);box-shadow:var(--ui-shadow-panel);opacity:0;pointer-events:none;transition:opacity var(--ui-motion-fast) var(--ui-ease)}
+.material-card:hover .material-card-check,.material-card:focus-within .material-card-check,.material-card.is-selected .material-card-check,.material-results.selection-mode .material-card-check{opacity:1;pointer-events:auto}
+.material-list-check{opacity:0;pointer-events:none;transition:opacity var(--ui-motion-fast) var(--ui-ease)}
+.material-list-row:hover .material-list-check,.material-list-row:focus-within .material-list-check,.material-list-row.is-selected .material-list-check,.material-results.selection-mode .material-list-check{opacity:1;pointer-events:auto}
+.material-card-check:focus-within,.material-list-check:focus-within{opacity:1;pointer-events:auto}
 .material-card-check :deep(.el-checkbox__label){display:none}
 .material-card-check :deep(.el-checkbox__inner){background:transparent}
 .material-card-check:has(.is-checked) :deep(.el-checkbox__inner){background:var(--ui-primary);border-color:var(--ui-primary)}
@@ -663,8 +787,14 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection});
 .preview-pagination,.preview-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 .preview-pagination{justify-content:space-between;margin-top:14px;color:var(--workspace-muted);font-size:12px}
 .preview-pagination :deep(.el-button){margin:0}
+.page-navigation,.page-jump{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+.page-number{min-inline-size:34px;padding-inline:6px!important;font-variant-numeric:tabular-nums}
+.page-number.current{--el-button-bg-color:var(--ui-primary-soft);--el-button-border-color:var(--ui-shell-selected-border);--el-button-text-color:var(--ui-primary-strong);font-weight:650}
+.page-gap{display:inline-grid;place-items:center;min-inline-size:20px;color:var(--ui-text-secondary)}
+.page-jump{padding-inline-start:8px;border-inline-start:1px solid var(--ui-border-soft);color:var(--ui-text-secondary)}
+.page-jump .native-input{width:62px;min-height:30px;padding:3px 6px;text-align:center;font-variant-numeric:tabular-nums}
 .material-bulk-bar{position:fixed;z-index:10;left:calc(var(--app-sidebar-size,244px) + var(--workspace-gutter,24px));right:var(--workspace-gutter,24px);bottom:16px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 14px;padding:10px 14px;border:1px solid var(--ui-shell-selected-border);border-radius:var(--ui-radius-panel);background:var(--ui-frost);box-shadow:var(--ui-shadow-float);backdrop-filter:blur(var(--ui-blur))}
-.material-library-standalone.has-bulk{padding-bottom:96px}
+.material-library-standalone.has-bulk{padding-bottom:calc(var(--material-bulk-reserve,0px) + 28px)}
 .bulk-summary{display:flex;align-items:center;flex-wrap:wrap;gap:8px;color:var(--workspace-muted);font-size:12.5px}
 .bulk-count{border:0;background:transparent;padding:0;color:var(--ui-primary-strong);font:inherit;font-weight:700;cursor:pointer}
 .bulk-count:focus-visible{outline:2px solid var(--ui-focus);outline-offset:2px;border-radius:3px}
@@ -679,23 +809,30 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection});
 .date-row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .filter-actions{display:flex;justify-content:flex-end;gap:8px;padding-top:4px}
 .filter-actions :deep(.el-button){margin:0}
-.detail-navigation{display:flex;align-items:center;justify-content:space-between;gap:var(--ui-space-2);flex-wrap:wrap;margin-block-end:var(--ui-space-3)}
+.detail-navigation{display:flex;align-items:center;justify-content:flex-start;gap:var(--ui-space-2);flex-wrap:wrap}
 .detail-navigation>span{color:var(--ui-text-secondary);font-size:var(--ui-font-secondary);font-variant-numeric:tabular-nums}
-.detail-filename{margin:0 0 var(--ui-space-3);font-size:var(--ui-font-heading);font-weight:var(--ui-weight-heading);overflow-wrap:anywhere}
-.detail-overview{display:grid;grid-template-columns:minmax(0,1.8fr) minmax(240px,1fr);gap:var(--ui-space-4);align-items:start}
+.detail-overview{display:grid;grid-template-columns:minmax(0,2.25fr) minmax(270px,1fr);gap:var(--ui-space-4);align-items:start;min-height:0}
 .detail-overview>div{min-inline-size:0}
-.detail-media{--material-canvas-height:clamp(220px,50dvh,540px)}
+.detail-canvas{display:grid;gap:8px;min-inline-size:0}
+.detail-media{--material-canvas-height:clamp(260px,58dvh,680px)}
+.detail-sidebar{display:grid;gap:12px;min-inline-size:0;max-block-size:clamp(320px,64dvh,720px);overflow:auto;overscroll-behavior:contain;padding-inline-end:2px}
+.detail-dialog-title h2{margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.detail-dialog-title p{margin:4px 0 0;color:var(--ui-text-secondary);font-size:13px;font-variant-numeric:tabular-nums}
+.detail-dialog-footer{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 12px;inline-size:100%}
+.detail-footer-actions{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:8px}
+.detail-footer-actions :deep(.el-button),.detail-dialog-footer :deep(.el-button){margin:0}
 .detail-facts,.detail-history{padding:var(--ui-space-3);min-width:0}
 .detail-facts{background:var(--ui-field-bg);border-radius:var(--ui-radius-panel)}
 .detail-facts h3,.detail-history h3{margin:0 0 var(--ui-space-3);font-size:var(--ui-font-card)}
 .detail-facts :deep(.readonly-facts){grid-template-columns:minmax(76px,.75fr) minmax(0,1.25fr);gap:5px 10px;margin:0 0 10px}
 .detail-facts summary{cursor:pointer;color:var(--ui-text-secondary);font-size:13px}
-.detail-history{margin-top:var(--ui-space-4);border-block-start:1px solid var(--ui-border-soft)}
+.detail-history{border-block-start:1px solid var(--ui-border-soft);padding-block-start:var(--ui-space-3)}
 .history-filter{margin-top:10px}
 .history-filter label{display:flex;align-items:center;gap:10px}
 .history-filter :deep(.el-select){width:min(260px,70%)}
 .selection-list{max-height:320px;overflow:auto;margin:10px 0;padding-left:20px;overflow-wrap:anywhere}
 .selection-list li{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:4px 0}
 @media(max-width:1180px){.material-list-head{display:none}.material-list-row{grid-template-columns:28px minmax(150px,1.4fr) 104px minmax(84px,.9fr) 140px}.material-list-row>:nth-child(4),.material-list-row>:nth-child(6){display:none}.material-list-row>:last-child{grid-column:5}}
-@media(max-width:760px){.detail-overview{grid-template-columns:minmax(0,1fr)}.detail-media{--material-canvas-height:clamp(180px,38dvh,340px)}.material-search{max-width:none;flex-basis:100%}.material-source{width:auto;flex:1 1 140px}.material-bulk-bar{left:12px;right:12px;bottom:8px}.material-library-standalone.has-bulk{padding-bottom:150px}}
+@media(max-width:980px){.detail-overview{grid-template-columns:minmax(0,1fr)}.detail-sidebar{max-block-size:none;overflow:visible}}
+@media(max-width:760px){.detail-media{--material-canvas-height:clamp(180px,38dvh,340px)}.material-search{max-width:none;flex-basis:100%}.material-source{width:auto;flex:1 1 140px}.material-bulk-bar{left:12px;right:12px;bottom:8px}.page-jump{padding-inline-start:0;border-inline-start:0}.material-results.grid.density-large,.material-results.grid.density-standard,.material-results.grid.density-compact{--material-card-min:142px}}
 </style>

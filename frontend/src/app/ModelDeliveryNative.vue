@@ -6,7 +6,8 @@ import {request} from './http';
 import {deliveryPresentationSnapshot} from '../../../static/modules/external-algorithm-publish.js';
 import type {ModelDeliveryContext,ModelDeliverySnapshot} from '../types/model-delivery';
 
-const props=defineProps<{projectId:string;algorithmId:string;versionId:string}>();
+const props=defineProps<{projectId:string;algorithmId:string;versionId:string;canRollback?:boolean}>();
+const emit=defineEmits<{rollback:[]}>();
 const route=useRoute(),router=useRouter(),controller=new AbortController();
 const listeners=new Set<(snapshot:ModelDeliverySnapshot)=>void>();
 const state=reactive<Record<string,unknown>>({journal:undefined,projectId:props.projectId,algorithmId:props.algorithmId,versionId:props.versionId,status:null,platformMode:'local',busy:'',error:'',message:'',uncertain:false,awaitingReadback:false,algorithmName:'',versionName:''});
@@ -69,6 +70,33 @@ async function publish(){
     await load();
   }
 }
+async function remoteCheck(){
+  if(controller.signal.aborted||state.busy||state.uncertain||state.awaitingReadback)return;
+  state.busy='checking';state.error='';
+  let message='',error='';
+  try{
+    const result=await request<{ok:boolean;checked?:boolean;reason?:string;error?:string;message?:string}>(
+      `${endpoint}/remote-check`,{method:'POST',signal:controller.signal});
+    if(controller.signal.aborted)return;
+    if(result.ok!==true||(result.checked===false&&result.reason!=='not_published')){
+      error=result.error||result.message||'新畅联远端状态未核实；当前不视为通过。';
+    }else{
+      message=result.reason==='not_published'
+        ?(result.message||'该版本尚未发布到新畅联，没有可核对的远端对象。')
+        :'已核对新畅联远端版本与权重状态；差异以当前交付状态为准。';
+    }
+  }catch(cause){
+    if(!controller.signal.aborted)error=cause instanceof Error?cause.message:'核对远端状态失败；当前状态保持未核实。';
+  }finally{
+    if(!controller.signal.aborted){
+      state.busy='';notify();
+      await load();
+      if(error)state.error=error;
+      if(message)state.message=message;
+      notify();
+    }
+  }
+}
 const bridge:ModelDeliveryContext={
   signal:controller.signal,
   snapshot:publishSnapshot,
@@ -76,6 +104,8 @@ const bridge:ModelDeliveryContext={
   actions:{
     refresh:load,
     publish:openConfirmation,
+    remoteCheck,
+    ...(props.canRollback?{rollback:()=>emit('rollback')}:{}),
     configure:()=>{void router.push({name:'platform-integration',params:{projectId:props.projectId},query:{back:route.fullPath}})},
     storage:()=>{void router.push({name:'storage-management',params:{projectId:props.projectId},query:{back:route.fullPath}})},
   },

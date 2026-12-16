@@ -51,6 +51,7 @@ const route=useRoute(),router=useRouter(),controller=new AbortController();
 onBeforeUnmount(()=>controller.abort());
 const reads=useReadScope(controller),actor=useWorkspace().actorKey;
 const publishing=ref(false),pending=ref<{attempts:number;key:string}>(),publishError=ref(''),publishNotice=ref('');
+const remoteBusy=ref(false),remoteNotice=ref(''),remoteError=ref('');
 const terminalStates=new Set(['PUBLISHED','PARTIAL','FAILED','BLOCKED_CONFIG']);
 const activeStates=new Set(['PREPARING','UPLOADING','PUBLISHING','SYNCING','RUNNING','QUEUED']);
 
@@ -115,10 +116,29 @@ async function publishVersion(){
   if(!controller.signal.aborted&&aid===selected.value&&vid===versionId.value)await loadStatus();
  }
 }
+async function remoteCheck(){
+ const aid=selected.value,vid=versionId.value;
+ if(!aid||!vid||remoteBusy.value||reads.busy.publication)return;
+ remoteBusy.value=true;remoteError.value='';remoteNotice.value='';
+ try{
+  const result=await request<{ok:boolean;checked?:boolean;reason?:string;error?:string;message?:string}>(
+   publicationUrl(aid,vid)+'/remote-check',{method:'POST',signal:controller.signal});
+  if(controller.signal.aborted)return;
+  if(result.ok!==true||(result.checked===false&&result.reason!=='not_published')){
+   throw new Error(result.error||result.message||'新畅联远端状态未核实；当前不视为通过。');
+  }
+  remoteNotice.value=result.reason==='not_published'
+   ?(result.message||'该版本尚未发布到新畅联，没有可核对的远端对象。')
+   :'远端对账完成；当前仍以发布记录与权重交付状态为准。';
+  await loadStatus();
+ }catch(cause){
+  if(!controller.signal.aborted)remoteError.value=cause instanceof Error?cause.message:'核对远端状态失败；当前状态保持未核实。';
+ }finally{remoteBusy.value=false}
+}
 watch(algorithmPage,()=>{reads.cancel('algorithms');algorithms.value=null;loadAlgorithms()},{immediate:true});
 watch([selected,versionPage],()=>{reads.cancel('versions');versions.value=null;loadVersions()},{immediate:true});
 watch([selected,versionId],()=>{
- reads.cancel('publication');status.value=null;pending.value=undefined;publishError.value='';publishNotice.value='';
+  reads.cancel('publication');status.value=null;pending.value=undefined;publishError.value='';publishNotice.value='';remoteError.value='';remoteNotice.value='';
  if(!selected.value||!versionId.value)return;
  try{const record=sessionStorage.getItem(pendingKey(selected.value,versionId.value));if(record)pending.value=JSON.parse(record)}
  catch{publishError.value='无法读取原发布操作，请使用原入口核验。';pending.value={attempts:Number.MAX_SAFE_INTEGER,key:''}}
@@ -256,8 +276,11 @@ const publicationFacts=computed<[string,unknown][]>(()=>{
     <div class="publish-actions">
       <el-button v-if="canPublish" type="primary" :loading="publishing" @click="publishVersion">{{status.publication?.status==='FAILED'||status.publication?.status==='PARTIAL'?'确认按原版本重试':'确认发布当前版本'}}</el-button>
       <el-button v-if="pending" :loading="reads.busy.publication" @click="loadStatus">核对原版本发布状态</el-button>
+      <el-button :loading="remoteBusy" :disabled="!!remoteBusy||reads.busy.publication" @click="remoteCheck">核对远端状态</el-button>
       <p v-if="publishNotice" role="status">{{publishNotice}}</p>
+      <p v-if="remoteNotice" role="status">{{remoteNotice}}</p>
       <el-alert v-if="publishError" :title="publishError" type="warning" :closable="false"/>
+      <el-alert v-if="remoteError" :title="remoteError" type="warning" :closable="false"/>
      </div>
      <h3>发布记录</h3>
     <el-alert v-if="!status.publication" title="尚未创建发布记录：该版本还没有进入外部交付流程。" type="info" :closable="false"/>
@@ -275,7 +298,7 @@ const publicationFacts=computed<[string,unknown][]>(()=>{
      <el-table-column label="发布准入状态（独立事实）" min-width="210"><template #default="{row}"><el-tag :type="quality(row).formal_activation_eligible===true?'success':'warning'">{{ quality(row).formal_activation_eligible===true?'可正式启用':quality(row).formal_activation_eligible===false?'不可正式启用':'未提供 · 不视为可正式启用' }}</el-tag><small>后端 formal_activation_eligible={{ quality(row).formal_activation_eligible===true?'true':quality(row).formal_activation_eligible===false?'false':'未提供' }}</small><small v-if="quality(row).code">准入码 {{ quality(row).code }}</small><small v-if="reasonsText(quality(row).reasons)">原因：{{ reasonsText(quality(row).reasons) }}</small></template></el-table-column>
      <el-table-column label="交付呈现（后端原值）" min-width="200"><template #default="{row}"><el-tag :type="presentation(row).type">{{ presentation(row).raw }}</el-tag><small>{{ presentation(row).label }}</small><small v-if="presentation(row).note">{{ presentation(row).note }}</small><small>仅附件可交付：{{ quality(row).attachment_delivery_allowed===true?'是':quality(row).attachment_delivery_allowed===false?'否':'未提供' }}</small></template></el-table-column>
     </el-table>
- <p><small>数值质量、硬件验证、发布准入分别由后端投影原样展示，互不替代。远端对账及回退仍属于旧版兼容能力。</small></p>
+  <p><small>数值质量、硬件验证、发布准入分别由后端投影原样展示，互不替代。远端对账由原发布 Owner 只读核对；版本回退在算法库的合法相邻版本入口执行，不提供无确认的远端回退。</small></p>
    </template>
   </section>
   <el-empty v-if="!algorithms&&!reads.busy.algorithms" description="暂无外部平台算法"/>

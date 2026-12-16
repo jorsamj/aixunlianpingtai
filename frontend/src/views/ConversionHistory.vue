@@ -1,4 +1,4 @@
-﻿<script setup lang="ts">
+<script setup lang="ts">
 import {onMounted,reactive,ref} from 'vue';
 import type {BrowseContext,ConversionPage,ConversionRecord} from '../types/model-browse';
 import {modelBrowseApi,shownValue} from '../api/model-browse';
@@ -20,6 +20,7 @@ const importPage=ref(1);
 function importPageTo(page:number){if(page<1)return;importPage.value=page;load(true);}
 function log(){const id=record.value?.id;if(!id)return;close();props.context.openConversionLog?.(id)}
 function openNativeDetail(){const id=record.value?.id;if(!id)return;close();props.context.openConversionDetail?.(id)}
+function openDetail(row:ConversionRecord){if(props.context.openConversionDetail){props.context.openConversionDetail(row.id);return}record.value=row}
 function manage(){close();if(selection)props.context.openLegacy(selection)}
 function close(){record.value=null}
 function nativeDetailHref(id:string){
@@ -67,9 +68,9 @@ onMounted(()=>void load());
   <el-table-column label="目标 / 参数" min-width="150"><template #default="{row}">{{ row.target_name||row.target||'目标未提供' }}<small class="browse-secondary">芯片 {{ shownValue(row.params?.chip||row.params?.soc_version) }} · {{ shownValue(row.params?.precision) }}</small><small class="browse-secondary">SDK {{ shownValue(row.params?.sdk_version) }}</small></template></el-table-column>
   <el-table-column label="执行状态" min-width="145"><template #default="{row}"><el-tag type="info" effect="plain">{{ row.status||'未提供' }}</el-tag><small class="browse-secondary">{{ row.stage||'阶段未提供' }} · {{ shownValue(row.progress) }}{{ typeof row.progress==='number'?'%':'' }}</small><small class="browse-secondary">{{ row.resource_name||row.worker_id||'执行资源未提供' }}</small></template></el-table-column>
   <el-table-column label="产物 / 诊断" min-width="180"><template #default="{row}"><small class="history-ellipsis" :title="row.outputs?.length?row.outputs.map((item:any)=>item.file_name||'名称未提供').join(' / '):'没有提供输出产物'">{{ row.outputs?.length?row.outputs.map((item:any)=>item.file_name||'名称未提供').join(' / '):'没有提供输出产物' }}</small><small class="browse-secondary history-ellipsis" :title="row.error||row.message||row.resource_wait_reason||'诊断未提供'">{{ row.error||row.message||row.resource_wait_reason||'诊断未提供' }}</small></template></el-table-column>
-  <el-table-column label="" width="65"><template #default="{row}"><el-button link type="primary" :aria-label="`查看转换${row.id}详情`" @click="record=row">详情</el-button></template></el-table-column>
+   <el-table-column label="" width="75"><template #default="{row}"><el-button class="workspace-action-soft" :aria-label="`查看转换${row.id}详情`" @click="openDetail(row)">详情</el-button></template></el-table-column>
  </el-table><footer v-if="history" class="preview-pagination"><span>共 {{ history.total }} 条 · 当前版本范围</span><el-pagination layout="prev, pager, next" :pager-count="5" :page-size="20" :total="history.total" :current-page="history.page" @current-change="changePage"/></footer></section></template>
- <el-drawer :model-value="!!record" title="转换任务诊断与证据" size="min(700px, 100vw)" :append-to-body="false" :lock-scroll="false" :before-close="close"><div v-if="record" class="evidence-details">
+ <el-dialog :model-value="!!record" title="转换任务诊断与证据" width="min(760px,calc(100vw - 48px))" align-center append-to-body class="conversion-record-dialog" @close="close"><div v-if="record" class="evidence-details">
   <section class="conversion-evidence-overview">
    <h3>{{record.target_name||record.target||'转换记录'}}</h3>
    <dl class="workspace-inline-facts conversion-evidence-facts">
@@ -89,7 +90,7 @@ onMounted(()=>void load());
   <h3>执行信息</h3><ReadOnlyFacts :fields="[['任务状态',record.task_status],['Durable 状态',record.durable_status],['当前阶段',record.stage],['进度',record.progress],['执行资源',record.resource_name],['Worker',record.worker_id],['创建',record.created_at],['开始',record.started_at],['完成',record.finished_at]]"/><ReadOnlyFacts :fields="Object.entries(record.execution_evidence||{})"/>
   <h3>输出产物</h3><p v-if="!record.outputs?.length" class="evidence-note">没有提供产物证据，不能据此生成下载链接。</p><article v-for="(output,index) in record.outputs||[]" :key="index" class="artifact-evidence"><strong>{{ output.file_name||'文件名未提供' }}</strong><ReadOnlyFacts :fields="[['文件存在',output.exists===true?'文件存在（不代表完整性通过）':output.exists===false?'文件不存在':'未核验'],['SHA256',output.sha256],['大小（MB）',output.size_mb],['大小（字节）',output.size_bytes],['完整性记录',output.validation_status]]"/></article><p v-if="record.outputs_truncated">仅展示前20个输出，完整记录请使用原管理入口。</p>
   <h3>诊断</h3><ReadOnlyFacts :fields="[['错误代码',record.error_code],['错误',record.error],['消息',record.message],['建议',record.solution],['等待原因',record.resource_wait_reason]]"/><ReadOnlyFacts :fields="Object.entries(record.hardware_verification||{})"/>
- </div><template #footer><el-button @click="close">返回当前记录列表</el-button><el-button v-if="record&&context.openConversionDetail" @click="openNativeDetail">转换任务详情</el-button><el-button v-if="record&&!context.openConversionDetail" tag="a" type="primary" :href="nativeDetailHref(record.id)">原生转换任务详情</el-button><el-button v-if="record&&context.openConversionLog" @click="log">任务日志</el-button><el-button v-if="!shellHeading" @click="manage">完整操作与验证</el-button></template></el-drawer>
+ </div><template #footer><el-button @click="close">返回当前记录列表</el-button><el-button v-if="record&&context.openConversionDetail" type="primary" @click="openNativeDetail">转换任务详情</el-button><el-button v-if="record&&!context.openConversionDetail" tag="a" type="primary" :href="nativeDetailHref(record.id)">转换任务详情</el-button><el-button v-if="record&&context.openConversionLog" @click="log">任务日志</el-button><el-button v-if="!shellHeading" @click="manage">完整操作与验证</el-button></template></el-dialog>
 </section></template>
 
 <style scoped>

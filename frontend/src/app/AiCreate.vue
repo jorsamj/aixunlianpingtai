@@ -292,8 +292,19 @@ const snapshot=computed<AiAnnotationCreateSnapshot>(()=>({
 }));
 const context:AiAnnotationCreateContext={signal:controller.signal,snapshot:()=>snapshot.value,
   subscribe:listener=>watch(snapshot,listener,{immediate:true}),
-  actions:{step:value=>{step.value=value},close:()=>router.push(taskList),legacy:()=>undefined}};
+  actions:{step:value=>{step.value=value},close:closeCreate,legacy:()=>undefined}};
+function closeCreate(){
+  const back=typeof route.query.back==='string'?route.query.back:'';
+  if(back.startsWith('/projects/')){
+    try{
+      const target=router.resolve(back);
+      if(target.params.projectId===projectId){void router.push(target);return}
+    }catch{/* Invalid legacy return targets fall back to the task directory. */}
+  }
+  void router.push(taskList);
+}
 onBeforeRouteLeave(()=>!submitting.value);
+defineExpose({hasActiveWork:()=>submitting.value||recovering.value||!!pending.value});
 function beforeLeave(event:Event){if(submitting.value)event.preventDefault();}
 onMounted(()=>{
   readJournal();if(pending.value)step.value=3;

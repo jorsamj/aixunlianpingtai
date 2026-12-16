@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {computed,onBeforeUnmount,onMounted,ref} from 'vue';
+import {computed,defineAsyncComponent,onBeforeUnmount,onMounted,reactive,ref,watch} from 'vue';
 import {useRoute,useRouter} from 'vue-router';
 import {ArrowDown,Files,Upload} from '@element-plus/icons-vue';
 import MaterialLibrary from '../views/MaterialLibrary.vue';
@@ -13,6 +13,8 @@ import {freezeAiMaterials,summarizeAiMaterials} from '../api/ai-annotation-creat
 import {browseError} from '../api/model-browse';
 import {materialSelectionKey,readMaterialSelection,saveMaterialSelection,startAnnotationQueue,validMaterialRevision} from './material-selection';
 import {storageSourcesUrl,type StorageSource} from './storage-management';
+const MaterialUploadView=defineAsyncComponent(()=>import('./MaterialUpload.vue'));
+const ZipImportView=defineAsyncComponent(()=>import('./ZipImport.vue'));
 
 type UploadSource={id:string;name:string;enabled:boolean;is_default:boolean};
 type BulkAction='annotate'|'review'|'ai'|'quality'|'negative'|'governance'|'classify'|'ready'|'export';
@@ -57,7 +59,9 @@ const restoredScope=!!actorKey&&!restoredExplicit&&validMaterialRevision(filtere
   filteredScope?.filters&&normalizedFilter(filteredScope.filters)===normalizedFilter(filters);
 let current:MaterialMemory={
   filters,page:Number.isSafeInteger(page)&&page>=1?page:1,
-  layout:queryValue('layout')==='list'?'list':'grid',detailId:queryValue('detail'),selectedItems:[],restoredExplicit,explicitRevision,
+  layout:queryValue('layout')==='list'?'list':'grid',
+  density:['large','standard','compact'].includes(queryValue('density'))?queryValue('density') as MaterialMemory['density']:'standard',
+  detailId:queryValue('detail'),selectedItems:[],restoredExplicit,explicitRevision,
   filteredAll:!!restoredScope,
   excludedItems:restoredScope&&Array.isArray(filteredScope?.excludedItems)?filteredScope.excludedItems:[],
   selectionRevision:restoredScope?filteredScope?.selectionRevision:undefined,
@@ -69,6 +73,10 @@ const datasets=ref(false),datasetSelection=ref<string[]>([]);
 const datasetFilters=ref<MaterialFilters>(filters);
 const datasetExclusions=ref<string[]>();
 const uploadDialog=ref(false),uploadSource=ref('default_local'),uploadSourcesLoaded=ref(false),uploadSourcesError=ref('');
+const uploadKind=ref<'images'|'zip'>('images');
+const uploadMounted=reactive({images:false,zip:false});
+const uploadMountKey=ref(0);
+const uploadView=ref<{hasActiveWork?:()=>boolean}|null>(null);
 const uploadSources=ref<UploadSource[]>([]);
 
 function safeBackPath(value:unknown){
@@ -87,6 +95,7 @@ function routeQuery(value:MaterialMemory):Record<string,string|string[]>{
   const query=filterRouteQuery(value.filters);
   if(value.page>1)query.page=String(value.page);
   if(value.layout==='list')query.layout='list';
+  if(value.density&&value.density!=='standard')query.density=value.density;
   if(value.detailId)query.detail=value.detailId;
   if(returnToHref.value)query.returnTo=returnToHref.value;
   const back=safeBackPath(route.query.back);
@@ -127,15 +136,27 @@ async function loadUploadSources(){
 }
 function openUploadDialog(){
   void loadUploadSources();
+  uploadMounted.images=true;
   uploadDialog.value=true;
 }
 function goUpload(kind:'images'|'zip',source?:string){
-  const query:Record<string,string|undefined>={...routeQuery(current),back:materialBack.value};
-  if(kind==='images')query.target_storage_source_id=source||uploadSource.value||'default_local';
-  uploadDialog.value=false;
-  if(kind==='images')void router.push({name:'material-upload',params:{projectId},query});
-  else void router.push({name:'material-zip-import',params:{projectId},query});
+  uploadKind.value=kind;
+  uploadMounted[kind]=true;
+  if(kind==='images'&&source)uploadSource.value=source;
+  void loadUploadSources();
+  uploadDialog.value=true;
 }
+watch(uploadKind,kind=>{uploadMounted[kind]=true});
+watch(uploadSource,(value,previous)=>{
+  if(!uploadMounted.images||value===previous)return;
+  if(uploadView.value?.hasActiveWork?.()){
+    uploadSource.value=previous;
+    uploadSourcesError.value='当前上传仍有未完成或待核验请求，保存位置保持不变。';
+    return;
+  }
+  uploadSourcesError.value='';
+  uploadMountKey.value+=1;
+});
 const context:MaterialContext={
   projectId,projectName:workspace.projects.find(project=>project.id===projectId)?.name||'',actorKey,signal:controller.signal,get:request,
   memory:{
@@ -204,8 +225,8 @@ function annotateSelection(){
 function pushAiForImage(id:string){
   if(!actorKey||workspace.actorKey!==actorKey)return;
   aiHandoffError.value='';
-  void router.push({name:'ai-create',params:{projectId},
-    query:{...routeQuery(current),material_scope:'selected',back:materialBack.value},
+  void router.push({name:'ai-tasks',params:{projectId},
+    query:{...routeQuery(current),material_scope:'selected',back:materialBack.value,create:'1'},
     state:{aiCreateSelection:{projectId,actorKey,imageIds:[id],exclusions:[]}}});
 }
 function pushCleaning(selection:{scope:'SELECTED'|'FILTERED';image_ids?:string[];filters?:Record<string,unknown>;excluded_image_ids?:string[];repository_revision?:number},count:number){
@@ -283,8 +304,8 @@ async function locationFor(action:string){
       }
       if(controller.signal.aborted||workspace.actorKey!==actorKey||JSON.stringify(current)!==JSON.stringify(snapshot))
         throw new Error('当前素材范围已变化，请重新进入。');
-      await router.push({name:'ai-create',params:{projectId},
-        query:{...filterRouteQuery(scope),material_scope:frozen?'frozen':imageIds.length?'selected':'filters',back:materialBack.value},
+      await router.push({name:'ai-tasks',params:{projectId},
+        query:{...filterRouteQuery(scope),material_scope:frozen?'frozen':imageIds.length?'selected':'filters',back:materialBack.value,create:'1'},
         state:frozen||imageIds.length?{aiCreateSelection:{projectId,actorKey,imageIds,frozen,exclusions}}:undefined});
     }catch(cause){if(!controller.signal.aborted)aiHandoffError.value=browseError(cause)}
     finally{aiHandoffBusy.value=false}
@@ -362,7 +383,7 @@ onMounted(()=>{
     :ids="governanceScope.ids" :filters="governanceScope.filters" :filter-exclusions="governanceScope.excluded" :filter-revision="governanceScope.revision" @changed="library?.refresh()" />
   <MaterialDatasets v-model:open="datasets" :project-id="projectId" :actor-key="actorKey"
     :selected="datasetSelection" :filters="datasetFilters" :filter-exclusions="datasetExclusions" @changed="library?.refresh()" />
-  <el-dialog v-model="uploadDialog" title="上传素材" width="min(640px,94vw)" align-center append-to-body class="material-upload-dialog">
+  <el-dialog v-model="uploadDialog" title="上传素材" width="min(760px,calc(100vw - 32px))" align-center append-to-body class="material-upload-dialog" :destroy-on-close="false">
     <div class="upload-location">
       <label for="material-upload-source">保存位置</label>
       <el-select id="material-upload-source" v-model="uploadSource" aria-label="保存位置" :disabled="!uploadSourceOptions().length">
@@ -371,21 +392,17 @@ onMounted(()=>{
       <p>图片上传保存到所选位置；ZIP 导入当前保存到平台本地存储。</p>
       <el-alert v-if="uploadSourcesError" :title="uploadSourcesError" type="warning" :closable="false"/>
     </div>
-    <div class="upload-choices">
-      <button type="button" class="upload-choice" @click="goUpload('images')">
-        <span class="upload-choice-icon"><el-icon><Upload/></el-icon></span>
-        <strong>上传图片</strong>
-        <span>图片文件</span>
-        <em>选择图片</em>
-      </button>
-      <button type="button" class="upload-choice" @click="goUpload('zip')">
-        <span class="upload-choice-icon"><el-icon><Files/></el-icon></span>
-        <strong>上传 ZIP</strong>
-        <span>图片 / 标注包</span>
-        <em>选择 ZIP</em>
-      </button>
+    <div class="upload-kind-tabs" role="tablist" aria-label="上传方式">
+      <button type="button" role="tab" :aria-selected="uploadKind==='images'" :class="{active:uploadKind==='images'}" @click="uploadKind='images'"><el-icon><Upload/></el-icon><span>图片上传</span></button>
+      <button type="button" role="tab" :aria-selected="uploadKind==='zip'" :class="{active:uploadKind==='zip'}" @click="uploadKind='zip'"><el-icon><Files/></el-icon><span>ZIP 导入</span></button>
     </div>
-    <template #footer><el-button @click="uploadDialog=false">取消</el-button></template>
+    <div v-if="uploadMounted.images" v-show="uploadKind==='images'" role="tabpanel" aria-label="图片上传" class="upload-panel">
+      <MaterialUploadView ref="uploadView" :key="'images-'+uploadMountKey" embedded :target-source="uploadSource" @close="uploadDialog=false"/>
+    </div>
+    <div v-if="uploadMounted.zip" v-show="uploadKind==='zip'" role="tabpanel" aria-label="ZIP 导入" class="upload-panel upload-panel-zip">
+      <ZipImportView/>
+    </div>
+    <template #footer><el-button @click="uploadDialog=false">关闭</el-button></template>
   </el-dialog>
 </template>
 
@@ -395,15 +412,13 @@ onMounted(()=>{
 .upload-location{display:grid;gap:8px;margin-bottom:16px}
 .upload-location label{font-size:13px;font-weight:600;color:var(--ui-text)}
 .upload-location p{margin:0;color:var(--workspace-muted);font-size:12px;line-height:1.5}
-.upload-choice{border:1px solid var(--ui-border-soft);border-radius:12px;background:var(--workspace-surface);padding:20px 16px;display:flex;flex-direction:column;align-items:center;gap:6px;cursor:pointer;color:var(--ui-text);font:inherit;text-align:center;transition:border-color var(--ui-motion-fast) var(--ui-ease),box-shadow var(--ui-motion-fast) var(--ui-ease),transform var(--ui-motion-fast) var(--ui-ease)}
-.upload-choice:hover{border-color:var(--ui-primary);box-shadow:var(--ui-shadow-panel);transform:translateY(-1px)}
-.upload-choice:focus-visible{outline:2px solid var(--ui-focus);outline-offset:2px}
-.upload-choice-icon{display:grid;place-items:center;width:38px;height:38px;border-radius:10px;background:var(--ui-primary-soft);color:var(--ui-primary-strong);font-size:18px}
-.upload-choice strong{font-size:15px}
-.upload-choice span:not(.upload-choice-icon){color:var(--workspace-muted);font-size:12px}
-.upload-choice em{font-style:normal;margin-top:6px;color:var(--ui-primary-strong);font-size:12px;font-weight:650}
-@media(max-width:560px){.upload-choices{grid-template-columns:1fr}}
-.upload-choices{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.upload-kind-tabs{display:flex;gap:4px;margin-bottom:12px;border-bottom:1px solid var(--ui-border-soft)}
+.upload-kind-tabs button{display:inline-flex;align-items:center;gap:6px;min-height:36px;padding:0 12px;border:0;border-bottom:2px solid transparent;background:transparent;color:var(--ui-text-secondary);font:inherit;font-size:13px;cursor:pointer}
+.upload-kind-tabs button:hover{color:var(--ui-text);background:var(--ui-action-neutral-hover)}
+.upload-kind-tabs button.active{color:var(--ui-primary-strong);border-bottom-color:var(--ui-primary);font-weight:650}
+.upload-kind-tabs button:focus-visible{outline:2px solid var(--ui-focus);outline-offset:-2px}
+.upload-panel{min-inline-size:0;padding-top:2px}
+.upload-panel-zip{border:1px solid var(--ui-border-soft);border-radius:var(--ui-radius-panel);padding:12px}
 </style>
 <style>
 .material-more-menu .danger-item{color:var(--el-color-danger)}

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {computed,onBeforeUnmount,onMounted,ref} from 'vue';
+import {computed,defineAsyncComponent,onBeforeUnmount,onMounted,ref} from 'vue';
 import {useRoute,useRouter} from 'vue-router';
 import type {AiFailure,AiTask,AiTaskPage} from '../types/ai-tasks';
 import {aiTaskReaderApi} from '../api/ai-task-reader';
@@ -10,6 +10,7 @@ import {useReadScope} from '../composables/useReadScope';
 import {request} from './http';
 import {annotationTaskView,type AnnotationTaskViewModel} from '../../../static/modules/annotation-task-view.js';
 import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
+const AiCreateView=defineAsyncComponent(()=>import('./AiCreate.vue'));
 
 const route=useRoute(),router=useRouter(),projectId=String(route.params.projectId);
 const controller=new AbortController(),reads=useReadScope(controller),api=aiTaskReaderApi({projectId,get:request});
@@ -71,8 +72,28 @@ const contextQuery=computed(()=>{
  for(const key of ['returnTo','back']){const value=route.query[key];if(typeof value==='string'&&value)query[key]=value}
  return query;
 });
-const createTarget=computed(()=>({name:'ai-create',params:{projectId},query:contextQuery.value}));
+const createOpen=computed(()=>route.query.create==='1');
+const createTarget=computed(()=>({name:'ai-tasks',params:{projectId},query:{...contextQuery.value,create:'1'}}));
 const cleaningTarget=computed(()=>({name:'native-cleaning',params:{projectId},query:contextQuery.value}));
+const createView=ref<{hasActiveWork?:()=>boolean}|null>(null),createNotice=ref('');
+function closeCreate(){
+ const back=typeof route.query.back==='string'?route.query.back:'';
+ if(back.startsWith('/projects/')){
+  try{
+   const target=router.resolve(back);
+   if(target.params.projectId===projectId){void router.replace(target);return}
+  }catch{/* Fall through to the task directory when the legacy back target is invalid. */}
+ }
+ const query={...route.query};delete query.create;
+ void router.replace({name:'ai-tasks',params:{projectId},query});
+}
+function finishCloseCreate(done:()=>void){
+ if(createView.value?.hasActiveWork?.()){
+  createNotice.value='任务正在提交或恢复原请求，请先核对该请求状态，不能直接关闭。';
+  return;
+ }
+ closeCreate();done();
+}
 onBeforeUnmount(()=>{alive=false;controller.abort();stopDetailPoll();detailController?.abort();failureController?.abort();actionController?.abort()});
 onBeforeUnmount(()=>{exportController?.abort();exportController=null});
 function openDetail(row:AiTask){
@@ -272,7 +293,11 @@ onMounted(async()=>{
 });
 </script>
 <template><section class="ai-tasks" aria-label="AI 标注任务">
- <header class="ai-list-toolbar"><div class="ai-tasks-links"><el-button tag="router-link" type="primary" :to="createTarget">创建任务</el-button><el-button class="workspace-action-tertiary" tag="router-link" :to="cleaningTarget">清洗任务</el-button></div></header>
+ <nav class="ai-task-tabs" role="tablist" aria-label="自动标注及清洗业务">
+  <button type="button" role="tab" aria-selected="true">AI 标注任务</button>
+  <button type="button" role="tab" aria-selected="false" @click="router.push(cleaningTarget)">自动清洗任务</button>
+ </nav>
+ <header class="ai-list-toolbar"><div class="ai-tasks-links"><el-button tag="router-link" type="primary" :to="createTarget">新建任务</el-button></div></header>
  <el-alert v-if="typeof route.query.created==='string'" :title="`任务已创建：${route.query.created}`" type="success" :closable="false"/>
  <form @submit.prevent="search"><el-select v-model="status" aria-label="AI任务状态"><el-option label="全部状态" value=""/><el-option v-for="(name,code) in statuses" :key="code" :label="name" :value="code"/></el-select><el-button native-type="submit" class="workspace-action-secondary" :disabled="reads.busy.tasks">查询</el-button><el-button class="workspace-action-ghost" :disabled="reads.busy.tasks" @click="load">刷新任务列表</el-button></form>
  <el-alert v-if="reads.errors.tasks" :title="reads.errors.tasks" type="error" :closable="false"/>
@@ -288,7 +313,7 @@ onMounted(async()=>{
     <el-table-column label="操作" min-width="210"><template #default="{row}"><div class="ai-tasks-actions"><el-button link type="primary" @click.stop="openDetail(row)">查看进度</el-button><el-button v-if="view(row).canReview" link type="primary" @click.stop="openReview(row.id)">进入审核</el-button></div></template></el-table-column>
  </el-table>
  <footer v-if="page"><span>第 {{index+1}} 页 · 本页 {{page.items.length}} 条</span><el-button :disabled="index<1||reads.busy.tasks" @click="previous">上一页</el-button><el-button :disabled="!page.next_cursor||reads.busy.tasks" @click="next">下一页</el-button></footer>
- <el-dialog :model-value="detailOpen" title="AI 标注任务：进度与写操作" width="min(820px,100vw)" :append-to-body="false" :lock-scroll="false" @close="closeDetail">
+ <el-dialog :model-value="detailOpen" title="AI 标注任务详情" width="min(960px,calc(100vw - 48px))" align-center append-to-body @close="closeDetail">
   <el-skeleton v-if="detailBusy&&!detail" :rows="6" animated/>
   <el-alert v-else-if="detailError" :title="detailError" type="error" :closable="false"/>
   <template v-if="detail&&detailView">
@@ -328,9 +353,19 @@ onMounted(async()=>{
   </template>
 <template #footer><el-button @click="closeDetail">关闭详情</el-button></template>
  </el-dialog>
+ <el-dialog :model-value="createOpen" title="创建 AI 标注任务" width="min(1240px,calc(100vw - 48px))" align-center append-to-body
+  class="ai-create-dialog" :close-on-click-modal="false" :before-close="finishCloseCreate" @closed="createNotice=''">
+  <el-alert v-if="createNotice" :title="createNotice" type="warning" :closable="false"/>
+  <AiCreateView v-if="createOpen" ref="createView"/>
+ </el-dialog>
 </section></template>
 <style scoped>
 .ai-tasks{min-width:0}header,form,footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{justify-content:space-between}header h2{margin:0}header p{margin:6px 0 0;color:var(--workspace-muted);font-size:13px;max-width:820px}.ai-tasks-links{display:flex;align-items:center;gap:12px}form{margin:20px 0}form .el-select{width:190px}footer{justify-content:flex-end;margin-top:16px}.ai-tasks-secondary{display:block;color:var(--workspace-muted);font-size:12px;margin-top:4px;overflow-wrap:anywhere}.ai-tasks-ellipsis{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ai-tasks-note{font-size:13px;color:var(--el-color-warning)}.ai-tasks-actions{display:flex;flex-direction:column;align-items:flex-start;gap:2px}.ai-tasks-actions :deep(.el-button){margin:0}.ai-tasks :deep(.el-table__row){cursor:pointer}.ai-detail-head{display:flex;align-items:center;gap:10px;margin-bottom:10px}.ai-detail-head small{color:var(--workspace-muted);overflow-wrap:anywhere}.ai-detail-line{font-size:13px;color:var(--workspace-muted)}.ai-detail-actions{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0}.ai-detail-actions :deep(.el-button){margin:0}.ai-action-notice{font-size:13px;color:var(--el-color-success)}.ai-failures-title{margin:18px 0 8px;font-size:15px}.ai-export-tools{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-block:var(--ui-space-2)}.ai-export-tools :deep(.el-button){margin:0}.ai-export-hint{color:var(--workspace-muted);font-size:12px}.ai-export-status{margin:0;font-size:13px;color:var(--el-color-success)}.ai-export-error{margin:0;font-size:13px;color:var(--el-color-danger)}
+.ai-task-tabs{display:flex;align-items:center;gap:18px;margin:0 0 12px;border-bottom:1px solid var(--ui-border);}
+.ai-task-tabs button{min-height:36px;padding:0 2px;border:0;border-bottom:2px solid transparent;background:transparent;color:var(--ui-text-secondary);font:inherit;font-size:14px;cursor:pointer}
+.ai-task-tabs button[aria-selected="true"]{border-bottom-color:var(--ui-primary);color:var(--ui-primary-strong);font-weight:600}
+.ai-task-tabs button:hover{color:var(--ui-text)}
+.ai-task-tabs button:focus-visible{outline:2px solid var(--ui-focus);outline-offset:2px}
 .ai-list-toolbar{justify-content:flex-end}
 .ai-tasks-links{flex-wrap:wrap}
 .ai-tasks-links :deep(.el-button){margin:0}

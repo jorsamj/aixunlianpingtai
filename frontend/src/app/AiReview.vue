@@ -134,7 +134,7 @@ function restore(event:PageTransitionEvent){if(event.persisted)void verifySessio
 onMounted(()=>{
   document.addEventListener('visibilitychange',verifySession);
   window.addEventListener('beforeunload',beforeUnload);
-  window.addEventListener('workspace-before-logout',beforeLogout);
+  window.addEventListener('workspace-before-leave',beforeLogout);
   window.addEventListener('pagehide',release);
   window.addEventListener('pageshow',restore);
   window.addEventListener('keydown',shortcut);
@@ -142,7 +142,7 @@ onMounted(()=>{
 onBeforeUnmount(()=>{
   document.removeEventListener('visibilitychange',verifySession);
   window.removeEventListener('beforeunload',beforeUnload);
-  window.removeEventListener('workspace-before-logout',beforeLogout);
+  window.removeEventListener('workspace-before-leave',beforeLogout);
   window.removeEventListener('pagehide',release);
   window.removeEventListener('pageshow',restore);
   window.removeEventListener('keydown',shortcut);

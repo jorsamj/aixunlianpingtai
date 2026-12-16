@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {computed,onBeforeUnmount,onMounted,reactive,ref,watch} from 'vue';
-import {useRoute} from 'vue-router';
+import {useRoute,useRouter} from 'vue-router';
 import {cleaningApi,type CleaningAudit,type CleaningItem,type CleaningResult,type CleaningRuntime,type CleaningTask} from '../api/cleaning';
 import {materialsApi,materialMediaUrl} from '../api/materials';
 import MaterialPreview from '../components/MaterialPreview.vue';
@@ -12,7 +12,7 @@ import {getMaterialBatch,type MaterialBatchTask} from '../api/material-batches';
 import type {MaterialBatchSelection} from '../api/material-batches';
 import {cleanScopeRequest,cleanTaskView} from '../../../static/modules/cleaning.js';
 
-const route=useRoute(), projectId=String(route.params.projectId);
+const route=useRoute(),router=useRouter(), projectId=String(route.params.projectId);
 function resultImage(row:CleaningItem){
   return {id:row.image_id,filename:row.name||row.filename||row.image_id,thumbnail_url:row.thumbnail_url,content_sha256:row.content_sha256};
 }
@@ -422,6 +422,10 @@ onBeforeUnmount(()=>{lifetime.abort();clearTimeout(timer)});
 
 <template>
   <section class="cleaning" aria-label="素材清洗任务">
+    <nav class="ai-task-tabs" role="tablist" aria-label="自动标注及清洗业务">
+      <button type="button" role="tab" aria-selected="false" @click="router.push({name:'ai-tasks',params:{projectId}})">AI 标注任务</button>
+      <button type="button" role="tab" aria-selected="true">自动清洗任务</button>
+    </nav>
     <header class="cleaning-head">
       <div class="cleaning-head-actions">
         <el-button class="workspace-action-ghost" @click="refreshAfterUnknown" :loading="refreshing">刷新任务</el-button>

@@ -12,6 +12,11 @@
   --el-button-active-bg-color:var(--ui-action-primary-active);
   --el-button-active-border-color:var(--ui-action-primary-active);
 }
+.el-button.el-button--primary:not(.is-plain):not(.is-link):not(.is-text).is-loading,
+.el-button.el-button--primary:not(.is-plain):not(.is-link):not(.is-text):focus-visible {
+  --el-button-bg-color: var(--ui-primary);
+  --el-button-border-color: var(--ui-primary);
+}
 .el-button.is-loading { cursor: progress; }
 .el-button:not(.is-disabled):not(.is-loading):active { filter: brightness(.98); }
 .el-button:where(:not(.is-link,.is-text,.is-plain,.el-button--primary,.el-button--danger,.el-button--warning,.el-button--success,.el-button--info)) {
@@ -44,7 +49,14 @@
   --action-active: var(--ui-action-soft-active);
 }
 .workspace-action-tertiary { --action-ink: var(--ui-text); }
-.el-button.is-link:not(.is-disabled):hover { text-decoration: underline; text-underline-offset: .18em; }
+.el-button.is-link { border-radius: var(--ui-radius-control); text-decoration: none; }
+.el-button.is-link:not(.is-disabled):hover,
+.el-button.is-link:not(.is-disabled):focus-visible {
+  text-decoration: none;
+  background: var(--ui-action-neutral-hover);
+}
+.el-button.is-link.el-button--primary:not(.is-disabled):hover { background: var(--ui-primary-soft); }
+.el-button.is-link > .el-icon + span { margin-inline-start: var(--ui-action-gap); }
 .el-button.el-button--danger.is-plain:not(.is-disabled) {
   --el-button-border-color: transparent;
   --el-button-bg-color: var(--ui-status-failed-bg);
@@ -58,6 +70,25 @@
 .el-button.workspace-action-icon .el-icon{font-size:var(--ui-icon-size);}
 .el-dropdown-menu__item.workspace-menu-danger:not(.is-disabled){color:var(--ui-danger);}
 .el-dropdown-menu__item.workspace-menu-danger:not(.is-disabled):focus{background:var(--el-color-danger-light-9);}
+/* Menu links are real navigations, but must never read as browser-default
+   blue underlined anchors. The dropdown item itself owns the row. */
+.el-dropdown-menu__item > a,
+.el-dropdown-menu__item > a:visited,
+.el-dropdown-menu__item .workspace-menu-link {
+  display: block;
+  color: inherit;
+  font: inherit;
+  text-decoration: none;
+  line-height: inherit;
+  outline: none;
+}
+.el-dropdown-menu__item > a:hover,
+.el-dropdown-menu__item > a:focus,
+.el-dropdown-menu__item > a:active,
+.el-dropdown-menu__item .workspace-menu-link:hover {
+  color: inherit;
+  text-decoration: none;
+}
 .el-dropdown .el-button-group > .el-dropdown__caret-button {padding-inline:9px;}
 .el-dropdown .el-button-group > .el-dropdown__caret-button:focus-visible { z-index: 1; }
 .el-button:focus-visible,
@@ -105,6 +136,58 @@
 .el-pagination { flex-wrap: wrap; row-gap: 6px; min-inline-size: 0; }
 .el-pagination :is(.el-pagination__total,.el-pagination__jump,.el-pagination__sizes) { flex: none; white-space: nowrap; }
 .el-table .el-button, .el-dialog__footer .el-button, .el-pagination button { flex-shrink: 0; }
+/* Table-row navigations are still business actions. Give bare RouterLink/a
+   table cells the same compact secondary control shape instead of a browser
+   text link; real page links outside tables keep their own prose styling. */
+.el-table .cell > a,
+.el-table .cell > a:visited,
+.version-related a,
+.algorithm-version-actions > a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  margin-inline-end: 4px;
+  padding: 0 8px;
+  border: 1px solid var(--ui-border);
+  border-radius: 6px;
+  background: var(--ui-surface);
+  color: var(--ui-text);
+  font: 550 var(--ui-font-small) / 1.4 var(--ui-font);
+  text-decoration: none;
+  vertical-align: middle;
+}
+.el-table .cell > a:hover,
+.version-related a:hover,
+.algorithm-version-actions > a:hover {
+  border-color: var(--ui-shell-selected-border);
+  background: var(--ui-action-neutral-hover);
+  color: var(--ui-primary-strong);
+  text-decoration: none;
+}
+.el-table .cell > a:focus-visible,
+.version-related a:focus-visible,
+.algorithm-version-actions > a:focus-visible {
+  outline: 2px solid var(--ui-focus);
+  outline-offset: 2px;
+}
+:is(.preview-actions,.report-actions,.detail-actions,.header-actions,.create-actions,.section-heading,.closing-actions,.row-actions) > a:not(.el-button) {
+  display: inline-flex;
+  align-items: center;
+  min-height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--ui-border);
+  border-radius: 7px;
+  background: var(--ui-surface);
+  color: var(--ui-text);
+  font: 550 var(--ui-font-secondary) / 1.4 var(--ui-font);
+  text-decoration: none;
+}
+:is(.preview-actions,.report-actions,.detail-actions,.header-actions,.create-actions,.section-heading,.closing-actions,.row-actions) > a:not(.el-button):hover {
+  border-color: var(--ui-shell-selected-border);
+  background: var(--ui-action-neutral-hover);
+  color: var(--ui-primary-strong);
+  text-decoration: none;
+}
 .workspace-ellipsis { display: block; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (min-width: 1000px) {
   .workspace-inline-facts { display:flex; flex-wrap:wrap; align-items:baseline; gap:8px 20px; margin:0 0 12px; }
@@ -294,7 +377,7 @@
   padding: 12px 20px;
 }
 .el-dialog__footer .el-button + .el-button { margin: 0; }
-.el-dialog__title { color: var(--workspace-ink); font-size: 17px; font-weight: 650; }
+.el-dialog__title { color: var(--workspace-ink); font-size: var(--ui-font-dialog); font-weight: var(--ui-weight-heading); line-height: 1.35; }
 .el-dialog__headerbtn {
   inline-size: 34px;
   block-size: 34px;
@@ -361,9 +444,15 @@
     margin:0;flex:none;border-radius:0;border-bottom:2px solid transparent;
     color:var(--ui-text-secondary);white-space:nowrap;
   }
-  .workspace-section-nav .el-button[aria-current=page]{
+.workspace-section-nav .el-button[aria-current=page]{
     color:var(--ui-primary-strong);border-bottom-color:var(--ui-primary);font-weight:650;
   }
   [data-section-active=false]{display:none!important}
   .workspace-desktop-zone[data-section-active=true]{display:block}
 }
+
+.ai-task-tabs{display:flex;align-items:center;gap:18px;margin:0 0 12px;border-bottom:1px solid var(--ui-border)}
+.ai-task-tabs button{min-height:36px;padding:0 2px;border:0;border-bottom:2px solid transparent;background:transparent;color:var(--ui-text-secondary);font:inherit;font-size:14px;cursor:pointer}
+.ai-task-tabs button[aria-selected="true"]{border-bottom-color:var(--ui-primary);color:var(--ui-primary-strong);font-weight:600}
+.ai-task-tabs button:hover{color:var(--ui-text)}
+.ai-task-tabs button:focus-visible{outline:2px solid var(--ui-focus);outline-offset:2px}

@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import {computed, onMounted, onUnmounted, reactive, ref} from 'vue';
+import {computed, onMounted, onUnmounted, reactive, ref, watch} from 'vue';
 import {request} from './http';
 import {useWorkspace} from './main';
 import {storageError, storageResponseUnknown, type StorageSource} from './storage-management';
+import LabelMappingReview from '../components/LabelMappingReview.vue';
+import {readLabels, type ProjectLabel} from '../api/label-management';
 
 const {projectId, source, legacy} = defineProps<{projectId: string; source: StorageSource; legacy: string}>();
 const emit = defineEmits<{close: []}>();
@@ -32,6 +34,8 @@ interface ScanTask {
   counts?: Record<string, number>; examples?: Record<string, string[]>;
   annotation_counts?: Record<string, number>; annotation_examples?: Record<string, string[]>;
   applied?: number; annotation_applied?: number;
+  external_classes?: unknown[];
+  quality?: { boxes?: number; issues?: Record<string, number> };
 }
 interface Preflight {
   local_available: boolean; agent_available: boolean;
@@ -43,7 +47,11 @@ const preflight = ref<Preflight>();
 const preflightLoading = ref(false);
 const preflightError = ref('');
 const form = reactive<{mode: Mode; format: ScanFormat; yaml: string}>({mode: 'local', format: 'images', yaml: ''});
-const policy = reactive({newImages: true, missing: true, changed: true});
+const policy = reactive({newImages: true, missing: true, changed: true, annotationChanged: true, annotationRemoved: false, annotationConflicts: false});
+const labels = ref<ProjectLabel[]>([]);
+const acceptQuality = ref(false);
+const mappingValid = ref(true), mappingUnmapped = ref(0);
+const mappingRef = ref<InstanceType<typeof LabelMappingReview> | null>(null);
 const terminal = new Set(['SUCCEEDED', 'PARTIAL_SUCCESS', 'FAILED', 'CANCELLED', 'BLOCKED_BY_ENVIRONMENT', 'BLOCKED_BY_HARDWARE']);
 const completion = computed(() => !!task.value && terminal.has(task.value.status));
 // Only a task that actually applied images or annotations has collected results;
@@ -56,6 +64,15 @@ const collected = computed(() => {
   return (Number.isFinite(applied) && applied > 0) || (Number.isFinite(annotations) && annotations > 0);
 });
 const waiting = computed(() => task.value?.status === 'AWAITING_CONFIRMATION' && task.value.accepted !== true);
+const detection = computed(() => ['yolo', 'coco', 'voc'].includes(String(task.value?.import_format || '')));
+const externalClasses = computed(() => Array.isArray(task.value?.external_classes) ? task.value.external_classes : []);
+const qualityIssues = computed(() => Object.entries(task.value?.quality?.issues || {}).filter(([, count]) => Number(count) > 0));
+const canConfirm = computed(() => waiting.value
+  && (!detection.value || ((!qualityIssues.value.length || acceptQuality.value) && (mappingValid.value || !externalClasses.value.length))));
+function mappingValidity(valid: boolean, unmapped: number) {
+  mappingValid.value = valid;
+  mappingUnmapped.value = unmapped;
+}
 const formats = computed(() => (form.mode === 'agent' ? preflight.value?.agent_supported_formats : preflight.value?.local_supported_formats) || []);
 const canStart = computed(() => !!preflight.value && (form.mode === 'agent' ? preflight.value.agent_available : preflight.value.local_available)
   && formats.value.includes(form.format) && !createUnknown.value && (!taskId.value || completion.value));
@@ -150,17 +167,28 @@ async function start() {
 }
 async function changeTask(action: 'confirm' | 'cancel') {
   if (busy.value || reading.value || readError.value || writeUnknown.value) return;
-  if (action === 'confirm' && (!waiting.value || task.value?.import_format !== 'images')) return;
+  if (action === 'confirm' && !canConfirm.value) return;
   if (action === 'cancel' && !canCancel.value) return;
   busy.value = true;
   error.value = '';
   window.clearTimeout(timer);
-  const body = action === 'confirm' ? JSON.stringify({
-    new: policy.newImages ? 'import' : 'ignore',
-    missing: policy.missing ? 'mark_unavailable' : 'ignore',
-    changed: policy.changed ? 'update' : 'ignore',
-  }) : undefined;
   try {
+    let body: string | undefined;
+    if (action === 'confirm') {
+      const payload: Record<string, unknown> = {
+        new: policy.newImages ? 'import' : 'ignore',
+        missing: policy.missing ? 'mark_unavailable' : 'ignore',
+        changed: policy.changed ? 'update' : 'ignore',
+      };
+      if (detection.value) {
+        payload.annotation_changed = policy.annotationChanged ? 'update' : 'ignore';
+        payload.annotation_removed = policy.annotationRemoved ? 'clear' : 'keep';
+        payload.annotation_conflicts = policy.annotationConflicts ? 'overwrite' : 'keep';
+        payload.accept_quality_report = acceptQuality.value;
+        payload.label_mapping = externalClasses.value.length && mappingRef.value ? mappingRef.value.buildMapping() : {};
+      }
+      body = JSON.stringify(payload);
+    }
     task.value = ensureTask(await request<ScanTask>(endpoint() + '/' + action, {method: 'POST', body}), taskId.value);
   } catch (cause) {
     writeUnknown.value = storageResponseUnknown(cause);
@@ -174,9 +202,15 @@ function onVisibility() {
   if (document.hidden) window.clearTimeout(timer);
   else if (!busy.value) schedule();
 }
+watch(taskId, () => {
+  acceptQuality.value = false;
+  mappingValid.value = true;
+  mappingUnmapped.value = 0;
+});
 onMounted(() => {
   void readPreflight();
   void readTask();
+  void readLabels(projectId, scope.signal).then(value => { labels.value = value.items; }).catch(() => {});
   document.addEventListener('visibilitychange', onVisibility);
 });
 onUnmounted(() => {
@@ -187,7 +221,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <el-dialog :model-value="true" :title="`存储源重新扫描 / 恢复 · ${source.name}`" width="min(760px, 94vw)"
+  <el-dialog :model-value="true" :title="`存储源重新扫描 / 恢复 · ${source.name}`" width="min(1040px, calc(100vw - 48px))"
     :close-on-click-modal="!busy" :close-on-press-escape="!busy" :show-close="!busy" @close="emit('close')">
     <el-alert v-if="error || createUnknown" :title="error || '本标签页有提交结果未知的扫描，已暂停重复提交。'" type="warning" :closable="false"/>
     <el-alert v-if="preflightError" :title="preflightError" type="error" :closable="false"/>
@@ -220,15 +254,30 @@ onUnmounted(() => {
         <summary>{{ countLabels[key] || key }}示例</summary>
         <ul><li v-for="(item, index) in items" :key="index">{{ item }}</li></ul>
       </details>
-      <template v-if="waiting && task.import_format === 'images'">
+      <template v-if="waiting">
         <h3>图片同步策略</h3>
         <div><el-checkbox v-model="policy.newImages" :disabled="busy">建立新增图片索引</el-checkbox></div>
         <div><el-checkbox v-model="policy.missing" :disabled="busy">缺失图片标记不可用</el-checkbox></div>
         <div><el-checkbox v-model="policy.changed" :disabled="busy">更新图片内容变化</el-checkbox></div>
-        <el-button type="primary" :disabled="busy || reading || !!readError || writeUnknown" @click="changeTask('confirm')">确认应用</el-button>
+        <template v-if="detection">
+          <h3>外部标注同步策略</h3>
+          <div><el-checkbox v-model="policy.annotationChanged" :disabled="busy">同步已有图片的新增和变化标注</el-checkbox></div>
+          <div><el-checkbox v-model="policy.annotationRemoved" :disabled="busy">外部标注删除时清空平台标注</el-checkbox></div>
+          <div><el-checkbox v-model="policy.annotationConflicts" :disabled="busy">覆盖与平台人工修改冲突的标注</el-checkbox></div>
+          <h3>标注数据质量报告</h3>
+          <p>有效框 {{task.quality?.boxes??'未提供'}} · 异常项 {{qualityIssues.length}}</p>
+          <ul v-if="qualityIssues.length" class="quality-issues">
+            <li v-for="[code,count] in qualityIssues" :key="code">{{code}}：{{count}}</li>
+          </ul>
+          <el-checkbox v-if="qualityIssues.length" v-model="acceptQuality" :disabled="busy">已确认标注质量报告（异常项不会被自动视为通过）</el-checkbox>
+          <LabelMappingReview v-if="externalClasses.length" ref="mappingRef" :project-id="projectId" :task-id="task.task_id"
+            :classes="externalClasses" :labels="labels"
+            @validity="mappingValidity"/>
+          <p v-if="mappingUnmapped" class="mapping-block">{{mappingUnmapped}} 个外部类别尚未映射，不能提交同步确认。</p>
+        </template>
+        <el-button type="primary" :disabled="busy || reading || !!readError || writeUnknown || !canConfirm" @click="changeTask('confirm')">确认应用</el-button>
       </template>
-      <el-alert v-else-if="waiting" title="该格式的标注质量报告、类别映射及同步确认尚未在 Vue 页面提供，请通过旧版兼容入口继续处理。" :closable="false"/>
-      <p v-if="collected" class="rescan-link"><router-link :to="{name:'materials',params:{projectId}}">返回素材库查看归集结果</router-link></p>
+      <p v-if="collected" class="rescan-link"><el-button class="workspace-action-soft" tag="router-link" :to="{name:'materials',params:{projectId}}">返回素材库查看归集结果</el-button></p>
     </section>
     <p v-else-if="!taskId">尚未创建扫描任务。</p>
     <template #footer>
@@ -239,3 +288,8 @@ onUnmounted(() => {
     </template>
   </el-dialog>
 </template>
+<style scoped>
+.quality-issues{margin:0;padding-inline-start:18px;color:var(--ui-warning);font-size:12px;line-height:1.7}
+.mapping-block{margin:0;color:var(--ui-warning);font-size:12px}
+.rescan-link .el-button{margin:0}
+</style>

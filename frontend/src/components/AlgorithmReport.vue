@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import {computed,onMounted,onBeforeUnmount,ref} from 'vue';
+import {useRouter} from 'vue-router';
 import {request} from '../app/http';
 import {browseError} from '../api/model-browse';
 
-const props=defineProps<{projectId:string;algorithmId:string;back:string}>();
-const emit=defineEmits<{close:[]}>();
+const props=defineProps<{projectId:string;algorithmId:string;back:string;dialogHost?:boolean}>();
+const emit=defineEmits<{close:[];openVersionReport:[versionId:string,evaluation?:boolean]}>();
+const router=useRouter();
 const controller=new AbortController();
 onBeforeUnmount(()=>controller.abort());
 type Quality={version_id:string;version_name:string;finished_at:string;val_map50:number|null;test_map50:number|null;
@@ -54,6 +56,17 @@ const windowNote=computed(()=>{
 const shortScope=(value?:string)=>value?value.slice(0,12):'基准未提供';
 const metric=(value:number|null)=>typeof value==='number'&&Number.isFinite(value)?(value*100).toFixed(1)+'%':'未提供';
 const destination=(id:string)=>({name:'version-report',params:{projectId:props.projectId,algorithmId:props.algorithmId,versionId:id},query:{tab:'evaluation',back:props.back}});
+async function openEvaluation(versionId:string){
+ if(props.dialogHost){emit('openVersionReport',versionId,true);return}
+ void router.push(destination(versionId));
+}
+async function openTraining(row:Report['jobs'][number]){
+ if(props.dialogHost){
+  if(row.version)emit('openVersionReport',row.version);
+  return;
+ }
+ void router.push({name:'training-report',params:{projectId:props.projectId,jobId:row.job_id},query:{back:props.back}});
+}
 async function load(){
   if(busy.value)return;
   busy.value=true;error.value='';
@@ -70,7 +83,7 @@ onMounted(()=>void load());
 </script>
 
 <template>
- <el-dialog :model-value="true" title="算法报告" width="min(1050px,95vw)" @close="emit('close')">
+ <el-dialog :model-value="true" title="算法报告" width="min(1160px,calc(100vw - 48px))" align-center append-to-body @close="emit('close')">
   <el-alert v-if="error" :title="error" type="error" :closable="false"/>
   <el-skeleton v-if="busy" :rows="5" animated/>
   <section v-if="report">
@@ -104,7 +117,7 @@ onMounted(()=>void load());
       <small v-if="row.comparability_key">{{shortScope(row.benchmark_scope_id)}} · {{row.evaluation_protocol_id||'协议未提供'}}</small>
     </template></el-table-column>
     <el-table-column prop="test_snapshot_id" label="Test 快照" min-width="130" show-overflow-tooltip/>
-    <el-table-column label="操作" width="125"><template #default="{row}"><router-link v-if="row.version_id&&row.test_snapshot_id" :to="destination(row.version_id)">查看独立评测</router-link></template></el-table-column>
+    <el-table-column label="操作" width="145"><template #default="{row}"><el-button v-if="row.version_id&&row.test_snapshot_id" class="workspace-action-soft" @click="openEvaluation(row.version_id)">查看独立评测</el-button></template></el-table-column>
    </el-table>
    <p v-if="report.version_quality_truncated">展示最近 {{versions.length}} / {{report.version_quality_total}} 个版本。</p>
    <h4>近期训练</h4>
@@ -112,10 +125,10 @@ onMounted(()=>void load());
     <el-table-column prop="version" label="版本" min-width="120"/>
     <el-table-column prop="status" label="状态" min-width="115"/>
     <el-table-column prop="finished_at" label="时间" min-width="170"/>
-    <el-table-column label="报告" width="115"><template #default="{row}"><router-link v-if="row.job_id" :to="{name:'training-report',params:{projectId,jobId:row.job_id},query:{back}}">训练报告</router-link></template></el-table-column>
+    <el-table-column label="报告" width="125"><template #default="{row}"><el-button v-if="row.job_id||row.version" class="workspace-action-soft" @click="openTraining(row)">训练报告</el-button></template></el-table-column>
    </el-table>
   </section>
-  <template #footer><el-button :loading="busy" @click="load">刷新</el-button></template>
+  <template #footer><el-button :loading="busy" @click="load">刷新</el-button><el-button @click="emit('close')">关闭</el-button></template>
  </el-dialog>
 </template>
 

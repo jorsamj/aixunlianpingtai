@@ -6,7 +6,8 @@ import ReadOnlyFacts from './ReadOnlyFacts.vue';
 import TaskStatusTag from './TaskStatusTag.vue';
 import {shownValue} from '../api/model-browse';
 import {localizedReason} from '../app/verification-reasons';
-const props=defineProps<{detail:VersionDetail;versionNames?:Record<string,string>;projectId?:string;back?:string}>();
+const props=defineProps<{detail:VersionDetail;versionNames?:Record<string,string>;projectId?:string;back?:string;dialogHost?:boolean}>();
+const emit=defineEmits<{openTrainingReport:[];openEvaluation:[];openConversionCreate:[];openConversions:[];openDelivery:[]}>();
 // Lineage identity is never guessed from version names: a parent/base version is
 // resolved only when the server returned its id and the caller already loaded that
 // page; otherwise the raw id is shown as unresolved.
@@ -96,17 +97,26 @@ watch(()=>[props.projectId,props.detail.algorithm_id,props.detail.version.id],()
   <p v-if="detail.version.classes_truncated" class="evidence-note">类别仅展示前256项，数量来自正式记录。</p>
   <details v-if="Object.keys(detail.version.training_parameters||{}).length"><summary>训练配置摘要</summary><ReadOnlyFacts :fields="Object.entries(detail.version.training_parameters||{})"/></details>
  </section>
- <section v-if="projectId||relatedVersions.length" class="version-section">
+  <section v-if="projectId||relatedVersions.length" class="version-section">
   <h3>关联业务</h3>
   <ReadOnlyFacts v-if="relatedVersions.length" :fields="relatedVersions"/>
- <p class="evidence-links">
-  <router-link v-if="projectId&&detail.version.training_job_id" :to="{name:'training-report',params:{projectId,jobId:detail.version.training_job_id},query:back?{back}:{}}">训练报告</router-link>
-  <router-link v-if="projectId&&detail.version.has_evaluation" :to="{name:'version-report',params:{projectId,algorithmId:detail.algorithm_id,versionId:detail.version.id},query:{tab:'evaluation'}}">独立评测</router-link>
-  <router-link v-if="projectId&&(detail.version.has_model||externalWeights.length)" :to="{name:'conversion-create-native',params:{projectId},query:{algorithm:detail.algorithm_id,version:detail.version.id}}">创建转换</router-link>
-  <router-link v-if="projectId" :to="{name:'version-conversions',params:{projectId,algorithmId:detail.algorithm_id,versionId:detail.version.id}}">转换记录</router-link>
-  <router-link v-if="projectId&&detail.version.has_model" :to="{name:'external-publish-native',params:{projectId},query:{algorithm:detail.algorithm_id,version:detail.version.id}}">交付记录</router-link>
-  <a v-if="projectId&&detail.version.has_model" :href="`/api/v12/projects/${encodeURIComponent(projectId)}/algorithms/${encodeURIComponent(detail.algorithm_id)}/versions/${encodeURIComponent(detail.version.id)}/download`" target="_blank" rel="noopener">下载模型</a>
- </p>
+  <div class="evidence-links">
+   <template v-if="dialogHost">
+    <el-button v-if="projectId&&detail.version.training_job_id" class="workspace-action-soft" @click="emit('openTrainingReport')">训练报告</el-button>
+    <el-button v-if="projectId&&detail.version.has_evaluation" class="workspace-action-soft" @click="emit('openEvaluation')">独立评测</el-button>
+    <el-button v-if="projectId&&(detail.version.has_model||externalWeights.length)" class="workspace-action-soft" @click="emit('openConversionCreate')">创建转换</el-button>
+    <el-button v-if="projectId" class="workspace-action-soft" @click="emit('openConversions')">转换记录</el-button>
+    <el-button v-if="projectId&&detail.version.has_model" class="workspace-action-soft" @click="emit('openDelivery')">模型交付</el-button>
+   </template>
+   <template v-else>
+    <el-button v-if="projectId&&detail.version.training_job_id" class="workspace-action-soft" tag="router-link" :to="{name:'training-report',params:{projectId,jobId:detail.version.training_job_id},query:back?{back}:{}}">训练报告</el-button>
+    <el-button v-if="projectId&&detail.version.has_evaluation" class="workspace-action-soft" tag="router-link" :to="{name:'version-report',params:{projectId,algorithmId:detail.algorithm_id,versionId:detail.version.id},query:{tab:'evaluation'}}">独立评测</el-button>
+    <el-button v-if="projectId&&(detail.version.has_model||externalWeights.length)" class="workspace-action-soft" tag="router-link" :to="{name:'conversion-create-native',params:{projectId},query:{algorithm:detail.algorithm_id,version:detail.version.id}}">创建转换</el-button>
+    <el-button v-if="projectId" class="workspace-action-soft" tag="router-link" :to="{name:'version-conversions',params:{projectId,algorithmId:detail.algorithm_id,versionId:detail.version.id}}">转换记录</el-button>
+    <el-button v-if="projectId&&detail.version.has_model" class="workspace-action-soft" tag="router-link" :to="{name:'version-delivery-native',params:{projectId,algorithmId:detail.algorithm_id,versionId:detail.version.id}}">模型交付</el-button>
+   </template>
+   <el-button v-if="projectId&&detail.version.has_model" class="workspace-action-soft" tag="a" :href="`/api/v12/projects/${encodeURIComponent(projectId)}/algorithms/${encodeURIComponent(detail.algorithm_id)}/versions/${encodeURIComponent(detail.version.id)}/download`" target="_blank" rel="noopener">下载模型</el-button>
+  </div>
  </section>
  <section v-if="detail.version.source_type==='EXTERNAL_IMPORT'||externalWeights.length||weightsError" class="version-section" aria-label="新畅联权重">
   <h3>新畅联权重</h3>

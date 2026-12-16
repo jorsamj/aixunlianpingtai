@@ -2,7 +2,7 @@ import {loadLocalUppy} from './uppy-zip-adapter.js';
 import {withRequestDeadline} from './api.js';
 
 // Only the image transport owner creates requests and task records.
-export async function mountImageUppyView({target, runtime, projectId, getProjectId, storageSourceId = 'default_local', retryNames = null, beforeConfirmation = null, loadUppy = loadLocalUppy, loadTimeoutMs = 30000, onEvent = () => {}, onFallback = () => {}}) {
+export async function mountImageUppyView({target, runtime, projectId, getProjectId, storageSourceId = 'default_local', retryNames = null, beforeConfirmation = null, loadUppy = loadLocalUppy, loadTimeoutMs = 30000, height = 390, onEvent = () => {}, onFallback = () => {}}) {
   let uppy, running = false, destroyed = false, observer;
   const current = () => !destroyed && target?.isConnected !== false && !target?.closest?.('.modal')?.classList?.contains('hidden') && String(getProjectId()) === String(projectId);
   const destroy = () => { destroyed = true; observer?.disconnect(); if (!running) uppy?.destroy(); };
@@ -15,7 +15,7 @@ export async function mountImageUppyView({target, runtime, projectId, getProject
     }});
     uppy.setState({capabilities:{...uppy.getState().capabilities, individualCancellation:false, uploadProgress:false, resumableUploads:false}});
     target.replaceChildren();
-    uppy.use(Dashboard, {inline:true, target, width:'100%', height:390, proudlyDisplayPoweredByUppy:false, hideCancelButton:true, hideRetryButton:true, showRemoveButtonAfterComplete:false, note:'图片按批次传输；单张状态以服务器入库结果为准。关闭窗口后上传继续。'});
+    uppy.use(Dashboard, {inline:true, target, width:'100%', height, proudlyDisplayPoweredByUppy:false, hideCancelButton:true, hideRetryButton:true, showRemoveButtonAfterComplete:false, note:'图片按批次传输；单张状态以服务器入库结果为准。关闭窗口后上传继续。'});
     uppy.addUploader(async ids => {
       if (running) return;
       if (!current()) throw new Error('项目已切换，请重新打开图片上传');

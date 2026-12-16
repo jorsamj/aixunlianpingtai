@@ -27,46 +27,52 @@
 
     <el-tabs v-model="mode" class="preset-tabs">
       <el-tab-pane v-for="row in modeTabs" :key="row.key" :label="row.label" :name="row.key">
-        <section v-for="stage in stages" :key="stage.key" class="preset-card" :aria-label="`${row.label} · ${stage.label}`">
+        <div class="preset-stage-switch" role="tablist" :aria-label="`${row.label}训练阶段`">
+          <button v-for="item in stages" :key="item.key" type="button" role="tab" :aria-selected="stage===item.key" :class="{active:stage===item.key}" @click="stage=item.key">
+            <strong>{{ item.label }}</strong><small>{{ item.detail }}</small>
+          </button>
+        </div>
+        <section class="preset-card" :aria-label="`${row.label} · ${stages.find(item=>item.key===stage)?.label}`">
           <header class="preset-card-head">
-            <h2>{{ stage.label }}</h2>
-            <small>{{ stage.detail }}</small>
+            <h2>{{ stages.find(item=>item.key===stage)?.label }}</h2>
+            <small>{{ stages.find(item=>item.key===stage)?.detail }}</small>
           </header>
-          <div v-for="group in groupedFields" :key="group.key" class="preset-group">
-            <h3>{{ group.label }}</h3>
-            <div :class="['preset-grid',group.key==='control'?'preset-control-grid':'']">
-              <label v-for="field in group.fields" :key="field.key" class="preset-field">
-                <span>{{ field.label }}</span>
-                <el-input-number
-                  v-if="field.type === 'int' || field.type === 'float' || field.type === 'time'"
-                  v-model="draft.modes[row.key][stage.key][field.key]"
-                  :min="field.min" :max="field.max" :step="field.step || 1"
-                  :precision="field.type === 'float' ? 3 : 0"
-                  :disabled="!canEdit || saving"
-                  controls-position="right"/>
-                <el-select
-                  v-else-if="field.type === 'choice'"
-                  v-model="draft.modes[row.key][stage.key][field.key]"
-                  :disabled="!canEdit || saving">
-                  <el-option v-for="option in field.options" :key="option" :label="option" :value="option"/>
-                </el-select>
-                <el-switch
-                  v-else
-                  v-model="draft.modes[row.key][stage.key][field.key]"
-                  :disabled="!canEdit || saving"/>
-                <small class="preset-field-hint">{{ field.hint }}</small>
-              </label>
-              <label v-if="group.key==='resource'" class="preset-field">
-                <span>资源档位</span>
-                <el-select v-model="draft.modes[row.key].resource.profile" :disabled="!canEdit || saving">
-                  <el-option label="性能优先" value="performance"/>
-                  <el-option label="均衡" value="balanced"/>
-                  <el-option label="稳定优先" value="stability"/>
-                </el-select>
-                <small class="preset-field-hint">任务领取时仍由 Worker 按节点剩余资源安全解析，模板不固定覆盖资源结果。</small>
-              </label>
-            </div>
-          </div>
+          <el-collapse v-model="openGroups" class="preset-groups">
+            <el-collapse-item v-for="group in groupedFields" :key="group.key" :name="group.key" :title="group.label">
+              <div :class="['preset-grid',group.key==='control'?'preset-control-grid':'']">
+                <label v-for="field in group.fields" :key="field.key" class="preset-field">
+                  <span>{{ field.label }}</span>
+                  <el-input-number
+                    v-if="field.type === 'int' || field.type === 'float' || field.type === 'time'"
+                    v-model="draft.modes[row.key][stage][field.key]"
+                    :min="field.min" :max="field.max" :step="field.step || 1"
+                    :precision="field.type === 'float' ? 3 : 0"
+                    :disabled="!canEdit || saving"
+                    controls-position="right"/>
+                  <el-select
+                    v-else-if="field.type === 'choice'"
+                    v-model="draft.modes[row.key][stage][field.key]"
+                    :disabled="!canEdit || saving">
+                    <el-option v-for="option in field.options" :key="option" :label="option" :value="option"/>
+                  </el-select>
+                  <el-switch
+                    v-else
+                    v-model="draft.modes[row.key][stage][field.key]"
+                    :disabled="!canEdit || saving"/>
+                  <small class="preset-field-hint">{{ field.hint }}</small>
+                </label>
+                <label v-if="group.key==='resource'" class="preset-field">
+                  <span>资源档位</span>
+                  <el-select v-model="draft.modes[row.key].resource.profile" :disabled="!canEdit || saving">
+                    <el-option label="性能优先" value="performance"/>
+                    <el-option label="均衡" value="balanced"/>
+                    <el-option label="稳定优先" value="stability"/>
+                  </el-select>
+                  <small class="preset-field-hint">任务领取时仍由 Worker 按节点剩余资源安全解析，模板不固定覆盖资源结果。</small>
+                </label>
+              </div>
+            </el-collapse-item>
+          </el-collapse>
         </section>
       </el-tab-pane>
     </el-tabs>
@@ -78,6 +84,8 @@ import {computed,onMounted,reactive,ref} from 'vue';
 import {request} from './http';
 
 const mode=ref<'quick'|'full'|'complex'>('full');
+const stage=ref<'first'|'iteration'>('first');
+const openGroups=ref<string[]>(['basic','control']);
 const config=ref<any>(null),defaults=ref<any>(null),draft=ref<any>({modes:{}});
 const canEdit=ref(false),busy=ref(false),saving=ref(false),error=ref(''),notice=ref(''),conflict=ref(false);
 const dirty=computed(()=>JSON.stringify(draft.value?.modes||{})!==JSON.stringify(config.value?.modes||{}));
@@ -85,7 +93,7 @@ const modeTabs=[{key:'quick',label:'快速训练'},{key:'full',label:'完整训�
 const stages=[
   {key:'first',label:'首次训练',detail:'算法还没有正式版本时使用'},
   {key:'iteration',label:'迭代训练',detail:'继承正式当前有效版本时使用'},
-];
+] as const;
 const fields=[
   {key:'epochs',label:'训练轮数 Epochs',type:'int',min:1,max:2000,hint:'本次训练最大轮数'},
   {key:'imgsz',label:'图像尺寸 imgsz',type:'int',min:32,max:4096,step:32,hint:'必须是 32 的倍数'},
@@ -161,6 +169,17 @@ onMounted(()=>{void load()});
 .preset-dirty{font-size:12px;color:#b45309}
 .preset-saved{font-size:12px;color:var(--el-color-success,#16a34a)}
 .preset-tabs{background:var(--workspace-surface,#fff);border:1px solid var(--workspace-line,#e4e4e7);border-radius:10px;padding:8px 16px 16px}
+.preset-stage-switch{display:flex;gap:8px;margin:4px 0 12px;flex-wrap:wrap}
+.preset-stage-switch button{display:grid;gap:3px;text-align:start;min-width:190px;min-height:54px;padding:9px 12px;border:1px solid var(--ui-border);border-radius:8px;background:var(--ui-surface);color:var(--ui-text-secondary);font:inherit;cursor:pointer}
+.preset-stage-switch button:hover{background:var(--ui-action-neutral-hover)}
+.preset-stage-switch button.active{border-color:var(--ui-shell-selected-border);background:var(--ui-primary-soft);color:var(--ui-primary-strong);box-shadow:0 0 0 1px var(--ui-shell-selected-border)}
+.preset-stage-switch strong{font-size:13px;font-weight:600}
+.preset-stage-switch small{font-size:12px;color:var(--ui-text-secondary)}
+.preset-stage-switch button:focus-visible{outline:2px solid var(--ui-focus);outline-offset:2px}
+.preset-groups{border:0}
+.preset-groups :deep(.el-collapse-item__header){font-size:14px;font-weight:600;background:transparent}
+.preset-groups :deep(.el-collapse-item__wrap){background:transparent}
+.preset-groups :deep(.el-collapse-item__content){padding-bottom:18px}
 .preset-card{padding:12px 0;border-top:1px dashed var(--workspace-line,#e4e4e7)}
 .preset-card:first-of-type{border-top:0}
 .preset-card-head{display:flex;gap:10px;align-items:baseline;margin-bottom:10px}

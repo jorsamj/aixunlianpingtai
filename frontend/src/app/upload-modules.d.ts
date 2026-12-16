@@ -37,6 +37,7 @@ declare module '*static/modules/uppy-image-view.js' {
     storageSourceId?: string;
     retryNames?: string[] | null;
     beforeConfirmation?: (() => boolean | Promise<boolean>) | null;
+    height?: number;
     onEvent?: (event: ImageUppyEvent) => void;
     onFallback?: (error: unknown) => void;
   }): Promise<{uppy: unknown; destroy: () => void}>;

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {computed,ref,onBeforeUnmount,onMounted,watch} from 'vue';
 import {useRoute,useRouter,type LocationQuery} from 'vue-router';
-import {ArrowRight, FolderOpened, Refresh, SwitchButton, User} from '@element-plus/icons-vue';
+import {ArrowDown, ArrowRight, FolderOpened, Refresh, SwitchButton, User} from '@element-plus/icons-vue';
 import {notifyWorkspaceSessionChange,useWorkspace,workspaceSessionNotice} from './main';
 import {request,login} from './http';
 import {menus,legacyUrl} from './navigation';
@@ -28,11 +28,11 @@ const nativePreviews:Record<string,string>={
 };
 const previewTitle=computed(()=>menus.flatMap(group=>group.pages).find(([,page])=>nativePreviews[page]===route.name)?.[0]);
 const subpageTitles:Record<string,string>={
- 'algorithm-negative-pool':'算法负样本池','native-cleaning':'自动清洗','scenario-validation':'场景实测',
+ 'algorithm-negative-pool':'算法负样本池','scenario-validation':'场景实测',
  'version-delivery-native':'模型交付','external-migration':'新畅联迁移',
  'mother-model-evaluation':'母模型评测',
 };
-const title=computed(()=>previewTitle.value||subpageTitles[String(route.name)]||(route.name==='overview'?'总览':route.name==='video-tasks'?'视频切帧':route.name==='formal-annotation'?'人工标注':route.name==='labels'?'标签管理':route.name==='ai-create'?'创建 AI 标注任务':route.name==='ai-tasks'?'AI 标注任务':route.name==='external-publish-native'?'外部发布（新畅联交付）':route.name==='platform-integration'?'平台对接':route.name==='migration-center'?'历史数据迁移中心':route.name==='ai-review-native'?'AI 候选审核':route.name==='public-negative-pool'?'项目公共负样本池':route.name==='materials'?'素材库':route.name==='material-upload'?'上传图片':route.name==='material-zip-import'?'ZIP 数据集导入':route.name==='upload-tasks'?'上传任务':route.name==='training-tasks'?'训练任务':route.name==='training-create'?'创建训练任务':route.name==='training-report'||route.name==='version-report'?'训练报告与评测':route.name==='version-conversions'?'转换记录与诊断':route.name==='conversion-create-native'?'创建模型转换':route.name==='conversion-detail-native'?'转换任务详情':route.name==='service-nodes-native'?'服务节点与算力':route.name==='training-environments-native'?'训练环境与母模型':route.name==='algorithms'?'算法库':menus.flatMap(group=>group.pages).find(([,page])=>page===route.params.page)?.[0]||'畅联云算法训练平台'));
+const title=computed(()=>previewTitle.value||subpageTitles[String(route.name)]||(route.name==='overview'?'总览':route.name==='video-tasks'?'视频切帧':route.name==='formal-annotation'?'人工标注':route.name==='labels'?'标签管理':route.name==='ai-create'?'创建 AI 标注任务':route.name==='ai-tasks'||route.name==='native-cleaning'?'自动标注及清洗':route.name==='external-publish-native'?'外部发布（新畅联交付）':route.name==='platform-integration'?'平台对接':route.name==='migration-center'?'历史数据迁移中心':route.name==='ai-review-native'?'AI 候选审核':route.name==='public-negative-pool'?'项目公共负样本池':route.name==='materials'?'素材库':route.name==='material-upload'?'上传图片':route.name==='material-zip-import'?'ZIP 数据集导入':route.name==='upload-tasks'?'上传任务':route.name==='training-tasks'?'训练任务':route.name==='training-create'?'创建训练任务':route.name==='training-report'||route.name==='version-report'?'训练报告与评测':route.name==='version-conversions'?'转换记录与诊断':route.name==='conversion-create-native'?'创建模型转换':route.name==='conversion-detail-native'?'转换任务详情':route.name==='service-nodes-native'?'服务节点与算力':route.name==='training-environments-native'?'训练环境与母模型':route.name==='algorithms'?'算法库':menus.flatMap(group=>group.pages).find(([,page])=>page===route.params.page)?.[0]||'畅联云算法训练平台'));
 const projectLanding = new Set([
  'mother-model-evaluation',
  'overview','algorithms','materials','video-tasks','labels','training-tasks','ai-tasks',
@@ -93,11 +93,19 @@ const legacyPages:Record<string,string>={
  标签管理:'标签管理',视频切帧:'视频切帧',平台对接:'平台对接',历史数据迁移中心:'历史数据迁移中心',
  服务节点:'服务节点',部署资源:'模型转换环境',模型配置:'模型配置',存储配置:'存储管理',畅联云数据:'畅联云数据',训练策略:'训练策略',
 };
-const materialQueryKeys=['query','label','annotation_state','processing_status','quality_status','storage_source_id','source_batch_id','created_from','created_to','dataset_id','page','layout','detail'];
+const materialQueryKeys=['query','label','annotation_state','processing_status','quality_status','storage_source_id','source_batch_id','created_from','created_to','dataset_id','page','layout','density','detail'];
 function stringQuery(source:LocationQuery,keys?:string[]){
- const result:Record<string,string>={};
- for(const [key,value] of Object.entries(source))
-  if(typeof value==='string'&&value&&(!keys||keys.includes(key)))result[key]=value;
+ const result:Record<string,string|string[]>={};
+ for(const [key,value] of Object.entries(source)){
+  if(keys&&!keys.includes(key))continue;
+  if(typeof value==='string'&&value)result[key]=value;
+  // A repeated label is a real business scope. Preserve only whitelisted
+  // arrays; never copy arbitrary router state or positional query twice.
+  else if(key==='label'&&Array.isArray(value)){
+   const values=[...new Set(value.filter((item):item is string=>typeof item==='string'&&!!item))];
+   if(values.length)result[key]=values;
+  }
+ }
  return result;
 }
 function resolvedPath(name:string,params:Record<string,string>,query?:LocationQuery|Record<string,string>){
@@ -134,7 +142,7 @@ function defaultParent(){
  const name=String(route.name||''),pid=projectId.value;
  if(['material-upload','material-zip-import','upload-tasks','formal-annotation','public-negative-pool','algorithm-negative-pool'].includes(name))
   return {label:'返回素材库',to:materialParent()};
- if(['ai-create','native-cleaning','ai-review-native'].includes(name))
+ if(['ai-create','ai-review-native'].includes(name))
   return {label:'返回AI标注任务',to:resolvedPath('ai-tasks',{projectId:pid})};
  if(name==='training-create'){
   const algorithm=typeof route.query.algorithm==='string'?route.query.algorithm:'';
@@ -164,14 +172,12 @@ function defaultParent(){
    return {label:'返回转换记录',to:resolvedPath('version-conversions',{projectId:pid,algorithmId:algorithm,versionId:version})};
   return {label:'返回算法库',to:resolvedPath('algorithms',{projectId:pid})};
  }
- if(['scenario-validation','mother-model-evaluation'].includes(name))
+  if(['scenario-validation','mother-model-evaluation'].includes(name))
   return {label:'返回质量中心',to:resolvedPath('quality-centre',{projectId:pid})};
  if(name==='training-environments-native')
   return {label:'返回服务节点',to:resolvedPath('service-nodes-native',{projectId:pid})};
  if(name==='external-migration')
   return {label:'返回平台对接',to:resolvedPath('platform-integration',{projectId:pid})};
- if(name==='algorithms'&&typeof route.query.algorithm==='string'&&route.query.algorithm)
-  return {label:'返回算法库',to:resolvedPath('algorithms',{projectId:pid},stringQuery(route.query,['query','algorithm_type','industry','source_type','training_state','category_ids','sort','page']))};
  return null;
 }
 const primaryBack=computed<{label:string;to?:string;href?:string}|null>(()=>{
@@ -210,12 +216,12 @@ watch([advanced,collapsed],([showAdvanced,folded])=>{
   localStorage.setItem('workspace-navigation-collapsed',folded?'1':'0');
  }catch{/* Navigation remains operable when preferences cannot be stored. */}
 });
-async function logout(){if(immersive.value&&!window.dispatchEvent(new Event('workspace-before-logout',{cancelable:true})))return;try{await request('/api/auth/logout',{method:'POST'});notifyWorkspaceSessionChange();store.actorKey='';login()}catch(cause){error.value=(cause as Error).message}}
+async function logout(){if(!window.dispatchEvent(new Event('workspace-before-leave',{cancelable:true})))return;try{await request('/api/auth/logout',{method:'POST'});notifyWorkspaceSessionChange();store.actorKey='';login()}catch(cause){error.value=(cause as Error).message}}
 function refresh(){window.location.reload()}
 function followExternal(href:string){
  if(!href)return;
+ // Compatibility-host navigation asks the owning page's unsaved guard once.
  if(!window.dispatchEvent(new Event('workspace-before-leave',{cancelable:true})))return;
- if(!window.dispatchEvent(new Event('workspace-before-logout',{cancelable:true})))return;
  window.location.assign(href);
 }
 function verifyWorkspace(replacePending=false){
@@ -264,7 +270,6 @@ onBeforeUnmount(()=>{
     <div class="app-title-row">
      <WorkspaceBackButton v-if="primaryBack" :label="primaryBack.label" @click="followBack(primaryBack)"/>
      <h1 :title="title">{{ title }}</h1>
-     <WorkspaceBackButton v-if="compatBack" :label="compatBack.label" secondary @click="followExternal(compatBack.href)"/>
     </div>
    </div>
    <div class="session-tools">
@@ -273,6 +278,12 @@ onBeforeUnmount(()=>{
      <el-option v-for="project in store.projects" :key="project.id" :label="project.name" :value="project.id"><span class="project-option-label" :title="project.name">{{project.name}}</span></el-option>
     </el-select>
     <span v-if="version" class="app-version" aria-label="平台版本">v{{version}}</span>
+    <el-dropdown v-if="compatBack" trigger="click" placement="bottom-end" @command="followExternal">
+     <el-button class="app-header-more workspace-action-ghost" :icon="ArrowDown" aria-label="更多兼容入口" title="更多兼容入口">更多</el-button>
+     <template #dropdown><el-dropdown-menu>
+      <el-dropdown-item :command="compatBack.href">{{compatBack.label}}</el-dropdown-item>
+     </el-dropdown-menu></template>
+    </el-dropdown>
     <span v-if="store.username" class="session-user" :title="store.username">
      <span class="session-avatar" aria-hidden="true"><User/></span>
      <span class="session-name"><strong>{{store.username}}</strong><small>{{accountProvider}}</small></span>

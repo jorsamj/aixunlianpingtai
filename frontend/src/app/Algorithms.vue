@@ -1,8 +1,7 @@
 <script setup lang="ts">
 import {Aim, ArrowDown, InfoFilled, Search} from '@element-plus/icons-vue';
-import {ElDialog,ElDrawer} from 'element-plus';
 import {computed,defineAsyncComponent,nextTick,onUnmounted,reactive,ref,watch} from 'vue';
-import {useRoute,useRouter,type LocationQuery} from 'vue-router';
+import {useRoute,useRouter,type LocationQuery,type LocationQueryRaw} from 'vue-router';
 import {modelBrowseApi,browseError} from '../api/model-browse';
 import {algorithmManagementApi,type AlgorithmForm,type AlgorithmBasic} from '../api/algorithm-management';
 import {deletedVersion,retryVersionCleanup,type LifecycleTarget,type VersionOperation} from '../api/algorithm-lifecycle';
@@ -20,6 +19,10 @@ import WorkspaceStatus, {type StatusTone} from '../components/WorkspaceStatus.vu
 import {request} from './http';
 import {useWorkspace} from './main';
 const ConversionCreate=defineAsyncComponent(()=>import('./ConversionCreate.vue'));
+const ConversionHistoryView=defineAsyncComponent(()=>import('./ConversionHistory.vue'));
+const ConversionDetailView=defineAsyncComponent(()=>import('./ConversionDetail.vue'));
+const ModelDeliveryView=defineAsyncComponent(()=>import('./ModelDeliveryNative.vue'));
+const VersionReportView=defineAsyncComponent(()=>import('./NativeTrainingReport.vue'));
 const route=useRoute(),router=useRouter(),projectId=String(route.params.projectId),scope=new AbortController();
 onUnmounted(()=>scope.abort());
 // Reuse the existing project-scoped algorithm journal format; it is not business truth.
@@ -224,7 +227,7 @@ function paginate(page:number){applyFilters({...appliedFilters.value,page})}
 function clearTag(key:typeof filterKeys[number]){applyFilters({...appliedFilters.value,[key]:defaults[key],page:1})}
 function toggleTrainable(){applyFilters({...appliedFilters.value,training_state:appliedFilters.value.training_state==='trainable'?'all':'trainable',page:1})}
 function algorithmTarget(id?:string){
- return {query:{...route.query,algorithm:id,version:undefined,version_page:undefined,convert_version:undefined,retirement:undefined}};
+ return {query:{...wipeNestedQuery({...route.query}),algorithm:id,version:undefined,version_page:undefined,convert_version:undefined,retirement:undefined}};
 }
 function choose(id:string){void router.push(algorithmTarget(id))}
 const detailHeading=ref<HTMLElement>(),currentLink=ref('');
@@ -279,6 +282,89 @@ function setDetail(value:VersionDetail){
 }
 const conversionEntry=ref<{algorithm:string;version:string}>();
 const conversionOpen=computed(()=>Boolean(selected.value&&typeof route.query.convert_version==='string'&&route.query.convert_version));
+const conversionsVersion=computed(()=>typeof route.query.conversions==='string'?route.query.conversions:'');
+const conversionJob=computed(()=>typeof route.query.conversion_job==='string'?route.query.conversion_job:'');
+const deliveryVersion=computed(()=>typeof route.query.delivery_version==='string'?route.query.delivery_version:'');
+const reportVersion=computed(()=>typeof route.query.report_version==='string'?route.query.report_version:'');
+const reportEvaluation=computed(()=>route.query.report_tab==='evaluation');
+const activeLayer=computed<'algorithm-report'|'conversion'|'conversions'|'report'|'delivery'|'convert'|'version'|'algorithm'|'algorithm-editor'|'catalog-operations'|'retirement'|'lifecycle'|''>(()=>{
+ if(lifecycleTarget.value)return 'lifecycle';
+ if(reportTarget.value)return 'algorithm-report';
+ if(catalogOperations.value)return 'catalog-operations';
+ if(retirement.value)return 'retirement';
+ if(editing.value)return 'algorithm-editor';
+ if(!selected.value)return '';
+ if(conversionJob.value)return 'conversion';
+ if(conversionsVersion.value)return 'conversions';
+ if(reportVersion.value)return 'report';
+ if(deliveryVersion.value)return 'delivery';
+ if(conversionOpen.value)return 'convert';
+ if(typeof route.query.version==='string'&&route.query.version)return 'version';
+ return 'algorithm';
+});
+const versionFrameworks=computed(()=>[...new Set((versions.value?.items||[]).map(row=>row.framework).filter((value):value is string=>!!value))]);
+const deliveryRollback=computed(()=>{
+ const algorithm=selectedAlgorithm.value,current=deliveryVersion.value;
+ if(!algorithm||!current||algorithm.current_version_id!==current)return null;
+ const target=algorithm.rollback_target_version_id;
+ if(!target||target===current)return null;
+ const targetVersion=versions.value?.items.find(row=>row.id===target);
+ return {
+  action:'rollback' as const,algorithmId:algorithm.id,algorithmName:algorithm.name,
+  versionId:target,versionName:targetVersion?.version_name||target,currentVersionId:current,
+ };
+});
+function nestedQuery(patch:Record<string,string|undefined>){
+ const query={...route.query,...patch} as LocationQueryRaw;
+ for(const [key,value] of Object.entries(query))if(value===undefined||value===''||value===null)delete query[key];
+ void router.push({query});
+}
+function wipeNestedQuery(query:LocationQueryRaw){
+ for(const key of ['conversions','conversion_job','delivery_version','report_version','report_tab','view','issue','convert_version'])delete query[key];
+ return query;
+}
+function openConversions(versionId:string){nestedQuery({conversions:versionId,conversion_job:undefined,convert_version:undefined})}
+function openConversionDetail(jobId:string){nestedQuery({conversion_job:jobId})}
+function openDelivery(versionId:string){nestedQuery({delivery_version:versionId})}
+function openVersionReport(versionId:string,evaluation=false){nestedQuery({report_version:versionId,report_tab:evaluation?'evaluation':undefined,view:undefined,issue:undefined})}
+function closeConversions(){nestedQuery({conversions:undefined,conversion_job:undefined})}
+function closeConversionDetail(){nestedQuery({conversion_job:undefined})}
+function closeDelivery(){nestedQuery({delivery_version:undefined})}
+function openDeliveryRollback(){
+ if(!deliveryRollback.value||saving.value||lifecyclePending.value||lifecycleStorageProblem.value)return;
+ const target=deliveryRollback.value;
+ closeDelivery();
+ lifecycleTarget.value=target;
+ lifecycleNotice.value=null;
+}
+function openVersionFromReport(versionId:string){
+ nestedQuery({report_version:undefined,report_tab:undefined,view:undefined,issue:undefined,version:versionId});
+}
+function openConversionsFromReport(versionId:string){
+ nestedQuery({report_version:undefined,report_tab:undefined,view:undefined,issue:undefined,conversions:versionId,conversion_job:undefined});
+}
+function openDeliveryFromReport(versionId:string){
+ nestedQuery({report_version:undefined,report_tab:undefined,view:undefined,issue:undefined,delivery_version:versionId});
+}
+function openReportFromAlgorithmReport(versionId:string,evaluation=false){
+ reportTarget.value=undefined;
+ openVersionReport(versionId,evaluation);
+}
+function closeVersionReport(){nestedQuery({report_version:undefined,report_tab:undefined,view:undefined,issue:undefined})}
+function closeAlgorithmDetail(){
+ const query=wipeNestedQuery({...route.query});
+ for(const key of ['algorithm','version','version_page','convert_version','retirement'])delete query[key];
+ void router.replace({query});
+}
+function openCreateConversion(versionId:string,algorithmName?:string,versionName?:string){
+ nestedQuery({convert_version:versionId,...(algorithmName?{algorithm_name:algorithmName}:{}),...(versionName?{version_name:versionName}:{})});
+}
+function finishCloseAlgorithm(done:()=>void){closeAlgorithmDetail();done()}
+function finishCloseVersion(done:()=>void){if(saving.value)return;closeDetail();done()}
+function finishCloseConversions(done:()=>void){closeConversions();done()}
+function finishCloseConversionDetail(done:()=>void){closeConversionDetail();done()}
+function finishCloseDelivery(done:()=>void){closeDelivery();done()}
+function finishCloseReport(done:()=>void){closeVersionReport();done()}
 watch([selected,()=>route.query.convert_version],([algorithm,version])=>{
  if(algorithm&&typeof version==='string'&&version)conversionEntry.value={algorithm,version};
  else if(conversionEntry.value?.algorithm!==algorithm)conversionEntry.value=undefined;
@@ -401,7 +487,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
 },{immediate:true});
 </script>
 <template><section class="algorithm-library" aria-label="算法库卡片管理">
-  <header v-if="!selected" class="algorithm-library-heading">
+  <header class="algorithm-library-heading">
   <p>管理正式版本、查看训练结果和发起训练。</p>
   <div class="algorithm-toolbar">
    <el-button type="primary" :disabled="unconfirmed" @click="edit()">新增本地算法</el-button>
@@ -416,8 +502,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
   <el-button v-if="incompleteCleanup" :loading="cleanupBusy" @click="retryCleanup">重试产物清理</el-button>
  </el-alert>
  <div v-if="unconfirmed"><el-alert title="保存结果尚未核验，请先核对，勿重复提交。" type="warning" :closable="false"/><p v-if="pending?.versionId">待核算法 {{ pending.algorithmId }} · 版本 {{ pending.versionId }}</p><p v-else-if="pending">{{ pending.algorithmId?'编辑或创建回执已记录，将读取该算法核对。':'创建回执未返回算法 ID，请核对原记录后填写对应 ID。' }}</p><el-input v-if="pending" v-model="checkId" aria-label="待核算法 ID" placeholder="待核算法 ID" :disabled="!!pending.algorithmId||checking"/><el-button v-if="pending" :loading="checking" :disabled="!(pending.algorithmId||checkId.trim())" @click="verifyPending">核对保存结果</el-button><el-alert v-if="pendingError" :title="pendingError" type="error" :closable="false"/></div>
- <template v-if="!selected">
- <form class="algorithm-filters workspace-panel" @submit.prevent="search()">
+  <form class="algorithm-filters workspace-panel" @submit.prevent="search()">
   <div class="algorithm-query-row">
    <el-input v-model="filters.query" aria-label="搜索算法" placeholder="搜索算法名称 / ID" :prefix-icon="Search" clearable/>
    <el-button :aria-pressed="appliedFilters.training_state==='trainable'" class="algorithm-trainable-toggle workspace-action-tertiary" @click="toggleTrainable">仅看可训练</el-button>
@@ -509,13 +594,17 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
   </article>
  </div>
  <el-empty v-if="algorithms&&!algorithms.items.length" description="暂无匹配算法"/>
- <div v-if="algorithms" class="pagination"><el-pagination :current-page="appliedFilters.page" :page-size="10" :total="algorithms.total" layout="prev, pager, next" @current-change="paginate"/></div>
- </template>
-   <section v-else class="version-panel algorithm-detail workspace-panel" aria-label="算法详情与版本">
+  <div v-if="algorithms" class="pagination"><el-pagination :current-page="appliedFilters.page" :page-size="10" :total="algorithms.total" layout="prev, pager, next" @current-change="paginate"/></div>
+   <el-dialog :model-value="activeLayer==='algorithm'" :title="selectedAlgorithm?.name||'算法详情'" width="min(1180px,calc(100vw - 48px))" align-center append-to-body
+   class="algorithm-detail-dialog" :close-on-click-modal="false" :before-close="finishCloseAlgorithm">
+   <section class="algorithm-detail" aria-label="算法详情与版本">
     <div class="algorithm-detail-heading">
-     <h2 ref="detailHeading" tabindex="-1">{{ selectedAlgorithm?.name||'算法详情' }}</h2>
+     <p v-if="selectedAlgorithm" class="algorithm-detail-summary">
+      {{ algorithmTypeLabel(selectedAlgorithm.algorithm_type||'') }} · 当前版本 {{ selectedAlgorithm.current_version?.version_name||selectedAlgorithm.current_version_id||'未提供' }} ·
+      模型版本 {{ versions?.total??selectedAlgorithm.version_count??'未提供' }} 个 · 框架 {{ versionFrameworks.join(' / ')||'未提供' }}
+     </p>
      <div v-if="selectedAlgorithm" class="algorithm-toolbar">
-      <el-button v-if="selectedAlgorithm.trainable===true" type="primary" tag="router-link" :to="trainingTarget(selected)">训练</el-button>
+      <el-button v-if="selectedAlgorithm.trainable===true" type="primary" @click="router.push(trainingTarget(selected))">训练</el-button>
       <AlgorithmActionsMenu :name="selectedAlgorithm.name" :external="external(selectedAlgorithm)" :edit-disabled="unconfirmed"
        :integration-to="integrationTarget()" @report="reportTarget=selectedAlgorithm.id" @edit="edit(selectedAlgorithm.id)"
        @remove="catalogOperations={id:selectedAlgorithm.id,name:selectedAlgorithm.name,mode:'deletion'}"/>
@@ -527,8 +616,8 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
     </details>
     <header><h3>模型版本</h3>
      <div v-if="versions"><span>共 {{ versions.total }} 个版本</span>
-      <el-button link @click="catalogOperations={id:versions.algorithm.id,name:versions.algorithm.name,mode:'history'}">版本操作历史</el-button>
-      <el-button v-if="!canRetireVersion(versions.algorithm)" link @click="retirement={algorithmId:versions.algorithm.id}">外部退役诊断</el-button>
+      <el-button class="workspace-action-ghost" @click="catalogOperations={id:versions.algorithm.id,name:versions.algorithm.name,mode:'history'}">版本操作历史</el-button>
+      <el-button v-if="!canRetireVersion(versions.algorithm)" class="workspace-action-ghost" @click="retirement={algorithmId:versions.algorithm.id}">外部退役诊断</el-button>
      </div>
     </header>
     <el-alert v-if="reads.errors.versions" :title="reads.errors.versions" type="error" :closable="false"/>
@@ -536,17 +625,16 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
      <el-table-column label="模型版本" min-width="165"><template #default="{row}"><strong>{{ row.version_name||row.id }}</strong><el-tag v-if="versions?.algorithm.current_version_id===row.id" type="info">当前版本</el-tag><el-tag v-if="latestCreated?.id===row.id" type="info" effect="plain">最新创建</el-tag><small class="version-id">{{ row.id }}</small></template></el-table-column>
      <el-table-column label="训练状态" min-width="100"><template #default="{row}"><WorkspaceStatus :tone="trainingTone(row.training_status)" :label="stateLabel(row.training_status)"/></template></el-table-column>
      <el-table-column prop="framework" label="框架" min-width="90"/>
-     <el-table-column label="操作" min-width="265"><template #default="{row}">
+     <el-table-column label="操作" min-width="320"><template #default="{row}">
       <div class="algorithm-version-actions">
-       <el-button link @click="versionDetail(row.id)">版本详情</el-button>
-       <router-link :to="versionReport(selected,row.id)">训练报告</router-link>
-       <router-link :to="{name:'version-conversions',params:{projectId,algorithmId:selected,versionId:row.id},query:{algorithm_name:versions?.algorithm.name,version_name:row.version_name}}">转换记录</router-link>
-       <router-link :to="{query:{...route.query,convert_version:row.id}}">创建转换</router-link>
+       <el-button class="workspace-action-soft" @click="versionDetail(row.id)">版本详情</el-button>
+       <el-button class="workspace-action-soft" @click="openVersionReport(row.id)">训练报告</el-button>
+       <el-button class="workspace-action-soft" @click="openConversions(row.id)">转换记录</el-button>
+       <el-button class="workspace-action-ghost" @click="openCreateConversion(row.id,versions?.algorithm.name,row.version_name)">创建转换</el-button>
        <OverflowActionMenu :label="`版本操作：${row.version_name||row.id}`">
-         <el-dropdown-item v-if="row.has_evaluation"><router-link tabindex="-1" :to="versionReport(selected,row.id,true)">独立评测</router-link></el-dropdown-item>
-         <el-dropdown-item v-if="row.job_id"><router-link tabindex="-1" :to="{name:'training-tasks',params:{projectId},query:{query:row.job_id}}">训练任务</router-link></el-dropdown-item>
-         <el-dropdown-item v-if="canOpenExternalPublish(versions?.algorithm||selectedAlgorithm||{id:selected,name:''})"><router-link tabindex="-1" :to="externalPublishTarget(row.id)">新畅联交付状态</router-link></el-dropdown-item>
-         <el-dropdown-item><router-link tabindex="-1" :to="{name:'version-delivery-native',params:{projectId,algorithmId:selected,versionId:row.id}}">交付工作台</router-link></el-dropdown-item>
+         <el-dropdown-item v-if="row.has_evaluation" @click="openVersionReport(row.id,true)">独立评测</el-dropdown-item>
+         <el-dropdown-item v-if="row.job_id" @click="router.push({name:'training-tasks',params:{projectId},query:{query:row.job_id}})">训练任务</el-dropdown-item>
+         <el-dropdown-item v-if="row.has_model||canOpenExternalPublish(versions?.algorithm||selectedAlgorithm||{id:selected,name:''})" @click="openDelivery(row.id)">模型交付</el-dropdown-item>
          <el-dropdown-item v-if="row.has_model"><a tabindex="-1" :href="versionDownload(selected,row.id)" target="_blank" rel="noopener">下载模型</a></el-dropdown-item>
          <template v-if="versions&&canRetireVersion(versions.algorithm)&&versions.algorithm.current_version_id!==row.id">
           <el-dropdown-item v-if="versions.algorithm.rollback_target_version_id===row.id" divided :disabled="unconfirmed||saving||cleanupBusy||reads.busy.versions||!!lifecyclePending||lifecycleStorageProblem" @click="openVersionLifecycle('rollback',row)">回退</el-dropdown-item>
@@ -560,9 +648,11 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
     </el-table>
     <el-pagination v-if="versions&&versions.total>20" :current-page="versionPage" :page-size="20" :total="versions.total" layout="prev, pager, next" @current-change="changeVersionPage"/>
    </section>
- <component :is="editingId?ElDrawer:ElDialog" v-model="editing" class="algorithm-editor" append-to-body
+   <template #footer><el-button @click="closeAlgorithmDetail">关闭</el-button></template>
+  </el-dialog>
+ <el-dialog v-model="editing" class="algorithm-editor" append-to-body align-center
   :title="editingId?(readOnlyAlgorithm?'算法基本信息':'编辑算法'):'新增本地算法'"
-  v-bind="editingId?{size:'min(560px,100vw)'}:{width:'min(560px,calc(100vw - 24px))',alignCenter:true}"
+  width="min(620px,calc(100vw - 48px))"
   :close-on-click-modal="!saving" :show-close="!saving" :close-on-press-escape="!saving">
   <el-alert v-if="writeError||reads.errors.basic" :title="writeError||reads.errors.basic" type="error" :closable="false"/>
   <el-skeleton v-if="reads.busy.basic" :rows="5"/>
@@ -581,20 +671,50 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
    <el-button :disabled="saving" @click="editing=false">{{readOnlyAlgorithm?'关闭':'取消'}}</el-button>
    <el-button v-if="!readOnlyAlgorithm" native-type="submit" form="algorithm-editor-form" type="primary" :loading="saving" :disabled="unconfirmed||reads.busy.basic||!!reads.errors.basic">保存并核验</el-button>
   </template>
- </component>
- <el-drawer :model-value="drawer" title="模型版本详情" size="min(720px,100vw)" :show-close="!saving" :close-on-click-modal="!saving" :close-on-press-escape="!saving" :before-close="closeDetail">
+ </el-dialog>
+ <el-dialog :model-value="activeLayer==='version'" title="模型版本详情" width="min(880px,calc(100vw - 48px))" align-center append-to-body
+  class="version-detail-dialog" :show-close="!saving" :close-on-click-modal="!saving" :close-on-press-escape="!saving" :before-close="finishCloseVersion">
   <el-skeleton v-if="reads.busy.detail" :rows="8"/>
   <el-alert v-else-if="reads.errors.detail" :title="reads.errors.detail" type="error"/>
   <template v-else-if="detail">
-<ModelVersionDetails :detail="detail" :version-names="{...versionNames,...lineageNames}" :project-id="projectId" :back="route.fullPath"/>
-   <section class="version-related"><h3>报告与评测</h3><router-link :to="versionReport(detail.algorithm_id,detail.version.id)">训练报告</router-link><router-link v-if="detail.version.has_evaluation" :to="versionReport(detail.algorithm_id,detail.version.id,true)">独立评测</router-link></section>
+<ModelVersionDetails :detail="detail" dialog-host :version-names="{...versionNames,...lineageNames}" :project-id="projectId" :back="route.fullPath"
+    @open-training-report="openVersionReport(detail.version.id)" @open-evaluation="openVersionReport(detail.version.id,true)"
+    @open-conversion-create="openCreateConversion(detail.version.id,selectedAlgorithm?.name,detail.version.version_name)"
+    @open-conversions="openConversions(detail.version.id)" @open-delivery="openDelivery(detail.version.id)"/>
    <form class="algorithm-form version-remark-form" @submit.prevent="saveVersionRemark">
     <label>版本备注<el-input v-model="versionRemark" aria-label="版本备注" type="textarea" :readonly="!canEditVersion" :disabled="saving"/></label>
     <el-alert v-if="versionSaveError" :title="versionSaveError" type="error" :closable="false"/>
     <el-button v-if="canEditVersion" native-type="submit" type="primary" :loading="saving" :disabled="unconfirmed||versionRemark===(detail.version.remark||'')">保存版本备注并核验</el-button>
    </form>
   </template>
- </el-drawer>
+  <template #footer>
+   <el-button :disabled="saving" @click="closeDetail">关闭</el-button>
+  </template>
+ </el-dialog>
+ <el-dialog :model-value="activeLayer==='conversions'" title="转换记录" width="min(1120px,calc(100vw - 48px))" align-center append-to-body
+  class="conversion-history-dialog" :close-on-click-modal="false" :before-close="finishCloseConversions">
+  <ConversionHistoryView v-if="conversionsVersion&&selected" :key="selected+':'+conversionsVersion" :project-id="projectId"
+   :algorithm-id="selected" :version-id="conversionsVersion" embedded-in-library/>
+  <template #footer><el-button @click="closeConversions">关闭</el-button></template>
+ </el-dialog>
+ <el-dialog :model-value="activeLayer==='conversion'" title="转换任务详情" width="min(1240px,calc(100vw - 48px))" align-center append-to-body
+  class="conversion-detail-dialog" :close-on-click-modal="false" :before-close="finishCloseConversionDetail">
+  <ConversionDetailView v-if="conversionJob" :key="conversionJob" :project-id="projectId" :job-id="conversionJob"/>
+  <template #footer><el-button @click="closeConversionDetail">关闭</el-button></template>
+ </el-dialog>
+ <el-dialog :model-value="activeLayer==='delivery'" title="模型交付" width="min(1120px,calc(100vw - 48px))" align-center append-to-body
+  class="model-delivery-dialog" :close-on-click-modal="false" :before-close="finishCloseDelivery">
+  <ModelDeliveryView v-if="deliveryVersion&&selected" :key="selected+':'+deliveryVersion" :project-id="projectId"
+   :algorithm-id="selected" :version-id="deliveryVersion" :can-rollback="!!deliveryRollback" @rollback="openDeliveryRollback"/>
+  <template #footer><el-button @click="closeDelivery">关闭</el-button></template>
+ </el-dialog>
+ <el-dialog :model-value="activeLayer==='report'" :title="reportEvaluation?'独立评测':'训练报告'" width="min(1240px,calc(100vw - 48px))"
+  align-center append-to-body class="training-report-dialog" :close-on-click-modal="false" :before-close="finishCloseReport">
+  <VersionReportView v-if="reportVersion&&selected" :key="selected+':'+reportVersion+':'+(reportEvaluation?'evaluation':'overview')"
+   embedded dialog-host :algorithm-id="selected" :version-id="reportVersion"
+   @open-version="openVersionFromReport" @open-conversions="openConversionsFromReport" @open-delivery="openDeliveryFromReport"/>
+  <template #footer><el-button @click="closeVersionReport">关闭</el-button></template>
+ </el-dialog>
  <AlgorithmLifecycleDialog v-if="lifecycleTarget" :project-id="projectId" :target="lifecycleTarget"
   :recovering="!!lifecyclePending" :save-intent="saveLifecycle" @close="lifecycleTarget=null" @completed="lifecycleCompleted"/>
  <AlgorithmCatalogOperations v-if="catalogOperations" :key="catalogOperations.id+catalogOperations.mode" :project-id="projectId"
@@ -602,7 +722,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
  <AlgorithmRetirementDiagnostics v-if="retirement" :key="retirement.algorithmId+':'+(retirement.versionId||'')"
   :project-id="projectId" v-bind="retirement" @close="closeRetirement"/>
 <AlgorithmReport v-if="reportTarget" :key="reportTarget" :project-id="projectId" :algorithm-id="reportTarget"
-:back="route.fullPath" @close="reportTarget=undefined"/>
+:back="route.fullPath" dialog-host @open-version-report="openReportFromAlgorithmReport" @close="reportTarget=undefined"/>
  <ConversionCreate v-if="conversionEntry" :key="conversionEntry.algorithm+':'+conversionEntry.version"
   :project-id="projectId" :source-algorithm="conversionEntry.algorithm" :source-version="conversionEntry.version"
   embedded :visible="conversionOpen" @close="closeConversion"/>
@@ -660,17 +780,17 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
 .algorithm-update { color:var(--ui-text-meta);font-size:var(--ui-font-small);font-variant-numeric:tabular-nums; }
 .algorithm-form-columns { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: var(--ui-space-3); }
 .required-marker { color: var(--ui-danger); }
-.version-related { margin-top: 14px; border: 1px solid var(--ui-border); border-radius: var(--ui-radius-panel); padding: var(--ui-space-3); }
+.version-related { display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top: 14px; border: 1px solid var(--ui-border); border-radius: var(--ui-radius-panel); padding: var(--ui-space-3); }
 .version-related h3 { margin: 0 0 6px; font-size: 14px; }
-.version-related a { margin-right: 12px; color: var(--ui-primary-strong); }
+.version-related .el-button { margin: 0; }
 .algorithm-card h2 { margin:0 0 5px;overflow-wrap:anywhere;font-size:var(--ui-font-card);font-weight:600;line-height:1.35; }
 .algorithm-title-link {color:var(--ui-text);text-decoration:none;}
 .algorithm-title-link:hover {color:var(--ui-primary-strong);text-decoration:underline;text-underline-offset:.18em;}
 .algorithm-management-link,.algorithm-back {align-self:center;color:var(--ui-text-secondary);font-size:var(--ui-font-secondary);text-decoration:underline;text-underline-offset:.18em;}
 .algorithm-management-link {margin-inline-end:var(--ui-space-2);}
-.algorithm-detail {margin-block-start:0;padding:var(--ui-space-4);}
-.algorithm-detail-heading {display:flex;align-items:start;justify-content:space-between;gap:var(--ui-space-3);margin-block:var(--ui-space-3);}
-.algorithm-detail-heading h2 {min-width:0;overflow-wrap:anywhere;margin:0;font-size:var(--ui-font-heading);}
+.algorithm-detail {margin-block-start:0;padding:0;}
+.algorithm-detail-heading {display:flex;align-items:center;justify-content:space-between;gap:var(--ui-space-3);margin-block:0 var(--ui-space-3);flex-wrap:wrap;}
+.algorithm-detail-summary {margin:0;min-width:0;color:var(--ui-text-secondary);font-size:13px;line-height:1.5;overflow-wrap:anywhere;}
 .algorithm-detail .algorithm-toolbar {flex-shrink:1;}
 .algorithm-detail .algorithm-metadata {margin-block:var(--ui-space-4);}
 .algorithm-identity-meta{display:flex;flex-wrap:wrap;gap:2px 7px;color:var(--ui-text-meta);font-size:var(--ui-font-small);}
@@ -688,7 +808,8 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
   color:var(--ui-text-meta);font-size:var(--ui-font-small);font-weight:400;
 }
 .algorithm-version-actions > a { color: var(--ui-primary-strong); font-weight: 550; }
-.algorithm-detail > header { color: var(--workspace-ink); }
+.algorithm-detail > header { color: var(--workspace-ink); display:flex;align-items:center;justify-content:space-between;gap:12px;margin:14px 0 8px;border-top:1px solid var(--ui-border-soft);padding-top:14px;flex-wrap:wrap; }
+.algorithm-detail > header h3 { margin:0;font-size:var(--ui-font-card);font-weight:var(--ui-weight-card); }
 .algorithm-detail :deep(.el-table) { border: 1px solid var(--workspace-line); border-radius: var(--ui-radius-control); }
 
 .algorithm-card footer {
@@ -705,9 +826,9 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
 .version-panel header span { margin-inline-end: 8px; }
 .algorithm-metadata { margin-block: 0 10px; color: var(--ui-text-secondary); font-size: 12px; }
 .algorithm-metadata summary { cursor: pointer; width: fit-content; }
-.algorithm-version-actions { display:flex;flex-wrap:wrap;align-items:center;gap:3px 10px; }
+.algorithm-version-actions { display:flex;flex-wrap:wrap;align-items:center;gap:6px; }
 .algorithm-version-actions :deep(.el-button + .el-button) { margin: 0; }
-.algorithm-version-actions a:hover { text-decoration:underline; }
+.algorithm-version-actions :deep(.el-button){min-block-size:30px;padding-inline:9px;font-size:12px;}
 .version-id { margin-top:4px;font-family:var(--ui-font-code); }
 .algorithm-library .pagination {justify-content:flex-end;margin-block:14px 0;}
 @media (min-width:761px) and (max-width:1150px) {
