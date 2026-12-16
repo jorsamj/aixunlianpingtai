@@ -25,9 +25,10 @@ const filteredAvailable=computed(()=>props.filters.annotation_state!=='partial'&
   &&(props.filterExclusions===undefined||Number.isSafeInteger(props.filterRevision)));
 const total=computed(()=>props.ids.length);
 function batchFilters(){
-  const {label,storage_source_id,...values}=props.filters;
+const {label,labels,storage_source_id,...values}=props.filters;
+const labelList=[...new Set([...(labels||[]),...(label?.trim()?[label.trim()]:[])])].filter(Boolean);
   return {...Object.fromEntries(Object.entries(values).filter(([,value])=>!!value.trim())),
-    ...(label.trim()?{labels:[label.trim()]}:{}),...(storage_source_id.trim()?{storage_source_ids:[storage_source_id.trim()]}:{})};
+    ...(labelList.length?{labels:labelList}:{}),...(storage_source_id.trim()?{storage_source_ids:[storage_source_id.trim()]}:{})};
 }
 function remember(value:string){
   if(value)sessionStorage.setItem(key,value);

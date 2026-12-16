@@ -29,7 +29,7 @@ const tabs=[['all','全部素材'],['unannotated','待标注'],['needs_review','
 const status:Record<string,string>={unannotated:'待标注',annotated:'已标注',confirmed_empty:'已确认无目标',partial:'标注范围不完整',needs_review:'待审核'};
 const quality:Record<string,string>={pending_decision:'未检查',processed:'已处理',issue:'有问题'};
 const annotationTones:Partial<Record<string,StatusTone>>={unannotated:'pending',annotated:'success',confirmed_empty:'success',partial:'warning',needs_review:'warning'};
-const defaults:MaterialFilters={query:'',label:'',annotation_state:'',processing_status:'',quality_status:'',storage_source_id:'',source_batch_id:'',created_from:'',created_to:'',dataset_id:''};
+const defaults:MaterialFilters={query:'',labels:[],annotation_state:'',processing_status:'',quality_status:'',storage_source_id:'',source_batch_id:'',created_from:'',created_to:'',dataset_id:''};
 function tabFrom(value:Partial<MaterialFilters>|undefined):MaterialTab{
   if(value?.processing_status==='processed')return 'processed';
   if(value?.processing_status==='unprocessed')return 'unprocessed';
@@ -42,12 +42,14 @@ function tabFilters(key:MaterialTab,base:MaterialFilters):MaterialFilters{
   if(key==='unprocessed'||key==='processed')result.processing_status=key;
   return result;
 }
-const initial={...defaults,...saved?.filters};
+const savedFilters:Partial<MaterialFilters>=saved?.filters||{};
+const initial={...defaults,...savedFilters,labels:[...new Set([...(savedFilters.labels||[]),...(savedFilters.label?.trim()?[savedFilters.label.trim()]:[])])]};
+delete initial.label;
 const initialTab=saved?.tab&&tabs.some(([key])=>key===saved.tab)?saved.tab:tabFrom(saved?.filters??initial);
 const tab=ref<MaterialTab>(initialTab);
 const filters=reactive<MaterialFilters>(tabFilters(tab.value,initial));
-const applied=reactive<MaterialFilters>({...filters});
-const filterNames:Record<keyof MaterialFilters,string>={query:'名称',label:'标签',annotation_state:'标注',processing_status:'质量处理',quality_status:'质量',storage_source_id:'来源',source_batch_id:'批次',created_from:'起始日期',created_to:'截止日期',dataset_id:'数据集'};
+const applied=reactive<MaterialFilters>({...filters,labels:[...(filters.labels||[])]});
+const filterNames:Record<keyof MaterialFilters,string>={query:'名称',label:'标签',labels:'标签',annotation_state:'标注',processing_status:'质量处理',quality_status:'质量',storage_source_id:'来源',source_batch_id:'批次',created_from:'起始日期',created_to:'截止日期',dataset_id:'数据集'};
 const filterSearch=ref<{focus:()=>void}|null>(null);
 const filterOpen=ref(false),selectionOpen=ref(false);
 const labelChoices=ref<ReviewLabel[]>([]),sources=ref<StorageSource[]>([]),datasets=ref<{id:string;name:string}[]>([]);
@@ -90,13 +92,20 @@ const selectedSet=computed(()=>filteredAll.value?new Set((page.value?.items||[])
 const selectedCount=computed(()=>filteredAll.value?Math.max(0,(page.value?.total||0)-excluded.value.length):selected.value.length);
 const hasSelection=computed(()=>filteredAll.value||selected.value.length>0);
 const visibleSelection=computed(()=>selected.value.slice((selectionPage.value-1)*50,selectionPage.value*50));
-const appliedBadges=computed(()=>((Object.entries(filterNames) as [keyof MaterialFilters,string][]).flatMap(([key,name])=>{
-  if(key==='annotation_state'||key==='processing_status')return [];
-  const value=String(applied[key]??'');
-  if(!value.trim())return [];
-  const label=key==='quality_status'?(quality[value]||value):value;
-  return [{key,name,label}];
-})));
+const appliedBadges=computed(()=>{
+  const result:{key:keyof MaterialFilters;name:string;label:string;value?:string}[]=[];
+  for(const [key,name] of Object.entries(filterNames) as [keyof MaterialFilters,string][]){
+    if(key==='annotation_state'||key==='processing_status'||key==='label')continue;
+    if(key==='labels'){
+      for(const value of applied.labels||[])if(value.trim())result.push({key,name,label:value,value});
+      continue;
+    }
+    const value=String(applied[key]??'');
+    if(!value.trim())continue;
+    result.push({key,name,label:key==='quality_status'?(quality[value]||value):value});
+  }
+  return result;
+});
 const filterCount=computed(()=>appliedBadges.value.length);
 const sourceOptions=computed(()=>{
   const rows=sources.value.filter(row=>row.enabled!==false).map(row=>({id:row.id,name:row.name||row.id}));
@@ -104,10 +113,22 @@ const sourceOptions=computed(()=>{
     rows.push({id:filters.storage_source_id,name:'来源待核对'});
   return rows;
 });
+const labelOptions=computed(()=>{
+  const rows=labelChoices.value.map(row=>({code:row.code,label:row.display_name||row.code}));
+  for(const code of filters.labels||[])if(!rows.some(row=>row.code===code))rows.push({code,label:code});
+  return rows;
+});
 const negativeAvailable=computed(()=>!filteredAll.value&&selected.value.length>0&&selected.value.length<=200);
 
 function readerQuery(){
-  return Object.fromEntries(Object.entries(applied).filter(([,value])=>typeof value==='string'&&value.trim())) as Record<string,string>;
+  const query:Record<string,string|string[]>={};
+  for(const [key,value] of Object.entries(applied)){
+    if(key==='labels'){
+      const labels=[...new Set([...(applied.labels||[]),...(applied.label?.trim()?[applied.label.trim()]:[])])].filter(Boolean);
+      if(labels.length)query.label=labels;
+    }else if(key!=='label'&&typeof value==='string'&&value.trim())query[key]=value;
+  }
+  return query;
 }
 const nativeUploadHref=computed(()=>nativeWorkspaceHref(props.context.projectId,'materials','数据集',{
   query:{...readerQuery(),upload:'1'},returnQuery:{vue_material_library:'1'},
@@ -198,6 +219,7 @@ function setTab(next:MaterialTab){
 async function search(){
   Object.assign(filters,tabFilters(tab.value,filters));
   Object.assign(applied,filters);
+  applied.labels=[...(filters.labels||[])];
   number.value=1;
   resetDetail();
   clearSelectionScope();
@@ -210,8 +232,11 @@ async function resetFilters(){
   filterOpen.value=false;
   await search();
 }
-async function removeFilter(key:keyof MaterialFilters){
-  const next={...applied,[key]:''};
+async function removeFilter(key:keyof MaterialFilters,value?:string){
+  const next:MaterialFilters={...applied};
+  if(key==='labels')next.labels=(applied.labels||[]).filter(item=>item!==value);
+  else if(key==='label')next.label='';
+  else (next as unknown as Record<string,unknown>)[key]='';
   Object.assign(filters,next);
   await search();
   await nextTick();
@@ -221,9 +246,10 @@ function turn(delta:number){number.value+=delta;resetDetail();void load(true);}
 function clearSelectionScope(){reads.cancel('selection');filteredAll.value=false;excluded.value=[];selectionRevision.value=undefined;}
 function clearSelection(){clearSelectionScope();selected.value=[];selectionPage.value=1;selectionNote.value='';selectionOpen.value=false;remember();}
 function batchFilters(){
-  const {label,storage_source_id,...values}=applied;
+  const {label,labels,storage_source_id,...values}=applied;
+  const labelList=[...new Set([...(labels||[]),...(label?.trim()?[label.trim()]:[])])].filter(Boolean);
   return {...Object.fromEntries(Object.entries(values).filter(([,value])=>typeof value==='string'&&value.trim())),
-    ...(label.trim()?{labels:[label.trim()]}:{}),...(storage_source_id.trim()?{storage_source_ids:[storage_source_id.trim()]}:{})};
+    ...(labelList.length?{labels:labelList}:{}),...(storage_source_id.trim()?{storage_source_ids:[storage_source_id.trim()]}:{})};
 }
 function selectFiltered(){
   const original=page.value,key=contextKey(),explicit=selected.value,exceptions=excluded.value;
@@ -419,9 +445,8 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection});
    <form class="filter-popover" aria-label="筛选条件" @submit.prevent="search">
     <h3>筛选条件</h3>
     <label>标签
-     <el-select v-model="filters.label" aria-label="标签" placeholder="全部标签" filterable clearable :value-on-clear="''">
-      <el-option v-for="label in labelChoices" :key="label.code" :label="label.display_name||label.code" :value="label.code"/>
-      <el-option v-if="filters.label&&!labelChoices.some(label=>label.code===filters.label)" :label="filters.label" :value="filters.label"/>
+     <el-select v-model="filters.labels" aria-label="标签" placeholder="全部标签" multiple collapse-tags filterable clearable>
+      <el-option v-for="label in labelOptions" :key="label.code" :label="label.label" :value="label.code"/>
      </el-select>
     </label>
     <label>ZIP 或导入批次<input v-model="filters.source_batch_id" class="native-input" placeholder="输入批次编号" aria-label="ZIP 或导入批次"/></label>
@@ -434,8 +459,8 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection});
  </div>
  <div v-if="appliedBadges.length" class="applied-filters" role="group" aria-label="已应用筛选">
   <span>已应用筛选</span>
-  <el-button v-for="{key,name,label} in appliedBadges" :key="key" class="workspace-action-ghost filter-chip" size="small"
-   :aria-label="'移除筛选 '+name+'：'+label" :title="name+'：'+label" @click="removeFilter(key)">
+  <el-button v-for="{key,name,label,value} in appliedBadges" :key="key+':'+(value||label)" class="workspace-action-ghost filter-chip" size="small"
+   :aria-label="'移除筛选 '+name+'：'+label" :title="name+'：'+label" @click="removeFilter(key,value)">
    <span class="filter-chip-label">{{name}}：{{label}}</span><el-icon aria-hidden="true"><Close/></el-icon>
   </el-button>
  </div>

@@ -13,7 +13,7 @@ const {projectId}=defineProps<{projectId:string}>();
 const route=useRoute(),router=useRouter(),workspace=useWorkspace(),actor=workspace.actorKey,controller=new AbortController();
 const singleMaterial=typeof route.query.material_id==='string'&&route.query.material_id.trim()?route.query.material_id.trim():'';
 const pendingKey='algorithm-negative-pool:'+JSON.stringify([actor,projectId]);
-const filters={query:'',label:'',annotation_state:'',processing_status:'',quality_status:'',storage_source_id:'',
+const filters={query:'',labels:[],annotation_state:'',processing_status:'',quality_status:'',storage_source_id:'',
   source_batch_id:'',created_from:'',created_to:''};
 let stored:ReturnType<typeof readMaterialSelection>;
 try{stored=readMaterialSelection(actor,projectId)}catch{}

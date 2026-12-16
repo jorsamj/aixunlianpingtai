@@ -15,11 +15,14 @@ import {safeReturnHref} from '../views/native-workspace';
 const route=useRoute(),router=useRouter(),projectId=String(route.params.projectId);
 const returnToHref=computed(()=>safeReturnHref(route.query.returnTo));
 const controller=new AbortController(),reads=useReadScope(controller),api=materialsApi({projectId,get:request,signal:controller.signal,memory:{}});
-const filters:MaterialFilters={query:'',label:'',annotation_state:'',processing_status:'',quality_status:'',storage_source_id:'',source_batch_id:'',created_from:'',created_to:'',dataset_id:''};
+const filters:MaterialFilters={query:'',labels:[],annotation_state:'',processing_status:'',quality_status:'',storage_source_id:'',source_batch_id:'',created_from:'',created_to:'',dataset_id:''};
 for(const key of Object.keys(filters) as (keyof MaterialFilters)[]){
+  if(key==='labels')continue;
   const value=route.query[key];
   if(typeof value==='string')filters[key]=value;
 }
+const routeLabel=route.query.label;
+filters.labels=[...new Set((Array.isArray(routeLabel)?routeLabel:typeof routeLabel==='string'?[routeLabel]:[]).filter((value):value is string=>typeof value==='string'&&!!value.trim()))];
 if(typeof route.query.queue_query==='string')filters.query=route.query.queue_query;
 if(typeof route.query.queue_state==='string')filters.annotation_state=route.query.queue_state;
 const search=ref(filters.query),annotationState=ref(filters.annotation_state);
@@ -38,10 +41,13 @@ const index=computed(()=>page.value?.items.findIndex(row=>row.id===active.value)
 const hasNext=computed(()=>index.value>=0&&!!page.value&&(index.value+1<page.value.items.length||page.value.has_next));
 const queueStatus:Record<string,string>={annotated:'已标注',unannotated:'待标注',confirmed_empty:'已确认无目标',partial:'范围不完整',needs_review:'待审核'};
 function returnQuery(){
-  const query:Record<string,string>={};
-  for(const key of [...Object.keys(filters),'page','layout','detail','return_scroll']){
+  const query:Record<string,string|string[]>={};
+  for(const key of ['query','annotation_state','processing_status','quality_status','storage_source_id','source_batch_id','created_from','created_to','dataset_id','page','layout','detail','return_scroll']){
     const value=route.query[key];if(typeof value==='string'&&value)query[key]=value;
   }
+  const label=route.query.label;
+  if(Array.isArray(label))query.label=label.filter((value):value is string=>typeof value==='string'&&!!value);
+  else if(typeof label==='string'&&label)query.label=label;
   return query;
 }
 function select(id:string){

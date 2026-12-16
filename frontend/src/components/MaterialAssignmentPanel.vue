@@ -33,10 +33,11 @@ const terminal=computed(()=>['SUCCEEDED','PARTIAL_SUCCESS','FAILED','CANCELLED',
 
 function selection():MaterialAssignmentRequest['selection_spec']{
   if(scope.value==='selected')return {scope:'SELECTED',image_ids:[...props.ids]};
-  const {label,storage_source_id,...values}=props.filters;
+  const {label,labels,storage_source_id,...values}=props.filters;
+  const labelList=[...new Set([...(labels||[]),...(label?.trim()?[label.trim()]:[])])].filter(Boolean);
   return {scope:'FILTERED',filters:{
     ...Object.fromEntries(Object.entries(values).filter(([,value])=>!!value.trim())),
-    ...(label.trim()?{labels:[label.trim()]}:{}),
+    ...(labelList.length?{labels:labelList}:{}),
     ...(storage_source_id.trim()?{storage_source_ids:[storage_source_id.trim()]}:{}),
   },...(scope.value==='excluded'?{excluded_image_ids:[...props.ids]}:props.filterExclusions?{excluded_image_ids:[...props.filterExclusions]}:{})};
 }

@@ -29,10 +29,13 @@ const configured=reactive({name:'AI自动标注-'+new Date().toLocaleString(),mo
 const models=shallowRef<AiCreateModel[]>([]),templates=shallowRef<AiCreatePrompt[]>([]),labels=shallowRef<ReviewLabel[]>([]);
 const selectedModel=computed(()=>models.value.find(model=>model.id===configured.model));
 const dedicated=computed(()=>(selectedModel.value?.provider_adapter||selectedModel.value?.provider_type)==='wevisone_vl');
-const materialFilters:MaterialFilters={query:'',label:'',annotation_state:'',processing_status:'',quality_status:'',storage_source_id:'',source_batch_id:'',created_from:'',created_to:''};
+const materialFilters:MaterialFilters={query:'',labels:[],annotation_state:'',processing_status:'',quality_status:'',storage_source_id:'',source_batch_id:'',created_from:'',created_to:''};
 for(const key of Object.keys(materialFilters) as (keyof MaterialFilters)[]){
+  if(key==='labels')continue;
   const value=route.query[key];if(typeof value==='string')materialFilters[key]=value;
 }
+const routeLabel=route.query.label;
+materialFilters.labels=[...new Set((Array.isArray(routeLabel)?routeLabel:typeof routeLabel==='string'?[routeLabel]:[]).filter((value):value is string=>typeof value==='string'&&!!value.trim()))];
 const batch=ref(typeof route.query.zip_batch==='string'&&/^[0-9a-f]{10}$/.test(route.query.zip_batch)?route.query.zip_batch:'');
 const filters=reactive({...materialFilters});
 const inherited=history.state?.aiCreateSelection;
@@ -315,7 +318,7 @@ onBeforeUnmount(()=>{window.removeEventListener('storage',journalChanged);window
       <el-button v-if="handoffMissing" @click="handoffMissing=false">按当前筛选条件重新选择</el-button>
       <form class="create-fields" @submit.prevent="loadMaterials()">
         <label>图片名称<el-input v-model="filters.query" :disabled="configLocked"/></label>
-        <label>素材标签<el-select v-model="filters.label" clearable filterable :disabled="configLocked">
+        <label>素材标签<el-select v-model="filters.labels" aria-label="素材标签" multiple collapse-tags clearable filterable :disabled="configLocked">
           <el-option v-for="item in labels" :key="item.code" :label="item.display_name||item.code" :value="item.code"/>
         </el-select></label>
         <label>标注状态<el-select v-model="filters.annotation_state" clearable :disabled="configLocked">

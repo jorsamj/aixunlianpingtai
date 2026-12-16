@@ -66,7 +66,7 @@ export function useAiCreateMaterials(projectId:string,controller:AbortController
     const scope=filters.value;
     await reads.run('freeze',async signal=>{
       const result=await freezeAiMaterials(projectId,{
-        query:scope.query,labels:scope.label?[scope.label]:[],annotation_state:scope.annotation_state||null,
+        query:scope.query,labels:[...new Set([...(scope.labels||[]),...(scope.label?.trim()?[scope.label.trim()]:[])])].filter(Boolean),annotation_state:scope.annotation_state||null,
       },{...input(),excluded_image_ids:[]},signal);
       const matched=await aiMaterialMembership(projectId,result.selection_ref,page.value?.items.map(row=>row.id)||[],signal);
       return {result,matched};

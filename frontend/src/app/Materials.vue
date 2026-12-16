@@ -32,9 +32,11 @@ const selectionKey=materialSelectionKey(actorKey,projectId);
 const storageFailed=ref(false);
 const aiHandoffError=ref('');
 const aiHandoffBusy=ref(false);
-const filterKeys=['query','label','annotation_state','processing_status','quality_status','storage_source_id','source_batch_id','created_from','created_to','dataset_id'] as const;
+const filterKeys=['query','annotation_state','processing_status','quality_status','storage_source_id','source_batch_id','created_from','created_to','dataset_id'] as const;
 const queryValue=(key:string)=>typeof route.query[key]==='string'?route.query[key] as string:'';
+const routeLabels=(()=>{const raw=route.query.label;const rows=Array.isArray(raw)?raw:typeof raw==='string'?[raw]:[];return [...new Set(rows.filter((value):value is string=>typeof value==='string'&&!!value.trim()))]})();
 const filters=Object.fromEntries(filterKeys.map(key=>[key,queryValue(key)])) as unknown as MaterialFilters;
+filters.labels=routeLabels;
 const page=Number(queryValue('page'));
 const returnScroll=Math.max(0,Math.min(Number(queryValue('return_scroll'))||0,1000000));
 let restoredExplicit:string[]|undefined;
@@ -49,8 +51,10 @@ try{
   }
   filteredScope=JSON.parse(sessionStorage.getItem(scopeKey)||'null')||undefined;
 }catch{storageFailed.value=true}
+const normalizedFilter=(value:MaterialFilters)=>JSON.stringify({...Object.fromEntries(filterKeys.map(key=>[key,value[key]??''])),
+  labels:[...new Set([...(value.labels||[]),...(value.label?.trim()?[value.label.trim()]:[])])].sort()});
 const restoredScope=!!actorKey&&!restoredExplicit&&validMaterialRevision(filteredScope?.selectionRevision)&&
-  filteredScope?.filters&&filterKeys.every(key=>(filteredScope?.filters?.[key]??'')===filters[key]);
+  filteredScope?.filters&&normalizedFilter(filteredScope.filters)===normalizedFilter(filters);
 let current:MaterialMemory={
   filters,page:Number.isSafeInteger(page)&&page>=1?page:1,
   layout:queryValue('layout')==='list'?'list':'grid',detailId:queryValue('detail'),selectedItems:[],restoredExplicit,explicitRevision,
@@ -72,9 +76,15 @@ function safeBackPath(value:unknown){
   const target=router.resolve(value);
   return target.matched.length&&target.params.projectId===projectId?value:undefined;
 }
-function routeQuery(value:MaterialMemory):Record<string,string>{
-  const query:Record<string,string>={};
-  for(const key of filterKeys)if(value.filters[key])query[key]=value.filters[key];
+function filterRouteQuery(filters:MaterialFilters):Record<string,string|string[]>{
+  const query:Record<string,string|string[]>={};
+  for(const key of filterKeys){const item=filters[key];if(typeof item==='string'&&item.trim())query[key]=item}
+  const labels=[...new Set([...(filters.labels||[]),...(filters.label?.trim()?[filters.label.trim()]:[])])].filter(Boolean);
+  if(labels.length)query.label=labels;
+  return query;
+}
+function routeQuery(value:MaterialMemory):Record<string,string|string[]>{
+  const query=filterRouteQuery(value.filters);
   if(value.page>1)query.page=String(value.page);
   if(value.layout==='list')query.layout='list';
   if(value.detailId)query.detail=value.detailId;
@@ -83,7 +93,7 @@ function routeQuery(value:MaterialMemory):Record<string,string>{
   if(back)query.back=back;
   return query;
 }
-function childQuery():Record<string,string>{
+function childQuery():Record<string,string|string[]>{
   const query={...routeQuery(current)};
   if(returnToHref.value)query.returnTo=returnToHref.value;
   query.back=materialBack.value;
@@ -175,7 +185,7 @@ function history(id:string,page:number,signal:AbortSignal,algorithmId=''){
   });
 }
 function openAnnotation(image?:string,review=false){
-  const query:Record<string,string>={...routeQuery(current),back:materialBack.value,return_scroll:String(window.scrollY)};
+  const query:Record<string,string|string[]>={...routeQuery(current),back:materialBack.value,return_scroll:String(window.scrollY)};
   if(image)query.image=image;
   if(review)query.review='1';
   void router.push({name:'formal-annotation',params:{projectId},query});
@@ -224,10 +234,11 @@ async function locationFor(action:string){
     if(current.filteredAll&&(!Number.isSafeInteger(resultTotal)||!Number.isSafeInteger(current.selectionRevision)||excluded.length>500||['needs_review','partial'].includes(scope.annotation_state))){
       aiHandoffError.value='当前范围无法安全交给清洗。请刷新并重新全选筛选结果。';return;
     }
-    const {label,storage_source_id,...other}=scope;
+    const {label,labels,storage_source_id,...other}=scope;
+    const labelList=[...new Set([...(labels||[]),...(label?.trim()?[label.trim()]:[])])].filter(Boolean);
     const serverFilters=Object.fromEntries(Object.entries(other).filter(([,value])=>typeof value==='string'&&value.trim())) as Record<string,unknown>;
     const selection=current.filteredAll?{scope:'FILTERED' as const,filters:{...serverFilters,
-      ...(label.trim()?{labels:[label.trim()]}:{}),...(storage_source_id.trim()?{storage_source_ids:[storage_source_id.trim()]}:{})},
+      ...(labelList.length?{labels:labelList}:{}),...(storage_source_id.trim()?{storage_source_ids:[storage_source_id.trim()]}:{})},
       excluded_image_ids:excluded,repository_revision:current.selectionRevision}
       :{scope:'SELECTED' as const,image_ids:[...current.selectedItems]};
     const count=current.filteredAll?resultTotal!-excluded.length:current.selectedItems.length;
@@ -252,6 +263,7 @@ async function locationFor(action:string){
     aiHandoffBusy.value=true;
     try{
       const scope=snapshot.filters;
+      const freezeLabels=[...new Set([...(scope.labels||[]),...(scope.label?.trim()?[scope.label.trim()]:[])])].filter(Boolean);
       let frozen:{selection_ref:string;count:number;repository_revision:number}|undefined;
       const exclusions=[...new Set(snapshot.excludedItems||[])];
       if(snapshot.filteredAll){
@@ -260,7 +272,7 @@ async function locationFor(action:string){
           throw new Error('当前筛选包含 AI 冻结接口未支持的条件，已保留当前选择。');
         if(!Number.isSafeInteger(snapshot.resultTotal)||!Number.isSafeInteger(snapshot.selectionRevision)||exclusions.length>10000)
           throw new Error('请刷新并重新全选筛选结果；AI 冻结范围最多支持 10000 张排除项。');
-        const prepared=await freezeAiMaterials(projectId,{query:scope.query.trim(),labels:scope.label.trim()?[scope.label.trim()]:[],
+        const prepared=await freezeAiMaterials(projectId,{query:scope.query.trim(),labels:freezeLabels,
           annotation_state:scope.annotation_state||null},{image_ids:[],excluded_image_ids:[]},controller.signal);
         if(prepared.count!==snapshot.resultTotal||prepared.repository_revision!==snapshot.selectionRevision)
           throw new Error('筛选范围版本已变化，请刷新并重新全选筛选结果。');
@@ -272,7 +284,7 @@ async function locationFor(action:string){
       if(controller.signal.aborted||workspace.actorKey!==actorKey||JSON.stringify(current)!==JSON.stringify(snapshot))
         throw new Error('当前素材范围已变化，请重新进入。');
       await router.push({name:'ai-create',params:{projectId},
-        query:{...scope,material_scope:frozen?'frozen':imageIds.length?'selected':'filters',back:materialBack.value},
+        query:{...filterRouteQuery(scope),material_scope:frozen?'frozen':imageIds.length?'selected':'filters',back:materialBack.value},
         state:frozen||imageIds.length?{aiCreateSelection:{projectId,actorKey,imageIds,frozen,exclusions}}:undefined});
     }catch(cause){if(!controller.signal.aborted)aiHandoffError.value=browseError(cause)}
     finally{aiHandoffBusy.value=false}

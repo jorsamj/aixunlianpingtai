@@ -1,4 +1,4 @@
-type QueryValue = string | undefined;
+type QueryValue = string | string[] | undefined;
 
 // Shared handoff URL builder for Embedded read-only pages. The target is the
 // one formal SPA owner; page params only describe the Legacy return page.
@@ -14,10 +14,12 @@ export function nativeWorkspaceHref(
   base.searchParams.set('project_id', projectId);
   base.searchParams.set('page', legacyPage);
   for (const [key, value] of Object.entries(options.returnQuery || {}))
-    if (value) base.searchParams.set(key, value);
+    if (Array.isArray(value)) value.forEach(item => base.searchParams.append(key,item));
+    else if (value) base.searchParams.set(key, value);
   const targetQuery = new URLSearchParams();
   for (const [key, value] of Object.entries(options.query || {}))
-    if (value) targetQuery.set(key, value);
+    if (Array.isArray(value)) value.forEach(item => targetQuery.append(key,item));
+    else if (value) targetQuery.set(key, value);
   targetQuery.set('returnTo', base.pathname + base.search);
   return `${base.origin}/app/#/projects/${encodeURIComponent(projectId)}/${path}?${targetQuery}`;
 }
