@@ -1,5 +1,13 @@
 # 既有功能保护与 Vue 试点边界
 
+## VUE-FINAL-PRODUCT-CLOSE（2026-12-16）
+
+- **发现差异 / 已补齐（统一 Vue 入口）**。Legacy 顶栏原先无全局进入正式 SPA 的入口；现新增“正式 Vue 工作区”，按当前项目/页面映射正式工作区并携带安全返回目标，原 Legacy 业务入口、菜单、页面与回退均保留。未删除任何旧功能。
+- **发现差异 / 已补齐（跨宿主返回）**。SPA 顶栏在存在合法 `returnTo` 时显示“返回原业务入口”；算法库、母模型评测、AI 创建、标签、人工标注、转换详情、训练报告、素材库、ZIP 导入接入同一 `safeReturnHref` 校验，仍保留原页面操作与返回流程。未改业务 API、权限、数据 Owner、正式 GT、Test/素材永久排除或训练/评测合同。
+- **发现差异 / 已补齐（Embedded 与旧评测入口）**。Embedded 素材库新增正式素材库、上传、ZIP 入口并保留原只读选择/详情/回退与原生标注/标签管理；旧独立评测弹窗新增“正式评测工作区”“正式困难样本工作区”入口，携带项目、算法、版本与返回上下文；质量中心训练列表新增“查看恢复资格”链接进入原训练任务详情，恢复资格仍由服务端与既有权限 Owner 判定。三宿主独立重复实现要求按产品裁决登记 `N/A_BY_DESIGN`，业务能力未 N/A；G12.4 采用同一正式 Vue 清洗工作区，真实 Worker/ACK/原回执能力保留。
+- **保持一致**。原 SQLite Owner、FastAPI、正式 GT、CAS、原请求恢复、训练/评测/Test 隔离、发布/存储/模型交付 Owner、防止跨项目/跨账号/迟到响应污染的身份校验均未改变；所有既有 Legacy/Embedded 兼容回退保留。
+- **尚未核实**。本轮新增 6 张入口/返回截图待 GPT 独立目视；最终精确 SHA 的 CI（含 Node Agent Executor 历史 Windows 失败）未等待；真实 BM1688/Agent/GPU/生产 OSS/新畅联仍为现场授权；R21 全量视觉与 G05.2 延期保持未完成口径。
+
 ## VUE-FINAL-ACCEPTANCE-CLOSE（2026-12-16）
 
 - **发现差异 / 已补齐（训练报告摘要语义）**。上一轮摘要的 `bestEpoch` 在归档指标来源下可能借用历史 `result.best_epoch`，把未知归档轮次错误展示为已知；最终轮次也不应在前端额外回退 `completed_epochs/current_epoch`。现归档指标只使用真实 `best_checkpoint_epoch` 并显示“归档 Epoch 未提供”，历史最佳指标按正式读取投影 `best_checkpoint_epoch ?? best_epoch`，最终 Epoch 只使用 `result.final_epoch`；**保持后端指标计算、读取 API、训练执行、报告字段、Val/Test、best/final 与缺失语义不变**。仅修正展示语义和对应标题区分。

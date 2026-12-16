@@ -6,6 +6,15 @@
 
 从主台账末节 VUE-MIGRATION-26 接续。沿用原 42 个动作编号。任务执行安全核心仍按长期规则单独授权。
 
+## 2026-12-16 · VUE-FINAL-PRODUCT-CLOSE（最新，统一 Vue 产品架构及合法入口收口）
+
+- 起点 `d54ceb1338255bb42e70bac6f3ec087a02e33ca9`：Push 2/2 SUCCESS、PR 21/22 SUCCESS，FRS `49718028975` SUCCESS；唯一失败为 Node Agent Executor Windows 双槽位集成测试（`tests/integration/test_formal_training_runner_http_e2e.py:409`，started 为空，伴 SQLite busy retries），同一 Node Agent 代码此前已通过；本地仅复验该单用例 **1 passed/7.41s**，未修改执行安全核心、未放宽超时/断言。历史 FAILURE 原样保留。
+- 按用户统一 Vue 正式产品架构执行：Legacy 顶栏新增“正式 Vue 工作区”全局入口（按页面映射到 SPA，携带当前项目与 returnTo）；SPA 顶栏新增“返回原业务入口”，各页面接入安全返回；Embedded MaterialLibrary 增加正式素材库/上传/ZIP；旧评测弹窗增加“正式评测工作区/正式困难样本工作区”（带项目、算法、版本、returnTo）；SPA QualityCentre 增加失败任务“查看恢复资格”直达原训练任务详情；各原入口与回退均保留，未改后端业务 Owner/API/数据库/执行核心。
+- 本轮源码提交 `87d861c5b132584a2ed2f85722493a6d094b4264`；台账/证据提交 SHA 以最终回执为准。验证：`node --check static/app.js`、`frontend npm run build`、受影响浏览器定向 3 passed、质量中心定向 1 passed、前端受影响定向 16 passed、素材/标签/AI 创建定向 5 passed（追加截图断言后素材/标签复跑 4 passed）。未跑全量 pytest/Playwright/真实训练。
+- 清册按新适用范围登记：**31/42 业务软件/宿主合同满足**（原 20 + 本轮统一 Vue 后满足 G02.2、G03.1、G05.1、G06.2、G08.1、G09.1、G10.2、G12.4、G14.1、G19.2、G20.1）；剩余 11 项为 E 现场 7 项（G04.1、G21.1、G21.2、G22.2、G23.1、G24.1、RC.2）、视觉 R21.1/R21.2、最终 CI RC.1、延期 G05.2。G21.1—G24.1 的隔离软件子合同已有实现/测试证据，现场仍独立授权。旧三宿主独立重复实现条款及 G12.4 独立 Embedded 清洗等登记 `N/A_BY_DESIGN`，不是把业务功能标 N/A。
+- 截图清单 `docs/architecture/ui-evidence/vue-final/` 共 23 张：本轮新增 6 张（Legacy 顶栏入口、SPA 返回入口、算法库返回来源、Embedded 素材库原生入口、Legacy 评测原生入口、质量中心失败任务恢复入口），未重复上传旧 17 张；manifest 已记录实际源码 SHA、视口、夹具与业务状态。
+- 三状态：SOFTWARE_ACCEPTANCE=`IN_PROGRESS/CI_PENDING`（新提交 CI 待回执；31/42 满足，无已知正式 SPA 正常业务受阻）；PRODUCT_VISUAL_ACCEPTANCE=`VISUAL_NOT_VERIFIED/PARTIAL`（新 6 张与 R21 整站待 GPT 目视）；FIELD_ACCEPTANCE=`BLOCKED/独立授权`。当前可进入 `SOFTWARE_FREEZE_CANDIDATE_PENDING_REVIEW` 待审，非正式冻结/42 完成；PR #18 Open Draft，VERSION `42.24.592`。
+
 ## 2026-12-16 · VUE-FINAL-ACCEPTANCE-CLOSE（最新，最终定点整改及清册纠偏）
 
 - 起点精确 SHA `4826711a4ecbc8e6f2838dd4de935a44ade7a953` 已由 GPT 核验：Push 1/1、PR 22/22，共 23/23 SUCCESS；FRS `49618509726` 六 Job 全 SUCCESS，browser 465 passed、frontend 193 passed、P1Z SUCCESS；最新 Artifact 已登记在截图 manifest。未等待、未重触发该 SHA。

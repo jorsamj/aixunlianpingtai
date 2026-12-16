@@ -3,7 +3,7 @@
 更新日期：2026-12-16（Asia/Shanghai）。
 
 - 截图生成方式：实际构建后的独立 Vue SPA / Embedded 页面；普通页面使用真实 Chrome 与隔离 HTTP 夹具；训练创建弹窗使用真实 Chrome 浏览器缩放 125%/150%（`chrome.settingsPrivate.setDefaultZoom`，真实 `devicePixelRatio`），不使用 CSS zoom 冒充。
-- 本轮视觉整改的页面源码对应提交：`8ad8a5e3b304ce996d6bf96e2e061e73af078b83`；训练报告语义修复与合法配置真实 150% 创建场景的 Python 源码提交：`bbdc4ae7ca19f0e5445d8d73a6d54a1b099f7e03`；未修改的 AI 失败导出截图仍来自 `2b94f0dab026c149bb3ee0102ea4f3a6c7ccea96`。逐图见 `source_commit_sha`。
+- 本轮视觉整改的页面源码对应提交：`8ad8a5e3b304ce996d6bf96e2e061e73af078b83`；训练报告语义修复与合法配置真实 150% 创建场景的页面/测试源码提交：`bbdc4ae7ca19f0e5445d8d73a6d54a1b099f7e03`；统一 Vue 正式工作区入口、返回来源、Embedded 原生素材/ZIP 入口与新质量恢复链接的源码提交：`87d861c5b132584a2ed2f85722493a6d094b4264`；未修改的 AI 失败导出截图仍来自 `2b94f0dab026c149bb3ee0102ea4f3a6c7ccea96`。逐图见 `source_commit_sha`。
 - 表中 `source_commit_sha` 是截图生成时页面/测试源码对应的提交；截图在提交前生成但内容与对应提交一致，随后只追加文档/证据，未再改所截页面源码。
 - 隔离夹具：全部为合成测试夹具（HTTP mock 或隔离测试服务器），不含真实用户数据、生产素材、生产数据库、真实凭据、真实第三方账户或私有生产地址。
 - 这些仓库截图是便于直接读取的代表图；完整视觉证据以精确 SHA 的 GitHub Actions Artifact 为准（`vue-catalog-preview-<sha>`、`ai-annotation-ui-<sha>-shard-*`、`p1z-workbench-<sha>`）。
@@ -27,10 +27,18 @@
 | `pc-create-dialog-valid-1280x720-zoom-150.png` | 训练创建三步弹窗（合法配置步骤1） | 独立 SPA | 训练任务 → 新建训练 → 选择算法 | 1280×720 | **真实 Chrome 150%** | 已选择合规 CPU 资源、合法母模型乙和两张已标注/就绪素材，选择 person 正式标签；Skeleton 消失，内部滚动区与底部取消/下一步可达 | 真实 Chrome + 隔离测试服务器（**真实已标注/就绪素材**；合法母模型/资源 HTTP 夹具；不提交训练/不启动 Worker） | `bbdc4ae7ca19f0e5445d8d73a6d54a1b099f7e03` |
 | `pc-create-dialog-valid-actions-1280x720-zoom-150.png` | 合法训练创建弹窗底部操作区 | 独立 SPA | 同一合法配置 → 内部滚动到底 | 1280×720 | **真实 Chrome 150%** | 真实内部滚动，取消/下一步在视口内，确认前无提交 | 真实 Chrome + 隔离测试服务器（**真实已标注/就绪素材**；合法母模型/资源 HTTP 夹具；不提交训练/不启动 Worker） | `bbdc4ae7ca19f0e5445d8d73a6d54a1b099f7e03` |
 | `pc-create-dialog-valid-confirm-1280x720-zoom-150.png` | 合法训练创建确认页（步骤3） | 独立 SPA | 同一合法配置 → 下一步 ×2 | 1280×720 | **真实 Chrome 150%** | 到达“确认创建”；训练摘要显示合法母模型乙、合规 CPU 资源、已选 2 张训练素材、正式 GT 标签 1 项；未提交训练 | 真实 Chrome + 隔离测试服务器（**真实已标注/就绪素材**；合法母模型/资源 HTTP 夹具；不提交训练/不启动 Worker） | `bbdc4ae7ca19f0e5445d8d73a6d54a1b099f7e03` |
+| `legacy-native-workspace-entry-1440x900.png` | Legacy 顶栏正式工作区入口 | Legacy | `/` → 顶栏入口（当前页“训练任务”） | 1440×900 | 100% | Legacy 页面保留原业务，同时新增“正式 Vue 工作区”入口；点击进入正式 SPA | 隔离测试服务器 / 真实隔离项目与算法数据 | `87d861c5b132584a2ed2f85722493a6d094b4264` |
+| `vue-native-return-entry-1440x900.png` | 正式 SPA 跨宿主返回入口 | 独立 SPA | `/app/#/projects/{id}/training/tasks?returnTo=…` | 1440×900 | 100% | 从 Legacy 入口进入正式训练任务工作区；SPA 顶栏提供“返回原业务入口”，返回目标保持原项目/页面 | 隔离测试服务器 / 真实隔离项目与算法数据 | `87d861c5b132584a2ed2f85722493a6d094b4264` |
+| `vue-cross-host-return-source-1366x768.png` | 算法库正式工作区返回来源 | 独立 SPA | `/app/#/projects/{id}/algorithms?returnTo=…` | 1366×768 | 100% | 从跨宿主入口进入算法库；页面可见“返回来源”，保留目标算法上下文与合法返回路径 | 隔离测试服务器 / 真实隔离项目与算法创建数据 | `87d861c5b132584a2ed2f85722493a6d094b4264` |
+| `embedded-material-library-native-entries-1440x900.png` | Embedded 素材库正式工作区入口 | Embedded 内嵌 Vue | `/material-fixture?vue_material_library=1` | 1440×900 | 100% | 只读素材库保留原选择/筛选/详情，同时提供进入正式素材库、正式上传、正式 ZIP 导入、原生标注与原生标签管理入口 | 隔离 HTTP 夹具（合成素材与缩略图） | `87d861c5b132584a2ed2f85722493a6d094b4264` |
+| `legacy-evaluation-native-workspaces-1440x900.png` | Legacy 独立评测正式入口 | Legacy | `/` → 版本评测弹窗（跨宿主入口） | 1440×900 | 100% | 旧评测弹窗保留原能力，新增“正式评测工作区”和“正式困难样本工作区”入口；携带项目、算法、版本与返回上下文 | 隔离 HTTP 夹具（评测指标与样本夹具） | `87d861c5b132584a2ed2f85722493a6d094b4264` |
+| `quality-centre-task-recovery-1280x720.png` | 质量中心训练任务与恢复入口 | 独立 SPA | `/app/#/projects/{id}/quality` → 训练与评测 | 1280×720 | 100% | 失败训练任务直接显示“查看恢复资格”；进入原训练任务详情核验恢复资格，不绕过服务端权限/恢复门禁 | 隔离测试服务器 + 训练列表 HTTP 夹具（失败任务） | `87d861c5b132584a2ed2f85722493a6d094b4264` |
 
 ## 精确 SHA CI Artifact 证据
 
-已由 GPT 核验的最新正式 SHA `4826711a4ecbc8e6f2838dd4de935a44ade7a953`：Push 1/1、PR 22/22，合计 **23/23 SUCCESS**；FRS Run `49618509726` 六个 Job 全部 SUCCESS，浏览器 465 passed（shard 1/2/3 = 159/158/148）、frontend 193 passed、P1Z SUCCESS。对应 Artifact：
+此前精确 SHA `d54ceb1338255bb42e70bac6f3ec087a02e33ca9`：Push 2/2 SUCCESS、PR 21/22 SUCCESS，FRS `49718028975` SUCCESS；唯一失败为 Node Agent Executor 的 `test_formal_training_runners_through_dual_slot_loop`（Windows SQLite busy 与测试 20s 截止），代码未改、单用例本地复验通过，历史失败保留；详见主台账。
+
+更早由 GPT 核验的 `4826711a4ecbc8e6f2838dd4de935a44ade7a953`：Push 1/1、PR 22/22，合计 **23/23 SUCCESS**；FRS Run `49618509726` 六个 Job 全部 SUCCESS，浏览器 465 passed（shard 1/2/3 = 159/158/148）、frontend 193 passed、P1Z SUCCESS。对应 Artifact：
 
 - 用户/GPT 核验的 `4826711a4` Artifacts：Vue 页面证据 `16918069495`、shard-1 `16918383724`、shard-2 `16917174515`、shard-3 `16919545335`、P1Z `16916549963`、Vue 性能 `16916233885`、字体 `16917426545`。
 
@@ -44,11 +52,11 @@
 - `vue-app-perf-c73fd546e5fc38c3713303cba3b658acb8db8528`：ID `16905019287`
 - `browser-fonts-c73fd546e5fc38c3713303cba3b658acb8db8528`：ID `16902604802`
 
-本轮代码/截图提交 `bbdc4ae7ca19f0e5445d8d73a6d54a1b099f7e03`（以及随后台账提交）的 FRS 由本次最终推送触发；其 Artifact 名称按最终推送 SHA 生成（`vue-catalog-preview-<final-sha>`、`ai-annotation-ui-<final-sha>-shard-1/2/3`、`p1z-workbench-<final-sha>`），精确编号在最终交付回执中按新 Run 记录，不把旧 SHA 的 Artifact 冒充新 SHA。训练报告成功截图是明确标记的隔离合成夹具，非真实训练指标；真实 hosted 训练证据仍在精确 SHA 的 shard Artifact 中。
+本轮统一 Vue 入口/返回截图源码提交 `87d861c5b132584a2ed2f85722493a6d094b4264` 与随后台账提交的 FRS 由本次最终推送触发；其 Artifact 名称按最终推送 SHA 生成（`vue-catalog-preview-<final-sha>`、`ai-annotation-ui-<final-sha>-shard-1/2/3`、`p1z-workbench-<final-sha>`），精确编号在最终交付回执中按新 Run 记录，不把旧 SHA 的 Artifact 冒充新 SHA。训练报告成功截图是明确标记的隔离合成夹具，非真实训练指标；真实 hosted 训练证据仍在精确 SHA 的 shard Artifact 中。
 
-`tests/browser/pc-layout-matrix.spec.mjs` 的高缩放截图文件名仍为 `pc-zoom-<route>-1280x720-zoom-<125|150>.png`；前轮创建弹窗截图为 `pc-create-dialog-1280x720-zoom-<125|150>.png`、`pc-create-dialog-actions-1280x720-zoom-<125|150>.png` 与 `pc-create-dialog-step3-1280x720-zoom-150.png`；本轮新增合法配置代表性场景 `pc-create-dialog-valid-1280x720-zoom-150.png`、`pc-create-dialog-valid-actions-1280x720-zoom-150.png` 与 `pc-create-dialog-valid-confirm-1280x720-zoom-150.png`，现有 `pc-create-dialog-*.png` glob 已覆盖，未另建工作流或 Artifact 机制。
+`tests/browser/pc-layout-matrix.spec.mjs` 的高缩放截图文件名仍为 `pc-zoom-<route>-1280x720-zoom-<125|150>.png`；前轮创建弹窗截图为 `pc-create-dialog-1280x720-zoom-<125|150>.png`、`pc-create-dialog-actions-1280x720-zoom-<125|150>.png` 与 `pc-create-dialog-step3-1280x720-zoom-150.png`；本轮新增合法配置代表性场景 `pc-create-dialog-valid-1280x720-zoom-150.png`、`pc-create-dialog-valid-actions-1280x720-zoom-150.png` 与 `pc-create-dialog-valid-confirm-1280x720-zoom-150.png`，现有 `pc-create-dialog-*.png` glob 已覆盖，未另建工作流或 Artifact 机制。本轮统一 Vue 入口/返回的六张新截图由现有 Chromium/隔离测试输出产生，复用现有 Artifact 与仓库清单，不新建截图系统。
 
 ## 尚未截图 / 仍需人工目视
 
 - 母模型扫描与安装弹窗、训练详情完整弹窗、ZIP 确认、人工标注/AI 审核复杂弹窗的本轮新增精修未全部重新截图；沿用精确历史 Artifact 或由最新 FRS Run 补齐。
-- 仓库截图共 17 张；本轮新增/修改截图待 GPT 独立目视复核；本模型文本会话无图像输入能力，只核对了尺寸、非空、来源和界面断言，视觉最终判断保持 `VISUAL_NOT_VERIFIED`。更新后的成功报告图只改软件摘要语义，`training-report-spa-trace-1280x720-z100.png` 保留同字节内容但由新源码构建生成。
+- 仓库截图共 23 张；本轮新增 6 张统一 Vue 入口/返回与质量恢复截图，未重新上传已目视且未修改的 17 张；新截图待 GPT 独立目视复核；本模型文本会话无图像输入能力，只核对了尺寸、非空、来源和界面断言，视觉最终判断保持 `VISUAL_NOT_VERIFIED`。
