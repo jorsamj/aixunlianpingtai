@@ -144,7 +144,7 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   const finalPanel=page.getByRole('heading',{name:/最终 Epoch 记录/}).locator('..');
   await expect(finalPanel).toContainText('Epoch 2');
   await expect(finalPanel).toContainText('最佳 Epoch 与最终 Epoch 不同');
-  await expect(page.getByRole('heading',{name:'已记录最佳结果'}).locator('..')).toContainText('Epoch 1');
+  await expect(page.getByRole('heading',{name:'历史最佳指标'}).locator('..')).toContainText('Epoch 1');
   // The samples pane shows the recorded evaluation counts, including a real zero.
   await page.getByRole('button',{name:'样本诊断',exact:true}).click();
   const samplesPanel=page.getByRole('region',{name:'样本诊断'});
@@ -275,7 +275,7 @@ test('isolated successful report fixture shows best, last and independent Test e
     val_metrics:{precision:.91,recall:.88,map50:.93,map50_95:.71},
     test_metrics:{precision:.87,recall:.85,map50:.89,map50_95:.66},test_status:'succeeded',
     best_metrics:{precision:.92,recall:.9,map50:.95,map50_95:.73},best_checkpoint_epoch:3,
-    final_metrics:{precision:.91,recall:.88,map50:.93,map50_95:.71},metric_source:'history',history_source:'telemetry',
+    final_metrics:{precision:.91,recall:.88,map50:.93,map50_95:.71},metric_source:'report',history_source:'telemetry',
     timing:{wall_elapsed_seconds:2551,active_training_seconds:2480,attempt_elapsed_seconds:2551,
       first_started_at:'2026-12-15T10:00:00Z',timing_status:'verified'},
     evaluation_summary:{status:'succeeded',image_count:120,ground_truth_box_count:360,
@@ -290,6 +290,11 @@ test('isolated successful report fixture shows best, last and independent Test e
       best:{file_name:'best.pt',size_bytes:6144000,checkpoint_epoch:3,phase:'training',checkpoint_fitness:.95},
       last:{file_name:'last.pt',identity:'post_save_rewrite',checkpoint_epoch:6,phase:'training',
         checkpoint_fitness:.93,rewritten_by_final_eval:true}}};
+  const missingReport={...report,
+    best_checkpoint_epoch:null,
+    result:{...report.result,status:'RUNNING',final_epoch:null,completed_epochs:6,current_epoch:6},
+    model_binding:{...report.model_binding,best:{...report.model_binding.best,checkpoint_epoch:null}}};
+  let missingView=false;
   await page.route('**/app/**',route=>{
     const path=new URL(route.request().url()).pathname.slice(5)||'index.html';
     return route.fulfill({path:resolve('../static/vue-app',path),contentType:path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'text/html'});
@@ -306,7 +311,7 @@ test('isolated successful report fixture shows best, last and independent Test e
     if(path.includes('/jobs/')&&path.endsWith('/report')){
       expect(url.searchParams.get('reader_view')).toBe('true');
       expect(url.searchParams.get('history_limit')).toBe('100');
-      return route.fulfill({json:report});
+      return route.fulfill({json:missingView?missingReport:report});
     }
     return route.fulfill({status:404,json:{detail:'unexpected success fixture route'}});
   });
@@ -315,12 +320,13 @@ test('isolated successful report fixture shows best, last and independent Test e
   await page.getByRole('menuitem',{name:'训练报告',exact:true}).click();
   const summary=page.getByRole('region',{name:'训练结果摘要'});
   await expect(summary).toBeVisible();
-  await expect(summary.locator('.summary-metric').filter({hasText:'独立 Test'})).toContainText('已完成');
-  await expect(summary.locator('.summary-metric').filter({hasText:'独立 Test'})).toContainText('0.89');
-  await expect(summary.locator('.summary-metric').filter({hasText:'最佳 Epoch'})).toContainText('Epoch 3');
-  await expect(summary.locator('.summary-metric').filter({hasText:'最佳 Epoch'})).toContainText('0.95');
-  await expect(summary.locator('.summary-metric').filter({hasText:'最终 Epoch'})).toContainText('Epoch 6');
-  await expect(summary.locator('.summary-metric').filter({hasText:'最终 Epoch'})).toContainText('0.93');
+  await expect(summary.locator('[data-metric="test"]')).toContainText('已完成');
+  await expect(summary.locator('[data-metric="test"]')).toContainText('0.89');
+  await expect(summary.locator('[data-metric="best"]')).toContainText('归档 best.pt 指标');
+  await expect(summary.locator('[data-metric="best"]')).toContainText('归档 Epoch 3');
+  await expect(summary.locator('[data-metric="best"]')).toContainText('0.95');
+  await expect(summary.locator('[data-metric="final"]')).toContainText('Epoch 6');
+  await expect(summary.locator('[data-metric="final"]')).toContainText('0.93');
   await expect(summary.locator('.weight-summary-card').filter({hasText:'归档 best.pt'})).toContainText('Epoch 3');
   await expect(summary.locator('.weight-summary-card').filter({hasText:'最近 last.pt'})).toContainText('Epoch 6');
   await expect(summary).toContainText('已记录的真实保存');
@@ -333,4 +339,16 @@ test('isolated successful report fixture shows best, last and independent Test e
   await expect(page.getByRole('button',{name:'复制主产物 SHA256',exact:true})).toHaveCount(1);
   await page.setViewportSize({width:1280,height:720});
   await page.screenshot({path:info.outputPath('vue-report-trace-success-1280x720.png'),animations:'disabled'});
+  const reportDialog=page.getByRole('dialog',{name:'训练报告',exact:true});
+  await reportDialog.getByRole('button',{name:'关闭此对话框',exact:true}).click();
+  await expect(reportDialog).toBeHidden();
+  missingView=true;
+  await page.getByRole('button',{name:'更多任务操作：t',exact:true}).click();
+  await page.getByRole('menuitem',{name:'训练报告',exact:true}).click();
+  const missingSummary=page.getByRole('region',{name:'训练结果摘要'});
+  await expect(missingSummary.locator('[data-metric="best"]')).toContainText('归档 best.pt 指标');
+  await expect(missingSummary.locator('[data-metric="best"]')).toContainText('归档 Epoch 未提供');
+  await expect(missingSummary.locator('[data-metric="best"]')).not.toContainText('Epoch 3');
+  await expect(missingSummary.locator('[data-metric="final"]')).toContainText('未提供');
+  await expect(missingSummary.locator('[data-metric="final"]')).not.toContainText('Epoch 6');
 });

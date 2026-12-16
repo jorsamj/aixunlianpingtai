@@ -149,8 +149,22 @@ const canonical=computed(()=>{
   const versionId=report.value?.version_id||current?.versionId;
   return algorithmId&&versionId?{algorithmId,versionId,jobId:current?.jobId||''}:null;
 });
-const bestEpoch=computed(()=>report.value?.best_checkpoint_epoch??report.value?.result?.best_epoch);
-const finalEpoch=computed(()=>report.value?.result?.final_epoch??report.value?.result?.completed_epochs??report.value?.result?.current_epoch);
+const archivedBasis=computed(()=>report.value?.model_binding?.basis==='archived_checkpoint');
+const bestMetricTitle=computed(()=>archivedBasis.value?'归档 best.pt 指标'
+ :report.value?.metric_source==='history'?'历史最佳指标':'已记录最佳结果');
+const bestMetricEpoch=computed(()=>{
+  const value=report.value;
+  if(!value)return null;
+  if(archivedBasis.value)return value.best_checkpoint_epoch??null;
+  return value.best_checkpoint_epoch??value.result?.best_epoch??null;
+});
+const bestEpochText=computed(()=>{
+  if(archivedBasis.value)return `归档 Epoch ${bestMetricEpoch.value??'未提供'}`;
+  if(report.value?.metric_source==='history')return `历史最佳 Epoch ${bestMetricEpoch.value??'未提供'}`;
+  return `Epoch ${bestMetricEpoch.value??'未提供'}`;
+});
+const bestEpochSuffix=computed(()=>bestMetricEpoch.value==null?'':(archivedBasis.value?`（归档 Epoch ${bestMetricEpoch.value}）`:`（Epoch ${bestMetricEpoch.value}）`));
+const finalEpoch=computed(()=>report.value?.result?.final_epoch??null);
 // A changed canonical identity drops lineage read for a previous version/algorithm.
 watch(traceScope,()=>{
   if(traceDetail.value&&traceDetail.value.scope!==traceScope.value)traceDetail.value=null;
@@ -190,7 +204,6 @@ const bindingTexts:Record<string,string>={archived_checkpoint:'归档 checkpoint
 const phaseTexts:Record<string,string>={training:'基础训练',ai_continuation:'AI 追加训练'};
 const bindingText=(value:unknown)=>value?bindingTexts[String(value)]||String(value):'未提供';
 const phaseText=(value:unknown)=>value?phaseTexts[String(value)]||String(value):'未提供';
-const archivedBasis=computed(()=>report.value?.model_binding?.basis==='archived_checkpoint');
 
 function tab(name:string){
    if(props.embedded){void router.replace({query:{...route.query,report_tab:name==='overview'?undefined:name}});return;}
@@ -311,9 +324,9 @@ watch(routeKey,()=>{void nextTick(()=>root.value?.scrollIntoView({block:'start'}
       <section v-if="pane==='overview'" class="report-panel result-summary" aria-label="训练结果摘要">
         <header class="summary-heading"><h3>训练结果摘要</h3><span class="report-badge">最佳 Epoch、最终 Epoch 与独立 Test 分开记录</span></header>
         <div class="summary-metrics">
-          <section class="summary-metric"><h4>独立 Test</h4><p class="summary-status">{{ statusText(report.test_status)||'未提供' }}</p><ReadOnlyFacts compact :fields="metricFields.map(([label,key])=>[label,report?.test_metrics?.[key]])"/></section>
-          <section class="summary-metric"><h4>最佳 Epoch</h4><p class="summary-status">Epoch {{ bestEpoch??'未提供' }}</p><ReadOnlyFacts compact :fields="metricFields.map(([label,key])=>[label,report?.best_metrics?.[key]])"/></section>
-          <section class="summary-metric"><h4>最终 Epoch</h4><p class="summary-status">Epoch {{ finalEpoch??'未提供' }}</p><ReadOnlyFacts compact :fields="metricFields.map(([label,key])=>[label,report?.final_metrics?.[key]])"/></section>
+          <section class="summary-metric" data-metric="test"><span class="summary-metric-title">独立 Test</span><p class="summary-status">{{ statusText(report.test_status)||'未提供' }}</p><ReadOnlyFacts compact :fields="metricFields.map(([label,key])=>[label,report?.test_metrics?.[key]])"/></section>
+          <section class="summary-metric" data-metric="best"><span class="summary-metric-title">{{ bestMetricTitle }}</span><p class="summary-status">{{ bestEpochText }}</p><ReadOnlyFacts compact :fields="metricFields.map(([label,key])=>[label,report?.best_metrics?.[key]])"/></section>
+          <section class="summary-metric" data-metric="final"><span class="summary-metric-title">最终 Epoch</span><p class="summary-status">{{ finalEpoch==null?'未提供':'Epoch '+finalEpoch }}</p><ReadOnlyFacts compact :fields="metricFields.map(([label,key])=>[label,report?.final_metrics?.[key]])"/></section>
         </div>
         <div v-if="report.model_binding" class="weight-summary" aria-label="best.pt 与 last.pt 保存摘要">
           <div class="weight-summary-card"><span>归档 best.pt</span><strong>{{ report.model_binding.best?.file_name||'未提供' }}</strong><small>Epoch {{ report.model_binding.best?.checkpoint_epoch??'未提供' }} · {{ phaseText(report.model_binding.best?.phase) }} · {{ bindingText(report.model_binding.identity) }}</small></div>
@@ -327,7 +340,7 @@ watch(routeKey,()=>{void nextTick(()=>root.value?.scrollIntoView({block:'start'}
           ['记录来源',reportSources[report.source||'']||report.source],
           ['任务状态',typeof report.result?.status==='string'?statusText(report.result.status):undefined],
           ['当前执行尝试',report.result?.attempt],
-          ['最终 Epoch',report.result?.final_epoch??report.result?.completed_epochs??report.result?.current_epoch],
+          ['最终 Epoch',report.result?.final_epoch],
           ['请求 Epoch',report.result?.requested_epochs],
           ['最佳 Epoch',report.result?.best_epoch],
           ['训练结果',outcomeText(typeof report.result?.training_outcome==='string'?report.result.training_outcome:undefined)],
@@ -389,7 +402,7 @@ watch(routeKey,()=>{void nextTick(()=>root.value?.scrollIntoView({block:'start'}
       <div v-if="pane==='overview'" class="report-grid">
         <section class="report-panel"><h3>训练参数</h3><h4>请求配置</h4><ReadOnlyFacts compact :fields="Object.keys(report.configuration||{}).length?Object.entries(report.configuration||{}):[['参数记录',null]]"/><h4>实际执行参数</h4><ReadOnlyFacts compact :fields="Object.keys(report.actual_parameters||{}).length?Object.entries(report.actual_parameters||{}):[['参数记录',null]]"/><template v-if="Object.keys(report.historical_parameters||{}).length"><h4>历史参数（来源未标注）</h4><ReadOnlyFacts compact :fields="Object.entries(report.historical_parameters||{})"/></template></section>
         <section class="report-panel"><h3>可信度与质量诊断</h3><ReadOnlyFacts compact :fields="[['质量状态',qualityText(report.quality_status)],...Object.entries(report.credibility||{})]"/><ul v-if="report.warnings?.length"><li v-for="(warning,index) in report.warnings" :key="index">{{warning}}</li></ul></section>
-        <section v-if="Object.keys(report.best_metrics||{}).length" class="report-panel report-best-metric"><h3>{{archivedBasis?'归档 best.pt 指标':'已记录最佳结果'}}<template v-if="archivedBasis&&report.best_checkpoint_epoch!=null">（归档 Epoch {{report.best_checkpoint_epoch}}）</template><template v-else-if="report.result?.best_epoch!=null">（Epoch {{report.result.best_epoch}}）</template></h3><ReadOnlyFacts compact :fields="metricFields.map(([label,key])=>[label,report?.best_metrics?.[key]])"/><p class="report-note">这是记录中的最佳 Epoch 结果，不是最终 Epoch 指标，也不是独立 Test 结果。</p><p v-if="archivedBasis" class="report-note">指标来自对最终归档权重的真实验证；归档 Epoch 取自实际写入 best.pt 的 checkpoint，不是 EarlyStopping 的停止轮次。</p><p v-else-if="report.model_binding?.identity&&report.model_binding.identity!=='recorded_save'" class="report-note">归档权重未绑定到已记录的保存轮次：最佳归档轮次保持未知，未回退使用 EarlyStopping 轮次。</p></section>
+        <section v-if="Object.keys(report.best_metrics||{}).length" class="report-panel report-best-metric"><h3>{{ bestMetricTitle }}{{ bestEpochSuffix }}</h3><ReadOnlyFacts compact :fields="metricFields.map(([label,key])=>[label,report?.best_metrics?.[key]])"/><p class="report-note">这是记录中的最佳 Epoch 结果，不是最终 Epoch 指标，也不是独立 Test 结果。</p><p v-if="archivedBasis" class="report-note">指标来自对最终归档权重的真实验证；归档 Epoch 取自实际写入 best.pt 的 checkpoint，不是 EarlyStopping 的停止轮次。</p><p v-if="archivedBasis&&bestMetricEpoch==null" class="report-note">归档 best.pt 的保存轮次未绑定，保持未知；未使用历史最佳或 EarlyStopping 轮次填充。</p><p v-else-if="report.model_binding?.identity&&report.model_binding.identity!=='recorded_save'" class="report-note">归档权重未绑定到已记录的保存轮次：最佳归档轮次保持未知，未回退使用 EarlyStopping 轮次。</p></section>
         <section v-if="pane==='overview'&&report.model_binding" class="report-panel" aria-label="归档模型绑定证据"><h3>归档模型绑定证据</h3><ReadOnlyFacts compact two-column :fields="[['指标来源',bindingText(report.model_binding.basis)],['当前执行尝试',report.model_binding.current_attempt],['归档身份',bindingText(report.model_binding.identity)],['归档阶段',phaseText(report.model_binding.archived_phase)],['归档文件',report.model_binding.best?.file_name],['归档大小（字节）',report.model_binding.best?.size_bytes],['保存轮次',report.model_binding.best?.checkpoint_epoch],['保存阶段',phaseText(report.model_binding.best?.phase)],['保存 Fitness',report.model_binding.best?.checkpoint_fitness],['最近权重',report.model_binding.last?.file_name],['最近权重身份',bindingText(report.model_binding.last?.identity)],['最近权重保存轮次',report.model_binding.last?.checkpoint_epoch],['最近权重保存阶段',phaseText(report.model_binding.last?.phase)],['最近权重保存 Fitness',report.model_binding.last?.checkpoint_fitness]]"/><p v-if="report.model_binding.best?.rewritten_by_final_eval" class="report-note">归档权重是 final_eval 对 best.pt 做优化器剥离后的副本；保存轮次来自其原始记录保存，不是从文件元数据推断。</p><p v-else-if="report.model_binding.best?.rewritten_after_save" class="report-note">归档权重是硬化最终校验流程对 best.pt 做优化器剥离后的副本（权重未变）；保存轮次来自同路径最后一次记录的保存。</p><p v-if="report.model_binding.last?.rewritten_by_final_eval" class="report-note">最近权重是 final_eval 对 last.pt 做优化器剥离后的副本；保存轮次来自其原始记录保存。</p><p v-else-if="report.model_binding.last?.rewritten_after_save" class="report-note">最近权重是硬化最终校验流程对 last.pt 做优化器剥离后的副本（权重未变）；保存轮次来自同路径最后一次记录的保存。</p><details v-if="report.model_binding.history_best"><summary>训练过程历史最高指标（不等同于归档模型指标）</summary><ReadOnlyFacts :fields="[['历史最高 Epoch',report.model_binding.history_best?.epoch],['历史最高阶段',phaseText(report.model_binding.history_best?.phase)],['历史最高 Fitness',report.model_binding.history_best?.fitness]]"/></details><details v-if="report.model_binding.attempt_history?.length"><summary>历史执行尝试（不并入当前 attempt 指标）</summary><ul class="report-checkpoints"><li v-for="(row,index) in report.model_binding.attempt_history" :key="index">第 {{row.attempt}} 次 · 最佳 Epoch {{row.best_epoch??'未提供'}} · 归档 Epoch {{row.best_checkpoint_epoch??'未提供'}} · Fitness {{row.best_epoch_fitness??'未提供'}}</li></ul></details><details v-if="report.model_binding.phase_checkpoints?.length"><summary>各阶段真实保存记录</summary><ul class="report-checkpoints"><li v-for="(row,index) in report.model_binding.phase_checkpoints" :key="index">Epoch {{row.epoch}} · {{phaseText(row.phase)}} · Fitness {{row.fitness??'未提供'}} · {{row.accepted_as_best?'已作为最佳':'较弱阶段未覆盖最佳'}}</li></ul></details></section>
         <section v-if="Object.keys(report.final_metrics||{}).length" class="report-panel report-final-metric"><h3>最终 Epoch 记录<template v-if="report.result?.final_epoch!=null">（Epoch {{report.result.final_epoch}}）</template></h3><ReadOnlyFacts compact :fields="metricFields.map(([label,key])=>[label,report?.final_metrics?.[key]])"/><p v-if="report.result?.best_epoch!=null&&report.result?.final_epoch!=null&&report.result.best_epoch!==report.result.final_epoch">最佳 Epoch 与最终 Epoch 不同；两者指标分别取自各自已记录的 Epoch 行。</p></section>
         <section v-if="report.metric_source==='missing'" class="report-panel report-missing-metric"><h3>指标记录</h3><p>该任务没有记录可用的最佳或最终指标（未提供）。缺失不等于指标为 0。</p></section>
@@ -491,7 +504,7 @@ watch(routeKey,()=>{void nextTick(()=>root.value?.scrollIntoView({block:'start'}
 .report-badge{font-size:11.5px;color:var(--workspace-muted);line-height:1.4}
 .summary-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px}
 .summary-metric{min-width:0;border:1px solid var(--workspace-line);border-radius:7px;padding:8px 10px;background:var(--workspace-page,#f7f8fa)}
-.summary-metric h4{margin:0;font-size:12px;color:var(--workspace-muted)}
+.summary-metric-title{display:block;margin:0;font-size:12px;color:var(--workspace-muted)}
 .summary-status{margin:2px 0 4px;font-size:12.5px;font-weight:600;color:var(--workspace-ink)}
 .weight-summary{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:8px}
 .weight-summary-card{display:grid;gap:2px;min-width:0;padding:7px 10px;border-left:3px solid var(--ui-primary);background:var(--workspace-page,#f7f8fa);border-radius:0 6px 6px 0;font-size:12px}
