@@ -139,6 +139,10 @@ function openUploadDialog(){
   uploadMounted.images=true;
   uploadDialog.value=true;
 }
+function onUploadedSelection(ids:string[],revision:number){
+  uploadDialog.value=false;
+  library.value?.restoreUploadedSelection(ids,revision);
+}
 function goUpload(kind:'images'|'zip',source?:string){
   uploadKind.value=kind;
   uploadMounted[kind]=true;
@@ -397,7 +401,7 @@ onMounted(()=>{
       <button type="button" role="tab" :aria-selected="uploadKind==='zip'" :class="{active:uploadKind==='zip'}" @click="uploadKind='zip'"><el-icon><Files/></el-icon><span>ZIP 导入</span></button>
     </div>
     <div v-if="uploadMounted.images" v-show="uploadKind==='images'" role="tabpanel" aria-label="图片上传" class="upload-panel">
-      <MaterialUploadView ref="uploadView" :key="'images-'+uploadMountKey" embedded :target-source="uploadSource" @close="uploadDialog=false"/>
+      <MaterialUploadView ref="uploadView" :key="'images-'+uploadMountKey" embedded :target-source="uploadSource" @close="uploadDialog=false" @selected="onUploadedSelection"/>
     </div>
     <div v-if="uploadMounted.zip" v-show="uploadKind==='zip'" role="tabpanel" aria-label="ZIP 导入" class="upload-panel upload-panel-zip">
       <ZipImportView/>

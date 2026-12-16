@@ -44,8 +44,8 @@ async function openUpload(page, origin, projectId) {
   await page.goto(`${origin}/app/#/projects/${projectId}/materials`);
   await page.getByRole('button', {name: '上传素材', exact: true}).click({timeout: 15000});
   const upload = page.getByRole('dialog', {name: '上传素材', exact: true});
-  await upload.getByRole('button', {name: /上传图片/}).click();
-  await expect(page).toHaveURL(new RegExp(`/projects/${projectId}/materials/upload`));
+  await expect(upload).toBeVisible({timeout: 30000});
+  await expect(upload.getByRole('tab', {name: '图片上传'})).toHaveAttribute('aria-selected', 'true');
   await expect(page.locator('.uppy-Dashboard')).toBeVisible({timeout: 45000});
   await expect(page.locator('.uppy-Dashboard input[type=file]').first()).toBeAttached();
 }

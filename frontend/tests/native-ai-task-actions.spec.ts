@@ -46,10 +46,10 @@ test('native AI task detail shows real progress and writes through the existing 
   return route.fulfill({status:404,json:{detail:'unexpected '+path}});
  });
  await page.goto('/app/#/projects/p/ai/tasks');
- await expect(page.getByRole('heading',{level:1,name:'AI 标注任务',exact:true})).toBeVisible();
+ await expect(page.getByRole('heading',{level:1,name:'自动标注及清洗',exact:true})).toBeVisible();
  expect(writes).toEqual([]);
  await page.getByRole('row').filter({hasText:'运行中任务'}).getByRole('button',{name:'查看进度',exact:true}).click();
- const drawer=page.getByRole('dialog',{name:'AI 标注任务：进度与写操作'});
+ const drawer=page.getByRole('dialog',{name:'AI 标注任务详情'});
  await expect(drawer).toBeVisible();
  await expect(drawer).toContainText('4 / 8');
  await expect(drawer).toContainText('40.0%');
@@ -62,7 +62,7 @@ test('native AI task detail shows real progress and writes through the existing 
  await expect(drawer.getByText('取消请求已由服务端受理')).toBeVisible();
  await expect.poll(()=>writes.filter(row=>row.path.endsWith('/cancel')).length).toBe(1);
  expect(writes.filter(row=>row.path.endsWith('/cancel'))[0]).toMatchObject({method:'POST',body:null});
- await drawer.getByRole('button',{name:'返回任务列表',exact:true}).click();
+ await drawer.getByRole('button',{name:'关闭详情',exact:true}).click();
  await expect(drawer).toBeHidden();
  await page.getByRole('row').filter({hasText:'失败任务'}).getByRole('button',{name:'查看进度',exact:true}).click();
  await expect(drawer).toContainText('失败 / 未完成素材（1）');
@@ -95,7 +95,7 @@ test('native AI task writes never auto-repeat an unconfirmed receipt or accept a
  });
  await page.goto('/app/#/projects/p/ai/tasks?');
  await page.getByRole('row').filter({hasText:'task-running'}).getByRole('button',{name:'查看进度',exact:true}).click();
- const drawer=page.getByRole('dialog',{name:'AI 标注任务：进度与写操作'});
+ const drawer=page.getByRole('dialog',{name:'AI 标注任务详情'});
  await drawer.getByRole('button',{name:'取消任务',exact:true}).click();
  await expect(drawer.getByText(/结果待核验/)).toBeVisible();
  await page.waitForTimeout(1200);
@@ -120,12 +120,12 @@ test('native AI task page links native creation, links review back and locates m
   return route.fulfill({status:404,json:{detail:'unexpected '+path}});
  });
  await page.goto('/app/#/projects/p/ai/tasks');
- const create=page.getByRole('link',{name:'创建任务',exact:true});
+ const create=page.getByRole('link',{name:'新建任务',exact:true});
  await expect(create).toBeVisible();
- await expect(create).toHaveAttribute('href',/projects\/p\/ai\/create$/);
- await expect(page.getByRole('link',{name:'原完整自动标注',exact:true})).toHaveAttribute('href',/page=%E8%87%AA%E5%8A%A8%E6%A0%87%E6%B3%A8/);
+ await expect(create).toHaveAttribute('href',/projects\/p\/ai\/tasks\?create=1$/);
+ await expect(page.getByRole('link',{name:'原完整自动标注',exact:true})).toHaveCount(0);
  await page.getByRole('row').filter({hasText:'task-await'}).getByRole('button',{name:'查看进度',exact:true}).click();
- const drawer=page.getByRole('dialog',{name:'AI 标注任务：进度与写操作'});
+ const drawer=page.getByRole('dialog',{name:'AI 标注任务详情'});
  await expect(drawer.getByRole('button',{name:'进入审核',exact:true})).toBeVisible();
  await drawer.getByRole('button',{name:'在素材库定位',exact:true}).click();
  await expect(page).toHaveURL(/\/app\/#\/projects\/p\/materials\?detail=img-1/);

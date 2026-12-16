@@ -406,10 +406,7 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
  await page.getByRole('button',{name:/选择训练素材/}).click();
  if(variant==='ordinary'){
   await picker.getByText('范围详情',{exact:true}).click();
-  const full=picker.getByRole('link',{name:'完整训练选材工作台'});
-  await expect(full).toBeVisible();
-  const target=new URL((await full.getAttribute('href'))!,page.url());
-  expect(Object.fromEntries(target.searchParams)).toMatchObject({project_id:'p',algorithm_id:'a',action:'train'});
+  await expect(picker.getByRole('link',{name:'完整训练选材工作台'})).toHaveCount(0);
   await picker.getByText('范围详情',{exact:true}).click();
   if(process.env.MC_UI3B_EVIDENCE){
    const status=picker.getByRole('combobox',{name:'标注状态'});

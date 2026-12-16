@@ -45,7 +45,9 @@ test('Vue reconciles a committed algorithm creation after a gateway loses the re
   const checked = await readback;
   expect(checked.ok()).toBe(true);
   expect((await checked.json()).algorithm).toMatchObject({id: committedId, name});
-  await expect(page.getByRole('heading', {name, exact: true})).toBeVisible();
+  const algorithmDialog = page.getByRole('dialog', {name, exact: true});
+  await expect(algorithmDialog).toBeVisible();
+  await expect(algorithmDialog.getByRole('heading', {name, exact: true})).toBeVisible();
   await expect(page.getByRole('region',{name:'算法详情与版本',exact:true})).toBeVisible();
   await expect(page.getByText('保存结果尚未核验，请先核对，勿重复提交。', {exact: true})).toBeHidden();
   await page.setViewportSize({width: 1366, height: 768});

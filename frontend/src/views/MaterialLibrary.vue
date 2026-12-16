@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import {computed,nextTick,onBeforeUnmount,onMounted,reactive,ref,watch} from 'vue';
+import {ElDatePicker} from 'element-plus';
+import 'element-plus/es/components/date-picker/style/css';
 import {ArrowDown,Close,Filter,Grid,List,Search} from '@element-plus/icons-vue';
 import type {MaterialContext,MaterialRow,MaterialFilters,MaterialDetail,MaterialPage,MaterialHistory,MaterialTab} from '../types/materials';
-import {materialsApi} from '../api/materials';
+import {materialsApi,type AnnotationCounts} from '../api/materials';
 import {getReviewLabels,type ReviewLabel} from '../api/ai-review';
 import {useReadScope} from '../composables/useReadScope';
 import {useMaterialDelete} from '../composables/useMaterialDelete';
@@ -61,6 +63,8 @@ const bulkReserve=ref(0);
 let bulkObserver:ResizeObserver|undefined;
 const bulkBar=ref<HTMLElement|null>(null);
 const page=ref<MaterialPage|null>(null),loadedContext=ref(''),detail=ref<MaterialDetail|null>(null),drawer=ref(false),showBoxes=ref(true),history=ref<MaterialHistory|null>(null),selectionNote=ref('');
+const annotationCounts=ref<AnnotationCounts|null>(null);
+let countsKey='';
 const filteredAll=ref(saved?.filteredAll===true),excluded=ref<string[]>(Array.isArray(saved?.excludedItems)?saved.excludedItems.filter((id:unknown)=>typeof id==='string'):[]);
 const selectionRevision=ref(saved?.selectionRevision),explicitRevision=ref(saved?.explicitRevision);
 let restoredExplicit=saved?.restoredExplicit;
@@ -181,7 +185,13 @@ function resetDetail(){detailId.value='';reads.cancel('detail');reads.cancel('hi
 function close(){resetDetail();remember();}
 function contextKey(){return JSON.stringify([applied,number.value]);}
 function load(clamp=false,refreshCounts=false,verifyDeleteSurvivors=false){
-  void refreshCounts;
+  const countsFilter={...applied,labels:[...(applied.labels||[])]};
+  const newCountsKey=JSON.stringify(countsFilter);
+  if(refreshCounts||countsKey!==newCountsKey){
+    countsKey=newCountsKey;
+    annotationCounts.value=null;
+    void reads.run('annotationCounts',signal=>api.annotationCounts(countsFilter,signal),value=>{annotationCounts.value=value});
+  }
   remember();
   const key=contextKey();
   if(loadedContext.value!==key)page.value=null;
@@ -310,6 +320,17 @@ function goToPage(target:number){
 function skipJump(){const target=Number(jumpPage.value);goToPage(target)}
 function clearSelectionScope(){reads.cancel('selection');filteredAll.value=false;excluded.value=[];selectionRevision.value=undefined;}
 function clearSelection(){clearSelectionScope();selected.value=[];selectionPage.value=1;selectionNote.value='';selectionOpen.value=false;remember();}
+function restoreUploadedSelection(ids:string[],revision:number){
+  clearSelectionScope();
+  selected.value=[...new Set(ids)];
+  selectionPage.value=1;
+  number.value=1;
+  restoredExplicit=selected.value;
+  explicitRevision.value=revision;
+  selectionNote.value='已选中本次上传的素材';
+  void load();
+}
+function viewSelected(id:string){selectionOpen.value=false;open(id)}
 function batchFilters(){
   const {label,labels,storage_source_id,...values}=applied;
   const labelList=[...new Set([...(labels||[]),...(label?.trim()?[label.trim()]:[])])].filter(Boolean);
@@ -318,7 +339,7 @@ function batchFilters(){
 }
 function selectFiltered(){
   const original=page.value,key=contextKey(),explicit=selected.value,exceptions=excluded.value;
-  if(!original||!props.standalone)return;
+  if(!original)return;
   void reads.run('selection',signal=>api.filteredRevision({...applied},signal),value=>{
     if(key!==contextKey()||original!==page.value||explicit!==selected.value||exceptions!==excluded.value||value.total!==original.total)
       throw new Error('素材范围已变化，请刷新后重新全选');
@@ -327,7 +348,7 @@ function selectFiltered(){
   });
 }
 function invertPage(){
-  if(!page.value||!props.standalone)return;
+  if(!page.value)return;
   if(filteredAll.value){
     const set=new Set(excluded.value);
     for(const row of page.value.items){if(set.has(row.id))set.delete(row.id);else set.add(row.id)}
@@ -353,7 +374,7 @@ function excludePageSelected(){
   selectionNote.value='已排除当前页已选素材';remember();
 }
 function choosePage(){
-  if(!page.value||!props.standalone)return;
+  if(!page.value)return;
   if(filteredAll.value){
     const ids=new Set(page.value.items.map(row=>row.id));
     excluded.value=excluded.value.filter(id=>!ids.has(id));remember();return;
@@ -361,7 +382,6 @@ function choosePage(){
   selected.value=[...new Set([...selected.value,...page.value.items.map(row=>row.id)])];remember();
 }
 function choose(id:string,value:boolean){
-  if(!props.standalone)return;
   selectionNote.value='';
   if(filteredAll.value){
     excluded.value=value?excluded.value.filter(x=>x!==id):[...new Set([...excluded.value,id])];
@@ -444,6 +464,7 @@ async function confirmClearProject(){
   }
 }
 function legacyUpload(){remember();props.context.legacyMaterials?.('upload');}
+function openNegativePool(){remember();props.context.openNegativePool?.();}
 let queryTimer:number|undefined;
 watch(()=>filters.query,value=>{
   if(value===applied.query)return;
@@ -481,7 +502,7 @@ onMounted(()=>{
   void nextTick(observeBulkBar);
 });
 onBeforeUnmount(()=>{window.clearTimeout(queryTimer);bulkObserver?.disconnect()});
-defineExpose({refresh,openClearProject,selectFiltered,clearSelection});
+defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUploadedSelection});
 </script>
 <template>
 <section class="catalog-preview material-library" :class="{'material-library-standalone':standalone,'has-bulk':standalone&&hasSelection}" :style="standalone&&hasSelection?{'--material-bulk-reserve':bulkReserve+'px'}:undefined" :aria-label="standalone?'素材库':'素材库浏览'">
@@ -496,6 +517,7 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection});
       <template #dropdown><el-dropdown-menu>
        <el-dropdown-item><a tabindex="-1" :href="nativeMaterialsHref">打开素材库</a></el-dropdown-item>
        <el-dropdown-item :disabled="reads.busy.materials" @click="refresh">刷新素材</el-dropdown-item>
+       <el-dropdown-item v-if="context.openNegativePool" @click="openNegativePool">负样本池</el-dropdown-item>
        <el-dropdown-item><a tabindex="-1" :href="nativePublicNegativeHref">项目公共负样本池</a></el-dropdown-item>
        <el-dropdown-item><a tabindex="-1" :href="nativeAlgorithmNegativeHref">算法负样本池</a></el-dropdown-item>
        <el-dropdown-item><a tabindex="-1" :href="nativeLabelsHref">标签管理</a></el-dropdown-item>
@@ -534,10 +556,10 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection});
       <el-option v-for="label in labelOptions" :key="label.code" :label="label.label" :value="label.code"/>
      </el-select>
     </label>
-    <label>ZIP 或导入批次<input v-model="filters.source_batch_id" class="native-input" placeholder="输入批次编号" aria-label="ZIP 或导入批次"/></label>
+    <label>导入批次<input v-model="filters.source_batch_id" class="native-input" placeholder="输入 ZIP 或导入批次编号" aria-label="导入批次"/></label>
     <label>质量状态<el-select v-model="filters.quality_status" aria-label="质量状态" placeholder="全部"><el-option label="全部" value=""/><el-option label="未检查" value="pending_decision"/><el-option label="已处理" value="processed"/><el-option label="有问题" value="issue"/></el-select></label>
     <label>数据集<el-select v-model="filters.dataset_id" aria-label="数据集" placeholder="全部数据集" filterable clearable :value-on-clear="''"><el-option label="全部数据集" value=""/><el-option v-for="row in datasets" :key="row.id" :label="row.name||row.id" :value="row.id"/></el-select></label>
-    <div class="date-row"><label>起始日期<input v-model="filters.created_from" class="native-input" type="date" aria-label="起始日期"/></label><label>截止日期<input v-model="filters.created_to" class="native-input" type="date" aria-label="截止日期"/></label></div>
+    <div class="date-row"><label>起始日期<ElDatePicker v-model="filters.created_from" type="date" value-format="YYYY-MM-DD" placeholder="起始日期" aria-label="起始日期"/></label><label>截止日期<ElDatePicker v-model="filters.created_to" type="date" value-format="YYYY-MM-DD" placeholder="截止日期" aria-label="截止日期"/></label></div>
     <div class="filter-actions"><el-button native-type="button" @click="resetFilters">重置</el-button><el-button native-type="button" @click="cancelFilters">取消</el-button><el-button type="primary" native-type="submit">应用筛选</el-button></div>
    </form>
   </el-popover>
@@ -555,7 +577,15 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection});
  <el-alert v-if="reads.errors.selection" :title="reads.errors.selection" type="error" :closable="false"/>
  <p v-if="selectionNote" class="selection-feedback" role="status">{{selectionNote}}</p>
  <div class="result-tools">
-  <div class="result-summary"><strong>素材浏览</strong><span v-if="page">共 {{ page.total }} 张</span><span v-else-if="reads.busy.materials">正在读取素材</span><span v-else>素材列表未加载</span></div>
+  <div class="result-summary"><strong>素材浏览</strong><span v-if="page">共 {{ page.total }} 张素材</span><span v-else-if="reads.busy.materials">正在读取素材</span><span v-else>素材列表未加载</span>
+   <el-popover trigger="click" placement="bottom-start" :width="340">
+    <template #reference><el-button class="workspace-action-ghost range-counts-trigger" :loading="reads.busy.annotationCounts">标注统计</el-button></template>
+    <div v-if="reads.busy.annotationCounts" class="range-counts" role="status">正在读取标注状态统计</div>
+    <div v-else-if="reads.errors.annotationCounts" class="range-counts error" role="alert">标注状态统计读取失败 · {{reads.errors.annotationCounts}}；当前不显示为 0。</div>
+    <div v-else-if="annotationCounts" class="range-counts" role="status">当前范围 共 {{annotationCounts.total}} 张 · 已标注 {{annotationCounts.annotated}} · 未标注 {{annotationCounts.unannotated}} · 已确认无目标 {{annotationCounts.confirmed_empty}} · 未知 {{annotationCounts.unknown}}</div>
+    <div v-else class="range-counts">尚未读取当前范围的标注统计。</div>
+   </el-popover>
+  </div>
   <div v-if="standalone" class="selection-tools" role="group" aria-label="选择工具">
    <el-button class="workspace-action-secondary" :aria-pressed="selectMode" @click="selectMode=!selectMode">{{selectMode?'退出多选':'多选'}}</el-button>
    <el-button :disabled="!page?.items.length||reads.busy.materials" @click="choosePage">选择本页</el-button>
@@ -577,7 +607,7 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection});
    <article v-for="row in page.items" :key="row.id" class="material-card" :class="{'is-selected':selectedSet.has(row.id)}">
     <div class="material-image-wrap">
      <MaterialPreview framed :openable="true" :image="row" :project-id="context.projectId" :boxes="row.annotation_preview" :show-boxes="showBoxes" @open="open(row.id)"/>
-      <el-checkbox v-if="standalone" class="material-card-check" :model-value="selectedSet.has(row.id)" :aria-label="`选择 ${row.filename}`" :title="row.filename" @click.stop @change="(value:unknown)=>choose(row.id,!!value)"/>
+      <el-checkbox class="material-card-check" :model-value="selectedSet.has(row.id)" :aria-label="`选择 ${row.filename}`" :title="row.filename" @click.stop @change="(value:unknown)=>choose(row.id,!!value)"/>
     </div>
     <div class="material-card-copy">
      <div class="material-card-name" :title="row.filename">{{ row.filename }}</div>
@@ -600,7 +630,7 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection});
   <template v-else>
    <div class="material-list-head" aria-hidden="true"><span></span><span>素材</span><span>标注状态</span><span>标签 / 框数</span><span>来源</span><span>创建时间</span><span>操作</span></div>
    <article v-for="row in page.items" :key="row.id" class="material-list-row" :class="{'is-selected':selectedSet.has(row.id)}">
-    <el-checkbox v-if="standalone" class="material-list-check" :model-value="selectedSet.has(row.id)" :aria-label="`选择 ${row.filename}`" :title="row.filename" @change="(value:unknown)=>choose(row.id,!!value)"/>
+    <el-checkbox class="material-list-check" :model-value="selectedSet.has(row.id)" :aria-label="`选择 ${row.filename}`" :title="row.filename" @change="(value:unknown)=>choose(row.id,!!value)"/>
     <div class="list-file"><div class="list-thumb"><MaterialPreview framed :openable="true" :image="row" :project-id="context.projectId" :boxes="row.annotation_preview" :show-boxes="showBoxes" @open="open(row.id)"/></div><span class="material-list-name" :title="row.filename">{{ row.filename }}</span></div>
     <WorkspaceStatus :tone="annotationTones[row.annotation_state||'']||'unknown'" :label="stateLabel(row)"/>
     <span class="material-list-meta" :title="[row.labels?.length?row.labels.join('、'):'无标签',boxText(row)].join(' · ')">{{ row.labels?.length?row.labels.join('、'):'无标签' }} · {{ boxText(row) }}</span>
@@ -630,7 +660,7 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection});
   </form>
  </footer>
  <div v-if="standalone&&hasSelection" ref="bulkBar" class="material-bulk-bar" role="region" aria-label="已选素材操作">
-  <div class="bulk-summary"><button type="button" class="bulk-count" @click="selectionOpen=true">已选 {{ selectedCount }} 张</button><span>{{ filteredAll?'筛选全选':'跨页选择' }}</span><span v-if="filteredAll&&excluded.length">已排除 {{ excluded.length }} 张</span><el-button link @click="clearSelection">清除选择</el-button></div>
+  <div class="bulk-summary"><button type="button" class="bulk-count selection-count" @click="selectionOpen=true">已选 {{ selectedCount }} 张<template v-if="filteredAll&&excluded.length"> · 已排除 {{ excluded.length }} 张</template></button><span>{{ filteredAll?'筛选全选':'跨页选择' }}</span><el-button link @click="clearSelection">清除选择</el-button></div>
   <div class="bulk-actions" role="group" aria-label="批量操作">
    <el-button type="primary" :disabled="filteredAll||!selected.length" :title="filteredAll?'筛选全选不能直接逐张标注，请保留筛选并明确勾选素材':''" @click="emit('bulk','annotate')">人工标注</el-button>
    <el-button @click="emit('bulk','ai')">AI 预标注</el-button>
@@ -694,7 +724,7 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection});
  </el-dialog>
  <el-dialog v-if="standalone" :model-value="selectionOpen" title="已选素材摘要" width="min(720px,94vw)" :close-on-click-modal="true" @close="selectionOpen=false">
   <p v-if="filteredAll">已选择全部筛选结果，跨页保留；当前已排除 {{ excluded.length }} 张，预计选择 {{ selectedCount }} 张。选择以服务端筛选范围为准。</p>
-  <template v-else><p>已选 {{ selected.length }} 张，跨页保留。</p><ul class="selection-list"><li v-for="id in visibleSelection" :key="id"><span>{{ page?.items.find(row=>row.id===id)?.filename||id }}</span><el-button link @click="choose(id,false)">移除</el-button></li></ul><el-empty v-if="!selected.length" description="当前没有明确选择的素材"/><div v-if="selected.length>50" class="preview-actions"><el-button :disabled="selectionPage===1" @click="selectionPage--">上一页已选</el-button><el-button :disabled="selectionPage*50>=selected.length" @click="selectionPage++">下一页已选</el-button></div></template>
+    <template v-else><p>已选 {{ selected.length }} 张，跨页保留。</p><ul class="selection-list"><li v-for="id in visibleSelection" :key="id"><span>{{ page?.items.find(row=>row.id===id)?.filename||id }}</span><span class="selection-row-actions"><el-button link @click="viewSelected(id)">查看素材</el-button><el-button link @click="choose(id,false)">移除</el-button></span></li></ul><el-empty v-if="!selected.length" description="当前没有明确选择的素材"/><div v-if="selected.length>50" class="preview-actions"><el-button :disabled="selectionPage===1" @click="selectionPage--">上一页已选</el-button><el-button :disabled="selectionPage*50>=selected.length" @click="selectionPage++">下一页已选</el-button></div></template>
   <template #footer><el-button @click="selectionOpen=false">关闭</el-button><el-button :disabled="!hasSelection" @click="clearSelection">清除选择</el-button></template>
  </el-dialog>
  <el-dialog :model-value="deletion.state.dialog" title="删除素材" width="min(540px,92vw)" :close-on-click-modal="!deletion.state.busy" :show-close="!deletion.state.busy" @close="deletion.close()">
@@ -749,6 +779,9 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection});
 .result-tools{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin:12px 0;padding:10px 12px;border:1px solid var(--ui-border-soft);border-radius:var(--ui-radius-panel);background:var(--workspace-surface)}
 .result-summary{display:flex;align-items:baseline;flex-wrap:wrap;gap:8px;color:var(--workspace-muted);font-size:13px;font-variant-numeric:tabular-nums}
 .result-summary strong{color:var(--ui-text);font-size:14px}
+.range-counts-trigger{--workspace-action-height:28px;margin:0;font-size:12px;}
+.range-counts{color:var(--ui-text-secondary);font-size:13px;line-height:1.6;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.range-counts.error{color:var(--ui-danger)}
 .selection-tools{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
 .selection-tools :deep(.el-button){margin:0}
 .material-results.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,var(--material-card-min,200px)),1fr));gap:var(--material-grid-gap,12px);align-items:start}
@@ -807,6 +840,9 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection});
 .filter-popover :deep(.el-select){width:100%}
 .native-input{width:100%;min-height:32px;padding:5px 9px;border:1px solid var(--ui-border);border-radius:var(--ui-radius-control);background:var(--workspace-surface);color:var(--ui-text);font:inherit;font-size:13px}
 .date-row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.date-row :deep(.el-date-editor){inline-size:100%;min-inline-size:0}
+.selection-row-actions{display:inline-flex;align-items:center;gap:4px}
+.selection-row-actions :deep(.el-button){margin:0}
 .filter-actions{display:flex;justify-content:flex-end;gap:8px;padding-top:4px}
 .filter-actions :deep(.el-button){margin:0}
 .detail-navigation{display:flex;align-items:center;justify-content:flex-start;gap:var(--ui-space-2);flex-wrap:wrap}

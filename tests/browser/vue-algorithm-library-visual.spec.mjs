@@ -281,18 +281,19 @@ test('capture nonempty algorithm libraries from the same isolated project',async
     await nameLink.focus();
     await nameLink.press('Enter');
     await detailsResponse;
-    const detail=vue.getByRole('region',{name:'算法详情与版本',exact:true});
-    await expect(detail.getByRole('heading',{name:examples[0].name,exact:true})).toBeVisible();
+    const algorithmDialog=vue.getByRole('dialog',{name:examples[0].name,exact:true});
+    await expect(algorithmDialog).toBeVisible();
+    const detail=algorithmDialog.getByRole('region',{name:'算法详情与版本',exact:true});
     await expect(detail.getByRole('heading',{name:'模型版本',exact:true})).toBeVisible();
     await expect(detail.getByText('暂无版本',{exact:true})).toBeVisible();
-    await expect(cards).toHaveCount(0);
+    await expect(cards).toHaveCount(1);
     await expect(vue).toHaveURL(new RegExp('algorithm='+registered[0]));
     for(const {width,height} of viewports){
       await vue.setViewportSize({width,height});
       await capture(width,height,'details');
     }
     await vue.setViewportSize(viewports[1]);
-    await vue.getByRole('button',{name:'返回算法库',exact:true}).click();
+    await algorithmDialog.getByRole('button',{name:'关闭',exact:true}).click();
     await expect(detail).toBeHidden();
     await expect(search).toHaveValue('装配线零件');
     await expect(nameLink).toBeFocused();

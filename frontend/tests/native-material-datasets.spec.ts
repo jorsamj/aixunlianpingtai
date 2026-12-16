@@ -57,7 +57,7 @@ test('native dataset membership moves an explicit selection and verifies an unre
   await page.goto('/app/#/projects/p/materials');
   await page.getByRole('button',{name:'选择本页'}).click();
   await page.screenshot({path:'../test-results/vue-catalog/native-materials-selected.png',animations:'disabled'});
-  await page.getByRole('button',{name:'更多素材操作',exact:true}).click();
+  await page.locator('.material-action-group').getByRole('button',{name:'更多操作',exact:true}).click();
   await page.getByRole('menuitem',{name:'数据集目录',exact:true}).click();
   const dialog=page.getByRole('dialog',{name:'数据集目录'});
   await expect(dialog.getByRole('cell',{name:'质检素材'})).toBeVisible();

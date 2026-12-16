@@ -101,6 +101,7 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   await page.getByRole('button',{name:'更多任务操作：t',exact:true}).click();
   await page.getByRole('menuitem',{name:'训练报告',exact:true}).click();
   await expect(page.getByRole('heading',{name:'报告已记录'})).toBeVisible();
+  await page.getByText('冻结样本分布与完整技术证据',{exact:true}).click();
   const bindingPanel=page.getByRole('region',{name:'归档模型绑定证据'});
   await expect(bindingPanel).toContainText('最近权重保存轮次');
   await expect(bindingPanel).toContainText('保存后最终校验副本（权重未变）');
@@ -137,7 +138,8 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   await page.screenshot({path:info.outputPath('vue-report-trace-1280x720.png'),animations:'disabled'});
   expect(paths.filter(path=>path==='/api/v12/projects/p/algorithms/a')).toHaveLength(1);
   await page.getByRole('button',{name:'训练概况',exact:true}).click();
-  await expect(page.getByText('记录为失败',{exact:true})).toBeVisible();
+  await expect(page.getByRole('region',{name:'核心训练指标'}).getByText('记录为失败',{exact:true})).toBeVisible();
+  await page.getByText('冻结样本分布与完整技术证据',{exact:true}).click();
   await expect(page.getByText('（Epoch 1）')).toBeVisible();
   await expect(page.getByRole('heading',{name:'独立 Test 指标'}).locator('..')).toContainText('未提供');
   // best (Epoch 1) and final (Epoch 2) are separate recorded rows, and the page says so.
@@ -151,6 +153,7 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   await expect(samplesPanel).toContainText('评测图片数');
   await expect(samplesPanel).toContainText('已记录误差样本');
   await page.getByRole('button',{name:'训练概况',exact:true}).click();
+  await page.getByText('冻结样本分布与完整技术证据',{exact:true}).click();
   for(const [label,value] of [['请求配置','4'],['实际执行参数','0'],['历史参数（来源未标注）','16']]){
     await expect(page.getByRole('heading',{name:label,exact:true}).locator('xpath=following-sibling::dl[1]').locator('dd')).toHaveText(value);
   }
@@ -195,7 +198,7 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   await expect(page.getByText('置信度阈值 0.5')).toBeVisible();
   expect(paths).not.toContain('/api/materials/unsafe.png');
   await expect(page.getByRole('button',{name:'困难样本与继续训练',exact:true})).toBeVisible();
-  await expect(page.getByRole('link',{name:'原高级评测',exact:true})).toHaveAttribute('href',/algorithm_id=a&version_id=v&action=evaluation&expected_evaluation_id=e/);
+  await expect(page.getByRole('link',{name:'原高级评测',exact:true})).toHaveCount(0);
   await page.getByRole('button',{name:'困难样本与继续训练',exact:true}).click();
   const iteration=page.locator('section.iteration');
   await expect(iteration).toBeVisible();
@@ -237,21 +240,21 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   await page.reload();
   await page.getByText('冻结范围与评测协议',{exact:true}).click();
   await expect(page.getByText('scope-frozen',{exact:true})).toBeVisible();
-  await page.getByRole('link',{name:'返回来源'}).click();
+  await page.getByRole('button',{name:'关闭报告',exact:true}).click();
   await expect(page).toHaveURL(/training\/tasks\?query=needle&status=FAILED$/);
   await page.goto('/app/#/projects/p/training/reports/wrong');
   await expect(page.getByText('报告身份不一致',{exact:true})).toBeVisible();
   const source='/projects/p/algorithms?algorithm=a&version=v&version_page=2&query=smoke';
   await page.goto('/app/#/projects/p/algorithms/a/versions/v/report?back='+encodeURIComponent(source));
   await expect(page.getByRole('heading',{name:'报告已记录'})).toBeVisible();
+  await page.getByText('冻结样本分布与完整技术证据',{exact:true}).click();
   await expect(page.getByRole('heading',{name:'版本保存指标'}).locator('..')).toContainText('0.27');
   await page.getByRole('button',{name:'独立评测',exact:true}).click();
   await page.getByText('冻结范围与评测协议',{exact:true}).click();
   await expect(page.getByText('scope-frozen',{exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:'困难样本与继续训练',exact:true})).toBeVisible();
-  const href=await page.getByRole('link',{name:'原高级评测',exact:true}).getAttribute('href');
-  expect(new URL(href!,'https://app.example.test').searchParams.get('return_to')).toBe(source);
-  await page.getByRole('link',{name:'返回来源'}).click();
+  await expect(page.getByRole('link',{name:'原高级评测',exact:true})).toHaveCount(0);
+  await page.getByRole('button',{name:'返回算法库',exact:true}).click();
   await expect(page).toHaveURL('/app/#'+source);
   await expect(page.getByRole('dialog',{name:'模型版本详情'})).toBeVisible();
 });
@@ -318,6 +321,7 @@ test('isolated successful report fixture shows best, last and independent Test e
   await page.goto('/app/#/projects/p/training/tasks?query=needle&status=SUCCEEDED');
   await page.getByRole('button',{name:'更多任务操作：t',exact:true}).click();
   await page.getByRole('menuitem',{name:'训练报告',exact:true}).click();
+  await page.getByText('冻结样本分布与完整技术证据',{exact:true}).click();
   const summary=page.getByRole('region',{name:'训练结果摘要'});
   await expect(summary).toBeVisible();
   await expect(summary.locator('[data-metric="test"]')).toContainText('已完成');
@@ -345,6 +349,7 @@ test('isolated successful report fixture shows best, last and independent Test e
   missingView=true;
   await page.getByRole('button',{name:'更多任务操作：t',exact:true}).click();
   await page.getByRole('menuitem',{name:'训练报告',exact:true}).click();
+  await page.getByText('冻结样本分布与完整技术证据',{exact:true}).click();
   const missingSummary=page.getByRole('region',{name:'训练结果摘要'});
   await expect(missingSummary.locator('[data-metric="best"]')).toContainText('归档 best.pt 指标');
   await expect(missingSummary.locator('[data-metric="best"]')).toContainText('归档 Epoch 未提供');

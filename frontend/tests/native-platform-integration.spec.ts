@@ -56,7 +56,7 @@ test('platform integration is grouped into overview, sync, publish and diagnosti
  await expect(diagnostics.getByRole('button',{name:'测试已保存连接',exact:true})).toBeVisible();
  await expect(diagnostics.getByRole('button',{name:'读取联调诊断',exact:true})).toBeVisible();
  await expect(page.getByRole('heading',{name:'平台接口路径',exact:true})).toBeVisible();
- await expect(page.getByRole('link',{name:'旧版平台对接（兼容）',exact:true})).toBeVisible();
+ await expect(page.getByRole('link',{name:'旧版平台对接（兼容）',exact:true})).toHaveCount(0);
  await page.screenshot({path:'../test-results/vue-catalog/platform-connection-1440x900.png',animations:'disabled'});
 
  await open('发布与对账');

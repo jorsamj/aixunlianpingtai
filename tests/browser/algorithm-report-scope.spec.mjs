@@ -46,6 +46,6 @@ test('algorithm report displays actual empty report scopes and an explicit mixed
   await page.getByRole('button',{name:'正式 Vue 工作区',exact:true}).click();
   await expect(page).toHaveURL(new RegExp(`/app/#/projects/${project.id}/training/tasks\\?returnTo=`));
   await expect(page.locator('.training-tasks')).toBeVisible({timeout:30000});
-  await expect(page.getByRole('button',{name:'返回原业务入口',exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'返回旧版训练任务',exact:true})).toBeVisible();
   await page.screenshot({path:info.outputPath('vue-native-return-entry-1440x900.png'),animations:'disabled'});
 });

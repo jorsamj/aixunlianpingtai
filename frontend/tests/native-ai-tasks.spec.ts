@@ -37,7 +37,7 @@ test('native AI task list reads the existing v60 reader page with cursor paging 
   return route.fulfill({status:404,json:{detail:'unexpected '+path}});
  });
  await page.goto('/app/#/projects/p/ai/tasks');
- await expect(page.getByRole('heading',{level:1,name:'AI 标注任务',exact:true})).toBeVisible();
+ await expect(page.getByRole('heading',{level:1,name:'自动标注及清洗',exact:true})).toBeVisible();
  const firstRow=page.getByRole('row').filter({hasText:'task-1'});
  await expect(firstRow).toContainText('等待确认');
  await expect(firstRow).toContainText('100%');
@@ -77,20 +77,11 @@ test('native AI task list opens the existing review route and links back to the 
  await page.goto('/app/#/projects/p/ai/tasks');
  await page.getByRole('button',{name:'进入审核',exact:true}).first().click();
  await expect(page).toHaveURL(/\/app\/#\/projects\/p\/ai\/tasks\/task-1\/review$/);
- const back=page.getByRole('link',{name:'返回任务列表',exact:true});
- await expect(back).toHaveAttribute('href','#/projects/p/ai/tasks');
- await page.getByText('其他入口',{exact:true}).click();
- const fullWorkbench=page.getByRole('link',{name:'完整审核工作台',exact:true});
- await expect(fullWorkbench).toBeVisible();
- const destination=new URL((await fullWorkbench.getAttribute('href'))!,page.url());
- expect(destination.origin).toBe(new URL(page.url()).origin);
- expect(destination.pathname).toBe('/');
- expect(Object.fromEntries(destination.searchParams)).toMatchObject({
-  spa_handoff:'1',project_id:'p',page:'自动标注及清洗',
- });
+ const back=page.getByRole('button',{name:'返回AI标注任务',exact:true});
+ await expect(page.getByRole('link',{name:'完整审核工作台',exact:true})).toHaveCount(0);
  await back.click();
  await expect(page).toHaveURL(/\/app\/#\/projects\/p\/ai\/tasks$/);
- await expect(page.getByRole('heading',{level:1,name:'AI 标注任务',exact:true})).toBeVisible();
+ await expect(page.getByRole('heading',{level:1,name:'自动标注及清洗',exact:true})).toBeVisible();
 });
 
 test('native AI task list rejects foreign project rows and shows an honest empty state',async({page})=>{

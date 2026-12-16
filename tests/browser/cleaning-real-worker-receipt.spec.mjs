@@ -100,11 +100,11 @@ for(const outcome of ['keep','delete','delete-lost-ack'])test({
     await page.evaluate(()=>window.setPage('AI标注任务正式浏览'));
     const directory=page.locator('section.ai-tasks');
     await expect(directory).toBeVisible({timeout:30000});
-    await directory.getByRole('link',{name:'清洗任务',exact:true}).click();
+    await directory.getByRole('link',{name:'自动清洗任务',exact:true}).click();
     await expect(page).toHaveURL(new RegExp(`/app/#/projects/${project}/ai/cleaning\\?returnTo=`));
     await expect(page.locator('section.cleaning')).toBeVisible();
     await expect(page.getByRole('button',{name:/^返回旧版/})).toBeVisible();
-    await expect(page.getByRole('button',{name:'返回AI标注任务',exact:true})).toBeVisible();
+    await expect(page.getByRole('tab',{name:'AI 标注任务',exact:true})).toBeVisible();
   }else{
     await page.goto(`/app/#/projects/${project}/ai/cleaning`);
   }

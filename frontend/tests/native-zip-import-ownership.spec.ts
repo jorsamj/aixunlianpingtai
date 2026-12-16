@@ -43,7 +43,7 @@ test('native ZIP page mirrors the single durable runtime owner and stops its pol
  // The page reads the runtime's in-memory snapshot; it has no separate list owner.
  const snapshot=await page.evaluate(()=>(window as unknown as {ZipImportRuntime?:{snapshot?:()=>{jobs:unknown[]}}}).ZipImportRuntime?.snapshot?.());
  expect(snapshot?.jobs?.length).toBe(1);
- await expect(page.getByRole('link',{name:'完整 ZIP 工作台',exact:true})).toHaveAttribute('href',/action=material-zip/);
+ await expect(page.getByRole('link',{name:'完整 ZIP 工作台',exact:true})).toHaveCount(0);
  // Manual refresh goes through runtime.reconcile, not a second fetch implementation.
  const before=listCalls.length;
  await page.getByRole('button',{name:'刷新任务',exact:true}).click();
@@ -89,7 +89,7 @@ test('leaving the native ZIP page destroys the runtime poller and stops list req
  await expect(page.getByRole('row').filter({hasText:'raw-dataset.zip'})).toBeVisible();
  await expect.poll(()=>listCalls.length,{timeout:4000}).toBeGreaterThanOrEqual(2);
  await page.goto('/app/#/projects/p/nodes');
- await expect(page.locator('.catalog-preview h1')).toHaveText('服务节点与算力');
+ await expect(page.getByRole('heading',{level:1,name:'算力与节点',exact:true})).toBeVisible();
  const frozen=listCalls.length;
  await page.waitForTimeout(1600);
  expect(listCalls.length).toBe(frozen);
@@ -158,7 +158,7 @@ test('upload and receipt surfaces keep the project-scoped entry points',async({p
  await page.getByRole('button',{name:'上传图片',exact:true}).click();
  await expect(page).toHaveURL(/projects\/p\/materials\/upload/);
  await expect(page.getByRole('heading',{name:'上传图片',exact:true})).toBeVisible();
- await expect(page.getByRole('link',{name:'完整上传工作台'})).toBeVisible();
+ await expect(page.getByRole('link',{name:'完整上传工作台'})).toHaveCount(0);
  await expect(page.locator('.uppy-Dashboard')).toBeVisible();
  await uxSample(page,'material-upload');
 });

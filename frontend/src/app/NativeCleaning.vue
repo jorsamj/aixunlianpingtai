@@ -416,7 +416,7 @@ watch([scope,annotation],()=>{clearFilteredSelection();if(scope.value==='selecte
 watch([form,scope,annotation,labelCodes,imageIds,filtered,excludedIds,datasetId],()=>void preflight());
 watch([resultFilter,issueFilter],()=>{if(task.value&&detail.value?.task.id===task.value.id)void loadResult(task.value,1)});
 watch(resultTab,value=>{if(value==='annotation'&&!audit.value)void loadAudit(1)});
-onMounted(()=>{void refresh();void deletion.recover();if(inherited)void preflight()});
+onMounted(()=>{void refresh();void deletion.recover();if(inherited){form.value=true;void preflight()}});
 onBeforeUnmount(()=>{lifetime.abort();clearTimeout(timer)});
 </script>
 

@@ -6,7 +6,6 @@ import {useReadScope} from '../composables/useReadScope';
 import PageHeader from '../components/PageHeader.vue';
 import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
 import MaterialPreview from '../components/MaterialPreview.vue';
-import OverflowActionMenu from '../components/OverflowActionMenu.vue';
 import {nativeWorkspaceHref} from './native-workspace';
 const props=defineProps<{context:AiTaskContext}>(),reads=useReadScope(props.context),api=aiTasksApi(props.context),saved=props.context.memory.aiTasks;
 const filters=reactive({q:saved?.q||'',status:saved?.status||''}),cursors=ref(saved?.cursors||['']),index=ref(saved?.index||0),page=ref<AiTaskPage|null>(null),task=ref<AiTask|null>(null),drawer=ref(false),failures=ref<AiFailurePage|null>(null),failureCursors=ref(['0']),failureIndex=ref(0);
@@ -21,7 +20,7 @@ const display=(value:unknown)=>value===null||value===undefined?'未知':String(v
 // workspace's safe same-origin return validation.
 const handoff=(path:string,options:{query?:Record<string,string|undefined>;returnQuery?:Record<string,string|undefined>}={})=>nativeWorkspaceHref(
   props.context.projectId,path,'自动标注及清洗',{...options,returnQuery:{vue_ai_tasks:'1'}});
-const nativeTasksHref=handoff('ai/tasks'),nativeCreateHref=handoff('ai/create'),nativeCleaningHref=handoff('ai/cleaning');
+const nativeTasksHref=handoff('ai/tasks'),nativeCreateHref=handoff('ai/tasks',{query:{create:'1'}}),nativeCleaningHref=handoff('ai/cleaning');
 function nativeReviewHref(id:string){return handoff(`ai/tasks/${encodeURIComponent(id)}/review`)}
 function nativeTaskHref(id:string){return handoff('ai/tasks',{query:{task:id}})}
 function remember(){props.context.memory.aiTasks={...filters,cursors:[...cursors.value],index:index.value}}
@@ -38,14 +37,11 @@ onMounted(()=>void load());
 </script>
 <template>
 <section class="catalog-preview ai-tasks" aria-label="AI标注任务中心">
-  <PageHeader title="AI 标注任务" eyebrow="智能标注 / 项目任务" description="查看任务状态与失败图片；新建、重试和完整导出在正式任务工作区完成。" badge="只读" @back="context.returnToManagement"/>
-  <nav class="preview-actions ai-entry" aria-label="任务操作">
+  <PageHeader title="自动标注及清洗" eyebrow="数据中心 / 自动标注及清洗" description="查看 AI 标注任务与失败图片；创建、审核和自动清洗进入正式任务工作流。" badge="任务目录" @back="context.returnToManagement"/>
+  <nav class="preview-actions ai-entry" aria-label="自动标注及清洗业务">
+    <button type="button" role="tab" aria-selected="true" class="ai-tab-current">AI 标注任务</button>
+    <el-button tag="a" class="workspace-action-tertiary" :href="nativeCleaningHref">自动清洗任务</el-button>
     <el-button tag="a" type="primary" :href="nativeCreateHref">新建任务</el-button>
-    <el-button tag="a" class="workspace-action-secondary" :href="nativeTasksHref">任务工作区</el-button>
-    <el-button tag="a" class="workspace-action-tertiary" :href="nativeCleaningHref">清洗任务</el-button>
-    <OverflowActionMenu label="更多任务入口">
-      <el-dropdown-item @click="legacy('create')">旧版创建入口</el-dropdown-item>
-    </OverflowActionMenu>
   </nav>
   <form class="filters" @submit.prevent="search">
     <el-input v-model="filters.q" maxlength="120" aria-label="搜索AI标注任务" placeholder="任务 ID、名称或模型名称"/>
@@ -88,11 +84,6 @@ onMounted(()=>void load());
         <div class="ai-row-actions">
           <el-button link type="primary" @click="detail(row)">查看详情</el-button>
           <el-button v-if="row.status==='AWAITING_CONFIRMATION'" tag="a" link type="primary" :href="nativeReviewHref(row.id)">进入审核</el-button>
-          <OverflowActionMenu :label="`更多操作：${row.name||row.id}`">
-            <el-dropdown-item><a tabindex="-1" :href="nativeTaskHref(row.id)">在正式工作区打开</a></el-dropdown-item>
-            <el-dropdown-item v-if="row.status==='AWAITING_CONFIRMATION'" @click="legacyReview(row.id)">旧版审核</el-dropdown-item>
-            <el-dropdown-item @click="legacy('detail',row.id)">旧版管理</el-dropdown-item>
-          </OverflowActionMenu>
         </div>
       </template>
     </el-table-column>
@@ -104,7 +95,7 @@ onMounted(()=>void load());
       <el-button :disabled="!page.next_cursor||reads.busy.tasks" @click="next">下一页</el-button>
     </div>
   </footer>
-  <el-drawer :model-value="drawer" title="AI 标注任务详情" size="min(920px,100vw)" :append-to-body="false" :lock-scroll="false" :before-close="close">
+  <el-dialog :model-value="drawer" title="AI 标注任务详情" width="min(920px,calc(100vw - 48px))" align-center append-to-body @close="close">
     <el-skeleton v-if="reads.busy.detail" :rows="8" animated/>
     <el-alert v-else-if="reads.errors.detail" :title="reads.errors.detail" type="error" :closable="false"/>
     <template v-else-if="task">
@@ -134,18 +125,18 @@ onMounted(()=>void load());
       </template>
     </template>
     <template #footer>
-      <el-button @click="close">返回任务列表</el-button>
-      <el-button v-if="task" @click="legacy('detail',task.id)">旧版工作台</el-button>
-      <el-button v-if="task" tag="a" class="workspace-action-tertiary" :href="nativeTaskHref(task.id)">在任务工作区打开</el-button>
+      <el-button v-if="task" tag="a" class="workspace-action-tertiary" :href="nativeTaskHref(task.id)">查看任务详情</el-button>
       <el-button v-if="task?.status==='AWAITING_CONFIRMATION'" tag="a" type="primary" :href="nativeReviewHref(task.id)">进入审核</el-button>
+      <el-button @click="close">关闭</el-button>
     </template>
-  </el-drawer>
+  </el-dialog>
 </section>
 </template>
 <style scoped>
 .filters{display:flex;flex-wrap:wrap;gap:var(--ui-space-3);margin:var(--ui-space-4) 0}.filters>.el-input{flex:1;min-width:180px}.filters>.el-select{width:190px}
 .ai-entry{flex-wrap:wrap;gap:var(--ui-space-2)}
 .ai-entry :deep(.el-button){margin:0}
+.ai-tab-current{display:inline-flex;align-items:center;min-height:36px;padding:0 2px;border:0;border-bottom:2px solid var(--ui-primary);background:transparent;color:var(--ui-primary-strong);font:inherit;font-size:14px;font-weight:600}
 .ai-secondary{display:block;color:var(--workspace-muted);font-size:12px;margin-top:4px;overflow-wrap:anywhere}
 .ai-ellipsis{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ai-note{font-size:13px;color:var(--workspace-muted)}

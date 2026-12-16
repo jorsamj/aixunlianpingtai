@@ -101,9 +101,11 @@ test('Vue standalone material library deletes one material through the v62 plan 
     await page.goto(`${origin}/app/#/projects/${project.id}/materials`);
     const card = page.locator('.material-card').filter({hasText: row.filename});
     await expect(card).toBeVisible({timeout: 45000});
+    await card.hover();
     await card.locator('.el-checkbox').click();
     await expect(page.getByText(/已选 1 张/)).toBeVisible();
-    await card.getByRole('button', {name: '详情'}).click();
+    await card.getByRole('button', {name: '更多操作 ' + row.filename}).click();
+    await page.getByRole('menuitem', {name: '查看图片', exact: true}).click();
     await expect(page.getByRole('button', {name: '删除该素材'})).toBeVisible({timeout: 15000});
     const estimateResponse = page.waitForResponse(res => {
       const url = new URL(res.url());
@@ -115,7 +117,7 @@ test('Vue standalone material library deletes one material through the v62 plan 
     expect(estimate.deletion_preview.plan_id).toBeTruthy();
     expect(estimate.deletion_preview.physical_retained_count).toBe(1);
     const planId = estimate.deletion_preview.plan_id;
-    const dialog = page.locator('.el-dialog');
+    const dialog = page.getByRole('dialog',{name:'删除素材'});
     await expect(dialog).toContainText('本次删除 1 张素材', {timeout: 30000});
     expect(estimates).toBe(1);
     expect(creates).toBe(0);
@@ -410,7 +412,9 @@ test('selected bulk delete uses one frozen plan and keeps unproven results', asy
     await page.goto(`${origin}/app/#/projects/${project.id}/materials`);
     const card = index => page.locator('.material-card').filter({hasText: rows[index].filename});
     for (const index of [0, 1]) await expect(card(index)).toBeVisible({timeout: 45000});
+    await card(0).hover();
     await card(0).locator('.el-checkbox').click();
+    await card(1).hover();
     await card(1).locator('.el-checkbox').click();
     await expect(page.getByText(/已选 2 张/)).toBeVisible();
 

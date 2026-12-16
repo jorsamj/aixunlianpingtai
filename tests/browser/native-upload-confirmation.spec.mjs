@@ -93,9 +93,10 @@ test('native confirmation opens a real preview and submits a positive upload int
     expect(intent.image_ids).toHaveLength(5);
     await expect.poll(() => !!decisionBody).toBe(true);
     expect((decisionBody.items || []).every(item => item.decision === 'ready')).toBe(true);
-    await page.waitForURL(/spa_handoff=1/);
-    expect(decodeURIComponent(page.url())).toContain('material-annotate');
-    expect(decodeURIComponent(page.url())).toMatch(/material_id=/);
+    await page.waitForURL(/\/materials\/annotate\?.*image=/);
+    expect(decodeURIComponent(page.url())).toContain('/materials/annotate');
+    expect(decodeURIComponent(page.url())).toMatch(/[?&]image=[^&]+/);
+    await expect(page.getByRole('region',{name:'正式人工标注编辑'})).toBeVisible({timeout:60000});
   } finally { child.kill(); }
 });
 
@@ -117,14 +118,8 @@ test('native confirmation submits a clean decision through the original batch ow
     expect((decision.clean_task_id || '')).toBeTruthy();
     expect((decision.items || []).every(item => item.decision === 'clean')).toBe(true);
     await expect(page.locator('[data-task]').first()).toBeVisible({timeout: 30000});
-    let cleanNavigation = '';
-    await page.route(/\/\?spa_handoff=/, route => {
-      cleanNavigation = route.request().url();
-      return route.fulfill({contentType: 'text/html', body: 'legacy-owner'});
-    });
     await page.locator('[data-task]').first().click();
-    await expect.poll(() => cleanNavigation).toContain('action=material-clean-task');
-    expect(cleanNavigation).toContain(`task_id=${decision.clean_task_id}`);
+    await expect(page).toHaveURL(new RegExp(`/projects/${project.id}/ai/cleaning\\?.*task_id=${decision.clean_task_id}`));
     const auth = await (await request.get(origin + '/api/auth/session')).json();
     const actorKey = JSON.stringify([auth.provider || '', auth.user?.username || '']);
     const keyPrefix = `material-upload-confirmation:v1:${encodeURIComponent(actorKey)}:${encodeURIComponent(project.id)}:`;
@@ -148,7 +143,7 @@ test('native confirmation submits a clean decision through the original batch ow
   } finally { child.kill(); }
 });
 
-test('smart quality audit opens the legacy owner with the selected material ids', async ({page, request}) => {
+test('smart quality audit opens the SPA quality owner with the selected material ids', async ({page, request}) => {
   test.setTimeout(180_000);
   const data = mkdtempSync(join(tmpdir(), 'xjalgo-upload-confirm-smart-'));
   const env = {...process.env, MC_TRAIN_DATA_DIR: data, MC_PLATFORM_VERSION: 'browser-test',
@@ -159,17 +154,16 @@ test('smart quality audit opens the legacy owner with the selected material ids'
     await openUpload(page, origin, project.id);
     await upload(page, files(2, 'smart'));
     await page.locator('[data-upload-action="all"]').check();
-    let navigation = '';
-    await page.route(/\/\?spa_handoff=/, route => {
-      navigation = route.request().url();
-      return route.fulfill({contentType: 'text/html', body: 'legacy-owner'});
-    });
+    const materials = await (await request.get(
+      `${origin}/api/v61/projects/${project.id}/materials?reader_view=true&page=1&page_size=48`)).json();
+    const ids = materials.items.map(row => row.id).sort();
     await page.locator('[data-upload-action="smart"]').click();
-    await expect.poll(() => navigation).toContain('action=material-smart-audit');
-    const target = new URL(navigation);
-    expect(target.searchParams.get('page')).toBe('数据集');
-    expect(target.searchParams.get('source')).toBe('upload');
-    expect(target.searchParams.get('image_ids').split(',').filter(Boolean)).toHaveLength(2);
+    await expect(page).toHaveURL(new RegExp(`/projects/${project.id}/quality\\?.*tab=audit`));
+    await expect(page.getByText(/当前分析范围：明确选择 2 张素材/)).toBeVisible({timeout:30000});
+    const handoff = await page.evaluate(() => history.state?.smartAuditSelection);
+    expect(handoff?.projectId).toBe(project.id);
+    expect(handoff?.source).toBe('upload');
+    expect([...(handoff?.imageIds || [])].sort()).toEqual(ids);
   } finally { child.kill(); }
 });
 

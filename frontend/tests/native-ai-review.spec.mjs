@@ -123,17 +123,8 @@ test('原生审核读取 24 张分页及失败诊断，三个视口保留原工�
   expect(reads.filter(([operation])=>operation==='diagnostics')).toHaveLength(1);
   expect(writes).toEqual([]);
   await page.getByRole('button',{name:'关闭检查'}).click();
-  await page.getByText('其他入口',{exact:true}).click();
-  const legacy=page.getByRole('link',{name:'完整审核工作台'});
-  const destination=new URL(await legacy.getAttribute('href'),page.url());
-  expect(destination.pathname).toBe('/');
-  expect(destination.searchParams.get('project_id')).toBe(project.id);
-  expect(destination.searchParams.get('page')).toBe('自动标注及清洗');
-  expect(await page.evaluate(()=>typeof window.reviewAiLabel427)).toBe('undefined');
-  await page.route(url=>url.pathname==='/',r=>r.fulfill({path:resolve('../static/index.html'),contentType:'text/html'}));
-  await legacy.click();
-  await expect(page).toHaveURL(url=>url.pathname==='/');
-  await expect.poll(()=>page.evaluate(()=>typeof window.reviewAiLabel427==='function')).toBe(true);
+  await expect(page.getByText('其他入口',{exact:true})).toHaveCount(0);
+  await expect(page.getByRole('link',{name:'完整审核工作台'})).toHaveCount(0);
 });
 
 test('原生审核拒绝错配身份，切项目与离页取消在途读取',async({page})=>{
@@ -385,9 +376,10 @@ test('原生审核仅在 returnTo 为同源业务路径时显示返回来源',as
   });
   const valid='/legacy/workbench?page=%E6%A0%87%E6%B3%A8&project_id=review-project';
   await page.goto(`${route('review-return')}?returnTo=${encodeURIComponent(valid)}`);
-  await expect(page.getByRole('link',{name:'返回来源',exact:true})).toHaveAttribute('href',valid);
+  await page.getByRole('button',{name:'更多兼容入口',exact:true}).click();
+  await expect(page.getByRole('link',{name:/返回旧版/})).toHaveAttribute('href',valid);
   for(const bad of ['//evil.example/x','https://evil.example/x','/api/v60/projects/review-project','/app/#/projects/review-project']){
     await page.goto(`${route('review-return')}?returnTo=${encodeURIComponent(bad)}`);
-    await expect(page.getByRole('link',{name:'返回来源',exact:true})).toHaveCount(0);
+    await expect(page.getByRole('button',{name:'更多兼容入口',exact:true})).toHaveCount(0);
   }
 });

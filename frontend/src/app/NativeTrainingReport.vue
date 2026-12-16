@@ -341,7 +341,7 @@ watch(routeKey,()=>{void nextTick(()=>root.value?.scrollIntoView({block:'start'}
     <template v-else-if="report">
       <section v-if="pane==='overview'" class="report-panel report-metric-panel" aria-label="核心训练指标">
         <header class="report-metric-head">
-          <div><h3>核心指标</h3><p>{{ states[report.state]||report.state }}</p></div>
+          <div><h3>{{ states[report.state]||report.state }}</h3><p v-if="report.result"><span>训练结果：</span><strong>{{completionText(typeof report.result.completion_reason==='string'?report.result.completion_reason:undefined)}}</strong><span> · {{ statusText(typeof report.result.status==='string'?report.result.status:undefined) }}</span></p><p v-else>{{ report.message }}</p><p class="report-source">报告来源：{{ reportSources[report.source||'']||report.source||'未提供' }}</p></div>
           <el-radio-group v-if="metricSources.length" :model-value="activeMetricSource?.key||''" aria-label="指标来源" size="small" @change="chooseMetricSource">
             <el-radio-button v-for="source in metricSources" :key="source.key" :value="source.key">{{source.label}}</el-radio-button>
           </el-radio-group>
@@ -419,6 +419,25 @@ watch(routeKey,()=>{void nextTick(()=>root.value?.scrollIntoView({block:'start'}
       </section>
       <details v-if="pane==='overview'" class="report-panel report-deep-evidence">
         <summary>冻结样本分布与完整技术证据</summary>
+        <section class="report-panel" aria-label="全部指标来源">
+          <h3>全部指标来源</h3>
+          <div class="report-grid report-metric-grid">
+            <section><h3>Val 指标</h3><ReadOnlyFacts compact :fields="metricFields.map(([label,key])=>[label,report?.val_metrics?.[key]])"/></section>
+            <section><h3>独立 Test 指标</h3><ReadOnlyFacts compact :fields="[['正式评测状态',statusText(report.test_status)],...metricFields.map(([label,key]):[string,unknown]=>[label,report?.test_metrics?.[key]])]"/></section>
+          </div>
+        </section>
+        <section class="report-panel result-summary" aria-label="训练结果摘要">
+          <header class="summary-heading"><h3>训练结果摘要</h3><span class="report-badge">最佳 Epoch、最终 Epoch 与独立 Test 分开记录</span></header>
+          <div class="summary-metrics">
+            <section class="summary-metric" data-metric="test"><span class="summary-metric-title">独立 Test</span><p class="summary-status">{{ statusText(report.test_status)||'未提供' }}</p><ReadOnlyFacts compact :fields="metricFields.map(([label,key])=>[label,report?.test_metrics?.[key]])"/></section>
+            <section class="summary-metric" data-metric="best"><span class="summary-metric-title">{{ bestMetricTitle }}</span><p class="summary-status">{{ bestEpochText }}</p><ReadOnlyFacts compact :fields="metricFields.map(([label,key])=>[label,report?.best_metrics?.[key]])"/></section>
+            <section class="summary-metric" data-metric="final"><span class="summary-metric-title">最终 Epoch</span><p class="summary-status">{{ finalEpoch==null?'未提供':'Epoch '+finalEpoch }}</p><ReadOnlyFacts compact :fields="metricFields.map(([label,key])=>[label,report?.final_metrics?.[key]])"/></section>
+          </div>
+          <div v-if="report.model_binding" class="weight-summary" aria-label="best.pt 与 last.pt 保存摘要">
+            <div class="weight-summary-card"><span>归档 best.pt</span><strong>{{ report.model_binding.best?.file_name||'未提供' }}</strong><small>Epoch {{ report.model_binding.best?.checkpoint_epoch??'未提供' }} · {{ phaseText(report.model_binding.best?.phase) }} · {{ bindingText(report.model_binding.best?.identity||report.model_binding.identity) }}</small></div>
+            <div class="weight-summary-card"><span>最近 last.pt</span><strong>{{ report.model_binding.last?.file_name||'未提供' }}</strong><small>Epoch {{ report.model_binding.last?.checkpoint_epoch??'未提供' }} · {{ phaseText(report.model_binding.last?.phase) }} · {{ bindingText(report.model_binding.last?.identity||report.model_binding.identity) }}</small></div>
+          </div>
+        </section>
         <section>
         <h3>冻结快照的样本分布</h3>
         <template v-if="report.fixed_zip_split">

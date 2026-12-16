@@ -125,9 +125,7 @@ test('native training tasks preserve cursor, detail identity and cancellation tr
   await expect(drawer.getByRole('link',{name:'前往停止任务'})).toHaveCount(0);
   // Low-frequency legacy bridges live in 更多任务操作; the header keeps its primary actions.
   await drawer.getByRole('button',{name:'更多任务操作'}).click();
-  const legacy=page.getByRole('link',{name:/完整任务操作与恢复/});
-  await expect(legacy).toHaveAttribute('href', /action=task-detail.*query=train.*cursor=next.*task_id=t/);
-  await drawer.getByRole('button',{name:'更多任务操作'}).click();
+  await expect(page.getByRole('link',{name:/完整任务操作与恢复/})).toHaveCount(0);
   await page.reload();
   await expect(drawer).toContainText('已请求取消 (CANCEL_REQUESTED)');
   await page.goto('/app/#/projects/p/training/tasks?query=train&task=foreign');
@@ -547,10 +545,10 @@ test('training detail and report are independent overlays with scoped history', 
     await screenshot('diagnostics');
     const detailURL=page.url();
     await detail.getByRole('button',{name:'训练报告'}).click();
-    await expect(report.getByText(/隔离报告/)).toBeVisible();
+    await expect(report.locator('.report-source')).toContainText('隔离报告');
     await expect(page).toHaveURL(detailURL+'&report=t');
     await screenshot('report');
-    await report.getByRole('link',{name:'返回来源'}).click();
+    await report.getByRole('button',{name:'关闭报告',exact:true}).click();
     await expect(report).toBeHidden();
     await expect(detail.getByRole('tab',{name:'日志与诊断'})).toHaveAttribute('aria-selected','true');
     await page.keyboard.press('Escape');

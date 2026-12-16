@@ -36,8 +36,7 @@ test('storage import wizard scans, maps and confirms through the real API contra
  });
  await page.goto('/app/#/projects/p/storage');
  await expect(page.getByRole('button',{name:'从存储导入素材',exact:true})).toBeVisible();
- // The legacy entry stays as an explicit compatibility link.
- await expect(page.getByRole('link',{name:'旧版导入入口',exact:true})).toBeVisible();
+ await expect(page.getByRole('link',{name:'旧版导入入口',exact:true})).toHaveCount(0);
  await page.setViewportSize({width:1440,height:900});
  await page.screenshot({path:'../test-results/vue-catalog/storage-management-1440x900.png',animations:'disabled'});
  const navigation=page.getByRole('navigation',{name:'存储管理分区'});

@@ -11,7 +11,7 @@ const partial=computed(()=>s.value.weightStatus?.toUpperCase()==='PARTIAL'||s.va
 const mode=computed(()=>s.value.mode?({local:'本地管理',external:'外部交付'}[s.value.mode.toLowerCase()]||s.value.mode):'原交付模式未提供');
 const historyOpen=ref(false);
 const currentStage=computed(()=>{
-  if(s.value.uncertain)return '发布结果待核验';
+  if(s.value.uncertain)return '发布结果尚未确认';
   if(s.value.awaitingReadback)return '等待发布状态读回';
   if(String(s.value.versionStatus||'').toUpperCase()==='PUBLISHED'){
     return s.value.requiresSync===false?'交付完成':'版本已登记，权重待交付';
@@ -49,7 +49,7 @@ onMounted(()=>{if(props.context.signal.aborted)return;stop=props.context.subscri
 onBeforeUnmount(()=>{alive=false;dispose()});
 </script>
 <template><section class="model-delivery" aria-label="模型交付工作台" :aria-busy="Boolean(s.busy)">
- <header class="delivery-header"><div><small>单版本模型交付</small><h2>{{ s.algorithmName||s.algorithmId }}</h2><p>{{ s.versionName||s.versionId }} · 项目 {{ s.projectId }} · {{ mode }}</p></div><div class="header-actions"><el-tag effect="plain" :type="currentStage==='交付完成'?'success':currentStage.includes('待核验')||currentStage.includes('未通过')?'danger':currentStage.includes('尚未发布')?'info':'warning'">{{ currentStage }}</el-tag></div></header>
+ <header class="delivery-header"><div><small>单版本模型交付</small><h2>{{ s.algorithmName||s.algorithmId }}</h2><p>{{ s.versionName||s.versionId }} · 项目 {{ s.projectId }} · {{ mode }}</p></div><div class="header-actions"><el-tag effect="plain" :type="currentStage==='交付完成'?'success':currentStage.includes('待核验')||currentStage.includes('尚未确认')||currentStage.includes('未通过')?'danger':currentStage.includes('尚未发布')?'info':'warning'">{{ currentStage }}</el-tag></div></header>
  <div class="delivery-status" aria-label="当前交付阶段">
   <div><span>当前阶段</span><strong>{{ currentStage }}</strong></div>
   <div><span>版本登记</span><strong>{{ statusLabel(s.versionStatus) }}</strong></div>

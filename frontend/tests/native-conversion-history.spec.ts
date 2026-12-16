@@ -216,29 +216,11 @@ test('native conversion history reuses the pilot read-only view against the v42 
  await expect(page.getByRole('row').filter({hasText:'job-1'})).toContainText('RKNN');
  await expect(page.getByText('共 1 条 · 当前版本范围',{exact:true})).toBeVisible();
  // T2-C: creation is native now; the read-only pilot list still owns the records.
- await expect(page.getByRole('button',{name:'创建版本转换',exact:true})).toBeVisible();
- await expect(page.getByRole('button',{name:'完整版本转换与验证',exact:true})).toBeVisible();
- await page.getByRole('button',{name:'查看转换job-1详情',exact:true}).click();
- const drawer=page.getByRole('dialog',{name:'转换任务诊断与证据'});
- await expect(drawer).toBeVisible();
- await expect(drawer).toContainText('数值一致性状态');
- await expect(drawer.getByText('一致',{exact:true})).toBeVisible();
- await drawer.getByText('原始状态证据',{exact:true}).click();
- await expect(drawer.getByText('matched',{exact:true})).toBeVisible();
- await drawer.getByText('原始状态证据',{exact:true}).click();
- await expect(drawer).toContainText('model.rknn');
- await expect(drawer).toContainText('2.3.0');
- await drawer.getByText('源模型身份与摘要',{exact:true}).click();
- await expect(drawer.getByText('a'.repeat(64),{exact:true})).toBeVisible();
- await expect(drawer.getByRole('button',{name:'复制 SHA256',exact:true})).toBeVisible();
- if(process.env.MC_UI3E_EVIDENCE)for(const [width,height] of [[1280,720],[1440,900],[1920,1080]]){
-  await page.setViewportSize({width,height});
-  await page.screenshot({path:resolve(process.env.MC_UI3E_EVIDENCE,`history-drawer-${width}x${height}.png`),animations:'disabled'});
- }
- await expect(drawer.getByRole('button',{name:'转换任务详情',exact:true})).toBeVisible();
- await drawer.getByRole('button',{name:'返回当前记录列表',exact:true}).click();
- await expect(drawer).toBeHidden();
- expect(writes).toEqual([]);
+  await expect(page.getByRole('button',{name:'创建版本转换',exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'完整版本转换与验证',exact:true})).toHaveCount(0);
+  await page.getByRole('button',{name:'查看转换job-1详情',exact:true}).click();
+  await expect(page).toHaveURL(/\/app\/#\/projects\/p\/conversions\/job-1/);
+  expect(writes).toEqual([]);
 });
 
 test('algorithm library keeps conversion creation and opens the matching version history',async({page})=>{
@@ -257,14 +239,14 @@ test('algorithm library keeps conversion creation and opens the matching version
  await page.goto('/app/#/projects/p/algorithms');
  await page.getByRole('link',{name:'算法 A',exact:true}).click();
  const row=page.getByRole('row',{name:/版本 V1/});
- const nativeLink=row.getByRole('link',{name:'转换记录',exact:true});
- await expect(nativeLink).toBeVisible();
- await expect(nativeLink).toHaveAttribute('href',/#\/projects\/p\/algorithms\/a\/versions\/v\/conversions\?.*algorithm_name=/);
- await expect(row.getByRole('link',{name:'创建转换',exact:true})).toHaveAttribute('href',/algorithm=a&convert_version=v/);
- await nativeLink.click();
- await expect(page).toHaveURL(/\/app\/#\/projects\/p\/algorithms\/a\/versions\/v\/conversions\?/);
- await expect(page.getByRole('heading',{name:'转换记录与诊断',exact:true})).toHaveText('转换记录与诊断');
- await expect(page.getByRole('row').filter({hasText:'job-1'})).toBeVisible();
+ const historyButton=row.getByRole('button',{name:'转换记录',exact:true});
+ await expect(historyButton).toBeVisible();
+ await expect(row.getByRole('button',{name:'创建转换',exact:true})).toBeVisible();
+ await historyButton.click();
+ await expect(page).toHaveURL(/algorithms\?.*conversions=v/);
+ const historyDialog=page.getByRole('dialog',{name:'转换记录',exact:true});
+ await expect(historyDialog).toBeVisible();
+ await expect(historyDialog.getByRole('row').filter({hasText:'job-1'})).toBeVisible();
 });
 
 
@@ -417,13 +399,12 @@ test('conversion selectors preserve source identity and invalidate parameters wh
  }
  await page.goto('/app/#/projects/p/algorithms');
  await page.getByRole('link',{name:'设备巡检',exact:true}).click();
- const launcher=page.getByRole('row',{name:/版本 V1/}).getByRole('link',{name:'创建转换',exact:true});
+ const launcher=page.getByRole('row',{name:/版本 V1/}).getByRole('button',{name:'创建转换',exact:true});
  await launcher.click();
  const dialog=page.getByRole('dialog',{name:'创建模型转换'});
  await expect(dialog).toBeVisible();
- await expect(dialog.getByRole('heading',{name:'创建模型转换'})).toBeVisible();
- await expect(page).toHaveURL(/algorithms\?algorithm=a&convert_version=v/);
- await expect(page.getByRole('link',{name:'完整转换工作台'})).toHaveAttribute('href',/algorithm_id=a&version_id=v&action=conversion/);
+  await expect(dialog.getByRole('heading',{name:'创建模型转换'})).toBeVisible();
+  await expect(page).toHaveURL(/algorithms\?algorithm=a&convert_version=v/);
  await combo('源模型').click();
  await combo('源模型').fill('低照度');
  await expect(page.getByRole('option',{name:/版本 V2/})).toBeVisible();

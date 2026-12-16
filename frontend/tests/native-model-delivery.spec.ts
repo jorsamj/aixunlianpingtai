@@ -21,7 +21,7 @@ test('native delivery reads the existing publish status and assets',async({page}
   await expect(page.getByText('model.onnx')).toBeVisible();
   await expect(page.getByText('原发布预检通过')).toBeVisible();
   await expect(page.getByText('仅预检，尚未发布',{exact:true})).toBeVisible();
-  await expect(page.getByText('自动当前交付')).toBeVisible();
+  await expect(page.getByText('自动当前交付',{exact:true})).toBeVisible();
   await page.setViewportSize({width:1280,height:720});
   await page.screenshot({path:info.outputPath('model-delivery-1280x720.png'),animations:'disabled'});
   await page.getByRole('button',{name:/确认同步/}).click();
@@ -40,7 +40,7 @@ test('native delivery reads the existing publish status and assets',async({page}
   }
   await confirm.getByRole('button',{name:'确认提交'}).click();
   await expect.poll(()=>posts).toBe(1);
-  await expect(page.getByText('等待发布状态读回')).toBeVisible();
+  await expect(page.getByLabel('当前交付阶段').getByText('等待发布状态读回',{exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:/确认同步/})).toBeDisabled();
 });
 
@@ -59,7 +59,7 @@ test('native delivery keeps an unresolved journal publish-blocked after reload',
     return route.fulfill({json:{ok:true,items:[]}});
   });
   await page.goto('/app/#/projects/p/algorithms/a/versions/v/delivery');
- await expect(page.getByText('发布结果尚未确认',{exact:true})).toBeVisible();
+ await expect(page.getByLabel('当前交付阶段').getByText('发布结果尚未确认',{exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:/确认同步/})).toBeDisabled();
 });
 
@@ -69,7 +69,7 @@ test('historical PUBLISHED does not confirm the current publish request',async({
   await page.route('**/app/**',route=>{const path=new URL(route.request().url()).pathname.slice(5)||'index.html';return route.fulfill({path:resolve('../static/vue-app',path),contentType:path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'text/html'});});
   await page.route('**/api/**',route=>{const path=new URL(route.request().url()).pathname;if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true}});if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});if(path==='/api/v64/external-publish/projects/p/algorithms/a/versions/v')return route.fulfill({json:{ok:true,project_id:'p',algorithm_id:'a',version_id:'v',publication:{status:'PUBLISHED',attempts:1},requires_sync:false,identity_ready:true,transport_ready:true,publish_ready:true,mapped_artifact_count:1,discovered:[],artifacts:[]}});return route.fulfill({json:{ok:true,items:[]}});});
   await page.goto('/app/#/projects/p/algorithms/a/versions/v/delivery');
- await expect(page.getByText('发布结果尚未确认',{exact:true})).toBeVisible();
+ await expect(page.getByLabel('当前交付阶段').getByText('发布结果尚未确认',{exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:/确认同步/})).toBeDisabled();
 });
 

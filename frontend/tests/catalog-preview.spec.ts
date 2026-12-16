@@ -46,7 +46,7 @@ test('original session and management coexist with paged read-only Vue preview',
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
     await page.screenshot({path:`../test-results/vue-catalog/catalog-${width}.png`,fullPage:true});
   }
-  await page.getByRole('button',{name:'返回完整管理'}).click();
+  await page.getByRole('button',{name:'返回厂商与芯片',exact:true}).click();
   await expect(page.getByRole('button',{name:'+ 新增厂商'})).toBeVisible();
   await expect(page.locator('.catalog-preview')).toHaveCount(0);
   const before=h.requests.filter(r=>r.url.includes('observe_only=true')&&r.url.includes('entity=vendors')).length;
@@ -62,7 +62,7 @@ test('failed reads can retry and navigation aborts pending preview reads',async(
   h.setFail(false);await page.getByRole('button',{name:'重新读取'}).click();await expect(page.getByText('RK3588',{exact:true})).toBeVisible();
   h.setHold(true);let aborted=false;page.on('requestfailed',r=>{if(r.url().includes('observe_only=true'))aborted=true});
   await page.getByRole('region',{name:'厂商列表',exact:true}).getByRole('button',{name:'刷新',exact:true}).click();
-  await page.getByRole('button',{name:'返回完整管理'}).click();
+  await page.getByRole('button',{name:'返回厂商与芯片',exact:true}).click();
   await expect(page.getByRole('button',{name:'+ 新增厂商'})).toBeVisible();await expect.poll(()=>aborted).toBe(true);
   await expect(page.locator('.catalog-preview')).toHaveCount(0);expect(h.requests.every(r=>r.method==='GET')).toBe(true);
 });
@@ -129,7 +129,7 @@ test('Catalog opt-in controls share the teleported theme and keep focus on dismi
     await opener.click();
     const dialog=page.getByRole('dialog',{name:'示例对话框'});
     await expect(dialog).toBeVisible();
-    expect(await dialog.evaluate(el=>({outer:!el.closest('.catalog-preview'),brand:getComputedStyle(el).getPropertyValue('--el-color-primary').trim()}))).toEqual({outer:true,brand:'#2563eb'});
+    expect(await dialog.evaluate(el=>({outer:!el.closest('.catalog-preview'),brand:getComputedStyle(el).getPropertyValue('--el-color-primary').trim()}))).toEqual({outer:true,brand:'#315be8'});
     await scene('catalog-dialog',width,height);
     await dialog.getByRole('button',{name:'取消'}).click();
     await expect(opener).toBeFocused();

@@ -281,7 +281,7 @@ onBeforeUnmount(()=>{
     <el-dropdown v-if="compatBack" trigger="click" placement="bottom-end" @command="followExternal">
      <el-button class="app-header-more workspace-action-ghost" :icon="ArrowDown" aria-label="更多兼容入口" title="更多兼容入口">更多</el-button>
      <template #dropdown><el-dropdown-menu>
-      <el-dropdown-item :command="compatBack.href">{{compatBack.label}}</el-dropdown-item>
+      <el-dropdown-item><a :href="compatBack.href" tabindex="-1" @click.prevent="followExternal(compatBack.href)">{{compatBack.label}}</a></el-dropdown-item>
      </el-dropdown-menu></template>
     </el-dropdown>
     <span v-if="store.username" class="session-user" :title="store.username">

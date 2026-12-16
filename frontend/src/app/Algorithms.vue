@@ -168,6 +168,7 @@ const cleanupDetails=computed(()=>{
  return status+(receipt.cleanup_errors||[]).map(message=>browseError(new Error(message))).join('；');
 });
 function openVersionLifecycle(action:'version-delete'|'rollback',version:ModelVersion){
+ rememberLayerFocus();
  const algorithm=versions.value?.algorithm;
  if(unconfirmed.value||saving.value||cleanupBusy.value||lifecyclePending.value||lifecycleStorageProblem.value
   ||!algorithm||algorithm.id!==selected.value||version.algorithm_id!==algorithm.id||
@@ -303,9 +304,28 @@ const activeLayer=computed<'algorithm-report'|'conversion'|'conversions'|'report
  return 'algorithm';
 });
 const versionFrameworks=computed(()=>[...new Set((versions.value?.items||[]).map(row=>row.framework).filter((value):value is string=>!!value))]);
+const layerDepth:Record<string,number>={library:0,algorithm:1,version:2,conversions:3,conversion:4,report:4,delivery:4,convert:4,'algorithm-report':4,'algorithm-editor':6,'catalog-operations':4,retirement:4,lifecycle:5};
+const layerFocus=new Map<string,HTMLElement>();
+function rememberLayerFocus(){
+ const layer=activeLayer.value||'library',element=document.activeElement;
+ if(element instanceof HTMLElement&&element.isConnected)layerFocus.set(layer,element);
+}
+watch(activeLayer,async(next,previous)=>{
+ if(next===previous)return;
+ const nextKey=next||'library',previousKey=previous||'library';
+ if((layerDepth[nextKey]??0)>=(layerDepth[previousKey]??0))return;
+ await nextTick();
+ let attempts=24;
+ const restore=()=>{
+  const target=layerFocus.get(nextKey);
+  if(target?.isConnected&&target.offsetParent!==null){target.focus({preventScroll:true});return}
+  if(attempts-->0)window.requestAnimationFrame(restore);
+ };
+ window.requestAnimationFrame(restore);
+});
 const deliveryRollback=computed(()=>{
  const algorithm=selectedAlgorithm.value,current=deliveryVersion.value;
- if(!algorithm||!current||algorithm.current_version_id!==current)return null;
+ if(!algorithm||!current||algorithm.current_version_id!==current||!canRetireVersion(algorithm))return null;
  const target=algorithm.rollback_target_version_id;
  if(!target||target===current)return null;
  const targetVersion=versions.value?.items.find(row=>row.id===target);
@@ -323,10 +343,10 @@ function wipeNestedQuery(query:LocationQueryRaw){
  for(const key of ['conversions','conversion_job','delivery_version','report_version','report_tab','view','issue','convert_version'])delete query[key];
  return query;
 }
-function openConversions(versionId:string){nestedQuery({conversions:versionId,conversion_job:undefined,convert_version:undefined})}
-function openConversionDetail(jobId:string){nestedQuery({conversion_job:jobId})}
-function openDelivery(versionId:string){nestedQuery({delivery_version:versionId})}
-function openVersionReport(versionId:string,evaluation=false){nestedQuery({report_version:versionId,report_tab:evaluation?'evaluation':undefined,view:undefined,issue:undefined})}
+function openConversions(versionId:string){rememberLayerFocus();nestedQuery({conversions:versionId,conversion_job:undefined,convert_version:undefined})}
+function openConversionDetail(jobId:string){rememberLayerFocus();nestedQuery({conversion_job:jobId})}
+function openDelivery(versionId:string){rememberLayerFocus();nestedQuery({delivery_version:versionId})}
+function openVersionReport(versionId:string,evaluation=false){rememberLayerFocus();nestedQuery({report_version:versionId,report_tab:evaluation?'evaluation':undefined,view:undefined,issue:undefined})}
 function closeConversions(){nestedQuery({conversions:undefined,conversion_job:undefined})}
 function closeConversionDetail(){nestedQuery({conversion_job:undefined})}
 function closeDelivery(){nestedQuery({delivery_version:undefined})}
@@ -357,6 +377,7 @@ function closeAlgorithmDetail(){
  void router.replace({query});
 }
 function openCreateConversion(versionId:string,algorithmName?:string,versionName?:string){
+ rememberLayerFocus();
  nestedQuery({convert_version:versionId,...(algorithmName?{algorithm_name:algorithmName}:{}),...(versionName?{version_name:versionName}:{})});
 }
 function finishCloseAlgorithm(done:()=>void){closeAlgorithmDetail();done()}
@@ -372,7 +393,7 @@ watch([selected,()=>route.query.convert_version],([algorithm,version])=>{
 function closeConversion(){
  void router.replace({query:{...route.query,convert_version:undefined}});
 }
-function versionDetail(id:string){void router.push({query:{...route.query,version:id}})}
+function versionDetail(id:string){rememberLayerFocus();void router.push({query:{...route.query,version:id}})}
 function versionDownload(algorithmId:string,versionId:string){
  return `/api/v12/projects/${encodeURIComponent(projectId)}/algorithms/${encodeURIComponent(algorithmId)}/versions/${encodeURIComponent(versionId)}/download`;
 }
@@ -412,7 +433,7 @@ async function saveVersionRemark(){
  }catch(cause){if(!scope.signal.aborted)versionSaveError.value=browseError(cause)}
  finally{saving.value=false}
 }
-function edit(id=''){reads.cancel('basic');editing.value=true;editingId.value=id;basic.value=null;writeError.value='';Object.assign(form,{name:'',remark:'',industry:'',algorithm_type:''});if(id)void reads.run('basic',signal=>management.basic(id,signal),value=>{basic.value=value;Object.assign(form,{name:value.name,remark:value.remark||'',industry:value.industry||'',algorithm_type:value.algorithm_type||''})})}
+function edit(id=''){rememberLayerFocus();reads.cancel('basic');editing.value=true;editingId.value=id;basic.value=null;writeError.value='';Object.assign(form,{name:'',remark:'',industry:'',algorithm_type:''});if(id)void reads.run('basic',signal=>management.basic(id,signal),value=>{basic.value=value;Object.assign(form,{name:value.name,remark:value.remark||'',industry:value.industry||'',algorithm_type:value.algorithm_type||''})})}
 async function save(){
  if(saving.value||unconfirmed.value||readOnlyAlgorithm.value)return;
  if(!form.name.trim()){writeError.value='请填写算法名称';return}
@@ -555,7 +576,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
       <el-icon v-if="external(algorithm)"><Aim/></el-icon>
       <template v-else>{{ Array.from(algorithm.name.trim())[0]||'算' }}</template>
      </span>
-     <div class="algorithm-copy"><h2><router-link :id="'algorithm-link-'+algorithm.id" class="algorithm-title-link workspace-ellipsis" :title="algorithm.name" :to="algorithmTarget(algorithm.id)">{{ algorithm.name }}</router-link></h2>
+     <div class="algorithm-copy"><h2><router-link :id="'algorithm-link-'+algorithm.id" class="algorithm-title-link workspace-ellipsis" :title="algorithm.name" :to="algorithmTarget(algorithm.id)" @click="rememberLayerFocus()">{{ algorithm.name }}</router-link></h2>
      <div class="algorithm-identity-meta">
       <span v-if="algorithm.algorithm_type">{{algorithmTypeLabel(algorithm.algorithm_type)}}</span>
       <span>{{sourceLabel(algorithm)}}</span>
@@ -785,7 +806,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
 .version-related .el-button { margin: 0; }
 .algorithm-card h2 { margin:0 0 5px;overflow-wrap:anywhere;font-size:var(--ui-font-card);font-weight:600;line-height:1.35; }
 .algorithm-title-link {color:var(--ui-text);text-decoration:none;}
-.algorithm-title-link:hover {color:var(--ui-primary-strong);text-decoration:underline;text-underline-offset:.18em;}
+.algorithm-title-link:hover {color:var(--ui-primary-strong);text-decoration:none;}
 .algorithm-management-link,.algorithm-back {align-self:center;color:var(--ui-text-secondary);font-size:var(--ui-font-secondary);text-decoration:underline;text-underline-offset:.18em;}
 .algorithm-management-link {margin-inline-end:var(--ui-space-2);}
 .algorithm-detail {margin-block-start:0;padding:0;}

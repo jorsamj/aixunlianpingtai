@@ -152,40 +152,37 @@ test('closing the task detail aborts an older export without downloading for the
   await page.getByRole('button',{name:'导出全部失败记录',exact:true}).click();
   await page.getByRole('menuitem',{name:'导出 CSV',exact:true}).click();
   await expect(page.getByRole('button',{name:'取消导出',exact:true})).toBeVisible();
-  await page.getByRole('button',{name:'返回任务列表',exact:true}).click();
-  await expect(page.getByRole('heading',{level:1,name:'AI 标注任务',exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'关闭详情',exact:true}).click();
+  await expect(page.getByRole('heading',{level:1,name:'自动标注及清洗',exact:true})).toBeVisible();
   await page.waitForTimeout(1300);
   expect(downloads).toBe(0);
 });
 
-test('Embedded AI task directory enters the same native workspace with project and return context',async({page})=>{
+test('Embedded AI task directory enters the shared task workflow with project and return context',async({page})=>{
   await assets(page);
   await mockTask(page);
   await page.route('**/ai-fixture*',route=>route.fulfill({contentType:'text/html',body:fixture}));
   await page.goto('/ai-fixture?vue_ai_tasks=1');
   await page.waitForFunction(()=>window.fixtureReady);
   await page.evaluate(()=>window.setPage('AI标注任务正式浏览'));
- const workspace=page.getByRole('link',{name:'任务工作区',exact:true});
- await expect(workspace).toBeVisible();
- await expect(page.getByRole('link',{name:'新建任务',exact:true})).toHaveAttribute('href',/\/app\/#\/projects\/p\/ai\/create\?returnTo=/);
- await expect(page.getByRole('link',{name:'清洗任务',exact:true})).toHaveAttribute('href',/\/app\/#\/projects\/p\/ai\/cleaning\?returnTo=/);
- const row=page.getByRole('row').filter({hasText:'导出隔离任务'});
- await expect(row.getByRole('link',{name:'进入审核',exact:true})).toHaveAttribute('href',/\/app\/#\/projects\/p\/ai\/tasks\/task-export\/review\?returnTo=/);
- await row.getByRole('button',{name:'更多操作：导出隔离任务',exact:true}).click();
- await expect(page.getByRole('menuitem').getByRole('link',{name:'在正式工作区打开',exact:true})).toHaveAttribute('href',/\/app\/#\/projects\/p\/ai\/tasks\?task=task-export&returnTo=/);
- await expect(page.getByRole('menuitem',{name:'旧版管理',exact:true})).toBeVisible();
- await page.keyboard.press('Escape');
- const href=await workspace.getAttribute('href');
- expect(href).toContain('/app/#/projects/p/ai/tasks?returnTo=');
- await page.getByRole('button',{name:'更多任务入口',exact:true}).click();
- await expect(page.getByRole('menuitem',{name:'旧版创建入口',exact:true})).toBeVisible();
- await page.keyboard.press('Escape');
- await workspace.click();
-  await expect(page).toHaveURL(/\/app\/#\/projects\/p\/ai\/tasks\?returnTo=/);
-  await expect(page.getByRole('heading',{level:1,name:'AI 标注任务',exact:true})).toBeVisible();
-  await expect(page.getByRole('button',{name:'查看进度',exact:true})).toBeVisible();
-  const returnLink=page.getByRole('link',{name:'返回来源',exact:true});
-  await expect(returnLink).toHaveAttribute('href',/spa_handoff=1/);
+  await expect(page.getByRole('heading',{name:'自动标注及清洗',exact:true})).toBeVisible();
+  const create=page.getByRole('link',{name:'新建任务',exact:true});
+  await expect(create).toBeVisible();
+  await expect(create).toHaveAttribute('href',/\/app\/#\/projects\/p\/ai\/tasks\?create=1&returnTo=/);
+  await expect(page.getByRole('link',{name:'自动清洗任务',exact:true})).toHaveAttribute('href',/\/app\/#\/projects\/p\/ai\/cleaning\?returnTo=/);
+  await expect(page.getByText('任务工作区',{exact:true})).toHaveCount(0);
+  await expect(page.getByText('旧版创建入口',{exact:true})).toHaveCount(0);
+  const row=page.getByRole('row').filter({hasText:'导出隔离任务'});
+  await expect(row.getByRole('link',{name:'进入审核',exact:true})).toHaveAttribute('href',/\/app\/#\/projects\/p\/ai\/tasks\/task-export\/review\?returnTo=/);
+  await row.getByRole('button',{name:'查看详情',exact:true}).click();
+  await expect(page.getByRole('dialog',{name:'AI 标注任务详情',exact:true})).toBeVisible();
+  await expect(page.getByText('旧版工作台',{exact:true})).toHaveCount(0);
+  await page.getByRole('button',{name:'关闭',exact:true}).click();
+  await create.click();
+  await expect(page).toHaveURL(/\/app\/#\/projects\/p\/ai\/tasks\?create=1&returnTo=/);
+  await expect(page.getByRole('heading',{level:1,name:'自动标注及清洗',exact:true})).toBeVisible();
+  await expect(page.getByRole('dialog',{name:'创建 AI 标注任务',exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'返回旧版AI 标注与清洗',exact:true})).toBeVisible();
 });
 
 test('Embedded AI task directory carries project context into the native cleaning workspace',async({page})=>{
@@ -195,17 +192,17 @@ test('Embedded AI task directory carries project context into the native cleanin
   await page.goto('/ai-fixture?vue_ai_tasks=1');
   await page.waitForFunction(()=>window.fixtureReady);
   await page.evaluate(()=>window.setPage('AI标注任务正式浏览'));
-  await page.getByRole('link',{name:'清洗任务',exact:true}).click();
+  await page.getByRole('link',{name:'自动清洗任务',exact:true}).click();
   await expect(page).toHaveURL(/\/app\/#\/projects\/p\/ai\/cleaning\?returnTo=/);
   await expect(page.locator('section.cleaning')).toBeVisible();
-  await expect(page.getByRole('link',{name:'返回来源',exact:true})).toHaveAttribute('href',/spa_handoff=1/);
+  await expect(page.getByRole('button',{name:'返回旧版AI 标注与清洗',exact:true})).toBeVisible();
 });
 
 test('native AI task deep link opens the requested task detail and failure evidence',async({page})=>{
   await assets(page);
   await mockTask(page);
   await page.goto('/app/#/projects/p/ai/tasks?task=task-export');
-  await expect(page.getByRole('dialog',{name:'AI 标注任务：进度与写操作',exact:true})).toBeVisible();
+  await expect(page.getByRole('dialog',{name:'AI 标注任务详情',exact:true})).toBeVisible();
   await expect(page.getByText('失败 / 未完成素材（3）',{exact:true})).toBeVisible();
 });
 
@@ -214,10 +211,10 @@ test('native AI return link accepts only same-origin business paths',async({page
   await mockTask(page);
   const valid='/legacy/workbench?page=%E6%A0%87%E6%B3%A8&project_id=p';
   await page.goto(`/app/#/projects/p/ai/tasks?returnTo=${encodeURIComponent(valid)}`);
-  await expect(page.getByRole('link',{name:'返回来源',exact:true})).toHaveAttribute('href',valid);
+  await expect(page.getByRole('button',{name:'返回旧版标注',exact:true})).toBeVisible();
   for(const bad of ['//evil.example/x','/\\\\evil.example','https://evil.example/x','javascript:alert(1)','/api/v60/projects/p','/app/#/projects/p']){
     await page.goto(`/app/#/projects/p/ai/tasks?returnTo=${encodeURIComponent(bad)}`);
-    await expect(page.getByRole('link',{name:'返回来源',exact:true}),bad).toHaveCount(0);
+    await expect(page.getByRole('button',{name:'返回旧版标注',exact:true}),bad).toHaveCount(0);
   }
 });
 

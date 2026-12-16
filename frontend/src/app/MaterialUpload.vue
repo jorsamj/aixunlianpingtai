@@ -18,7 +18,7 @@ import type {UploadConfirmationRuntime} from '../../../static/modules/upload-con
 import type {UploadSessionRecord} from '../../../static/modules/material-upload-session.js';
 
 const props=defineProps<{embedded?:boolean;targetSource?:string}>();
-const emit=defineEmits<{close:[]}>();
+const emit=defineEmits<{close:[];selected:[ids:string[],revision:number]}>();
 interface FailedFile {name: string; reason: string}
 interface PreviewImage {url: string; name: string}
 
@@ -74,6 +74,7 @@ function aiBatchTarget(){
   return {name:'ai-tasks',params:{projectId},query:{source_batch_id:batch,back:route.fullPath,create:'1',
     ...(typeof route.query.returnTo==='string'?{returnTo:route.query.returnTo}:{})}};
 }
+const aiBatchHref=computed(()=>router.resolve(aiBatchTarget()).href);
 const pct=computed(()=>summary.total?Math.round(summary.confirmed/summary.total*100):0);
 
 
@@ -262,11 +263,6 @@ function openBatchFilter(){
  if(props.embedded)emit('close');
  void router.push(materialsTarget({source_batch_id:batch}));
 }
-function openAiBatch(){
- if(props.embedded)emit('close');
- void router.push(aiBatchTarget());
-}
-
 async function recoverSession(){
   try{await withUploadLock(()=>recoverSessionLocked())}
   catch{/* the lock helper already surfaced the reason */ }
@@ -338,7 +334,7 @@ async function viewUploaded(){
     const revision=await confirmMaterialSelection(projectId,ids,controller.signal);
     if(!alive()||workspace.actorKey!==actor)return;
     saveMaterialSelection(actor,projectId,ids,revision);
-    if(props.embedded)emit('close');
+    if(props.embedded){emit('close');emit('selected',ids,revision);return}
     await router.push(materialsTarget());
   }catch(cause){if(alive())error.value='无法核对已上传素材：'+(cause as Error).message}
   finally{busy.value=false}
@@ -531,7 +527,7 @@ onBeforeRouteLeave(()=>!uploading||(notice.value='上传正在进行中，请等
   <div class="upload-progress" aria-live="polite"><div class="progress-line"><span>{{ stage }}</span><b>{{ pct }}%</b></div><el-progress :percentage="pct" :stroke-width="8" :show-text="false"/><p>服务器已确认 {{ summary.confirmed }} / {{ summary.total }} 张 · 成功 {{ summary.uploaded }} · 失败 {{ summary.failed }}<template v-if="summary.chunks"> · 第 {{ summary.chunk }}/{{ summary.chunks }} 批</template></p><p v-if="summary.totalBytes">当前批网络传输 {{ Math.round(summary.ratio*100) }}% · {{ Math.round(summary.loaded/1024) }} / {{ Math.round(summary.totalBytes/1024) }} KB</p></div>
  </section>
  <section v-if="failedFiles.length" class="failed"><h3>失败文件（{{ failedFiles.length }}）</h3><ul><li v-for="row in failedFiles" :key="row.name+row.reason"><b>{{ row.name }}</b>：{{ row.reason }}</li></ul><small>仅展示前 50 条；重试只能基于服务器已确认的失败范围。</small><el-button size="small" @click="retryFailed">重试失败文件</el-button></section>
-  <section class="after-upload"><el-button v-if="uploadedIds.length" type="primary" @click="viewUploaded">查看已上传素材（{{ uploadedIds.length }} 张）</el-button><el-button v-if="batchIds.length" @click="continueConfirmation">继续处理上传确认</el-button><el-button v-if="batchIds.length" @click="openBatchFilter">按批次筛选</el-button><el-button v-if="batchIds.length" @click="openAiBatch">本批次 AI 预标注</el-button><el-button v-if="!embedded&&(batchIds.length||uploadedIds.length)" :disabled="busy||unresolved" @click="fresh">再选一批</el-button></section>
+  <section class="after-upload"><el-button v-if="uploadedIds.length" type="primary" @click="viewUploaded">查看已上传素材（{{ uploadedIds.length }} 张）</el-button><el-button v-if="batchIds.length" @click="continueConfirmation">继续处理上传确认</el-button><el-button v-if="batchIds.length" @click="openBatchFilter">按批次筛选</el-button><el-button v-if="batchIds.length" tag="a" :href="aiBatchHref">本批次 AI 预标注</el-button><el-button :disabled="busy||unresolved" @click="fresh">再选一批</el-button></section>
  <section ref="confirmationHost" class="confirmation-host" aria-label="上传后处理"></section>
  <el-dialog :model-value="!!preview" :title="preview?.name||'素材预览'" width="min(960px,94vw)" @close="preview=null"><img v-if="preview" :src="preview.url" :alt="preview.name" class="preview-image"></el-dialog>
 </section></template>

@@ -862,12 +862,14 @@ test('desktop Vue opens the exact selected annotation queue and restores selecti
   await expect(actions.getByRole('button',{name:'标注',exact:true})).toHaveCount(0);
   await page.screenshot({path:info.outputPath('r22-materials-unselected.png'),animations:'disabled'});
   for(const name of ['pick-first.jpg','pick-second.bmp']){
-    await cards.filter({hasText:name}).locator('.el-checkbox').click();
+    const card=cards.filter({hasText:name});
+    await card.hover();
+    await card.locator('.el-checkbox').click();
   }
   await expect(bulk).toContainText('已选 2 张');
   await page.screenshot({path:info.outputPath('r22-materials-selected.png'),animations:'disabled'});
   await bulk.getByRole('button',{name:'人工标注',exact:true}).click();
-  const queue=page.getByRole('group',{name:'可标注素材'});
+  const queue=page.getByRole('complementary').filter({has:page.getByRole('heading',{name:'素材队列'})});
   const items=page.locator('.queue-list button');
   await expect(items).toHaveCount(2);
   await expect(items.first()).toHaveAccessibleName('pick-first.jpg');

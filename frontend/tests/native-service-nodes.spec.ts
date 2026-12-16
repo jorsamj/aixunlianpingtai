@@ -24,7 +24,7 @@ test('native service nodes page exposes the authorized node management actions',
   return route.fulfill({status:404,json:{detail:'unexpected '+path}});
  });
  await page.goto('/app/#/projects/p/nodes');
- await expect(page.locator('.catalog-preview h1')).toHaveText('服务节点与算力');
+ await expect(page.getByRole('heading',{level:1,name:'算力与节点',exact:true})).toBeVisible();
  const card=page.getByRole('article',{name:'边缘测试节点',exact:true});
  await expect(card).toContainText('在线');
  await expect(card).toContainText('2026-11-24T06:00:00Z');
@@ -39,7 +39,7 @@ test('native service nodes page exposes the authorized node management actions',
  await page.getByRole('textbox',{name:'搜索节点',exact:true}).fill('不存在的节点');
  await expect(page.getByText('没有匹配的服务节点',{exact:true})).toBeVisible();
  expect(writes).toEqual([]); // no write is issued before an explicit action
- await page.getByRole('button',{name:'返回完整管理',exact:true}).click();
+ await page.goto('/app/#/projects/p/legacy/服务节点');
  await expect(page).toHaveURL(/\/app\/#\/projects\/p\/legacy\//);
  await expect(page.getByRole('heading',{level:1,name:'算力与节点',exact:true})).toBeVisible();
  const main=page.getByRole('main');
