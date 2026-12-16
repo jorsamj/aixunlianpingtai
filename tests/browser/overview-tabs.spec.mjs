@@ -76,6 +76,13 @@ test('real overview retains project-scoped GT metrics through a refresh failure'
   await expect(page.getByRole('row').filter({hasText:'overview-3.png'})).toHaveCount(0);
   await expect(materialRow.getByRole('link',{name:'素材详情',exact:true})).toHaveAttribute('href',/detail=/);
   await page.screenshot({path:info.outputPath('quality-centre-real-coverage-drilldown.png'),animations:'disabled'});
+  await page.route(`**/api/v62/projects/${project}/tasks?**`,route=>route.fulfill({json:{
+    ok:true,project_id:project,items:[{task_id:'quality-failed-task',project_id:project,kind:'TRAINING',status:'FAILED',algorithm_id:'quality-algorithm',version_id:'quality-version'}],
+    next_cursor:null,filter_options:{status:['FAILED']},
+  }}));
+  await page.getByRole('tab',{name:'训练与评测',exact:true}).click();
+  await expect(page.getByRole('link',{name:'查看恢复资格',exact:true})).toHaveAttribute('href',/\/training\/tasks\?.*task=quality-failed-task/);
+  await page.screenshot({path:info.outputPath('quality-centre-task-recovery-1280x720.png'),animations:'disabled'});
 });
 
 test('three overview tabs preserve production owner, render scoped facts and fail closed on telemetry', async ({page}) => {

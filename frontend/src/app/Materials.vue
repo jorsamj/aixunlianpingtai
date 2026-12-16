@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {onBeforeUnmount,ref} from 'vue';
+import {computed,onBeforeUnmount,ref} from 'vue';
 import {useRoute,useRouter} from 'vue-router';
 import {Collection, Files, MagicStick, Refresh, Upload} from '@element-plus/icons-vue';
 import MaterialLibrary from '../views/MaterialLibrary.vue';
@@ -10,11 +10,13 @@ import type {MaterialContext,MaterialFilters,MaterialHistory,MaterialMemory} fro
 import {request} from './http';
 import {useWorkspace} from './main';
 import {legacyUrl} from './navigation';
+import {safeReturnHref} from '../views/native-workspace';
 import {freezeAiMaterials,summarizeAiMaterials} from '../api/ai-annotation-create';
 import {browseError} from '../api/model-browse';
 import {materialSelectionKey,readMaterialSelection,saveMaterialSelection,startAnnotationQueue,validMaterialRevision} from './material-selection';
 
 const route=useRoute(),router=useRouter(),controller=new AbortController();
+const returnToHref=computed(()=>safeReturnHref(route.query.returnTo));
 onBeforeUnmount(()=>controller.abort());
 const projectId=String(route.params.projectId);
 const workspace=useWorkspace(),actorKey=workspace.actorKey;
@@ -225,7 +227,8 @@ const secondaryActions=[
 <template>
   <MaterialLibrary ref="library" :context="context" :compact="compact" :restore-scroll="returnScroll" standalone delete-enabled>
     <template #actions="{refresh,loading}">
-      <nav class="material-actions" aria-label="素材操作">
+       <nav class="material-actions" aria-label="素材操作">
+        <a v-if="returnToHref" class="workspace-action-ghost" :href="returnToHref">返回来源</a>
         <div class="material-action-group" role="group" aria-label="导入与标注">
           <el-button v-for="[label,action,page,icon] in compact?primaryActions:primaryActions.slice(0,1)" :icon="icon" :key="label" :type="action==='material-upload'?'primary':'default'" :class="{'workspace-action-tertiary':action!=='material-upload'}" :loading="action==='material-ai'&&aiHandoffBusy" @click="locationFor(action,page)">{{label}}</el-button>
         </div>

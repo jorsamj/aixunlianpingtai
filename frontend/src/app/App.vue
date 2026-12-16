@@ -5,8 +5,10 @@ import {ArrowRight, FolderOpened, Refresh, SwitchButton, User} from '@element-pl
 import {notifyWorkspaceSessionChange,useWorkspace,workspaceSessionNotice} from './main';
 import {request,login} from './http';
 import {menus,legacyUrl} from './navigation';
+import {safeReturnHref} from '../views/native-workspace';
 import WorkspaceNavigation from './WorkspaceNavigation.vue';
 const store=useWorkspace(),route=useRoute(),router=useRouter(),error=ref('');
+const returnToHref=computed(()=>safeReturnHref(route.query.returnTo));
 function preference(key:string){
  try{return localStorage.getItem(key)==='1'}catch{return false}
 }
@@ -89,6 +91,7 @@ watch([advanced,collapsed],([showAdvanced,folded])=>{
 });
 async function logout(){if(immersive.value&&!window.dispatchEvent(new Event('workspace-before-logout',{cancelable:true})))return;try{await request('/api/auth/logout',{method:'POST'});notifyWorkspaceSessionChange();store.actorKey='';login()}catch(cause){error.value=(cause as Error).message}}
 function refresh(){window.location.reload()}
+function returnToSource(){if(returnToHref.value)window.location.assign(returnToHref.value)}
 function verifyWorkspace(replacePending=false){
  if(document.visibilityState==='hidden'&&!replacePending)return;
  void store.refreshAccess(replacePending).catch(cause=>{error.value=(cause as Error).message});
@@ -144,6 +147,7 @@ onBeforeUnmount(()=>{
      <span class="session-avatar" aria-hidden="true"><User/></span>
      <span class="session-name"><strong>{{store.username}}</strong><small>{{accountProvider}}</small></span>
     </span>
+    <button v-if="returnToHref" class="app-header-action" type="button" aria-label="返回原业务入口" title="返回原业务入口" @click="returnToSource">返回原业务入口</button>
     <button class="app-header-action" type="button" aria-label="刷新页面" title="重新加载当前页面" @click="refresh">
      <Refresh aria-hidden="true"/><span>刷新页面</span>
     </button>

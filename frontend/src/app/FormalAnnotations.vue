@@ -10,8 +10,10 @@ import type {MaterialFilters,MaterialPage} from '../types/materials';
 import {request} from './http';
 import {useWorkspace} from './main';
 import {readAnnotationQueue} from './material-selection';
+import {safeReturnHref} from '../views/native-workspace';
 
 const route=useRoute(),router=useRouter(),projectId=String(route.params.projectId);
+const returnToHref=computed(()=>safeReturnHref(route.query.returnTo));
 const controller=new AbortController(),reads=useReadScope(controller),api=materialsApi({projectId,get:request,signal:controller.signal,memory:{}});
 const filters:MaterialFilters={query:'',label:'',annotation_state:'',quality_status:'',storage_source_id:'',source_batch_id:'',created_from:'',created_to:'',dataset_id:''};
 for(const key of Object.keys(filters) as (keyof MaterialFilters)[]){
@@ -110,6 +112,10 @@ function searchQueue(){
 }
 function loadLabels(){return reads.run('labels',signal=>getReviewLabels(projectId,signal),value=>{labels.value=value})}
 function back(){
+  if(returnToHref.value){
+    if(!editor.value||editor.value.mayLeave())window.location.assign(returnToHref.value);
+    return;
+  }
   // An explicit ?back= (quality centre, report, sample review) keeps the user on
   // the page they came from; it only ever navigates, never moves samples.
   const source=typeof route.query.back==='string'?route.query.back:'';
@@ -135,7 +141,7 @@ onBeforeUnmount(()=>{window.removeEventListener('workspace-before-logout',before
     </div>
     <aside id="formal-material-queue" class="formal-queue" :class="{'mobile-open':mobileQueueOpen}">
       <div class="queue-title"><h2>素材队列</h2><span v-if="page">{{page.total}} 张</span></div>
-      <div class="queue-tools"><el-button v-if="!active||!labels||(selectionOnly&&!page)" link @click="back">返回素材库</el-button><router-link class="queue-link" :to="{name:'labels',params:{projectId}}">标签管理</router-link></div>
+      <div class="queue-tools"><el-button v-if="!active||!labels||(selectionOnly&&!page)" link @click="back">返回素材库</el-button><a v-if="returnToHref" class="queue-link" :href="returnToHref" @click.prevent="back">返回来源</a><router-link class="queue-link" :to="{name:'labels',params:{projectId}}">标签管理</router-link></div>
       <form v-if="!selectionOnly" class="queue-filter" @submit.prevent="searchQueue">
         <el-input v-model="search" aria-label="队列名称" placeholder="搜索图片"/>
         <el-select v-model="annotationState" aria-label="队列标注状态">

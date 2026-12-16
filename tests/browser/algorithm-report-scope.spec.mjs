@@ -1,6 +1,6 @@
 import {test, expect} from '@playwright/test';
 
-test('algorithm report displays actual empty report scopes and an explicit mixed-history fixture', async ({page,request}) => {
+test('algorithm report displays actual empty report scopes and an explicit mixed-history fixture', async ({page,request}, info) => {
   const created=await request.post('/api/projects',{data:{name:`report-scope-${Date.now()}`,labels:[]}});
   expect(created.ok()).toBeTruthy();
   const project=await created.json();
@@ -40,4 +40,12 @@ test('algorithm report displays actual empty report scopes and an explicit mixed
   await expect(body).toContainText('最近 1 / 23 条任务');
   await expect(body).toContainText('完整记录请在训练任务页面检索');
   await expect(body.locator('tbody tr')).toHaveCount(1);
+  await page.evaluate(()=>{state.page='训练任务';closeModal()});
+  await page.setViewportSize({width:1440,height:900});
+  await page.screenshot({path:info.outputPath('legacy-native-workspace-entry-1440x900.png'),animations:'disabled'});
+  await page.getByRole('button',{name:'正式 Vue 工作区',exact:true}).click();
+  await expect(page).toHaveURL(new RegExp(`/app/#/projects/${project.id}/training/tasks\\?returnTo=`));
+  await expect(page.locator('.training-tasks')).toBeVisible({timeout:30000});
+  await expect(page.getByRole('button',{name:'返回原业务入口',exact:true})).toBeVisible();
+  await page.screenshot({path:info.outputPath('vue-native-return-entry-1440x900.png'),animations:'disabled'});
 });

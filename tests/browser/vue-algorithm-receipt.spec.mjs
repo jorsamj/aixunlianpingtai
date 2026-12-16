@@ -5,7 +5,8 @@ test('Vue reconciles a committed algorithm creation after a gateway loses the re
   expect(setup.ok()).toBe(true);
   const {id: projectId} = await setup.json();
   const catalog = `/api/v12/projects/${projectId}/algorithms`;
-  const entry = `/app/#/projects/${projectId}/algorithms`;
+  const returnTo = '/legacy/algorithms?from=embedded';
+  const entry = `/app/#/projects/${projectId}/algorithms?returnTo=${encodeURIComponent(returnTo)}`;
   const name = '工业视觉检测算法 · 回执验证';
   let writes = 0;
   let committedId;
@@ -22,6 +23,7 @@ test('Vue reconciles a committed algorithm creation after a gateway loses the re
 
   await page.setViewportSize({width: 1440, height: 900});
   await page.goto(entry);
+  await expect(page.getByRole('link', {name: '返回来源', exact: true})).toHaveAttribute('href', returnTo);
   const create = page.getByRole('button', {name: '新增本地算法', exact: true});
   await create.click();
   await page.getByRole('textbox', {name: '算法名称', exact: true}).fill(name);

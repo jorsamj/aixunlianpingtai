@@ -12,11 +12,13 @@ import {trainingMetricCredibility} from '../../../static/modules/training-report
 import NativeReportCharts from './NativeReportCharts.vue';
 import NativeEvaluation from './NativeEvaluation.vue';
 import {request} from './http';
+import {safeReturnHref} from '../views/native-workspace';
 import {legacyUrl} from './navigation';
 
 const props=defineProps<{embedded?:boolean;jobId?:string}>();
 const emit=defineEmits<{changeJob:[id:string];close:[];viewTask:[id:string]}>();
 const route=useRoute(),router=useRouter(),controller=new AbortController();
+const returnToHref=computed(()=>safeReturnHref(route.query.returnTo));
 onBeforeUnmount(()=>controller.abort());
 const projectId=String(route.params.projectId);
 const context={projectId,get:request,memory:{}};
@@ -277,8 +279,9 @@ watch(routeKey,()=>{void nextTick(()=>root.value?.scrollIntoView({block:'start'}
   <section ref="root" class="native-report" aria-label="训练报告">
     <header class="report-heading">
       <div>
-        <a v-if="embedded" :href="sourceHref" @click.prevent="emit('close')">返回来源</a>
-        <router-link v-else :to="back">返回来源</router-link>
+ <a v-if="embedded" :href="sourceHref" @click.prevent="emit('close')">返回来源</a>
+ <a v-else-if="returnToHref" :href="returnToHref">返回来源</a>
+ <router-link v-else :to="back">返回来源</router-link>
         <h2 v-if="!embedded">{{pane==='evaluation'?'独立评测':'训练报告'}}</h2>
         <p v-else class="report-context">训练报告<template v-if="selection?.jobId"> · {{selection.jobId}}</template></p>
       </div>

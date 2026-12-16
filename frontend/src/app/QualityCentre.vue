@@ -150,6 +150,7 @@ onMounted(()=>{void loadOverview();switchTab(tab.value)});
         <el-table :data="tasks?.items||[]" v-loading="reads.busy.training" row-key="task_id" empty-text="暂无训练任务">
           <el-table-column label="算法" min-width="190"><template #default="{row}">{{row.algorithm_name||row.algorithm_id||row.task_id}}</template></el-table-column>
           <el-table-column label="状态" min-width="110"><template #default="{row}"><TaskStatusTag :status="row.status"/></template></el-table-column>
+          <el-table-column label="任务与恢复" min-width="130"><template #default="{row}"><router-link :to="{name:'training-tasks',params,query:{task:row.task_id,kind:'TRAINING',back:trainingBack}}">{{ row.status==='FAILED' ? '查看恢复资格' : '查看任务' }}</router-link></template></el-table-column>
           <el-table-column label="质量证据" min-width="150"><template #default="{row}">
             <router-link v-if="row.report_job_id" :to="{name:'training-report',params:{...params,jobId:row.report_job_id},query:{algorithm:row.algorithm_id,version:row.version_id,back:trainingBack}}">训练报告与评测</router-link>
             <span v-else>暂无报告</span>

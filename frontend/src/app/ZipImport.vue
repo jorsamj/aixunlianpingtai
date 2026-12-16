@@ -5,11 +5,13 @@ import {useRoute,useRouter} from 'vue-router';
 import ZipImportReview from './ZipImportReview.vue';
 import {legacyUrl} from './navigation';
 import {useWorkspace} from './main';
+import {safeReturnHref} from '../views/native-workspace';
 import {projectLabels} from '../api/upload-batches';
 import {mountUppyZipAdapter,type ZipUploadControls,type ZipUploadFile} from '../../../static/modules/uppy-zip-adapter.js';
 import {installZipImportRuntime,zipDisplayProgress} from '../../../static/modules/zip-import-runtime.js';
 import type {ZipImportRuntime,ZipImportSnapshotJob as ZipJob} from '../../../static/modules/zip-import-runtime.js';
 const route=useRoute(),router=useRouter(),workspace=useWorkspace(),projectId=String(route.params.projectId);
+const returnToHref=computed(()=>safeReturnHref(route.query.returnTo));
 const target=ref<HTMLElement|null>(null);
 const picker=ref<HTMLInputElement|null>(null);
 const files=ref<ZipUploadFile[]>([]), uploadReady=ref(false);
@@ -194,7 +196,8 @@ onBeforeUnmount(()=>{
 <template>
  <section class="zip-native">
   <div class="zip-head">
-   <router-link class="back" :to="materialTarget">‹ 返回素材库</router-link>
+ <a v-if="returnToHref" class="back" :href="returnToHref">‹ 返回来源</a>
+ <router-link v-else class="back" :to="materialTarget">‹ 返回素材库</router-link>
    <el-button tag="a" :href="legacy">完整 ZIP 工作台</el-button>
   </div>
   <el-alert v-if="error" :title="error" type="error" :closable="false"/>

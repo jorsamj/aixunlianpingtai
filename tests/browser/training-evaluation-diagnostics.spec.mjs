@@ -243,7 +243,7 @@ test('gallery thumbnails share structured preview diagnostics and retry transien
 });
 
 
-test('hard sample action queues one canonical annotation task without pretending review succeeded', async ({page}) => {
+test('hard sample action queues one canonical annotation task without pretending review succeeded', async ({page}, info) => {
   let posted = null;
   await page.route('**/hard-sample-mining/eligible?*', route => route.fulfill({
     status: 200, contentType: 'application/json',
@@ -262,6 +262,11 @@ test('hard sample action queues one canonical annotation task without pretending
       evaluation:{status:'succeeded',metrics:{'metrics/mAP50(B)':0.5},error_samples:[]}}]}];
     window.openVersionEvaluation429('a-mine','v-mine');
   });
+  const dialog=page.getByRole('dialog',{name:'独立评测'});
+  await expect(dialog.getByRole('link',{name:'正式评测工作区',exact:true})).toHaveAttribute('href',/\/app\/#\/projects\/[^/]+\/algorithms\/a-mine\/versions\/v-mine\/report\?.*tab=evaluation/);
+  await expect(dialog.getByRole('link',{name:'正式困难样本工作区',exact:true})).toHaveAttribute('href',/\/report\?.*view=iteration/);
+  await page.setViewportSize({width:1440,height:900});
+  await page.screenshot({path:info.outputPath('legacy-evaluation-native-workspaces-1440x900.png'),animations:'disabled'});
   await page.getByRole('dialog',{name:'独立评测'}).getByRole('button',{name:'挖掘已有未标注素材'}).click();
   const picker=page.locator('#hardSamplePicker');
   await expect(picker).toBeVisible();

@@ -20,8 +20,10 @@ import WorkspaceStatus, {type StatusTone} from '../components/WorkspaceStatus.vu
 import {request} from './http';
 import {useWorkspace} from './main';
 import {legacyUrl} from './navigation';
+import {safeReturnHref} from '../views/native-workspace';
 const ConversionCreate=defineAsyncComponent(()=>import('./ConversionCreate.vue'));
 const route=useRoute(),router=useRouter(),projectId=String(route.params.projectId),scope=new AbortController();
+const returnToHref=computed(()=>safeReturnHref(route.query.returnTo));
 onUnmounted(()=>scope.abort());
 // Reuse the existing project-scoped algorithm journal format; it is not business truth.
 type PendingWrite={algorithmId:string;versionId?:undefined;body:AlgorithmForm}|{algorithmId:string;versionId:string;body:{remark:string}};
@@ -401,7 +403,8 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
 },{immediate:true});
 </script>
 <template><section class="algorithm-library" aria-label="算法库卡片管理">
- <header v-if="!selected" class="algorithm-library-heading">
+  <a v-if="returnToHref" class="algorithm-back" :href="returnToHref">返回来源</a>
+  <header v-if="!selected" class="algorithm-library-heading">
   <p>管理正式版本、查看训练结果和发起训练。</p>
   <div class="algorithm-toolbar">
    <a class="algorithm-management-link" :href="original('','')">完整算法管理</a>

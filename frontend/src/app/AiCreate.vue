@@ -9,6 +9,7 @@ import {aiCreateInputs,aiMaterialMembership,createAiTask,previewAiImage,readAiCr
 import {useAiCreateMaterials} from '../composables/useAiCreateMaterials';
 import {useReadScope} from '../composables/useReadScope';
 import {browseError} from '../api/model-browse';
+import {safeReturnHref} from '../views/native-workspace';
 import type {AiAnnotationCreateContext,AiAnnotationCreateSnapshot} from '../types/ai-annotation-create';
 import type {MaterialFilters} from '../types/materials';
 import type {AiTask} from '../types/ai-tasks';
@@ -17,6 +18,7 @@ import {readWorkspaceSession,useWorkspace,workspaceActorKey} from './main';
 import {request} from './http';
 
 const route=useRoute(),router=useRouter(),projectId=String(route.params.projectId);
+const returnToHref=computed(()=>safeReturnHref(route.query.returnTo));
 const controller=new AbortController(),reads=useReadScope(controller);
 const project={projectId};
 const taskList={name:'ai-tasks',params:project};
@@ -400,6 +402,7 @@ onBeforeUnmount(()=>{window.removeEventListener('storage',journalChanged);contro
     </template>
     <template #footer>
       <div class="create-actions">
+        <a v-if="returnToHref" :href="returnToHref">返回来源</a>
         <el-button v-if="journalProblem" @click="readJournal">重新读取创建记录</el-button>
         <el-button v-if="pending" type="primary" :loading="recovering" :disabled="submitting||!!journalProblem" @click="verify">核对原请求</el-button>
         <template v-else>

@@ -2,6 +2,7 @@
 import {computed,onBeforeUnmount,onMounted,ref,watch} from 'vue';
 import {useRoute,useRouter} from 'vue-router';
 import {legacyUrl} from './navigation';
+import {safeReturnHref} from '../views/native-workspace';
 import {readWorkspaceSession,useWorkspace,workspaceActorKey} from './main';
 import {useReadScope} from '../composables/useReadScope';
 import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
@@ -12,6 +13,7 @@ import {canRecoverSophon,createNumericValidation,findNumericValidation,findSopho
 import type {ConversionJobDetail,ConversionJobOutput,ConversionNumericHistoryEntry,SophonRecoveryIntent,SophonRecoveryMode} from '../types/conversion-job';
 const props=defineProps<{projectId:string;jobId:string}>();
 const projectId=props.projectId,jobId=props.jobId,route=useRoute(),router=useRouter();
+const returnToHref=computed(()=>safeReturnHref(route.query.returnTo));
 const conversionStatusLabels:Record<string,string>={QUEUED:'排队中',PENDING:'等待中',WAITING:'等待中',WAITING_RESOURCE:'等待资源',RUNNING:'转换中',SUCCEEDED:'已完成',DONE:'已完成',FINISHED:'已完成',FAILED:'失败',STOPPED:'已停止',CANCELLED:'已取消',CANCEL_REQUESTED:'正在停止',STOPPING:'正在停止',BLOCKED:'已阻断',BLOCKED_BY_HARDWARE:'硬件待验证',BLOCKED_BY_ENVIRONMENT:'环境不可用',REVIEW_QUEUED:'等待标注入库',APPLYING_REVIEW:'统一标签并入库'};
 const conversionStatusLabel=(value?:string)=>{const raw=String(value||'');return conversionStatusLabels[raw.toUpperCase()]||raw||'未提供'};
 const conversionStageLabels:Record<string,string>={finished:'已完成',done:'已完成',completed:'已完成',converting:'转换中',convert:'转换中',queued:'排队中',pending:'等待中',waiting:'等待中',preparing:'准备中',validating:'验证中',uploading:'上传中',downloading:'下载中',failed:'失败',stopped:'已停止',cancelled:'已取消',cancel_requested:'正在停止',waiting_resource:'等待资源',blocked_by_hardware:'硬件待验证',blocked_by_environment:'环境不可用',starting:'启动中',recovering:'恢复中',running:'转换中',succeeded:'已完成'};
@@ -419,7 +421,10 @@ async function confirmStop(){
     if(alive){stopBusy.value=false;refresh()}
   }
 }
-function back(){void router.push(algorithmId.value&&versionId.value?{name:'version-conversions',params:{projectId,algorithmId:algorithmId.value,versionId:versionId.value}}:{name:'algorithms',params:{projectId}})}
+function back(){
+  if(returnToHref.value){window.location.assign(returnToHref.value);return}
+  void router.push(algorithmId.value&&versionId.value?{name:'version-conversions',params:{projectId,algorithmId:algorithmId.value,versionId:versionId.value}}:{name:'algorithms',params:{projectId}})
+}
 onMounted(()=>{void loadJob();void loadLog();restoreNumericIntent();restoreSophonIntent()});
 const progress=computed(()=>{const value=Number(job.value?.progress||0);return Number.isFinite(value)?Math.max(0,Math.min(100,value)):0});
 const status=computed(()=>String(job.value?.status||''));
@@ -542,7 +547,7 @@ function downloadUrl(output:ConversionJobOutput){
 </script>
 <template>
 <section class="conversion-detail-page">
- <header class="detail-head"><button class="back" @click="back">返回转换记录</button><div class="head-actions"><el-button :loading="reads.busy.job" :disabled="stopBusy" @click="refresh">刷新</el-button><a :href="legacy">原任务操作与验证</a></div></header>
+ <header class="detail-head"><button class="back" @click="back">{{ returnToHref ? '返回来源' : '返回转换记录' }}</button><div class="head-actions"><el-button :loading="reads.busy.job" :disabled="stopBusy" @click="refresh">刷新</el-button><a :href="legacy">原任务操作与验证</a></div></header>
  <el-alert v-if="reads.errors.job" :title="reads.errors.job" type="error" :closable="false"/>
  <el-alert v-if="job&&reads.errors.job" title="以下为上次成功读取的快照，不能作为最新状态。" type="warning" :closable="false"/>
  <el-skeleton v-if="reads.busy.job&&!job" :rows="10" animated/>

@@ -38,7 +38,9 @@ test('label catalog preserves metadata, reference rejection and confirmed writes
   }
   return route.fulfill({status:404,json:{detail:'unexpected fixture request: '+path}});
  });
- await page.goto('/app/#/projects/p/labels');
+ const returnTo='/legacy/materials?from=embedded';
+ await page.goto(`/app/#/projects/p/labels?returnTo=${encodeURIComponent(returnTo)}`);
+ await expect(page.getByRole('link',{name:'返回来源',exact:true})).toHaveAttribute('href',returnTo);
  await expect(page.getByText('人员',{exact:true})).toBeVisible();expect(usageReads).toBe(0);
  for(const [width,height] of [[1280,720],[1366,768],[1440,900],[1920,1080],[2560,1440]]){
   await page.setViewportSize({width,height});
