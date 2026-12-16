@@ -1,4 +1,4 @@
-﻿<script setup lang="ts">
+<script setup lang="ts">
 import {computed,onBeforeUnmount,onMounted,ref,shallowRef} from 'vue';
 import {onBeforeRouteLeave,onBeforeRouteUpdate,useRoute,useRouter} from 'vue-router';
 import FormalAnnotationEditor from './FormalAnnotationEditor.vue';
@@ -112,16 +112,18 @@ function searchQueue(){
 }
 function loadLabels(){return reads.run('labels',signal=>getReviewLabels(projectId,signal),value=>{labels.value=value})}
 function back(){
-  if(returnToHref.value){
-    if(!editor.value||editor.value.mayLeave())window.location.assign(returnToHref.value);
-    return;
-  }
   // An explicit ?back= (quality centre, report, sample review) keeps the user on
   // the page they came from; it only ever navigates, never moves samples.
   const source=typeof route.query.back==='string'?route.query.back:'';
   if(source.startsWith('/projects/')){
     const target=router.resolve(source);
     if(target.params.projectId===projectId){void router.push(source);return}
+  }
+  if(returnToHref.value){
+    if(!editor.value||editor.value.mayLeave()){
+      if(window.dispatchEvent(new Event('workspace-before-leave',{cancelable:true})))window.location.assign(returnToHref.value);
+    }
+    return;
   }
   void router.push({name:'materials',params:{projectId},query:returnQuery()})
 }
