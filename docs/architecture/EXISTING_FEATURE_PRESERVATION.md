@@ -1,5 +1,14 @@
 # 既有功能保护与 Vue 试点边界
 
+## VUE-FINAL-PRODUCT-RECTIFICATION（2026-12-16）
+
+- **发现差异 / 已补齐（素材库产品整改）**。正式 SPA 素材库恢复六个状态 Tab（全部、待标注、待审核、已标注、未检查、已处理）、紧凑筛选、网格与列表、统一上传素材弹窗、素材选择与仅选中后出现的底部批量栏。六个 Tab 复用 v61 Reader 的 `annotation_state` 与 `processing_status` 真实过滤；上传图片复用 MaterialUpload/Uppy，ZIP 复用 ZipImport；卡片详情保留完整信息，普通画廊不显示技术 ID、SHA 或存储路径。清空项目使用正式 Vue 删除预检、项目名称确认和服务端授权。Embedded 素材库复用同一浏览组件，顶部只保留“上传素材”和“更多操作”，写操作引导至正式 SPA，原 Legacy 素材库未删除。未新增后端查询 Owner、选择 Store、上传框架或图片读取 Owner。
+- **发现差异 / 已补齐（统一业务返回）**。独立 SPA 标题左侧统一使用 `WorkspaceBackButton`；业务父页面和合法跨宿主来源分开显示，禁止右上角账号区放置全局返回。`TrainingTasks.vue` 的查询更新、素材页与训练报告的合法上下文传播保留 `returnTo`/`back` 等必要字段；进入其他一级菜单结束旧返回链，切换项目不继承原项目冻结引用。统一按钮经 `router.push` 或兼容路径离开时复用既有 `onBeforeRouteLeave`、`onBeforeRouteUpdate`、`beforeunload`、`workspace-before-leave`、`workspace-before-logout` 及编辑器离开保护；未把 `window.history.back()` 作为正式返回 Owner。
+- **发现差异 / 已替换（正常业务 Legacy 入口）**。Algorithms、QualityCentre、Materials、MaterialUpload、ZipImport、TrainingTasks、NativeTrainingReport、AiCreate/AiReview、NativeCleaning、ConversionCreate/ConversionDetail、PlatformIntegration、AiConfiguration、ExternalPublish、ChangLianData、TrainingEnvironments、StorageManagement、ServiceNodes/CatalogPreview 等页面移除分散的“完整/原生/原页面工作台”重复按钮；必要兼容入口集中到侧栏底部“旧版兼容入口”，并保留当前项目、页面以及可用算法/版本身份。删除仅针对已由正式 Vue 或共享壳层接管的入口，未修改原服务端权限。
+- **仍必须依赖 Legacy 的实际业务（如实登记）**。（1）训练任务 `legacy_only` 旧任务摘要：Vue 已可读取详情、训练报告与恢复资格入口，但其旧版停止、恢复或删除操作仍只能经详情内明确的兼容入口进入旧任务页；正常 Durable Task 不使用该入口。（2）存储重新扫描中非图片格式的标注质量报告、类别映射及同步确认：Vue 已完成扫描、暂停、取消、图片确认与任务状态，仍有该子流程通过“旧版存储配置（兼容）”继续处理。（3）外部发布远端对账/回退：正式 Vue 负责读取状态、预检与发布，远端对账/回退仍保留旧版能力，可通过系统级兼容入口访问。上述三项未被伪造成已迁移，也未从正常 Vue 页面散布。
+- **保持一致**。SQLite 正式 Owner、FastAPI 路由与响应、正式 GT/CAS、素材删除冻结计划与引用保护、训练素材永久排除（尤其是 Test）、原请求恢复、训练/转换/交付/发布安全合同、账号与项目隔离均未改；上传保存位置仅扩大正式 Vue 的已有来源选择传递，ZIP 继续使用平台本地存储。
+- **尚未核实**。本轮 11 张新截图尚待 GPT 独立目视（本模型无图像输入）；最新精确 SHA 的 GitHub-hosted CI 尚未完成；真实 Chrome 125%/150% 已由现有 `pc-layout-matrix` 用例实际运行通过。正常 Vue 若仍存在 Legacy 依赖，以本轮列明的三项为清单，不声称 31/42 等于全部软件或视觉验收通过。
+
 ## VUE-FINAL-PRODUCT-CLOSE（2026-12-16）
 
 - **发现差异 / 已补齐（统一 Vue 入口）**。Legacy 顶栏原先无全局进入正式 SPA 的入口；现新增“正式 Vue 工作区”，按当前项目/页面映射正式工作区并携带安全返回目标，原 Legacy 业务入口、菜单、页面与回退均保留。未删除任何旧功能。

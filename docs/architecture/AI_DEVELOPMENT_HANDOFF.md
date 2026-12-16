@@ -1,5 +1,15 @@
 # AI 开发接续入口
 
+## 2026-12-16 · VUE-FINAL-PRODUCT-RECTIFICATION（最新，定向产品整改）
+
+- 起点远端/本地 HEAD `c4be6d59a12d594155c4214e88a284c8dd6393d0`；本轮源码与定向测试提交 `43f4e99e296e26768d44341484800813e98b58ca`。VERSION `42.24.592`，PR #18 Open Draft，分支 `feature/external-algorithm-publishing`；未改 main、未合并、未发布 Tag。
+- 已按 GPT 产品定稿落地：素材库六个状态 Tab（复用 v61 `annotation_state`/`processing_status`）、服务端筛选与48张分页、紧凑网格/列表、统一上传素材弹窗（保存位置+图片或ZIP）、选择与底部批量栏、详情、正式Vue清空项目预检与删除；Embedded 素材库收口为“上传素材”+“更多操作”，写操作进入正式 SPA。
+- 全站统一标题左侧业务返回及跨宿主兼容返回；修复 TrainingTasks 查询更新与素材/报告子页的 `returnTo`/`back` 传播；增加 cancelable `workspace-before-leave` 并复用既有离开保护；清理分散的旧版工作台重复入口，兼容入口集中在侧栏“旧版兼容入口”。未改后端业务 Owner、权限、正式 GT、CAS、原请求恢复或训练执行安全核心。
+- 仍依赖 Legacy 的实际业务已如实列在 `EXISTING_FEATURE_PRESERVATION.md` 顶部：`legacy_only` 旧任务停止/恢复/删除及其旧页入口、存储重扫非图片格式的后续处理、外部发布远端对账/回退；其余正常 Vue 业务按本轮代码在正式 SPA 完成。
+- 本地验证：`frontend npm run build` 通过；受影响前端合同 27 passed；浏览器定向 `vue-material-filter-visual` 2 passed、`native-image-upload` 目标 1 passed、`native-zip-import` 1 passed、`material-workflows` 队列 1 passed、`vue-algorithm-library-visual` 1 passed、`vue-algorithm-receipt` 1 passed、`training-wall-scale` 1 passed、`cleaning-real-worker-receipt` 5 passed、真实 Chrome 125%/150% `pc-layout-matrix` 目标 1 passed。未本地执行全量 pytest/全量 Playwright/真实训练/20k-30k 压测；重型回归交 GitHub-hosted。
+- 新证据：`docs/architecture/ui-evidence/vue-final/` 共 34 张（本轮新增 11 张，旧 23 张未改）；manifest 记录源码 SHA、页面、宿主、视口、真实缩放、业务状态与合成夹具。新截图待 GPT 目视；本模型无图像输入。
+- 三状态：SOFTWARE_ACCEPTANCE=`IMPLEMENTED / LOCALLY_VERIFIED / CI_PENDING`；PRODUCT_VISUAL_ACCEPTANCE=`VISUAL_NOT_VERIFIED`；FIELD_ACCEPTANCE=`BLOCKED / 独立授权`。最终精确 SHA 的 CI 在最终推送后查询一次并写回执；不以 31/42 宣称完整或冻结。
+
 ## Vue 全量迁移
 
 接续本专项时先读 [Vue 全量迁移主文档](VUE_FULL_MIGRATION_MASTER.md)。其中维护实施状态、R21 索引、验收证据和下一批任务。全平台需求继续由 [产品需求与当前状态](PRODUCT_REQUIREMENTS_AND_CURRENT_STATE.md) 管理。

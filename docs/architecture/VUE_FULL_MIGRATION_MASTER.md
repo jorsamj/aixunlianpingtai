@@ -1,5 +1,16 @@
 # 畅联云算法训练平台｜Vue 全量迁移
 
+> 2026-12-16 18:20 · VUE-FINAL-PRODUCT-RECTIFICATION（定向交付；本块优先于下方全部块；CI 待收、视觉待审）。
+>
+> - **基线不可倒流**：开工远端/本地 HEAD 为 `c4be6d59a12d594155c4214e88a284c8dd6393d0`；本轮源码与定向测试提交 `43f4e99e296e26768d44341484800813e98b58ca`。VERSION 保持 `42.24.592`，PR #18 保持 Open Draft，开发仍为 `feature/external-algorithm-publishing`；未改 main、未合并、未创建 Release/Tag、未 force push。
+> - **实际产品实现**：正式素材库按产品设计恢复六个状态 Tab、服务端真实筛选/分页、紧凑网格与列表、统一上传弹窗（保存位置来源选择 + 上传图片/Uppy 或上传 ZIP/ZipImport）、选择与底部批量栏、详情抽屉、素材改名/单张或批量删除/清空项目正式预检与原请求保护。六个 Tab 使用 v61 `annotation_state` 和 `processing_status` 真实筛选，未用当前页客户端假造；仍按服务端 48 张分页。Embedded 素材库复用同组件并收口为“上传素材”+“更多操作”，写操作进入正式 SPA。
+> - **统一返回与上下文**：共享 `WorkspaceBackButton` 置于 SPA 标题左侧；业务父页和跨宿主兼容来源分开显示，移除了右上角全局返回和页面重复返回。TrainingTasks 的查询更新、材料页、报告及子页传播白名单 `returnTo`/`back`；新增 cancelable `workspace-before-leave`，继续复用原 `onBeforeRouteLeave`/`onBeforeRouteUpdate`/`beforeunload`/`workspace-before-logout` 与上传、标注、AI 审核、标签、训练待核保护。合法跨宿主返回集中到侧栏“旧版兼容入口”。
+> - **正常业务 Legacy 入口清理**：Algorithms、QualityCentre、Materials、MaterialUpload、ZipImport、TrainingTasks、NativeTrainingReport、NativeEvaluation、AiCreate/AiReview、NativeCleaning、ConversionCreate/Detail、PlatformIntegration、AiConfiguration、ExternalPublish、ChangLianData、TrainingEnvironments、StorageManagement、ServiceNodes/CatalogPreview 等移除分散的旧版工作台/原页面重复入口；上传确认中的智能审计桥接改走正式质量中心审计并携带范围，清洗进度改走正式 NativeCleaning。未改服务端业务 Owner 或权限。
+> - **仍依赖 Legacy 的已核实业务（不隐瞒）**：（1）`legacy_only` 旧任务摘要的旧版停止、恢复、删除等旧任务操作，仍从详情内显式兼容入口进入旧任务页（正常 Durable Task 不使用；Vue 已可读旧任务详情/报告/恢复资格）；（2）存储重新扫描中非图片格式的标注质量报告、类别映射、同步确认仍走“旧版存储配置（兼容）”；（3）外部发布的远端对账/回退能力仍由旧版提供，正式 Vue 已覆盖状态读取、预检和发布。
+> - **本地验证（不等于 CI或视觉通过）**：`frontend npm run build`（`vue-tsc` + Vite + 离线资源检查）通过；受影响前端合同 27 passed；浏览器定向 `vue-material-filter-visual` 2 passed、`native-image-upload` 目标用例 1 passed、`native-zip-import` 1 passed、`material-workflows` 标注队列/返回目标用例 1 passed、`vue-algorithm-library-visual` 1 passed、`vue-algorithm-receipt` 1 passed、`training-wall-scale` 1 passed、`cleaning-real-worker-receipt` 5 passed、真实 Chrome 125%/150% `pc-layout-matrix` 目标用例 1 passed。未本地执行全量 pytest/全量 Playwright/真实 CPU 训练/20k/30k 压测；重型回归继续交 GitHub-hosted Workflow。
+> - **真实截图证据**：`docs/architecture/ui-evidence/vue-final/` 现 34 张（本轮新增 11 张，旧 23 张未改）：默认非空网格、1280×720、列表、筛选弹层、上传弹窗、选中批量栏、详情、统一返回+跨宿主入口、 Embedded 收口、训练任务墙、真实 Chrome 150% 素材库；manifest 记录源码 SHA、视口、缩放和合成夹具类型。本模型无图像输入，截图非空/尺寸/来源/断言已核对，视觉判断待 GPT；新 SHA 的 CI 与 Artifact 一旦完成按最终回执记录，不引用旧 SHA 绿灯。
+> - **不扩编号口径**：本轮不以关闭编号为目标，不把上一轮 31/42 当作软件完整或正式冻结。SOFTWARE_ACCEPTANCE=`IMPLEMENTED / LOCALLY_VERIFIED / CI_PENDING`；PRODUCT_VISUAL_ACCEPTANCE=`VISUAL_NOT_VERIFIED`；FIELD_ACCEPTANCE=`BLOCKED / 独立授权`。正式冻结、合并、部署均未执行；继续本轮收尾即可。
+
 ## 当前状态
 
 > 2026-12-16 14:20 · VUE-FINAL-PRODUCT-CLOSE（本块优先于下方全部块；统一 Vue 产品架构裁决已执行，最终推送 CI/视觉待审）。
