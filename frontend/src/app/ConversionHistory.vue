@@ -4,7 +4,6 @@ import {useRoute,useRouter} from 'vue-router';
 import type {BrowseContext,BrowseMemory} from '../types/model-browse';
 import PilotConversionHistory from '../views/ConversionHistory.vue';
 import {request} from './http';
-import {legacyUrl} from './navigation';
 import '../styles/theme.css';
 // Native wrapper: reuse the existing read-only pilot view/owner instead of
 // duplicating conversion-history reads, filters, pagination or the drawer.
@@ -20,7 +19,7 @@ const context:BrowseContext={
   returnToManagement:()=>void router.push({name:'algorithms',params:{projectId:props.projectId}}),
   returnToAssets:()=>void router.push({name:'algorithms',params:{projectId:props.projectId},
     query:{algorithm:props.algorithmId,version:props.versionId}}),
-  openLegacy:()=>{window.location.assign(legacyUrl(props.projectId,'算法列表',props.algorithmId,props.versionId,'conversion'))},
+  openLegacy:()=>void router.push({name:'algorithms',params:{projectId:props.projectId},query:{algorithm:props.algorithmId,version:props.versionId}}),
   openConversionCreate:(selection)=>void router.push({name:'conversion-create-native',params:{projectId:props.projectId},
     query:{algorithm:selection.algorithmId,version:selection.versionId,
       ...(selection.algorithmName?{algorithm_name:selection.algorithmName}:{}),

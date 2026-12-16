@@ -42,8 +42,9 @@ function files(count, prefix = 'upload') {
 }
 async function openUpload(page, origin, projectId) {
   await page.goto(`${origin}/app/#/projects/${projectId}/materials`);
-  const actions = page.getByRole('navigation', {name: '素材操作'});
-  await actions.getByRole('button', {name: '上传图片', exact: true}).click({timeout: 15000});
+  await page.getByRole('button', {name: '上传素材', exact: true}).click({timeout: 15000});
+  const upload = page.getByRole('dialog', {name: '上传素材', exact: true});
+  await upload.getByRole('button', {name: /上传图片/}).click();
   await expect(page).toHaveURL(new RegExp(`/projects/${projectId}/materials/upload`));
   await expect(page.locator('.uppy-Dashboard')).toBeVisible({timeout: 45000});
   await expect(page.locator('.uppy-Dashboard input[type=file]').first()).toBeAttached();
@@ -128,14 +129,7 @@ image.save(sys.stdout.buffer, "JPEG")
         await expect(images.first()).toBeInViewport({ratio:0.15});
         await expect(images.nth(1)).toBeInViewport({ratio:0.15});
         await expect.poll(() => images.first().evaluate(img => img.naturalWidth)).toBeGreaterThan(0);
-        const more = page.getByText('目录、任务与治理',{exact:true});
-        await more.click();
-        await expect(page.getByRole('button', {name:'上传任务',exact:true})).toBeVisible();
-        await more.click();
-        const bulk = page.getByText('批量选择与操作',{exact:true});
-        await bulk.click();
         await expect(page.getByRole('button', {name:'删除所选 5 张',exact:true})).toBeVisible();
-        await bulk.click();
         await page.evaluate(() => window.scrollTo(0,0));
       }
       await page.screenshot({path:info.outputPath(`materials-uploaded-${width}x${height}.png`),animations:'disabled'});

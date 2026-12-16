@@ -28,16 +28,15 @@ test('AI task write buttons call only the existing v60 write endpoints',()=>{
   assert.match(api,/\$\{encodeURIComponent\(taskId\)\}\/review-completed/);
 });
 
-test('AI tasks routes creation to the native form while preserving the full legacy fallback',async()=>{
+test('AI tasks routes creation to the native form while keeping context in the shell',async()=>{
   const create=await readFile(new URL('../../frontend/src/api/ai-annotation-create.ts',import.meta.url),'utf8');
   const router=await readFile(new URL('../../frontend/src/app/main.ts',import.meta.url),'utf8');
-  assert.match(page,/const createTarget=\{name:'ai-create',params:\{projectId\}\};/);
-  assert.match(page,/const legacyHref=legacyUrl\(projectId,'自动标注及清洗'\);/);
+  assert.match(page,/const createTarget=computed\(\(\)=>\(\{name:'ai-create',params:\{projectId\},query:contextQuery\.value\}\)\);/);
+  assert.doesNotMatch(page,/legacyHref|原完整自动标注/);
   assert.match(page,/<el-button tag="router-link" type="primary" :to="createTarget">创建任务<\/el-button>/);
   assert.match(router,/name:'ai-create',component:\(\)=>import\('\.\/AiCreate\.vue'\)/);
   assert.match(create,/post<AiTask>\(root\(project\)\+'\/annotation-tasks',body\)/);
   assert.match(create,/\/annotation-tasks\/by-request\//);
-  assert.match(page,/原完整自动标注/);
 });
 
 test('AI task page provides progress, review return, material location and cancels its own reads',()=>{
@@ -45,10 +44,11 @@ test('AI task page provides progress, review return, material location and cance
   assert.match(page,/if\(!alive\|\|!detailOpen\.value\|\|detail\.value\?\.id!==id\)return;/);
   assert.match(page,/scheduleDetailPoll\(id\)/);
   assert.match(page,/if\(!detailView\.value\?\.active\)return;/,'progress polling must stop for terminal tasks');
-  assert.match(page,/function enterReview\(\)\{[\s\S]*router\.push\(\{name:'ai-review-native',params:\{projectId,taskId:id\}\}\)/);
-  assert.match(page,/返回任务列表/);
+  assert.match(page,/function openReview\(id\?:string\)\{[\s\S]*query:contextQuery\.value/);
+  assert.match(page,/function enterReview\(\)\{[\s\S]*openReview\(id\)/);
+  assert.match(page,/关闭详情/);
   assert.match(page,/function locateMaterial\(imageId:string\)\{/);
-  assert.match(page,/router\.push\(\{name:'materials',params:\{projectId\},query:\{detail:imageId\}\}\)/);
+  assert.match(page,/router\.push\(\{name:'materials',params:\{projectId\},query:\{\.\.\.contextQuery\.value,detail:imageId,back:route\.fullPath\}\}\)/);
   assert.match(page,/const id=current\.id,c=new AbortController\(\);/);
   assert.match(page,/onBeforeUnmount\(\(\)=>\{alive=false;controller\.abort\(\);stopDetailPoll\(\);detailController\?\.abort\(\);failureController\?\.abort\(\);actionController\?\.abort\(\)\}\)/);
   assert.doesNotMatch(page,/\bfetch\(/,'native page must use the shared http owner');

@@ -9,6 +9,11 @@ import TaskStatusTag from '../components/TaskStatusTag.vue';
 // smart_material_audit). This page never analyses images itself: it only reads the
 // original estimate/task/findings projections and posts the original review receipt.
 const {projectId}=defineProps<{projectId:string}>();
+interface Handoff {projectId?:string;imageIds?:unknown;source?:string}
+const handoff=(history.state as {smartAuditSelection?:Handoff}|null)?.smartAuditSelection;
+const selectedScope=ref<string[]>(handoff?.projectId===projectId&&Array.isArray(handoff.imageIds)&&handoff.imageIds.length<=500
+  ?[...new Set(handoff.imageIds.filter((id):id is string=>typeof id==='string'&&!!id.trim()))]:[]);
+function scopeSpec(){return selectedScope.value.length?{scope:'SELECTED',image_ids:[...selectedScope.value]}:{scope:'FILTERED',filters:{} as Record<string,string>};}
 const controller=new AbortController(),reads=useReadScope(controller);
 onBeforeUnmount(()=>controller.abort());
 const root=encodeURIComponent(projectId);
@@ -71,8 +76,8 @@ function loadStatus(){
 function previewScope(){
   estimate.value=null;createError.value='';notice.value='';
   return reads.run('estimate',signal=>request<AuditEstimate>(`${base}/estimate`,{method:'POST',signal,
-    // The server owns the scope limit; the browser never enumerates the library.
-    body:JSON.stringify({selection_spec:{scope:'FILTERED',filters:{}}})}),value=>{
+    // Explicit scope is bounded before transport; the server remains the authority.
+    body:JSON.stringify({selection_spec:scopeSpec()})}),value=>{
     if(value.operation!=='SMART_AUDIT'||typeof value.count!=='number'||!value.selection_spec)
       throw new Error('分析范围预检响应不完整');
     estimate.value=value;
@@ -203,8 +208,9 @@ loadStatus();
     <el-button :loading="reads.busy.estimate" :disabled="status?.enabled!==true" @click="previewScope">预览分析范围</el-button>
     <el-button type="primary" :loading="reads.busy.create" :disabled="!canCreate" @click="createAudit">{{pending?'重试原分析请求':'创建只读分析'}}</el-button>
    </div>
-  </header>
-  <el-alert v-if="reads.errors.status" :title="reads.errors.status" type="error" :closable="false"/>
+ </header>
+ <p v-if="selectedScope.length" class="audit-note">当前分析范围：明确选择 {{ selectedScope.length }} 张素材 <el-button link :disabled="!!pending" @click="selectedScope=[]">改用整个项目素材</el-button></p>
+ <el-alert v-if="reads.errors.status" :title="reads.errors.status" type="error" :closable="false"/>
   <el-alert v-if="status&&status.enabled!==true" :title="status.message||'智能分析未启用，原清洗、审核、标注和训练不受影响'" type="info" :closable="false"/>
   <p v-if="status?.enabled===true" class="audit-note">分析上限 {{status.max_images??'未提供'}} 张 · 特征 {{status.feature||'未提供'}} · 运行环境校验 {{status.environment_validation||'未提供'}}（实际环境由任务执行核验）</p>
   <el-alert v-if="reads.errors.estimate" :title="reads.errors.estimate" type="warning" :closable="false"/>

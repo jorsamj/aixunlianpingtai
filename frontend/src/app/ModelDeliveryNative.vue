@@ -1,14 +1,13 @@
 <script setup lang="ts">
 import {onBeforeUnmount,reactive,ref} from 'vue';
-import {useRouter} from 'vue-router';
+import {useRoute,useRouter} from 'vue-router';
 import ModelDelivery from '../views/ModelDelivery.vue';
 import {request} from './http';
-import {legacyUrl} from './navigation';
 import {deliveryPresentationSnapshot} from '../../../static/modules/external-algorithm-publish.js';
 import type {ModelDeliveryContext,ModelDeliverySnapshot} from '../types/model-delivery';
 
 const props=defineProps<{projectId:string;algorithmId:string;versionId:string}>();
-const router=useRouter(),controller=new AbortController();
+const route=useRoute(),router=useRouter(),controller=new AbortController();
 const listeners=new Set<(snapshot:ModelDeliverySnapshot)=>void>();
 const state=reactive<Record<string,unknown>>({journal:undefined,projectId:props.projectId,algorithmId:props.algorithmId,versionId:props.versionId,status:null,platformMode:'local',busy:'',error:'',message:'',uncertain:false,awaitingReadback:false,algorithmName:'',versionName:''});
 const loaded=ref(false),confirmation=ref(false);
@@ -77,10 +76,8 @@ const bridge:ModelDeliveryContext={
   actions:{
     refresh:load,
     publish:openConfirmation,
-    close:()=>router.push({name:'algorithms',params:{projectId:props.projectId}}),
-    legacy:()=>{location.assign(legacyUrl(props.projectId,'算法列表',props.algorithmId,props.versionId,'delivery'))},
-    configure:()=>{location.assign(legacyUrl(props.projectId,'平台对接'))},
-    storage:()=>{location.assign(legacyUrl(props.projectId,'存储配置'))},
+    configure:()=>{void router.push({name:'platform-integration',params:{projectId:props.projectId},query:{back:route.fullPath}})},
+    storage:()=>{void router.push({name:'storage-management',params:{projectId:props.projectId},query:{back:route.fullPath}})},
   },
 };
 void load();

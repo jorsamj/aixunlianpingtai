@@ -1,23 +1,23 @@
 <script setup lang="ts">
 import {onBeforeUnmount,onMounted,ref} from 'vue';
-import {useRouter} from 'vue-router';
+import {useRoute,useRouter} from 'vue-router';
 import NegativePool from '../views/NegativePool.vue';
 import NegativePoolCategories from './NegativePoolCategories.vue';
 import type {PoolCategory,PoolContext} from '../types/negative-pool';
 import {frozenPoolPacket} from '../api/negative-pool';
 import {request} from './http';
 import {readWorkspaceSession,useWorkspace,workspaceActorKey} from './main';
-import {legacyUrl} from './navigation';
 import {confirmMaterialSelection,readMaterialSelection,saveMaterialSelection} from './material-selection';
 
 const {projectId}=defineProps<{projectId:string}>();
-const router=useRouter(),workspace=useWorkspace(),actor=workspace.actorKey,controller=new AbortController();
+const route=useRoute(),router=useRouter(),workspace=useWorkspace(),actor=workspace.actorKey,controller=new AbortController();
+const singleMaterial=typeof route.query.material_id==='string'&&route.query.material_id.trim()?route.query.material_id.trim():'';
 const pendingKey='algorithm-negative-pool:'+JSON.stringify([actor,projectId]);
-const filters={query:'',label:'',annotation_state:'',quality_status:'',storage_source_id:'',
+const filters={query:'',label:'',annotation_state:'',processing_status:'',quality_status:'',storage_source_id:'',
   source_batch_id:'',created_from:'',created_to:''};
 let stored:ReturnType<typeof readMaterialSelection>;
 try{stored=readMaterialSelection(actor,projectId)}catch{}
-const memory:PoolContext['memory']={materials:{filters,page:1,layout:'grid',selectedItems:[...(stored?.ids??[])]}};
+const memory:PoolContext['memory']={materials:{filters,page:1,layout:'grid',selectedItems:singleMaterial?[singleMaterial]:[...(stored?.ids??[])]}};
 // The workbench parent owns the single category source: the management panel and
 // the member filter both read it, so a rename or enable toggle is visible at once
 // without a second loader or a global store.
@@ -56,13 +56,13 @@ const context:PoolContext={
     return request(`/api/v61/projects/${encodeURIComponent(project_id)}/negative-pool/members`,
       {method:'POST',signal:controller.signal,body:JSON.stringify(body)});
   },
-  async verifyMaterialSelection(ids,signal){
+  verifyMaterialSelection:singleMaterial?undefined:async (ids,signal)=>{
     if(!stored||workspace.actorKey!==actor||
       await confirmMaterialSelection(projectId,ids,signal)!==stored.revision||
       workspace.actorKey!==actor)
       throw new Error('素材库修订已变化，请返回素材库重新选择。');
   },
-  legacyPool(){location.assign(legacyUrl(projectId,'数据集','','','material-negative'))},
+  legacyPool(){void router.push({name:'materials',params:{projectId}})},
   openMaterials(){
     const remaining=memory.materials?.selectedItems||[];
     if(stored&&remaining.length!==stored.ids.length&&workspace.actorKey===actor){

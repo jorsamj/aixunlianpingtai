@@ -1,9 +1,7 @@
 <script setup lang="ts">
 import {computed,defineAsyncComponent,nextTick,onBeforeUnmount,onMounted,ref,watch} from 'vue';
-import {onBeforeRouteLeave,onBeforeRouteUpdate,useRoute} from 'vue-router';
+import {onBeforeRouteLeave,onBeforeRouteUpdate} from 'vue-router';
 import {readWorkspaceSession,useWorkspace,workspaceActorKey} from './main';
-import {legacyUrl} from './navigation';
-import {safeReturnHref} from '../views/native-workspace';
 import {login} from './http';
 import {ambiguityKey,reviewFilters} from '../api/ai-review';
 import type {ReviewCandidate,ReviewSelection,TransferRange} from '../api/ai-review';
@@ -12,8 +10,6 @@ import {useAiReviewStore} from '../stores/ai-review';
 import MaterialPreview from '../components/MaterialPreview.vue';
 
 const props=defineProps<{projectId:string;taskId:string}>();
-const route=useRoute();
-const returnHref=computed(()=>safeReturnHref(route.query.returnTo));
 const workspace=useWorkspace(),review=useAiReviewStore();
 const NativeAiCandidateEditor=defineAsyncComponent(()=>import('./NativeAiCandidateEditor.vue'));
 const NativeReviewTransfer=defineAsyncComponent(()=>import('./NativeReviewTransfer.vue'));
@@ -77,7 +73,6 @@ function decide(accepted:boolean){
 }
 const layout=ref<'grid'|'list'>('grid'),original=ref(false);
 const inspectorTitle=ref<HTMLElement>(),focusReturn=ref<HTMLButtonElement>();
-const legacy=computed(()=>legacyUrl(props.projectId,'自动标注及清洗'));
 const sessionError=ref('');
 let sessionRead:AbortController|undefined;
 
@@ -228,10 +223,9 @@ const diagnosticFacts=computed(()=>{
  <section class="review-workspace" aria-label="原生 AI 候选审核">
   <header class="review-heading">
    <p :title="taskId">{{ review.task?.name || taskId }} <template v-if="taskStatus"> · {{ taskStatus }}</template></p>
-   <div class="review-heading-actions"><router-link :to="{name:'ai-tasks',params:{projectId}}">返回任务列表</router-link>
-    <a v-if="returnHref" :href="returnHref">返回来源</a>
+   <div class="review-heading-actions">
     <el-button v-if="review.task" :disabled="!!editing" @click="openTransfer('receipt')">转池回执</el-button>
-    <details><summary>其他入口</summary><a :href="legacy">完整审核工作台</a></details></div>
+   </div>
   </header>
   <div v-if="sessionError" role="alert" class="review-notice">
    {{ sessionError }} <el-button @click="verifySession()">重试会话核验</el-button>
@@ -539,7 +533,7 @@ const diagnosticFacts=computed(()=>{
        </label>
       </fieldset>
       <p v-else-if="review.decisionEligible && review.item.review_scope_policy==='per_image_required'" role="status">
-       缺少冻结审核范围，请在原工作台核对。
+        缺少冻结审核范围，请在 AI 审核任务核对。
       </p>
       <p v-if="review.draftOutstanding" role="status">请先在候选编辑器核验原草稿保存。</p>
       <p v-if="review.decisionStorageError" role="alert">{{ review.decisionStorageError }}</p>

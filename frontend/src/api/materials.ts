@@ -1,6 +1,6 @@
 import type {MaterialContext,MaterialFilters,MaterialPage,MaterialDetail} from '../types/materials';
 export type AnnotationCounts={total:number;annotated:number;unannotated:number;confirmed_empty:number;unknown:number};
-export function materialQuery(filters:MaterialFilters,page:number){const q=new URLSearchParams({reader_view:'true',page:String(page),page_size:'48'});for(const [key,value] of Object.entries(filters))if(value.trim())q.append(key,value.trim());return q}
+export function materialQuery(filters:MaterialFilters,page:number){const q=new URLSearchParams({reader_view:'true',page:String(page),page_size:'48'});for(const [key,value] of Object.entries(filters))if(typeof value==='string'&&value.trim())q.append(key,value.trim());return q}
 export function materialMediaUrl(value:unknown,project:string,id:string,kind:'thumbnail'|'content') {if(typeof value!=='string')return '';const expected=`/api/v61/projects/${encodeURIComponent(project)}/materials/${encodeURIComponent(id)}/content`;try{const u=new URL(value,'https://material.invalid');if(u.origin!=='https://material.invalid'||u.hash||!([expected+(kind==='thumbnail'?'/thumbnail':'')].concat(kind==='thumbnail'?[`/api/v62/projects/${encodeURIComponent(project)}/training-materials/${encodeURIComponent(id)}/thumbnail`]:[])).includes(u.pathname))return '';return u.pathname+u.search}catch{return ''}}
 export function materialsApi(context:MaterialContext){
  const base=`/api/v61/projects/${encodeURIComponent(context.projectId)}/materials`;

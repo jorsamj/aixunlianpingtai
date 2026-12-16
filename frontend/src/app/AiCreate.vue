@@ -9,16 +9,13 @@ import {aiCreateInputs,aiMaterialMembership,createAiTask,previewAiImage,readAiCr
 import {useAiCreateMaterials} from '../composables/useAiCreateMaterials';
 import {useReadScope} from '../composables/useReadScope';
 import {browseError} from '../api/model-browse';
-import {safeReturnHref} from '../views/native-workspace';
 import type {AiAnnotationCreateContext,AiAnnotationCreateSnapshot} from '../types/ai-annotation-create';
 import type {MaterialFilters} from '../types/materials';
 import type {AiTask} from '../types/ai-tasks';
-import {legacyUrl} from './navigation';
 import {readWorkspaceSession,useWorkspace,workspaceActorKey} from './main';
 import {request} from './http';
 
 const route=useRoute(),router=useRouter(),projectId=String(route.params.projectId);
-const returnToHref=computed(()=>safeReturnHref(route.query.returnTo));
 const controller=new AbortController(),reads=useReadScope(controller);
 const project={projectId};
 const taskList={name:'ai-tasks',params:project};
@@ -32,7 +29,7 @@ const configured=reactive({name:'AI自动标注-'+new Date().toLocaleString(),mo
 const models=shallowRef<AiCreateModel[]>([]),templates=shallowRef<AiCreatePrompt[]>([]),labels=shallowRef<ReviewLabel[]>([]);
 const selectedModel=computed(()=>models.value.find(model=>model.id===configured.model));
 const dedicated=computed(()=>(selectedModel.value?.provider_adapter||selectedModel.value?.provider_type)==='wevisone_vl');
-const materialFilters:MaterialFilters={query:'',label:'',annotation_state:'',quality_status:'',storage_source_id:'',source_batch_id:'',created_from:'',created_to:''};
+const materialFilters:MaterialFilters={query:'',label:'',annotation_state:'',processing_status:'',quality_status:'',storage_source_id:'',source_batch_id:'',created_from:'',created_to:''};
 for(const key of Object.keys(materialFilters) as (keyof MaterialFilters)[]){
   const value=route.query[key];if(typeof value==='string')materialFilters[key]=value;
 }
@@ -290,20 +287,19 @@ const snapshot=computed<AiAnnotationCreateSnapshot>(()=>({
   pending:pending.value?{requestId:pending.value,message:'请核对原请求回执。'}:null,
   detectionQueries:dedicated.value?configured.labels.map(code=>({code,query:selectedModel.value?.wevisone_label_queries?.[code]||code})):undefined,
 }));
-function openLegacy(){
-  if(!submitting.value)location.assign(legacyUrl(projectId,'自动标注及清洗','','','material-ai'));
-}
 const context:AiAnnotationCreateContext={signal:controller.signal,snapshot:()=>snapshot.value,
   subscribe:listener=>watch(snapshot,listener,{immediate:true}),
-  actions:{step:value=>{step.value=value},close:()=>router.push(taskList),legacy:openLegacy}};
+  actions:{step:value=>{step.value=value},close:()=>router.push(taskList),legacy:()=>undefined}};
 onBeforeRouteLeave(()=>!submitting.value);
+function beforeLeave(event:Event){if(submitting.value)event.preventDefault();}
 onMounted(()=>{
   readJournal();if(pending.value)step.value=3;
   window.addEventListener('storage',journalChanged);
+  window.addEventListener('workspace-before-leave',beforeLeave);
   void loadInputs();
   if(!configLocked.value)loadMaterials();
 });
-onBeforeUnmount(()=>{window.removeEventListener('storage',journalChanged);controller.abort()});
+onBeforeUnmount(()=>{window.removeEventListener('storage',journalChanged);window.removeEventListener('workspace-before-leave',beforeLeave);controller.abort()});
 </script>
 
 <template>
@@ -402,7 +398,6 @@ onBeforeUnmount(()=>{window.removeEventListener('storage',journalChanged);contro
     </template>
     <template #footer>
       <div class="create-actions">
-        <a v-if="returnToHref" :href="returnToHref">返回来源</a>
         <el-button v-if="journalProblem" @click="readJournal">重新读取创建记录</el-button>
         <el-button v-if="pending" type="primary" :loading="recovering" :disabled="submitting||!!journalProblem" @click="verify">核对原请求</el-button>
         <template v-else>

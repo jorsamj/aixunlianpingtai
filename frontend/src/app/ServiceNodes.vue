@@ -18,7 +18,7 @@ const context:PreviewContext={
   post:<T,>(url:string,body:unknown)=>request<T>(url,{method:'POST',body:JSON.stringify(body),signal:controller.signal}),
   delete:<T,>(url:string)=>request<T>(url,{method:'DELETE',signal:controller.signal}),
   patch:<T,>(url:string,body:unknown)=>request<T>(url,{method:'PATCH',body:JSON.stringify(body),signal:controller.signal}),
-  returnToManagement:()=>void router.push({name:'legacy',params:{projectId:props.projectId,page:'服务节点'}}),
+  returnToManagement:()=>void router.push({name:'service-nodes-native',params:{projectId:props.projectId}}),
 };
 </script>
-<template><PilotServiceNodes :context="context"/></template>
+<template><PilotServiceNodes :context="context" shell-heading/></template>

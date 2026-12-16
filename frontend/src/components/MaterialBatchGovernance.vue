@@ -7,12 +7,12 @@ import type {MaterialBatchEstimate,MaterialBatchSelection,MaterialBatchTask} fro
 import type {MaterialFilters} from '../types/materials';
 import {browseError} from '../api/model-browse';
 
-const props=defineProps<{projectId:string;actorKey:string;ids:string[];filters:MaterialFilters;filterExclusions?:string[];filterRevision?:number}>();
+const props=defineProps<{projectId:string;actorKey:string;ids:string[];filters:MaterialFilters;filterExclusions?:string[];filterRevision?:number;initialOperation?:'usage'|'ready'}>();
 const open=defineModel<boolean>('open',{required:true});
 const emit=defineEmits<{changed:[]}>();
 const signal=new AbortController();
 const key='material-governance:'+JSON.stringify([props.actorKey,props.projectId]);
-const operation=ref<'usage'|'ready'>('usage'),scope=ref<'SELECTED'|'FILTERED'>('SELECTED'),split=ref('');
+const operation=ref<'usage'|'ready'>(props.initialOperation||'usage'),scope=ref<'SELECTED'|'FILTERED'>('SELECTED'),split=ref('');
 const estimate=shallowRef<MaterialBatchEstimate>(),task=shallowRef<MaterialBatchTask>();
 const pending=ref(''),error=ref(''),note=ref(''),busy=ref(false);
 const statusText:Record<string,string>={QUEUED:'排队中',WAITING_RESOURCE:'等待资源',RUNNING:'执行中',SUCCEEDED:'完成',
@@ -54,6 +54,7 @@ async function check(){
 }
 watch(open,value=>{
   if(!value)return;
+  operation.value=props.initialOperation||'usage';
   scope.value=props.filterExclusions!==undefined?'FILTERED':'SELECTED';
   error.value='';estimate.value=undefined;note.value='';
   try{pending.value=sessionStorage.getItem(key)||'';if(pending.value)void check()}

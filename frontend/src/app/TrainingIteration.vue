@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {computed,onMounted,onUnmounted,ref} from 'vue';
-import {useRouter} from 'vue-router';
+import {useRoute,useRouter} from 'vue-router';
 import {useReadScope} from '../composables/useReadScope';
 import {getReviewTask,type ReviewTask} from '../api/ai-review';
 import {adoptReviewed,confirmIteration,freezeFeedbackCandidates,isDigest,loadMiningMaterials,readFeedbackCandidates,readIteration,readMiningHistory,readReviewed,readTrainingSource,startMining} from '../api/training-iteration';
@@ -10,7 +10,7 @@ import {readWorkspaceSession,useWorkspace,workspaceActorKey} from './main';
 
 const props=defineProps<{projectId:string;algorithmId:string;versionId:string;evaluationId:string}>();
 const address={projectId:props.projectId,algorithmId:props.algorithmId,versionId:props.versionId};
-const router=useRouter(),actor=useWorkspace().actorKey;
+const route=useRoute(),router=useRouter(),actor=useWorkspace().actorKey;
 const controller=new AbortController(),reads=useReadScope(controller);
 const view=ref<IterationView>(),eligible=ref<MiningSample[]>([]),selected=ref(new Map<string,string>());
 const eligibleCursors=ref<string[]>([]),eligibleNext=ref(''),eligibleScanned=ref(0);
@@ -176,7 +176,8 @@ function openTraining(){
   try{
     readTrainingSource(value,source);
     void router.push({name:'training-create',params,query:{algorithm:props.algorithmId,source_version:props.versionId,
-      evaluation:source.evaluationId,action:source.actionId,supplement:source.candidateSetId||undefined}});
+      evaluation:source.evaluationId,action:source.actionId,supplement:source.candidateSetId||undefined,
+      back:route.fullPath,...(typeof route.query.returnTo==='string'?{returnTo:route.query.returnTo}:{})}});
   }catch(cause){error.value=(cause as Error).message}
 }
 onMounted(()=>{

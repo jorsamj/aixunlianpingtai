@@ -10,14 +10,13 @@ import StorageImport from './StorageImport.vue';
 import {storageAddress, storageError, storageHealthLabel, storageResponseUnknown, storageSourcesUrl, storageSourceUrl, type StorageSource} from './storage-management';
 
 const {projectId} = defineProps<{projectId: string}>();
+const storageLegacyHref = legacyUrl(projectId, '存储配置');
 const route=useRoute(),router=useRouter();
 const sections={sources:'存储源',archive:'产物归档',lifecycle:'容量与生命周期',imports:'导入任务'};
 const currentSection=computed(()=>Object.hasOwn(sections,String(route.query.section))?String(route.query.section):'sources');
 function setSection(section:string){
   void router.replace({query:{...route.query,section:section==='sources'?undefined:section}});
 }
-const legacy = legacyUrl(projectId, '存储配置');
-const legacyMaterials = legacyUrl(projectId, '数据集', '', '', 'material-integrity');
 const project = encodeURIComponent(projectId);
 const scope = new AbortController();
 const sources = ref<StorageSource[]>([]);
@@ -275,7 +274,6 @@ onUnmounted(() => { scope.abort(); clearCredentials(); });
         <div>
           <el-button class="workspace-action-ghost" :disabled="busy || loading" @click="load">刷新存储源</el-button>
           <el-button :disabled="busy || loading" @click="importOpen = true">从存储导入素材</el-button>
-          <el-button tag="a" :href="legacy" size="small" plain>旧版导入入口</el-button>
           <el-button type="primary" :disabled="busy || loading" @click="openEditor()">新增存储源</el-button>
         </div>
       </header>
@@ -324,14 +322,14 @@ onUnmounted(() => { scope.abort(); clearCredentials(); });
           </template>
         </el-table-column>
       </el-table>
-      <p><el-button tag="a" :href="legacy">原存储配置（删除、地址变更）</el-button></p>
+      <p></p>
       <el-alert v-if="reviewSource" :title="`${reviewSource.name} · 当前项目素材索引引用 ${refsCount ?? '未获取'} 条`"
         :description="refsError || '全局引用和删除资格由原服务在执行时核查。'" :closable="false"/>
     </section>
     <section class="version-panel" :data-section-active="currentSection==='archive'" aria-label="算法产物归档">
       <header><div><h2>算法产物归档</h2><h3>训练模型及转换结果</h3></div>
         <div><el-button @click="readArtifactStorage">刷新归档配置</el-button>
-          <el-button tag="a" :href="legacy">原归档配置与连接测试</el-button></div>
+          </div>
       </header>
       <el-alert v-if="artifactsError" :title="artifactsError" type="error" :closable="false"/>
       <dl v-if="artifacts?.config" class="readonly-facts">
@@ -365,14 +363,14 @@ onUnmounted(() => { scope.abort(); clearCredentials(); });
     <section class="version-panel" :data-section-active="currentSection==='lifecycle'" aria-label="素材完整性诊断">
       <header><div><h2>素材完整性诊断</h2><h3>读取当前项目的最近审计</h3></div>
         <div><el-button @click="readDiagnostics">读取最近审计</el-button>
-          <el-button tag="a" :href="legacyMaterials">原素材库 · 重复与异常素材</el-button></div>
+          </div>
       </header>
       <p v-if="diagnostics" role="status">{{ diagnostics }}</p>
     </section>
     <section class="version-panel workspace-desktop-zone" :data-section-active="currentSection==='imports'" aria-label="存储导入任务">
       <header>
         <h2>从存储导入素材</h2>
-        <div><el-button tag="a" :href="legacy">旧版导入入口</el-button>
+        <div>
           <el-button type="primary" :disabled="busy||loading" @click="importOpen=true">开始导入</el-button></div>
       </header>
     </section>
@@ -405,7 +403,7 @@ onUnmounted(() => { scope.abort(); clearCredentials(); });
           <el-button native-type="submit" type="primary" :loading="busy" :disabled="loading">保存</el-button></p>
       </form>
     </el-dialog>
-    <StorageRescan v-if="scanSource" :key="scanSource.id" :source="scanSource" :project-id="projectId" :legacy="legacy" @close="scanSource = undefined"/>
+ <StorageRescan v-if="scanSource" :key="scanSource.id" :source="scanSource" :project-id="projectId" :legacy="storageLegacyHref" @close="scanSource = undefined"/>
     <StorageImport v-model="importOpen" :project-id="projectId" :sources="sources" @imported="load"/>
   </section>
 </template>

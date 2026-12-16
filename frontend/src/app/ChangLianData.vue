@@ -5,7 +5,6 @@ import {providerItems,providerDetail,productIdentity,versionIdentity,weightIdent
 import {changLianProvider as provider,isProviderId,readWeightDetail,weightDetailGroups,type WeightSelection} from '../api/changlian-weight-details';
 import {useReadScope} from '../composables/useReadScope';
 import {request} from './http';
-import {legacyUrl} from './navigation';
 
 const {projectId}=defineProps<{projectId:string}>();
 type Row=Record<string,unknown>;
@@ -123,7 +122,6 @@ watch(()=>projectId,()=>{
       <div><h2>畅联云数据</h2><small>{{time?'最近读取 '+time:'尚未读取畅联云'}}</small></div>
       <div class="tools">
         <router-link :to="{name:'platform-integration',params:{projectId}}">同步配置</router-link>
-        <a :href="legacyUrl(projectId,'畅联云数据')">原数据查看</a>
         <el-button type="primary" :loading="reads.busy.products" @click="refresh">读取畅联云</el-button>
       </div>
     </header>

@@ -7,7 +7,6 @@ import {useReadScope} from '../composables/useReadScope';
 import TaskStatusTag from '../components/TaskStatusTag.vue';
 import type {AiTaskPage} from '../types/ai-tasks';
 import {request} from './http';
-import {legacyUrl} from './navigation';
 
 interface CoreSnapshot {
   ok:boolean;
@@ -109,7 +108,6 @@ onMounted(()=>{void loadCore();void loadTraining();void loadAi();void loadFailed
         <div class="overview-actions">
           <router-link :to="{name:'material-upload',params}">素材接入</router-link>
           <router-link :to="{name:'algorithms',params}">算法库</router-link>
-          <a :href="legacyUrl(projectId,'总览')">原总览</a>
           <el-button :loading="reads.busy.core" @click="loadCore">刷新概况</el-button>
         </div>
       </header>

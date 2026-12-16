@@ -3,7 +3,7 @@ import {computed,onMounted,onBeforeUnmount,ref} from 'vue';
 import {request} from '../app/http';
 import {browseError} from '../api/model-browse';
 
-const props=defineProps<{projectId:string;algorithmId:string;legacyHref:string;back:string}>();
+const props=defineProps<{projectId:string;algorithmId:string;back:string}>();
 const emit=defineEmits<{close:[]}>();
 const controller=new AbortController();
 onBeforeUnmount(()=>controller.abort());
@@ -115,7 +115,7 @@ onMounted(()=>void load());
     <el-table-column label="报告" width="115"><template #default="{row}"><router-link v-if="row.job_id" :to="{name:'training-report',params:{projectId,jobId:row.job_id},query:{back}}">训练报告</router-link></template></el-table-column>
    </el-table>
   </section>
-  <template #footer><el-button :loading="busy" @click="load">刷新</el-button><el-button tag="a" :href="legacyHref">完整历史与标签统计</el-button></template>
+  <template #footer><el-button :loading="busy" @click="load">刷新</el-button></template>
  </el-dialog>
 </template>
 

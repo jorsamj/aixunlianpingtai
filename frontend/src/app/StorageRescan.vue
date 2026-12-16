@@ -215,7 +215,7 @@ onUnmounted(() => {
         <template v-if="task.worker_id"> · Worker {{ task.worker_id }}</template></p>
       <p v-if="counts.length">{{ counts.map(([key, count]) => `${countLabels[key] || key} ${count}`).join(' · ') }}</p>
       <p v-if="completion">已应用图片项 {{ task.applied ?? '—' }} · 已应用标注项 {{ task.annotation_applied ?? '—' }}</p>
-      <el-alert v-if="task.error" title="任务报告错误。请在原存储配置核对任务。" type="error" :closable="false"/>
+      <el-alert v-if="task.error" title="任务报告错误。请在存储配置核对任务。" type="error" :closable="false"/>
       <details v-for="[key, items] in examples" :key="key">
         <summary>{{ countLabels[key] || key }}示例</summary>
         <ul><li v-for="(item, index) in items" :key="index">{{ item }}</li></ul>
@@ -227,14 +227,14 @@ onUnmounted(() => {
         <div><el-checkbox v-model="policy.changed" :disabled="busy">更新图片内容变化</el-checkbox></div>
         <el-button type="primary" :disabled="busy || reading || !!readError || writeUnknown" @click="changeTask('confirm')">确认应用</el-button>
       </template>
-      <el-alert v-else-if="waiting" title="使用原存储配置完成标注质量报告、类别映射及同步确认。" :closable="false"/>
+      <el-alert v-else-if="waiting" title="该格式的标注质量报告、类别映射及同步确认尚未在 Vue 页面提供，请通过旧版兼容入口继续处理。" :closable="false"/>
       <p v-if="collected" class="rescan-link"><router-link :to="{name:'materials',params:{projectId}}">返回素材库查看归集结果</router-link></p>
     </section>
     <p v-else-if="!taskId">尚未创建扫描任务。</p>
     <template #footer>
       <el-button v-if="taskId" :loading="reading" :disabled="busy" @click="readTask">刷新任务</el-button>
       <el-button v-if="canCancel" :disabled="busy || reading || !!readError || writeUnknown" @click="changeTask('cancel')">取消任务</el-button>
-      <el-button v-if="!busy" tag="a" :href="legacy">原存储配置</el-button>
+      <el-button v-if="!busy" tag="a" :href="legacy">旧版存储配置（兼容）</el-button>
       <el-button :disabled="busy" @click="emit('close')">关闭</el-button>
     </template>
   </el-dialog>

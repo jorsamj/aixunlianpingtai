@@ -18,20 +18,17 @@ test('W13 native routes stay ahead of legacy/catch-all and keep every existing r
   assert.ok(main.includes("name:'"+name+"'"),`existing route was dropped: ${name}`);
 });
 
-test('conversion create and history retain separate owner links and the existing menu names stay',()=>{
+test('normal Vue conversion and review pages keep business owners while the shell owns compatibility return',()=>{
  assert.match(algorithms,/convert_version:row\.id/,'version identity must remain bound to the create dialog');
  assert.match(algorithms,/:source-algorithm="conversionEntry\.algorithm" :source-version="conversionEntry\.version"/);
- assert.match(conversion,/legacyUrl\(projectId,'算法列表',algorithmId,versionId,'conversion'\)/,'the complete workbench retains project, algorithm and version identity');
- assert.match(conversion,/:href="legacy">完整转换工作台<\/a>/);
+ assert.doesNotMatch(conversion,/legacyUrl\(/,'conversion creation must stay in the formal Vue workflow');
+ assert.doesNotMatch(conversion,/完整转换工作台/,'the duplicate legacy workbench entry must stay out of the normal page');
  assert.ok(main.includes("path:'/projects/:projectId/conversions/new'"),'standalone conversion deep link must stay');
  assert.ok(algorithms.includes('转换记录'),'native conversion entry missing');
  assert.ok(algorithms.includes("name:'version-conversions'"),'native conversion route target missing');
- assert.match(review, /legacyUrl\(props\.projectId,'自动标注及清洗'\)/,'Legacy review must open in the current project');
- // PC UX: the complete legacy workbench is a low-frequency fallback, not a standing primary
- // button. It must stay reachable in the explicit fallback group with the same legacy page.
- assert.match(review, /<details><summary>其他入口<\/summary><a :href="legacy">完整审核工作台<\/a><\/details>/,'Legacy workbench fallback must stay reachable');
- assert.doesNotMatch(review, /<el-button[^>]*>\s*完整审核工作台\s*<\/el-button>/,'Legacy workbench must not stay a standing button');
- assert.match(review, /<router-link\s+:to="\{name:'ai-tasks',params:\{projectId\}\}">返回任务列表<\/router-link>/,'native task-list link must keep the current project');
+ assert.doesNotMatch(review, /legacyUrl\(|完整审核工作台|返回任务列表/,'normal review navigation is owned by the shared shell');
+ assert.match(app, /WorkspaceBackButton/,'the shared shell owns the business return button');
+ assert.match(app, /legacyEntryUrl/,'the compatibility entry is centralized in the workspace navigation');
  assert.match(navigation, /new URLSearchParams\(\{spa_handoff:'1',project_id:projectId,page,/,'Legacy handoff must encode project and page');
  assert.ok(app.includes("route.name==='ai-tasks'")&&app.includes("route.name==='version-conversions'")&&app.includes("route.name==='service-nodes-native'"),'native page titles missing from shell');
  assert.ok(app.includes("if(page==='算法列表')return {name:'algorithms',params:project};"),'menu target mapping for the algorithm library changed');

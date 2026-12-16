@@ -5,17 +5,14 @@ import {cleaningApi,type CleaningAudit,type CleaningItem,type CleaningResult,typ
 import {materialsApi,materialMediaUrl} from '../api/materials';
 import MaterialPreview from '../components/MaterialPreview.vue';
 import {browseError} from '../api/model-browse';
-import {legacyUrl} from './navigation';
 import {request} from './http';
 import {readWorkspaceSession,useWorkspace,workspaceActorKey} from './main';
-import {safeReturnHref} from '../views/native-workspace';
 import {useMaterialDelete} from '../composables/useMaterialDelete';
 import {getMaterialBatch,type MaterialBatchTask} from '../api/material-batches';
 import type {MaterialBatchSelection} from '../api/material-batches';
 import {cleanScopeRequest,cleanTaskView} from '../../../static/modules/cleaning.js';
 
 const route=useRoute(), projectId=String(route.params.projectId);
-const returnHref=computed(()=>safeReturnHref(route.query.returnTo));
 function resultImage(row:CleaningItem){
   return {id:row.image_id,filename:row.name||row.filename||row.image_id,thumbnail_url:row.thumbnail_url,content_sha256:row.content_sha256};
 }
@@ -69,7 +66,7 @@ function loadLink(){
     const value=JSON.parse(raw);
     if(typeof value.planId!=='string'||!value.planId||!Array.isArray(value.ids)||!value.ids.length
       ||value.ids.some((id:unknown)=>typeof id!=='string'||!id)||new Set(value.ids).size!==value.ids.length)
-      throw new Error('删除任务恢复记录不完整，请在原清洗页核对');
+      throw new Error('删除任务恢复记录不完整，请核对删除任务记录');
     linkedDelete.value=value;
   }catch(cause){linkInvalid.value=true;reportError(cause)}
 }
@@ -92,9 +89,6 @@ const rules=reactive({exact_duplicate:true,near_duplicate:true,low:true,high:fal
 const thresholds=reactive({min_width:320,min_height:240,max_width:10000,max_height:10000,near_duplicate_hamming:5,blur_min_laplacian:45,brightness_min:15,brightness_max:245});
 const ruleLabels={exact_duplicate:'重复图',near_duplicate:'近似重复',low:'分辨率过低',high:'分辨率过高',blur_check:'疑似模糊',brightness_check:'过暗 / 过亮',corrupt_check:'图片损坏'};
 const thresholdLabels={min_width:'最小宽度',min_height:'最小高度',max_width:'最大宽度',max_height:'最大高度',near_duplicate_hamming:'近似重复距离',blur_min_laplacian:'模糊阈值',brightness_min:'最低亮度',brightness_max:'最高亮度'};
-const legacy=legacyUrl(projectId,'自动标注及清洗','','','material-clean');
-const legacyTask=computed(()=>task.value&&detail.value?.task.id===task.value.id
-  ?legacyUrl(projectId,'自动标注及清洗','','','material-clean-task')+'&task_id='+encodeURIComponent(task.value.id):'');
 const resultTab=ref('image'), resultFilter=ref('all'), issueFilter=ref(''), resultPage=ref(1);
 const audit=ref<CleaningAudit|null>(null), auditPage=ref(1),auditLoading=ref(false);
 const auditCells=computed(()=>audit.value?.heatmap?.cells||[]);
@@ -158,7 +152,7 @@ async function preflight(){
 async function loadPicker(page=1){
   const generation=++pickerGeneration;
   try{
-    const result=await materials.list({query:appliedQuery.value,label:'',annotation_state:annotation.value==='all'?'':annotation.value,
+    const result=await materials.list({query:appliedQuery.value,label:'',annotation_state:annotation.value==='all'?'':annotation.value,processing_status:'',
       dataset_id:datasetId.value,quality_status:'',storage_source_id:'',source_batch_id:'',created_from:'',created_to:''},page,lifetime.signal);
     if(generation===pickerGeneration){
       pickerRows.value=result.items;
@@ -429,11 +423,6 @@ onBeforeUnmount(()=>{lifetime.abort();clearTimeout(timer)});
 <template>
   <section class="cleaning" aria-label="素材清洗任务">
     <header class="cleaning-head">
-      <nav class="cleaning-head-links" aria-label="清洗工作台导航">
-        <router-link :to="{name:'materials',params:{projectId}}">返回素材库</router-link>
-        <a v-if="returnHref" :href="returnHref">返回来源</a>
-        <a :href="legacy">完整清洗工作台</a>
-      </nav>
       <div class="cleaning-head-actions">
         <el-button class="workspace-action-ghost" @click="refreshAfterUnknown" :loading="refreshing">刷新任务</el-button>
         <el-button type="primary" :disabled="inheritedRequested&&!inherited" @click="form=true">创建自动清洗任务</el-button>
@@ -546,7 +535,6 @@ onBeforeUnmount(()=>{lifetime.abort();clearTimeout(timer)});
             @click="acknowledgeRemaining">核对删除任务并确认其余素材</el-button>
           <p v-if="linkedDelete.confirmationPending">确认结果待核对，请刷新任务。</p>
         </template>
-        <el-button v-if="legacyTask" tag="a" :href="legacyTask">原清洗任务</el-button>
         <p v-if="confirmationUnknown===task.id">确认结果待核对，请刷新任务。</p>
       </template>
     </section>

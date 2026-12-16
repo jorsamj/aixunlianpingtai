@@ -17,8 +17,8 @@ export function useAiCreateMaterials(projectId:string,controller:AbortController
   const busy=computed(()=>!!(reads.busy.page||reads.busy.freeze));
   const count=computed(()=>(frozen.value?.count??0)-excluded.value.size+selected.value.size);
   const canFreeze=computed(()=>{
-    const {storage_source_id,source_batch_id,quality_status,created_from,created_to,annotation_state}=filters.value;
-    return !storage_source_id&&!source_batch_id&&!quality_status&&!created_from&&!created_to&&annotation_state!=='needs_review';
+    const {storage_source_id,source_batch_id,processing_status,quality_status,created_from,created_to,annotation_state}=filters.value;
+    return !storage_source_id&&!source_batch_id&&!processing_status&&!quality_status&&!created_from&&!created_to&&annotation_state!=='needs_review';
   });
   const warning=ref('');
   const error=computed(()=>warning.value||reads.errors.page||reads.errors.freeze);

@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import {computed,nextTick,onBeforeUnmount,onMounted,reactive,ref} from 'vue';
-import {useRoute,useRouter} from 'vue-router';
+import {onBeforeRouteLeave,useRoute,useRouter} from 'vue-router';
 import {request} from './http';
-import {legacyUrl} from './navigation';
 import {useWorkspace} from './main';
 import {confirmMaterialSelection,saveMaterialSelection} from './material-selection';
+import {storageSourcesUrl,type StorageSource} from './storage-management';
 import {getUploadBatchReceipt,projectLabels} from '../api/upload-batches';
 import {materialMediaUrl} from '../api/materials';
 import {mountImageUppyView} from '../../../static/modules/uppy-image-view.js';
@@ -37,10 +37,41 @@ const alive=()=>!controller.signal.aborted;
 const actorKey=computed(()=>String(workspace.actorKey||workspace.username||''));
 const unresolved=computed(()=>isUploadSessionUnresolved(session.value));
 const recoverable=computed(()=>!!session.value?.requestIds.length&&unresolved.value);
-const legacy=legacyUrl(projectId,'数据集','','','material-upload');
-const legacyAi=computed(()=>batchIds.value.length
-  ?legacyUrl(projectId,'自动标注及清洗','','','material-ai')+'&source_batch_id='+encodeURIComponent(batchIds.value[batchIds.value.length-1])
-  :legacyUrl(projectId,'自动标注及清洗','','','material-ai'));
+const storageSourceId=ref('default_local'),storageSourceName=ref('平台本地存储');
+const requestedSource=typeof route.query.target_storage_source_id==='string'?route.query.target_storage_source_id:'';
+async function loadUploadSource(){
+  try{
+    const result=await request<{items:StorageSource[]}>(storageSourcesUrl,{signal:controller.signal});
+    if(!Array.isArray(result.items))throw new Error('存储来源响应无效');
+    const options=result.items.filter(row=>row.enabled!==false);
+    const selected=options.find(row=>row.id===requestedSource)
+      ||options.find(row=>row.id==='default_local')||options.find(row=>row.is_default)||options[0];
+    storageSourceId.value=selected?.id||'default_local';
+    storageSourceName.value=selected?.name||'平台本地存储';
+    if(requestedSource&&selected?.id!==requestedSource)notice.value='所选保存位置不可用，已使用平台可用的默认位置。';
+  }catch(cause){
+    storageSourceId.value='default_local';storageSourceName.value='平台本地存储';
+    if(!controller.signal.aborted)notice.value='保存位置读取失败，本次使用平台本地存储。';
+  }
+}
+const materialQueryKeys=['query','label','annotation_state','processing_status','quality_status','storage_source_id','source_batch_id','created_from','created_to','dataset_id','page','layout','detail'];
+function materialsTarget(extra:Record<string,string|undefined>={}){
+  const back=typeof route.query.back==='string'?route.query.back:'';
+  if(back.startsWith('/projects/')){
+    const target=router.resolve(back);
+    if(target.name==='materials'&&target.params.projectId===projectId)
+      return {name:'materials',params:{projectId},query:{...target.query,page:undefined,detail:undefined,...extra}};
+  }
+  const query:Record<string,string|undefined>={};
+  for(const key of materialQueryKeys){const value=route.query[key];if(typeof value==='string'&&value)query[key]=value}
+  if(typeof route.query.returnTo==='string'&&route.query.returnTo)query.returnTo=route.query.returnTo;
+  return {name:'materials',params:{projectId},query:{...query,...extra}};
+}
+function aiBatchTarget(){
+  const batch=batchIds.value[batchIds.value.length-1];
+  return {name:'ai-create',params:{projectId},query:{source_batch_id:batch,back:route.fullPath,
+    ...(typeof route.query.returnTo==='string'?{returnTo:route.query.returnTo}:{})}};
+}
 const pct=computed(()=>summary.total?Math.round(summary.confirmed/summary.total*100):0);
 
 
@@ -199,7 +230,7 @@ async function mountUppy(){
   try{
     handle=await mountImageUppyView({
       target:host.value,runtime,projectId,getProjectId:()=>projectId,
-      storageSourceId:'default_local',retryNames:retryNames.value,beforeConfirmation:()=>true,
+      storageSourceId:storageSourceId.value,retryNames:retryNames.value,beforeConfirmation:()=>true,
       onEvent:event=>observe(event as ImageUppyEvent),
       onFallback:()=>{fallback.value=true;error.value='Uppy 图片上传界面加载失败；可使用本机文件选择，仍走原 request_id 上传合同。'},
     });
@@ -211,7 +242,7 @@ async function fallbackUpload(event:Event){
   const files=Array.from((event.target as HTMLInputElement).files||[]);
   if(!files.length)return;
   busy.value=true;
-  try{await uploadFiles(files,{})}
+  try{await uploadFiles(files,{storageSourceId:storageSourceId.value})}
   catch{/* error already shown */}
   finally{busy.value=false;(event.target as HTMLInputElement).value=''}
 }
@@ -295,7 +326,7 @@ async function viewUploaded(){
     const revision=await confirmMaterialSelection(projectId,ids,controller.signal);
     if(!alive()||workspace.actorKey!==actor)return;
     saveMaterialSelection(actor,projectId,ids,revision);
-    await router.push({name:'materials',params:{projectId}});
+    await router.push(materialsTarget());
   }catch(cause){if(alive())error.value='无法核对已上传素材：'+(cause as Error).message}
   finally{busy.value=false}
 }
@@ -335,18 +366,12 @@ function previewImage(image:unknown){
   const url=materialMediaUrl(row?.content_url,projectId,id,'content')
     ||materialMediaUrl(row?.thumbnail_url,projectId,id,'thumbnail')
     ||(id?`/api/v61/projects/${encodeURIComponent(projectId)}/materials/${encodeURIComponent(id)}/content`:'');
-  if(!url){notice.value='原图地址不可用，无法打开预览；请在原工作台查看。';return}
+  if(!url){notice.value='图片地址不可用，无法打开预览。';return}
   preview.value={url,name:String(row?.filename||id||'素材预览')};
 }
 
 const savedGlobals:{[key:string]:unknown}={};
 let previousConfirmation:unknown=undefined;
-function legacyAction(action:string,page:string,extra:Record<string,string>={}){
-  const raw=legacyUrl(projectId,page,'','',action);
-  const params=new URLSearchParams(raw.split('?')[1]||'');
-  for(const [key,value] of Object.entries(extra))params.set(key,value);
-  location.assign('/?'+params.toString());
-}
 function installBridges(){
   const target=globalThis as unknown as Record<string,unknown>;
   for(const key of ['setPage','openAnnotation','ImageUppyView','showTaskProgress427',
@@ -355,7 +380,7 @@ function installBridges(){
   target.setPage=(page:string)=>{void page;/* confirmation must stay on this page */};
   target.openAnnotation=(id:string)=>{
     if(!id)return;
-    legacyAction('material-annotate','数据集',{material_id:id});
+    void router.push({name:'formal-annotation',params:{projectId},query:{image:id}});
   };
   target.ImageUppyView={open:(options:{retryNames?:string[]}={})=>{
     const names=Array.isArray(options?.retryNames)?[...new Set(options.retryNames.map(String))]:null;
@@ -363,8 +388,8 @@ function installBridges(){
     void mountUppy();
   }};
   target.showTaskProgress427=(kind:string,id:string)=>{
-    if(kind!=='clean'||!id){notice.value='该后台任务详情请在原任务中心查看。';return}
-    legacyAction('material-clean-task','自动标注及清洗',{task_id:String(id)});
+    if(kind!=='clean'||!id){notice.value='该后台任务详情请在清洗任务页查看。';return}
+    void router.push({name:'native-cleaning',params:{projectId},query:{task_id:String(id),back:route.fullPath}});
   };
   target.openSmartMaterialAudit=(options?:{imageIds?:string[];source?:string})=>{
     const ids=(options?.imageIds||[]).map(value=>String(value||'')).filter(Boolean);
@@ -373,7 +398,9 @@ function installBridges(){
       notice.value=`原智能质检单次最多 500 张，本次选择 ${ids.length} 张；请缩小选择或分批处理，未提交任何范围。`;
       return;
     }
-    legacyAction('material-smart-audit','数据集',{image_ids:ids.join(','),source:String(options?.source||'upload')});
+    notice.value='已打开质量中心智能审计，并带入本次素材范围。';
+    void router.push({name:'quality-centre',params:{projectId},query:{tab:'audit',back:route.fullPath},
+      state:{smartAuditSelection:{projectId,imageIds:ids,source:String(options?.source||'upload')}}});
   };
   target.renderDatasets424=()=>{};
   target.refreshLabels414=async()=>{await loadLabels();return true};
@@ -444,12 +471,13 @@ function installConfirmation(){
 onMounted(async()=>{
   loadSession();
   await loadLabels();
+  await loadUploadSource();
   await nextTick();
   installBridges();
   previousConfirmation=(globalThis as unknown as {UploadConfirmationRuntime?:unknown}).UploadConfirmationRuntime;
   confirmation=installConfirmation();
   if(!unresolved.value&&session.value?.batchIds.length)notice.value='上次上传已由服务器确认；可继续处理待确认素材或开始新批次。';
-  else if(unowned.value)notice.value='发现归属无法确认的旧版本上传记录，未自动归属到当前账号；请使用原账号或原工作台上传入口核验。';
+  else if(unowned.value)notice.value='发现归属无法确认的旧版本上传记录，未自动归属到当前账号；请使用原账号核验。';
   if(session.value?.batchIds.length&&confirmation){
     const id=String(session.value.requestIds[0]||session.value.batchIds[0]||'');
     const restored=await confirmation.restoreForProject(projectId,{autoOpen:false,sessionId:id});
@@ -461,7 +489,9 @@ onMounted(async()=>{
   await mountUppy();
 });
 onBeforeUnmount(()=>{
-  generation+=1;controller.abort();
+ window.removeEventListener('workspace-before-leave',beforeLeave);
+ window.removeEventListener('beforeunload',beforeUnload);
+ generation+=1;controller.abort();
   handle?.destroy();handle=null;
   const current=(globalThis as unknown as {UploadConfirmationRuntime?:unknown}).UploadConfirmationRuntime;
   if(confirmation&&current===confirmation){
@@ -472,9 +502,14 @@ onBeforeUnmount(()=>{
   confirmation?.destroy();confirmation=null;
   restoreBridges();
 });
+function beforeLeave(event:Event){if(uploading){event.preventDefault();notice.value='上传正在进行中，请等待当前批次完成或先核验原请求。';}}
+function beforeUnload(event:BeforeUnloadEvent){if(uploading){event.preventDefault();event.returnValue=''}}
+window.addEventListener('workspace-before-leave',beforeLeave);
+window.addEventListener('beforeunload',beforeUnload);
+onBeforeRouteLeave(()=>!uploading||(notice.value='上传正在进行中，请等待当前批次完成或先核验原请求。',false));
 </script>
 <template><section class="material-upload-page">
- <div class="upload-head"><router-link class="back" :to="{name:'materials',params:{projectId}}">‹ 返回素材库</router-link><el-button tag="a" :href="legacy">完整上传工作台</el-button></div>
+ <div class="upload-head"><p>保存位置：<strong>{{storageSourceName}}</strong></p></div>
  <el-alert v-if="error" :title="error" type="error" :closable="false"/>
  <el-alert v-if="notice" :title="notice" type="info" :closable="false"/>
  <section class="upload-shell"><div v-if="!unresolved" ref="host" class="uppy-host" aria-label="Uppy 图片上传"></div><div v-else class="blocked"><b>原上传请求尚未核验</b><p>新上传已暂停。核验原请求后可继续处理已入库素材。</p><el-button v-if="recoverable" :loading="busy" @click="recoverSession">核验原上传请求</el-button></div>
@@ -482,7 +517,7 @@ onBeforeUnmount(()=>{
   <div class="upload-progress" aria-live="polite"><div class="progress-line"><span>{{ stage }}</span><b>{{ pct }}%</b></div><el-progress :percentage="pct" :stroke-width="8" :show-text="false"/><p>服务器已确认 {{ summary.confirmed }} / {{ summary.total }} 张 · 成功 {{ summary.uploaded }} · 失败 {{ summary.failed }}<template v-if="summary.chunks"> · 第 {{ summary.chunk }}/{{ summary.chunks }} 批</template></p><p v-if="summary.totalBytes">当前批网络传输 {{ Math.round(summary.ratio*100) }}% · {{ Math.round(summary.loaded/1024) }} / {{ Math.round(summary.totalBytes/1024) }} KB</p></div>
  </section>
  <section v-if="failedFiles.length" class="failed"><h3>失败文件（{{ failedFiles.length }}）</h3><ul><li v-for="row in failedFiles" :key="row.name+row.reason"><b>{{ row.name }}</b>：{{ row.reason }}</li></ul><small>仅展示前 50 条；重试只能基于服务器已确认的失败范围。</small><el-button size="small" @click="retryFailed">重试失败文件</el-button></section>
- <section class="after-upload"><el-button v-if="uploadedIds.length" type="primary" @click="viewUploaded">查看已上传素材（{{ uploadedIds.length }} 张）</el-button><el-button v-if="batchIds.length" @click="continueConfirmation">继续处理上传确认</el-button><el-button v-if="batchIds.length" @click="router.push({name:'materials',params:{projectId},query:{source_batch_id:batchIds[batchIds.length-1]}})">按批次筛选</el-button><a v-if="batchIds.length" :href="legacyAi">本批次 AI 预标注</a><el-button :disabled="busy||unresolved" @click="fresh">再选一批</el-button><el-button v-if="!batchIds.length&&!unresolved" @click="retry">重新加载上传界面</el-button></section>
+ <section class="after-upload"><el-button v-if="uploadedIds.length" type="primary" @click="viewUploaded">查看已上传素材（{{ uploadedIds.length }} 张）</el-button><el-button v-if="batchIds.length" @click="continueConfirmation">继续处理上传确认</el-button><el-button v-if="batchIds.length" @click="router.push(materialsTarget({source_batch_id:batchIds[batchIds.length-1]}))">按批次筛选</el-button><el-button v-if="batchIds.length" @click="router.push(aiBatchTarget())">本批次 AI 预标注</el-button><el-button :disabled="busy||unresolved" @click="fresh">再选一批</el-button><el-button v-if="!batchIds.length&&!unresolved" @click="retry">重新加载上传界面</el-button></section>
  <section ref="confirmationHost" class="confirmation-host" aria-label="上传后处理"></section>
  <el-dialog :model-value="!!preview" :title="preview?.name||'素材预览'" width="min(960px,94vw)" @close="preview=null"><img v-if="preview" :src="preview.url" :alt="preview.name" class="preview-image"></el-dialog>
 </section></template>

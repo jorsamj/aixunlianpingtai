@@ -6,9 +6,7 @@ import {browseError} from '../api/model-browse';
 import LabelEditor from '../components/LabelEditor.vue';
 import LabelUnify from '../components/LabelUnify.vue';
 import LabelAudit from '../components/LabelAudit.vue';
-import {safeReturnHref} from '../views/native-workspace';
 const route=useRoute(),router=useRouter(),projectId=String(route.params.projectId),controller=new AbortController();
-const returnToHref=computed(()=>safeReturnHref(route.query.returnTo));
 const items=shallowRef<ProjectLabel[]>([]),governance=shallowRef<ProjectLabel[]>([]),busy=shallowRef(false),error=shallowRef(''),notice=shallowRef(''),usageReady=shallowRef(false);
 const loaded=shallowRef(false);
 const editing=shallowRef(false),selected=shallowRef<ProjectLabel|null>(null),writePending=shallowRef(false),unifyPending=shallowRef(false),deleting=shallowRef<ProjectLabel|null>(null),deleteBusy=shallowRef(false),deleteUnknown=shallowRef(false),deleteError=shallowRef('');
@@ -47,13 +45,15 @@ async function remove(){
 async function checkDeletion(){deleteBusy.value=true;deleteError.value='';try{await verifyDelete()}catch(cause){if(!controller.signal.aborted)deleteError.value=browseError(cause)}finally{deleteBusy.value=false}}
 function openUnify(){if(blocked.value)return;tab.value='unify';if(!usageReady.value)void load(true)}
 function beforeUnload(event:BeforeUnloadEvent){if(blocked.value){event.preventDefault();event.returnValue=''}}
+function beforeLeave(event:Event){if(blocked.value)event.preventDefault();}
 window.addEventListener('beforeunload',beforeUnload);
+window.addEventListener('workspace-before-leave',beforeLeave);
 onBeforeRouteLeave(()=>!blocked.value);
-onBeforeUnmount(()=>{controller.abort();readController?.abort();window.removeEventListener('beforeunload',beforeUnload)});
+onBeforeUnmount(()=>{controller.abort();readController?.abort();window.removeEventListener('beforeunload',beforeUnload);window.removeEventListener('workspace-before-leave',beforeLeave)});
 void load(tab.value==='unify');
 </script>
 <template><section class="labels-page" aria-label="标签管理">
- <div class="page-toolbar"><div class="label-tabs" role="group" aria-label="标签工作区"><el-button :aria-pressed="tab==='catalog'" class="workspace-action-tertiary" :disabled="blocked" @click="tab='catalog'">标签目录</el-button><el-button :aria-pressed="tab==='unify'" class="workspace-action-tertiary" :disabled="blocked" @click="openUnify">统一历史标签</el-button><el-button :aria-pressed="tab==='audit'" class="workspace-action-tertiary" :disabled="blocked" @click="tab='audit'">标签审计与修复</el-button></div><div class="label-tools"><el-button v-if="returnToHref" tag="a" :href="returnToHref" class="workspace-action-ghost">返回来源</el-button><el-button class="workspace-action-ghost" :disabled="blocked" @click="load()" :loading="busy">刷新标签</el-button><el-button type="primary" :disabled="blocked" @click="edit(null)">新增标签</el-button></div></div>
+ <div class="page-toolbar"><div class="label-tabs" role="group" aria-label="标签工作区"><el-button :aria-pressed="tab==='catalog'" class="workspace-action-tertiary" :disabled="blocked" @click="tab='catalog'">标签目录</el-button><el-button :aria-pressed="tab==='unify'" class="workspace-action-tertiary" :disabled="blocked" @click="openUnify">统一历史标签</el-button><el-button :aria-pressed="tab==='audit'" class="workspace-action-tertiary" :disabled="blocked" @click="tab='audit'">标签审计与修复</el-button></div><div class="label-tools"><el-button class="workspace-action-ghost" :disabled="blocked" @click="load()" :loading="busy">刷新标签</el-button><el-button type="primary" :disabled="blocked" @click="edit(null)">新增标签</el-button></div></div>
  <el-alert v-if="error" :title="error" type="error" :closable="false"/><p v-if="notice" role="status">{{notice}}</p>
  <dl class="label-summary workspace-inline-facts" aria-label="标签概览"><div><dt>有效标签</dt><dd>{{loaded?items.length:'—'}}</dd></div><div><dt>历史停用</dt><dd>{{loaded?previousDisabled:'—'}}</dd></div><div><dt>当前筛选</dt><dd>{{loaded?filtered.length:'—'}}</dd></div><div><dt>引用统计</dt><dd>{{loaded?(usageReady?'已读取':'未读取'):'未读取'}}</dd></div></dl>
  <section v-show="tab==='catalog'" class="label-catalog"><form class="label-search" @submit.prevent="applySearch"><el-input v-model="search" aria-label="搜索标签" placeholder="搜索编码、名称或别名" clearable @clear="applySearch"/><el-button class="workspace-action-secondary" native-type="submit">查询</el-button><span v-if="previousDisabled">{{previousDisabled}} 个历史停用标签保留原类别 ID</span><el-button v-if="!usageReady" :loading="busy" @click="load(true)">读取引用统计</el-button></form>

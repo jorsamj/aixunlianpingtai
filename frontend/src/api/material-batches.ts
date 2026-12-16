@@ -128,6 +128,7 @@ export function markMaterialsReady(projectId:string,selection:MaterialBatchSelec
 
 export function estimateMaterialDeletion(
   projectId: string, selection: string[] | MaterialBatchSelection, signal: AbortSignal,
+  deletionOptions: {clear_project?: boolean; project_name_confirmation?: string} = {},
 ) {
   const selectionSpec: MaterialBatchSelection = Array.isArray(selection)
     ? {scope: 'SELECTED', image_ids: selection}
@@ -137,13 +138,14 @@ export function estimateMaterialDeletion(
     body: JSON.stringify({
       operation: 'DELETE_INDEX',
       selection_spec: selectionSpec,
-      options: {},
+      options: deletionOptions,
     }),
   });
 }
 
 export function createMaterialDeletion(
   projectId: string, estimate: MaterialBatchEstimate, signal: AbortSignal,
+  deletionOptions: {clear_project?: boolean; project_name_confirmation?: string} = {},
 ) {
   const preview = estimate.deletion_preview;
   if (!preview?.plan_id || !preview.confirmation_credential)
@@ -154,6 +156,7 @@ export function createMaterialDeletion(
       operation: 'DELETE_INDEX',
       selection_spec: estimate.selection_spec,
       options: {
+        ...deletionOptions,
         deletion_plan_id: preview.plan_id,
         confirmation_credential: preview.confirmation_credential,
       },

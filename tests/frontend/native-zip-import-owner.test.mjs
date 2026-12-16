@@ -52,8 +52,9 @@ test('Uppy chunked upload, resume and pause owners remain intact on the native p
   assert.match(page,/await runtime\.cancelJob\?\.\(job\.id,true\);syncJobs\(\)/);
   assert.match(runtime,/if\(!skipConfirm&&!window\.confirm/);
   assert.match(page,/@click="cancelJob">确认取消任务/);
-  assert.match(page,/const legacy=legacyUrl\(projectId,'数据集','','','material-zip'\)\+'&'/);
-  assert.match(page,/完整 ZIP 工作台/);
+  assert.doesNotMatch(page,/legacyUrl\(projectId,'数据集','','','material-zip'\)/);
+  assert.doesNotMatch(page,/完整 ZIP 工作台/);
+  assert.match(page,/function materialsTarget/,'returning to the material library keeps the inherited scope');
   // The original runtime/adapter contracts stay untouched.
   assert.match(adapter,/export async function mountUppyZipAdapter/);
   assert.match(runtime,/export async function uploadZipMultipartJob/);

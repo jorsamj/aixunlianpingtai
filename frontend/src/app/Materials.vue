@@ -1,22 +1,25 @@
 <script setup lang="ts">
-import {computed,onBeforeUnmount,ref} from 'vue';
+import {computed,onBeforeUnmount,onMounted,ref} from 'vue';
 import {useRoute,useRouter} from 'vue-router';
-import {Collection, Files, MagicStick, Refresh, Upload} from '@element-plus/icons-vue';
+import {ArrowDown,Files,Upload} from '@element-plus/icons-vue';
 import MaterialLibrary from '../views/MaterialLibrary.vue';
 import MaterialBatchGovernance from '../components/MaterialBatchGovernance.vue';
 import MaterialDatasets from '../components/MaterialDatasets.vue';
-import OverflowActionMenu from '../components/OverflowActionMenu.vue';
 import type {MaterialContext,MaterialFilters,MaterialHistory,MaterialMemory} from '../types/materials';
 import {request} from './http';
 import {useWorkspace} from './main';
-import {legacyUrl} from './navigation';
 import {safeReturnHref} from '../views/native-workspace';
 import {freezeAiMaterials,summarizeAiMaterials} from '../api/ai-annotation-create';
 import {browseError} from '../api/model-browse';
 import {materialSelectionKey,readMaterialSelection,saveMaterialSelection,startAnnotationQueue,validMaterialRevision} from './material-selection';
+import {storageSourcesUrl,type StorageSource} from './storage-management';
+
+type UploadSource={id:string;name:string;enabled:boolean;is_default:boolean};
+type BulkAction='annotate'|'review'|'ai'|'quality'|'negative'|'governance'|'classify'|'ready'|'export';
 
 const route=useRoute(),router=useRouter(),controller=new AbortController();
 const returnToHref=computed(()=>safeReturnHref(route.query.returnTo));
+const materialBack=computed(()=>route.fullPath);
 onBeforeUnmount(()=>controller.abort());
 const projectId=String(route.params.projectId);
 const workspace=useWorkspace(),actorKey=workspace.actorKey;
@@ -29,7 +32,7 @@ const selectionKey=materialSelectionKey(actorKey,projectId);
 const storageFailed=ref(false);
 const aiHandoffError=ref('');
 const aiHandoffBusy=ref(false);
-const filterKeys=['query','label','annotation_state','quality_status','storage_source_id','source_batch_id','created_from','created_to','dataset_id'] as const;
+const filterKeys=['query','label','annotation_state','processing_status','quality_status','storage_source_id','source_batch_id','created_from','created_to','dataset_id'] as const;
 const queryValue=(key:string)=>typeof route.query[key]==='string'?route.query[key] as string:'';
 const filters=Object.fromEntries(filterKeys.map(key=>[key,queryValue(key)])) as unknown as MaterialFilters;
 const page=Number(queryValue('page'));
@@ -38,7 +41,7 @@ let restoredExplicit:string[]|undefined;
 let explicitRevision:number|undefined;
 const scopeKey=selectionKey+':filtered';
 let filteredScope:{filters?:MaterialFilters;excludedItems?:string[];selectionRevision?:number}|undefined;
-try {
+try{
   const stored=readMaterialSelection(actorKey,projectId);
   if(stored){
     explicitRevision=stored.revision;
@@ -56,32 +59,75 @@ let current:MaterialMemory={
   selectionRevision:restoredScope?filteredScope?.selectionRevision:undefined,
 };
 const library=ref<InstanceType<typeof MaterialLibrary>>();
-const governance=ref(false),governanceScope=ref<{ids:string[];filters:MaterialFilters;excluded?:string[];revision?:number}>();
+const governance=ref(false),governanceOperation=ref<'usage'|'ready'>('usage');
+const governanceScope=ref<{ids:string[];filters:MaterialFilters;excluded?:string[];revision?:number}>();
 const datasets=ref(false),datasetSelection=ref<string[]>([]);
 const datasetFilters=ref<MaterialFilters>(filters);
 const datasetExclusions=ref<string[]>();
-function openDatasets(){
-  datasetSelection.value=[...current.selectedItems];datasetFilters.value={...current.filters};
-  datasetExclusions.value=current.filteredAll?[...(current.excludedItems||[])]:undefined;datasets.value=true;
-}
+const uploadDialog=ref(false),uploadSource=ref('default_local'),uploadSourcesLoaded=ref(false),uploadSourcesError=ref('');
+const uploadSources=ref<UploadSource[]>([]);
 
-function routeQuery(value:MaterialMemory):Record<string,string> {
+function safeBackPath(value:unknown){
+  if(typeof value!=='string'||!value.startsWith('/projects/'))return undefined;
+  const target=router.resolve(value);
+  return target.matched.length&&target.params.projectId===projectId?value:undefined;
+}
+function routeQuery(value:MaterialMemory):Record<string,string>{
   const query:Record<string,string>={};
   for(const key of filterKeys)if(value.filters[key])query[key]=value.filters[key];
   if(value.page>1)query.page=String(value.page);
   if(value.layout==='list')query.layout='list';
   if(value.detailId)query.detail=value.detailId;
+  if(returnToHref.value)query.returnTo=returnToHref.value;
+  const back=safeBackPath(route.query.back);
+  if(back)query.back=back;
   return query;
 }
-
-function original(action:string,page='数据集',id=''){
-  const extra=new URLSearchParams({return_query:new URLSearchParams(routeQuery(current)).toString()});
-  if(id)extra.set('material_id',id);
-  return legacyUrl(projectId,page,'','',action)+'&'+extra;
+function childQuery():Record<string,string>{
+  const query={...routeQuery(current)};
+  if(returnToHref.value)query.returnTo=returnToHref.value;
+  query.back=materialBack.value;
+  return query;
 }
-
+function openDatasets(){
+  datasetSelection.value=[...current.selectedItems];
+  datasetFilters.value={...current.filters};
+  datasetExclusions.value=current.filteredAll?[...(current.excludedItems||[])]:undefined;
+  datasets.value=true;
+}
+function uploadSourceOptions(){
+  const rows=uploadSources.value.length?uploadSources.value:[{id:'default_local',name:'平台本地存储',enabled:true,is_default:true}];
+  const options=rows.filter(row=>row.enabled).map(row=>({id:row.id,name:row.name||row.id}));
+  if(!options.length)options.push({id:'default_local',name:'平台本地存储'});
+  return options;
+}
+async function loadUploadSources(){
+  if(uploadSourcesLoaded.value)return;
+  uploadSourcesLoaded.value=true;uploadSourcesError.value='';
+  try{
+    const result=await request<{items:StorageSource[]}>(storageSourcesUrl,{signal:controller.signal});
+    if(!Array.isArray(result.items))throw new Error('存储来源响应无效');
+    uploadSources.value=result.items.map(row=>({id:row.id,name:row.name||row.id,enabled:row.enabled!==false,is_default:row.is_default===true}));
+    const options=uploadSourceOptions();
+    if(!options.some(row=>row.id===uploadSource.value))uploadSource.value=(options.find(row=>row.id==='default_local')||options.find(row=>row.id==='default_local')||options[0]||{id:'default_local'}).id;
+  }catch(cause){
+    uploadSourcesError.value='保存位置读取失败，将使用平台本地存储。';
+    if(!controller.signal.aborted)uploadSources.value=[];
+  }
+}
+function openUploadDialog(){
+  void loadUploadSources();
+  uploadDialog.value=true;
+}
+function goUpload(kind:'images'|'zip',source?:string){
+  const query:Record<string,string|undefined>={...routeQuery(current),back:materialBack.value};
+  if(kind==='images')query.target_storage_source_id=source||uploadSource.value||'default_local';
+  uploadDialog.value=false;
+  if(kind==='images')void router.push({name:'material-upload',params:{projectId},query});
+  else void router.push({name:'material-zip-import',params:{projectId},query});
+}
 const context:MaterialContext={
-  projectId,actorKey:workspace.actorKey,signal:controller.signal,get:request,
+  projectId,projectName:workspace.projects.find(project=>project.id===projectId)?.name||'',actorKey,signal:controller.signal,get:request,
   memory:{
     get materials(){return current},
     set materials(value:MaterialMemory|undefined){
@@ -105,31 +151,34 @@ const context:MaterialContext={
         void router.replace({name:'materials',params:{projectId},query});
     },
   },
+  renameMaterial,
+  openNativeUpload(source){goUpload('images',source)},
+  openNativeZip(){goUpload('zip')},
+  openUploadTasks(){void router.push({name:'upload-tasks',params:{projectId},query:{...routeQuery(current),back:materialBack.value}})},
+  history,
   legacyMaterials(action,id){
-    if(action==='annotate'){openAnnotation(id);return}
-    location.assign(original(action==='upload'?'material-upload':'material-manage','数据集',id));
-  },
-  async renameMaterial(id,name){
-    const result=await request<{ok:boolean;image:{id:string;filename:string}}>(
-      `/api/v47/projects/${encodeURIComponent(projectId)}/images/${encodeURIComponent(id)}`,
-      {method:'PUT',body:JSON.stringify({name})},
-    );
-    if(result.ok!==true||result.image?.id!==id||!result.image.filename)throw new Error('改名结果待核对');
-    return result.image.filename;
-  },
-  openNativeUpload(){void router.push({name:'material-upload',params:{projectId}})},
-  openNativeZip(){void router.push({name:'material-zip-import',params:{projectId},query:routeQuery(current)})},
-  openUploadTasks(){void router.push({name:'upload-tasks',params:{projectId}})},
-  history(id,page,signal,algorithmId=''){
-    // Existing read-only history contract uses POST to carry the material scope.
-    return request<MaterialHistory>(`/api/v62/projects/${encodeURIComponent(projectId)}/training-materials/history`,{
-      method:'POST',signal,body:JSON.stringify({image_id:id,algorithm_asset_id:algorithmId,page,page_size:20}),
-    });
+    if(action==='annotate'&&id){openAnnotation(id);return}
+    if(action==='upload'){goUpload('images');return}
   },
 };
-
-function openAnnotation(image?:string){
-  void router.push({name:'formal-annotation',params:{projectId},query:{...routeQuery(current),image,return_scroll:String(window.scrollY)}});
+async function renameMaterial(id:string,name:string){
+  const result=await request<{ok:boolean;image:{id:string;filename:string}}>(
+    `/api/v47/projects/${encodeURIComponent(projectId)}/images/${encodeURIComponent(id)}`,
+    {method:'PUT',body:JSON.stringify({name})},
+  );
+  if(result.ok!==true||result.image?.id!==id||!result.image.filename)throw new Error('改名结果待核对');
+  return result.image.filename;
+}
+function history(id:string,page:number,signal:AbortSignal,algorithmId=''){
+  return request<MaterialHistory>(`/api/v62/projects/${encodeURIComponent(projectId)}/training-materials/history`,{
+    method:'POST',signal,body:JSON.stringify({image_id:id,algorithm_asset_id:algorithmId,page,page_size:20}),
+  });
+}
+function openAnnotation(image?:string,review=false){
+  const query:Record<string,string>={...routeQuery(current),back:materialBack.value,return_scroll:String(window.scrollY)};
+  if(image)query.image=image;
+  if(review)query.review='1';
+  void router.push({name:'formal-annotation',params:{projectId},query});
 }
 function annotateSelection(){
   if(storageFailed.value||current.filteredAll||!current.selectedItems.length)return;
@@ -139,38 +188,62 @@ function annotateSelection(){
     aiHandoffError.value='当前选择无法恢复。请重新选择要标注的图片。';return;
   }
   void router.push({name:'formal-annotation',params:{projectId},query:{
-    ...routeQuery(current),image:queue.ids[0],selected:queue.id,return_scroll:String(window.scrollY),
+    ...routeQuery(current),back:materialBack.value,image:queue.ids[0],selected:queue.id,return_scroll:String(window.scrollY),
   }});
 }
-async function locationFor(action:string,page:string){
-  if(action==='material-upload'){context.openNativeUpload?.();return}
-  if(action==='material-zip'){context.openNativeZip?.();return}
+function pushAiForImage(id:string){
+  if(!actorKey||workspace.actorKey!==actorKey)return;
+  aiHandoffError.value='';
+  void router.push({name:'ai-create',params:{projectId},
+    query:{...routeQuery(current),material_scope:'selected',back:materialBack.value},
+    state:{aiCreateSelection:{projectId,actorKey,imageIds:[id],exclusions:[]}}});
+}
+function pushCleaning(selection:{scope:'SELECTED'|'FILTERED';image_ids?:string[];filters?:Record<string,unknown>;excluded_image_ids?:string[];repository_revision?:number},count:number){
+  return router.push({name:'native-cleaning',params:{projectId},
+    query:{material_scope:'inherited',back:materialBack.value,...(returnToHref.value?{returnTo:returnToHref.value}:{})},
+    state:{cleanMaterialScope:{projectId,actorKey,selection,count}} as unknown as Record<string, never>});
+}
+function openGovernance(operation:'usage'|'ready'){
+  governanceOperation.value=operation;
+  governanceScope.value={ids:[...current.selectedItems],filters:{...current.filters},
+    excluded:current.filteredAll?[...(current.excludedItems||[])]:undefined,revision:current.selectionRevision};
+  governance.value=true;
+}
+async function locationFor(action:string){
+  if(action==='material-upload'){goUpload('images');return}
+  if(action==='material-zip'){goUpload('zip');return}
   if(action==='material-clean'){
     aiHandoffError.value='';
-    if(!current.filteredAll&&!current.selectedItems.length){await router.push({name:'native-cleaning',params:{projectId}});return}
+    if(!current.filteredAll&&!current.selectedItems.length){
+      await router.push({name:'native-cleaning',params:{projectId},
+        query:{back:materialBack.value,...(returnToHref.value?{returnTo:returnToHref.value}:{})}});
+      return;
+    }
     const {filters:scope,resultTotal}=current;
     const excluded=[...new Set(current.excludedItems||[])];
     if(current.filteredAll&&(!Number.isSafeInteger(resultTotal)||!Number.isSafeInteger(current.selectionRevision)||excluded.length>500||['needs_review','partial'].includes(scope.annotation_state))){
       aiHandoffError.value='当前范围无法安全交给清洗。请刷新并重新全选筛选结果。';return;
     }
     const {label,storage_source_id,...other}=scope;
-    const filters=Object.fromEntries(Object.entries(other).filter(([,value])=>!!value.trim()));
-    const selection=current.filteredAll?{scope:'FILTERED',filters:{...filters,
+    const serverFilters=Object.fromEntries(Object.entries(other).filter(([,value])=>typeof value==='string'&&value.trim())) as Record<string,unknown>;
+    const selection=current.filteredAll?{scope:'FILTERED' as const,filters:{...serverFilters,
       ...(label.trim()?{labels:[label.trim()]}:{}),...(storage_source_id.trim()?{storage_source_ids:[storage_source_id.trim()]}:{})},
       excluded_image_ids:excluded,repository_revision:current.selectionRevision}
-      :{scope:'SELECTED',image_ids:[...current.selectedItems]};
+      :{scope:'SELECTED' as const,image_ids:[...current.selectedItems]};
     const count=current.filteredAll?resultTotal!-excluded.length:current.selectedItems.length;
     if(count<1){aiHandoffError.value='当前选择没有可交给清洗的素材。';return}
-    await router.push({name:'native-cleaning',params:{projectId},query:{material_scope:'inherited'},
-      state:{cleanMaterialScope:{projectId,actorKey,selection,count}}});
+    await pushCleaning(selection,count);
     return;
   }
-  if(action==='material-negative'){await router.push({name:'algorithm-negative-pool',params:{projectId}});return}
-  if(action==='material-manage'){
-    governanceScope.value={ids:[...current.selectedItems],filters:{...current.filters},
-      excluded:current.filteredAll?[...(current.excludedItems||[])]:undefined,revision:current.selectionRevision};
-    governance.value=true;return;
+  if(action==='material-negative'){
+    if(current.filteredAll||!current.selectedItems.length){aiHandoffError.value='请先明确勾选要加入负样本池的素材。';return}
+    if(current.selectedItems.length>200){aiHandoffError.value='一次负样本池成员操作最多 200 张，请缩小明确选择。';return}
+    if(storageFailed.value){aiHandoffError.value='浏览器无法保留当前选择，请刷新后重试。';return}
+    await router.push({name:'algorithm-negative-pool',params:{projectId},query:{back:materialBack.value,...(returnToHref.value?{returnTo:returnToHref.value}:{})}});
+    return;
   }
+  if(action==='material-manage'){openGovernance('usage');return}
+  if(action==='material-labels'){await router.push({name:'labels',params:{projectId},query:{back:materialBack.value}});return}
   if(action==='material-ai'){
     if(!actorKey||workspace.actorKey!==actorKey||aiHandoffBusy.value)return;
     aiHandoffError.value='';
@@ -182,7 +255,7 @@ async function locationFor(action:string,page:string){
       let frozen:{selection_ref:string;count:number;repository_revision:number}|undefined;
       const exclusions=[...new Set(snapshot.excludedItems||[])];
       if(snapshot.filteredAll){
-        if(scope.storage_source_id||scope.source_batch_id||scope.quality_status||scope.created_from||scope.created_to||scope.dataset_id
+        if(scope.storage_source_id||scope.source_batch_id||scope.processing_status||scope.quality_status||scope.created_from||scope.created_to||scope.dataset_id
           ||scope.annotation_state==='needs_review')
           throw new Error('当前筛选包含 AI 冻结接口未支持的条件，已保留当前选择。');
         if(!Number.isSafeInteger(snapshot.resultTotal)||!Number.isSafeInteger(snapshot.selectionRevision)||exclusions.length>10000)
@@ -191,124 +264,135 @@ async function locationFor(action:string,page:string){
           annotation_state:scope.annotation_state||null},{image_ids:[],excluded_image_ids:[]},controller.signal);
         if(prepared.count!==snapshot.resultTotal||prepared.repository_revision!==snapshot.selectionRevision)
           throw new Error('筛选范围版本已变化，请刷新并重新全选筛选结果。');
-        // The existing freezer unions the current filter after reading prior exclusions.
-        // Bind exclusions in the summary and task input, after freezing the base set.
         const summary=await summarizeAiMaterials(projectId,{image_ids:[],previous_ref:prepared.selection_ref,excluded_image_ids:exclusions},controller.signal);
         if(summary.count!==prepared.count-exclusions.length||summary.repository_revision!==prepared.repository_revision)
-          throw new Error('筛选范围或排除项已变化，请刷新并重新核对。');
+          throw new Error('筛选范围或排除项已变化，请刷新后重新核对。');
         frozen={selection_ref:prepared.selection_ref,count:prepared.count,repository_revision:prepared.repository_revision};
       }
       if(controller.signal.aborted||workspace.actorKey!==actorKey||JSON.stringify(current)!==JSON.stringify(snapshot))
         throw new Error('当前素材范围已变化，请重新进入。');
       await router.push({name:'ai-create',params:{projectId},
-        query:{...scope,material_scope:frozen?'frozen':imageIds.length?'selected':'filters'},
+        query:{...scope,material_scope:frozen?'frozen':imageIds.length?'selected':'filters',back:materialBack.value},
         state:frozen||imageIds.length?{aiCreateSelection:{projectId,actorKey,imageIds,frozen,exclusions}}:undefined});
     }catch(cause){if(!controller.signal.aborted)aiHandoffError.value=browseError(cause)}
     finally{aiHandoffBusy.value=false}
     return;
   }
-  if(page==='标签管理'){void router.push({name:'labels',params:{projectId}});return}
-  location.assign(original(action,page))
 }
-
-const primaryActions=[
-  ['上传图片','material-upload','数据集',Upload],
-  ['ZIP 数据集导入','material-zip','数据集',Files],
-  ['AI 预标注','material-ai','自动标注及清洗',MagicStick],
-] as const;
-
-const secondaryActions=[
-  ['算法负样本池','material-negative','数据集'],
-  ['标签管理','material-labels','标签管理'],
-  ['删除与安全审核','material-integrity','数据集'],
-] as const;
+function onCard(action:'annotate'|'review'|'ai'|'quality'|'negative',id:string){
+  if(action==='annotate'||action==='review'){openAnnotation(id,action==='review');return}
+  if(action==='ai'){pushAiForImage(id);return}
+  if(action==='quality'){void pushCleaning({scope:'SELECTED',image_ids:[id]},1);return}
+  if(action==='negative'){void router.push({name:'algorithm-negative-pool',params:{projectId},query:{material_id:id,back:materialBack.value,...(returnToHref.value?{returnTo:returnToHref.value}:{})}})}
+}
+function onBulk(action:BulkAction){
+  if(action==='annotate'){
+    if(current.filteredAll||!current.selectedItems.length){aiHandoffError.value='筛选全选不能直接逐张标注，请保留筛选并明确勾选素材。';return}
+    annotateSelection();return;
+  }
+  if(action==='ai'){void locationFor('material-ai');return}
+  if(action==='quality'){void locationFor('material-clean');return}
+  if(action==='negative'){void locationFor('material-negative');return}
+  if(action==='governance'||action==='classify'){openGovernance('usage');return}
+  if(action==='ready'){openGovernance('ready');return}
+}
+function moreAction(command:string){
+  if(command==='refresh'){void library.value?.refresh();return}
+  if(command==='upload-tasks'){void router.push({name:'upload-tasks',params:{projectId},query:{...routeQuery(current),back:materialBack.value}});return}
+  if(command==='datasets'){openDatasets();return}
+  if(command==='public-negative'){void router.push({name:'public-negative-pool',params:{projectId},query:{back:materialBack.value,...(returnToHref.value?{returnTo:returnToHref.value}:{})}});return}
+  if(command==='algorithm-negative'){void router.push({name:'algorithm-negative-pool',params:{projectId},query:{back:materialBack.value,...(returnToHref.value?{returnTo:returnToHref.value}:{})}});return}
+  if(command==='labels'){void locationFor('material-labels');return}
+  if(command==='governance'){openGovernance('usage');return}
+  if(command==='quality'){void locationFor('material-clean');return}
+  if(command==='audit'){void router.push({name:'quality-centre',params:{projectId},query:{tab:'audit',back:materialBack.value,...(returnToHref.value?{returnTo:returnToHref.value}:{})}});return}
+  if(command==='clear-project'){library.value?.openClearProject()}
+}
+onMounted(()=>{
+  if(route.query.upload!=='1')return;
+  openUploadDialog();
+  const query={...route.query};delete query.upload;
+  void router.replace({name:'materials',params:{projectId},query});
+});
 </script>
 
 <template>
-  <MaterialLibrary ref="library" :context="context" :compact="compact" :restore-scroll="returnScroll" standalone delete-enabled>
-    <template #actions="{refresh,loading}">
-       <nav class="material-actions" aria-label="素材操作">
-        <a v-if="returnToHref" class="workspace-action-ghost" :href="returnToHref">返回来源</a>
-        <div class="material-action-group" role="group" aria-label="导入与标注">
-          <el-button v-for="[label,action,page,icon] in compact?primaryActions:primaryActions.slice(0,1)" :icon="icon" :key="label" :type="action==='material-upload'?'primary':'default'" :class="{'workspace-action-tertiary':action!=='material-upload'}" :loading="action==='material-ai'&&aiHandoffBusy" @click="locationFor(action,page)">{{label}}</el-button>
-        </div>
-        <OverflowActionMenu v-if="!compact" label="更多素材操作">
-          <el-dropdown-item @click="locationFor('material-zip','数据集')">ZIP 数据集导入</el-dropdown-item>
-          <el-dropdown-item @click="context.openUploadTasks?.()">上传任务</el-dropdown-item>
-          <el-dropdown-item :disabled="loading" @click="refresh()">刷新素材</el-dropdown-item>
-          <el-dropdown-item @click="openDatasets">数据集目录</el-dropdown-item>
-          <el-dropdown-item @click="locationFor('material-manage','数据集')">批量治理</el-dropdown-item>
-          <el-dropdown-item @click="router.push({name:'public-negative-pool',params:{projectId}})">项目公共负样本池</el-dropdown-item>
-          <el-dropdown-item v-for="[label,action,page] in secondaryActions" :key="label" @click="locationFor(action,page)">{{label}}</el-dropdown-item>
-          <el-dropdown-item><a tabindex="-1" :href="original('material-manage')">素材治理工作台</a></el-dropdown-item>
-        </OverflowActionMenu>
-        <details v-else class="material-auxiliary">
-         <summary>目录、任务与治理</summary>
-         <div class="material-action-group material-action-utilities">
-          <el-button link @click="context.openUploadTasks?.()">上传任务</el-button>
-          <el-button link :icon="Refresh" :disabled="loading" @click="refresh()">刷新素材</el-button>
-         </div>
-        <div class="material-action-group material-action-more" role="group" aria-label="目录与治理">
-          <el-button :icon="Collection" link @click="openDatasets">数据集目录</el-button>
-          <el-button tag="router-link" link :to="{name:'public-negative-pool',params:{projectId}}">项目公共负样本池</el-button>
-          <el-button link @click="locationFor('material-clean','自动标注及清洗')">素材清洗</el-button>
-          <el-button link @click="locationFor('material-manage','数据集')">批量治理</el-button>
-          <OverflowActionMenu label="更多素材操作">
-            <el-dropdown-item v-for="[label,action,page] in secondaryActions" :key="label" @click="locationFor(action,page)">{{label}}</el-dropdown-item>
-            <el-dropdown-item><a tabindex="-1" :href="original('material-manage')">素材治理工作台</a></el-dropdown-item>
-          </OverflowActionMenu>
-         </div>
-        </details>
-      </nav>
+  <MaterialLibrary ref="library" :context="context" :compact="compact" :restore-scroll="returnScroll" standalone delete-enabled @card="onCard" @bulk="onBulk">
+    <template #actions>
+      <div class="material-action-group" role="group" aria-label="素材操作">
+        <el-button type="primary" :icon="Upload" @click="openUploadDialog">上传素材</el-button>
+        <el-dropdown trigger="click" placement="bottom-end" popper-class="material-more-menu" @command="moreAction">
+          <el-button>更多操作<el-icon class="el-icon--right"><ArrowDown/></el-icon></el-button>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item command="upload-tasks">上传任务</el-dropdown-item>
+              <el-dropdown-item command="refresh">刷新素材</el-dropdown-item>
+              <el-dropdown-item command="datasets" divided>数据集目录</el-dropdown-item>
+              <el-dropdown-item command="public-negative">项目公共负样本池</el-dropdown-item>
+              <el-dropdown-item command="algorithm-negative">算法负样本池</el-dropdown-item>
+              <el-dropdown-item command="labels">标签管理</el-dropdown-item>
+              <el-dropdown-item command="governance" divided>素材治理</el-dropdown-item>
+              <el-dropdown-item command="quality">素材清洗</el-dropdown-item>
+              <el-dropdown-item command="audit">质量与完整性审计</el-dropdown-item>
+              <el-dropdown-item command="clear-project" divided class="danger-item">清空项目素材库</el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
+      </div>
+    </template>
+    <template #notices>
       <el-alert v-if="storageFailed" title="浏览器无法保留选择，刷新或离开页面后需重新核对。" type="warning" :closable="false"/>
       <el-alert v-if="aiHandoffError" :title="aiHandoffError" type="error" :closable="false"/>
     </template>
-    <template v-if="!compact" #selection-actions="{explicit}">
-      <el-button v-if="explicit" :disabled="storageFailed" type="primary" @click="annotateSelection">标注</el-button>
-      <small v-else>筛选全选可用于批量任务。逐张标注请在保留筛选的情况下明确勾选素材。</small>
-      <el-button :loading="aiHandoffBusy" @click="locationFor('material-ai','自动标注及清洗')">AI 标注</el-button>
-      <el-button @click="locationFor('material-clean','自动标注及清洗')">清洗</el-button>
-    </template>
   </MaterialLibrary>
   <MaterialBatchGovernance v-if="governanceScope" v-model:open="governance" :project-id="projectId" :actor-key="actorKey"
+    :initial-operation="governanceOperation"
     :ids="governanceScope.ids" :filters="governanceScope.filters" :filter-exclusions="governanceScope.excluded" :filter-revision="governanceScope.revision" @changed="library?.refresh()" />
   <MaterialDatasets v-model:open="datasets" :project-id="projectId" :actor-key="actorKey"
     :selected="datasetSelection" :filters="datasetFilters" :filter-exclusions="datasetExclusions" @changed="library?.refresh()" />
+  <el-dialog v-model="uploadDialog" title="上传素材" width="min(640px,94vw)" align-center append-to-body class="material-upload-dialog">
+    <div class="upload-location">
+      <label for="material-upload-source">保存位置</label>
+      <el-select id="material-upload-source" v-model="uploadSource" aria-label="保存位置" :disabled="!uploadSourceOptions().length">
+        <el-option v-for="row in uploadSourceOptions()" :key="row.id" :label="row.name" :value="row.id"/>
+      </el-select>
+      <p>图片上传保存到所选位置；ZIP 导入当前保存到平台本地存储。</p>
+      <el-alert v-if="uploadSourcesError" :title="uploadSourcesError" type="warning" :closable="false"/>
+    </div>
+    <div class="upload-choices">
+      <button type="button" class="upload-choice" @click="goUpload('images')">
+        <span class="upload-choice-icon"><el-icon><Upload/></el-icon></span>
+        <strong>上传图片</strong>
+        <span>图片文件</span>
+        <em>选择图片</em>
+      </button>
+      <button type="button" class="upload-choice" @click="goUpload('zip')">
+        <span class="upload-choice-icon"><el-icon><Files/></el-icon></span>
+        <strong>上传 ZIP</strong>
+        <span>图片 / 标注包</span>
+        <em>选择 ZIP</em>
+      </button>
+    </div>
+    <template #footer><el-button @click="uploadDialog=false">取消</el-button></template>
+  </el-dialog>
 </template>
 
 <style scoped>
-.material-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 16px;
-  padding-block-end: 8px;
-  border-bottom: 1px solid var(--ui-border, #e2e8f0);
-}
-.material-action-group {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-.material-action-utilities { margin-inline-start:auto; }
-.material-auxiliary{display:contents;}
-.material-auxiliary>summary{display:none;}
-.material-auxiliary::details-content{display:contents;}
-.material-action-more {
-  flex-basis:100%;
-  gap:4px 14px;
-  padding-top:6px;
-  border-top:1px solid var(--workspace-line);
-  font-size: 12px;
-  color: var(--workspace-muted, #52525b);
-}
-.material-actions :deep(.el-button) { margin: 0; }
-@media(max-width:600px){
- .material-actions{gap:4px;}
- .material-auxiliary{display:block;flex-basis:100%;}
- .material-auxiliary>summary{display:list-item;padding:6px 0;color:var(--ui-text-secondary);font-size:var(--ui-font-small);cursor:pointer;}
- .material-auxiliary::details-content{display:block;}
- .material-action-utilities{margin-inline-start:0;}
-}
+.material-action-group{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.material-action-group :deep(.el-button){margin:0}
+.upload-location{display:grid;gap:8px;margin-bottom:16px}
+.upload-location label{font-size:13px;font-weight:600;color:var(--ui-text)}
+.upload-location p{margin:0;color:var(--workspace-muted);font-size:12px;line-height:1.5}
+.upload-choice{border:1px solid var(--ui-border-soft);border-radius:12px;background:var(--workspace-surface);padding:20px 16px;display:flex;flex-direction:column;align-items:center;gap:6px;cursor:pointer;color:var(--ui-text);font:inherit;text-align:center;transition:border-color var(--ui-motion-fast) var(--ui-ease),box-shadow var(--ui-motion-fast) var(--ui-ease),transform var(--ui-motion-fast) var(--ui-ease)}
+.upload-choice:hover{border-color:var(--ui-primary);box-shadow:var(--ui-shadow-panel);transform:translateY(-1px)}
+.upload-choice:focus-visible{outline:2px solid var(--ui-focus);outline-offset:2px}
+.upload-choice-icon{display:grid;place-items:center;width:38px;height:38px;border-radius:10px;background:var(--ui-primary-soft);color:var(--ui-primary-strong);font-size:18px}
+.upload-choice strong{font-size:15px}
+.upload-choice span:not(.upload-choice-icon){color:var(--workspace-muted);font-size:12px}
+.upload-choice em{font-style:normal;margin-top:6px;color:var(--ui-primary-strong);font-size:12px;font-weight:650}
+@media(max-width:560px){.upload-choices{grid-template-columns:1fr}}
+.upload-choices{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+</style>
+<style>
+.material-more-menu .danger-item{color:var(--el-color-danger)}
 </style>

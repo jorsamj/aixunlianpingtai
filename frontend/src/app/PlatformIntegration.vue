@@ -5,7 +5,6 @@ import {browseError} from '../api/model-browse';
 import {useReadScope} from '../composables/useReadScope';
 import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
 import {request} from './http';
-import {legacyUrl} from './navigation';
 import {storageHealthLabel} from './storage-management';
 import {readWorkspaceSession,useWorkspace,workspaceActorKey} from './main';
 interface CredentialState {configured?:boolean;masked?:string;available?:boolean;error?:string;backend?:string;writable?:boolean;environment_name?:string}
@@ -44,7 +43,6 @@ const reads=useReadScope(controller);
 const config=ref<PlatformConfig|null>(null),publish=ref<PublishConfigBody|null>(null);
 const editing=ref(false),saving=ref(false),writeError=ref(''),notice=ref('');
 const form=reactive({base_url:'',access_key:'',access_secret:''});
-const legacyHref=legacyUrl(props.projectId,'平台对接');
 interface SyncOperation {operation_id:string;project_id:string;status:string;sync_type:string;current_phase:string;
  processed_products:number;total_products:number|null;error?:string}
 interface ConnectionStep {key:string;name:string;status:string;count?:number;detail?:string}
@@ -406,7 +404,6 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
    <div>
     <el-button class="workspace-action-ghost" :loading="reads.busy.platform||reads.busy.publish" @click="load">刷新对接配置</el-button>
     <router-link :to="{name:'external-migration',params:{projectId}}">新畅联迁移</router-link>
-    <el-button tag="a" :href="legacyHref" size="small" plain>旧版平台对接（兼容）</el-button>
    </div>
   </div>
 
@@ -543,7 +540,7 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
     <el-button class="workspace-action-ghost" size="small" :loading="reads.busy.publishPending" @click="readPublishReconciliation">刷新对账</el-button></header>
    <el-alert v-if="reads.errors.publishPending" :title="reads.errors.publishPending" type="warning" :closable="false"/>
    <template v-if="publishPending">
-    <p class="platform-note">未归属算法版本的本地模型：<strong>{{publishPending.total}}</strong> 个<template v-if="publishPending.hasNext">（仅显示前 20 个，请在原发布页查看全部）</template>。</p>
+<p class="platform-note">未归属算法版本的本地模型：<strong>{{publishPending.total}}</strong> 个<template v-if="publishPending.hasNext">（仅显示前 20 个，更多记录未在本页展开）</template>。</p>
     <el-table v-if="publishPending.items.length" :data="publishPending.items" row-key="model_key" size="small" max-height="240">
      <el-table-column label="模型" min-width="220"><template #default="{row}">{{row.name||row.file_name||row.path||'未提供'}}</template></el-table-column>
      <el-table-column label="类型" width="110"><template #default="{row}">{{row.type||row.format||'未提供'}}</template></el-table-column>

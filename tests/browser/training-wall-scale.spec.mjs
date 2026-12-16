@@ -141,7 +141,7 @@ test('the real desktop training wall pages 1500+ tasks with scoped history and d
       await expect(page.getByRole('button',{name:'上一页',exact:true})).toBeInViewport();
       await page.screenshot({path:info.outputPath(`training-wall-last-page-1280x720-zoom-${zoom*100}.png`),animations:'disabled'});
       const lastRow=page.getByRole('row').filter({hasText:'legacy-only-scale'});
-      const legacyDetail=lastRow.getByRole('link',{name:'详情',exact:true});
+      const legacyDetail=lastRow.getByRole('button',{name:'详情',exact:true});
       await legacyDetail.scrollIntoViewIfNeeded();
       await expect(legacyDetail).toBeInViewport({ratio:1});
       await expect(page.getByRole('button',{name:'上一页',exact:true})).toBeInViewport();

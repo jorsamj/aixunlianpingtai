@@ -23,7 +23,7 @@ test('Vue reconciles a committed algorithm creation after a gateway loses the re
 
   await page.setViewportSize({width: 1440, height: 900});
   await page.goto(entry);
-  await expect(page.getByRole('link', {name: '返回来源', exact: true})).toHaveAttribute('href', returnTo);
+  await expect(page.getByRole('button', {name: /返回旧版/, exact: false})).toBeVisible();
   const create = page.getByRole('button', {name: '新增本地算法', exact: true});
   await create.click();
   await page.getByRole('textbox', {name: '算法名称', exact: true}).fill(name);

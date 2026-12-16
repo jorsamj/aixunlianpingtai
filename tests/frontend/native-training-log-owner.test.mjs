@@ -87,7 +87,9 @@ test('native training page owns its log read and lifecycle writes explicitly',as
   assert.match(source,/runTrainingLifecycleAction\(projectId,id,action,signal\)/);
   assert.match(source,/deleteTrainingTaskRecord\(projectId,id,signal\)/);
   assert.match(source,/确认删除这条已结束训练任务记录/);
-  // The old complete-training-entry link stays available.
-  assert.match(source, /:href="bridge\(''\)">完整训练任务工作台/);
-  assert.match(source,/bridge\(''\)/);
+  // Normal navigation stays in Vue while the compatibility entry lives in the shell.
+  assert.doesNotMatch(source, /完整训练任务工作台/);
+  assert.doesNotMatch(source, /:href="bridge\(''\)"/);
+  assert.match(source,/function contextQuery\(\)/);
+  assert.match(source,/legacy_only/,'only special historical task records retain a compatibility route');
 });

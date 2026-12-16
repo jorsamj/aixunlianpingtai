@@ -79,7 +79,7 @@ onMounted(()=>{
  }
 });
 </script>
-<template><section class="catalog-preview negative-pool" aria-label="算法负样本池"><PageHeader v-if="!standalone" title="负样本池" eyebrow="数据管理 / 算法级负样本池" description="池成员是管理关系。标注状态、审核范围和训练资格由原服务判断。" badge="算法级" @back="context.legacyPool"/><div class="preview-actions"><el-button v-if="context.openMaterials" @click="back">返回素材库</el-button><el-button v-if="standalone" @click="remember();context.legacyPool()">完整审核与分类工作台</el-button></div>
+<template><section class="catalog-preview negative-pool" aria-label="算法负样本池"><PageHeader v-if="!standalone" title="负样本池" eyebrow="数据管理 / 算法级负样本池" description="池成员是管理关系。标注状态、审核范围和训练资格由原服务判断。" badge="算法级" @back="context.legacyPool"/>
 <el-alert v-if="invalidPending" :title="invalidPending" type="error" :closable="false"/><section v-if="pending" class="pending-panel"><h3>有一笔操作结果待确认</h3><p>项目 {{ pending.project_id }} · 算法 {{ pending.algorithm_id }} · {{ pending.action==='add'?'加入':'移出' }} {{ pending.image_ids.length }} 张</p><p>操作 {{ pending.operation_id }}。确认回执并刷新成功前保留原请求，禁止新操作。</p><p v-if="!sameScope">请回到该项目及算法恢复操作。</p><div v-else class="preview-actions"><el-button :loading="reads.busy.write" @click="execute('receipt')">查询原回执</el-button><el-button :disabled="reads.busy.write" @click="execute('replay')">使用原请求恢复</el-button></div><div v-if="knownRejected&&sameScope"><p>原意图已被服务端明确拒绝，未创建新操作。</p><el-button :disabled="reads.busy.write" @click="discardRejected">刷新并放弃已拒绝意图</el-button></div></section>
 <el-alert v-if="reads.errors.write" :title="reads.errors.write+'；原请求已保留，请查询回执。冲突不能自动建立新请求。'" type="error" :closable="false"/><el-alert v-if="note" :title="note" type="info" :closable="false"/>
 <form class="pool-filters material-pool-controls" :inert="reads.busy.write" @submit.prevent="search">

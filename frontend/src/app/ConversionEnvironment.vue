@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {computed,onBeforeUnmount,onMounted,ref,shallowRef} from 'vue';
+import {useRouter} from 'vue-router';
 import {loadConversionResources,newConversionRequestId} from '../api/conversion-jobs';
 import {detectLocalResources,readResourceCheck,saveResourceConfiguration,startResourceCheck} from '../api/conversion-environment';
 import type {ResourceConfiguration} from '../api/conversion-environment';
@@ -10,14 +11,13 @@ import ConversionResourceEditor from '../components/ConversionResourceEditor.vue
 import CatalogPreview from '../views/CatalogPreview.vue';
 import {request} from './http';
 import {ElMessageBox} from 'element-plus';
-import {legacyUrl} from './navigation';
 import '../styles/theme.css';
 
 const props=defineProps<{projectId:string}>();
+const router=useRouter();
 const controller=new AbortController();
 const reads=useReadScope(controller);
 onBeforeUnmount(()=>controller.abort());
-const legacyHref=computed(()=>legacyUrl(props.projectId,'部署资源'));
 const tab=ref('resources');
 const catalogOpened=ref(false);
 const resources=shallowRef<DeployResource[]>([]);
@@ -69,7 +69,7 @@ const catalogContext:PreviewContext={
   signal:controller.signal,management:true,pending,createOperationId:newConversionRequestId,
   get:<T,>(url:string,options?:{signal?:AbortSignal})=>request<T>(url,options),
   post:<T,>(url:string,body:unknown)=>request<T>(url,{method:'POST',body:JSON.stringify(body),signal:controller.signal}),
-  returnToManagement:()=>window.location.assign(legacyHref.value),
+  returnToManagement:()=>void router.push({name:'conversion-environment',params:{projectId:props.projectId}}),
 };
 
 function load(){return reads.run('resources',loadConversionResources,value=>{resources.value=value})}
@@ -150,7 +150,6 @@ async function detectLocal(){
      <el-button :loading="reads.busy.resources" :disabled="saving||!!checking" @click="load">刷新状态</el-button>
      <el-button :loading="checking==='local-batch'" :disabled="locked||editing" @click="detectLocal">检测本机工具</el-button>
      <el-button type="primary" :disabled="locked||!!reads.errors.resources" @click="startEditing(null)">新增部署资源</el-button>
-     <el-button tag="a" :href="legacyHref">原转换环境管理</el-button>
     </div></div>
     <p class="environment-note">资源列表显示现有配置和最近一次 SDK 检测。模型数值验证和硬件验证以具体转换记录为准。</p>
     <p class="environment-note">证据层级：SDK 检测通过 → 转换任务成功 → 张量与检测结果一致 → 硬件运行验证 → 具备交付资格，各阶段独立，前一级通过不代表后一级成立。</p>
@@ -211,7 +210,7 @@ async function detectLocal(){
     </details>
    </el-tab-pane>
    <el-tab-pane name="catalog" label="厂商与芯片字典">
-    <CatalogPreview v-if="catalogOpened" :context="catalogContext"/>
+ <CatalogPreview v-if="catalogOpened" :context="catalogContext" shell-heading/>
    </el-tab-pane>
   </el-tabs>
   <ConversionResourceEditor v-if="editing" :resource="selected" :kinds="kinds" :busy="saving" :error="actionError" @close="closeEditor" @save="save"/>

@@ -6,7 +6,7 @@ import ReadOnlyFacts from './ReadOnlyFacts.vue';
 import TaskStatusTag from './TaskStatusTag.vue';
 import {shownValue} from '../api/model-browse';
 import {localizedReason} from '../app/verification-reasons';
-const props=defineProps<{detail:VersionDetail;versionNames?:Record<string,string>;projectId?:string}>();
+const props=defineProps<{detail:VersionDetail;versionNames?:Record<string,string>;projectId?:string;back?:string}>();
 // Lineage identity is never guessed from version names: a parent/base version is
 // resolved only when the server returned its id and the caller already loaded that
 // page; otherwise the raw id is shown as unresolved.
@@ -100,7 +100,7 @@ watch(()=>[props.projectId,props.detail.algorithm_id,props.detail.version.id],()
   <h3>关联业务</h3>
   <ReadOnlyFacts v-if="relatedVersions.length" :fields="relatedVersions"/>
  <p class="evidence-links">
-  <router-link v-if="projectId&&detail.version.training_job_id" :to="{name:'training-report',params:{projectId,jobId:detail.version.training_job_id}}">训练报告</router-link>
+  <router-link v-if="projectId&&detail.version.training_job_id" :to="{name:'training-report',params:{projectId,jobId:detail.version.training_job_id},query:back?{back}:{}}">训练报告</router-link>
   <router-link v-if="projectId&&detail.version.has_evaluation" :to="{name:'version-report',params:{projectId,algorithmId:detail.algorithm_id,versionId:detail.version.id},query:{tab:'evaluation'}}">独立评测</router-link>
   <router-link v-if="projectId&&(detail.version.has_model||externalWeights.length)" :to="{name:'conversion-create-native',params:{projectId},query:{algorithm:detail.algorithm_id,version:detail.version.id}}">创建转换</router-link>
   <router-link v-if="projectId" :to="{name:'version-conversions',params:{projectId,algorithmId:detail.algorithm_id,versionId:detail.version.id}}">转换记录</router-link>

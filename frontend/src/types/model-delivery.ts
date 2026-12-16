@@ -54,8 +54,8 @@ export interface ModelDeliveryContext {
   actions: {
     refresh(): unknown;
     publish(): unknown;
-    close(): unknown;
-    legacy(): unknown;
+    close?(): unknown;
+    legacy?(): unknown;
     configure?(): unknown;
     storage?(): unknown;
   };

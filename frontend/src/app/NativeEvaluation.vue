@@ -10,7 +10,7 @@ import EvaluationSampleReview from './EvaluationSampleReview.vue';
 import TrainingIteration from './TrainingIteration.vue';
 import ModelEvaluationWorkspace from '../components/ModelEvaluationWorkspace.vue';
 import {request} from './http';
-const props=defineProps<{projectId:string;algorithmId:string;versionId:string;jobId:string;legacyHref:string}>();
+const props=defineProps<{projectId:string;algorithmId:string;versionId:string;jobId:string}>();
 const route=useRoute(),controller=new AbortController();onBeforeUnmount(()=>controller.abort());
 const reads=useReadScope(controller),api=trainingReaderApi({projectId:props.projectId,get:request,memory:{}}),selection={jobId:props.jobId,algorithmId:props.algorithmId,versionId:props.versionId,returnPage:'assets' as const};
 const tab=ref('classes'),summary=ref<EvaluationPage|null>(null),detail=ref<EvaluationPage|null>(null),offset=ref(0),classId=ref(''),issue=ref('fp'),sort=ref('severity'),versions=ref<{id:string;version_name?:string}[]>([]),versionPage=ref(1),versionTotal=ref(0),other=ref(''),comparison=ref<Record<string,unknown>|null>(null),comparisonOffset=ref(0),expanded=ref('');
@@ -25,9 +25,6 @@ const classMetrics=['class_id','label','precision','recall','f1','map50','map50_
 const metricWidths:Record<string,number>={class_id:74,precision:90,map50_95:90,ground_truth_count:80,prediction_count:80};
 const evaluationStates:Record<string,string>={SUCCEEDED:'评测完成',COMPLETED:'评测完成',READY:'已生成',NOT_GENERATED:'尚未生成',DEFERRED:'暂缓生成',QUEUED:'排队中',RUNNING:'评测中',FAILED:'评测失败',CANCELLED:'已取消'};
 const evaluationState=(value:unknown)=>typeof value==='string'?evaluationStates[value.toUpperCase()]||'状态待核验':'未提供';
-const originalEvaluation=computed(()=>summary.value?.evaluation_id
-  ? props.legacyHref+'&'+new URLSearchParams({expected_evaluation_id:summary.value.evaluation_id})
-  : props.legacyHref);
 const reviewTarget=ref<{evaluationId:string;imageId:string;imageSha:string;filename:string}>();
 function openReview(row:Record<string,unknown>){
   const id=detail.value?.evaluation_id;
@@ -79,7 +76,6 @@ onMounted(()=>{
  <el-button type="primary" @click="evaluationWorkspace=true">新建独立评测</el-button>
  <el-button link @click="evaluationWorkspace=true">评测历史</el-button>
  <el-button link :aria-pressed="tab==='iteration'" @click="select('iteration')">困难样本与继续训练</el-button>
- <a :href="originalEvaluation">原高级评测</a>
 </div>
 <nav aria-label="独立评测视图" class="evaluation-tabs actions">
  <el-button v-for="[key,label] in [['classes','类别指标'],['curves','PR 阈值曲线'],['confusion','混淆矩阵'],['samples','TP / FP / FN 样本'],['compare','版本对比']]" :key="key" text :aria-current="tab===key?'page':undefined" @click="select(key)">{{label}}</el-button>

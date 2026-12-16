@@ -237,11 +237,7 @@ test('capture nonempty algorithm libraries from the same isolated project',async
     await vue.keyboard.press('Escape');
     await expect(typeSelector).toHaveAttribute('aria-expanded','false');
     await expect(typeSelector).toBeFocused();
-    const management=vue.getByRole('link',{name:'完整算法管理'});
-    const legacyTarget=await management.evaluate(node=>new URL(node.href).pathname+new URL(node.href).search);
-    const destination=new URL(legacyTarget,vue.url());
-    expect(destination.pathname).toBe('/');
-    expect(Object.fromEntries(destination.searchParams)).toMatchObject({spa_handoff:'1',project_id:id,page:'算法列表'});
+    await expect(vue.getByRole('link',{name:'完整算法管理'})).toHaveCount(0);
     await vue.getByRole('button',{name:'新增本地算法',exact:true}).click();
     const editor=vue.getByRole('dialog',{name:'新增本地算法',exact:true});
     await expect(editor.getByRole('textbox',{name:'算法名称',exact:true})).toBeVisible();
@@ -296,7 +292,7 @@ test('capture nonempty algorithm libraries from the same isolated project',async
       await capture(width,height,'details');
     }
     await vue.setViewportSize(viewports[1]);
-    await detail.getByRole('link',{name:'返回算法库',exact:true}).click();
+    await vue.getByRole('button',{name:'返回算法库',exact:true}).click();
     await expect(detail).toBeHidden();
     await expect(search).toHaveValue('装配线零件');
     await expect(nameLink).toBeFocused();

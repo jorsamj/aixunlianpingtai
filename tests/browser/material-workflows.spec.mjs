@@ -858,14 +858,15 @@ test('desktop Vue opens the exact selected annotation queue and restores selecti
   await expect(cards).toHaveCount(3);
   await expect.poll(()=>cards.first().locator('img').evaluate(img=>img.naturalWidth)).toBeGreaterThan(0);
   const actions=page.locator('.result-tools');
+  const bulk=page.locator('.material-bulk-bar');
   await expect(actions.getByRole('button',{name:'标注',exact:true})).toHaveCount(0);
   await page.screenshot({path:info.outputPath('r22-materials-unselected.png'),animations:'disabled'});
   for(const name of ['pick-first.jpg','pick-second.bmp']){
     await cards.filter({hasText:name}).locator('.el-checkbox').click();
   }
-  await expect(actions).toContainText('已选 2 张');
+  await expect(bulk).toContainText('已选 2 张');
   await page.screenshot({path:info.outputPath('r22-materials-selected.png'),animations:'disabled'});
-  await actions.getByRole('button',{name:'标注',exact:true}).click();
+  await bulk.getByRole('button',{name:'人工标注',exact:true}).click();
   const queue=page.getByRole('group',{name:'可标注素材'});
   const items=page.locator('.queue-list button');
   await expect(items).toHaveCount(2);
@@ -882,7 +883,7 @@ test('desktop Vue opens the exact selected annotation queue and restores selecti
   await expect(page).toHaveURL(/materials\?query=pick$/);
   await expect(page.locator('.material-card.is-selected')).toHaveCount(2);
   await cards.filter({hasText:'pick-second.bmp'}).locator('.el-checkbox').click();
-  await actions.getByRole('button',{name:'标注',exact:true}).click();
+  await bulk.getByRole('button',{name:'人工标注',exact:true}).click();
   await expect(items).toHaveCount(1);
   await page.goto(originalQueue);
   await expect(page.getByRole('alert')).toContainText('当前标注选择不可恢复');

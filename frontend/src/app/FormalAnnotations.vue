@@ -1,4 +1,4 @@
-<script setup lang="ts">
+﻿<script setup lang="ts">
 import {computed,onBeforeUnmount,onMounted,ref,shallowRef} from 'vue';
 import {onBeforeRouteLeave,onBeforeRouteUpdate,useRoute,useRouter} from 'vue-router';
 import FormalAnnotationEditor from './FormalAnnotationEditor.vue';
@@ -15,7 +15,7 @@ import {safeReturnHref} from '../views/native-workspace';
 const route=useRoute(),router=useRouter(),projectId=String(route.params.projectId);
 const returnToHref=computed(()=>safeReturnHref(route.query.returnTo));
 const controller=new AbortController(),reads=useReadScope(controller),api=materialsApi({projectId,get:request,signal:controller.signal,memory:{}});
-const filters:MaterialFilters={query:'',label:'',annotation_state:'',quality_status:'',storage_source_id:'',source_batch_id:'',created_from:'',created_to:'',dataset_id:''};
+const filters:MaterialFilters={query:'',label:'',annotation_state:'',processing_status:'',quality_status:'',storage_source_id:'',source_batch_id:'',created_from:'',created_to:'',dataset_id:''};
 for(const key of Object.keys(filters) as (keyof MaterialFilters)[]){
   const value=route.query[key];
   if(typeof value==='string')filters[key]=value;
@@ -141,7 +141,7 @@ onBeforeUnmount(()=>{window.removeEventListener('workspace-before-logout',before
     </div>
     <aside id="formal-material-queue" class="formal-queue" :class="{'mobile-open':mobileQueueOpen}">
       <div class="queue-title"><h2>素材队列</h2><span v-if="page">{{page.total}} 张</span></div>
-      <div class="queue-tools"><el-button v-if="!active||!labels||(selectionOnly&&!page)" link @click="back">返回素材库</el-button><a v-if="returnToHref" class="queue-link" :href="returnToHref" @click.prevent="back">返回来源</a><router-link class="queue-link" :to="{name:'labels',params:{projectId}}">标签管理</router-link></div>
+      <div class="queue-tools"><router-link class="queue-link" :to="{name:'labels',params:{projectId}}">标签管理</router-link></div>
       <form v-if="!selectionOnly" class="queue-filter" @submit.prevent="searchQueue">
         <el-input v-model="search" aria-label="队列名称" placeholder="搜索图片"/>
         <el-select v-model="annotationState" aria-label="队列标注状态">

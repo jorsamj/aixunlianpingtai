@@ -27,6 +27,17 @@ const controller=new AbortController();
 let timer:number|undefined;
 const alive=()=>!controller.signal.aborted;
 const actorKey=computed(()=>String(workspace.actorKey||workspace.username||''));
+const materialKeys=['query','label','annotation_state','processing_status','quality_status','storage_source_id','source_batch_id','created_from','created_to','dataset_id','page','layout','detail'];
+function contextQuery(){
+  const query:Record<string,string>={};
+  for(const key of materialKeys){
+    const value=route.query[key];
+    if(typeof value==='string'&&value)query[key]=value;
+  }
+  if(typeof route.query.returnTo==='string'&&route.query.returnTo)query.returnTo=route.query.returnTo;
+  return query;
+}
+function childQuery(){return {...contextQuery(),back:route.fullPath}}
 const ZIP_STATUS:Record<string,string>={uploading:'传输中',paused:'已暂停',merging:'服务端合并',validating:'校验与扫描',selecting:'等待标签确认',queued:'后台排队',waiting:'等待处理',running:'正在解压与入库',done:'导入完成',failed:'失败',cancelled:'已取消',unknown:'状态待核验'};
 const rows=computed<UnifiedRow[]>(()=>{
   const result:UnifiedRow[]=[];
@@ -148,7 +159,7 @@ async function load(force=false){
   finally{loading=false;busy.value=false}
 }
 function refresh(){void load(true)}
-function openNativeUpload(){void router.push({name:'material-upload',params:{projectId}})}
+function openNativeUpload(){void router.push({name:'material-upload',params:{projectId},query:childQuery()})}
 async function continueSession(row:ImageSessionRow){
   let switched=false;
   try{
@@ -169,7 +180,7 @@ async function continueSession(row:ImageSessionRow){
       switched=true;
     });
   }catch(cause){error.value=cause instanceof Error?cause.message:'另一个标签页正在修改上传身份，未切换。'}
-  if(switched)void router.push({name:'material-upload',params:{projectId}});
+  if(switched)void router.push({name:'material-upload',params:{projectId},query:childQuery()});
 }
 async function viewImages(row:ImageSessionRow){
   const actor=workspace.actorKey;
@@ -189,18 +200,18 @@ async function viewImages(row:ImageSessionRow){
     const revision=await confirmMaterialSelection(projectId,selected,controller.signal);
     if(!alive()||workspace.actorKey!==actor)return;
     saveMaterialSelection(actor,projectId,selected,revision);
-    await router.push({name:'materials',params:{projectId}});
+    await router.push({name:'materials',params:{projectId},query:{...childQuery(),detail:undefined}});
   }catch(cause){if(alive())error.value='无法核对上传回执中的素材：'+(cause as Error).message}
 }
 function zipProgress(job:ZipJob){const value=job.zip_display_progress??job.progress;
   return typeof value==='number'&&Number.isFinite(value)?Math.max(0,Math.min(100,Math.round(value))):0}
-function openNativeZip(){void router.push({name:'material-zip-import',params:{projectId}})}
-function openJob(job?:ZipJob){void router.push({name:'material-zip-import',params:{projectId},query:job?{job:job.id}:{}})}
-function viewMaterials(job?:ZipJob){void router.push({name:'materials',params:{projectId},query:job?{source_batch_id:job.id}:{}})}
+function openNativeZip(){void router.push({name:'material-zip-import',params:{projectId},query:childQuery()})}
+function openJob(job?:ZipJob){void router.push({name:'material-zip-import',params:{projectId},query:{...childQuery(),...(job?{job:job.id}:{})}})}
+function viewMaterials(job?:ZipJob){void router.push({name:'materials',params:{projectId},query:{...childQuery(),...(job?{source_batch_id:job.id}:{})}})}
 onMounted(()=>{void load();timer=window.setInterval(()=>{if(active.value)void load()},3000)});
 onBeforeUnmount(()=>{controller.abort();if(timer!==undefined)window.clearInterval(timer)});
 </script>
-<template><section class="upload-tasks"><header class="tasks-head"><div><button class="back" @click="router.push({name:'materials',params:{projectId}})">返回素材库</button><p>查看图片上传回执、待确认素材和 ZIP 导入任务。</p></div><div class="head-actions"><el-button type="primary" @click="openNativeUpload">上传图片</el-button><el-button @click="openNativeZip">ZIP 数据集导入</el-button><el-button :loading="busy" @click="refresh">刷新</el-button></div></header>
+<template><section class="upload-tasks"><header class="tasks-head"><div><p>查看图片上传回执、待确认素材和 ZIP 导入任务。</p></div><div class="head-actions"><el-button type="primary" @click="openNativeUpload">上传图片</el-button><el-button @click="openNativeZip">ZIP 数据集导入</el-button><el-button :loading="busy" @click="refresh">刷新</el-button></div></header>
  <el-alert v-if="error" :title="error" type="error" :closable="false"/>
  <el-alert v-if="!rows.length&&!busy" title="当前账号与项目没有可核验的上传批次；不会扫描其他账号或其他浏览器的本地记录。" type="info" :closable="false"/>
  <section class="task-section"><header><div><h3>图片上传回执</h3><p>显示当前账号在本机发起的批次，以服务器回执确认入库。</p></div><small v-if="loadedAt">更新于 {{ loadedAt }}</small></header><el-table :data="imageRows" row-key="key" empty-text="本机没有可核验的图片上传批次"><el-table-column label="批次" min-width="220"><template #default="{row}"><b>{{ row.title }}</b><small>{{ row.requestId }}</small><small v-if="row.partial">请求较多，仅核验前 100 个分片回执；未核验部分保持待确认。</small></template></el-table-column><el-table-column label="状态" min-width="150"><template #default="{row}"><el-tag type="info">{{ row.statusLabel }}</el-tag><small v-if="row.pendingConfirm">待人工确认</small><small v-if="row.recoverable">待核验</small><small>{{ row.transfer }}</small></template></el-table-column><el-table-column label="服务端回执" min-width="220"><template #default="{row}">{{ row.stage }}<small>{{ row.detail }}</small></template></el-table-column><el-table-column label="操作" min-width="210"><template #default="{row}"><div class="row-actions"><el-button v-if="row.recoverable" link type="primary" @click="continueSession(row)">核验 / 继续处理</el-button><el-button v-if="row.pendingConfirm" link type="primary" @click="continueSession(row)">继续上传确认</el-button><el-button v-if="row.uploaded" link @click="viewImages(row)">查看已入库素材</el-button></div></template></el-table-column></el-table></section>

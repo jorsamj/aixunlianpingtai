@@ -98,10 +98,18 @@ const listParams = () => ({query:param('query'),status:param('status'),kind:para
   group:param('group'),algorithm:param('algorithm'),priority:param('priority')});
 onBeforeUnmount(()=>{alive=false;controller.abort();mutationController?.abort();mutationController=null;stopPolling();stopDetailRefresh()});
 
+function contextQuery() {
+  const result: Record<string, string> = {};
+  for (const key of ['returnTo', 'back']) {
+    const value = route.query[key];
+    if (typeof value === 'string' && value) result[key] = value;
+  }
+  return result;
+}
 function navigate(values: Record<string, string>) {
   void router.push({
     name:'training-tasks', params:{projectId},
-    query:Object.fromEntries(Object.entries(values).filter(([, value]) => value)),
+    query:Object.fromEntries(Object.entries({...contextQuery(), ...values}).filter(([, value]) => value)),
   });
 }
 function search() {
@@ -221,7 +229,19 @@ async function loadDetail() {
   if(recoveryPendingTaskId.value&&recoveryPendingTaskId.value!==id)recoveryPendingTaskId.value='';
   const epoch = ++detailEpoch;
   if (!id) return;
-  await reads.run('detail',signal=>api.task(id,signal),value=>{
+  const listed=page.value?.items.find(row=>row.task_id===id);
+  await reads.run('detail',async signal=>{
+    if(!listed?.legacy_only)return api.task(id,signal);
+    try{
+      const live=await api.telemetry(id,signal);
+      if((live.id||live.task_id)!==id)throw new Error('历史任务身份不一致');
+      return {...listed,legacy_only:true,report_job_id:listed.report_job_id||id,
+        execution:{...(listed.execution||{}),...(live.runtime_resources||live.resolved_resources||{})}} as TrainingTask;
+    }catch(cause){
+      if(signal.aborted)throw cause;
+      return {...listed,legacy_only:true,report_job_id:listed.report_job_id||id} as TrainingTask;
+    }
+  },value=>{
     if(!alive||epoch!==detailEpoch||param('task')!==id)return;
     task.value = value;
     observeSingle(value);
@@ -412,7 +432,7 @@ async function batchDelete(){
   // the submission is refused so a lost response can never be unverifiable.
   if(!writePendingBatch({ids,requestedAt:new Date().toISOString(),actor,project:projectId})){
     batchBusy.value=false;
-    batchError.value='浏览器无法保存待核验记录，已取消提交；请允许会话存储或打开完整训练任务工作台。';
+    batchError.value='浏览器无法保存待核验记录，已取消提交；请允许会话存储后重试。';
     return;
   }
   const controller=new AbortController();
@@ -664,9 +684,9 @@ async function verifySingleOperation(id:string){
       if(action==='promote')await api.task(id,controller.signal);
       else await loadRecovery(id);
       if(key!==singleKey.value||param('task')!==id)return;
-      singleCheckMessage.value=action==='promote'?'当前队列状态不能证明原插队操作已执行，请核对原工作台。':
+ singleCheckMessage.value=action==='promote'?'当前队列状态不能证明原插队操作已执行，请核对原任务状态。':
         reads.errors.recovery?'恢复证据读取失败，已保留待核记录。':
-        '当前恢复证据不能确认原请求已结束，请核对原工作台中的尝试记录。';
+ '当前恢复证据不能确认原请求已结束，请核对原任务中的尝试记录。';
     }
   }catch(cause){
     if(key===singleKey.value)singleCheckMessage.value=cause instanceof Error?cause.message:'原任务证据读取失败';
@@ -795,16 +815,16 @@ function eta(row:TrainingTask){
   return '待估算（服务端未提供有效训练 ETA）';
 }
 function canStop(row:TrainingTask) {
-  return row.kind==='TRAINING' && ['QUEUED','WAITING_RESOURCE','RUNNING','PAUSED'].includes(row.status) &&
+  return !row.legacy_only && row.kind==='TRAINING' && ['QUEUED','WAITING_RESOURCE','RUNNING','PAUSED'].includes(row.status) &&
     !['cancelling','stopping','starting','pausing','resuming','cleaning_training_process','process_cleanup_blocked'].includes(row.phase||'');
 }
 const transitionalPhase=(row:TrainingTask|null)=>!!row&&['cancelling','stopping','starting','pausing','resuming','cleaning_training_process','process_cleanup_blocked'].includes(row.phase||'');
 // Reuse the original task-wall eligibility projection for real v48 lifecycle
 // actions, and render delete only for terminal tasks (v12 endpoint contract).
-const canPause=computed(()=>!!task.value&&task.value.kind==='TRAINING'&&trainingBatchActionEligible(task.value,'pause')&&!transitionalPhase(task.value));
-const canResume=computed(()=>!!task.value&&task.value.kind==='TRAINING'&&trainingBatchActionEligible(task.value,'resume')&&!transitionalPhase(task.value));
-const canPromote=computed(()=>!!task.value&&task.value.kind==='TRAINING'&&['queued','waiting','pending'].includes(trainingDisplayStatus(task.value))&&!transitionalPhase(task.value));
-const canDeleteRecord=computed(()=>!!task.value&&trainingBatchActionEligible(task.value,'delete'));
+const canPause=computed(()=>!!task.value&&!task.value.legacy_only&&task.value.kind==='TRAINING'&&trainingBatchActionEligible(task.value,'pause')&&!transitionalPhase(task.value));
+const canResume=computed(()=>!!task.value&&!task.value.legacy_only&&task.value.kind==='TRAINING'&&trainingBatchActionEligible(task.value,'resume')&&!transitionalPhase(task.value));
+const canPromote=computed(()=>!!task.value&&!task.value.legacy_only&&task.value.kind==='TRAINING'&&['queued','waiting','pending'].includes(trainingDisplayStatus(task.value))&&!transitionalPhase(task.value));
+const canDeleteRecord=computed(()=>!!task.value&&!task.value.legacy_only&&trainingBatchActionEligible(task.value,'delete'));
 function lifecycleFailure(kind:string,error:unknown){
   if(knownWriteRejection(error)){lifecycleError.value=`${kind}请求未受理：${error instanceof Error?error.message:'请求失败'}`;return}
   lifecycleError.value='';
@@ -813,7 +833,7 @@ function lifecycleFailure(kind:string,error:unknown){
 async function lifecycleAction(action:'pause'|'resume'|'promote'){
   const current=task.value;
   if(batchInFlight.value){batchError.value='批量删除正在执行，请稍后再操作。';return}
-  if(!current||taskWriteBlocked(current.task_id)||lifecycleBusy.value)return;
+  if(!current||current.legacy_only||taskWriteBlocked(current.task_id)||lifecycleBusy.value)return;
   if((action==='pause'&&!canPause.value)||(action==='resume'&&!canResume.value)||(action==='promote'&&!canPromote.value))return;
   const id=current.task_id;
   lifecycleTaskId.value=id;
@@ -841,7 +861,7 @@ async function deleteTask(){
   // unrelated pending batch must not block other records.
   if(current&&pendingIds.value.has(current.task_id)){batchError.value='该任务存在未核验的批量删除，请先核对后再删除记录。';return}
   if(batchInFlight.value){batchError.value='批量删除正在执行，请稍后再操作。';return}
-  if(!current||taskWriteBlocked(current.task_id)||!canDeleteRecord.value||lifecycleBusy.value)return;
+  if(!current||current.legacy_only||taskWriteBlocked(current.task_id)||!canDeleteRecord.value||lifecycleBusy.value)return;
   if(!window.confirm('确认删除这条已结束训练任务记录？已经生成的算法版本不会删除。'))return;
   const id=current.task_id;
   lifecycleTaskId.value=id;
@@ -863,7 +883,6 @@ async function deleteTask(){
 <template><section class="training-tasks"><header>
   <div class="task-page-actions">
     <el-button type="primary" @click="createAlgorithm='';creating=true">新建训练</el-button>
-    <el-button tag="a" class="workspace-action-ghost" :href="bridge('')">完整训练任务工作台</el-button>
     <el-button :aria-pressed="managingLifecycle" :disabled="actionBatchBusy||batchBusy" @click="toggleLifecycleMode">
       {{managingLifecycle?'退出批量':'批量操作'}}
     </el-button>
@@ -919,7 +938,7 @@ async function deleteTask(){
 </el-table-column><el-table-column label="状态" min-width="100"><template #default="{row}"><TaskStatusTag :status="row.status"/></template></el-table-column><el-table-column prop="task_id" label="任务 ID" min-width="146" show-overflow-tooltip/><el-table-column label="类型" min-width="88"><template #default="{row}">{{ kinds[row.kind]||row.kind }}</template></el-table-column><el-table-column label="优先级" width="80"><template #default="{row}">{{row.queue_priority??'—'}}</template></el-table-column><el-table-column label="进度 / 阶段" min-width="150"><template #default="{row}">{{row.progress_percent==null?'未提供':row.progress_percent+'%'}} · {{row.phase||'—'}}<small v-if="row.error" class="task-error">{{row.error}}</small></template></el-table-column><el-table-column label="运行设备" min-width="105" show-overflow-tooltip><template #default="{row}">{{row.worker_id||row.resource_key||'未提供'}}</template></el-table-column><el-table-column label="耗时" min-width="118" show-overflow-tooltip><template #default="{row}"><span :title="elapsedHint(row)">{{elapsed(row)}}</span></template></el-table-column><el-table-column label="预计剩余" min-width="150"><template #default="{row}">{{eta(row)}}</template></el-table-column><el-table-column prop="created_at" label="创建时间" min-width="170" show-overflow-tooltip/><el-table-column label="操作" :width="narrowTable?92:112" fixed="right">
   <template #default="{row}">
     <div class="task-row-actions">
-      <a v-if="row.legacy_only" :href="bridge('task-detail',row.task_id)">详情</a><el-button v-else link type="primary" @click="open(row.task_id)">详情</el-button>
+      <el-button link type="primary" @click="open(row.task_id)">详情</el-button>
       <OverflowActionMenu v-if="row.kind==='TRAINING'" :label="`更多任务操作：${row.task_id}`">
         <el-dropdown-item @click="openReport(row)">训练报告</el-dropdown-item>
         <el-dropdown-item @click="copyTaskId(row.task_id)">复制任务 ID</el-dropdown-item>
@@ -951,6 +970,7 @@ async function deleteTask(){
         <TaskStatusTag :status="task.status"/>
       </div>
       <p v-if="actionNotice||stopPending" class="task-notice" role="status">{{ actionNotice||'停止状态待核验。只查询原任务，继续锁定重复提交。' }}</p>
+      <p v-if="task.legacy_only" class="task-notice" role="status">历史任务来自旧版任务摘要，可查看任务状态与训练报告；停止、恢复和删除等旧版操作仍在兼容入口。</p>
       <div v-if="detailState==='problem'" class="task-problem" role="alert">
         <h3>{{ task.status==='FAILED'?'失败原因':'阻断原因' }}</h3>
         <strong v-if="failureDiagnosis?.title">{{failureDiagnosis.title}}</strong>
@@ -997,11 +1017,8 @@ async function deleteTask(){
             <el-dropdown-item v-if="task.kind==='TRAINING'" @click="showDetailTab('data',initializationSection)">模型初始化回执</el-dropdown-item>
             <el-dropdown-item v-if="task.related_task_id" @click="open(task.related_task_id!)">打开准备子任务</el-dropdown-item>
             <el-dropdown-item v-if="canDeleteRecord" divided @click="deleteTask()">删除任务记录</el-dropdown-item>
-            <el-dropdown-item v-if="task.kind==='TRAINING'" :divided="!canDeleteRecord">
-              <a :href="bridge('task-detail',task.task_id)">完整任务操作与恢复（原页面）</a>
-            </el-dropdown-item>
-            <el-dropdown-item v-if="canStop(task)">
-              <a :href="bridge('task-stop',task.task_id)">前往停止任务（原页面）</a>
+            <el-dropdown-item v-if="task.legacy_only" :divided="!canDeleteRecord">
+              <a :href="bridge('task-detail',task.task_id)">旧版历史任务操作（兼容）</a>
             </el-dropdown-item>
           </el-dropdown-menu></template>
         </el-dropdown>

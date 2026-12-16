@@ -70,6 +70,8 @@ button, a { touch-action: manipulation; }
 }
 .app-header-immersive{position:relative;z-index:auto}
 .app-page-heading{min-width:0;overflow-wrap:anywhere}
+.app-title-row{display:flex;align-items:center;flex-wrap:wrap;gap:var(--ui-space-2)}
+.app-title-row h1{min-width:0}
 .app-header h1{margin:0;font-size:var(--ui-font-heading);line-height:1.2;font-weight:750;letter-spacing:-.02em}
 .app-crumb{display:flex;align-items:center;gap:var(--ui-space-1);margin-bottom:3px;color:var(--ui-shell-muted);font-size:var(--ui-font-small);font-weight:600}
 .app-crumb :where(svg){width:11px;height:11px}

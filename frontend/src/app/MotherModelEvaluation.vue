@@ -9,11 +9,9 @@ import MaterialPreview from '../components/MaterialPreview.vue';
 import {motherModelEvaluation,type EvaluationBatch,type EvaluationCreate,type EvaluationRun,
   type EvaluationSample,type EvaluationResult,type EvaluationMetricReport} from '../api/mother-model-evaluation';
 import {browseError} from '../api/model-browse';
-import {safeReturnHref} from '../views/native-workspace';
 
 const {projectId}=defineProps<{projectId:string}>();
 const api=motherModelEvaluation(projectId),route=useRoute(),router=useRouter();
-const returnToHref=computed(()=>safeReturnHref(route.query.returnTo));
 const controller=new AbortController(),reads=useReadScope(controller);
 const actor=useWorkspace().actorKey;
 const journalKey='mother-model-evaluation:'+JSON.stringify([actor,projectId]);
@@ -321,8 +319,6 @@ onBeforeUnmount(()=>{window.clearInterval(poll);controller.abort();clearImages()
   <header class="mme-bar">
    <div class="mme-nav">
     <el-button v-if="selectedBatch" link type="primary" @click="locationFor()">评测历史</el-button>
-    <a v-else-if="returnToHref" :href="returnToHref">返回来源</a>
-    <router-link v-else :to="{name:'quality-centre',params:{projectId}}">返回质量中心</router-link>
     <h2>{{ batch?.name||(selectedBatch?'评测批次':'评测历史') }}</h2>
     <WorkspaceStatus v-if="batch" :tone="statusTones[batch.status]||'unknown'" :label="label(batch.status)"/>
    </div>

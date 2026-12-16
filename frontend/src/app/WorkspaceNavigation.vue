@@ -9,6 +9,7 @@ defineProps<{
   version: string;
   target: (page: string) => RouteLocationRaw;
   activePage: (page: string) => boolean;
+  legacyHref?: string;
 }>();
 const advanced = defineModel<boolean>('advanced', {required:true});
 const collapsed = defineModel<boolean>('collapsed', {required:true});
@@ -60,12 +61,15 @@ async function closeMobileMenu(){
   </nav>
   <div id="workspace-navigation-footer" class="shell-nav-footer">
    <div v-if="projectId" class="shell-demo-group">
-    <a class="shell-demo" :href="legacyUrl(projectId,'AI算法底座')" aria-label="AI算法底座 · 独立业务演示系统"
+   <a class="shell-demo" :href="legacyUrl(projectId,'AI算法底座')" aria-label="AI算法底座 · 独立业务演示系统"
        :title="collapsed?'AI算法底座 · 独立业务演示系统':undefined">
      <span class="shell-demo-icon" aria-hidden="true"><Grid/></span>
      <span class="shell-demo-copy"><strong>AI算法底座</strong><small>独立业务演示系统</small></span>
-     <ArrowRight class="shell-nav-chevron" aria-hidden="true"/>
-    </a>
+    <ArrowRight class="shell-nav-chevron" aria-hidden="true"/>
+   </a>
+   <a v-if="legacyHref" class="shell-compat-link" :href="legacyHref" aria-label="旧版兼容入口" title="旧版兼容入口">
+    <span class="shell-nav-label">旧版兼容入口</span>
+   </a>
    </div>
    <div v-if="version" class="shell-nav-version"><span>Version</span><strong>v{{version}}</strong></div>
    <button class="shell-collapse" type="button" :aria-expanded="!collapsed" :aria-label="collapsed?'展开菜单':'收起菜单'"
@@ -160,12 +164,15 @@ async function closeMobileMenu(){
 .shell-demo-copy strong,.shell-demo-copy small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .shell-demo-copy strong{font-size:13px;font-weight:750}
 .shell-demo-copy small{color:var(--ui-shell-menu);font-size:11px}
+.shell-compat-link{display:flex;align-items:center;min-block-size:28px;margin-top:5px;padding-inline:10px;border-radius:8px;color:var(--ui-shell-menu);font-size:11.5px;font-weight:600}
+.shell-compat-link:hover{background:var(--ui-shell-hover);color:var(--ui-primary-strong);text-decoration:none}
+.shell-compat-link:focus-visible{outline-offset:-2px}
 .shell-nav-footer{display:grid;flex:none;gap:8px;padding:var(--ui-space-3);border-block-start:1px solid var(--ui-border-soft);background:var(--ui-shell-surface)}
 .shell-nav-version{display:flex;justify-content:space-between;gap:6px;padding-inline:4px;color:var(--ui-shell-muted);font-size:11px;font-variant-numeric:tabular-nums}
 .shell-nav-version strong{color:var(--ui-shell-menu);font-weight:650}
 .shell-collapse{justify-content:center;min-block-size:36px;border-color:var(--ui-border-soft);font-size:12px}
 .rail-collapsed{flex-basis:var(--ui-shell-rail-compact)}
-.rail-collapsed .shell-brand,.rail-collapsed .shell-nav-link,.rail-collapsed .shell-demo{justify-content:center;padding-inline:0}
+.rail-collapsed .shell-brand,.rail-collapsed .shell-nav-link,.rail-collapsed .shell-demo,.rail-collapsed .shell-compat-link{justify-content:center;padding-inline:0}
 .rail-collapsed .shell-nav{padding-inline:8px}
 .rail-collapsed .shell-advanced{justify-content:center;}
 .rail-collapsed :is(.shell-brand strong,.shell-nav-heading,.shell-nav-label,.shell-nav-chevron,.shell-demo-copy,.shell-nav-version){display:none}

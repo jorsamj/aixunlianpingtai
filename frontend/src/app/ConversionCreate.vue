@@ -1,10 +1,9 @@
 <script setup lang="ts">
 import {computed,onBeforeUnmount,onMounted,ref,watch} from 'vue';
 import {ElDialog} from 'element-plus';
-import {Connection, Document, Setting, CircleCheck, TopRight} from '@element-plus/icons-vue';
+import {Connection, Document, Setting, CircleCheck} from '@element-plus/icons-vue';
 import {useRoute,useRouter} from 'vue-router';
 import {readWorkspaceSession,useWorkspace,workspaceActorKey} from './main';
-import {legacyUrl} from './navigation';
 import {useReadScope} from '../composables/useReadScope';
 import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
 import {browseError} from '../api/model-browse';
@@ -29,7 +28,6 @@ interface PendingConversion {requestId:string;payload:ConversionJobRequest;creat
 const pending=ref<PendingConversion|null>(readPending()),verifying=ref(false),retrying=ref(false);
 const query=(name:string)=>typeof route.query[name]==='string'?String(route.query[name]):'';
 const algorithmId=props.sourceAlgorithm||query('algorithm'),versionId=props.sourceVersion||query('version');
-const legacy=legacyUrl(projectId,'算法列表',algorithmId,versionId,'conversion');
 onBeforeUnmount(()=>{
   contractController?.abort();
   mutationController?.abort();
@@ -213,9 +211,18 @@ function mutationSignal(){
   mutationController=new AbortController();
   return mutationController.signal;
 }
+function detailContext(){
+  const result:Record<string,string>={};
+  const parent=typeof route.query.back==='string'&&route.query.back?route.query.back:'';
+  if(parent)result.back=parent;
+  else if(props.embedded)result.back=route.fullPath;
+  if(typeof route.query.returnTo==='string'&&route.query.returnTo)result.returnTo=route.query.returnTo;
+  return result;
+}
 function detailTarget(jobId:string){
   const values:Partial<ConversionSource>=source.value||{};
   return {name:'conversion-detail-native',params:{projectId,jobId},query:{
+    ...detailContext(),
     ...(values.algorithm_id?{algorithm:values.algorithm_id}:{}),...(values.version_id?{version:values.version_id}:{}),
     ...(values.algorithm_name?{algorithm_name:values.algorithm_name}:{}),...(values.version_name?{version_name:values.version_name}:{}),
   }};
@@ -265,6 +272,7 @@ async function verifyPending(){
       clearPending();
       const values=result.job;
       await router.push({name:'conversion-detail-native',params:{projectId,jobId:result.job.id},query:{
+        ...detailContext(),
         ...(values.source_trace?.algorithm_id?{algorithm:String(values.source_trace.algorithm_id)}:{}),
         ...(values.source_trace?.version_id?{version:String(values.source_trace.version_id)}:{})}});
       return;
@@ -320,14 +328,9 @@ watch(formSignature,scheduleResolve);
    <div class="conversion-title">
     <span class="conversion-icon"><el-icon><Connection/></el-icon></span>
     <div><h2 :id="titleId">创建模型转换</h2><p v-if="source?.algorithm_name||source?.version_name">{{ [source.algorithm_name,source.version_name].filter(Boolean).join(' · ') }}</p></div>
-    <a class="conversion-workbench-link" :href="legacy">完整转换工作台 <el-icon><TopRight/></el-icon></a>
    </div>
   </template>
   <div class="conversion-body">
-   <nav v-if="!embedded" class="conversion-links" aria-label="转换工作台入口">
-    <el-button link @click="back">返回转换记录</el-button>
-    <a :href="legacy">完整转换工作台</a>
-   </nav>
    <section v-if="pending" class="conversion-pending" aria-label="转换提交待核验">
     <h3>转换提交待核验</h3>
     <p role="status">{{ notice||'请先核验原请求。核验前无法再次创建。' }}</p>
@@ -467,7 +470,7 @@ watch(formSignature,scheduleResolve);
   <footer class="conversion-footer">
    <el-checkbox v-model="confirmed" :disabled="!!pending||!contract?.ready||contractSignature!==formSignature()">我已核对源模型、转换资源和解析参数。</el-checkbox>
    <div>
-    <el-button :disabled="submitting" @click="back">{{ embedded?'关闭':'返回' }}</el-button>
+    <el-button v-if="embedded" :disabled="submitting" @click="back">关闭</el-button>
     <el-button type="primary" :loading="submitting" :disabled="!!journalError||!!pending||!canSubmit" @click="submit">创建转换任务</el-button>
    </div>
   </footer>

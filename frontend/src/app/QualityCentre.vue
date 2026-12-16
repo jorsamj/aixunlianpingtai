@@ -7,7 +7,6 @@ import TaskStatusTag from '../components/TaskStatusTag.vue';
 import {trainingReaderApi,type TaskPage} from '../api/training-reader';
 import {useReadScope} from '../composables/useReadScope';
 import {request} from './http';
-import {legacyUrl} from './navigation';
 
 const {projectId}=defineProps<{projectId:string}>();
 const route=useRoute(),router=useRouter();
@@ -82,10 +81,10 @@ onMounted(()=>{void loadOverview();switchTab(tab.value)});
     <header>
       <h2>标注与训练质量</h2>
       <div class="actions">
-        <router-link :to="{name:'labels',params}">标签审计</router-link>
-        <router-link :to="{name:'native-cleaning',params}">清洗与治理</router-link>
-        <router-link :to="{name:'mother-model-evaluation',params}">母模型评测</router-link>
-        <router-link :to="{name:'scenario-validation',params}">场景实测任务</router-link><a :href="legacyUrl(projectId,'质量中心')">完整评测工作台</a>
+        <router-link :to="{name:'labels',params,query:{back:issuesBack}}">标签审计</router-link>
+        <router-link :to="{name:'native-cleaning',params,query:{back:issuesBack}}">清洗与治理</router-link>
+        <router-link :to="{name:'mother-model-evaluation',params,query:{back:issuesBack}}">母模型评测</router-link>
+        <router-link :to="{name:'scenario-validation',params,query:{back:issuesBack}}">场景实测任务</router-link>
       </div>
     </header>
     <el-tabs v-model="tab" @tab-change="switchTab">
@@ -124,7 +123,7 @@ onMounted(()=>{void loadOverview();switchTab(tab.value)});
           <el-table-column prop="annotation_state" label="标注状态" min-width="120"/>
           <el-table-column label="操作" min-width="180"><template #default="{row}">
             <router-link :to="{name:'formal-annotation',params,query:{image:row.id,quality_status:filter||undefined,back:issuesBack}}">人工标注</router-link>
-            <router-link :to="{name:'materials',params,query:{detail:row.id,...(filter?{quality_status:filter}:{})}}">素材详情</router-link>
+            <router-link :to="{name:'materials',params,query:{detail:row.id,back:issuesBack,...(filter?{quality_status:filter}:{})}}">素材详情</router-link>
           </template></el-table-column>
         </el-table>
         <div class="tools">

@@ -17,7 +17,7 @@ const STATUS_LABEL: Record<string, string> = {
   FAILED: '失败', CANCELLED: '已取消', BLOCKED_BY_ENVIRONMENT: '环境阻断',
   BLOCKED_BY_HARDWARE: '硬件阻断',
 };
-type DeleteMode = 'single' | 'selected' | 'filtered';
+type DeleteMode = 'single' | 'selected' | 'filtered' | 'project';
 interface RecoveryRecord {
   project_id: string; plan_id: string; operation: 'DELETE_INDEX';
   mode: DeleteMode; image_id?: string; image_count: number; id_digest?: string;
@@ -59,6 +59,7 @@ export function useMaterialDelete(options: {
   enabled: () => boolean;
   projectId: () => string;
   actorKey: () => string;
+  projectName?: () => string;
   onSettled: (result: DeleteSettlement) => Promise<void> | void;
 }) {
   const state = reactive({
@@ -69,6 +70,7 @@ export function useMaterialDelete(options: {
     summary: {...EMPTY_COUNTS},
   });
   let poll: number | undefined;
+  let projectNameConfirmation = '';
 
   const storageKey = () => 'ai-material-delete:v1:' + JSON.stringify([
     options.actorKey(), options.projectId(),
@@ -80,13 +82,13 @@ export function useMaterialDelete(options: {
         || value.project_id !== options.projectId())
       return null;
     const rawMode = value.mode;
-    if (rawMode !== 'single' && rawMode !== 'selected' && rawMode !== 'filtered')
+    if (rawMode !== 'single' && rawMode !== 'selected' && rawMode !== 'filtered' && rawMode !== 'project')
       return null;
     const mode: DeleteMode = rawMode;
     if (mode === 'single' && (typeof value.image_id !== 'string' || !value.image_id.trim())) return null;
     if (typeof value.image_count !== 'number' || !Number.isSafeInteger(value.image_count) || value.image_count < 1) return null;
     const imageCount = value.image_count;
-    if (mode === 'filtered') {
+    if (mode === 'filtered' || mode === 'project') {
       const digest = String(value.id_digest || '');
       const match = /^sha256:([0-9a-f]{64}):(\d+)$/.exec(digest);
       if (!match || Number(match[2]) !== imageCount) return null;
@@ -473,6 +475,60 @@ export function useMaterialDelete(options: {
     } finally { state.busy = false; }
   }
 
+  async function prepareProject(projectName: string) {
+    if (!options.enabled() || state.busy || !options.projectName) return;
+    const expected = options.projectName();
+    if (!expected || projectName !== expected) {
+      state.error = '项目名称确认不一致，未创建清空任务';
+      return;
+    }
+    syncPending();
+    if (state.corruptRecord) {
+      state.dialog = true; state.unknown = true;
+      state.notice = '本地删除恢复记录损坏，不能视为无任务；请核验原删除任务后再提交。';
+      return;
+    }
+    if (state.pendingPlanId) {
+      state.notice = '存在未完成的删除任务，正在核验原任务；请先处理该任务。';
+      state.dialog = true; state.unknown = true;
+      await refresh();
+      return;
+    }
+    if (state.unknown || (state.task && ACTIVE.has(state.task.status))) {
+      state.dialog = true;
+      return;
+    }
+    state.estimate = null;
+    state.busy = true; state.error = ''; state.notice = ''; state.task = null;
+    state.unknown = false; state.mode = 'project'; state.summary = {...EMPTY_COUNTS};
+    state.targetIds = []; state.targetId = '';
+    try {
+      const selection: MaterialBatchSelection = {scope: 'FILTERED', filters: {}};
+      const clearOptions = {clear_project: true, project_name_confirmation: projectName};
+      const estimate = await estimateMaterialDeletion(
+        options.projectId(), selection, new AbortController().signal, clearOptions,
+      );
+      if (!estimate.supported || !estimate.deletion_preview || estimate.count < 1)
+        throw new Error(estimate.message || '当前项目素材暂不支持清空');
+      const filterValues=Object.values(estimate.selection_spec.filters||{});
+      const hasFilters=filterValues.some(value=>Array.isArray(value)?value.length>0:typeof value==='string'?value.trim().length>0:!!value);
+      if (estimate.selection_spec?.scope !== 'FILTERED'
+          || hasFilters
+          || !estimate.deletion_preview.selection_digest)
+        throw new Error('清空项目预检范围身份不完整，已停止');
+      const previewCount = Number(estimate.deletion_preview.delete_count
+        ?? estimate.deletion_preview.selected_count ?? -1);
+      const digestCount = Number(estimate.deletion_preview.selection_digest.split(':').at(-1));
+      if (previewCount !== estimate.count || digestCount !== estimate.count)
+        throw new Error('清空项目预检数量与冻结集合摘要不一致，已停止');
+      projectNameConfirmation = projectName;
+      state.estimate = estimate;
+      state.dialog = true;
+    } catch (cause) {
+      state.error = message(cause);
+    } finally { state.busy = false; }
+  }
+
   async function confirm() {
     const estimate = state.estimate;
     if (!estimate?.deletion_preview || state.busy || state.task || state.unknown
@@ -484,7 +540,7 @@ export function useMaterialDelete(options: {
     const targets = [...new Set(state.targetIds)];
     let idDigest = '';
     if (filtered) {
-      if (state.mode !== 'filtered' || estimate.count < 1
+      if ((state.mode !== 'filtered' && state.mode !== 'project') || estimate.count < 1
           || !preview.selection_digest
           || !preview.selection_digest.startsWith('sha256:')) {
         state.error = '全选删除的冻结范围身份不完整，已停止提交；请重新预检。';
@@ -515,6 +571,9 @@ export function useMaterialDelete(options: {
     try {
       const task = await createMaterialDeletion(
         options.projectId(), estimate, new AbortController().signal,
+        state.mode === 'project'
+          ? {clear_project: true, project_name_confirmation: projectNameConfirmation}
+          : {},
       );
       if (task.project_id !== options.projectId() || task.operation !== 'DELETE_INDEX'
           || task.task_id !== preview.plan_id) {
@@ -563,7 +622,7 @@ export function useMaterialDelete(options: {
   function close() { if (!state.busy) state.dialog = false; }
   onBeforeUnmount(stopPoll);
   return {
-    state, statusLabel, terminal, pending, prepare, prepareMany, prepareFiltered, confirm, recover,
+    state, statusLabel, terminal, pending, prepare, prepareMany, prepareFiltered, prepareProject, confirm, recover,
     verifyResults, openTask, close, refresh,
   };
 }

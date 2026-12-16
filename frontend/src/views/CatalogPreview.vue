@@ -8,7 +8,7 @@ import CatalogReferences from '../components/CatalogReferences.vue';
 import PendingOperation from '../components/PendingOperation.vue';
 const ControlGallery=defineAsyncComponent(()=>import('../components/ControlGallery.vue'));
 const showControls=new URLSearchParams(window.location.search).get('ux_controls_preview')==='1';
-const props=defineProps<{context:PreviewContext}>();
+const props=defineProps<{context:PreviewContext;shellHeading?:boolean}>();
 const view=useCatalogView();
 const entities:Entity[]=['vendors','chips'];
 const names={vendors:'厂商',chips:'芯片'};
@@ -25,7 +25,7 @@ onUnmounted(()=>{view.dispose();view.$dispose()});
 <template>
   <section class="catalog-preview" :aria-label="context.management?'厂商与芯片字典正式管理':'厂商与芯片字典只读预览'">
     <ControlGallery v-if="showControls && !context.management" />
-    <PageHeader title="厂商与芯片" eyebrow="转换资源 / 字典目录" :description="context.management?'维护厂商与芯片身份，查看已有转换能力证据。':'浏览厂商、芯片型号与已有转换能力证据。'" :badge="context.management?'正式管理 · 并行验证':'只读预览'" @back="context.returnToManagement"/>
+ <PageHeader v-if="!shellHeading" title="厂商与芯片" eyebrow="转换资源 / 字典目录" :description="context.management?'维护厂商与芯片身份，查看已有转换能力证据。':'浏览厂商、芯片型号与已有转换能力证据。'" :badge="context.management?'正式管理 · 并行验证':'只读预览'" @back="context.returnToManagement"/>
     <el-alert v-if="view.notice" :title="view.notice" type="success" :closable="false"/>
     <el-alert v-if="view.writeError&&!view.editing" :title="view.writeError" type="error" :closable="false"/>
     <PendingOperation v-if="!view.editing"/>

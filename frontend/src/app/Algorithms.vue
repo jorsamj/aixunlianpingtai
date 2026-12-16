@@ -19,11 +19,8 @@ import OverflowActionMenu from '../components/OverflowActionMenu.vue';
 import WorkspaceStatus, {type StatusTone} from '../components/WorkspaceStatus.vue';
 import {request} from './http';
 import {useWorkspace} from './main';
-import {legacyUrl} from './navigation';
-import {safeReturnHref} from '../views/native-workspace';
 const ConversionCreate=defineAsyncComponent(()=>import('./ConversionCreate.vue'));
 const route=useRoute(),router=useRouter(),projectId=String(route.params.projectId),scope=new AbortController();
-const returnToHref=computed(()=>safeReturnHref(route.query.returnTo));
 onUnmounted(()=>scope.abort());
 // Reuse the existing project-scoped algorithm journal format; it is not business truth.
 type PendingWrite={algorithmId:string;versionId?:undefined;body:AlgorithmForm}|{algorithmId:string;versionId:string;body:{remark:string}};
@@ -37,7 +34,7 @@ try{
   pending.value=stored;
   checkId.value=stored.algorithmId;
  }
-}catch{pendingError.value='待核记录无法读取，请到完整算法管理核对；本页暂不提交。'}
+}catch{pendingError.value='待核记录无法读取，请核对原记录；本页暂不提交。'}
 const unconfirmed=computed(()=>!!pending.value||!!pendingError.value);
 function savePending(value:PendingWrite|null){if(value)sessionStorage.setItem(pendingKey,JSON.stringify(value));else sessionStorage.removeItem(pendingKey);pending.value=value}
 const owner={projectId,algorithmLibrary:true,algorithmPageSize:10,get:<T,>(url:string,options?:{signal?:AbortSignal})=>request<T>(url,options),
@@ -125,7 +122,8 @@ function algorithmState(algorithm:AlgorithmSummary){
  return '尚未训练';
 }
 function dateLabel(value?:string){return value?value.replace('T',' ').slice(0,19):'未提供'}
-function original(aid:string,action:string,vid='',page='算法列表'){return legacyUrl(projectId,page,aid,vid,action)+'&'+new URLSearchParams({return_to:route.fullPath})}
+function integrationTarget(){return {name:'platform-integration',params:{projectId},query:{algorithm:selected.value,back:route.fullPath}};}
+function trainingTarget(id:string){return {name:'training-create',params:{projectId},query:{algorithm:id,back:route.fullPath}};}
 function versionReport(algorithmId:string,versionId:string,evaluation=false){
  return {name:'version-report',params:{projectId,algorithmId,versionId},query:{tab:evaluation?'evaluation':undefined,back:route.fullPath}};
 }
@@ -346,13 +344,13 @@ async function verifyPending(){
   if(savedPending.versionId!==undefined){
    const saved=await api.detail(id,savedPending.versionId,scope.signal);
    if(scope.signal.aborted)return;
-   if(saved.version.remark!==savedPending.body.remark)throw new Error('权威版本备注与待核内容不同，请到完整算法管理核对。');
+ if(saved.version.remark!==savedPending.body.remark)throw new Error('权威版本备注与待核内容不同，请核对原记录。');
    savePending(null);
    if(selected.value===id&&detail.value?.version.id===savedPending.versionId)setDetail(saved);
   }else{
    const saved=await management.basic(id,scope.signal);
    if(scope.signal.aborted)return;
-   if(Object.keys(savedPending.body).some(key=>saved[key as keyof AlgorithmForm]!==savedPending.body[key as keyof AlgorithmForm]))throw new Error('权威记录与待核内容不同，请到完整算法管理核对。');
+ if(Object.keys(savedPending.body).some(key=>saved[key as keyof AlgorithmForm]!==savedPending.body[key as keyof AlgorithmForm]))throw new Error('权威记录与待核内容不同，请核对原记录。');
    savePending(null);
   }
   editing.value=false;load();
@@ -403,15 +401,13 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
 },{immediate:true});
 </script>
 <template><section class="algorithm-library" aria-label="算法库卡片管理">
-  <a v-if="returnToHref" class="algorithm-back" :href="returnToHref">返回来源</a>
   <header v-if="!selected" class="algorithm-library-heading">
   <p>管理正式版本、查看训练结果和发起训练。</p>
   <div class="algorithm-toolbar">
-   <a class="algorithm-management-link" :href="original('','')">完整算法管理</a>
    <el-button type="primary" :disabled="unconfirmed" @click="edit()">新增本地算法</el-button>
   </div>
  </header>
- <el-alert v-if="lifecycleStorageProblem" title="版本操作待核记录无法读取，请到完整算法管理核对。" type="error" :closable="false"/>
+ <el-alert v-if="lifecycleStorageProblem" title="版本操作待核记录无法读取，请核对原记录。" type="error" :closable="false"/>
  <el-alert v-if="lifecyclePending && !lifecycleTarget" title="版本操作待核对。" type="warning" :closable="false">
   <el-button @click="lifecycleTarget=lifecyclePending">核对版本操作</el-button>
  </el-alert>
@@ -419,7 +415,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
   <p v-if="cleanupDetails">{{ cleanupDetails }}</p>
   <el-button v-if="incompleteCleanup" :loading="cleanupBusy" @click="retryCleanup">重试产物清理</el-button>
  </el-alert>
- <div v-if="unconfirmed"><el-alert title="保存结果尚未核验，请先核对，勿重复提交。" type="warning" :closable="false"/><p v-if="pending?.versionId">待核算法 {{ pending.algorithmId }} · 版本 {{ pending.versionId }}</p><p v-else-if="pending">{{ pending.algorithmId?'编辑或创建回执已记录，将读取该算法核对。':'创建回执未返回算法 ID，请从完整算法管理核对后填写对应 ID。' }}</p><el-input v-if="pending" v-model="checkId" aria-label="待核算法 ID" placeholder="待核算法 ID" :disabled="!!pending.algorithmId||checking"/><el-button v-if="pending" :loading="checking" :disabled="!(pending.algorithmId||checkId.trim())" @click="verifyPending">核对保存结果</el-button><el-alert v-if="pendingError" :title="pendingError" type="error" :closable="false"/></div>
+ <div v-if="unconfirmed"><el-alert title="保存结果尚未核验，请先核对，勿重复提交。" type="warning" :closable="false"/><p v-if="pending?.versionId">待核算法 {{ pending.algorithmId }} · 版本 {{ pending.versionId }}</p><p v-else-if="pending">{{ pending.algorithmId?'编辑或创建回执已记录，将读取该算法核对。':'创建回执未返回算法 ID，请核对原记录后填写对应 ID。' }}</p><el-input v-if="pending" v-model="checkId" aria-label="待核算法 ID" placeholder="待核算法 ID" :disabled="!!pending.algorithmId||checking"/><el-button v-if="pending" :loading="checking" :disabled="!(pending.algorithmId||checkId.trim())" @click="verifyPending">核对保存结果</el-button><el-alert v-if="pendingError" :title="pendingError" type="error" :closable="false"/></div>
  <template v-if="!selected">
  <form class="algorithm-filters workspace-panel" @submit.prevent="search()">
   <div class="algorithm-query-row">
@@ -503,9 +499,9 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
       <small v-if="algorithm.updated_at" class="algorithm-update">更新于 {{ dateLabel(algorithm.updated_at) }}</small>
      </div>
      <div class="algorithm-card-actions">
-     <el-button v-if="algorithm.trainable===true" class="workspace-action-soft" tag="a" :href="'/app/#/projects/'+encodeURIComponent(projectId)+'/training/create?algorithm='+encodeURIComponent(algorithm.id)">训练</el-button>
+     <el-button v-if="algorithm.trainable===true" class="workspace-action-soft" tag="router-link" :to="trainingTarget(algorithm.id)">训练</el-button>
      <AlgorithmActionsMenu :name="algorithm.name" :external="external(algorithm)" :edit-disabled="unconfirmed"
-       :integration-href="original('','','','平台对接')" @report="reportTarget=algorithm.id" @edit="edit(algorithm.id)"
+       :integration-to="integrationTarget()" @report="reportTarget=algorithm.id" @edit="edit(algorithm.id)"
        @remove="catalogOperations={id:algorithm.id,name:algorithm.name,mode:'deletion'}"/>
      </div>
     </footer>
@@ -516,13 +512,12 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
  <div v-if="algorithms" class="pagination"><el-pagination :current-page="appliedFilters.page" :page-size="10" :total="algorithms.total" layout="prev, pager, next" @current-change="paginate"/></div>
  </template>
    <section v-else class="version-panel algorithm-detail workspace-panel" aria-label="算法详情与版本">
-    <router-link class="algorithm-back" :to="algorithmTarget()">返回算法库</router-link>
     <div class="algorithm-detail-heading">
      <h2 ref="detailHeading" tabindex="-1">{{ selectedAlgorithm?.name||'算法详情' }}</h2>
      <div v-if="selectedAlgorithm" class="algorithm-toolbar">
-      <el-button v-if="selectedAlgorithm.trainable===true" type="primary" tag="a" :href="'/app/#/projects/'+encodeURIComponent(projectId)+'/training/create?algorithm='+encodeURIComponent(selected)">训练</el-button>
+      <el-button v-if="selectedAlgorithm.trainable===true" type="primary" tag="router-link" :to="trainingTarget(selected)">训练</el-button>
       <AlgorithmActionsMenu :name="selectedAlgorithm.name" :external="external(selectedAlgorithm)" :edit-disabled="unconfirmed"
-       :integration-href="original('','','','平台对接')" @report="reportTarget=selectedAlgorithm.id" @edit="edit(selectedAlgorithm.id)"
+       :integration-to="integrationTarget()" @report="reportTarget=selectedAlgorithm.id" @edit="edit(selectedAlgorithm.id)"
        @remove="catalogOperations={id:selectedAlgorithm.id,name:selectedAlgorithm.name,mode:'deletion'}"/>
      </div>
     </div>
@@ -548,12 +543,10 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
        <router-link :to="{name:'version-conversions',params:{projectId,algorithmId:selected,versionId:row.id},query:{algorithm_name:versions?.algorithm.name,version_name:row.version_name}}">转换记录</router-link>
        <router-link :to="{query:{...route.query,convert_version:row.id}}">创建转换</router-link>
        <OverflowActionMenu :label="`版本操作：${row.version_name||row.id}`">
-         <el-dropdown-item v-if="row.has_lineage"><a tabindex="-1" :href="original(selected,'lineage',row.id)">训练溯源</a></el-dropdown-item>
          <el-dropdown-item v-if="row.has_evaluation"><router-link tabindex="-1" :to="versionReport(selected,row.id,true)">独立评测</router-link></el-dropdown-item>
          <el-dropdown-item v-if="row.job_id"><router-link tabindex="-1" :to="{name:'training-tasks',params:{projectId},query:{query:row.job_id}}">训练任务</router-link></el-dropdown-item>
          <el-dropdown-item v-if="canOpenExternalPublish(versions?.algorithm||selectedAlgorithm||{id:selected,name:''})"><router-link tabindex="-1" :to="externalPublishTarget(row.id)">新畅联交付状态</router-link></el-dropdown-item>
          <el-dropdown-item><router-link tabindex="-1" :to="{name:'version-delivery-native',params:{projectId,algorithmId:selected,versionId:row.id}}">交付工作台</router-link></el-dropdown-item>
-         <el-dropdown-item><a tabindex="-1" :href="original(selected,'delivery',row.id)">提交交付</a></el-dropdown-item>
          <el-dropdown-item v-if="row.has_model"><a tabindex="-1" :href="versionDownload(selected,row.id)" target="_blank" rel="noopener">下载模型</a></el-dropdown-item>
          <template v-if="versions&&canRetireVersion(versions.algorithm)&&versions.algorithm.current_version_id!==row.id">
           <el-dropdown-item v-if="versions.algorithm.rollback_target_version_id===row.id" divided :disabled="unconfirmed||saving||cleanupBusy||reads.busy.versions||!!lifecyclePending||lifecycleStorageProblem" @click="openVersionLifecycle('rollback',row)">回退</el-dropdown-item>
@@ -593,7 +586,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
   <el-skeleton v-if="reads.busy.detail" :rows="8"/>
   <el-alert v-else-if="reads.errors.detail" :title="reads.errors.detail" type="error"/>
   <template v-else-if="detail">
-   <ModelVersionDetails :detail="detail" :version-names="{...versionNames,...lineageNames}" :project-id="projectId"/>
+<ModelVersionDetails :detail="detail" :version-names="{...versionNames,...lineageNames}" :project-id="projectId" :back="route.fullPath"/>
    <section class="version-related"><h3>报告与评测</h3><router-link :to="versionReport(detail.algorithm_id,detail.version.id)">训练报告</router-link><router-link v-if="detail.version.has_evaluation" :to="versionReport(detail.algorithm_id,detail.version.id,true)">独立评测</router-link></section>
    <form class="algorithm-form version-remark-form" @submit.prevent="saveVersionRemark">
     <label>版本备注<el-input v-model="versionRemark" aria-label="版本备注" type="textarea" :readonly="!canEditVersion" :disabled="saving"/></label>
@@ -608,8 +601,8 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
   :algorithm-id="catalogOperations.id" :algorithm-name="catalogOperations.name" :mode="catalogOperations.mode" @close="catalogOperations=undefined"/>
  <AlgorithmRetirementDiagnostics v-if="retirement" :key="retirement.algorithmId+':'+(retirement.versionId||'')"
   :project-id="projectId" v-bind="retirement" @close="closeRetirement"/>
- <AlgorithmReport v-if="reportTarget" :key="reportTarget" :project-id="projectId" :algorithm-id="reportTarget"
-  :back="route.fullPath" :legacy-href="original(reportTarget,'algorithm-report')" @close="reportTarget=undefined"/>
+<AlgorithmReport v-if="reportTarget" :key="reportTarget" :project-id="projectId" :algorithm-id="reportTarget"
+:back="route.fullPath" @close="reportTarget=undefined"/>
  <ConversionCreate v-if="conversionEntry" :key="conversionEntry.algorithm+':'+conversionEntry.version"
   :project-id="projectId" :source-algorithm="conversionEntry.algorithm" :source-version="conversionEntry.version"
   embedded :visible="conversionOpen" @close="closeConversion"/>

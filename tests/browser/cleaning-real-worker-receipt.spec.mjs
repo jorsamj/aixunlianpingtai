@@ -103,7 +103,8 @@ for(const outcome of ['keep','delete','delete-lost-ack'])test({
     await directory.getByRole('link',{name:'清洗任务',exact:true}).click();
     await expect(page).toHaveURL(new RegExp(`/app/#/projects/${project}/ai/cleaning\\?returnTo=`));
     await expect(page.locator('section.cleaning')).toBeVisible();
-    await expect(page.getByRole('link',{name:'返回来源',exact:true})).toHaveAttribute('href',/spa_handoff=1/);
+    await expect(page.getByRole('button',{name:/^返回旧版/})).toBeVisible();
+    await expect(page.getByRole('button',{name:'返回AI标注任务',exact:true})).toBeVisible();
   }else{
     await page.goto(`/app/#/projects/${project}/ai/cleaning`);
   }

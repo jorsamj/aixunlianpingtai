@@ -3,12 +3,9 @@ import NegativeCategorySelect from '../components/NegativeCategorySelect.vue';
 import MaterialPreview from '../components/MaterialPreview.vue';
 import {computed,ref,onBeforeUnmount} from 'vue';
 import {request} from './http';
-import {legacyUrl} from './navigation';
 import {trainingMaterialRevision,verifyTrainingSelection,selectionMembership,listTrainingMaterials,trainingSelectionRequestId} from './training-api';
 import {changeFrozenExclusions,confirmFrozenEdit,confirmedFrozenExclusions,frozenEdit,frozenEditError,frozenEditKey,frozenRevisionKeys,readFrozenEdit,settledFrozenEdit} from '../../../static/modules/training-draft.js';
 const props=defineProps<{projectId:string;draftScope:string;identity:Record<string,any>;role:'train'|'test';allowedReference?:string;allowedIds?:string[];explicitOnly?:boolean;hideFullWorkbench?:boolean;poolOnly?:boolean;positiveOnly?:boolean;trainScope?:{reference?:string;ids?:string[];count?:number};initial?:{ids:string[];reference?:string;count:number};selectionPurpose?:'model_evaluation';evaluationModelVersionIds?:string[]}>();
-const fullWorkbench=computed(()=>props.identity.algorithm_asset_id&&!props.explicitOnly&&!props.hideFullWorkbench
-  ?legacyUrl(props.projectId,'算法列表',props.identity.algorithm_asset_id,'','train'):'');
 const emit=defineEmits<{confirm:[value:any];cancel:[]}>();
 type SourceKind='ordinary'|'project'|'algorithm';
 const SOURCE_KINDS:SourceKind[]=['ordinary','project','algorithm'];
@@ -462,7 +459,6 @@ void load();
    <p class="scope-summary">{{scopeSummary}}</p>
    <p>训练历史筛选：{{historyPolicyLabel}}</p>
    <p v-if="poolScope" class="train-only-note">负样本池素材仅用于 Train，不进入 Val/Test 或独立评测。负样本与普通素材使用同一策略。</p>
-   <a v-if="fullWorkbench" :href="fullWorkbench">完整训练选材工作台</a>
 <div v-if="reference" class="frozen-range" aria-live="polite">
   <strong>{{parentExpired?'原冻结范围已过期':`已冻结 ${edit?.parent.count ?? count} 张`}}{{editSource&&!parentExpired?' · '+sourceLabel(editSource):''}}</strong>
   <span v-if="parentExpired&&unconfirmedEdit">已确认 {{confirmedCount}} 张；当前 {{count}} 张的排除修改尚未确认，原范围过期后无法提交。</span>

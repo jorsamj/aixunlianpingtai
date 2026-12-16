@@ -3,15 +3,12 @@ import {computed,nextTick,onBeforeUnmount,onMounted,ref} from 'vue';
 import {Document, UploadFilled} from '@element-plus/icons-vue';
 import {useRoute,useRouter} from 'vue-router';
 import ZipImportReview from './ZipImportReview.vue';
-import {legacyUrl} from './navigation';
 import {useWorkspace} from './main';
-import {safeReturnHref} from '../views/native-workspace';
 import {projectLabels} from '../api/upload-batches';
 import {mountUppyZipAdapter,type ZipUploadControls,type ZipUploadFile} from '../../../static/modules/uppy-zip-adapter.js';
 import {installZipImportRuntime,zipDisplayProgress} from '../../../static/modules/zip-import-runtime.js';
 import type {ZipImportRuntime,ZipImportSnapshotJob as ZipJob} from '../../../static/modules/zip-import-runtime.js';
 const route=useRoute(),router=useRouter(),workspace=useWorkspace(),projectId=String(route.params.projectId);
-const returnToHref=computed(()=>safeReturnHref(route.query.returnTo));
 const target=ref<HTMLElement|null>(null);
 const picker=ref<HTMLInputElement|null>(null);
 const files=ref<ZipUploadFile[]>([]), uploadReady=ref(false);
@@ -47,9 +44,18 @@ const JOBS_PER_PAGE=10;
 const jobsPageCount=computed(()=>Math.max(1,Math.ceil(jobs.value.length/JOBS_PER_PAGE)));
 const visibleJobs=computed(()=>jobs.value.slice((jobsPage.value-1)*JOBS_PER_PAGE,jobsPage.value*JOBS_PER_PAGE));
 const labels=ref<{code:string;display_name?:string;name?:string}[]>([]);
-const returnKeys=['query','label','annotation_state','quality_status','storage_source_id','source_batch_id','created_from','created_to','page','layout','detail'] as const;
+const returnKeys=['query','label','annotation_state','processing_status','quality_status','storage_source_id','source_batch_id','created_from','created_to','page','layout','detail','returnTo'] as const;
 const materialQuery=Object.fromEntries(returnKeys.flatMap(key=>typeof route.query[key]==='string'?[[key,route.query[key]]]:[]));
-const materialTarget={name:'materials',params:{projectId},query:materialQuery};
+function materialsTarget(job?:ZipJob){
+  const extra={source_batch_id:job?.batch_id||job?.id};
+  const back=typeof route.query.back==='string'?route.query.back:'';
+  if(back.startsWith('/projects/')){
+    const target=router.resolve(back);
+    if(target.name==='materials'&&target.params.projectId===projectId)
+      return {name:'materials',params:{projectId},query:{...target.query,page:undefined,detail:undefined,...extra}};
+  }
+  return {name:'materials',params:{projectId},query:{...materialQuery,page:undefined,detail:undefined,...extra}};
+}
 const compat:Record<string,unknown>={project:{id:projectId,labels:[]},page:'数据集',labels:[],import411:null,materialBatchFilter61:''};
 // One status Owner: the durable ZipImportRuntime keeps polling the existing
 // v19 list/detail endpoints. This page only mirrors its in-memory snapshot, so
@@ -59,7 +65,6 @@ let runtime:ZipImportRuntime|null=null,handle:{uppy:unknown;controls?:ZipUploadC
 const controller=new AbortController();
 const alive=()=>!controller.signal.aborted;
 const STATUS:Record<string,string>={uploading:'正在上传',paused:'已暂停',merging:'服务端合并',validating:'校验与扫描',selecting:'等待标签确认',queued:'后台排队',waiting:'等待处理',running:'正在解压与入库',done:'导入完成',failed:'失败',cancelled:'已取消',unknown:'状态待核验'};
-const legacy=legacyUrl(projectId,'数据集','','','material-zip')+'&'+new URLSearchParams({return_query:new URLSearchParams(materialQuery).toString()});
 
 function showReview(job:ZipJob){
   if(!alive()||reviewJob.value||cancelVisible.value||detailVisible.value)return false;
@@ -151,7 +156,7 @@ async function cancelJob(){
   finally{busy.value=false;cancelVisible.value=false}
 }
 function viewImported(job:ZipJob){
-  void router.push({name:'materials',params:{projectId},query:{...materialQuery,page:undefined,detail:undefined,source_batch_id:job.batch_id||job.id}});
+  void router.push(materialsTarget(job));
 }
 async function resumeJob(job:ZipJob,event:Event){  const input=event.target as HTMLInputElement;
   if(!input.files?.length)return;
@@ -170,7 +175,7 @@ onMounted(async()=>{
   if(target.value){
     try{
       handle=await mountUppyZipAdapter({target:target.value,runtime:runtime!,
-        projectId,onViewChange:rows=>{if(alive())files.value=rows},onFallback:()=>{error.value='ZIP 上传界面加载失败，请使用完整 ZIP 工作台。'},notify:message=>{notice.value=String(message||'')}});
+    projectId,onViewChange:rows=>{if(alive())files.value=rows},onFallback:()=>{error.value='ZIP 上传界面加载失败，请刷新后重试。'},notify:message=>{notice.value=String(message||'')}});
       if(alive())uploadReady.value=!!handle.controls;
     }catch(cause){error.value=cause instanceof Error?cause.message:'ZIP 上传界面加载失败'}
   }
@@ -195,11 +200,6 @@ onBeforeUnmount(()=>{
 </script>
 <template>
  <section class="zip-native">
-  <div class="zip-head">
- <a v-if="returnToHref" class="back" :href="returnToHref">‹ 返回来源</a>
- <router-link v-else class="back" :to="materialTarget">‹ 返回素材库</router-link>
-   <el-button tag="a" :href="legacy">完整 ZIP 工作台</el-button>
-  </div>
   <el-alert v-if="error" :title="error" type="error" :closable="false"/>
   <el-alert v-if="notice" :title="notice" type="info" :closable="false"/>
   <el-dialog v-model="detailVisible" append-to-body title="ZIP 导入详情"
@@ -307,7 +307,7 @@ onBeforeUnmount(()=>{
      <span>第 {{jobsPage}} / {{jobsPageCount}} 页 · 已加载 {{jobs.length}} 条</span>
      <el-button size="small" :disabled="jobsPage>=jobsPageCount" @click="jobsPage++">下一页</el-button>
    </div>
-   <p class="zip-note">此处显示当前已读取的最近记录，最多 {{MAX_JOBS}} 条。<a :href="legacy">在完整 ZIP 工作台核查历史</a></p>
+   <p class="zip-note">此处显示当前已读取的最近记录，最多 {{ MAX_JOBS }} 条。</p>
   </section>
   <div id="native-zip-modal-root">
     <ZipImportReview v-if="reviewJob&&runtime" :key="reviewJob.id" :job="reviewJob" :runtime="runtime" :project-id="projectId"

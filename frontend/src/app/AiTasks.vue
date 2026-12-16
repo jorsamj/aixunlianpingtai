@@ -8,9 +8,7 @@ import {collectAiTaskFailureRows,downloadAiFailureExport,type AiFailureExportFor
 import {browseError} from '../api/model-browse';
 import {useReadScope} from '../composables/useReadScope';
 import {request} from './http';
-import {legacyUrl} from './navigation';
 import {annotationTaskView,type AnnotationTaskViewModel} from '../../../static/modules/annotation-task-view.js';
-import {safeReturnHref} from '../views/native-workspace';
 import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
 
 const route=useRoute(),router=useRouter(),projectId=String(route.params.projectId);
@@ -68,9 +66,13 @@ const detailFacts=computed<[string,unknown][]>(()=>{
   ['Worker',row.worker_id],['等待原因',row.resource_wait_reason],['创建',created(row.created_at)],['完成',created(row.finished_at)],['统计同步',created(row.statistics_synced_at)],
  ];
 });
-const createTarget={name:'ai-create',params:{projectId}};
-const legacyHref=legacyUrl(projectId,'自动标注及清洗');
-const returnHref=computed(()=>safeReturnHref(route.query.returnTo));
+const contextQuery=computed(()=>{
+ const query:Record<string,string>={};
+ for(const key of ['returnTo','back']){const value=route.query[key];if(typeof value==='string'&&value)query[key]=value}
+ return query;
+});
+const createTarget=computed(()=>({name:'ai-create',params:{projectId},query:contextQuery.value}));
+const cleaningTarget=computed(()=>({name:'native-cleaning',params:{projectId},query:contextQuery.value}));
 onBeforeUnmount(()=>{alive=false;controller.abort();stopDetailPoll();detailController?.abort();failureController?.abort();actionController?.abort()});
 onBeforeUnmount(()=>{exportController?.abort();exportController=null});
 function openDetail(row:AiTask){
@@ -214,16 +216,21 @@ async function runRecoverReview(){
  }catch(error){if(!c.signal.aborted&&alive)actionFailure('恢复审核',error)}
  finally{actionBusy.value=''}
 }
+function openReview(id?:string){
+ const target=id||detail.value?.id;
+ if(!target)return;
+ closeDetail();
+ void router.push({name:'ai-review-native',params:{projectId,taskId:target},query:contextQuery.value});
+}
 function enterReview(){
  const id=detail.value?.id;
  if(!id)return;
- closeDetail();
- void router.push({name:'ai-review-native',params:{projectId,taskId:id}});
+ openReview(id);
 }
 function locateMaterial(imageId:string){
  if(!imageId)return;
  closeDetail();
- void router.push({name:'materials',params:{projectId},query:{detail:imageId}});
+  void router.push({name:'materials',params:{projectId},query:{...contextQuery.value,detail:imageId,back:route.fullPath}});
 }
 function cancelFailureExport(){exportController?.abort()}
 function resetFailureExport(){
@@ -265,7 +272,7 @@ onMounted(async()=>{
 });
 </script>
 <template><section class="ai-tasks" aria-label="AI 标注任务">
- <header class="ai-list-toolbar"><div class="ai-tasks-links"><el-button tag="router-link" type="primary" :to="createTarget">创建任务</el-button><el-button class="workspace-action-tertiary" tag="router-link" :to="{name:'native-cleaning',params:{projectId}}">清洗任务</el-button><el-button v-if="returnHref" tag="a" :href="returnHref">返回来源</el-button><a :href="legacyHref">原完整自动标注</a></div></header>
+ <header class="ai-list-toolbar"><div class="ai-tasks-links"><el-button tag="router-link" type="primary" :to="createTarget">创建任务</el-button><el-button class="workspace-action-tertiary" tag="router-link" :to="cleaningTarget">清洗任务</el-button></div></header>
  <el-alert v-if="typeof route.query.created==='string'" :title="`任务已创建：${route.query.created}`" type="success" :closable="false"/>
  <form @submit.prevent="search"><el-select v-model="status" aria-label="AI任务状态"><el-option label="全部状态" value=""/><el-option v-for="(name,code) in statuses" :key="code" :label="name" :value="code"/></el-select><el-button native-type="submit" class="workspace-action-secondary" :disabled="reads.busy.tasks">查询</el-button><el-button class="workspace-action-ghost" :disabled="reads.busy.tasks" @click="load">刷新任务列表</el-button></form>
  <el-alert v-if="reads.errors.tasks" :title="reads.errors.tasks" type="error" :closable="false"/>
@@ -278,7 +285,7 @@ onMounted(async()=>{
   <el-table-column label="进度" min-width="150"><template #default="{row}">{{progress(row)}}<small class="ai-tasks-secondary">已处理 {{shown(row.completed_count)}} / 总数 {{shown(row.total_count)}}</small></template></el-table-column>
   <el-table-column label="失败数" width="110"><template #default="{row}">{{shown(row.counts?.failed)}}</template></el-table-column>
   <el-table-column label="创建时间" min-width="180"><template #default="{row}">{{created(row.created_at)}}</template></el-table-column>
-  <el-table-column label="操作" min-width="210"><template #default="{row}"><div class="ai-tasks-actions"><el-button link type="primary" @click.stop="openDetail(row)">查看进度</el-button><el-button v-if="view(row).canReview" link type="primary" @click.stop="router.push({name:'ai-review-native',params:{projectId,taskId:row.id}})">进入审核</el-button></div></template></el-table-column>
+    <el-table-column label="操作" min-width="210"><template #default="{row}"><div class="ai-tasks-actions"><el-button link type="primary" @click.stop="openDetail(row)">查看进度</el-button><el-button v-if="view(row).canReview" link type="primary" @click.stop="openReview(row.id)">进入审核</el-button></div></template></el-table-column>
  </el-table>
  <footer v-if="page"><span>第 {{index+1}} 页 · 本页 {{page.items.length}} 条</span><el-button :disabled="index<1||reads.busy.tasks" @click="previous">上一页</el-button><el-button :disabled="!page.next_cursor||reads.busy.tasks" @click="next">下一页</el-button></footer>
  <el-dialog :model-value="detailOpen" title="AI 标注任务：进度与写操作" width="min(820px,100vw)" :append-to-body="false" :lock-scroll="false" @close="closeDetail">
@@ -319,7 +326,7 @@ onMounted(async()=>{
    </el-table>
    <el-button v-if="failuresNext" size="small" :disabled="failuresBusy" @click="loadFailures(failuresNext)">加载更多失败素材</el-button>
   </template>
-  <template #footer><el-button @click="closeDetail">返回任务列表</el-button><el-button tag="a" :href="legacyHref">原工作台</el-button></template>
+<template #footer><el-button @click="closeDetail">关闭详情</el-button></template>
  </el-dialog>
 </section></template>
 <style scoped>

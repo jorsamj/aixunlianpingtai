@@ -6,7 +6,6 @@ import {useRoute} from 'vue-router';
 import {browseError} from '../api/model-browse';
 import {useReadScope} from '../composables/useReadScope';
 import {request} from './http';
-import {legacyUrl} from './navigation';
 import {verificationReasonText} from './verification-reasons';
 import MotherModelScan from './MotherModelScan.vue';
 import {readWorkspaceSession,useWorkspace,workspaceActorKey} from './main';
@@ -15,7 +14,6 @@ const {projectId}=defineProps<{projectId:string}>();
 const installWorkspace=useWorkspace(),installActor=installWorkspace.actorKey;
 const controller=new AbortController(),reads=useReadScope(controller);
 onBeforeUnmount(()=>controller.abort());
-const legacy=computed(()=>legacyUrl(projectId,'服务节点'));
 const section=shallowRef(useRoute().query.section==='assets'?'assets':'environment');
 const uploadInput=useTemplateRef<HTMLInputElement>('uploadInput');
 const uploadDialog=ref(false),selectedUpload=shallowRef<File>(),uploadError=ref(''),uploadReceipt=ref('');
@@ -461,7 +459,6 @@ loadAll();
  <section class="training-environments" aria-label="训练环境与母模型">
   <header class="env-head">
    <div class="env-actions">
-    <a :href="legacy">原节点与资源配置</a>
    </div>
   </header>
   <el-alert v-if="actionError" :title="actionError" type="error" :closable="false"/>
