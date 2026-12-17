@@ -223,7 +223,7 @@ test('native conversion history reuses the pilot read-only view against the v42 
   expect(writes).toEqual([]);
 });
 
-test('algorithm library keeps conversion creation and opens the matching version history',async({page})=>{
+test('algorithm library keeps conversion creation and opens the matching version history',async({page},info)=>{
  await assets(page);
  const algorithm={id:'a',name:'算法 A',algorithm_type:'yolo_ultralytics',source_type:'local',trainable:true,version_count:1,current_version_id:'v',current_version:{id:'v',version_name:'版本 V1'},editable:true};
  const version={id:'v',algorithm_id:'a',version_name:'版本 V1',training_status:'SUCCEEDED',framework:'ultralytics',has_model:true};
@@ -234,6 +234,9 @@ test('algorithm library keeps conversion creation and opens the matching version
   if(path==='/api/v12/projects/p/algorithms')return route.fulfill({json:{ok:true,project_id:'p',items:[algorithm],total:1,page:1,page_size:10,filter_options:{algorithm_type:['yolo_ultralytics'],industry:[]}}});
   if(path==='/api/v12/projects/p/algorithms/a')return route.fulfill({json:{ok:true,project_id:'p',algorithm,items:[version],total:1,page:1,page_size:20,versions_deferred:false}});
   if(path==='/api/v42/projects/p/algorithms/a/versions/v/deployments')return route.fulfill({json:historyPage});
+  const job='/api/v39/projects/p/deploy/jobs/job-1';
+  if(path===job)return route.fulfill({json:{...deployment,project_id:'p',source_trace:deployment.source_identity}});
+  if(path===job+'/log')return route.fulfill({contentType:'text/plain',body:'转换完成'});
   return route.fulfill({status:404,json:{detail:'unexpected '+path}});
  });
  await page.goto('/app/#/projects/p/algorithms');
@@ -244,9 +247,15 @@ test('algorithm library keeps conversion creation and opens the matching version
  await expect(row.getByRole('button',{name:'创建转换',exact:true})).toBeVisible();
  await historyButton.click();
  await expect(page).toHaveURL(/algorithms\?.*conversions=v/);
- const historyDialog=page.getByRole('dialog',{name:'转换记录',exact:true});
- await expect(historyDialog).toBeVisible();
- await expect(historyDialog.getByRole('row').filter({hasText:'job-1'})).toBeVisible();
+  const historyDialog=page.getByRole('dialog',{name:'转换记录',exact:true});
+  await expect(historyDialog).toBeVisible();
+  await expect(historyDialog.getByRole('row').filter({hasText:'job-1'})).toBeVisible();
+  await page.setViewportSize({width:1440,height:900});
+  await page.screenshot({path:info.outputPath('algorithm-library-conversion-history-1440x900.png'),animations:'disabled'});
+  await historyDialog.getByRole('button',{name:'查看转换job-1详情',exact:true}).click();
+  const conversionDetail=page.getByRole('dialog',{name:'转换任务详情',exact:true});
+  await expect(conversionDetail.getByRole('heading',{name:'源模型身份',exact:true})).toBeVisible();
+  await page.screenshot({path:info.outputPath('algorithm-library-conversion-detail-1440x900.png'),animations:'disabled'});
 });
 
 
