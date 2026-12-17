@@ -433,7 +433,7 @@ onBeforeUnmount(()=>{window.removeEventListener('storage',journalChanged);window
 .rendered-prompt{max-height:240px;overflow:auto;white-space:pre-wrap}.advanced-prompt{margin-top:16px}.advanced-prompt label{margin-top:10px}
 .advanced-trial{max-height:70vh;overflow:auto}.advanced-trial :deep(.row){display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
 .advanced-trial :deep(.btn){background:#fff;border:1px solid #d4d4d4;border-radius:5px;color:#252525;padding:5px 9px;cursor:pointer}
-.material-choice article.chosen{border-color:var(--ui-primary,#2563eb);background:var(--workspace-surface);box-shadow:0 0 0 1px var(--ui-primary,#2563eb)}
+.material-choice article.chosen{border-color:var(--ui-primary,#315be8);background:var(--workspace-surface);box-shadow:0 0 0 1px var(--ui-primary,#315be8)}
 .reference-note{font-size:13px;color:var(--ui-text-secondary,#475569)}
 .material-scope-actions{padding:var(--ui-space-2);border-block:1px solid var(--workspace-line)}
 .material-choice article{background:var(--workspace-surface);border-radius:var(--ui-radius-panel)}

@@ -205,11 +205,11 @@ onBeforeUnmount(()=>{window.removeEventListener('workspace-before-leave',beforeL
 .formal-stage,.formal-queue{min-height:0;min-width:0;background:var(--workspace-surface);border:1px solid var(--ui-border,#e2e8f0);border-radius:var(--workspace-radius);overflow:hidden}
 .formal-queue{display:flex;flex-direction:column;gap:8px;padding:10px}.formal-queue h2{font-size:15px;margin:0}.queue-title{display:flex;align-items:center;justify-content:space-between}.queue-title span,.queue-list small{font-size:12px;color:var(--workspace-muted)}
 .queue-list{flex:1;overflow:auto;scrollbar-gutter:stable}.queue-list button{display:grid;grid-template-columns:42px minmax(0,1fr);align-items:center;gap:7px;width:100%;min-height:46px;margin-block:1px;padding:4px;text-align:left;border:1px solid transparent;border-radius:6px;background:transparent;color:inherit;cursor:pointer}
-.queue-list button:focus-visible{outline:2px solid var(--ui-focus,#2563eb);outline-offset:-2px}.queue-list button:hover:not(:disabled){background:var(--workspace-hover)}
-.queue-list button[aria-current=true]{background:var(--ui-primary-soft,#eff6ff);border-color:var(--ui-primary,#2563eb);color:var(--ui-primary-strong,#1d4ed8)}
+.queue-list button:focus-visible{outline:2px solid var(--ui-focus,#315be8);outline-offset:-2px}.queue-list button:hover:not(:disabled){background:var(--workspace-hover)}
+.queue-list button[aria-current=true]{background:var(--ui-primary-soft,#eef3ff);border-color:var(--ui-primary,#315be8);color:var(--ui-primary-strong,#254fd2)}
 .queue-list strong,.queue-list small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.queue-thumb{--media-frame:1;border-radius:4px}
 .queue-thumb :deep(.media-failed){padding:0;font-size:0}.queue-tools{display:flex;align-items:center;gap:4px;flex-wrap:wrap}.queue-tools :deep(.el-button){margin:0}.queue-tools span{font-size:12px}
-.queue-link{font-size:12px;color:var(--ui-primary-strong,#1d4ed8)}
+.queue-link{font-size:12px;color:var(--ui-primary-strong,#254fd2)}
 .queue-tools:last-child{justify-content:space-between;border-top:1px solid var(--ui-border,#e2e8f0);padding-top:4px}
 .queue-filter{display:grid;gap:6px}.queue-empty{padding:20px}.formal-stage :deep(.editor-canvas){background:var(--workspace-page)}
 .queue-title{padding:2px 2px 6px;border-bottom:1px solid var(--workspace-line)}

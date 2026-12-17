@@ -171,5 +171,5 @@ watch(()=>[props.projectId,props.detail.algorithm_id,props.detail.version.id],()
 .version-section details { margin-top:8px; }
 .version-section summary { cursor:pointer; font-size:13px; font-weight:600; }
 .version-technical[open] > summary { margin-bottom:10px; }
-.evidence-links { display:flex; flex-wrap:wrap; gap:8px 14px; color:var(--ui-primary-strong,#1d4ed8); }
+.evidence-links { display:flex; flex-wrap:wrap; gap:8px 14px; color:var(--ui-primary-strong,#254fd2); }
 </style>

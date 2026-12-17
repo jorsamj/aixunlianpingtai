@@ -611,7 +611,7 @@ const diagnosticFacts=computed(()=>{
   min-height: 34px; padding: 5px 8px; text-align: start;
 }
 .review-filters button:not(:disabled):hover, .review-switch button:hover { background: var(--workspace-hover); }
-.review-filters button[aria-pressed=true] { background:var(--ui-primary-soft,#eff6ff); color:var(--ui-primary-strong,#1d4ed8); font-weight:650; }
+.review-filters button[aria-pressed=true] { background:var(--ui-primary-soft,#eef3ff); color:var(--ui-primary-strong,#254fd2); font-weight:650; }
 .review-filters button:disabled { cursor: default; color: var(--workspace-muted); }
 .review-filters button span { color: var(--workspace-muted); font-variant-numeric: tabular-nums; font-size: 12px; }
 .review-filters summary { cursor: pointer; padding: 6px 8px; font-size: 13px; color: var(--workspace-muted); }
@@ -648,7 +648,7 @@ const diagnosticFacts=computed(()=>{
   padding: 12px; border-inline-start: 1px solid var(--workspace-line); border-radius: var(--workspace-radius);
 }
 .review-inspector h4 { margin: 8px 0 2px; font-size: 15px; }
-.review-candidate.inspecting .review-image-link {color:var(--ui-primary-strong,#1d4ed8)}
+.review-candidate.inspecting .review-image-link {color:var(--ui-primary-strong,#254fd2)}
 .review-inspector-state { display: inline-block; margin: 0 0 9px; padding: 2px 8px; border-radius: 5px; background: var(--workspace-hover); color: var(--workspace-ink); font-size: 12px; font-weight: 600; }
 .review-inspector .review-switch { margin-bottom: 6px; }
 .review-inspector :deep(.media-scroll) { max-height: 50dvh; }

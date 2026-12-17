@@ -13,7 +13,7 @@ const number = (x: unknown): number | null => typeof x === 'number' && Number.is
 type Row = Record<string, unknown>
 const obj = (x: unknown): Row => x && typeof x === 'object' ? x as Row : {}
 const rowsOf = (x: unknown): Row[] => Array.isArray(x) ? x.map(obj) : []
-const seriesColors=['#2563EB','#0f766e','#a16207','#7e22ce'];
+const seriesColors=['#315BE8','#0f766e','#a16207','#7e22ce'];
 const seriesStyles=['solid','dashed','dotted','solid'];
 const seriesSymbols=['circle','rect','diamond','triangle'];
 const lineStyle=(index:number)=>({lineStyle:{type:seriesStyles[index%seriesStyles.length],width:2},
