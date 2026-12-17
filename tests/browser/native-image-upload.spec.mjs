@@ -307,10 +307,20 @@ test('a second tab without a completed batch cannot offer fresh while another up
     MC_ALLOW_MULTIPLE_PROJECTS_FOR_TESTS: '1', YOLO_CONFIG_DIR: join(data, 'ultralytics')};
   const {origin, child} = await startIsolated(env);
   let second;
+  let releaseFirstRequest;
   try {
     const project = await newProject(request, origin, '双标签清除保护');
+    let signalFirstRequest;
+    const firstRequestStarted = new Promise(resolve => { signalFirstRequest = resolve; });
+    const firstRequestHeld = new Promise(resolve => { releaseFirstRequest = resolve; });
+    let heldFirstRequest = false;
     await page.route('**/api/projects/*/images', async route => {
-      await new Promise(resolve => setTimeout(resolve, 900));
+      if (route.request().method() !== 'POST') return route.continue();
+      if (!heldFirstRequest) {
+        heldFirstRequest = true;
+        signalFirstRequest();
+        await firstRequestHeld;
+      }
       return route.continue();
     });
     await openUpload(page, origin, project.id);
@@ -320,13 +330,19 @@ test('a second tab without a completed batch cannot offer fresh while another up
     const start = page.locator('.uppy-StatusBar-actionBtn--upload');
     await expect(start).toBeVisible({timeout: 15000});
     await start.click();
+    await firstRequestStarted;
+    await expect.poll(()=>page.evaluate(()=>Object.entries(localStorage)
+      .filter(([key])=>key.startsWith('material-upload-session:v2:'))
+      .some(([,value])=>{try{return JSON.parse(value).status==='UPLOADING'}catch{return false}}))).toBe(true);
     await expect(second.getByRole('button', {name: '再选一批', exact: true})).toHaveCount(0);
     const stillActive = await second.evaluate(() => Object.entries(localStorage)
       .filter(([key]) => key.startsWith('material-upload-session:v2:'))
       .map(([, value]) => JSON.parse(value).status));
     expect(stillActive).toContain('UPLOADING');
+    releaseFirstRequest();
     await expect(page.getByText(/服务器已确认 65 \/ 65 张/)).toBeVisible({timeout: 180000});
   } finally {
+    releaseFirstRequest?.();
     await second?.close().catch(() => {});
     child.kill();
   }
