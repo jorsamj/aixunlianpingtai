@@ -183,6 +183,13 @@ test('final material library keeps the compact product workflow and captures evi
   await expect(page.getByRole('navigation',{name:'素材分页'})).toBeInViewport();
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
   await page.screenshot({path:info.outputPath('material-rectification-selection-1440x900.png'),animations:'disabled'});
+  await page.evaluate(()=>window.scrollTo(0,document.documentElement.scrollHeight));
+  await expect.poll(()=>page.evaluate(()=>{
+    const cards=[...document.querySelectorAll('.material-card')].map(node=>node.getBoundingClientRect());
+    const last=cards[cards.length-1];
+    const dock=document.querySelector('.material-bottom-dock')?.getBoundingClientRect();
+    return !!last&&!!dock&&last.top>=0&&last.bottom<=dock.top+1;
+  })).toBe(true);
   await bulk.getByRole('button',{name:'清除选择',exact:true}).click();
   await expect(bulk).toBeHidden();
   await page.getByRole('button',{name:'列表',exact:true}).click();
