@@ -1610,3 +1610,11 @@ Artifact（GPT 可直接取用目视/证据审查）：
 
 - 未修改 VERSION、未关闭/合并 PR #18、未强推、未部署、未触碰生产数据/模型/硬件、未修改执行安全核心。
 - 未下载预训练权重、未传递生产 best.pt、未读取生产服务器模型；G04.1 仍 `REAL_PRETRAINED_FIXTURE_PENDING`，FP16 一致性仍 BLOCKED。
+
+## 2026-12-17 · GPT 视觉验收退回后的定点收口
+
+- 基线：仍为 `feature/external-algorithm-publishing`、PR #18（Open Draft）、VERSION `42.24.592`；远端旧 HEAD `6d5c6c230759289bb6adc86c4ca6f5dd05877dea` 的旧 CI 结果不作为本轮证据。UI 实现提交 `5c28119f8803c391a4d6388f8ebbcc373fe60e8b`；截图/回归测试提交 `4345caa592021305e6c4d026a37abb5fb3fdb8ff` 与素材分页遮挡断言提交 `762bf4e4a800837d95eaf98981e08ac3296e7391`。
+- 已落的 UI 收口：素材库重复标题/卡片元信息/底部 sticky dock；素材详情业务与折叠技术信息；素材上传 Uppy 就绪与“图片上传/ZIP 导入”页签；转换详情结果/质量验证/执行日志页签；训练报告对话框滚动/Tabs 完整可见与默认概况折叠；模型交付唯一 Footer、单一状态与“回退本地版本”；外部发布算法库弹窗入口与本地/远端/差异/下一步摘要；AI 任务目录嵌入页头；AI 创建紧凑步骤与右侧参考/试跑；AI 审核左队列/中画布/右检查栏；AI 自动清洗原生控件统一；存储重扫四区域及安全默认；共享按钮状态矩阵与 PageHeader 可选返回。
+- 语义与合同：未新增真实远端交付版本回退；原后端合同当前未开放 CHANG_LIAN 远端版本删除/回退，已登记为不支持；现有“回退本地版本”仅回退本平台当前版本指针。外部发布记录恢复/核对仍使用原发布身份与只读核对，不等同版本回退。素材冻结/排除、GT/Test 隔离、转换质量事实、训练报告分栏、存储重扫危险选项默认关闭与确认门禁均保留。
+- 本地验证：`npm run build --prefix frontend` 通过；定向前端与根浏览器测试覆盖上述改动、真实 Chrome 125%/150% ZIP 映射分页器、真实 Uppy ZIP 导入、AI 审核/创建、转换/模型交付/外部发布、存储重扫、共享控件和源码合同；重型训练链、1500+ 任务墙、65 张上传等未在本机重复，交 GitHub-hosted CI。
+- 证据：旧 98 张截图保留，本轮在 `docs/architecture/ui-evidence/vue-final/` 追加 27 张新图并更新 `manifest.md`；包含等待真实图片/预览加载后的素材截图与真实 Chrome 125%/150% ZIP 映射分页器截图。本会话无图像输入能力，`PRODUCT_VISUAL_ACCEPTANCE=VISUAL_NOT_VERIFIED`；`SOFTWARE_ACCEPTANCE=LOCALLY_VERIFIED / CI_PENDING`；真实现场与硬件仍 `FIELD_ACCEPTANCE=BLOCKED / 独立授权`。未改 VERSION、未合并/关闭 PR、未部署、未执行真实训练、真实转换、真实外部发布或生产数据操作。

@@ -211,3 +211,48 @@
 - 以上 64 张为 2026-12-17 新增；本文件上方 2026-12-16 的 34 张及历史 SHA 未删除、未覆盖。当前仓库 PNG 共 98 张。
 - 本模型无图像输入能力，不能对截图做真实目视验收；新增图仅核对了文件非空、PNG 尺寸（逐图视口与两张整页图的整页高度已在行内区分）、采集测试非空状态与服务端/前端数据来源，不把“测试通过或截图存在”写成 `VISUAL_PASS`。视觉验收保持 `VISUAL_NOT_VERIFIED`。
 - 相同截图采集测试与 CI 工作流在最终推送后按其精确 SHA 的 GitHub Actions Run/Artifact 核对；此前 `1a63b921a` 的 FRS `49781025656` FAILURE 与更早的旧 SHA 绿灯均不作为本轮通过证据。
+
+## 2026-12-17 · GPT 视觉验收退回后的定点收口补充（27 张新图，旧 98 张全部保留）
+
+- **本轮页面源码提交**：`5c28119f8803c391a4d6388f8ebbcc373fe60e8b`；**证据/回归测试提交**：`4345caa592021305e6c4d026a37abb5fb3fdb8ff`（新增多版本算法夹具与多处截图断言）；**素材分页器遮挡断言**：`762bf4e4a800837d95eaf98981e08ac3296e7391`。新图在上表 UI 源码、最终构建和上述截图测试上生成；旧 98 张 PNG 未删除、未覆盖，目录中现共 125 张 PNG。
+- **本轮新增 27 张**：独立 SPA / Embedded / 真实 Chrome；全部使用隔离 HTTP 夹具或隔离测试服务器，素材、候选、任务、标签、版本与报告均为合成数据；无真实用户数据、生产素材、生产数据库、真实凭据、生产模型或对外发布。截图前等待了素材缩略图/原图、Uppy Dashboard/文件选择入口、训练报告对话框与 AI 预览的实际加载条件，未用固定 sleep 冒充加载完成。
+- **当前证据说明**：本轮以下新图为受修改页面的当前视觉依据；目录中旧 98 张仍保留为上轮历史记录。凡与本轮新图同功能的上一版素材库/上传/详情/转换详情/模型交付弹窗/外部发布/AI 任务目录/AI 创建/AI 审核/训练报告概况/存储重扫/控制画廊旧图，不再作为本轮整改后的视觉通过依据；`VISUAL_PASS` 仍保持未验证，需由有图像判断能力的验收方复核。
+- **保留的旧视觉依据**：上轮未改的共享选择/日期/对话框/抽屉 4 张仍作为控制画廊原有浮层依据；本轮新增按钮状态与危险菜单两张。
+- 由于本会话无图像输入能力，以下只核对真实采集测试、DOM 断言、PNG 尺寸与非空及来源边界，不宣称视觉通过。
+
+| 文件 | 场景 | 入口 / 宿主 | 视口 / 缩放 | 采集测试 | 核验要点 | 合成夹具 | 页面源码 |
+|---|---|---|---|---|---|---|---|
+| `final-ai-tasks-spa-directory-1440x900.png` | AI 任务目录（正常任务、运行中、待审核、失败） | 独立 SPA `/app/#/projects/p/ai/tasks` | 1440×900 / 100% | `frontend/tests/native-ai-task-actions.spec.ts` | 代表性 SPA 目录；无“返回AI标注任务”自返按钮；查询为次级按钮；两项业务 Tab 下划线统一且选中项为实线边框 | HTTP 夹具（v60 列表） | `5c28119f...` |
+| `final-ai-create-workbench-1440x900.png` | AI 标注创建步骤 2 | 独立 SPA 创建弹窗 | 1440×900 / 100% | `frontend/tests/native-ai-create.spec.ts` | 紧凑三步导航；左侧模型/标签/阈值/提示词配置；右侧真实参考图、单图试跑结果与紧凑范围摘要；上一步/下一步/取消底栏 | HTTP 夹具（SVG 合成图、模型配置与预览） | `5c28119f...` |
+| `final-ai-review-three-column-1440x900.png` | AI 审核工作台三栏（密集候选） | 独立 SPA `/app/#/projects/review-project/ai/tasks/review-a/review` | 1440×900 / 100% | `frontend/tests/native-ai-review.spec.mjs` | 左 220–260px 候选队列独立滚动、中画布与上一张/下一张、右 280–340px 检查栏；24 张候选保持分页读取；右栏仍无 img 误加载 | HTTP 夹具（24 张合成候选） | `5c28119f...` |
+| `final-ai-review-three-column-1920x1080.png` | AI 审核工作台三栏（大屏） | 同上 | 1920×1080 / 100% | `frontend/tests/native-ai-review.spec.mjs` | 1920 视口保留三栏列数与列宽约束；候选队列可滚动 | 同上 | `5c28119f...` |
+| `final-conversion-detail-tabs-1280x720.png` | 转换任务详情（直接 SPA） | 独立 SPA `/app/#/projects/p/conversions/job-1` | 视口 1280×720 / 整页 1280×804 | `frontend/tests/native-conversion-history.spec.ts` | 默认“转换结果”Tab、质量准入摘要、产物与技术折叠；执行日志/质量验证可切换；不把质量呈现冒充通过 | 隔离 HTTP 夹具 | `5c28119f...` |
+| `final-algorithm-library-conversion-detail-tabs-1440x900.png` | 算法库嵌套转换任务详情 | 独立 SPA 转换记录弹窗 | 1440×900 / 100% | `frontend/tests/native-conversion-history.spec.ts` | 算法库背景保留；弹窗内默认结果 Tab，执行日志中的源模型身份与技术证据可查 | 隔离 HTTP 夹具 | `5c28119f...` |
+| `final-model-delivery-dialog-footer-1440x900.png` | 模型交付弹窗（唯一业务 Footer） | 独立 SPA 算法库 `?algorithm=a&delivery_version=v` | 1440×900 / 100% | `frontend/tests/native-model-delivery-rollback.spec.ts` | 页头仅对象身份；状态只在一处；阻断摘要、产物表与技术折叠；Footer 仅一组更多/刷新/关闭/确认同步；无外层重复关闭 | 隔离 HTTP 夹具 | `5c28119f...` |
+| `final-model-delivery-rollback-local-1440x900.png` | 模型交付更多操作（回退语义） | 同上 | 1440×900 / 100% | `frontend/tests/native-model-delivery-rollback.spec.ts` | “更多交付操作”展开；合法本地算法显示“回退本地版本”与“核对远端状态”；弹窗内无本地版本回退假装远端交付版本回退 | 隔离 HTTP 夹具 | `5c28119f...` |
+| `final-external-publish-dialog-1440x900.png` | 外部发布业务弹窗（算法库入口） | 独立 SPA 算法库版本操作 → 外部发布 | 1440×900 / 100% | `frontend/tests/native-external-publish.spec.ts` | 背景页面不替换；本地/远端状态、实际差异、下一步优先；技术详情折叠；无 `/publish` 提交 | 隔离 HTTP 夹具 | `5c28119f...` |
+| `final-external-publish-direct-updated-1440x900.png` | 外部发布直达 URL 只读核对 | 独立 SPA `/app/#/projects/p/external-publish?algorithm=a&version=v` | 1440×900 / 100% | `frontend/tests/native-external-publish.spec.ts` | 直达入口保留合法可用；点击核对远端状态后显示原对账提示；无本地发布写入 | 隔离 HTTP 夹具 | `5c28119f...` |
+| `final-algorithm-detail-versions-1440x900.png` | 算法详情多版本 | 独立 SPA `/app/#/projects/p/algorithms?algorithm=a` | 1440×900 / 100% | `frontend/tests/native-external-publish.spec.ts` | 算法详情显示版本 V1/V2 两行与版本操作；外部提供方 CHANG_LIAN 的“外部发布”入口可用于当前弹窗证据 | 隔离 HTTP 夹具（两版本） | `5c28119f...` |
+| `final-training-report-tabs-1440x900.png` | 训练报告默认概况与 Tabs | 独立 SPA 训练报告弹窗 | 1440×900 / 100% | `frontend/tests/native-training-report.spec.ts` | 报告 Tabs 位于 Dialog Header 下方且在视口内（几何断言）；训练状态/结果/来源、四项指标、来源切换、趋势与精简产物保持；完整技术证据默认折叠 | 隔离 HTTP 夹具（合成指标与任务） | `5c28119f...` |
+| `final-storage-rescan-config-difference-1440x900.png` | 存储重扫四区域（配置与差异） | 独立 SPA 存储管理 → 重新扫描 / 恢复 | 1440×900 / 100% | `frontend/tests/storage-import.spec.ts` | “扫描配置 / 差异确认 / 类别映射 / 应用结果”四区域；配置、差异事实与同步策略分区可读 | 隔离 HTTP 夹具（AWAITING_CONFIRMATION 任务） | `5c28119f...` |
+| `final-storage-rescan-policies-1440x900.png` | 存储重扫危险策略默认状态 | 同上，滚动到外部标注策略 | 1440×900 / 100% | `frontend/tests/storage-import.spec.ts` | “清空平台标注”和“覆盖人工修改”默认未勾选，质量报告确认未勾选；未确认前“确认应用”禁用，无 `/confirm` 写请求 | 隔离 HTTP 夹具 | `5c28119f...` |
+| `final-storage-rescan-mapping-application-1440x900.png` | 存储重扫类别映射与应用区 | 同上，滚动到类别映射 | 1440×900 / 100% | `frontend/tests/storage-import.spec.ts` | fire 自动映射、smoke 未映射的明确阻断；映射有效性驱动确认门槛；应用区保留轮次结果和原后端状态机 | 隔离 HTTP 夹具（2 个外部类别） | `5c28119f...` |
+| `final-ai-cleaning-fieldsets-1440x900.png` | 自动清洗范围与规则表单 | 独立 SPA `/app/#/projects/p/ai/cleaning` | 1440×900 / 100% | `frontend/tests/native-cleaning.spec.mjs` | fieldset/legend、radio/checkbox、原生控件与按钮/边框/文字统一到工作区令牌；清洗流程与图片删除单独确认未改 | HTTP 夹具 | `5c28119f...` |
+| `final-control-button-states-1440x900.png` | 共享按钮状态矩阵 | Embedded Catalog Preview `/preview-fixture?vue_catalog_preview=1&ux_controls_preview=1` | 1440×900 / 100% | `frontend/tests/catalog-preview.spec.ts`（`MC_UX_CONTROLS_EVIDENCE`） | Primary/Secondary/Soft/Ghost/Danger/Icon/Disabled/Loading/Focus 与普通 Dropdown/危险菜单入口；真实键盘焦点框；共享 Teleport 主题 | 隔离 HTTP 夹具 | `5c28119f...` |
+| `final-control-danger-menu-1440x900.png` | 共享危险菜单项 | 同上，危险菜单展开 | 1440×900 / 100% | `frontend/tests/catalog-preview.spec.ts`（`MC_UX_CONTROLS_EVIDENCE`） | 真实 OverflowActionMenu 展开，危险菜单项使用 `workspace-menu-danger`；普通按钮与禁用/加载/焦点状态同时可见 | 隔离 HTTP 夹具 | `5c28119f...` |
+| `final-material-library-grid-loaded-1440x900.png` | 素材库网格 | 独立 SPA `/app/#/projects/{id}/materials` | 1440×900 / 100% | `tests/browser/vue-material-filter-visual.spec.mjs` | 12 张合成 BMP；顶部重复标题移除，状态 Tabs 与上传/更多同排；截图前等待可视区全部卡片缩略图 `complete && naturalWidth>0`；5 列网格 | 隔离测试服务器 + 合成 BMP | `5c28119f...` |
+| `final-material-library-selection-pagination-1440x900.png` | 素材选择与底部分页器 | 同上，勾选 2 张 | 1440×900 / 100% | `tests/browser/vue-material-filter-visual.spec.mjs` | 已选 2 张，底部批量栏与分页器共享 sticky dock；分页器在视口内；滚到底部后最后一行素材在 dock 之上且不被遮挡（几何断言） | 隔离测试服务器 + 合成 BMP | `5c28119f...` |
+| `final-material-library-detail-loaded-1440x900.png` | 素材详情（原图与真实框） | 同上，打开已标注素材详情 | 1440×900 / 100% | `tests/browser/vue-material-filter-visual.spec.mjs` | 原图 decode 完成（naturalWidth=480）、可见 2 个真实框、标注状态可见；默认仅业务信息，技术字段折叠；仍有使用记录入口 | 隔离测试服务器 + 合成 BMP | `5c28119f...` |
+| `final-material-library-upload-uppy-1440x900.png` | 上传素材弹窗（图片上传 Tab） | 同上 → 上传素材 | 1440×900 / 100% | `tests/browser/vue-material-filter-visual.spec.mjs` | Tabs 在保存位置之前；Uppy Dashboard 在 `data-uppy-ready=true` 后截图，Browse/选择入口可见，初始无“再选一批”，无 0% 进度块 | 隔离测试服务器 + 存储来源夹具 | `5c28119f...` |
+| `final-material-library-upload-zip-tab-1440x900.png` | 上传弹窗 ZIP 导入 Tab | 同上 → ZIP 导入 | 1440×900 / 100% | `tests/browser/vue-material-filter-visual.spec.mjs` | 页内 Tab 不跳转整页；“保存位置：平台本地存储”；真实 ZIP 上传界面加载后“选择文件”可用 | 隔离测试服务器 | `5c28119f...` |
+| `final-material-embedded-updated-1440x900.png` | Embedded 素材库（更新后的紧凑布局） | Embedded `/` → `vue_material_library=1` → 素材库预览 | 1440×900 / 100% | `tests/browser/vue-material-filter-visual.spec.mjs` | 内嵌布局与 SPA 共享同一紧凑控件/Tabs；无重复素材库标题；可视缩略图已加载；保留正式上传/更多操作入口 | 隔离测试服务器 + 合成 BMP | `5c28119f...` |
+| `final-material-upload-return-uppy-1440x900.png` | 独立上传页与跨宿主返回 | 独立 SPA `/materials/upload?back=…&returnTo=…` | 1440×900 / 100% | `tests/browser/vue-material-filter-visual.spec.mjs` | 单一主返回“返回素材库”，旧版兼容返回收口；Uppy 已加载后截图 | 隔离测试服务器 + 存储来源夹具 | `5c28119f...` |
+| `final-zip-mapping-zoom-125-1280x720.png` | ZIP 类别映射分页器（真实 Chrome 125%） | 独立 SPA ZIP 导入确认弹窗 | 1280×720 视口 / **真实 Chrome 125%**（`devicePixelRatio=1.25`） | `tests/browser/native-zip-advanced.spec.mjs`（`--grep "ZIP label pager"`） | 分页器在弹窗 body 底部之上可见，标签映射表前两行不被裁切；非 CSS zoom 冒充 | 真实 Chrome + 隔离测试服务器 + 合成 ZIP | `5c28119f...` |
+| `final-zip-mapping-zoom-150-1280x720.png` | ZIP 类别映射分页器（真实 Chrome 150%） | 同上 | 1280×720 视口 / **真实 Chrome 150%**（`devicePixelRatio=1.5`） | 同上 | 150% 真实缩放同样保持分页器在 body 底部之上、表格行可读且不越界 | 同上 | `5c28119f...` |
+
+### 本轮新增的测试边界
+
+- 前端定向测试（真实 Chrome，隔离 HTTP 夹具 / 隔离测试服务器）：`npm run build --prefix frontend`；`frontend` 的 AI 创建、AI 审核、AI 任务、转换详情、外部发布、模型交付回退、训练报告、训练策略、存储重扫、控制画廊、自动清洗、素材库与上传相关测试；以及执行截图采集的 32 个前端用例。
+- 根浏览器定向测试：素材库真实隔离服务器/合成 BMP、ZIP 上传真实 Uppy/隔离服务器、ZIP 映射真实 Chrome 125%/150%、AI 审核 API 回环（5 项）与结束整批；上传 `fresh` 按钮可见性断言的两个轻量用例通过；重型 65 张上传、完整真实训练与 1500+ 任务墙本轮不在本机重跑，交 GitHub-hosted CI。
+- 源码合同：`node --test tests/frontend/native-ai-task-page-contract.test.mjs tests/frontend/native-app-entry-contract.test.mjs`（8 通过）。
+- 本轮未执行真实训练、真实转换/外部发布、真实硬件验证、生产部署或生产数据操作；7 项 P0 CI 失败的本地修复验证不等于远端 hosted CI 绿灯，最终以精确 SHA 的 GitHub Actions 为准。

@@ -2413,3 +2413,12 @@ C/最终见本节所在提交及交付消息：推理/模型 6、数据集导出
 2. 若仍失败，按 `verified-report-reader.json` 的实际字段与失败原因定点修复，不改动已通过环节。
 3. 真实预训练 PT 夹具（G04.1）另起一批，固定来源/SHA 后补齐。
 4. Embedded 三宿主口径按产品裁决执行，未确认页面保持 PARTIAL 或标 `N/A_BY_DESIGN`。
+
+## 2026-12-17 · GPT 视觉验收退回后的定点收口
+
+- **当前接续点**：分支 `feature/external-algorithm-publishing`；PR #18（Open Draft）；VERSION `42.24.592`。本轮 UI 实现在 `5c28119f8803c391a4d6388f8ebbcc373fe60e8b`，证据/回归测试提交 `4345caa592021305e6c4d026a37abb5fb3fdb8ff`，素材分页遮挡断言提交 `762bf4e4a800837d95eaf98981e08ac3296e7391`。远端尚未包含本轮提交；最终精确 SHA 与 GitHub-hosted CI 状态以推送后查询结果为准，不在此处预写绿灯。
+- **已实现**：素材库去重/紧凑单元格/sticky 底部 dock/详情折叠；上传 Uppy 就绪与图片/ZIP Tabs；转换详情三 Tab；训练报告 Tabs/滚动/默认折叠；模型交付唯一 Footer 与“回退本地版本”；算法库外部发布弹窗与直达 URL 状态优先呈现；AI 任务嵌入页头、创建两步侧栏预览、审核三栏队列、自动清洗控件统一；存储重扫四区域与危险默认值；共享控件状态矩阵。
+- **语义登记**：本轮没有迁移也不虚构远端交付版本回退。原后端合同对 CHANG_LIAN 远端版本删除/回退当前明确停用（返回拒绝），算法库/模型交付只标本地版本回退；外部发布核对/原记录恢复保留原发布身份语义，不算版本回退。详见 `VUE_FULL_MIGRATION_MASTER.md` 与 `EXISTING_FEATURE_PRESERVATION.md` 本轮追加。
+- **本地验证**：`npm run build --prefix frontend` 通过；定向 Chromium 测试（素材/上传/ZIP 真实 Uppy 与分页器、转换详情、模型交付、外部发布、AI 创建/审核/任务、训练报告/策略、存储重扫、共享控件、自动清洗）与 Node 源码合同通过。真实 Chrome 125%/150% ZIP 映射分页器测试实际通过。空仓全量、65 张上传重型用例、真实训练链、1500+ 任务墙、真实外部发布/硬件未在本机重跑，交 GitHub-hosted CI/独立现场。
+- **证据**：`docs/architecture/ui-evidence/vue-final/manifest.md` 的 2026-12-17 补充段记录 27 张新图（旧 98 张保留，共 125 张 PNG），逐图写明页面源码提交、宿主/入口、视口/真实缩放、采集测试、夹具与核验点。截图等待真实图片/预览/Uppy 加载条件；本会话无图像输入能力，视觉保持 `VISUAL_NOT_VERIFIED`。
+- **未满足/边界**：真实远端交付版本回退在现有后端合同中不支持且已登记；真实训练/转换/发布/硬件现场未执行；真实视觉验收需有图像判断能力者复核；`mother-model-training-chain`、`training-wall-scale`、完整 65 张上传等重型 CI 通过与否仅以最终精确 SHA 的 hosted CI 为准。不修改 VERSION、不合并/关闭 PR、不强推。
