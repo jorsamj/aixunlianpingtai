@@ -61,6 +61,20 @@ async function createMaterialEvidenceProject(request){
   return project;
 }
 
+async function waitVisibleImages(page,selector){
+  await expect.poll(async()=>page.evaluate(selector=>{
+    const viewportHeight=window.innerHeight,viewportWidth=window.innerWidth;
+    const nodes=[...document.querySelectorAll(selector)].filter(node=>{
+      const rect=node.getBoundingClientRect();
+      return rect.width>0&&rect.height>0&&rect.bottom>0&&rect.top<viewportHeight&&rect.right>0&&rect.left<viewportWidth;
+    });
+    return nodes.length>0&&nodes.every(node=>{
+      const image=node.querySelector('img');
+      return node.getAttribute('aria-busy')==='false'&&image?.complete===true&&image.naturalWidth>0;
+    });
+  },selector),{timeout:30000}).toBe(true);
+}
+
 test('material filter chips preserve the remaining server filters on keyboard removal',async({page,request},info)=>{
   const created=await request.post('/api/projects',{
     data:{name:'素材筛选 · 隔离视觉项目',labels:[{code:'part',display_name:'零件'},{code:'bolt',display_name:'螺栓'}]},
@@ -116,6 +130,7 @@ test('final material library keeps the compact product workflow and captures evi
   await expect(page.getByRole('button',{name:'更多操作',exact:true})).toBeVisible();
   for(const name of ['上传图片','上传 ZIP','正式上传图片','原生标签管理','完整素材管理','素材治理工作台'])await expect(page.getByText(name,{exact:true})).toHaveCount(0);
   for(const name of ['全部素材','待标注','待审核','已标注','未检查','已处理'])await expect(page.getByRole('tab',{name,exact:true})).toBeVisible();
+  await waitVisibleImages(page,'.material-card .media-scroll');
   await expect.poll(()=>page.locator('.material-card img').first().evaluate(img=>img.naturalWidth)).toBeGreaterThan(0);
   expect(await page.locator('.material-results.grid').evaluate(node=>getComputedStyle(node).gridTemplateColumns.split(' ').length)).toBe(5);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-window.innerWidth)).toBeLessThanOrEqual(1);
@@ -123,13 +138,17 @@ test('final material library keeps the compact product workflow and captures evi
   for(const [label,name] of [['大图','material-density-large-1440x900.png'],['紧凑','material-density-compact-1440x900.png']]){
     await page.getByRole('button',{name:label,exact:true}).click();
     await expect(page.locator('.material-card').first()).toBeVisible();
+    await waitVisibleImages(page,'.material-card .media-scroll');
     await page.screenshot({path:info.outputPath(name),animations:'disabled'});
   }
   await page.getByRole('button',{name:'标准',exact:true}).click();
+  await waitVisibleImages(page,'.material-card .media-scroll');
   await page.getByRole('tab',{name:'已标注',exact:true}).click();
   await expect(page.locator('.material-card')).toHaveCount(4);
+  await waitVisibleImages(page,'.material-card .media-scroll');
   await page.getByRole('tab',{name:'全部素材',exact:true}).click();
   await expect(page.locator('.material-card')).toHaveCount(12);
+  await waitVisibleImages(page,'.material-card .media-scroll');
   await page.locator('.filter-trigger').click();
   await expect(page.locator('.filter-popover')).toBeVisible();
   await page.screenshot({path:info.outputPath('material-rectification-filter-1440x900.png'),animations:'disabled'});
@@ -139,7 +158,19 @@ test('final material library keeps the compact product workflow and captures evi
   await expect(uploadDialog).toBeVisible();
   await expect(uploadDialog.getByRole('tab',{name:'图片上传'})).toBeVisible();
   await expect(uploadDialog.getByRole('tab',{name:'ZIP 导入'})).toBeVisible();
+  await expect(uploadDialog.getByLabel('保存位置',{exact:true})).toBeVisible();
+  await expect(uploadDialog.locator('.uppy-host[data-uppy-ready="true"] .uppy-Dashboard')).toBeVisible({timeout:45000});
+  await expect(uploadDialog.locator('.uppy-Dashboard input[type=file]').first()).toBeAttached();
+  await expect(uploadDialog.locator('.uppy-Dashboard-browse').first()).toBeVisible();
+  await expect(uploadDialog.getByRole('button',{name:'再选一批',exact:true})).toHaveCount(0);
+  await expect(uploadDialog.locator('.upload-progress')).toHaveCount(0);
   await page.screenshot({path:info.outputPath('material-rectification-upload-dialog-1440x900.png'),animations:'disabled'});
+  await uploadDialog.getByRole('tab',{name:'ZIP 导入',exact:true}).click();
+  const zipPanel=uploadDialog.getByRole('tabpanel',{name:'ZIP 导入',exact:true});
+  await expect(zipPanel).toBeVisible();
+  await expect(zipPanel.getByText('平台本地存储',{exact:true})).toBeVisible();
+  await expect(zipPanel.getByRole('button',{name:'选择文件',exact:true})).toBeEnabled({timeout:45000});
+  await page.screenshot({path:info.outputPath('material-upload-zip-tab-1440x900.png'),animations:'disabled'});
   await uploadDialog.getByRole('button',{name:'关闭',exact:true}).click();
   await page.locator('.material-card').nth(0).hover();
   await page.screenshot({path:info.outputPath('material-card-hover-1440x900.png'),animations:'disabled'});
@@ -149,24 +180,33 @@ test('final material library keeps the compact product workflow and captures evi
   const bulk=page.locator('.material-bulk-bar');
   await expect(bulk).toBeVisible();
   await expect(bulk).toContainText('已选 2 张');
+  await expect(page.getByRole('navigation',{name:'素材分页'})).toBeInViewport();
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
   await page.screenshot({path:info.outputPath('material-rectification-selection-1440x900.png'),animations:'disabled'});
   await bulk.getByRole('button',{name:'清除选择',exact:true}).click();
   await expect(bulk).toBeHidden();
   await page.getByRole('button',{name:'列表',exact:true}).click();
   await expect(page.locator('.material-list-row')).toHaveCount(12);
+  await waitVisibleImages(page,'.material-list-row .media-scroll');
   await page.screenshot({path:info.outputPath('material-rectification-list-1440x900.png'),animations:'disabled'});
   await page.getByRole('button',{name:'网格',exact:true}).click();
-  await page.locator('.material-card').first().hover();
-  await page.locator('.material-card .media-open-button').first().click();
+  await waitVisibleImages(page,'.material-card .media-scroll');
+  const annotatedCard=page.locator('.material-card').filter({hasText:'装配线_零件_01.bmp'}).first();
+  await annotatedCard.hover();
+  await annotatedCard.locator('.media-open-button').click();
   const detail=page.locator('.detail-overview');
   await expect(detail).toBeVisible();
   await expect(page.locator('.detail-facts')).toContainText('标注状态');
+  await expect(page.locator('.detail-media .media-scroll')).toHaveAttribute('aria-busy','false');
+  await expect.poll(()=>page.locator('.detail-media img').evaluate(img=>img.naturalWidth)).toBe(480);
+  await expect(page.locator('.detail-media .box-layer rect')).toHaveCount(2);
   await page.screenshot({path:info.outputPath('material-rectification-detail-1440x900.png'),animations:'disabled'});
   await page.keyboard.press('Escape');
   await expect(detail).toBeHidden();
   await page.setViewportSize({width:1280,height:720});
   expect(await page.locator('.material-results.grid').evaluate(node=>getComputedStyle(node).gridTemplateColumns.split(' ').length)).toBe(4);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-window.innerWidth)).toBeLessThanOrEqual(1);
+  await waitVisibleImages(page,'.material-card .media-scroll');
   await page.screenshot({path:info.outputPath('material-rectification-grid-1280x720.png'),animations:'disabled'});
   await page.getByRole('button',{name:'更多操作',exact:true}).click();
   await page.getByRole('menuitem',{name:'清空项目素材库',exact:true}).click();
@@ -190,6 +230,7 @@ test('final material library keeps the compact product workflow and captures evi
   await expect(page.getByRole('link',{name:/^返回旧版/})).toHaveAttribute('href',/spa_handoff=1&project_id=/);
   await page.keyboard.press('Escape');
   await expect(page.locator('.uppy-Dashboard')).toBeVisible({timeout:45000});
+  await expect(page.locator('.uppy-host[data-uppy-ready="true"] .uppy-Dashboard')).toBeVisible({timeout:45000});
   await page.screenshot({path:info.outputPath('workspace-unified-back-upload-1440x900.png'),animations:'disabled'});
   await page.getByRole('button',{name:'返回素材库',exact:true}).click();
   await expect(page).toHaveURL(new RegExp(`/projects/${project.id}/materials$`));
@@ -205,6 +246,7 @@ test('final material library keeps the compact product workflow and captures evi
   await expect(page.locator('.material-library')).toBeVisible({timeout:30000});
   await expect(page.getByRole('link',{name:'上传素材',exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:'更多操作',exact:true})).toBeVisible();
+  await waitVisibleImages(page,'.material-card .media-scroll');
   await page.screenshot({path:info.outputPath('embedded-material-library-simplified-1440x900.png'),animations:'disabled'});
   await page.getByRole('button',{name:'更多操作',exact:true}).click();
   await expect(page.getByRole('menuitem',{name:'打开素材库',exact:true})).toBeVisible();

@@ -61,7 +61,7 @@ const selectMode=ref(false);
 const jumpPage=ref(''),jumpError=ref('');
 const bulkReserve=ref(0);
 let bulkObserver:ResizeObserver|undefined;
-const bulkBar=ref<HTMLElement|null>(null);
+const bottomDock=ref<HTMLElement|null>(null);
 const page=ref<MaterialPage|null>(null),loadedContext=ref(''),detail=ref<MaterialDetail|null>(null),drawer=ref(false),showBoxes=ref(true),history=ref<MaterialHistory|null>(null),selectionNote=ref('');
 const annotationCounts=ref<AnnotationCounts|null>(null);
 let countsKey='';
@@ -169,7 +169,11 @@ function sourceName(id?:string){
   if(row?.name)return row.name;
   return id==='default_local'?'平台本地存储':'来源待核对';
 }
-function dateText(value?:string){return value?value.replace('T',' ').slice(0,19):'—';}
+function dateText(value?:string){
+  if(!value)return '未提供';
+  const date=new Date(value);
+  return Number.isNaN(date.getTime())?value:date.toLocaleString('zh-CN',{hour12:false,timeZone:'Asia/Shanghai'});
+}
 function stateLabel(row:MaterialRow){return status[row.annotation_state||'']||'状态待核对';}
 function boxText(row:MaterialRow){return typeof row.box_count==='number'?`${row.box_count} 框`:'框数未提供';}
 function primaryAction(row:MaterialRow){const state=row.annotation_state||'';if(state==='needs_review')return {label:'审核',action:'review' as const};if(['annotated','confirmed_empty','partial'].includes(state))return {label:'编辑标注',action:'annotate' as const};return {label:'标注',action:'annotate' as const};}
@@ -448,6 +452,45 @@ function readHistory(targetPage=1){
   });
 }
 function chooseHistoryAlgorithm(){history.value=null;readHistory();}
+const detailLabels=computed(()=>{
+  const current=detail.value;
+  if(!current)return undefined;
+  const values=[...(current.image.labels||[]),...(current.annotation.reviewed_label_codes||[])]
+    .map(value=>String(value||'').trim()).filter(Boolean);
+  return values.length?[...new Set(values)].join('、'):undefined;
+});
+const detailFacts=computed<[string,unknown][]>(()=>{
+  const current=detail.value;
+  if(!current)return [];
+  const width=Number(current.image.width),height=Number(current.image.height);
+  return [
+    ['标注状态',status[current.annotation.annotation_state]||current.annotation.annotation_state||'未提供'],
+    ['标签',detailLabels.value],
+    ['真实框数',current.boxes_total],
+    ['图片尺寸',width>0&&height>0?`${width} × ${height}`:undefined],
+    ['存储来源',sourceName(current.image.storage_source_id)],
+    ['创建时间',dateText(current.image.created_at)],
+    ['最近标注时间',dateText(current.annotation.updated_at)],
+  ];
+});
+const detailTechnicalFacts=computed<[string,unknown][]>(()=>{
+  const current=detail.value;
+  if(!current)return [];
+  return [
+    ['标注版本',current.annotation.annotation_version],
+    ['存储类型',current.image.storage_type],
+    ['技术ID',current.image.id],
+    ['文件大小（字节）',current.image.size_bytes],
+    ['SHA256',current.image.content_sha256],
+    ['标注源内容 SHA256',current.annotation.source_content_sha256],
+    ['数据集',current.image.dataset_id],
+    ['导入批次',current.image.source_batch_id||current.image.import_batch_id],
+    ['源文件可用性',current.image.source_available===true?'后端确认可用':current.image.source_available===false?'后端确认不可用':'未提供'],
+    ['标注异常',current.image.annotation_issue_type],
+    ['质量状态',quality[current.image.quality_status||'']||current.image.quality_status],
+  ];
+});
+const detailRaw=computed(()=>detail.value?JSON.stringify(detail.value,null,2):'');
 function openClearProject(){
   if(!props.standalone||!props.deleteEnabled||!props.context.projectName)return;
   clearProjectInput.value='';clearProjectError.value='';clearProjectOpen.value=true;
@@ -477,10 +520,10 @@ watch(()=>filters.storage_source_id,value=>{
 });
 function observeBulkBar(){
   bulkObserver?.disconnect();bulkObserver=undefined;
-  if(!bulkBar.value){bulkReserve.value=0;return}
-  bulkReserve.value=bulkBar.value.getBoundingClientRect().height;
+  if(!bottomDock.value){bulkReserve.value=0;return}
+  bulkReserve.value=bottomDock.value.getBoundingClientRect().height;
   if(typeof ResizeObserver==='undefined')return;
-  const target=bulkBar.value;
+  const target=bottomDock.value;
   bulkObserver=new ResizeObserver(entries=>{const height=entries[0]?.contentRect.height;if(typeof height==='number')bulkReserve.value=Math.ceil(height)});
   bulkObserver.observe(target);
 }
@@ -506,8 +549,11 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
 </script>
 <template>
 <section class="catalog-preview material-library" :class="{'material-library-standalone':standalone,'has-bulk':standalone&&hasSelection}" :style="standalone&&hasSelection?{'--material-bulk-reserve':bulkReserve+'px'}:undefined" :aria-label="standalone?'素材库':'素材库浏览'">
- <div class="material-topbar">
-  <div v-if="!standalone" class="compat-heading"><h2>素材库</h2><span>浏览素材与标注状态</span></div>
+ <slot name="notices"/>
+ <div class="material-tab-row">
+  <div class="material-tabs" role="tablist" aria-label="素材状态">
+   <button v-for="[key,label] in tabs" :key="key" type="button" role="tab" :aria-selected="tab===key" :class="{active:tab===key}" @click="setTab(key as MaterialTab)">{{ label }}</button>
+  </div>
   <div class="material-top-actions">
    <slot name="actions" :refresh="refresh" :loading="reads.busy.materials">
     <template v-if="!standalone">
@@ -527,10 +573,6 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
     </template>
    </slot>
   </div>
- </div>
- <slot name="notices"/>
- <div class="material-tabs" role="tablist" aria-label="素材状态">
-  <button v-for="[key,label] in tabs" :key="key" type="button" role="tab" :aria-selected="tab===key" :class="{active:tab===key}" @click="setTab(key as MaterialTab)">{{ label }}</button>
  </div>
  <div class="material-toolbar">
   <el-input ref="filterSearch" v-model="filters.query" class="material-search" aria-label="素材名称" placeholder="搜索素材名称" :prefix-icon="Search" clearable @keydown.enter.prevent="applyImmediate('query')"/>
@@ -611,18 +653,20 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
     </div>
     <div class="material-card-copy">
      <div class="material-card-name" :title="row.filename">{{ row.filename }}</div>
-     <div class="material-card-status"><WorkspaceStatus :tone="annotationTones[row.annotation_state||'']||'unknown'" :label="stateLabel(row)"/><span v-if="row.annotation_state==='annotated'||row.annotation_state==='confirmed_empty'">{{ boxText(row) }}</span></div>
-     <div v-if="standalone" class="material-card-actions">
-      <el-button class="workspace-action-soft" @click="cardAction(primaryAction(row).action,row)">{{ primaryAction(row).label }}</el-button>
-      <OverflowActionMenu :label="`更多操作 ${row.filename}`">
-       <el-dropdown-item @click="cardAction('view',row)">查看图片</el-dropdown-item>
-       <el-dropdown-item @click="cardAction('ai',row)">AI 预标注</el-dropdown-item>
-       <el-dropdown-item @click="cardAction(row.annotation_state==='needs_review'?'review':'annotate',row)">{{ row.annotation_state==='needs_review'?'审核':'人工标注' }}</el-dropdown-item>
-       <el-dropdown-item @click="cardAction('quality',row)">质量检查</el-dropdown-item>
-       <el-dropdown-item @click="cardAction('negative',row)">加入负样本池</el-dropdown-item>
-       <el-dropdown-item v-if="context.renameMaterial" divided @click="cardAction('rename',row)">改名</el-dropdown-item>
-       <el-dropdown-item v-if="deleteEnabled" divided :disabled="deletion.state.busy" @click="cardAction('delete',row)">删除</el-dropdown-item>
-      </OverflowActionMenu>
+     <div class="material-card-meta">
+      <div class="material-card-status"><WorkspaceStatus :tone="annotationTones[row.annotation_state||'']||'unknown'" :label="stateLabel(row)"/><span>{{ boxText(row) }}</span></div>
+      <div v-if="standalone" class="material-card-actions">
+       <el-button class="workspace-action-soft" @click="cardAction(primaryAction(row).action,row)">{{ primaryAction(row).label }}</el-button>
+       <OverflowActionMenu :label="`更多操作 ${row.filename}`">
+        <el-dropdown-item @click="cardAction('view',row)">查看图片</el-dropdown-item>
+        <el-dropdown-item @click="cardAction('ai',row)">AI 预标注</el-dropdown-item>
+        <el-dropdown-item @click="cardAction(row.annotation_state==='needs_review'?'review':'annotate',row)">{{ row.annotation_state==='needs_review'?'审核':'人工标注' }}</el-dropdown-item>
+        <el-dropdown-item @click="cardAction('quality',row)">质量检查</el-dropdown-item>
+        <el-dropdown-item @click="cardAction('negative',row)">加入负样本池</el-dropdown-item>
+        <el-dropdown-item v-if="context.renameMaterial" divided @click="cardAction('rename',row)">改名</el-dropdown-item>
+        <el-dropdown-item v-if="deleteEnabled" divided :disabled="deletion.state.busy" @click="cardAction('delete',row)">删除</el-dropdown-item>
+       </OverflowActionMenu>
+      </div>
      </div>
     </div>
    </article>
@@ -641,7 +685,8 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
    </article>
   </template>
  </div>
- <footer v-if="page" class="preview-pagination">
+ <div ref="bottomDock" class="material-bottom-dock" :class="{docked:standalone&&hasSelection}">
+  <footer v-if="page" class="preview-pagination">
   <span>第 {{ page.page }} / {{ page.total_pages }} 页 · 每页 {{ page.page_size }} 张</span>
   <nav class="page-navigation" aria-label="素材分页">
    <el-button :disabled="number<=1||reads.busy.materials" @click="turn(-1)">上一页</el-button>
@@ -658,7 +703,7 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
    <span>页</span>
    <el-button native-type="submit" :disabled="reads.busy.materials">跳页</el-button>
   </form>
- </footer>
+  </footer>
  <div v-if="standalone&&hasSelection" ref="bulkBar" class="material-bulk-bar" role="region" aria-label="已选素材操作">
   <div class="bulk-summary"><button type="button" class="bulk-count selection-count" @click="selectionOpen=true">已选 {{ selectedCount }} 张<template v-if="filteredAll&&excluded.length"> · 已排除 {{ excluded.length }} 张</template></button><span>{{ filteredAll?'筛选全选':'跨页选择' }}</span><el-button link @click="clearSelection">清除选择</el-button></div>
   <div class="bulk-actions" role="group" aria-label="批量操作">
@@ -678,6 +723,7 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
    <el-button type="danger" plain :disabled="deletion.state.busy" :aria-label="`删除所选 ${selectedCount} 张`" @click="startDelete">删除</el-button>
   </div>
   <p v-if="filteredAll" class="bulk-hint">筛选全选可执行批量任务；逐张人工标注请在保留筛选的情况下明确勾选素材。</p>
+  </div>
  </div>
  <MaterialRename v-if="renameTarget&&context.renameMaterial" :image="renameTarget" :context="context" @saved="renamed" @close="renameTarget=null"/>
  <el-dialog :model-value="drawer" :title="detail?.image.filename||'素材详情'" width="min(1240px,calc(100vw - 48px))" align-center append-to-body
@@ -696,8 +742,11 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
    </div>
    <aside class="detail-sidebar">
     <section class="detail-facts" aria-label="标注与素材来源"><h3>素材信息</h3>
-     <ReadOnlyFacts :fields="[['标注状态',status[detail.annotation.annotation_state]||detail.annotation.annotation_state],['正式标注框数',detail.boxes_total],['标注版本',detail.annotation.annotation_version],['最近标注时间',detail.annotation.updated_at],['已审核标签',detail.annotation.reviewed_label_codes],['图片宽度',detail.image.width],['图片高度',detail.image.height],['数据集',detail.image.dataset_id],['来源',sourceName(detail.image.storage_source_id)],['导入批次',detail.image.source_batch_id||detail.image.import_batch_id],['存储类型',detail.image.storage_type],['源文件可用性',detail.image.source_available===true?'后端确认可用':detail.image.source_available===false?'后端确认不可用':'未提供'],['标注异常',detail.image.annotation_issue_type],['创建时间',dateText(detail.image.created_at)],['质量状态',quality[detail.image.quality_status||'']||detail.image.quality_status]]"/>
-     <details class="detail-technical"><summary>技术详情</summary><ReadOnlyFacts :fields="[['素材 ID',detail.image.id],['大小（字节）',detail.image.size_bytes],['SHA256',detail.image.content_sha256]]"/></details>
+     <ReadOnlyFacts :fields="detailFacts"/>
+     <details class="detail-technical"><summary>技术详情</summary>
+      <ReadOnlyFacts :fields="detailTechnicalFacts"/>
+      <details class="detail-technical detail-raw-wrap"><summary>原始技术数据（含未知字段）</summary><pre class="detail-raw">{{detailRaw}}</pre></details>
+     </details>
     </section>
     <section v-if="context.history" class="detail-history"><h3>使用记录</h3><el-button :loading="reads.busy.history" @click="readHistory()">读取历史使用记录</el-button><el-alert v-if="reads.errors.history" :title="reads.errors.history" type="error" :closable="false"/>
      <div v-if="history||historyAlgorithms.length" class="history-filter"><label>算法范围<el-select v-model="historyAlgorithm" aria-label="历史算法范围" @change="chooseHistoryAlgorithm"><el-option label="项目内全部算法" value=""/><el-option v-for="row in historyAlgorithms" :key="row.id" :value="row.id" :label="row.name"/></el-select></label></div>
@@ -752,12 +801,10 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
 </template>
 <style scoped>
 .material-library{padding-bottom:24px;min-width:0}
-.material-topbar{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;flex-wrap:wrap}
-.compat-heading h2{margin:0 0 4px;font-size:20px}
-.compat-heading span{color:var(--workspace-muted);font-size:12px}
-.material-top-actions{display:flex;align-items:center;gap:8px;margin-inline-start:auto;flex-wrap:wrap}
+.material-tab-row{display:flex;align-items:flex-end;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:14px 0 10px;padding-bottom:6px;border-bottom:1px solid var(--ui-border-soft)}
+.material-top-actions{display:flex;align-items:center;gap:8px;margin-inline-start:auto;flex-wrap:wrap;flex:0 0 auto}
 .material-top-actions :deep(.el-button){margin:0}
-.material-tabs{display:flex;gap:6px;flex-wrap:wrap;margin:14px 0 10px;padding-bottom:6px;border-bottom:1px solid var(--ui-border-soft)}
+.material-tabs{display:flex;gap:6px;flex-wrap:wrap;flex:1 1 auto;min-width:0}
 .material-tabs button{min-height:34px;padding:0 13px;border:1px solid transparent;border-radius:var(--ui-radius-control);background:transparent;color:var(--workspace-muted);font:inherit;font-size:13px;cursor:pointer}
 .material-tabs button:hover{background:var(--ui-surface-muted);color:var(--ui-text)}
 .material-tabs button.active{border-color:var(--ui-shell-selected-border);background:var(--ui-shell-selected);color:var(--ui-primary-strong);font-weight:650}
@@ -800,11 +847,13 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
 .material-card-check :deep(.el-checkbox__label){display:none}
 .material-card-check :deep(.el-checkbox__inner){background:transparent}
 .material-card-check:has(.is-checked) :deep(.el-checkbox__inner){background:var(--ui-primary);border-color:var(--ui-primary)}
-.material-card-copy{display:flex;flex:1;flex-direction:column;gap:5px;min-width:0;padding:9px 10px 8px}
+.material-card-copy{display:flex;flex:1;flex-direction:column;gap:3px;min-width:0;padding:8px 10px 9px}
 .material-card-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ui-text);font-size:12.5px;font-weight:650;line-height:1.4}
-.material-card-status{display:flex;align-items:center;flex-wrap:wrap;gap:5px;min-height:20px;color:var(--workspace-muted);font-size:11.5px}
-.material-card-actions{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:auto;padding-top:3px}
-.material-card-actions :deep(.el-button){margin:0}
+.material-card-meta{display:flex;align-items:center;justify-content:space-between;gap:4px 6px;min-width:0;flex-wrap:wrap}
+.material-card-status{display:flex;flex:1 1 auto;align-items:center;flex-wrap:wrap;gap:5px;min-height:20px;min-width:0;color:var(--workspace-muted);font-size:11.5px}
+.material-card-actions{display:flex;align-items:center;justify-content:flex-end;gap:4px;margin:0;padding:0;flex:0 0 auto}
+.material-card-actions :deep(.el-button){margin:0;min-height:24px;height:24px;padding:0 7px;font-size:11.5px}
+.material-card-actions :deep(.workspace-action-icon){min-width:24px;min-height:24px;padding:0}
 .material-list-head,.material-list-row{display:grid;grid-template-columns:28px minmax(190px,1.5fr) 112px minmax(90px,1fr) minmax(90px,.8fr) 116px 142px;align-items:center;gap:10px;padding:6px 10px}
 .material-list-head{color:var(--workspace-muted);font-size:11.5px;border-bottom:1px solid var(--ui-border-soft)}
 .material-list-row{min-height:58px;border-bottom:1px solid var(--ui-border-soft);background:var(--workspace-surface);font-size:12.5px}
@@ -826,7 +875,11 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
 .page-gap{display:inline-grid;place-items:center;min-inline-size:20px;color:var(--ui-text-secondary)}
 .page-jump{padding-inline-start:8px;border-inline-start:1px solid var(--ui-border-soft);color:var(--ui-text-secondary)}
 .page-jump .native-input{width:62px;min-height:30px;padding:3px 6px;text-align:center;font-variant-numeric:tabular-nums}
-.material-bulk-bar{position:fixed;z-index:10;left:calc(var(--app-sidebar-size,244px) + var(--workspace-gutter,24px));right:var(--workspace-gutter,24px);bottom:16px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 14px;padding:10px 14px;border:1px solid var(--ui-shell-selected-border);border-radius:var(--ui-radius-panel);background:var(--ui-frost);box-shadow:var(--ui-shadow-float);backdrop-filter:blur(var(--ui-blur))}
+.material-bottom-dock{display:grid;gap:8px;min-width:0}
+.material-bottom-dock.docked{position:sticky;bottom:12px;z-index:11;padding:10px 12px;border:1px solid var(--ui-shell-selected-border);border-radius:var(--ui-radius-panel);background:var(--ui-frost);box-shadow:var(--ui-shadow-float);backdrop-filter:blur(var(--ui-blur))}
+.material-bottom-dock.docked .preview-pagination{margin-top:0;padding-bottom:7px;border-bottom:1px solid var(--ui-border-soft)}
+.material-bulk-bar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 14px;padding:10px 14px;border:1px solid var(--ui-shell-selected-border);border-radius:var(--ui-radius-panel);background:var(--ui-frost)}
+.material-bottom-dock.docked .material-bulk-bar{position:static;padding:0;border:0;background:transparent;box-shadow:none;backdrop-filter:none}
 .material-library-standalone.has-bulk{padding-bottom:calc(var(--material-bulk-reserve,0px) + 28px)}
 .bulk-summary{display:flex;align-items:center;flex-wrap:wrap;gap:8px;color:var(--workspace-muted);font-size:12.5px}
 .bulk-count{border:0;background:transparent;padding:0;color:var(--ui-primary-strong);font:inherit;font-weight:700;cursor:pointer}
@@ -862,6 +915,10 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
 .detail-facts h3,.detail-history h3{margin:0 0 var(--ui-space-3);font-size:var(--ui-font-card)}
 .detail-facts :deep(.readonly-facts){grid-template-columns:minmax(76px,.75fr) minmax(0,1.25fr);gap:5px 10px;margin:0 0 10px}
 .detail-facts summary{cursor:pointer;color:var(--ui-text-secondary);font-size:13px}
+.detail-technical{margin-top:8px}
+.detail-technical>summary{cursor:pointer;color:var(--ui-text-secondary);font-size:13px}
+.detail-raw-wrap{margin-top:10px}
+.detail-raw{max-height:300px;overflow:auto;margin:8px 0 0;padding:8px;border:1px solid var(--ui-border-soft);border-radius:var(--ui-radius-control);background:var(--ui-surface);font-size:11px;line-height:1.5;white-space:pre-wrap;word-break:break-word}
 .detail-history{border-block-start:1px solid var(--ui-border-soft);padding-block-start:var(--ui-space-3)}
 .history-filter{margin-top:10px}
 .history-filter label{display:flex;align-items:center;gap:10px}
@@ -870,5 +927,5 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
 .selection-list li{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:4px 0}
 @media(max-width:1180px){.material-list-head{display:none}.material-list-row{grid-template-columns:28px minmax(150px,1.4fr) 104px minmax(84px,.9fr) 140px}.material-list-row>:nth-child(4),.material-list-row>:nth-child(6){display:none}.material-list-row>:last-child{grid-column:5}}
 @media(max-width:980px){.detail-overview{grid-template-columns:minmax(0,1fr)}.detail-sidebar{max-block-size:none;overflow:visible}}
-@media(max-width:760px){.detail-media{--material-canvas-height:clamp(180px,38dvh,340px)}.material-search{max-width:none;flex-basis:100%}.material-source{width:auto;flex:1 1 140px}.material-bulk-bar{left:12px;right:12px;bottom:8px}.page-jump{padding-inline-start:0;border-inline-start:0}.material-results.grid.density-large,.material-results.grid.density-standard,.material-results.grid.density-compact{--material-card-min:142px}}
+@media(max-width:760px){.detail-media{--material-canvas-height:clamp(180px,38dvh,340px)}.material-search{max-width:none;flex-basis:100%}.material-source{width:auto;flex:1 1 140px}.material-bottom-dock.docked{bottom:8px;padding:8px}.page-jump{padding-inline-start:0;border-inline-start:0}.material-results.grid.density-large,.material-results.grid.density-standard,.material-results.grid.density-compact{--material-card-min:142px}}
 </style>

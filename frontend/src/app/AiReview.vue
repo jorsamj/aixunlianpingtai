@@ -71,7 +71,7 @@ async function approveAllFiltered(){
 function decide(accepted:boolean){
   if(!editing.value)void review.decide(accepted,checkedScope.value);
 }
-const layout=ref<'grid'|'list'>('grid'),original=ref(false);
+const original=ref(false);
 const inspectorTitle=ref<HTMLElement>(),focusReturn=ref<HTMLButtonElement>();
 const sessionError=ref('');
 let sessionRead:AbortController|undefined;
@@ -217,6 +217,16 @@ const diagnosticFacts=computed(()=>{
     ['NMS 淘汰',counts?.nms_filtered],['最终候选',counts?.final],
   ].filter(([,value])=>value!=null&&value!=='');
 });
+const currentIndex=computed(()=>{
+  const rows=review.page?.items||[];
+  return review.item?rows.findIndex(row=>row.image_id===review.item?.image_id):-1;
+});
+const currentPosition=computed(()=>{
+  const total=review.page?.items.length||0;
+  return currentIndex.value>=0?`第 ${currentIndex.value+1} / ${total} 张`:'未选择';
+});
+const previousCandidate=computed(()=>currentIndex.value>0);
+const nextCandidate=computed(()=>!!review.page?.items.length&&currentIndex.value<review.page.items.length-1);
 </script>
 
 <template>
@@ -257,27 +267,66 @@ const diagnosticFacts=computed(()=>{
     <el-button v-if="review.finishStorageError" @click="review.discardFinishRecord()">清除无效记录</el-button>
    </div>
    <div class="review-columns">
-    <nav aria-label="候选筛选" class="review-filters">
-     <h3>审核范围</h3>
-     <button v-for="[key,label] in reviewFilters.slice(0,5)" :key="key" type="button"
-      :disabled="review.pageBusy||review.formalLocked" :aria-pressed="review.filter===key" @click="review.setFilter(key)">
-      {{ label }} <span v-if="review.page?.summary?.[key]!=null">{{ review.page.summary[key] }}</span>
-     </button>
-     <details><summary>更多筛选</summary>
-      <button v-for="[key,label] in reviewFilters.slice(5)" :key="key" type="button"
+    <div class="review-sidebar">
+     <nav aria-label="候选筛选" class="review-filters">
+      <h3>审核范围</h3>
+      <button v-for="[key,label] in reviewFilters.slice(0,5)" :key="key" type="button"
        :disabled="review.pageBusy||review.formalLocked" :aria-pressed="review.filter===key" @click="review.setFilter(key)">
        {{ label }} <span v-if="review.page?.summary?.[key]!=null">{{ review.page.summary[key] }}</span>
       </button>
-     </details>
-    </nav>
+      <details><summary>更多筛选</summary>
+       <button v-for="[key,label] in reviewFilters.slice(5)" :key="key" type="button"
+        :disabled="review.pageBusy||review.formalLocked" :aria-pressed="review.filter===key" @click="review.setFilter(key)">
+        {{ label }} <span v-if="review.page?.summary?.[key]!=null">{{ review.page.summary[key] }}</span>
+       </button>
+      </details>
+     </nav>
+     <section class="review-queue" aria-label="候选队列">
+      <div class="review-toolbar review-queue-toolbar">
+       <h3>候选图片 <small v-if="review.page && !review.page.task_error">{{ review.page.total }} 张</small></h3>
+       <small class="shortcut-hint">J/K 切换 · A 通过 · R 拒绝</small>
+      </div>
+      <p v-if="review.pageBusy" role="status">正在读取候选…</p>
+      <div v-else-if="review.pageError" role="alert">{{ review.pageError }} <el-button @click="review.reloadPage()">重试</el-button></div>
+      <div v-else-if="review.page?.task_error" role="status">{{ review.page.task_error.message }}
+       <el-button @click="open">重新读取任务</el-button>
+      </div>
+      <p v-else-if="!review.page?.items.length" role="status">当前筛选没有候选图片。</p>
+      <div v-else class="review-cards">
+       <article v-for="row in review.page.items" :key="row.image_id" class="review-candidate"
+        :class="{selected:review.isSelected(row),inspecting:review.item?.image_id===row.image_id,committed:row.gt_committed}">
+        <MaterialPreview framed :image="media(row)" :project-id="projectId" :boxes="row.boxes?.slice(0,32)" />
+        <div class="review-candidate-caption">
+         <button class="review-image-link" :title="candidateName(row)" :aria-current="review.item?.image_id===row.image_id ? 'true' : undefined"
+          @click="readImage(row,$event)">{{ candidateName(row) }}</button>
+         <span class="review-candidate-status"><span>{{ candidateStatus(row) }}</span><span>{{ row.boxes?.length ?? 0 }} 框</span></span>
+         <label v-if="review.task.status.toUpperCase()==='AWAITING_CONFIRMATION'" class="review-checkbox"
+          :title="review.selectionReason(row)">
+          <input type="checkbox" :aria-label="'选择 '+candidateName(row)" :checked="review.isSelected(row)"
+           :disabled="!review.canSelect||!!review.selectionReason(row)" @change="toggleSelection(row,$event)">
+          <span v-if="review.selectionReason(row)">{{selectionReasonLabels[review.selectionReason(row)||'']||'不可选'}}</span>
+          <span v-else>选择</span>
+         </label>
+        </div>
+       </article>
+      </div>
+      <footer v-if="review.page && !review.page.task_error" class="review-pagination">
+       <el-button :disabled="review.pageNumber===1 || review.pageBusy || review.selectionBusy || review.formalLocked" @click="review.previousPage()">上一页</el-button>
+       <span>第 {{ review.pageNumber }} 页 · 每页 24 张</span>
+       <el-button :disabled="!review.page.next_cursor || review.pageBusy || review.selectionBusy || review.formalLocked" @click="review.nextPage()">下一页</el-button>
+      </footer>
+     </section>
+    </div>
     <section class="review-results" aria-label="候选结果" :aria-busy="review.pageBusy">
      <div class="review-toolbar">
-      <h3>候选图片 <small v-if="review.page && !review.page.task_error">{{ review.page.total }} 张</small></h3>
-      <small class="shortcut-hint">J/K 切换 · A 通过 · R 拒绝</small>
-      <div class="review-switch" role="group" aria-label="显示方式">
-       <button :aria-pressed="layout==='grid'" @click="layout='grid'">网格</button>
-       <button :aria-pressed="layout==='list'" @click="layout='list'">列表</button>
+      <h3>当前图片 <small>{{ currentPosition }}</small></h3>
+      <div class="review-nav" role="group" aria-label="切换当前候选">
+       <el-button :disabled="!previousCandidate||review.pageBusy||review.itemBusy||review.formalLocked" @click="review.inspectRelative(-1)">上一张</el-button>
+       <el-button :disabled="!nextCandidate||review.pageBusy||review.itemBusy||review.formalLocked" @click="review.inspectRelative(1)">下一张</el-button>
       </div>
+     </div>
+     <div v-if="!review.item" class="review-canvas-empty" role="status">
+      <p>从左侧候选队列选择一张图片，查看大图、候选框与诊断。</p>
      </div>
      <section v-if="review.item" class="review-canvas" aria-label="当前候选图像">
       <MaterialPreview :key="review.item.image_id" :image="media(review.item)" :project-id="projectId" :boxes="displayedBoxes" full />
@@ -475,35 +524,6 @@ const diagnosticFacts=computed(()=>{
        <el-button type="primary" :loading="review.finishBusy" @click="review.submitFinish()">确认结束整批</el-button>
       </template>
      </el-dialog>
-     <p v-if="review.pageBusy" role="status">正在读取候选…</p>
-     <div v-else-if="review.pageError" role="alert">{{ review.pageError }} <el-button @click="review.reloadPage()">重试</el-button></div>
-     <div v-else-if="review.page?.task_error" role="status">{{ review.page.task_error.message }}
-      <el-button @click="open">重新读取任务</el-button>
-     </div>
-     <p v-else-if="!review.page?.items.length" role="status">当前筛选没有候选图片。</p>
-     <div v-else class="review-cards" :class="layout">
-      <article v-for="row in review.page.items" :key="row.image_id" class="review-candidate"
-       :class="{selected:review.isSelected(row),inspecting:review.item?.image_id===row.image_id,committed:row.gt_committed}">
-       <MaterialPreview framed :image="media(row)" :project-id="projectId" :boxes="row.boxes?.slice(0,32)" />
-       <div class="review-candidate-caption">
-        <button class="review-image-link" :title="candidateName(row)" :aria-current="review.item?.image_id===row.image_id ? 'true' : undefined"
-         @click="readImage(row,$event)">{{ candidateName(row) }}</button>
-        <span class="review-candidate-status"><span>{{ candidateStatus(row) }}</span><span>{{ row.boxes?.length ?? 0 }} 框</span></span>
-        <label v-if="review.task.status.toUpperCase()==='AWAITING_CONFIRMATION'" class="review-checkbox"
-         :title="review.selectionReason(row)">
-         <input type="checkbox" :aria-label="'选择 '+candidateName(row)" :checked="review.isSelected(row)"
-          :disabled="!review.canSelect||!!review.selectionReason(row)" @change="toggleSelection(row,$event)">
-         <span v-if="review.selectionReason(row)">{{selectionReasonLabels[review.selectionReason(row)||'']||'不可选'}}</span>
-         <span v-else>选择</span>
-        </label>
-       </div>
-      </article>
-     </div>
-     <footer v-if="review.page && !review.page.task_error" class="review-pagination">
-      <el-button :disabled="review.pageNumber===1 || review.pageBusy || review.selectionBusy || review.formalLocked" @click="review.previousPage()">上一页</el-button>
-      <span>第 {{ review.pageNumber }} 页 · 每页 24 张</span>
-      <el-button :disabled="!review.page.next_cursor || review.pageBusy || review.selectionBusy || review.formalLocked" @click="review.nextPage()">下一页</el-button>
-     </footer>
     </section>
     <aside class="review-inspector" :class="{open:review.item}" aria-label="当前图片检查" @keydown.esc="closeImage">
      <div class="review-toolbar">
@@ -596,10 +616,27 @@ const diagnosticFacts=computed(()=>{
 .review-heading p, .review-pagination, small { color: var(--workspace-muted); font-size: 12px; }
 .review-columns {
   display: grid;
-  grid-template-columns: clamp(132px,11vw,180px) minmax(0,1fr) clamp(320px,29vw,560px);
+  grid-template-columns: clamp(220px,18vw,260px) minmax(0,1fr) clamp(280px,24vw,340px);
   align-items: start;
   gap: 12px;
 }
+.review-sidebar {
+  position: sticky; top: 12px; display: grid; grid-template-rows: auto minmax(0,1fr);
+  gap: 10px; align-content: start; min-width: 0; max-height: calc(100dvh - 24px);
+}
+.review-queue {
+  display: flex; flex-direction: column; min-height: 0; min-width: 0; overflow: auto;
+  overscroll-behavior: contain; padding: 10px 8px; border-radius: var(--workspace-radius);
+  background: var(--workspace-surface);
+}
+.review-queue-toolbar { align-items: flex-start; }
+.review-queue .review-toolbar h3 { font-size: 14px; }
+.review-queue .review-pagination {
+  margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--workspace-line);
+}
+.review-queue .review-pagination :deep(.el-button) { margin: 0; }
+.review-nav { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.review-nav :deep(.el-button) { margin: 0; }
 .review-filters, .review-results, .review-inspector { min-width: 0; background: var(--workspace-surface); }
 .review-filters { display: grid; align-content: start; gap: 3px; padding: 12px 8px; border-radius: var(--workspace-radius); }
 .review-filters h3 { margin: 3px 8px 8px; font-size: 13px; font-weight: 650; color: var(--workspace-muted); }
@@ -620,21 +657,19 @@ const diagnosticFacts=computed(()=>{
 .review-switch button { padding: 3px 9px; min-height: 27px; font-size: 12px; color: var(--workspace-muted); }
 .review-switch button[aria-pressed=true] { background:var(--workspace-surface); color: var(--workspace-ink); font-weight: 650; }
 .review-cards {
-  display: grid; grid-template-columns: repeat(auto-fill,minmax(min(100%,160px),1fr));
-  gap: 10px; margin-block: 12px;
+  display: flex; flex-direction: column; gap: 6px; margin: 8px 0 0;
 }
-.review-cards.list { grid-template-columns: 1fr; }
-.list .review-candidate { display: grid; grid-template-columns: 96px minmax(0,1fr); align-items: center; }
 .review-candidate {
-  display: flex; flex-direction: column; min-width: 0; overflow: hidden;
+  display: grid; grid-template-columns: 64px minmax(0,1fr); align-items: start;
+  min-width: 0; overflow: hidden;
   border: 1px solid var(--workspace-line); border-radius: 7px;
 }
 .review-candidate:hover { border-color:var(--ui-primary); }
 .review-candidate.selected { border-color: var(--workspace-accent); background: var(--workspace-hover); box-shadow: inset 0 0 0 1px var(--workspace-accent); }
 .review-candidate.inspecting { outline: 2px solid var(--workspace-accent); outline-offset: 1px; }
-.review-candidate.committed .review-candidate-status > :first-child { color: #186146; }
+.review-candidate.committed .review-candidate-status > :first-child { color: var(--ui-success); }
 .review-candidate :deep(.material-media) { border-radius: 0; }
-.review-candidate-caption { display: grid; gap: 3px; padding: 7px 9px 9px; min-width: 0; }
+.review-candidate-caption { display: grid; gap: 3px; padding: 6px 8px; min-width: 0; }
 .review-image-link {
   display: block; width: 100%; padding: 0; text-align: start; font-weight: 650;
   overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
@@ -653,6 +688,8 @@ const diagnosticFacts=computed(()=>{
 .review-inspector .review-switch { margin-bottom: 6px; }
 .review-inspector :deep(.media-scroll) { max-height: 50dvh; }
 .review-canvas { margin:10px 0; border:1px solid var(--workspace-line); border-radius:var(--ui-radius-panel); overflow:hidden; background:var(--workspace-page); --media-fit-height:46dvh; }
+.review-canvas-empty { display:grid; place-items:center; min-height:340px; margin:10px 0; padding:24px; border:1px dashed var(--workspace-line); border-radius:var(--ui-radius-panel); background:var(--workspace-page); color:var(--workspace-muted); text-align:center; }
+.review-canvas-empty p { margin:0; max-width:440px; }
 .review-canvas :deep(.media-scroll) { max-height:var(--media-fit-height); }
 .review-workspace :deep(.box-layer rect) { stroke: #444; }
 .review-workspace :deep(.box-layer text) { fill: #444; }
@@ -696,8 +733,10 @@ const diagnosticFacts=computed(()=>{
 .review-finish-evidence p { margin: 6px 0 0; }
 @media (max-width: 640px) { .review-dialog-metrics.finish-metrics { grid-template-columns: repeat(3,minmax(0,1fr)); } }
 .review-dialog-count { margin: 5px 0 9px; font-variant-numeric: tabular-nums; }
-@media (max-width: 1199px) {
-  .review-columns { grid-template-columns: 145px minmax(0,1fr); }
+@media (max-width: 1000px) {
+  .review-columns { grid-template-columns: clamp(220px,30vw,260px) minmax(0,1fr); }
+  .review-sidebar { position: static; max-height: none; }
+  .review-queue { max-height: calc(100dvh - 240px); }
   .review-inspector { display: none; }
   .review-inspector.open {
     display: block; position: fixed; inset: 0 0 0 auto; width: min(100%,390px);
@@ -706,6 +745,7 @@ const diagnosticFacts=computed(()=>{
 }
 @media (max-width: 780px) {
   .review-columns { grid-template-columns: minmax(0,1fr); }
+  .review-queue { max-height: 62dvh; }
   .review-filters { display: flex; flex-wrap: wrap; align-items: center; }
   .review-filters h3 { flex-basis: 100%; }
   .review-filters button { width: auto; }

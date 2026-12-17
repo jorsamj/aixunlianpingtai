@@ -10,6 +10,18 @@ const task=(id,projectId,status='AWAITING_CONFIRMATION')=>({project_id:projectId
 const candidate=index=>({image_id:'image-'+index,filename:'候选 '+index+'.jpg',width:640,height:480,
   status:'success',boxes:[{label:'person',x1:64,y1:64,x2:352,y2:336,confidence:0.8}]});
 const svg='<svg xmlns="http://www.w3.org/2000/svg" width="640" height="480" viewBox="0 0 80 60"><path fill="#bccdd4" d="M0 0h80v60H0z"/><path fill="#969b95" d="M0 10h80v34H0z"/><path fill="#4a5559" d="M0 44h80v16H0z"/><path fill="#414e52" d="M47 18h22v23H47z"/><path stroke="#d9c18b" d="M0 53h80" stroke-dasharray="8 5"/><circle fill="#d1a480" cx="26" cy="15" r="4"/><path fill="#bd762a" d="M21 20h10l2 12H19z"/><path fill="#253746" d="M21 32h5v10h-5zm6 0h5v10h-5z"/></svg>';
+async function waitReviewThumbs(page){
+  await expect.poll(()=>page.evaluate(()=>{
+    const nodes=[...document.querySelectorAll('.review-candidate .media-scroll')].filter(node=>{
+      const rect=node.getBoundingClientRect();
+      return rect.width>0&&rect.height>0&&rect.bottom>0&&rect.top<window.innerHeight&&rect.right>0&&rect.left<window.innerWidth;
+    });
+    return nodes.length>0&&nodes.every(node=>{
+      const image=node.querySelector('img');
+      return node.getAttribute('aria-busy')==='false'&&image?.complete===true&&image.naturalWidth>0;
+    });
+  }),{timeout:30000}).toBe(true);
+}
 async function fixture(page){
   await page.route('**/app/**',r=>{
     const path=new URL(r.request().url()).pathname.slice('/app/'.length)||'index.html';
@@ -67,9 +79,11 @@ test('原生审核读取 24 张分页及失败诊断，三个视口保留原工�
   expect(reads).toEqual([['all',null]]);
   expect(media.filter(path=>path.endsWith('/thumbnail')).length).toBeLessThanOrEqual(24);
   expect(media.filter(path=>path.endsWith('/content'))).toHaveLength(0);
-  await page.getByRole('button',{name:'列表',exact:true}).click();
-  await expect(page.locator('.review-cards')).toHaveClass(/list/);
-  await page.getByRole('button',{name:'网格',exact:true}).click();
+  const queue=page.getByRole('region',{name:'候选队列'});
+  await expect(queue).toBeVisible();
+  await expect(page.getByRole('button',{name:'列表',exact:true})).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'网格',exact:true})).toHaveCount(0);
+  expect(await queue.evaluate(node=>node.scrollHeight>node.clientHeight&&getComputedStyle(node).overflowY==='auto')).toBe(true);
   await page.getByRole('button',{name:'候选 0.jpg'}).click();
   const inspector=page.getByRole('complementary',{name:'当前图片检查'});
   await expect(inspector.getByText('草稿版本 2')).toBeVisible();
@@ -90,6 +104,7 @@ test('原生审核读取 24 张分页及失败诊断，三个视口保留原工�
   const canvas=page.getByRole('region',{name:'当前候选图像'});
   await expect(canvas.locator('svg rect')).toHaveCount(1);
   await expect.poll(()=>canvas.locator('img').evaluate(img=>img.naturalWidth)).toBeGreaterThan(0);
+  await waitReviewThumbs(page);
   await uxSample(page,'ai-review-dense-candidates');
   await expect(inspector.locator('img')).toHaveCount(0);
   await inspector.getByRole('button',{name:'原始候选框'}).click();
@@ -112,6 +127,12 @@ test('原生审核读取 24 张分页及失败诊断，三个视口保留原工�
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
     if(width!==768){
       expect(await page.locator('.review-columns').evaluate(el=>getComputedStyle(el).gridTemplateColumns.split(' ').length)).toBe(3);
+      const widths=await page.locator('.review-columns').evaluate(el=>Array.from(el.children).map(child=>child.getBoundingClientRect().width));
+      expect(widths[0]).toBeGreaterThanOrEqual(220);
+      expect(widths[0]).toBeLessThanOrEqual(260);
+      expect(widths[2]).toBeGreaterThanOrEqual(280);
+      expect(widths[2]).toBeLessThanOrEqual(340);
+      await waitReviewThumbs(page);
       await page.screenshot({path:`../test-results/vue-catalog/review-workspace-${width}.png`,animations:'disabled'});
       await page.getByRole('button',{name:'关闭检查'}).click();
     }

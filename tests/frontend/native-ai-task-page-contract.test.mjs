@@ -28,12 +28,24 @@ test('AI task write buttons call only the existing v60 write endpoints',()=>{
   assert.match(api,/\$\{encodeURIComponent\(taskId\)\}\/review-completed/);
 });
 
-test('AI tasks routes creation to the native form while keeping context in the shell',async()=>{
+test('AI tasks opens the native creation dialog in place while keeping project and material scope',async()=>{
   const create=await readFile(new URL('../../frontend/src/api/ai-annotation-create.ts',import.meta.url),'utf8');
+  const creation=await readFile(new URL('../../frontend/src/app/AiCreate.vue',import.meta.url),'utf8');
   const router=await readFile(new URL('../../frontend/src/app/main.ts',import.meta.url),'utf8');
-  assert.match(page,/const createTarget=computed\(\(\)=>\(\{name:'ai-create',params:\{projectId\},query:contextQuery\.value\}\)\);/);
+  assert.match(page,/const createOpen=computed\(\(\)=>route\.query\.create==='1'\);/);
+  assert.match(page,/const createTarget=computed\(\(\)=>\(\{name:'ai-tasks',params:\{projectId\},query:\{\.\.\.contextQuery\.value,create:'1'\}\}\)\);/);
   assert.doesNotMatch(page,/legacyHref|原完整自动标注/);
-  assert.match(page,/<el-button tag="router-link" type="primary" :to="createTarget">创建任务<\/el-button>/);
+  assert.match(page,/<el-button tag="router-link" type="primary" :to="createTarget">新建任务<\/el-button>/);
+  assert.match(page,/<el-dialog :model-value="createOpen" title="创建 AI 标注任务"[\s\S]*?<AiCreateView v-if="createOpen" ref="createView" dialog-mode @cancel="cancelCreate"\/>/,'AI creation must open in the task-directory dialog');
+  assert.match(page,/if\(target\.params\.projectId===projectId\)\{void router\.replace\(target\);return\}/,'the dialog must only return to a same-project back target');
+  assert.match(page,/const query=\{\.\.\.route\.query\};delete query\.create;/,'closing the dialog must remove only the create query');
+  assert.match(creation,/projectId=String\(route\.params\.projectId\)/,'AI creation must read project identity from the same route');
+  assert.match(creation,/const fromSelected=route\.query\.material_scope==='selected';/,'selected material scope must stay explicit');
+  assert.match(creation,/const fromFrozen=route\.query\.material_scope==='frozen';/,'frozen material scope must stay explicit');
+  assert.ok(creation.includes('inherited?.actorKey===actorKey&&inherited?.projectId===projectId'),'inherited material scope must stay project and actor owned');
+  assert.ok(creation.includes('const initialIds:string[]=fromSelected&&scopeOwned'),'selected scope must only restore when actor and project match');
+  assert.ok(creation.includes('selection.previous_ref?{selection_ref:selection.previous_ref,excluded_image_ids:selection.excluded_image_ids}:{}'),'original frozen selection reference and exclusions must be submitted unchanged');
+  assert.match(creation,/const task=await createAiTask\(projectId,\{\.\.\.current,request_id:id\}\);/,'the creation owner must remain the formal project-scoped request');
   assert.match(router,/name:'ai-create',component:\(\)=>import\('\.\/AiCreate\.vue'\)/);
   assert.match(create,/post<AiTask>\(root\(project\)\+'\/annotation-tasks',body\)/);
   assert.match(create,/\/annotation-tasks\/by-request\//);

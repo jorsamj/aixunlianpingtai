@@ -102,6 +102,13 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   await page.getByRole('menuitem',{name:'训练报告',exact:true}).click();
   await expect(page.getByRole('heading',{name:'报告已记录'})).toBeVisible();
   await page.setViewportSize({width:1440,height:900});
+  const reportDialog=page.getByRole('dialog',{name:'训练报告',exact:true});
+  const reportTabs=reportDialog.locator('.report-tabs');
+  await expect(reportTabs).toBeVisible();
+  await expect(reportTabs).toBeInViewport();
+  const headerBox=await reportDialog.locator('.el-dialog__header').boundingBox();
+  const tabsBox=await reportTabs.boundingBox();
+  expect(headerBox&&tabsBox&&tabsBox.y>=headerBox.y+headerBox.height-1).toBe(true);
   await page.screenshot({path:info.outputPath('vue-report-overview-1440x900.png'),animations:'disabled'});
   await page.getByText('冻结样本分布与完整技术证据',{exact:true}).click();
   const bindingPanel=page.getByRole('region',{name:'归档模型绑定证据'});

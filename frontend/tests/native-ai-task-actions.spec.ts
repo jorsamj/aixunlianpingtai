@@ -16,7 +16,7 @@ const task=(id:string,overrides:Record<string,unknown>={})=>({id,project_id:'p',
 const failed={image_id:'img-1',filename:'one.jpg',thumbnail_url:'/api/v61/projects/p/materials/img-1/content/thumbnail?edge=384',
  status:'failed',error:'模型服务连接中断',retry_suggestion:'检查模型服务后重试该图'};
 
-test('native AI task detail shows real progress and writes through the existing v60 endpoints',async({page})=>{
+test('native AI task detail shows real progress and writes through the existing v60 endpoints',async({page},info)=>{
  const writes:{method:string;path:string;body:string|null}[]=[];
  const listQueries:string[]=[];
  await assets(page);
@@ -29,7 +29,9 @@ test('native AI task detail shows real progress and writes through the existing 
    listQueries.push(url.search||'');
    return route.fulfill({json:{ok:true,project_id:'p',items:[
     task('task-running',{name:'运行中任务',status:'RUNNING',phase:'generation',progress_percent:40,completed_count:4}),
+    task('task-wait',{name:'待审核任务',status:'AWAITING_CONFIRMATION',phase:'awaiting_confirmation',progress_percent:100,completed_count:8}),
     task('task-failed',{name:'失败任务',status:'FAILED',phase:'generation',progress_percent:100}),
+    task('task-done',{name:'已完成任务',status:'SUCCEEDED',phase:'completed',progress_percent:100,completed_count:8}),
    ],next_cursor:null}});
   }
   if(path==='/api/v60/projects/p/annotation-tasks/task-running'&&method==='GET')
@@ -47,6 +49,17 @@ test('native AI task detail shows real progress and writes through the existing 
  });
  await page.goto('/app/#/projects/p/ai/tasks');
  await expect(page.getByRole('heading',{level:1,name:'自动标注及清洗',exact:true})).toBeVisible();
+ await expect(page.getByRole('button',{name:'返回AI标注任务',exact:true})).toHaveCount(0);
+ await expect(page.getByRole('button',{name:'查询',exact:true})).toHaveClass(/workspace-action-secondary/);
+ for(const name of ['运行中任务','待审核任务','失败任务','已完成任务'])await expect(page.getByText(name,{exact:true})).toBeVisible();
+ expect(await page.locator('.ai-task-tabs').evaluate(el=>{
+   const selected=el.querySelector('button[aria-selected="true"]') as HTMLElement|null;
+   const plain=el.querySelector('button') as HTMLElement|null;
+   const create=document.querySelector('.ai-list-toolbar a.el-button') as HTMLElement|null;
+   return {underline:selected?getComputedStyle(selected).textDecorationLine:null,border:selected?getComputedStyle(selected).borderBottomStyle:null,plainUnderline:plain?getComputedStyle(plain).textDecorationLine:null,createUnderline:create?getComputedStyle(create).textDecorationLine:null};
+ })).toEqual({underline:'none',border:'solid',plainUnderline:'none',createUnderline:'none'});
+ await page.setViewportSize({width:1440,height:900});
+ await page.screenshot({path:info.outputPath('ai-tasks-spa-1440x900.png'),animations:'disabled'});
  expect(writes).toEqual([]);
  await page.getByRole('row').filter({hasText:'运行中任务'}).getByRole('button',{name:'查看进度',exact:true}).click();
  const drawer=page.getByRole('dialog',{name:'AI 标注任务详情'});

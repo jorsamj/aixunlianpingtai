@@ -351,7 +351,7 @@ onMounted(()=>void load());
         </tbody>
        </table>
       </div>
-      <nav class="review-actions" aria-label="ZIP 外部标签映射分页">
+      <nav class="review-actions review-pager" aria-label="ZIP 外部标签映射分页">
        <label>每页条数 <select v-model.number="pageSize" aria-label="每页条数"><option :value="10">10</option><option :value="25">25</option><option :value="50">50</option></select></label>
        <el-button :disabled="page<=1" @click="page--">上一页</el-button><span>{{page}} / {{pageCount}}</span><el-button :disabled="page>=pageCount" @click="page++">下一页</el-button>
       </nav>
@@ -565,6 +565,7 @@ onMounted(()=>void load());
 .review-section{display:grid;gap:10px;min-width:0}
 .review-section+.review-section{margin-top:16px}
 .review-actions .el-input{width:min(275px,100%);min-width:0}
+.review-pager{position:sticky;bottom:0;z-index:2;padding-block:8px;background:var(--ui-bg,#fff);border-top:1px solid var(--ui-border-soft);box-shadow:0 -8px 12px -12px var(--ui-shadow-color,rgba(15,23,42,.22))}
 .review-actions>.el-button,.review-row-actions>.el-button{margin-inline-start:0}
 .review-bulk{padding:8px;background:var(--ui-bg);border-radius:var(--ui-radius-control)}
 .review-bulk .el-select{width:172px}
@@ -623,7 +624,8 @@ select{max-width:100%;height:34px;color:var(--ui-text);background:var(--ui-surfa
  :global(.zip-vue-review>.el-dialog__header){padding-block:12px}
  :global(.zip-vue-review>.el-dialog__body){padding-block:6px}
  :global(.zip-vue-review>.el-dialog__footer){padding-block:10px}
- .review-table-scroll{min-block-size:146px}
+  .review-table-scroll{min-block-size:146px}
+  .review-pager{padding-block:6px}
 }
 @media(max-width:759px){
  .review-workspace{grid-template-columns:minmax(0,1fr)}

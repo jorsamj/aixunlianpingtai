@@ -21,7 +21,7 @@ const verdictLabels:Record<string,string>={consistent:'一致',matched:'一致',
 const verdictLabel=(value?:string)=>{const raw=String(value||'');return verdictLabels[raw.toLowerCase()]||raw||'未提供'};
 const displayTime=(value?:string)=>{if(!value)return '未提供';const date=new Date(value);return Number.isNaN(date.getTime())?value:date.toLocaleString('zh-CN',{hour12:false,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})};
 const controller=new AbortController(),reads=useReadScope(controller);
-const job=ref<ConversionJobDetail|null>(null),log=ref('');
+const job=ref<ConversionJobDetail|null>(null),log=ref(''),activeTab=ref<'result'|'quality'|'logs'>('result');
 const numericHistory=ref<ConversionNumericHistoryEntry[]|null>(null);
 const numericFiles=ref<File[]>([]),confidence=ref(0.25),nmsIou=ref(0.7);
 const numericDialog=ref(false),numericBusy=ref(false),numericError=ref('');
@@ -522,12 +522,10 @@ const requestedParamFacts=computed<[string,unknown][]>(()=>facts(job.value?.requ
 const outputs=computed(()=>job.value?.outputs||[]);
 const artifacts=computed(()=>quality.value?.artifacts||[]);
 const unregistered=computed(()=>quality.value?.unregistered_outputs||[]);
-const resultFacts=computed<[string,unknown][]>(()=>[
+const progressFacts=computed<[string,unknown][]>(()=>[
   ['目标格式',job.value?.target_name||job.value?.target||'未提供'],
-  ['源模型',job.value?.source_name||job.value?.source_id||'未提供'],
   ['耗时',durationLabel.value],
-  ['质量准入',eligibilityLabel.value],
-  ['转换产物',outputs.value.length?`${outputs.value.length} 个`:'未提供产物记录'],
+  ['产物数量',outputs.value.length?`${outputs.value.length} 个`:'未提供产物记录'],
 ]);
 function downloadUrl(output:ConversionJobOutput){
   const rel=String(output.rel||'');
@@ -539,49 +537,71 @@ function downloadUrl(output:ConversionJobOutput){
 </script>
 <template>
 <section class="conversion-detail-page">
- <header class="detail-head"><div class="head-actions"><el-button :loading="reads.busy.job" :disabled="stopBusy" @click="refresh">刷新</el-button></div></header>
+ <header class="detail-head">
+  <div class="detail-title">
+   <div class="title-line"><h2>转换任务 {{job?.id||jobId}}</h2><el-tag v-if="job" :type="tagType" effect="plain">{{ conversionStatusLabel(job.status) }}</el-tag></div>
+   <p class="detail-context">源模型：{{job?.source_name||job?.source_id||'未提供'}}<template v-if="job?.source_trace?.algorithm_id"> · 算法 {{job.source_trace.algorithm_id}}</template><template v-if="job?.source_trace?.version_id"> · 版本 {{job.source_trace.version_id}}</template></p>
+  </div>
+  <div class="head-actions"><el-button :loading="reads.busy.job" :disabled="stopBusy" @click="refresh">刷新</el-button></div>
+ </header>
  <el-alert v-if="reads.errors.job" :title="reads.errors.job" type="error" :closable="false"/>
  <el-alert v-if="job&&reads.errors.job" title="以下为上次成功读取的快照，不能作为最新状态。" type="warning" :closable="false"/>
  <el-skeleton v-if="reads.busy.job&&!job" :rows="10" animated/>
  <template v-else-if="job">
-  <section class="card" aria-label="转换任务状态与进度">
-   <header class="card-head"><h3>转换概况</h3><el-tag :type="tagType" effect="plain">{{ conversionStatusLabel(job.status) }}</el-tag></header>
-   <div class="status-line"><strong>{{ conversionStageLabel(job.stage) }}</strong><span v-if="job.task_status&&job.task_status!==job.status">任务状态 {{ conversionStatusLabel(job.task_status) }}</span></div>
-   <el-progress :percentage="progress" :stroke-width="10"/>
-   <div class="overview-grid" aria-label="转换结果摘要">
-    <div v-for="[label,value] in resultFacts" :key="label" class="overview-fact" :class="{admission:label==='质量准入'}">
-     <span>{{ label }}</span><strong :title="String(value)">{{ value||'未提供' }}</strong>
+   <section class="card conversion-progress" aria-label="转换任务进度">
+    <header class="card-head"><h3>转换进度</h3><strong class="progress-percent">{{progress}}%</strong></header>
+    <div class="status-line"><strong>{{ conversionStageLabel(job.stage) }}</strong><span v-if="job.task_status&&job.task_status!==job.status">任务状态 {{ conversionStatusLabel(job.task_status) }}</span></div>
+    <el-progress :percentage="progress" :stroke-width="10"/>
+    <div class="overview-grid" aria-label="转换进度摘要">
+     <div v-for="[label,value] in progressFacts" :key="label" class="overview-fact">
+      <span>{{ label }}</span><strong :title="String(value)">{{ value||'未提供' }}</strong>
+     </div>
     </div>
-   </div>
-   <div class="quality-summary" aria-label="质量准入摘要">
-    <span v-for="[label,value] in qualitySummary" :key="label" class="summary-chip"><small>{{ label }}</small><strong>{{ value }}</strong></span>
-   </div>
-   <details class="technical-disclosure">
-    <summary><strong>任务执行与技术诊断</strong><span>技术信息</span></summary>
-    <ReadOnlyFacts :fields="statusFacts" compact :truncate="['转换任务 ID','Durable Task ID','Worker']"/>
-    <h4>完整概况字段</h4>
-    <ReadOnlyFacts :fields="overviewFacts" compact :truncate="['源模型','创建时间','完成时间']"/>
-   </details>
-   <el-button v-if="canStop" type="danger" plain :loading="stopBusy" :disabled="reads.busy.job" @click="openStopDialog">停止转换</el-button>
-   <p v-if="stopNotice" role="status">{{ stopNotice }}</p>
-   <p v-if="stopError&&(!stopReceipt||(stopReceipt==='unknown'&&ACTIVE.has(status.toLowerCase())&&!cancellationRequested(job)))" role="alert">{{ stopError }}</p>
-   <el-alert v-if="job.error" :title="`转换错误：${job.error}`" type="error" :closable="false"/>
-   <el-alert v-else-if="job.message" :title="job.message" type="info" :closable="false"/>
-  </section>
+    <el-button v-if="canStop" type="danger" plain :loading="stopBusy" :disabled="reads.busy.job" @click="openStopDialog">停止转换</el-button>
+    <p v-if="stopNotice" role="status">{{ stopNotice }}</p>
+    <p v-if="stopError&&(!stopReceipt||(stopReceipt==='unknown'&&ACTIVE.has(status.toLowerCase())&&!cancellationRequested(job)))" role="alert">{{ stopError }}</p>
+    <el-alert v-if="job.error" :title="`转换错误：${job.error}`" type="error" :closable="false"/>
+    <el-alert v-else-if="job.message" :title="job.message" type="info" :closable="false"/>
+   </section>
+   <nav class="detail-tabs" role="tablist" aria-label="转换详情内容">
+    <button type="button" role="tab" :aria-selected="activeTab==='result'" :class="{active:activeTab==='result'}" @click="activeTab='result'">转换结果</button>
+    <button type="button" role="tab" :aria-selected="activeTab==='quality'" :class="{active:activeTab==='quality'}" @click="activeTab='quality'">质量验证</button>
+    <button type="button" role="tab" :aria-selected="activeTab==='logs'" :class="{active:activeTab==='logs'}" @click="activeTab='logs'">执行日志</button>
+   </nav>
+   <section v-show="activeTab==='result'" class="detail-pane" aria-label="转换结果">
+    <section class="card" aria-label="质量准入摘要">
+     <header class="card-head"><h3>质量准入摘要</h3></header>
+     <div class="quality-summary" aria-label="四项质量状态">
+      <span v-for="[label,value] in qualitySummary" :key="label" class="summary-chip"><small>{{ label }}</small><strong>{{ value }}</strong></span>
+     </div>
+     <div v-if="quality?.reasons?.length" class="quality-blockers">
+      <h4>阻断原因</h4>
+      <ul class="reasons"><li v-for="(reason,index) in quality.reasons" :key="index">{{ reason }}</li></ul>
+     </div>
+     <p v-else class="evidence-note">未记录阻断原因；未记录不代表已通过质量准入。</p>
+    </section>
   <section class="card" aria-label="转换产物">
    <header class="card-head"><h3>转换产物</h3><span v-if="outputs.length" class="evidence-note">共 {{ outputs.length }} 个</span></header>
    <p v-if="!outputs.length" class="evidence-note">没有提供产物证据，不能据此生成下载链接。</p>
    <el-table v-else :data="outputs.slice(0,20)" empty-text="没有提供产物证据" size="small" max-height="260">
+    <el-table-column type="expand" width="40"><template #default="{row}"><div class="output-detail"><ReadOnlyFacts compact :fields="[['相对路径',row.rel],['SHA256',row.sha256],['完整性记录',validationStatusLabel(row.validation_status)]]"/></div></template></el-table-column>
     <el-table-column label="产物" min-width="200"><template #default="{row}"><strong>{{ row.name||'名称未提供' }}</strong><small>{{ row.rel||'相对路径未提供' }}</small></template></el-table-column>
     <el-table-column label="大小" min-width="90"><template #default="{row}">{{ row.size_mb!=null?row.size_mb+' MB':row.size_bytes!=null?row.size_bytes+' B':'未提供' }}</template></el-table-column>
-    <el-table-column label="SHA256" min-width="170"><template #default="{row}"><code :title="row.sha256">{{ row.sha256?String(row.sha256).slice(0,16)+'…':'未提供' }}</code></template></el-table-column>
     <el-table-column label="完整性记录" min-width="120"><template #default="{row}">{{ validationStatusLabel(row.validation_status) }}</template></el-table-column>
     <el-table-column label="" width="110"><template #default="{row}"><a v-if="downloadUrl(row)" :href="downloadUrl(row)">归档下载</a></template></el-table-column>
    </el-table>
    <template v-if="artifacts.length"><h4>已登记模型资产（交付质量投影）</h4><el-table :data="artifacts" max-height="260" size="small"><el-table-column prop="artifact_id" label="Artifact ID" min-width="150"/><el-table-column label="文件" min-width="160"><template #default="{row}">{{ row.file_name||'未提供' }}</template></el-table-column><el-table-column label="交付呈现" min-width="150"><template #default="{row}">{{ row.delivery_presentation||'未提供' }}</template></el-table-column><el-table-column label="正式交付准入" min-width="110"><template #default="{row}">{{ row.formal_activation_eligible===true?'允许':'不允许' }}</template></el-table-column><el-table-column label="硬件验收" min-width="110"><template #default="{row}">{{ row.hardware_acceptance==='VERIFIED'?'已通过实机验收':row.hardware_acceptance?'未完成实机验收':'未验证' }}</template></el-table-column><el-table-column label="原因" min-width="200"><template #default="{row}">{{ (row.reasons||[]).join('；')||'未提供' }}</template></el-table-column></el-table></template>
    <template v-if="unregistered.length"><h4>未登记为模型资产的原始输出</h4><ReadOnlyFacts :fields="unregistered.slice(0,20).map(row=>[row.name||row.rel||'输出',`${row.delivery_presentation||'未提供'}${row.archive_download_allowed?' · 允许归档下载':' · 不可下载'}`])"/></template>
   </section>
-  <section v-if="job.target==='sophon'&&(job.status==='failed'||sophonSourceJob||sophonIntent)" class="card" aria-label="Sophon 检查点与诊断">
+   </section>
+   <section v-show="activeTab==='logs'" class="card technical-card" aria-label="任务执行与技术信息">
+    <header class="card-head"><h3>任务执行与技术信息</h3></header>
+    <h4>任务执行</h4>
+    <ReadOnlyFacts :fields="statusFacts" compact :truncate="['转换任务 ID','Durable Task ID','Worker']"/>
+    <h4>完整概况字段</h4>
+    <ReadOnlyFacts :fields="overviewFacts" compact :truncate="['源模型','创建时间','完成时间']"/>
+   </section>
+  <section v-show="activeTab==='logs'" v-if="job.target==='sophon'&&(job.status==='failed'||sophonSourceJob||sophonIntent)" class="card" aria-label="Sophon 检查点与诊断">
    <h3>Sophon 检查点与诊断</h3>
    <ReadOnlyFacts :fields="[['转换任务',job.id],['芯片',job.params?.chip||job.requested_params?.chip],['精度',job.params?.precision||job.requested_params?.precision],['源模型',job.source_name||job.source_id],['源模型 SHA256',job.source_trace?.sha256],['转换资源',job.resource?.name||job.resource_id]]"/>
    <p v-if="sophonSourceJob" class="evidence-note sophon-lineage">请求使用 {{ sophonSourceKind }} 检查点，<RouterLink :to="conversionRoute(sophonSourceJob)">查看原任务 {{ sophonSourceJob }}</RouterLink>。执行阶段以正式任务日志与 Manifest 为准。</p>
@@ -603,9 +623,13 @@ function downloadUrl(output:ConversionJobOutput){
    </div>
    <el-alert v-if="sophonError" :title="sophonError" type="error" :closable="false"/>
   </section>
-  <section class="card" aria-label="质量与验证投影">
-   <h3>质量准入与验证</h3>
-   <p class="evidence-ladder">转换结果、数值一致性、检测一致性、硬件验证与交付准入分别独立记录；未记录的阶段不会显示为通过。</p>
+   <section v-show="activeTab==='quality'" class="detail-pane" aria-label="质量验证">
+   <section class="card" aria-label="质量与验证投影">
+    <h3>质量准入与验证</h3>
+    <div class="quality-summary" aria-label="质量验证状态">
+     <span v-for="[label,value] in qualitySummary" :key="label" class="summary-chip"><small>{{ label }}</small><strong>{{ value }}</strong></span>
+    </div>
+    <p class="evidence-ladder">转换结果、数值一致性、检测一致性、硬件验证与交付准入分别独立记录；未记录的阶段不会显示为通过。</p>
    <details class="technical-disclosure">
     <summary><strong>质量准入详细证据</strong><span>展开查看</span></summary>
     <ReadOnlyFacts :fields="qualityFacts" compact/>
@@ -656,8 +680,9 @@ function downloadUrl(output:ConversionJobOutput){
     <el-table-column label="任务错误" min-width="150"><template #default="{row}">{{row.task.error||row.result?.error||'未提供'}}</template></el-table-column>
     <el-table-column label="报告" width="100"><template #default="{row}"><el-button link @click="readNumericResult(row.id)">查看报告</el-button></template></el-table-column>
    </el-table>
-  </section>
-  <section class="card technical-card" aria-label="技术诊断：Manifest 与执行证据">
+   </section>
+   </section>
+  <section v-show="activeTab==='logs'" class="card technical-card" aria-label="技术诊断：Manifest 与执行证据">
    <h3>Manifest 摘要</h3>
    <h4>源模型身份</h4>
    <ReadOnlyFacts :fields="sourceFacts"/>
@@ -667,12 +692,12 @@ function downloadUrl(output:ConversionJobOutput){
    <template v-if="executionFacts.length"><h4>执行证据</h4><ReadOnlyFacts :fields="executionFacts"/></template>
    </details>
   </section>
-  <section class="card technical-card" aria-label="技术诊断：转换日志">
+  <section v-show="activeTab==='logs'" class="card technical-card" aria-label="技术诊断：转换日志">
    <header class="card-head"><h3>转换日志（技术诊断）</h3><el-button class="workspace-action-ghost" size="small" :loading="reads.busy.log" @click="loadLog">刷新日志</el-button></header>
    <el-alert v-if="reads.errors.log" :title="reads.errors.log" type="error" :closable="false"/>
    <details class="technical-disclosure"><summary><strong>查看转换日志</strong><span>技术诊断</span></summary><pre class="log">{{ log||'暂无转换日志' }}</pre></details>
   </section>
-  <section class="card technical-card" aria-label="技术诊断：转换参数">
+  <section v-show="activeTab==='logs'" class="card technical-card" aria-label="技术诊断：转换参数">
    <h3>转换参数（技术诊断）</h3>
    <details :open="paramFacts.length<=12"><summary>实际转换参数</summary><ReadOnlyFacts :fields="paramFacts"/><p v-if="paramFacts.length>=80" class="evidence-note">仅展示前 80 个字段，完整参数以原任务记录为准。</p></details>
    <details><summary>原请求参数</summary><ReadOnlyFacts :fields="requestedParamFacts"/></details>
@@ -727,6 +752,7 @@ function downloadUrl(output:ConversionJobOutput){
 .technical-disclosure>summary strong{font-size:15px}
 .technical-disclosure>summary span{font-size:12px;color:var(--workspace-muted)}
 .technical-disclosure[open]>summary{margin-bottom:8px}
+.detail-title{min-width:0}.title-line{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.title-line h2{margin:0;font-size:20px}.detail-context{margin:6px 0 0;color:var(--workspace-muted);font-size:12px;line-height:1.6}.progress-percent{font-size:16px;color:var(--ui-primary-strong);font-variant-numeric:tabular-nums}.detail-tabs{display:flex;gap:4px;flex-wrap:wrap;margin:0 0 12px;border-bottom:1px solid var(--ui-border-soft)}.detail-tabs button{min-height:36px;padding:0 12px;border:0;border-bottom:2px solid transparent;background:transparent;color:var(--ui-text-secondary);font:inherit;font-size:13px;cursor:pointer}.detail-tabs button:hover{color:var(--ui-text);background:var(--ui-action-neutral-hover)}.detail-tabs button.active{color:var(--ui-primary-strong);border-bottom-color:var(--ui-primary);font-weight:650}.detail-tabs button:focus-visible{outline:2px solid var(--ui-focus);outline-offset:-2px}.detail-pane{min-width:0}.quality-blockers{margin:10px 0 0}.quality-blockers h4{margin:0 0 4px}.quality-blockers .reasons{margin:4px 0 0}.output-detail{padding:8px 12px}
 .overview-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px;margin:10px 0 8px}
 .overview-fact{display:grid;gap:3px;min-width:0;padding:8px 10px;border:1px solid var(--workspace-line,#e4e4e7);border-radius:7px;background:var(--workspace-page,#f7f8fa)}
 .overview-fact span{font-size:11.5px;color:var(--workspace-muted)}

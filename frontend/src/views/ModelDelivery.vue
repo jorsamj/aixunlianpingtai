@@ -49,7 +49,7 @@ onMounted(()=>{if(props.context.signal.aborted)return;stop=props.context.subscri
 onBeforeUnmount(()=>{alive=false;dispose()});
 </script>
 <template><section class="model-delivery" aria-label="模型交付工作台" :aria-busy="Boolean(s.busy)">
- <header class="delivery-header"><div><small>单版本模型交付</small><h2>{{ s.algorithmName||s.algorithmId }}</h2><p>{{ s.versionName||s.versionId }} · 项目 {{ s.projectId }} · {{ mode }}</p></div><div class="header-actions"><el-tag effect="plain" :type="currentStage==='交付完成'?'success':currentStage.includes('待核验')||currentStage.includes('尚未确认')||currentStage.includes('未通过')?'danger':currentStage.includes('尚未发布')?'info':'warning'">{{ currentStage }}</el-tag></div></header>
+ <header class="delivery-header"><div><h2>{{ s.algorithmName||s.algorithmId }}</h2><p>{{ s.versionName||s.versionId }} · 项目 {{ s.projectId }} · {{ mode }}</p></div></header>
  <div class="delivery-status" aria-label="当前交付阶段">
   <div><span>当前阶段</span><strong>{{ currentStage }}</strong></div>
   <div><span>版本登记</span><strong>{{ statusLabel(s.versionStatus) }}</strong></div>
@@ -62,29 +62,27 @@ onBeforeUnmount(()=>{alive=false;dispose()});
   <div><h3>当前需要你先处理</h3><ul v-if="blockers.length"><li v-for="item in blockers" :key="item">{{ item }}</li></ul><p v-else>当前没有已识别的发布阻断。</p><p v-if="s.message" class="delivery-message" role="status">{{ s.message }}</p></div>
   <div class="delivery-next-action"><span>下一步</span><strong>{{ nextStep }}</strong></div>
  </section>
- <section class="delivery-admission" aria-label="原发布准入"><div><strong>{{ s.preflight?.ready===true?'原发布预检通过':s.preflight?.ready===false?'原发布预检尚未通过':'正在读取发布准入事实' }}</strong><el-tag v-if="s.preflight?.ready===true" size="small" effect="plain" class="admission-tag">仅预检，尚未发布</el-tag></div><p class="admission-note">{{ s.preflight?.message || (s.preflight?.ready===true?'预检通过只表示可以提交；Version 登记与 Weight 是否实际发布以当前状态和原 Owner 读回为准。':'预检未通过的原因以原发布 Owner 返回为准。') }}</p></section>
  <main class="delivery-assets" aria-label="当前版本模型资产"><div class="section-heading"><h3>本次交付资产</h3><span>文件、目标、大小与同步/交付状态</span></div>
   <p v-if="!s.current.length" class="delivery-empty">{{ s.busy?'正在读取当前资产与交付状态…':'当前未提供可交付资产；不能据此认定上传或发布完成。' }}</p>
   <el-table v-else :data="s.current" row-key="artifactId" max-height="460" empty-text="当前版本没有可交付资产">
    <el-table-column type="expand" width="42"><template #default="{row}"><div class="delivery-technical"><ReadOnlyFacts compact two-column :truncate="['Artifact ID','Weight ID','SHA256']" :fields="fields(row)"/><p>请求记录、提交回执、远端读回是不同证据；远端未返回类别不表示已验证。</p></div></template></el-table-column>
    <el-table-column label="产物文件" min-width="200"><template #default="{row}"><strong class="workspace-ellipsis" :title="row.fileName||row.artifactId">{{row.fileName||row.artifactId||'名称未提供'}}</strong><small class="delivery-secondary">{{row.metadata?.width||'未知'}} × {{row.metadata?.height||'未知'}} · {{row.metadata?.yoloVersion||'框架未记录'}}</small></template></el-table-column>
-   <el-table-column label="目标 / 交付" min-width="150"><template #default="{row}"><span>{{row.target||'目标未提供'}}</span><small class="delivery-secondary">{{row.chipCode||'通用'}} · {{roleLabel(row.role)}}</small></template></el-table-column>
+   <el-table-column label="目标 / 交付" min-width="150"><template #default="{row}"><span>{{row.target||'目标未提供'}}</span><small class="delivery-secondary">{{row.chipCode||'通用'}}</small><small class="delivery-secondary">{{roleLabel(row.role)}}</small></template></el-table-column>
    <el-table-column label="大小" width="95"><template #default="{row}">{{row.sizeBytes==null?'未提供':row.sizeBytes+' B'}}</template></el-table-column>
    <el-table-column label="同步状态" min-width="140"><template #default="{row}"><el-tag type="info" effect="plain">{{statusLabel(row.status)}}</el-tag><small v-if="row.reviewRequired" class="delivery-warning">需人工核对身份</small><small v-if="row.lastError" class="delivery-error">{{row.lastError}}</small></template></el-table-column>
-   <el-table-column label="交付状态" min-width="170"><template #default="{row}"><span>{{roleLabel(row.role)}}</span><small class="delivery-secondary">OSS {{statusLabel(row.storageStatus)}} · 身份 {{statusLabel(row.identityStatus)}}</small><small v-if="row.note" class="delivery-secondary">{{row.note}}</small></template></el-table-column>
   </el-table>
   <p v-if="s.truncated" class="delivery-footnote">当前为有界资产摘要；本次读取未包含全部历史记录。</p>
  </main>
- <footer class="delivery-footer"><p>OSS 上传、Version 登记、Weight 同步及目标硬件验证分别记录。查询状态不会发布；只有明确确认才由原 Owner 提交。</p><div class="header-actions">
-  <el-button :disabled="busy" :loading="s.busy==='checking'" @click="context.actions.refresh()">刷新状态</el-button>
+ <footer class="delivery-footer"><div class="header-actions">
   <OverflowActionMenu label="更多交付操作">
    <el-dropdown-item v-if="context.actions.remoteCheck" :disabled="busy||s.uncertain||s.awaitingReadback" @click="context.actions.remoteCheck()">核对远端状态</el-dropdown-item>
    <el-dropdown-item @click="historyOpen=true">发布记录</el-dropdown-item>
    <el-dropdown-item v-if="context.actions.configure" divided @click="context.actions.configure()">平台对接配置</el-dropdown-item>
    <el-dropdown-item v-if="context.actions.storage" @click="context.actions.storage()">模型产物存储配置</el-dropdown-item>
-   <el-dropdown-item v-if="context.actions.rollback" divided class="workspace-menu-danger" @click="context.actions.rollback()">回退上一版本</el-dropdown-item>
+   <el-dropdown-item v-if="context.actions.rollback" divided class="workspace-menu-danger" title="仅回退本平台当前版本指针；不执行远端交付版本回退" @click="context.actions.rollback()">回退本地版本</el-dropdown-item>
   </OverflowActionMenu>
-  <el-button v-if="context.actions.close" :disabled="context.signal.aborted" @click="context.actions.close()">返回</el-button>
+  <el-button :disabled="busy" :loading="s.busy==='checking'" @click="context.actions.refresh()">刷新状态</el-button>
+  <el-button v-if="context.actions.close" :disabled="context.signal.aborted" @click="context.actions.close()">关闭</el-button>
   <el-button type="primary" :disabled="!canPublish" :loading="s.busy==='publishing'" @click="context.actions.publish()">确认同步到新畅联</el-button>
  </div></footer>
  <el-dialog v-model="historyOpen" title="发布记录" width="min(900px,calc(100vw - 48px))" align-center append-to-body>
@@ -128,4 +126,12 @@ onBeforeUnmount(()=>{alive=false;dispose()});
 .delivery-assets :deep(.el-table){border:1px solid var(--ui-border-soft);border-radius:10px}
 @media(max-width:900px){.delivery-status{grid-template-columns:repeat(2,minmax(0,1fr))}.delivery-next{flex-direction:column}.delivery-next-action{text-align:start}}
 @media(max-width:600px){.delivery-status{grid-template-columns:minmax(0,1fr)}.delivery-next{padding:12px}.delivery-status{padding:12px}}
+.delivery-header{padding:12px 18px 10px;align-items:flex-start}
+.delivery-header h2{margin:0;font-size:19px;line-height:1.3}
+.delivery-header p{margin:3px 0 0}
+.delivery-status{padding:10px 18px 12px;gap:8px}
+.delivery-status>div{padding:8px 10px}
+.delivery-next{padding:10px 18px}
+.delivery-footer{justify-content:flex-end;padding:12px 18px;gap:8px}
+@media(max-width:600px){.delivery-header,.delivery-footer{padding:10px 12px}.delivery-status{padding:10px 12px}.delivery-next{padding:10px 12px}}
 </style>

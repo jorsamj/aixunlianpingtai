@@ -226,60 +226,102 @@ onUnmounted(() => {
     <el-alert v-if="error || createUnknown" :title="error || '本标签页有提交结果未知的扫描，已暂停重复提交。'" type="warning" :closable="false"/>
     <el-alert v-if="preflightError" :title="preflightError" type="error" :closable="false"/>
     <el-alert v-if="readError" :title="readError" type="error" :closable="false"/>
-    <form class="algorithm-form" @submit.prevent="start">
-      <label>执行位置<el-select v-model="form.mode" aria-label="执行位置" :disabled="busy || !preflight || (!!taskId && !completion)" @change="syncFormat">
-        <el-option label="中央 Worker" value="local"/>
-        <el-option label="远程 Agent" value="agent" :disabled="!preflight?.agent_available"/>
-      </el-select></label>
-      <label>扫描内容<el-select v-model="form.format" aria-label="扫描内容" :disabled="busy || !preflight || (!!taskId && !completion)">
-        <el-option v-for="format in formats" :key="format" :label="formatLabels[format]" :value="format"/>
-      </el-select></label>
-      <label v-if="form.format === 'yolo'">YOLO data.yaml
-        <el-input v-model="form.yaml" aria-label="YOLO data.yaml" placeholder="可留空自动发现" :disabled="busy || (!!taskId && !completion)"/>
-      </label>
-      <p v-if="preflight">远程 Agent {{ preflight.agent_available ? '可用' : '不可用' }}
-        <template v-if="preflight.eligible_nodes?.length"> · {{ preflight.eligible_nodes.map(node => node.display_name || node.node_id).join('、') }}</template>
-      </p>
-      <p><el-button native-type="submit" type="primary" :disabled="!canStart || busy || reading">开始新的扫描</el-button>
-        <el-button :loading="preflightLoading" :disabled="busy" @click="readPreflight">刷新执行资源</el-button></p>
-    </form>
-    <section v-if="task" aria-label="扫描结果">
-      <h3>{{ statusLabels[task.status] || task.status }} · {{ formatLabels[task.import_format] || task.import_format }}</h3>
-      <p>任务 {{ task.task_id }} · {{ task.execution_mode === 'agent' ? '远程 Agent' : '中央 Worker' }}
-        <template v-if="task.worker_id"> · Worker {{ task.worker_id }}</template></p>
-      <p v-if="counts.length">{{ counts.map(([key, count]) => `${countLabels[key] || key} ${count}`).join(' · ') }}</p>
-      <p v-if="completion">已应用图片项 {{ task.applied ?? '—' }} · 已应用标注项 {{ task.annotation_applied ?? '—' }}</p>
-      <el-alert v-if="task.error" title="任务报告错误。请在存储配置核对任务。" type="error" :closable="false"/>
-      <details v-for="[key, items] in examples" :key="key">
-        <summary>{{ countLabels[key] || key }}示例</summary>
-        <ul><li v-for="(item, index) in items" :key="index">{{ item }}</li></ul>
-      </details>
-      <template v-if="waiting">
-        <h3>图片同步策略</h3>
-        <div><el-checkbox v-model="policy.newImages" :disabled="busy">建立新增图片索引</el-checkbox></div>
-        <div><el-checkbox v-model="policy.missing" :disabled="busy">缺失图片标记不可用</el-checkbox></div>
-        <div><el-checkbox v-model="policy.changed" :disabled="busy">更新图片内容变化</el-checkbox></div>
-        <template v-if="detection">
-          <h3>外部标注同步策略</h3>
-          <div><el-checkbox v-model="policy.annotationChanged" :disabled="busy">同步已有图片的新增和变化标注</el-checkbox></div>
-          <div><el-checkbox v-model="policy.annotationRemoved" :disabled="busy">外部标注删除时清空平台标注</el-checkbox></div>
-          <div><el-checkbox v-model="policy.annotationConflicts" :disabled="busy">覆盖与平台人工修改冲突的标注</el-checkbox></div>
-          <h3>标注数据质量报告</h3>
-          <p>有效框 {{task.quality?.boxes??'未提供'}} · 异常项 {{qualityIssues.length}}</p>
-          <ul v-if="qualityIssues.length" class="quality-issues">
-            <li v-for="[code,count] in qualityIssues" :key="code">{{code}}：{{count}}</li>
-          </ul>
-          <el-checkbox v-if="qualityIssues.length" v-model="acceptQuality" :disabled="busy">已确认标注质量报告（异常项不会被自动视为通过）</el-checkbox>
-          <LabelMappingReview v-if="externalClasses.length" ref="mappingRef" :project-id="projectId" :task-id="task.task_id"
+    <div class="rescan-sections">
+      <section class="rescan-section" aria-label="扫描配置">
+        <header class="rescan-section-head"><span class="rescan-step-number" aria-hidden="true">1</span><div><h3>扫描配置</h3><p>选择执行位置与扫描内容；只创建扫描任务，不直接应用差异。</p></div></header>
+        <form class="algorithm-form" @submit.prevent="start">
+          <label>执行位置<el-select v-model="form.mode" aria-label="执行位置" :disabled="busy || !preflight || (!!taskId && !completion)" @change="syncFormat">
+            <el-option label="中央 Worker" value="local"/>
+            <el-option label="远程 Agent" value="agent" :disabled="!preflight?.agent_available"/>
+          </el-select></label>
+          <label>扫描内容<el-select v-model="form.format" aria-label="扫描内容" :disabled="busy || !preflight || (!!taskId && !completion)">
+            <el-option v-for="format in formats" :key="format" :label="formatLabels[format]" :value="format"/>
+          </el-select></label>
+          <label v-if="form.format === 'yolo'">YOLO data.yaml
+            <el-input v-model="form.yaml" aria-label="YOLO data.yaml" placeholder="可留空自动发现" :disabled="busy || (!!taskId && !completion)"/>
+          </label>
+          <p v-if="preflight">远程 Agent {{ preflight.agent_available ? '可用' : '不可用' }}
+            <template v-if="preflight.eligible_nodes?.length"> · {{ preflight.eligible_nodes.map(node => node.display_name || node.node_id).join('、') }}</template>
+          </p>
+          <p><el-button native-type="submit" type="primary" :disabled="!canStart || busy || reading">开始新的扫描</el-button>
+            <el-button :loading="preflightLoading" :disabled="busy" @click="readPreflight">刷新执行资源</el-button></p>
+        </form>
+      </section>
+      <section class="rescan-section" aria-label="差异确认">
+        <header class="rescan-section-head"><span class="rescan-step-number" aria-hidden="true">2</span><div><h3>差异确认</h3><p>核对扫描发现的图片与标注差异，并明确选择同步策略。</p></div></header>
+        <template v-if="task">
+          <p class="rescan-task-status"><strong>{{ statusLabels[task.status] || task.status }}</strong> · {{ formatLabels[task.import_format] || task.import_format }}<br>
+            任务 {{ task.task_id }} · {{ task.execution_mode === 'agent' ? '远程 Agent' : '中央 Worker' }}<template v-if="task.worker_id"> · Worker {{ task.worker_id }}</template></p>
+          <p v-if="counts.length" class="rescan-counts">{{ counts.map(([key, count]) => `${countLabels[key] || key} ${count}`).join(' · ') }}</p>
+          <el-alert v-if="task.error" title="任务报告错误。请在存储配置核对任务。" type="error" :closable="false"/>
+          <details v-for="[key, items] in examples" :key="key" class="rescan-example">
+            <summary>{{ countLabels[key] || key }}示例</summary>
+            <ul><li v-for="(item, index) in items" :key="index">{{ item }}</li></ul>
+          </details>
+          <template v-if="waiting">
+            <div class="rescan-policy-group">
+              <h4>图片同步策略</h4>
+              <div><el-checkbox v-model="policy.newImages" :disabled="busy">建立新增图片索引</el-checkbox></div>
+              <div><el-checkbox v-model="policy.missing" :disabled="busy">缺失图片标记不可用</el-checkbox></div>
+              <div><el-checkbox v-model="policy.changed" :disabled="busy">更新图片内容变化</el-checkbox></div>
+            </div>
+            <template v-if="detection">
+              <div class="rescan-policy-group">
+                <h4>外部标注同步策略</h4>
+                <div><el-checkbox v-model="policy.annotationChanged" :disabled="busy">同步已有图片的新增和变化标注</el-checkbox></div>
+                <div><el-checkbox v-model="policy.annotationRemoved" :disabled="busy">外部标注删除时清空平台标注</el-checkbox></div>
+                <div><el-checkbox v-model="policy.annotationConflicts" :disabled="busy">覆盖与平台人工修改冲突的标注</el-checkbox></div>
+                <p class="rescan-safety-note">“清空平台标注”和“覆盖人工修改”默认未勾选，不会自动确认。它们会改写平台已有标注，请在核对差异后主动选择。</p>
+              </div>
+              <div class="rescan-quality">
+                <h4>标注数据质量报告</h4>
+                <p>有效框 {{task.quality?.boxes??'未提供'}} · 异常项 {{qualityIssues.length}}</p>
+                <ul v-if="qualityIssues.length" class="quality-issues">
+                  <li v-for="[code,count] in qualityIssues" :key="code">{{code}}：{{count}}</li>
+                </ul>
+                <el-checkbox v-if="qualityIssues.length" v-model="acceptQuality" :disabled="busy">已确认标注质量报告（异常项不会被自动视为通过）</el-checkbox>
+              </div>
+            </template>
+          </template>
+          <p v-else-if="task.accepted === true" class="rescan-note">已确认应用，任务仍在执行；等待后端完成。</p>
+          <p v-else-if="!completion" class="rescan-note">任务尚未完成差异扫描；等待状态更新后再确认策略。</p>
+          <p v-else class="rescan-note">任务已结束，不再进入确认应用。</p>
+        </template>
+        <p v-else class="rescan-note">先创建扫描任务；完成后在此核对差异与同步策略。</p>
+      </section>
+      <section class="rescan-section" aria-label="类别映射">
+        <header class="rescan-section-head"><span class="rescan-step-number" aria-hidden="true">3</span><div><h3>类别映射</h3><p>把扫描到的外部类别映射到本平台标签；未映射或映射无效时不能提交。</p></div></header>
+        <template v-if="task && waiting && detection">
+          <LabelMappingReview v-if="externalClasses.length" ref="mappingRef" compact :project-id="projectId" :task-id="task.task_id"
             :classes="externalClasses" :labels="labels"
             @validity="mappingValidity"/>
           <p v-if="mappingUnmapped" class="mapping-block">{{mappingUnmapped}} 个外部类别尚未映射，不能提交同步确认。</p>
+          <p v-else-if="!externalClasses.length" class="rescan-note">本次扫描未发现需要映射的外部类别。</p>
         </template>
-        <el-button type="primary" :disabled="busy || reading || !!readError || writeUnknown || !canConfirm" @click="changeTask('confirm')">确认应用</el-button>
-      </template>
-      <p v-if="collected" class="rescan-link"><el-button class="workspace-action-soft" tag="router-link" :to="{name:'materials',params:{projectId}}">返回素材库查看归集结果</el-button></p>
-    </section>
-    <p v-else-if="!taskId">尚未创建扫描任务。</p>
+        <p v-else-if="!task" class="rescan-note">完成差异扫描后显示外部类别映射。</p>
+        <p v-else-if="!detection" class="rescan-note">本次仅扫描图片，不需要外部类别映射。</p>
+        <p v-else-if="!waiting" class="rescan-note">类别映射只在当前轮次等待确认时提交；任务已结束或已进入应用阶段。</p>
+        <p v-else class="rescan-note">本次没有待映射的外部类别。</p>
+      </section>
+      <section class="rescan-section" aria-label="应用结果">
+        <header class="rescan-section-head"><span class="rescan-step-number" aria-hidden="true">4</span><div><h3>应用结果</h3><p>确认后由现有后端应用差异；这里只展示结果并允许一次确认。</p></div></header>
+        <template v-if="waiting">
+          <p>确认将应用本轮差异与所选策略。后端仍会复核任务状态、分类映射与质量门槛。</p>
+          <el-button type="primary" :disabled="busy || reading || !!readError || writeUnknown || !canConfirm" @click="changeTask('confirm')">确认应用</el-button>
+        </template>
+        <template v-else-if="completion">
+          <template v-if="collected">
+            <p>已应用图片项 {{ task?.applied ?? '—' }} · 已应用标注项 {{ task?.annotation_applied ?? '—' }}</p>
+            <p class="rescan-link"><el-button class="workspace-action-soft" tag="router-link" :to="{name:'materials',params:{projectId}}">返回素材库查看归集结果</el-button></p>
+          </template>
+          <p v-else class="rescan-note">本次任务未收集到可确认的应用结果（{{ statusLabels[task?.status||''] || task?.status || '状态未提供' }}）。</p>
+        </template>
+        <p v-else-if="task?.accepted === true" class="rescan-note">已确认应用，等待后端完成。</p>
+        <p v-else-if="task" class="rescan-note">等待扫描完成并确认差异。</p>
+        <p v-else class="rescan-note">完成扫描和确认后在此查看应用结果。</p>
+      </section>
+    </div>
+    <p v-if="!task && !taskId" class="rescan-note">尚未创建扫描任务。</p>
     <template #footer>
       <el-button v-if="taskId" :loading="reading" :disabled="busy" @click="readTask">刷新任务</el-button>
       <el-button v-if="canCancel" :disabled="busy || reading || !!readError || writeUnknown" @click="changeTask('cancel')">取消任务</el-button>
@@ -288,8 +330,26 @@ onUnmounted(() => {
     </template>
   </el-dialog>
 </template>
+
 <style scoped>
 .quality-issues{margin:0;padding-inline-start:18px;color:var(--ui-warning);font-size:12px;line-height:1.7}
 .mapping-block{margin:0;color:var(--ui-warning);font-size:12px}
 .rescan-link .el-button{margin:0}
+.rescan-sections{display:grid;gap:12px;min-width:0}
+.rescan-section{min-width:0;padding:12px 14px;border:1px solid var(--ui-border-soft);border-radius:var(--ui-radius-panel);background:var(--ui-surface)}
+.rescan-section-head{display:flex;align-items:flex-start;gap:10px;margin-bottom:8px}
+.rescan-step-number{display:inline-grid;place-items:center;flex:none;min-width:22px;height:22px;padding:0 5px;border-radius:999px;background:var(--ui-primary-soft);color:var(--ui-primary-strong);font-size:12px;font-weight:650}
+.rescan-section h3{margin:0;font-size:15px}
+.rescan-section h4{margin:10px 0 5px;font-size:13px}
+.rescan-section-head p{margin:2px 0 0;color:var(--ui-text-secondary);font-size:12px;line-height:1.5}
+.rescan-section .algorithm-form{margin:8px 0 0}
+.rescan-task-status{margin:0 0 4px;font-size:13px;line-height:1.6}
+.rescan-counts{margin:0 0 6px;color:var(--ui-text-secondary);font-size:12px;line-height:1.6}
+.rescan-example{margin-top:6px}
+.rescan-policy-group{padding-top:4px}
+.rescan-policy-group div{margin-block:2px}
+.rescan-safety-note{margin:7px 0 0;padding:7px 9px;border:1px solid var(--ui-status-warning-border,var(--ui-border));border-radius:var(--ui-radius-control);background:var(--ui-status-warning-bg,var(--ui-field-bg));color:var(--ui-warning);font-size:12px;line-height:1.6}
+.rescan-quality{margin-top:6px}
+.rescan-quality p{margin:4px 0}
+.rescan-note{margin:6px 0 0;color:var(--ui-text-secondary);font-size:13px;line-height:1.6}
 </style>

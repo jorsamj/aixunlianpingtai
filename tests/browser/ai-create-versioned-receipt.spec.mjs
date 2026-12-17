@@ -96,7 +96,7 @@ test('AI creates one formal task from two frozen scopes and retains the template
   await page.getByRole('textbox',{name:'提示词覆盖',exact:true}).fill(override);
   await page.getByRole('button',{name:'渲染提示词',exact:true}).click();
   await expect(page.locator('.rendered-prompt')).toContainText('只识别门岗地面人员');
-  await page.getByRole('button',{name:'核对配置和范围',exact:true}).click();
+  await page.getByRole('button',{name:'下一步',exact:true}).click();
   let writes=0,packet,accepted;
   await page.route(`**${base}/annotation-tasks`,async route=>{
     if(route.request().method()!=='POST')return route.continue();

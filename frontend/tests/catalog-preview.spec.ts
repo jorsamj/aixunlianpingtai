@@ -145,11 +145,30 @@ test('Catalog opt-in controls share the teleported theme and keep focus on dismi
     await expect(drawer).toBeHidden();
     await expect(openDrawer).toBeFocused();
   }
+  await page.setViewportSize({width:1440,height:900});
+  const matrix=panel.getByRole('region',{name:'按钮状态矩阵'});
+  const focusButton=panel.getByRole('button',{name:'焦点操作',exact:true});
+  await panel.getByRole('button',{name:'主要操作',exact:true}).focus();
+  for(let tab=0;tab<14;tab++){
+    await page.keyboard.press('Tab');
+    if(await focusButton.evaluate(el=>document.activeElement===el))break;
+  }
+  await expect(focusButton).toBeFocused();
+  await expect.poll(()=>focusButton.evaluate(el=>el.matches(':focus-visible'))).toBe(true);
+  await matrix.scrollIntoViewIfNeeded();
+  if(screenshots)await page.screenshot({path:`${screenshots}/catalog-button-states-1440x900.png`,animations:'disabled'});
   await panel.getByRole('button',{name:'更多操作'}).click();
   const menuItem=page.getByRole('menuitem',{name:'示例操作'});
   await expect(menuItem).toBeVisible();
   await menuItem.press('Enter');
   await expect(menuItem).toBeHidden();
+  await panel.getByRole('button',{name:'危险菜单示例',exact:true}).click();
+  const dangerItem=page.getByRole('menuitem',{name:'危险操作',exact:true});
+  await expect(dangerItem).toBeVisible();
+  await expect(dangerItem).toHaveClass(/workspace-menu-danger/);
+  if(screenshots)await page.screenshot({path:`${screenshots}/catalog-danger-menu-1440x900.png`,animations:'disabled'});
+  await panel.getByRole('button',{name:'危险菜单示例',exact:true}).click();
+  await expect(dangerItem).toBeHidden();
   await panel.getByRole('button',{name:'悬停提示'}).hover();
   await expect(page.getByRole('tooltip',{name:'控件提示'})).toBeVisible();
   await panel.getByRole('button',{name:'查看说明'}).click();

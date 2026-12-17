@@ -42,8 +42,9 @@ test('an administrator edits and saves the platform training policy',async({page
  });
  await page.goto('/app/#/projects/p/training-presets');
  await expect(page.locator('.preset-page h1')).toHaveCount(0);
- await expect(page.getByRole('banner').getByRole('heading',{name:'训练策略',exact:true})).toHaveCount(1);
- await expect(page.getByText('版本 3')).toBeVisible();
+  await expect(page.getByRole('banner').getByRole('heading',{name:'训练策略',exact:true})).toHaveCount(1);
+  await expect(page.getByText('版本 3')).toBeVisible();
+  await expect(page.getByText('更新于 2026-12-06 18:00',{exact:true})).toBeVisible();
  await page.getByRole('tab',{name:'快速训练',exact:true}).click();
  const firstStage=page.locator('[aria-label="快速训练 · 首次训练"]');
  await expect(firstStage).toBeVisible();

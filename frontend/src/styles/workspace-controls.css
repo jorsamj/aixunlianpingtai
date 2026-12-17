@@ -50,6 +50,10 @@
 }
 .workspace-action-tertiary { --action-ink: var(--ui-text); }
 .el-button.is-link { border-radius: var(--ui-radius-control); text-decoration: none; }
+.el-button[href],
+.el-button[href]:visited,
+.el-button[href]:hover,
+.el-button[href]:focus-visible { text-decoration: none; }
 .el-button.is-link:not(.is-disabled):hover,
 .el-button.is-link:not(.is-disabled):focus-visible {
   text-decoration: none;
@@ -452,7 +456,7 @@
 }
 
 .ai-task-tabs{display:flex;align-items:center;gap:18px;margin:0 0 12px;border-bottom:1px solid var(--ui-border)}
-.ai-task-tabs button{min-height:36px;padding:0 2px;border:0;border-bottom:2px solid transparent;background:transparent;color:var(--ui-text-secondary);font:inherit;font-size:14px;cursor:pointer}
+.ai-task-tabs button{min-height:36px;padding:0 2px;border:0;border-bottom:2px solid transparent;background:transparent;color:var(--ui-text-secondary);font:inherit;font-size:14px;cursor:pointer;text-decoration:none}
 .ai-task-tabs button[aria-selected="true"]{border-bottom-color:var(--ui-primary);color:var(--ui-primary-strong);font-weight:600}
 .ai-task-tabs button:hover{color:var(--ui-text)}
 .ai-task-tabs button:focus-visible{outline:2px solid var(--ui-focus);outline-offset:2px}

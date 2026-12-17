@@ -129,7 +129,7 @@ test('material selection supports invert page and exclude page selected',async({
   await page.getByRole('combobox',{name:'审核标签'}).press('ArrowDown');
   await page.getByRole('option',{name:'fire'}).click();
   await page.keyboard.press('Escape');
-  await page.getByRole('button',{name:'核对配置和范围'}).click();
+  await page.getByRole('button',{name:'下一步',exact:true}).click();
   await expect(page.getByText('继承的素材范围版本已变化，请返回素材库重新全选。')).toBeVisible();
   await page.goto('/app/#/projects/p/materials');
   await page.getByRole('textbox',{name:'素材名称'}).fill('m2');

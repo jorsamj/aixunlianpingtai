@@ -211,12 +211,12 @@ test('library filters stay server scoped, expanding avoids list reload, and vers
  await currentActions.click();
  await expect(page.getByRole('menuitem',{name:'模型交付',exact:true})).toBeVisible();
  await expect(page.getByRole('link',{name:'下载模型',exact:true})).toHaveAttribute('href','/api/v12/projects/p/algorithms/a/versions/v/download');
- await expect(page.getByRole('menuitem',{name:'回退',exact:true})).toHaveCount(0);
+  await expect(page.getByRole('menuitem',{name:'回退本地版本',exact:true})).toHaveCount(0);
  await currentActions.click();
  await current.getByRole('button',{name:'版本详情',exact:true}).click();await expect(page.getByRole('textbox',{name:'版本备注',exact:true})).toHaveValue('原备注');await page.getByRole('textbox',{name:'版本备注',exact:true}).fill('新备注');await page.getByRole('button',{name:'保存版本备注并核验',exact:true}).click();await expect(page.getByRole('button',{name:'保存版本备注并核验',exact:true})).toBeDisabled();expect(writes).toBe(1);
  await page.getByRole('button',{name:'关闭此对话框',exact:true}).click();
  await historical.getByRole('button',{name:'版本操作：历史版本',exact:true}).click();
- const rollback=page.getByRole('menuitem',{name:'回退',exact:true});
+  const rollback=page.getByRole('menuitem',{name:'回退本地版本',exact:true});
  await expect(rollback).toHaveCount(1);
  await rollback.click();
  await expect(page.getByRole('dialog',{name:'删除当前版本并回退'})).toContainText('回到版本 历史版本（older）');
@@ -234,7 +234,7 @@ test('library filters stay server scoped, expanding avoids list reload, and vers
  await page.getByRole('link',{name:'算法 A',exact:true}).click();
  await page.getByRole('button',{name:'版本操作：外部历史版本',exact:true}).click();
  await expect(page.getByRole('menuitem',{name:'退役预检',exact:true})).toBeVisible();
- await expect(page.getByRole('menuitem',{name:'回退',exact:true})).toHaveCount(0);
+  await expect(page.getByRole('menuitem',{name:'回退本地版本',exact:true})).toHaveCount(0);
  await expect(page.getByRole('menuitem',{name:'删除版本',exact:true})).toHaveCount(0);
  await page.getByRole('dialog',{name:'算法 A',exact:true}).getByRole('button',{name:'更多操作：算法 A',exact:true}).click();
  await expect(page.getByRole('menuitem',{name:'删除算法',exact:true})).toHaveCount(0);

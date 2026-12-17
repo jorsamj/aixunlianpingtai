@@ -94,6 +94,7 @@ function finishCloseCreate(done:()=>void){
  }
  closeCreate();done();
 }
+function cancelCreate(){finishCloseCreate(()=>{})}
 onBeforeUnmount(()=>{alive=false;controller.abort();stopDetailPoll();detailController?.abort();failureController?.abort();actionController?.abort()});
 onBeforeUnmount(()=>{exportController?.abort();exportController=null});
 function openDetail(row:AiTask){
@@ -356,16 +357,11 @@ onMounted(async()=>{
  <el-dialog :model-value="createOpen" title="创建 AI 标注任务" width="min(1240px,calc(100vw - 48px))" align-center append-to-body
   class="ai-create-dialog" :close-on-click-modal="false" :before-close="finishCloseCreate" @closed="createNotice=''">
   <el-alert v-if="createNotice" :title="createNotice" type="warning" :closable="false"/>
-  <AiCreateView v-if="createOpen" ref="createView"/>
+  <AiCreateView v-if="createOpen" ref="createView" dialog-mode @cancel="cancelCreate"/>
  </el-dialog>
 </section></template>
 <style scoped>
 .ai-tasks{min-width:0}header,form,footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{justify-content:space-between}header h2{margin:0}header p{margin:6px 0 0;color:var(--workspace-muted);font-size:13px;max-width:820px}.ai-tasks-links{display:flex;align-items:center;gap:12px}form{margin:20px 0}form .el-select{width:190px}footer{justify-content:flex-end;margin-top:16px}.ai-tasks-secondary{display:block;color:var(--workspace-muted);font-size:12px;margin-top:4px;overflow-wrap:anywhere}.ai-tasks-ellipsis{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ai-tasks-note{font-size:13px;color:var(--el-color-warning)}.ai-tasks-actions{display:flex;flex-direction:column;align-items:flex-start;gap:2px}.ai-tasks-actions :deep(.el-button){margin:0}.ai-tasks :deep(.el-table__row){cursor:pointer}.ai-detail-head{display:flex;align-items:center;gap:10px;margin-bottom:10px}.ai-detail-head small{color:var(--workspace-muted);overflow-wrap:anywhere}.ai-detail-line{font-size:13px;color:var(--workspace-muted)}.ai-detail-actions{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0}.ai-detail-actions :deep(.el-button){margin:0}.ai-action-notice{font-size:13px;color:var(--el-color-success)}.ai-failures-title{margin:18px 0 8px;font-size:15px}.ai-export-tools{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-block:var(--ui-space-2)}.ai-export-tools :deep(.el-button){margin:0}.ai-export-hint{color:var(--workspace-muted);font-size:12px}.ai-export-status{margin:0;font-size:13px;color:var(--el-color-success)}.ai-export-error{margin:0;font-size:13px;color:var(--el-color-danger)}
-.ai-task-tabs{display:flex;align-items:center;gap:18px;margin:0 0 12px;border-bottom:1px solid var(--ui-border);}
-.ai-task-tabs button{min-height:36px;padding:0 2px;border:0;border-bottom:2px solid transparent;background:transparent;color:var(--ui-text-secondary);font:inherit;font-size:14px;cursor:pointer}
-.ai-task-tabs button[aria-selected="true"]{border-bottom-color:var(--ui-primary);color:var(--ui-primary-strong);font-weight:600}
-.ai-task-tabs button:hover{color:var(--ui-text)}
-.ai-task-tabs button:focus-visible{outline:2px solid var(--ui-focus);outline-offset:2px}
 .ai-list-toolbar{justify-content:flex-end}
 .ai-tasks-links{flex-wrap:wrap}
 .ai-tasks-links :deep(.el-button){margin:0}

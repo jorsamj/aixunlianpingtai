@@ -135,6 +135,7 @@ async function loadUploadSources(){
   }
 }
 function openUploadDialog(){
+  uploadKind.value='images';
   void loadUploadSources();
   uploadMounted.images=true;
   uploadDialog.value=true;
@@ -387,23 +388,23 @@ onMounted(()=>{
     :ids="governanceScope.ids" :filters="governanceScope.filters" :filter-exclusions="governanceScope.excluded" :filter-revision="governanceScope.revision" @changed="library?.refresh()" />
   <MaterialDatasets v-model:open="datasets" :project-id="projectId" :actor-key="actorKey"
     :selected="datasetSelection" :filters="datasetFilters" :filter-exclusions="datasetExclusions" @changed="library?.refresh()" />
-  <el-dialog v-model="uploadDialog" title="上传素材" width="min(760px,calc(100vw - 32px))" align-center append-to-body class="material-upload-dialog" :destroy-on-close="false">
-    <div class="upload-location">
-      <label for="material-upload-source">保存位置</label>
-      <el-select id="material-upload-source" v-model="uploadSource" aria-label="保存位置" :disabled="!uploadSourceOptions().length">
-        <el-option v-for="row in uploadSourceOptions()" :key="row.id" :label="row.name" :value="row.id"/>
-      </el-select>
-      <p>图片上传保存到所选位置；ZIP 导入当前保存到平台本地存储。</p>
-      <el-alert v-if="uploadSourcesError" :title="uploadSourcesError" type="warning" :closable="false"/>
-    </div>
+  <el-dialog v-model="uploadDialog" title="上传素材" width="min(780px,calc(100vw - 32px))" align-center append-to-body class="material-upload-dialog" :destroy-on-close="false">
     <div class="upload-kind-tabs" role="tablist" aria-label="上传方式">
       <button type="button" role="tab" :aria-selected="uploadKind==='images'" :class="{active:uploadKind==='images'}" @click="uploadKind='images'"><el-icon><Upload/></el-icon><span>图片上传</span></button>
       <button type="button" role="tab" :aria-selected="uploadKind==='zip'" :class="{active:uploadKind==='zip'}" @click="uploadKind='zip'"><el-icon><Files/></el-icon><span>ZIP 导入</span></button>
     </div>
     <div v-if="uploadMounted.images" v-show="uploadKind==='images'" role="tabpanel" aria-label="图片上传" class="upload-panel">
+      <div class="upload-location">
+        <label for="material-upload-source">保存位置</label>
+        <el-select id="material-upload-source" v-model="uploadSource" aria-label="保存位置" :disabled="!uploadSourceOptions().length">
+          <el-option v-for="row in uploadSourceOptions()" :key="row.id" :label="row.name" :value="row.id"/>
+        </el-select>
+        <el-alert v-if="uploadSourcesError" :title="uploadSourcesError" type="warning" :closable="false"/>
+      </div>
       <MaterialUploadView ref="uploadView" :key="'images-'+uploadMountKey" embedded :target-source="uploadSource" @close="uploadDialog=false" @selected="onUploadedSelection"/>
     </div>
     <div v-if="uploadMounted.zip" v-show="uploadKind==='zip'" role="tabpanel" aria-label="ZIP 导入" class="upload-panel upload-panel-zip">
+      <p class="upload-fixed-location">保存位置：<strong>平台本地存储</strong></p>
       <ZipImportView/>
     </div>
     <template #footer><el-button @click="uploadDialog=false">关闭</el-button></template>
@@ -413,7 +414,7 @@ onMounted(()=>{
 <style scoped>
 .material-action-group{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
 .material-action-group :deep(.el-button){margin:0}
-.upload-location{display:grid;gap:8px;margin-bottom:16px}
+.upload-location{display:grid;gap:8px;margin-bottom:14px}
 .upload-location label{font-size:13px;font-weight:600;color:var(--ui-text)}
 .upload-location p{margin:0;color:var(--workspace-muted);font-size:12px;line-height:1.5}
 .upload-kind-tabs{display:flex;gap:4px;margin-bottom:12px;border-bottom:1px solid var(--ui-border-soft)}
@@ -423,6 +424,7 @@ onMounted(()=>{
 .upload-kind-tabs button:focus-visible{outline:2px solid var(--ui-focus);outline-offset:-2px}
 .upload-panel{min-inline-size:0;padding-top:2px}
 .upload-panel-zip{border:1px solid var(--ui-border-soft);border-radius:var(--ui-radius-panel);padding:12px}
+.upload-fixed-location{margin:0 0 10px;font-size:12px;color:var(--workspace-muted)}
 </style>
 <style>
 .material-more-menu .danger-item{color:var(--el-color-danger)}

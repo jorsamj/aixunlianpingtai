@@ -15,7 +15,7 @@ interface Sample {
   bbox?: unknown;
 }
 const props = defineProps<{
-  projectId: string; taskId: string; classes: unknown[]; labels: LabelOption[];
+  projectId: string; taskId: string; classes: unknown[]; labels: LabelOption[]; compact?: boolean;
 }>();
 const emit = defineEmits<{ validity: [valid: boolean, unmapped: number] }>();
 const review = ref<LabelMappingReview | null>(null);
@@ -117,8 +117,8 @@ defineExpose({ buildMapping, summary });
 
 <template>
  <section class="label-mapping-review" aria-label="外部类别映射平台标签">
-  <header class="mapping-heading">
-   <div><h3>类别映射</h3><p>保持外部类别 ID，把真实类别映射到平台已有标签。同名英文编码自动关联；其余需逐项确认。</p></div>
+  <header class="mapping-heading" :class="{compact:props.compact}">
+   <div v-if="!props.compact"><h3>类别映射</h3><p>保持外部类别 ID，把真实类别映射到平台已有标签。同名英文编码自动关联；其余需逐项确认。</p></div>
    <el-tag :type="summary.unmapped ? 'warning' : 'success'" effect="plain">{{summary.mapped}} / {{summary.total}} 已映射</el-tag>
   </header>
   <el-alert v-if="errorText" :title="errorText" type="error" :closable="false"/>
@@ -177,6 +177,7 @@ defineExpose({ buildMapping, summary });
 <style scoped>
 .label-mapping-review{display:grid;gap:10px;min-inline-size:0}
 .mapping-heading{display:flex;justify-content:space-between;gap:12px;align-items:flex-start}
+.mapping-heading.compact{justify-content:flex-end}
 .mapping-heading h3{margin:0;font-size:15px;font-weight:600}
 .mapping-heading p{margin:4px 0 0;color:var(--ui-text-secondary);font-size:12px;line-height:1.5}
 .mapping-tools{display:grid;grid-template-columns:minmax(150px,1fr) minmax(150px,1fr) minmax(160px,1fr) auto;gap:8px;align-items:center}

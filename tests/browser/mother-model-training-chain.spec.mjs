@@ -639,6 +639,7 @@ test('a real registered and verified non-default mother model reaches the isolat
     await expect(originalTab).toHaveAttribute('aria-selected','true');
     await detailDialog.getByRole('button',{name:'训练报告',exact:true}).click();
     const reportDialog=page.getByRole('dialog',{name:'训练报告',exact:true});
+    await reportDialog.getByText('冻结样本分布与完整技术证据',{exact:true}).click();
     await expect(reportDialog.getByRole('heading',{name:'Val 指标',exact:true})).toBeVisible({timeout:30000});
     const reportBox=await reportDialog.boundingBox();
     expect(reportBox).not.toBeNull();
@@ -809,7 +810,7 @@ test('a real registered and verified non-default mother model reaches the isolat
     const targetRow=page.getByRole('row').filter({hasText:archived.version});
     await expect(targetRow).toBeVisible({timeout:30000});
     await targetRow.locator('button[aria-label^="版本操作"]').click();
-    await page.getByRole('menuitem',{name:'回退',exact:true}).click({timeout:15000});
+    await page.getByRole('menuitem',{name:'回退本地版本',exact:true}).click({timeout:15000});
     const rollbackDialog=page.getByRole('dialog',{name:'删除当前版本并回退',exact:true});
     await expect(rollbackDialog).toBeVisible();
     const rollback=page.waitForResponse(response=>response.request().method()==='POST'

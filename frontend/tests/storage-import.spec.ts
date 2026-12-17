@@ -80,3 +80,49 @@ test('storage import wizard scans, maps and confirms through the real API contra
  expect(confirmBody.accept_quality_report).toBe(true);
  expect(confirmBody.label_mapping).toEqual({'0':'fire'});
 });
+
+test('storage rescan separates configuration, differences, mapping and application while destructive policies stay off',async({page},info)=>{
+ await page.route('**/app/**',route=>{
+  const name=new URL(route.request().url()).pathname.slice('/app/'.length)||'index.html';
+  return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'});
+ });
+ await page.addInitScript(()=>localStorage.setItem('mc_storage_rescan_p_local-1','abcdef123456'));
+ let confirmWrites=0;
+ const task={task_id:'abcdef123456',project_id:'p',status:'AWAITING_CONFIRMATION',accepted:null,execution_mode:'local',import_format:'yolo',
+  counts:{NEW:4,CHANGED:2,MISSING:1},annotation_counts:{ANNOTATION_NEW:3,ANNOTATION_CHANGED:1,ANNOTATION_REMOVED:2,ANNOTATION_CONFLICT:1},
+  examples:{NEW:['new-a.jpg','new-b.jpg']},quality:{boxes:37,issues:{low_confidence:2}},
+  external_classes:[{class_id:'fire',name:'fire',image_count:3,box_count:7},{class_id:'smoke',name:'smoke',image_count:2,box_count:5}]};
+ const preflight={local_available:true,agent_available:false,local_supported_formats:['images','yolo','coco','voc'],agent_supported_formats:[],eligible_nodes:[]};
+ await page.route('**/api/**',async route=>{
+  const path=new URL(route.request().url()).pathname,method=route.request().method();
+  if(method!=='GET'&&path.endsWith('/confirm'))confirmWrites+=1;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'}]});
+  if(path==='/api/v61/storage-sources')return route.fulfill({json:{items:[{id:'local-1',name:'测试存储源',type:'local',enabled:true,is_default:false,config:{root:'/data/test'},health_status:'HEALTHY',last_checked_at:'2026-12-17T10:00:00Z',secret_configured:false}]}});
+  if(path==='/api/v12/projects/p/labels')return route.fulfill({json:{ok:true,items:[{class_id:1,code:'fire',display_name:'明火',status:'active'}]}});
+  if(path==='/api/v61/projects/p/storage-sources/local-1/rescans/preflight')return route.fulfill({json:preflight});
+  if(path==='/api/v61/projects/p/storage-rescans/abcdef123456')return route.fulfill({json:task});
+  return route.fulfill({json:{ok:true,items:[],config:{},metrics:{}}});
+ });
+ await page.goto('/app/#/projects/p/storage');
+ await page.getByRole('button',{name:'更多',exact:true}).click();
+ await page.getByRole('menuitem',{name:'重新扫描 / 恢复',exact:true}).click();
+ const dialog=page.getByRole('dialog',{name:'存储源重新扫描 / 恢复 · 测试存储源',exact:true});
+ await expect(dialog).toBeVisible();
+ for(const name of ['扫描配置','差异确认','类别映射','应用结果'])await expect(dialog.getByRole('region',{name,exact:true}).getByRole('heading',{name,exact:true})).toBeVisible();
+ const removed=dialog.getByRole('checkbox',{name:'外部标注删除时清空平台标注',exact:true});
+ const conflicts=dialog.getByRole('checkbox',{name:'覆盖与平台人工修改冲突的标注',exact:true});
+ const quality=dialog.getByRole('checkbox',{name:'已确认标注质量报告（异常项不会被自动视为通过）',exact:true});
+ await expect(removed).not.toBeChecked();
+ await expect(conflicts).not.toBeChecked();
+ await expect(quality).not.toBeChecked();
+ await expect(dialog.getByText('1 个外部类别尚未映射，不能提交同步确认。',{exact:true})).toBeVisible();
+ await expect(dialog.getByRole('button',{name:'确认应用',exact:true})).toBeDisabled();
+ expect(confirmWrites).toBe(0);
+ await page.setViewportSize({width:1440,height:900});
+ await page.screenshot({path:info.outputPath('storage-rescan-config-difference-1440x900.png'),animations:'disabled'});
+ await dialog.locator('.rescan-safety-note').scrollIntoViewIfNeeded();
+ await page.screenshot({path:info.outputPath('storage-rescan-policies-1440x900.png'),animations:'disabled'});
+ await dialog.getByRole('region',{name:'类别映射',exact:true}).scrollIntoViewIfNeeded();
+ await page.screenshot({path:info.outputPath('storage-rescan-mapping-application-1440x900.png'),animations:'disabled'});
+});

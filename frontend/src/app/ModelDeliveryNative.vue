@@ -6,8 +6,8 @@ import {request} from './http';
 import {deliveryPresentationSnapshot} from '../../../static/modules/external-algorithm-publish.js';
 import type {ModelDeliveryContext,ModelDeliverySnapshot} from '../types/model-delivery';
 
-const props=defineProps<{projectId:string;algorithmId:string;versionId:string;canRollback?:boolean}>();
-const emit=defineEmits<{rollback:[]}>();
+const props=defineProps<{projectId:string;algorithmId:string;versionId:string;canRollback?:boolean;dialogMode?:boolean}>();
+const emit=defineEmits<{rollback:[];close:[]}>();
 const route=useRoute(),router=useRouter(),controller=new AbortController();
 const listeners=new Set<(snapshot:ModelDeliverySnapshot)=>void>();
 const state=reactive<Record<string,unknown>>({journal:undefined,projectId:props.projectId,algorithmId:props.algorithmId,versionId:props.versionId,status:null,platformMode:'local',busy:'',error:'',message:'',uncertain:false,awaitingReadback:false,algorithmName:'',versionName:''});
@@ -106,6 +106,7 @@ const bridge:ModelDeliveryContext={
     publish:openConfirmation,
     remoteCheck,
     ...(props.canRollback?{rollback:()=>emit('rollback')}:{}),
+    ...(props.dialogMode?{close:()=>emit('close')}:{}),
     configure:()=>{void router.push({name:'platform-integration',params:{projectId:props.projectId},query:{back:route.fullPath}})},
     storage:()=>{void router.push({name:'storage-management',params:{projectId:props.projectId},query:{back:route.fullPath}})},
   },

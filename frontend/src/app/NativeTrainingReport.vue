@@ -20,7 +20,7 @@ onBeforeUnmount(()=>controller.abort());
 const projectId=String(route.params.projectId);
 const context={projectId,get:request,memory:{}};
 const reads=useReadScope(controller),api=trainingReaderApi(context),versions=modelBrowseApi(context);
-const report=ref<TrainingReport|null>(null),selection=ref<ReportSelection|null>(null),root=ref<HTMLElement|null>(null);
+const report=ref<TrainingReport|null>(null),selection=ref<ReportSelection|null>(null),root=ref<HTMLElement|null>(null),reportScroll=ref<HTMLElement|null>(null);
 // A near-perfect Val mAP is a warning, not a success claim; the helper only uses
 // facts the report already carries.
 const credibility=computed(()=>trainingMetricCredibility(report.value));
@@ -304,11 +304,15 @@ function openSamples(kind:'tp'|'fp'|'fn'){
     :{name:'training-report',params:{projectId,jobId:selection.value?.jobId||String(route.params.jobId||'')},query:search});
 }
 watch(()=>props.embedded?selectedJobId.value:route.path,load,{immediate:true});
-watch(routeKey,()=>{void nextTick(()=>root.value?.scrollIntoView({block:'start'}))},{flush:'post'});
+watch(routeKey,()=>{void nextTick(()=>{
+  if(props.embedded){if(reportScroll.value)reportScroll.value.scrollTop=0}
+  else root.value?.scrollIntoView({block:'start'});
+})},{flush:'post'});
+watch(pane,()=>void nextTick(()=>{if(reportScroll.value)reportScroll.value.scrollTop=0}));
 </script>
 
 <template>
-  <section ref="root" class="native-report" aria-label="训练报告">
+  <section ref="root" class="native-report" :class="{embedded}" aria-label="训练报告">
     <header class="report-heading">
       <div>
         <el-button v-if="embedded&&!dialogHost" class="workspace-action-tertiary" @click="emit('close')">关闭报告</el-button>
@@ -333,6 +337,7 @@ watch(routeKey,()=>{void nextTick(()=>root.value?.scrollIntoView({block:'start'}
       <el-button v-for="[key,label] in [['overview','训练概况'],['history','训练过程'],['evaluation','独立评测'],['samples','样本诊断'],['trace','训练溯源']]" :key="key" text :aria-current="pane===key?'page':undefined" :aria-pressed="pane===key" :disabled="key!=='overview'&&!canonical" @click="selectPane(key)">{{label}}</el-button>
       <el-button v-if="report&&selection?.jobId" class="workspace-action-tertiary" tag="a" :href="router.resolve(receiptTarget).href" @click="visitReceipt">查看模型初始化回执</el-button>
     </nav>
+   <div ref="reportScroll" class="report-scroll">
     <el-alert v-if="reads.errors.version||reads.errors.report" :title="reads.errors.version||reads.errors.report" type="error" :closable="false"/>
     <el-skeleton v-if="reads.busy.version||(reads.busy.report&&!report&&pane!=='evaluation')" :rows="6" animated/>
  <NativeEvaluation v-if="pane==='evaluation'&&canonical" :key="canonical.algorithmId+'/'+canonical.versionId" :project-id="projectId" v-bind="canonical"/>
@@ -384,12 +389,12 @@ watch(routeKey,()=>{void nextTick(()=>root.value?.scrollIntoView({block:'start'}
         <p class="report-note">自然经过时间包含排队与等待；有效训练时间只统计 Trainer 记录的实际训练秒数，记录不完整时不做补齐。</p>
         </section>
       </details>
-      <section v-if="pane==='overview'&&credibility" class="report-panel credibility-panel" aria-label="指标可信度提示">
-        <h3>指标可信度提示</h3>
+      <details v-if="pane==='overview'&&credibility" class="report-panel credibility-panel" aria-label="指标可信度提示">
+        <summary><strong>指标可信度提示</strong></summary>
         <p>Val mAP50 记录为 {{credibility.display}}，接近满分。高 mAP 不等于现场可用：</p>
         <ul><li v-for="note in credibility.notes" :key="note">{{note}}</li></ul>
         <p class="report-note">当前 Val、已记录最佳结果与独立 Test 是不同基准，不能互相替代或直接比较。</p>
-      </section>
+      </details>
       <section v-if="pane==='overview'&&report.history?.length" class="report-panel report-trend-panel" aria-label="主要训练趋势">
         <h3>训练趋势</h3>
         <NativeReportCharts :history="report.history"/>
@@ -528,6 +533,7 @@ watch(routeKey,()=>{void nextTick(()=>root.value?.scrollIntoView({block:'start'}
       </section>
     </template>
     <el-empty v-else-if="selection&&!selection.jobId" description="此版本没有已绑定的训练任务报告"/>
+   </div>
   </section>
 </template>
 
@@ -536,7 +542,11 @@ watch(routeKey,()=>{void nextTick(()=>root.value?.scrollIntoView({block:'start'}
 .report-artifacts li{display:flex;justify-content:space-between;flex-wrap:wrap;gap:4px 12px;padding:7px 0;overflow-wrap:anywhere}
 .report-artifacts span{color:var(--workspace-muted)}
 
-.native-report{min-width:0}.report-heading{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}.report-heading h2{margin:0;font-size:20px;line-height:1.25}.report-context{margin:0;color:var(--workspace-muted);font-size:12px}.report-context strong{font-weight:600;color:var(--workspace-ink)}
+.native-report{min-width:0}.report-scroll{min-width:0}.native-report.embedded{display:flex;flex-direction:column;flex:1 1 auto;min-height:0;max-height:100%;overflow:hidden}.native-report.embedded>.report-heading,.native-report.embedded>.report-tabs{flex:0 0 auto}.native-report.embedded>.report-scroll{flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain;padding-right:2px}
+:global(.el-dialog.training-report-dialog){max-height:calc(100dvh - 32px);display:flex;flex-direction:column;overflow:hidden}
+:global(.el-dialog.training-report-dialog)>.el-dialog__header,:global(.el-dialog.training-report-dialog)>.el-dialog__footer{flex:0 0 auto}
+:global(.el-dialog.training-report-dialog)>.el-dialog__body{display:flex;flex-direction:column;flex:1 1 auto;min-height:0;overflow:hidden}
+.report-heading{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}.report-heading h2{margin:0;font-size:20px;line-height:1.25}.report-context{margin:0;color:var(--workspace-muted);font-size:12px}.report-context strong{font-weight:600;color:var(--workspace-ink)}
 .report-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.report-actions :deep(.el-input){max-width:190px}.report-actions :deep(.el-button){margin-left:0}.report-tabs{margin:12px 0}
 .report-metric-panel{background:var(--ui-surface);border:1px solid var(--ui-border-soft);border-radius:var(--ui-radius-panel);padding:16px}
 .report-metric-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap}
@@ -572,6 +582,7 @@ watch(routeKey,()=>{void nextTick(()=>root.value?.scrollIntoView({block:'start'}
 .report-tabs :deep(.el-button){border-radius:0;border-bottom:2px solid transparent;white-space:nowrap}
 .report-tabs :deep(.el-button[aria-current=page]){color:var(--ui-primary-strong);border-bottom-color:var(--ui-primary);font-weight:650}
 .report-tabs>a{margin-inline-start:auto;white-space:nowrap}
+.credibility-panel>summary{cursor:pointer;color:var(--workspace-ink);font-weight:600}
 .report-menu{display:grid;gap:10px;min-width:0}
 .result-summary{padding:12px 14px}
 .summary-heading{display:flex;justify-content:space-between;align-items:baseline;gap:10px;flex-wrap:wrap;margin-bottom:8px}

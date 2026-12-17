@@ -80,6 +80,7 @@ for (const stage of ['onnx', 'bmodel', 'diagnostic'] as const) {
       return route.fulfill({status: 404, json: {detail: `unexpected ${path}`}});
     });
     await page.goto(`/app/#/projects/p/conversions/${jobId}`);
+    await page.getByRole('tab',{name:'执行日志',exact:true}).click();
     const card = page.getByRole('region', {name: 'Sophon 检查点与诊断'});
     await expect(card).toBeVisible();
     await expect(card.getByRole('button', {name: checkpoint === 'onnx' ? '从 BModel 续跑' : '从 ONNX 续跑'})).toHaveCount(0);
@@ -98,6 +99,7 @@ for (const stage of ['onnx', 'bmodel', 'diagnostic'] as const) {
     await dialog.getByRole('button', {name: '确认提交'}).click();
     await expect(card.getByText('提交回执待核验')).toBeVisible();
     await page.reload();
+    await page.getByRole('tab',{name:'执行日志',exact:true}).click();
     await card.getByRole('button', {name: '核对原请求'}).click();
     if (isDiagnostic) {
       const retry = card.getByRole('button', {name: '重试同一请求'});

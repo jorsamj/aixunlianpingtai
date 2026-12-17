@@ -10,12 +10,14 @@ import {useAiCreateMaterials} from '../composables/useAiCreateMaterials';
 import {useReadScope} from '../composables/useReadScope';
 import {browseError} from '../api/model-browse';
 import type {AiAnnotationCreateContext,AiAnnotationCreateSnapshot} from '../types/ai-annotation-create';
-import type {MaterialFilters} from '../types/materials';
+import type {MaterialFilters,MaterialRow} from '../types/materials';
 import type {AiTask} from '../types/ai-tasks';
 import {readWorkspaceSession,useWorkspace,workspaceActorKey} from './main';
 import {request} from './http';
 
 const route=useRoute(),router=useRouter(),projectId=String(route.params.projectId);
+const props=defineProps<{dialogMode?:boolean}>();
+const emit=defineEmits<{cancel:[]}>();
 const controller=new AbortController(),reads=useReadScope(controller);
 const project={projectId};
 const taskList={name:'ai-tasks',params:project};
@@ -54,7 +56,11 @@ const restored=fromFrozen&&scopeOwned&&typeof inherited.frozen?.selection_ref===
 const handoffMissing=ref((fromSelected&&!initialIds.length)||(fromFrozen&&!restored));
 const materials=useAiCreateMaterials(projectId,controller,materialFilters,initialIds,restored);
 const {page,busy:scopeBusy,count,canFreeze,frozen,excluded,error:scopeError}=materials;
-const referenceIds=shallowRef(new Set<string>()),previewId=ref(''),preview=shallowRef<CreatePreview>();
+const referenceIds=shallowRef(new Set<string>()),referenceCache=shallowRef(new Map<string,MaterialRow>()),previewId=ref(''),preview=shallowRef<CreatePreview>();
+const referenceRows=computed(()=>[...referenceIds.value].map(id=>referenceCache.value.get(id)).filter((row):row is MaterialRow=>!!row).map(row=>{
+  const base=`/api/v61/projects/${encodeURIComponent(projectId)}/materials/${encodeURIComponent(row.id)}/content`;
+  return {...row,content_url:row.content_url||base,thumbnail_url:row.thumbnail_url||`${base}/thumbnail?edge=384`};
+}));
 const trialOpen=ref(false),trialRoot=ref<HTMLElement>(),trialError=ref('');
 watch([trialRoot,preview],async ([root,result],_,onCleanup)=>{
   if(!root||!result)return;
@@ -124,10 +130,13 @@ function loadMaterials(number=1){
     annotation_state:source?'unannotated':filters.annotation_state});
 }
 function toggleReference(id:string){
-  if(configLocked.value)return;
+  const item=page.value?.items.find(row=>row.id===id);
+  if(configLocked.value||!item)return;
   const next=new Set(referenceIds.value);
-  if(next.has(id))next.delete(id);else next.add(id);
+  const cache=new Map(referenceCache.value);
+  if(next.has(id)){next.delete(id);cache.delete(id)}else{next.add(id);cache.set(id,item)}
   referenceIds.value=next;
+  referenceCache.value=cache;
 }
 function build():AiCreateBody{
   if(!editable.value||configured.threshold===undefined)throw new Error('请选择启用的模型、有效标签和 0 到 1 的置信度。');
@@ -142,6 +151,27 @@ function build():AiCreateBody{
     business_instruction:dedicated.value?'':configured.instruction.trim(),
     threshold:configured.threshold,overwrite:configured.overwrite,
     reference_image_ids:dedicated.value?[]:[...referenceIds.value],task_name:configured.name.trim()||'AI自动标注任务'};
+}
+const stepOneReady=computed(()=>!configLocked.value&&!handoffMissing.value&&!scopeBusy.value&&(count.value>0||!!frozen.value||!!scopedBatch()));
+const stepTwoReady=computed(()=>!configLocked.value&&!handoffMissing.value&&!scopeBusy.value&&editable.value);
+const footerScopeText=computed(()=>{
+  const source=scopedBatch();
+  if(batch.value.trim())return source?`ZIP 批次 ${source}`:'ZIP 批次待核对';
+  if(frozen.value)return `冻结范围 ${frozen.value.count} 张${excluded.value.size?`，排除 ${excluded.value.size} 张`:''}`;
+  return count.value?`已选 ${count.value} 张${excluded.value.size?`，排除 ${excluded.value.size} 张`:''}`:'尚未选择素材';
+});
+function previousStep(){
+  if(step.value<=1||submitting.value||recovering.value||pending.value||journalProblem.value)return;
+  confirmed.value=undefined;scopeCount.value=undefined;stateCounts.value=undefined;
+  context.actions.step(Math.max(1,step.value-1));
+}
+function nextStep(){
+  if(step.value!==1||!stepOneReady.value)return;
+  context.actions.step(2);
+}
+function cancelCreate(){
+  if(props.dialogMode){emit('cancel');return}
+  closeCreate();
 }
 function readJournal(){
   try{
@@ -388,19 +418,36 @@ onBeforeUnmount(()=>{window.removeEventListener('storage',journalChanged);window
         <p v-if="reads.errors.prompt" role="alert">{{ reads.errors.prompt }}</p>
         <pre v-if="promptText" class="rendered-prompt">{{ promptText }}</pre>
       </details>
-      <div v-if="previewId" class="create-actions">
-        <el-button :loading="reads.busy.preview" :disabled="configLocked||!editable" @click="runPreview">运行单图试跑</el-button>
-        <el-button v-if="reads.busy.preview" @click="reads.cancel('preview')">取消等待</el-button>
+    </template>
+    <template #preview>
+      <div v-if="step===2" class="create-preview">
+        <section class="reference-panel" aria-label="参考图">
+          <h4>参考图 <small>{{ referenceIds.size }} 张</small></h4>
+          <div v-if="referenceRows.length" class="reference-grid">
+            <figure v-for="item in referenceRows" :key="item.id" class="reference-item">
+              <MaterialPreview framed :image="item" :project-id="projectId" :show-boxes="false"/>
+              <figcaption class="workspace-ellipsis" :title="item.filename">{{ item.filename }}</figcaption>
+            </figure>
+          </div>
+          <p v-else class="reference-note">{{ referenceIds.size?'当前页未包含参考素材；参考 ID 已保留。':'尚未选择参考图。' }}</p>
+        </section>
+        <section v-if="previewId" class="trial-panel" aria-label="单图试跑">
+          <h4>单图试跑</h4>
+          <div class="create-actions create-preview-actions">
+            <el-button :loading="reads.busy.preview" :disabled="configLocked||!editable" @click="runPreview">运行单图试跑</el-button>
+            <el-button v-if="reads.busy.preview" @click="reads.cancel('preview')">取消等待</el-button>
+          </div>
+          <section v-if="preview&&previewImage" class="trial-result" aria-label="单图试跑结果">
+            <p>{{ preview.boxes.length }} 个候选框 · {{ preview.latency_ms }} ms</p>
+            <MaterialPreview :image="previewImage" :boxes="preview.boxes" :project-id="projectId" full/>
+            <el-button @click="trialOpen=true">打开高级试跑对比</el-button>
+            <el-dialog v-model="trialOpen" title="高级试跑对比" width="min(1120px, 96vw)" destroy-on-close>
+              <el-alert v-if="trialError" type="error" :closable="false" :title="trialError" />
+              <div v-if="trialOpen" ref="trialRoot" class="advanced-trial" />
+            </el-dialog>
+          </section>
+        </section>
       </div>
-      <section v-if="preview&&previewImage" aria-label="单图试跑结果">
-        <p>{{ preview.boxes.length }} 个候选框 · {{ preview.latency_ms }} ms</p>
-        <MaterialPreview :image="previewImage" :boxes="preview.boxes" :project-id="projectId" full/>
-        <el-button @click="trialOpen=true">打开高级试跑对比</el-button>
-        <el-dialog v-model="trialOpen" title="高级试跑对比" width="min(1120px, 96vw)" destroy-on-close>
-          <el-alert v-if="trialError" type="error" :closable="false" :title="trialError" />
-          <div v-if="trialOpen" ref="trialRoot" class="advanced-trial" />
-        </el-dialog>
-      </section>
     </template>
     <template #confirmation>
       <div v-if="confirmed" class="confirmation-scope">
@@ -411,12 +458,22 @@ onBeforeUnmount(()=>{window.removeEventListener('storage',journalChanged);window
       </div>
     </template>
     <template #footer>
-      <div class="create-actions">
-        <el-button v-if="journalProblem" @click="readJournal">重新读取创建记录</el-button>
-        <el-button v-if="pending" type="primary" :loading="recovering" :disabled="submitting||!!journalProblem" @click="verify">核对原请求</el-button>
+      <div class="create-actions create-footer-actions">
+        <span class="create-footer-scope" role="status">已选范围：{{ footerScopeText }}</span>
+        <template v-if="journalProblem">
+          <el-button @click="readJournal">重新读取创建记录</el-button>
+          <el-button :disabled="submitting||recovering" @click="cancelCreate">取消</el-button>
+        </template>
+        <template v-else-if="pending">
+          <el-button type="primary" :loading="recovering" :disabled="submitting||!!journalProblem" @click="verify">核对原请求</el-button>
+          <el-button disabled title="结果待核验，请先核对原请求状态">取消</el-button>
+        </template>
         <template v-else>
-          <el-button :loading="reads.busy.summary" :disabled="configLocked||handoffMissing||scopeBusy||!editable" @click="prepare">核对配置和范围</el-button>
-          <el-button v-if="step===3" type="primary" :disabled="configLocked||!confirmed||!!reads.busy.preview" @click="create">确认创建任务</el-button>
+          <el-button :disabled="step===1||configLocked" @click="previousStep">上一步</el-button>
+          <el-button v-if="step===1" :disabled="!stepOneReady" @click="nextStep">下一步</el-button>
+          <el-button v-else-if="step===2" :loading="reads.busy.summary" :disabled="!stepTwoReady" @click="prepare">下一步</el-button>
+          <el-button v-else type="primary" :disabled="configLocked||!confirmed||!!reads.busy.preview" @click="create">确认创建任务</el-button>
+          <el-button :disabled="submitting||recovering||!!pending" @click="cancelCreate">取消</el-button>
         </template>
       </div>
     </template>
@@ -427,20 +484,34 @@ onBeforeUnmount(()=>{window.removeEventListener('storage',journalChanged);window
 .create-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;align-items:end}
 .create-fields label,.advanced-prompt label{display:grid;gap:6px;font-size:13px}.create-fields .el-select{width:100%}
 .create-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:12px 0;font-size:13px}
-.create-actions :deep(.el-button){margin:0}.create-scope-summary{margin:0 0 8px;padding:8px 12px;border-radius:6px;background:var(--el-fill-color-lighter,#f5f7fa);font-size:12px;color:var(--el-text-color-regular,#52525b);overflow-wrap:anywhere}.material-choice{display:grid;grid-template-columns:repeat(auto-fill,minmax(152px,1fr));gap:10px}
+.create-actions :deep(.el-button){margin:0}.create-scope-summary{margin:0 0 8px;padding:8px 12px;border-radius:6px;background:var(--ui-field-bg);font-size:12px;color:var(--ui-text-secondary);overflow-wrap:anywhere}.material-choice{display:grid;grid-template-columns:repeat(auto-fill,minmax(152px,1fr));gap:10px}
 .material-choice article{min-width:0;border:1px solid var(--el-border-color);border-radius:6px;padding:8px}
 .material-choice :deep(.el-checkbox){max-width:100%}.material-choice :deep(.el-checkbox__label){overflow:hidden;text-overflow:ellipsis}
 .rendered-prompt{max-height:240px;overflow:auto;white-space:pre-wrap}.advanced-prompt{margin-top:16px}.advanced-prompt label{margin-top:10px}
 .advanced-trial{max-height:70vh;overflow:auto}.advanced-trial :deep(.row){display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
-.advanced-trial :deep(.btn){background:#fff;border:1px solid #d4d4d4;border-radius:5px;color:#252525;padding:5px 9px;cursor:pointer}
+.advanced-trial :deep(.btn){background:var(--ui-surface);border:1px solid var(--ui-border);border-radius:var(--ui-radius-control);color:var(--ui-text);padding:5px 9px;cursor:pointer}
 .material-choice article.chosen{border-color:var(--ui-primary,#315be8);background:var(--workspace-surface);box-shadow:0 0 0 1px var(--ui-primary,#315be8)}
 .reference-note{font-size:13px;color:var(--ui-text-secondary,#475569)}
 .material-scope-actions{padding:var(--ui-space-2);border-block:1px solid var(--workspace-line)}
 .material-choice article{background:var(--workspace-surface);border-radius:var(--ui-radius-panel)}
-.advanced-trial :deep(.btn){background:var(--workspace-surface);color:var(--workspace-ink);border-color:var(--workspace-line)}
 @media(min-width:761px){
  .confirmation-scope{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--ui-space-2) var(--ui-space-3);font-size:13px;overflow-wrap:anywhere}
  .confirmation-scope p,.confirmation-counts{margin:0}
  .confirmation-counts{display:flex;flex-wrap:wrap;gap:var(--ui-space-2) var(--ui-space-3);padding:0;list-style:none}
 }
+.create-footer-actions{margin:0;width:100%;justify-content:flex-end;gap:8px}
+.create-footer-scope{margin-inline-end:auto;color:var(--ui-text-secondary);font-size:12px;line-height:1.5;overflow-wrap:anywhere}
+.create-preview{display:grid;gap:12px;min-width:0}
+.create-preview h4{margin:0 0 6px;font-size:13px;color:var(--ui-text)}
+.create-preview h4 small{margin-inline-start:4px;color:var(--ui-text-secondary);font-size:11px;font-weight:400}
+.reference-panel,.trial-panel{min-width:0;padding:10px;border:1px solid var(--ui-border-soft);border-radius:var(--ui-radius-panel);background:var(--ui-surface)}
+.reference-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.reference-item{min-width:0;margin:0}
+.reference-item figcaption{margin-top:4px;color:var(--ui-text-secondary);font-size:11px}
+.create-preview-actions{margin:0}
+.trial-result{display:grid;gap:8px;margin-top:8px;min-width:0}
+.trial-result p{margin:0;color:var(--ui-text-secondary);font-size:12px}
+.trial-result :deep(.material-media){max-width:100%}
+.trial-result :deep(.media-scroll){max-height:280px}
+@media(max-width:600px){.create-footer-scope{flex-basis:100%;margin-inline-end:0}}
 </style>

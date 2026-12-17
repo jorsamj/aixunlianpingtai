@@ -25,7 +25,7 @@ onBeforeUnmount(()=>{alive=false;dispose()});
 </script>
 <template><section class="vue-ai-annotation-create" :class="{standalone}" aria-label="AI 标注创建工作台" :aria-busy="s.busy||s.loading">
  <header class="create-heading"><div><small v-if="!standalone">智能标注 / 创建任务</small><h2 v-if="!standalone||s.taskName">{{ s.taskName||'创建 AI 标注任务' }}</h2><p v-if="!standalone">项目 {{ s.projectId }}</p></div><div v-if="!standalone" class="heading-actions"><el-button :disabled="disabled" @click="context.actions.legacy()">旧版创建（兼容）</el-button><el-button :disabled="context.signal.aborted" @click="context.actions.close()">关闭</el-button></div></header>
- <nav class="create-steps" aria-label="AI 标注创建步骤"><el-button v-for="item in steps" :key="item.id" :type="s.step===item.id?'primary':'default'" :aria-current="s.step===item.id?'step':undefined" :disabled="disabled" @click="context.actions.step(item.id)"><span class="step-index">{{ item.id }}</span><span><strong>{{ item.title }}</strong><small>{{ item.description }}</small></span></el-button></nav>
+ <nav class="create-steps" aria-label="AI 标注创建步骤"><el-button v-for="item in steps" :key="item.id" text :class="['create-step-button',{'is-active':s.step===item.id}]" :aria-current="s.step===item.id?'step':undefined" :title="item.description" :disabled="disabled" @click="context.actions.step(item.id)"><span class="step-index">{{ item.id }}</span><span class="step-title">{{ item.title }}</span></el-button></nav>
  <div ref="scrollBody" class="create-scroll"><div ref="hydration" class="hydration-slot" data-ai-annotation-create-slot="hydration"></div><div v-if="s.error" class="create-message error" role="alert">{{ s.error }}</div>
   <div v-if="s.pending" class="create-message pending" role="status"><strong>创建结果待核验</strong><p>{{ s.pending.message||'请先查询已有请求的结果，再决定后续操作。' }}</p><details v-if="s.pending.requestId||s.pending.state"><summary>请求记录</summary><ReadOnlyFacts :fields="[['请求 ID',s.pending.requestId],['状态',s.pending.state]]"/></details></div>
   <div class="create-layout" :class="{'standalone-confirmation':standalone&&s.step===3}"><div class="create-main">
@@ -37,12 +37,13 @@ onBeforeUnmount(()=>{alive=false;dispose()});
    <ReadOnlyFacts :fields="[['已选素材',s.selectedCount],['已核对素材',s.confirmedCount],['跨页排除数量',s.excludedCount],['模型服务',s.modelName],['置信度阈值',s.threshold],['标签',s.labelCodes===undefined?undefined:s.labelCodes.join('、')||'尚未选择']]"/>
    <p v-if="s.referenceCount" class="summary-note">参考素材已记录，当前不会作为模型输入。</p>
    <p class="summary-note">候选结果经人工审核后写入正式标注。</p>
+   <div v-if="$slots.preview" class="create-preview-slot" data-ai-annotation-create-slot="preview"><slot name="preview"/></div>
    <details class="technical-evidence">
-    <summary>模型与范围明细</summary>
-    <ReadOnlyFacts :fields="[['冻结范围数量',s.frozenCount],['提供方',s.providerName],['推理协议',protocol],['参考图数量',s.referenceCount],['冻结选择引用',s.selectionRef]]"/>
-    <dl v-if="s.detectionQueries?.length"><template v-for="(row,index) in s.detectionQueries" :key="index"><dt>{{ row.code }}</dt><dd>{{ row.query }}<small v-if="row.source">{{ row.source }}</small></dd></template></dl>
-   </details>
-  </aside></div><div ref="recovery" data-ai-annotation-create-slot="recovery"><slot name="recovery"/></div><p v-if="s.status" class="create-message" role="status">{{ s.status }}</p>
+     <summary>模型与范围明细</summary>
+     <ReadOnlyFacts :fields="[['冻结范围数量',s.frozenCount],['提供方',s.providerName],['推理协议',protocol],['参考图数量',s.referenceCount],['冻结选择引用',s.selectionRef]]"/>
+     <dl v-if="s.detectionQueries?.length"><template v-for="(row,index) in s.detectionQueries" :key="index"><dt>{{ row.code }}</dt><dd>{{ row.query }}<small v-if="row.source">{{ row.source }}</small></dd></template></dl>
+    </details>
+   </aside></div><div ref="recovery" data-ai-annotation-create-slot="recovery"><slot name="recovery"/></div><p v-if="s.status" class="create-message" role="status">{{ s.status }}</p>
  </div>
  <footer ref="footer" class="create-footer" data-ai-annotation-create-slot="footer" aria-label="原 AI 标注创建操作"><slot name="footer"/></footer>
 </section></template>
@@ -63,4 +64,18 @@ onBeforeUnmount(()=>{alive=false;dispose()});
 .create-steps :deep(.el-button.is-plain){border-color:var(--workspace-line)}
 .create-footer{border-color:var(--workspace-line);box-shadow:var(--ui-shadow-panel)}
 @supports(backdrop-filter:blur(6px)){.create-footer{background:var(--ui-frost);backdrop-filter:blur(6px)}}
+.create-steps{display:flex;align-items:center;gap:24px;padding:10px 20px;border-bottom:1px solid var(--ui-border-soft);flex-shrink:0;overflow-x:auto}
+.create-steps :deep(.el-button){margin:0;padding:3px 0 8px;min-height:32px;height:auto;border:0;border-bottom:2px solid transparent;border-radius:0;background:transparent;color:var(--ui-text-secondary);justify-content:flex-start;text-align:left;box-shadow:none}
+.create-steps :deep(.el-button.is-text:not(.is-disabled):hover),
+.create-steps :deep(.el-button.is-text:not(.is-disabled):focus-visible){background:transparent;color:var(--ui-text)}
+.create-steps :deep(.el-button.create-step-button.is-active){border-bottom-color:var(--ui-primary);color:var(--ui-primary-strong);font-weight:650}
+.create-steps :deep(.el-button>span){display:inline-flex;gap:7px;align-items:center;white-space:nowrap}
+.step-index{display:inline-grid;place-items:center;min-width:20px;height:20px;padding:0 5px;border-radius:999px;background:var(--ui-surface-muted);font-size:11px;font-weight:600}
+.create-step-button.is-active .step-index{background:var(--ui-primary-soft);color:var(--ui-primary-strong)}
+.step-title{font-size:13px;line-height:1.4;font-weight:500}
+.create-step-button.is-active .step-title{font-weight:650}
+.create-preview-slot{margin-top:12px;padding-top:12px;border-top:1px solid var(--ui-border-soft);min-width:0}
+.create-preview-slot:empty{display:none}
+@media(max-width:1000px){.create-steps{gap:18px;padding:9px 12px}}
+@media(max-width:760px){.create-steps{gap:12px;padding:8px 12px}.create-steps :deep(.el-button){padding:3px 0 7px}.step-title{font-size:12px}.step-index{min-width:18px;height:18px}}
 </style>

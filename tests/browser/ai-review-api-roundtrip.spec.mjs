@@ -358,7 +358,7 @@ repo.create(replace(record, status=TaskStatus.AWAITING_CONFIRMATION, stage='awai
                     result_ref='candidates/manifest.json'), artifacts=artifacts)
 `,project,task],{env,encoding:'utf8'});
   await page.goto(`${origin}/app/#/projects/${project}/ai/tasks?task=${task}`);
-  const drawer=page.getByRole('dialog',{name:'AI 标注任务：进度与写操作',exact:true});
+   const drawer=page.getByRole('dialog',{name:'AI 标注任务详情',exact:true});
   await expect(drawer).toBeVisible({timeout:30000});
   const exportButton=drawer.getByRole('button',{name:'导出全部失败记录',exact:true});
   await expect(exportButton).toBeVisible({timeout:30000});

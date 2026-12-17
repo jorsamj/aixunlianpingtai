@@ -22,6 +22,7 @@ const ConversionCreate=defineAsyncComponent(()=>import('./ConversionCreate.vue')
 const ConversionHistoryView=defineAsyncComponent(()=>import('./ConversionHistory.vue'));
 const ConversionDetailView=defineAsyncComponent(()=>import('./ConversionDetail.vue'));
 const ModelDeliveryView=defineAsyncComponent(()=>import('./ModelDeliveryNative.vue'));
+const ExternalPublishView=defineAsyncComponent(()=>import('./ExternalPublish.vue'));
 const VersionReportView=defineAsyncComponent(()=>import('./NativeTrainingReport.vue'));
 const route=useRoute(),router=useRouter(),projectId=String(route.params.projectId),scope=new AbortController();
 onUnmounted(()=>scope.abort());
@@ -203,9 +204,6 @@ async function retryCleanup(){
 }
 const readOnlyAlgorithm=computed(()=>!!editingId.value&&(!basic.value?.editable||basic.value.source_type?.toUpperCase()==='EXTERNAL'));
 const form=reactive<AlgorithmForm>({name:'',remark:'',industry:'',algorithm_type:''});
-function externalPublishTarget(versionId:string){
- return {name:'external-publish-native',params:{projectId},query:{algorithm:selected.value,version:versionId,version_page:versionPage.value>1?String(versionPage.value):undefined}};
-}
 function load(){void reads.run('algorithms',signal=>api.algorithms(appliedFilters.value,signal),value=>{algorithms.value=value})}
 function filterQuery(next:typeof defaults){
  const query={...route.query};
@@ -286,9 +284,10 @@ const conversionOpen=computed(()=>Boolean(selected.value&&typeof route.query.con
 const conversionsVersion=computed(()=>typeof route.query.conversions==='string'?route.query.conversions:'');
 const conversionJob=computed(()=>typeof route.query.conversion_job==='string'?route.query.conversion_job:'');
 const deliveryVersion=computed(()=>typeof route.query.delivery_version==='string'?route.query.delivery_version:'');
+const externalPublishVersion=computed(()=>typeof route.query.external_publish_version==='string'?route.query.external_publish_version:'');
 const reportVersion=computed(()=>typeof route.query.report_version==='string'?route.query.report_version:'');
 const reportEvaluation=computed(()=>route.query.report_tab==='evaluation');
-const activeLayer=computed<'algorithm-report'|'conversion'|'conversions'|'report'|'delivery'|'convert'|'version'|'algorithm'|'algorithm-editor'|'catalog-operations'|'retirement'|'lifecycle'|''>(()=>{
+const activeLayer=computed<'algorithm-report'|'conversion'|'conversions'|'report'|'delivery'|'external-publish'|'convert'|'version'|'algorithm'|'algorithm-editor'|'catalog-operations'|'retirement'|'lifecycle'|''>(()=>{
  if(lifecycleTarget.value)return 'lifecycle';
  if(reportTarget.value)return 'algorithm-report';
  if(catalogOperations.value)return 'catalog-operations';
@@ -296,15 +295,16 @@ const activeLayer=computed<'algorithm-report'|'conversion'|'conversions'|'report
  if(editing.value)return 'algorithm-editor';
  if(!selected.value)return '';
  if(conversionJob.value)return 'conversion';
- if(conversionsVersion.value)return 'conversions';
- if(reportVersion.value)return 'report';
- if(deliveryVersion.value)return 'delivery';
+  if(conversionsVersion.value)return 'conversions';
+  if(reportVersion.value)return 'report';
+  if(externalPublishVersion.value)return 'external-publish';
+  if(deliveryVersion.value)return 'delivery';
  if(conversionOpen.value)return 'convert';
  if(typeof route.query.version==='string'&&route.query.version)return 'version';
  return 'algorithm';
 });
 const versionFrameworks=computed(()=>[...new Set((versions.value?.items||[]).map(row=>row.framework).filter((value):value is string=>!!value))]);
-const layerDepth:Record<string,number>={library:0,algorithm:1,version:2,conversions:3,conversion:4,report:4,delivery:4,convert:4,'algorithm-report':4,'algorithm-editor':6,'catalog-operations':4,retirement:4,lifecycle:5};
+const layerDepth:Record<string,number>={library:0,algorithm:1,version:2,conversions:3,conversion:4,report:4,delivery:4,'external-publish':4,convert:4,'algorithm-report':4,'algorithm-editor':6,'catalog-operations':4,retirement:4,lifecycle:5};
 const layerFocus=new Map<string,HTMLElement>();
 function rememberLayerFocus(){
  const layer=activeLayer.value||'library',element=document.activeElement;
@@ -340,16 +340,21 @@ function nestedQuery(patch:Record<string,string|undefined>){
  void router.push({query});
 }
 function wipeNestedQuery(query:LocationQueryRaw){
- for(const key of ['conversions','conversion_job','delivery_version','report_version','report_tab','view','issue','convert_version'])delete query[key];
+ for(const key of ['conversions','conversion_job','delivery_version','external_publish_version','report_version','report_tab','view','issue','convert_version'])delete query[key];
  return query;
 }
-function openConversions(versionId:string){rememberLayerFocus();nestedQuery({conversions:versionId,conversion_job:undefined,convert_version:undefined})}
-function openConversionDetail(jobId:string){rememberLayerFocus();nestedQuery({conversion_job:jobId})}
-function openDelivery(versionId:string){rememberLayerFocus();nestedQuery({delivery_version:versionId})}
-function openVersionReport(versionId:string,evaluation=false){rememberLayerFocus();nestedQuery({report_version:versionId,report_tab:evaluation?'evaluation':undefined,view:undefined,issue:undefined})}
+function openConversions(versionId:string){rememberLayerFocus();nestedQuery({conversions:versionId,conversion_job:undefined,convert_version:undefined,external_publish_version:undefined})}
+function openConversionDetail(jobId:string){rememberLayerFocus();nestedQuery({conversion_job:jobId,external_publish_version:undefined})}
+function openDelivery(versionId:string){rememberLayerFocus();nestedQuery({delivery_version:versionId,external_publish_version:undefined})}
+function openVersionReport(versionId:string,evaluation=false){rememberLayerFocus();nestedQuery({report_version:versionId,report_tab:evaluation?'evaluation':undefined,view:undefined,issue:undefined,external_publish_version:undefined})}
 function closeConversions(){nestedQuery({conversions:undefined,conversion_job:undefined})}
 function closeConversionDetail(){nestedQuery({conversion_job:undefined})}
 function closeDelivery(){nestedQuery({delivery_version:undefined})}
+function openExternalPublish(versionId:string){
+ rememberLayerFocus();
+ nestedQuery({external_publish_version:versionId,delivery_version:undefined,conversions:undefined,conversion_job:undefined,report_version:undefined,report_tab:undefined,view:undefined,issue:undefined,convert_version:undefined});
+}
+function closeExternalPublish(){nestedQuery({external_publish_version:undefined})}
 function openDeliveryRollback(){
  if(!deliveryRollback.value||saving.value||lifecyclePending.value||lifecycleStorageProblem.value)return;
  const target=deliveryRollback.value;
@@ -358,13 +363,13 @@ function openDeliveryRollback(){
  lifecycleNotice.value=null;
 }
 function openVersionFromReport(versionId:string){
- nestedQuery({report_version:undefined,report_tab:undefined,view:undefined,issue:undefined,version:versionId});
+ nestedQuery({report_version:undefined,report_tab:undefined,view:undefined,issue:undefined,external_publish_version:undefined,version:versionId});
 }
 function openConversionsFromReport(versionId:string){
- nestedQuery({report_version:undefined,report_tab:undefined,view:undefined,issue:undefined,conversions:versionId,conversion_job:undefined});
+ nestedQuery({report_version:undefined,report_tab:undefined,view:undefined,issue:undefined,external_publish_version:undefined,conversions:versionId,conversion_job:undefined});
 }
 function openDeliveryFromReport(versionId:string){
- nestedQuery({report_version:undefined,report_tab:undefined,view:undefined,issue:undefined,delivery_version:versionId});
+ nestedQuery({report_version:undefined,report_tab:undefined,view:undefined,issue:undefined,external_publish_version:undefined,delivery_version:versionId});
 }
 function openReportFromAlgorithmReport(versionId:string,evaluation=false){
  reportTarget.value=undefined;
@@ -378,13 +383,14 @@ function closeAlgorithmDetail(){
 }
 function openCreateConversion(versionId:string,algorithmName?:string,versionName?:string){
  rememberLayerFocus();
- nestedQuery({convert_version:versionId,...(algorithmName?{algorithm_name:algorithmName}:{}),...(versionName?{version_name:versionName}:{})});
+ nestedQuery({convert_version:versionId,external_publish_version:undefined,...(algorithmName?{algorithm_name:algorithmName}:{}),...(versionName?{version_name:versionName}:{})});
 }
 function finishCloseAlgorithm(done:()=>void){closeAlgorithmDetail();done()}
 function finishCloseVersion(done:()=>void){if(saving.value)return;closeDetail();done()}
 function finishCloseConversions(done:()=>void){closeConversions();done()}
 function finishCloseConversionDetail(done:()=>void){closeConversionDetail();done()}
 function finishCloseDelivery(done:()=>void){closeDelivery();done()}
+function finishCloseExternalPublish(done:()=>void){closeExternalPublish();done()}
 function finishCloseReport(done:()=>void){closeVersionReport();done()}
 watch([selected,()=>route.query.convert_version],([algorithm,version])=>{
  if(algorithm&&typeof version==='string'&&version)conversionEntry.value={algorithm,version};
@@ -655,10 +661,11 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
        <OverflowActionMenu :label="`版本操作：${row.version_name||row.id}`">
          <el-dropdown-item v-if="row.has_evaluation" @click="openVersionReport(row.id,true)">独立评测</el-dropdown-item>
          <el-dropdown-item v-if="row.job_id" @click="router.push({name:'training-tasks',params:{projectId},query:{query:row.job_id}})">训练任务</el-dropdown-item>
+         <el-dropdown-item v-if="canOpenExternalPublish(versions?.algorithm||selectedAlgorithm||{id:selected,name:''})" @click="openExternalPublish(row.id)">外部发布</el-dropdown-item>
          <el-dropdown-item v-if="row.has_model||canOpenExternalPublish(versions?.algorithm||selectedAlgorithm||{id:selected,name:''})" @click="openDelivery(row.id)">模型交付</el-dropdown-item>
          <el-dropdown-item v-if="row.has_model"><a tabindex="-1" :href="versionDownload(selected,row.id)" target="_blank" rel="noopener">下载模型</a></el-dropdown-item>
          <template v-if="versions&&canRetireVersion(versions.algorithm)&&versions.algorithm.current_version_id!==row.id">
-          <el-dropdown-item v-if="versions.algorithm.rollback_target_version_id===row.id" divided :disabled="unconfirmed||saving||cleanupBusy||reads.busy.versions||!!lifecyclePending||lifecycleStorageProblem" @click="openVersionLifecycle('rollback',row)">回退</el-dropdown-item>
+          <el-dropdown-item v-if="versions.algorithm.rollback_target_version_id===row.id" divided :disabled="unconfirmed||saving||cleanupBusy||reads.busy.versions||!!lifecyclePending||lifecycleStorageProblem" @click="openVersionLifecycle('rollback',row)">回退本地版本</el-dropdown-item>
           <el-dropdown-item divided :disabled="unconfirmed||saving||cleanupBusy||reads.busy.versions||!!lifecyclePending||lifecycleStorageProblem" @click="openVersionLifecycle('version-delete',row)">删除版本</el-dropdown-item>
          </template>
          <el-dropdown-item v-else-if="versions&&!canRetireVersion(versions.algorithm)&&versions.algorithm.current_version_id!==row.id" divided
@@ -725,9 +732,15 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
  </el-dialog>
  <el-dialog :model-value="activeLayer==='delivery'" title="模型交付" width="min(1120px,calc(100vw - 48px))" align-center append-to-body
   class="model-delivery-dialog" :close-on-click-modal="false" :before-close="finishCloseDelivery">
-  <ModelDeliveryView v-if="deliveryVersion&&selected" :key="selected+':'+deliveryVersion" :project-id="projectId"
-   :algorithm-id="selected" :version-id="deliveryVersion" :can-rollback="!!deliveryRollback" @rollback="openDeliveryRollback"/>
-  <template #footer><el-button @click="closeDelivery">关闭</el-button></template>
+ <ModelDeliveryView v-if="deliveryVersion&&selected" :key="selected+':'+deliveryVersion" :project-id="projectId"
+   :algorithm-id="selected" :version-id="deliveryVersion" :can-rollback="!!deliveryRollback" dialog-mode
+   @rollback="openDeliveryRollback" @close="closeDelivery"/>
+ </el-dialog>
+ <el-dialog :model-value="activeLayer==='external-publish'" title="外部发布" width="min(1240px,calc(100vw - 48px))" align-center append-to-body
+  class="external-publish-dialog" :close-on-click-modal="false" :before-close="finishCloseExternalPublish">
+  <ExternalPublishView v-if="externalPublishVersion&&selected" :key="selected+':'+externalPublishVersion" :project-id="projectId"
+   :fixed-version-id="externalPublishVersion" embedded/>
+  <template #footer><el-button @click="closeExternalPublish">关闭</el-button></template>
  </el-dialog>
  <el-dialog :model-value="activeLayer==='report'" :title="reportEvaluation?'独立评测':'训练报告'" width="min(1240px,calc(100vw - 48px))"
   align-center append-to-body class="training-report-dialog" :close-on-click-modal="false" :before-close="finishCloseReport">

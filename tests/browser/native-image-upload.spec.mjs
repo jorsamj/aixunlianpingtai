@@ -299,7 +299,7 @@ test('two tabs of the same account and project cannot upload over each other', a
   }
 });
 
-test('a second tab cannot clear the active upload identity through fresh', async ({page, context, request}) => {
+test('a second tab without a completed batch cannot offer fresh while another upload owns the identity', async ({page, context, request}) => {
   test.setTimeout(240_000);
   const data = mkdtempSync(join(tmpdir(), 'xjalgo-native-upload-fresh-tabs-'));
   const env = {...process.env, MC_TRAIN_DATA_DIR: data, MC_PLATFORM_VERSION: 'browser-test',
@@ -319,8 +319,7 @@ test('a second tab cannot clear the active upload identity through fresh', async
     const start = page.locator('.uppy-StatusBar-actionBtn--upload');
     await expect(start).toBeVisible({timeout: 15000});
     await start.click();
-    await second.getByRole('button', {name: '再选一批', exact: true}).click();
-    await expect(second.getByText(/另一个标签页正在修改同一账号/)).toBeVisible({timeout: 30000});
+    await expect(second.getByRole('button', {name: '再选一批', exact: true})).toHaveCount(0);
     const stillActive = await second.evaluate(() => Object.entries(localStorage)
       .filter(([key]) => key.startsWith('material-upload-session:v2:'))
       .map(([, value]) => JSON.parse(value).status));
@@ -377,7 +376,7 @@ test('a second tab cannot switch the current pointer while another upload owns i
   }
 });
 
-test('without Web Locks a new upload and fresh fail closed instead of racing', async ({page, request}) => {
+test('without Web Locks an upload stops without posting and the fresh action is not offered', async ({page, request}) => {
   test.setTimeout(150_000);
   const data = mkdtempSync(join(tmpdir(), 'xjalgo-native-upload-no-locks-'));
   const env = {...process.env, MC_TRAIN_DATA_DIR: data, MC_PLATFORM_VERSION: 'browser-test',
@@ -397,7 +396,7 @@ test('without Web Locks a new upload and fresh fail closed instead of racing', a
     await chooseAndUpload(page, files(1, 'no-locks'));
     await expect(page.getByText(/不支持上传并发保护/)).toBeVisible({timeout: 30000});
     expect(posts).toBe(0);
-    await page.getByRole('button', {name: '再选一批', exact: true}).click();
+    await expect(page.getByRole('button', {name: '再选一批', exact: true})).toHaveCount(0);
     await expect(page.getByText(/不支持上传并发保护/)).toBeVisible();
   } finally { child.kill(); }
 });
@@ -469,7 +468,7 @@ test('an unresolved upload request blocks new uploads until the server proves it
     await page.goto(`${origin}/app/#/projects/${project.id}/materials/upload`);
     await expect(page.getByText('原上传请求尚未核验', {exact: false}).first()).toBeVisible({timeout: 45000});
     await expect(page.locator('.uppy-Dashboard')).toHaveCount(0);
-    await expect(page.getByRole('button', {name: '再选一批', exact: true})).toBeDisabled();
+    await expect(page.getByRole('button', {name: '再选一批', exact: true})).toHaveCount(0);
     await expect(page.getByRole('button', {name: '核验原上传请求', exact: true})).toHaveCount(1);
     await expect(page.getByRole('button', {name: '重新加载上传界面', exact: true})).toHaveCount(0);
     const batchRoute=`**/api/v55/projects/${project.id}/upload-batches/${requestId}`;

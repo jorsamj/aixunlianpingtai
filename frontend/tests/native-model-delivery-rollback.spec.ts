@@ -25,8 +25,12 @@ test('algorithm-library model delivery exposes legal rollback and remote reconci
   const dialog=page.getByRole('dialog',{name:'模型交付',exact:true});
   await expect(dialog).toBeVisible();
   await expect(dialog.getByText('model.onnx')).toBeVisible();
+  await expect(dialog.getByRole('button',{name:'关闭',exact:true})).toHaveCount(1);
+  await expect(dialog.getByRole('button',{name:'刷新状态',exact:true})).toHaveCount(1);
+  await expect(dialog.getByRole('button',{name:'确认同步到新畅联',exact:true})).toHaveCount(1);
+  await page.screenshot({path:info.outputPath('model-delivery-dialog-footer-1440x900.png'),animations:'disabled'});
   await dialog.getByRole('button',{name:'更多交付操作',exact:true}).click();
   await expect(page.getByRole('menuitem',{name:'核对远端状态',exact:true})).toBeVisible();
-  await expect(page.getByRole('menuitem',{name:'回退上一版本',exact:true})).toBeVisible();
+  await expect(page.getByRole('menuitem',{name:'回退本地版本',exact:true})).toBeVisible();
   await page.screenshot({path:info.outputPath('model-delivery-rollback-1440x900.png'),animations:'disabled'});
 });

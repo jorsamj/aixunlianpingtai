@@ -19,8 +19,8 @@ test('native delivery reads the existing publish status and assets',async({page}
   await page.goto('/app/#/projects/p/algorithms/a/versions/v/delivery');
   await expect(page.locator('.model-delivery')).toBeVisible();
   await expect(page.getByText('model.onnx')).toBeVisible();
-  await expect(page.getByText('原发布预检通过')).toBeVisible();
-  await expect(page.getByText('仅预检，尚未发布',{exact:true})).toBeVisible();
+  await expect(page.getByLabel('当前交付阶段').getByText('预检通过，尚未发布',{exact:true})).toBeVisible();
+  await expect(page.getByText('预检通过，尚未发布',{exact:true})).toHaveCount(1);
   await expect(page.getByText('自动当前交付',{exact:true})).toBeVisible();
   await page.setViewportSize({width:1280,height:720});
   await page.screenshot({path:info.outputPath('model-delivery-1280x720.png'),animations:'disabled'});

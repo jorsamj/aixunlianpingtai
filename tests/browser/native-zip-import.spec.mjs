@@ -89,18 +89,21 @@ test('native Vue opens the real Uppy ZIP dashboard, confirms raw labels and impo
     await page.goto(`${origin}/app/#/projects/${project.id}/materials`);
     await page.getByRole('button', {name: '上传素材', exact: true}).click();
     const uploadDialog = page.getByRole('dialog', {name: '上传素材', exact: true});
-    await uploadDialog.getByRole('button', {name: /上传 ZIP/}).click();
-    await expect(page).toHaveURL(new RegExp(`/projects/${project.id}/materials/zip`));
-    await expect(page.getByRole('button',{name:'选择文件',exact:true})).toBeEnabled({timeout: 45000});
+    await uploadDialog.getByRole('tab',{name:'ZIP 导入',exact:true}).click();
+    const zipPanel=uploadDialog.getByRole('tabpanel',{name:'ZIP 导入',exact:true});
+    await expect(zipPanel).toBeVisible();
+    await expect(zipPanel.getByText('平台本地存储',{exact:true})).toBeVisible();
+    expect(page.url()).not.toContain('/materials/zip');
+    await expect(zipPanel.getByRole('button',{name:'选择文件',exact:true})).toBeEnabled({timeout: 45000});
 
     const archive = storedZip([
       {name: 'one.jpg', buffer: zipFixtureImage('one')},
       {name: 'two.jpg', buffer: zipFixtureImage('two')},
     ]);
-    await page.locator('input[aria-label="选择 ZIP 文件"]').setInputFiles({
+    await zipPanel.locator('input[aria-label="选择 ZIP 文件"]').setInputFiles({
       name: 'raw-dataset.zip', mimeType: 'application/zip', buffer: archive,
     });
-    const upload = page.getByRole('button',{name:'上传待传文件',exact:true});
+    const upload = zipPanel.getByRole('button',{name:'上传待传文件',exact:true});
     await expect(upload).toBeVisible({timeout: 15000});
     await upload.click();
 

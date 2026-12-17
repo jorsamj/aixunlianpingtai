@@ -33,23 +33,24 @@ function openSize(size:'S'|'M'|'L'|'XL'){dialogSize.value=size;dialog.value=true
   </header>
   <el-tabs v-model="tab">
    <el-tab-pane label="按钮与表单" name="overview">
-    <section class="demo-block" aria-label="按钮等级">
-     <h3>按钮等级</h3>
-     <p>普通高度 36px；表格内 30px；所有等级保持相同圆角、图标间距和焦点边界。</p>
-     <div class="actions">
-      <el-button type="primary">主要操作</el-button>
-      <el-button class="workspace-action-secondary">次级操作</el-button>
-      <el-button class="workspace-action-soft">查看详情</el-button>
-      <el-button class="workspace-action-ghost">辅助操作</el-button>
-      <el-button type="danger" plain>删除</el-button>
-      <el-button class="workspace-action-icon" aria-label="图标更多">···</el-button>
-     </div>
-     <div class="actions">
-      <el-button type="primary" loading>提交中</el-button>
-      <el-button type="primary" disabled>不可用</el-button>
-      <el-button loading>读取中</el-button>
-      <el-button disabled>无权限</el-button>
-      <el-button class="workspace-action-soft" disabled>仅查看</el-button>
+    <section class="demo-block" aria-label="按钮状态矩阵">
+     <h3>按钮状态矩阵</h3>
+     <p>普通高度 36px；表格内 30px；所有等级保持相同圆角、图标间距和焦点边界。焦点由键盘触发。</p>
+     <div class="button-state-grid">
+      <div class="button-state"><span class="control-state-label">Primary 主要</span><el-button type="primary">主要操作</el-button></div>
+      <div class="button-state"><span class="control-state-label">Secondary 次级</span><el-button class="workspace-action-secondary">次级操作</el-button></div>
+      <div class="button-state"><span class="control-state-label">Soft 轻量</span><el-button class="workspace-action-soft">查看详情</el-button></div>
+      <div class="button-state"><span class="control-state-label">Ghost 辅助</span><el-button class="workspace-action-ghost">辅助操作</el-button></div>
+      <div class="button-state"><span class="control-state-label">Danger 危险</span><el-button type="danger" plain>删除</el-button></div>
+      <div class="button-state"><span class="control-state-label">Icon 图标</span><el-button class="workspace-action-icon" aria-label="图标更多">···</el-button></div>
+      <div class="button-state"><span class="control-state-label">Disabled 禁用</span><el-button type="primary" disabled>不可用</el-button></div>
+      <div class="button-state"><span class="control-state-label">Disabled · 无权限</span><el-button disabled>无权限</el-button></div>
+      <div class="button-state"><span class="control-state-label">Disabled · Soft</span><el-button class="workspace-action-soft" disabled>仅查看</el-button></div>
+      <div class="button-state"><span class="control-state-label">Loading 提交</span><el-button type="primary" loading>提交中</el-button></div>
+      <div class="button-state"><span class="control-state-label">Loading · 普通</span><el-button loading>读取中</el-button></div>
+      <div class="button-state"><span class="control-state-label">Focus 键盘焦点</span><el-button class="workspace-action-secondary" data-gallery-focus>焦点操作</el-button></div>
+      <div class="button-state"><span class="control-state-label">普通 Dropdown</span><el-dropdown trigger="click"><el-button>更多操作</el-button><template #dropdown><el-dropdown-menu><el-dropdown-item>示例操作</el-dropdown-item><el-dropdown-item disabled>不可用操作</el-dropdown-item></el-dropdown-menu></template></el-dropdown></div>
+      <div class="button-state"><span class="control-state-label">危险菜单项</span><OverflowActionMenu label="危险菜单示例"><el-dropdown-item>普通菜单项</el-dropdown-item><el-dropdown-item divided class="workspace-menu-danger">危险操作</el-dropdown-item></OverflowActionMenu></div>
      </div>
      <WorkspaceBackButton label="返回素材库"/>
     </section>
@@ -65,17 +66,10 @@ function openSize(size:'S'|'M'|'L'|'XL'){dialogSize.value=size;dialog.value=true
     <section class="demo-block" aria-label="菜单与浮层">
      <h3>菜单与浮层</h3>
      <div class="actions">
-      <OverflowActionMenu label="示例更多菜单">
-       <el-dropdown-item>查看详情</el-dropdown-item>
-       <el-dropdown-item>导出记录</el-dropdown-item>
-       <el-dropdown-item divided class="workspace-menu-danger">删除</el-dropdown-item>
-      </OverflowActionMenu>
-      <el-dropdown trigger="click"><el-button>菜单示例</el-button><template #dropdown><el-dropdown-menu><el-dropdown-item>普通操作</el-dropdown-item><el-dropdown-item disabled>不可用操作</el-dropdown-item><el-dropdown-item divided class="workspace-menu-danger">危险操作</el-dropdown-item></el-dropdown-menu></template></el-dropdown>
       <el-popover title="筛选条件" :width="300" trigger="click"><template #reference><el-button>筛选</el-button></template><p>标签、批次、质量状态与日期等条件收在筛选浮层中，点击“应用”才改变真实范围。</p></el-popover>
       <el-tooltip content="禁用原因：缺少项目权限" placement="top"><span><el-button disabled>禁用操作</el-button></span></el-tooltip>
      </div>
      <div class="actions">
-      <el-dropdown trigger="click"><el-button>更多操作</el-button><template #dropdown><el-dropdown-menu><el-dropdown-item>示例操作</el-dropdown-item></el-dropdown-menu></template></el-dropdown>
       <el-popover title="提示" content="这是一段本地示例说明。" trigger="click"><template #reference><el-button>查看说明</el-button></template></el-popover>
       <el-tooltip content="控件提示" placement="top"><el-button>悬停提示</el-button></el-tooltip>
       <el-button @click="exampleDialog=true">打开对话框</el-button>
@@ -153,6 +147,11 @@ function openSize(size:'S'|'M'|'L'|'XL'){dialogSize.value=size;dialog.value=true
 .fields :deep(.el-select),.fields :deep(.el-date-editor),.fields :deep(.el-input-number){width:100%}
 .actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:10px 0}
 .actions :deep(.el-button){margin:0}
+.button-state-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px 14px;align-items:start;margin-top:10px}
+.button-state{display:grid;gap:6px;min-width:0}
+.control-state-label{color:var(--ui-text-secondary);font-size:11px;line-height:1.4;font-weight:600}
+.button-state :deep(.el-button){margin:0;width:fit-content;max-width:100%}
+.button-state :deep(.el-dropdown){display:inline-flex;max-width:100%}
 .demo-secondary{display:block;color:var(--ui-text-secondary);font-size:12px;margin-top:2px}
 .demo-batch-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:12px 0;padding:10px 12px;border:1px solid var(--ui-shell-selected-border);border-radius:10px;background:var(--ui-primary-soft);font-size:13px}
 .demo-batch-bar>div{display:flex;flex-wrap:wrap;gap:6px}

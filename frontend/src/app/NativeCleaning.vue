@@ -658,4 +658,12 @@ onBeforeUnmount(()=>{lifetime.abort();clearTimeout(timer)});
  .cleaning-options :deep(.el-checkbox__label){min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
  .cleaning fieldset summary{cursor:pointer;color:var(--ui-text-secondary)}
 }
+.cleaning fieldset{background:var(--ui-surface);border-color:var(--ui-border);color:var(--ui-text)}
+.cleaning fieldset:disabled{opacity:.74}
+.cleaning fieldset>legend{padding:0 6px;color:var(--ui-text);font-size:13px;font-weight:600;line-height:1.5;letter-spacing:0}
+.cleaning fieldset input[type="checkbox"],.cleaning fieldset input[type="radio"]{accent-color:var(--ui-primary)}
+.cleaning fieldset :deep(.el-checkbox),.cleaning fieldset :deep(.el-radio){min-width:0;color:var(--ui-text);font-weight:400}
+.cleaning fieldset :deep(.el-checkbox__label),.cleaning fieldset :deep(.el-radio__label){color:inherit;font-weight:400;line-height:1.5}
+.cleaning fieldset :deep(.el-radio-group){display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;margin-block:4px 8px}
+.cleaning fieldset .el-alert{margin-block:8px}
 </style>

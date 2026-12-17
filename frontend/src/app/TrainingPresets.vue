@@ -6,23 +6,27 @@
       </div>
       <div class="preset-meta">
         <span>版本 {{ config?.revision || '—' }}</span>
-        <time v-if="config?.updated_at" :datetime="config.updated_at" :title="config.updated_at">更新于 {{ config.updated_at }}</time>
+        <time v-if="config?.updated_at" :datetime="config.updated_at" :title="config.updated_at">更新于 {{ updatedText }}</time>
         <span v-if="config?.updated_by">操作者 {{ config.updated_by }}</span>
         <el-tag v-if="!canEdit" type="info">只读：当前账号无配置权限</el-tag>
       </div>
     </header>
 
-    <el-alert v-if="error" :title="error" type="error" :closable="false" class="preset-alert"/>
-    <el-alert v-if="conflict" title="训练策略已被其他管理员修改，请重新读取后再保存。" type="warning" :closable="false" class="preset-alert">
+    <el-alert v-if="error" :title="error" type="error" :closable="false" class="preset-alert" role="alert"/>
+    <el-alert v-if="conflict" title="训练策略已被其他管理员修改，请重新读取后再保存。" type="warning" :closable="false" class="preset-alert" role="alert">
       <el-button size="small" @click="load">重新读取</el-button>
     </el-alert>
 
     <div class="preset-toolbar" role="group" aria-label="训练策略操作">
-      <el-button :loading="busy" @click="load">刷新</el-button>
-      <el-button :disabled="!canEdit || busy" @click="resetDefaults">恢复平台默认值</el-button>
-      <el-button type="primary" :disabled="!canEdit || busy || !dirty" :loading="saving" @click="save">保存训练策略</el-button>
-      <span class="preset-dirty" v-if="dirty">有未保存的修改</span>
-      <span class="preset-saved" v-else-if="notice" role="status">{{ notice }}</span>
+      <div class="preset-feedback" aria-live="polite">
+        <span class="preset-dirty" v-if="dirty">有未保存的修改</span>
+        <span class="preset-saved" v-else-if="notice" role="status">{{ notice }}</span>
+      </div>
+      <div class="preset-actions">
+        <el-button :loading="busy" @click="load">刷新</el-button>
+        <el-button :disabled="!canEdit || busy" @click="resetDefaults">恢复平台默认值</el-button>
+        <el-button type="primary" :disabled="!canEdit || busy || !dirty" :loading="saving" @click="save">保存训练策略</el-button>
+      </div>
     </div>
 
     <el-tabs v-model="mode" class="preset-tabs">
@@ -89,6 +93,15 @@ const openGroups=ref<string[]>(['basic','control']);
 const config=ref<any>(null),defaults=ref<any>(null),draft=ref<any>({modes:{}});
 const canEdit=ref(false),busy=ref(false),saving=ref(false),error=ref(''),notice=ref(''),conflict=ref(false);
 const dirty=computed(()=>JSON.stringify(draft.value?.modes||{})!==JSON.stringify(config.value?.modes||{}));
+const updatedText=computed(()=>{
+ const raw=String(config.value?.updated_at||'');
+ if(!raw)return '';
+ const value=new Date(raw);
+ if(Number.isNaN(value.getTime()))return raw;
+ const parts=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(value);
+ const pick=(type:string)=>parts.find(part=>part.type===type)?.value||'';
+ return `${pick('year')}-${pick('month')}-${pick('day')} ${pick('hour')}:${pick('minute')}`;
+});
 const modeTabs=[{key:'quick',label:'快速训练'},{key:'full',label:'完整训练'},{key:'complex',label:'复杂训练'}];
 const stages=[
   {key:'first',label:'首次训练',detail:'算法还没有正式版本时使用'},
@@ -164,10 +177,12 @@ onMounted(()=>{void load()});
 .preset-head{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;align-items:flex-start}
 .preset-hint{margin:0;max-width:760px;color:var(--workspace-muted,#52525b);line-height:1.6;font-size:13px}
 .preset-meta{display:flex;flex-wrap:wrap;gap:10px;align-items:center;color:var(--workspace-muted,#52525b);font-size:12px}
-.preset-toolbar{position:sticky;top:var(--ui-shell-header,52px);z-index:2;display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:8px 10px;margin:0 -10px;background:var(--ui-frost,rgba(255,255,255,.92));border:1px solid var(--workspace-line,#e4e4e7);border-radius:10px;backdrop-filter:blur(var(--ui-blur-popover,10px))}
+.preset-toolbar{position:sticky;top:var(--ui-shell-header,52px);z-index:2;display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px 12px;align-items:center;padding:8px 10px;margin:0 -10px;background:var(--ui-frost,rgba(255,255,255,.92));border:1px solid var(--workspace-line,#e4e4e7);border-radius:10px;backdrop-filter:blur(var(--ui-blur-popover,10px))}
+.preset-feedback{display:flex;align-items:center;min-height:20px;flex:1 1 180px;min-width:0}
+.preset-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-inline-start:auto}
 .preset-toolbar :deep(.el-button){margin:0}
-.preset-dirty{font-size:12px;color:#b45309}
-.preset-saved{font-size:12px;color:var(--el-color-success,#16a34a)}
+.preset-dirty{font-size:12px;color:var(--ui-warning,#b45309)}
+.preset-saved{font-size:12px;color:var(--ui-success,#16a34a);overflow-wrap:anywhere}
 .preset-tabs{background:var(--workspace-surface,#fff);border:1px solid var(--workspace-line,#e4e4e7);border-radius:10px;padding:8px 16px 16px}
 .preset-stage-switch{display:flex;gap:8px;margin:4px 0 12px;flex-wrap:wrap}
 .preset-stage-switch button{display:grid;gap:3px;text-align:start;min-width:190px;min-height:54px;padding:9px 12px;border:1px solid var(--ui-border);border-radius:8px;background:var(--ui-surface);color:var(--ui-text-secondary);font:inherit;cursor:pointer}
@@ -179,19 +194,20 @@ onMounted(()=>{void load()});
 .preset-groups{border:0}
 .preset-groups :deep(.el-collapse-item__header){font-size:14px;font-weight:600;background:transparent}
 .preset-groups :deep(.el-collapse-item__wrap){background:transparent}
-.preset-groups :deep(.el-collapse-item__content){padding-bottom:18px}
+.preset-groups :deep(.el-collapse-item__content){padding-bottom:14px}
 .preset-card{padding:12px 0;border-top:1px dashed var(--workspace-line,#e4e4e7)}
 .preset-card:first-of-type{border-top:0}
-.preset-card-head{display:flex;gap:10px;align-items:baseline;margin-bottom:10px}
+.preset-card-head{display:flex;gap:10px;align-items:baseline;margin-bottom:8px}
 .preset-card-head h2{margin:0;font-size:16px;font-weight:700}
 .preset-card-head small{color:var(--workspace-muted,#52525b)}
 .preset-group{margin-top:14px;padding-left:12px;border-left:2px solid var(--ui-border,#dee4ed)}
 .preset-group>h3{margin:0 0 10px;font-size:14px;color:var(--workspace-text,#18181b);font-weight:700;letter-spacing:.01em}
-.preset-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:14px 18px;align-items:start}
+.preset-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px 16px;align-items:start}
 .preset-control-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 14px}
-.preset-field{display:grid;gap:6px;font-size:13px;min-width:0}
+.preset-field{display:grid;gap:5px;font-size:13px;min-width:0;align-content:start}
 .preset-field>span{color:var(--workspace-text,#18181b);font-weight:600}
-.preset-field :deep(.el-input-number),.preset-field :deep(.el-select){width:100%;max-width:320px;min-width:0}
+.preset-field :deep(.el-input-number){width:168px;max-width:100%;min-width:0}
+.preset-field :deep(.el-select){width:232px;max-width:100%;min-width:0}
 .preset-field-hint{color:var(--workspace-muted,#71717a);font-size:11px;line-height:1.5}
 .preset-alert{max-width:980px}
 </style>

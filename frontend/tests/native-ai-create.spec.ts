@@ -58,6 +58,8 @@ test('AI create freezes a large selection, excludes one image and recovers the o
       return route.fulfill({json:{id:'task-created',project_id:'p'}});
     }
     if(path.endsWith('/annotation-tasks'))return route.fulfill({json:{ok:true,project_id:'p',items:[],next_cursor:null}});
+    if(method==='GET'&&path.includes('/materials/')&&(path.endsWith('/content')||path.endsWith('/thumbnail')))
+      return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32"><rect width="32" height="32" fill="#d9e2ec"/><rect x="8" y="8" width="16" height="16" fill="#5b6675"/></svg>'});
     return route.fulfill({status:404,json:{detail:'unexpected route'}});
   });
   await page.goto('/app/#/projects/p/materials');
@@ -84,7 +86,11 @@ test('AI create freezes a large selection, excludes one image and recovers the o
   await page.getByRole('button',{name:'运行单图试跑'}).click();
   await expect(page.getByText('0 个候选框 · 25 ms')).toBeVisible();
   expect(previews).toBe(1);
-  await page.getByRole('button',{name:'核对配置和范围'}).click();
+  await page.setViewportSize({width:1440,height:900});
+  await expect.poll(()=>page.locator('.reference-item img').first().evaluate(img=>img.complete&&img.naturalWidth)).toBe(32);
+  await expect.poll(()=>page.getByRole('region',{name:'单图试跑结果'}).locator('img').evaluate(img=>img.complete&&img.naturalWidth)).toBe(32);
+  await page.screenshot({path:'../test-results/vue-catalog/ai-create-modal-1440x900.png',animations:'disabled'});
+  await page.getByRole('button',{name:'下一步',exact:true}).click();
   await expect(page.getByText('未标注 20000 张',{exact:true})).toBeVisible();
   await page.getByRole('button',{name:'确认创建任务'}).click();
   await expect(page.getByRole('button',{name:'核对原请求'})).toBeVisible();

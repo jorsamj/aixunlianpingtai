@@ -41,12 +41,15 @@ test('native conversion detail reads bound numeric history without creating vali
   return route.fulfill({status:404,json:{detail:'unexpected '+path}});
  });
  await page.goto('/app/#/projects/p/conversions/job-1');
+ await expect(page.getByRole('region',{name:'质量准入摘要'})).toBeVisible();
+ await page.setViewportSize({width:1280,height:720});
+ await page.screenshot({path:'../test-results/vue-catalog/conversion-detail-1280x720.png',fullPage:true,animations:'disabled'});
+ await page.getByRole('tab',{name:'执行日志',exact:true}).click();
  await expect(page.getByRole('heading',{name:'源模型身份'})).toBeVisible();
  await expect(page.getByText('a'.repeat(64),{exact:true})).toBeVisible();
  await expect(page.locator('details.technical-disclosure').first()).not.toHaveAttribute('open','');
- await page.setViewportSize({width:1280,height:720});
- await page.screenshot({path:'../test-results/vue-catalog/conversion-detail-1280x720.png',fullPage:true,animations:'disabled'});
  expect(historyReads).toBe(0);
+ await page.getByRole('tab',{name:'质量验证',exact:true}).click();
  await page.getByRole('button',{name:'读取数值验证历史'}).click();
  await expect(page.getByRole('row').filter({hasText:'nv_previous'})).toContainText('consistent');
  await page.getByRole('button',{name:'刷新数值验证历史'}).click();
@@ -88,12 +91,14 @@ test('native numeric validation sends the original multipart contract and recove
   return route.fulfill({status:404,json:{detail:'unexpected '+path}});
  });
  await page.goto('/app/#/projects/p/conversions/job-1');
+ await page.getByRole('tab',{name:'质量验证',exact:true}).click();
  await page.getByLabel('验证图片').setInputFiles({name:'sample.png',mimeType:'image/png',buffer:Buffer.from('fixture')});
  await page.getByRole('button',{name:'开始数值验证'}).click();
  expect(writes).toBe(0);
  await page.getByRole('button',{name:'确认发起验证'}).click();
  await expect(page.getByText('数值验证提交回执未知。')).toBeVisible();
  await page.reload();
+ await page.getByRole('tab',{name:'质量验证',exact:true}).click();
  await expect.poll(()=>readbacks).toBe(1);
  await expect(page.getByRole('button',{name:'刷新验证报告'})).toBeVisible();
  await expect(page.getByText('unavailable',{exact:true})).toBeVisible();
@@ -140,12 +145,14 @@ test('native numeric validation resumes the same ordered samples on plain LAN HT
   return route.fulfill({status:404,json:{detail:'unexpected '+path}});
  });
  await page.goto('http://training.test/app/#/projects/p/conversions/job-1');
+ await page.getByRole('tab',{name:'质量验证',exact:true}).click();
  await expect.poll(()=>page.evaluate(()=>globalThis.isSecureContext||!!crypto.subtle)).toBe(false);
  await page.getByLabel('验证图片').setInputFiles(files);
  await page.getByRole('button',{name:'开始数值验证'}).click();
  await page.getByRole('button',{name:'确认发起验证'}).click();
  await expect(page.getByText('数值验证提交回执未知。')).toBeVisible();
  await page.reload();
+ await page.getByRole('tab',{name:'质量验证',exact:true}).click();
  await expect.poll(()=>readbacks).toBe(1);
  expect(writes).toBe(1);
  const original=page.getByLabel('按原顺序重选验证图片');
@@ -254,9 +261,11 @@ test('algorithm library keeps conversion creation and opens the matching version
   await page.screenshot({path:info.outputPath('algorithm-library-conversion-history-1440x900.png'),animations:'disabled'});
   await historyDialog.getByRole('button',{name:'查看转换job-1详情',exact:true}).click();
   const conversionDetail=page.getByRole('dialog',{name:'转换任务详情',exact:true});
-  await expect(conversionDetail.getByRole('heading',{name:'源模型身份',exact:true})).toBeVisible();
+  await expect(conversionDetail.getByRole('tab',{name:'转换结果',exact:true})).toBeVisible();
   await page.screenshot({path:info.outputPath('algorithm-library-conversion-detail-1440x900.png'),animations:'disabled'});
-});
+  await conversionDetail.getByRole('tab',{name:'执行日志',exact:true}).click();
+  await expect(conversionDetail.getByRole('heading',{name:'源模型身份',exact:true})).toBeVisible();
+ });
 
 
 test('imported external conversion pages reset to page one when the filter is submitted',async({page})=>{

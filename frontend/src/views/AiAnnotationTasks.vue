@@ -37,7 +37,7 @@ onMounted(()=>void load());
 </script>
 <template>
 <section class="catalog-preview ai-tasks" aria-label="AI标注任务中心">
-  <PageHeader title="自动标注及清洗" eyebrow="数据中心 / 自动标注及清洗" description="查看 AI 标注任务与失败图片；创建、审核和自动清洗进入正式任务工作流。" badge="任务目录" @back="context.returnToManagement"/>
+  <PageHeader title="自动标注及清洗" description="查看 AI 标注任务与失败图片；创建、审核和自动清洗进入正式任务工作流。" hide-back/>
   <nav class="preview-actions ai-entry" aria-label="自动标注及清洗业务">
     <button type="button" role="tab" aria-selected="true" class="ai-tab-current">AI 标注任务</button>
     <el-button tag="a" class="workspace-action-tertiary" :href="nativeCleaningHref">自动清洗任务</el-button>

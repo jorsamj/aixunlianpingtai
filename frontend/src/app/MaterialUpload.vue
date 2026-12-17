@@ -24,7 +24,7 @@ interface PreviewImage {url: string; name: string}
 
 const route=useRoute(),router=useRouter(),projectId=String(route.params.projectId),workspace=useWorkspace();
 const host=ref<HTMLElement|null>(null),confirmationHost=ref<HTMLElement|null>(null);
-const busy=ref(false),fallback=ref(false),error=ref(''),notice=ref('');
+const busy=ref(false),fallback=ref(false),uppyReady=ref(false),error=ref(''),notice=ref('');
 const labels=ref<{code:string;display_name?:string;name?:string}[]>([]);
 const failedFiles=ref<FailedFile[]>([]),batchIds=ref<string[]>([]),uploadedIds=ref<string[]>([]);
 const session=ref<UploadSessionRecord|null>(null),unowned=ref<UploadSessionRecord|null>(null);
@@ -224,6 +224,7 @@ const runtime={uploadFiles} as unknown as ImageUploadRuntime;
 
 async function mountUppy(){
   if(!host.value||!alive())return;
+  uppyReady.value=false;
   handle?.destroy();handle=null;host.value.replaceChildren();
   fallback.value=false;
   if(unresolved.value){
@@ -235,10 +236,11 @@ async function mountUppy(){
       target:host.value,runtime,projectId,getProjectId:()=>projectId,
       storageSourceId:storageSourceId.value,retryNames:retryNames.value,beforeConfirmation:()=>true,height:props.embedded?196:390,
       onEvent:event=>observe(event as ImageUppyEvent),
-      onFallback:()=>{fallback.value=true;error.value='Uppy 图片上传界面加载失败；可使用本机文件选择，仍走原 request_id 上传合同。'},
+      onFallback:()=>{fallback.value=true;uppyReady.value=false;error.value='Uppy 图片上传界面加载失败；可使用本机文件选择，仍走原 request_id 上传合同。'},
     });
+    if(alive()&&!fallback.value)uppyReady.value=!!handle?.uppy;
   }catch(cause){
-    fallback.value=true;error.value=cause instanceof Error?cause.message:'图片上传界面加载失败';
+    fallback.value=true;uppyReady.value=false;error.value=cause instanceof Error?cause.message:'图片上传界面加载失败';
   }
 }
 async function fallbackUpload(event:Event){
@@ -522,17 +524,17 @@ onBeforeRouteLeave(()=>!uploading||(notice.value='上传正在进行中，请等
   <div v-if="!embedded" class="upload-head"><p>保存位置：<strong>{{storageSourceName}}</strong></p></div>
  <el-alert v-if="error" :title="error" type="error" :closable="false"/>
  <el-alert v-if="notice" :title="notice" type="info" :closable="false"/>
- <section class="upload-shell"><div v-if="!unresolved" ref="host" class="uppy-host" aria-label="Uppy 图片上传"></div><div v-else class="blocked"><b>原上传请求尚未核验</b><p>新上传已暂停。核验原请求后可继续处理已入库素材。</p><el-button v-if="recoverable" :loading="busy" @click="recoverSession">核验原上传请求</el-button></div>
+ <section class="upload-shell"><p v-if="!unresolved&&!uppyReady&&!fallback" class="upload-loading" role="status">正在加载图片上传界面…</p><div v-if="!unresolved" ref="host" class="uppy-host" :data-uppy-ready="uppyReady?'true':'false'" :aria-busy="!uppyReady" aria-label="Uppy 图片上传"></div><div v-else class="blocked"><b>原上传请求尚未核验</b><p>新上传已暂停。核验原请求后可继续处理已入库素材。</p><el-button v-if="recoverable" :loading="busy" @click="recoverSession">核验原上传请求</el-button></div>
   <div v-if="fallback&&!unresolved" class="fallback"><label>选择图片<input type="file" accept="image/*" multiple :disabled="busy" @change="fallbackUpload"></label><small>降级入口仍使用原 request_id 上传合同。</small></div>
-  <div class="upload-progress" aria-live="polite"><div class="progress-line"><span>{{ stage }}</span><b>{{ pct }}%</b></div><el-progress :percentage="pct" :stroke-width="8" :show-text="false"/><p>服务器已确认 {{ summary.confirmed }} / {{ summary.total }} 张 · 成功 {{ summary.uploaded }} · 失败 {{ summary.failed }}<template v-if="summary.chunks"> · 第 {{ summary.chunk }}/{{ summary.chunks }} 批</template></p><p v-if="summary.totalBytes">当前批网络传输 {{ Math.round(summary.ratio*100) }}% · {{ Math.round(summary.loaded/1024) }} / {{ Math.round(summary.totalBytes/1024) }} KB</p></div>
+  <div v-if="summary.total>0||uploading" class="upload-progress" aria-live="polite"><div class="progress-line"><span>{{ stage }}</span><b>{{ pct }}%</b></div><el-progress :percentage="pct" :stroke-width="8" :show-text="false"/><p>服务器已确认 {{ summary.confirmed }} / {{ summary.total }} 张 · 成功 {{ summary.uploaded }} · 失败 {{ summary.failed }}<template v-if="summary.chunks"> · 第 {{ summary.chunk }}/{{ summary.chunks }} 批</template></p><p v-if="summary.totalBytes">当前批网络传输 {{ Math.round(summary.ratio*100) }}% · {{ Math.round(summary.loaded/1024) }} / {{ Math.round(summary.totalBytes/1024) }} KB</p></div>
  </section>
  <section v-if="failedFiles.length" class="failed"><h3>失败文件（{{ failedFiles.length }}）</h3><ul><li v-for="row in failedFiles" :key="row.name+row.reason"><b>{{ row.name }}</b>：{{ row.reason }}</li></ul><small>仅展示前 50 条；重试只能基于服务器已确认的失败范围。</small><el-button size="small" @click="retryFailed">重试失败文件</el-button></section>
-  <section class="after-upload"><el-button v-if="uploadedIds.length" type="primary" @click="viewUploaded">查看已上传素材（{{ uploadedIds.length }} 张）</el-button><el-button v-if="batchIds.length" @click="continueConfirmation">继续处理上传确认</el-button><el-button v-if="batchIds.length" @click="openBatchFilter">按批次筛选</el-button><el-button v-if="batchIds.length" tag="a" :href="aiBatchHref">本批次 AI 预标注</el-button><el-button :disabled="busy||unresolved" @click="fresh">再选一批</el-button></section>
+  <section v-if="uploadedIds.length||batchIds.length" class="after-upload"><el-button v-if="uploadedIds.length" type="primary" @click="viewUploaded">查看已上传素材（{{ uploadedIds.length }} 张）</el-button><el-button v-if="batchIds.length" @click="continueConfirmation">继续处理上传确认</el-button><el-button v-if="batchIds.length" @click="openBatchFilter">按批次筛选</el-button><el-button v-if="batchIds.length" tag="a" :href="aiBatchHref">本批次 AI 预标注</el-button><el-button v-if="!uploading&&!unresolved&&batchIds.length" :disabled="busy" @click="fresh">再选一批</el-button></section>
  <section ref="confirmationHost" class="confirmation-host" aria-label="上传后处理"></section>
  <el-dialog :model-value="!!preview" :title="preview?.name||'素材预览'" width="min(960px,94vw)" @close="preview=null"><img v-if="preview" :src="preview.url" :alt="preview.name" class="preview-image"></el-dialog>
 </section></template>
 <style scoped>
-.material-upload-page{min-width:0}.upload-head{display:flex;justify-content:space-between;gap:16px;align-items:flex-start;margin-bottom:16px}.upload-head h2{margin:8px 0 6px;font-size:22px}.upload-head p{margin:0;color:var(--workspace-muted);line-height:1.7;max-width:820px}.upload-head code{background:var(--ui-surface-muted);padding:1px 5px;border-radius:4px}.back{border:0;background:transparent;color:var(--el-color-primary);cursor:pointer;padding:0}.upload-shell{background:var(--ui-surface);border:1px solid var(--ui-border);border-radius:12px;padding:16px;margin:16px 0}.uppy-host{min-height:390px}.uppy-host :deep(.uppy-Dashboard-inner){border-color:var(--ui-border);border-radius:10px}.blocked{padding:28px;border:1px dashed var(--el-color-danger-light-5);border-radius:10px;background:var(--el-color-danger-light-9);color:var(--el-color-danger)}.blocked p{line-height:1.7}.upload-progress{margin-top:16px}.progress-line{display:flex;justify-content:space-between;gap:12px;margin-bottom:8px;font-size:14px}.upload-progress p{margin:8px 0 0;color:var(--workspace-muted);font-size:13px}.fallback{margin-top:12px;padding:12px;border:1px dashed var(--ui-border);border-radius:8px;display:grid;gap:8px}.failed{margin:16px 0;background:var(--el-color-warning-light-9);border:1px solid var(--el-color-warning-light-5);border-radius:10px;padding:14px}.failed h3{margin:0 0 8px;font-size:15px}.failed ul{margin:0 0 8px;padding-left:20px;max-height:220px;overflow:auto}.failed li{margin:4px 0;overflow-wrap:anywhere}.failed small{display:block;margin-bottom:8px;color:var(--el-color-warning)}.after-upload{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:16px 0}.after-upload a{color:var(--el-color-primary);font-size:13px}.confirmation-host:empty{display:none}.preview-image{display:block;max-width:100%;max-height:75vh;margin:0 auto;object-fit:contain}@media(max-width:720px){.material-upload-page{padding:14px}.upload-head{flex-direction:column}}
+.material-upload-page{min-width:0}.upload-head{display:flex;justify-content:space-between;gap:16px;align-items:flex-start;margin-bottom:16px}.upload-head h2{margin:8px 0 6px;font-size:22px}.upload-head p{margin:0;color:var(--workspace-muted);line-height:1.7;max-width:820px}.upload-head code{background:var(--ui-surface-muted);padding:1px 5px;border-radius:4px}.back{border:0;background:transparent;color:var(--el-color-primary);cursor:pointer;padding:0}.upload-shell{background:var(--ui-surface);border:1px solid var(--ui-border);border-radius:12px;padding:16px;margin:16px 0}.upload-loading{margin:0 0 8px;color:var(--ui-text-secondary);font-size:13px}.uppy-host{min-height:390px}.uppy-host :deep(.uppy-Dashboard-inner){border-color:var(--ui-border);border-radius:10px}.blocked{padding:28px;border:1px dashed var(--el-color-danger-light-5);border-radius:10px;background:var(--el-color-danger-light-9);color:var(--el-color-danger)}.blocked p{line-height:1.7}.upload-progress{margin-top:16px}.progress-line{display:flex;justify-content:space-between;gap:12px;margin-bottom:8px;font-size:14px}.upload-progress p{margin:8px 0 0;color:var(--workspace-muted);font-size:13px}.fallback{margin-top:12px;padding:12px;border:1px dashed var(--ui-border);border-radius:8px;display:grid;gap:8px}.failed{margin:16px 0;background:var(--el-color-warning-light-9);border:1px solid var(--el-color-warning-light-5);border-radius:10px;padding:14px}.failed h3{margin:0 0 8px;font-size:15px}.failed ul{margin:0 0 8px;padding-left:20px;max-height:220px;overflow:auto}.failed li{margin:4px 0;overflow-wrap:anywhere}.failed small{display:block;margin-bottom:8px;color:var(--el-color-warning)}.after-upload{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:16px 0}.after-upload a{color:var(--el-color-primary);font-size:13px}.confirmation-host:empty{display:none}.preview-image{display:block;max-width:100%;max-height:75vh;margin:0 auto;object-fit:contain}@media(max-width:720px){.material-upload-page{padding:14px}.upload-head{flex-direction:column}}
 </style>
 <style>
 /* The original confirmation hides a broken thumbnail; keep its preview button

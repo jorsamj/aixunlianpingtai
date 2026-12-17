@@ -19,13 +19,17 @@ test('W13 native routes stay ahead of legacy/catch-all and keep every existing r
 });
 
 test('normal Vue conversion and review pages keep business owners while the shell owns compatibility return',()=>{
- assert.match(algorithms,/convert_version:row\.id/,'version identity must remain bound to the create dialog');
- assert.match(algorithms,/:source-algorithm="conversionEntry\.algorithm" :source-version="conversionEntry\.version"/);
+ const algorithmDetail=source('app/Algorithms.vue');
+ assert.match(algorithmDetail,/function openCreateConversion\(versionId:string,algorithmName\?:string,versionName\?:string\)\{[\s\S]*?nestedQuery\(\{convert_version:versionId/,'the version row must bind the selected version into the conversion dialog query');
+ assert.ok(algorithmDetail.includes('watch([selected,()=>route.query.convert_version]'),'the nested conversion entry must follow the selected algorithm and dialog version');
+ assert.ok(algorithmDetail.includes('conversionEntry.value={algorithm,version};'),'the conversionEntry must retain the algorithm and version identity from the query');
+ assert.match(algorithmDetail,/@click="openCreateConversion\(row\.id,versions\?\.algorithm\.name,row\.version_name\)"/,'the version row create action must pass the row version and names');
+ assert.match(algorithmDetail,/:project-id="projectId" :source-algorithm="conversionEntry\.algorithm" :source-version="conversionEntry\.version"/,'the create dialog must bind project, algorithm and version identity');
  assert.doesNotMatch(conversion,/legacyUrl\(/,'conversion creation must stay in the formal Vue workflow');
  assert.doesNotMatch(conversion,/完整转换工作台/,'the duplicate legacy workbench entry must stay out of the normal page');
  assert.ok(main.includes("path:'/projects/:projectId/conversions/new'"),'standalone conversion deep link must stay');
  assert.ok(algorithms.includes('转换记录'),'native conversion entry missing');
- assert.ok(algorithms.includes("name:'version-conversions'"),'native conversion route target missing');
+ assert.ok(main.includes("name:'version-conversions'"),'native conversion route target missing');
  assert.doesNotMatch(review, /legacyUrl\(|完整审核工作台|返回任务列表/,'normal review navigation is owned by the shared shell');
  assert.match(app, /WorkspaceBackButton/,'the shared shell owns the business return button');
  assert.match(app, /legacyEntryUrl/,'the compatibility entry is centralized in the workspace navigation');
