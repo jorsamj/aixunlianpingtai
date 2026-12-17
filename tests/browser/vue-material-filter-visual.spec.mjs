@@ -120,6 +120,12 @@ test('final material library keeps the compact product workflow and captures evi
   expect(await page.locator('.material-results.grid').evaluate(node=>getComputedStyle(node).gridTemplateColumns.split(' ').length)).toBe(5);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-window.innerWidth)).toBeLessThanOrEqual(1);
   await page.screenshot({path:info.outputPath('material-rectification-grid-1440x900.png'),animations:'disabled'});
+  for(const [label,name] of [['大图','material-density-large-1440x900.png'],['紧凑','material-density-compact-1440x900.png']]){
+    await page.getByRole('button',{name:label,exact:true}).click();
+    await expect(page.locator('.material-card').first()).toBeVisible();
+    await page.screenshot({path:info.outputPath(name),animations:'disabled'});
+  }
+  await page.getByRole('button',{name:'标准',exact:true}).click();
   await page.getByRole('tab',{name:'已标注',exact:true}).click();
   await expect(page.locator('.material-card')).toHaveCount(4);
   await page.getByRole('tab',{name:'全部素材',exact:true}).click();
@@ -136,6 +142,7 @@ test('final material library keeps the compact product workflow and captures evi
   await page.screenshot({path:info.outputPath('material-rectification-upload-dialog-1440x900.png'),animations:'disabled'});
   await uploadDialog.getByRole('button',{name:'关闭',exact:true}).click();
   await page.locator('.material-card').nth(0).hover();
+  await page.screenshot({path:info.outputPath('material-card-hover-1440x900.png'),animations:'disabled'});
   await page.locator('.material-card-check').nth(0).click();
   await page.locator('.material-card').nth(1).hover();
   await page.locator('.material-card-check').nth(1).click();

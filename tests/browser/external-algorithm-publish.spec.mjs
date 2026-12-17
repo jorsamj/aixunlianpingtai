@@ -182,7 +182,7 @@ for(const reason of ['identity','optional','review']) test(`changlian publish re
 });
 
 
-test('changlian manual publish succeeds through the canonical algorithm version action', async ({page, request}) => {
+test('changlian manual publish succeeds through the canonical algorithm version action', async ({page, request}, info) => {
   const project = await (await request.post('/api/projects', {data: {
     name: `畅联云发布成功-${Date.now()}`,
     labels: [{code: 'smoke', display_name: '烟雾'}],
@@ -287,6 +287,8 @@ test('changlian manual publish succeeds through the canonical algorithm version 
   await expect(dialog).toBeVisible();
   await expect.poll(() => statusReads).toBe(1);
   expect(publishWrites).toBe(0);
+  await page.setViewportSize({width:1440,height:900});
+  await page.screenshot({path:info.outputPath('external-publish-confirm-1440x900.png'),animations:'disabled'});
   page.once('dialog',async confirmation=>{expect(confirmation.type()).toBe('confirm');expect(confirmation.message()).toBe('确认将此版本及预检可同步的权重同步到新畅联吗？');await confirmation.accept()});
   await dialog.getByRole('button',{name:'确认同步到新畅联'}).click();
 

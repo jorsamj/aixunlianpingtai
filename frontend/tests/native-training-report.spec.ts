@@ -101,6 +101,8 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   await page.getByRole('button',{name:'更多任务操作：t',exact:true}).click();
   await page.getByRole('menuitem',{name:'训练报告',exact:true}).click();
   await expect(page.getByRole('heading',{name:'报告已记录'})).toBeVisible();
+  await page.setViewportSize({width:1440,height:900});
+  await page.screenshot({path:info.outputPath('vue-report-overview-1440x900.png'),animations:'disabled'});
   await page.getByText('冻结样本分布与完整技术证据',{exact:true}).click();
   const bindingPanel=page.getByRole('region',{name:'归档模型绑定证据'});
   await expect(bindingPanel).toContainText('最近权重保存轮次');
@@ -152,6 +154,7 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   const samplesPanel=page.getByRole('region',{name:'样本诊断'});
   await expect(samplesPanel).toContainText('评测图片数');
   await expect(samplesPanel).toContainText('已记录误差样本');
+  await page.screenshot({path:info.outputPath('vue-report-samples-1280x720.png'),animations:'disabled'});
   await page.getByRole('button',{name:'训练概况',exact:true}).click();
   await page.getByText('冻结样本分布与完整技术证据',{exact:true}).click();
   for(const [label,value] of [['请求配置','4'],['实际执行参数','0'],['历史参数（来源未标注）','16']]){
@@ -162,6 +165,7 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   await expect(chart.locator('canvas')).toBeVisible();
   const epochTwo=page.getByRole('row').filter({has:page.getByRole('cell',{name:'2',exact:true})});
   await expect(epochTwo).toContainText('未提供');
+  await page.screenshot({path:info.outputPath('vue-report-history-1280x720.png'),animations:'disabled'});
   if(process.env.MC_UI3D_EVIDENCE){
     for(const [width,height] of [[1280,720],[1440,900],[1920,1080]]){
       await page.setViewportSize({width,height});
@@ -178,6 +182,7 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   await page.getByRole('button',{name:'独立评测',exact:true}).click();
   await expect(page.locator('.native-report-charts canvas')).toHaveCount(0);
   await expect(page.getByText('评测完成',{exact:true})).toBeVisible();
+  await page.screenshot({path:info.outputPath('vue-report-evaluation-1280x720.png'),animations:'disabled'});
   await page.getByText('冻结范围与评测协议',{exact:true}).click();
   await expect(page.getByText('scope-frozen',{exact:true})).toBeVisible();
   await uxSample(page,'evaluation-frozen-scope');
