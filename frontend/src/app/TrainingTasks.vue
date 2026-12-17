@@ -1071,7 +1071,7 @@ async function deleteTask(){
 </el-dialog>
 <el-dialog :model-value="!!reportJobId" append-to-body destroy-on-close class="training-workflow-dialog training-report-dialog"
   title="训练报告" width="min(1160px, calc(100vw - 24px))" align-center :close-on-click-modal="false" @close="reportJobId=''">
-  <NativeTrainingReport v-if="reportJobId" :key="reportJobId" embedded :job-id="reportJobId"
+  <NativeTrainingReport v-if="reportJobId" :key="reportJobId" embedded dialog-host :job-id="reportJobId"
     @change-job="reportJobId=$event" @view-task="viewReportReceipt" @close="reportJobId=''"/>
 </el-dialog>
 </section>

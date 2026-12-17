@@ -251,7 +251,8 @@ test('switching projects never shows the previous project upload progress', asyn
 
     await page.goto(`${origin}/app/?switch=${second.id}#/projects/${second.id}/materials/upload`);
     await expect(page.locator('.uppy-Dashboard')).toBeVisible({timeout: 45000});
-    await expect(page.getByText(/服务器已确认 0 \/ 0 张/)).toBeVisible();
+    await expect(page.locator('.upload-progress')).toHaveCount(0);
+    await expect(page.getByText(/服务器已确认 1 \/ 1 张/)).toHaveCount(0);
     await expect(page.getByRole('button', {name: /查看已上传素材/})).toHaveCount(0);
     const sessions = await page.evaluate(() => Object.keys(localStorage)
       .filter(key => key.startsWith('material-upload-session:')));

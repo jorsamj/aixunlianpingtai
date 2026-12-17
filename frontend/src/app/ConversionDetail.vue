@@ -571,6 +571,7 @@ function downloadUrl(output:ConversionJobOutput){
    <section v-show="activeTab==='result'" class="detail-pane" aria-label="转换结果">
     <section class="card" aria-label="质量准入摘要">
      <header class="card-head"><h3>质量准入摘要</h3></header>
+     <p class="admission-status" :data-eligible="quality?.formal_activation_eligible===true"><span>正式交付准入</span><strong>{{ eligibilityLabel }}</strong></p>
      <div class="quality-summary" aria-label="四项质量状态">
       <span v-for="[label,value] in qualitySummary" :key="label" class="summary-chip"><small>{{ label }}</small><strong>{{ value }}</strong></span>
      </div>
@@ -626,6 +627,7 @@ function downloadUrl(output:ConversionJobOutput){
    <section v-show="activeTab==='quality'" class="detail-pane" aria-label="质量验证">
    <section class="card" aria-label="质量与验证投影">
     <h3>质量准入与验证</h3>
+    <p class="admission-status" :data-eligible="quality?.formal_activation_eligible===true"><span>正式交付准入</span><strong>{{ eligibilityLabel }}</strong></p>
     <div class="quality-summary" aria-label="质量验证状态">
      <span v-for="[label,value] in qualitySummary" :key="label" class="summary-chip"><small>{{ label }}</small><strong>{{ value }}</strong></span>
     </div>
@@ -758,6 +760,11 @@ function downloadUrl(output:ConversionJobOutput){
 .overview-fact span{font-size:11.5px;color:var(--workspace-muted)}
 .overview-fact strong{font-size:13px;font-weight:600;overflow-wrap:anywhere}
 .overview-fact.admission{border-color:var(--el-color-primary-light-7);background:var(--el-color-primary-light-9)}
+.admission-status{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:8px 0 10px;padding:10px 12px;border:1px solid var(--ui-field-border);border-radius:var(--ui-radius-control);background:var(--ui-field-bg);color:var(--ui-text);font-size:13px}
+.admission-status span{color:var(--ui-text-secondary);font-weight:var(--ui-weight-label)}
+.admission-status strong{font-weight:650}
+.admission-status[data-eligible="true"]{border-color:var(--ui-status-success);background:var(--ui-status-success-bg);color:var(--ui-status-success)}
+.admission-status[data-eligible="false"]{border-color:var(--ui-status-warning);background:var(--ui-status-warning-bg);color:var(--ui-status-warning)}
 .quality-summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin:6px 0 10px}
 .summary-chip{display:grid;gap:2px;min-width:0;padding:6px 8px;border:1px solid var(--el-border-color-lighter);border-radius:6px}
 .summary-chip small{font-size:11px;color:var(--workspace-muted)}

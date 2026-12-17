@@ -654,7 +654,7 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
     <div class="material-card-copy">
      <div class="material-card-name" :title="row.filename">{{ row.filename }}</div>
      <div class="material-card-meta">
-      <div class="material-card-status"><WorkspaceStatus :tone="annotationTones[row.annotation_state||'']||'unknown'" :label="stateLabel(row)"/><span>{{ boxText(row) }}</span></div>
+      <div class="material-card-status"><WorkspaceStatus :tone="annotationTones[row.annotation_state||'']||'unknown'" :label="stateLabel(row)" :title="stateLabel(row)"/><span :title="boxText(row)">{{ boxText(row) }}</span></div>
       <div v-if="standalone" class="material-card-actions">
        <el-button class="workspace-action-soft" @click="cardAction(primaryAction(row).action,row)">{{ primaryAction(row).label }}</el-button>
        <OverflowActionMenu :label="`更多操作 ${row.filename}`">
@@ -766,7 +766,7 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
      <el-button v-if="detail&&standalone&&deleteEnabled" type="danger" plain :disabled="deletion.state.busy" @click="deletion.prepare(detail.image.id)">删除该素材</el-button>
      <el-button v-if="detail&&!standalone" tag="a" :href="nativeMaterialsHref">在素材库打开</el-button>
      <el-button @click="close">关闭</el-button>
-     <el-button v-if="detail&&standalone" type="primary" @click="cardAction(detail.annotation.annotation_state==='needs_review'?'review':'annotate',detail.image)">{{ detail.annotation.annotation_state==='needs_review'?'审核':'编辑标注' }}</el-button>
+     <el-button v-if="detail&&standalone" class="workspace-action-soft" @click="cardAction(detail.annotation.annotation_state==='needs_review'?'review':'annotate',detail.image)">{{ detail.annotation.annotation_state==='needs_review'?'审核':'编辑标注' }}</el-button>
     </div>
    </div>
   </template>
@@ -831,11 +831,11 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
 .range-counts.error{color:var(--ui-danger)}
 .selection-tools{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
 .selection-tools :deep(.el-button){margin:0}
-.material-results.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,var(--material-card-min,200px)),1fr));gap:var(--material-grid-gap,12px);align-items:start}
+.material-results.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,var(--material-card-min,200px)),1fr));gap:var(--material-grid-gap,12px);align-items:stretch}
 .material-results.grid.density-large{--material-card-min:260px;--material-grid-gap:16px}
 .material-results.grid.density-standard{--material-card-min:200px;--material-grid-gap:12px}
 .material-results.grid.density-compact{--material-card-min:150px;--material-grid-gap:8px}
-.material-card{display:flex;flex-direction:column;min-width:0;overflow:hidden;border:1px solid var(--ui-border-soft);border-radius:var(--ui-radius-panel);background:var(--workspace-surface);box-shadow:var(--ui-shadow-panel);transition:border-color var(--ui-motion-fast) var(--ui-ease),box-shadow var(--ui-motion-fast) var(--ui-ease)}
+.material-card{display:flex;flex-direction:column;min-width:0;height:100%;overflow:hidden;border:1px solid var(--ui-border-soft);border-radius:var(--ui-radius-panel);background:var(--workspace-surface);box-shadow:var(--ui-shadow-panel);transition:border-color var(--ui-motion-fast) var(--ui-ease),box-shadow var(--ui-motion-fast) var(--ui-ease)}
 .material-card.is-selected,.material-list-row.is-selected{border-color:var(--ui-primary);box-shadow:0 0 0 1px var(--ui-primary)}
 .material-image-wrap{position:relative;min-width:0;background:var(--ui-field-bg)}
 .material-image-wrap :deep(.material-media){--media-frame:4 / 3;border-radius:0}
@@ -849,8 +849,11 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
 .material-card-check:has(.is-checked) :deep(.el-checkbox__inner){background:var(--ui-primary);border-color:var(--ui-primary)}
 .material-card-copy{display:flex;flex:1;flex-direction:column;gap:3px;min-width:0;padding:8px 10px 9px}
 .material-card-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ui-text);font-size:12.5px;font-weight:650;line-height:1.4}
-.material-card-meta{display:flex;align-items:center;justify-content:space-between;gap:4px 6px;min-width:0;flex-wrap:wrap}
-.material-card-status{display:flex;flex:1 1 auto;align-items:center;flex-wrap:wrap;gap:5px;min-height:20px;min-width:0;color:var(--workspace-muted);font-size:11.5px}
+.material-card-meta{display:flex;align-items:center;justify-content:space-between;gap:4px 6px;min-width:0;flex-wrap:nowrap}
+.material-card-status{display:flex;flex:1 1 auto;align-items:center;flex-wrap:nowrap;gap:5px;min-height:20px;min-width:0;overflow:hidden;color:var(--workspace-muted);font-size:11.5px}
+.material-card-status :deep(.workspace-status){flex:0 1 auto;min-inline-size:0;max-inline-size:100%;overflow:hidden;white-space:nowrap}
+.material-card-status :deep(.workspace-status>span:last-child){min-inline-size:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.material-card-status>span:not(.workspace-status){flex:0 1 auto;min-inline-size:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .material-card-actions{display:flex;align-items:center;justify-content:flex-end;gap:4px;margin:0;padding:0;flex:0 0 auto}
 .material-card-actions :deep(.el-button){margin:0;min-height:24px;height:24px;padding:0 7px;font-size:11.5px}
 .material-card-actions :deep(.workspace-action-icon){min-width:24px;min-height:24px;padding:0}

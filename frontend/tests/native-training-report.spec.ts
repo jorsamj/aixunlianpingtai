@@ -105,6 +105,7 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   const reportDialog=page.getByRole('dialog',{name:'训练报告',exact:true});
   const reportTabs=reportDialog.locator('.report-tabs');
   await expect(reportTabs).toBeVisible();
+  await expect(reportDialog.getByRole('button',{name:'关闭报告',exact:true})).toHaveCount(0);
   await expect(reportTabs).toBeInViewport();
   const headerBox=await reportDialog.locator('.el-dialog__header').boundingBox();
   const tabsBox=await reportTabs.boundingBox();
@@ -252,7 +253,7 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   await page.reload();
   await page.getByText('冻结范围与评测协议',{exact:true}).click();
   await expect(page.getByText('scope-frozen',{exact:true})).toBeVisible();
-  await page.getByRole('button',{name:'关闭报告',exact:true}).click();
+  await reportDialog.getByRole('button',{name:'关闭此对话框',exact:true}).click();
   await expect(page).toHaveURL(/training\/tasks\?query=needle&status=FAILED$/);
   await page.goto('/app/#/projects/p/training/reports/wrong');
   await expect(page.getByText('报告身份不一致',{exact:true})).toBeVisible();

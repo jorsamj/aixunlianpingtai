@@ -120,9 +120,15 @@ test('the real desktop training wall pages 1500+ tasks with scoped history and d
     await expect(report.getByRole('heading',{name:'Val 指标',exact:true})).toBeVisible();
     const validation=report.locator('section').filter({has:page.getByRole('heading',{name:'Val 指标',exact:true})}).last();
     const independent=report.locator('section').filter({has:page.getByRole('heading',{name:'独立 Test 指标',exact:true})}).last();
+    const reportScroll=report.locator('.report-scroll');
+    await expect(reportScroll).toBeVisible();
+    await expect(reportScroll).toHaveCSS('overflow-y','auto');
+    await expect.poll(()=>reportScroll.evaluate(node=>node.scrollHeight>node.clientHeight)).toBe(true);
     await expect(validation.getByText('0',{exact:true})).toBeVisible();
     await expect(validation.getByText('0.82',{exact:true})).toBeVisible();
     await expect(independent.getByText('0.73',{exact:true})).toBeVisible();
+    await independent.scrollIntoViewIfNeeded();
+    await expect(independent.getByRole('heading',{name:'独立 Test 指标',exact:true})).toBeVisible();
     await expect(independent.getByText('0.73',{exact:true})).toBeInViewport();
     await expect(independent.getByText('未提供',{exact:true}).first()).toBeVisible();
     await page.screenshot({path:info.outputPath('training-wall-historical-report-1280x720.png'),animations:'disabled'});

@@ -548,7 +548,7 @@ test('training detail and report are independent overlays with scoped history', 
     await expect(report.locator('.report-source')).toContainText('隔离报告');
     await expect(page).toHaveURL(detailURL+'&report=t');
     await screenshot('report');
-    await report.getByRole('button',{name:'关闭报告',exact:true}).click();
+    await report.getByRole('button',{name:'关闭此对话框',exact:true}).click();
     await expect(report).toBeHidden();
     await expect(detail.getByRole('tab',{name:'日志与诊断'})).toHaveAttribute('aria-selected','true');
     await page.keyboard.press('Escape');

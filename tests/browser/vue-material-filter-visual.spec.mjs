@@ -133,6 +133,8 @@ test('final material library keeps the compact product workflow and captures evi
   await waitVisibleImages(page,'.material-card .media-scroll');
   await expect.poll(()=>page.locator('.material-card img').first().evaluate(img=>img.naturalWidth)).toBeGreaterThan(0);
   expect(await page.locator('.material-results.grid').evaluate(node=>getComputedStyle(node).gridTemplateColumns.split(' ').length)).toBe(5);
+  const cardHeights=await page.locator('.material-card').evaluateAll(nodes=>nodes.map(node=>Math.round(node.getBoundingClientRect().height)));
+  expect(Math.max(...cardHeights)-Math.min(...cardHeights)).toBeLessThanOrEqual(1);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-window.innerWidth)).toBeLessThanOrEqual(1);
   await page.screenshot({path:info.outputPath('material-rectification-grid-1440x900.png'),animations:'disabled'});
   for(const [label,name] of [['大图','material-density-large-1440x900.png'],['紧凑','material-density-compact-1440x900.png']]){
@@ -207,6 +209,8 @@ test('final material library keeps the compact product workflow and captures evi
   await expect(page.locator('.detail-media .media-scroll')).toHaveAttribute('aria-busy','false');
   await expect.poll(()=>page.locator('.detail-media img').evaluate(img=>img.naturalWidth)).toBe(480);
   await expect(page.locator('.detail-media .box-layer rect')).toHaveCount(2);
+  const materialDialog=page.getByRole('dialog',{name:'装配线_零件_01.bmp',exact:true});
+  await expect(materialDialog.getByRole('button',{name:'编辑标注',exact:true})).toHaveClass(/workspace-action-soft/);
   await page.screenshot({path:info.outputPath('material-rectification-detail-1440x900.png'),animations:'disabled'});
   await page.keyboard.press('Escape');
   await expect(detail).toBeHidden();

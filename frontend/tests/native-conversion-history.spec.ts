@@ -41,7 +41,10 @@ test('native conversion detail reads bound numeric history without creating vali
   return route.fulfill({status:404,json:{detail:'unexpected '+path}});
  });
  await page.goto('/app/#/projects/p/conversions/job-1');
- await expect(page.getByRole('region',{name:'质量准入摘要'})).toBeVisible();
+ const qualitySummary=page.getByRole('region',{name:'质量准入摘要'});
+ await expect(qualitySummary).toBeVisible();
+ await expect(qualitySummary.locator('.admission-status')).toContainText('正式交付准入');
+ await expect(qualitySummary.locator('.admission-status')).toContainText('不允许（未满足正式交付准入）');
  await page.setViewportSize({width:1280,height:720});
  await page.screenshot({path:'../test-results/vue-catalog/conversion-detail-1280x720.png',fullPage:true,animations:'disabled'});
  await page.getByRole('tab',{name:'执行日志',exact:true}).click();

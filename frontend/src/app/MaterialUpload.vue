@@ -33,7 +33,8 @@ const stage=ref('选择图片后开始上传；网络传输完成不等于服务
 const summary=reactive({total:0,confirmed:0,uploaded:0,failed:0,chunks:0,chunk:0,ratio:0,loaded:0,totalBytes:0});
 let handle:{uppy:unknown;destroy:()=>void}|null=null;
 let confirmation:UploadConfirmationRuntime|null=null;
-let uploading=false,uploadPromise:Promise<unknown>|null=null,generation=0;
+const uploading=ref(false);
+let uploadPromise:Promise<unknown>|null=null,generation=0;
 const controller=new AbortController();
 const alive=()=>!controller.signal.aborted;
 const actorKey=computed(()=>String(workspace.actorKey||workspace.username||''));
@@ -128,7 +129,7 @@ async function withUploadLock<T>(work:()=>Promise<T>):Promise<T>{
 async function uploadFiles(files:File[],options:ImageUppyUploadOptions={}){
   const rows=Array.from(files||[]);
   if(!rows.length)return null;
-  if(uploading||uploadPromise){notice.value='已有图片上传正在进行，请等待当前批次结束。';return null}
+  if(uploading.value||uploadPromise){notice.value='已有图片上传正在进行，请等待当前批次结束。';return null}
   return withUploadLock(()=>runUpload(rows,options));
 }
 
@@ -152,7 +153,7 @@ async function runUpload(rows:File[],options:ImageUppyUploadOptions){
   }
   const ticket=++generation;
   let persistenceLost=false;
-  uploading=true;
+  uploading.value=true;
   uploadPromise=(async()=>{
     try{
       const aggregate=await uploadMaterialFilesSequentially(rows,{
@@ -213,7 +214,7 @@ async function runUpload(rows:File[],options:ImageUppyUploadOptions){
       stage.value='上传中断，等待按原请求核验';
       throw cause;
     }finally{
-      if(ticket===generation)uploading=false;
+      if(ticket===generation)uploading.value=false;
     }
   })();
   try{return await uploadPromise}
@@ -342,7 +343,7 @@ async function viewUploaded(){
   finally{busy.value=false}
 }
 async function fresh(){
-  if(uploading){
+  if(uploading.value){
     notice.value='当前页面仍有上传进行中，不能清除身份。';
     return;
   }
@@ -479,7 +480,7 @@ function installConfirmation(){
   });
 }
 
-defineExpose({hasActiveWork:()=>uploading||unresolved.value||busy.value});
+defineExpose({hasActiveWork:()=>uploading.value||unresolved.value||busy.value});
 onMounted(async()=>{
   loadSession();
   await loadLabels();
@@ -514,11 +515,11 @@ onBeforeUnmount(()=>{
   confirmation?.destroy();confirmation=null;
   restoreBridges();
 });
-function beforeLeave(event:Event){if(uploading){event.preventDefault();notice.value='上传正在进行中，请等待当前批次完成或先核验原请求。';}}
-function beforeUnload(event:BeforeUnloadEvent){if(uploading){event.preventDefault();event.returnValue=''}}
+function beforeLeave(event:Event){if(uploading.value){event.preventDefault();notice.value='上传正在进行中，请等待当前批次完成或先核验原请求。';}}
+function beforeUnload(event:BeforeUnloadEvent){if(uploading.value){event.preventDefault();event.returnValue=''}}
 window.addEventListener('workspace-before-leave',beforeLeave);
 window.addEventListener('beforeunload',beforeUnload);
-onBeforeRouteLeave(()=>!uploading||(notice.value='上传正在进行中，请等待当前批次完成或先核验原请求。',false));
+onBeforeRouteLeave(()=>!uploading.value||(notice.value='上传正在进行中，请等待当前批次完成或先核验原请求。',false));
 </script>
  <template><section class="material-upload-page" :class="{'material-upload-embedded':embedded}">
   <div v-if="!embedded" class="upload-head"><p>保存位置：<strong>{{storageSourceName}}</strong></p></div>
