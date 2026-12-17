@@ -104,7 +104,10 @@ test('Catalog opt-in controls share the teleported theme and keep focus on dismi
   };
   for(const [width,height] of (screenshots?[[1280,720],[1440,900],[1920,1080]]:[[1280,720]])){
     await page.setViewportSize({width,height});
-    await panel.locator('.el-select__wrapper').filter({has:select}).click();
+    const selectWrapper=panel.locator('.el-select__wrapper').filter({has:select});
+    await selectWrapper.hover();
+    await selectWrapper.locator('.el-select__clear').click();
+    await selectWrapper.click();
     await expect(options.getByRole('option',{name:/已归档测试集/})).toBeDisabled();
     await expect(options.getByRole('option',{name:/低照度巡检/})).toBeVisible();
     await scene('catalog-multiselect',width,height);

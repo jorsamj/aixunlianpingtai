@@ -57,7 +57,7 @@ function openSize(size:'S'|'M'|'L'|'XL'){dialogSize.value=size;dialog.value=true
      <h3>输入与选择</h3>
      <div class="fields">
       <label>素材名称<el-input model-value="吸烟检测 01.jpg" aria-label="素材名称" clearable/></label>
-      <label>数据范围<el-select v-model="selected" multiple filterable collapse-tags placeholder="搜索数据范围" aria-label="搜索并多选"><el-option v-for="item in options" :key="item" :label="item" :value="item"/><el-option label="已归档测试集 · 无可用版本" value="disabled" disabled/></el-select></label>
+      <label>数据范围<el-select v-model="selected" multiple filterable clearable collapse-tags placeholder="搜索数据范围" aria-label="搜索并多选"><el-option v-for="item in options" :key="item" :label="item" :value="item"/><el-option label="已归档测试集 · 无可用版本" value="disabled" disabled/></el-select></label>
       <label>日期<el-date-picker v-model="date" type="date" placeholder="选择日期" aria-label="日期"/></label>
       <label>数量<el-input-number v-model="amount" :min="0" aria-label="数量"/></label>
      </div>
