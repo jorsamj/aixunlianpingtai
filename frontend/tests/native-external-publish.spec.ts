@@ -46,9 +46,10 @@ test('SPA external publish verifies remote state without submitting a local publ
 });
 
 test('algorithm library opens external publish as a dialog without replacing the background page',async({page},info)=>{
-  const algorithm={id:'a',name:'外部交付算法 A',algorithm_type:'yolo_ultralytics',source_type:'external',provider_type:'CHANG_LIAN',external_product_id:'product-1',trainable:false,version_count:1,current_version_id:'v'};
+  const algorithm={id:'a',name:'外部交付算法 A',algorithm_type:'yolo_ultralytics',source_type:'external',provider_type:'CHANG_LIAN',external_product_id:'product-1',trainable:false,version_count:2,current_version_id:'v2'};
   const version={id:'v',algorithm_id:'a',version_name:'版本 V1',training_status:'SUCCEEDED',external_publish_status:'PUBLISHED'};
-  const versionsPage={ok:true,project_id:'p',algorithm,items:[version],total:1,page:1,page_size:20,versions_deferred:false};
+  const version2={id:'v2',algorithm_id:'a',version_name:'版本 V2',training_status:'SUCCEEDED',external_publish_status:'PUBLISHED'};
+  const versionsPage={ok:true,project_id:'p',algorithm,items:[version,version2],total:2,page:1,page_size:20,versions_deferred:false};
   const status={
     ok:true,project_id:'p',
     algorithm:{id:'a',name:'外部交付算法 A',external_product_id:'product-1'},
@@ -81,7 +82,9 @@ test('algorithm library opens external publish as a dialog without replacing the
   await page.setViewportSize({width:1440,height:900});
   await page.goto('/app/#/projects/p/algorithms?algorithm=a');
   await expect(page.getByRole('link',{name:'外部交付算法 A',exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'版本操作：版本 V2',exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:'版本操作：版本 V1',exact:true})).toBeVisible();
+  await page.screenshot({path:info.outputPath('algorithm-detail-versions-1440x900.png'),animations:'disabled'});
   await page.getByRole('button',{name:'版本操作：版本 V1',exact:true}).click();
   await page.getByRole('menuitem',{name:'外部发布',exact:true}).click();
   const dialog=page.getByRole('dialog',{name:'外部发布',exact:true});
