@@ -1,5 +1,13 @@
 # AI 开发接续入口
 
+## 2026-12-17 · CL-AI-PRODUCT-DESIGN-SYSTEM-FINAL（最新，代码/定测完成，文档证据与 CI 收口）
+
+- **异常恢复后的实际状态**：已核对分支 `feature/external-algorithm-publishing`、VERSION `42.24.592`、无合并/rebase/Git 锁；远端仍为 `1a63b921aba5d12cf6e948c951bedf4aaf0cc184`（历史 FRS `49781025656` FAILURE，不复用）。本地提交链包含 `f3a0c20f89371d3627e9a991a6a78abdc51f4ccf`、`a2b8e5aa9cb73b01361f7732ac3bf14cb7349411`、`0749559337256bbf306e6032eb4967f022e7c00c`、`a717cc0a6eb86b51b0f068306536f5353c6e8234`、`c677064aa4f9815a8e02a8494bc1fd6f397bd584`、`2854bd45664a15299fb7d7d1daf7b053be84068e`、`4446132e7380dbb1aabdadc55ffa6b9a1957e1a2`。四份受保护未跟踪文档哈希保持原值。
+- **第一项任务复核结论**：原指令 5.1–5.10 的正式代码范围已实际完成并复核，不是只凭提交存在。设计系统与共享控件（含旧品牌色回退清理）；算法库全套弹窗与焦点返回；素材库六状态/多标签/真实标注统计/密度/选择/详情/紧凑上传/Embedded；AI 目录、创建、审核、清洗与失败导出；训练报告五 Tab 与训练策略；存储重扫非图片质量/映射/同步确认；外部发布远端核对/合法回退均已落地。复核中发现的 `annotation-counts` 缺失、上传完成后的素材选择回传、交付/回退入口和不再有效的旧版本依赖记录均已修正或更新。
+- **验证边界**：`npm run build --prefix frontend` 通过；受影响定向前端测试分批通过（包括 app-shell、catalog、label、素材/选择/删除、AI 任务/审核/导出、转换配置历史、训练报告/策略、负样本、服务节点、模型交付、存储导入）；定向浏览器回归（原有失败用例及本轮涉及的算法库视觉/回执、素材视觉/工作流/真实删除、上传确认/图片上传、存储重扫、外部发布、清洗等）在隔离环境通过。新增 `native-external-publish`、`native-model-delivery-rollback` 与算法库转换记录→详情嵌套回归。原 FRS 基线 `49781025656` 的 50 项失败（39 frontend + 11 browser-navigation）对应失败用例均已在本地定向复跑中覆盖并修复；原有通过用例未全部在本地重复执行，50 项整体由最终精确 SHA 的 CI 再验。未本地执行全量 pytest、全量 Playwright、真实 CPU 训练或 20k-30k 压力测试；重型和余量交精确 SHA 的 GitHub-hosted CI。
+- **证据**：`docs/architecture/ui-evidence/vue-final/` 新增 64 张真实浏览器截图，旧 34 张保留，共 98 张；`manifest.md` 记录源码/测试提交、视口、缩放、夹具、采集测试和 GitHub Workflow/Artifact 约定。图片均由实际构建的 SPA/Embedded/Legacy 页面在隔离夹具下采集，100% 浏览器缩放；本模型无图像输入，仅核对非空/尺寸/来源/业务状态，视觉保持 `VISUAL_NOT_VERIFIED`。
+- **三状态与下一步**：`SOFTWARE_ACCEPTANCE=IMPLEMENTED / LOCALLY_VERIFIED / CI_PENDING`；`PRODUCT_VISUAL_ACCEPTANCE=VISUAL_NOT_VERIFIED`；`FIELD_ACCEPTANCE=BLOCKED / 独立授权`。下一步仅提交本文档/证据、推送当前完整提交链，随后查询一次最终精确 HEAD SHA 的 CI/Artifact 并按真实结果记录；不轮询、不重复触发、不引用旧 SHA 绿灯、不修改 main/发布/部署。CI 或 GPT 目视若发现真实失败，继续按失败 Job 修复；验收通过前不得把整个专项标记为验收完成。
+
 ## 2026-12-16 · VUE-FINAL-PRODUCT-RECTIFICATION（最新，定向产品整改）
 
 - 起点远端/本地 HEAD `c4be6d59a12d594155c4214e88a284c8dd6393d0`；本轮主源码与定向测试提交 `43f4e99e296e26768d44341484800813e98b58ca`；后续返回优先级补修提交 `e967c4ce2`，素材标签服务端多选补修提交 `33f623458`。VERSION `42.24.592`，PR #18 Open Draft，分支 `feature/external-algorithm-publishing`；未改 main、未合并、未发布 Tag。

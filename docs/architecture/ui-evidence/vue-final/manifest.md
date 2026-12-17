@@ -1,6 +1,6 @@
 # Vue Final 代表性 UI 截图清单
 
-更新日期：2026-12-16（Asia/Shanghai）。
+更新日期：2026-12-17（Asia/Shanghai）；2026-12-16 原清单保留历史，最新补充见文末。
 
 - 截图生成方式：实际构建后的独立 Vue SPA / Embedded 页面；普通页面使用真实 Chrome 与隔离 HTTP 夹具；训练创建弹窗使用真实 Chrome 浏览器缩放 125%/150%（`chrome.settingsPrivate.setDefaultZoom`，真实 `devicePixelRatio`），不使用 CSS zoom 冒充。
 - 本轮视觉整改的页面源码对应提交：`8ad8a5e3b304ce996d6bf96e2e061e73af078b83`；训练报告语义修复与合法配置真实 150% 创建场景的页面/测试源码提交：`bbdc4ae7ca19f0e5445d8d73a6d54a1b099f7e03`；统一 Vue 正式工作区入口、返回来源、Embedded 原生素材/ZIP 入口与新质量恢复链接的源码提交：`87d861c5b132584a2ed2f85722493a6d094b4264`；未修改的 AI 失败导出截图仍来自 `2b94f0dab026c149bb3ee0102ea4f3a6c7ccea96`。逐图见 `source_commit_sha`。
@@ -72,4 +72,142 @@
 ## 尚未截图 / 仍需人工目视
 
 - 母模型扫描与安装弹窗、训练详情完整弹窗、ZIP 确认、人工标注/AI 审核复杂弹窗的本轮新增精修未全部重新截图；沿用精确历史 Artifact 或由最新 FRS Run 补齐。
-- 仓库截图共 34 张；本轮新增 11 张素材库、统一返回、Embedded 与训练任务整改截图，未重复上传旧 23 张未修改内容；清单逐图记录源码 SHA、视口、缩放与合成夹具类型。新截图待 GPT 独立目视复核；本模型会话无图像输入能力，只核对尺寸、非空、来源和界面断言，视觉最终判断保持 `VISUAL_NOT_VERIFIED`。
+- 仓库截图共 34 张；本轮新增 11 张素材库、统一返回、Embedded 与训练任务整改截图，未重复上传旧 23 张未修改内容；清单逐图记录源码 SHA、视口、缩放与合成夹具类型。新截图待 GPT 独立目视复核；本模型会话无图像输入能力，只核对尺寸、非空、来源和界面断言，视觉最终判断保持 `VISUAL_NOT_VERIFIED`。（以上为 2026-12-16 时点；2026-12-17 追加后仓库共 98 张，见文末补充。）
+
+
+## 2026-12-17 · CL-AI-PRODUCT-DESIGN-SYSTEM-FINAL 最终补充（最新）
+
+- **当前目标与基线**：本专项在 `feature/external-algorithm-publishing`、PR #18（Open Draft）、VERSION `42.24.592` 下继续；远端起点仍为 `1a63b921aba5d12cf6e948c951bedf4aaf0cc184`（其 FRS `49781025656` FAILURE 为历史结果，未复用为通过）。本地已完成并提交 `f3a0c20f89371d3627e9a991a6a78abdc51f4ccf`、`a2b8e5aa9cb73b01361f7732ac3bf14cb7349411`，以及设计色、共享控件、截图采集与外部发布/回退测试补修 `0749559337256bbf306e6032eb4967f022e7c00c`、`a717cc0a6eb86b51b0f068306536f5353c6e8234`、`c677064aa4f9815a8e02a8494bc1fd6f397bd584`、`2854bd45664a15299fb7d7d1daf7b053be84068e`、`4446132e7380dbb1aabdadc55ffa6b9a1957e1a2`。本清单中的新增截图对应的页面/采集测试源码提交为 `4446132e7380dbb1aabdadc55ffa6b9a1957e1a2`（截图在证据提交前由同一工作树生成）。本次证据提交只追加截图与文档，不再改页面源码。
+- **本轮新增**：64 张真实浏览器截图，目录旧 34 张全部保留，当前共 **98 张**。全部为实际构建后的 SPA / Embedded / Legacy 页面（真实 Chrome，逐图视口见下）；本轮新增图均为 **100% 浏览器默认缩放、`deviceScaleFactor=1`**，未使用 CSS zoom 或伪造缩放；未重新生成此前 125%/150% 浏览器缩放的旧图。全部使用合成 HTTP 夹具或隔离测试服务器，不含真实用户数据、生产数据库、生产素材、真实凭据或生产地址。未在本地执行全量 pytest / 全量 Playwright / 真实 CPU 训练 / 20k-30k 压测；重型回归交 GitHub-hosted。
+- **软件状态（如实）**：本轮页面/测试代码 `npm run build --prefix frontend`、受影响的定向前端与浏览器合同已在隔离环境通过；不等于 GitHub-hosted CI 已通过。`SOFTWARE_ACCEPTANCE=LOCALLY_VERIFIED / CI_PENDING`；`PRODUCT_VISUAL_ACCEPTANCE=VISUAL_NOT_VERIFIED`；`FIELD_ACCEPTANCE=BLOCKED / 独立授权`。本模型无图像输入能力，只验证 PNG 非空/尺寸、来源、DOM/业务状态与测试断言；最终视觉判断待 GPT 独立目视。
+- **Workflow / Artifact / GitHub**：
+  - 仓库分支：<https://github.com/jorsamj/aixunlianpingtai/tree/feature/external-algorithm-publishing>；PR #18：<https://github.com/jorsamj/aixunlianpingtai/pull/18>。
+  - 现有工作流 `.github/workflows/frontend-runtime-stabilization.yml`（Frontend Runtime Stabilization）：<https://github.com/jorsamj/aixunlianpingtai/blob/4446132e7380dbb1aabdadc55ffa6b9a1957e1a2/.github/workflows/frontend-runtime-stabilization.yml>。本轮算法库/素材库真实浏览器证据由该工作流既有的 `vue-algorithm-library-visual.spec.mjs`、`vue-material-filter-visual.spec.mjs` 采集，现有 Artifact 名称沿用 `p1z-workbench-<sha>`（工作流中该 job 同时运行这些视觉用例）；前端定向测试截图/Artifact 沿用 `vue-catalog-preview-<sha>`；现有浏览器分片 Artifact 沿用 `ai-annotation-ui-<sha>-shard-*`。未新建第二套 Workflow、Artifact 或截图系统。
+  - 本清单截图由本地隔离 Playwright 以同一精确工作树生成；新源码/测试提交的 CI 与精确 Artifact 编号在推送后查询一次并写入最终交付回执。**目前尚未取得 `4446132e7` 的 CI/Artifact 结果，不能声称其已通过或把这些图冒充为该 Run 的 Artifact。**
+- **截图采集入口**（均为既有测试/浏览器配置，未新增截图框架）：`tests/browser/vue-algorithm-library-visual.spec.mjs`、`tests/browser/vue-material-filter-visual.spec.mjs`、`frontend/tests/catalog-preview.spec.ts`（`MC_UX_CONTROLS_EVIDENCE`）、`frontend/tests/native-ai-create.spec.ts`、`frontend/tests/native-ai-review.spec.mjs`、`frontend/tests/native-ai-task-actions.spec.ts`、`frontend/tests/native-cleaning.spec.mjs`、`frontend/tests/ai-tasks.spec.ts`、`frontend/tests/native-ai-task-export.spec.ts`、`frontend/tests/native-training-report.spec.ts`、`frontend/tests/training-presets-config.spec.ts`、`frontend/tests/native-conversion-history.spec.ts`（`MC_UI3E_EVIDENCE`）、`frontend/tests/native-model-delivery.spec.ts`、`frontend/tests/native-model-delivery-rollback.spec.ts`、`frontend/tests/native-external-publish.spec.ts`、`frontend/tests/storage-import.spec.ts`、`tests/browser/storage-source.spec.mjs`、`tests/browser/external-algorithm-publish.spec.mjs`。
+
+### A. 算法库主视图与嵌套弹窗（12 张）
+
+- 宿主与入口：独立 SPA，`/app/#/projects/{id}/algorithms`；弹窗态通过 `algorithm` / `version` / `report_version` / `conversions` / `conversion_job` 等既有 query 层打开，保持算法库卡片背景。采集测试为 `tests/browser/vue-algorithm-library-visual.spec.mjs`（前 10 张）与 `frontend/tests/native-conversion-history.spec.ts`（后 2 张）。前 10 张使用隔离测试服务器与真实隔离项目/3 个算法数据；后 2 张使用前端 HTTP 夹具（转换历史/详情）。源码/测试提交与缩放同上。
+
+| 文件 | 视口 | 业务状态 |
+|---|---|---|
+| `final-algorithm-library-1366x768.png` | 1366×768 | 算法库总览；3 个非空算法卡片、筛选与状态 |
+| `final-algorithm-library-1440x900.png` | 1440×900 | 算法库总览；标准桌面视口 |
+| `final-algorithm-library-1920x1080.png` | 1920×1080 | 算法库总览；大屏视口 |
+| `final-algorithm-library-hover-1440x900.png` | 1440×900 | 算法卡片悬停反馈 |
+| `final-algorithm-library-more-menu-1440x900.png` | 1440×900 | 卡片“更多操作”菜单展开（算法报告/基本编辑/删除算法） |
+| `final-algorithm-library-combined-filters-1440x900.png` | 1440×900 | 算法类型、行业与搜索组合筛选后仅保留目标算法 |
+| `final-algorithm-library-create-1440x900.png` | 1440×900 | 新建本地算法弹窗 |
+| `final-algorithm-library-details-1440x900.png` | 1440×900 | 算法详情与版本弹窗（算法库背景保留） |
+| `final-algorithm-library-report-1440x900.png` | 1440×900 | 算法报告弹窗 |
+| `final-algorithm-library-empty-1440x900.png` | 1440×900 | 搜索未登记算法后的空态 |
+| `final-algorithm-library-conversion-history-1440x900.png` | 1440×900 | 算法库背景上的“转换记录”弹窗 |
+| `final-algorithm-library-conversion-detail-1440x900.png` | 1440×900 | 从转换记录嵌套打开的“转换任务详情”弹窗 |
+
+### B. 素材库、素材详情与上传（15 张）
+
+- 主素材库（前 12 张）宿主为独立 SPA，默认入口 `/app/#/projects/{id}/materials`；隔离测试服务器提供 12 张合成 BMP 素材；采集测试 `tests/browser/vue-material-filter-visual.spec.mjs`。上传直达页（1 张）入口 `/materials/upload?back=…&returnTo=…`；Embedded 2 张入口 `/?vue_material_library=1 → 素材库正式浏览`。源码/测试提交与 100% 缩放同上。
+
+| 文件 | 视口 | 业务状态 |
+|---|---|---|
+| `final-material-library-grid-1440x900.png` | 1440×900 | 12 张合成素材，标准 5 列网格，顶部仅“上传素材/更多操作”，状态 Tab 保留 |
+| `final-material-library-grid-1280x720.png` | 1280×720 | 标准网格 4 列，无横向溢出 |
+| `final-material-density-large-1440x900.png` | 1440×900 | 大图密度模式；普通浏览不常驻复选框 |
+| `final-material-density-compact-1440x900.png` | 1440×900 | 紧凑密度模式 |
+| `final-material-card-hover-1440x900.png` | 1440×900 | 卡片悬停，选择复选框按设计显示 |
+| `final-material-library-list-1440x900.png` | 1440×900 | 列表模式；文件名、标注状态、标签/框数、来源、创建时间与操作 |
+| `final-material-library-filter-1440x900.png` | 1440×900 | 筛选弹层：标签多选、导入批次、质量、数据集、日期、应用/取消/重置 |
+| `final-material-filter-chips-1440x900.png` | 1440×900 | 多个已应用服务端筛选条件以 chips 显示 |
+| `final-material-filter-chip-removed-1440x900.png` | 1440×900 | 键盘移除一个已应用条件，其余条件保留 |
+| `final-material-library-selection-1440x900.png` | 1440×900 | 已选 2 张；底部批量栏显示跨页选择、排除与清除 |
+| `final-material-library-detail-1440x900.png` | 1440×900 | 图片优先的素材详情弹窗：原图查看、缩放/平移、标注框与右侧信息栏 |
+| `final-material-library-upload-dialog-1440x900.png` | 1440×900 | 紧凑上传业务弹窗：保存位置与“图片上传/ZIP 导入”页签 |
+| `final-material-upload-return-1440x900.png` | 1440×900 | 上传直达页；单一主返回“返回素材库”，旧版兼容返回收进“更多兼容入口”（展开状态已断言） |
+| `final-material-embedded-1440x900.png` | 1440×900 | Embedded 素材库复用同一只读图库与展示规范 |
+| `final-material-embedded-more-1440x900.png` | 1440×900 | Embedded 素材库“更多操作”展开：数据集、负样本池、标签、旧版兼容治理 |
+
+### C. 共享控件与 Teleport 浮层（4 张）
+
+- 宿主为 Embedded Catalog Preview，入口 `/preview-fixture?vue_catalog_preview=1&ux_controls_preview=1`；前端 HTTP 合成夹具；采集测试 `frontend/tests/catalog-preview.spec.ts`（`MC_UX_CONTROLS_EVIDENCE`）。源码/测试提交与 100% 缩放同上。
+
+| 文件 | 视口 | 业务状态 |
+|---|---|---|
+| `final-control-gallery-multiselect-1440x900.png` | 1440×900 | 共享控件展示页；数据范围多选列表展开（含可选/禁用项） |
+| `final-shared-date-panel-1440x900.png` | 1440×900 | 共享日期选择面板展开，Teleport 主题与宽度约束 |
+| `final-shared-dialog-1440x900.png` | 1440×900 | 共享示例对话框；外挂 Teleport，主色 `#315be8`，焦点返回验证 |
+| `final-shared-drawer-1440x900.png` | 1440×900 | 共享示例抽屉；Teleport 主题与关闭后焦点返回验证 |
+
+### D. AI 标注任务、创建、审核与自动清洗（7 张）
+
+- 全部为隔离 HTTP 夹具（任务/素材/候选/模型配置/标注标签/清洗范围），真实 Chrome；源码/测试提交与 100% 缩放同上。
+
+| 文件 | 宿主与入口 | 视口 | 采集测试 | 业务状态 |
+|---|---|---|---|---|
+| `final-ai-tasks-1280x720.png` | Embedded 内嵌 Vue；`/ai-fixture?vue_ai_tasks=1` | 1280×720 | `frontend/tests/ai-tasks.spec.ts` | 自动标注及清洗目录；统一 Tab、失败状态危险色、目录未暴露数值使失败/总数未知 |
+| `final-ai-create-modal-1440x900.png` | 独立 SPA；`/app/#/projects/p/ai/tasks?create=1…` | 1440×900 | `frontend/tests/native-ai-create.spec.ts` | AI 标注任务创建弹窗；冻结大范围选择、审核标签选项与模型配置 |
+| `final-ai-review-workbench-1440x900.png` | 独立 SPA；`/app/#/projects/review-project/ai/tasks/review-a/review` | 1440×900 | `frontend/tests/native-ai-review.spec.mjs` | AI 审核三栏工作台；密集候选与筛选、图片候选、批量动作 |
+| `final-ai-review-workspace-1920.png` | 独立 SPA；同一审核工作台 | 1920×1080 | `frontend/tests/native-ai-review.spec.mjs` | 1920 宽视口布局 |
+| `final-ai-task-detail-1440x900.png` | 独立 SPA；`/app/#/projects/p/ai/tasks` 任务详情 | 1440×900 | `frontend/tests/native-ai-task-actions.spec.ts` | AI 任务详情弹窗；真实进度、状态与操作 |
+| `final-ai-task-export-1440x900.png` | 独立 SPA；AI 任务详情失败记录 | 1440×900 | `frontend/tests/native-ai-task-export.spec.ts` | 失败分页导出/诊断证据 |
+| `final-ai-cleaning-1440x900.png` | 独立 SPA；`/app/#/projects/{id}/ai/cleaning` | 1440×900 | `frontend/tests/native-cleaning.spec.mjs` | 自动清洗任务创建范围确认与预检 |
+
+### E. 训练报告与训练策略（11 张）
+
+- 训练报告前 10 张：独立 SPA，`/training/tasks?query=needle&status=FAILED|SUCCEEDED → 训练报告` 及既有版本报告入口；采集测试 `frontend/tests/native-training-report.spec.ts`；前端 HTTP 夹具，全部为**合成指标/合成任务，非真实训练结果**。训练策略 1 张：独立 SPA，`/app/#/projects/p/training-presets`；采集测试 `frontend/tests/training-presets-config.spec.ts`；前端 HTTP 策略夹具。源码/测试提交与 100% 缩放同上。
+
+| 文件 | 视口 | 业务状态 |
+|---|---|---|
+| `final-training-report-overview-1440x900.png` | 1440×900 | 训练概况首屏：报告状态/实际训练结果与来源可见，四项核心指标按来源切换，完整技术证据默认折叠 |
+| `final-training-report-success-summary-1440x900.png` | 1440×900 | 成功训练夹具：归档 best.pt（Epoch 3）、最终 Epoch（Epoch 6）与独立 Test 分离展示 |
+| `final-training-report-receipt-1440x900.png` | 1440×900 | 归档模型绑定证据展开；best.pt 与 last.pt 身份/保存轮次/阶段独立 |
+| `final-training-report-history-1280x720.png` | 1280×720 | 训练过程 Tab：Val 指标趋势图与 Epoch 行（缺失显示未提供） |
+| `final-training-report-evaluation-1280x720.png` | 1280×720 | 独立评测 Tab：冻结范围与评测协议可展开，评测完成状态 |
+| `final-training-report-samples-1280x720.png` | 1280×720 | 样本诊断 Tab：评测图片数、已记录误差样本等真实计数 |
+| `final-training-report-trace-1280x720.png` | 1280×720 | 训练溯源 Tab：身份、来源、基础版本与冻结证据 |
+| `final-training-report-success-trace-1280x720.png` | 1280×720 | 成功夹具训练溯源；长 SHA 省略且可复制、无对象占位符 |
+| `final-training-report-hard-sample-1440x900.png` | 1440×900 | 困难样本与继续训练 Tab：部分采纳回执与继续训练入口 |
+| `final-training-report-hard-sample-review-1440x900.png` | 1440×900 | 困难样本已审核候选核对与采纳前状态 |
+| `final-training-presets-1440x900.png` | 视口 1440×900 / 整页 1440×1038 | 训练策略页：首次/迭代训练切换，表单分组、高级参数与保存状态 |
+
+### F. 转换配置、转换记录与转换详情（6 张）
+
+- 独立 SPA，真实 Chrome，前端 HTTP 夹具；采集测试 `frontend/tests/native-conversion-history.spec.ts`（转换配置 5 张可使用 `MC_UI3E_EVIDENCE` 三视口，但本清单只取 1440×900）；源码/测试提交与 100% 缩放同上。
+
+| 文件 | 视口 | 入口与业务状态 |
+|---|---|---|
+| `final-conversion-create-source-1440x900.png` | 1440×900 | 算法库背景上的“创建模型转换”弹窗；源模型下拉展开，仅可选有效版本 |
+| `final-conversion-create-resource-1440x900.png` | 1440×900 | 目标芯片/转换资源配置下拉展开；不可用环境显示禁用原因 |
+| `final-conversion-create-rknn-1440x900.png` | 1440×900 | RKNN/RK3588/工具链参数已解析，配置检查面板通过 |
+| `final-conversion-create-onnx-1440x900.png` | 1440×900 | 切换 ONNX CPU 导出后不保留 RKNN 相关参数，解析到 ONNX 资源 |
+| `final-conversion-create-receipt-unknown-1440x900.png` | 1440×900 | 转换创建回执丢失场景：保留原请求并显示“待核验”，不自动重复提交 |
+| `final-conversion-detail-1280x720.png` | 视口 1280×720 / 整页 1280×1694 | 转换任务详情页（直接 SPA 入口）；源模型身份、产物与技术证据 |
+
+### G. 模型交付与外部发布（4 张）
+
+- 独立 SPA 或 Legacy 兼容入口，真实 Chrome；源码/测试提交与 100% 缩放同上。
+
+| 文件 | 视口 | 宿主与路由 | 采集测试 | 业务状态 |
+|---|---|---|---|---|
+| `final-model-delivery-1280x720.png` | 1280×720 | 独立 SPA；`/app/#/projects/p/algorithms/a/versions/v/delivery` | `frontend/tests/native-model-delivery.spec.ts` | 模型交付页；当前阶段、阻断项、发布预检、产物表与确认入口 |
+| `final-model-delivery-rollback-1440x900.png` | 1440×900 | 独立 SPA；算法库 `?algorithm=a&delivery_version=v` 弹窗 | `frontend/tests/native-model-delivery-rollback.spec.ts` | 模型交付弹窗；“更多交付操作”展开，合法当前版本显示“核对远端状态”和“回退上一版本” |
+| `final-external-publish-confirm-1440x900.png` | 1440×900 | Legacy 宿主；`/` → 新畅联外部发布确认弹窗 | `tests/browser/external-algorithm-publish.spec.mjs`（隔离测试服务器 + 真实隔离项目/算法/版本） | 外部发布确认；保留核心身份、可选元数据与显式确认，未自动发布 |
+| `final-external-publish-remote-check-1440x900.png` | 1440×900 | 独立 SPA；`/app/#/projects/p/external-publish?algorithm=a&version=v` | `frontend/tests/native-external-publish.spec.ts`（前端 HTTP 夹具） | 点击“核对远端状态”后显示远端对账完成；无任何 `/publish` 本地提交，原发布记录仍为权威 |
+
+### H. 存储管理、导入与重扫（5 张）
+
+- 前 4 张：独立 SPA，前端 HTTP 夹具；采集测试 `frontend/tests/storage-import.spec.ts`，路由为 `/app/#/projects/p/storage`（分区/导入弹窗）；第 5 张：独立 SPA，隔离测试服务器 + S3/重扫 HTTP 夹具（YOLO），采集测试 `tests/browser/storage-source.spec.mjs`。源码/测试提交与 100% 缩放同上。
+
+| 文件 | 视口 | 业务状态 |
+|---|---|---|
+| `final-storage-management-1440x900.png` | 1440×900 | 存储管理连接分区；存储来源状态与服务端数据 |
+| `final-storage-archive-1440x900.png` | 1440×900 | 产物归档分区 |
+| `final-storage-lifecycle-1440x900.png` | 1440×900 | 容量与生命周期分区 |
+| `final-storage-import-dialog-1440x900.png` | 1440×900 | 从存储导入素材向导；来源选择、扫描与待确认状态 |
+| `final-storage-rescan-yolo-1440x900.png` | 1440×900 | 存储重扫弹窗；YOLO 类别映射、标注策略、质量报告确认与冲突策略可见；确认前状态 |
+
+### 旧清单约定
+
+- 以上 64 张为 2026-12-17 新增；本文件上方 2026-12-16 的 34 张及历史 SHA 未删除、未覆盖。当前仓库 PNG 共 98 张。
+- 本模型无图像输入能力，不能对截图做真实目视验收；新增图仅核对了文件非空、PNG 尺寸（逐图视口与两张整页图的整页高度已在行内区分）、采集测试非空状态与服务端/前端数据来源，不把“测试通过或截图存在”写成 `VISUAL_PASS`。视觉验收保持 `VISUAL_NOT_VERIFIED`。
+- 相同截图采集测试与 CI 工作流在最终推送后按其精确 SHA 的 GitHub Actions Run/Artifact 核对；此前 `1a63b921a` 的 FRS `49781025656` FAILURE 与更早的旧 SHA 绿灯均不作为本轮通过证据。
