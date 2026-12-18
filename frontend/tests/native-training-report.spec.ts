@@ -17,7 +17,7 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   const reviewSampleImages:Record<string,{id:string;fill:string}>={
     'frame.png':{id:'i',fill:'#2f6fed'}, 'frame-b.png':{id:'i2',fill:'#d64545'}, 'frame-c.png':{id:'i3',fill:'#32965a'},
   };
-  let failNextReviewPage=false, failReviewImageId='';
+  let failNextReviewPage=false, failReviewImageId='',failNextReviewRead=false;
   let existingReviewFeedback:{imageId:string;status:string;observation:string;note:string}|null=null;
   let reviewPosts=0;
   const reportBase={ok:true,project_id:'p',job_id:'t',algorithm_id:'a',version_id:'v',state:'AVAILABLE',
@@ -138,6 +138,10 @@ test('native report preserves task origin, pages history, and reads frozen evalu
       return route.fulfill({json:{...identity,filter_evidence_complete:true,diagnostic_low_confidence_threshold:.5,items:rows}});
     }
     if(path===version+'/review'&&method==='GET'){
+      if(failNextReviewRead){
+        failNextReviewRead=false;
+        return route.fulfill({status:503,json:{detail:'合成复核回执读取失败'}});
+      }
       const existing=existingReviewFeedback&&existingReviewFeedback.imageId===url.searchParams.get('image_id')?existingReviewFeedback:null;
       return route.fulfill({json:{ok:true,feedback:existing?{
         id:'review-'+existing.imageId,project_id:'p',algorithm_id:'a',version_id:'v',input_sha256:digest,status:existing.status,note:existing.note,
@@ -358,6 +362,21 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   await page.getByRole('option',{name:'模型错误',exact:true}).click();
   await expect(reviewDialog.locator('.evaluation-review-form .el-select')).toContainText('模型错误');
   await note.fill('尚未提交的复核说明');
+  failNextReviewRead=true;
+  const failedRecheck=page.waitForResponse(response=>{
+    const url=new URL(response.url());return response.request().method()==='GET'&&url.pathname===version+'/review'&&url.searchParams.get('image_id')==='i'&&response.status()===503;
+  });
+  await reviewDialog.getByRole('button',{name:'核对原回执',exact:true}).click();
+  await failedRecheck;
+  await expect(reviewDialog.getByRole('alert')).not.toHaveCount(0);
+  await expect(reviewDialog.locator('.evaluation-review-form .el-select')).toContainText('模型错误');
+  await expect(note).toHaveValue('尚未提交的复核说明');
+  await reviewDialog.getByText('复核意见单独保存。冻结 Test、正式标注和训练数据保持原样。',{exact:true}).click();
+  let failedReadAsked=false;
+  page.once('dialog',async dialog=>{failedReadAsked=true;await dialog.dismiss()});
+  await page.keyboard.press('ArrowRight');
+  await expect(reviewDialog).toContainText('frame.png');
+  expect(failedReadAsked).toBe(true);
   const emptyRecheck=page.waitForResponse(response=>{
     const url=new URL(response.url());return response.request().method()==='GET'&&url.pathname===version+'/review'&&url.searchParams.get('image_id')==='i';
   });
@@ -394,9 +413,11 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   await page.screenshot({path:info.outputPath('experience-r2-final-review-persisted-recheck-1280x720.png'),animations:'disabled'});
   existingReviewFeedback={imageId:'i3',status:'confirmed',observation:'hard_sample',note:'已确认说明'};
   await reviewDialog.getByText('复核意见单独保存。冻结 Test、正式标注和训练数据保持原样。',{exact:true}).click();
-  page.once('dialog',dialog=>dialog.accept());
+  let persistedAsked=false;
+  page.once('dialog',async dialog=>{persistedAsked=true;await dialog.accept()});
   await page.keyboard.press('ArrowRight');
   await reviewImage('frame-c.png','i3');
+  expect(persistedAsked).toBe(true);
   await expect(reviewDialog).toContainText('回执 review-i3 · 困难样本');
   await expect(reviewDialog).toContainText('已确认说明');
   await expect(reviewDialog.getByRole('textbox',{name:'复核说明',exact:true})).toHaveCount(0);
