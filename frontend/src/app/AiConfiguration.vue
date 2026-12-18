@@ -4,6 +4,7 @@ import { ElMessageBox } from 'element-plus';
 import { useRoute } from 'vue-router';
 import AiModelDiagnostics from './AiModelDiagnostics.vue';
 import AiPromptSettings from './AiPromptSettings.vue';
+import WorkspacePageActions from '../components/WorkspacePageActions.vue';
 import { deleteModel, readModels, readPrompts, saveModel, setModelAvailability, type ModelConfig, type ModelSettings, type PromptConfig } from '../api/ai-configuration';
 
 const route = useRoute();
@@ -253,12 +254,14 @@ onBeforeUnmount(() => controller.abort());
 
 <template>
   <div class="ai-configuration">
+    <WorkspacePageActions>
+      <el-button type="primary" :disabled="loadingModels || saving || modelWriteUnconfirmed || !!modelLoadError" @click="editModel()">新增视觉模型</el-button>
+    </WorkspacePageActions>
     <section class="panel settings-panel">
       <header class="section-head">
         <h2>视觉模型管理</h2>
         <div class="actions">
           <el-button class="workspace-action-ghost" :disabled="loadingModels" @click="reloadModels">刷新视觉模型</el-button>
-          <el-button type="primary" :disabled="loadingModels || saving || modelWriteUnconfirmed || !!modelLoadError" @click="editModel()">新增视觉模型</el-button>
         </div>
       </header>
       <details class="reference-note"><summary>参考素材与凭据说明</summary>
