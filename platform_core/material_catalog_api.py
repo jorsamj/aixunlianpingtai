@@ -10,11 +10,24 @@ def create_material_reader_router(service: Callable[[], MaterialCatalogService])
 
     @router.get('/api/v61/projects/{project_id}/materials')
     def list_materials_v61(project_id: str, cursor: Optional[str]=None, limit: int=100, page: Optional[int]=None, page_size: Optional[int]=None, query: str='', storage_source_id: Optional[List[str]]=Query(default=None), processing_status: Optional[str]=None, label: Optional[List[str]]=Query(default=None), annotated: Optional[bool]=None, annotation_state: Optional[Literal['all', 'unannotated', 'annotated', 'confirmed_empty', 'partial', 'needs_review']]=None, sample_kind: Optional[Literal['positive', 'negative']]=None, source_batch_id: Optional[str]=None, quality_status: Optional[Literal['pending_decision', 'processed', 'issue']]=None, created_from: Optional[str]=None, created_to: Optional[str]=None, reader_view: bool=False, dataset_id: Optional[str]=None):
-        return service().list_materials_v61(project_id, cursor, limit, page, page_size, query, storage_source_id, processing_status, label, annotated, annotation_state, sample_kind=sample_kind, source_batch_id=source_batch_id, quality_status=quality_status, created_from=created_from, created_to=created_to, reader_view=reader_view, dataset_id=dataset_id)
+        return service().list_materials_v61(
+            project_id=project_id, cursor=cursor, limit=limit, page=page, page_size=page_size,
+            query=query, storage_source_id=storage_source_id, processing_status=processing_status,
+            label=label, annotated=annotated, annotation_state=annotation_state,
+            sample_kind=sample_kind, source_batch_id=source_batch_id, quality_status=quality_status,
+            created_from=created_from, created_to=created_to, reader_view=reader_view, dataset_id=dataset_id,
+        )
 
     @router.get('/api/v61/projects/{project_id}/materials/ids')
     def list_material_ids_v61(project_id: str, cursor: Optional[str]=None, limit: int=Query(1000, ge=1, le=50000), query: str='', storage_source_id: Optional[List[str]]=Query(default=None), processing_status: Optional[str]=None, label: Optional[List[str]]=Query(default=None), annotated: Optional[bool]=None, annotation_state: Optional[Literal['all', 'unannotated', 'annotated', 'confirmed_empty', 'partial', 'needs_review']]=None, sample_kind: Optional[Literal['positive', 'negative']]=None, source_batch_id: Optional[str]=None, quality_status: Optional[Literal['pending_decision', 'processed', 'issue']]=None, created_from: Optional[str]=None, created_to: Optional[str]=None, narrow: bool=False, expected_revision: Optional[int]=None, dataset_id: Optional[str]=None):
-        return service().list_material_ids_v61(project_id, cursor, limit, query, storage_source_id, processing_status, label, annotated, annotation_state, sample_kind=sample_kind, source_batch_id=source_batch_id, quality_status=quality_status, created_from=created_from, created_to=created_to, narrow=narrow, expected_revision=expected_revision, dataset_id=dataset_id)
+        return service().list_material_ids_v61(
+            project_id=project_id, cursor=cursor, limit=limit, query=query,
+            storage_source_id=storage_source_id, processing_status=processing_status,
+            label=label, annotated=annotated, annotation_state=annotation_state,
+            sample_kind=sample_kind, source_batch_id=source_batch_id, quality_status=quality_status,
+            created_from=created_from, created_to=created_to, narrow=narrow,
+            expected_revision=expected_revision, dataset_id=dataset_id,
+        )
 
     @router.get('/api/v61/projects/{project_id}/materials/annotation-counts')
     def material_annotation_counts_v61(project_id: str, query: str='', storage_source_id: Optional[List[str]]=Query(default=None), processing_status: Optional[str]=None, label: Optional[List[str]]=Query(default=None), annotated: Optional[bool]=None, annotation_state: Optional[Literal['all', 'unannotated', 'annotated', 'confirmed_empty', 'partial', 'needs_review']]=None, sample_kind: Optional[Literal['positive', 'negative']]=None, source_batch_id: Optional[str]=None, quality_status: Optional[Literal['pending_decision', 'processed', 'issue']]=None, created_from: Optional[str]=None, created_to: Optional[str]=None, dataset_id: Optional[str]=None):

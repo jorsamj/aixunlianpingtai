@@ -2564,12 +2564,25 @@ def _material_catalog_service() -> MaterialCatalogService:
 app.include_router(create_material_reader_router(_material_catalog_service))
 
 
-def list_materials_v61(project_id: str, cursor: Optional[str]=None, limit: int=100, page: Optional[int]=None, page_size: Optional[int]=None, query: str='', storage_source_id: Optional[List[str]]=Query(default=None), processing_status: Optional[str]=None, label: Optional[List[str]]=Query(default=None), annotated: Optional[bool]=None, annotation_state: Optional[Literal['unannotated', 'annotated', 'confirmed_empty', 'partial', 'needs_review']]=None, source_batch_id: Optional[str]=None, quality_status: Optional[Literal['pending_decision', 'processed', 'issue']]=None, created_from: Optional[str]=None, created_to: Optional[str]=None, reader_view: bool=False):
-    return _material_catalog_service().list_materials_v61(project_id, cursor, limit, page, page_size, query, storage_source_id, processing_status, label, annotated, annotation_state, source_batch_id, quality_status, created_from, created_to, reader_view)
+def list_materials_v61(project_id: str, cursor: Optional[str]=None, limit: int=100, page: Optional[int]=None, page_size: Optional[int]=None, query: str='', storage_source_id: Optional[List[str]]=Query(default=None), processing_status: Optional[str]=None, label: Optional[List[str]]=Query(default=None), annotated: Optional[bool]=None, annotation_state: Optional[Literal['unannotated', 'annotated', 'confirmed_empty', 'partial', 'needs_review']]=None, source_batch_id: Optional[str]=None, quality_status: Optional[Literal['pending_decision', 'processed', 'issue']]=None, created_from: Optional[str]=None, created_to: Optional[str]=None, reader_view: bool=False, sample_kind: Optional[Literal['positive', 'negative']]=None, dataset_id: Optional[str]=None):
+    return _material_catalog_service().list_materials_v61(
+        project_id=project_id, cursor=cursor, limit=limit, page=page, page_size=page_size,
+        query=query, storage_source_id=storage_source_id, processing_status=processing_status,
+        label=label, annotated=annotated, annotation_state=annotation_state,
+        sample_kind=sample_kind, source_batch_id=source_batch_id, quality_status=quality_status,
+        created_from=created_from, created_to=created_to, reader_view=reader_view, dataset_id=dataset_id,
+    )
 
 
-def list_material_ids_v61(project_id: str, cursor: Optional[str]=None, limit: int=1000, query: str='', storage_source_id: Optional[List[str]]=Query(default=None), processing_status: Optional[str]=None, label: Optional[List[str]]=Query(default=None), annotated: Optional[bool]=None, annotation_state: Optional[Literal['unannotated', 'annotated', 'confirmed_empty', 'partial', 'needs_review']]=None, source_batch_id: Optional[str]=None, quality_status: Optional[Literal['pending_decision', 'processed', 'issue']]=None, created_from: Optional[str]=None, created_to: Optional[str]=None, narrow: bool=False, expected_revision: Optional[int]=None):
-    return _material_catalog_service().list_material_ids_v61(project_id, cursor, limit, query, storage_source_id, processing_status, label, annotated, annotation_state, source_batch_id, quality_status, created_from, created_to, narrow, expected_revision)
+def list_material_ids_v61(project_id: str, cursor: Optional[str]=None, limit: int=1000, query: str='', storage_source_id: Optional[List[str]]=Query(default=None), processing_status: Optional[str]=None, label: Optional[List[str]]=Query(default=None), annotated: Optional[bool]=None, annotation_state: Optional[Literal['unannotated', 'annotated', 'confirmed_empty', 'partial', 'needs_review']]=None, source_batch_id: Optional[str]=None, quality_status: Optional[Literal['pending_decision', 'processed', 'issue']]=None, created_from: Optional[str]=None, created_to: Optional[str]=None, narrow: bool=False, expected_revision: Optional[int]=None, sample_kind: Optional[Literal['positive', 'negative']]=None, dataset_id: Optional[str]=None):
+    return _material_catalog_service().list_material_ids_v61(
+        project_id=project_id, cursor=cursor, limit=limit, query=query,
+        storage_source_id=storage_source_id, processing_status=processing_status,
+        label=label, annotated=annotated, annotation_state=annotation_state,
+        sample_kind=sample_kind, source_batch_id=source_batch_id, quality_status=quality_status,
+        created_from=created_from, created_to=created_to, narrow=narrow,
+        expected_revision=expected_revision, dataset_id=dataset_id,
+    )
 
 
 def material_status_counts_v61(project_id: str, storage_source_id: Optional[List[str]]=Query(default=None)):

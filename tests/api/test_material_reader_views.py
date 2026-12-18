@@ -25,6 +25,49 @@ def test_material_reader_projection_is_paged_safe_and_full_detail_is_explicit(mo
     assert '/private' not in json.dumps(detail)
 
 
+def test_legacy_material_delegates_pass_reader_filters_and_projection_parameters(monkeypatch):
+    seen = {}
+
+    class FakeService:
+        def list_materials_v61(self, **kwargs):
+            seen["materials"] = kwargs
+            return {"items": []}
+
+        def list_material_ids_v61(self, **kwargs):
+            seen["ids"] = kwargs
+            return {"items": []}
+
+    monkeypatch.setattr(api, "_material_catalog_service", lambda: FakeService())
+    api.list_materials_v61(
+        "p", query="smoke", label=["fire"], annotation_state="confirmed_empty",
+        source_batch_id="batch-x", quality_status="processed",
+        created_from="2026-01-01", created_to="2026-01-31", reader_view=True,
+        sample_kind="negative", dataset_id="ds-fire",
+    )
+    api.list_material_ids_v61(
+        "p", limit=17, query="smoke", label=["fire"], annotation_state="confirmed_empty",
+        source_batch_id="batch-x", quality_status="processed",
+        created_from="2026-01-01", created_to="2026-01-31", narrow=True,
+        expected_revision=7, sample_kind="positive", dataset_id="ds-fire",
+    )
+    assert seen["materials"]["sample_kind"] == "negative"
+    assert seen["materials"]["source_batch_id"] == "batch-x"
+    assert seen["materials"]["quality_status"] == "processed"
+    assert seen["materials"]["created_from"] == "2026-01-01"
+    assert seen["materials"]["created_to"] == "2026-01-31"
+    assert seen["materials"]["reader_view"] is True
+    assert seen["materials"]["dataset_id"] == "ds-fire"
+    assert seen["ids"]["limit"] == 17
+    assert seen["ids"]["sample_kind"] == "positive"
+    assert seen["ids"]["source_batch_id"] == "batch-x"
+    assert seen["ids"]["quality_status"] == "processed"
+    assert seen["ids"]["created_from"] == "2026-01-01"
+    assert seen["ids"]["created_to"] == "2026-01-31"
+    assert seen["ids"]["narrow"] is True
+    assert seen["ids"]["expected_revision"] == 7
+    assert seen["ids"]["dataset_id"] == "ds-fire"
+
+
 def test_material_catalog_migration_preserves_original_openapi_surface():
     import re
     import app as application
