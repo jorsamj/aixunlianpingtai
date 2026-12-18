@@ -1,12 +1,37 @@
 import {uxSample} from './ux-sample-evidence';
 import {expect,test} from '@playwright/test';
+import {createHash} from 'node:crypto';
 import {resolve} from 'node:path';
 
 test('native report preserves task origin, pages history, and reads frozen evaluation',async({page},info)=>{
   const version='/api/v12/projects/p/algorithms/a/versions/v/evaluation';
   const digest='a'.repeat(64);
   const evaluationId='e'.repeat(64);
-  const image=version+'/images/frame.png?expected_evaluation_id='+evaluationId+'&expected_image_id=i&expected_sha256='+digest;
+  type ReviewFixture={id:string;filename:string;background:string;shapes:string;gtBox:number[];predBox:number[];confidence:number;width:number;height:number;svg:string;sha256:string};
+  const reviewFixtureSpecs=[
+    {id:'i',filename:'frame.png',background:'#e6f0ff',confidence:.23,
+      shapes:'<rect x="72" y="58" width="186" height="210" rx="18" fill="#2f6fed"/><circle cx="470" cy="155" r="72" fill="#e8892b"/>',
+      gtBox:[64,50,266,276],predBox:[392,77,548,233]},
+    {id:'i2',filename:'frame-b.png',background:'#fff3e4',confidence:.31,
+      shapes:'<rect x="355" y="173" width="236" height="115" rx="30" fill="#238b68"/><polygon points="112,92 56,224 168,224" fill="#c84c4c"/>',
+      gtBox:[347,165,599,296],predBox:[48,84,176,232]},
+    {id:'i3',filename:'frame-c.png',background:'#f4ecff',confidence:.27,
+      shapes:'<polygon points="440,56 580,164 440,272 300,164" fill="#6b4fb3"/><rect x="70" y="206" width="154" height="94" rx="16" fill="#f0a202"/>',
+      gtBox:[292,48,588,280],predBox:[62,198,232,308]},
+  ];
+  const reviewById:Record<string,ReviewFixture>={},reviewByName:Record<string,ReviewFixture>={};
+  for(const spec of reviewFixtureSpecs){
+    const svg=`<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360"><rect width="640" height="360" fill="${spec.background}"/>${spec.shapes}</svg>`;
+    const fixture:ReviewFixture={...spec,width:640,height:360,svg,sha256:createHash('sha256').update(svg,'utf8').digest('hex')};
+    reviewById[spec.id]=fixture;reviewByName[spec.filename]=fixture;
+  }
+  expect(new Set(Object.values(reviewById).map(row=>row.sha256)).size).toBe(3);
+  const reviewPreviewUrl=(sample:ReviewFixture)=>`${version}/images/${sample.filename}?expected_evaluation_id=${evaluationId}&expected_image_id=${sample.id}&expected_sha256=${sample.sha256}`;
+  const reviewRow=(sample:ReviewFixture)=>({image_id:sample.id,filename:sample.filename,image_content_sha256:sample.sha256,
+    preview_url:reviewPreviewUrl(sample),image_width:sample.width,image_height:sample.height,
+    gt_boxes:[{label:'烟雾',box:sample.gtBox,matched:false}],
+    pred_boxes:[{label:'烟雾',box:sample.predBox,matched:false,confidence:sample.confidence}]});
+  const image=reviewPreviewUrl(reviewById['i']);
   const iterationTask='hm0123456789abcd';
   const adoptPath=`/api/v12/projects/p/algorithms/a/versions/v/hard-sample-mining/${iterationTask}/adopt`;
   let adoptedRequest:Record<string,unknown>|null=null;
@@ -14,9 +39,6 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   const paths:string[]=[];
   const sampleQueries:string[]=[];
   const reviewImageRequests:string[]=[];
-  const reviewSampleImages:Record<string,{id:string;fill:string}>={
-    'frame.png':{id:'i',fill:'#2f6fed'}, 'frame-b.png':{id:'i2',fill:'#d64545'}, 'frame-c.png':{id:'i3',fill:'#32965a'},
-  };
   let failNextReviewPage=false, failReviewImageId='',failNextReviewRead=false;
   let existingReviewFeedback:{imageId:string;status:string;observation:string;note:string}|null=null;
   let reviewPosts=0;
@@ -117,19 +139,15 @@ test('native report preserves task origin, pages history, and reads frozen evalu
         failNextReviewPage=false;
         return route.fulfill({status:503,json:{detail:'合成跨页读取失败'}});
       }
-      const rows=[{image_id:'i',filename:'frame.png',image_content_sha256:digest,preview_url:image,image_width:1,image_height:1,gt_boxes:[{label:'烟雾',box:[0,0,1,1],matched:false}],pred_boxes:[{label:'烟雾',box:[0,0,.5,.5],matched:false,confidence:.23}]}];
+      const rows=[reviewRow(reviewById['i'])];
       if(issue==='low_confidence'){
         if(offset===0){
-          rows.push({image_id:'i2',filename:'frame-b.png',image_content_sha256:digest,
-            preview_url:version+'/images/frame-b.png?expected_evaluation_id='+evaluationId+'&expected_image_id=i2&expected_sha256='+digest,
-            image_width:1,image_height:1,gt_boxes:[{label:'烟雾',box:[0,0,1,1],matched:false}],pred_boxes:[{label:'烟雾',box:[0,0,.5,.5],matched:false,confidence:.31}]});
+          rows.push(reviewRow(reviewById['i2']));
           return route.fulfill({json:{...identity,filter_evidence_complete:false,diagnostic_low_confidence_threshold:.5,items:rows,total:3,has_next:true}});
         }
         if(offset===20){
           return route.fulfill({json:{...identity,filter_evidence_complete:false,diagnostic_low_confidence_threshold:.5,total:3,has_next:false,items:[
-            {image_id:'i3',filename:'frame-c.png',image_content_sha256:digest,
-              preview_url:version+'/images/frame-c.png?expected_evaluation_id='+evaluationId+'&expected_image_id=i3&expected_sha256='+digest,
-              image_width:1,image_height:1,gt_boxes:[{label:'烟雾',box:[0,0,1,1],matched:false}],pred_boxes:[{label:'烟雾',box:[0,0,.5,.5],matched:false,confidence:.27}]},
+            reviewRow(reviewById['i3']),
           ]}});
         }
         return route.fulfill({json:{...identity,filter_evidence_complete:false,diagnostic_low_confidence_threshold:.5,total:3,has_next:false,items:[]}});
@@ -144,24 +162,23 @@ test('native report preserves task origin, pages history, and reads frozen evalu
       }
       const existing=existingReviewFeedback&&existingReviewFeedback.imageId===url.searchParams.get('image_id')?existingReviewFeedback:null;
       return route.fulfill({json:{ok:true,feedback:existing?{
-        id:'review-'+existing.imageId,project_id:'p',algorithm_id:'a',version_id:'v',input_sha256:digest,status:existing.status,note:existing.note,
+        id:'review-'+existing.imageId,project_id:'p',algorithm_id:'a',version_id:'v',input_sha256:reviewById[existing.imageId].sha256,status:existing.status,note:existing.note,
         source:{source_channel:'evaluation',external_source:evaluationId,external_sample_id:existing.imageId},
         result:{review_observation:existing.observation,frozen_test_protected:true,formal_gt_changed:false},
       }:null}});
     }
     if(path.startsWith(version+'/images/')){
-      const name=decodeURIComponent(path.slice((version+'/images/').length)),known=reviewSampleImages[name];
+      const name=decodeURIComponent(path.slice((version+'/images/').length)),known=reviewByName[name];
       if(!known)return route.fulfill({status:404,json:{detail:'unknown review image'}});
       expect(url.searchParams.get('expected_evaluation_id')).toBe(evaluationId);
       expect(url.searchParams.get('expected_image_id')).toBe(known.id);
-      expect(url.searchParams.get('expected_sha256')).toBe(digest);
+      expect(url.searchParams.get('expected_sha256')).toBe(known.sha256);
       reviewImageRequests.push(name+url.search);
       if(failReviewImageId===known.id){
         failReviewImageId='';
         return route.fulfill({status:503,headers:{'Cache-Control':'no-store'},body:''});
       }
-      return route.fulfill({contentType:'image/svg+xml',headers:{'Cache-Control':'no-store'},
-        body:`<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1" viewBox="0 0 1 1"><rect width="1" height="1" fill="${known.fill}"/></svg>`});
+      return route.fulfill({contentType:'image/svg+xml',headers:{'Cache-Control':'no-store'},body:known.svg});
     }
     return route.fulfill({status:404,json:{detail:'unexpected fixture route'}});
   });
@@ -290,22 +307,59 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   const reviewDialog=page.getByRole('dialog',{name:'独立 Test 样本复核',exact:true});
   await expect(reviewDialog).toBeVisible();
   const reviewImage=async(name:string,id:string)=>{
+    const fixture=reviewById[id];
+    expect(fixture.filename).toBe(name);
     await expect(reviewDialog).toContainText(name);
+    await expect(reviewDialog.locator('.evaluation-review-sample-head strong')).toHaveText(name);
     const imageNode=reviewDialog.getByRole('img',{name,exact:true});
     await expect(imageNode).toBeVisible();
-    await expect.poll(()=>imageNode.evaluate(node=>(node as HTMLImageElement).complete&&(node as HTMLImageElement).naturalWidth>0)).toBe(true);
+    await expect.poll(()=>imageNode.evaluate(node=>{
+      const image=node as HTMLImageElement;return image.complete?`${image.naturalWidth}x${image.naturalHeight}`:'';
+    })).toBe(`${fixture.width}x${fixture.height}`);
+    const imageBounds=await imageNode.boundingBox(),previewBounds=await reviewDialog.locator('.evaluation-review-preview').boundingBox();
+    const viewport=page.viewportSize();
+    expect(imageBounds&&imageBounds.width>=240&&imageBounds.height>=135).toBe(true);
+    expect(imageBounds&&imageBounds.width/imageBounds.height).toBeCloseTo(fixture.width/fixture.height,2);
+    expect(previewBounds&&imageBounds&&imageBounds.x>=previewBounds.x-1&&imageBounds.y>=previewBounds.y-1
+      &&imageBounds.x+imageBounds.width<=previewBounds.x+previewBounds.width+1
+      &&imageBounds.y+imageBounds.height<=previewBounds.y+previewBounds.height+1).toBe(true);
+    expect(viewport&&imageBounds&&imageBounds.y>=0&&imageBounds.y+imageBounds.height<=viewport.height+1).toBe(true);
     const requested=reviewImageRequests.find(value=>value.startsWith(name+'?'));
     expect(requested,`${name} 应重新加载已校验预览`).toBeTruthy();
     const requestedURL=new URL(requested as string,'http://fixture.invalid');
     expect(requestedURL.searchParams.get('expected_evaluation_id')).toBe(evaluationId);
     expect(requestedURL.searchParams.get('expected_image_id')).toBe(id);
-    expect(requestedURL.searchParams.get('expected_sha256')).toBe(digest);
+    expect(requestedURL.searchParams.get('expected_sha256')).toBe(fixture.sha256);
     const shownSource=await imageNode.getAttribute('src');
     const shownURL=new URL(shownSource as string,'http://fixture.invalid');
     expect(shownURL.pathname.endsWith('/evaluation/images/'+name)).toBe(true);
     expect(shownURL.searchParams.get('expected_evaluation_id')).toBe(evaluationId);
     expect(shownURL.searchParams.get('expected_image_id')).toBe(id);
-    expect(shownURL.searchParams.get('expected_sha256')).toBe(digest);
+    expect(shownURL.searchParams.get('expected_sha256')).toBe(fixture.sha256);
+    const boxes=reviewDialog.locator('.evaluation-review-preview .box:visible');
+    await expect(boxes).toHaveCount(2);
+    const geometry=await boxes.evaluateAll(nodes=>nodes.map(node=>{
+      const style=(node as HTMLElement).style;
+      return {left:parseFloat(style.left),top:parseFloat(style.top),width:parseFloat(style.width),height:parseFloat(style.height)};
+    }));
+    const expectedBox=(box:number[])=>({left:box[0]/fixture.width*100,top:box[1]/fixture.height*100,
+      width:(box[2]-box[0])/fixture.width*100,height:(box[3]-box[1])/fixture.height*100});
+    const gtBox=expectedBox(fixture.gtBox),predBox=expectedBox(fixture.predBox);
+    for(const key of ['left','top','width','height'] as const){
+      expect(geometry[0][key]).toBeCloseTo(gtBox[key],3);
+      expect(geometry[1][key]).toBeCloseTo(predBox[key],3);
+    }
+    const gtToggle=reviewDialog.getByRole('checkbox',{name:'正式 GT（实线）',exact:true});
+    const predToggle=reviewDialog.getByRole('checkbox',{name:'模型预测（虚线）',exact:true});
+    await expect(gtToggle).toBeEnabled();
+    await expect(predToggle).toBeEnabled();
+    if(id==='i'){
+      await gtToggle.uncheck();await expect(boxes).toHaveCount(1);
+      await predToggle.uncheck();await expect(boxes).toHaveCount(0);
+      await gtToggle.check();await expect(boxes).toHaveCount(1);
+      await predToggle.check();await expect(boxes).toHaveCount(2);
+      await reviewDialog.getByText('复核意见单独保存。冻结 Test、正式标注和训练数据保持原样。',{exact:true}).click();
+    }
     await expect(reviewDialog.getByRole('list',{name:'框级诊断',exact:true})).toBeVisible();
   };
   await expect(reviewDialog.locator('.evaluation-review-sample-head strong')).toHaveText('frame.png');
@@ -314,7 +368,7 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   await expect(reviewDialog.getByRole('button',{name:'下一张',exact:true})).toBeEnabled();
   await expect(reviewDialog.getByRole('textbox',{name:'复核说明',exact:true})).toBeEditable();
   await expect(reviewDialog.getByText('GT · 烟雾 · 漏检',{exact:true})).toBeVisible();
-  await page.screenshot({path:info.outputPath('experience-r2-final-review-initial-1280x720.png'),animations:'disabled'});
+  await page.screenshot({path:info.outputPath('experience-r2-readable-review-initial-1280x720.png'),animations:'disabled'});
   await page.setViewportSize({width:700,height:720});
   expect(await reviewDialog.evaluate(element=>{
     const preview=element.querySelector('.evaluation-review-preview')?.getBoundingClientRect();
@@ -329,7 +383,7 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   await expect(reviewDialog.getByRole('button',{name:'上一张',exact:true})).toBeEnabled();
   await expect(reviewDialog.getByRole('button',{name:'下一张',exact:true})).toBeEnabled();
   await expect(reviewDialog.getByRole('textbox',{name:'复核说明',exact:true})).toBeEditable();
-  await page.screenshot({path:info.outputPath('experience-r2-final-review-next-1280x720.png'),animations:'disabled'});
+  await page.screenshot({path:info.outputPath('experience-r2-readable-review-next-1280x720.png'),animations:'disabled'});
   const failedPageRead=page.waitForResponse(response=>{
     const url=new URL(response.url());return response.status()===503&&url.pathname===version+'/samples'&&url.searchParams.get('offset')==='20';
   });
@@ -346,7 +400,7 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   await expect(reviewDialog.getByRole('button',{name:'上一张',exact:true})).toBeEnabled();
   await expect(reviewDialog.getByRole('textbox',{name:'复核说明',exact:true})).toBeEditable();
   expect(sampleQueries.some(query=>query.includes('issue=low_confidence')&&query.includes('sort=severity')&&query.includes('offset=20'))).toBe(true);
-  await page.screenshot({path:info.outputPath('experience-r2-final-review-cross-page-1280x720.png'),animations:'disabled'});
+  await page.screenshot({path:info.outputPath('experience-r2-readable-review-cross-page-1280x720.png'),animations:'disabled'});
   await browserSession.send('Network.clearBrowserCache');
   failReviewImageId='i2';
   await page.keyboard.press('ArrowLeft');
