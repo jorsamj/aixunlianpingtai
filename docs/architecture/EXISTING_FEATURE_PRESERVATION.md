@@ -1,5 +1,15 @@
 # 既有功能保护与 Vue 试点边界
 
+## CL-AI-PRODUCT-EXPERIENCE-R2 独立验收收尾整改（2026-12-18，最新）
+
+- **保持一致**。菜单名称/分组/顺序、VERSION `42.24.592`、Draft PR #18、分支、原 API 路径/字段集合（A 只改内部适配器委托；B 不改 v60 公开请求字段）、项目隔离、正式 GT/CAS、原冻结引用/显式选择/排除项、提交待核/恢复身份、测试/训练数据隔离、任务/转换/发布/存储 Owner 均未改。新增的只有内部关键字委托、失败关闭提示、滚动/布局约束、既有详情的日志 Tab 入参、以及只读导航状态；不新增第二个图片查看器或第二套数据 Owner。
+- **A · v61 兼容保持一致**。`app.py` 列表/IDs 旧位置形参顺序与兼容入口保留，服务委托改为关键字传参，修正 `sample_kind` 后 `source_batch_id` 等错绑；`platform_core/material_catalog_api.py` 的 HTTP 适配器同步显式关键字。`reader_view`、`narrow`、`expected_revision`、`dataset_id`、来源/质量/日期/标签筛选的旧合同测试通过。结论：**保持一致**。
+- **B · 发现差异 / 已保护，精确冻结尚未核实**。上一段历史“positive 映射 annotated”的记录已被本收尾整改取代：正样本必须与 v61 谓词一致（正式 annotated 且 `box_count>0`）；由于 v60 公共请求不能再接 `sample_kind` 且无可合法复用的选择引用，`Materials.vue`、`useAiCreateMaterials.ts`、`AiCreate.vue` 现对正样本全选冻结/继承冻结失败关闭并保留原选择，改为逐张/本页显式选择；负样本、旧 `annotated/confirmed_empty/partial/prior_ref` 调用语义未改。历史 annotated 零框仍会经 `annotation_state=annotated` 多选，故**精确正样本冻结结论=尚未核实/未完成**；需 Owner 授权版本化精确谓词或新冻结机制（详见 handoff；最小授权方案已列）。结论：**发现差异（错误已阻断）**，不能写完成。
+- **C · 发现差异 / 已补齐**。`AiCreateDialog` 外层限制视口高度并设纵向 flex；`AiAnnotationCreate.dialog-mode` 只让正文 `.create-scroll` 滚动，标题/步骤和 `.create-footer` 固定，原 standalone 路径保持。三步骤在 1440×900 和真实 Chrome 125%/150% 均有可见 Footer、Tab/Shift+Tab 与键盘步进证据；四入口、提交待核/恢复守卫、原焦点返回保留。结论：**保持一致（仅修复溢出）**。
+- **D · 发现差异 / 已补齐**。转换记录表行尾新增真实 `OverflowActionMenu`（`查看详情`、`任务日志`）；`ConversionDetail` 仅新增 `conversion_detail_tab=logs` 初始 Tab 入口，日志仍走原 `loadConversionLog`；原“详情”、`新建转换`、记录弹窗恢复和版本来源未改。Esc 只关菜单并继承触发器焦点，不冒泡关闭父弹窗；宽屏与真实 125%/150% 菜单/按钮在视口与表格内，详情→关闭返回记录弹窗已用点击/键盘断言。结论：**发现差异（之前缺失）+ 已补齐**。
+- **E · 发现差异 / 已补齐**。独立 Test 样本复核新增上一张/下一张、左右键、跨页同 issue/sort/classId 导航、同一 evaluation_id/内容 SHA 校验与失败保留当前图；未保存草稿取消/确认、提交/待核阻止切换、保存仍走原 review 写通道；关闭焦点回当前样本。困难样本新增 MaterialPreview 连续查看弹窗，两个队列各自按原 cursor/offset 顺序跨页，只切换当前查看项，保留多选、原任务/请求/回执/采纳确认；键盘只在活动 viewer/复核弹窗且非输入控件生效，卸载清理。结论：**发现差异（U12 缺口）+ 已补齐**。
+- **尚未核实**。精确正样本冻结依赖新增 Owner 授权，当前仅失败关闭保护；新增 19 张截图只做非空/尺寸/真实加载/DOM/交互自动证据，未独立人工目视，`PRODUCT_VISUAL_ACCEPTANCE=VISUAL_NOT_VERIFIED`；`SOFTWARE_ACCEPTANCE` 为 A/C/D/E 本地定向通过 + B 部分、最终精确 SHA CI 待查询；`FIELD_ACCEPTANCE=BLOCKED / 独立授权`。
+
 ## CL-AI-PRODUCT-EXPERIENCE-R2 补充整改（2026-12-18，最新）
 
 - **保持一致**。菜单名称/分组/顺序、VERSION `42.24.592`、Draft PR #18、原路由名称、旧深链、API 路径/权限/项目隔离及正式 GT/CAS、上传待核验、转换/交付/外部发布、Task 安全核心均未改。旧 `/ai/create` 及 `/training/reports/:id`、旧版本报告 URL 保留为 redirect；旧素材上传/ZIP URL 仍按既有 R2 规则 redirect。
