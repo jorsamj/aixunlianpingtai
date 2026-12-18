@@ -338,3 +338,18 @@
 | `experience-r2-final-review-draft-retained-1280x720.png`<br>`experience-r2-final-review-persisted-recheck-1280x720.png`<br>`experience-r2-final-review-confirmed-1280x720.png` | 复核草稿、原回执回读与终态 | 1280×720 / 100% | 填“模型错误”+说明 → 核对原回执空 → 取消切换后原草稿保留（无 POST）；i2 持久记录回读保留本地“模型结果正确”+“保留的未保存输入”；i3 confirmed 只读展示服务端“困难样本/已确认说明”，控件隐藏 | `e9120c1544929845760cb595a2372ec40fabcef5` |
 | `experience-r2-final-ai-create-confirm-short-1440x900.png` | AI 创建确认页（短内容） | 1440×900 / 100% 隔离测试服务器 | step3 确认；dialog 高约 496.7px（原约 876px），footer 底与 dialog 底差 ≤8px，确认/上一步/取消在视口内 | `46042766e1cee10cb6d77330fbb02bd6efc07bd0` |
 | `experience-r2-final-ai-create-long-detail-125pct-1280x720.png`<br>`experience-r2-final-ai-create-long-detail-150pct-1280x720.png` | AI 创建模型/标签长配置与提示词展开 | 真实 Chrome 125%/150%，物理 1280×720 | 展开 6 行提示词与标签后 `.create-scroll` scrollHeight>clientHeight；三步 Footer 与 dialog 在视口内，上/下一步可达 | `46042766e1cee10cb6d77330fbb02bd6efc07bd0` |
+
+## 2026-12-19 · R2 CI 失败与复核图片收尾（新增 3 张，原 220 张保留，共 223 张）
+
+- 采集提交/源码：测试与 fixture 提交 `81bdda03d636e101ece044d269f7e559baa907b4`；复核预览组件源码沿用 `e9120c1544929845760cb595a2372ec40fabcef5`（C 未改预览组件/容器）。采集命令：`frontend/tests/native-training-report.spec.ts --grep "native report preserves"`；实际视口 1280×720 / 100%，`frontend` 隔离 HTTP 夹具。
+- **旧 1×1 证据边界**：`experience-r2-final-review-initial/next/cross-page-1280x720.png` 等上一批 1×1 SVG/1×1 metadata 截图仅证明当时弹窗、切换、错误、草稿状态与 DOM/交互路径；**不能支撑可读图像、形状可辨或框线与像素对齐验收**，保留为历史不覆写。新三张 `experience-r2-readable-review-*` 使用实际 640×360 元数据/SVG 与真实框线。
+- 新夹具：同一份 `reviewFixtureSpecs` 生成 SVG、元数据、预览 URL 与 SHA；`createHash('sha256')` 对实际 UTF-8 SVG 字节计算。三张背景/颜色/形状/位置不同：初始蓝底（蓝圆角矩形+橙圆），同页下一张暖底（绿圆角块+红三角），跨页紫底（紫菱形+橙圆角块）；GT/预测框使用真实像素坐标，元数据 `image_width=640,image_height=360`。测试断言 naturalWidth/Height=640/360、渲染尺寸≥240×135 CSS、16:9、在复核图片区和 1280×720 视口内、2 个可见 `.box` 的百分比几何与 GT/预测像素坐标吻合、两开关可操作。
+- 采样状态：初始 frame.png（id i）→ 同页 ArrowRight frame-b.png（id i2）→ 跨 offset=20 ArrowRight frame-c.png（id i3）；截图含顶层复核弹窗实际图像/框线、右侧复核表单、上一张/下一张/原回执 Footer。自动化几何已验，未独立人工目视（`VISUAL_NOT_VERIFIED`）。
+
+| 文件 | 样本 / 形状 | 身份与尺寸 / 状态 | `source_commit_sha` |
+|---|---|---|---|
+| `experience-r2-readable-review-initial-1280x720.png` | 初始 `frame.png` / id `i`；蓝底、蓝圆角矩形（GT 像素框 64,50–266,276）、橙圆（预测 392,77–548,233，23.0%）；GT 漏检/预测误检 | 640×360 natural；1280×720 视口；有实际图像、框叠加与复核表单 | test/fixture `81bdda03d636e101ece044d269f7e559baa907b4`；组件 `e9120c15…` |
+| `experience-r2-readable-review-next-1280x720.png` | 同页下一张 `frame-b.png` / id `i2`；暖底、绿圆角块（GT 347,165–599,296）、红三角（预测 48,84–176,232，31.0%） | 640×360 natural；1280×720 视口；标题/请求身份/图同步切换 | 同上 |
+| `experience-r2-readable-review-cross-page-1280x720.png` | 跨 offset=20 `frame-c.png` / id `i3`；紫底、紫菱形（GT 292,48–588,280）、橙圆角块（预测 62,198–232,308，27.0%） | 640×360 natural；1280×720 视口；跨页同一冻结 evaluation id、标题/图/SHA/请求同步 | 同上 |
+
+内容 SHA256（同时用于 `preview_url.expected_sha256`、`image_content_sha256`、持久 `input_sha256`）：`frame.png` `8d16223aba18c2ef2c58eef145756c9dcde44c2c040169baf2b04bd1efddf1f9`；`frame-b.png` `b1812ffbcd20004b06189b5294f9d93032269a4a364b3ebd062d376b537fbb1c`；`frame-c.png` `913ae4637e27d4fcf7684bd0e00d3c6d2d33235436cc6b9501314c41d67f5dcd`。

@@ -1,5 +1,13 @@
 # 既有功能保护与 Vue 试点边界
 
+## CL-AI-PRODUCT-EXPERIENCE-R2 CI 失败与复核图片收尾（2026-12-19，最新）
+
+- **保持一致**。A 仅修正清洗丢 ACK 的测试时序（`NativeCleaning.vue` 未改）；确认/删除/保留接口、原请求身份、删除计划与项目隔离不变。C 仅补测试夹具/证据，既有 `EvaluationSampleReview.vue`/`EvaluationSamplePreview.vue` 未改。B 修复只扩大原点击守卫的 Element 判定，不隐藏 overlay、不改全局 pointer-events、不改其他 Dialog 生命周期、权限或敏感合同；四份保护文档未改。
+- **A · 发现差异（证据夹具抢跑）/ 已修正用例**。原两条用例在真实确认服务端回执前就点刷新/读 `/result`，且可能撞上 catch/finally 的 `refreshing` 单飞刷新。修正为 `route.fetch` 后校验真实成功回执并在 `route.abort('failed')` 完成后发出测试可等待信号；先独立读取原 task `done`，再等内部刷新 list/result 及 loading 结束，然后实际点击“刷新任务”等 list 响应；删除/保留确认计数与最终 `done`、素材结果/字节、回执与隔离断言均保留。结论：**夹具抢跑；UI 行为保持一致**。
+- **B · 发现差异 / 已补齐（生产缺陷）**。`Algorithms.vue.activateAlgorithm` 的 `HTMLElement` 判定漏掉 SVGElement，使点击卡片“更多操作” SVG 图标绕过 button 排除守卫而 `choose(id)`，重开算法详情遮罩，并造成 `is-closing` 残留/分页点击被拦。诊断发现关闭后 region 隐藏但顶层 `.algorithm-detail-dialog/.el-overlay` 仍 `is-closing`；改为 `instanceof Element` 后不再重开。测试同时在 Footer 关闭/报告 Esc 后等待可见遮罩退场、URL 清 `algorithm`，确认更多菜单不重开旧层，再按可访问名称“第 2 页”点击真实分页。结论：**真实点击守卫缺陷 + 已补齐**，原有嵌套返回/筛选/导航保留。
+- **C · 发现差异 / 已补齐（证据可读性）**。原 3 张复核截图的夹具为 1×1 SVG 与 1×1 metadata，虽能证明 img 加载成功但无法证明可读图片/框线。现用统一 640×360 fixture 生成 3 张不同颜色/形状/位置的 SVG 与互异 SHA，同时贯穿预览 URL、样本摘要与持久回执；断言实际 naturalSize、>=240×135 CSS、16:9、在预览区和视口内、GT/预测框像素几何与开关可用。正常尺寸未发生裁切/偏移，保留原预览组件源码。旧 `experience-r2-final-review-initial/next/cross-page-*` 图仅保留为历史/状态与交互证据，不具可读图验收效力。结论：**证据缺口 + 已补齐**。
+- **尚未核实**。正样本全量 AI 冻结等待 Owner 独立授权；新 3 张可读图只做自动加载/尺寸/几何/框线断言与文件非空，未独立人工目视，`PRODUCT_VISUAL_ACCEPTANCE=VISUAL_NOT_VERIFIED`；精确新 SHA 的 CI 待单次查询，故 `SOFTWARE_ACCEPTANCE=LOCALLY_VERIFIED / CI_PENDING`；`FIELD_ACCEPTANCE=BLOCKED / 独立授权`。
+
 ## CL-AI-PRODUCT-EXPERIENCE-R2 最后一轮整改（2026-12-18，最新）
 
 - **保持一致**。唯一开发分支、Draft PR #18、VERSION `42.24.592`、原 API 路径/字段/语义、POST 复核通道、权限/项目隔离、正式 GT/CAS、冻结 Test 集合、训练/补数资格、原请求身份与回执校验、原生任务/转换/发布/存储 Owner 均未改。B 项沿用上一轮失败关闭：正样本全量 AI 冻结仍待独立授权，不新增 v60 字段或公开冻结接口。
