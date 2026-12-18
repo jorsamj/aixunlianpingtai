@@ -5,12 +5,14 @@ import {resolve} from 'node:path';
 test('native report preserves task origin, pages history, and reads frozen evaluation',async({page},info)=>{
   const version='/api/v12/projects/p/algorithms/a/versions/v/evaluation';
   const digest='a'.repeat(64);
-  const image=version+'/images/frame.png?expected_evaluation_id=e&expected_image_id=i&expected_sha256='+digest;
+  const evaluationId='e'.repeat(64);
+  const image=version+'/images/frame.png?expected_evaluation_id='+evaluationId+'&expected_image_id=i&expected_sha256='+digest;
   const iterationTask='hm0123456789abcd';
   const adoptPath=`/api/v12/projects/p/algorithms/a/versions/v/hard-sample-mining/${iterationTask}/adopt`;
   let adoptedRequest:Record<string,unknown>|null=null;
   let adopted=false;
   const paths:string[]=[];
+  const sampleQueries:string[]=[];
   const reportBase={ok:true,project_id:'p',job_id:'t',algorithm_id:'a',version_id:'v',state:'AVAILABLE',
     val_metrics:{map50:0,map50_95:.4},test_metrics:{},best_metrics:{map50:.5},test_status:'not_generated',
     final_metrics:{map50:.45,precision:.61,recall:0},metric_source:'history',history_source:'telemetry',
@@ -61,38 +63,66 @@ test('native report preserves task origin, pages history, and reads frozen evalu
       ];
       return route.fulfill({json:{...reportBase,job_id:path.includes('/wrong/')?'another':'t',history_offset:offset,history_total:101,history_has_next:offset===0,history}});
     }
-    const identity={ok:true,project_id:'p',algorithm_id:'a',version_id:'v',evaluation_id:'e',state:'AVAILABLE'};
+    const identity={ok:true,project_id:'p',algorithm_id:'a',version_id:'v',evaluation_id:evaluationId,state:'AVAILABLE'};
     if(path===version+'/report'){
       if(url.searchParams.get('section')==='iteration')return route.fulfill({json:{...identity,current_version_id:'v',
         model_sha256:'f'.repeat(64),decision:{decision_id:'d'.repeat(64),decision:'needs_data',weak_labels:['烟雾']},
         action:{action_id:'act-supplement',action:'supplement_data',status:'confirmed',automatic_execution:false,
-          source:{decision_id:'d'.repeat(64),evaluation_id:'e',algorithm_id:'a',version_id:'v',
+        source:{decision_id:'d'.repeat(64),evaluation_id:evaluationId,algorithm_id:'a',version_id:'v',
             dataset_revision_id:'r'.repeat(64),snapshot_id:'snap-1'}},
         candidate_set:adopted?{candidate_set_id:'cs1',material_ids:['train-a']}:null}});
-      return route.fulfill({json:{...identity,evaluation:{evaluation_id:'e',status:'succeeded',metrics:{map50:.62},benchmark_scope:{scope_id:'scope-frozen'},per_class:[{class_id:0,label:'烟雾',false_negative:1}]}}});
+      return route.fulfill({json:{...identity,evaluation:{evaluation_id:evaluationId,status:'succeeded',metrics:{map50:.62},benchmark_scope:{scope_id:'scope-frozen'},per_class:[{class_id:0,label:'烟雾',false_negative:1}]}}});
     }
     if(path===`/api/v60/projects/p/annotation-tasks/${iterationTask}`&&method==='GET')
       return route.fulfill({json:{project_id:'p',task:{id:iterationTask,project_id:'p',name:'隔离困难样本任务',status:'SUCCEEDED'}}});
-    if(path===`/api/v64/projects/p/algorithms/a/versions/v/hard-sample-mining/eligible`&&method==='GET')
-      return route.fulfill({json:{returned:2,has_more:false,next_cursor:null,scanned:2,
+    if(path===`/api/v64/projects/p/algorithms/a/versions/v/hard-sample-mining/eligible`&&method==='GET'){
+      const cursor=url.searchParams.get('cursor')||'';
+      if(cursor==='mine-next')return route.fulfill({json:{returned:1,has_more:false,next_cursor:null,scanned:3,
+        items:['mine-c'],display_items:[{image_id:'mine-c',filename:'待挖掘素材-c.jpg',content_sha256:'7'.repeat(64)}]}});
+      return route.fulfill({json:{returned:2,has_more:true,next_cursor:'mine-next',scanned:2,
         items:['mine-a','mine-b'],display_items:[
           {image_id:'mine-a',filename:'待挖掘素材-a.jpg',content_sha256:'9'.repeat(64)},
           {image_id:'mine-b',filename:'待挖掘素材-b.jpg',content_sha256:'8'.repeat(64)}]}});
-    if(path===`/api/v12/projects/p/algorithms/a/versions/v/hard-sample-mining/${iterationTask}/reviewed`&&method==='GET')
-      return route.fulfill({json:{ok:true,items:[
+    }
+    if(path===`/api/v12/projects/p/algorithms/a/versions/v/hard-sample-mining/${iterationTask}/reviewed`&&method==='GET'){
+      if(Number(url.searchParams.get('offset')||0)===24)return route.fulfill({json:{ok:true,has_more:false,items:[
+        {image_id:'train-d',eligible:true,candidate_digest:'d'.repeat(64),
+          evidence:{original_filename:'已审核候选-d.jpg',width:96,height:80,input_sha256:'d'.repeat(64)}}]}});
+      return route.fulfill({json:{ok:true,has_more:true,items:[
         {image_id:'train-a',eligible:true,candidate_digest:'b'.repeat(64),
           evidence:{original_filename:'已审核候选-a.jpg',width:96,height:80,input_sha256:'a'.repeat(64)}},
         {image_id:'train-b',eligible:false,reason:'尚未人工审核'},
-        {image_id:'train-c',eligible:true,candidate_digest:'c'.repeat(64)}],has_more:false}});
+        {image_id:'train-c',eligible:true,candidate_digest:'c'.repeat(64)}]}});
+    }
     if(path.startsWith('/api/v61/projects/p/materials/')&&(path.endsWith('/content/thumbnail')||path.endsWith('/content')))
       return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 80"><rect width="120" height="80" fill="#dbe7f3"/><rect x="18" y="14" width="38" height="50" rx="8" fill="#486b8a"/><circle cx="82" cy="38" r="18" fill="#8aa9c4"/></svg>'});
     if(path===version+'/compare/previous')return route.fulfill({json:{...identity,comparison:{current_version_id:'v',source_version_id:'previous',
       comparable:false,reason_codes:['benchmark_scope_mismatch'],metrics:{map50:{delta:0.99}}}}});
     if(path===version+'/samples'){
       expect(url.searchParams.get('limit')).toBe('20');
-      return route.fulfill({json:{...identity,filter_evidence_complete:url.searchParams.get('issue')!=='low_confidence',diagnostic_low_confidence_threshold:.5,items:[{image_id:'i',filename:'frame.png',image_content_sha256:digest,preview_url:image,image_width:1,image_height:1,gt_boxes:[{label:'烟雾',box:[0,0,1,1],matched:false}],pred_boxes:[{label:'烟雾',box:[0,0,.5,.5],matched:false,confidence:.23}]},
-        {image_id:'bad',filename:'unsafe.png',image_content_sha256:digest,preview_url:'/api/materials/unsafe.png'}]}});
+      const issue=url.searchParams.get('issue')||'fp',offset=Number(url.searchParams.get('offset')||0);
+      sampleQueries.push(url.search);
+      const rows=[{image_id:'i',filename:'frame.png',image_content_sha256:digest,preview_url:image,image_width:1,image_height:1,gt_boxes:[{label:'烟雾',box:[0,0,1,1],matched:false}],pred_boxes:[{label:'烟雾',box:[0,0,.5,.5],matched:false,confidence:.23}]}];
+      if(issue==='low_confidence'){
+        if(offset===0){
+          rows.push({image_id:'i2',filename:'frame-b.png',image_content_sha256:digest,
+            preview_url:version+'/images/frame-b.png?expected_evaluation_id='+evaluationId+'&expected_image_id=i2&expected_sha256='+digest,
+            image_width:1,image_height:1,gt_boxes:[{label:'烟雾',box:[0,0,1,1],matched:false}],pred_boxes:[{label:'烟雾',box:[0,0,.5,.5],matched:false,confidence:.31}]});
+          return route.fulfill({json:{...identity,filter_evidence_complete:false,diagnostic_low_confidence_threshold:.5,items:rows,total:3,has_next:true}});
+        }
+        if(offset===20){
+          return route.fulfill({json:{...identity,filter_evidence_complete:false,diagnostic_low_confidence_threshold:.5,total:3,has_next:false,items:[
+            {image_id:'i3',filename:'frame-c.png',image_content_sha256:digest,
+              preview_url:version+'/images/frame-c.png?expected_evaluation_id='+evaluationId+'&expected_image_id=i3&expected_sha256='+digest,
+              image_width:1,image_height:1,gt_boxes:[{label:'烟雾',box:[0,0,1,1],matched:false}],pred_boxes:[{label:'烟雾',box:[0,0,.5,.5],matched:false,confidence:.27}]},
+          ]}});
+        }
+        return route.fulfill({json:{...identity,filter_evidence_complete:false,diagnostic_low_confidence_threshold:.5,total:3,has_next:false,items:[]}});
+      }
+      rows.push({image_id:'bad',filename:'unsafe.png',image_content_sha256:digest,preview_url:'/api/materials/unsafe.png'});
+      return route.fulfill({json:{...identity,filter_evidence_complete:true,diagnostic_low_confidence_threshold:.5,items:rows}});
     }
+    if(path===version+'/review'&&method==='GET')return route.fulfill({json:{ok:true,feedback:null}});
     if(path===version+'/images/frame.png')return route.fulfill({contentType:'image/png',body:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+nmZcAAAAASUVORK5CYII=','base64')});
     return route.fulfill({status:404,json:{detail:'unexpected fixture route'}});
   });
@@ -210,6 +240,52 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   await diagnostics;
   await expect(page.getByText('置信度阈值 0.5')).toBeVisible();
   expect(paths).not.toContain('/api/materials/unsafe.png');
+  const reviewButtons=page.getByRole('button',{name:'复核样本',exact:true});
+  await expect(reviewButtons).toHaveCount(2);
+  await reviewButtons.first().click();
+  const reviewDialog=page.getByRole('dialog',{name:'独立 Test 样本复核',exact:true});
+  await expect(reviewDialog).toBeVisible();
+  await expect(reviewDialog).toContainText('frame.png');
+  await expect(reviewDialog.getByRole('button',{name:'上一张',exact:true})).toBeDisabled();
+  await expect(reviewDialog.getByRole('button',{name:'下一张',exact:true})).toBeEnabled();
+  await expect(reviewDialog.getByRole('textbox',{name:'复核说明',exact:true})).toBeEditable();
+  await page.screenshot({path:info.outputPath('experience-r2-e-test-review-initial-1280x720.png'),animations:'disabled'});
+  await page.keyboard.press('ArrowRight');
+  await expect(reviewDialog).toContainText('frame-b.png');
+  await expect(reviewDialog.getByRole('button',{name:'上一张',exact:true})).toBeEnabled();
+  await expect(reviewDialog.getByRole('button',{name:'下一张',exact:true})).toBeEnabled();
+  await expect(reviewDialog.getByRole('textbox',{name:'复核说明',exact:true})).toBeEditable();
+  await page.screenshot({path:info.outputPath('experience-r2-e-test-review-next-1280x720.png'),animations:'disabled'});
+  await page.keyboard.press('ArrowRight');
+  await expect(reviewDialog).toContainText('frame-c.png');
+  await expect(reviewDialog.getByRole('button',{name:'下一张',exact:true})).toBeDisabled();
+  await expect(reviewDialog.getByRole('button',{name:'上一张',exact:true})).toBeEnabled();
+  await expect(reviewDialog.getByRole('textbox',{name:'复核说明',exact:true})).toBeEditable();
+  expect(sampleQueries.some(query=>query.includes('issue=low_confidence')&&query.includes('sort=severity')&&query.includes('offset=20'))).toBe(true);
+  await page.screenshot({path:info.outputPath('experience-r2-e-test-review-cross-page-1280x720.png'),animations:'disabled'});
+  await page.keyboard.press('ArrowLeft');
+  await expect(reviewDialog).toContainText('frame-b.png');
+  await expect(reviewDialog.getByRole('textbox',{name:'复核说明',exact:true})).toBeEditable();
+  await page.keyboard.press('ArrowLeft');
+  await expect(reviewDialog).toContainText('frame.png');
+  await expect(reviewDialog.getByRole('button',{name:'上一张',exact:true})).toBeDisabled();
+  const note=reviewDialog.getByRole('textbox',{name:'复核说明',exact:true});
+  await note.fill('尚未提交的复核说明');
+  await page.keyboard.press('ArrowRight');
+  await expect(reviewDialog).toContainText('frame.png');
+  await reviewDialog.getByText('复核意见单独保存。冻结 Test、正式标注和训练数据保持原样。',{exact:true}).click();
+  let asked=false;
+  page.once('dialog',async dialog=>{asked=true;await dialog.dismiss()});
+  await page.keyboard.press('ArrowRight');
+  await expect(reviewDialog).toContainText('frame.png');
+  expect(asked).toBe(true);
+  page.once('dialog',dialog=>dialog.accept());
+  await page.keyboard.press('ArrowRight');
+  await expect(reviewDialog).toContainText('frame-b.png');
+  await expect(reviewDialog.getByRole('textbox',{name:'复核说明',exact:true})).toBeEditable();
+  await page.keyboard.press('Escape');
+  await expect(reviewDialog).toBeHidden();
+  await expect(page.locator('[data-review-sample="i2"]')).toBeFocused();
   await expect(page.getByRole('button',{name:'困难样本与继续训练',exact:true})).toBeVisible();
   await expect(page.getByRole('link',{name:'原高级评测',exact:true})).toHaveCount(0);
   await page.getByRole('button',{name:'困难样本与继续训练',exact:true}).click();
@@ -220,12 +296,71 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   await iteration.getByRole('tab',{name:'挖掘可补充素材',exact:true}).click();
   await iteration.getByRole('button',{name:'读取可挖掘素材',exact:true}).click();
   await expect(iteration.getByText('待挖掘素材-a.jpg',{exact:true})).toBeVisible();
+  const eligibleCheckbox=iteration.locator('.el-checkbox').filter({hasText:'待挖掘素材-a.jpg'}).first();
+  await eligibleCheckbox.click();
+  await expect(eligibleCheckbox.locator('input')).toBeChecked();
+  const viewerDialog=page.getByRole('dialog',{name:'困难样本图片连续查看',exact:true});
+  const viewA=iteration.getByRole('button',{name:'查看图片 待挖掘素材-a.jpg',exact:true});
+  await viewA.click();
+  await expect(viewerDialog).toBeVisible();
+  await expect(viewerDialog).toContainText('待挖掘素材-a.jpg');
+  await expect(viewerDialog.getByRole('button',{name:'上一张',exact:true})).toBeDisabled();
+  await expect(viewerDialog.getByRole('button',{name:'下一张',exact:true})).toBeEnabled();
+  await expect(viewerDialog.getByRole('img',{name:'待挖掘素材-a.jpg',exact:true})).toBeVisible();
+  await page.screenshot({path:info.outputPath('experience-r2-e-hard-sample-eligible-initial-1280x720.png'),animations:'disabled'});
+  await page.keyboard.press('ArrowRight');
+  await expect(viewerDialog).toContainText('待挖掘素材-b.jpg');
+  await expect(viewerDialog.getByRole('button',{name:'下一张',exact:true})).toBeEnabled();
+  await expect(viewerDialog.getByRole('img',{name:'待挖掘素材-b.jpg',exact:true})).toBeVisible();
+  await page.screenshot({path:info.outputPath('experience-r2-e-hard-sample-eligible-next-1280x720.png'),animations:'disabled'});
+  await page.keyboard.press('ArrowRight');
+  await expect(viewerDialog).toContainText('待挖掘素材-c.jpg');
+  await expect(viewerDialog.getByRole('img',{name:'待挖掘素材-c.jpg',exact:true})).toBeVisible();
+  await expect(viewerDialog.getByRole('button',{name:'下一张',exact:true})).toBeDisabled();
+  await page.screenshot({path:info.outputPath('experience-r2-e-hard-sample-eligible-cross-page-1280x720.png'),animations:'disabled'});
+  await page.keyboard.press('ArrowLeft');
+  await expect(viewerDialog).toContainText('待挖掘素材-b.jpg');
+  await expect(viewerDialog.getByRole('img',{name:'待挖掘素材-b.jpg',exact:true})).toBeVisible();
+  await page.keyboard.press('ArrowLeft');
+  await expect(viewerDialog).toContainText('待挖掘素材-a.jpg');
+  await expect(viewerDialog.getByRole('button',{name:'上一张',exact:true})).toBeDisabled();
+  await viewerDialog.getByRole('button',{name:'关闭',exact:true}).click();
+  await expect(viewerDialog).toBeHidden();
+  await expect(viewA).toBeFocused();
+  await expect(eligibleCheckbox.locator('input')).toBeChecked();
   await iteration.getByRole('tab',{name:'任务历史与核验',exact:true}).click();
   await iteration.getByRole('button',{name:'核验任务',exact:true}).click();
   await iteration.getByRole('button',{name:'读取已审核候选',exact:true}).click();
   const reviewed=iteration.locator('.iteration-list .el-checkbox');
   await expect(reviewed.filter({hasText:'train-a'})).toBeVisible();
   await expect(reviewed.filter({hasText:'train-b'})).toHaveClass(/is-disabled/);
+  const reviewedView=iteration.getByRole('button',{name:'查看图片 已审核候选-a.jpg',exact:true});
+  await reviewedView.click();
+  await expect(viewerDialog).toBeVisible();
+  await expect(viewerDialog).toContainText('已审核候选-a.jpg');
+  await expect(viewerDialog.getByRole('img',{name:'已审核候选-a.jpg',exact:true})).toBeVisible();
+  await page.screenshot({path:info.outputPath('experience-r2-e-hard-sample-reviewed-initial-1280x720.png'),animations:'disabled'});
+  await page.keyboard.press('ArrowRight');
+  await expect(viewerDialog).toContainText('train-b');
+  await expect(viewerDialog.getByRole('img',{name:'train-b',exact:true})).toBeVisible();
+  await page.screenshot({path:info.outputPath('experience-r2-e-hard-sample-reviewed-next-1280x720.png'),animations:'disabled'});
+  await expect(iteration.getByRole('checkbox',{name:'选择 已审核候选-a.jpg'})).not.toBeChecked();
+  await page.keyboard.press('ArrowRight');
+  await expect(viewerDialog).toContainText('train-c');
+  await page.keyboard.press('ArrowRight');
+  await expect(viewerDialog).toContainText('已审核候选-d.jpg');
+  await expect(viewerDialog.getByRole('img',{name:'已审核候选-d.jpg',exact:true})).toBeVisible();
+  await expect(viewerDialog.getByRole('button',{name:'下一张',exact:true})).toBeDisabled();
+  await page.screenshot({path:info.outputPath('experience-r2-e-hard-sample-reviewed-cross-page-1280x720.png'),animations:'disabled'});
+  await page.keyboard.press('ArrowLeft');
+  await expect(viewerDialog).toContainText('train-c');
+  await page.keyboard.press('ArrowLeft');
+  await expect(viewerDialog).toContainText('train-b');
+  await page.keyboard.press('ArrowLeft');
+  await expect(viewerDialog).toContainText('已审核候选-a.jpg');
+  await viewerDialog.getByRole('button',{name:'关闭',exact:true}).click();
+  await expect(viewerDialog).toBeHidden();
+  await expect(reviewedView).toBeFocused();
   await reviewed.filter({hasText:'train-a'}).click();
   await iteration.locator('.el-checkbox').filter({hasText:'已核对范围，确认冻结所选补数候选'}).click();
   const adoptButton=iteration.getByRole('button',{name:'采纳已审核挖掘样本（1/50）',exact:true});

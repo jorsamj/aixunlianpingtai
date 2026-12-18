@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {computed,onMounted,onUnmounted,ref} from 'vue';
+import {computed,nextTick,onMounted,onUnmounted,ref} from 'vue';
 import {useRoute,useRouter} from 'vue-router';
 import {useReadScope} from '../composables/useReadScope';
 import {getReviewTask,type ReviewTask} from '../api/ai-review';
@@ -45,6 +45,76 @@ function candidateMedia(row:{image_id:string;filename?:string;content_sha256?:st
 }
 const reviewedMedia=(row:ReviewedSample)=>candidateMedia({image_id:row.image_id,filename:reviewedName(row),
   content_sha256:row.evidence?.input_sha256||row.input_sha256||''});
+type IterationViewer={queue:'eligible'|'reviewed';index:number};
+const viewer=ref<IterationViewer|null>(null),viewerBusy=ref(false),viewerError=ref('');
+let viewerToken=0;
+const viewerRows=computed<Array<MiningSample|ReviewedSample>>(()=>viewer.value?(viewer.value.queue==='eligible'?eligible.value:reviewed.value):[]);
+const viewerItem=computed(()=>viewer.value?viewerRows.value[viewer.value.index]:undefined);
+const viewerMedia=computed(()=>{
+  const row=viewerItem.value;if(!row||!viewer.value)return candidateMedia({image_id:'',filename:''});
+  return viewer.value.queue==='eligible'?candidateMedia(row as MiningSample):reviewedMedia(row as ReviewedSample);
+});
+const viewerName=computed(()=>{
+  const row=viewerItem.value;if(!row||!viewer.value)return '困难样本图片';
+  return viewer.value.queue==='eligible'?String((row as MiningSample).filename||row.image_id):reviewedName(row as ReviewedSample);
+});
+const viewerCanPrev=computed(()=>!!viewer.value&&(viewer.value.index>0||(viewer.value.queue==='eligible'?eligibleCursors.value.length>1:offset.value>0)));
+const viewerCanNext=computed(()=>!!viewer.value&&(viewer.value.index<viewerRows.value.length-1||(viewer.value.queue==='eligible'?!!eligibleNext.value:more.value)));
+const viewerKey=computed(()=>viewer.value&&viewerItem.value?`${viewer.value.queue}:${viewerItem.value.image_id}`:'');
+function openViewer(queue:'eligible'|'reviewed',index:number){
+  const row=(queue==='eligible'?eligible.value:reviewed.value)[index];if(!row)return;
+  viewerToken++;viewerBusy.value=false;viewerError.value='';viewer.value={queue,index};
+}
+function closeViewer(){
+  const key=viewerKey.value;viewerToken++;viewerBusy.value=false;viewerError.value='';viewer.value=null;
+  void nextTick(()=>window.setTimeout(()=>{
+    if(!key)return;
+    const button=Array.from(document.querySelectorAll<HTMLElement>('[data-iteration-viewer]')).find(node=>node.dataset.iterationViewer===key);
+    if(button?.isConnected)button.focus({preventScroll:true});
+  },1000));
+}
+async function moveViewer(direction:-1|1){
+  const current=viewer.value;if(!current||viewerBusy.value||writing.value)return;
+  if(direction<0?!viewerCanPrev.value:!viewerCanNext.value)return;
+  viewerError.value='';
+  const rows=viewerRows.value;
+  if(direction>0&&current.index<rows.length-1||direction<0&&current.index>0){
+    viewer.value={...current,index:current.index+direction};return;
+  }
+  const token=++viewerToken;viewerBusy.value=true;
+  try{
+    if(current.queue==='eligible'){
+      const before={rows:eligible.value,cursors:[...eligibleCursors.value],next:eligibleNext.value,scanned:eligibleScanned.value};
+      await loadEligible(direction>0?eligibleCursors.value.length:eligibleCursors.value.length-2);
+      if(token!==viewerToken||viewer.value!==current)return;
+      if(reads.errors.eligible||!eligible.value.length){
+        eligible.value=before.rows;eligibleCursors.value=before.cursors;eligibleNext.value=before.next;eligibleScanned.value=before.scanned;
+        viewerError.value=reads.errors.eligible||'相邻批次没有可浏览的素材，已保留当前图片。';return;
+      }
+      viewer.value={...current,index:direction>0?0:eligible.value.length-1};
+    }else{
+      const before={rows:reviewed.value,offset:offset.value,more:more.value,consent:consent.value};
+      await previewReviewed(direction>0?offset.value+24:Math.max(0,offset.value-24),true);
+      if(token!==viewerToken||viewer.value!==current)return;
+      if(reads.errors.reviewed||!reviewed.value.length){
+        reviewed.value=before.rows;offset.value=before.offset;more.value=before.more;consent.value=before.consent;
+        viewerError.value=reads.errors.reviewed||'相邻批次没有可浏览的候选，已保留当前图片。';return;
+      }
+      viewer.value={...current,index:direction>0?0:reviewed.value.length-1};
+    }
+  } finally{if(token===viewerToken)viewerBusy.value=false}
+}
+function viewerShortcut(event:KeyboardEvent){
+  if(!viewer.value||event.defaultPrevented||event.isComposing||event.ctrlKey||event.metaKey||event.altKey||event.shiftKey)return;
+  if(event.key!=='ArrowLeft'&&event.key!=='ArrowRight'||viewerBusy.value||writing.value)return;
+  const dialog=document.querySelector<HTMLElement>('.iteration-viewer-dialog');
+  if(!dialog||dialog.getClientRects().length===0)return;
+  const active=document.activeElement;
+  if(active instanceof HTMLElement&&active!==document.body&&!dialog.contains(active))return;
+  const target=event.target instanceof HTMLElement?event.target:null;
+  if(target?.closest('input,textarea,select,[contenteditable="true"],[role="textbox"],[role="combobox"],[role="spinbutton"]'))return;
+  event.preventDefault();void moveViewer(event.key==='ArrowLeft'?-1:1);
+}
 async function copyDigest(value?:string,label=''){
   if(!value)return;
   try{await navigator.clipboard.writeText(value);copied.value=label}catch{copied.value=''}
@@ -131,11 +201,11 @@ function findTask(){
   }
   return reads.run('task',signal=>getReviewTask({projectId:props.projectId,taskId:id},signal),value=>{task.value=value;taskId.value=id});
 }
-function previewReviewed(start=0){
+function previewReviewed(start=0,preserveConsent=false){
   if(!taskId.value)return;
   return reads.run('reviewed',signal=>readReviewed(address,taskId.value,start,signal),value=>{
     if(value.ok!==true||value.items.length>24)throw new Error('审核候选范围无法核验');
-    reviewed.value=value.items;more.value=value.has_more;offset.value=start;consent.value=false;
+    reviewed.value=value.items;more.value=value.has_more;offset.value=start;if(!preserveConsent)consent.value=false;
   });
 }
 function loadFeedback(){
@@ -189,8 +259,9 @@ onMounted(()=>{
   }catch{error.value='原困难样本记录无法读取'}
   void load();
   if(taskInput.value)void findTask();
+  window.addEventListener('keydown',viewerShortcut);
 });
-onUnmounted(()=>controller.abort());
+onUnmounted(()=>{window.removeEventListener('keydown',viewerShortcut);controller.abort()});
 </script>
 
 <template>
@@ -232,7 +303,7 @@ onUnmounted(()=>controller.abort());
    <el-alert v-if="reads.errors.eligible" :title="reads.errors.eligible" type="warning" :closable="false"/>
    <el-checkbox-group v-if="eligible.length" :model-value="selectedPage" class="candidate-grid" :disabled="!!pending||writing"
     @change="(keys:string[])=>selectEligible(keys)">
-    <div v-for="row in eligible" :key="row.image_id" class="candidate-row">
+    <div v-for="(row,index) in eligible" :key="row.image_id" class="candidate-row">
      <MaterialPreview class="candidate-media" :image="candidateMedia(row)" :project-id="projectId" framed passive :show-boxes="false"/>
      <div class="candidate-body">
       <el-checkbox :value="row.image_id" :disabled="selected.size>=500&&!selected.has(row.image_id)">
@@ -240,6 +311,7 @@ onUnmounted(()=>controller.abort());
       </el-checkbox>
       <div class="candidate-meta"><code :title="row.content_sha256">{{shortDigest(row.content_sha256)}}</code>
        <el-button link size="small" @click.stop="copyDigest(row.content_sha256,'eligible:'+row.image_id)">{{copied==='eligible:'+row.image_id?'已复制':'复制摘要'}}</el-button>
+       <el-button link size="small" :data-iteration-viewer="'eligible:'+row.image_id" :aria-label="`查看图片 ${row.filename||row.image_id}`" @click.stop="openViewer('eligible',index)">查看图片</el-button>
       </div>
      </div>
     </div>
@@ -292,7 +364,7 @@ onUnmounted(()=>controller.abort());
    <template v-if="reviewed.length||offset">
     <el-checkbox-group class="iteration-list candidate-grid" :model-value="miningChoices.map(row=>row.image_id)"
      @change="(keys:string[])=>selectReviewed(reviewed.filter(row=>keys.includes(row.image_id)))">
-     <div v-for="row in reviewed" :key="row.image_id" class="candidate-row" :class="{ineligible:!row.eligible}">
+     <div v-for="(row,index) in reviewed" :key="row.image_id" class="candidate-row" :class="{ineligible:!row.eligible}">
       <MaterialPreview class="candidate-media" :image="reviewedMedia(row)" :project-id="projectId" framed passive :show-boxes="false"/>
       <div class="candidate-body">
        <p class="candidate-file" :title="reviewedName(row)">{{reviewedName(row)}}</p>
@@ -300,9 +372,12 @@ onUnmounted(()=>controller.abort());
         <span class="candidate-id" :title="row.image_id">{{row.image_id}}</span>
        </el-checkbox>
        <p class="candidate-status" :class="{blocked:!row.eligible}">{{row.eligible?'正式 GT 已审核':(row.reason||'未通过资格核验')}}</p>
-       <div v-if="row.candidate_digest" class="candidate-meta">
+      <div class="candidate-meta">
+       <template v-if="row.candidate_digest">
         <code :title="row.candidate_digest">{{shortDigest(row.candidate_digest)}}</code>
         <el-button link size="small" @click.stop="copyDigest(row.candidate_digest,'reviewed:'+row.image_id)">{{copied==='reviewed:'+row.image_id?'已复制':'复制摘要'}}</el-button>
+       </template>
+       <el-button link size="small" :data-iteration-viewer="'reviewed:'+row.image_id" :aria-label="`查看图片 ${reviewedName(row)}`" @click.stop="openViewer('reviewed',index)">查看图片</el-button>
        </div>
       </div>
      </div>
@@ -340,6 +415,22 @@ onUnmounted(()=>controller.abort());
    </div>
   </section>
   <!-- Legacy feedback and pagination actions are intentionally kept in their original owners. -->
+  <el-dialog :model-value="!!viewer" title="困难样本图片连续查看" width="min(960px,calc(100vw - 48px))"
+   align-center append-to-body class="iteration-viewer-dialog" :close-on-click-modal="false" @close="closeViewer">
+   <div v-if="viewerItem&&viewer" class="iteration-viewer-stage">
+    <div class="iteration-viewer-head"><strong>{{viewerName}}</strong><span>{{viewer.queue==='eligible'?'挖掘可补充素材':'已审核候选'}} · 第 {{viewer.index+1}} / {{viewerRows.length}} 张</span></div>
+    <MaterialPreview :key="viewerKey" :image="viewerMedia" :project-id="projectId" full :show-boxes="false"/>
+   </div>
+   <el-alert v-if="viewerError" :title="viewerError" type="warning" :closable="false"/>
+   <template #footer>
+    <div class="iteration-viewer-actions">
+     <el-button :disabled="!viewerCanPrev||viewerBusy||writing" @click="moveViewer(-1)">上一张</el-button>
+     <span role="status">第 {{ viewer?(viewer.index+1):0 }} 张 / 本批 {{viewerRows.length}} 张</span>
+     <el-button :disabled="!viewerCanNext||viewerBusy||writing" @click="moveViewer(1)">下一张</el-button>
+     <el-button @click="closeViewer">关闭</el-button>
+    </div>
+   </template>
+  </el-dialog>
  </section>
 </template>
 
@@ -403,4 +494,11 @@ onUnmounted(()=>controller.abort());
 .task-verify-actions .el-button{margin-left:0}
 .iteration-panel .el-alert{min-width:0}
 @media(max-width:760px){.candidate-grid{grid-template-columns:minmax(0,1fr)}.iteration-panel-head,.iteration-pager,.task-verify-actions{align-items:flex-start}.candidate-media{width:48px}}
+.iteration-viewer-stage{display:grid;gap:10px;min-width:0}
+.iteration-viewer-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px;flex-wrap:wrap;min-width:0}
+.iteration-viewer-head span{color:var(--workspace-muted);font-size:12px}
+.iteration-viewer-stage :deep(.material-media.full){max-block-size:64dvh;overflow:auto}
+.iteration-viewer-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap}
+.iteration-viewer-actions span{color:var(--workspace-muted);font-size:12px}
+.iteration-viewer-actions :deep(.el-button){margin:0}
 </style>
