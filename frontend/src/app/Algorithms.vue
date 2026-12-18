@@ -358,11 +358,11 @@ function nestedQuery(patch:Record<string,string|undefined>){
  void router.push({query});
 }
 function wipeNestedQuery(query:LocationQueryRaw){
- for(const key of ['conversions','conversion_job','delivery_version','external_publish_version','report_version','report_tab','view','issue','convert_version','report_legacy_back'])delete query[key];
+ for(const key of ['conversions','conversion_job','conversion_detail_tab','delivery_version','external_publish_version','report_version','report_tab','view','issue','convert_version','report_legacy_back'])delete query[key];
  return query;
 }
-function openConversions(versionId:string){rememberLayerFocus();nestedQuery({conversions:versionId,conversion_job:undefined,convert_version:undefined,external_publish_version:undefined})}
-function openConversionDetail(jobId:string){rememberLayerFocus();nestedQuery({conversion_job:jobId,external_publish_version:undefined})}
+ function openConversions(versionId:string){rememberLayerFocus();nestedQuery({conversions:versionId,conversion_job:undefined,conversion_detail_tab:undefined,convert_version:undefined,external_publish_version:undefined})}
+ function openConversionDetail(jobId:string){rememberLayerFocus();nestedQuery({conversion_job:jobId,conversion_detail_tab:undefined,external_publish_version:undefined})}
 function openDelivery(versionId:string){rememberLayerFocus();nestedQuery({delivery_version:versionId,external_publish_version:undefined})}
 type VersionReportMode={evaluation?:boolean;tab?:'evaluation'|'trace'|'iteration'};
 function openVersionReport(versionId:string,mode:boolean|VersionReportMode=false){
@@ -371,8 +371,8 @@ function openVersionReport(versionId:string,mode:boolean|VersionReportMode=false
  const tab=options.tab==='trace'?'trace':options.tab==='evaluation'||options.tab==='iteration'?'evaluation':options.evaluation?'evaluation':undefined;
  nestedQuery({report_version:versionId,report_tab:tab,view:options.tab==='iteration'?'iteration':undefined,issue:undefined,external_publish_version:undefined});
 }
-function closeConversions(){nestedQuery({conversions:undefined,conversion_job:undefined})}
-function closeConversionDetail(){nestedQuery({conversion_job:undefined})}
+ function closeConversions(){nestedQuery({conversions:undefined,conversion_job:undefined,conversion_detail_tab:undefined})}
+ function closeConversionDetail(){nestedQuery({conversion_job:undefined,conversion_detail_tab:undefined})}
 function closeDelivery(){nestedQuery({delivery_version:undefined})}
 function openExternalPublish(versionId:string){
  rememberLayerFocus();

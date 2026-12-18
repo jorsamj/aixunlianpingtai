@@ -7,6 +7,7 @@ import {request} from '../app/http';
 import {localizedReason} from '../app/verification-reasons';
 import PageHeader from '../components/PageHeader.vue';
 import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
+import OverflowActionMenu from '../components/OverflowActionMenu.vue';
 import {nativeWorkspaceHref} from './native-workspace';
 const props=defineProps<{context:BrowseContext;shellHeading?:boolean}>(),api=modelBrowseApi(props.context),reads=useReadScope(props.context);
 const selection=props.context.memory.selection;
@@ -21,6 +22,7 @@ function importPageTo(page:number){if(page<1)return;importPage.value=page;load(t
 function log(){const id=record.value?.id;if(!id)return;close();props.context.openConversionLog?.(id)}
 function openNativeDetail(){const id=record.value?.id;if(!id)return;close();props.context.openConversionDetail?.(id)}
 function openDetail(row:ConversionRecord){if(props.context.openConversionDetail){props.context.openConversionDetail(row.id);return}record.value=row}
+function openLog(row:ConversionRecord){const id=row.id;if(!id||!props.context.openConversionLog)return;props.context.openConversionLog(id)}
 function manage(){close();if(selection)props.context.openLegacy(selection)}
 function close(){record.value=null}
 function nativeDetailHref(id:string){
@@ -68,7 +70,7 @@ onMounted(()=>void load());
   <el-table-column label="目标 / 参数" min-width="150"><template #default="{row}">{{ row.target_name||row.target||'目标未提供' }}<small class="browse-secondary">芯片 {{ shownValue(row.params?.chip||row.params?.soc_version) }} · {{ shownValue(row.params?.precision) }}</small><small class="browse-secondary">SDK {{ shownValue(row.params?.sdk_version) }}</small></template></el-table-column>
   <el-table-column label="执行状态" min-width="145"><template #default="{row}"><el-tag type="info" effect="plain">{{ row.status||'未提供' }}</el-tag><small class="browse-secondary">{{ row.stage||'阶段未提供' }} · {{ shownValue(row.progress) }}{{ typeof row.progress==='number'?'%':'' }}</small><small class="browse-secondary">{{ row.resource_name||row.worker_id||'执行资源未提供' }}</small></template></el-table-column>
   <el-table-column label="产物 / 诊断" min-width="180"><template #default="{row}"><small class="history-ellipsis" :title="row.outputs?.length?row.outputs.map((item:any)=>item.file_name||'名称未提供').join(' / '):'没有提供输出产物'">{{ row.outputs?.length?row.outputs.map((item:any)=>item.file_name||'名称未提供').join(' / '):'没有提供输出产物' }}</small><small class="browse-secondary history-ellipsis" :title="row.error||row.message||row.resource_wait_reason||'诊断未提供'">{{ row.error||row.message||row.resource_wait_reason||'诊断未提供' }}</small></template></el-table-column>
-   <el-table-column label="" width="75"><template #default="{row}"><el-button class="workspace-action-soft" :aria-label="`查看转换${row.id}详情`" @click="openDetail(row)">详情</el-button></template></el-table-column>
+   <el-table-column label="操作" width="132" align="right" header-align="right"><template #default="{row}"><div class="conversion-row-actions"><el-button class="workspace-action-soft" :aria-label="`查看转换${row.id}详情`" @click="openDetail(row)">详情</el-button><OverflowActionMenu :label="`更多操作：${row.id}`"><el-dropdown-item @click="openDetail(row)">查看详情</el-dropdown-item><el-dropdown-item v-if="props.context.openConversionLog" @click="openLog(row)">任务日志</el-dropdown-item></OverflowActionMenu></div></template></el-table-column>
  </el-table><footer v-if="history" class="preview-pagination"><span>共 {{ history.total }} 条 · 当前版本范围</span><el-pagination layout="prev, pager, next" :pager-count="5" :page-size="20" :total="history.total" :current-page="history.page" @current-change="changePage"/></footer></section></template>
  <el-dialog :model-value="!!record" title="转换任务诊断与证据" width="min(760px,calc(100vw - 48px))" align-center append-to-body class="conversion-record-dialog" @close="close"><div v-if="record" class="evidence-details">
   <section class="conversion-evidence-overview">
@@ -101,4 +103,7 @@ onMounted(()=>void load());
 .conversion-evidence-facts dd{margin:0}
 .evidence-details summary{cursor:pointer;color:var(--ui-text-secondary)}
 .history-ellipsis{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.conversion-row-actions{display:flex;align-items:center;justify-content:flex-end;gap:4px;min-width:0}
+.conversion-row-actions :deep(.el-button){margin:0;padding-inline:8px}
+.conversion-row-actions :deep(.el-dropdown){flex:none}
 </style>

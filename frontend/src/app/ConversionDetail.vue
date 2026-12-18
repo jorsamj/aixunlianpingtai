@@ -21,7 +21,7 @@ const verdictLabels:Record<string,string>={consistent:'一致',matched:'一致',
 const verdictLabel=(value?:string)=>{const raw=String(value||'');return verdictLabels[raw.toLowerCase()]||raw||'未提供'};
 const displayTime=(value?:string)=>{if(!value)return '未提供';const date=new Date(value);return Number.isNaN(date.getTime())?value:date.toLocaleString('zh-CN',{hour12:false,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})};
 const controller=new AbortController(),reads=useReadScope(controller);
-const job=ref<ConversionJobDetail|null>(null),log=ref(''),activeTab=ref<'result'|'quality'|'logs'>('result');
+const job=ref<ConversionJobDetail|null>(null),log=ref(''),activeTab=ref<'result'|'quality'|'logs'>(route.query.conversion_detail_tab==='logs'?'logs':'result');
 const numericHistory=ref<ConversionNumericHistoryEntry[]|null>(null);
 const numericFiles=ref<File[]>([]),confidence=ref(0.25),nmsIou=ref(0.7);
 const numericDialog=ref(false),numericBusy=ref(false),numericError=ref('');

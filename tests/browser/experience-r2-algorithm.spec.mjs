@@ -106,6 +106,36 @@ test('R2 algorithm library: version list, persistent conversion and shared sync 
   await expect(conversion).toContainText('算能 BM1688');
   await expect(conversion).toContainText('瑞芯微 RKNN');
   await page.screenshot({path: info.outputPath('experience-r2-conversion-records-dialog-1440x900.png'), animations: 'disabled'});
+  const conversionRows=conversion.locator('.el-table__row');
+  await expect(conversionRows).toHaveCount(2);
+  const conversionMore=conversionRows.first().getByRole('button', {name: '更多操作：conv-r2-1', exact: true});
+  await conversionMore.scrollIntoViewIfNeeded();
+  await expect(conversionMore).toBeVisible();
+  const conversionTable=await conversion.locator('.el-table').boundingBox();
+  const conversionMoreBox=await conversionMore.boundingBox();
+  expect(conversionTable && conversionMoreBox && conversionMoreBox.x >= conversionTable.x - 1
+    && conversionMoreBox.x + conversionMoreBox.width <= conversionTable.x + conversionTable.width + 1).toBe(true);
+  await conversionMore.click();
+  const rowMenu=page.getByRole('menu').last();
+  await expect(rowMenu).toBeVisible();
+  await expect(rowMenu.getByRole('menuitem', {name: '查看详情', exact: true})).toBeVisible();
+  await expect(rowMenu.getByRole('menuitem', {name: '任务日志', exact: true})).toBeVisible();
+  const rowMenuBox=await rowMenu.boundingBox();
+  const rowMenuViewport=await page.evaluate(()=>({width:innerWidth,height:innerHeight}));
+  expect(rowMenuBox && rowMenuBox.x >= -1 && rowMenuBox.y >= -1 && rowMenuBox.x + rowMenuBox.width <= rowMenuViewport.width + 1
+    && rowMenuBox.y + rowMenuBox.height <= rowMenuViewport.height + 1).toBe(true);
+  await page.screenshot({path: info.outputPath('experience-r2-conversion-row-menu-1440x900.png'), animations: 'disabled'});
+  await page.keyboard.press('Escape');
+  await expect(rowMenu).toBeHidden();
+  await expect(conversion).toBeVisible();
+  await expect(conversionMore).toBeFocused();
+  await conversionRows.first().getByRole('button', {name: '查看转换conv-r2-1详情', exact: true}).click();
+  const conversionDetail=page.getByRole('dialog', {name: '转换任务详情', exact: true});
+  await expect(conversionDetail).toBeVisible();
+  await conversionDetail.getByRole('button', {name: '关闭', exact: true}).click();
+  await expect(conversionDetail).toBeHidden();
+  await expect(conversion).toBeVisible();
+  await expect(conversion.getByRole('button', {name: '新建转换', exact: true})).toBeVisible();
   await conversion.getByRole('button', {name: '关闭', exact: true}).click();
   await expect(conversion).toBeHidden();
   await detail.getByRole('button', {name: '关闭', exact: true}).click();

@@ -34,11 +34,21 @@ const context:BrowseContext={
   },
   openConversionDetail:(jobId)=>{
     if(props.embeddedInLibrary){
-      void router.replace({query:{...route.query,conversion_job:jobId}});
+      void router.replace({query:{...route.query,conversion_job:jobId,conversion_detail_tab:undefined}});
       return;
     }
     void router.push({name:'conversion-detail-native',params:{projectId:props.projectId,jobId},
       query:{algorithm:props.algorithmId,version:props.versionId,
+        ...(query('algorithm_name')?{algorithm_name:String(query('algorithm_name'))}:{}),
+      ...(query('version_name')?{version_name:String(query('version_name'))}:{})}});
+  },
+  openConversionLog:(jobId)=>{
+    if(props.embeddedInLibrary){
+      void router.replace({query:{...route.query,conversion_job:jobId,conversion_detail_tab:'logs'}});
+      return;
+    }
+    void router.push({name:'conversion-detail-native',params:{projectId:props.projectId,jobId},
+      query:{algorithm:props.algorithmId,version:props.versionId,conversion_detail_tab:'logs',
         ...(query('algorithm_name')?{algorithm_name:String(query('algorithm_name'))}:{}),
         ...(query('version_name')?{version_name:String(query('version_name'))}:{})}});
   },
