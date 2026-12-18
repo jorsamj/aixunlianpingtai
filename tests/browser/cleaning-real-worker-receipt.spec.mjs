@@ -59,6 +59,12 @@ task = repo.get(sys.argv[1])
 assert task.status.value in ('SUCCEEDED', 'PARTIAL_SUCCESS'), (task.status.value, task.error)
 `;
 
+function deferred(){
+  let resolve,reject;
+  const promise=new Promise((ok,fail)=>{resolve=ok;reject=fail});
+  return {promise,resolve,reject};
+}
+
 for(const outcome of ['keep','delete','delete-lost-ack'])test({
   keep:'Embedded AI task entry reaches the same native cleaning workspace and real worker keep receipt',
   delete:'cleaning deletion cancellation and formal receipt preserve the other materials and original bytes',
@@ -179,20 +185,40 @@ for(const outcome of ['keep','delete','delete-lost-ack'])test({
     const confirmButton=page.getByRole('button',{name:'核对删除任务并确认其余素材',exact:true});
     const expected={ok:true,deletion_plan_id:plan,processed_ids:[images[1].id]};
     if(outcome==='delete-lost-ack'){
+      const loss=deferred();
+      let finalConfirmPosts=0,lostAckSettled=false;
+      page.on('request',req=>{
+        if(req.method()==='POST'&&new URL(req.url()).pathname===finalPath)finalConfirmPosts++;
+      });
+      const afterLossList=page.waitForResponse(response=>lostAckSettled&&response.ok()
+        &&response.request().method()==='GET'&&new URL(response.url()).pathname===base);
+      const afterLossResult=page.waitForResponse(response=>lostAckSettled&&response.ok()
+        &&response.request().method()==='GET'&&new URL(response.url()).pathname===`${base}/${task}/result`);
       await page.route(`**${finalPath}`,async route=>{
-        const response=await route.fetch();
-        expect(response.ok(),await response.text()).toBe(true);
-        expect(await response.json()).toMatchObject(expected);
-        await route.abort('failed');
+        try{
+          const response=await route.fetch();
+          expect(response.ok(),await response.text()).toBe(true);
+          expect(await response.json()).toMatchObject(expected);
+          await route.abort('failed');
+          loss.resolve();
+        }catch(error){loss.reject(error);throw error}
       },{times:1});
       await confirmButton.click();
-      await expect(page.getByText('确认结果待核对，请刷新任务。',{exact:true}).first()).toBeVisible({timeout:15000});
-      await page.screenshot({path:info.outputPath('cleaning-confirmation-unknown-1280x720.png'),animations:'disabled'});
-      await page.getByRole('button',{name:'刷新任务',exact:true}).click();
-      await expect(page.getByText('确认结果待核对，请刷新任务。',{exact:true})).toHaveCount(0);
+      await loss.promise;
+      lostAckSettled=true;
       const completed=await request.get(`${base}/${task}/result`);
       expect(completed.ok(),await completed.text()).toBe(true);
       expect((await completed.json()).task).toMatchObject({id:task,status:'done'});
+      await Promise.all([afterLossList,afterLossResult]);
+      const refreshButton=page.getByRole('button',{name:'刷新任务',exact:true});
+      await expect(refreshButton).not.toHaveClass(/is-loading/);
+      await expect(page.getByText('确认结果待核对，请刷新任务。',{exact:true}).first()).toBeVisible({timeout:15000});
+      await page.screenshot({path:info.outputPath('cleaning-confirmation-unknown-1280x720.png'),animations:'disabled'});
+      const manualRefresh=page.waitForResponse(response=>response.ok()
+        &&response.request().method()==='GET'&&new URL(response.url()).pathname===base);
+      await Promise.all([refreshButton.click(),manualRefresh]);
+      await expect(page.getByText('确认结果待核对，请刷新任务。',{exact:true})).toHaveCount(0);
+      expect(finalConfirmPosts).toBe(1);
     }else{
       const confirm=observe(finalPath);
       await confirmButton.click();
@@ -329,20 +355,40 @@ test('cleaning keep confirmation ACK loss verifies the original completion after
   page.on('request',req=>{
     if(req.method()==='POST'&&new URL(req.url()).pathname===finalPath)confirmPosts++;
   });
+  const loss=deferred();
+  let lostAckSettled=false;
+  const afterLossList=page.waitForResponse(response=>lostAckSettled&&response.ok()
+    &&response.request().method()==='GET'&&new URL(response.url()).pathname===base);
+  const afterLossResult=page.waitForResponse(response=>lostAckSettled&&response.ok()
+    &&response.request().method()==='GET'&&new URL(response.url()).pathname===`${base}/${task}/result`);
   await page.route(`**${finalPath}`,async route=>{
-    const response=await route.fetch();
-    expect(response.ok(),await response.text()).toBe(true);
-    expect(await response.json()).toMatchObject({ok:true,processed_ids:[images[0].id]});
-    await route.abort('failed');
+    try{
+      const response=await route.fetch();
+      expect(response.ok(),await response.text()).toBe(true);
+      expect(await response.json()).toMatchObject({ok:true,processed_ids:[images[0].id]});
+      await route.abort('failed');
+      loss.resolve();
+    }catch(error){loss.reject(error);throw error}
   },{times:1});
   const consent=page.waitForEvent('dialog',{predicate:item=>item.type()==='confirm'&&item.message().startsWith('确认保留本次全部素材')});
   await Promise.all([keep.click(),consent.then(item=>item.accept())]);
   // The response was lost after the server committed the confirmation. The page
   // must verify the original completion on refresh instead of re-POSTing.
-  await page.getByRole('button',{name:'刷新任务',exact:true}).click();
+  await loss.promise;
+  lostAckSettled=true;
   const completed=await request.get(`${base}/${task}/result`);
   expect(completed.ok(),await completed.text()).toBe(true);
   expect((await completed.json()).task).toMatchObject({id:task,status:'done'});
+  await Promise.all([afterLossList,afterLossResult]);
+  const refreshButton=page.getByRole('button',{name:'刷新任务',exact:true});
+  await expect(refreshButton).not.toHaveClass(/is-loading/);
+  await expect(page.getByText('确认结果待核对，请刷新任务。',{exact:true})).toHaveCount(0);
+  const manualRefresh=page.waitForResponse(response=>response.ok()
+    &&response.request().method()==='GET'&&new URL(response.url()).pathname===base);
+  const [manualPage]=await Promise.all([manualRefresh,refreshButton.click()]);
+  expect((await manualPage.json()).items.find(row=>row.id===task)).toMatchObject({id:task,status:'done'});
+  await expect(page.getByText('确认结果待核对，请刷新任务。',{exact:true})).toHaveCount(0);
+  await expect(page.getByText(/已完成/).first()).toBeVisible();
   const rows=(await (await request.get(`/api/v61/projects/${project}/materials`)).json()).items;
   expect(rows.find(row=>row.id===images[0].id)).toMatchObject({
     processing_status:'processed',content_sha256:images[0].content_sha256,
