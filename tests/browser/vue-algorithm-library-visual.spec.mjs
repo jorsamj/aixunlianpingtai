@@ -293,12 +293,20 @@ test('capture nonempty algorithm libraries from the same isolated project',async
       await capture(width,height,'details');
     }
     await vue.setViewportSize(viewports[1]);
+    const algorithmSurface=vue.locator('.algorithm-detail-dialog');
+    const algorithmOverlay=vue.locator('.el-overlay').filter({has:algorithmSurface});
     await algorithmDialog.getByRole('button',{name:'关闭',exact:true}).click();
     await expect(detail).toBeHidden();
+    await expect(algorithmSurface).toBeHidden();
+    await expect(algorithmOverlay).toBeHidden();
+    await expect(vue).not.toHaveURL(new RegExp(`[?&]algorithm=${registered[0]}`));
     await expect(search).toHaveValue('装配线零件');
     await expect(nameLink).toBeFocused();
     await card.getByRole('button',{name:`更多操作：${examples[0].name}`,exact:true}).click();
     await expect(vue.getByRole('menuitem',{name:'基本编辑',exact:true})).toBeVisible();
+    await expect(algorithmSurface).toBeHidden();
+    await expect(algorithmOverlay).toBeHidden();
+    await expect(vue).not.toHaveURL(new RegExp(`[?&]algorithm=${registered[0]}`));
     await capture(1440,900,'actions');
     const reportResponse=vue.waitForResponse(response=>response.ok()&&new URL(response.url()).pathname===
       `/api/v49/projects/${projectPath}/algorithms/${registered[0]}/report`);
@@ -309,6 +317,9 @@ test('capture nonempty algorithm libraries from the same isolated project',async
     await capture(1440,900,'report');
     await vue.keyboard.press('Escape');
     await expect(report).toBeHidden();
+    await expect(vue.locator('.el-overlay').filter({has:report})).toBeHidden();
+    await expect(algorithmSurface).toBeHidden();
+    await expect(vue).not.toHaveURL(new RegExp(`[?&]algorithm=${registered[0]}`));
     await search.fill('当前项目未登记的算法-xyz');
     await search.press('Enter');
     await expect(cards).toHaveCount(0);
@@ -321,6 +332,8 @@ test('capture nonempty algorithm libraries from the same isolated project',async
     await vue.goto(algorithmPath);
     await expect(vue.getByText('共 12 个算法',{exact:true})).toBeVisible();
     await expect(cards).toHaveCount(10);
+    await expect(vue.locator('.el-overlay:visible')).toHaveCount(0);
+    await expect(vue).toHaveURL(new RegExp(`/projects/${projectPath}/algorithms$`));
     const longTitle=vue.getByRole('link',{name:longName,exact:true});
     await expect(longTitle).toBeVisible();
     await vue.screenshot({path:info.outputPath('algorithm-library-vue-candidate-1440x900-12-items.png'),animations:'disabled',fullPage:true});
@@ -328,7 +341,7 @@ test('capture nonempty algorithm libraries from the same isolated project',async
       const url=new URL(response.url());
       return response.ok()&&url.pathname===algorithmApi&&url.searchParams.get('page')==='2';
     });
-    await vue.locator('.el-pagination .el-pager li').filter({hasText:/^2$/}).click();
+    await vue.getByLabel('第 2 页',{exact:true}).click();
     await pageTwoResponse;
     await expect(cards).toHaveCount(2);
     await expect(vue.getByText('共 12 个算法',{exact:true})).toBeVisible();

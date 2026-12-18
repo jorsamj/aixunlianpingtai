@@ -237,7 +237,7 @@ function algorithmTarget(id?:string){
 }
 function choose(id:string){void router.push(algorithmTarget(id))}
 function activateAlgorithm(event:MouseEvent,id:string){
- const target=event.target instanceof HTMLElement?event.target:null;
+ const target=event.target instanceof Element?event.target:null;
  if(target?.closest('a,button,input,select,textarea,[role="menu"],[contenteditable="true"],.el-dropdown,.el-popper'))return;
  choose(id);
 }
