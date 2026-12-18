@@ -13,6 +13,13 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   let adopted=false;
   const paths:string[]=[];
   const sampleQueries:string[]=[];
+  const reviewImageRequests:string[]=[];
+  const reviewSampleImages:Record<string,{id:string;fill:string}>={
+    'frame.png':{id:'i',fill:'#2f6fed'}, 'frame-b.png':{id:'i2',fill:'#d64545'}, 'frame-c.png':{id:'i3',fill:'#32965a'},
+  };
+  let failNextReviewPage=false, failReviewImageId='';
+  let existingReviewFeedback:{imageId:string;status:string;observation:string;note:string}|null=null;
+  let reviewPosts=0;
   const reportBase={ok:true,project_id:'p',job_id:'t',algorithm_id:'a',version_id:'v',state:'AVAILABLE',
     val_metrics:{map50:0,map50_95:.4},test_metrics:{},best_metrics:{map50:.5},test_status:'not_generated',
     final_metrics:{map50:.45,precision:.61,recall:0},metric_source:'history',history_source:'telemetry',
@@ -30,6 +37,10 @@ test('native report preserves task origin, pages history, and reads frozen evalu
     const url=new URL(route.request().url()),path=url.pathname;
     paths.push(path);
     const method=route.request().method();
+    if(path===version+'/review'&&method==='POST'){
+      reviewPosts++;
+      return route.fulfill({status:409,json:{ok:false,detail:'本用例不允许写入复核'}});
+    }
     if(method!=='GET'&&!(method==='POST'&&path===adoptPath))expect(method).toBe('GET');
     if(method==='POST'&&path===adoptPath){
       adoptedRequest=route.request().postDataJSON();
@@ -102,6 +113,10 @@ test('native report preserves task origin, pages history, and reads frozen evalu
       expect(url.searchParams.get('limit')).toBe('20');
       const issue=url.searchParams.get('issue')||'fp',offset=Number(url.searchParams.get('offset')||0);
       sampleQueries.push(url.search);
+      if(issue==='low_confidence'&&offset===20&&failNextReviewPage){
+        failNextReviewPage=false;
+        return route.fulfill({status:503,json:{detail:'合成跨页读取失败'}});
+      }
       const rows=[{image_id:'i',filename:'frame.png',image_content_sha256:digest,preview_url:image,image_width:1,image_height:1,gt_boxes:[{label:'烟雾',box:[0,0,1,1],matched:false}],pred_boxes:[{label:'烟雾',box:[0,0,.5,.5],matched:false,confidence:.23}]}];
       if(issue==='low_confidence'){
         if(offset===0){
@@ -122,11 +137,34 @@ test('native report preserves task origin, pages history, and reads frozen evalu
       rows.push({image_id:'bad',filename:'unsafe.png',image_content_sha256:digest,preview_url:'/api/materials/unsafe.png'});
       return route.fulfill({json:{...identity,filter_evidence_complete:true,diagnostic_low_confidence_threshold:.5,items:rows}});
     }
-    if(path===version+'/review'&&method==='GET')return route.fulfill({json:{ok:true,feedback:null}});
-    if(path===version+'/images/frame.png')return route.fulfill({contentType:'image/png',body:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+nmZcAAAAASUVORK5CYII=','base64')});
+    if(path===version+'/review'&&method==='GET'){
+      const existing=existingReviewFeedback&&existingReviewFeedback.imageId===url.searchParams.get('image_id')?existingReviewFeedback:null;
+      return route.fulfill({json:{ok:true,feedback:existing?{
+        id:'review-'+existing.imageId,project_id:'p',algorithm_id:'a',version_id:'v',input_sha256:digest,status:existing.status,note:existing.note,
+        source:{source_channel:'evaluation',external_source:evaluationId,external_sample_id:existing.imageId},
+        result:{review_observation:existing.observation,frozen_test_protected:true,formal_gt_changed:false},
+      }:null}});
+    }
+    if(path.startsWith(version+'/images/')){
+      const name=decodeURIComponent(path.slice((version+'/images/').length)),known=reviewSampleImages[name];
+      if(!known)return route.fulfill({status:404,json:{detail:'unknown review image'}});
+      expect(url.searchParams.get('expected_evaluation_id')).toBe(evaluationId);
+      expect(url.searchParams.get('expected_image_id')).toBe(known.id);
+      expect(url.searchParams.get('expected_sha256')).toBe(digest);
+      reviewImageRequests.push(name+url.search);
+      if(failReviewImageId===known.id){
+        failReviewImageId='';
+        return route.fulfill({status:503,headers:{'Cache-Control':'no-store'},body:''});
+      }
+      return route.fulfill({contentType:'image/svg+xml',headers:{'Cache-Control':'no-store'},
+        body:`<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1" viewBox="0 0 1 1"><rect width="1" height="1" fill="${known.fill}"/></svg>`});
+    }
     return route.fulfill({status:404,json:{detail:'unexpected fixture route'}});
   });
 
+  const browserSession=await page.context().newCDPSession(page);
+  await browserSession.send('Network.enable');
+  await browserSession.send('Network.setCacheDisabled',{cacheDisabled:true});
   await page.goto('/app/#/projects/p/training/tasks?query=needle&status=FAILED');
   await page.getByRole('button',{name:'更多任务操作：t',exact:true}).click();
   await page.getByRole('menuitem',{name:'训练报告',exact:true}).click();
@@ -242,50 +280,133 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   expect(paths).not.toContain('/api/materials/unsafe.png');
   const reviewButtons=page.getByRole('button',{name:'复核样本',exact:true});
   await expect(reviewButtons).toHaveCount(2);
+  await expect(page.getByRole('img',{name:'frame.png',exact:true})).toBeVisible();
+  await expect(page.getByRole('img',{name:'frame-b.png',exact:true})).toBeVisible();
   await reviewButtons.first().click();
   const reviewDialog=page.getByRole('dialog',{name:'独立 Test 样本复核',exact:true});
   await expect(reviewDialog).toBeVisible();
-  await expect(reviewDialog).toContainText('frame.png');
+  const reviewImage=async(name:string,id:string)=>{
+    await expect(reviewDialog).toContainText(name);
+    const imageNode=reviewDialog.getByRole('img',{name,exact:true});
+    await expect(imageNode).toBeVisible();
+    await expect.poll(()=>imageNode.evaluate(node=>(node as HTMLImageElement).complete&&(node as HTMLImageElement).naturalWidth>0)).toBe(true);
+    const requested=reviewImageRequests.find(value=>value.startsWith(name+'?'));
+    expect(requested,`${name} 应重新加载已校验预览`).toBeTruthy();
+    const requestedURL=new URL(requested as string,'http://fixture.invalid');
+    expect(requestedURL.searchParams.get('expected_evaluation_id')).toBe(evaluationId);
+    expect(requestedURL.searchParams.get('expected_image_id')).toBe(id);
+    expect(requestedURL.searchParams.get('expected_sha256')).toBe(digest);
+    const shownSource=await imageNode.getAttribute('src');
+    const shownURL=new URL(shownSource as string,'http://fixture.invalid');
+    expect(shownURL.pathname.endsWith('/evaluation/images/'+name)).toBe(true);
+    expect(shownURL.searchParams.get('expected_evaluation_id')).toBe(evaluationId);
+    expect(shownURL.searchParams.get('expected_image_id')).toBe(id);
+    expect(shownURL.searchParams.get('expected_sha256')).toBe(digest);
+    await expect(reviewDialog.getByRole('list',{name:'框级诊断',exact:true})).toBeVisible();
+  };
+  await expect(reviewDialog.locator('.evaluation-review-sample-head strong')).toHaveText('frame.png');
+  await reviewImage('frame.png','i');
   await expect(reviewDialog.getByRole('button',{name:'上一张',exact:true})).toBeDisabled();
   await expect(reviewDialog.getByRole('button',{name:'下一张',exact:true})).toBeEnabled();
   await expect(reviewDialog.getByRole('textbox',{name:'复核说明',exact:true})).toBeEditable();
-  await page.screenshot({path:info.outputPath('experience-r2-e-test-review-initial-1280x720.png'),animations:'disabled'});
+  await expect(reviewDialog.getByText('GT · 烟雾 · 漏检',{exact:true})).toBeVisible();
+  await page.screenshot({path:info.outputPath('experience-r2-final-review-initial-1280x720.png'),animations:'disabled'});
+  await page.setViewportSize({width:700,height:720});
+  expect(await reviewDialog.evaluate(element=>{
+    const preview=element.querySelector('.evaluation-review-preview')?.getBoundingClientRect();
+    const form=element.querySelector('.evaluation-review-form')?.getBoundingClientRect();
+    return !!preview&&!!form&&preview.bottom<=form.top+1;
+  })).toBe(true);
+  await expect(reviewDialog.getByRole('button',{name:'下一张',exact:true})).toBeInViewport();
+  await page.setViewportSize({width:1280,height:720});
+  await expect(reviewDialog.getByRole('button',{name:'下一张',exact:true})).toBeInViewport();
   await page.keyboard.press('ArrowRight');
-  await expect(reviewDialog).toContainText('frame-b.png');
+  await reviewImage('frame-b.png','i2');
   await expect(reviewDialog.getByRole('button',{name:'上一张',exact:true})).toBeEnabled();
   await expect(reviewDialog.getByRole('button',{name:'下一张',exact:true})).toBeEnabled();
   await expect(reviewDialog.getByRole('textbox',{name:'复核说明',exact:true})).toBeEditable();
-  await page.screenshot({path:info.outputPath('experience-r2-e-test-review-next-1280x720.png'),animations:'disabled'});
+  await page.screenshot({path:info.outputPath('experience-r2-final-review-next-1280x720.png'),animations:'disabled'});
+  const failedPageRead=page.waitForResponse(response=>{
+    const url=new URL(response.url());return response.status()===503&&url.pathname===version+'/samples'&&url.searchParams.get('offset')==='20';
+  });
+  failNextReviewPage=true;
   await page.keyboard.press('ArrowRight');
-  await expect(reviewDialog).toContainText('frame-c.png');
+  await failedPageRead;
+  await expect(reviewDialog).toContainText('frame-b.png');
+  await expect(reviewDialog.getByRole('alert').filter({hasText:'已保留当前样本'})).toBeVisible();
+  await expect(reviewDialog.getByRole('img',{name:'frame-b.png',exact:true})).toBeVisible();
+  await page.screenshot({path:info.outputPath('experience-r2-final-review-read-failure-1280x720.png'),animations:'disabled'});
+  await page.keyboard.press('ArrowRight');
+  await reviewImage('frame-c.png','i3');
   await expect(reviewDialog.getByRole('button',{name:'下一张',exact:true})).toBeDisabled();
   await expect(reviewDialog.getByRole('button',{name:'上一张',exact:true})).toBeEnabled();
   await expect(reviewDialog.getByRole('textbox',{name:'复核说明',exact:true})).toBeEditable();
   expect(sampleQueries.some(query=>query.includes('issue=low_confidence')&&query.includes('sort=severity')&&query.includes('offset=20'))).toBe(true);
-  await page.screenshot({path:info.outputPath('experience-r2-e-test-review-cross-page-1280x720.png'),animations:'disabled'});
+  await page.screenshot({path:info.outputPath('experience-r2-final-review-cross-page-1280x720.png'),animations:'disabled'});
+  await browserSession.send('Network.clearBrowserCache');
+  failReviewImageId='i2';
   await page.keyboard.press('ArrowLeft');
   await expect(reviewDialog).toContainText('frame-b.png');
+  await expect(reviewDialog.getByText('冻结图片未提供或读取失败',{exact:true})).toBeVisible();
   await expect(reviewDialog.getByRole('textbox',{name:'复核说明',exact:true})).toBeEditable();
+  await page.screenshot({path:info.outputPath('experience-r2-final-review-image-failure-1280x720.png'),animations:'disabled'});
   await page.keyboard.press('ArrowLeft');
-  await expect(reviewDialog).toContainText('frame.png');
+  await reviewImage('frame.png','i');
   await expect(reviewDialog.getByRole('button',{name:'上一张',exact:true})).toBeDisabled();
   const note=reviewDialog.getByRole('textbox',{name:'复核说明',exact:true});
+  await reviewDialog.getByRole('combobox',{name:'复核结论',exact:true}).press('ArrowDown');
+  await page.getByRole('option',{name:'模型错误',exact:true}).click();
+  await expect(reviewDialog.locator('.evaluation-review-form .el-select')).toContainText('模型错误');
   await note.fill('尚未提交的复核说明');
-  await page.keyboard.press('ArrowRight');
-  await expect(reviewDialog).toContainText('frame.png');
+  const emptyRecheck=page.waitForResponse(response=>{
+    const url=new URL(response.url());return response.request().method()==='GET'&&url.pathname===version+'/review'&&url.searchParams.get('image_id')==='i';
+  });
+  await reviewDialog.getByRole('button',{name:'核对原回执',exact:true}).click();
+  await emptyRecheck;
+  await expect(reviewDialog.locator('.evaluation-review-form .el-select')).toContainText('模型错误');
+  await expect(note).toHaveValue('尚未提交的复核说明');
   await reviewDialog.getByText('复核意见单独保存。冻结 Test、正式标注和训练数据保持原样。',{exact:true}).click();
   let asked=false;
   page.once('dialog',async dialog=>{asked=true;await dialog.dismiss()});
   await page.keyboard.press('ArrowRight');
   await expect(reviewDialog).toContainText('frame.png');
   expect(asked).toBe(true);
+  await expect(reviewDialog.locator('.evaluation-review-form .el-select')).toContainText('模型错误');
+  await expect(reviewDialog.getByRole('textbox',{name:'复核说明',exact:true})).toHaveValue('尚未提交的复核说明');
+  await page.screenshot({path:info.outputPath('experience-r2-final-review-draft-retained-1280x720.png'),animations:'disabled'});
   page.once('dialog',dialog=>dialog.accept());
   await page.keyboard.press('ArrowRight');
-  await expect(reviewDialog).toContainText('frame-b.png');
+  await reviewImage('frame-b.png','i2');
   await expect(reviewDialog.getByRole('textbox',{name:'复核说明',exact:true})).toBeEditable();
+  const localNote=reviewDialog.getByRole('textbox',{name:'复核说明',exact:true});
+  await reviewDialog.getByRole('combobox',{name:'复核结论',exact:true}).press('ArrowDown');
+  await page.getByRole('option',{name:'模型结果正确',exact:true}).click();
+  await localNote.fill('保留的未保存输入');
+  existingReviewFeedback={imageId:'i2',status:'recorded',observation:'gt_error',note:'服务端既存说明'};
+  const persistedRecheck=page.waitForResponse(response=>{
+    const url=new URL(response.url());return response.request().method()==='GET'&&url.pathname===version+'/review'&&url.searchParams.get('image_id')==='i2';
+  });
+  await reviewDialog.getByRole('button',{name:'核对原回执',exact:true}).click();
+  await persistedRecheck;
+  await expect(reviewDialog).toContainText('回执 review-i2 · 意见已记录，待复核');
+  await expect(reviewDialog.locator('.evaluation-review-form .el-select')).toContainText('模型结果正确');
+  await expect(localNote).toHaveValue('保留的未保存输入');
+  await page.screenshot({path:info.outputPath('experience-r2-final-review-persisted-recheck-1280x720.png'),animations:'disabled'});
+  existingReviewFeedback={imageId:'i3',status:'confirmed',observation:'hard_sample',note:'已确认说明'};
+  await reviewDialog.getByText('复核意见单独保存。冻结 Test、正式标注和训练数据保持原样。',{exact:true}).click();
+  page.once('dialog',dialog=>dialog.accept());
+  await page.keyboard.press('ArrowRight');
+  await reviewImage('frame-c.png','i3');
+  await expect(reviewDialog).toContainText('回执 review-i3 · 困难样本');
+  await expect(reviewDialog).toContainText('已确认说明');
+  await expect(reviewDialog.getByRole('textbox',{name:'复核说明',exact:true})).toHaveCount(0);
+  await expect(reviewDialog.getByRole('combobox',{name:'复核结论',exact:true})).toHaveCount(0);
+  await page.screenshot({path:info.outputPath('experience-r2-final-review-confirmed-1280x720.png'),animations:'disabled'});
   await page.keyboard.press('Escape');
   await expect(reviewDialog).toBeHidden();
-  await expect(page.locator('[data-review-sample="i2"]')).toBeFocused();
+  await expect(page.locator('[data-review-sample="i3"]')).toBeFocused();
+  expect(reviewPosts).toBe(0);
+  expect(reviewImageRequests.some(value=>value.startsWith('frame-c.png?'))).toBe(true);
   await expect(page.getByRole('button',{name:'困难样本与继续训练',exact:true})).toBeVisible();
   await expect(page.getByRole('link',{name:'原高级评测',exact:true})).toHaveCount(0);
   await page.getByRole('button',{name:'困难样本与继续训练',exact:true}).click();

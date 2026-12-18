@@ -47,7 +47,8 @@ const reviewedMedia=(row:ReviewedSample)=>candidateMedia({image_id:row.image_id,
   content_sha256:row.evidence?.input_sha256||row.input_sha256||''});
 type IterationViewer={queue:'eligible'|'reviewed';index:number};
 const viewer=ref<IterationViewer|null>(null),viewerBusy=ref(false),viewerError=ref('');
-let viewerToken=0;
+const viewerVisible=ref(false);
+let viewerToken=0,closingViewer:{key:string}|null=null;
 const viewerRows=computed<Array<MiningSample|ReviewedSample>>(()=>viewer.value?(viewer.value.queue==='eligible'?eligible.value:reviewed.value):[]);
 const viewerItem=computed(()=>viewer.value?viewerRows.value[viewer.value.index]:undefined);
 const viewerMedia=computed(()=>{
@@ -63,15 +64,20 @@ const viewerCanNext=computed(()=>!!viewer.value&&(viewer.value.index<viewerRows.
 const viewerKey=computed(()=>viewer.value&&viewerItem.value?`${viewer.value.queue}:${viewerItem.value.image_id}`:'');
 function openViewer(queue:'eligible'|'reviewed',index:number){
   const row=(queue==='eligible'?eligible.value:reviewed.value)[index];if(!row)return;
-  viewerToken++;viewerBusy.value=false;viewerError.value='';viewer.value={queue,index};
+  viewerToken++;viewerBusy.value=false;closingViewer=null;viewerError.value='';viewer.value={queue,index};viewerVisible.value=true;
 }
-function closeViewer(){
-  const key=viewerKey.value;viewerToken++;viewerBusy.value=false;viewerError.value='';viewer.value=null;
-  void nextTick(()=>window.setTimeout(()=>{
-    if(!key)return;
+function beginViewerClose(){
+  if(!viewer.value||!viewerVisible.value)return;
+  closingViewer={key:viewerKey.value};viewerVisible.value=false;viewerToken++;viewerBusy.value=false;
+}
+function finishViewerClose(){
+  const closing=closingViewer;if(!closing||viewerKey.value!==closing.key)return;
+  closingViewer=null;viewerToken++;viewerBusy.value=false;viewerError.value='';viewer.value=null;viewerVisible.value=false;
+  void nextTick(()=>{
+    const key=closing.key;
     const button=Array.from(document.querySelectorAll<HTMLElement>('[data-iteration-viewer]')).find(node=>node.dataset.iterationViewer===key);
     if(button?.isConnected)button.focus({preventScroll:true});
-  },1000));
+  });
 }
 async function moveViewer(direction:-1|1){
   const current=viewer.value;if(!current||viewerBusy.value||writing.value)return;
@@ -415,8 +421,8 @@ onUnmounted(()=>{window.removeEventListener('keydown',viewerShortcut);controller
    </div>
   </section>
   <!-- Legacy feedback and pagination actions are intentionally kept in their original owners. -->
-  <el-dialog :model-value="!!viewer" title="困难样本图片连续查看" width="min(960px,calc(100vw - 48px))"
-   align-center append-to-body class="iteration-viewer-dialog" :close-on-click-modal="false" @close="closeViewer">
+  <el-dialog :model-value="!!viewer&&viewerVisible" title="困难样本图片连续查看" width="min(960px,calc(100vw - 48px))"
+   align-center append-to-body class="iteration-viewer-dialog" :close-on-click-modal="false" @close="beginViewerClose" @closed="finishViewerClose">
    <div v-if="viewerItem&&viewer" class="iteration-viewer-stage">
     <div class="iteration-viewer-head"><strong>{{viewerName}}</strong><span>{{viewer.queue==='eligible'?'挖掘可补充素材':'已审核候选'}} · 第 {{viewer.index+1}} / {{viewerRows.length}} 张</span></div>
     <MaterialPreview :key="viewerKey" :image="viewerMedia" :project-id="projectId" full :show-boxes="false"/>
@@ -427,7 +433,7 @@ onUnmounted(()=>{window.removeEventListener('keydown',viewerShortcut);controller
      <el-button :disabled="!viewerCanPrev||viewerBusy||writing" @click="moveViewer(-1)">上一张</el-button>
      <span role="status">第 {{ viewer?(viewer.index+1):0 }} 张 / 本批 {{viewerRows.length}} 张</span>
      <el-button :disabled="!viewerCanNext||viewerBusy||writing" @click="moveViewer(1)">下一张</el-button>
-     <el-button @click="closeViewer">关闭</el-button>
+     <el-button @click="beginViewerClose">关闭</el-button>
     </div>
    </template>
   </el-dialog>

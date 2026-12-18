@@ -26,27 +26,37 @@ const classMetrics=['class_id','label','precision','recall','f1','map50','map50_
 const metricWidths:Record<string,number>={class_id:74,precision:90,map50_95:90,ground_truth_count:80,prediction_count:80};
 const evaluationStates:Record<string,string>={SUCCEEDED:'评测完成',COMPLETED:'评测完成',READY:'已生成',NOT_GENERATED:'尚未生成',DEFERRED:'暂缓生成',QUEUED:'排队中',RUNNING:'评测中',FAILED:'评测失败',CANCELLED:'已取消'};
 const evaluationState=(value:unknown)=>typeof value==='string'?evaluationStates[value.toUpperCase()]||'状态待核验':'未提供';
-const reviewTarget=ref<{evaluationId:string;imageId:string;imageSha:string;filename:string}>();
+type ReviewTarget={evaluationId:string;imageId:string;imageSha:string;filename:string;previewUrl:string;sample:Record<string,unknown>};
+const reviewTarget=ref<ReviewTarget>();
 const reviewNavError=ref(''),reviewNavBusy=ref(false);
-let reviewNavToken=0,lastReviewImageId='';
+let reviewNavToken=0,closingReview:ReviewTarget|undefined;
 function reviewTargetFor(row:Record<string,unknown>,evaluationId=detail.value?.evaluation_id){
-  if(!evaluationId||!/^[a-f0-9]{64}$/.test(evaluationId)||!frozenUrl(row)||typeof row.image_id!=='string'||typeof row.image_content_sha256!=='string')return undefined;
-  return {evaluationId,imageId:row.image_id,imageSha:row.image_content_sha256,filename:String(row.filename||row.image_id)};
+  const previewUrl=frozenUrl(row);
+  if(!evaluationId||!/^[a-f0-9]{64}$/.test(evaluationId)||!previewUrl||typeof row.image_id!=='string'||typeof row.image_content_sha256!=='string')return undefined;
+  return {evaluationId,imageId:row.image_id,imageSha:row.image_content_sha256,filename:String(row.filename||row.image_id),previewUrl,sample:row};
 }
 function openReview(row:Record<string,unknown>){
   const target=reviewTargetFor(row);
   if(!target)return;
-  reviewNavToken++;reviewNavBusy.value=false;reviewNavError.value='';lastReviewImageId=target.imageId;
+  reviewNavToken++;reviewNavBusy.value=false;reviewNavError.value='';closingReview=undefined;
   reviewTarget.value=target;
 }
-function closeReview(){
-  reviewNavToken++;reviewNavBusy.value=false;reviewNavError.value='';reviewTarget.value=undefined;
-  const id=lastReviewImageId;lastReviewImageId='';
-  void nextTick(()=>window.setTimeout(()=>{
-    if(!id)return;
-    const button=Array.from(document.querySelectorAll<HTMLElement>('[data-review-sample]')).find(node=>node.dataset.reviewSample===id);
+function beginReviewClose(){
+  const current=reviewTarget.value;if(!current)return;
+  closingReview=current;reviewNavToken++;reviewNavBusy.value=false;
+}
+function finishReviewClose(){
+  const closing=closingReview;
+  if(!closing||reviewTarget.value!==closing)return;
+  closingReview=undefined;reviewNavToken++;reviewNavBusy.value=false;reviewNavError.value='';reviewTarget.value=undefined;
+  void nextTick(()=>{
+    const list=document.querySelector<HTMLElement>('[data-review-list]');
+    const button=Array.from(document.querySelectorAll<HTMLElement>('[data-review-sample]')).find(node=>node.dataset.reviewSample===closing.imageId);
+    const active=document.activeElement;
+    if(active instanceof HTMLElement&&active!==document.body&&active.isConnected&&active!==button&&!list?.contains(active))return;
     if(button?.isConnected)button.focus({preventScroll:true});
-  },1000));
+    else list?.focus({preventScroll:true});
+  });
 }
 const reviewPageHasNext=computed(()=>{
   const page=detail.value;
@@ -74,7 +84,7 @@ async function navigateReview(direction:-1|1){
   const rows=records(detail.value?.items),position=rows.findIndex(row=>row.image_id===current.imageId);
   if(direction>0&&position<rows.length-1||direction<0&&position>0){
     const target=nextReviewableRow(rows,position,direction,current.evaluationId);
-    if(target){reviewNavToken++;reviewNavBusy.value=false;expanded.value='';lastReviewImageId=target.imageId;reviewTarget.value=target;return}
+    if(target){reviewNavToken++;reviewNavBusy.value=false;expanded.value='';reviewTarget.value=target;return}
   }
   let nextOffset=offset.value+direction*20;
   if(nextOffset<0)return;
@@ -87,7 +97,7 @@ async function navigateReview(direction:-1|1){
       if(!page||page.evaluation_id!==expected)throw new Error('冻结评测身份已变化，请重新读取报告。');
       const pageRows=records(page.items);
       const target=nextReviewableRow(pageRows,direction>0?-1:pageRows.length,direction,expected);
-      if(target){detail.value=page;offset.value=nextOffset;expanded.value='';lastReviewImageId=target.imageId;reviewTarget.value=target;return}
+      if(target){detail.value=page;offset.value=nextOffset;expanded.value='';reviewTarget.value=target;return}
       if(direction>0){
         const more=page.has_next===true||(page.has_next==null&&(page.total??0)>nextOffset+20);
         if(!more)break;nextOffset+=20;
@@ -150,7 +160,7 @@ onMounted(()=>{
   void load();
 });
 </script>
-<template><ModelEvaluationWorkspace v-if="evaluationWorkspace" :project-id="projectId" :algorithm-id="algorithmId" :version-id="versionId" @close="evaluationWorkspace=false"/><EvaluationSampleReview v-if="reviewTarget" :key="reviewTarget.evaluationId+reviewTarget.imageId+reviewTarget.imageSha" v-bind="reviewTarget" :project-id="projectId" :algorithm-id="algorithmId" :version-id="versionId" :can-previous="reviewNeighbors.previous" :can-next="reviewNeighbors.next" :nav-busy="reviewNavBusy" :nav-error="reviewNavError" @navigate="navigateReview" @close="closeReview"/><section aria-label="独立评测">
+<template><ModelEvaluationWorkspace v-if="evaluationWorkspace" :project-id="projectId" :algorithm-id="algorithmId" :version-id="versionId" @close="evaluationWorkspace=false"/><EvaluationSampleReview v-if="reviewTarget" :key="reviewTarget.evaluationId+reviewTarget.imageId+reviewTarget.imageSha" v-bind="reviewTarget" :project-id="projectId" :algorithm-id="algorithmId" :version-id="versionId" :can-previous="reviewNeighbors.previous" :can-next="reviewNeighbors.next" :nav-busy="reviewNavBusy" :nav-error="reviewNavError" @navigate="navigateReview" @close="beginReviewClose" @closed="finishReviewClose"/><section aria-label="独立评测">
 <div class="evaluation-actions actions">
  <el-button type="primary" @click="evaluationWorkspace=true">新建独立评测</el-button>
  <el-button link @click="evaluationWorkspace=true">评测历史</el-button>
@@ -177,7 +187,7 @@ onMounted(()=>{
 <section v-if="tab!=='iteration'&&detail&&!reads.busy.detail"><p v-if="detail.message">{{detail.message}}</p><details v-if="detail.evaluation" class="evaluation-evidence"><summary>当前视图诊断</summary><ReadOnlyFacts :fields="[['读取状态',detail.state],['冻结评测 ID',detail.evaluation_id],...facts(detail.evaluation)]"/></details><div v-if="classId">类别筛选 {{classId}} <el-button @click="classId='';offset=0;load()">清除</el-button></div>
 <el-table v-if="tab==='classes'" max-height="min(48vh, 510px)" :data="records(detail.evaluation?.per_class)" empty-text="没有已记录类别指标"><el-table-column v-for="key in classMetrics" :key="key" :prop="key" :label="names[key]||key" :width="key==='label'?undefined:metricWidths[key]||72" :min-width="key==='label'?130:undefined" :show-overflow-tooltip="key==='label'"><template #default="{row}">{{row[key]??'未提供'}}</template></el-table-column><el-table-column label="诊断" width="216" fixed="right"><template #default="{row}"><div class="evaluation-diagnostic-actions"><el-button link @click="samples(row.class_id,'fp')">FP {{row.false_positive??'未提供'}}</el-button><el-button link @click="samples(row.class_id,'fn')">FN {{row.false_negative??'未提供'}}</el-button><el-button link @click="classId=String(row.class_id??'');select('curves')">曲线</el-button></div></template></el-table-column></el-table>
 <template v-if="tab==='curves'||tab==='confusion'"><NativeReportCharts :evaluation="detail.evaluation||{}"/><p>PR 为已记录置信度阈值采样，不等同 AP 积分曲线。</p><details><summary>原协议字段</summary><pre>{{detail.evaluation?.confidence_curve_protocol||detail.evaluation?.confusion_matrix}}</pre></details></template>
-<template v-if="tab==='samples'"><div class="actions evaluation-filters"><label>样本类型 <el-select aria-label="样本类型" v-model="issue" @change="offset=0;load()"><el-option value="tp" label="TP 正确识别"/><el-option value="fp" label="FP 误检"/><el-option value="fn" label="FN 漏检"/><el-option value="wrong_class" label="类别错误"/><el-option value="localization" label="定位偏差"/><el-option value="low_confidence" label="低置信度"/><el-option value="duplicate" label="重复检测"/></el-select></label><label>排序 <el-select aria-label="样本排序" v-model="sort" @change="offset=0;load()"><el-option value="severity" label="漏检、误检数量优先"/><el-option value="high_confidence_fp" label="误检置信度优先"/></el-select></label></div><p v-if="detail.filter_evidence_complete===false">当前筛选使用已保留的框级证据，历史样本证据可能不完整。</p><p v-if="issue==='low_confidence'&&detail.diagnostic_low_confidence_threshold!=null">置信度阈值 {{detail.diagnostic_low_confidence_threshold}}</p><div class="samples"><article v-for="(row,index) in records(detail.items)" :key="String(row.image_id||index)"><h3>{{row.filename||row.image_id||'冻结样本'}}</h3><EvaluationSamplePreview :key="frozenUrl(row)" :src="frozenUrl(row)" :sample="row" :expanded="expanded===row.image_id"/><el-button v-if="frozenUrl(row)" @click="expanded=expanded===row.image_id?'':String(row.image_id)">{{expanded===row.image_id?'收起框级诊断':'查看框级诊断'}}</el-button><ReadOnlyFacts :fields="facts(row)"/><p v-if="row.boxes_truncated||row.gt_boxes_truncated||row.pred_boxes_truncated">框证据已截断。</p><details v-if="detail.evaluation_id"><summary>冻结 GT / 预测框</summary><pre>{{ {gt:row.gt_boxes,predictions:row.pred_boxes} }}</pre></details><el-button v-if="frozenUrl(row)" link :data-review-sample="row.image_id" @click="openReview(row)">复核样本</el-button></article></div><p v-if="!records(detail.items).length">当前条件下没有已记录样本；不推断整体错误为零。</p></template>
+<template v-if="tab==='samples'"><div class="actions evaluation-filters"><label>样本类型 <el-select aria-label="样本类型" v-model="issue" @change="offset=0;load()"><el-option value="tp" label="TP 正确识别"/><el-option value="fp" label="FP 误检"/><el-option value="fn" label="FN 漏检"/><el-option value="wrong_class" label="类别错误"/><el-option value="localization" label="定位偏差"/><el-option value="low_confidence" label="低置信度"/><el-option value="duplicate" label="重复检测"/></el-select></label><label>排序 <el-select aria-label="样本排序" v-model="sort" @change="offset=0;load()"><el-option value="severity" label="漏检、误检数量优先"/><el-option value="high_confidence_fp" label="误检置信度优先"/></el-select></label></div><p v-if="detail.filter_evidence_complete===false">当前筛选使用已保留的框级证据，历史样本证据可能不完整。</p><p v-if="issue==='low_confidence'&&detail.diagnostic_low_confidence_threshold!=null">置信度阈值 {{detail.diagnostic_low_confidence_threshold}}</p><div class="samples" data-review-list tabindex="-1" aria-label="当前冻结评测样本列表"><article v-for="(row,index) in records(detail.items)" :key="String(row.image_id||index)"><h3>{{row.filename||row.image_id||'冻结样本'}}</h3><EvaluationSamplePreview :key="frozenUrl(row)" :src="frozenUrl(row)" :sample="row" :expanded="expanded===row.image_id"/><el-button v-if="frozenUrl(row)" @click="expanded=expanded===row.image_id?'':String(row.image_id)">{{expanded===row.image_id?'收起框级诊断':'查看框级诊断'}}</el-button><ReadOnlyFacts :fields="facts(row)"/><p v-if="row.boxes_truncated||row.gt_boxes_truncated||row.pred_boxes_truncated">框证据已截断。</p><details v-if="detail.evaluation_id"><summary>冻结 GT / 预测框</summary><pre>{{ {gt:row.gt_boxes,predictions:row.pred_boxes} }}</pre></details><el-button v-if="frozenUrl(row)" link :data-review-sample="row.image_id" @click="openReview(row)">复核样本</el-button></article></div><p v-if="!records(detail.items).length">当前条件下没有已记录样本；不推断整体错误为零。</p></template>
 <div class="actions"><el-button :disabled="offset===0" @click="offset=Math.max(0,offset-20);load()">上一页</el-button><span>偏移 {{detail.offset??offset}} · 总数 {{detail.total??'未提供'}}</span><el-button :disabled="!(detail.has_next??((detail.total??0)>offset+20))" @click="offset+=20;load()">下一页</el-button></div></section>
 <section v-if="tab==='compare'"><h3>版本对比</h3><div class="actions"><el-select v-model="other" aria-label="对照版本" placeholder="请选择已保存版本" filterable @change="changeComparison"><el-option v-for="v in versions" :key="v.id" :value="v.id" :label="v.version_name||v.id"><span :title="v.version_name||v.id">{{v.version_name||v.id}}</span> <small v-if="v.version_name&&v.version_name!==v.id">{{v.id}}</small></el-option></el-select><el-button :disabled="!other" @click="compare(0)">读取对比</el-button><el-button :disabled="versionPage===1" @click="versionPage--;loadVersions()">上一页版本</el-button><span>第 {{versionPage}} 页</span><el-button :disabled="versionPage*20>=versionTotal" @click="versionPage++;loadVersions()">下一页版本</el-button></div><template v-if="comparison"><p>{{comparison.comparable===true?'原评测合同确认可比':comparison.comparable===false?'原评测合同判定不可比':'可比性尚未确认'}}</p><ReadOnlyFacts :fields="facts(comparison)"/><p>原因：{{comparison.reason_codes||'未提供'}}</p><template v-if="comparison.comparable===true"><h4>指标变化（原记录数值）</h4>
 <el-table :data="tableRows(comparison.metrics)" empty-text="没有共同记录的指标">
