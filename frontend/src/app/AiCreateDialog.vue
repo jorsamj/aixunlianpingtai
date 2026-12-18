@@ -44,10 +44,10 @@ function closed(){
 </template>
 
 <style>
-.el-dialog.ai-create-dialog{display:flex;flex-direction:column;max-height:calc(100dvh - 24px);margin-block:12px;overflow:hidden}
+.el-dialog.ai-create-dialog{display:flex;flex-direction:column;align-self:center;max-height:calc(100dvh - 24px);margin-block:12px;overflow:hidden}
 .el-dialog.ai-create-dialog>.el-dialog__header{flex:0 0 auto;padding:18px 44px 12px 20px}
-.el-dialog.ai-create-dialog>.el-dialog__body{display:flex;flex-direction:column;flex:1 1 auto;min-height:0;padding:0;overflow:hidden}
+.el-dialog.ai-create-dialog>.el-dialog__body{display:flex;flex-direction:column;flex:0 1 auto;min-height:0;padding:0;overflow:hidden}
 .el-dialog.ai-create-dialog>.el-dialog__body>.el-alert{flex:0 0 auto;margin:12px 20px 0}
-.el-dialog.ai-create-dialog>.el-dialog__body>.vue-ai-annotation-create{flex:1 1 auto;min-height:0;max-height:none}
+.el-dialog.ai-create-dialog>.el-dialog__body>.vue-ai-annotation-create{flex:0 1 auto;min-height:0}
 @media(max-width:640px){.el-dialog.ai-create-dialog{max-height:calc(100dvh - 16px);margin-block:8px}.el-dialog.ai-create-dialog>.el-dialog__header{padding:14px 40px 10px 16px}}
 </style>

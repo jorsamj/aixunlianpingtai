@@ -198,6 +198,17 @@ async function checkAiCreateZoom(request, info, zoom) {
     await expect(next).toBeInViewport();
     await expect(dialog.getByRole('button', {name: '上一步', exact: true})).toBeInViewport();
     await expect(dialog.getByRole('button', {name: '取消', exact: true})).toBeInViewport();
+    const longDetail=await page.evaluate(()=>{
+      const rect=document.querySelector('.ai-create-dialog')?.getBoundingClientRect();
+      const footer=document.querySelector('.ai-create-dialog .create-footer')?.getBoundingClientRect();
+      const scroller=document.querySelector('.ai-create-dialog .create-scroll');
+      return {scrollHeight:scroller?.scrollHeight??0,clientHeight:scroller?.clientHeight??0,
+        dialogBottom:rect?.bottom??Infinity,footerBottom:footer?.bottom??Infinity,viewportHeight:innerHeight};
+    });
+    expect(longDetail.scrollHeight).toBeGreaterThan(longDetail.clientHeight+1);
+    expect(longDetail.dialogBottom).toBeLessThanOrEqual(longDetail.viewportHeight+1);
+    expect(longDetail.footerBottom).toBeLessThanOrEqual(longDetail.viewportHeight+1);
+    await page.screenshot({path: info.outputPath(`experience-r2-final-ai-create-long-detail-${Math.round(zoom * 100)}pct-1280x720.png`), animations: 'disabled'});
     await page.screenshot({path: info.outputPath(`experience-r2-ai-create-step2-${Math.round(zoom * 100)}pct-1280x720.png`), animations: 'disabled'});
     await next.focus();
     await page.keyboard.press('Enter');

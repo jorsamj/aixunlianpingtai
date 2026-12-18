@@ -72,5 +72,14 @@ test('R2 AI creation restores model and label selection cards with config previe
   await expect(dialog.getByRole('button', {name: '确认创建任务', exact: true})).toBeInViewport();
   await expect(dialog.getByRole('button', {name: '上一步', exact: true})).toBeInViewport();
   await expect(dialog.getByRole('button', {name: '取消', exact: true})).toBeInViewport();
-  await page.screenshot({path: info.outputPath('experience-r2-ai-create-step3-1440x900.png'), animations: 'disabled'});
+  const shortConfirm=await page.evaluate(()=>{
+    const rect=(selector)=>document.querySelector(selector)?.getBoundingClientRect();
+    const dialog=rect('.ai-create-dialog'),footer=rect('.ai-create-dialog .create-footer');
+    return {viewportHeight:innerHeight, dialogHeight:dialog?.height??Infinity,
+      dialogBottom:dialog?.bottom??Infinity, footerBottom:footer?.bottom??Infinity};
+  });
+  expect(shortConfirm.dialogHeight).toBeLessThan(700);
+  expect(shortConfirm.dialogBottom-shortConfirm.footerBottom).toBeLessThanOrEqual(8);
+  expect(shortConfirm.footerBottom).toBeLessThanOrEqual(shortConfirm.viewportHeight);
+  await page.screenshot({path: info.outputPath('experience-r2-final-ai-create-confirm-short-1440x900.png'), animations: 'disabled'});
 });
