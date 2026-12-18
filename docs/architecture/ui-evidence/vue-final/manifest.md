@@ -258,3 +258,37 @@
 - 源码合同：`node --test tests/frontend/native-ai-task-page-contract.test.mjs tests/frontend/native-app-entry-contract.test.mjs`（8 通过）。
 - 本轮未执行真实训练、真实转换/外部发布、真实硬件验证、生产部署或生产数据操作；7 项 P0 CI 失败的本地修复验证不等于远端 hosted CI 绿灯，最终以精确 SHA 的 GitHub Actions 为准。
 - **FRS Freeze 复核**：在 `9810ba51...` 上 `npm run build --prefix frontend` 通过；仅运行受影响的轻量定向测试（素材库合同定位器、上传项目切换与完成批次动作、负样本确认后的新批次、训练报告单关闭入口与分层弹窗、转换详情交付准入、素材卡片等高/详情令牌）。1500+ 训练任务墙与真实训练链未在本机重跑，交精确 SHA 的 hosted CI。
+
+## 2026-12-18 · CL-AI-PRODUCT-EXPERIENCE-R2（新增 24 张，原 125 张及旧真实 SHA 保持）
+
+- 本轮产品源码提交：`ae075a508e6f4cb6ecf03f2760f63407db5645b9`。以下 24 张图均由实际构建后的独立 SPA 在隔离测试服务器 / HTTP mock 夹具采集，本提交后仅追加本证据段与截图文件，不改所截页面源码。
+- 本轮仓库截图：`ui-evidence/vue-final/` 共 149 张 PNG（原 125 张未改动，新增同名前缀 `experience-r2-` 24 张）。采集脚本：`tests/browser/experience-r2-material.spec.mjs`、`experience-r2-algorithm.spec.mjs`、`experience-r2-ai-create.spec.mjs`、`experience-r2-storage.spec.mjs`、`experience-r2-training-report.spec.mjs`、`experience-r2-real-zoom.spec.mjs`。
+- 除最后一张为真实 Chrome 缩放（`chrome.settingsPrivate.setDefaultZoom`，`devicePixelRatio=1.25`，物理视口 1280×720，CSS 视口 1024×576）外，其余为 1440×900、100% 浏览器缩放。图像只验证到 PNG 尺寸、文件字节、真实加载断言、DOM 几何与业务状态；**本模型无图像输入能力，未做肉眼审美判断：`PRODUCT_VISUAL_ACCEPTANCE=VISUAL_NOT_VERIFIED`**。
+- 夹具均不含真实用户数据、生产素材、真实模型或真实训练/转换/外部同步。标注为 mock 的算法版本、转换记录、同步回执、重扫任务及训练报告指标只用于界面验收，不能作为真实业务结果或生产证据。
+
+| 文件 | 页面 | 宿主 | 路由 / 入口 | 视口 / 浏览器缩放 | 业务状态 | 夹具类型 | 生成源码 SHA |
+|---|---|---|---|---|---|---|---|
+| `experience-r2-algorithm-library-wide-1440x900.png` | 算法库 | 独立 SPA | `/app/#/projects/:id/algorithms` | 1440×900 / 100% | 单列横向大卡片；标题区右侧“同步畅联云”“新增算法” | 隔离 HTTP mock；真实项目壳 | `ae075a508e6f4cb6ecf03f2760f63407db5645b9` |
+| `experience-r2-algorithm-library-125pct-1280x720.png` | 算法库真实缩放 | 独立 SPA | 同上 | 1280×720 / **真实 Chrome 125%** | 单卡片仍不溢出，页头操作仍在视口内；记录 DPR 1.25、CSS 视口 1024×576 与几何 | 真实 Chrome + 隔离 HTTP mock | `ae075a508e6f4cb6ecf03f2760f63407db5645b9` |
+| `experience-r2-algorithm-versions-1440x900.png` | 算法详情及版本列表 | 独立 SPA | 算法库卡片 → 模型版本 | 1440×900 / 100% | 非空 V1–V3；每行常驻详情、训练报告、转换、模型交付与更多菜单；当前版本标记清楚 | 隔离 HTTP mock（合成版本） | `ae075a508e6f4cb6ecf03f2760f63407db5645b9` |
+| `experience-r2-conversion-records-dialog-1440x900.png` | 转换记录弹窗 | 独立 SPA 业务弹窗 | 版本行“转换” | 1440×900 / 100% | 标题“转换记录”、刷新与新建转换右置、合成 BM1688/RKNN 记录 | 隔离 HTTP mock（非真实转换） | `ae075a508e6f4cb6ecf03f2760f63407db5645b9` |
+| `experience-r2-sync-dialog-1440x900.png` | 同步畅联云弹窗 | 独立 SPA 业务弹窗 | 算法库 → 同步畅联云 | 1440×900 / 100% | 运行中阶段、真实产品读取进度 2 / 5、最小化入口、不将子阶段冒充全流程百分比 | 隔离 HTTP mock（合成运行中回执） | `ae075a508e6f4cb6ecf03f2760f63407db5645b9` |
+| `experience-r2-sync-minimized-bar-1440x900.png` | 最小化同步任务条 | 独立 SPA | 同步弹窗 → 最小化 | 1440×900 / 100% | 右下角浮动任务条保留原运行状态，可重新展开原弹窗 | 隔离 HTTP mock | `ae075a508e6f4cb6ecf03f2760f63407db5645b9` |
+| `experience-r2-material-eight-tabs-1440x900.png` | 素材库八状态 Tab | 独立 SPA | `/app/#/projects/:id/materials` | 1440×900 / 100% | 八 Tab 可见：全部、正样本、负样本、待标注、待审核、已标注、未检查、已处理；标题区右侧上传素材/更多 | 独立测试服务器（隔离项目、合成 PNG/标注） | `ae075a508e6f4cb6ecf03f2760f63407db5645b9` |
+| `experience-r2-material-positive-filter-1440x900.png` | 素材库正样本 | 独立 SPA | 素材状态 Tab → 正样本 | 1440×900 / 100% | 服务端 `sample_kind=positive`；仅真实正式 GT 两图，不包含 unannotated 与 confirmed_empty | 独立测试服务器（真实隔离素材/标注） | `ae075a508e6f4cb6ecf03f2760f63407db5645b9` |
+| `experience-r2-material-negative-filter-1440x900.png` | 素材库负样本 | 独立 SPA | 素材状态 Tab → 负样本 | 1440×900 / 100% | 服务端 `sample_kind=negative`；仅 confirmed_empty 一图 | 独立测试服务器（真实隔离素材/标注） | `ae075a508e6f4cb6ecf03f2760f63407db5645b9` |
+| `experience-r2-material-multi-label-filter-1440x900.png` | 多标签筛选 | 独立 SPA | 筛选 → 标签 | 1440×900 / 100% | 选择“零件”“螺栓”两个标签，已选标签可单项取消、清空、应用、取消 | 独立测试服务器 | `ae075a508e6f4cb6ecf03f2760f63407db5645b9` |
+| `experience-r2-material-detail-annotation-1440x900.png` | 素材详情 → 标注信息 | 独立 SPA XL 弹窗 | 图库卡片 → 预览 | 1440×900 / 100% | 右侧三 Tab；默认标注信息含真实状态、标签、框数、最近标注、对象列表；Soft“标注”与关闭位置正确 | 独立测试服务器（合成标注） | `ae075a508e6f4cb6ecf03f2760f63407db5645b9` |
+| `experience-r2-material-detail-material-info-1440x900.png` | 素材详情 → 素材信息 | 独立 SPA XL 弹窗 | 素材详情 → 素材信息 | 1440×900 / 100% | 紧凑事实尺寸、来源、存储、文件大小与时间；技术详情仍按需展开 | 独立测试服务器 | `ae075a508e6f4cb6ecf03f2760f63407db5645b9` |
+| `experience-r2-upload-image-dialog-1440x900.png` | 上传素材弹窗（图片） | 独立 SPA 业务弹窗 | 素材库 → 上传素材 | 1440×900 / 100% | 背景素材库保留；紧凑弹窗，真实 Uppy 已加载（非空），图片/ZIP Tab、保存位置 | 孤立测试服务器 + 真实 Uppy 运行时 | `ae075a508e6f4cb6ecf03f2760f63407db5645b9` |
+| `experience-r2-upload-zip-tab-1440x900.png` | 上传素材弹窗（ZIP） | 独立 SPA 业务弹窗 | 上传素材 → ZIP 导入 | 1440×900 / 100% | ZIP Tab 与真实 ZIP 导入面板，不替换背景页面 | 孤立测试服务器 | `ae075a508e6f4cb6ecf03f2760f63407db5645b9` |
+| `experience-r2-ai-create-model-cards-1440x900.png` | AI 创建 → 模型选择卡片 | 独立 SPA | `/app/#/projects/:id/ai/create` → 模型与配置 | 1440×900 / 100% | 真实模型配置卡片，类型、绑定、默认标识；提示词模板联动 | 独立测试服务器（合成项目/材料/模型配置） | `ae075a508e6f4cb6ecf03f2760f63407db5645b9` |
+| `experience-r2-ai-create-label-cards-1440x900.png` | AI 创建 → 审核标签卡片 | 独立 SPA | AI 创建 → 模型与配置 → 审核标签 | 1440×900 / 100% | 标签多选卡片，已选 2 / 100，真实 code 与中文名；保留模板、阈值和折叠高级参数 | 独立测试服务器 | `ae075a508e6f4cb6ecf03f2760f63407db5645b9` |
+| `experience-r2-ai-create-config-preview-1440x900.png` | AI 创建配置及试跑入口 | 独立 SPA | AI 创建 → 模型与配置 → 展开提示词 | 1440×900 / 100% | 单图试跑入口、提示词恢复默认、模板绑定与预览配置可见 | 独立测试服务器（不宣称真实推理） | `ae075a508e6f4cb6ecf03f2760f63407db5645b9` |
+| `experience-r2-training-report-overview-1440x900.png` | 训练报告概况 | 独立 SPA | `/app/#/projects/:id/training/reports/:jobId` | 1440×900 / 100% | 五项 Tab；归档 best.pt、独立 Test、Val 与趋势卡片；初始化回执不再占据概况 Tab | 隔离 HTTP mock（合成指标，非真实训练） | `ae075a508e6f4cb6ecf03f2760f63407db5645b9` |
+| `experience-r2-training-report-trace-1440x900.png` | 训练报告训练溯源 | 独立 SPA | 训练报告 → 训练溯源 | 1440×900 / 100% | 初始化模型与回执为本 Tab 内入口；版本血缘、冻结基准、主产物 SHA 可查 | 隔离 HTTP mock（合成指标/血缘） | `ae075a508e6f4cb6ecf03f2760f63407db5645b9` |
+| `experience-r2-storage-management-1440x900.png` | 存储管理 | 独立 SPA | `/app/#/projects/:id/storage` | 1440×900 / 100% | 标题区右侧刷新/新增；表头“存储源名称、类型、容量、状态、操作”；次级按钮与更多菜单 | 隔离 HTTP mock（真实项目壳；容量未提供） | `ae075a508e6f4cb6ecf03f2760f63407db5645b9` |
+| `experience-r2-storage-rescan-step1-config-1440x900.png` | 存储重扫 → 第 1 步扫描配置 | 独立 SPA 业务弹窗 | 存储管理行 → 更多 → 重新扫描 / 恢复 | 1440×900 / 100% | 四步指示器；仅当前扫描配置主体可见；只读扫描说明与执行资源 | 隔离 HTTP mock（合成预检） | `ae075a508e6f4cb6ecf03f2760f63407db5645b9` |
+| `experience-r2-storage-rescan-step2-difference-1440x900.png` | 存储重扫 → 第 2 步差异确认 | 独立 SPA 业务弹窗 | 重扫 → 第 2 步 | 1440×900 / 100% | 差异类别与数量以独立摘要块呈现；破坏性覆盖/清空默认未勾选 | 隔离 HTTP mock（合成扫描任务） | `ae075a508e6f4cb6ecf03f2760f63407db5645b9` |
+| `experience-r2-storage-rescan-step3-mapping-1440x900.png` | 存储重扫 → 第 3 步类别映射 | 独立 SPA 业务弹窗 | 重扫 → 第 3 步 | 1440×900 / 100% | 外部类别 fire/smoke，2 / 2 已映射；底部上一步、确认应用 | 隔离 HTTP mock（合成映射） | `ae075a508e6f4cb6ecf03f2760f63407db5645b9` |
+| `experience-r2-storage-rescan-step4-result-1440x900.png` | 存储重扫 → 第 4 步应用结果 | 独立 SPA 业务弹窗 | 重扫 → 确认应用 → 第 4 步 | 1440×900 / 100% | 回执展示任务状态、已应用图片/标注项及异常项；返回素材库 | 隔离 HTTP mock（合成完成回执，非真实应用） | `ae075a508e6f4cb6ecf03f2760f63407db5645b9` |
