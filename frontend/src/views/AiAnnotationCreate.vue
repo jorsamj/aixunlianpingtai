@@ -31,7 +31,7 @@ onMounted(()=>{
 });
 onBeforeUnmount(()=>{alive=false;dispose()});
 </script>
-<template><section class="vue-ai-annotation-create" :class="{standalone}" aria-label="AI 标注创建工作台" :aria-busy="s.busy||s.loading">
+<template><section class="vue-ai-annotation-create" :class="{standalone,'dialog-mode':dialogMode}" aria-label="AI 标注创建工作台" :aria-busy="s.busy||s.loading">
  <header v-if="!dialogMode" class="create-heading"><div><small v-if="!standalone">智能标注 / 创建任务</small><h2 v-if="!standalone||s.taskName">{{ s.taskName||'创建 AI 标注任务' }}</h2><p v-if="!standalone">项目 {{ s.projectId }}</p></div><div v-if="!standalone" class="heading-actions"><el-button :disabled="disabled" @click="context.actions.legacy()">旧版创建（兼容）</el-button><el-button :disabled="context.signal.aborted" @click="context.actions.close()">关闭</el-button></div></header>
  <nav class="create-steps" aria-label="AI 标注创建步骤"><el-button v-for="item in steps" :key="item.id" text :class="['create-step-button',{'is-active':s.step===item.id}]" :aria-current="s.step===item.id?'step':undefined" :title="item.description" :disabled="disabled" @click="context.actions.step(item.id)"><span class="step-index">{{ item.id }}</span><span class="step-title">{{ item.title }}</span></el-button></nav>
  <div ref="scrollBody" class="create-scroll"><div ref="hydration" class="hydration-slot" data-ai-annotation-create-slot="hydration"></div><div v-if="s.error" class="create-message error" role="alert">{{ s.error }}</div>
@@ -62,6 +62,9 @@ onBeforeUnmount(()=>{alive=false;dispose()});
 @media(max-width:760px){.vue-ai-annotation-create{max-height:calc(100dvh - 125px)}.create-layout{grid-template-columns:minmax(0,1fr)}.create-heading{flex-wrap:wrap;gap:8px}.create-heading h2{font-size:16px}.create-steps{gap:6px}.create-steps :deep(.el-button){padding:8px 5px}.create-steps :deep(.el-button>span){gap:5px}.create-steps strong{font-size:12px}.step-index{font-size:15px;min-width:14px}.create-step :deep(.form.two){grid-template-columns:minmax(0,1fr)}.create-footer{padding:10px 12px}.create-footer :deep(.ai-create-footer>span){font-size:12px}}
 .create-summary{position:sticky;top:0}.create-summary h3{padding-bottom:8px;border-bottom:1px solid var(--ui-border,#e2e8f0)}
 .standalone.vue-ai-annotation-create{max-height:calc(100dvh - 104px);border-radius:var(--ui-radius-panel);border:1px solid var(--workspace-line)}
+.vue-ai-annotation-create.dialog-mode{flex:1 1 auto;min-block-size:0;max-height:none}
+.vue-ai-annotation-create.dialog-mode>.create-scroll{flex:1 1 auto;min-block-size:0;overflow-block:auto}
+.vue-ai-annotation-create.dialog-mode>.create-footer{position:relative;z-index:2;flex:0 0 auto}
 @media(min-width:761px){
  .standalone-confirmation{grid-template-columns:minmax(0,1fr);gap:var(--ui-space-2)}
  .standalone-confirmation .create-summary :deep(.readonly-facts){grid-template-columns:repeat(2,minmax(95px,max-content) minmax(0,1fr));column-gap:var(--ui-space-3)}

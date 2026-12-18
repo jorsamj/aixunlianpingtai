@@ -33,6 +33,8 @@ test('R2 AI creation restores model and label selection cards with config previe
 
   await page.setViewportSize({width: 1440, height: 900});
   await page.goto(`/app/#/projects/${projectId}/ai/create`);
+  const dialog = page.getByRole('dialog', {name: '创建 AI 自动标注任务', exact: true});
+  await expect(dialog).toBeVisible({timeout: 30000});
   const scope = page.getByRole('region', {name: '待标注素材范围'});
   await expect(scope.getByText('source-a.png', {exact: true})).toBeVisible({timeout: 30000});
   const row = scope.locator('article').filter({hasText: 'source-a.png'});
@@ -44,6 +46,8 @@ test('R2 AI creation restores model and label selection cards with config previe
   await expect(modelCard).toHaveAttribute('aria-checked', 'true');
   await expect(page.getByRole('radiogroup', {name: '视觉模型'})).toContainText('通用视觉');
   await expect(page.getByRole('radiogroup', {name: '视觉模型'})).toContainText('local_openai');
+  await expect(dialog.getByRole('button', {name: '下一步', exact: true})).toBeInViewport();
+  await expect(dialog.getByRole('button', {name: '取消', exact: true})).toBeInViewport();
   await page.screenshot({path: info.outputPath('experience-r2-ai-create-model-cards-1440x900.png'), animations: 'disabled'});
 
   await modelCard.click();
@@ -59,5 +63,14 @@ test('R2 AI creation restores model and label selection cards with config previe
   await expect(page.getByRole('button', {name: '恢复默认提示词', exact: true})).toBeVisible();
   await expect(page.getByRole('button', {name: '运行单图试跑', exact: true})).toBeVisible();
   await page.getByRole('button', {name: '运行单图试跑', exact: true}).scrollIntoViewIfNeeded();
+  await expect(dialog.getByRole('button', {name: '下一步', exact: true})).toBeInViewport();
+  await expect(dialog.getByRole('button', {name: '上一步', exact: true})).toBeInViewport();
+  await expect(dialog.getByRole('button', {name: '取消', exact: true})).toBeInViewport();
   await page.screenshot({path: info.outputPath('experience-r2-ai-create-config-preview-1440x900.png'), animations: 'disabled'});
+  await dialog.getByRole('button', {name: '下一步', exact: true}).click();
+  await expect(dialog.getByRole('button', {name: '确认创建任务', exact: true})).toBeVisible({timeout: 30000});
+  await expect(dialog.getByRole('button', {name: '确认创建任务', exact: true})).toBeInViewport();
+  await expect(dialog.getByRole('button', {name: '上一步', exact: true})).toBeInViewport();
+  await expect(dialog.getByRole('button', {name: '取消', exact: true})).toBeInViewport();
+  await page.screenshot({path: info.outputPath('experience-r2-ai-create-step3-1440x900.png'), animations: 'disabled'});
 });
