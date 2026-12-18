@@ -381,7 +381,7 @@ onBeforeUnmount(()=>{window.removeEventListener('storage',journalChanged);window
 </script>
 
 <template>
-  <AiAnnotationCreate standalone :context="context">
+  <AiAnnotationCreate standalone :dialog-mode="props.dialogMode" :context="context">
     <template #materials>
       <el-alert v-if="handoffMissing" title="无法读取原已选范围，请返回素材库重新进入。" type="warning" :closable="false"/>
       <p v-else-if="fromSelected">已从素材库带入 {{ initialIds.length }} 张已选素材。筛选只改变浏览范围。</p>
@@ -555,7 +555,7 @@ onBeforeUnmount(()=>{window.removeEventListener('storage',journalChanged);window
 .material-scope-actions{padding:var(--ui-space-2);border-block:1px solid var(--workspace-line)}
 .material-choice article{background:var(--workspace-surface);border-radius:var(--ui-radius-panel)}
 .create-config-fields{grid-template-columns:minmax(210px,1.4fr) minmax(150px,.7fr) minmax(190px,1fr);align-items:end}
-.create-config-fields>.el-checkbox{min-height:36px;margin:0}
+.create-config-fields>.el-checkbox{grid-column:1/-1;min-height:36px;margin:0;display:flex;align-items:center}
 .template-binding{margin:8px 0 0;color:var(--ui-text-secondary);font-size:12px;line-height:1.5;overflow-wrap:anywhere}
 .choice-section{display:grid;gap:10px;min-inline-size:0;margin-top:14px;padding-top:14px;border-top:1px solid var(--ui-border-soft)}
 .choice-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap}

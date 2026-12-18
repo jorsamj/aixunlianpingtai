@@ -14,7 +14,7 @@ import NativeEvaluation from './NativeEvaluation.vue';
 import {request} from './http';
 
 const props=defineProps<{embedded?:boolean;jobId?:string;algorithmId?:string;versionId?:string;dialogHost?:boolean}>();
-const emit=defineEmits<{changeJob:[id:string];close:[];viewTask:[id:string];openVersion:[id:string];openConversions:[id:string];openDelivery:[id:string]}>();
+const emit=defineEmits<{changeJob:[id:string];close:[];viewTask:[id:string];openVersion:[versionId:string,algorithmId?:string];openConversions:[versionId:string,algorithmId?:string];openDelivery:[versionId:string,algorithmId?:string]}>();
 const route=useRoute(),router=useRouter(),controller=new AbortController();
 onBeforeUnmount(()=>controller.abort());
 const projectId=String(route.params.projectId);
@@ -221,23 +221,23 @@ function tab(name:string){
 }
 function openReportVersion(versionId:string){
  if(!versionId)return;
- if(props.dialogHost){emit('openVersion',versionId);return}
+ if(props.dialogHost){emit('openVersion',versionId,canonical.value?.algorithmId);return}
  void router.push({name:'version-report',params:{projectId,algorithmId:canonical.value?.algorithmId||String(route.query.algorithm||''),versionId},query:contextQuery()});
 }
 function openReportConversions(versionId:string){
  if(!versionId)return;
- if(props.dialogHost){emit('openConversions',versionId);return}
+ if(props.dialogHost){emit('openConversions',versionId,canonical.value?.algorithmId);return}
  void router.push({name:'version-conversions',params:{projectId,algorithmId:canonical.value?.algorithmId||String(route.query.algorithm||''),versionId}});
 }
 function openReportDelivery(versionId:string){
  if(!versionId)return;
- if(props.dialogHost){emit('openDelivery',versionId);return}
+ if(props.dialogHost){emit('openDelivery',versionId,canonical.value?.algorithmId);return}
  void router.push({name:'version-delivery-native',params:{projectId,algorithmId:canonical.value?.algorithmId||String(route.query.algorithm||''),versionId}});
 }
 function openVersionAndProducts(){
  const current=canonical.value;
  if(!current)return;
- if(props.dialogHost){emit('openVersion',current.versionId);return}
+ if(props.dialogHost){emit('openVersion',current.versionId,current.algorithmId);return}
  void router.push({name:'algorithms',params:{projectId},query:{algorithm:current.algorithmId,version:current.versionId}});
 }
 function page(start:number){
@@ -510,13 +510,9 @@ watch(pane,()=>void nextTick(()=>{if(reportScroll.value)reportScroll.value.scrol
         <p v-if="report.test_status==='not_generated'" class="report-note">该任务没有独立 Test 评测记录，因此没有 Test 侧的 FP/FN 证据；正式 Test 不会因困难样本被重新用于训练。</p>
       </section>
       <section v-else-if="pane==='trace'" class="report-panel" aria-label="训练溯源">
-        <section class="trace-card trace-receipt-card" aria-label="初始化模型与回执">
-          <div><h3>初始化模型与回执</h3><p class="report-note">查看原训练任务保留的模型初始化、执行身份与回执证据。</p></div>
-          <el-button v-if="report&&selection?.jobId" class="workspace-action-soft" tag="a" :href="router.resolve(receiptTarget).href" @click="visitReceipt">查看模型初始化回执</el-button>
-        </section>
         <div class="trace-grid">
-          <section class="trace-card"><h3>身份与来源</h3><ReadOnlyFacts compact two-column :truncate="['任务','训练快照','数据集修订']" :fields="[['记录来源',reportSources[report.source||'']||report.source],['任务',selection?.jobId],['算法',canonical?.algorithmId],['版本',canonical?.versionId],['训练快照',report.result?.snapshot_id],['数据集修订',report.result?.dataset_revision_id],['固定 ZIP 划分',fixedSplitText(report.fixed_zip_split?.state)]]"/></section>
-          <section class="trace-card"><h3>冻结数据与评测基准</h3><ReadOnlyFacts compact two-column :truncate="['输入冻结摘要']" :fields="[['Train/Val/Test 来源',report.fixed_zip_split?'按 ZIP 来源固定划分':(Object.keys(report.sample_distribution||{}).length?'按冻结快照样本角色':'未记录')],['输入冻结摘要',report.fixed_zip_split?.input_freeze_id],['独立 Test 评测状态',statusText(report.test_status)||'未提供']]"/></section>
+          <section class="trace-card" aria-label="身份与来源"><div class="trace-card-heading"><h3>身份与来源</h3><el-button v-if="report&&selection?.jobId" class="workspace-action-soft" tag="a" :href="router.resolve(receiptTarget).href" @click="visitReceipt">查看模型初始化回执</el-button></div><ReadOnlyFacts compact two-column :truncate="['任务','训练快照','数据集修订']" :fields="[['记录来源',reportSources[report.source||'']||report.source],['任务',selection?.jobId],['算法',canonical?.algorithmId],['版本',canonical?.versionId],['训练快照',report.result?.snapshot_id],['数据集修订',report.result?.dataset_revision_id],['固定 ZIP 划分',fixedSplitText(report.fixed_zip_split?.state)]]"/></section>
+          <section class="trace-card" aria-label="冻结数据与评测基准"><h3>冻结数据与评测基准</h3><ReadOnlyFacts compact two-column :truncate="['输入冻结摘要']" :fields="[['Train/Val/Test 来源',report.fixed_zip_split?'按 ZIP 来源固定划分':(Object.keys(report.sample_distribution||{}).length?'按冻结快照样本角色':'未记录')],['输入冻结摘要',report.fixed_zip_split?.input_freeze_id],['独立 Test 评测状态',statusText(report.test_status)||'未提供']]"/></section>
         </div>
         <el-alert v-if="traceError" :title="traceError" type="error" :closable="false"/>
         <el-skeleton v-if="traceBusy&&!trace" :rows="3" animated/>
@@ -613,6 +609,9 @@ watch(pane,()=>void nextTick(()=>{if(reportScroll.value)reportScroll.value.scrol
 .trace-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:10px}
 .trace-card{min-width:0;border:1px solid var(--workspace-line);border-radius:7px;padding:10px 12px;background:var(--workspace-page,#f7f8fa)}
 .trace-card h3{margin:0 0 6px;font-size:14px}
+.trace-card-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px}
+.trace-card-heading h3{margin:0}
+.trace-card-heading .el-button{margin:0}
 .trace-card .report-actions{margin-top:6px}
 @media(max-width:900px){.trace-grid,.weight-summary{grid-template-columns:minmax(0,1fr)}}
 </style>

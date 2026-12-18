@@ -106,7 +106,7 @@ test(`native material library keeps scoped browsing, selection and original work
   await expect(image).toHaveAttribute('loading','lazy');
   for(const [key,value] of Object.entries({label:'smoke',annotation_state:'needs_review',quality_status:'processed',source_batch_id:'zip-1'}))
     expect(queries[0].searchParams.get(key)).toBe(value);
-  await expect(page.locator('.material-card').getByRole('button',{name:'编辑标注',exact:true})).toBeVisible();
+  await expect(page.locator('.material-card').getByRole('button',{name:'标注',exact:true})).toBeVisible();
   await page.getByRole('button',{name:'更多操作 p1.png',exact:true}).click();
   await page.getByRole('menuitem',{name:'改名',exact:true}).click();
   await page.getByRole('textbox',{name:'新素材名称'}).fill('现场照片.png');
@@ -134,17 +134,18 @@ test(`native material library keeps scoped browsing, selection and original work
     await expect(page.getByRole('listbox',{name:'标注状态',exact:true})).toBeHidden();
   }
   await page.getByRole('button',{name:'预览 p2.png',exact:true}).click();
-  const drawer=page.getByRole('dialog',{name:'p2.png',exact:true});
+  const drawer=page.locator('.el-dialog').filter({has:page.locator('.detail-overview')});
   await expect(drawer.getByRole('heading',{name:'p2.png'})).toBeVisible();
   await expect(drawer.getByRole('img',{name:'p2.png'})).toHaveAttribute('src','/api/v61/projects/p/materials/p2/content?expected_sha256='+sha);
   await expect(drawer.locator('svg rect')).toHaveCount(1);
   await uxSample(page,'materials-detail');
+  await drawer.getByRole('tab',{name:'使用记录',exact:true}).click();
   await drawer.getByRole('button',{name:'读取历史使用记录'}).click();
   await expect(drawer.getByText('frozen-task')).toBeVisible();
   await page.reload();
   await expect(drawer.getByRole('heading',{name:'p2.png'})).toBeVisible();
   await expect(page.getByText('已选 2 张',{exact:false}).first()).toBeVisible();
-  await drawer.getByRole('button',{name:'编辑标注',exact:true}).click();
+  await drawer.getByRole('button',{name:'标注',exact:true}).click();
   await expect(page).toHaveURL(/materials\/annotate.*image=p2/);
   const editor=page.getByRole('region',{name:'正式人工标注编辑'});
   const draw=editor.getByRole('button',{name:'画框',exact:true});

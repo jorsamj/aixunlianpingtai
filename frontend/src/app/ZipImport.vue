@@ -72,6 +72,11 @@ function showReview(job:ZipJob){
   return true;
 }
 function closeReview(){reviewJob.value=null;syncJobs()}
+function openAiCreate(job:ZipJob){
+  const batch=String(job.batch_id||job.id||'');
+  if(!/^[0-9a-f]{10}$/.test(batch))return;
+  void router.push({name:'materials',params:{projectId},query:{...route.query,create:'1',zip_batch:batch}});
+}
 async function loadLabels(){
   try{
     const detail=await projectLabels(projectId,controller.signal);
@@ -296,7 +301,7 @@ onBeforeUnmount(()=>{
        <el-button link type="primary" :disabled="busy" @click="openJob(row)">{{ row.status==='selecting'?'确认标签与用途':row.status==='unknown'?'核验任务':'查看任务' }}</el-button>
        <el-button v-if="['selecting','queued','waiting','running','uploading','paused','validating','merging'].includes(String(row.status))" link type="danger" :disabled="busy" @click="confirmCancellation(row)">取消任务</el-button>
        <el-button v-if="row.status==='done'" link @click="viewImported(row)">查看入库素材</el-button>
-       <el-button v-if="row.status==='done'&&/^[0-9a-f]{10}$/.test(String(row.batch_id||row.id))" link tag="router-link" :to="{name:'ai-create',params:{projectId},query:{zip_batch:String(row.batch_id||row.id)}}">生成 AI 候选</el-button>
+        <el-button v-if="row.status==='done'&&/^[0-9a-f]{10}$/.test(String(row.batch_id||row.id))" class="workspace-action-soft" size="small" @click="openAiCreate(row)">生成 AI 候选</el-button>
        <label v-if="row.status==='paused'&&!uploadSync(row)&&bySession.get(row.upload_id||row.id)?.phase!=='paused'" class="zip-resume">重新选择原文件继续<input type="file" accept=".zip,application/zip" @change="resumeJob(row,$event)"></label>
       </div>
      </template>

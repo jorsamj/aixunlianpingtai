@@ -55,7 +55,7 @@ test('native AI task detail shows real progress and writes through the existing 
  expect(await page.locator('.ai-task-tabs').evaluate(el=>{
    const selected=el.querySelector('button[aria-selected="true"]') as HTMLElement|null;
    const plain=el.querySelector('button') as HTMLElement|null;
-   const create=document.querySelector('.ai-list-toolbar a.el-button') as HTMLElement|null;
+    const create=document.querySelector('.app-page-actions a.el-button') as HTMLElement|null;
    return {underline:selected?getComputedStyle(selected).textDecorationLine:null,border:selected?getComputedStyle(selected).borderBottomStyle:null,plainUnderline:plain?getComputedStyle(plain).textDecorationLine:null,createUnderline:create?getComputedStyle(create).textDecorationLine:null};
  })).toEqual({underline:'none',border:'solid',plainUnderline:'none',createUnderline:'none'});
  await page.setViewportSize({width:1440,height:900});

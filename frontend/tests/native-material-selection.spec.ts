@@ -61,7 +61,8 @@ test('material selection supports invert page and exclude page selected',async({
   await page.getByRole('button',{name:'重置',exact:true}).click();
   await expect(page.getByLabel('素材名称')).toHaveValue('');
   await firstCard.getByRole('button',{name:'预览 m1.png'}).press('Enter');
-  const drawer=page.getByRole('dialog',{name:/^m[12]\.png$/});
+  const drawer=page.locator('.el-dialog').filter({has:page.locator('.detail-overview')});
+  await drawer.getByRole('tab',{name:'素材信息',exact:true}).click();
   await expect(drawer).toContainText('质量状态');
   await expect(drawer).toContainText('数据集ds-fire');
   await expect(drawer.getByRole('button',{name:'上一张'})).toBeDisabled();
@@ -126,9 +127,8 @@ test('material selection supports invert page and exclude page selected',async({
   await expect(page.locator('.material-choice article').filter({hasText:'m1.png'}).getByRole('checkbox')).not.toBeChecked();
   summaryRevision=8;
   await page.getByText('模型与配置',{exact:true}).click();
-  await page.getByRole('combobox',{name:'审核标签'}).press('ArrowDown');
-  await page.getByRole('option',{name:'fire'}).click();
-  await page.keyboard.press('Escape');
+  await page.getByRole('button',{name:'fire fire',exact:true}).click();
+  await expect(page.getByRole('button',{name:'fire fire',exact:true})).toHaveAttribute('aria-pressed','true');
   await page.getByRole('button',{name:'下一步',exact:true}).click();
   await expect(page.getByText('继承的素材范围版本已变化，请返回素材库重新全选。')).toBeVisible();
   await page.goto('/app/#/projects/p/materials');

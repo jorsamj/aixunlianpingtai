@@ -89,6 +89,8 @@ const usageError = ref('');const freshForm = () => ({
   protect_existing_objects: true, access_key_id: '', access_key_secret: '', secret_access_key: '', token: '',
 });
 const form = reactive(freshForm());
+const nameError=computed(()=>error.value==='请输入存储源名称。');
+const credentialError=computed(()=>error.value==='AccessKey 和 Secret 必须同时填写。');
 const configFields = computed<{key: 'root'|'endpoint'|'bucket'|'region'|'public_base_url'|'prefix'|'base_url'|'namespace'; label: string}[]>(() => {
   if (form.type === 'oss') return [
     {key: 'endpoint', label: 'Endpoint'}, {key: 'bucket', label: 'Bucket'},
@@ -296,17 +298,20 @@ onUnmounted(() => { scope.abort(); clearCredentials(); });
         <el-table-column label="类型" width="132">
           <template #default="{row}">{{ STORAGE_TYPE_LABELS[row.type] || row.type }}</template>
         </el-table-column>
-        <el-table-column label="容量" width="140">
+        <el-table-column label="容量" width="140" align="center" header-align="center">
           <template #default><span class="storage-empty">未提供</span></template>
         </el-table-column>
-        <el-table-column label="状态" min-width="150">
+        <el-table-column label="状态" min-width="170" align="center" header-align="center">
           <template #default="{row}">
-            <el-tag :type="row.enabled ? 'success' : 'info'" effect="plain" size="small">{{ row.enabled ? '已启用' : '已停用' }}</el-tag>
-            <el-tag :type="healthTone(row.health_status)" effect="plain" size="small" :title="row.health_status">{{ storageHealthLabel(row.health_status) }}</el-tag>
-            <small>{{ row.last_checked_at || '—' }} · {{ row.secret_configured ? '已配置密钥' : '未配置密钥' }}</small>
+            <div class="storage-status-cell">
+              <el-tag :type="row.enabled ? 'success' : 'info'" effect="plain" size="small">{{ row.enabled ? '已启用' : '已停用' }}</el-tag>
+              <el-tag :type="healthTone(row.health_status)" effect="plain" size="small" :title="row.health_status">{{ storageHealthLabel(row.health_status) }}</el-tag>
+            </div>
+            <small>{{ row.last_checked_at ? String(row.last_checked_at).replace('T',' ').replace('Z','').slice(0,19) : '最近检测未记录' }}</small>
+            <small>{{ row.secret_configured ? '已配置密钥' : '未配置密钥' }}</small>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="310">
+        <el-table-column label="操作" width="310" align="right" header-align="right">
           <template #default="{row}">
             <div class="storage-row-actions">
             <el-button class="workspace-action-secondary storage-test-action" :icon="Connection" :disabled="busy || loading" @click="testConnection(row)">测试连接</el-button>
@@ -380,28 +385,37 @@ onUnmounted(() => { scope.abort(); clearCredentials(); });
     <el-dialog v-model="editOpen" :title="editing ? '编辑存储源' : '新增存储源'" width="min(680px, 94vw)"
       :close-on-click-modal="!busy" :close-on-press-escape="!busy" :show-close="!busy" @closed="closeEditor">
       <form class="algorithm-form" @submit.prevent="save">
-        <label>名称<el-input v-model="form.name" aria-label="名称" :disabled="busy"/></label>
-        <label>类型<el-select v-model="form.type" aria-label="类型" :disabled="!!editing || busy" @change="clearCredentials">
-          <el-option v-for="(label, type) in STORAGE_TYPE_LABELS" :key="type" :label="label" :value="type"/>
-        </el-select></label>
-        <template v-if="!editing">
+        <fieldset class="storage-form-group">
+          <legend>连接与类型</legend>
+          <label>名称<el-input v-model="form.name" aria-label="名称" :disabled="busy"/></label>
+          <p v-if="nameError" class="storage-field-error" role="alert">{{ error }}</p>
+          <label>类型<el-select v-model="form.type" aria-label="类型" :disabled="!!editing || busy" @change="clearCredentials">
+            <el-option v-for="(label, type) in STORAGE_TYPE_LABELS" :key="type" :label="label" :value="type"/>
+          </el-select></label>
+        </fieldset>
+        <fieldset v-if="!editing" class="storage-form-group">
+          <legend>路径与适用配置</legend>
           <label v-for="field in configFields" :key="field.key">{{ field.label }}
             <el-input v-model="form[field.key]" :aria-label="field.label" :disabled="busy"/>
           </label>
           <el-checkbox v-if="form.type === 's3'" v-model="form.use_ssl" :disabled="busy">使用 SSL</el-checkbox>
           <el-checkbox v-if="form.type === 'oss' || form.type === 's3'" v-model="form.protect_existing_objects" :disabled="busy">禁止平台写入覆盖已有对象</el-checkbox>
-        </template>
-        <template v-if="form.type === 'oss' || form.type === 's3'">
-          <label>AccessKey ID<el-input v-model="form.access_key_id" type="password" autocomplete="new-password" aria-label="AccessKey ID" :disabled="busy"/></label>
-          <label>AccessKey Secret
-            <el-input v-if="form.type === 'oss'" v-model="form.access_key_secret" type="password" autocomplete="new-password" aria-label="AccessKey Secret" :disabled="busy"/>
-            <el-input v-else v-model="form.secret_access_key" type="password" autocomplete="new-password" aria-label="AccessKey Secret" :disabled="busy"/>
-          </label>
-        </template>
-        <label v-if="form.type === 'remote'">API Token<el-input v-model="form.token" type="password" autocomplete="new-password" aria-label="API Token" :disabled="busy"/></label>
-        <small v-if="editing?.secret_configured">留空表示继续使用原凭据。</small>
-        <el-checkbox v-model="form.enabled" :disabled="editing?.id === 'default_local' || busy">启用该存储源</el-checkbox>
-        <el-alert v-if="error" :title="error" type="error" :closable="false"/>
+        </fieldset>
+        <fieldset v-if="form.type === 'oss' || form.type === 's3' || form.type === 'remote'" class="storage-form-group">
+          <legend>访问凭据</legend>
+          <template v-if="form.type === 'oss' || form.type === 's3'">
+            <label>AccessKey ID<el-input v-model="form.access_key_id" type="password" autocomplete="new-password" aria-label="AccessKey ID" :disabled="busy"/></label>
+            <label>AccessKey Secret
+              <el-input v-if="form.type === 'oss'" v-model="form.access_key_secret" type="password" autocomplete="new-password" aria-label="AccessKey Secret" :disabled="busy"/>
+              <el-input v-else v-model="form.secret_access_key" type="password" autocomplete="new-password" aria-label="AccessKey Secret" :disabled="busy"/>
+            </label>
+          </template>
+          <label v-if="form.type === 'remote'">API Token<el-input v-model="form.token" type="password" autocomplete="new-password" aria-label="API Token" :disabled="busy"/></label>
+          <p v-if="credentialError" class="storage-field-error" role="alert">{{ error }}</p>
+          <small v-if="editing?.secret_configured">留空表示继续使用原凭据。</small>
+        </fieldset>
+        <label class="storage-enabled-field"><el-checkbox v-model="form.enabled" :disabled="editing?.id === 'default_local' || busy">启用该存储源</el-checkbox></label>
+        <el-alert v-if="error&&!nameError&&!credentialError" :title="error" type="error" :closable="false"/>
         <p><el-button :disabled="busy" @click="editOpen = false">取消</el-button>
           <el-button native-type="submit" type="primary" :loading="busy" :disabled="loading">保存</el-button></p>
       </form>
@@ -418,7 +432,13 @@ onUnmounted(() => { scope.abort(); clearCredentials(); });
   overflow-wrap: anywhere;
 }
 .storage-address{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.storage-row-actions{display:flex;align-items:center;flex-wrap:nowrap;gap:6px;min-width:0}
+.storage-row-actions{display:flex;align-items:center;justify-content:flex-end;flex-wrap:nowrap;gap:6px;min-width:0}
+.storage-status-cell{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:4px}
+.storage-form-group{display:grid;gap:10px;min-inline-size:0;margin:0;padding:10px 12px;border:1px solid var(--ui-border-soft);border-radius:var(--ui-radius-control)}
+.storage-form-group>legend{padding-inline:4px;font-size:12px;font-weight:650;color:var(--ui-text-secondary)}
+.storage-form-group>label{display:grid;gap:5px;min-inline-size:0}
+.storage-field-error{margin:0;font-size:12px;line-height:1.5;color:var(--ui-danger)}
+.storage-enabled-field{display:block;margin:0}
 .storage-row-actions :deep(.el-button){margin:0}
 .storage-row-actions :deep(.el-button+.el-button){margin-inline-start:0}
 .storage-row-actions :deep(.el-dropdown){flex:none}

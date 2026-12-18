@@ -32,7 +32,9 @@ test('native ZIP page mirrors the single durable runtime owner and stops its pol
   return route.fulfill({status:404,json:{detail:'unexpected '+path}});
  });
  await page.goto('/app/#/projects/p/materials/zip');
- await expect(page.getByRole('heading',{level:1,name:'ZIP 数据集导入',exact:true})).toBeVisible();
+ const uploadDialog=page.getByRole('dialog',{name:'上传素材',exact:true});
+ await expect(uploadDialog).toBeVisible();
+ await expect(uploadDialog.getByRole('tab',{name:'ZIP 导入',exact:true})).toHaveAttribute('aria-selected','true');
  await expect(page.getByRole('button',{name:'选择文件',exact:true})).toBeEnabled();
  const row=page.getByRole('row').filter({hasText:'raw-dataset.zip'});
  await expect(row.getByText('正在解压与入库',{exact:true})).toBeVisible();
@@ -156,8 +158,10 @@ test('upload and receipt surfaces keep the project-scoped entry points',async({p
  await expect(page.getByRole('row',{name:/raw-dataset.zip/})).toBeVisible();
  await uxSample(page,'upload-task-receipts');
  await page.getByRole('button',{name:'上传图片',exact:true}).click();
- await expect(page).toHaveURL(/projects\/p\/materials\/upload/);
- await expect(page.getByRole('heading',{name:'上传图片',exact:true})).toBeVisible();
+ await expect(page).toHaveURL(/projects\/p\/materials\?.*upload=1/);
+ const uploadDialog=page.getByRole('dialog',{name:'上传素材',exact:true});
+ await expect(uploadDialog).toBeVisible();
+ await expect(uploadDialog.getByRole('tab',{name:'图片上传',exact:true})).toHaveAttribute('aria-selected','true');
  await expect(page.getByRole('link',{name:'完整上传工作台'})).toHaveCount(0);
  await expect(page.locator('.uppy-Dashboard')).toBeVisible();
  await uxSample(page,'material-upload');

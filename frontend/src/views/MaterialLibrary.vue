@@ -178,6 +178,12 @@ function dateText(value?:string){
   const date=new Date(value);
   return Number.isNaN(date.getTime())?value:date.toLocaleString('zh-CN',{hour12:false,timeZone:'Asia/Shanghai'});
 }
+function byteText(value?:number){
+  if(typeof value!=='number'||!Number.isFinite(value)||value<0)return '未提供';
+  if(value<1024)return `${value} B`;
+  if(value<1024*1024)return `${(value/1024).toFixed(value<10*1024?1:0)} KB`;
+  return `${(value/(1024*1024)).toFixed(1)} MB`;
+}
 function stateLabel(row:MaterialRow){return status[row.annotation_state||'']||'状态待核对';}
 function boxText(row:MaterialRow){return typeof row.box_count==='number'?`${row.box_count} 框`:'框数未提供';}
 function primaryAction(row:MaterialRow){return row.annotation_state==='needs_review'
@@ -517,7 +523,9 @@ const detailMaterialFacts=computed<[string,unknown][]>(()=>{
     ['图片尺寸',width>0&&height>0?`${width} × ${height}`:undefined],
     ['素材来源',current.image.source_type||'未提供'],
     ['存储来源',sourceName(current.image.storage_source_id)],
-    ['文件大小',typeof current.image.size_bytes==='number'?`${(current.image.size_bytes/1024).toFixed(current.image.size_bytes>=1024?1:0)} KB`:'未提供'],
+    ['质量状态',quality[current.image.quality_status||'']||current.image.quality_status||'未提供'],
+    ['数据集',current.image.dataset_id||'未提供'],
+    ['文件大小',byteText(current.image.size_bytes)],
     ['创建时间',dateText(current.image.created_at)],
     ['更新时间',current.image.updated_at?dateText(current.image.updated_at):'未提供'],
   ];
@@ -789,7 +797,7 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
   class="material-detail-dialog" :close-on-click-modal="false" @close="close">
   <template #header="{titleId,titleClass}">
    <div class="detail-dialog-title">
-    <h2 :id="titleId" :class="titleClass">{{ detail?.image.filename||'素材详情' }}</h2>
+    <h2 :id="titleId" :class="titleClass" :title="detail?.image.filename||'素材详情'">{{ detail?.image.filename||'素材详情' }}</h2>
     <p v-if="detail">{{detail.image.width||'未知'}} × {{detail.image.height||'未知'}} · {{status[detail.annotation.annotation_state]||detail.annotation.annotation_state||'状态待核对'}} · {{typeof detail.boxes_total==='number'?`${detail.boxes_total} 框`:'框数未知'}}</p>
    </div>
   </template>
@@ -817,9 +825,9 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
      <p v-else class="detail-empty-note">{{ detail.boxes_total>0?'当前详情未携带可展示的对象框。':'未记录标注对象。' }}</p>
     </section>
     <section v-else-if="detailTab==='material'" class="detail-tab-panel" role="tabpanel" aria-label="素材信息">
-     <ReadOnlyFacts :fields="detailMaterialFacts"/>
+     <ReadOnlyFacts :truncate="['存储来源','数据集']" :fields="detailMaterialFacts"/>
      <details class="detail-technical"><summary>技术详情</summary>
-      <ReadOnlyFacts :fields="detailTechnicalFacts"/>
+      <ReadOnlyFacts :truncate="['技术ID','SHA256','标注源内容 SHA256','数据集','导入批次']" :fields="detailTechnicalFacts"/>
       <details class="detail-technical detail-raw-wrap"><summary>原始技术数据（含未知字段）</summary><pre class="detail-raw">{{detailRaw}}</pre></details>
      </details>
     </section>

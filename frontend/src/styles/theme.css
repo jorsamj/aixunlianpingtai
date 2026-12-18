@@ -24,3 +24,5 @@
 .catalog-preview :is(.preview-filter,.preview-actions){row-gap:var(--ui-space-2)}
 .catalog-preview .preview-actions{flex-wrap:wrap}
 .catalog-preview .preview-pagination{flex-wrap:wrap;min-height:52px;padding-block:var(--ui-space-2)}
+.browse-context .preview-actions .el-button--primary,
+.browse-context .preview-actions .el-button--primary span{color:var(--el-color-white,#fff)}

@@ -520,7 +520,7 @@ test('training detail and report are independent overlays with scoped history', 
       return route.fulfill({json:{id:'t',project_id:'p',runtime_metrics:{epochs:[{epoch:1,map50:0.42}],latest:{gpu_utilization:28}}}});
     }
     if(pathname.endsWith('/jobs/t/log'))return route.fulfill({contentType:'text/plain',body:'epoch 1 · metrics saved'});
-    if(pathname.endsWith('/jobs/t/report'))return route.fulfill({json:{ok:true,project_id:'p',job_id:'t',state:'AVAILABLE',source:'隔离报告',history:[{epoch:1,map50:0.42}]}});
+    if(pathname.endsWith('/jobs/t/report'))return route.fulfill({json:{ok:true,project_id:'p',job_id:'t',algorithm_id:'a',version_id:'v',state:'AVAILABLE',source:'隔离报告',history:[{epoch:1,map50:0.42}]}});
     return route.fulfill({status:404,json:{detail:'未配置证据'}});
   });
   for(const [width,height] of [[1440,900],[390,844]]){
@@ -528,7 +528,7 @@ test('training detail and report are independent overlays with scoped history', 
     await page.goto(list);
     const screenshot=(name:string)=>page.screenshot({path:info.outputPath('vue-'+name+'-'+width+'x'+height+'.png'),animations:'disabled'});
     const detail=page.getByRole('dialog',{name:'任务详情',exact:true});
-    const report=page.getByRole('dialog',{name:'训练报告',exact:true});
+    const report=page.getByRole('dialog',{name:'训练报告与评测',exact:true});
     await expect(page.getByRole('cell',{name:'园区巡检检测',exact:true})).toBeVisible();
     await screenshot('task-list');
     await page.getByRole('button',{name:'详情',exact:true}).click();
@@ -558,6 +558,9 @@ test('training detail and report are independent overlays with scoped history', 
     await page.getByRole('menuitem',{name:'训练报告'}).click();
     await expect(report).toBeVisible();
     await expect(page).toHaveURL(/training\/tasks\?query=t&report=t$/);
+    await expect(report.locator('.report-source')).toContainText('隔离报告');
+    await expect(report.getByRole('button',{name:'训练溯源',exact:true})).toBeEnabled();
+    await report.getByRole('button',{name:'训练溯源',exact:true}).click();
     await report.getByRole('link',{name:'查看模型初始化回执'}).click();
     await expect(report).toBeHidden();
     await expect(detail.getByRole('tab',{name:'数据与配置'})).toHaveAttribute('aria-selected','true');

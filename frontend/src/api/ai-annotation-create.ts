@@ -29,7 +29,7 @@ export function aiCreateInputs(signal:AbortSignal){
 export function renderAiPrompt(input:{prompt:string;labels:{code:string;display_name_zh:string}[];image_width:number;image_height:number;business_instruction:string},signal:AbortSignal){
   return post<{rendered_prompt:string}>('/api/v35/prompt-templates/preview',input,signal);
 }
-export async function freezeAiMaterials(project:string,filters:{query:string;labels:string[];annotation_state:string|null;sample_kind?:string|null},current:SelectionInput,signal:AbortSignal){
+export async function freezeAiMaterials(project:string,filters:{query:string;labels:string[];annotation_state:string|null},current:SelectionInput,signal:AbortSignal){
   const result=await post<Summary&{selection_ref:string}>(root(project)+'/annotation-selections',{...filters,...current},signal);
   if(!result.selection_ref||!Number.isSafeInteger(result.count)||result.count<1)throw new Error('未取得有效的冻结范围');
   return result;

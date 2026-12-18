@@ -181,7 +181,7 @@ test('Embedded AI task directory enters the shared task workflow with project an
   await create.click();
   await expect(page).toHaveURL(/\/app\/#\/projects\/p\/ai\/tasks\?create=1&returnTo=/);
   await expect(page.getByRole('heading',{level:1,name:'自动标注及清洗',exact:true})).toBeVisible();
-  await expect(page.getByRole('dialog',{name:'创建 AI 标注任务',exact:true})).toBeVisible();
+   await expect(page.getByRole('dialog',{name:'创建 AI 自动标注任务',exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:'返回旧版AI 标注与清洗',exact:true})).toBeVisible();
 });
 

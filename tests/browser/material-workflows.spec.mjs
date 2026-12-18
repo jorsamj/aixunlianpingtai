@@ -868,7 +868,7 @@ test('desktop Vue opens the exact selected annotation queue and restores selecti
   }
   await expect(bulk).toContainText('已选 2 张');
   await page.screenshot({path:info.outputPath('r22-materials-selected.png'),animations:'disabled'});
-  await bulk.getByRole('button',{name:'人工标注',exact:true}).click();
+  await bulk.getByRole('button',{name:'批量标注',exact:true}).click();
   const queue=page.getByRole('complementary').filter({has:page.getByRole('heading',{name:'素材队列'})});
   const items=page.locator('.queue-list button');
   await expect(items).toHaveCount(2);
@@ -885,7 +885,7 @@ test('desktop Vue opens the exact selected annotation queue and restores selecti
   await expect(page).toHaveURL(/materials\?query=pick$/);
   await expect(page.locator('.material-card.is-selected')).toHaveCount(2);
   await cards.filter({hasText:'pick-second.bmp'}).locator('.el-checkbox').click();
-  await bulk.getByRole('button',{name:'人工标注',exact:true}).click();
+  await bulk.getByRole('button',{name:'批量标注',exact:true}).click();
   await expect(items).toHaveCount(1);
   await page.goto(originalQueue);
   await expect(page.getByRole('alert')).toContainText('当前标注选择不可恢复');

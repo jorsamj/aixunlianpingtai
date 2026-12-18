@@ -6,6 +6,7 @@ import MaterialLibrary from '../views/MaterialLibrary.vue';
 import WorkspacePageActions from '../components/WorkspacePageActions.vue';
 import MaterialBatchGovernance from '../components/MaterialBatchGovernance.vue';
 import MaterialDatasets from '../components/MaterialDatasets.vue';
+import AiCreateDialog from './AiCreateDialog.vue';
 import type {MaterialContext,MaterialFilters,MaterialHistory,MaterialMemory} from '../types/materials';
 import {request} from './http';
 import {useWorkspace} from './main';
@@ -26,6 +27,7 @@ const materialBack=computed(()=>route.fullPath);
 onBeforeUnmount(()=>controller.abort());
 const projectId=String(route.params.projectId);
 const workspace=useWorkspace(),actorKey=workspace.actorKey;
+const aiCreateOpen=computed({get:()=>route.query.create==='1',set:open=>{if(!open)closeAiCreate()}});
 const compactMedia=window.matchMedia('(max-width: 600px)');
 const compact=ref(compactMedia.matches);
 function updateCompact(event:MediaQueryListEvent){compact.value=event.matches}
@@ -160,6 +162,10 @@ function clearUploadRoute(){
   void router.replace({name:'materials',params:{projectId},query});
 }
 function closeUploadDialog(){uploadDialog.value=false;clearUploadRoute()}
+function closeAiCreate(){
+  const query={...route.query};delete query.create;delete query.material_scope;delete query.zip_batch;
+  void router.replace({name:'materials',params:{projectId},query});
+}
 function applyUploadIntent(){
   const intent=route.query.upload;
   if(intent!=='1'&&intent!=='zip')return;
@@ -210,6 +216,9 @@ const context:MaterialContext={
       if(route.query.upload==='1'||route.query.upload==='zip')query.upload=String(route.query.upload);
       if(typeof route.query.target_storage_source_id==='string')query.target_storage_source_id=route.query.target_storage_source_id;
       if(typeof route.query.job==='string')query.job=route.query.job;
+      if(route.query.create==='1')query.create='1';
+      if(typeof route.query.material_scope==='string')query.material_scope=route.query.material_scope;
+      if(typeof route.query.zip_batch==='string')query.zip_batch=route.query.zip_batch;
       if(router.resolve({name:'materials',params:{projectId},query}).fullPath!==route.fullPath)
         void router.replace({name:'materials',params:{projectId},query});
     },
@@ -257,8 +266,8 @@ function annotateSelection(){
 function pushAiForImage(id:string){
   if(!actorKey||workspace.actorKey!==actorKey)return;
   aiHandoffError.value='';
-  void router.push({name:'ai-tasks',params:{projectId},
-    query:{...routeQuery(current),material_scope:'selected',back:materialBack.value,create:'1'},
+  void router.push({name:'materials',params:{projectId},
+    query:{...routeQuery(current),material_scope:'selected',create:'1'},
     state:{aiCreateSelection:{projectId,actorKey,imageIds:[id],exclusions:[]}}});
 }
 function pushCleaning(selection:{scope:'SELECTED'|'FILTERED';image_ids?:string[];filters?:Record<string,unknown>;excluded_image_ids?:string[];repository_revision?:number},count:number){
@@ -325,8 +334,9 @@ async function locationFor(action:string){
           throw new Error('当前筛选包含 AI 冻结接口未支持的条件，已保留当前选择。');
         if(!Number.isSafeInteger(snapshot.resultTotal)||!Number.isSafeInteger(snapshot.selectionRevision)||exclusions.length>10000)
           throw new Error('请刷新并重新全选筛选结果；AI 冻结范围最多支持 10000 张排除项。');
+        const freezeState=scope.annotation_state||(scope.sample_kind==='positive'?'annotated':scope.sample_kind==='negative'?'confirmed_empty':null);
         const prepared=await freezeAiMaterials(projectId,{query:scope.query.trim(),labels:freezeLabels,
-          annotation_state:scope.annotation_state||null,sample_kind:scope.sample_kind||null},{image_ids:[],excluded_image_ids:[]},controller.signal);
+          annotation_state:freezeState},{image_ids:[],excluded_image_ids:[]},controller.signal);
         if(prepared.count!==snapshot.resultTotal||prepared.repository_revision!==snapshot.selectionRevision)
           throw new Error('筛选范围版本已变化，请刷新并重新全选筛选结果。');
         const summary=await summarizeAiMaterials(projectId,{image_ids:[],previous_ref:prepared.selection_ref,excluded_image_ids:exclusions},controller.signal);
@@ -336,8 +346,8 @@ async function locationFor(action:string){
       }
       if(controller.signal.aborted||workspace.actorKey!==actorKey||JSON.stringify(current)!==JSON.stringify(snapshot))
         throw new Error('当前素材范围已变化，请重新进入。');
-      await router.push({name:'ai-tasks',params:{projectId},
-        query:{...filterRouteQuery(scope),material_scope:frozen?'frozen':imageIds.length?'selected':'filters',back:materialBack.value,create:'1'},
+      await router.push({name:'materials',params:{projectId},
+        query:{...routeQuery(current),material_scope:frozen?'frozen':imageIds.length?'selected':'filters',create:'1'},
         state:frozen||imageIds.length?{aiCreateSelection:{projectId,actorKey,imageIds,frozen,exclusions}}:undefined});
     }catch(cause){if(!controller.signal.aborted)aiHandoffError.value=browseError(cause)}
     finally{aiHandoffBusy.value=false}
@@ -435,6 +445,7 @@ onMounted(()=>{
     </div>
     <template #footer><el-button @click="closeUploadDialog">关闭</el-button></template>
   </el-dialog>
+  <AiCreateDialog v-model="aiCreateOpen"/>
 </template>
 
 <style scoped>

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {computed,onMounted,ref} from 'vue';
+import {computed,defineAsyncComponent,onMounted,ref} from 'vue';
 import {useRoute,useRouter} from 'vue-router';
 import {Edit} from '@element-plus/icons-vue';
 import QualityCheckChart from './QualityCheckChart.vue';
@@ -8,6 +8,7 @@ import TaskStatusTag from '../components/TaskStatusTag.vue';
 import {trainingReaderApi,type TaskPage} from '../api/training-reader';
 import {useReadScope} from '../composables/useReadScope';
 import {request} from './http';
+const NativeTrainingReport=defineAsyncComponent(()=>import('./NativeTrainingReport.vue'));
 
 const {projectId}=defineProps<{projectId:string}>();
 const route=useRoute(),router=useRouter();
@@ -15,6 +16,57 @@ const params={projectId};
 const root=encodeURIComponent(projectId);
 const reads=useReadScope(new AbortController());
 const training=trainingReaderApi({projectId,get:request,memory:{}});
+const reportTarget=computed<{jobId?:string;algorithmId?:string;versionId?:string}|null>(()=>{
+  const jobId=typeof route.query.report==='string'&&route.query.report?route.query.report:undefined;
+  const versionId=typeof route.query.report_version==='string'&&route.query.report_version?route.query.report_version:undefined;
+  const algorithmId=typeof route.query.report_algorithm==='string'&&route.query.report_algorithm?route.query.report_algorithm:undefined;
+  return jobId||versionId?{jobId,algorithmId,versionId}:null;
+});
+const reportKey=computed(()=>reportTarget.value?[reportTarget.value.jobId||'',reportTarget.value.algorithmId||'',reportTarget.value.versionId||'',String(route.query.report_tab||''),String(route.query.view||''),String(route.query.issue||'')].join('|'):'');
+let reportReturnFocus:HTMLElement|null=null;
+function reportBaseQuery(){
+  const query={...route.query};
+  for(const key of ['report','report_algorithm','report_version','report_tab','view','issue'])delete query[key];
+  return query;
+}
+function openTaskReport(row:Record<string,unknown>,event?:MouseEvent){
+  if(typeof row.report_job_id!=='string'||!row.report_job_id)return;
+  reportReturnFocus=event?.currentTarget instanceof HTMLElement?event.currentTarget:null;
+  void router.push({name:'quality-centre',params,query:{...reportBaseQuery(),tab:'training',report:row.report_job_id,
+    ...(typeof row.algorithm_id==='string'?{report_algorithm:row.algorithm_id}:{})}});
+}
+function openVersionReport(row:Record<string,unknown>,view:string,issue?:string,event?:MouseEvent){
+  if(typeof row.algorithm_id!=='string'||typeof row.version_id!=='string')return;
+  reportReturnFocus=event?.currentTarget instanceof HTMLElement?event.currentTarget:null;
+  void router.push({name:'quality-centre',params,query:{...reportBaseQuery(),tab:'training',
+    report_algorithm:row.algorithm_id,report_version:row.version_id,report_tab:'evaluation',view,
+    ...(issue?{issue}:{})}});
+}
+function closeReport(){void router.replace({name:'quality-centre',params,query:reportBaseQuery()})}
+function changeReportJob(jobId:string){
+  if(!jobId)return;
+  void router.replace({name:'quality-centre',params,query:{...reportBaseQuery(),tab:'training',report:jobId,
+    ...(reportTarget.value?.algorithmId?{report_algorithm:reportTarget.value.algorithmId}:{})}});
+}
+function viewReportTask(id:string){
+  if(id)void router.push({name:'training-tasks',params,query:{task:id,detail:'data',kind:'TRAINING'}});
+}
+function openReportVersion(versionId:string,emittedAlgorithmId?:string){
+  const algorithmId=emittedAlgorithmId||reportTarget.value?.algorithmId;if(!algorithmId)return;
+  void router.push({name:'algorithms',params,query:{algorithm:algorithmId,version:versionId}});
+}
+function openReportConversions(versionId:string,emittedAlgorithmId?:string){
+  const algorithmId=emittedAlgorithmId||reportTarget.value?.algorithmId;if(!algorithmId)return;
+  void router.push({name:'algorithms',params,query:{algorithm:algorithmId,version:versionId,conversions:versionId}});
+}
+function openReportDelivery(versionId:string,emittedAlgorithmId?:string){
+  const algorithmId=emittedAlgorithmId||reportTarget.value?.algorithmId;if(!algorithmId)return;
+  void router.push({name:'algorithms',params,query:{algorithm:algorithmId,version:versionId,delivery_version:versionId}});
+}
+function reportClosed(){
+  const target=reportReturnFocus;reportReturnFocus=null;
+  if(target?.isConnected)target.focus();
+}
 interface Material {id:string;filename?:string;name?:string;split?:string;quality_status?:string;annotation_state?:string}
 interface MaterialPage {items:Material[];next_cursor?:string}
 interface Snapshot {ok:boolean;project:{id:string};material_summary:{total:number;annotated:number;boxes:number};generated_at:string}
@@ -152,14 +204,14 @@ onMounted(()=>{void loadOverview();switchTab(tab.value)});
           <el-table-column label="状态" min-width="110"><template #default="{row}"><TaskStatusTag :status="row.status"/></template></el-table-column>
           <el-table-column label="任务与恢复" min-width="130"><template #default="{row}"><router-link :to="{name:'training-tasks',params,query:{task:row.task_id,kind:'TRAINING',back:trainingBack}}">{{ row.status==='FAILED' ? '查看恢复资格' : '查看任务' }}</router-link></template></el-table-column>
           <el-table-column label="质量证据" min-width="150"><template #default="{row}">
-            <router-link v-if="row.report_job_id" :to="{name:'training-report',params:{...params,jobId:row.report_job_id},query:{algorithm:row.algorithm_id,version:row.version_id,back:trainingBack}}">训练报告与评测</router-link>
+            <el-button v-if="row.report_job_id" class="workspace-action-soft" size="small" @click="openTaskReport(row,$event)">训练报告与评测</el-button>
             <span v-else>暂无报告</span>
           </template></el-table-column>
           <el-table-column label="样本诊断" min-width="200"><template #default="{row}">
             <template v-if="row.algorithm_id&&row.version_id">
-              <router-link :to="{name:'version-report',params:{...params,algorithmId:row.algorithm_id,versionId:row.version_id},query:{tab:'evaluation',view:'samples',issue:'fp',back:trainingBack}}">FP 误检</router-link>
-              <router-link :to="{name:'version-report',params:{...params,algorithmId:row.algorithm_id,versionId:row.version_id},query:{tab:'evaluation',view:'samples',issue:'fn',back:trainingBack}}">FN 漏检</router-link>
-              <router-link :to="{name:'version-report',params:{...params,algorithmId:row.algorithm_id,versionId:row.version_id},query:{tab:'evaluation',view:'iteration',back:trainingBack}}">困难样本与继续训练</router-link>
+              <el-button class="workspace-action-soft" size="small" @click="openVersionReport(row,'samples','fp',$event)">FP 误检</el-button>
+              <el-button class="workspace-action-soft" size="small" @click="openVersionReport(row,'samples','fn',$event)">FN 漏检</el-button>
+              <el-button class="workspace-action-soft" size="small" @click="openVersionReport(row,'iteration',undefined,$event)">困难样本与继续训练</el-button>
             </template>
             <span v-else>未关联算法版本</span>
           </template></el-table-column>
@@ -169,6 +221,15 @@ onMounted(()=>{void loadOverview();switchTab(tab.value)});
         <SmartAudit :project-id="projectId"/>
       </el-tab-pane>
     </el-tabs>
+    <el-dialog :model-value="!!reportTarget" title="训练报告与评测" width="min(1240px,calc(100vw - 48px))" align-center append-to-body
+      class="training-workflow-dialog training-report-dialog quality-report-dialog" :close-on-click-modal="false"
+      @close="closeReport" @closed="reportClosed">
+      <NativeTrainingReport v-if="reportTarget" :key="reportKey" embedded dialog-host :job-id="reportTarget.jobId"
+        :algorithm-id="reportTarget.algorithmId" :version-id="reportTarget.versionId"
+        @change-job="changeReportJob" @view-task="viewReportTask" @open-version="openReportVersion"
+        @open-conversions="openReportConversions" @open-delivery="openReportDelivery" @close="closeReport"/>
+      <template #footer><el-button @click="closeReport">关闭</el-button></template>
+    </el-dialog>
   </section>
 </template>
 

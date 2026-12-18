@@ -353,11 +353,12 @@ const deliveryRollback=computed(()=>{
 });
 function nestedQuery(patch:Record<string,string|undefined>){
  const query={...route.query,...patch} as LocationQueryRaw;
+ if('report_version' in patch&&!patch.report_version)query.report_legacy_back=undefined;
  for(const [key,value] of Object.entries(query))if(value===undefined||value===''||value===null)delete query[key];
  void router.push({query});
 }
 function wipeNestedQuery(query:LocationQueryRaw){
- for(const key of ['conversions','conversion_job','delivery_version','external_publish_version','report_version','report_tab','view','issue','convert_version'])delete query[key];
+ for(const key of ['conversions','conversion_job','delivery_version','external_publish_version','report_version','report_tab','view','issue','convert_version','report_legacy_back'])delete query[key];
  return query;
 }
 function openConversions(versionId:string){rememberLayerFocus();nestedQuery({conversions:versionId,conversion_job:undefined,convert_version:undefined,external_publish_version:undefined})}
@@ -394,11 +395,25 @@ function openConversionsFromReport(versionId:string){
 function openDeliveryFromReport(versionId:string){
  nestedQuery({report_version:undefined,report_tab:undefined,view:undefined,issue:undefined,external_publish_version:undefined,delivery_version:versionId});
 }
-function openReportFromAlgorithmReport(versionId:string,evaluation=false){
+ function openReportFromAlgorithmReport(versionId:string,evaluation=false){
  reportTarget.value=undefined;
  openVersionReport(versionId,evaluation);
 }
-function closeVersionReport(){nestedQuery({report_version:undefined,report_tab:undefined,view:undefined,issue:undefined})}
+ function viewReportReceipt(jobId:string){
+  if(!jobId)return;
+  void router.push({name:'training-tasks',params:{projectId},query:{task:jobId,detail:'data'}});
+ }
+ function switchReportJob(jobId:string){
+  if(!jobId)return;
+  void router.push({name:'training-tasks',params:{projectId},query:{report:jobId}});
+ }
+ function closeVersionReport(){
+  const back=route.query.report_legacy_back==='1'&&typeof route.query.back==='string'?route.query.back:'';
+  if(back.startsWith('/projects/')){
+   try{const target=router.resolve(back);if(target.params.projectId===projectId){void router.replace(target);return}}catch{/* Fall back to the normal report-layer close. */}
+  }
+  nestedQuery({report_version:undefined,report_tab:undefined,view:undefined,issue:undefined});
+ }
 function closeAlgorithmDetail(){
  const query=wipeNestedQuery({...route.query});
  for(const key of ['algorithm','version','version_page','convert_version','retirement'])delete query[key];
@@ -677,7 +692,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
      <el-table-column label="模型版本" min-width="165"><template #default="{row}"><strong>{{ row.version_name||row.id }}</strong><el-tag v-if="versions?.algorithm.current_version_id===row.id" type="info">当前版本</el-tag><el-tag v-if="latestCreated?.id===row.id" type="info" effect="plain">最新创建</el-tag><small class="version-id">{{ row.id }}</small></template></el-table-column>
      <el-table-column label="训练状态" min-width="100"><template #default="{row}"><WorkspaceStatus :tone="trainingTone(row.training_status)" :label="stateLabel(row.training_status)"/></template></el-table-column>
      <el-table-column prop="framework" label="框架" min-width="90"/>
-     <el-table-column label="操作" min-width="320"><template #default="{row}">
+     <el-table-column label="操作" min-width="320" align="right" header-align="right"><template #default="{row}">
       <div class="algorithm-version-actions">
        <el-button class="workspace-action-soft" @click="versionDetail(row.id)">详情</el-button>
        <el-button class="workspace-action-soft" @click="openVersionReport(row.id)">训练报告</el-button>
@@ -771,11 +786,12 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
    :fixed-version-id="externalPublishVersion" embedded/>
   <template #footer><el-button @click="closeExternalPublish">关闭</el-button></template>
  </el-dialog>
- <el-dialog :model-value="activeLayer==='report'" :title="reportEvaluation?'独立评测':'训练报告'" width="min(1240px,calc(100vw - 48px))"
+ <el-dialog :model-value="activeLayer==='report'" title="训练报告与评测" width="min(1240px,calc(100vw - 48px))"
   align-center append-to-body class="training-report-dialog" :close-on-click-modal="false" :before-close="finishCloseReport">
   <VersionReportView v-if="reportVersion&&selected" :key="selected+':'+reportVersion+':'+(reportEvaluation?'evaluation':'overview')"
    embedded dialog-host :algorithm-id="selected" :version-id="reportVersion"
-   @open-version="openVersionFromReport" @open-conversions="openConversionsFromReport" @open-delivery="openDeliveryFromReport"/>
+   @open-version="openVersionFromReport" @open-conversions="openConversionsFromReport" @open-delivery="openDeliveryFromReport"
+   @view-task="viewReportReceipt" @change-job="switchReportJob"/>
   <template #footer><el-button @click="closeVersionReport">关闭</el-button></template>
  </el-dialog>
  <AlgorithmLifecycleDialog v-if="lifecycleTarget" :project-id="projectId" :target="lifecycleTarget"
@@ -887,13 +903,14 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
 .version-panel header span { margin-inline-end: 8px; }
 .algorithm-metadata { margin-block: 0 10px; color: var(--ui-text-secondary); font-size: 12px; }
 .algorithm-metadata summary { cursor: pointer; width: fit-content; }
-.algorithm-version-actions { display:flex;flex-wrap:wrap;align-items:center;gap:6px; }
+.algorithm-version-actions { display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:6px; }
 .algorithm-version-actions :deep(.el-button + .el-button) { margin: 0; }
 .algorithm-version-actions :deep(.el-button){min-block-size:30px;padding-inline:9px;font-size:12px;}
 .version-id { margin-top:4px;font-family:var(--ui-font-code); }
 .algorithm-library .pagination {justify-content:flex-end;margin-block:14px 0;}
 @media (min-width:761px) and (max-width:1150px) {
-  .algorithm-filter-list{grid-template-columns:repeat(2,minmax(0,1fr)) auto;}
+  .algorithm-filter-list{grid-template-columns:repeat(2,minmax(0,1fr));}
+  .algorithm-filter-list .algorithm-advanced-trigger{grid-column:1/-1;justify-self:start;}
   .algorithm-card-overview{grid-template-columns:minmax(155px,1fr) minmax(0,1.1fr);}
   .algorithm-card footer{grid-column:1/-1;}
 }

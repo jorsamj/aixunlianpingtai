@@ -226,7 +226,7 @@ test('native conversion history reuses the pilot read-only view against the v42 
  await expect(page.getByRole('row').filter({hasText:'job-1'})).toContainText('RKNN');
  await expect(page.getByText('共 1 条 · 当前版本范围',{exact:true})).toBeVisible();
  // T2-C: creation is native now; the read-only pilot list still owns the records.
-  await expect(page.getByRole('button',{name:'创建版本转换',exact:true})).toBeVisible();
+   await expect(page.getByRole('button',{name:'新建转换',exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:'完整版本转换与验证',exact:true})).toHaveCount(0);
   await page.getByRole('button',{name:'查看转换job-1详情',exact:true}).click();
   await expect(page).toHaveURL(/\/app\/#\/projects\/p\/conversions\/job-1/);
@@ -252,13 +252,14 @@ test('algorithm library keeps conversion creation and opens the matching version
  await page.goto('/app/#/projects/p/algorithms');
  await page.getByRole('link',{name:'算法 A',exact:true}).click();
  const row=page.getByRole('row',{name:/版本 V1/});
- const historyButton=row.getByRole('button',{name:'转换记录',exact:true});
+ const historyButton=row.getByRole('button',{name:'转换',exact:true});
  await expect(historyButton).toBeVisible();
- await expect(row.getByRole('button',{name:'创建转换',exact:true})).toBeVisible();
+ await expect(row.getByRole('button',{name:'创建转换',exact:true})).toHaveCount(0);
  await historyButton.click();
  await expect(page).toHaveURL(/algorithms\?.*conversions=v/);
   const historyDialog=page.getByRole('dialog',{name:'转换记录',exact:true});
   await expect(historyDialog).toBeVisible();
+  await expect(historyDialog.getByRole('button',{name:'新建转换',exact:true})).toBeVisible();
   await expect(historyDialog.getByRole('row').filter({hasText:'job-1'})).toBeVisible();
   await page.setViewportSize({width:1440,height:900});
   await page.screenshot({path:info.outputPath('algorithm-library-conversion-history-1440x900.png'),animations:'disabled'});
@@ -372,9 +373,10 @@ test('conversion selectors preserve source identity and invalidate parameters wh
   }
   return route.fulfill({status:404,json:{detail:'unexpected '+path}});
  });
- const combo=(name:string)=>page.getByRole('combobox',{name,exact:true});
+ const conversionDialog=()=>page.getByRole('dialog',{name:'创建模型转换',exact:true});
+ const combo=(name:string)=>conversionDialog().getByRole('combobox',{name,exact:true});
  const options=(name:string)=>page.getByRole('listbox',{name,exact:true});
- const trigger=(name:string)=>page.locator('.el-select__wrapper').filter({has:combo(name)});
+ const trigger=(name:string)=>conversionDialog().locator('.el-select__wrapper').filter({has:page.getByRole('combobox',{name,exact:true})});
  async function expectSelectClosed(name:string){
   await expect(combo(name)).toHaveAttribute('aria-expanded','false');
   await expect(options(name)).toBeHidden();
@@ -420,12 +422,15 @@ test('conversion selectors preserve source identity and invalidate parameters wh
  }
  await page.goto('/app/#/projects/p/algorithms');
  await page.getByRole('link',{name:'设备巡检',exact:true}).click();
- const launcher=page.getByRole('row',{name:/版本 V1/}).getByRole('button',{name:'创建转换',exact:true});
+ const launcher=page.getByRole('row',{name:/版本 V1/}).getByRole('button',{name:'转换',exact:true});
  await launcher.click();
+ const records=page.getByRole('dialog',{name:'转换记录',exact:true});
+ await expect(records).toBeVisible();
+ await records.getByRole('button',{name:'新建转换',exact:true}).click();
  const dialog=page.getByRole('dialog',{name:'创建模型转换'});
  await expect(dialog).toBeVisible();
   await expect(dialog.getByRole('heading',{name:'创建模型转换'})).toBeVisible();
-  await expect(page).toHaveURL(/algorithms\?algorithm=a&convert_version=v/);
+   await expect(page).toHaveURL(/algorithms\?algorithm=a&conversions=v&convert_version=v/);
  await combo('源模型').click();
  await combo('源模型').fill('低照度');
  await expect(page.getByRole('option',{name:/版本 V2/})).toBeVisible();
@@ -475,8 +480,9 @@ test('conversion selectors preserve source identity and invalidate parameters wh
  await page.getByRole('textbox',{name:'输入尺寸'}).fill('640');
  await dialog.getByRole('button',{name:'关闭',exact:true}).click();
  await expect(dialog).toBeHidden();
- await expect(launcher).toBeFocused();
- await launcher.click();
+ const newConversion=records.getByRole('button',{name:'新建转换',exact:true});
+ await expect(newConversion).toBeFocused();
+ await newConversion.click();
  await expect(dialog.getByRole('textbox',{name:'输入尺寸'})).toHaveValue('640');
  await page.getByRole('textbox',{name:'输入尺寸'}).clear();
  await choose('目标格式',/ONNX/);

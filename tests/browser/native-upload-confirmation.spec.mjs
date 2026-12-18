@@ -72,7 +72,7 @@ test('native confirmation opens a real preview and submits a positive upload int
     await page.evaluate(() => window.scrollTo(0, 900));
     await page.waitForTimeout(500);
     await page.locator('[data-preview]').first().click();
-    const dialog = page.locator('.el-dialog').filter({has: page.locator('img.preview-image')});
+    const dialog = page.getByRole('dialog', {name:'confirm-000.jpg',exact:true});
     await expect(dialog).toBeVisible();
     await expect(dialog.locator('img.preview-image')).toBeVisible();
     await dialog.locator('.el-dialog__headerbtn').click();

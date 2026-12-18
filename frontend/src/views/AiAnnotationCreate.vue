@@ -2,11 +2,19 @@
 import {computed,nextTick,onBeforeUnmount,onMounted,ref,shallowRef,watch} from 'vue';
 import type {AiAnnotationCreateContext} from '../types/ai-annotation-create';
 import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
-const props=defineProps<{context:AiAnnotationCreateContext;standalone?:boolean}>(),s=shallowRef(props.context.snapshot());
+const props=defineProps<{context:AiAnnotationCreateContext;standalone?:boolean;dialogMode?:boolean}>(),s=shallowRef(props.context.snapshot());
 const scrollBody=ref<HTMLElement>(),materials=ref<HTMLElement>(),configuration=ref<HTMLElement>(),advanced=ref<HTMLElement>(),hydration=ref<HTMLElement>(),confirmation=ref<HTMLElement>(),footer=ref<HTMLElement>(),recovery=ref<HTMLElement>();
 const steps=[{id:1,title:'素材范围',description:'选择图片与跨页范围'},{id:2,title:'模型与配置',description:'模型、标签与推理设置'},{id:3,title:'核对与创建',description:'确认范围与实际推理配置'}];
 const disabled=computed(()=>Boolean(s.value.busy)||props.context.signal.aborted);
 const protocol=computed(()=>s.value.inferenceProtocol==='wevisone_detection'?'WeVisOne Detection Query':s.value.inferenceProtocol==='generic_prompt'?'通用视觉 Prompt':'以已选模型的配置为准');
+const summaryFacts=computed<[string,unknown][]>(()=>{
+ const rows:[string,unknown][]=[['已选素材',s.value.selectedCount]];
+ if(typeof s.value.confirmedCount==='number')rows.push(['已核对素材',s.value.confirmedCount]);
+ if(s.value.excludedCount)rows.push(['跨页排除数量',s.value.excludedCount]);
+ rows.push(['模型服务',s.value.modelName],['置信度阈值',s.value.threshold],['已选标签',s.value.labelCodes===undefined?undefined:`${s.value.labelCodes.length} 个`]);
+ if(s.value.referenceCount)rows.push(['参考图',s.value.referenceCount]);
+ return rows;
+});
 watch(()=>s.value.step,()=>void nextTick(()=>{if(scrollBody.value)scrollBody.value.scrollTop=0}));
 let alive=true,stop:(()=>void)|undefined;
 const nodes:HTMLElement[]=[];
@@ -24,7 +32,7 @@ onMounted(()=>{
 onBeforeUnmount(()=>{alive=false;dispose()});
 </script>
 <template><section class="vue-ai-annotation-create" :class="{standalone}" aria-label="AI 标注创建工作台" :aria-busy="s.busy||s.loading">
- <header class="create-heading"><div><small v-if="!standalone">智能标注 / 创建任务</small><h2 v-if="!standalone||s.taskName">{{ s.taskName||'创建 AI 标注任务' }}</h2><p v-if="!standalone">项目 {{ s.projectId }}</p></div><div v-if="!standalone" class="heading-actions"><el-button :disabled="disabled" @click="context.actions.legacy()">旧版创建（兼容）</el-button><el-button :disabled="context.signal.aborted" @click="context.actions.close()">关闭</el-button></div></header>
+ <header v-if="!dialogMode" class="create-heading"><div><small v-if="!standalone">智能标注 / 创建任务</small><h2 v-if="!standalone||s.taskName">{{ s.taskName||'创建 AI 标注任务' }}</h2><p v-if="!standalone">项目 {{ s.projectId }}</p></div><div v-if="!standalone" class="heading-actions"><el-button :disabled="disabled" @click="context.actions.legacy()">旧版创建（兼容）</el-button><el-button :disabled="context.signal.aborted" @click="context.actions.close()">关闭</el-button></div></header>
  <nav class="create-steps" aria-label="AI 标注创建步骤"><el-button v-for="item in steps" :key="item.id" text :class="['create-step-button',{'is-active':s.step===item.id}]" :aria-current="s.step===item.id?'step':undefined" :title="item.description" :disabled="disabled" @click="context.actions.step(item.id)"><span class="step-index">{{ item.id }}</span><span class="step-title">{{ item.title }}</span></el-button></nav>
  <div ref="scrollBody" class="create-scroll"><div ref="hydration" class="hydration-slot" data-ai-annotation-create-slot="hydration"></div><div v-if="s.error" class="create-message error" role="alert">{{ s.error }}</div>
   <div v-if="s.pending" class="create-message pending" role="status"><strong>创建结果待核验</strong><p>{{ s.pending.message||'请先查询已有请求的结果，再决定后续操作。' }}</p><details v-if="s.pending.requestId||s.pending.state"><summary>请求记录</summary><ReadOnlyFacts :fields="[['请求 ID',s.pending.requestId],['状态',s.pending.state]]"/></details></div>
@@ -34,7 +42,8 @@ onBeforeUnmount(()=>{alive=false;dispose()});
    <section v-show="s.step===3" class="create-step" aria-label="AI 标注最终核对"><div v-if="!s.pending&&!s.confirmationReady" class="confirmation-heading"><h3>核对本次任务</h3><p>请在底栏核对素材范围、模型服务与标签。</p></div><div ref="confirmation" data-ai-annotation-create-slot="confirmation"><slot name="confirmation"/></div></section>
   </div><aside class="create-summary" aria-label="当前 AI 标注配置摘要">
    <h3>创建摘要</h3>
-   <ReadOnlyFacts :fields="[['已选素材',s.selectedCount],['已核对素材',s.confirmedCount],['跨页排除数量',s.excludedCount],['模型服务',s.modelName],['置信度阈值',s.threshold],['标签',s.labelCodes===undefined?undefined:s.labelCodes.join('、')||'尚未选择']]"/>
+   <ReadOnlyFacts :fields="summaryFacts"/>
+   <details v-if="s.labelCodes?.length" class="summary-label-list"><summary>已选标签（{{ s.labelCodes.length }}）</summary><p>{{ s.labelCodes.join('、') }}</p></details>
    <p v-if="s.referenceCount" class="summary-note">参考素材已记录，当前不会作为模型输入。</p>
    <p class="summary-note">候选结果经人工审核后写入正式标注。</p>
    <div v-if="$slots.preview" class="create-preview-slot" data-ai-annotation-create-slot="preview"><slot name="preview"/></div>
@@ -78,4 +87,7 @@ onBeforeUnmount(()=>{alive=false;dispose()});
 .create-preview-slot:empty{display:none}
 @media(max-width:1000px){.create-steps{gap:18px;padding:9px 12px}}
 @media(max-width:760px){.create-steps{gap:12px;padding:8px 12px}.create-steps :deep(.el-button){padding:3px 0 7px}.step-title{font-size:12px}.step-index{min-width:18px;height:18px}}
+.summary-label-list{margin:8px 0 0;font-size:12px}
+.summary-label-list summary{cursor:pointer;color:var(--ui-text-secondary)}
+.summary-label-list p{margin:6px 0 0;line-height:1.65;overflow-wrap:anywhere}
 </style>

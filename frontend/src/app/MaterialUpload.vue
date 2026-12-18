@@ -547,6 +547,9 @@ onBeforeRouteLeave(()=>!uploading.value||(notice.value='上传正在进行中，
 /* Compact surfaces retain the existing upload and recovery hosts. */
 .upload-head h2{font-size:20px;line-height:1.3}.upload-head p{font-size:13px;line-height:1.6}.back:focus-visible{outline:2px solid var(--el-color-primary,var(--ui-primary));outline-offset:3px;border-radius:2px}.upload-shell{border-color:var(--el-border-color-light,var(--ui-border));border-radius:8px;padding:16px;background:var(--el-bg-color,var(--ui-surface))}.upload-progress{padding:12px 14px;border:1px solid var(--el-border-color-light,var(--ui-border));border-radius:8px;background:var(--el-fill-color-light,var(--ui-surface-muted))}.progress-line{align-items:baseline;line-height:1.5}.fallback,.failed,.blocked{overflow-wrap:anywhere}.after-upload{gap:8px}.after-upload :deep(.el-button + .el-button){margin-left:0}
 .material-upload-embedded .upload-shell{margin:0 0 12px}.material-upload-embedded .uppy-host{min-height:196px}.material-upload-embedded :deep(.uppy-Dashboard-inner){min-height:196px}.material-upload-embedded .after-upload{margin:12px 0 0}
+:deep(.uppy-Dashboard-browse){display:inline-flex;align-items:center;min-block-size:30px;padding-inline:10px;border:1px solid var(--ui-border);border-radius:var(--ui-radius-control);background:var(--ui-surface);color:var(--ui-primary-strong);font:inherit;font-weight:650;text-decoration:none;cursor:pointer}
+:deep(.uppy-Dashboard-browse:hover){border-color:var(--ui-primary);background:var(--ui-action-neutral-hover)}
+:deep(.uppy-Dashboard-browse:focus-visible){outline:2px solid var(--ui-focus);outline-offset:2px}
 @media(max-width:720px){.upload-shell{padding:12px}.progress-line{flex-wrap:wrap}.uppy-host{min-height:320px}}
 
 </style>

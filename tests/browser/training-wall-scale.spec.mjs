@@ -115,7 +115,7 @@ test('the real desktop training wall pages 1500+ tasks with scoped history and d
     const detail=page.getByRole('dialog',{name:'任务详情',exact:true});
     await expect(detail).toBeVisible();
     await detail.getByRole('button',{name:'训练报告',exact:true}).click();
-    const report=page.getByRole('dialog',{name:'训练报告',exact:true});
+    const report=page.getByRole('dialog',{name:'训练报告与评测',exact:true});
     await report.getByText('冻结样本分布与完整技术证据',{exact:true}).click();
     await expect(report.getByRole('heading',{name:'Val 指标',exact:true})).toBeVisible();
     const validation=report.locator('section').filter({has:page.getByRole('heading',{name:'Val 指标',exact:true})}).last();

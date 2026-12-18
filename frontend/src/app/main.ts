@@ -26,6 +26,17 @@ export function notifyWorkspaceSessionChange(){
     channel.close();
   }catch{/* Focus also rechecks the session. */}
 }
+function mergeCompatibleReportBack(query:Record<string,string|string[]|undefined>,projectId:string,backgroundPath:string){
+  const back=query.back;
+  if(typeof back!=='string')return;
+  try{
+    const url=new URL(back,window.location.origin);
+    const prefix=`/projects/${projectId}/`;
+    if(url.origin!==window.location.origin||!url.pathname.startsWith(prefix))return;
+    query.report_legacy_back='1';
+    if(url.pathname===prefix+backgroundPath)for(const [key,value] of url.searchParams)query[key]=value;
+  }catch{/* A non-path return context stays a no-op; report close falls back safely. */}
+}
 export const useWorkspace=defineStore('workspace',()=>{
   const projects=ref<Project[]>([]),username=ref(''),actorKey=ref('');
   const checking=ref(false),invalidated=ref(false);
@@ -104,11 +115,23 @@ export const router=createRouter({history:createWebHashHistory('/app/'),routes:[
   {path:'/projects/:projectId/materials/zip',name:'material-zip-import',redirect:to=>({name:'materials',params:{projectId:to.params.projectId},query:{...to.query,upload:'zip'}})},
   {path:'/projects/:projectId/materials/tasks',name:'upload-tasks',component:()=>import('./UploadTasks.vue')},
   {path:'/projects/:projectId/training/tasks',name:'training-tasks',component:()=>import('./TrainingTasks.vue')},
-  {path:'/projects/:projectId/training/reports/:jobId',name:'training-report',component:()=>import('./NativeTrainingReport.vue')},
-  {path:'/projects/:projectId/algorithms/:algorithmId/versions/:versionId/report',name:'version-report',component:()=>import('./NativeTrainingReport.vue')},
+  // Old report/deep-link URLs are compatibility entries: they restore the
+  // owning list workspace and open the same business report dialog in place.
+  {path:'/projects/:projectId/training/reports/:jobId',name:'training-report',redirect:to=>{
+    const query:Record<string,string|string[]|undefined>={...to.query,report:to.params.jobId};
+    if(typeof query.tab==='string'){query.report_tab=query.tab;delete query.tab}
+    mergeCompatibleReportBack(query,String(to.params.projectId),'training/tasks');
+    return {name:'training-tasks',params:{projectId:to.params.projectId},query,state:to.state};
+  }},
+  {path:'/projects/:projectId/algorithms/:algorithmId/versions/:versionId/report',name:'version-report',redirect:to=>{
+    const query:Record<string,string|string[]|undefined>={...to.query,algorithm:to.params.algorithmId,version:to.params.versionId,report_version:to.params.versionId};
+    if(typeof query.tab==='string'){query.report_tab=query.tab;delete query.tab}
+    mergeCompatibleReportBack(query,String(to.params.projectId),'algorithms');
+    return {name:'algorithms',params:{projectId:to.params.projectId},query,state:to.state};
+  }},
   {path:'/projects/:projectId/training/create',name:'training-create',component:()=>import('./TrainingCreate.vue')},
   {path:'/projects/:projectId/ai/tasks',name:'ai-tasks',component:()=>import('./AiTasks.vue')},
-  {path:'/projects/:projectId/ai/create',name:'ai-create',component:()=>import('./AiCreate.vue')},
+  {path:'/projects/:projectId/ai/create',name:'ai-create',redirect:to=>({name:'ai-tasks',params:{projectId:to.params.projectId},query:{...to.query,create:'1'},state:to.state})},
   {path:'/projects/:projectId/ai/cleaning',name:'native-cleaning',component:()=>import('./NativeCleaning.vue')},
   {path:'/projects/:projectId/ai/tasks/:taskId/review',name:'ai-review-native',props:true,meta:{immersive:true},component:()=>import('./AiReview.vue')},
   {path:'/projects/:projectId/algorithms/:algorithmId/versions/:versionId/conversions',name:'version-conversions',props:true,component:()=>import('./ConversionHistory.vue')},

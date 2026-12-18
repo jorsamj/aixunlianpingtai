@@ -70,7 +70,7 @@ def test_positive_and_negative_tabs_use_formal_ground_truth_only(client, seeded_
 
     frozen = client.post(
         f"/api/v60/projects/{project_id}/annotation-selections",
-        json={"query": "", "labels": [], "annotation_state": None, "sample_kind": "positive",
+        json={"query": "", "labels": [], "annotation_state": "annotated",
               "image_ids": [], "excluded_image_ids": []},
     )
     assert frozen.status_code == 200, frozen.text

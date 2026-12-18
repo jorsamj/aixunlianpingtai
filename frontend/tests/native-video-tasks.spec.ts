@@ -55,7 +55,7 @@ test(`native video tasks recover ${alreadyAccepted ? 'an accepted' : 'an unregis
   await page.getByRole('link', {name: '视频切帧', exact: true}).click();
   await expect(page).toHaveURL(/video-tasks$/);
   await expect(page.getByText('暂无切帧任务')).toBeVisible();
-  await page.getByRole('button', {name: '＋ 创建切帧任务', exact: true}).click();
+  await page.getByRole('button', {name: '创建切帧任务', exact: true}).click();
   const dialog = page.getByRole('dialog', {name: '创建切帧任务'});
   await dialog.getByLabel('上传视频文件').setInputFiles({name: 'fixture.mp4', mimeType: 'video/mp4', buffer: Buffer.from('video')});
   const sampling=page.getByRole('combobox',{name:'切帧方式',exact:true});
@@ -75,7 +75,7 @@ test(`native video tasks recover ${alreadyAccepted ? 'an accepted' : 'an unregis
   if (!alreadyAccepted) {
     await expect(page.getByText('原请求正在登记，请稍后核对原请求。')).toBeVisible();
     await expect(page.getByRole('button', {name:'重试同一请求'})).toHaveCount(0);
-    await expect(page.getByRole('button', {name:'＋ 创建切帧任务'})).toBeDisabled();
+    await expect(page.getByRole('button', {name:'创建切帧任务'})).toBeDisabled();
     recoveryState = 'UNREGISTERED';
     await page.getByRole('button', {name:'核对原请求'}).click();
     const original = page.getByLabel('重新选择原视频（fixture.mp4）');

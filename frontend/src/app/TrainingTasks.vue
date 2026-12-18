@@ -24,7 +24,11 @@ const NativeReportCharts=defineAsyncComponent(()=>import('./NativeReportCharts.v
 const creating=ref(false);
 const createAlgorithm=ref('');
 const reportJobId=computed({get:()=>param('report'),set:id=>{
-  const {report,report_tab,view,issue,...query}=route.query;
+  const {report,report_tab,view,issue,report_legacy_back,...query}=route.query;
+  const back=report_legacy_back==='1'&&typeof query.back==='string'?query.back:'';
+  if(!id&&back.startsWith('/projects/')){
+    try{const target=router.resolve(back);if(target.params.projectId===projectId){void router.replace(target);return}}catch{/* Fall back to the normal report close. */}
+  }
   void router.replace({query:{...query,report:id||undefined}});
 }});
 const detailTab=ref('curves');
@@ -139,6 +143,18 @@ function viewReportReceipt(id:string){
   if(!id)return;
   showDetailTab('data',initializationSection.value);
   navigate({...listParams(),previous:param('previous'),task:id,detail:'data'});
+}
+function openReportVersion(versionId:string,algorithmId?:string){
+  if(!versionId||!algorithmId)return;
+  void router.push({name:'algorithms',params:{projectId},query:{algorithm:algorithmId,version:versionId}});
+}
+function openReportConversions(versionId:string,algorithmId?:string){
+  if(!versionId||!algorithmId)return;
+  void router.push({name:'algorithms',params:{projectId},query:{algorithm:algorithmId,version:versionId,conversions:versionId}});
+}
+function openReportDelivery(versionId:string,algorithmId?:string){
+  if(!versionId||!algorithmId)return;
+  void router.push({name:'algorithms',params:{projectId},query:{algorithm:algorithmId,version:versionId,delivery_version:versionId}});
 }
 function viewCreatedTask(id:string){
   creating.value=false;
@@ -1072,9 +1088,10 @@ async function deleteTask(){
   </div>
 </el-dialog>
 <el-dialog :model-value="!!reportJobId" append-to-body destroy-on-close class="training-workflow-dialog training-report-dialog"
-  title="训练报告" width="min(1160px, calc(100vw - 24px))" align-center :close-on-click-modal="false" @close="reportJobId=''">
+  title="训练报告与评测" width="min(1160px, calc(100vw - 24px))" align-center :close-on-click-modal="false" @close="reportJobId=''">
   <NativeTrainingReport v-if="reportJobId" :key="reportJobId" embedded dialog-host :job-id="reportJobId"
-    @change-job="reportJobId=$event" @view-task="viewReportReceipt" @close="reportJobId=''"/>
+    @change-job="reportJobId=$event" @view-task="viewReportReceipt"
+    @open-version="openReportVersion" @open-conversions="openReportConversions" @open-delivery="openReportDelivery" @close="reportJobId=''"/>
 </el-dialog>
 </section>
 </template>

@@ -207,9 +207,15 @@ def create_app(data_dir: Path) -> FastAPI:
 
     @app.get("/api/v12/projects/{project_id}/algorithms")
     def algorithm_list(project_id: str):
-        return {"ok": True, "project_id": project_id, "algorithm": algorithm,
-                "versions": algorithm["versions"], "items": algorithm["versions"],
-                "total": 1, "page": 1, "page_size": 20}
+        summary = {**algorithm, "algorithm_type": "yolo_ultralytics", "industry": "消防",
+                   "current_version": {"id": VERSION_ID, "version_name": "验收 V1"},
+                   "version_count": 1, "map50_percent": 91.2, "successful_training_count": 1,
+                   "trainable": True, "updated_at": "2026-12-18T02:00:00Z"}
+        summary.pop("versions", None)
+        return {"ok": True, "project_id": project_id, "items": [summary],
+                "total": 1, "page": 1, "page_size": 10,
+                "filter_options": {"algorithm_type": [], "industry": [], "source_type": [],
+                                   "training_state": [], "sort": []}, "categories": []}
 
     @app.get("/api/v12/projects/{project_id}/algorithms/{algorithm_id}")
     def algorithm_detail(project_id: str, algorithm_id: str, version_id: str = ""):

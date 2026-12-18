@@ -638,7 +638,7 @@ test('a real registered and verified non-default mother model reaches the isolat
     await originalTab.click();
     await expect(originalTab).toHaveAttribute('aria-selected','true');
     await detailDialog.getByRole('button',{name:'训练报告',exact:true}).click();
-    const reportDialog=page.getByRole('dialog',{name:'训练报告',exact:true});
+    const reportDialog=page.getByRole('dialog',{name:'训练报告与评测',exact:true});
     await reportDialog.getByText('冻结样本分布与完整技术证据',{exact:true}).click();
     await expect(reportDialog.getByRole('heading',{name:'Val 指标',exact:true})).toBeVisible({timeout:30000});
     const reportBox=await reportDialog.boundingBox();

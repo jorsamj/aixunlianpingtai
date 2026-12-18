@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {computed,defineAsyncComponent,onBeforeUnmount,onMounted,ref} from 'vue';
+import {computed,onBeforeUnmount,onMounted,ref} from 'vue';
 import {useRoute,useRouter} from 'vue-router';
 import type {AiFailure,AiTask,AiTaskPage} from '../types/ai-tasks';
 import {aiTaskReaderApi} from '../api/ai-task-reader';
@@ -11,7 +11,7 @@ import {request} from './http';
 import {annotationTaskView,type AnnotationTaskViewModel} from '../../../static/modules/annotation-task-view.js';
 import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
 import WorkspacePageActions from '../components/WorkspacePageActions.vue';
-const AiCreateView=defineAsyncComponent(()=>import('./AiCreate.vue'));
+import AiCreateDialog from './AiCreateDialog.vue';
 
 const route=useRoute(),router=useRouter(),projectId=String(route.params.projectId);
 const controller=new AbortController(),reads=useReadScope(controller),api=aiTaskReaderApi({projectId,get:request});
@@ -73,10 +73,9 @@ const contextQuery=computed(()=>{
  for(const key of ['returnTo','back']){const value=route.query[key];if(typeof value==='string'&&value)query[key]=value}
  return query;
 });
-const createOpen=computed(()=>route.query.create==='1');
+const createOpen=computed({get:()=>route.query.create==='1',set:open=>{if(!open)closeCreate()}});
 const createTarget=computed(()=>({name:'ai-tasks',params:{projectId},query:{...contextQuery.value,create:'1'}}));
 const cleaningTarget=computed(()=>({name:'native-cleaning',params:{projectId},query:contextQuery.value}));
-const createView=ref<{hasActiveWork?:()=>boolean}|null>(null),createNotice=ref('');
 function closeCreate(){
  const back=typeof route.query.back==='string'?route.query.back:'';
  if(back.startsWith('/projects/')){
@@ -88,14 +87,6 @@ function closeCreate(){
  const query={...route.query};delete query.create;
  void router.replace({name:'ai-tasks',params:{projectId},query});
 }
-function finishCloseCreate(done:()=>void){
- if(createView.value?.hasActiveWork?.()){
-  createNotice.value='任务正在提交或恢复原请求，请先核对该请求状态，不能直接关闭。';
-  return;
- }
- closeCreate();done();
-}
-function cancelCreate(){finishCloseCreate(()=>{})}
 onBeforeUnmount(()=>{alive=false;controller.abort();stopDetailPoll();detailController?.abort();failureController?.abort();actionController?.abort()});
 onBeforeUnmount(()=>{exportController?.abort();exportController=null});
 function openDetail(row:AiTask){
@@ -355,11 +346,7 @@ onMounted(async()=>{
   </template>
 <template #footer><el-button @click="closeDetail">关闭详情</el-button></template>
  </el-dialog>
- <el-dialog :model-value="createOpen" title="创建 AI 标注任务" width="min(1240px,calc(100vw - 48px))" align-center append-to-body
-  class="ai-create-dialog" :close-on-click-modal="false" :before-close="finishCloseCreate" @closed="createNotice=''">
-  <el-alert v-if="createNotice" :title="createNotice" type="warning" :closable="false"/>
-  <AiCreateView v-if="createOpen" ref="createView" dialog-mode @cancel="cancelCreate"/>
- </el-dialog>
+ <AiCreateDialog v-model="createOpen"/>
 </section></template>
 <style scoped>
 .ai-tasks{min-width:0}header,form,footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{justify-content:space-between}header h2{margin:0}header p{margin:6px 0 0;color:var(--workspace-muted);font-size:13px;max-width:820px}.ai-tasks-links{display:flex;align-items:center;gap:12px}form{margin:20px 0}form .el-select{width:190px}footer{justify-content:flex-end;margin-top:16px}.ai-tasks-secondary{display:block;color:var(--workspace-muted);font-size:12px;margin-top:4px;overflow-wrap:anywhere}.ai-tasks-ellipsis{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ai-tasks-note{font-size:13px;color:var(--el-color-warning)}.ai-tasks-actions{display:flex;flex-direction:column;align-items:flex-start;gap:2px}.ai-tasks-actions :deep(.el-button){margin:0}.ai-tasks :deep(.el-table__row){cursor:pointer}.ai-detail-head{display:flex;align-items:center;gap:10px;margin-bottom:10px}.ai-detail-head small{color:var(--workspace-muted);overflow-wrap:anywhere}.ai-detail-line{font-size:13px;color:var(--workspace-muted)}.ai-detail-actions{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0}.ai-detail-actions :deep(.el-button){margin:0}.ai-action-notice{font-size:13px;color:var(--el-color-success)}.ai-failures-title{margin:18px 0 8px;font-size:15px}.ai-export-tools{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-block:var(--ui-space-2)}.ai-export-tools :deep(.el-button){margin:0}.ai-export-hint{color:var(--workspace-muted);font-size:12px}.ai-export-status{margin:0;font-size:13px;color:var(--el-color-success)}.ai-export-error{margin:0;font-size:13px;color:var(--el-color-danger)}

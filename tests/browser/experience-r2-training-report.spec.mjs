@@ -75,8 +75,9 @@ test('R2 training report keeps metrics clear and moves initialization receipt in
   await page.screenshot({path: info.outputPath('experience-r2-training-report-overview-1440x900.png'), animations: 'disabled'});
 
   await report.getByRole('button', {name: '训练溯源', exact: true}).click();
-  await expect(report.getByRole('region', {name: '初始化模型与回执', exact: true})).toBeVisible({timeout: 30000});
-  const receipt = report.getByRole('region', {name: '初始化模型与回执', exact: true}).getByRole('link', {name: '查看模型初始化回执', exact: true});
+  const identity=report.getByRole('region',{name:'身份与来源',exact:true});
+  await expect(identity).toBeVisible({timeout: 30000});
+  const receipt = identity.getByRole('link', {name: '查看模型初始化回执', exact: true});
   await expect(receipt).toBeVisible();
   await expect(receipt).toHaveAttribute('href', /training\/tasks\?.*task=r2-job/);
   await expect(report.getByRole('region', {name: '训练溯源', exact: true})).toContainText('训练快照');

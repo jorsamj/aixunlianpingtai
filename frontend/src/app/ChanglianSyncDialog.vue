@@ -68,7 +68,8 @@ onBeforeUnmount(()=>sync.stop());
         </span>
         <div>
           <h3>{{ active ? '正在同步算法数据' : completed ? syncStatusLabel(status) : sync.pending.value!==null ? '原同步提交待核验' : '准备同步算法数据' }}</h3>
-          <p v-if="active || op">{{ phase }}<template v-if="op"> · {{ syncStatusLabel(status) }}</template></p>
+          <p v-if="active">可最小化后继续处理其他操作，当前回执与阶段以服务端任务状态为准。</p>
+          <p v-else-if="op">同步任务已结束，回执与阶段见下方。</p>
           <p v-else-if="sync.pending.value!==null">存在结果未知的原同步请求，请先核对原任务状态。</p>
           <p v-else>先读取当前状态，确认没有进行中的同步后再开始。</p>
         </div>
@@ -96,8 +97,7 @@ onBeforeUnmount(()=>sync.stop());
     <template #footer>
       <el-button :disabled="sync.submitting.value" @click="onVisibility(false)">关闭</el-button>
       <el-button v-if="!active" :loading="sync.reading.value" class="workspace-action-secondary" @click="sync.requestStatus()">核对同步状态</el-button>
-      <el-button v-if="active" class="workspace-action-secondary" :loading="sync.reading.value" @click="minimize">最小化</el-button>
-      <el-button v-else type="primary" :loading="sync.submitting.value" :disabled="sync.pending.value!==null||sync.reading.value" @click="begin">{{ status==='failed'?'重新发起同步':'开始同步' }}</el-button>
+      <el-button v-if="!active" type="primary" :loading="sync.submitting.value" :disabled="sync.pending.value!==null||sync.reading.value" @click="begin">{{ status==='failed'?'重新发起同步':'开始同步' }}</el-button>
     </template>
   </el-dialog>
   <button v-if="showBar" type="button" class="sync-task-bar" aria-live="polite" aria-label="畅联云同步任务，展开同步弹窗" @click="restore">

@@ -102,7 +102,7 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   await page.getByRole('menuitem',{name:'训练报告',exact:true}).click();
   await expect(page.getByRole('heading',{name:'报告已记录'})).toBeVisible();
   await page.setViewportSize({width:1440,height:900});
-  const reportDialog=page.getByRole('dialog',{name:'训练报告',exact:true});
+  const reportDialog=page.getByRole('dialog',{name:'训练报告与评测',exact:true});
   const reportTabs=reportDialog.locator('.report-tabs');
   await expect(reportTabs).toBeVisible();
   await expect(reportDialog.getByRole('button',{name:'关闭报告',exact:true})).toHaveCount(0);
@@ -116,7 +116,6 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   await expect(bindingPanel).toContainText('最近权重保存轮次');
   await expect(bindingPanel).toContainText('保存后最终校验副本（权重未变）');
   await expect(bindingPanel).toContainText('最近权重是 final_eval 对 last.pt 做优化器剥离后的副本');
-  await expect(page.getByRole('link',{name:'查看模型初始化回执'})).toHaveAttribute('href',/#\/projects\/p\/training\/tasks\?task=t&detail=data$/);
   const artifacts=page.getByRole('region',{name:'模型产物和 Checkpoint'});
   await expect(artifacts.getByText('best.pt')).toBeVisible();
   await expect(artifacts.getByText('尚未核验')).toBeVisible();
@@ -127,6 +126,7 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   await expect(page.getByRole('region',{name:'版本保存指标'})).toContainText('0.27');
   await page.getByRole('button',{name:'训练溯源',exact:true}).click();
   await expect(page.getByRole('heading',{name:'身份与来源'})).toBeVisible();
+  await expect(page.getByRole('link',{name:'查看模型初始化回执'})).toHaveAttribute('href',/#\/projects\/p\/training\/tasks\?task=t&detail=data$/);
   // Schema v1 lineage is nested: the trace pane must read base.version_id and the
   // archived weight facts instead of rendering a generic object placeholder.
   await expect(page.getByText('v0',{exact:true})).toBeVisible();
@@ -215,9 +215,12 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   await page.getByRole('button',{name:'困难样本与继续训练',exact:true}).click();
   const iteration=page.locator('section.iteration');
   await expect(iteration).toBeVisible();
+  await iteration.getByRole('tab',{name:'任务历史与核验',exact:true}).click();
   await iteration.getByRole('textbox',{name:'困难样本任务 ID',exact:true}).fill(iterationTask);
+  await iteration.getByRole('tab',{name:'挖掘可补充素材',exact:true}).click();
   await iteration.getByRole('button',{name:'读取可挖掘素材',exact:true}).click();
   await expect(iteration.getByText('待挖掘素材-a.jpg',{exact:true})).toBeVisible();
+  await iteration.getByRole('tab',{name:'任务历史与核验',exact:true}).click();
   await iteration.getByRole('button',{name:'核验任务',exact:true}).click();
   await iteration.getByRole('button',{name:'读取已审核候选',exact:true}).click();
   const reviewed=iteration.locator('.iteration-list .el-checkbox');
@@ -239,6 +242,7 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   await expect(iteration.getByRole('button',{name:/采纳已审核挖掘样本/})).toHaveCount(0);
   await page.setViewportSize({width:1440,height:900});
   await page.screenshot({path:info.outputPath('vue-report-hard-sample-partial-1440x900.png'),animations:'disabled'});
+  await page.getByRole('dialog',{name:'困难样本与继续训练',exact:true}).getByRole('button',{name:'关闭',exact:true}).click();
   await page.setViewportSize({width:1280,height:720});
   await page.getByRole('button',{name:'版本对比',exact:true}).click();
   await page.getByRole('combobox',{name:'对照版本'}).press('ArrowDown');
@@ -267,7 +271,8 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   await expect(page.getByText('scope-frozen',{exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:'困难样本与继续训练',exact:true})).toBeVisible();
   await expect(page.getByRole('link',{name:'原高级评测',exact:true})).toHaveCount(0);
-  await page.getByRole('button',{name:'返回算法库',exact:true}).click();
+  await reportDialog.getByRole('button',{name:'关闭此对话框',exact:true}).click();
+  await expect(reportDialog).toBeHidden();
   await expect(page).toHaveURL('/app/#'+source);
   await expect(page.getByRole('dialog',{name:'模型版本详情'})).toBeVisible();
 });
@@ -356,7 +361,7 @@ test('isolated successful report fixture shows best, last and independent Test e
   await expect(page.getByRole('button',{name:'复制主产物 SHA256',exact:true})).toHaveCount(1);
   await page.setViewportSize({width:1280,height:720});
   await page.screenshot({path:info.outputPath('vue-report-trace-success-1280x720.png'),animations:'disabled'});
-  const reportDialog=page.getByRole('dialog',{name:'训练报告',exact:true});
+ const reportDialog=page.getByRole('dialog',{name:'训练报告与评测',exact:true});
   await reportDialog.getByRole('button',{name:'关闭此对话框',exact:true}).click();
   await expect(reportDialog).toBeHidden();
   missingView=true;

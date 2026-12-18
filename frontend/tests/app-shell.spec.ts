@@ -65,7 +65,7 @@ test('independent cards use canonical API for CRUD, versions and refresh without
  await expect(page.locator('.algorithm-card').nth(1).getByText('模型版本 0 个',{exact:true})).toBeVisible();
  await page.getByRole('textbox',{name:/搜索算法/}).scrollIntoViewIfNeeded();
  await uxSample(page,'algorithm-library-states');
- await page.getByRole('link',{name:'算法 0',exact:true}).click();await expect(page.getByRole('region',{name:'算法详情与版本'}).getByText('原版本 V1',{exact:true})).toBeVisible();await expect(page.getByRole('row',{name:/待确认 V2/})).toBeVisible();await uxSample(page,'algorithm-versions');await page.getByRole('row',{name:/原版本 V1/}).getByRole('button',{name:'版本详情',exact:true}).click();await expect(page.getByRole('heading',{name:'模型版本详情',exact:true})).toBeVisible();await uxSample(page,'algorithm-version-drawer');const detail=page.getByRole('dialog',{name:'模型版本详情',exact:true});
+ await page.getByRole('link',{name:'算法 0',exact:true}).click();await expect(page.getByRole('region',{name:'算法详情与版本'}).getByText('原版本 V1',{exact:true})).toBeVisible();await expect(page.getByRole('row',{name:/待确认 V2/})).toBeVisible();await uxSample(page,'algorithm-versions');await page.getByRole('row',{name:/原版本 V1/}).getByRole('button',{name:'详情',exact:true}).click();await expect(page.getByRole('heading',{name:'模型版本详情',exact:true})).toBeVisible();await uxSample(page,'algorithm-version-drawer');const detail=page.getByRole('dialog',{name:'模型版本详情',exact:true});
  await expect(detail.getByRole('region',{name:'版本保存指标',exact:true}).getByText('0.75',{exact:true})).toBeVisible();
  const weights=detail.getByRole('region',{name:'新畅联权重',exact:true});
  await expect(weights.getByRole('listitem')).toContainText('edge.rknn · 待处理');
@@ -73,16 +73,24 @@ test('independent cards use canonical API for CRUD, versions and refresh without
  await expect(detail.getByRole('link',{name:'下载模型',exact:true})).toHaveAttribute('href','/api/v12/projects/p/algorithms/a0/versions/v1/download');
  await detail.getByRole('button',{name:'关闭此对话框',exact:true}).click();
  await expect(detail).toBeHidden();
- const conversion=page.getByRole('row',{name:/原版本 V1/}).getByRole('button',{name:'创建转换',exact:true});await conversion.click();await expect(page).toHaveURL(/algorithm=a0&convert_version=v1/);
+ const conversion=page.getByRole('row',{name:/原版本 V1/}).getByRole('button',{name:'转换',exact:true});await conversion.click();
+ const conversionRecords=page.getByRole('dialog',{name:'转换记录',exact:true});await expect(conversionRecords).toBeVisible();
+ await conversionRecords.getByRole('button',{name:'新建转换',exact:true}).click();await expect(page).toHaveURL(/algorithm=a0&conversions=v1&convert_version=v1/);
  await page.getByRole('dialog',{name:'创建模型转换',exact:true}).getByRole('button',{name:'关闭此对话框',exact:true}).click();await expect(page).not.toHaveURL(/convert_version=/);
+ await conversionRecords.getByRole('button',{name:'关闭',exact:true}).click();await expect(conversionRecords).toBeHidden();
  await page.reload();await expect(page.getByText('原版本 V1',{exact:true})).toBeVisible();
  await page.getByRole('dialog',{name:'算法 0',exact:true}).getByRole('button',{name:'关闭',exact:true}).click();
- await page.getByRole('button',{name:'新增本地算法',exact:true}).click();await page.getByRole('textbox',{name:'算法名称',exact:true}).fill('新本地算法');await page.getByRole('button',{name:'保存并核验',exact:true}).click();await expect(page.getByRole('dialog',{name:'新本地算法',exact:true}).getByRole('heading',{name:'新本地算法',exact:true})).toBeVisible();expect(writes).toBe(1);
+ await page.getByRole('button',{name:'新增算法',exact:true}).click();await page.getByRole('textbox',{name:'算法名称',exact:true}).fill('新本地算法');await page.getByRole('button',{name:'保存并核验',exact:true}).click();await expect(page.getByRole('dialog',{name:'新本地算法',exact:true}).getByRole('heading',{name:'新本地算法',exact:true})).toBeVisible();expect(writes).toBe(1);
  const algorithmDetails=page.getByRole('region',{name:'算法详情与版本',exact:true});await algorithmDetails.getByRole('button',{name:'更多操作：新本地算法',exact:true}).click();await uxSample(page,'algorithm-more-menu');await page.getByRole('menuitem',{name:'基本编辑',exact:true}).click();await expect(page.getByRole('textbox',{name:'算法名称',exact:true})).toHaveValue('新本地算法');await page.getByRole('textbox',{name:'算法名称',exact:true}).fill('修改后算法');await page.getByRole('button',{name:'保存并核验',exact:true}).click();await expect(page.getByRole('dialog',{name:'修改后算法',exact:true}).getByRole('heading',{name:'修改后算法',exact:true})).toBeVisible();await expect(algorithmDetails).toBeVisible();expect(writes).toBe(2);
  await page.getByRole('dialog',{name:'修改后算法',exact:true}).getByRole('button',{name:'关闭',exact:true}).click();
  await page.getByRole('textbox',{name:'搜索算法',exact:true}).fill('修改后');await page.getByRole('button',{name:'查询',exact:true}).click();await expect(page.locator('.algorithm-card')).toHaveCount(1);await page.reload();await expect(page.getByRole('textbox',{name:'搜索算法',exact:true})).toHaveValue('修改后');
  await page.goBack();await expect(page.locator('.algorithm-card')).toHaveCount(10);
- holdBasic=true;await page.getByRole('button',{name:'更多操作：修改后算法',exact:true}).click();await page.getByRole('menuitem',{name:'基本编辑',exact:true}).click();await expect.poll(()=>basicHeld).toBe(true);await page.getByRole('button',{name:'关闭此对话框',exact:true}).click();await page.getByRole('button',{name:'新增本地算法',exact:true}).click();releaseBasic();await expect(page.getByRole('textbox',{name:'算法名称',exact:true})).toHaveValue('');
+  holdBasic=true;await page.getByRole('button',{name:'更多操作：修改后算法',exact:true}).click();await page.getByRole('menuitem',{name:'基本编辑',exact:true}).click();await expect.poll(()=>basicHeld).toBe(true);
+  const pendingEditor=page.getByRole('dialog',{name:'算法基本信息',exact:true});
+  await pendingEditor.getByRole('button',{name:'关闭此对话框',exact:true}).click();await expect(pendingEditor).toBeHidden();
+  const detailDialog=page.getByRole('dialog',{name:'修改后算法',exact:true});
+  if(await detailDialog.isVisible())await detailDialog.getByRole('button',{name:'关闭',exact:true}).click();
+  await page.getByRole('button',{name:'新增算法',exact:true}).click();releaseBasic();await expect(page.getByRole('textbox',{name:'算法名称',exact:true})).toHaveValue('');
  expect(calls.some(url=>url==='/static/app.js'||url==='/static/main.mjs')).toBe(false);expect(errors).toEqual([]);
 });
 test('project switch aborts old reads and rejects an unlisted project',async({page})=>{
@@ -136,7 +144,7 @@ test('workspace revalidates a sibling tab session change and removes a revoked p
  projects=[];
  await announce();
  await expect(page.getByText('页面不存在，请从侧栏选择业务入口。')).toBeVisible();
- await expect(page.getByRole('button',{name:'新增本地算法'})).toHaveCount(0);
+ await expect(page.getByRole('button',{name:'新增算法'})).toHaveCount(0);
  await expect.poll(()=>aborted).toBe(true);
  releaseRead();
 
@@ -153,7 +161,7 @@ test('workspace revalidates a sibling tab session change and removes a revoked p
  await announce();
  await expect(page.getByText('畅联云账号',{exact:true})).toBeVisible();
  await expect(page.getByText('页面不存在，请从侧栏选择业务入口。')).toBeVisible();
- await expect(page.getByRole('button',{name:'新增本地算法'})).toHaveCount(0);
+ await expect(page.getByRole('button',{name:'新增算法'})).toHaveCount(0);
 });
 
 
@@ -168,17 +176,17 @@ test('unknown algorithm writes survive refresh, stay project scoped and clear on
   if(url.searchParams.has('basic_only'))return failRead?route.fulfill({status:503,json:{detail:'读取暂不可用'}}):route.fulfill({json:{ok:true,project_id:'p',algorithm:record}});
   return route.fulfill({json:{ok:true,project_id:path.includes('/projects/p/')?'p':'q',algorithm:record,items:[],total:0,page:1,page_size:10}});
  });
- await page.goto('/app/#/projects/p/algorithms');await page.getByRole('button',{name:'新增本地算法',exact:true}).click();await page.getByRole('textbox',{name:'算法名称',exact:true}).fill(record.name);await page.getByRole('button',{name:'保存并核验',exact:true}).click();
- await expect(page.getByRole('button',{name:'新增本地算法',exact:true})).toBeDisabled();expect(writes).toBe(1);
- await page.reload();await expect(page.getByText('保存结果尚未核验，请先核对，勿重复提交。',{exact:true})).toBeVisible();await expect(page.getByRole('button',{name:'新增本地算法',exact:true})).toBeDisabled();
- await page.goto('/app/#/projects/q/algorithms');await expect(page.getByRole('button',{name:'新增本地算法',exact:true})).toBeEnabled();
- await page.goto('/app/#/projects/p/algorithms');await expect(page.getByRole('button',{name:'新增本地算法',exact:true})).toBeDisabled();
+ await page.goto('/app/#/projects/p/algorithms');await page.getByRole('button',{name:'新增算法',exact:true}).click();await page.getByRole('textbox',{name:'算法名称',exact:true}).fill(record.name);await page.getByRole('button',{name:'保存并核验',exact:true}).click();
+ await expect(page.getByRole('button',{name:'新增算法',exact:true})).toBeDisabled();expect(writes).toBe(1);
+ await page.reload();await expect(page.getByText('保存结果尚未核验，请先核对，勿重复提交。',{exact:true})).toBeVisible();await expect(page.getByRole('button',{name:'新增算法',exact:true})).toBeDisabled();
+ await page.goto('/app/#/projects/q/algorithms');await expect(page.getByRole('button',{name:'新增算法',exact:true})).toBeEnabled();
+ await page.goto('/app/#/projects/p/algorithms');await expect(page.getByRole('button',{name:'新增算法',exact:true})).toBeDisabled();
  await page.getByRole('textbox',{name:'待核算法 ID',exact:true}).fill(record.id);await page.getByRole('button',{name:'核对保存结果',exact:true}).click();await expect(page.getByText('读取暂不可用',{exact:true})).toBeVisible();expect(writes).toBe(1);
- failRead=false;record.name='不匹配的记录';await page.getByRole('button',{name:'核对保存结果',exact:true}).click();await expect(page.getByText('权威记录与待核内容不同，请核对原记录。',{exact:true})).toBeVisible();await expect(page.getByRole('button',{name:'新增本地算法',exact:true})).toBeDisabled();
+ failRead=false;record.name='不匹配的记录';await page.getByRole('button',{name:'核对保存结果',exact:true}).click();await expect(page.getByText('权威记录与待核内容不同，请核对原记录。',{exact:true})).toBeVisible();await expect(page.getByRole('button',{name:'新增算法',exact:true})).toBeDisabled();
  record.name='待核算法';await page.getByRole('button',{name:'核对保存结果',exact:true}).click();await expect(page.getByRole('heading',{name:'待核算法',exact:true})).toBeVisible();expect(writes).toBe(1);
  await page.reload();await expect(page.getByRole('heading',{name:'待核算法',exact:true})).toBeVisible();
- await page.getByRole('dialog',{name:'待核算法',exact:true}).getByRole('button',{name:'关闭',exact:true}).click();await expect(page.getByRole('button',{name:'新增本地算法',exact:true})).toBeEnabled();
- rejectWrite=true;await page.getByRole('button',{name:'新增本地算法',exact:true}).click();await page.getByRole('textbox',{name:'算法名称',exact:true}).fill('拒绝提交');await page.getByRole('button',{name:'保存并核验',exact:true}).click();await expect(page.getByText('明确拒绝',{exact:true})).toBeVisible();await page.reload();await expect(page.getByRole('button',{name:'新增本地算法',exact:true})).toBeEnabled();expect(writes).toBe(2);
+ await page.getByRole('dialog',{name:'待核算法',exact:true}).getByRole('button',{name:'关闭',exact:true}).click();await expect(page.getByRole('button',{name:'新增算法',exact:true})).toBeEnabled();
+ rejectWrite=true;await page.getByRole('button',{name:'新增算法',exact:true}).click();await page.getByRole('textbox',{name:'算法名称',exact:true}).fill('拒绝提交');await page.getByRole('button',{name:'保存并核验',exact:true}).click();await expect(page.getByText('明确拒绝',{exact:true})).toBeVisible();await page.reload();await expect(page.getByRole('button',{name:'新增算法',exact:true})).toBeEnabled();expect(writes).toBe(2);
 });
 
 
@@ -208,12 +216,12 @@ test('library filters stay server scoped, expanding avoids list reload, and vers
  const current=page.getByRole('row',{name:/当前 V1/});
  const historical=page.getByRole('row',{name:/历史版本/});
  const currentActions=current.getByRole('button',{name:'版本操作：当前 V1',exact:true});
+ await expect(current.getByRole('button',{name:'模型交付',exact:true})).toBeVisible();
  await currentActions.click();
- await expect(page.getByRole('menuitem',{name:'模型交付',exact:true})).toBeVisible();
  await expect(page.getByRole('link',{name:'下载模型',exact:true})).toHaveAttribute('href','/api/v12/projects/p/algorithms/a/versions/v/download');
   await expect(page.getByRole('menuitem',{name:'回退本地版本',exact:true})).toHaveCount(0);
  await currentActions.click();
- await current.getByRole('button',{name:'版本详情',exact:true}).click();await expect(page.getByRole('textbox',{name:'版本备注',exact:true})).toHaveValue('原备注');await page.getByRole('textbox',{name:'版本备注',exact:true}).fill('新备注');await page.getByRole('button',{name:'保存版本备注并核验',exact:true}).click();await expect(page.getByRole('button',{name:'保存版本备注并核验',exact:true})).toBeDisabled();expect(writes).toBe(1);
+ await current.getByRole('button',{name:'详情',exact:true}).click();await expect(page.getByRole('textbox',{name:'版本备注',exact:true})).toHaveValue('原备注');await page.getByRole('textbox',{name:'版本备注',exact:true}).fill('新备注');await page.getByRole('button',{name:'保存版本备注并核验',exact:true}).click();await expect(page.getByRole('button',{name:'保存版本备注并核验',exact:true})).toBeDisabled();expect(writes).toBe(1);
  await page.getByRole('button',{name:'关闭此对话框',exact:true}).click();
  await historical.getByRole('button',{name:'版本操作：历史版本',exact:true}).click();
   const rollback=page.getByRole('menuitem',{name:'回退本地版本',exact:true});
