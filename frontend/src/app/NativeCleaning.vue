@@ -4,6 +4,7 @@ import {useRoute,useRouter} from 'vue-router';
 import {cleaningApi,type CleaningAudit,type CleaningItem,type CleaningResult,type CleaningRuntime,type CleaningTask} from '../api/cleaning';
 import {materialsApi,materialMediaUrl} from '../api/materials';
 import MaterialPreview from '../components/MaterialPreview.vue';
+import WorkspacePageActions from '../components/WorkspacePageActions.vue';
 import {browseError} from '../api/model-browse';
 import {request} from './http';
 import {readWorkspaceSession,useWorkspace,workspaceActorKey} from './main';
@@ -426,10 +427,12 @@ onBeforeUnmount(()=>{lifetime.abort();clearTimeout(timer)});
       <button type="button" role="tab" aria-selected="false" @click="router.push({name:'ai-tasks',params:{projectId}})">AI 标注任务</button>
       <button type="button" role="tab" aria-selected="true">自动清洗任务</button>
     </nav>
+    <WorkspacePageActions>
+      <el-button type="primary" :disabled="inheritedRequested&&!inherited" @click="form=true">创建自动清洗任务</el-button>
+    </WorkspacePageActions>
     <header class="cleaning-head">
       <div class="cleaning-head-actions">
         <el-button class="workspace-action-ghost" @click="refreshAfterUnknown" :loading="refreshing">刷新任务</el-button>
-        <el-button type="primary" :disabled="inheritedRequested&&!inherited" @click="form=true">创建自动清洗任务</el-button>
       </div>
     </header>
     <el-alert v-if="inheritedRequested&&!inherited" title="无法核对素材库交接范围，请返回素材库重新进入。" type="warning" :closable="false"/>

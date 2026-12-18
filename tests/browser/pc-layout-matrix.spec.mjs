@@ -24,7 +24,7 @@ test('PC layout matrix keeps every primary route inside the viewport',async({pag
   expect(algorithm.ok(),await algorithm.text()).toBe(true);
   const routes=['overview','quality','algorithms','training/tasks','materials','ai/cleaning','labels','nodes/environments','migration-center','training-presets','storage','changlian-data'];
   const ready={
-    overview:'.overview', quality:'.quality-centre', algorithms:'.algorithm-library-heading',
+    overview:'.overview', quality:'.quality-centre', algorithms:'.algorithm-library',
     'training/tasks':'.training-tasks', materials:'.material-library', 'ai/cleaning':'.cleaning',
     labels:'.label-tabs', 'nodes/environments':'.training-environments',
     'migration-center':'.migration-center', 'training-presets':'.preset-page',
@@ -142,7 +142,7 @@ test('real Chrome 125 and 150 percent zoom keeps key router-owned desktop pages 
     const settings=await context.newPage();
     await settings.goto('chrome://settings/appearance',{waitUntil:'domcontentloaded'});
     const routes=[
-      ['overview','.overview'],['quality','.quality-centre'],['algorithms','.algorithm-library-heading'],
+      ['overview','.overview'],['quality','.quality-centre'],['algorithms','.algorithm-library'],
       ['training/tasks','.training-tasks'],['materials','.material-library'],
       ['ai/cleaning','.cleaning'],['labels','.label-tabs'],
       ['storage','section[aria-label="存储管理"]'],['nodes/environments','.training-environments'],
@@ -165,7 +165,7 @@ test('real Chrome 125 and 150 percent zoom keeps key router-owned desktop pages 
         expect(geometry.overflow,`${route} zoom ${zoom*100} overflow`).toBeLessThanOrEqual(1);
         expect(geometry.mainRight,`${route} zoom ${zoom*100} main right`).toBeLessThanOrEqual(geometry.width+1);
         await page.screenshot({path:info.outputPath(`pc-zoom-${route.replaceAll('/','-')}-1280x720-zoom-${zoom*100}.png`),animations:'disabled'});
-        if(route!=='materials/annotate'){
+        if(!['materials/annotate','materials/zip'].includes(route)){
           const expand=page.getByRole('button',{name:'展开菜单',exact:true});
           if(await expand.isVisible().catch(()=>false))await expand.click();
           const collapse=page.getByRole('button',{name:'收起菜单',exact:true});

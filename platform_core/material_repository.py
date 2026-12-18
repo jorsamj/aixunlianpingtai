@@ -1507,6 +1507,17 @@ class MaterialRepository:
         elif selected.annotation_state:
             clauses.append(f"{_ANNOTATION_STATE_SQL} = ?")
             params.append(selected.annotation_state)
+        if selected.sample_kind == 'positive':
+            # Positive browse uses formal GT state, never the AI-candidate or
+            # merely non-empty box projection. box_count is a secondary guard
+            # against a stale ``annotated`` status without a concrete target.
+            clauses.append(f"{_ANNOTATION_STATE_SQL} = 'annotated'")
+            clauses.append("m.box_count > 0")
+        elif selected.sample_kind == 'negative':
+            # Only an explicit formal confirmed-empty state is a negative
+            # sample. Unannotated, empty AI candidates and zero-box drafts are
+            # deliberately not included by this project-level browse filter.
+            clauses.append(f"{_ANNOTATION_STATE_SQL} = 'confirmed_empty'")
         if selected.labels:
             placeholders = ",".join("?" for _ in selected.labels)
             # A label absent from the whole library cannot match any material.
@@ -1674,7 +1685,7 @@ class MaterialRepository:
         limit: int = 100, query: str = "",
         storage_source_ids: Sequence[str] | None = None, processing_status: str | None = None,
         labels: Sequence[str] | None = None, annotated: bool | None = None,
-        split: str | None = None, annotation_state: str | None = None, partial_labels: Sequence[str] = (),
+        split: str | None = None, annotation_state: str | None = None, sample_kind: str | None = None, partial_labels: Sequence[str] = (),
         sort_order: str = "oldest",
         source_batch_id: str | None = None, source_batch_image_ids: Sequence[str] = (), quality_status: str | None = None,
         created_from: str | None = None, created_to: str | None = None, dataset_id: str | None = None,
@@ -1688,7 +1699,7 @@ class MaterialRepository:
         filter_values = MaterialFilters(
             query=query, dataset_id=dataset_id, storage_source_ids=tuple(storage_source_ids or ()),
             processing_status=processing_status, split=split, labels=tuple(labels or ()),
-            annotated=annotated, annotation_state=annotation_state, partial_labels=partial_labels,
+            annotated=annotated, annotation_state=annotation_state, sample_kind=sample_kind, partial_labels=partial_labels,
             source_batch_id=source_batch_id,source_batch_image_ids=tuple(source_batch_image_ids),quality_status=quality_status,created_from=created_from,created_to=created_to,
         )
         with closing(self._connect()) as database:

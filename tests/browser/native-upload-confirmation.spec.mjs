@@ -187,7 +187,7 @@ test('smart audit over 500 materials is rejected instead of silently truncated',
     }));
     await expect(page.getByText(/单次最多 500 张/)).toBeVisible({timeout: 10000});
     expect(navigations).toBe(0);
-    await expect(page).toHaveURL(new RegExp(`/projects/${project.id}/materials/upload`));
+    await expect(page).toHaveURL(new RegExp(`/projects/${project.id}/materials\\?.*upload=1`));
   } finally { child.kill(); }
 });
 

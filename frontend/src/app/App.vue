@@ -93,7 +93,7 @@ const legacyPages:Record<string,string>={
  标签管理:'标签管理',视频切帧:'视频切帧',平台对接:'平台对接',历史数据迁移中心:'历史数据迁移中心',
  服务节点:'服务节点',部署资源:'模型转换环境',模型配置:'模型配置',存储配置:'存储管理',畅联云数据:'畅联云数据',训练策略:'训练策略',
 };
-const materialQueryKeys=['query','label','annotation_state','processing_status','quality_status','storage_source_id','source_batch_id','created_from','created_to','dataset_id','page','layout','density','detail'];
+const materialQueryKeys=['query','label','annotation_state','sample_kind','processing_status','quality_status','storage_source_id','source_batch_id','created_from','created_to','dataset_id','page','layout','density','detail'];
 function stringQuery(source:LocationQuery,keys?:string[]){
  const result:Record<string,string|string[]>={};
  for(const [key,value] of Object.entries(source)){
@@ -270,6 +270,7 @@ onBeforeUnmount(()=>{
     <div class="app-title-row">
      <WorkspaceBackButton v-if="primaryBack" :label="primaryBack.label" @click="followBack(primaryBack)"/>
      <h1 :title="title">{{ title }}</h1>
+     <div id="workspace-page-actions" class="app-page-actions"></div>
     </div>
    </div>
    <div class="session-tools">

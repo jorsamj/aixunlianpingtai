@@ -100,7 +100,7 @@ test('capture nonempty algorithm libraries from the same isolated project',async
     const evidenceCards=vue.locator('.algorithm-card');
     const referenceCard=evidenceCards.first();
     const ordinaryControls=[
-      ['primary',vue.getByRole('button',{name:'新增本地算法',exact:true})],
+      ['primary',vue.getByRole('button',{name:'新增算法',exact:true})],
       ['secondary',controls.getByRole('button',{name:'查询',exact:true})],
       ['soft-training',referenceCard.getByRole('link',{name:'训练',exact:true})],
       ['ghost',controls.getByRole('button',{name:'重置',exact:true})],
@@ -238,8 +238,8 @@ test('capture nonempty algorithm libraries from the same isolated project',async
     await expect(typeSelector).toHaveAttribute('aria-expanded','false');
     await expect(typeSelector).toBeFocused();
     await expect(vue.getByRole('link',{name:'完整算法管理'})).toHaveCount(0);
-    await vue.getByRole('button',{name:'新增本地算法',exact:true}).click();
-    const editor=vue.getByRole('dialog',{name:'新增本地算法',exact:true});
+    await vue.getByRole('button',{name:'新增算法',exact:true}).click();
+    const editor=vue.getByRole('dialog',{name:'新增算法',exact:true});
     await expect(editor.getByRole('textbox',{name:'算法名称',exact:true})).toBeVisible();
     await vue.screenshot({path:info.outputPath('algorithm-library-vue-candidate-1440x900-create.png'),animations:'disabled'});
     const dialogBounds=await editor.locator('.el-dialog').boundingBox();

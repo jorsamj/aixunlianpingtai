@@ -98,8 +98,10 @@ export const router=createRouter({history:createWebHashHistory('/app/'),routes:[
   {path:'/projects/:projectId/changlian-data',name:'changlian-data',props:true,component:()=>import('./ChangLianData.vue')},
   {path:'/projects/:projectId/materials/annotate',name:'formal-annotation',meta:{immersive:true},component:()=>import('./FormalAnnotations.vue')},
   {path:'/projects/:projectId/labels',name:'labels',component:()=>import('./Labels.vue')},
-  {path:'/projects/:projectId/materials/upload',name:'material-upload',component:()=>import('./MaterialUpload.vue')},
-  {path:'/projects/:projectId/materials/zip',name:'material-zip-import',component:()=>import('./ZipImport.vue')},
+  // Historic upload deep links keep their address contract but restore the
+  // material library behind the unified upload dialog instead of a full page.
+  {path:'/projects/:projectId/materials/upload',name:'material-upload',redirect:to=>({name:'materials',params:{projectId:to.params.projectId},query:{...to.query,upload:'1'}})},
+  {path:'/projects/:projectId/materials/zip',name:'material-zip-import',redirect:to=>({name:'materials',params:{projectId:to.params.projectId},query:{...to.query,upload:'zip'}})},
   {path:'/projects/:projectId/materials/tasks',name:'upload-tasks',component:()=>import('./UploadTasks.vue')},
   {path:'/projects/:projectId/training/tasks',name:'training-tasks',component:()=>import('./TrainingTasks.vue')},
   {path:'/projects/:projectId/training/reports/:jobId',name:'training-report',component:()=>import('./NativeTrainingReport.vue')},

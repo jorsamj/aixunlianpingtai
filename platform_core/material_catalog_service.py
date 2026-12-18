@@ -48,6 +48,7 @@ class MaterialCatalogService:
         processing_status: Optional[str] = None,
         label: Optional[List[str]] = Query(default=None), annotated: Optional[bool] = None,
         annotation_state: Optional[Literal["all", "unannotated", "annotated", "confirmed_empty", "partial", "needs_review"]] = None,
+        sample_kind: Optional[Literal["positive", "negative"]] = None,
         source_batch_id: Optional[str] = None, quality_status: Optional[Literal["pending_decision", "processed", "issue"]] = None,
         created_from: Optional[str] = None, created_to: Optional[str] = None,
         reader_view: bool = False, dataset_id: Optional[str] = None,
@@ -70,7 +71,7 @@ class MaterialCatalogService:
             revision = repository.current_revision() if reader_view else None
             filters = dict(
                 query=query, dataset_id=dataset_id, storage_source_ids=storage_source_id or (), processing_status=processing_status,
-                labels=label or (), annotated=annotated, annotation_state=annotation_state,
+                labels=label or (), annotated=annotated, annotation_state=annotation_state, sample_kind=sample_kind,
                 source_batch_id=source_batch_id, source_batch_image_ids=self.dependencies._material_legacy_zip_batch_ids(project_id, source_batch_id),
                 quality_status=quality_status, created_from=created_from, created_to=created_to,
                 partial_labels=[row["code"] for row in self.dependencies._annotation_label_catalog(self.dependencies.get_project(project_id))] if annotation_state == "partial" else (),
@@ -116,6 +117,7 @@ class MaterialCatalogService:
         processing_status: Optional[str] = None,
         label: Optional[List[str]] = Query(default=None), annotated: Optional[bool] = None,
         annotation_state: Optional[Literal["all", "unannotated", "annotated", "confirmed_empty", "partial", "needs_review"]] = None,
+        sample_kind: Optional[Literal["positive", "negative"]] = None,
         source_batch_id: Optional[str] = None, quality_status: Optional[Literal["pending_decision", "processed", "issue"]] = None,
         created_from: Optional[str] = None, created_to: Optional[str] = None,
         narrow: bool = False, expected_revision: Optional[int] = None, dataset_id: Optional[str] = None,
@@ -129,7 +131,7 @@ class MaterialCatalogService:
             raise HTTPException(status_code=409, detail="素材库已更新，请重新解析当前筛选结果")
         filters = dict(query=query, dataset_id=dataset_id, storage_source_ids=storage_source_id or (),
                        source_batch_id=source_batch_id, source_batch_image_ids=self.dependencies._material_legacy_zip_batch_ids(project_id,source_batch_id), quality_status=quality_status, created_from=created_from, created_to=created_to,
-                       processing_status=processing_status, labels=label or (), annotated=annotated, annotation_state=annotation_state, partial_labels=[row["code"] for row in self.dependencies._annotation_label_catalog(self.dependencies.get_project(project_id))] if annotation_state=="partial" else ())
+                       processing_status=processing_status, labels=label or (), annotated=annotated, annotation_state=annotation_state, sample_kind=sample_kind, partial_labels=[row["code"] for row in self.dependencies._annotation_label_catalog(self.dependencies.get_project(project_id))] if annotation_state=="partial" else ())
         from platform_core.material_selection import MaterialFilters
         try:
             filters=MaterialFilters.from_mapping(filters).as_dict() | {"source_batch_image_ids":filters.get("source_batch_image_ids",())}

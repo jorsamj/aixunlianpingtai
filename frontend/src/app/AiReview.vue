@@ -109,15 +109,19 @@ async function verifySession(){
   }
 }
 function hasOpenModal(){
+  const workspace=document.querySelector<HTMLElement>('[data-ai-review-workspace]');
   return Array.from(document.querySelectorAll<HTMLElement>(
     '[aria-modal="true"],[role="alertdialog"],dialog[open],.el-message-box,.modal'))
     .some(layer=>!layer.closest('[hidden],[aria-hidden="true"],[inert]')&&
-      layer.getClientRects().length>0&&getComputedStyle(layer).visibility!=='hidden');
+      layer.getClientRects().length>0&&getComputedStyle(layer).visibility!=='hidden'&&
+      // The review workspace itself may be hosted by a page-level Dialog.
+      // That ancestor is not an overlay above the active image workspace.
+      !(workspace&&layer.contains(workspace)));
 }
 function shortcut(event:KeyboardEvent){
   const target=event.target as HTMLElement|null;
   if(event.defaultPrevented||event.isComposing||event.ctrlKey||event.metaKey||event.altKey||editing.value||transferOpen.value||ambiguityOpen.value||hasOpenModal())return;
-  if(target?.closest('input,textarea,select,[contenteditable="true"],.el-dialog'))return;
+  if(target?.closest('input,textarea,select,[contenteditable="true"],[role="textbox"],[role="combobox"],[role="spinbutton"]'))return;
   const key=event.key.toLowerCase();
   if(key==='j'||event.key==='ArrowRight'){event.preventDefault();void review.inspectRelative(1);return}
   if(key==='k'||event.key==='ArrowLeft'){event.preventDefault();void review.inspectRelative(-1);return}
@@ -230,7 +234,7 @@ const nextCandidate=computed(()=>!!review.page?.items.length&&currentIndex.value
 </script>
 
 <template>
- <section class="review-workspace" aria-label="原生 AI 候选审核">
+ <section class="review-workspace" data-ai-review-workspace aria-label="原生 AI 候选审核">
   <header class="review-heading">
    <p :title="taskId">{{ review.task?.name || taskId }} <template v-if="taskStatus"> · {{ taskStatus }}</template></p>
    <div class="review-heading-actions">

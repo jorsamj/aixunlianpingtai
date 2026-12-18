@@ -4,6 +4,7 @@ import {isActiveVideoTask, videoTaskFormValues} from '../../../static/modules/vi
 import {videoCreationRequestId, videoFileFingerprint, videoTasks, type VideoRecovery, type VideoTask} from '../api/video-tasks';
 import {readWorkspaceSession,useWorkspace,workspaceActorKey} from './main';
 import VideoStage from './VideoStage.vue';
+import WorkspacePageActions from '../components/WorkspacePageActions.vue';
 
 const {projectId} = defineProps<{projectId: string}>();
 const api = videoTasks(projectId);
@@ -325,11 +326,13 @@ async function stop(task: VideoTask) {
 
 <template>
   <section aria-label="切帧任务记录" class="video-workspace">
+    <WorkspacePageActions>
+      <el-button type="primary" :disabled="uncertain" @click="openCreate">创建切帧任务</el-button>
+    </WorkspacePageActions>
     <div class="page-toolbar">
       <div><el-button class="workspace-action-ghost" @click="refresh()">刷新任务</el-button>
         <router-link :to="{name:'materials', params:{projectId}}">查看素材库</router-link>
       </div>
-      <el-button type="primary" :disabled="uncertain" @click="openCreate">＋ 创建切帧任务</el-button>
     </div>
     <el-alert v-if="error" :title="error" type="error" :closable="false"/>
     <el-alert v-if="receiptMessage" :title="receiptMessage" type="info" :closable="false"/>

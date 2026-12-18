@@ -86,8 +86,7 @@ test('AI creates one formal task from two frozen scopes and retains the template
   await find('reference');
   await filtering.getByRole('button',{name:'设为参考',exact:true}).click();
   await page.getByRole('button',{name:/模型与配置/}).click();
-  await page.getByRole('combobox',{name:'视觉模型',exact:true}).click();
-  await page.getByRole('option',{name:modelName,exact:true}).click();
+  await page.getByRole('radio',{name:modelName,exact:true}).click();
   await page.locator('.el-select__wrapper').filter({has:page.getByRole('combobox',{name:'提示词模板',exact:true})}).click();
   await page.getByRole('option',{name:`${templateName} · v1`,exact:true}).click();
   await page.getByRole('textbox',{name:'任务名称',exact:true}).fill(taskName);

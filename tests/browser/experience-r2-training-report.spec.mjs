@@ -1,0 +1,84 @@
+import {test, expect} from '@playwright/test';
+
+test('R2 training report keeps metrics clear and moves initialization receipt into trace tab', async ({page, request}, info) => {
+  test.setTimeout(120_000);
+  const created = await request.post('/api/projects', {data: {name: '体验整改 R2 报告隔离验收'}});
+  expect(created.ok()).toBe(true);
+  const projectId = (await created.json()).id;
+  const jobId = 'r2-job';
+  const reportResponse = {
+    ok: true, project_id: projectId, job_id: jobId, algorithm_id: 'algo-r2', version_id: 'v-r2-3',
+    state: 'AVAILABLE', source: 'DURABLE_FINALIZED', message: '训练已完成，实际指标来自归档模型验证。',
+    timing: {timing_status: 'verified', first_started_at: '2026-12-17T03:00:00Z', wall_finished_at: '2026-12-17T04:30:00Z',
+      wall_elapsed_seconds: 5400, active_training_seconds: 3600, active_training_seconds_complete: true,
+      attempt_started_at: '2026-12-17T03:20:00Z', attempt_elapsed_seconds: 4200},
+    configuration: {epochs: 50, imgsz: 640, batch: 16}, actual_parameters: {epochs: 50, imgsz: 640, batch: 16},
+    result: {status: 'succeeded', completion_reason: 'completed', requested_epochs: 50, final_epoch: 50,
+      best_epoch: 42, training_outcome: 'completed', started_at: '2026-12-17T03:20:00Z',
+      finished_at: '2026-12-17T04:30:00Z', elapsed_seconds: 4200, snapshot_id: 'snap-r2-demo',
+      dataset_revision_id: 'dataset-r2-demo'},
+    val_metrics: {precision: 0.934, recall: 0.921, map50: 0.938, map50_95: 0.731},
+    best_metrics: {precision: 0.941, recall: 0.928, map50: 0.947, map50_95: 0.742},
+    test_metrics: {precision: 0.912, recall: 0.904, map50: 0.921, map50_95: 0.708},
+    final_metrics: {precision: 0.934, recall: 0.921, map50: 0.938, map50_95: 0.731},
+    test_status: 'completed', metric_source: 'report', best_checkpoint_epoch: 42,
+    model_binding: {basis: 'archived_checkpoint', identity: 'archived_checkpoint', archived_phase: 'training', current_attempt: 1,
+      best: {file_name: 'best.pt', checkpoint_epoch: 42, phase: 'training', identity: 'archived_checkpoint', size_bytes: 1234567},
+      last: {file_name: 'last.pt', checkpoint_epoch: 50, phase: 'training', identity: 'recorded_save', size_bytes: 1234568}},
+    quality_status: 'passed', warnings: [],
+    sample_distribution: {train: {positive: 100, confirmed_negative: 20}, validation: {positive: 20, confirmed_negative: 5},
+      test: {positive: 20, confirmed_negative: 5}},
+    fixed_zip_split: {state: 'VERIFIED', input_freeze_id: 'freeze-r2-demo', counts: {train: 120, validation: 25, test: 25}, sources: {}},
+    history: [
+      {epoch: 1, precision: 0.8, recall: 0.79, map50: 0.82, map50_95: 0.62, val_box_loss: 0.22, duration_seconds: 36},
+      {epoch: 10, precision: 0.87, recall: 0.85, map50: 0.9, map50_95: 0.7, val_box_loss: 0.14, duration_seconds: 34},
+      {epoch: 42, precision: 0.941, recall: 0.928, map50: 0.947, map50_95: 0.742, val_box_loss: 0.08, duration_seconds: 35},
+      {epoch: 50, precision: 0.934, recall: 0.921, map50: 0.938, map50_95: 0.731, val_box_loss: 0.09, duration_seconds: 35},
+    ],
+    history_offset: 0, history_limit: 100, history_total: 4, history_has_next: false,
+    evaluation_summary: {status: 'succeeded', image_count: 25, ground_truth_box_count: 48, prediction_box_count: 45, error_sample_count: 4},
+  };
+  await page.route('**/api/v44/projects/*/jobs/r2-job/report?*', route => route.fulfill({json: reportResponse}));
+  const versionDetail = {
+    ok: true, project_id: projectId, algorithm_id: 'algo-r2',
+    version: {id: 'v-r2-3', algorithm_id: 'algo-r2', version_name: 'V3', version_no: 'V3', framework: 'ultralytics',
+      training_status: 'succeeded', training_job_id: jobId, source_type: 'TRAINING',
+      created_at: '2026-12-17T04:35:00Z', finished_at: '2026-12-17T04:30:00Z',
+      model_file: {file_name: 'best.pt', size_bytes: 1234567, sha256: 'b'.repeat(64)},
+      metrics: {map50: 0.947, map50_95: 0.742}, val_metrics: {precision: 0.941, recall: 0.928, map50: 0.947, map50_95: 0.742},
+      test_metrics: {precision: 0.912, recall: 0.904, map50: 0.921, map50_95: 0.708},
+      training_parameters: {epochs: 50, batch: 16, imgsz: 640},
+      training_lineage: {base: {version_id: 'v-r2-2', version_name: 'V2', model: 'yolo11n.pt', selection_reason: '母模型升级'},
+        execution: {mode: 'train', requested_device: 'cpu', actual_device: 'cpu'},
+        parameters: {requested: {epochs: 50}, actual: {epochs: 50}},
+        artifacts: [{file_name: 'best.pt', sha256: 'b'.repeat(64), size_bytes: 1234567, artifact_kind: 'original'}]}},
+    artifacts: {items: [{artifact_id: 'art-r2-1', artifact_kind: 'original', file_name: 'best.pt',
+      storage_status: 'uploaded', sha256: 'b'.repeat(64), size_bytes: 1234567}], total: 1, truncated: false},
+  };
+  await page.route('**/api/v12/projects/*/algorithms/algo-r2?*', route => route.fulfill({json: versionDetail}));
+
+  await page.setViewportSize({width: 1440, height: 900});
+  await page.goto(`/app/#/projects/${projectId}/training/reports/${jobId}`);
+  const report = page.getByRole('region', {name: '训练报告', exact: true});
+  await expect(report).toBeVisible({timeout: 30000});
+  await expect(report.getByRole('button', {name: '查看模型初始化回执', exact: true})).toHaveCount(0);
+  for (const tab of ['训练概况', '训练过程', '独立评测', '样本诊断', '训练溯源']) {
+    await expect(report.getByRole('button', {name: tab, exact: true})).toBeVisible();
+  }
+  await expect(report.getByRole('button', {name: '训练溯源', exact: true})).toHaveCount(1);
+  await expect(report.getByRole('button', {name: /独立评测/}).first()).toBeVisible();
+  await expect(report).toContainText('训练结果');
+  await expect(report).toContainText('mAP50');
+  await expect(report).toContainText('归档 best.pt 指标');
+  await expect(report.getByRole('region', {name: '主要训练趋势'})).toBeVisible();
+  await expect(report.locator('.report-artifacts')).toContainText('best.pt');
+  await page.screenshot({path: info.outputPath('experience-r2-training-report-overview-1440x900.png'), animations: 'disabled'});
+
+  await report.getByRole('button', {name: '训练溯源', exact: true}).click();
+  await expect(report.getByRole('region', {name: '初始化模型与回执', exact: true})).toBeVisible({timeout: 30000});
+  const receipt = report.getByRole('region', {name: '初始化模型与回执', exact: true}).getByRole('link', {name: '查看模型初始化回执', exact: true});
+  await expect(receipt).toBeVisible();
+  await expect(receipt).toHaveAttribute('href', /training\/tasks\?.*task=r2-job/);
+  await expect(report.getByRole('region', {name: '训练溯源', exact: true})).toContainText('训练快照');
+  await page.screenshot({path: info.outputPath('experience-r2-training-report-trace-1440x900.png'), animations: 'disabled'});
+});

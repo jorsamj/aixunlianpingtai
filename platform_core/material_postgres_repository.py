@@ -222,6 +222,11 @@ class PostgresMaterialRepository:
         elif selected.annotation_state:
             clauses.append(f"{_ANNOTATION_STATE_SQL}=%s")
             params.append(selected.annotation_state)
+        if selected.sample_kind == "positive":
+            clauses.append(f"{_ANNOTATION_STATE_SQL}='annotated'")
+            clauses.append("m.box_count > 0")
+        elif selected.sample_kind == "negative":
+            clauses.append(f"{_ANNOTATION_STATE_SQL}='confirmed_empty'")
         if selected.labels:
             clauses.append(f"EXISTS (SELECT 1 FROM {SCHEMA}.material_label ml WHERE ml.project_id=m.project_id AND ml.material_id=m.id AND ml.label_code = ANY(%s))")
             params.append(list(selected.labels))

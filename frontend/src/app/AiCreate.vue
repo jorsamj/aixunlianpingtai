@@ -31,7 +31,41 @@ const configured=reactive({name:'AI自动标注-'+new Date().toLocaleString(),mo
 const models=shallowRef<AiCreateModel[]>([]),templates=shallowRef<AiCreatePrompt[]>([]),labels=shallowRef<ReviewLabel[]>([]);
 const selectedModel=computed(()=>models.value.find(model=>model.id===configured.model));
 const dedicated=computed(()=>(selectedModel.value?.provider_adapter||selectedModel.value?.provider_type)==='wevisone_vl');
-const materialFilters:MaterialFilters={query:'',labels:[],annotation_state:'',processing_status:'',quality_status:'',storage_source_id:'',source_batch_id:'',created_from:'',created_to:''};
+const modelSearch=ref(''),labelSearch=ref('');
+function isDedicatedModel(model:AiCreateModel){return (model.provider_adapter||model.provider_type)==='wevisone_vl'}
+function modelTypeLabel(model:AiCreateModel){return isDedicatedModel(model)?'WeVisOne 专用':'通用视觉'}
+function modelProviderCode(model:AiCreateModel){return model.provider_adapter||model.provider_type||'接口类型未提供'}
+function labelDisplayName(code:string){return labels.value.find(label=>label.code===code)?.display_name||code}
+const filteredModels=computed(()=>{
+  const term=modelSearch.value.trim().toLowerCase();
+  return term?models.value.filter(model=>[model.name,model.model_name,model.id].some(value=>String(value||'').toLowerCase().includes(term))):models.value;
+});
+const filteredLabels=computed(()=>{
+  const term=labelSearch.value.trim().toLowerCase();
+  return term?labels.value.filter(label=>[label.code,label.display_name].some(value=>String(value||'').toLowerCase().includes(term))):labels.value;
+});
+const selectedTemplate=computed(()=>templates.value.find(template=>template.id===configured.template));
+const selectedTemplateSummary=computed(()=>{
+  const template=selectedTemplate.value;
+  if(!template)return '';
+  const boundModel=template.model_config_id?models.value.find(model=>model.id===template.model_config_id)?.name||template.model_config_id:'未绑定模型';
+  const boundLabels=template.labels?.length?template.labels.map(labelDisplayName).join('、'):'未绑定标签';
+  return `v${template.version||1} · 模型 ${boundModel} · 标签 ${boundLabels}`;
+});
+function chooseModel(id:string){
+  if(configLocked.value||configured.model===id)return;
+  configured.model=id;
+  configured.prompt='';
+  const template=selectedTemplate.value;
+  if(template?.model_config_id&&template.model_config_id!==id)configured.template='';
+}
+function toggleLabel(code:string){
+  if(configLocked.value||!labels.value.some(label=>label.code===code))return;
+  const chosen=configured.labels;
+  if(chosen.includes(code))configured.labels=chosen.filter(value=>value!==code);
+  else if(chosen.length<100)configured.labels=[...chosen,code];
+}
+const materialFilters:MaterialFilters={query:'',labels:[],annotation_state:'',sample_kind:'',processing_status:'',quality_status:'',storage_source_id:'',source_batch_id:'',created_from:'',created_to:''};
 for(const key of Object.keys(materialFilters) as (keyof MaterialFilters)[]){
   if(key==='labels')continue;
   const value=route.query[key];if(typeof value==='string')materialFilters[key]=value;
@@ -392,26 +426,52 @@ onBeforeUnmount(()=>{window.removeEventListener('storage',journalChanged);window
         <el-button :disabled="configLocked||scopeBusy||!page.has_next" @click="materials.load(page.page+1)">下一页</el-button></div>
     </template>
     <template #configuration>
-      <div class="create-fields">
+      <div class="create-fields create-config-fields">
         <label>任务名称<el-input v-model="configured.name" :disabled="configLocked"/></label>
-        <label>视觉模型<el-select v-model="configured.model" aria-label="视觉模型" placeholder="搜索视觉模型" filterable :disabled="configLocked" @change="configured.prompt=''">
-          <el-option v-for="item in models" :key="item.id" :label="item.name||item.model_name||item.id" :value="item.id"/>
-        </el-select></label>
-        <label>审核标签<el-select v-model="configured.labels" aria-label="审核标签" multiple collapse-tags filterable :multiple-limit="100" :disabled="configLocked">
-          <el-option v-for="item in labels" :key="item.code" :label="`${item.display_name||item.code} · ${item.code}`" :value="item.code"/>
-        </el-select></label>
         <label>置信度阈值<el-input-number v-model="configured.threshold" :min="0" :max="1" :step="0.05" :disabled="configLocked"/></label>
         <label v-if="!dedicated">提示词模板<el-select v-model="configured.template" aria-label="提示词模板" clearable placeholder="使用模型默认提示词" :disabled="configLocked" @change="chooseTemplate">
           <el-option v-for="item in templates" :key="item.id" :label="`${item.name} · v${item.version||1}`" :value="item.id"/>
         </el-select></label>
         <el-checkbox v-model="configured.overwrite" :disabled="configLocked">允许为已有标注素材生成候选</el-checkbox>
       </div>
+      <p v-if="!dedicated&&selectedTemplateSummary" class="template-binding">{{ selectedTemplateSummary }}</p>
+      <section class="choice-section" aria-label="选择模型">
+        <header class="choice-heading"><div><h4>选择模型</h4><p>单选。默认模型标记来自当前模型配置。</p></div><span>{{ selectedModel?.name||selectedModel?.model_name||'尚未选择' }}</span></header>
+        <el-input v-model="modelSearch" class="choice-search" aria-label="搜索模型" placeholder="搜索模型名称或类型" clearable :disabled="configLocked"/>
+        <div class="model-choice-grid" role="radiogroup" aria-label="视觉模型">
+          <button v-for="item in filteredModels" :key="item.id" type="button" role="radio" :aria-checked="configured.model===item.id"
+            :aria-label="item.name||item.model_name||item.id" :class="['model-choice',{selected:configured.model===item.id}]" :disabled="configLocked" @click="chooseModel(item.id)">
+            <span class="choice-radio" aria-hidden="true">{{ configured.model===item.id?'●':'○' }}</span>
+            <span class="model-choice-copy">
+              <strong>{{ item.name||item.model_name||item.id }}</strong>
+              <small>{{ item.model_name||'模型名称未提供' }} · {{ modelTypeLabel(item) }}</small>
+              <small class="provider-code">{{ modelProviderCode(item) }}</small>
+            </span>
+            <el-tag v-if="item.default_for_annotation" type="primary" effect="plain" size="small">默认</el-tag>
+          </button>
+          <p v-if="!filteredModels.length" class="choice-empty">{{ modelSearch.trim()?'没有匹配的模型':'当前没有可用模型' }}</p>
+        </div>
+      </section>
+      <section class="choice-section" aria-label="审核标签">
+        <header class="choice-heading"><div><h4>审核标签</h4><p>从项目正式标签库选择，可多选。</p></div><span>已选 {{ configured.labels.length }} / 100</span></header>
+        <el-input v-model="labelSearch" class="choice-search" aria-label="搜索标签" placeholder="搜索标签名称或 code" clearable :disabled="configLocked"/>
+        <div class="label-choice-grid" role="group" aria-label="审核标签">
+          <button v-for="item in filteredLabels" :key="item.code" type="button" :aria-pressed="configured.labels.includes(item.code)"
+            :class="['label-choice',{selected:configured.labels.includes(item.code)}]"
+            :disabled="configLocked||(!configured.labels.includes(item.code)&&configured.labels.length>=100)" @click="toggleLabel(item.code)">
+            <span class="choice-check" aria-hidden="true">{{ configured.labels.includes(item.code)?'✓':'+' }}</span>
+            <span class="label-choice-copy"><strong>{{ item.display_name||item.code }}</strong><code>{{ item.code }}</code></span>
+          </button>
+          <p v-if="!filteredLabels.length" class="choice-empty">{{ labelSearch.trim()?'没有匹配的标签':'项目尚未维护正式标签' }}</p>
+        </div>
+      </section>
       <el-button v-if="reads.errors.inputs" :disabled="configLocked" @click="loadInputs">重试配置读取</el-button>
     </template>
     <template #advanced>
       <details v-if="!dedicated" class="advanced-prompt">
         <summary>提示词和业务要求</summary>
-        <label>提示词覆盖<el-input v-model="configured.prompt" type="textarea" :rows="4" maxlength="12000" :placeholder="defaultPrompt||'使用默认提示词'" :disabled="configLocked"/></label>
+        <div class="prompt-heading"><span>提示词覆盖</span><el-button class="workspace-action-ghost" :disabled="configLocked||!configured.prompt" @click="configured.prompt=''">恢复默认提示词</el-button></div>
+        <label><el-input v-model="configured.prompt" aria-label="提示词覆盖" type="textarea" :rows="4" maxlength="12000" :placeholder="defaultPrompt||'使用默认提示词'" :disabled="configLocked"/></label>
         <label>业务要求<el-input v-model="configured.instruction" type="textarea" :rows="2" :disabled="configLocked"/></label>
         <el-button :loading="reads.busy.prompt" :disabled="configLocked||!editable||!effectivePrompt" @click="renderPrompt">渲染提示词</el-button>
         <p v-if="!effectivePrompt">任务将使用服务端默认提示词。</p>
@@ -494,6 +554,38 @@ onBeforeUnmount(()=>{window.removeEventListener('storage',journalChanged);window
 .reference-note{font-size:13px;color:var(--ui-text-secondary,#475569)}
 .material-scope-actions{padding:var(--ui-space-2);border-block:1px solid var(--workspace-line)}
 .material-choice article{background:var(--workspace-surface);border-radius:var(--ui-radius-panel)}
+.create-config-fields{grid-template-columns:minmax(210px,1.4fr) minmax(150px,.7fr) minmax(190px,1fr);align-items:end}
+.create-config-fields>.el-checkbox{min-height:36px;margin:0}
+.template-binding{margin:8px 0 0;color:var(--ui-text-secondary);font-size:12px;line-height:1.5;overflow-wrap:anywhere}
+.choice-section{display:grid;gap:10px;min-inline-size:0;margin-top:14px;padding-top:14px;border-top:1px solid var(--ui-border-soft)}
+.choice-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.choice-heading h4{margin:0;font-size:14px;color:var(--ui-text)}
+.choice-heading p{margin:3px 0 0;color:var(--ui-text-secondary);font-size:12px}
+.choice-heading>span{color:var(--ui-text-secondary);font-size:12px}
+.choice-search{max-inline-size:320px}
+.model-choice-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:8px}
+.model-choice,.label-choice{display:flex;align-items:flex-start;gap:8px;min-inline-size:0;border:1px solid var(--ui-border);border-radius:var(--ui-radius-control);background:var(--ui-surface);color:var(--ui-text);font:inherit;text-align:left;cursor:pointer;transition:border-color var(--ui-motion-fast) var(--ui-ease),background-color var(--ui-motion-fast) var(--ui-ease)}
+.model-choice{min-block-size:82px;padding:10px;width:100%}
+.model-choice:hover:not(:disabled),.label-choice:hover:not(:disabled){border-color:var(--ui-shell-selected-border);background:var(--ui-action-neutral-hover)}
+.model-choice.selected,.label-choice.selected{border-color:var(--ui-primary);background:var(--ui-primary-soft);box-shadow:0 0 0 1px var(--ui-primary)}
+.model-choice:focus-visible,.label-choice:focus-visible{outline:2px solid var(--ui-focus);outline-offset:2px}
+.model-choice:disabled,.label-choice:disabled{opacity:.55;cursor:not-allowed}
+.choice-radio,.choice-check{display:inline-grid;place-items:center;flex:none;inline-size:22px;block-size:22px;border-radius:50%;color:var(--ui-primary-strong);font-size:12px;font-weight:700}
+.choice-check{border-radius:6px;background:var(--ui-surface-muted)}
+.model-choice.selected .choice-radio{background:var(--ui-primary-soft)}
+.label-choice.selected .choice-check{background:var(--ui-primary);color:#fff}
+.model-choice-copy,.label-choice-copy{display:grid;gap:2px;min-width:0;flex:1 1 auto}
+.model-choice-copy strong,.label-choice-copy strong{font-size:13px;line-height:1.4;overflow-wrap:anywhere}
+.model-choice-copy small{color:var(--ui-text-secondary);font-size:11.5px;line-height:1.4;overflow-wrap:anywhere}
+.model-choice-copy .provider-code{font-family:var(--ui-font-code);font-size:10.5px}
+.model-choice>.el-tag{flex:none;margin:0;justify-self:end}
+.label-choice-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,154px),1fr));gap:8px;max-block-size:280px;overflow:auto;padding:2px}
+.label-choice{min-block-size:48px;padding:8px 9px;width:100%}
+.label-choice-copy code{color:var(--ui-text-secondary);font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.choice-empty{grid-column:1/-1;margin:6px 0;color:var(--ui-text-secondary);font-size:12px}
+.prompt-heading{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:10px;font-size:13px;font-weight:600}
+.prompt-heading .el-button{margin:0;--workspace-action-height:28px;font-size:12px}
+.advanced-prompt label{margin-top:0}
 @media(min-width:761px){
  .confirmation-scope{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--ui-space-2) var(--ui-space-3);font-size:13px;overflow-wrap:anywhere}
  .confirmation-scope p,.confirmation-counts{margin:0}
@@ -513,5 +605,6 @@ onBeforeUnmount(()=>{window.removeEventListener('storage',journalChanged);window
 .trial-result p{margin:0;color:var(--ui-text-secondary);font-size:12px}
 .trial-result :deep(.material-media){max-width:100%}
 .trial-result :deep(.media-scroll){max-height:280px}
-@media(max-width:600px){.create-footer-scope{flex-basis:100%;margin-inline-end:0}}
+@media(max-width:1000px){.create-config-fields{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:600px){.create-footer-scope{flex-basis:100%;margin-inline-end:0}.create-config-fields{grid-template-columns:minmax(0,1fr)}.choice-search{max-inline-size:none}}
 </style>

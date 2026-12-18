@@ -122,7 +122,7 @@ onMounted(()=>{void loadOverview();switchTab(tab.value)});
           <el-table-column prop="split" label="用途" min-width="100"/>
           <el-table-column prop="annotation_state" label="标注状态" min-width="120"/>
           <el-table-column label="操作" min-width="180"><template #default="{row}">
-            <router-link :to="{name:'formal-annotation',params,query:{image:row.id,quality_status:filter||undefined,back:issuesBack}}">人工标注</router-link>
+            <router-link :to="{name:'formal-annotation',params,query:{image:row.id,quality_status:filter||undefined,back:issuesBack}}">标注</router-link>
             <router-link :to="{name:'materials',params,query:{detail:row.id,back:issuesBack,...(filter?{quality_status:filter}:{})}}">素材详情</router-link>
           </template></el-table-column>
         </el-table>

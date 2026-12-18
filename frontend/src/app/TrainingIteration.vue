@@ -8,10 +8,11 @@ import type {FeedbackSample,IterationView,MiningSample,MiningTask,ReviewedSample
 import MaterialPreview from '../components/MaterialPreview.vue';
 import {readWorkspaceSession,useWorkspace,workspaceActorKey} from './main';
 
-const props=defineProps<{projectId:string;algorithmId:string;versionId:string;evaluationId:string}>();
+const props=defineProps<{projectId:string;algorithmId:string;versionId:string;evaluationId:string;dialogMode?:boolean}>();
 const address={projectId:props.projectId,algorithmId:props.algorithmId,versionId:props.versionId};
 const route=useRoute(),router=useRouter(),actor=useWorkspace().actorKey;
 const controller=new AbortController(),reads=useReadScope(controller);
+const activeTab=ref<'mine'|'history'>('mine');
 const view=ref<IterationView>(),eligible=ref<MiningSample[]>([]),selected=ref(new Map<string,string>());
 const eligibleCursors=ref<string[]>([]),eligibleNext=ref(''),eligibleScanned=ref(0);
 const history=ref<MiningTask[]>([]),historyCursors=ref<string[]>([]),historyNext=ref(''),historyUnverified=ref(0);
@@ -195,7 +196,8 @@ onUnmounted(()=>controller.abort());
 <template>
  <section class="iteration">
   <header class="iteration-head">
-   <div><h3>困难样本与下一轮训练</h3><p class="iteration-hint">挖掘非 Test 素材、核验已审核候选，并冻结为原版本的补数范围。</p></div>
+   <div v-if="!dialogMode"><h3>困难样本与继续训练</h3><p class="iteration-hint">挖掘非 Test 素材、核验已审核候选，并冻结为原版本的补数范围。</p></div>
+   <span v-else class="iteration-hint">核对原决策、补数回执及来源模型</span>
    <el-button :loading="reads.busy.iteration" :disabled="writing" @click="load">核对原决策与补数记录</el-button>
   </header>
   <el-alert v-if="error||reads.errors.iteration" :title="error||reads.errors.iteration" type="error" :closable="false"/>
@@ -212,7 +214,11 @@ onUnmounted(()=>controller.abort());
    <el-button v-if="current&&!view.action" :disabled="writing" @click="confirmDecision">确认{{actionNames[actionCode]}}建议</el-button>
    <el-button v-if="canOpenTraining" type="primary" :disabled="writing" @click="openTraining">{{view.candidate_set?'使用已冻结补数进入训练':'带来源继续训练'}}</el-button>
   </div>
-  <section v-if="view" class="iteration-panel">
+  <nav v-if="view" class="iteration-tabs" role="tablist" aria-label="困难样本工作区">
+   <button type="button" role="tab" :aria-selected="activeTab==='mine'" :class="{active:activeTab==='mine'}" @click="activeTab='mine'">挖掘可补充素材</button>
+   <button type="button" role="tab" :aria-selected="activeTab==='history'" :class="{active:activeTab==='history'}" @click="activeTab='history'">任务历史与核验</button>
+  </nav>
+  <section v-if="view&&activeTab==='mine'" class="iteration-panel" role="tabpanel" aria-label="挖掘可补充素材">
    <header class="iteration-panel-head"><h4>挖掘可补充素材</h4><span v-if="selected.size" class="iteration-count">已选 {{selected.size}} / 500 张</span></header>
    <p>冻结 Test 的问题样本可在评测中复核。挖掘范围由原服务按素材和内容摘要排除历史 Test。</p>
    <div class="iteration-actions">
@@ -247,7 +253,7 @@ onUnmounted(()=>controller.abort());
     </div>
    </div>
   </section>
-  <section v-if="view" class="iteration-panel">
+  <section v-if="view&&activeTab==='history'" class="iteration-panel" role="tabpanel" aria-label="任务历史与核验">
    <header class="iteration-panel-head">
     <h4>挖掘任务历史与核验</h4>
     <el-button :loading="reads.busy.history" :disabled="writing" @click="loadHistory()">读取挖掘任务历史</el-button>
@@ -311,7 +317,7 @@ onUnmounted(()=>controller.abort());
    </template>
    <p v-else-if="task?.status==='SUCCEEDED'&&!reads.busy.reviewed" class="iteration-empty">尚未读取已审核候选。</p>
   </section>
-  <section v-if="canSupplement&&!view?.candidate_set" class="iteration-panel">
+  <section v-if="canSupplement&&!view?.candidate_set&&activeTab==='history'" class="iteration-panel" role="tabpanel" aria-label="确认补充范围">
    <header class="iteration-panel-head"><h4>确认补充范围</h4><span class="iteration-count">待采纳已选 {{miningChoices.length}} / 50 张</span></header>
    <div class="iteration-actions">
     <el-button :loading="reads.busy.feedback" @click="loadFeedback">读取已确认反馈</el-button>
@@ -342,6 +348,11 @@ onUnmounted(()=>controller.abort());
 .iteration-head{display:flex;gap:12px;align-items:flex-start;justify-content:space-between;flex-wrap:wrap}
 .iteration-head h3{margin:0;font-size:17px;line-height:1.35}
 .iteration-hint{margin:3px 0 0;color:var(--workspace-muted);font-size:12px;line-height:1.5;overflow-wrap:anywhere}
+.iteration-tabs{display:flex;align-items:center;gap:6px;min-width:0;overflow-x:auto;border-bottom:1px solid var(--ui-border-soft);margin-block:2px 4px}
+.iteration-tabs button{flex:none;min-height:36px;padding:0 12px;border:0;border-bottom:2px solid transparent;background:transparent;color:var(--ui-text-secondary);font:inherit;font-size:13px;cursor:pointer}
+.iteration-tabs button:hover{color:var(--ui-text);background:var(--ui-action-neutral-hover)}
+.iteration-tabs button.active{color:var(--ui-primary-strong);border-bottom-color:var(--ui-primary);font-weight:650}
+.iteration-tabs button:focus-visible{outline:2px solid var(--ui-focus);outline-offset:-2px}
 .iteration h4,.iteration p{margin:0;overflow-wrap:anywhere}
 .iteration>p,.iteration-panel>p{font-size:12.5px;line-height:1.6;color:var(--workspace-muted)}
 .iteration-warning{color:var(--el-color-warning-dark-2);font-size:12px}

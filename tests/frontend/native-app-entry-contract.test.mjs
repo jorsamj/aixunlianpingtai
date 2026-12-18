@@ -20,10 +20,13 @@ test('W13 native routes stay ahead of legacy/catch-all and keep every existing r
 
 test('normal Vue conversion and review pages keep business owners while the shell owns compatibility return',()=>{
  const algorithmDetail=source('app/Algorithms.vue');
+ const conversionHistory=source('app/ConversionHistory.vue');
  assert.match(algorithmDetail,/function openCreateConversion\(versionId:string,algorithmName\?:string,versionName\?:string\)\{[\s\S]*?nestedQuery\(\{convert_version:versionId/,'the version row must bind the selected version into the conversion dialog query');
  assert.ok(algorithmDetail.includes('watch([selected,()=>route.query.convert_version]'),'the nested conversion entry must follow the selected algorithm and dialog version');
  assert.ok(algorithmDetail.includes('conversionEntry.value={algorithm,version};'),'the conversionEntry must retain the algorithm and version identity from the query');
- assert.match(algorithmDetail,/@click="openCreateConversion\(row\.id,versions\?\.algorithm\.name,row\.version_name\)"/,'the version row create action must pass the row version and names');
+ assert.match(algorithmDetail,/@click="openConversions\(row\.id\)">转换<\/el-button>/,'each version must keep one persistent conversion entry');
+ assert.match(algorithmDetail,/<ConversionHistoryView[^>]*:algorithm-id="selected" :version-id="conversionsVersion"/,'the conversion record dialog must bind the selected algorithm and version');
+ assert.match(conversionHistory,/openConversionCreate:[\s\S]*?convert_version:selection\.versionId/,'new conversion inside the conversion dialog must retain the selected version identity');
  assert.match(algorithmDetail,/:project-id="projectId" :source-algorithm="conversionEntry\.algorithm" :source-version="conversionEntry\.version"/,'the create dialog must bind project, algorithm and version identity');
  assert.doesNotMatch(conversion,/legacyUrl\(/,'conversion creation must stay in the formal Vue workflow');
  assert.doesNotMatch(conversion,/完整转换工作台/,'the duplicate legacy workbench entry must stay out of the normal page');

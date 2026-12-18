@@ -303,6 +303,15 @@ function openSamples(kind:'tp'|'fp'|'fn'){
     ?{name:'version-report',params:{projectId,algorithmId:current.algorithmId,versionId:current.versionId},query:search}
     :{name:'training-report',params:{projectId,jobId:selection.value?.jobId||String(route.params.jobId||'')},query:search});
 }
+function openIteration(){
+ const current=canonical.value;
+ if(!current)return;
+ if(props.embedded){void router.replace({query:{...route.query,report_tab:'evaluation',view:'iteration'}});return}
+ const search={...contextQuery(),tab:'evaluation',view:'iteration'};
+ void router.push(route.name==='version-report'
+   ?{name:'version-report',params:{projectId,algorithmId:current.algorithmId,versionId:current.versionId},query:search}
+   :{name:'training-report',params:{projectId,jobId:selection.value?.jobId||String(route.params.jobId||'')},query:search});
+}
 watch(()=>props.embedded?selectedJobId.value:route.path,load,{immediate:true});
 watch(routeKey,()=>{void nextTick(()=>{
   if(props.embedded){if(reportScroll.value)reportScroll.value.scrollTop=0}
@@ -335,7 +344,6 @@ watch(pane,()=>void nextTick(()=>{if(reportScroll.value)reportScroll.value.scrol
     </header>
     <nav class="report-actions report-tabs" aria-label="报告内容">
       <el-button v-for="[key,label] in [['overview','训练概况'],['history','训练过程'],['evaluation','独立评测'],['samples','样本诊断'],['trace','训练溯源']]" :key="key" text :aria-current="pane===key?'page':undefined" :aria-pressed="pane===key" :disabled="key!=='overview'&&!canonical" @click="selectPane(key)">{{label}}</el-button>
-      <el-button v-if="report&&selection?.jobId" class="workspace-action-tertiary" tag="a" :href="router.resolve(receiptTarget).href" @click="visitReceipt">查看模型初始化回执</el-button>
     </nav>
    <div ref="reportScroll" class="report-scroll">
     <el-alert v-if="reads.errors.version||reads.errors.report" :title="reads.errors.version||reads.errors.report" type="error" :closable="false"/>
@@ -494,6 +502,7 @@ watch(pane,()=>void nextTick(()=>{if(reportScroll.value)reportScroll.value.scrol
         <p v-else class="report-note">该任务没有已记录的独立评测计数（未提供）；缺失不代表误差样本为 0。</p>
         <p class="report-note">FP/FN、低置信度、类别退化与冻结图片证据在“独立评测”中按真实评测结果展示；困难样本、采纳与补数在“困难样本与继续训练”中处理。</p>
         <div class="report-actions">
+          <el-button class="workspace-action-soft" :disabled="!canonical" @click="openIteration">进入困难样本与继续训练</el-button>
           <el-button :disabled="!canonical" @click="openSamples('tp')">查看 TP 正确识别样本</el-button>
           <el-button :disabled="!canonical" @click="openSamples('fp')">查看 FP 误检样本</el-button>
           <el-button :disabled="!canonical" @click="openSamples('fn')">查看 FN 漏检样本</el-button>
@@ -501,6 +510,10 @@ watch(pane,()=>void nextTick(()=>{if(reportScroll.value)reportScroll.value.scrol
         <p v-if="report.test_status==='not_generated'" class="report-note">该任务没有独立 Test 评测记录，因此没有 Test 侧的 FP/FN 证据；正式 Test 不会因困难样本被重新用于训练。</p>
       </section>
       <section v-else-if="pane==='trace'" class="report-panel" aria-label="训练溯源">
+        <section class="trace-card trace-receipt-card" aria-label="初始化模型与回执">
+          <div><h3>初始化模型与回执</h3><p class="report-note">查看原训练任务保留的模型初始化、执行身份与回执证据。</p></div>
+          <el-button v-if="report&&selection?.jobId" class="workspace-action-soft" tag="a" :href="router.resolve(receiptTarget).href" @click="visitReceipt">查看模型初始化回执</el-button>
+        </section>
         <div class="trace-grid">
           <section class="trace-card"><h3>身份与来源</h3><ReadOnlyFacts compact two-column :truncate="['任务','训练快照','数据集修订']" :fields="[['记录来源',reportSources[report.source||'']||report.source],['任务',selection?.jobId],['算法',canonical?.algorithmId],['版本',canonical?.versionId],['训练快照',report.result?.snapshot_id],['数据集修订',report.result?.dataset_revision_id],['固定 ZIP 划分',fixedSplitText(report.fixed_zip_split?.state)]]"/></section>
           <section class="trace-card"><h3>冻结数据与评测基准</h3><ReadOnlyFacts compact two-column :truncate="['输入冻结摘要']" :fields="[['Train/Val/Test 来源',report.fixed_zip_split?'按 ZIP 来源固定划分':(Object.keys(report.sample_distribution||{}).length?'按冻结快照样本角色':'未记录')],['输入冻结摘要',report.fixed_zip_split?.input_freeze_id],['独立 Test 评测状态',statusText(report.test_status)||'未提供']]"/></section>

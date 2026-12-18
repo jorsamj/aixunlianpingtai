@@ -12,6 +12,7 @@ import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
 import TaskStatusTag from '../components/TaskStatusTag.vue';
 import OverflowActionMenu from '../components/OverflowActionMenu.vue';
 import TrainingInitializationReceipt from '../components/TrainingInitializationReceipt.vue';
+import WorkspacePageActions from '../components/WorkspacePageActions.vue';
 import {trainingBatchActionEligible} from '../../../static/modules/training-task-runtime.js';
 import {useWorkspace} from './main';
 import {trainingDisplayStatus} from '../../../static/modules/task-runtime-truth.js';
@@ -880,14 +881,15 @@ async function deleteTask(){
   }finally{lifecycleBusy.value=''}
 }
 </script>
-<template><section class="training-tasks"><header>
-  <div class="task-page-actions">
+<template><section class="training-tasks">
+  <WorkspacePageActions>
+   <div class="task-page-actions">
     <el-button type="primary" @click="createAlgorithm='';creating=true">新建训练</el-button>
     <el-button :aria-pressed="managingLifecycle" :disabled="actionBatchBusy||batchBusy" @click="toggleLifecycleMode">
       {{managingLifecycle?'退出批量':'批量操作'}}
     </el-button>
-  </div>
-</header>
+   </div>
+  </WorkspacePageActions>
 <nav class="training-status-groups" aria-label="训练任务状态分组">
   <button v-for="[key,label] in groups" :key="key" type="button" :aria-pressed="(param('group')||'all')===key" @click="pickGroup(key)">
     {{label}} <span>{{groupCounts?.[key]??'—'}}</span>

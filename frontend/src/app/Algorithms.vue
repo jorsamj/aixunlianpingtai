@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import {Aim, ArrowDown, InfoFilled, Search} from '@element-plus/icons-vue';
-import {computed,defineAsyncComponent,nextTick,onUnmounted,reactive,ref,watch} from 'vue';
+import {Aim, ArrowDown, InfoFilled, Refresh, Search} from '@element-plus/icons-vue';
+import {computed,defineAsyncComponent,nextTick,onMounted,onUnmounted,reactive,ref,watch} from 'vue';
 import {useRoute,useRouter,type LocationQuery,type LocationQueryRaw} from 'vue-router';
 import {modelBrowseApi,browseError} from '../api/model-browse';
 import {algorithmManagementApi,type AlgorithmForm,type AlgorithmBasic} from '../api/algorithm-management';
@@ -16,8 +16,11 @@ import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
 import AlgorithmActionsMenu from '../components/AlgorithmActionsMenu.vue';
 import OverflowActionMenu from '../components/OverflowActionMenu.vue';
 import WorkspaceStatus, {type StatusTone} from '../components/WorkspaceStatus.vue';
+import WorkspacePageActions from '../components/WorkspacePageActions.vue';
+import ChanglianSyncDialog from './ChanglianSyncDialog.vue';
 import {request} from './http';
 import {useWorkspace} from './main';
+import {useChanglianSync} from './changlian-sync';
 const ConversionCreate=defineAsyncComponent(()=>import('./ConversionCreate.vue'));
 const ConversionHistoryView=defineAsyncComponent(()=>import('./ConversionHistory.vue'));
 const ConversionDetailView=defineAsyncComponent(()=>import('./ConversionDetail.vue'));
@@ -25,7 +28,11 @@ const ModelDeliveryView=defineAsyncComponent(()=>import('./ModelDeliveryNative.v
 const ExternalPublishView=defineAsyncComponent(()=>import('./ExternalPublish.vue'));
 const VersionReportView=defineAsyncComponent(()=>import('./NativeTrainingReport.vue'));
 const route=useRoute(),router=useRouter(),projectId=String(route.params.projectId),scope=new AbortController();
-onUnmounted(()=>scope.abort());
+const workspace=useWorkspace();
+const sync=useChanglianSync(projectId,workspace.actorKey);
+const syncDialog=ref(false);
+onMounted(()=>sync.resume());
+onUnmounted(()=>{scope.abort();sync.stop()});
 // Reuse the existing project-scoped algorithm journal format; it is not business truth.
 type PendingWrite={algorithmId:string;versionId?:undefined;body:AlgorithmForm}|{algorithmId:string;versionId:string;body:{remark:string}};
 const pendingKey='cl_vue_algorithm_pending_v1:'+projectId,pending=ref<PendingWrite|null>(null),pendingError=ref(''),checking=ref(false),checkId=ref('');
@@ -229,6 +236,16 @@ function algorithmTarget(id?:string){
  return {query:{...wipeNestedQuery({...route.query}),algorithm:id,version:undefined,version_page:undefined,convert_version:undefined,retirement:undefined}};
 }
 function choose(id:string){void router.push(algorithmTarget(id))}
+function activateAlgorithm(event:MouseEvent,id:string){
+ const target=event.target instanceof HTMLElement?event.target:null;
+ if(target?.closest('a,button,input,select,textarea,[role="menu"],[contenteditable="true"],.el-dropdown,.el-popper'))return;
+ choose(id);
+}
+function canOpenDeliveryFor(row:ModelVersion){
+ const algorithm=versions.value?.algorithm||selectedAlgorithm.value;
+ return !!row.has_model||(!!algorithm&&canOpenExternalPublish(algorithm));
+}
+function synced(){load();if(selected.value)loadVersions()}
 const detailHeading=ref<HTMLElement>(),currentLink=ref('');
 watch(selected,async(id,previous)=>{
  if(previous)currentLink.value=previous;
@@ -346,7 +363,13 @@ function wipeNestedQuery(query:LocationQueryRaw){
 function openConversions(versionId:string){rememberLayerFocus();nestedQuery({conversions:versionId,conversion_job:undefined,convert_version:undefined,external_publish_version:undefined})}
 function openConversionDetail(jobId:string){rememberLayerFocus();nestedQuery({conversion_job:jobId,external_publish_version:undefined})}
 function openDelivery(versionId:string){rememberLayerFocus();nestedQuery({delivery_version:versionId,external_publish_version:undefined})}
-function openVersionReport(versionId:string,evaluation=false){rememberLayerFocus();nestedQuery({report_version:versionId,report_tab:evaluation?'evaluation':undefined,view:undefined,issue:undefined,external_publish_version:undefined})}
+type VersionReportMode={evaluation?:boolean;tab?:'evaluation'|'trace'|'iteration'};
+function openVersionReport(versionId:string,mode:boolean|VersionReportMode=false){
+ rememberLayerFocus();
+ const options:VersionReportMode=typeof mode==='boolean'?{evaluation:mode}:mode;
+ const tab=options.tab==='trace'?'trace':options.tab==='evaluation'||options.tab==='iteration'?'evaluation':options.evaluation?'evaluation':undefined;
+ nestedQuery({report_version:versionId,report_tab:tab,view:options.tab==='iteration'?'iteration':undefined,issue:undefined,external_publish_version:undefined});
+}
 function closeConversions(){nestedQuery({conversions:undefined,conversion_job:undefined})}
 function closeConversionDetail(){nestedQuery({conversion_job:undefined})}
 function closeDelivery(){nestedQuery({delivery_version:undefined})}
@@ -514,12 +537,13 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
 },{immediate:true});
 </script>
 <template><section class="algorithm-library" aria-label="算法库卡片管理">
-  <header class="algorithm-library-heading">
-  <p>管理正式版本、查看训练结果和发起训练。</p>
-  <div class="algorithm-toolbar">
-   <el-button type="primary" :disabled="unconfirmed" @click="edit()">新增本地算法</el-button>
-  </div>
- </header>
+  <WorkspacePageActions>
+   <el-button class="workspace-action-secondary sync-library-action" :icon="Refresh"
+    :class="{'sync-spinning':sync.syncActive.value}" @click="syncDialog=true">
+    {{sync.syncActive.value?'同步畅联云 · 正在同步':'同步畅联云'}}
+   </el-button>
+   <el-button type="primary" :disabled="unconfirmed" @click="edit()">新增算法</el-button>
+  </WorkspacePageActions>
  <el-alert v-if="lifecycleStorageProblem" title="版本操作待核记录无法读取，请核对原记录。" type="error" :closable="false"/>
  <el-alert v-if="lifecyclePending && !lifecycleTarget" title="版本操作待核对。" type="warning" :closable="false">
   <el-button @click="lifecycleTarget=lifecyclePending">核对版本操作</el-button>
@@ -575,7 +599,8 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
   :description="algorithms?'保留上次读取成功的算法列表。':''" type="error" :closable="false"/>
  <el-skeleton v-if="!algorithms&&reads.busy.algorithms" :rows="6" animated/>
  <div v-else class="algorithm-cards" :aria-busy="reads.busy.algorithms">
-  <article v-for="algorithm in algorithms?.items||[]" :key="algorithm.id" class="algorithm-card workspace-elevated-card">
+  <article v-for="algorithm in algorithms?.items||[]" :key="algorithm.id" class="algorithm-card workspace-elevated-card"
+   @click="activateAlgorithm($event,algorithm.id)">
    <div class="algorithm-card-overview">
     <div class="algorithm-identity">
      <span class="algorithm-mark" :class="{'algorithm-mark-external':external(algorithm)}" aria-hidden="true">
@@ -654,15 +679,19 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
      <el-table-column prop="framework" label="框架" min-width="90"/>
      <el-table-column label="操作" min-width="320"><template #default="{row}">
       <div class="algorithm-version-actions">
-       <el-button class="workspace-action-soft" @click="versionDetail(row.id)">版本详情</el-button>
+       <el-button class="workspace-action-soft" @click="versionDetail(row.id)">详情</el-button>
        <el-button class="workspace-action-soft" @click="openVersionReport(row.id)">训练报告</el-button>
-       <el-button class="workspace-action-soft" @click="openConversions(row.id)">转换记录</el-button>
-       <el-button class="workspace-action-ghost" @click="openCreateConversion(row.id,versions?.algorithm.name,row.version_name)">创建转换</el-button>
+       <el-button class="workspace-action-soft" @click="openConversions(row.id)">转换</el-button>
+       <el-tooltip :disabled="canOpenDeliveryFor(row)" content="当前版本没有可交付的模型产物" placement="top">
+        <span><el-button class="workspace-action-soft" :disabled="!canOpenDeliveryFor(row)"
+         @click="openDelivery(row.id)">模型交付</el-button></span>
+       </el-tooltip>
        <OverflowActionMenu :label="`版本操作：${row.version_name||row.id}`">
+         <el-dropdown-item @click="openVersionReport(row.id,{tab:'trace'})">训练溯源</el-dropdown-item>
          <el-dropdown-item v-if="row.has_evaluation" @click="openVersionReport(row.id,true)">独立评测</el-dropdown-item>
          <el-dropdown-item v-if="row.job_id" @click="router.push({name:'training-tasks',params:{projectId},query:{query:row.job_id}})">训练任务</el-dropdown-item>
          <el-dropdown-item v-if="canOpenExternalPublish(versions?.algorithm||selectedAlgorithm||{id:selected,name:''})" @click="openExternalPublish(row.id)">外部发布</el-dropdown-item>
-         <el-dropdown-item v-if="row.has_model||canOpenExternalPublish(versions?.algorithm||selectedAlgorithm||{id:selected,name:''})" @click="openDelivery(row.id)">模型交付</el-dropdown-item>
+         <el-dropdown-item @click="openVersionReport(row.id,{tab:'iteration'})">困难样本与继续训练</el-dropdown-item>
          <el-dropdown-item v-if="row.has_model"><a tabindex="-1" :href="versionDownload(selected,row.id)" target="_blank" rel="noopener">下载模型</a></el-dropdown-item>
          <template v-if="versions&&canRetireVersion(versions.algorithm)&&versions.algorithm.current_version_id!==row.id">
           <el-dropdown-item v-if="versions.algorithm.rollback_target_version_id===row.id" divided :disabled="unconfirmed||saving||cleanupBusy||reads.busy.versions||!!lifecyclePending||lifecycleStorageProblem" @click="openVersionLifecycle('rollback',row)">回退本地版本</el-dropdown-item>
@@ -679,7 +708,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
    <template #footer><el-button @click="closeAlgorithmDetail">关闭</el-button></template>
   </el-dialog>
  <el-dialog v-model="editing" class="algorithm-editor" append-to-body align-center
-  :title="editingId?(readOnlyAlgorithm?'算法基本信息':'编辑算法'):'新增本地算法'"
+  :title="editingId?(readOnlyAlgorithm?'算法基本信息':'编辑算法'):'新增算法'"
   width="min(620px,calc(100vw - 48px))"
   :close-on-click-modal="!saving" :show-close="!saving" :close-on-press-escape="!saving">
   <el-alert v-if="writeError||reads.errors.basic" :title="writeError||reads.errors.basic" type="error" :closable="false"/>
@@ -760,17 +789,15 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
  <ConversionCreate v-if="conversionEntry" :key="conversionEntry.algorithm+':'+conversionEntry.version"
   :project-id="projectId" :source-algorithm="conversionEntry.algorithm" :source-version="conversionEntry.version"
   embedded :visible="conversionOpen" @close="closeConversion"/>
+ <ChanglianSyncDialog v-model="syncDialog" :project-id="projectId" :actor-key="workspace.actorKey" @synced="synced"/>
 </section></template>
 
 <style scoped>
 .algorithm-library { padding-block-end:var(--ui-space-6); }
-.algorithm-library-heading {
-  display:flex;align-items:center;justify-content:space-between;gap:var(--ui-space-3);
-  margin-block-end:var(--ui-space-4);
-}
-.algorithm-library-heading p {margin:0;color:var(--ui-text-secondary);font-size:var(--ui-font-body);}
 .algorithm-toolbar { display:flex;flex:none;flex-wrap:wrap;justify-content:flex-end;gap:var(--ui-space-2); }
 .algorithm-toolbar .el-button + .el-button { margin: 0; }
+.sync-spinning .el-icon { animation:algorithm-sync-spin 1.4s linear infinite; }
+@keyframes algorithm-sync-spin { to { transform:rotate(360deg); } }
 .algorithm-filter-actions { display:flex; gap:var(--ui-space-2); }
 .algorithm-filter-actions .el-button + .el-button { margin: 0; }
 .algorithm-filter-actions .el-button:first-child { min-inline-size:72px; }
@@ -795,7 +822,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
 .algorithm-result-count strong{color:var(--ui-text);font-variant-numeric:tabular-nums;}
 .algorithm-filter-meta{display:flex;align-items:center;flex-wrap:wrap;gap:var(--ui-space-1) var(--ui-space-2);}
 .algorithm-cards { display:grid;grid-template-columns:minmax(0,1fr);gap:var(--ui-space-3); }
-.algorithm-card { min-inline-size:0; }
+.algorithm-card { min-inline-size:0; cursor:pointer; }
 .algorithm-metric-note { color:var(--workspace-muted); }
 
 .algorithm-card-overview {
@@ -853,7 +880,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
 .algorithm-card-status,.algorithm-card-actions{display:flex;align-items:center;flex-wrap:wrap;justify-content:flex-end;gap:5px;}
 .algorithm-card-actions{--workspace-action-height:var(--ui-action-compact-height);--workspace-action-inline:8px;}
 .algorithm-card-actions .el-button{font-size:var(--ui-font-secondary);}
-@media(min-width:1200px){.algorithm-cards{max-inline-size:1400px}.algorithm-card-overview{gap:20px}}
+@media(min-width:1200px){.algorithm-card-overview{gap:20px}}
 .algorithm-card-actions .workspace-action-icon{padding-inline:0;}
 .algorithm-card footer .el-button { margin: 0; }
 .version-panel header { flex-wrap: wrap; }
@@ -880,4 +907,5 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
   .algorithm-card-overview { grid-template-columns: minmax(0, 1fr); }
   .algorithm-card-status,.algorithm-card-actions{justify-content:flex-start;}
 }
+@media (prefers-reduced-motion: reduce) { .sync-spinning .el-icon { animation:none; } }
 </style>

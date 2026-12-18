@@ -72,6 +72,11 @@ button, a { touch-action: manipulation; }
 .app-page-heading{min-width:0;overflow-wrap:anywhere}
 .app-title-row{display:flex;align-items:center;flex-wrap:wrap;gap:var(--ui-space-2)}
 .app-title-row h1{min-width:0}
+.app-page-actions{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:var(--ui-space-2);margin-inline-start:auto;min-width:0}
+.app-page-actions:empty{display:none}
+.app-page-actions .el-button{margin:0;flex:none}
+.app-page-actions :is(a:not(.el-button),.workspace-action-link){display:inline-flex;align-items:center;min-height:34px;padding:0 12px;border:1px solid var(--ui-border);border-radius:var(--ui-radius-control);background:var(--ui-surface);color:var(--ui-text);text-decoration:none}
+.app-page-actions a:hover{text-decoration:none;border-color:var(--ui-primary);color:var(--ui-primary-strong)}
 .app-header h1{margin:0;font-size:var(--ui-font-heading);line-height:1.2;font-weight:750;letter-spacing:-.02em}
 .app-crumb{display:flex;align-items:center;gap:var(--ui-space-1);margin-bottom:3px;color:var(--ui-shell-muted);font-size:var(--ui-font-small);font-weight:600}
 .app-crumb :where(svg){width:11px;height:11px}
@@ -106,6 +111,11 @@ button, a { touch-action: manipulation; }
 @media(max-width:1050px){
  .app-header-action{justify-content:center;width:34px;padding:0}
  .app-header-action span{display:none}
+}
+@media(max-width:980px){
+ .app-header{flex-wrap:wrap;align-items:flex-start}
+ .app-page-heading{flex:1 1 100%}
+ .session-tools{flex:1 1 auto;justify-content:flex-end;flex-wrap:wrap}
 }
 @media(max-width:760px){
  .application-shell{display:block}

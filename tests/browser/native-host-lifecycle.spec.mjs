@@ -11,7 +11,7 @@ test('Vue ZIP preserves the host and does not reattach a destroyed runtime', asy
   }
 
   await page.goto(`/app/#/projects/${project.id}/materials/upload`);
-  await expect(page.getByRole('heading', {name: '上传图片', level: 1})).toBeVisible({timeout: 45000});
+  await expect(page.getByRole('dialog', {name: '上传素材', exact: true})).toBeVisible({timeout: 45000});
   await expect.poll(() => page.evaluate(() => (
     typeof window.UploadConfirmationRuntime?.open === 'function'
     && typeof window.ImageUppyView?.open === 'function'

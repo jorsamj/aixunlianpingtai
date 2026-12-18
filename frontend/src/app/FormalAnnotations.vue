@@ -108,6 +108,19 @@ function navigate(delta:number){
   if(delta<0&&pageNumber.value>1)changePage(-1,'last');
   if(delta>0&&page.value.has_next)changePage(1,'first');
 }
+function blockingOverlay(){
+  return Array.from(document.querySelectorAll<HTMLElement>('.el-overlay,[role="alertdialog"],dialog[open],.el-message-box,.modal'))
+    .some(layer=>!layer.closest('[hidden],[aria-hidden="true"],[inert]')&&layer.getClientRects().length>0&&getComputedStyle(layer).visibility!=='hidden');
+}
+function annotationShortcut(event:KeyboardEvent){
+  if(event.defaultPrevented||event.isComposing||event.ctrlKey||event.metaKey||event.altKey)return;
+  if(event.key!=='ArrowLeft'&&event.key!=='ArrowRight')return;
+  if(queueSettling.value||reads.busy.page||index.value<0||!page.value||blockingOverlay())return;
+  const target=event.target instanceof HTMLElement?event.target:null;
+  if(target?.closest('input,textarea,select,[contenteditable="true"],[role="textbox"],[role="combobox"],[role="spinbutton"],.a9s-annotationlayer,.a9s-annotation,.editor-world'))return;
+  event.preventDefault();
+  void navigate(event.key==='ArrowLeft'?-1:1);
+}
 function changePage(delta:number,edge:'first'|'last'){
   if(queueSettling.value||reads.busy.page)return;
   void loadPage(pageNumber.value+delta,edge);
@@ -137,8 +150,8 @@ function beforeLogout(event:Event){if(editor.value&&!editor.value.mayLeave())eve
 onBeforeRouteLeave(()=>editor.value?.mayLeave()??true);
 onBeforeRouteUpdate((to,from)=>
   (to.params.projectId===from.params.projectId&&to.query.image===from.query.image&&to.query.selected===from.query.selected)||(editor.value?.mayLeave()??true));
-onMounted(()=>{window.addEventListener('workspace-before-leave',beforeLogout);void loadLabels();void loadPage(pageNumber.value)});
-onBeforeUnmount(()=>{window.removeEventListener('workspace-before-leave',beforeLogout);controller.abort()});
+onMounted(()=>{window.addEventListener('workspace-before-leave',beforeLogout);window.addEventListener('keydown',annotationShortcut);void loadLabels();void loadPage(pageNumber.value)});
+onBeforeUnmount(()=>{window.removeEventListener('workspace-before-leave',beforeLogout);window.removeEventListener('keydown',annotationShortcut);controller.abort()});
 </script>
 
 <template>

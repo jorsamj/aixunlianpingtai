@@ -7,6 +7,7 @@ import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
 import {request} from './http';
 import {storageHealthLabel} from './storage-management';
 import {readWorkspaceSession,useWorkspace,workspaceActorKey} from './main';
+import {syncStatusLabel as syncLabel,syncStatusTone as syncTone,useChanglianSync} from './changlian-sync';
 interface CredentialState {configured?:boolean;masked?:string;available?:boolean;error?:string;backend?:string;writable?:boolean;environment_name?:string}
 interface PlatformConfig {
   schema_version?:string|null;mode?:string;provider?:string;provider_name?:string;base_url?:string;
@@ -38,38 +39,24 @@ function setSection(section:string){
  void router.replace({query:{...route.query,section:section==='connection'?undefined:section}});
 }
 const controller=new AbortController();
-onBeforeUnmount(()=>controller.abort());
+onBeforeUnmount(()=>{controller.abort();sync.stop()});
 const reads=useReadScope(controller);
 const config=ref<PlatformConfig|null>(null),publish=ref<PublishConfigBody|null>(null);
 const editing=ref(false),saving=ref(false),writeError=ref(''),notice=ref('');
 const form=reactive({base_url:'',access_key:'',access_secret:''});
-interface SyncOperation {operation_id:string;project_id:string;status:string;sync_type:string;current_phase:string;
- processed_products:number;total_products:number|null;error?:string}
 interface ConnectionStep {key:string;name:string;status:string;count?:number;detail?:string}
-const actor=useWorkspace().actorKey,platformRoot='/api/v63/external-algorithm-platform';
+const workspace=useWorkspace(),actor=workspace.actorKey,platformRoot='/api/v63/external-algorithm-platform';
 const projectQuery='?project_id='+encodeURIComponent(props.projectId);
-const syncKey='changlian-sync:'+JSON.stringify([actor,props.projectId]);
-const operation=ref<SyncOperation>(),steps=ref<ConnectionStep[]>([]),operationError=ref('');
-const runningAction=ref(''),syncPending=ref<string|null>(null);
-try{syncPending.value=sessionStorage.getItem(syncKey)}catch{syncPending.value='unavailable'}
-const syncActive=computed(()=>['queued','running'].includes(operation.value?.status||''));
-function applySync(value:SyncOperation|null){
- if(!value)return;
- if(value.project_id!==props.projectId||!value.operation_id)throw new Error('同步回执项目身份不一致');
- operation.value=value;
- if(syncPending.value!==null&&syncPending.value!=='unavailable'&&value.operation_id!==syncPending.value
-   &&value.sync_type==='manual'){
-  sessionStorage.removeItem(syncKey);syncPending.value=null;
- }
-}
-function readSync(){
- return reads.run('sync',signal=>request<{ok:boolean;operation:SyncOperation|null}>(platformRoot+'/sync-operation'+projectQuery,{signal}),value=>{
-  if(value.ok!==true)throw new Error('同步回执不可用');
-  applySync(value.operation);
- });
-}
+const sync=useChanglianSync(props.projectId,actor);
+const {operation,history:syncHistory,pending:syncPending,reading:syncReading,submitting:syncSubmitting,
+ historyReading:syncHistoryReading,readError:syncReadError,actionError:syncActionError,
+ historyError:syncHistoryError,syncActive}=sync;
+const syncError=computed(()=>syncActionError.value||syncReadError.value);
+function readSync(){return sync.requestStatus()}
+function readSyncHistory(){return sync.loadHistory()}
+const steps=ref<ConnectionStep[]>([]),operationError=ref('');
+const runningAction=ref('');
 // Sync history is a bounded, read-only server view; it never triggers a sync.
-const syncHistory=ref<SyncOperation[]>([]);
 // PT download truth is a read-only classification from the existing owner; this
 // panel never starts a download or an upload.
 const weightStatus=ref<{storageConfigured:boolean;counts:Record<string,number>;items:Record<string,unknown>[]}|null>(null);
@@ -82,14 +69,6 @@ function readWeightStatus(){
    return {storageConfigured:value.storage_configured===true,counts:value.counts,
     items:value.items.filter(row=>row&&typeof row==='object')};
   }),value=>{weightStatus.value=value});
-}
-function readSyncHistory(){
- return reads.run('syncHistory',signal=>request<{ok:boolean;items?:SyncOperation[]}>(
-  platformRoot+'/sync-history?limit=20',{signal}).then(value=>{
-   if(value.ok!==true)throw new Error('同步历史不可用');
-   if(!Array.isArray(value.items))throw new Error('同步历史响应格式无效');
-   return value.items.filter(row=>row&&typeof row==='object');
-  }),value=>{syncHistory.value=value});
 }
 // Interaction logs are metadata only: request/response bodies are never rendered
 // here, so a credential that leaked into an audit body cannot be echoed by the UI.
@@ -115,29 +94,15 @@ async function runPlatformAction(action:'test'|'diagnostics'|'sync'){
  runningAction.value=action;operationError.value='';
  try{
   if(workspaceActorKey(await readWorkspaceSession(controller.signal))!==actor)throw new Error('会话已变化，请重新打开平台对接');
-  if(action==='sync'){
-   const current=await request<{ok:boolean;operation:SyncOperation|null}>(platformRoot+'/sync-operation'+projectQuery,{signal:controller.signal});
-   if(current.ok!==true)throw new Error('同步状态不可用');
-   applySync(current.operation);
-   if(syncActive.value||syncPending.value!==null)return;
-   const previous=current.operation?.operation_id||'';
-   sessionStorage.setItem(syncKey,previous);syncPending.value=previous;
-   const result=await request<{ok:boolean;accepted:boolean;operation:SyncOperation|null}>(platformRoot+'/sync'+projectQuery,
-    {method:'POST',signal:controller.signal});
-   if(result.ok!==true||!result.operation)throw new Error('同步结果待核验');
-   applySync(result.operation);
-   if(result.accepted===false){sessionStorage.removeItem(syncKey);syncPending.value=null}
-  }else{
+  if(action==='sync')await sync.start();
+  else{
    steps.value=[];
    const result=await request<{steps?:ConnectionStep[]}>(platformRoot+'/'+action,{method:'POST',signal:controller.signal},120000);
    if(!Array.isArray(result.steps))throw new Error('测试没有返回可核验步骤');
    steps.value=result.steps;
   }
  }catch(cause){if(!controller.signal.aborted)operationError.value=safe((cause as Error).message)}
- finally{
-  runningAction.value='';
-  if(action==='sync'&&!controller.signal.aborted)void readSync();
- }
+ finally{runningAction.value=''}
 }
 
 const date=(value?:string|null)=>value?String(value).replace('T',' ').slice(0,19):'未提供';
@@ -163,13 +128,8 @@ const credentialText=computed(()=>{
 const savedConnectionReady=computed(()=>external.value&&!!String(config.value?.base_url||'').trim()&&credential.value.configured===true);
 const locked=computed(()=>savedConnectionReady.value&&!editing.value);
 const modeLabel=computed(()=>external.value?'外部平台对接模式':'独立部署模式');
-const syncLabel=(value?:string|null)=>({success:'成功',failed:'失败',running:'执行中',pending:'等待',partial:'部分成功',unknown:'结果未知'} as Record<string,string>)[String(value||'')]||String(value||'')||'未提供';
 // Outcome tone keeps the four business results apart; an unknown result stays
 // neutral because the original request identity must be queried first.
-const syncTone=(value?:string|null)=>['success'].includes(String(value||''))?'success'
- :['failed'].includes(String(value||''))?'danger'
- :['partial','partial_success'].includes(String(value||''))?'warning'
- :['running','queued','pending'].includes(String(value||''))?'info':'info';
 const syncToneLabel=(value?:string|null)=>['partial','partial_success'].includes(String(value||''))?'部分成功':syncLabel(value);
 const statusFacts=computed(()=>[
  ['对接模式',modeLabel.value],
@@ -263,6 +223,8 @@ async function saveMappingEdit(){
 }
 function load(){loadPlatform();loadPublish()}
 load();
+sync.resume();
+void readSync();
 void readSyncHistory();
 void readInteractionLogs();
 void readPublishReconciliation();
@@ -450,11 +412,11 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
   </section>
   <section class="version-panel" :data-section-active="currentSection==='sync'" aria-label="平台测试与同步">
    <header><h2>平台测试与同步</h2><div>
-    <el-button :disabled="!locked||!!runningAction||syncPending!==null||syncActive" :loading="runningAction==='sync'" @click="runPlatformAction('sync')">同步当前项目</el-button>
-    <el-button :loading="reads.busy.sync" @click="readSync">核对同步状态</el-button>
+    <el-button :disabled="!locked||!!runningAction||syncPending!==null||syncActive" :loading="runningAction==='sync'||syncSubmitting" @click="runPlatformAction('sync')">同步当前项目</el-button>
+    <el-button :loading="syncReading" @click="readSync">核对同步状态</el-button>
    </div></header>
    <p class="platform-note">同步结果分成功、失败、部分成功和未知。未知结果保留原任务身份，先“核对同步状态”再决定是否重试；部分成功按原回执分项处理。</p>
-   <el-alert v-if="operationError||reads.errors.sync" :title="operationError||reads.errors.sync" type="warning" :closable="false"/>
+   <el-alert v-if="operationError||syncError" :title="operationError||syncError" type="warning" :closable="false"/>
    <p v-if="syncPending!==null" role="status">原同步提交结果待核验。</p>
    <p v-if="operation"><el-tag :type="syncTone(operation.status)" effect="plain">{{syncToneLabel(operation.status)}}</el-tag> {{operation.operation_id}} · {{operation.current_phase}} · {{operation.processed_products}} / {{operation.total_products??'待统计'}}</p>
    <p v-if="operation?.error" role="alert">{{safe(operation.error)}}</p>
@@ -464,7 +426,7 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
    </el-table>
    <h3>最近同步历史</h3>
    <p class="platform-note">最近 20 条服务端同步记录；只读，不触发远端操作。</p>
-   <el-alert v-if="reads.errors.syncHistory" :title="reads.errors.syncHistory" type="warning" :closable="false"/>
+   <el-alert v-if="syncHistoryError" :title="syncHistoryError" type="warning" :closable="false"/>
    <el-table v-if="syncHistory.length" :data="syncHistory" row-key="operation_id" size="small" max-height="260">
     <el-table-column label="操作" min-width="210"><template #default="{row}">{{row.operation_id||'未提供'}}<small v-if="row.sync_type">{{row.sync_type==='manual'?'手动同步':'自动同步'}}</small></template></el-table-column>
     <el-table-column label="状态" width="110"><template #default="{row}"><el-tag :type="syncTone(row.status)" effect="plain" size="small">{{syncToneLabel(row.status)}}</el-tag></template></el-table-column>
@@ -473,7 +435,7 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
     <el-table-column label="完成时间" min-width="170"><template #default="{row}">{{row.finished_at||row.updated_at||row.started_at||'未提供'}}</template></el-table-column>
     <el-table-column label="错误" min-width="200"><template #default="{row}">{{safe(row.error)||'—'}}</template></el-table-column>
    </el-table>
-   <p v-else-if="!reads.busy.syncHistory&&!reads.errors.syncHistory" class="platform-note">尚未读取到同步历史。</p>
+   <p v-else-if="!syncHistoryReading&&!syncHistoryError" class="platform-note">尚未读取到同步历史。</p>
    <h3>PT 下载状态</h3>
    <p class="platform-note">只读分类：远程、本地文件、制品与存储事实；本页不会自动下载或上传。</p>
    <el-alert v-if="reads.errors.weightStatus" :title="reads.errors.weightStatus" type="warning" :closable="false"/>

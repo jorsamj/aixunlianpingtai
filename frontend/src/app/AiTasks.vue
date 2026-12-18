@@ -10,6 +10,7 @@ import {useReadScope} from '../composables/useReadScope';
 import {request} from './http';
 import {annotationTaskView,type AnnotationTaskViewModel} from '../../../static/modules/annotation-task-view.js';
 import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
+import WorkspacePageActions from '../components/WorkspacePageActions.vue';
 const AiCreateView=defineAsyncComponent(()=>import('./AiCreate.vue'));
 
 const route=useRoute(),router=useRouter(),projectId=String(route.params.projectId);
@@ -298,7 +299,7 @@ onMounted(async()=>{
   <button type="button" role="tab" aria-selected="true">AI 标注任务</button>
   <button type="button" role="tab" aria-selected="false" @click="router.push(cleaningTarget)">自动清洗任务</button>
  </nav>
- <header class="ai-list-toolbar"><div class="ai-tasks-links"><el-button tag="router-link" type="primary" :to="createTarget">新建任务</el-button></div></header>
+ <WorkspacePageActions><el-button tag="router-link" type="primary" :to="createTarget">新建任务</el-button></WorkspacePageActions>
  <el-alert v-if="typeof route.query.created==='string'" :title="`任务已创建：${route.query.created}`" type="success" :closable="false"/>
  <form @submit.prevent="search"><el-select v-model="status" aria-label="AI任务状态"><el-option label="全部状态" value=""/><el-option v-for="(name,code) in statuses" :key="code" :label="name" :value="code"/></el-select><el-button native-type="submit" class="workspace-action-secondary" :disabled="reads.busy.tasks">查询</el-button><el-button class="workspace-action-ghost" :disabled="reads.busy.tasks" @click="load">刷新任务列表</el-button></form>
  <el-alert v-if="reads.errors.tasks" :title="reads.errors.tasks" type="error" :closable="false"/>

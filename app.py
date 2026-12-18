@@ -17614,6 +17614,7 @@ class AnnotationSelectionReq(BaseModel):
     labels: List[str] = Field(default_factory=list, max_length=100)
     query: str = Field(default="", max_length=1000)
     annotation_state: Optional[Literal["unannotated", "annotated", "confirmed_empty", "partial"]] = None
+    sample_kind: Optional[Literal["positive", "negative"]] = None
     previous_ref: Optional[str] = None
     image_ids: List[str] = Field(default_factory=list, max_length=50000)
     excluded_image_ids: List[str] = Field(default_factory=list, max_length=10000)

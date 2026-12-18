@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import {computed, onMounted, onUnmounted, reactive, ref} from 'vue';
 import {ElMessageBox} from 'element-plus';
+import {Connection, Edit, MoreFilled, Refresh} from '@element-plus/icons-vue';
 import {useRoute,useRouter} from 'vue-router';
 import {buildStorageSourcePayload, STORAGE_TYPE_LABELS} from '../../../static/modules/storage.js';
 import {request} from './http';
 import {legacyUrl} from './navigation';
 import StorageRescan from './StorageRescan.vue';
 import StorageImport from './StorageImport.vue';
+import WorkspacePageActions from '../components/WorkspacePageActions.vue';
 import {storageAddress, storageError, storageHealthLabel, storageResponseUnknown, storageSourcesUrl, storageSourceUrl, type StorageSource} from './storage-management';
 
 const {projectId} = defineProps<{projectId: string}>();
@@ -265,16 +267,18 @@ onUnmounted(() => { scope.abort(); clearCredentials(); });
 
 <template>
   <section aria-label="存储管理">
+    <WorkspacePageActions>
+      <el-button class="workspace-action-secondary" :icon="Refresh" :disabled="busy||loading" @click="load">刷新</el-button>
+      <el-button type="primary" :disabled="busy||loading" @click="openEditor()">新增存储源</el-button>
+    </WorkspacePageActions>
     <nav class="workspace-section-nav" aria-label="存储管理分区">
       <el-button v-for="(title,key) in sections" :key="key" text :aria-current="currentSection===key?'page':undefined" @click="setSection(key)">{{title}}</el-button>
     </nav>
     <section class="version-panel" v-loading="loading" :data-section-active="currentSection==='sources'" aria-label="素材存储">
       <header>
-        <div><h2>素材存储</h2><h3>本地存储、阿里云 OSS、S3 兼容对象存储与其他服务器</h3></div>
+        <div><h2>素材存储</h2></div>
         <div>
-          <el-button class="workspace-action-ghost" :disabled="busy || loading" @click="load">刷新存储源</el-button>
           <el-button :disabled="busy || loading" @click="importOpen = true">从存储导入素材</el-button>
-          <el-button type="primary" :disabled="busy || loading" @click="openEditor()">新增存储源</el-button>
         </div>
       </header>
       <el-alert v-if="error && !editOpen" :title="error" type="error" :closable="false"/>
@@ -286,17 +290,14 @@ onUnmounted(() => { scope.abort(); clearCredentials(); });
         <div><dt>健康未检测</dt><dd :class="{warn:sourceSummary.unchecked>0}">{{ sourceSummary.unchecked }}</dd></div>
       </dl>
       <el-table :data="sources" row-key="id" empty-text="暂无存储源">
-        <el-table-column label="名称 / 类型" min-width="180">
-          <template #default="{row}">
-            <b>{{ row.name }}</b><small>{{ STORAGE_TYPE_LABELS[row.type] || row.type }}{{ row.is_default ? ' · 默认存储' : '' }}</small>
-          </template>
+        <el-table-column label="存储源名称" min-width="190">
+          <template #default="{row}"><b>{{ row.name }}</b><small>{{ row.id }}{{ row.is_default ? ' · 默认存储' : '' }}</small></template>
         </el-table-column>
-        <el-table-column label="地址 / Bucket" min-width="240">
-          <template #default="{row}">
-            <span class="storage-address" :title="storageAddress(row.config.endpoint || row.config.base_url || row.config.root)">{{ storageAddress(row.config.endpoint || row.config.base_url || row.config.root) }}</span>
-            <small class="storage-address" :title="storageAddress(row.config.bucket || row.config.namespace || row.config.prefix)">{{ storageAddress(row.config.bucket || row.config.namespace || row.config.prefix) }}</small>
-            <small v-if="row.type === 'oss' || row.type === 's3'">{{ row.config.protect_existing_objects === false ? '允许原地覆盖' : '禁止平台原地覆盖对象' }}</small>
-          </template>
+        <el-table-column label="类型" width="132">
+          <template #default="{row}">{{ STORAGE_TYPE_LABELS[row.type] || row.type }}</template>
+        </el-table-column>
+        <el-table-column label="容量" width="140">
+          <template #default><span class="storage-empty">未提供</span></template>
         </el-table-column>
         <el-table-column label="状态" min-width="150">
           <template #default="{row}">
@@ -305,12 +306,13 @@ onUnmounted(() => { scope.abort(); clearCredentials(); });
             <small>{{ row.last_checked_at || '—' }} · {{ row.secret_configured ? '已配置密钥' : '未配置密钥' }}</small>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="215">
+        <el-table-column label="操作" width="310">
           <template #default="{row}">
-            <el-button link :disabled="busy || loading" @click="openEditor(row)">编辑</el-button>
-            <el-button link :disabled="busy || loading" @click="testConnection(row)">测试连接</el-button>
+            <div class="storage-row-actions">
+            <el-button class="workspace-action-secondary storage-test-action" :icon="Connection" :disabled="busy || loading" @click="testConnection(row)">测试连接</el-button>
+            <el-button class="workspace-action-secondary" :icon="Edit" :disabled="busy || loading" @click="openEditor(row)">编辑</el-button>
             <el-dropdown trigger="click" :disabled="busy||loading">
-              <el-button link>更多</el-button>
+              <el-button class="workspace-action-ghost" :icon="MoreFilled" :aria-label="`更多操作 ${row.name}`">更多</el-button>
               <template #dropdown><el-dropdown-menu>
                 <el-dropdown-item v-if="row.enabled&&!row.is_default" @click="setDefault(row)">设为默认</el-dropdown-item>
                 <el-dropdown-item @click="readReferences(row)">查看引用</el-dropdown-item>
@@ -319,6 +321,7 @@ onUnmounted(() => { scope.abort(); clearCredentials(); });
                 <el-dropdown-item v-if="row.id!=='default_local'&&!row.is_default" @click="removeSource(row)">删除来源</el-dropdown-item>
               </el-dropdown-menu></template>
             </el-dropdown>
+            </div>
           </template>
         </el-table-column>
       </el-table>
@@ -415,6 +418,12 @@ onUnmounted(() => { scope.abort(); clearCredentials(); });
   overflow-wrap: anywhere;
 }
 .storage-address{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.storage-row-actions{display:flex;align-items:center;flex-wrap:nowrap;gap:6px;min-width:0}
+.storage-row-actions :deep(.el-button){margin:0}
+.storage-row-actions :deep(.el-button+.el-button){margin-inline-start:0}
+.storage-row-actions :deep(.el-dropdown){flex:none}
+.storage-test-action{--action-bg:var(--ui-status-success-bg);--action-ink:var(--ui-success);--action-border:var(--ui-border);--action-hover:var(--ui-status-success-bg);--action-hover-ink:var(--ui-success)}
+.storage-empty{color:var(--ui-text-secondary);font-size:12px}
 .version-panel header {
   flex-wrap: wrap;
   gap: 12px;

@@ -8,6 +8,7 @@ import {useReadScope} from '../composables/useReadScope';
 import type {CatalogOperation,PendingSlot,PreviewContext} from '../types/catalog';
 import type {DeployResource} from '../types/conversion-job';
 import ConversionResourceEditor from '../components/ConversionResourceEditor.vue';
+import WorkspacePageActions from '../components/WorkspacePageActions.vue';
 import CatalogPreview from '../views/CatalogPreview.vue';
 import {request} from './http';
 import {ElMessageBox} from 'element-plus';
@@ -144,15 +145,16 @@ async function detectLocal(){
 
 <template>
  <section aria-label="模型转换环境">
+  <WorkspacePageActions v-if="tab==='resources'">
+   <el-button type="primary" :disabled="locked||!!reads.errors.resources" @click="startEditing(null)">新增部署资源</el-button>
+  </WorkspacePageActions>
   <el-tabs v-model="tab" @tab-change="switchTab">
    <el-tab-pane name="resources" label="转换资源">
     <div class="page-toolbar"><p>转换资源</p><div class="environment-actions">
      <el-button :loading="reads.busy.resources" :disabled="saving||!!checking" @click="load">刷新状态</el-button>
      <el-button :loading="checking==='local-batch'" :disabled="locked||editing" @click="detectLocal">检测本机工具</el-button>
-     <el-button type="primary" :disabled="locked||!!reads.errors.resources" @click="startEditing(null)">新增部署资源</el-button>
     </div></div>
-    <p class="environment-note">资源列表显示现有配置和最近一次 SDK 检测。模型数值验证和硬件验证以具体转换记录为准。</p>
-    <p class="environment-note">证据层级：SDK 检测通过 → 转换任务成功 → 张量与检测结果一致 → 硬件运行验证 → 具备交付资格，各阶段独立，前一级通过不代表后一级成立。</p>
+    <p class="environment-note">各验证阶段与交付资格独立，具体结果以转换记录为准。</p>
     <el-alert v-if="reads.errors.resources" :title="reads.errors.resources" type="error" :closable="false"/>
     <el-alert v-if="actionError&&!editing" :title="actionError" type="error" :closable="false"/>
     <el-alert v-if="notice" :title="notice" type="info" :closable="false"/>

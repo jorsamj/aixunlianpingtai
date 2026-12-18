@@ -16,7 +16,7 @@ const reads=useReadScope(controller),api=trainingReaderApi({projectId:props.proj
 const tab=ref('classes'),summary=ref<EvaluationPage|null>(null),detail=ref<EvaluationPage|null>(null),offset=ref(0),classId=ref(''),issue=ref('fp'),sort=ref('severity'),versions=ref<{id:string;version_name?:string}[]>([]),versionPage=ref(1),versionTotal=ref(0),other=ref(''),comparison=ref<Record<string,unknown>|null>(null),comparisonOffset=ref(0),expanded=ref('');
 // Independent evaluation is a separate surface: it never replaces the training
 // Test report above, and it starts from the version this report belongs to.
-const evaluationWorkspace=ref(false);
+const evaluationWorkspace=ref(false),iterationOpen=ref(false);
 const records=(v:unknown):Record<string,unknown>[]=>Array.isArray(v)?v.filter(x=>x&&typeof x==='object'):[];
 const facts=(v:unknown):[string,unknown][]=>v&&typeof v==='object'?Object.entries(v).filter(([,x])=>x===null||['string','number','boolean'].includes(typeof x)):[];
 const tableRows=(v:unknown)=>v&&typeof v==='object'?Object.entries(v).map(([metric,data])=>({metric,...(data as Record<string,unknown>)})):[];
@@ -45,6 +45,17 @@ function load(){
   },value=>{detail.value=value});
 }
 function select(key:string){reads.cancel('detail');reads.cancel('versions');reads.cancel('comparison');tab.value=key;offset.value=0;detail.value=null;comparison.value=null;if(key==='compare')void loadVersions();else void load()}
+function openIteration(){
+ if(!summary.value)void load();
+ tab.value='iteration';detail.value=null;iterationOpen.value=true;
+}
+function closeIteration(){
+ iterationOpen.value=false;
+ if(tab.value==='iteration'){
+  tab.value='classes';offset.value=0;detail.value=null;
+  if(summary.value)void load();
+ }
+}
 function loadVersions(){return reads.run('versions',s=>api.versions(selection,versionPage.value,s),v=>{versions.value=v.items.filter(x=>x.id!==props.versionId);versionTotal.value=v.total})}
 function compare(n=0){if(!other.value)return;comparisonOffset.value=n;comparison.value=null;return reads.run('comparison',s=>api.compare(selection,other.value,s,n),v=>comparison.value=v)}
 function changeComparison(){reads.cancel('comparison');comparison.value=null;comparisonOffset.value=0}
@@ -67,7 +78,7 @@ const sampleKinds=['tp','fp','fn','wrong_class','localization','low_confidence',
 onMounted(()=>{
   const view=typeof route.query.view==='string'?route.query.view:'',requested=typeof route.query.issue==='string'?route.query.issue:'';
   if(view==='samples'){tab.value='samples';if(sampleKinds.includes(requested))issue.value=requested}
-  else if(view==='iteration'){tab.value='iteration'}
+  else if(view==='iteration'){tab.value='iteration';iterationOpen.value=true}
   void load();
 });
 </script>
@@ -75,7 +86,7 @@ onMounted(()=>{
 <div class="evaluation-actions actions">
  <el-button type="primary" @click="evaluationWorkspace=true">新建独立评测</el-button>
  <el-button link @click="evaluationWorkspace=true">评测历史</el-button>
- <el-button link :aria-pressed="tab==='iteration'" @click="select('iteration')">困难样本与继续训练</el-button>
+  <el-button link :aria-pressed="tab==='iteration'" @click="openIteration">困难样本与继续训练</el-button>
 </div>
 <nav aria-label="独立评测视图" class="evaluation-tabs actions">
  <el-button v-for="[key,label] in [['classes','类别指标'],['curves','PR 阈值曲线'],['confusion','混淆矩阵'],['samples','TP / FP / FN 样本'],['compare','版本对比']]" :key="key" text :aria-current="tab===key?'page':undefined" @click="select(key)">{{label}}</el-button>
@@ -86,8 +97,15 @@ onMounted(()=>{
  <ReadOnlyFacts :fields="[['评测状态',evaluationState(summary.evaluation?.status??summary.state)],['样本数',summary.evaluation?.image_count],['历史独立性',summary.evaluation?.historical_independence],...facts(summary.evaluation?.metrics).map(([key,value]):[string,unknown]=>[names[key]||key,value])]"/>
  <p v-if="!summary.evaluation_id">此记录没有可核验的冻结评测身份。</p>
  <details class="evaluation-evidence"><summary>冻结范围与评测协议</summary><ReadOnlyFacts :fields="[['冻结评测 ID',summary.evaluation_id],['快照',summary.evaluation?.snapshot_id],['数据集修订',summary.evaluation?.dataset_revision_id],['评测协议',summary.evaluation?.evaluation_protocol_id],['原始状态',summary.evaluation?.status??summary.state],...facts(summary.evaluation?.benchmark_scope)]"/></details>
-</section><TrainingIteration v-if="tab==='iteration'&&summary?.evaluation_id" :key="summary.evaluation_id" :evaluation-id="summary.evaluation_id"
- :project-id="projectId" :algorithm-id="algorithmId" :version-id="versionId"/>
+</section>
+<el-dialog v-model="iterationOpen" title="困难样本与继续训练" width="min(1240px,calc(100vw - 48px))" align-center append-to-body
+ class="training-iteration-dialog" :close-on-click-modal="false" @closed="closeIteration">
+ <TrainingIteration v-if="iterationOpen&&summary?.evaluation_id" :key="summary.evaluation_id" :evaluation-id="summary.evaluation_id"
+  :project-id="projectId" :algorithm-id="algorithmId" :version-id="versionId" dialog-mode/>
+ <el-alert v-else-if="!summary" title="正在读取当前版本的冻结评测。" type="info" :closable="false"/>
+ <el-alert v-else title="当前版本没有可核验的冻结评测，无法进入困难样本工作区。" type="warning" :closable="false"/>
+ <template #footer><el-button @click="iterationOpen=false">关闭</el-button></template>
+</el-dialog>
 <section v-if="tab!=='iteration'&&detail&&!reads.busy.detail"><p v-if="detail.message">{{detail.message}}</p><details v-if="detail.evaluation" class="evaluation-evidence"><summary>当前视图诊断</summary><ReadOnlyFacts :fields="[['读取状态',detail.state],['冻结评测 ID',detail.evaluation_id],...facts(detail.evaluation)]"/></details><div v-if="classId">类别筛选 {{classId}} <el-button @click="classId='';offset=0;load()">清除</el-button></div>
 <el-table v-if="tab==='classes'" max-height="min(48vh, 510px)" :data="records(detail.evaluation?.per_class)" empty-text="没有已记录类别指标"><el-table-column v-for="key in classMetrics" :key="key" :prop="key" :label="names[key]||key" :width="key==='label'?undefined:metricWidths[key]||72" :min-width="key==='label'?130:undefined" :show-overflow-tooltip="key==='label'"><template #default="{row}">{{row[key]??'未提供'}}</template></el-table-column><el-table-column label="诊断" width="216" fixed="right"><template #default="{row}"><div class="evaluation-diagnostic-actions"><el-button link @click="samples(row.class_id,'fp')">FP {{row.false_positive??'未提供'}}</el-button><el-button link @click="samples(row.class_id,'fn')">FN {{row.false_negative??'未提供'}}</el-button><el-button link @click="classId=String(row.class_id??'');select('curves')">曲线</el-button></div></template></el-table-column></el-table>
 <template v-if="tab==='curves'||tab==='confusion'"><NativeReportCharts :evaluation="detail.evaluation||{}"/><p>PR 为已记录置信度阈值采样，不等同 AP 积分曲线。</p><details><summary>原协议字段</summary><pre>{{detail.evaluation?.confidence_curve_protocol||detail.evaluation?.confusion_matrix}}</pre></details></template>

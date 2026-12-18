@@ -6,6 +6,7 @@ import {ElMessageBox} from 'element-plus';
 import {readWorkspaceSession,useWorkspace,workspaceActorKey} from './main';
 import {useReadScope} from '../composables/useReadScope';
 import MaterialPreview from '../components/MaterialPreview.vue';
+import WorkspacePageActions from '../components/WorkspacePageActions.vue';
 import {motherModelEvaluation,type EvaluationBatch,type EvaluationCreate,type EvaluationRun,
   type EvaluationSample,type EvaluationResult,type EvaluationMetricReport} from '../api/mother-model-evaluation';
 import {browseError} from '../api/model-browse';
@@ -219,6 +220,19 @@ function move(delta:number){
   if(!batch.value)return;
   sampleIndex.value=Math.max(0,Math.min(sampleIndex.value+delta,batch.value.samples.length-1));
 }
+function blockNavigationOverlay(){
+  return Array.from(document.querySelectorAll<HTMLElement>('.el-overlay,[role="alertdialog"],dialog[open],.el-message-box,.modal'))
+    .some(layer=>!layer.closest('[hidden],[aria-hidden="true"],[inert]')&&layer.getClientRects().length>0&&getComputedStyle(layer).visibility!=='hidden');
+}
+function evaluationSampleShortcut(event:KeyboardEvent){
+  if(event.defaultPrevented||event.isComposing||event.ctrlKey||event.metaKey||event.altKey)return;
+  if(event.key!=='ArrowLeft'&&event.key!=='ArrowRight')return;
+  if(!batch.value||!batch.value.samples.length||createOpen.value||reportsOpen.value||blockNavigationOverlay())return;
+  const target=event.target instanceof HTMLElement?event.target:null;
+  if(target?.closest('input,textarea,select,[contenteditable="true"],[role="textbox"],[role="combobox"],[role="spinbutton"]'))return;
+  event.preventDefault();
+  move(event.key==='ArrowLeft'?-1:1);
+}
 function selectFiles(event:Event){
   const input=event.target as HTMLInputElement;
   const chosen=Array.from(input.files||[]);
@@ -306,16 +320,20 @@ function download(){
 }
 let poll:number;
 onMounted(()=>{
+  window.addEventListener('keydown',evaluationSampleShortcut);
   if(!selectedBatch.value)void loadHistory();
   poll=window.setInterval(()=>{
     if(!document.hidden&&batch.value&&active(batch.value.status))void loadBatch();
   },3500);
 });
-onBeforeUnmount(()=>{window.clearInterval(poll);controller.abort();clearImages()});
+onBeforeUnmount(()=>{window.removeEventListener('keydown',evaluationSampleShortcut);window.clearInterval(poll);controller.abort();clearImages()});
 </script>
 
 <template>
  <section class="mme">
+  <WorkspacePageActions v-if="!selectedBatch">
+   <el-button type="primary" :disabled="!!pending||!!journalError" @click="openCreation">新建评测</el-button>
+  </WorkspacePageActions>
   <header class="mme-bar">
    <div class="mme-nav">
     <el-button v-if="selectedBatch" link type="primary" @click="locationFor()">评测历史</el-button>
@@ -326,8 +344,7 @@ onBeforeUnmount(()=>{window.clearInterval(poll);controller.abort();clearImages()
     <el-button v-if="selectedBatch" class="workspace-action-ghost" :loading="reads.busy.batch" @click="loadBatch">刷新批次</el-button>
     <el-button v-else class="workspace-action-ghost" :loading="reads.busy.history" @click="loadHistory()">刷新历史</el-button>
     <el-button v-if="batch?.runs.some(row=>stoppable(row.status))" type="danger" plain :disabled="busy" @click="cancel()">取消批次</el-button>
-    <el-button v-if="!selectedBatch" type="primary" :disabled="!!pending||!!journalError" @click="openCreation">新建评测</el-button>
-   </div>
+  </div>
   </header>
   <el-alert v-if="journalError" :title="journalError" type="error" :closable="false"/>
   <el-alert v-if="notice" :title="notice" type="info" :closable="false"/>

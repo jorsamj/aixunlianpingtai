@@ -150,7 +150,7 @@ class AiAnnotationService:
             ids.update(payload.image_ids)
             cursor = None
             while True:
-                page = repository.iter_filtered_ids({"query": payload.query,"labels":payload.labels, "annotation_state": payload.annotation_state,"partial_labels":[row["code"] for row in self._annotation_label_catalog(self.dependencies.get_project(project_id))] if payload.annotation_state=="partial" else ()}, cursor=cursor, limit=1000, include_total=cursor is None)
+                page = repository.iter_filtered_ids({"query": payload.query,"labels":payload.labels, "annotation_state": payload.annotation_state, "sample_kind": payload.sample_kind,"partial_labels":[row["code"] for row in self._annotation_label_catalog(self.dependencies.get_project(project_id))] if payload.annotation_state=="partial" else ()}, cursor=cursor, limit=1000, include_total=cursor is None)
                 if page.total > 200000:
                     raise ValueError("单任务最多200000张，请缩小筛选范围；未截断选择")
                 ids.update(page.items)

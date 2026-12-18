@@ -57,7 +57,7 @@ async function loadUploadSource(){
     if(!controller.signal.aborted)notice.value='保存位置读取失败，本次使用平台本地存储。';
   }
 }
-const materialQueryKeys=['query','label','annotation_state','processing_status','quality_status','storage_source_id','source_batch_id','created_from','created_to','dataset_id','page','layout','density','detail'];
+const materialQueryKeys=['query','label','annotation_state','sample_kind','processing_status','quality_status','storage_source_id','source_batch_id','created_from','created_to','dataset_id','page','layout','density','detail'];
 function materialsTarget(extra:Record<string,string|undefined>={}){
   const back=typeof route.query.back==='string'?route.query.back:'';
   if(back.startsWith('/projects/')){

@@ -3,6 +3,7 @@ import {computed,defineAsyncComponent,onBeforeUnmount,onMounted,reactive,ref,wat
 import {useRoute,useRouter} from 'vue-router';
 import {ArrowDown,Files,Upload} from '@element-plus/icons-vue';
 import MaterialLibrary from '../views/MaterialLibrary.vue';
+import WorkspacePageActions from '../components/WorkspacePageActions.vue';
 import MaterialBatchGovernance from '../components/MaterialBatchGovernance.vue';
 import MaterialDatasets from '../components/MaterialDatasets.vue';
 import type {MaterialContext,MaterialFilters,MaterialHistory,MaterialMemory} from '../types/materials';
@@ -34,7 +35,7 @@ const selectionKey=materialSelectionKey(actorKey,projectId);
 const storageFailed=ref(false);
 const aiHandoffError=ref('');
 const aiHandoffBusy=ref(false);
-const filterKeys=['query','annotation_state','processing_status','quality_status','storage_source_id','source_batch_id','created_from','created_to','dataset_id'] as const;
+const filterKeys=['query','annotation_state','sample_kind','processing_status','quality_status','storage_source_id','source_batch_id','created_from','created_to','dataset_id'] as const;
 const queryValue=(key:string)=>typeof route.query[key]==='string'?route.query[key] as string:'';
 const routeLabels=(()=>{const raw=route.query.label;const rows=Array.isArray(raw)?raw:typeof raw==='string'?[raw]:[];return [...new Set(rows.filter((value):value is string=>typeof value==='string'&&!!value.trim()))]})();
 const filters=Object.fromEntries(filterKeys.map(key=>[key,queryValue(key)])) as unknown as MaterialFilters;
@@ -78,6 +79,7 @@ const uploadMounted=reactive({images:false,zip:false});
 const uploadMountKey=ref(0);
 const uploadView=ref<{hasActiveWork?:()=>boolean}|null>(null);
 const uploadSources=ref<UploadSource[]>([]);
+let preserveUploadRuntime=false;
 
 function safeBackPath(value:unknown){
   if(typeof value!=='string'||!value.startsWith('/projects/'))return undefined;
@@ -141,7 +143,7 @@ function openUploadDialog(){
   uploadDialog.value=true;
 }
 function onUploadedSelection(ids:string[],revision:number){
-  uploadDialog.value=false;
+  closeUploadDialog();
   library.value?.restoreUploadedSelection(ids,revision);
 }
 function goUpload(kind:'images'|'zip',source?:string){
@@ -151,6 +153,28 @@ function goUpload(kind:'images'|'zip',source?:string){
   void loadUploadSources();
   uploadDialog.value=true;
 }
+function clearUploadRoute(){
+  if(route.query.upload===undefined&&route.query.target_storage_source_id===undefined)return;
+  const query={...route.query};delete query.upload;delete query.target_storage_source_id;
+  preserveUploadRuntime=true;
+  void router.replace({name:'materials',params:{projectId},query});
+}
+function closeUploadDialog(){uploadDialog.value=false;clearUploadRoute()}
+function applyUploadIntent(){
+  const intent=route.query.upload;
+  if(intent!=='1'&&intent!=='zip')return;
+  const requestedSource=typeof route.query.target_storage_source_id==='string'?route.query.target_storage_source_id:'';
+  if(intent==='zip')goUpload('zip');
+  else {if(requestedSource)uploadSource.value=requestedSource;openUploadDialog()}
+}
+watch(()=>route.query.upload,intent=>{
+  if(intent==='1'||intent==='zip')applyUploadIntent();
+  else{
+    if(uploadDialog.value)uploadDialog.value=false;
+    if(preserveUploadRuntime){preserveUploadRuntime=false;return}
+    uploadMounted.images=false;uploadMounted.zip=false;
+  }
+});
 watch(uploadKind,kind=>{uploadMounted[kind]=true});
 watch(uploadSource,(value,previous)=>{
   if(!uploadMounted.images||value===previous)return;
@@ -183,6 +207,9 @@ const context:MaterialContext={
       }
       current=value;
       const query=routeQuery(value);
+      if(route.query.upload==='1'||route.query.upload==='zip')query.upload=String(route.query.upload);
+      if(typeof route.query.target_storage_source_id==='string')query.target_storage_source_id=route.query.target_storage_source_id;
+      if(typeof route.query.job==='string')query.job=route.query.job;
       if(router.resolve({name:'materials',params:{projectId},query}).fullPath!==route.fullPath)
         void router.replace({name:'materials',params:{projectId},query});
     },
@@ -299,7 +326,7 @@ async function locationFor(action:string){
         if(!Number.isSafeInteger(snapshot.resultTotal)||!Number.isSafeInteger(snapshot.selectionRevision)||exclusions.length>10000)
           throw new Error('请刷新并重新全选筛选结果；AI 冻结范围最多支持 10000 张排除项。');
         const prepared=await freezeAiMaterials(projectId,{query:scope.query.trim(),labels:freezeLabels,
-          annotation_state:scope.annotation_state||null},{image_ids:[],excluded_image_ids:[]},controller.signal);
+          annotation_state:scope.annotation_state||null,sample_kind:scope.sample_kind||null},{image_ids:[],excluded_image_ids:[]},controller.signal);
         if(prepared.count!==snapshot.resultTotal||prepared.repository_revision!==snapshot.selectionRevision)
           throw new Error('筛选范围版本已变化，请刷新并重新全选筛选结果。');
         const summary=await summarizeAiMaterials(projectId,{image_ids:[],previous_ref:prepared.selection_ref,excluded_image_ids:exclusions},controller.signal);
@@ -347,16 +374,14 @@ function moreAction(command:string){
   if(command==='clear-project'){library.value?.openClearProject()}
 }
 onMounted(()=>{
-  if(route.query.upload!=='1')return;
-  openUploadDialog();
-  const query={...route.query};delete query.upload;
-  void router.replace({name:'materials',params:{projectId},query});
+  applyUploadIntent();
 });
 </script>
 
 <template>
   <MaterialLibrary ref="library" :context="context" :compact="compact" :restore-scroll="returnScroll" standalone delete-enabled @card="onCard" @bulk="onBulk">
     <template #actions>
+      <WorkspacePageActions>
       <div class="material-action-group" role="group" aria-label="素材操作">
         <el-button type="primary" :icon="Upload" @click="openUploadDialog">上传素材</el-button>
         <el-dropdown trigger="click" placement="bottom-end" popper-class="material-more-menu" @command="moreAction">
@@ -377,6 +402,7 @@ onMounted(()=>{
           </template>
         </el-dropdown>
       </div>
+      </WorkspacePageActions>
     </template>
     <template #notices>
       <el-alert v-if="storageFailed" title="浏览器无法保留选择，刷新或离开页面后需重新核对。" type="warning" :closable="false"/>
@@ -388,7 +414,7 @@ onMounted(()=>{
     :ids="governanceScope.ids" :filters="governanceScope.filters" :filter-exclusions="governanceScope.excluded" :filter-revision="governanceScope.revision" @changed="library?.refresh()" />
   <MaterialDatasets v-model:open="datasets" :project-id="projectId" :actor-key="actorKey"
     :selected="datasetSelection" :filters="datasetFilters" :filter-exclusions="datasetExclusions" @changed="library?.refresh()" />
-  <el-dialog v-model="uploadDialog" title="上传素材" width="min(780px,calc(100vw - 32px))" align-center append-to-body class="material-upload-dialog" :destroy-on-close="false">
+  <el-dialog v-model="uploadDialog" title="上传素材" width="min(780px,calc(100vw - 32px))" align-center append-to-body class="material-upload-dialog" :destroy-on-close="false" @close="clearUploadRoute">
     <div class="upload-kind-tabs" role="tablist" aria-label="上传方式">
       <button type="button" role="tab" :aria-selected="uploadKind==='images'" :class="{active:uploadKind==='images'}" @click="uploadKind='images'"><el-icon><Upload/></el-icon><span>图片上传</span></button>
       <button type="button" role="tab" :aria-selected="uploadKind==='zip'" :class="{active:uploadKind==='zip'}" @click="uploadKind='zip'"><el-icon><Files/></el-icon><span>ZIP 导入</span></button>
@@ -401,13 +427,13 @@ onMounted(()=>{
         </el-select>
         <el-alert v-if="uploadSourcesError" :title="uploadSourcesError" type="warning" :closable="false"/>
       </div>
-      <MaterialUploadView ref="uploadView" :key="'images-'+uploadMountKey" embedded :target-source="uploadSource" @close="uploadDialog=false" @selected="onUploadedSelection"/>
+      <MaterialUploadView ref="uploadView" :key="'images-'+uploadMountKey" embedded :target-source="uploadSource" @close="closeUploadDialog" @selected="onUploadedSelection"/>
     </div>
     <div v-if="uploadMounted.zip" v-show="uploadKind==='zip'" role="tabpanel" aria-label="ZIP 导入" class="upload-panel upload-panel-zip">
       <p class="upload-fixed-location">保存位置：<strong>平台本地存储</strong></p>
       <ZipImportView/>
     </div>
-    <template #footer><el-button @click="uploadDialog=false">关闭</el-button></template>
+    <template #footer><el-button @click="closeUploadDialog">关闭</el-button></template>
   </el-dialog>
 </template>
 
