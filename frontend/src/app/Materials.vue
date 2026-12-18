@@ -334,7 +334,9 @@ async function locationFor(action:string){
           throw new Error('当前筛选包含 AI 冻结接口未支持的条件，已保留当前选择。');
         if(!Number.isSafeInteger(snapshot.resultTotal)||!Number.isSafeInteger(snapshot.selectionRevision)||exclusions.length>10000)
           throw new Error('请刷新并重新全选筛选结果；AI 冻结范围最多支持 10000 张排除项。');
-        const freezeState=scope.annotation_state||(scope.sample_kind==='positive'?'annotated':scope.sample_kind==='negative'?'confirmed_empty':null);
+        if(scope.sample_kind==='positive')
+          throw new Error('正样本需要“正式已标注且框数大于 0”的精确成员条件。当前 AI 冻结合同不能只靠 annotation_state 表达这个筛选，已保留当前选择；请逐张或按页明确勾选后进入。');
+        const freezeState=scope.annotation_state||(scope.sample_kind==='negative'?'confirmed_empty':null);
         const prepared=await freezeAiMaterials(projectId,{query:scope.query.trim(),labels:freezeLabels,
           annotation_state:freezeState},{image_ids:[],excluded_image_ids:[]},controller.signal);
         if(prepared.count!==snapshot.resultTotal||prepared.repository_revision!==snapshot.selectionRevision)

@@ -81,7 +81,7 @@ const scopeOwned=!!actorKey&&inherited?.actorKey===actorKey&&inherited?.projectI
 const initialIds:string[]=fromSelected&&scopeOwned
   &&Array.isArray(inherited.imageIds)&&inherited.imageIds.length<=50000
   &&inherited.imageIds.every((id:unknown)=>typeof id==='string'&&!!id)?inherited.imageIds:[];
-const restored=fromFrozen&&scopeOwned&&typeof inherited.frozen?.selection_ref==='string'&&inherited.frozen.selection_ref
+const restored=fromFrozen&&materialFilters.sample_kind!=='positive'&&scopeOwned&&typeof inherited.frozen?.selection_ref==='string'&&inherited.frozen.selection_ref
   &&Number.isSafeInteger(inherited.frozen.count)&&Number.isSafeInteger(inherited.frozen.repository_revision)
   &&Array.isArray(inherited.exclusions)&&inherited.exclusions.length<=10000
   &&new Set(inherited.exclusions).size===inherited.exclusions.length&&inherited.frozen.count>inherited.exclusions.length
@@ -89,7 +89,7 @@ const restored=fromFrozen&&scopeOwned&&typeof inherited.frozen?.selection_ref===
   ?{frozen:inherited.frozen,exclusions:inherited.exclusions}:undefined;
 const handoffMissing=ref((fromSelected&&!initialIds.length)||(fromFrozen&&!restored));
 const materials=useAiCreateMaterials(projectId,controller,materialFilters,initialIds,restored);
-const {page,busy:scopeBusy,count,canFreeze,frozen,excluded,error:scopeError}=materials;
+const {page,busy:scopeBusy,count,canFreeze,freezeBlockReason,frozen,excluded,error:scopeError}=materials;
 const referenceIds=shallowRef(new Set<string>()),referenceCache=shallowRef(new Map<string,MaterialRow>()),previewId=ref(''),preview=shallowRef<CreatePreview>();
 const referenceRows=computed(()=>[...referenceIds.value].map(id=>referenceCache.value.get(id)).filter((row):row is MaterialRow=>!!row).map(row=>{
   const base=`/api/v61/projects/${encodeURIComponent(projectId)}/materials/${encodeURIComponent(row.id)}/content`;
@@ -403,7 +403,7 @@ onBeforeUnmount(()=>{window.removeEventListener('storage',journalChanged);window
         <el-button native-type="submit" :disabled="configLocked||scopeBusy">查询素材</el-button>
       </form>
       <p v-if="batch">按批次创建只处理导入报告中的待标注素材。</p>
-      <p v-else-if="!canFreeze">当前来源或质量筛选只支持逐张或本页选取。</p>
+      <p v-else-if="!canFreeze">{{ freezeBlockReason }}</p>
       <div class="create-actions material-scope-actions" role="group" aria-label="素材范围操作">
         <el-button :disabled="configLocked||scopeBusy||!page?.items.length||!!batch" @click="materials.selectPage">选本页</el-button>
         <el-button :disabled="configLocked||scopeBusy||!page?.total||!canFreeze||!!batch" @click="materials.freeze">冻结全部筛选结果</el-button>

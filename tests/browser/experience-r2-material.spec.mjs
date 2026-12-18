@@ -70,6 +70,14 @@ test('R2 material library: formal positive/negative tabs, multi-label, detail ta
   await expect(page.locator('.material-card')).toContainText(['positive-part.png', 'positive-bolt.png']);
   await expect(page.locator('.material-card')).not.toContainText(['confirmed-negative.png', 'unannotated.png']);
   await page.screenshot({path: info.outputPath('experience-r2-material-positive-filter-1440x900.png'), animations: 'disabled'});
+  await page.getByRole('button', {name: '更多选择', exact: true}).click();
+  await page.getByRole('menuitem', {name: '全选筛选结果', exact: true}).click();
+  await expect(page.locator('.selection-count')).toContainText('已选 2 张');
+  await page.getByRole('button', {name: 'AI 预标注', exact: true}).click();
+  await expect(page.getByRole('alert').filter({hasText: '正样本需要'})).toBeVisible();
+  await expect(page).not.toHaveURL(/create=1/);
+  await expect(page.locator('.selection-count')).toContainText('已选 2 张');
+  await page.getByRole('button', {name: '清除选择', exact: true}).click();
 
   const negativeRead = page.waitForResponse(response => {
     const url = new URL(response.url());

@@ -16,10 +16,14 @@ export function useAiCreateMaterials(projectId:string,controller:AbortController
   const frozen=shallowRef<{selection_ref:string;count:number}|undefined>(inherited?.frozen);
   const busy=computed(()=>!!(reads.busy.page||reads.busy.freeze));
   const count=computed(()=>(frozen.value?.count??0)-excluded.value.size+selected.value.size);
-  const canFreeze=computed(()=>{
+  const freezeBlockReason=computed(()=>{
     const {storage_source_id,source_batch_id,processing_status,quality_status,created_from,created_to,annotation_state}=filters.value;
-    return !storage_source_id&&!source_batch_id&&!processing_status&&!quality_status&&!created_from&&!created_to&&annotation_state!=='needs_review';
+    if(filters.value.sample_kind==='positive')return '正样本需要“正式已标注且框数大于 0”的精确成员；当前 AI 冻结合同不能只靠 annotation_state 表达，请逐张或选择本页明确勾选。';
+    if(storage_source_id||source_batch_id||processing_status||quality_status||created_from||created_to||annotation_state==='needs_review')
+      return '当前来源或质量筛选只支持逐张或本页选取。';
+    return '';
   });
+  const canFreeze=computed(()=>!freezeBlockReason.value);
   const warning=ref('');
   const error=computed(()=>warning.value||reads.errors.page||reads.errors.freeze);
   function load(number=1,scope=filters.value){
@@ -64,8 +68,9 @@ export function useAiCreateMaterials(projectId:string,controller:AbortController
   async function freeze(){
     if(busy.value||!page.value||!canFreeze.value)return;
     const scope=filters.value;
+    if(scope.sample_kind==='positive'){warning.value=freezeBlockReason.value;return;}
     await reads.run('freeze',async signal=>{
-      const freezeState=scope.annotation_state||(scope.sample_kind==='positive'?'annotated':scope.sample_kind==='negative'?'confirmed_empty':null);
+      const freezeState=scope.annotation_state||(scope.sample_kind==='negative'?'confirmed_empty':null);
       const result=await freezeAiMaterials(projectId,{
         query:scope.query,labels:[...new Set([...(scope.labels||[]),...(scope.label?.trim()?[scope.label.trim()]:[])])].filter(Boolean),annotation_state:freezeState,
       },{...input(),excluded_image_ids:[]},signal);
@@ -76,5 +81,5 @@ export function useAiCreateMaterials(projectId:string,controller:AbortController
       selected.value=new Set();members.value=new Set(matched);
     });
   }
-  return {page,frozen,excluded,busy,error,count,canFreeze,isSelected,setSelected,selectPage,clear,input,freeze,load};
+  return {page,frozen,excluded,busy,error,count,canFreeze,freezeBlockReason,isSelected,setSelected,selectPage,clear,input,freeze,load};
 }

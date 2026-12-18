@@ -78,3 +78,35 @@ def test_positive_and_negative_tabs_use_formal_ground_truth_only(client, seeded_
 
     invalid = client.get(base, params={"sample_kind": "all"})
     assert invalid.status_code == 422
+
+
+def test_historical_annotated_zero_box_is_positive_by_sample_kind_not_annotation_state(client, seeded_project):
+    project_id, _ = seeded_project
+    normal = _upload(client, project_id, "normal-positive.jpg")
+    legacy = _upload(client, project_id, "historical-zero-box.jpg")
+    app_module.write_annotation(project_id, normal["id"], [_box()], "annotated", annotation_scope=["fire"])
+    app_module.write_annotation(project_id, legacy["id"], [_box()], "annotated", annotation_scope=["fire"])
+    repository = app_module.material_store(project_id)
+    repository.patch({legacy["id"]: {"box_count": 0, "annotated": True, "annotation_state": "annotated"}})
+
+    base = f"/api/v61/projects/{project_id}/materials"
+    positive = client.get(base, params={"reader_view": "true", "page": "1", "page_size": "24", "sample_kind": "positive"})
+    assert positive.status_code == 200, positive.text
+    assert [row["id"] for row in positive.json()["items"]] == [normal["id"]]
+
+    ## The v60 public request has no sample_kind field. Dropping back to the
+    ## annotated state would include the historical zero-box row, so the UI
+    ## must fail closed instead of using that superset as a positive freeze.
+    annotated_state = client.post(
+        f"/api/v60/projects/{project_id}/annotation-selections",
+        json={"query": "", "labels": [], "annotation_state": "annotated",
+              "image_ids": [], "excluded_image_ids": []},
+    )
+    assert annotated_state.status_code == 200, annotated_state.text
+    assert annotated_state.json()["count"] == 2
+    schema = app_module.app.openapi()
+    submission = schema["paths"]["/api/v60/projects/{project_id}/annotation-selections"]["post"]
+    ref = submission["requestBody"]["content"]["application/json"]["schema"]["$ref"].split("/")[-1]
+    assert set(schema["components"]["schemas"][ref]["properties"]) == {
+        "labels", "query", "annotation_state", "previous_ref", "image_ids", "excluded_image_ids",
+    }
