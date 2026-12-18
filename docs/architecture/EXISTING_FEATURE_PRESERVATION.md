@@ -1,5 +1,14 @@
 # 既有功能保护与 Vue 试点边界
 
+## CL-AI-PRODUCT-EXPERIENCE-R2 最后一轮整改（2026-12-18，最新）
+
+- **保持一致**。唯一开发分支、Draft PR #18、VERSION `42.24.592`、原 API 路径/字段/语义、POST 复核通道、权限/项目隔离、正式 GT/CAS、冻结 Test 集合、训练/补数资格、原请求身份与回执校验、原生任务/转换/发布/存储 Owner 均未改。B 项沿用上一轮失败关闭：正样本全量 AI 冻结仍待独立授权，不新增 v60 字段或公开冻结接口。
+- **P1 · 发现差异 / 已补齐（复核弹窗看图）**。`NativeEvaluation.reviewTargetFor` 只接受 `frozenUrl` 验证通过的预览地址并携带原样本框级字段；`EvaluationSampleReview` 复用 `EvaluationSamplePreview` expanded，桌面两列、≤760px 单列，标题/Footer 可见、正文滚动，图片缺失/加载状态与复核表单同区。读取失败保留当前图并显示错误；失败/迟到响应不能覆盖新样本。结论：**发现差异（之前弹窗无图）+ 已补齐**。
+- **P1 · 发现差异 / 已补齐（原回执草稿保护）**。`EvaluationSampleReview.read` 不再将自行输入记为 baseline；只有验证通过的服务端反馈才更新 baseline 与读回状态。空回执/失败保留本地观察、说明和 dirty；可编辑持久记录保留未保存输入，confirmed 终态只读展示服务端结论；保存不同结论回填实际持久值。已测取消确认后原样本/原草稿不变，无额外 POST。结论：**发现差异（原空回执会清掉 dirty）+ 已补齐**。
+- **P1 · 发现差异 / 已补齐（关闭焦点）**。`NativeEvaluation` 移除 `closeReview` 固定 1000ms 延时，改为 `@close` 记关闭身份、`@closed`（Element Plus afterLeave）后清理 + Vue `nextTick` 回当前样本按钮；跨页按钮不存在回 `[data-review-list]`；避免旧延时抢新弹窗。`TrainingIteration` 的 viewer 旧 1000ms 同步改事件模型+可见状态，保留原验收。结论：**发现差异 / 已补齐**。
+- **P2 · 发现差异 / 已补齐（AI 确认页留白）**。`AiCreateDialog`/`AiAnnotationCreate` 解除外层 stretch 与 `max-height:none` 叠加，dialog 按内容贴合（1440 短确认页约 497px 而非 876px），`align-self:center`；长正文/提示词展开时仍由 `.create-scroll` 域内滚动，125%/150% Footer 可见；原有入口、三步动作、在途/待核保护未改。结论：**发现差异 / 已补齐**。
+- **尚未核实**。B 精确正样本冻结等待 Owner 独立授权；新增 11 张截图只做非空/尺寸/真实加载/DOM/交互自动证据（复核图与 AI 确认页），无独立人工目视；`SOFTWARE_ACCEPTANCE=LOCALLY_VERIFIED / CI_PENDING`、`PRODUCT_VISUAL_ACCEPTANCE=VISUAL_NOT_VERIFIED`、`FIELD_ACCEPTANCE=BLOCKED / 独立授权`。
+
 ## CL-AI-PRODUCT-EXPERIENCE-R2 独立验收收尾整改（2026-12-18，最新）
 
 - **保持一致**。菜单名称/分组/顺序、VERSION `42.24.592`、Draft PR #18、分支、原 API 路径/字段集合（A 只改内部适配器委托；B 不改 v60 公开请求字段）、项目隔离、正式 GT/CAS、原冻结引用/显式选择/排除项、提交待核/恢复身份、测试/训练数据隔离、任务/转换/发布/存储 Owner 均未改。新增的只有内部关键字委托、失败关闭提示、滚动/布局约束、既有详情的日志 Tab 入参、以及只读导航状态；不新增第二个图片查看器或第二套数据 Owner。

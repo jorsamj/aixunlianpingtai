@@ -325,3 +325,16 @@
 | `experience-r2-e-test-review-initial-1280x720.png`<br>`experience-r2-e-test-review-next-1280x720.png`<br>`experience-r2-e-test-review-cross-page-1280x720.png` | 独立 Test 样本复核 → 上一张/下一张、跨页 | 1280×720 / 100% 隔离前端夹具 | frame.png → ArrowRight frame-b.png → ArrowRight 跨 offset=20 frame-c.png；首尾禁用、筛选 `issue=low_confidence&sort=severity` 保留；脏草稿取消/接受确认和输入焦点保留在测试中 | `acfd66294478f875c65d00359dd09e170b1fd6ab` |
 | `experience-r2-e-hard-sample-eligible-initial-1280x720.png`<br>`experience-r2-e-hard-sample-eligible-next-1280x720.png`<br>`experience-r2-e-hard-sample-eligible-cross-page-1280x720.png` | 困难样本 → 挖掘可补充素材连续查看 | 1280×720 / 100% 隔离前端夹具 | 待挖掘素材-a → b → 跨 cursor 页 c；MaterialPreview 图加载、首尾按钮禁用，关闭回当前查看项触发按钮；勾选保留 | `acfd66294478f875c65d00359dd09e170b1fd6ab` |
 | `experience-r2-e-hard-sample-reviewed-initial-1280x720.png`<br>`experience-r2-e-hard-sample-reviewed-next-1280x720.png`<br>`experience-r2-e-hard-sample-reviewed-cross-page-1280x720.png` | 困难样本 → 已审核候选连续查看 | 1280×720 / 100% 隔离前端夹具 | 已审核候选-a → train-b → train-c → offset=24 已审核候选-d；跨页后返回 a，选择未变，关闭后回 a 触发按钮；既有采纳链与回执在本测试继续通过 | `acfd66294478f875c65d00359dd09e170b1fd6ab` |
+
+## 2026-12-18 · R2 最后一轮整改（新增 11 张，原 209 张保留，共 220 张）
+
+- 源码提交：P1 `e9120c1544929845760cb595a2372ec40fabcef5`；P2 `46042766e1cee10cb6d77330fbb02bd6efc07bd0`。证据/文档提交在其后；所有截图为隔离 HTTP 夹具/隔离测试服务器合成数据（不宣称真实推理、训练或硬件）。复核截图为 1280×720 / 100%；AI 正常宽度为 1440×900 / 100%，另两张为真实 Chrome 125%/150%（DPR 1.25/1.5）。
+- 本轮只做自动化非空/尺寸/真实加载/DOM 几何与业务断言；本会话无图像输入，未做独立人工目视，**`PRODUCT_VISUAL_ACCEPTANCE=VISUAL_NOT_VERIFIED`**。
+
+| 文件 | 页面 / 入口 | 视口与采集事实 | 业务状态 / 断言 | `source_commit_sha` |
+|---|---|---|---|---|
+| `experience-r2-final-review-initial-1280x720.png`<br>`experience-r2-final-review-next-1280x720.png`<br>`experience-r2-final-review-cross-page-1280x720.png` | 独立 Test 样本复核弹窗 → 同页/跨页切换 | 1280×720 / 100% 隔离夹具 | 弹窗内真实加载已校验 frame.png → frame-b.png → 跨 offset=20 frame-c.png（不同合成 SVG 内容）；图片 src 的 evaluation_id/image_id/SHA 与标题/框级诊断同步；上一张/下一张/左右键一致 | `e9120c1544929845760cb595a2372ec40fabcef5` |
+| `experience-r2-final-review-read-failure-1280x720.png`<br>`experience-r2-final-review-image-failure-1280x720.png` | 复核读取/图片失败状态 | 1280×720 / 100% | 503 相邻页保留当前 frame-b 与错误“已保留当前样本”，重试可到 frame-c；图片 503 显示冻结图片缺失状态，表单仍在；恢复后继续 | `e9120c1544929845760cb595a2372ec40fabcef5` |
+| `experience-r2-final-review-draft-retained-1280x720.png`<br>`experience-r2-final-review-persisted-recheck-1280x720.png`<br>`experience-r2-final-review-confirmed-1280x720.png` | 复核草稿、原回执回读与终态 | 1280×720 / 100% | 填“模型错误”+说明 → 核对原回执空 → 取消切换后原草稿保留（无 POST）；i2 持久记录回读保留本地“模型结果正确”+“保留的未保存输入”；i3 confirmed 只读展示服务端“困难样本/已确认说明”，控件隐藏 | `e9120c1544929845760cb595a2372ec40fabcef5` |
+| `experience-r2-final-ai-create-confirm-short-1440x900.png` | AI 创建确认页（短内容） | 1440×900 / 100% 隔离测试服务器 | step3 确认；dialog 高约 496.7px（原约 876px），footer 底与 dialog 底差 ≤8px，确认/上一步/取消在视口内 | `46042766e1cee10cb6d77330fbb02bd6efc07bd0` |
+| `experience-r2-final-ai-create-long-detail-125pct-1280x720.png`<br>`experience-r2-final-ai-create-long-detail-150pct-1280x720.png` | AI 创建模型/标签长配置与提示词展开 | 真实 Chrome 125%/150%，物理 1280×720 | 展开 6 行提示词与标签后 `.create-scroll` scrollHeight>clientHeight；三步 Footer 与 dialog 在视口内，上/下一步可达 | `46042766e1cee10cb6d77330fbb02bd6efc07bd0` |
