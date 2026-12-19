@@ -1,5 +1,12 @@
 # 既有功能保护与 Vue 试点边界
 
+## 托管并发基线补验（D1 SPA启动 / D2真实阶段窗口；2026-12-19，最新）
+
+- **保持一致**：同分支 `feature/external-algorithm-publishing`、PR #18 Open Draft、VERSION `42.24.592`、四份受保护未跟踪文档哈希；A/B/C 产品功能、E 旧菜单诊断与100 ms门槛未动；未改训练弹窗加载顺序/缓存/超时/设备探测命令/API路径/训练与上传业务 Owner/生产硬件；`MC_PERFORMANCE_DIAGNOSTICS` 关闭时 window/mark no-op、window_start仅额外 opt-in、原 import-timings/schema 关闭诊断保持原形；无新 workflow。
+- **D1 · 发现差异/已补齐（IMPLEMENTED + 本地缺SPA复现，HOSTED_PENDING）**：原 hosted `real-chrome-refresh` 只根 npm ci，缺干净 runner的 `/app` 真实构建，导致新基线 0 API 与超时且失败 JSON 不落盘。现只在该 job 加 frontend deps + actual build（既有离线校验保留）+index/本地JS断言，并补既有固定CPU torch/torchvision/ultralytics及隔离import验证；spec 做 `/app/` HTTP/HTML/local JS/真实浏览器 shell+API 预检，缺入口立即明确失败，不吞原异常；finally 必写/attach JSON与失败窄 artifact（JSON/png/trace）。本地正常入口200/mounted+API，临时移走构建复现500/立即失败并留存证据后恢复；未提交 dist、未mock SPA或切旧页面。
+- **D2 · 发现差异/已补齐（LOCALLY_VERIFIED_SMALL / HOSTED_PENDING）**：原仅粗 HTTP/Worker窗口，不能证明实际写入阶段相交。现沿用 performance_diagnostics opt-in 新增 wall epoch+monotonic `window/mark`：`upload.owner.write` 包真实 Material+Annotation commit（另有真实 HTTP窗口，两者身份绑定分开计数）；ZIP阶段 `zip.resolve/extract/publish/scan/import_write`、worker entry/claim与确认等待分开展示，opt-in windows写 import-timings schema3，SQLite锁等待/排队/上传传输ACK无证据保持UNKNOWN。本地单轮：upload真实owner写交集1个唯一GET（另HTTP交集21）、ZIP真实import_write交集3个唯一GET（粗worker lifetime10不用）；身份task/attempt/request/project对齐、同runner epoch基准。创建壳可见约227–252ms；配置可操作/设备读取完成/提交可核验约2390–2464ms（当前`ready`前不渲染表单，它们是同一tick，不假设设备loading/failure就绪），device子进程占99.86–99.91%，真实CPU runtime OK仅本地（hosted固定版本耦合待最终SHA）；未以粗窗口/无效样本/单轮小样本宣布生产SLO。
+- **尚未核实**：最终SHA hosted实际通过/失败的准确 workflow/run/artifact状态（推送后单次查询）、Linux runner真实 `/app`预检+三场景、固定CPU依赖与设备可用性、极端/重复样本与生产并发/SLO（NOT_VERIFIED）、锁等待/排队/上传传输ACK细分；`SOFTWARE_ACCEPTANCE=LOCALLY_VERIFIED / CI_PENDING`；`PRODUCT_VISUAL_ACCEPTANCE=VISUAL_NOT_VERIFIED`；`FIELD_ACCEPTANCE=BLOCKED / 独立授权`；A真实SDK/BM1688 `HARDWARE_PENDING`。
+
 ## 旧版行尾菜单 CI 诊断与上传/训练并发第二阶段（E、D；2026-12-19，最新）
 
 - **保持一致**：唯一分支/PR #18 Draft/VERSION `42.24.592`/四份受保护未跟踪文档哈希未改；未改菜单名称/分组/顺序/旧版 `row-action-menu.js`/`algorithm-list-runtime.js` 运行时；未改 API 路径、响应结构/状态/权限、训练创建/任务/报告字段/默认值与 Train/Val/Test，未改缓存、超时、设备探测行为、SQLite Owner、后台调度、Worker/TaskRepository 安全核心、生产或硬件。`MC_PERFORMANCE_DIAGNOSTICS` 关闭时设备计时为 no-op，返回 JSON 与原路径保持；新增 hosted 入口只复用既有读/上传/持久 server-ZIP Worker 与 `task_worker` CLI，不新增业务 Owner/重复 workflow。
