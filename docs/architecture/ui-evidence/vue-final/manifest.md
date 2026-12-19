@@ -353,3 +353,24 @@
 | `experience-r2-readable-review-cross-page-1280x720.png` | 跨 offset=20 `frame-c.png` / id `i3`；紫底、紫菱形（GT 292,48–588,280）、橙圆角块（预测 62,198–232,308，27.0%） | 640×360 natural；1280×720 视口；跨页同一冻结 evaluation id、标题/图/SHA/请求同步 | 同上 |
 
 内容 SHA256（同时用于 `preview_url.expected_sha256`、`image_content_sha256`、持久 `input_sha256`）：`frame.png` `8d16223aba18c2ef2c58eef145756c9dcde44c2c040169baf2b04bd1efddf1f9`；`frame-b.png` `b1812ffbcd20004b06189b5294f9d93032269a4a364b3ebd062d376b537fbb1c`；`frame-c.png` `913ae4637e27d4fcf7684bd0e00d3c6d2d33235436cc6b9501314c41d67f5dcd`。
+
+## 2026-12-19 · R2 v61 正样本跨页冻结与追加取消（新增 10 张，原 223 张保留，共 233 张）
+
+- 采集源码：后端/合同/API 测试 `d6cbbd8be75ed1ec39ee55a9f8c26c03bd2df9f7`；前端 v61 状态/UI 与浏览器测试 `a7c7d1f1611abc55f48662881618c4a604d0a312`。采集命令：`npx playwright test --config playwright.config.mjs tests/browser/ai-positive-selection-v61.spec.mjs --reporter=line`（真实 Chrome，channel chrome，1280×720 视口、默认 DPR、1280×720 PNG）。隔离真实后端：新项目两层标签 part/bolt，49 张正式 `annotated` + box_count>0 正样本分两页（page_size 48，48+1）；冻结后另上传并正式标注 2 张正样本作明确追加；弹窗内冻结使用 3 张正样本与 1 张未标注。无假接口，CSS 证据为实际页面截图而非仅 DOM。
+- 证据范围：覆盖素材库正样本 Tab 跨页全选/排除 → AI 创建弹窗初始冻结；逐张取消/恢复；取消本页与选本页（一次净变化）；换筛选后选本页追加 2 张；又换回原基线页在第二页重新勾选被排除项；改变已核对范围后必须重新发布确认；最终 edited 引用通过 v60 创建任务且只受理一次；另有 AI create 对话框内 `sample_kind=positive` 冻结与替换确认（取消不替换/接受才替换）。自动化验证到成员集合、数量、状态、请求体、一次任务、不同 request_id/selection_ref 与 revision 边界；**未独立人工目视**（`VISUAL_NOT_VERIFIED`）。
+- 关键请求边界：初始 baseline `count=49`（完整筛选基线，manifest 实际成员全量，`excluded_count=1`、`effective_count=48`、`repository_revision` 原观测）；首次 edited 追加 2 张、排除 0 → `count=51`，request/baseline 不同；回到编辑取消第二页基线成员后再次确认 → 新 request_id / 新 selection_ref、`count=50`、`excluded_count=1`、`added_count=2`、`repository_revision` = 上传后的最新观测；UI 最终任务体 `image_ids=[]`、无 `excluded_image_ids`、只带最终 `selection_ref`，POST 一次 202。
+
+| 文件 | 状态/可见证据 | `source_commit_sha` |
+|---|---|---|
+| `v61-material-cross-page-second-page-1280x720.png` | 正样本筛选第二页，仅最后一张 `v61-positive-49.png`；证明 49 张跨两页 | `a7c7d1f1611abc55f48662881618c4a604d0a312` |
+| `v61-material-cross-page-full-selection-1280x720.png` | 第二页全选筛选结果后排除 1 张，素材库计数 `已选48 · 已排除1` | 同上 |
+| `v61-cross-page-initial-frozen-1280x720.png` | 进入 AI 创建初始冻结：`已选48 · 已排除1 · 已冻结基线49`；当前页 checkbox 状态来自 baseline 成员核对 | 同上 |
+| `v61-single-exclude-1280x720.png` | 逐张取消第一页基线成员：`已选47 · 已排除2`，该行 checkbox 未勾选 | 同上 |
+| `v61-single-restore-1280x720.png` | 重新勾选同一基线成员后恢复 `已选48 · 已排除1`，没有重复计数 | 同上 |
+| `v61-page-exclude-1280x720.png` | `取消本页` 一次排除当前页 48 张基线成员：`已选0 · 已排除49`，其他页保持、空范围暂不创建 | 同上 |
+| `v61-filter-explicit-add-page-1280x720.png` | 换 query 到 `v61-extra` 只展示新素材，点 `选本页` 明确追加 2 张：`已选50 · 已排除1 · 已明确追加2` | 同上 |
+| `v61-final-review-summary-before-change-1280x720.png` | 首次进入核对：edited `count51`、`范围不完整 51 张`；之后回编辑变更范围，此确认必须失效 | 同上 |
+| `v61-final-review-summary-1280x720.png` | 返回原基线页在第二页重新勾回被排除项后又排除该基线成员，重新 edited `count50`、新 request/reference；当前摘要 `范围不完整 50 张` | 同上 |
+| `v61-ai-create-inside-positive-freeze-1280x720.png` | AI 创建弹窗内（先单张进入后清除、选本页内冻结）以 `sample_kind=positive` 冻结 3 张，`已冻结基线3`；历史/未标注不进入 | 同上 |
+
+本轮证据无需更改旧 1×1 复核图边界；原 220 张 + 上一轮 3 张可读复核 = 223 全部保留，新总 233。`PRODUCT_VISUAL_ACCEPTANCE=VISUAL_NOT_VERIFIED`（无独立人工目视）；`SOFTWARE_ACCEPTANCE=LOCALLY_VERIFIED / CI_PENDING`；`FIELD_ACCEPTANCE=BLOCKED / 独立授权`。

@@ -1,6 +1,15 @@
 # 既有功能保护与 Vue 试点边界
 
-## CL-AI-PRODUCT-EXPERIENCE-R2 CI 失败与复核图片收尾（2026-12-19，最新）
+## CL-AI-PRODUCT-EXPERIENCE-R2 v61 正样本跨页冻结与追加取消（2026-12-19，最新）
+
+- **保持一致**。唯一 `feature/external-algorithm-publishing`、PR #18 Draft、VERSION `42.24.592`；四份保护文档与既有 Task/GT/训练/删除/存储/发布 Owner 未改。**旧 v60 `AnnotationSelectionReq`、annotation-selections/summary/membership、AI task 原创建请求/响应字段与语义保持不变**，旧引用可继续被 v60/任务读取；未给 v60 增加 `sample_kind`，未改既有训练选择/素材删除/正式人工标注共享规则。授权只扩大 AI 自有 v61 版本化素材冻结入口及前端，不新增 task 安全核心、生产操作或跨项目/账号权限。
+- **发现差异（v60 无法表达正样本精确谓词）/ 已补齐**。旧 Vue AI 创建对 `sample_kind=positive`、来源/质量等筛选失败关闭；本轮按书面授权新增 `POST /api/v61/projects/{project_id}/annotation-selections`、`GET .../by-request/{request_id}` 与严格 filtered/edited 合同。`MaterialCatalogService.material_filters_v61` 让素材目录 list/IDs/counts 与冻结复用同一规范谓词（partial_labels 与 legacy ZIP 服务器解析，客户端不能送内部字段）；正样本过滤只含正式 annotated 且 box_count>0，按 cursor 跨页服务端整集合冻结，200000/增量/排除上限与原规则一致，空集/截断/不支持条件显式失败。
+- **发现差异（旧冻结一次性范围、无追加编辑）/ 已补齐**。新 `AiAnnotationSelectionReceipt` 区分原 filtered 基线、edited 最终引用与当前选择；前端 `useAiCreateMaterials` 维持基线回执/明确追加/基线排除唯一状态，`setSelected` 往返、`选本页` 与 `取消本页` 一次净变更（不逐行写网络）、翻页/换筛选保留、成员未读完成不反转勾选且过期响应不覆盖；`Materials.vue` 以真实筛选+revision+原排除发起 filtered 并保留失败/未知原选择；AI 创建内“冻结全部筛选结果”再次换条件需确认替换，成功才替换。确认前无净增量复用基线，有增量只发一次 edited；范围/配置变化清确认与在途，重新核对必换新 request/reference；最终 v60 任务只传最终 selection_ref，不重复传已写入的增量。
+- **保持一致（幂等/归属/旧引用保护）**。v61 请求以 UUID4 绑定 project、服务端 actor、mode、规范化 filters、expected revision、基线及增量摘要；同请求成功重放返回原 selection_ref，同 ID 改内容/归属/用途 409，GET 只认同 actor/project/v61 类型其他 404；`edited` 只接同 actor 的原始 v61 filtered previous_ref，拒绝 derived/旧 v60 引用，不扫描隐式新成员；revision 变化旧 expected 409并保留用户编辑，显式追加/排除重验真实成员/资格，最终范围不允许空/超限/跨项目。旧来源不可靠/旧形状 history frozen、跨项目或账号切换仍不允许继承。
+- **v60 任务消费与历史不可变。** 既有 `create_annotation_task` 验证 v61 引用的 project/actual members/count/sha/revision 后冻结 `image_ids`，并记录原 `selection_ref`/摘要；确认后 revision 变化拒绝新提交回到核对，不能按筛选条件自动重冻。已受理 task、旧基线/edited/filtered 引用后续编辑不改写（API 实测）。旧 v60 自由选择（逐张/本页/已有引用）路径保留。
+- **证据与尚未核实**。`npm run build --prefix frontend` 通过；后端 v61+API 合同定向组合 11 passed、前端 mock 3 passed、真实后端 Chrome 相关组合 5 passed（新 v61 两测 2 passed）。新增真实模块截图 10 张，总 233；source commit 见 handoff/manifest。仅隔离夹具 LOCALLY_VERIFIED，CI_PENDING；有真实截图/几何/请求/DOM断言但未独立人工目视，`PRODUCT_VISUAL_ACCEPTANCE=VISUAL_NOT_VERIFIED`；真实 field/生产/训练/发布/硬件 `FIELD_ACCEPTANCE=BLOCKED / 独立授权`。
+
+## CL-AI-PRODUCT-EXPERIENCE-R2 CI 失败与复核图片收尾（2026-12-19，上一轮）
 
 - **保持一致**。A 仅修正清洗丢 ACK 的测试时序（`NativeCleaning.vue` 未改）；确认/删除/保留接口、原请求身份、删除计划与项目隔离不变。C 仅补测试夹具/证据，既有 `EvaluationSampleReview.vue`/`EvaluationSamplePreview.vue` 未改。B 修复只扩大原点击守卫的 Element 判定，不隐藏 overlay、不改全局 pointer-events、不改其他 Dialog 生命周期、权限或敏感合同；四份保护文档未改。
 - **A · 发现差异（证据夹具抢跑）/ 已修正用例**。原两条用例在真实确认服务端回执前就点刷新/读 `/result`，且可能撞上 catch/finally 的 `refreshing` 单飞刷新。修正为 `route.fetch` 后校验真实成功回执并在 `route.abort('failed')` 完成后发出测试可等待信号；先独立读取原 task `done`，再等内部刷新 list/result 及 loading 结束，然后实际点击“刷新任务”等 list 响应；删除/保留确认计数与最终 `done`、素材结果/字节、回执与隔离断言均保留。结论：**夹具抢跑；UI 行为保持一致**。
