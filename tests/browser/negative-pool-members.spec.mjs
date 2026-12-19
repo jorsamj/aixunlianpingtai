@@ -76,6 +76,7 @@ test('real SQLite category catalog searches 100 and 300 entries and recovers the
  await page.screenshot({path:info.outputPath('real-category-search-100-1280x720.png'),animations:'disabled'});
  await filter.press('ArrowDown');
  await filter.press('Enter');
+ await filter.press('Escape');
  await page.getByRole('button',{name:'查询',exact:true}).click();
  await expect(page.locator('[aria-label="已应用筛选"]')).toContainText(nameAt(99));
 

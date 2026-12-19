@@ -31,7 +31,7 @@ const poolScope=computed(()=>{
   if(!poolAllowed.value)return '';
   return source.value==='ordinary'?'':source.value;
 });
-const sourceLabel=(value:string)=>value==='project'?'项目公共负样本池':value==='algorithm'?'当前算法负样本池':'普通素材';
+const sourceLabel=(value:string)=>value==='project'?'项目公共负样本池':value==='algorithm'?'历史算法负样本池':'普通素材';
 // The training-history policy is one draft-level contract; the picker only makes
 // it visible (including for pool negatives) instead of introducing a second one.
 const historyPolicyLabel=computed(()=>String(props.identity.history_policy||'new_for_algorithm')==='include_history'
@@ -94,7 +94,7 @@ function saveEdit(value:any){
   summary.value=null;
   refreshFrozenSources();
 }
-const labelFilter=ref(''),annotationFilter=ref(props.positiveOnly?'annotated':''),poolCategory=ref('');
+const labelFilter=ref(''),annotationFilter=ref(props.positiveOnly?'annotated':''),poolCategory=ref<string[]>([]),poolCategoryDraft=ref<string[]>([]);
 const annotationLabels:Record<string,string>={annotated:'已标注',unannotated:'未标注',confirmed_empty:'正式确认零框',partial:'范围不完整',needs_review:'待审核'};
 const roleLabels:Record<string,string>={positive:'正样本',confirmed_negative:'已确认负样本',pending_negative:'待确认负样本',pending_review:'待审核',ineligible:'资格不足'};
 const categories=ref<{id:string;name:string;enabled:boolean}[]>([]);
@@ -184,7 +184,7 @@ const scopeSummary=computed(()=>reference.value
   ?`已选 ${count.value} 张 · 已排除 ${edit.value?.excluded.length||0} 张${editSource.value?' · 来源 '+sourceLabel(editSource.value):''}${selected.value.size?` · 另选 ${selected.value.size} 张待合并`:''}`
   :frozenEntries.value.length
     ?`已冻结来源合计 ${frozenSum.value} 张 · ${frozenEntries.value.map(([kind,info])=>`${sourceLabel(kind)} ${info.count} 张`).join(' · ')}${selected.value.size?` · 另选 ${selected.value.size} 张待合并`:''}`
-    :`已选 ${dedupCount.value} 张 · 普通素材 ${sourceCounts.value.ordinary} 张 · 项目公共负样本池 ${sourceCounts.value.project} 张 · 当前算法负样本池 ${sourceCounts.value.algorithm} 张 · 去重后 ${dedupCount.value} 张`);
+    :`已选 ${dedupCount.value} 张 · 普通素材 ${sourceCounts.value.ordinary} 张 · 项目公共负样本池 ${sourceCounts.value.project} 张${sourceCounts.value.algorithm?` · 历史算法负样本池 ${sourceCounts.value.algorithm} 张`:''} · 去重后 ${dedupCount.value} 张`);
 const settledCount=computed(()=>settledFrozenEdit(edit.value)?.count||0);
 const confirmedCount=computed(()=>edit.value?.confirmed?.receipt.count||0);
 const unconfirmedEdit=computed(()=>Boolean(confirmedCount.value)&&!settledCount.value);
@@ -199,7 +199,12 @@ async function loadCategories(){
  try{const value=await request<{items:typeof categories.value}>(`/api/v61/projects/${encodeURIComponent(props.projectId)}/negative-pool/categories`,{signal:controller.signal});categories.value=value.items;}
  catch(cause){if(!controller.signal.aborted)error.value=(cause as Error).message;}
 }
-const poolFilters=()=>poolScope.value?{negative_pool_only:true,negative_pool_scope:poolScope.value,negative_category_ids:poolCategory.value?[poolCategory.value]:[]}:{};
+const poolFilters=()=>poolScope.value?{negative_pool_only:true,negative_pool_scope:poolScope.value,negative_category_ids:[...poolCategory.value].sort()}:{};
+function applyPoolFilters(){
+  poolCategory.value=[...new Set(poolCategoryDraft.value.filter(Boolean))].sort();
+  page.value=1;
+  void load();
+}
 async function loadMembership(ids:string[]){
   membershipReady.value=false;
   parentExpired.value=false;
@@ -430,12 +435,13 @@ void load();
 </script>
 <template><section class="training-materials">
 <el-alert v-if="error" :title="error" type="error" :closable="false"/>
-<form @submit.prevent="page=1;load()">
+<form @submit.prevent="applyPoolFilters">
  <el-select v-if="poolAllowed" :model-value="source" aria-label="素材来源" :title="sourceLabel(source)" :disabled="busy" @change="changeSource">
-  <el-option v-if="!poolOnly" value="ordinary" label="普通素材"/><el-option value="project" label="公共池"/><el-option value="algorithm" label="算法池"/>
+  <el-option v-if="!poolOnly" value="ordinary" label="普通素材"/><el-option value="project" label="公共池"/>
+  <el-option v-if="source==='algorithm'" value="algorithm" label="历史算法负样本池" disabled/>
  </el-select>
  <el-input v-model="query" aria-label="图片名称" placeholder="搜索图片名称" :disabled="busy"/>
- <NegativeCategorySelect v-if="poolScope" v-model="poolCategory" :categories="categories" label="负样本分类"/>
+  <NegativeCategorySelect v-if="poolScope" v-model="poolCategoryDraft" :categories="categories" label="负样本分类" multiple placeholder="全部分类（可多选）"/>
  <el-select v-model="annotationFilter" aria-label="标注状态"><el-option value="" label="全部标注状态"/><el-option value="annotated" label="已标注"/><el-option value="confirmed_empty" label="正式确认零框"/><el-option value="unannotated" label="未标注"/></el-select>
  <el-select v-model="sort" aria-label="素材排序"><el-option value="newest" label="最近加入"/><el-option value="oldest" label="最早加入"/></el-select>
  <el-button native-type="submit" :disabled="busy">搜索</el-button>

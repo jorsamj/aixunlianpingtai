@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import NegativeCategorySelect from '../components/NegativeCategorySelect.vue';
 import {computed,onBeforeUnmount,ref,watch} from 'vue';
+import {useRoute,useRouter} from 'vue-router';
 import {materialsApi} from '../api/materials';
 import {readWorkspaceSession,useWorkspace,workspaceActorKey} from './main';
 import MaterialPreview from '../components/MaterialPreview.vue';
 import NegativePoolCategories from './NegativePoolCategories.vue';
 import type {MaterialRow} from '../types/materials';
 import {request} from './http';
+import {confirmMaterialSelection,readMaterialSelection,saveMaterialSelection} from './material-selection';
 
 type Category={id:string;name:string;enabled:boolean;material_count?:number};
 type PoolRow=MaterialRow&{negative_pool?:{categories?:Category[];review_status?:string;joined_at?:string;qualification?:string}};
@@ -15,6 +17,20 @@ type Receipt={project_id:string;operation_id:string;operation_kind:string;action
 type AnnotationConflict={image_id:string;version:number;box_count:number};
 const {projectId}=defineProps<{projectId:string}>();
 const project=encodeURIComponent(projectId),workspace=useWorkspace(),actorKey=workspace.actorKey;
+const route=useRoute(),router=useRouter();
+const singleMaterial=typeof route.query.material_id==='string'&&route.query.material_id.trim()?route.query.material_id.trim():'';
+let presetMaterialSelection:{ids:string[];revision:number}|undefined;
+let presetSelectionProblem='';
+if(!singleMaterial){
+ try{
+  const stored=readMaterialSelection(actorKey,projectId);
+  if(stored&&stored.ids.length<=200)presetMaterialSelection={ids:[...stored.ids],revision:stored.revision};
+  else if(stored)presetSelectionProblem='原素材选择超过一次入池 200 张上限，请返回素材库重新选择。';
+ }catch{presetSelectionProblem='原素材选择无法读取，请返回素材库重新选择。'}
+}
+let bulkSelectionOrigin=presetMaterialSelection?{ids:[...presetMaterialSelection.ids],revision:presetMaterialSelection.revision}:undefined;
+let initialSelectionPending=Boolean(singleMaterial||presetMaterialSelection);
+const initialSelected=[...new Set(singleMaterial?[singleMaterial]:presetMaterialSelection?.ids||[])];
 const base=`/api/v61/projects/${project}/negative-pool`;
 const key=actorKey?'public-negative-pool:v2:'+JSON.stringify([actorKey,projectId]):'';
 const selectionKey=key?key+':member-selection':'';
@@ -33,9 +49,9 @@ async function openPreview(row:PoolRow){
   if(epoch===previewEpoch&&!controller.signal.aborted)detail.value=value;
  }catch(cause){if(epoch===previewEpoch&&!controller.signal.aborted)previewError.value=(cause as Error).message}
 }
-const categories=ref<Category[]>([]),rows=ref<PoolRow[]>([]),selected=ref<string[]>([]),assigned=ref<string[]>([]);
+const categories=ref<Category[]>([]),rows=ref<PoolRow[]>([]),selected=ref<string[]>(initialSelected),assigned=ref<string[]>([]);
 const selectedPanel=ref(false),selectedRows=ref(new Map<string,PoolRow>());
-const page=ref(1),pageSize=ref(48),total=ref(0),hasNext=ref(false),loaded=ref(false),revision=ref('0'),query=ref(''),category=ref(''),review=ref(''),catalog=ref(false);
+const page=ref(1),pageSize=ref(48),total=ref(0),hasNext=ref(false),loaded=ref(false),revision=ref('0'),query=ref(''),categoryIds=ref<string[]>([]),uncategorized=ref(false),review=ref(''),catalog=ref(Boolean(initialSelected.length));
 const categoryBusy=ref(false),categoryManaging=ref(false),categoryError=ref(''),busy=ref(false),error=ref(''),message=ref(''),pending=ref<Packet|null>(null);
 const categoryRevision=ref('');
 const confirmation=ref<Packet['action']|null>(null);
@@ -54,9 +70,10 @@ watch([rows,selected],([pageRows,ids])=>{
 });
 const totalPages=ref(1);
 const pageCurrent=ref(false);
-const selectionNote=ref('');
-const applied=ref({query:'',category:'',review:''});
-const currentFilter=()=>JSON.stringify([applied.value.query,applied.value.category,applied.value.review]);
+const selectionNote=ref(presetSelectionProblem);
+const applied=ref<{query:string;categoryIds:string[];uncategorized:boolean;review:string}>({query:'',categoryIds:[],uncategorized:false,review:''});
+const currentFilter=()=>JSON.stringify([applied.value.query,[...applied.value.categoryIds].sort(),applied.value.uncategorized,applied.value.review]);
+const categoryName=(id:string)=>categories.value.find(row=>row.id===id)?.name||id;
 let selectionScope:{filter:string;revision:string}|undefined;
 watch(selected,ids=>{
  if(!selectionKey||catalog.value||!pageCurrent.value||!selectionScope?.revision)return;
@@ -78,6 +95,7 @@ try{
    journalIssue.value='检测到无法确认账号的旧公共池回执，请先核对原操作。';
  }
 }catch{journalIssue.value='公共池回执记录不可读取，请先核对原操作。'}
+watch(categoryIds,ids=>{if(ids.length)uncategorized.value=false;});
 let browseController:AbortController|null=null,browseSeq=0;
 async function run(action:()=>Promise<void>){
  if(busy.value)return;
@@ -97,10 +115,28 @@ async function fetchCategories(signal:AbortSignal=controller.signal){
   throw error;
  }finally{categoryBusy.value=false}
 }
-function clearFilter(field:'query'|'category'|'review'){
- const next={...applied.value,[field]:''};
- query.value=next.query;category.value=next.category;review.value=next.review;
- void browse();
+function clearFilter(field:'query'|'review'){
+ applied.value={...applied.value,[field]:''};
+ query.value=applied.value.query;review.value=applied.value.review;
+ void browse(1);
+}
+function clearDraftCategories(){
+ categoryIds.value=[];uncategorized.value=false;
+}
+function removeAppliedCategory(id:string){
+ const next=applied.value.categoryIds.filter(value=>value!==id);
+ applied.value={...applied.value,categoryIds:next};
+ categoryIds.value=[...next];
+ void browse(1);
+}
+function clearUncategorized(){
+ applied.value={...applied.value,uncategorized:false};uncategorized.value=false;
+ void browse(1);
+}
+function clearAppliedCategories(){
+ applied.value={...applied.value,categoryIds:[],uncategorized:false};
+ categoryIds.value=[];uncategorized.value=false;
+ void browse(1);
 }
 type PoolPage={project_id?:string;items?:PoolRow[];total?:number;page?:number;page_size?:number;total_pages?:number;has_next?:boolean;negative_pool_revision?:string;material_revision?:number;annotation_revision?:number};
 // A page read is pure: it validates the whole response and returns the truth, so
@@ -108,8 +144,11 @@ type PoolPage={project_id?:string;items?:PoolRow[];total?:number;page?:number;pa
 async function readRows(signal:AbortSignal,pageNumber:number,requestedSize:number){
  const filter=applied.value;
  const q=new URLSearchParams({reader_view:'true',page:String(pageNumber),page_size:String(requestedSize),query:filter.query});
- if(!catalog.value&&filter.category)q.set('category_id',filter.category);
- if(!catalog.value&&filter.review)q.set('review_status',filter.review);
+  if(!catalog.value){
+   for(const category of filter.categoryIds)q.append('category_id',category);
+   if(filter.uncategorized)q.set('uncategorized','true');
+   if(filter.review)q.set('review_status',filter.review);
+  }
  const result=await request<PoolPage>((catalog.value?`/api/v61/projects/${project}/materials`:base)+'?'+q,{signal});
  if(result.project_id!==projectId)throw new Error('素材项目不一致');
  if(!Array.isArray(result.items))throw new Error('素材列表响应格式无效');
@@ -135,19 +174,52 @@ async function loadRows(signal:AbortSignal,pageNumber=page.value,requestedSize=p
  const filter=currentFilter();
  const value=await readRows(signal,pageNumber,requestedSize);
  if(signal.aborted)return;
+ if(catalog.value&&initialSelectionPending){
+  initialSelectionPending=false;
+  if(presetMaterialSelection){
+   try{
+    const verifiedRevision=await confirmMaterialSelection(projectId,presetMaterialSelection.ids,signal);
+    if(signal.aborted)return;
+    if(verifiedRevision!==presetMaterialSelection.revision){
+     selected.value=[];bulkSelectionOrigin=undefined;
+     selectionNote.value='素材库修订已变化，请返回素材库重新选择。';
+    }
+   }catch(cause){
+    if(signal.aborted)return;
+    selected.value=[];bulkSelectionOrigin=undefined;
+    selectionNote.value='原素材选择无法核对，请返回素材库重新选择。';
+   }
+  }
+ }
  if(!catalog.value&&(!selectionScope||selectionScope.filter!==filter||selectionScope.revision!==value.revisionKey)){
-  selected.value=[];
-  if(selectionKey&&value.revisionKey)try{
+  let nextSelection:string[]=[];
+  if(initialSelectionPending){
+   initialSelectionPending=false;
+   if(singleMaterial)nextSelection=[singleMaterial];
+   else if(presetMaterialSelection){
+    try{
+     const verifiedRevision=await confirmMaterialSelection(projectId,presetMaterialSelection.ids,signal);
+     if(signal.aborted)return;
+     if(verifiedRevision===presetMaterialSelection.revision)nextSelection=[...presetMaterialSelection.ids];
+     else{selectionNote.value='素材库修订已变化，请返回素材库重新选择。';bulkSelectionOrigin=undefined;}
+    }catch(cause){
+     if(signal.aborted)return;
+     selectionNote.value='原素材选择无法核对，请返回素材库重新选择。';
+     bulkSelectionOrigin=undefined;
+    }
+   }
+  }else if(selectionKey&&value.revisionKey)try{
    const storageKey=selectionKey+':'+filter;
    const saved=JSON.parse(sessionStorage.getItem(storageKey)||'null');
    if(saved?.revision===value.revisionKey&&Array.isArray(saved.ids)
       &&saved.ids.length<=200&&saved.ids.every((id:unknown)=>typeof id==='string'&&id.length>0)){
-    selected.value=[...new Set<string>(saved.ids)];
+    nextSelection=[...new Set<string>(saved.ids)];
    }else if(saved&&saved.revision!==value.revisionKey){
     sessionStorage.removeItem(storageKey);
     selectionNote.value='负样本池修订已变化，请重新选择素材。';
    }
   }catch{selectionNote.value='刷新前的选择无法读取，请重新选择素材。'}
+  selected.value=nextSelection;
   selectionScope={filter,revision:value.revisionKey};
  }
  rows.value=value.items;total.value=value.total;page.value=value.page;pageSize.value=value.pageSize;
@@ -171,7 +243,11 @@ function changeBrowseDomain(value:unknown){
  void browse(1);
 }
 async function browse(pageNumber?:number,requestedSize=pageSize.value){
- if(pageNumber===undefined)applied.value={query:query.value.trim(),category:category.value,review:review.value};
+ if(pageNumber===undefined){
+  const ids=uncategorized.value?[]:[...new Set(categoryIds.value.filter(Boolean))].sort();
+  if(uncategorized.value)categoryIds.value=[];
+  applied.value={query:query.value.trim(),categoryIds:ids,uncategorized:uncategorized.value,review:review.value};
+ }
  const seq=++browseSeq;
  browseController?.abort();
  const local=new AbortController();browseController=local;
@@ -216,6 +292,19 @@ function journal(packet:Packet|null){
  else sessionStorage.removeItem(key);
  pending.value=packet;
 }
+function removeProcessedMaterialSelection(processed:string[]){
+ if(!bulkSelectionOrigin||!actorKey)return;
+ try{
+  const current=readMaterialSelection(actorKey,projectId);
+  if(!current||current.revision!==bulkSelectionOrigin.revision
+     ||JSON.stringify([...current.ids].sort())!==JSON.stringify([...bulkSelectionOrigin.ids].sort()))return;
+  const remaining=current.ids.filter(id=>!processed.includes(id));
+  saveMaterialSelection(actorKey,projectId,remaining,current.revision);
+  bulkSelectionOrigin=remaining.length?{ids:remaining,revision:current.revision}:undefined;
+ }catch{
+  selectionNote.value='已处理素材，但未能更新原素材库选择，请返回后重新核对。';
+ }
+}
 async function accept(result:Receipt,packet:Packet){
  if(result.project_id!==projectId||result.operation_id!==packet.operation_id||result.operation_kind!=='negative_pool.members.v2'||result.action!==packet.action||!/^\d+$/.test(result.negative_pool_revision))
   throw new Error('回执身份异常，结果待确认');
@@ -243,14 +332,19 @@ async function accept(result:Receipt,packet:Packet){
   const categories=new Set(item.category_ids);
   return item.is_member!==true||[...expectedCategories].some(category=>!categories.has(category))
     ||(packet.action==='set'&&categories.size!==expectedCategories.size);
- }))throw new Error('读回的成员或分类与请求不一致，已保留待核请求。');
+  }))throw new Error('读回的成员或分类与请求不一致，已保留待核请求。');
+ removeProcessedMaterialSelection(packet.image_ids);
  journal(null);
  if(controller.signal.aborted)return;
  if(selectionScope&&selectionKey)try{
   sessionStorage.removeItem(selectionKey+':'+selectionScope.filter);
  }catch{selectionNote.value='浏览器未能清除已提交的选择记录。'}
- selected.value=[];
- message.value='操作已核实';
+  selected.value=[];
+  if(singleMaterial){
+   const query={...route.query};delete query.material_id;
+   void router.replace({name:'public-negative-pool',params:{projectId},query});
+  }
+  message.value='操作已核实';
  pageCurrent.value=false;
  await loadRows(controller.signal);
 }
@@ -300,7 +394,7 @@ const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',ann
  <section class="project-pool">
   <header class="pool-heading">
    <nav aria-label="素材工作台"><router-link :to="{name:'materials',params:{projectId}}">素材库</router-link>
-    <span aria-current="page">{{catalog?'选择入池素材':'公共负样本池'}}</span><router-link :to="{name:'algorithm-negative-pool',params:{projectId}}">算法负样本池</router-link></nav>
+    <span aria-current="page">{{catalog?'选择入池素材':'公共负样本池'}}</span></nav>
    <div class="pool-tools">
     <el-button @click="categoryManaging=true">管理分类</el-button>
     <el-button type="primary" :disabled="!!confirmation" @click="changeBrowseDomain(!catalog)">{{catalog?'返回公共池':'添加素材'}}</el-button>
@@ -314,18 +408,22 @@ const reviewName:Record<string,string>={confirmed_empty:'已确认无目标',ann
   <div v-if="pending" class="pool-tools"><el-button :disabled="busy" @click="recover">查询待确认操作回执</el-button><el-button v-if="gtPending" :disabled="busy" @click="resumeTransfer">按原请求继续处理</el-button></div>
   <form class="pool-query material-pool-controls" @submit.prevent="browse()">
    <el-input v-model="query" aria-label="搜索素材" placeholder="搜索素材名称"/>
-   <NegativeCategorySelect v-if="!catalog" v-model="category" :categories="categories" :loading="categoryBusy" :read-error="categoryError" label="分类筛选"/>
+   <NegativeCategorySelect v-if="!catalog" v-model="categoryIds" :categories="categories" :loading="categoryBusy" :read-error="categoryError" label="分类筛选" multiple placeholder="全部分类（可多选）"/>
+   <el-checkbox v-if="!catalog" v-model="uncategorized" :disabled="categoryBusy||categoryIds.length>0">未分类</el-checkbox>
+   <el-button v-if="!catalog&&(categoryIds.length||uncategorized)" class="workspace-action-ghost" @click="clearDraftCategories">清空已选分类</el-button>
    <el-select v-if="!catalog" v-model="review" aria-label="审核状态" placeholder="全部审核状态"><el-option value="" label="全部状态"/><el-option value="confirmed_empty" label="已确认无目标"/><el-option value="annotated" label="已标注"/><el-option value="unannotated" label="未标注"/><el-option value="stale" label="待复核"/></el-select>
    <el-button class="workspace-action-secondary" native-type="submit" :disabled="busy">查询</el-button>
   </form>
   <el-alert v-if="categoryError" :title="categoryError" type="warning" :closable="false">
    <el-button link :loading="categoryBusy" @click="fetchCategories().catch(()=>{})">重试分类</el-button>
   </el-alert>
-  <div v-if="applied.query||(!catalog&&(applied.category||applied.review))" class="pool-tools" aria-label="已应用筛选">
-   <el-tag v-if="applied.query" closable @close="clearFilter('query')">{{applied.query}}</el-tag>
-   <el-tag v-if="!catalog&&applied.category" closable @close="clearFilter('category')">{{categories.find(row=>row.id===applied.category)?.name||applied.category}}</el-tag>
-   <el-tag v-if="!catalog&&applied.review" closable @close="clearFilter('review')">{{reviewName[applied.review]||applied.review}}</el-tag>
-  </div>
+   <div v-if="applied.query||(!catalog&&(applied.categoryIds.length||applied.uncategorized||applied.review))" class="pool-tools" role="group" aria-label="已应用筛选">
+    <el-button v-if="applied.query" class="workspace-action-ghost filter-chip" size="small" :aria-label="`移除筛选 搜索：${applied.query}`" @click="clearFilter('query')">搜索：{{applied.query}} <span aria-hidden="true">×</span></el-button>
+    <el-button v-for="id in applied.categoryIds" :key="id" class="workspace-action-ghost filter-chip" size="small" :aria-label="`移除筛选 分类：${categoryName(id)}`" @click="removeAppliedCategory(id)">分类：{{categoryName(id)}} <span aria-hidden="true">×</span></el-button>
+    <el-button v-if="!catalog&&applied.uncategorized" class="workspace-action-ghost filter-chip" size="small" aria-label="移除筛选 分类：未分类" @click="clearUncategorized">分类：未分类 <span aria-hidden="true">×</span></el-button>
+    <el-button v-if="!catalog&&applied.review" class="workspace-action-ghost filter-chip" size="small" :aria-label="`移除筛选 审核状态：${reviewName[applied.review]||applied.review}`" @click="clearFilter('review')">审核状态：{{reviewName[applied.review]||applied.review}} <span aria-hidden="true">×</span></el-button>
+    <el-button v-if="!catalog&&(applied.categoryIds.length||applied.uncategorized)" text size="small" @click="clearAppliedCategories">清空分类</el-button>
+   </div>
    <div class="pool-main">
   <div v-if="selected.length" class="pool-tools pool-selection" role="group" aria-label="已选素材操作">
    <div class="pool-selection-summary">

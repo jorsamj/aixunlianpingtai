@@ -165,7 +165,6 @@ const nativeMaterialsHref=computed(()=>nativeWorkspaceHref(props.context.project
 }));
 const nativeLabelsHref=computed(()=>nativeWorkspaceHref(props.context.projectId,'labels','标签管理',{returnQuery:{vue_material_library:'1'}}));
 const nativePublicNegativeHref=computed(()=>nativeWorkspaceHref(props.context.projectId,'materials/negative-pool','数据集',{returnQuery:{vue_material_library:'1'}}));
-const nativeAlgorithmNegativeHref=computed(()=>nativeWorkspaceHref(props.context.projectId,'materials/algorithm-negative-pool','数据集',{returnQuery:{vue_material_library:'1'}}));
 
 function sourceName(id?:string){
   if(!id)return '未提供';
@@ -625,7 +624,6 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
        <el-dropdown-item :disabled="reads.busy.materials" @click="refresh">刷新素材</el-dropdown-item>
        <el-dropdown-item v-if="context.openNegativePool" @click="openNegativePool">负样本池</el-dropdown-item>
        <el-dropdown-item><a tabindex="-1" :href="nativePublicNegativeHref">项目公共负样本池</a></el-dropdown-item>
-       <el-dropdown-item><a tabindex="-1" :href="nativeAlgorithmNegativeHref">算法负样本池</a></el-dropdown-item>
        <el-dropdown-item><a tabindex="-1" :href="nativeLabelsHref">标签管理</a></el-dropdown-item>
        <el-dropdown-item v-if="context.legacyMaterials" divided @click="legacyUpload">兼容旧版上传与治理</el-dropdown-item>
       </el-dropdown-menu></template>

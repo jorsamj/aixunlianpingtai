@@ -42,6 +42,7 @@ const selectionTitle=computed(()=>{
 
 <style scoped>
 .negative-category-select{width:100%;min-width:0}
+.negative-category-select :deep(.el-select__placeholder){pointer-events:none}
 .category-option{display:flex;align-items:center;gap:8px;width:100%;min-width:0}
 .category-option-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .category-option small{flex:none;color:var(--ui-text-secondary);font-size:12px}

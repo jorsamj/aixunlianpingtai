@@ -101,7 +101,7 @@ import { resolve } from 'node:path';
 
 test('public pool searches 300 virtualized categories and preserves unresolved management writes', async ({page},info) => {
  const pool='/api/v61/projects/p/negative-pool';
- const categoryQueries:(string|null)[]=[];
+ const categoryQueries:string[][]=[];
  const longName='仓库照明遮挡与镜面反光等特殊采集环境分类';
  const categories=Array.from({length:300},(_,index)=>({
   id:index===299?'c':`cat-${index}`,name:index===299?longName:`分类 ${index}`,enabled:index!==298,material_count:index===299?3:0,
@@ -127,7 +127,7 @@ test('public pool searches 300 virtualized categories and preserves unresolved m
    return route.fulfill({json:{items:categories.slice(0,scale),category_revision:'4',category_operations_supported:true}});
   }
   if(path===pool){
-   categoryQueries.push(url.searchParams.get('category_id'));
+   categoryQueries.push(url.searchParams.getAll('category_id'));
    return route.fulfill({json:{project_id:'p',items:[row],total:3,page:1,page_size:48,total_pages:1,has_next:false,negative_pool_revision:'4'}});
   }
   if(path.includes('/content'))return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>'});
@@ -149,8 +149,9 @@ test('public pool searches 300 virtualized categories and preserves unresolved m
  await expect(option).toContainText('3 张');
  await page.screenshot({path:info.outputPath('category-search-300-1440.png'),animations:'disabled'});
  await option.click();
+ await page.keyboard.press('Escape');
  await page.getByRole('button',{name:'查询',exact:true}).click();
- await expect.poll(()=>categoryQueries.at(-1)).toBe('c');
+ await expect.poll(()=>categoryQueries.at(-1)).toEqual(['c']);
  await expect(page.locator('[aria-label="已应用筛选"]')).toContainText(longName);
  await page.getByRole('button',{name:'管理分类',exact:true}).click();
  const manager=page.getByRole('dialog',{name:'负样本分类管理'});
@@ -303,4 +304,208 @@ test('project pool restores an unknown write by scoped receipt', async ({page}) 
  expect(writes).toBe(2);
  expect(receipts).toBe(2);
  expect(readbacks).toBe(2);
+});
+
+test('public pool category filters are multi-select, separately applied and mutually exclusive with uncategorized', async ({page}) => {
+ const pool='/api/v61/projects/p/negative-pool';
+ const queries:{cats:string[];unc:boolean;search:string;page:number}[]=[];
+ await page.route('**/app/**',route=>{
+  const name=new URL(route.request().url()).pathname.slice(5)||'index.html';
+  return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'});
+ });
+ await page.route('**/api/**',async route=>{
+  const url=new URL(route.request().url()),path=url.pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
+  if(path==='/api/system/version')return route.fulfill({json:{version:'42.24.592'}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'}]});
+  if(path===pool+'/categories')return route.fulfill({json:{items:[
+   {id:'cat-a',name:'分类 A',enabled:true,material_count:1},
+   {id:'cat-b',name:'分类 B',enabled:true,material_count:1},
+   {id:'cat-c',name:'分类 C',enabled:true,material_count:1},
+  ]}});
+  if(path===pool){
+   const number=Number(url.searchParams.get('page')||1);
+   const entry={cats:url.searchParams.getAll('category_id'),unc:url.searchParams.get('uncategorized')==='true',
+    search:url.searchParams.get('query')||'',page:number};
+   queries.push(entry);
+   const items=[{id:`row-${number}`,filename:`row-${number}.jpg`,width:640,height:480,
+    thumbnail_url:`/api/v61/projects/p/materials/row-${number}/content/thumbnail`,annotation_state:'confirmed_empty',
+    negative_pool:{review_status:'confirmed_empty',categories:[]}}];
+   return route.fulfill({json:{project_id:'p',items,total:5,page:number,page_size:48,total_pages:2,
+    has_next:number===1,negative_pool_revision:'4',material_revision:5,annotation_revision:6}});
+  }
+  if(path.includes('/content'))return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>'});
+  throw new Error('Unexpected request '+path);
+ });
+ await page.goto('/app/#/projects/p/materials/negative-pool');
+ await expect(page.getByText('row-1.jpg',{exact:true})).toBeVisible();
+ expect(queries).toHaveLength(1);
+ const category=page.getByRole('combobox',{name:'分类筛选'});
+ const pick=async name=>{
+  await category.click();
+  await category.fill(name);
+  await page.getByRole('option').filter({hasText:name}).click();
+ };
+ await pick('分类 A');
+ await category.fill('分类 B');
+ await page.getByRole('option').filter({hasText:'分类 B'}).click();
+ await page.keyboard.press('Escape');
+ expect(queries).toHaveLength(1); // still the old applied query while the draft has two categories
+ await page.getByRole('textbox',{name:'搜索素材'}).fill('ret');
+ await page.getByRole('button',{name:'查询',exact:true}).click();
+ await expect.poll(()=>queries.at(-1)).toEqual({cats:['cat-a','cat-b'],unc:false,search:'ret',page:1});
+ const applied=page.locator('[aria-label="已应用筛选"]');
+ await expect(applied).toContainText('分类 A');
+ await expect(applied).toContainText('分类 B');
+ await expect(applied).toContainText('搜索：ret');
+ await page.getByRole('button',{name:'下一页',exact:true}).click();
+ await expect(page.getByText('row-2.jpg',{exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'移除筛选 分类：分类 A'}).click();
+ await expect.poll(()=>queries.at(-1)).toMatchObject({cats:['cat-b'],unc:false,page:1});
+ await expect(applied).not.toContainText('分类 A');
+ await page.getByRole('button',{name:'清空分类'}).click();
+ await expect.poll(()=>queries.at(-1)).toMatchObject({cats:[],unc:false,page:1});
+ await page.locator('label.el-checkbox').filter({hasText:'未分类'}).click();
+ await page.getByRole('button',{name:'查询',exact:true}).click();
+ await expect.poll(()=>queries.at(-1)).toMatchObject({cats:[],unc:true,search:'ret',page:1});
+ await expect(applied).toContainText('分类：未分类');
+ await pick('分类 A');
+ await page.keyboard.press('Escape');
+ await expect(page.getByRole('checkbox',{name:'未分类'})).not.toBeChecked();
+ expect(queries.at(-1)).toMatchObject({cats:[],unc:true});
+ await page.getByRole('button',{name:'查询',exact:true}).click();
+ await expect.poll(()=>queries.at(-1)).toMatchObject({cats:['cat-a'],unc:false,search:'ret',page:1});
+ await expect(applied).not.toContainText('未分类');
+});
+
+test('material library bulk prefill confirms only the current explicit ids and removes only processed ids after success', async ({page}) => {
+ const pool='/api/v61/projects/p/negative-pool';
+ const actorKey=JSON.stringify(['','tester']);
+ const storageKey='materials.selection:'+JSON.stringify([actorKey,'p']);
+ const summaries:any[]=[],preflights:any[]=[],writes:any[]=[],readbacks:any[]=[];
+ const rows=['m1','m2'].map(id=>({id,filename:id+'.jpg',width:640,height:480,
+  thumbnail_url:`/api/v61/projects/p/materials/${id}/content/thumbnail`,annotation_state:'annotated',box_count:1}));
+ await page.addInitScript(([key,value])=>sessionStorage.setItem(key,value),[storageKey,JSON.stringify({ids:['m1','m2'],revision:7})]);
+ await page.route('**/app/**',route=>{
+  const name=new URL(route.request().url()).pathname.slice(5)||'index.html';
+  return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'});
+ });
+ await page.route('**/api/**',async route=>{
+  const request=route.request(),url=new URL(request.url()),path=url.pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
+  if(path==='/api/system/version')return route.fulfill({json:{version:'42.24.592'}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'}]});
+  if(path===pool+'/categories')return route.fulfill({json:{items:[{id:'c1',name:'分类 A',enabled:true}]}});
+  if(path==='/api/v60/projects/p/annotation-selections/summary'){
+   const body=request.postDataJSON();summaries.push(body);
+   return route.fulfill({json:{count:body.image_ids.length,repository_revision:7,state_counts:{annotated:body.image_ids.length}}});
+  }
+  if(path==='/api/v61/projects/p/materials'){
+   return route.fulfill({json:{ok:true,project_id:'p',items:rows,total:2,page:1,page_size:48,total_pages:1,
+    has_next:false,repository_revision:7,material_revision:7,annotation_revision:1,negative_pool_revision:'4'}});
+  }
+  if(path===pool+'/members/preflight'){
+   const body=request.postDataJSON();preflights.push(body);
+   return route.fulfill({json:{count:0,items:[],annotation_versions:{}}});
+  }
+  if(path===pool+'/members'){
+   const body=request.postDataJSON();writes.push(body);
+   return route.fulfill({json:{project_id:'p',operation_id:body.operation_id,operation_kind:'negative_pool.members.v2',
+    action:'add',affected:body.image_ids.length,negative_pool_revision:'1',gt_conversion_status:'completed'}});
+  }
+  if(path===pool+'/members/readback'){
+   const body=request.postDataJSON();readbacks.push(body);
+   return route.fulfill({json:{project_id:'p',negative_pool_revision:'1',
+    items:body.image_ids.map((id:string)=>({image_id:id,is_member:true,category_ids:[]}))}});
+  }
+  if(path.includes('/content'))return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>'});
+  throw new Error('Unexpected request '+path);
+ });
+ const back='/app/#/projects/p/materials?foo=bar';
+ await page.goto(`/app/#/projects/p/materials/negative-pool?back=${encodeURIComponent(back)}`);
+ await expect(page.getByText('选择入池素材',{exact:true})).toBeVisible();
+ await expect(page.locator('.pool-selection-summary')).toContainText('素材库已选 2 张');
+ await expect.poll(()=>summaries.length).toBe(1);
+ expect(summaries[0]).toEqual({image_ids:['m1','m2'],excluded_image_ids:[]});
+ expect(preflights).toEqual([]);expect(writes).toEqual([]);
+ await page.getByRole('checkbox',{name:'m1.jpg',exact:true}).press('Space');
+ await expect(page.locator('.pool-selection-summary')).toContainText('素材库已选 1 张');
+ await page.getByRole('button',{name:'加入公共池',exact:true}).click();
+ const confirm=page.getByRole('dialog',{name:'确认公共池操作'});
+ await expect(confirm).toBeVisible();
+ await expect.poll(()=>preflights.length).toBe(1);
+ expect(preflights[0].image_ids).toEqual(['m2']);
+ expect(writes).toEqual([]);
+ await confirm.getByRole('button',{name:'确认',exact:true}).click();
+ await expect(page.getByText('操作已核实',{exact:true})).toBeVisible();
+ expect(writes).toHaveLength(1);expect(writes[0].image_ids).toEqual(['m2']);
+ expect(writes[0].operation_kind).toBe('negative_pool.members.v2');
+ expect(writes[0].algorithm_id).toBeUndefined();
+ expect(readbacks).toHaveLength(1);expect(readbacks[0].image_ids).toEqual(['m2']);
+ const remaining=await page.evaluate(key=>{const raw=sessionStorage.getItem(key);return raw?JSON.parse(raw):null},storageKey);
+ expect(remaining).toEqual({ids:['m1'],revision:7});
+ expect(await page.evaluate(()=>location.hash)).toContain('back=');
+});
+
+test('material library single prefill uses only that id and GT preflight blocks submission until explicit confirmation', async ({page}) => {
+ const pool='/api/v61/projects/p/negative-pool';
+ const actorKey=JSON.stringify(['','tester']);
+ const storageKey='materials.selection:'+JSON.stringify([actorKey,'p']);
+ const preflights:any[]=[],writes:any[]=[];let summaries=0;
+ const rows=['single-1','other-2'].map(id=>({id,filename:id+'.jpg',width:640,height:480,
+  thumbnail_url:`/api/v61/projects/p/materials/${id}/content/thumbnail`,annotation_state:'annotated',box_count:1}));
+ await page.addInitScript(([key,value])=>sessionStorage.setItem(key,value),[storageKey,JSON.stringify({ids:['other-2'],revision:7})]);
+ await page.route('**/app/**',route=>{
+  const name=new URL(route.request().url()).pathname.slice(5)||'index.html';
+  return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'});
+ });
+ await page.route('**/api/**',async route=>{
+  const request=route.request(),url=new URL(request.url()),path=url.pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
+  if(path==='/api/system/version')return route.fulfill({json:{version:'42.24.592'}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'}]});
+  if(path===pool+'/categories')return route.fulfill({json:{items:[]}});
+  if(path==='/api/v60/projects/p/annotation-selections/summary'){summaries++;return route.fulfill({json:{count:1,repository_revision:7}})}
+  if(path==='/api/v61/projects/p/materials'){
+   return route.fulfill({json:{ok:true,project_id:'p',items:rows,total:2,page:1,page_size:48,total_pages:1,
+    has_next:false,repository_revision:7,material_revision:7,annotation_revision:1,negative_pool_revision:'4'}});
+  }
+  if(path===pool+'/members/preflight'){
+   const body=request.postDataJSON();preflights.push(body);
+   return route.fulfill({json:{count:1,items:[{image_id:'single-1',version:3,box_count:2}],annotation_versions:{'single-1':3}}});
+  }
+  if(path===pool+'/members'){
+   const body=request.postDataJSON();writes.push(body);
+   return route.fulfill({json:{project_id:'p',operation_id:body.operation_id,operation_kind:'negative_pool.members.v2',
+    action:'add',affected:1,negative_pool_revision:'1',gt_conversion_status:'completed',cleared_annotations:2}});
+  }
+  if(path===pool+'/members/readback'){
+   const body=request.postDataJSON();
+   return route.fulfill({json:{project_id:'p',negative_pool_revision:'1',
+    items:body.image_ids.map((id:string)=>({image_id:id,is_member:true,category_ids:[]}))}});
+  }
+  if(path.includes('/content'))return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>'});
+  throw new Error('Unexpected request '+path);
+ });
+ const back='/app/#/projects/p/materials?foo=bar';
+ await page.goto(`/app/#/projects/p/materials/negative-pool?material_id=single-1&back=${encodeURIComponent(back)}`);
+ await expect(page.locator('.pool-selection-summary')).toContainText('素材库已选 1 张');
+ await expect(page.getByRole('checkbox',{name:'single-1.jpg',exact:true})).toBeChecked();
+ expect(summaries).toBe(0);expect(preflights).toEqual([]);expect(writes).toEqual([]);
+ await page.getByRole('button',{name:'加入公共池',exact:true}).click();
+ const confirm=page.getByRole('dialog',{name:'确认公共池操作'});
+ await expect(confirm).toContainText('1 张有正式标注，共 2 个目标框');
+ const submit=confirm.getByRole('button',{name:'确认',exact:true});
+ await expect(submit).toBeDisabled();
+ expect(preflights).toHaveLength(1);expect(preflights[0].image_ids).toEqual(['single-1']);
+ expect(writes).toEqual([]);
+ await confirm.getByText('确认清理所列版本的当前正式标注',{exact:true}).click();
+ await expect(submit).toBeEnabled();
+ await submit.click();
+ await expect(page.getByText('操作已核实',{exact:true})).toBeVisible();
+ expect(writes).toHaveLength(1);
+ expect(writes[0]).toMatchObject({image_ids:['single-1'],clear_annotations:true,annotation_versions:{'single-1':3}});
+ expect(await page.evaluate(()=>location.hash)).not.toContain('material_id=');
+ expect(await page.evaluate(()=>location.hash)).toContain('back=');
+ expect(await page.evaluate(key=>{const raw=sessionStorage.getItem(key);return raw?JSON.parse(raw):null},storageKey)).toEqual({ids:['other-2'],revision:7});
 });

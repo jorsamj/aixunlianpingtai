@@ -387,7 +387,7 @@ async function locationFor(action:string){
     if(current.filteredAll||!current.selectedItems.length){aiHandoffError.value='请先明确勾选要加入负样本池的素材。';return}
     if(current.selectedItems.length>200){aiHandoffError.value='一次负样本池成员操作最多 200 张，请缩小明确选择。';return}
     if(storageFailed.value){aiHandoffError.value='浏览器无法保留当前选择，请刷新后重试。';return}
-    await router.push({name:'algorithm-negative-pool',params:{projectId},query:{back:materialBack.value,...(returnToHref.value?{returnTo:returnToHref.value}:{})}});
+    await router.push({name:'public-negative-pool',params:{projectId},query:{back:materialBack.value,...(returnToHref.value?{returnTo:returnToHref.value}:{})}});
     return;
   }
   if(action==='material-manage'){openGovernance('usage');return}
@@ -456,7 +456,7 @@ function onCard(action:'annotate'|'review'|'ai'|'quality'|'negative',id:string){
   if(action==='annotate'||action==='review'){openAnnotation(id,action==='review');return}
   if(action==='ai'){pushAiForImage(id);return}
   if(action==='quality'){void pushCleaning({scope:'SELECTED',image_ids:[id]},1);return}
-  if(action==='negative'){void router.push({name:'algorithm-negative-pool',params:{projectId},query:{material_id:id,back:materialBack.value,...(returnToHref.value?{returnTo:returnToHref.value}:{})}})}
+  if(action==='negative'){void router.push({name:'public-negative-pool',params:{projectId},query:{material_id:id,back:materialBack.value,...(returnToHref.value?{returnTo:returnToHref.value}:{})}})}
 }
 function onBulk(action:BulkAction){
   if(action==='annotate'){
@@ -474,7 +474,6 @@ function moreAction(command:string){
   if(command==='upload-tasks'){void router.push({name:'upload-tasks',params:{projectId},query:{...routeQuery(current),back:materialBack.value}});return}
   if(command==='datasets'){openDatasets();return}
   if(command==='public-negative'){void router.push({name:'public-negative-pool',params:{projectId},query:{back:materialBack.value,...(returnToHref.value?{returnTo:returnToHref.value}:{})}});return}
-  if(command==='algorithm-negative'){void router.push({name:'algorithm-negative-pool',params:{projectId},query:{back:materialBack.value,...(returnToHref.value?{returnTo:returnToHref.value}:{})}});return}
   if(command==='labels'){void locationFor('material-labels');return}
   if(command==='governance'){openGovernance('usage');return}
   if(command==='quality'){void locationFor('material-clean');return}
@@ -501,7 +500,6 @@ onMounted(()=>{
               <el-dropdown-item command="refresh">刷新素材</el-dropdown-item>
               <el-dropdown-item command="datasets" divided>数据集目录</el-dropdown-item>
               <el-dropdown-item command="public-negative">项目公共负样本池</el-dropdown-item>
-              <el-dropdown-item command="algorithm-negative">算法负样本池</el-dropdown-item>
               <el-dropdown-item command="labels">标签管理</el-dropdown-item>
               <el-dropdown-item command="governance" divided>素材治理</el-dropdown-item>
               <el-dropdown-item command="quality">素材清洗</el-dropdown-item>

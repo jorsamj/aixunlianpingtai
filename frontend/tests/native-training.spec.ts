@@ -438,7 +438,7 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
     // The same draft-level history policy applies to pool negatives and is visible.
     await expect(picker).toContainText('训练历史筛选：仅本算法未训练素材');
     await expect(picker).toContainText('负样本与普通素材使用同一策略');
-    // Negative materials are Train-only and the entrance must offer both pools.
+    // Negative materials are Train-only; normal entry offers only the project public pool.
     await expect(picker.getByText('仅供 Train',{exact:true})).toBeVisible();
     // The server total is shown as-is; the page never derives it from page length.
     await expect(picker.getByText('匹配 42 张',{exact:true})).toBeVisible();
@@ -448,9 +448,8 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
     await expect(sourceSelect()).toContainText('公共池');
     await expect.poll(()=>poolScopes).toContain('project');
     await sourceSelect().click();
-    await chooseSource('算法池');
-    await expect.poll(()=>poolScopes).toContain('algorithm');
-    await expect(picker).toContainText('background.jpg');
+    await expect(page.getByRole('option',{name:'算法池',exact:true})).toHaveCount(0);
+    await page.keyboard.press('Escape');
    }
    const apply=picker.getByRole('button',{name:'应用负样本选择'});
    await openPool();
@@ -460,7 +459,7 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
    const selectedDialog=page.getByRole('dialog',{name:'已选素材'});
    await expect(selectedDialog).toBeVisible();
    await expect(selectedDialog).toContainText('background.jpg');
-   await expect(selectedDialog).toContainText('当前算法负样本池');
+   await expect(selectedDialog).toContainText('项目公共负样本池');
    await selectedDialog.getByRole('button',{name:'关闭',exact:true}).click();
    await expect(selectedDialog).toBeHidden();
    await page.setViewportSize({width:1440,height:900});
@@ -715,10 +714,10 @@ test('native training: a saved draft cannot keep an invalid base under NO_HISTOR
  await expect(page.locator('.el-alert--warning')).toHaveCount(0);
 });
 
-test('native multi-source freeze combines ordinary and both pools compactly',async({page})=>{
+test('native multi-source freeze combines ordinary and the project public pool compactly',async({page})=>{
  const revision={repository_revision:1,annotation_revision:1,usage_revision:1,negative_pool_revision:1,negative_confirmation_revision:1};
- const counts=new Map<string,number>([['ref-ordinary',4],['ref-project',3],['ref-algorithm',2]]);
- const freezeBodies:any[]=[];
+ const counts=new Map<string,number>([['ref-ordinary',4],['ref-project',3]]);
+ const freezeBodies:any[]=[],pageBodies:any[]=[];
  let unionBody:any=null,summaryBody:any=null;
  await page.route('**/app/**',route=>{const name=new URL(route.request().url()).pathname.slice(5)||'index.html';return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'})});
  await page.route('**/api/**',async route=>{
@@ -740,7 +739,7 @@ test('native multi-source freeze combines ordinary and both pools compactly',asy
   if(path.endsWith('/labels'))return route.fulfill({json:{items:[{code:'smoke'}]}});
   if(path.endsWith('/compatibility'))return route.fulfill({json:{compatible:true,issue_count:0,issue_counts:{},material_revision:1,annotation_revision:1}});
   if(path.endsWith('/revision'))return route.fulfill({json:revision});
-  if(path.endsWith('/negative-pool/categories'))return route.fulfill({json:{items:[{id:'c1',name:'背景',enabled:true}]}});
+  if(path.endsWith('/negative-pool/categories'))return route.fulfill({json:{items:[{id:'c1',name:'背景',enabled:true},{id:'c2',name:'陈设',enabled:true}]}});
   if(path.endsWith('/selection-reference')){
    freezeBodies.push(data);
    const scope=data?.negative_pool_scope||'ordinary',ref='ref-'+scope;
@@ -763,7 +762,8 @@ test('native multi-source freeze combines ordinary and both pools compactly',asy
   }
   if(path.endsWith('/train/start'))return route.fulfill({json:{ok:true,task:{task_id:data.task_id,kind:'TRAINING',status:'QUEUED',project_id:'p'}}});
   if(path.endsWith('/page')||path.endsWith('/role-page')){
-   if(data?.negative_pool_scope==='algorithm'&&data.query==='warehouse'){
+   pageBodies.push(data);
+   if(data?.negative_pool_only&&data.query==='warehouse'){
     const number=Number(data.page)||1;
     const items=Array.from({length:12},(_,index)=>{
      const id=`warehouse-${(number-1)*12+index+1}`;
@@ -772,7 +772,7 @@ test('native multi-source freeze combines ordinary and both pools compactly',asy
     });
     return route.fulfill({json:{...revision,items,page:number,page_size:12,has_next:number<4,total:48}});
    }
-   const ids=data?.negative_pool_scope==='algorithm'?['bg1','bg2']:data?.negative_pool_only?['bg1','bg2','bg3']:['m1','m2','m3','m4'];
+   const ids=data?.negative_pool_only?['bg1','bg2','bg3']:['m1','m2','m3','m4'];
    return route.fulfill({json:{...revision,items:ids.map(id=>({id,filename:id+'.jpg',width:300,height:180,thumbnail_url:`/api/v61/projects/p/materials/${id}/content/thumbnail`,annotation_state:data?.negative_pool_only?'confirmed_empty':'annotated',sample_role:data?.negative_pool_only?'confirmed_negative':undefined,box_count:1,selectable:true})),page:1,page_size:40,has_next:false,total:ids.length}});
   }
   if(path.endsWith('/transfer-plan'))return route.fulfill({json:{ok:true,preview:{resolved_strategy:'mapped_transfer',requested_strategy:'auto',explanation:'',mapped_class_count:0,new_class_count:1,plan_digest:'vue-fixture-plan',source:{label:'母模型',asset_id:'pt-fixture',nc:2},target:{nc:1},classes:[{target_class_id:0,target_code:'smoke',target_output_name:'smoke',source_class_id:null,source_name:null,status:'newly_initialized',decision:'unmatched'}],source_classes:[{class_id:0,name:'smoke'}]}}});
@@ -789,7 +789,7 @@ test('native multi-source freeze combines ordinary and both pools compactly',asy
  let picker=page.locator('.training-materials');
  const sourceSelect=picker.locator('.el-select__wrapper').filter({has:page.getByRole('combobox',{name:'素材来源'})});
  await sourceSelect.click();
- await page.getByRole('option',{name:'算法池',exact:true}).click();
+ await page.getByRole('option',{name:'公共池',exact:true}).click();
  await picker.getByRole('textbox',{name:'图片名称'}).fill('warehouse');
  await picker.getByRole('button',{name:'搜索',exact:true}).click();
  const denseGallery=picker.locator('.training-pool-gallery');
@@ -806,7 +806,7 @@ test('native multi-source freeze combines ordinary and both pools compactly',asy
  }
  await picker.getByRole('button',{name:'查看已选 1',exact:true}).click();
  const earlier=page.getByRole('dialog',{name:'已选素材'});
- await expect(earlier.getByRole('row').filter({hasText:'warehouse-1'})).toContainText('当前算法负样本池');
+ await expect(earlier.getByRole('row').filter({hasText:'warehouse-1'})).toContainText('项目公共负样本池');
  await earlier.getByRole('button',{name:'关闭',exact:true}).click();
  await expect(earlier).toBeHidden();
  await picker.getByRole('button',{name:'清除选择',exact:true}).click();
@@ -817,15 +817,23 @@ test('native multi-source freeze combines ordinary and both pools compactly',asy
  await expect(picker.locator('.frozen-range')).toContainText('已冻结 4 张');
  await sourceSelect.click();
  await page.getByRole('option',{name:'公共池'}).click();
+ await expect.poll(()=>pageBodies.at(-1)?.negative_pool_scope).toBe('project');
+ const poolCategory=picker.getByRole('combobox',{name:'负样本分类'});
+ await poolCategory.click();
+ await poolCategory.fill('背景');
+ await page.getByRole('option').filter({hasText:'背景'}).click();
+ await poolCategory.fill('陈设');
+ await page.getByRole('option').filter({hasText:'陈设'}).click();
+ await page.keyboard.press('Escape');
+ expect(pageBodies.at(-1)?.negative_category_ids).toEqual([]);
+ await picker.getByRole('button',{name:'搜索',exact:true}).click();
+ await expect.poll(()=>pageBodies.at(-1)?.negative_category_ids).toEqual(['c1','c2']);
  await picker.getByRole('button',{name:'冻结筛选中的正式负样本',exact:true}).click();
  await expect(picker.locator('.frozen-sources')).toContainText('项目公共负样本池 3 张');
- await sourceSelect.click();
- await page.getByRole('option',{name:'算法池'}).click();
- await picker.getByRole('button',{name:'冻结筛选中的正式负样本',exact:true}).click();
- await expect(picker.locator('.frozen-sources')).toContainText('合计 9 张');
- await expect(picker.locator('.frozen-sources')).toContainText('当前算法负样本池 2 张');
+ expect(freezeBodies.at(-1)?.negative_category_ids).toEqual(['c1','c2']);
+ await expect(picker.locator('.frozen-sources')).toContainText('合计 7 张');
  await page.setViewportSize({width:1280,height:720});
- await expect(picker.locator('.training-pool-gallery article')).toHaveCount(2);
+ await expect(picker.locator('.training-pool-gallery article')).toHaveCount(3);
  const firstCard=picker.locator('.training-pool-gallery article').first();
  await expect(firstCard).toBeInViewport({ratio:1});
  await picker.getByRole('button',{name:'查看本页冻结成员',exact:true}).click();
@@ -840,7 +848,7 @@ test('native multi-source freeze combines ordinary and both pools compactly',asy
  await page.reload();
  await page.getByRole('button',{name:'选择训练素材'}).click();
  picker=page.locator('.training-materials');
- await expect(picker.locator('.frozen-sources')).toContainText('合计 9 张');
+ await expect(picker.locator('.frozen-sources')).toContainText('合计 7 张');
  await picker.locator('.el-select__wrapper').filter({has:page.getByRole('combobox',{name:'素材来源'})}).click();
  await page.getByRole('option',{name:'普通素材'}).click();
  await expect(picker.locator('.frozen-range')).toContainText('已冻结 4 张');
@@ -848,11 +856,11 @@ test('native multi-source freeze combines ordinary and both pools compactly',asy
  await picker.getByRole('button',{name:'确认选择',exact:true}).click();
  await expect(picker).toBeHidden();
  await expect.poll(()=>page.evaluate(key=>{const raw=sessionStorage.getItem(key);return raw?JSON.parse(raw).draft?.trainSelectionRef:''},'native-training:'+JSON.stringify([JSON.stringify(['training-v2',JSON.stringify(['','tester']),'p','a','','','','']), '']))).toBe('multi-combined');
- expect(unionBody.source_refs.map((row:any)=>row.kind).sort()).toEqual(['algorithm','ordinary','project']);
+ expect(unionBody.source_refs.map((row:any)=>row.kind).sort()).toEqual(['ordinary','project']);
  expect(unionBody.train_image_ids).toBeUndefined();
  expect(JSON.stringify(unionBody).length).toBeLessThan(4000);
  expect(summaryBody.train_selection_ref).toBe('multi-combined');
- expect(freezeBodies.map(body=>body.negative_pool_scope||'ordinary').sort()).toEqual(['algorithm','ordinary','project']);
+ expect(freezeBodies.map(body=>body.negative_pool_scope||'ordinary').sort()).toEqual(['ordinary','project']);
 
  const showNegative=()=>page.getByRole('button',{name:/从公共池添加负样本/}).click();
  const switchPool=async(name:string)=>{
@@ -862,19 +870,16 @@ test('native multi-source freeze combines ordinary and both pools compactly',asy
  await showNegative();
  await expect(picker.getByRole('combobox',{name:'素材来源'})).toBeVisible();
  await expect(picker.locator('.el-select__wrapper').filter({has:page.getByRole('combobox',{name:'素材来源'})})).toContainText('公共池');
- await switchPool('算法池');
+ await picker.locator('.el-select__wrapper').filter({has:page.getByRole('combobox',{name:'素材来源'})}).click();
+ await expect(page.getByRole('option',{name:'算法池',exact:true})).toHaveCount(0);
+ await page.keyboard.press('Escape');
  await picker.getByRole('button',{name:'冻结筛选中的正式负样本',exact:true}).click();
- await expect(picker.locator('.frozen-range')).toContainText('已冻结 2 张');
- await switchPool('公共池');
- await picker.getByRole('button',{name:'冻结筛选中的正式负样本',exact:true}).click();
- await expect(picker.locator('.frozen-sources')).toContainText('当前算法负样本池 2 张');
- await expect(picker.locator('.frozen-sources')).toContainText('项目公共负样本池 3 张');
+ await expect(picker.locator('.frozen-range')).toContainText('已冻结 3 张');
  await page.reload();
  await showNegative();
- await expect(picker.locator('.frozen-sources')).toContainText('合计 5 张');
  await expect(picker.locator('.frozen-range')).toContainText('已冻结 3 张');
- expect(freezeBodies.slice(-2).map(body=>[body.negative_pool_scope,body.sample_role,body.role]))
-  .toEqual([['algorithm','confirmed_negative','train'],['project','confirmed_negative','train']]);
+ expect(freezeBodies.slice(-1).map(body=>[body.negative_pool_scope,body.sample_role,body.role]))
+  .toEqual([['project','confirmed_negative','train']]);
 });
 
 test('native frozen range accepts a bounded pool supplement and recovers a lost union receipt',async({page})=>{
