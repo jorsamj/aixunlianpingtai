@@ -41,6 +41,37 @@ class MaterialCatalogService:
     def __init__(self, dependencies: MaterialCatalogDependencies):
         self.dependencies = dependencies
 
+    def material_filters_v61(
+        self, project_id: str, *, query: str = "", labels=(), annotated=None,
+        annotation_state=None, sample_kind=None, storage_source_id=None,
+        processing_status=None, source_batch_id=None, quality_status=None,
+        created_from=None, created_to=None, dataset_id=None,
+    ):
+        """The single v61 public-filter normalization shared by browse and freeze."""
+        from .material_selection import MaterialFilters
+        project = self.dependencies.get_project(project_id)
+        batch_id = str(source_batch_id).strip() if source_batch_id else None
+        raw = dict(
+            query=query, dataset_id=dataset_id, storage_source_ids=tuple(storage_source_id or ()),
+            processing_status=processing_status, labels=tuple(labels or ()), annotated=annotated,
+            annotation_state=annotation_state, sample_kind=sample_kind, source_batch_id=batch_id,
+            source_batch_image_ids=self.dependencies._material_legacy_zip_batch_ids(project_id, batch_id),
+            quality_status=quality_status, created_from=created_from, created_to=created_to,
+            partial_labels=[row["code"] for row in self.dependencies._annotation_label_catalog(project)]
+            if annotation_state == "partial" else (),
+        )
+        try:
+            return MaterialFilters.from_mapping(raw)
+        except (TypeError, ValueError) as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+
+    @staticmethod
+    def material_filter_values_v61(material_filters) -> dict[str, Any]:
+        """Keyword shape consumed by the existing SQLite list/scan readers."""
+        values = material_filters.as_dict()
+        values["source_batch_image_ids"] = list(material_filters.source_batch_image_ids)
+        return values
+
     def list_materials_v61(self,
         project_id: str, cursor: Optional[str] = None, limit: int = 100,
         page: Optional[int] = None, page_size: Optional[int] = None,
@@ -65,24 +96,21 @@ class MaterialCatalogService:
                 status_code=422,
                 detail="page_size must be between 1 and 1000",
             )
-        try:
-            from .material_selection import MaterialFilters
-            repository = self.dependencies.material_store(project_id)
-            revision = repository.current_revision() if reader_view else None
-            filters = dict(
-                query=query, dataset_id=dataset_id, storage_source_ids=storage_source_id or (), processing_status=processing_status,
-                labels=label or (), annotated=annotated, annotation_state=annotation_state, sample_kind=sample_kind,
-                source_batch_id=source_batch_id, source_batch_image_ids=self.dependencies._material_legacy_zip_batch_ids(project_id, source_batch_id),
-                quality_status=quality_status, created_from=created_from, created_to=created_to,
-                partial_labels=[row["code"] for row in self.dependencies._annotation_label_catalog(self.dependencies.get_project(project_id))] if annotation_state == "partial" else (),
-            )
-            provider_reader = getattr(repository, "read_catalog_page", None)
-            if provider_reader is None:
-                material_page = repository.list_page(cursor=cursor, page=requested_page, limit=requested_size, **filters)
-            else:
-                material_page = provider_reader(MaterialFilters(**filters), cursor=cursor, page=requested_page, limit=requested_size)
-        except ValueError as error:
-            raise HTTPException(status_code=400, detail=str(error)) from error
+        repository = self.dependencies.material_store(project_id)
+        revision = repository.current_revision() if reader_view else None
+        normalized = self.material_filters_v61(
+            project_id, query=query, labels=label or (), annotated=annotated,
+            annotation_state=annotation_state, sample_kind=sample_kind,
+            storage_source_id=storage_source_id or (), processing_status=processing_status,
+            source_batch_id=source_batch_id, quality_status=quality_status,
+            created_from=created_from, created_to=created_to, dataset_id=dataset_id,
+        )
+        provider_reader = getattr(repository, "read_catalog_page", None)
+        if provider_reader is None:
+            material_page = repository.list_page(cursor=cursor, page=requested_page, limit=requested_size,
+                **self.material_filter_values_v61(normalized))
+        else:
+            material_page = provider_reader(normalized, cursor=cursor, page=requested_page, limit=requested_size)
         if reader_view:
             from platform_core.material_reader_views import material_display
             items = [material_display(project_id, item) for item in material_page.items]
@@ -129,14 +157,14 @@ class MaterialCatalogService:
         revision = repository.current_revision()
         if expected_revision is not None and revision != expected_revision:
             raise HTTPException(status_code=409, detail="素材库已更新，请重新解析当前筛选结果")
-        filters = dict(query=query, dataset_id=dataset_id, storage_source_ids=storage_source_id or (),
-                       source_batch_id=source_batch_id, source_batch_image_ids=self.dependencies._material_legacy_zip_batch_ids(project_id,source_batch_id), quality_status=quality_status, created_from=created_from, created_to=created_to,
-                       processing_status=processing_status, labels=label or (), annotated=annotated, annotation_state=annotation_state, sample_kind=sample_kind, partial_labels=[row["code"] for row in self.dependencies._annotation_label_catalog(self.dependencies.get_project(project_id))] if annotation_state=="partial" else ())
-        from platform_core.material_selection import MaterialFilters
-        try:
-            filters=MaterialFilters.from_mapping(filters).as_dict() | {"source_batch_image_ids":filters.get("source_batch_image_ids",())}
-        except (ValueError, TypeError) as error:
-            raise HTTPException(400,detail=str(error)) from error
+        normalized = self.material_filters_v61(
+            project_id, query=query, labels=label or (), annotated=annotated,
+            annotation_state=annotation_state, sample_kind=sample_kind,
+            storage_source_id=storage_source_id or (), processing_status=processing_status,
+            source_batch_id=source_batch_id, quality_status=quality_status,
+            created_from=created_from, created_to=created_to, dataset_id=dataset_id,
+        )
+        filters = self.material_filter_values_v61(normalized)
         if narrow or getattr(repository, "read_catalog_page", None) is not None:
             # Bulk selection needs only IDs. Reuse the canonical material predicate,
             # avoiding list_page() JSON/detail hydration for every selected image.
@@ -150,20 +178,14 @@ class MaterialCatalogService:
                 "total": page.total, "repository_revision": revision}
 
     def material_annotation_counts_v61(self, project_id: str, **query):
-        from .material_selection import MaterialFilters
-
-        project = self.dependencies.get_project(project_id)
-        source_batch_id = query.get("source_batch_id")
-        query["source_batch_image_ids"] = self.dependencies._material_legacy_zip_batch_ids(project_id, source_batch_id)
-        query["storage_source_ids"] = query.pop("storage_source_id", None) or ()
-        query["labels"] = query.pop("label", None) or ()
-        if query.get("annotation_state") == "partial":
-            query["partial_labels"] = [row["code"] for row in self.dependencies._annotation_label_catalog(project)]
-        try:
-            filters = MaterialFilters.from_mapping(query)
-        except (TypeError, ValueError) as error:
-            raise HTTPException(400, detail=str(error)) from error
-        return self.dependencies.material_store(project_id).annotation_counts(filters)
+        return self.dependencies.material_store(project_id).annotation_counts(self.material_filters_v61(
+            project_id, query=query.get("query", ""), labels=query.get("label") or (),
+            annotated=query.get("annotated"), annotation_state=query.get("annotation_state"),
+            sample_kind=query.get("sample_kind"), storage_source_id=query.get("storage_source_id") or (),
+            processing_status=query.get("processing_status"), source_batch_id=query.get("source_batch_id"),
+            quality_status=query.get("quality_status"), created_from=query.get("created_from"),
+            created_to=query.get("created_to"), dataset_id=query.get("dataset_id"),
+        ))
 
     def material_status_counts_v61(self,
         project_id: str, storage_source_id: Optional[List[str]] = Query(default=None),

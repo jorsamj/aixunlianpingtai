@@ -17601,6 +17601,7 @@ def _ai_annotation_service() -> AiAnnotationService:
         shared_task_repository=lambda *args, **kwargs: shared_task_repository(*args, **kwargs),
         v19_read_import_report=lambda *args, **kwargs: v19_read_import_report(*args, **kwargs),
         v19_read_job=lambda *args, **kwargs: v19_read_job(*args, **kwargs),
+        material_filters_v61=lambda *args, **kwargs: _material_catalog_service().material_filters_v61(*args, **kwargs),
     ))
 
 

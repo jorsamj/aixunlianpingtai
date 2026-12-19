@@ -3,7 +3,7 @@ from pydantic import BaseModel
 from typing import Any, Callable, Dict, Literal, Optional
 from fastapi import APIRouter, Body, Query, Request
 from .ai_annotation_service import AiAnnotationService
-from .ai_annotation_contracts import AnnotationComparisonReq, AnnotationDecisionReq, AnnotationDraftBatchReq, AnnotationDraftReq, AnnotationSelectionMembershipReq, AnnotationTaskCreateReq, AnnotationTransferReq, BulkFormalIntentReq
+from .ai_annotation_contracts import AnnotationComparisonReq, AnnotationDecisionReq, AnnotationDraftBatchReq, AnnotationDraftReq, AnnotationSelectionMembershipReq, AnnotationSelectionV61Req, AnnotationTaskCreateReq, AnnotationTransferReq, BulkFormalIntentReq
 
 
 
@@ -27,6 +27,14 @@ def create_ai_annotation_router_2(service: Callable[[], AiAnnotationService], An
     @router.post('/api/v60/projects/{project_id}/annotation-selections')
     def freeze_annotation_selection(project_id: str, payload: AnnotationSelectionReq):
         return service().freeze_annotation_selection(project_id, payload)
+
+    @router.post('/api/v61/projects/{project_id}/annotation-selections')
+    def freeze_annotation_selection_v61(project_id: str, payload: AnnotationSelectionV61Req, request: Request):
+        return service().freeze_annotation_selection_v61(project_id, payload, request)
+
+    @router.get('/api/v61/projects/{project_id}/annotation-selections/by-request/{request_id}')
+    def get_annotation_selection_by_request_v61(project_id: str, request_id: str, request: Request):
+        return service().get_annotation_selection_by_request_v61(project_id, request_id, request)
 
     @router.post('/api/v60/projects/{project_id}/annotation-selections/summary')
     def annotation_selection_summary(project_id: str, payload: AnnotationSelectionReq):

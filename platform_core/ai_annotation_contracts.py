@@ -1,6 +1,7 @@
 from __future__ import annotations
-from typing import Any, Dict, List, Literal, Optional
-from pydantic import BaseModel, Field, StrictInt
+from typing import Annotated, Any, Dict, List, Literal, Optional, Union
+from uuid import UUID
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator
 from platform_core.annotation_candidates import CandidateDecision
 
 class AnnotationTaskCreateReq(BaseModel):
@@ -50,6 +51,76 @@ class AnnotationDecisionReq(BaseModel):
 class AnnotationSelectionMembershipReq(BaseModel):
     selection_ref: str
     image_ids: List[str] = Field(default_factory=list, max_length=100)
+
+
+def _canonical_uuid4(value: Any) -> str:
+    if not isinstance(value, str):
+        raise ValueError("request_id must be a UUID4 string")
+    try:
+        parsed = UUID(value)
+    except (ValueError, AttributeError, TypeError) as error:
+        raise ValueError("request_id must be a UUID4 string") from error
+    if parsed.version != 4 or str(parsed) != value.strip().lower():
+        raise ValueError("request_id must be a canonical lowercase UUID4")
+    return str(parsed)
+
+
+class AnnotationSelectionV61Filters(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    query: str = Field(default="", max_length=1000)
+    labels: List[str] = Field(default_factory=list, max_length=100)
+    annotation_state: Optional[Literal["all", "unannotated", "annotated", "confirmed_empty", "partial", "needs_review"]] = None
+    sample_kind: Optional[Literal["all", "positive", "negative"]] = None
+    storage_source_id: List[str] = Field(default_factory=list, max_length=100)
+    processing_status: Optional[str] = Field(default=None, max_length=64)
+    annotated: Optional[StrictBool] = None
+    source_batch_id: Optional[str] = Field(default=None, max_length=128)
+    quality_status: Optional[Literal["pending_decision", "processed", "issue"]] = None
+    created_from: Optional[str] = Field(default=None, max_length=32)
+    created_to: Optional[str] = Field(default=None, max_length=32)
+    dataset_id: Optional[str] = Field(default=None, max_length=512)
+
+    @field_validator("storage_source_id", mode="before")
+    @classmethod
+    def _storage_source_list(cls, value: Any) -> Any:
+        # Existing clients hold either a scalar selector or an array. Both
+        # normalize to the same v61 repeated-query semantics after validation.
+        return [value] if isinstance(value, str) else value
+
+
+class AnnotationSelectionFilteredReq(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    mode: Literal["filtered"]
+    request_id: str = Field(min_length=36, max_length=36)
+    expected_repository_revision: StrictInt = Field(ge=0)
+    filters: AnnotationSelectionV61Filters
+    excluded_image_ids: List[str] = Field(default_factory=list, max_length=10000)
+
+    @field_validator("request_id")
+    @classmethod
+    def _request_id_uuid4(cls, value: str) -> str:
+        return _canonical_uuid4(value)
+
+
+class AnnotationSelectionEditedReq(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    mode: Literal["edited"]
+    request_id: str = Field(min_length=36, max_length=36)
+    expected_repository_revision: StrictInt = Field(ge=0)
+    previous_ref: str = Field(min_length=1, max_length=128)
+    added_image_ids: List[str] = Field(default_factory=list, max_length=50000)
+    excluded_image_ids: List[str] = Field(default_factory=list, max_length=10000)
+
+    @field_validator("request_id")
+    @classmethod
+    def _request_id_uuid4(cls, value: str) -> str:
+        return _canonical_uuid4(value)
+
+
+AnnotationSelectionV61Req = Annotated[
+    Union[AnnotationSelectionFilteredReq, AnnotationSelectionEditedReq],
+    Field(discriminator="mode"),
+]
 
 
 class AnnotationComparisonReq(BaseModel):
