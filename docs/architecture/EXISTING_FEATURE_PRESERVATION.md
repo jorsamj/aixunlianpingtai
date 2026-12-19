@@ -5,6 +5,7 @@
 - **保持一致**：分支/PR Draft/VERSION、四份保护文档、A/B/C、E 菜单诊断；**没有修改** `TrainingCreate.vue`、`training-api.ts`、`native-training.spec.ts` 或任何训练表单/设备接口/加载行为（门槛未过）。stage-only 变更仅修基线 evidence scheduler：不新 API/入口/cache/timeouts/dispatch/探测。
 - **实际差异/失败与已补齐（证据链 only；hosted pending）**：上一段所依据的21fb run `50495159298` 实际 completed failure；SPA build/preflight、旧46、CPU runtime 均实际成功，但 ZIP `import_write` overlap=0，因等 window_start 后冷启动三页太久（首个GET晚于最后一个write约20ms）。下载 artifact `17312349867` 核对后，仅移除该等待与无用 start-signal；ZIP与upload一样从请求/worker启动起同行读取，保持300张真实流程。04f本地复跑通过（upload owner overlap1、ZIP import_write overlap1、63/63 200）。**没有产品功能修改，也没有宣称 hosted 通过或放宽重叠门槛**；原21fb只有 upload有效写入 overlap（3个GET）不能补ZIP。
 - **尚未核实/下一步**：最终新SHA hosted `ZIP Import Durable Runtime` 的2次验证（旧46项+新基线）实际结果与 artifact；三场景业务写入交集、CPU固定环境/时点；在此之前不得进入训练弹窗解耦。生产/SLO/真实训练/板卡仍 `NOT_VERIFIED/HARDWARE_PENDING`，`PRODUCT_VISUAL_ACCEPTANCE=VISUAL_NOT_VERIFIED`，`FIELD_ACCEPTANCE=BLOCKED / 独立授权`。
+- **触发遗漏/仅修复（30070f02b，仍未做产品）**：`4cf810b94` 的单次最终 SHA CI查询出现24条且23 success/1 Frontend in_progress，但无ZIP Import Durable Runtime run；既有workflow paths未包含新基线/opt-in文件。仅向该既有 workflow 的 push.paths 补列基线spec、seed helper、performance_diagnostics、training_devices、runtime_catalog_service、scheduler、task_worker（import_tasks原有）。`30070f02bd44e67c524f0302dceed9ff2fb2beb9` 使该 workflow 被触发；终结果待单查，产品门槛仍未过。
 
 ## 托管并发基线补验（D1 SPA启动 / D2真实阶段窗口；2026-12-19，最新）
 
