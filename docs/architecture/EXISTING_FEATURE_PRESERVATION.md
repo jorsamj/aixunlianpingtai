@@ -1,6 +1,15 @@
 # 既有功能保护与 Vue 试点边界
 
-## CL-AI-PRODUCT-EXPERIENCE-R2 v61 正样本跨页冻结与追加取消（2026-12-19，最新）
+## CL-AI-PRODUCT-EXPERIENCE-R2 v61 冻结验收缺口整改（2026-12-19，最新）
+
+- **保持一致**。菜单名称、分组、顺序、页面职责与既有入口未改；唯一开发分支/PR #18 Draft/VERSION `42.24.592`；四份受保护未跟踪文档未改。原 API 路径、请求/响应结构、HTTP 状态码、权限、项目隔离与旧 v60 `AnnotationSelectionReq` / annotation-selections/summary/membership / 任务创建字段和动态加减/排除语义保留；v61 只收紧授权范围内的最终引用消费与失败关闭。SQLite/任务/GT/训练/删除/存储/发布 Owner 未改。
+- **A · 发现差异 / 已补齐（LOCALLY_VERIFIED）**。`app.py` 与 `platform_core/material_catalog_service.py` 的 v61 兼容直调函数默认仍是 FastAPI `Query` 对象，直接在 Python 调用省略来源/标签会报非数组；现已恢复普通 `None` 默认，HTTP 路由器 `Query` 声明未改。`MaterialCatalogService` 列表/IDs/统计兼容调用不改变实际筛选语义；直接委托与显式筛选数组透传新增断言。
+- **B · 发现差异 / 已补齐（LOCALLY_VERIFIED）**。v61 严格回执校验误伤可信旧 v60 `selection_ref` 形状，且旧 v60 恢复未分流；现以严格键集合识别 v60 并保持 v61 严格校验。v60 ref + 排除项恢复后走旧 summary/membership 和原任务创建体（旧 ref + 明确排除），绝不送入 v61 edited/final 引用路径；v61 继续严格回执核验/by-request 回读/edited 最终引用。错 actor/项目 history 与不可靠旧形状仍 fail-closed。
+- **C · 发现差异 / 已补齐（LOCALLY_VERIFIED）**。三个 AI 冻结调用点遇到响应丢失/超时仅做一次原 ID GET，404 后原 request_id/intent 未持久保存，刷新即失去核验入口；现 filtered（Materials 全选交接 + AI 创建弹窗）与 edited 最终核对在发送前保存项目/账号/原 ID/版本/计数/快照，未知结果只按原 ID GET，404 保留“核对原冻结/放弃原冻结”；保存失败不发写、确定 4xx 释放、过期回执/筛选/项目/编辑代次不覆盖当前选择或推进确认。正常 v61/legacy v60 路径及原 pending task 保护继续保留。
+- **D · 发现差异 / 已补齐（LOCALLY_VERIFIED）**。v61 任务原按旧 v60 自由选择继续用 `image_ids` / `excluded_image_ids` 动态加减排除，可能绕过已发布最终 manifest；现严核 project/purpose、owner actor、version/mode/revision/count/摘要并要求 v61 最终引用不得二次加减；filtered 有排除的基线拒绝直接消费，idempotent 重放校验 owner，错 actor by-request 404。旧 v60 引用保持原动态语义，任务 artifact/引用不可变仍保留；拒绝路径不创建任务。
+- **尚未核实**。所有本地验证只到隔离夹具/定向测试与截图自动断言，`SOFTWARE_ACCEPTANCE=LOCALLY_VERIFIED / CI_PENDING`；新增 7 张 1280×720 等待/恢复截图只做真实加载/非空/尺寸/DOM/业务断言，本会话未独立人工目视，`PRODUCT_VISUAL_ACCEPTANCE=VISUAL_NOT_VERIFIED`；真实生产/现场/硬件/训练 `FIELD_ACCEPTANCE=BLOCKED / 独立授权`。最终精确 SHA 的 GitHub-hosted CI 尚未查询，不引用旧 SHA 结果。
+
+## CL-AI-PRODUCT-EXPERIENCE-R2 v61 正样本跨页冻结与追加取消（2026-12-19，上一轮）
 
 - **保持一致**。唯一 `feature/external-algorithm-publishing`、PR #18 Draft、VERSION `42.24.592`；四份保护文档与既有 Task/GT/训练/删除/存储/发布 Owner 未改。**旧 v60 `AnnotationSelectionReq`、annotation-selections/summary/membership、AI task 原创建请求/响应字段与语义保持不变**，旧引用可继续被 v60/任务读取；未给 v60 增加 `sample_kind`，未改既有训练选择/素材删除/正式人工标注共享规则。授权只扩大 AI 自有 v61 版本化素材冻结入口及前端，不新增 task 安全核心、生产操作或跨项目/账号权限。
 - **发现差异（v60 无法表达正样本精确谓词）/ 已补齐**。旧 Vue AI 创建对 `sample_kind=positive`、来源/质量等筛选失败关闭；本轮按书面授权新增 `POST /api/v61/projects/{project_id}/annotation-selections`、`GET .../by-request/{request_id}` 与严格 filtered/edited 合同。`MaterialCatalogService.material_filters_v61` 让素材目录 list/IDs/counts 与冻结复用同一规范谓词（partial_labels 与 legacy ZIP 服务器解析，客户端不能送内部字段）；正样本过滤只含正式 annotated 且 box_count>0，按 cursor 跨页服务端整集合冻结，200000/增量/排除上限与原规则一致，空集/截断/不支持条件显式失败。

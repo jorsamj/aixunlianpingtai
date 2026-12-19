@@ -374,3 +374,18 @@
 | `v61-ai-create-inside-positive-freeze-1280x720.png` | AI 创建弹窗内（先单张进入后清除、选本页内冻结）以 `sample_kind=positive` 冻结 3 张，`已冻结基线3`；历史/未标注不进入 | 同上 |
 
 本轮证据无需更改旧 1×1 复核图边界；原 220 张 + 上一轮 3 张可读复核 = 223 全部保留，新总 233。`PRODUCT_VISUAL_ACCEPTANCE=VISUAL_NOT_VERIFIED`（无独立人工目视）；`SOFTWARE_ACCEPTANCE=LOCALLY_VERIFIED / CI_PENDING`；`FIELD_ACCEPTANCE=BLOCKED / 独立授权`。
+
+## 2026-12-19 · R2 v61 冻结验收缺口整改 A–D（新增 7 张，原 233 张保留，共 240 张）
+
+- 采集源码：本轮 C 提交 `04fa42c8b1bdf7cb574f102aa1222251b0b61d34`（frontend journal 与 Materials/AiCreate/useAiCreateMaterials 集成；B `1dc662158ee2e085f39c9b337ba8c269b7c081b3` 为 legacy 分流，D `d41ea6889b5212abfd24c1e8d5592ed7cd7a936e` 未改前端截图代码）。采集命令：`frontend/tests/native-ai-frozen-recovery.spec.ts`（隔离前端 Vite/Chrome 夹具，Node 24，3 passed，1280×720、DPR 1）。三个测试均在隔离 HTTP 路由内模拟服务端已发布但客户端响应丢失（`route.abort('failed')`）；第一次原 ID GET 返回 404，随后重新读取/刷新并手工“核对原冻结”命中同一 request_id；断言全程新 POST 仅 1 次、GET 使用同一 ID、成功只应用一次。edited 用例另有旧代次 GET 成功但不应用的断言；Materials 用例另有全选筛选交接与 reload 后 selection 恢复断言。
+- 自动化证据只证明页面非空、尺寸/真实加载、DOM/请求/业务状态；本会话无独立图像输入，未做人工目视，`PRODUCT_VISUAL_ACCEPTANCE=VISUAL_NOT_VERIFIED`。`SOFTWARE_ACCEPTANCE=LOCALLY_VERIFIED / CI_PENDING`；`FIELD_ACCEPTANCE=BLOCKED / 独立授权`。
+
+| 文件 | 页面 / 入口 | 视口与采集事实 | 业务状态 / 断言 | `source_commit_sha` |
+|---|---|---|---|---|
+| `v61-pending-dialog-filtered-1280x720.png` | AI 创建弹窗 → filtered 冻结未知结果 | 1280×720 / 100%，隔离 HTTP | 首次 POST 响应丢失后点击原操作只保留待核验；原冻结请求和“核对原冻结 / 放弃原冻结”入口可见，未出现第二个 POST | `04fa42c8b1bdf7cb574f102aa1222251b0b61d34` |
+| `v61-recovered-dialog-filtered-applied-1280x720.png` | AI 创建弹窗 → reload 后原 ID 核验成功 | 同上 | 首次 GET 404 后 reload 仍可操作；同一原 ID GET 命中后清除待核验并显示已冻结基线 2 张、页行 checkbox 已核对 | 同上 |
+| `v61-pending-edited-1280x720.png` | AI 创建弹窗 → edited 最终核对未知结果 | 同上 | 最终 edited POST 响应丢失后旧编辑/配置保留，核对入口可见，POST 仍只有 1 次 | 同上 |
+| `v61-pending-edited-reload-1280x720.png` | AI 创建弹窗 → edited reload 待核验 | 同上 | reload 恢复原 edited 基线/排除/配置，待核验入口与原请求 ID 仍在；未因 reload 新建 POST | 同上 |
+| `v61-recovered-edited-confirmation-1280x720.png` | AI 创建弹窗 → edited 原 ID 核验后确认页 | 同上 | 原 ID GET 命中并确认后进入 step3（已标注 1 张），最终 v61 只带 selection_ref，不带 image_ids/excluded_image_ids；旧代次回执曾不应用 | 同上 |
+| `v61-pending-material-handoff-1280x720.png` | 素材库全选 → AI 预标注 filtered 交接 reload 待核验 | 同上 | 素材库全选交接响应丢失、首次 GET 404 后 reload，筛选范围与待核验“核对原冻结”入口都保留；没有新 POST | 同上 |
+| `v61-recovered-material-handoff-dialog-1280x720.png` | 素材库 → 原 ID 核验后 AI 创建弹窗 | 同上 | 原 ID GET 命中后进入 frozen 弹窗，显示已冻结基线 2 张，当前页 checkbox 已核对；同一次原 POST、同一 ID GET | 同上 |
