@@ -281,7 +281,7 @@ class TrainingWorkspaceLifecycle:
             self._paths(task_id)
             with FileLock(str(self.artifacts.root / task_id / "workspace-access.lock"), timeout=0):
                 previous = self.artifacts.read_json(task_id, RECEIPT, default={})
-                if (previous.get("status") in {"pending", "deleted"}
+                if (previous.get("status") in {"pending", "deleted", "already_clean"}
                         or previous.get("status") == "retryable" and "candidate_logical_bytes" in previous):
                     return
                 count = int(previous.get("attempt_count") or 0) + 1
@@ -616,7 +616,7 @@ class TrainingWorkspaceLifecycle:
                                       json.dumps(detail, ensure_ascii=False) + "\n")
             with FileLock(str(self.artifacts.root / task_id / "workspace-access.lock"), timeout=0):
                 previous = self.artifacts.read_json(task_id, RECEIPT, default={})
-                if previous.get("status") == "deleted":
+                if previous.get("status") in {"deleted", "already_clean"}:
                     return
                 count = int(previous.get("attempt_count") or 0) + 1
                 delay = min(MAX_RETRY_DELAY_SECONDS, 30 * 2 ** min(count - 1, 7))
@@ -717,7 +717,21 @@ class TrainingWorkspaceLifecycle:
                                     and "candidate_logical_bytes" in receipt):
                                 receipt = {**receipt, "status": "deleted", "finished_at": utc_now(),
                                     "deleted_logical_bytes": receipt["candidate_logical_bytes"],
-                                    "physical_space_released": None}
+                                    "physical_space_released": None, "attempt": task.attempt,
+                                    "snapshot_id": truth.get("snapshot_id")}
+                                self.artifacts.atomic_write_json(task_id, RECEIPT, receipt)
+                            else:
+                                # The Owner has just verified this task attempt
+                                # and snapshot under its existing guards. Record
+                                # the authoritative no-op result with that same
+                                # identity so readback can prove it without
+                                # treating a missing bundle or a stale receipt as
+                                # a terminal result.
+                                receipt = {**receipt, "schema_version": 1, "task_id": task_id,
+                                    "attempt": task.attempt, "actor": str(actor), "status": "already_clean",
+                                    "finished_at": utc_now(), "deleted_logical_bytes": 0,
+                                    "candidate_logical_bytes": 0, "physical_space_released": None,
+                                    "snapshot_id": truth.get("snapshot_id")}
                                 self.artifacts.atomic_write_json(task_id, RECEIPT, receipt)
                             return {**truth, "status": "already_clean", "deleted_logical_bytes": 0}
                         proof = self.artifacts.read_json(task_id, ARCHIVE_PROOF, default={})
@@ -731,7 +745,8 @@ class TrainingWorkspaceLifecycle:
                             receipt = {"schema_version": 1, "task_id": task_id, "attempt": task.attempt,
                                 "actor": str(actor), "started_at": utc_now(), "status": "pending",
                                 "deleted_logical_bytes": 0,
-                                "candidate_logical_bytes": truth["temporary_logical_bytes"]}
+                                "candidate_logical_bytes": truth["temporary_logical_bytes"],
+                                "snapshot_id": truth.get("snapshot_id")}
                             self.artifacts.atomic_write_json(task_id, RECEIPT, receipt)
                             phase["value"] = "detach"
                             os.replace(bundle, detached)
@@ -748,7 +763,8 @@ class TrainingWorkspaceLifecycle:
                 raise
             phase["value"] = "confirm"
             receipt = {**receipt, "status": "deleted", "finished_at": utc_now(),
-                "deleted_logical_bytes": receipt["candidate_logical_bytes"], "physical_space_released": None}
+                "deleted_logical_bytes": receipt["candidate_logical_bytes"], "physical_space_released": None,
+                "snapshot_id": receipt.get("snapshot_id") or truth.get("snapshot_id")}
             self.artifacts.atomic_write_json(task_id, RECEIPT, receipt)
             self.artifacts.append_log(task_id, "logs/workspace-cleanup.jsonl", json.dumps(receipt, ensure_ascii=False) + "\n")
             return receipt

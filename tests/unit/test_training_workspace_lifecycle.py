@@ -778,3 +778,50 @@ def test_workspace_cleanup_expected_version_is_a_strict_extra_default_guard(tmp_
     assert artifacts.artifact_path("t", "work/bundle").is_dir()
     result = service.cleanup("p", "t", actor="test", expected_version_id="v")
     assert result["status"] == "deleted"
+
+
+def test_version_workspace_receipt_binding_rejects_wrong_task_old_attempt_wrong_snapshot_and_missing_evidence(tmp_path):
+    service, repository, artifacts, _, _ = successful_workspace(tmp_path)
+    actor = {"actor_id": "logged-in-user"}
+    app, client = _version_workspace_client(service, repository, artifacts, actor)
+    url = "/api/v62/projects/p/training-tasks/algorithms/a/versions/v/workspace"
+    good = {"schema_version": 1, "task_id": "t", "attempt": 1, "snapshot_id": "a" * 64,
+            "status": "deleted", "deleted_logical_bytes": 2048, "candidate_logical_bytes": 2048}
+    with client:
+        for changed in (
+            {"task_id": "other"}, {"attempt": 2}, {"snapshot_id": "b" * 64},
+            {"snapshot_id": None}, {"attempt": None},
+        ):
+            artifacts.atomic_write_json("t", "workspace-cleanup.json", {**good, **changed})
+            result = client.get(url)
+            assert result.status_code == 200, result.text
+            assert result.json()["known_result"] is None, changed
+        # A matching deleted receipt cannot make a still-present task-owned
+        # bundle look terminal; the current Owner inspection has the final word.
+        artifacts.atomic_write_json("t", "workspace-cleanup.json", good)
+        assert artifacts.artifact_path("t", "work/bundle").is_dir()
+        assert client.get(url).json()["known_result"] is None
+
+
+def test_version_workspace_readback_keeps_attempt_and_snapshot_for_deleted_and_already_clean(tmp_path):
+    service, repository, artifacts, _, _ = successful_workspace(tmp_path)
+    actor = {"actor_id": "logged-in-user"}
+    app, client = _version_workspace_client(service, repository, artifacts, actor)
+    url = "/api/v62/projects/p/training-tasks/algorithms/a/versions/v/workspace"
+    payload = {"confirm": "release_training_workspace", "attempt": 1, "snapshot_id": "a" * 64}
+    with client:
+        assert client.post(url + "/cleanup", json=payload).status_code == 200
+        deleted = client.get(url).json()["known_result"]
+        assert deleted["status"] == "deleted" and deleted["task_id"] == "t"
+        assert deleted["attempt"] == 1 and deleted["snapshot_id"] == "a" * 64
+        second = client.post(url + "/cleanup", json=payload)
+        assert second.status_code == 200, second.text
+        assert second.json()["workspace"]["status"] == "already_clean"
+        readback = client.get(url).json()
+        assert readback["eligible"] is True
+        assert readback["known_result"]["status"] == "already_clean"
+        assert readback["known_result"]["attempt"] == 1
+        assert readback["known_result"]["snapshot_id"] == "a" * 64
+        stored = artifacts.read_json("t", "workspace-cleanup.json")
+        assert stored["status"] == "already_clean" and stored["attempt"] == 1
+        assert stored["snapshot_id"] == "a" * 64

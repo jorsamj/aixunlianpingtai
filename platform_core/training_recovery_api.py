@@ -703,10 +703,6 @@ def training_recovery_router(
                 snapshot = candidate
         snapshot_id = str(snapshot.get("snapshot_id") or "") or None
         known_result = None
-        if task is not None and task.project_id == project_id and task.kind is TaskKind.TRAINING:
-            candidate = task_artifacts().read_json(task_id, RECEIPT, default={})
-            if isinstance(candidate, Mapping) and candidate:
-                known_result = dict(candidate)
         blockers: list[str] = []
         reasons: dict[str, str] = {}
         truth: dict[str, Any] | None = None
@@ -733,6 +729,20 @@ def training_recovery_router(
             elif verified_ids != (str(version_id),):
                 blockers.append("MODEL_VERSION_SHARED")
                 reasons["MODEL_VERSION_SHARED"] = "该训练产物关联了多个已验证版本，无法确定唯一可清理副本。"
+            else:
+                # A receipt is only readable as terminal evidence for this
+                # already-proven unique version and its current task attempt /
+                # snapshot. Missing or mismatched evidence stays unknown.
+                candidate = task_artifacts().read_json(task_id, RECEIPT, default={})
+                if (isinstance(candidate, Mapping) and candidate.get("task_id") == task_id
+                        and candidate.get("attempt") == attempt and snapshot_id
+                        and str(candidate.get("snapshot_id") or "") == snapshot_id):
+                    terminal_status = str(candidate.get("status") or "") in {"deleted", "already_clean"}
+                    # A terminal receipt must agree with the Owner's currently
+                    # inspected workspace (nothing left in work/bundle). Missing
+                    # removal evidence remains unknown rather than becoming green.
+                    if not terminal_status or truth.get("temporary_logical_bytes") == 0:
+                        known_result = dict(candidate)
             if truth["eligible"] is not True:
                 blockers.extend(str(item) for item in truth.get("blockers") or [] if str(item) not in blockers)
                 reasons.setdefault("WORKSPACE_PROTECTED", "训练临时空间仍受原所有者保护：" + "、".join(

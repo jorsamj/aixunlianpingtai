@@ -750,7 +750,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
   <el-skeleton v-if="reads.busy.detail" :rows="8"/>
   <el-alert v-else-if="reads.errors.detail" :title="reads.errors.detail" type="error"/>
   <template v-else-if="detail">
-<ModelVersionDetails :detail="detail" dialog-host :version-names="{...versionNames,...lineageNames}" :project-id="projectId" :back="route.fullPath" @workspace-guard="versionWorkspaceBusy=$event"
+<ModelVersionDetails :detail="detail" dialog-host :version-names="{...versionNames,...lineageNames}" :project-id="projectId" :actor-key="workspace.actorKey" :back="route.fullPath" @workspace-guard="versionWorkspaceBusy=$event"
     @open-training-report="openVersionReport(detail.version.id)" @open-evaluation="openVersionReport(detail.version.id,true)"
     @open-conversion-create="openCreateConversion(detail.version.id,selectedAlgorithm?.name,detail.version.version_name)"
     @open-conversions="openConversions(detail.version.id)" @open-delivery="openDelivery(detail.version.id)"/>
