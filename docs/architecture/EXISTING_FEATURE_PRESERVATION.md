@@ -1,5 +1,13 @@
 # 既有功能保护与 Vue 试点边界
 
+## 第一批独立验收返修 A–C（2026-12-19，最新）
+
+- **保持一致**：唯一分支 `feature/external-algorithm-publishing`、PR #18 Draft、VERSION `42.24.592`；四份受保护未跟踪文档保持原哈希；普通公共池 API 路径/筛选、冻结与 Train-only 口径、旧算法池兼容直链/API/历史草稿/回执、原任务 GET/POST 与版本清理 HTTP 写入口及回收范围、任务/GT/存储/调度 Owner 均未改。D 性能基线只保留，未改缓存、超时或训练设备探测代码。
+- **A · 发现差异 / 已补齐（测试夹具；LOCALLY_VERIFIED）**：原芯片能力矩阵用非生产 `1.30.2-fixture` 触发旧宽松正则，严格判断后 BM1684 消失。现将矩阵参数化为合法 `v1.30.2`/`v1.30.2-20260831`，增加实际 version 原值与 `1.30.2-fixture` 拒绝断言，保留 BM1684 仅 FP32/无 FP16、`unproved` 不合格和 all original split/numeric gates。**生产兼容名单/版本写回/Worker 保持一致**；真实 SDK/BM1688 **尚未核实/HARDWARE_PENDING**。
+- **B · 发现差异 / 已补齐（LOCALLY_VERIFIED）**：原普通公共池入口读取素材库旧勾选进入 catalog。现普通入口（含 `back`/`returnTo`）直接浏览公共池；只有 `Materials.vue` 显式批量 `material-negative` 在核对 actor/rev/明确选择后写独立、随机 ID、账号+项目作用域的 `pool_transfer` 快照。`PublicNegativePool` 严格拒绝冲突/无匹配/被取代/跨作用域/无效/revision 冲突快照，不降级旧勾选；成功权威读回后清快照+URL 参数并精确移除已处理选择，取消/失败保留原选择，旧 `operation_id` 恢复保留。结论：**发现差异（正常浏览误带入）+ 已补齐**；独立人工目视 **尚未核实**。
+- **C · 发现差异 / 已补齐（LOCALLY_VERIFIED）**：原关闭/重开弹窗仅重置内存 `workspaceUncertain`，未知结果重新可提交。现首次 POST 前 localStorage 持久完整 actor/project/algorithm/version/task/attempt/snapshot 意图；关闭/卸载/切版本不删意图，重开/刷新只 GET 原范围；其他账号/项目/版本不读取；GET 身份漂移保持未核销；仅身份匹配权威终态（deleted/already_clean）或确定 4xx 拒绝清意图，未知/GET失败/408/429/5xx 继续待核对与按钮禁用，POST 始终仅一次。服务端只展示已证实唯一版本当前 task/attempt/snapshot 的 receipt（缺证或 bundle 仍在不报终态），并记录权威 already_clean 身份；版本 guard/锁序/范围不变。结论：**发现差异（跨关闭重开丢待核）+ 已补齐**；真实生产/独立目视 **尚未核实**。
+- **尚未核实**：本轮仅本地定向与隔离浏览器（自动化 DOM/请求断言，无新截图/人工目视），`SOFTWARE_ACCEPTANCE=LOCALLY_VERIFIED / CI_PENDING`；`PRODUCT_VISUAL_ACCEPTANCE=VISUAL_NOT_VERIFIED`；`FIELD_ACCEPTANCE=BLOCKED / 独立授权`。性能专项真实浏览器上传/真实 ZIP Worker 并发与数据库等待仍 `NOT_VERIFIED`，不因本轮标记完成。
+
 ## 旧问题清单第一批 A–D（2026-12-19，最新）
 
 - **保持一致**：唯一开发分支 `feature/external-algorithm-publishing`、PR #18 Draft、VERSION `42.24.592`；四份受保护未跟踪文档未改。原算法目录/训练任务/训练创建/旧 Jobs/旧 Snapshot 路径、API 字段、权限与项目隔离保留；旧算法池 API、旧回执和算法来源历史草稿兼容保留，不自动迁移；TaskRepository/Scheduler/Worker/GT Owner、正式素材/模型/版本删除/退役、缓存和超时策略未改。仅新增 C 的版本级 `work/bundle` 释放入口，继续由原 Workspace Owner 与版本 guard 决定。
