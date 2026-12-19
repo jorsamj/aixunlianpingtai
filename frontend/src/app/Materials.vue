@@ -9,9 +9,10 @@ import MaterialDatasets from '../components/MaterialDatasets.vue';
 import AiCreateDialog from './AiCreateDialog.vue';
 import type {MaterialContext,MaterialFilters,MaterialHistory,MaterialMemory} from '../types/materials';
 import {request} from './http';
-import {useWorkspace} from './main';
+import {readWorkspaceSession,useWorkspace,workspaceActorKey} from './main';
 import {safeReturnHref} from '../views/native-workspace';
 import {aiSelectionFilters,freezeAiMaterialsFiltered,newAiSelectionRequestId,readAiSelectionReceipt,type AiSelectionReceipt} from '../api/ai-annotation-create';
+import {clearAiSelectionJournal,filteredJournalMatchesReceipt,isDefiniteAiSelectionRejection,readAiSelectionJournal,rememberVerifiedSelectionReceipt,sameAiSelectionFilters,saveAiSelectionJournal,type AiFilteredSelectionJournal} from '../api/ai-selection-journal';
 import {browseError} from '../api/model-browse';
 import {materialSelectionKey,readMaterialSelection,saveMaterialSelection,startAnnotationQueue,validMaterialRevision} from './material-selection';
 import {storageSourcesUrl,type StorageSource} from './storage-management';
@@ -37,6 +38,7 @@ const selectionKey=materialSelectionKey(actorKey,projectId);
 const storageFailed=ref(false);
 const aiHandoffError=ref('');
 const aiHandoffBusy=ref(false);
+const freezePending=ref<AiFilteredSelectionJournal|null>(null),freezeJournalProblem=ref('');
 const filterKeys=['query','annotation_state','sample_kind','processing_status','quality_status','storage_source_id','source_batch_id','created_from','created_to','dataset_id'] as const;
 const queryValue=(key:string)=>typeof route.query[key]==='string'?route.query[key] as string:'';
 const routeLabels=(()=>{const raw=route.query.label;const rows=Array.isArray(raw)?raw:typeof raw==='string'?[raw]:[];return [...new Set(rows.filter((value):value is string=>typeof value==='string'&&!!value.trim()))]})();
@@ -281,6 +283,79 @@ function openGovernance(operation:'usage'|'ready'){
     excluded:current.filteredAll?[...(current.excludedItems||[])]:undefined,revision:current.selectionRevision};
   governance.value=true;
 }
+function refreshAiFreezeJournal(){
+  const found=readAiSelectionJournal('materials-filtered',projectId,actorKey);
+  if(found.state==='pending'){freezePending.value=found.journal;freezeJournalProblem.value='';}
+  else if(found.state==='none'){freezePending.value=null;freezeJournalProblem.value='';}
+  else {freezePending.value=null;freezeJournalProblem.value=found.message;}
+  return found;
+}
+function currentMaterialsScopeMatches(journal:AiFilteredSelectionJournal){
+  if(!current.filteredAll)return false;
+  const excluded=[...new Set(current.excludedItems||[])].sort();
+  return sameAiSelectionFilters(aiSelectionFilters(current.filters),journal.filters)
+    &&JSON.stringify(excluded)===JSON.stringify([...new Set(journal.excluded_image_ids)].sort())
+    &&current.selectionRevision===journal.expected_repository_revision
+    &&current.resultTotal===journal.expected_count;
+}
+async function verifyMaterialsActor(){
+  if(!actorKey||workspace.actorKey!==actorKey)throw new Error('登录账号已变化，请刷新页面后重新核对。');
+  if(workspaceActorKey(await readWorkspaceSession(controller.signal))!==actorKey)
+    throw new Error('登录账号已变化，请刷新页面后重新核对。');
+}
+function materialsFreezeRouteState(journal:AiFilteredSelectionJournal,receipt:AiSelectionReceipt){
+  return {aiCreateSelection:{projectId,actorKey,imageIds:[] as string[],frozen:receipt,
+    exclusions:[...journal.excluded_image_ids]}} as unknown as Record<string, never>;
+}
+async function finishMaterialsFreeze(journal:AiFilteredSelectionJournal,receipt:AiSelectionReceipt){
+  if(!filteredJournalMatchesReceipt(journal,receipt)){
+    freezePending.value=journal;
+    aiHandoffError.value='原冻结回执与保存的请求身份、范围或版本不一致，未应用。';
+    return false;
+  }
+  if(!currentMaterialsScopeMatches(journal)){
+    freezePending.value=journal;
+    aiHandoffError.value='原冻结回执属于先前的筛选和排除范围，当前选择已变化，未覆盖。可保留当前选择或放弃原冻结。';
+    return false;
+  }
+  if(controller.signal.aborted||workspace.actorKey!==actorKey)return false;
+  rememberVerifiedSelectionReceipt(projectId,receipt.selection_ref);
+  clearAiSelectionJournal('materials-filtered',projectId,journal.request_id);
+  freezePending.value=null;freezeJournalProblem.value='';
+  await router.push({name:'materials',params:{projectId},
+    query:{...routeQuery(current),material_scope:'frozen',create:'1'},
+    state:materialsFreezeRouteState(journal,receipt)});
+  return true;
+}
+async function verifyMaterialsFreeze(){
+  if(aiHandoffBusy.value)return;
+  const found=refreshAiFreezeJournal();
+  if(found.state!=='pending'){
+    if(found.state!=='none')aiHandoffError.value=found.message;
+    return;
+  }
+  const journal=found.journal;
+  aiHandoffBusy.value=true;aiHandoffError.value='';
+  try{
+    await verifyMaterialsActor();
+    const receipt=await readAiSelectionReceipt(projectId,journal.request_id,controller.signal);
+    await finishMaterialsFreeze(journal,receipt);
+  }catch(cause){
+    if(controller.signal.aborted)return;
+    aiHandoffError.value=(cause as {httpStatus?:number}).httpStatus===404
+      ?'冻结结果待核对：暂未找到原冻结回执，原请求仍保留；请稍后再次“核对原冻结”。'
+      :browseError(cause);
+  }finally{aiHandoffBusy.value=false}
+}
+function discardMaterialsFreeze(){
+  if(aiHandoffBusy.value)return;
+  const found=refreshAiFreezeJournal();
+  if(found.state!=='pending')return;
+  try{
+    clearAiSelectionJournal('materials-filtered',projectId,found.journal.request_id);
+    freezePending.value=null;aiHandoffError.value='已明确放弃原冻结待核对；当前选择仍保留，可重新发起冻结。';
+  }catch(cause){aiHandoffError.value=browseError(cause)}
+}
 async function locationFor(action:string){
   if(action==='material-upload'){goUpload('images');return}
   if(action==='material-zip'){goUpload('zip');return}
@@ -320,6 +395,9 @@ async function locationFor(action:string){
   if(action==='material-ai'){
     if(!actorKey||workspace.actorKey!==actorKey||aiHandoffBusy.value)return;
     aiHandoffError.value='';
+    const journalLookup=refreshAiFreezeJournal();
+    if(journalLookup.state==='pending'){await verifyMaterialsFreeze();return;}
+    if(journalLookup.state!=='none'){aiHandoffError.value=journalLookup.message;return;}
     const snapshot=current,imageIds=[...snapshot.selectedItems];
     if(imageIds.length>50000){aiHandoffError.value='一次最多继承 50000 张已选素材，请缩小已选范围。';return}
     aiHandoffBusy.value=true;
@@ -331,27 +409,38 @@ async function locationFor(action:string){
         if(!Number.isSafeInteger(resultTotal)||resultTotal!<1||!Number.isSafeInteger(selectionRevision)||exclusions.length>10000)
           throw new Error('请刷新并重新全选筛选结果；AI 冻结范围最多支持 10000 张排除项。');
         const requestId=newAiSelectionRequestId();
+        const filtered=aiSelectionFilters(snapshot.filters);
+        const journal:AiFilteredSelectionJournal={version:1,kind:'materials-filtered',operation:'filtered',
+          request_id:requestId,project_id:projectId,actor_key:actorKey,
+          expected_repository_revision:selectionRevision!,expected_count:resultTotal!,created_at:Date.now(),
+          filters:filtered,excluded_image_ids:exclusions,
+          snapshot:{materials:{excluded_items:exclusions,selection_revision:selectionRevision!,result_total:resultTotal!}}};
+        saveAiSelectionJournal(journal);
+        freezePending.value=journal;
         let prepared:AiSelectionReceipt;
         try{
           prepared=await freezeAiMaterialsFiltered(projectId,{request_id:requestId,
-            expected_repository_revision:selectionRevision!,filters:aiSelectionFilters(snapshot.filters),
+            expected_repository_revision:selectionRevision!,filters:filtered,
             excluded_image_ids:exclusions},controller.signal);
         }catch(cause){
-          if(controller.signal.aborted||(cause as {httpStatus?:number}).httpStatus!==undefined)throw cause;
+          if(controller.signal.aborted)return;
+          if(isDefiniteAiSelectionRejection(cause)){
+            try{clearAiSelectionJournal('materials-filtered',projectId,requestId);freezePending.value=null}
+            catch(clearCause){aiHandoffError.value=browseError(clearCause);return}
+            throw cause;
+          }
           try{
             prepared=await readAiSelectionReceipt(projectId,requestId,controller.signal);
-            if(prepared.mode&&prepared.mode!=='filtered')throw new Error('冻结回执模式不一致');
           }catch(readCause){
+            if(controller.signal.aborted)return;
             if((readCause as {httpStatus?:number}).httpStatus===404)
-              throw new Error('冻结结果尚未找到；已保留原请求 ID，请稍后只核对原请求，未自动重新发布。');
-            throw readCause;
+              aiHandoffError.value='冻结结果待核对：暂未找到原冻结回执，原请求仍保留；请稍后再次“核对原冻结”。';
+            else aiHandoffError.value=browseError(readCause);
+            return;
           }
         }
-        if(prepared.count!==resultTotal||prepared.repository_revision!==selectionRevision
-          ||(prepared.effective_count!==undefined&&prepared.effective_count!==resultTotal!-exclusions.length)
-          ||(prepared.excluded_count!==undefined&&prepared.excluded_count!==exclusions.length))
-          throw new Error('筛选范围版本已变化，请刷新并重新全选筛选结果。');
-        frozen=prepared;
+        if(!await finishMaterialsFreeze(journal,prepared))return;
+        return;
       }
       if(controller.signal.aborted||workspace.actorKey!==actorKey||JSON.stringify(current)!==JSON.stringify(snapshot))
         throw new Error('当前素材范围已变化，请重新进入。');
@@ -393,6 +482,7 @@ function moreAction(command:string){
   if(command==='clear-project'){library.value?.openClearProject()}
 }
 onMounted(()=>{
+  refreshAiFreezeJournal();
   applyUploadIntent();
 });
 </script>
@@ -425,6 +515,13 @@ onMounted(()=>{
     </template>
     <template #notices>
       <el-alert v-if="storageFailed" title="浏览器无法保留选择，刷新或离开页面后需重新核对。" type="warning" :closable="false"/>
+      <div v-if="freezePending" class="ai-freeze-pending" role="status">
+        <el-alert title="冻结结果待核对" type="warning" :closable="false"/>
+        <p>原冻结请求 {{ freezePending.request_id }}；只按原请求核对，未重新发送。</p>
+        <el-button :loading="aiHandoffBusy" @click="verifyMaterialsFreeze">核对原冻结</el-button>
+        <el-button :disabled="aiHandoffBusy" @click="discardMaterialsFreeze">放弃原冻结</el-button>
+      </div>
+      <el-alert v-else-if="freezeJournalProblem" :title="freezeJournalProblem" type="warning" :closable="false"/>
       <el-alert v-if="aiHandoffError" :title="aiHandoffError" type="error" :closable="false"/>
     </template>
   </MaterialLibrary>

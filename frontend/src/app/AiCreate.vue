@@ -1,4 +1,4 @@
-﻿<script setup lang="ts">
+<script setup lang="ts">
 import {computed,onBeforeUnmount,onMounted,reactive,ref,shallowRef,watch} from 'vue';
 import {onBeforeRouteLeave,useRoute,useRouter} from 'vue-router';
 import AiAnnotationCreate from '../views/AiAnnotationCreate.vue';
@@ -7,6 +7,7 @@ import {getReviewLabels,type ReviewLabel} from '../api/ai-review';
 import {aiCreateInputs,createAiTask,freezeAiMaterialsEdited,previewAiImage,readAiCreateReceipt,readAiSelectionReceipt,summarizeAiMaterials,renderAiPrompt,isAiSelectionReceipt,isLegacyAiFrozen,
   type AiCreateBody,type AiCreateModel,type AiCreatePrompt,type AiSelectionReceipt,type LegacyAiFrozen,type CreatePreview} from '../api/ai-annotation-create';
 import {useAiCreateMaterials} from '../composables/useAiCreateMaterials';
+import {clearAiSelectionJournal,editedJournalMatchesReceipt,hasVerifiedSelectionReceipt,isDefiniteAiSelectionRejection,materialFiltersFromAiSelection,readAiSelectionJournal,rememberVerifiedSelectionReceipt,saveAiSelectionJournal,type AiEditedSelectionJournal} from '../api/ai-selection-journal';
 import {useReadScope} from '../composables/useReadScope';
 import {browseError} from '../api/model-browse';
 import type {AiAnnotationCreateContext,AiAnnotationCreateSnapshot} from '../types/ai-annotation-create';
@@ -81,7 +82,6 @@ const scopeOwned=!!actorKey&&inherited?.actorKey===actorKey&&inherited?.projectI
 const routeInitialIds:string[]=fromSelected&&scopeOwned
   &&Array.isArray(inherited.imageIds)&&inherited.imageIds.length<=50000
   &&inherited.imageIds.every((id:unknown)=>typeof id==='string'&&!!id)?inherited.imageIds:[];
-const initialIds=routeInitialIds;
 const inheritedExclusions=Array.isArray(inherited?.exclusions)?inherited.exclusions:[];
 const validInheritedExclusions=inheritedExclusions.length<=10000
   &&new Set(inheritedExclusions).size===inheritedExclusions.length
@@ -93,12 +93,34 @@ const restoredV61=fromFrozen&&scopeOwned&&validInheritedExclusions
 const restoredV60=fromFrozen&&scopeOwned&&validInheritedExclusions
   &&isLegacyAiFrozen(inherited?.frozen)&&inheritedExclusions.length<=inherited.frozen.count
   ?{kind:'v60' as const,frozen:inherited.frozen as LegacyAiFrozen,exclusions:inheritedExclusions as string[]}:undefined;
-const restored=restoredV61??restoredV60;
-const handoffMissing=ref((fromSelected&&!initialIds.length)||(fromFrozen&&!restored));
-const restorePending=ref(restored?.kind==='v61'),restoreError=ref('');
-const materials=useAiCreateMaterials(projectId,controller,materialFilters,initialIds,restored);
-const {page,busy:scopeBusy,count,canFreeze,freezeBlockReason,frozen,legacyFrozen,excluded,selected,error:scopeError,hasDelta,selectionVersion,nextEditedRequest,finalToken,acceptsFinalReceipt}=materials;
+const pendingEditedLookup=actorKey?readAiSelectionJournal('edited',projectId,actorKey):{state:'none' as const};
+const pendingEditedRaw=pendingEditedLookup.state==='pending'?pendingEditedLookup.journal:undefined;
+const pendingEdited=pendingEditedRaw&&isAiSelectionReceipt(projectId,pendingEditedRaw.baseline)
+  &&pendingEditedRaw.baseline.mode==='filtered'?pendingEditedRaw:undefined;
+const pendingEditedProblem=ref(pendingEditedLookup.state==='foreign'||pendingEditedLookup.state==='invalid'
+  ?pendingEditedLookup.message:(pendingEditedRaw&&!pendingEdited?'待核编辑记录缺少可信的 v61 基线，请重新进入。':''));
+const initialIds:string[]=pendingEdited?pendingEdited.added_image_ids:routeInitialIds;
+const restored=pendingEdited
+  ?{kind:'v61' as const,frozen:pendingEdited.baseline,exclusions:pendingEdited.excluded_image_ids,fromPendingEdited:true}
+  :(restoredV61??restoredV60);
+const pendingDialogLookup=actorKey?readAiSelectionJournal('dialog-filtered',projectId,actorKey):{state:'none' as const};
+const pendingDialogJournal=pendingDialogLookup.state==='pending'?pendingDialogLookup.journal:undefined;
+const restoredConfiguration=pendingEdited?.configuration
+  ??(pendingDialogJournal?.snapshot?.configuration);
+if(restoredConfiguration)Object.assign(configured,{...restoredConfiguration,labels:[...restoredConfiguration.labels]});
+if(pendingEdited?.baseline.filters)Object.assign(filters,materialFiltersFromAiSelection(pendingEdited.baseline.filters));
+else if(pendingDialogJournal?.filters)Object.assign(filters,materialFiltersFromAiSelection(pendingDialogJournal.filters));
+const handoffMissing=ref((fromSelected&&!initialIds.length)||(!pendingEdited&&!pendingDialogJournal&&fromFrozen&&!restored)||!!pendingEditedProblem.value);
+const inheritedNeedsRead=!!restored&&restored.kind==='v61'&&!pendingEdited&&!pendingDialogJournal
+  &&!hasVerifiedSelectionReceipt(projectId,restored.frozen.selection_ref);
+const restorePending=ref(inheritedNeedsRead),restoreError=ref('');
+const materials=useAiCreateMaterials(projectId,controller,materialFilters,initialIds,
+  pendingEdited?{frozen:pendingEdited.baseline,exclusions:pendingEdited.excluded_image_ids,selectionVersion:pendingEdited.selection_version}:restored,actorKey);
+const {page,busy:scopeBusy,count,canFreeze,freezeBlockReason,frozen,legacyFrozen,excluded,selected,error:scopeError,hasDelta,selectionVersion,invalidateEditedDraft,nextEditedRequest,finalToken,acceptsFinalReceipt,
+  appliedFilters,pendingFreeze,pendingFilterProblem,verifyPendingFilter,discardPendingFilter}=materials;
 const referenceIds=shallowRef(new Set<string>()),referenceCache=shallowRef(new Map<string,MaterialRow>()),previewId=ref(''),preview=shallowRef<CreatePreview>();
+const restoredReferenceIds=pendingEdited?.reference_ids??pendingDialogJournal?.snapshot?.reference_ids??[];
+if(restoredReferenceIds.length)referenceIds.value=new Set(restoredReferenceIds);
 const referenceRows=computed(()=>[...referenceIds.value].map(id=>referenceCache.value.get(id)).filter((row):row is MaterialRow=>!!row).map(row=>{
   const base=`/api/v61/projects/${encodeURIComponent(projectId)}/materials/${encodeURIComponent(row.id)}/content`;
   return {...row,content_url:row.content_url||base,thumbnail_url:row.thumbnail_url||`${base}/thumbnail?edge=384`};
@@ -125,10 +147,15 @@ watch([trialRoot,preview],async ([root,result],_,onCleanup)=>{
     if(trial.signal.aborted)dispose();
   }catch(cause){if(!trial.signal.aborted)trialError.value=browseError(cause)}
 },{flush:'post'});
+const pendingEdit=shallowRef<AiEditedSelectionJournal|undefined>(pendingEdited);
+const selectionRecovering=ref(false);
+const selectionBlocked=computed(()=>!!pendingFilterProblem.value||!!pendingEditedProblem.value);
 const configLocked=computed(()=>submitting.value||recovering.value||!!pending.value||!!journalProblem.value||restorePending.value
-  ||!actorKey||workspace.actorKey!==actorKey);
+  ||selectionBlocked.value||!actorKey||workspace.actorKey!==actorKey);
 const confirmed=shallowRef<AiCreateBody>();
 const finalReceipt=shallowRef<AiSelectionReceipt>();
+const selectionPending=computed(()=>!!pendingEdit.value||!!pendingFreeze.value||selectionRecovering.value);
+const pendingSelectionId=computed(()=>pendingEdit.value?.request_id||pendingFreeze.value?.request_id||'');
 const scopeCount=ref<number>();
 const scopeRevision=ref<number>();
 const stateCounts=shallowRef<Record<string,number>>();
@@ -192,17 +219,22 @@ function configFields(){
     reference_image_ids:dedicated.value?[]:[...referenceIds.value],task_name:configured.name.trim()||'AI自动标注任务',
   };
 }
+function freezeSelection(){
+  void materials.freeze({configuration:{name:configured.name,model:configured.model,template:configured.template,
+    labels:[...configured.labels],threshold:configured.threshold,overwrite:configured.overwrite,prompt:configured.prompt,
+    instruction:configured.instruction},reference_ids:[...referenceIds.value]});
+}
 function build(finalRef?:string):AiCreateBody{
   const config=configFields();
   const selection=materials.input(),source=scopedBatch();
+  if(batch.value.trim()&&!source)throw new Error('请输入有效的 ZIP 导入批次编号。');
+  if(source&&count.value)throw new Error('ZIP 批次与逐图或冻结选择不能同时提交，请先清除选择。');
   if(legacyFrozen.value){
     if(!selection.previous_ref)throw new Error('旧版冻结引用已失效，请返回素材库重新选择。');
     return {image_ids:selection.image_ids,
       ...selection.previous_ref?{selection_ref:selection.previous_ref,excluded_image_ids:selection.excluded_image_ids}:{},
       ...config};
   }
-  if(batch.value.trim()&&!source)throw new Error('请输入有效的 ZIP 导入批次编号。');
-  if(source&&count.value)throw new Error('ZIP 批次与逐图或冻结选择不能同时提交，请先清除选择。');
   const baselineRef=frozen.value?.selection_ref;
   const resolvedRef=source?undefined:finalRef??(baselineRef&&!hasDelta.value?baselineRef:undefined);
   if(baselineRef&&!source&&!resolvedRef)throw new Error('当前素材范围有尚未核对的变更，请重新核对后再创建任务。');
@@ -274,6 +306,64 @@ async function verifyActor(){
 function withJournalLock<T>(work:()=>T):Promise<T>{
   return navigator.locks?navigator.locks.request(journal,()=>work()):Promise.resolve(work());
 }
+function sameIdSet(actual:Iterable<string>,expected:string[]){
+  const left=[...new Set(actual)].sort(),right=[...new Set(expected)].sort();
+  return left.length===right.length&&left.every((value,index)=>value===right[index]);
+}
+function editedSnapshotMatches(journal:AiEditedSelectionJournal){
+  if(legacyFrozen.value||!frozen.value||frozen.value.selection_ref!==journal.previous_ref)return false;
+  if(selectionVersion.value!==journal.selection_version||count.value!==journal.expected_count)return false;
+  if(!sameIdSet(selected.value,journal.added_image_ids)||!sameIdSet(excluded.value,journal.excluded_image_ids))return false;
+  return frozen.value.count===journal.baseline.count
+    &&frozen.value.repository_revision===journal.baseline.repository_revision;
+}
+function editedJournalSnapshot(){
+  return {name:configured.name,model:configured.model,template:configured.template,labels:[...configured.labels],
+    threshold:configured.threshold,overwrite:configured.overwrite,prompt:configured.prompt,instruction:configured.instruction};
+}
+async function verifyPendingEdited(){
+  if(selectionRecovering.value||!pendingEdit.value||submitting.value||recovering.value)return;
+  const journal=pendingEdit.value;
+  selectionRecovering.value=true;error.value='';reads.errors.summary='';
+  try{
+    await verifyActor();
+    let receipt:AiSelectionReceipt;
+    try{
+      receipt=await readAiSelectionReceipt(projectId,journal.request_id,controller.signal);
+    }catch(cause){
+      if(controller.signal.aborted)return;
+      error.value=(cause as {httpStatus?:number}).httpStatus===404
+        ?'冻结结果待核对：暂未找到原冻结回执，原请求仍保留；请稍后再次“核对原冻结”。'
+        :browseError(cause);
+      return;
+    }
+    if(!editedJournalMatchesReceipt(journal,receipt)||!editedSnapshotMatches(journal))
+      throw new Error('原冻结回执属于先前的选择或与保存的请求不一致，未应用；可保留当前选择或放弃原冻结。');
+    const body=build(receipt.selection_ref);
+    clearAiSelectionJournal('edited',projectId,journal.request_id);
+    pendingEdit.value=undefined;
+    finalReceipt.value=receipt;
+    scopeCount.value=receipt.count;scopeRevision.value=receipt.repository_revision;stateCounts.value=receipt.state_counts;
+    confirmed.value=body;step.value=3;
+  }catch(cause){
+    if(!controller.signal.aborted)error.value=browseError(cause);
+  }finally{selectionRecovering.value=false}
+}
+function discardPendingEdited(){
+  if(selectionRecovering.value||!pendingEdit.value)return;
+  const id=pendingEdit.value.request_id;
+  try{clearAiSelectionJournal('edited',projectId,id)}catch(cause){error.value=browseError(cause);return;}
+  pendingEdit.value=undefined;invalidateEditedDraft();
+  error.value='已明确放弃原冻结待核对；当前选择仍保留，可重新核对发布。';
+}
+async function verifyPendingSelection(){
+  if(pendingEdit.value){await verifyPendingEdited();return;}
+  if(pendingFreeze.value)await verifyPendingFilter();
+}
+function discardPendingSelection(){
+  if(pendingEdit.value){discardPendingEdited();return;}
+  if(pendingFreeze.value)discardPendingFilter();
+}
 async function finish(task:AiTask,id:string){
   await withJournalLock(()=>clearJournal(id));
   submitting.value=false;
@@ -298,6 +388,11 @@ async function verify(){
 async function prepare(){
   if(configLocked.value||handoffMissing.value||scopeBusy.value||reads.busy.summary)return;
   error.value='';
+  if(pendingFilterProblem.value||pendingEditedProblem.value){
+    error.value=pendingFilterProblem.value||pendingEditedProblem.value;return;
+  }
+  if(pendingFreeze.value){await verifyPendingFilter();return;}
+  if(pendingEdit.value){await verifyPendingEdited();return;}
   try{
     if(!scopedBatch()&&!count.value)throw new Error('请选择本次任务的素材。');
     const stamp=selectionStamp(),version=selectionVersion.value;
@@ -339,29 +434,43 @@ async function prepare(){
       const request=nextEditedRequest();
       if(!request)throw new Error('当前素材范围尚未形成可核对的增量。');
       const token=finalToken();
+      const journal:AiEditedSelectionJournal={version:1,kind:'edited',operation:'edited',
+        request_id:request.request_id,project_id:projectId,actor_key:actorKey,
+        expected_repository_revision:request.expected_repository_revision,expected_count:count.value,
+        created_at:Date.now(),previous_ref:request.previous_ref,added_image_ids:[...(request.added_image_ids||[])],
+        excluded_image_ids:[...(request.excluded_image_ids||[])],selection_version:selectionVersion.value,
+        baseline:baseline as AiSelectionReceipt,configuration:editedJournalSnapshot(),reference_ids:[...referenceIds.value]};
       await reads.run('summary',async signal=>{
+        saveAiSelectionJournal(journal);
+        pendingEdit.value=journal;
+        let receipt:AiSelectionReceipt;
         try{
-          const receipt=await freezeAiMaterialsEdited(projectId,request,signal);
-          if(!acceptsFinalReceipt(receipt,token))throw new Error('素材范围回执与当前编辑不匹配，请重新核对。');
-          return receipt;
+          receipt=await freezeAiMaterialsEdited(projectId,request,signal);
         }catch(cause){
           if(signal.aborted)throw cause;
-          if((cause as {httpStatus?:number}).httpStatus!==undefined)throw cause;
+          if(isDefiniteAiSelectionRejection(cause)){
+            try{clearAiSelectionJournal('edited',projectId,request.request_id);pendingEdit.value=undefined;invalidateEditedDraft()}
+            catch(clearCause){throw clearCause}
+            throw cause;
+          }
           try{
-            const receipt=await readAiSelectionReceipt(projectId,request.request_id,signal);
-            if(!acceptsFinalReceipt(receipt,token))throw new Error('素材范围回执与当前编辑不匹配，请重新核对。');
-            return receipt;
+            receipt=await readAiSelectionReceipt(projectId,request.request_id,signal);
           }catch(readCause){
             if((readCause as {httpStatus?:number}).httpStatus===404)
-              throw new Error('最终冻结结果尚未找到，已保留原请求，请稍后核对；本次未再次发布。');
+              throw new Error('冻结结果待核对：暂未找到原冻结回执，原请求仍保留；请稍后再次“核对原冻结”。');
             throw readCause;
           }
         }
+        if(!acceptsFinalReceipt(receipt,token)||!editedJournalMatchesReceipt(journal,receipt))
+          throw new Error('素材范围回执与当前编辑不匹配，未应用；原请求仍待核对。');
+        return receipt;
       },receipt=>{
         checkStable();
         if(receipt.count!==count.value||receipt.previous_ref!==baseline.selection_ref
-          ||receipt.repository_revision!==request.expected_repository_revision)
+          ||receipt.repository_revision!==request.expected_repository_revision||!editedSnapshotMatches(journal))
           throw new Error('素材范围回执与当前核对范围不一致，请重新核对。');
+        clearAiSelectionJournal('edited',projectId,journal.request_id);
+        pendingEdit.value=undefined;
         finalReceipt.value=receipt;
         scopeCount.value=receipt.count;scopeRevision.value=receipt.repository_revision;stateCounts.value=receipt.state_counts;
         confirmed.value=build(receipt.selection_ref);step.value=3;
@@ -378,7 +487,7 @@ async function prepare(){
   }catch(cause){error.value=browseError(cause)}
 }
 async function create(){
-  if(configLocked.value||handoffMissing.value||!confirmed.value||scopeBusy.value||reads.busy.summary||reads.busy.preview)return;
+  if(configLocked.value||handoffMissing.value||!confirmed.value||scopeBusy.value||reads.busy.summary||reads.busy.preview||selectionPending.value)return;
   readJournal();
   if(configLocked.value)return;
   error.value='';
@@ -444,7 +553,7 @@ const snapshot=computed<AiAnnotationCreateSnapshot>(()=>({
   selectedCount:batch.value?undefined:count.value,confirmedCount:scopeCount.value,frozenCount:frozen.value?.count,
   excludedCount:excluded.value.size,labelCodes:configured.labels,threshold:configured.threshold,referenceCount:dedicated.value?0:referenceIds.value.size,
   busy:submitting.value||recovering.value,loading:scopeBusy.value||!!reads.busy.inputs,confirmationReady:!!confirmed.value,
-  error:error.value||journalProblem.value||scopeError.value||reads.errors.inputs||reads.errors.summary||reads.errors.preview,
+  error:error.value||journalProblem.value||scopeError.value||pendingFilterProblem.value||pendingEditedProblem.value||reads.errors.inputs||reads.errors.summary||reads.errors.preview,
   pending:pending.value?{requestId:pending.value,message:'请核对原请求回执。'}:null,
   detectionQueries:dedicated.value?configured.labels.map(code=>({code,query:selectedModel.value?.wevisone_label_queries?.[code]||code})):undefined,
 }));
@@ -462,7 +571,7 @@ function closeCreate(){
   void router.push(taskList);
 }
 onBeforeRouteLeave(()=>!submitting.value);
-defineExpose({hasActiveWork:()=>submitting.value||recovering.value||!!pending.value});
+defineExpose({hasActiveWork:()=>submitting.value||recovering.value||!!pending.value||selectionPending.value});
 function beforeLeave(event:Event){if(submitting.value)event.preventDefault();}
 function stableJson(value:unknown){
   return JSON.stringify(value,(_,item)=>item&&typeof item==='object'&&!Array.isArray(item)
@@ -486,6 +595,7 @@ async function verifyInheritedReceipt(){
       throw new Error('继承的冻结回执与服务端原回执不一致，请返回素材库重新进入。');
     if(controller.signal.aborted)return;
     restoreError.value='';restorePending.value=false;
+    rememberVerifiedSelectionReceipt(projectId,expected.selection_ref);
     loadMaterials();
   }catch(cause){
     if(controller.signal.aborted)return;
@@ -504,7 +614,7 @@ onMounted(()=>{
   window.addEventListener('storage',journalChanged);
   window.addEventListener('workspace-before-leave',beforeLeave);
   void loadInputs();
-  if(restored?.kind==='v61')void verifyInheritedReceipt();
+  if(inheritedNeedsRead)void verifyInheritedReceipt();
   else if(!configLocked.value)loadMaterials();
 });
 onBeforeUnmount(()=>{window.removeEventListener('storage',journalChanged);window.removeEventListener('workspace-before-leave',beforeLeave);controller.abort()});
@@ -541,7 +651,7 @@ onBeforeUnmount(()=>{window.removeEventListener('storage',journalChanged);window
       <div class="create-actions material-scope-actions" role="group" aria-label="素材范围操作">
         <el-button :disabled="configLocked||scopeBusy||!page?.items.length||!!batch" @click="materials.selectPage">选本页</el-button>
         <el-button :disabled="configLocked||scopeBusy||!page?.items.length||!!batch" @click="materials.unselectPage">取消本页</el-button>
-        <el-button :disabled="configLocked||scopeBusy||!page?.total||!canFreeze||!!batch" @click="materials.freeze">冻结全部筛选结果</el-button>
+        <el-button :disabled="configLocked||scopeBusy||!page?.total||!canFreeze||!!batch" @click="freezeSelection">冻结全部筛选结果</el-button>
         <el-button :disabled="configLocked||scopeBusy||!count&&!frozen" @click="materials.clear">清除选择</el-button>
       </div>
       <el-empty v-if="page&&!page.items.length&&!scopeBusy" description="当前条件下没有可浏览的素材" :image-size="72"/>
@@ -559,6 +669,12 @@ onBeforeUnmount(()=>{window.removeEventListener('storage',journalChanged);window
       <div v-if="page" class="create-actions"><el-button :disabled="configLocked||scopeBusy||page.page<=1" @click="materials.load(page.page-1)">上一页</el-button>
         <span>第 {{ page.page }} 页 / {{ page.total_pages }} 页</span>
         <el-button :disabled="configLocked||scopeBusy||!page.has_next" @click="materials.load(page.page+1)">下一页</el-button></div>
+    </template>
+    <template #recovery>
+      <div v-if="selectionPending" class="create-message pending" role="status">
+        <strong>冻结结果待核对</strong>
+        <p>原请求 {{ pendingSelectionId }}；只按原身份读取回执，未重新发送冻结请求。</p>
+      </div>
     </template>
     <template #configuration>
       <div class="create-fields create-config-fields">
@@ -655,7 +771,13 @@ onBeforeUnmount(()=>{window.removeEventListener('storage',journalChanged);window
     <template #footer>
       <div class="create-actions create-footer-actions">
         <span class="create-footer-scope" role="status">已选范围：{{ footerScopeText }}</span>
-        <template v-if="journalProblem">
+        <template v-if="selectionPending">
+          <el-button :disabled="step===1||selectionRecovering||scopeBusy" @click="previousStep">上一步</el-button>
+          <el-button type="primary" :loading="selectionRecovering||scopeBusy" :disabled="submitting||recovering||!!pending" @click="verifyPendingSelection">核对原冻结</el-button>
+          <el-button :disabled="submitting||recovering||selectionRecovering||scopeBusy" @click="discardPendingSelection">放弃原冻结</el-button>
+          <el-button :disabled="submitting||recovering||selectionRecovering" @click="cancelCreate">取消</el-button>
+        </template>
+        <template v-else-if="journalProblem">
           <el-button @click="readJournal">重新读取创建记录</el-button>
           <el-button :disabled="submitting||recovering" @click="cancelCreate">取消</el-button>
         </template>

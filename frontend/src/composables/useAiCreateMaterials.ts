@@ -1,26 +1,42 @@
-﻿import {computed,ref,shallowRef} from 'vue';
+import {computed,ref,shallowRef} from 'vue';
 import type {MaterialFilters,MaterialPage} from '../types/materials';
 import {materialsApi} from '../api/materials';
 import {
   aiMaterialMembership,aiSelectionFilters,freezeAiMaterialsFiltered,newAiSelectionRequestId,readAiSelectionReceipt,
   isLegacyAiFrozen,type AiEditedSelectionRequest,type AiSelectionReceipt,type LegacyAiFrozen,
 } from '../api/ai-annotation-create';
+import {
+  clearAiSelectionJournal,filteredJournalMatchesReceipt,isDefiniteAiSelectionRejection,
+  materialFiltersFromAiSelection,readAiSelectionJournal,sameAiSelectionFilters,saveAiSelectionJournal,
+  type AiFilteredSelectionJournal,type AiSelectionConfigSnapshot,
+} from '../api/ai-selection-journal';
 import {useReadScope} from './useReadScope';
 import {request} from '../app/http';
 
-export interface InheritedAiMaterials {frozen?:AiSelectionReceipt|LegacyAiFrozen|null;exclusions?:string[]}
+export interface InheritedAiMaterials {frozen?:AiSelectionReceipt|LegacyAiFrozen|null;exclusions?:string[];selectionVersion?:number}
 
 export function useAiCreateMaterials(projectId:string,controller:AbortController,initial:MaterialFilters,initialIds:string[],
-  inherited?:InheritedAiMaterials){
+  inherited?:InheritedAiMaterials,actorKey=''){
   const reads=useReadScope(controller);
   const api=materialsApi({projectId,get:request,signal:controller.signal,memory:{}});
+  const initialDialogLookup=actorKey?readAiSelectionJournal('dialog-filtered',projectId,actorKey):{state:'none' as const};
+  const initialDialogJournal=initialDialogLookup.state==='pending'?initialDialogLookup.journal:undefined;
+  const initialDialogSnapshot=initialDialogJournal?.snapshot;
   const page=shallowRef<MaterialPage>();
-  const filters=shallowRef(initial);
+  const filters=shallowRef<MaterialFilters>(initialDialogJournal?materialFiltersFromAiSelection(initialDialogJournal.filters):initial);
   const members=shallowRef(new Set<string>());
-  const selected=shallowRef(new Set(initialIds)),excluded=shallowRef(new Set(inherited?.exclusions));
-  const frozen=shallowRef<AiSelectionReceipt|LegacyAiFrozen|undefined>(inherited?.frozen||undefined);
+  const selected=shallowRef(new Set(initialDialogSnapshot&&'selected' in initialDialogSnapshot
+    ?initialDialogSnapshot.selected||[]:initialIds));
+  const excluded=shallowRef(new Set(initialDialogSnapshot&&'excluded' in initialDialogSnapshot
+    ?initialDialogSnapshot.excluded||[]:inherited?.exclusions));
+  const frozen=shallowRef<AiSelectionReceipt|LegacyAiFrozen|undefined>(
+    initialDialogSnapshot&&'frozen' in initialDialogSnapshot
+      ?initialDialogSnapshot.frozen||undefined:inherited?.frozen||undefined);
   const legacyFrozen=computed(()=>isLegacyAiFrozen(frozen.value));
-  const selectionVersion=ref(0);
+  const pendingFreeze=ref<AiFilteredSelectionJournal|undefined>(initialDialogJournal);
+  const pendingFilterProblem=ref(initialDialogLookup.state==='foreign'||initialDialogLookup.state==='invalid'
+    ?initialDialogLookup.message:'');
+  const selectionVersion=ref(initialDialogSnapshot?.selection_version??inherited?.selectionVersion??0);
   let draftVersion=-1,draftRequestId='';
   const busy=computed(()=>!!(reads.busy.page||reads.busy.freeze));
   const hasDelta=computed(()=>!!frozen.value&&(selected.value.size>0||excluded.value.size>0));
@@ -134,35 +150,109 @@ export function useAiCreateMaterials(projectId:string,controller:AbortController
       &&token.count===count.value&&receipt.count===count.value&&receipt.project_id===projectId
       &&(receipt.previous_ref===undefined||receipt.previous_ref===token.baseline_ref);
   }
-  async function freeze(){
+  function sameIds(actual:Iterable<string>,expected:string[]){
+    const values=[...actual].sort();
+    const target=[...expected].sort();
+    return values.length===target.length&&values.every((value,index)=>value===target[index]);
+  }
+  function dialogFilterSnapshotMatches(journal:AiFilteredSelectionJournal){
+    const snapshot=journal.snapshot;
+    if(!sameAiSelectionFilters(aiSelectionFilters(filters.value),journal.filters))return false;
+    if(selectionVersion.value!==(snapshot?.selection_version??0))return false;
+    if(!sameIds(selected.value,snapshot?.selected||[]))return false;
+    if(!sameIds(excluded.value,snapshot?.excluded||[]))return false;
+    const expectedFrozen=snapshot?.frozen??null;
+    if((frozen.value?.selection_ref||null)!==(expectedFrozen?.selection_ref||null))return false;
+    if((frozen.value?.count??null)!==(expectedFrozen?.count??null))return false;
+    if((frozen.value?.repository_revision??null)!==(expectedFrozen?.repository_revision??null))return false;
+    return true;
+  }
+  function acceptFilterReceipt(journal:AiFilteredSelectionJournal,result:AiSelectionReceipt,matched:string[]){
+    clearAiSelectionJournal('dialog-filtered',projectId,journal.request_id);
+    pendingFreeze.value=undefined;pendingFilterProblem.value='';
+    frozen.value=result;selected.value=new Set();excluded.value=new Set();members.value=new Set(matched);
+    warning.value='';changed();
+  }
+  async function verifyPendingFilter(){
+    if(busy.value)return;
+    const found=readAiSelectionJournal('dialog-filtered',projectId,actorKey);
+    if(found.state!=='pending'){
+      if(found.state!=='none'){pendingFilterProblem.value=found.message;warning.value=found.message;}
+      return;
+    }
+    const journal=found.journal;pendingFreeze.value=journal;
+    await reads.run('freeze',async signal=>{
+      let result:AiSelectionReceipt;
+      try{
+        result=await readAiSelectionReceipt(projectId,journal.request_id,signal);
+      }catch(cause){
+        if(signal.aborted)throw cause;
+        if((cause as {httpStatus?:number}).httpStatus===404)
+          throw new Error('冻结结果待核对：暂未找到原冻结回执，原请求仍保留；请稍后再次“核对原冻结”。');
+        throw cause;
+      }
+      if(!filteredJournalMatchesReceipt(journal,result)||!dialogFilterSnapshotMatches(journal))
+        throw new Error('原冻结回执属于先前的选择或与保存的请求不一致，未应用；可保留当前选择或放弃原冻结。');
+      const matched=await membership(result.selection_ref,page.value?.items.map(row=>row.id)||[],signal);
+      return {result,matched};
+    },({result,matched})=>{acceptFilterReceipt(journal,result,matched)});
+  }
+  function discardPendingFilter(){
+    if(busy.value)return;
+    const found=readAiSelectionJournal('dialog-filtered',projectId,actorKey);
+    if(found.state!=='pending')return;
+    try{
+      clearAiSelectionJournal('dialog-filtered',projectId,found.journal.request_id);
+      pendingFreeze.value=undefined;pendingFilterProblem.value='';
+      warning.value='已明确放弃原冻结待核对；当前选择仍保留，可重新发起冻结。';
+    }catch{warning.value='原冻结待核对记录未能清除，请重新核对。';}
+  }
+  async function freeze(extras?:{configuration?:AiSelectionConfigSnapshot;reference_ids?:string[]}){
     if(busy.value||!page.value||!canFreeze.value)return;
+    const found=readAiSelectionJournal('dialog-filtered',projectId,actorKey);
+    if(found.state==='pending'){pendingFreeze.value=found.journal;await verifyPendingFilter();return;}
+    if(found.state!=='none'){pendingFilterProblem.value=found.message;warning.value=found.message;return;}
+    pendingFreeze.value=undefined;pendingFilterProblem.value='';
     if(frozen.value&&!window.confirm('以当前筛选结果替换已冻结的素材范围？原基线的明确排除与追加将按新筛选重置。'))return;
     const scope=filters.value,revision=page.value.repository_revision!;
+    const requestId=newAiSelectionRequestId();
+    const journal:AiFilteredSelectionJournal={version:1,kind:'dialog-filtered',operation:'filtered',
+      request_id:requestId,project_id:projectId,actor_key:actorKey,
+      expected_repository_revision:revision,expected_count:page.value.total,created_at:Date.now(),
+      filters:aiSelectionFilters(scope),excluded_image_ids:[],
+      snapshot:{frozen:frozen.value??null,selected:[...selected.value],excluded:[...excluded.value],
+        selection_version:selectionVersion.value,configuration:extras?.configuration,reference_ids:extras?.reference_ids}};
     await reads.run('freeze',async signal=>{
-      const requestId=newAiSelectionRequestId();
+      saveAiSelectionJournal(journal);
+      pendingFreeze.value=journal;
       let result:AiSelectionReceipt;
       try{
         result=await freezeAiMaterialsFiltered(projectId,{request_id:requestId,
-          expected_repository_revision:revision,filters:aiSelectionFilters(scope),excluded_image_ids:[]},signal);
+          expected_repository_revision:revision,filters:journal.filters,excluded_image_ids:[]},signal);
       }catch(cause){
-        if(signal.aborted||(cause as {httpStatus?:number}).httpStatus!==undefined)throw cause;
+        if(signal.aborted)throw cause;
+        if(isDefiniteAiSelectionRejection(cause)){
+          clearAiSelectionJournal('dialog-filtered',projectId,requestId);
+          pendingFreeze.value=undefined;
+          throw cause;
+        }
         try{
           result=await readAiSelectionReceipt(projectId,requestId,signal);
-          if(result.mode&&result.mode!=='filtered')throw new Error('冻结回执模式不一致');
         }catch(readCause){
+          if(signal.aborted)throw readCause;
           if((readCause as {httpStatus?:number}).httpStatus===404)
-            throw new Error('冻结结果尚未找到；已保留原请求 ID，请稍后只核对原请求，未自动重新发布。');
+            throw new Error('冻结结果待核对：暂未找到原冻结回执，原请求仍保留；请稍后再次“核对原冻结”。');
           throw readCause;
         }
       }
-      if(result.repository_revision!==revision)throw new Error('筛选范围版本已变化，请刷新并重新全选筛选结果。');
+      if(result.repository_revision!==revision||!filteredJournalMatchesReceipt(journal,result)
+        ||!dialogFilterSnapshotMatches(journal))
+        throw new Error('原冻结回执与保存的请求身份、范围或版本不一致，未应用；可保留当前选择或放弃原冻结。');
       const matched=await membership(result.selection_ref,page.value?.items.map(row=>row.id)||[],signal);
       return {result,matched};
-    },({result,matched})=>{
-      frozen.value=result;selected.value=new Set();excluded.value=new Set();members.value=new Set(matched);
-      warning.value='';changed();
-    });
+    },({result,matched})=>{acceptFilterReceipt(journal,result,matched)});
   }
   return {page,frozen,legacyFrozen,selected,excluded,busy,error,count,canFreeze,freezeBlockReason,hasDelta,selectionVersion,
-    isSelected,setSelected,selectPage,unselectPage,clear,input,freeze,load,nextEditedRequest,finalToken,acceptsFinalReceipt};
+    appliedFilters:filters,pendingFreeze,pendingFilterProblem,isSelected,setSelected,selectPage,unselectPage,clear,input,freeze,load,
+    verifyPendingFilter,discardPendingFilter,invalidateEditedDraft:invalidateDraft,nextEditedRequest,finalToken,acceptsFinalReceipt};
 }
