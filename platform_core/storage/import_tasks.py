@@ -14,8 +14,8 @@ from typing import Any, Iterable, Iterator
 
 from PIL import Image, UnidentifiedImageError
 
-from platform_core.material_repository import MaterialRepository
-from platform_core.annotation_repository import AnnotationRepository
+from platform_core.material_repository import MaterialRepository, open_material_repository
+from platform_core.annotation_repository import AnnotationRepository, open_annotation_repository
 from platform_core.annotations import annotation_summary
 from platform_core.labels import active_project_label_ids, label_governance_fence
 from platform_core.performance_diagnostics import window as performance_window
@@ -27,7 +27,7 @@ from .factory import StorageProviderFactory
 from .import_candidates import ImportCandidateStore
 from .import_confirmation import external_label_facts
 from .models import StorageType
-from .source_repository import StorageSourceRepository
+from .source_repository import StorageSourceRepository, open_storage_source_repository
 from .yolo_import import YoloImportError, YoloImportScanner, YoloScanCancelled
 from .zip_import import (
     ExtractionCancelled,
@@ -137,7 +137,7 @@ class StorageImportHandler:
         source_id = str(request.get("storage_source_id") or "")
         if not source_id:
             raise ValueError("storage_source_id is required")
-        sources = StorageSourceRepository(
+        sources = open_storage_source_repository(
             self.data_dir / "storage" / "storage_sources.sqlite3"
         )
         source = sources.get(source_id)
@@ -304,7 +304,7 @@ class StorageImportHandler:
 
     def _scan_impl(self, context, request):
         source, provider = self._source_and_provider(context, request)
-        materials = MaterialRepository(
+        materials = open_material_repository(
             self.data_dir / "projects" / context.task.project_id
         )
         prefix = str(request.get("prefix") or "")
@@ -441,7 +441,7 @@ class StorageImportHandler:
 
     def _server_zip_source(self, context, request):
         source_id = str(request.get("storage_source_id") or "")
-        source = StorageSourceRepository(
+        source = open_storage_source_repository(
             self.data_dir / "storage" / "storage_sources.sqlite3"
         ).get(source_id)
         if source is None:
@@ -884,8 +884,8 @@ class StorageImportHandler:
         if context.cancel_requested():
             return TaskStatus.CANCELLED, None
         project_path = self.data_dir / "projects" / context.task.project_id
-        materials = MaterialRepository(project_path)
-        annotations = AnnotationRepository(project_path)
+        materials = open_material_repository(project_path)
+        annotations = open_annotation_repository(project_path)
         confirmed_label_mapping = {
             str(source): str(target).strip()
             for source, target in dict(confirmation.get('label_mapping') or {}).items()
