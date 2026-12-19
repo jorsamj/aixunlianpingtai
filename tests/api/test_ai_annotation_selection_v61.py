@@ -561,12 +561,53 @@ def test_v61_final_edited_ref_is_consumed_once_by_v60_ai_task_and_not_mutated(
     document = isolated_task_runtime[1].read_json(task_id, "request.json")
     assert document["image_ids"] == final_ids
     assert document.get("selection_ref") == final_ref
+    assert document.get("selection_members_sha256") == _members_digest(final_ids)
+    assert document.get("selection_actor") == "isolated-test"
+    assert document.get("selection_mode") == "edited"
+    assert document.get("selection_project_id") == project_id
     assert document["labels"] == ["fire"]
     replay = client.post(f"/api/v60/projects/{project_id}/annotation-tasks", json=packet)
     assert replay.status_code == 202, replay.text
     assert replay.json()["id"] == task_id
     tasks = isolated_task_runtime[0].list(project_id=project_id, kinds=(TaskKind.AI_ANNOTATION,)).items
     assert [task.task_id for task in tasks] == [task_id]
+
+    # A v61 final reference already encodes the complete member set. Any
+    # dynamic legacy add/exclude is outside that contract and must not create
+    # a second task or unfreeze evidence.
+    for extra in ({"image_ids": [base[1]["id"]]}, {"excluded_image_ids": [base[1]["id"]]}):
+        rejected = client.post(
+            f"/api/v60/projects/{project_id}/annotation-tasks",
+            json={**packet, "request_id": f"v61-extra-{uuid.uuid4().hex[:12]}", **extra},
+        )
+        assert rejected.status_code == 409, rejected.text
+    assert [task.task_id for task in isolated_task_runtime[0].list(
+        project_id=project_id, kinds=(TaskKind.AI_ANNOTATION,)
+    ).items] == [task_id]
+
+    direct_payload = app_module.AnnotationTaskCreateReq(**packet)
+    with pytest.raises(app_module.HTTPException) as missing_owner:
+        app_module._annotation_create_payload(project_id, direct_payload)
+    assert missing_owner.value.status_code == 409
+
+    foreign_project = _new_project(client, "v61-task-foreign")
+    foreign_request = client.post(
+        f"/api/v60/projects/{foreign_project}/annotation-tasks",
+        json={**packet, "request_id": f"v61-foreign-{uuid.uuid4().hex[:12]}"},
+    )
+    assert foreign_request.status_code == 409, foreign_request.text
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(app_module, "_material_governance_actor",
+                       lambda *args, **kwargs: {"actor_id": "another-user"})
+        wrong_actor = client.post(f"/api/v60/projects/{project_id}/annotation-tasks", json=packet)
+        assert wrong_actor.status_code == 409, wrong_actor.text
+        assert client.get(
+            f"/api/v60/projects/{project_id}/annotation-tasks/by-request/{request_id}"
+        ).status_code == 404
+    assert [task.task_id for task in isolated_task_runtime[0].list(
+        project_id=project_id, kinds=(TaskKind.AI_ANNOTATION,)
+    ).items] == [task_id]
 
     # Further editing publishes new immutable references; the accepted task's
     # request and the original final reference remain exactly as admitted.
@@ -586,12 +627,52 @@ def test_v61_final_edited_ref_is_consumed_once_by_v60_ai_task_and_not_mutated(
     # rewrites the already-admitted task or freezes a new scope automatically.
     _upload(client, project_id, "consume-after-confirm.jpg")
     assert app_module.material_store(project_id).current_revision() != revision
+    replay_after_update = client.post(
+        f"/api/v60/projects/{project_id}/annotation-tasks", json=packet,
+    )
+    assert replay_after_update.status_code == 202, replay_after_update.text
+    assert replay_after_update.json()["id"] == task_id
+    assert client.get(
+        f"/api/v60/projects/{project_id}/annotation-tasks/by-request/{request_id}"
+    ).json()["id"] == task_id
     stale_task = client.post(
         f"/api/v60/projects/{project_id}/annotation-tasks",
         json={**packet, "request_id": f"v61-consumption-{uuid.uuid4().hex[:12]}"},
     )
     assert stale_task.status_code == 409, stale_task.text
     assert isolated_task_runtime[1].read_json(task_id, "request.json")["image_ids"] == final_ids
+
+
+def test_v60_selection_ref_keeps_explicit_add_and_exclude_for_ai_task(
+    client, isolated_task_runtime, monkeypatch,
+):
+    project_id = _new_project(client, "v60-consume")
+    rows = [_upload(client, project_id, f"legacy-{letter}.jpg") for letter in "abc"]
+    added = _upload(client, project_id, "legacy-added.jpg")
+    for row in rows:
+        app_module.write_annotation(project_id, row["id"], [_box()], "annotated", annotation_scope=["fire"])
+    frozen = client.post(
+        f"/api/v60/projects/{project_id}/annotation-selections",
+        json={"image_ids": [], "excluded_image_ids": []},
+    )
+    assert frozen.status_code == 200, frozen.text
+    legacy_ref = frozen.json()["selection_ref"]
+    assert frozen.json()["count"] == 4
+    monkeypatch.setattr(app_module, "_v35_model_items", lambda: [{
+        "id": "model-v60", "name": "legacy model", "model_name": "vision-v1",
+        "provider_type": "local_openai", "detect_url": "http://vision.local/v1",
+    }])
+    packet = {
+        "request_id": f"v60-consumption-{uuid.uuid4().hex[:12]}",
+        "selection_ref": legacy_ref, "image_ids": [added["id"]],
+        "excluded_image_ids": [rows[0]["id"]], "labels_text": "fire", "model_config_id": "model-v60",
+    }
+    response = client.post(f"/api/v60/projects/{project_id}/annotation-tasks", json=packet)
+    assert response.status_code == 202, response.text
+    document = isolated_task_runtime[1].read_json(response.json()["id"], "request.json")
+    assert document["selection_ref"] == legacy_ref
+    assert document["image_ids"] == sorted({rows[1]["id"], rows[2]["id"], added["id"]})
+    assert "selection_actor" not in document
 
 
 def test_v61_filtered_scan_detects_revision_change_before_any_manifest_is_published(client, monkeypatch):

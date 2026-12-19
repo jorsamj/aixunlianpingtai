@@ -1442,7 +1442,7 @@ def test_canonical_annotation_create_uses_shared_model_snapshot_owner():
     assert "_annotation_runtime_provider" not in source
     assert "_annotation_runtime_provider" not in block
     api_source = Path(ai_annotation_service.__file__).with_name("ai_annotation_api.py").read_text(encoding="utf-8")
-    assert "return service().create_annotation_task(project_id, payload)" in api_source
+    assert "return service().create_annotation_task(project_id, payload, request)" in api_source
     assert "self.dependencies.get_project(project_id)" in block
     assert "payload.selection_ref" in block
     assert "payload.excluded_image_ids" in block

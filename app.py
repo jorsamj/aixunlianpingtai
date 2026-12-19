@@ -17542,8 +17542,8 @@ def _annotation_summary(task: TaskRecord) -> dict:
     return _ai_annotation_service()._annotation_summary(task)
 
 
-def _annotation_create_payload(project_id: str, payload: AnnotationTaskCreateReq) -> tuple[dict, str]:
-    return _ai_annotation_service()._annotation_create_payload(project_id, payload)
+def _annotation_create_payload(project_id: str, payload: AnnotationTaskCreateReq, request: Request | None=None) -> tuple[dict, str]:
+    return _ai_annotation_service()._annotation_create_payload(project_id, payload, request=request)
 
 
 
@@ -17567,8 +17567,8 @@ def create_hard_sample_mining(project_id: str, algorithm_id: str, version_id: st
     return _training_evaluation_service().create_hard_sample_mining(project_id, algorithm_id, version_id, payload)
 
 
-def _persist_annotation_task_create(project_id: str, payload: AnnotationTaskCreateReq, task_id: str, *, identity: str=''):
-    return _ai_annotation_service()._persist_annotation_task_create(project_id, payload, task_id, identity=identity)
+def _persist_annotation_task_create(project_id: str, payload: AnnotationTaskCreateReq, task_id: str, *, identity: str='', request: Request | None=None):
+    return _ai_annotation_service()._persist_annotation_task_create(project_id, payload, task_id, identity=identity, request=request)
 
 
 from platform_core.ai_annotation_service import AiAnnotationDependencies, AiAnnotationService
@@ -17608,8 +17608,8 @@ def _ai_annotation_service() -> AiAnnotationService:
 app.include_router(create_ai_annotation_router_1(_ai_annotation_service))
 
 
-def create_annotation_task(project_id: str, payload: AnnotationTaskCreateReq):
-    return _ai_annotation_service().create_annotation_task(project_id, payload)
+def create_annotation_task(project_id: str, payload: AnnotationTaskCreateReq, request: Request | None=None):
+    return _ai_annotation_service().create_annotation_task(project_id, payload, request)
 
 
 def _annotation_create_id(project_id: str, request_id: str) -> str:
@@ -17620,8 +17620,8 @@ def _annotation_create_identity(payload: AnnotationTaskCreateReq) -> str:
     return _ai_annotation_service()._annotation_create_identity(payload)
 
 
-def get_annotation_task_by_create_request(project_id: str, request_id: str):
-    return _ai_annotation_service().get_annotation_task_by_create_request(project_id, request_id)
+def get_annotation_task_by_create_request(project_id: str, request_id: str, request: Request | None=None):
+    return _ai_annotation_service().get_annotation_task_by_create_request(project_id, request_id, request)
 
 
 class AnnotationSelectionReq(BaseModel):

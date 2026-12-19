@@ -68,24 +68,80 @@ class AiAnnotationService:
     def __init__(self, dependencies: AiAnnotationDependencies):
         self.dependencies = dependencies
 
+    def _v61_task_reference(self, project_id: str, payload: AnnotationTaskCreateReq,
+                            request: Request | None, *, require_current_revision: bool,
+                            enforce_exact: bool):
+        """Resolve a v61 task reference under its frozen owner contract.
+
+        A non-v61 (legacy v60) reference returns None so its existing dynamic
+        image_ids/excluded_image_ids semantics remain exactly as before.
+        """
+        if not payload.selection_ref:
+            return None
+        from platform_core.training_selection_reference import read_selection, selection_request_scope
+        try:
+            frozen_ids = read_selection(self.dependencies.DATA_DIR(), payload.selection_ref,
+                                        {"project_id": project_id, "purpose": "ai_annotation"})
+            scope = selection_request_scope(self.dependencies.DATA_DIR(), payload.selection_ref)
+        except ValueError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        if not isinstance(scope, dict) or not scope:
+            return None
+        if scope.get("request_type") != V61_AI_SELECTION_REQUEST:
+            if any(key in scope for key in (
+                    "version", "mode", "members_sha256", "request_identity", "previous_ref",
+                    "repository_revision")):
+                raise HTTPException(status_code=409, detail="v61 素材选择回执缺失或类型无效，请重新核对")
+            return None
+        if request is None:
+            raise HTTPException(status_code=409, detail="无法验证 v61 素材选择的账号归属，请重新核对")
+        actor_id = self._v61_actor(request, project_id)
+        if (scope.get("version") != 1 or scope.get("project_id") != project_id
+                or scope.get("actor") != actor_id
+                or scope.get("mode") not in ("filtered", "edited")):
+            raise HTTPException(status_code=409, detail="v61 素材选择引用的项目、账号、版本或模式不匹配")
+        digest = self._v61_ids_sha256(frozen_ids)
+        if scope.get("count") != len(frozen_ids) or scope.get("members_sha256") != digest:
+            raise HTTPException(status_code=409, detail="v61 冻结选择的实际成员、计数或摘要不一致，请重新核对")
+        if scope.get("mode") == "filtered" and scope.get("excluded_count", 0):
+            raise HTTPException(status_code=409, detail="该基线仍包含明确排除，请先发布最终 edited 选择引用")
+        if require_current_revision and scope.get("repository_revision") != self.dependencies.material_store(project_id).current_revision():
+            raise HTTPException(status_code=409, detail="素材库修订已变化，请返回核对并重新发布最终选择")
+        if enforce_exact and (payload.image_ids or payload.excluded_image_ids):
+            raise HTTPException(status_code=409, detail="v61 最终选择引用已包含完整成员，不能附加 image_ids 或 excluded_image_ids")
+        return frozen_ids, scope, actor_id
+
+    def _v61_task_receipt_owner(self, project_id: str, payload: AnnotationTaskCreateReq,
+                               frozen: dict, request: Request | None):
+        resolved = self._v61_task_reference(project_id, payload, request,
+                                            require_current_revision=False, enforce_exact=False)
+        if resolved is None:
+            return
+        _, scope, actor_id = resolved
+        if (frozen.get("selection_ref") != payload.selection_ref
+                or (frozen.get("selection_actor") and frozen.get("selection_actor") != actor_id)
+                or (frozen.get("selection_project_id") and frozen.get("selection_project_id") != project_id)):
+            raise HTTPException(status_code=409, detail="已创建任务的 v61 素材选择归属不一致")
+
     def _persist_annotation_task_create(self,
         project_id: str, payload: AnnotationTaskCreateReq, task_id: str, *, identity: str = "",
+        request: Request | None = None,
     ):
-        request, provider_key = self._annotation_create_payload(project_id, payload)
+        task_request, provider_key = self._annotation_create_payload(project_id, payload, request=request)
         if identity:
-            request["create_request_identity"] = identity
+            task_request["create_request_identity"] = identity
         with self.dependencies._storage_source_fence():
-            self.dependencies.shared_task_artifacts().atomic_write_json(task_id, "request.json", request)
+            self.dependencies.shared_task_artifacts().atomic_write_json(task_id, "request.json", task_request)
             return self.dependencies.shared_task_repository().create(TaskRecord.new(
                 task_id, project_id, TaskKind.AI_ANNOTATION, "request.json",
                 f"vision:{provider_key}", priority=50,
                 required_capabilities=("vision_provider",),
             ))
 
-    def create_annotation_task(self, project_id: str, payload: AnnotationTaskCreateReq):
+    def create_annotation_task(self, project_id: str, payload: AnnotationTaskCreateReq, request: Request | None = None):
         request_id = str(payload.request_id or "").strip()
         if not request_id:
-            record = self._persist_annotation_task_create(project_id, payload, uuid.uuid4().hex[:12])
+            record = self._persist_annotation_task_create(project_id, payload, uuid.uuid4().hex[:12], request=request)
             return JSONResponse(status_code=202, content=self.public_annotation_task(record))
 
         task_id = self._annotation_create_id(project_id, request_id)
@@ -103,13 +159,14 @@ class AiAnnotationService:
                     frozen = self.dependencies.shared_task_artifacts().read_json(task_id, "request.json", default={})
                     if frozen.get("create_request_identity") != identity:
                         raise HTTPException(status_code=409, detail="创建请求 ID 已绑定不同配置，请重新确认配置")
+                    self._v61_task_receipt_owner(project_id, payload, frozen, request)
                     return JSONResponse(status_code=202, content={**self.public_annotation_task(existing), "idempotent": True})
 
                 # A stranded artifact is not proof that the durable queue accepted
                 # the task. Do not silently overwrite it on a retry.
                 if self.dependencies.shared_task_artifacts().artifact_path(task_id, "request.json").exists():
                     raise HTTPException(status_code=409, detail="创建请求存在未完成的准备记录，请核查原任务")
-                record = self._persist_annotation_task_create(project_id, payload, task_id, identity=identity)
+                record = self._persist_annotation_task_create(project_id, payload, task_id, identity=identity, request=request)
                 return JSONResponse(status_code=202, content=self.public_annotation_task(record))
         except Timeout as error:
             raise HTTPException(status_code=409, detail="同一 AI 标注请求仍在创建，请按原请求 ID 查询结果") from error
@@ -134,12 +191,27 @@ class AiAnnotationService:
             body.pop("source_batch_id", None)
         return hashlib.sha256(json.dumps(body, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
 
-    def get_annotation_task_by_create_request(self, project_id: str, request_id: str):
+    def get_annotation_task_by_create_request(self, project_id: str, request_id: str, request: Request | None = None):
         self.dependencies.get_project(project_id)
         task_id = self._annotation_create_id(project_id, request_id)
         task = self.dependencies.shared_task_repository().get(task_id)
         if task is None or task.project_id != project_id or task.kind is not TaskKind.AI_ANNOTATION:
             raise HTTPException(status_code=404, detail="尚未找到该 AI 标注创建请求的任务回执")
+        if request is not None:
+            frozen = self.dependencies.shared_task_artifacts().read_json(task_id, task.payload_ref, default={})
+            stored_actor = frozen.get("selection_actor")
+            if stored_actor:
+                if self._v61_actor(request, project_id) != stored_actor:
+                    raise HTTPException(status_code=404, detail="尚未找到该 AI 标注创建请求的任务回执")
+            elif frozen.get("selection_ref"):
+                from platform_core.training_selection_reference import selection_request_scope
+                try:
+                    scope = selection_request_scope(self.dependencies.DATA_DIR(), frozen["selection_ref"])
+                except ValueError:
+                    scope = {}
+                if isinstance(scope, dict) and scope.get("request_type") == V61_AI_SELECTION_REQUEST:
+                    if self._v61_actor(request, project_id) != scope.get("actor"):
+                        raise HTTPException(status_code=404, detail="尚未找到该 AI 标注创建请求的任务回执")
         return self.public_annotation_task(task)
 
     def freeze_annotation_selection(self, project_id: str, payload: BaseModel):
@@ -2280,7 +2352,8 @@ class AiAnnotationService:
         except (FileNotFoundError, ValueError):
             return {}
 
-    def _annotation_create_payload(self, project_id: str, payload: AnnotationTaskCreateReq) -> tuple[dict, str]:
+    def _annotation_create_payload(self, project_id: str, payload: AnnotationTaskCreateReq,
+                                   request: Request | None = None) -> tuple[dict, str]:
         # Web submission owns selection/material validation only. Model/prompt
         # selection and immutable configuration snapshots belong to the shared
         # worker-safe annotation_runtime owner used by both v60 and Material Batch.
@@ -2290,30 +2363,25 @@ class AiAnnotationService:
             str(value) for value in payload.image_ids if str(value)
         ))
         selection_member_sha256 = None
+        selection_meta = None
         if payload.selection_ref:
-            from platform_core.training_selection_reference import read_selection, selection_request_scope
+            from platform_core.training_selection_reference import read_selection
             if payload.source_batch_id:
                 raise HTTPException(status_code=422, detail="批次与冻结选择不能混用")
-            try:
-                frozen_ids = read_selection(self.dependencies.DATA_DIR(), payload.selection_ref, {"project_id": project_id,"purpose":"ai_annotation"})
-                selection_scope = selection_request_scope(self.dependencies.DATA_DIR(), payload.selection_ref)
-            except ValueError as error:
-                raise HTTPException(status_code=409, detail=str(error)) from error
-            if (isinstance(selection_scope, dict)
-                    and selection_scope.get("request_type") == V61_AI_SELECTION_REQUEST):
-                if (selection_scope.get("version") != 1
-                        or selection_scope.get("project_id") != project_id
-                        or selection_scope.get("mode") not in ("filtered", "edited")
-                        or selection_scope.get("repository_revision")
-                        != self.dependencies.material_store(project_id).current_revision()):
-                    raise HTTPException(status_code=409, detail="素材库修订已变化，请返回核对并重新发布最终选择")
-                if selection_scope.get("mode") == "filtered" and selection_scope.get("excluded_count", 0):
-                    raise HTTPException(status_code=409, detail="该基线仍包含明确排除，请先发布最终 edited 选择引用")
+            resolved_v61 = self._v61_task_reference(project_id, payload, request,
+                        require_current_revision=True, enforce_exact=True)
+            if resolved_v61 is not None:
+                frozen_ids, selection_scope, selection_actor = resolved_v61
                 selection_member_sha256 = self._v61_ids_sha256(frozen_ids)
-                if (selection_scope.get("count") != len(frozen_ids)
-                        or selection_scope.get("members_sha256") != selection_member_sha256):
-                    raise HTTPException(status_code=409, detail="冻结选择的实际成员、计数或摘要不一致，请重新核对")
-            image_ids = sorted((set(frozen_ids) - set(payload.excluded_image_ids)) | set(image_ids))
+                selection_meta = (selection_scope, selection_actor)
+                image_ids = sorted(frozen_ids)
+            else:
+                try:
+                    frozen_ids = read_selection(self.dependencies.DATA_DIR(), payload.selection_ref,
+                                                {"project_id": project_id, "purpose": "ai_annotation"})
+                except ValueError as error:
+                    raise HTTPException(status_code=409, detail=str(error)) from error
+                image_ids = sorted((set(frozen_ids) - set(payload.excluded_image_ids)) | set(image_ids))
             if len(image_ids) > 200000:
                 raise HTTPException(status_code=422, detail="选择超过单任务200000张容量")
 
@@ -2407,6 +2475,12 @@ class AiAnnotationService:
             prepared["selection_ref"] = str(payload.selection_ref)
             if selection_member_sha256 is not None:
                 prepared["selection_members_sha256"] = selection_member_sha256
+                selection_scope, selection_actor = selection_meta
+                prepared["selection_actor"] = selection_actor
+                prepared["selection_mode"] = selection_scope["mode"]
+                prepared["selection_request_id"] = selection_scope["request_id"]
+                prepared["selection_repository_revision"] = selection_scope["repository_revision"]
+                prepared["selection_project_id"] = project_id
 
         provider_key = str(prepared.get("model_config_id") or "")
         if not provider_key:

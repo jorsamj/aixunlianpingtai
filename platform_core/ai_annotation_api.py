@@ -11,12 +11,12 @@ def create_ai_annotation_router_1(service: Callable[[], AiAnnotationService]) ->
     router = APIRouter()
 
     @router.post('/api/v60/projects/{project_id}/annotation-tasks')
-    def create_annotation_task(project_id: str, payload: AnnotationTaskCreateReq):
-        return service().create_annotation_task(project_id, payload)
+    def create_annotation_task(project_id: str, payload: AnnotationTaskCreateReq, request: Request):
+        return service().create_annotation_task(project_id, payload, request)
 
     @router.get('/api/v60/projects/{project_id}/annotation-tasks/by-request/{request_id}')
-    def get_annotation_task_by_create_request(project_id: str, request_id: str):
-        return service().get_annotation_task_by_create_request(project_id, request_id)
+    def get_annotation_task_by_create_request(project_id: str, request_id: str, request: Request):
+        return service().get_annotation_task_by_create_request(project_id, request_id, request)
 
     return router
 
