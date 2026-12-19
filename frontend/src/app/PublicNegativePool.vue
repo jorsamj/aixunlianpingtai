@@ -8,7 +8,7 @@ import MaterialPreview from '../components/MaterialPreview.vue';
 import NegativePoolCategories from './NegativePoolCategories.vue';
 import type {MaterialRow} from '../types/materials';
 import {request} from './http';
-import {confirmMaterialSelection,readMaterialSelection,saveMaterialSelection} from './material-selection';
+import {clearPoolTransfer,confirmMaterialSelection,readMaterialSelection,readPoolTransfer,saveMaterialSelection} from './material-selection';
 
 type Category={id:string;name:string;enabled:boolean;material_count?:number};
 type PoolRow=MaterialRow&{negative_pool?:{categories?:Category[];review_status?:string;joined_at?:string;qualification?:string}};
@@ -18,15 +18,26 @@ type AnnotationConflict={image_id:string;version:number;box_count:number};
 const {projectId}=defineProps<{projectId:string}>();
 const project=encodeURIComponent(projectId),workspace=useWorkspace(),actorKey=workspace.actorKey;
 const route=useRoute(),router=useRouter();
-const singleMaterial=typeof route.query.material_id==='string'&&route.query.material_id.trim()?route.query.material_id.trim():'';
+const hasMaterialParam=route.query.material_id!==undefined;
+const requestedSingle=typeof route.query.material_id==='string'&&route.query.material_id.trim()?route.query.material_id.trim():'';
+const hasTransferParam=route.query.pool_transfer!==undefined;
+const requestedTransfer=typeof route.query.pool_transfer==='string'?route.query.pool_transfer.trim():'';
+const conflictingMaterialParams=hasMaterialParam&&hasTransferParam;
+const singleMaterial=conflictingMaterialParams?'':requestedSingle;
+const activeTransferId=!conflictingMaterialParams&&hasTransferParam?requestedTransfer:'';
 let presetMaterialSelection:{ids:string[];revision:number}|undefined;
 let presetSelectionProblem='';
-if(!singleMaterial){
+if(conflictingMaterialParams){
+ presetSelectionProblem='单张素材与批量转入参数不能同时使用，请返回素材库重新选择。';
+}else if(hasTransferParam){
  try{
-  const stored=readMaterialSelection(actorKey,projectId);
-  if(stored&&stored.ids.length<=200)presetMaterialSelection={ids:[...stored.ids],revision:stored.revision};
-  else if(stored)presetSelectionProblem='原素材选择超过一次入池 200 张上限，请返回素材库重新选择。';
- }catch{presetSelectionProblem='原素材选择无法读取，请返回素材库重新选择。'}
+  if(!activeTransferId||!actorKey)presetSelectionProblem='原批量转入快照无法确认当前账号和范围，请返回素材库重新选择。';
+  else{
+   const snapshot=readPoolTransfer(actorKey,projectId,activeTransferId);
+   if(snapshot)presetMaterialSelection={ids:[...snapshot.ids],revision:snapshot.revision};
+   else presetSelectionProblem='原批量转入快照不存在、无效或已被另一次选择取代，请返回素材库重新选择。';
+  }
+ }catch{presetSelectionProblem='原批量转入快照无法读取，请返回素材库重新选择。'}
 }
 let bulkSelectionOrigin=presetMaterialSelection?{ids:[...presetMaterialSelection.ids],revision:presetMaterialSelection.revision}:undefined;
 let initialSelectionPending=Boolean(singleMaterial||presetMaterialSelection);
@@ -51,6 +62,7 @@ async function openPreview(row:PoolRow){
 }
 const categories=ref<Category[]>([]),rows=ref<PoolRow[]>([]),selected=ref<string[]>(initialSelected),assigned=ref<string[]>([]);
 const selectedPanel=ref(false),selectedRows=ref(new Map<string,PoolRow>());
+const transferBlocked=ref(false);
 const page=ref(1),pageSize=ref(48),total=ref(0),hasNext=ref(false),loaded=ref(false),revision=ref('0'),query=ref(''),categoryIds=ref<string[]>([]),uncategorized=ref(false),review=ref(''),catalog=ref(Boolean(initialSelected.length));
 const categoryBusy=ref(false),categoryManaging=ref(false),categoryError=ref(''),busy=ref(false),error=ref(''),message=ref(''),pending=ref<Packet|null>(null);
 const categoryRevision=ref('');
@@ -83,7 +95,7 @@ watch(selected,ids=>{
   else sessionStorage.removeItem(storageKey);
  }catch{selectionNote.value='此浏览器无法保留刷新前的选择。'}
 });
-const canChangeMembers=computed(()=>pageCurrent.value&&!busy.value&&!journalIssue.value&&!pending.value&&selected.value.length>0);
+const canChangeMembers=computed(()=>pageCurrent.value&&!busy.value&&!journalIssue.value&&!pending.value&&!transferBlocked.value&&selected.value.length>0);
 const transferIdentity=()=>JSON.stringify([catalog.value,revision.value,selected.value,assigned.value]);
 const canConfirm=computed(()=>canChangeMembers.value&&(confirmation.value!=='add'||(
   preflight.value?.signature===transferIdentity()&&(!preflight.value.items.length||clearConfirmed.value)
@@ -181,13 +193,13 @@ async function loadRows(signal:AbortSignal,pageNumber=page.value,requestedSize=p
     const verifiedRevision=await confirmMaterialSelection(projectId,presetMaterialSelection.ids,signal);
     if(signal.aborted)return;
     if(verifiedRevision!==presetMaterialSelection.revision){
-     selected.value=[];bulkSelectionOrigin=undefined;
-     selectionNote.value='素材库修订已变化，请返回素材库重新选择。';
+     transferBlocked.value=true;
+     selectionNote.value='素材库目录修订已变化，原批量转入范围仍保留，但不能提交入池；请返回素材库重新选择。';
     }
    }catch(cause){
     if(signal.aborted)return;
-    selected.value=[];bulkSelectionOrigin=undefined;
-    selectionNote.value='原素材选择无法核对，请返回素材库重新选择。';
+    transferBlocked.value=true;
+    selectionNote.value='原批量转入范围无法核对，仍保留但不能提交入池；请返回素材库重新选择。';
    }
   }
  }
@@ -230,7 +242,8 @@ function changeBrowseDomain(value:unknown){
  catalog.value=value;
  selectionScope=undefined;
  selected.value=[];
- selectedPanel.value=false;
+  selectedPanel.value=false;
+  transferBlocked.value=false;
  assigned.value=[];
  confirmation.value=null;
  preflight.value=null;
@@ -336,6 +349,12 @@ async function accept(result:Receipt,packet:Packet){
  removeProcessedMaterialSelection(packet.image_ids);
  journal(null);
  if(controller.signal.aborted)return;
+ if(activeTransferId){
+  try{clearPoolTransfer(actorKey,projectId,activeTransferId);}
+  catch{selectionNote.value='已处理素材，但浏览器未能清除原批量转入快照，请返回素材库重新核对。';}
+  const query={...route.query};delete query.pool_transfer;
+  void router.replace({name:'public-negative-pool',params:{projectId},query});
+ }
  if(selectionScope&&selectionKey)try{
   sessionStorage.removeItem(selectionKey+':'+selectionScope.filter);
  }catch{selectionNote.value='浏览器未能清除已提交的选择记录。'}

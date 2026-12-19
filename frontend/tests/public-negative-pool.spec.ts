@@ -96,7 +96,7 @@ test('an initial public-pool read failure is not rendered as an empty pool', asy
  await expect(page.getByText('第 1 页 · 共 — 张')).toBeVisible();
 });
 
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { resolve } from 'node:path';
 
 test('public pool searches 300 virtualized categories and preserves unresolved management writes', async ({page},info) => {
@@ -378,14 +378,17 @@ test('public pool category filters are multi-select, separately applied and mutu
  await expect(applied).not.toContainText('未分类');
 });
 
-test('material library bulk prefill confirms only the current explicit ids and removes only processed ids after success', async ({page}) => {
+test('explicit pool transfer snapshot confirms only its current ids and removes only processed ids after success', async ({page}) => {
  const pool='/api/v61/projects/p/negative-pool';
  const actorKey=JSON.stringify(['','tester']);
  const storageKey='materials.selection:'+JSON.stringify([actorKey,'p']);
+ const transferKey=storageKey+':pool-transfer',transferId='a'.repeat(32);
+ const transfer={id:transferId,actor:actorKey,project:'p',ids:['m1','m2'],revision:7};
  const summaries:any[]=[],preflights:any[]=[],writes:any[]=[],readbacks:any[]=[];
  const rows=['m1','m2'].map(id=>({id,filename:id+'.jpg',width:640,height:480,
   thumbnail_url:`/api/v61/projects/p/materials/${id}/content/thumbnail`,annotation_state:'annotated',box_count:1}));
  await page.addInitScript(([key,value])=>sessionStorage.setItem(key,value),[storageKey,JSON.stringify({ids:['m1','m2'],revision:7})]);
+ await page.addInitScript(([key,value])=>sessionStorage.setItem(key,value),[transferKey,JSON.stringify(transfer)]);
  await page.route('**/app/**',route=>{
   const name=new URL(route.request().url()).pathname.slice(5)||'index.html';
   return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'});
@@ -422,7 +425,7 @@ test('material library bulk prefill confirms only the current explicit ids and r
   throw new Error('Unexpected request '+path);
  });
  const back='/app/#/projects/p/materials?foo=bar';
- await page.goto(`/app/#/projects/p/materials/negative-pool?back=${encodeURIComponent(back)}`);
+ await page.goto(`/app/#/projects/p/materials/negative-pool?pool_transfer=${transferId}&back=${encodeURIComponent(back)}`);
  await expect(page.getByText('选择入池素材',{exact:true})).toBeVisible();
  await expect(page.locator('.pool-selection-summary')).toContainText('素材库已选 2 张');
  await expect.poll(()=>summaries.length).toBe(1);
@@ -444,6 +447,8 @@ test('material library bulk prefill confirms only the current explicit ids and r
  expect(readbacks).toHaveLength(1);expect(readbacks[0].image_ids).toEqual(['m2']);
  const remaining=await page.evaluate(key=>{const raw=sessionStorage.getItem(key);return raw?JSON.parse(raw):null},storageKey);
  expect(remaining).toEqual({ids:['m1'],revision:7});
+ expect(await page.evaluate(key=>sessionStorage.getItem(key),transferKey)).toBeNull();
+ expect(await page.evaluate(()=>location.hash)).not.toContain('pool_transfer=');
  expect(await page.evaluate(()=>location.hash)).toContain('back=');
 });
 
@@ -508,4 +513,196 @@ test('material library single prefill uses only that id and GT preflight blocks 
  expect(await page.evaluate(()=>location.hash)).not.toContain('material_id=');
  expect(await page.evaluate(()=>location.hash)).toContain('back=');
  expect(await page.evaluate(key=>{const raw=sessionStorage.getItem(key);return raw?JSON.parse(raw):null},storageKey)).toEqual({ids:['other-2'],revision:7});
+});
+
+async function simplePoolFixture(page:Page, options:{project?:string;account?:string;revision?:number;summaryRevision?:number}={}) {
+ const project=options.project||'p',account=options.account||'tester';
+ const revision=options.revision??7,summaryRevision=options.summaryRevision??revision;
+ const pool=`/api/v61/projects/${project}/negative-pool`;
+ const rows=['m1','m2'].map(id=>({id,filename:id+'.jpg',width:32,height:32,annotation_state:'annotated',box_count:1,
+  thumbnail_url:`/api/v61/projects/${project}/materials/${id}/content/thumbnail`,negative_pool:{review_status:'annotated',categories:[]}}));
+ const calls={summaries:0,preflights:0,writes:0,readbacks:0};
+ await page.route('**/app/**',route=>{
+  const name=new URL(route.request().url()).pathname.slice(5)||'index.html';
+  return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'});
+ });
+ await page.route('**/api/**',async route=>{
+  const request=route.request(),url=new URL(request.url()),path=url.pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:account}}});
+  if(path==='/api/system/version')return route.fulfill({json:{version:'42.24.592'}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'},{id:'q',name:'第二项目'}]});
+  if(path===pool+'/categories')return route.fulfill({json:{items:[]}});
+  if(path===pool&&request.method()==='GET')return route.fulfill({json:{project_id:project,items:rows,total:rows.length,page:1,page_size:48,
+   total_pages:1,has_next:false,negative_pool_revision:'4',material_revision:revision,annotation_revision:1}});
+  if(path===`/api/v61/projects/${project}/materials`)return route.fulfill({json:{ok:true,project_id:project,items:rows,total:rows.length,
+   page:1,page_size:48,total_pages:1,has_next:false,repository_revision:revision,material_revision:revision,annotation_revision:1,negative_pool_revision:'4'}});
+  if(path===`/api/v60/projects/${project}/annotation-selections/summary`){
+   calls.summaries++;const body=request.postDataJSON();
+   return route.fulfill({json:{count:body.image_ids.length,repository_revision:summaryRevision,state_counts:{annotated:body.image_ids.length}}});
+  }
+  if(path===pool+'/members/preflight'){calls.preflights++;return route.fulfill({json:{count:0,items:[],annotation_versions:{}}})}
+  if(path===pool+'/members'){calls.writes++;return route.fulfill({status:503,json:{detail:'本回归不应到达提交'}})}
+  if(path===pool+'/members/readback'){calls.readbacks++;return route.fulfill({status:503,json:{detail:'本回归不应到达读回'}})}
+  if(path.endsWith('/annotation-counts'))return route.fulfill({json:{total:rows.length,annotated:rows.length,unannotated:0,confirmed_empty:0,unknown:0}});
+  if(path.endsWith('/labels'))return route.fulfill({json:{items:[{code:'fire',class_id:1}]}});
+  if(path==='/api/v61/storage-sources')return route.fulfill({json:{items:[{id:'default_local',name:'本地存储',type:'local',enabled:true,is_default:true}]}});
+  if(path==='/api/projects/p/datasets')return route.fulfill({json:{ok:true,project_id:'p',items:[{id:'default',name:'默认数据集'}]}});
+  if(path.includes('/content'))return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"/>'});
+  throw new Error('Unexpected request '+path);
+ });
+ return calls;
+}
+
+const poolTransferTestActor=JSON.stringify(['','tester']);
+function poolTransferTestKey(actor:unknown,project:string){return 'materials.selection:'+JSON.stringify([actor,project])+':pool-transfer'}
+function poolTransferTestMaterialKey(actor:unknown,project:string){return 'materials.selection:'+JSON.stringify([actor,project])}
+function poolTransferTestSnapshot(actor:unknown,project:string,id:string,ids=['m1','m2'],revision=7){
+ return {id,actor,project,ids,revision};
+}
+
+test('ordinary public pool menu and deep-link entries with back ignore old library checkboxes',async({page})=>{
+ const materialKey=poolTransferTestMaterialKey(poolTransferTestActor,'p');
+ const transferKey=poolTransferTestKey(poolTransferTestActor,'p'),transferId='f'.repeat(32);
+ await page.addInitScript(([material,stored])=>{
+  sessionStorage.setItem(material[0],material[1]);sessionStorage.setItem(stored[0],stored[1]);
+ },[[materialKey,JSON.stringify({ids:['m1','m2'],revision:7})],[transferKey,JSON.stringify(poolTransferTestSnapshot(poolTransferTestActor,'p',transferId))]]);
+ const calls=await simplePoolFixture(page);
+ for(const query of ['',`?back=${encodeURIComponent('/app/#/projects/p/materials?old=1')}`,
+   `?back=${encodeURIComponent('/app/#/projects/p/materials')}&returnTo=${encodeURIComponent('/app/#/projects/p/materials')}`]){
+  await page.goto('about:blank');
+  await page.goto('/app/#/projects/p/materials/negative-pool'+query);
+  await expect(page.getByRole('button',{name:'添加素材',exact:true})).toBeVisible();
+  await expect(page.getByRole('group',{name:'已选素材操作',exact:true})).toHaveCount(0);
+  await expect(page.getByText('选择入池素材',{exact:true})).toHaveCount(0);
+  await expect(page.locator('.pool-selection-summary')).toHaveCount(0);
+  expect(calls.summaries).toBe(0);expect(calls.preflights).toBe(0);expect(calls.writes).toBe(0);
+ }
+ expect(await page.evaluate(key=>JSON.parse(sessionStorage.getItem(key)||'null'),materialKey)).toEqual({ids:['m1','m2'],revision:7});
+});
+
+test('invalid or superseded pool transfer snapshots are rejected without falling back to library checkboxes',async({page})=>{
+ const materialKey=poolTransferTestMaterialKey(poolTransferTestActor,'p');
+ const transferKey=poolTransferTestKey(poolTransferTestActor,'p');
+ const currentId='b'.repeat(32),oldId='a'.repeat(32);
+ await page.addInitScript(([material,stored])=>{
+  sessionStorage.setItem(material[0],material[1]);sessionStorage.setItem(stored[0],stored[1]);
+ },[[materialKey,JSON.stringify({ids:['m1','m2'],revision:7})],[transferKey,JSON.stringify(poolTransferTestSnapshot(poolTransferTestActor,'p',currentId))]]);
+ const calls=await simplePoolFixture(page);
+ await page.goto(`/app/#/projects/p/materials/negative-pool?pool_transfer=${oldId}&back=${encodeURIComponent('/app/#/projects/p/materials')}`);
+ await expect(page.getByText(/原批量转入快照不存在、无效或已被另一次选择取代/)).toBeVisible();
+ await expect(page.getByRole('button',{name:'添加素材',exact:true})).toBeVisible();
+ await expect(page.getByRole('group',{name:'已选素材操作',exact:true})).toHaveCount(0);
+ expect(calls.summaries).toBe(0);expect(calls.writes).toBe(0);
+ expect(await page.evaluate(key=>JSON.parse(sessionStorage.getItem(key)||'null'),materialKey)).toEqual({ids:['m1','m2'],revision:7});
+});
+
+test('pool transfer snapshot rejects same actor cross-project and cross-account use',async({browser})=>{
+ for(const mismatch of ['project','account'] as const){
+  const context=await browser.newContext();const page=await context.newPage();
+  const materialKey=poolTransferTestMaterialKey(poolTransferTestActor,'p');
+  const transferKey=poolTransferTestKey(poolTransferTestActor,'p');
+  const id='c'.repeat(32);
+  await page.addInitScript(([material,stored])=>{
+   sessionStorage.setItem(material[0],material[1]);sessionStorage.setItem(stored[0],stored[1]);
+  },[[materialKey,JSON.stringify({ids:['m1','m2'],revision:7})],[transferKey,JSON.stringify(poolTransferTestSnapshot(poolTransferTestActor,'p',id))]]);
+  const targetProject=mismatch==='project'?'q':'p',targetAccount=mismatch==='account'?'other':'tester';
+  const calls=await simplePoolFixture(page,{project:targetProject,account:targetAccount});
+  await page.goto(`/app/#/projects/${targetProject}/materials/negative-pool?pool_transfer=${id}`);
+  await expect(page.getByText(/原批量转入快照不存在、无效或已被另一次选择取代|原批量转入快照无法确认当前账号和范围/)).toBeVisible();
+  await expect(page.getByRole('group',{name:'已选素材操作',exact:true})).toHaveCount(0);
+  expect(calls.summaries).toBe(0);expect(calls.writes).toBe(0);
+  expect(await page.evaluate(key=>JSON.parse(sessionStorage.getItem(key)||'null'),materialKey)).toEqual({ids:['m1','m2'],revision:7});
+  await context.close();
+ }
+});
+
+test('valid pool transfer with changed server revision is retained but cannot submit',async({page})=>{
+ const materialKey=poolTransferTestMaterialKey(poolTransferTestActor,'p');
+ const transferKey=poolTransferTestKey(poolTransferTestActor,'p');
+ const id='d'.repeat(32);
+ await page.addInitScript(([material,stored])=>{
+  sessionStorage.setItem(material[0],material[1]);sessionStorage.setItem(stored[0],stored[1]);
+ },[[materialKey,JSON.stringify({ids:['m1','m2'],revision:7})],[transferKey,JSON.stringify(poolTransferTestSnapshot(poolTransferTestActor,'p',id))]]);
+ const calls=await simplePoolFixture(page,{summaryRevision:8});
+ await page.goto(`/app/#/projects/p/materials/negative-pool?pool_transfer=${id}&back=${encodeURIComponent('/app/#/projects/p/materials')}`);
+ await expect(page.getByText('选择入池素材',{exact:true})).toBeVisible();
+ await expect(page.locator('.pool-selection-summary')).toContainText('素材库已选 2 张');
+ await expect(page.getByText(/素材库目录修订已变化.*原批量转入范围仍保留.*不能提交入池/)).toBeVisible();
+ await expect(page.getByRole('button',{name:'加入公共池',exact:true})).toBeDisabled();
+ await expect.poll(()=>calls.summaries).toBe(1);
+ expect(calls.preflights).toBe(0);expect(calls.writes).toBe(0);
+ expect(await page.evaluate(key=>JSON.parse(sessionStorage.getItem(key)||'null'),materialKey)).toEqual({ids:['m1','m2'],revision:7});
+ expect(await page.evaluate(key=>JSON.parse(sessionStorage.getItem(key)||'null'),transferKey)).toEqual(poolTransferTestSnapshot(poolTransferTestActor,'p',id));
+});
+
+test('single material and pool transfer parameters together are ambiguous and never transfer',async({page})=>{
+ const materialKey=poolTransferTestMaterialKey(poolTransferTestActor,'p');
+ const transferKey=poolTransferTestKey(poolTransferTestActor,'p');
+ const id='e'.repeat(32);
+ await page.addInitScript(([material,stored])=>{
+  sessionStorage.setItem(material[0],material[1]);sessionStorage.setItem(stored[0],stored[1]);
+ },[[materialKey,JSON.stringify({ids:['m1','m2'],revision:7})],[transferKey,JSON.stringify(poolTransferTestSnapshot(poolTransferTestActor,'p',id))]]);
+ const calls=await simplePoolFixture(page);
+ await page.goto(`/app/#/projects/p/materials/negative-pool?material_id=m1&pool_transfer=${id}`);
+ await expect(page.getByText('单张素材与批量转入参数不能同时使用，请返回素材库重新选择。')).toBeVisible();
+ await expect(page.getByRole('group',{name:'已选素材操作',exact:true})).toHaveCount(0);
+ expect(calls.summaries).toBe(0);expect(calls.writes).toBe(0);
+ expect(await page.evaluate(key=>JSON.parse(sessionStorage.getItem(key)||'null'),materialKey)).toEqual({ids:['m1','m2'],revision:7});
+});
+
+test('materials explicit bulk pool action saves a scoped transfer id and a changed selection supersedes the old route',async({page})=>{
+ const materialKey=poolTransferTestMaterialKey(poolTransferTestActor,'p');
+ const transferKey=poolTransferTestKey(poolTransferTestActor,'p');
+ const calls=await simplePoolFixture(page);
+ await page.goto('/app/#/projects/p/materials');
+ await expect(page.getByRole('region',{name:'素材库',exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'选择本页',exact:true}).click();
+ await expect(page.getByRole('region',{name:'已选素材操作',exact:true})).toContainText('已选 2 张');
+ await page.getByRole('group',{name:'批量操作',exact:true}).getByRole('button',{name:'更多操作',exact:true}).click();
+ await page.getByRole('menuitem',{name:'加入负样本池',exact:true}).click();
+ await page.waitForURL(/materials\/negative-pool\?pool_transfer=/);
+ const snapshot=await page.evaluate(key=>JSON.parse(sessionStorage.getItem(key)||'null'),transferKey);
+ expect(snapshot).toMatchObject({actor:poolTransferTestActor,project:'p',ids:['m1','m2'],revision:7});
+ expect(snapshot?.id).toMatch(/^[a-f0-9]{32}$/);
+ const oldRoute=page.url();
+ expect(new URL(oldRoute).hash).toContain('pool_transfer='+snapshot.id);
+ expect(new URL(oldRoute).hash).not.toContain('material_id=');
+ expect(await page.evaluate(key=>JSON.parse(sessionStorage.getItem(key)||'null'),materialKey)).toEqual({ids:['m1','m2'],revision:7});
+ await expect(page.getByText('选择入池素材',{exact:true})).toBeVisible();
+ await expect(page.locator('.pool-selection-summary')).toContainText('素材库已选 2 张');
+ await expect.poll(()=>calls.summaries).toBe(2);
+ await page.goBack();
+ await expect(page.getByRole('region',{name:'素材库',exact:true})).toBeVisible();
+ await expect(page.getByRole('region',{name:'已选素材操作',exact:true})).toContainText('已选 2 张');
+ await page.locator('.material-card').filter({hasText:'m1.jpg'}).locator('.material-card-check .el-checkbox__inner').click();
+ await expect(page.getByRole('region',{name:'已选素材操作',exact:true})).toContainText('已选 1 张');
+ await expect.poll(()=>page.evaluate(key=>sessionStorage.getItem(key),transferKey)).toBeNull();
+ expect(await page.evaluate(key=>JSON.parse(sessionStorage.getItem(key)||'null'),materialKey)).toEqual({ids:['m2'],revision:7});
+ await page.goto(oldRoute);
+ await expect(page.getByText(/原批量转入快照不存在、无效或已被另一次选择取代/)).toBeVisible();
+ await expect(page.getByRole('group',{name:'已选素材操作',exact:true})).toHaveCount(0);
+});
+
+test('materials bulk pool action stays on the library and keeps the selection when the transfer snapshot cannot be stored',async({page})=>{
+ const materialKey=poolTransferTestMaterialKey(poolTransferTestActor,'p');
+ const transferKey=poolTransferTestKey(poolTransferTestActor,'p');
+ await simplePoolFixture(page);
+ await page.goto('/app/#/projects/p/materials');
+ await page.getByRole('button',{name:'选择本页',exact:true}).click();
+ await expect(page.getByRole('region',{name:'已选素材操作',exact:true})).toContainText('已选 2 张');
+ await expect.poll(()=>page.evaluate(key=>JSON.parse(sessionStorage.getItem(key)||'null'),materialKey)).toEqual({ids:['m1','m2'],revision:7});
+ await page.evaluate(key=>{
+  const original=Storage.prototype.setItem;
+  Storage.prototype.setItem=function(storageKey:string,value:string){
+   if(storageKey===key){Storage.prototype.setItem=original;throw new DOMException('Storage unavailable','QuotaExceededError')}
+   return original.call(this,storageKey,value);
+  };
+ },transferKey);
+ await page.getByRole('group',{name:'批量操作',exact:true}).getByRole('button',{name:'更多操作',exact:true}).click();
+ await page.getByRole('menuitem',{name:'加入负样本池',exact:true}).click();
+ await expect(page.getByRole('alert').filter({hasText:'浏览器无法保存本次转入范围，当前选择已保留，请重试。'})).toBeVisible();
+ await expect(page).toHaveURL(/\/app\/#\/projects\/p\/materials(?:$|\?)/);
+ await expect(page.getByRole('region',{name:'已选素材操作',exact:true})).toContainText('已选 2 张');
+ expect(await page.evaluate(key=>sessionStorage.getItem(key),transferKey)).toBeNull();
+ expect(await page.evaluate(key=>JSON.parse(sessionStorage.getItem(key)||'null'),materialKey)).toEqual({ids:['m1','m2'],revision:7});
 });

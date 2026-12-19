@@ -14,7 +14,7 @@ import {safeReturnHref} from '../views/native-workspace';
 import {aiSelectionFilters,freezeAiMaterialsFiltered,newAiSelectionRequestId,readAiSelectionReceipt,type AiSelectionReceipt} from '../api/ai-annotation-create';
 import {clearAiSelectionJournal,filteredJournalMatchesReceipt,isDefiniteAiSelectionRejection,readAiSelectionJournal,rememberVerifiedSelectionReceipt,sameAiSelectionFilters,saveAiSelectionJournal,type AiFilteredSelectionJournal} from '../api/ai-selection-journal';
 import {browseError} from '../api/model-browse';
-import {materialSelectionKey,readMaterialSelection,saveMaterialSelection,startAnnotationQueue,validMaterialRevision} from './material-selection';
+import {confirmMaterialSelection,materialSelectionKey,readMaterialSelection,saveMaterialSelection,startAnnotationQueue,startPoolTransfer,validMaterialRevision} from './material-selection';
 import {storageSourcesUrl,type StorageSource} from './storage-management';
 const MaterialUploadView=defineAsyncComponent(()=>import('./MaterialUpload.vue'));
 const ZipImportView=defineAsyncComponent(()=>import('./ZipImport.vue'));
@@ -384,10 +384,30 @@ async function locationFor(action:string){
     return;
   }
   if(action==='material-negative'){
+    aiHandoffError.value='';
     if(current.filteredAll||!current.selectedItems.length){aiHandoffError.value='请先明确勾选要加入负样本池的素材。';return}
-    if(current.selectedItems.length>200){aiHandoffError.value='一次负样本池成员操作最多 200 张，请缩小明确选择。';return}
+    const ids=[...current.selectedItems],revision=current.explicitRevision;
+    if(ids.length>200){aiHandoffError.value='一次负样本池成员操作最多 200 张，请缩小明确选择。';return}
     if(storageFailed.value){aiHandoffError.value='浏览器无法保留当前选择，请刷新后重试。';return}
-    await router.push({name:'public-negative-pool',params:{projectId},query:{back:materialBack.value,...(returnToHref.value?{returnTo:returnToHref.value}:{})}});
+    if(!validMaterialRevision(revision)){aiHandoffError.value='素材库目录修订尚未确认，请刷新后重试。';return}
+    let transferId:string;
+    try{
+      await verifyMaterialsActor();
+      const verifiedRevision=await confirmMaterialSelection(projectId,ids,controller.signal);
+      if(controller.signal.aborted)return;
+      if(verifiedRevision!==revision||current.filteredAll||current.explicitRevision!==revision||
+         JSON.stringify([...current.selectedItems].sort())!==JSON.stringify([...ids].sort())){
+        aiHandoffError.value='素材库目录或当前选择已变化，请刷新并重新核对后重试。';return;
+      }
+      transferId=startPoolTransfer(actorKey,projectId,ids,revision).id;
+    }catch(cause){
+      if(controller.signal.aborted)return;
+      aiHandoffError.value=(cause as {name?:string}).name==='QuotaExceededError'
+        ?'浏览器无法保存本次转入范围，当前选择已保留，请重试。'
+        :'无法核对或保存本次转入范围：'+browseError(cause)+'；当前选择已保留。';
+      return;
+    }
+    await router.push({name:'public-negative-pool',params:{projectId},query:{pool_transfer:transferId,back:materialBack.value,...(returnToHref.value?{returnTo:returnToHref.value}:{})}});
     return;
   }
   if(action==='material-manage'){openGovernance('usage');return}
