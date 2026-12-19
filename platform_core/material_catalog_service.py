@@ -75,9 +75,9 @@ class MaterialCatalogService:
     def list_materials_v61(self,
         project_id: str, cursor: Optional[str] = None, limit: int = 100,
         page: Optional[int] = None, page_size: Optional[int] = None,
-        query: str = "", storage_source_id: Optional[List[str]] = Query(default=None),
+        query: str = "", storage_source_id: Optional[List[str]] = None,
         processing_status: Optional[str] = None,
-        label: Optional[List[str]] = Query(default=None), annotated: Optional[bool] = None,
+        label: Optional[List[str]] = None, annotated: Optional[bool] = None,
         annotation_state: Optional[Literal["all", "unannotated", "annotated", "confirmed_empty", "partial", "needs_review"]] = None,
         sample_kind: Optional[Literal["positive", "negative"]] = None,
         source_batch_id: Optional[str] = None, quality_status: Optional[Literal["pending_decision", "processed", "issue"]] = None,
@@ -141,9 +141,9 @@ class MaterialCatalogService:
 
     def list_material_ids_v61(self,
         project_id: str, cursor: Optional[str] = None, limit: int = 1000,
-        query: str = "", storage_source_id: Optional[List[str]] = Query(default=None),
+        query: str = "", storage_source_id: Optional[List[str]] = None,
         processing_status: Optional[str] = None,
-        label: Optional[List[str]] = Query(default=None), annotated: Optional[bool] = None,
+        label: Optional[List[str]] = None, annotated: Optional[bool] = None,
         annotation_state: Optional[Literal["all", "unannotated", "annotated", "confirmed_empty", "partial", "needs_review"]] = None,
         sample_kind: Optional[Literal["positive", "negative"]] = None,
         source_batch_id: Optional[str] = None, quality_status: Optional[Literal["pending_decision", "processed", "issue"]] = None,
@@ -188,7 +188,7 @@ class MaterialCatalogService:
         ))
 
     def material_status_counts_v61(self,
-        project_id: str, storage_source_id: Optional[List[str]] = Query(default=None),
+        project_id: str, storage_source_id: Optional[List[str]] = None,
     ):
         self.dependencies.get_project(project_id)
         # One database snapshot, one aggregation on cache miss; unlike two

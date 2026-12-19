@@ -39,13 +39,13 @@ def test_legacy_material_delegates_pass_reader_filters_and_projection_parameters
 
     monkeypatch.setattr(api, "_material_catalog_service", lambda: FakeService())
     api.list_materials_v61(
-        "p", query="smoke", label=["fire"], annotation_state="confirmed_empty",
+        "p", query="smoke", storage_source_id=["source-a"], label=["fire"], annotation_state="confirmed_empty",
         source_batch_id="batch-x", quality_status="processed",
         created_from="2026-01-01", created_to="2026-01-31", reader_view=True,
         sample_kind="negative", dataset_id="ds-fire",
     )
     api.list_material_ids_v61(
-        "p", limit=17, query="smoke", label=["fire"], annotation_state="confirmed_empty",
+        "p", limit=17, query="smoke", storage_source_id=["source-b"], label=["fire"], annotation_state="confirmed_empty",
         source_batch_id="batch-x", quality_status="processed",
         created_from="2026-01-01", created_to="2026-01-31", narrow=True,
         expected_revision=7, sample_kind="positive", dataset_id="ds-fire",
@@ -57,6 +57,8 @@ def test_legacy_material_delegates_pass_reader_filters_and_projection_parameters
     assert seen["materials"]["created_to"] == "2026-01-31"
     assert seen["materials"]["reader_view"] is True
     assert seen["materials"]["dataset_id"] == "ds-fire"
+    assert seen["materials"]["storage_source_id"] == ["source-a"]
+    assert seen["materials"]["label"] == ["fire"]
     assert seen["ids"]["limit"] == 17
     assert seen["ids"]["sample_kind"] == "positive"
     assert seen["ids"]["source_batch_id"] == "batch-x"
@@ -66,6 +68,39 @@ def test_legacy_material_delegates_pass_reader_filters_and_projection_parameters
     assert seen["ids"]["narrow"] is True
     assert seen["ids"]["expected_revision"] == 7
     assert seen["ids"]["dataset_id"] == "ds-fire"
+    assert seen["ids"]["storage_source_id"] == ["source-b"]
+    assert seen["ids"]["label"] == ["fire"]
+
+
+def test_material_ids_compat_entry_uses_plain_defaults_and_preserves_explicit_filters(monkeypatch):
+    seen = []
+
+    class FakeMaterials:
+        def current_revision(self):
+            return 7
+
+        def iter_filtered_ids(self, filters, cursor=None, limit=500, *, include_total=True):
+            seen.append((filters, cursor, limit, include_total))
+            return SimpleNamespace(items=["id-a"], next_cursor=None, total=1)
+
+    monkeypatch.setattr(api, "get_project", lambda _project_id: {"id": "p"})
+    monkeypatch.setattr(api, "material_store", lambda _project_id: FakeMaterials())
+    result = api.list_material_ids_v61("p", limit=17, narrow=True)
+    assert result == {"items": ["id-a"], "next_cursor": None, "total": 1, "repository_revision": 7}
+    filters, cursor, limit, include_total = seen[-1]
+    assert filters["storage_source_ids"] == [] and filters["labels"] == []
+    assert cursor is None and limit == 17 and include_total is True
+
+    explicit = api.list_material_ids_v61(
+        "p", limit=17, query="smoke", storage_source_id=["source-a"], label=["fire"],
+        annotation_state="confirmed_empty", narrow=True, expected_revision=7,
+    )
+    assert explicit["repository_revision"] == 7
+    filters, _cursor, _limit, _include_total = seen[-1]
+    assert filters["query"] == "smoke"
+    assert filters["storage_source_ids"] == ["source-a"]
+    assert filters["labels"] == ["fire"]
+    assert filters["annotation_state"] == "confirmed_empty"
 
 
 def test_material_catalog_migration_preserves_original_openapi_surface():
