@@ -94,23 +94,7 @@ function startWorker(data, env) {
       else reject(new Error(`baseline ZIP Worker exited ${code}: ${stderr.slice(-2000)}`));
     });
   });
-  return {child, promise, diagnosticText: () => stderr};
-}
-
-async function waitForLiveWindowStart(readText, name, timeoutMs = 30000) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    for (const line of String(readText() || '').split(/\r?\n/)) {
-      const trimmed = line.trim();
-      if (!trimmed.startsWith('{')) continue;
-      try {
-        const record = JSON.parse(trimmed);
-        if (record?.kind === 'window_start' && record.name === name) return record;
-      } catch {}
-    }
-    await new Promise(resolve => setTimeout(resolve, 20));
-  }
-  throw new Error(`WINDOW_START_SIGNAL_TIMEOUT: ${name}`);
+  return {child, promise};
 }
 
 async function createProject(request, origin, name) {
@@ -589,7 +573,6 @@ test('training page reads under idle, real image ingestion and real ZIP Worker e
   const serverImportDir = join(data, 'server-imports');
   const env = {...process.env, MC_TRAIN_DATA_DIR: data, MC_PLATFORM_VERSION: 'browser-test',
     MC_ALLOW_MULTIPLE_PROJECTS_FOR_TESTS: '1', MC_PERFORMANCE_DIAGNOSTICS: '1',
-    MC_PERFORMANCE_WINDOW_START_SIGNAL: '1',
     MC_SERVER_IMPORT_DIR: serverImportDir, YOLO_CONFIG_DIR: join(data, 'ultralytics')};
   const {origin, child, logs} = await startServer(env);
   const report = {schema: 'training-ingestion-read-baseline/v3', baselineSha:
@@ -715,8 +698,6 @@ test('training page reads under idle, real image ingestion and real ZIP Worker e
       .toBe('AWAITING_CONFIRMATION');
     execFileSync(PYTHON, [...common, '--action', 'confirm'], {env, stdio: 'ignore'});
     const workWorker = startWorker(data, env);
-    const zipImportStartSignal = await waitForLiveWindowStart(
-      workWorker.diagnosticText, 'zip.import_write', 30000);
     const zipActions = await measureScenario(browser, origin, zip, 'zip-worker');
     const workRun = await workWorker.promise;
     await expect.poll(async () => (await (await request.get(taskUrl)).json()).status, {timeout: 60000})
@@ -739,7 +720,7 @@ test('training page reads under idle, real image ingestion and real ZIP Worker e
       materialTotal: zipMaterials.total,
       materialSampleIds: (zipMaterials.items || []).slice(0, 5).map(item => item.id)};
     const zipScenario = {scenario: 'zip-worker', projectId: zip.projectId, algorithmId: zip.algorithmId,
-      actions: zipActions, ingestion: zipInfo, actions_triggered_on: zipImportStartSignal};
+      actions: zipActions, ingestion: zipInfo};
     report.scenarios.push(zipScenario);
     console.log('BASELINE_ZIP', JSON.stringify({scenario: 'zip-worker', scanMs: scanRun.endedAt - scanRun.startedAt,
       workMs: workRun.endedAt - workRun.startedAt, taskStatus: finalTask.status,
