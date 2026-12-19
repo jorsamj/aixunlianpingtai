@@ -136,6 +136,11 @@ def window(name, identity=None):
             'monotonic_start_ns': started_monotonic}
     if identity is not None:
         item['identity'] = {str(key): value for key, value in dict(identity).items()}
+    if os.environ.get('MC_PERFORMANCE_WINDOW_START_SIGNAL') == '1':
+        _emit_standalone({'kind': 'window_start', 'name': str(name),
+                          'wall_ms': started_wall / 1_000_000,
+                          'monotonic_start_ns': started_monotonic,
+                          **({'identity': dict(item['identity'])} if 'identity' in item else {})})
     succeeded = False
     try:
         yield item

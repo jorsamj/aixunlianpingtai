@@ -94,7 +94,23 @@ function startWorker(data, env) {
       else reject(new Error(`baseline ZIP Worker exited ${code}: ${stderr.slice(-2000)}`));
     });
   });
-  return {child, promise};
+  return {child, promise, diagnosticText: () => stderr};
+}
+
+async function waitForLiveWindowStart(readText, name, timeoutMs = 30000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    for (const line of String(readText() || '').split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith('{')) continue;
+      try {
+        const record = JSON.parse(trimmed);
+        if (record?.kind === 'window_start' && record.name === name) return record;
+      } catch {}
+    }
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  throw new Error(`WINDOW_START_SIGNAL_TIMEOUT: ${name}`);
 }
 
 async function createProject(request, origin, name) {
@@ -573,6 +589,7 @@ test('training page reads under idle, real image ingestion and real ZIP Worker e
   const serverImportDir = join(data, 'server-imports');
   const env = {...process.env, MC_TRAIN_DATA_DIR: data, MC_PLATFORM_VERSION: 'browser-test',
     MC_ALLOW_MULTIPLE_PROJECTS_FOR_TESTS: '1', MC_PERFORMANCE_DIAGNOSTICS: '1',
+    MC_PERFORMANCE_WINDOW_START_SIGNAL: '1',
     MC_SERVER_IMPORT_DIR: serverImportDir, YOLO_CONFIG_DIR: join(data, 'ultralytics')};
   const {origin, child, logs} = await startServer(env);
   const report = {schema: 'training-ingestion-read-baseline/v3', baselineSha:
@@ -645,8 +662,10 @@ test('training page reads under idle, real image ingestion and real ZIP Worker e
     await expect(uploadButton).toBeVisible({timeout: 15000});
     await uploadButton.click();
     await expect.poll(() => uploadHttp[0]?.startedAt ?? null, {timeout: 30000}).not.toBeNull();
-    report.scenarios.push({scenario: 'image-upload', projectId: upload.projectId, algorithmId: upload.algorithmId,
-      actions: await measureScenario(browser, origin, upload, 'image-upload')});
+    const uploadScenario = {scenario: 'image-upload', projectId: upload.projectId,
+      algorithmId: upload.algorithmId};
+    report.scenarios.push(uploadScenario);
+    uploadScenario.actions = await measureScenario(browser, origin, upload, 'image-upload');
     await expect(uploadPage.getByText(new RegExp(`服务器已确认 ${uploadCount} \\/ ${uploadCount} 张`))).toBeVisible({timeout: 120000});
     await expect(uploadPage.locator('.upload-confirmation')).toContainText('成功入库', {timeout: 30000});
     await expect.poll(() => uploadHttp.at(-1)?.finishedAt ?? null, {timeout: 30000}).not.toBeNull();
@@ -679,7 +698,6 @@ test('training page reads under idle, real image ingestion and real ZIP Worker e
       failedMembers: receipts.reduce((sum, row) => sum + row.failedMembers, 0),
       materialTotal: materialPage.total,
       materialSampleIds: (materialPage.items || []).slice(0, 5).map(item => item.id)};
-    const uploadScenario = report.scenarios.find(s => s.scenario === 'image-upload');
     uploadScenario.ingestion = uploadInfo;
     await uploadContext.close();
     console.log('BASELINE_UPLOAD', JSON.stringify(uploadInfo));
@@ -697,6 +715,8 @@ test('training page reads under idle, real image ingestion and real ZIP Worker e
       .toBe('AWAITING_CONFIRMATION');
     execFileSync(PYTHON, [...common, '--action', 'confirm'], {env, stdio: 'ignore'});
     const workWorker = startWorker(data, env);
+    const zipImportStartSignal = await waitForLiveWindowStart(
+      workWorker.diagnosticText, 'zip.import_write', 30000);
     const zipActions = await measureScenario(browser, origin, zip, 'zip-worker');
     const workRun = await workWorker.promise;
     await expect.poll(async () => (await (await request.get(taskUrl)).json()).status, {timeout: 60000})
@@ -719,7 +739,7 @@ test('training page reads under idle, real image ingestion and real ZIP Worker e
       materialTotal: zipMaterials.total,
       materialSampleIds: (zipMaterials.items || []).slice(0, 5).map(item => item.id)};
     const zipScenario = {scenario: 'zip-worker', projectId: zip.projectId, algorithmId: zip.algorithmId,
-      actions: zipActions, ingestion: zipInfo};
+      actions: zipActions, ingestion: zipInfo, actions_triggered_on: zipImportStartSignal};
     report.scenarios.push(zipScenario);
     console.log('BASELINE_ZIP', JSON.stringify({scenario: 'zip-worker', scanMs: scanRun.endedAt - scanRun.startedAt,
       workMs: workRun.endedAt - workRun.startedAt, taskStatus: finalTask.status,
