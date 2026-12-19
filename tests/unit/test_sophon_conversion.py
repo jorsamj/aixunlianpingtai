@@ -152,6 +152,110 @@ def _tool_fixture(root, *, chips="bm1684x,bm1688,cv186x", broken=False):
     return {"python_path":sys.executable,**tools}
 
 
+def _dated_sophon_probe_fixture(root, *, version="v1.30.2-20260831", reference_transform=True,
+                                reference_deploy=True, skip_validation=True, runner=True,
+                                runner_cli=True, npz=True, npz_fails=False):
+    """Small real subprocess fixture for probe-to-worker dated TPU-MLIR coverage."""
+    import sys
+
+    root.mkdir(parents=True, exist_ok=True)
+    tools = {}
+    transform_help = "--model_def --input_shapes --mlir"
+    if reference_transform:
+        transform_help += " --test_input --test_result"
+    transform = root / "model_transform.py"
+    transform.write_text("import sys\n"
+        f"if '--help' in sys.argv[1:]: print({transform_help!r}); sys.exit(0)\n", encoding="utf-8")
+    tools["model_transform_path"] = str(transform)
+    deploy_help = "--chip {bm1684x,bm1688} --quantize {F16,F32,INT8}"
+    if reference_deploy:
+        deploy_help += " --test_input --test_reference"
+    if skip_validation:
+        deploy_help += " --skip_validation"
+    deploy = root / "model_deploy.py"
+    deploy.write_text("import sys\n"
+        f"if '--help' in sys.argv[1:]: print({deploy_help!r}); sys.exit(0)\n"
+        f"if '--version' in sys.argv[1:]: print({('TPU-MLIR ' + version)!r}); sys.exit(0)\n",
+        encoding="utf-8")
+    tools["model_deploy_path"] = str(deploy)
+    model_tool = root / "model_tool.py"
+    model_tool.write_text("import sys\n"
+        "if '--version' in sys.argv[1:]: print('version 1.30.2'); sys.exit(0)\n", encoding="utf-8")
+    tools["model_tool_path"] = str(model_tool)
+    if runner:
+        runner_path = root / "model_runner.py"
+        runner_help = "--input --model --output" if runner_cli else "--input --model"
+        runner_path.write_text("import sys\n"
+            f"if '--help' in sys.argv[1:]: print({runner_help!r}); sys.exit(0)\n", encoding="utf-8")
+        tools["model_runner_path"] = str(runner_path)
+    if npz:
+        npz_tool = root / "npz_tool.py"
+        npz_tool.write_text("import sys\n"
+            f"sys.exit({1 if npz_fails else 0})\n", encoding="utf-8")
+        tools["npz_tool_path"] = str(npz_tool)
+    return {"python_path": sys.executable, **tools}
+
+
+@pytest.mark.parametrize("version, accepted", [
+    ("1.30.2", True), ("v1.30.2", True), ("1.30.2-20260831", True), ("v1.30.2-20260831", True),
+    ("1.30.20", False), ("1.31.0", False), ("1.30.2.1", False), ("1.30.2-rc1", False),
+    ("TPU-MLIR 1.30.2", False), ("1.30.2-20260831 extra", False), ("v1.30.2-2026083", False),
+])
+def test_sophon_1302_version_token_compatibility_is_exact(version, accepted):
+    from platform_core.sophon_runtime import is_sophon_1302_compatible
+    assert is_sophon_1302_compatible(version) is accepted
+
+
+def test_sophon_dated_probe_preserves_full_version_and_enables_reference_split(tmp_path):
+    from platform_core.sophon_runtime import probe_sophon_toolchain
+    facts = probe_sophon_toolchain(_dated_sophon_probe_fixture(tmp_path))
+    assert facts["available"], facts["error"]
+    assert facts["version"] == "v1.30.2-20260831"
+    assert facts["reference_supported"] is True
+    assert facts["offline_reference_available"] is True
+    assert facts["numeric_compare_verified"] is True
+    assert facts["npz_tool_probe"] == "passed"
+    assert facts["separate_bmodel_simulation"] is True
+    assert facts["chip_capabilities"]["bm1684x"]["precisions"] == ["fp16", "fp32"]
+    assert facts["chip_capabilities"]["bm1688"]["precisions"] == ["fp16", "fp32"]
+
+
+@pytest.mark.parametrize("capability", [
+    "reference_transform", "reference_deploy", "skip_validation", "runner", "runner_cli", "npz",
+])
+def test_sophon_dated_probe_requires_each_split_capability(tmp_path, capability):
+    from platform_core.sophon_runtime import probe_sophon_toolchain
+    facts = probe_sophon_toolchain(_dated_sophon_probe_fixture(tmp_path, **{capability: False}))
+    if capability == "npz":
+        assert facts["version"] == "v1.30.2-20260831"
+        assert facts["reference_supported"] is True
+        assert facts["offline_reference_available"] is False
+        assert facts["numeric_compare_verified"] is False
+        assert facts["npz_tool_probe"] != "passed"
+        return
+    assert facts["available"], facts["error"]
+    assert facts["version"] == "v1.30.2-20260831"
+    if capability in {"reference_transform", "reference_deploy"}:
+        assert facts["reference_supported"] is False
+        assert facts["offline_reference_available"] is False
+        assert facts["numeric_compare_verified"] is False
+    assert facts["separate_bmodel_simulation"] is (capability not in {"skip_validation", "runner"})
+    if capability == "runner_cli":
+        # Probe checks tool presence; build_sophon must still check the actual runner CLI.
+        assert facts["separate_bmodel_simulation"] is True
+
+
+def test_sophon_dated_probe_npz_failure_does_not_fall_through(tmp_path):
+    from platform_core.sophon_runtime import probe_sophon_toolchain
+    facts = probe_sophon_toolchain(_dated_sophon_probe_fixture(tmp_path, npz_fails=True))
+    assert facts["version"] == "v1.30.2-20260831"
+    assert facts["reference_supported"] is True
+    assert facts["offline_reference_available"] is False
+    assert facts["numeric_compare_verified"] is False
+    assert facts["numeric_compare_status"] == "SUPPORTED_PROBE_FAILED"
+    assert facts["npz_tool_probe"] == "unknown_cli"
+
+
 def test_sophon_probe_executes_tools_and_limits_advertised_chips(tmp_path):
     from platform_core.sophon_runtime import probe_sophon_toolchain
     facts=probe_sophon_toolchain(_tool_fixture(tmp_path))

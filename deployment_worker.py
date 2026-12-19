@@ -16,7 +16,9 @@ from platform_core.rknn_runtime import (
     probe_rknn_toolkit,
 )
 
-from platform_core.sophon_runtime import (find_sophon_tools, require_sophon_toolchain, sophon_subprocess_env, tool_argv)
+from platform_core.sophon_runtime import (
+    find_sophon_tools, is_sophon_1302_compatible, require_sophon_toolchain, sophon_subprocess_env, tool_argv,
+)
 
 from platform_core.conversion import (
     ConversionError,
@@ -693,7 +695,7 @@ def verify_sophon_top_failure(error, *, onnx, onnx_identity, mlir, name, baselin
     import numpy as np
 
     tools, py = environment["tools"], environment["python_path"]
-    if (error.returncode != 1 or not labels or environment.get("version") not in {"1.30.2", "v1.30.2"}
+    if (error.returncode != 1 or not labels or not is_sophon_1302_compatible(environment.get("version"))
             or not tools.get("model_runner") or not tools.get("npz_tool")):
         raise ValueError("缺少已验证 Detect 导出或已审计的 SDK 比较能力")
     failed_tensor, original_count = numeric.original_failed_tensor(error.output)
@@ -1034,7 +1036,7 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
     split_simulation = (
         reference_available and not compare_all_requested and params["chip"] == "bm1688"
         and environment.get("separate_bmodel_simulation") is True
-        and environment.get("version") in {"1.30.2", "v1.30.2"}
+        and is_sophon_1302_compatible(environment.get("version"))
         and bool(tools.get("model_runner")) and bool(tools.get("npz_tool"))
     )
     if split_simulation:

@@ -25,11 +25,16 @@ SOPHON_1302_FLOAT_RULES = {
 }
 
 
+def is_sophon_1302_compatible(version):
+    """Match only an already-extracted TPU-MLIR 1.30.2 version token."""
+    return isinstance(version, str) and re.fullmatch(r"v?1\.30\.2(?:-[0-9]{8})?", version) is not None
+
+
 def sophon_chip_capabilities(probe):
     declared = set(probe.get("declared_chips") or probe.get("supported_chips") or [])
     precisions = set(probe.get("declared_precisions") or probe.get("supported_precisions") or [])
     version = str(probe.get("version") or "")
-    rules = SOPHON_1302_FLOAT_RULES if re.search(r"(?<![0-9.])1\.30\.2(?:[^0-9.]|$)",version) else {
+    rules = SOPHON_1302_FLOAT_RULES if is_sophon_1302_compatible(version) else {
         "bm1684x":["fp16"], "bm1688":["fp16"]}
     return {chip:{"precisions":[p for p in allowed if p in precisions],
                   "chip_option":probe.get("chip_option") or "--chip",
@@ -242,7 +247,7 @@ def probe_sophon_toolchain(resource: Mapping[str, Any], *, timeout: float = 10) 
         # In the audited SDK, this flag suppresses only BModel simulation.
         # TPU IR validation still runs when --test_input is supplied.
         result["separate_bmodel_simulation"] = (
-            result["version"] in {"1.30.2", "v1.30.2"} and bool(tools.get("model_runner"))
+            is_sophon_1302_compatible(result["version"]) and bool(tools.get("model_runner"))
             and re.search(r"(?<![\w-])--skip_validation(?![\w-])", help_texts["model_deploy"]) is not None
         )
         capabilities=sophon_chip_capabilities(result)

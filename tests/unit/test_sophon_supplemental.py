@@ -380,10 +380,14 @@ def test_real_images_run_the_same_input_through_ort_and_sophon_protocol(tmp_path
 
 @pytest.mark.parametrize("mode", ["candidate", "unexpected_failure", "unrelated_exit", "changed_onnx",
                                   "unsupported_layout", "simulation_timeout", "simulation_unverified",
-                                  "simulation_pass", "simulation_bad_tensor", "ordinary_split"])
+                                  "simulation_pass", "simulation_bad_tensor", "ordinary_split",
+                                  "probe_candidate", "probe_ordinary_split", "probe_simulation_bad_tensor"])
 def test_transform_failure_replay_and_candidate_boundary(tmp_path, monkeypatch, mode):
     from onnx import TensorProto, helper, save
 
+    dated_probe = mode.startswith("probe_")
+    if dated_probe:
+        mode = mode[len("probe_"):]
     h = helper
     source = tmp_path / "detector.onnx"
     output_name = "boxes_and_scores" if mode == "unsupported_layout" else "output"
@@ -403,6 +407,18 @@ def test_transform_failure_replay_and_candidate_boundary(tmp_path, monkeypatch, 
              ("model_transform", "model_deploy", "model_runner", "npz_tool", "model_tool")}
     for path in tools.values():
         Path(path).write_text("test SDK", encoding="utf-8")
+    probe_facts = None
+    if dated_probe:
+        from platform_core.sophon_runtime import probe_sophon_toolchain
+        from tests.unit.test_sophon_conversion import _dated_sophon_probe_fixture
+        probe_facts = probe_sophon_toolchain(_dated_sophon_probe_fixture(tmp_path / "dated-sdk"))
+        assert probe_facts["available"], probe_facts["error"]
+        assert probe_facts["version"] == "v1.30.2-20260831"
+        assert probe_facts["reference_supported"] is True
+        assert probe_facts["offline_reference_available"] is True
+        assert probe_facts["numeric_compare_verified"] is True
+        assert probe_facts["npz_tool_probe"] == "passed"
+        assert probe_facts["separate_bmodel_simulation"] is True
     expected = np.array([[[16, 20], [17, 22], [4, 5], [6, 7],
                           [1 / (1 + np.exp(18)), 1 / (1 + np.exp(12.25))]]], dtype=np.float32)
     observed = expected.copy()
@@ -411,7 +427,7 @@ def test_transform_failure_replay_and_candidate_boundary(tmp_path, monkeypatch, 
     official = (f"[{failed}] NOT_SIMLIAR [FAILED]\n"
                 "2 compared\n1 passed\n1 failed\nnpz compare FAILED.\n")
     actions = []
-    split = mode.startswith("simulation_") or mode == "ordinary_split"
+    split = mode.startswith("simulation_") or mode == "ordinary_split" or dated_probe
 
     def run(argv, *args, **kwargs):
         def arg(flag):
@@ -466,11 +482,14 @@ def test_transform_failure_replay_and_candidate_boundary(tmp_path, monkeypatch, 
 
     monkeypatch.setattr(worker, "run_cmd", run)
     def build():
+        verified = probe_facts if dated_probe else {
+            "version": "1.30.2", "tools": tools, "python_path": "python",
+            "reference_supported": True, "offline_reference_available": True,
+            "numeric_compare_verified": True, "separate_bmodel_simulation": split,
+        }
         return worker.build_sophon(source, tmp_path, {}, {"chip": "bm1688", "input_height": 32, "input_width": 32},
                             None, tmp_path / "convert.log", verified_detect_labels=["example"],
-                            verified_toolchain={"version": "1.30.2", "tools": tools, "python_path": "python",
-                                                "reference_supported": True, "offline_reference_available": True,
-                                                "numeric_compare_verified": True, "separate_bmodel_simulation": split})
+                            verified_toolchain=verified)
     if mode == "ordinary_split":
         assert build().is_file()
         assert actions == ["deploy", "simulate"]
@@ -478,6 +497,8 @@ def test_transform_failure_replay_and_candidate_boundary(tmp_path, monkeypatch, 
         assert receipt["compiler_numeric_status"] == "passed_synthetic_reference"
         assert receipt["split_simulation"]["comparison_report"]["sha256"]
         assert receipt["hardware_verified"] is False
+        if dated_probe:
+            assert receipt["toolchain"]["version"] == "v1.30.2-20260831"
         assert not (tmp_path / "sophon_candidate.json").exists()
         return
 
@@ -490,6 +511,8 @@ def test_transform_failure_replay_and_candidate_boundary(tmp_path, monkeypatch, 
         evidence = json.loads((tmp_path / "sophon_top_supplemental.json").read_text(encoding="utf-8"))
         assert evidence["official_transform_status"] == "FAILED"
         assert len(evidence["samples"]) == 5
+        if dated_probe:
+            assert evidence["sdk_version"] == "v1.30.2-20260831"
         assert (tmp_path / "sophon_candidate.json").is_file()
         if split:
             fp16 = json.loads((tmp_path / "sophon_fp16_source_comparison.json").read_text(encoding="utf-8"))
@@ -506,3 +529,83 @@ def test_transform_failure_replay_and_candidate_boundary(tmp_path, monkeypatch, 
         assert raised.value.code == "SOPHON_TRANSFORM_NUMERIC_FAILED"
         assert "deploy" not in actions
         assert not list(tmp_path.glob("*.bmodel"))
+
+
+@pytest.mark.parametrize("capability", [
+    "reference_transform", "reference_deploy", "skip_validation", "runner", "runner_cli",
+    "npz_missing", "npz_fails",
+])
+def test_sophon_dated_probe_worker_requires_each_split_capability_and_never_splits_when_missing(
+    tmp_path, monkeypatch, capability,
+):
+    from platform_core.sophon_runtime import probe_sophon_toolchain
+    from tests.unit.test_sophon_conversion import _dated_sophon_probe_fixture, _onnx_identity
+
+    options = {
+        "npz_missing": {"npz": False},
+        "npz_fails": {"npz_fails": True},
+    }.get(capability, {capability: False})
+    facts = probe_sophon_toolchain(_dated_sophon_probe_fixture(tmp_path / "sdk", **options))
+    assert facts["version"] == "v1.30.2-20260831"
+    source = tmp_path / "detector.onnx"
+    _onnx_identity(source, [1, 3, 32, 32])
+    commands = []
+    actions = []
+    help_calls = []
+
+    def arg(argv, flag):
+        return Path(argv[argv.index(flag) + 1])
+
+    def run(argv, *args, **kwargs):
+        commands.append(argv)
+        if "--help" in argv:
+            help_calls.append(argv)
+            return "--input --model" if capability == "runner_cli" else "--input --model --output"
+        if "--model_def" in argv:
+            arg(argv, "--mlir").write_text("module fixture", encoding="utf-8")
+            if "--test_result" in argv:
+                np.savez(arg(argv, "--test_result"), output=np.ones((1, 5, 2), dtype=np.float32))
+            return ""
+        if "--quantize" in argv:
+            actions.append("deploy")
+            assert "--skip_validation" not in argv
+            arg(argv, "--model").write_bytes(b"isolated-bmodel")
+            return ""
+        if "--info" in argv:
+            return "bm1688"
+        if "--output" in argv:
+            actions.append("simulate")
+            raise AssertionError("missing capability must not enter split simulation")
+        return ""
+
+    monkeypatch.setattr(worker, "run_cmd", run)
+
+    def build():
+        return worker.build_sophon(
+            source, tmp_path, {}, {"chip": "bm1688", "input_height": 32, "input_width": 32},
+            None, tmp_path / "convert.log", verified_toolchain=facts,
+        )
+
+    if capability in {"npz_missing", "npz_fails"}:
+        with pytest.raises(worker.ConversionError) as raised:
+            build()
+        assert raised.value.code == "SOPHON_NUMERIC_PROBE_FAILED"
+        assert commands == []
+        assert not list(tmp_path.glob("*.bmodel"))
+        assert not (tmp_path / "sophon_validation.json").exists()
+        return
+
+    model = build()
+    assert model.is_file()
+    assert actions == ["deploy"]
+    assert not any("--skip_validation" in argv for argv in commands)
+    if capability == "runner_cli":
+        assert len(help_calls) == 1
+    else:
+        assert help_calls == []
+    receipt = json.loads((tmp_path / "sophon_validation.json").read_text(encoding="utf-8"))
+    assert receipt["toolchain"]["version"] == "v1.30.2-20260831"
+    assert receipt["split_simulation"] is None
+    assert receipt["compiler_numeric_status"] == (
+        "passed_synthetic_reference" if capability in {"skip_validation", "runner", "runner_cli"} else "unavailable"
+    )
