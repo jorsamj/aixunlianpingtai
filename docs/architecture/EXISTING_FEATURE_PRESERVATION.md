@@ -1,5 +1,12 @@
 # 既有功能保护与 Vue 试点边界
 
+## 旧版行尾菜单 CI 诊断与上传/训练并发第二阶段（E、D；2026-12-19，最新）
+
+- **保持一致**：唯一分支/PR #18 Draft/VERSION `42.24.592`/四份受保护未跟踪文档哈希未改；未改菜单名称/分组/顺序/旧版 `row-action-menu.js`/`algorithm-list-runtime.js` 运行时；未改 API 路径、响应结构/状态/权限、训练创建/任务/报告字段/默认值与 Train/Val/Test，未改缓存、超时、设备探测行为、SQLite Owner、后台调度、Worker/TaskRepository 安全核心、生产或硬件。`MC_PERFORMANCE_DIAGNOSTICS` 关闭时设备计时为 no-op，返回 JSON 与原路径保持；新增 hosted 入口只复用既有读/上传/持久 server-ZIP Worker 与 `task_worker` CLI，不新增业务 Owner/重复 workflow。
+- **E · 诊断缺口已补齐（LOCALLY_VERIFIED，本地小样本）**：原 CI 1920×1080 首视口一次 117.8 ms 断言失败，但原成功后才 attach 的写法使失败样本缺挂载/两次 rAF/布局/字体/长任务分段；现仅在原断言前留存每视口原始样本与 finally 附 Chrome trace，仍不热身、不改100ms门槛、四视口、字体/尺寸、键盘焦点、请求次数。原失败 artifact 缺的分段保持 UNKNOWN；无稳定复现或重复绑定/不必要布局证据，**未做旧版菜单产品修复**；本地定向复验四档19.8–25.8ms、layout 0.23–0.55ms、style 0.62–1.28ms、longtask 0，列为偶发/待定位证据，不外推 runner 或产品回归。
+- **D · 诊断缺口已补齐（LOCALLY_VERIFIED_SMALL / HOSTED_PENDING）**：`training_devices`/`probe_training_devices` 原只有设备总时长；现固定低基数分段为环境文件定位/subprocess/parse/transform/probe_total，关闭开关原样。仅隔离单轮三场景：`training.devices.probe.subprocess` 占设备 total 99.86–99.91%，是稳定大头；`TrainingCreate.load` 的 ready 确实在等同一 Promise.all 里的设备读取（create可操作时间2561–2588ms，约75–77%在设备 total），子进程内部torch/CUDA仍UNKNOWN；上传/ ZIP 为少量真实素材（80张、300张）和真实 Uppy/HTTP 回执、独立持久 Worker，读请求与各自工作窗口重叠21/21，未见一致变慢证据但仅1轮不能推生产SLO。未调整缓存/加载顺序/设备探测实现。
+- **尚未核实**：E 原 CI 单次慢分段与根因（UNKNOWN/待定位）；D GitHub-hosted/Linux runner 完成结果与原始 artifact（本轮最终 push 后单次查询）、上传传输/服务器 ACK 细分/队列锁等待、重复样本/极端生产并发/SLO（NOT_VERIFIED）；`PRODUCT_VISUAL_ACCEPTANCE=VISUAL_NOT_VERIFIED`；`FIELD_ACCEPTANCE=BLOCKED / 独立授权`；A 真实 SDK/BM1688 `HARDWARE_PENDING`。
+
 ## 版本训练副本回执终态返修（C；2026-12-19，最新）
 
 - **保持一致**：唯一分支 `feature/external-algorithm-publishing`、PR #18 Draft、VERSION `42.24.592`、四份受保护未跟踪文档哈希未变；A/B、D 性能基线、API 路径与写授权、版本 guard/锁顺序、回收范围、原资产/模型/报告/训练历史保护及原前端作用域隔离/关闭刷新/单 POST 行为保持一致。未改缓存、超时、设备探测、TaskRepository/Scheduler/Worker 安全核心、生产或数据库 Schema。
