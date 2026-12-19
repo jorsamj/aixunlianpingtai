@@ -3,7 +3,7 @@ import {test,expect} from '@playwright/test';
 import {resolve} from 'node:path';
 
 test('AI create freezes a large selection, excludes one image and recovers the original request',async({page})=>{
-  let creates=0,previews=0,reads=0,savedRequest='';
+  let creates=0,previews=0,reads=0,filters=0,edits=0,savedRequest='';
   const ids=['visible-a','visible-b'];
   const rows=ids.map((id,index)=>({id,filename:id+'.jpg',width:32,height:32,annotation_state:index?'unannotated':'annotated'}));
   await page.addInitScript(()=>{
@@ -23,7 +23,29 @@ test('AI create freezes a large selection, excludes one image and recovers the o
     if(path.endsWith('/prompt-templates'))return route.fulfill({json:{items:[]}});
     if(path.endsWith('/labels'))return route.fulfill({json:{items:[{code:'smoke',class_id:0,display_name:'烟雾'}]}});
     if(path.endsWith('/materials'))return route.fulfill({json:{ok:true,project_id:'p',items:rows,page:1,page_size:48,total:20001,total_pages:417,has_next:true,repository_revision:3}});
-    if(path.endsWith('/annotation-selections'))return route.fulfill({json:{selection_ref:'ref-large',count:20001}});
+    if(path.endsWith('/annotation-selections')){
+      const body=route.request().postDataJSON();
+      if(body.mode==='filtered'){
+        filters++;
+        expect(body).toMatchObject({mode:'filtered',expected_repository_revision:3,filters:{},excluded_image_ids:[]});
+        expect(body.request_id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+        return route.fulfill({json:{version:1,request_type:'ai_annotation_material_selection_v61',
+          request_id:body.request_id,project_id:'p',selection_ref:'ref-large',count:20001,repository_revision:3,
+          state_counts:{unannotated:20001},sha256:'1'.repeat(64),mode:'filtered',filters:{},
+          excluded_count:0,effective_count:20001,candidate_count:20001}});
+      }
+      edits++;
+      expect(body).toMatchObject({mode:'edited',expected_repository_revision:3,previous_ref:'ref-large',
+        added_image_ids:[],excluded_image_ids:['visible-a']});
+      expect(body.request_id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+      return route.fulfill({json:{version:1,request_type:'ai_annotation_material_selection_v61',
+        request_id:body.request_id,project_id:'p',selection_ref:'ref-final',count:20000,repository_revision:3,
+        state_counts:{unannotated:20000},sha256:'2'.repeat(64),mode:'edited',
+        filters:{query:'',labels:[],annotation_state:null,sample_kind:null,storage_source_id:[],processing_status:null,
+          annotated:null,source_batch_id:null,quality_status:null,created_from:null,created_to:null,dataset_id:null},
+        previous_ref:'ref-large',baseline_revision:3,baseline_sha256:'1'.repeat(64),added_count:0,
+        excluded_count:1,added_sha256:'3'.repeat(64),excluded_sha256:'4'.repeat(64)}});
+    }
     if(path.endsWith('/annotation-selections/membership')){
       const request=route.request().postDataJSON();
       expect(request).toMatchObject({selection_ref:'ref-large'});
@@ -47,8 +69,9 @@ test('AI create freezes a large selection, excludes one image and recovers the o
     if(path.endsWith('/annotation-tasks')&&method==='POST'){
       creates++;
       const body=route.request().postDataJSON();
-      expect(body).toMatchObject({selection_ref:'ref-large',image_ids:[],excluded_image_ids:['visible-a'],model_config_id:'vision',
+      expect(body).toMatchObject({selection_ref:'ref-final',image_ids:[],model_config_id:'vision',
         threshold:0.45,reference_image_ids:['visible-a'],overwrite:true});
+      expect(body).not.toHaveProperty('excluded_image_ids');
       savedRequest=body.request_id;
       expect(savedRequest).toMatch(/^ai-[a-f0-9]{32}$/);
       return route.abort('failed');
@@ -101,4 +124,6 @@ test('AI create freezes a large selection, excludes one image and recovers the o
   expect(creates).toBe(1);
   expect(reads).toBe(1);
   expect(previews).toBe(1);
+  expect(filters).toBe(1);
+  expect(edits).toBe(1);
 });

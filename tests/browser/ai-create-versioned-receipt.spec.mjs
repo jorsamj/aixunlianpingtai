@@ -78,11 +78,14 @@ test('AI creates one formal task from two frozen scopes and retains the template
     await expect(filtering.getByText(`${name}.png`,{exact:true})).toBeVisible();
     await expect(filtering.getByRole('checkbox',{name:`${name}.png`,exact:true})).toBeEnabled();
   };
-  for(const [i,name] of ['source-a','source-b'].entries()){
-    await find(name);
-    await filtering.getByRole('button',{name:'冻结全部筛选结果',exact:true}).click();
-    await expect(filtering.getByRole('status').filter({hasText:new RegExp(`已选 ${i+1} 张`)})).toBeVisible();
-  }
+  await find('source-a');
+  await filtering.getByRole('button',{name:'冻结全部筛选结果',exact:true}).click();
+  await expect(filtering.getByRole('status').filter({hasText:/已选 1 张/})).toBeVisible();
+  await expect(filtering.getByRole('status').filter({hasText:/已冻结基线 1 张/})).toBeVisible();
+  await find('source-b');
+  await filtering.getByRole('button',{name:'选本页',exact:true}).click();
+  await expect(filtering.getByRole('status').filter({hasText:/已选 2 张/})).toBeVisible();
+  await expect(filtering.getByRole('status').filter({hasText:/已明确追加 1 张/})).toBeVisible();
   await find('reference');
   await filtering.getByRole('button',{name:'设为参考',exact:true}).click();
   await page.getByRole('button',{name:/模型与配置/}).click();

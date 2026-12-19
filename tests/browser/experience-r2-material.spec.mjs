@@ -74,8 +74,14 @@ test('R2 material library: formal positive/negative tabs, multi-label, detail ta
   await page.getByRole('menuitem', {name: '全选筛选结果', exact: true}).click();
   await expect(page.locator('.selection-count')).toContainText('已选 2 张');
   await page.getByRole('button', {name: 'AI 预标注', exact: true}).click();
-  await expect(page.getByRole('alert').filter({hasText: '正样本需要'})).toBeVisible();
-  await expect(page).not.toHaveURL(/create=1/);
+  const aiDialog = page.getByRole('dialog', {name: '创建 AI 自动标注任务', exact: true});
+  await expect(aiDialog).toBeVisible({timeout: 30000});
+  await expect(page).toHaveURL(/create=1/);
+  const aiSummary = aiDialog.locator('.create-scope-summary');
+  await expect(aiSummary).toContainText('已选 2 张');
+  await expect(aiSummary).toContainText('已冻结基线 2 张');
+  await aiDialog.getByRole('button', {name: '取消', exact: true}).click();
+  await expect(aiDialog).toBeHidden();
   await expect(page.locator('.selection-count')).toContainText('已选 2 张');
   await page.getByRole('button', {name: '清除选择', exact: true}).click();
 

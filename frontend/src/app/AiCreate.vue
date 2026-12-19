@@ -4,8 +4,8 @@ import {onBeforeRouteLeave,useRoute,useRouter} from 'vue-router';
 import AiAnnotationCreate from '../views/AiAnnotationCreate.vue';
 import MaterialPreview from '../components/MaterialPreview.vue';
 import {getReviewLabels,type ReviewLabel} from '../api/ai-review';
-import {aiCreateInputs,aiMaterialMembership,createAiTask,previewAiImage,readAiCreateReceipt,summarizeAiMaterials,renderAiPrompt,
-  type AiCreateBody,type AiCreateModel,type AiCreatePrompt,type CreatePreview} from '../api/ai-annotation-create';
+import {aiCreateInputs,createAiTask,freezeAiMaterialsEdited,previewAiImage,readAiCreateReceipt,readAiSelectionReceipt,summarizeAiMaterials,renderAiPrompt,isAiSelectionReceipt,
+  type AiCreateBody,type AiCreateModel,type AiCreatePrompt,type AiSelectionReceipt,type CreatePreview} from '../api/ai-annotation-create';
 import {useAiCreateMaterials} from '../composables/useAiCreateMaterials';
 import {useReadScope} from '../composables/useReadScope';
 import {browseError} from '../api/model-browse';
@@ -81,15 +81,16 @@ const scopeOwned=!!actorKey&&inherited?.actorKey===actorKey&&inherited?.projectI
 const initialIds:string[]=fromSelected&&scopeOwned
   &&Array.isArray(inherited.imageIds)&&inherited.imageIds.length<=50000
   &&inherited.imageIds.every((id:unknown)=>typeof id==='string'&&!!id)?inherited.imageIds:[];
-const restored=fromFrozen&&materialFilters.sample_kind!=='positive'&&scopeOwned&&typeof inherited.frozen?.selection_ref==='string'&&inherited.frozen.selection_ref
-  &&Number.isSafeInteger(inherited.frozen.count)&&Number.isSafeInteger(inherited.frozen.repository_revision)
-  &&Array.isArray(inherited.exclusions)&&inherited.exclusions.length<=10000
-  &&new Set(inherited.exclusions).size===inherited.exclusions.length&&inherited.frozen.count>inherited.exclusions.length
-  &&inherited.exclusions.every((id:unknown)=>typeof id==='string'&&!!id)
-  ?{frozen:inherited.frozen,exclusions:inherited.exclusions}:undefined;
+const inheritedExclusions=Array.isArray(inherited?.exclusions)?inherited.exclusions:[];
+const restored=fromFrozen&&scopeOwned&&isAiSelectionReceipt(projectId,inherited?.frozen)
+  &&(inherited.frozen.mode===undefined||inherited.frozen.mode==='filtered')
+  &&inheritedExclusions.length<=10000&&new Set(inheritedExclusions).size===inheritedExclusions.length
+  &&inheritedExclusions.length<=inherited.frozen.count
+  &&inheritedExclusions.every((id:unknown)=>typeof id==='string'&&!!id)
+  ?{frozen:inherited.frozen as AiSelectionReceipt,exclusions:inheritedExclusions as string[]}:undefined;
 const handoffMissing=ref((fromSelected&&!initialIds.length)||(fromFrozen&&!restored));
 const materials=useAiCreateMaterials(projectId,controller,materialFilters,initialIds,restored);
-const {page,busy:scopeBusy,count,canFreeze,freezeBlockReason,frozen,excluded,error:scopeError}=materials;
+const {page,busy:scopeBusy,count,canFreeze,freezeBlockReason,frozen,excluded,selected,error:scopeError,hasDelta,selectionVersion,nextEditedRequest,finalToken,acceptsFinalReceipt}=materials;
 const referenceIds=shallowRef(new Set<string>()),referenceCache=shallowRef(new Map<string,MaterialRow>()),previewId=ref(''),preview=shallowRef<CreatePreview>();
 const referenceRows=computed(()=>[...referenceIds.value].map(id=>referenceCache.value.get(id)).filter((row):row is MaterialRow=>!!row).map(row=>{
   const base=`/api/v61/projects/${encodeURIComponent(projectId)}/materials/${encodeURIComponent(row.id)}/content`;
@@ -120,6 +121,7 @@ watch([trialRoot,preview],async ([root,result],_,onCleanup)=>{
 const configLocked=computed(()=>submitting.value||recovering.value||!!pending.value||!!journalProblem.value
   ||!actorKey||workspace.actorKey!==actorKey);
 const confirmed=shallowRef<AiCreateBody>();
+const finalReceipt=shallowRef<AiSelectionReceipt>();
 const scopeCount=ref<number>();
 const scopeRevision=ref<number>();
 const stateCounts=shallowRef<Record<string,number>>();
@@ -172,31 +174,49 @@ function toggleReference(id:string){
   referenceIds.value=next;
   referenceCache.value=cache;
 }
-function build():AiCreateBody{
+function configFields(){
   if(!editable.value||configured.threshold===undefined)throw new Error('请选择启用的模型、有效标签和 0 到 1 的置信度。');
-  const selection=materials.input(),source=scopedBatch();
-  if(batch.value.trim()&&!source)throw new Error('请输入有效的 ZIP 导入批次编号。');
-  if(source&&count.value)throw new Error('ZIP 批次与逐图或冻结选择不能同时提交，请先清除选择。');
-  return {image_ids:source?[]:selection.image_ids,
-    ...(source?{source_batch_id:source}:selection.previous_ref?{selection_ref:selection.previous_ref,excluded_image_ids:selection.excluded_image_ids}:{}),
+  return {
     labels_text:configured.labels.join('、'),model_config_id:configured.model,
     prompt_template_id:dedicated.value?null:configured.template||null,
     prompt_override:dedicated.value?'':configured.prompt.trim(),
     business_instruction:dedicated.value?'':configured.instruction.trim(),
     threshold:configured.threshold,overwrite:configured.overwrite,
-    reference_image_ids:dedicated.value?[]:[...referenceIds.value],task_name:configured.name.trim()||'AI自动标注任务'};
+    reference_image_ids:dedicated.value?[]:[...referenceIds.value],task_name:configured.name.trim()||'AI自动标注任务',
+  };
 }
-const stepOneReady=computed(()=>!configLocked.value&&!handoffMissing.value&&!scopeBusy.value&&(count.value>0||!!frozen.value||!!scopedBatch()));
-const stepTwoReady=computed(()=>!configLocked.value&&!handoffMissing.value&&!scopeBusy.value&&editable.value);
+function build(finalRef?:string):AiCreateBody{
+  const config=configFields();
+  const selection=materials.input(),source=scopedBatch();
+  if(batch.value.trim()&&!source)throw new Error('请输入有效的 ZIP 导入批次编号。');
+  if(source&&count.value)throw new Error('ZIP 批次与逐图或冻结选择不能同时提交，请先清除选择。');
+  const baselineRef=frozen.value?.selection_ref;
+  const resolvedRef=source?undefined:finalRef??(baselineRef&&!hasDelta.value?baselineRef:undefined);
+  if(baselineRef&&!source&&!resolvedRef)throw new Error('当前素材范围有尚未核对的变更，请重新核对后再创建任务。');
+  return {
+    image_ids:source||resolvedRef?[]:selection.image_ids,
+    ...(source?{source_batch_id:source}:resolvedRef?{selection_ref:resolvedRef}:{}),
+    ...config,
+  };
+}
+function previewBody():AiCreateBody{
+  return {image_ids:[previewId.value],...(scopedBatch()?{source_batch_id:scopedBatch()}:{}),...configFields()};
+}
+const stepOneReady=computed(()=>!configLocked.value&&!handoffMissing.value&&!scopeBusy.value&&(count.value>0||!!scopedBatch()));
+const stepTwoReady=computed(()=>!configLocked.value&&!handoffMissing.value&&!scopeBusy.value&&editable.value&&(count.value>0||!!scopedBatch()));
 const footerScopeText=computed(()=>{
   const source=scopedBatch();
   if(batch.value.trim())return source?`ZIP 批次 ${source}`:'ZIP 批次待核对';
-  if(frozen.value)return `冻结范围 ${frozen.value.count} 张${excluded.value.size?`，排除 ${excluded.value.size} 张`:''}`;
-  return count.value?`已选 ${count.value} 张${excluded.value.size?`，排除 ${excluded.value.size} 张`:''}`:'尚未选择素材';
+  if(frozen.value){
+    const frozenCount=finalReceipt.value?.count??frozen.value.count;
+    return `已选 ${count.value} 张 · 已排除 ${excluded.value.size} 张 · 已冻结${finalReceipt.value?'':'基线'} ${frozenCount} 张${finalReceipt.value?'（服务端回执）':'（原回执；当前编辑尚未发布）'}`;
+  }
+  return count.value?`已选 ${count.value} 张${selected.value.size?` · 已明确追加 ${selected.value.size} 张`:''}`:'尚未选择素材';
 });
 function previousStep(){
   if(step.value<=1||submitting.value||recovering.value||pending.value||journalProblem.value)return;
-  confirmed.value=undefined;scopeCount.value=undefined;stateCounts.value=undefined;
+  confirmed.value=undefined;finalReceipt.value=undefined;scopeCount.value=undefined;stateCounts.value=undefined;
+  reads.errors.summary='';
   context.actions.step(Math.max(1,step.value-1));
 }
 function nextStep(){
@@ -228,6 +248,9 @@ function clearJournal(id:string){
   localStorage.removeItem(journal);
   readJournal();
   if(journalProblem.value||pending.value)throw new Error('创建记录暂未清除，请重新核对。');
+}
+function selectionStamp(){
+  return JSON.stringify({selection:materials.input(),configured,referenceIds:[...referenceIds.value],batch:batch.value});
 }
 function journalChanged(event:StorageEvent){if(event.key===journal||event.key===null)readJournal()}
 async function verifyActor(){
@@ -263,19 +286,69 @@ async function prepare(){
   if(configLocked.value||handoffMissing.value||scopeBusy.value||reads.busy.summary)return;
   error.value='';
   try{
-    const body=build();
-    if(!body.source_batch_id&&!count.value)throw new Error('请选择本次任务的素材。');
-    if(body.source_batch_id){
+    if(!scopedBatch()&&!count.value)throw new Error('请选择本次任务的素材。');
+    const stamp=selectionStamp(),version=selectionVersion.value;
+    const baseline=frozen.value;
+    const checkStable=()=>{
+      if(selectionVersion.value!==version||selectionStamp()!==stamp)throw new Error('配置或素材范围已变化，请重新核对。');
+    };
+    if(scopedBatch()){
       // The signed-off ZIP report and current GT decide the final scope on the server.
-      scopeCount.value=undefined;stateCounts.value=undefined;confirmed.value=body;step.value=3;return;
+      checkStable();scopeCount.value=undefined;stateCounts.value=undefined;finalReceipt.value=undefined;
+      confirmed.value=build();step.value=3;return;
+    }
+    if(baseline&&!hasDelta.value){
+      await reads.run('summary',signal=>summarizeAiMaterials(projectId,
+        {image_ids:[],previous_ref:baseline.selection_ref,excluded_image_ids:[]},signal),summary=>{
+        checkStable();
+        if(summary.count!==count.value||summary.count!==baseline.count)throw new Error('配置或素材范围已变化，请重新核对。');
+        if(summary.repository_revision!==baseline.repository_revision)
+          throw new Error(restored?'继承的素材范围版本已变化，请返回素材库重新全选。':'已冻结基线版本已变化，请刷新当前筛选并重新核对。');
+        finalReceipt.value=baseline;
+        scopeCount.value=summary.count;scopeRevision.value=summary.repository_revision;stateCounts.value=summary.state_counts;
+        confirmed.value=build(baseline.selection_ref);step.value=3;
+      });
+      return;
+    }
+    if(baseline){
+      const request=nextEditedRequest();
+      if(!request)throw new Error('当前素材范围尚未形成可核对的增量。');
+      const token=finalToken();
+      await reads.run('summary',async signal=>{
+        try{
+          const receipt=await freezeAiMaterialsEdited(projectId,request,signal);
+          if(!acceptsFinalReceipt(receipt,token))throw new Error('素材范围回执与当前编辑不匹配，请重新核对。');
+          return receipt;
+        }catch(cause){
+          if(signal.aborted)throw cause;
+          if((cause as {httpStatus?:number}).httpStatus!==undefined)throw cause;
+          try{
+            const receipt=await readAiSelectionReceipt(projectId,request.request_id,signal);
+            if(!acceptsFinalReceipt(receipt,token))throw new Error('素材范围回执与当前编辑不匹配，请重新核对。');
+            return receipt;
+          }catch(readCause){
+            if((readCause as {httpStatus?:number}).httpStatus===404)
+              throw new Error('最终冻结结果尚未找到，已保留原请求，请稍后核对；本次未再次发布。');
+            throw readCause;
+          }
+        }
+      },receipt=>{
+        checkStable();
+        if(receipt.count!==count.value||receipt.previous_ref!==baseline.selection_ref
+          ||receipt.repository_revision!==request.expected_repository_revision)
+          throw new Error('素材范围回执与当前核对范围不一致，请重新核对。');
+        finalReceipt.value=receipt;
+        scopeCount.value=receipt.count;scopeRevision.value=receipt.repository_revision;stateCounts.value=receipt.state_counts;
+        confirmed.value=build(receipt.selection_ref);step.value=3;
+      });
+      return;
     }
     const selection=materials.input();
     await reads.run('summary',signal=>summarizeAiMaterials(projectId,selection,signal),summary=>{
-      if(JSON.stringify(build())!==JSON.stringify(body)||summary.count!==count.value||summary.count<1)
-        throw new Error('配置或素材范围已变化，请重新核对。');
-      if(restored&&selection.previous_ref===restored.frozen.selection_ref&&summary.repository_revision!==restored.frozen.repository_revision)
-        throw new Error('继承的素材范围版本已变化，请返回素材库重新全选。');
-      scopeCount.value=summary.count;scopeRevision.value=summary.repository_revision;stateCounts.value=summary.state_counts;confirmed.value=body;step.value=3;
+      checkStable();
+      if(summary.count!==count.value||summary.count<1)throw new Error('配置或素材范围已变化，请重新核对。');
+      scopeCount.value=summary.count;scopeRevision.value=summary.repository_revision;stateCounts.value=summary.state_counts;
+      confirmed.value=build();step.value=3;
     });
   }catch(cause){error.value=browseError(cause)}
 }
@@ -289,12 +362,12 @@ async function create(){
   submitting.value=true;
   try{
     await verifyActor();
-    const current=build();
+    const current=build(confirmed.value.selection_ref);
     if(JSON.stringify(current)!==JSON.stringify(confirmed.value))throw new Error('配置已变化，请重新核对。');
     if(current.selection_ref){
       const checked=await summarizeAiMaterials(projectId,materials.input(),controller.signal);
       if(checked.count!==scopeCount.value||checked.repository_revision!==scopeRevision.value){
-        confirmed.value=undefined;throw new Error('素材已变化，请重新核对范围。');
+        confirmed.value=undefined;finalReceipt.value=undefined;throw new Error('素材已变化，请重新核对范围。');
       }
     }
     id='ai-'+Array.from(crypto.getRandomValues(new Uint8Array(16)),byte=>byte.toString(16).padStart(2,'0')).join('');
@@ -314,7 +387,7 @@ async function create(){
     const status=(cause as {httpStatus?:number}).httpStatus;
     if(sent&&[400,422].includes(status??0)){
       try{await withJournalLock(()=>clearJournal(id))}catch{/* The original record stays blocked. */}
-      confirmed.value=undefined;
+      confirmed.value=undefined;finalReceipt.value=undefined;
       error.value=browseError(cause);
     }else if(!pending.value)error.value=sent?'创建结果待核对，请读取原请求回执。':browseError(cause);
   }finally{submitting.value=false}
@@ -323,14 +396,10 @@ function runPreview(){
   if(configLocked.value||reads.busy.preview||!previewId.value)return;
   error.value='';preview.value=undefined;
   try{
-    const body=build(),id=previewId.value;
+    const body=previewBody(),id=previewId.value;
     void reads.run('preview',async signal=>{
       await verifyActor();
-      if(!body.source_batch_id&&!body.image_ids.includes(id)){
-        const ref=body.selection_ref;
-        if(!ref||body.excluded_image_ids?.includes(id)||!(await aiMaterialMembership(projectId,ref,[id],signal)).includes(id))
-          throw new Error('请选择本次任务中的一张素材试跑。');
-      }
+      if(!body.source_batch_id&&!materials.isSelected(id))throw new Error('请选择本次任务中的一张素材试跑。');
       if(signal.aborted)throw new DOMException('已取消','AbortError');
       return previewAiImage(projectId,body,id,signal);
     },result=>{preview.value=result});
@@ -338,9 +407,9 @@ function runPreview(){
 }
 const previewImage=computed(()=>preview.value?{...preview.value.image,
   content_url:`/api/v61/projects/${encodeURIComponent(projectId)}/materials/${encodeURIComponent(preview.value.image.id)}/content`}:undefined);
-watch([()=>JSON.stringify(configured),frozen,count,excluded,batch,referenceIds,previewId],()=>{
+watch([()=>JSON.stringify(configured),frozen,count,excluded,selected,selectionVersion,batch,referenceIds,previewId],()=>{
   trialOpen.value=false;
-  confirmed.value=undefined;scopeCount.value=undefined;stateCounts.value=undefined;
+  confirmed.value=undefined;finalReceipt.value=undefined;scopeCount.value=undefined;stateCounts.value=undefined;
   reads.cancel('summary');reads.cancel('preview');reads.cancel('prompt');preview.value=undefined;promptText.value='';
 });
 const snapshot=computed<AiAnnotationCreateSnapshot>(()=>({
@@ -388,7 +457,10 @@ onBeforeUnmount(()=>{window.removeEventListener('storage',journalChanged);window
       <p v-else-if="fromFrozen&&frozen">已继承素材库冻结范围及排除项。查询只改变浏览范围。</p>
       <p v-else-if="route.query.material_scope==='filters'">已带入素材库筛选条件，请选择本次任务素材。</p>
       <p v-if="count||excluded.size||frozen" class="create-scope-summary" role="status">
-        已选 {{count}} 张<template v-if="frozen">（冻结引用 {{frozen.count}} 张）</template><template v-if="excluded.size"> · 手动排除 {{excluded.size}} 张</template><template v-if="page"> · 当前页 {{page.items.length}} / 共 {{page.total}} 张</template>
+        已选 {{count}} 张
+        <template v-if="frozen"> · 已排除 {{excluded.size}} 张 · <template v-if="finalReceipt">已冻结 {{finalReceipt.count}} 张（服务端回执）</template><template v-else>已冻结基线 {{frozen.count}} 张（原回执）</template></template>
+        <template v-if="selected.size"> · 已明确追加 {{selected.size}} 张</template>
+        <template v-if="page"> · 当前页 {{page.items.length}} / 共 {{page.total}} 张</template>
       </p>
       <el-button v-if="handoffMissing" @click="handoffMissing=false">按当前筛选条件重新选择</el-button>
       <form class="create-fields" @submit.prevent="loadMaterials()">
@@ -406,6 +478,7 @@ onBeforeUnmount(()=>{window.removeEventListener('storage',journalChanged);window
       <p v-else-if="!canFreeze">{{ freezeBlockReason }}</p>
       <div class="create-actions material-scope-actions" role="group" aria-label="素材范围操作">
         <el-button :disabled="configLocked||scopeBusy||!page?.items.length||!!batch" @click="materials.selectPage">选本页</el-button>
+        <el-button :disabled="configLocked||scopeBusy||!page?.items.length||!!batch" @click="materials.unselectPage">取消本页</el-button>
         <el-button :disabled="configLocked||scopeBusy||!page?.total||!canFreeze||!!batch" @click="materials.freeze">冻结全部筛选结果</el-button>
         <el-button :disabled="configLocked||scopeBusy||!count&&!frozen" @click="materials.clear">清除选择</el-button>
       </div>

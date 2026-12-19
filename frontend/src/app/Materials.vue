@@ -11,7 +11,7 @@ import type {MaterialContext,MaterialFilters,MaterialHistory,MaterialMemory} fro
 import {request} from './http';
 import {useWorkspace} from './main';
 import {safeReturnHref} from '../views/native-workspace';
-import {freezeAiMaterials,summarizeAiMaterials} from '../api/ai-annotation-create';
+import {aiSelectionFilters,freezeAiMaterialsFiltered,newAiSelectionRequestId,readAiSelectionReceipt,type AiSelectionReceipt} from '../api/ai-annotation-create';
 import {browseError} from '../api/model-browse';
 import {materialSelectionKey,readMaterialSelection,saveMaterialSelection,startAnnotationQueue,validMaterialRevision} from './material-selection';
 import {storageSourcesUrl,type StorageSource} from './storage-management';
@@ -324,33 +324,40 @@ async function locationFor(action:string){
     if(imageIds.length>50000){aiHandoffError.value='一次最多继承 50000 张已选素材，请缩小已选范围。';return}
     aiHandoffBusy.value=true;
     try{
-      const scope=snapshot.filters;
-      const freezeLabels=[...new Set([...(scope.labels||[]),...(scope.label?.trim()?[scope.label.trim()]:[])])].filter(Boolean);
-      let frozen:{selection_ref:string;count:number;repository_revision:number}|undefined;
+      let frozen:AiSelectionReceipt|undefined;
       const exclusions=[...new Set(snapshot.excludedItems||[])];
       if(snapshot.filteredAll){
-        if(scope.storage_source_id||scope.source_batch_id||scope.processing_status||scope.quality_status||scope.created_from||scope.created_to||scope.dataset_id
-          ||scope.annotation_state==='needs_review')
-          throw new Error('当前筛选包含 AI 冻结接口未支持的条件，已保留当前选择。');
-        if(!Number.isSafeInteger(snapshot.resultTotal)||!Number.isSafeInteger(snapshot.selectionRevision)||exclusions.length>10000)
+        const resultTotal=snapshot.resultTotal,selectionRevision=snapshot.selectionRevision;
+        if(!Number.isSafeInteger(resultTotal)||resultTotal!<1||!Number.isSafeInteger(selectionRevision)||exclusions.length>10000)
           throw new Error('请刷新并重新全选筛选结果；AI 冻结范围最多支持 10000 张排除项。');
-        if(scope.sample_kind==='positive')
-          throw new Error('正样本需要“正式已标注且框数大于 0”的精确成员条件。当前 AI 冻结合同不能只靠 annotation_state 表达这个筛选，已保留当前选择；请逐张或按页明确勾选后进入。');
-        const freezeState=scope.annotation_state||(scope.sample_kind==='negative'?'confirmed_empty':null);
-        const prepared=await freezeAiMaterials(projectId,{query:scope.query.trim(),labels:freezeLabels,
-          annotation_state:freezeState},{image_ids:[],excluded_image_ids:[]},controller.signal);
-        if(prepared.count!==snapshot.resultTotal||prepared.repository_revision!==snapshot.selectionRevision)
+        const requestId=newAiSelectionRequestId();
+        let prepared:AiSelectionReceipt;
+        try{
+          prepared=await freezeAiMaterialsFiltered(projectId,{request_id:requestId,
+            expected_repository_revision:selectionRevision!,filters:aiSelectionFilters(snapshot.filters),
+            excluded_image_ids:exclusions},controller.signal);
+        }catch(cause){
+          if(controller.signal.aborted||(cause as {httpStatus?:number}).httpStatus!==undefined)throw cause;
+          try{
+            prepared=await readAiSelectionReceipt(projectId,requestId,controller.signal);
+            if(prepared.mode&&prepared.mode!=='filtered')throw new Error('冻结回执模式不一致');
+          }catch(readCause){
+            if((readCause as {httpStatus?:number}).httpStatus===404)
+              throw new Error('冻结结果尚未找到；已保留原请求 ID，请稍后只核对原请求，未自动重新发布。');
+            throw readCause;
+          }
+        }
+        if(prepared.count!==resultTotal||prepared.repository_revision!==selectionRevision
+          ||(prepared.effective_count!==undefined&&prepared.effective_count!==resultTotal!-exclusions.length)
+          ||(prepared.excluded_count!==undefined&&prepared.excluded_count!==exclusions.length))
           throw new Error('筛选范围版本已变化，请刷新并重新全选筛选结果。');
-        const summary=await summarizeAiMaterials(projectId,{image_ids:[],previous_ref:prepared.selection_ref,excluded_image_ids:exclusions},controller.signal);
-        if(summary.count!==prepared.count-exclusions.length||summary.repository_revision!==prepared.repository_revision)
-          throw new Error('筛选范围或排除项已变化，请刷新后重新核对。');
-        frozen={selection_ref:prepared.selection_ref,count:prepared.count,repository_revision:prepared.repository_revision};
+        frozen=prepared;
       }
       if(controller.signal.aborted||workspace.actorKey!==actorKey||JSON.stringify(current)!==JSON.stringify(snapshot))
         throw new Error('当前素材范围已变化，请重新进入。');
       await router.push({name:'materials',params:{projectId},
         query:{...routeQuery(current),material_scope:frozen?'frozen':imageIds.length?'selected':'filters',create:'1'},
-        state:frozen||imageIds.length?{aiCreateSelection:{projectId,actorKey,imageIds,frozen,exclusions}}:undefined});
+        state:frozen||imageIds.length?{aiCreateSelection:{projectId,actorKey,imageIds,frozen,exclusions}} as unknown as Record<string, never>:undefined});
     }catch(cause){if(!controller.signal.aborted)aiHandoffError.value=browseError(cause)}
     finally{aiHandoffBusy.value=false}
     return;

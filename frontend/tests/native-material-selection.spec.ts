@@ -2,7 +2,7 @@ import {expect,test} from '@playwright/test';
 import {resolve} from 'node:path';
 
 test('material selection supports invert page and exclude page selected',async({page})=>{
-  let freezeRevision=8,summaryRevision=8;
+  let freezeRevision=8,listRevision=7,summaryRevision=7;
   const row=(id:string)=>({id,filename:id+'.png',width:32,height:32,annotation_state:'annotated',box_count:1,content_sha256:'a'.repeat(64),quality_status:'processed',storage_source_id:'local',content_url:'/api/v61/projects/p/materials/'+id+'/content',thumbnail_url:'/api/v61/projects/p/materials/'+id+'/content/thumbnail',annotation_preview:[],dataset_id:'ds-fire',source_batch_id:'batch-7'});
   await page.route('**/app/**',route=>{
     const path=new URL(route.request().url()).pathname.slice(5)||'index.html';
@@ -17,14 +17,31 @@ test('material selection supports invert page and exclude page selected',async({
       expect(new URL(route.request().url()).searchParams.get('limit')).toBe('1');
       return route.fulfill({json:{items:['m1'],total:2,repository_revision:7}});
     }
-    if(path.endsWith('/materials'))return route.fulfill({json:{ok:true,project_id:'p',page:1,page_size:48,total:2,total_pages:1,has_next:false,repository_revision:7,items:[row('m1'),row('m2')]}});
+    if(path.endsWith('/materials'))return route.fulfill({json:{ok:true,project_id:'p',page:1,page_size:48,total:2,total_pages:1,has_next:false,repository_revision:listRevision,items:[row('m1'),row('m2')]}});
     if(path.endsWith('/annotation-selections')){
-      expect(route.request().postDataJSON()).toEqual({query:'',labels:[],annotation_state:null,image_ids:[],excluded_image_ids:[]});
-      return route.fulfill({json:{selection_ref:'materials-frozen',count:2,repository_revision:freezeRevision}});
+      const body=route.request().postDataJSON();
+      if(body.mode==='filtered'){
+        expect(body).toMatchObject({mode:'filtered',expected_repository_revision:7,filters:{},excluded_image_ids:['m1']});
+        return route.fulfill({json:{version:1,request_type:'ai_annotation_material_selection_v61',
+          request_id:body.request_id,project_id:'p',selection_ref:'materials-frozen',count:2,repository_revision:freezeRevision,
+          state_counts:{annotated:2},sha256:'a'.repeat(64),mode:'filtered',
+          filters:{query:'',labels:[],annotation_state:null,sample_kind:null,storage_source_id:[],processing_status:null,
+            annotated:null,source_batch_id:null,quality_status:null,created_from:null,created_to:null,dataset_id:null},
+          excluded_count:1,effective_count:1,candidate_count:2}});
+      }
+      expect(body).toMatchObject({mode:'edited',expected_repository_revision:7,previous_ref:'materials-frozen',
+        added_image_ids:[],excluded_image_ids:['m1']});
+      if(summaryRevision!==7)return route.fulfill({status:409,json:{detail:'素材库已更新，请刷新并重新核对当前选择'}});
+      return route.fulfill({json:{version:1,request_type:'ai_annotation_material_selection_v61',
+        request_id:body.request_id,project_id:'p',selection_ref:'materials-final',count:1,repository_revision:7,
+        state_counts:{annotated:1},sha256:'b'.repeat(64),mode:'edited',
+        filters:{query:'',labels:[],annotation_state:null,sample_kind:null,storage_source_id:[],processing_status:null,
+          annotated:null,source_batch_id:null,quality_status:null,created_from:null,created_to:null,dataset_id:null},
+        previous_ref:'materials-frozen',baseline_revision:7,baseline_sha256:'a'.repeat(64),added_count:0,
+        excluded_count:1,added_sha256:'c'.repeat(64),excluded_sha256:'d'.repeat(64)}});
     }
     if(path.endsWith('/annotation-selections/summary')){
-      expect(route.request().postDataJSON()).toEqual({image_ids:[],previous_ref:'materials-frozen',excluded_image_ids:['m1']});
-      return route.fulfill({json:{count:1,repository_revision:summaryRevision,state_counts:{annotated:1}}});
+      return route.fulfill({json:{count:1,repository_revision:7,state_counts:{annotated:1}}});
     }
     if(path.endsWith('/annotation-selections/membership')){
       expect(route.request().postDataJSON().selection_ref).toBe('materials-frozen');
@@ -116,21 +133,22 @@ test('material selection supports invert page and exclude page selected',async({
   await expect(page.getByRole('alert').filter({hasText:'筛选范围版本已变化'})).toBeVisible();
   freezeRevision=7;
   await page.getByRole('button',{name:'AI 预标注',exact:true}).click();
-  await expect(page.getByRole('alert').filter({hasText:'筛选范围或排除项已变化'})).toBeVisible();
-  await expect(page.locator('.selection-count')).toContainText('已排除 1 张');
-  summaryRevision=7;
-  await page.getByRole('button',{name:'AI 预标注',exact:true}).click();
   await expect(page).toHaveURL(/material_scope=frozen/);
-  await expect(page.getByText(/冻结引用 2 张/)).toContainText('手动排除 1 张');
+  const frozenSummary=page.locator('.create-scope-summary');
+  await expect(frozenSummary).toContainText('已选 1 张');
+  await expect(frozenSummary).toContainText('已排除 1 张');
+  await expect(frozenSummary).toContainText('已冻结基线 2 张');
   await page.reload();
-  await expect(page.getByText(/冻结引用 2 张/)).toContainText('手动排除 1 张');
+  await expect(frozenSummary).toContainText('已选 1 张');
+  await expect(frozenSummary).toContainText('已排除 1 张');
+  await expect(frozenSummary).toContainText('已冻结基线 2 张');
   await expect(page.locator('.material-choice article').filter({hasText:'m1.png'}).getByRole('checkbox')).not.toBeChecked();
   summaryRevision=8;
   await page.getByText('模型与配置',{exact:true}).click();
   await page.getByRole('button',{name:'fire fire',exact:true}).click();
   await expect(page.getByRole('button',{name:'fire fire',exact:true})).toHaveAttribute('aria-pressed','true');
   await page.getByRole('button',{name:'下一步',exact:true}).click();
-  await expect(page.getByText('继承的素材范围版本已变化，请返回素材库重新全选。')).toBeVisible();
+  await expect(page.getByRole('alert').filter({hasText:'素材库已更新，请刷新并重新核对当前选择'})).toBeVisible();
   await page.goto('/app/#/projects/p/materials');
   await page.getByRole('textbox',{name:'素材名称'}).fill('m2');
   await page.getByRole('textbox',{name:'素材名称'}).press('Enter');
@@ -139,9 +157,10 @@ test('material selection supports invert page and exclude page selected',async({
   await expect(page.getByRole('button',{name:/^删除所选 \d+ 张$/})).toHaveCount(0);
 });
 
-test('dataset deep links bind restored filtered selections and reject a wider AI handoff',async({page},info)=>{
+test('dataset deep links bind restored filtered selections and hand off the complete supported AI range',async({page},info)=>{
   const base='/app/#/projects/p/materials';
   const calls:{path:string;dataset:string|null}[]=[];
+  let filteredBody:Record<string,unknown>|undefined;
   const row=(id:string,dataset:string|null)=>({id,filename:id+'.png',width:640,height:480,annotation_state:'annotated',dataset_id:dataset,
     content_sha256:'a'.repeat(64),content_url:`/api/v61/projects/p/materials/${id}/content`,
     thumbnail_url:`/api/v61/projects/p/materials/${id}/content/thumbnail`});
@@ -170,6 +189,19 @@ test('dataset deep links bind restored filtered selections and reject a wider AI
     if(path.includes('/content'))return route.fulfill({contentType:'image/svg+xml',
       body:'<svg xmlns="http://www.w3.org/2000/svg" width="640" height="480"><path fill="#dbe4e6" d="M0 0h640v480H0z"/><path fill="#73828c" d="M0 320h640v160H0z"/><path fill="#a0a6a6" d="M255 320c-33-150 136-86 120-140 147-25 165 54 150 140Z"/></svg>'});
     if(path.endsWith('/materials/ids'))return route.fulfill({json:{items:['fire-1'],total:2,repository_revision:7}});
+    if(path.endsWith('/annotation-selections')){
+      const body=route.request().postDataJSON();
+      filteredBody=body;
+      return route.fulfill({json:{version:1,request_type:'ai_annotation_material_selection_v61',
+        request_id:body.request_id,project_id:'p',selection_ref:'dataset-frozen',count:2,repository_revision:7,
+        state_counts:{annotated:2},sha256:'e'.repeat(64),mode:'filtered',filters:{dataset_id:'ds-fire'},
+        excluded_count:1,effective_count:1,candidate_count:2}});
+    }
+    if(path.endsWith('/annotation-selections/membership')){
+      const body=route.request().postDataJSON();
+      expect(body.selection_ref).toBe('dataset-frozen');
+      return route.fulfill({json:{items:body.image_ids}});
+    }
     if(path.endsWith('/annotation-counts'))return route.fulfill({json:{total:2,annotated:2,unannotated:0,confirmed_empty:0,unknown:0}});
     if(path.endsWith('/status-counts'))return route.fulfill({json:{total:2,annotated:2,boxes:2,unprocessed:0,processed:2}});
     if(path.endsWith('/material-batches/estimate')){
@@ -194,9 +226,18 @@ test('dataset deep links bind restored filtered selections and reject a wider AI
   await expect(page.locator('.selection-count')).toContainText('已排除 1 张');
   await expect(page.getByRole('checkbox',{name:'选择 fire-1.png',exact:true})).not.toBeChecked();
   await page.getByRole('button',{name:'AI 预标注',exact:true}).click();
-  await expect(page.getByRole('alert').filter({hasText:'当前筛选包含 AI 冻结接口未支持的条件'})).toBeVisible();
-  await expect(page).toHaveURL(/\/materials\?dataset_id=ds-fire/);
-  expect(calls.some(call=>call.path.endsWith('/annotation-selections'))).toBe(false);
+  const dialog=page.getByRole('dialog',{name:'创建 AI 自动标注任务',exact:true});
+  await expect(dialog).toBeVisible();
+  await expect(page).toHaveURL(/material_scope=frozen/);
+  expect(filteredBody).toMatchObject({mode:'filtered',expected_repository_revision:7,
+    filters:{dataset_id:'ds-fire'},excluded_image_ids:['fire-1']});
+  const summary=dialog.locator('.create-scope-summary');
+  await expect(summary).toContainText('已选 1 张');
+  await expect(summary).toContainText('已排除 1 张');
+  await expect(summary).toContainText('已冻结基线 2 张');
+  await expect(dialog.locator('.material-choice article').filter({hasText:'fire-1.png'}).getByRole('checkbox')).not.toBeChecked();
+  await dialog.getByRole('button',{name:'取消',exact:true}).click();
+  await expect(dialog).toBeHidden();
   await page.locator('.material-action-group').getByRole('button',{name:'更多操作',exact:true}).click();
   await page.getByRole('menuitem',{name:'素材治理',exact:true}).click();
   const governance=page.getByRole('dialog',{name:'素材批量治理'});
