@@ -14,7 +14,7 @@ import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
 import {previewMatchesOutputLabels,type AdvancedOutputLabel,type TransferPreview} from './training-output-labels';
 import {removeResolvedTrainingMaterials} from '../../../static/modules/training-material-summary-runtime.js';
 import {createTrainingDraft,trainingConfigurationDefaults,trainingInheritedDefaults,trainingInheritedActual,trainingBaseVersionFromAlgorithm,trainingDraftToRequest} from '../../../static/modules/training-draft.js';
-import {trainingModePreset,trainingModePresetFrom,buildTrainingStartPayload} from '../../../static/modules/training-submit.js';
+import {trainingModePreset,trainingModePresetFrom,buildTrainingStartPayload,validateTrainingDevice} from '../../../static/modules/training-submit.js';
 import * as trainingApi from './training-api';
 import {localizedReason,verificationReasonText,verificationStatusLabel} from './verification-reasons';
 import {isDigest,readIteration,readTrainingSource,type IterationSource} from '../api/training-iteration';
@@ -68,6 +68,9 @@ function openAlgorithmPicker(){
 function switchAlgorithm(id:string){if(props.embedded){emit('algorithm',id);return;}void router.push({path:`/projects/${encodeURIComponent(projectId)}/training/create`,query:{algorithm:id}});}
 const controller=new AbortController();onBeforeUnmount(()=>controller.abort());
 const asset=ref<any>(null),targets=ref<any[]>([]),devices=ref<any[]>([]),targetId=ref(''),engineKey=ref(''),busy=ref(false),error=ref(''),ready=ref(false),picker=ref<'train'|'test'|'negative'|'robustness'|null>(null),taskId=ref(''),stage=ref('idle'),result=ref<any>(null);
+type DeviceLoadState='idle'|'loading'|'ready'|'failed'|'unavailable';
+const deviceState=ref<DeviceLoadState>('idle'),deviceError=ref('');
+let deviceRequestEpoch=0;
 const draft=reactive(createTrainingDraft({algorithmId})),train=ref<any>({ids:[],count:0}),test=ref<any>({ids:[],count:0}),labels=ref<string[]>([]);
 type PickerSelection={ids:string[];count:number;reference?:string;summary?:any;revision?:any;positiveReference?:string;positiveCount?:number};
 const positive=ref<PickerSelection>({ids:[],count:0}),negative=ref<PickerSelection>({ids:[],count:0});
@@ -440,8 +443,46 @@ async function loadSource(epoch=loadEpoch){
 }
 
 let loadEpoch=0;
-async function load(){const epoch=++loadEpoch;busy.value=true;try{if(!algorithmId){await searchAlgorithms();return;}const response=await request<any>(`/api/v12/projects/${encodeURIComponent(projectId)}/algorithms/${encodeURIComponent(algorithmId)}`,{signal:controller.signal});if(epoch!==loadEpoch)return;asset.value=response.algorithm;try{const pb:any=await request(`/api/v63/external-algorithm-platform/projects/${encodeURIComponent(projectId)}/algorithms/${encodeURIComponent(algorithmId)}/pretrained-bases`,{signal:controller.signal});pretrainedBases.value=pb.items||[];}catch{pretrainedBases.value=[];}let resolution:any=null;try{resolution=await request(`/api/v63/external-algorithm-platform/projects/${encodeURIComponent(projectId)}/algorithms/${encodeURIComponent(algorithmId)}/base-resolution`,{signal:controller.signal});}catch{resolution=null;}if(epoch!==loadEpoch)return;baseResolution.value=resolution;applyCreationBase(resolution);Object.assign(draft.config,defaults,{imgsz:null},trainingInheritedDefaults(asset.value));const [options,deviceResult,benchmarkView]:any=await Promise.all([trainingApi.loadTrainingOptions(projectId,algorithmId,controller.signal),trainingApi.loadTrainingDevices(controller.signal),trainingApi.loadTrainingBenchmark(projectId,algorithmId,controller.signal).catch((cause:Error)=>({available:false,reason:'固定 Test 基准读取失败，请刷新后再启用复用：'+cause.message}))]);if(epoch!==loadEpoch)return;targets.value=options.targets||[];serverPresets.value=options.training_presets||null;targetId.value=targets.value.find(row=>row.status==='ready')?.id||'';chooseTarget();devices.value=deviceResult.options||[];changeMode();benchmark.value=benchmarkView;try{const saved=JSON.parse(sessionStorage.getItem(draftStorageKey.value)||'null');if(saved?.draft?.algorithmId===algorithmId){Object.assign(draft,createTrainingDraft(saved.draft));if(baseMode.value==='authoritative'){draft.baseVersionId=String(creationBase.value?.version_id||'');}else{draft.baseVersionId='';}if(saved.targetId){targetId.value=targets.value.some(t=>t.id===saved.targetId)?saved.targetId:'';engineKey.value=target.value?.algorithms?.some((a:any)=>a.key===saved.engineKey)?saved.engineKey:'';}train.value=saved.train||train.value;positive.value=saved.positive||train.value;negative.value=saved.negative||negative.value;test.value=saved.test||test.value;labels.value=train.value.summary?.positive_label_codes||[];if(saved.outputLabelScope!==outputLabelScope.value)draft.advancedLabelConfig=[];if(saved.historicalEvidence?.versionId===draft.baseVersionId&&saved.historicalEvidence.positiveRef&&saved.historicalEvidence.positiveRef===positive.value.reference)historicalEvidence.value=saved.historicalEvidence;}}catch{}await loadSource(epoch);if(epoch!==loadEpoch)return;if(trainingApi.pendingTrainingCreation(projectId,receiptScope))stage.value='unknown';legacyReceiptWarning.value=sessionStorage.getItem('training-create-pending:'+legacyReceiptScope)!==null;ready.value=true;}catch(e){if(epoch===loadEpoch)error.value=(e as Error).message}finally{if(epoch===loadEpoch)busy.value=false}}
-async function inspect(){if(legacyReceiptWarning.value)return;try{requireConfirmedOutputLabels();assertManualResources();if(source&&benchmark.value?.available&&benchmark.value.source_version_id===source.versionId&&(!draft.benchmarkReuseEnabled||draft.splitMode==='fixed_zip_train_val_test'||draft.testMaterialIds.length||draft.testSelectionRef))throw new Error('请保留来源版本的固定 Test 基准');if(draft.splitMode==='fixed_zip_train_val_test'&&(!fixedPreview.value||fixedSignature.value!==JSON.stringify(fixedScope.value)||fixedPreview.value.issue_count||fixedPreview.value.conflict_count))throw new Error('请先完成无问题的固定 ZIP 划分预览');preview.value=payload();previewSignature.value=JSON.stringify(draft);finalConfirm.value=true;error.value='';}catch(e){error.value=(e as Error).message}}
+async function refreshTrainingDevices(epoch=loadEpoch){
+ const requestId=++deviceRequestEpoch;
+ deviceState.value='loading';
+ deviceError.value='';
+ try{
+  const response=await trainingApi.loadTrainingDevices(controller.signal);
+  if(controller.signal.aborted||requestId!==deviceRequestEpoch||epoch!==loadEpoch)return;
+  if(response.ok===false){
+   devices.value=[];
+   deviceState.value='unavailable';
+   deviceError.value=String(response.error||'训练环境或设备不可用，请重试读取');
+   return;
+  }
+  devices.value=Array.isArray(response.options)?response.options:[];
+  deviceState.value='ready';
+  if(['训练设备仍在读取，完成后才能核验或提交','训练设备暂不可用，请重试读取后再核验或提交','训练设备读取失败，请重试读取后再核验或提交'].includes(error.value))error.value='';
+ }catch(cause){
+  if(controller.signal.aborted||requestId!==deviceRequestEpoch||epoch!==loadEpoch)return;
+  devices.value=[];
+  deviceState.value='failed';
+  deviceError.value=String((cause as Error)?.message||cause||'训练设备读取失败');
+ }
+}
+function retryTrainingDevices(){void refreshTrainingDevices(loadEpoch);}
+function finalActionBlocker(){
+ if(!ready.value)return '训练配置尚未完成初始化，请稍候';
+ if(target.value?.scheduler_owned!==true&&deviceState.value!=='ready'){
+  if(deviceState.value==='idle'||deviceState.value==='loading')return '训练设备仍在读取，完成后才能核验或提交';
+  if(deviceState.value==='unavailable')return '训练设备暂不可用，请重试读取后再核验或提交';
+  return '训练设备读取失败，请重试读取后再核验或提交';
+ }
+ try{validateTrainingDevice(draft,devices.value,target.value)}catch(cause){return String((cause as Error)?.message||cause||'当前训练设备不可用')}
+ return '';
+}
+function assertFinalActionReady(){
+ const blocker=finalActionBlocker();
+ if(blocker)throw new Error(blocker);
+}
+async function load(){const epoch=++loadEpoch;busy.value=true;ready.value=false;try{if(!algorithmId){await searchAlgorithms();return;}void refreshTrainingDevices(epoch);const response=await request<any>(`/api/v12/projects/${encodeURIComponent(projectId)}/algorithms/${encodeURIComponent(algorithmId)}`,{signal:controller.signal});if(epoch!==loadEpoch)return;asset.value=response.algorithm;try{const pb:any=await request(`/api/v63/external-algorithm-platform/projects/${encodeURIComponent(projectId)}/algorithms/${encodeURIComponent(algorithmId)}/pretrained-bases`,{signal:controller.signal});pretrainedBases.value=pb.items||[];}catch{pretrainedBases.value=[];}let resolution:any=null;try{resolution=await request(`/api/v63/external-algorithm-platform/projects/${encodeURIComponent(projectId)}/algorithms/${encodeURIComponent(algorithmId)}/base-resolution`,{signal:controller.signal});}catch{resolution=null;}if(epoch!==loadEpoch)return;baseResolution.value=resolution;applyCreationBase(resolution);Object.assign(draft.config,defaults,{imgsz:null},trainingInheritedDefaults(asset.value));const [options,benchmarkView]:any=await Promise.all([trainingApi.loadTrainingOptions(projectId,algorithmId,controller.signal),trainingApi.loadTrainingBenchmark(projectId,algorithmId,controller.signal).catch((cause:Error)=>({available:false,reason:'固定 Test 基准读取失败，请刷新后再启用复用：'+cause.message}))]);if(epoch!==loadEpoch)return;targets.value=options.targets||[];serverPresets.value=options.training_presets||null;targetId.value=targets.value.find(row=>row.status==='ready')?.id||'';chooseTarget();changeMode();benchmark.value=benchmarkView;try{const saved=JSON.parse(sessionStorage.getItem(draftStorageKey.value)||'null');if(saved?.draft?.algorithmId===algorithmId){Object.assign(draft,createTrainingDraft(saved.draft));if(baseMode.value==='authoritative'){draft.baseVersionId=String(creationBase.value?.version_id||'');}else{draft.baseVersionId='';}if(saved.targetId){targetId.value=targets.value.some(t=>t.id===saved.targetId)?saved.targetId:'';engineKey.value=target.value?.algorithms?.some((a:any)=>a.key===saved.engineKey)?saved.engineKey:'';}train.value=saved.train||train.value;positive.value=saved.positive||train.value;negative.value=saved.negative||negative.value;test.value=saved.test||test.value;labels.value=train.value.summary?.positive_label_codes||[];if(saved.outputLabelScope!==outputLabelScope.value)draft.advancedLabelConfig=[];if(saved.historicalEvidence?.versionId===draft.baseVersionId&&saved.historicalEvidence.positiveRef&&saved.historicalEvidence.positiveRef===positive.value.reference)historicalEvidence.value=saved.historicalEvidence;}}catch{}await loadSource(epoch);if(epoch!==loadEpoch)return;if(trainingApi.pendingTrainingCreation(projectId,receiptScope))stage.value='unknown';legacyReceiptWarning.value=sessionStorage.getItem('training-create-pending:'+legacyReceiptScope)!==null;ready.value=true;}catch(e){if(epoch===loadEpoch)error.value=(e as Error).message}finally{if(epoch===loadEpoch)busy.value=false}}
+async function inspect(){if(legacyReceiptWarning.value)return;try{assertFinalActionReady();requireConfirmedOutputLabels();assertManualResources();if(source&&benchmark.value?.available&&benchmark.value.source_version_id===source.versionId&&(!draft.benchmarkReuseEnabled||draft.splitMode==='fixed_zip_train_val_test'||draft.testMaterialIds.length||draft.testSelectionRef))throw new Error('请保留来源版本的固定 Test 基准');if(draft.splitMode==='fixed_zip_train_val_test'&&(!fixedPreview.value||fixedSignature.value!==JSON.stringify(fixedScope.value)||fixedPreview.value.issue_count||fixedPreview.value.conflict_count))throw new Error('请先完成无问题的固定 ZIP 划分预览');preview.value=payload();previewSignature.value=JSON.stringify(draft);finalConfirm.value=true;error.value='';}catch(e){error.value=(e as Error).message}}
 async function diagnose(){busy.value=true;try{const signature=JSON.stringify(draft);const response=await trainingApi.trainingCompatibility(projectId,{...payload(),...identity.value,limit:50},controller.signal);if(controller.signal.aborted||JSON.stringify(draft)!==signature)return;diagnosis.value=response;diagnosisSignature.value=signature;diagnosisSelected.value=[];}catch(e){error.value=(e as Error).message}finally{busy.value=false}}
 async function resolveExclusion(){if(draft.trainSelectionRef||!diagnosisSelected.value.length)return;if((diagnosis.value?.items||[]).some((row:any)=>row.issue_type==='content_hash_leakage'&&diagnosisSelected.value.includes(row.image_id))){error.value='内容重叠需要审核 Train / Test 角色调整';return;}busy.value=true;try{if(JSON.stringify(draft)!==diagnosisSignature.value)throw new Error('草稿已变化，请重新诊断');const response:any=await trainingApi.trainingCompatibility(projectId,{...payload(),...identity.value,selection_action:'RESOLVE_SELECTION',expected_material_revision:diagnosis.value.material_revision,expected_annotation_revision:diagnosis.value.annotation_revision,selection:{image_ids:diagnosisSelected.value}},controller.signal);if(controller.signal.aborted||JSON.stringify(draft)!==diagnosisSignature.value)return;resolvedExclusion.value=response;exclusionConfirmed.value=false;}catch(e){error.value=(e as Error).message}finally{busy.value=false}}
 async function applyExclusion(){if(!resolvedExclusion.value||!exclusionConfirmed.value)return;busy.value=true;try{if(JSON.stringify(draft)!==diagnosisSignature.value)throw new Error('草稿已变化，请重新诊断');removeResolvedTrainingMaterials({update:(patch:any)=>Object.assign(draft,patch)},draft,resolvedExclusion.value.matching_image_ids,resolvedExclusion.value);for(const selection of [positive,negative]){const ids=selection.value.ids.filter(id=>draft.materialIds.includes(id));selection.value={...selection.value,ids,count:ids.length};}train.value={...train.value,ids:[...draft.materialIds],count:draft.materialIds.length,summary:null};test.value={...test.value,ids:[...draft.testMaterialIds],count:draft.testMaterialIds.length,summary:null};resolvedExclusion.value=null;for(const role of ['train','test'] as const){const selection=role==='train'?train:test;if(!selection.value.count)continue;const revision=await trainingApi.trainingMaterialRevision(projectId,algorithmId,controller.signal);const summary=await trainingApi.verifyTrainingSelection(projectId,{...identity.value,algorithm_asset_id:algorithmId,role,image_ids:selection.value.ids},revision,selection.value.count,controller.signal);if(controller.signal.aborted)return;selection.value={...selection.value,revision,summary};}diagnosis.value=null;error.value='已审计调整本次选择；创建前将重新执行全部准入核验';}catch(e){error.value=(e as Error).message}finally{busy.value=false}}
@@ -504,7 +545,7 @@ async function verifySession(){
   throw new Error('登录账号已变化，请刷新后重新进入训练创建。');
  }
 }
-async function submit(){if(busy.value||legacyReceiptWarning.value||!finalConfirm.value)return;if(JSON.stringify(draft)!==previewSignature.value){finalConfirm.value=false;error.value='草稿已变化，请重新预览确认';return;}busy.value=true;const signature=JSON.stringify(draft);try{await verifySession();if(JSON.stringify(draft)!==signature)throw new Error('草稿已变化，请重新预览确认');requireConfirmedOutputLabels();stage.value='checking';result.value=await trainingApi.submitNativeTraining({projectId,receiptScope,source,asset:asset.value,draft:JSON.parse(signature),target:target.value,engine:engine.value,devices:devices.value,trainSummary:train.value.summary,trainRevision:train.value.revision,testSummary:test.value.summary,testRevision:test.value.revision,backgroundConfirmed:backgroundConfirmed.value,benchmark:benchmark.value,fixedPreview:fixedPreview.value,fixedRequestId:fixedRequestId.value,serverPresets:serverPresets.value,stillCurrent:()=>!controller.signal.aborted&&JSON.stringify(draft)===signature,signal:controller.signal});taskId.value=result.value.task_id;stage.value='created';finalConfirm.value=false;}catch(e){error.value=(e as Error).message;try{stage.value=trainingApi.pendingTrainingCreation(projectId,receiptScope)?'unknown':'idle';}catch(journalError){stage.value='unknown';error.value=(journalError as Error).message;}}finally{busy.value=false}}
+async function submit(){if(busy.value||legacyReceiptWarning.value||!finalConfirm.value)return;try{assertFinalActionReady();}catch(cause){finalConfirm.value=false;error.value=(cause as Error).message;return;}if(JSON.stringify(draft)!==previewSignature.value){finalConfirm.value=false;error.value='草稿已变化，请重新预览确认';return;}busy.value=true;const signature=JSON.stringify(draft);try{await verifySession();try{assertFinalActionReady();}catch(cause){finalConfirm.value=false;throw cause;}if(JSON.stringify(draft)!==signature)throw new Error('草稿已变化，请重新预览确认');requireConfirmedOutputLabels();stage.value='checking';result.value=await trainingApi.submitNativeTraining({projectId,receiptScope,source,asset:asset.value,draft:JSON.parse(signature),target:target.value,engine:engine.value,devices:devices.value,trainSummary:train.value.summary,trainRevision:train.value.revision,testSummary:test.value.summary,testRevision:test.value.revision,backgroundConfirmed:backgroundConfirmed.value,benchmark:benchmark.value,fixedPreview:fixedPreview.value,fixedRequestId:fixedRequestId.value,serverPresets:serverPresets.value,stillCurrent:()=>!controller.signal.aborted&&JSON.stringify(draft)===signature,signal:controller.signal});taskId.value=result.value.task_id;stage.value='created';finalConfirm.value=false;}catch(e){error.value=(e as Error).message;try{stage.value=trainingApi.pendingTrainingCreation(projectId,receiptScope)?'unknown':'idle';}catch(journalError){stage.value='unknown';error.value=(journalError as Error).message;}}finally{busy.value=false}}
 async function recover(){if(busy.value)return;busy.value=true;try{await verifySession();result.value=await trainingApi.recoverNativeTraining(projectId,controller.signal,receiptScope);if(result.value){taskId.value=result.value.task_id;stage.value='created';}}catch(e){error.value=(e as Error).message}finally{busy.value=false}}
 watch(()=>draft.splitMode,()=>{const normalized=createTrainingDraft(draft);draft.testMaterialIds=normalized.testMaterialIds;draft.testSelectionRef=normalized.testSelectionRef;draft.testSelectionCount=normalized.testSelectionCount;draft.experimentPercent=normalized.experimentPercent;draft.validationPercent=normalized.validationPercent;if(draft.splitMode!=='independent_test_set')test.value={ids:[],count:0};if(draft.splitMode==='fixed_zip_train_val_test'){if(!fixedSources.value.length)void loadFixedSources();if(!projectLabels.value.length)void loadProjectLabels();}});
 watch(()=>JSON.stringify(draft),()=>{negativePreview.value=null;negativeConfirmed.value=false;poolEvidence.value=null;if(finalConfirm.value&&JSON.stringify(draft)!==previewSignature.value)finalConfirm.value=false;});
@@ -622,11 +663,16 @@ void load();
           <el-option value="complex" label="复杂"/><el-option value="custom" label="自定义"/>
         </el-select>
       </el-form-item>
-      <el-form-item label="设备">
-        <el-select v-model="draft.resource.device">
+      <el-form-item label="设备" :data-device-state="deviceState">
+        <el-select v-model="draft.resource.device" :disabled="busy||deviceState!=='ready'" aria-label="训练设备">
           <el-option value="auto" label="自动"/>
           <el-option v-for="row in devices" :key="row.id" :value="row.id" :label="row.label" :disabled="row.available===false"/>
         </el-select>
+        <p v-if="deviceState==='idle'||deviceState==='loading'" class="device-read-state" role="status">正在读取训练设备，完成后选择…</p>
+        <div v-else-if="deviceState==='failed'||deviceState==='unavailable'" class="device-read-state device-read-error" role="alert">
+          <span>{{deviceState==='unavailable'?'训练设备暂不可用：':'训练设备读取失败：'}}{{deviceError||'请重试读取'}}</span>
+          <el-button link type="primary" native-type="button" :disabled="busy" @click="retryTrainingDevices">重试读取</el-button>
+        </div>
       </el-form-item>
     </div>
   </section>
@@ -795,6 +841,9 @@ void load();
 .training-main > section:first-child .form-grid { grid-template-columns:repeat(3,minmax(0,1fr)); }
 .training-main > section:first-child .inherited-resource-grid { grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr)); }
 .training-main :deep(.el-form-item) { margin-bottom:14px; }
+.device-read-state { margin:4px 0 0; color:var(--workspace-muted); font-size:12px; line-height:1.5; }
+.device-read-error { display:flex; align-items:center; flex-wrap:wrap; gap:6px; color:var(--el-color-danger); }
+.device-read-error .el-button { padding:0; height:auto; }
 .training-main :deep(.el-form-item__label) { line-height:1.4; padding-bottom:5px; }
 .training-main :deep(.el-checkbox) {
   align-items:flex-start;max-inline-size:100%;block-size:auto;min-block-size:var(--ui-control-height);

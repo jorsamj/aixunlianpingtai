@@ -1,11 +1,22 @@
 import {test,expect} from '@playwright/test';
 import {resolve} from 'node:path';
 import {uxSample} from './ux-sample-evidence';
-for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','union-retry','fixed-zip','sel01b','transfer-preview-race','provider-scope','advanced-output-labels']) test('native training: '+variant,async({page},info)=>{
+for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','union-retry','fixed-zip','sel01b','transfer-preview-race','provider-scope','advanced-output-labels','device-gated','device-retry','device-unavailable','device-draft','device-stale-algorithm','device-stale-project','device-scheduler']) test('native training: '+variant,async({page},info)=>{
  const overlay=variant==='overlay';
  const previewRace=variant==='transfer-preview-race';
  const providerScope=variant==='provider-scope';
  const advancedOutputs=variant==='advanced-output-labels';
+ const gatedDevice=variant==='device-gated';
+ const retryDevice=variant==='device-retry';
+ const unavailableDevice=variant==='device-unavailable';
+ const draftDevice=variant==='device-draft';
+ const staleAlgorithmDevice=variant==='device-stale-algorithm';
+ const staleProjectDevice=variant==='device-stale-project';
+ const schedulerDevice=variant==='device-scheduler';
+ const holdFirstDevice=gatedDevice||draftDevice||staleAlgorithmDevice||staleProjectDevice||schedulerDevice;
+ let deviceRequestCount=0;
+ let releaseDevice:()=>void=()=>{};
+ const deviceGate=new Promise<void>(resolve=>{releaseDevice=resolve});
  const expectedOutputLabels=[{code:'smoke',class_id:0,output_name:'Smoke_Detector'}];
  const compatibilityOutputLabels:unknown[]=[];
  let provider='local';
@@ -33,20 +44,31 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
   if(createdId&&path==='/api/v62/projects/p/tasks/'+createdId)return route.fulfill({json:{ok:true,project_id:'p',task:{
     project_id:'p',task_id:createdId,kind:'TRAINING',status:'QUEUED',queue_priority:submittedPriority,algorithm_name:'原生训练算法'}}});
   if(path==='/api/v62/projects/p/tasks')return route.fulfill({json:{ok:true,project_id:'p',items:[],next_cursor:null,filter_options:{}}});
-  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'}]});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'},...(staleProjectDevice?[{id:'q',name:'第二隔离项目'}]:[])]});
   if(path.endsWith('/algorithms')){
    expect(url.searchParams.get('page_size')).toBe('20');
    const query=url.searchParams.get('query');
    const items=query==='无匹配'?[]:query?[asset]:[asset,{...asset,id:'b',name:asset.name}];
    return route.fulfill({json:{ok:true,project_id:'p',items,total:items.length,page:1,page_size:20}});
   }
+  if(path.endsWith('/algorithms/b')&&staleAlgorithmDevice)return route.fulfill({json:{ok:true,algorithm:{...asset,id:'b',name:'切换后算法'}}});
   if(path.endsWith('/algorithms/a'))return route.fulfill({json:{ok:true,algorithm:asset}});
   if(path.endsWith('/benchmark-reuse'))return route.fulfill({json:{available:false,reason:'首次训练无历史基准'}});
   if(path==='/api/training_options'){
    trainingOptionsReads++;
-   return route.fulfill({json:{targets:[{id:'cpu',name:'隔离CPU',type:'local',status:'ready',framework:'ultralytics',algorithms:[{key:'yolo_detect',base_model:'yolo11n.pt',default_imgsz:640}],base_models:[{value:'yolo11n.pt',model_status:'FOUND',trainable:true,public_mother_eligible:true,source:'upload'},{value:'long-model-a.pt',name:'工业视觉检测母模型长名称版本甲',model_status:'FOUND',trainable:true,public_mother_eligible:true,source:'upload'},{value:'long-model-b.pt',name:'工业视觉检测母模型长名称版本乙',model_status:'FOUND',trainable:true,public_mother_eligible:true,source:'upload'},{value:'unavailable.pt',name:'不可用母模型',model_status:'MISSING',trainable:false,public_mother_eligible:true,source:'upload',local_usage:{message:'本机缺少模型权重'}}]}]}});
+   return route.fulfill({json:{targets:[{...(schedulerDevice?{id:'cluster_scheduler',name:'GPU集群自动调度',type:'server',scheduler_owned:true}:{id:'cpu',name:'隔离CPU',type:'local'}),status:'ready',framework:'ultralytics',algorithms:[{key:'yolo_detect',base_model:'yolo11n.pt',default_imgsz:640}],base_models:[{value:'yolo11n.pt',model_status:'FOUND',trainable:true,public_mother_eligible:true,source:'upload'},{value:'long-model-a.pt',name:'工业视觉检测母模型长名称版本甲',model_status:'FOUND',trainable:true,public_mother_eligible:true,source:'upload'},{value:'long-model-b.pt',name:'工业视觉检测母模型长名称版本乙',model_status:'FOUND',trainable:true,public_mother_eligible:true,source:'upload'},{value:'unavailable.pt',name:'不可用母模型',model_status:'MISSING',trainable:false,public_mother_eligible:true,source:'upload',local_usage:{message:'本机缺少模型权重'}}]}]}});
   }
-  if(path==='/api/v62/training-devices')return route.fulfill({json:{recommended:'auto',options:[{id:'auto',label:'自动',available:true}]}});
+  if(path==='/api/v62/training-devices'){
+   deviceRequestCount++;
+   if(holdFirstDevice&&deviceRequestCount===1)await deviceGate;
+   if(retryDevice&&deviceRequestCount===1)return route.fulfill({status:503,json:{detail:'训练设备探测暂不可用'}});
+   if(unavailableDevice&&deviceRequestCount===1)return route.fulfill({json:{ok:false,error:'TORCH_RUNTIME_UNAVAILABLE',options:[]}});
+   const oldOrNew=staleAlgorithmDevice||staleProjectDevice?deviceRequestCount===1
+     ?[{id:'auto',label:'自动',available:true},{id:'cpu',label:'旧设备',available:true}]
+     :[{id:'auto',label:'自动',available:true},{id:'cuda:1',label:'新设备',available:true}]
+     :[{id:'auto',label:'自动',available:true},...(gatedDevice||retryDevice||unavailableDevice||draftDevice?[{id:'cpu',label:'隔离CPU',available:true}]:[])];
+   try{return await route.fulfill({json:{ok:true,recommended:'auto',options:oldOrNew}})}catch(error){if(staleAlgorithmDevice||staleProjectDevice)return;throw error}
+  }
   if(path==='/api/system/recommendation')return route.fulfill({json:{device:'cpu',batch:1,workers:0}});
   if(path.endsWith('/zip-fixed-sources'))return route.fulfill({json:{items:[{job_id:'zip-one',image_count:4}],next_offset:null}});
   if(path.endsWith('/labels'))return route.fulfill({json:{items:[{code:'smoke'}]}});
@@ -165,6 +187,10 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
     createdId=data.task_id;
     submittedPriority=data.queue_priority;
    }
+   if(gatedDevice){expect(data.queue_priority).toBe(37);expect(data.device).toBe('cpu');}
+   if(retryDevice)expect(data.queue_priority).toBe(43);
+   if(unavailableDevice)expect(data.queue_priority).toBe(44);
+   if(schedulerDevice){expect(data.target).toBe('remote');expect(data.device).toBe('auto');}
    expect(data.epochs).toBe(250);expect(data.training_mode).toBe('full');expect(data.train_image_ids).toEqual(frozen?[]:mixed?['one','two','background']:['one','two']);if(frozen)expect(data.train_selection_ref).toBe('isolated-ref');expect(data.train_labels).toEqual(['smoke']);expect(data.validation_percent).toBe(20);expect(data.experiment_percent).toBe(20);expect(data.gpu_policy).toBe('exclusive');expect(data.expected_material_revision).toBe(1);return route.fulfill({json:{ok:true,task:{task_id:data.task_id,kind:'TRAINING',task_type:'TRAINING',status:'QUEUED',project_id:'p'}}});
   }
   if(path.endsWith('/transfer-plan')){
@@ -191,6 +217,14 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
   if(path==='/api/system/version')return route.fulfill({json:{version:'42.24.592'}});
   throw new Error('Unexpected API '+path);
  });
+ if(draftDevice){
+  const actorKey=JSON.stringify(['local','测试']);
+  const receiptScope=JSON.stringify(['training-v2',actorKey,'p','a','','','','']);
+  const draftKey='native-training:'+JSON.stringify([receiptScope,'']);
+  await page.addInitScript(([key,value])=>sessionStorage.setItem(key,value),[draftKey,
+   JSON.stringify({draft:{algorithmId:'a',baseVersionId:'',trainingMode:'full',priority:41,resource:{device:'cpu'}},train:{ids:[],count:0}}),
+  ]);
+ }
  const listURL='/app/#/projects/p/training/tasks?query=原列表';
  const creation=page.getByRole('dialog',{name:'创建训练任务',exact:true});
  if(overlay){
@@ -207,6 +241,111 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
   await creation.getByRole('region',{name:'模型与训练资源'}).waitFor();
   await page.screenshot({path:info.outputPath('vue-creation-data-1440x900.png'),animations:'disabled'});
  }else await page.goto('/app/#/projects/p/training/create?algorithm=a');
+ if(gatedDevice){
+  const deviceField=page.locator('[data-device-state]');
+  const deviceSelect=deviceField.getByRole('combobox',{name:'训练设备'});
+  await expect(page.getByRole('region',{name:'模型与训练资源'})).toBeVisible();
+  await expect(page.getByRole('button',{name:'核验并创建训练',exact:true})).toBeVisible();
+  await expect(deviceSelect).toBeDisabled();
+  await expect(page.locator('[data-device-state="loading"]')).toBeVisible();
+  await expect(page.getByText('正在读取训练设备，完成后选择…')).toBeVisible();
+  const priority=page.locator('.el-form-item').filter({hasText:'队列优先级'}).getByRole('spinbutton');
+  await priority.fill('37');
+  await priority.press('Tab');
+  await expect(priority).toHaveValue('37');
+  await page.getByRole('button',{name:'核验并创建训练',exact:true}).click();
+  await expect(page.locator('.el-alert--error')).toContainText('训练设备仍在读取');
+  await expect(page.getByRole('button',{name:'确认核验并创建',exact:true})).toHaveCount(0);
+  expect(posts).toBe(0);
+  await priority.press('Enter');
+  await page.waitForTimeout(120);
+  await expect(page.locator('.el-alert--error')).toContainText('训练设备仍在读取');
+  await expect(page.getByRole('button',{name:'确认核验并创建',exact:true})).toHaveCount(0);
+  expect(posts).toBe(0);
+  expect(deviceRequestCount).toBe(1);
+  releaseDevice();
+  await expect(page.locator('[data-device-state="ready"]')).toBeVisible();
+  await expect(deviceSelect).toBeEnabled();
+  await expect(priority).toHaveValue('37');
+  await deviceSelect.press('ArrowDown');
+  await expect(page.getByRole('option',{name:'隔离CPU',exact:true})).toBeEnabled();
+  await page.getByRole('option',{name:'隔离CPU',exact:true}).click();
+  await expect(deviceField).toContainText('隔离CPU');
+  expect(deviceRequestCount).toBe(1);
+ }
+ if(schedulerDevice){
+  const deviceField=page.locator('[data-device-state]');
+  await expect(page.locator('[data-device-state="loading"]')).toBeVisible();
+  await expect(page.getByRole('button',{name:'核验并创建训练',exact:true})).toBeVisible();
+  const priority=page.locator('.el-form-item').filter({hasText:'队列优先级'}).getByRole('spinbutton');
+  await priority.fill('55');
+  await priority.press('Tab');
+  await expect(priority).toHaveValue('55');
+  expect(posts).toBe(0);
+ }
+ if(retryDevice||unavailableDevice){
+  const deviceField=page.locator('[data-device-state]');
+  const deviceSelect=deviceField.getByRole('combobox',{name:'训练设备'});
+  const expectedState=retryDevice?'failed':'unavailable';
+  const expectedPriority=retryDevice?'43':'44';
+  await expect(page.locator(`[data-device-state="${expectedState}"]`)).toBeVisible();
+  await expect(deviceField.getByRole('alert')).toContainText(retryDevice?'训练设备读取失败':'训练设备暂不可用');
+  await expect(deviceSelect).toBeDisabled();
+  await expect(page.getByRole('button',{name:'核验并创建训练',exact:true})).toBeVisible();
+  await expect(page.locator('.el-alert--error')).toHaveCount(0);
+  const priority=page.locator('.el-form-item').filter({hasText:'队列优先级'}).getByRole('spinbutton');
+  await priority.fill(expectedPriority);
+  await priority.press('Tab');
+  await expect(priority).toHaveValue(expectedPriority);
+  const optionReads=trainingOptionsReads,resolutionReads=resolutionCalls;
+  await deviceField.getByRole('button',{name:'重试读取',exact:true}).click();
+  await expect(page.locator('[data-device-state="ready"]')).toBeVisible();
+  await expect(deviceSelect).toBeEnabled();
+  await expect(priority).toHaveValue(expectedPriority);
+  expect(deviceRequestCount).toBe(2);
+  expect(trainingOptionsReads).toBe(optionReads);
+  expect(resolutionCalls).toBe(resolutionReads);
+  expect(posts).toBe(0);
+ }
+ if(draftDevice){
+  const deviceField=page.locator('[data-device-state]');
+  const deviceSelect=deviceField.getByRole('combobox',{name:'训练设备'});
+  const priority=page.locator('.el-form-item').filter({hasText:'队列优先级'}).getByRole('spinbutton');
+  await expect(page.locator('[data-device-state="loading"]')).toBeVisible();
+  await expect(priority).toHaveValue('41');
+  releaseDevice();
+  await expect(page.locator('[data-device-state="ready"]')).toBeVisible();
+  await expect(deviceSelect).toBeEnabled();
+  await expect(priority).toHaveValue('41');
+  await expect(deviceField).toContainText('隔离CPU');
+  expect(deviceRequestCount).toBe(1);
+  expect(trainingOptionsReads).toBe(1);
+  return;
+ }
+ if(staleAlgorithmDevice||staleProjectDevice){
+  const deviceField=page.locator('[data-device-state]');
+  await expect(page.locator('[data-device-state="loading"]')).toBeVisible();
+  expect(deviceRequestCount).toBe(1);
+  if(staleAlgorithmDevice)await page.goto('/app/#/projects/p/training/create?algorithm=b');
+  else await page.goto('/app/#/projects/q/training/create?algorithm=a');
+  await expect(page.locator('[data-device-state="ready"]')).toBeVisible({timeout:10000});
+  expect(deviceRequestCount).toBe(2);
+  const select=page.locator('[data-device-state]').getByRole('combobox',{name:'训练设备'});
+  await expect(select).toBeEnabled();
+  await select.press('ArrowDown');
+  await expect(page.getByRole('option',{name:'新设备',exact:true})).toBeVisible();
+  await expect(page.getByRole('option',{name:'旧设备',exact:true})).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  releaseDevice();
+  await page.waitForTimeout(250);
+  await expect(page.locator('[data-device-state="ready"]')).toBeVisible();
+  await expect(deviceField).toContainText('自动');
+  await select.press('ArrowDown');
+  await expect(page.getByRole('option',{name:'新设备',exact:true})).toBeVisible();
+  await expect(page.getByRole('option',{name:'旧设备',exact:true})).toHaveCount(0);
+  expect(posts).toBe(0);
+  return;
+ }
  // Every variant must consult the authoritative resolution exactly as the page loads,
  // and a NO_HISTORY answer must not block the form with a warning.
  await expect.poll(()=>resolutionCalls).toBeGreaterThan(0);
@@ -556,6 +695,15 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
  expect(posts).toBe(0);
  await page.getByRole('button',{name:'确认核验并创建',exact:true}).click();
  await expect.poll(()=>posts).toBe(1);
+ if(schedulerDevice){
+  expect(deviceRequestCount).toBe(1);
+  await expect(page.locator('[data-device-state="loading"]')).toBeVisible();
+  const priorityAfterSubmit=page.locator('.el-form-item').filter({hasText:'队列优先级'}).getByRole('spinbutton');
+  await expect(priorityAfterSubmit).toHaveValue('55');
+  releaseDevice();
+  await expect(page.locator('[data-device-state="ready"]')).toBeVisible();
+  await expect(priorityAfterSubmit).toHaveValue('55');
+ }
  if(overlay){
   await expect(creation.getByRole('button',{name:'查看训练任务'})).toBeVisible();
   await creation.getByRole('button',{name:'查看训练任务'}).click();

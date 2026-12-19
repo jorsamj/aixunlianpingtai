@@ -177,7 +177,7 @@ export function loadTrainingRecommendation(signal?: AbortSignal) {
 }
 
 export function loadTrainingDevices(signal?: AbortSignal) {
-  return request<{options: TrainingDevice[]; recommended: string}>('/api/v62/training-devices', {signal});
+  return request<{ok?: boolean; error?: string | null; options: TrainingDevice[]; recommended?: string}>('/api/v62/training-devices', {signal});
 }
 
 export async function loadTrainingAsset(projectId: string, algorithmId: string, signal?: AbortSignal) {

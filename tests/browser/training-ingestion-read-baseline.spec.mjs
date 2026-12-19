@@ -316,6 +316,14 @@ async function measureAction(context, origin, scenario, action, hashPath, ready)
     {timeout: 1000}).catch(() => {});
     try { createSamples = await page.evaluate(() => window.__trainingCreateBaselineSamples || null); } catch {}
     if (Number.isFinite(createSamples?.submitVerifiableAt)) readyAt = createSamples.submitVerifiableAt;
+    // The decoupled forecast UI is usable before the independent device GET
+    // settles. Observe the real terminal state (ready or explicit error) only
+    // for the device timestamp; do not assume a loading/failed device succeeded.
+    await page.waitForFunction(() => {
+      const field = document.querySelector('[data-device-state]');
+      const state = field?.getAttribute('data-device-state');
+      return Boolean(state && state !== 'idle' && state !== 'loading');
+    }, {timeout: 60000}).catch(() => {});
   }
   await page.waitForTimeout(100);
   await Promise.all(work);
