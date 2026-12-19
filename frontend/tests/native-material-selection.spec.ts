@@ -3,6 +3,7 @@ import {resolve} from 'node:path';
 
 test('material selection supports invert page and exclude page selected',async({page})=>{
   let freezeRevision=8,listRevision=7,summaryRevision=7;
+  const receipts=new Map<string,unknown>();
   const row=(id:string)=>({id,filename:id+'.png',width:32,height:32,annotation_state:'annotated',box_count:1,content_sha256:'a'.repeat(64),quality_status:'processed',storage_source_id:'local',content_url:'/api/v61/projects/p/materials/'+id+'/content',thumbnail_url:'/api/v61/projects/p/materials/'+id+'/content/thumbnail',annotation_preview:[],dataset_id:'ds-fire',source_batch_id:'batch-7'});
   await page.route('**/app/**',route=>{
     const path=new URL(route.request().url()).pathname.slice(5)||'index.html';
@@ -22,23 +23,33 @@ test('material selection supports invert page and exclude page selected',async({
       const body=route.request().postDataJSON();
       if(body.mode==='filtered'){
         expect(body).toMatchObject({mode:'filtered',expected_repository_revision:7,filters:{},excluded_image_ids:['m1']});
-        return route.fulfill({json:{version:1,request_type:'ai_annotation_material_selection_v61',
+        if(freezeRevision!==7)return route.fulfill({status:409,json:{detail:'筛选范围版本已变化，请刷新并重新全选筛选结果。'}});
+        const receipt={version:1,request_type:'ai_annotation_material_selection_v61',
           request_id:body.request_id,project_id:'p',selection_ref:'materials-frozen',count:2,repository_revision:freezeRevision,
           state_counts:{annotated:2},sha256:'a'.repeat(64),mode:'filtered',
           filters:{query:'',labels:[],annotation_state:null,sample_kind:null,storage_source_id:[],processing_status:null,
             annotated:null,source_batch_id:null,quality_status:null,created_from:null,created_to:null,dataset_id:null},
-          excluded_count:1,effective_count:1,candidate_count:2}});
+          excluded_count:1,effective_count:1,candidate_count:2};
+        receipts.set(body.request_id,receipt);
+        return route.fulfill({json:receipt});
       }
       expect(body).toMatchObject({mode:'edited',expected_repository_revision:7,previous_ref:'materials-frozen',
         added_image_ids:[],excluded_image_ids:['m1']});
       if(summaryRevision!==7)return route.fulfill({status:409,json:{detail:'素材库已更新，请刷新并重新核对当前选择'}});
-      return route.fulfill({json:{version:1,request_type:'ai_annotation_material_selection_v61',
+      const receipt={version:1,request_type:'ai_annotation_material_selection_v61',
         request_id:body.request_id,project_id:'p',selection_ref:'materials-final',count:1,repository_revision:7,
         state_counts:{annotated:1},sha256:'b'.repeat(64),mode:'edited',
         filters:{query:'',labels:[],annotation_state:null,sample_kind:null,storage_source_id:[],processing_status:null,
           annotated:null,source_batch_id:null,quality_status:null,created_from:null,created_to:null,dataset_id:null},
         previous_ref:'materials-frozen',baseline_revision:7,baseline_sha256:'a'.repeat(64),added_count:0,
-        excluded_count:1,added_sha256:'c'.repeat(64),excluded_sha256:'d'.repeat(64)}});
+        excluded_count:1,added_sha256:'c'.repeat(64),excluded_sha256:'d'.repeat(64)};
+      receipts.set(body.request_id,receipt);
+      return route.fulfill({json:receipt});
+    }
+    if(path.includes('/annotation-selections/by-request/')){
+      const id=path.split('/').at(-1)!;
+      if(!receipts.has(id))return route.fulfill({status:404,json:{detail:'not found'}});
+      return route.fulfill({json:receipts.get(id)});
     }
     if(path.endsWith('/annotation-selections/summary')){
       return route.fulfill({json:{count:1,repository_revision:7,state_counts:{annotated:1}}});
@@ -161,6 +172,7 @@ test('dataset deep links bind restored filtered selections and hand off the comp
   const base='/app/#/projects/p/materials';
   const calls:{path:string;dataset:string|null}[]=[];
   let filteredBody:Record<string,unknown>|undefined;
+  const receipts=new Map<string,unknown>();
   const row=(id:string,dataset:string|null)=>({id,filename:id+'.png',width:640,height:480,annotation_state:'annotated',dataset_id:dataset,
     content_sha256:'a'.repeat(64),content_url:`/api/v61/projects/p/materials/${id}/content`,
     thumbnail_url:`/api/v61/projects/p/materials/${id}/content/thumbnail`});
@@ -192,10 +204,17 @@ test('dataset deep links bind restored filtered selections and hand off the comp
     if(path.endsWith('/annotation-selections')){
       const body=route.request().postDataJSON();
       filteredBody=body;
-      return route.fulfill({json:{version:1,request_type:'ai_annotation_material_selection_v61',
+      const receipt={version:1,request_type:'ai_annotation_material_selection_v61',
         request_id:body.request_id,project_id:'p',selection_ref:'dataset-frozen',count:2,repository_revision:7,
         state_counts:{annotated:2},sha256:'e'.repeat(64),mode:'filtered',filters:{dataset_id:'ds-fire'},
-        excluded_count:1,effective_count:1,candidate_count:2}});
+        excluded_count:1,effective_count:1,candidate_count:2};
+      receipts.set(body.request_id,receipt);
+      return route.fulfill({json:receipt});
+    }
+    if(path.includes('/annotation-selections/by-request/')){
+      const id=path.split('/').at(-1)!;
+      if(!receipts.has(id))return route.fulfill({status:404,json:{detail:'not found'}});
+      return route.fulfill({json:receipts.get(id)});
     }
     if(path.endsWith('/annotation-selections/membership')){
       const body=route.request().postDataJSON();

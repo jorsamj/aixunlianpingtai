@@ -1,11 +1,11 @@
-<script setup lang="ts">
+﻿<script setup lang="ts">
 import {computed,onBeforeUnmount,onMounted,reactive,ref,shallowRef,watch} from 'vue';
 import {onBeforeRouteLeave,useRoute,useRouter} from 'vue-router';
 import AiAnnotationCreate from '../views/AiAnnotationCreate.vue';
 import MaterialPreview from '../components/MaterialPreview.vue';
 import {getReviewLabels,type ReviewLabel} from '../api/ai-review';
-import {aiCreateInputs,createAiTask,freezeAiMaterialsEdited,previewAiImage,readAiCreateReceipt,readAiSelectionReceipt,summarizeAiMaterials,renderAiPrompt,isAiSelectionReceipt,
-  type AiCreateBody,type AiCreateModel,type AiCreatePrompt,type AiSelectionReceipt,type CreatePreview} from '../api/ai-annotation-create';
+import {aiCreateInputs,createAiTask,freezeAiMaterialsEdited,previewAiImage,readAiCreateReceipt,readAiSelectionReceipt,summarizeAiMaterials,renderAiPrompt,isAiSelectionReceipt,isLegacyAiFrozen,
+  type AiCreateBody,type AiCreateModel,type AiCreatePrompt,type AiSelectionReceipt,type LegacyAiFrozen,type CreatePreview} from '../api/ai-annotation-create';
 import {useAiCreateMaterials} from '../composables/useAiCreateMaterials';
 import {useReadScope} from '../composables/useReadScope';
 import {browseError} from '../api/model-browse';
@@ -78,19 +78,26 @@ const inherited=history.state?.aiCreateSelection;
 const fromSelected=route.query.material_scope==='selected';
 const fromFrozen=route.query.material_scope==='frozen';
 const scopeOwned=!!actorKey&&inherited?.actorKey===actorKey&&inherited?.projectId===projectId;
-const initialIds:string[]=fromSelected&&scopeOwned
+const routeInitialIds:string[]=fromSelected&&scopeOwned
   &&Array.isArray(inherited.imageIds)&&inherited.imageIds.length<=50000
   &&inherited.imageIds.every((id:unknown)=>typeof id==='string'&&!!id)?inherited.imageIds:[];
+const initialIds=routeInitialIds;
 const inheritedExclusions=Array.isArray(inherited?.exclusions)?inherited.exclusions:[];
-const restored=fromFrozen&&scopeOwned&&isAiSelectionReceipt(projectId,inherited?.frozen)
-  &&(inherited.frozen.mode===undefined||inherited.frozen.mode==='filtered')
-  &&inheritedExclusions.length<=10000&&new Set(inheritedExclusions).size===inheritedExclusions.length
+const validInheritedExclusions=inheritedExclusions.length<=10000
+  &&new Set(inheritedExclusions).size===inheritedExclusions.length
+  &&inheritedExclusions.every((id:unknown)=>typeof id==='string'&&!!id);
+const restoredV61=fromFrozen&&scopeOwned&&validInheritedExclusions
+  &&isAiSelectionReceipt(projectId,inherited?.frozen)&&inherited.frozen.mode==='filtered'
   &&inheritedExclusions.length<=inherited.frozen.count
-  &&inheritedExclusions.every((id:unknown)=>typeof id==='string'&&!!id)
-  ?{frozen:inherited.frozen as AiSelectionReceipt,exclusions:inheritedExclusions as string[]}:undefined;
+  ?{kind:'v61' as const,frozen:inherited.frozen as AiSelectionReceipt,exclusions:inheritedExclusions as string[]}:undefined;
+const restoredV60=fromFrozen&&scopeOwned&&validInheritedExclusions
+  &&isLegacyAiFrozen(inherited?.frozen)&&inheritedExclusions.length<=inherited.frozen.count
+  ?{kind:'v60' as const,frozen:inherited.frozen as LegacyAiFrozen,exclusions:inheritedExclusions as string[]}:undefined;
+const restored=restoredV61??restoredV60;
 const handoffMissing=ref((fromSelected&&!initialIds.length)||(fromFrozen&&!restored));
+const restorePending=ref(restored?.kind==='v61'),restoreError=ref('');
 const materials=useAiCreateMaterials(projectId,controller,materialFilters,initialIds,restored);
-const {page,busy:scopeBusy,count,canFreeze,freezeBlockReason,frozen,excluded,selected,error:scopeError,hasDelta,selectionVersion,nextEditedRequest,finalToken,acceptsFinalReceipt}=materials;
+const {page,busy:scopeBusy,count,canFreeze,freezeBlockReason,frozen,legacyFrozen,excluded,selected,error:scopeError,hasDelta,selectionVersion,nextEditedRequest,finalToken,acceptsFinalReceipt}=materials;
 const referenceIds=shallowRef(new Set<string>()),referenceCache=shallowRef(new Map<string,MaterialRow>()),previewId=ref(''),preview=shallowRef<CreatePreview>();
 const referenceRows=computed(()=>[...referenceIds.value].map(id=>referenceCache.value.get(id)).filter((row):row is MaterialRow=>!!row).map(row=>{
   const base=`/api/v61/projects/${encodeURIComponent(projectId)}/materials/${encodeURIComponent(row.id)}/content`;
@@ -118,7 +125,7 @@ watch([trialRoot,preview],async ([root,result],_,onCleanup)=>{
     if(trial.signal.aborted)dispose();
   }catch(cause){if(!trial.signal.aborted)trialError.value=browseError(cause)}
 },{flush:'post'});
-const configLocked=computed(()=>submitting.value||recovering.value||!!pending.value||!!journalProblem.value
+const configLocked=computed(()=>submitting.value||recovering.value||!!pending.value||!!journalProblem.value||restorePending.value
   ||!actorKey||workspace.actorKey!==actorKey);
 const confirmed=shallowRef<AiCreateBody>();
 const finalReceipt=shallowRef<AiSelectionReceipt>();
@@ -188,6 +195,12 @@ function configFields(){
 function build(finalRef?:string):AiCreateBody{
   const config=configFields();
   const selection=materials.input(),source=scopedBatch();
+  if(legacyFrozen.value){
+    if(!selection.previous_ref)throw new Error('旧版冻结引用已失效，请返回素材库重新选择。');
+    return {image_ids:selection.image_ids,
+      ...selection.previous_ref?{selection_ref:selection.previous_ref,excluded_image_ids:selection.excluded_image_ids}:{},
+      ...config};
+  }
   if(batch.value.trim()&&!source)throw new Error('请输入有效的 ZIP 导入批次编号。');
   if(source&&count.value)throw new Error('ZIP 批次与逐图或冻结选择不能同时提交，请先清除选择。');
   const baselineRef=frozen.value?.selection_ref;
@@ -297,20 +310,32 @@ async function prepare(){
       checkStable();scopeCount.value=undefined;stateCounts.value=undefined;finalReceipt.value=undefined;
       confirmed.value=build();step.value=3;return;
     }
-    if(baseline&&!hasDelta.value){
+    if(baseline&&legacyFrozen.value){
+      await reads.run('summary',signal=>summarizeAiMaterials(projectId,materials.input(),signal),summary=>{
+        checkStable();
+        if(summary.count!==count.value||summary.count<1)throw new Error('配置或素材范围已变化，请重新核对。');
+        if(summary.repository_revision!==baseline.repository_revision)
+          throw new Error('继承的素材范围版本已变化，请返回素材库重新全选。');
+        finalReceipt.value=undefined;
+        scopeCount.value=summary.count;scopeRevision.value=summary.repository_revision;stateCounts.value=summary.state_counts;
+        confirmed.value=build();step.value=3;
+      });
+      return;
+    }
+    if(baseline&&!legacyFrozen.value&&!hasDelta.value){
       await reads.run('summary',signal=>summarizeAiMaterials(projectId,
         {image_ids:[],previous_ref:baseline.selection_ref,excluded_image_ids:[]},signal),summary=>{
         checkStable();
         if(summary.count!==count.value||summary.count!==baseline.count)throw new Error('配置或素材范围已变化，请重新核对。');
         if(summary.repository_revision!==baseline.repository_revision)
           throw new Error(restored?'继承的素材范围版本已变化，请返回素材库重新全选。':'已冻结基线版本已变化，请刷新当前筛选并重新核对。');
-        finalReceipt.value=baseline;
+        finalReceipt.value=baseline as AiSelectionReceipt;
         scopeCount.value=summary.count;scopeRevision.value=summary.repository_revision;stateCounts.value=summary.state_counts;
         confirmed.value=build(baseline.selection_ref);step.value=3;
       });
       return;
     }
-    if(baseline){
+    if(baseline&&!legacyFrozen.value){
       const request=nextEditedRequest();
       if(!request)throw new Error('当前素材范围尚未形成可核对的增量。');
       const token=finalToken();
@@ -439,12 +464,48 @@ function closeCreate(){
 onBeforeRouteLeave(()=>!submitting.value);
 defineExpose({hasActiveWork:()=>submitting.value||recovering.value||!!pending.value});
 function beforeLeave(event:Event){if(submitting.value)event.preventDefault();}
+function stableJson(value:unknown){
+  return JSON.stringify(value,(_,item)=>item&&typeof item==='object'&&!Array.isArray(item)
+    ?Object.fromEntries(Object.entries(item).sort()):item);
+}
+async function verifyInheritedReceipt(){
+  if(restored?.kind!=='v61'||!restoredV61)return;
+  const expected=restoredV61.frozen;
+  try{
+    await verifyActor();
+    if(controller.signal.aborted)return;
+    const checked=await readAiSelectionReceipt(projectId,expected.request_id,controller.signal);
+    if(checked.project_id!==projectId||checked.request_id!==expected.request_id
+      ||checked.selection_ref!==expected.selection_ref||checked.mode!=='filtered'
+      ||checked.version!==expected.version||checked.request_type!==expected.request_type
+      ||checked.repository_revision!==expected.repository_revision||checked.count!==expected.count
+      ||checked.sha256!==expected.sha256||checked.excluded_count!==expected.excluded_count
+      ||checked.effective_count!==expected.effective_count
+      ||stableJson(checked.state_counts)!==stableJson(expected.state_counts)
+      ||stableJson(checked.filters)!==stableJson(expected.filters))
+      throw new Error('继承的冻结回执与服务端原回执不一致，请返回素材库重新进入。');
+    if(controller.signal.aborted)return;
+    restoreError.value='';restorePending.value=false;
+    loadMaterials();
+  }catch(cause){
+    if(controller.signal.aborted)return;
+    restorePending.value=false;
+    restoreError.value=browseError(cause);
+    handoffMissing.value=true;
+    materials.clear();
+  }
+}
+function resumeWithoutInherited(){
+  handoffMissing.value=false;restoreError.value='';
+  if(!page.value&&!configLocked.value)loadMaterials();
+}
 onMounted(()=>{
   readJournal();if(pending.value)step.value=3;
   window.addEventListener('storage',journalChanged);
   window.addEventListener('workspace-before-leave',beforeLeave);
   void loadInputs();
-  if(!configLocked.value)loadMaterials();
+  if(restored?.kind==='v61')void verifyInheritedReceipt();
+  else if(!configLocked.value)loadMaterials();
 });
 onBeforeUnmount(()=>{window.removeEventListener('storage',journalChanged);window.removeEventListener('workspace-before-leave',beforeLeave);controller.abort()});
 </script>
@@ -452,7 +513,8 @@ onBeforeUnmount(()=>{window.removeEventListener('storage',journalChanged);window
 <template>
   <AiAnnotationCreate standalone :dialog-mode="props.dialogMode" :context="context">
     <template #materials>
-      <el-alert v-if="handoffMissing" title="无法读取原已选范围，请返回素材库重新进入。" type="warning" :closable="false"/>
+      <el-alert v-if="restorePending" title="正在核对继承的 v61 冻结回执…" type="info" :closable="false"/>
+      <el-alert v-else-if="handoffMissing" :title="restoreError||'无法读取原已选范围，请返回素材库重新进入。'" type="warning" :closable="false"/>
       <p v-else-if="fromSelected">已从素材库带入 {{ initialIds.length }} 张已选素材。筛选只改变浏览范围。</p>
       <p v-else-if="fromFrozen&&frozen">已继承素材库冻结范围及排除项。查询只改变浏览范围。</p>
       <p v-else-if="route.query.material_scope==='filters'">已带入素材库筛选条件，请选择本次任务素材。</p>
@@ -462,7 +524,7 @@ onBeforeUnmount(()=>{window.removeEventListener('storage',journalChanged);window
         <template v-if="selected.size"> · 已明确追加 {{selected.size}} 张</template>
         <template v-if="page"> · 当前页 {{page.items.length}} / 共 {{page.total}} 张</template>
       </p>
-      <el-button v-if="handoffMissing" @click="handoffMissing=false">按当前筛选条件重新选择</el-button>
+      <el-button v-if="handoffMissing" @click="resumeWithoutInherited">按当前筛选条件重新选择</el-button>
       <form class="create-fields" @submit.prevent="loadMaterials()">
         <label>图片名称<el-input v-model="filters.query" :disabled="configLocked"/></label>
         <label>素材标签<el-select v-model="filters.labels" aria-label="素材标签" multiple collapse-tags clearable filterable :disabled="configLocked">

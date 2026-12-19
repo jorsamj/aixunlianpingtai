@@ -1,14 +1,14 @@
-import {computed,ref,shallowRef} from 'vue';
+﻿import {computed,ref,shallowRef} from 'vue';
 import type {MaterialFilters,MaterialPage} from '../types/materials';
 import {materialsApi} from '../api/materials';
 import {
   aiMaterialMembership,aiSelectionFilters,freezeAiMaterialsFiltered,newAiSelectionRequestId,readAiSelectionReceipt,
-  type AiEditedSelectionRequest,type AiSelectionReceipt,
+  isLegacyAiFrozen,type AiEditedSelectionRequest,type AiSelectionReceipt,type LegacyAiFrozen,
 } from '../api/ai-annotation-create';
 import {useReadScope} from './useReadScope';
 import {request} from '../app/http';
 
-export interface InheritedAiMaterials {frozen?:AiSelectionReceipt|null;exclusions?:string[]}
+export interface InheritedAiMaterials {frozen?:AiSelectionReceipt|LegacyAiFrozen|null;exclusions?:string[]}
 
 export function useAiCreateMaterials(projectId:string,controller:AbortController,initial:MaterialFilters,initialIds:string[],
   inherited?:InheritedAiMaterials){
@@ -18,7 +18,8 @@ export function useAiCreateMaterials(projectId:string,controller:AbortController
   const filters=shallowRef(initial);
   const members=shallowRef(new Set<string>());
   const selected=shallowRef(new Set(initialIds)),excluded=shallowRef(new Set(inherited?.exclusions));
-  const frozen=shallowRef<AiSelectionReceipt|undefined>(inherited?.frozen||undefined);
+  const frozen=shallowRef<AiSelectionReceipt|LegacyAiFrozen|undefined>(inherited?.frozen||undefined);
+  const legacyFrozen=computed(()=>isLegacyAiFrozen(frozen.value));
   const selectionVersion=ref(0);
   let draftVersion=-1,draftRequestId='';
   const busy=computed(()=>!!(reads.busy.page||reads.busy.freeze));
@@ -118,7 +119,7 @@ export function useAiCreateMaterials(projectId:string,controller:AbortController
     return {image_ids:[...selected.value],previous_ref:frozen.value?.selection_ref,excluded_image_ids:[...excluded.value]};
   }
   function nextEditedRequest():AiEditedSelectionRequest|undefined{
-    if(!frozen.value||!hasDelta.value)return undefined;
+    if(!frozen.value||legacyFrozen.value||!hasDelta.value)return undefined;
     const expected=page.value?.repository_revision;
     if(!Number.isSafeInteger(expected))throw new Error('当前素材库版本尚未核对，请刷新当前筛选后再继续。');
     if(draftVersion!==selectionVersion.value||!draftRequestId){
@@ -162,6 +163,6 @@ export function useAiCreateMaterials(projectId:string,controller:AbortController
       warning.value='';changed();
     });
   }
-  return {page,frozen,selected,excluded,busy,error,count,canFreeze,freezeBlockReason,hasDelta,selectionVersion,
+  return {page,frozen,legacyFrozen,selected,excluded,busy,error,count,canFreeze,freezeBlockReason,hasDelta,selectionVersion,
     isSelected,setSelected,selectPage,unselectPage,clear,input,freeze,load,nextEditedRequest,finalToken,acceptsFinalReceipt};
 }

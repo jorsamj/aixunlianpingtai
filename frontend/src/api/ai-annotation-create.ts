@@ -49,6 +49,7 @@ export interface AiSelectionReceipt {
   added_sha256?:string;
   excluded_sha256?:string;
 }
+export interface LegacyAiFrozen {selection_ref:string;count:number;repository_revision:number}
 export interface AiFilteredSelectionRequest {
   request_id:string;
   expected_repository_revision:number;
@@ -90,15 +91,24 @@ export function checkedAiSelectionReceipt(project:string,value:unknown,requestId
     ||!receipt.state_counts||typeof receipt.state_counts!=='object'
     ||Object.values(receipt.state_counts).some(total=>!safeCount(total))
     ||Object.values(receipt.state_counts).reduce((a,b)=>a+b,0)!==receipt.count)throw new Error('素材冻结回执身份或计数无效');
+  if(receipt.version!==1||receipt.request_type!==AI_SELECTION_REQUEST_TYPE
+    ||(receipt.mode!=='filtered'&&receipt.mode!=='edited')
+    ||!receipt.filters||typeof receipt.filters!=='object'||Array.isArray(receipt.filters)
+    ||typeof receipt.sha256!=='string'||!/^[a-f0-9]{64}$/.test(receipt.sha256))throw new Error('素材冻结回执版本或完整身份无效');
+  if(receipt.mode==='edited'&&(typeof receipt.previous_ref!=='string'||!receipt.previous_ref))throw new Error('素材冻结回执缺少原基线');
   if(requestId&&receipt.request_id!==requestId)throw new Error('素材冻结回执请求身份不一致');
-  if(mode&&receipt.mode&&receipt.mode!==mode)throw new Error('素材冻结回执模式不一致');
-  if(receipt.sha256&&!/^[a-f0-9]{64}$/.test(receipt.sha256))throw new Error('素材冻结回执摘要无效');
-  if(receipt.version!==undefined&&(receipt.version!==1||(receipt.request_type&&receipt.request_type!==AI_SELECTION_REQUEST_TYPE)))
-    throw new Error('素材冻结回执版本无效');
+  if(mode&&receipt.mode!==mode)throw new Error('素材冻结回执模式不一致');
   return receipt as AiSelectionReceipt;
 }
 export function isAiSelectionReceipt(project:string,value:unknown):value is AiSelectionReceipt{
   try{const receipt=checkedAiSelectionReceipt(project,value);return typeof receipt.request_id==='string'&&!!receipt.request_id}catch{return false}
+}
+export function isLegacyAiFrozen(value:unknown):value is LegacyAiFrozen{
+  if(!value||typeof value!=='object'||Array.isArray(value))return false;
+  if(Object.keys(value).sort().join(',')!=='count,repository_revision,selection_ref')return false;
+  const legacy=value as Partial<LegacyAiFrozen>;
+  return typeof legacy.selection_ref==='string'&&!!legacy.selection_ref
+    &&safeCount(legacy.count)&&legacy.count!>0&&safeCount(legacy.repository_revision);
 }
 export function aiSelectionFilters(filters:MaterialFilters & {annotated?:boolean}):AiSelectionFilters{
   const labels=[...new Set([...(filters.labels||[]),...(filters.label?.trim()?[filters.label.trim()]:[])])].filter(Boolean);

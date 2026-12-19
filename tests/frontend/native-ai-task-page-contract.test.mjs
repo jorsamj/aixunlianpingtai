@@ -46,8 +46,11 @@ test('AI tasks opens the native creation dialog in place while keeping project a
   assert.match(creation,/const fromSelected=route\.query\.material_scope==='selected';/,'selected material scope must stay explicit');
   assert.match(creation,/const fromFrozen=route\.query\.material_scope==='frozen';/,'frozen material scope must stay explicit');
   assert.ok(creation.includes('inherited?.actorKey===actorKey&&inherited?.projectId===projectId'),'inherited material scope must stay project and actor owned');
-  assert.ok(creation.includes('const initialIds:string[]=fromSelected&&scopeOwned'),'selected scope must only restore when actor and project match');
-  assert.ok(creation.includes('selection.previous_ref?{selection_ref:selection.previous_ref,excluded_image_ids:selection.excluded_image_ids}:{}'),'original frozen selection reference and exclusions must be submitted unchanged');
+  assert.ok(creation.includes('const routeInitialIds:string[]=fromSelected&&scopeOwned'),'selected scope must only restore when actor and project match');
+  assert.ok(creation.includes('isLegacyAiFrozen'),'legacy v60 frozen references must have a distinct type guard');
+  assert.ok(creation.includes('if(baseline&&legacyFrozen.value){'),'legacy v60 references must use the existing summary contract');
+  assert.ok(creation.includes('if(baseline&&!legacyFrozen.value&&!hasDelta.value){')&&creation.includes('freezeAiMaterialsEdited(projectId,request,signal)'),'v61 must split unchanged baseline reuse from edited publication');
+  assert.ok(creation.includes('if(legacyFrozen.value){')&&creation.includes('selection.previous_ref?{selection_ref:selection.previous_ref,excluded_image_ids:selection.excluded_image_ids}:{}'),'legacy v60 frozen reference and exclusions must enter the original create contract unchanged');
   assert.match(creation,/const task=await createAiTask\(projectId,\{\.\.\.current,request_id:id\}\);/,'the creation owner must remain the formal project-scoped request');
   assert.match(router,/name:'ai-create',redirect:to=>\(\{name:'ai-tasks',params:\{projectId:to\.params\.projectId\},query:\{\.\.\.to\.query,create:'1'\},state:to\.state\}\)/);
   assert.match(create,/post<AiTask>\(root\(project\)\+'\/annotation-tasks',body\)/);
