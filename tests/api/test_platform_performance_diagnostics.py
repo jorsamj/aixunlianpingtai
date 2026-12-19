@@ -303,3 +303,59 @@ def test_training_device_probe_diagnostics_split_environment_subprocess_and_pars
     text = json.dumps(facts)
     assert "/isolated/fake-trainer/python" not in text
     assert "TRAINING_DEVICES_JSON" not in text
+
+
+def test_opt_in_window_and_mark_have_wall_epoch_and_process_monotonic_bounds(monkeypatch, caplog):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from platform_core.performance_diagnostics import (
+        PerformanceDiagnosticsMiddleware, mark, window,
+    )
+
+    monkeypatch.setenv('MC_PERFORMANCE_DIAGNOSTICS', '1')
+    app = FastAPI()
+    app.add_middleware(PerformanceDiagnosticsMiddleware)
+
+    @app.get('/api/v62/training-devices')
+    def device_probe():
+        mark('worker.claim_begin')
+        with window('upload.owner.write', {'task_id': 't1', 'attempt': 1}) as observed:
+            assert observed is not None
+        return {'ok': True}
+
+    with caplog.at_level(logging.INFO, logger='platform.performance'):
+        with TestClient(app) as client:
+            response = client.get('/api/v62/training-devices')
+    assert response.status_code == 200
+    records = [json.loads(row.message) for row in caplog.records if row.name == 'platform.performance']
+    assert len(records) == 1
+    trace = records[0]
+    assert trace['windows'][0]['name'] == 'upload.owner.write'
+    assert trace['windows'][0]['identity'] == {'task_id': 't1', 'attempt': 1}
+    assert trace['windows'][0]['completed'] is True
+    assert trace['windows'][0]['wall_end_ms'] >= trace['windows'][0]['wall_start_ms']
+    assert trace['windows'][0]['monotonic_end_ns'] > trace['windows'][0]['monotonic_start_ns']
+    assert trace['windows'][0]['duration_ms'] > 0
+    assert trace['events'][0]['name'] == 'worker.claim_begin'
+    assert trace['events'][0]['wall_ms'] > 0
+    assert trace['events'][0]['monotonic_ns'] > 0
+    assert 'upload.owner.write.calls' in trace['counts']
+
+
+def test_opt_in_worker_style_window_and_mark_log_without_request_trace(monkeypatch, caplog):
+    from platform_core.performance_diagnostics import mark, window
+
+    monkeypatch.setenv('MC_PERFORMANCE_DIAGNOSTICS', '1')
+    with caplog.at_level(logging.INFO, logger='platform.performance'):
+        with window('zip.import_write', {'task_id': 't1', 'attempt': 2}) as observed:
+            mark('worker.task_claimed', {'task_id': 't1', 'attempt': 2})
+    assert observed is not None and observed['completed'] is True
+    records = [json.loads(row.message) for row in caplog.records if row.name == 'platform.performance']
+    assert {record['kind'] for record in records} == {'event', 'window'}
+    logged_window = next(record for record in records if record['kind'] == 'window')
+    assert logged_window['name'] == 'zip.import_write'
+    assert logged_window['identity'] == {'task_id': 't1', 'attempt': 2}
+    assert logged_window['wall_end_ms'] >= logged_window['wall_start_ms']
+    assert logged_window['monotonic_end_ns'] > logged_window['monotonic_start_ns']
+    assert logged_window['duration_ms'] > 0
+    assert next(record for record in records if record['kind'] == 'event')['name'] == 'worker.task_claimed'

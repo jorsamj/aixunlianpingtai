@@ -446,7 +446,7 @@ def _auth_test_bypass_enabled() -> bool:
     return ALLOW_MULTIPLE_PROJECTS_FOR_TESTS and isolated_test_access_enabled(DATA_DIR)
 
 
-from platform_core.performance_diagnostics import PerformanceDiagnosticsMiddleware, stage as performance_stage, count as performance_count, measure as performance_measure, observe_duration as performance_observe
+from platform_core.performance_diagnostics import PerformanceDiagnosticsMiddleware, stage as performance_stage, count as performance_count, measure as performance_measure, observe_duration as performance_observe, window as performance_window
 app.add_middleware(PerformanceDiagnosticsMiddleware)
 
 
@@ -4578,7 +4578,10 @@ def _plain_upload_commit_sync(
         with _storage_source_fence():
             _plain_upload_assert_source_generation(storage_source_id, source_generation)
             material_commit_started = True
-            committed = _v50_end_image_batch(save=True)
+            # Opt-in only: wall+monotonic bounds of the actual Material/Annotation
+            # Owner commit, distinct from the browser HTTP request window.
+            with performance_window("upload.owner.write"):
+                committed = _v50_end_image_batch(save=True)
         if committed:
             committed_by_id = {str(item.get("id")): item for item in committed}
             uploaded = [dict(committed_by_id.get(str(item.get("id"))) or item) for item in uploaded]

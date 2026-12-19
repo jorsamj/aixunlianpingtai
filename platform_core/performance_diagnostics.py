@@ -9,7 +9,7 @@ import os
 import random
 import re
 import sqlite3
-from time import perf_counter
+from time import perf_counter, perf_counter_ns, time_ns
 from uuid import uuid4
 
 
@@ -94,6 +94,64 @@ def measure(name):
                      'file_read_ms' if name == 'file.read' else None)
         if aggregate:
             trace[aggregate] = (trace[aggregate] or 0.0) + elapsed
+
+
+def _emit_standalone(payload):
+    """Emit a fixed-shape process event only while the existing opt-in is on."""
+    if os.environ.get('MC_PERFORMANCE_DIAGNOSTICS') != '1':
+        return
+    import json
+    _logger.setLevel(logging.INFO)
+    if not _logger.hasHandlers():
+        _logger.addHandler(logging.StreamHandler())
+    _logger.info(json.dumps(payload, separators=(',', ':')))
+
+
+def mark(name, identity=None):
+    """Record an alignment point (wall ns/ms + process monotonic ns) if opted in."""
+    trace = _current.get()
+    if trace is None and os.environ.get('MC_PERFORMANCE_DIAGNOSTICS') != '1':
+        return
+    event = {'kind': 'event', 'name': str(name), 'wall_ms': time_ns() / 1_000_000,
+             'monotonic_ns': perf_counter_ns()}
+    if identity is not None:
+        event['identity'] = {str(key): value for key, value in dict(identity).items()}
+    if trace is not None:
+        trace['events'].append(event)
+    else:
+        _emit_standalone(event)
+
+
+@contextmanager
+def window(name, identity=None):
+    """Measure an actual operation with both epoch-wall and monotonic endpoints."""
+    trace = _current.get()
+    if trace is None and os.environ.get('MC_PERFORMANCE_DIAGNOSTICS') != '1':
+        yield None
+        return
+    started_monotonic = perf_counter_ns()
+    started_wall = time_ns()
+    item = {'kind': 'window', 'name': str(name), 'completed': False,
+            'wall_start_ms': started_wall / 1_000_000,
+            'monotonic_start_ns': started_monotonic}
+    if identity is not None:
+        item['identity'] = {str(key): value for key, value in dict(identity).items()}
+    succeeded = False
+    try:
+        yield item
+        succeeded = True
+    finally:
+        ended_monotonic = perf_counter_ns()
+        ended_wall = time_ns()
+        elapsed = (ended_monotonic - started_monotonic) / 1_000_000
+        item.update(completed=succeeded, wall_end_ms=ended_wall / 1_000_000,
+                    monotonic_end_ns=ended_monotonic, duration_ms=round(elapsed, 3))
+        if trace is not None:
+            trace['counts'][str(name) + '.calls'] += 1
+            trace['stages_ms'][str(name)] += elapsed
+            trace['windows'].append(item)
+        else:
+            _emit_standalone(item)
 
 
 class _TimedCursor(sqlite3.Cursor):
@@ -215,6 +273,7 @@ class PerformanceDiagnosticsMiddleware:
         if not _logger.hasHandlers(): _logger.addHandler(logging.StreamHandler())
         trace={'request_id':uuid4().hex,'endpoint':endpoint,'method':scope.get('method',''),
                'counts':Counter(),'stages_ms':Counter(), 'request_bytes':0, 'response_bytes':0,
+               'windows':[], 'events':[],
                'sql_scope':'instrumented_repository_connections',
                'sqlite_lock_wait_ms':None, 'sql_cumulative_ms':None,
                'external_http_ms':None, 'file_read_ms':None, 'external_process_ms':None}

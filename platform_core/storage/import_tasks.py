@@ -18,6 +18,7 @@ from platform_core.material_repository import MaterialRepository
 from platform_core.annotation_repository import AnnotationRepository
 from platform_core.annotations import annotation_summary
 from platform_core.labels import active_project_label_ids, label_governance_fence
+from platform_core.performance_diagnostics import window as performance_window
 from platform_core.secrets import KeyringSecretStore, SecretCredentialStore
 from platform_core.task_runtime import ArtifactStore, TaskKind, TaskStatus
 
@@ -481,6 +482,8 @@ class StorageImportHandler:
         # Stage timings make a slow ZIP import diagnosable without guessing. This
         # artifact is best-effort diagnostics: it never changes the task result.
         timings: dict[str, float] = {}
+        windows: list[dict[str, Any]] = []
+        identity = {"task_id": context.task.task_id, "attempt": int(context.task.attempt)}
         started = time.perf_counter()
 
         def mark(stage: str) -> None:
@@ -503,15 +506,19 @@ class StorageImportHandler:
             try:
                 context.artifacts.atomic_write_json(
                     context.task.task_id, "import-timings.json",
-                    {"schema_version": 2, "kind": "server_zip", "stages": dict(timings)},
+                    {"schema_version": 3 if windows else 2, "kind": "server_zip",
+                     "stages": dict(timings), **({"windows": list(windows)} if windows else {})},
                 )
             except Exception:
                 pass
 
         try:
-            _source, _provider, root, target_prefix, zip_path, archive = (
-                self._server_zip_source(context, request)
-            )
+            with performance_window("zip.resolve", identity) as observed:
+                if observed is not None:
+                    windows.append(observed)
+                _source, _provider, root, target_prefix, zip_path, archive = (
+                    self._server_zip_source(context, request)
+                )
             mark("resolve_ms")
             checkpoint = context.load_checkpoint()
             saved = checkpoint.get("zip_import")
@@ -526,9 +533,12 @@ class StorageImportHandler:
                         code="ZIP_CHECKPOINT_MISMATCH",
                         solution="Create a new import task instead of changing a running task.",
                     )
-                finalize_server_zip_publication(
-                    root, target_prefix, task_id=context.task.task_id,
-                )
+                with performance_window("zip.publish", identity) as observed:
+                    if observed is not None:
+                        windows.append(observed)
+                    finalize_server_zip_publication(
+                        root, target_prefix, task_id=context.task.task_id,
+                    )
                 mark("publish_ms")
             else:
                 completed = saved.get("completed_members")
@@ -589,14 +599,17 @@ class StorageImportHandler:
 
                 if context.cancel_requested():
                     return TaskStatus.CANCELLED, None
-                report = extract_server_zip(
-                    archive,
-                    root,
-                    target_prefix,
-                    task_id=context.task.task_id,
-                    completed=completed,
-                    on_progress=on_extract,
-                )
+                with performance_window("zip.extract", identity) as observed:
+                    if observed is not None:
+                        windows.append(observed)
+                    report = extract_server_zip(
+                        archive,
+                        root,
+                        target_prefix,
+                        task_id=context.task.task_id,
+                        completed=completed,
+                        on_progress=on_extract,
+                    )
                 mark("extract_ms")
                 state = {
                     "zip_path": zip_path,
@@ -614,15 +627,21 @@ class StorageImportHandler:
                 # This checkpoint precedes marker removal. A crash before it is
                 # recovered through the task-owned marker and verified records.
                 context.save_checkpoint({"stage": "published", "zip_import": state})
-                finalize_server_zip_publication(
-                    root, target_prefix, task_id=context.task.task_id,
-                )
+                with performance_window("zip.publish", identity) as observed:
+                    if observed is not None:
+                        windows.append(observed)
+                    finalize_server_zip_publication(
+                        root, target_prefix, task_id=context.task.task_id,
+                    )
                 mark("publish_ms")
 
             scan_request = dict(request)
             scan_request["prefix"] = target_prefix
             scan_request["recursive"] = bool(request.get("recursive", True))
-            status, result_ref = self._scan(context, scan_request)
+            with performance_window("zip.scan", identity) as observed:
+                if observed is not None:
+                    windows.append(observed)
+                status, result_ref = self._scan(context, scan_request)
             mark("scan_ms")
             return status, result_ref
         except ExtractionCancelled as error:
@@ -828,6 +847,8 @@ class StorageImportHandler:
         return publish
 
     def _index_confirmed(self, context, request):
+        identity = {"task_id": context.task.task_id, "attempt": int(context.task.attempt)}
+        windows: list[dict[str, Any]] = []
         confirmation = context.artifacts.read_json(
             context.task.task_id, "scan/confirmation.json", default=None,
         )
@@ -1029,24 +1050,27 @@ class StorageImportHandler:
             )
             if context.cancel_requested():
                 return TaskStatus.CANCELLED, None
-            with label_governance_fence(project_path):
-                commit_label_ids = _confirmed_import_label_ids(
-                    project_path, imported_annotation_scope,
-                )
-                for annotation in annotation_rows:
-                    for box in annotation.get("boxes") or []:
-                        code = str(box.get("label") or "").strip()
-                        class_id = commit_label_ids.get(code)
-                        if class_id is None:
-                            raise ValueError(
-                                "confirmed platform label is no longer active; "
-                                "resolve the label before retrying"
-                            )
-                        box["class_id"] = class_id
-                        if "canonical_project_class_id" in box:
-                            box["canonical_project_class_id"] = class_id
-                materials.upsert_many(records)
-                annotations.upsert_many(annotation_rows)
+            with performance_window("zip.import_write", identity) as observed:
+                if observed is not None:
+                    windows.append(observed)
+                with label_governance_fence(project_path):
+                    commit_label_ids = _confirmed_import_label_ids(
+                        project_path, imported_annotation_scope,
+                    )
+                    for annotation in annotation_rows:
+                        for box in annotation.get("boxes") or []:
+                            code = str(box.get("label") or "").strip()
+                            class_id = commit_label_ids.get(code)
+                            if class_id is None:
+                                raise ValueError(
+                                    "confirmed platform label is no longer active; "
+                                    "resolve the label before retrying"
+                                )
+                            box["class_id"] = class_id
+                            if "canonical_project_class_id" in box:
+                                box["canonical_project_class_id"] = class_id
+                    materials.upsert_many(records)
+                    annotations.upsert_many(annotation_rows)
             if context.cancel_requested():
                 return TaskStatus.CANCELLED, None
             store.record_annotation_outcomes(resolved)
@@ -1116,6 +1140,21 @@ class StorageImportHandler:
         context.artifacts.atomic_write_json(
             context.task.task_id, FINAL_RESULT_REF, final,
         )
+        if windows:
+            try:
+                timing_payload = context.artifacts.read_json(
+                    context.task.task_id, "import-timings.json", default={},
+                )
+                timing_payload = dict(timing_payload) if isinstance(timing_payload, dict) else {}
+                timing_payload["schema_version"] = 3
+                timing_payload["windows"] = [
+                    *list(timing_payload.get("windows") or []), *windows,
+                ]
+                context.artifacts.atomic_write_json(
+                    context.task.task_id, "import-timings.json", timing_payload,
+                )
+            except Exception:
+                pass
         return TaskStatus.SUCCEEDED, FINAL_RESULT_REF
 
     def run(self, context):

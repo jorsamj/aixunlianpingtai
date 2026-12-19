@@ -262,13 +262,39 @@ jobs:
         run: npm ci
       - name: Real Chrome refresh recovery
         run: npx playwright test tests/browser/zip-import-material-flow.spec.mjs tests/browser/zip-import-refresh-recovery.spec.mjs tests/browser/zip-label-presentation.spec.mjs tests/browser/uppy-zip-poc.spec.mjs tests/browser/material-upload-chunking.spec.mjs
+      - name: Install frontend SPA build dependencies
+        run: npm ci --prefix frontend
+      - name: Build the real Vue SPA and verify its local entry
+        run: |
+          npm run build --prefix frontend
+          test -s static/vue-app/index.html
+          entry="$(grep -oE 'src="/app/assets/[^"]+\.js"' static/vue-app/index.html | head -n1 | cut -d'"' -f2)"
+          test -n "$entry"
+          test -s "static/vue-app/${entry#/app/}"
+          echo "SPA entry verified: $entry"
+      - name: Install fixed CPU training probe dependencies
+        run: |
+          python -m pip install --disable-pip-version-check "torch==2.5.0+cpu" "torchvision==0.20.0+cpu" --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install --disable-pip-version-check "ultralytics==8.4.127"
+      - name: Verify fixed CPU training probe Python with isolated Ultralytics config
+        env:
+          OMP_NUM_THREADS: '2'
+          MKL_NUM_THREADS: '2'
+          YOLO_CONFIG_DIR: ${{ runner.temp }}/r22-ultralytics
+        run: python -c "import torch; import torchvision; import ultralytics; print(torch.__version__, ultralytics.__version__)"
       - name: Training page reads during real image ingestion and ZIP Worker execution
+        env:
+          OMP_NUM_THREADS: '2'
+          MKL_NUM_THREADS: '2'
         run: npx playwright test tests/browser/training-ingestion-read-baseline.spec.mjs --reporter=line
       - name: Preserve training ingestion baseline raw evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: training-ingestion-read-baseline-${{ github.event.pull_request.head.sha || github.sha }}
-          path: test-results/**/training-ingestion-baseline.json
+          path: |
+            test-results/training-ingestion-read-*/training-ingestion-baseline.json
+            test-results/training-ingestion-read-*/test-failed-*.png
+            test-results/training-ingestion-read-*/trace.zip
           if-no-files-found: ignore
           retention-days: 14

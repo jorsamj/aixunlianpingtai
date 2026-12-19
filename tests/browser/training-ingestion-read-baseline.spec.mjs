@@ -19,6 +19,41 @@ function parseServerTiming(value) {
   return stages;
 }
 
+function parseServerTraces(logs) {
+  const records = new Map();
+  for (const line of logs.join('').split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('{')) continue;
+    try {
+      const record = JSON.parse(trimmed);
+      if (record && typeof record.request_id === 'string' && typeof record.endpoint === 'string'
+          && Array.isArray(record.windows)) records.set(record.request_id, record);
+    } catch {}
+  }
+  return records;
+}
+
+function parseWorkerDiagnostics(stderr) {
+  const events = [], windows = [];
+  for (const line of String(stderr || '').split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('{')) continue;
+    try {
+      const record = JSON.parse(trimmed);
+      if (record?.kind === 'event' && typeof record.name === 'string') events.push(record);
+      else if (record?.kind === 'window' && typeof record.name === 'string') windows.push(record);
+    } catch {}
+  }
+  return {events, windows};
+}
+
+function sanitizeDiagnosticError(value) {
+  if (typeof value !== 'string' || !value.trim()) return null;
+  return value.split(/\r?\n/)[0]
+    .replace(/(?:[A-Za-z]:\\|\\\\)[^\s"'<>]+|\/[^\s"'<>]+/g, '<path>')
+    .slice(0, 240);
+}
+
 async function startServer(env) {
   const socket = createServer();
   await new Promise(resolve => socket.listen(0, '127.0.0.1', resolve));
@@ -42,11 +77,11 @@ async function startServer(env) {
   return {origin, child, logs};
 }
 
-function startWorker(data, serverImportDir) {
+function startWorker(data, env) {
   const startedAt = Date.now();
   const child = spawn(PYTHON, ['task_worker.py', '--data-dir', data, '--roles', 'storage', '--once'], {
-    env: {...process.env, MC_TRAIN_DATA_DIR: data, MC_SERVER_IMPORT_DIR: serverImportDir,
-      MC_PLATFORM_VERSION: 'browser-test', MC_ALLOW_MULTIPLE_PROJECTS_FOR_TESTS: '1'},
+    env: {...env, MC_TRAIN_DATA_DIR: data, MC_PLATFORM_VERSION: 'browser-test',
+      MC_ALLOW_MULTIPLE_PROJECTS_FOR_TESTS: '1', MC_PERFORMANCE_DIAGNOSTICS: '1'},
     stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
   });
   let stdout = '', stderr = '';
@@ -74,12 +109,150 @@ async function createProject(request, origin, name) {
   return {projectId: project.id, algorithmId: algorithm.id};
 }
 
+async function checkSpaPreflight(browser, request, origin, info) {
+  const result = {ok: false, checkedAt: new Date().toISOString(), reason: null,
+    entry: null, moduleScripts: [], browser: null};
+  const reasons = [];
+  let context = null, page = null;
+  let requests = new Map(), apiRequests = [], consoleErrors = [], pageErrors = [], requestFailures = [];
+  let navigationStatus = null, navigationError = null, mounted = false, visibleText = '';
+  try {
+    const health = await request.get(origin + '/api/health', {timeout: 15000});
+    result.healthStatus = health.status();
+    if (health.status() !== 200) reasons.push(`SPA_PREFLIGHT_HEALTH_HTTP_${health.status()}`);
+    let scripts = [];
+    try {
+      const entryResponse = await request.get(origin + '/app/', {timeout: 15000});
+      const raw = await entryResponse.body();
+      const html = raw.toString('utf8');
+      scripts = [...html.matchAll(/<script\b[^>]*\bsrc=["']([^"']+\.js)["'][^>]*>/g)].map(match => match[1]);
+      result.entry = {status: entryResponse.status(), contentType: entryResponse.headers()['content-type'] || null,
+        bytes: raw.length, hasAppMount: /<div\b[^>]*\bid=["']app["']/.test(html), moduleScripts: scripts};
+      if (entryResponse.status() !== 200 || !result.entry.hasAppMount || !scripts.length) {
+        reasons.push(`SPA_ENTRY_INVALID: /app/ HTTP ${entryResponse.status()}, appMount=${result.entry.hasAppMount}, moduleScripts=${scripts.length}`);
+      }
+    } catch (error) {
+      reasons.push(`SPA_ENTRY_CHECK_ERROR: ${String(error?.message || error).slice(0, 500)}`);
+    }
+    for (const src of scripts) {
+      try {
+        if (!src.startsWith('/app/')) {
+          result.moduleScripts.push({src, ok: false, reason: 'not_local_to_app'});
+          continue;
+        }
+        const response = await request.get(origin + src, {timeout: 15000});
+        const body = await response.body();
+        result.moduleScripts.push({src, status: response.status(), bytes: body.length,
+          contentType: response.headers()['content-type'] || null,
+          javascript: /javascript|ecmascript/i.test(response.headers()['content-type'] || '')});
+      } catch (error) {
+        result.moduleScripts.push({src, ok: false, error: String(error?.message || error).slice(0, 300)});
+      }
+    }
+    if (scripts.length && (!result.moduleScripts.length || result.moduleScripts.some(script => !script.src?.startsWith('/app/')
+      || script.status !== 200 || !script.javascript || !script.bytes))) {
+      reasons.push('SPA_LOCAL_JS_INVALID: ' + JSON.stringify(result.moduleScripts));
+    }
+
+    context = await browser.newContext();
+    page = await context.newPage();
+    page.on('request', req => {
+      if (!req.url().startsWith(origin + '/api/')) return;
+      const row = {method: req.method(), pathname: new URL(req.url()).pathname,
+        startedAt: Date.now(), finishedAt: null, status: null};
+      requests.set(req, row);
+      apiRequests.push(row);
+    });
+    page.on('response', response => {
+      const row = requests.get(response.request());
+      if (row) { row.finishedAt = Date.now(); row.status = response.status(); }
+    });
+    page.on('requestfailed', req => {
+      if (req.url().startsWith(origin + '/api/') || req.url().startsWith(origin + '/app/'))
+        requestFailures.push({pathname: new URL(req.url()).pathname, failure: req.failure()?.errorText || 'requestfailed'});
+    });
+    page.on('pageerror', error => pageErrors.push(String(error?.message || error).slice(0, 500)));
+    page.on('console', message => {
+      if (message.type() === 'error') consoleErrors.push(String(message.text()).slice(0, 500));
+    });
+    try {
+      const navigation = await page.goto(origin + '/app/', {waitUntil: 'domcontentloaded', timeout: 20000});
+      navigationStatus = navigation?.status() ?? null;
+    } catch (error) {
+      navigationError = String(error?.message || error).slice(0, 500);
+    }
+    const deadline = Date.now() + 15000;
+    while (!navigationError && !reasons.length && Date.now() < deadline) {
+      try { mounted = await page.evaluate(() => Boolean(document.querySelector('.application-shell'))); }
+      catch {}
+      if (mounted) break;
+      await page.waitForTimeout(100);
+    }
+    if (reasons.length) {
+      await page.waitForTimeout(250);
+      try { mounted = await page.evaluate(() => Boolean(document.querySelector('.application-shell'))); } catch {}
+    }
+    await page.waitForTimeout(150);
+    try { visibleText = (await page.locator('body').innerText()).slice(0, 400); } catch {}
+    result.browser = {navigationStatus, navigationError, finalUrl: page.url(), mounted,
+      apiRequests: apiRequests.slice(0, 40),
+      consoleErrors: [...new Set(consoleErrors)].slice(0, 10),
+      pageErrors: [...new Set(pageErrors)].slice(0, 10),
+      requestFailures: requestFailures.slice(0, 10), visibleText};
+    if (navigationError) reasons.push(`SPA_BROWSER_NAVIGATION_FAILED: ${navigationError}`);
+    if (!mounted) reasons.push('SPA_MOUNT_MISSING: .application-shell not observed');
+    if (!apiRequests.length) reasons.push('SPA_REAL_API_MISSING: no /api/ request observed');
+    if (pageErrors.length) reasons.push(`SPA_PAGE_ERRORS: ${pageErrors.length}`);
+    result.ok = reasons.length === 0;
+    if (!result.ok) {
+      result.reason = reasons.join('; ');
+      try { await page.screenshot({path: info.outputPath('test-failed-preflight.png')}); } catch {}
+    }
+    await context.close();
+    return result;
+  } catch (error) {
+    result.reason = `SPA_PREFLIGHT_EXCEPTION: ${String(error?.message || error).slice(0, 1000)}`;
+    if (page) {
+      try { await page.screenshot({path: info.outputPath('test-failed-preflight.png')}); } catch {}
+    }
+    if (context) { try { await context.close(); } catch {} }
+    return result;
+  }
+}
+
 async function measureAction(context, origin, scenario, action, hashPath, ready) {
   const page = await context.newPage();
   const startedAt = Date.now();
+  if (action === 'create') {
+    await page.addInitScript(() => {
+      const samples = {shellVisibleAt: null, configOperableAt: null, submitVerifiableAt: null};
+      window.__trainingCreateBaselineSamples = samples;
+      const visible = element => Boolean(element && element.getClientRects().length
+        && getComputedStyle(element).visibility !== 'hidden');
+      const timer = setInterval(() => {
+        const shell = document.querySelector('.native-training-create');
+        if (samples.shellVisibleAt == null && visible(shell)) samples.shellVisibleAt = Date.now();
+        const layout = document.querySelector('.training-layout');
+        if (samples.configOperableAt == null && visible(layout)) {
+          const controls = [...layout.querySelectorAll(
+            'button:not([disabled]), input:not([disabled]):not([type=hidden]), textarea:not([disabled]), select:not([disabled])',
+          )];
+          if (controls.some(element => visible(element) && !/核验并创建训练/.test(element.textContent || '')))
+            samples.configOperableAt = Date.now();
+        }
+        const submit = [...document.querySelectorAll('button')]
+          .find(element => element.textContent?.trim() === '核验并创建训练');
+        if (samples.submitVerifiableAt == null && visible(submit) && !submit.disabled
+          && submit.getAttribute('aria-disabled') !== 'true') samples.submitVerifiableAt = Date.now();
+        if (Object.values(samples).every(Number.isFinite)) clearInterval(timer);
+      }, 20);
+      window.addEventListener('beforeunload', () => clearInterval(timer), {once: true});
+    });
+  }
   const pending = new Map();
   const work = [];
   const samples = [];
+  let deviceRuntime = null;
   page.on('request', request => {
     if (!request.url().startsWith(origin + '/api/')) return;
     const url = new URL(request.url());
@@ -90,19 +263,40 @@ async function measureAction(context, origin, scenario, action, hashPath, ready)
     const base = pending.get(request);
     if (!base) return;
     samples.push({...base, finishedAt: Date.now(), status: null, failure: request.failure()?.errorText || 'requestfailed',
-      bytes: null, serverTiming: null});
+      bytes: null, serverTiming: null, serverRequestId: null});
     pending.delete(request);
   });
   page.on('response', response => {
     const request = response.request();
     const base = pending.get(request);
     if (!base) return;
-    const finishedAt = Date.now();
     work.push((async () => {
-      let bytes = null;
-      try { bytes = (await response.body()).length; } catch {}
+      let bytes = null, finishedAt = Date.now();
+      try {
+        const body = await response.body();
+        bytes = body.length;
+        finishedAt = Date.now();
+        if (new URL(response.url()).pathname.endsWith('/training-devices')) {
+          let payload = null;
+          try { payload = JSON.parse(body.toString('utf8')); } catch {}
+          if (payload && typeof payload === 'object') {
+            const options = Array.isArray(payload.options) ? payload.options : [];
+            const cpu = options.find(option => option && option.id === 'cpu');
+            deviceRuntime = {readCompletedAt: finishedAt, status: response.status(),
+              ok: payload.ok === true, torchVersion: payload.torch_version ?? null,
+              ultralyticsVersion: payload.ultralytics_version ?? null,
+              cudaAvailable: payload.cuda_available === true,
+              deviceCount: Number(payload.device_count) || 0,
+              cpuAvailable: cpu?.available === true, cpuOptionPresent: Boolean(cpu),
+              recommended: payload.recommended ?? null,
+              errorSummary: sanitizeDiagnosticError(payload.error)};
+          }
+        }
+      } catch {}
+      const headers = response.headers();
       samples.push({...base, finishedAt, status: response.status(), failure: null, bytes,
-        serverTiming: parseServerTiming(response.headers()['server-timing'] || '')});
+        serverRequestId: headers['x-request-id'] || null,
+        serverTiming: parseServerTiming(headers['server-timing'] || '')});
       pending.delete(request);
     })());
   });
@@ -114,16 +308,36 @@ async function measureAction(context, origin, scenario, action, hashPath, ready)
     error = String(cause?.message || cause);
     try { errorBody = (await page.locator('body').innerText()).slice(0, 2000); } catch {}
   }
-  const readyAt = Date.now();
+  let readyAt = Date.now();
+  let createSamples = null;
+  if (action === 'create' && error === null) {
+    await page.waitForFunction(() => window.__trainingCreateBaselineSamples
+      && Number.isFinite(window.__trainingCreateBaselineSamples.submitVerifiableAt),
+    {timeout: 1000}).catch(() => {});
+    try { createSamples = await page.evaluate(() => window.__trainingCreateBaselineSamples || null); } catch {}
+    if (Number.isFinite(createSamples?.submitVerifiableAt)) readyAt = createSamples.submitVerifiableAt;
+  }
   await page.waitForTimeout(100);
   await Promise.all(work);
   for (const base of pending.values()) {
     samples.push({...base, finishedAt: null, status: null, failure: 'still_pending_at_measurement_end',
-      bytes: null, serverTiming: null});
+      bytes: null, serverTiming: null, serverRequestId: null});
   }
+  const at = value => Number.isFinite(value) ? {absoluteMs: value, relativeMs: Number((value - startedAt).toFixed(3))} : null;
+  const lifecycle = action === 'create' && createSamples ? {
+    startedAt, shellVisible: at(createSamples.shellVisibleAt),
+    configOperable: at(createSamples.configOperableAt),
+    deviceReadCompleted: deviceRuntime ? at(deviceRuntime.readCompletedAt) : null,
+    submitVerifiable: at(createSamples.submitVerifiableAt),
+    deviceRuntime,
+    statesObserved: {shellVisible: createSamples.shellVisibleAt !== null,
+      configOperable: createSamples.configOperableAt !== null,
+      deviceReadCompleted: deviceRuntime !== null,
+      submitVerifiable: createSamples.submitVerifiableAt !== null},
+  } : null;
   await page.close();
   return {scenario, action, error, errorBody, startedAt, readyAt, actionableMs: readyAt - startedAt,
-    samples: samples.sort((a, b) => a.startedAt - b.startedAt)};
+    lifecycle, deviceRuntime, samples: samples.sort((a, b) => a.startedAt - b.startedAt)};
 }
 
 async function measureScenario(browser, origin, {projectId, algorithmId}, scenario) {
@@ -150,12 +364,207 @@ async function measureScenario(browser, origin, {projectId, algorithmId}, scenar
 }
 
 function overlapSummary(actions, windows) {
+  const usable = windows.filter(window => Number.isFinite(window.wall_start_ms)
+    && Number.isFinite(window.wall_end_ms) && window.wall_start_ms < window.wall_end_ms
+    && window.completed !== false);
   const rows = actions.flatMap(action => action.samples.filter(sample =>
     Number.isFinite(sample.startedAt) && Number.isFinite(sample.finishedAt)
-    && windows.some(window => sample.startedAt < window.endedAt && sample.finishedAt > window.startedAt)
+    && usable.some(window => sample.startedAt < window.wall_end_ms && sample.finishedAt > window.wall_start_ms)
   ).map(sample => ({action: action.action, method: sample.method, pathname: sample.pathname,
     startedAt: sample.startedAt, finishedAt: sample.finishedAt, status: sample.status})));
-  return {windows, count: rows.length, readRequests: rows};
+  return {windows: usable, count: rows.length, readRequests: rows};
+}
+
+function buildWorkerLifetime(role, run, diagnostic) {
+  const event = name => diagnostic.events.find(entry => entry.name === name);
+  const entered = event('worker.process_entered');
+  const claimBegin = event('worker.claim_begin');
+  const claimed = diagnostic.events.find(entry => entry.name === 'worker.task_claimed'
+    && entry.identity?.task_id === TASK_ID);
+  const difference = (left, right) => Number.isFinite(left) && Number.isFinite(right)
+    ? Number((left - right).toFixed(3)) : null;
+  return {role, exit_code: run.code, spawned_at: run.startedAt, exited_at: run.endedAt,
+    process_entered_at: entered?.wall_ms ?? null, claim_begun_at: claimBegin?.wall_ms ?? null,
+    claimed_at: claimed?.wall_ms ?? null, claim_identity: claimed?.identity ?? null,
+    lifetime_ms: run.endedAt - run.startedAt,
+    spawn_to_process_entered_ms: difference(entered?.wall_ms, run.startedAt),
+    process_entered_to_claim_begin_ms: difference(claimBegin?.wall_ms, entered?.wall_ms),
+    claim_duration_ms: difference(claimed?.wall_ms, claimBegin?.wall_ms),
+    process_entered_to_exit_ms: difference(run.endedAt, entered?.wall_ms)};
+}
+
+function finalizeReport(report, logs) {
+  const traces = parseServerTraces(logs);
+  const uploadScenario = report.scenarios?.find(scenario => scenario.scenario === 'image-upload');
+  if (uploadScenario?.ingestion) {
+    const info = uploadScenario.ingestion;
+    for (const row of info.httpRequests || []) {
+      const trace = row.serverRequestId ? traces.get(row.serverRequestId) : null;
+      row.serverTrace = trace ? {request_id: trace.request_id, endpoint: trace.endpoint,
+        status_code: trace.status_code, request_bytes: trace.request_bytes,
+        response_bytes: trace.response_bytes, headers_ms: trace.headers_ms, total_ms: trace.total_ms,
+        sql_cumulative_ms: trace.sql_cumulative_ms ?? null,
+        sqlite_lock_wait_ms: trace.sqlite_lock_wait_ms ?? null,
+        stages_ms: trace.stages_ms, windows: trace.windows} : null;
+    }
+    uploadScenario.upload_http_window = (info.httpRequests || []).filter(row =>
+      Number.isFinite(row.startedAt) && Number.isFinite(row.finishedAt)).map(row => ({
+      request_id: row.serverRequestId || null, upload_request_id: row.batchId || null,
+      project_id: uploadScenario.projectId, method: 'POST',
+      pathname: `/api/projects/${uploadScenario.projectId}/images`,
+      wall_start_ms: row.startedAt, wall_end_ms: row.finishedAt,
+      duration_ms: row.finishedAt - row.startedAt, status: row.status,
+      response_bytes: row.responseBytes, server_headers_ms: row.serverTiming?.total ?? null,
+      server_total_ms: row.serverTrace?.total_ms ?? null,
+      sql_cumulative_ms: row.serverTrace?.sql_cumulative_ms ?? null,
+      sqlite_lock_wait_ms: row.serverTrace?.sqlite_lock_wait_ms ?? null,
+    }));
+    const ownerWrite = [];
+    for (const row of info.httpRequests || []) {
+      const trace = row.serverRequestId ? traces.get(row.serverRequestId) : null;
+      if (!trace) continue;
+      for (const observed of trace.windows || []) {
+        if (observed.name !== 'upload.owner.write' || observed.completed !== true) continue;
+        ownerWrite.push({...observed, server_request_id: trace.request_id,
+          upload_request_id: row.batchId || null, project_id: uploadScenario.projectId});
+      }
+    }
+    uploadScenario.upload_owner_write_window = ownerWrite;
+    uploadScenario.upload_clock_basis = 'epoch-ms wall on the same runner (browser Date.now vs server time_ns/1e6); monotonic fields are per-process perf_counter_ns deltas only';
+    uploadScenario.overlap_upload_http_window = overlapSummary(uploadScenario.actions, uploadScenario.upload_http_window);
+    uploadScenario.overlap_upload_owner_write_window = overlapSummary(uploadScenario.actions, ownerWrite);
+    uploadScenario.coarse_upload_http_handler_estimate_overlap = overlapSummary(
+      uploadScenario.actions,
+      (info.httpRequests || []).filter(row => Number.isFinite(row.finishedAt) && Number.isFinite(row.serverTiming?.total))
+        .map(row => ({wall_start_ms: row.finishedAt - row.serverTiming.total, wall_end_ms: row.finishedAt, completed: true})),
+    );
+    uploadScenario.coarse_upload_http_handler_estimate_overlap.notBusinessEvidence = true;
+  }
+
+  const zipScenario = report.scenarios?.find(scenario => scenario.scenario === 'zip-worker');
+  if (zipScenario?.ingestion) {
+    const info = zipScenario.ingestion;
+    const scanDiagnostic = parseWorkerDiagnostics(info.scanWorker.stderr || '');
+    const workDiagnostic = parseWorkerDiagnostics(info.workWorker.stderr || '');
+    info.workerDiagnostics = {scan: scanDiagnostic, work: workDiagnostic};
+    delete info.scanWorker.stderr;
+    delete info.workWorker.stderr;
+    zipScenario.zip_worker_lifetime = [
+      buildWorkerLifetime('scan', info.scanWorker, scanDiagnostic),
+      buildWorkerLifetime('work', info.workWorker, workDiagnostic),
+    ];
+    zipScenario.zip_worker_clock_basis = 'epoch-ms wall from Node spawn and Python time_ns/1e6; per-process monotonic_ns and duration_ms from perf_counter_ns';
+    const byWall = new Map();
+    const addWindow = raw => {
+      if (!raw || raw.completed !== true) return;
+      const key = `${raw.name}|${raw.wall_start_ms}`;
+      if (!byWall.has(key)) byWall.set(key, {...raw,
+        worker_role: raw.name === 'zip.import_write' ? 'work' : 'scan',
+        clock_basis: 'server time_ns/1e6 epoch wall; perf_counter_ns duration'});
+    };
+    for (const raw of info.timings.windows || []) addWindow(raw);
+    for (const raw of [...scanDiagnostic.windows, ...workDiagnostic.windows]) addWindow(raw);
+    const phaseWindows = [...byWall.values()].filter(raw =>
+      raw.identity?.task_id === TASK_ID && Number.isInteger(raw.identity?.attempt));
+    for (const lifetime of zipScenario.zip_worker_lifetime) {
+      if (Number.isFinite(lifetime.spawned_at) && Number.isFinite(lifetime.process_entered_at)
+        && lifetime.process_entered_at > lifetime.spawned_at) {
+        phaseWindows.push({kind: 'derived_window', name: 'zip.worker_process_startup',
+          worker_role: lifetime.role, wall_start_ms: lifetime.spawned_at,
+          wall_end_ms: lifetime.process_entered_at,
+          duration_ms: Number((lifetime.process_entered_at - lifetime.spawned_at).toFixed(3)),
+          completed: true, source: 'Node spawn -> worker.process_entered'});
+      }
+      if (Number.isFinite(lifetime.claim_begun_at) && Number.isFinite(lifetime.claimed_at)
+        && lifetime.claimed_at > lifetime.claim_begun_at) {
+        phaseWindows.push({kind: 'derived_window', name: 'zip.worker_claim',
+          worker_role: lifetime.role, wall_start_ms: lifetime.claim_begun_at,
+          wall_end_ms: lifetime.claimed_at,
+          duration_ms: Number((lifetime.claimed_at - lifetime.claim_begun_at).toFixed(3)),
+          completed: true, source: 'worker.claim_begin -> worker.task_claimed',
+          claim_identity: lifetime.claim_identity});
+      }
+    }
+    const scanCycle = phaseWindows.find(raw => raw.name === 'zip.scan');
+    const confirmedAt = Date.parse(info.confirmation.confirmed_at || '');
+    const scanWaitedFrom = Math.max(scanCycle?.wall_end_ms ?? NaN,
+      info.scanWorker?.endedAt ?? NaN);
+    if (Number.isFinite(scanWaitedFrom) && Number.isFinite(confirmedAt) && confirmedAt >= scanWaitedFrom) {
+      phaseWindows.push({kind: 'derived_window', name: 'zip.awaiting_confirmation',
+        worker_role: 'between_workers', wall_start_ms: scanWaitedFrom,
+        wall_end_ms: confirmedAt, duration_ms: Number((confirmedAt - scanWaitedFrom).toFixed(3)),
+        completed: true, source: 'max(zip.scan.wall_end_ms, scanWorker.exit) -> confirmation.confirmed_at'});
+    }
+    zipScenario.zip_import_phase_windows = phaseWindows;
+    const byPhase = {};
+    for (const name of [...new Set(phaseWindows.map(raw => raw.name))]) {
+      byPhase[name] = overlapSummary(zipScenario.actions, phaseWindows.filter(raw => raw.name === name));
+    }
+    zipScenario.overlap_zip_import_phase_windows = byPhase;
+    const workLifetime = zipScenario.zip_worker_lifetime.find(raw => raw.role === 'work');
+    zipScenario.coarse_zip_worker_lifetime_overlap = workLifetime ? overlapSummary(zipScenario.actions,
+      [{wall_start_ms: workLifetime.spawned_at, wall_end_ms: workLifetime.exited_at, completed: true}]) : null;
+    if (zipScenario.coarse_zip_worker_lifetime_overlap)
+      zipScenario.coarse_zip_worker_lifetime_overlap.notBusinessEvidence = true;
+  }
+  report.clockBasis = {
+    wall: 'epoch milliseconds: browser Date.now and server time_ns()/1e6 on the same runner',
+    monotonic: 'perf_counter_ns process-local start/end; duration_ms only, not compared across processes',
+  };
+  const samples = (report.scenarios || []).flatMap(scenario => (scenario.actions || []).flatMap(action => action.samples || []));
+  const createActions = (report.scenarios || []).map(scenario =>
+    ({scenario: scenario.scenario, action: scenario.actions?.find(action => action.action === 'create') || null}));
+  const upload = report.scenarios?.find(scenario => scenario.scenario === 'image-upload');
+  const zip = report.scenarios?.find(scenario => scenario.scenario === 'zip-worker');
+  const uploadBusinessCount = upload?.overlap_upload_owner_write_window?.count ?? 0;
+  const zipBusinessCount = zip?.overlap_zip_import_phase_windows?.['zip.import_write']?.count ?? 0;
+  report.summary = {
+    perAction: ['algorithms', 'tasks', 'create'].map(action => {
+      const values = (report.scenarios || []).map(scenario => scenario.actions?.find(row => row.action === action)?.actionableMs ?? null);
+      const finite = values.filter(Number.isFinite);
+      return {action, valuesMs: values, minMs: finite.length ? Math.min(...finite) : null,
+        maxMs: finite.length ? Math.max(...finite) : null};
+    }),
+    lifecycle: createActions.map(({scenario, action}) => ({scenario,
+      lifecycle: action?.lifecycle || null, action_observed: Boolean(action),
+      action_error: action?.error ?? null})),
+    requestOutcomes: {apiSamples: samples.length,
+      status2xx: samples.filter(row => Number.isInteger(row.status) && row.status >= 200 && row.status < 300).length,
+      statusOther: samples.filter(row => Number.isInteger(row.status) && row.status >= 400).length,
+      requestFailed: samples.filter(row => row.failure && row.failure !== 'still_pending_at_measurement_end').length,
+      stillPendingAtMeasurementEnd: samples.filter(row => row.failure === 'still_pending_at_measurement_end').length,
+      nonSuccess: samples.filter(row => row.failure || !Number.isInteger(row.status) || row.status < 200 || row.status >= 300)
+        .map(row => ({action: row.action, method: row.method, pathname: row.pathname, status: row.status, failure: row.failure}))},
+    overlap: {
+      upload_http_window: upload?.overlap_upload_http_window?.count ?? null,
+      upload_owner_write_window: upload ? uploadBusinessCount : null,
+      zip_worker_lifetime: zip?.coarse_zip_worker_lifetime_overlap?.count ?? null,
+      zip_import_phase_windows: zip ? Object.fromEntries(Object.entries(zip.overlap_zip_import_phase_windows || {})
+        .map(([name, value]) => [name, value.count])) : null,
+    },
+    overlapValidity: {image: uploadBusinessCount > 0, zip: zipBusinessCount > 0},
+    deviceRuntime: createActions.map(({scenario, action}) => ({scenario,
+      status: action?.deviceRuntime?.ok === true && action?.deviceRuntime?.cpuAvailable === true ? 'CPU_DEVICE_RUNTIME_OK' : 'DEVICE_RUNTIME_UNAVAILABLE',
+      observed: action?.deviceRuntime || null})),
+    acceptance: {
+      spaPreflight: report.preflight?.ok === true,
+      threeScenarios: (report.scenarios || []).length === 3,
+      actionsWithoutObservedError: (report.scenarios || []).length === 3
+        && report.scenarios.every(scenario => (scenario.actions || []).length === 3
+          && scenario.actions.every(action => action.error === null)),
+      createLifecycleObserved: createActions.length === 3
+        && createActions.every(({action}) => action?.lifecycle?.statesObserved?.shellVisible === true
+          && action?.lifecycle?.statesObserved?.configOperable === true
+          && action?.lifecycle?.statesObserved?.deviceReadCompleted === true
+          && action?.lifecycle?.statesObserved?.submitVerifiable === true),
+      deviceRuntimeOk: createActions.length === 3
+        && createActions.every(({action}) => action?.deviceRuntime?.ok === true
+          && action?.deviceRuntime?.cpuAvailable === true),
+    },
+  };
+  report.summary.overlapValidity.image = report.summary.overlapValidity.image === true;
+  report.summary.overlapValidity.zip = report.summary.overlapValidity.zip === true;
+  return report;
 }
 
 test('training page reads under idle, real image ingestion and real ZIP Worker execution', async ({browser, request}, info) => {
@@ -166,16 +575,20 @@ test('training page reads under idle, real image ingestion and real ZIP Worker e
     MC_ALLOW_MULTIPLE_PROJECTS_FOR_TESTS: '1', MC_PERFORMANCE_DIAGNOSTICS: '1',
     MC_SERVER_IMPORT_DIR: serverImportDir, YOLO_CONFIG_DIR: join(data, 'ultralytics')};
   const {origin, child, logs} = await startServer(env);
-  const report = {schema: 'training-ingestion-read-baseline/v2', baselineSha:
+  const report = {schema: 'training-ingestion-read-baseline/v3', baselineSha:
     execFileSync('git', ['rev-parse', 'HEAD'], {encoding: 'utf8'}).trim(),
     version: readFileSync('VERSION.txt', 'utf8').trim(),
     environment: {platform: process.platform, arch: process.arch, node: process.version,
       cpus: os.cpus().length, browser: browser.version(), diagnosticsOptIn: true},
     fixture: {projects: 3, algorithmsPerProject: 1, initialMaterials: 0, initialTrainingTasks: 0,
       uploadImages: Number(process.env.MC_BASELINE_UPLOAD_IMAGES || 80), zipImages: ZIP_IMAGES},
-    scenarios: []};
+    preflight: null, failure: null, scenarios: []};
 
+  let testFailure = null;
   try {
+    report.preflight = await checkSpaPreflight(browser, request, origin, info);
+    if (!report.preflight.ok) throw new Error(`SPA_PREFLIGHT_FAILED: ${report.preflight.reason}`);
+
     // 1. Idle: a fresh project with the same algorithm, history and browser configuration.
     const idle = await createProject(request, origin, '并发基线-空闲');
     const idleActions = await measureScenario(browser, origin, idle, 'idle');
@@ -205,9 +618,11 @@ test('training page reads under idle, real image ingestion and real ZIP Worker e
     }));
     const uploadHttp = [];
     const uploadRequests = new Map();
+    const uploadResponseWork = [];
     uploadPage.on('request', req => {
       if (req.method() === 'POST' && new URL(req.url()).pathname === `/api/projects/${upload.projectId}/images`) {
-        const row = {startedAt: Date.now(), finishedAt: null, status: null, serverTiming: null, responseBytes: null};
+        const row = {startedAt: Date.now(), finishedAt: null, status: null, serverTiming: null,
+          responseBytes: null, serverRequestId: null, batchId: null, uploadRequestId: null};
         uploadRequests.set(req, row);
         uploadHttp.push(row);
       }
@@ -217,8 +632,13 @@ test('training page reads under idle, real image ingestion and real ZIP Worker e
       if (!row) return;
       row.finishedAt = Date.now(); row.status = resp.status();
       row.serverTiming = parseServerTiming(resp.headers()['server-timing'] || '');
+      row.serverRequestId = resp.headers()['x-request-id'] || null;
       const length = Number(resp.headers()['content-length']);
       row.responseBytes = Number.isFinite(length) ? length : null;
+      uploadResponseWork.push(resp.json().then(payload => {
+        row.batchId = typeof payload?.batch_id === 'string' ? payload.batch_id : null;
+        row.uploadRequestId = row.batchId;
+      }).catch(() => {}));
     });
     await uploadPage.locator('.uppy-Dashboard input[type=file]').first().setInputFiles(uploadFiles);
     const uploadButton = uploadPage.locator('.uppy-StatusBar-actionBtn--upload');
@@ -247,9 +667,12 @@ test('training page reads under idle, real image ingestion and real ZIP Worker e
         elapsedSeconds: receipt.upload_elapsed_seconds ?? null,
         itemsReturned: (receipt.items || []).length});
     }
+    await Promise.all(uploadResponseWork);
+    for (const row of uploadHttp) {
+      const receipt = receipts.find(item => item.requestId === row.batchId || item.requestId === row.uploadRequestId);
+      if (receipt) row.uploadRequestId = receipt.requestId;
+    }
     const materialPage = await (await request.get(`${origin}/api/v61/projects/${upload.projectId}/materials?reader_view=true&page=1&page_size=48`)).json();
-    const uploadHttpWindows = uploadHttp.filter(row => row.finishedAt !== null && Number.isFinite(row.serverTiming?.total))
-      .map(row => ({startedAt: row.finishedAt - row.serverTiming.total, endedAt: row.finishedAt}));
     const uploadInfo = {startedAt: uploadHttp[0]?.startedAt ?? null, finishedAt: uploadHttp.at(-1)?.finishedAt ?? null,
       httpRequests: uploadHttp, receipts,
       successfulMembers: receipts.reduce((sum, row) => sum + row.manifestMembers, 0),
@@ -258,7 +681,6 @@ test('training page reads under idle, real image ingestion and real ZIP Worker e
       materialSampleIds: (materialPage.items || []).slice(0, 5).map(item => item.id)};
     const uploadScenario = report.scenarios.find(s => s.scenario === 'image-upload');
     uploadScenario.ingestion = uploadInfo;
-    uploadScenario.overlapWithOwnerHandler = overlapSummary(uploadScenario.actions, uploadHttpWindows);
     await uploadContext.close();
     console.log('BASELINE_UPLOAD', JSON.stringify(uploadInfo));
 
@@ -268,13 +690,13 @@ test('training page reads under idle, real image ingestion and real ZIP Worker e
     const common = ['tools/seed_server_zip_baseline_fixture.py', '--data-dir', data,
       '--project-id', zip.projectId, '--task-id', TASK_ID, '--images', String(ZIP_IMAGES)];
     execFileSync(PYTHON, [...common, '--action', 'seed'], {env, stdio: 'ignore'});
-    const scanWorker = startWorker(data, serverImportDir);
+    const scanWorker = startWorker(data, env);
     const scanRun = await scanWorker.promise;
     const taskUrl = `${origin}/api/v62/projects/${zip.projectId}/tasks/${TASK_ID}`;
     await expect.poll(async () => (await (await request.get(taskUrl)).json()).status, {timeout: 30000})
       .toBe('AWAITING_CONFIRMATION');
     execFileSync(PYTHON, [...common, '--action', 'confirm'], {env, stdio: 'ignore'});
-    const workWorker = startWorker(data, serverImportDir);
+    const workWorker = startWorker(data, env);
     const zipActions = await measureScenario(browser, origin, zip, 'zip-worker');
     const workRun = await workWorker.promise;
     await expect.poll(async () => (await (await request.get(taskUrl)).json()).status, {timeout: 60000})
@@ -286,9 +708,10 @@ test('training page reads under idle, real image ingestion and real ZIP Worker e
     const scanFinal = JSON.parse(readFileSync(join(artifactRoot, 'scan', 'final.json'), 'utf8'));
     const confirmation = JSON.parse(readFileSync(join(artifactRoot, 'scan', 'confirmation.json'), 'utf8'));
     const zipMaterials = await (await request.get(`${origin}/api/v61/projects/${zip.projectId}/materials?reader_view=true&page=1&page_size=48`)).json();
-    const zipInfo = {taskId: TASK_ID, scanWorker: {exitCode: scanRun.code, startedAt: scanRun.startedAt, endedAt: scanRun.endedAt},
+    const zipInfo = {taskId: TASK_ID, scanWorker: {exitCode: scanRun.code, startedAt: scanRun.startedAt, endedAt: scanRun.endedAt,
+      stderr: scanRun.stderr},
       workWorker: {exitCode: workRun.code, startedAt: workRun.startedAt, endedAt: workRun.endedAt,
-        stdoutTail: workRun.stdout.slice(-1000), stderrTail: workRun.stderr.slice(-1000)},
+        stderr: workRun.stderr},
       terminalStatus: finalTask.status, terminalTask: finalTask,
       timings, timingsOrigin: 'scan/extract/publish import-timings.json retained after the second Worker run',
       scanResult, scanFinal, confirmation,
@@ -296,46 +719,38 @@ test('training page reads under idle, real image ingestion and real ZIP Worker e
       materialTotal: zipMaterials.total,
       materialSampleIds: (zipMaterials.items || []).slice(0, 5).map(item => item.id)};
     const zipScenario = {scenario: 'zip-worker', projectId: zip.projectId, algorithmId: zip.algorithmId,
-      actions: zipActions, ingestion: zipInfo,
-      overlapWithWorkerProcess: overlapSummary(zipActions, [{startedAt: workRun.startedAt, endedAt: workRun.endedAt}])};
-    zipScenario.overlapWithWorkerProcess.processIncludes = 'task_worker.py startup + task claim + real import/index execution until exit';
+      actions: zipActions, ingestion: zipInfo};
     report.scenarios.push(zipScenario);
     console.log('BASELINE_ZIP', JSON.stringify({scenario: 'zip-worker', scanMs: scanRun.endedAt - scanRun.startedAt,
       workMs: workRun.endedAt - workRun.startedAt, taskStatus: finalTask.status,
       actions: zipActions.map(a => ({action: a.action, actionableMs: a.actionableMs, error: a.error, requests: a.samples.length})),
       timings: timings.stages, materialTotal: zipMaterials.total}));
+  } catch (error) {
+    testFailure = error;
+    report.failure = {name: error?.name || 'Error',
+      message: String(error?.message || error).slice(0, 3000)};
   } finally {
-    child.kill();
+    let reportError = null;
+    try {
+      finalizeReport(report, logs);
+      const out = info.outputPath('training-ingestion-baseline.json');
+      writeFileSync(out, JSON.stringify(report, null, 2));
+      await info.attach('training-ingestion-baseline',
+        {body: JSON.stringify(report, null, 2), contentType: 'application/json'});
+      console.log('BASELINE_SUMMARY', JSON.stringify(report.summary));
+    } catch (error) {
+      reportError = error;
+      console.error('BASELINE_REPORT_ERROR', String(error?.message || error));
+    }
+    try { child.kill(); } catch {}
+    if (!testFailure && reportError) testFailure = reportError;
   }
-  const actionNames = ['algorithms', 'tasks', 'create'];
-  report.summary = {
-    perAction: actionNames.map(action => {
-      const values = report.scenarios.map(scenario => scenario.actions.find(row => row.action === action)?.actionableMs ?? null);
-      const finite = values.filter(Number.isFinite);
-      return {action, valuesMs: values, minMs: finite.length ? Math.min(...finite) : null,
-        maxMs: finite.length ? Math.max(...finite) : null};
-    }),
-    requestOutcomes: (() => {
-      const samples = report.scenarios.flatMap(scenario => scenario.actions.flatMap(action => action.samples));
-      return {apiSamples: samples.length,
-        status2xx: samples.filter(row => Number.isInteger(row.status) && row.status >= 200 && row.status < 300).length,
-        statusOther: samples.filter(row => Number.isInteger(row.status) && row.status >= 400).length,
-        requestFailed: samples.filter(row => row.failure && row.failure !== 'still_pending_at_measurement_end').length,
-        stillPendingAtMeasurementEnd: samples.filter(row => row.failure === 'still_pending_at_measurement_end').length,
-        nonSuccess: samples.filter(row => row.failure || !Number.isInteger(row.status) || row.status < 200 || row.status >= 300)
-          .map(row => ({action: row.action, method: row.method, pathname: row.pathname, status: row.status, failure: row.failure}))};
-    })(),
-    overlapValidity: {
-      image: report.scenarios.find(scenario => scenario.scenario === 'image-upload')?.overlapWithOwnerHandler?.count > 0,
-      zip: report.scenarios.find(scenario => scenario.scenario === 'zip-worker')?.overlapWithWorkerProcess?.count > 0,
-    },
-  };
-  const out = info.outputPath('training-ingestion-baseline.json');
-  writeFileSync(out, JSON.stringify(report, null, 2));
-  await info.attach('training-ingestion-baseline', {body: JSON.stringify(report, null, 2), contentType: 'application/json'});
-  console.log('BASELINE_SUMMARY', JSON.stringify(report.summary));
+  if (testFailure) throw testFailure;
+  expect(report.preflight?.ok).toBe(true);
   expect(report.scenarios).toHaveLength(3);
   expect(report.scenarios.flatMap(scenario => scenario.actions).every(action => action.error === null)).toBe(true);
-  expect(report.summary.overlapValidity.image).toBe(true);
-  expect(report.summary.overlapValidity.zip).toBe(true);
+  expect(report.summary.acceptance.deviceRuntimeOk, 'DEVICE_RUNTIME_UNAVAILABLE').toBe(true);
+  expect(report.summary.acceptance.createLifecycleObserved).toBe(true);
+  expect(report.summary.overlapValidity.image, 'INVALID_OVERLAP: upload.owner.write').toBe(true);
+  expect(report.summary.overlapValidity.zip, 'INVALID_OVERLAP: zip.import_write').toBe(true);
 });
