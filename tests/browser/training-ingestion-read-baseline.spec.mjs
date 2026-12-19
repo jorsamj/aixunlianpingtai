@@ -665,6 +665,11 @@ test('training page reads under idle, real image ingestion and real ZIP Worker e
     // sub-second time, so that wait made the read pages miss the real
     // owner writes. This is measurement scheduling only: no request,
     // workload, write window or overlap acceptance is delayed or weakened.
+    // This exact ordering passed hosted source 5214f539 (run 50511474182,
+    // artifact 17319655882) with real upload owner overlap=5 and ZIP
+    // import_write overlap=1 while config was usable well before device
+    // completion; the later mother-model test-only fix is unrelated to this
+    // measurement and must not invalidate its raw evidence.
     const uploadActionsPromise = measureScenario(browser, origin, upload, 'image-upload');
     await uploadButton.click();
     await expect.poll(() => uploadHttp[0]?.startedAt ?? null, {timeout: 30000}).not.toBeNull();
