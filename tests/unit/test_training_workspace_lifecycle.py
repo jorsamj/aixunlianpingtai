@@ -111,12 +111,34 @@ def test_automatic_archival_failure_is_visible_and_retries(tmp_path, monkeypatch
     assert service.maintain()['deleted'] == 1
 
 
-def test_diagnostic_retry_receipt_without_bundle_is_already_clean(tmp_path):
+def test_diagnostic_retry_receipt_without_scope_is_not_new_already_clean_evidence(tmp_path):
     service, _, artifacts, _ = workspace(tmp_path)
     service._record_maintenance_wait('t', 'retryable', ['REPORT_IMAGE_HASH_MISMATCH'])
     service._delete_detached(artifacts.artifact_path('t', 'work/bundle'))
-    assert service.cleanup('p', 't', actor='test')['status'] == 'already_clean'
-    assert artifacts.read_json('t', 'workspace-cleanup.json')['deleted_logical_bytes'] == 0
+    before = artifacts.artifact_path('t', 'workspace-cleanup.json').read_bytes()
+    with pytest.raises(RuntimeError, match='CLEANUP_RECEIPT_UNVERIFIED'):
+        service.cleanup('p', 't', actor='test')
+    assert artifacts.artifact_path('t', 'workspace-cleanup.json').read_bytes() == before
+
+
+def test_true_first_cleanup_with_no_receipt_and_both_paths_absent_registers_current_already_clean(tmp_path):
+    import shutil
+    service, repository, artifacts, _, _ = successful_workspace(tmp_path)
+    shutil.rmtree(artifacts.artifact_path("t", "work/bundle"))
+    assert not artifacts.artifact_path("t", "work/.bundle-reclaim").exists()
+    assert not artifacts.artifact_path("t", "workspace-cleanup.json").exists()
+    result = service.cleanup("p", "t", actor="first-operator")
+    assert result["status"] == "already_clean" and result["deleted_logical_bytes"] == 0
+    stored = artifacts.read_json("t", "workspace-cleanup.json")
+    assert stored["status"] == "already_clean" and stored["attempt"] == 1
+    assert stored["snapshot_id"] == "a" * 64 and stored["actor"] == "first-operator"
+    assert stored["deleted_logical_bytes"] == 0
+    actor = {"actor_id": "logged-in-user"}
+    app, client = _version_workspace_client(service, repository, artifacts, actor)
+    with client:
+        known = client.get("/api/v62/projects/p/training-tasks/algorithms/a/versions/v/workspace").json()["known_result"]
+        assert known["status"] == "already_clean" and known["attempt"] == 1
+        assert known["snapshot_id"] == "a" * 64
 
 
 
@@ -803,25 +825,122 @@ def test_version_workspace_receipt_binding_rejects_wrong_task_old_attempt_wrong_
         assert client.get(url).json()["known_result"] is None
 
 
-def test_version_workspace_readback_keeps_attempt_and_snapshot_for_deleted_and_already_clean(tmp_path):
+def test_version_workspace_repeat_cleanup_preserves_first_terminal_receipt_byte_for_byte(tmp_path):
     service, repository, artifacts, _, _ = successful_workspace(tmp_path)
     actor = {"actor_id": "logged-in-user"}
     app, client = _version_workspace_client(service, repository, artifacts, actor)
     url = "/api/v62/projects/p/training-tasks/algorithms/a/versions/v/workspace"
     payload = {"confirm": "release_training_workspace", "attempt": 1, "snapshot_id": "a" * 64}
     with client:
+        actor["actor_id"] = "first-operator"
         assert client.post(url + "/cleanup", json=payload).status_code == 200
+        first_receipt = artifacts.read_json("t", "workspace-cleanup.json")
+        first_bytes = artifacts.artifact_path("t", "workspace-cleanup.json").read_bytes()
         deleted = client.get(url).json()["known_result"]
         assert deleted["status"] == "deleted" and deleted["task_id"] == "t"
         assert deleted["attempt"] == 1 and deleted["snapshot_id"] == "a" * 64
+        assert deleted["actor"] == "first-operator" and deleted["deleted_logical_bytes"] > 0
+        actor["actor_id"] = "second-operator"
         second = client.post(url + "/cleanup", json=payload)
         assert second.status_code == 200, second.text
         assert second.json()["workspace"]["status"] == "already_clean"
         readback = client.get(url).json()
         assert readback["eligible"] is True
-        assert readback["known_result"]["status"] == "already_clean"
-        assert readback["known_result"]["attempt"] == 1
-        assert readback["known_result"]["snapshot_id"] == "a" * 64
+        assert readback["known_result"] == first_receipt
+        assert readback["known_result"]["status"] == "deleted"
+        assert readback["known_result"]["actor"] == "first-operator"
+        assert readback["known_result"]["deleted_logical_bytes"] == deleted["deleted_logical_bytes"]
         stored = artifacts.read_json("t", "workspace-cleanup.json")
-        assert stored["status"] == "already_clean" and stored["attempt"] == 1
+        assert stored == first_receipt
+        assert artifacts.artifact_path("t", "workspace-cleanup.json").read_bytes() == first_bytes
+        assert stored["status"] == "deleted" and stored["attempt"] == 1
         assert stored["snapshot_id"] == "a" * 64
+
+
+@pytest.mark.parametrize("layout", ["empty_bundle", "zero_byte_file", "reclaim"])
+def test_version_workspace_trusts_terminal_receipt_only_when_owner_proves_both_paths_absent(tmp_path, layout):
+    import shutil
+    service, repository, artifacts, _, _ = successful_workspace(tmp_path)
+    actor = {"actor_id": "logged-in-user"}
+    app, client = _version_workspace_client(service, repository, artifacts, actor)
+    url = "/api/v62/projects/p/training-tasks/algorithms/a/versions/v/workspace"
+    bundle, reclaim = (artifacts.artifact_path("t", "work/bundle"),
+                       artifacts.artifact_path("t", "work/.bundle-reclaim"))
+    shutil.rmtree(bundle)
+    if layout == "empty_bundle":
+        bundle.mkdir()
+    elif layout == "zero_byte_file":
+        bundle.mkdir()
+        (bundle / "empty.bin").write_bytes(b"")
+    else:
+        reclaim.mkdir()
+    receipt = {"schema_version": 1, "task_id": "t", "attempt": 1, "snapshot_id": "a" * 64,
+               "status": "deleted", "actor": "first-operator", "deleted_logical_bytes": 203,
+               "candidate_logical_bytes": 203, "physical_space_released": None}
+    artifacts.atomic_write_json("t", "workspace-cleanup.json", receipt)
+    before = artifacts.artifact_path("t", "workspace-cleanup.json").read_bytes()
+    payload = {"confirm": "release_training_workspace", "attempt": 1, "snapshot_id": "a" * 64}
+    with client:
+        result = client.get(url).json()
+        assert result["eligible"] is True
+        assert result["workspace"]["temporary_logical_bytes"] == 0
+        assert result["known_result"] is None, layout
+        rejected = client.post(url + "/cleanup", json=payload)
+        assert rejected.status_code == 409, rejected.text
+        assert artifacts.artifact_path("t", "workspace-cleanup.json").read_bytes() == before
+        assert client.get(url).json()["known_result"] is None, layout
+
+
+@pytest.mark.parametrize("identity_change", [
+    {"attempt": 0}, {"snapshot_id": "b" * 64}, {"task_id": "other"},
+    {"snapshot_id": None}, {"attempt": None},
+])
+def test_version_workspace_old_pending_receipt_is_never_rebound_to_current_cleanup_success(tmp_path, identity_change):
+    import shutil
+    service, repository, artifacts, _, _ = successful_workspace(tmp_path)
+    actor = {"actor_id": "logged-in-user"}
+    app, client = _version_workspace_client(service, repository, artifacts, actor)
+    url = "/api/v62/projects/p/training-tasks/algorithms/a/versions/v/workspace"
+    payload = {"confirm": "release_training_workspace", "attempt": 1, "snapshot_id": "a" * 64}
+    bundle = artifacts.artifact_path("t", "work/bundle")
+    shutil.rmtree(bundle)
+    old_receipt = {"schema_version": 1, "task_id": "t", "attempt": 0, "snapshot_id": "b" * 64,
+                   "actor": "old-operator", "started_at": "2026-12-19T01:00:00+00:00",
+                   "status": "pending", "deleted_logical_bytes": 0, "candidate_logical_bytes": 913}
+    old_receipt.update(identity_change)
+    old_receipt = {key: value for key, value in old_receipt.items() if value is not None}
+    artifacts.atomic_write_json("t", "workspace-cleanup.json", old_receipt)
+    old_bytes = artifacts.artifact_path("t", "workspace-cleanup.json").read_bytes()
+    with client:
+        assert client.get(url).json()["known_result"] is None
+        result = client.post(url + "/cleanup", json=payload)
+        assert result.status_code == 409, result.text
+        assert artifacts.artifact_path("t", "workspace-cleanup.json").read_bytes() == old_bytes
+        assert client.get(url).json()["known_result"] is None
+
+
+def test_version_workspace_presence_io_failure_remains_unknown(tmp_path, monkeypatch):
+    service, repository, artifacts, _, _ = successful_workspace(tmp_path)
+    actor = {"actor_id": "logged-in-user"}
+    app, client = _version_workspace_client(service, repository, artifacts, actor)
+    url = "/api/v62/projects/p/training-tasks/algorithms/a/versions/v/workspace"
+    receipt = {"schema_version": 1, "task_id": "t", "attempt": 1, "snapshot_id": "a" * 64,
+               "status": "deleted", "actor": "first-operator", "deleted_logical_bytes": 203,
+               "candidate_logical_bytes": 203, "physical_space_released": None}
+    artifacts.atomic_write_json("t", "workspace-cleanup.json", receipt)
+    bundle = artifacts.artifact_path("t", "work/bundle")
+    original = Path.lstat
+
+    def denied(path, *args, **kwargs):
+        if Path(path) == bundle:
+            raise PermissionError("isolated presence probe denied")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "lstat", denied)
+    with client:
+        result = client.get(url).json()
+        assert result["eligible"] is False
+        assert "UNSAFE_PATH" in result["workspace"]["blockers"]
+        assert result["workspace"]["workspace_presence"]["status"] == "unknown"
+        assert result["known_result"] is None
+        assert artifacts.artifact_path("t", "work/bundle").is_dir()

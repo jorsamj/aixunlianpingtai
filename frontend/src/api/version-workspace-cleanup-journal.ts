@@ -99,7 +99,6 @@ export interface VersionWorkspaceCleanupPreviewIdentity {
   attempt?: unknown;
   snapshot_id?: unknown;
   known_result?: { status?: unknown } | null;
-  workspace?: { status?: unknown } | null;
 }
 
 export function sameVersionWorkspacePreviewIdentity(
@@ -111,5 +110,5 @@ export function sameVersionWorkspacePreviewIdentity(
 }
 
 export function isVersionWorkspaceCleanupTerminal(preview: VersionWorkspaceCleanupPreviewIdentity) {
-  return ['deleted', 'already_clean'].includes(String(preview.known_result?.status || preview.workspace?.status || ''));
+  return ['deleted', 'already_clean'].includes(String(preview.known_result?.status || ''));
 }

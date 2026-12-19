@@ -738,10 +738,15 @@ def training_recovery_router(
                         and candidate.get("attempt") == attempt and snapshot_id
                         and str(candidate.get("snapshot_id") or "") == snapshot_id):
                     terminal_status = str(candidate.get("status") or "") in {"deleted", "already_clean"}
-                    # A terminal receipt must agree with the Owner's currently
-                    # inspected workspace (nothing left in work/bundle). Missing
-                    # removal evidence remains unknown rather than becoming green.
-                    if not terminal_status or truth.get("temporary_logical_bytes") == 0:
+                    # A terminal receipt needs the Owner's explicit three-state
+                    # existence proof for both task-owned paths. Zero logical
+                    # bytes (an empty directory) is not removal evidence.
+                    presence = truth.get("workspace_presence") or {}
+                    states = presence.get("paths") if isinstance(presence.get("paths"), Mapping) else {}
+                    paths_absent = (presence.get("status") == "absent"
+                                    and states.get("work/bundle") == "absent"
+                                    and states.get("work/.bundle-reclaim") == "absent")
+                    if not terminal_status or paths_absent:
                         known_result = dict(candidate)
             if truth["eligible"] is not True:
                 blockers.extend(str(item) for item in truth.get("blockers") or [] if str(item) not in blockers)
@@ -753,6 +758,8 @@ def training_recovery_router(
                 "blockers": list(blockers), "temporary_logical_bytes": None,
                 "scope": "task_work_bundle_only", "physical_space_released": None,
                 "attempt": attempt, "snapshot_id": snapshot_id,
+                "workspace_presence": {"schema_version": 1, "status": "unknown",
+                    "paths": {"work/bundle": "unknown", "work/.bundle-reclaim": "unknown"}},
             }
         else:
             truth = {**truth, "eligible": truth.get("eligible") is True and not blockers,
@@ -766,7 +773,8 @@ def training_recovery_router(
             "reason_details": {code: reasons[code] for code in truth.get("blockers") or [] if code in reasons},
             "temporary_logical_bytes": truth.get("temporary_logical_bytes"),
             "physical_space_released": truth.get("physical_space_released"),
-            "scope": truth.get("scope"), "known_result": known_result, "workspace": truth,
+            "scope": truth.get("scope"), "known_result": known_result,
+            "workspace_presence": truth.get("workspace_presence"), "workspace": truth,
         }
         return detail
 

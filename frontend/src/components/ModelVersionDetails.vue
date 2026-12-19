@@ -241,9 +241,9 @@ async function confirmWorkspaceCleanup(){
   try{saveVersionWorkspaceCleanupIntent(intent);}
   catch(cause){if(epoch===workspaceEpoch)workspaceError.value=(cause as Error).message;return;}
   workspacePendingIntent.value=intent;workspaceJournalProblem.value='';workspacePreviewMismatch.value=false;workspaceUncertain.value=true;
-  let response:WorkspacePreview|undefined,rejected=false;
+  let rejected=false;
   try{
-   response=await request<WorkspacePreview>(workspaceUrl.value+'/cleanup',{method:'POST',signal:controller.signal,
+   await request<WorkspacePreview>(workspaceUrl.value+'/cleanup',{method:'POST',signal:controller.signal,
     body:JSON.stringify({confirm:'release_training_workspace',attempt:intent.attempt,snapshot_id:intent.snapshot_id})});
   }catch(cause){
    if(epoch!==workspaceEpoch||controller.signal.aborted)return;
@@ -258,20 +258,10 @@ async function confirmWorkspaceCleanup(){
    await loadWorkspacePreview({keepMessage:true});
    return;
   }
-  if(response){
-   if(!sameVersionWorkspacePreviewIdentity(intent,response)){
-    workspacePreview.value=response;workspacePreviewMismatch.value=true;workspaceUncertain.value=true;
-    workspaceError.value='清理回执的项目、版本、任务、attempt 或 snapshot 与原请求不一致，结果待核对。';
-   }else{
-    workspacePreview.value=response;
-    if(isVersionWorkspaceCleanupTerminal(response)){
-     const cleared=clearVersionWorkspaceCleanupIntent(intent);
-     if(cleared){workspacePendingIntent.value=null;workspaceUncertain.value=false;workspaceError.value='';}
-     else{workspaceUncertain.value=true;workspaceJournalProblem.value='清理结果已返回，但待核清理记录未能清除，请重新核对。';}
-    }
-   }
-  }
-  await loadWorkspacePreview({keepMessage:true,uncertainReadback:!!workspacePendingIntent.value||workspaceUncertain.value});
+  // A POST status or its nested workspace.status is not terminal evidence.
+  // Keep the intent until the identity-matched original GET returns a
+  // reviewed known_result from the Owner.
+  await loadWorkspacePreview({keepMessage:true,uncertainReadback:true});
  }finally{
   if(epoch===workspaceEpoch)workspaceBusy.value=false;
  }

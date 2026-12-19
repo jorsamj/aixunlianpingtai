@@ -3,7 +3,8 @@ import {resolve} from 'node:path';
 import {versionWorkspaceCleanupKey} from '../src/api/version-workspace-cleanup-journal';
 
 type FixtureState={mode:'eligible'|'blocked'|'timeout'|'deny';done:boolean;gets:number;posts:any[];
- taskId?:string;attempt?:number;snapshotId?:string;knownStatus?:'deleted'|'already_clean';getStatus?:number};
+ taskId?:string;attempt?:number;snapshotId?:string;knownStatus?:'deleted'|'already_clean';getStatus?:number;
+ nestedStatus?:'deleted'|'already_clean'};
 
 async function installVersionFixture(page:Page,state:FixtureState){
  const project='p',algorithm='a',version='v';
@@ -21,7 +22,7 @@ async function installVersionFixture(page:Page,state:FixtureState){
   reason_details:state.mode==='blocked'&&!done?{ACTIVE_CONSUMER:'仍被活动任务引用',RECOVERY_DEPENDENCY:'仍存在恢复依赖'}:{},
   temporary_logical_bytes:done?0:2048,physical_space_released:null,scope:'task_work_bundle_only',
   known_result:done?({status:state.knownStatus||'deleted',deleted_logical_bytes:2048,candidate_logical_bytes:2048,physical_space_released:null}):null,
-  workspace:{eligible:true,blockers:[],task_id:state.taskId||'t'},
+  workspace:{eligible:true,blockers:[],task_id:state.taskId||'t',...(state.nestedStatus?{status:state.nestedStatus}:{})},
  });
  await page.route('**/app/**',route=>{
   const name=new URL(route.request().url()).pathname.slice('/app/'.length)||'index.html';
@@ -277,4 +278,31 @@ test('pending cleanup GET failure stays unconfirmed until the same scope later p
  await expect(cleanup).toContainText('已回收训练临时副本：逻辑 2.0 KB');
  await expect(confirm).toBeDisabled();
  expect(state.posts).toHaveLength(1);expect(state.gets).toBe(4);
+});
+
+test('nested workspace terminal status without an authoritative GET receipt stays pending and POSTs only once until real terminal proof',async({page})=>{
+ const state:FixtureState={mode:'timeout',done:false,gets:0,posts:[]};
+ await installVersionFixture(page,state);
+ await page.goto('/app/#/projects/p/algorithms?algorithm=a&version=v');
+ const detail=page.getByRole('dialog',{name:'模型版本详情',exact:true});
+ await expect(detail).toBeVisible();
+ await detail.getByRole('button',{name:'清理训练副本',exact:true}).click();
+ const cleanup=page.getByRole('dialog',{name:'清理训练副本',exact:true});
+ const confirm=cleanup.getByRole('button',{name:'确认清理训练副本',exact:true});
+ await confirm.click();
+ await expect(cleanup).toContainText('清理结果待核对');
+ expect(state.posts).toHaveLength(1);expect(state.gets).toBe(2);
+ state.nestedStatus='already_clean';
+ await cleanup.getByRole('button',{name:'核对原范围结果',exact:true}).click();
+ await expect(cleanup).toContainText('待核对');
+ await expect(cleanup).not.toContainText('没有待回收的训练临时副本');
+ await expect(confirm).toBeDisabled();
+ expect(state.posts).toHaveLength(1);expect(state.gets).toBe(3);
+ expect(await page.evaluate(()=>Object.keys(localStorage).filter(key=>key.startsWith('version-workspace-cleanup-v1:')))).toHaveLength(1);
+ state.done=true;state.nestedStatus='deleted';
+ await cleanup.getByRole('button',{name:'核对原范围结果',exact:true}).click();
+ await expect(cleanup).toContainText('已回收训练临时副本：逻辑 2.0 KB');
+ await expect(confirm).toBeDisabled();
+ expect(state.posts).toHaveLength(1);expect(state.gets).toBe(4);
+ expect(await page.evaluate(()=>Object.keys(localStorage).filter(key=>key.startsWith('version-workspace-cleanup-v1:')))).toHaveLength(0);
 });

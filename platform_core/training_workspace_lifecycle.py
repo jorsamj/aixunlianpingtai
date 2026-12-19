@@ -77,6 +77,46 @@ class TrainingWorkspaceLifecycle:
         return current / "bundle", current / ".bundle-reclaim"
 
     @staticmethod
+    def _presence_of(path):
+        """Return absent/present/unknown without treating ENOENT-like success as proof."""
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            return "absent"
+        except OSError:
+            return "unknown"
+        try:
+            if _is_link_like(path) or not stat.S_ISDIR(info.st_mode):
+                return "unknown"
+        except (OSError, ValueError):
+            return "unknown"
+        return "present"
+
+    def _workspace_presence(self, task_id):
+        states = {"work/bundle": "unknown", "work/.bundle-reclaim": "unknown"}
+        try:
+            bundle, detached = self._paths(task_id)
+        except (OSError, ValueError):
+            return {"schema_version": 1, "scope": "task_work_bundle_only", "status": "unknown",
+                    "paths": states, "blockers": ["UNSAFE_PATH"]}
+        for name, path in (("work/bundle", bundle), ("work/.bundle-reclaim", detached)):
+            states[name] = self._presence_of(path)
+        blockers = ["UNSAFE_PATH"] if any(value == "unknown" for value in states.values()) else []
+        status = ("absent" if all(value == "absent" for value in states.values())
+                  else "present" if any(value == "present" for value in states.values()) else "unknown")
+        return {"schema_version": 1, "scope": "task_work_bundle_only", "status": status,
+                "paths": states, "blockers": blockers}
+
+    @staticmethod
+    def _receipt_matches_task(receipt, task_id, task, snapshot_id):
+        return (isinstance(receipt, dict)
+                and receipt.get("task_id") == task_id
+                and type(receipt.get("attempt")) is int
+                and receipt.get("attempt") == task.attempt
+                and isinstance(snapshot_id, str) and bool(snapshot_id)
+                and receipt.get("snapshot_id") == snapshot_id)
+
+    @staticmethod
     def _tree_bytes(root):
         if not root.exists() and not _is_link_like(root):
             return 0
@@ -331,13 +371,18 @@ class TrainingWorkspaceLifecycle:
                 and marker.get("owned_paths") == ["work/bundle"]
                 and payload.get("target") == "local"):
             blockers.append("OWNERSHIP_UNVERIFIED")
+        presence = self._workspace_presence(task.task_id)
+        blockers.extend(presence.get("blockers") or [])
         size = 0
         try:
             bundle, detached = self._paths(task.task_id)
             if verify_evidence:
                 size = self._tree_bytes(bundle) + self._tree_bytes(detached)
         except (OSError, ValueError):
-            blockers.append("UNSAFE_PATH")
+            if "UNSAFE_PATH" not in blockers:
+                blockers.append("UNSAFE_PATH")
+            presence = {**presence, "status": "unknown",
+                        "blockers": list(dict.fromkeys([*presence.get("blockers", []), "UNSAFE_PATH"]))}
         if not verify_evidence:
             pass
         elif task.status in {TaskStatus.SUCCEEDED, TaskStatus.PARTIAL_SUCCESS}:
@@ -348,7 +393,8 @@ class TrainingWorkspaceLifecycle:
         return {"task_id": task.task_id, "project_id": task.project_id,
                 "eligible": not blockers, "blockers": blockers, "temporary_logical_bytes": size,
                 "scope": "task_work_bundle_only", "physical_space_released": None,
-                "attempt": task.attempt, "snapshot_id": snapshot.get("snapshot_id")}
+                "attempt": task.attempt, "snapshot_id": snapshot.get("snapshot_id"),
+                "workspace_presence": presence}
 
     def inspect(self, project_id, task_id):
         task = self.repository.get(task_id)
@@ -616,7 +662,7 @@ class TrainingWorkspaceLifecycle:
                                       json.dumps(detail, ensure_ascii=False) + "\n")
             with FileLock(str(self.artifacts.root / task_id / "workspace-access.lock"), timeout=0):
                 previous = self.artifacts.read_json(task_id, RECEIPT, default={})
-                if previous.get("status") in {"deleted", "already_clean"}:
+                if code == "CLEANUP_RECEIPT_UNVERIFIED" or previous.get("status") in {"deleted", "already_clean"}:
                     return
                 count = int(previous.get("attempt_count") or 0) + 1
                 delay = min(MAX_RETRY_DELAY_SECONDS, 30 * 2 ** min(count - 1, 7))
@@ -625,7 +671,7 @@ class TrainingWorkspaceLifecycle:
                           and code in {"ARCHIVE_IO_FAILURE", "ARCHIVE_SOURCE_MISSING",
                                        "DISK_SPACE_INSUFFICIENT", "DETACH_IO_FAILURE",
                                        "DELETE_IO_FAILURE", "WORKSPACE_IO_FAILURE"})
-                self.artifacts.atomic_write_json(task_id, RECEIPT, {
+                record = {
                     **previous, "schema_version": 1, "task_id": task_id,
                     "status": "retryable" if retryable else "blocked",
                     "blockers": [code], "last_attempt_at": utc_now(),
@@ -635,7 +681,16 @@ class TrainingWorkspaceLifecycle:
                     "stage": phase, "diagnostic_id": diagnostic_id,
                     "deleted_logical_bytes": 0, "physical_space_released": None,
                     "scope": "task_work_bundle_only",
-                })
+                }
+                if not previous:
+                    # Fresh diagnostics may carry their current scope; never
+                    # backfill missing identity onto an existing old receipt.
+                    task = self.repository.get(task_id)
+                    snapshot = self.artifacts.read_json(task_id, "snapshot.json", default={})
+                    if (task is not None and isinstance(snapshot, dict)
+                            and isinstance(snapshot.get("snapshot_id"), str) and snapshot.get("snapshot_id")):
+                        record.update(attempt=task.attempt, snapshot_id=snapshot["snapshot_id"])
+                self.artifacts.atomic_write_json(task_id, RECEIPT, record)
         except (OSError, RuntimeError, Timeout, ValueError):
             # A failed diagnostic write never changes the cleanup decision.
             pass
@@ -681,12 +736,13 @@ class TrainingWorkspaceLifecycle:
                 version_guard = catalog.verified_training_version_guard(
                     task_id, snapshot.get("snapshot_id"), models, version_ids)
             bundle, detached = self._paths(task_id)
-            if bundle.exists():
-                if detached.exists():
+            observed_paths = (truth.get("workspace_presence") or {}).get("paths") or {}
+            if observed_paths.get("work/bundle") == "present":
+                if observed_paths.get("work/.bundle-reclaim") == "present":
                     raise RuntimeError("PREVIOUS_CLEANUP_PENDING")
                 phase["value"] = "archive"
                 self._archive_evidence(qualified, bundle)
-            elif detached.exists():
+            elif observed_paths.get("work/.bundle-reclaim") == "present":
                 # Recovery after a crash of an older Worker: prove the
                 # evidence before completing deletion, never trust receipt only.
                 phase["value"] = "archive"
@@ -711,46 +767,84 @@ class TrainingWorkspaceLifecycle:
                         if not truth["eligible"]:
                             raise RuntimeError(",".join(truth["blockers"]))
                         bundle, detached = self._paths(task_id)
-                        receipt = self.artifacts.read_json(task_id, RECEIPT, default={})
-                        if not bundle.exists() and not detached.exists():
-                            if (receipt.get("status") in {"pending", "retryable"}
-                                    and "candidate_logical_bytes" in receipt):
-                                receipt = {**receipt, "status": "deleted", "finished_at": utc_now(),
-                                    "deleted_logical_bytes": receipt["candidate_logical_bytes"],
-                                    "physical_space_released": None, "attempt": task.attempt,
-                                    "snapshot_id": truth.get("snapshot_id")}
+                        try:
+                            receipt_path = self.artifacts.artifact_path(task_id, RECEIPT)
+                            try:
+                                receipt_path.lstat()
+                                receipt_file_exists = True
+                            except FileNotFoundError:
+                                receipt_file_exists = False
+                            receipt = self.artifacts.read_json(task_id, RECEIPT, default=None) if receipt_file_exists else None
+                        except (ValueError, OSError) as error:
+                            raise RuntimeError("CLEANUP_RECEIPT_UNVERIFIED") from error
+                        if receipt is not None and not isinstance(receipt, dict):
+                            raise RuntimeError("CLEANUP_RECEIPT_UNVERIFIED")
+                        state = truth.get("workspace_presence") or {}
+                        path_states = state.get("paths") or {}
+                        bundle_present = path_states.get("work/bundle") == "present"
+                        detached_present = path_states.get("work/.bundle-reclaim") == "present"
+                        snapshot_id = truth.get("snapshot_id")
+                        if state.get("status") == "absent":
+                            if receipt is None:
+                                # A true first no-op may register itself only
+                                # under the present Owner guards and identity.
+                                receipt = {"schema_version": 1, "task_id": task_id,
+                                    "attempt": task.attempt, "actor": str(actor), "started_at": utc_now(),
+                                    "status": "already_clean", "finished_at": utc_now(),
+                                    "deleted_logical_bytes": 0, "candidate_logical_bytes": 0,
+                                    "physical_space_released": None, "snapshot_id": snapshot_id,
+                                    "scope": "task_work_bundle_only"}
                                 self.artifacts.atomic_write_json(task_id, RECEIPT, receipt)
+                            elif not self._receipt_matches_task(receipt, task_id, task, snapshot_id):
+                                raise RuntimeError("CLEANUP_RECEIPT_UNVERIFIED")
                             else:
-                                # The Owner has just verified this task attempt
-                                # and snapshot under its existing guards. Record
-                                # the authoritative no-op result with that same
-                                # identity so readback can prove it without
-                                # treating a missing bundle or a stale receipt as
-                                # a terminal result.
-                                receipt = {**receipt, "schema_version": 1, "task_id": task_id,
-                                    "attempt": task.attempt, "actor": str(actor), "status": "already_clean",
-                                    "finished_at": utc_now(), "deleted_logical_bytes": 0,
-                                    "candidate_logical_bytes": 0, "physical_space_released": None,
-                                    "snapshot_id": truth.get("snapshot_id")}
+                                receipt_status = receipt.get("status")
+                                if receipt_status in {"deleted", "already_clean"}:
+                                    # Repeated confirmation keeps the original
+                                    # terminal receipt byte-for-byte untouched.
+                                    return {**truth, "status": "already_clean", "deleted_logical_bytes": 0}
+                                candidate = receipt.get("candidate_logical_bytes")
+                                if (receipt_status not in {"pending", "retryable"}
+                                        or type(candidate) is not int or candidate < 0):
+                                    raise RuntimeError("CLEANUP_RECEIPT_UNVERIFIED")
+                                receipt = {**receipt, "status": "deleted", "finished_at": utc_now(),
+                                    "deleted_logical_bytes": candidate,
+                                    "physical_space_released": None}
                                 self.artifacts.atomic_write_json(task_id, RECEIPT, receipt)
                             return {**truth, "status": "already_clean", "deleted_logical_bytes": 0}
+                        # Presence is present (unknown has been rejected by
+                        # truth["eligible"] above). A terminal receipt that
+                        # contradicts a remaining directory is not a new cleanup.
+                        if receipt is not None and receipt.get("status") in {"deleted", "already_clean"}:
+                            raise RuntimeError("CLEANUP_RECEIPT_UNVERIFIED")
                         proof = self.artifacts.read_json(task_id, ARCHIVE_PROOF, default={})
                         if (proof.get("status") != "complete"
                                 or proof.get("identity", {}).get("task_id") != task_id
                                 or proof.get("identity", {}).get("attempt") != task.attempt):
                             raise RuntimeError("ARCHIVE_INCOMPLETE")
-                        if bundle.exists():
-                            if detached.exists():
+                        if bundle_present:
+                            if detached_present:
                                 raise RuntimeError("PREVIOUS_CLEANUP_PENDING")
-                            receipt = {"schema_version": 1, "task_id": task_id, "attempt": task.attempt,
-                                "actor": str(actor), "started_at": utc_now(), "status": "pending",
-                                "deleted_logical_bytes": 0,
-                                "candidate_logical_bytes": truth["temporary_logical_bytes"],
-                                "snapshot_id": truth.get("snapshot_id")}
+                            if receipt is not None:
+                                if (not self._receipt_matches_task(receipt, task_id, task, snapshot_id)
+                                        or receipt.get("status") in {"deleted", "already_clean"}):
+                                    raise RuntimeError("CLEANUP_RECEIPT_UNVERIFIED")
+                                receipt = {**receipt, "status": "pending", "deleted_logical_bytes": 0,
+                                    "candidate_logical_bytes": truth["temporary_logical_bytes"],
+                                    "actor": receipt.get("actor") or str(actor),
+                                    "started_at": receipt.get("started_at") or utc_now()}
+                            else:
+                                receipt = {"schema_version": 1, "task_id": task_id, "attempt": task.attempt,
+                                    "actor": str(actor), "started_at": utc_now(), "status": "pending",
+                                    "deleted_logical_bytes": 0,
+                                    "candidate_logical_bytes": truth["temporary_logical_bytes"],
+                                    "snapshot_id": snapshot_id, "scope": "task_work_bundle_only"}
                             self.artifacts.atomic_write_json(task_id, RECEIPT, receipt)
                             phase["value"] = "detach"
                             os.replace(bundle, detached)
-                        elif receipt.get("task_id") != task_id or receipt.get("attempt") != task.attempt:
+                        elif (receipt is None
+                              or not self._receipt_matches_task(receipt, task_id, task, snapshot_id)
+                              or receipt.get("status") not in {"pending", "retryable"}):
                             raise RuntimeError("CLEANUP_RECEIPT_UNVERIFIED")
             # The DB lock covers only the final identity/eligibility check and detach.
             phase["value"] = "delete"
@@ -763,8 +857,7 @@ class TrainingWorkspaceLifecycle:
                 raise
             phase["value"] = "confirm"
             receipt = {**receipt, "status": "deleted", "finished_at": utc_now(),
-                "deleted_logical_bytes": receipt["candidate_logical_bytes"], "physical_space_released": None,
-                "snapshot_id": receipt.get("snapshot_id") or truth.get("snapshot_id")}
+                "deleted_logical_bytes": receipt["candidate_logical_bytes"], "physical_space_released": None}
             self.artifacts.atomic_write_json(task_id, RECEIPT, receipt)
             self.artifacts.append_log(task_id, "logs/workspace-cleanup.jsonl", json.dumps(receipt, ensure_ascii=False) + "\n")
             return receipt
