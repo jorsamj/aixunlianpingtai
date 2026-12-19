@@ -658,12 +658,20 @@ test('training page reads under idle, real image ingestion and real ZIP Worker e
     await uploadPage.locator('.uppy-Dashboard input[type=file]').first().setInputFiles(uploadFiles);
     const uploadButton = uploadPage.locator('.uppy-StatusBar-actionBtn--upload');
     await expect(uploadButton).toBeVisible({timeout: 15000});
+    // Start the independent read measurements at the same time as the real
+    // user upload click. Waiting for uploadHttp[0] before opening the
+    // read pages preserved the old coupled-form assumption that a slow
+    // device GET would still be pending; the decoupled form can render in
+    // sub-second time, so that wait made the read pages miss the real
+    // owner writes. This is measurement scheduling only: no request,
+    // workload, write window or overlap acceptance is delayed or weakened.
+    const uploadActionsPromise = measureScenario(browser, origin, upload, 'image-upload');
     await uploadButton.click();
     await expect.poll(() => uploadHttp[0]?.startedAt ?? null, {timeout: 30000}).not.toBeNull();
     const uploadScenario = {scenario: 'image-upload', projectId: upload.projectId,
       algorithmId: upload.algorithmId};
     report.scenarios.push(uploadScenario);
-    uploadScenario.actions = await measureScenario(browser, origin, upload, 'image-upload');
+    uploadScenario.actions = await uploadActionsPromise;
     await expect(uploadPage.getByText(new RegExp(`服务器已确认 ${uploadCount} \\/ ${uploadCount} 张`))).toBeVisible({timeout: 120000});
     await expect(uploadPage.locator('.upload-confirmation')).toContainText('成功入库', {timeout: 30000});
     await expect.poll(() => uploadHttp.at(-1)?.finishedAt ?? null, {timeout: 30000}).not.toBeNull();
