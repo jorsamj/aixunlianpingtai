@@ -1,6 +1,6 @@
 # 旧问题清单第一批 · 上传期间训练页面读取基线（2026-12-19）
 
-**基线 SHA**：`5c286585ba0f4125dc5112d15b3949f41ebc4dcd`（D 提交；VERSION `42.24.592`）  
+**基线 SHA**：`5c286585ba0f4125dc5112d15b3949f41ebc4dcd`（D 提交；VERSION `42.24.592`）
 **边界**：`LOCALLY_VERIFIED / STRUCTURAL_ONLY`；生产/真实并发 SLO 与浏览器目视均 `NOT_VERIFIED`。
 
 本轮只交付可重复的诊断与小型隔离基线，不修改缓存、超时、调度、线程池、训练/导入业务或生产配置。
@@ -118,7 +118,7 @@ python tools/benchmark_training_upload_reads.py --scenario zip-import --output t
 
 ## 7. 托管补验：SPA启动、真实阶段窗口与训练创建时点（2026-12-19）
 
-> **实际 hosted 复核（§8）**：`21fb8894` 的 `ZIP Import Durable Runtime` 最终 **failure**；`real-chrome-refresh` 的 SPA/依赖/服务预检和三场景采集都有真实数据，但 ZIP `import_write` 业务重叠为 **0**，被判 `INVALID_OVERLAP`。本节是本地预提交记录，不以本地正样本替代 hosted 结果；训练弹窗产品修改因门槛未过**没有实施**。
+> **实际 hosted 复核（§8）**：`21fb8894` 的 `ZIP Import Durable Runtime` 最终 **failure**；`real-chrome-refresh` 的 SPA/依赖/服务预检和三场景采集都有真实数据，但 ZIP `import_write` 业务重叠为 **0**，被判 `INVALID_OVERLAP`。本节是本地预提交记录，不以本地正样本替代 hosted 结果；当时门槛未过，训练弹窗产品修改未实施。**后续 `929a0068a` 的同 job 实际 success，门槛通过后才实施训练弹窗解耦，见§9。**
 
 **基线 / 提交**：开工 `a928ec01ee2ee8019464f37544020c0ae935b174`；主修复 `a43fcc3a8df6f71ddb881009a87b09a9bdb2f201`；上传递阶段信号的修正 `9f834da6d5913b5a146e943f6c6339c8e5eb4783`（已提交源码 SHA；本地 v3 原始 JSON `baselineSha=9f834da6...`）。VERSION `42.24.592` 未改；E 的 `tests/browser/row-action-menu.spec.mjs` 和 100 ms 门槛未动；生产/真实训练/硬件/外部服务未触。
 
@@ -167,3 +167,31 @@ python tools/benchmark_training_upload_reads.py --scenario zip-import --output t
 
 - 修正提交 `04fcac7a3` 与证据 `4cf810b94` 推送后，按最终 SHA `4cf810b94521e2da01e516e8edc7e653ca0b61a2` 单次查询返回 100 条中 24 条匹配：23 completed/success、1 `Frontend Runtime Stabilization` in_progress，**没有 `ZIP Import Durable Runtime` run**。原因不是 job 通过，而是既有 workflow `push.paths` 未包含新增基线 spec 或 opt-in 采集文件；仅改文档/该 spec/performance_diagnostics 不触发该 workflow。不能把缺失 run 当作通过，也未再次查询旧 SHA。
 - 仅扩既有 `.github/workflows/zip-import-durable-runtime.yml` 的 `push.paths`：加入 `tests/browser/training-ingestion-read-baseline.spec.mjs`、`tools/seed_server_zip_baseline_fixture.py`、`platform_core/performance_diagnostics.py`、`platform_core/training_devices.py`、`platform_core/runtime_catalog_service.py`、`platform_core/task_runtime/scheduler.py`、`task_worker.py`（`platform_core/storage/import_tasks.py` 原已在列表）。提交 `30070f02bd44e67c524f0302dceed9ff2fb2beb9`，无新增 workflow/job、无失败门槛更改。该提交将触发既有 ZIP 工作流（旧46项+新基线）和前端检查；新 hosted 结果及 artifact 待最终 SHA 单次查询，门槛仍未通过前不进入训练弹窗修改。
+
+## 9. 资格门槛通过（929a）与训练弹窗设备/配置解耦（2026-12-19）
+
+### 9.1 实际 hosted 门槛结果
+
+- **最终触发提交 `929a0068a0f02788eec810d385773c3c5bbc9844`**：单次最终 SHA 查询后实际查看 `ZIP Import Durable Runtime` run **`50501060021`**，`real-chrome-refresh` job **`155824295784`** 为 **completed / success**（旧真实 Chrome 46项通过；SPA build、固定CPU依赖与 import 检查、新基线步骤、artifact上传均成功）；前端相关检查此前 `21fb` run `50495159458` 为 completed/success，本次 `929a` 查询中 `Frontend Runtime Stabilization` run `50501059966` 仍为 in_progress，不以其替代 ZIP 门槛，也不在旧SHA上重复轮询。artifacts API 找到并下载 **`17315455565`**：`training-ingestion-baseline.json` **102,139 B**、schema v3、baselineSha `929a0068...`。
+- **实际 artifact**：SPA预检 `ok=true`，/app/ 200/440B，模块 `/app/assets/index-BLfsv2L_.js` 200/1,131,557B；三场景 63/63 读取API 200、0 requestfailed。真实 CPU运行时 `ok=true,cpuAvailable=true,cudaAvailable=false,deviceCount=0,torch=2.5.0+cpu,ultralytics=8.4.127`（`DEVICE_RUNTIME_UNAVAILABLE`未发生）。upload owner写入窗口167.900/56.312ms，与读取的actual owner write交集 **3个唯一GET**：`GET /api/auth/session`（2次，会话认证）与 `GET /api/projects`（1次，项目列表业务读取）；HTTP窗口503/199ms交集4（仅粗口径）。上传回执两批各SUCCEEDED、manifest/prepared 64+16、failed0、material_total80、素材读回80。ZIP实际窗口 resolve2.782/extract2226.917/publish0.552/scan1265.704ms；6个真实`zip.import_write` 19.841/20.575/14.688/14.501/18.887/25.421ms；**actual import_write交集1个唯一GET：`GET /api/v12/projects/{p}/algorithms`（业务算法列表，不是会话请求）**；粗 worker lifetime 5不用，其他phase为0。scan/work lifetime3998/1077ms，spawn→entry 239.843/340.082ms，claim 3.429/6.059ms，等待确认176ms；candidates/importable/selected/imported/indexed均 **300**、duplicate/failed0、终态 SUCCEEDED/attempt2、素材读回300。**不使用、也不接受无依据的“392/300”数字。**
+- **门槛判定：通过**（真实 hosted `real-chrome-refresh` success + artifact 的 SPA/CPU/upload与ZIP真实写入重叠均有效）。正式产品修改只进入下一节；之前失败的21fb仍保留为历史证据链，不再作为当前结果。
+
+### 9.2 产品修改（只在 TrainingCreate 弹窗；source `54c151a63f7aa8581db1305f25bc242e05b8e4bf`）
+
+- **必需初始化不缩水**：`TrainingCreate.vue::load()` 只从决定 `ready` 的 `Promise.all` 移除 `loadTrainingDevices`；算法详情、PT/pretrained-bases/base-resolution、必需 training_options、固定Test基准读取、草稿恢复与 loadSource 仍按原顺序和 epoch 完成才渲染表单。设备 GET 从 load 开始即与这些读取并行启动，不再决定 `ready`/`busy`。
+- **独立设备状态**：新增 `deviceState='idle|loading|ready|failed|unavailable'`、`deviceError` 与 `deviceRequestEpoch`。`refreshTrainingDevices(epoch)` 仅将当次真实响应合入 `devices` 与状态：`ok:false` → unavailable 并保留原错误文案；HTTP/网络错误 → failed；`ok:false` 不当作成功 options。成功才使用原响应 `options/available`，**不重调 load、不重放默认值、不改 draft/priority/materialIds/selectionRef/Test 或已有显式 device**。
+- **设备区域**：设备控制只在 `ready` 且非 busy 可选；loading 显示 `role=status` 的等待文案；failed/unavailable 只在资源区域显示具体失败和 `重试读取` 按钮。重试只发一次相同 GET 并递增设备请求纪元，不重载基座/选项/素材、不重复提交；旧已取消/迟到响应按 `controller.signal.aborted + requestEpoch + deviceRequestEpoch` 丢弃。关闭/换算法/换项目沿用既有 unmount abort/组件重载，关闭不写草稿；成功时清理由设备等待阻断产生的旧提示，不清用户编辑。
+- **统一最终守卫**：新增 `finalActionBlocker()` / `assertFinalActionReady()`：`ready=false` 或（非 scheduler_owned目标）设备不是成功时阻断；状态正常时调用既有 `validateTrainingDevice(draft, devices, target)`（没有更改其合同）；对 `target.scheduler_owned===true` 仍按原早期返回语义允许，不额外强绑本地 CPU/GPU。`inspect()` 开头调用同一守卫（表单提交/Enter都走它），`submit()` 入口和 `await verifySession()` 后再次调用同一守卫后才可能发 POST；阻止时清除旧 finalConfirm，原正式准入、request_id/未知写回执/隔离验证未改。训练选项/基座/独立Test/冻结草稿/任务回执逻辑未改。
+
+### 9.3 窄回归与前后对照
+
+- **构建**：`npm run build --prefix frontend` 通过（最终源码前后均执行，`Verified independent SPA: 132 local resources; local-check`）。
+- **新增/扩展 `frontend/tests/native-training.spec.ts` 7条 `device-*` 回归全部通过（21.4s）**：
+  - `device-gated`：设备 GET 未完成时真实表单已可编辑（改`队列优先级` 50→37），设备选择禁用/loading显示；点击核验与输入框 Enter 都不打开最终确认、`posts=0`；释放响应后真实 options（隔离CPU）可选、37保留、设备只读1次；最终核验→确认→POST一次，payload `queue_priority:37, device:'cpu'`。这是“配置先于慢设备可操作，设备回执不清配置，提交仍原准入”的直接证据（非人工延迟）。
+  - `device-retry`：设备首次503 → 资源区 failed 文案+重试；全局error alert为0；priority改43保留；点同操作重试后 device GET=2、training_options/base-resolution读取次数不变、POST0；恢复后最终原流程提交一次且payload priority43。`device-unavailable`：`ok:false,error:'TORCH_RUNTIME_UNAVAILABLE'` 原样显示 unavailable+重试、priority44保留；重试只再GET一次，随后提交priority44。两者共同证明失败/不可用不清草稿，重试不重载初始化/不重复提交。
+  - `device-draft`：预设真实sessionStorage草稿 priority41/resource.device='cpu'，设备加载中/迟到成功响应后仍41并显示原CPU选项、基座/选项未重启（trainingOptionsReads1）。`device-stale-algorithm`/`device-stale-project`：挂起旧设备的 response 后切换算法/项目，新scope先显示新设备options，释放旧响应后仍只有新option（旧option0）且state/ POST不变。`device-scheduler`：原 `scheduler_owned:true` 目标在本地设备仍pending时按原准入完成核验/提交POST1，payload target remote/device auto，释放迟到设备响应后priority55仍保留。
+  - **原回归**：`native training: ordinary` 与 `native training: sel01b`（含独立 Test 选择/冻结摘要/任务回执）2 passed（18.3s）；未改这些既有断言。
+- **前后四时点（原始值，均为本地隔离Windows/Chrome；不是生产承诺）**：
+  - Before（source `04fcac7` 本地；旧耦合实现）：idle/upload/zip 的 config可操作约 `2441/2448/2396 ms`；device读取完成约 `2440/2448/2396 ms`；submit可核验同值，说明表单必须等设备。更早 hosted `929a` 实际成功基线（Before，torch2.5.0+cpu Linux）：壳 `341/324/377`、config `2131/2053/2116`、device读取完成 `2130/2054/2117`、submit `2131/2054/2117` ms。
+  - After（source `54c151a63` 本地同款基线，`tests/browser/training-ingestion-read-baseline.spec.mjs`，**1 passed 49.1s**）：壳 `255/251/242`；素材/参数可操作 **`494/536/494`**；设备真实读取完成 **`2933/2851/2801`**；提交可核验 **`494/536/494`** ms。新验收断言 `decoupledConfigBeforeDeviceRead=true` 对三场景均成立（config严格早于device完成）；设备仍真实 `ok=true,cpuAvailable`，63/63 GET200。上传真实owner写交集2、ZIP `import_write`交集2，粗worker lifetime21不用；`overlapValidity={image:true,zip:true}`；所有设备回执后已填priority等原始数值保留（由device-*测试确认）。
+  - **限制**：After只本地验证，尚无最终产品SHA的 hosted After四时点/成功结论；hosted Windows/Linux差、没有重复样本/P95/生产SLO；未改设备探测命令或子进程优化，`training.devices`子进程仍占99.8%左右。最终变更后仅对最终准确SHA查CI一次；此前CA/托管结果不能替代。`SOFTWARE_ACCEPTANCE=LOCALLY_VERIFIED / CI_PENDING`，`HOSTED_GATE=929a_PASSED / PRODUCT_SHA_PENDING`，`PRODUCT_VISUAL_ACCEPTANCE=VISUAL_NOT_VERIFIED`，`FIELD_ACCEPTANCE=BLOCKED / 独立授权`。
