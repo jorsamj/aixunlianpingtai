@@ -503,7 +503,7 @@ test('a real registered and verified non-default mother model reaches the isolat
   await backgroundReview.click();
   await training.getByRole('button',{name:'下一步',exact:true}).click();
   await expect(training.getByRole('heading',{name:'确认创建',exact:true})).toBeVisible();
-  await expect(training.locator('[data-device-state="ready"]')).toBeVisible({timeout:30000});
+  await expect(training.locator('[data-device-state]')).toHaveAttribute('data-device-state','ready',{timeout:30000});
   await training.getByRole('button',{name:'核验并创建训练',exact:true}).click({timeout:15000});
   const confirmation=page.getByRole('dialog',{name:'确认本次训练',exact:true});
   const start=received('POST',api+'/train/start');
@@ -745,7 +745,7 @@ test('a real registered and verified non-default mother model reaches the isolat
     if(await secondBackground.isVisible().catch(()=>false))await secondBackground.click();
     await training.getByRole('button',{name:'下一步',exact:true}).click({timeout:15000});
     await expect(training.getByRole('heading',{name:'确认创建',exact:true})).toBeVisible();
-    await expect(training.locator('[data-device-state="ready"]')).toBeVisible({timeout:30000});
+    await expect(training.locator('[data-device-state]')).toHaveAttribute('data-device-state','ready',{timeout:30000});
     await training.getByRole('button',{name:'核验并创建训练',exact:true}).click({timeout:15000});
     const secondConfirmation=page.getByRole('dialog',{name:'确认本次训练',exact:true});
     const secondStart=received('POST',api+'/train/start');
