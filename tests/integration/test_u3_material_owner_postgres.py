@@ -1,0 +1,326 @@
+"""U3-A PostgreSQL material owner contracts (isolated real PostgreSQL)."""
+from __future__ import annotations
+
+import importlib
+import os
+
+import pytest
+
+
+def _require_or_skip(module_name: str, reason: str):
+    try:
+        return importlib.import_module(module_name)
+    except ImportError:
+        if os.environ.get("MC_REQUIRE_POSTGRES", "").strip() == "1":
+            raise RuntimeError(f"MC_REQUIRE_POSTGRES=1 but {module_name} is unavailable: {reason}")
+        pytest.skip(reason, allow_module_level=True)
+
+
+psycopg = _require_or_skip("psycopg", "psycopg 3 is required for PostgreSQL contracts")
+DSN = os.environ.get("MC_TEST_POSTGRES_DSN", "").strip()
+if not DSN:
+    _require_or_skip("__missing_dsn__", "MC_TEST_POSTGRES_DSN is not configured")
+
+from platform_core.material_repository import (  # noqa: E402
+    AnnotationMaterialLifecycleError,
+    AnnotationProjectionConflictError,
+    open_material_repository, write_material_store_admission,
+)
+from platform_core.material_postgres_repository import PostgresMaterialRepository  # noqa: E402
+from platform_core.u3_shadow import ensure_schema  # noqa: E402
+
+PROJECT_ID = "u3-material-owner"
+
+
+def _cleanup() -> None:
+    with psycopg.connect(DSN) as connection:
+        with connection.cursor() as cursor:
+            for statement in (
+                "DELETE FROM w3_material_gt.material_label WHERE project_id=%s",
+                "DELETE FROM w3_material_gt.material_annotation_scope WHERE project_id=%s",
+                "DELETE FROM w3_material_gt.material WHERE project_id=%s",
+                "DELETE FROM w3_material_gt.store_revision WHERE project_id=%s",
+            ):
+                cursor.execute(statement, (PROJECT_ID,))
+        connection.commit()
+
+
+def _rows() -> list[dict]:
+    return [
+        {"id": "m1", "object_key": "uploads/m1.jpg", "original_name": "fire.jpg", "created_at": "2026-01-01T00:00:00+00:00",
+         "split": "train", "processing_status": "processed", "labels": {"fire": 1},
+         "annotated": 1, "box_count": 1, "size_bytes": 10, "content_sha256": "a" * 64},
+        {"id": "m2", "object_key": "uploads/m2.jpg", "original_name": "smoke.jpg", "created_at": "2026-01-02T00:00:00+00:00",
+         "split": "val", "processing_status": "processed", "labels": {"smoke": 2},
+         "annotated": 1, "box_count": 2},
+        {"id": "m3", "object_key": "uploads/m3.jpg", "original_name": "other.jpg", "created_at": "2026-01-03T00:00:00+00:00",
+         "split": "test", "processing_status": "unprocessed"},
+    ]
+
+
+def test_postgres_material_owner_crud_and_queries(tmp_path):
+    project = tmp_path / PROJECT_ID
+    project.mkdir(parents=True)
+    with psycopg.connect(DSN) as connection:
+        ensure_schema(connection)
+        connection.commit()
+    _cleanup()
+    try:
+        write_material_store_admission(project, dsn=DSN, operator="ci", reason="material owner contract")
+        repository = open_material_repository(project, provider="postgresql", dsn=DSN)
+        assert isinstance(repository, PostgresMaterialRepository)
+
+        stored = repository.upsert_many(_rows())
+        assert [row["id"] for row in stored] == ["m1", "m2", "m3"]
+        assert repository.current_revision() >= 1
+
+        assert repository.get("m1")["split"] == "train"
+        assert [row["id"] for row in repository.get_many(["m3", "m1"])] == ["m3", "m1"]
+        assert repository.count_filtered({}) == 3
+        assert repository.count_filtered({"query": "smoke"}) == 1
+        assert [row["id"] for row in repository.list_page({"labels": ["fire"]})] == ["m1"]
+        assert [row["id"] for row in repository.list_page({"split": "val"})] == ["m2"]
+        assert [row["id"] for row in repository.list_page({"processing_status": "unprocessed"})] == ["m3"]
+
+        admitted = repository.assert_formal_annotation_admission(
+            {"m1": "a" * 64, "m2": None},
+        )
+        assert set(admitted) == {"m1", "m2"}
+        with pytest.raises(AnnotationMaterialLifecycleError):
+            repository.assert_formal_annotation_admission({"absent": None})
+        with pytest.raises(AnnotationMaterialLifecycleError):
+            repository.assert_formal_annotation_admission({"m2": "b" * 64})
+
+        projected = repository.patch_annotation_projections({
+            "m1": {"annotation_version": 1, "annotation_hash": "c" * 64,
+                   "annotation_preview": [{"label": "fire"}], "labels": {"fire": 1}},
+        })
+        assert [row["id"] for row in projected] == ["m1"]
+        assert repository.get("m1")["annotation_preview"][0]["label"] == "fire"
+        with pytest.raises(AnnotationProjectionConflictError):
+            repository.patch_annotation_projections({
+                "m1": {"annotation_version": 1, "annotation_hash": "d" * 64},
+            })
+
+        # A partial upsert merges with the stored payload instead of replacing it.
+        partial = repository.upsert({"id": "m1", "split": "val"})
+        assert partial["original_name"] == "fire.jpg"
+        assert partial["split"] == "val"
+        assert repository.get("m1")["processing_status"] == "processed"
+
+        repository.patch({"m1": {"dataset_id": "review"}})
+        refreshed = repository.get("m1")
+        assert refreshed["dataset_id"] == "review"
+        assert refreshed["original_name"] == "fire.jpg"
+
+        references = repository.label_reference_usage()
+        assert references["fire"]["positive_images"] == 1
+        assert references["fire"]["affected_images"] == 1
+        pending, total = repository.annotation_index_counts()
+        assert total == 3
+        assert pending == 3
+
+        counters = repository.processing_status_counts()
+        assert counters["total"] == 3
+        assert counters["processed"] == 2
+        assert counters["unprocessed"] == 1
+        assert repository.label_usage()["fire"] == {"images": 1, "boxes": 1}
+        assert repository.label_usage()["smoke"] == {"images": 1, "boxes": 2}
+
+        def assign_dataset(rows):
+            for row in rows:
+                row["dataset_id"] = "review"
+
+        repository.mutate_ids(["m1", "m2"], assign_dataset)
+        assert repository.get("m1")["dataset_id"] == "review"
+        assert repository.get("m2")["dataset_id"] == "review"
+
+        def move_dataset(rows):
+            for row in rows:
+                row["dataset_id"] = "moved"
+
+        repository.mutate_dataset("review", move_dataset)
+        assert repository.get("m1")["dataset_id"] == "moved"
+        assert repository.get("m3").get("dataset_id") != "moved"
+
+        def rename(rows):
+            rows[0]["id"] = "renamed"
+
+        with pytest.raises(ValueError):
+            repository.mutate_ids(["m1"], rename)
+
+        first_page = repository.iter_filtered_ids({}, limit=2)
+        assert len(first_page.items) == 2 and first_page.total == 3
+        assert first_page.next_cursor
+        second_page = repository.iter_filtered_ids({}, cursor=first_page.next_cursor, limit=2)
+        assert len(second_page.items) == 1
+
+        removed = repository.remove(["m3"])
+        assert [row["id"] for row in removed] == ["m3"]
+        assert removed[0]["original_name"] == "other.jpg"
+        snapshot = repository.read()
+        assert {row["id"] for row in snapshot.rows} == {"m1", "m2"}
+        assert repository.summary()["total"] == 2
+        assert repository.current_revision() >= 2
+    finally:
+        _cleanup()
+
+def test_task_input_admission_rejects_changed_and_deleting_material(tmp_path):
+    from platform_core.material_repository import (
+        DATASET_DELETE_CLAIM_FIELD, MATERIAL_BATCH_DELETE_CLAIM_FIELD,
+        MaterialTaskInputConflictError,
+    )
+
+    project = tmp_path / PROJECT_ID
+    project.mkdir(parents=True)
+    with psycopg.connect(DSN) as connection:
+        ensure_schema(connection)
+        connection.commit()
+    _cleanup()
+    try:
+        repository = PostgresMaterialRepository(project, DSN)
+        row = {
+            "id": "m1", "object_key": "uploads/m1.jpg", "original_name": "fire.jpg",
+            "processing_status": "processed", "storage_source_id": "src-1",
+            "size_bytes": 10, "content_sha256": "a" * 64, "split": "train",
+        }
+        repository.upsert_many([row])
+        expected = {
+            "image_id": "m1", "storage_source_id": "src-1",
+            "object_key": "uploads/m1.jpg", "size_bytes": 10,
+            "content_sha256": "a" * 64,
+        }
+        repository.assert_task_input_admission(["m1"], expected_inputs=[expected])
+
+        with pytest.raises(MaterialTaskInputConflictError) as changed:
+            repository.assert_task_input_admission(
+                ["m1"], expected_inputs=[{**expected, "content_sha256": "b" * 64}],
+            )
+        assert changed.value.code == "MATERIAL_INPUT_IDENTITY_CHANGED"
+
+        with pytest.raises(MaterialTaskInputConflictError) as missing:
+            repository.assert_task_input_admission(["absent"])
+        assert missing.value.code == "MATERIAL_INPUT_UNAVAILABLE"
+
+        repository.patch({"m1": {MATERIAL_BATCH_DELETE_CLAIM_FIELD: {"job": "delete-1"}}})
+        with pytest.raises(MaterialTaskInputConflictError) as deleting:
+            repository.assert_task_input_admission(["m1"])
+        assert deleting.value.code == "MATERIAL_DELETE_IN_PROGRESS"
+    finally:
+        _cleanup()
+
+def test_pg_lifecycle_fence_serializes_concurrent_writes(tmp_path):
+    import threading
+    import time
+
+    from platform_core.material_repository import material_annotation_lifecycle_fence
+
+    project = tmp_path / PROJECT_ID
+    project.mkdir(parents=True)
+    with psycopg.connect(DSN) as connection:
+        ensure_schema(connection)
+        connection.commit()
+    _cleanup()
+    try:
+        repository = PostgresMaterialRepository(project, DSN)
+        done = threading.Event()
+
+        def writer():
+            repository.upsert({"id": "fence-1", "object_key": "uploads/f.jpg",
+                               "original_name": "f.jpg", "processing_status": "processed"})
+            done.set()
+
+        with material_annotation_lifecycle_fence(project):
+            thread = threading.Thread(target=writer, daemon=True)
+            thread.start()
+            time.sleep(0.3)
+            assert not done.is_set(), "PG write must wait for the lifecycle fence"
+        thread.join(5)
+        assert done.is_set()
+        assert repository.get("fence-1") is not None
+
+        patched = threading.Event()
+
+        def projection_writer():
+            repository.patch_annotation_projections({
+                "fence-1": {"annotation_version": 1, "annotation_hash": "a" * 64},
+            })
+            patched.set()
+
+        with material_annotation_lifecycle_fence(project):
+            thread = threading.Thread(target=projection_writer, daemon=True)
+            thread.start()
+            time.sleep(0.3)
+            assert not patched.is_set(), "GT projection must wait for the lifecycle fence"
+        thread.join(5)
+        assert patched.is_set()
+        assert repository.get("fence-1")["annotation_version"] == 1
+    finally:
+        _cleanup()
+
+def test_pg_cleaning_freezes_and_consumes_the_same_filtered_members(tmp_path, monkeypatch):
+    from contextlib import closing
+    import hashlib
+    from PIL import Image
+    from platform_core.material_batches import BatchSelection, MaterialBatchHandler, SELECTION_REF, estimate_batch, prepare_batch, publish_prepared_batch
+    from platform_core.material_repository import MaterialRepository
+    from platform_core.material_selection import MaterialFilters, MaterialSelectionSpec
+    from platform_core.task_runtime import ArtifactStore, FencedTaskRepository, Scheduler, TaskKind, TaskStatus
+
+    project = tmp_path / "projects" / PROJECT_ID
+    project.mkdir(parents=True)
+    with psycopg.connect(DSN) as connection:
+        ensure_schema(connection)
+    _cleanup()
+    try:
+        write_material_store_admission(project, dsn=DSN, operator="ci", reason="isolated cleaning provider validation")
+        monkeypatch.setenv("MATERIAL_STORE_PROVIDER", "postgresql")
+        monkeypatch.setenv("MC_MATERIAL_POSTGRES_DSN", DSN)
+        postgres = open_material_repository(project)
+        sqlite = MaterialRepository(tmp_path / "sqlite-copy")
+        rows = _rows() + [
+            {"id": "m4", "filename": "empty.png", "annotation_state": "confirmed_empty", "dataset_id": "target"},
+            {"id": "m5", "filename": "unknown.png", "annotation_state": "legacy_unknown", "dataset_id": "target"},
+        ]
+        rows[0].update(dataset_id="target", annotation_state="annotated")
+        rows[2].update(dataset_id="target", source_type="video_frame", video_task_id="fixture-extract")
+        rows[3].update(source_type="storage_import", import_batch_id="fixture-zip")
+        for row in rows:
+            key = f"{row['id']}.png"
+            path = project / key
+            Image.new("RGB", (64, 64), "gray").save(path)
+            row.update(object_key=key, storage_source_id="default_local", storage_type="local",
+                       size_bytes=path.stat().st_size, content_sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+        postgres.upsert_many(rows)
+        sqlite.upsert_many(rows)
+        filters = MaterialFilters(dataset_id="target", annotation_state="all")
+        expected = {"total": 4, "annotated": 1, "unannotated": 1, "confirmed_empty": 1, "unknown": 1}
+        assert postgres.annotation_counts(filters) == sqlite.annotation_counts(filters) == expected
+        first = postgres.read_catalog_page(filters, page=1, limit=2)
+        second = postgres.read_catalog_page(filters, page=2, limit=2)
+        assert first.total == second.total == 4
+        assert {row["id"] for row in first.items + second.items} == {"m1", "m3", "m4", "m5"}
+        scope = {"scope": "FILTERED", "filters": {"dataset_id": "target", "annotation_state": "all"},
+                 "excluded_image_ids": ["m1", "m5"]}
+        payload = {"operation": "CLEAN", "selection_spec": scope, "options": {"annotation_audit": False}}
+        assert postgres.clean_selection_summary(MaterialSelectionSpec.from_mapping(scope, allow_filtered_exclusions=True))[2] == 2
+        estimate = estimate_batch(PROJECT_ID, postgres, payload)
+        assert estimate["count"] == estimate_batch(PROJECT_ID, sqlite, payload)["count"] == 2
+        tasks = FencedTaskRepository(tmp_path / "tasks.sqlite3")
+        artifacts = ArtifactStore(tmp_path / "artifacts")
+        task = prepare_batch(PROJECT_ID, postgres, artifacts, {**payload, "selection_spec": estimate["selection_spec"]})
+        with closing(BatchSelection(artifacts.artifact_path(task.task_id, SELECTION_REF))) as manifest:
+            assert manifest.frozen()
+            assert {row["image_id"] for row in manifest.rows()} == {"m3", "m4"}
+        publish_prepared_batch(task, tasks, artifacts)
+        scheduler = Scheduler(tasks, artifacts, "isolated-cleaner", {TaskKind.MATERIAL_BATCH: MaterialBatchHandler(tmp_path)},
+                              {"materials.batch"}, lease_seconds=20, poll_seconds=0.01)
+        assert scheduler.run_once()
+        result = tasks.get(task.task_id)
+        assert result.status is TaskStatus.SUCCEEDED, result.error
+        with closing(BatchSelection(artifacts.artifact_path(task.task_id, SELECTION_REF))) as manifest:
+            assert {row["image_id"] for row in manifest.rows(("succeeded",))} == {"m3", "m4"}
+        assert postgres.get("m3")["clean_result_task_id"] == task.task_id
+        assert postgres.get("m1").get("clean_result_task_id") is None
+    finally:
+        _cleanup()

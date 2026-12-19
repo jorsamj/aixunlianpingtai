@@ -1,0 +1,272 @@
+import {expect,test} from '@playwright/test';
+
+function syntheticImage(width=480,height=320,index=0){
+  const palettes=[[44,96,156],[49,130,113],[166,96,54],[104,78,151],[161,66,82],[66,122,143]];
+  const [r,g,b]=palettes[index%palettes.length];
+  const rowBytes=Math.ceil(width*3/4)*4;
+  const pixelBytes=rowBytes*height;
+  const buffer=Buffer.alloc(54+pixelBytes);
+  buffer.write('BM',0,'ascii');buffer.writeUInt32LE(buffer.length,2);buffer.writeUInt32LE(54,10);
+  buffer.writeUInt32LE(40,14);buffer.writeInt32LE(width,18);buffer.writeInt32LE(height,22);
+  buffer.writeUInt16LE(1,26);buffer.writeUInt16LE(24,28);buffer.writeUInt32LE(pixelBytes,34);
+  for(let y=0;y<height;y+=1){
+    for(let x=0;x<width;x+=1){
+      const offset=54+y*rowBytes+x*3;
+      const wave=Math.round(24*Math.sin((x+y+index*31)/57));
+      let red=Math.max(0,Math.min(255,r+wave)),green=Math.max(0,Math.min(255,g+wave)),blue=Math.max(0,Math.min(255,b+wave));
+      const dx=x-(90+(index%4)*80),dy=y-(90+(index%3)*50);
+      if(dx*dx+dy*dy<46*46){red=245;green=245;blue=235}
+      if(x>width*0.62&&y>height*0.54&&x<width*0.64+70+(index%3)*20&&y<height*0.56+48){red=226;green=168;blue=86}
+      buffer[offset]=blue;buffer[offset+1]=green;buffer[offset+2]=red;
+    }
+  }
+  return buffer;
+}
+
+async function createMaterialEvidenceProject(request){
+  const response=await request.post('/api/projects',{
+    data:{name:'素材库产品整改 · 隔离视觉项目',labels:[{code:'part',display_name:'零件',color:'#4f8ef7'}]},
+  });
+  expect(response.ok()).toBeTruthy();
+  const project=await response.json();
+  const images=[];
+  for(let index=0;index<12;index+=1){
+    const uploaded=await request.post(`/api/projects/${project.id}/images`,{multipart:{
+      dataset_id:'default',
+      files:{name:`装配线_零件_${String(index+1).padStart(2,'0')}.bmp`,mimeType:'image/bmp',buffer:syntheticImage(480,320,index)},
+    }});
+    expect(uploaded.ok()).toBeTruthy();
+    const result=await uploaded.json();
+    expect(result.uploaded_count).toBe(1);
+    images.push(result.uploaded[0]);
+  }
+  for(const index of [0,3,6,9]){
+    const image=images[index];
+    const annotated=await request.post(`/api/projects/${project.id}/annotations/${image.id}`,{
+      data:{boxes:[
+        {class_id:0,label:'part',x1:64,y1:44,x2:176,y2:146},
+        {class_id:0,label:'part',x1:260,y1:120,x2:390,y2:230},
+      ],expected_version:image.annotation_version,source_content_sha256:image.content_sha256,reviewed_label_codes:['part']},
+    });
+    expect(annotated.ok()).toBeTruthy();
+  }
+  for(const index of [1,5]){
+    const image=images[index];
+    const empty=await request.post(`/api/projects/${project.id}/annotations/${image.id}`,{
+      data:{boxes:[],annotation_state:'confirmed_empty',reviewed_label_codes:['part'],
+        expected_version:image.annotation_version,source_content_sha256:image.content_sha256},
+    });
+    expect(empty.ok()).toBeTruthy();
+  }
+  return project;
+}
+
+async function waitVisibleImages(page,selector){
+  await expect.poll(async()=>page.evaluate(selector=>{
+    const viewportHeight=window.innerHeight,viewportWidth=window.innerWidth;
+    const nodes=[...document.querySelectorAll(selector)].filter(node=>{
+      const rect=node.getBoundingClientRect();
+      return rect.width>0&&rect.height>0&&rect.bottom>0&&rect.top<viewportHeight&&rect.right>0&&rect.left<viewportWidth;
+    });
+    return nodes.length>0&&nodes.every(node=>{
+      const image=node.querySelector('img');
+      return node.getAttribute('aria-busy')==='false'&&image?.complete===true&&image.naturalWidth>0;
+    });
+  },selector),{timeout:30000}).toBe(true);
+}
+
+test('material filter chips preserve the remaining server filters on keyboard removal',async({page,request},info)=>{
+  const created=await request.post('/api/projects',{
+    data:{name:'素材筛选 · 隔离视觉项目',labels:[{code:'part',display_name:'零件'},{code:'bolt',display_name:'螺栓'}]},
+  });
+  expect(created.ok()).toBe(true);
+  const {id}=await created.json();
+  const project=encodeURIComponent(id);
+  const size={width:1440,height:900};
+  await page.setViewportSize(size);
+  await page.goto(`/app/#/projects/${project}/materials?query=${encodeURIComponent('轴承')}&label=part&label=bolt`);
+  const applied=page.getByRole('group',{name:'已应用筛选',exact:true});
+  const query=applied.getByRole('button',{name:'移除筛选 名称：轴承',exact:true});
+  const part=applied.getByRole('button',{name:'移除筛选 标签：零件',exact:true});
+  const bolt=applied.getByRole('button',{name:'移除筛选 标签：螺栓',exact:true});
+  await expect(query).toBeVisible();
+  await expect(part).toBeVisible();
+  await expect(bolt).toBeVisible();
+  await expect(page.getByText('当前条件下没有素材',{exact:true})).toBeVisible();
+  await page.screenshot({path:info.outputPath('materials-filter-tags-1440x900.png'),animations:'disabled'});
+  const requestAfterRemoval=page.waitForResponse(response=>{
+    const url=new URL(response.url());
+    return url.pathname===`/api/v61/projects/${project}/materials`
+      && !url.searchParams.has('query')&&url.searchParams.getAll('label').sort().join(',')==='bolt,part';
+  });
+  await query.press('Enter');
+  expect((await requestAfterRemoval).ok()).toBe(true);
+  await expect(query).toHaveCount(0);
+  await expect(part).toBeVisible();
+  await expect(bolt).toBeVisible();
+  await expect(page.getByRole('textbox',{name:'素材名称',exact:true})).toBeFocused();
+  await expect(page).toHaveURL(/\/materials\?label=part&label=bolt$/);
+  const afterPart=page.waitForResponse(response=>{
+    const url=new URL(response.url());
+    return url.pathname===`/api/v61/projects/${project}/materials`
+      && url.searchParams.getAll('label').join(',')==='bolt';
+  });
+  await part.press('Enter');
+  expect((await afterPart).ok()).toBe(true);
+  await expect(part).toHaveCount(0);
+  await expect(bolt).toBeVisible();
+  await expect(page).toHaveURL(/\/materials\?label=bolt$/);
+  await page.screenshot({path:info.outputPath('materials-filter-removed-1440x900.png'),animations:'disabled'});
+});
+
+test('final material library keeps the compact product workflow and captures evidence',async({page,request},info)=>{
+  test.setTimeout(180_000);
+  const project=await createMaterialEvidenceProject(request);
+  const materials=`/app/#/projects/${project.id}/materials`;
+  await page.setViewportSize({width:1440,height:900});
+  await page.goto(materials);
+  await expect(page.locator('.material-card')).toHaveCount(12);
+  await expect(page.getByRole('button',{name:'上传素材',exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'更多操作',exact:true})).toBeVisible();
+  for(const name of ['上传图片','上传 ZIP','正式上传图片','原生标签管理','完整素材管理','素材治理工作台'])await expect(page.getByText(name,{exact:true})).toHaveCount(0);
+  for(const name of ['全部素材','待标注','待审核','已标注','未检查','已处理'])await expect(page.getByRole('tab',{name,exact:true})).toBeVisible();
+  await waitVisibleImages(page,'.material-card .media-scroll');
+  await expect.poll(()=>page.locator('.material-card img').first().evaluate(img=>img.naturalWidth)).toBeGreaterThan(0);
+  expect(await page.locator('.material-results.grid').evaluate(node=>getComputedStyle(node).gridTemplateColumns.split(' ').length)).toBe(5);
+  const cardHeights=await page.locator('.material-card').evaluateAll(nodes=>nodes.map(node=>Math.round(node.getBoundingClientRect().height)));
+  expect(Math.max(...cardHeights)-Math.min(...cardHeights)).toBeLessThanOrEqual(1);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-window.innerWidth)).toBeLessThanOrEqual(1);
+  await page.screenshot({path:info.outputPath('material-rectification-grid-1440x900.png'),animations:'disabled'});
+  for(const [label,name] of [['大图','material-density-large-1440x900.png'],['紧凑','material-density-compact-1440x900.png']]){
+    await page.getByRole('button',{name:label,exact:true}).click();
+    await expect(page.locator('.material-card').first()).toBeVisible();
+    await waitVisibleImages(page,'.material-card .media-scroll');
+    await page.screenshot({path:info.outputPath(name),animations:'disabled'});
+  }
+  await page.getByRole('button',{name:'标准',exact:true}).click();
+  await waitVisibleImages(page,'.material-card .media-scroll');
+  await page.getByRole('tab',{name:'已标注',exact:true}).click();
+  await expect(page.locator('.material-card')).toHaveCount(4);
+  await waitVisibleImages(page,'.material-card .media-scroll');
+  await page.getByRole('tab',{name:'全部素材',exact:true}).click();
+  await expect(page.locator('.material-card')).toHaveCount(12);
+  await waitVisibleImages(page,'.material-card .media-scroll');
+  await page.locator('.filter-trigger').click();
+  await expect(page.locator('.filter-popover')).toBeVisible();
+  await page.screenshot({path:info.outputPath('material-rectification-filter-1440x900.png'),animations:'disabled'});
+  await page.getByRole('heading',{name:'素材库',exact:true}).click();
+  await page.getByRole('button',{name:'上传素材',exact:true}).click();
+  const uploadDialog=page.getByRole('dialog',{name:'上传素材',exact:true});
+  await expect(uploadDialog).toBeVisible();
+  await expect(uploadDialog.getByRole('tab',{name:'图片上传'})).toBeVisible();
+  await expect(uploadDialog.getByRole('tab',{name:'ZIP 导入'})).toBeVisible();
+  await expect(uploadDialog.getByLabel('保存位置',{exact:true})).toBeVisible();
+  await expect(uploadDialog.locator('.uppy-host[data-uppy-ready="true"] .uppy-Dashboard')).toBeVisible({timeout:45000});
+  await expect(uploadDialog.locator('.uppy-Dashboard input[type=file]').first()).toBeAttached();
+  await expect(uploadDialog.locator('.uppy-Dashboard-browse').first()).toBeVisible();
+  await expect(uploadDialog.getByRole('button',{name:'再选一批',exact:true})).toHaveCount(0);
+  await expect(uploadDialog.locator('.upload-progress')).toHaveCount(0);
+  await page.screenshot({path:info.outputPath('material-rectification-upload-dialog-1440x900.png'),animations:'disabled'});
+  await uploadDialog.getByRole('tab',{name:'ZIP 导入',exact:true}).click();
+  const zipPanel=uploadDialog.getByRole('tabpanel',{name:'ZIP 导入',exact:true});
+  await expect(zipPanel).toBeVisible();
+  await expect(zipPanel.getByText('平台本地存储',{exact:true})).toBeVisible();
+  await expect(zipPanel.getByRole('button',{name:'选择文件',exact:true})).toBeEnabled({timeout:45000});
+  await page.screenshot({path:info.outputPath('material-upload-zip-tab-1440x900.png'),animations:'disabled'});
+  await uploadDialog.getByRole('button',{name:'关闭',exact:true}).click();
+  await page.locator('.material-card').nth(0).hover();
+  await page.screenshot({path:info.outputPath('material-card-hover-1440x900.png'),animations:'disabled'});
+  await page.locator('.material-card-check').nth(0).click();
+  await page.locator('.material-card').nth(1).hover();
+  await page.locator('.material-card-check').nth(1).click();
+  const bulk=page.locator('.material-bulk-bar');
+  await expect(bulk).toBeVisible();
+  await expect(bulk).toContainText('已选 2 张');
+  await expect(page.getByRole('navigation',{name:'素材分页'})).toBeInViewport();
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+  await page.screenshot({path:info.outputPath('material-rectification-selection-1440x900.png'),animations:'disabled'});
+  await page.evaluate(()=>window.scrollTo(0,document.documentElement.scrollHeight));
+  await expect.poll(()=>page.evaluate(()=>{
+    const cards=[...document.querySelectorAll('.material-card')].map(node=>node.getBoundingClientRect());
+    const last=cards[cards.length-1];
+    const dock=document.querySelector('.material-bottom-dock')?.getBoundingClientRect();
+    return !!last&&!!dock&&last.top>=0&&last.bottom<=dock.top+1;
+  })).toBe(true);
+  await bulk.getByRole('button',{name:'清除选择',exact:true}).click();
+  await expect(bulk).toBeHidden();
+  await page.getByRole('button',{name:'列表',exact:true}).click();
+  await expect(page.locator('.material-list-row')).toHaveCount(12);
+  await waitVisibleImages(page,'.material-list-row .media-scroll');
+  await page.screenshot({path:info.outputPath('material-rectification-list-1440x900.png'),animations:'disabled'});
+  await page.getByRole('button',{name:'网格',exact:true}).click();
+  await waitVisibleImages(page,'.material-card .media-scroll');
+  const annotatedCard=page.locator('.material-card').filter({hasText:'装配线_零件_01.bmp'}).first();
+  await annotatedCard.hover();
+  await annotatedCard.locator('.media-open-button').click();
+  const detail=page.locator('.detail-overview');
+  await expect(detail).toBeVisible();
+  await expect(page.locator('.detail-tab-panel[aria-label="标注信息"]')).toContainText('标注状态');
+  await expect(page.locator('.detail-media .media-scroll')).toHaveAttribute('aria-busy','false');
+  await expect.poll(()=>page.locator('.detail-media img').evaluate(img=>img.naturalWidth)).toBe(480);
+  await expect(page.locator('.detail-media .box-layer rect')).toHaveCount(2);
+  const materialDialog=page.getByRole('dialog',{name:'装配线_零件_01.bmp',exact:true});
+  await expect(materialDialog.getByRole('button',{name:'标注',exact:true})).toHaveClass(/workspace-action-soft/);
+  await page.screenshot({path:info.outputPath('material-rectification-detail-1440x900.png'),animations:'disabled'});
+  await page.keyboard.press('Escape');
+  await expect(detail).toBeHidden();
+  await page.setViewportSize({width:1280,height:720});
+  expect(await page.locator('.material-results.grid').evaluate(node=>getComputedStyle(node).gridTemplateColumns.split(' ').length)).toBe(4);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth-window.innerWidth)).toBeLessThanOrEqual(1);
+  await waitVisibleImages(page,'.material-card .media-scroll');
+  await page.screenshot({path:info.outputPath('material-rectification-grid-1280x720.png'),animations:'disabled'});
+  await page.getByRole('button',{name:'更多操作',exact:true}).click();
+  await page.getByRole('menuitem',{name:'清空项目素材库',exact:true}).click();
+  const clearDialog=page.getByRole('dialog',{name:'清空项目素材库',exact:true});
+  await expect(clearDialog).toContainText('素材库产品整改 · 隔离视觉项目');
+  await clearDialog.getByRole('textbox',{name:'项目名称确认',exact:true}).fill('素材库产品整改 · 隔离视觉项目');
+  await clearDialog.getByRole('button',{name:'生成清空预检',exact:true}).click();
+  const deleteDialog=page.getByRole('dialog',{name:'删除素材',exact:true});
+  await expect(deleteDialog).toContainText('本次将清空项目素材库');
+  await expect(deleteDialog).toBeVisible();
+  await deleteDialog.getByRole('button',{name:'取消',exact:true}).click();
+  await expect(deleteDialog).toBeHidden();
+  await page.setViewportSize({width:1440,height:900});
+  const legacyReturn=`/?spa_handoff=1&project_id=${project.id}&page=数据集`;
+  await page.goto(`/app/#/projects/${project.id}/materials/upload?back=${encodeURIComponent(`/projects/${project.id}/materials`)}&returnTo=${encodeURIComponent(legacyReturn)}`);
+  const reopenedUploadDialog=page.getByRole('dialog',{name:'上传素材',exact:true});
+  await expect(reopenedUploadDialog).toBeVisible();
+  await expect(page.getByRole('button',{name:'返回素材库',exact:true})).toBeVisible();
+  await reopenedUploadDialog.getByRole('button',{name:'关闭',exact:true}).click();
+  await expect(reopenedUploadDialog).toBeHidden();
+  const compat=page.getByRole('button',{name:'更多兼容入口',exact:true});
+  await expect(compat).toBeVisible();
+  await compat.click();
+  await expect(page.getByRole('link',{name:/^返回旧版/})).toHaveAttribute('href',/spa_handoff=1&project_id=/);
+  await compat.click();
+  await page.getByRole('button',{name:'上传素材',exact:true}).click();
+  await expect(reopenedUploadDialog).toBeVisible();
+  await expect(page.locator('.uppy-host[data-uppy-ready="true"] .uppy-Dashboard')).toBeVisible({timeout:45000});
+  await page.screenshot({path:info.outputPath('workspace-unified-back-upload-1440x900.png'),animations:'disabled'});
+  await reopenedUploadDialog.getByRole('button',{name:'关闭',exact:true}).click();
+  await expect(reopenedUploadDialog).toBeHidden();
+  await page.getByRole('button',{name:'返回素材库',exact:true}).click();
+  await expect(page).toHaveURL(new RegExp(`/projects/${project.id}/materials$`));
+  await page.route('**/api/v53/bootstrap/snapshot**',async route=>{
+    const url=new URL(route.request().url());
+    url.searchParams.set('preferred_project_id',project.id);
+    await route.fallback({url:url.toString()});
+  });
+  await page.addInitScript(()=>localStorage.setItem('mc_train_ui_state_v34',JSON.stringify({page:'素材库正式浏览'})));
+  await page.goto('/?vue_material_library=1');
+  await expect.poll(()=>page.evaluate(()=>Boolean(window.state?.uiReady||(typeof state!=='undefined'&&state.uiReady)))).toBe(true);
+  await page.evaluate(()=>window.setPage('素材库正式浏览'));
+  await expect(page.locator('.material-library')).toBeVisible({timeout:30000});
+  await expect(page.getByRole('link',{name:'上传素材',exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'更多操作',exact:true})).toBeVisible();
+  await waitVisibleImages(page,'.material-card .media-scroll');
+  await page.screenshot({path:info.outputPath('embedded-material-library-simplified-1440x900.png'),animations:'disabled'});
+  await page.getByRole('button',{name:'更多操作',exact:true}).click();
+  await expect(page.getByRole('menuitem',{name:'打开素材库',exact:true})).toBeVisible();
+  await expect(page.getByRole('menuitem',{name:/兼容旧版/})).toBeVisible();
+  await page.screenshot({path:info.outputPath('embedded-material-library-more-1440x900.png'),animations:'disabled'});
+});

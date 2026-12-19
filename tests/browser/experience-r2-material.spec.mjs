@@ -1,0 +1,181 @@
+import {expect, test} from '@playwright/test';
+import {execFileSync} from 'node:child_process';
+
+function image(color) {
+  return execFileSync('python', ['-c', String.raw`
+import io, sys
+from PIL import Image
+image = Image.new('RGB', (160, 112), sys.argv[1])
+image.save(sys.stdout.buffer, format='PNG')
+`, color]);
+}
+
+async function upload(request, projectId, name, color) {
+  const response = await request.post(`/api/projects/${projectId}/images`, {
+    multipart: {dataset_id: 'default', files: {name, mimeType: 'image/png', buffer: image(color)}},
+  });
+  expect(response.ok(), await response.text()).toBe(true);
+  return (await response.json()).uploaded[0];
+}
+
+async function annotate(request, projectId, image, boxes, state, labels) {
+  const response = await request.post(`/api/projects/${projectId}/annotations/${image.id}`, {
+    data: {boxes, annotation_state: state, reviewed_label_codes: labels,
+      expected_version: image.annotation_version, source_content_sha256: image.content_sha256},
+  });
+  expect(response.ok(), await response.text()).toBe(true);
+}
+
+test('R2 material library: formal positive/negative tabs, multi-label, detail tabs, modal upload', async ({page, request}, info) => {
+  test.setTimeout(180_000);
+  const created = await request.post('/api/projects', {
+    data: {name: '体验整改 R2 素材隔离验收', labels: [
+      {code: 'part', display_name: '零件'}, {code: 'bolt', display_name: '螺栓'},
+    ]},
+  });
+  expect(created.ok()).toBe(true);
+  const projectId = (await created.json()).id;
+  const positivePart = await upload(request, projectId, 'positive-part.png', '#5079bc');
+  const positiveBolt = await upload(request, projectId, 'positive-bolt.png', '#57a580');
+  const negative = await upload(request, projectId, 'confirmed-negative.png', '#c98a54');
+  const unannotated = await upload(request, projectId, 'unannotated.png', '#8a7ab2');
+  const box = {class_id: 0, label: 'part', x1: 20, y1: 18, x2: 110, y2: 82};
+  await annotate(request, projectId, positivePart, [box], 'annotated', ['part']);
+  await annotate(request, projectId, positiveBolt, [{...box, label: 'bolt'}], 'annotated', ['bolt']);
+  await annotate(request, projectId, negative, [], 'confirmed_empty', ['part']);
+  expect(unannotated.annotation_state || 'unannotated').toBe('unannotated');
+
+  const base = `/api/v61/projects/${projectId}/materials`;
+  const materialsPath = `/app/#/projects/${projectId}/materials`;
+  await page.setViewportSize({width: 1440, height: 900});
+  await page.goto(materialsPath);
+  await expect(page.locator('.material-card')).toHaveCount(4);
+  await expect(page.getByRole('tab', {name: '全部素材', exact: true})).toBeVisible();
+  for (const name of ['正样本', '负样本', '待标注', '待审核', '已标注', '未检查', '已处理']) {
+    await expect(page.getByRole('tab', {name, exact: true})).toBeVisible();
+  }
+  const headerActions = page.locator('.app-page-actions');
+  await expect(headerActions.getByRole('button', {name: '上传素材', exact: true})).toBeVisible();
+  await expect(headerActions.getByRole('button', {name: '更多操作', exact: true})).toBeVisible();
+  await expect.poll(() => page.locator('.material-card .media-scroll').first().getAttribute('aria-busy')).toBe('false');
+  await page.screenshot({path: info.outputPath('experience-r2-material-eight-tabs-1440x900.png'), animations: 'disabled'});
+
+  const positiveRead = page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return response.ok() && url.pathname === base && url.searchParams.get('sample_kind') === 'positive';
+  });
+  await page.getByRole('tab', {name: '正样本', exact: true}).click();
+  expect((await positiveRead).ok()).toBe(true);
+  await expect(page.locator('.material-card')).toHaveCount(2);
+  await expect(page.locator('.material-card')).toContainText(['positive-part.png', 'positive-bolt.png']);
+  await expect(page.locator('.material-card')).not.toContainText(['confirmed-negative.png', 'unannotated.png']);
+  await page.screenshot({path: info.outputPath('experience-r2-material-positive-filter-1440x900.png'), animations: 'disabled'});
+  await page.getByRole('button', {name: '更多选择', exact: true}).click();
+  await page.getByRole('menuitem', {name: '全选筛选结果', exact: true}).click();
+  await expect(page.locator('.selection-count')).toContainText('已选 2 张');
+  await page.getByRole('button', {name: 'AI 预标注', exact: true}).click();
+  const aiDialog = page.getByRole('dialog', {name: '创建 AI 自动标注任务', exact: true});
+  await expect(aiDialog).toBeVisible({timeout: 30000});
+  await expect(page).toHaveURL(/create=1/);
+  const aiSummary = aiDialog.locator('.create-scope-summary');
+  await expect(aiSummary).toContainText('已选 2 张');
+  await expect(aiSummary).toContainText('已冻结基线 2 张');
+  await aiDialog.getByRole('button', {name: '取消', exact: true}).click();
+  await expect(aiDialog).toBeHidden();
+  await expect(page.locator('.selection-count')).toContainText('已选 2 张');
+  await page.getByRole('button', {name: '清除选择', exact: true}).click();
+
+  const negativeRead = page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return response.ok() && url.pathname === base && url.searchParams.get('sample_kind') === 'negative';
+  });
+  await page.getByRole('tab', {name: '负样本', exact: true}).click();
+  expect((await negativeRead).ok()).toBe(true);
+  await expect(page.locator('.material-card')).toHaveCount(1);
+  await expect(page.locator('.material-card')).toContainText('confirmed-negative.png');
+  await page.screenshot({path: info.outputPath('experience-r2-material-negative-filter-1440x900.png'), animations: 'disabled'});
+
+  const allRead = page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return response.ok() && url.pathname === base && !url.searchParams.has('sample_kind');
+  });
+  await page.getByRole('tab', {name: '全部素材', exact: true}).click();
+  expect((await allRead).ok()).toBe(true);
+  await expect(page.locator('.material-card')).toHaveCount(4);
+  await page.getByRole('button', {name: '筛选', exact: true}).click();
+  const popover = page.locator('.filter-popover');
+  await expect(popover).toBeVisible();
+  await popover.locator('.label-picker .el-select__wrapper').click();
+  await page.getByRole('option', {name: '零件', exact: true}).click();
+  await page.getByRole('option', {name: '螺栓', exact: true}).click();
+  await popover.locator('h3').click();
+  await expect(popover.locator('.selected-label')).toHaveCount(2);
+  await page.screenshot({path: info.outputPath('experience-r2-material-multi-label-filter-1440x900.png'), animations: 'disabled'});
+  const filteredRead = page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return response.ok() && url.pathname === base
+      && url.searchParams.getAll('label').sort().join(',') === 'bolt,part';
+  });
+  await popover.getByRole('button', {name: '应用筛选', exact: true}).click();
+  expect((await filteredRead).ok()).toBe(true);
+  await expect(page.locator('.material-card')).toHaveCount(2);
+  await expect(page).toHaveURL(/label=bolt&label=part|label=part&label=bolt/);
+
+  const clearPart = page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return response.ok() && url.pathname === base && url.searchParams.getAll('label').join(',') === 'bolt';
+  });
+  await page.getByRole('button', {name: '移除筛选 标签：零件', exact: true}).click();
+  expect((await clearPart).ok()).toBe(true);
+  const clearBolt = page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return response.ok() && url.pathname === base && !url.searchParams.has('label');
+  });
+  await page.getByRole('button', {name: '移除筛选 标签：螺栓', exact: true}).click();
+  expect((await clearBolt).ok()).toBe(true);
+  await expect(page.locator('.material-card')).toHaveCount(4);
+  const card = page.locator('.material-card').filter({hasText: 'positive-part.png'});
+  await card.hover();
+  const detailRead = page.waitForResponse(response => {
+    const url = new URL(response.url());
+    return response.ok() && url.pathname === `/api/projects/${projectId}/annotations/${positivePart.id}`
+      && url.searchParams.has('reader_view');
+  });
+  await card.getByRole('button', {name: '预览 positive-part.png', exact: true}).click();
+  expect((await detailRead).ok()).toBe(true);
+  const detail = page.getByRole('dialog', {name: 'positive-part.png', exact: true});
+  await expect(detail).toBeVisible();
+  await expect(detail.getByRole('tab', {name: '标注信息', exact: true})).toHaveAttribute('aria-selected', 'true');
+  await expect(detail.getByRole('tabpanel', {name: '标注信息', exact: true})).toContainText('已标注');
+  await expect(detail.getByRole('tabpanel', {name: '标注信息', exact: true})).toContainText('真实框数');
+  await expect(detail.getByRole('button', {name: '标注', exact: true})).toHaveClass(/workspace-action-soft/);
+  await page.screenshot({path: info.outputPath('experience-r2-material-detail-annotation-1440x900.png'), animations: 'disabled'});
+
+  await detail.getByRole('tab', {name: '素材信息', exact: true}).click();
+  await expect(detail.getByRole('tabpanel', {name: '素材信息', exact: true})).toContainText('图片尺寸');
+  await expect(detail.getByRole('tabpanel', {name: '素材信息', exact: true})).toContainText('存储来源');
+  await page.screenshot({path: info.outputPath('experience-r2-material-detail-material-info-1440x900.png'), animations: 'disabled'});
+
+  const previousHeading = await detail.locator('h2').first().innerText();
+  await detail.getByRole('tab', {name: '标注信息', exact: true}).click();
+  const currentDetail = page.locator('.el-dialog').filter({has: page.locator('.detail-overview')}).last();
+  await page.keyboard.press('ArrowRight');
+  await expect.poll(async () => currentDetail.locator('h2').first().innerText()).not.toBe(previousHeading);
+  await expect.poll(async () => currentDetail.locator('.detail-media img').evaluate(image => image.naturalWidth)).toBeGreaterThan(0);
+  await currentDetail.getByRole('button', {name: '关闭', exact: true}).click();
+  await expect(page.locator('.detail-overview')).toBeHidden();
+
+  await page.getByRole('button', {name: '上传素材', exact: true}).click();
+  const uploadDialog = page.getByRole('dialog', {name: '上传素材', exact: true});
+  await expect(uploadDialog).toBeVisible();
+  await expect(uploadDialog.getByRole('tab', {name: '图片上传', exact: true})).toBeVisible();
+  await expect(uploadDialog.getByRole('tab', {name: 'ZIP 导入', exact: true})).toBeVisible();
+  await expect(uploadDialog.locator('.uppy-host[data-uppy-ready="true"] .uppy-Dashboard')).toBeVisible({timeout: 45000});
+  await expect(uploadDialog.locator('.uppy-Dashboard-browse').first()).toBeVisible();
+  await page.screenshot({path: info.outputPath('experience-r2-upload-image-dialog-1440x900.png'), animations: 'disabled'});
+  await uploadDialog.getByRole('tab', {name: 'ZIP 导入', exact: true}).click();
+  await expect(uploadDialog.getByRole('tabpanel', {name: 'ZIP 导入', exact: true})).toBeVisible();
+  await page.screenshot({path: info.outputPath('experience-r2-upload-zip-tab-1440x900.png'), animations: 'disabled'});
+  await uploadDialog.getByRole('button', {name: '关闭', exact: true}).click();
+  await expect(uploadDialog).toBeHidden();
+});
