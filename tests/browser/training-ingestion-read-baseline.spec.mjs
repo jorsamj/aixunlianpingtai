@@ -568,6 +568,13 @@ function finalizeReport(report, logs) {
       deviceRuntimeOk: createActions.length === 3
         && createActions.every(({action}) => action?.deviceRuntime?.ok === true
           && action?.deviceRuntime?.cpuAvailable === true),
+      decoupledConfigBeforeDeviceRead: createActions.length === 3
+        && createActions.every(({action}) => {
+          const lifecycle = action?.lifecycle;
+          return Number.isFinite(lifecycle?.configOperable?.absoluteMs)
+            && Number.isFinite(lifecycle?.deviceReadCompleted?.absoluteMs)
+            && lifecycle.configOperable.absoluteMs < lifecycle.deviceReadCompleted.absoluteMs;
+        }),
     },
   };
   report.summary.overlapValidity.image = report.summary.overlapValidity.image === true;
@@ -760,6 +767,7 @@ test('training page reads under idle, real image ingestion and real ZIP Worker e
   expect(report.scenarios.flatMap(scenario => scenario.actions).every(action => action.error === null)).toBe(true);
   expect(report.summary.acceptance.deviceRuntimeOk, 'DEVICE_RUNTIME_UNAVAILABLE').toBe(true);
   expect(report.summary.acceptance.createLifecycleObserved).toBe(true);
+  expect(report.summary.acceptance.decoupledConfigBeforeDeviceRead, 'DECOUPLED_CONFIG_NOT_BEFORE_DEVICE').toBe(true);
   expect(report.summary.overlapValidity.image, 'INVALID_OVERLAP: upload.owner.write').toBe(true);
   expect(report.summary.overlapValidity.zip, 'INVALID_OVERLAP: zip.import_write').toBe(true);
 });
