@@ -262,3 +262,13 @@ jobs:
         run: npm ci
       - name: Real Chrome refresh recovery
         run: npx playwright test tests/browser/zip-import-material-flow.spec.mjs tests/browser/zip-import-refresh-recovery.spec.mjs tests/browser/zip-label-presentation.spec.mjs tests/browser/uppy-zip-poc.spec.mjs tests/browser/material-upload-chunking.spec.mjs
+      - name: Training page reads during real image ingestion and ZIP Worker execution
+        run: npx playwright test tests/browser/training-ingestion-read-baseline.spec.mjs --reporter=line
+      - name: Preserve training ingestion baseline raw evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: training-ingestion-read-baseline-${{ github.event.pull_request.head.sha || github.sha }}
+          path: test-results/**/training-ingestion-baseline.json
+          if-no-files-found: ignore
+          retention-days: 14

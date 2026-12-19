@@ -242,3 +242,64 @@ def test_hot_path_diagnostics_are_opt_in_correlated_and_do_not_log_inputs(client
     assert facts['sqlite_lock_wait_ms'] is None
     assert 'private-audit-secret' not in json.dumps(facts)
     assert project_id not in json.dumps(facts)
+
+
+def test_training_device_probe_diagnostics_split_environment_subprocess_and_parse(monkeypatch, caplog, tmp_path):
+    import subprocess
+    import time
+    from types import SimpleNamespace
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from platform_core.performance_diagnostics import PerformanceDiagnosticsMiddleware
+    from platform_core import training_devices, runtime_catalog_service
+
+    data = tmp_path / "isolated-data"
+    data.mkdir()
+    (data / "ultralytics_env.json").write_text(
+        json.dumps({"python_path": "/isolated/fake-trainer/python"}), encoding="utf-8")
+    report = {
+        "python_executable": "/isolated/fake-trainer/python", "torch_version": "2.12.1",
+        "cuda_version": None, "cuda_available": False, "device_count": 0, "gpus": [],
+        "cpu_name": "isolated-cpu", "error": None, "work_dir": None, "conda_env": None,
+        "ultralytics_version": None, "weights_dir": None, "datasets_dir": None, "runs_dir": None,
+    }
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        time.sleep(0.01)
+        return subprocess.CompletedProcess(argv, 0, stdout="TRAINING_DEVICES_JSON=" + json.dumps(report) + "\n", stderr="")
+
+    monkeypatch.setattr(training_devices.subprocess, "run", run)
+    service = runtime_catalog_service.RuntimeCatalogService(SimpleNamespace(DATA_DIR=lambda: str(data)))
+    app = FastAPI()
+    app.add_middleware(PerformanceDiagnosticsMiddleware)
+
+    @app.get("/api/v62/training-devices")
+    def devices():
+        return service.training_devices()
+
+    monkeypatch.setenv("MC_PERFORMANCE_DIAGNOSTICS", "1")
+    with caplog.at_level(logging.INFO, logger="platform.performance"):
+        with TestClient(app) as client:
+            response = client.get("/api/v62/training-devices")
+    assert response.status_code == 200
+    assert response.json()["recommended"] == "auto"
+    assert response.json()["python_executable"] == "/isolated/fake-trainer/python"
+    assert calls and calls[0][0] == "/isolated/fake-trainer/python"
+    records = [json.loads(row.message) for row in caplog.records if row.name == "platform.performance"]
+    assert len(records) == 1
+    facts = records[0]
+    assert facts["endpoint"] == "training.devices"
+    expected = {
+        "training.devices.environment_locate", "training.devices.probe_total",
+        "training.devices.probe.subprocess", "training.devices.probe.parse",
+        "training.devices.result_transform",
+    }
+    assert expected <= set(facts["stages_ms"])
+    assert expected <= {name[:-6] for name in facts["counts"] if name.endswith(".calls")}
+    assert all(facts["stages_ms"][name] > 0 for name in expected)
+    assert facts["stages_ms"]["training.devices.probe.subprocess"] >= 8
+    text = json.dumps(facts)
+    assert "/isolated/fake-trainer/python" not in text
+    assert "TRAINING_DEVICES_JSON" not in text

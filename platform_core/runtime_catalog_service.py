@@ -28,6 +28,7 @@ from platform_core.resource_discovery.request_scope import resolve_discovery_req
 from platform_core.service_nodes import ServiceNodeRepository
 from platform_core.task_runtime import TaskKind, TaskRecord, TaskStatus, WorkerInstanceService
 from platform_core.training_devices import discover_training_devices, training_python
+from platform_core.performance_diagnostics import measure as performance_measure
 from platform_core.gpu_resources import GPUResourceManager, read_gpu_runtime_truth
 
 @dataclass(frozen=True)
@@ -994,7 +995,10 @@ class RuntimeCatalogService:
         return {"ok": True, "last_checked_at": self.dependencies.now_iso()}
 
     def training_devices(self, ):
-        return discover_training_devices(training_python(self.dependencies.DATA_DIR()))
+        with performance_measure("training.devices.environment_locate"):
+            python_executable = training_python(self.dependencies.DATA_DIR())
+        with performance_measure("training.devices.probe_total"):
+            return discover_training_devices(python_executable)
 
     def gpu_resources(self, ):
         return GPUResourceManager(self.dependencies.shared_task_repository(), self.dependencies.shared_task_artifacts()).summary()
