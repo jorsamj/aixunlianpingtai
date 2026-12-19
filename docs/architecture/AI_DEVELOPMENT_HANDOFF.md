@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-19 · 21fb hosted 复核失败与证据链修正（门槛未过，未改训练弹窗）
+
+- **实际核对（覆盖上一节的待定状态）**：`ZIP Import Durable Runtime` run `50495159298` 最终 completed **failure**，`real-chrome-refresh` job `155806207292` 在旧 Chrome 46 passed、frontend SPA build/校验、固定 CPU torch+ultralytics import 验证都成功之后，在新基线步骤以 `INVALID_OVERLAP: zip.import_write` 失败。`Frontend Runtime Stabilization` run `50495159458` completed **success**。Codex 的“49 success,3 in progress,0 failed”是未完成时快照，不能替代实际结果。
+- **原始失败 artifact**：下载 `17312349867`（子项 JSON 101,862 B，baselineSha21fb）：`preflight.ok=true`（/app/200、440B、真实入口JS `/app/assets/index-BLfsv2L_.js` 200/1,131,557B、browser mounted）；CPU `2.5.0+cpu`/ultralytics8.4.127 实际 ok/cpuAvailable=true；63/63读取200；upload owner write 3个GET有效；**只有 ZIP import_write=0**（粗 lifetime 4不代表写入）。300张、work scan5455/work1173ms；6个真实写窗约`54425.54–54876.48`，但“等 window_start 后再 newContext→newPage→路由”至`...54896`才发出首个 GET，6窗已全过。其余真实阶段/等待未互通；不是产品问题或 Worker 未执行。
+- **仅证据链修正 source commit `04fcac7a32ebc15c9131c8785e017eac1914878f`**：删除了失败的 wait/window_start helper与未用子开关，保持 upload 请求开始即读；ZIP 改为启动 work Worker 同时立即打开同一三页（`measureScenario` 与 `workWorker.promise` 并行），不再等首窗后冷启动页面；仍300张、原真实 Worker/解压/入库、原门槛和身份/时序条件。无训练弹窗/接口/超时/缓存/调度/探测产品代码改动，未开始第2–4节产品修改。修后本地 source04f 跑 `training-ingestion-read-baseline.spec.mjs` **1 passed 48.5s**：63/63 API200；upload owner write 200.770/73.651ms、overlap1，ZIP import_write 6窗39.093/38.746/39.819/37.947/42.070/41.734ms、overlap1；粗 lifetime21不用。`pytest`相关3文件53 passed,1 skipped。
+- **接续/边界**：[实际 hosted 复核与修正报告](</D:/lab/p2b2-backend/docs/architecture/FIRST_BATCH_UPLOAD_TRAINING_BASELINE_20261219.md>) 第8节。门槛未通过，不能做训练弹窗解耦；须以最终新 SHA hosted 的 `ZIP Import Durable Runtime` 实际成功且 JSON 真实 `zip.import_write` overlap>0 为准。`HOSTED_PENDING`，`SOFTWARE_ACCEPTANCE=LOCALLY_VERIFIED / CI_PENDING`，`PRODUCT_VISUAL_ACCEPTANCE=VISUAL_NOT_VERIFIED`，`FIELD_ACCEPTANCE=BLOCKED / 独立授权`；生产/SLO/真实硬件/训练仍不验证。
+
 ## 2026-12-19 · 托管并发基线补验（D1 SPA修复、D2真实阶段窗口；LOCALLY_VERIFIED / HOSTED_PENDING）
 
 - **接续点**：开工 `a928ec01ee2ee8019464f37544020c0ae935b174`；源代码提交 `a43fcc3a8df6f71ddb881009a87b09a9bdb2f201`（D1 入口构建/CDP预检/失败落盘 + D2 对齐窗口/阶段/首屏时点）与 `9f834da6d5913b5a146e943f6c6339c8e5eb4783`（移除上传端 window_start 等待以免页面启动错过真实写窗；ZIP 保留真实 import_write 开始信号）。本段与 [既有功能保留台账](</D:/lab/p2b2-backend/docs/architecture/EXISTING_FEATURE_PRESERVATION.md>) 及 [托管补验报告](</D:/lab/p2b2-backend/docs/architecture/FIRST_BATCH_UPLOAD_TRAINING_BASELINE_20261219.md>) 随最终证据提交；VERSION 42.24.592 未改、四份保护未跟踪哈希原值、E 旧版菜单诊断/100ms 阈值未动、无新 workflow/新业务 Owner。

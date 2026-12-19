@@ -118,6 +118,8 @@ python tools/benchmark_training_upload_reads.py --scenario zip-import --output t
 
 ## 7. 托管补验：SPA启动、真实阶段窗口与训练创建时点（2026-12-19）
 
+> **实际 hosted 复核（§8）**：`21fb8894` 的 `ZIP Import Durable Runtime` 最终 **failure**；`real-chrome-refresh` 的 SPA/依赖/服务预检和三场景采集都有真实数据，但 ZIP `import_write` 业务重叠为 **0**，被判 `INVALID_OVERLAP`。本节是本地预提交记录，不以本地正样本替代 hosted 结果；训练弹窗产品修改因门槛未过**没有实施**。
+
 **基线 / 提交**：开工 `a928ec01ee2ee8019464f37544020c0ae935b174`；主修复 `a43fcc3a8df6f71ddb881009a87b09a9bdb2f201`；上传递阶段信号的修正 `9f834da6d5913b5a146e943f6c6339c8e5eb4783`（已提交源码 SHA；本地 v3 原始 JSON `baselineSha=9f834da6...`）。VERSION `42.24.592` 未改；E 的 `tests/browser/row-action-menu.spec.mjs` 和 100 ms 门槛未动；生产/真实训练/硬件/外部服务未触。
 
 ### 7.1 D1 · 已证实的 hosted 阻断与修复
@@ -141,3 +143,22 @@ python tools/benchmark_training_upload_reads.py --scenario zip-import --output t
 - **定向命令/结果**：`python -m pytest -q tests/api/test_platform_performance_diagnostics.py tests/unit/test_training_resource_contract.py tests/integration/test_server_zip_import_worker.py` → **53 passed, 1 skipped**（新增 `window/mark` wall+monotonic/identity、关 trace 独立 worker 日志、ZIP 两阶段 identity/持久窗口断言；旧合同通过）。`node --check` / `py_compile` 静态检查通过；新基线 Playwright 在已提交 source SHA 上 **1 passed，48.7 s**（每组1轮）。`git diff --check` 通过。
 - **原始证据**：`test-results/training-ingestion-read-ba-7e906-d-real-ZIP-Worker-execution/training-ingestion-baseline.json`（本地忽略，112,632 B，schema v3，baselineSha 9f834da6）；含 preflight、三次动作 63 个 200 的读取 samples（0 requestfailed/0 pending/0 取消超时）、每窗口/重叠 witness、原始 receipts 与窗口原始字段只含安全标识。hosted artifact 命名为 `training-ingestion-read-baseline-<finalSHA>`，预期路径 JSON + `test-failed-*.png` + `trace.zip`；CI 是否产出仍 `HOSTED_PENDING`，不能用上一 SHA 的失败/通过替代。
 - **限制/未验证**：本轮未完成 hosted 实际成功运行（源提交后才推送单查）；固定 CPU deps 的 Linux 实测、hosted `/app/` 预检与真实三场景窗口仍待最终 SHA CI；未测试生产/真实训练或硬件；未改缓存/加载顺序/设备探测合同/超时/SLO。粗窗口与阶段窗口的计数不可相加；单轮 1 个 upload owner 交集和 ZIP 3 个 GET 交集只证明本次隔离样本有效重叠，不能证明生产并发 SLO；SQLite 锁等待、排队、上传传输/ACK 分段的独立数值仍 UNKNOWN。`SOFTWARE_ACCEPTANCE=LOCALLY_VERIFIED / CI_PENDING`，`D=LOCALLY_VERIFIED_SMALL / HOSTED_PENDING`，`PRODUCT_VISUAL_ACCEPTANCE=VISUAL_NOT_VERIFIED`，`FIELD_ACCEPTANCE=BLOCKED / 独立授权`。
+
+## 8. 21fb 实际 hosted 复核：证据链失败与修正（2026-12-19）
+
+### 8.1 实际 Job/Artifact 与门槛判定
+
+- 实际读取 `ZIP Import Durable Runtime` run `50495159298`：**completed / failure**（不是查询时尚在运行时的快照）。`real-chrome-refresh` job `155806207292`：旧真实 Chrome 46 项成功；安装 frontend/SPA build 成功；CPU 依赖安装与 `import torch; import torchvision; import ultralytics` 成功（`2.5.0+cpu 8.4.127`）；新基线步骤失败；artifact 上传成功。`Frontend Runtime Stabilization` run `50495159458` 为 completed/success。
+- 下载该 Job 原始 artifact `17312349867`（最终 zip 5,237,585 B）：`training-ingestion-baseline.json` 101,862 B、schema v3、baselineSha `21fb8894...`、失败截图与 trace。JSON 本身含完整三场景样本，`preflight.ok=true`：`/app/` 200/440 B、真实模块 `/app/assets/index-BLfsv2L_.js` 200/1,131,557 B/text-javascript，真实浏览器 mounted、session/projects API 真实存在；三场景 63/63 读取为 200，CPU runtime `ok=true,cpuAvailable=true`（`2.5.0+cpu`、ultralytics8.4.127）。
+- **失败点**：`overlap.zip_import_write = 0`，本地/Job 日志明确 `INVALID_OVERLAP: zip.import_write`。上传的 `upload_owner_write_window` 交集 3 个唯一 GET（有效），因此**只有 ZIP 业务阶段重叠不成立**；不能用粗 `zip_worker_lifetime` 的 4 个 GET 或 HTTP 粗窗口替代。**本阶段门槛未通过，按条件指令未修改训练弹窗/训练表单任何产品代码。**
+
+### 8.2 原始时间轴定位（为何为 0）
+
+- hosted ZIP 300 张（仍为原 300）scan worker spawn→exit 5,455 ms，work worker spawn→exit 1,173 ms；两 worker entry 307/284 ms、claim 3.919/4.019 ms、waiting confirmation 219 ms。真实 `zip.scan`/extract/publish 等发生在扫描进程，第二 Worker 6 个真正写入窗口：17.948、45.477、37.883、41.829、32.635、27.108 ms，wall 约 `...54425.54–...54876.48`。
+- 触发方式错误：spec 等 work worker 发出首个 `zip.import_write` 的 `window_start` 后才开始“新 context→新 page→打开 Vue 路由”；hosted 首次 read action 到 `...54555` 才开始，首次 API 请求 `...54896`，此时最后一个 write 已在 `...54876` 结束。所有 6 个写窗都没被读请求覆盖；这是采集调度过晚（冷启动成本），不是 Worker 没执行、不是产品回归，也不是因为等待不够长。**没有用人工 sleep/gate 制造重叠；等待的是真实事件但错误地把它当成了足够提前的采样起点。**
+
+### 8.3 修正（04fcac7a3，仅证据链）
+
+- 移除 `waitForLiveWindowStart`/`window_start` 子开关与不用的 probe；`upload` 仍在上传请求开始即采样。ZIP 与 upload 一样：**启动 work Worker 的同时立即打开同一组三页读取**（`measureScenario` 与 `workWorker.promise` 并发，不再等首个写窗后冷启动 context/page），使同一批真实 GET 自然覆盖 Worker 的 extraction/scan 后 actual import_write 窗口。仍然只有相同的 300 张、同一真实 ZIP 原解压/解析/正式入库 Owner、真实独立 `task_worker --roles storage --once`，没有新入口、放宽门槛、额外人工等待或改探测/缓存/超时/调度。仍只以 `zip.import_write` 的 identity-matched交集判有效，不把粗窗口或用例通过当写入相交。
+- **修正后本地一次验证（source SHA `04fcac7a32ebc15c9131c8785e017eac1914878f`）**：`tests/browser/training-ingestion-read-baseline.spec.mjs` **1 passed 48.5 s**；63/63 API 200。三场景 actionable algorithms/tasks/create：idle 420/290/2441、upload 430/303/2448、zip 428/287/2396 ms；设备 total 1993.656/2003.732/1980.702 ms、subprocess1990.716/2001.555/1978.835 ms（99.8%以上）——均为本地小样本且 host torch2.12.1+cpu。上传实际 owner 写窗口200.770/73.651ms，HTTP窗口1328/431ms；HTTP交集21，owner实际交集1（training-devices）；ZIP 写窗口39.093/38.746/39.819/37.947/42.070/41.734ms，**与真实 `zip.import_write` 交集1个唯一GET**（create/training-devices），粗 worker lifetime21不用；`zip.scan/extract/publish/等待/claim`交集0。`overlapValidity={image:true,zip:true}`、`spaPreflight=true`、`acceptance.deviceRuntimeOk=true`。`pytest` 相关三文件 **53 passed,1 skipped**。注意：这是本地复跑，不是新 hosted 结果；最终需最终 SHA 的 hosted 回执。
+- **当前状态/边界**：之前 `21fb` 托管门槛未通过，`HOSTED_PENDING` 继续适用于修正 commit的 hosted；没有以本地通过声称 hosted 通过，也没有开始任何训练弹窗解耦实现。生产、真实硬件、真实训练、SLO 仍不在本阶段授权；须等下一条严格门槛确认。
