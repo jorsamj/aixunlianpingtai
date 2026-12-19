@@ -680,7 +680,8 @@ test('training page reads under idle, real image ingestion and real ZIP Worker e
     // artifact 17319655882) with real upload owner overlap=5 and ZIP
     // import_write overlap=1 while config was usable well before device
     // completion; the later mother-model test-only fix is unrelated to this
-    // measurement and must not invalidate its raw evidence.
+    // measurement and must not invalidate its raw evidence. The same
+    // create-first overlap now runs for both upload and ZIP scenarios.
     const uploadActionsPromise = measureScenario(browser, origin, upload, 'image-upload', {createFirst: true});
     await uploadButton.click();
     await expect.poll(() => uploadHttp[0]?.startedAt ?? null, {timeout: 30000}).not.toBeNull();
