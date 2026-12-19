@@ -111,16 +111,82 @@ class AiAnnotationService:
             raise HTTPException(status_code=409, detail="v61 最终选择引用已包含完整成员，不能附加 image_ids 或 excluded_image_ids")
         return frozen_ids, scope, actor_id
 
+    _V61_TASK_EVIDENCE_FIELDS = (
+        "selection_ref", "selection_actor", "selection_project_id", "selection_mode",
+        "selection_request_id", "selection_repository_revision", "selection_members_sha256",
+    )
+    _V61_TASK_EVIDENCE_MARKERS = _V61_TASK_EVIDENCE_FIELDS[1:]
+
+    def _v61_task_evidence_valid(self, project_id: str, payload: AnnotationTaskCreateReq,
+                                 frozen: dict, actor_id: str) -> bool:
+        if not isinstance(actor_id, str) or not actor_id:
+            return False
+        if "selection_ref" in frozen:
+            reference = frozen.get("selection_ref")
+            if (not isinstance(reference, str) or reference != payload.selection_ref
+                    or re.fullmatch(r"trainselection_[0-9a-f]{32}", reference) is None):
+                return False
+        if "selection_actor" in frozen and frozen.get("selection_actor") != actor_id:
+            return False
+        if "selection_project_id" in frozen and frozen.get("selection_project_id") != project_id:
+            return False
+        if "selection_mode" in frozen and frozen.get("selection_mode") not in ("filtered", "edited"):
+            return False
+        if "selection_request_id" in frozen:
+            request_identity = frozen.get("selection_request_id")
+            if not isinstance(request_identity, str):
+                return False
+            try:
+                request_uuid = uuid.UUID(request_identity)
+            except (ValueError, AttributeError, TypeError):
+                return False
+            if request_uuid.version != 4 or str(request_uuid) != request_identity:
+                return False
+        if "selection_repository_revision" in frozen:
+            saved_revision = frozen.get("selection_repository_revision")
+            if isinstance(saved_revision, bool) or not isinstance(saved_revision, int) or saved_revision < 0:
+                return False
+        if "selection_members_sha256" in frozen:
+            digest = frozen.get("selection_members_sha256")
+            if not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None:
+                return False
+        return True
+
     def _v61_task_receipt_owner(self, project_id: str, payload: AnnotationTaskCreateReq,
                                frozen: dict, request: Request | None):
+        evidence_present = any(key in frozen for key in self._V61_TASK_EVIDENCE_MARKERS)
+        if evidence_present:
+            if request is None:
+                raise HTTPException(status_code=409, detail="无法验证 v61 素材选择的账号归属，请重新核对")
+            actor_id = self._v61_actor(request, project_id)
+            if not self._v61_task_evidence_valid(project_id, payload, frozen, actor_id):
+                raise HTTPException(status_code=409, detail="已创建任务的 v61 素材选择归属不一致")
+            if all(key in frozen for key in self._V61_TASK_EVIDENCE_FIELDS):
+                # The accepted durable task already stores complete v61 owner
+                # evidence. Receipt replay must not reopen the draft clock or
+                # rebuild its immutable task request.
+                return
+
         resolved = self._v61_task_reference(project_id, payload, request,
                                             require_current_revision=False, enforce_exact=False)
         if resolved is None:
+            if evidence_present:
+                raise HTTPException(status_code=409, detail="已创建任务的 v61 素材选择归属不一致")
             return
         _, scope, actor_id = resolved
         if (frozen.get("selection_ref") != payload.selection_ref
                 or (frozen.get("selection_actor") and frozen.get("selection_actor") != actor_id)
                 or (frozen.get("selection_project_id") and frozen.get("selection_project_id") != project_id)):
+            raise HTTPException(status_code=409, detail="已创建任务的 v61 素材选择归属不一致")
+        expected_scope = {
+            "selection_actor": actor_id,
+            "selection_project_id": scope.get("project_id"),
+            "selection_mode": scope.get("mode"),
+            "selection_request_id": scope.get("request_id"),
+            "selection_repository_revision": scope.get("repository_revision"),
+            "selection_members_sha256": scope.get("members_sha256"),
+        }
+        if any(key in frozen and frozen.get(key) != expected for key, expected in expected_scope.items()):
             raise HTTPException(status_code=409, detail="已创建任务的 v61 素材选择归属不一致")
 
     def _persist_annotation_task_create(self,

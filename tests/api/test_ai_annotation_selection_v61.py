@@ -1,5 +1,6 @@
 import hashlib
 import io
+import time
 import uuid
 
 import pytest
@@ -706,3 +707,124 @@ def test_v61_filtered_scan_detects_revision_change_before_any_manifest_is_publis
     assert len(calls) == 1
     assert replay_selection_request(app_module.DATA_DIR, request_id) is None
     assert client.get(f"/api/v61/projects/{project_id}/annotation-selections/by-request/{request_id}").status_code == 404
+
+
+def test_v61_accepted_task_receipt_survives_expired_selection_draft_and_blocks_new_admission(
+    client, isolated_task_runtime, monkeypatch,
+):
+    from platform_core import training_selection_reference as references
+
+    # Move only the clock object used by the selection-reference module. The
+    # real system time and the process-wide time.time implementation stay intact.
+    monkeypatch.setenv("MC_TRAIN_SELECTION_DRAFT_TTL_SECONDS", "60")
+    seconds = {"offset": 0}
+
+    class _SelectionClock:
+        def time(self):
+            return time.time() + seconds["offset"]
+
+    monkeypatch.setattr(references, "time", _SelectionClock())
+
+    project_id = _new_project(client, "v61-expired-receipt")
+    base = [_upload(client, project_id, f"expired-base-{letter}.jpg") for letter in "ab"]
+    added = _upload(client, project_id, "expired-added.jpg")
+    for row in base:
+        app_module.write_annotation(project_id, row["id"], [_box()], "annotated", annotation_scope=["fire"])
+    revision = app_module.material_store(project_id).current_revision()
+    frozen = client.post(
+        f"/api/v61/projects/{project_id}/annotation-selections",
+        json={"mode": "filtered", "request_id": str(uuid.uuid4()), "expected_repository_revision": revision,
+              "filters": {"labels": ["fire"], "sample_kind": "positive"}},
+    )
+    assert frozen.status_code == 200, frozen.text
+    final = client.post(
+        f"/api/v61/projects/{project_id}/annotation-selections",
+        json={"mode": "edited", "request_id": str(uuid.uuid4()), "expected_repository_revision": revision,
+              "previous_ref": frozen.json()["selection_ref"], "excluded_image_ids": [base[0]["id"]],
+              "added_image_ids": [added["id"]]},
+    )
+    assert final.status_code == 200, final.text
+    final_ref = final.json()["selection_ref"]
+    final_ids = sorted({base[1]["id"], added["id"]})
+    monkeypatch.setattr(app_module, "_v35_model_items", lambda: [{
+        "id": "model-v61", "name": "visual model", "model_name": "vision-v1",
+        "provider_type": "local_openai", "detect_url": "http://vision.local/v1",
+    }])
+
+    request_id = f"v61-expired-receipt-{uuid.uuid4().hex[:12]}"
+    packet = {
+        "request_id": request_id, "selection_ref": final_ref, "image_ids": [],
+        "excluded_image_ids": [], "labels_text": "fire", "model_config_id": "model-v61",
+    }
+    endpoint = f"/api/v60/projects/{project_id}/annotation-tasks"
+    created = client.post(endpoint, json=packet)
+    assert created.status_code == 202, created.text
+    task_id = created.json()["id"]
+    repository, artifacts = isolated_task_runtime
+    before = artifacts.read_json(task_id, "request.json")
+    assert before["image_ids"] == final_ids
+    assert before["selection_ref"] == final_ref
+    assert before["selection_members_sha256"] == _members_digest(final_ids)
+    assert before["selection_actor"] == "isolated-test"
+    assert before["selection_mode"] == "edited"
+    assert before["selection_project_id"] == project_id
+    assert before["selection_request_id"] == final.json()["request_id"]
+    assert before["selection_repository_revision"] == revision
+    assert [task.task_id for task in repository.list(
+        project_id=project_id, kinds=(TaskKind.AI_ANNOTATION,)
+    ).items] == [task_id]
+
+    # Confirm through the real server read path that the draft itself is expired.
+    seconds["offset"] = 120
+    with pytest.raises(ValueError, match="冻结素材选择已过期"):
+        read_selection(app_module.DATA_DIR, final_ref, {"project_id": project_id, "purpose": "ai_annotation"})
+
+    replay = client.post(endpoint, json=packet)
+    assert replay.status_code == 202, replay.text
+    assert replay.json()["id"] == task_id
+    assert replay.json()["idempotent"] is True
+    assert artifacts.read_json(task_id, "request.json") == before
+    assert [task.task_id for task in repository.list(
+        project_id=project_id, kinds=(TaskKind.AI_ANNOTATION,)
+    ).items] == [task_id]
+
+    receipt = client.get(f"{endpoint}/by-request/{request_id}")
+    assert receipt.status_code == 200, receipt.text
+    assert receipt.json()["id"] == task_id
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(app_module, "_material_governance_actor",
+                       lambda *args, **kwargs: {"actor_id": "another-user"})
+        assert client.post(endpoint, json=packet).status_code == 409
+        assert client.get(f"{endpoint}/by-request/{request_id}").status_code == 404
+    conflict = client.post(endpoint, json={**packet, "labels_text": "smoke"})
+    assert conflict.status_code == 409, conflict.text
+    assert "已绑定不同配置" in conflict.text
+
+    new_request_id = f"v61-expired-new-{uuid.uuid4().hex[:12]}"
+    rejected = client.post(endpoint, json={**packet, "request_id": new_request_id})
+    assert rejected.status_code == 409, rejected.text
+    assert "冻结素材选择已过期" in rejected.text
+    new_task_id = app_module._annotation_create_id(project_id, new_request_id)
+    assert repository.get(new_task_id) is None
+    assert not artifacts.artifact_path(new_task_id, "request.json").exists()
+    assert client.get(f"{endpoint}/by-request/{new_request_id}").status_code == 404
+    assert [task.task_id for task in repository.list(
+        project_id=project_id, kinds=(TaskKind.AI_ANNOTATION,)
+    ).items] == [task_id]
+    assert artifacts.read_json(task_id, "request.json") == before
+
+    # Incomplete or contradictory persisted v61 evidence must not fall through
+    # as a legacy v60 reference or be repaired from the incoming packet.
+    incomplete = {key: value for key, value in before.items() if key != "selection_project_id"}
+    for broken in (
+        {**before, "selection_actor": "another-user"},
+        {**before, "selection_mode": "v60"},
+        {**before, "selection_members_sha256": "not-a-digest"},
+        {**before, "selection_repository_revision": True},
+        incomplete,
+    ):
+        artifacts.atomic_write_json(task_id, "request.json", broken)
+        denied = client.post(endpoint, json=packet)
+        assert denied.status_code == 409, denied.text
+    artifacts.atomic_write_json(task_id, "request.json", before)
