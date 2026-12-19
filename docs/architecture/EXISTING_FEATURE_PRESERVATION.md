@@ -1,5 +1,14 @@
 # 既有功能保护与 Vue 试点边界
 
+## 旧问题清单第一批 A–D（2026-12-19，最新）
+
+- **保持一致**：唯一开发分支 `feature/external-algorithm-publishing`、PR #18 Draft、VERSION `42.24.592`；四份受保护未跟踪文档未改。原算法目录/训练任务/训练创建/旧 Jobs/旧 Snapshot 路径、API 字段、权限与项目隔离保留；旧算法池 API、旧回执和算法来源历史草稿兼容保留，不自动迁移；TaskRepository/Scheduler/Worker/GT Owner、正式素材/模型/版本删除/退役、缓存和超时策略未改。仅新增 C 的版本级 `work/bundle` 释放入口，继续由原 Workspace Owner 与版本 guard 决定。
+- **A · 发现差异 / 已补齐（LOCALLY_VERIFIED）**：dated TPU-MLIR 1.30.2 在探测/能力与 Worker 版本门禁两处未接受日期后缀，旧门禁会遗漏 split 能力。`sophon_runtime.py` 的版本判定统一为只接受完整 `v?1.30.2(-YYYYMMDD)?` token，`deployment_worker` 复用；原版本原值、reference/npz/model_runner/skip_validation 门禁与候选不发布保持。结论：**发现差异（日期后缀被拒）+ 已补齐**；真实板端 **尚未核实/HARDWARE_PENDING**。
+- **B · 发现差异 / 已补齐（LOCALLY_VERIFIED）**：正常入口仍并列算法负样本池、公共池只有单分类/普通来源、批量入池会带入上一页全集。现在公共池正常入口唯一，项目池复用 `NegativeCategorySelect` 多选并保留显式未分类互斥与已应用/草稿身份；列表/revision/freeze 共用已应用 `negative_category_ids`（与批量分类独立）；素材库批量/单张仅预填原选择，preflight/membership/回执/GT 确认后精确移除，失败保留原选择。旧算法池明确兼容入口/历史来源/旧草稿仍读取。结论：**发现差异（正常入口与多选/预填语义）+ 已补齐**；独立人工目视 **尚未核实**。
+- **C · 发现差异 / 已补齐（LOCALLY_VERIFIED）**：版本详情原先没有“清理训练副本”动作，新入口只在 Algorithms 版本详情弹窗操作区。GET 只读预检，按 catalog project/algorithm/version 与原训练任务、snapshot、已验证模型契约核对唯一版本；无绑定/共用/错项目/错版本返回具体阻断且不写。POST 明确确认，沿用真实 actor、项目访问与 Owner 的 cleanup/inspect，版本 ID 仅作严格附加 guard；保留 attempt/snapshot、锁顺序、归档、其他资产保护，逻辑字节不冒充物理释放。未知/超时只 GET 原范围回执、不自动 POST。结论：**发现差异（无版本级安全入口）+ 已补齐**；原任务 GET/POST 合同保持一致；真实生产/独立目视 **尚未核实**。
+- **D · 发现差异 / 已补齐（诊断与结构基线；生产结论 NOT_VERIFIED）**：原 opt-in 诊断缺少实际训练页若干路由标签与请求字节计数；已用固定名称补齐并新增隔离基线工具，保留缓存/超时/线程池不变。三场景本地 TestClient（无上传、普通图片上传中、后台 ZIP RUNNING lease 占位）各 44 GET，测到最慢稳定项为 `training_devices` 约 2.1s；上传 gate 与 ZIP 占位不代表真实竞争，未测浏览器瀑布/取消/DB 锁/真实并发，不填写 0 或推断生产根因。结论：**发现差异（诊断标签/请求字节缺口）+ 已补齐**；真实并发与现场 SLO **尚未核实/NOT_VERIFIED**。
+- **尚未核实**：本轮只有本地隔离/定向前端、API 与诊断测试，`SOFTWARE_ACCEPTANCE=LOCALLY_VERIFIED / CI_PENDING`；未独立人工目视（`PRODUCT_VISUAL_ACCEPTANCE=VISUAL_NOT_VERIFIED`）；真实硬件/生产/现场/训练/发布 `FIELD_ACCEPTANCE=BLOCKED / 独立授权`。最终精确 SHA CI 待推送后单次查询，不引用旧 SHA 结果。
+
 ## CL-AI-PRODUCT-EXPERIENCE-R2 v61 冻结验收缺口整改（2026-12-19，最新）
 
 - **保持一致**。菜单名称、分组、顺序、页面职责与既有入口未改；唯一开发分支/PR #18 Draft/VERSION `42.24.592`；四份受保护未跟踪文档未改。原 API 路径、请求/响应结构、HTTP 状态码、权限、项目隔离与旧 v60 `AnnotationSelectionReq` / annotation-selections/summary/membership / 任务创建字段和动态加减/排除语义保留；v61 只收紧授权范围内的最终引用消费与失败关闭。SQLite/任务/GT/训练/删除/存储/发布 Owner 未改。
