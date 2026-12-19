@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 
 const zip = readFileSync(new URL('../../static/modules/zip-import-runtime.js',import.meta.url), 'utf8');
-const app = readFileSync(new URL('../../app.py',import.meta.url), 'utf8');
+const app = readFileSync(new URL('../../app.py',import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../../platform_core/v19_import_runtime.py',import.meta.url), 'utf8');
 const ingestionService = readFileSync(new URL('../../platform_core/material_ingestion_service.py',import.meta.url), 'utf8');
 const css = readFileSync(new URL('../../static/styles.css',import.meta.url), 'utf8');
 const training = readFileSync(new URL('../../static/app.js',import.meta.url), 'utf8');

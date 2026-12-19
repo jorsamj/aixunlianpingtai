@@ -240,8 +240,8 @@ jobs:
         run: |
           python -m py_compile app.py platform_core/secrets.py platform_core/zip_multipart.py platform_core/storage/import_tasks.py tools/audit_v19_partial_import.py
           grep -Fq 'class V19MultipartUploadReq' platform_core/material_ingestion_contracts.py
-          grep -Fq 'ZipMultipartRepository' app.py
-          grep -Fq '正在合并 ZIP 分片' app.py
+          grep -Fq 'ZipMultipartRepository' platform_core/v19_import_runtime.py
+          grep -Fq '正在合并 ZIP 分片' platform_core/v19_import_runtime.py
           grep -Fq 'cleanup_expired_if_due(interval_seconds=60)' platform_core/material_ingestion_service.py
           grep -Fq 'mapping_labels' platform_core/storage/import_tasks.py
           grep -Fq 'writing_annotations' platform_core/storage/import_tasks.py
