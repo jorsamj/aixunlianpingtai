@@ -135,7 +135,8 @@ def test_cancel_cleanup_failure_is_reported_and_same_endpoint_retries(client, mo
     job_id = response.json()['id']
 
     import app as app_module
-    original_cleanup = app_module._v19_cleanup_uncommitted_job
+    from platform_core import v19_import_runtime as runtime
+    original_cleanup = runtime._v19_cleanup_uncommitted_job
     attempts = 0
 
     def fail_once(*args, **kwargs):
@@ -145,7 +146,7 @@ def test_cancel_cleanup_failure_is_reported_and_same_endpoint_retries(client, mo
             raise OSError('simulated cleanup lock')
         return original_cleanup(*args, **kwargs)
 
-    monkeypatch.setattr(app_module, '_v19_cleanup_uncommitted_job', fail_once)
+    monkeypatch.setattr(runtime, '_v19_cleanup_uncommitted_job', fail_once)
     endpoint = f'/api/v19/projects/{project_id}/import/jobs/{job_id}/cancel'
 
     failed = client.post(endpoint)

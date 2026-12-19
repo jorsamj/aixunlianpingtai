@@ -1,5 +1,11 @@
 # 既有功能保护与 Vue 试点边界
 
+## B：v19 multipart 确认前 finalize 执行归属（2026-12-20，本地验证；最终 CI 待查）
+
+- **保持一致**：既有 v19 路由/请求/response、原 upload/job ID、未确认状态、素材签名/标签/冻结、原错误/取消/清理/GT/素材写入、Base Test/任务回执；`TaskRepository/Scheduler/Agent/Supervisor`、正式 `start` Web线程/FIFO、v62 server-ZIP 独立 Worker 对照、普通图片/单请求ZIP/旧无 marker任务均保留。菜单、入口、字段、权限未改。
+- **发现差异/迁移**：新受理默认本地浏览器 v19 multipart `complete` 不再起 Web finalizer 线程，而是由原 `TaskRepository.create(pre_admit)` 原子写入 worker-owned 稳定任务（原 `MATERIAL_IMPORT` 类型/capability）→真实 `task_worker --roles storage` 在共享 runtime 完成 MERGE/VERIFY/SCAN→原 v19 selecting；只是确认前阶段迁移，不自动 start/入库、不写GT，Worker未启/job仍merging不走Web回退；重复complete/GET/cancel复用同一任务，旧 marker-less job 不接管。共享runtime替代app重复实现，所有原函数名仍薄委托。
+- **验证与未核实**：本地 API回归 6+21+22+10(pass1skip) 与隔离浏览器 material-flow1pass，其余四ZIP specs首轮42pass/3fail(因漏yaml/progress helper已修3条复跑pass)；真实子进程 task task worker_id/PID/attempt 与 fence/cancel/坏ZIP/不写素材GT已证。**未核实**：多文件夹/有效签名/COCO/VOC各自Worker全链、最终hosted CI、1.3GiB/10k/20k/50k与生产SLO；未改生产/DB/新畅联/硬件/真实训练清理发布。
+
 ## 训练弹窗设备探测与配置解耦（hosted gate PASSED；2026-12-19，最新）
 
 - **保持一致**：唯一分支/PR #18 Open Draft/VERSION `42.24.592`/四份保护未跟踪文档；A/B/C/E 未触及；训练创建API路径/响应、服务器最终准入、request_id/未知写回执、算法/版本/PT基座/训练选项/草稿恢复/独立Test/冻结策略/任务回执、默认训练参数、原 `validateTrainingDevice` 合同均保留；未改设备探测API/命令/超时/缓存/后台调度/数据安全/界面整体视觉；未创建第二表单/接口/设备缓存。

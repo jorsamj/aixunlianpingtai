@@ -1,4 +1,5 @@
 import os
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -35,7 +36,29 @@ def _lifecycle(message: str) -> None:
 _lifecycle("starting")
 import atexit
 
-atexit.register(lambda: _lifecycle("stopped"))
+_storage_worker = subprocess.Popen(
+    [
+        sys.executable, str(project_root / "task_worker.py"),
+        "--data-dir", str(test_data_dir), "--roles", "storage",
+        "--worker-id", f"browser-test-storage-worker-{os.getpid()}",
+    ],
+    cwd=str(project_root),
+    env=dict(os.environ),
+)
+
+def _stop_storage_worker() -> None:
+    try:
+        _storage_worker.terminate()
+        _storage_worker.wait(timeout=10)
+    except Exception:
+        try:
+            _storage_worker.kill()
+        except Exception:
+            pass
+    _lifecycle("stopped")
+
+
+atexit.register(_stop_storage_worker)
 uvicorn.run(
     "app:app", host="127.0.0.1", port=int(os.environ.get("MC_BROWSER_TEST_PORT", "8011")),
     log_level="info", access_log=True,

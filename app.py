@@ -1038,7 +1038,7 @@ def get_paddle_algorithm_by_key(key: str) -> Optional[Dict[str, Any]]:
 
 
 def now_iso() -> str:
-    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    return _v19_import_runtime.now_iso()
 
 
 def _parse_dt_value(value: Any) -> Optional[datetime]:
@@ -2608,7 +2608,7 @@ def material_thumbnail_v61(project_id: str, image_id: str, request: Request, edg
 
 
 def normalize_label(name: str) -> str:
-    return str(name or "").strip().replace(" ", "_")
+    return _v19_import_runtime.normalize_label(name)
 
 def default_label_color(index: int) -> str:
     palette = ["#2563eb", "#16a34a", "#dc2626", "#ea580c", "#7c3aed", "#0891b2", "#be123c", "#4b5563", "#65a30d", "#ca8a04"]
@@ -4375,6 +4375,7 @@ def _material_ingestion_service() -> MaterialIngestionService:
         _v19_job_record_token=lambda *args, **kwargs: _v19_job_record_token(*args, **kwargs),
         _v19_multipart_repository=lambda *args, **kwargs: _v19_multipart_repository(*args, **kwargs),
         _v19_prepare_scan=lambda *args, **kwargs: _v19_prepare_scan(*args, **kwargs),
+        _v19_accept_worker_multipart_finalize=lambda *args, **kwargs: _v19_accept_worker_multipart_finalize(*args, **kwargs),
         _v19_recover_multipart_finalize=lambda *args, **kwargs: _v19_recover_multipart_finalize(*args, **kwargs),
         _v19_schedule_multipart_finalize=lambda *args, **kwargs: _v19_schedule_multipart_finalize(*args, **kwargs),
         _v19_stop_fence=lambda *args, **kwargs: _v19_stop_fence(*args, **kwargs),
@@ -10333,11 +10334,7 @@ def v12_test_models(project_id: str, probe_optional: bool=True, model_scope: str
 # -----------------------------
 
 def _v19_check_zip_compression(archive, limits=None):
-    from platform_core.storage.zip_import import inspect_zip_archive, UnsupportedZipCompression
-    try:
-        return inspect_zip_archive(archive, limits)
-    except UnsupportedZipCompression as error:
-        raise HTTPException(status_code=400, detail=error.message + " " + error.solution) from error
+    return _v19_import_runtime._v19_check_zip_compression(archive, limits)
 
 
 def _v18_safe_extract(
@@ -10452,12 +10449,7 @@ def _v18_safe_extract(
 
 
 def _v18_split_from_path(path: Path) -> str:
-    parts = [x.lower() for x in path.parts]
-    if any(x in parts for x in ['valid', 'val', 'validation']):
-        return 'val'
-    if 'test' in parts or 'testing' in parts:
-        return 'test'
-    return 'train'
+    return _v19_import_runtime._v18_split_from_path(path)
 
 
 def _v18_set_image_split(project_id: str, image_id: str, split: str):
@@ -11123,53 +11115,47 @@ async def v18_import_dataset_auto(project_id: str, dataset_id: str, file: Upload
 from platform_core.material_ingestion_contracts import V19ImportStartReq
 
 
+from platform_core import v19_import_runtime as _v19_import_runtime
+from platform_core.v19_import_runtime import project_scope as _v19_project_scope
+
 def v19_import_jobs_dir(project_id: str) -> Path:
-    d = project_dir(project_id) / "import_jobs"
-    d.mkdir(parents=True, exist_ok=True)
-    return d
+    with _v19_project_scope(project_dir(project_id)):
+        return _v19_import_runtime.v19_import_jobs_dir(project_id)
 
 
 def v19_job_dir(project_id: str, job_id: str) -> Path:
-    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", str(job_id)):
-        raise HTTPException(status_code=422, detail="非法 ZIP 任务标识")
-    return v19_import_jobs_dir(project_id) / job_id
+    with _v19_project_scope(project_dir(project_id)):
+        return _v19_import_runtime.v19_job_dir(project_id, job_id)
 
 
 def v19_job_file(project_id: str, job_id: str) -> Path:
-    active = v19_job_dir(project_id, job_id) / "job.json"
-    archived = v19_import_jobs_dir(project_id) / ".history" / str(job_id) / "job.json"
-    return archived if not active.exists() and archived.is_file() else active
+    with _v19_project_scope(project_dir(project_id)):
+        return _v19_import_runtime.v19_job_file(project_id, job_id)
 
 
 def v19_scan_images_file(project_id: str, job_id: str) -> Path:
-    return v19_job_dir(project_id, job_id) / "scan-images.json"
+    with _v19_project_scope(project_dir(project_id)):
+        return _v19_import_runtime.v19_scan_images_file(project_id, job_id)
 
 
 def v19_report_file(project_id: str, job_id: str) -> Path:
-    active = v19_job_dir(project_id, job_id) / "report.json"
-    archived = v19_import_jobs_dir(project_id) / ".history" / str(job_id) / "report.json"
-    return archived if not active.exists() and archived.is_file() else active
+    with _v19_project_scope(project_dir(project_id)):
+        return _v19_import_runtime.v19_report_file(project_id, job_id)
 
 
 def v19_write_import_report(project_id: str, job_id: str, report: Dict[str, Any]):
-    path = v19_report_file(project_id, job_id)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_json(path, dict(report or {}))
+    with _v19_project_scope(project_dir(project_id)):
+        return _v19_import_runtime.v19_write_import_report(project_id, job_id, report)
 
 
-def v19_read_import_report(project_id: str, job_id: str, job: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    with _v19_stop_fence(project_id, job_id):
-        return _v19_read_import_report_locked(project_id, job_id, job)
+def v19_read_import_report(project_id: str, job_id: str, job: Optional[Dict[str, Any]]=None) -> Dict[str, Any]:
+    with _v19_project_scope(project_dir(project_id)):
+        return _v19_import_runtime.v19_read_import_report(project_id, job_id, job)
 
 
-def _v19_read_import_report_locked(project_id: str, job_id: str, job: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    current = dict(job or v19_read_job(project_id, job_id) or {})
-    if current.get("report_ref"):
-        value = read_json(v19_report_file(project_id, job_id), {})
-        if isinstance(value, dict):
-            return value
-    value = current.get("report")
-    return dict(value) if isinstance(value, dict) else {}
+def _v19_read_import_report_locked(project_id: str, job_id: str, job: Optional[Dict[str, Any]]=None) -> Dict[str, Any]:
+    with _v19_project_scope(project_dir(project_id)):
+        return _v19_import_runtime._v19_read_import_report_locked(project_id, job_id, job)
 
 
 def _v19_sign_import_impact(evidence):
@@ -11194,107 +11180,47 @@ def v19_unannotated_import_page(project_id: str, job_id: str, cursor: int=0, lim
 
 
 def v19_write_scan_images(project_id: str, job_id: str, images: List[Dict[str, Any]]):
-    path = v19_scan_images_file(project_id, job_id)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    write_json(path, list(images or []))
+    with _v19_project_scope(project_dir(project_id)):
+        return _v19_import_runtime.v19_write_scan_images(project_id, job_id, images)
 
 
 def v19_class_samples_file(project_id: str, job_id: str) -> Path:
-    return v19_job_dir(project_id, job_id) / "scan-class-samples.json"
+    with _v19_project_scope(project_dir(project_id)):
+        return _v19_import_runtime.v19_class_samples_file(project_id, job_id)
 
 
 def v19_write_class_samples(project_id: str, job_id: str, samples: Dict[str, List[Dict[str, Any]]]):
-    atomic_write_json(v19_class_samples_file(project_id, job_id), dict(samples or {}))
+    with _v19_project_scope(project_dir(project_id)):
+        return _v19_import_runtime.v19_write_class_samples(project_id, job_id, samples)
 
 
 def v19_read_class_samples(project_id: str, job_id: str) -> Dict[str, List[Dict[str, Any]]]:
-    value = read_json(v19_class_samples_file(project_id, job_id), {})
-    return value if isinstance(value, dict) else {}
+    with _v19_project_scope(project_dir(project_id)):
+        return _v19_import_runtime.v19_read_class_samples(project_id, job_id)
 
 
 def v19_read_scan_images(project_id: str, job_id: str) -> List[Dict[str, Any]]:
-    path = v19_scan_images_file(project_id, job_id)
-    if path.is_file():
-        value = read_json(path, [])
-        return value if isinstance(value, list) else []
-    # Backward compatibility for historical jobs created before the manifest split.
-    legacy = read_json(v19_job_file(project_id, job_id), {})
-    value = legacy.get("images") if isinstance(legacy, dict) else []
-    return value if isinstance(value, list) else []
+    with _v19_project_scope(project_dir(project_id)):
+        return _v19_import_runtime.v19_read_scan_images(project_id, job_id)
 
 
 def v19_normalize_zip_path(name: str) -> str:
-    return str(name or "").replace("\\", "/").lstrip("/")
+    return _v19_import_runtime.v19_normalize_zip_path(name)
 
 
 def v19_read_job(project_id: str, job_id: str) -> Dict[str, Any]:
-    f = v19_job_file(project_id, job_id)
-    # A read failure is not an empty successful task. In particular, Windows
-    # may briefly deny a reader during atomic replacement of job.json.
-    for attempt in range(4):
-        f = v19_job_file(project_id, job_id)
-        try:
-            job = json.loads(f.read_text(encoding="utf-8"))
-            if not isinstance(job, dict) or str(job.get("id") or "") != str(job_id):
-                raise ValueError("invalid ZIP job identity")
-            return job
-        except FileNotFoundError as error:
-            if attempt < 3 and v19_job_file(project_id, job_id) != f:
-                continue  # terminal evidence was atomically archived during read
-            raise HTTPException(status_code=404, detail="导入任务不存在") from error
-        except PermissionError as error:
-            # CRT file opens can report EACCES without a winerror attribute
-            # for the same short sharing conflict. Persistent denial returns503.
-            retryable = getattr(error, "winerror", None) in {5, 32, 33} or error.errno == errno.EACCES
-            if retryable and attempt < 3:
-                time.sleep(0.005 * (attempt + 1))
-                continue
-            raise HTTPException(status_code=503, detail="ZIP_JOB_READ_UNAVAILABLE: 导入任务状态暂时不可读取，请稍后重新查询。") from error
-        except (OSError, ValueError) as error:
-            raise HTTPException(status_code=503, detail="ZIP_JOB_STATE_UNAVAILABLE: 导入任务状态不可读取或无效，请稍后重新查询。") from error
+    with _v19_project_scope(project_dir(project_id)):
+        return _v19_import_runtime.v19_read_job(project_id, job_id)
 
 
 def v19_write_job(project_id: str, job: Dict[str, Any], *, allow_restart=False):
-    job_id = str(job["id"])
-    v19_job_dir(project_id, job_id).mkdir(parents=True, exist_ok=True)
-    with _v19_stop_fence(project_id, job_id):
-        try:
-            previous = v19_read_job(project_id, job_id)
-        except HTTPException as error:
-            if error.status_code != 404:
-                raise
-            previous = {}
-        terminal = {"done", "failed", "cancelled", "canceled"}
-        if str(previous.get("status") or "").lower() in terminal and str(job.get("status") or "").lower() not in terminal:
-            if not (allow_restart and previous.get("status") == "failed" and not previous.get("history_hidden")):
-                raise HTTPException(status_code=409, detail="ZIP 任务已结束，拒绝迟到状态覆盖")
-        if previous.get("cancel_requested"):
-            job["cancel_requested"] = True
-        if previous.get("history_hidden"):
-            job["history_hidden"] = True
-            job["history_hidden_at"] = previous.get("history_hidden_at")
-        _v19_write_job_locked(project_id, job)
+    with _v19_project_scope(project_dir(project_id)):
+        return _v19_import_runtime.v19_write_job(project_id, job, allow_restart=allow_restart)
 
 
 def _v19_write_job_locked(project_id: str, job: Dict[str, Any]):
-    job["updated_at"] = now_iso()
-    f = v19_job_file(project_id, job["id"])
-    f.parent.mkdir(parents=True, exist_ok=True)
-    persisted = dict(job)
-    images = persisted.pop("images", None)
-    if isinstance(images, list):
-        v19_write_scan_images(project_id, str(job["id"]), images)
-        persisted["scan_images_ref"] = "scan-images.json"
-    report = persisted.get("report")
-    if isinstance(report, dict) and "imported_image_ids" in report:
-        v19_write_import_report(project_id, str(job["id"]), report)
-        compact_report = dict(report)
-        compact_report.pop("imported_image_ids", None)
-        persisted["report"] = compact_report
-        persisted["report_ref"] = "report.json"
-    # v19 job.json is the browser-visible progress truth. Never expose a
-    # truncated JSON document while the worker is updating progress.
-    atomic_write_json(f, persisted)
+    with _v19_project_scope(project_dir(project_id)):
+        return _v19_import_runtime._v19_write_job_locked(project_id, job)
 
 
 V19_ZIP_PHASE_WINDOWS: Dict[str, Tuple[float, float]] = {
@@ -11327,11 +11253,11 @@ V19_ZIP_PHASE_LABELS = {
 
 
 def _v19_phase_metrics(phase: str, completed: int | float | None, total: int | float | None, *, started_at: float | None=None) -> Dict[str, Any]:
-    return _material_ingestion_service()._v19_phase_metrics(phase, completed, total, started_at=started_at)
+    return _v19_import_runtime.v19_phase_metrics(phase, completed, total, started_at=started_at)
 
 
 def v19_zip_display_progress(job: Mapping[str, Any]) -> Dict[str, Any]:
-    return _material_ingestion_service().v19_zip_display_progress(job)
+    return _v19_import_runtime.v19_zip_display_progress(job)
 
 
 def v19_public_job(project_id: str, job: Dict[str, Any], image_limit: int=0) -> Dict[str, Any]:
@@ -11339,25 +11265,13 @@ def v19_public_job(project_id: str, job: Dict[str, Any], image_limit: int=0) -> 
 
 
 def v19_update_job(project_id: str, job_id: str, **kwargs):
-    try:
-        with _v19_stop_fence(project_id, job_id):
-            job = v19_read_job(project_id, job_id)
-            if str(job.get("status") or "").lower() in {"done", "failed", "cancelled", "canceled"}:
-                raise RuntimeError("ZIP_JOB_ALREADY_TERMINAL: 已结束任务不能接受迟到进度")
-            job.update(kwargs)
-            v19_write_job(project_id, job)
-            return job
-    except Exception as error:
-        _v19_job_diagnostic(project_id, job_id, error, operation="state_update")
-        raise
+    with _v19_project_scope(project_dir(project_id)):
+        return _v19_import_runtime.v19_update_job(project_id, job_id, **kwargs)
 
 
 def _v19_job_record_token(project_id, job_id):
-    try:
-        stat = v19_job_file(project_id, job_id).stat()
-        return {"mtime_ns": stat.st_mtime_ns, "size": stat.st_size, "inode": stat.st_ino}
-    except OSError:
-        return None
+    with _v19_project_scope(project_dir(project_id)):
+        return _v19_import_runtime._v19_job_record_token(project_id, job_id)
 
 
 def _v19_unresolved_diagnostic(project_id, job_id):
@@ -11392,477 +11306,21 @@ def _v19_fail_worker(project_id, job_id, error, *, job, report, started, committ
 
 
 def v19_scan_zip(zip_path: Path, progress_cb=None, folder_confirmation=False) -> Dict[str, Any]:
-    import xml.etree.ElementTree as ET
-
-    images: List[Dict[str, Any]] = []
-    hints = set()
-    file_count = 0
-    total_size = 0
-    external_classes: List[Dict[str, Any]] = []
-    detected_format = "images"
-    annotation_box_count = 0
-    annotated_image_stems: set[str] = set()
-    annotated_paths = set()
-    source_classes = {}
-    nonempty_yolo_paths = set()
-    named_yolo_ids = None
-    annotation_sources = set()
-    mapping_conflict = False
-    last_scan_checkpoint = 0.0
-    def scan_checkpoint(name):
-        nonlocal last_scan_checkpoint
-        tick = time.monotonic()
-        if progress_cb and tick - last_scan_checkpoint >= 0.5:
-            last_scan_checkpoint = tick
-            try:
-                progress_cb("SCAN", None, None, name)
-            except (ServerZipImportError, _V19ImportStopped):
-                raise
-            except Exception:
-                pass
-    with zipfile.ZipFile(zip_path, "r") as zf:
-        planned, _ = _v19_check_zip_compression(zf)
-        canonical = {info.filename: path.as_posix() for info, path, is_dir in planned if not is_dir} if folder_confirmation else {}
-        members = []
-        infos = [
-            (canonical.get(info.filename, v19_normalize_zip_path(info.filename)), info)
-            for info in zf.infolist()
-            if info.filename
-            and not v19_normalize_zip_path(info.filename).endswith("/")
-        ]
-        scan_total = len(infos)
-        for scan_index, (name, info) in enumerate(infos, 1):
-            if not name:
-                continue
-            members.append((name, info))
-            file_count += 1
-            total_size += max(0, int(getattr(info, "file_size", 0) or 0))
-            low = name.lower()
-            suffix = Path(low).suffix
-            if suffix in IMAGE_EXTS:
-                images.append({
-                    "path": name,
-                    "name": Path(name).name,
-                    "split": _v18_split_from_path(Path(name)),
-                    "size_kb": round((info.file_size or 0) / 1024, 1),
-                })
-            if low.endswith("data.yaml") or low.endswith("data.yml") or "/labels/" in low:
-                hints.add("YOLO")
-            if low.endswith(".json") and ("coco" in low or "annotation" in low or "_annotations" in low):
-                hints.add("COCO")
-            if low.endswith(".xml"):
-                hints.add("VOC")
-            if progress_cb and (
-                scan_index == 1
-                or scan_index == scan_total
-                or scan_index % 250 == 0
-            ):
-                try:
-                    progress_cb("VERIFY", scan_index, scan_total, name)
-                except (ServerZipImportError, _V19ImportStopped):
-                    raise
-                except Exception:
-                    pass
-
-        if progress_cb:
-            try:
-                progress_cb(
-                    "SCAN",
-                    None,
-                    None,
-                    "ZIP 目录校验完成，正在识别图片与外部标注",
-                )
-            except (ServerZipImportError, _V19ImportStopped):
-                raise
-            except Exception:
-                pass
-
-        image_paths = {row['path'] for row in images}
-        image_stems = zip_folders.sources_by_stem(image_paths) if folder_confirmation else {}
-        # Match the worker's import priority: COCO -> VOC -> YOLO.
-        for name, info in members:
-            scan_checkpoint(name)
-            if Path(name).suffix.lower() != ".json":
-                continue
-            try:
-                data = json.loads(zf.read(info).decode("utf-8", errors="ignore"))
-            except (ServerZipImportError, _V19ImportStopped):
-                raise
-            except Exception:
-                continue
-            if not (
-                isinstance(data, dict)
-                and isinstance(data.get("images"), list)
-                and isinstance(data.get("annotations"), list)
-                and isinstance(data.get("categories"), list)
-            ):
-                continue
-            counts: Dict[str, int] = {}
-            image_sets: Dict[str, set] = {}
-            for ann in data.get("annotations") or []:
-                key = str(ann.get("category_id"))
-                counts[key] = counts.get(key, 0) + 1
-                image_sets.setdefault(key, set()).add(str(ann.get("image_id")))
-            coco_files = {str(row.get("id")): Path(str(row.get("file_name") or "")).stem
-                          for row in data.get("images") or [] if isinstance(row, dict)}
-            annotated_image_stems.update(coco_files.get(str(row.get("image_id")), "")
-                                         for row in data.get("annotations") or [] if isinstance(row, dict))
-            rows = []
-            for category in sorted(data.get("categories") or [], key=lambda row: int(row.get("id", 0))):
-                key = str(int(category.get("id", 0)))
-                label = normalize_label(category.get("name") or f"class_{key}")
-                if label:
-                    rows.append({
-                        "class_id": key,
-                        "name": label,
-                        "box_count": counts.get(key, 0),
-                        "image_count": len(image_sets.get(key, set())),
-                    })
-            if rows:
-                if not folder_confirmation:
-                    external_classes = rows
-                    annotation_box_count = sum(int(row['box_count']) for row in rows)
-                    detected_format = 'COCO'
-                    break
-                detected_format = 'COCO'
-                if data['annotations']:
-                    annotation_sources.add('COCO')
-                for row in rows:
-                    prior = source_classes.setdefault(row['class_id'], dict(row, box_count=0, image_count=0))
-                    mapping_conflict |= prior['name'] != row['name']
-                    prior['box_count'] += row['box_count']
-                    prior['image_count'] += row['image_count']
-                for image in data['images']:
-                    path = zip_folders.structured_image(image.get('file_name'), name, image_paths, image_stems)
-                    if path:
-                        mapping_conflict |= path in annotated_paths
-                        annotated_paths.add(path)
-        if source_classes:
-            external_classes = list(source_classes.values())
-            annotation_box_count = sum(row['box_count'] for row in external_classes)
-
-        if not external_classes:
-            stats: Dict[str, Dict[str, Any]] = {}
-            for name, info in members:
-                scan_checkpoint(name)
-                if Path(name).suffix.lower() != ".xml":
-                    continue
-                try:
-                    root = ET.fromstring(zf.read(info))
-                except (ServerZipImportError, _V19ImportStopped):
-                    raise
-                except Exception:
-                    continue
-                seen = set()
-                for obj in root.findall("object"):
-                    label = normalize_label(obj.findtext("name") or "")
-                    if not label:
-                        continue
-                    row = stats.setdefault(label, {"class_id": label, "name": label, "box_count": 0, "image_count": 0})
-                    row["box_count"] += 1
-                    annotated_image_stems.add(Path(name).stem)
-                    if label not in seen:
-                        row["image_count"] += 1
-                        seen.add(label)
-                if folder_confirmation:
-                    path = zip_folders.structured_image(root.findtext('filename') or Path(name).stem, name, image_paths, image_stems)
-                    if path:
-                        mapping_conflict |= path in annotated_paths
-                        annotated_paths.add(path)
-            if stats:
-                external_classes = sorted(stats.values(), key=lambda row: str(row["name"]))
-                annotation_box_count = sum(int(row["box_count"]) for row in external_classes)
-                detected_format = "Pascal VOC"
-
-        if not external_classes:
-            names: List[str] = []
-            dictionaries = []
-            for name, info in members:
-                scan_checkpoint(name)
-                low = name.lower()
-                base = Path(low).name
-                if base in {"data.yaml", "data.yml"} or low.endswith(".yaml") or low.endswith(".yml"):
-                    try:
-                        parsed = yaml.safe_load(zf.read(info).decode("utf-8", errors="ignore")) or {}
-                        raw_names = parsed.get("names", [])
-                        if isinstance(raw_names, dict):
-                            names = [
-                                normalize_label(raw_names[key])
-                                for key in sorted(raw_names, key=lambda value: int(value) if str(value).isdigit() else str(value))
-                            ]
-                        elif isinstance(raw_names, list):
-                            names = [normalize_label(value) for value in raw_names]
-                    except (ServerZipImportError, _V19ImportStopped):
-                        raise
-                    except Exception:
-                        names = []
-                    if names:
-                        if not folder_confirmation:
-                            break
-                        dictionaries.append(names)
-            if not names or folder_confirmation:
-                for name, info in members:
-                    if Path(name).name.lower() not in {"classes.txt", "obj.names", "_darknet.labels"}:
-                        continue
-                    try:
-                        names = [
-                            normalize_label(value)
-                            for value in zf.read(info).decode("utf-8", errors="ignore").splitlines()
-                            if normalize_label(value)
-                        ]
-                    except (ServerZipImportError, _V19ImportStopped):
-                        raise
-                    except Exception:
-                        names = []
-                    if names:
-                        if not folder_confirmation:
-                            break
-                        dictionaries.append(names)
-            if dictionaries:
-                names = dictionaries[0]
-                seen_names = {}
-                for dictionary in dictionaries:
-                    for class_id, name in enumerate(dictionary):
-                        if name:
-                            mapping_conflict |= seen_names.setdefault(class_id, name) != name
-            if folder_confirmation and names:
-                named_yolo_ids = {index for index, name in enumerate(names) if name}
-
-            counts: Dict[int, int] = {}
-            image_sets: Dict[int, set] = {}
-            for name, info in members:
-                scan_checkpoint(name)
-                low = name.lower()
-                if Path(low).suffix != ".txt":
-                    continue
-                if Path(low).name in {"classes.txt", "obj.names", "_darknet.labels", "train.txt", "val.txt", "test.txt"}:
-                    continue
-                if folder_confirmation and info.file_size > 32 * 1024 * 1024:
-                    continue
-                try:
-                    lines = zf.read(info).decode("utf-8", errors="ignore").splitlines()
-                except (ServerZipImportError, _V19ImportStopped):
-                    raise
-                except Exception:
-                    continue
-                if folder_confirmation and Path(name).stem not in image_stems and 'labels' not in Path(name).parts:
-                    continue
-                if folder_confirmation and any(line.strip() for line in lines):
-                    nonempty_yolo_paths.add(name)
-                for line in lines:
-                    parts = line.strip().split()
-                    if len(parts) < 5:
-                        continue
-                    try:
-                        class_id = int(float(parts[0]))
-                    except Exception:
-                        continue
-                    if class_id < 0 or (folder_confirmation and class_id > 9999):
-                        continue
-                    counts[class_id] = counts.get(class_id, 0) + 1
-                    image_sets.setdefault(class_id, set()).add(Path(name).stem)
-                    annotated_image_stems.add(Path(name).stem)
-            if names or counts:
-                max_class = max([len(names) - 1, *counts.keys()], default=-1)
-                external_classes = [{
-                    "class_id": str(index),
-                    "name": names[index] if index < len(names) and names[index] else f"class_{index}",
-                    "box_count": counts.get(index, 0),
-                    "image_count": len(image_sets.get(index, set())),
-                } for index in range(max_class + 1)]
-                annotation_box_count = sum(int(row["box_count"]) for row in external_classes)
-                detected_format = "YOLO"
-
-        # A class dictionary is not annotation evidence. In particular, ZIPs
-        # exported for future labeling often include data.yaml and one empty
-        # .txt per image. Do not mistake these for verified background GT.
-        nonempty_annotations = 0
-        unreadable_annotations = 0
-        annotation_sidecars = 0
-        for name, info in members:
-            scan_checkpoint(name)
-            suffix = Path(name).suffix.lower()
-            base = Path(name).name.lower()
-            if suffix == ".txt":
-                if base in {"classes.txt", "obj.names", "_darknet.labels", "train.txt", "val.txt", "test.txt"}:
-                    continue
-                if folder_confirmation and Path(name).stem not in image_stems and 'labels' not in Path(name).parts:
-                    continue
-                annotation_sidecars += 1
-                try:
-                    if info.file_size > 32 * 1024 * 1024:
-                        unreadable_annotations += 1
-                        continue
-                    if zf.read(info).strip():
-                        nonempty_annotations += 1
-                        annotation_sources.add('YOLO')
-                except (ServerZipImportError, _V19ImportStopped):
-                    raise
-                except Exception:
-                    unreadable_annotations += 1
-            elif suffix == ".xml":
-                annotation_sidecars += 1
-                try:
-                    if info.file_size > 32 * 1024 * 1024:
-                        unreadable_annotations += 1
-                        continue
-                    if ET.fromstring(zf.read(info)).find("object") is not None:
-                        nonempty_annotations += 1
-                        annotation_sources.add('Pascal VOC')
-                except (ServerZipImportError, _V19ImportStopped):
-                    raise
-                except Exception:
-                    unreadable_annotations += 1
-            elif suffix == ".json" and ("coco" in name.lower() or "annotation" in name.lower()):
-                try:
-                    if info.file_size > 64 * 1024 * 1024:
-                        unreadable_annotations += 1
-                        continue
-                    raw = json.loads(zf.read(info).decode("utf-8"))
-                    if isinstance(raw, dict) and isinstance(raw.get("annotations"), list):
-                        annotation_sidecars += 1
-                        if raw["annotations"]:
-                            nonempty_annotations += 1
-                            annotation_sources.add('COCO')
-                except (ServerZipImportError, _V19ImportStopped):
-                    raise
-                except Exception:
-                    unreadable_annotations += 1
-
-        associated_stems = {Path(row["path"]).stem for row in images}
-        annotated_count = len(associated_stems.intersection(annotated_image_stems))
-        valid_source_images = len(images)
-        if folder_confirmation:
-            mapping_conflict |= bool(annotation_sources - ({detected_format} if detected_format != 'images' else {'YOLO'}))
-            matched = {}
-            if detected_format in {'YOLO', 'images'}:
-                label_paths = {name for name, _ in members if name.lower().endswith('.txt')
-                               and Path(name).name.lower() not in {'classes.txt', 'obj.names', '_darknet.labels', 'train.txt', 'val.txt', 'test.txt'}}
-                label_stems = zip_folders.sources_by_stem(label_paths)
-                matched = {path: zip_folders.yolo_sidecar(path, label_paths, label_stems, image_stems) for path in image_paths}
-                mapping_conflict |= bool(nonempty_yolo_paths - set(matched.values()))
-            if annotation_sources:
-                nonempty_annotations = max(1, nonempty_annotations)
-            else:
-                annotated_paths.clear()
-            member_info = dict(members)
-            class_ids = named_yolo_ids if named_yolo_ids is not None else {int(row['class_id']) for row in external_classes if detected_format == 'YOLO'}
-            yolo_boxes = {}
-            yolo_images = {}
-            valid_source_images = annotated_count = 0
-            for row in images:
-                path = row['path']
-                scan_checkpoint(path)
-                dimensions = zip_folders.inspect_image(zf, member_info[path])
-                if dimensions is None:
-                    row['annotation_state'] = 'INVALID_IMAGE'
-                    continue
-                width, height, row['content_sha256'] = dimensions
-                valid_source_images += 1
-                if detected_format in {'YOLO', 'images'}:
-                    sidecar = matched.get(path)
-                    state, counts, annotation_sha = zip_folders.inspect_yolo_sidecar(zf, member_info.get(sidecar), class_ids, (width, height))
-                    row.update(annotation_state=state, class_ids=sorted(counts), annotation_sha256=annotation_sha)
-                    if sidecar:
-                        row['annotation_member'] = sidecar
-                    for class_id, box_count in counts.items():
-                        yolo_boxes[class_id] = yolo_boxes.get(class_id, 0) + box_count
-                        yolo_images[class_id] = yolo_images.get(class_id, 0) + 1
-                else:
-                    row['annotation_state'] = 'VALID_GT' if path in annotated_paths else 'MISSING_SIDECAR'
-                if row['annotation_state'] in {'VALID_GT', 'PARTIAL_ANNOTATION'}:
-                    row['annotation_format'] = detected_format
-                    annotated_count += 1
-            if detected_format == 'YOLO':
-                for row in external_classes:
-                    class_id = int(row['class_id'])
-                    row.update(box_count=yolo_boxes.get(class_id, 0), image_count=yolo_images.get(class_id, 0))
-                annotation_box_count = sum(yolo_boxes.values())
-        scan_kind = (
-            "ANNOTATION_INVALID" if unreadable_annotations and not nonempty_annotations
-            else "RAW_UNANNOTATED" if not nonempty_annotations
-            else "MIXED" if annotation_box_count and annotated_count < (len(images) if folder_confirmation else len(associated_stems))
-            else "ANNOTATED_VALID" if annotation_box_count else "ANNOTATION_INVALID"
-        )
-
-        # Only bounded per-class source refs are stored, never preview image
-        # bytes or guessed target labels. The API serves images from source.zip
-        # before any AnnotationRepository/MaterialRepository mutation.
-        class_samples = build_zip_class_samples(zf, images, external_classes, detected_format, limit=8, normalize_name=normalize_label)
-        if progress_cb:
-            try:
-                progress_cb(
-                    "SCAN",
-                    None,
-                    None,
-                    f"扫描完成：{len(images)} 张图片，格式 {detected_format}",
-                )
-            except (ServerZipImportError, _V19ImportStopped):
-                raise
-            except Exception:
-                pass
-
-    return {
-        "class_samples": class_samples,
-        **({'folder_mapping_conflict': mapping_conflict, 'valid_source_images': valid_source_images,
-            'purpose_confirmation_supported': detected_format in {'YOLO', 'images'} and valid_source_images > 0}
-           if folder_confirmation else {}),
-        "file_count": file_count,
-        "image_count": len(images),
-        "images": images,
-        "format_hints": sorted(hints) or ["未知"],
-        "detected_format": detected_format,
-        "external_classes": external_classes,
-        "annotation_box_count": annotation_box_count,
-        "annotated_source_images": annotated_count,
-        "unannotated_source_images": max(0, valid_source_images - annotated_count),
-        "scan_kind": scan_kind,
-        "annotation_sidecars": annotation_sidecars,
-        "nonempty_annotation_files": nonempty_annotations,
-        "unreadable_annotation_files": unreadable_annotations,
-        "uncompressed_size_mb": round(total_size / 1024 / 1024, 2),
-    }
+    return _v19_import_runtime.v19_scan_zip(zip_path, progress_cb, folder_confirmation)
 
 
 def _v19_prepare_scan(project_id: str, scan: Dict[str, Any]) -> Dict[str, Any]:
-    prepared = dict(scan or {})
-    classes = list(prepared.get("external_classes") or [])
-    if prepared.get("scan_kind") == "RAW_UNANNOTATED":
-        # A data.yaml/classes.txt describes possible *classes*, not proof that
-        # any image was annotated. Keep it as a hint for the following AI task.
-        prepared["external_class_hints"] = external_label_facts(classes) if classes else []
-        prepared["external_classes"] = []
-        prepared["label_confirmation_required"] = False
-    elif classes:
-        prepared["external_classes"] = external_label_facts(classes)
-        prepared["label_confirmation_required"] = True
-    else:
-        prepared["external_classes"] = []
-        prepared["label_confirmation_required"] = False
-    return prepared
+    with _v19_project_scope(project_dir(project_id)):
+        return _v19_import_runtime._v19_prepare_scan(project_id, scan)
 
 
 def _v19_folder_archive_digest(path: Path, check_stop=None) -> str:
-    digest = hashlib.sha256()
-    with path.open('rb') as source:
-        for chunk in iter(lambda: source.read(8 * 1024 * 1024), b''):
-            if check_stop:
-                check_stop()
-            digest.update(chunk)
-    return digest.hexdigest()
+    return _v19_import_runtime._v19_folder_archive_digest(path, check_stop)
 
 
 def _v19_store_folder_scan(project_id, job_id, zip_path, scan, check_stop=None):
-    source_sha = _v19_folder_archive_digest(zip_path, check_stop)
-    images = scan['images']
-    if len({row['path'] for row in images}) != len(images):
-        raise ValueError('ZIP 中存在重复规范化图片路径')
-    scan_digest = zip_folders.scan_identity(project_id, job_id, source_sha, images, scan)
-    scan.update(source_zip_sha256=source_sha, source_scan_digest=scan_digest,
-                folder_confirmation_required=True)
-    atomic_write_json(v19_job_dir(project_id, job_id) / 'scan-folders.json', {
-        'source_scan_digest': scan_digest, 'items': zip_folders.folder_rows(images),
-    })
+    with _v19_project_scope(project_dir(project_id)):
+        return _v19_import_runtime._v19_store_folder_scan(project_id, job_id, zip_path, scan, check_stop)
 
 
 def v19_import_folders(project_id: str, job_id: str, offset: int=Query(0, ge=0), limit: int=Query(50, ge=1, le=100)):
@@ -11895,98 +11353,27 @@ def _v19_assert_frozen_mapping_targets_active(project_id: str, label_mapping: Op
     return _material_ingestion_service()._v19_assert_frozen_mapping_targets_active(project_id, label_mapping)
 
 
-class _V19ImportStopped(RuntimeError):
-    pass
+_V19ImportStopped = _v19_import_runtime._V19ImportStopped
 
 
 def _v19_stop_fence(project_id: str, job_id: str) -> FileLock:
-    # The same original lock must be reentrant for state updates inside commit,
-    # start and cancel; never unlink its inode during history cleanup.
-    return FileLock(str(v19_job_dir(project_id, job_id) / ".stop.lock"), timeout=120, is_singleton=True)
+    with _v19_project_scope(project_dir(project_id)):
+        return _v19_import_runtime._v19_stop_fence(project_id, job_id)
 
 
 def _v19_check_stop(project_id: str, job_id: str) -> None:
-    if v19_read_job(project_id, job_id).get("cancel_requested"):
-        raise _V19ImportStopped("用户中断了尚未提交的 ZIP 素材导入")
+    with _v19_project_scope(project_dir(project_id)):
+        return _v19_import_runtime._v19_check_stop(project_id, job_id)
 
 
 def _v19_cleanup_uncommitted_job(project_id: str, job_id: str, *, preserve_report=False) -> Dict[str, Any]:
-    """Delete only files owned by one pre-commit ZIP job; keep job.json audit."""
-    jobs_root = v19_import_jobs_dir(project_id).resolve()
-    job_root = (jobs_root / str(job_id)).resolve()
-    if job_root.parent != jobs_root:
-        raise RuntimeError("非法 ZIP 导入任务标识，已拒绝清理")
-
-    released = 0
-    removed: List[str] = []
-    for name in (
-        "source.zip", "source.zip.assembling", "scan-images.json", "scan-folders.json",
-        "scan-class-samples.json", "report.json",
-    ):
-        if preserve_report and name == "report.json":
-            continue
-        path = job_root / name
-        if not path.exists():
-            continue
-        try:
-            if path.is_file():
-                released += path.stat().st_size
-            path.unlink(missing_ok=True)
-            removed.append(name)
-        except OSError as error:
-            raise RuntimeError(f"无法清理任务文件 {name}: {error}") from error
-
-    for name in ("extracted", "staging", "previews", "thumbnails"):
-        path = job_root / name
-        if not path.exists():
-            continue
-        try:
-            for owned in path.rglob("*"):
-                if owned.is_file():
-                    try:
-                        released += owned.stat().st_size
-                    except OSError:
-                        pass
-            shutil.rmtree(path)
-            removed.append(name + "/")
-        except OSError as error:
-            raise RuntimeError(f"无法清理任务目录 {name}: {error}") from error
-
-    upload_root = project_dir(project_id) / "import_uploads" / str(job_id)
-    if upload_root.exists():
-        try:
-            released += _v19_multipart_repository(project_id).discard(job_id)
-            removed.append("multipart-session/")
-        except (OSError, ValueError) as error:
-            raise RuntimeError(f"无法清理任务分片会话: {error}") from error
-    return {"released_bytes": int(released), "removed": removed}
+    with _v19_project_scope(project_dir(project_id)):
+        return _v19_import_runtime._v19_cleanup_uncommitted_job(project_id, job_id, preserve_report=preserve_report)
 
 
 def _v19_finish_cancel(project_id: str, job_id: str, *, message: str) -> Dict[str, Any]:
-    """Finish a pre-commit cancellation or persist a visible retryable failure."""
-    try:
-        cleanup = _v19_cleanup_uncommitted_job(project_id, job_id)
-    except Exception as error:
-        job = v19_read_job(project_id, job_id)
-        job.update(
-            status="failed", stage="取消清理失败，可重试", phase="FAILED",
-            cleanup_status="failed", cleanup_error=str(error),
-            error=str(error), message="未删除任何正式素材；请重试取消清理",
-            finished_at=now_iso(),
-        )
-        v19_write_job(project_id, job)
-        return job
-    job = v19_read_job(project_id, job_id)
-    job.update(
-        status="cancelled", stage="已取消并清理未提交缓存",
-        phase="CANCELLED", progress=0, cancel_requested=True,
-        cleanup_status="complete", cleanup_error="",
-        cleanup_released_bytes=int(cleanup["released_bytes"]),
-        cleanup_removed=list(cleanup["removed"]),
-        error="", message=message, finished_at=now_iso(),
-    )
-    v19_write_job(project_id, job)
-    return job
+    with _v19_project_scope(project_dir(project_id)):
+        return _v19_import_runtime._v19_finish_cancel(project_id, job_id, message=message)
 
 
 
@@ -12434,7 +11821,8 @@ from platform_core.material_ingestion_contracts import V19MultipartUploadReq
 
 
 def _v19_multipart_repository(project_id: str) -> ZipMultipartRepository:
-    return ZipMultipartRepository(project_dir(project_id))
+    with _v19_project_scope(project_dir(project_id)):
+        return _v19_import_runtime._v19_multipart_repository(project_id)
 
 
 def v19_create_multipart_upload(project_id: str, dataset_id: str, payload: V19MultipartUploadReq):
@@ -12453,10 +11841,6 @@ def v19_cancel_multipart_upload(project_id: str, upload_id: str):
     return _material_ingestion_service().v19_cancel_multipart_upload(project_id, upload_id)
 
 
-_V19_UPLOAD_FINALIZE_GUARD = threading.Lock()
-_V19_UPLOAD_FINALIZE_ACTIVE: set[Tuple[str, str]] = set()
-
-
 def _v19_finalize_multipart_upload(project_id: str, upload_id: str):
     try:
         _v19_finalize_multipart_upload_impl(project_id, upload_id)
@@ -12467,212 +11851,18 @@ def _v19_finalize_multipart_upload(project_id: str, upload_id: str):
 
 
 def _v19_finalize_multipart_upload_impl(project_id: str, upload_id: str):
-    key = (str(project_id), str(upload_id))
-    jd = v19_job_dir(project_id, upload_id)
-    jd.mkdir(parents=True, exist_ok=True)
-    finalize_lock = FileLock(str(jd / ".finalize.lock"), timeout=-1)
-    finalize_lock_acquired = False
-    try:
-        # The in-memory guard only coordinates threads in this process.  The
-        # file lock is the durable ownership fence when more than one API
-        # process observes the same completed multipart upload.
-        finalize_lock.acquire()
-        finalize_lock_acquired = True
-        initial = v19_read_job(project_id, upload_id)
-        if str(initial.get("status") or "").strip().lower() in {
-            "cancelled", "canceled", "done", "failed",
-        }:
-            return
-        _v19_check_stop(project_id, upload_id)
-        repository = _v19_multipart_repository(project_id)
-        session = repository.get(upload_id)
-        job = v19_read_job(project_id, upload_id)
-        zip_path = jd / "source.zip"
-
-        merge_started = time.time()
-        _v19_check_stop(project_id, upload_id)
-        v19_update_job(
-            project_id, upload_id,
-            status="merging", stage="正在合并 ZIP 分片", progress=35,
-            upload_progress=100,
-            phase="MERGE", phase_completed=0,
-            phase_total=int(session.get("file_size") or 0), phase_unit="bytes",
-            phase_progress=0, phase_elapsed_seconds=0, eta_seconds=None,
-            message="文件已上传，服务器正在后台合并 ZIP；页面可以关闭",
-        )
-        if not (
-            str(session.get("status") or "") == "completed"
-            and zip_path.is_file()
-        ):
-            last_merge_emit = 0.0
-            def merge_progress(written, total_bytes, part_number, total_parts):
-                nonlocal last_merge_emit
-                tick = time.monotonic()
-                if written != total_bytes and tick - last_merge_emit < 0.5:
-                    return
-                last_merge_emit = tick
-                metrics = _v19_phase_metrics("MERGE", written, total_bytes, started_at=merge_started)
-                v19_update_job(
-                    project_id,
-                    upload_id,
-                    status="merging",
-                    stage="正在合并 ZIP 分片",
-                    progress=round(35 + metrics["phase_progress"] * 0.05, 2),
-                    phase_unit="bytes",
-                    message=f"正在合并分片 {part_number}/{total_parts}",
-                    **metrics,
-                )
-            repository.assemble(
-                upload_id, zip_path, on_progress=merge_progress,
-                cancel_check=lambda: _v19_check_stop(project_id, upload_id),
-            )
-            session = repository.get(upload_id)
-
-        verify_started = time.time()
-        scan_started: Optional[float] = None
-        _v19_check_stop(project_id, upload_id)
-        v19_update_job(
-            project_id, upload_id,
-            status="validating", stage="正在校验 ZIP 结构", progress=40,
-            upload_progress=100, uploaded_bytes=zip_path.stat().st_size,
-            phase="VERIFY", phase_completed=None, phase_total=None, phase_unit="files",
-            phase_progress=None, phase_elapsed_seconds=0, eta_seconds=None,
-            message="ZIP 合并完成，正在校验压缩包目录结构",
-        )
-        last_verify_emit = 0.0
-        def scan_progress(phase, done, total_files, current_name):
-            nonlocal last_verify_emit, scan_started
-            _v19_check_stop(project_id, upload_id)
-            if phase == "VERIFY":
-                tick = time.monotonic()
-                if done != total_files and tick - last_verify_emit < 0.5:
-                    return
-                last_verify_emit = tick
-                metrics = _v19_phase_metrics("VERIFY", done, total_files, started_at=verify_started)
-                phase_progress = metrics["phase_progress"]
-                v19_update_job(
-                    project_id,
-                    upload_id,
-                    status="validating",
-                    stage="正在校验 ZIP 结构",
-                    progress=round(40 + float(phase_progress or 0) * 0.02, 2),
-                    phase_unit="files",
-                    message=f"正在校验目录 {done}/{total_files} · {current_name}",
-                    **metrics,
-                )
-                return
-
-            if scan_started is None:
-                scan_started = time.time()
-            metrics = _v19_phase_metrics("SCAN", None, None, started_at=scan_started)
-            v19_update_job(
-                project_id,
-                upload_id,
-                status="validating",
-                stage="正在扫描图片与外部标注",
-                progress=42,
-                phase_unit="",
-                message=str(current_name or "正在识别图片与外部标注"),
-                **metrics,
-            )
-
-        scan_total_started = time.time()
-        folder_confirmation = bool(v19_read_job(project_id, upload_id).get('folder_confirmation_requested'))
-        scan = _v19_prepare_scan(project_id, v19_scan_zip(zip_path, scan_progress, folder_confirmation=True)
-                                 if folder_confirmation else v19_scan_zip(zip_path, scan_progress))
-        if folder_confirmation:
-            _v19_store_folder_scan(project_id, upload_id, zip_path, scan, check_stop=lambda: _v19_check_stop(project_id, upload_id))
-        _v19_check_stop(project_id, upload_id)
-        scan_seconds = round(max(0.0, time.time() - scan_total_started), 2)
-        if scan.get("image_count", 0) == 0:
-            raise ValueError("ZIP 内容不匹配：压缩包内没有识别到支持的图片文件。")
-        scan_images = list(scan.pop("images", []) or [])
-        scan_class_samples = dict(scan.pop("class_samples", {}) or {})
-        v19_write_scan_images(project_id, upload_id, scan_images)
-        v19_write_class_samples(project_id, upload_id, scan_class_samples)
-        latest = v19_read_job(project_id, upload_id)
-        finished = {
-            **latest, **scan,
-            "id": upload_id, "project_id": project_id,
-            "dataset_id": latest.get("dataset_id") or session.get("dataset_id") or "default",
-            "batch_id": upload_id,
-            "file_name": latest.get("file_name") or session.get("file_name") or "dataset.zip",
-            "file_size_mb": round(zip_path.stat().st_size / 1024 / 1024, 2),
-            "uploaded_bytes": zip_path.stat().st_size,
-            "upload_progress": 100,
-            "scan_seconds": scan_seconds,
-            "status": "selecting",
-            "impact_required": bool(latest.get("signed_impact_requested") and scan.get("purpose_confirmation_supported")),
-            "sample_classification_required": scan.get("scan_kind") != "RAW_UNANNOTATED" or bool(latest.get("upload_algorithm_id")) or bool(latest.get("upload_classification_requested")),
-            "stage": "上传与校验完成",
-            "progress": 48,
-            "phase": "WAITING_CONFIRMATION",
-            "phase_completed": 1,
-            "phase_total": 1,
-            "phase_unit": "step",
-            "phase_progress": 100,
-            "phase_elapsed_seconds": scan_seconds,
-            "eta_seconds": None,
-            "message": (
-                "后台扫描完成，等待确认标签并开始正式导入"
-                if scan.get("label_confirmation_required")
-                else "后台扫描完成，未检测到标注，可按原图直接入库" if scan.get("scan_kind") == "RAW_UNANNOTATED"
-                else "后台扫描完成，请选择正样本标签或负样本分类后导入"
-            ),
-            "scan_images_ref": "scan-images.json",
-            "class_samples_ref": "scan-class-samples.json",
-            "uploaded_at": latest.get("uploaded_at") or now_iso(),
-            "updated_at": now_iso(),
-        }
-        with _v19_stop_fence(project_id, upload_id):
-            _v19_check_stop(project_id, upload_id)
-            v19_write_job(project_id, finished)
-    except _V19ImportStopped as stopped:
-        _v19_finish_cancel(project_id, upload_id, message=str(stopped))
-    except zipfile.BadZipFile:
-        with _v19_stop_fence(project_id, upload_id):
-            current = v19_read_job(project_id, upload_id)
-            terminal = str(current.get("status") or "").strip().lower()
-            if terminal not in {"cancelled", "canceled", "done"}:
-                if current.get("cancel_requested"):
-                    _v19_finish_cancel(project_id, upload_id, message="已取消 ZIP 校验并清理未提交缓存")
-                else:
-                    failed_progress = v19_zip_display_progress(current)["overall_progress"]
-                    current.update(
-                        status="failed", stage="ZIP 校验失败", progress=failed_progress,
-                        phase="FAILED", upload_progress=100,
-                        error="压缩包已损坏、格式不正确或不是有效 ZIP。",
-                        message="ZIP 校验失败", finished_at=now_iso(),
-                    )
-                    v19_write_job(project_id, current)
-    except Exception as error:
-        with _v19_stop_fence(project_id, upload_id):
-            current = v19_read_job(project_id, upload_id)
-            terminal = str(current.get("status") or "").strip().lower()
-            if terminal not in {"cancelled", "canceled", "done"}:
-                if current.get("cancel_requested"):
-                    _v19_finish_cancel(project_id, upload_id, message="已取消 ZIP 处理并清理未提交缓存")
-                else:
-                    failed_progress = v19_zip_display_progress(current)["overall_progress"]
-                    current.update(
-                        status="failed", stage="ZIP 处理失败", progress=failed_progress,
-                        phase="FAILED", upload_progress=100, error=str(error), message=str(error),
-                        finished_at=now_iso(),
-                    )
-                    v19_write_job(project_id, current)
-    finally:
-        if finalize_lock_acquired:
-            finalize_lock.release()
-        with _V19_UPLOAD_FINALIZE_GUARD:
-            _V19_UPLOAD_FINALIZE_ACTIVE.discard(key)
+    with _v19_project_scope(project_dir(project_id)):
+        return _v19_import_runtime._v19_finalize_multipart_upload_impl(project_id, upload_id)
 
 
 def _v19_schedule_multipart_finalize(project_id: str, upload_id: str) -> bool:
     key = (str(project_id), str(upload_id))
-    with _V19_UPLOAD_FINALIZE_GUARD:
-        if key in _V19_UPLOAD_FINALIZE_ACTIVE:
+    # Legacy Web-thread scheduling shares the same in-process guard as the
+    # extracted runtime; worker-owned jobs never call this thread path.
+    with _v19_import_runtime._V19_UPLOAD_FINALIZE_GUARD:
+        if key in _v19_import_runtime._V19_UPLOAD_FINALIZE_ACTIVE:
             return False
-        _V19_UPLOAD_FINALIZE_ACTIVE.add(key)
+        _v19_import_runtime._V19_UPLOAD_FINALIZE_ACTIVE.add(key)
     thread = threading.Thread(
         target=_v19_finalize_multipart_upload,
         args=(str(project_id), str(upload_id)),
@@ -12683,9 +11873,34 @@ def _v19_schedule_multipart_finalize(project_id: str, upload_id: str) -> bool:
     return True
 
 
+def _v19_accept_worker_multipart_finalize(project_id: str, upload_id: str):
+    """Admit one new local browser multipart upload to the existing Worker owner."""
+    with _v19_project_scope(project_dir(project_id)):
+        try:
+            return _v19_import_runtime.ensure_worker_multipart_finalize_task(
+                project_id=str(project_id), upload_id=str(upload_id),
+                repository=shared_task_repository(), artifacts=shared_task_artifacts(),
+            )
+        except _v19_import_runtime._V19ImportStopped as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        except ValueError as error:
+            # Admission/identity conflicts are explicit client-visible
+            # conflicts, never a silent new Web finalizer or a second task.
+            raise HTTPException(status_code=409, detail=str(error)) from error
+
+
 def _v19_recover_multipart_finalize(project_id: str, job: Mapping[str, Any]) -> None:
-    if str(job.get("status") or "").strip().lower() in {"merging", "validating"}:
-        _v19_schedule_multipart_finalize(project_id, str(job.get("id") or ""))
+    if str(job.get("status") or "").strip().lower() not in {"merging", "validating"}:
+        return
+    upload_id = str(job.get("id") or "")
+    if str(job.get("finalize_execution_owner") or "") == "worker":
+        # Fast path reuses an already persisted task without taking the
+        # finalize lock held for the whole Worker execution. A crash before
+        # task commit is reconciled by create's pre-admit transaction hook.
+        _v19_accept_worker_multipart_finalize(project_id, upload_id)
+        return
+    # Only pre-upgrade/legacy identities retain the original Web finalizer.
+    _v19_schedule_multipart_finalize(project_id, upload_id)
 
 
 def v19_complete_multipart_upload(project_id: str, upload_id: str):

@@ -1,5 +1,13 @@
 # AI 开发接续入口
 
+## 2026-12-20 · B：v19 浏览器 multipart ZIP 确认前 finalize 迁入既有 durable Worker
+
+- **A 收尾/基线**：A 最终准确 SHA `61de0385975b985d3cb59a94dadc2efffb0a7588` 单次查询匹配24条全部 completed/success（Frontend `50518018400`、ZIP Durable `50518018433`）；工作区、远端、PR #18 Open Draft、VERSION `42.24.592` 与四保护哈希均已核对。上一段“pending”是查询前快照。训练弹窗产品源码未在本批修改。
+- **实际归属（矩阵详见 [V19_MULTIPART_WORKER_FINALIZE_20261220.md](</D:/lab/p2b2-backend/docs/architecture/V19_MULTIPART_WORKER_FINALIZE_20261220.md>)）**：普通图片对照与单请求ZIP未迁；新受理、默认本地浏览器 v19 multipart `complete` 在原事务 hook 持久 `finalize_execution_owner=worker` + 稳定 `v19-finalize-<sha256(project\\0upload)[:32]>` TaskRecord（原 `TaskKind.MATERIAL_IMPORT`/`storage.import`）→ 独立 Worker 执行 MERGE→VERIFY→SCAN →原 v19 selecting/等待确认，不写正式素材/GT。旧无 marker identity、正式 `start` FIFO、server-ZIP 对照保持原合同；没有新增类型/Owner/队列/schema。
+- **代码**：新增 `platform_core/v19_import_runtime.py` 为唯一 v19 状态/扫描/执行体；`app.py` 原35个同名函数全部改显式 project-root scope 的薄委托（不是复制实现）；`v19_complete/cancel/recover/list` 仅作新/旧归属分派；`StorageImportHandler` 的 `v19_multipart_finalize` 分支由真实 Worker 调同一 runtime并通过 `context.assert_current_execution` fence 注入；fence 不被业务失败捕获、不落failed/selecting。`TaskRepository/Scheduler/Agent/Supervisor` 未改。
+- **本地真实验证**：`test_v19_multipart_background_finalize.py` **6 passed**（含真实 `task_worker.py --roles storage --once` 子进程 worker_id/PID/attempt=1、complete快202+replay仅1 task、GET只读不回退Web、cancel/坏ZIP/fence/旧恢复）；`test_v19_multipart_controls.py`+`test_zip_processing_p1.py` **21 passed**；`test_v19_import_fifo.py`+`test_v19_import_failure_rollback.py`+`test_v19_job_atomic_persistence.py`+`test_server_zip_import_worker.py` **22 passed**；`test_zip_class_samples_v19.py` **10 passed/1 skipped**。
+- **浏览器/缺口**：`zip-import-material-flow.spec.mjs` **1 passed**（隔离 normal HTTP + 真Worker + raw/deflate/annotated YOLO/corrupt/unsupported，最终4动作/GT/原素材）；其余四 ZIP specs 首轮42 passed/3 failed（runtime漏 `yaml` 导入+progress helper旧名，已修并复跑3条通过），需最终完整复跑/CI；多文件夹+有效签名+COCO/VOC 各自“complete→Worker”合体专测未单独执行 `NOT_VERIFIED`，不冒称全部ZIP离Web或生产SLO已解。最终新SHA的 hosted CI 待一次查询。
+
 ## 2026-12-19 · 训练弹窗设备探测与配置解耦（hosted gate PASSED；本地/最终 CI pending）
 
 - **门槛实际结果**：实际核对 `ZIP Import Durable Runtime` run `50501060021` / `real-chrome-refresh` job `155824295784`：`completed/success`，旧 Chrome 46项通过；929a 的 artifact `17315455565`（JSON 102,139 B）证实 SPA 预检通过（`/app`200、真实JS 1,131,557B）、CPU `2.5.0+cpu`/ultralytics8.4.127 可用、63/63读200；upload actual owner写交集3个唯一GET（2×`/api/auth/session` + `/api/projects`）、ZIP actual `import_write`交集1个唯一GET（`/api/v12/projects/{p}/algorithms` 业务列表，非会话）；300候选/导入/索引/素材均300，failed/duplicate0，终态SUCCEEDED attempt2。旧21fb失败保留作历史；**不再以失败/粗窗口判门槛**。

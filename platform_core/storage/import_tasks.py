@@ -1159,6 +1159,8 @@ class StorageImportHandler:
 
     def run(self, context):
         request = self._request(context)
+        if str(request.get("mode") or "") == "v19_multipart_finalize":
+            return self._v19_multipart_finalize(context, request)
         confirmation = context.artifacts.read_json(
             context.task.task_id, "scan/confirmation.json", default=None,
         )
@@ -1170,6 +1172,8 @@ class StorageImportHandler:
 
     def recover(self, context):
         request = self._request(context)
+        if str(request.get("mode") or "") == "v19_multipart_finalize":
+            return self._v19_multipart_finalize(context, request)
         confirmation = context.artifacts.read_json(
             context.task.task_id, "scan/confirmation.json", default=None,
         )
@@ -1186,6 +1190,70 @@ class StorageImportHandler:
         if isinstance(result, dict) and manifest.is_file():
             return TaskStatus.AWAITING_CONFIRMATION, SCAN_RESULT_REF
         return self._scan(context, request)
+
+    def _v19_multipart_finalize(self, context, request):
+        """Execute only the confirmed pre-import phase for a Worker-owned v19 job.
+
+        This is the same shared runtime called by the legacy Web entry. The
+        Worker scope installs the durable TaskRuntime lease/attempt fence so a
+        stopped/reclaimed process cannot publish scan progress or overwrite a
+        newer execution. The original v19 job remains the API projection; this
+        task only owns the MERGE/VERIFY/SCAN execution and does not start the
+        formal import or write formal GT.
+        """
+        import re
+        from platform_core import v19_import_runtime as runtime
+        from platform_core.task_runtime.worker import ExecutionFencedError
+
+        project_id = str(context.task.project_id)
+        upload_id = str(request.get("upload_id") or "")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,96}", project_id) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", upload_id):
+            raise ValueError("v19 multipart finalize identity is invalid")
+        if str(request.get("project_id") or "") != project_id or str(request.get("task_identity") or "") != str(context.task.task_id):
+            raise ValueError("v19 multipart finalize task payload identity mismatch")
+        projects_root = (self.data_dir / "projects").resolve()
+        root = (projects_root / project_id).resolve()
+        if root.parent != projects_root:
+            raise ValueError("v19 multipart finalize project root is invalid")
+
+        def assert_owned():
+            context.assert_current_execution()
+
+        try:
+            with runtime.worker_finalize_scope(root, assert_owned):
+                runtime.assert_worker_finalize_assignment(project_id, upload_id, str(context.task.task_id))
+                runtime._v19_finalize_multipart_upload_impl(project_id, upload_id)
+                assert_owned()
+                job = runtime.v19_read_job(project_id, upload_id)
+                status = str(job.get("status") or "").strip().lower()
+                context.artifacts.atomic_write_json(
+                    context.task.task_id, "finalize/result.json",
+                    {
+                        "mode": "v19_multipart_finalize",
+                        "project_id": project_id,
+                        "upload_id": upload_id,
+                        "finalize_task_id": str(context.task.task_id),
+                        "execution_owner": "worker",
+                        "attempt": int(context.task.attempt),
+                        "worker_id": context.task.worker_id,
+                        "worker_pid": os.getpid(),
+                        "job_status": status,
+                        "scan_ready": status == "selecting",
+                    },
+                )
+                if status in {"cancelled", "canceled"}:
+                    return TaskStatus.CANCELLED, None
+                if status == "selecting":
+                    return TaskStatus.AWAITING_CONFIRMATION, "finalize/result.json"
+                if status in {"running", "done"}:
+                    return TaskStatus.SUCCEEDED, "finalize/result.json"
+                if status == "failed":
+                    raise RuntimeError(str(job.get("error") or job.get("message") or "ZIP 校验失败"))
+                raise RuntimeError("ZIP finalize ended without a terminal or confirmable state")
+        except ExecutionFencedError:
+            # Never convert lease loss / stale generation into a v19 business
+            # failure or let this Worker finish over the active replacement.
+            raise
 
 
 def commit_storage_import(

@@ -11,11 +11,13 @@ test('真实ZIP原图/带标注/损坏/压缩错误及四动作（隔离API）',
  const env={...process.env,MC_TRAIN_DATA_DIR:data,MC_PLATFORM_VERSION:'browser-test',MC_ALLOW_MULTIPLE_PROJECTS_FOR_TESTS:'1',YOLO_CONFIG_DIR:join(data,'ultralytics')};
  const socket=createServer();await new Promise(resolve=>socket.listen(0,'127.0.0.1',resolve));const port=socket.address().port;await new Promise(resolve=>socket.close(resolve));
  const child=spawn('python',['-m','uvicorn','app:app','--host','127.0.0.1','--port',String(port),'--log-level','info'],{env,stdio:['ignore','pipe','pipe'],windowsHide:true});
+ let storageWorker;
  const ready=new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('isolated server startup timeout')),30000);child.once('exit',code=>{clearTimeout(timer);reject(new Error(`isolated server exited ${code}`))});const onData=data=>{if(String(data).includes('Uvicorn running on')){clearTimeout(timer);resolve()}};child.stdout.on('data',onData);child.stderr.on('data',onData)});
  const origin=`http://127.0.0.1:${port}`;
  try{
   await ready;
   await expect.poll(async()=>{try{return (await request.get(origin+'/api/health')).status()}catch{return 0}},{timeout:30000}).toBe(200);
+  storageWorker=spawn('python',['task_worker.py','--data-dir',data,'--roles','storage','--worker-id',`browser-material-storage-${process.pid}-${port}`],{env,stdio:['ignore','pipe','pipe'],windowsHide:true});
   const created=await request.post(origin+'/api/projects',{data:{name:'ZIP独立闭环',labels:[{code:'fire',display_name:'明火'}]}});expect(created.ok()).toBeTruthy();const project=await created.json();
   const make=(mode)=>execFileSync('python',['-c',`from PIL import Image;import io,sys,zipfile,struct
 b=io.BytesIO();Image.new('RGB',(660,440),'#8da5b5').save(b,format='JPEG');z=io.BytesIO()
@@ -46,5 +48,5 @@ sys.stdout.buffer.write(v)`]);
   await page.evaluate(id=>window.ZipImportRuntime.openTask(id),raw.id);await page.getByRole('button',{name:'直接 AI 预标注',exact:false}).click();await expect(page.locator('.ai-create-workbench')).toBeVisible();expect(await page.evaluate(()=>state.ai429Create?.sourceBatchId)).toBe(raw.id);await page.evaluate(()=>window.closeModal());
   await page.evaluate(id=>window.ZipImportRuntime.openTask(id),raw.id);await page.getByRole('button',{name:'质量检查（可选）',exact:false}).click();await expect(page.locator('.import412-decision')).toBeVisible();await page.evaluate(()=>window.closeModal());
   await page.evaluate(id=>window.ZipImportRuntime.openTask(id),raw.id);await page.getByRole('button',{name:'人工标注',exact:false}).click();await expect(page.locator('#annImg')).toBeVisible({timeout:10000});
- }finally{child.kill();}
+ }finally{storageWorker?.kill();child.kill();}
 });

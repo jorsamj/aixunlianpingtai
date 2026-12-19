@@ -289,15 +289,16 @@ def test_v19_unknown_phase_denominator_does_not_fake_zero_percent_or_zero_eta():
 
 
 def test_v19_scan_source_contract_never_marks_scan_100_before_annotation_detection_finishes():
-    source = Path(app_module.__file__).read_text(encoding="utf-8")
+    from platform_core import v19_import_runtime as v19_runtime
+    source = Path(v19_runtime.__file__).read_text(encoding="utf-8")
     scan_start = source.index("def v19_scan_zip(")
     scan_end = source.index("def _v19_prepare_scan(", scan_start)
     scan = source[scan_start:scan_end]
-    finalize_start = source.index("def _v19_finalize_multipart_upload(")
-    finalize_end = source.index("def _v19_schedule_multipart_finalize", finalize_start)
+    finalize_start = source.index("def _v19_finalize_multipart_upload_impl(")
+    finalize_end = len(source)
     finalize = source[finalize_start:finalize_end]
 
     assert 'progress_cb("VERIFY", scan_index, scan_total, name)' in scan
     assert '"SCAN",\n                    None,\n                    None,' in scan
-    assert '_v19_phase_metrics("SCAN", None, None' in finalize
+    assert 'v19_phase_metrics("SCAN", None, None' in finalize
     assert 'progress=42' in finalize

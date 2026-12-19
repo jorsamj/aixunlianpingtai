@@ -43,6 +43,7 @@ class MaterialIngestionDependencies:
     _v19_job_record_token: Callable[..., Any]
     _v19_multipart_repository: Callable[..., Any]
     _v19_prepare_scan: Callable[..., Any]
+    _v19_accept_worker_multipart_finalize: Callable[..., Any]
     _v19_recover_multipart_finalize: Callable[..., Any]
     _v19_schedule_multipart_finalize: Callable[..., Any]
     _v19_stop_fence: Callable[..., Any]
@@ -321,7 +322,9 @@ class MaterialIngestionService:
 
         if status in {"selecting", "running", "done"}:
             return self.v19_public_job(project_id, job, image_limit=500 if status == "selecting" else 0)
-        if status not in {"merging", "validating"}:
+        worker_owned = str(job.get("finalize_execution_owner") or "") == "worker"
+        legacy_finalize_in_flight = status in {"merging", "validating"} and not worker_owned
+        if status not in {"merging", "validating"} and not worker_owned:
             completed = len(session.get("completed_parts") or [])
             total = int(session.get("total_parts") or 0)
             if str(session.get("status") or "") != "completed" and completed != total:
@@ -332,17 +335,16 @@ class MaterialIngestionService:
             with self.dependencies._v19_stop_fence(project_id, upload_id):
                 if self.dependencies.v19_read_job(project_id, upload_id).get("cancel_requested"):
                     raise HTTPException(status_code=409, detail="ZIP 任务正在取消，不能继续合并")
-                self.dependencies.v19_update_job(
-                    project_id, upload_id,
-                    status="merging", stage="正在合并 ZIP 分片", progress=35,
-                    upload_progress=100,
-                    phase="MERGE", phase_completed=0,
-                    phase_total=int(session.get("file_size") or 0), phase_unit="bytes",
-                    phase_progress=0, phase_elapsed_seconds=0, eta_seconds=None,
-                    message="所有分片已上传，后台正在合并 ZIP；页面可以关闭",
-                )
 
-        self.dependencies._v19_schedule_multipart_finalize(project_id, upload_id)
+        if worker_owned or (status not in {"merging", "validating"} and str(session.get("status") or "") == "uploading"):
+            # New local browser multipart upload: atomically persist the
+            # Worker ownership marker and one stable MATERIAL_IMPORT task.
+            # Repeated complete reuses that task and never creates another.
+            self.dependencies._v19_accept_worker_multipart_finalize(project_id, upload_id)
+        elif legacy_finalize_in_flight or status not in {"merging", "validating"}:
+            # Pre-upgrade in-flight and non-browser legacy identities retain
+            # the original Web-thread contract; never steal their execution.
+            self.dependencies._v19_schedule_multipart_finalize(project_id, upload_id)
         current = self.dependencies.v19_read_job(project_id, upload_id)
         return JSONResponse(
             status_code=202,
@@ -1077,6 +1079,8 @@ class MaterialIngestionService:
         result.pop('impact_preview', None)
         result.pop('impact_accepted', None)
         result.pop('impact_signature', None)
+        result.pop('finalize_execution_owner', None)
+        result.pop('finalize_task_id', None)
         if result.get('impact_recovery_sequence') is not None or result.get('reopened_impact_sequence') is not None:
             result['report'] = {'imported_images': 0}
         if result.get('folder_confirmation_required'):
@@ -1319,7 +1323,9 @@ class MaterialIngestionService:
                 return self.v19_public_job(project_id, self.dependencies.v19_read_job(project_id, job_id))
 
         if schedule_finalize:
-            self.dependencies._v19_schedule_multipart_finalize(project_id, job_id)
+            # Worker-owned finalization must only rediscover the existing
+            # durable task; legacy/Web-owned jobs keep their original recovery.
+            self.dependencies._v19_recover_multipart_finalize(project_id, job)
         return self.v19_public_job(project_id, self.dependencies.v19_read_job(project_id, job_id))
 
     def _v19_confirm_folder_rules(self, project_id, job_id, job, payload):
