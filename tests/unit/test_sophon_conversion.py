@@ -199,6 +199,7 @@ def _dated_sophon_probe_fixture(root, *, version="v1.30.2-20260831", reference_t
 @pytest.mark.parametrize("version, accepted", [
     ("1.30.2", True), ("v1.30.2", True), ("1.30.2-20260831", True), ("v1.30.2-20260831", True),
     ("1.30.20", False), ("1.31.0", False), ("1.30.2.1", False), ("1.30.2-rc1", False),
+    ("1.30.2-fixture", False),
     ("TPU-MLIR 1.30.2", False), ("1.30.2-20260831 extra", False), ("v1.30.2-2026083", False),
 ])
 def test_sophon_1302_version_token_compatibility_is_exact(version, accepted):

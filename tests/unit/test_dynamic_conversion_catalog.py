@@ -81,12 +81,14 @@ def test_explicit_illegal_precision_not_silently_replaced():
     assert not result["ready"] and "精度" in " ".join(result["errors"])
 
 
-def test_probe_keeps_declared_targets_but_not_cartesian_precision(tmp_path):
+@pytest.mark.parametrize("sdk_version", ["v1.30.2", "v1.30.2-20260831"])
+def test_probe_keeps_declared_targets_but_not_cartesian_precision(tmp_path, sdk_version):
     resource=_tool_fixture(tmp_path,chips="bm1684,bm1684x,bm1688,bm1690,unproved")
     deploy=tmp_path/"model_deploy.py"
-    text=deploy.read_text().replace("1.18.0-fixture","1.30.2-fixture").replace("{F16,INT8}","{F32,F16,INT8}")
+    text=deploy.read_text().replace("1.18.0-fixture",sdk_version).replace("{F16,INT8}","{F32,F16,INT8}")
     deploy.write_text(text)
     facts=probe_sophon_toolchain(resource)
+    assert facts["version"] == sdk_version
     assert facts["available"] and "bm1684" in facts["supported_chips"]
     assert "unproved" in facts["declared_chips"]
     assert facts["chip_capabilities"]["bm1684"]["precisions"] == ["fp32"]
