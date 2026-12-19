@@ -20,11 +20,17 @@ _ENDPOINTS = (
     (re.compile(r'/api/v53/bootstrap/(?:snapshot|status)'), 'bootstrap'),
     (re.compile(r'/api/v12/projects/[^/]+/train/start'), 'training.create'),
     (re.compile(r'/api/v12/projects/[^/]+/algorithms'), 'algorithm.list'),
+    (re.compile(r'/api/v12/projects/[^/]+/algorithms/[^/]+'), 'algorithm.detail'),
+    (re.compile(r'/api/v12/projects/[^/]+/algorithms/[^/]+/benchmark-reuse'), 'algorithm.benchmark_reuse'),
+    (re.compile(r'/api/v63/external-algorithm-platform/projects/[^/]+/algorithms/[^/]+/pretrained-bases'), 'algorithm.pretrained_bases'),
+    (re.compile(r'/api/v63/external-algorithm-platform/projects/[^/]+/algorithms/[^/]+/base-resolution'), 'algorithm.base_resolution'),
     (re.compile(r'/api/training_options'), 'training.options'),
     (re.compile(r'/api/system/recommendation'), 'training.recommendation'),
     (re.compile(r'/api/projects/[^/]+/jobs'), 'training.jobs'),
     (re.compile(r'/api/projects/[^/]+/jobs/[^/]+'), 'training.status'),
     (re.compile(r'/api/v62/projects/[^/]+/tasks/[^/]+'), 'training.durable_status'),
+    (re.compile(r'/api/v62/projects/[^/]+/tasks'), 'training.task_list'),
+    (re.compile(r'/api/v62/training-devices'), 'training.devices'),
     (re.compile(r'/api/v62/projects/[^/]+/training-materials(?:/(?:page|role-page|bulk-selection|selection-reference|selection-membership|selection-summary|revision|compatibility|negative-preview))?'), 'training.materials'),
     (re.compile(r'/api/v62/projects/[^/]+/training-materials/[^/]+/thumbnail'), 'training.thumbnail'),
     (re.compile(r'/api/v61/projects/[^/]+/materials'), 'material.list'),
@@ -40,6 +46,8 @@ _ENDPOINTS = (
     (re.compile(r'/api/v39/deploy/catalog/chips/[^/]+/detect'), 'conversion.chip_detect'),
     (re.compile(r'/api/v41/deploy/plugins'), 'conversion.plugins'),
     (re.compile(r'/api/v19/projects/[^/]+/import/jobs(?:/[^/]+)?'), 'upload.jobs'),
+    (re.compile(r'/api/v19/projects/[^/]+/(?:datasets/[^/]+/)?import/(?:jobs|uploads)(?:/[^/]+){0,4}'), 'upload.zip'),
+    (re.compile(r'/api/projects/[^/]+/images'), 'upload.images'),
     (re.compile(r'/api/v63/external-algorithm-platform/config'), 'external.config'),
     (re.compile(r'/api/v63/external-algorithm-platform/provider(?:/[^/]+)+'), 'external.provider'),
     (re.compile(r'/api/v63/external-algorithm-platform/(?:test|diagnostics)'), 'external.diagnostics'),
@@ -206,7 +214,7 @@ class PerformanceDiagnosticsMiddleware:
         _logger.setLevel(logging.INFO)
         if not _logger.hasHandlers(): _logger.addHandler(logging.StreamHandler())
         trace={'request_id':uuid4().hex,'endpoint':endpoint,'method':scope.get('method',''),
-               'counts':Counter(),'stages_ms':Counter(), 'response_bytes':0,
+               'counts':Counter(),'stages_ms':Counter(), 'request_bytes':0, 'response_bytes':0,
                'sql_scope':'instrumented_repository_connections',
                'sqlite_lock_wait_ms':None, 'sql_cumulative_ms':None,
                'external_http_ms':None, 'file_read_ms':None, 'external_process_ms':None}
@@ -219,6 +227,11 @@ class PerformanceDiagnosticsMiddleware:
                     trace['client_operation_id_sha256']=hashlib.sha256(candidate.encode('ascii')).hexdigest()
                 break
         token=_current.set(trace);began=perf_counter()
+        async def observed_receive():
+            message=await receive()
+            if message['type']=='http.request':
+                trace['request_bytes']+=len(message.get('body') or b'')
+            return message
         async def observed_send(message):
             if message['type']=='http.response.start':
                 trace['status_code']=message['status']
@@ -237,7 +250,7 @@ class PerformanceDiagnosticsMiddleware:
                 trace['response_bytes']+=len(message.get('body') or b'')
             await send(message)
         try:
-            await self.app(scope,receive,observed_send)
+            await self.app(scope,observed_receive,observed_send)
         finally:
             trace['total_ms']=round((perf_counter()-began)*1000,3)
             trace['cache_hits']={name:max(0,trace['counts'][name+'_requests']-trace['counts'][name+'_build.calls'])

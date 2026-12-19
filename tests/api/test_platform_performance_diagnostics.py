@@ -12,6 +12,15 @@ def test_training_creation_and_freeze_diagnostics_use_existing_opt_in_route_owne
     for name in ('bulk-selection', 'selection-reference', 'selection-membership'):
         assert _endpoint(f'/api/v62/projects/p1/training-materials/{name}') == 'training.materials'
     assert _endpoint('/api/v62/projects/p1/training-materials/unknown') is None
+    assert _endpoint('/api/v62/projects/p1/tasks') == 'training.task_list'
+    assert _endpoint('/api/v62/projects/p1/tasks/train-1') == 'training.durable_status'
+    assert _endpoint('/api/v12/projects/p1/algorithms/a1') == 'algorithm.detail'
+    assert _endpoint('/api/v12/projects/p1/algorithms/a1/benchmark-reuse') == 'algorithm.benchmark_reuse'
+    assert _endpoint('/api/v63/external-algorithm-platform/projects/p1/algorithms/a1/pretrained-bases') == 'algorithm.pretrained_bases'
+    assert _endpoint('/api/v63/external-algorithm-platform/projects/p1/algorithms/a1/base-resolution') == 'algorithm.base_resolution'
+    assert _endpoint('/api/v62/training-devices') == 'training.devices'
+    assert _endpoint('/api/projects/p1/images') == 'upload.images'
+    assert _endpoint('/api/v19/projects/p1/import/jobs/j1/start') == 'upload.zip'
 
 
 def test_training_create_diagnostics_is_opt_in_and_never_logs_request_body(monkeypatch, caplog):
@@ -43,6 +52,7 @@ def test_training_create_diagnostics_is_opt_in_and_never_logs_request_body(monke
     record = next(json.loads(row.message) for row in caplog.records
                   if row.name == 'platform.performance')
     assert record['endpoint'] == 'training.create'
+    assert record['request_bytes'] > 0
     assert 'secret-not-for-logs' not in json.dumps(record)
 
 
