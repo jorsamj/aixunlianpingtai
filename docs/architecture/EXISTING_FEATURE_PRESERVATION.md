@@ -1,5 +1,13 @@
 # 既有功能保护与 Vue 试点边界
 
+## 版本训练副本回执终态返修（C；2026-12-19，最新）
+
+- **保持一致**：唯一分支 `feature/external-algorithm-publishing`、PR #18 Draft、VERSION `42.24.592`、四份受保护未跟踪文档哈希未变；A/B、D 性能基线、API 路径与写授权、版本 guard/锁顺序、回收范围、原资产/模型/报告/训练历史保护及原前端作用域隔离/关闭刷新/单 POST 行为保持一致。未改缓存、超时、设备探测、TaskRepository/Scheduler/Worker 安全核心、生产或数据库 Schema。
+- **C1 · 发现差异 / 已补齐（LOCALLY_VERIFIED）**：原 `temporary_logical_bytes == 0` 会把空 `work/bundle`、零字节文件或仍存在的 `work/.bundle-reclaim` 当作终态删除证据。现 Workspace Owner 只用 `_paths + lstat` 给出 `workspace_presence` 的 absent/present/unknown 三态逐路径证据；其他 I/O、重解析点/非目录保持 `UNSAFE_PATH` 与 unknown。版本 GET 仅在唯一版本、task/attempt/snapshot 和 Owner 两路径确认 absent 均成立时公开 `deleted/already_clean`；实际回归从误报 known_result 变为 None，I/O 注入保持 unknown/不可采信。
+- **C2 · 发现差异 / 已补齐（LOCALLY_VERIFIED）**：原重复确认会覆盖首次删除 actor/时间/逻辑量；现同身份 terminal 收据逐字节保留，版本 GET 读回首次真实结果；仅仅同身份 pending/retryable 且两路径证明已不存在时在保留原身份/时间下结算；缺 scope、错 task/attempt/snapshot 或矛盾终态的旧收据保留原文件并返回 `CLEANUP_RECEIPT_UNVERIFIED`，不再用当前身份填补或报新成功；真正首次无旧收据且为空才登记当前 already_clean（逻辑0）。旧中断重试/资产保护断言保留，未迁移历史记录。
+- **C3 · 发现差异 / 已补齐（LOCALLY_VERIFIED）**：原前端把嵌套 `workspace.status`/POST 响应当可核销终态，可能解除仍待核实的清理意图；现仅在原账号/项目/算法/版本/task/attempt/snapshot 匹配的权威 GET `known_result.status` 为 deleted/already_clean 时核销，嵌套状态或 POST 受理状态不核销，确认按钮继续禁用且只 GET；Chrome 9 条定向（含新增嵌套状态终态/真正终态/单 POST）通过。
+- **尚未核实**：仅真实隔离 Owner + 自动化浏览器测试（无独立人工目视、无真实生产清理/硬件），`SOFTWARE_ACCEPTANCE=LOCALLY_VERIFIED / CI_PENDING`；`PRODUCT_VISUAL_ACCEPTANCE=VISUAL_NOT_VERIFIED`；`FIELD_ACCEPTANCE=BLOCKED / 独立授权`；A 真实 SDK/BM1688 `HARDWARE_PENDING`；D 真实并发/SLO `NOT_VERIFIED`。
+
 ## 第一批独立验收返修 A–C（2026-12-19，最新）
 
 - **保持一致**：唯一分支 `feature/external-algorithm-publishing`、PR #18 Draft、VERSION `42.24.592`；四份受保护未跟踪文档保持原哈希；普通公共池 API 路径/筛选、冻结与 Train-only 口径、旧算法池兼容直链/API/历史草稿/回执、原任务 GET/POST 与版本清理 HTTP 写入口及回收范围、任务/GT/存储/调度 Owner 均未改。D 性能基线只保留，未改缓存、超时或训练设备探测代码。
