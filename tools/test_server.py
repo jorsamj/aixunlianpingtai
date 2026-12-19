@@ -44,6 +44,9 @@ _storage_worker = subprocess.Popen(
     ],
     cwd=str(project_root),
     env=dict(os.environ),
+    stdin=subprocess.DEVNULL,
+    stdout=subprocess.DEVNULL,
+    stderr=subprocess.DEVNULL,
 )
 
 def _stop_storage_worker() -> None:
