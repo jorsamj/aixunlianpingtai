@@ -348,25 +348,36 @@ async function measureAction(context, origin, scenario, action, hashPath, ready)
     lifecycle, deviceRuntime, samples: samples.sort((a, b) => a.startedAt - b.startedAt)};
 }
 
-async function measureScenario(browser, origin, {projectId, algorithmId}, scenario) {
+async function measureScenario(browser, origin, {projectId, algorithmId}, scenario, {createFirst = false} = {}) {
   const context = await browser.newContext();
   const actions = [];
-  actions.push(await measureAction(context, origin, scenario, 'algorithms',
-    `/projects/${projectId}/algorithms`, async page => {
-      await page.locator('.algorithm-card').first().waitFor({state: 'visible', timeout: 30000});
-    }));
-  actions.push(await measureAction(context, origin, scenario, 'tasks',
-    `/projects/${projectId}/training/tasks`, async page => {
-      await page.locator('.training-tasks').waitFor({state: 'visible', timeout: 30000});
-      await page.locator('.training-tasks footer').waitFor({state: 'visible', timeout: 30000});
-    }));
-  actions.push(await measureAction(context, origin, scenario, 'create',
-    `/projects/${projectId}/training/create?algorithm=${encodeURIComponent(algorithmId)}`, async page => {
-      await page.locator('.training-layout').waitFor({state: 'visible', timeout: 45000});
-      const create = page.getByRole('button', {name: '核验并创建训练', exact: true});
-      await create.waitFor({state: 'visible', timeout: 45000});
-      await expect(create).toBeEnabled({timeout: 45000});
-    }));
+  const reads = {
+    algorithms: {
+      path: `/projects/${projectId}/algorithms`,
+      ready: async page => {
+        await page.locator('.algorithm-card').first().waitFor({state: 'visible', timeout: 30000});
+      },
+    },
+    tasks: {
+      path: `/projects/${projectId}/training/tasks`,
+      ready: async page => {
+        await page.locator('.training-tasks').waitFor({state: 'visible', timeout: 30000});
+        await page.locator('.training-tasks footer').waitFor({state: 'visible', timeout: 30000});
+      },
+    },
+    create: {
+      path: `/projects/${projectId}/training/create?algorithm=${encodeURIComponent(algorithmId)}`,
+      ready: async page => {
+        await page.locator('.training-layout').waitFor({state: 'visible', timeout: 45000});
+        const create = page.getByRole('button', {name: '核验并创建训练', exact: true});
+        await create.waitFor({state: 'visible', timeout: 45000});
+        await expect(create).toBeEnabled({timeout: 45000});
+      },
+    },
+  };
+  for (const name of createFirst ? ['create', 'algorithms', 'tasks'] : ['algorithms', 'tasks', 'create']) {
+    actions.push(await measureAction(context, origin, scenario, name, reads[name].path, reads[name].ready));
+  }
   await context.close();
   return actions;
 }
@@ -726,7 +737,13 @@ test('training page reads under idle, real image ingestion and real ZIP Worker e
       .toBe('AWAITING_CONFIRMATION');
     execFileSync(PYTHON, [...common, '--action', 'confirm'], {env, stdio: 'ignore'});
     const workWorker = startWorker(data, env);
-    const zipActions = await measureScenario(browser, origin, zip, 'zip-worker');
+    // In the ZIP scenario start with the real TrainingCreate read. Its device
+    // GET is a real observed read (not a synthetic delay) and remains in
+    // flight across the Worker's actual import_write windows. The shorter
+    // algorithm read raced that phase boundary (5214 passed, 894 missed)
+    // once decoupling made the read page faster; desktop task reads follow
+    // the same real 3-action measurement without changing windows/gates.
+    const zipActions = await measureScenario(browser, origin, zip, 'zip-worker', {createFirst: true});
     const workRun = await workWorker.promise;
     await expect.poll(async () => (await (await request.get(taskUrl)).json()).status, {timeout: 60000})
       .toBe('SUCCEEDED');
