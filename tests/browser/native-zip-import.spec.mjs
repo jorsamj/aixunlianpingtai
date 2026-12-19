@@ -73,6 +73,8 @@ async function startIsolated(env) {
     child.stdout.on('data', onData);
     child.stderr.on('data', onData);
   });
+  const worker = spawn('python', ['task_worker.py', '--data-dir', env.MC_TRAIN_DATA_DIR, '--roles', 'storage', '--worker-id', `browser-storage-${process.pid}-${port}`], {env, stdio: 'ignore', windowsHide: true});
+  child.worker = worker;
   return {origin, child};
 }
 
@@ -137,5 +139,5 @@ test('native Vue opens the real Uppy ZIP dashboard, confirms raw labels and impo
     const list = await (await request.get(
       `${origin}/api/v61/projects/${project.id}/materials?reader_view=true&page=1&page_size=48`)).json();
     expect(list.total).toBe(2);
-  } finally { child.kill(); }
+  } finally { child.kill(); child.worker?.kill(); }
 });

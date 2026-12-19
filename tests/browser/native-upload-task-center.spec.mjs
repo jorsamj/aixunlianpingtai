@@ -28,6 +28,8 @@ async function startIsolated(env) {
     child.stdout.on('data', onData);
     child.stderr.on('data', onData);
   });
+  const worker = spawn('python', ['task_worker.py', '--data-dir', env.MC_TRAIN_DATA_DIR, '--roles', 'storage', '--worker-id', `browser-storage-${process.pid}-${port}`], {env, stdio: 'ignore', windowsHide: true});
+  child.worker = worker;
   return {origin, child};
 }
 function zipBuffer() {
@@ -123,5 +125,5 @@ test('native upload task center keeps image receipts, ZIP jobs and project ident
     await expect(page.getByText('当前账号与项目没有可核验的上传批次')).toBeVisible({timeout: 30000});
     await expect(page.getByText('raw-e2e.zip')).toHaveCount(0);
     await expect(page.getByText(requestId)).toHaveCount(0);
-  } finally { child.kill(); }
+  } finally { child.kill(); child.worker?.kill(); }
 });

@@ -95,6 +95,8 @@ async function startIsolated(env) {
     child.stdout.on('data', onData);
     child.stderr.on('data', onData);
   });
+  const worker = spawn('python', ['task_worker.py', '--data-dir', env.MC_TRAIN_DATA_DIR, '--roles', 'storage', '--worker-id', `browser-storage-${process.pid}-${port}`], {env, stdio: 'ignore', windowsHide: true});
+  child.worker = worker;
   return {origin, child};
 }
 async function openZip(page, origin, projectId) {
@@ -169,7 +171,7 @@ test('ZIP partial label creation preserves the first label and reconciles the or
     expect(materials.total).toBe(1);
     const gt=await (await request.get(`${origin}/api/projects/${project}/annotations/${materials.items[0].id}?reader_view=true`)).json();
     expect(gt.annotation.boxes.map(box=>box.label).sort()).toEqual(['audit_a','existing']);
-  }finally{child.kill()}
+  }finally{child.kill(); child.worker?.kill()}
 });
 
 test('annotated ZIP maps two original classes and preserves real boxes and labels', async ({page, request}) => {
@@ -243,7 +245,7 @@ test('annotated ZIP maps two original classes and preserves real boxes and label
     const projectDetail = await (await request.get(`${origin}/api/projects/${project.id}`)).json();
     expect(projectDetail.project.labels.map(label => String(label.code || label)).sort())
       .toEqual(['fire', 'smoke']);
-  } finally { child.kill(); }
+  } finally { child.kill(); child.worker?.kill(); }
 });
 
 test('ZIP label pager, search and staged creation work before mixed-purpose import', async ({request},info) => {
@@ -504,7 +506,7 @@ test('ZIP label pager, search and staged creation work before mixed-purpose impo
     expect(replay.ok()).toBe(true);
     expect((await replay.json()).id).toBe(id);
     expect((await readLabels()).map(label=>label.code||label)).toContain('audit_new');
-  } finally { await context?.close();child.kill(); }
+  } finally { await context?.close();child.kill(); child.worker?.kill(); }
 });
 
 test('a paused ZIP reopened in a new page resumes the original upload id', async ({page, request}) => {
@@ -583,7 +585,7 @@ test('a paused ZIP reopened in a new page resumes the original upload id', async
         done: result.items?.filter(job => job.status === 'done').length || 0};
     }, {timeout: 180000}).toEqual({count: 1, done: 1});
     expect(new Set(sessionIds).size).toBe(1);
-  } finally { child.kill(); }
+  } finally { child.kill(); child.worker?.kill(); }
 });
 
 test('a paused ZIP resumes the original upload session without a second import job', async ({page, request}) => {
@@ -646,7 +648,7 @@ test('a paused ZIP resumes the original upload session without a second import j
     expect(sessionIds.length).toBeGreaterThanOrEqual(1);
     await page.goto(`${origin}/app/?reopen=1#/projects/${project.id}/materials/zip`);
     await expect(page.getByRole('row').filter({hasText: 'pause.zip'})).toBeVisible({timeout: 30000});
-  } finally { child.kill(); }
+  } finally { child.kill(); child.worker?.kill(); }
 });
 
 test('three ZIPs keep unique identities and all complete without cross-task replacement', async ({page, request}) => {
@@ -697,5 +699,5 @@ test('three ZIPs keep unique identities and all complete without cross-task repl
       await expect(taskRow).toHaveCount(1);
       await expect(taskRow.getByText('导入完成',{exact:true})).toBeVisible();
     }
-  } finally { child.kill(); }
+  } finally { child.kill(); child.worker?.kill(); }
 });
