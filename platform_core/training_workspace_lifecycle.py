@@ -551,12 +551,14 @@ class TrainingWorkspaceLifecycle:
                 stamp.append((str(path), None))
         return tuple(stamp)
 
-    def cleanup(self, project_id, task_id, *, actor, expected_attempt=None, expected_snapshot_id=None):
+    def cleanup(self, project_id, task_id, *, actor, expected_attempt=None, expected_snapshot_id=None,
+                expected_version_id=None):
         phase = {"value": "owner_lock"}
         started = time.monotonic()
         try:
             return self._cleanup_owned(project_id, task_id, actor=actor,
                 expected_attempt=expected_attempt, expected_snapshot_id=expected_snapshot_id,
+                expected_version_id=expected_version_id,
                 phase=phase)
         except Timeout as error:
             if phase["value"] == "owner_lock" and str(actor).startswith("automatic"):
@@ -638,7 +640,8 @@ class TrainingWorkspaceLifecycle:
             # A failed diagnostic write never changes the cleanup decision.
             pass
 
-    def _cleanup_owned(self, project_id, task_id, *, actor, expected_attempt, expected_snapshot_id, phase):
+    def _cleanup_owned(self, project_id, task_id, *, actor, expected_attempt, expected_snapshot_id,
+                       expected_version_id=None, phase):
         # This extra *lock*, not a second task owner, prevents two Workers from
         # doing the same expensive archive; released by the OS after a crash.
         self.artifacts._validate_task_id(task_id)
@@ -672,6 +675,8 @@ class TrainingWorkspaceLifecycle:
                 version_ids = catalog.verified_training_version_identity_readonly(
                     task_id, snapshot.get("snapshot_id"), models)
                 if not version_ids:
+                    raise RuntimeError("MODEL_VERSION_CHANGED")
+                if expected_version_id is not None and tuple(version_ids) != (str(expected_version_id),):
                     raise RuntimeError("MODEL_VERSION_CHANGED")
                 version_guard = catalog.verified_training_version_guard(
                     task_id, snapshot.get("snapshot_id"), models, version_ids)

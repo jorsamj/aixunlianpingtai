@@ -1,13 +1,13 @@
 <script setup lang="ts">
-import {computed,ref,watch} from 'vue';
+import {computed,onBeforeUnmount,ref,watch} from 'vue';
 import {request} from '../app/http';
 import type {VersionDetail} from '../types/model-browse';
 import ReadOnlyFacts from './ReadOnlyFacts.vue';
 import TaskStatusTag from './TaskStatusTag.vue';
-import {shownValue} from '../api/model-browse';
+import {browseError,shownValue} from '../api/model-browse';
 import {localizedReason} from '../app/verification-reasons';
 const props=defineProps<{detail:VersionDetail;versionNames?:Record<string,string>;projectId?:string;back?:string;dialogHost?:boolean}>();
-const emit=defineEmits<{openTrainingReport:[];openEvaluation:[];openConversionCreate:[];openConversions:[];openDelivery:[]}>();
+const emit=defineEmits<{openTrainingReport:[];openEvaluation:[];openConversionCreate:[];openConversions:[];openDelivery:[];workspaceGuard:[busy:boolean]}>();
 // Lineage identity is never guessed from version names: a parent/base version is
 // resolved only when the server returned its id and the caller already loaded that
 // page; otherwise the raw id is shown as unresolved.
@@ -65,11 +65,135 @@ type VersionBrief={version_id:string;version_name?:string;version_no?:string;tra
 const versionStates=ref<{current?:VersionBrief|null;latest?:VersionBrief|null;latest_trainable?:VersionBrief|null;latest_pretrained?:VersionBrief|null}|null>(null);
 const externalWeights=ref<ExternalWeight[]>([]),weightsBusy=ref(false),weightsError=ref(''),downloading=ref(''),batchBusy=ref(false),batchMessage=ref('');
 let weightRead=0;
+interface WorkspaceResult {status?:string;deleted_logical_bytes?:number;candidate_logical_bytes?:number;physical_space_released?:number|null;blockers?:string[];updated_at?:string}
+interface WorkspacePreview {
+ ok:boolean;project_id:string;algorithm_id:string;version_id:string;task_id?:string|null;attempt?:number|null;snapshot_id?:string|null;
+ eligible:boolean;blockers:string[];reason?:string|null;reason_details?:Record<string,string>;temporary_logical_bytes?:number|null;
+ physical_space_released?:number|null;scope?:string|null;known_result?:WorkspaceResult|null;workspace?:Record<string,unknown>;
+}
+const workspaceOpen=ref(false),workspacePreview=ref<WorkspacePreview|null>(null),workspaceLoading=ref(false),workspaceBusy=ref(false),workspaceError=ref('');
+const workspaceUncertain=ref(false);
+let workspaceEpoch=0,workspaceAbort:AbortController|undefined;
+const workspaceUrl=computed(()=>{
+ if(!props.projectId)return '';
+ return `/api/v62/projects/${encodeURIComponent(props.projectId)}/training-tasks/algorithms/${encodeURIComponent(props.detail.algorithm_id)}/versions/${encodeURIComponent(props.detail.version.id)}/workspace`;
+});
+const workspaceBlockLabels:Record<string,string>={
+ TASK_ACTIVE:'训练任务尚未结束',EXECUTION_LEASE_PRESENT:'任务仍有执行租约',PROCESS_PRESENT:'任务仍有活动进程',
+ PROCESS_IDENTITY_UNVERIFIED:'进程身份无法核验',ACTIVE_CONSUMER:'仍被活动任务引用',OWNERSHIP_UNVERIFIED:'工作区所有权证据未确认',
+ UNSAFE_PATH:'工作区路径不安全',MODEL_EVIDENCE_UNVERIFIED:'训练产物模型证据未确认',RECOVERY_DEPENDENCY:'仍存在恢复依赖',
+ MODEL_VERSION_CHANGED:'版本归属已变化',MODEL_VERSION_UNVERIFIED:'版本与原训练任务、快照或模型清单不能证明一致',
+ MODEL_VERSION_SHARED:'该训练产物关联多个已验证版本，无法确定唯一可清理副本',
+ TRAINING_TASK_BINDING_MISSING:'版本没有可证明的正式训练任务归属',
+ TRAINING_TASK_BINDING_AMBIGUOUS:'版本的训练任务归属不唯一',
+ TRAINING_TASK_NOT_FOUND:'未找到原项目下的正式训练任务',
+ WORKSPACE_PROTECTED:'训练临时空间仍受工作区所有者保护',WORKSPACE_PREVIEW_STALE:'版本、任务或预检范围已变化',
+};
+const workspaceBlockers=computed(()=>{
+ const preview=workspacePreview.value;
+ if(!preview)return [] as string[];
+ return [...new Set(preview.blockers.map(code=>`${workspaceBlockLabels[code]||preview.reason_details?.[code]||code}（${code}）`))];
+});
+const workspaceKnownStatus=computed(()=>workspacePreview.value?.known_result?.status||'');
+const workspaceTerminal=computed(()=>['deleted','already_clean'].includes(workspaceKnownStatus.value));
+const workspaceKnownLabel=computed(()=>{
+ const preview=workspacePreview.value,receipt=preview?.known_result||{},status=workspaceKnownStatus.value;
+ if(status==='deleted')return `已回收训练临时副本：逻辑 ${formatWorkspaceBytes(receipt.deleted_logical_bytes??receipt.candidate_logical_bytes)}；物理释放量未提供，不以逻辑大小冒充物理释放量。`;
+ if(status==='already_clean')return '没有待回收的训练临时副本（原权威状态：已清理）。';
+ if(status==='pending')return '原回收记录仍为待确认状态，请只核对原范围结果。';
+ if(status==='retryable')return `上次回收结果未确认成功，请核对原范围结果（${formatWorkspaceBytes(receipt.candidate_logical_bytes)}）。`;
+ if(status==='blocked')return '原回收记录被工作区保护条件阻止，未执行清理。';
+ return status?`原回收记录状态：${status}`:'';
+});
+const workspaceCanConfirm=computed(()=>!!workspacePreview.value?.eligible&&!workspaceBusy.value&&!workspaceLoading.value
+ &&!workspaceUncertain.value&&!workspaceTerminal.value&&workspaceKnownStatus.value!=='pending'&&typeof workspacePreview.value?.attempt==='number'
+ &&typeof workspacePreview.value?.snapshot_id==='string'&&!!workspacePreview.value.snapshot_id);
+function formatWorkspaceBytes(value:unknown){
+ if(typeof value!=='number'||!Number.isFinite(value)||value<0)return '未测得';
+ if(value<1024)return `${value} B`;
+ if(value<1024*1024)return `${(value/1024).toFixed(1)} KB`;
+ return `${(value/(1024*1024)).toFixed(1)} MB`;
+}
+function invalidateWorkspaceRequests(){
+ workspaceEpoch++;workspaceAbort?.abort();workspaceAbort=undefined;
+ workspaceOpen.value=false;workspacePreview.value=null;workspaceLoading.value=false;workspaceBusy.value=false;
+ workspaceError.value='';workspaceUncertain.value=false;emit('workspaceGuard',false);
+}
+function workspaceController(){
+ workspaceAbort?.abort();const controller=new AbortController();workspaceAbort=controller;
+ return {controller,epoch:workspaceEpoch};
+}
+function workspaceUnknown(cause:unknown){
+ const error=cause as {httpStatus?:number;outcome?:string};
+ return error?.outcome==='UNKNOWN'||typeof error?.httpStatus!=='number'||error.httpStatus===408||error.httpStatus===425||error.httpStatus===429;
+}
+async function loadWorkspacePreview(options:{keepMessage?:boolean;uncertainReadback?:boolean}={}){
+ if(!workspaceUrl.value)return undefined;
+ const {controller,epoch}=workspaceController();
+ workspaceLoading.value=true;if(!options.keepMessage)workspaceError.value='';
+ try{
+  const result=await request<WorkspacePreview>(workspaceUrl.value,{signal:controller.signal});
+  if(epoch!==workspaceEpoch||controller.signal.aborted)return undefined;
+  workspacePreview.value=result;
+  if(options.uncertainReadback||result.known_result?.status==='pending'){
+   if(['deleted','already_clean'].includes(result.known_result?.status||'')){
+    workspaceUncertain.value=false;workspaceError.value='';
+   }else{
+    workspaceUncertain.value=true;
+    workspaceError.value='清理结果待核对：仅读取了原版本范围结果，未自动重新发送清理请求。';
+   }
+  }
+  return result;
+ }catch(cause){
+  if(epoch!==workspaceEpoch||controller.signal.aborted)return undefined;
+  if(options.uncertainReadback||options.keepMessage){
+   workspaceUncertain.value=true;
+   workspaceError.value='待核对：暂未读取到原版本范围的权威结果，请稍后重试读取。';
+  }else workspaceError.value=browseError(cause);
+  return undefined;
+ }finally{if(epoch===workspaceEpoch)workspaceLoading.value=false}
+}
+function openWorkspaceCleanup(){
+ if(!props.projectId||workspaceBusy.value)return;
+ invalidateWorkspaceRequests();
+ workspaceOpen.value=true;workspaceUncertain.value=false;workspaceError.value='';emit('workspaceGuard',true);
+ void loadWorkspacePreview();
+}
+function closeWorkspaceCleanup(){
+ if(workspaceBusy.value||workspaceLoading.value)return;
+ invalidateWorkspaceRequests();
+}
+function finishWorkspaceClose(done:()=>void){
+ if(workspaceBusy.value||workspaceLoading.value)return;
+ invalidateWorkspaceRequests();done();
+}
+function retryWorkspaceReadback(){
+ if(workspaceBusy.value||workspaceLoading.value)return;
+ void loadWorkspacePreview({keepMessage:true,uncertainReadback:true});
+}
+async function confirmWorkspaceCleanup(){
+ if(!workspaceCanConfirm.value||!workspacePreview.value)return;
+ const preview=workspacePreview.value,epoch=workspaceEpoch;
+ const {controller}=workspaceController();
+ workspaceBusy.value=true;workspaceError.value='';let unknown=false;
+ try{
+  await request<WorkspacePreview>(workspaceUrl.value+'/cleanup',{method:'POST',signal:controller.signal,
+   body:JSON.stringify({confirm:'release_training_workspace',attempt:preview.attempt,snapshot_id:preview.snapshot_id})});
+ }catch(cause){
+  if(epoch!==workspaceEpoch||controller.signal.aborted)return;
+  if(workspaceUnknown(cause))unknown=true;else workspaceError.value=browseError(cause);
+ }
+ if(epoch!==workspaceEpoch||controller.signal.aborted)return;
+ workspaceUncertain.value=unknown;
+ await loadWorkspacePreview({keepMessage:true,uncertainReadback:unknown});
+ if(epoch===workspaceEpoch)workspaceBusy.value=false;
+}
 async function loadVersionStates(epoch:number){if(!props.projectId){versionStates.value=null;return;}try{const result=await request<NonNullable<typeof versionStates.value>>(`/api/v63/external-algorithm-platform/projects/${encodeURIComponent(props.projectId)}/algorithms/${encodeURIComponent(props.detail.algorithm_id)}/version-states`);if(epoch===weightRead)versionStates.value=result;}catch{if(epoch===weightRead)versionStates.value=null;}}
 async function loadExternalWeights(){const epoch=++weightRead;void loadVersionStates(epoch);if(!props.projectId){externalWeights.value=[];return;}weightsBusy.value=true;weightsError.value='';try{const result=await request<{ok:boolean;items:ExternalWeight[]}>(`/api/v63/external-algorithm-platform/projects/${encodeURIComponent(props.projectId)}/algorithms/${encodeURIComponent(props.detail.algorithm_id)}/versions/${encodeURIComponent(props.detail.version.id)}/external-weights`);if(epoch===weightRead)externalWeights.value=result.items||[];}catch(cause){if(epoch!==weightRead)return;externalWeights.value=[];weightsError.value=cause instanceof Error?cause.message:'读取外部权重失败';}finally{if(epoch===weightRead)weightsBusy.value=false;}}
 async function downloadWeight(weight:ExternalWeight){if(!props.projectId||downloading.value)return;if(!window.confirm(`确认下载外部权重 ${weight.file_name||weight.weight_id}？`))return;downloading.value=weight.weight_id;weightsError.value='';try{await request(`/api/v63/external-algorithm-platform/projects/${encodeURIComponent(props.projectId)}/algorithms/${encodeURIComponent(props.detail.algorithm_id)}/versions/${encodeURIComponent(props.detail.version.id)}/weights/${encodeURIComponent(weight.weight_id)}/download`,{method:'POST',body:JSON.stringify({})});await loadExternalWeights();}catch(cause){weightsError.value=cause instanceof Error?cause.message:'下载失败';}finally{downloading.value='';}}
 async function downloadPending(){if(!props.projectId||batchBusy.value)return;if(!window.confirm('确认创建后台任务，下载本项目全部待处理外部权重？'))return;batchBusy.value=true;batchMessage.value='正在读取待处理权重';weightsError.value='';try{const created=await request<{ok:boolean;reason?:string;task:{task_id:string}|null}>(`/api/v63/external-algorithm-platform/projects/${encodeURIComponent(props.projectId)}/external-weights/download-task?limit=20`,{method:'POST',body:JSON.stringify({})});const taskId=created.task?.task_id;if(!taskId){batchMessage.value=created.reason==='NOTHING_PENDING'?'没有待处理权重':created.reason==='DISPATCH_BUSY'?'下载任务正在调度，请刷新后再试':'后台任务尚未受理';return;}batchMessage.value='后台下载任务已受理';for(let attempt=0;attempt<150;attempt++){await new Promise(resolve=>setTimeout(resolve,2000));const state=await request<{task:{status:string;stage?:string;progress?:number;error?:string}}>(`/api/v62/projects/${encodeURIComponent(props.projectId)}/tasks/${encodeURIComponent(taskId)}`);const status=state.task.status;batchMessage.value=`后台任务 ${status} · ${state.task.stage||'运行中'}`;if(['SUCCEEDED','PARTIAL_SUCCESS','FAILED','CANCELLED'].includes(status)){if(status==='FAILED')weightsError.value=state.task.error||'后台下载任务失败';break;}}await loadExternalWeights();}catch(cause){weightsError.value=cause instanceof Error?cause.message:'后台下载任务创建失败';}finally{batchBusy.value=false;}}
-watch(()=>[props.projectId,props.detail.algorithm_id,props.detail.version.id],()=>{externalWeights.value=[];void loadExternalWeights();},{immediate:true});
+watch(()=>[props.projectId,props.detail.algorithm_id,props.detail.version.id],()=>{invalidateWorkspaceRequests();externalWeights.value=[];void loadExternalWeights();},{immediate:true});
+onBeforeUnmount(()=>{workspaceEpoch++;workspaceAbort?.abort();emit('workspaceGuard',false)});
 </script>
 <template><div class="evidence-details">
  <header class="version-summary">
@@ -107,6 +231,7 @@ watch(()=>[props.projectId,props.detail.algorithm_id,props.detail.version.id],()
     <el-button v-if="projectId&&(detail.version.has_model||externalWeights.length)" class="workspace-action-soft" @click="emit('openConversionCreate')">创建转换</el-button>
     <el-button v-if="projectId" class="workspace-action-soft" @click="emit('openConversions')">转换记录</el-button>
     <el-button v-if="projectId&&detail.version.has_model" class="workspace-action-soft" @click="emit('openDelivery')">模型交付</el-button>
+    <el-button v-if="projectId" class="workspace-action-soft" @click="openWorkspaceCleanup">清理训练副本</el-button>
    </template>
    <template v-else>
     <el-button v-if="projectId&&detail.version.training_job_id" class="workspace-action-soft" tag="router-link" :to="{name:'training-report',params:{projectId,jobId:detail.version.training_job_id},query:back?{back}:{}}">训练报告</el-button>
@@ -152,7 +277,33 @@ watch(()=>[props.projectId,props.detail.algorithm_id,props.detail.version.id],()
   <p v-else class="evidence-note">服务端未记录该版本的血缘字段。</p>
  <p class="evidence-note">登记记录、文件校验、OSS 上传和发布是独立证据。版本发布字段：{{ shownValue(detail.version.external_publish_status) }}。</p>
  </details>
-</div></template>
+</div>
+ <el-dialog v-model="workspaceOpen" title="清理训练副本" width="min(620px,calc(100vw - 24px))" align-center append-to-body
+  :show-close="!workspaceBusy&&!workspaceLoading" :close-on-click-modal="!workspaceBusy&&!workspaceLoading"
+  :close-on-press-escape="!workspaceBusy&&!workspaceLoading" :before-close="finishWorkspaceClose">
+  <div class="workspace-cleanup-dialog">
+   <p>版本 {{detail.version.version_name||detail.version.id}}（{{detail.version.id}}） · 算法 {{detail.algorithm_id}}</p>
+   <el-alert v-if="workspaceError" :title="workspaceError" :type="workspaceUncertain?'warning':'error'" :closable="false"/>
+   <p v-if="workspaceLoading&&!workspacePreview" role="status">正在读取原训练任务的临时副本预检…</p>
+   <template v-if="workspacePreview">
+    <p>原训练任务：{{workspacePreview.task_id||'未能证明'}} · attempt {{workspacePreview.attempt??'未提供'}} · snapshot_id {{workspacePreview.snapshot_id||'未提供'}}</p>
+    <p>可回收范围：仅训练临时副本 work/bundle。不改原始素材、正式 GT、报告、困难样本、训练历史、Checkpoint、模型权重及其他版本。</p>
+    <p>临时副本逻辑大小：{{formatWorkspaceBytes(workspacePreview.temporary_logical_bytes)}}</p>
+    <p>物理释放量：{{workspacePreview.physical_space_released==null?'未提供（不以逻辑大小代替）':formatWorkspaceBytes(workspacePreview.physical_space_released)}}</p>
+    <p role="status">预检结果：{{workspacePreview.eligible?'可清理':'不可清理'}}</p>
+    <ul v-if="workspaceBlockers.length" class="workspace-cleanup-blockers">
+     <li v-for="item in workspaceBlockers" :key="item">{{item}}</li>
+    </ul>
+    <p v-if="workspaceKnownLabel" role="status">原回收结果：{{workspaceKnownLabel}}</p>
+   </template>
+  </div>
+  <template #footer>
+   <el-button :disabled="workspaceBusy||workspaceLoading" @click="closeWorkspaceCleanup">关闭</el-button>
+   <el-button v-if="workspaceUncertain" :loading="workspaceLoading" :disabled="workspaceBusy" @click="retryWorkspaceReadback">核对原范围结果</el-button>
+   <el-button type="danger" :loading="workspaceBusy" :disabled="!workspaceCanConfirm" @click="confirmWorkspaceCleanup">确认清理训练副本</el-button>
+  </template>
+ </el-dialog>
+</template>
 <style scoped>
 .version-summary { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:14px 16px; border:1px solid var(--ui-border,#e2e8f0); border-radius:var(--ui-radius-panel); background:var(--workspace-page); overflow-wrap:anywhere; }
 .version-summary p { margin:0 0 2px; color:var(--ui-text-secondary,#687386); font-size:12px; }
@@ -172,4 +323,6 @@ watch(()=>[props.projectId,props.detail.algorithm_id,props.detail.version.id],()
 .version-section summary { cursor:pointer; font-size:13px; font-weight:600; }
 .version-technical[open] > summary { margin-bottom:10px; }
 .evidence-links { display:flex; flex-wrap:wrap; gap:8px 14px; color:var(--ui-primary-strong,#254fd2); }
+.workspace-cleanup-dialog p { margin:0 0 10px; line-height:1.55; overflow-wrap:anywhere; }
+.workspace-cleanup-blockers { margin:8px 0 10px; padding-left:20px; color:var(--ui-text-secondary,#687386); }
 </style>

@@ -140,6 +140,7 @@ function versionReport(algorithmId:string,versionId:string,evaluation=false){
 }
 const algorithms=ref<Paged<AlgorithmSummary>|null>(null),versions=ref<VersionPage|null>(null),detail=ref<VersionDetail|null>(null),basic=ref<AlgorithmBasic|null>(null);
 const selected=computed(()=>String(route.query.algorithm||'')),versionPage=ref(1),drawer=ref(false),editing=ref(false),editingId=ref(''),saving=ref(false),writeError=ref('');
+const versionWorkspaceBusy=ref(false);
 const lifecycleTarget=ref<LifecycleTarget|null>(null);
 const catalogOperations=ref<{id:string;name:string;mode:'deletion'|'history'}>();
 const retirement=ref<{algorithmId:string;currentVersionId?:string;versionId?:string}>();
@@ -424,7 +425,7 @@ function openCreateConversion(versionId:string,algorithmName?:string,versionName
  nestedQuery({convert_version:versionId,external_publish_version:undefined,...(algorithmName?{algorithm_name:algorithmName}:{}),...(versionName?{version_name:versionName}:{})});
 }
 function finishCloseAlgorithm(done:()=>void){closeAlgorithmDetail();done()}
-function finishCloseVersion(done:()=>void){if(saving.value)return;closeDetail();done()}
+function finishCloseVersion(done:()=>void){if(saving.value||versionWorkspaceBusy.value)return;closeDetail();done()}
 function finishCloseConversions(done:()=>void){closeConversions();done()}
 function finishCloseConversionDetail(done:()=>void){closeConversionDetail();done()}
 function finishCloseDelivery(done:()=>void){closeDelivery();done()}
@@ -745,11 +746,11 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
   </template>
  </el-dialog>
  <el-dialog :model-value="activeLayer==='version'" title="模型版本详情" width="min(880px,calc(100vw - 48px))" align-center append-to-body
-  class="version-detail-dialog" :show-close="!saving" :close-on-click-modal="!saving" :close-on-press-escape="!saving" :before-close="finishCloseVersion">
+  class="version-detail-dialog" :show-close="!saving&&!versionWorkspaceBusy" :close-on-click-modal="!saving&&!versionWorkspaceBusy" :close-on-press-escape="!saving&&!versionWorkspaceBusy" :before-close="finishCloseVersion">
   <el-skeleton v-if="reads.busy.detail" :rows="8"/>
   <el-alert v-else-if="reads.errors.detail" :title="reads.errors.detail" type="error"/>
   <template v-else-if="detail">
-<ModelVersionDetails :detail="detail" dialog-host :version-names="{...versionNames,...lineageNames}" :project-id="projectId" :back="route.fullPath"
+<ModelVersionDetails :detail="detail" dialog-host :version-names="{...versionNames,...lineageNames}" :project-id="projectId" :back="route.fullPath" @workspace-guard="versionWorkspaceBusy=$event"
     @open-training-report="openVersionReport(detail.version.id)" @open-evaluation="openVersionReport(detail.version.id,true)"
     @open-conversion-create="openCreateConversion(detail.version.id,selectedAlgorithm?.name,detail.version.version_name)"
     @open-conversions="openConversions(detail.version.id)" @open-delivery="openDelivery(detail.version.id)"/>
@@ -760,7 +761,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
    </form>
   </template>
   <template #footer>
-   <el-button :disabled="saving" @click="closeDetail">关闭</el-button>
+   <el-button :disabled="saving||versionWorkspaceBusy" @click="closeDetail">关闭</el-button>
   </template>
  </el-dialog>
  <el-dialog :model-value="activeLayer==='conversions'" title="转换记录" width="min(1120px,calc(100vw - 48px))" align-center append-to-body

@@ -682,3 +682,99 @@ def test_changed_recovery_evidence_during_archival_prevents_detach(tmp_path, mon
     with pytest.raises(RuntimeError, match="WORKSPACE_PREVIEW_STALE"):
         service.cleanup("p", "t", actor="maintenance")
     assert artifacts.artifact_path("t", "work/bundle").exists()
+
+
+def _version_workspace_client(service, repository, artifacts, actor_state):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from platform_core.training_recovery_api import training_recovery_router
+
+    app = FastAPI()
+    app.include_router(training_recovery_router(
+        lambda project_id: {"id": project_id}, lambda: repository, lambda: artifacts,
+        project_path_provider=lambda project_id: service.data_dir / "projects" / project_id,
+        workspace_actor_provider=lambda _request, _project: actor_state,
+    ))
+    return app, TestClient(app)
+
+
+def test_version_workspace_preview_and_cleanup_prove_training_identity_and_read_back(tmp_path):
+    service, repository, artifacts, original, model = successful_workspace(tmp_path)
+    actor = {"actor_id": "logged-in-user"}
+    app, client = _version_workspace_client(service, repository, artifacts, actor)
+    url = "/api/v62/projects/p/training-tasks/algorithms/a/versions/v/workspace"
+    with client:
+        preview = client.get(url)
+        assert preview.status_code == 200, preview.text
+        data = preview.json()
+        assert data["project_id"] == "p" and data["algorithm_id"] == "a" and data["version_id"] == "v"
+        assert data["task_id"] == "t" and data["attempt"] == 1 and data["snapshot_id"] == "a" * 64
+        assert data["eligible"] is True and data["blockers"] == []
+        assert data["temporary_logical_bytes"] > 0
+        assert data["known_result"] is None
+        assert data["workspace"]["eligible"] is True
+        assert not artifacts.artifact_path("t", "workspace-cleanup.json").exists()
+        assert client.get(url.replace("/projects/p/", "/projects/other/")).status_code == 404
+        assert client.get(url.replace("/algorithms/a/", "/algorithms/missing/")).status_code == 404
+        assert client.get(url.replace("/versions/v/", "/versions/missing/")).status_code == 404
+        actor.clear()
+        assert client.get(url).status_code == 401
+        actor["actor_id"] = "logged-in-user"
+        payload = {"confirm": "release_training_workspace", "attempt": data["attempt"], "snapshot_id": data["snapshot_id"]}
+        assert client.post(url + "/cleanup", json={}).status_code == 422
+        assert client.post(url + "/cleanup", json={**payload, "attempt": 2}).status_code == 409
+        assert client.post(url + "/cleanup", json={**payload, "snapshot_id": "b" * 64}).status_code == 409
+        assert artifacts.artifact_path("t", "work/bundle").is_dir()
+        result = client.post(url + "/cleanup", json=payload)
+        assert result.status_code == 200, result.text
+        assert result.json()["workspace"]["status"] == "deleted"
+        assert result.json()["known_result"]["status"] == "deleted"
+        assert result.json()["known_result"]["deleted_logical_bytes"] > 0
+        assert not artifacts.artifact_path("t", "work/bundle").exists()
+        assert artifacts.artifact_path("t", "evidence/bundle").is_dir()
+        assert original.read_bytes() == b"original"
+        assert model.read_bytes() == b"verified-model"
+        assert repository.get("t").status is TaskStatus.SUCCEEDED
+        after = client.get(url)
+        assert after.status_code == 200, after.text
+        assert after.json()["known_result"]["status"] == "deleted"
+        assert after.json()["workspace"]["temporary_logical_bytes"] == 0
+        assert artifacts.read_json("t", "workspace-cleanup.json")["actor"] == "logged-in-user"
+
+
+def test_version_workspace_rejects_shared_or_unproven_version_bindings_without_writes(tmp_path):
+    from platform_core.algorithm_repository import open_algorithm_repository
+    service, repository, artifacts, _, _ = successful_workspace(tmp_path)
+    catalog = open_algorithm_repository(service.data_dir / "projects" / "p" / "algorithms.json")
+    catalog.create_algorithm({"id": "b", "name": "B", "algorithm_type": "yolo_ultralytics"})
+    catalog.attach_version("b", {"id": "v2", "version_name": "V2", "task_id": "t", "job_id": "t",
+        "training_job_id": "t", "training_status": "SUCCEEDED", "artifact_verified": True,
+        "snapshot_id": "a" * 64, "verified_models": artifacts.read_json("t", "result.json")["verified_models"]})
+    catalog.attach_version("a", {"id": "imported", "version_name": "Imported", "artifact_verified": False},
+                           make_current=False)
+    actor = {"actor_id": "logged-in-user"}
+    app, client = _version_workspace_client(service, repository, artifacts, actor)
+    base = "/api/v62/projects/p/training-tasks/algorithms/a/versions/"
+    with client:
+        shared = client.get(base + "v/workspace")
+        assert shared.status_code == 200, shared.text
+        assert shared.json()["eligible"] is False
+        assert "MODEL_VERSION_SHARED" in shared.json()["blockers"]
+        assert client.post(base + "v/workspace/cleanup", json={
+            "confirm": "release_training_workspace", "attempt": 1, "snapshot_id": "a" * 64,
+        }).status_code == 409
+        imported = client.get(base + "imported/workspace")
+        assert imported.status_code == 200, imported.text
+        assert imported.json()["eligible"] is False
+        assert "TRAINING_TASK_BINDING_MISSING" in imported.json()["blockers"]
+        assert artifacts.artifact_path("t", "work/bundle").is_dir()
+        assert not artifacts.artifact_path("t", "workspace-cleanup.json").exists()
+
+
+def test_workspace_cleanup_expected_version_is_a_strict_extra_default_guard(tmp_path):
+    service, _, artifacts, _, _ = successful_workspace(tmp_path)
+    with pytest.raises(RuntimeError, match="MODEL_VERSION_CHANGED"):
+        service.cleanup("p", "t", actor="test", expected_version_id="other")
+    assert artifacts.artifact_path("t", "work/bundle").is_dir()
+    result = service.cleanup("p", "t", actor="test", expected_version_id="v")
+    assert result["status"] == "deleted"
