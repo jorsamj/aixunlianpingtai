@@ -737,6 +737,8 @@ jobs:
           tests/browser/ai-create-experience.spec.mjs
           tests/browser/experience-r2-training-report.spec.mjs
           tests/browser/experience-r2-material.spec.mjs
+          tests/browser/experience-r2-storage.spec.mjs
+          tests/browser/experience-r2-real-zoom.spec.mjs
           tests/browser/experience-r2-ai-create.spec.mjs
           tests/browser/ai-create-versioned-receipt.spec.mjs
           tests/browser/cleaning-real-worker-receipt.spec.mjs
