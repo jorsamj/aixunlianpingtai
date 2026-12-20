@@ -1,5 +1,4 @@
 import io
-import json
 import os
 import sqlite3
 import subprocess
@@ -346,17 +345,10 @@ def test_real_worker_exit_after_entering_merge_recovers_same_task_from_retained_
         if old_worker.poll() is None:
             old_worker.kill()
             old_worker.wait(timeout=15)
-    diagnostic_lines = []
-    for line in old_lines:
-        try:
-            record = json.loads(line.strip())
-        except json.JSONDecodeError:
-            continue
-        if isinstance(record, dict) and record.get("identity"):
-            diagnostic_lines.append(record)
-    assert any(record.get("name") == "v19.finalize.merge_begin"
-        and record["identity"].get("task_id") == task_id
-        and record["identity"].get("upload_id") == upload_id for record in diagnostic_lines)
+    merge_begin = next(line for line in old_lines if "v19.finalize.merge_begin" in line)
+    assert f'"task_id":"{task_id}"' in merge_begin
+    assert f'"upload_id":"{upload_id}"' in merge_begin
+    assert f'"project_id":"{project["id"]}"' in merge_begin
     old_attempt = repository.get(task_id)
     assert old_attempt is not None and old_attempt.status is TaskStatus.RUNNING
     assert old_attempt.attempt == 1 and old_attempt.worker_id == "v19-recovery-old-attempt"
