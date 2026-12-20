@@ -5,10 +5,12 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createServer} from 'node:net';
 import os from 'node:os';
+import {createHash} from 'node:crypto';
 
 const PYTHON = 'python';
 const TASK_ID = 'baseline-zip-import';
 const ZIP_IMAGES = Number(process.env.MC_BASELINE_ZIP_IMAGES || 300);
+const V19_ZIP_IMAGES = Number(process.env.MC_BASELINE_V19_IMAGES || 300);
 
 function parseServerTiming(value) {
   const stages = {};
@@ -106,7 +108,7 @@ async function createProject(request, origin, name) {
   });
   expect(algorithmResponse.ok()).toBe(true);
   const algorithm = (await algorithmResponse.json()).algorithm;
-  return {projectId: project.id, algorithmId: algorithm.id};
+  return {projectId: project.id, algorithmId: algorithm.id, project};
 }
 
 async function checkSpaPreflight(browser, request, origin, info) {
@@ -225,7 +227,7 @@ async function measureAction(context, origin, scenario, action, hashPath, ready)
   const startedAt = Date.now();
   if (action === 'create') {
     await page.addInitScript(() => {
-      const samples = {shellVisibleAt: null, configOperableAt: null, submitVerifiableAt: null};
+      const samples = {shellVisibleAt: null, configOperableAt: null, verifyButtonVisibleClickableAt: null};
       window.__trainingCreateBaselineSamples = samples;
       const visible = element => Boolean(element && element.getClientRects().length
         && getComputedStyle(element).visibility !== 'hidden');
@@ -242,8 +244,8 @@ async function measureAction(context, origin, scenario, action, hashPath, ready)
         }
         const submit = [...document.querySelectorAll('button')]
           .find(element => element.textContent?.trim() === '核验并创建训练');
-        if (samples.submitVerifiableAt == null && visible(submit) && !submit.disabled
-          && submit.getAttribute('aria-disabled') !== 'true') samples.submitVerifiableAt = Date.now();
+        if (samples.verifyButtonVisibleClickableAt == null && visible(submit) && !submit.disabled
+          && submit.getAttribute('aria-disabled') !== 'true') samples.verifyButtonVisibleClickableAt = Date.now();
         if (Object.values(samples).every(Number.isFinite)) clearInterval(timer);
       }, 20);
       window.addEventListener('beforeunload', () => clearInterval(timer), {once: true});
@@ -256,8 +258,10 @@ async function measureAction(context, origin, scenario, action, hashPath, ready)
   page.on('request', request => {
     if (!request.url().startsWith(origin + '/api/')) return;
     const url = new URL(request.url());
+    const headers = request.headers();
     pending.set(request, {scenario, action, method: request.method(), pathname: url.pathname,
-      query: url.search, startedAt: Date.now()});
+      query: url.search, startedAt: Date.now(),
+      credentialHeaders: {authorization: Boolean(headers.authorization), cookie: Boolean(headers.cookie)}});
   });
   page.on('requestfailed', request => {
     const base = pending.get(request);
@@ -312,10 +316,10 @@ async function measureAction(context, origin, scenario, action, hashPath, ready)
   let createSamples = null;
   if (action === 'create' && error === null) {
     await page.waitForFunction(() => window.__trainingCreateBaselineSamples
-      && Number.isFinite(window.__trainingCreateBaselineSamples.submitVerifiableAt),
+      && Number.isFinite(window.__trainingCreateBaselineSamples.verifyButtonVisibleClickableAt),
     {timeout: 1000}).catch(() => {});
     try { createSamples = await page.evaluate(() => window.__trainingCreateBaselineSamples || null); } catch {}
-    if (Number.isFinite(createSamples?.submitVerifiableAt)) readyAt = createSamples.submitVerifiableAt;
+    if (Number.isFinite(createSamples?.verifyButtonVisibleClickableAt)) readyAt = createSamples.verifyButtonVisibleClickableAt;
     // The decoupled forecast UI is usable before the independent device GET
     // settles. Observe the real terminal state (ready or explicit error) only
     // for the device timestamp; do not assume a loading/failed device succeeded.
@@ -336,12 +340,12 @@ async function measureAction(context, origin, scenario, action, hashPath, ready)
     startedAt, shellVisible: at(createSamples.shellVisibleAt),
     configOperable: at(createSamples.configOperableAt),
     deviceReadCompleted: deviceRuntime ? at(deviceRuntime.readCompletedAt) : null,
-    submitVerifiable: at(createSamples.submitVerifiableAt),
+    verifyButtonVisibleClickable: at(createSamples.verifyButtonVisibleClickableAt),
     deviceRuntime,
     statesObserved: {shellVisible: createSamples.shellVisibleAt !== null,
       configOperable: createSamples.configOperableAt !== null,
       deviceReadCompleted: deviceRuntime !== null,
-      submitVerifiable: createSamples.submitVerifiableAt !== null},
+      verifyButtonVisibleClickable: createSamples.verifyButtonVisibleClickableAt !== null},
   } : null;
   await page.close();
   return {scenario, action, error, errorBody, startedAt, readyAt, actionableMs: readyAt - startedAt,
@@ -394,12 +398,50 @@ function overlapSummary(actions, windows) {
   return {windows: usable, count: rows.length, readRequests: rows};
 }
 
-function buildWorkerLifetime(role, run, diagnostic) {
+function readOverlapSummary(actions, windows) {
+  const usable = windows.filter(window => Number.isFinite(window.wall_start_ms)
+    && Number.isFinite(window.wall_end_ms) && window.wall_start_ms < window.wall_end_ms
+    && window.completed !== false);
+  const rows = actions.flatMap(action => action.samples
+    .filter(sample => sample.method === 'GET' && Number.isFinite(sample.startedAt)
+      && Number.isFinite(sample.finishedAt)
+      && usable.some(window => sample.startedAt < window.wall_end_ms && sample.finishedAt > window.wall_start_ms))
+    .map(sample => ({action: action.action, method: sample.method, pathname: sample.pathname,
+      query: sample.query || '', status: sample.status,
+      startedAt: sample.startedAt, finishedAt: sample.finishedAt,
+      credentialHeaders: sample.credentialHeaders || null})));
+  const session = rows.filter(row => /\/api\/(?:auth\/session|system\/version)$/.test(row.pathname)
+    || row.pathname === '/api/projects');
+  const business = rows.filter(row => !session.includes(row));
+  const unique = new Map();
+  for (const row of business) {
+    const key = `${row.method} ${row.pathname}${row.query || ''}`;
+    if (!unique.has(key)) unique.set(key, row);
+  }
+  return {usableWindowCount: usable.length, count: rows.length, getCount: rows.length,
+    sessionRequestCount: session.length, sessionRequests: session,
+    uniqueBusinessGetCount: unique.size, uniqueBusinessGets: [...unique.values()],
+    allOverlapGets: rows};
+}
+
+function readTaskRecord(dbPath, taskId) {
+  const rowJson = execFileSync(PYTHON, ['-c', [
+    'import json, sqlite3, sys',
+    'db, task_id = sys.argv[1], sys.argv[2]',
+    'connection = sqlite3.connect(db)',
+    'connection.row_factory = sqlite3.Row',
+    'row = connection.execute("SELECT task_id,project_id,kind,status,attempt,result_ref,worker_id,error,finished_at FROM tasks WHERE task_id=?", (task_id,)).fetchone()',
+    'print(json.dumps(dict(row) if row else None, ensure_ascii=False))',
+  ].join('\n'), dbPath, taskId], {encoding: 'utf8'});
+  return JSON.parse(rowJson.trim());
+}
+
+function buildWorkerLifetime(role, run, diagnostic, targetTaskId = TASK_ID) {
   const event = name => diagnostic.events.find(entry => entry.name === name);
   const entered = event('worker.process_entered');
   const claimBegin = event('worker.claim_begin');
   const claimed = diagnostic.events.find(entry => entry.name === 'worker.task_claimed'
-    && entry.identity?.task_id === TASK_ID);
+    && entry.identity?.task_id === targetTaskId);
   const difference = (left, right) => Number.isFinite(left) && Number.isFinite(right)
     ? Number((left - right).toFixed(3)) : null;
   return {role, exit_code: run.code, spawned_at: run.startedAt, exited_at: run.endedAt,
@@ -526,6 +568,27 @@ function finalizeReport(report, logs) {
     if (zipScenario.coarse_zip_worker_lifetime_overlap)
       zipScenario.coarse_zip_worker_lifetime_overlap.notBusinessEvidence = true;
   }
+  const v19Scenario = report.scenarios?.find(scenario => scenario.scenario === 'v19-multipart-finalize');
+  if (v19Scenario?.ingestion) {
+    const info = v19Scenario.ingestion;
+    const diagnostic = parseWorkerDiagnostics(info.worker.stderr || '');
+    info.workerDiagnostics = diagnostic;
+    delete info.worker.stderr;
+    v19Scenario.worker_lifetime = buildWorkerLifetime('v19-finalize', info.worker, diagnostic, info.taskId);
+    const stageWindows = info.timings?.windows || [];
+    v19Scenario.v19_finalize_phase_windows = stageWindows;
+    v19Scenario.overlap_v19_finalize_phase_windows = Object.fromEntries(
+      [...new Set(stageWindows.map(window => window.name))].map(name => [
+        name, readOverlapSummary(v19Scenario.actions, stageWindows.filter(window => window.name === name)),
+      ]),
+    );
+    v19Scenario.session_request_overlap = readOverlapSummary(v19Scenario.actions,
+      stageWindows.filter(window => window.completed === true));
+    v19Scenario.coarse_v19_worker_lifetime_overlap = readOverlapSummary(v19Scenario.actions,
+      [{wall_start_ms: info.worker.startedAt, wall_end_ms: info.worker.endedAt, completed: true}]);
+    v19Scenario.coarse_v19_worker_lifetime_overlap.notBusinessEvidence = true;
+    v19Scenario.v19_import_write_after_confirmation = null;
+  }
   report.clockBasis = {
     wall: 'epoch milliseconds: browser Date.now and server time_ns()/1e6 on the same runner',
     monotonic: 'perf_counter_ns process-local start/end; duration_ms only, not compared across processes',
@@ -535,6 +598,7 @@ function finalizeReport(report, logs) {
     ({scenario: scenario.scenario, action: scenario.actions?.find(action => action.action === 'create') || null}));
   const upload = report.scenarios?.find(scenario => scenario.scenario === 'image-upload');
   const zip = report.scenarios?.find(scenario => scenario.scenario === 'zip-worker');
+  const v19 = report.scenarios?.find(scenario => scenario.scenario === 'v19-multipart-finalize');
   const uploadBusinessCount = upload?.overlap_upload_owner_write_window?.count ?? 0;
   const zipBusinessCount = zip?.overlap_zip_import_phase_windows?.['zip.import_write']?.count ?? 0;
   report.summary = {
@@ -562,30 +626,51 @@ function finalizeReport(report, logs) {
         .map(([name, value]) => [name, value.count])) : null,
     },
     overlapValidity: {image: uploadBusinessCount > 0, zip: zipBusinessCount > 0},
+    v19MultipartFinalize: v19 ? {
+      identity: v19.ingestion.identity,
+      worker: v19.ingestion.worker,
+      task: v19.ingestion.task,
+      result: v19.ingestion.result,
+      phaseOverlap: v19.overlap_v19_finalize_phase_windows,
+      sessionRequestOverlap: v19.session_request_overlap,
+      coarseWorkerLifetimeOverlap: v19.coarse_v19_worker_lifetime_overlap,
+      originalPopup: v19.ingestion.popup,
+      formalWrites: v19.ingestion.formalWrites,
+    } : null,
     deviceRuntime: createActions.map(({scenario, action}) => ({scenario,
       status: action?.deviceRuntime?.ok === true && action?.deviceRuntime?.cpuAvailable === true ? 'CPU_DEVICE_RUNTIME_OK' : 'DEVICE_RUNTIME_UNAVAILABLE',
       observed: action?.deviceRuntime || null})),
     acceptance: {
       spaPreflight: report.preflight?.ok === true,
-      threeScenarios: (report.scenarios || []).length === 3,
-      actionsWithoutObservedError: (report.scenarios || []).length === 3
+      originalThreeScenarios: (report.scenarios || []).length >= 3
+        && report.scenarios.slice(0, 3).map(scenario => scenario.scenario).join(',') === 'idle,image-upload,zip-worker',
+      v19MultipartFinalizeScenario: (report.scenarios || []).length === 4,
+      actionsWithoutObservedError: (report.scenarios || []).length === 4
         && report.scenarios.every(scenario => (scenario.actions || []).length === 3
           && scenario.actions.every(action => action.error === null)),
-      createLifecycleObserved: createActions.length === 3
+      createLifecycleObserved: createActions.length === 4
         && createActions.every(({action}) => action?.lifecycle?.statesObserved?.shellVisible === true
           && action?.lifecycle?.statesObserved?.configOperable === true
           && action?.lifecycle?.statesObserved?.deviceReadCompleted === true
-          && action?.lifecycle?.statesObserved?.submitVerifiable === true),
-      deviceRuntimeOk: createActions.length === 3
+          && action?.lifecycle?.statesObserved?.verifyButtonVisibleClickable === true),
+      deviceRuntimeOk: createActions.length === 4
         && createActions.every(({action}) => action?.deviceRuntime?.ok === true
           && action?.deviceRuntime?.cpuAvailable === true),
-      decoupledConfigBeforeDeviceRead: createActions.length === 3
+      decoupledConfigBeforeDeviceRead: createActions.length === 4
         && createActions.every(({action}) => {
           const lifecycle = action?.lifecycle;
           return Number.isFinite(lifecycle?.configOperable?.absoluteMs)
             && Number.isFinite(lifecycle?.deviceReadCompleted?.absoluteMs)
             && lifecycle.configOperable.absoluteMs < lifecycle.deviceReadCompleted.absoluteMs;
         }),
+      v19MultipartFinalizeStoppedAtSelecting: Boolean(v19?.ingestion?.popup?.visible === true
+        && v19?.ingestion?.popup?.serverStatus === 'selecting'
+        && v19?.ingestion?.jobAfter?.status === 'selecting'
+        && v19?.ingestion?.result?.scan_ready === true),
+      v19NoAutomaticStartMaterialOrGt: Boolean(v19?.ingestion?.jobAfter?.status === 'selecting'
+        && v19?.ingestion?.formalWrites?.materialTotal === 0
+        && v19?.ingestion?.formalWrites?.annotationTotal === 0
+        && !v19?.ingestion?.formalWrites?.reportPresent),
     },
   };
   report.summary.overlapValidity.image = report.summary.overlapValidity.image === true;
@@ -601,13 +686,14 @@ test('training page reads under idle, real image ingestion and real ZIP Worker e
     MC_ALLOW_MULTIPLE_PROJECTS_FOR_TESTS: '1', MC_PERFORMANCE_DIAGNOSTICS: '1',
     MC_SERVER_IMPORT_DIR: serverImportDir, YOLO_CONFIG_DIR: join(data, 'ultralytics')};
   const {origin, child, logs} = await startServer(env);
-  const report = {schema: 'training-ingestion-read-baseline/v3', baselineSha:
+  const report = {schema: 'training-ingestion-read-baseline/v4', baselineSha:
     execFileSync('git', ['rev-parse', 'HEAD'], {encoding: 'utf8'}).trim(),
     version: readFileSync('VERSION.txt', 'utf8').trim(),
     environment: {platform: process.platform, arch: process.arch, node: process.version,
       cpus: os.cpus().length, browser: browser.version(), diagnosticsOptIn: true},
-    fixture: {projects: 3, algorithmsPerProject: 1, initialMaterials: 0, initialTrainingTasks: 0,
-      uploadImages: Number(process.env.MC_BASELINE_UPLOAD_IMAGES || 80), zipImages: ZIP_IMAGES},
+    fixture: {projects: 4, algorithmsPerProject: 1, initialMaterials: 0, initialTrainingTasks: 0,
+      uploadImages: Number(process.env.MC_BASELINE_UPLOAD_IMAGES || 80), zipImages: ZIP_IMAGES,
+      v19MultipartImages: V19_ZIP_IMAGES, v19MultipartParts: 2},
     preflight: null, failure: null, scenarios: []};
 
   let testFailure = null;
@@ -772,6 +858,176 @@ test('training page reads under idle, real image ingestion and real ZIP Worker e
       workMs: workRun.endedAt - workRun.startedAt, taskStatus: finalTask.status,
       actions: zipActions.map(a => ({action: a.action, actionableMs: a.actionableMs, error: a.error, requests: a.samples.length})),
       timings: timings.stages, materialTotal: zipMaterials.total}));
+
+    // 4. The formal browser v19 multipart route on a newly accepted default
+    // local upload. Upload real parts before readings; start the independent
+    // Worker after complete without delays, then read TrainingCreate through
+    // its real pages until the original ZIP popup reports selecting.
+    const v19 = await createProject(request, origin, '并发基线-浏览器multipart-finalize');
+    const v19Context = await browser.newContext();
+    const v19Api = v19Context.request;
+    const v19Archive = execFileSync(PYTHON, ['-c', [
+      'from PIL import Image',
+      'import io, sys, zipfile',
+      'count = int(sys.argv[1])',
+      'out = io.BytesIO()',
+      "with zipfile.ZipFile(out, 'w', compression=zipfile.ZIP_STORED) as archive:",
+      '    for index in range(count):',
+      "        image = Image.new('RGB', (240, 180), (index % 251, (index * 7) % 251, (index * 13) % 251))",
+      '        encoded = io.BytesIO()',
+      "        image.save(encoded, format='JPEG', quality=70)",
+      "        archive.writestr(f'images/train/{index:04d}.jpg', encoded.getvalue())",
+      "    archive.writestr('raw-padding.bin', bytes(4 * 1024 * 1024 + 4096))",
+      'sys.stdout.buffer.write(out.getvalue())',
+    ].join('\n'), String(V19_ZIP_IMAGES)], {maxBuffer: 32 * 1024 * 1024});
+    const v19PartSize = 4 * 1024 * 1024;
+    const v19Base = `${origin}/api/v19/projects/${v19.projectId}`;
+    const v19UploadStartedAt = Date.now();
+    const sessionResponse = await v19Api.post(v19Base + '/datasets/default/import/uploads', {
+      data: {file_name: 'baseline-browser-v19.zip', file_size: v19Archive.length,
+        fingerprint: 'baseline-browser-v19', part_size: v19PartSize},
+    });
+    expect(sessionResponse.ok(), await sessionResponse.text()).toBe(true);
+    const session = await sessionResponse.json();
+    const uploadId = session.upload_id;
+    expect(typeof uploadId).toBe('string');
+    expect(session.total_parts).toBeGreaterThanOrEqual(2);
+    const uploadedParts = [];
+    for (let index = 0; index < session.total_parts; index += 1) {
+      const start = index * v19PartSize;
+      const end = Math.min(v19Archive.length, start + v19PartSize);
+      const partStartedAt = Date.now();
+      const partResponse = await v19Api.put(`${v19Base}/import/uploads/${uploadId}/parts/${index}`, {
+        data: v19Archive.subarray(start, end),
+        headers: {'Content-Type': 'application/octet-stream'},
+        timeout: 60000,
+      });
+      expect(partResponse.ok(), await partResponse.text()).toBe(true);
+      uploadedParts.push({index, bytes: end - start, startedAt: partStartedAt, finishedAt: Date.now(),
+        status: partResponse.status()});
+    }
+    const v19UploadFinishedAt = Date.now();
+    const sharedSelectingContext = await browser.newContext();
+    const selectingPage = await sharedSelectingContext.newPage();
+    await selectingPage.goto(origin, {waitUntil: 'domcontentloaded'});
+    await expect.poll(() => selectingPage.evaluate(() => Boolean(state.uiReady && window.ZipImportRuntime
+      && typeof window.ZipImportRuntime.reconcile === 'function'
+      && typeof window.ZipImportRuntime.openTask === 'function')), {timeout: 30000}).toBe(true);
+
+    // The real reads begin first, with no artificial delay in requests or
+    // Worker. complete is the next normal browser HTTP operation and is
+    // followed immediately by spawning the real storage Worker.
+    const v19ActionsPromise = measureScenario(browser, origin, v19, 'v19-multipart-finalize', {createFirst: true});
+    const completeStartedAt = Date.now();
+    const completeResponse = await v19Api.post(`${v19Base}/import/uploads/${uploadId}/complete`);
+    const completeFinishedAt = Date.now();
+    expect(completeResponse.status(), await completeResponse.text()).toBe(202);
+    const completeJob = await completeResponse.json();
+    const expectedTaskId = 'v19-finalize-' + createHash('sha256')
+      .update(`${v19.projectId}\0${uploadId}`).digest('hex').slice(0, 32);
+    const jobAfterComplete = JSON.parse(readFileSync(join(data, 'projects', v19.projectId,
+      'import_jobs', uploadId, 'job.json'), 'utf8'));
+    expect(jobAfterComplete.id).toBe(uploadId);
+    expect(jobAfterComplete.finalize_execution_owner).toBe('worker');
+    expect(jobAfterComplete.finalize_task_id).toBe(expectedTaskId);
+    expect(completeJob.status).toBe('merging');
+    expect(completeJob.id).toBe(uploadId);
+    expect(completeJob.finalize_execution_owner).toBeUndefined();
+    expect(completeJob.finalize_task_id).toBeUndefined();
+
+    const v19Worker = startWorker(data, env);
+    const v19WorkerRun = await v19Worker.promise;
+    const v19Actions = await v19ActionsPromise;
+    const taskArtifacts = join(data, 'task_runtime', 'artifacts', expectedTaskId);
+    const v19Timings = JSON.parse(readFileSync(join(taskArtifacts, 'finalize', 'timings.json'), 'utf8'));
+    const v19Result = JSON.parse(readFileSync(join(taskArtifacts, 'finalize', 'result.json'), 'utf8'));
+    const v19Task = readTaskRecord(join(data, 'task_runtime', 'tasks.sqlite3'), expectedTaskId);
+    const jobAfterWorker = JSON.parse(readFileSync(join(data, 'projects', v19.projectId,
+      'import_jobs', uploadId, 'job.json'), 'utf8'));
+    expect(jobAfterWorker.status).toBe('selecting');
+    expect(jobAfterWorker.phase).toBe('WAITING_CONFIRMATION');
+    expect(v19Result.finalize_task_id).toBe(expectedTaskId);
+    expect(v19Result.upload_id).toBe(uploadId);
+    expect(v19Result.project_id).toBe(v19.projectId);
+    expect(v19Result.execution_owner).toBe('worker');
+    expect(v19Result.scan_ready).toBe(true);
+    expect(v19Result.worker_pid).not.toBe(process.pid);
+    expect(v19Task?.task_id).toBe(expectedTaskId);
+    expect(v19Task?.project_id).toBe(v19.projectId);
+    expect(v19Task?.kind).toBe('MATERIAL_IMPORT');
+    expect(v19Task?.status).toBe('AWAITING_CONFIRMATION');
+    expect(v19Task?.attempt).toBe(1);
+    expect(v19Task?.result_ref).toBe('finalize/result.json');
+    // The repository clears the live worker_id after a completed attempt;
+    // the immutable finalize result retains the worker_id that executed it.
+    expect(v19Task?.worker_id == null).toBe(true);
+    expect(typeof v19Result.worker_id).toBe('string');
+    expect(v19Result.worker_id.length).toBeGreaterThan(0);
+    expect(v19Timings.windows.every(window => window.identity?.project_id === v19.projectId
+      && window.identity?.upload_id === uploadId && window.identity?.task_id === expectedTaskId)).toBe(true);
+    expect([...new Set(v19Timings.windows.map(window => window.name))].sort()).toEqual([
+      'v19.finalize.merge', 'v19.finalize.scan', 'v19.finalize.to_selecting', 'v19.finalize.verify',
+    ]);
+
+    // Original ZIP popup is the user-visible authority. Reconcile reads the
+    // same server job; no start is posted and no formal material/GT is written.
+    // Bind the classic workspace now that its bootstrap has long settled; the
+    // workspace defaults to another existing project when several are present.
+    await selectingPage.evaluate(project => { state.project = project; }, v19.project);
+    const openedOriginalTask = await selectingPage.evaluate(async id => {
+      await window.ZipImportRuntime.reconcile('baseline-v19');
+      const opened = await window.ZipImportRuntime.openTask(id);
+      return opened ? {id: opened.id || null, status: opened.status || null,
+        stage: opened.stage || null, message: opened.message || null} : null;
+    }, uploadId);
+    let popup = null;
+    await expect.poll(async () => {
+      popup = await selectingPage.evaluate(id => {
+        const root = document.querySelector(`.zip411[data-zip-runtime="1"][data-zip-job="${id}"]`);
+        const shown = Boolean(root && root.getClientRects().length);
+        const live = (typeof state !== 'undefined' && state.import411) || {};
+        return {visible: shown, domJobId: root?.getAttribute('data-zip-job') || null,
+          jobId: live.jobId || null, serverStatus: live.serverStatus || null,
+          stage: document.querySelector('.zip411 #zipDurableStage')?.textContent || live.stage || null,
+          message: document.querySelector('.zip411 #zipDurableMsg')?.textContent || live.message || null};
+      }, uploadId);
+      return popup.visible && popup.serverStatus === 'selecting';
+    }, {timeout: 30000}).toBe(true);
+    const jobAfterPopup = await (await v19Api.get(`${v19Base}/import/jobs/${uploadId}`)).json();
+    const v19Materials = await (await v19Api.get(`${origin}/api/v61/projects/${v19.projectId}/materials?reader_view=true&page=1&page_size=48`)).json();
+    expect(jobAfterPopup.status).toBe('selecting');
+    expect(jobAfterPopup.finalize_execution_owner).toBeUndefined();
+    expect(jobAfterPopup.finalize_task_id).toBeUndefined();
+    expect(v19Materials.total).toBe(0);
+    const formalReportPresent = Boolean(jobAfterWorker.report?.imported_images || jobAfterWorker.formal_commit_completed
+      || jobAfterWorker.status === 'running' || jobAfterWorker.status === 'done');
+    expect(formalReportPresent).toBe(false);
+    const v19Info = {uploadId, uploadStartedAt: v19UploadStartedAt, uploadedParts, uploadFinishedAt: v19UploadFinishedAt,
+      complete: {startedAt: completeStartedAt, finishedAt: completeFinishedAt,
+        status: completeResponse.status(), job: completeJob},
+      identity: {uploadId, completeJobId: completeJob.id, jobAfterWorkerId: jobAfterWorker.id,
+        taskId: expectedTaskId, expectedTaskId, timingWindowsTaskIds: [...new Set(v19Timings.windows.map(w => w.identity?.task_id))],
+        resultTaskId: v19Result.finalize_task_id, dbTaskId: v19Task?.task_id},
+      worker: {exitCode: v19WorkerRun.code, startedAt: v19WorkerRun.startedAt, endedAt: v19WorkerRun.endedAt,
+        stderr: v19WorkerRun.stderr},
+      timings: v19Timings, result: v19Result, task: v19Task, jobAfter: jobAfterWorker,
+      openedOriginalTask,
+      popup, jobAfterPopup, formalWrites: {materialTotal: v19Materials.total,
+        annotationTotal: (v19Materials.items || []).reduce((sum, row) => sum + (Number(row.boxes_total) || 0), 0),
+        reportPresent: formalReportPresent}, startedAt: v19UploadStartedAt};
+    const v19Scenario = {scenario: 'v19-multipart-finalize', projectId: v19.projectId,
+      algorithmId: v19.algorithmId, actions: v19Actions, ingestion: v19Info};
+    report.scenarios.push(v19Scenario);
+    console.log('BASELINE_V19_MULTIPART_FINALIZE', JSON.stringify({
+      scenario: 'v19-multipart-finalize', uploadId, taskId: expectedTaskId,
+      workerMs: v19WorkerRun.endedAt - v19WorkerRun.startedAt, workerExitCode: v19WorkerRun.code,
+      jobStatus: jobAfterWorker.status, popup, materialTotal: v19Materials.total,
+      timings: v19Timings.windows.map(window => ({name: window.name, durationMs: window.duration_ms})),
+      actions: v19Actions.map(action => ({action: action.action, actionableMs: action.actionableMs,
+        error: action.error, requests: action.samples.length})),
+    }));
+    await sharedSelectingContext.close();
+    await v19Context.close();
   } catch (error) {
     testFailure = error;
     report.failure = {name: error?.name || 'Error',
@@ -794,11 +1050,15 @@ test('training page reads under idle, real image ingestion and real ZIP Worker e
   }
   if (testFailure) throw testFailure;
   expect(report.preflight?.ok).toBe(true);
-  expect(report.scenarios).toHaveLength(3);
+  expect(report.scenarios).toHaveLength(4);
   expect(report.scenarios.flatMap(scenario => scenario.actions).every(action => action.error === null)).toBe(true);
   expect(report.summary.acceptance.deviceRuntimeOk, 'DEVICE_RUNTIME_UNAVAILABLE').toBe(true);
   expect(report.summary.acceptance.createLifecycleObserved).toBe(true);
   expect(report.summary.acceptance.decoupledConfigBeforeDeviceRead, 'DECOUPLED_CONFIG_NOT_BEFORE_DEVICE').toBe(true);
   expect(report.summary.overlapValidity.image, 'INVALID_OVERLAP: upload.owner.write').toBe(true);
   expect(report.summary.overlapValidity.zip, 'INVALID_OVERLAP: zip.import_write').toBe(true);
+  expect(report.summary.acceptance.v19MultipartFinalizeStoppedAtSelecting,
+    'V19_MULTIPART_FINALIZE_NOT_AT_SELECTING').toBe(true);
+  expect(report.summary.acceptance.v19NoAutomaticStartMaterialOrGt,
+    'V19_MULTIPART_FINALIZE_WROTE_OR_AUTOSTARTED').toBe(true);
 });

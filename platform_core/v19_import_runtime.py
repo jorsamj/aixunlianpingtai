@@ -16,6 +16,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 from fastapi import HTTPException
 from filelock import FileLock
 from platform_core.annotations import atomic_write_json
+from platform_core.performance_diagnostics import mark as performance_mark
 from platform_core.storage import zip_folders
 from platform_core.storage.import_confirmation import external_label_facts
 from platform_core.storage.zip_import import ServerZipImportError, UnsupportedZipCompression, inspect_zip_archive
@@ -1068,7 +1069,10 @@ def _v19_finish_cancel(project_id: str, job_id: str, *, message: str) -> Dict[st
 def _v19_multipart_repository(project_id: str) -> ZipMultipartRepository:
     return ZipMultipartRepository(project_dir(project_id))
 
-def _v19_finalize_multipart_upload_impl(project_id: str, upload_id: str):
+def _v19_finalize_multipart_upload_impl(
+    project_id: str, upload_id: str,
+    diagnostics: Optional[List[Dict[str, Any]]] = None,
+):
     key = (str(project_id), str(upload_id))
     jd = v19_job_dir(project_id, upload_id)
     jd.mkdir(parents=True, exist_ok=True)
@@ -1086,6 +1090,25 @@ def _v19_finalize_multipart_upload_impl(project_id: str, upload_id: str):
         }:
             return
         _v19_check_stop(project_id, upload_id)
+        timing_identity = {
+            "surface": "v19.multipart.finalize",
+            "project_id": str(project_id),
+            "upload_id": str(upload_id),
+            "task_id": str(initial.get("finalize_task_id") or ""),
+            "execution_owner": str(initial.get("finalize_execution_owner") or ""),
+        }
+        timing_windows = diagnostics if diagnostics is not None else []
+        finalize_started_wall_ms = time.time_ns() / 1_000_000
+
+        def record_window(name: str, started_ms: float, completed: bool = True) -> None:
+            ended_ms = time.time_ns() / 1_000_000
+            timing_windows.append({
+                "kind": "window", "name": name,
+                "completed": completed,
+                "wall_start_ms": started_ms, "wall_end_ms": ended_ms,
+                "duration_ms": round(ended_ms - started_ms, 3),
+                "identity": timing_identity,
+            })
         repository = _v19_multipart_repository(project_id)
         session = repository.get(upload_id)
         job = v19_read_job(project_id, upload_id)
@@ -1124,10 +1147,17 @@ def _v19_finalize_multipart_upload_impl(project_id: str, upload_id: str):
                     message=f"正在合并分片 {part_number}/{total_parts}",
                     **metrics,
                 )
-            repository.assemble(
-                upload_id, zip_path, on_progress=merge_progress,
-                cancel_check=lambda: _v19_check_stop(project_id, upload_id),
-            )
+            merge_wall_started_ms = time.time_ns() / 1_000_000
+            merge_completed = False
+            performance_mark("v19.finalize.merge_begin", timing_identity)
+            try:
+                repository.assemble(
+                    upload_id, zip_path, on_progress=merge_progress,
+                    cancel_check=lambda: _v19_check_stop(project_id, upload_id),
+                )
+                merge_completed = True
+            finally:
+                record_window("v19.finalize.merge", merge_wall_started_ms, merge_completed)
             session = repository.get(upload_id)
 
         verify_started = time.time()
@@ -1142,8 +1172,10 @@ def _v19_finalize_multipart_upload_impl(project_id: str, upload_id: str):
             message="ZIP 合并完成，正在校验压缩包目录结构",
         )
         last_verify_emit = 0.0
+        verify_wall_started_ms = time.time_ns() / 1_000_000
+        scan_wall_started_ms: Optional[float] = None
         def scan_progress(phase, done, total_files, current_name):
-            nonlocal last_verify_emit, scan_started
+            nonlocal last_verify_emit, scan_started, scan_wall_started_ms
             _v19_check_stop(project_id, upload_id)
             if phase == "VERIFY":
                 tick = time.monotonic()
@@ -1166,6 +1198,16 @@ def _v19_finalize_multipart_upload_impl(project_id: str, upload_id: str):
 
             if scan_started is None:
                 scan_started = time.time()
+            if scan_wall_started_ms is None:
+                scan_wall_started_ms = time.time_ns() / 1_000_000
+                timing_windows.append({
+                    "kind": "window", "name": "v19.finalize.verify",
+                    "completed": True,
+                    "wall_start_ms": verify_wall_started_ms,
+                    "wall_end_ms": scan_wall_started_ms,
+                    "duration_ms": round(scan_wall_started_ms - verify_wall_started_ms, 3),
+                    "identity": timing_identity,
+                })
             metrics = v19_phase_metrics("SCAN", None, None, started_at=scan_started)
             v19_update_job(
                 project_id,
@@ -1182,6 +1224,11 @@ def _v19_finalize_multipart_upload_impl(project_id: str, upload_id: str):
         folder_confirmation = bool(v19_read_job(project_id, upload_id).get('folder_confirmation_requested'))
         scan = _v19_prepare_scan(project_id, v19_scan_zip(zip_path, scan_progress, folder_confirmation=True)
                                  if folder_confirmation else v19_scan_zip(zip_path, scan_progress))
+        if scan_wall_started_ms is None:
+            # A valid raw ZIP still emits the scan progress callback; retain the
+            # honest total as scan if an alternate scanner completed without it.
+            scan_wall_started_ms = verify_wall_started_ms
+        record_window("v19.finalize.scan", scan_wall_started_ms)
         if folder_confirmation:
             _v19_store_folder_scan(project_id, upload_id, zip_path, scan, check_stop=lambda: _v19_check_stop(project_id, upload_id))
         _v19_check_stop(project_id, upload_id)
@@ -1229,6 +1276,7 @@ def _v19_finalize_multipart_upload_impl(project_id: str, upload_id: str):
         with _v19_stop_fence(project_id, upload_id):
             _v19_check_stop(project_id, upload_id)
             v19_write_job(project_id, finished)
+        record_window("v19.finalize.to_selecting", finalize_started_wall_ms)
     except _V19ImportStopped as stopped:
         _v19_finish_cancel(project_id, upload_id, message=str(stopped))
     except zipfile.BadZipFile:

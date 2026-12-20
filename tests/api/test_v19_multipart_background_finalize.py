@@ -1,4 +1,5 @@
 import io
+import json
 import os
 import sqlite3
 import subprocess
@@ -6,6 +7,7 @@ import sys
 import threading
 import time
 import zipfile
+from datetime import datetime, timezone
 
 import app as app_module
 import pytest
@@ -21,7 +23,7 @@ def _small_zip():
     return payload.getvalue()
 
 
-def _upload_parts(client, project_id, payload):
+def _upload_parts(client, project_id, payload, *, all_parts=False):
     created = client.post(
         f"/api/v19/projects/{project_id}/datasets/default/import/uploads",
         json={
@@ -33,13 +35,19 @@ def _upload_parts(client, project_id, payload):
     )
     assert created.status_code == 200, created.text
     session = created.json()
-    assert session["total_parts"] == 1
-    uploaded = client.put(
-        f"/api/v19/projects/{project_id}/import/uploads/{session['upload_id']}/parts/0",
-        content=payload,
-        headers={"Content-Type": "application/octet-stream"},
-    )
-    assert uploaded.status_code == 200, uploaded.text
+    total_parts = int(session["total_parts"])
+    assert total_parts >= 1
+    if not all_parts:
+        assert total_parts == 1
+    part_size = int(session.get("part_size") or 4 * 1024 * 1024)
+    for index in range(total_parts if all_parts else 1):
+        start = index * part_size
+        uploaded = client.put(
+            f"/api/v19/projects/{project_id}/import/uploads/{session['upload_id']}/parts/{index}",
+            content=payload[start:start + part_size],
+            headers={"Content-Type": "application/octet-stream"},
+        )
+        assert uploaded.status_code == 200, uploaded.text
     return session
 
 
@@ -113,6 +121,16 @@ def test_multipart_complete_queues_existing_worker_before_scan_finishes(client, 
     assert task.status is TaskStatus.AWAITING_CONFIRMATION
     assert task.result_ref == "finalize/result.json"
     assert app_module.shared_task_artifacts().read_json(task_id, task.result_ref)["scan_ready"] is True
+    phase_timings = app_module.shared_task_artifacts().read_json(task_id, "finalize/timings.json")
+    assert [window["name"] for window in phase_timings["windows"]] == [
+        "v19.finalize.merge", "v19.finalize.verify", "v19.finalize.scan",
+        "v19.finalize.to_selecting",
+    ]
+    assert all(window["completed"] is True for window in phase_timings["windows"])
+    assert all(window["identity"]["task_id"] == task_id
+        and window["identity"]["upload_id"] == session["upload_id"]
+        and window["identity"]["project_id"] == project["id"]
+        for window in phase_timings["windows"])
     final = _wait_status(
         client, project["id"], session["upload_id"], {"selecting", "failed"}
     )
@@ -263,6 +281,134 @@ def test_worker_fence_loss_never_becomes_v19_failed_or_selecting(client):
     assert after["finalize_task_id"] == before["finalize_task_id"]
     assert "error" not in after or not after.get("error")
     assert app_module.material_store(project["id"]).count() == 0
+
+
+def test_real_worker_exit_after_entering_merge_recovers_same_task_from_retained_parts(client, monkeypatch):
+    """Kill the real Worker inside MERGE, then let the next Worker recover it.
+
+    The process boundary is real (no synthesized WorkerContext failure). The
+    first Worker has entered the shared finalizer and started consuming the
+    retained multipart parts. After its lease expires the existing Scheduler
+    recovery contract must reclaim the same task/job at a newer attempt.
+    """
+    project = client.post("/api/projects", json={"name": "zip-real-worker-exit", "labels": []}).json()
+    payload_buffer = io.BytesIO()
+    with zipfile.ZipFile(payload_buffer, "w", compression=zipfile.ZIP_STORED) as archive:
+        for index in range(8):
+            archive.writestr(f"images/train/recovery-{index}.jpg", b"scan-only-image")
+        archive.writestr("data.yaml", "train: images/train\nnames: [object]\n")
+        # A real, bounded merge workload. No sleep or test-only delay is added
+        # to production code; the bytes are copied by the original assembler.
+        archive.writestr("padding.bin", bytes(24 * 1024 * 1024))
+    payload = payload_buffer.getvalue()
+    session = _upload_parts(client, project["id"], payload, all_parts=True)
+    upload_id = session["upload_id"]
+    assert client.post(
+        f"/api/v19/projects/{project['id']}/import/uploads/{upload_id}/complete"
+    ).status_code == 202
+    raw_before = app_module.v19_read_job(project["id"], upload_id)
+    task_id = raw_before["finalize_task_id"]
+    assert raw_before["finalize_execution_owner"] == "worker"
+    assert raw_before["status"] == "merging"
+    repository = app_module.shared_task_repository()
+    artifacts = app_module.shared_task_artifacts()
+    upload_root = app_module.project_dir(project["id"]) / "import_uploads" / upload_id
+    parts_before = sorted((upload_root / "parts").glob("*.part"))
+    assert len(parts_before) == int(session["total_parts"])
+    source_zip = app_module.v19_job_dir(project["id"], upload_id) / "source.zip"
+    assert not source_zip.exists()
+    assert not artifacts.artifact_path(task_id, "finalize/result.json").exists()
+    repo = __import__("pathlib").Path(app_module.__file__).resolve().parent
+    environment = os.environ.copy()
+    environment.update({
+        "MC_TRAIN_DATA_DIR": str(app_module.DATA_DIR), "MC_PLATFORM_VERSION": "test",
+        "MC_ALLOW_MULTIPLE_PROJECTS_FOR_TESTS": "1", "MC_PERFORMANCE_DIAGNOSTICS": "1",
+    })
+    old_worker = subprocess.Popen(
+        [sys.executable, "task_worker.py", "--data-dir", str(app_module.DATA_DIR),
+         "--roles", "storage", "--once", "--worker-id", "v19-recovery-old-attempt"],
+        cwd=str(repo), env=environment, stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+        encoding="utf-8", errors="replace",
+    )
+    old_lines = []
+    try:
+        assert old_worker.stderr is not None
+        for line in old_worker.stderr:
+            old_lines.append(line)
+            if '"name":"v19.finalize.merge_begin"' in line:
+                old_worker.kill()
+                break
+        else:
+            raise AssertionError("Worker exited before entering real merge: " + "".join(old_lines)[-3000:])
+        assert old_worker.wait(timeout=15) != 0
+    finally:
+        if old_worker.poll() is None:
+            old_worker.kill()
+            old_worker.wait(timeout=15)
+    diagnostic_lines = []
+    for line in old_lines:
+        try:
+            record = json.loads(line.strip())
+        except json.JSONDecodeError:
+            continue
+        if isinstance(record, dict) and record.get("identity"):
+            diagnostic_lines.append(record)
+    assert any(record.get("name") == "v19.finalize.merge_begin"
+        and record["identity"].get("task_id") == task_id
+        and record["identity"].get("upload_id") == upload_id for record in diagnostic_lines)
+    old_attempt = repository.get(task_id)
+    assert old_attempt is not None and old_attempt.status is TaskStatus.RUNNING
+    assert old_attempt.attempt == 1 and old_attempt.worker_id == "v19-recovery-old-attempt"
+    raw_after_exit = app_module.v19_read_job(project["id"], upload_id)
+    assert raw_after_exit["status"] in {"merging", "validating"}
+    assert raw_after_exit["finalize_task_id"] == task_id
+    assert len(list((upload_root / "parts").glob("*.part"))) == int(session["total_parts"])
+    assert not artifacts.artifact_path(task_id, "finalize/result.json").exists()
+    assert not artifacts.artifact_path(task_id, "finalize/timings.json").exists()
+    # A Web GET during downtime may only project/reuse the same Worker-owned
+    # task. It must not run the legacy finalizer or publish a business result.
+    web_scan_calls = []
+    from platform_core import v19_import_runtime as runtime
+    monkeypatch.setattr(runtime, "v19_scan_zip", lambda *a, **k: web_scan_calls.append(1))
+    projected = client.get(f"/api/v19/projects/{project['id']}/import/jobs/{upload_id}")
+    assert projected.status_code == 200
+    assert projected.json()["status"] in {"merging", "validating"}
+    assert repository.get(task_id).status is TaskStatus.RUNNING
+    assert repository.get(task_id).attempt == 1
+    assert web_scan_calls == []
+    assert not artifacts.artifact_path(task_id, "finalize/result.json").exists()
+    # Wait for the existing Scheduler lease contract to expire; never mutate
+    # task status or lease fields to shortcut recovery.
+    lease = repository.get(task_id).lease_expires_at
+    assert isinstance(lease, str) and lease
+    expiry = datetime.fromisoformat(lease.replace("Z", "+00:00"))
+    if expiry.tzinfo is None:
+        expiry = expiry.replace(tzinfo=timezone.utc)
+    remaining = expiry.timestamp() - time.time()
+    if remaining > 0:
+        time.sleep(remaining + 0.6)
+    successor = subprocess.run(
+        [sys.executable, "task_worker.py", "--data-dir", str(app_module.DATA_DIR),
+         "--roles", "storage", "--once", "--worker-id", "v19-recovery-next-attempt"],
+        cwd=str(repo), env=environment, text=True, capture_output=True, check=False, timeout=90,
+    )
+    assert successor.returncode == 0, successor.stderr[-3000:]
+    recovered = repository.get(task_id)
+    assert recovered is not None and recovered.status is TaskStatus.AWAITING_CONFIRMATION
+    assert recovered.attempt == 2 and recovered.task_id == task_id
+    result = artifacts.read_json(task_id, "finalize/result.json")
+    assert result["attempt"] == 2 and result["worker_id"] == "v19-recovery-next-attempt"
+    assert result["finalize_task_id"] == task_id and result["upload_id"] == upload_id
+    assert result["worker_pid"] != old_worker.pid and result["scan_ready"] is True
+    final = app_module.v19_read_job(project["id"], upload_id)
+    assert final["status"] == "selecting" and final["finalize_task_id"] == task_id
+    assert app_module.material_store(project["id"]).count() == 0
+    with sqlite3.connect(str(repository.path)) as database:
+        assert database.execute(
+            "SELECT COUNT(*) FROM tasks WHERE project_id=? AND kind='MATERIAL_IMPORT'",
+            (project["id"],),
+        ).fetchone()[0] == 1
 
 
 def test_job_read_recovers_interrupted_multipart_finalize(client, monkeypatch):

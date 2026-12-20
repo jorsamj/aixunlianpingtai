@@ -1222,7 +1222,22 @@ class StorageImportHandler:
         try:
             with runtime.worker_finalize_scope(root, assert_owned):
                 runtime.assert_worker_finalize_assignment(project_id, upload_id, str(context.task.task_id))
-                runtime._v19_finalize_multipart_upload_impl(project_id, upload_id)
+                finalize_timings = []
+                runtime._v19_finalize_multipart_upload_impl(
+                    project_id, upload_id, diagnostics=finalize_timings,
+                )
+                # Diagnostic-only evidence from the actual operation. It is
+                # written only after the shared operation returned, before the
+                # final ownership assertion. It is not authoritative job/task
+                # state and never decides failure, cancel or result publication.
+                if finalize_timings:
+                    context.artifacts.atomic_write_json(
+                        context.task.task_id, "finalize/timings.json",
+                        {"schema_version": 1, "kind": "v19_multipart_finalize",
+                         "task_id": str(context.task.task_id),
+                         "attempt": int(context.task.attempt),
+                         "windows": finalize_timings},
+                    )
                 assert_owned()
                 job = runtime.v19_read_job(project_id, upload_id)
                 status = str(job.get("status") or "").strip().lower()
