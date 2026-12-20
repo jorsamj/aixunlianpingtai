@@ -735,6 +735,9 @@ jobs:
           tests/browser/auto-label-polling.spec.mjs
           tests/browser/model-api-protocol.spec.mjs tests/browser/advanced-menu-integration.spec.mjs
           tests/browser/ai-create-experience.spec.mjs
+          tests/browser/experience-r2-training-report.spec.mjs
+          tests/browser/experience-r2-material.spec.mjs
+          tests/browser/experience-r2-ai-create.spec.mjs
           tests/browser/ai-create-versioned-receipt.spec.mjs
           tests/browser/cleaning-real-worker-receipt.spec.mjs
           tests/browser/annotation-trial-geometry.spec.mjs
