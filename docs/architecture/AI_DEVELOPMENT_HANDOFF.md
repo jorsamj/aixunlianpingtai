@@ -1,5 +1,13 @@
 # AI 开发接续入口
 
+## 2026-12-20 · 素材库返修：网格统一操作行与 150% 采图取证（LOCALLY_VERIFIED / CI_PENDING）
+
+- 接续起点 `b1283f9bd5b9690a49c7421f7c5f65f3be1af32f`。提交：`0dfe80139`（素材卡按卡片宽度统一操作行，12 张混合状态/5 列/多行及标准/紧凑、侧栏开合回归）、`ca551d0e0`（仅修 150% 素材详情取证路径，记录四时点位置并重置背景滚动）。
+- 网格：去掉按状态文本长度触发的换行；`.material-card` 建立 inline-size container，220px 以下统一把状态与框数排成两行，320px 以下统一把操作组放到状态行下方，同宽卡片始终同一排列。`vue-material-filter-visual.spec.mjs` 原高度差断言保留且未放宽；12 卡标准 1440×900 保持 5 列，各模式高度差 0px，状态/框数无裁切，标注/更多可达。
+- 150% 定位：`page-ready` scrollY=0，`card.hover()` 后已自动滚到 155.33px；第一个要求的检查点“打开弹窗”已带该背景滚动，后续切换素材信息/展开技术详情/滚动到复制按钮均保持 155.33px，DOM 标题/底栏稳定在视口内（dialog 38.40–441.59；footer 380.26–440.93），但 150% 下 PNG 相对视口下移（overlay 自 78px 才开始、底部裁切）。真实原因是 Playwright 取证路径在非零背景滚动下的 150% 截图偏移，不是产品布局。仅重置背景到 0 并直接滚动 `.el-dialog__body` 后，四个时点 window/document/visualViewport 均 0，正文 scrollTop 仍 0→243.33→402.67→687.33；新 150% PNG 完整显示“删除该素材／关闭／标注”，已用像素审计与 Windows OCR（zh-Hans-CN）打开核对。
+- 本地验证：`npm run build --prefix frontend` 通过；受影响真实 Chrome 用例 `final-grid` 1 passed (20.5s)、`final-material` 2 passed (18.0s)、`final-zoom` 2 passed (10.8s)；`git diff --check`/node syntax 通过。新证据在 `artifacts/test-runs/20261220-material-followup-evidence/`；旧 150% 图仍在旧目录未被覆盖。
+- 尚未核实：最终精确 SHA 托管 CI（push 后只查一次）及独立 Codex 目视；后端、数据库、ZIP、10k、R1/R3、训练曲线、VERSION `42.24.592` 与四份保护文件未改。
+
 ## 2026-12-20 · R1–R4 定点返修（LOCALLY_VERIFIED / CI_PENDING）
 
 - 基线 `fb9fecb559133eebce10d952a8e198c6a7fd7e9a`。本批实现提交：`599b0d843`（训练报告：来源拆分、报告滚动容器、真实 Canvas 取证）、`6e194438d`（素材卡状态/框数完整与详情单滚动容器）、`67cfaf98f`（AI 第三步同值摘要去重与计数/标签语义）、`1b848e8e6`（真实 Chrome 125%/150% 报告与素材详情测试）、`1fa24e530`（既有 FRS 分片显式加入 R1/R2/R3 根 spec，无新 Job）。
