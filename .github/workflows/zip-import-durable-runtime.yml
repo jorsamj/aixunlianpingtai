@@ -43,6 +43,7 @@ on:
       - 'tests/unit/test_audit_v19_partial_import.py'
       - 'tests/api/test_v19_import_bounded_admission.py'
       - 'tests/api/test_v19_multipart_controls.py'
+      - 'tests/api/test_v19_multipart_background_finalize.py'
       - 'tests/api/test_zip_class_samples_v19.py'
       - 'platform_core/zip_label_samples.py'
       - 'tests/frontend/zip-label-evidence-and-simple-training-ui.test.mjs'
