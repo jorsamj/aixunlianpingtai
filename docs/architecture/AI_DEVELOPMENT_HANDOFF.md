@@ -1,5 +1,15 @@
 # AI 开发接续入口
 
+## 2026-12-20 · R1–R4 定点返修（LOCALLY_VERIFIED / CI_PENDING）
+
+- 基线 `fb9fecb559133eebce10d952a8e198c6a7fd7e9a`。本批实现提交：`599b0d843`（训练报告：来源拆分、报告滚动容器、真实 Canvas 取证）、`6e194438d`（素材卡状态/框数完整与详情单滚动容器）、`67cfaf98f`（AI 第三步同值摘要去重与计数/标签语义）、`1b848e8e6`（真实 Chrome 125%/150% 报告与素材详情测试）、`1fa24e530`（既有 FRS 分片显式加入 R1/R2/R3 根 spec，无新 Job）。
+- R1：顶层“记录父版本 ID / 记录基础版本 ID”只在真实值时出现；嵌套“训练基座版本 ID”不再与版本字段混写。不同 fixture 值分别保留，复制值正确，报告跳转只取原顶层 ID；仅顶层、均无分别显示对应缺失语义，不留空卡。
+- R2：素材卡状态、框数和操作组本地换行，完整业务文案和“0 框”不裁切，长文件名侧栏开合均保留操作；详情侧栏不再作为第二滚动者，仅对话框正文滚动。
+- R3：普通 step3 已核对同值底栏只留“已核对 N 张”，摘要不再重复“已选素材/已核对素材”；step3 标签数量只由可展开“已选标签（N）”承载；v61 最终回执计数优先，旧 frozen.count 标明“原冻结基线数量”，明确追加数量保留。pending/异常保留原计数与核对入口，计数不一致仍拒绝确认。
+- R4：报告概况截图先等真实 ECharts canvas 可见且稀疏取样的非透明像素可用于绘制断言。本批未跟踪证据在 `artifacts/test-runs/20261220-r1-r4-ui/`（36 张 PNG、33 个不同画面，含 manifest 与几何 JSON；旧 29 图原样留存）。本会话无图片输入，未独立目视新图，视觉待 Codex 复验。
+- 本地验证：`npm run build --prefix frontend` 通过（构建时 HEAD `fb9fecb559...`，工作区含最终前端源码；后续提交只改测试/CI/文档）。根浏览器 4 spec `5 passed (33.0s)`；真实 Chrome `--grep 'R2 (AI create|training report|material detail)'` 6 tests `6 passed (22.2s)`；`git diff --check` 通过。
+- 尚未核实：准确最终 SHA 的托管 CI（push 后只查一次，见最终回执）；独立视觉签核、生产/现场/真实硬件。后端 API、Task/GT/发布/存储 Owner、VERSION `42.24.592` 与四份保护文件未改。
+
 ## 2026-12-20 · 收尾追加：OS supervisor 测试竞态、D2 对账清单、E 可审PNG
 
 - `tests/unit/test_os_supervisor_phase1.py::test_real_nonroot_socket_and_kernel_peer_credentials` 仅改测试装配：测试线程直接调用真实 `SupervisorService.bind(test_only_unprivileged=True)`，bind成功返回（Unix socket 已 listen/chmod）后用 `threading.Event` 通知主线程；随后同一真实 `service.serve` accept/dispatch/cleanup，仅以实例 no-op 防止二次bind。启动异常原对象保留并输出类型/原因，10s ready超时输出原错误/线程状态/路径存在；无固定sleep、无连接异常吞、无skip/权限放宽/生产Supervisor改动。原health、受保护启动拒绝、错UID拒绝、socket清理断言全留。
