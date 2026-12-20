@@ -95,6 +95,8 @@ const countLabels: Record<string, string> = {
   ANNOTATION_UNCHANGED: '标注未变', ANNOTATION_CONFLICT: '标注冲突', ANNOTATION_INVALID: '标注异常',
 };
 const counts = computed(() => Object.entries({...task.value?.counts, ...task.value?.annotation_counts}));
+const primaryDifferenceKeys = new Set(['NEW', 'CHANGED', 'MISSING', 'ANNOTATION_INVALID']);
+const otherCounts = computed(() => counts.value.filter(([key]) => !primaryDifferenceKeys.has(key)));
 const examples = computed(() => Object.entries({...task.value?.examples, ...task.value?.annotation_examples}).filter(([, items]) => items.length));
 const endpoint = () => `${root}/storage-rescans/${encodeURIComponent(taskId.value)}`;
 let timer: number | undefined;
@@ -280,7 +282,10 @@ onUnmounted(() => {
             <div><span>缺失图片</span><strong>{{ task.counts?.MISSING ?? '未提供' }}</strong></div>
             <div><span>标注异常</span><strong>{{ task.annotation_counts?.ANNOTATION_INVALID ?? '未提供' }}</strong></div>
           </section>
-          <p v-if="counts.length" class="rescan-counts">{{ counts.map(([key, count]) => `${countLabels[key] || key} ${count}`).join(' · ') }}</p>
+          <details v-if="otherCounts.length" class="rescan-example rescan-other-counts">
+            <summary>其他差异</summary>
+            <p class="rescan-counts rescan-other-differences">{{ otherCounts.map(([key, count]) => `${countLabels[key] || key} ${count}`).join(' · ') }}</p>
+          </details>
           <el-alert v-if="task.error" title="任务报告错误。请在存储配置核对任务。" type="error" :closable="false"/>
           <details v-for="[key, items] in examples" :key="key" class="rescan-example">
             <summary>{{ countLabels[key] || key }}示例</summary>

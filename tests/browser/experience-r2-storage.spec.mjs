@@ -97,6 +97,14 @@ test('R2 storage management columns and four-step rescan dialog keep safe defaul
   await expect(card.getByText('变化图片', {exact: true})).toBeVisible();
   await expect(card.getByText('缺失图片', {exact: true})).toBeVisible();
   await expect(card.getByText('标注异常', {exact: true})).toBeVisible();
+  await expect(card.locator('.rescan-other-counts')).toHaveCount(1);
+  await expect(card.locator('.rescan-other-differences')).toBeHidden();
+  await card.locator('.rescan-other-counts summary').click();
+  await expect(card.locator('.rescan-other-differences')).toHaveText('未变图片 4 · 异常图片 1 · 新增标注 4 · 标注冲突 1');
+  const otherCountsText = await card.locator('.rescan-other-differences').innerText();
+  for (const duplicated of ['新增图片', '变化图片', '缺失图片', '标注异常']) {
+    expect(otherCountsText).not.toContain(duplicated);
+  }
   for (const label of ['外部标注删除时清空平台标注', '覆盖与平台人工修改冲突的标注']) {
     await expect(card.locator('.el-checkbox').filter({hasText: label}).locator('input')).not.toBeChecked();
   }
