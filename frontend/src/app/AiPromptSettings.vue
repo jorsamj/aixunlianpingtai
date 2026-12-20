@@ -99,7 +99,7 @@ onBeforeUnmount(() => controller.abort());
     <p v-if="loadError" role="alert">{{ loadError }} <el-button @click="emit('retry')">重试</el-button></p>
     <p v-if="!open && error" role="alert">{{ error }}</p>
     <p v-if="status" role="status">{{ status }}</p>
-    <el-table v-loading="loading" :data="prompts" empty-text="暂无提示词模板">
+    <el-table v-loading="loading" :data="prompts" empty-text="暂无提示词模板" aria-label="通用提示词模板列表">
       <el-table-column prop="name" label="名称" min-width="150" show-overflow-tooltip />
       <el-table-column label="版本" min-width="118">
         <template #default="{ row }">
@@ -170,7 +170,7 @@ onBeforeUnmount(() => controller.abort());
 </template>
 
 <style scoped>
-.ai-prompt { padding: 18px; }
+.ai-prompt { padding: 18px; min-width: 0; }
 .section-head { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; margin-bottom: 12px; }
 .section-head h2 { margin: 0; font-size: 18px; }
 .prompt-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: 0 16px; }

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import { ElMessageBox } from 'element-plus';
 import { useRoute } from 'vue-router';
 import AiModelDiagnostics from './AiModelDiagnostics.vue';
@@ -8,6 +8,7 @@ import WorkspacePageActions from '../components/WorkspacePageActions.vue';
 import { deleteModel, readModels, readPrompts, saveModel, setModelAvailability, type ModelConfig, type ModelSettings, type PromptConfig } from '../api/ai-configuration';
 
 const route = useRoute();
+const pageRoot = ref<HTMLElement|null>(null);
 const models = ref<ModelConfig[]>([]);
 const prompts = ref<PromptConfig[]>([]);
 const loadingModels = ref(true);
@@ -248,12 +249,21 @@ async function removeModel(item: ModelConfig) {
     saving.value = false;
   }
 }
-onMounted(() => { void reloadModels(); void reloadPrompts(); });
+function prepareTableScrollers() {
+  for (const table of pageRoot.value?.querySelectorAll<HTMLElement>('.el-table') || []) {
+    const label = table.getAttribute('aria-label') || '配置列表';
+    for (const scroller of table.querySelectorAll<HTMLElement>('.el-table__body-wrapper .el-scrollbar__wrap')) {
+      scroller.tabIndex = 0;
+      scroller.setAttribute('aria-label', `${label}（可横向滚动）`);
+    }
+  }
+}
+onMounted(() => { void reloadModels(); void reloadPrompts(); void nextTick(prepareTableScrollers); });
 onBeforeUnmount(() => controller.abort());
 </script>
 
 <template>
-  <div class="ai-configuration">
+  <div ref="pageRoot" class="ai-configuration">
     <WorkspacePageActions>
       <el-button type="primary" :disabled="loadingModels || saving || modelWriteUnconfirmed || !!modelLoadError" @click="editModel()">新增视觉模型</el-button>
     </WorkspacePageActions>
@@ -277,7 +287,7 @@ onBeforeUnmount(() => controller.abort());
         <div><dt>上次协议通过</dt><dd>{{ modelSummary.verified }}</dd></div>
         <div><dt>尚未测试</dt><dd :class="{warn:modelSummary.untested>0}">{{ modelSummary.untested }}</dd></div>
       </dl>
-      <el-table v-loading="loadingModels" :data="models" empty-text="暂无视觉模型">
+      <el-table v-loading="loadingModels" :data="models" empty-text="暂无视觉模型" aria-label="视觉模型配置列表">
         <el-table-column label="模型配置" min-width="172">
           <template #default="{ row }">
             <strong class="workspace-ellipsis" :title="row.name">{{ row.name }}</strong>
@@ -327,7 +337,6 @@ onBeforeUnmount(() => controller.abort());
             <el-option v-for="item in providers" :key="item.value" :label="item.label" :value="item.value" />
           </el-select>
         </el-form-item>
-        <p v-if="provider" class="full provider-help">{{ provider.help }}</p>
         <el-form-item :label="dedicated ? '模型 ID' : '模型名称 / Endpoint ID'" required><el-input v-model="draft.model_name" /></el-form-item>
         <el-form-item :label="dedicated ? '服务地址' : 'Base URL'" required><el-input v-model="draft.base_url" /></el-form-item>
         <el-form-item v-if="adapter !== 'ollama'" label="API Key" class="full">
@@ -343,12 +352,7 @@ onBeforeUnmount(() => controller.abort());
           <el-checkbox v-model="draft.enabled">启用此模型配置</el-checkbox>
           <el-checkbox v-model="draft.default_for_annotation">设为默认自动标注模型</el-checkbox>
         </el-form-item>
-        <el-form-item v-if="!dedicated" label="自动标注提示词" class="full">
-          <el-input v-model="draft.annotation_prompt_template" type="textarea" :rows="5" />
-          <el-button @click="draft.annotation_prompt_template = personExample">填入人员识别示例</el-button>
-          <small>允许变量 labels_json、image_width、image_height、business_instruction、output_schema</small>
-        </el-form-item>
-        <section v-else class="full query-section" aria-label="WeVisOne 标签定位描述">
+          <section v-if="dedicated" class="full query-section" aria-label="WeVisOne 标签定位描述">
           <header class="section-head"><h3>标签定位描述</h3><el-button :disabled="saving" @click="useDormitoryExample">填入宿舍示例</el-button></header>
           <div v-for="(row, index) in queryRows" :key="row.key" class="query-row">
             <el-input v-model="row.code" aria-label="正式标签编码" placeholder="例如 person" maxlength="80" />
@@ -361,6 +365,12 @@ onBeforeUnmount(() => controller.abort());
         <details class="full advanced">
           <summary>高级设置</summary>
           <div class="settings-form">
+            <p v-if="provider" class="full provider-help">{{ provider.help }}</p>
+            <el-form-item v-if="!dedicated" label="自动标注提示词" class="full">
+              <el-input v-model="draft.annotation_prompt_template" type="textarea" :rows="5" />
+              <el-button @click="draft.annotation_prompt_template = personExample">填入人员识别示例</el-button>
+              <small>允许变量 labels_json、image_width、image_height、business_instruction、output_schema</small>
+            </el-form-item>
             <el-form-item label="输出协议"><span>JSON boxes / x1 y1 x2 y2</span></el-form-item>
             <el-form-item label="坐标范围">
               <el-select v-model="draft.coordinate_space">
@@ -422,8 +432,9 @@ onBeforeUnmount(() => controller.abort());
 </template>
 
 <style scoped>
-.ai-configuration { display: grid; gap: 18px; }
+.ai-configuration { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; min-width: 0; }
 .settings-panel { padding: 18px; min-width: 0; }
+.ai-configuration :deep(.el-table .el-scrollbar__wrap:focus-visible) { outline: 2px solid var(--ui-focus, var(--el-color-primary)); outline-offset: -2px; }
 .section-head, .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .section-head { justify-content: space-between; margin-bottom: 12px; }
 .section-head h2, .section-head h3 { margin: 0; font-size: 18px; }
