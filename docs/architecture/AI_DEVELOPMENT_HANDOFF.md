@@ -1,5 +1,13 @@
 # AI 开发接续入口
 
+## 2026-12-20 · 收尾轮：C 小样本、B 真退出恢复、10k 脚本预检、E 三分支
+
+- **C 小样本（本地）**：`tests/browser/training-ingestion-read-baseline.spec.mjs` 升 v4，原 idle/普通图片/server-ZIP 保留，新增真实浏览器 multipart ZIP：正常 parts/complete、同一 upload/job/task 身份、真实 storage Worker MERGE/VERIFY/SCAN/timing artifact、原经典工作区 ZIP 弹窗 `serverStatus=selecting`，零自动 start/素材/GT；旧性能栏改名“核验按钮可见且可点击”。本地 4 场景 `1 passed (51s)`，报告记录业务 GET 认证头布尔值、阶段/会话/粗 Worker 生命周期重叠分开；无重叠不伪造。10k 托管双 Job 结果见最终 CI，不以本地小样本当生产 SLO。
+- **B 恢复（本地）**：同一 v19 任务，真实 `task_worker.py --roles storage --once` 进程发射 `v19.finalize.merge_begin` 后强退；原分片仍在、result/timings 未发布、Web GET 不回退；租约到期后新 Worker 同一 task/job 以 attempt=2 成功 selecting。只增可选诊断 artifact，不改 TaskRuntime/Scheduler/核心。定向 API/恢复/源码 guard 见本轮验证日志。
+- **10k 脚本预检**：`tools/accept_zip_processing_10k.py` 与 uvicorn 共用隔离 `MC_TRAIN_DATA_DIR` 启动真实 `task_worker.py --roles storage`，默认 10000 保持；新增 `--images/--preflight`。本地 20 张 preflight 通过真实 complete→Worker→selecting、artifact 身份一致、Web+Worker 均记录可控收尾退出/日志。脚本在 workflow `push.paths`，提交即触发一组既有 hosted 10k（不手动重派）。
+- **D2**：本轮读取既有工作流定义，真实 PostgreSQL Job/JUnit 逐项覆盖与对账证据按最终 CI artifact 收口；不切生产 SQLite/PG Provider/Picker/U5。
+- **E**：训练溯源三分支修正：完整 lineage；仅可信顶层父/基版本关系（保留复制/报告跳转，只称“未记录详细训练溯源”）；两者均无（称“未记录版本关系或详细血缘”）。真 Chrome 既有报告规格扩三分支并出三张 1440×900 截图；AI 已验证摘要去重与 pending 双计数断言、真实 Chrome 2 passed。125/150/侧栏组合与视觉独立签审仍按最终证据报告。
+
 ## 2026-12-20 · D/E：导入 Provider 准入委托与三处 UI 展示修正（本地验证；最终 CI 待查）
 
 - **A/B 已 CI_PASS**：A `61de03859`；B 最终 `5836eb5a5`（24/24）；B 产品 `cdd4563fa`，仅确认前 v19 multipart finalize 迁入既有 durable Worker，正式 FIFO/start/GT 未迁。
