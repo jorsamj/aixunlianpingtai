@@ -132,6 +132,11 @@ const lineageFacts=computed<[string,unknown][]>(()=>{
   ['主产物',primary.file_name],['主产物 SHA256',primary.sha256],['主产物大小（字节）',primary.size_bytes],
  ] as [string,unknown][]).filter(([,value])=>value!==undefined&&value!==null&&value!=='');
 });
+const hasTopLevelVersionRelation=computed(()=>Boolean(
+ trace.value?.version.parent_version_id||trace.value?.version.base_version_id));
+const lineageMissingNote=computed(()=>hasTopLevelVersionRelation.value
+ ?'未记录详细训练溯源；上方的父版本或基础版本关系来自版本记录，不据此推断母模型。'
+ :'未记录版本关系或详细血缘；不根据版本名称推断父版本或母模型。');
 function resetTrace(){traceToken++;traceDetail.value=null;traceFailure.value=null;traceBusy.value=false}
 async function loadTrace(){
   const current=canonical.value,scope=traceScope.value;
@@ -529,7 +534,7 @@ watch(pane,()=>void nextTick(()=>{if(reportScroll.value)reportScroll.value.scrol
               <ReadOnlyFacts compact two-column :truncate="['基础版本 ID','主产物 SHA256']" :fields="lineageFacts"/>
             </section>
           </div>
-          <p v-if="!lineageFacts.length" class="report-note trace-lineage-missing">版本血缘未记录（未提供可核验的父版本或基础版本证据）；不根据版本名称推断父版本或母模型。</p>
+          <p v-if="!lineageFacts.length" class="report-note trace-lineage-missing">{{lineageMissingNote}}</p>
         </template>
         <p v-else-if="!traceError" class="report-note">尚未读取版本血缘；打开本页按需读取一次，不扫描历史版本。</p>
         <section class="trace-card"><h3>后续证据链</h3>

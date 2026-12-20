@@ -69,6 +69,9 @@ test('R2 AI creation restores model and label selection cards with config previe
   await page.screenshot({path: info.outputPath('experience-r2-ai-create-config-preview-1440x900.png'), animations: 'disabled'});
   await dialog.getByRole('button', {name: '下一步', exact: true}).click();
   await expect(dialog.getByRole('button', {name: '确认创建任务', exact: true})).toBeVisible({timeout: 30000});
+  const verifiedSummary = dialog.locator('.create-summary');
+  await expect(verifiedSummary).toContainText('已选素材');
+  await expect(verifiedSummary).not.toContainText('已核对素材');
   await expect(dialog.getByRole('button', {name: '确认创建任务', exact: true})).toBeInViewport();
   await expect(dialog.getByRole('button', {name: '上一步', exact: true})).toBeInViewport();
   await expect(dialog.getByRole('button', {name: '取消', exact: true})).toBeInViewport();

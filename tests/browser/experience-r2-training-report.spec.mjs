@@ -80,6 +80,48 @@ test('R2 training report keeps metrics clear and moves initialization receipt in
   const receipt = identity.getByRole('link', {name: '查看模型初始化回执', exact: true});
   await expect(receipt).toBeVisible();
   await expect(receipt).toHaveAttribute('href', /training\/tasks\?.*task=r2-job/);
-  await expect(report.getByRole('region', {name: '训练溯源', exact: true})).toContainText('训练快照');
+  const tracePanel = report.getByRole('region', {name: '训练溯源', exact: true});
+  await expect(tracePanel).toContainText('训练快照');
+  await expect(tracePanel).toContainText('基础版本名称');
+  await expect(tracePanel).not.toContainText('未记录详细训练溯源');
+  await expect(tracePanel).not.toContainText('未记录版本关系或详细血缘');
+  await expect(report.getByRole('button', {name: '复制基础版本 ID', exact: true})).toBeVisible();
   await page.screenshot({path: info.outputPath('experience-r2-training-report-trace-1440x900.png'), animations: 'disabled'});
+  await page.screenshot({path: info.outputPath('training-lineage-complete-1440x900.png'), animations: 'disabled'});
+
+  // Top-level parent/base relations are trusted persisted fields and remain
+  // actionable even when detailed training_lineage was not recorded.
+  versionDetail.version.training_lineage = {};
+  versionDetail.version.parent_version_id = 'v-r2-parent';
+  versionDetail.version.base_version_id = 'v-r2-2';
+  await page.reload();
+  const topReport = page.getByRole('region', {name: '训练报告', exact: true});
+  await expect(topReport).toBeVisible({timeout: 30000});
+  await topReport.getByRole('button', {name: '训练溯源', exact: true}).click();
+  const topTrace = topReport.getByRole('region', {name: '训练溯源', exact: true});
+  await expect(topTrace).toContainText('父版本 ID');
+  await expect(topTrace).toContainText('v-r2-parent');
+  await expect(topTrace).toContainText('v-r2-2');
+  await expect(topTrace).toContainText('未记录详细训练溯源');
+  await expect(topTrace).not.toContainText('未记录版本关系或详细血缘');
+  await expect(topReport.getByRole('button', {name: '复制父版本 ID', exact: true})).toBeVisible();
+  await expect(topReport.getByRole('button', {name: '复制基础版本 ID', exact: true})).toBeVisible();
+  await expect(topReport.getByRole('button', {name: '查看父版本报告', exact: true})).toBeVisible();
+  await expect(topReport.getByRole('button', {name: '查看基础版本报告', exact: true})).toBeVisible();
+  await page.screenshot({path: info.outputPath('training-lineage-top-level-relations-only-1440x900.png'), animations: 'disabled'});
+
+  // Neither detailed lineage nor top-level relation evidence exists.
+  delete versionDetail.version.parent_version_id;
+  delete versionDetail.version.base_version_id;
+  await page.reload();
+  const missingReport = page.getByRole('region', {name: '训练报告', exact: true});
+  await expect(missingReport).toBeVisible({timeout: 30000});
+  await missingReport.getByRole('button', {name: '训练溯源', exact: true}).click();
+  const missingTrace = missingReport.getByRole('region', {name: '训练溯源', exact: true});
+  await expect(missingTrace).toContainText('未记录版本关系或详细血缘');
+  await expect(missingReport.getByRole('button', {name: '复制父版本 ID', exact: true})).toHaveCount(0);
+  await expect(missingReport.getByRole('button', {name: '复制基础版本 ID', exact: true})).toHaveCount(0);
+  await expect(missingReport.getByRole('button', {name: '查看父版本报告', exact: true})).toHaveCount(0);
+  await expect(missingReport.getByRole('button', {name: '查看基础版本报告', exact: true})).toHaveCount(0);
+  await page.screenshot({path: info.outputPath('training-lineage-missing-1440x900.png'), animations: 'disabled'});
 });

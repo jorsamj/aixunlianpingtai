@@ -111,6 +111,9 @@ test('AI creates one formal task from two frozen scopes and retains the template
   });
   await page.getByRole('button',{name:'确认创建任务',exact:true}).click();
   await expect(page.getByText('创建结果待核验',{exact:true})).toBeVisible();
+  const pendingSummary = page.locator('.ai-create-dialog .create-summary');
+  await expect(pendingSummary).toContainText('已选素材');
+  await expect(pendingSummary).toContainText('已核对素材');
   await expect(page.getByText('请核对原请求回执。',{exact:true})).toHaveCount(1);
   await expect(page.getByText('核对本次任务',{exact:true})).toHaveCount(0);
   await expect.poll(()=>accepted?.id).toBeTruthy();
