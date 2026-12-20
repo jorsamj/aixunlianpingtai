@@ -128,6 +128,7 @@ const distributionStatus=computed(()=>{  if(!inventoryLoaded.value)return '远�
 // Disabled reasons come from the same evidence the backend checks, never guessed.
 const installAssetId=ref(''),installNodeId=ref(''),installing=ref(false),cancellingTask=ref('');
 const installDialog=ref(false),boundInstall=shallowRef<{id:string;sha:string;name:string}>();
+const installShaCopied=ref(false);
 const installDialogNode=ref(''),installDialogError=ref(''),installDialogReceipt=ref(''),installUncertain=ref(false);
 const installJournalKey=installActor?'mother-model-install:v1:'+installActor:'';
 interface InstallIntent {assetId:string;nodeId:string;sha256:string;startedAt:string;operationId?:string}
@@ -187,6 +188,7 @@ function openAssetInstall(asset:MotherAsset){
   if(!asset.asset_id||!asset.sha256||!installableAssets.value.includes(asset))return;
   boundInstall.value={id:asset.asset_id,sha:asset.sha256,name:assetName(asset)};
   installDialogNode.value='';installDialogReceipt.value='';
+  installShaCopied.value=false;
   if(!installUncertain.value)installDialogError.value='';
   installDialog.value=true;
 }
@@ -302,6 +304,13 @@ function openAsset(asset:MotherAsset){
   classQuery.value='';detailMessage.value='';detailError.value='';qualificationReceipt.value=undefined;
   detailTab.value='overview';
   selectedAssetId.value=asset.asset_id;
+}
+function validInstallSha(value?:string){return /^[a-f0-9]{64}$/i.test(value||'')}
+async function copyInstallSha(){
+  const sha=boundInstall.value?.sha;
+  if(!validInstallSha(sha))return;
+  try{await navigator.clipboard.writeText(sha!);installShaCopied.value=true;installDialogError.value=''}
+  catch{installDialogError.value='当前环境无法访问剪贴板，请选中 SHA256 手动复制。'}
 }
 async function copyAssetSha(){
   const sha=selectedAsset.value?.sha256;
@@ -756,7 +765,13 @@ loadAll();
   <el-dialog v-model="installDialog" title="安装母模型到节点" width="min(520px, calc(100vw - 24px))" append-to-body align-center
    :close-on-click-modal="false" :close-on-press-escape="!installing" :show-close="!installing">
    <div v-if="boundInstall" class="asset-upload">
-    <strong>{{boundInstall.name}}</strong><p class="asset-upload-file">SHA256 {{boundInstall.sha}}</p>
+    <strong>{{boundInstall.name}}</strong>
+    <div class="install-sha">
+     <span class="install-sha-label">SHA256</span>
+     <code class="install-sha-value" tabindex="0" :title="boundInstall.sha||'未提供'">{{boundInstall.sha||'未提供'}}</code>
+     <el-button v-if="validInstallSha(boundInstall.sha)" link @click="copyInstallSha">复制 SHA256</el-button>
+     <span v-if="installShaCopied" class="install-sha-copied" role="status">已复制 SHA256</span>
+    </div>
     <el-select v-model="installDialogNode" aria-label="当前资产的安装节点" placeholder="选择在线安装节点"
      :disabled="installing||installUncertain||!!installDialogReceipt||!installTargets.length">
      <el-option v-for="node in installTargets" :key="node.node_id" :label="node.display_name||node.node_id||''" :value="node.node_id||''"/>
@@ -850,6 +865,12 @@ loadAll();
 .asset-upload{display:grid;justify-items:start;gap:12px}
 .asset-upload p{margin:0;overflow-wrap:anywhere}
 .asset-upload-file{padding:8px 12px;background:var(--ui-bg);border:1px solid var(--ui-border);border-radius:var(--ui-radius-control)}
+.install-sha{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:8px;width:100%;min-width:0;padding:8px 12px;border:1px solid var(--ui-border);border-radius:var(--ui-radius-control);background:var(--ui-field-bg)}
+.install-sha-label{font-size:12px;color:var(--ui-text-secondary);white-space:nowrap}
+.install-sha-value{display:block;min-width:0;max-width:100%;overflow-x:auto;white-space:nowrap;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;line-height:1.5}
+.install-sha-copied{font-size:12px;color:var(--ui-text-secondary);white-space:nowrap}
+.install-sha :deep(.el-button){margin:0;white-space:nowrap}
+@media(max-width:520px){.install-sha{grid-template-columns:auto minmax(0,1fr)}.install-sha :deep(.el-button),.install-sha-copied{grid-column:2;justify-self:start}}
 .asset-attributes .asset-sha{
   grid-column:1/-1;padding:var(--ui-space-2) var(--ui-space-3);
   border-radius:var(--ui-radius-control);background:var(--ui-field-bg);
