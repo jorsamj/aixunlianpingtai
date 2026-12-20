@@ -1,7 +1,41 @@
 import {test, expect} from '@playwright/test';
+import {writeFileSync} from 'node:fs';
 
-test('R2 training report keeps metrics clear and moves initialization receipt into trace tab', async ({page, request}, info) => {
+function canvasReadings(canvases) {
+  return canvases.evaluateAll(nodes => nodes.map(canvas => {
+    const rect = canvas.getBoundingClientRect();
+    const reading = {width: canvas.width, height: canvas.height, cssWidth: rect.width, cssHeight: rect.height, painted: 0};
+    if (rect.width <= 0 || rect.height <= 0 || !canvas.width || !canvas.height) return reading;
+    try {
+      const context = canvas.getContext('2d');
+      if (!context) return {...reading, error: 'canvas context unavailable'};
+      const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+      const stepX = Math.max(2, Math.floor(canvas.width / 128));
+      const stepY = Math.max(2, Math.floor(canvas.height / 64));
+      for (let y = 0; y < canvas.height; y += stepY) {
+        for (let x = 0; x < canvas.width; x += stepX) {
+          if (pixels[(y * canvas.width + x) * 4 + 3] > 0) reading.painted++;
+        }
+      }
+    } catch (error) {
+      reading.error = String(error);
+    }
+    return reading;
+  }));
+}
+
+async function expectTrendChartsPainted(report, info) {
+  const canvases = report.locator('.report-trend-panel .chart canvas');
+  await expect(canvases.first()).toBeVisible({timeout: 30_000});
+  await expect.poll(async () => (await canvasReadings(canvases))
+    .some(reading => reading.painted > 0 && reading.cssWidth > 0 && reading.cssHeight > 0), {timeout: 30_000}).toBe(true);
+  const readings = await canvasReadings(canvases);
+  writeFileSync(info.outputPath('training-report-chart-readiness.json'), JSON.stringify(readings, null, 2));
+}
+
+test('R2 training report keeps metrics clear and moves initialization receipt into trace tab', async ({page, request, context}, info) => {
   test.setTimeout(120_000);
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   const created = await request.post('/api/projects', {data: {name: '体验整改 R2 报告隔离验收'}});
   expect(created.ok()).toBe(true);
   const projectId = (await created.json()).id;
@@ -48,7 +82,8 @@ test('R2 training report keeps metrics clear and moves initialization receipt in
       metrics: {map50: 0.947, map50_95: 0.742}, val_metrics: {precision: 0.941, recall: 0.928, map50: 0.947, map50_95: 0.742},
       test_metrics: {precision: 0.912, recall: 0.904, map50: 0.921, map50_95: 0.708},
       training_parameters: {epochs: 50, batch: 16, imgsz: 640},
-      training_lineage: {base: {version_id: 'v-r2-2', version_name: 'V2', model: 'yolo11n.pt', selection_reason: '母模型升级'},
+      parent_version_id: 'v-r2-parent', base_version_id: 'v-r2-top-base',
+      training_lineage: {base: {version_id: 'v-r2-lineage-base', version_name: 'V2', model: 'yolo11n.pt', selection_reason: '母模型升级'},
         execution: {mode: 'train', requested_device: 'cpu', actual_device: 'cpu'},
         parameters: {requested: {epochs: 50}, actual: {epochs: 50}},
         artifacts: [{file_name: 'best.pt', sha256: 'b'.repeat(64), size_bytes: 1234567, artifact_kind: 'original'}]}},
@@ -58,7 +93,8 @@ test('R2 training report keeps metrics clear and moves initialization receipt in
   await page.route('**/api/v12/projects/*/algorithms/algo-r2?*', route => route.fulfill({json: versionDetail}));
 
   await page.setViewportSize({width: 1440, height: 900});
-  await page.goto(`/app/#/projects/${projectId}/training/reports/${jobId}`);
+  const reportUrl = `/app/#/projects/${projectId}/training/reports/${jobId}`;
+  await page.goto(reportUrl);
   const report = page.getByRole('region', {name: '训练报告', exact: true});
   await expect(report).toBeVisible({timeout: 30000});
   await expect(report.getByRole('button', {name: '查看模型初始化回执', exact: true})).toHaveCount(0);
@@ -71,6 +107,7 @@ test('R2 training report keeps metrics clear and moves initialization receipt in
   await expect(report).toContainText('mAP50');
   await expect(report).toContainText('归档 best.pt 指标');
   await expect(report.getByRole('region', {name: '主要训练趋势'})).toBeVisible();
+  await expectTrendChartsPainted(report, info);
   await expect(report.locator('.report-artifacts')).toContainText('best.pt');
   await page.screenshot({path: info.outputPath('experience-r2-training-report-overview-1440x900.png'), animations: 'disabled'});
 
@@ -82,32 +119,88 @@ test('R2 training report keeps metrics clear and moves initialization receipt in
   await expect(receipt).toHaveAttribute('href', /training\/tasks\?.*task=r2-job/);
   const tracePanel = report.getByRole('region', {name: '训练溯源', exact: true});
   await expect(tracePanel).toContainText('训练快照');
-  await expect(tracePanel).toContainText('基础版本名称');
+  await expect(tracePanel).toContainText('训练基座版本名称');
   await expect(tracePanel).not.toContainText('未记录详细训练溯源');
   await expect(tracePanel).not.toContainText('未记录版本关系或详细血缘');
-  await expect(report.getByRole('button', {name: '复制基础版本 ID', exact: true})).toBeVisible();
+  const relation = tracePanel.getByRole('region', {name: '版本关系', exact: true});
+  const lineage = tracePanel.getByRole('region', {name: '版本血缘', exact: true});
+  await expect(relation).toBeVisible();
+  await expect(lineage).toBeVisible();
+  await expect(tracePanel).toContainText('版本关系来自版本记录，训练基座来自训练溯源');
+  await expect(relation).toContainText('记录父版本 ID');
+  await expect(relation).toContainText('记录基础版本 ID');
+  await expect(relation).toContainText('v-r2-parent');
+  await expect(relation).toContainText('v-r2-top-base');
+  await expect(relation).not.toContainText('v-r2-lineage-base');
+  await expect(lineage).toContainText('训练基座版本 ID');
+  await expect(lineage).toContainText('v-r2-lineage-base');
+  await expect(lineage).not.toContainText('v-r2-top-base');
+  const copiedValues = new Map();
+  for (const [label, value] of [
+    ['复制记录父版本 ID', 'v-r2-parent'],
+    ['复制记录基础版本 ID', 'v-r2-top-base'],
+    ['复制训练基座版本 ID', 'v-r2-lineage-base'],
+  ]) {
+    const copy = tracePanel.getByRole('button', {name: label, exact: true});
+    await expect(copy).toBeVisible();
+    await copy.click();
+    await expect(copy).toHaveText('已复制');
+    copiedValues.set(label, await page.evaluate(() => navigator.clipboard.readText()));
+    expect(copiedValues.get(label)).toBe(value);
+  }
+  await expect(tracePanel.getByRole('button', {name: '查看记录父版本报告', exact: true})).toBeVisible();
+  const topBaseReport = tracePanel.getByRole('button', {name: '查看记录基础版本报告', exact: true});
+  await expect(topBaseReport).toBeVisible();
   await page.screenshot({path: info.outputPath('experience-r2-training-report-trace-1440x900.png'), animations: 'disabled'});
   await page.screenshot({path: info.outputPath('training-lineage-complete-1440x900.png'), animations: 'disabled'});
+
+  // The report jump uses the top-level base version ID, not the nested lineage ID.
+  await topBaseReport.click();
+  await expect.poll(() => {
+    const hash = new URL(page.url()).hash;
+    return new URLSearchParams(hash.split('?')[1] || '').get('version');
+  }).toBe('v-r2-top-base');
+  expect(new URL(page.url()).hash).not.toContain('v-r2-lineage-base');
+
+  // Only the nested training lineage base version is recorded.
+  delete versionDetail.version.parent_version_id;
+  delete versionDetail.version.base_version_id;
+  await page.goto(reportUrl);
+  const nestedReport = page.getByRole('region', {name: '训练报告', exact: true});
+  await expect(nestedReport).toBeVisible({timeout: 30000});
+  await nestedReport.getByRole('button', {name: '训练溯源', exact: true}).click();
+  const nestedTrace = nestedReport.getByRole('region', {name: '训练溯源', exact: true});
+  await expect(nestedTrace.getByRole('region', {name: '版本关系', exact: true})).toHaveCount(0);
+  const nestedLineage = nestedTrace.getByRole('region', {name: '版本血缘', exact: true});
+  await expect(nestedLineage).toBeVisible();
+  await expect(nestedLineage).toContainText('训练基座版本 ID');
+  await expect(nestedLineage.getByText('v-r2-lineage-base', {exact: true})).toHaveCount(1);
+  await expect(nestedTrace).not.toContainText('未记录详细训练溯源');
+  await expect(nestedTrace).not.toContainText('未记录版本关系或详细血缘');
+  await expect(nestedTrace.getByRole('button', {name: '复制记录基础版本 ID', exact: true})).toHaveCount(0);
+  await page.screenshot({path: info.outputPath('training-lineage-nested-only-1440x900.png'), animations: 'disabled'});
 
   // Top-level parent/base relations are trusted persisted fields and remain
   // actionable even when detailed training_lineage was not recorded.
   versionDetail.version.training_lineage = {};
   versionDetail.version.parent_version_id = 'v-r2-parent';
-  versionDetail.version.base_version_id = 'v-r2-2';
+  versionDetail.version.base_version_id = 'v-r2-top-base';
   await page.reload();
   const topReport = page.getByRole('region', {name: '训练报告', exact: true});
   await expect(topReport).toBeVisible({timeout: 30000});
   await topReport.getByRole('button', {name: '训练溯源', exact: true}).click();
   const topTrace = topReport.getByRole('region', {name: '训练溯源', exact: true});
-  await expect(topTrace).toContainText('父版本 ID');
+  await expect(topTrace).toContainText('记录父版本 ID');
+  await expect(topTrace).toContainText('记录基础版本 ID');
   await expect(topTrace).toContainText('v-r2-parent');
-  await expect(topTrace).toContainText('v-r2-2');
-  await expect(topTrace).toContainText('未记录详细训练溯源');
+  await expect(topTrace).toContainText('v-r2-top-base');
+  await expect(topTrace.getByRole('region', {name: '版本血缘', exact: true})).toHaveCount(0);
+  await expect(topTrace.getByText('未记录详细训练溯源', {exact: true})).toHaveCount(1);
   await expect(topTrace).not.toContainText('未记录版本关系或详细血缘');
-  await expect(topReport.getByRole('button', {name: '复制父版本 ID', exact: true})).toBeVisible();
-  await expect(topReport.getByRole('button', {name: '复制基础版本 ID', exact: true})).toBeVisible();
-  await expect(topReport.getByRole('button', {name: '查看父版本报告', exact: true})).toBeVisible();
-  await expect(topReport.getByRole('button', {name: '查看基础版本报告', exact: true})).toBeVisible();
+  await expect(topReport.getByRole('button', {name: '复制记录父版本 ID', exact: true})).toBeVisible();
+  await expect(topReport.getByRole('button', {name: '复制记录基础版本 ID', exact: true})).toBeVisible();
+  await expect(topReport.getByRole('button', {name: '查看记录父版本报告', exact: true})).toBeVisible();
+  await expect(topReport.getByRole('button', {name: '查看记录基础版本报告', exact: true})).toBeVisible();
   await page.screenshot({path: info.outputPath('training-lineage-top-level-relations-only-1440x900.png'), animations: 'disabled'});
 
   // Neither detailed lineage nor top-level relation evidence exists.
@@ -118,10 +211,14 @@ test('R2 training report keeps metrics clear and moves initialization receipt in
   await expect(missingReport).toBeVisible({timeout: 30000});
   await missingReport.getByRole('button', {name: '训练溯源', exact: true}).click();
   const missingTrace = missingReport.getByRole('region', {name: '训练溯源', exact: true});
-  await expect(missingTrace).toContainText('未记录版本关系或详细血缘');
-  await expect(missingReport.getByRole('button', {name: '复制父版本 ID', exact: true})).toHaveCount(0);
-  await expect(missingReport.getByRole('button', {name: '复制基础版本 ID', exact: true})).toHaveCount(0);
-  await expect(missingReport.getByRole('button', {name: '查看父版本报告', exact: true})).toHaveCount(0);
-  await expect(missingReport.getByRole('button', {name: '查看基础版本报告', exact: true})).toHaveCount(0);
+  await expect(missingTrace.getByText('未记录版本关系或详细血缘', {exact: true})).toHaveCount(1);
+  await expect(missingTrace.locator('.trace-lineage-missing')).toHaveCount(1);
+  await expect(missingTrace.getByRole('region', {name: '版本关系', exact: true})).toHaveCount(0);
+  await expect(missingTrace.getByRole('region', {name: '版本血缘', exact: true})).toHaveCount(0);
+  await expect(missingReport.getByRole('button', {name: '复制记录父版本 ID', exact: true})).toHaveCount(0);
+  await expect(missingReport.getByRole('button', {name: '复制记录基础版本 ID', exact: true})).toHaveCount(0);
+  await expect(missingReport.getByRole('button', {name: '复制训练基座版本 ID', exact: true})).toHaveCount(0);
+  await expect(missingReport.getByRole('button', {name: '查看记录父版本报告', exact: true})).toHaveCount(0);
+  await expect(missingReport.getByRole('button', {name: '查看记录基础版本报告', exact: true})).toHaveCount(0);
   await page.screenshot({path: info.outputPath('training-lineage-missing-1440x900.png'), animations: 'disabled'});
 });

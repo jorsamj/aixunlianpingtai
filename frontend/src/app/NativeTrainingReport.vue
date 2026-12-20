@@ -124,19 +124,25 @@ const lineageFacts=computed<[string,unknown][]>(()=>{
  const primary=artifacts[0]||{};
   const ancestry=Array.isArray(lineage.model_ancestry)?lineage.model_ancestry:[];
   return ([
-   ['框架',lineage.framework],['基础版本 ID',base.version_id],['基础版本名称',base.version_name],
-  ['基础模型',base.model],['基座选择原因',base.selection_reason],
+   ['框架',lineage.framework],['训练基座版本 ID',base.version_id],['训练基座版本名称',base.version_name],
+  ['训练基座模型',base.model],['训练基座选择原因',base.selection_reason],
   ['执行模式',execution.mode],['执行设备',execution.requested_device||execution.actual_device],
   ['请求 Epoch',requested.epochs],['实际 Epoch',actual.epochs],['实际图像尺寸',actual.imgsz],
   ['实际精度',actual.precision],['模型血缘父版本数',ancestry.length||undefined],
   ['主产物',primary.file_name],['主产物 SHA256',primary.sha256],['主产物大小（字节）',primary.size_bytes],
  ] as [string,unknown][]).filter(([,value])=>value!==undefined&&value!==null&&value!=='');
 });
-const hasTopLevelVersionRelation=computed(()=>Boolean(
- trace.value?.version.parent_version_id||trace.value?.version.base_version_id));
+const topLevelVersionRelations=computed<[string,unknown][]>(()=>{
+ const version=trace.value?.version;
+ if(!version)return[];
+ return ([
+  ['记录父版本 ID',version.parent_version_id],['记录基础版本 ID',version.base_version_id],
+ ] as [string,unknown][]).filter(([,value])=>value!==undefined&&value!==null&&value!=='');
+});
+const hasTopLevelVersionRelation=computed(()=>topLevelVersionRelations.value.length>0);
 const lineageMissingNote=computed(()=>hasTopLevelVersionRelation.value
- ?'未记录详细训练溯源；上方的父版本或基础版本关系来自版本记录，不据此推断母模型。'
- :'未记录版本关系或详细血缘；不根据版本名称推断父版本或母模型。');
+ ?'未记录详细训练溯源'
+  :'未记录版本关系或详细血缘');
 function resetTrace(){traceToken++;traceDetail.value=null;traceFailure.value=null;traceBusy.value=false}
 async function loadTrace(){
   const current=canonical.value,scope=traceScope.value;
@@ -522,16 +528,17 @@ watch(pane,()=>void nextTick(()=>{if(reportScroll.value)reportScroll.value.scrol
         <el-alert v-if="traceError" :title="traceError" type="error" :closable="false"/>
         <el-skeleton v-if="traceBusy&&!trace" :rows="3" animated/>
         <template v-else-if="trace">
-          <div class="trace-grid">
-            <section class="trace-card"><h3>版本关系</h3>
-              <ReadOnlyFacts compact two-column :truncate="['父版本 ID','基础版本 ID']" :fields="[['父版本 ID',trace.version.parent_version_id],['基础版本 ID',trace.version.base_version_id]]"/>
+          <p v-if="topLevelVersionRelations.length&&lineageFacts.length" class="report-note trace-provenance-note">版本关系来自版本记录，训练基座来自训练溯源。</p>
+          <div v-if="topLevelVersionRelations.length||lineageFacts.length" class="trace-grid" :class="{'trace-grid-single':!(topLevelVersionRelations.length&&lineageFacts.length)}">
+            <section v-if="topLevelVersionRelations.length" class="trace-card" aria-label="版本关系"><h3>版本关系</h3>
+              <ReadOnlyFacts compact two-column :truncate="['记录父版本 ID','记录基础版本 ID']" :fields="topLevelVersionRelations"/>
               <div v-if="trace.version.parent_version_id||trace.version.base_version_id" class="report-actions">
- <el-button v-if="trace.version.parent_version_id&&canonical" class="workspace-action-soft" @click="openReportVersion(String(trace.version.parent_version_id))">查看父版本报告</el-button>
- <el-button v-if="trace.version.base_version_id&&canonical" class="workspace-action-soft" @click="openReportVersion(String(trace.version.base_version_id))">查看基础版本报告</el-button>
+ <el-button v-if="trace.version.parent_version_id&&canonical" class="workspace-action-soft" @click="openReportVersion(String(trace.version.parent_version_id))">查看记录父版本报告</el-button>
+ <el-button v-if="trace.version.base_version_id&&canonical" class="workspace-action-soft" @click="openReportVersion(String(trace.version.base_version_id))">查看记录基础版本报告</el-button>
               </div>
             </section>
-            <section v-if="lineageFacts.length" class="trace-card"><h3>版本血缘</h3>
-              <ReadOnlyFacts compact two-column :truncate="['基础版本 ID','主产物 SHA256']" :fields="lineageFacts"/>
+            <section v-if="lineageFacts.length" class="trace-card" aria-label="版本血缘"><h3>版本血缘</h3>
+              <ReadOnlyFacts compact two-column :truncate="['训练基座版本 ID','主产物 SHA256']" :fields="lineageFacts"/>
             </section>
           </div>
           <p v-if="!lineageFacts.length" class="report-note trace-lineage-missing">{{lineageMissingNote}}</p>
@@ -558,8 +565,8 @@ watch(pane,()=>void nextTick(()=>{if(reportScroll.value)reportScroll.value.scrol
 
 .native-report{min-width:0}.report-scroll{min-width:0}.native-report.embedded{display:flex;flex-direction:column;flex:1 1 auto;min-height:0;max-height:100%;overflow:hidden}.native-report.embedded>.report-heading,.native-report.embedded>.report-tabs{flex:0 0 auto}.native-report.embedded>.report-scroll{flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain;padding-right:2px}
 :global(.el-dialog.training-report-dialog){max-height:calc(100dvh - 32px);display:flex;flex-direction:column;overflow:hidden}
-:global(.el-dialog.training-report-dialog)>.el-dialog__header,:global(.el-dialog.training-report-dialog)>.el-dialog__footer{flex:0 0 auto}
-:global(.el-dialog.training-report-dialog)>.el-dialog__body{display:flex;flex-direction:column;flex:1 1 auto;min-height:0;overflow:hidden}
+:global(.el-dialog.training-report-dialog > .el-dialog__header),:global(.el-dialog.training-report-dialog > .el-dialog__footer){flex:0 0 auto}
+:global(.el-dialog.training-report-dialog > .el-dialog__body){display:flex;flex-direction:column;flex:1 1 auto;min-height:0;overflow:hidden}
 .report-heading{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}.report-heading h2{margin:0;font-size:20px;line-height:1.25}.report-context{margin:0;color:var(--workspace-muted);font-size:12px}.report-context strong{font-weight:600;color:var(--workspace-ink)}
 .report-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.report-actions :deep(.el-input){max-width:190px}.report-actions :deep(.el-button){margin-left:0}.report-tabs{margin:12px 0}
 .report-metric-panel{background:var(--ui-surface);border:1px solid var(--ui-border-soft);border-radius:var(--ui-radius-panel);padding:16px}
@@ -612,6 +619,8 @@ watch(pane,()=>void nextTick(()=>{if(reportScroll.value)reportScroll.value.scrol
 .weight-summary-card strong{font-size:12.5px;overflow-wrap:anywhere}
 .weight-summary-card small{color:var(--workspace-muted);line-height:1.45;overflow-wrap:anywhere}
 .trace-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:10px}
+.trace-grid.trace-grid-single{grid-template-columns:minmax(0,1fr)}
+.trace-provenance-note{margin-top:0}
 .trace-card{min-width:0;border:1px solid var(--workspace-line);border-radius:7px;padding:10px 12px;background:var(--workspace-page,#f7f8fa)}
 .trace-card h3{margin:0 0 6px;font-size:14px}
 .trace-card-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px}
