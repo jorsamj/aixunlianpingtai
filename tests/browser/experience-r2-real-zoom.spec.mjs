@@ -1,6 +1,7 @@
 import {test, expect} from '@playwright/test';
 import {chromium} from 'playwright';
-import {mkdtempSync} from 'node:fs';
+import {execFileSync} from 'node:child_process';
+import {mkdtempSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 
@@ -167,6 +168,7 @@ async function checkAiCreateZoom(request, info, zoom) {
     await settings.goto('chrome://settings/appearance', {waitUntil: 'domcontentloaded'});
     await settings.evaluate(value => chrome.settingsPrivate.setDefaultZoom(value), zoom);
     await expect.poll(() => page.evaluate(() => devicePixelRatio)).toBe(zoom);
+    await expect.poll(async () => Math.abs(await page.evaluate(() => innerWidth) - 1280 / zoom)).toBeLessThan(1);
     await page.goto(`${origin}/app/#/projects/${projectId}/ai/create`);
     const dialog = page.getByRole('dialog', {name: '创建 AI 自动标注任务', exact: true});
     await expect(dialog).toBeVisible({timeout: 30000});
@@ -208,6 +210,40 @@ async function checkAiCreateZoom(request, info, zoom) {
     expect(longDetail.scrollHeight).toBeGreaterThan(longDetail.clientHeight+1);
     expect(longDetail.dialogBottom).toBeLessThanOrEqual(longDetail.viewportHeight+1);
     expect(longDetail.footerBottom).toBeLessThanOrEqual(longDetail.viewportHeight+1);
+    const aiGeometry=await dialog.evaluate(node=>{
+      const rect=element=>{const box=element.getBoundingClientRect();return {left:box.left,right:box.right,top:box.top,bottom:box.bottom,width:box.width,height:box.height}};
+      const body=node.querySelector('.el-dialog__body');
+      const scroller=node.querySelector('.create-scroll');
+      const header=node.querySelector('.el-dialog__header');
+      const close=node.querySelector('.el-dialog__headerbtn');
+      return {
+        viewport:{width:innerWidth,height:innerHeight,dpr:devicePixelRatio},
+        document:{clientWidth:document.documentElement.clientWidth,scrollWidth:document.documentElement.scrollWidth},
+        dialog:{...rect(node),clientWidth:node.clientWidth,scrollWidth:node.scrollWidth},
+        header:rect(header),close:rect(close),
+        body:{...rect(body),overflowY:getComputedStyle(body).overflowY},
+        scroller:{...rect(scroller),overflowY:getComputedStyle(scroller).overflowY,overflowX:getComputedStyle(scroller).overflowX,
+          scrollTop:scroller.scrollTop,scrollHeight:scroller.scrollHeight,clientHeight:scroller.clientHeight,scrollWidth:scroller.scrollWidth,clientWidth:scroller.clientWidth},
+      };
+    });
+    expect(Math.abs(aiGeometry.viewport.dpr-zoom)).toBeLessThan(0.001);
+    expect(Math.abs(aiGeometry.viewport.width-1280/zoom)).toBeLessThan(1);
+    expect(aiGeometry.document.scrollWidth).toBeLessThanOrEqual(aiGeometry.document.clientWidth+1);
+    expect(aiGeometry.dialog.scrollWidth).toBeLessThanOrEqual(aiGeometry.dialog.clientWidth+1);
+    expect(aiGeometry.dialog.left).toBeGreaterThanOrEqual(-1);
+    expect(aiGeometry.dialog.right).toBeLessThanOrEqual(aiGeometry.viewport.width+1);
+    expect(aiGeometry.dialog.top).toBeGreaterThanOrEqual(-1);
+    expect(aiGeometry.dialog.bottom).toBeLessThanOrEqual(aiGeometry.viewport.height+1);
+    expect(aiGeometry.header.top).toBeGreaterThanOrEqual(0);
+    expect(aiGeometry.header.bottom).toBeLessThanOrEqual(aiGeometry.viewport.height+1);
+    expect(aiGeometry.close.right).toBeLessThanOrEqual(aiGeometry.viewport.width+1);
+    expect(aiGeometry.close.bottom).toBeLessThanOrEqual(aiGeometry.viewport.height+1);
+    expect(aiGeometry.body.overflowY).toBe('hidden');
+    expect(['auto','scroll']).toContain(aiGeometry.scroller.overflowY);
+    expect(aiGeometry.scroller.scrollWidth).toBeLessThanOrEqual(aiGeometry.scroller.clientWidth+1);
+    expect(aiGeometry.scroller.scrollHeight).toBeGreaterThan(aiGeometry.scroller.clientHeight+1);
+    await expect(dialog.locator('.el-dialog__headerbtn')).toBeInViewport();
+    writeFileSync(info.outputPath(`ai-create-step2-${Math.round(zoom*100)}pct-zoom-geometry.json`),JSON.stringify(aiGeometry,null,2));
     await page.screenshot({path: info.outputPath(`experience-r2-final-ai-create-long-detail-${Math.round(zoom * 100)}pct-1280x720.png`), animations: 'disabled'});
     await page.screenshot({path: info.outputPath(`experience-r2-ai-create-step2-${Math.round(zoom * 100)}pct-1280x720.png`), animations: 'disabled'});
     await next.focus();
@@ -216,6 +252,8 @@ async function checkAiCreateZoom(request, info, zoom) {
     await expect(dialog.getByRole('button', {name: '确认创建任务', exact: true})).toBeInViewport();
     await expect(dialog.getByRole('button', {name: '上一步', exact: true})).toBeInViewport();
     await expect(dialog.getByRole('button', {name: '取消', exact: true})).toBeInViewport();
+    await expect(dialog.locator('.create-footer-scope')).toHaveText('已选范围：已核对 1 张');
+    await expect(dialog.locator('.create-summary')).not.toContainText('已选素材');
     await page.screenshot({path: info.outputPath(`experience-r2-ai-create-step3-${Math.round(zoom * 100)}pct-1280x720.png`), animations: 'disabled'});
   } finally {
     await context?.close();
@@ -225,5 +263,317 @@ async function checkAiCreateZoom(request, info, zoom) {
 for (const zoom of [1.25, 1.5]) {
   test(`R2 AI create footer stays visible across steps at real Chrome ${zoom * 100} percent zoom`, async ({request}, info) => {
     await checkAiCreateZoom(request, info, zoom);
+  });
+}
+
+function zoomImage(color) {
+  return execFileSync('python', ['-c', String.raw`
+import sys
+from PIL import Image
+Image.new('RGB', (160, 112), sys.argv[1]).save(sys.stdout.buffer, format='PNG')
+`, color]);
+}
+
+async function checkTrainingReportZoom(request, info, zoom) {
+  test.setTimeout(180_000);
+  const created = await request.post('/api/projects', {data: {name: `体验整改 R2 真实缩放训练报告 ${zoom}`}});
+  expect(created.ok(), await created.text()).toBe(true);
+  const projectId = (await created.json()).id;
+  const origin = new URL((await request.get('/api/health')).url()).origin;
+  const jobId = 'r2-zoom-job';
+  const parentId = 'v-r2-zoom-parent-record-20261220-long-source-field-0001';
+  const topBaseId = 'v-r2-zoom-top-base-record-20261220-long-source-field-0002';
+  const lineageBaseId = 'v-r2-zoom-training-lineage-base-20261220-long-source-field-0003';
+  const reportResponse = {
+    ok: true, project_id: projectId, job_id: jobId, algorithm_id: 'algo-r2', version_id: 'v-r2-zoom-3',
+    state: 'AVAILABLE', source: 'DURABLE_FINALIZED', message: '训练已完成，实际指标来自归档模型验证。',
+    timing: {timing_status: 'verified', first_started_at: '2026-12-17T03:00:00Z', wall_finished_at: '2026-12-17T04:30:00Z',
+      wall_elapsed_seconds: 5400, active_training_seconds: 3600, active_training_seconds_complete: true,
+      attempt_started_at: '2026-12-17T03:20:00Z', attempt_elapsed_seconds: 4200},
+    configuration: {epochs: 50, imgsz: 640, batch: 16}, actual_parameters: {epochs: 50, imgsz: 640, batch: 16},
+    result: {status: 'succeeded', completion_reason: 'completed', requested_epochs: 50, final_epoch: 50,
+      best_epoch: 42, training_outcome: 'completed', started_at: '2026-12-17T03:20:00Z',
+      finished_at: '2026-12-17T04:30:00Z', elapsed_seconds: 4200, snapshot_id: 'snap-r2-zoom-demo',
+      dataset_revision_id: 'dataset-r2-zoom-demo'},
+    val_metrics: {precision: 0.934, recall: 0.921, map50: 0.938, map50_95: 0.731},
+    best_metrics: {precision: 0.941, recall: 0.928, map50: 0.947, map50_95: 0.742},
+    test_metrics: {precision: 0.912, recall: 0.904, map50: 0.921, map50_95: 0.708},
+    final_metrics: {precision: 0.934, recall: 0.921, map50: 0.938, map50_95: 0.731},
+    test_status: 'completed', metric_source: 'report', best_checkpoint_epoch: 42,
+    model_binding: {basis: 'archived_checkpoint', identity: 'archived_checkpoint', archived_phase: 'training', current_attempt: 1,
+      best: {file_name: 'best.pt', checkpoint_epoch: 42, phase: 'training', identity: 'archived_checkpoint', size_bytes: 1234567},
+      last: {file_name: 'last.pt', checkpoint_epoch: 50, phase: 'training', identity: 'recorded_save', size_bytes: 1234568}},
+    quality_status: 'passed', warnings: [],
+    sample_distribution: {train: {positive: 100, confirmed_negative: 20}, validation: {positive: 20, confirmed_negative: 5},
+      test: {positive: 20, confirmed_negative: 5}},
+    fixed_zip_split: {state: 'VERIFIED', input_freeze_id: 'freeze-r2-zoom-demo', counts: {train: 120, validation: 25, test: 25}, sources: {}},
+    history: [
+      {epoch: 1, precision: 0.8, recall: 0.79, map50: 0.82, map50_95: 0.62, val_box_loss: 0.22, duration_seconds: 36},
+      {epoch: 42, precision: 0.941, recall: 0.928, map50: 0.947, map50_95: 0.742, val_box_loss: 0.08, duration_seconds: 35},
+      {epoch: 50, precision: 0.934, recall: 0.921, map50: 0.938, map50_95: 0.731, val_box_loss: 0.09, duration_seconds: 35},
+    ],
+    history_offset: 0, history_limit: 100, history_total: 3, history_has_next: false,
+    evaluation_summary: {status: 'succeeded', image_count: 25, ground_truth_box_count: 48, prediction_box_count: 45, error_sample_count: 4},
+  };
+  const versionDetail = {
+    ok: true, project_id: projectId, algorithm_id: 'algo-r2',
+    version: {id: 'v-r2-zoom-3', algorithm_id: 'algo-r2', version_name: 'V3', version_no: 'V3', framework: 'ultralytics',
+      training_status: 'succeeded', training_job_id: jobId, source_type: 'TRAINING',
+      created_at: '2026-12-17T04:35:00Z', finished_at: '2026-12-17T04:30:00Z',
+      model_file: {file_name: 'best.pt', size_bytes: 1234567, sha256: 'b'.repeat(64)},
+      metrics: {map50: 0.947, map50_95: 0.742}, val_metrics: {precision: 0.941, recall: 0.928, map50: 0.947, map50_95: 0.742},
+      test_metrics: {precision: 0.912, recall: 0.904, map50: 0.921, map50_95: 0.708},
+      training_parameters: {epochs: 50, batch: 16, imgsz: 640},
+      parent_version_id: parentId, base_version_id: topBaseId,
+      training_lineage: {base: {version_id: lineageBaseId, version_name: '历史训练基座候选版本来源记录-长名称-0003',
+        model: 'yolo11n.pt', selection_reason: '来自训练溯源记录的训练基座选择原因'},
+        execution: {mode: 'train', requested_device: 'cpu', actual_device: 'cpu'},
+        parameters: {requested: {epochs: 50}, actual: {epochs: 50}},
+        artifacts: [{file_name: 'best.pt', sha256: 'b'.repeat(64), size_bytes: 1234567, artifact_kind: 'original'}]}},
+    artifacts: {items: [{artifact_id: 'art-r2-zoom-1', artifact_kind: 'original', file_name: 'best.pt',
+      storage_status: 'uploaded', sha256: 'b'.repeat(64), size_bytes: 1234567}], total: 1, truncated: false},
+  };
+  const directory = mkdtempSync(join(tmpdir(), 'r2-real-chrome-report-zoom-'));
+  let context;
+  try {
+    context = await chromium.launchPersistentContext(join(directory, 'profile'), {channel: 'chrome', viewport: {width: 1280, height: 720}});
+    const page = context.pages()[0];
+    const settings = await context.newPage();
+    await settings.goto('chrome://settings/appearance', {waitUntil: 'domcontentloaded'});
+    await settings.evaluate(value => chrome.settingsPrivate.setDefaultZoom(value), zoom);
+    await expect.poll(() => page.evaluate(() => devicePixelRatio)).toBe(zoom);
+    await expect.poll(async () => Math.abs(await page.evaluate(() => innerWidth) - 1280 / zoom)).toBeLessThan(1);
+    await page.route('**/api/v44/projects/*/jobs/r2-zoom-job/report?*', route => route.fulfill({json: reportResponse}));
+    await page.route('**/api/v12/projects/*/algorithms/algo-r2?*', route => route.fulfill({json: versionDetail}));
+    const sidebar = page.locator('aside[aria-label="应用侧栏"]');
+    if (zoom === 1.5) {
+      await page.goto(`${origin}/app/#/projects/${projectId}/training/tasks`);
+      await expect(sidebar).toBeVisible();
+      await expect(page.getByRole('heading', {name: '训练任务', exact: true})).toBeVisible();
+      await page.getByRole('button', {name: '收起菜单', exact: true}).click();
+      await expect(sidebar).toHaveClass(/rail-collapsed/);
+    }
+    await page.goto(`${origin}/app/#/projects/${projectId}/training/reports/${jobId}`);
+    const dialog = page.locator('.el-dialog.training-report-dialog');
+    await expect(dialog).toBeVisible({timeout: 30_000});
+    await expect(sidebar).toBeVisible();
+    await expect(sidebar).toHaveClass(zoom === 1.5 ? /rail-collapsed/ : /^(?!.*rail-collapsed).*$/);
+    const report = dialog.getByRole('region', {name: '训练报告', exact: true});
+    await expect(report).toBeVisible({timeout: 30_000});
+    await report.getByRole('button', {name: '训练溯源', exact: true}).click();
+    const tracePanel = report.getByRole('region', {name: '训练溯源', exact: true});
+    const relation = tracePanel.getByRole('region', {name: '版本关系', exact: true});
+    const lineage = tracePanel.getByRole('region', {name: '版本血缘', exact: true});
+    await expect(relation).toBeVisible();
+    await expect(lineage).toBeVisible();
+    await expect(tracePanel).toContainText('版本关系来自版本记录，训练基座来自训练溯源');
+    await expect(relation).toContainText(parentId);
+    await expect(relation).toContainText(topBaseId);
+    await expect(lineage).toContainText(lineageBaseId);
+    await expect(tracePanel.getByRole('button', {name: '复制记录基础版本 ID', exact: true})).toBeVisible();
+    await expect(tracePanel.getByRole('button', {name: '复制训练基座版本 ID', exact: true})).toBeVisible();
+    const geometry = await dialog.evaluate(node => {
+      const rect = element => {
+        const bounds = element.getBoundingClientRect();
+        return {left: bounds.left, right: bounds.right, top: bounds.top, bottom: bounds.bottom, width: bounds.width, height: bounds.height};
+      };
+      const scroll = node.querySelector('.report-scroll');
+      const body = node.querySelector('.el-dialog__body');
+      return {
+        viewport: {width: innerWidth, height: innerHeight, dpr: devicePixelRatio},
+        document: {clientWidth: document.documentElement.clientWidth, scrollWidth: document.documentElement.scrollWidth},
+        dialog: {...rect(node), clientWidth: node.clientWidth, scrollWidth: node.scrollWidth},
+        header: rect(node.querySelector('.el-dialog__header')),
+        close: rect(node.querySelector('.el-dialog__headerbtn')),
+        body: {...rect(body), overflowY: getComputedStyle(body).overflowY, scrollTop: body.scrollTop, scrollHeight: body.scrollHeight, clientHeight: body.clientHeight},
+        scroll: {...rect(scroll), overflowY: getComputedStyle(scroll).overflowY, overflowX: getComputedStyle(scroll).overflowX,
+          scrollTop: scroll.scrollTop, scrollHeight: scroll.scrollHeight, clientHeight: scroll.clientHeight,
+          scrollWidth: scroll.scrollWidth, clientWidth: scroll.clientWidth},
+      };
+    });
+    writeFileSync(info.outputPath(`training-report-trace-${Math.round(zoom * 100)}pct-zoom-geometry.json`), JSON.stringify(geometry, null, 2));
+    expect(Math.abs(geometry.viewport.dpr - zoom)).toBeLessThan(0.001);
+    expect(Math.abs(geometry.viewport.width - 1280 / zoom)).toBeLessThan(1);
+    expect(geometry.document.scrollWidth).toBeLessThanOrEqual(geometry.document.clientWidth + 1);
+    expect(geometry.dialog.scrollWidth).toBeLessThanOrEqual(geometry.dialog.clientWidth + 1);
+    expect(geometry.dialog.left).toBeGreaterThanOrEqual(-1);
+    expect(geometry.dialog.right).toBeLessThanOrEqual(geometry.viewport.width + 1);
+    expect(geometry.dialog.top).toBeGreaterThanOrEqual(-1);
+    expect(geometry.dialog.bottom).toBeLessThanOrEqual(geometry.viewport.height + 1);
+    expect(geometry.close.left).toBeGreaterThanOrEqual(0);
+    expect(geometry.close.right).toBeLessThanOrEqual(geometry.viewport.width + 1);
+    expect(geometry.close.top).toBeGreaterThanOrEqual(0);
+    expect(geometry.close.bottom).toBeLessThanOrEqual(geometry.viewport.height + 1);
+    expect(geometry.header.top).toBeGreaterThanOrEqual(0);
+    expect(geometry.header.bottom).toBeLessThanOrEqual(geometry.viewport.height + 1);
+    expect(geometry.scroll.scrollWidth).toBeLessThanOrEqual(geometry.scroll.clientWidth + 1);
+    expect(geometry.scroll.scrollHeight).toBeGreaterThan(geometry.scroll.clientHeight + 1);
+    expect(['auto', 'scroll']).toContain(geometry.scroll.overflowY);
+    expect(geometry.body.overflowY).toBe('hidden');
+    await expect(dialog.locator('.el-dialog__headerbtn')).toBeInViewport();
+    await expect(dialog.getByRole('button', {name: '重新读取', exact: true})).toBeInViewport();
+    const scroll = report.locator('.report-scroll');
+    const scrollBox = await scroll.boundingBox();
+    expect(scrollBox).not.toBeNull();
+    await page.mouse.move(scrollBox.x + scrollBox.width / 2, scrollBox.y + scrollBox.height / 2);
+    await page.mouse.wheel(0, 220);
+    await expect.poll(() => scroll.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
+    const afterWheel = await page.evaluate(() => ({bodyScrollTop: document.querySelector('.training-report-dialog .el-dialog__body').scrollTop,
+      windowScrollY: window.scrollY}));
+    expect(afterWheel.bodyScrollTop).toBe(0);
+    expect(afterWheel.windowScrollY).toBe(0);
+    const relationBox = await relation.boundingBox();
+    const scrollBoxNow = await scroll.boundingBox();
+    expect(relationBox).not.toBeNull();
+    expect(scrollBoxNow).not.toBeNull();
+    await scroll.evaluate((element, delta) => { element.scrollTop += delta; }, relationBox.y - scrollBoxNow.y - 8);
+    await expect.poll(() => scroll.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
+    await expect(relation).toBeInViewport();
+    await expect(lineage.getByText('训练基座版本 ID', {exact: true})).toBeInViewport();
+    const afterAlign = await page.evaluate(() => {
+      const scrollNode = document.querySelector('.training-report-dialog .report-scroll');
+      const relationNode = scrollNode.querySelector('[aria-label="版本关系"]');
+      const lineageNode = scrollNode.querySelector('[aria-label="版本血缘"]');
+      const rect = element => {
+        const bounds = element.getBoundingClientRect();
+        return {left: bounds.left, right: bounds.right, top: bounds.top, bottom: bounds.bottom, width: bounds.width, height: bounds.height};
+      };
+      return {scrollTop: scrollNode.scrollTop, viewport: {width: innerWidth, height: innerHeight},
+        scroll: rect(scrollNode), relation: rect(relationNode), lineage: rect(lineageNode)};
+    });
+    writeFileSync(info.outputPath(`training-report-trace-${Math.round(zoom * 100)}pct-zoom-geometry.json`), JSON.stringify({geometry, afterWheel, afterAlign}, null, 2));
+    await page.screenshot({path: info.outputPath(`experience-r2-training-report-trace-${Math.round(zoom * 100)}pct-1280x720.png`), animations: 'disabled'});
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+  } finally {
+    await context?.close();
+  }
+}
+
+for (const zoom of [1.25, 1.5]) {
+  test(`R2 training report trace stays readable at real Chrome ${zoom * 100} percent zoom`, async ({request}, info) => {
+    await checkTrainingReportZoom(request, info, zoom);
+  });
+}
+
+async function checkMaterialDetailZoom(request, info, zoom) {
+  test.setTimeout(180_000);
+  const created = await request.post('/api/projects', {data: {name: `体验整改 R2 真实缩放素材详情 ${zoom}`, labels: []}});
+  expect(created.ok(), await created.text()).toBe(true);
+  const projectId = (await created.json()).id;
+  const origin = new URL((await request.get('/api/health')).url()).origin;
+  const filename = `交通现场_多角度采样_真实缩放素材详情长文件名_20261220_${Math.round(zoom * 100)}pct_original.jpg`;
+  const uploaded = await request.post(`/api/projects/${projectId}/images`, {multipart: {
+    dataset_id: 'default', files: {name: filename, mimeType: 'image/png', buffer: zoomImage('#5079bc')},
+  }});
+  expect(uploaded.ok(), await uploaded.text()).toBe(true);
+  const directory = mkdtempSync(join(tmpdir(), 'r2-real-chrome-material-zoom-'));
+  let context;
+  try {
+    context = await chromium.launchPersistentContext(join(directory, 'profile'), {channel: 'chrome', viewport: {width: 1280, height: 720}});
+    const page = context.pages()[0];
+    const settings = await context.newPage();
+    await settings.goto('chrome://settings/appearance', {waitUntil: 'domcontentloaded'});
+    await settings.evaluate(value => chrome.settingsPrivate.setDefaultZoom(value), zoom);
+    await expect.poll(() => page.evaluate(() => devicePixelRatio)).toBe(zoom);
+    await expect.poll(async () => Math.abs(await page.evaluate(() => innerWidth) - 1280 / zoom)).toBeLessThan(1);
+    await page.goto(`${origin}/app/#/projects/${projectId}/materials`);
+    const sidebar = page.locator('aside[aria-label="应用侧栏"]');
+    await expect(sidebar).toBeVisible();
+    if (zoom === 1.5) {
+      await page.getByRole('button', {name: '收起菜单', exact: true}).click();
+      await expect(sidebar).toHaveClass(/rail-collapsed/);
+    } else {
+      await expect(sidebar).not.toHaveClass(/rail-collapsed/);
+    }
+    const card = page.locator('.material-card');
+    await expect(card).toHaveCount(1);
+    await expect(card).toContainText('交通现场_多角度采样_真实缩放素材详情长文件名');
+    await card.hover();
+    const previewButton = card.getByRole('button', {name: `预览 ${filename}`, exact: true});
+    await previewButton.click();
+    const detail = page.getByRole('dialog', {name: filename, exact: true});
+    await expect(detail).toBeVisible({timeout: 30_000});
+    await detail.getByRole('tab', {name: '素材信息', exact: true}).click();
+    const panel = detail.getByRole('tabpanel', {name: '素材信息', exact: true});
+    await expect(panel).toContainText('原始素材');
+    const technical = panel.locator('.detail-technical').first();
+    await technical.locator('summary').filter({hasText: '技术详情'}).click();
+    await expect(technical).toContainText('数据集 ID');
+    const datasetCopy = panel.getByRole('button', {name: '复制数据集 ID', exact: true});
+    await expect(datasetCopy).toBeVisible();
+    await datasetCopy.scrollIntoViewIfNeeded();
+    await expect(datasetCopy).toBeInViewport();
+    await expect(detail.getByRole('button', {name: '关闭', exact: true})).toBeInViewport();
+    await expect(detail.getByRole('button', {name: '标注', exact: true})).toBeInViewport();
+    await expect(detail.getByRole('button', {name: '删除该素材', exact: true})).toBeInViewport();
+    const dialog = page.locator('.el-dialog.material-detail-dialog');
+    const geometry = await dialog.evaluate(node => {
+      const rect = element => {
+        const bounds = element.getBoundingClientRect();
+        return {left: bounds.left, right: bounds.right, top: bounds.top, bottom: bounds.bottom, width: bounds.width, height: bounds.height};
+      };
+      const body = node.querySelector('.el-dialog__body');
+      const sidebarNode = node.querySelector('.detail-sidebar');
+      const panelNode = node.querySelector('.detail-tab-panel[role="tabpanel"]');
+      const footer = node.querySelector('.el-dialog__footer');
+      return {
+        viewport: {width: innerWidth, height: innerHeight, dpr: devicePixelRatio},
+        document: {clientWidth: document.documentElement.clientWidth, scrollWidth: document.documentElement.scrollWidth},
+        dialog: {...rect(node), clientWidth: node.clientWidth, scrollWidth: node.scrollWidth},
+        title: rect(node.querySelector('.detail-dialog-title h2')),
+        close: rect(node.querySelector('.el-dialog__headerbtn')),
+        footer: rect(footer),
+        body: {...rect(body), overflowY: getComputedStyle(body).overflowY, scrollTop: body.scrollTop, scrollHeight: body.scrollHeight, clientHeight: body.clientHeight, scrollWidth: body.scrollWidth, clientWidth: body.clientWidth},
+        sidebar: {...rect(sidebarNode), overflowY: getComputedStyle(sidebarNode).overflowY, overflowX: getComputedStyle(sidebarNode).overflowX,
+          scrollTop: sidebarNode.scrollTop, scrollHeight: sidebarNode.scrollHeight, clientHeight: sidebarNode.clientHeight, scrollWidth: sidebarNode.scrollWidth, clientWidth: sidebarNode.clientWidth},
+        panel: {...rect(panelNode), scrollWidth: panelNode.scrollWidth, clientWidth: panelNode.clientWidth},
+        buttons: [...footer.querySelectorAll('button')].map(button => ({text: button.innerText.trim(), ...rect(button)})),
+      };
+    });
+    expect(Math.abs(geometry.viewport.dpr - zoom)).toBeLessThan(0.001);
+    expect(Math.abs(geometry.viewport.width - 1280 / zoom)).toBeLessThan(1);
+    expect(geometry.document.scrollWidth).toBeLessThanOrEqual(geometry.document.clientWidth + 1);
+    expect(geometry.dialog.clientWidth).toBeLessThanOrEqual(geometry.document.clientWidth + 1);
+    expect(geometry.dialog.scrollWidth).toBeLessThanOrEqual(geometry.dialog.clientWidth + 1);
+    expect(geometry.body.scrollWidth).toBeLessThanOrEqual(geometry.body.clientWidth + 1);
+    expect(geometry.sidebar.scrollWidth).toBeLessThanOrEqual(geometry.sidebar.clientWidth + 1);
+    expect(geometry.panel.scrollWidth).toBeLessThanOrEqual(geometry.panel.clientWidth + 1);
+    expect(geometry.body.overflowY).toBe('auto');
+    expect(geometry.body.scrollHeight).toBeGreaterThan(geometry.body.clientHeight + 1);
+    expect(geometry.body.scrollTop).toBeGreaterThan(0);
+    expect(geometry.sidebar.overflowY).toBe('visible');
+    expect(geometry.sidebar.scrollTop).toBe(0);
+    expect(geometry.sidebar.scrollHeight).toBeLessThanOrEqual(geometry.sidebar.clientHeight + 1);
+    expect(geometry.dialog.left).toBeGreaterThanOrEqual(-1);
+    expect(geometry.dialog.right).toBeLessThanOrEqual(geometry.viewport.width + 1);
+    expect(geometry.dialog.top).toBeGreaterThanOrEqual(-1);
+    expect(geometry.dialog.bottom).toBeLessThanOrEqual(geometry.viewport.height + 1);
+    expect(geometry.close.left).toBeGreaterThanOrEqual(0);
+    expect(geometry.close.right).toBeLessThanOrEqual(geometry.viewport.width + 1);
+    expect(geometry.close.top).toBeGreaterThanOrEqual(0);
+    expect(geometry.close.bottom).toBeLessThanOrEqual(geometry.viewport.height + 1);
+    for (const label of ['删除该素材', '关闭', '标注']) {
+      const button = geometry.buttons.find(candidate => candidate.text === label);
+      expect(button, `${label} must remain in the footer`).toBeTruthy();
+      expect(button.left).toBeGreaterThanOrEqual(0);
+      expect(button.right).toBeLessThanOrEqual(geometry.viewport.width + 1);
+      expect(button.top).toBeGreaterThanOrEqual(0);
+      expect(button.bottom).toBeLessThanOrEqual(geometry.viewport.height + 1);
+    }
+    await expect(dialog.locator('.el-dialog__headerbtn')).toBeInViewport();
+    writeFileSync(info.outputPath(`material-detail-technical-${Math.round(zoom * 100)}pct-zoom-geometry.json`), JSON.stringify(geometry, null, 2));
+    await page.screenshot({path: info.outputPath(`experience-r2-material-detail-technical-${Math.round(zoom * 100)}pct-1280x720.png`), animations: 'disabled'});
+    await page.keyboard.press('Escape');
+    await expect(detail).toBeHidden();
+    await expect(previewButton).toBeFocused();
+  } finally {
+    await context?.close();
+  }
+}
+
+for (const zoom of [1.25, 1.5]) {
+  test(`R2 material detail technical information stays readable at real Chrome ${zoom * 100} percent zoom`, async ({request}, info) => {
+    await checkMaterialDetailZoom(request, info, zoom);
   });
 }
