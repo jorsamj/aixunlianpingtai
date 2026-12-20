@@ -169,3 +169,11 @@
 
 - `tests/api/test_training_request.py`
   - `test_full_input_freeze_scale_real_handler_run` (2k smoke 阶段调用；大规模矩阵未执行)
+
+## 6. 2026-12-21 后续第5批 · 只加切换预检证据
+
+- 实现基线仍是 SQLite 正式 Owner；本轮只新增 `tests/api/test_v53_provider_compatibility_diagnostic.py`（6 passed）并复跑 U1/U2/U3 provider 边界测试，四文件共55 passed。没有改生产/数据库行为，没有启动本地 PostgreSQL、hosted 或压力测试。
+- **U1/U2/U3 对账证据索引**：仍以本文 §1–3 的既有 hosted run/artifact 与 JUnit 为准（U1 `postgres-contracts.xml`/`provider-boundary.xml`；U2 `storage-source-postgres.xml` 及 job JUnit；U3 p0/material owner/annotation/business/p1/p2/p3 各自 XML）。这些是旧SHA的真实PG证据，不是本轮最终SHA结果；本轮未重跑高成本PG作业，不把绿灯覆盖未列域。U1算法读写/指针/版本和U2导入导出的跨端断言、U3 P1/P2多组与SQLite/oracle对比为双端或oracle；U1 schema/migration/部分retirement、U3材料/标注owner多数是PG-only；20k/30k/200k矩阵仍是旧run跳过/未执行。
+- **新增拒绝合同**：selected `MATERIAL_STORE_PROVIDER=postgresql` 且缺DSN/无admission/Provider不可用时，U3 material及annotation工厂真实抛 `MaterialStoreProviderError`/连接不可用异常，永不返回已有SQLite；U1/U2既有工厂边界同样fail-closed，SQLite默认仍打开。此本地证据是provider边界/模拟不可用连接，不等同于真实PG16服务成功或不可达复测。D2 §4的未单列 U2/U3跨端 unavailable **仍未升级为真实PG验收**。
+- **v53兼容链诊断（已证实产品缺陷，未按授权修复）**：`_v53_core_revisions` 的 algorithm 经 `algorithms._algorithm_repository → open_algorithm_repository` 是 provider-aware（selected PG无DSN抛 `ALGORITHM_POSTGRES_DSN_MISSING`）；material 经 `app.material_store → open_material_repository` 是provider-aware且unavailable拒绝。annotation 却直接 `AnnotationRepository(project_dir(...))`，绕过 `open_annotation_repository` 的admission/DSN/provider工厂；隔离diagnostic在selected-PG material provider注入后仍返回SQLite annotation revision/summary，而公开annotation工厂同环境会拒。`_v53_build_core_snapshot` 同样用 provider-aware algorithm presentation + material store，但annotation直接SQLite。此混源可能让v53兼容快照读取旧SQLite标注；`authority_cutover.preflight` 的结论仍由独立条件计算，不因该缺陷改判。仅登记缺陷，未改v53 owner/权限/恢复/默认。
+- **下一步判定**：小夹具/本轮Batch3观测没有锁等待或事务排队的重复证据，不能用PG当性能修复；大负载对照、真实PG unavailable复测、hosted最终SHA、正式切换和恢复演习分别需独立预算/授权。结论保持 **`CUTOVER_NOT_READY`**。

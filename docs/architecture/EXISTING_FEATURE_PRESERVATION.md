@@ -1,5 +1,12 @@
 # 既有功能保护与 Vue 试点边界
 
+## 后续五批（2026-12-21）
+
+- **保持一致**：转换记录状态/阶段原值筛选、进度0、详情/更多/原入口；存储重扫四步、策略默认、未映射阻断、应用回执；平台映射芯片绑定/高级JSON/校验/expected_revision；母模型安装资格、节点选择、确认与回执；既有有数据业务弹窗的 owner/权限/路由；上传/ZIP 原业务缓存、超时、调度、SQL、Worker、默认值；training_options 的有效 GET、OpenAPI、认证、query 默认与 Python 调用、原页面调用；SQLite 默认权威、U1/U2/U3 Provider 选 PG fail-closed、D2 旧 hosted 证据边界和 `CUTOVER_NOT_READY`。
+- **发现差异并修正**：转换记录表直接显示英文 code/阶段；存储重扫 step2 重复主统计；映射主表单显示 revision 技术句；安装确认 SHA256 挤在普通段落；Batch3 仅补 opt-in 分段，无用户体验/缓存/调度改动；Batch4 仅职责归位与显式 wiring，不制造第二 owner/路由。
+- **已证实但未修（登记缺陷）**：`_v53_core_revisions` / `_v53_build_core_snapshot` 的 annotation 来源直接构造 SQLite `AnnotationRepository`，绕过 `open_annotation_repository` 的 selected-PG/admission/provider 工厂；algorithm/material 来源已走 provider-aware 路径。因此 selected PG 可用时 v53 compatibility快照可能混读 SQLite标注，不可作为切换结论。按第5批白名单只加 diagnostic tests，不改 owner、权限、恢复钩子、默认入口；`CUTOVER_NOT_READY` 不变。
+- **尚未核实**：Batch2部分截图/流程缺口（真实框与队列返回两夹具、拒绝/丢回执、真缩放确认窗、独立Test/Val回至报告、节点危险确认与导入全回执）；真实PG unavailable、真实hosted最终SHA、锁等待/20k以上/重复负载/生产恢复。视觉均未独立目视 `VISUAL_NOT_VERIFIED`。
+
 ## 四项 UX 整改 A→D（2026-12-21）
 
 - **保持一致**：素材库状态/筛选/分页/视图/选择与浏览器返回找回、旧质量中心智能分析 tab/back/returnTo/范围交接、原素材完整性治理选择/冻结/保护计数/确认、现有 GT/预测叠加与人工复核语义；存储类型/默认值/凭据/保存接口/在途关闭保护、重扫导入未改；AI 模型/提示词默认值/凭据/诊断/模板正文编辑预览保存、列身份与接口；迁移中心 `/api/v63/migration-center/*` 合同、原确认文案与请求体、正式启动/继续/重试配置确认模式、已有任务读取/取消/下载报告。
