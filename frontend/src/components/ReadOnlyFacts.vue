@@ -4,6 +4,7 @@ import {shownValue} from '../api/model-browse';
 const props=defineProps<{fields:[string,unknown][];compact?:boolean;twoColumn?:boolean;truncate?:string[]}>();
 const text=(value:unknown)=>typeof value==='boolean'?(value?'是':'否'):shownValue(value);
 const truncated=(label:string)=>props.truncate?.includes(label)??false;
+const hasValue=(value:unknown)=>value!==null&&value!==undefined&&value!==''&&!(Array.isArray(value)&&value.length===0);
 const copied=ref('');
 async function copyText(label:string,value:string){
   try{await navigator.clipboard.writeText(value);copied.value=label}catch{copied.value=''}
@@ -15,7 +16,7 @@ async function copyText(label:string,value:string){
       <dt>{{ label }}</dt>
       <dd :class="{ellipsis:truncated(label)}" :title="truncated(label)?text(value):undefined">
         <span class="fact-text">{{ text(value) }}</span>
-        <button v-if="truncated(label)" type="button" class="fact-copy"
+        <button v-if="truncated(label)&&hasValue(value)" type="button" class="fact-copy"
           :aria-label="`复制${label}`" @click="copyText(label,text(value))">{{ copied===label?'已复制':'复制' }}</button>
       </dd>
     </template>

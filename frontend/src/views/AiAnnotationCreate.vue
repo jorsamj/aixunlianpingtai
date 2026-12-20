@@ -9,7 +9,9 @@ const disabled=computed(()=>Boolean(s.value.busy)||props.context.signal.aborted)
 const protocol=computed(()=>s.value.inferenceProtocol==='wevisone_detection'?'WeVisOne Detection Query':s.value.inferenceProtocol==='generic_prompt'?'通用视觉 Prompt':'以已选模型的配置为准');
 const summaryFacts=computed<[string,unknown][]>(()=>{
  const rows:[string,unknown][]=[['已选素材',s.value.selectedCount]];
- if(typeof s.value.confirmedCount==='number')rows.push(['已核对素材',s.value.confirmedCount]);
+ const sameVerifiedScope=s.value.confirmationReady===true&&!s.value.pending
+   &&typeof s.value.selectedCount==='number'&&s.value.selectedCount===s.value.confirmedCount;
+ if(typeof s.value.confirmedCount==='number'&&!sameVerifiedScope)rows.push(['已核对素材',s.value.confirmedCount]);
  if(s.value.excludedCount)rows.push(['跨页排除数量',s.value.excludedCount]);
  rows.push(['模型服务',s.value.modelName],['置信度阈值',s.value.threshold],['已选标签',s.value.labelCodes===undefined?undefined:`${s.value.labelCodes.length} 个`]);
  if(s.value.referenceCount)rows.push(['参考图',s.value.referenceCount]);

@@ -525,11 +525,11 @@ watch(pane,()=>void nextTick(()=>{if(reportScroll.value)reportScroll.value.scrol
  <el-button v-if="trace.version.base_version_id&&canonical" class="workspace-action-soft" @click="openReportVersion(String(trace.version.base_version_id))">查看基础版本报告</el-button>
               </div>
             </section>
-            <section class="trace-card"><h3>版本血缘</h3>
-              <ReadOnlyFacts v-if="lineageFacts.length" compact two-column :truncate="['基础版本 ID','主产物 SHA256']" :fields="lineageFacts"/>
-              <p v-else class="report-note">未记录血缘字段；不根据版本名称推断父版本或母模型。</p>
+            <section v-if="lineageFacts.length" class="trace-card"><h3>版本血缘</h3>
+              <ReadOnlyFacts compact two-column :truncate="['基础版本 ID','主产物 SHA256']" :fields="lineageFacts"/>
             </section>
           </div>
+          <p v-if="!lineageFacts.length" class="report-note trace-lineage-missing">版本血缘未记录（未提供可核验的父版本或基础版本证据）；不根据版本名称推断父版本或母模型。</p>
         </template>
         <p v-else-if="!traceError" class="report-note">尚未读取版本血缘；打开本页按需读取一次，不扫描历史版本。</p>
         <section class="trace-card"><h3>后续证据链</h3>

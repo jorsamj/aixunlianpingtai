@@ -1,5 +1,13 @@
 # AI 开发接续入口
 
+## 2026-12-20 · D/E：导入 Provider 准入委托与三处 UI 展示修正（本地验证；最终 CI 待查）
+
+- **A/B 已 CI_PASS**：A `61de03859`；B 最终 `5836eb5a5`（24/24）；B 产品 `cdd4563fa`，仅确认前 v19 multipart finalize 迁入既有 durable Worker，正式 FIFO/start/GT 未迁。
+- **D1**：`1e96329b2` 将 `platform_core/storage/import_tasks.py` 的 storage source / material scan / confirmed material+annotation 直接 SQLite构造改走既有 `open_*` 准入，默认 SQLite不变、不切正式 Provider/Picker/U5；`2f28e6251` 仅适配 Remote Material Import 静态 guard；最终 `2f28e6251` 24/24 success。D2 真实隔离 PG 对账/U1-U3完整证据仍未做，`CUTOVER_NOT_READY`。
+- **E 最小展示修正（本次）**：AiAnnotationCreate 同值且 `confirmationReady&&!pending` 时创建摘要不再重复“已核对素材”，否则仍分别显示；ReadOnlyFacts 只在真实有值且原 truncate 字段上显示复制；NativeTrainingReport 无 lineage facts 时不留空 trace-card，改为身份区下一条真实缺失说明；MaterialLibrary 来源按已知后端枚举显示中文、未知明确“未识别的来源类型(原值)”，数据集仅有目录可信且不同于ID的name才使用，否则显示识别信息，原始 source_type/dataset ID保留技术详情。未改菜单/权限/入口/字段/门槛/执行语义。
+- **本地验证**：`frontend` `npm run build`（vue-tsc+vite两类构建+offline校验）通过；root真实Chrome `experience-r2-ai-create`、`experience-r2-training-report`、`experience-r2-material` 3 passed。**本批新增边界态（数字不一致/待核验、无血缘、长名、多缩放）截图/独立目视仍 VISUAL_NOT_VERIFIED；未做全量视口。**
+- **C**：尚未触发任何新 hosted 10k/新增浏览器 multipart finalize 读取重叠；旧基线不能替代。
+
 ## 2026-12-20 · B：v19 浏览器 multipart ZIP 确认前 finalize 迁入既有 durable Worker
 
 - **A 收尾/基线**：A 最终准确 SHA `61de0385975b985d3cb59a94dadc2efffb0a7588` 单次查询匹配24条全部 completed/success（Frontend `50518018400`、ZIP Durable `50518018433`）；工作区、远端、PR #18 Open Draft、VERSION `42.24.592` 与四保护哈希均已核对。上一段“pending”是查询前快照。训练弹窗产品源码未在本批修改。

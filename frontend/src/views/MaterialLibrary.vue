@@ -172,6 +172,17 @@ function sourceName(id?:string){
   if(row?.name)return row.name;
   return id==='default_local'?'平台本地存储':'来源待核对';
 }
+const sourceTypeNames:Record<string,string>={raw:'原始素材',upload:'本地上传',local_path:'本地路径导入',url:'网络地址导入',storage_import:'存储源导入',video_frame:'视频抽帧'};
+function sourceTypeName(value?:string){
+  if(!value)return '未提供';
+  return sourceTypeNames[value]||`未识别的来源类型（${value}）`;
+}
+function datasetName(id?:string){
+  if(!id)return '未提供';
+  const row=datasets.value.find(item=>item.id===id);
+  if(row?.name&&row.name!==id)return row.name;
+  return `数据集识别信息（${id}）`;
+}
 function dateText(value?:string){
   if(!value)return '未提供';
   const date=new Date(value);
@@ -520,10 +531,10 @@ const detailMaterialFacts=computed<[string,unknown][]>(()=>{
   const width=Number(current.image.width),height=Number(current.image.height);
   return [
     ['图片尺寸',width>0&&height>0?`${width} × ${height}`:undefined],
-    ['素材来源',current.image.source_type||'未提供'],
+    ['素材来源',sourceTypeName(current.image.source_type)],
     ['存储来源',sourceName(current.image.storage_source_id)],
     ['质量状态',quality[current.image.quality_status||'']||current.image.quality_status||'未提供'],
-    ['数据集',current.image.dataset_id||'未提供'],
+    ['数据集',datasetName(current.image.dataset_id)],
     ['文件大小',byteText(current.image.size_bytes)],
     ['创建时间',dateText(current.image.created_at)],
     ['更新时间',current.image.updated_at?dateText(current.image.updated_at):'未提供'],
@@ -537,11 +548,12 @@ const detailTechnicalFacts=computed<[string,unknown][]>(()=>{
   return [
     ['标注版本',current.annotation.annotation_version],
     ['存储类型',current.image.storage_type],
+    ['素材来源类型',current.image.source_type],
     ['技术ID',current.image.id],
     ['文件大小（字节）',current.image.size_bytes],
     ['SHA256',current.image.content_sha256],
     ['标注源内容 SHA256',current.annotation.source_content_sha256],
-    ['数据集',current.image.dataset_id],
+    ['数据集 ID',current.image.dataset_id],
     ['导入批次',current.image.source_batch_id||current.image.import_batch_id],
     ['源文件可用性',current.image.source_available===true?'后端确认可用':current.image.source_available===false?'后端确认不可用':'未提供'],
     ['标注异常',current.image.annotation_issue_type],
@@ -825,7 +837,7 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
     <section v-else-if="detailTab==='material'" class="detail-tab-panel" role="tabpanel" aria-label="素材信息">
      <ReadOnlyFacts :truncate="['存储来源','数据集']" :fields="detailMaterialFacts"/>
      <details class="detail-technical"><summary>技术详情</summary>
-      <ReadOnlyFacts :truncate="['技术ID','SHA256','标注源内容 SHA256','数据集','导入批次']" :fields="detailTechnicalFacts"/>
+      <ReadOnlyFacts :truncate="['技术ID','SHA256','标注源内容 SHA256','数据集 ID','素材来源类型','导入批次']" :fields="detailTechnicalFacts"/>
       <details class="detail-technical detail-raw-wrap"><summary>原始技术数据（含未知字段）</summary><pre class="detail-raw">{{detailRaw}}</pre></details>
      </details>
     </section>
