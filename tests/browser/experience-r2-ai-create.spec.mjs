@@ -56,6 +56,14 @@ test('R2 AI creation restores model and label selection cards with config previe
   await expect(page.getByRole('button', {name: '明火 fire', exact: true})).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByRole('button', {name: '烟雾 smoke', exact: true})).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByRole('region', {name: '审核标签'})).toContainText('已选 2 / 100');
+  const stepTwoSummary = dialog.locator('.create-summary');
+  const stepTwoFacts = await stepTwoSummary.locator('.readonly-facts').first().evaluate(node => {
+    const pairs = {};
+    for (const label of node.querySelectorAll('dt')) pairs[label.textContent.trim()] = label.nextElementSibling?.textContent.trim() || '';
+    return pairs;
+  });
+  expect(stepTwoFacts['已选素材']).toBe('1');
+  expect(stepTwoFacts['已选标签']).toBe('2 个');
   await expect(page.getByRole('heading', {name: '单图试跑', exact: true})).toBeVisible();
   await page.getByRole('textbox', {name: '搜索标签', exact: true}).scrollIntoViewIfNeeded();
   await page.screenshot({path: info.outputPath('experience-r2-ai-create-label-cards-1440x900.png'), animations: 'disabled'});
@@ -70,8 +78,19 @@ test('R2 AI creation restores model and label selection cards with config previe
   await dialog.getByRole('button', {name: '下一步', exact: true}).click();
   await expect(dialog.getByRole('button', {name: '确认创建任务', exact: true})).toBeVisible({timeout: 30000});
   const verifiedSummary = dialog.locator('.create-summary');
-  await expect(verifiedSummary).toContainText('已选素材');
+  const footerScope = dialog.locator('.create-footer-scope');
+  await expect(footerScope).toHaveText('已选范围：已核对 1 张');
+  const footerText = await dialog.locator('.create-footer').innerText();
+  expect(footerText.match(/1 张/g) || []).toHaveLength(1);
+  await expect(verifiedSummary).not.toContainText('已选素材');
   await expect(verifiedSummary).not.toContainText('已核对素材');
+  await expect(verifiedSummary).not.toContainText('已选标签 2 个');
+  const labelSummary = verifiedSummary.locator('.summary-label-list');
+  await expect(labelSummary.locator('summary')).toHaveText('已选标签（2）');
+  await expect(labelSummary).toHaveCount(1);
+  await labelSummary.locator('summary').click();
+  await expect(labelSummary.locator('p')).toContainText('fire');
+  await expect(labelSummary.locator('p')).toContainText('smoke');
   await expect(dialog.getByRole('button', {name: '确认创建任务', exact: true})).toBeInViewport();
   await expect(dialog.getByRole('button', {name: '上一步', exact: true})).toBeInViewport();
   await expect(dialog.getByRole('button', {name: '取消', exact: true})).toBeInViewport();
@@ -85,4 +104,20 @@ test('R2 AI creation restores model and label selection cards with config previe
   expect(shortConfirm.dialogBottom-shortConfirm.footerBottom).toBeLessThanOrEqual(8);
   expect(shortConfirm.footerBottom).toBeLessThanOrEqual(shortConfirm.viewportHeight);
   await page.screenshot({path: info.outputPath('experience-r2-final-ai-create-confirm-short-1440x900.png'), animations: 'disabled'});
+
+  // A summary count that differs from the selected count must not become confirmation.
+  await dialog.getByRole('button', {name: '上一步', exact: true}).click();
+  await expect(dialog.getByRole('button', {name: '下一步', exact: true})).toBeVisible();
+  await page.route('**/api/v60/projects/*/annotation-selections/summary', async route => {
+    if (route.request().method() !== 'POST') return route.continue();
+    const response = await route.fetch();
+    const original = await response.json();
+    await route.fulfill({response, json: {...original, count: original.count + 1}});
+  });
+  await dialog.getByRole('button', {name: '下一步', exact: true}).click();
+  await expect(page.locator('.create-message.error')).toContainText('配置或素材范围已变化');
+  await expect(dialog.getByRole('button', {name: '确认创建任务', exact: true})).toHaveCount(0);
+  await expect(footerScope).toHaveText(/^已选范围：已选 1 张(?: · 已明确追加 1 张)?$/);
+  await expect(footerScope).not.toContainText('已核对');
+  await page.screenshot({path: info.outputPath('experience-r2-final-ai-create-count-mismatch-blocked-1440x900.png'), animations: 'disabled'});
 });

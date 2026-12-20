@@ -249,12 +249,24 @@ function previewBody():AiCreateBody{
 }
 const stepOneReady=computed(()=>!configLocked.value&&!handoffMissing.value&&!scopeBusy.value&&(count.value>0||!!scopedBatch()));
 const stepTwoReady=computed(()=>!configLocked.value&&!handoffMissing.value&&!scopeBusy.value&&editable.value&&(count.value>0||!!scopedBatch()));
+const confirmedTotal=computed(()=>finalReceipt.value?.count??scopeCount.value);
+const sameVerifiedScope=computed(()=>step.value===3&&!!confirmed.value&&!pending.value&&!selectionPending.value&&!submitting.value&&!recovering.value
+  &&!handoffMissing.value&&!restorePending.value&&!journalProblem.value&&!error.value&&!scopeBusy.value&&!reads.busy.summary
+  &&!scopeError.value&&!pendingFilterProblem.value&&!pendingEditedProblem.value&&!reads.errors.summary
+  &&typeof count.value==='number'&&Number.isSafeInteger(count.value)&&count.value>0
+  &&typeof confirmedTotal.value==='number'&&Number.isSafeInteger(confirmedTotal.value)&&confirmedTotal.value>0
+  &&count.value===confirmedTotal.value);
 const footerScopeText=computed(()=>{
   const source=scopedBatch();
   if(batch.value.trim())return source?`ZIP 批次 ${source}`:'ZIP 批次待核对';
+  if(sameVerifiedScope.value)return `已核对 ${confirmedTotal.value} 张`;
   if(frozen.value){
     const frozenCount=finalReceipt.value?.count??frozen.value.count;
     return `已选 ${count.value} 张 · 已排除 ${excluded.value.size} 张 · 已冻结${finalReceipt.value?'':'基线'} ${frozenCount} 张${finalReceipt.value?'（服务端回执）':'（原回执；当前编辑尚未发布）'}`;
+  }
+  if(step.value===3&&confirmed.value){
+    const verifiedCount=typeof confirmedTotal.value==='number'?`已核对 ${confirmedTotal.value} 张`:'已核对数量待核验';
+    return `已选 ${count.value} 张 · ${verifiedCount}`;
   }
   return count.value?`已选 ${count.value} 张${selected.value.size?` · 已明确追加 ${selected.value.size} 张`:''}`:'尚未选择素材';
 });
@@ -550,9 +562,11 @@ const snapshot=computed<AiAnnotationCreateSnapshot>(()=>({
   projectId,step:step.value,taskName:configured.name,modelName:selectedModel.value?.name||selectedModel.value?.model_name,
   providerName:selectedModel.value?.provider_adapter||selectedModel.value?.provider_type,
   inferenceProtocol:selectedModel.value?(dedicated.value?'wevisone_detection':'generic_prompt'):'unknown',
-  selectedCount:batch.value?undefined:count.value,confirmedCount:scopeCount.value,frozenCount:frozen.value?.count,
+  selectedCount:batch.value?undefined:count.value,confirmedCount:confirmedTotal.value,frozenCount:frozen.value?.count,
+  addedCount:frozen.value?selected.value.size:undefined,
   excludedCount:excluded.value.size,labelCodes:configured.labels,threshold:configured.threshold,referenceCount:dedicated.value?0:referenceIds.value.size,
-  busy:submitting.value||recovering.value,loading:scopeBusy.value||!!reads.busy.inputs,confirmationReady:!!confirmed.value,
+  busy:submitting.value||recovering.value||selectionRecovering.value,loading:restorePending.value||scopeBusy.value||!!reads.busy.inputs,confirmationReady:!!confirmed.value,
+  selectionPending:selectionPending.value,
   error:error.value||journalProblem.value||scopeError.value||pendingFilterProblem.value||pendingEditedProblem.value||reads.errors.inputs||reads.errors.summary||reads.errors.preview,
   pending:pending.value?{requestId:pending.value,message:'请核对原请求回执。'}:null,
   detectionQueries:dedicated.value?configured.labels.map(code=>({code,query:selectedModel.value?.wevisone_label_queries?.[code]||code})):undefined,

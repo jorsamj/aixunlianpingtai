@@ -99,6 +99,26 @@ test('AI creates one formal task from two frozen scopes and retains the template
   await page.getByRole('button',{name:'渲染提示词',exact:true}).click();
   await expect(page.locator('.rendered-prompt')).toContainText('只识别门岗地面人员');
   await page.getByRole('button',{name:'下一步',exact:true}).click();
+  await expect(page.getByRole('button',{name:'确认创建任务',exact:true})).toBeVisible({timeout:30000});
+  const confirmedSummary=page.locator('.ai-create-dialog .create-summary');
+  const confirmedFooter=page.locator('.ai-create-dialog .create-footer-scope');
+  await expect(confirmedFooter).toHaveText('已选范围：已核对 2 张');
+  await expect(confirmedSummary).not.toContainText('已选素材');
+  await expect(confirmedSummary).not.toContainText('已核对素材');
+  await expect(confirmedSummary).not.toContainText('已选标签 1 个');
+  await expect(confirmedSummary.getByText('已选标签（1）',{exact:true})).toHaveCount(1);
+  const confirmedFacts=await confirmedSummary.locator('.readonly-facts').first().evaluate(node=>{
+    const pairs={};
+    for(const label of node.querySelectorAll('dt'))pairs[label.textContent.trim()]=label.nextElementSibling?.textContent.trim()||'';
+    return pairs;
+  });
+  const scopeDetailFacts=await confirmedSummary.locator('.technical-evidence .readonly-facts').evaluate(node=>{
+    const pairs={};
+    for(const label of node.querySelectorAll('dt'))pairs[label.textContent.trim()]=label.nextElementSibling?.textContent.trim()||'';
+    return pairs;
+  });
+  expect(confirmedFacts['已明确追加数量']).toBe('1');
+  expect(scopeDetailFacts['原冻结基线数量']).toBe('1');
   let writes=0,packet,accepted;
   await page.route(`**${base}/annotation-tasks`,async route=>{
     if(route.request().method()!=='POST')return route.continue();
@@ -114,6 +134,13 @@ test('AI creates one formal task from two frozen scopes and retains the template
   const pendingSummary = page.locator('.ai-create-dialog .create-summary');
   await expect(pendingSummary).toContainText('已选素材');
   await expect(pendingSummary).toContainText('已核对素材');
+  await expect(pendingSummary).toContainText('已明确追加数量');
+  await expect(pendingSummary.getByText('已选标签（1）',{exact:true})).toHaveCount(1);
+  await expect(pendingSummary).not.toContainText('已选标签 1 个');
+  const pendingFooter = page.locator('.ai-create-dialog .create-footer-scope');
+  await expect(pendingFooter).toContainText('已选 2 张');
+  await expect(pendingFooter).toContainText('已冻结 2 张（服务端回执）');
+  await expect(pendingFooter).not.toContainText('已核对 2 张');
   await expect(page.getByText('请核对原请求回执。',{exact:true})).toHaveCount(1);
   await expect(page.getByText('核对本次任务',{exact:true})).toHaveCount(0);
   await expect.poll(()=>accepted?.id).toBeTruthy();

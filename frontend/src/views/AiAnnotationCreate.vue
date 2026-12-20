@@ -7,13 +7,22 @@ const scrollBody=ref<HTMLElement>(),materials=ref<HTMLElement>(),configuration=r
 const steps=[{id:1,title:'素材范围',description:'选择图片与跨页范围'},{id:2,title:'模型与配置',description:'模型、标签与推理设置'},{id:3,title:'核对与创建',description:'确认范围与实际推理配置'}];
 const disabled=computed(()=>Boolean(s.value.busy)||props.context.signal.aborted);
 const protocol=computed(()=>s.value.inferenceProtocol==='wevisone_detection'?'WeVisOne Detection Query':s.value.inferenceProtocol==='generic_prompt'?'通用视觉 Prompt':'以已选模型的配置为准');
+const sameVerifiedScope=computed(()=>s.value.step===3&&s.value.confirmationReady===true&&!s.value.selectionPending
+  &&!s.value.pending&&!s.value.busy&&!s.value.loading&&!s.value.error
+  &&typeof s.value.selectedCount==='number'&&Number.isSafeInteger(s.value.selectedCount)&&s.value.selectedCount>0
+  &&typeof s.value.confirmedCount==='number'&&Number.isSafeInteger(s.value.confirmedCount)&&s.value.confirmedCount>0
+  &&s.value.selectedCount===s.value.confirmedCount);
 const summaryFacts=computed<[string,unknown][]>(()=>{
- const rows:[string,unknown][]=[['已选素材',s.value.selectedCount]];
- const sameVerifiedScope=s.value.confirmationReady===true&&!s.value.pending
-   &&typeof s.value.selectedCount==='number'&&s.value.selectedCount===s.value.confirmedCount;
- if(typeof s.value.confirmedCount==='number'&&!sameVerifiedScope)rows.push(['已核对素材',s.value.confirmedCount]);
+ const rows:[string,unknown][]=[];
+ if(!sameVerifiedScope.value){
+  rows.push(['已选素材',s.value.selectedCount]);
+  if(typeof s.value.confirmedCount==='number')rows.push(['已核对素材',s.value.confirmedCount]);
+  else if(s.value.step===3&&typeof s.value.selectedCount==='number')rows.push(['已核对素材','待核验']);
+ }
  if(s.value.excludedCount)rows.push(['跨页排除数量',s.value.excludedCount]);
- rows.push(['模型服务',s.value.modelName],['置信度阈值',s.value.threshold],['已选标签',s.value.labelCodes===undefined?undefined:`${s.value.labelCodes.length} 个`]);
+ if(s.value.addedCount)rows.push(['已明确追加数量',s.value.addedCount]);
+ rows.push(['模型服务',s.value.modelName],['置信度阈值',s.value.threshold]);
+ if(s.value.step!==3)rows.push(['已选标签',s.value.labelCodes===undefined?undefined:`${s.value.labelCodes.length} 个`]);
  if(s.value.referenceCount)rows.push(['参考图',s.value.referenceCount]);
  return rows;
 });
@@ -51,7 +60,7 @@ onBeforeUnmount(()=>{alive=false;dispose()});
    <div v-if="$slots.preview" class="create-preview-slot" data-ai-annotation-create-slot="preview"><slot name="preview"/></div>
    <details class="technical-evidence">
      <summary>模型与范围明细</summary>
-     <ReadOnlyFacts :fields="[['冻结范围数量',s.frozenCount],['提供方',s.providerName],['推理协议',protocol],['参考图数量',s.referenceCount],['冻结选择引用',s.selectionRef]]"/>
+     <ReadOnlyFacts :fields="[['原冻结基线数量',s.frozenCount],['提供方',s.providerName],['推理协议',protocol],['参考图数量',s.referenceCount],['冻结选择引用',s.selectionRef]]"/>
      <dl v-if="s.detectionQueries?.length"><template v-for="(row,index) in s.detectionQueries" :key="index"><dt>{{ row.code }}</dt><dd>{{ row.query }}<small v-if="row.source">{{ row.source }}</small></dd></template></dl>
     </details>
    </aside></div><div ref="recovery" data-ai-annotation-create-slot="recovery"><slot name="recovery"/></div><p v-if="s.status" class="create-message" role="status">{{ s.status }}</p>
