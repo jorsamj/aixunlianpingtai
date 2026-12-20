@@ -1,4 +1,5 @@
 import {expect,test} from '@playwright/test';
+import {writeFileSync} from 'node:fs';
 
 function syntheticImage(width=480,height=320,index=0){
   const palettes=[[44,96,156],[49,130,113],[166,96,54],[104,78,151],[161,66,82],[66,122,143]];
@@ -75,6 +76,86 @@ async function waitVisibleImages(page,selector){
   },selector),{timeout:30000}).toBe(true);
 }
 
+const mixedCardExpectations=index=>{
+  if([0,3,6,9].includes(index))return {status:'已标注',boxes:'2 框'};
+  if([1,5].includes(index))return {status:'已确认无目标',boxes:'0 框'};
+  return {status:'待标注',boxes:'0 框'};
+};
+
+async function readMaterialGridGeometry(page){
+  return page.locator('.material-results.grid').evaluate(grid=>{
+    const rect=element=>{
+      const bounds=element.getBoundingClientRect();
+      return {left:bounds.left,right:bounds.right,top:bounds.top,bottom:bounds.bottom,width:bounds.width,height:bounds.height};
+    };
+    const metrics=element=>({...rect(element),scrollWidth:element.scrollWidth,clientWidth:element.clientWidth,scrollHeight:element.scrollHeight,clientHeight:element.clientHeight});
+    return {
+      grid:{...metrics(grid),columnCount:getComputedStyle(grid).gridTemplateColumns.split(' ').length},
+      cards:[...grid.querySelectorAll('.material-card')].map((card,index)=>{
+        const badge=card.querySelector('.workspace-status');
+        const label=badge.querySelector('span:last-child');
+        const box=card.querySelector('.material-card-status > span:not(.workspace-status)');
+        const statusRow=card.querySelector('.material-card-status');
+        const actions=card.querySelector('.material-card-actions');
+        const annotate=actions?.querySelector('.workspace-action-soft');
+        const more=actions?.querySelector('[aria-label^="更多操作"]');
+        const labelRange=document.createRange();labelRange.selectNodeContents(label);
+        const boxRange=document.createRange();boxRange.selectNodeContents(box);
+        return {
+          index,
+          filename:card.querySelector('.material-card-name')?.textContent?.trim(),
+          card:metrics(card),statusRow:metrics(statusRow),badge:metrics(badge),
+          label:{...metrics(label),text:label.textContent.trim(),lineCount:labelRange.getClientRects().length,whiteSpace:getComputedStyle(label).whiteSpace},
+          box:{...metrics(box),text:box.textContent.trim(),lineCount:boxRange.getClientRects().length,whiteSpace:getComputedStyle(box).whiteSpace},
+          actions:actions?metrics(actions):null,
+          annotate:annotate?{...metrics(annotate),text:annotate.textContent.trim(),pointerEvents:getComputedStyle(annotate).pointerEvents,visibility:getComputedStyle(annotate).visibility}:null,
+          more:more?{...metrics(more),label:more.getAttribute('aria-label'),pointerEvents:getComputedStyle(more).pointerEvents,visibility:getComputedStyle(more).visibility}:null,
+        };
+      }),
+    };
+  });
+}
+
+async function expectMixedCardGrid(page,info,label,{columns}={}){
+  const cards=page.locator('.material-card');
+  await expect(cards).toHaveCount(12);
+  const geometry=await readMaterialGridGeometry(page);
+  if(columns!==undefined)expect(geometry.grid.columnCount).toBe(columns);
+  expect(geometry.grid.scrollWidth).toBeLessThanOrEqual(geometry.grid.clientWidth+1);
+  expect(geometry.cards).toHaveLength(12);
+  const widths=geometry.cards.map(card=>card.card.width);
+  const heights=geometry.cards.map(card=>Math.round(card.card.height));
+  expect(Math.max(...widths)-Math.min(...widths),'cards in the same grid must share width').toBeLessThanOrEqual(1);
+  expect(Math.max(...heights)-Math.min(...heights),'cards across all rows must share height').toBeLessThanOrEqual(1);
+  geometry.cards.forEach((card,index)=>{
+    const expected=mixedCardExpectations(index);
+    expect(card.filename).toBe(`装配线_零件_${String(index+1).padStart(2,'0')}.bmp`);
+    expect(card.label.text).toBe(expected.status);
+    expect(card.box.text).toBe(expected.boxes);
+    for(const part of ['card','statusRow','badge','label','box','actions','annotate','more']){
+      const item=card[part];
+      expect(item,`${part} must exist for ${card.filename}`).toBeTruthy();
+      expect(item.scrollWidth,`${part} direct content overflow for ${card.filename}`).toBeLessThanOrEqual(item.clientWidth+1);
+      expect(item.left,`${part} left overflow for ${card.filename}`).toBeGreaterThanOrEqual(card.card.left-1);
+      expect(item.right,`${part} right overflow for ${card.filename}`).toBeLessThanOrEqual(card.card.right+1);
+    }
+    expect(card.label.lineCount).toBe(1);
+    expect(card.box.lineCount).toBe(1);
+    expect(card.label.whiteSpace).toBe('nowrap');
+    expect(card.box.whiteSpace).toBe('nowrap');
+    expect(card.annotate.text).toBe('标注');
+    expect(card.annotate.pointerEvents).not.toBe('none');
+    expect(card.annotate.visibility).toBe('visible');
+    expect(card.more.label).toBe(`更多操作 ${card.filename}`);
+    expect(card.more.pointerEvents).not.toBe('none');
+    expect(card.more.visibility).toBe('visible');
+  });
+  const actionOffsets=geometry.cards.map(card=>card.actions.top-card.card.top);
+  expect(Math.max(...actionOffsets)-Math.min(...actionOffsets),'action rows must be arranged by card width, not status length').toBeLessThanOrEqual(1);
+  writeFileSync(info.outputPath(`material-grid-${label}-1440x900.json`),JSON.stringify(geometry,null,2));
+  return geometry;
+}
+
 test('material filter chips preserve the remaining server filters on keyboard removal',async({page,request},info)=>{
   const created=await request.post('/api/projects',{
     data:{name:'素材筛选 · 隔离视觉项目',labels:[{code:'part',display_name:'零件'},{code:'bolt',display_name:'螺栓'}]},
@@ -135,12 +216,30 @@ test('final material library keeps the compact product workflow and captures evi
   expect(await page.locator('.material-results.grid').evaluate(node=>getComputedStyle(node).gridTemplateColumns.split(' ').length)).toBe(5);
   const cardHeights=await page.locator('.material-card').evaluateAll(nodes=>nodes.map(node=>Math.round(node.getBoundingClientRect().height)));
   expect(Math.max(...cardHeights)-Math.min(...cardHeights)).toBeLessThanOrEqual(1);
+  await expectMixedCardGrid(page,info,'standard-sidebar-open',{columns:5});
   expect(await page.evaluate(()=>document.documentElement.scrollWidth-window.innerWidth)).toBeLessThanOrEqual(1);
   await page.screenshot({path:info.outputPath('material-rectification-grid-1440x900.png'),animations:'disabled'});
+  const sidebar=page.locator('aside[aria-label="应用侧栏"]');
+  await expect(sidebar).not.toHaveClass(/rail-collapsed/);
+  await page.getByRole('button',{name:'收起菜单',exact:true}).click();
+  await expect(sidebar).toHaveClass(/rail-collapsed/);
+  await waitVisibleImages(page,'.material-card .media-scroll');
+  await expectMixedCardGrid(page,info,'standard-sidebar-collapsed');
+  await page.screenshot({path:info.outputPath('material-rectification-grid-standard-sidebar-collapsed-1440x900.png'),animations:'disabled'});
+  await page.getByRole('button',{name:'紧凑',exact:true}).click();
+  await waitVisibleImages(page,'.material-card .media-scroll');
+  await expectMixedCardGrid(page,info,'compact-sidebar-collapsed');
+  await page.screenshot({path:info.outputPath('material-rectification-grid-compact-sidebar-collapsed-1440x900.png'),animations:'disabled'});
+  await page.getByRole('button',{name:'标准',exact:true}).click();
+  await waitVisibleImages(page,'.material-card .media-scroll');
+  await page.getByRole('button',{name:'展开菜单',exact:true}).click();
+  await expect(sidebar).not.toHaveClass(/rail-collapsed/);
+  await waitVisibleImages(page,'.material-card .media-scroll');
   for(const [label,name] of [['大图','material-density-large-1440x900.png'],['紧凑','material-density-compact-1440x900.png']]){
     await page.getByRole('button',{name:label,exact:true}).click();
     await expect(page.locator('.material-card').first()).toBeVisible();
     await waitVisibleImages(page,'.material-card .media-scroll');
+    await expectMixedCardGrid(page,info,`${label==='大图'?'large':'compact'}-sidebar-open`);
     await page.screenshot({path:info.outputPath(name),animations:'disabled'});
   }
   await page.getByRole('button',{name:'标准',exact:true}).click();

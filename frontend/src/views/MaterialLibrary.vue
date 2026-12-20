@@ -936,7 +936,7 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
 .material-results.grid.density-large{--material-card-min:260px;--material-grid-gap:16px}
 .material-results.grid.density-standard{--material-card-min:200px;--material-grid-gap:12px}
 .material-results.grid.density-compact{--material-card-min:150px;--material-grid-gap:8px}
-.material-card{display:flex;flex-direction:column;min-width:0;height:100%;overflow:hidden;border:1px solid var(--ui-border-soft);border-radius:var(--ui-radius-panel);background:var(--workspace-surface);box-shadow:var(--ui-shadow-panel);transition:border-color var(--ui-motion-fast) var(--ui-ease),box-shadow var(--ui-motion-fast) var(--ui-ease)}
+.material-card{display:flex;flex-direction:column;min-width:0;height:100%;container:material-card / inline-size;overflow:hidden;border:1px solid var(--ui-border-soft);border-radius:var(--ui-radius-panel);background:var(--workspace-surface);box-shadow:var(--ui-shadow-panel);transition:border-color var(--ui-motion-fast) var(--ui-ease),box-shadow var(--ui-motion-fast) var(--ui-ease)}
 .material-card.is-selected,.material-list-row.is-selected{border-color:var(--ui-primary);box-shadow:0 0 0 1px var(--ui-primary)}
 .material-image-wrap{position:relative;min-width:0;background:var(--ui-field-bg)}
 .material-image-wrap :deep(.material-media){--media-frame:4 / 3;border-radius:0}
@@ -950,14 +950,17 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
 .material-card-check:has(.is-checked) :deep(.el-checkbox__inner){background:var(--ui-primary);border-color:var(--ui-primary)}
 .material-card-copy{display:flex;flex:1;flex-direction:column;gap:3px;min-width:0;padding:8px 10px 9px}
 .material-card-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ui-text);font-size:12.5px;font-weight:650;line-height:1.4}
-.material-card-meta{display:flex;align-items:center;justify-content:space-between;gap:4px 6px;min-width:0;flex-wrap:wrap}
-.material-card-status{display:flex;flex:1 1 auto;align-items:center;flex-wrap:wrap;gap:3px 5px;min-height:20px;min-width:0;max-inline-size:100%;color:var(--workspace-muted);font-size:11.5px}
+.material-card-meta{display:grid;grid-template-columns:minmax(0,1fr);align-items:center;gap:4px 6px;min-width:0}
+.material-card-status{display:flex;align-items:center;flex-wrap:nowrap;gap:3px 5px;min-height:20px;min-width:0;max-inline-size:100%;color:var(--workspace-muted);font-size:11.5px}
 .material-card-status :deep(.workspace-status){flex:0 0 auto;max-inline-size:100%;overflow:visible;white-space:nowrap}
 .material-card-status :deep(.workspace-status>span:last-child){min-inline-size:auto;overflow:visible;text-overflow:clip;white-space:nowrap}
 .material-card-status>span:not(.workspace-status){flex:0 0 auto;min-inline-size:auto;overflow:visible;text-overflow:clip;white-space:nowrap}
-.material-card-actions{display:flex;align-items:center;justify-content:flex-end;flex-wrap:nowrap;gap:4px;margin:0 0 0 auto;padding:0;flex:0 0 auto;max-inline-size:100%}
+.material-card-actions{display:flex;align-items:center;justify-content:flex-end;flex-wrap:nowrap;gap:4px;margin:0;padding:0;flex:0 0 auto;justify-self:end;max-inline-size:100%}
 .material-card-actions :deep(.el-button){margin:0;min-height:24px;height:24px;padding:0 7px;font-size:11.5px}
 .material-card-actions :deep(.workspace-action-icon){min-width:24px;min-height:24px;padding:0}
+/* Same-width cards share one arrangement chosen from card width, never status length. */
+@container material-card (max-width:220px){.material-card-status{align-items:flex-start;flex-direction:column}}
+@container material-card (min-width:320px){.material-card-meta{grid-template-columns:minmax(0,1fr) auto}}
 .material-list-head,.material-list-row{display:grid;grid-template-columns:28px minmax(190px,1.5fr) 112px minmax(90px,1fr) minmax(90px,.8fr) 116px 142px;align-items:center;gap:10px;padding:6px 10px}
 .material-list-head{color:var(--workspace-muted);font-size:11.5px;border-bottom:1px solid var(--ui-border-soft)}
 .material-list-row{min-height:58px;border-bottom:1px solid var(--ui-border-soft);background:var(--workspace-surface);font-size:12.5px}
