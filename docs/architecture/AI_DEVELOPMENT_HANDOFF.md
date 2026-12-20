@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-20 · 收尾追加：OS supervisor 测试竞态、D2 对账清单、E 可审PNG
+
+- `tests/unit/test_os_supervisor_phase1.py::test_real_nonroot_socket_and_kernel_peer_credentials` 仅改测试装配：测试线程直接调用真实 `SupervisorService.bind(test_only_unprivileged=True)`，bind成功返回（Unix socket 已 listen/chmod）后用 `threading.Event` 通知主线程；随后同一真实 `service.serve` accept/dispatch/cleanup，仅以实例 no-op 防止二次bind。启动异常原对象保留并输出类型/原因，10s ready超时输出原错误/线程状态/路径存在；无固定sleep、无连接异常吞、无skip/权限放宽/生产Supervisor改动。原health、受保护启动拒绝、错UID拒绝、socket清理断言全留。
+- D2 逐用例对账清单见 [D2_PG_RECONCILIATION_CHECKLIST_20261220.md](</D:/lab/p2b2-backend/docs/architecture/D2_PG_RECONCILIATION_CHECKLIST_20261220.md>)：既有真实 PG16 JUnit/Job、双端对账断言、单端合同、跳过规模及不可证场景逐项区分；没有新增大规模/生产切换。
+- E 本地当前构建可审PNG在未跟踪 `artifacts/test-runs/20261220-e-ui/`：训练溯源完整/仅顶层关系/均无三张1440×900；AI同值已核对1440×900与pending lost-receipt1280×720；素材长名侧栏开/合与技术详情1440×900；真Chrome125%/150% AI代表组合1280×720。逐图SHA256/入口/视口/状态/构建SHA见同目录 `manifest`。独立目视仍 `VISUAL_NOT_VERIFIED`。
+
 ## 2026-12-20 · 收尾轮：C 小样本、B 真退出恢复、10k 脚本预检、E 三分支
 
 - **C 小样本（本地）**：`tests/browser/training-ingestion-read-baseline.spec.mjs` 升 v4，原 idle/普通图片/server-ZIP 保留，新增真实浏览器 multipart ZIP：正常 parts/complete、同一 upload/job/task 身份、真实 storage Worker MERGE/VERIFY/SCAN/timing artifact、原经典工作区 ZIP 弹窗 `serverStatus=selecting`，零自动 start/素材/GT；旧性能栏改名“核验按钮可见且可点击”。本地 4 场景 `1 passed (51s)`，报告记录业务 GET 认证头布尔值、阶段/会话/粗 Worker 生命周期重叠分开；无重叠不伪造。10k 托管双 Job 结果见最终 CI，不以本地小样本当生产 SLO。
