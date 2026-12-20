@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {computed, onMounted, onUnmounted, reactive, ref} from 'vue';
+import {computed, nextTick, onMounted, onUnmounted, reactive, ref} from 'vue';
 import {ElMessageBox} from 'element-plus';
 import {Connection, Edit, MoreFilled, Refresh} from '@element-plus/icons-vue';
 import {useRoute,useRouter} from 'vue-router';
@@ -28,6 +28,8 @@ const error = ref('');
 const notice = ref('');
 const editOpen = ref(false);
 const editing = ref<StorageSource>();
+const editorBody = ref<HTMLFormElement|null>(null);
+const editorSaveScroll = ref<number|null>(null);
 const scanSource = ref<StorageSource>();
 const importOpen = ref(false);
 const reviewSource = ref<StorageSource>();
@@ -112,13 +114,34 @@ function clearCredentials() {
   form.secret_access_key = '';
   form.token = '';
 }
+function elementBody(){return editorBody.value?.closest<HTMLElement>('.el-dialog__body')}
+function preserveEditorScroll(position:number){
+  const body=elementBody();
+  if(!body?.isConnected)return;
+  void nextTick(()=>{
+    if(body.isConnected)body.scrollTop=Math.min(position,Math.max(0,body.scrollHeight-body.clientHeight));
+  });
+}
+function changeType(){
+  const position=elementBody()?.scrollTop??0;
+  clearCredentials();
+  preserveEditorScroll(position);
+}
+function rememberEditorSaveScroll(){editorSaveScroll.value=elementBody()?.scrollTop??null}
 function openEditor(source?: StorageSource) {
   editing.value = source;
+  editorSaveScroll.value = null;
   Object.assign(form, freshForm());
   if (source) Object.assign(form, {name: source.name, type: source.type, enabled: source.enabled});
   error.value = '';
   notice.value = '';
   editOpen.value = true;
+  void resetEditorScroll();
+}
+async function resetEditorScroll() {
+  await nextTick();
+  const body = elementBody();
+  if (body) body.scrollTop = 0;
 }
 function closeEditor() {
   clearCredentials();
@@ -160,15 +183,20 @@ async function mutate(url: string, options: RequestInit, label: string, valid: (
 async function save() {
   if (busy.value || loading.value) return;
   const source = editing.value;
+  const editorContainer = elementBody();
+  const readingPosition = editorSaveScroll.value ?? editorContainer?.scrollTop ?? 0;
+  editorSaveScroll.value = null;
   let payload: ReturnType<typeof buildStorageSourcePayload>;
   try {
     payload = buildStorageSourcePayload(form);
   } catch {
     error.value = 'AccessKey 和 Secret 必须同时填写。';
+    preserveEditorScroll(readingPosition);
     return;
   }
   if (!payload.name) {
     error.value = '请输入存储源名称。';
+    preserveEditorScroll(readingPosition);
     return;
   }
   // Omit config on PATCH so existing storage identity and all config fields stay intact.
@@ -180,8 +208,10 @@ async function save() {
       const row = result as Partial<StorageSource>;
       return !!row?.id && (!source || row.id === source.id) && row.name === payload.name;
     });
-  clearCredentials();
-  if (saved) editOpen.value = false;
+  if (saved) {
+    clearCredentials();
+    editOpen.value = false;
+  } else preserveEditorScroll(readingPosition);
 }
 async function testConnection(source: StorageSource) {
   try {
@@ -383,13 +413,13 @@ onUnmounted(() => { scope.abort(); clearCredentials(); });
       </header>
     </section>
     <el-dialog v-model="editOpen" :title="editing ? '编辑存储源' : '新增存储源'" width="min(680px, 94vw)"
-      :close-on-click-modal="!busy" :close-on-press-escape="!busy" :show-close="!busy" @closed="closeEditor">
-      <form class="algorithm-form" @submit.prevent="save">
+      :close-on-click-modal="!busy" :close-on-press-escape="!busy" :show-close="!busy" @opened="resetEditorScroll" @closed="closeEditor">
+      <form ref="editorBody" class="algorithm-form" @submit.prevent="save">
         <fieldset class="storage-form-group">
           <legend>连接与类型</legend>
           <label>名称<el-input v-model="form.name" aria-label="名称" :disabled="busy"/></label>
           <p v-if="nameError" class="storage-field-error" role="alert">{{ error }}</p>
-          <label>类型<el-select v-model="form.type" aria-label="类型" :disabled="!!editing || busy" @change="clearCredentials">
+          <label>类型<el-select v-model="form.type" aria-label="类型" :disabled="!!editing || busy" @change="changeType">
             <el-option v-for="(label, type) in STORAGE_TYPE_LABELS" :key="type" :label="label" :value="type"/>
           </el-select></label>
         </fieldset>
@@ -414,11 +444,15 @@ onUnmounted(() => { scope.abort(); clearCredentials(); });
           <p v-if="credentialError" class="storage-field-error" role="alert">{{ error }}</p>
           <small v-if="editing?.secret_configured">留空表示继续使用原凭据。</small>
         </fieldset>
-        <label class="storage-enabled-field"><el-checkbox v-model="form.enabled" :disabled="editing?.id === 'default_local' || busy">启用该存储源</el-checkbox></label>
+        <div class="storage-enabled-field"><el-checkbox v-model="form.enabled" :disabled="editing?.id === 'default_local' || busy">启用该存储源</el-checkbox></div>
         <el-alert v-if="error&&!nameError&&!credentialError" :title="error" type="error" :closable="false"/>
-        <p><el-button :disabled="busy" @click="editOpen = false">取消</el-button>
-          <el-button native-type="submit" type="primary" :loading="busy" :disabled="loading">保存</el-button></p>
       </form>
+      <template #footer>
+        <div class="storage-editor-actions">
+          <el-button :disabled="busy" @click="editOpen = false">取消</el-button>
+          <el-button type="primary" :loading="busy" :disabled="loading" @mousedown="rememberEditorSaveScroll" @click="save">保存</el-button>
+        </div>
+      </template>
     </el-dialog>
  <StorageRescan v-if="scanSource" :key="scanSource.id" :source="scanSource" :project-id="projectId" :legacy="storageLegacyHref" @close="scanSource = undefined"/>
     <StorageImport v-model="importOpen" :project-id="projectId" :sources="sources" @imported="load"/>
@@ -438,7 +472,11 @@ onUnmounted(() => { scope.abort(); clearCredentials(); });
 .storage-form-group>legend{padding-inline:4px;font-size:12px;font-weight:650;color:var(--ui-text-secondary)}
 .storage-form-group>label{display:grid;gap:5px;min-inline-size:0}
 .storage-field-error{margin:0;font-size:12px;line-height:1.5;color:var(--ui-danger)}
-.storage-enabled-field{display:block;margin:0}
+.storage-enabled-field{display:flex;align-items:center;min-width:0;margin:0}
+.storage-enabled-field :deep(.el-checkbox){display:inline-flex;align-items:center;min-height:22px;white-space:nowrap}
+.storage-enabled-field :deep(.el-checkbox__label){white-space:nowrap;line-height:1.4}
+.storage-editor-actions{display:flex;justify-content:flex-end;align-items:center;gap:8px;width:100%}
+.storage-editor-actions :deep(.el-button+.el-button){margin-inline-start:0}
 .storage-row-actions :deep(.el-button){margin:0}
 .storage-row-actions :deep(.el-button+.el-button){margin-inline-start:0}
 .storage-row-actions :deep(.el-dropdown){flex:none}
