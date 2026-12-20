@@ -25,6 +25,7 @@ from platform_core.storage.import_confirmation import IMPORT_LABEL_CREATION_BLOC
 from platform_core.errors import PlatformError
 from platform_core.labels import active_label_options
 from platform_core.materials import mark_ready
+from platform_core.performance_diagnostics import window as performance_window
 from platform_core.storage import zip_folders
 from platform_core.upload_batches import UploadRequestBusy, apply_decisions
 from platform_core.cleaning_management_contracts import V47CleanReq
@@ -431,12 +432,14 @@ class MaterialIngestionService:
 
     def v19_start_import_job(self, project_id: str, job_id: str, payload: V19ImportStartReq, *, actor='', sign_impact=None):
         # Same-project submit is one atomic operation even across API processes.
-        with FileLock(str(self.dependencies.v19_import_jobs_dir(project_id) / ".enqueue.lock"), timeout=120):
-            # Starting and cancelling share the same per-job fence.  Once a
-            # cancellation request is durable no concurrent tab/process can queue
-            # the job or freeze a new label mapping behind it.
-            with self.dependencies._v19_stop_fence(project_id, job_id):
-                return self._v19_start_import_job_locked(project_id, job_id, payload, actor=actor, sign_impact=sign_impact)
+        with performance_window('v19.confirmed.start_accept',
+                                {'project_id': project_id, 'job_id': job_id, 'upload_id': job_id}):
+            with FileLock(str(self.dependencies.v19_import_jobs_dir(project_id) / ".enqueue.lock"), timeout=120):
+                # Starting and cancelling share the same per-job fence.  Once a
+                # cancellation request is durable no concurrent tab/process can queue
+                # the job or freeze a new label mapping behind it.
+                with self.dependencies._v19_stop_fence(project_id, job_id):
+                    return self._v19_start_import_job_locked(project_id, job_id, payload, actor=actor, sign_impact=sign_impact)
 
     def v19_impact_revisions(self, project_id):
         from .negative_pool import open_negative_pool

@@ -11412,16 +11412,23 @@ def _v19_fifo_queue_position(project_id: str, job_id: str) -> Optional[int]:
     )
 
 
-def _v19_wait_fifo_turn(project_id: str, job_id: str) -> None:
+def _v19_wait_fifo_turn(project_id: str, job_id: str, observed=None) -> None:
     """The earliest *confirmed* durable job runs; an unconfirmed ZIP never blocks."""
     while True:
         _v19_check_stop(project_id, job_id)
         job = v19_read_job(project_id, job_id)
+        if observed is not None:
+            observed['job_reads'] = int(observed.get('job_reads') or 0) + 1
         if str(job.get("status") or "").lower() in {"cancelled", "canceled", "done", "failed"}:
             raise _V19ImportStopped("该 ZIP 导入任务已结束，禁止再次正式写入")
         queue = _v19_fifo_import_jobs(project_id)
+        if observed is not None:
+            observed['polls'] = int(observed.get('polls') or 0) + 1
+            observed['jobs_enumerated'] = int(observed.get('jobs_enumerated') or 0) + len(queue)
         if not queue or str(queue[0].get("id") or "") == str(job_id):
             return
+        if observed is not None:
+            observed['sleeps'] = int(observed.get('sleeps') or 0) + 1
         time.sleep(0.2)
 
 
@@ -11482,6 +11489,7 @@ def _v19_import_worker_impl(project_id: str, dataset_id: str, job_id: str, selec
     job = v19_read_job(project_id, job_id)
     if job.get("status") in {"done", "cancelled", "canceled", "failed"}:
         return
+    fifo_identity = {'project_id': project_id, 'job_id': job_id, 'upload_id': str(job.get('id') or job_id)}
     processing_started = time.time()
     committed = False
     revision_rejected = False
@@ -11496,9 +11504,11 @@ def _v19_import_worker_impl(project_id: str, dataset_id: str, job_id: str, selec
     try:
         # Queue precedence is durable, while FileLock serializes writes across
         # web/worker processes. The former in-process RLock remains in place.
-        _v19_wait_fifo_turn(project_id, job_id)
+        with performance_window("v19.confirmed.fifo_wait", fifo_identity) as observed:
+            _v19_wait_fifo_turn(project_id, job_id, observed)
         with FileLock(str(v19_import_jobs_dir(project_id) / ".formal-import.lock"), timeout=-1), lock:
-            _v19_wait_fifo_turn(project_id, job_id)
+            with performance_window("v19.confirmed.fifo_recheck", fifo_identity) as observed:
+                _v19_wait_fifo_turn(project_id, job_id, observed)
             _v19_check_stop(project_id, job_id)
             _v19_assert_frozen_mapping_targets_active(project_id, frozen_mapping)
             _v50_begin_image_batch(project_id)
@@ -11699,11 +11709,12 @@ def _v19_import_worker_impl(project_id: str, dataset_id: str, job_id: str, selec
                                 # Keep recovery IDs before the original material commit. The
                                 # retry path still verifies each ID against committed provenance.
                                 v19_update_job(project_id, job_id, report=report)
-                            if job.get('impact_required'):
-                                _v50_end_image_batch(save=True, validate_before_write=lambda:
-                                    _v19_assert_import_impact(project_id, job_id, job, folder_plan))
-                            else:
-                                _v50_end_image_batch(save=True)
+                            with performance_window("v19.confirmed.import_write", fifo_identity):
+                                if job.get('impact_required'):
+                                    _v50_end_image_batch(save=True, validate_before_write=lambda:
+                                        _v19_assert_import_impact(project_id, job_id, job, folder_plan))
+                                else:
+                                    _v50_end_image_batch(save=True)
                             committed = True
                     except BaseException:
                         if _v50_active_image_batch(project_id):

@@ -222,7 +222,7 @@ async function checkSpaPreflight(browser, request, origin, info) {
   }
 }
 
-async function measureAction(context, origin, scenario, action, hashPath, ready) {
+async function measureAction(context, origin, scenario, action, hashPath, ready, onRequest = null) {
   const page = await context.newPage();
   const startedAt = Date.now();
   if (action === 'create') {
@@ -262,6 +262,7 @@ async function measureAction(context, origin, scenario, action, hashPath, ready)
     pending.set(request, {scenario, action, method: request.method(), pathname: url.pathname,
       query: url.search, startedAt: Date.now(),
       credentialHeaders: {authorization: Boolean(headers.authorization), cookie: Boolean(headers.cookie)}});
+    if (request.method() === 'GET') onRequest?.();
   });
   page.on('requestfailed', request => {
     const base = pending.get(request);
@@ -352,7 +353,7 @@ async function measureAction(context, origin, scenario, action, hashPath, ready)
     lifecycle, deviceRuntime, samples: samples.sort((a, b) => a.startedAt - b.startedAt)};
 }
 
-async function measureScenario(browser, origin, {projectId, algorithmId}, scenario, {createFirst = false} = {}) {
+async function measureScenario(browser, origin, {projectId, algorithmId}, scenario, {createFirst = false, onRequest = null} = {}) {
   const context = await browser.newContext();
   const actions = [];
   const reads = {
@@ -380,7 +381,7 @@ async function measureScenario(browser, origin, {projectId, algorithmId}, scenar
     },
   };
   for (const name of createFirst ? ['create', 'algorithms', 'tasks'] : ['algorithms', 'tasks', 'create']) {
-    actions.push(await measureAction(context, origin, scenario, name, reads[name].path, reads[name].ready));
+    actions.push(await measureAction(context, origin, scenario, name, reads[name].path, reads[name].ready, onRequest));
   }
   await context.close();
   return actions;
@@ -587,7 +588,56 @@ function finalizeReport(report, logs) {
     v19Scenario.coarse_v19_worker_lifetime_overlap = readOverlapSummary(v19Scenario.actions,
       [{wall_start_ms: info.worker.startedAt, wall_end_ms: info.worker.endedAt, completed: true}]);
     v19Scenario.coarse_v19_worker_lifetime_overlap.notBusinessEvidence = true;
-    v19Scenario.v19_import_write_after_confirmation = null;
+    v19Scenario.v19_confirmed_import = null;
+    if (info.confirmed) {
+      const confirmed = info.confirmed;
+      const serverStandalone = parseWorkerDiagnostics((logs || []).join(''));
+      const confirmedWindowNames = ['v19.confirmed.fifo_wait', 'v19.confirmed.fifo_recheck',
+        'v19.confirmed.import_write'];
+      const standaloneWindows = serverStandalone.windows.filter(window =>
+        window.completed === true && window.identity?.project_id === v19Scenario.projectId
+        && window.identity?.upload_id === info.uploadId && confirmedWindowNames.includes(window.name));
+      const startTrace = confirmed.startServerRequestId ? traces.get(confirmed.startServerRequestId) : null;
+      const startAcceptWindows = (startTrace?.windows || []).filter(window =>
+        window.name === 'v19.confirmed.start_accept' && window.identity?.upload_id === info.uploadId);
+      const windowsFor = name => standaloneWindows.filter(window => window.name === name);
+      const overlapFor = name => readOverlapSummary(confirmed.actions || [], windowsFor(name));
+      const writeWindows = windowsFor('v19.confirmed.import_write');
+      const writeReadActions = (confirmed.writeReadRuns || []).flatMap(run => run.actions || []).filter(action => !action.error);
+      v19Scenario.v19_confirmed_import = {
+        clock_basis: 'epoch-ms server time_ns wall; browser read samples use Node Date.now on the same runner',
+        start_at: confirmed.confirmStartedAt,
+        start_http_trace: startTrace ? {request_id: startTrace.request_id, endpoint: startTrace.endpoint,
+          status_code: startTrace.status_code, total_ms: startTrace.total_ms, headers_ms: startTrace.headers_ms,
+          request_bytes: startTrace.request_bytes, response_bytes: startTrace.response_bytes,
+          sql_cumulative_ms: startTrace.sql_cumulative_ms ?? null, stages_ms: startTrace.stages_ms} : null,
+        start_accept_windows: startAcceptWindows,
+        start_accept_overlap: readOverlapSummary(confirmed.actions || [], startAcceptWindows),
+        confirmed_phase_windows: Object.fromEntries(confirmedWindowNames.map(name =>
+          [name, windowsFor(name)])),
+        confirmed_phase_overlap: Object.fromEntries(confirmedWindowNames.map(name =>
+          [name, overlapFor(name)])),
+        confirmed_write_phase_overlap: readOverlapSummary(writeReadActions, writeWindows),
+        confirmed_write_read_runs: (confirmed.writeReadRuns || []).map(run => ({
+          threshold: run.threshold, phase_progress_at_start: run.phaseProgress, startedAt: run.startedAt,
+          actions: (run.actions || []).map(action => ({action: action.action, error: action.error ?? null,
+            actionableMs: action.actionableMs ?? null, sampleCount: (action.samples || []).length})),
+        })),
+        confirmed_phase_timeline: confirmed.phaseTimeline || [],
+        action_timing_relative_to_confirm_ms: Object.fromEntries((confirmed.actions || []).map(action =>
+          [action.action, action.readyAt != null ? action.readyAt - confirmed.confirmStartedAt : null])),
+        response_timing: {startRequestSeenAt: confirmed.startRequestSeenAt,
+          startResponseAt: confirmed.startResponseAt, startResponseReceivedAt: confirmed.startResponseReceivedAt,
+          startResponseStatus: confirmed.startResponseStatus, terminalSeenAt: confirmed.terminal?.seenAt ?? null},
+        ack: confirmed.ack, terminal: confirmed.terminal,
+        materials_total_before: info.formalWrites?.materialTotal ?? null,
+        materials_total_after: confirmed.materialsTotalAfter,
+        material_list_projected_boxes_total_after: confirmed.materialListProjectedBoxesTotalAfter,
+        confirm_dialog_message: confirmed.confirmDialogMessage,
+        worker_lifetime: 'NOT_APPLICABLE_IN_PROCESS_THREAD: confirmed import runs in an existing in-process v19 thread; only measured stage windows, no fabricated OS process lifetime',
+      };
+      v19Scenario.v19_import_write_after_confirmation = readOverlapSummary(writeReadActions, writeWindows);
+    }
   }
   report.clockBasis = {
     wall: 'epoch milliseconds: browser Date.now and server time_ns()/1e6 on the same runner',
@@ -636,6 +686,21 @@ function finalizeReport(report, logs) {
       coarseWorkerLifetimeOverlap: v19.coarse_v19_worker_lifetime_overlap,
       originalPopup: v19.ingestion.popup,
       formalWrites: v19.ingestion.formalWrites,
+    } : null,
+    v19ConfirmedImport: v19?.v19_confirmed_import ? {
+      startAt: v19.v19_confirmed_import.start_at,
+      terminal: v19.v19_confirmed_import.terminal,
+      materialsTotalAfter: v19.v19_confirmed_import.materials_total_after,
+      materialListProjectedBoxesTotalAfter: v19.v19_confirmed_import.material_list_projected_boxes_total_after,
+      confirmedPhaseWindows: Object.fromEntries(Object.entries(v19.v19_confirmed_import.confirmed_phase_windows || {})
+        .map(([name, rows]) => [name, rows.length])),
+      confirmedPhaseWindowRaw: v19.v19_confirmed_import.confirmed_phase_windows,
+      confirmedPhaseOverlap: v19.v19_confirmed_import.confirmed_phase_overlap,
+      startAcceptOverlap: v19.v19_confirmed_import.start_accept_overlap,
+      writeOverlap: v19.v19_confirmed_import.confirmed_write_phase_overlap,
+      actionTimingRelativeToConfirmMs: v19.v19_confirmed_import.action_timing_relative_to_confirm_ms,
+      responseTiming: v19.v19_confirmed_import.response_timing,
+      confirmDialogMessage: v19.v19_confirmed_import.confirm_dialog_message,
     } : null,
     deviceRuntime: createActions.map(({scenario, action}) => ({scenario,
       status: action?.deviceRuntime?.ok === true && action?.deviceRuntime?.cpuAvailable === true ? 'CPU_DEVICE_RUNTIME_OK' : 'DEVICE_RUNTIME_UNAVAILABLE',
@@ -877,6 +942,8 @@ test('training page reads under idle, real image ingestion and real ZIP Worker e
       '        encoded = io.BytesIO()',
       "        image.save(encoded, format='JPEG', quality=70)",
       "        archive.writestr(f'images/train/{index:04d}.jpg', encoded.getvalue())",
+      "        archive.writestr(f'labels/train/{index:04d}.txt', '0 0.5 0.5 0.2 0.2')",
+      "    archive.writestr('data.yaml', 'train: images/train\\nnames: [fire]\\n')",
       "    archive.writestr('raw-padding.bin', bytes(4 * 1024 * 1024 + 4096))",
       'sys.stdout.buffer.write(out.getvalue())',
     ].join('\n'), String(V19_ZIP_IMAGES)], {maxBuffer: 32 * 1024 * 1024});
@@ -1002,6 +1069,115 @@ test('training page reads under idle, real image ingestion and real ZIP Worker e
     const formalReportPresent = Boolean(jobAfterWorker.report?.imported_images || jobAfterWorker.formal_commit_completed
       || jobAfterWorker.status === 'running' || jobAfterWorker.status === 'done');
     expect(formalReportPresent).toBe(false);
+    const originalLabelButton = selectingPage.getByRole('button', {name: '一键使用原始标签', exact: true});
+    await expect(originalLabelButton).toBeVisible({timeout: 10000});
+    await originalLabelButton.click();
+    const sampleChoice = await selectingPage.evaluate(id => {
+      window.ZipImportRuntime.setSampleKind(id, 'positive');
+      window.ZipImportRuntime.toggleSampleChoice(id, 'positive', 'fire', true);
+      return window.ZipImportRuntime.reviewSnapshot(id)?.sample || null;
+    }, uploadId);
+    expect(sampleChoice?.kind).toBe('positive');
+    expect(sampleChoice?.labels).toContain('fire');
+    // The original user-visible confirmation path, now after selecting.  Start
+    // an independent set of real TrainingCreate business GETs first so the
+    // confirmed worker's actual write window can be observed concurrently.
+    let notifyFirstRead;
+    const firstReadStarted = new Promise(resolve => { notifyFirstRead = resolve; });
+    let firstReadNotified = false;
+    const v19ConfirmedActionsPromise = measureScenario(browser, origin, v19, 'v19-confirmed-import',
+      {createFirst: true, onRequest: () => {
+        if (!firstReadNotified) { firstReadNotified = true; notifyFirstRead(); }
+      }});
+    await firstReadStarted;
+    let confirmDialogMessage = '';
+    let startRequestSeenAt = null;
+    selectingPage.on('request', request => {
+      if (request.method() === 'POST' && new URL(request.url()).pathname
+          === `/api/v19/projects/${v19.projectId}/import/jobs/${uploadId}/start`) startRequestSeenAt = Date.now();
+    });
+    selectingPage.once('dialog', async dialog => {
+      confirmDialogMessage = dialog.message();
+      await dialog.accept();
+    });
+    const confirmButton = selectingPage.locator('[data-zip-confirm-button]:visible').first();
+    await confirmButton.scrollIntoViewIfNeeded();
+    await expect(confirmButton).toBeEnabled({timeout: 30000});
+    const startRequestPromise = selectingPage.waitForRequest(request => request.method() === 'POST'
+      && new URL(request.url()).pathname === `/api/v19/projects/${v19.projectId}/import/jobs/${uploadId}/start`);
+    const startResponsePromise = selectingPage.waitForResponse(response => response.request().method() === 'POST'
+      && new URL(response.url()).pathname === `/api/v19/projects/${v19.projectId}/import/jobs/${uploadId}/start`);
+    const confirmStartedAt = Date.now();
+    await confirmButton.click();
+    await startRequestPromise;
+    const startResponseAt = Date.now();
+    const startResponse = await startResponsePromise;
+    const startResponseReceivedAt = Date.now();
+    expect(startResponse.status(), await startResponse.text()).toBe(200);
+    const startAck = await startResponse.json();
+    expect(startAck.id).toBe(uploadId);
+    expect(startAck.status).toBe('running');
+    let confirmedJob = null;
+    let confirmedJobSeenAt = null;
+    const confirmedPhaseTimeline = [];
+    const pendingWriteReads = [];
+    const writeReadRuns = [];
+    const writeThresholds = [20, 55, 85];
+    for (let index = 0; index < 600; index += 1) {
+      const observed = await v19Api.get(`${v19Base}/import/jobs/${uploadId}`);
+      expect(observed.ok(), await observed.text()).toBe(true);
+      confirmedJob = await observed.json();
+      const phaseProgress = Number(confirmedJob.phase_progress);
+      confirmedPhaseTimeline.push({at: Date.now(), status: confirmedJob.status,
+        phase: confirmedJob.phase || null, progress: confirmedJob.progress ?? null,
+        phaseProgress: Number.isFinite(phaseProgress) ? phaseProgress : null,
+        phaseCompleted: confirmedJob.phase_completed ?? null,
+        phaseTotal: confirmedJob.phase_total ?? null});
+      if (confirmedJob.status === 'running' && confirmedJob.phase === 'ANNOTATION_PARSE'
+          && Number.isFinite(phaseProgress)) {
+        for (const threshold of writeThresholds) {
+          if (phaseProgress < threshold || pendingWriteReads.some(run => run.threshold === threshold)) continue;
+          const startedAt = Date.now();
+          pendingWriteReads.push({threshold, phaseProgress, startedAt,
+            promise: measureScenario(browser, origin, v19, `v19-confirmed-write-${threshold}`,
+              {createFirst: true}).catch(error => [{error: String(error?.message || error), samples: []}])});
+        }
+      }
+      if (['done', 'failed', 'cancelled', 'canceled'].includes(confirmedJob.status)) {
+        confirmedJobSeenAt = Date.now();
+        break;
+      }
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    expect(confirmedJob?.status).toBe('done');
+    for (const run of pendingWriteReads) {
+      writeReadRuns.push({threshold: run.threshold, phaseProgress: run.phaseProgress,
+        startedAt: run.startedAt, actions: await run.promise});
+    }
+    const v19ConfirmedActions = await v19ConfirmedActionsPromise;
+    const confirmedMaterials = await (await v19Api.get(
+      `${origin}/api/v61/projects/${v19.projectId}/materials?reader_view=true&page=1&page_size=48`)).json();
+    expect(confirmedMaterials.total).toBe(V19_ZIP_IMAGES);
+    const confirmedJobReport = confirmedJob.report || {};
+    const v19ConfirmedInfo = {
+      confirmStartedAt, confirmDialogMessage, startRequestSeenAt,
+      startResponseAt, startResponseReceivedAt, startResponseStatus: startResponse.status(),
+      startServerRequestId: startResponse.headers()['x-request-id'] || null,
+      ack: {id: startAck.id, status: startAck.status, phase: startAck.phase || null,
+        progress: startAck.progress ?? null, queue_position: startAck.queue_position ?? null},
+      terminal: {status: confirmedJob.status, phase: confirmedJob.phase || null,
+        progress: confirmedJob.progress ?? null, seenAt: confirmedJobSeenAt,
+        importedImages: confirmedJobReport.imported_images ?? null,
+        annotatedImages: confirmedJobReport.annotated_images ?? null,
+        boxes: confirmedJobReport.boxes ?? null,
+        failed: confirmedJobReport.failed ?? null,
+        skipped: confirmedJobReport.skipped ?? null, error: confirmedJob.error || null},
+      materialsTotalAfter: confirmedMaterials.total,
+      materialListProjectedBoxesTotalAfter: (confirmedMaterials.items || []).reduce((sum, row) => sum + (Number(row.boxes_total) || 0), 0),
+      actions: v19ConfirmedActions,
+      phaseTimeline: confirmedPhaseTimeline,
+      writeReadRuns,
+    };
     const v19Info = {uploadId, uploadStartedAt: v19UploadStartedAt, uploadedParts, uploadFinishedAt: v19UploadFinishedAt,
       complete: {startedAt: completeStartedAt, finishedAt: completeFinishedAt,
         status: completeResponse.status(), job: completeJob},
@@ -1011,6 +1187,7 @@ test('training page reads under idle, real image ingestion and real ZIP Worker e
       worker: {exitCode: v19WorkerRun.code, startedAt: v19WorkerRun.startedAt, endedAt: v19WorkerRun.endedAt,
         stderr: v19WorkerRun.stderr},
       timings: v19Timings, result: v19Result, task: v19Task, jobAfter: jobAfterWorker,
+      confirmed: v19ConfirmedInfo,
       openedOriginalTask,
       popup, jobAfterPopup, formalWrites: {materialTotal: v19Materials.total,
         annotationTotal: (v19Materials.items || []).reduce((sum, row) => sum + (Number(row.boxes_total) || 0), 0),
