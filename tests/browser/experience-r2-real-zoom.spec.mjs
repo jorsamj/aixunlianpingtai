@@ -489,20 +489,79 @@ async function checkMaterialDetailZoom(request, info, zoom) {
     const card = page.locator('.material-card');
     await expect(card).toHaveCount(1);
     await expect(card).toContainText('交通现场_多角度采样_真实缩放素材详情长文件名');
+    const screenPositions = async label => page.evaluate(label => {
+      const rect = element => {
+        if (!element) return null;
+        const bounds = element.getBoundingClientRect();
+        return {left: bounds.left, right: bounds.right, top: bounds.top, bottom: bounds.bottom, width: bounds.width, height: bounds.height};
+      };
+      const dialog = document.querySelector('.material-detail-dialog');
+      const body = dialog?.querySelector('.el-dialog__body');
+      const footer = dialog?.querySelector('.el-dialog__footer');
+      const overlay = dialog?.closest('.el-overlay-dialog');
+      const viewport = window.visualViewport;
+      return {
+        label,
+        scrollX,
+        scrollY,
+        document: {scrollTop: document.documentElement.scrollTop, scrollHeight: document.documentElement.scrollHeight, clientHeight: document.documentElement.clientHeight},
+        visualViewport: viewport ? {offsetTop: viewport.offsetTop, pageTop: viewport.pageTop, height: viewport.height, scale: viewport.scale} : null,
+        background: {
+          main: rect(document.querySelector('main')),
+          materialLibrary: rect(document.querySelector('.material-library')),
+          card: rect(document.querySelector('.material-card')),
+        },
+        overlay: rect(overlay),
+        dialog: rect(dialog),
+        title: rect(dialog?.querySelector('.detail-dialog-title h2')),
+        body: body ? {...rect(body), scrollTop: body.scrollTop, scrollHeight: body.scrollHeight, clientHeight: body.clientHeight} : null,
+        footer: rect(footer),
+        footerButtons: footer ? [...footer.querySelectorAll('button')].map(button => ({text: button.innerText.trim(), ...rect(button)})) : [],
+      };
+    }, label);
+    const positions = [await screenPositions('page-ready')];
     await card.hover();
+    positions.push(await screenPositions('after-hover'));
     const previewButton = card.getByRole('button', {name: `预览 ${filename}`, exact: true});
     await previewButton.click();
     const detail = page.getByRole('dialog', {name: filename, exact: true});
     await expect(detail).toBeVisible({timeout: 30_000});
+    // At Chrome 150% the real viewport screenshot is offset when the background
+    // page is scrolled (observed at the hover/click actions above). The dialog
+    // is fixed and its layout is unchanged; reset only the evidence backdrop.
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await expect.poll(() => page.evaluate(() => scrollY)).toBe(0);
+    positions.push(await screenPositions('opened'));
     await detail.getByRole('tab', {name: '素材信息', exact: true}).click();
     const panel = detail.getByRole('tabpanel', {name: '素材信息', exact: true});
     await expect(panel).toContainText('原始素材');
+    positions.push(await screenPositions('material-info'));
     const technical = panel.locator('.detail-technical').first();
     await technical.locator('summary').filter({hasText: '技术详情'}).click();
     await expect(technical).toContainText('数据集 ID');
+    positions.push(await screenPositions('technical-open'));
     const datasetCopy = panel.getByRole('button', {name: '复制数据集 ID', exact: true});
     await expect(datasetCopy).toBeVisible();
-    await datasetCopy.scrollIntoViewIfNeeded();
+    await datasetCopy.evaluate(target => {
+      const scroller = target.closest('.el-dialog__body');
+      const targetRect = target.getBoundingClientRect();
+      const scrollerRect = scroller.getBoundingClientRect();
+      scroller.scrollTop += targetRect.top - scrollerRect.top - Math.floor((scroller.clientHeight - targetRect.height) / 2);
+    });
+    positions.push(await screenPositions('copy-visible'));
+    writeFileSync(info.outputPath(`material-detail-${Math.round(zoom * 100)}pct-positions.json`), JSON.stringify(positions, null, 2));
+    for(const label of ['opened','material-info','technical-open','copy-visible']){
+      const position=positions.find(item=>item.label===label);
+      expect(position.scrollY,`${label} background window scrollY`).toBe(0);
+      expect(position.document.scrollTop,`${label} document scrollTop`).toBe(0);
+      expect(position.visualViewport.pageTop,`${label} visual viewport pageTop`).toBe(0);
+      expect(position.dialog.top,`${label} dialog top`).toBeGreaterThanOrEqual(-1);
+      expect(position.dialog.bottom,`${label} dialog bottom`).toBeLessThanOrEqual(position.visualViewport.height+1);
+      expect(position.title.top,`${label} title top`).toBeGreaterThanOrEqual(0);
+      expect(position.title.bottom,`${label} title bottom`).toBeLessThanOrEqual(position.visualViewport.height+1);
+      expect(position.footer.top,`${label} footer top`).toBeGreaterThanOrEqual(0);
+      expect(position.footer.bottom,`${label} footer bottom`).toBeLessThanOrEqual(position.visualViewport.height+1);
+    }
     await expect(datasetCopy).toBeInViewport();
     await expect(detail.getByRole('button', {name: '关闭', exact: true})).toBeInViewport();
     await expect(detail.getByRole('button', {name: '标注', exact: true})).toBeInViewport();
@@ -564,6 +623,7 @@ async function checkMaterialDetailZoom(request, info, zoom) {
     await expect(dialog.locator('.el-dialog__headerbtn')).toBeInViewport();
     writeFileSync(info.outputPath(`material-detail-technical-${Math.round(zoom * 100)}pct-zoom-geometry.json`), JSON.stringify(geometry, null, 2));
     await page.screenshot({path: info.outputPath(`experience-r2-material-detail-technical-${Math.round(zoom * 100)}pct-1280x720.png`), animations: 'disabled'});
+    expect(await page.evaluate(() => scrollY)).toBe(0);
     await page.keyboard.press('Escape');
     await expect(detail).toBeHidden();
     await expect(previewButton).toBeFocused();
