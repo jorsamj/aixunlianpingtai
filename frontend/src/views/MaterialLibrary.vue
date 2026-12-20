@@ -180,8 +180,11 @@ function sourceTypeName(value?:string){
 function datasetName(id?:string){
   if(!id)return '未提供';
   const row=datasets.value.find(item=>item.id===id);
-  if(row?.name&&row.name!==id)return row.name;
-  return `数据集识别信息（${id}）`;
+  // Directory names are authoritative for real datasets (including names
+  // equal to their id). Only the synthetic "default" placeholder must never
+  // be presented as a business dataset name.
+  if(row?.name&&(id!=='default'||row.name!=='default'))return row.name;
+  return `数据集${id}（识别信息，未找到可信业务名称）`;
 }
 function dateText(value?:string){
   if(!value)return '未提供';
