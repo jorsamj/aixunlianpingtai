@@ -1,5 +1,7 @@
-import {expect,test,type Page} from '@playwright/test';
-import {resolve} from 'node:path';
+import {chromium,expect,test,type Page} from '@playwright/test';
+import {mkdtempSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join,resolve} from 'node:path';
 import {createHash} from 'node:crypto';
 
 async function assets(page:Page){
@@ -513,4 +515,91 @@ test('conversion selectors preserve source identity and invalidate parameters wh
  await expect(dialog.getByText('服务器正在准备该转换请求，请稍后继续核验。')).toBeVisible();
  expect(lookups).toBe(1);
  expect(created).toHaveLength(1);
+});
+
+function conversionStatusFixture(){
+ const history={...historyPage,total:6,filter_options:{status:['done','running','queued','mystery_state'],target:['rknn'],chip:['rk3588'],precision:['fp16'],csc:['0']},items:[
+  {...deployment,id:'job-success',status:'done',stage:'completed',progress:100,task_status:'SUCCEEDED'},
+  {...deployment,id:'job-progress',status:'running',stage:'converting',progress:62,task_status:'RUNNING'},
+  {...deployment,id:'job-unknown',status:'mystery_state',stage:'mystery_stage',progress:40},
+  {...deployment,id:'job-no-progress',status:'queued',stage:'resource_waiting',progress:null},
+  {...deployment,id:'job-zero',status:'queued',stage:'queued',progress:0},
+  {...deployment,id:'job-missing',status:undefined,stage:undefined,progress:undefined},
+ ]};
+ return history as any;
+}
+
+async function routeConversionStatuses(page:Page,history:any){
+ await page.route('**/api/**',route=>{
+  const url=new URL(route.request().url()),path=url.pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+  if(path==='/api/v42/projects/p/algorithms/a/versions/v/deployments'){
+   expect(url.searchParams.get('asset_view')).toBe('true');
+   expect(url.searchParams.get('page')).toBe('1');
+   expect(url.searchParams.get('page_size')).toBe('20');
+   return route.fulfill({json:history});
+  }
+  return route.fulfill({status:404,json:{detail:'unexpected '+path}});
+ });
+}
+
+test('conversion history shows Chinese execution state and verified stage names with raw evidence kept',async({page},info)=>{
+ await assets(page);
+ const history=conversionStatusFixture();await routeConversionStatuses(page,history);
+ await page.setViewportSize({width:1440,height:900});
+ await page.goto('/app/#/projects/p/algorithms/a/versions/v/conversions?algorithm_name='+encodeURIComponent('算法 A')+'&version_name='+encodeURIComponent('版本 V1'));
+ await expect(page.getByRole('heading',{name:'转换记录与诊断',exact:true})).toBeVisible();
+ const row=id=>page.getByRole('row').filter({hasText:id});
+ await expect(row('job-success').locator('td').nth(2)).toContainText('已完成');
+ const progress=row('job-progress').locator('td').nth(2);
+ await expect(progress.locator('.el-tag')).toHaveText('执行中');
+ await expect(progress).toContainText('转换中 · 62%');
+ const unknown=row('job-unknown').locator('td').nth(2);
+ await expect(unknown.locator('.el-tag')).toHaveText('状态待核验');
+ await expect(unknown.locator('.el-tag')).toHaveAttribute('title','mystery_state');
+ await expect(unknown.locator('span[title="mystery_stage"]')).toHaveText('阶段待核验');
+ await expect(unknown).toContainText('40%');
+ const missingProgress=row('job-no-progress').locator('td').nth(2);
+ await expect(missingProgress).toContainText('等待资源 · 未提供');
+ const zero=row('job-zero').locator('td').nth(2);
+ await expect(zero).toContainText('排队中 · 0%');
+ const missing=row('job-missing').locator('td').nth(2);
+ await expect(missing.locator('.el-tag')).toHaveText('未提供');
+ await expect(missing).toContainText('未提供 · 未提供');
+ await expect(page.getByRole('button',{name:'查看转换job-success详情',exact:true})).toBeVisible();
+ await expect(page.getByRole('button',{name:'更多操作：job-success',exact:true})).toBeVisible();
+ await page.locator('.history-filters .el-select').first().click();
+ await expect(page.getByRole('option',{name:'mystery_state',exact:true})).toBeVisible();
+ await page.getByRole('option',{name:'mystery_state',exact:true}).click();
+ const request=page.waitForRequest(req=>new URL(req.url()).pathname==='/api/v42/projects/p/algorithms/a/versions/v/deployments'&&new URL(req.url()).searchParams.get('status')==='mystery_state');
+ await page.getByRole('button',{name:'查询记录',exact:true}).click();
+ const sent=new URL((await request).url());
+ expect(sent.searchParams.get('asset_view')).toBe('true');expect(sent.searchParams.get('page')).toBe('1');expect(sent.searchParams.get('page_size')).toBe('20');
+ expect(sent.searchParams.get('status')).toBe('mystery_state');
+ await page.screenshot({path:info.outputPath('conversion-history-statuses-1440x900.png'),animations:'disabled'});
+});
+
+test('conversion history row actions stay reachable and row menu opens at real Chrome 150 percent zoom',async({},info)=>{
+ test.setTimeout(60_000);
+ const directory=mkdtempSync(join(tmpdir(),'conversion-history-real-zoom-'));
+ const context=await chromium.launchPersistentContext(join(directory,'profile'),{channel:'chrome',viewport:{width:1280,height:720}});
+ try{
+  const page=context.pages()[0];const settings=await context.newPage();
+  await settings.goto('chrome://settings/appearance',{waitUntil:'domcontentloaded'});
+  await settings.evaluate(value=>chrome.settingsPrivate.setDefaultZoom(value),1.5);
+  await expect.poll(()=>page.evaluate(()=>devicePixelRatio)).toBe(1.5);
+  await expect.poll(async()=>Math.abs(await page.evaluate(()=>innerWidth)-1280/1.5)).toBeLessThan(1);
+  await assets(page);await routeConversionStatuses(page,conversionStatusFixture());
+  await page.goto('http://127.0.0.1:8027/app/#/projects/p/algorithms/a/versions/v/conversions?algorithm_name='+encodeURIComponent('算法 A')+'&version_name='+encodeURIComponent('版本 V1'));
+  await expect(page.getByRole('heading',{name:'转换记录与诊断',exact:true})).toBeVisible({timeout:30000});
+  const menuButton=page.getByRole('button',{name:'更多操作：job-unknown',exact:true});
+  await menuButton.scrollIntoViewIfNeeded();
+  await expect(menuButton).toBeInViewport();
+  await menuButton.click();
+  await expect(page.getByRole('menuitem',{name:'查看详情',exact:true})).toBeVisible();
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(await page.evaluate(()=>innerWidth+1));
+  expect(await page.evaluate(()=>devicePixelRatio)).toBe(1.5);
+  await page.screenshot({path:info.outputPath('conversion-history-row-menu-150pct-1280x720.png'),animations:'disabled'});
+ }finally{await context.close();}
 });
