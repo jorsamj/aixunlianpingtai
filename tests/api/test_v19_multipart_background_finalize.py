@@ -1,5 +1,6 @@
 import io
 import os
+import queue
 import sqlite3
 import subprocess
 import sys
@@ -325,20 +326,37 @@ def test_real_worker_exit_after_entering_merge_recovers_same_task_from_retained_
     })
     old_worker = subprocess.Popen(
         [sys.executable, "task_worker.py", "--data-dir", str(app_module.DATA_DIR),
-         "--roles", "storage", "--once", "--worker-id", "v19-recovery-old-attempt"],
+         "--roles", "storage", "--worker-id", "v19-recovery-old-attempt"],
         cwd=str(repo), env=environment, stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
         encoding="utf-8", errors="replace",
     )
     old_lines = []
+    old_worker_entered_target = False
     try:
         assert old_worker.stderr is not None
-        for line in old_worker.stderr:
+        stderr_lines: queue.Queue[str] = queue.Queue()
+        def read_stderr() -> None:
+            for line in old_worker.stderr:
+                stderr_lines.put(line)
+        reader = threading.Thread(target=read_stderr, daemon=True)
+        reader.start()
+        deadline = time.monotonic() + 90
+        while time.monotonic() < deadline:
+            try:
+                line = stderr_lines.get(timeout=0.5)
+            except queue.Empty:
+                if old_worker.poll() is not None:
+                    break
+                continue
             old_lines.append(line)
-            if '"name":"v19.finalize.merge_begin"' in line:
+            if ('"name":"v19.finalize.merge_begin"' in line
+                    and f'"task_id":"{task_id}"' in line
+                    and f'"upload_id":"{upload_id}"' in line):
+                old_worker_entered_target = True
                 old_worker.kill()
                 break
-        else:
+        if not old_worker_entered_target:
             raise AssertionError("Worker exited before entering real merge: " + "".join(old_lines)[-3000:])
         assert old_worker.wait(timeout=15) != 0
     finally:
@@ -380,12 +398,29 @@ def test_real_worker_exit_after_entering_merge_recovers_same_task_from_retained_
     remaining = expiry.timestamp() - time.time()
     if remaining > 0:
         time.sleep(remaining + 0.6)
-    successor = subprocess.run(
+    successor = subprocess.Popen(
         [sys.executable, "task_worker.py", "--data-dir", str(app_module.DATA_DIR),
-         "--roles", "storage", "--once", "--worker-id", "v19-recovery-next-attempt"],
-        cwd=str(repo), env=environment, text=True, capture_output=True, check=False, timeout=90,
+         "--roles", "storage", "--worker-id", "v19-recovery-next-attempt"],
+        cwd=str(repo), env=environment, stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
-    assert successor.returncode == 0, successor.stderr[-3000:]
+    recovery_deadline = time.monotonic() + 90
+    successor_exited = False
+    try:
+        while time.monotonic() < recovery_deadline:
+            candidate = artifacts.read_json(task_id, "finalize/result.json", default=None)
+            if isinstance(candidate, dict) and candidate.get("attempt") == 2:
+                break
+            if successor.poll() is not None:
+                successor_exited = True
+                break
+            time.sleep(0.1)
+    finally:
+        if successor.poll() is None:
+            successor.kill()
+            successor.wait(timeout=15)
+    if successor_exited:
+        raise AssertionError(f"recovery Worker exited before attempt 2 result: code={successor.returncode}")
     recovered = repository.get(task_id)
     assert recovered is not None and recovered.status is TaskStatus.AWAITING_CONFIRMATION
     assert recovered.attempt == 2 and recovered.task_id == task_id
