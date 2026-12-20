@@ -308,7 +308,7 @@ jobs:
           grep -Fq 'REVIEW_ANNOTATIONS_MEMBER = "yolo/annotations.jsonl"' platform_core/remote_material_import.py
           grep -Fq 'def _commit_yolo_review_annotations' platform_core/remote_material_import.py
           grep -Fq 'store.annotation_batch(states, boxes, issues)' platform_core/remote_material_import.py
-          grep -Fq "annotations = AnnotationRepository" platform_core/storage/import_tasks.py
+          grep -Eq "annotations = (AnnotationRepository|open_annotation_repository)" platform_core/storage/import_tasks.py
           grep -Fq 'with label_governance_fence(project_path):' platform_core/storage/import_tasks.py
           grep -Fq '_confirmed_import_label_ids' platform_core/storage/import_tasks.py
           grep -Fq 'test_confirmed_import_rechecks_label_governance_before_material_commit' tests/integration/test_storage_import_worker.py
