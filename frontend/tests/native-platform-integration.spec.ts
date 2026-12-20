@@ -156,3 +156,58 @@ test('auto sync and publish switches save with rollback on failure',async({page}
  await expect(autoPublish).not.toHaveClass(/is-checked/);
  await expect(page.getByText(/外部平台暂时不可用/)).toBeVisible();
 });
+
+test('delivery mapping editor uses business identity and keeps revision and bindings in the save contract',async({page},info)=>{
+ await page.route('**/app/**',route=>{
+  const name=new URL(route.request().url()).pathname.slice('/app/'.length)||'index.html';
+  return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'});
+ });
+ let savedConfig:any={
+  publish_original_model:true,mapping_revision:7,mapping_history:[],version_list_by_product:'/api/products',weight_list_by_version:'/api/weights',updated_at:'2026-12-21T00:00:00Z',
+  target_mappings:{'vendor:vendor-long':{compute_platform_id:'cp-1',chip_code:'rk3588',chip_mappings:{'local-chip-1':'remote-env-1'},enabled:true}},
+ };
+ const publishPayload=()=>({ok:true,config:savedConfig,storage_sources:[],compute_platforms:[{computePlatformId:'cp-1',computePlatformName:'华东生产算力环境'}],
+   chip_dictionary:{targets:['rk3588','ascend910b']},local_catalog:{revision:4,vendors:[{id:'vendor-long',name:'华东生产巡检平台'}],chips:[{id:'local-chip-1',name:'本地 RK3588',vendor_id:'vendor-long',sdk_code:'rknn',enabled:true}]},
+   mapping_diagnostics:{vendors:{'vendor-long':{status:'BOUND',reason:'隔离已绑定'}}}});
+ let mappingSave:any=null;
+ await page.route('**/api/**',async route=>{
+  const request=route.request(),url=new URL(request.url()),path=url.pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'}]});
+  if(path==='/api/v63/external-algorithm-platform/config')return route.fulfill({json:{ok:true,config:{provider:'CHANG_LIAN',provider_name:'新畅联',base_url:'https://external.invalid',mode:'manual',enabled:true,sync_enabled:false,publish_enabled:true,last_synced_at:null,endpoints:{}}}});
+  if(path==='/api/v64/external-publish/config'){
+   if(request.method()==='PUT'){mappingSave=request.postDataJSON();savedConfig={...savedConfig,mapping_revision:mappingSave.expected_revision+1,target_mappings:mappingSave.target_mappings};return route.fulfill({json:publishPayload()});}
+   if(request.method()==='GET')return route.fulfill({json:publishPayload()});
+  }
+  if(path==='/api/v63/external-algorithm-platform/interaction-logs/summary')return route.fulfill({json:{ok:true,summary:{hours:24,total:0,success:0,failed:0,unknown:0,avg_duration_ms:0}}});
+  if(path==='/api/v63/external-algorithm-platform/interaction-logs')return route.fulfill({json:{ok:true,items:[]}});
+  if(path==='/api/v63/external-algorithm-platform/sync-history')return route.fulfill({json:{ok:true,items:[]}});
+  if(path==='/api/v63/external-algorithm-platform/projects/p/external-weights/status')return route.fulfill({json:{ok:true,project_id:'p',storage_configured:false,counts:{},items:[]}});
+  if(path==='/api/v12/projects/p/publish/pending')return route.fulfill({json:{ok:true,items:[],total:0,page:1,page_size:20,has_next:false}});
+  return route.fulfill({status:404,json:{detail:'unexpected '+path}});
+ });
+ await page.setViewportSize({width:1440,height:900});
+ await page.goto('/app/#/projects/p/platform-integration?section=publish');
+ const navigation=page.getByRole('navigation',{name:'平台对接分区'});
+ await navigation.getByRole('button',{name:'发布与对账',exact:true}).click();
+ await expect(page.getByRole('heading',{name:'交付映射配置',exact:true})).toBeVisible({timeout:30000});
+ const row=page.locator('.el-table__row').filter({hasText:'华东生产巡检平台'}).first();
+ await expect(row).toBeVisible();
+ await expect(row).toContainText('已启用');
+ await row.getByRole('button',{name:'编辑目标',exact:true}).click();
+ const dialog=page.getByRole('dialog',{name:'编辑交付映射',exact:true});
+ await expect(dialog).toBeVisible();
+ await expect(dialog).toContainText('华东生产巡检平台');
+ await expect(dialog).not.toContainText('保存时携带当前 revision');
+ await expect(dialog).toContainText('华东生产算力环境');
+ await expect(dialog.getByText('本地 RK3588',{exact:false})).toBeVisible();
+ await dialog.getByText('技术标识',{exact:true}).click();
+ await expect(dialog).toContainText('vendor:vendor-long');
+ await dialog.getByRole('button',{name:'高级 JSON',exact:true}).click();
+ await expect(dialog.getByRole('textbox',{name:'芯片绑定 JSON',exact:true})).toHaveValue(/"local-chip-1": "remote-env-1"/);
+ await page.screenshot({path:info.outputPath('platform-delivery-mapping-edit-1440x900.png'),animations:'disabled'});
+ await dialog.getByRole('button',{name:'保存映射',exact:true}).click();
+ await expect(dialog).toBeHidden();
+ expect(mappingSave).toMatchObject({expected_revision:7,expected_catalog_revision:4,target_mappings:{'vendor:vendor-long':{compute_platform_id:'cp-1',chip_code:'rk3588',chip_mappings:{'local-chip-1':'remote-env-1'},enabled:true}}});
+ await expect(page.getByText('映射 vendor:vendor-long 的目标与芯片编码已保存。')).toBeVisible();
+});
