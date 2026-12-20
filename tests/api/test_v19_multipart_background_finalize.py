@@ -333,6 +333,7 @@ def test_real_worker_exit_after_entering_merge_recovers_same_task_from_retained_
     )
     old_lines = []
     old_worker_entered_target = False
+    target_merge_line = ""
     try:
         assert old_worker.stderr is not None
         stderr_lines: queue.Queue[str] = queue.Queue()
@@ -354,6 +355,7 @@ def test_real_worker_exit_after_entering_merge_recovers_same_task_from_retained_
                     and f'"task_id":"{task_id}"' in line
                     and f'"upload_id":"{upload_id}"' in line):
                 old_worker_entered_target = True
+                target_merge_line = line
                 old_worker.kill()
                 break
         if not old_worker_entered_target:
@@ -363,10 +365,10 @@ def test_real_worker_exit_after_entering_merge_recovers_same_task_from_retained_
         if old_worker.poll() is None:
             old_worker.kill()
             old_worker.wait(timeout=15)
-    merge_begin = next(line for line in old_lines if "v19.finalize.merge_begin" in line)
-    assert f'"task_id":"{task_id}"' in merge_begin
-    assert f'"upload_id":"{upload_id}"' in merge_begin
-    assert f'"project_id":"{project["id"]}"' in merge_begin
+    assert target_merge_line
+    assert f'"task_id":"{task_id}"' in target_merge_line
+    assert f'"upload_id":"{upload_id}"' in target_merge_line
+    assert f'"project_id":"{project["id"]}"' in target_merge_line
     old_attempt = repository.get(task_id)
     assert old_attempt is not None and old_attempt.status is TaskStatus.RUNNING
     assert old_attempt.attempt == 1 and old_attempt.worker_id == "v19-recovery-old-attempt"
