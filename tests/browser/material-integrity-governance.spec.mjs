@@ -336,6 +336,16 @@ test('filtered anomaly selection, protected preview, aspect ratios and mobile re
   }
   const first=page.locator('.material-integrity47-plan .material-integrity47-image').first();
   await first.scrollIntoViewIfNeeded();
+  const pending=page.locator('.material-integrity47-plan .material-integrity47-summary b').filter({hasText:'待核验'});
+  await expect(pending).toHaveText('待核验 / 待核验');
+  const pendingLayout=await pending.evaluate(el=>{
+    const range=document.createRange();range.selectNodeContents(el);
+    const card=el.closest('.material-integrity47-summary>div')?.getBoundingClientRect();
+    return {lines:new Set([...range.getClientRects()].filter(rect=>rect.width>0).map(rect=>Math.round(rect.top))).size,
+      text:el.textContent?.trim(),right:el.getBoundingClientRect().right,cardRight:card?.right??0};
+  });
+  expect(pendingLayout.lines).toBe(1);
+  expect(pendingLayout.right).toBeLessThanOrEqual(pendingLayout.cardRight+1);
   await page.screenshot({path:path.join(dir,'frozen-preview-mobile.png')});
   const brokenPattern='**'+previews[0].content_url+'?isolated_failure=*';
   await page.route(brokenPattern,route=>route.fulfill({status:404,body:'isolated missing object'}));

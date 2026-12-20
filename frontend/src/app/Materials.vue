@@ -11,6 +11,7 @@ import type {MaterialContext,MaterialFilters,MaterialHistory,MaterialMemory} fro
 import {request} from './http';
 import {readWorkspaceSession,useWorkspace,workspaceActorKey} from './main';
 import {safeReturnHref} from '../views/native-workspace';
+import {legacyUrl} from './navigation';
 import {aiSelectionFilters,freezeAiMaterialsFiltered,newAiSelectionRequestId,readAiSelectionReceipt,type AiSelectionReceipt} from '../api/ai-annotation-create';
 import {clearAiSelectionJournal,filteredJournalMatchesReceipt,isDefiniteAiSelectionRejection,readAiSelectionJournal,rememberVerifiedSelectionReceipt,sameAiSelectionFilters,saveAiSelectionJournal,type AiFilteredSelectionJournal} from '../api/ai-selection-journal';
 import {browseError} from '../api/model-browse';
@@ -29,6 +30,9 @@ onBeforeUnmount(()=>controller.abort());
 const projectId=String(route.params.projectId);
 const workspace=useWorkspace(),actorKey=workspace.actorKey;
 const aiCreateOpen=computed({get:()=>route.query.create==='1',set:open=>{if(!open)closeAiCreate()}});
+const auditChoiceOpen=ref(false), auditNavigating=ref(false);
+const moreActionsButton=ref<{$el?:HTMLElement}|null>(null);
+const integrityHref=computed(()=>legacyUrl(projectId,'数据集','','','material-integrity'));
 const compactMedia=window.matchMedia('(max-width: 600px)');
 const compact=ref(compactMedia.matches);
 function updateCompact(event:MediaQueryListEvent){compact.value=event.matches}
@@ -497,8 +501,21 @@ function moreAction(command:string){
   if(command==='labels'){void locationFor('material-labels');return}
   if(command==='governance'){openGovernance('usage');return}
   if(command==='quality'){void locationFor('material-clean');return}
-  if(command==='audit'){void router.push({name:'quality-centre',params:{projectId},query:{tab:'audit',back:materialBack.value,...(returnToHref.value?{returnTo:returnToHref.value}:{})}});return}
+  if(command==='audit'){auditChoiceOpen.value=true;return}
   if(command==='clear-project'){library.value?.openClearProject()}
+}
+function focusMoreActions(){
+  if(auditNavigating.value){auditNavigating.value=false;return}
+  const button=moreActionsButton.value?.$el;
+  if(button instanceof HTMLElement&&button.isConnected)button.focus();
+}
+function openIntegrityMaterialAudit(){
+  auditNavigating.value=true;auditChoiceOpen.value=false;
+  window.location.assign(integrityHref.value);
+}
+function openSmartAnalysis(){
+  auditNavigating.value=true;auditChoiceOpen.value=false;
+  void router.push({name:'quality-centre',params:{projectId},query:{tab:'audit',back:materialBack.value,...(returnToHref.value?{returnTo:returnToHref.value}:{})}});
 }
 onMounted(()=>{
   refreshAiFreezeJournal();
@@ -513,7 +530,7 @@ onMounted(()=>{
       <div class="material-action-group" role="group" aria-label="素材操作">
         <el-button type="primary" :icon="Upload" @click="openUploadDialog">上传素材</el-button>
         <el-dropdown trigger="click" placement="bottom-end" popper-class="material-more-menu" @command="moreAction">
-          <el-button>更多操作<el-icon class="el-icon--right"><ArrowDown/></el-icon></el-button>
+          <el-button ref="moreActionsButton">更多操作<el-icon class="el-icon--right"><ArrowDown/></el-icon></el-button>
           <template #dropdown>
             <el-dropdown-menu>
               <el-dropdown-item command="upload-tasks">上传任务</el-dropdown-item>
@@ -570,6 +587,20 @@ onMounted(()=>{
     <template #footer><el-button @click="closeUploadDialog">关闭</el-button></template>
   </el-dialog>
   <AiCreateDialog v-model="aiCreateOpen"/>
+  <el-dialog v-model="auditChoiceOpen" title="质量与完整性审计" width="min(560px,calc(100vw - 32px))" align-center append-to-body
+    class="material-audit-choice-dialog" :close-on-click-modal="false" @closed="focusMoreActions">
+    <div class="audit-entry-options" role="group" aria-label="质量与完整性审计入口">
+      <button type="button" class="audit-entry-option" aria-label="重复与异常素材" @click="openIntegrityMaterialAudit">
+        <strong>重复与异常素材</strong>
+        <span>查看重复、缺失和异常素材及处理范围。</span>
+      </button>
+      <button type="button" class="audit-entry-option" aria-label="智能分析" @click="openSmartAnalysis">
+        <strong>智能分析</strong>
+        <span>查看只读分析候选并人工复核。</span>
+      </button>
+    </div>
+    <template #footer><el-button @click="auditChoiceOpen=false">取消</el-button></template>
+  </el-dialog>
 </template>
 
 <style scoped>
@@ -586,6 +617,12 @@ onMounted(()=>{
 .upload-panel{min-inline-size:0;padding-top:2px}
 .upload-panel-zip{border:1px solid var(--ui-border-soft);border-radius:var(--ui-radius-panel);padding:12px}
 .upload-fixed-location{margin:0 0 10px;font-size:12px;color:var(--workspace-muted)}
+.audit-entry-options{display:grid;gap:10px}
+.audit-entry-option{display:grid;gap:4px;width:100%;padding:13px 15px;border:1px solid var(--ui-border-soft);border-radius:var(--ui-radius-control);background:var(--workspace-surface,#fff);color:var(--ui-text);font:inherit;text-align:left;cursor:pointer}
+.audit-entry-option:hover{border-color:var(--ui-primary);background:var(--ui-action-neutral-hover)}
+.audit-entry-option:focus-visible{outline:2px solid var(--ui-focus);outline-offset:2px}
+.audit-entry-option strong{font-size:14px;font-weight:650}
+.audit-entry-option span{font-size:12.5px;line-height:1.55;color:var(--ui-text-secondary)}
 </style>
 <style>
 .material-more-menu .danger-item{color:var(--el-color-danger)}

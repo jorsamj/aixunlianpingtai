@@ -305,3 +305,127 @@ test('R2 Vue material detail keeps a long trusted filename and technical dataset
   await page.keyboard.press('Escape');
   await expect(detail).toBeHidden();
 });
+
+test('material audit entry separates integrity and smart analysis without writes and restores material state', async ({page, request}, info) => {
+  test.setTimeout(240_000);
+  const created = await request.post('/api/projects', {data: {name: '素材审计真实入口回归', labels: []}});
+  expect(created.ok(), await created.text()).toBe(true);
+  const projectId = (await created.json()).id;
+  const png = image('#5079bc');
+  for (let index = 0; index < 49; index++) {
+    const uploaded = await request.post(`/api/projects/${projectId}/images`, {multipart: {dataset_id: 'default', files: {
+      name: `state-${String(index + 1).padStart(2, '0')}.png`, mimeType: 'image/png', buffer: png,
+    }}});
+    expect(uploaded.ok(), await uploaded.text()).toBe(true);
+  }
+  await page.route('**/api/v53/bootstrap/snapshot**', async route => {
+    const url = new URL(route.request().url());
+    url.searchParams.set('preferred_project_id', projectId);
+    await route.fallback({url: url.toString()});
+  });
+
+  const returnTo = `/projects/${projectId}/overview`;
+  await page.setViewportSize({width: 1440, height: 900});
+  await page.goto(`/app/#/projects/${projectId}/materials?returnTo=${encodeURIComponent(returnTo)}`);
+  await expect(page.locator('.material-card')).toHaveCount(48);
+  const search = page.getByLabel('素材名称', {exact: true});
+  const filtered = page.waitForResponse(response => response.ok() && new URL(response.url()).searchParams.get('query') === 'state-');
+  await search.fill('state-');
+  await search.press('Enter');
+  await filtered;
+  await page.getByRole('button', {name: '第 2 页', exact: true}).click();
+  await expect(page.locator('.material-card')).toHaveCount(1);
+  await page.getByRole('button', {name: '列表', exact: true}).click();
+  const row = page.locator('.material-list-row').first();
+  await expect(row).toBeVisible();
+  await row.hover();
+  await row.locator('.el-checkbox').click();
+  await expect(page.getByRole('region', {name: '已选素材操作'})).toContainText('已选 1 张');
+  const originalUrl = page.url();
+  const before = await page.evaluate(() => ({search: document.querySelector('input[aria-label="素材名称"]')?.value}));
+  expect(before.search).toBe('state-');
+
+  const writes = [];
+  page.on('request', request => {
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method())) writes.push(`${request.method()} ${new URL(request.url()).pathname}`);
+  });
+  const more = page.locator('.material-action-group').getByRole('button', {name: '更多操作', exact: true});
+  async function openAuditDialog() {
+    await more.click();
+    await page.getByRole('menuitem', {name: '质量与完整性审计', exact: true}).click();
+    const dialog = page.getByRole('dialog', {name: '质量与完整性审计', exact: true});
+    await expect(dialog).toBeVisible();
+    return dialog;
+  }
+  let dialog = await openAuditDialog();
+  await expect(dialog.getByRole('button', {name: '重复与异常素材', exact: true})).toContainText('查看重复、缺失和异常素材及处理范围。');
+  await expect(dialog.getByRole('button', {name: '智能分析', exact: true})).toContainText('查看只读分析候选并人工复核。');
+  await expect(dialog).not.toContainText('正式标注');
+  await dialog.getByRole('button', {name: '取消', exact: true}).click();
+  await expect(dialog).toBeHidden();
+  await expect(more).toBeFocused();
+  expect(page.url()).toBe(originalUrl);
+  await expect(page.locator('.material-list-row')).toHaveCount(1);
+  await expect(page.locator('.material-list-row input[type="checkbox"]')).toBeChecked();
+  await expect(page.getByRole('region', {name: '已选素材操作'})).toContainText('已选 1 张');
+  await expect(search).toHaveValue('state-');
+  await expect(page.locator('.material-bottom-dock')).toContainText('第 2 / 2 页');
+  expect(writes).toEqual([]);
+
+  dialog = await openAuditDialog();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await expect(more).toBeFocused();
+  expect(page.url()).toBe(originalUrl);
+  expect(writes).toEqual([]);
+  dialog = await openAuditDialog();
+  await dialog.locator('.el-dialog__headerbtn').click();
+  await expect(dialog).toBeHidden();
+  await expect(more).toBeFocused();
+  expect(page.url()).toBe(originalUrl);
+
+  dialog = await openAuditDialog();
+  const legacyNavigation = page.waitForURL(url => url.pathname === '/' && url.hash === '');
+  await dialog.getByRole('button', {name: '重复与异常素材', exact: true}).click();
+  await legacyNavigation;
+  const legacy = page.locator('#modal:not(.hidden)');
+  await expect(legacy).toContainText('重复与异常素材', {timeout: 30000});
+  await expect(legacy).toContainText('尚未运行素材完整性审计');
+  await expect.poll(() => page.evaluate(() => state.project?.id)).toBe(projectId);
+  expect(writes).toEqual([]);
+  await page.screenshot({path: info.outputPath('material-audit-integrity-entry.png'), animations: 'disabled'});
+
+  await page.goBack();
+  await expect(page).toHaveURL(originalUrl);
+  await expect(page.locator('.material-results.list')).toBeVisible();
+  await expect(page.locator('.material-list-row')).toHaveCount(1);
+  await expect(page.locator('.material-list-row input[type="checkbox"]')).toBeChecked();
+  await expect(page.getByRole('region', {name: '已选素材操作'})).toContainText('已选 1 张');
+  await expect(search).toHaveValue('state-');
+  await expect(page.locator('.material-bottom-dock')).toContainText('第 2 / 2 页');
+  await expect.poll(()=>writes.length).toBe(1);
+  expect(writes).toEqual([`POST /api/v60/projects/${projectId}/annotation-selections/summary`]);
+  const restoreWrites=writes.slice();
+
+  dialog = await openAuditDialog();
+  const smart = page.waitForURL(url => {
+    if (url.pathname !== '/app/') return false;
+    const hash=url.hash.slice(1),at=hash.indexOf('?');
+    return at>=0 && hash.startsWith(`/projects/${projectId}/quality`) && new URLSearchParams(hash.slice(at+1)).get('tab') === 'audit';
+  });
+  await dialog.getByRole('button', {name: '智能分析', exact: true}).click();
+  await smart;
+  const smartUrl = new URL(page.url());
+  const smartHash = smartUrl.hash.slice(1);
+  const smartQueryAt = smartHash.indexOf('?');
+  const smartPath = smartQueryAt >= 0 ? smartHash.slice(0, smartQueryAt) : smartHash;
+  const smartParams = new URLSearchParams(smartQueryAt >= 0 ? smartHash.slice(smartQueryAt + 1) : '');
+  expect(smartPath).toBe(`/projects/${projectId}/quality`);
+  expect(smartParams.get('tab')).toBe('audit');
+  expect(smartParams.get('back')).toBe(new URL(originalUrl).hash.slice(1));
+  expect(smartParams.get('returnTo')).toBe(returnTo);
+  await expect(page.locator('.smart-audit')).toBeVisible();
+  await expect(page.getByRole('tab', {name: '智能审计', exact: true})).toHaveAttribute('aria-selected', 'true');
+  expect(writes).toEqual(restoreWrites);
+  expect(writes.filter(entry=>/material-integrity|smart-material-audit|data-quality|material-batches|annotations|images|cleaning/.test(entry))).toEqual([]);
+});

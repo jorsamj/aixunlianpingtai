@@ -637,3 +637,81 @@ for (const zoom of [1.25, 1.5]) {
     await checkMaterialDetailZoom(request, info, zoom);
   });
 }
+
+async function checkSmartAuditZoom(request, info, zoom) {
+  test.setTimeout(120_000);
+  const created=await request.post('/api/projects',{data:{name:`素材审计真实缩放 ${zoom}`}});
+  expect(created.ok()).toBe(true);
+  const projectId=(await created.json()).id;
+  const origin=new URL((await request.get('/api/health')).url()).origin;
+  const directory=mkdtempSync(join(tmpdir(),'material-audit-real-chrome-zoom-'));
+  let context;
+  try {
+    context=await chromium.launchPersistentContext(join(directory,'profile'),{channel:'chrome',viewport:{width:1280,height:720}});
+    const page=context.pages()[0];
+    const settings=await context.newPage();
+    await settings.goto('chrome://settings/appearance',{waitUntil:'domcontentloaded'});
+    await settings.evaluate(value=>chrome.settingsPrivate.setDefaultZoom(value),zoom);
+    await expect.poll(()=>page.evaluate(()=>devicePixelRatio)).toBe(zoom);
+    await expect.poll(async()=>Math.abs(await page.evaluate(()=>innerWidth)-1280/zoom)).toBeLessThan(1);
+
+    const taskId='smart_'+'b'.repeat(32);
+    const issue={issue_id:'issue-one',image_id:'image-one',related_image_id:null,issue_type:'suspected_annotation',review_token:'token-one',stale:false,review_valid:false,requires_confirmation:true,evidence:{possible_missing:1,reason:'模型与GT存在差异，仅为疑似问题，需人工复核'},inputs:{'image-one':{filename:'zoom-audit.png',gt_boxes:[{label:'object',class_id:0,x1:5,y1:5,x2:40,y2:45}],pred_boxes:[{label:'object',class_id:0,x1:55,y1:20,x2:90,y2:70}]}}};
+    const task={id:taskId,task_id:taskId,project_id:projectId,operation:'SMART_AUDIT',status:'SUCCEEDED',attempt:2,result_ready:true,processed:120,total:120,updated_at:'2026-12-20T03:00:00Z',smart_audit_progress:null,error_examples:[]};
+    let creates=0;
+    await page.route('**/api/v53/bootstrap/snapshot**',async route=>{const url=new URL(route.request().url());url.searchParams.set('preferred_project_id',projectId);await route.fallback({url:url.toString()});});
+    await page.route(new RegExp(`/api/v62/projects/${projectId}/smart-material-audit/status$`),route=>route.fulfill({json:{enabled:true,max_images:1000,message:'隔离分析可用',feature:'visual'}}));
+    await page.route(new RegExp(`/api/v62/projects/${projectId}/smart-material-audit/estimate$`),route=>route.fulfill({json:{operation:'SMART_AUDIT',count:120,max_images:1000,selection_spec:{scope:'FILTERED',filters:{},repository_revision:1}}}));
+    await page.route(new RegExp(`/api/v62/projects/${projectId}/smart-material-audit(?:\\?|$)`),route=>{
+      if(route.request().method()!=='POST')return route.fallback();
+      creates++;
+      return route.fulfill({status:202,json:task});
+    });
+    await page.route(new RegExp(`/api/v62/projects/${projectId}/material-batches/${taskId}(?:\\?|$)`),route=>route.fulfill({json:task}));
+    await page.route(new RegExp(`/api/v62/projects/${projectId}/smart-material-audit/${taskId}/findings\\?`),route=>route.fulfill({json:{task_id:taskId,project_id:projectId,items:[issue],total:1,offset:0,limit:25,generation:2,review_counts:{confirmed_issue:0},checks:{mistakenness:{status:'not_checked',reason:'无可信预测'}},annotation_summary:{suspected_images:1,possible_missing_boxes:1,possible_spurious_boxes:0,annotation_not_checked_images:119}}}));
+    await page.route(new RegExp(`/api/v62/projects/${projectId}/smart-material-audit/${taskId}/findings/issue-one(?:\\?|$)`),route=>route.fulfill({json:{...issue,generation:2}}));
+    await page.route(/\/api\/v61\/projects\/[^/]+\/materials\/image-one\/content(?:\/thumbnail)?(?:\?.*)?$/,route=>route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="160" height="112"><rect width="160" height="112" fill="#cbd5e1"/><rect x="5" y="5" width="35" height="40" fill="#93c5fd"/><rect x="55" y="20" width="35" height="50" fill="#fca5a5"/></svg>'}));
+
+    await page.goto(`${origin}/app/#/projects/${projectId}/quality?tab=audit&back=${encodeURIComponent(`/projects/${projectId}/materials`)}`);
+    await expect(page.locator('.smart-audit')).toBeVisible({timeout:30000});
+    await page.getByRole('button',{name:'预览分析范围',exact:true}).click();
+    await expect(page.locator('.audit-scope-copy')).toContainText('本次范围 120 张');
+    page.once('dialog',dialog=>dialog.accept());
+    await page.getByRole('button',{name:'创建只读分析',exact:true}).click();
+    await expect(page.locator('.audit-results')).toBeVisible();
+    expect(creates).toBe(1);
+    await page.getByRole('button',{name:'读取候选',exact:true}).click();
+    await expect(page.locator('.audit-row')).toHaveCount(1);
+    await page.locator('.audit-row').first().click();
+    await expect.poll(()=>page.locator('.audit-images img').first().evaluate(image=>image.complete&&image.naturalWidth)).toBe(160);
+    await expect(page.locator('.audit-images .box-layer rect')).toHaveCount(2);
+
+    const geometry=await page.evaluate(()=>{
+      const root=document.querySelector('.smart-audit'),detail=document.querySelector('.audit-detail'),review=document.querySelector('.audit-review-actions'),image=document.querySelector('.audit-images figure');
+      if(!root||!detail||!review||!image)throw new Error('missing zoom audit geometry');
+      const rect=element=>{const value=element.getBoundingClientRect();return {left:value.left,right:value.right,top:value.top,bottom:value.bottom,width:value.width,height:value.height}};
+      return {viewport:{width:innerWidth,height:innerHeight,dpr:devicePixelRatio},document:{scrollWidth:document.documentElement.scrollWidth,clientWidth:document.documentElement.clientWidth,scrollHeight:document.documentElement.scrollHeight},
+        root:{scrollWidth:root.scrollWidth,clientWidth:root.clientWidth},detail:rect(detail),image:rect(image),review:rect(review),
+        reviewInsideDetail:rect(review).left>=rect(detail).left-1&&rect(review).right<=rect(detail).right+1,
+        reviewVisibleBeforeScroll:rect(review).top>=0&&rect(review).bottom<=innerHeight,
+        loadedImage:{complete:document.querySelector('.audit-images img')?.complete,naturalWidth:document.querySelector('.audit-images img')?.naturalWidth},gtRects:document.querySelectorAll('.audit-images .box-layer rect').length};
+    });
+    writeFileSync(info.outputPath('smart-audit-vue-150pct-zoom-geometry.json'),JSON.stringify(geometry,null,2));
+    expect(geometry.viewport.dpr).toBe(zoom);
+    expect(geometry.document.scrollWidth).toBeLessThanOrEqual(geometry.viewport.width+1);
+    expect(geometry.root.scrollWidth).toBeLessThanOrEqual(geometry.root.clientWidth+1);
+    expect(geometry.reviewInsideDetail).toBe(true);
+    expect(geometry.loadedImage.naturalWidth).toBe(160);
+    expect(geometry.gtRects).toBe(2);
+    await page.locator('.audit-detail').scrollIntoViewIfNeeded();
+    await expect(page.locator('.audit-review-actions').getByRole('button',{name:'确认存在问题',exact:true})).toBeInViewport();
+    await expect(page.locator('.audit-images img')).toBeVisible();
+    await page.screenshot({path:info.outputPath('smart-audit-vue-result-150pct-1280x720.png'),animations:'disabled'});
+  } finally {
+    await context?.close();
+  }
+}
+
+test('A smart audit candidate and review stay in the detail workspace at real Chrome 150 percent zoom', async ({request}, info) => {
+  await checkSmartAuditZoom(request, info, 1.5);
+});
