@@ -723,7 +723,7 @@ def changlian_auth_logout(request: Request):
 
 
 from platform_core.runtime_catalog_service import RuntimeCatalogDependencies, RuntimeCatalogService
-from platform_core.runtime_catalog_api import create_runtime_catalog_router_1, create_runtime_catalog_router_2, create_runtime_catalog_router_3, create_runtime_catalog_router_4, create_runtime_catalog_router_5, create_runtime_catalog_router_6, create_runtime_catalog_router_7
+from platform_core.runtime_catalog_api import create_runtime_catalog_router_1, create_runtime_catalog_router_2, create_runtime_catalog_router_3, create_runtime_catalog_router_4, create_runtime_catalog_router_5, create_runtime_catalog_router_6, create_runtime_catalog_router_7, create_runtime_catalog_training_options_router
 
 
 def _runtime_catalog_service() -> RuntimeCatalogService:
@@ -759,6 +759,21 @@ def _runtime_catalog_service() -> RuntimeCatalogService:
         scan_paddledet_algorithms=lambda *args, **kwargs: scan_paddledet_algorithms(*args, **kwargs),
         shared_task_artifacts=lambda *args, **kwargs: shared_task_artifacts(*args, **kwargs),
         shared_task_repository=lambda *args, **kwargs: shared_task_repository(*args, **kwargs),
+        algorithms_file=lambda *args, **kwargs: algorithms_file(*args, **kwargs),
+        list_algorithm_assets=lambda *args, **kwargs: list_algorithm_assets(*args, **kwargs),
+        _algorithm_is_external=lambda *args, **kwargs: _algorithm_is_external(*args, **kwargs),
+        resolve_current_version_id=lambda *args, **kwargs: resolve_current_version_id(*args, **kwargs),
+        is_trainable_version=lambda *args, **kwargs: is_trainable_version(*args, **kwargs),
+        _public_mother_model_identity_conflict=lambda *args, **kwargs: _public_mother_model_identity_conflict(*args, **kwargs),
+        _authorize_business_file_project=lambda *args, **kwargs: _authorize_business_file_project(*args, **kwargs),
+        _scoped_algorithm_pt_rows=lambda *args, **kwargs: _scoped_algorithm_pt_rows(*args, **kwargs),
+        _service_node_repository=lambda *args, **kwargs: ServiceNodeRepository(*args, **kwargs),
+        _model_artifact_service=lambda *args, **kwargs: ModelArtifactService(*args, **kwargs),
+        project_dir=lambda *args, **kwargs: project_dir(*args, **kwargs),
+        storage_source_repository=lambda *args, **kwargs: storage_source_repository(*args, **kwargs),
+        storage_credentials=lambda *args, **kwargs: storage_credentials(*args, **kwargs),
+        _cached_legacy_health=lambda *args, **kwargs: _cached_legacy_health(*args, **kwargs),
+        training_preset_effective=lambda *args, **kwargs: training_preset_effective(*args, **kwargs),
     ))
 
 
@@ -6243,216 +6258,11 @@ def _record_legacy_health(server_id: str, checked_server: Dict[str, Any], caps: 
             return
 
 
-@app.get("/api/training_options")
-@performance_stage("training_options")
+app.include_router(create_runtime_catalog_training_options_router(_runtime_catalog_service))
+
+
 def training_options(project_id: Optional[str] = None, algorithm_id: Optional[str] = None):
-    """Offer only qualified public mother models, or the algorithm's own PT."""
-    options: List[Dict[str, Any]] = []
-    has_iteration_base = False
-    algorithm_row: Optional[Dict[str, Any]] = None
-    if project_id and algorithm_id:
-        try:
-            algorithm_row = next(
-                (row for row in list_algorithm_assets(algorithms_file(project_id))
-                 if str(row.get("id") or "") == str(algorithm_id)),
-                None,
-            )
-        except Exception:
-            algorithm_row = None
-    external_algorithm = _algorithm_is_external(algorithm_row)
-    has_versions = bool((algorithm_row or {}).get("versions"))
-    if project_id:
-        try:
-            # Only the current effective version qualifies. This is a local
-            # algorithm index read; no per-version reports or job.json scans.
-            for algorithm in list_algorithm_assets(algorithms_file(project_id)):
-                try:
-                    current_id = resolve_current_version_id(algorithm, framework="ultralytics")
-                except PlatformError:
-                    continue
-                current = next((v for v in (algorithm.get("versions") or []) if str(v.get("id") or "") == current_id), None)
-                if current and is_trainable_version(current, "ultralytics"):
-                    has_iteration_base = True
-                    break
-        except Exception:
-            has_iteration_base = False
-    # 本机 Ultralytics
-    ultra = get_active_ultralytics_env()
-    # Only explicitly eligible public assets are mother models. A 新畅联
-    # algorithm without versions may instead use a PT bound to itself; an
-    # algorithm with versions never offers any mother candidate. The persisted
-    # licence is invalidated by the formal external-sync/training owners and
-    # re-checked at verification, so normal GET never scans every historical PT.
-    def _qualified_public_rows():
-        rows = []
-        for row in _prepared_mother_model_rows():
-            if row.get("public_mother_eligible") is not True:
-                continue
-            if _public_mother_model_identity_conflict(
-                DATA_DIR, str(row.get("sha256") or ""),
-            ):
-                continue
-            rows.append(row)
-        return rows
-
-    prepared_models = _qualified_public_rows()
-    scoped_models = []
-    if algorithm_id:
-        if algorithm_row is None:
-            # A failed/unknown algorithm read must not fall back to the generic
-            # public list for an external algorithm.
-            prepared_models = []
-        elif has_versions:
-            prepared_models = []
-        elif external_algorithm and project_id:
-            try:
-                _authorize_business_file_project(project_id)
-            except HTTPException:
-                pass  # This options route also serves the public resource list.
-            else:
-                scoped_models = [
-                    row for row in _scoped_algorithm_pt_rows(project_id, algorithm_id)
-                    if row["trainable"] is True
-                ]
-    if ultra or prepared_models or scoped_models:
-        # The legacy environment scan is intentionally not a mother-model
-        # source: an unregistered .pt has unknown provenance and therefore no
-        # public cross-algorithm licence.
-        models = prepared_models
-        runtime_status = local_training_runtime_status(ultra, DATA_DIR)
-        # Iteration weights belong to the verified version resolver, not the
-        # first-training mother-model catalog. Do not scan all historical job
-        # JSONs (list_models_internal/ModelResolver) on this read-only GET.
-        # 训练算法从当前训练资源读取。Ultralytics 本质是同一个 detect 训练器，yolo11n/s/m 是基础权重/模型规模。
-        available = " ".join([str(x.get("label", "")) + " " + str(x.get("value", "")) for x in models]).lower()
-        algs = []
-        for a in [x for x in TRAINING_CATALOG["algorithms"] if x.get("framework") == "ultralytics"]:
-            bm = str(a.get("base_model", "")).lower()
-            if bm and (bm in available or not models):
-                algs.append(a)
-        if not algs:
-            algs = [a for a in TRAINING_CATALOG["algorithms"] if a.get("key") == "yolo11n_det"]
-        options.append({
-            "id":"local_ultralytics",
-            "name": ultra.get("name") or "本机 Ultralytics",
-            "type":"local",
-            "framework":"ultralytics",
-            "status":"ready" if runtime_status == "AVAILABLE" and (any(model.get("trainable") is not False for model in models) or scoped_models or has_iteration_base) else "warning",
-            "python_path": ultra.get("python_path"),
-            "root": ultra.get("root"),
-            "version": ultra.get("version"),
-            "environment_status": runtime_status,
-            "algorithms": algs,
-            "base_models": models,
-        })
-        if scoped_models:
-            options[-1]["algorithm_base_models"] = scoped_models
-    # Explicit Paddle activation owns config/weight discovery; ordinary GET
-    # uses that saved evidence, never recursively walks configs or weights.
-    paddle = get_active_paddle_env()
-    if paddle and (paddle.get("python_path") or paddle.get("paddledet_dir") or paddle.get("paddlex_dir")):
-        py_ok = bool(paddle.get("python_path") and Path(paddle.get("python_path", "")).exists())
-        pd_dir = paddle.get("paddledet_dir", "")
-        scan = paddle.get("algorithm_scan") if isinstance(paddle.get("algorithm_scan"), dict) else {}
-        if not isinstance(scan.get("items"), list):
-            scan = {"ok": False, "items": [], "error": "尚无训练配置扫描快照，请重新检测并启用飞桨环境"}
-        algs = scan.get("items", [])
-        weights = [{"label": "使用配置默认预训练权重 / 自动下载", "value": "", "framework":"paddle", "source":"default"}]
-        weights.extend(paddle.get("weight_scan") if isinstance(paddle.get("weight_scan"), list) else [])
-        config_ok = bool(pd_dir and (Path(pd_dir) / "configs").is_dir())
-        status = "ready" if py_ok and config_ok and scan.get("ok") and algs else ("warning" if py_ok else "offline")
-        options.append({
-            "id":"local_paddle",
-            "name": paddle.get("name") or "本机飞桨",
-            "type":"local",
-            "framework":"paddle",
-            "status": status,
-            "python_path": paddle.get("python_path"),
-            "paddledet_dir": pd_dir,
-            "paddlex_dir": paddle.get("paddlex_dir"),
-            "algorithms": algs,
-            "base_models": weights,
-            "scan": {"ok": scan.get("ok"), "total": scan.get("total", 0), "families": scan.get("families", {}), "error": scan.get("error", "")},
-        })
-    # 推荐远程训练入口：不绑定具体服务器。只在“在线 training Agent +
-    # 可移植对象存储”同时满足时暴露为 ready，避免用户先选机器再让调度器
-    # 二次改派。中央 allocator 最终拥有节点/GPU 选择权。
-    try:
-        training_agents = [
-            node for node in ServiceNodeRepository(shared_task_repository()).list_public()
-            if str(node.get("connection_mode") or "").strip().lower() == "agent"
-            and bool(node.get("online"))
-            and "training" in set(node.get("effective_capabilities") or [])
-        ]
-    except Exception:
-        training_agents = []
-    portable_training_storage = False
-    try:
-        artifact_service = ModelArtifactService(
-            data_dir=DATA_DIR,
-            project_dir=project_dir,
-            algorithms_file=algorithms_file,
-            storage_sources_factory=storage_source_repository,
-            storage_credentials_factory=storage_credentials,
-        )
-        artifact_config = artifact_service.repository.config()
-        artifact_source_id = str(artifact_config.get("storage_source_id") or "").strip()
-        artifact_source = storage_source_repository().get(artifact_source_id) if artifact_source_id else None
-        portable_training_storage = bool(
-            artifact_source
-            and artifact_source.enabled
-            and StorageType.parse(artifact_source.type) in {StorageType.OSS, StorageType.S3}
-        )
-    except Exception:
-        portable_training_storage = False
-
-    if training_agents and portable_training_storage:
-        scheduler_algs = [
-            dict(item)
-            for item in TRAINING_CATALOG["algorithms"]
-            if str(item.get("framework") or "").lower() == "ultralytics"
-        ]
-        # Each Agent receives an existing verified object staged by the
-        # current portable training transport; never a downloadable filename.
-        scheduler_models = _prepared_mother_model_rows()
-        options.insert(0, {
-            "id": "cluster_scheduler",
-            "server_id": "",
-            "name": f"GPU 集群自动调度（推荐） · {len(training_agents)} 节点在线",
-            "type": "server",
-            "framework": "ultralytics",
-            "status": "ready" if any(model.get("trainable") is not False for model in scheduler_models) or has_iteration_base else "warning",
-            "scheduler_owned": True,
-            "online_training_nodes": len(training_agents),
-            "algorithms": scheduler_algs,
-            "base_models": scheduler_models,
-            "recommendation": {
-                "device": "auto",
-                "resource_strategy": "auto",
-                "resource_profile": "performance",
-            },
-        })
-
-    # Legacy servers remain visible, but only an explicit, unexpired health
-    # check may make them selectable. This GET must perform zero remote I/O.
-    for s in read_json(SERVERS_FILE, []):
-        caps = _cached_legacy_health(s)
-        options.append({
-            "id": f"server:{s.get('id')}",
-            "server_id": s.get("id"),
-            "name": s.get("name") or s.get("base_url"),
-            "type":"server",
-            "framework": caps.get("framework", "ultralytics") if caps.get("ok") else "unknown",
-            "status": caps.get("status", "unknown"),
-            "base_url": s.get("base_url"),
-            "error": caps.get("error"),
-            "last_checked_at": caps.get("checked_at", ""),
-            "algorithms": caps.get("algorithms", []),
-            "base_models": caps.get("base_models", []),
-        })
-    return {"ok": True, "targets": options,
-            "training_presets": training_preset_effective(DATA_DIR)}
-
+    return _runtime_catalog_service().training_options(project_id=project_id, algorithm_id=algorithm_id)
 
 TRAINING_PRESET_ADMINS_ENV = 'MC_TRAINING_PRESET_ADMINS'
 

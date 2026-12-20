@@ -248,3 +248,13 @@ def create_runtime_catalog_router_7(service: Callable[[], RuntimeCatalogService]
         return service().v16_inference_envs()
 
     return router
+
+
+def create_runtime_catalog_training_options_router(service: Callable[[], RuntimeCatalogService]) -> APIRouter:
+    router = APIRouter()
+
+    @router.get('/api/training_options')
+    def training_options(project_id: Optional[str] = None, algorithm_id: Optional[str] = None):
+        return service().training_options(project_id=project_id, algorithm_id=algorithm_id)
+
+    return router
