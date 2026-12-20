@@ -26,6 +26,63 @@ async function annotate(request, projectId, image, boxes, state, labels) {
   expect(response.ok(), await response.text()).toBe(true);
 }
 
+async function expectCardBusinessFacts(card, {status, boxes}) {
+  const statusRow = card.locator('.material-card-status');
+  await expect(statusRow.locator('.workspace-status')).toHaveText(status);
+  await expect(statusRow.locator('.workspace-status + span')).toHaveText(boxes);
+  const geometry = await card.evaluate(node => {
+    const statusRow = node.querySelector('.material-card-status');
+    const badge = statusRow.querySelector('.workspace-status');
+    const label = badge.querySelector('span:last-child');
+    const box = statusRow.querySelector(':scope > span:not(.workspace-status)');
+    const actions = node.querySelector('.material-card-actions');
+    const rect = element => {
+      const bounds = element.getBoundingClientRect();
+      return {left: bounds.left, right: bounds.right, top: bounds.top, bottom: bounds.bottom, width: bounds.width, height: bounds.height};
+    };
+    const metrics = element => ({
+      ...rect(element), scrollWidth: element.scrollWidth, clientWidth: element.clientWidth,
+      scrollHeight: element.scrollHeight, clientHeight: element.clientHeight,
+      overflowX: getComputedStyle(element).overflowX, whiteSpace: getComputedStyle(element).whiteSpace,
+    });
+    const range = document.createRange();
+    range.selectNodeContents(label);
+    return {
+      card: metrics(node), statusRow: metrics(statusRow), badge: metrics(badge), label: metrics(label),
+      labelLines: range.getClientRects().length, labelLineHeight: parseFloat(getComputedStyle(label).lineHeight),
+      box: metrics(box), actions: actions ? metrics(actions) : null,
+    };
+  });
+  expect(geometry.card.scrollWidth).toBeLessThanOrEqual(geometry.card.clientWidth + 1);
+  for (const part of ['statusRow', 'badge', 'label', 'box']) {
+    expect(geometry[part].scrollWidth, `${part} must not clip its business text`).toBeLessThanOrEqual(geometry[part].clientWidth + 1);
+    expect(geometry[part].left).toBeGreaterThanOrEqual(geometry.card.left - 1);
+    expect(geometry[part].right).toBeLessThanOrEqual(geometry.card.right + 1);
+  }
+  expect(geometry.labelLines).toBe(1);
+  expect(geometry.label.whiteSpace).toBe('nowrap');
+  expect(geometry.label.height).toBeLessThanOrEqual(geometry.labelLineHeight * 1.5);
+  expect(geometry.box.whiteSpace).toBe('nowrap');
+  if (geometry.actions) {
+    expect(geometry.actions.left).toBeGreaterThanOrEqual(geometry.card.left - 1);
+    expect(geometry.actions.right).toBeLessThanOrEqual(geometry.card.right + 1);
+  }
+}
+
+async function expectCardActionsAvailable(page, card, filename) {
+  await expect(card.getByRole('button', {name: '标注', exact: true})).toBeVisible();
+  const more = card.getByRole('button', {name: `更多操作 ${filename}`, exact: true});
+  await expect(more).toBeVisible();
+  await more.focus();
+  await page.keyboard.press('Enter');
+  const menu = page.getByRole('menu').last();
+  await expect(menu).toBeVisible();
+  await expect(menu.getByRole('menuitem', {name: '查看图片', exact: true})).toBeVisible();
+  await more.click();
+  await expect(menu).toBeHidden();
+  await expect(more).toBeFocused();
+}
+
 test('R2 material library: formal positive/negative tabs, multi-label, detail tabs, modal upload', async ({page, request}, info) => {
   test.setTimeout(180_000);
   const created = await request.post('/api/projects', {
@@ -50,6 +107,17 @@ test('R2 material library: formal positive/negative tabs, multi-label, detail ta
   await page.setViewportSize({width: 1440, height: 900});
   await page.goto(materialsPath);
   await expect(page.locator('.material-card')).toHaveCount(4);
+  const negativeCard = page.locator('.material-card').filter({hasText: 'confirmed-negative.png'});
+  const pendingCard = page.locator('.material-card').filter({hasText: 'unannotated.png'});
+  await expectCardBusinessFacts(negativeCard, {status: '已确认无目标', boxes: '0 框'});
+  await expectCardBusinessFacts(pendingCard, {status: '待标注', boxes: '0 框'});
+  await page.getByRole('button', {name: '紧凑', exact: true}).click();
+  await expect(page.getByRole('button', {name: '紧凑', exact: true})).toHaveAttribute('aria-pressed', 'true');
+  await expectCardBusinessFacts(negativeCard, {status: '已确认无目标', boxes: '0 框'});
+  await expectCardBusinessFacts(pendingCard, {status: '待标注', boxes: '0 框'});
+  await page.screenshot({path: info.outputPath('experience-r2-material-compact-business-status-1440x900.png'), animations: 'disabled'});
+  await page.getByRole('button', {name: '标准', exact: true}).click();
+  await expect(page.getByRole('button', {name: '标准', exact: true})).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByRole('tab', {name: '全部素材', exact: true})).toBeVisible();
   for (const name of ['正样本', '负样本', '待标注', '待审核', '已标注', '未检查', '已处理']) {
     await expect(page.getByRole('tab', {name, exact: true})).toBeVisible();
@@ -93,6 +161,8 @@ test('R2 material library: formal positive/negative tabs, multi-label, detail ta
   expect((await negativeRead).ok()).toBe(true);
   await expect(page.locator('.material-card')).toHaveCount(1);
   await expect(page.locator('.material-card')).toContainText('confirmed-negative.png');
+  await expectCardBusinessFacts(page.locator('.material-card'), {status: '已确认无目标', boxes: '0 框'});
+  await expectCardActionsAvailable(page, page.locator('.material-card'), 'confirmed-negative.png');
   await page.screenshot({path: info.outputPath('experience-r2-material-negative-filter-1440x900.png'), animations: 'disabled'});
 
   const allRead = page.waitForResponse(response => {
@@ -192,11 +262,25 @@ test('R2 Vue material detail keeps a long trusted filename and technical dataset
   const card = page.locator('.material-card');
   await expect(card).toHaveCount(1);
   await expect(card).toContainText('交通现场_多角度采样_超长名称');
+  const name = card.locator('.material-card-name');
+  await expect(name).toHaveAttribute('title', filename);
+  const nameStyle = await name.evaluate(element => ({
+    overflow: getComputedStyle(element).overflow, whiteSpace: getComputedStyle(element).whiteSpace,
+    textOverflow: getComputedStyle(element).textOverflow, scrollWidth: element.scrollWidth, clientWidth: element.clientWidth,
+  }));
+  expect(nameStyle.overflow).toBe('hidden');
+  expect(nameStyle.whiteSpace).toBe('nowrap');
+  expect(nameStyle.textOverflow).toBe('ellipsis');
+  expect(nameStyle.scrollWidth).toBeGreaterThan(nameStyle.clientWidth);
   const sidebar = page.locator('aside[aria-label="应用侧栏"]');
   await expect(sidebar).not.toHaveClass(/rail-collapsed/);
+  await expectCardBusinessFacts(card, {status: '待标注', boxes: '0 框'});
+  await expectCardActionsAvailable(page, card, filename);
   await page.screenshot({path: info.outputPath('material-long-name-sidebar-open-1440x900.png'), animations: 'disabled'});
   await page.getByRole('button', {name: '收起菜单', exact: true}).click();
   await expect(sidebar).toHaveClass(/rail-collapsed/);
+  await expectCardBusinessFacts(card, {status: '待标注', boxes: '0 框'});
+  await expectCardActionsAvailable(page, card, filename);
   await page.screenshot({path: info.outputPath('material-long-name-sidebar-collapsed-1440x900.png'), animations: 'disabled'});
   await page.getByRole('button', {name: '展开菜单', exact: true}).click();
   await expect(sidebar).not.toHaveClass(/rail-collapsed/);
