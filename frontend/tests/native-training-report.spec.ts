@@ -480,6 +480,8 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   await page.keyboard.press('Escape');
   await expect(reviewDialog).toBeHidden();
   await expect(page.locator('[data-review-sample="i3"]')).toBeFocused();
+  await expect(reportDialog).toBeVisible();
+  await page.screenshot({path:info.outputPath('native-report-independent-test-return-1280x720.png'),animations:'disabled'});
   expect(reviewPosts).toBe(0);
   expect(reviewImageRequests.some(value=>value.startsWith('frame-c.png?'))).toBe(true);
   await expect(page.getByRole('button',{name:'困难样本与继续训练',exact:true})).toBeVisible();

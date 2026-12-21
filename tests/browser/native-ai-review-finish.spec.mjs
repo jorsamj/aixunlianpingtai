@@ -112,9 +112,14 @@ print('SEEDED')
     await finish.click();
     await dialog.getByRole('button', {name: '确认结束整批', exact: true}).click();
     await expect(page.getByText(/提交结果未确认：请核验原操作/)).toBeVisible({timeout: 30000});
+    await expect(page.locator('.review-finish-status')).not.toContainText('已正式入库');
+    await page.screenshot({path: info.outputPath('native-ai-review-finish-ack-lost-1280x720.png'),
+      animations: 'disabled'});
     expect(batchPosts).toBe(1);
     await page.getByRole('button', {name: '核验原操作', exact: true}).click();
     await expect(page.getByText(/整批已结束/)).toBeVisible({timeout: 30000});
+    await page.screenshot({path: info.outputPath('native-ai-review-finish-ack-recovered-1280x720.png'),
+      animations: 'disabled'});
     expect(batchPosts).toBe(1);
 
     execFileSync('python', ['task_worker.py', '--data-dir', data, '--roles', 'annotation', '--once'],
