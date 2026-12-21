@@ -8,6 +8,7 @@ on:
       - feature/external-algorithm-publishing
     paths:
       - 'VERSION.txt'
+      - tests/api/test_v53_annotation_provider_integration.py
       - 'platform_core/storage/**'
       - platform_core/storage_source_*.py
       - platform_core/u3_*.py
@@ -40,6 +41,7 @@ on:
   pull_request:
     paths:
       - 'VERSION.txt'
+      - tests/api/test_v53_annotation_provider_integration.py
       - 'platform_core/storage/**'
       - platform_core/storage_source_*.py
       - platform_core/u3_*.py

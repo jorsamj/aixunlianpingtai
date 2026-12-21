@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - VERSION.txt
+      - tests/api/test_v53_annotation_provider_integration.py
       - app.py
       - platform_core/project_management_*.py
       - platform_core/changlian_login_auth.py
@@ -33,6 +34,7 @@ on:
       - feature/external-algorithm-publishing
     paths:
       - VERSION.txt
+      - tests/api/test_v53_annotation_provider_integration.py
       - app.py
       - platform_core/project_management_*.py
       - platform_core/changlian_login_auth.py

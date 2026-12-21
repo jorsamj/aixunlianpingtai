@@ -7,6 +7,7 @@ on:
       - refactor/frontend-runtime-stabilization
     paths:
       - VERSION.txt
+      - tests/api/test_v53_annotation_provider_integration.py
       - app.py
       - platform_core/runtime_catalog_*.py
       - platform_core/ai_configuration_*.py
@@ -62,6 +63,7 @@ on:
   pull_request:
     paths:
       - VERSION.txt
+      - tests/api/test_v53_annotation_provider_integration.py
       - app.py
       - platform_core/runtime_catalog_*.py
       - platform_core/ai_configuration_*.py

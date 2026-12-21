@@ -95,6 +95,7 @@ class _PinnedMaterialStore:
         return int(self._summary.get("total", 0))
 
     def count_filtered(self, _filters=None):
+        """Mirror the total-backed store read used by bootstrap project counts."""
         return self.count()
 
 

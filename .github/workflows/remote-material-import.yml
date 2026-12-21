@@ -13,6 +13,7 @@ on:
       - feature/external-algorithm-publishing
     paths:
       - 'VERSION.txt'
+      - tests/api/test_v53_annotation_provider_integration.py
       - 'app.py'
       - platform_core/storage_ingestion_*.py
       - 'static/app.js'
@@ -66,6 +67,7 @@ on:
       - refactor/frontend-runtime-stabilization
     paths:
       - 'VERSION.txt'
+      - tests/api/test_v53_annotation_provider_integration.py
       - 'app.py'
       - platform_core/storage_ingestion_*.py
       - 'static/app.js'
