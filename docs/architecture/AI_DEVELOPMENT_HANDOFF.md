@@ -4,7 +4,7 @@
 
 - 实现提交 `155e6170d507ae5fe291184abfe97c371fa65fba`。只改 `app.py` 的 v53 读取与缓存：`_v53_core_revisions`、`_v53_build_core_snapshot`、`_v53_build_snapshot(core_only=False)` 统一经 `_v53_annotation_repository→open_annotation_repository(project_dir(project_id))` 读取当前 Provider 的 annotation revision/summary；默认仍 SQLite，缺 DSN/admission/连接失败直接拒绝、不回落旧摘要。
 - 核心与完整快照带内部 `_v53_annotation_authority` 仓库类型标记，公开 `v53/bootstrap/snapshot` 响应会过滤该字段：`core=true` fresh 需 revision 与 authority 都匹配（同 revision 但 SQLite→PG 不同则走既有 `BOOTSTRAP_PENDING` 503，不返回旧摘要）；`core=false` 缓存 authority 不符时经 `_v53_build_snapshot` 从当前工厂重建、保留 projects 并更新共享缓存后返回。权限、默认库、Picker、Schema、后台/恢复流程未改。
-- 新增 `tests/api/test_v53_annotation_provider_integration.py` 6 条回归（默认 SQLite 一致、隔离选择 PG 仓储的 revision/summary、缺 DSN/连接拒绝、core true/false 同 revision 缓存失效）；更新旧 provider diagnostic 两条旧缺陷断言。定向三文件 **22 passed**，相关四文件 **62 passed**；Python 编译通过，未运行全仓/真实生产 PG。
+- 新增 `tests/api/test_v53_annotation_provider_integration.py` 6 条回归（默认 SQLite 一致、隔离选择 PG 仓储的 revision/summary、缺 DSN/连接拒绝、core true/false 同 revision 缓存失效）；更新旧 provider diagnostic 两条旧缺陷断言。定向三文件 **22 passed**，相关四文件 **62 passed**；Python 编译通过，未运行全仓/真实生产 PG。 现有 `.github/workflows/v42.25-release-regression.yml`（原已监听 `app.py` 并运行 bootstrap lifecycle）已显式加入新回归与改写的 diagnostic 文件到触发路径和 `runtime-contracts` 命令，不新增 workflow。
 - 状态：`V53_INTEGRATION=LOCALLY_VERIFIED / CI_PENDING`（新最终 SHA hosted 结果待查）；`PG_CUTOVER=CUTOVER_NOT_READY`（未启用正式 PG Picker/写入、未切换）。`SUMMARY_IMPLEMENTATION=IMPLEMENTED`，`SUMMARY_PARITY` 仍需新 SHA 的 U3-B 真实 PG JUnit 独立确认，不由本轮本地隔离测试外推。详见 `docs/architecture/D2_PG_RECONCILIATION_CHECKLIST_20261220.md` §7。
 
 ## 2026-12-21 · 接续 ffcde27d：三项证据与 hosted 回读
