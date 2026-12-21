@@ -335,7 +335,7 @@ jobs:
               "u3-a-material-owner-postgres.xml": 1,
               "u3-b-annotation-owner-postgres.xml": 1,
               "u3-v53-annotation-http-postgres.xml": 1,
-              "u3-plain-upload-http-postgres.xml": 1,
+              "u3-plain-upload-http-postgres.xml": 4,
               "u3-bc-business-postgres.xml": 10,
               "u3-p1-postgres.xml": 20,   # P1 = 41 contracts
               "u3-p2-postgres.xml": 7,    # P2 = 7 business contracts
