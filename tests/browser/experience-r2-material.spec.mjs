@@ -1,5 +1,8 @@
-import {expect, test} from '@playwright/test';
+import {chromium, expect, test} from '@playwright/test';
 import {execFileSync} from 'node:child_process';
+import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 
 function image(color) {
   return execFileSync('python', ['-c', String.raw`
@@ -304,6 +307,112 @@ test('R2 Vue material detail keeps a long trusted filename and technical dataset
   await page.screenshot({path: info.outputPath('material-long-name-technical-details-1440x900.png'), animations: 'disabled'});
   await page.keyboard.press('Escape');
   await expect(detail).toBeHidden();
+
+  const origin=new URL(page.url()).origin;
+  const directory=mkdtempSync(join(tmpdir(),'material-long-name-real-zoom-'));
+  const context=await chromium.launchPersistentContext(join(directory,'profile'),{
+    channel:'chrome',viewport:{width:1280,height:720},
+  });
+  try{
+    const zoomPage=context.pages()[0];
+    const settings=await context.newPage();
+    await settings.goto('chrome://settings/appearance',{waitUntil:'domcontentloaded'});
+    await settings.evaluate(value=>chrome.settingsPrivate.setDefaultZoom(value),1.25);
+    await expect.poll(()=>zoomPage.evaluate(()=>devicePixelRatio)).toBe(1.25);
+    await zoomPage.bringToFront();
+    await expect.poll(async()=>Math.abs(await zoomPage.evaluate(()=>innerWidth)-1280/1.25)).toBeLessThan(1);
+    await expect.poll(async()=>Math.abs(await zoomPage.evaluate(()=>innerHeight)-720/1.25)).toBeLessThan(1);
+    await zoomPage.goto(`${origin}/app/#/projects/${projectId}/materials`);
+
+    async function verifyZoom(percent,collapsed){
+      const zoom=percent/100;
+      const sidebar=zoomPage.locator('aside[aria-label="应用侧栏"]');
+      if(collapsed)await expect(sidebar).toHaveClass(/rail-collapsed/);
+      else await expect(sidebar).not.toHaveClass(/rail-collapsed/);
+      await expect.poll(()=>zoomPage.evaluate(()=>devicePixelRatio)).toBe(zoom);
+      const viewport=await zoomPage.evaluate(()=>({
+        width:innerWidth,height:innerHeight,dpr:devicePixelRatio,scrollX,scrollY,
+        documentWidth:document.documentElement.scrollWidth,
+        documentClientWidth:document.documentElement.clientWidth,
+      }));
+      expect(Math.abs(viewport.width-1280/zoom)).toBeLessThan(1);
+      expect(Math.abs(viewport.height-720/zoom)).toBeLessThan(1);
+      expect(viewport.documentWidth).toBeLessThanOrEqual(viewport.width+1);
+      const card=zoomPage.locator('.material-card');
+      await expect(card).toHaveCount(1);
+      await expect(card).toBeVisible();
+      await expect(card).toContainText('交通现场_多角度采样_超长名称');
+      const name=card.locator('.material-card-name');
+      await expect(name).toHaveAttribute('title',filename);
+      const nameStyle=await name.evaluate(element=>({
+        overflow:getComputedStyle(element).overflow,whiteSpace:getComputedStyle(element).whiteSpace,
+        textOverflow:getComputedStyle(element).textOverflow,scrollWidth:element.scrollWidth,clientWidth:element.clientWidth,
+      }));
+      expect(nameStyle.overflow).toBe('hidden');
+      expect(nameStyle.whiteSpace).toBe('nowrap');
+      expect(nameStyle.textOverflow).toBe('ellipsis');
+      expect(nameStyle.scrollWidth).toBeGreaterThan(nameStyle.clientWidth);
+      await expectCardActionsAvailable(zoomPage,card,filename);
+      const preview=card.getByRole('button',{name:`预览 ${filename}`,exact:true});
+      await preview.scrollIntoViewIfNeeded();
+      await expect(preview).toBeInViewport();
+      await preview.click();
+      const detail=zoomPage.getByRole('dialog',{name:filename,exact:true});
+      await expect(detail).toBeVisible({timeout:30000});
+      await expect(detail).toContainText(filename);
+      const detailLayout=await detail.evaluate(node=>({scrollWidth:node.scrollWidth,clientWidth:node.clientWidth}));
+      expect(detailLayout.scrollWidth).toBeLessThanOrEqual(detailLayout.clientWidth+1);
+      await detail.getByRole('tab',{name:'素材信息',exact:true}).click();
+      const panel=detail.getByRole('tabpanel',{name:'素材信息',exact:true});
+      await expect(panel).toContainText('素材来源');
+      await expect(panel).toContainText('原始素材');
+      await expect(panel).toContainText('数据集默认数据集');
+      await panel.locator('summary').filter({hasText:'技术详情'}).click();
+      await expect(panel).toContainText('数据集 ID');
+      await expect(panel).toContainText('素材来源类型');
+      const copy=panel.getByRole('button',{name:'复制数据集 ID',exact:true});
+      await expect(copy).toBeVisible();
+      await copy.scrollIntoViewIfNeeded();
+      await expect(copy).toBeInViewport();
+      const closeButton=detail.getByRole('button',{name:'关闭',exact:true});
+      await expect(closeButton).toBeVisible();
+      await expect(closeButton).toBeInViewport();
+      const copyBox=await copy.boundingBox();
+      const closeBox=await closeButton.boundingBox();
+      const within=box=>box&&box.x>=-1&&box.y>=-1
+        &&box.x+box.width<=viewport.width+1&&box.y+box.height<=viewport.height+1;
+      expect(within(copyBox)).toBe(true);
+      expect(within(closeBox)).toBe(true);
+      const screenshotSession=await context.newCDPSession(zoomPage);
+      const shot=await screenshotSession.send('Page.captureScreenshot',{
+        format:'png',fromSurface:true,captureBeyondViewport:false,
+      });
+      await screenshotSession.detach();
+      writeFileSync(info.outputPath(`material-long-name-real-zoom-${percent}pct-1280x720.png`),Buffer.from(shot.data,'base64'));
+      writeFileSync(info.outputPath(`material-long-name-real-zoom-${percent}pct-geometry.json`),JSON.stringify({
+        percent,viewport,
+        sidebarCollapsed:await sidebar.evaluate(node=>node.classList.contains('rail-collapsed')),
+        cardName:nameStyle,detail:detailLayout,copyButton:copyBox,closeButton:closeBox,
+      },null,2));
+      await closeButton.click();
+      await expect(detail).toBeHidden();
+      await expect(card).toBeVisible();
+      await expect(card).toContainText('交通现场_多角度采样_超长名称');
+    }
+
+    await verifyZoom(125,false);
+    await zoomPage.getByRole('button',{name:'收起菜单',exact:true}).click();
+    await expect(zoomPage.locator('aside[aria-label="应用侧栏"]')).toHaveClass(/rail-collapsed/);
+    await settings.evaluate(value=>chrome.settingsPrivate.setDefaultZoom(value),1.5);
+    await expect.poll(()=>zoomPage.evaluate(()=>devicePixelRatio)).toBe(1.5);
+    await zoomPage.bringToFront();
+    await expect.poll(async()=>Math.abs(await zoomPage.evaluate(()=>innerWidth)-1280/1.5)).toBeLessThan(1);
+    await expect.poll(async()=>Math.abs(await zoomPage.evaluate(()=>innerHeight)-720/1.5)).toBeLessThan(1);
+    await verifyZoom(150,true);
+  }finally{
+    await context.close();
+    rmSync(directory,{recursive:true,force:true,maxRetries:3,retryDelay:100});
+  }
 });
 
 test('material audit entry separates integrity and smart analysis without writes and restores material state', async ({page, request}, info) => {
