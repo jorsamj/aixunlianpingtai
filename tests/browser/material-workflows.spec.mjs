@@ -945,12 +945,12 @@ test('desktop Vue opens the exact selected annotation queue and restores selecti
   await expect(page.getByRole('checkbox',{name:'选择 pick-outside.bmp',exact:true})).not.toBeChecked();
   const afterReturnScroll=await page.evaluate(()=>({y:window.scrollY,max:Math.max(0,document.documentElement.scrollHeight-window.innerHeight)}));
   const returnScrollQuery=new URLSearchParams(originalQueue.slice(originalQueue.indexOf('?')+1)).get('return_scroll');
+  const scrollRestored=beforeAnnotateScroll.y>0&&afterReturnScroll.y===beforeAnnotateScroll.y;
   if(beforeAnnotateScroll.y>0&&beforeAnnotateScroll.max>0){
     expect(Number(returnScrollQuery)).toBe(beforeAnnotateScroll.y);
+    expect(scrollRestored).toBe(true);
+    expect(afterReturnScroll.y).toBe(beforeAnnotateScroll.y);
   }
-  const scrollRestored=beforeAnnotateScroll.y>0&&afterReturnScroll.y===beforeAnnotateScroll.y;
-  if(beforeAnnotateScroll.y>0&&!scrollRestored)
-    info.annotations.push({type:'FOUND_GAP',description:`MATERIAL_RETURN_SCROLL_NOT_RESTORED: captured return_scroll=${returnScrollQuery}, after return scrollY=${afterReturnScroll.y}`});
   const afterGT=await readFormal();
   expect(afterGT.annotation_state).toBe(initialGT.annotation_state);
   expect(afterGT.version).toBe(initialGT.version);

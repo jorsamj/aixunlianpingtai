@@ -182,7 +182,16 @@ function defaultParent(){
 }
 const primaryBack=computed<{label:string;to?:string;href?:string}|null>(()=>{
  const internal=backPath(route.query.back);
- if(internal)return {label:backLabel(internal.name),to:internal.fullPath};
+ if(internal){
+  const returnScroll=route.query.return_scroll;
+  if(internal.name==='materials'&&typeof returnScroll==='string'&&/^\d+$/.test(returnScroll)){
+   const target=router.resolve(internal.fullPath);
+   return {label:backLabel(internal.name),to:resolvedPath(
+    internal.name,{projectId:projectId.value},{...target.query,return_scroll:returnScroll},
+   )};
+  }
+  return {label:backLabel(internal.name),to:internal.fullPath};
+ }
  const parent=defaultParent();
  if(parent)return parent;
  if(returnToHref.value)return {label:legacyLabel(returnToHref.value),href:returnToHref.value};
