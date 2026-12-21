@@ -350,7 +350,7 @@ def test_storage_import_worker_real_postgres_scan_confirm_and_existing_reference
         assert list(recheck_store.iter_status("IMPORTABLE")) == []
         duplicates = list(recheck_store.iter_status("DUPLICATE"))
         assert {row["object_key"] for row in duplicates} == set(keys)
-        assert all(row["duplicate"] is True for row in duplicates)
+        assert all(int(row["duplicate"]) == 1 for row in duplicates)
         assert pg_materials.count_filtered() == 2
         assert pg_materials.current_revision() == material_revision
         assert pg_annotations.current_revision() == annotation_revision
