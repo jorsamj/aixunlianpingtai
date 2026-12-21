@@ -12,6 +12,7 @@ on:
     branches:
       - feature/external-algorithm-publishing
     paths:
+      - 'VERSION.txt'
       - 'app.py'
       - platform_core/storage_ingestion_*.py
       - 'static/app.js'
@@ -64,6 +65,7 @@ on:
       - main
       - refactor/frontend-runtime-stabilization
     paths:
+      - 'VERSION.txt'
       - 'app.py'
       - platform_core/storage_ingestion_*.py
       - 'static/app.js'

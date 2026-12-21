@@ -6,6 +6,7 @@ on:
       - feature/external-algorithm-publishing
       - refactor/frontend-runtime-stabilization
     paths:
+      - VERSION.txt
       - app.py
       - platform_core/runtime_catalog_*.py
       - platform_core/ai_configuration_*.py
@@ -60,6 +61,7 @@ on:
       - .github/workflows/ai-annotation-recovery.yml
   pull_request:
     paths:
+      - VERSION.txt
       - app.py
       - platform_core/runtime_catalog_*.py
       - platform_core/ai_configuration_*.py

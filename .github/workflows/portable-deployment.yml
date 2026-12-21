@@ -6,6 +6,7 @@ on:
     branches:
       - feature/external-algorithm-publishing
     paths:
+      - 'VERSION.txt'
       - 'app.py'
       - platform_core/model_inference_*.py
       - platform_core/conversion_management_*.py
@@ -46,6 +47,7 @@ on:
       - main
       - refactor/frontend-runtime-stabilization
     paths:
+      - 'VERSION.txt'
       - 'app.py'
       - platform_core/model_inference_*.py
       - platform_core/conversion_management_*.py

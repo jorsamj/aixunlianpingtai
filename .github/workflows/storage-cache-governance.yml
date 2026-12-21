@@ -7,6 +7,7 @@ on:
       - refactor/frontend-runtime-stabilization
       - feature/external-algorithm-publishing
     paths:
+      - 'VERSION.txt'
       - 'platform_core/storage/**'
       - platform_core/storage_source_*.py
       - platform_core/u3_*.py
@@ -38,6 +39,7 @@ on:
       - 'docs/STORAGE_CACHE_AND_OBJECT_IMMUTABILITY.md'
   pull_request:
     paths:
+      - 'VERSION.txt'
       - 'platform_core/storage/**'
       - platform_core/storage_source_*.py
       - platform_core/u3_*.py

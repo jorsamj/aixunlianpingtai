@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-22 · 42.24.593 发布候选收口（开工 85a05b848）
+
+- **版本/基线**：唯一分支 `feature/external-algorithm-publishing`，PR #18 Open Draft；`VERSION.txt` 仅本次从 `42.24.592` 升至 `42.24.593`，同步现有 `static/index.html` 缓存键与 `tools/a800_replacement_check.py` 当前版本检查。推送后以本段所在提交的完整 SHA 及单次查询回执为准。
+- **K 清阻断**：真 PG storage-import Worker 首错为 recheck 仍走 YOLO 的“同源更新”分支而不是 DUPLICATE；第二次独立复扫改为既有 images 格式，并修正 `ImportCandidateStore.duplicate` 的 SQLite 0/1 口径。人工标注返回的 `return_scroll` 丢失已在 `App.vue::primaryBack()` 最小修复，保留原筛选 query 并回到原滚动位置；原回归现在断言 `scrollY=96`。前批“存储导入 RUNNING 刷新无恢复入口”复核后无既有任务列表/入口或文档承诺；需要新增持久化与恢复入口，保留为待产品决定，不擅自补入口。
+- **L/M 验证**：既有 `test_formal_business_combined_regression::test_formal_combined_business_regression` 1 passed；`a800_replacement_check` 12 passed；version marker/AI review 静态元数据 Node tests 16 passed；目标 Chrome 回归通过（F 冻结待核验/恢复、G 真 125%/150%、H 双缺血缘 150%、I 交付 UNKNOWN 刷新、J 迁移部分成功/原任务 retry、K 返回滚动）。现有 CI push 路径增加 `VERSION.txt` 以在只升版提交触发确实需要的 FRS/v42.25/Portable/Storage/Remote Material Import/Login/AI Annotation Recovery。
+- **接续**：最终准确 SHA 的 CI（含 Storage Cache Governance 真 PG U3-A 6 条与 storage-import Worker 1 条）和同 SHA Frontend CI 构建制品核验/隔离启动仍待推送后回执；`PG_CUTOVER=CUTOVER_NOT_READY`，不进入生产部署。
+
 ## 2026-12-21 · 真 PostgreSQL 普通上传 A/B/C（基线 3d57f83b；CI 待推送后单次核对）
 
 - 开工基线 `3d57f83badca9ed8a02f469ca80b0e113ba27e39`；分支 `feature/external-algorithm-publishing`，PR #18 Open Draft；`VERSION.txt=42.24.592`；四份受保护未跟踪文档哈希原值。A/B/C 独立提交：A `b8051c73dc6919bcc18b53140a225747bfb89fef`、B `a83c4812764bbaeced9fc6667cfb987d7bccb46f`、C `bdc59990dd2cccbe8fbb027cb2a78702b033e27e`，本交接段随后成独立文档提交并作为本轮最终推送 HEAD。
