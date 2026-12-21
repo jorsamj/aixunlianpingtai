@@ -144,7 +144,10 @@ def test_plain_upload_http_real_postgres_replay_and_legacy_total(http_client, mo
         first_body = first.json()
         assert first_body["batch_id"] == request_id
         assert first_body["replayed"] is False
-        assert first_body["uploaded_count"] == 1
+        assert first_body["uploaded_count"] == 1, {
+            "uploaded_count": first_body.get("uploaded_count"),
+            "failed": first_body.get("failed"),
+        }
         assert first_body["failed_count"] == 0
         assert first_body["failed"] == []
         assert first_body["total"] == 1
