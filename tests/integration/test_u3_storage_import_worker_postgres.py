@@ -324,7 +324,14 @@ def test_storage_import_worker_real_postgres_scan_confirm_and_existing_reference
             recheck_id, PROJECT_ID, TaskKind.MATERIAL_IMPORT,
             "request.json", "storage:u3-external-yolo",
         )
-        _stage_scan(artifacts, recheck_id, recheck_task.payload_ref)
+        artifacts.atomic_write_json(recheck_id, recheck_task.payload_ref, {
+            "mode": "storage_scan",
+            "execution_mode": "local",
+            "storage_source_id": "u3-external-yolo",
+            "prefix": "incoming/images",
+            "recursive": True,
+            "import_format": "images",
+        })
         repository.create(recheck_task)
         assert scheduler.run_once() is True
         recheck = repository.get(recheck_id)
@@ -334,6 +341,8 @@ def test_storage_import_worker_real_postgres_scan_confirm_and_existing_reference
         assert recheck_result["scanned_files"] == 2
         assert recheck_result["importable_images"] == 0
         assert recheck_result["duplicates"] == 2
+        assert recheck_result["skipped_files"] == 0
+        assert recheck_result["import_format"] == "images"
         recheck_store = ImportCandidateStore(
             artifacts.artifact_path(recheck_id, recheck_result["manifest_ref"])
         )
