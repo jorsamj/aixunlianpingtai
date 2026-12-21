@@ -623,7 +623,12 @@ test('conversion history row actions stay reachable and row menu opens at real C
   expect(itemBoxes.every(within)).toBe(true);
   await expect(menuItems.first()).toBeInViewport();
   await expect(menuItems.last()).toBeInViewport();
-  await page.screenshot({path:info.outputPath('conversion-history-row-menu-150pct-1280x720.png'),animations:'disabled'});
+  const screenshotSession=await context.newCDPSession(page);
+  const screenshot=await screenshotSession.send('Page.captureScreenshot',{
+    format:'png',fromSurface:true,captureBeyondViewport:false,
+  });
+  await screenshotSession.detach();
+  writeFileSync(info.outputPath('conversion-history-row-menu-150pct-1280x720.png'),Buffer.from(screenshot.data,'base64'));
   const detailItem=menuItems.getByText('查看详情',{exact:true});
   const detailBox=await detailItem.boundingBox();
   expect(detailBox).not.toBeNull();
