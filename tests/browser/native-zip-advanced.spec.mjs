@@ -1,6 +1,6 @@
 import {chromium,test,expect} from '@playwright/test';
 import {execFileSync,spawn} from 'node:child_process';
-import {mkdtempSync} from 'node:fs';
+import {mkdtempSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createServer} from 'node:net';
@@ -443,6 +443,33 @@ test('ZIP label pager, search and staged creation work before mixed-purpose impo
     expect((await request.post(jobUrl+'/start',{data:{...previewPacket,impact_token:proof.impact_token,image_purposes:{}}})).status()).toBe(409);
     const confirm=page.locator('[data-zip-confirm-button]');
     await expect(confirm).toBeEnabled();
+    // Confirmation itself has not been captured at true browser zoom yet.
+    // Reuse the same live review, before any mutation, and only change the
+    // browser's real default zoom while preserving the pending confirmation.
+    const confirmZoomSettings=await context.newPage();
+    await confirmZoomSettings.goto('chrome://settings/appearance',{waitUntil:'domcontentloaded'});
+    const confirmZoomGeometry={};
+    for(const zoom of [1.25,1.5]){
+      await page.setViewportSize({width:1280,height:720});
+      await confirmZoomSettings.evaluate(value=>chrome.settingsPrivate.setDefaultZoom(value),zoom);
+      await expect.poll(()=>page.evaluate(()=>devicePixelRatio)).toBe(zoom);
+      await expect.poll(async()=>Math.abs(await page.evaluate(()=>innerWidth)-1280/zoom)).toBeLessThan(1);
+      await expect(confirm).toBeInViewport();
+      const confirmBox=await confirm.boundingBox();
+      const layout=await page.evaluate(()=>({width:innerWidth,height:innerHeight,dpr:devicePixelRatio,documentWidth:document.documentElement.scrollWidth}));
+      expect(confirmBox).not.toBeNull();
+      expect(confirmBox.x>=0&&confirmBox.y>=0&&confirmBox.x+confirmBox.width<=layout.width+1&&confirmBox.y+confirmBox.height<=layout.height+1).toBe(true);
+      expect(layout.documentWidth).toBeLessThanOrEqual(layout.width+1);
+      await expect(page.getByRole('dialog',{name:'ZIP 导入确认',exact:true})).toBeVisible();
+      await expect(page.getByRole('button',{name:'返回映射',exact:true})).toBeInViewport();
+      await page.screenshot({path:info.outputPath(`zip-confirm-1280x720-zoom-${zoom*100}.png`),animations:'disabled'});
+      confirmZoomGeometry[String(zoom*100)]={layout,confirm:confirmBox};
+    }
+    writeFileSync(info.outputPath('zip-confirm-zoom-geometry.json'),JSON.stringify(confirmZoomGeometry,null,2));
+    await confirmZoomSettings.evaluate(()=>chrome.settingsPrivate.setDefaultZoom(1));
+    await expect.poll(()=>page.evaluate(()=>devicePixelRatio)).toBe(1);
+    await confirmZoomSettings.close();
+    await page.setViewportSize({width:1440,height:900});
     const changed=await request.post(`${origin}/api/v61/projects/${project.id}/negative-pool/categories`,{data:{name:'令旧签名失效的分类修订'}});
     expect(changed.ok()).toBe(true);
     const stale=page.waitForResponse(response=>response.url()===jobUrl+'/start');
