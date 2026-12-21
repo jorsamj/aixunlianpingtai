@@ -94,6 +94,9 @@ class _PinnedMaterialStore:
     def count(self):
         return int(self._summary.get("total", 0))
 
+    def count_filtered(self, _filters=None):
+        return self.count()
+
 
 def _pin_material_store(monkeypatch, *, revision, summary):
     store = _PinnedMaterialStore(revision, summary)
