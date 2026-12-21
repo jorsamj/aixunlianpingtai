@@ -220,7 +220,9 @@ jobs:
           PY
 
       # --confcutdir keeps the repository-wide conftest (PIL + FastAPI + app.py)
-      # out of this focused environment: this contract owns its fixtures.
+      # out of the focused contracts below that own their fixtures. The v53
+      # annotation HTTP contract below intentionally omits it to use the
+      # repository conftest's isolated MC_TRAIN_DATA_DIR.
       - name: U2 storage-source PostgreSQL contracts
         run: |
           python -m pytest -q -p no:cacheprovider -rs \
@@ -256,6 +258,12 @@ jobs:
             --confcutdir=tests/integration \
             --junitxml=u3-b-annotation-owner-postgres.xml \
             tests/integration/test_u3_annotation_owner_postgres.py
+
+      - name: U3 v53 annotation HTTP PostgreSQL contracts
+        run: |
+          python -m pytest -v -p no:cacheprovider -rs \
+            --junitxml=u3-v53-annotation-http-postgres.xml \
+            tests/integration/test_u3_v53_annotation_http_postgres.py
 
       - name: U3-B/C PostgreSQL business owners
         run: |
@@ -320,6 +328,7 @@ jobs:
               "u3-p0-postgres.xml": 50,   # P0 = 57 contracts
               "u3-a-material-owner-postgres.xml": 1,
               "u3-b-annotation-owner-postgres.xml": 1,
+              "u3-v53-annotation-http-postgres.xml": 1,
               "u3-bc-business-postgres.xml": 10,
               "u3-p1-postgres.xml": 20,   # P1 = 41 contracts
               "u3-p2-postgres.xml": 7,    # P2 = 7 business contracts
@@ -374,6 +383,14 @@ jobs:
         with:
           name: storage-source-postgres-report
           path: storage-source-postgres.xml
+          if-no-files-found: warn
+
+      - name: Upload the U3 v53 annotation HTTP contract report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: u3-v53-annotation-http-postgres-report
+          path: u3-v53-annotation-http-postgres.xml
           if-no-files-found: warn
 
   u3-scale-postgres:
