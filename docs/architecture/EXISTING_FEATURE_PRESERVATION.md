@@ -1,5 +1,11 @@
 # 既有功能保护与 Vue 试点边界
 
+## ffcde27d 接续证据与待评审项（2026-12-21）
+
+- **保持一致**：转换记录状态/阶段映射、筛选、详情、更多操作与route；ZIP确认原范围/策略/失联恢复幂等与“确认后才开始”；AI审核丢ACK不提前显示已入库、核验原身份不重复批次；独立Test阅读关闭回原报告且focus保持；SQLite默认数据库与v53权限/恢复/默认入口未变。
+- **发现差异并修正**：旧转换150%截图取景偏移→测试改用真实viewport居中整菜单并鼠标点击；ZIP确认只有普通视口图→既有隔离测试补真125/150%；FFC Frontend hosted失败是旧source guard仍查app.py→改查新 owner `RuntimeCatalogService`并保留薄委托断言；AI审核/独立Test只补证据，无产品行为修改。
+- **尚未核实**：AI审核测试本地完整通过（新证据段已过，后续worker后ECONNRESET，hosted仅旧ffcde执行）；新SHA hosted结果；全部视觉独立目视；v53 annotation `summary`方案只列待审，未获准实施。
+
 ## 后续五批（2026-12-21）
 
 - **保持一致**：转换记录状态/阶段原值筛选、进度0、详情/更多/原入口；存储重扫四步、策略默认、未映射阻断、应用回执；平台映射芯片绑定/高级JSON/校验/expected_revision；母模型安装资格、节点选择、确认与回执；既有有数据业务弹窗的 owner/权限/路由；上传/ZIP 原业务缓存、超时、调度、SQL、Worker、默认值；training_options 的有效 GET、OpenAPI、认证、query 默认与 Python 调用、原页面调用；SQLite 默认权威、U1/U2/U3 Provider 选 PG fail-closed、D2 旧 hosted 证据边界和 `CUTOVER_NOT_READY`。
