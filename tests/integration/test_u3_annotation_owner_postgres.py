@@ -240,6 +240,39 @@ def test_concurrent_first_gt_writes_cannot_both_win(tmp_path):
                 except Exception:
                     connection.rollback()
             connection.commit()
+    try:
+        materials = PostgresMaterialRepository(project, DSN)
+        materials.upsert({"id": "c1", "original_name": "c1.jpg"})
+        repository = PostgresAnnotationRepository(project, DSN)
+        box = [{"label": "fire", "class_id": 0, "x1": 1, "y1": 1, "x2": 5, "y2": 5}]
+        results: list[str] = []
+
+        def write() -> None:
+            try:
+                repository.upsert(
+                    "c1", box, annotation_state="annotated",
+                    annotation_scope=["fire"], expected_version=0,
+                )
+                results.append("ok")
+            except AnnotationConflictError:
+                results.append("conflict")
+
+        threads = [threading.Thread(target=write) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        assert sorted(results) == ["conflict", "ok"]
+        assert repository.get("c1")["version"] == 1
+    finally:
+        with psycopg.connect(DSN) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute("DELETE FROM w3_material_gt.annotation_label_reference WHERE project_id=%s", (project_id,))
+                cursor.execute("DELETE FROM w3_material_gt.annotation WHERE project_id=%s", (project_id,))
+                cursor.execute("DELETE FROM w3_material_gt.material_label WHERE project_id=%s", (project_id,))
+                cursor.execute("DELETE FROM w3_material_gt.material WHERE project_id=%s", (project_id,))
+                cursor.execute("DELETE FROM w3_material_gt.store_revision WHERE project_id=%s", (project_id,))
+            connection.commit()
 
 
 SUMMARY_PROJECT_IDS = ("u3-annotation-summary-a", "u3-annotation-summary-b")
@@ -388,36 +421,3 @@ def test_annotation_summary_sqlite_postgres_parity(tmp_path):
             assert revisions_after == revisions_before
     finally:
         _cleanup_annotation_summary_projects(project_ids)
-    try:
-        materials = PostgresMaterialRepository(project, DSN)
-        materials.upsert({"id": "c1", "original_name": "c1.jpg"})
-        repository = PostgresAnnotationRepository(project, DSN)
-        box = [{"label": "fire", "class_id": 0, "x1": 1, "y1": 1, "x2": 5, "y2": 5}]
-        results: list[str] = []
-
-        def write() -> None:
-            try:
-                repository.upsert(
-                    "c1", box, annotation_state="annotated",
-                    annotation_scope=["fire"], expected_version=0,
-                )
-                results.append("ok")
-            except AnnotationConflictError:
-                results.append("conflict")
-
-        threads = [threading.Thread(target=write) for _ in range(2)]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join()
-        assert sorted(results) == ["conflict", "ok"]
-        assert repository.get("c1")["version"] == 1
-    finally:
-        with psycopg.connect(DSN) as connection:
-            with connection.cursor() as cursor:
-                cursor.execute("DELETE FROM w3_material_gt.annotation_label_reference WHERE project_id=%s", (project_id,))
-                cursor.execute("DELETE FROM w3_material_gt.annotation WHERE project_id=%s", (project_id,))
-                cursor.execute("DELETE FROM w3_material_gt.material_label WHERE project_id=%s", (project_id,))
-                cursor.execute("DELETE FROM w3_material_gt.material WHERE project_id=%s", (project_id,))
-                cursor.execute("DELETE FROM w3_material_gt.store_revision WHERE project_id=%s", (project_id,))
-            connection.commit()
