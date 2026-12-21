@@ -1,7 +1,9 @@
 import hashlib
 import io
 import asyncio
+import copy
 import threading
+import uuid
 from pathlib import Path
 
 from PIL import Image
@@ -206,3 +208,56 @@ def test_plain_upload_request_id_rejects_manifest_reuse_and_preserves_partial_fa
     assert conflict.status_code == 409
     assert "已用于不同文件" in str(conflict.json().get("detail"))
     assert app_module.material_store(project_id).count() == 1
+
+
+def test_plain_upload_legacy_receipt_without_total_reads_sqlite_store(client, monkeypatch):
+    import app as app_module
+    from platform_core.material_repository import MaterialRepository
+
+    project_id = client.post(
+        "/api/projects", json={"name": "plain-upload-legacy-total", "labels": []}
+    ).json()["id"]
+    request_id = f"legacy-total-{uuid.uuid4().hex[:10]}"
+    payload = _png_bytes(41)
+
+    def send(key):
+        return client.post(
+            f"/api/projects/{project_id}/images",
+            files=[("files", ("legacy-total.png", payload, "image/png"))],
+            data={
+                "dataset_id": "default", "storage_source_id": "default_local",
+                "upload_request_id": key,
+            },
+        )
+
+    first = send(request_id)
+    first.raise_for_status()
+    image_id = first.json()["uploaded_image_ids"][0]
+    store = app_module.upload_batch_store(project_id)
+    receipt = store.read(request_id)
+    assert receipt["upload_material_total"] == 1
+
+    legacy_id = f"legacy-no-total-{uuid.uuid4().hex[:8]}"
+    legacy = copy.deepcopy(receipt)
+    legacy["id"] = legacy_id
+    legacy.pop("upload_material_total", None)
+    store._write_unlocked(legacy_id, legacy)
+    assert "upload_material_total" not in store.read(legacy_id)
+
+    original_count_filtered = MaterialRepository.count_filtered
+    calls = []
+
+    def observed_count_filtered(repository, *args, **kwargs):
+        calls.append(repository.project_path.name)
+        return original_count_filtered(repository, *args, **kwargs)
+
+    monkeypatch.setattr(MaterialRepository, "count_filtered", observed_count_filtered)
+    replay = send(legacy_id)
+    replay.raise_for_status()
+    body = replay.json()
+    assert body["replayed"] is True
+    assert body["batch_id"] == legacy_id
+    assert body["uploaded_image_ids"] == [image_id]
+    assert body["uploaded_count"] == 1
+    assert body["total"] == 1
+    assert calls == [project_id]

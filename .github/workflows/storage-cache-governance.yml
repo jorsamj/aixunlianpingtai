@@ -265,6 +265,12 @@ jobs:
             --junitxml=u3-v53-annotation-http-postgres.xml \
             tests/integration/test_u3_v53_annotation_http_postgres.py
 
+      - name: U3 plain upload HTTP PostgreSQL contracts
+        run: |
+          python -m pytest -v -p no:cacheprovider -rs \
+            --junitxml=u3-plain-upload-http-postgres.xml \
+            tests/integration/test_u3_plain_upload_http_postgres.py
+
       - name: U3-B/C PostgreSQL business owners
         run: |
           python -m pytest -q -p no:cacheprovider -rs \
@@ -329,6 +335,7 @@ jobs:
               "u3-a-material-owner-postgres.xml": 1,
               "u3-b-annotation-owner-postgres.xml": 1,
               "u3-v53-annotation-http-postgres.xml": 1,
+              "u3-plain-upload-http-postgres.xml": 1,
               "u3-bc-business-postgres.xml": 10,
               "u3-p1-postgres.xml": 20,   # P1 = 41 contracts
               "u3-p2-postgres.xml": 7,    # P2 = 7 business contracts
@@ -391,6 +398,14 @@ jobs:
         with:
           name: u3-v53-annotation-http-postgres-report
           path: u3-v53-annotation-http-postgres.xml
+          if-no-files-found: warn
+
+      - name: Upload the U3 plain upload HTTP contract report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: u3-plain-upload-http-postgres-report
+          path: u3-plain-upload-http-postgres.xml
           if-no-files-found: warn
 
   u3-scale-postgres:

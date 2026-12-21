@@ -4273,13 +4273,15 @@ def _plain_upload_replay_response(project_id: str, batch: Dict[str, Any]) -> Dic
         })
     uploaded = [dict(indexed[image_id]) for image_id in image_ids if image_id in indexed]
     failed = [dict(item) for item in (batch.get("upload_failed") or [])]
+    recorded_total = batch.get("upload_material_total")
+    total = int(recorded_total) if recorded_total is not None else material_store(project_id).count_filtered()
     return {
         "batch_id": str(batch.get("id") or ""),
         "uploaded": uploaded, "failed": failed,
         "uploaded_image_ids": [str(item.get("id")) for item in uploaded],
         "uploaded_count": len(uploaded), "failed_count": len(failed),
         "elapsed_seconds": float(batch.get("upload_elapsed_seconds") or 0.0),
-        "total": int(batch.get("upload_material_total") or material_store(project_id).count()),
+        "total": total,
         "replayed": True,
     }
 
@@ -4602,7 +4604,7 @@ def _plain_upload_commit_sync(
             committed_by_id = {str(item.get("id")): item for item in committed}
             uploaded = [dict(committed_by_id.get(str(item.get("id"))) or item) for item in uploaded]
         elapsed_seconds = round(max(0.0, time.time() - started), 2)
-        material_total = material_store(project_id).count()
+        material_total = material_store(project_id).count_filtered()
         image_ids = [str(item.get("id")) for item in uploaded]
         if receipt_created:
             store.complete_upload_request(
