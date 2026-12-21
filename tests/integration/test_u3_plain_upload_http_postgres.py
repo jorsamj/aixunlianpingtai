@@ -29,7 +29,10 @@ from PIL import Image
 
 import app as platform
 from platform_core.annotation_postgres_repository import PostgresAnnotationRepository
-from platform_core.annotation_repository import open_annotation_repository
+from platform_core.annotation_repository import (
+    AnnotationRepository,
+    open_annotation_repository,
+)
 from platform_core.material_postgres_repository import PostgresMaterialRepository
 from platform_core.material_repository import (
     MaterialRepository,
@@ -172,8 +175,10 @@ def test_plain_upload_http_real_postgres_replay_and_legacy_total(http_client, mo
         assert isinstance(postgres_annotations, PostgresAnnotationRepository)
         assert postgres_annotations.summary() == expected_initial
         pg_annotation = postgres_annotations.get(image_id)
+        assert pg_annotation["image_id"] == image_id
         assert pg_annotation["annotation_state"] == "unannotated"
         assert int(pg_annotation["version"]) >= 1
+        assert AnnotationRepository(project_path).exists(image_id) is False
 
         receipt_response = client.get(
             f"/api/v55/projects/{project_id}/upload-batches/{request_id}"

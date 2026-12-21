@@ -2939,7 +2939,7 @@ def _v50_end_image_batch(save: bool = True, *, validate_before_write=None):
                 if deferred_annotations:
                     annotation_repository = (
                         batch.get("annotation_repository")
-                        or AnnotationRepository(project_dir(project_id))
+                        or open_annotation_repository(project_dir(project_id))
                     )
                     # Formal Material admission is bounded to 500 IDs per call.
                     # Keep that safety contract and batch the importer instead
