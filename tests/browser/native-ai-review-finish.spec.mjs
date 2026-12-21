@@ -1,9 +1,12 @@
 import {test,expect} from '@playwright/test';
-import {spawn,execFileSync} from 'node:child_process';
+import {spawn,execFileSync,execFile} from 'node:child_process';
 import {mkdtempSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createServer} from 'node:net';
+import {promisify} from 'node:util';
+
+const execFileAsync=promisify(execFile);
 
 // G12.2: the independent Vue review workspace must keep the normal "结束整批"
 // operation. It is not a new business rule: the existing /decisions contract
@@ -122,7 +125,7 @@ print('SEEDED')
       animations: 'disabled'});
     expect(batchPosts).toBe(1);
 
-    execFileSync('python', ['task_worker.py', '--data-dir', data, '--roles', 'annotation', '--once'],
+    await execFileAsync('python', ['task_worker.py', '--data-dir', data, '--roles', 'annotation', '--once'],
       {encoding: 'utf8', timeout: 60000, env});
     const detail = () => request.get(base).then(response => response.json());
     await expect.poll(async () => (await detail()).status, {timeout: 30000}).toBe('PARTIAL_SUCCESS');
