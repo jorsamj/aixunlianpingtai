@@ -245,6 +245,13 @@ jobs:
             --junitxml=u3-a-material-owner-postgres.xml \
             tests/integration/test_u3_material_owner_postgres.py
 
+      - name: U3 storage import Worker PostgreSQL contracts
+        run: |
+          python -m pytest -q -p no:cacheprovider -rs \
+            --confcutdir=tests/integration \
+            --junitxml=u3-storage-import-worker-postgres.xml \
+            tests/integration/test_u3_storage_import_worker_postgres.py
+
       - name: Combined U1+U2+U3 migration contract
         run: |
           python -m pytest -q -p no:cacheprovider -rs \
@@ -333,6 +340,7 @@ jobs:
           stages = {
               "u3-p0-postgres.xml": 50,   # P0 = 57 contracts
               "u3-a-material-owner-postgres.xml": 1,
+              "u3-storage-import-worker-postgres.xml": 1,
               "u3-b-annotation-owner-postgres.xml": 1,
               "u3-v53-annotation-http-postgres.xml": 1,
               "u3-plain-upload-http-postgres.xml": 4,
@@ -406,6 +414,14 @@ jobs:
         with:
           name: u3-plain-upload-http-postgres-report
           path: u3-plain-upload-http-postgres.xml
+          if-no-files-found: warn
+
+      - name: Upload the U3 storage import Worker PostgreSQL contract report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: u3-storage-import-worker-postgres-report
+          path: u3-storage-import-worker-postgres.xml
           if-no-files-found: warn
 
   u3-scale-postgres:
