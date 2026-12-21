@@ -46,6 +46,7 @@ def _cleanup() -> None:
 
 
 CLAIM_PROJECT_IDS = ("u3-material-delete-claims-a", "u3-material-delete-claims-b")
+LOOKUP_PROJECT_IDS = ("u3-material-read-lookups-a", "u3-material-read-lookups-b")
 
 
 def _cleanup_claim_projects() -> None:
@@ -56,6 +57,20 @@ def _cleanup_claim_projects() -> None:
                     "DELETE FROM w3_material_gt.annotation_label_reference WHERE project_id=%s",
                     "DELETE FROM w3_material_gt.annotation WHERE project_id=%s",
                     "DELETE FROM w3_material_gt.task_negative_confirmation WHERE project_id=%s",
+                    "DELETE FROM w3_material_gt.material_label WHERE project_id=%s",
+                    "DELETE FROM w3_material_gt.material_annotation_scope WHERE project_id=%s",
+                    "DELETE FROM w3_material_gt.material WHERE project_id=%s",
+                    "DELETE FROM w3_material_gt.store_revision WHERE project_id=%s",
+                ):
+                    cursor.execute(statement, (project_id,))
+        connection.commit()
+
+
+def _cleanup_lookup_projects() -> None:
+    with psycopg.connect(DSN) as connection:
+        with connection.cursor() as cursor:
+            for project_id in LOOKUP_PROJECT_IDS:
+                for statement in (
                     "DELETE FROM w3_material_gt.material_label WHERE project_id=%s",
                     "DELETE FROM w3_material_gt.material_annotation_scope WHERE project_id=%s",
                     "DELETE FROM w3_material_gt.material WHERE project_id=%s",
@@ -505,3 +520,215 @@ def test_pg_cleaning_freezes_and_consumes_the_same_filtered_members(tmp_path, mo
         assert postgres.get("m1").get("clean_result_task_id") is None
     finally:
         _cleanup()
+
+
+def test_postgres_storage_import_readonly_lookups(tmp_path, monkeypatch):
+    """Read-only candidates drive scan/confirm prefetch without project-wide loads."""
+    for project_id in LOOKUP_PROJECT_IDS:
+        (tmp_path / project_id).mkdir(parents=True)
+    with psycopg.connect(DSN) as connection:
+        ensure_schema(connection)
+        connection.commit()
+    _cleanup_lookup_projects()
+    try:
+        project_id, other_id = LOOKUP_PROJECT_IDS
+        repository = PostgresMaterialRepository(tmp_path / project_id, DSN)
+        other_project = PostgresMaterialRepository(tmp_path / other_id, DSN)
+
+        def material(
+            image_id, content_hash, *, source="source-a", key=None,
+            created="2026-05-01T00:00:01+00:00",
+        ):
+            return {
+                "id": image_id,
+                "original_name": f"{image_id}.jpg",
+                "storage_source_id": source,
+                "storage_type": "local",
+                "object_key": key or f"uploads/{image_id}.jpg",
+                "created_at": created,
+                "updated_at": created,
+                "processing_status": "processed",
+                "size_bytes": 10,
+                "content_sha256": content_hash,
+                "annotated": 0,
+                "box_count": 0,
+                "labels": [],
+            }
+
+        legacy_hash = "  " + "A" * 64 + "  "
+        rows = [
+            material("legacy-hash", legacy_hash, key="uploads/shared.jpg"),
+            material("source-b-shared", "b" * 64, source="source-b", key="uploads/shared.jpg"),
+            material("source-a-only", "c" * 64, key="uploads/a-only.jpg"),
+            material("zz-first", "d" * 64, key="uploads/duplicate.jpg",
+                     created="2026-05-01T00:00:02+00:00"),
+            material("tie-z", "e" * 64, key="uploads/duplicate.jpg",
+                     created="2026-05-01T00:00:03+00:00"),
+            material("tie-a", "1" * 64, key="uploads/duplicate.jpg",
+                     created="2026-05-01T00:00:03+00:00"),
+            material("tie-ref-z", "2" * 64, key="uploads/tie.jpg",
+                     created="2026-05-01T00:00:04+00:00"),
+            material("tie-ref-a", "3" * 64, key="uploads/tie.jpg",
+                     created="2026-05-01T00:00:04+00:00"),
+        ]
+        other_rows = [
+            material("project-b-shared", "4" * 64, source="source-b",
+                     key="uploads/shared.jpg", created="2026-05-01T00:00:00+00:00"),
+            material("project-b-only", "5" * 64, key="uploads/b-only.jpg",
+                     created="2026-05-01T00:00:00+00:00"),
+        ]
+        repository.upsert_many(rows)
+        other_project.upsert_many(other_rows)
+        revision_before = repository.current_revision()
+        hash_batches: list[int] = []
+        reference_batches: list[int] = []
+        original_connect = repository._connect
+
+        class ObservedCursor:
+            def __init__(self, cursor):
+                self._cursor = cursor
+
+            def __enter__(self):
+                self._cursor.__enter__()
+                return self
+
+            def __exit__(self, *args):
+                return self._cursor.__exit__(*args)
+
+            def execute(self, query, params=None, **kwargs):
+                if "SELECT DISTINCT lower(btrim(content_sha256))" in query and params:
+                    hash_batches.append(len(params[1]))
+                if "SELECT DISTINCT m.storage_source_id, m.object_key" in query and params:
+                    reference_batches.append(len(params[0]))
+                return self._cursor.execute(query, params, **kwargs)
+
+            def __getattr__(self, name):
+                return getattr(self._cursor, name)
+
+        class ObservedConnection:
+            def __init__(self, connection):
+                self._connection = connection
+
+            def cursor(self, *args, **kwargs):
+                return ObservedCursor(self._connection.cursor(*args, **kwargs))
+
+            def close(self):
+                return self._connection.close()
+
+            def __getattr__(self, name):
+                return getattr(self._connection, name)
+
+        monkeypatch.setattr(
+            repository, "_connect",
+            lambda: ObservedConnection(original_connect()),
+        )
+
+        assert repository.find_existing_content_hashes([]) == set()
+        assert repository.find_existing_content_hashes(iter(())) == set()
+        assert repository.find_existing_storage_references([]) == set()
+        assert repository.find_existing_storage_references(iter(())) == set()
+        assert repository.get_by_storage_references([]) == {}
+        assert repository.get_by_storage_references(iter(())) == {}
+        assert hash_batches == [] and reference_batches == []
+
+        missing_hashes = (f"{index + 100000:064x}" for index in range(1201))
+        assert repository.find_existing_content_hashes(missing_hashes) == set()
+        assert hash_batches == [500, 500, 201]
+
+        missing_references = (
+            (f"source-missing-{index}", f"uploads/missing-{index}.jpg")
+            for index in range(1201)
+        )
+        assert repository.find_existing_storage_references(missing_references) == set()
+        assert reference_batches == [500, 500, 201]
+
+        expected_hashes = {
+            "a" * 64, "b" * 64, "c" * 64, "d" * 64,
+            "e" * 64, "1" * 64, "2" * 64, "3" * 64,
+        }
+        requested_hashes = [
+            "", " ", None, "  " + "A" * 64 + "  ", "a" * 64,
+            *(value.upper() for value in expected_hashes),
+            "4" * 64, "5" * 64, "f" * 64,
+        ]
+        assert repository.find_existing_content_hashes(
+            value for value in requested_hashes
+        ) == expected_hashes
+        assert all(0 < count <= 500 for count in hash_batches)
+        assert other_project.find_existing_content_hashes(
+            ["a" * 64, "4" * 64, "5" * 64]
+        ) == {"4" * 64, "5" * 64}
+
+        expected_references = {
+            ("source-a", "uploads/shared.jpg"),
+            ("source-b", "uploads/shared.jpg"),
+            ("source-a", "uploads/a-only.jpg"),
+            ("source-a", "uploads/duplicate.jpg"),
+            ("source-a", "uploads/tie.jpg"),
+        }
+        requested_references = [
+            (" source-a ", "uploads/shared.jpg"),
+            ("source-a", "uploads/shared.jpg"),
+            ("source-b", "uploads/shared.jpg"),
+            ("source-b", "uploads/a-only.jpg"),
+            ("source-a", "uploads/a-only.jpg"),
+            ("source-a", "uploads/b-only.jpg"),
+            ("source-a", "uploads/shared.jpg "),
+            ("source-a", "uploads/duplicate.jpg"),
+            ("source-a", "uploads/tie.jpg"),
+            ("", "uploads/shared.jpg"),
+            ("source-a", ""),
+            ("source-a", None),
+            (None, "uploads/shared.jpg"),
+        ]
+        assert repository.find_existing_storage_references(
+            value for value in requested_references
+        ) == expected_references
+        assert all(0 < count <= 500 for count in reference_batches)
+        assert other_project.find_existing_storage_references(
+            [("source-a", "uploads/b-only.jpg"), ("source-b", "uploads/shared.jpg")]
+        ) == {
+            ("source-a", "uploads/b-only.jpg"),
+            ("source-b", "uploads/shared.jpg"),
+        }
+
+        mapped = repository.get_by_storage_references(
+            value for value in requested_references
+        )
+        assert set(mapped) == expected_references
+        assert mapped[("source-a", "uploads/shared.jpg")]["id"] == "legacy-hash"
+        assert mapped[("source-a", "uploads/duplicate.jpg")]["id"] == "zz-first"
+        assert mapped[("source-a", "uploads/tie.jpg")]["id"] == "tie-ref-a"
+        other_mapped = other_project.get_by_storage_references(
+            [
+                ("source-b", "uploads/shared.jpg"),
+                ("source-a", "uploads/b-only.jpg"),
+                ("source-a", "uploads/a-only.jpg"),
+            ]
+        )
+        assert set(other_mapped) == {
+            ("source-b", "uploads/shared.jpg"),
+            ("source-a", "uploads/b-only.jpg"),
+        }
+        assert other_mapped[("source-b", "uploads/shared.jpg")]["id"] == "project-b-shared"
+
+        with pytest.raises(
+            ValueError, match="storage reference lookup is limited to 500",
+        ):
+            repository.get_by_storage_references(
+                (("source-a", "uploads/shared.jpg") for _ in range(501))
+            )
+        assert repository.get_by_storage_references(
+            [("source-a", "uploads/shared.jpg")] * 500
+        ) == {
+            ("source-a", "uploads/shared.jpg"): mapped[
+                ("source-a", "uploads/shared.jpg")
+            ],
+        }
+        assert repository.current_revision() == revision_before
+        assert repository.get("legacy-hash")["content_sha256"] == legacy_hash
+        assert {row["id"] for row in repository.read().rows} == {
+            row["id"] for row in rows
+        }
+    finally:
+        _cleanup_lookup_projects()

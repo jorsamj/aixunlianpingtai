@@ -118,6 +118,125 @@ class PostgresMaterialRepository:
             found = {str(row["id"]): material_from_postgres(row) for row in cursor.fetchall()}
         return [found[value] for value in ids if value in found]
 
+    def find_existing_content_hashes(self, hashes: Iterable[str]) -> set[str]:
+        """Return normalized content SHA256 values already indexed for this project."""
+        existing: set[str] = set()
+        pending: set[str] = set()
+        with closing(self._connect()) as connection, connection.cursor() as cursor:
+            def fetch_pending() -> None:
+                if not pending:
+                    return
+                batch = list(pending)
+                cursor.execute(
+                    "SELECT DISTINCT lower(btrim(content_sha256)) AS content_sha256 "
+                    f"FROM {SCHEMA}.material WHERE project_id=%s "
+                    "AND content_sha256 IS NOT NULL "
+                    "AND btrim(content_sha256) <> '' "
+                    "AND lower(btrim(content_sha256)) = ANY(%s)",
+                    (self.project_id, batch),
+                )
+                existing.update(
+                    str(row["content_sha256"]) for row in cursor.fetchall()
+                )
+                pending.clear()
+
+            for value in hashes:
+                content_hash = str(value or "").strip().lower()
+                if not content_hash or content_hash in existing:
+                    continue
+                pending.add(content_hash)
+                if len(pending) == 500:
+                    fetch_pending()
+            fetch_pending()
+        return existing
+
+    def find_existing_storage_references(
+        self, references: Iterable[tuple[object, object]],
+    ) -> set[tuple[str, str]]:
+        """Return exact source/object-key pairs already indexed in bounded batches."""
+        existing: set[tuple[str, str]] = set()
+        pending: set[tuple[str, str]] = set()
+        with closing(self._connect()) as connection, connection.cursor() as cursor:
+            def fetch_pending() -> None:
+                if not pending:
+                    return
+                batch = list(pending)
+                cursor.execute(
+                    "SELECT DISTINCT m.storage_source_id, m.object_key "
+                    f"FROM {SCHEMA}.material m "
+                    "JOIN unnest(%s::text[], %s::text[]) "
+                    "AS requested(storage_source_id, object_key) "
+                    "ON requested.storage_source_id=m.storage_source_id "
+                    "AND requested.object_key=m.object_key "
+                    "WHERE m.project_id=%s",
+                    (
+                        [reference[0] for reference in batch],
+                        [reference[1] for reference in batch],
+                        self.project_id,
+                    ),
+                )
+                existing.update(
+                    (str(row["storage_source_id"]), str(row["object_key"]))
+                    for row in cursor.fetchall()
+                )
+                pending.clear()
+
+            for source_id, object_key in references:
+                reference = (str(source_id or "").strip(), str(object_key or ""))
+                if not reference[0] or not reference[1] or reference in existing:
+                    continue
+                pending.add(reference)
+                if len(pending) == 500:
+                    fetch_pending()
+            fetch_pending()
+        return existing
+
+    def get_by_storage_references(self, references) -> dict[tuple[str, str], dict]:
+        """Decode requested source/object pairs, keeping the first created row per pair."""
+        references = list(references)
+        if len(references) > 500:
+            raise ValueError("storage reference lookup is limited to 500")
+
+        def reference_text(value):
+            if value is None:
+                return None
+            if isinstance(value, bool):
+                return "1" if value else "0"
+            return value if isinstance(value, str) else str(value)
+
+        requested = []
+        seen = set()
+        for source_id, object_key in references:
+            pair = (reference_text(source_id), reference_text(object_key))
+            if pair[0] is None or pair[1] is None or pair in seen:
+                continue
+            seen.add(pair)
+            requested.append(pair)
+        if not requested:
+            return {}
+        with closing(self._connect()) as connection, connection.cursor() as cursor:
+            cursor.execute(
+                f"SELECT m.* FROM {SCHEMA}.material m "
+                "JOIN unnest(%s::text[], %s::text[]) "
+                "AS requested(storage_source_id, object_key) "
+                "ON requested.storage_source_id=m.storage_source_id "
+                "AND requested.object_key=m.object_key "
+                "WHERE m.project_id=%s ORDER BY m.created_at, m.id",
+                (
+                    [reference[0] for reference in requested],
+                    [reference[1] for reference in requested],
+                    self.project_id,
+                ),
+            )
+            result: dict[tuple[str, str], dict] = {}
+            for row in cursor.fetchall():
+                value = material_from_postgres(row)
+                result.setdefault(
+                    (str(value["storage_source_id"]), str(value["object_key"])),
+                    value,
+                )
+            return result
+
     def _dataset_delete_claims(self, cursor, dataset_id=None) -> list[dict[str, Any]]:
         cursor.execute(
             f"SELECT * FROM {SCHEMA}.material "
