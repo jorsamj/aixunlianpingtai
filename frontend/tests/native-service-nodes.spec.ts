@@ -13,7 +13,7 @@ const node={node_id:'node-arm',display_name:'边缘测试节点',connection_mode
  resources:{cpu:{usage_percent:17},memory:{usage_percent:50,total_bytes:8589934592,available_bytes:4294967296,used_bytes:4294967296}},
  durable_tasks:[{task_id:'persist-task-1',kind:'MODEL_CONVERSION',stage:'验证产物',progress:12}],workers:[]};
 
-test('native service nodes page exposes the authorized node management actions',async({page})=>{
+test('native service nodes page exposes the authorized node management actions',async({page},info)=>{
  const writes:string[]=[];page.on('request',r=>{if(!['GET','HEAD'].includes(r.method()))writes.push(r.method()+' '+new URL(r.url()).pathname)});
  await assets(page);
  await page.route('**/api/**',route=>{
@@ -35,6 +35,30 @@ test('native service nodes page exposes the authorized node management actions',
  for(const name of ['连接测试','轮换令牌','编辑节点','删除节点','新增节点']){
   await expect(page.getByRole('button',{name,exact:true})).toBeVisible();
  }
+ await page.setViewportSize({width:1440,height:900});
+ const actionNode=page.getByRole('combobox',{name:'选择操作节点',exact:true});
+ await page.locator('.node-actions .el-select__wrapper').click();
+ await page.getByRole('option',{name:'边缘测试节点',exact:true}).click();
+ const deleteButton=page.getByRole('button',{name:'删除节点',exact:true});
+ await expect(deleteButton).toBeEnabled();
+ await deleteButton.click();
+ const deleteDialog=page.getByRole('dialog',{name:'删除节点',exact:true});
+ await expect(deleteDialog).toBeVisible();
+ await expect(deleteDialog).toContainText('删除节点登记“node-arm”？活动任务、租约或服务端保护存在时将被拒绝。');
+ const confirmDelete=deleteDialog.getByRole('button',{name:'删除',exact:true});
+ const cancelDelete=deleteDialog.getByRole('button',{name:'取消',exact:true});
+ for(const button of [confirmDelete,cancelDelete]){
+  await expect(button).toBeVisible();
+  await expect(button).toBeEnabled();
+  await expect(button).toBeInViewport();
+ }
+ await page.screenshot({path:info.outputPath('service-node-delete-confirm.png'),animations:'disabled',fullPage:true});
+ await cancelDelete.click();
+ await expect(deleteDialog).toBeHidden();
+ await expect(card).toBeVisible();
+ await expect(page.locator('.el-select').filter({has:actionNode})).toContainText('边缘测试节点');
+ await expect(deleteButton).toBeFocused();
+ expect(writes).toEqual([]);
  await expect(page.getByRole('button',{name:'停止任务',exact:true})).toHaveCount(0);
  await page.getByRole('textbox',{name:'搜索节点',exact:true}).fill('不存在的节点');
  await expect(page.getByText('没有匹配的服务节点',{exact:true})).toBeVisible();
