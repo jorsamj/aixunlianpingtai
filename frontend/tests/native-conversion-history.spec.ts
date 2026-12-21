@@ -1,5 +1,5 @@
 import {chromium,expect,test,type Page} from '@playwright/test';
-import {mkdtempSync} from 'node:fs';
+import {mkdtempSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {createHash} from 'node:crypto';
@@ -593,13 +593,41 @@ test('conversion history row actions stay reachable and row menu opens at real C
   await assets(page);await routeConversionStatuses(page,conversionStatusFixture());
   await page.goto('http://127.0.0.1:8027/app/#/projects/p/algorithms/a/versions/v/conversions?algorithm_name='+encodeURIComponent('算法 A')+'&version_name='+encodeURIComponent('版本 V1'));
   await expect(page.getByRole('heading',{name:'转换记录与诊断',exact:true})).toBeVisible({timeout:30000});
-  const menuButton=page.getByRole('button',{name:'更多操作：job-unknown',exact:true});
-  await menuButton.scrollIntoViewIfNeeded();
+  const menuButton=page.getByRole('button',{name:'更多操作：job-success',exact:true});
+  await menuButton.evaluate(element=>element.scrollIntoView({block:'center',inline:'nearest'}));
   await expect(menuButton).toBeInViewport();
   await menuButton.click();
-  await expect(page.getByRole('menuitem',{name:'查看详情',exact:true})).toBeVisible();
-  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(await page.evaluate(()=>innerWidth+1));
-  expect(await page.evaluate(()=>devicePixelRatio)).toBe(1.5);
+  const visibleMenu=page.locator('[role="menu"]:visible');
+  await expect(visibleMenu).toHaveCount(1);
+  const menuItems=visibleMenu.getByRole('menuitem');
+  await expect(menuItems.getByText('查看详情',{exact:true})).toBeVisible();
+  const menuBox=await visibleMenu.boundingBox();
+  const triggerBox=await menuButton.boundingBox();
+  expect(triggerBox).not.toBeNull();
+  const itemBoxes=await menuItems.evaluateAll(nodes=>nodes.map(node=>{
+    const r=node.getBoundingClientRect();
+    return {left:r.left,top:r.top,right:r.right,bottom:r.bottom,width:r.width,height:r.height};
+  }));
+  expect(menuBox).not.toBeNull();
+  const viewport=await page.evaluate(()=>({width:innerWidth,height:innerHeight,dpr:devicePixelRatio,scrollX,scrollY,documentWidth:document.documentElement.scrollWidth}));
+  const within=(box:{left:number;top:number;right:number;bottom:number})=>
+    box.left>=0&&box.top>=0&&box.right<=viewport.width+1&&box.bottom<=viewport.height+1;
+  writeFileSync(info.outputPath('conversion-history-row-menu-150pct-geometry.json'),JSON.stringify({
+    viewport,trigger:triggerBox,menu:menuBox,items:itemBoxes,
+  },null,2));
+  expect(viewport.dpr).toBe(1.5);
+  expect(viewport.documentWidth).toBeLessThanOrEqual(viewport.width+1);
+  expect(within({left:triggerBox!.x,top:triggerBox!.y,right:triggerBox!.x+triggerBox!.width,bottom:triggerBox!.y+triggerBox!.height})).toBe(true);
+  expect(within({left:menuBox!.x,top:menuBox!.y,right:menuBox!.x+menuBox!.width,bottom:menuBox!.y+menuBox!.height})).toBe(true);
+  expect(itemBoxes.length).toBeGreaterThan(0);
+  expect(itemBoxes.every(within)).toBe(true);
+  await expect(menuItems.first()).toBeInViewport();
+  await expect(menuItems.last()).toBeInViewport();
   await page.screenshot({path:info.outputPath('conversion-history-row-menu-150pct-1280x720.png'),animations:'disabled'});
+  const detailItem=menuItems.getByText('查看详情',{exact:true});
+  const detailBox=await detailItem.boundingBox();
+  expect(detailBox).not.toBeNull();
+  await page.mouse.click(detailBox!.x+detailBox!.width/2,detailBox!.y+detailBox!.height/2);
+  await expect(page).toHaveURL(/\/app\/#\/projects\/p\/conversions\/job-success(?:\?|$)/);
  }finally{await context.close();}
 });
