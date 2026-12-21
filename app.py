@@ -17463,6 +17463,29 @@ def _v53_database_unavailable_response(error):
     )
 
 
+def _v53_bootstrap_pending_response():
+    return JSONResponse(
+        status_code=503,
+        headers={"Retry-After": "1", "Cache-Control": "no-store"},
+        content={
+            "code": "BOOTSTRAP_PENDING",
+            "message": "核心页面正在准备，请稍候。",
+            "bootstrap": dict(_V53_BOOTSTRAP_STATUS),
+        },
+    )
+
+
+def _v53_read_snapshot_or_error(operation):
+    try:
+        return operation(), None
+    except _v53_database_read_error_types() as error:
+        return None, _v53_database_unavailable_response(error)
+    except ValueError as error:
+        if str(error) != "BOOTSTRAP_REVISION_CHANGED":
+            raise
+        return None, _v53_bootstrap_pending_response()
+
+
 @performance_stage("bootstrap.revision")
 def _v53_core_revisions(project_id):
     project=get_project(project_id)
@@ -17512,6 +17535,8 @@ def _v53_build_snapshot(project_id:str, prepared_targets:Optional[List[Dict[str,
     annotation_repository=_v53_annotation_repository(project_id)
     annotation_revision=annotation_repository.current_revision()
     annotations=annotation_repository.summary()
+    if annotation_repository.current_revision() != annotation_revision:
+        raise ValueError("BOOTSTRAP_REVISION_CHANGED")
     annotation_authority=_v53_annotation_provider_identity(annotation_repository)
     history_context=_training_history_context(project_id)
     jobs=_v53_live_jobs(project_id, history_context=history_context)
@@ -17633,24 +17658,40 @@ def v53_bootstrap_snapshot(preferred_project_id:Optional[str]="", refresh:bool=F
                 response.headers["X-Bootstrap-Cache"]="fresh"
                 return response
         _v53_start_bootstrap(requested,force=True)
-        return JSONResponse(status_code=503,headers={"Retry-After":"1","Cache-Control":"no-store"},content={"code":"BOOTSTRAP_PENDING","message":"核心页面正在准备，请稍候。","bootstrap":dict(_V53_BOOTSTRAP_STATUS)})
+        return _v53_bootstrap_pending_response()
     projects=list_projects(); requested=str(preferred_project_id or "") if ALLOW_MULTIPLE_PROJECTS_FOR_TESTS else ""; cached_id=str(_V53_BOOTSTRAP_SNAPSHOT.get("project",{}).get("id") or ""); project_ids={str(project.get("id") or "") for project in projects}
     if not refresh and _V53_BOOTSTRAP_STATUS.get("status")=="ready" and cached_id in project_ids and (not requested or requested==cached_id):
-        try:
-            live_snapshot=_v53_snapshot_with_live_jobs(_V53_BOOTSTRAP_SNAPSHOT,cached_id)
-        except _v53_database_read_error_types() as error:
-            return _v53_database_unavailable_response(error)
+        live_snapshot,failure=_v53_read_snapshot_or_error(
+            lambda:_v53_snapshot_with_live_jobs(_V53_BOOTSTRAP_SNAPSHOT,cached_id))
+        if failure is not None:
+            return failure
         return respond({"ok":True,"bootstrap":dict(_V53_BOOTSTRAP_STATUS),**live_snapshot})
-    counts={str(project.get("id") or ""):_v53_project_counts(project) for project in projects}; chosen=choose_requested_project(projects,requested,counts) if requested else choose_project(projects,"",counts); chosen_id=str(chosen.get("id")) if chosen else ""
+    counts,failure=_v53_read_snapshot_or_error(
+        lambda:{str(project.get("id") or ""):_v53_project_counts(project) for project in projects})
+    if failure is not None:
+        return failure
+    chosen=choose_requested_project(projects,requested,counts) if requested else choose_project(projects,"",counts); chosen_id=str(chosen.get("id")) if chosen else ""
     projects_with_counts=[{**project,"bootstrap_counts":counts.get(str(project.get("id") or ""),{"images":0,"algorithms":0,"versions":0,"jobs":0})} for project in projects]
     if _V53_BOOTSTRAP_STATUS.get("status")!="ready":
         if chosen_id and (not requested or chosen_id==requested):
-            snap=_v53_build_snapshot(chosen_id); snap["projects"]=projects_with_counts; _V53_BOOTSTRAP_SNAPSHOT=snap; return respond({"ok":True,"bootstrap":dict(_V53_BOOTSTRAP_STATUS),**snap})
+            snap,failure=_v53_read_snapshot_or_error(lambda:_v53_build_snapshot(chosen_id))
+            if failure is not None:
+                return failure
+            snap["projects"]=projects_with_counts; _V53_BOOTSTRAP_SNAPSHOT=snap; return respond({"ok":True,"bootstrap":dict(_V53_BOOTSTRAP_STATUS),**snap})
         raise HTTPException(status_code=503,detail={"message":"平台数据仍在启动预加载",**_V53_BOOTSTRAP_STATUS})
     if chosen_id and (refresh or chosen_id!=str(_V53_BOOTSTRAP_SNAPSHOT.get("project",{}).get("id") or "")):
-        snap=_v53_build_snapshot(chosen_id); snap["projects"]=projects_with_counts; _V53_BOOTSTRAP_SNAPSHOT=snap; return respond({"ok":True,"bootstrap":dict(_V53_BOOTSTRAP_STATUS),**snap})
+        snap,failure=_v53_read_snapshot_or_error(lambda:_v53_build_snapshot(chosen_id))
+        if failure is not None:
+            return failure
+        snap["projects"]=projects_with_counts; _V53_BOOTSTRAP_SNAPSHOT=snap; return respond({"ok":True,"bootstrap":dict(_V53_BOOTSTRAP_STATUS),**snap})
     final_id=str(_V53_BOOTSTRAP_SNAPSHOT.get("project",{}).get("id") or "")
-    live_snapshot=_v53_snapshot_with_live_jobs(_V53_BOOTSTRAP_SNAPSHOT,final_id) if final_id else dict(_V53_BOOTSTRAP_SNAPSHOT)
+    if final_id:
+        live_snapshot,failure=_v53_read_snapshot_or_error(
+            lambda:_v53_snapshot_with_live_jobs(_V53_BOOTSTRAP_SNAPSHOT,final_id))
+        if failure is not None:
+            return failure
+    else:
+        live_snapshot=dict(_V53_BOOTSTRAP_SNAPSHOT)
     return respond({"ok":True,"bootstrap":dict(_V53_BOOTSTRAP_STATUS),**live_snapshot})
 
 

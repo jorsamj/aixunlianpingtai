@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-21 · v53 完整快照数据库异常与 revision 边界（基线 364601b0）
+
+- 只改 `app.py` v53 完整快照：新增 `_v53_read_snapshot_or_error`，core=false 冷启动、显式刷新、热缓存/重建及项目计数统一既有数据库读取异常 -> `BOOTSTRAP_DATABASE_UNAVAILABLE`（SQLite busy/locked 保持 `BOOTSTRAP_DATABASE_BUSY`）503、no-store、无 annotation_summary；仅捕获既有数据库读取异常类型。`_v53_build_snapshot` 在 `summary()` 前后用同一权威 annotation repository 校验 `current_revision()`，变化时抛既有 `BOOTSTRAP_REVISION_CHANGED`，HTTP 回既有可重试 `BOOTSTRAP_PENDING` 503（Retry-After 1），不发布本次快照/不覆盖共享缓存；下一次稳定后返回并缓存新摘要。core=true 后台流程未改，默认 SQLite/Provider/Picker/Schema/生产配置未改。
+- 先加 HTTP 回归并在 364601b0 确认3条失败。实现后 `test_v53_annotation_provider_integration.py` **15 passed**；含既有 Provider diagnostic 与 bootstrap lifecycle 三文件 **31 passed**（保留并覆盖既有26项）；四个手写 SQLite 缓存夹具 **4 passed**。另测 SQLite busy/locked 在冷启动、显式刷新保持原错误码。未运行全仓；隔离 PG 仍为真实仓储/admission/env+替换 `_connect`，不是现场真实 PG。
+- 状态：`V53_INTEGRATION=LOCALLY_VERIFIED / CI_PENDING`（按新最终 SHA 查询一次 hosted），`PG_CUTOVER=CUTOVER_NOT_READY`；生产 PG/Picker/Schema 与 SUMMARY_PARITY 不外推。详见 D2 §7。
+
 ## 2026-12-21 · v53 标注快照缓存校验补修（基线 878a0776）
 
 - 只改 `app.py` v53 缓存校验：核心/完整快照新增内部 `_v53_annotation_revision`；authority 缺失/不符与 revision 缺失/变化均 cache miss。`core=true` 仍只触发既有后台构建并回 `BOOTSTRAP_PENDING` 503；`core=false` 从当前 Provider 重建完整摘要并更新共享缓存。探测/重建的数据库读取仅捕获 OSError、sqlite3 与可选 psycopg 连接类异常，回既有 `BOOTSTRAP_DATABASE_UNAVAILABLE/BUSY` 503 且无旧摘要，恢复后回读当前值。内部 authority/revision 字段仍被公开响应过滤。默认 SQLite、权限、Picker、Schema、启动/恢复流程未改。
