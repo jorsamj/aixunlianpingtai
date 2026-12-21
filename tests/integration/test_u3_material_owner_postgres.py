@@ -45,6 +45,26 @@ def _cleanup() -> None:
         connection.commit()
 
 
+CLAIM_PROJECT_IDS = ("u3-material-delete-claims-a", "u3-material-delete-claims-b")
+
+
+def _cleanup_claim_projects() -> None:
+    with psycopg.connect(DSN) as connection:
+        with connection.cursor() as cursor:
+            for project_id in CLAIM_PROJECT_IDS:
+                for statement in (
+                    "DELETE FROM w3_material_gt.annotation_label_reference WHERE project_id=%s",
+                    "DELETE FROM w3_material_gt.annotation WHERE project_id=%s",
+                    "DELETE FROM w3_material_gt.task_negative_confirmation WHERE project_id=%s",
+                    "DELETE FROM w3_material_gt.material_label WHERE project_id=%s",
+                    "DELETE FROM w3_material_gt.material_annotation_scope WHERE project_id=%s",
+                    "DELETE FROM w3_material_gt.material WHERE project_id=%s",
+                    "DELETE FROM w3_material_gt.store_revision WHERE project_id=%s",
+                ):
+                    cursor.execute(statement, (project_id,))
+        connection.commit()
+
+
 def _rows() -> list[dict]:
     return [
         {"id": "m1", "object_key": "uploads/m1.jpg", "original_name": "fire.jpg", "created_at": "2026-01-01T00:00:00+00:00",
@@ -164,6 +184,167 @@ def test_postgres_material_owner_crud_and_queries(tmp_path):
         assert repository.current_revision() >= 2
     finally:
         _cleanup()
+
+
+def test_postgres_dataset_delete_claim_list_and_orphan_cleanup(tmp_path):
+    from platform_core.annotation_postgres_repository import PostgresAnnotationRepository
+    from platform_core.material_repository import DATASET_DELETE_CLAIM_FIELD
+
+    for project_id in CLAIM_PROJECT_IDS:
+        (tmp_path / project_id).mkdir(parents=True)
+    with psycopg.connect(DSN) as connection:
+        ensure_schema(connection)
+        connection.commit()
+    _cleanup_claim_projects()
+    try:
+        repository = PostgresMaterialRepository(tmp_path / CLAIM_PROJECT_IDS[0], DSN)
+        other_project = PostgresMaterialRepository(tmp_path / CLAIM_PROJECT_IDS[1], DSN)
+        annotations = PostgresAnnotationRepository(tmp_path / CLAIM_PROJECT_IDS[0], DSN)
+        missing = object()
+
+        specs = (
+            ("alpha-plain", "alpha", "2026-03-01T00:00:01+00:00"),
+            ("alpha-stale", "alpha", "2026-03-01T00:00:02+00:00"),
+            ("alpha-active", "alpha", "2026-03-01T00:00:03+00:00"),
+            ("beta-orphan", "beta", "2026-03-01T00:00:04+00:00"),
+            ("default-missing", missing, "2026-03-01T00:00:05+00:00"),
+            ("default-empty", "", "2026-03-01T00:00:06+00:00"),
+            ("default-zero", 0, "2026-03-01T00:00:07+00:00"),
+            ("default-false", False, "2026-03-01T00:00:08+00:00"),
+            ("alpha-false-claim", "alpha", "2026-03-01T00:00:09+00:00"),
+        )
+        initial_rows = []
+        for index, (image_id, dataset, created_at) in enumerate(specs, start=1):
+            row = {
+                "id": image_id,
+                "original_name": f"{image_id}.jpg",
+                "object_key": f"uploads/{image_id}.jpg",
+                "created_at": created_at,
+                "updated_at": created_at,
+                "source_type": "raw",
+                "storage_source_id": "default_local",
+                "storage_type": "local",
+                "content_sha256": f"{index:064x}",
+                "size_bytes": 100 + index,
+                "etag": f"etag-{image_id}",
+                "processing_status": "processed",
+                "box_count": 0,
+                "annotated": False,
+                "labels": {"fire": 1},
+                "annotation_scope": ["fire"],
+                "custom_note": f"keep-{image_id}",
+            }
+            if dataset is not missing:
+                row["dataset_id"] = dataset
+            initial_rows.append(row)
+        repository.upsert_many(initial_rows)
+        other_project.upsert({
+            "id": "other-project-orphan",
+            "original_name": "other-project-orphan.jpg",
+            "object_key": "uploads/other-project-orphan.jpg",
+            "created_at": "2026-03-01T00:00:10+00:00",
+            "dataset_id": "alpha",
+            "processing_status": "processed",
+            "custom_note": "other-project-keep",
+        })
+
+        box = {"label": "fire", "class_id": 0, "x1": 1, "y1": 1, "x2": 10, "y2": 10}
+        annotations.upsert(
+            "alpha-stale", [box], annotation_state="annotated",
+            annotation_scope=["fire"], expected_version=0,
+        )
+
+        # With no claims, listing and cleanup are read-only and bump nothing.
+        revision_without_claims = repository.current_revision()
+        assert repository.list_dataset_delete_claims() == []
+        assert repository.list_dataset_delete_claims("alpha") == []
+        assert repository.clear_orphan_dataset_delete_claims("alpha", set()) == []
+        assert repository.clear_orphan_dataset_delete_claims("default", set()) == []
+        assert repository.current_revision() == revision_without_claims
+
+        repository.patch({
+            "alpha-stale": {DATASET_DELETE_CLAIM_FIELD: "orphan-alpha"},
+            "alpha-active": {DATASET_DELETE_CLAIM_FIELD: "valid-token"},
+            "beta-orphan": {DATASET_DELETE_CLAIM_FIELD: "orphan-beta"},
+            "default-missing": {DATASET_DELETE_CLAIM_FIELD: "orphan-default-missing"},
+            "default-empty": {DATASET_DELETE_CLAIM_FIELD: "orphan-default-empty"},
+            "default-zero": {DATASET_DELETE_CLAIM_FIELD: "orphan-default-zero"},
+            "default-false": {DATASET_DELETE_CLAIM_FIELD: "orphan-default-false"},
+            "alpha-false-claim": {DATASET_DELETE_CLAIM_FIELD: False},
+        })
+        other_project.patch({
+            "other-project-orphan": {DATASET_DELETE_CLAIM_FIELD: "orphan-alpha"},
+        })
+        revision_with_claims = repository.current_revision()
+        all_claim_ids = [
+            "alpha-stale", "alpha-active", "beta-orphan",
+            "default-missing", "default-empty", "default-zero", "default-false",
+        ]
+        assert [row["id"] for row in repository.list_dataset_delete_claims()] == all_claim_ids
+        assert [row["id"] for row in repository.list_dataset_delete_claims("alpha")] == [
+            "alpha-stale", "alpha-active",
+        ]
+        assert [row["id"] for row in repository.list_dataset_delete_claims("beta")] == [
+            "beta-orphan",
+        ]
+        assert [row["id"] for row in repository.list_dataset_delete_claims("default")] == [
+            "default-missing", "default-empty", "default-zero", "default-false",
+        ]
+        assert repository.current_revision() == revision_with_claims
+        before = {image_id: repository.get(image_id) for image_id, _, _ in specs}
+        assert before["alpha-active"]["labels"] == {"fire": 1}
+        other_before = other_project.get("other-project-orphan")
+        annotation_before = annotations.get("alpha-stale")
+        annotation_summary_before = annotations.summary()
+        annotation_revision_before = annotations.current_revision()
+        assert repository.current_revision() == revision_with_claims
+
+        cleared_alpha = repository.clear_orphan_dataset_delete_claims("alpha", {"valid-token"})
+        assert cleared_alpha == ["alpha-stale"]
+        assert repository.current_revision() == revision_with_claims + 1
+        for image_id, _, _ in specs:
+            after = repository.get(image_id)
+            if image_id == "alpha-stale":
+                assert after == {
+                    key: value for key, value in before[image_id].items()
+                    if key != DATASET_DELETE_CLAIM_FIELD
+                }
+            else:
+                assert after == before[image_id]
+        assert other_project.get("other-project-orphan") == other_before
+        assert annotations.get("alpha-stale") == annotation_before
+        assert annotations.summary() == annotation_summary_before
+        assert annotations.current_revision() == annotation_revision_before
+        assert [row["id"] for row in repository.list_dataset_delete_claims("alpha")] == [
+            "alpha-active",
+        ]
+
+        revision_after_alpha = repository.current_revision()
+        assert repository.clear_orphan_dataset_delete_claims("alpha", {"valid-token"}) == []
+        assert repository.current_revision() == revision_after_alpha
+
+        cleared_default = repository.clear_orphan_dataset_delete_claims("default", set())
+        assert cleared_default == [
+            "default-missing", "default-empty", "default-zero", "default-false",
+        ]
+        assert repository.current_revision() == revision_after_alpha + 1
+        for image_id in cleared_default:
+            assert repository.get(image_id) == {
+                key: value for key, value in before[image_id].items()
+                if key != DATASET_DELETE_CLAIM_FIELD
+            }
+        assert repository.get("alpha-active")[DATASET_DELETE_CLAIM_FIELD] == "valid-token"
+        assert repository.get("beta-orphan") == before["beta-orphan"]
+        assert other_project.get("other-project-orphan") == other_before
+        assert annotations.get("alpha-stale") == annotation_before
+        assert annotations.summary() == annotation_summary_before
+        assert annotations.current_revision() == annotation_revision_before
+
+        revision_after_default = repository.current_revision()
+        assert repository.clear_orphan_dataset_delete_claims("default", set()) == []
+        assert repository.current_revision() == revision_after_default
+    finally:
+        _cleanup_claim_projects()
 
 def test_task_input_admission_rejects_changed_and_deleting_material(tmp_path):
     from platform_core.material_repository import (

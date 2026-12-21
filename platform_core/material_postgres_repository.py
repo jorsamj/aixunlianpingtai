@@ -118,6 +118,28 @@ class PostgresMaterialRepository:
             found = {str(row["id"]): material_from_postgres(row) for row in cursor.fetchall()}
         return [found[value] for value in ids if value in found]
 
+    def _dataset_delete_claims(self, cursor, dataset_id=None) -> list[dict[str, Any]]:
+        cursor.execute(
+            f"SELECT * FROM {SCHEMA}.material "
+            "WHERE project_id=%s AND payload ? %s::text ORDER BY created_at,id",
+            (self.project_id, DATASET_DELETE_CLAIM_FIELD),
+        )
+        normalized_dataset = None if dataset_id is None else str(dataset_id)
+        rows = [material_from_postgres(row) for row in cursor.fetchall()]
+        return [
+            row for row in rows
+            if row.get(DATASET_DELETE_CLAIM_FIELD)
+            and (
+                normalized_dataset is None
+                or str(row.get("dataset_id") or "default") == normalized_dataset
+            )
+        ]
+
+    def list_dataset_delete_claims(self, dataset_id=None) -> list[dict[str, Any]]:
+        """Read only this project's marked metadata, including valid claims."""
+        with closing(self._connect()) as connection, connection.cursor() as cursor:
+            return self._dataset_delete_claims(cursor, dataset_id)
+
     def consume_many(
         self,
         image_ids: Iterable[str],
@@ -456,6 +478,49 @@ class PostgresMaterialRepository:
             self._bump_revision(cursor)
             connection.commit()
         return updated
+
+    @_lifecycle_fenced
+    def clear_orphan_dataset_delete_claims(self, dataset_id, valid_tokens) -> list[str]:
+        """Remove only this project+dataset's unregistered delete claims.
+
+        Caller retains the existing dataset lock, journal and active-token
+        checks. Re-read the marked rows under the transaction and lock them
+        before changing anything so newer claims survive.
+        """
+        dataset_id = str(dataset_id or "default")
+        valid_tokens = set(valid_tokens)
+        if not any(
+            row[DATASET_DELETE_CLAIM_FIELD] not in valid_tokens
+            for row in self.list_dataset_delete_claims(dataset_id)
+        ):
+            return []
+        with closing(self._connect()) as connection, connection.cursor() as cursor:
+            cursor.execute(
+                f"SELECT * FROM {SCHEMA}.material WHERE project_id=%s AND payload ? %s::text "
+                "ORDER BY created_at,id FOR UPDATE",
+                (self.project_id, DATASET_DELETE_CLAIM_FIELD),
+            )
+            changed = []
+            for stored in cursor.fetchall():
+                row = material_from_postgres(stored)
+                claim = row.get(DATASET_DELETE_CLAIM_FIELD)
+                if (
+                    not claim
+                    or claim in valid_tokens
+                    or str(row.get("dataset_id") or "default") != dataset_id
+                ):
+                    continue
+                image_id = str(row["id"])
+                cursor.execute(
+                    f"UPDATE {SCHEMA}.material SET payload = payload - %s::text "
+                    "WHERE project_id=%s AND id=%s",
+                    (DATASET_DELETE_CLAIM_FIELD, self.project_id, image_id),
+                )
+                changed.append(image_id)
+            if changed:
+                self._bump_revision(cursor)
+            connection.commit()
+            return changed
 
     def label_reference_usage(self) -> dict[str, dict[str, int]]:
         with closing(self._connect()) as connection, connection.cursor() as cursor:
