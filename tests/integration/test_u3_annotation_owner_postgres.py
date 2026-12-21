@@ -26,8 +26,8 @@ if not DSN:
 from platform_core.annotation_postgres_repository import (  # noqa: E402
     AnnotationPostgresUnsupported, PostgresAnnotationRepository,
 )
-from platform_core.annotation_repository import AnnotationConflictError  # noqa: E402
-from platform_core.material_repository import AnnotationMaterialLifecycleError  # noqa: E402
+from platform_core.annotation_repository import AnnotationConflictError, AnnotationRepository  # noqa: E402
+from platform_core.material_repository import AnnotationMaterialLifecycleError, MaterialRepository  # noqa: E402
 from platform_core.material_postgres_repository import PostgresMaterialRepository  # noqa: E402
 from platform_core.u3_shadow import ensure_schema  # noqa: E402
 
@@ -240,6 +240,154 @@ def test_concurrent_first_gt_writes_cannot_both_win(tmp_path):
                 except Exception:
                     connection.rollback()
             connection.commit()
+
+
+SUMMARY_PROJECT_IDS = ("u3-annotation-summary-a", "u3-annotation-summary-b")
+SUMMARY_KEYS = {"unannotated", "annotated", "confirmed_empty", "total"}
+
+
+def _cleanup_annotation_summary_projects(project_ids):
+    with psycopg.connect(DSN) as connection:
+        with connection.cursor() as cursor:
+            for project_id in project_ids:
+                for table in (
+                    "annotation_label_reference", "annotation", "task_negative_confirmation",
+                    "material_label", "material", "store_revision",
+                ):
+                    cursor.execute(
+                        f"DELETE FROM w3_material_gt.{table} WHERE project_id=%s", (project_id,),
+                    )
+        connection.commit()
+
+
+def _assert_annotation_summary(sqlite_repository, postgres_repository, expected):
+    sqlite_value = sqlite_repository.summary()
+    postgres_value = postgres_repository.summary()
+    for value in (sqlite_value, postgres_value):
+        assert set(value) == SUMMARY_KEYS
+        assert all(type(item) is int for item in value.values())
+    assert sqlite_value == postgres_value == expected
+
+
+def test_annotation_summary_sqlite_postgres_parity(tmp_path):
+    project_ids = SUMMARY_PROJECT_IDS
+    zero = {"unannotated": 0, "annotated": 0, "confirmed_empty": 0, "total": 0}
+    paths = {project_id: tmp_path / project_id for project_id in project_ids}
+    for project in paths.values():
+        project.mkdir(parents=True)
+    with psycopg.connect(DSN) as connection:
+        ensure_schema(connection)
+        connection.commit()
+    _cleanup_annotation_summary_projects(project_ids)
+    try:
+        sqlite_annotations = {pid: AnnotationRepository(paths[pid]) for pid in project_ids}
+        sqlite_materials = {pid: MaterialRepository(paths[pid]) for pid in project_ids}
+        postgres_annotations = {
+            pid: PostgresAnnotationRepository(paths[pid], DSN, project_id=pid) for pid in project_ids
+        }
+        postgres_materials = {
+            pid: PostgresMaterialRepository(paths[pid], DSN, project_id=pid) for pid in project_ids
+        }
+        project_a, project_b = project_ids
+
+        # 1. Empty projects and material-only rows never create annotation rows.
+        for pid in project_ids:
+            _assert_annotation_summary(sqlite_annotations[pid], postgres_annotations[pid], zero)
+        material_only = "summary-material-only"
+        unannotated_id = "summary-unannotated"
+        annotated_id = "summary-annotated"
+        confirmed_empty_id = "summary-confirmed-empty"
+        material_ids = (material_only, unannotated_id, annotated_id, confirmed_empty_id)
+        for pid in project_ids:
+            for image_id in material_ids:
+                record = {
+                    "id": image_id, "filename": f"{image_id}.jpg",
+                    "original_name": f"{image_id}.jpg", "width": 32, "height": 32,
+                }
+                sqlite_materials[pid].upsert(record)
+                postgres_materials[pid].upsert(record)
+        for pid in project_ids:
+            assert sqlite_annotations[pid].get(material_only)["annotation_state"] == "unannotated"
+            assert postgres_annotations[pid].get(material_only)["annotation_state"] == "unannotated"
+            _assert_annotation_summary(sqlite_annotations[pid], postgres_annotations[pid], zero)
+
+        # 2. Three persisted formal states; two boxes are still one annotation row.
+        boxes = [
+            {"label": "fire", "class_id": 0, "x1": 1, "y1": 1, "x2": 10, "y2": 10},
+            {"label": "fire", "class_id": 0, "x1": 20, "y1": 20, "x2": 30, "y2": 30},
+        ]
+        for repository in (sqlite_annotations[project_a], postgres_annotations[project_a]):
+            repository.upsert(
+                unannotated_id, [], annotation_state="unannotated",
+                annotation_scope=[], expected_version=0,
+            )
+            repository.upsert(
+                annotated_id, boxes, annotation_state="annotated",
+                annotation_scope=["fire"], expected_version=0,
+            )
+            repository.upsert(
+                confirmed_empty_id, [], annotation_state="confirmed_empty",
+                annotation_scope=["fire"], expected_version=0,
+            )
+        expected_a = {"unannotated": 1, "annotated": 1, "confirmed_empty": 1, "total": 3}
+        _assert_annotation_summary(
+            sqlite_annotations[project_a], postgres_annotations[project_a], expected_a,
+        )
+        _assert_annotation_summary(
+            sqlite_annotations[project_b], postgres_annotations[project_b], zero,
+        )
+
+        # 3. Same image IDs in another project use different states and stay isolated.
+        one_box = [boxes[0]]
+        for repository in (sqlite_annotations[project_b], postgres_annotations[project_b]):
+            repository.upsert(
+                annotated_id, [], annotation_state="confirmed_empty",
+                annotation_scope=["fire"], expected_version=0,
+            )
+            repository.upsert(
+                unannotated_id, one_box, annotation_state="annotated",
+                annotation_scope=["fire"], expected_version=0,
+            )
+        expected_b = {"unannotated": 0, "annotated": 1, "confirmed_empty": 1, "total": 2}
+        _assert_annotation_summary(
+            sqlite_annotations[project_a], postgres_annotations[project_a], expected_a,
+        )
+        _assert_annotation_summary(
+            sqlite_annotations[project_b], postgres_annotations[project_b], expected_b,
+        )
+
+        # 4. Removing one persisted row affects only that project and bucket.
+        sqlite_annotations[project_a].remove([annotated_id])
+        postgres_annotations[project_a].remove([annotated_id])
+        expected_a_after_delete = {
+            "unannotated": 1, "annotated": 0, "confirmed_empty": 1, "total": 2,
+        }
+        _assert_annotation_summary(
+            sqlite_annotations[project_a], postgres_annotations[project_a], expected_a_after_delete,
+        )
+        _assert_annotation_summary(
+            sqlite_annotations[project_b], postgres_annotations[project_b], expected_b,
+        )
+
+        # 5. Repeat reads are pure: no revision movement and stable integer summaries.
+        for pid, expected in (
+            (project_a, expected_a_after_delete), (project_b, expected_b),
+        ):
+            revisions_before = (
+                sqlite_annotations[pid].current_revision(), postgres_annotations[pid].current_revision(),
+            )
+            first = sqlite_annotations[pid].summary()
+            assert postgres_annotations[pid].summary() == first == expected
+            second = sqlite_annotations[pid].summary()
+            assert postgres_annotations[pid].summary() == second == expected
+            assert set(first) == SUMMARY_KEYS
+            assert all(type(item) is int for item in first.values())
+            revisions_after = (
+                sqlite_annotations[pid].current_revision(), postgres_annotations[pid].current_revision(),
+            )
+            assert revisions_after == revisions_before
+    finally:
+        _cleanup_annotation_summary_projects(project_ids)
     try:
         materials = PostgresMaterialRepository(project, DSN)
         materials.upsert({"id": "c1", "original_name": "c1.jpg"})

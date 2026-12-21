@@ -215,6 +215,20 @@ class PostgresAnnotationRepository:
         with closing(self._connect()) as connection, connection.cursor() as cursor:
             return self._revision(cursor)
 
+    def summary(self) -> dict[str, int]:
+        """Count persisted formal annotation states for this project."""
+        with closing(self._connect()) as connection, connection.cursor() as cursor:
+            cursor.execute(
+                f"SELECT annotation_state, COUNT(*) AS total "
+                f"FROM {SCHEMA}.annotation WHERE project_id = %s "
+                "GROUP BY annotation_state",
+                (self.project_id,),
+            )
+            rows = cursor.fetchall()
+        counts = {state: 0 for state in STATES}
+        counts.update({row["annotation_state"]: int(row["total"]) for row in rows})
+        return {**counts, "total": sum(counts.values())}
+
     def get(self, image_id: str) -> dict[str, Any]:
         rows = self.get_many([image_id])
         return rows[image_id]
