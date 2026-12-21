@@ -2,7 +2,7 @@
 
 ## 2026-12-21 · v53 完整快照数据库异常与 revision 边界（基线 364601b0）
 
-- 只改 `app.py` v53 完整快照：新增 `_v53_read_snapshot_or_error`，core=false 冷启动、显式刷新、热缓存/重建及项目计数统一既有数据库读取异常 -> `BOOTSTRAP_DATABASE_UNAVAILABLE`（SQLite busy/locked 保持 `BOOTSTRAP_DATABASE_BUSY`）503、no-store、无 annotation_summary；仅捕获既有数据库读取异常类型。`_v53_build_snapshot` 在 `summary()` 前后用同一权威 annotation repository 校验 `current_revision()`，变化时抛既有 `BOOTSTRAP_REVISION_CHANGED`，HTTP 回既有可重试 `BOOTSTRAP_PENDING` 503（Retry-After 1），不发布本次快照/不覆盖共享缓存；下一次稳定后返回并缓存新摘要。core=true 后台流程未改，默认 SQLite/Provider/Picker/Schema/生产配置未改。
+- 只改 `app.py` v53 完整快照：新增 `_v53_read_snapshot_or_error`，core=false 冷启动、显式刷新、热缓存/重建及项目计数统一既有数据库读取异常 -> `BOOTSTRAP_DATABASE_UNAVAILABLE`（SQLite busy/locked 保持 `BOOTSTRAP_DATABASE_BUSY`）503、no-store、无 annotation_summary；仅捕获既有数据库读取异常类型。`psycopg.OperationalError/InterfaceError` 仅当驱动已在 `sys.modules` 时识别，不在 app.py 直接 import，修复了 b5eef4 的 Algorithm PostgreSQL Runtime provider-boundary 失败。`_v53_build_snapshot` 在 `summary()` 前后用同一权威 annotation repository 校验 `current_revision()`，变化时抛既有 `BOOTSTRAP_REVISION_CHANGED`，HTTP 回既有可重试 `BOOTSTRAP_PENDING` 503（Retry-After 1），不发布本次快照/不覆盖共享缓存；下一次稳定后返回并缓存新摘要。core=true 后台流程未改，默认 SQLite/Provider/Picker/Schema/生产配置未改。
 - 先加 HTTP 回归并在 364601b0 确认3条失败。实现后 `test_v53_annotation_provider_integration.py` **15 passed**；含既有 Provider diagnostic 与 bootstrap lifecycle 三文件 **31 passed**（保留并覆盖既有26项）；四个手写 SQLite 缓存夹具 **4 passed**。另测 SQLite busy/locked 在冷启动、显式刷新保持原错误码。未运行全仓；隔离 PG 仍为真实仓储/admission/env+替换 `_connect`，不是现场真实 PG。
 - 状态：`V53_INTEGRATION=LOCALLY_VERIFIED / CI_PENDING`（按新最终 SHA 查询一次 hosted），`PG_CUTOVER=CUTOVER_NOT_READY`；生产 PG/Picker/Schema 与 SUMMARY_PARITY 不外推。详见 D2 §7。
 

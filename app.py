@@ -17441,11 +17441,10 @@ def _v53_annotation_snapshot_is_current(snapshot: Mapping[str, Any], project_id:
 
 def _v53_database_read_error_types():
     types = (OSError, sqlite3.Error)
-    try:
-        from psycopg import InterfaceError, OperationalError
-    except ImportError:
+    provider_driver = sys.modules.get("psycopg")
+    if provider_driver is None:
         return types
-    return types + (OperationalError, InterfaceError)
+    return types + (provider_driver.OperationalError, provider_driver.InterfaceError)
 
 
 def _v53_database_unavailable_response(error):
