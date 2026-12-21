@@ -64,13 +64,50 @@ test('native delivery keeps an unresolved journal publish-blocked after reload',
 });
 
 
-test('historical PUBLISHED does not confirm the current publish request',async({page})=>{
+test('historical PUBLISHED does not confirm the current publish request',async({page},info)=>{
   await page.addInitScript(()=>localStorage.setItem('native-model-delivery:v1:p:a:v',JSON.stringify({projectId:'p',algorithmId:'a',versionId:'v',state:'UNKNOWN',requestId:'req-1',beforeAttempts:1,beforeStatus:'PUBLISHED',beforeRequiresSync:false})));
   await page.route('**/app/**',route=>{const path=new URL(route.request().url()).pathname.slice(5)||'index.html';return route.fulfill({path:resolve('../static/vue-app',path),contentType:path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'text/html'});});
-  await page.route('**/api/**',route=>{const path=new URL(route.request().url()).pathname;if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true}});if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});if(path==='/api/v64/external-publish/projects/p/algorithms/a/versions/v')return route.fulfill({json:{ok:true,project_id:'p',algorithm_id:'a',version_id:'v',publication:{status:'PUBLISHED',attempts:1},requires_sync:false,identity_ready:true,transport_ready:true,publish_ready:true,mapped_artifact_count:1,discovered:[],artifacts:[]}});return route.fulfill({json:{ok:true,items:[]}});});
+  const endpoint='/api/v64/external-publish/projects/p/algorithms/a/versions/v';
+  const statusGets:string[]=[],publishPosts:string[]=[];
+  await page.route('**/api/**',route=>{
+    const request=route.request(),path=new URL(request.url()).pathname;
+    if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true}});
+    if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+    if(path===endpoint){
+      if(request.method()==='GET')statusGets.push(path);
+      return route.fulfill({json:{ok:true,project_id:'p',algorithm_id:'a',version_id:'v',publication:{status:'PUBLISHED',attempts:1},requires_sync:false,identity_ready:true,transport_ready:true,publish_ready:true,mapped_artifact_count:1,discovered:[],artifacts:[]}});
+    }
+    if(path===endpoint+'/publish'&&request.method()==='POST'){publishPosts.push(path);return route.fulfill({status:409,json:{detail:'historical PUBLISHED must not publish the UNKNOWN request'}});}
+    return route.fulfill({json:{ok:true,items:[]}});
+  });
+  await page.setViewportSize({width:1280,height:720});
   await page.goto('/app/#/projects/p/algorithms/a/versions/v/delivery');
- await expect(page.getByLabel('当前交付阶段').getByText('发布结果尚未确认',{exact:true})).toBeVisible();
-  await expect(page.getByRole('button',{name:/确认同步/})).toBeDisabled();
+  const stage=page.getByLabel('当前交付阶段');
+  const publish=page.getByRole('button',{name:'确认同步到新畅联',exact:true});
+  const assertUnknown=async()=>{
+    await expect(stage.getByText('发布结果尚未确认',{exact:true})).toBeVisible();
+    await expect(page.locator('.delivery-header')).toContainText('a');
+    await expect(page.locator('.delivery-header')).toContainText('v');
+    await expect(page.locator('.delivery-header')).toContainText('项目 p');
+    const next=page.getByRole('region',{name:'阻断与下一步',exact:true});
+    await expect(next).toContainText('发布请求结果未知，先核验原发布状态与 Version / Weight 身份，不能重复提交。');
+    await expect(next).toContainText('查询原发布状态');
+    await expect(publish).toBeVisible();
+    await expect(publish).toBeDisabled();
+    const journal=await page.evaluate(()=>JSON.parse(localStorage.getItem('native-model-delivery:v1:p:a:v')||'null'));
+    expect(journal).toMatchObject({projectId:'p',algorithmId:'a',versionId:'v',state:'UNKNOWN',requestId:'req-1'});
+    expect(publishPosts).toEqual([]);
+  };
+  await assertUnknown();
+  expect(statusGets).toEqual([endpoint]);
+  await page.reload();
+  await assertUnknown();
+  expect(statusGets).toEqual([endpoint,endpoint]);
+  await page.screenshot({path:info.outputPath('model-delivery-unknown-historical-published-1280x720.png'),animations:'disabled'});
+  await page.getByRole('button',{name:'刷新状态',exact:true}).click();
+  await expect.poll(()=>statusGets.length).toBe(3);
+  expect(statusGets).toEqual([endpoint,endpoint,endpoint]);
+  await assertUnknown();
 });
 
 test('unreadable delivery journal fails closed',async({page})=>{
