@@ -266,6 +266,8 @@ def test_v53_annotation_http_real_postgres_roundtrip_and_connection_refusal_reco
         assert pg_full_response.status_code == 200, pg_full_response.text
         pg_full = pg_full_response.json()
         assert pg_full["annotation_summary"] == expected_pg_initial
+        project_row = next(row for row in pg_full["projects"] if row.get("id") == project_id)
+        assert project_row["bootstrap_counts"]["images"] == 2
         _assert_no_internal_fields(pg_full)
         cached_full = platform._V53_BOOTSTRAP_SNAPSHOT
         assert cached_full["_v53_annotation_revision"] == pg_initial_revision
