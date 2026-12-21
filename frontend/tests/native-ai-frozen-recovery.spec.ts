@@ -14,9 +14,13 @@ test('dialog filtered freeze keeps the original request after a lost response an
   });
   const posts:any[]=[];
   const getIds:string[]=[];
-  let reads=0,receipt:any,membershipCalls=0;
+  let reads=0,receipt:any,membershipCalls=0,taskCreatePosts=0;
   await page.route('**/api/**',route=>{
     const url=new URL(route.request().url()),path=url.pathname,method=route.request().method();
+    if(path.endsWith('/annotation-tasks')&&method==='POST'){
+      taskCreatePosts++;
+      return route.fulfill({status:409,json:{detail:'task creation must stay blocked while freeze is unverified'}});
+    }
     if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,provider:'local',user:{username:'operator'}}});
     if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'Recovery project'}]});
     if(path.endsWith('/model-configs'))return route.fulfill({json:{items:[{id:'vision',default_for_annotation:true,name:'视觉模型'}]}});
@@ -55,12 +59,30 @@ test('dialog filtered freeze keeps the original request after a lost response an
   expect(getIds).toEqual([posts[0].request_id]);
   const requestId=posts[0].request_id;
   expect(requestId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  expect(posts[0].expected_repository_revision).toBe(7);
+  expect(posts[0].excluded_image_ids).toEqual([]);
+  expect(posts[0].filters).toBeTruthy();
+  const pendingMessage=dialog.locator('.create-message.pending');
+  await expect(pendingMessage).toContainText('冻结结果待核对');
+  await expect(pendingMessage).toContainText(`原请求 ${requestId}`);
+  await expect(pendingMessage).toContainText('只按原身份读取回执，未重新发送冻结请求。');
+  await expect(dialog.locator('.create-footer-scope')).toContainText('已选范围：尚未选择素材');
+  await expect(dialog.getByText(/已核对 2 张|已冻结基线 2 张|已冻结 2 张/)).toHaveCount(0);
+  await expect(dialog.getByRole('button',{name:'核对原冻结',exact:true})).toBeEnabled();
+  await expect(dialog.getByRole('button',{name:'放弃原冻结',exact:true})).toBeVisible();
+  await expect(dialog.getByRole('button',{name:'确认创建任务',exact:true})).toHaveCount(0);
+  expect(taskCreatePosts).toBe(0);
   await page.reload();
   await expect(dialog).toBeVisible();
   await expect(dialog.getByRole('button',{name:'核对原冻结',exact:true})).toBeVisible();
   expect(posts).toHaveLength(1);
   await dialog.getByRole('button',{name:'核对原冻结',exact:true}).click();
+  await expect(dialog.locator('.create-scope-summary')).toContainText('已选 2 张');
+  await expect(dialog.locator('.create-scope-summary')).toContainText('已排除 0 张');
   await expect(dialog.locator('.create-scope-summary')).toContainText('已冻结基线 2 张');
+  await expect(dialog.locator('.create-scope-summary')).toContainText('（原回执）');
+  await expect(dialog.locator('.create-footer-scope')).toContainText('已冻结基线 2 张（原回执；当前编辑尚未发布）');
+  await expect(dialog.getByText('冻结结果待核对',{exact:true})).toHaveCount(0);
   await expect(dialog.getByRole('button',{name:'核对原冻结',exact:true})).toHaveCount(0);
   await expect(dialog.locator('article').getByRole('checkbox').first()).toBeChecked();
   await page.screenshot({path:info.outputPath('v61-recovered-dialog-filtered-applied-1280x720.png'),animations:'disabled'});
@@ -68,6 +90,7 @@ test('dialog filtered freeze keeps the original request after a lost response an
   expect(getIds.length).toBe(2);
   expect(getIds.every(id=>id===requestId)).toBe(true);
   expect(membershipCalls).toBeGreaterThan(0);
+  expect(taskCreatePosts).toBe(0);
 });
 
 test('edited final freeze preserves the original request across lost response, reload and manual verification',async({page},info)=>{
