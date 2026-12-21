@@ -1,7 +1,7 @@
-"""Batch 5 diagnostics: selected-provider refusal and v53 compatibility sources.
+"""Provider-boundary regressions for v53 compatibility reads.
 
-These tests add evidence only.  They do not change v53 ownership, permissions,
-recovery hooks, the default SQLite entry, or any cutover decision.
+They preserve the default SQLite entry and do not change v53 ownership,
+permissions, recovery hooks, or any cutover decision.
 """
 
 from __future__ import annotations
@@ -92,40 +92,40 @@ def test_selected_postgres_provider_unavailable_refuses_without_sqlite_fallback(
     assert annotation_attempts == [project]
 
 
-def test_v53_core_revisions_diagnostic_annotation_bypasses_provider_factory(
+def test_v53_core_revisions_selects_annotation_factory_and_refuses_without_dsn(
     seeded_project, monkeypatch,
 ):
-    """Current diagnostic (not an acceptance): annotation revision stays SQLite.
-
-    The algorithm revision is provider-aware. The material revision uses the
-    provider-aware app accessor; here it is an injected stand-in so the call
-    reaches annotation. Selecting PostgreSQL for materials and omitting the DSN
-    still returns the existing SQLite annotation revision; the provider-aware
-    annotation factory is never called by _v53_core_revisions.
-    """
+    """The annotation revision must come from the selected provider factory."""
     project, _ = seeded_project
     baseline = platform._v53_core_revisions(project)
+    material_summary = platform.material_store(project).summary()
     calls = []
 
     class SelectedMaterialStore:
         def current_revision(self):
             return baseline["material"] + 41
 
+        def summary(self):
+            return dict(material_summary)
+
     monkeypatch.setenv("MATERIAL_STORE_PROVIDER", "postgresql")
     monkeypatch.delenv("MC_MATERIAL_POSTGRES_DSN", raising=False)
     monkeypatch.delenv("ALGORITHM_STORE_PROVIDER", raising=False)
     monkeypatch.setattr(platform, "material_store", lambda _project: SelectedMaterialStore())
-    import platform_core.annotation_repository as annotation_repository
-    monkeypatch.setattr(annotation_repository, "open_annotation_repository",
-                        lambda *args, **kwargs: calls.append("annotation") or (_ for _ in ()).throw(AssertionError("unexpected")))
+    original_factory = platform.open_annotation_repository
 
-    observed = platform._v53_core_revisions(project)
-    assert observed["material"] == baseline["material"] + 41
-    assert observed["algorithm"] == baseline["algorithm"]
-    assert observed["annotation"] == baseline["annotation"]
-    assert calls == []
-    # The provider-aware public factory rejects the same selected-PG setup;
-    # v53's direct AnnotationRepository construction silently returns SQLite.
+    def tracked_factory(*args, **kwargs):
+        calls.append("annotation")
+        return original_factory(*args, **kwargs)
+
+    monkeypatch.setattr(platform, "open_annotation_repository", tracked_factory)
+    with pytest.raises(MaterialStoreProviderError, match="DSN_MISSING"):
+        platform._v53_core_revisions(project)
+    with pytest.raises(MaterialStoreProviderError, match="DSN_MISSING"):
+        platform._v53_build_core_snapshot(project)
+    with pytest.raises(MaterialStoreProviderError, match="DSN_MISSING"):
+        platform._v53_build_snapshot(project, core_only=False)
+    assert calls
     with pytest.raises(MaterialStoreProviderError, match="DSN_MISSING"):
         open_annotation_repository(platform.project_dir(project))
 
@@ -144,13 +144,13 @@ def test_v53_core_revisions_algorithm_source_is_provider_aware(seeded_project, m
     assert snapshot_error.value.code == "ALGORITHM_POSTGRES_DSN_MISSING"
 
 
-def test_v53_core_snapshot_diagnostic_reads_injected_material_provider_with_sqlite_annotation(
+def test_v53_core_snapshot_does_not_mix_injected_material_with_sqlite_annotation(
     seeded_project, monkeypatch,
 ):
-    """Current diagnostic: snapshot mixes provider-aware material and SQLite annotation."""
+    """A provider switch cannot publish an old SQLite annotation summary."""
     project, _ = seeded_project
     baseline = platform._v53_core_revisions(project)
-    calls = []
+    sqlite_annotation = AnnotationRepository(platform.project_dir(project)).summary()
 
     class SelectedMaterialStore:
         def current_revision(self):
@@ -160,16 +160,9 @@ def test_v53_core_snapshot_diagnostic_reads_injected_material_provider_with_sqli
             return {"revision": baseline["material"] + 58, "source": "injected-provider-aware-store"}
 
     monkeypatch.setenv("MATERIAL_STORE_PROVIDER", "postgresql")
+    monkeypatch.delenv("MC_MATERIAL_POSTGRES_DSN", raising=False)
     monkeypatch.delenv("ALGORITHM_STORE_PROVIDER", raising=False)
     monkeypatch.setattr(platform, "material_store", lambda _project: SelectedMaterialStore())
-    import platform_core.annotation_repository as annotation_repository
-    monkeypatch.setattr(annotation_repository, "open_annotation_repository",
-                        lambda *args, **kwargs: calls.append("annotation") or (_ for _ in ()).throw(AssertionError("unexpected")))
-    snapshot = platform._v53_build_core_snapshot(project)
-    sqlite_annotation = AnnotationRepository(platform.project_dir(project)).summary()
-    assert snapshot["core_revisions"]["material"] == baseline["material"] + 58
-    assert snapshot["core_revisions"]["annotation"] == baseline["annotation"]
-    assert snapshot["material_summary"] == {"revision": baseline["material"] + 58,
-                                             "source": "injected-provider-aware-store"}
-    assert snapshot["annotation_summary"] == sqlite_annotation
-    assert calls == []
+    with pytest.raises(MaterialStoreProviderError, match="DSN_MISSING"):
+        platform._v53_build_core_snapshot(project)
+    assert sqlite_annotation == AnnotationRepository(platform.project_dir(project)).summary()

@@ -17367,6 +17367,12 @@ def _v53_snapshot_with_live_jobs(snapshot: Mapping[str, Any], project_id: str) -
     payload = dict(snapshot or {})
     if payload.get("core_only"):
         return _v53_build_snapshot(project_id)  # explicit non-core compatibility read
+    if not _v53_annotation_snapshot_authority_current(payload, project_id):
+        refreshed = _v53_build_snapshot(project_id)
+        if "projects" in payload:
+            refreshed["projects"] = payload["projects"]
+        _V53_BOOTSTRAP_SNAPSHOT = refreshed
+        payload = refreshed
     cached_revision = int(payload.get("algorithm_revision") or 0)
     current_revision = algorithm_store_revision(algorithms_file(project_id))
     if cached_revision != current_revision:
@@ -17401,12 +17407,30 @@ def _v53_snapshot_with_live_jobs(snapshot: Mapping[str, Any], project_id: str) -
     return payload
 
 
+def _v53_annotation_repository(project_id):
+    return open_annotation_repository(project_dir(project_id))
+
+
+def _v53_annotation_provider_identity(repository):
+    repository_type = type(repository)
+    return f"{repository_type.__module__}.{repository_type.__qualname__}"
+
+
+def _v53_annotation_snapshot_authority_current(snapshot: Mapping[str, Any], project_id: str) -> bool:
+    recorded = str(snapshot.get("_v53_annotation_authority") or "")
+    if not recorded:
+        return True
+    current = _v53_annotation_provider_identity(_v53_annotation_repository(project_id))
+    return recorded == current
+
+
 @performance_stage("bootstrap.revision")
 def _v53_core_revisions(project_id):
     project=get_project(project_id)
+    annotation_repository=_v53_annotation_repository(project_id)
     return {"algorithm": algorithm_store_revision(algorithms_file(project_id)),
             "material": material_store(project_id).current_revision(),
-            "annotation": AnnotationRepository(project_dir(project_id)).current_revision(),
+            "annotation": annotation_repository.current_revision(),
             "project": hashlib.sha256(json.dumps(project, sort_keys=True, ensure_ascii=False).encode()).hexdigest(),
             "datasets": hashlib.sha256(json.dumps(read_json(datasets_file(project_id), []), sort_keys=True, ensure_ascii=False).encode()).hexdigest()}
 
@@ -17423,7 +17447,9 @@ def _v53_build_core_snapshot(project_id):
     project=measure("project",lambda:get_project(project_id))
     algorithms,total,revision=measure("algorithms",lambda:algorithm_presentation_store(project_id).bootstrap_summary())
     materials=measure("materials",lambda:material_store(project_id).summary())
-    annotations=measure("annotations",lambda:AnnotationRepository(project_dir(project_id)).summary())
+    annotation_repository=_v53_annotation_repository(project_id)
+    annotations=measure("annotations",lambda:annotation_repository.summary())
+    annotation_authority=_v53_annotation_provider_identity(annotation_repository)
     if revisions != _v53_core_revisions(project_id) or revision != revisions["algorithm"]:
         raise ValueError("BOOTSTRAP_REVISION_CHANGED")
     now=now_iso()
@@ -17432,7 +17458,7 @@ def _v53_build_core_snapshot(project_id):
         "algorithms_total":total,"algorithms_deferred":True,"material_summary":materials,"annotation_summary":annotations,
         "jobs":[],"jobs_deferred":True,"training_counts_deferred":True,"model_configs_deferred":True,
         "platform_version":APP_VERSION,"build_id":BUILD_ID,"generated_at":now,"algorithms_generated_at":now,
-        "bootstrap_timings_ms":timings}
+        "bootstrap_timings_ms":timings,"_v53_annotation_authority":annotation_authority}
 
 
 def _v53_build_snapshot(project_id:str, prepared_targets:Optional[List[Dict[str,Any]]]=None, *, core_only:bool=False):
@@ -17442,14 +17468,16 @@ def _v53_build_snapshot(project_id:str, prepared_targets:Optional[List[Dict[str,
     project=get_project(project_id); datasets=ensure_default_datasets(project_id); labels=project_label_items(project)
     algorithms, algorithm_revision = _v53_algorithms_with_revision(project_id)
     materials=material_store(project_id).summary()
-    annotations=AnnotationRepository(project_dir(project_id)).summary()
+    annotation_repository=_v53_annotation_repository(project_id)
+    annotations=annotation_repository.summary()
+    annotation_authority=_v53_annotation_provider_identity(annotation_repository)
     history_context=_training_history_context(project_id)
     jobs=_v53_live_jobs(project_id, history_context=history_context)
     counts=_successful_training_counts(project_id, history_context=history_context)
     algorithms=[{**algorithm,"successful_training_count":counts.get(str(algorithm.get("id") or ""),0)} for algorithm in algorithms]
     model_configs=[_v35_sanitize_secret(item) for item in _v35_model_items()]
     generated_at=now_iso()
-    return {"project":project,"datasets":datasets,"material_summary":materials,"annotation_summary":annotations,"labels":labels,"algorithms":algorithms,"algorithm_revision":algorithm_revision,"algorithms_generated_at":generated_at,"jobs":jobs,"model_configs":model_configs,"platform_version":APP_VERSION,"build_id":BUILD_ID,"generated_at":generated_at,"jobs_generated_at":generated_at}
+    return {"project":project,"datasets":datasets,"material_summary":materials,"annotation_summary":annotations,"labels":labels,"algorithms":algorithms,"algorithm_revision":algorithm_revision,"algorithms_generated_at":generated_at,"jobs":jobs,"model_configs":model_configs,"platform_version":APP_VERSION,"build_id":BUILD_ID,"generated_at":generated_at,"jobs_generated_at":generated_at,"_v53_annotation_authority":annotation_authority}
 
 def _v53_bootstrap_worker(preferred_project_id:str=""):
     global _V53_BOOTSTRAP_SNAPSHOT
@@ -17532,6 +17560,7 @@ def v53_bootstrap_snapshot(preferred_project_id:Optional[str]="", refresh:bool=F
     global _V53_BOOTSTRAP_SNAPSHOT
     started_at = time.perf_counter()
     def respond(payload):
+        payload={key:value for key,value in payload.items() if key!="_v53_annotation_authority"}
         serialize_started=time.perf_counter()
         with performance_measure("bootstrap.serialize"):
             response = fast_json_response(payload)
@@ -17546,7 +17575,9 @@ def v53_bootstrap_snapshot(preferred_project_id:Optional[str]="", refresh:bool=F
         requested=str(preferred_project_id or "") if ALLOW_MULTIPLE_PROJECTS_FOR_TESTS else ""
         if not refresh and snapshot.get("core_only") and project_id and (not requested or requested==project_id):
             revision_started=time.perf_counter()
-            try:fresh=snapshot.get("core_revisions")==_v53_core_revisions(project_id)
+            try:
+                fresh=(snapshot.get("core_revisions")==_v53_core_revisions(project_id)
+                       and _v53_annotation_snapshot_authority_current(snapshot,project_id))
             except HTTPException as error:
                 if error.status_code!=404:raise
                 fresh=False
