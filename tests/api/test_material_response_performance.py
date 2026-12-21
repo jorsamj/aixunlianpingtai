@@ -89,8 +89,14 @@ def test_material_list_is_pre_serialized_without_changing_json(monkeypatch):
     assert json.loads(response.body) == rows
 
 
-def test_bootstrap_snapshot_is_pre_serialized_without_changing_json(monkeypatch):
-    snapshot = {"project": {"id": "project-1"}, "images": [{"id": "image-1"}]}
+def test_bootstrap_snapshot_is_pre_serialized_without_changing_json(monkeypatch, tmp_path):
+    annotation_owner = app_module.AnnotationRepository(tmp_path / "annotation-cache-owner")
+    snapshot = {
+        "project": {"id": "project-1"}, "images": [{"id": "image-1"}],
+        "_v53_annotation_authority": app_module._v53_annotation_provider_identity(annotation_owner),
+        "_v53_annotation_revision": annotation_owner.current_revision(),
+    }
+    monkeypatch.setattr(app_module, "_v53_annotation_repository", lambda _project_id: annotation_owner)
     monkeypatch.setattr(app_module, "_V53_BOOTSTRAP_STATUS", {"status": "ready"})
     monkeypatch.setattr(app_module, "_V53_BOOTSTRAP_SNAPSHOT", snapshot)
     monkeypatch.setattr(app_module, "read_json", lambda *_args, **_kwargs: [{"id": "project-1"}])

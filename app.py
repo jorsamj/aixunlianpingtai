@@ -17367,7 +17367,7 @@ def _v53_snapshot_with_live_jobs(snapshot: Mapping[str, Any], project_id: str) -
     payload = dict(snapshot or {})
     if payload.get("core_only"):
         return _v53_build_snapshot(project_id)  # explicit non-core compatibility read
-    if not _v53_annotation_snapshot_authority_current(payload, project_id):
+    if not _v53_annotation_snapshot_is_current(payload, project_id):
         refreshed = _v53_build_snapshot(project_id)
         if "projects" in payload:
             refreshed["projects"] = payload["projects"]
@@ -17416,12 +17416,51 @@ def _v53_annotation_provider_identity(repository):
     return f"{repository_type.__module__}.{repository_type.__qualname__}"
 
 
-def _v53_annotation_snapshot_authority_current(snapshot: Mapping[str, Any], project_id: str) -> bool:
-    recorded = str(snapshot.get("_v53_annotation_authority") or "")
-    if not recorded:
-        return True
-    current = _v53_annotation_provider_identity(_v53_annotation_repository(project_id))
-    return recorded == current
+def _v53_annotation_snapshot_authority_current(
+    snapshot: Mapping[str, Any], project_id: str, repository=None,
+) -> bool:
+    recorded = snapshot.get("_v53_annotation_authority")
+    if not isinstance(recorded, str) or not recorded:
+        return False
+    repository = repository or _v53_annotation_repository(project_id)
+    return recorded == _v53_annotation_provider_identity(repository)
+
+
+def _v53_annotation_snapshot_is_current(snapshot: Mapping[str, Any], project_id: str) -> bool:
+    recorded_authority = snapshot.get("_v53_annotation_authority")
+    if not isinstance(recorded_authority, str) or not recorded_authority:
+        return False
+    recorded_revision = snapshot.get("_v53_annotation_revision")
+    if type(recorded_revision) is not int:
+        return False
+    repository = _v53_annotation_repository(project_id)
+    if not _v53_annotation_snapshot_authority_current(snapshot, project_id, repository):
+        return False
+    return recorded_revision == repository.current_revision()
+
+
+def _v53_database_read_error_types():
+    types = (OSError, sqlite3.Error)
+    try:
+        from psycopg import InterfaceError, OperationalError
+    except ImportError:
+        return types
+    return types + (OperationalError, InterfaceError)
+
+
+def _v53_database_unavailable_response(error):
+    logging.exception("Bootstrap database revision read failed")
+    code = (
+        "BOOTSTRAP_DATABASE_BUSY"
+        if isinstance(error, sqlite3.OperationalError)
+        and any(value in str(error).lower() for value in ("busy", "locked"))
+        else "BOOTSTRAP_DATABASE_UNAVAILABLE"
+    )
+    return JSONResponse(
+        status_code=503,
+        headers={"Cache-Control": "no-store"},
+        content={"code": code, "message": "核心数据版本暂不可读取，请重试；后台任务不受影响。"},
+    )
 
 
 @performance_stage("bootstrap.revision")
@@ -17450,6 +17489,7 @@ def _v53_build_core_snapshot(project_id):
     annotation_repository=_v53_annotation_repository(project_id)
     annotations=measure("annotations",lambda:annotation_repository.summary())
     annotation_authority=_v53_annotation_provider_identity(annotation_repository)
+    annotation_revision=revisions["annotation"]
     if revisions != _v53_core_revisions(project_id) or revision != revisions["algorithm"]:
         raise ValueError("BOOTSTRAP_REVISION_CHANGED")
     now=now_iso()
@@ -17458,7 +17498,8 @@ def _v53_build_core_snapshot(project_id):
         "algorithms_total":total,"algorithms_deferred":True,"material_summary":materials,"annotation_summary":annotations,
         "jobs":[],"jobs_deferred":True,"training_counts_deferred":True,"model_configs_deferred":True,
         "platform_version":APP_VERSION,"build_id":BUILD_ID,"generated_at":now,"algorithms_generated_at":now,
-        "bootstrap_timings_ms":timings,"_v53_annotation_authority":annotation_authority}
+        "bootstrap_timings_ms":timings,"_v53_annotation_authority":annotation_authority,
+        "_v53_annotation_revision":annotation_revision}
 
 
 def _v53_build_snapshot(project_id:str, prepared_targets:Optional[List[Dict[str,Any]]]=None, *, core_only:bool=False):
@@ -17469,6 +17510,7 @@ def _v53_build_snapshot(project_id:str, prepared_targets:Optional[List[Dict[str,
     algorithms, algorithm_revision = _v53_algorithms_with_revision(project_id)
     materials=material_store(project_id).summary()
     annotation_repository=_v53_annotation_repository(project_id)
+    annotation_revision=annotation_repository.current_revision()
     annotations=annotation_repository.summary()
     annotation_authority=_v53_annotation_provider_identity(annotation_repository)
     history_context=_training_history_context(project_id)
@@ -17477,7 +17519,7 @@ def _v53_build_snapshot(project_id:str, prepared_targets:Optional[List[Dict[str,
     algorithms=[{**algorithm,"successful_training_count":counts.get(str(algorithm.get("id") or ""),0)} for algorithm in algorithms]
     model_configs=[_v35_sanitize_secret(item) for item in _v35_model_items()]
     generated_at=now_iso()
-    return {"project":project,"datasets":datasets,"material_summary":materials,"annotation_summary":annotations,"labels":labels,"algorithms":algorithms,"algorithm_revision":algorithm_revision,"algorithms_generated_at":generated_at,"jobs":jobs,"model_configs":model_configs,"platform_version":APP_VERSION,"build_id":BUILD_ID,"generated_at":generated_at,"jobs_generated_at":generated_at,"_v53_annotation_authority":annotation_authority}
+    return {"project":project,"datasets":datasets,"material_summary":materials,"annotation_summary":annotations,"labels":labels,"algorithms":algorithms,"algorithm_revision":algorithm_revision,"algorithms_generated_at":generated_at,"jobs":jobs,"model_configs":model_configs,"platform_version":APP_VERSION,"build_id":BUILD_ID,"generated_at":generated_at,"jobs_generated_at":generated_at,"_v53_annotation_authority":annotation_authority,"_v53_annotation_revision":annotation_revision}
 
 def _v53_bootstrap_worker(preferred_project_id:str=""):
     global _V53_BOOTSTRAP_SNAPSHOT
@@ -17560,7 +17602,7 @@ def v53_bootstrap_snapshot(preferred_project_id:Optional[str]="", refresh:bool=F
     global _V53_BOOTSTRAP_SNAPSHOT
     started_at = time.perf_counter()
     def respond(payload):
-        payload={key:value for key,value in payload.items() if key!="_v53_annotation_authority"}
+        payload={key:value for key,value in payload.items() if key not in {"_v53_annotation_authority","_v53_annotation_revision"}}
         serialize_started=time.perf_counter()
         with performance_measure("bootstrap.serialize"):
             response = fast_json_response(payload)
@@ -17581,10 +17623,8 @@ def v53_bootstrap_snapshot(preferred_project_id:Optional[str]="", refresh:bool=F
             except HTTPException as error:
                 if error.status_code!=404:raise
                 fresh=False
-            except (OSError,sqlite3.Error) as error:
-                logging.exception("Core bootstrap revision probe failed")
-                code="BOOTSTRAP_DATABASE_BUSY" if isinstance(error,sqlite3.OperationalError) and any(v in str(error).lower() for v in ("busy","locked")) else "BOOTSTRAP_DATABASE_UNAVAILABLE"
-                return JSONResponse(status_code=503,headers={"Cache-Control":"no-store"},content={"code":code,"message":"核心数据版本暂不可读取，请重试；后台任务不受影响。"})
+            except _v53_database_read_error_types() as error:
+                return _v53_database_unavailable_response(error)
             revision_ms=(time.perf_counter()-revision_started)*1000
             if fresh:
                 snapshot["cache_state"]="fresh"
@@ -17596,7 +17636,10 @@ def v53_bootstrap_snapshot(preferred_project_id:Optional[str]="", refresh:bool=F
         return JSONResponse(status_code=503,headers={"Retry-After":"1","Cache-Control":"no-store"},content={"code":"BOOTSTRAP_PENDING","message":"核心页面正在准备，请稍候。","bootstrap":dict(_V53_BOOTSTRAP_STATUS)})
     projects=list_projects(); requested=str(preferred_project_id or "") if ALLOW_MULTIPLE_PROJECTS_FOR_TESTS else ""; cached_id=str(_V53_BOOTSTRAP_SNAPSHOT.get("project",{}).get("id") or ""); project_ids={str(project.get("id") or "") for project in projects}
     if not refresh and _V53_BOOTSTRAP_STATUS.get("status")=="ready" and cached_id in project_ids and (not requested or requested==cached_id):
-        live_snapshot=_v53_snapshot_with_live_jobs(_V53_BOOTSTRAP_SNAPSHOT,cached_id)
+        try:
+            live_snapshot=_v53_snapshot_with_live_jobs(_V53_BOOTSTRAP_SNAPSHOT,cached_id)
+        except _v53_database_read_error_types() as error:
+            return _v53_database_unavailable_response(error)
         return respond({"ok":True,"bootstrap":dict(_V53_BOOTSTRAP_STATUS),**live_snapshot})
     counts={str(project.get("id") or ""):_v53_project_counts(project) for project in projects}; chosen=choose_requested_project(projects,requested,counts) if requested else choose_project(projects,"",counts); chosen_id=str(chosen.get("id")) if chosen else ""
     projects_with_counts=[{**project,"bootstrap_counts":counts.get(str(project.get("id") or ""),{"images":0,"algorithms":0,"versions":0,"jobs":0})} for project in projects]

@@ -176,10 +176,14 @@ def test_cached_bootstrap_snapshot_overlays_live_jobs_without_mutating_core_cach
     monkeypatch.setattr(app_module, "project_dir", lambda _project_id: tmp_path)
     monkeypatch.setattr(app_module, "sync_jobs_index", lambda _project_id: None)
 
+    annotation_owner = app_module.AnnotationRepository(tmp_path / "annotation-cache-owner")
+    monkeypatch.setattr(app_module, "_v53_annotation_repository", lambda _project_id: annotation_owner)
     cached = {
         "project": {"id": "project-1"},
         "jobs": [{"id": "stale-done", "status": "done"}],
         "generated_at": "2026-09-21T10:00:00Z",
+        "_v53_annotation_authority": app_module._v53_annotation_provider_identity(annotation_owner),
+        "_v53_annotation_revision": annotation_owner.current_revision(),
     }
     payload = app_module._v53_snapshot_with_live_jobs(cached, "project-1")
 

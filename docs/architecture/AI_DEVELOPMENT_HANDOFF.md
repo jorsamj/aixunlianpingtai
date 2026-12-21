@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-21 · v53 标注快照缓存校验补修（基线 878a0776）
+
+- 只改 `app.py` v53 缓存校验：核心/完整快照新增内部 `_v53_annotation_revision`；authority 缺失/不符与 revision 缺失/变化均 cache miss。`core=true` 仍只触发既有后台构建并回 `BOOTSTRAP_PENDING` 503；`core=false` 从当前 Provider 重建完整摘要并更新共享缓存。探测/重建的数据库读取仅捕获 OSError、sqlite3 与可选 psycopg 连接类异常，回既有 `BOOTSTRAP_DATABASE_UNAVAILABLE/BUSY` 503 且无旧摘要，恢复后回读当前值。内部 authority/revision 字段仍被公开响应过滤。默认 SQLite、权限、Picker、Schema、启动/恢复流程未改。
+- 先写审计回归于 `tests/api/test_v53_annotation_provider_integration.py` 并在 `878a0776` 确认 4 条失败；实现后该文件 **10 passed**，含旧 Provider 与 bootstrap lifecycle 定向三文件 **26 passed**。四个旧手写快照夹具补有效 SQLite authority/revision 标记，定向 **4 passed**；`test_model_configs.py` 单独 **27 passed**。未运行全仓；本地隔离 PG 仍只用 admission/env+替换 `_connect`，不是现场真实 PG。
+- 状态：`V53_INTEGRATION=LOCALLY_VERIFIED / CI_PENDING`（按新最终 SHA 查一次 hosted），`PG_CUTOVER=CUTOVER_NOT_READY`，生产 PG/Picker/Schema 暂缓。`SUMMARY_IMPLEMENTATION`/`SUMMARY_PARITY` 不因本批缓存修复外推。详见 D2 §7。
+
 ## 2026-12-21 · v53 标注读取接入 Provider（基线 cbf3545a）
 
 - 实现提交 `155e6170d507ae5fe291184abfe97c371fa65fba`。只改 `app.py` 的 v53 读取与缓存：`_v53_core_revisions`、`_v53_build_core_snapshot`、`_v53_build_snapshot(core_only=False)` 统一经 `_v53_annotation_repository→open_annotation_repository(project_dir(project_id))` 读取当前 Provider 的 annotation revision/summary；默认仍 SQLite，缺 DSN/admission/连接失败直接拒绝、不回落旧摘要。

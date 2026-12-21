@@ -110,10 +110,13 @@ def _install_isolated_annotation_pg(
         "summary": dict(summary),
         "queries": [],
         "connections": 0,
+        "connection_down": False,
     }
 
     def connect(repository):
         assert repository.project_id == project_id
+        if state["connection_down"]:
+            raise OSError("isolated annotation PostgreSQL unavailable")
         return _FakePgAnnotationConnection(project_id, state)
 
     monkeypatch.setattr(PostgresAnnotationRepository, "_connect", connect)
@@ -324,3 +327,203 @@ def test_v53_full_snapshot_cache_does_not_return_old_sqlite_summary_after_pg_sel
     assert body["annotation_summary"] != old_summary
     assert platform._V53_BOOTSTRAP_SNAPSHOT["annotation_summary"] == expected_summary
     assert "_v53_annotation_authority" not in body
+
+
+def test_v53_core_cache_missing_marker_is_a_miss_and_starts_background_build(
+    client, seeded_project, monkeypatch,
+):
+    project_id, _ = seeded_project
+    cached = platform._v53_build_snapshot(project_id, core_only=True)
+    cached.pop("_v53_annotation_authority", None)
+    cached.pop("_v53_annotation_revision", None)
+    old_summary = cached["annotation_summary"]
+    monkeypatch.setattr(platform, "_V53_BOOTSTRAP_SNAPSHOT", cached)
+    monkeypatch.setattr(
+        platform, "_V53_BOOTSTRAP_STATUS",
+        {"status": "ready", "active_project_id": project_id},
+    )
+    starts = []
+    monkeypatch.setattr(
+        platform, "_v53_start_bootstrap",
+        lambda *args, **kwargs: starts.append((args, kwargs)),
+    )
+
+    def forbidden_inline_build(*args, **kwargs):
+        raise AssertionError("core cache miss rebuilt inline")
+
+    monkeypatch.setattr(platform, "_v53_build_snapshot", forbidden_inline_build)
+    response = client.get(
+        "/api/v53/bootstrap/snapshot",
+        params={"core": True, "preferred_project_id": project_id},
+    )
+    assert response.status_code == 503
+    assert response.json()["code"] == "BOOTSTRAP_PENDING"
+    assert "annotation_summary" not in response.json()
+    assert starts == [((project_id,), {"force": True})]
+    assert old_summary is not None
+
+
+def test_v53_full_cache_missing_marker_rebuilds_current_provider(
+    client, seeded_project, monkeypatch,
+):
+    project_id, _ = seeded_project
+    baseline = platform._v53_core_revisions(project_id)
+    material_summary = platform.material_store(project_id).summary()
+    cached = platform._v53_build_snapshot(project_id, core_only=False)
+    cached.pop("_v53_annotation_authority", None)
+    cached.pop("_v53_annotation_revision", None)
+    old_summary = cached["annotation_summary"]
+    expected_summary = {
+        "unannotated": 1, "annotated": 2, "confirmed_empty": 0, "total": 3,
+    }
+    assert expected_summary != old_summary
+    _pin_material_store(
+        monkeypatch, revision=baseline["material"], summary=material_summary,
+    )
+    _install_isolated_annotation_pg(
+        monkeypatch, project_id,
+        revision=baseline["annotation"], summary=expected_summary,
+    )
+    monkeypatch.setattr(platform, "_V53_BOOTSTRAP_SNAPSHOT", cached)
+    monkeypatch.setattr(
+        platform, "_V53_BOOTSTRAP_STATUS",
+        {"status": "ready", "active_project_id": project_id},
+    )
+    starts = []
+    monkeypatch.setattr(
+        platform, "_v53_start_bootstrap",
+        lambda *args, **kwargs: starts.append((args, kwargs)),
+    )
+    response = client.get(
+        "/api/v53/bootstrap/snapshot",
+        params={"core": False, "preferred_project_id": project_id},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["annotation_summary"] == expected_summary
+    assert body["annotation_summary"] != old_summary
+    assert "_v53_annotation_authority" not in body
+    assert "_v53_annotation_revision" not in body
+    assert "_v53_annotation_authority" in platform._V53_BOOTSTRAP_SNAPSHOT
+    assert "_v53_annotation_revision" in platform._V53_BOOTSTRAP_SNAPSHOT
+    assert platform._V53_BOOTSTRAP_SNAPSHOT["annotation_summary"] == expected_summary
+    assert starts == []
+
+
+def test_v53_pg_full_cache_hit_checks_revision_then_refreshes_changed_summary(
+    client, seeded_project, monkeypatch,
+):
+    project_id, _ = seeded_project
+    baseline = platform._v53_core_revisions(project_id)
+    material_summary = platform.material_store(project_id).summary()
+    _pin_material_store(
+        monkeypatch, revision=baseline["material"], summary=material_summary,
+    )
+    initial_revision = baseline["annotation"] + 17
+    initial_summary = {
+        "unannotated": 1, "annotated": 3, "confirmed_empty": 0, "total": 4,
+    }
+    changed_summary = {
+        "unannotated": 2, "annotated": 4, "confirmed_empty": 1, "total": 7,
+    }
+    assert initial_summary != changed_summary
+    state = _install_isolated_annotation_pg(
+        monkeypatch, project_id,
+        revision=initial_revision, summary=initial_summary,
+    )
+    cached = platform._v53_build_snapshot(project_id, core_only=False)
+    assert cached["annotation_summary"] == initial_summary
+    monkeypatch.setattr(platform, "_V53_BOOTSTRAP_SNAPSHOT", cached)
+    monkeypatch.setattr(
+        platform, "_V53_BOOTSTRAP_STATUS",
+        {"status": "ready", "active_project_id": project_id},
+    )
+    state["queries"].clear()
+    hit = client.get(
+        "/api/v53/bootstrap/snapshot",
+        params={"core": False, "preferred_project_id": project_id},
+    )
+    assert hit.status_code == 200, hit.text
+    assert hit.json()["annotation_summary"] == initial_summary
+    assert state["queries"].count("annotation_summary") == 0
+
+    state["revision"] = initial_revision + 1
+    state["summary"] = dict(changed_summary)
+    state["queries"].clear()
+    changed = client.get(
+        "/api/v53/bootstrap/snapshot",
+        params={"core": False, "preferred_project_id": project_id},
+    )
+    assert changed.status_code == 200, changed.text
+    changed_body = changed.json()
+    assert changed_body["annotation_summary"] == changed_summary
+    assert changed_body["annotation_summary"] != initial_summary
+    assert platform._V53_BOOTSTRAP_SNAPSHOT["annotation_summary"] == changed_summary
+    assert state["queries"].count("annotation_revision") >= 1
+    assert state["queries"].count("annotation_summary") >= 1
+    assert "_v53_annotation_authority" not in changed_body
+    assert "_v53_annotation_revision" not in changed_body
+
+    state["queries"].clear()
+    hit_again = client.get(
+        "/api/v53/bootstrap/snapshot",
+        params={"core": False, "preferred_project_id": project_id},
+    )
+    assert hit_again.status_code == 200, hit_again.text
+    assert hit_again.json()["annotation_summary"] == changed_summary
+    assert state["queries"].count("annotation_summary") == 0
+    assert state["queries"].count("annotation_revision") >= 1
+
+
+def test_v53_pg_full_cache_probe_failure_returns_retryable_503_then_recovers(
+    client, seeded_project, monkeypatch,
+):
+    project_id, _ = seeded_project
+    baseline = platform._v53_core_revisions(project_id)
+    material_summary = platform.material_store(project_id).summary()
+    _pin_material_store(
+        monkeypatch, revision=baseline["material"], summary=material_summary,
+    )
+    initial_revision = baseline["annotation"] + 29
+    initial_summary = {
+        "unannotated": 0, "annotated": 2, "confirmed_empty": 0, "total": 2,
+    }
+    recovered_summary = {
+        "unannotated": 0, "annotated": 5, "confirmed_empty": 1, "total": 6,
+    }
+    state = _install_isolated_annotation_pg(
+        monkeypatch, project_id,
+        revision=initial_revision, summary=initial_summary,
+    )
+    cached = platform._v53_build_snapshot(project_id, core_only=False)
+    assert cached["annotation_summary"] == initial_summary
+    monkeypatch.setattr(platform, "_V53_BOOTSTRAP_SNAPSHOT", cached)
+    monkeypatch.setattr(
+        platform, "_V53_BOOTSTRAP_STATUS",
+        {"status": "ready", "active_project_id": project_id},
+    )
+
+    state["connection_down"] = True
+    state["revision"] = initial_revision + 1
+    state["summary"] = dict(recovered_summary)
+    failed = client.get(
+        "/api/v53/bootstrap/snapshot",
+        params={"core": False, "preferred_project_id": project_id},
+    )
+    assert failed.status_code == 503
+    assert failed.json()["code"] == "BOOTSTRAP_DATABASE_UNAVAILABLE"
+    assert "annotation_summary" not in failed.json()
+    assert failed.headers["Cache-Control"] == "no-store"
+    assert platform._V53_BOOTSTRAP_SNAPSHOT["annotation_summary"] == initial_summary
+
+    state["connection_down"] = False
+    recovered = client.get(
+        "/api/v53/bootstrap/snapshot",
+        params={"core": False, "preferred_project_id": project_id},
+    )
+    assert recovered.status_code == 200, recovered.text
+    assert recovered.json()["annotation_summary"] == recovered_summary
+    assert recovered.json()["annotation_summary"] != initial_summary
+    assert platform._V53_BOOTSTRAP_SNAPSHOT["annotation_summary"] == recovered_summary
+    assert "_v53_annotation_authority" not in recovered.json()
+    assert "_v53_annotation_revision" not in recovered.json()

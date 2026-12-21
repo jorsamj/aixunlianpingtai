@@ -130,6 +130,12 @@ def test_bootstrap_hot_refresh_reuses_one_history_context(tmp_path, monkeypatch)
         return original(project_id)
 
     monkeypatch.setattr(api, "_training_history_context", history)
-    payload = api._v53_snapshot_with_live_jobs({"algorithm_revision": 0, "algorithms": []}, "legacy")
+    annotation_owner = api.AnnotationRepository(tmp_path / "annotation-cache-owner")
+    monkeypatch.setattr(api, "_v53_annotation_repository", lambda _project_id: annotation_owner)
+    payload = api._v53_snapshot_with_live_jobs({
+        "algorithm_revision": 0, "algorithms": [],
+        "_v53_annotation_authority": api._v53_annotation_provider_identity(annotation_owner),
+        "_v53_annotation_revision": annotation_owner.current_revision(),
+    }, "legacy")
     assert payload["jobs"][0]["id"] == "old-queued"
     assert called == ["legacy"]
