@@ -4327,7 +4327,7 @@ def _plain_upload_recover_receipt(project_id: str, store: UploadBatchStore, rece
                 completed = store.complete_upload_request(
                     batch_id, ids, failed=receipt.get("upload_failed") or [],
                     finished_at=now_iso(), elapsed_seconds=0.0,
-                    material_total=materials.count(),
+                    material_total=materials.count_filtered(),
                 )
                 return _plain_upload_replay_response(project_id, completed)
 

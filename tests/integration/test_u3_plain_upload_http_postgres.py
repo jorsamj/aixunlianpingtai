@@ -5,6 +5,7 @@ import copy
 import io
 import os
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -39,6 +40,7 @@ from platform_core.material_repository import (
     open_material_repository,
     write_material_store_admission,
 )
+from platform_core.upload_batches import UploadBatchStore
 from platform_core.u3_shadow import ensure_schema
 
 
@@ -74,6 +76,12 @@ def _write_admission(project_path):
     )
 
 
+def _png_bytes(color=(25, 80, 160)):
+    output = io.BytesIO()
+    Image.new("RGB", (32, 24), color).save(output, format="PNG")
+    return output.getvalue()
+
+
 @pytest.fixture(scope="module")
 def http_client():
     """TestClient without lifespan: no unrelated bootstrap background threads."""
@@ -82,6 +90,191 @@ def http_client():
         yield client
     finally:
         client.close()
+
+
+@contextmanager
+def _isolated_postgres_project(client, monkeypatch, *, name_prefix):
+    project_id = None
+    postgres_schema_ready = False
+    try:
+        created = client.post(
+            "/api/projects",
+            json={
+                "name": f"{name_prefix}-{uuid.uuid4().hex[:8]}",
+                "labels": [],
+            },
+        )
+        assert created.status_code == 200, created.text
+        project_id = created.json()["id"]
+        project_path = Path(platform.project_dir(project_id)).resolve()
+        assert MaterialRepository(project_path).count_filtered() == 0
+        _write_admission(project_path)
+        monkeypatch.setenv("MATERIAL_STORE_PROVIDER", "postgresql")
+        monkeypatch.setenv("MC_MATERIAL_POSTGRES_DSN", DSN)
+        monkeypatch.delenv("ALGORITHM_STORE_PROVIDER", raising=False)
+        with psycopg.connect(DSN) as connection:
+            ensure_schema(connection)
+            connection.commit()
+        postgres_schema_ready = True
+        postgres_materials = open_material_repository(project_path)
+        postgres_annotations = open_annotation_repository(project_path)
+        assert isinstance(postgres_materials, PostgresMaterialRepository)
+        assert isinstance(postgres_annotations, PostgresAnnotationRepository)
+        yield project_id, project_path, postgres_materials, postgres_annotations
+    finally:
+        try:
+            if project_id and postgres_schema_ready:
+                _cleanup_postgres_project(project_id)
+        finally:
+            if project_id:
+                deleted = client.delete(f"/api/projects/{project_id}")
+                assert deleted.status_code in {200, 404}, deleted.text
+
+
+def test_plain_upload_http_real_postgres_recovers_after_receipt_commit_failure(
+    http_client, monkeypatch,
+):
+    client = http_client
+    with _isolated_postgres_project(
+        client, monkeypatch, name_prefix="v53-plain-upload-pg-recovery",
+    ) as (project_id, project_path, materials, annotations):
+        upload_url = f"/api/projects/{project_id}/images"
+        request_id = f"plain-upload-recovery-{uuid.uuid4().hex[:10]}"
+        image_payload = _png_bytes()
+        form = {
+            "dataset_id": "default",
+            "storage_source_id": "default_local",
+            "upload_request_id": request_id,
+        }
+
+        def send():
+            return client.post(
+                upload_url,
+                files=[("files", ("plain-recover-pg.png", image_payload, "image/png"))],
+                data=form,
+            )
+
+        failed_completions = []
+
+        def fail_first_completion(self, batch_id, *args, **kwargs):
+            failed_completions.append(batch_id)
+            raise RuntimeError("synthetic completion receipt write failure")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                UploadBatchStore, "complete_upload_request", fail_first_completion,
+            )
+            failed = send()
+        assert failed.status_code == 500, failed.text
+        assert failed_completions == [request_id]
+
+        store = platform.upload_batch_store(project_id)
+        pending = store.read(request_id)
+        assert pending["upload_request_status"] == "PROCESSING"
+        expected_ids = pending["upload_prepared_image_ids"]
+        assert len(expected_ids) == 1
+        image_id = expected_ids[0]
+        material = materials.get(image_id)
+        assert material is not None
+        assert material["dataset_id"] == "default"
+        assert material["storage_source_id"] == "default_local"
+        annotation = annotations.get(image_id)
+        assert annotation["image_id"] == image_id
+        assert annotation["annotation_state"] == "unannotated"
+        assert int(annotation["version"]) >= 1
+        annotation_version = int(annotation["version"])
+        expected_summary = {
+            "unannotated": 1,
+            "annotated": 0,
+            "confirmed_empty": 0,
+            "total": 1,
+        }
+        assert annotations.summary() == expected_summary
+        object_path = project_path / material["object_key"]
+        assert object_path.is_file()
+        assert object_path.read_bytes() == image_payload
+        uploaded_objects = sorted(
+            path.relative_to(project_path).as_posix()
+            for path in (project_path / "uploads").iterdir()
+            if path.is_file()
+        )
+        assert uploaded_objects == [material["object_key"]]
+
+        original_count_filtered = PostgresMaterialRepository.count_filtered
+        original_material_upsert_many = PostgresMaterialRepository.upsert_many
+        original_annotation_upsert_many = PostgresAnnotationRepository.upsert_many
+        count_calls = []
+        material_writes = []
+        annotation_writes = []
+
+        def observed_count_filtered(repository, *args, **kwargs):
+            count_calls.append(repository.project_id)
+            return original_count_filtered(repository, *args, **kwargs)
+
+        def observed_material_upsert_many(repository, *args, **kwargs):
+            material_writes.append(repository.project_id)
+            return original_material_upsert_many(repository, *args, **kwargs)
+
+        def observed_annotation_upsert_many(repository, *args, **kwargs):
+            annotation_writes.append(repository.project_id)
+            return original_annotation_upsert_many(repository, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                PostgresMaterialRepository, "count_filtered", observed_count_filtered,
+            )
+            patch.setattr(
+                PostgresMaterialRepository, "upsert_many", observed_material_upsert_many,
+            )
+            patch.setattr(
+                PostgresAnnotationRepository, "upsert_many",
+                observed_annotation_upsert_many,
+            )
+
+            recovered = send()
+            assert recovered.status_code == 200, recovered.text
+            recovered_body = recovered.json()
+            assert recovered_body["replayed"] is True
+            assert recovered_body["batch_id"] == request_id
+            assert recovered_body["uploaded_image_ids"] == [image_id]
+            assert recovered_body["uploaded_count"] == 1
+            assert recovered_body["failed"] == []
+            assert recovered_body["failed_count"] == 0
+            assert recovered_body["total"] == 1
+            assert count_calls == [project_id]
+            assert material_writes == []
+            assert annotation_writes == []
+            recovered_receipt = store.read(request_id)
+            assert recovered_receipt["upload_request_status"] == "SUCCEEDED"
+            assert recovered_receipt["upload_material_total"] == 1
+            assert [item["image_id"] for item in recovered_receipt["items"]] == [image_id]
+
+            count_calls.clear()
+            material_writes.clear()
+            annotation_writes.clear()
+            replay = send()
+            assert replay.status_code == 200, replay.text
+            replay_body = replay.json()
+            assert replay_body["replayed"] is True
+            assert replay_body["batch_id"] == request_id
+            assert replay_body["uploaded_image_ids"] == [image_id]
+            assert replay_body["uploaded_count"] == 1
+            assert replay_body["failed"] == []
+            assert replay_body["failed_count"] == 0
+            assert replay_body["total"] == 1
+            assert count_calls == []
+            assert material_writes == []
+            assert annotation_writes == []
+
+        assert materials.count_filtered() == 1
+        assert annotations.summary() == expected_summary
+        assert int(annotations.get(image_id)["version"]) == annotation_version
+        assert sorted(
+            path.relative_to(project_path).as_posix()
+            for path in (project_path / "uploads").iterdir()
+            if path.is_file()
+        ) == uploaded_objects
+        assert object_path.read_bytes() == image_payload
 
 
 def test_plain_upload_http_real_postgres_replay_and_legacy_total(http_client, monkeypatch):
