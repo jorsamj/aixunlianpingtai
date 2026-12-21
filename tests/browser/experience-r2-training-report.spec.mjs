@@ -1,5 +1,7 @@
-import {test, expect} from '@playwright/test';
-import {writeFileSync} from 'node:fs';
+import {chromium, test, expect} from '@playwright/test';
+import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 
 function canvasReadings(canvases) {
   return canvases.evaluateAll(nodes => nodes.map(canvas => {
@@ -221,4 +223,78 @@ test('R2 training report keeps metrics clear and moves initialization receipt in
   await expect(missingReport.getByRole('button', {name: '查看记录父版本报告', exact: true})).toHaveCount(0);
   await expect(missingReport.getByRole('button', {name: '查看记录基础版本报告', exact: true})).toHaveCount(0);
   await page.screenshot({path: info.outputPath('training-lineage-missing-1440x900.png'), animations: 'disabled'});
+
+  const origin=new URL(page.url()).origin;
+  const directory=mkdtempSync(join(tmpdir(),'training-report-real-zoom-'));
+  const zoomContext=await chromium.launchPersistentContext(join(directory,'profile'),{
+    channel:'chrome',viewport:{width:1280,height:720},
+  });
+  try{
+    const zoomPage=zoomContext.pages()[0];
+    await zoomPage.route('**/api/v44/projects/*/jobs/r2-job/report?*',route=>route.fulfill({json:reportResponse}));
+    await zoomPage.route('**/api/v12/projects/*/algorithms/algo-r2?*',route=>route.fulfill({json:versionDetail}));
+    const settings=await zoomContext.newPage();
+    await settings.goto('chrome://settings/appearance',{waitUntil:'domcontentloaded'});
+    await settings.evaluate(value=>chrome.settingsPrivate.setDefaultZoom(value),1.5);
+    await expect.poll(()=>zoomPage.evaluate(()=>devicePixelRatio)).toBe(1.5);
+    await zoomPage.bringToFront();
+    await expect.poll(async()=>Math.abs(await zoomPage.evaluate(()=>innerWidth)-1280/1.5)).toBeLessThan(1);
+    await expect.poll(async()=>Math.abs(await zoomPage.evaluate(()=>innerHeight)-720/1.5)).toBeLessThan(1);
+    await zoomPage.goto(`${origin}${reportUrl}`);
+    const zoomReport=zoomPage.getByRole('region',{name:'训练报告',exact:true});
+    await expect(zoomReport).toBeVisible({timeout:30000});
+    await zoomReport.getByRole('button',{name:'训练溯源',exact:true}).click();
+    const zoomIdentity=zoomReport.getByRole('region',{name:'身份与来源',exact:true});
+    await expect(zoomIdentity).toBeVisible({timeout:30000});
+    await expect(zoomIdentity).toContainText('algo-r2');
+    await expect(zoomIdentity).toContainText('r2-job');
+    await expect(zoomIdentity).toContainText('v-r2-3');
+    const zoomTrace=zoomReport.getByRole('region',{name:'训练溯源',exact:true});
+    const missingNote=zoomTrace.getByText('未记录版本关系或详细血缘',{exact:true});
+    await expect(missingNote).toHaveCount(1);
+    await expect(zoomTrace.locator('.trace-lineage-missing')).toHaveCount(1);
+    await expect(zoomTrace.getByRole('region',{name:'版本关系',exact:true})).toHaveCount(0);
+    await expect(zoomTrace.getByRole('region',{name:'版本血缘',exact:true})).toHaveCount(0);
+    for(const name of [
+      '复制记录父版本 ID','复制记录基础版本 ID','复制训练基座版本 ID',
+      '查看记录父版本报告','查看记录基础版本报告',
+    ]){
+      await expect(zoomReport.getByRole('button',{name,exact:true})).toHaveCount(0);
+    }
+    const reportDialog=zoomPage.getByRole('dialog',{name:'训练报告与评测',exact:true});
+    const closeReport=reportDialog.getByRole('button',{name:'关闭此对话框',exact:true});
+    await expect(reportDialog).toBeVisible();
+    await expect(closeReport).toBeVisible();
+    await expect(closeReport).toBeEnabled();
+    await expect(closeReport).toBeInViewport();
+    await missingNote.scrollIntoViewIfNeeded();
+    await expect(missingNote).toBeInViewport();
+    const viewport=await zoomPage.evaluate(()=>({
+      width:innerWidth,height:innerHeight,dpr:devicePixelRatio,scrollX,scrollY,
+      documentWidth:document.documentElement.scrollWidth,
+      documentClientWidth:document.documentElement.clientWidth,
+    }));
+    expect(viewport.dpr).toBe(1.5);
+    expect(Math.abs(viewport.width-1280/1.5)).toBeLessThan(1);
+    expect(Math.abs(viewport.height-720/1.5)).toBeLessThan(1);
+    expect(viewport.documentWidth).toBeLessThanOrEqual(viewport.width+1);
+    const screenshotSession=await zoomContext.newCDPSession(zoomPage);
+    const shot=await screenshotSession.send('Page.captureScreenshot',{
+      format:'png',fromSurface:true,captureBeyondViewport:false,
+    });
+    await screenshotSession.detach();
+    writeFileSync(info.outputPath('training-lineage-missing-real-zoom-150pct-1280x720.png'),Buffer.from(shot.data,'base64'));
+    writeFileSync(info.outputPath('training-lineage-missing-real-zoom-150pct-geometry.json'),JSON.stringify({
+      viewport,version_identity:{id:'v-r2-3',job:'r2-job',algorithm:'algo-r2'},
+      missing_note_count:1,close_button:await closeReport.boundingBox(),
+      tabs:['训练概况','训练过程','独立评测','样本诊断','训练溯源'],
+    },null,2));
+    await closeReport.click();
+    await expect(reportDialog).toBeHidden();
+    await expect(zoomPage).toHaveURL(new RegExp(`/projects/${projectId}/training/tasks`));
+    await expect(zoomPage.getByRole('heading',{name:'训练任务',exact:true})).toBeVisible();
+  }finally{
+    await zoomContext.close();
+    rmSync(directory,{recursive:true,force:true,maxRetries:3,retryDelay:100});
+  }
 });
