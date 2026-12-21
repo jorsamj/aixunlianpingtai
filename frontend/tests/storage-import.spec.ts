@@ -1,15 +1,21 @@
 import {expect,test} from '@playwright/test';
 import {resolve} from 'node:path';
 
-test('storage import wizard scans, maps and confirms through the real API contract',async({page})=>{
+test('storage import wizard scans, maps and confirms through the real API contract',async({page},info)=>{
  await page.route('**/app/**',route=>{
   const name=new URL(route.request().url()).pathname.slice('/app/'.length)||'index.html';
   return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'});
  });
- let confirmed=false,confirmBody:any=null;
- const task=(status:string,extra:Record<string,unknown>={})=>({
-  task_id:'task-1',project_id:'p',kind:'MATERIAL_IMPORT',status,stage:status==='AWAITING_CONFIRMATION'?'awaiting_confirmation':'importing',
-  progress:status==='SUCCEEDED'?1:0.5,error:null,metrics:{scanned_files:12,importable_images:10,duplicates:2},
+ const writes:string[]=[];
+ page.on('request',request=>{if(!['GET','HEAD'].includes(request.method()))writes.push(request.method()+' '+new URL(request.url()).pathname)});
+ const scans:{url:string;body:any;taskId:string}[]=[];
+ const confirms:{url:string;body:any}[]=[];
+ const taskReads:string[]=[];
+ let sequence=0,activeTaskId='',taskState='AWAITING_CONFIRMATION';
+ const task=(id:string,status:string,extra:Record<string,unknown>={})=>({
+  task_id:id,project_id:'p',kind:'MATERIAL_IMPORT',status,
+  stage:status==='AWAITING_CONFIRMATION'?'awaiting_confirmation':status==='SUCCEEDED'?'done':'importing',
+  progress:status==='SUCCEEDED'?1:status==='AWAITING_CONFIRMATION'?0:0.45,error:null,metrics:{scanned_files:12,importable_images:10,duplicates:2},
   result:status==='AWAITING_CONFIRMATION'?{
    scanned_files:12,importable_images:10,duplicates:2,
    quality:{boxes:37,annotation_status:{annotated:11,confirmed_empty:1}},
@@ -25,16 +31,29 @@ test('storage import wizard scans, maps and confirms through the real API contra
    {id:'local-1',name:'本地素材盘',type:'local',enabled:true,config:{},health_status:'HEALTHY',is_default:true,secret_configured:false},
   ]}});
   if(path==='/api/v12/projects/p/labels')return route.fulfill({json:{items:[{code:'fire'},{code:'person'}]}});
-  if(path==='/api/v61/projects/p/storage-imports/scan'&&method==='POST')return route.fulfill({status:202,json:task('AWAITING_CONFIRMATION')});
-  if(path==='/api/v61/projects/p/storage-imports/task-1/confirm'&&method==='POST'){
-   confirmBody=route.request().postDataJSON();confirmed=true;
-   return route.fulfill({status:202,json:{...task('RUNNING'),result:{}}});
-  }
-  if(path==='/api/v61/projects/p/storage-imports/task-1'&&method==='GET')
-   return route.fulfill({json:confirmed?task('SUCCEEDED'):task('AWAITING_CONFIRMATION')});
-  return route.fulfill({json:{ok:true,items:[],config:{},metrics:{}}});
+   if(path==='/api/v61/projects/p/storage-imports/scan'&&method==='POST'){
+    sequence+=1;activeTaskId=`task-${sequence}`;taskState='AWAITING_CONFIRMATION';
+    scans.push({url:path,body:route.request().postDataJSON(),taskId:activeTaskId});
+    return route.fulfill({status:202,json:task(activeTaskId,'AWAITING_CONFIRMATION')});
+   }
+   const confirmPath=new RegExp('^/api/v61/projects/p/storage-imports/([^/]+)/confirm$');
+   const confirm=confirmPath.exec(path);
+   if(confirm&&method==='POST'){
+    confirms.push({url:path,body:route.request().postDataJSON()});
+    activeTaskId=confirm[1];taskState='RUNNING';
+    return route.fulfill({status:202,json:task(activeTaskId,'RUNNING')});
+   }
+   const taskPath=new RegExp('^/api/v61/projects/p/storage-imports/([^/]+)$');
+   const currentTask=taskPath.exec(path);
+   if(currentTask&&method==='GET'){
+    taskReads.push(currentTask[1]);
+    return route.fulfill({json:task(currentTask[1],currentTask[1]===activeTaskId?taskState:'SUCCEEDED')});
+   }
+   return route.fulfill({json:{ok:true,items:[],config:{},metrics:{}}});
  });
  await page.goto('/app/#/projects/p/storage');
+ await expect(page).toHaveURL(/\/projects\/p\/storage$/);
+ await expect(page.locator('.el-select').filter({has:page.getByRole('combobox',{name:'当前项目'})}).first()).toContainText('隔离项目');
  await expect(page.getByRole('button',{name:'从存储导入素材',exact:true})).toBeVisible();
  await expect(page.getByRole('link',{name:'旧版导入入口',exact:true})).toHaveCount(0);
  await page.setViewportSize({width:1440,height:900});
@@ -57,17 +76,25 @@ test('storage import wizard scans, maps and confirms through the real API contra
  await expect(dialog).toBeVisible();
  await dialog.locator('.el-select').first().click();
  await page.getByRole('option',{name:/本地素材盘/}).click();
+ await expect(dialog.locator('.el-select').first()).toContainText('本地素材盘');
  await page.getByRole('button',{name:'开始扫描',exact:true}).click();
+ expect(scans).toHaveLength(1);
+ expect(scans[0]).toMatchObject({
+  url:'/api/v61/projects/p/storage-imports/scan',taskId:'task-1',
+  body:{mode:'directory_scan',execution_mode:'local',storage_source_id:'local-1',prefix:'',recursive:true,import_format:'auto'},
+ });
  await expect(dialog.getByText('待确认',{exact:true})).toBeVisible();
  await expect(dialog.getByText('核对映射',{exact:true})).toHaveAttribute('title','awaiting_confirmation');
  await expect(dialog).toContainText('已扫描');
- await expect(dialog).toContainText('12');
+ await expect(dialog.locator('.si-facts > div').filter({hasText:'已扫描'}).locator('dd')).toHaveText('12');
  await expect(dialog).toContainText('可导入');
- await expect(dialog).toContainText('10');
+ await expect(dialog.locator('.si-facts > div').filter({hasText:'可导入'}).locator('dd')).toHaveText('10');
  await expect(dialog.getByText('外部类别映射',{exact:true})).toBeVisible();
  await expect(dialog).toContainText('fire');
+ await expect(dialog.locator('.si-mapping-row .el-select')).toContainText('fire');
  await page.setViewportSize({width:1440,height:900});
  await page.screenshot({path:'../test-results/vue-catalog/storage-import-1440x900.png',animations:'disabled'});
+ await page.screenshot({path:info.outputPath('storage-import-awaiting-confirmation.png'),animations:'disabled'});
  const confirmButton=dialog.getByRole('button',{name:'确认建立索引',exact:true});
  await expect(confirmButton).toBeDisabled();
  const qualityBox=dialog.locator('.si-quality .el-checkbox');
@@ -76,9 +103,60 @@ test('storage import wizard scans, maps and confirms through the real API contra
  await expect(dialog.locator('.si-quality .el-checkbox')).toHaveClass(/is-checked/);
  await expect(confirmButton).toBeEnabled();
  await confirmButton.click();
+ await expect(dialog.locator('.si-facts > div').filter({hasText:'状态'}).locator('dd')).toHaveText('扫描中');
+ await expect(dialog.getByText('正在处理，请稍候…')).toBeVisible();
+ await expect(dialog.getByText(/素材索引已建立/)).toHaveCount(0);
+ expect(confirms).toHaveLength(1);
+ expect(confirms[0].url).toBe('/api/v61/projects/p/storage-imports/task-1/confirm');
+ expect(confirms[0].body).toEqual({accept_quality_report:true,label_mapping:{'0':'fire'}});
+ expect(writes).toEqual([
+  'POST /api/v61/projects/p/storage-imports/scan',
+  'POST /api/v61/projects/p/storage-imports/task-1/confirm',
+ ]);
+ await page.screenshot({path:info.outputPath('storage-import-running.png'),animations:'disabled'});
+ taskState='SUCCEEDED';
+ const polled=await page.waitForResponse(response=>response.request().method()==='GET'&&new URL(response.url()).pathname==='/api/v61/projects/p/storage-imports/task-1');
+ expect(polled.ok()).toBeTruthy();
+ expect((await polled.json()).task_id).toBe('task-1');
+ await expect(dialog.getByText('已完成',{exact:true})).toBeVisible();
  await expect(dialog.getByText(/素材索引已建立：5 条/)).toBeVisible();
- expect(confirmBody.accept_quality_report).toBe(true);
- expect(confirmBody.label_mapping).toEqual({'0':'fire'});
+ await expect(dialog.locator('.si-facts > div').filter({hasText:'状态'}).locator('dd')).toHaveText('已完成');
+ await expect(dialog.getByRole('button',{name:'确认建立索引',exact:true})).toHaveCount(0);
+ expect(taskReads).toEqual(['task-1']);
+ await page.screenshot({path:info.outputPath('storage-import-succeeded.png'),animations:'disabled'});
+
+ // A second controlled wizard run holds RUNNING across a real browser reload.
+ // The existing UI has no persisted task identity or recovery entry, so the
+ // reload cannot re-open this same task; the probe itself issues no duplicate
+ // scan/confirm POST.
+ await dialog.getByRole('button',{name:'开始扫描',exact:true}).click();
+ await expect(dialog.getByText('待确认',{exact:true})).toBeVisible();
+ expect(scans).toHaveLength(2);
+ expect(scans[1].taskId).toBe('task-2');
+ await expect(dialog.getByRole('button',{name:'确认建立索引',exact:true})).toBeDisabled();
+ await qualityBox.click();
+ await dialog.getByRole('button',{name:'确认建立索引',exact:true}).click();
+ await expect(dialog.locator('.si-facts > div').filter({hasText:'状态'}).locator('dd')).toHaveText('扫描中');
+ expect(confirms).toHaveLength(2);
+ expect(confirms[1].url).toBe('/api/v61/projects/p/storage-imports/task-2/confirm');
+ await page.reload();
+ await expect(page.getByRole('navigation',{name:'存储管理分区'})).toBeVisible();
+ await expect(page.getByRole('region',{name:'存储导入任务'})).toBeVisible();
+ await expect(page.getByRole('button',{name:'开始导入',exact:true})).toBeVisible();
+ await expect(page.getByRole('dialog',{name:'从存储导入素材'})).toHaveCount(0);
+ await expect(page.getByText('扫描中',{exact:true})).toHaveCount(0);
+ expect(writes).toHaveLength(4);
+ expect(confirms).toHaveLength(2);
+ expect(taskReads).toEqual(['task-1']);
+ await page.screenshot({path:info.outputPath('storage-import-refresh-gap.png'),animations:'disabled'});
+
+ await page.goto('/app/#/projects/p/materials/tasks');
+ await expect(page.getByText('图片上传回执',{exact:true})).toBeVisible();
+ await expect(page.getByText('ZIP 导入任务',{exact:true})).toBeVisible();
+ await expect(page.getByText('task-2',{exact:false})).toHaveCount(0);
+ await expect(page.getByRole('heading',{name:'从存储导入素材',exact:true})).toHaveCount(0);
+ expect(writes).toHaveLength(4);
+ expect(confirms).toHaveLength(2);
 });
 
 test('storage rescan separates configuration, differences, mapping and application while destructive policies stay off',async({page},info)=>{
