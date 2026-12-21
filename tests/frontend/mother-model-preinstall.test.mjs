@@ -59,7 +59,8 @@ test('first train task selects an actually prepared model; iteration remains ver
 });
 
 test('remote scheduler offers local preinstalled weights not downloadable official names', () => {
-  assert.match(backend,/scheduler_models = _prepared_mother_model_rows\(\)/);
+  assert.match(catalogService,/scheduler_models = _prepared_mother_model_rows\(\)/);
+  assert.match(backend,/return _runtime_catalog_service\(\)\.training_options\(project_id=project_id, algorithm_id=algorithm_id\)/);
   assert.match(controlPlane,/REMOTE_TRAINING_BASE_MODEL_NOT_PREPARED/);
   assert.match(controlPlane,/self\._stage_direct_model\(/);
 });
