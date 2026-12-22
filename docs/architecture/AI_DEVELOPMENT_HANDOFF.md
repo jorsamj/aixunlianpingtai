@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-22 · V4 B2 第 17 项报告内容复核（无代码改动/不升版）
+
+- **复核**：现有 `NativeTrainingReport.vue`/`NativeEvaluation.vue` 已按来源与基准分列 best/last、Val/独立 Test 与缺失证据，不混算指标；本次未改代码/API/口径，`VERSION.txt=42.24.598` 不变。
+- **验证**：真实 Chrome 隔离 HTTP 完整 `frontend/tests/native-training-report.spec.ts` **2 passed（20.7s）**：覆盖任务来源、历史分页、冻结评测，以及隔离成功报告 fixture 的 best/last/独立 Test 证据；证据在 `artifacts/test-runs/20261222-v4-b2-report-full/`。`VISUAL_NOT_VERIFIED`；纯核查不升版。
+- **接续**：B2 第 16、B3、C/D/E 仍待；准确 SHA CI 以本次文档提交推送后的单次查询为准。
+
 ## 2026-12-22 · V4 B2 第 15 项训练报告评测页签缓存（42.24.598）
 
 - **B2 #15**：`NativeTrainingReport.vue` 初次进入评测后保留 `NativeEvaluation`（外层 `v-show`），切换 pane 时按 pane 保存/恢复滚动；`routeKey`（项目/算法/版本/任务）变化清空滚动缓存与已访问状态，原有 key 仍保证重建。原评测接口、状态、权限与报告口径未改。
