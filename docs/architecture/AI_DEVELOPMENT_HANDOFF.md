@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-22 · V4 B3 总览刷新失败陈旧标注（42.24.599）
+
+- **B3 #1 增量**：`Overview.vue` 在 `core&&reads.errors.core` 时显示 role=status 的“以下为最近一次成功读取的指标；当前刷新失败，不代表最新值。”；恢复后消失。未改服务端、指标来源、项目作用域、旧成功快照保留逻辑。
+- **验证**：真实 Chrome `overview-tabs.spec.mjs` 首用例 1 passed（10.5s），旧指标保留且带陈旧说明，恢复后 3 张/33.3% 且提示消失；`npm run build --prefix frontend` 通过。证据在 `artifacts/test-runs/20261222-v4-b3-stale-overview/`，`VISUAL_NOT_VERIFIED`。
+- **接续**：`VERSION.txt=42.24.599` 同步 cache marker/a800 期望；B2 第16剩余连续断言、B3其余项、C/D/E 待办；准确 SHA CI 按推送后单次查询。
+
 ## 2026-12-22 · V4 B3 第 4 项质量中心四入口复核（无代码改动/不升版）
 
 - **复核**：`QualityCentre.vue` 当前已有四页签：质量概览、素材与标注、训练与评测、智能审计。本轮不改代码/API，版本保持 42.24.598。
