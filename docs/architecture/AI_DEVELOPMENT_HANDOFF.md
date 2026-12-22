@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 U4/C25 视频切帧页头本地归属（42.24.613，本地）
+
+- **已改**：`VideoTasks.vue` 去掉 WorkspacePageActions import/Teleport，本地 `.video-tasks-heading`含h2视频切帧+说明+原唯一主按钮“创建切帧任务”（uncertain disabled/ openCreate未改）；page-toolbar刷新/查看素材库仍为次级工具栏。`App.vue` 对 video-tasks hide重复h1，全局上下文保留。
+- **验证**：真实Chrome（HTTP test harness）`native-video-tasks.spec.ts --grep "native video tasks recover"` 两分支 **2 passed（8.1s）**：唯一视频切帧标题、按钮在本地header、全局动作槽为0；原未知回执恢复/提交一次/暂停状态断言全过。截图 `artifacts/test-runs/20261223-v4-u4-video-heading/ux-video-local-heading-1440x900.png`；npm build通过。
+- **接续**：`VERSION.txt=42.24.613`本地，不尝试推送/凭据。素材/算法/训练/视频四页头动作归属样板已实改并本地验证；余U4局部刷新统一、弹窗/侧栏全态、B2#16、C其余、D/E。视觉待GPT/用户。
+
 ## 2026-12-23 · V4 U4/C25 素材库本地页头、动作归属与密度分段控件（42.24.612，本地）
 
 - **已改**：`MaterialLibrary.vue` standalone 本地 header（h2素材库+说明+命名actions slot），原素材动作从 Materials 的 WorkspacePageActions/Teleport 移入；`Materials.vue` 去掉 import/Teleport；`App.vue` materials route 隐藏重复 h1（与 algorithms/training-tasks 同规则）。density-controls/layout-controls 改成整体分段控件（中性底/2px内距/30px按钮/选中白底轻阴影+aria-pressed）。嵌入模式仍走原fallback actions，pagination/bulk/touch/selection untouched。

@@ -1,5 +1,12 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 U4/C25：视频切帧页头本地归属（2026-12-23，42.24.613）
+
+- **保持一致**：切帧任务创建、待核验/原请求查询、文件重选、暂停/停止、任务详情、历史帧画廊与“查看素材库”链路均未改；刷新/查看素材库工具仍为独立工具栏。
+- **实际整改**：`VideoTasks.vue` 移除 WorkspacePageActions Teleport，新增本地 `.video-tasks-heading`（h2 视频切帧 + 职责说明 + 唯一主按钮“创建切帧任务”原 disabled 状态/回调）；`App.vue` 对 video-tasks 隐藏重复全局 h1，保留应用级项目、账号、面包屑。未把列表刷新或查看素材库混入主标题动作组。
+- **真实 Chrome**：`frontend/tests/native-video-tasks.spec.ts --grep "native video tasks recover"`（两分支 accepted/unregistered）**2 passed（8.1s）**：均到达视频切帧、唯一标题、创建按钮位于本地header、全局页动作槽为空；原上传创建/未知回执/刷新恢复/停止确认等业务断言继续通过。截图 `ux-video-local-heading-1440x900.png` 在 `artifacts/test-runs/20261223-v4-u4-video-heading/`。npm build通过。
+- **尚未核实**：独立视觉、125%/150%缩放/窄屏和加载/禁用截图；U4 局部刷新统一及弹窗全态仍待。
+
 ## V4 U4/C25：素材库本地页头、动作归属与密度分段控件（2026-12-23，42.24.612）
 
 - **保持一致**：素材状态 tabs、上传/更多操作（含全部九项下拉入口）、筛选、布局/密度/显示标注框、卡片选择/批量底栏/分页/删改标注 Owner 均保留；嵌入式 `MaterialLibrary` 的默认顶部动作 fallback 与其它页面调用不变。

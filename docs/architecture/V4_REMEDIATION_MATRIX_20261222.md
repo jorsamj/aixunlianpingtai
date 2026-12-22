@@ -91,6 +91,10 @@
 
 - 素材库 standalone 本地 h2+说明+上传/更多操作同 header，全局 App h1/Teleport 不在该页重复；网格/列表、大图/标准/紧凑为统一分段控件，选中白底细蓝边+轻阴影、hover淡蓝、ARIA保持。真实 Chrome `vue-material-filter-visual`1 passed（22.8s），`experience-r2-material`1 passed（14.9s），`experience-r2-algorithm`9.3s passed；截图 `artifacts/test-runs/20261223-v4-u4-materials-heading/`。视频切帧页头、局部刷新统一与独立视觉待。
 
+### 补充：U4/C25 视频切帧页头本地归属（42.24.613）
+
+- `VideoTasks.vue` 本地h2+说明+创建切帧主按钮（原disabled/openCreate），刷新/查看素材库留次级工具栏；App仅该路由隐藏重复h1。真实Chrome两恢复分支2 passed（8.1s）验证标题唯一/按钮在本地header/全局动作槽空/原回执恢复链路；截图 `artifacts/test-runs/20261223-v4-u4-video-heading/`。四页头动作归属样板（算法/训练/素材/视频）已本地实现并分别验证；独立视觉、缩放与局部刷新统一仍待。
+
 - 测试运行证据仅置 `test-results/`、`artifacts/test-runs/` 等忽略目录；不提交截图、日志或临时数据库。
 - 最终 CI 状态必须在推送后用最终 HEAD 的准确 SHA 单次查询；本条不预写 `CI_PASS`。
 - 自查看图/测量均为功能与几何证据，独立目视仍为 `VISUAL_NOT_VERIFIED`。
