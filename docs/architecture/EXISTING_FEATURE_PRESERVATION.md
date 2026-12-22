@@ -1,5 +1,12 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 新增验证：触屏菜单真实交互与技术诊断显隐（2026-12-22，42.24.600，不升版）
+
+- **保持一致**：未改产品代码/API/权限；沿用既有素材卡无 hover 默认可达、菜单身份和关闭行为，以及训练详情的恢复资格、原始错误证据和单次重验证 POST 合同。
+- **触屏补证**：`tests/browser/vue-material-filter-visual.spec.mjs` 在 CDP touch + `hover:none/pointer:none` 下用真实 `Input.dispatchTouchEvent` 触摸当前素材的“更多操作”，确认菜单打开且包含“查看图片”；按钮 aria-label 与卡片当前文件名一致；未打开素材详情、未勾选选择、未出现已选批量栏/删除确认；触摸页标题关闭菜单后按钮仍可操作。真实 Chrome 1 passed（21.9s），提交 `6e6431b49`。
+- **技术诊断补证**：`frontend/tests/training-tasks-native.spec.ts` 改为精确检查 `details.detail-config`：收起时原始 `final validation failed` 不可见；点击“技术诊断”展开后精确节点可见；再收起后恢复隐藏；保留中文首屏原因/下一步、恢复资格与单次 POST 断言。真实 Chrome 1 passed（5.2s），提交 `39e633a52`。
+- **尚未核实**：视觉由 GPT 项目指挥官独立判读、用户最终认可；本地提交仍因 `PUSH_BLOCKED_AUTH` 未推送，CI_NOT_VERIFIED。
+
 ## V4 B2 第14项增量：最终模型验证失败识别（2026-12-22，42.24.600）
 
 - **保持一致**：仍优先使用恢复接口给出的完整 `failureDiagnosis`；不改变任务状态、恢复资格、错误码、原始错误和日志诊断读取。

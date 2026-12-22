@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-22 · V4 新增验证补强（42.24.600，不升版；6e6431b49 / 39e633a52）
+
+- **停止远端尝试**：按用户新指令将推送/CI 独立登记为 `PUSH_BLOCKED_AUTH` 与 `CI_NOT_VERIFIED`；认证恢复前不重试登录/凭据/推送/网络检查，继续本地开发。
+- **触屏真实交互**：`6e6431b49` 在 `vue-material-filter-visual.spec.mjs` 用 CDP touch emulation + 真实 `Input.dispatchTouchEvent` 触摸“更多操作”：无 hover 首进即可达，菜单打开含“查看图片”，按钮 aria-label 对应当前素材名，无详情/选择/批量栏副作用；触摸页标题关闭后菜单收起且按钮仍可操作、正常状态恢复。真实 Chrome 1 passed（21.9s）。
+- **技术诊断显隐**：`39e633a52` 在 `training-tasks-native.spec.ts` 精确定位 `details.detail-config`：默认收起 raw 不可见；展开后 `final validation failed` 精确节点可见；收起后隐藏；恢复资格与单次 POST 断言均保留。真实 Chrome 1 passed（5.2s）。
+- **继续**：下一步 B2 第16项报告→样本连续断言，再 B3 其余与 C/D/E。版本保持 42.24.600；本地 HEAD `39e633a528ae5b3e34a902e7e52698c76cea253a`，相对已确认远端 695c 的本地提交累积待认证恢复后统一快进推送。
+
 ## 2026-12-22 · V4 B2 第14项增量：最终模型验证失败识别本地完成（42.24.600，待推送）
 
 - **代码**：`TrainingTasks.vue::taskFailureCopy()` 新增明确模式 `final validation failed|final_validation...` → “最终模型验证失败”与安全下一步；仍让服务端恢复诊断优先，不改状态、恢复资格、错误码或原始证据。真实 Chrome 隔离 HTTP：`training-tasks-native.spec.ts` 原恢复用例+行长错误用例 **2 passed（6.0s）**，前端构建通过。证据 `artifacts/test-runs/20261222-v4-b2-final-validation/`。
