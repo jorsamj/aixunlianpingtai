@@ -123,7 +123,7 @@ onMounted(()=>{void loadCore();void loadTraining();void loadAi();void loadFailed
     </section>
 
     <div class="overview-recent">
-      <section class="overview-panel overview-failed" aria-labelledby="failed-heading">
+      <section class="overview-panel overview-failed" :class="{'has-failures':!!failed?.items.length}" aria-labelledby="failed-heading">
         <header class="overview-heading">
           <h2 id="failed-heading">待处理失败任务</h2>
           <div class="overview-actions">
@@ -139,7 +139,8 @@ onMounted(()=>{void loadCore();void loadTraining();void loadAi();void loadFailed
         <p v-if="reads.errors.trend" class="overview-hint">近 7 天训练状态未读取：{{ reads.errors.trend }}</p>
         <el-alert v-if="reads.errors.failed" :title="reads.errors.failed" type="error" :closable="false"/>
         <el-skeleton v-if="!failed&&reads.busy.failed" :rows="3" animated/>
-        <el-table v-if="failed" :data="failed.items" empty-text="暂无失败任务">
+        <p v-if="failed&&!failed.items.length" class="overview-hint overview-no-failures">当前读取范围内没有待处理失败任务。</p>
+        <el-table v-if="failed&&failed.items.length" :data="failed.items">
           <el-table-column label="任务" min-width="160">
             <template #default="{row}">
               <router-link :to="trainingLink(row.task_id)">{{ row.algorithm_name||row.task_id }}</router-link>
@@ -223,7 +224,9 @@ onMounted(()=>{void loadCore();void loadTraining();void loadAi();void loadFailed
 @media(max-width:1040px){.overview-recent{grid-template-columns:minmax(0,1fr)}}
 .overview-health{border-top:3px solid var(--ui-primary)}
 .overview-health .overview-heading h2{font-size:var(--ui-font-heading)}
-.overview-failed h2{color:var(--ui-danger)}
+.overview-failed.has-failures h2{color:var(--ui-danger)}
+.overview-failed:not(.has-failures){border-color:var(--workspace-line)}
+.overview-no-failures{margin:0;color:var(--ui-text-secondary);font-size:var(--ui-font-secondary)}
 .overview-panel{min-width:0;padding:16px;background:var(--el-bg-color);border:1px solid var(--el-border-color);border-radius:8px}
 .overview-heading,.overview-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 .overview-heading{justify-content:space-between;margin-bottom:12px}

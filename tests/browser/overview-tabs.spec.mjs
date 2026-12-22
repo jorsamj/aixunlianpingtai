@@ -38,6 +38,9 @@ test('real overview retains project-scoped GT metrics through a refresh failure'
   await expect(amount('标注框')).toHaveText('1');
   await expect(amount('标注率')).toHaveText('50.0%');
   await expect(amount('算法总数')).toHaveText('1');
+  const noFailures=page.getByRole('region',{name:'待处理失败任务',exact:true});
+  await expect(noFailures).toContainText('当前读取范围内没有待处理失败任务。');
+  await expect(noFailures).not.toHaveClass(/has-failures/);
   let fail=true;
   await page.route('**/api/v53/bootstrap/snapshot**',route=>{
     if(!fail||new URL(route.request().url()).searchParams.get('core')!=='true')return route.continue();
@@ -75,6 +78,9 @@ test('real overview retains project-scoped GT metrics through a refresh failure'
   await page.getByRole('option',{name:'全部',exact:true}).click();
   const materialRow=page.getByRole('row').filter({hasText:'overview-1.png'});
   await expect(materialRow).toBeVisible({timeout:30000});
+  await expect(materialRow).toContainText('已标注');
+  await expect(materialRow).toContainText('未提供');
+  await expect(page.getByRole('row').filter({hasText:'overview-2.png'})).toContainText('未标注');
   await expect(page.getByRole('row').filter({hasText:'overview-3.png'})).toHaveCount(0);
   await expect(materialRow.getByRole('link',{name:'素材详情',exact:true})).toHaveAttribute('href',/detail=/);
   await page.screenshot({path:info.outputPath('quality-centre-real-coverage-drilldown.png'),animations:'disabled'});

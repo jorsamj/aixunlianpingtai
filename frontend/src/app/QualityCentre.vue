@@ -74,6 +74,10 @@ interface MaterialPage {items:Material[];next_cursor?:string}
 interface Snapshot {ok:boolean;project:{id:string};material_summary:{total:number;annotated:number;boxes:number};generated_at:string}
 interface Quality {count:number;score:number;warnings?:string[];scores:Record<string,number>;split_counts:Record<string,number>;label_images:Record<string,number>}
 const filters=[{id:'issue',label:'质量问题'},{id:'pending_decision',label:'待处理'},{id:'processed',label:'已处理'},{id:'',label:'全部'}];
+const annotationLabels:Record<string,string>={annotated:'已标注',unannotated:'未标注',confirmed_empty:'已确认无目标',partial:'范围不完整',needs_review:'待审核'};
+const purposeLabels:Record<string,string>={train:'训练',val:'验证',test:'独立测试',unassigned:'未分配'};
+function annotationStateText(value?:string){return value?annotationLabels[value]||'状态待核验':'未提供'}
+function purposeText(value?:string){return value?purposeLabels[value]||'待核验':'未提供'}
 const filter=ref('issue'),page=ref<MaterialPage>(),summary=ref<Snapshot>(),tasks=ref<TaskPage>(),quality=ref<Quality>();
 const tab=ref(route.query.tab==='issues'||route.query.tab==='training'||route.query.tab==='audit'?route.query.tab:'overview');
 const cursor=ref('');
@@ -175,8 +179,8 @@ onMounted(()=>{void loadOverview();switchTab(tab.value)});
         </el-alert>
         <el-table :data="page?.items||[]" v-loading="reads.busy.issues" row-key="id" empty-text="此范围暂无素材">
           <el-table-column label="素材" min-width="230"><template #default="{row}">{{row.filename||row.name||row.id}}</template></el-table-column>
-          <el-table-column prop="split" label="用途" min-width="100"/>
-          <el-table-column prop="annotation_state" label="标注状态" min-width="120"/>
+          <el-table-column label="用途" min-width="100"><template #default="{row}"><span :title="row.split||'服务端未提供用途'">{{purposeText(row.split)}}</span></template></el-table-column>
+          <el-table-column label="标注状态" min-width="120"><template #default="{row}"><span :title="row.annotation_state||'服务端未提供标注状态'">{{annotationStateText(row.annotation_state)}}</span></template></el-table-column>
           <el-table-column label="操作" min-width="180"><template #default="{row}">
             <el-button tag="router-link" class="workspace-action-soft" :icon="Edit" :to="{name:'formal-annotation',params,query:{image:row.id,quality_status:filter||undefined,back:issuesBack}}">标注</el-button>
             <el-button tag="router-link" class="workspace-action-secondary" :to="{name:'materials',params,query:{detail:row.id,back:issuesBack,...(filter?{quality_status:filter}:{})}}">素材详情</el-button>
