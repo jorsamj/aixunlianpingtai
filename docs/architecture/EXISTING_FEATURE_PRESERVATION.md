@@ -1,5 +1,12 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 C6/U4：算法库页头动作归属修正（2026-12-23，42.24.606）
+
+- **保持一致**：算法标题文本、算法卡片结构/版本/训练入口、同步与新增回调、禁写待核状态、筛选工具栏及分页 API 全部保留；其他页仍使用 App 共用 `WorkspacePageActions` 插槽，无删减。
+- **发现差异并修正**：原算法库“同步畅联云/新增算法”经 Teleport 放在全局 app-title-row，与项目/账号上下文混排，且页面无本地标题。现在 `Algorithms.vue` 本地 `<header class=algorithm-library-heading>` 内提供 h2 标题、简短职责说明及操作组（次级同步 + 主新增），并移除该页的全局 Teleport；`App.vue` 对 algorithms 路由不再渲染重复全局 h1，保留面包屑/项目/账号/刷新/更多/退出等应用上下文。
+- **真实 Chrome 验证**：1440×900 新用例段验证页面只有一个“算法库”标题、同步/新增在本地 header 且位于 header 边界、`#workspace-page-actions .el-button` 为0、C8 筛选/按压状态回归仍通过 **1 passed（6.3s）**；`npm run build --prefix frontend` 通过。截图 `ux-algorithm-local-heading-1440x900.png` 在 `artifacts/test-runs/20261223-v4-c6-library-header/`。
+- **尚未核实/未完成**：125%/150%缩放、窄屏换行视觉、加载/禁用/失败状态截图与独立目视；`VISUAL_NOT_VERIFIED`。其他页 U4 归属、C9、弹窗继续保持待办。
+
 ## V4 C7/U4 公共页头：单合法项目收起冗余选择器（2026-12-23，42.24.605）
 
 - **保持一致**：项目身份、当前路由、`projectChange` 切换、多项目下拉及无权限/未列出路由重定向保持；所有项目请求仍用原 `projectId`，未改 API 或会话 Owner。全局顶栏只保留应用级上下文。

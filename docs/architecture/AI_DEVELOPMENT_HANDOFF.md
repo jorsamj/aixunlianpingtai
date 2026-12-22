@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 C6/U4 算法库页头动作本地归属（42.24.606，本地）
+
+- **实际修复**：`Algorithms.vue` 移除 WorkspacePageActions/Teleport，新增本地 `<header class=algorithm-library-heading>`（h2算法库+说明+算法 toolbar：次按钮同步畅联云 loading 文本/图标原逻辑、主按钮新增算法 disabled 原约束）；筛选表单保持独立工具栏。`App.vue` 在 algorithms 路由隐藏重复全局 h1，保留面包屑及全局上下文；其他路由不动。新增 `.algorithm-library-heading`/title CSS。
+- **验证**：真实 Chrome 1440×900，扩展 `app-shell` C8 用例：唯一 heading、新增/同步在本地 header 内、全局 `#workspace-page-actions .el-button` 为0，C8筛选/状态/动效回归 **1 passed（6.3s）**；npm build通过。截图 `artifacts/test-runs/20261223-v4-c6-library-header/.../ux-algorithm-local-heading-1440x900.png`；视觉待GPT/用户，未声明125/150缩放已验。
+- **接续**：`VERSION.txt=42.24.606` 本地；不尝试推送/凭据。下一步 U4 其余页归属/局部刷新弹窗，C9 算法信息弹窗，B1素材密度，B2#16，其余C/D/E。
+
 ## 2026-12-23 · V4 C7/U4 单合法项目收起顶栏选择器（42.24.605，本地）
 
 - `App.vue`新增 `singleProject`：仅在 store.checking=false、invalidated=false、accessUnavailable=false、projects.length===1且id===当前路由 projectId时显示 `.project-identity`（FolderOpened + role=status + aria-label当前项目 + title全名）替代选择器；invalidate/失败/多项目保持原选择器。新增 accessUnavailable 状态，刷新访问失败置true、成功清错误并置false；项目请求/切换/权限路由未改。`style.css`补静态身份截断样式。
