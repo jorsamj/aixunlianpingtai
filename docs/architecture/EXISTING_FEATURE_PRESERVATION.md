@@ -1,5 +1,12 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 C8 算法筛选：仅看可训练保留未提交输入（2026-12-23，42.24.603）
+
+- **保持一致**：服务端仍按 query/algorithm_type/industry/source_type/training_state/category_ids/sort/page 判定结果与总数；清除、分页、返回、空结果、数组外部分类和 API 语义不变。
+- **发现差异并修正**：`Algorithms.vue::toggleTrainable()` 原从 `appliedFilters`（URL 已提交值）展开，直接点“仅看可训练”会丢失尚未提交的搜索/行业/来源草稿。现从当前 `filters` 取全部草稿并只切换 training_state，再按原 `applyFilters` 提交；切换时按当前草稿立即更新，提交后 URL/标签/结果一致。按下样式从弱浅底改为主色底+白字+Check 图标（hover加深，原 aria-pressed 保留）。
+- **验证**：真实 Chrome 隔离 HTTP 新用例 1 passed（7.3s）：输入“安全帽”未查询直接切换后请求 query=安全帽、training_state=trainable、结果1、输入保留；重置后选行业消防/来源本平台再切换后两参数保留、标签显示、结果1；清空筛选恢复3张并解除 pressed。`npm run build --prefix frontend` 通过。证据 `artifacts/test-runs/20261223-v4-c7-filter-toggle/`。
+- **尚未核实**：`VISUAL_NOT_VERIFIED`（独立目视）；组合同步、清除、分页/返回/空结果完整链及 C6/C7/C9 继续。
+
 ## V4 C 第5项：算法头像缺名兜底（2026-12-23，42.24.602）
 
 - **保持一致**：算法卡结构、名称/状态/版本/主要动作、排序筛选、点击打开详情、所有原有操作不变；已有非空名称仍取去空白后的首个可见字符（含 CJK/英文/数字）。

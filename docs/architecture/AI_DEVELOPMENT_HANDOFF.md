@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 C8 算法筛选 toggleTrainable 保留草稿修复（42.24.603，本地）
+
+- **实际修复**：`Algorithms.vue::toggleTrainable` 从 `appliedFilters` 改为基于当前 `filters` 草稿：设置 training_state 后一次 apply，保留尚未提交 query/algorithm_type/industry/source_type/category_ids/sort。按钮增加 Check icon + 主色实底白字 pressed 样式，hover 仍深。
+- **验证**：真实 Chrome 隔离 HTTP 新用例 `app-shell.spec.ts --grep "algorithm trainable toggle preserves"` **1 passed（7.3s）**，覆盖输入→切换、重置→行业+来源→切换、清空恢复/pressed false；`npm run build --prefix frontend` 通过。证据 `artifacts/test-runs/20261223-v4-c7-filter-toggle/`。
+- **接续（用户新优先级）**：当前 C6/C7/C9 未完成，但用户要求先完成手头任务后立即转公共 UX 专项 U1–U7（按钮层级/状态、动效、WorkspacePageActions归属、刷新、素材库/训练/总览质量样板）。`VERSION.txt=42.24.603` 仅本地，不推送。下一轮从公共 `workspace-tokens.css`/`workspace-controls.css`/`app/style.css`/`App.vue` 进入，不重复升版或重复历史已完成测试。
+
 ## 2026-12-23 · V4 C18/C19 既有对齐与选择范围复核（不升版，无代码改动）
 
 - 复核 `vue-material-filter-visual.spec.mjs` 的 `expectMixedCardGrid`：12 张混合素材在多密度/侧栏宽度下同排等宽、全行等高误差≤1px、元素不越界；头像文本隐藏不代表布局位移。该真实 Chrome 文件本轮已通过（touch 增强后 21.9s）；独立视觉仍待 GPT。

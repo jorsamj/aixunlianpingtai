@@ -25,7 +25,7 @@
 | 5 | 算法头像 | **已落地/本地定向通过/视觉待验**：`Algorithms.vue` 头像对空白中文/英文/数字/长中文按去空白首字符显示，并对 null/非字符串安全回退“算”，修复缺名渲染异常。真实 Chrome 隔离 HTTP 新用例 1 passed（4.2s），6 张卡“安/Y/1/超/算/算”无 pageerror；现有 `experience-r2-algorithm.spec.mjs` 版本列表/持久转换/共享同步回归 1 passed（8.7s）；未改卡片动作/版本口径。证据 `artifacts/test-runs/20261222-v4-c5-algo-initial/`、`artifacts/test-runs/20261223-v4-c6-algorithm-library/`。 |
 | 6 | 算法库页头 | PENDING（C） |
 | 7 | 默认空间 | PENDING（C） |
-| 8 | 算法筛选 | PENDING（C） |
+| 8 | 算法筛选 | **部分修复/本地定向通过/视觉待验**：修复 `toggleTrainable` 用 appliedFilters 覆盖搜索/行业/来源等未提交草稿；现从当前 filters 提交全部条件仅切换 training_state，pressed 改为主色实底+白字+Check。真实 Chrome 隔离 HTTP 新用例 1 passed（7.3s）：输入名称直接切换→请求含query+trainable且结果/输入/aria-pressed一致；重置后行业+来源+切换保留；清空恢复。`npm run build --prefix frontend` 通过；证据 `artifacts/test-runs/20261223-v4-c7-filter-toggle/`。仍欠组合查询/清除/分页/返回/空结果完整链和独立目视。 |
 | 9 | 算法信息弹窗 | PENDING（C） |
 | 11 | 弹窗与侧栏 | PENDING（B 共用规则） |
 | 12.1–12.4 | 创建训练 | **既有实现复核通过/本地定向/视觉待验**：当前 `TrainingCreate.vue` 已为原入口居中三步（数据与模型→训练方案→确认创建），未改代码。真实 Chrome 隔离 HTTP：`native-training.spec.ts --grep "native training: overlay"` 1 passed（8.9s）覆盖 1→2→1→3 往返保留优先级 37 与 2 张素材、第 3 步摘要显示、闭合确认后仅 1 次 POST、查看原任务并刷新回原任务；`native training: ordinary` 1 passed（6.9s）覆盖普通入口提交与不写旧版入口。截图/输出在 `artifacts/test-runs/20261222-v4-b2-wizard/`。独立目视仍待验。 |
