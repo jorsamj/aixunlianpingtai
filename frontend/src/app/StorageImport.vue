@@ -5,6 +5,8 @@
       <p class="si-hint">扫描存储源中的图片并建立素材索引；具有外部标注（YOLO）时先核对类别映射。扫描与入库由既有导入 Worker 执行，不绕过安全校验。</p>
       <el-alert v-if="error" :title="error" type="error" :closable="false"/>
       <el-alert v-if="notice" :title="notice" type="success" :closable="false"/>
+      <el-alert v-if="recoveryWarning" :title="recoveryWarning" type="warning" :closable="false"/>
+      <p v-if="recoveryId" class="si-hint si-recovery-identity">原导入任务 <code>{{ recoveryId }}</code> · {{ task ? statusLabel : recoveryChecking ? '正在核验' : error ? '无法核验' : '尚未核验' }}</p>
       <section class="si-form">
         <label>存储源
           <el-select v-model="sourceId" filterable placeholder="选择已启用的存储源" :disabled="running">
@@ -23,10 +25,12 @@
         <label v-if="format==='yolo'">dataset.yaml（相对路径，可选）<el-input v-model="datasetYaml" placeholder="例如 data.yaml" :disabled="running"/></label>
       </section>
       <div class="si-actions">
-        <el-button :disabled="running || !sourceId" type="primary" @click="startScan">开始扫描</el-button>
+        <el-button :disabled="running || recoveryBlocked || !sourceId" type="primary" @click="startScan">开始扫描</el-button>
         <el-button v-if="canConfirm" type="primary" :disabled="confirming || (hasQuality && !acceptQuality) || !mappingReady" @click="confirmImport">确认建立索引</el-button>
+        <el-button v-if="recoveryId && !recoveryChecking" :disabled="running" @click="retryRecovery">再次查询原任务</el-button>
         <span v-if="running" class="si-running">正在处理，请稍候…</span>
       </div>
+      <p v-if="recoveryBlocked" class="si-hint">原导入任务尚未结束或状态尚待核验；请先核对原任务，状态核实为终态后再开始新的导入。</p>
       <section v-if="task" class="si-task" aria-label="导入任务状态">
         <dl class="si-facts">
           <div><dt>状态</dt><dd>{{ statusLabel }}</dd></div>
@@ -60,24 +64,31 @@
 </template>
 
 <script setup lang="ts">
-import {computed, reactive, ref, watch} from 'vue';
+import {computed,onBeforeUnmount,reactive,ref,watch} from 'vue';
 import {request} from './http';
+import {useWorkspace} from './main';
 import type {StorageSource} from './storage-management';
 
 const props=defineProps<{modelValue:boolean;projectId:string;sources:StorageSource[]}>();
-const emit=defineEmits<{(event:'update:modelValue',value:boolean):void;(event:'imported'):void}>();
-const project=encodeURIComponent(props.projectId);
+const emit=defineEmits<{(event:'update:modelValue',value:boolean):void;(event:'imported'):void;(event:'recovery-change'):void}>();
+const workspace=useWorkspace();
+const projectPath=()=>encodeURIComponent(props.projectId);
+const recoveryRecordVersion=1;
 const sourceId=ref(''),prefix=ref(''),recursive=ref(true),format=ref<'auto'|'images'|'yolo'>('auto'),datasetYaml=ref('');
-const task=ref<Record<string, any>|null>(null),error=ref(''),notice=ref('');
-const scanning=ref(false),confirming=ref(false),polling=ref(false),acceptQuality=ref(false);
+const task=ref<Record<string, any>|null>(null),error=ref(''),notice=ref(''),recoveryWarning=ref('');
+const scanning=ref(false),confirming=ref(false),polling=ref(false),recoveryChecking=ref(false),acceptQuality=ref(false);
+const recoveryId=ref(''),recoverySettled=ref(false);
 const mapping=reactive<Record<string,string>>({});
 const labels=ref<{code:string}[]>([]);
 let timer:number|undefined;
+let generation=0;
+let controller:AbortController|undefined;
 const enabledSources=computed(()=>props.sources.filter(row=>row.enabled!==false));
-const running=computed(()=>scanning.value||confirming.value||polling.value);
+const running=computed(()=>scanning.value||confirming.value||polling.value||recoveryChecking.value);
 const status=computed(()=>String(task.value?.status||'').toUpperCase());
 const terminal=computed(()=>['SUCCEEDED','PARTIAL_SUCCESS','FAILED','CANCELLED','BLOCKED_BY_ENVIRONMENT'].includes(status.value));
 const canConfirm=computed(()=>status.value==='AWAITING_CONFIRMATION');
+const recoveryBlocked=computed(()=>Boolean(recoveryId.value)&&!recoverySettled.value);
 const metrics=computed<Record<string, any>>(()=>({...((task.value?.metrics as Record<string, any>)||{}),...((task.value?.result as Record<string, any>)||{})}));
 const quality=computed<Record<string, any>|null>(()=>{const value=(task.value?.result as Record<string, any>|undefined)?.quality;return value&&typeof value==='object'?value:null});
 const hasQuality=computed(()=>Boolean(quality.value));
@@ -103,23 +114,37 @@ function count(...keys:string[]){
   }
   return '—';
 }
-function close(value=false){stopPolling();emit('update:modelValue',value)}
+function clearMappings(){for(const key of Object.keys(mapping))delete mapping[key]}
 function stopPolling(){if(timer!==undefined){window.clearTimeout(timer);timer=undefined}polling.value=false}
+function abortRead(){if(controller){controller.abort();controller=undefined}}
+function cancelReads(){generation+=1;stopPolling();abortRead();recoveryChecking.value=false}
+function freshSignal(){abortRead();controller=new AbortController();return controller.signal}
+function close(value=false){cancelReads();emit('update:modelValue',value)}
 function reset(){
-  stopPolling();task.value=null;error.value='';notice.value='';acceptQuality.value=false;scanning.value=false;confirming.value=false;
-  for(const key of Object.keys(mapping))delete mapping[key];
+  cancelReads();task.value=null;error.value='';notice.value='';recoveryWarning.value='';recoveryId.value='';recoverySettled.value=false;acceptQuality.value=false;scanning.value=false;confirming.value=false;recoveryChecking.value=false;
+  clearMappings();
 }
-async function loadLabels(){
+async function loadLabels(fromGeneration=generation){
   if(labels.value.length)return;
+  const actor=workspace.actorKey,scopeProject=props.projectId;
   try{
-    const result=await request<any>(`/api/v12/projects/${project}/labels`);
+    const result=await request<any>(`/api/v12/projects/${projectPath()}/labels`);
+    if(fromGeneration!==generation||workspace.actorKey!==actor||props.projectId!==scopeProject)return;
     const rows=result?.project?.labels??result?.items??result?.labels??[];
     labels.value=(Array.isArray(rows)?rows:[]).map((row:any)=>({code:String(typeof row==='string'?row:row?.code||'').trim()})).filter((row:{code:string})=>row.code);
-  }catch{labels.value=[]}
+  }catch{if(fromGeneration===generation&&workspace.actorKey===actor&&props.projectId===scopeProject)labels.value=[]}
 }
-function applyTask(value:any){
+function validTask(value:any,expectedId?:string){
+  return !!value&&typeof value==='object'&&typeof value.task_id==='string'&&value.task_id.trim().length>0
+    &&value.project_id===props.projectId&&value.kind==='MATERIAL_IMPORT'
+    &&(!expectedId||value.task_id===expectedId);
+}
+function applyTask(value:any,expectedId?:string){
   if(!value||typeof value!=='object')throw new Error('导入任务响应格式无效');
+  if(!validTask(value,expectedId))throw new Error('导入任务响应身份不一致，已丢弃本次响应');
   task.value=value;
+  recoverySettled.value=terminal.value;
+  error.value='';
   const rows=(value.result as Record<string,any>|undefined)?.external_classes;
   if(Array.isArray(rows)){
     for(const row of rows){
@@ -128,59 +153,149 @@ function applyTask(value:any){
       if(!mapping[key])mapping[key]=String(row.platform_code||row.mapped_code||row.name||'');
     }
   }
-  if(value.status==='SUCCEEDED'||value.status==='PARTIAL_SUCCESS'){
+  const nextStatus=String(value.status||'').toUpperCase();
+  if(nextStatus==='SUCCEEDED'||nextStatus==='PARTIAL_SUCCESS'){
     const imported=Number((value.result as Record<string,any>|undefined)?.imported);
     notice.value=`素材索引已建立：${Number.isFinite(imported)&&imported>=0?imported:0} 条`;
     emit('imported');
   }
 }
-function schedule(){
-  stopPolling();
-  if(!task.value||terminal.value||canConfirm.value)return;
-  polling.value=true;
-  timer=window.setTimeout(()=>{void poll()},2000);
+function recoveryKey(){
+  if(!workspace.actorKey||!props.projectId)return '';
+  return 'storage-import-recovery:v1:'+JSON.stringify([workspace.actorKey,props.projectId]);
 }
-async function poll(){
+function readRecoveryId(){
+  if(!workspace.actorKey||!props.projectId)return '';
   try{
-    const current=await request<any>(`/api/v61/projects/${project}/storage-imports/${encodeURIComponent(String(task.value?.task_id||''))}`);
-    applyTask(current);
-  }catch(cause){error.value=(cause as Error).message}
-  finally{polling.value=false;schedule()}
+    const raw=sessionStorage.getItem(recoveryKey());
+    if(!raw)return '';
+    const value=JSON.parse(raw);
+    if(!value||value.version!==recoveryRecordVersion||typeof value.task_id!=='string')return '';
+    return value.task_id.trim();
+  }catch{return ''}
+}
+function rememberRecovery(taskId:string){
+  if(!workspace.actorKey||!props.projectId){
+    recoveryWarning.value='当前账号身份不可用，未保存刷新恢复记录；刷新恢复不可用，当前弹窗内任务仍可继续核对。';
+    return false;
+  }
+  try{
+    sessionStorage.setItem(recoveryKey(),JSON.stringify({version:recoveryRecordVersion,task_id:taskId}));
+    recoveryWarning.value='';emit('recovery-change');return true;
+  }catch{
+    recoveryWarning.value='浏览器未能保存原导入任务记录，刷新恢复不可用；当前弹窗内任务仍可继续核对。';
+    return false;
+  }
+}
+function schedule(fromGeneration=generation){
+  stopPolling();
+  if(fromGeneration!==generation||!task.value||terminal.value||canConfirm.value)return;
+  polling.value=true;
+  timer=window.setTimeout(()=>{void poll(fromGeneration)},2000);
+}
+async function poll(fromGeneration=generation){
+  if(fromGeneration!==generation||!task.value)return;
+  const id=String(task.value.task_id||''),actor=workspace.actorKey,scopeProject=props.projectId;
+  let stop=false;
+  try{
+    const current=await request<any>(`/api/v61/projects/${projectPath()}/storage-imports/${encodeURIComponent(id)}`,{signal:freshSignal(),cache:'no-store'});
+    if(fromGeneration!==generation||workspace.actorKey!==actor||props.projectId!==scopeProject)return;
+    applyTask(current,id);
+  }catch(cause){
+    if(fromGeneration!==generation||workspace.actorKey!==actor||props.projectId!==scopeProject)return;
+    error.value=`无法核验原导入任务：${(cause as Error).message||String(cause)}`;
+    stop=String((cause as Error).message||'').includes('身份不一致');
+  }finally{
+    if(fromGeneration===generation&&workspace.actorKey===actor&&props.projectId===scopeProject){
+      polling.value=false;if(!stop)schedule(fromGeneration);
+    }
+  }
+}
+async function queryRecovery(fromGeneration:number,id:string){
+  if(fromGeneration!==generation||!id)return;
+  const actor=workspace.actorKey,scopeProject=props.projectId;
+  recoveryChecking.value=true;error.value='';
+  try{
+    const current=await request<any>(`/api/v61/projects/${projectPath()}/storage-imports/${encodeURIComponent(id)}`,{signal:freshSignal(),cache:'no-store'});
+    if(fromGeneration!==generation||workspace.actorKey!==actor||props.projectId!==scopeProject)return;
+    applyTask(current,id);
+    schedule(fromGeneration);
+  }catch(cause){
+    if(fromGeneration!==generation||workspace.actorKey!==actor||props.projectId!==scopeProject)return;
+    error.value=`无法核验原导入任务：${(cause as Error).message||String(cause)}`;
+  }finally{
+    if(fromGeneration===generation&&workspace.actorKey===actor&&props.projectId===scopeProject)recoveryChecking.value=false;
+  }
+}
+function retryRecovery(){
+  if(recoveryChecking.value||!recoveryId.value)return;
+  void queryRecovery(generation,recoveryId.value);
+}
+function beginDialog(){
+  const fromGeneration=generation;
+  const id=readRecoveryId();
+  recoveryId.value=id;
+  if(id)void queryRecovery(fromGeneration,id);
 }
 async function startScan(){
   if(running.value||!sourceId.value)return;
-  scanning.value=true;error.value='';notice.value='';task.value=null;acceptQuality.value=false;
-  for(const key of Object.keys(mapping))delete mapping[key];
+  if(recoveryBlocked.value){error.value='原导入任务尚未结束或状态尚待核验，请先核对原任务状态后再开始新的导入。';return;}
+  const actor=workspace.actorKey,scopeProject=props.projectId,fromGeneration=generation;
+  scanning.value=true;error.value='';notice.value='';recoveryWarning.value='';task.value=null;acceptQuality.value=false;
+  clearMappings();
   try{
     const source=enabledSources.value.find(row=>row.id===sourceId.value);
     const mode=String(source?.type||'').toLowerCase()==='local'?'directory_scan':'storage_scan';
-    if(format.value==='yolo')await loadLabels();
-    const created=await request<any>(`/api/v61/projects/${project}/storage-imports/scan`,{method:'POST',body:JSON.stringify({
+    if(format.value==='yolo')await loadLabels(fromGeneration);
+    if(fromGeneration!==generation||workspace.actorKey!==actor||props.projectId!==scopeProject)return;
+    const created=await request<any>(`/api/v61/projects/${projectPath()}/storage-imports/scan`,{signal:freshSignal(),method:'POST',body:JSON.stringify({
       mode,execution_mode:'local',storage_source_id:sourceId.value,prefix:prefix.value.trim(),
       recursive:recursive.value,import_format:format.value,
       ...(format.value==='yolo'&&datasetYaml.value.trim()?{dataset_yaml:datasetYaml.value.trim()}:{}),
     })});
+    if(fromGeneration!==generation||workspace.actorKey!==actor||props.projectId!==scopeProject)return;
     if(!created?.task_id)throw new Error('导入任务未返回任务 ID');
-    applyTask(created);
-    schedule();
-  }catch(cause){error.value=(cause as Error).message}
-  finally{scanning.value=false}
+    if(!validTask(created,created.task_id))throw new Error('导入任务响应身份不一致，已丢弃本次响应');
+    applyTask(created,created.task_id);
+    recoveryId.value=created.task_id;
+    rememberRecovery(created.task_id);
+    schedule(fromGeneration);
+  }catch(cause){
+    if(fromGeneration===generation&&workspace.actorKey===actor&&props.projectId===scopeProject)error.value=(cause as Error).message||String(cause);
+  }finally{
+    if(fromGeneration===generation&&workspace.actorKey===actor&&props.projectId===scopeProject)scanning.value=false;
+  }
 }
 async function confirmImport(){
   if(!canConfirm.value||confirming.value)return;
+  const id=String(task.value?.task_id||''),actor=workspace.actorKey,scopeProject=props.projectId,fromGeneration=generation;
+  if(!id)return;
   confirming.value=true;error.value='';
   try{
     const label_mapping:Record<string,string>={};
     for(const row of classes.value){const key=String(row.class_id??row.name);const code=String(mapping[key]||'').trim();if(!code)throw new Error(`请为外部类别 ${row.name||key} 选择平台标签`);label_mapping[key]=code}
-    const updated=await request<any>(`/api/v61/projects/${project}/storage-imports/${encodeURIComponent(String(task.value?.task_id||''))}/confirm`,{method:'POST',body:JSON.stringify({label_mapping,accept_quality_report:acceptQuality.value})});
-    applyTask(updated);
-    schedule();
-  }catch(cause){error.value=(cause as Error).message}
-  finally{confirming.value=false}
+    const updated=await request<any>(`/api/v61/projects/${projectPath()}/storage-imports/${encodeURIComponent(id)}/confirm`,{signal:freshSignal(),method:'POST',body:JSON.stringify({label_mapping,accept_quality_report:acceptQuality.value})});
+    if(fromGeneration!==generation||workspace.actorKey!==actor||props.projectId!==scopeProject)return;
+    applyTask(updated,id);
+    schedule(fromGeneration);
+  }catch(cause){
+    if(fromGeneration===generation&&workspace.actorKey===actor&&props.projectId===scopeProject)error.value=(cause as Error).message||String(cause);
+  }finally{
+    if(fromGeneration===generation&&workspace.actorKey===actor&&props.projectId===scopeProject)confirming.value=false;
+  }
 }
 watch(()=>props.modelValue,value=>{
-  if(!value)stopPolling();
+  if(!value){cancelReads();return;}
+  reset();
+  beginDialog();
+},{immediate:true});
+watch(()=>[workspace.actorKey,props.projectId],()=>{
+  labels.value=[];
+  if(!props.modelValue){cancelReads();return;}
+  reset();
+  beginDialog();
 });
+onBeforeUnmount(()=>{cancelReads()});
 </script>
 
 <style scoped>

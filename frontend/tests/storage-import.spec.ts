@@ -11,7 +11,7 @@ test('storage import wizard scans, maps and confirms through the real API contra
  const scans:{url:string;body:any;taskId:string}[]=[];
  const confirms:{url:string;body:any}[]=[];
  const taskReads:string[]=[];
- let sequence=0,activeTaskId='',taskState='AWAITING_CONFIRMATION';
+ let sequence=0,activeTaskId='',taskState='AWAITING_CONFIRMATION',scanStatus='AWAITING_CONFIRMATION';
  const task=(id:string,status:string,extra:Record<string,unknown>={})=>({
   task_id:id,project_id:'p',kind:'MATERIAL_IMPORT',status,
   stage:status==='AWAITING_CONFIRMATION'?'awaiting_confirmation':status==='SUCCEEDED'?'done':'importing',
@@ -32,9 +32,9 @@ test('storage import wizard scans, maps and confirms through the real API contra
   ]}});
   if(path==='/api/v12/projects/p/labels')return route.fulfill({json:{items:[{code:'fire'},{code:'person'}]}});
    if(path==='/api/v61/projects/p/storage-imports/scan'&&method==='POST'){
-    sequence+=1;activeTaskId=`task-${sequence}`;taskState='AWAITING_CONFIRMATION';
+    sequence+=1;activeTaskId=`task-${sequence}`;taskState=scanStatus;
     scans.push({url:path,body:route.request().postDataJSON(),taskId:activeTaskId});
-    return route.fulfill({status:202,json:task(activeTaskId,'AWAITING_CONFIRMATION')});
+    return route.fulfill({status:202,json:task(activeTaskId,scanStatus)});
    }
    const confirmPath=new RegExp('^/api/v61/projects/p/storage-imports/([^/]+)/confirm$');
    const confirm=confirmPath.exec(path);
@@ -125,38 +125,355 @@ test('storage import wizard scans, maps and confirms through the real API contra
  expect(taskReads).toEqual(['task-1']);
  await page.screenshot({path:info.outputPath('storage-import-succeeded.png'),animations:'disabled'});
 
- // A second controlled wizard run holds RUNNING across a real browser reload.
- // The existing UI has no persisted task identity or recovery entry, so the
- // reload cannot re-open this same task; the probe itself issues no duplicate
- // scan/confirm POST.
+ // A second accepted import stays RUNNING across a real browser reload. Its
+ // identity is persisted by actor/project; the reload only offers a recovery
+ // entry and never creates another scan or confirmation by itself.
+ scanStatus='RUNNING';
  await dialog.getByRole('button',{name:'开始扫描',exact:true}).click();
- await expect(dialog.getByText('待确认',{exact:true})).toBeVisible();
+ await expect(dialog.getByText('扫描中',{exact:true})).toBeVisible();
  expect(scans).toHaveLength(2);
  expect(scans[1].taskId).toBe('task-2');
- await expect(dialog.getByRole('button',{name:'确认建立索引',exact:true})).toBeDisabled();
- await qualityBox.click();
- await dialog.getByRole('button',{name:'确认建立索引',exact:true}).click();
- await expect(dialog.locator('.si-facts > div').filter({hasText:'状态'}).locator('dd')).toHaveText('扫描中');
- expect(confirms).toHaveLength(2);
- expect(confirms[1].url).toBe('/api/v61/projects/p/storage-imports/task-2/confirm');
+ await expect(dialog.getByRole('button',{name:'确认建立索引',exact:true})).toHaveCount(0);
+ await expect(dialog.getByRole('button',{name:'开始扫描',exact:true})).toBeDisabled();
+ const saved=await page.evaluate(()=>{
+  const out:Record<string,string>={};
+  for(let i=0;i<sessionStorage.length;i+=1){
+   const key=sessionStorage.key(i);
+   if(key)out[key]=sessionStorage.getItem(key)||'';
+  }
+  return out;
+ });
+ const recoveryEntries=Object.entries(saved).filter(([key])=>key.startsWith('storage-import-recovery:v1:'));
+ expect(recoveryEntries).toHaveLength(1);
+ expect(JSON.parse(recoveryEntries[0][0].slice('storage-import-recovery:v1:'.length))).toEqual([JSON.stringify(['','隔离用户']),'p']);
+ expect(JSON.parse(recoveryEntries[0][1])).toEqual({version:1,task_id:'task-2'});
+ const writesBeforeReload=writes.length, readsBeforeReload=taskReads.length;
+ expect(writes).toEqual([
+  'POST /api/v61/projects/p/storage-imports/scan',
+  'POST /api/v61/projects/p/storage-imports/task-1/confirm',
+  'POST /api/v61/projects/p/storage-imports/scan',
+ ]);
+ expect(writesBeforeReload).toBe(3);
  await page.reload();
  await expect(page.getByRole('navigation',{name:'存储管理分区'})).toBeVisible();
  await expect(page.getByRole('region',{name:'存储导入任务'})).toBeVisible();
+ await expect(page.getByRole('button',{name:'查看原导入任务',exact:true})).toBeVisible();
  await expect(page.getByRole('button',{name:'开始导入',exact:true})).toBeVisible();
  await expect(page.getByRole('dialog',{name:'从存储导入素材'})).toHaveCount(0);
- await expect(page.getByText('扫描中',{exact:true})).toHaveCount(0);
- expect(writes).toHaveLength(4);
+ expect(writes).toHaveLength(writesBeforeReload);
+ expect(confirms).toHaveLength(1);
+ await page.screenshot({path:info.outputPath('storage-import-recovery-entry.png'),animations:'disabled'});
+ await page.getByRole('button',{name:'查看原导入任务',exact:true}).click();
+ const restoredDialog=page.getByRole('dialog',{name:'从存储导入素材'});
+ await expect(restoredDialog).toBeVisible();
+ await expect(restoredDialog.locator('.si-recovery-identity')).toContainText('task-2');
+ await expect(restoredDialog.getByText('扫描中',{exact:true})).toBeVisible();
+ await expect(restoredDialog.getByRole('button',{name:'开始扫描',exact:true})).toBeDisabled();
+ expect(writes).toHaveLength(writesBeforeReload);
+ await page.screenshot({path:info.outputPath('storage-import-recovered-original-task.png'),animations:'disabled'});
+ taskState='AWAITING_CONFIRMATION';
+ await expect(restoredDialog.getByText('待确认',{exact:true})).toBeVisible({timeout:5000});
+ expect(writes).toHaveLength(writesBeforeReload);
+ await expect(restoredDialog.getByText('外部类别映射',{exact:true})).toBeVisible();
+ await expect(restoredDialog.locator('.si-mapping-row .el-select')).toContainText('fire');
+ const restoredConfirm=restoredDialog.getByRole('button',{name:'确认建立索引',exact:true});
+ await expect(restoredConfirm).toBeDisabled();
+ await restoredDialog.locator('.si-quality .el-checkbox').click();
+ await expect(restoredConfirm).toBeEnabled();
+ await restoredConfirm.click();
+ await expect(restoredDialog.locator('.si-facts > div').filter({hasText:'状态'}).locator('dd')).toHaveText('扫描中');
  expect(confirms).toHaveLength(2);
- expect(taskReads).toEqual(['task-1']);
- await page.screenshot({path:info.outputPath('storage-import-refresh-gap.png'),animations:'disabled'});
+ expect(confirms[1]).toEqual({url:'/api/v61/projects/p/storage-imports/task-2/confirm',body:{label_mapping:{'0':'fire'},accept_quality_report:true}});
+ expect(writes).toEqual([
+  'POST /api/v61/projects/p/storage-imports/scan',
+  'POST /api/v61/projects/p/storage-imports/task-1/confirm',
+  'POST /api/v61/projects/p/storage-imports/scan',
+  'POST /api/v61/projects/p/storage-imports/task-2/confirm',
+ ]);
+ expect(scans.map(row=>row.taskId)).toEqual(['task-1','task-2']);
+ taskState='SUCCEEDED';
+ const restoredCompleted=page.waitForResponse(response=>response.request().method()==='GET'&&new URL(response.url()).pathname==='/api/v61/projects/p/storage-imports/task-2');
+ expect((await (await restoredCompleted).json()).task_id).toBe('task-2');
+ await expect(restoredDialog.getByText('已完成',{exact:true})).toBeVisible();
+ await expect(restoredDialog.getByText(/素材索引已建立：5 条/)).toBeVisible();
+ expect(taskReads.slice(readsBeforeReload).length).toBeGreaterThan(0);
+ expect(taskReads.slice(readsBeforeReload).every(id=>id==='task-2')).toBe(true);
+ expect(writes).toHaveLength(4);
+ // The verified terminal is not a permanent block: the original entry can
+ // still start a new independent import for this actor and project.
+ await restoredDialog.locator('.el-select').first().click();
+ await page.getByRole('option',{name:/本地素材盘/}).click();
+ await expect(restoredDialog.locator('.el-select').first()).toContainText('本地素材盘');
+ const nextScan=restoredDialog.getByRole('button',{name:'开始扫描',exact:true});
+ await expect(nextScan).toBeEnabled();
+ await nextScan.click();
+ await expect(restoredDialog.getByText('扫描中',{exact:true})).toBeVisible();
+ expect(scans).toHaveLength(3);
+ expect(scans[2].taskId).toBe('task-3');
+ expect(writes.at(-1)).toBe('POST /api/v61/projects/p/storage-imports/scan');
+ info.annotations.push({type:'runtime-evidence',description:'real Chrome (channel chrome, single worker); storage import API responses are isolated page.route fixtures'});
+});
 
- await page.goto('/app/#/projects/p/materials/tasks');
- await expect(page.getByText('图片上传回执',{exact:true})).toBeVisible();
- await expect(page.getByText('ZIP 导入任务',{exact:true})).toBeVisible();
- await expect(page.getByText('task-2',{exact:false})).toHaveCount(0);
- await expect(page.getByRole('heading',{name:'从存储导入素材',exact:true})).toHaveCount(0);
- expect(writes).toHaveLength(4);
- expect(confirms).toHaveLength(2);
+test('storage import recovery retries the same original task after a failed GET and discards a mismatched response',async({page})=>{
+ await page.route('**/app/**',route=>{
+  const name=new URL(route.request().url()).pathname.slice('/app/'.length)||'index.html';
+  return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'});
+ });
+ const actorKey=String(JSON.stringify(['','隔离用户']));
+ await page.addInitScript(({actorKey})=>{
+  sessionStorage.setItem('storage-import-recovery:v1:'+JSON.stringify([actorKey,'p']),JSON.stringify({version:1,task_id:'task-retry'}));
+ },{actorKey});
+ const taskReads:string[]=[],writes:string[]=[];
+ let failFirst=true,mismatchNext=false,scanPosts=0,confirmPosts=0;
+ const task=(id:string,status:string,extra:Record<string,unknown>={})=>({
+  task_id:id,project_id:'p',kind:'MATERIAL_IMPORT',status,stage:'awaiting_confirmation',progress:0.45,error:null,
+  metrics:{scanned_files:12,importable_images:10,duplicates:2},
+  result:{quality:{boxes:37,annotation_status:{annotated:11,confirmed_empty:1}},external_classes:[{class_id:0,name:'fire',count:9}]},
+  ...extra,
+ });
+ await page.route('**/api/**',async route=>{
+  const path=new URL(route.request().url()).pathname,method=route.request().method();
+  if(!['GET','HEAD'].includes(method))writes.push(method+' '+path);
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'}]});
+  if(path==='/api/v61/storage-sources')return route.fulfill({json:{items:[{id:'local-1',name:'本地素材盘',type:'local',enabled:true,config:{},health_status:'HEALTHY',is_default:true,secret_configured:false}]}});
+  if(path==='/api/v12/projects/p/labels')return route.fulfill({json:{items:[{code:'fire'}]}});
+  if(path.endsWith('/storage-imports/scan')&&method==='POST'){scanPosts+=1;return route.fulfill({status:500,json:{detail:'不应发起新扫描'}});}
+  if(path.endsWith('/confirm')&&method==='POST'){confirmPosts+=1;return route.fulfill({status:500,json:{detail:'不应自动确认'}});}
+  const match=/^\/api\/v61\/projects\/p\/storage-imports\/([^/]+)$/.exec(path);
+  if(match&&method==='GET'){
+   taskReads.push(match[1]);
+   if(failFirst){failFirst=false;return route.fulfill({status:503,json:{detail:'隔离模拟：原任务暂不可读'}});}
+   if(mismatchNext){mismatchNext=false;return route.fulfill({json:task('task-other','SUCCEEDED',{project_id:'q',result:{imported:99}})});}
+   return route.fulfill({json:task('task-retry','AWAITING_CONFIRMATION')});
+  }
+  return route.fulfill({json:{ok:true,items:[]}});
+ });
+ await page.goto('/app/#/projects/p/storage?section=imports');
+ const view=page.getByRole('button',{name:'查看原导入任务',exact:true});
+ await expect(view).toBeVisible();
+ await view.click();
+ const dialog=page.getByRole('dialog',{name:'从存储导入素材'});
+ await expect(dialog).toBeVisible();
+ await expect(dialog.getByText('无法核验原导入任务：隔离模拟：原任务暂不可读',{exact:true})).toBeVisible();
+ await expect(dialog.locator('.si-recovery-identity')).toContainText('task-retry');
+ await expect(dialog.getByRole('button',{name:'再次查询原任务',exact:true})).toBeVisible();
+ const stored=await page.evaluate(()=>{
+  const out:Record<string,string>={};
+  for(let i=0;i<sessionStorage.length;i+=1){const key=sessionStorage.key(i);if(key)out[key]=sessionStorage.getItem(key)||'';}
+  return out;
+ });
+ const savedRecord=Object.entries(stored).find(([key])=>key.startsWith('storage-import-recovery:v1:'));
+ expect(savedRecord).toBeTruthy();
+ expect(JSON.parse(savedRecord![1])).toEqual({version:1,task_id:'task-retry'});
+ await dialog.locator('.el-select').first().click();
+ await page.getByRole('option',{name:/本地素材盘/}).click();
+ await expect(dialog.getByRole('button',{name:'开始扫描',exact:true})).toBeDisabled();
+ await dialog.getByRole('button',{name:'再次查询原任务',exact:true}).click();
+ await expect(dialog.getByText('待确认',{exact:true})).toBeVisible();
+ await expect(dialog.getByText('无法核验原导入任务',{exact:false})).toHaveCount(0);
+ expect(taskReads).toEqual(['task-retry','task-retry']);
+ await expect(dialog.getByRole('button',{name:'开始扫描',exact:true})).toBeDisabled();
+ mismatchNext=true;
+ await dialog.getByRole('button',{name:'再次查询原任务',exact:true}).click();
+ await expect.poll(()=>taskReads.length).toBe(3);
+ await expect(dialog.getByText('无法核验原导入任务：导入任务响应身份不一致，已丢弃本次响应',{exact:true})).toBeVisible();
+ await expect(dialog.getByText('待确认',{exact:true})).toBeVisible();
+ await expect(dialog.getByText('task-other',{exact:false})).toHaveCount(0);
+ await expect(dialog.getByText('已完成',{exact:true})).toHaveCount(0);
+ await dialog.getByRole('button',{name:'再次查询原任务',exact:true}).click();
+ await expect(dialog.getByText('无法核验原导入任务',{exact:false})).toHaveCount(0);
+ await expect(dialog.getByText('待确认',{exact:true})).toBeVisible();
+ expect(taskReads).toEqual(['task-retry','task-retry','task-retry','task-retry']);
+ expect(scanPosts).toBe(0);
+ expect(confirmPosts).toBe(0);
+ expect(writes).toEqual([]);
+ await expect(dialog.getByRole('button',{name:'开始扫描',exact:true})).toBeDisabled();
+});
+
+test('storage import recovery stays within actor and project scope and ignores late responses after close or switch',async({page})=>{
+ await page.route('**/app/**',route=>{
+  const name=new URL(route.request().url()).pathname.slice('/app/'.length)||'index.html';
+  return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'});
+ });
+ let currentActor='隔离用户';
+ const actorA=String(JSON.stringify(['','隔离用户'])),actorB=String(JSON.stringify(['','另一个用户']));
+ const keyFor=(actor:string,projectId:string)=>'storage-import-recovery:v1:'+JSON.stringify([actor,projectId]);
+ await page.addInitScript(({keys})=>{
+  for(const [key,value] of Object.entries(keys))sessionStorage.setItem(key,value);
+ },{keys:{
+  [keyFor(actorA,'p')]:JSON.stringify({version:1,task_id:'task-p'}),
+  [keyFor(actorA,'q')]:JSON.stringify({version:1,task_id:'task-q'}),
+ }});
+ const taskReads:string[]=[],writes:string[]=[];
+ let sourceReads=0;
+ const task=(projectId:string,id:string,status:string,extra:Record<string,unknown>={})=>({
+  task_id:id,project_id:projectId,kind:'MATERIAL_IMPORT',status,stage:'awaiting_confirmation',progress:0.45,error:null,
+  metrics:{scanned_files:2,importable_images:2,duplicates:0},
+  result:{quality:{boxes:3,annotation_status:{annotated:2,confirmed_empty:0}},external_classes:[{class_id:0,name:'fire',count:2}],imported:status==='SUCCEEDED'?99:undefined},
+  ...extra,
+ });
+ let holdNextTaskGet=false;
+ const gates:{started:Promise<void>;markStarted:()=>void;release:Promise<void>;markReleased:()=>void}[]=[];
+ function holdNext(){
+  let markStarted!:()=>void,markReleased!:()=>void;
+  const gate={started:new Promise<void>(resolve=>{markStarted=resolve}),markStarted:()=>markStarted(),
+   release:new Promise<void>(resolve=>{markReleased=resolve}),markReleased:()=>markReleased()};
+  holdNextTaskGet=true;gates.push(gate);return gate;
+ }
+ await page.route('**/api/**',async route=>{
+  const path=new URL(route.request().url()).pathname,method=route.request().method();
+  if(!['GET','HEAD'].includes(method))writes.push(method+' '+path);
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:currentActor}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目 P'},{id:'q',name:'隔离项目 Q'}]});
+  if(path==='/api/v61/storage-sources'){sourceReads+=1;return route.fulfill({json:{items:[{id:'local-1',name:'本地素材盘',type:'local',enabled:true,config:{},health_status:'HEALTHY',is_default:true,secret_configured:false}]}});}
+  if(/^\/api\/v12\/projects\/[pq]\/labels$/.test(path))return route.fulfill({json:{items:[{code:'fire'}]}});
+  const match=/^\/api\/v61\/projects\/([pq])\/storage-imports\/([^/]+)$/.exec(path);
+  if(match&&method==='GET'){
+   taskReads.push(`${match[1]}/${match[2]}`);
+    if(holdNextTaskGet){
+     holdNextTaskGet=false;
+     // The route handler waits on the oldest armed gate; the test marks it
+     // started and releases it after closing or changing scope.
+     const pending=gates.shift()!;pending.markStarted();
+    try{await pending.release}catch{return}
+    try{return await route.fulfill({json:task(match[1],match[2],'SUCCEEDED')})}catch{return}
+   }
+   return route.fulfill({json:task(match[1],match[2],'AWAITING_CONFIRMATION')});
+  }
+  return route.fulfill({json:{ok:true,items:[]}});
+ });
+ await page.goto('/app/#/projects/p/storage?section=imports');
+ const view=page.getByRole('button',{name:'查看原导入任务',exact:true});
+ const dialog=page.getByRole('dialog',{name:'从存储导入素材'});
+ await expect(view).toBeVisible();
+ const first=holdNext();
+ await view.click();
+ await first.started;
+ await expect(dialog.locator('.si-recovery-identity')).toContainText('task-p');
+ const sourcesBeforeClose=sourceReads;
+ await dialog.getByRole('button',{name:'关闭',exact:true}).click();
+ await expect(dialog).toBeHidden();
+ first.markReleased();
+ await page.waitForTimeout(250);
+ await expect(dialog).toHaveCount(0);
+ await expect(page.getByText(/素材索引已建立：99 条/)).toHaveCount(0);
+ expect(sourceReads).toBe(sourcesBeforeClose);
+ expect(taskReads).toEqual(['p/task-p']);
+ await view.click();
+ await expect(dialog.getByText('待确认',{exact:true})).toBeVisible();
+ expect(taskReads).toEqual(['p/task-p','p/task-p']);
+ await dialog.getByRole('button',{name:'关闭',exact:true}).click();
+ await expect(dialog).toBeHidden();
+ const second=holdNext();
+ await view.click();
+ await second.started;
+ await page.evaluate(()=>{location.hash='#/projects/q/storage?section=imports'});
+ await expect(page).toHaveURL(/\/projects\/q\/storage\?section=imports$/);
+ await expect(page.getByRole('dialog',{name:'从存储导入素材'})).toHaveCount(0);
+ await expect(view).toBeVisible();
+ await view.click();
+ await expect(dialog.getByText('待确认',{exact:true})).toBeVisible();
+ await expect(dialog.locator('.si-recovery-identity')).toContainText('task-q');
+ await expect(dialog.getByText('task-p',{exact:false})).toHaveCount(0);
+ const sourcesBeforeLate=sourceReads;
+ second.markReleased();
+ await page.waitForTimeout(250);
+ await expect(dialog).toBeVisible();
+ await expect(dialog.getByText('待确认',{exact:true})).toBeVisible();
+ await expect(dialog.getByText(/素材索引已建立：99 条/)).toHaveCount(0);
+ await expect(dialog.locator('.si-recovery-identity')).toContainText('task-q');
+ expect(sourceReads).toBe(sourcesBeforeLate);
+ expect(taskReads).toEqual(['p/task-p','p/task-p','p/task-p','q/task-q']);
+ currentActor='另一个用户';
+ await page.reload();
+ await expect(page.getByRole('region',{name:'存储导入任务'})).toBeVisible();
+ await expect(page.getByRole('button',{name:'查看原导入任务',exact:true})).toHaveCount(0);
+ await expect(page.getByRole('dialog',{name:'从存储导入素材'})).toHaveCount(0);
+ const keysAfterActor=await page.evaluate(()=>{
+  const out:string[]=[];
+  for(let i=0;i<sessionStorage.length;i+=1){const key=sessionStorage.key(i);if(key)out.push(key);}
+  return out;
+ });
+ expect(keysAfterActor).toContain(keyFor(actorA,'p'));
+ expect(keysAfterActor).toContain(keyFor(actorA,'q'));
+ expect(keysAfterActor).not.toContain(keyFor(actorB,'p'));
+ expect(keysAfterActor).not.toContain(keyFor(actorB,'q'));
+ expect(writes).toEqual([]);
+});
+
+test('storage import keeps an in-dialog task visible when recovery storage fails and never guesses a lost scan response',async({page})=>{
+ await page.route('**/app/**',route=>{
+  const name=new URL(route.request().url()).pathname.slice('/app/'.length)||'index.html';
+  return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'});
+ });
+ await page.addInitScript(()=>{
+  const original=Storage.prototype.setItem;
+  Storage.prototype.setItem=function(key,value){
+   if(String(key).startsWith('storage-import-recovery:'))throw new DOMException('quota','QuotaExceededError');
+   return original.call(this,key,value);
+  };
+ });
+ const writes:string[]=[];
+ const scans:string[]=[];
+ let scanMode:'valid'|'lost'='valid',confirms=0;
+ const task=(id:string)=>({
+  task_id:id,project_id:'p',kind:'MATERIAL_IMPORT',status:'AWAITING_CONFIRMATION',stage:'awaiting_confirmation',progress:0.45,error:null,
+  metrics:{scanned_files:12,importable_images:10,duplicates:2},
+  result:{quality:{boxes:37,annotation_status:{annotated:11,confirmed_empty:1}},external_classes:[{class_id:0,name:'fire',count:9}]},
+ });
+ await page.route('**/api/**',route=>{
+  const path=new URL(route.request().url()).pathname,method=route.request().method();
+  if(!['GET','HEAD'].includes(method))writes.push(method+' '+path);
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'}]});
+  if(path==='/api/v61/storage-sources')return route.fulfill({json:{items:[{id:'local-1',name:'本地素材盘',type:'local',enabled:true,config:{},health_status:'HEALTHY',is_default:true,secret_configured:false}]}});
+  if(path==='/api/v12/projects/p/labels')return route.fulfill({json:{items:[{code:'fire'}]}});
+  if(path==='/api/v61/projects/p/storage-imports/scan'&&method==='POST'){
+   scans.push('scan');
+   if(scanMode==='lost')return route.abort('failed');
+   return route.fulfill({status:202,json:task('task-norecord')});
+  }
+  if(path.endsWith('/confirm')&&method==='POST'){confirms+=1;return route.fulfill({status:500,json:{detail:'本用例不应提交确认'}});}
+  return route.fulfill({json:{ok:true,items:[]}});
+ });
+ const dialog=page.getByRole('dialog',{name:'从存储导入素材'});
+ await page.goto('/app/#/projects/p/storage?section=imports');
+ await expect(page.getByRole('button',{name:'查看原导入任务',exact:true})).toHaveCount(0);
+ await page.getByRole('button',{name:'开始导入',exact:true}).click();
+ await expect(dialog).toBeVisible();
+ await dialog.locator('.el-select').first().click();
+ await page.getByRole('option',{name:/本地素材盘/}).click();
+ await dialog.getByRole('button',{name:'开始扫描',exact:true}).click();
+ await expect(dialog.getByText('待确认',{exact:true})).toBeVisible();
+ await expect(dialog.getByText('浏览器未能保存原导入任务记录，刷新恢复不可用；当前弹窗内任务仍可继续核对。',{exact:true})).toBeVisible();
+ await expect(dialog.locator('.si-recovery-identity')).toContainText('task-norecord');
+ await expect(dialog.getByRole('button',{name:'确认建立索引',exact:true})).toBeVisible();
+ await expect(page.getByRole('button',{name:'查看原导入任务',exact:true})).toHaveCount(0);
+ const keys=await page.evaluate(()=>{
+  const out:string[]=[];
+  for(let i=0;i<sessionStorage.length;i+=1){const key=sessionStorage.key(i);if(key)out.push(key);}
+  return out;
+ });
+ expect(keys.filter(key=>key.startsWith('storage-import-recovery:'))).toEqual([]);
+ expect(scans).toEqual(['scan']);
+ await page.reload();
+ await expect(page.getByRole('region',{name:'存储导入任务'})).toBeVisible();
+ await expect(page.getByRole('button',{name:'查看原导入任务',exact:true})).toHaveCount(0);
+ await page.getByRole('button',{name:'开始导入',exact:true}).click();
+ await expect(dialog).toBeVisible();
+ await dialog.locator('.el-select').first().click();
+ await page.getByRole('option',{name:/本地素材盘/}).click();
+ scanMode='lost';
+ await dialog.getByRole('button',{name:'开始扫描',exact:true}).click();
+ await expect(dialog.locator('.el-alert--error')).toBeVisible();
+ await page.waitForTimeout(2600);
+ expect(scans).toEqual(['scan','scan']);
+ expect(confirms).toBe(0);
+ expect(writes).toEqual(['POST /api/v61/projects/p/storage-imports/scan','POST /api/v61/projects/p/storage-imports/scan']);
+ await expect(page.getByRole('button',{name:'查看原导入任务',exact:true})).toHaveCount(0);
+ await expect(dialog.getByText('原导入任务',{exact:false})).toHaveCount(0);
+ await expect(dialog.getByText('待确认',{exact:true})).toHaveCount(0);
 });
 
 test('storage rescan separates configuration, differences, mapping and application while destructive policies stay off',async({page},info)=>{

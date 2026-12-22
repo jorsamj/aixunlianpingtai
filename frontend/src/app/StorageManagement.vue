@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import {computed, nextTick, onMounted, onUnmounted, reactive, ref} from 'vue';
+import {computed, nextTick, onMounted, onUnmounted, reactive, ref, watch} from 'vue';
 import {ElMessageBox} from 'element-plus';
 import {Connection, Edit, MoreFilled, Refresh} from '@element-plus/icons-vue';
 import {useRoute,useRouter} from 'vue-router';
 import {buildStorageSourcePayload, STORAGE_TYPE_LABELS} from '../../../static/modules/storage.js';
 import {request} from './http';
+import {useWorkspace} from './main';
 import {legacyUrl} from './navigation';
 import StorageRescan from './StorageRescan.vue';
 import StorageImport from './StorageImport.vue';
@@ -12,6 +13,7 @@ import WorkspacePageActions from '../components/WorkspacePageActions.vue';
 import {storageAddress, storageError, storageHealthLabel, storageResponseUnknown, storageSourcesUrl, storageSourceUrl, type StorageSource} from './storage-management';
 
 const {projectId} = defineProps<{projectId: string}>();
+const workspace=useWorkspace();
 const storageLegacyHref = legacyUrl(projectId, '存储配置');
 const route=useRoute(),router=useRouter();
 const sections={sources:'存储源',archive:'产物归档',lifecycle:'容量与生命周期',imports:'导入任务'};
@@ -32,6 +34,23 @@ const editorBody = ref<HTMLFormElement|null>(null);
 const editorSaveScroll = ref<number|null>(null);
 const scanSource = ref<StorageSource>();
 const importOpen = ref(false);
+const importRecoveryId = ref('');
+function importRecoveryKey(){
+  if(!workspace.actorKey||!projectId)return '';
+  return 'storage-import-recovery:v1:'+JSON.stringify([workspace.actorKey,projectId]);
+}
+function readImportRecovery(){
+  if(!workspace.actorKey||!projectId)return '';
+  try{
+    const raw=sessionStorage.getItem(importRecoveryKey());
+    if(!raw)return '';
+    const record=JSON.parse(raw);
+    if(!record||record.version!==1||typeof record.task_id!=='string')return '';
+    return record.task_id.trim();
+  }catch{return ''}
+}
+function syncImportRecovery(){importRecoveryId.value=readImportRecovery()}
+watch(()=>[workspace.actorKey,projectId],syncImportRecovery,{immediate:true});
 const reviewSource = ref<StorageSource>();
 const refsCount = ref<number>();
 const refsError = ref('');
@@ -409,8 +428,10 @@ onUnmounted(() => { scope.abort(); clearCredentials(); });
       <header>
         <h2>从存储导入素材</h2>
         <div>
+          <el-button v-if="importRecoveryId" class="workspace-action-soft" :disabled="busy||loading" @click="importOpen=true">查看原导入任务</el-button>
           <el-button type="primary" :disabled="busy||loading" @click="importOpen=true">开始导入</el-button></div>
       </header>
+      <p v-if="importRecoveryId" class="storage-note">已记录原导入任务 <code>{{ importRecoveryId }}</code>，刷新后可在这里重新核验，不会自动重扫。</p>
     </section>
     <el-dialog v-model="editOpen" :title="editing ? '编辑存储源' : '新增存储源'" width="min(680px, 94vw)"
       :close-on-click-modal="!busy" :close-on-press-escape="!busy" :show-close="!busy" @opened="resetEditorScroll" @closed="closeEditor">
@@ -455,7 +476,7 @@ onUnmounted(() => { scope.abort(); clearCredentials(); });
       </template>
     </el-dialog>
  <StorageRescan v-if="scanSource" :key="scanSource.id" :source="scanSource" :project-id="projectId" :legacy="storageLegacyHref" @close="scanSource = undefined"/>
-    <StorageImport v-model="importOpen" :project-id="projectId" :sources="sources" @imported="load"/>
+    <StorageImport v-model="importOpen" :project-id="projectId" :sources="sources" @imported="load" @recovery-change="syncImportRecovery"/>
   </section>
 </template>
 

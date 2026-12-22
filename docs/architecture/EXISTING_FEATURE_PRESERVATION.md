@@ -1,5 +1,11 @@
 # 既有功能保护与 Vue 试点边界
 
+## 存储导入刷新找回原任务（2026-12-22，42.24.593）
+
+- **保持一致**：既有 `POST /api/v61/projects/{project_id}/storage-imports/scan`、`GET …/storage-imports/{task_id}`、`POST …/{task_id}/confirm` 合同，原「从存储管理 → 导入任务 → 开始导入」入口、同一个 `StorageImport` 弹窗、扫描配置、类别映射、质量检查和确认请求体、原扫描/进度/终态状态语义均保留；未改后端 API、权限、数据库、Worker 或 Task 状态机。
+- **发现差异**：`StorageManagement.vue` 的「导入任务」分区在存在当前真实登录 actor 与项目作用域的最小记录时新增「查看原导入任务」入口和任务身份提示；`StorageImport.vue` 打开同一弹窗后先用既有 GET 核验原任务，待确认时继续走原质量门槛和映射，运行中沿用 GET 进度；GET 失败/身份不匹配/写入失败显示真实未核验/恢复不可用提示并保留原身份与「再次查询原任务」；未终结或待核验时「开始扫描」禁用，终态已核实后原入口可开始独立新导入。恢复记录仅 sessionStorage 内 `{version:1,task_id}`，按 `workspace.actorKey` + `projectId` 分隔。
+- **验证边界/尚未核实**：`frontend/tests/storage-import.spec.ts` 4 条存储导入用例（原扫描质量确认、GET 失败后重试/身份不匹配丢弃、关闭/切换项目/账号后旧响应隔离、storage 写失败与扫描响应丢失不猜 ID）本地真 Chrome 隔离夹具通过；业务接口为 `page.route` 隔离响应，不能当作真实存储扫描、现场或后端重启恢复验收。新候选 SHA 的 hosted CI 与制品见发布交接；独立视觉签审仍为 `VISUAL_NOT_VERIFIED`。
+
 ## ffcde27d 接续证据与待评审项（2026-12-21）
 
 - **保持一致**：转换记录状态/阶段映射、筛选、详情、更多操作与route；ZIP确认原范围/策略/失联恢复幂等与“确认后才开始”；AI审核丢ACK不提前显示已入库、核验原身份不重复批次；独立Test阅读关闭回原报告且focus保持；SQLite默认数据库与v53权限/恢复/默认入口未变。
