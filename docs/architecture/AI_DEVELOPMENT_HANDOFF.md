@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 C 第5项算法头像缺名兜底（42.24.602，本地）
+
+- **代码修复**：`Algorithms.vue` 算法卡头像表达式对 `algorithm.name` 先做 typeof string 判断，非字符串/缺名回退“算”；非空名称沿用去空白后首个可见字符，未改卡片其他信息/动作或版本基准。
+- **验证**：真实 Chrome 隔离 HTTP，`frontend/tests/app-shell.spec.ts --grep "algorithm cards keep the first visible initial"` **1 passed（4.2s）**，6 种名称（前导空白中文、YOLO、数字开头、长中文、空串、null）头像分别“安/Y/1/超/算/算”无 pageerror；`npm run build --prefix frontend` 通过；证据 `artifacts/test-runs/20261222-v4-c5-algo-initial/`。
+- **版本/后续**：`VERSION.txt=42.24.602` 及 cache marker/a800 期望同步；仅本地，不尝试推送/CI。B3 剩余、三组样板、C 其余与 D/E 继续；视觉由 GPT/用户最终确认。
+
 ## 2026-12-22 · V4 B3 第4项标签审计/清洗治理入口实测（42.24.601，不升版）
 
 - `overview-tabs.spec.mjs` 真实隔离项目用例在质量中心继续点击“标签审计”到 Vue `labels`（“标签管理” region）并返回，再点击“清洗与治理”到 Vue `native-cleaning`（“素材清洗任务” region）并返回；真实 Chrome **1 passed（11.9s）**，证据 `artifacts/test-runs/20261222-v4-b3-quality-governance-entry/`。
