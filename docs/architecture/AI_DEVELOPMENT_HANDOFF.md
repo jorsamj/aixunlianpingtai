@@ -1,5 +1,10 @@
 # AI 开发接续入口
 
+## 2026-12-22 · V4 B3 第4项标签审计/清洗治理入口实测（42.24.601，不升版）
+
+- `overview-tabs.spec.mjs` 真实隔离项目用例在质量中心继续点击“标签审计”到 Vue `labels`（“标签管理” region）并返回，再点击“清洗与治理”到 Vue `native-cleaning`（“素材清洗任务” region）并返回；真实 Chrome **1 passed（11.9s）**，证据 `artifacts/test-runs/20261222-v4-b3-quality-governance-entry/`。
+- 加上前两轮高级评测旧入口、场景实测/母模型评测与智能审计，质量中心入口映射及往返已本地定向验证；**不**声称标签/清洗写入操作全走完或独立视觉签收。未改产品代码，版本仍 42.24.601。下一步可转 B3 剩余视觉/业务链或 C 阶段独立项；不尝试推送/CI。
+
 ## 2026-12-22 · V4 B3 第4项高级评测 Owner 业务回归（不升版，无代码改动）
 
 - 已恢复高级评测旧入口后，对保留的旧 Owner 既有业务用例定向复核：`tests/browser/scenario-evaluation-workspace.spec.mjs --grep "P2 review and reviewed-candidate handoff"` **1 passed（7.8s）**，验证冻结 Test 人工复核保存与已审核候选交接到原训练创建不自动执行。证据 `artifacts/test-runs/20261222-v4-b3-advanced-operations/`。

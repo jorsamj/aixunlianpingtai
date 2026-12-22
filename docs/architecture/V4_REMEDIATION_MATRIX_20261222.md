@@ -21,7 +21,7 @@
 | 1 | 总览 | **已落地/本地定向/视觉待验**：真实 Chrome `overview-tabs` 用例 10.5s：素材 2/已标注 1/框 1/标注率 50.0%；刷新失败保留已成功指标与 alert，并新增 role=status 明示这是上次成功读取、当前刷新失败；恢复后更新为 3 张/33.3% 且陈旧提示消失，可沿入口到算法库。改后截图/输出在 `artifacts/test-runs/20261222-v4-b3-stale-overview/`。 |
 | 2 | 质量概览 | **既有实现复核通过/本地定向/视觉待验**：同一真实服务用例 10.4s 通过：质量中心标注覆盖率 33%、素材/已标注分母对账 3/1；切到素材与标注选择全部后只见当前项目素材并可沿真实 identity 进素材详情；训练与评测失败项可到原任务恢复资格。未改代码；独立目视待验。 |
 | 3 | 全站按钮 | PENDING（B 共用规则） |
-| 4 | 质量中心四入口 | **部分修复/本地定向/未闭合**：旧 quality411 是「质量概览 / 场景算法实测 / 高级评测 / 母模型评测」；当前四页签是另一组能力，曾误当四项通过。42.24.601 在 `QualityCentre.vue` 头部恢复“高级评测”入口，经既有 `spa_handoff` 白名单和原 `setQualityCenterTab411('advanced')` Owner 打开旧评测并由旧页返回 Vue；Node 32 passed，真实 Chrome 原隔离项目用例扩展 1 passed（11.6s）。同用例 13.4s 验证“场景实测任务”Vue 到达与返回、“母模型评测”Vue 到达与返回；旧→新→深链→返回映射已写入本文件。保留的旧高级评测 Owner 既有业务流另行复核 1 passed（7.8s）；仍未把标签审计/清洗完整点击路和独立视觉写为通过。 |
+| 4 | 质量中心四入口 | **入口映射/本地定向通过/视觉待验**：旧 quality411 四入口已逐项映射；42.24.601 修复缺失的高级评测入口（旧 Owner、原返回）；质量概览、场景实测、母模型评测、标签审计、清洗治理均真实 Chrome 到达并返回。Node 32 passed，真实 Chrome 高级评测链 11.6s，场景/母模型/标签/清洗 links 11.9s 通过；旧高级评测 Owner 既有业务流另行 7.8s passed。旧→新→深链→返回表见本文件；不声称完整治理写入操作或独立目视通过。 |
 | 5 | 算法头像 | PENDING（C） |
 | 6 | 算法库页头 | PENDING（C） |
 | 7 | 默认空间 | PENDING（C） |
@@ -82,6 +82,6 @@
 | 场景算法实测 | 旧 `QualityDetectionWorkbenchRuntime`（detect） | Vue `scenario-validation`，质量中心头部“场景实测任务” | 真实隔离 Chrome（13.4s）：到达 `scenario-validation` 且“新建场景检测”可见，浏览器返回到原质量中心 |
 | 高级评测 | 旧 `AdvancedEvaluationRuntime`（advanced） | 仍由旧 Owner 负责；Vue 质量中心“高级评测”经 `spa_handoff=1&quality_tab=advanced` 进入旧“模型深度评测”，有“返回质量中心” | 真实隔离 Chrome（11.6s）+ Node 32 passed；未重跑旧高级评测全部业务操作 |
 | 母模型评测 | 旧 `MotherModelEvaluationRuntime.open()` | Vue `MotherModelEvaluation`，`/quality/mother-model-evaluations`，质量中心头部“母模型评测” | 真实隔离 Chrome（13.4s）：到达“评测历史”，浏览器返回原质量中心 |
-| 标签审计 | 旧标签治理入口 | Vue `labels`，头部“标签审计” | 路由/链接源码确认；本轮未重走完整标签操作 |
-| 清洗治理 | 旧治理入口 | Vue `native-cleaning`，头部“清洗与治理” | 路由/链接源码确认；本轮未重走完整清洗操作 |
+| 标签审计 | 旧标签治理入口 | Vue `labels`，头部“标签审计” | 真实隔离 Chrome（11.9s）：到达“标签管理”区域并返回原质量中心；未重走完整标签写入操作 |
+| 清洗治理 | 旧治理入口 | Vue `native-cleaning`，头部“清洗与治理” | 真实隔离 Chrome（11.9s）：到达“素材清洗任务”区域并返回原质量中心；未重走完整清洗写入操作 |
 | 智能审计 | Smart Audit | `QualityCentre.vue` “智能审计”页签 | 真实 Chrome 既有用例 1 passed（20.3s），无写入且状态保持 |
