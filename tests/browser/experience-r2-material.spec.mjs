@@ -73,6 +73,12 @@ async function expectCardBusinessFacts(card, {status, boxes}) {
 }
 
 async function expectCardActionsAvailable(page, card, filename) {
+  await page.mouse.move(1,1);
+  await expect.poll(()=>card.locator('.material-card-actions').evaluate(node=>getComputedStyle(node).opacity)).toBe('0');
+  await expect.poll(()=>card.locator('.material-card-name').evaluate(node=>getComputedStyle(node).opacity)).toBe('0');
+  await card.hover();
+  await expect.poll(()=>card.locator('.material-card-actions').evaluate(node=>getComputedStyle(node).opacity)).toBe('1');
+  await expect.poll(()=>card.locator('.material-card-name').evaluate(node=>getComputedStyle(node).opacity)).toBe('1');
   await expect(card.getByRole('button', {name: '标注', exact: true})).toBeVisible();
   const more = card.getByRole('button', {name: `更多操作 ${filename}`, exact: true});
   await expect(more).toBeVisible();

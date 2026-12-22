@@ -106,8 +106,10 @@ test(`native material library keeps scoped browsing, selection and original work
   await expect(image).toHaveAttribute('loading','lazy');
   for(const [key,value] of Object.entries({label:'smoke',annotation_state:'needs_review',quality_status:'processed',source_batch_id:'zip-1'}))
     expect(queries[0].searchParams.get(key)).toBe(value);
-  await expect(page.locator('.material-card').getByRole('button',{name:'标注',exact:true})).toBeVisible();
-  await page.getByRole('button',{name:'更多操作 p1.png',exact:true}).click();
+  const firstCard=page.locator('.material-card').filter({hasText:'p1.png'});
+  await firstCard.hover();
+  await expect(firstCard.getByRole('button',{name:'标注',exact:true})).toBeVisible();
+  await firstCard.getByRole('button',{name:'更多操作 p1.png',exact:true}).click();
   await page.getByRole('menuitem',{name:'改名',exact:true}).click();
   await page.getByRole('textbox',{name:'新素材名称'}).fill('现场照片.png');
   await page.getByRole('button',{name:'保存名称'}).click();

@@ -104,12 +104,13 @@ async function readMaterialGridGeometry(page){
         return {
           index,
           filename:card.querySelector('.material-card-name')?.textContent?.trim(),
+          nameOpacity:getComputedStyle(card.querySelector('.material-card-name')).opacity,
           card:metrics(card),statusRow:metrics(statusRow),badge:metrics(badge),
           label:{...metrics(label),text:label.textContent.trim(),lineCount:labelRange.getClientRects().length,whiteSpace:getComputedStyle(label).whiteSpace},
           box:{...metrics(box),text:box.textContent.trim(),lineCount:boxRange.getClientRects().length,whiteSpace:getComputedStyle(box).whiteSpace},
-          actions:actions?metrics(actions):null,
-          annotate:annotate?{...metrics(annotate),text:annotate.textContent.trim(),pointerEvents:getComputedStyle(annotate).pointerEvents,visibility:getComputedStyle(annotate).visibility}:null,
-          more:more?{...metrics(more),label:more.getAttribute('aria-label'),pointerEvents:getComputedStyle(more).pointerEvents,visibility:getComputedStyle(more).visibility}:null,
+          actions:actions?{...metrics(actions),opacity:getComputedStyle(actions).opacity}:null,
+          annotate:annotate?{...metrics(annotate),text:annotate.textContent.trim(),opacity:getComputedStyle(annotate).opacity,pointerEvents:getComputedStyle(annotate).pointerEvents,visibility:getComputedStyle(annotate).visibility}:null,
+          more:more?{...metrics(more),label:more.getAttribute('aria-label'),opacity:getComputedStyle(more).opacity,pointerEvents:getComputedStyle(more).pointerEvents,visibility:getComputedStyle(more).visibility}:null,
         };
       }),
     };
@@ -117,6 +118,8 @@ async function readMaterialGridGeometry(page){
 }
 
 async function expectMixedCardGrid(page,info,label,{columns}={}){
+  await page.mouse.move(1,1);
+  await expect.poll(()=>page.locator('.material-card-name').evaluateAll(nodes=>nodes.every(node=>getComputedStyle(node).opacity==='0'))).toBe(true);
   const cards=page.locator('.material-card');
   await expect(cards).toHaveCount(12);
   const geometry=await readMaterialGridGeometry(page);
@@ -144,10 +147,12 @@ async function expectMixedCardGrid(page,info,label,{columns}={}){
     expect(card.label.whiteSpace).toBe('nowrap');
     expect(card.box.whiteSpace).toBe('nowrap');
     expect(card.annotate.text).toBe('标注');
-    expect(card.annotate.pointerEvents).not.toBe('none');
+    expect(card.nameOpacity).toBe('0');
+    expect(card.actions.opacity).toBe('0');
+    expect(card.annotate.pointerEvents).toBe('none');
     expect(card.annotate.visibility).toBe('visible');
     expect(card.more.label).toBe(`更多操作 ${card.filename}`);
-    expect(card.more.pointerEvents).not.toBe('none');
+    expect(card.more.pointerEvents).toBe('none');
     expect(card.more.visibility).toBe('visible');
   });
   const actionOffsets=geometry.cards.map(card=>card.actions.top-card.card.top);

@@ -949,15 +949,18 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
 .material-card-check :deep(.el-checkbox__inner){background:transparent}
 .material-card-check:has(.is-checked) :deep(.el-checkbox__inner){background:var(--ui-primary);border-color:var(--ui-primary)}
 .material-card-copy{display:flex;flex:1;flex-direction:column;gap:3px;min-width:0;padding:8px 10px 9px}
-.material-card-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ui-text);font-size:12.5px;font-weight:650;line-height:1.4}
+.material-card-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ui-text);font-size:12.5px;font-weight:650;line-height:1.4;opacity:0;transition:opacity var(--ui-motion-fast) var(--ui-ease)}
+.material-card:hover .material-card-name,.material-card:focus-within .material-card-name,.material-card.is-selected .material-card-name{opacity:1}
 .material-card-meta{display:grid;grid-template-columns:minmax(0,1fr);align-items:center;gap:4px 6px;min-width:0}
 .material-card-status{display:flex;align-items:center;flex-wrap:nowrap;gap:3px 5px;min-height:20px;min-width:0;max-inline-size:100%;color:var(--workspace-muted);font-size:11.5px}
 .material-card-status :deep(.workspace-status){flex:0 0 auto;max-inline-size:100%;overflow:visible;white-space:nowrap}
 .material-card-status :deep(.workspace-status>span:last-child){min-inline-size:auto;overflow:visible;text-overflow:clip;white-space:nowrap}
 .material-card-status>span:not(.workspace-status){flex:0 0 auto;min-inline-size:auto;overflow:visible;text-overflow:clip;white-space:nowrap}
-.material-card-actions{display:flex;align-items:center;justify-content:flex-end;flex-wrap:nowrap;gap:4px;margin:0;padding:0;flex:0 0 auto;justify-self:end;max-inline-size:100%}
+.material-card-actions{display:flex;align-items:center;justify-content:flex-end;flex-wrap:nowrap;gap:4px;margin:0;padding:0;flex:0 0 auto;justify-self:end;max-inline-size:100%;opacity:0;pointer-events:none;transition:opacity var(--ui-motion-fast) var(--ui-ease)}
+.material-card:hover .material-card-actions,.material-card:focus-within .material-card-actions,.material-card.is-selected .material-card-actions{opacity:1;pointer-events:auto}
 .material-card-actions :deep(.el-button){margin:0;min-height:24px;height:24px;padding:0 7px;font-size:11.5px}
 .material-card-actions :deep(.workspace-action-icon){min-width:24px;min-height:24px;padding:0}
+@media (prefers-reduced-motion: reduce){.material-card-name,.material-card-actions,.material-card-check,.material-list-check{transition:none}}
 /* Same-width cards share one arrangement chosen from card width, never status length. */
 @container material-card (max-width:220px){.material-card-status{align-items:flex-start;flex-direction:column}}
 @container material-card (min-width:320px){.material-card-meta{grid-template-columns:minmax(0,1fr) auto}}
