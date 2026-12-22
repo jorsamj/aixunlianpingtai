@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-22 · V4 B2 第 13 项训练任务行高中文摘要（42.24.596，承接 42.24.595）
+
+- **B2 #13**：`TrainingTasks.vue` 的任务列表进度列不再直接显示完整 `row.error`（旧样式允许任意换行并撑高整行）。新增 `taskTableIssue()`：按明确异常模式归类磁盘空间不足/显存或内存不足/权限不足/训练服务连接失败/训练请求超时/训练进程异常退出，未知错误只给“执行异常，查看详情核对原文”；`.task-error` 改为单行省略。原始错误和诊断仍在任务详情；未改后端/读取/任务生命周期合同。
+- **验证**：新增 `frontend/tests/training-tasks-native.spec.ts` 长错误三态用例，真实 Chrome 静态构建+隔离 HTTP：先修前断言失败，再修后 1 passed（4.5s），该文件全套 16 passed（46.6s）。改后截图 `artifacts/test-runs/20261222-v4-b2-row13/`，无改前截图；`VISUAL_NOT_VERIFIED`。`npm run build --prefix frontend` 通过；`VERSION.txt=42.24.596`、`static/index.html` cache 标记、`tools/a800_replacement_check.py` EXPECTED_VERSION 已同步。
+- **接续**：B2 其余步骤（12.1–12.4 创建训练三步、14 任务详情、报告 15–17）及 B3、C/D/E 待做；B1/B2 均未独立视觉签收，最终准确 SHA CI 按推送后单次查询记录。`PG_CUTOVER=CUTOVER_NOT_READY`。
+
 ## 2026-12-22 · V4 B1 素材卡状态与悬停显露（42.24.595，承接 42.24.594）
 
 - **基线/版本**：A 阶段提交链已推送至 `eaa914eec406121ba9c7efa4efda2928c4b47465`（42.24.594），准确 SHA 单次 CI 快照 40 runs（37 queued、3 in_progress、无 failure），记 `CI_PENDING`，不再轮询。B1 增量提交 `c86cfeca6`；`VERSION.txt` 升至 `42.24.595`，同步现有 cache 标记与 a800 检查期望值。四份保护文件哈希未变。
