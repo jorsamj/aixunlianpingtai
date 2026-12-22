@@ -59,6 +59,9 @@
           </div>
         </section>
         <p v-if="!canConfirm && terminal && !error" class="si-hint">任务已结束；如需继续导入请重新扫描。</p>
+        <p v-if="['SUCCEEDED','PARTIAL_SUCCESS'].includes(status) && task.storage_source_id" class="si-hint si-materials-link">
+          <router-link :to="{name:'materials',params:{projectId},query:{storage_source_id:String(task.storage_source_id)}}">查看本存储源素材</router-link>
+        </p>
       </section>
     </div>
     <template #footer><el-button @click="close(false)">关闭</el-button></template>
