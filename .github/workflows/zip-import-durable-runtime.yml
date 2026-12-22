@@ -208,7 +208,7 @@ jobs:
       - name: Install focused backend dependencies
         run: >-
           python -m pip install --disable-pip-version-check
-          pytest fastapi httpx python-multipart pillow pyyaml requests
+          pytest fastapi uvicorn httpx python-multipart pillow pyyaml requests
           opencv-python-headless onnx onnxruntime onnxslim psutil keyring cryptography filelock boto3 oss2
       - name: Material library filters and raw ZIP report contracts
         run: python -m pytest -q tests/unit/test_zip_report_semantics.py tests/unit/test_material_library_filters.py tests/api/test_material_library_filters_api.py
