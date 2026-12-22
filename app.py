@@ -446,7 +446,7 @@ def _auth_test_bypass_enabled() -> bool:
     return ALLOW_MULTIPLE_PROJECTS_FOR_TESTS and isolated_test_access_enabled(DATA_DIR)
 
 
-from platform_core.performance_diagnostics import PerformanceDiagnosticsMiddleware, stage as performance_stage, count as performance_count, measure as performance_measure, observe_duration as performance_observe, window as performance_window
+from platform_core.performance_diagnostics import PerformanceDiagnosticsMiddleware, stage as performance_stage, count as performance_count, measure as performance_measure, observe_duration as performance_observe, window as performance_window, mark as performance_mark
 app.add_middleware(PerformanceDiagnosticsMiddleware)
 
 
@@ -3215,6 +3215,7 @@ def add_image_record(
     defer_unannotated_annotation: bool = False,
     annotation_scope=None,
     empty_annotation_state: str = "confirmed_empty",
+    profile_identity=None,
 ) -> Optional[Dict[str, Any]]:
     p = project_dir(project_id)
     path_source = isinstance(src, (str, Path))
@@ -3223,6 +3224,16 @@ def add_image_record(
         return None
     img_id = uuid.uuid4().hex[:16]
     dst_name = f"{img_id}{ext}"
+    profile_enabled = profile_identity is not None
+
+    def profile_mark(name):
+        if profile_enabled:
+            performance_mark(name, profile_identity)
+
+    def profile_window(name):
+        return performance_window(name, profile_identity) if profile_enabled else nullcontext()
+
+    profile_mark('v19.annotation.image_info.begin')
     try:
         if path_source:
             info = image_info(Path(src))
@@ -3241,6 +3252,7 @@ def add_image_record(
         except Exception:
             pass
         return None
+    profile_mark('v19.annotation.image_info.end')
     manager = _v50_storage_manager(project_id)
     source_config = manager.sources.get(storage_source_id)
     if source_config is None:
@@ -3250,10 +3262,11 @@ def add_image_record(
             solution="请刷新保存位置后重试。",
         )
     object_key = f"uploads/{dst_name}"
-    metadata = manager.upload_object(
-        storage_source_id, object_key, src,
-        content_type=f"image/{'jpeg' if ext in {'.jpg', '.jpeg'} else ext.lstrip('.')}",
-    )
+    with profile_window('v19.annotation.storage_upload'):
+        metadata = manager.upload_object(
+            storage_source_id, object_key, src,
+            content_type=f"image/{'jpeg' if ext in {'.jpg', '.jpeg'} else ext.lstrip('.')}",
+        )
     content_hash = str(content_sha256 or metadata.sha256 or "").strip().lower()
     if not content_hash:
         if path_source:
@@ -3293,14 +3306,17 @@ def add_image_record(
         prepared_annotation_boxes = None
         structured_import = bool(annotation_builder is not None and str(source_type).startswith("imported_"))
         if annotation_builder is not None:
-            prepared_annotation_boxes = list(annotation_builder(dict(record)) or [])
+            with profile_window('v19.annotation.build_boxes'):
+                prepared_annotation_boxes = list(annotation_builder(dict(record)) or [])
             if structured_import:
                 prepared_annotation_boxes = restore_box_provenance(
                     prepared_annotation_boxes, [],
                     existing_source_fallback="imported", new_source="imported",
                 )
+        profile_mark('v19.annotation.dataset_gate.begin')
         with _v50_dataset_locks(project_id, [target_dataset_id]):
             _v50_assert_dataset_writable_locked(project_id, target_dataset_id)
+            profile_mark('v19.annotation.dataset_gate.end')
             batch = _v50_active_image_batch(project_id)
             if batch:
                 image_id = str(img_id)
@@ -10699,7 +10715,15 @@ def _v18_import_yolo(
     label_stems = zip_folders.sources_by_stem(label_paths) if folder_mode else {}
     any_imported = False
     total_expected=max(1,len(image_files)); progress_done=0
-    for img in image_files:
+    for image_index, img in enumerate(image_files, 1):
+        profile_identity = ({
+            'surface': 'v19.annotation.per_image',
+            'project_id': project_id,
+            'image_index': image_index,
+        } if (image_index <= 300 or 701 <= image_index <= 1000
+              or 1001 <= image_index <= 1300 or image_index >= 1301) else None)
+        if profile_identity is not None:
+            performance_mark('v19.annotation.image.begin', profile_identity)
         split = _v18_split_from_path(img)
         source_path = img.relative_to(root).as_posix()
         purpose = purpose_plan.get(source_path) if purpose_plan is not None else None
@@ -10806,12 +10830,14 @@ def _v18_import_yolo(
                 annotation_scope=import_scope,
                 empty_annotation_state="unannotated" if import_context else "confirmed_empty",
                 content_sha256=purpose['source_content_sha256'] if purpose else None,
+                profile_identity=profile_identity,
             )
         else:
             report['unmatched_labels'] += 1
             rec = add_image_record(
                 project_id, img, img.name, 'imported_yolo', dataset_id,
                 content_sha256=purpose['source_content_sha256'] if purpose else None,
+                profile_identity=profile_identity,
             )
         if not rec:
             report['skipped_images'] += 1
@@ -10834,6 +10860,8 @@ def _v18_import_yolo(
                 progress_done, total_expected,
                 f'正在转换 YOLO 标签并写入标注 {progress_done}/{total_expected}',
             )
+        if profile_identity is not None:
+            performance_mark('v19.annotation.image.end', profile_identity)
     if any_imported:
         report['detected_format'] = 'YOLO'
     return any_imported
@@ -11363,12 +11391,14 @@ def _v19_import_worker_impl(project_id: str, dataset_id: str, job_id: str, selec
                 if folder_plan and (zip_folders.digest(folder_plan) != job.get('folder_confirmation_digest')
                                     or _v19_folder_archive_digest(zip_path, lambda: _v19_check_stop(project_id, job_id)) != folder_plan['source_zip_sha256']):
                     raise ValueError('ZIP 来源或冻结规则已变化，不能导入')
+                performance_mark('v19.confirmed.extract.begin', fifo_identity)
                 _v18_safe_extract(
                     zip_path,
                     extracted,
                     extract_progress,
                     selected_image_paths=selected_paths if selected_paths else None,
                 )
+                performance_mark('v19.confirmed.extract.end', fifo_identity)
                 v19_update_job(
                     project_id,
                     job_id,
@@ -11443,6 +11473,7 @@ def _v19_import_worker_impl(project_id: str, dataset_id: str, job_id: str, selec
                     phase_progress=0, phase_elapsed_seconds=0, eta_seconds=None,
                     processed=0,
                 )
+                performance_mark('v19.confirmed.annotation_parse.begin', fifo_identity)
                 imported = purpose_plan is None and _v18_import_coco(
                     project_id, parse_root, dataset_id, report, import_progress,
                     label_mapping=frozen_mapping,
@@ -11467,6 +11498,7 @@ def _v19_import_worker_impl(project_id: str, dataset_id: str, job_id: str, selec
                         _v19_import_unreferenced_images(project_id, parse_root, dataset_id, report, import_context)
                     else:
                         _v19_import_unreferenced_images(project_id, parse_root, dataset_id, report)
+                performance_mark('v19.confirmed.annotation_parse.end', fifo_identity)
                 if (not imported or not report.get('imported_images')) and not report.get('duplicate_existing_images'):
                     raise RuntimeError("没有识别到可导入的数据。请确认 ZIP 内包含图片，并检查目录结构是否正确。")
                 # Material provenance is independent of annotation provenance:
@@ -11543,6 +11575,7 @@ def _v19_import_worker_impl(project_id: str, dataset_id: str, job_id: str, selec
         if committed and job.get('folder_confirmation'):
             with _v19_stop_fence(project_id, job_id):
                 _v19_apply_folder_classification(project_id, job, report)
+        performance_mark('v19.confirmed.classification.begin', fifo_identity)
         if committed and not job.get('folder_confirmation') and job.get('upload_sample_type') in {'positive', 'negative'}:
             # Original ZIP bytes and formal annotations have already committed.
             # Classification is a separate idempotent association: a failure
@@ -11572,7 +11605,9 @@ def _v19_import_worker_impl(project_id: str, dataset_id: str, job_id: str, selec
                     '图片与原始标注已安全入库，但正负样本归类尚未完成：'
                     + str(classify_error)[:180] + '。可在素材库或负样本池重新归类。'
                 )
+        performance_mark('v19.confirmed.classification.end', fifo_identity)
         processing_seconds = round(max(0.0, time.time() - processing_started), 2)
+        performance_mark('v19.confirmed.report_write.begin', fifo_identity)
         v19_update_job(
             project_id, job_id, status="done", stage="导入完成", progress=100,
             phase="DONE", phase_completed=1, phase_total=1, phase_unit="step",
@@ -11581,6 +11616,7 @@ def _v19_import_worker_impl(project_id: str, dataset_id: str, job_id: str, selec
             processing_seconds=processing_seconds, finished_at=now_iso(),
             message=f"导入完成：{report.get('imported_images',0)} 图，{report.get('annotated_images',0)} 张带标注，{report.get('boxes',0)} 框",
         )
+        performance_mark('v19.confirmed.report_write.end', fifo_identity)
     except _V19ImportStopped as stopped:
         # A stop can land between the parser's successful return and DB_COMMIT.
         # In that window the image batch is still live and MUST be discarded.

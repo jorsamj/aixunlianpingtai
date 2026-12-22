@@ -250,6 +250,40 @@ jobs:
           grep -Fq 'encrypted_file' platform_core/secrets.py
           grep -Fq 'expires_at' platform_core/zip_multipart.py
 
+  zip-stage-profile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install focused ZIP profile dependencies
+        run: >-
+          python -m pip install --disable-pip-version-check
+          pytest fastapi httpx python-multipart pillow pyyaml requests
+          opencv-python-headless onnx onnxruntime onnxslim psutil keyring
+          cryptography filelock boto3 oss2
+      - name: Install frontend test dependencies
+        run: npm ci
+      - name: ZIP multipart late-stage throughput profile (hosted-only)
+        env:
+          MC_ZIP_PROFILE_IMAGES: '1600'
+        run: >-
+          npx playwright test tests/browser/training-ingestion-read-baseline.spec.mjs
+          --grep "ZIP multipart late-stage throughput profile" --reporter=line
+      - name: Preserve ZIP stage profile raw evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: zip-stage-profile-${{ github.sha }}
+          path: test-results/**/zip-stage-profile.json
+          if-no-files-found: error
+          retention-days: 14
+
   real-chrome-refresh:
     runs-on: ubuntu-24.04
     timeout-minutes: 15

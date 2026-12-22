@@ -568,6 +568,11 @@ def v19_scan_zip(zip_path: Path, progress_cb=None, folder_confirmation=False) ->
                 hints.add("COCO")
             if low.endswith(".xml"):
                 hints.add("VOC")
+            if scan_index == 1 or scan_index % 250 == 0 or scan_index == scan_total:
+                performance_mark(
+                    "v19.scan.members_checkpoint",
+                    {"project_id": "", "upload_id": "", "scan_index": scan_index, "scan_total": scan_total},
+                )
             if progress_cb and (
                 scan_index == 1
                 or scan_index == scan_total
@@ -693,8 +698,13 @@ def v19_scan_zip(zip_path: Path, progress_cb=None, folder_confirmation=False) ->
         if not external_classes:
             names: List[str] = []
             dictionaries = []
-            for name, info in members:
+            for annotation_index, (name, info) in enumerate(members, 1):
                 scan_checkpoint(name)
+                if annotation_index == 1 or annotation_index % 250 == 0 or annotation_index == len(members):
+                    performance_mark(
+                        "v19.scan.yolo_checkpoint",
+                        {"project_id": "", "upload_id": "", "scan_index": annotation_index, "scan_total": len(members)},
+                    )
                 low = name.lower()
                 base = Path(low).name
                 if base in {"data.yaml", "data.yml"} or low.endswith(".yaml") or low.endswith(".yml"):
@@ -795,8 +805,13 @@ def v19_scan_zip(zip_path: Path, progress_cb=None, folder_confirmation=False) ->
         nonempty_annotations = 0
         unreadable_annotations = 0
         annotation_sidecars = 0
-        for name, info in members:
+        for annotation_index, (name, info) in enumerate(members, 1):
             scan_checkpoint(name)
+            if annotation_index == 1 or annotation_index % 250 == 0 or annotation_index == len(members):
+                performance_mark(
+                    "v19.scan.annotation_checkpoint",
+                    {"project_id": "", "upload_id": "", "scan_index": annotation_index, "scan_total": len(members)},
+                )
             suffix = Path(name).suffix.lower()
             base = Path(name).name.lower()
             if suffix == ".txt":

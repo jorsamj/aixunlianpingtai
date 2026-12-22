@@ -1,6 +1,6 @@
 import {test, expect} from '@playwright/test';
 import {execFileSync, spawn} from 'node:child_process';
-import {mkdirSync, mkdtempSync, readFileSync, writeFileSync} from 'node:fs';
+import {mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createServer} from 'node:net';
@@ -11,6 +11,10 @@ const PYTHON = 'python';
 const TASK_ID = 'baseline-zip-import';
 const ZIP_IMAGES = Number(process.env.MC_BASELINE_ZIP_IMAGES || 300);
 const V19_ZIP_IMAGES = Number(process.env.MC_BASELINE_V19_IMAGES || 300);
+const ZIP_PROFILE_IMAGES = Number(process.env.MC_ZIP_PROFILE_IMAGES || 0);
+const ZIP_PROFILE_PART_SIZE = 4 * 1024 * 1024;
+const ZIP_PROFILE_TARGET_BYTES = Number(process.env.MC_ZIP_PROFILE_TARGET_BYTES
+  || (24 * 4 * 1024 * 1024 + 2 * 1024 * 1024));
 
 function parseServerTiming(value) {
   const stages = {};
@@ -1238,4 +1242,454 @@ test('training page reads under idle, real image ingestion and real ZIP Worker e
     'V19_MULTIPART_FINALIZE_NOT_AT_SELECTING').toBe(true);
   expect(report.summary.acceptance.v19NoAutomaticStartMaterialOrGt,
     'V19_MULTIPART_FINALIZE_WROTE_OR_AUTOSTARTED').toBe(true);
+});
+
+function profilePercentile(sorted, fraction) {
+  if (!sorted.length) return null;
+  const index = Math.min(sorted.length - 1, Math.max(0, Math.ceil(sorted.length * fraction) - 1));
+  return sorted[index];
+}
+
+function profileStats(rows, valueOf = row => row.durationMs, bytesOf = row => row.bytes || 0) {
+  const values = rows.map(valueOf).filter(Number.isFinite).sort((left, right) => left - right);
+  const totalMs = values.reduce((sum, value) => sum + value, 0);
+  const bytes = rows.reduce((sum, row) => sum + Number(bytesOf(row) || 0), 0);
+  const round = value => Number(value.toFixed(3));
+  return {
+    samples: values.length,
+    totalMs: round(totalMs),
+    meanMs: values.length ? round(totalMs / values.length) : null,
+    p50Ms: profilePercentile(values, 0.5) == null ? null : round(profilePercentile(values, 0.5)),
+    p95Ms: profilePercentile(values, 0.95) == null ? null : round(profilePercentile(values, 0.95)),
+    bytes,
+    mibPerSecond: totalMs > 0 ? round((bytes / 1024 / 1024) / (totalMs / 1000)) : null,
+    perSecond: totalMs > 0 ? round(values.length / (totalMs / 1000)) : null,
+  };
+}
+
+function profilePairMarks(events, base) {
+  const starts = new Map();
+  const samples = [];
+  for (const event of events) {
+    const index = event?.identity?.image_index;
+    if (!Number.isInteger(index)) continue;
+    if (event.name === `${base}.begin`) starts.set(index, event);
+    if (event.name === `${base}.end` && starts.has(index)) {
+      const begin = starts.get(index);
+      samples.push({image_index: index,
+        durationMs: Number(((event.monotonic_ns - begin.monotonic_ns) / 1e6).toFixed(3))});
+    }
+  }
+  return samples.sort((left, right) => left.image_index - right.image_index);
+}
+
+function profileRanges(rows, total, valueOf = row => row.durationMs) {
+  const ranges = [
+    {name: '1-300', first: 1, last: 300},
+    {name: '701-1000', first: 701, last: 1000},
+    {name: '1001-1300', first: 1001, last: 1300},
+    {name: '1301-end', first: 1301, last: total},
+  ];
+  return ranges.map(range => {
+    const selected = rows.filter(row => row.image_index >= range.first && row.image_index <= range.last);
+    const stats = profileStats(selected, valueOf, row => 0);
+    return {...range, ...stats, imagesPerSecond: stats.perSecond};
+  });
+}
+
+test('ZIP multipart late-stage throughput profile', async ({request}, info) => {
+  test.skip(!ZIP_PROFILE_IMAGES, 'opt-in MC_ZIP_PROFILE_IMAGES is required for the hosted-only profile');
+  test.setTimeout(1_500_000);
+  const data = mkdtempSync(join(tmpdir(), 'xjalgo-zip-stage-profile-'));
+  const env = {...process.env, MC_TRAIN_DATA_DIR: data, MC_PLATFORM_VERSION: 'browser-test',
+    MC_ALLOW_MULTIPLE_PROJECTS_FOR_TESTS: '1', MC_PERFORMANCE_DIAGNOSTICS: '1',
+    MC_SERVER_IMPORT_DIR: join(data, 'server-imports'), YOLO_CONFIG_DIR: join(data, 'ultralytics')};
+  const report = {
+    schema: 'zip-stage-profile/v1',
+    baselineSha: execFileSync('git', ['rev-parse', 'HEAD'], {encoding: 'utf8'}).trim(),
+    version: readFileSync('VERSION.txt', 'utf8').trim(),
+    generatedAt: new Date().toISOString(),
+    environment: {platform: process.platform, arch: process.arch, node: process.version, cpus: os.cpus().length},
+    fixture: {requestedImages: ZIP_PROFILE_IMAGES, partSizeBytes: ZIP_PROFILE_PART_SIZE,
+      targetArchiveBytes: ZIP_PROFILE_TARGET_BYTES, compression: 'ZIP_STORED',
+      image: '240x180 JPEG quality 70, deterministic RGB', label: 'one YOLO box, names:[fire]'},
+    failure: null,
+  };
+  let server = null;
+  let failure = null;
+  try {
+    server = await startServer(env);
+    const {origin, logs, child} = server;
+    const project = await createProject(request, origin, 'ZIP阶段吞吐基线');
+    const base = `${origin}/api/v19/projects/${project.projectId}`;
+    const archivePath = join(data, 'zip-stage-profile.zip');
+    const archiveResult = JSON.parse(execFileSync(PYTHON, ['-c', [
+      'from PIL import Image',
+      'import io, json, os, sys, zipfile',
+      'count = int(sys.argv[1]); path = sys.argv[2]; target = int(sys.argv[3])',
+      "with zipfile.ZipFile(path, 'w', compression=zipfile.ZIP_STORED) as archive:",
+      '    for index in range(count):',
+      "        image = Image.new('RGB', (240, 180), (index % 251, (index * 7) % 251, (index * 13) % 251))",
+      '        encoded = io.BytesIO()',
+      "        image.save(encoded, format='JPEG', quality=70)",
+      "        archive.writestr(f'images/train/{index:04d}.jpg', encoded.getvalue())",
+      "        archive.writestr(f'labels/train/{index:04d}.txt', '0 0.5 0.5 0.2 0.2')",
+      "    archive.writestr('data.yaml', 'train: images/train' + chr(10) + 'names: [fire]' + chr(10))",
+      'base = os.path.getsize(path)',
+      'padding = max(0, target - base - 180)',
+      "with zipfile.ZipFile(path, 'a', compression=zipfile.ZIP_STORED) as archive:",
+      "    info = zipfile.ZipInfo('profile-tail-padding.bin')",
+      '    info.compress_type = zipfile.ZIP_STORED',
+      "    with archive.open(info, 'w') as sink:",
+      '        chunk = bytes(1024 * 1024)',
+      '        while padding >= len(chunk):',
+      '            sink.write(chunk); padding -= len(chunk)',
+      '        if padding: sink.write(bytes(padding))',
+      "print(json.dumps({'images': count, 'bytes': os.path.getsize(path), 'target': target}))",
+    ].join('\n'), String(ZIP_PROFILE_IMAGES), archivePath, String(ZIP_PROFILE_TARGET_BYTES)],
+    {encoding: 'utf8', maxBuffer: 1024 * 1024}));
+    const archive = readFileSync(archivePath);
+    const expectedParts = Math.ceil(archive.length / ZIP_PROFILE_PART_SIZE);
+    report.fixture.archiveBytes = archive.length;
+    report.fixture.parts = expectedParts;
+    expect(archiveResult.images).toBe(ZIP_PROFILE_IMAGES);
+    expect(archive.length).toBe(statSync(archivePath).size);
+    if (ZIP_PROFILE_IMAGES >= 1301) expect(expectedParts).toBe(25);
+
+    const sessionResponse = await request.post(base + '/datasets/default/import/uploads', {
+      data: {file_name: 'zip-stage-profile.zip', file_size: archive.length,
+        fingerprint: 'zip-stage-profile', part_size: ZIP_PROFILE_PART_SIZE},
+      timeout: 60000,
+    });
+    const sessionRaw = await sessionResponse.text();
+    expect(sessionResponse.ok(), sessionRaw).toBe(true);
+    const session = JSON.parse(sessionRaw);
+    expect(session.total_parts).toBe(expectedParts);
+    const uploadId = session.upload_id;
+    const uploadStartedAt = Date.now();
+    const uploadedParts = [];
+    const retries = [];
+    const putPart = async (index, label) => {
+      const start = index * ZIP_PROFILE_PART_SIZE;
+      const end = Math.min(archive.length, start + ZIP_PROFILE_PART_SIZE);
+      const began = process.hrtime.bigint();
+      const response = await request.put(`${base}/import/uploads/${uploadId}/parts/${index}`, {
+        data: archive.subarray(start, end), headers: {'Content-Type': 'application/octet-stream'}, timeout: 120000,
+      });
+      const elapsedMs = Number(process.hrtime.bigint() - began) / 1e6;
+      const raw = await response.text();
+      expect(response.ok(), raw).toBe(true);
+      const payload = JSON.parse(raw);
+      const row = {index, label, bytes: end - start, status: response.status(),
+        completedAt: Date.now(), clientMs: Number(elapsedMs.toFixed(3)),
+        serverRequestId: response.headers()['x-request-id'] || null,
+        serverTiming: parseServerTiming(response.headers()['server-timing'] || ''),
+        completedParts: Array.isArray(payload.completed_parts) ? payload.completed_parts.length : null,
+        receivedBytes: typeof payload.received_bytes === 'number' ? payload.received_bytes : null,
+        totalParts: typeof payload.total_parts === 'number' ? payload.total_parts : null,
+        uploadProgress: typeof payload.upload_progress === 'number' ? payload.upload_progress : null,
+      };
+      return {row, payload};
+    };
+    for (let index = 0; index < expectedParts; index += 1) {
+      const {row, payload} = await putPart(index, 'transfer');
+      expect(row.completedParts).toBe(index + 1);
+      expect(row.receivedBytes).toBe(Math.min(archive.length, (index + 1) * ZIP_PROFILE_PART_SIZE));
+      expect(row.totalParts).toBe(expectedParts);
+      expect(payload.completed_parts).toEqual(Array.from({length: index + 1}, (_, item) => item));
+      uploadedParts.push(row);
+      if (index === 0) {
+        const retry = await putPart(0, 'retry');
+        expect(retry.row.completedParts).toBe(1);
+        expect(retry.row.receivedBytes).toBe(ZIP_PROFILE_PART_SIZE);
+        expect(retry.row.totalParts).toBe(expectedParts);
+        retries.push(retry.row);
+      }
+    }
+    const uploadFinishedAt = Date.now();
+    expect(uploadedParts.at(-1).receivedBytes).toBe(archive.length);
+    expect(uploadedParts.filter(row => row.bytes === ZIP_PROFILE_PART_SIZE)).toHaveLength(expectedParts - 1);
+    expect(uploadedParts.at(-1).bytes).toBeLessThan(ZIP_PROFILE_PART_SIZE);
+    await new Promise(resolve => setTimeout(resolve, 150));
+    const traces = parseServerTraces(logs);
+    for (const row of [...uploadedParts, ...retries]) {
+      const trace = traces.get(row.serverRequestId);
+      expect(trace, `missing server trace for part ${row.index} ${row.label}`).toBeTruthy();
+      row.serverTrace = trace;
+      row.serverTotalMs = trace.total_ms ?? null;
+      row.ackLockMs = Number.isFinite(trace.stages_ms?.['zip.multipart.ack_lock'])
+        ? trace.stages_ms['zip.multipart.ack_lock'] : null;
+      row.entryLockMs = Number.isFinite(trace.stages_ms?.['zip.multipart.entry_lock'])
+        ? trace.stages_ms['zip.multipart.entry_lock'] : null;
+      row.recheckLockMs = Number.isFinite(trace.stages_ms?.['zip.multipart.recheck_lock'])
+        ? trace.stages_ms['zip.multipart.recheck_lock'] : null;
+      row.metaReads = trace.counts?.['zip.multipart.meta_reads'] ?? null;
+      row.partProbes = trace.counts?.['zip.multipart.part_probes'] ?? null;
+      row.partStats = trace.counts?.['zip.multipart.part_stats'] ?? null;
+    }
+    const equalParts = uploadedParts.filter(row => row.bytes === ZIP_PROFILE_PART_SIZE);
+    const third = Math.ceil(equalParts.length / 3);
+    const partBuckets = {
+      early: equalParts.slice(0, third),
+      middle: equalParts.slice(third, third * 2),
+      late: equalParts.slice(third * 2),
+      tail: uploadedParts.filter(row => row.bytes < ZIP_PROFILE_PART_SIZE),
+    };
+    report.transfer = {
+      uploadId, uploadStartedAt, uploadFinishedAt, wallMs: uploadFinishedAt - uploadStartedAt,
+      bytes: archive.length, totalParts: expectedParts, retries: retries.length,
+      retry: retries[0] ? {index: retries[0].index, completedParts: retries[0].completedParts,
+        receivedBytes: retries[0].receivedBytes, serverTotalMs: retries[0].serverTotalMs,
+        ackLockMs: retries[0].ackLockMs, metaReads: retries[0].metaReads,
+        partProbes: retries[0].partProbes, partStats: retries[0].partStats} : null,
+      buckets: Object.fromEntries(Object.entries(partBuckets).map(([name, rows]) => [name, {
+        ...profileStats(rows, row => row.clientMs, row => row.bytes),
+        serverTotalMs: profileStats(rows, row => row.serverTotalMs, row => row.bytes),
+        ackLockMs: profileStats(rows, row => row.ackLockMs, row => row.bytes),
+        entryLockMs: profileStats(rows, row => row.entryLockMs, row => row.bytes),
+        recheckLockMs: profileStats(rows, row => row.recheckLockMs, row => row.bytes),
+        metaReads: profileStats(rows, row => row.metaReads, row => 0),
+        partProbes: profileStats(rows, row => row.partProbes, row => 0),
+        partStats: profileStats(rows, row => row.partStats, row => 0),
+      }])),
+      parts: uploadedParts,
+    };
+
+    const completeBegan = process.hrtime.bigint();
+    const completeStartedAt = Date.now();
+    const completeResponse = await request.post(`${base}/import/uploads/${uploadId}/complete`, {timeout: 60000});
+    const completeFinishedAt = Date.now();
+    const completeMs = Number(process.hrtime.bigint() - completeBegan) / 1e6;
+    const completeRaw = await completeResponse.text();
+    expect(completeResponse.status(), completeRaw).toBe(202);
+    const completeJob = JSON.parse(completeRaw);
+    expect(completeJob.status).toBe('merging');
+    expect(completeJob.id).toBe(uploadId);
+    const expectedTaskId = 'v19-finalize-' + createHash('sha256')
+      .update(`${project.projectId}\0${uploadId}`).digest('hex').slice(0, 32);
+    const jobAfterComplete = JSON.parse(readFileSync(join(data, 'projects', project.projectId,
+      'import_jobs', uploadId, 'job.json'), 'utf8'));
+    expect(jobAfterComplete.id).toBe(uploadId);
+    expect(jobAfterComplete.finalize_task_id).toBe(expectedTaskId);
+    expect(jobAfterComplete.finalize_execution_owner).toBe('worker');
+    report.preconfirm = {
+      uploadId, jobId: jobAfterComplete.id, finalizeTaskId: expectedTaskId,
+      complete: {status: completeResponse.status(), startedAt: completeStartedAt,
+        finishedAt: completeFinishedAt, clientMs: Number(completeMs.toFixed(3)),
+        serverTiming: parseServerTiming(completeResponse.headers()['server-timing'] || ''),
+        serverRequestId: completeResponse.headers()['x-request-id'] || null},
+    };
+
+    const workerStartedAt = Date.now();
+    const finalizeWorker = startWorker(data, env);
+    const finalizeRun = await finalizeWorker.promise;
+    const finalizeFinishedAt = Date.now();
+    const taskArtifacts = join(data, 'task_runtime', 'artifacts', expectedTaskId);
+    const finalizeTimings = JSON.parse(readFileSync(join(taskArtifacts, 'finalize', 'timings.json'), 'utf8'));
+    const finalizeResult = JSON.parse(readFileSync(join(taskArtifacts, 'finalize', 'result.json'), 'utf8'));
+    const jobAfterWorker = JSON.parse(readFileSync(join(data, 'projects', project.projectId,
+      'import_jobs', uploadId, 'job.json'), 'utf8'));
+    expect(jobAfterWorker.id).toBe(uploadId);
+    expect(jobAfterWorker.status).toBe('selecting');
+    expect(finalizeResult.finalize_task_id).toBe(expectedTaskId);
+    expect(finalizeResult.upload_id).toBe(uploadId);
+    expect(finalizeResult.project_id).toBe(project.projectId);
+    expect(finalizeResult.scan_ready).toBe(true);
+    expect(finalizeTimings.windows.map(window => window.name).sort()).toEqual([
+      'v19.finalize.merge', 'v19.finalize.scan', 'v19.finalize.to_selecting', 'v19.finalize.verify',
+    ]);
+    const finalizeWindow = name => finalizeTimings.windows.find(window => window.name === name);
+    const finalizeDiagnostics = parseWorkerDiagnostics(finalizeRun.stderr);
+    report.preconfirm.finalize = {
+      worker: {exitCode: finalizeRun.code, startedAt: workerStartedAt, endedAt: finalizeFinishedAt,
+        wallMs: finalizeFinishedAt - workerStartedAt},
+      windows: Object.fromEntries(finalizeTimings.windows.map(window =>
+        [window.name, {durationMs: window.duration_ms, completed: window.completed,
+          wallStartMs: window.wall_start_ms, wallEndMs: window.wall_end_ms}])),
+      totalToSelectingMs: finalizeWindow('v19.finalize.to_selecting').duration_ms,
+      scanCheckpoints: finalizeDiagnostics.events.filter(event =>
+        String(event.name || '').startsWith('v19.scan.')).map(event => ({
+        name: event.name, wallMs: event.wall_ms, monotonicNs: event.monotonic_ns,
+        ...event.identity,
+      })),
+    };
+
+    const startPayload = {label_mapping: {'0': 'fire'}, sample_type: 'positive',
+      intended_label_codes: ['fire'], selected_paths: [], create_labels: []};
+    const startBegan = process.hrtime.bigint();
+    const startResponse = await request.post(`${base}/import/jobs/${uploadId}/start`, {
+      data: startPayload, timeout: 60000,
+    });
+    const startMs = Number(process.hrtime.bigint() - startBegan) / 1e6;
+    const startRaw = await startResponse.text();
+    expect(startResponse.status(), startRaw).toBe(200);
+    const startAck = JSON.parse(startRaw);
+    expect(startAck.id).toBe(uploadId);
+    expect(startAck.status).toBe('running');
+    const pollStartedAt = Date.now();
+    let finalJob = null;
+    let previousSignature = '';
+    const phaseTimeline = [];
+    while (Date.now() - pollStartedAt < 900000) {
+      const response = await request.get(`${base}/import/jobs/${uploadId}`, {timeout: 60000});
+      expect(response.ok()).toBe(true);
+      const job = await response.json();
+      const signature = [job.status, job.phase, job.processed, job.phase_completed, job.phase_total].join('|');
+      if (signature !== previousSignature) {
+        phaseTimeline.push({atMs: Date.now() - pollStartedAt, status: job.status, phase: job.phase || null,
+          processed: job.processed ?? null, phaseCompleted: job.phase_completed ?? null,
+          phaseTotal: job.phase_total ?? null, progress: job.progress ?? null});
+        previousSignature = signature;
+      }
+      if (['done', 'failed', 'cancelled', 'canceled'].includes(job.status)) {
+        finalJob = job;
+        break;
+      }
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    expect(finalJob, 'ZIP confirmed import polling timed out').toBeTruthy();
+    expect(finalJob.status, JSON.stringify(finalJob.error || finalJob.message || '')).toBe('done');
+    const doneAt = Date.now();
+    const finalJobFile = JSON.parse(readFileSync(join(data, 'projects', project.projectId,
+      'import_jobs', uploadId, 'job.json'), 'utf8'));
+    expect(finalJobFile.id).toBe(uploadId);
+    expect(finalJobFile.status).toBe('done');
+    expect(finalJobFile.report?.imported_images).toBe(ZIP_PROFILE_IMAGES);
+    expect(finalJobFile.report?.annotated_images).toBe(ZIP_PROFILE_IMAGES);
+    expect(finalJobFile.report?.boxes).toBe(ZIP_PROFILE_IMAGES);
+    expect(finalJobFile.report?.skipped_images || 0).toBe(0);
+    expect(finalJobFile.report?.missing_images || 0).toBe(0);
+    expect(finalJobFile.report?.invalid_boxes || 0).toBe(0);
+    expect(finalJobFile.report?.skipped_labels || 0).toBe(0);
+    expect(finalJobFile.report?.unmatched_labels || 0).toBe(0);
+    expect(finalJobFile.image_count).toBe(ZIP_PROFILE_IMAGES);
+    expect(finalJobFile.selected_count).toBe(ZIP_PROFILE_IMAGES);
+    const allMaterials = [];
+    let materialTotal = null;
+    for (let page = 1; page <= 100; page += 1) {
+      const response = await request.get(`${origin}/api/v61/projects/${project.projectId}/materials?reader_view=true&page=${page}&page_size=48`);
+      expect(response.ok()).toBe(true);
+      const pageBody = await response.json();
+      materialTotal = pageBody.total;
+      const items = pageBody.items || [];
+      allMaterials.push(...items);
+      if (!items.length || allMaterials.length >= materialTotal) break;
+    }
+    expect(materialTotal).toBe(ZIP_PROFILE_IMAGES);
+    expect(allMaterials).toHaveLength(ZIP_PROFILE_IMAGES);
+    const materialBoxesTotal = allMaterials.reduce((sum, row) => sum + Number(row.box_count || 0), 0);
+    const materialAnnotatedTotal = allMaterials.filter(row =>
+      row.annotated === true && row.annotation_state === 'annotated').length;
+    expect(materialAnnotatedTotal).toBe(ZIP_PROFILE_IMAGES);
+    expect(materialBoxesTotal).toBe(ZIP_PROFILE_IMAGES);
+    await new Promise(resolve => setTimeout(resolve, 150));
+    const confirmedDiagnostics = parseWorkerDiagnostics(logs.join(''));
+    const confirmedEvents = confirmedDiagnostics.events.filter(event =>
+      String(event.name || '').startsWith('v19.annotation.')
+      || String(event.name || '').startsWith('v19.confirmed.'));
+    const confirmedWindows = confirmedDiagnostics.windows.filter(window =>
+      String(window.name || '').startsWith('v19.annotation.')
+      || String(window.name || '').startsWith('v19.confirmed.')
+      || window.name === 'zip.import_write');
+    const imageTotalRows = profilePairMarks(confirmedEvents, 'v19.annotation.image');
+    const imageInfoRows = profilePairMarks(confirmedEvents, 'v19.annotation.image_info');
+    const datasetGateRows = profilePairMarks(confirmedEvents, 'v19.annotation.dataset_gate');
+    const windowRows = windowName => confirmedWindows
+      .filter(window => window.name === windowName && Number.isInteger(window.identity?.image_index))
+      .map(window => ({image_index: window.identity.image_index, durationMs: window.duration_ms,
+        bytes: 0}));
+    const uploadRows = windowRows('v19.annotation.storage_upload');
+    const boxRows = windowRows('v19.annotation.build_boxes');
+    const annotationsRows = confirmedWindows
+      .filter(window => window.name === 'v19.confirmed.import_write')
+      .map(window => ({durationMs: window.duration_ms, bytes: 0,
+        taskId: window.identity?.task_id ?? null, attempt: window.identity?.attempt ?? null}));
+    expect(imageTotalRows).toHaveLength(ZIP_PROFILE_IMAGES);
+    const imageRanges = profileRanges(imageTotalRows, ZIP_PROFILE_IMAGES);
+    const subRanges = {
+      imageInfo: profileRanges(imageInfoRows, ZIP_PROFILE_IMAGES),
+      storageUpload: profileRanges(uploadRows, ZIP_PROFILE_IMAGES),
+      buildBoxes: profileRanges(boxRows, ZIP_PROFILE_IMAGES),
+      datasetGate: profileRanges(datasetGateRows, ZIP_PROFILE_IMAGES),
+    };
+    const wholeStats = selected => profileStats(selected, row => row.durationMs, row => 0);
+    const windowsOf = name => confirmedWindows.filter(window => window.name === name);
+    const eventPairs = base => profilePairMarks(confirmedEvents, base);
+    const confirmedEventWindow = name => {
+      const begin = confirmedEvents.find(event => event.name === `${name}.begin`);
+      const end = confirmedEvents.find(event => event.name === `${name}.end`);
+      return begin && end ? Number(((end.monotonic_ns - begin.monotonic_ns) / 1e6).toFixed(3)) : null;
+    };
+    report.confirmed = {
+      start: {status: startResponse.status(), clientMs: Number(startMs.toFixed(3)),
+        serverTiming: parseServerTiming(startResponse.headers()['server-timing'] || ''),
+        serverRequestId: startResponse.headers()['x-request-id'] || null},
+      pollStartedAt, doneAt,
+      pollWallMs: doneAt - pollStartedAt,
+      output: {status: finalJobFile.status, importedImages: finalJobFile.report?.imported_images ?? null,
+        annotatedImages: finalJobFile.report?.annotated_images ?? null, boxes: finalJobFile.report?.boxes ?? null,
+        failed: finalJobFile.report?.failed ?? null, skipped: finalJobFile.report?.skipped ?? null,
+        skippedImages: finalJobFile.report?.skipped_images ?? null,
+        missingImages: finalJobFile.report?.missing_images ?? null,
+        invalidBoxes: finalJobFile.report?.invalid_boxes ?? null,
+        skippedLabels: finalJobFile.report?.skipped_labels ?? null,
+        unmatchedLabels: finalJobFile.report?.unmatched_labels ?? null,
+        duplicateExistingImages: finalJobFile.report?.duplicate_existing_images ?? null,
+        duplicateZipImages: finalJobFile.report?.duplicate_zip_images ?? null,
+        sourceImageCount: finalJobFile.image_count ?? null,
+        selectedCount: finalJobFile.selected_count ?? null,
+        scanKind: finalJobFile.scan_kind ?? null,
+        uploadClassificationStatus: finalJobFile.report?.upload_classification_status ?? null,
+        processingSeconds: finalJobFile.processing_seconds ?? null,
+        materialTotal, materialAnnotatedTotal, materialBoxesTotal, finalizeTaskId: finalJobFile.finalize_task_id,
+        uploadId: finalJobFile.id, reportKeys: Object.keys(finalJobFile.report || {}),
+      },
+      phaseTimeline,
+      lifecycle: {
+        fifoWaitMs: windowsOf('v19.confirmed.fifo_wait').reduce((sum, row) => sum + row.duration_ms, 0),
+        fifoRecheckMs: windowsOf('v19.confirmed.fifo_recheck').reduce((sum, row) => sum + row.duration_ms, 0),
+        extractMs: confirmedEventWindow('v19.confirmed.extract'),
+        annotationParseMs: confirmedEventWindow('v19.confirmed.annotation_parse'),
+        importWriteMs: windowsOf('v19.confirmed.import_write').reduce((sum, row) => sum + row.duration_ms, 0),
+        classificationMs: confirmedEventWindow('v19.confirmed.classification'),
+        reportWriteMs: confirmedEventWindow('v19.confirmed.report_write'),
+      },
+      perImage: {ranges: imageRanges, subRanges,
+        measuredWindowSamples: {imageInfo: imageInfoRows.length, storageUpload: uploadRows.length,
+          buildBoxes: boxRows.length, datasetGate: datasetGateRows.length}},
+      indexWriteWindows: annotationsRows,
+      indexWriteStats: wholeStats(annotationsRows),
+      // Raw diagnostic scalars only; these never contain image bytes or filenames.
+      raw: {events: confirmedEvents,
+        windows: confirmedWindows.filter(window => !String(window.name || '').startsWith('zip.multipart.'))},
+    };
+    expect(finalJobFile.finalize_task_id).toBe(expectedTaskId);
+    if (ZIP_PROFILE_IMAGES >= 1301) {
+      expect(imageRanges.every(range => range.samples > 0 && range.imagesPerSecond > 0)).toBe(true);
+    }
+  } catch (error) {
+    failure = error;
+    report.failure = {name: error?.name || 'Error', message: String(error?.message || error).slice(0, 4000)};
+  } finally {
+    if (server) {
+      try {
+        const diagnostics = parseWorkerDiagnostics(server.logs.join(''));
+        report.diagnosticRows = {events: diagnostics.events.length, windows: diagnostics.windows.length};
+        report.serverDiagnostics = {events: diagnostics.events.filter(event =>
+          String(event.name || '').startsWith('v19.')).slice(-100),
+        windows: diagnostics.windows.filter(window => String(window.name || '').startsWith('v19.')).slice(-200)};
+      } catch (error) {
+        report.diagnosticParseError = String(error?.message || error).slice(0, 300);
+      }
+      try { server.child.kill(); } catch {}
+    }
+    try {
+      writeFileSync(info.outputPath('zip-stage-profile.json'), JSON.stringify(report, null, 2));
+      await info.attach('zip-stage-profile', {body: JSON.stringify(report), contentType: 'application/json'});
+    } catch (reportError) {
+      if (!failure) failure = reportError;
+      console.error('ZIP_STAGE_PROFILE_REPORT_ERROR', String(reportError?.message || reportError));
+    }
+  }
+  if (failure) throw failure;
 });
