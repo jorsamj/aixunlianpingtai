@@ -808,6 +808,7 @@ function taskFailureCopy(row:TrainingTask){
   const raw=String(row.error||'').replace(/\s+/g,' ').trim();
   if(!raw)return null;
   const known:[RegExp,string,string][]=[
+    [/final validation failed|final[_ ]validation.*fail|最终模型验证失败/i,'最终模型验证失败','查看最终验证日志与诊断，确认失败原因后决定是否恢复或重试。'],
     [/no space left on device|\bENOSPC\b|disk(?: is)? full|磁盘空间不足/i,'磁盘空间不足','释放训练磁盘空间后重试，或核对任务恢复资格。'],
     [/cuda out of memory|\bOOM\b|out of memory|显存.*不足|内存不足/i,'显存或内存不足','降低输入尺寸或批量规模，或改用资源足够的训练设备后重试。'],
     [/permission denied|\bEACCES\b|\bEPERM\b|not permitted|权限不足|无权限/i,'权限不足','核对运行账号与资源目录权限后重试。'],

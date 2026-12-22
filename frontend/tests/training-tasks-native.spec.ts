@@ -248,8 +248,8 @@ test('native training recovery posts only a server-authorized checkpoint revalid
   const drawer = page.getByRole('dialog',{name:'任务详情'});
   await expect(drawer).toContainText('FAILED');
   const failure = drawer.getByRole('region',{name:'当前任务状态'});
-  await expect(failure).toContainText('训练执行异常');
-  await expect(failure).toContainText('查看日志与诊断，核对原始错误后再决定是否重试。');
+  await expect(failure).toContainText('最终模型验证失败');
+  await expect(failure).toContainText('查看最终验证日志与诊断，确认失败原因后决定是否恢复或重试。');
   await expect(failure).not.toContainText('final validation failed');
   await expect(failure).toBeInViewport();
   await uxSample(page,'training-task-failed');
