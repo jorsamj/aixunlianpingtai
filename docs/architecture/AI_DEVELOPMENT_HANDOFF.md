@@ -1,5 +1,10 @@
 # AI 开发接续入口
 
+## 2026-12-22 · V4 B3 第4项高级评测 Owner 业务回归（不升版，无代码改动）
+
+- 已恢复高级评测旧入口后，对保留的旧 Owner 既有业务用例定向复核：`tests/browser/scenario-evaluation-workspace.spec.mjs --grep "P2 review and reviewed-candidate handoff"` **1 passed（7.8s）**，验证冻结 Test 人工复核保存与已审核候选交接到原训练创建不自动执行。证据 `artifacts/test-runs/20261222-v4-b3-advanced-operations/`。
+- 未改代码/API/权限，版本仍 42.24.601；现有高级评测完整业务操作由原 Owner 用例覆盖，未重跑整套。标签审计/清洗完整点击链和独立视觉仍待继续；不尝试推送/CI。
+
 ## 2026-12-22 · V4 B3 第4项入口映射补证（42.24.601，不升版，仅测试/文档）
 
 - `overview-tabs.spec.mjs` 原真实 Chrome 用例补两段：质量中心“场景实测任务”到 Vue `scenario-validation` 且“新建场景检测”可见并返回；“母模型评测”到 `/quality/mother-model-evaluations` 的“评测历史”并返回。连同高级评测、质量概览与智能审计入口，已在 `V4_REMEDIATION_MATRIX_20261222.md` 建表。真实 Chrome 1 passed（13.4s），截图/输出在 `artifacts/test-runs/20261222-v4-b3-quality-map/`。
