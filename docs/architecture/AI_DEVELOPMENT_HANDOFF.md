@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 U4/C25 素材库本地页头、动作归属与密度分段控件（42.24.612，本地）
+
+- **已改**：`MaterialLibrary.vue` standalone 本地 header（h2素材库+说明+命名actions slot），原素材动作从 Materials 的 WorkspacePageActions/Teleport 移入；`Materials.vue` 去掉 import/Teleport；`App.vue` materials route 隐藏重复 h1（与 algorithms/training-tasks 同规则）。density-controls/layout-controls 改成整体分段控件（中性底/2px内距/30px按钮/选中白底轻阴影+aria-pressed）。嵌入模式仍走原fallback actions，pagination/bulk/touch/selection untouched。
+- **验证**：`vue-material-filter-visual` **1 passed（22.8s）**（新header/slot空/分段computed color/12卡几何+touch）；`experience-r2-material`定位更新后 **1 passed（14.9s）**；`experience-r2-algorithm`定位更新后 **1 passed（9.3s）**（两旧长用例已改读本地header，避免旧 Teleport 断言失效）。npm build通过；证据 `artifacts/test-runs/20261223-v4-u4-materials-heading/`。
+- **接续**：`VERSION.txt=42.24.612`本地，不推送/凭据。素材库视觉/缩放/禁用态与视频切帧页头未验；余U4刷新统一/弹窗、B2#16、D/E待办。
+
 ## 2026-12-23 · V4 U4/C25 训练任务页头动作本地归属（42.24.611，本地）
 
 - **实际改动**：`TrainingTasks.vue` 移除 WorkspacePageActions、加 `.training-tasks-heading`（h2训练任务+`task-page-actions`: 主新建训练、次批量操作保持原 `aria-pressed`/禁用与原回调），列表筛选、批量栏、详情操作区不改；`App.vue` 隐藏该路由重复全局h1。局部CSS与其他页共享按钮/动效仍有效。

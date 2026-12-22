@@ -1,5 +1,12 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 U4/C25：素材库本地页头、动作归属与密度分段控件（2026-12-23，42.24.612）
+
+- **保持一致**：素材状态 tabs、上传/更多操作（含全部九项下拉入口）、筛选、布局/密度/显示标注框、卡片选择/批量底栏/分页/删改标注 Owner 均保留；嵌入式 `MaterialLibrary` 的默认顶部动作 fallback 与其它页面调用不变。
+- **实际整改**：`MaterialLibrary.vue` standalone 新增本地 `.material-library-heading`（h2 素材库+说明+ `#actions` 插槽本地动作），之前只有 tab row 右侧动作；该插槽保留原上传素材主按钮与更多操作菜单，移除 `Materials.vue` 的 WorkspacePageActions Teleport；`App.vue` 对 materials 隐藏重复 h1，保留全局项目/账号/面包屑。网格/列表、大图/标准/紧凑由各按钮组改为有底框的整体分段控件：neutral 容器2px内距/30px按钮，选中白底细蓝边+轻阴影，hover浅蓝，无布局位移。
+- **真实 Chrome**：`vue-material-filter-visual` **1 passed（22.8s）**（1440×900，本地唯一素材库标题、上传/更多在本地 header、全局页动作槽为空、density-controls 背景 #f2f5fa/选中 white、原多密度布局+触屏回归通过）；`experience-r2-material` 更新定位后 **1 passed（14.9s）**；`experience-r2-algorithm` 更新到算法本地 header 后 **1 passed（9.3s）**。截图/输出 `artifacts/test-runs/20261223-v4-u4-materials-heading/` 等。`npm run build --prefix frontend` 通过。
+- **尚未核实**：视频切帧页页头归属未改；独立视觉、125%/150%缩放、窄屏/加载/禁用状态待验。未触碰远端。
+
 ## V4 U4/C25：训练任务页头本地动作归属（2026-12-23，42.24.611）
 
 - **保持一致**：训练任务的原新建训练/批量操作回调、aria-pressed、管理态/批量忙禁用、所有筛选分页、任务详情/恢复/停止/失败处理、状态分组与权限不变；其他页共用 WorkspacePageActions 保留。

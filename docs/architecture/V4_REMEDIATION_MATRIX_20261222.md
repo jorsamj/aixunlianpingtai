@@ -87,6 +87,10 @@
 
 - `TrainingTasks.vue` 标题/新建训练/批量操作归本地 header，移除该页全局 Teleport；列表筛选、已选批量栏和详情动作仍在各自区域；`App.vue` 保留下方页面唯一标题。真实 Chrome `training-tasks-native` 任务停止用例1 passed（4.7s），标题唯一/动作位于header/全局动作槽空/原停止确认与CANCEL_REQUESTED语义保持；截图 `artifacts/test-runs/20261223-v4-u4-training-heading/`。素材库/视频页仍待U4推广与视觉。
 
+### 补充：U4/C25 素材库页头与分段控件（42.24.612）
+
+- 素材库 standalone 本地 h2+说明+上传/更多操作同 header，全局 App h1/Teleport 不在该页重复；网格/列表、大图/标准/紧凑为统一分段控件，选中白底细蓝边+轻阴影、hover淡蓝、ARIA保持。真实 Chrome `vue-material-filter-visual`1 passed（22.8s），`experience-r2-material`1 passed（14.9s），`experience-r2-algorithm`9.3s passed；截图 `artifacts/test-runs/20261223-v4-u4-materials-heading/`。视频切帧页头、局部刷新统一与独立视觉待。
+
 - 测试运行证据仅置 `test-results/`、`artifacts/test-runs/` 等忽略目录；不提交截图、日志或临时数据库。
 - 最终 CI 状态必须在推送后用最终 HEAD 的准确 SHA 单次查询；本条不预写 `CI_PASS`。
 - 自查看图/测量均为功能与几何证据，独立目视仍为 `VISUAL_NOT_VERIFIED`。
