@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 C9 算法信息弹窗首屏业务/技术字段分层（42.24.607，本地）
+
+- **已改**：`Algorithms.vue`算法详情对话框标题缺名回退“未命名算法”；`.algorithm-detail-summary`改为flex包含 `WorkspaceStatus` 中文 `algorithmState` + 类型/当前版本/模型版本数/框架；原`details.algorithm-metadata open`改为默认收起并标“技术信息”，raw ID/更新时间/外部标识仍只在展开可见。未改数据请求/版本操作/关闭/焦点恢复。
+- **验证**：`frontend/tests/app-shell.spec.ts` 首个 monogram 用例补断言，真实 Chrome 1440×900 **1 passed（5.8s）**：状态“尚未训练”、当前版本缺失、raw `m0` 收起隐藏/展开可见/再收起隐藏、Esc关闭焦点回原卡、缺名对象标题“未命名算法”。截图 `artifacts/test-runs/20261223-v4-c9-algorithm-dialog/`；`npm run build --prefix frontend`通过。
+- **更正 C6 证据**：C6 标题/动作归属断言现归属并实际运行于 monogram 用例（4.5s），截图 `artifacts/test-runs/20261223-v4-c6-library-header/`；C8 筛选/动效另跑 6.3s。之前把两者时间混写的行已更正。
+- **接续**：`VERSION.txt=42.24.607` 本地，不尝试推送/凭据。下一步 U4 局部刷新、弹窗与侧栏、C11/20/23/25/26、B1素材密度、B2#16及D/E；视觉待GPT/用户。
+
 ## 2026-12-23 · V4 C6/U4 算法库页头动作本地归属（42.24.606，本地）
 
 - **实际修复**：`Algorithms.vue` 移除 WorkspacePageActions/Teleport，新增本地 `<header class=algorithm-library-heading>`（h2算法库+说明+算法 toolbar：次按钮同步畅联云 loading 文本/图标原逻辑、主按钮新增算法 disabled 原约束）；筛选表单保持独立工具栏。`App.vue` 在 algorithms 路由隐藏重复全局 h1，保留面包屑及全局上下文；其他路由不动。新增 `.algorithm-library-heading`/title CSS。
