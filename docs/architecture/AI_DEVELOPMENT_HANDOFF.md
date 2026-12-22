@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-22 · V4 B3 总览与质量概览基线复核（无代码改动/不升版）
+
+- **复核**：现有 `Overview.vue` / `QualityCentre.vue` 已有真实项目作用域指标、刷新失败保留已成功快照和恢复、质量概览标注覆盖率及素材/训练真实下钻；本轮不改代码/API，版本保持 42.24.598。
+- **验证**：真实 Chrome 隔离服务 `tests/browser/overview-tabs.spec.mjs --grep "real overview retains project-scoped GT metrics"` **1 passed（10.4s）**：1280×720 下指标素材 2/已标注 1/框 1/标注率 50.0%；刷新失败显示 alert 但旧成功指标仍在，恢复后 3/33.3%；算法库入口、质量覆盖率 33% 与分母 3/1、素材详情真实 identity、失败任务恢复资格链接均可达。证据在 `artifacts/test-runs/20261222-v4-b3-overview-quality/`；`VISUAL_NOT_VERIFIED`（读图工具凭据不可用）。
+- **接续**：B3 仍有 3 全站按钮、4 质量中心四入口、18/19 等 C/B 项需继续，B2 #16 与 C/D/E 待办；不把本次基线复核当作整组视觉签收。文档提交推送后的准确 SHA CI 单查见最终回执。
+
 ## 2026-12-22 · V4 B2 第 17 项报告内容复核（无代码改动/不升版）
 
 - **复核**：现有 `NativeTrainingReport.vue`/`NativeEvaluation.vue` 已按来源与基准分列 best/last、Val/独立 Test 与缺失证据，不混算指标；本次未改代码/API/口径，`VERSION.txt=42.24.598` 不变。
