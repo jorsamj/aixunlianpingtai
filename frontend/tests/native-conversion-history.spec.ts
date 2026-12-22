@@ -333,6 +333,7 @@ test('conversion selectors preserve source identity and invalidate parameters wh
  const created:Record<string,unknown>[]=[];
  let lookups=0;
  let provider='changlian';
+ let sourceReads=0;
  await page.route('**/api/**',route=>{
   const request=route.request(),url=new URL(request.url()),path=url.pathname;
   if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,provider,user:{username:'operator'}}});
@@ -353,10 +354,14 @@ test('conversion selectors preserve source identity and invalidate parameters wh
     {id:'offline',name:'RKNN 备用环境',kind:'rockchip',status:'unavailable',message:'未安装对应 SDK'},
    ]}});
   }
-  if(path===root+'/source-models')return route.fulfill({json:{ok:true,items:[
-   {id:sourceId,kind:'algorithm_version',label:'巡检检测模型',algorithm_name:'设备巡检',version_name:'版本 V1',framework:'Ultralytics',size_mb:12},
-   {id:'version::a::v2',kind:'algorithm_version',label:'巡检检测模型',algorithm_name:'设备巡检',version_name:'版本 V2（补充夜间低照度样本与密集目标）',framework:'Ultralytics'},
-  ]}});
+  if(path===root+'/source-models'){
+   sourceReads++;
+   if(sourceReads===1)return route.fulfill({status:403,json:{detail:'源模型列表无权读取'}});
+   return route.fulfill({json:{ok:true,items:[
+    {id:sourceId,kind:'algorithm_version',label:'巡检检测模型',algorithm_name:'设备巡检',version_name:'版本 V1',framework:'Ultralytics',size_mb:12},
+    {id:'version::a::v2',kind:'algorithm_version',label:'巡检检测模型',algorithm_name:'设备巡检',version_name:'版本 V2（补充夜间低照度样本与密集目标）',framework:'Ultralytics'},
+   ]}});
+  }
   if(path===root+'/resolve'){
    expect(request.method()).toBe('POST');
    const body=request.postDataJSON();
@@ -433,7 +438,19 @@ test('conversion selectors preserve source identity and invalidate parameters wh
  await expect(dialog).toBeVisible();
   await expect(dialog.getByRole('heading',{name:'创建模型转换'})).toBeVisible();
    await expect(page).toHaveURL(/algorithms\?algorithm=a&conversions=v&convert_version=v/);
- await combo('源模型').click();
+  // A rejected source read is a recoverable error, never the successful-empty state.
+  const sourceFailure=dialog.getByRole('alert').filter({hasText:'源模型读取失败'});
+  await expect(sourceFailure).toContainText('源模型列表无权读取');
+  await expect(dialog.getByText('当前项目没有可转换的源模型。',{exact:true})).toHaveCount(0);
+  await expect(combo('源模型')).toHaveCount(0);
+  expect(sourceReads).toBe(1);
+  await dialog.getByRole('button',{name:'重新读取',exact:true}).click();
+  await expect(sourceFailure).toHaveCount(0);
+  await expect(combo('源模型')).toBeVisible();
+  await expect(trigger('源模型')).toContainText('巡检检测模型');
+  await expect(trigger('源模型')).toContainText('版本 V1');
+  expect(sourceReads).toBe(2);
+  await combo('源模型').click();
  await combo('源模型').fill('低照度');
  await expect(page.getByRole('option',{name:/版本 V2/})).toBeVisible();
  await expect(page.getByRole('option',{name:/版本 V1/})).toHaveCount(0);
@@ -515,6 +532,62 @@ test('conversion selectors preserve source identity and invalidate parameters wh
  await expect(dialog.getByText('服务器正在准备该转换请求，请稍后继续核验。')).toBeVisible();
  expect(lookups).toBe(1);
  expect(created).toHaveLength(1);
+});
+
+test('source model read separates timeout, confirmed empty and unqualified version without substituting identity',async({page})=>{
+ await assets(page);
+ await page.clock.install();
+ const root='/api/v39/projects/p/deploy';
+ const wanted='version::a::v';
+ let mode:'timeout'|'empty'|'blocked'='timeout',reads=0;
+ let heldRoute:import('@playwright/test').Route|null=null;
+ await page.route('**/api/**',async route=>{
+  const request=route.request(),path=new URL(request.url()).pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+  if(path==='/api/v39/deploy/catalog')return route.fulfill({json:{templates:[],vendors:[],chips:[]}});
+  if(path==='/api/v39/deploy/resources')return route.fulfill({json:{ok:true,items:[]}});
+  if(path===root+'/source-models'){
+   reads++;
+   if(mode==='timeout'){heldRoute=route;return;}
+   if(mode==='blocked')return route.fulfill({json:{ok:true,items:[
+    {id:'version::a::other',kind:'algorithm_version',label:'其他模型',algorithm_name:'设备巡检',version_name:'版本 V2'},
+   ],blocked:[{id:wanted,algorithm_id:'a',version_id:'v',blocked_message:'该版本缺少合格的转换产物',blocked_action:'回到版本详情验证产物'}]}});
+   return route.fulfill({json:{ok:true,items:[],blocked:[]}});
+  }
+  return route.fulfill({status:404,json:{detail:'unexpected '+path}});
+ });
+ const dialog=()=>page.locator('.conversion-workspace');
+ await page.goto(`/app/#/projects/p/conversions/new?algorithm=a&version=v`);
+ await expect(dialog()).toBeVisible();
+ await expect(dialog().getByRole('status').filter({hasText:'正在读取源模型'})).toBeVisible();
+ expect(reads).toBe(1);
+ await page.clock.fastForward(31000);
+ const sourceError=dialog().getByRole('alert').filter({hasText:'源模型读取超时'});
+ await expect(sourceError).toContainText('请求超时');
+ await expect(dialog().getByText('当前项目没有可转换的源模型。',{exact:true})).toHaveCount(0);
+ await expect(dialog().getByRole('combobox',{name:'源模型',exact:true})).toHaveCount(0);
+ if(heldRoute)await heldRoute.abort('timedout').catch(()=>{});
+ mode='empty';
+ await dialog().getByRole('button',{name:'重新读取',exact:true}).click();
+ await expect(sourceError).toHaveCount(0);
+ await expect(dialog().getByRole('alert').filter({hasText:'指定的源模型版本没有可转换的模型文件'})).toBeVisible();
+ await expect(dialog().getByText('当前项目没有可转换的源模型。',{exact:true})).toHaveCount(0);
+ expect(reads).toBe(2);
+ await page.goto('/app/#/projects/p/conversions/new');
+ await page.reload();
+ await expect(dialog()).toBeVisible();
+ await expect(dialog().getByText('当前项目没有可转换的源模型。',{exact:true})).toBeVisible();
+ await expect(dialog().getByRole('button',{name:'重新读取',exact:true})).toHaveCount(0);
+ expect(reads).toBe(3);
+ mode='blocked';
+ await page.goto(`/app/#/projects/p/conversions/new?algorithm=a&version=v`);
+ await page.reload();
+ await expect(dialog()).toBeVisible();
+ await expect(dialog().getByRole('alert').filter({hasText:'该版本缺少合格的转换产物'})).toContainText('回到版本详情验证产物');
+ await expect(dialog().getByRole('combobox',{name:'源模型',exact:true})).toHaveValue('');
+ await expect(dialog().getByRole('option',{name:/版本 V2/})).toHaveCount(0);
+ expect(reads).toBe(4);
 });
 
 function conversionStatusFixture(){

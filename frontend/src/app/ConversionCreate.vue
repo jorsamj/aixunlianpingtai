@@ -78,7 +78,11 @@ const targetOptions=computed(()=>{
 });
 const source=computed(()=>sources.value.find(row=>row.id===sourceId.value));
 const blockedForAlgorithm=computed(()=>algorithmId?blockedSources.value.filter(row=>row.algorithm_id===algorithmId).slice(0,5):[]);
-const sourceLoading=computed(()=>reads.busy.sources===true);
+const sourceLoaded=ref(false),sourceLookupError=ref('');
+const sourceError=computed(()=>reads.errors.sources||'');
+const sourceErrorTitle=computed(()=>/超时/.test(sourceError.value)?'源模型读取超时':'源模型读取失败');
+const sourceLoading=computed(()=>reads.busy.sources===true||(!sourceLoaded.value&&!sourceError.value));
+const requestedSource=computed(()=>algorithmId&&versionId?`version::${algorithmId}::${versionId}`:query('source'));
 const dialogProps=computed(()=>props.embedded?{
   modelValue:props.visible,title:'创建模型转换',class:'conversion-dialog',
   width:'min(960px, calc(100vw - 48px))',alignCenter:true,appendToBody:true,closeOnClickModal:false,
@@ -301,20 +305,38 @@ onMounted(()=>{
   void (async()=>{
     await Promise.all([reads.run('catalog',loadConversionCatalog,value=>{catalog.value=value}),
       reads.run('resources',loadConversionResources,value=>{resources.value=value}),
-      reads.run('sources',signal=>loadConversionSources(projectId,signal),value=>{sources.value=value.items;blockedSources.value=value.blocked})]);
+      readSources()]);
     if(controller.signal.aborted)return;
-    const wanted=algorithmId&&versionId?`version::${algorithmId}::${versionId}`:query('source');
-    if(wanted&&!sources.value.some(row=>row.id===wanted)){
-      sourceId.value='';
-      const blocked=blockedSources.value.find(row=>row.id===wanted);
-      error.value=blocked
-        ? `${blocked.blocked_message||'该源模型当前不可转换'}${blocked.blocked_action?`；${blocked.blocked_action}`:''}`
-        : '指定的源模型版本没有可转换的模型文件，请选择其他源模型，或回到算法库检查该版本产物。';
-      return;
-    }
-    sourceId.value=wanted||sources.value[0]?.id||'';
+    if(sourceLoaded.value&&!sourceError.value)chooseLoadedSource();
   })();
 });
+function applySources(value:Awaited<ReturnType<typeof loadConversionSources>>){
+  sources.value=value.items;blockedSources.value=value.blocked;sourceLoaded.value=true;
+}
+function readSources(){
+  return reads.run('sources',signal=>loadConversionSources(projectId,signal),applySources);
+}
+function chooseLoadedSource(){
+  sourceLookupError.value='';
+  const wanted=requestedSource.value;
+  if(wanted&&sources.value.some(row=>row.id===wanted)){sourceId.value=wanted;return}
+  if(wanted){
+    sourceId.value='';
+    const blocked=blockedSources.value.find(row=>row.id===wanted);
+    sourceLookupError.value=blocked
+      ? `${blocked.blocked_message||'该源模型当前不可转换'}${blocked.blocked_action?`；${blocked.blocked_action}`:''}`
+      : '指定的源模型版本没有可转换的模型文件，请选择其他源模型，或回到算法库检查该版本产物。';
+    return;
+  }
+  if(!sourceId.value||!sources.value.some(row=>row.id===sourceId.value))sourceId.value=sources.value[0]?.id||'';
+}
+async function retrySources(){
+  if(reads.busy.sources)return;
+  sourceLookupError.value='';
+  await readSources();
+  if(controller.signal.aborted||!sourceLoaded.value||sourceError.value)return;
+  chooseLoadedSource();
+}
 watch(targetId,()=>{vendorId.value='';chipId.value='';resourceId.value='';precision.value='';precisionEdited.value=false;advanced.value={};confirmed.value=false});
 watch(vendorId,()=>{chipId.value='';precision.value='';precisionEdited.value=false;confirmed.value=false;resetAdvanced()});
 watch(chipId,()=>{precision.value='';precisionEdited.value=false;confirmed.value=false});
@@ -341,10 +363,10 @@ watch(formSignature,scheduleResolve);
     </div>
    </section>
    <el-alert v-if="journalError" :title="journalError" type="warning" :closable="false"/>
-   <el-alert v-if="error" :title="error" type="error" :closable="false"/>
-   <el-alert v-if="notice&&!pending" :title="notice" type="info" :closable="false"/>
-   <el-alert v-for="area in (['catalog','resources','sources'] as const)" v-show="reads.errors[area]" :key="area"
-    :title="reads.errors[area]" type="error" :closable="false"/>
+    <el-alert v-if="error" :title="error" type="error" :closable="false"/>
+    <el-alert v-if="notice&&!pending" :title="notice" type="info" :closable="false"/>
+    <el-alert v-for="area in (['catalog','resources'] as const)" v-show="reads.errors[area]" :key="area"
+      :title="reads.errors[area]" type="error" :closable="false"/>
    <el-alert v-if="catalogIncomplete" title="当前缺少可用的厂商或芯片配置" type="warning" :closable="false">
     请在模型转换环境中配置厂商、芯片与 SDK。
    </el-alert>
@@ -352,10 +374,18 @@ watch(formSignature,scheduleResolve);
     <div class="conversion-fields">
      <section aria-label="源模型">
       <h3><el-icon><Document/></el-icon>源模型</h3>
-      <el-skeleton v-if="sourceLoading" :rows="1" animated/>
+      <el-alert v-if="sourceLookupError" class="conversion-source-lookup-error" :title="sourceLookupError" type="error" :closable="false" show-icon/>
+      <div v-if="sourceLoading" class="conversion-source-loading" role="status">
+       <el-skeleton :rows="1" animated/>
+       <span>正在读取源模型…</span>
+      </div>
+      <div v-else-if="sourceError" class="conversion-source-read-error" role="alert">
+       <div><strong>{{ sourceErrorTitle }}</strong><p>{{ sourceError }}</p></div>
+       <el-button :loading="reads.busy.sources" @click="retrySources">重新读取</el-button>
+      </div>
       <label v-else-if="sources.length" class="source-field">
        <span class="sr-only">源模型</span>
-       <el-select v-model="sourceId" filterable aria-label="源模型" placeholder="搜索模型或版本" fit-input-width popper-class="conversion-options">
+       <el-select v-model="sourceId" filterable aria-label="源模型" placeholder="搜索模型或版本" fit-input-width popper-class="conversion-options" @change="sourceLookupError=''">
         <el-option v-for="row in sources" :key="row.id" :label="sourceOptionLabel(row)" :value="row.id">
          <div class="conversion-option" :title="sourceOptionLabel(row)">
           <strong>{{ row.label||row.name||row.id }}</strong>
@@ -364,7 +394,7 @@ watch(formSignature,scheduleResolve);
         </el-option>
        </el-select>
       </label>
-      <p v-else class="conversion-muted">当前项目没有可转换的源模型。</p>
+      <p v-else-if="!sourceLookupError" class="conversion-muted">当前项目没有可转换的源模型。</p>
       <div v-if="blockedForAlgorithm.length" class="conversion-blocked" role="status">
        <strong>部分版本暂不可转换</strong>
        <p v-for="row in blockedForAlgorithm" :key="row.id">
@@ -516,6 +546,14 @@ watch(formSignature,scheduleResolve);
 .conversion-option span,.conversion-muted,.form-grid small { font-size:12px; color:var(--workspace-muted); line-height:1.55; }
 .conversion-blocked { margin:8px 0 0; padding:8px 10px; border:1px solid var(--el-color-warning-light-5); border-radius:8px; background:var(--el-color-warning-light-9); font-size:12px; line-height:1.55; overflow-wrap:anywhere; }
 .conversion-blocked p { margin:4px 0 0; color:var(--workspace-muted); }
+.conversion-source-lookup-error { margin:0 0 10px; }
+.conversion-source-read-error { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:10px 12px; border:1px solid var(--el-color-danger-light-5); border-radius:8px; background:var(--el-color-danger-light-9); }
+.conversion-source-read-error>div { min-width:0; }
+.conversion-source-read-error strong { display:block; font-size:13px; }
+.conversion-source-read-error p { margin:3px 0 0; color:var(--workspace-muted); font-size:12px; line-height:1.55; overflow-wrap:anywhere; }
+.conversion-source-read-error :deep(.el-button) { flex:none; }
+.conversion-source-loading { display:grid; gap:6px; min-width:0; }
+.conversion-source-loading>span { color:var(--workspace-muted); font-size:12px; }
 .conversion-review { padding:16px; background:var(--workspace-page,#f7f8fa); border:1px solid var(--workspace-line); border-radius:12px; min-width:0; }
 .conversion-source { display:grid; gap:4px; padding-bottom:12px; border-bottom:1px solid var(--workspace-line); overflow-wrap:anywhere; }
 .conversion-source small,.conversion-source span { color:var(--workspace-muted); font-size:12px; }
