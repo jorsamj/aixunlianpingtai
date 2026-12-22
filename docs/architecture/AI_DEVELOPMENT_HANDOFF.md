@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-22 · V4 B3 第4项入口映射补证（42.24.601，不升版，仅测试/文档）
+
+- `overview-tabs.spec.mjs` 原真实 Chrome 用例补两段：质量中心“场景实测任务”到 Vue `scenario-validation` 且“新建场景检测”可见并返回；“母模型评测”到 `/quality/mother-model-evaluations` 的“评测历史”并返回。连同高级评测、质量概览与智能审计入口，已在 `V4_REMEDIATION_MATRIX_20261222.md` 建表。真实 Chrome 1 passed（13.4s），截图/输出在 `artifacts/test-runs/20261222-v4-b3-quality-map/`。
+- 仅改测试台账，不升版；标签审计/清洗治理完整点击链、高级评测内部真实操作与本轮截图仍属待续。未做任何推送/CI/凭据/网络尝试。
+- 最新本地 HEAD 以本轮最终日志为准（测试/文档提交后）；认证恢复前统一正常快进推送。
+
 ## 2026-12-22 · V4 B3 第4项返修：高级评测原入口恢复（42.24.601，本地）
 
 - **差异修复**：`QualityCentre.vue` 头部加“高级评测”链接，目标为 `legacyUrl(projectId,'质量中心') + &quality_tab=advanced`；既有 `static/modules/vue-app-handoff.js` 只在合法 handoff、受信任项目与目标页就绪后调用原 `setQualityCenterTab411('advanced')`，缺 Owner fail-closed；原旧页面返回链接回 `/app/#/projects/:id/quality`。不改高级评测自身业务 Owner、API、冻结 Test/GT 权限，不新增入口名/不放宽 handoff 白名单。
