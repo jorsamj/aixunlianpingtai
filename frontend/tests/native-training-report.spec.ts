@@ -252,6 +252,10 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   await expect(samplesPanel).toContainText('评测图片数');
   await expect(samplesPanel).toContainText('已记录误差样本');
   await page.screenshot({path:info.outputPath('vue-report-samples-1280x720.png'),animations:'disabled'});
+  await samplesPanel.getByRole('button',{name:'查看 FP 误检样本',exact:true}).click();
+  await expect(page.locator('.evaluation-filters .el-select').first()).toContainText('FP 误检');
+  await expect(page.getByRole('button',{name:'复核样本',exact:true}).first()).toBeVisible();
+  await expect(page).toHaveURL(/report_tab=evaluation.*view=samples.*issue=fp/);
   await page.getByRole('button',{name:'训练概况',exact:true}).click();
   await page.getByText('冻结样本分布与完整技术证据',{exact:true}).click();
   for(const [label,value] of [['请求配置','4'],['实际执行参数','0'],['历史参数（来源未标注）','16']]){
