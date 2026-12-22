@@ -1,5 +1,12 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 CI 返修：素材卡动作可达性与训练失败诊断断言（2026-12-22，42.24.599）
+
+- **保持一致**：保留素材卡默认简洁、悬停显露、键盘焦点/已选态显露、卡片不跳动、完整标注/更多/删除入口，以及原删除计划、未知回执、失败恢复、Task/GT/存储安全合同；训练详情失败首屏中文原因、下一步、未知兜底及技术诊断原始错误完整可见合同不变。
+- **发现差异并修正（P0）**：CI Frontend Runtime Stabilization 失败三个 `real-material-delete` 场景，根因是自动化点击前未走真实鼠标悬停，隐藏动作容器 `pointer-events:none` 被 `material-card-meta` 拦截。保留桌面 hover-capable 默认隐藏，但将隐藏规则置于 `@media (hover:hover)`；触屏/无 hover 设备默认可达。测试改为显式 hover（并含焦点保留已显露的合法状态），继续覆盖未知回执、503 恢复与存储失败不重复创建；另补键盘 focus→Enter 显露与 CDP touch/hover:none 断言，未用 force click、跳过或放宽容错。`4ee052b94`。
+- **发现差异并修正（P1）**：CI 的 `training-tasks-native.spec.ts:250` 仍要求旧首屏原始 `final validation failed`，与已授权 V4 #14 中文化冲突；确认产品无能力丢失后更新断言：首屏显示“训练执行异常”及下一步、不泄露 raw；切到「日志与诊断」展开「技术诊断」仍见完整 raw，原恢复资格/重验证仅一次 POST 等断言保留。`6e99a4f46`。
+- **本地验证边界**：真实 Chrome 隔离 HTTP：`real-material-delete` 三个失败场景均 passed（2 passed 43.6s + 复跑剩余 1 passed 24.0s）；`experience-r2-material` hover+keyboard 1 passed（15.0s）；`vue-material-filter-visual` 包含 CDP 触屏 emulation 1 passed（24.0s）；`training-tasks-native` 目标用例 1 passed（5.3s）。均 `LOCALLY_VERIFIED`，独立目视 `VISUAL_NOT_VERIFIED`；CI 以精确新 SHA 单查为准。
+
 ## V4 B3 阶段：失败刷新后的总览指标陈旧标注（2026-12-22，42.24.599）
 
 - **保持一致**：总览指标来源、项目作用域、已成功快照保留和刷新失败恢复、后端接口与权限未改。

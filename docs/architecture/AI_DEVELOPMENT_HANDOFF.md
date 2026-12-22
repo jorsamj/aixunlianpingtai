@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-22 · V4 CI 返修（42.24.599，无版本升版；4ee052b94 / 6e99a4f46）
+
+- **CI 证据**：GPT 指挥官独立核验 695c0d4e9 的 Frontend Runtime Stabilization Run 51057652677 为 18/19 Push 成功、1 失败；Job 157658100997 三例 `real-material-delete` 点击更多操作被 `.material-card-meta` 拦截；Job 157658100866 `training-tasks-native` 旧断言要求首屏 raw `final validation failed`。已读取真实 Job 日志。
+- **P0 `4ee052b94`**：`MaterialLibrary.vue` 将卡名/动作隐藏规则限定在 `@media (hover:hover)`，触屏/无 hover 默认可达；桌面维持默认隐藏 hover/focus/selected 显露、不跳动。`real-material-delete.spec.mjs` 显式走默认隐藏→悬停显露→点击，并保留焦点保留已显露合法状态；`experience-r2-material` 补 move-out→focus→Enter 键盘断言；`vue-material-filter-visual` 用 touch emulation 验证 hover:none 默认可点。禁 force click/放宽断言/增超时。真实 Chrome 隔离结果：real-material-delete 三场景 2 passed + 复跑 1 passed（24.0s），experience 1 passed（15.0s），vue-material 1 passed（24.0s）。
+- **P1 `6e99a4f46`**：确认旧测试与 V4 #14 中文首屏指定交互冲突，更新 `frontend/tests/training-tasks-native.spec.ts`：首屏须有“训练执行异常”与下一步且不含 raw，切日志诊断并展开技术诊断仍见 raw；不删恢复资格/仅原 POST 次等断言。`--grep "native training recovery posts only"` 1 passed（5.3s）。
+- **状态/接续**：`VERSION.txt=42.24.599` 未改；两独立提交已本地验证，待集中 push。推送后按最终准确 SHA 单查一次；后续继续 B2#16 连续操作、B3余项及 C/D/E。`VISUAL_NOT_VERIFIED` 由 GPT 项目指挥官独立目视、用户最终认可。
+
 ## 2026-12-22 · V4 B3 总览刷新失败陈旧标注（42.24.599）
 
 - **B3 #1 增量**：`Overview.vue` 在 `core&&reads.errors.core` 时显示 role=status 的“以下为最近一次成功读取的指标；当前刷新失败，不代表最新值。”；恢复后消失。未改服务端、指标来源、项目作用域、旧成功快照保留逻辑。
