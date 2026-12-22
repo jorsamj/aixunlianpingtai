@@ -16,7 +16,6 @@ import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
 import AlgorithmActionsMenu from '../components/AlgorithmActionsMenu.vue';
 import OverflowActionMenu from '../components/OverflowActionMenu.vue';
 import WorkspaceStatus, {type StatusTone} from '../components/WorkspaceStatus.vue';
-import WorkspacePageActions from '../components/WorkspacePageActions.vue';
 import ChanglianSyncDialog from './ChanglianSyncDialog.vue';
 import {request} from './http';
 import {useWorkspace} from './main';
@@ -557,13 +556,19 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
 },{immediate:true});
 </script>
 <template><section class="algorithm-library" aria-label="算法库卡片管理">
-  <WorkspacePageActions>
-   <el-button class="workspace-action-secondary sync-library-action" :icon="Refresh"
-    :class="{'sync-spinning':sync.syncActive.value}" @click="syncDialog=true">
-    {{sync.syncActive.value?'同步畅联云 · 正在同步':'同步畅联云'}}
-   </el-button>
-   <el-button type="primary" :disabled="unconfirmed" @click="edit()">新增算法</el-button>
-  </WorkspacePageActions>
+  <header class="algorithm-library-heading">
+   <div class="algorithm-library-title">
+    <h2>算法库</h2>
+    <p>管理算法卡片、版本与训练入口</p>
+   </div>
+   <div class="algorithm-toolbar">
+    <el-button class="workspace-action-secondary sync-library-action" :icon="Refresh"
+     :class="{'sync-spinning':sync.syncActive.value}" @click="syncDialog=true">
+     {{sync.syncActive.value?'同步畅联云 · 正在同步':'同步畅联云'}}
+    </el-button>
+    <el-button type="primary" :disabled="unconfirmed" @click="edit()">新增算法</el-button>
+   </div>
+  </header>
  <el-alert v-if="lifecycleStorageProblem" title="版本操作待核记录无法读取，请核对原记录。" type="error" :closable="false"/>
  <el-alert v-if="lifecyclePending && !lifecycleTarget" title="版本操作待核对。" type="warning" :closable="false">
   <el-button @click="lifecycleTarget=lifecyclePending">核对版本操作</el-button>
@@ -815,6 +820,10 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
 
 <style scoped>
 .algorithm-library { padding-block-end:var(--ui-space-6); }
+.algorithm-library-heading{display:flex;align-items:center;justify-content:space-between;gap:var(--ui-space-4);margin-block-end:var(--ui-space-4);flex-wrap:wrap}
+.algorithm-library-title{min-width:0}
+.algorithm-library-title h2{margin:0;font-size:var(--ui-font-heading);line-height:1.3;font-weight:var(--ui-weight-heading)}
+.algorithm-library-title p{margin:4px 0 0;color:var(--ui-text-secondary);font-size:var(--ui-font-secondary);line-height:1.5}
 .algorithm-toolbar { display:flex;flex:none;flex-wrap:wrap;justify-content:flex-end;gap:var(--ui-space-2); }
 .algorithm-toolbar .el-button + .el-button { margin: 0; }
 .sync-spinning .el-icon { animation:algorithm-sync-spin 1.4s linear infinite; }
