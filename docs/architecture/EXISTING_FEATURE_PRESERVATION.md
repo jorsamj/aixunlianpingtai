@@ -1,5 +1,12 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 C7/U4 公共页头：单合法项目收起冗余选择器（2026-12-23，42.24.605）
+
+- **保持一致**：项目身份、当前路由、`projectChange` 切换、多项目下拉及无权限/未列出路由重定向保持；所有项目请求仍用原 `projectId`，未改 API 或会话 Owner。全局顶栏只保留应用级上下文。
+- **发现差异并修正**：`App.vue` 仅当读取完成、非 `checking`、非 `invalidated`、无访问失败且服务端项目列表恰好1个并与当前路由一致时，显示带文件夹图标的静态项目身份（`role=status`、aria-label当前项目、title全名）替代 `<el-select>`；加载中、访问失败、多项目、空/无权限保留原选择器与原错误展示。访问重查失败时不清空原项目名，成功后清除错误并恢复单空间收起；其他全局头部控件不变。
+- **本地验证**：真实 Chrome 隔离 HTTP：C8 同一用例验证单项目显示静态身份、无当前项目 combobox，原有筛选/按压/动效断言仍 1 passed（6.4s）；既有 storage-import 隔离用例改读项目身份后 1 passed（14.0s）；既有双项目“切换项目中止旧读取并拒绝未列出项目”1 passed（4.6s）。`npm run build --prefix frontend` 通过。证据 `artifacts/test-runs/20261223-v4-c7-single-project/`、`...-storage/`、`...-multi-project/`。
+- **尚未核实**：加载中/重查失败的视觉截图和与无权限的独立连续用例未单独补；`VISUAL_NOT_VERIFIED`。C6 算法页头与 C9 继续。
+
 ## V4 U1–U3 公共控件首样板：按钮动效与按压状态（2026-12-23，42.24.604）
 
 - **保持一致**：不改任何业务绑定、提交保护、API/权限/任务 Owner；沿用现有 `--ui-primary*`/`--ui-action-*`/`--ui-motion-*` 语义变量。未大范围替换 Element Plus 控件，未改页面职责或入口。

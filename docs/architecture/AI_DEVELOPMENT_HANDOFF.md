@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 C7/U4 单合法项目收起顶栏选择器（42.24.605，本地）
+
+- `App.vue`新增 `singleProject`：仅在 store.checking=false、invalidated=false、accessUnavailable=false、projects.length===1且id===当前路由 projectId时显示 `.project-identity`（FolderOpened + role=status + aria-label当前项目 + title全名）替代选择器；invalidate/失败/多项目保持原选择器。新增 accessUnavailable 状态，刷新访问失败置true、成功清错误并置false；项目请求/切换/权限路由未改。`style.css`补静态身份截断样式。
+- 验证：`app-shell` C8用例加入单项目断言 1 passed（6.4s）；`storage-import` 原用例改读 `.project-identity` 1 passed（14.0s）；既有双项目切换中止用例 1 passed（4.6s）；npm build通过。证据 `artifacts/test-runs/20261223-v4-c7-single-project/`、`...-storage/`、`...-multi-project/`。
+- **未完成/接续**：加载中/访问失败独立截图、C6页头/C9信息弹窗、UX U4其余刷新/WorkspacePageActions 全量、C其余/D/E；`VERSION.txt=42.24.605` 本地，不尝试推送/CI。视觉待 GPT/用户。
+
 ## 2026-12-23 · V4 UX 专项 U1–U3 公共按钮/动效首样板（42.24.604，本地）
 
 - **已改**：`frontend/src/styles/workspace-controls.css` 公共 `.el-button` 过渡(140ms色/阴影,80ms filter)、active亮度97%+inset shadow、主按钮轻外影/hover更柔阴影、次按钮白底细边并加 hover淡蓝/active深一档；`dialog-fade-*`/`el-drawer-fade-*`使用已有 `--ui-motion-enter`(200ms) 与 `--ui-motion-fast`(140ms)，reduced-motion下按钮0ms。未改产品业务/默认/权限。
