@@ -89,9 +89,11 @@ test('storage import wizard scans, maps and confirms through the real API contra
  await expect(dialog.locator('.si-facts > div').filter({hasText:'已扫描'}).locator('dd')).toHaveText('12');
  await expect(dialog).toContainText('可导入');
  await expect(dialog.locator('.si-facts > div').filter({hasText:'可导入'}).locator('dd')).toHaveText('10');
- await expect(dialog.getByText('外部类别映射',{exact:true})).toBeVisible();
- await expect(dialog).toContainText('fire');
- await expect(dialog.locator('.si-mapping-row .el-select')).toContainText('fire');
+  await expect(dialog.getByText('外部类别映射',{exact:true})).toBeVisible();
+  await expect(dialog).toContainText('fire');
+  await dialog.locator('.si-mapping-row .el-select').click();
+  await page.getByRole('option',{name:'fire',exact:true}).click();
+  await expect(dialog.locator('.si-mapping-row .el-select')).toContainText('fire');
  await page.setViewportSize({width:1440,height:900});
  await page.screenshot({path:'../test-results/vue-catalog/storage-import-1440x900.png',animations:'disabled'});
  await page.screenshot({path:info.outputPath('storage-import-awaiting-confirmation.png'),animations:'disabled'});
@@ -173,9 +175,11 @@ test('storage import wizard scans, maps and confirms through the real API contra
  await page.screenshot({path:info.outputPath('storage-import-recovered-original-task.png'),animations:'disabled'});
  taskState='AWAITING_CONFIRMATION';
  await expect(restoredDialog.getByText('待确认',{exact:true})).toBeVisible({timeout:5000});
- expect(writes).toHaveLength(writesBeforeReload);
- await expect(restoredDialog.getByText('外部类别映射',{exact:true})).toBeVisible();
- await expect(restoredDialog.locator('.si-mapping-row .el-select')).toContainText('fire');
+  expect(writes).toHaveLength(writesBeforeReload);
+  await expect(restoredDialog.getByText('外部类别映射',{exact:true})).toBeVisible();
+  await restoredDialog.locator('.si-mapping-row .el-select').click();
+  await page.getByRole('option',{name:'fire',exact:true}).click();
+  await expect(restoredDialog.locator('.si-mapping-row .el-select')).toContainText('fire');
  const restoredConfirm=restoredDialog.getByRole('button',{name:'确认建立索引',exact:true});
  await expect(restoredConfirm).toBeDisabled();
  await restoredDialog.locator('.si-quality .el-checkbox').click();
@@ -212,6 +216,105 @@ test('storage import wizard scans, maps and confirms through the real API contra
  expect(scans[2].taskId).toBe('task-3');
  expect(writes.at(-1)).toBe('POST /api/v61/projects/p/storage-imports/scan');
  info.annotations.push({type:'runtime-evidence',description:'real Chrome (channel chrome, single worker); storage import API responses are isolated page.route fixtures'});
+});
+
+test('storage import recovery loads project labels for worker to person mapping and can re-query after label read failure',async({page})=>{
+ await page.route('**/app/**',route=>{
+  const name=new URL(route.request().url()).pathname.slice('/app/'.length)||'index.html';
+  return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'});
+ });
+ const actorKey=String(JSON.stringify(['','隔离用户']));
+ await page.addInitScript(({key})=>sessionStorage.setItem(key,JSON.stringify({version:1,task_id:'task-worker'})),{
+  key:'storage-import-recovery:v1:'+JSON.stringify([actorKey,'p']),
+ });
+ const taskReads:string[]=[],writes:string[]=[],confirmRequests:{url:string;body:any}[]=[];
+ let taskState='RUNNING',labelReads=0,confirms=0,scans=0;
+ let labelStartedResolve!:()=>void,labelRelease!:()=>void;
+ const labelStarted=new Promise<void>(resolve=>{labelStartedResolve=resolve});
+ const labelGate=new Promise<void>(resolve=>{labelRelease=resolve});
+ const task=(state:string)=>({
+  task_id:'task-worker',project_id:'p',kind:'MATERIAL_IMPORT',status:state,
+  stage:state==='AWAITING_CONFIRMATION'?'awaiting_confirmation':state==='SUCCEEDED'?'done':'scanning',progress:state==='AWAITING_CONFIRMATION'?0.45:state==='SUCCEEDED'?1:0.4,error:null,
+  metrics:{scanned_files:12,importable_images:10,duplicates:2},
+  result:state==='AWAITING_CONFIRMATION'
+   ?{quality:{boxes:37,annotation_status:{annotated:11,confirmed_empty:1}},external_classes:[{class_id:0,name:'worker',count:9}]}
+   :state==='SUCCEEDED'?{imported:5}:{},
+ });
+ await page.route('**/api/**',async route=>{
+  const path=new URL(route.request().url()).pathname,method=route.request().method();
+  if(!['GET','HEAD'].includes(method))writes.push(method+' '+path);
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'}]});
+  if(path==='/api/v61/storage-sources')return route.fulfill({json:{items:[{id:'local-1',name:'本地素材盘',type:'local',enabled:true,config:{},health_status:'HEALTHY',is_default:true,secret_configured:false}]}});
+  if(path==='/api/v12/projects/p/labels'){
+   labelReads+=1;
+   if(labelReads===1){
+    labelStartedResolve();
+    await labelGate;
+    return route.fulfill({status:503,json:{detail:'隔离模拟：平台标签暂不可读'}});
+   }
+   return route.fulfill({json:{items:[{code:'person',status:'active'},{code:'worker',status:'inactive'}]}});
+  }
+  if(path==='/api/v61/projects/p/storage-imports/scan'&&method==='POST'){scans+=1;return route.fulfill({status:500,json:{detail:'不应发起新扫描'}});}
+  if(path==='/api/v61/projects/p/storage-imports/task-worker/confirm'&&method==='POST'){
+   confirms+=1;confirmRequests.push({url:path,body:route.request().postDataJSON()});taskState='RUNNING';
+   return route.fulfill({status:202,json:task('RUNNING')});
+  }
+  if(path==='/api/v61/projects/p/storage-imports/task-worker'&&method==='GET'){
+   taskReads.push('p/task-worker');
+   return route.fulfill({json:task(taskState)});
+  }
+  return route.fulfill({json:{ok:true,items:[]}});
+ });
+ await page.goto('/app/#/projects/p/storage?section=imports');
+ const view=page.getByRole('button',{name:'查看原导入任务',exact:true});
+ const dialog=page.getByRole('dialog',{name:'从存储导入素材'});
+ await expect(view).toBeVisible();
+ await view.click();
+ await expect(dialog.locator('.si-recovery-identity')).toContainText('task-worker');
+ await expect(dialog.getByText('扫描中',{exact:true})).toBeVisible();
+ expect(labelReads).toBe(0);
+ taskState='AWAITING_CONFIRMATION';
+ await labelStarted;
+ await expect(dialog.getByText('正在读取当前项目的平台标签…',{exact:true})).toBeVisible();
+ const confirmButton=dialog.getByRole('button',{name:'确认建立索引',exact:true});
+ await expect(confirmButton).toBeDisabled();
+ labelRelease();
+ await expect(dialog.getByText('平台标签读取失败：隔离模拟：平台标签暂不可读；请重新查询原任务后重试。',{exact:true})).toBeVisible();
+ expect(labelReads).toBe(1);
+ expect(confirms).toBe(0);
+ await expect(confirmButton).toBeDisabled();
+ const retry=dialog.getByRole('button',{name:'再次查询原任务',exact:true});
+ await expect(retry).toBeEnabled();
+ await retry.click();
+ await expect.poll(()=>labelReads).toBe(2);
+ await expect(dialog.getByText('平台标签读取失败',{exact:false})).toHaveCount(0);
+ const mappingSelect=dialog.locator('.si-mapping-row .el-select');
+ await expect(mappingSelect).toBeVisible();
+ await expect(mappingSelect).not.toContainText('worker');
+ await expect(mappingSelect).toContainText('选择平台标签');
+ await expect(confirmButton).toBeDisabled();
+ await mappingSelect.click();
+ await expect(page.getByRole('option',{name:'worker',exact:true})).toHaveCount(0);
+ await page.getByRole('option',{name:'person',exact:true}).click();
+ await expect(mappingSelect).toContainText('person');
+ await expect(confirmButton).toBeDisabled();
+ await dialog.locator('.si-quality .el-checkbox').click();
+ await expect(dialog.locator('.si-quality .el-checkbox')).toHaveClass(/is-checked/);
+ await expect(confirmButton).toBeEnabled();
+ expect(confirms).toBe(0);
+ await confirmButton.click();
+ await expect.poll(()=>confirms).toBe(1);
+ expect(confirms).toBe(1);
+ expect(confirmRequests).toEqual([{url:'/api/v61/projects/p/storage-imports/task-worker/confirm',body:{label_mapping:{'0':'person'},accept_quality_report:true}}]);
+ expect(writes).toEqual(['POST /api/v61/projects/p/storage-imports/task-worker/confirm']);
+ expect(scans).toBe(0);
+ expect(labelReads).toBe(2);
+ expect(taskReads.length).toBeGreaterThanOrEqual(3);
+ expect(taskReads.every(row=>row==='p/task-worker')).toBe(true);
+ taskState='SUCCEEDED';
+ await expect(dialog.getByText('已完成',{exact:true})).toBeVisible({timeout:5000});
+ await expect(dialog.getByText(/素材索引已建立：5 条/)).toBeVisible();
 });
 
 test('storage import recovery retries the same original task after a failed GET and discards a mismatched response',async({page})=>{

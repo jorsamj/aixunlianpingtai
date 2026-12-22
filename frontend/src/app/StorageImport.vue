@@ -48,7 +48,9 @@
         </section>
         <section v-if="canConfirm && classes.length" class="si-mapping">
           <h4>外部类别映射</h4>
-          <p v-if="!mappingReady" class="si-error">外部类别未映射到平台标签，不能建立索引。</p>
+          <p v-if="labelLoading" class="si-hint">正在读取当前项目的平台标签…</p>
+          <p v-else-if="labelError" class="si-error">{{ labelError }}</p>
+          <p v-else-if="!mappingReady" class="si-error">外部类别未映射到平台标签，不能建立索引。</p>
           <div v-for="row in classes" :key="row.class_id ?? row.name" class="si-mapping-row">
             <span :title="String(row.name || row.class_id)">{{ row.name || row.class_id }}<small v-if="row.count !== undefined"> · {{ row.count }} 条</small></span>
             <el-select v-model="mapping[String(row.class_id ?? row.name)]" filterable clearable placeholder="选择平台标签">
@@ -79,12 +81,12 @@ const task=ref<Record<string, any>|null>(null),error=ref(''),notice=ref(''),reco
 const scanning=ref(false),confirming=ref(false),polling=ref(false),recoveryChecking=ref(false),acceptQuality=ref(false);
 const recoveryId=ref(''),recoverySettled=ref(false);
 const mapping=reactive<Record<string,string>>({});
-const labels=ref<{code:string}[]>([]);
+const labels=ref<{code:string}[]>([]),labelsLoaded=ref(false),labelLoading=ref(false),labelError=ref('');
 let timer:number|undefined;
 let generation=0;
 let controller:AbortController|undefined;
 const enabledSources=computed(()=>props.sources.filter(row=>row.enabled!==false));
-const running=computed(()=>scanning.value||confirming.value||polling.value||recoveryChecking.value);
+const running=computed(()=>scanning.value||confirming.value||polling.value||recoveryChecking.value||labelLoading.value);
 const status=computed(()=>String(task.value?.status||'').toUpperCase());
 const terminal=computed(()=>['SUCCEEDED','PARTIAL_SUCCESS','FAILED','CANCELLED','BLOCKED_BY_ENVIRONMENT'].includes(status.value));
 const canConfirm=computed(()=>status.value==='AWAITING_CONFIRMATION');
@@ -93,7 +95,15 @@ const metrics=computed<Record<string, any>>(()=>({...((task.value?.metrics as Re
 const quality=computed<Record<string, any>|null>(()=>{const value=(task.value?.result as Record<string, any>|undefined)?.quality;return value&&typeof value==='object'?value:null});
 const hasQuality=computed(()=>Boolean(quality.value));
 const classes=computed<Record<string, any>[]>(()=>{const rows=(task.value?.result as Record<string, any>|undefined)?.external_classes;return Array.isArray(rows)?rows.filter(row=>row&&typeof row==='object'):[]});
-const mappingReady=computed(()=>classes.value.every(row=>String(mapping[String(row.class_id ?? row.name)]||'').trim()));
+const validLabelCodes=computed(()=>new Set(labels.value.map(row=>row.code)));
+const mappingReady=computed(()=>{
+  if(!classes.value.length)return true;
+  if(labelLoading.value||labelError.value||!labelsLoaded.value)return false;
+  return classes.value.every(row=>{
+    const code=String(mapping[String(row.class_id ?? row.name)]||'').trim();
+    return !!code&&validLabelCodes.value.has(code);
+  });
+});
 const statusLabel=computed(()=>({QUEUED:'排队中',RUNNING:'扫描中',AWAITING_CONFIRMATION:'待确认',SUCCEEDED:'已完成',PARTIAL_SUCCESS:'部分完成',FAILED:'失败',CANCELLED:'已取消',BLOCKED_BY_ENVIRONMENT:'环境阻塞'}[status.value]||status.value||'未提供'));
 const stageNames:Record<string,string>={
   queued:'排队',scanning:'扫描文件',awaiting_confirmation:'核对映射',importing:'建立索引',done:'结束',
@@ -117,22 +127,37 @@ function count(...keys:string[]){
 function clearMappings(){for(const key of Object.keys(mapping))delete mapping[key]}
 function stopPolling(){if(timer!==undefined){window.clearTimeout(timer);timer=undefined}polling.value=false}
 function abortRead(){if(controller){controller.abort();controller=undefined}}
-function cancelReads(){generation+=1;stopPolling();abortRead();recoveryChecking.value=false}
+function cancelReads(){generation+=1;stopPolling();abortRead();recoveryChecking.value=false;labelLoading.value=false}
 function freshSignal(){abortRead();controller=new AbortController();return controller.signal}
 function close(value=false){cancelReads();emit('update:modelValue',value)}
 function reset(){
   cancelReads();task.value=null;error.value='';notice.value='';recoveryWarning.value='';recoveryId.value='';recoverySettled.value=false;acceptQuality.value=false;scanning.value=false;confirming.value=false;recoveryChecking.value=false;
+  labels.value=[];labelsLoaded.value=false;labelError.value='';
   clearMappings();
 }
 async function loadLabels(fromGeneration=generation){
-  if(labels.value.length)return;
+  if(fromGeneration!==generation||labelLoading.value)return false;
+  if(labelsLoaded.value)return true;
   const actor=workspace.actorKey,scopeProject=props.projectId;
+  labelLoading.value=true;labelError.value='';
   try{
-    const result=await request<any>(`/api/v12/projects/${projectPath()}/labels`);
-    if(fromGeneration!==generation||workspace.actorKey!==actor||props.projectId!==scopeProject)return;
+    const result=await request<any>(`/api/v12/projects/${projectPath()}/labels`,{signal:freshSignal(),cache:'no-store'});
+    if(fromGeneration!==generation||workspace.actorKey!==actor||props.projectId!==scopeProject)return false;
     const rows=result?.project?.labels??result?.items??result?.labels??[];
-    labels.value=(Array.isArray(rows)?rows:[]).map((row:any)=>({code:String(typeof row==='string'?row:row?.code||'').trim()})).filter((row:{code:string})=>row.code);
-  }catch{if(fromGeneration===generation&&workspace.actorKey===actor&&props.projectId===scopeProject)labels.value=[]}
+    labels.value=(Array.isArray(rows)?rows:[]).filter((row:any)=>typeof row==='string'||(String(row?.status||'active').trim().toLowerCase()==='active'&&row?.active!==false)).map((row:any)=>({code:String(typeof row==='string'?row:row?.code||'').trim()})).filter((row:{code:string})=>row.code);
+    labelsLoaded.value=true;labelError.value='';return true;
+  }catch(cause){
+    if(fromGeneration===generation&&workspace.actorKey===actor&&props.projectId===scopeProject){
+      labels.value=[];labelsLoaded.value=false;labelError.value=`平台标签读取失败：${(cause as Error).message||String(cause)}；请重新查询原任务后重试。`;
+    }
+    return false;
+  }finally{
+    if(fromGeneration===generation&&workspace.actorKey===actor&&props.projectId===scopeProject)labelLoading.value=false;
+  }
+}
+function maybeLoadLabels(fromGeneration=generation){
+  if(!canConfirm.value||!classes.value.length||labelsLoaded.value||labelLoading.value)return;
+  void loadLabels(fromGeneration);
 }
 function validTask(value:any,expectedId?:string){
   return !!value&&typeof value==='object'&&typeof value.task_id==='string'&&value.task_id.trim().length>0
@@ -150,7 +175,8 @@ function applyTask(value:any,expectedId?:string){
     for(const row of rows){
       if(!row||typeof row!=='object')continue;
       const key=String(row.class_id??row.name);
-      if(!mapping[key])mapping[key]=String(row.platform_code||row.mapped_code||row.name||'');
+      const suggested=String(row.platform_code||row.mapped_code||'').trim();
+      if(!mapping[key]&&suggested)mapping[key]=suggested;
     }
   }
   const nextStatus=String(value.status||'').toUpperCase();
@@ -201,6 +227,7 @@ async function poll(fromGeneration=generation){
     const current=await request<any>(`/api/v61/projects/${projectPath()}/storage-imports/${encodeURIComponent(id)}`,{signal:freshSignal(),cache:'no-store'});
     if(fromGeneration!==generation||workspace.actorKey!==actor||props.projectId!==scopeProject)return;
     applyTask(current,id);
+    maybeLoadLabels(fromGeneration);
   }catch(cause){
     if(fromGeneration!==generation||workspace.actorKey!==actor||props.projectId!==scopeProject)return;
     error.value=`无法核验原导入任务：${(cause as Error).message||String(cause)}`;
@@ -219,6 +246,7 @@ async function queryRecovery(fromGeneration:number,id:string){
     const current=await request<any>(`/api/v61/projects/${projectPath()}/storage-imports/${encodeURIComponent(id)}`,{signal:freshSignal(),cache:'no-store'});
     if(fromGeneration!==generation||workspace.actorKey!==actor||props.projectId!==scopeProject)return;
     applyTask(current,id);
+    maybeLoadLabels(fromGeneration);
     schedule(fromGeneration);
   }catch(cause){
     if(fromGeneration!==generation||workspace.actorKey!==actor||props.projectId!==scopeProject)return;
@@ -257,6 +285,7 @@ async function startScan(){
     if(!created?.task_id)throw new Error('导入任务未返回任务 ID');
     if(!validTask(created,created.task_id))throw new Error('导入任务响应身份不一致，已丢弃本次响应');
     applyTask(created,created.task_id);
+    maybeLoadLabels(fromGeneration);
     recoveryId.value=created.task_id;
     rememberRecovery(created.task_id);
     schedule(fromGeneration);
@@ -268,12 +297,16 @@ async function startScan(){
 }
 async function confirmImport(){
   if(!canConfirm.value||confirming.value)return;
+  if(!mappingReady.value){
+    error.value=labelLoading.value?'正在读取当前项目的平台标签，请稍候。':labelError.value||'外部类别未映射到有效平台标签，不能建立索引。';
+    return;
+  }
   const id=String(task.value?.task_id||''),actor=workspace.actorKey,scopeProject=props.projectId,fromGeneration=generation;
   if(!id)return;
   confirming.value=true;error.value='';
   try{
     const label_mapping:Record<string,string>={};
-    for(const row of classes.value){const key=String(row.class_id??row.name);const code=String(mapping[key]||'').trim();if(!code)throw new Error(`请为外部类别 ${row.name||key} 选择平台标签`);label_mapping[key]=code}
+    for(const row of classes.value){const key=String(row.class_id??row.name);const code=String(mapping[key]||'').trim();if(!code||!validLabelCodes.value.has(code))throw new Error(`请为外部类别 ${row.name||key} 选择有效的平台标签`);label_mapping[key]=code}
     const updated=await request<any>(`/api/v61/projects/${projectPath()}/storage-imports/${encodeURIComponent(id)}/confirm`,{signal:freshSignal(),method:'POST',body:JSON.stringify({label_mapping,accept_quality_report:acceptQuality.value})});
     if(fromGeneration!==generation||workspace.actorKey!==actor||props.projectId!==scopeProject)return;
     applyTask(updated,id);
@@ -290,7 +323,7 @@ watch(()=>props.modelValue,value=>{
   beginDialog();
 },{immediate:true});
 watch(()=>[workspace.actorKey,props.projectId],()=>{
-  labels.value=[];
+  labels.value=[];labelsLoaded.value=false;labelError.value='';labelLoading.value=false;
   if(!props.modelValue){cancelReads();return;}
   reset();
   beginDialog();
