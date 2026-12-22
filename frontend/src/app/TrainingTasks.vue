@@ -12,7 +12,6 @@ import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
 import TaskStatusTag from '../components/TaskStatusTag.vue';
 import OverflowActionMenu from '../components/OverflowActionMenu.vue';
 import TrainingInitializationReceipt from '../components/TrainingInitializationReceipt.vue';
-import WorkspacePageActions from '../components/WorkspacePageActions.vue';
 import {trainingBatchActionEligible} from '../../../static/modules/training-task-runtime.js';
 import {useWorkspace} from './main';
 import {trainingDisplayStatus} from '../../../static/modules/task-runtime-truth.js';
@@ -930,14 +929,18 @@ async function deleteTask(){
 }
 </script>
 <template><section class="training-tasks">
-  <WorkspacePageActions>
+  <header class="training-tasks-heading">
+   <div>
+    <h2>训练任务</h2>
+    <p>查看任务状态、失败原因与恢复入口</p>
+   </div>
    <div class="task-page-actions">
     <el-button type="primary" @click="createAlgorithm='';creating=true">新建训练</el-button>
-    <el-button :aria-pressed="managingLifecycle" :disabled="actionBatchBusy||batchBusy" @click="toggleLifecycleMode">
+    <el-button class="workspace-action-secondary" :aria-pressed="managingLifecycle" :disabled="actionBatchBusy||batchBusy" @click="toggleLifecycleMode">
       {{managingLifecycle?'退出批量':'批量操作'}}
     </el-button>
    </div>
-  </WorkspacePageActions>
+  </header>
 <nav class="training-status-groups" aria-label="训练任务状态分组">
   <button v-for="[key,label] in groups" :key="key" type="button" :aria-pressed="(param('group')||'all')===key" @click="pickGroup(key)">
     {{label}} <span>{{groupCounts?.[key]??'—'}}</span>
@@ -1149,6 +1152,9 @@ async function deleteTask(){
 @media(max-width:600px){:global(.training-workflow-dialog > .el-dialog__body){padding:12px}}
 
 .training-tasks{padding:0}
+.training-tasks-heading{display:flex;align-items:center;justify-content:space-between;gap:var(--ui-space-4);margin-block-end:var(--ui-space-4);flex-wrap:wrap}
+.training-tasks-heading h2{margin:0;font-size:var(--ui-font-heading);line-height:1.3;font-weight:var(--ui-weight-heading)}
+.training-tasks-heading p{margin:4px 0 0;color:var(--ui-text-secondary);font-size:var(--ui-font-secondary);line-height:1.5}
 .detail-toolbar,.detail-section-heading,.detail-actions{display:flex;align-items:center;flex-wrap:wrap;gap:var(--ui-space-2)}
 .detail-toolbar{justify-content:space-between;gap:var(--ui-space-3)}
 .detail-secondary{display:flex;align-items:center;flex-wrap:wrap;gap:var(--ui-space-2)}

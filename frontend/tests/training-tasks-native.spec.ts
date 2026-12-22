@@ -134,7 +134,7 @@ test('native training tasks preserve cursor, detail identity and cancellation tr
 });
 
 
-test('native training stop requires confirmation and never reports CANCEL_REQUESTED as cancelled', async ({page}) => {
+test('native training stop requires confirmation and never reports CANCEL_REQUESTED as cancelled', async ({page}, info) => {
   const task = {project_id:'p',task_id:'t',kind:'TRAINING',status:'RUNNING',phase:'training',progress_percent:40};
   let stops = 0;
   await page.route('**/app/**', route => {
@@ -161,6 +161,15 @@ test('native training stop requires confirmation and never reports CANCEL_REQUES
     if(path.endsWith('/jobs/t/log'))return route.fulfill({contentType:'text/plain',body:''});
     return route.fulfill({status:404,json:{detail:'unhandled'}});
   });
+  await page.setViewportSize({width:1440,height:900});
+  await page.goto('/app/#/projects/p/training/tasks');
+  const tasksHeading=page.locator('.training-tasks-heading');
+  await expect(tasksHeading.getByRole('heading',{name:'训练任务',exact:true})).toBeVisible();
+  await expect(tasksHeading.getByRole('button',{name:'新建训练',exact:true})).toBeVisible();
+  await expect(tasksHeading.getByRole('button',{name:/批量操作|退出批量/})).toBeVisible();
+  await expect(page.locator('#workspace-page-actions .el-button')).toHaveCount(0);
+  await expect(page.getByRole('heading',{name:'训练任务',exact:true})).toHaveCount(1);
+  await page.screenshot({path:info.outputPath('ux-training-local-heading-1440x900.png'),animations:'disabled'});
   await page.goto('/app/#/projects/p/training/tasks?task=t');
   const drawer = page.getByRole('dialog',{name:'任务详情'});
   await expect(drawer.getByRole('button',{name:'停止任务',exact:true})).toBeVisible();
