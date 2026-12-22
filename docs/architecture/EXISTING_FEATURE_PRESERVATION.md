@@ -1,5 +1,12 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 B1 第18项：素材卡有效密度优化（2026-12-23，42.24.610）
+
+- **保持一致**：12 张同夹具卡片同排等宽、全行等高、动作/标注/更多/多选入口、完整文件名 title、键盘/触屏可达、批量底栏与末卡避让、删除/正式标注/Owner 均保留；未改服务端素材/标注字段。
+- **实际整改**：`MaterialLibrary.vue` 将动作从 `.material-card-meta` 第二行移到新的 `.material-card-head`，与文件名同排：名称保持可见并弹性截断，动作桌面透明但保留横向占位防悬停跳动；meta 只留紧凑状态+框数。copy padding 降为6/8/7px、gap2，卡片高度减少不再留动作空行。桌面默认仍不显示动作，hover/focus-within/selected/触屏显隐规则保留。
+- **真实 Chrome 验证**：同 isolated fixture 的 `vue-material-filter-visual` **1 passed（22.9s）**：12卡等宽/等高/无溢出/无 grid 滚动； touchdown identity/menu/clean close 仍过；`experience-r2-material` hover+keyboard **1 passed（14.9s）**；真实删除 `unknown create response...` **1 passed（16.3s）**。匹配的 1440×900 标准密度侧栏展开、第一张同坐标/同宽：改前高266.984px→改后240.484px（减少26.5px，约10%）；宽均222.391px。几何JSON与截图：`artifacts/test-runs/20261223-v4-b1-density/`（改前同夹具 `artifacts/test-runs/20261222-v4-b1/after-filter-visual/`）。
+- **尚未核实**：`VISUAL_NOT_VERIFIED`（改前改后目视）、125/150%缩放和跨浏览器；其他删除/跨页选择场景未全量重跑。无远端操作。
+
 ## V4 B3：总览六指标主次层次（2026-12-23，42.24.609）
 
 - **保持一致**：六项指标原数值、口径、来源、刷新/失败保留/恢复逻辑全部未改；只调整呈现顺序/视觉权重，不新增业务指标。

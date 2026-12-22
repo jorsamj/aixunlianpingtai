@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 B1 第18项素材卡密度优化（42.24.610，本地）
+
+- **实际界面改动**：`MaterialLibrary.vue` 素材卡新增 `.material-card-head` 让完整文件名可见（单行省略+title）并与 `material-card-actions` 同排；动作在桌面 hover-capable 默认仅opacity0/pointer-events none但保留横向占位，hover/focus/selected/touch显露不变；`.material-card-meta`只留标注状态+框数，copy padding/gap压缩，去掉隐藏动作独占一行造成的大空白。无数据/请求/权限/选择/Safe边界修改。
+- **验证**：`vue-material-filter-visual`（真实Chrome/隔离夹具）**1 passed（22.9s）**，12卡等宽等高/无溢出、触屏真实菜单仍过；`experience-r2-material` hover+keyboard **1 passed（14.9s）**；`real-material-delete --grep "unknown create response"` **1 passed（16.3s）**。同标准侧栏展开/1440x900首卡宽222.391不变，高改前266.984→240.484（-26.5px）；证据 `artifacts/test-runs/20261223-v4-b1-density/`。`npm run build --prefix frontend`通过。
+- **接续**：`VERSION.txt=42.24.610`仅本地，未尝试推送/凭据。视觉改前改后待GPT/用户；下一步U4局部刷新/弹窗、B1剩余跨页选择、B2#16连续、其余C/D/E。
+
 ## 2026-12-23 · V4 B3 总览六指标主次层次（42.24.609，本地）
 
 - **已改**：`Overview.vue` metrics数组区分level并调整顺序：核心素材标注进度 [标注率,已标注,素材] 用is-primary（主蓝顶边/浅蓝底/28px数值），辅助库存 [标注框,算法总数,数据集] 用is-secondary（中性顶边/20px）；原值/口径/aria label/刷新逻辑未改。

@@ -79,6 +79,10 @@
 
 - 标注率/已标注/素材为主组（主蓝顶边、浅蓝底、28px数值），标注框/算法总数/数据集为次组（中性、20px）；数值/口径不变。真实 Chrome `overview-tabs` 扩展断言1 passed（13.2s），截图在 `artifacts/test-runs/20261223-v4-b3-overview-hierarchy/`。成功/运行/异常混合数据与跨项目迟到响应仍待。
 
+### 补充：B1 第18项素材卡密度（42.24.610）
+
+- `MaterialLibrary.vue`卡名可见且动作与其同排，状态/框数单独紧凑尾行，去除动作空占整行；桌面默认动作仍 hover/focus/selected/touch 显露，宽度占位保留不跳动。真实 Chrome：`vue-material-filter-visual`1 passed（22.9s，同夹具12卡等高/等宽/无溢出+touch）、`experience-r2-material`1 passed（14.9s）、真实删除未知回执1 passed（16.3s）；改前/改后标准侧栏1440×900首卡宽222.391相同、高266.984→240.484（-26.5px）。证据 `artifacts/test-runs/20261223-v4-b1-density/`；缩略图占比/125%缩放/全部删除场景/独立视觉仍待。
+
 - 测试运行证据仅置 `test-results/`、`artifacts/test-runs/` 等忽略目录；不提交截图、日志或临时数据库。
 - 最终 CI 状态必须在推送后用最终 HEAD 的准确 SHA 单次查询；本条不预写 `CI_PASS`。
 - 自查看图/测量均为功能与几何证据，独立目视仍为 `VISUAL_NOT_VERIFIED`。
