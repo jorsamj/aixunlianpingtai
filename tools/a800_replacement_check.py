@@ -18,7 +18,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-EXPECTED_VERSION = "42.24.605"
+EXPECTED_VERSION = "42.24.606"
 CONTROL_DATABASES = (
     "tasks.sqlite3",
     "storage/storage_sources.sqlite3",
