@@ -618,6 +618,18 @@ const failureDiagnosis=computed(()=>{
   const diagnosis=recovery.value.diagnosis;
   return diagnosis&&typeof diagnosis==='object'?diagnosis:undefined;
 });
+const failureSummary=computed(()=>{
+  if(failureDiagnosis.value?.summary)return failureDiagnosis.value.summary;
+  const copy=task.value?taskFailureCopy(task.value):null;
+  if(copy)return copy.label;
+  return task.value?.error?'训练执行异常':'服务端未提供具体原因。可查看日志及诊断。';
+});
+const failureSuggestion=computed(()=>{
+  if(failureDiagnosis.value?.suggestions?.length)return failureDiagnosis.value.suggestions[0];
+  const copy=task.value?taskFailureCopy(task.value):null;
+  if(copy)return copy.suggestion;
+  return task.value?.error?'查看日志与诊断，核对原始错误后再决定是否重试。':'';
+});
 const recoveryProgress=computed(()=>{
   const current=task.value,truth=recovery.value;
   if(!current||singlePending.value[current.task_id]!=='recover-accepted')return '';
@@ -790,16 +802,21 @@ function progressText(row:TrainingTask){
 function taskTableIssue(row:TrainingTask){
   const raw=String(row.error||'').replace(/\s+/g,' ').trim();
   if(!raw)return '';
-  const known:[RegExp,string][]=[
-    [/no space left on device|\bENOSPC\b|disk(?: is)? full|磁盘空间不足/i,'磁盘空间不足'],
-    [/cuda out of memory|\bOOM\b|out of memory|显存.*不足|内存不足/i,'显存或内存不足'],
-    [/permission denied|\bEACCES\b|\bEPERM\b|not permitted|权限不足|无权限/i,'权限不足'],
-    [/connection refused|connection reset|network is unreachable|fetch failed|连接失败|网络不可达/i,'训练服务连接失败'],
-    [/timed out|\btimeout\b|超时/i,'训练请求超时'],
-    [/training process exited|returncode=|process terminated|exit code|进程退出/i,'训练进程异常退出'],
+  return taskFailureCopy(row)?.label||'执行异常，查看详情核对原文';
+}
+function taskFailureCopy(row:TrainingTask){
+  const raw=String(row.error||'').replace(/\s+/g,' ').trim();
+  if(!raw)return null;
+  const known:[RegExp,string,string][]=[
+    [/no space left on device|\bENOSPC\b|disk(?: is)? full|磁盘空间不足/i,'磁盘空间不足','释放训练磁盘空间后重试，或核对任务恢复资格。'],
+    [/cuda out of memory|\bOOM\b|out of memory|显存.*不足|内存不足/i,'显存或内存不足','降低输入尺寸或批量规模，或改用资源足够的训练设备后重试。'],
+    [/permission denied|\bEACCES\b|\bEPERM\b|not permitted|权限不足|无权限/i,'权限不足','核对运行账号与资源目录权限后重试。'],
+    [/connection refused|connection reset|network is unreachable|fetch failed|连接失败|网络不可达/i,'训练服务连接失败','检查训练服务进程与网络后重试。'],
+    [/timed out|\btimeout\b|超时/i,'训练请求超时','检查训练服务负载后重试，并保留原任务回执。'],
+    [/training process exited|returncode=|process terminated|exit code|进程退出/i,'训练进程异常退出','查看训练日志与诊断，确认异常退出原因后决定是否恢复或重试。'],
   ];
-  for(const [pattern,label] of known)if(pattern.test(raw))return label;
-  return '执行异常，查看详情核对原文';
+  for(const [pattern,label,suggestion] of known)if(pattern.test(raw))return {label,suggestion};
+  return null;
 }
 function detailProgress(row:TrainingTask){
   const progress=row.progress_percent;
@@ -1006,8 +1023,8 @@ async function deleteTask(){
       <div v-if="detailState==='problem'" class="task-problem" role="alert">
         <h3>{{ task.status==='FAILED'?'失败原因':'阻断原因' }}</h3>
         <strong v-if="failureDiagnosis?.title">{{failureDiagnosis.title}}</strong>
-        <p>{{ failureDiagnosis?.summary||task.error||'服务端未提供具体原因。可查看日志及诊断。' }}</p>
-        <p v-if="failureDiagnosis?.suggestions?.length">{{failureDiagnosis.suggestions[0]}}</p>
+        <p>{{ failureSummary }}</p>
+        <p v-if="failureSuggestion">{{failureSuggestion}}</p>
         <small v-if="knownPhase(task)">阶段 · {{ knownPhase(task) }}</small>
       </div>
       <div v-else-if="detailState==='waiting'" class="task-state-context">

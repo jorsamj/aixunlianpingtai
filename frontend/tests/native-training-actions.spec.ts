@@ -171,3 +171,23 @@ test('rejected training lifecycle writes show the server reason and are never au
  await page.waitForTimeout(1200);
  expect(state.writes.filter(row=>row.endsWith('/pause')).length).toBe(1);
 });
+
+test('known training failure detail localizes the reason and keeps raw evidence in technical diagnostics',async({page},info)=>{
+ const raw='ENOSPC: no space left on device, write /isolated/private/training-cache';
+ const state={task:{...base,status:'FAILED',phase:'training',error:raw},writes:[] as string[],recoveryAvailable:false};
+ await assets(page);
+ await mockApi(page,state);
+ await page.goto('/app/#/projects/p/training/tasks?task=t');
+ const drawer=page.getByRole('dialog',{name:'任务详情'});
+ const overview=drawer.getByRole('region',{name:'当前任务状态'});
+ await expect(overview).toContainText('磁盘空间不足');
+ await expect(overview).toContainText('释放训练磁盘空间后重试，或核对任务恢复资格。');
+ await expect(overview).not.toContainText('ENOSPC');
+ await drawer.getByRole('tab',{name:'日志与诊断'}).click();
+ const technical=drawer.getByText(raw,{exact:true});
+ await expect(technical).toBeHidden();
+ await drawer.getByText('技术诊断',{exact:true}).click();
+ await expect(technical).toBeVisible();
+ await expect(drawer).toContainText('磁盘空间不足');
+ await page.screenshot({path:info.outputPath('training-detail-localized-failure-1440x900.png'),animations:'disabled'});
+});
