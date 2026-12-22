@@ -85,6 +85,8 @@ const timingFacts=computed<[string,unknown][]>(()=>{
  ];
 });
 const pane=computed(()=>PANES.includes(query('tab') as typeof PANES[number])?query('tab'):'overview');
+const evaluationVisited=ref(false);
+let paneScrolls:Record<string,number>={};
 // Saved metrics and lineage share one bounded version-detail read per report;
 // it never scans the version history or infers relationships from names. Every
 // value and error is stored with the algorithm/version scope it was read for, so a
@@ -325,10 +327,15 @@ function openIteration(){
 }
 watch(()=>props.embedded?selectedJobId.value:route.path,load,{immediate:true});
 watch(routeKey,()=>{void nextTick(()=>{
+  paneScrolls={};evaluationVisited.value=pane.value==='evaluation';
   if(props.embedded){if(reportScroll.value)reportScroll.value.scrollTop=0}
   else root.value?.scrollIntoView({block:'start'});
 })},{flush:'post'});
-watch(pane,()=>void nextTick(()=>{if(reportScroll.value)reportScroll.value.scrollTop=0}));
+watch(pane,(next,previous)=>{
+  if(reportScroll.value&&previous)paneScrolls[previous]=reportScroll.value.scrollTop;
+  if(next==='evaluation')evaluationVisited.value=true;
+  void nextTick(()=>{if(reportScroll.value)reportScroll.value.scrollTop=paneScrolls[next]||0});
+},{immediate:true});
 </script>
 
 <template>
@@ -359,10 +366,12 @@ watch(pane,()=>void nextTick(()=>{if(reportScroll.value)reportScroll.value.scrol
    <div ref="reportScroll" class="report-scroll">
     <el-alert v-if="reads.errors.version||reads.errors.report" :title="reads.errors.version||reads.errors.report" type="error" :closable="false"/>
     <el-skeleton v-if="reads.busy.version||(reads.busy.report&&!report&&pane!=='evaluation')" :rows="6" animated/>
- <NativeEvaluation v-if="pane==='evaluation'&&canonical" :key="canonical.algorithmId+'/'+canonical.versionId" :project-id="projectId" v-bind="canonical"/>
-    <el-alert v-else-if="report?.state==='NOT_FOUND'&&!canonical"
+    <div v-if="canonical&&evaluationVisited" v-show="pane==='evaluation'" class="report-evaluation-cache">
+      <NativeEvaluation :key="canonical.algorithmId+'/'+canonical.versionId" :project-id="projectId" v-bind="canonical"/>
+    </div>
+    <el-alert v-if="pane!=='evaluation'&&report?.state==='NOT_FOUND'&&!canonical"
       :title="states.NOT_FOUND" :description="report.message" type="info" :closable="false"/>
-    <template v-else-if="report">
+    <template v-if="pane!=='evaluation'&&report">
       <section v-if="pane==='overview'" class="report-panel report-metric-panel" aria-label="核心训练指标">
         <header class="report-metric-head">
           <div><h3>{{ states[report.state]||report.state }}</h3><p v-if="report.result"><span>训练结果：</span><strong>{{completionText(typeof report.result.completion_reason==='string'?report.result.completion_reason:undefined)}}</strong><span> · {{ statusText(typeof report.result.status==='string'?report.result.status:undefined) }}</span></p><p v-else>{{ report.message }}</p><p class="report-source">报告来源：{{ reportSources[report.source||'']||report.source||'未提供' }}</p></div>
@@ -569,6 +578,7 @@ watch(pane,()=>void nextTick(()=>{if(reportScroll.value)reportScroll.value.scrol
 :global(.el-dialog.training-report-dialog > .el-dialog__body){display:flex;flex-direction:column;flex:1 1 auto;min-height:0;overflow:hidden}
 .report-heading{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}.report-heading h2{margin:0;font-size:20px;line-height:1.25}.report-context{margin:0;color:var(--workspace-muted);font-size:12px}.report-context strong{font-weight:600;color:var(--workspace-ink)}
 .report-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.report-actions :deep(.el-input){max-width:190px}.report-actions :deep(.el-button){margin-left:0}.report-tabs{margin:12px 0}
+.report-evaluation-cache{min-width:0}
 .report-metric-panel{background:var(--ui-surface);border:1px solid var(--ui-border-soft);border-radius:var(--ui-radius-panel);padding:16px}
 .report-metric-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap}
 .report-metric-head h3{margin:0;font-size:16px}

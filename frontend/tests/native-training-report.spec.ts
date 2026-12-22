@@ -298,6 +298,28 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   await page.getByRole('option',{name:'低置信度',exact:true}).click();
   await diagnostics;
   await expect(page.getByText('置信度阈值 0.5')).toBeVisible();
+  const evaluationOverview=page.locator('.evaluation-overview');
+  await evaluationOverview.evaluate(node=>node.setAttribute('data-v4-eval-cache-probe','kept'));
+  const reportScroll=page.locator('.report-scroll');
+  const evaluatedScroll=await reportScroll.evaluate(node=>{node.scrollTop=Math.min(120,Math.max(0,node.scrollHeight-node.clientHeight));return node.scrollTop});
+  expect(evaluatedScroll).toBeGreaterThan(0);
+  let evaluationRequests=0;
+  const countEvaluationRequest=(request:any)=>{
+    const url=new URL(request.url());
+    if(request.method()==='GET'&&url.pathname.startsWith(version+'/')&&!url.pathname.endsWith('/review'))evaluationRequests++;
+  };
+  page.on('request',countEvaluationRequest);
+  for(let index=0;index<3;index++){
+    await page.getByRole('button',{name:'训练概况',exact:true}).click();
+    await expect(evaluationOverview).toBeHidden();
+    await page.getByRole('button',{name:'独立评测',exact:true}).click();
+    await expect(evaluationOverview).toBeVisible();
+    await expect(page.getByText('置信度阈值 0.5')).toBeVisible();
+    await expect.poll(()=>reportScroll.evaluate(node=>node.scrollTop)).toBe(evaluatedScroll);
+  }
+  page.off('request',countEvaluationRequest);
+  expect(evaluationRequests).toBe(0);
+  await expect(evaluationOverview).toHaveAttribute('data-v4-eval-cache-probe','kept');
   expect(paths).not.toContain('/api/materials/unsafe.png');
   const reviewButtons=page.getByRole('button',{name:'复核样本',exact:true});
   await expect(reviewButtons).toHaveCount(2);
