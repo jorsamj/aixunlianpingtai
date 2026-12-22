@@ -672,14 +672,15 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
  </div>
  <el-empty v-if="algorithms&&!algorithms.items.length" description="暂无匹配算法"/>
   <div v-if="algorithms" class="pagination"><el-pagination :current-page="appliedFilters.page" :page-size="10" :total="algorithms.total" layout="prev, pager, next" @current-change="paginate"/></div>
-   <el-dialog :model-value="activeLayer==='algorithm'" :title="selectedAlgorithm?.name||'算法详情'" width="min(1180px,calc(100vw - 48px))" align-center append-to-body
+   <el-dialog :model-value="activeLayer==='algorithm'" :title="selectedAlgorithm?.name||'未命名算法'" width="min(1180px,calc(100vw - 48px))" align-center append-to-body
    class="algorithm-detail-dialog" :close-on-click-modal="false" :before-close="finishCloseAlgorithm">
    <section class="algorithm-detail" aria-label="算法详情与版本">
     <div class="algorithm-detail-heading">
-     <p v-if="selectedAlgorithm" class="algorithm-detail-summary">
-      {{ algorithmTypeLabel(selectedAlgorithm.algorithm_type||'') }} · 当前版本 {{ selectedAlgorithm.current_version?.version_name||selectedAlgorithm.current_version_id||'未提供' }} ·
-      模型版本 {{ versions?.total??selectedAlgorithm.version_count??'未提供' }} 个 · 框架 {{ versionFrameworks.join(' / ')||'未提供' }}
-     </p>
+     <div v-if="selectedAlgorithm" class="algorithm-detail-summary" aria-label="算法业务概览">
+      <WorkspaceStatus :tone="algorithmTone(selectedAlgorithm)" :label="algorithmState(selectedAlgorithm)"/>
+      <span>{{ algorithmTypeLabel(selectedAlgorithm.algorithm_type||'') }} · 当前版本 {{ selectedAlgorithm.current_version?.version_name||selectedAlgorithm.current_version_id||'未提供' }} ·
+      模型版本 {{ versions?.total??selectedAlgorithm.version_count??'未提供' }} 个 · 框架 {{ versionFrameworks.join(' / ')||'未提供' }}</span>
+     </div>
      <div v-if="selectedAlgorithm" class="algorithm-toolbar">
       <el-button v-if="selectedAlgorithm.trainable===true" type="primary" @click="router.push(trainingTarget(selected))">训练</el-button>
       <AlgorithmActionsMenu :name="selectedAlgorithm.name" :external="external(selectedAlgorithm)" :edit-disabled="unconfirmed"
@@ -687,7 +688,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
        @remove="catalogOperations={id:selectedAlgorithm.id,name:selectedAlgorithm.name,mode:'deletion'}"/>
      </div>
     </div>
-    <details v-if="selectedAlgorithm" class="algorithm-metadata" open><summary>算法信息</summary>
+    <details v-if="selectedAlgorithm" class="algorithm-metadata"><summary>技术信息</summary>
      <p v-if="selectedAlgorithm.remark" class="algorithm-remark">{{ selectedAlgorithm.remark }}</p>
      <ReadOnlyFacts :fields="algorithmFacts(selectedAlgorithm)"/>
     </details>
@@ -886,7 +887,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
 .algorithm-management-link {margin-inline-end:var(--ui-space-2);}
 .algorithm-detail {margin-block-start:0;padding:0;}
 .algorithm-detail-heading {display:flex;align-items:center;justify-content:space-between;gap:var(--ui-space-3);margin-block:0 var(--ui-space-3);flex-wrap:wrap;}
-.algorithm-detail-summary {margin:0;min-width:0;color:var(--ui-text-secondary);font-size:13px;line-height:1.5;overflow-wrap:anywhere;}
+.algorithm-detail-summary {display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;margin:0;min-width:0;color:var(--ui-text-secondary);font-size:13px;line-height:1.5;overflow-wrap:anywhere;}
 .algorithm-detail .algorithm-toolbar {flex-shrink:1;}
 .algorithm-detail .algorithm-metadata {margin-block:var(--ui-space-4);}
 .algorithm-identity-meta{display:flex;flex-wrap:wrap;gap:2px 7px;color:var(--ui-text-meta);font-size:var(--ui-font-small);}

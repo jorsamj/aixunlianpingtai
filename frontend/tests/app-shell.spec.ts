@@ -39,7 +39,7 @@ test('algorithm library shows the structured API refusal and hides gateway respo
  await expect(page.getByText('响应缺少有效 JSON（HTTP 204）',{exact:true})).toBeVisible();
 });
 
-test('algorithm cards keep the first visible initial and a neutral monogram when name is missing',async({page})=>{
+test('algorithm cards keep the first visible initial and a neutral monogram when name is missing',async({page},info)=>{
  await assets(page);
  const pageErrors:string[]=[];
  page.on('pageerror',error=>pageErrors.push(error.message));
@@ -74,6 +74,26 @@ test('algorithm cards keep the first visible initial and a neutral monogram when
  const cards=page.locator('.algorithm-card');
  await expect(cards).toHaveCount(6);
  await expect(cards.locator('.algorithm-mark')).toHaveText(['安','Y','1','超','算','算']);
+ await cards.first().locator('.algorithm-title-link').click();
+ const algorithmDialog=page.getByRole('dialog');
+ await expect(algorithmDialog).toBeVisible();
+ await expect(algorithmDialog.locator('.algorithm-detail-summary')).toContainText('尚未训练');
+ await expect(algorithmDialog.locator('.algorithm-detail-summary')).toContainText('当前版本 未提供');
+ const technicalInfo=algorithmDialog.locator('details.algorithm-metadata');
+ const rawId=technicalInfo.getByText('m0',{exact:true});
+ await expect(technicalInfo).not.toHaveAttribute('open');
+ await expect(rawId).toBeHidden();
+ await technicalInfo.locator('summary').click();
+ await expect(rawId).toBeVisible();
+ await technicalInfo.locator('summary').click();
+ await expect(rawId).toBeHidden();
+ await page.keyboard.press('Escape');
+ await expect(algorithmDialog).toBeHidden();
+ await expect(cards.first().locator('.algorithm-title-link')).toBeFocused();
+ await cards.nth(5).click();
+ await expect(page.getByRole('dialog',{name:'未命名算法',exact:true})).toBeVisible();
+ await page.keyboard.press('Escape');
+ await expect(page.getByRole('dialog')).toBeHidden();
  expect(pageErrors).toEqual([]);
 });
 
