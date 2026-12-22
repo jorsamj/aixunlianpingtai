@@ -53,7 +53,7 @@ test('storage import wizard scans, maps and confirms through the real API contra
  });
  await page.goto('/app/#/projects/p/storage');
  await expect(page).toHaveURL(/\/projects\/p\/storage$/);
- await expect(page.locator('.el-select').filter({has:page.getByRole('combobox',{name:'当前项目'})}).first()).toContainText('隔离项目');
+ await expect(page.locator('.project-identity')).toContainText('隔离项目');
  await expect(page.getByRole('button',{name:'从存储导入素材',exact:true})).toBeVisible();
  await expect(page.getByRole('link',{name:'旧版导入入口',exact:true})).toHaveCount(0);
  await page.setViewportSize({width:1440,height:900});

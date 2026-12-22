@@ -8,7 +8,7 @@ import {menus,legacyUrl} from './navigation';
 import {safeReturnHref} from '../views/native-workspace';
 import WorkspaceNavigation from './WorkspaceNavigation.vue';
 import WorkspaceBackButton from '../components/WorkspaceBackButton.vue';
-const store=useWorkspace(),route=useRoute(),router=useRouter(),error=ref('');
+const store=useWorkspace(),route=useRoute(),router=useRouter(),error=ref(''),accessUnavailable=ref(false);
 const returnToHref=computed(()=>safeReturnHref(route.query.returnTo));
 function preference(key:string){
  try{return localStorage.getItem(key)==='1'}catch{return false}
@@ -213,9 +213,10 @@ const legacyEntryUrl=computed(()=>{
  return legacyUrl(projectId.value,page,algorithm,version);
 });
 const accountProvider=computed(()=>{
- const provider=store.actorKey?JSON.parse(store.actorKey)[0]:'';
- return provider==='local'?'本地账号':provider==='changlian'?'畅联云账号':'已登录';
+  const provider=store.actorKey?JSON.parse(store.actorKey)[0]:'';
+  return provider==='local'?'本地账号':provider==='changlian'?'畅联云账号':'已登录';
 });
+const singleProject=computed(()=>!store.checking&&!store.invalidated&&!accessUnavailable.value&&store.projects.length===1&&store.projects[0].id===projectId.value?store.projects[0]:null);
 watch(()=>route.path,()=>{
  if(menus.slice(3).some(group=>group.pages.some(([,page])=>activePage(page))))advanced.value=true;
 },{immediate:true});
@@ -235,7 +236,8 @@ function followExternal(href:string){
 }
 function verifyWorkspace(replacePending=false){
  if(document.visibilityState==='hidden'&&!replacePending)return;
- void store.refreshAccess(replacePending).catch(cause=>{error.value=(cause as Error).message});
+ accessUnavailable.value=false;
+ void store.refreshAccess(replacePending).then(()=>{accessUnavailable.value=false;error.value=''}).catch(cause=>{accessUnavailable.value=true;error.value=(cause as Error).message});
 }
 function windowFocused(){verifyWorkspace()}
 let sessionChannel:BroadcastChannel|undefined;
@@ -243,7 +245,7 @@ function sessionChanged(){verifyWorkspace(true)}
 function pageRestored(event:PageTransitionEvent){if(event.persisted)verifyWorkspace()}
 onMounted(async()=>{
  try{await store.load()}
- catch(cause){error.value=(cause as Error).message;return}
+ catch(cause){accessUnavailable.value=true;error.value=(cause as Error).message;return}
  window.addEventListener('focus',windowFocused);
  try{
   sessionChannel=new BroadcastChannel(workspaceSessionNotice);
@@ -283,7 +285,8 @@ onBeforeUnmount(()=>{
     </div>
    </div>
    <div class="session-tools">
-    <el-select :model-value="projectId" aria-label="当前项目" placeholder="选择项目" filterable :fit-input-width="true" popper-class="workspace-project-picker" @change="projectChange">
+    <span v-if="singleProject" class="project-identity" role="status" aria-label="当前项目" :title="singleProject.name"><FolderOpened aria-hidden="true"/><strong>{{singleProject.name}}</strong></span>
+    <el-select v-else :model-value="projectId" aria-label="当前项目" placeholder="选择项目" filterable :fit-input-width="true" popper-class="workspace-project-picker" @change="projectChange">
      <template #prefix><el-icon aria-hidden="true"><FolderOpened/></el-icon></template>
      <el-option v-for="project in store.projects" :key="project.id" :label="project.name" :value="project.id"><span class="project-option-label" :title="project.name">{{project.name}}</span></el-option>
     </el-select>

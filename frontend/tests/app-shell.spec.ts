@@ -89,6 +89,9 @@ test('algorithm trainable toggle preserves unsubmitted query, industry and sourc
  const count=page.locator('.algorithm-result-count strong');
  const search=page.getByRole('textbox',{name:'搜索算法',exact:true});
  const toggle=page.getByRole('button',{name:'仅看可训练',exact:true});
+ await expect(page.locator('.project-identity')).toHaveText('隔离项目');
+ await expect(page.locator('.project-identity')).toHaveAttribute('aria-label','当前项目');
+ await expect(page.getByRole('combobox',{name:'当前项目',exact:true})).toHaveCount(0);
  await expect(cards).toHaveCount(3);
  await search.fill('安全帽');
  await toggle.click();

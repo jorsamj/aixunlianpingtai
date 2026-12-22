@@ -82,6 +82,9 @@ button, a { touch-action: manipulation; }
 .app-crumb :where(svg){width:11px;height:11px}
 .session-tools{display:flex;align-items:center;gap:var(--ui-space-2);min-width:0}
 .session-tools .el-select{width:clamp(140px,15vw,238px)}
+.project-identity{display:inline-flex;align-items:center;gap:6px;min-width:0;max-width:clamp(140px,15vw,238px);min-height:34px;padding-inline:8px;color:var(--ui-text-secondary);font-size:12px}
+.project-identity svg{width:14px;height:14px;flex:none}
+.project-identity strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ui-text);font-weight:600}
 .workspace-project-picker .project-option-label{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .app-version,.session-user,.app-header-action{
   display:inline-flex;align-items:center;gap:6px;flex:none;min-height:34px;
