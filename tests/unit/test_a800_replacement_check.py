@@ -8,7 +8,7 @@ from tools.a800_replacement_check import main
 def test_a800_check_reports_integrity_and_never_writes(tmp_path, capsys):
     repo = tmp_path / "repo"
     repo.mkdir()
-    (repo / "VERSION").write_text("42.24.598", encoding="utf-8")
+    (repo / "VERSION").write_text("42.24.599", encoding="utf-8")
     data = tmp_path / "data"
     (data / "tasks.sqlite3").parent.mkdir(parents=True)
     sqlite3.connect(data / "tasks.sqlite3").close()
@@ -24,7 +24,7 @@ def test_a800_check_reports_integrity_and_never_writes(tmp_path, capsys):
     ])
     assert code == 0
     report = json.loads(output.read_text(encoding="utf-8"))
-    assert report["version"] == "42.24.598"
+    assert report["version"] == "42.24.599"
     assert report["writes_performed"] is False
     assert report["migration_backup_bytes"] == 6
     assert report["migration_checkpoint_count"] == 1
@@ -38,7 +38,7 @@ def test_a800_check_reports_integrity_and_never_writes(tmp_path, capsys):
 def test_a800_check_fails_on_corrupt_database(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
-    (repo / "VERSION").write_text("42.24.598", encoding="utf-8")
+    (repo / "VERSION").write_text("42.24.599", encoding="utf-8")
     data = tmp_path / "data"
     data.mkdir()
     (data / "tasks.sqlite3").write_bytes(b"not a sqlite database")
@@ -48,7 +48,7 @@ def test_a800_check_fails_on_corrupt_database(tmp_path):
 def test_a800_check_reports_dsn_scheme_without_credentials(tmp_path, monkeypatch):
     repo = tmp_path / "repo"
     repo.mkdir()
-    (repo / "VERSION").write_text("42.24.598", encoding="utf-8")
+    (repo / "VERSION").write_text("42.24.599", encoding="utf-8")
     data = tmp_path / "data"
     data.mkdir()
     (data / "projects" / "p1").mkdir(parents=True)
@@ -63,7 +63,7 @@ def test_a800_check_reports_dsn_scheme_without_credentials(tmp_path, monkeypatch
 def test_a800_check_blocks_on_failed_migration_or_invalid_dsn(tmp_path, monkeypatch):
     repo = tmp_path / "repo"
     repo.mkdir()
-    (repo / "VERSION").write_text("42.24.598", encoding="utf-8")
+    (repo / "VERSION").write_text("42.24.599", encoding="utf-8")
     data = tmp_path / "data"
     data.mkdir()
     checkpoint = data / "migration_center" / "t1.json"
@@ -89,14 +89,14 @@ def test_a800_check_blocks_a_mismatched_version(tmp_path):
 def test_a800_check_reads_version_txt(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
-    (repo / "VERSION.txt").write_text("42.24.598", encoding="utf-8")
+    (repo / "VERSION.txt").write_text("42.24.599", encoding="utf-8")
     data = tmp_path / "data"
     data.mkdir()
     (data / "projects" / "p1").mkdir(parents=True)
     output = tmp_path / "report.json"
     assert main(["--repo", str(repo), "--data-dir", str(data), "--output", str(output)]) == 0
     report = json.loads(output.read_text(encoding="utf-8"))
-    assert report["version"] == "42.24.598"
+    assert report["version"] == "42.24.599"
     assert report["version_matches"] is True
 
 
@@ -115,7 +115,7 @@ def test_a800_check_reads_the_real_repository_version(tmp_path):
 def test_a800_sequence_blocks_the_migration_step_without_a_postgres_dsn(tmp_path, monkeypatch):
     repo = tmp_path / "repo"
     repo.mkdir()
-    (repo / "VERSION.txt").write_text("42.24.598", encoding="utf-8")
+    (repo / "VERSION.txt").write_text("42.24.599", encoding="utf-8")
     data = tmp_path / "data"
     (data / "projects" / "p1").mkdir(parents=True)
     monkeypatch.setenv("MC_MIGRATION_POSTGRES_DSN", "mysql://user:secret@db/app")
@@ -133,7 +133,7 @@ def test_a800_sequence_blocks_the_migration_step_without_a_postgres_dsn(tmp_path
 def test_a800_sequence_marks_a_failed_checkpoint_as_a_drain_blocker(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
-    (repo / "VERSION.txt").write_text("42.24.598", encoding="utf-8")
+    (repo / "VERSION.txt").write_text("42.24.599", encoding="utf-8")
     data = tmp_path / "data"
     (data / "projects" / "p1").mkdir(parents=True)
     checkpoint = data / "migration_center" / "t1.json"
@@ -181,7 +181,7 @@ def test_require_runtime_blocks_readiness_without_a_real_runtime(tmp_path, monke
 
     repo = tmp_path / "repo"
     repo.mkdir()
-    (repo / "VERSION.txt").write_text("42.24.598", encoding="utf-8")
+    (repo / "VERSION.txt").write_text("42.24.599", encoding="utf-8")
     data = tmp_path / "data"
     (data / "projects" / "p1").mkdir(parents=True)
     monkeypatch.setattr(
