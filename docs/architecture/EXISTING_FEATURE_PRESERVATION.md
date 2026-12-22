@@ -1,5 +1,11 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 B1 阶段：素材卡悬停/焦点显露（2026-12-22，42.24.595）
+
+- **保持一致**：保留素材卡原图片、状态、框数、文件名完整值、预览入口、标注/更多操作、列表模式、网格密度、跨页选择、底部批量栏与分页、正式人工标注工作台和返回合同；不改接口、权限、GT 或选择范围真值。
+- **发现差异并修正**：V4 第 24 项要求默认只见缩略图、状态、框数，悬停/键盘焦点/选中态才显示文件名、派生动作与选择控件。`MaterialLibrary.vue` 的卡片名和动作区默认 `opacity:0` + 动作区 `pointer-events:none`（保留占位避免邻卡跳动），`:hover/:focus-within/.is-selected` 显露；复选框继续只在多选模式或已选时显示；动作容器不改变尺寸，`prefers-reduced-motion` 下取消过渡。`vue-material-filter-visual` 验证 12 张混排、五列/侧栏/密度/高度差/无溢出及默认隐藏→回到默认的测量；`experience-r2-material` 补了显式鼠标离开默认隐藏、悬停/焦点显露断言；`native-materials` 在点击更多前显式悬停。提交 `c86cfeca6`。
+- **尚未核实**：读图工具凭据不可用，参考图与改前/改后截图仅保存、未做本会话视觉判断，独立目视为 `VISUAL_NOT_VERIFIED`；本轮不宣称 B1 完成全 41 项或全站视觉签收，B2/B3、C/D/E 继续待办。截图位于忽略目录 `artifacts/test-runs/20261222-v4-b1/`（`before-r2`/`after-r2`/`after-filter-visual`/`queue-return`）。
+
 ## V4 A 阶段：源模型、正式标注、历史帧与权限状态（2026-12-22，42.24.594）
 
 - **保持一致**：未改任何后端 API、数据库、权限声明、Task/Scheduler/Worker 安全核心、GT/草稿/负样本准入合同、训练冻结或模型发布 Owner。转换源模型仍由同一项目/版本源列表、source manifest 与 resolve 资格判定；正式标注继续只由 AnnotationRepository 写入，自动保存复用原草稿、CAS、回执核对和负样本确认语义；视频帧继续由原视频任务结果与 MaterialPreview/Panzoom 承载；全局训练策略仍是管理员 allowlist，普通登录与未登录不能扩大全局写入；存储导入仍走原扫描、确认、Worker、标签映射和素材索引链。

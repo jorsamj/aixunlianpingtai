@@ -34,11 +34,11 @@
 | 15 | 报告切回重载 | PENDING（C） |
 | 16 | 报告过长 | PENDING（C） |
 | 17 | 报告内容 | PENDING（C） |
-| 18 | 素材卡对齐 | PENDING（B1） |
-| 19 | 选中底栏 | PENDING（B1） |
+| 18 | 素材卡对齐 | **B1 已复核/本地定向通过/视觉待验**：`vue-material-filter-visual` 1 passed 保持同排同高/等宽/无溢出；本轮不修改图片比例与标注映射。 |
+| 19 | 选中底栏 | **B1 已复核/本地定向通过/视觉待验**：`vue-material-filter-visual` 1 passed 验证底栏出现/清除及滚到底末卡不被遮挡；`material-workflows` 选中队列到标注再返回 1 passed。 |
 | 20 | 正负样本 | PENDING（B1；默认入口变更需确认） |
 | 23 | 人工标注工作区 | PENDING（B1） |
-| 24 | 悬停卡片动作 | PENDING（B1） |
+| 24 | 悬停卡片动作 | **已落地/本地定向通过/视觉待验**：`MaterialLibrary.vue` 卡名与动作默认隐藏但占位不变，悬停/焦点/选中显露；`vue-material-filter-visual` 1 passed、`experience-r2-material` 1 passed、`native-materials` 2 passed、选中队列回原对象 `material-workflows` 1 passed。提交 `c86cfeca6`。截图 before/after 位于 `artifacts/test-runs/20261222-v4-b1/`，读图凭据不可用未目视。 |
 | 25 | 按钮全跑顶栏 | PENDING（B/C 共用壳） |
 | 26 | 刷新按钮 | PENDING（B/C 共用控件） |
 | 28 | AI 创建 | PENDING（D） |

@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-22 · V4 B1 素材卡状态与悬停显露（42.24.595，承接 42.24.594）
+
+- **基线/版本**：A 阶段提交链已推送至 `eaa914eec406121ba9c7efa4efda2928c4b47465`（42.24.594），准确 SHA 单次 CI 快照 40 runs（37 queued、3 in_progress、无 failure），记 `CI_PENDING`，不再轮询。B1 增量提交 `c86cfeca6`；`VERSION.txt` 升至 `42.24.595`，同步现有 cache 标记与 a800 检查期望值。四份保护文件哈希未变。
+- **B1**：按 V4 第 24 项及既有 P7A/B 工作习惯（素图只先识别，操作靠悬停/焦点显露），`MaterialLibrary.vue` 让卡片名/动作默认 `opacity:0`，动作区关闭 pointer 命中但保留原占位、不重排，`:hover/:focus-within/.is-selected` 显露；`prefers-reduced-motion` 下取消过渡。保留标注、更多、预览、多选、底栏、分页、正式标注 Owner，不改 API/数据。
+- **验证**：`npm run build --prefix frontend` 通过；真实 Chrome `experience-r2-material` 1 passed（含离开默认隐藏/悬停显露），`vue-material-filter-visual` 的 `final material library keeps…` 1 passed（12 张混排、五列/侧栏开合/密度、高度差 ≤1、无溢出、默认/显露状态），`native-materials` 2 passed（unknown/acknowledged 写回执），`material-workflows` 选中队列到正式标注再返回 1 passed。截图存未跟踪 `artifacts/test-runs/20261222-v4-b1/{before-r2,after-r2,after-filter-visual,queue-return}`；`R1/R2/R3/P*/参考` 副本也在该证据目录。视觉工具返回 `OLLAMA_LOCAL_KEY is not configured`，未完成目视，保持 `VISUAL_NOT_VERIFIED`。
+- **未完成/接续**：独立目视签收、准确 595 SHA 的 CI 单查、B1 其余问题合流与 B2/B3 三大样板、C/D/E 待办；本轮未宣称全 41 项关闭。`PG_CUTOVER=CUTOVER_NOT_READY`，未触碰真实硬件/现场/生产。
+
 ## 2026-12-22 · V4 A 阶段：真实状态恢复、正式标注自动保存与历史帧（开工 0c484f260）
 
 - **基线与版本**：分支 `feature/external-algorithm-publishing`，PR #18 Open Draft，开工 HEAD `0c484f26018bee21e73653710b7ca5986e06c2f4`；本迭代 `VERSION.txt=42.24.594`（同步 `static/index.html` 缓存键与 `tools/a800_replacement_check.py` 期望值，版本检查 12 passed）。四份受保护未跟踪文档哈希保持原值。完整清单见 [V4_REMEDIATION_MATRIX_20261222.md](</D:/lab/p2b2-backend/docs/architecture/V4_REMEDIATION_MATRIX_20261222.md>)。
