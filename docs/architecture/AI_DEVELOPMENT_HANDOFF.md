@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 U4/C25 训练任务页头动作本地归属（42.24.611，本地）
+
+- **实际改动**：`TrainingTasks.vue` 移除 WorkspacePageActions、加 `.training-tasks-heading`（h2训练任务+`task-page-actions`: 主新建训练、次批量操作保持原 `aria-pressed`/禁用与原回调），列表筛选、批量栏、详情操作区不改；`App.vue` 隐藏该路由重复全局h1。局部CSS与其他页共享按钮/动效仍有效。
+- **验证**：真实Chrome 1440×900 `training-tasks-native.spec.ts --grep "native training stop requires confirmation"` **1 passed（4.7s）**：唯一训练任务标题、新建/批量在本地header、全局 `#workspace-page-actions .el-button` 为0；原任务停止确认、只报CANCEL_REQUESTED、不误报取消等业务断言仍通过。截图 `artifacts/test-runs/20261223-v4-u4-training-heading/`；npm build通过。
+- **接续**：`VERSION.txt=42.24.611`本地，不尝试推送/凭据。未验缩放/窄屏/视觉；剩余U4素材/视频页头、局部刷新统一、弹窗/侧栏全态、B2#16、其余C/D/E。
+
 ## 2026-12-23 · V4 B1 第18项素材卡密度优化（42.24.610，本地）
 
 - **实际界面改动**：`MaterialLibrary.vue` 素材卡新增 `.material-card-head` 让完整文件名可见（单行省略+title）并与 `material-card-actions` 同排；动作在桌面 hover-capable 默认仅opacity0/pointer-events none但保留横向占位，hover/focus/selected/touch显露不变；`.material-card-meta`只留标注状态+框数，copy padding/gap压缩，去掉隐藏动作独占一行造成的大空白。无数据/请求/权限/选择/Safe边界修改。

@@ -1,5 +1,12 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 U4/C25：训练任务页头本地动作归属（2026-12-23，42.24.611）
+
+- **保持一致**：训练任务的原新建训练/批量操作回调、aria-pressed、管理态/批量忙禁用、所有筛选分页、任务详情/恢复/停止/失败处理、状态分组与权限不变；其他页共用 WorkspacePageActions 保留。
+- **实际整改**：`TrainingTasks.vue` 移除该页全局 Teleport，新增本地 `.training-tasks-heading`（h2 训练任务+说明+含主按钮新建训练、次按钮批量操作的 `.task-page-actions`）；`App.vue` 对 training-tasks 路由隐藏重复全局 h1，保留应用上下文/面包屑。训练列表筛选仍独立工具栏；批量已选栏、弹窗底部仍归各自区域。
+- **真实 Chrome**：`training-tasks-native.spec.ts` “native training stop...”用例在 1440×900 验证唯一标题、新建训练/批量按钮位于本地header、全局页动作槽为空，随后同用例完整任务停止确认/不误报CANCEL_REQUESTED/重加载仍有状态，**1 passed（4.7s）**，截图 `ux-training-local-heading-1440x900.png` 在 `artifacts/test-runs/20261223-v4-u4-training-heading/`。npm build通过。
+- **尚未核实**：独立视觉/125%/150%缩放/窄屏；素材库、视频切帧的 U4 页头归属、局部刷新统一与弹窗全态继续。
+
 ## V4 B1 第18项：素材卡有效密度优化（2026-12-23，42.24.610）
 
 - **保持一致**：12 张同夹具卡片同排等宽、全行等高、动作/标注/更多/多选入口、完整文件名 title、键盘/触屏可达、批量底栏与末卡避让、删除/正式标注/Owner 均保留；未改服务端素材/标注字段。
