@@ -135,7 +135,7 @@ test('R2 material library: formal positive/negative tabs, multi-label, detail ta
   for (const name of ['正样本', '负样本', '待标注', '待审核', '已标注', '未检查', '已处理']) {
     await expect(page.getByRole('tab', {name, exact: true})).toBeVisible();
   }
-  const headerActions = page.locator('.app-page-actions');
+  const headerActions = page.locator('.material-library > .material-library-heading .material-top-actions');
   await expect(headerActions.getByRole('button', {name: '上传素材', exact: true})).toBeVisible();
   await expect(headerActions.getByRole('button', {name: '更多操作', exact: true})).toBeVisible();
   await expect.poll(() => page.locator('.material-card .media-scroll').first().getAttribute('aria-busy')).toBe('false');

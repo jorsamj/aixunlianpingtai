@@ -624,11 +624,18 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
 <template>
 <section class="catalog-preview material-library" :class="{'material-library-standalone':standalone,'has-bulk':standalone&&hasSelection}" :style="standalone&&hasSelection?{'--material-bulk-reserve':bulkReserve+'px'}:undefined" :aria-label="standalone?'素材库':'素材库浏览'">
  <slot name="notices"/>
+ <header v-if="standalone" class="material-library-heading">
+  <div class="material-library-title">
+   <h2>素材库</h2>
+   <p>浏览与标注素材，管理上传、筛选和批量操作</p>
+  </div>
+  <div class="material-top-actions"><slot name="actions" :refresh="refresh" :loading="reads.busy.materials"/></div>
+ </header>
  <div class="material-tab-row">
   <div class="material-tabs" role="tablist" aria-label="素材状态">
    <button v-for="[key,label] in tabs" :key="key" type="button" role="tab" :aria-selected="tab===key" :class="{active:tab===key}" @click="setTab(key as MaterialTab)">{{ label }}</button>
   </div>
-  <div class="material-top-actions">
+  <div v-if="!standalone" class="material-top-actions">
    <slot name="actions" :refresh="refresh" :loading="reads.busy.materials">
     <template v-if="!standalone">
      <el-button type="primary" tag="a" :href="nativeUploadHref">上传素材</el-button>
@@ -905,6 +912,10 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
 <style scoped>
 .material-library{padding-bottom:24px;min-width:0}
 .material-tab-row{display:flex;align-items:flex-end;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:14px 0 10px;padding-bottom:6px;border-bottom:1px solid var(--ui-border-soft)}
+.material-library-heading{display:flex;align-items:center;justify-content:space-between;gap:var(--ui-space-4);margin-block-end:var(--ui-space-4);flex-wrap:wrap}
+.material-library-title{min-width:0}
+.material-library-title h2{margin:0;font-size:var(--ui-font-heading);line-height:1.3;font-weight:var(--ui-weight-heading)}
+.material-library-title p{margin:4px 0 0;color:var(--ui-text-secondary);font-size:var(--ui-font-secondary);line-height:1.5}
 .material-top-actions{display:flex;align-items:center;gap:8px;margin-inline-start:auto;flex-wrap:wrap;flex:0 0 auto}
 .material-top-actions :deep(.el-button){margin:0}
 .material-tabs{display:flex;gap:6px;flex-wrap:wrap;flex:1 1 auto;min-width:0}
@@ -915,9 +926,11 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
 .material-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;margin:10px 0;padding:10px 12px;border:1px solid var(--ui-border-soft);border-radius:var(--ui-radius-panel);background:var(--workspace-surface)}
 .material-search{flex:1 1 210px;min-width:180px;max-width:360px}
 .material-source{width:min(210px,24%);min-width:140px}
-.layout-controls,.density-controls{display:flex;flex-wrap:wrap;gap:2px}
-.layout-controls :deep([aria-pressed="true"]),.density-controls :deep([aria-pressed="true"]){background:var(--ui-shell-selected);color:var(--ui-primary-strong);border-color:var(--ui-shell-selected-border)}
-.density-controls{padding-inline-start:4px}
+.layout-controls,.density-controls{display:inline-flex;align-items:center;gap:2px;padding:2px;border:1px solid var(--ui-field-border);border-radius:var(--ui-radius-control);background:var(--ui-action-secondary)}
+.layout-controls :deep(.el-button),.density-controls :deep(.el-button){margin:0;border-color:transparent;background:transparent;color:var(--ui-text-secondary);min-block-size:30px;padding-inline:10px}
+.layout-controls :deep(.el-button:not(.is-disabled):hover),.density-controls :deep(.el-button:not(.is-disabled):hover){background:var(--ui-shell-hover);color:var(--ui-text)}
+.layout-controls :deep(.el-button[aria-pressed="true"]),.density-controls :deep(.el-button[aria-pressed="true"]){background:var(--ui-surface);color:var(--ui-primary-strong);border-color:var(--ui-shell-selected-border);box-shadow:0 1px 2px rgb(24 34 48 / 10%);font-weight:600}
+.density-controls{margin-inline-start:0}
 .filter-trigger{display:inline-flex;align-items:center;gap:5px}
 .filter-count{display:inline-grid;place-items:center;min-width:18px;height:18px;padding:0 5px;border-radius:999px;background:var(--ui-primary-soft);color:var(--ui-primary-strong);font-size:11px;font-weight:700}
 .applied-filters{display:flex;align-items:center;flex-wrap:wrap;gap:var(--ui-space-2);margin-block:6px 10px;color:var(--ui-text-secondary);font-size:var(--ui-font-small)}

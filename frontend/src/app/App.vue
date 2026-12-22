@@ -280,7 +280,7 @@ onBeforeUnmount(()=>{
     </nav>
     <div class="app-title-row">
      <WorkspaceBackButton v-if="primaryBack" :label="primaryBack.label" @click="followBack(primaryBack)"/>
-     <h1 v-if="route.name!=='algorithms'&&route.name!=='training-tasks'" :title="title">{{ title }}</h1>
+     <h1 v-if="!['algorithms','training-tasks','materials'].includes(String(route.name))" :title="title">{{ title }}</h1>
      <div id="workspace-page-actions" class="app-page-actions"></div>
     </div>
    </div>

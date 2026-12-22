@@ -63,8 +63,8 @@ test('R2 algorithm library: version list, persistent conversion and shared sync 
   const card = page.locator('.algorithm-card');
   await expect(card).toHaveCount(1);
   await expect(card).toContainText('明火检测');
-  await expect(page.locator('.app-page-actions').getByRole('button', {name: '同步畅联云', exact: true})).toBeVisible();
-  await expect(page.locator('.app-page-actions').getByRole('button', {name: '新增算法', exact: true})).toBeVisible();
+  await expect(page.locator('.algorithm-library-heading').getByRole('button', {name: '同步畅联云', exact: true})).toBeVisible();
+  await expect(page.locator('.algorithm-library-heading').getByRole('button', {name: '新增算法', exact: true})).toBeVisible();
   await page.screenshot({path: info.outputPath('experience-r2-algorithm-library-wide-1440x900.png'), animations: 'disabled'});
 
   const versionRead = page.waitForResponse(response => {
@@ -141,7 +141,7 @@ test('R2 algorithm library: version list, persistent conversion and shared sync 
   await detail.getByRole('button', {name: '关闭', exact: true}).click();
   await expect(detail).toBeHidden();
 
-  const syncButton = page.locator('.app-page-actions').getByRole('button', {name: '同步畅联云', exact: true});
+  const syncButton = page.locator('.algorithm-library-heading').getByRole('button', {name: '同步畅联云', exact: true});
   await expect(syncButton).toBeVisible();
   await syncButton.click();
   const sync = page.getByRole('dialog', {name: '同步畅联云', exact: true});

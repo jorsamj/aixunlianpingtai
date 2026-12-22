@@ -211,6 +211,14 @@ test('final material library keeps the compact product workflow and captures evi
   const materials=`/app/#/projects/${project.id}/materials`;
   await page.setViewportSize({width:1440,height:900});
   await page.goto(materials);
+  const materialHeader=page.locator('.material-library > .material-library-heading');
+  await expect(materialHeader.getByRole('heading',{name:'素材库',exact:true})).toBeVisible();
+  await expect(materialHeader.getByRole('button',{name:'上传素材',exact:true})).toBeVisible();
+  await expect(materialHeader.getByRole('button',{name:'更多操作',exact:true})).toBeVisible();
+  await expect(page.getByRole('heading',{name:'素材库',exact:true})).toHaveCount(1);
+  await expect(page.locator('#workspace-page-actions .el-button')).toHaveCount(0);
+  await expect(page.locator('.density-controls')).toHaveCSS('background-color','rgb(242, 245, 250)');
+  await expect(page.locator('.density-controls [aria-pressed="true"]')).toHaveCSS('background-color','rgb(255, 255, 255)');
   await expect(page.locator('.material-card')).toHaveCount(12);
   await expect(page.getByRole('button',{name:'上传素材',exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:'更多操作',exact:true})).toBeVisible();

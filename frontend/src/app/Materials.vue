@@ -3,7 +3,6 @@ import {computed,defineAsyncComponent,onBeforeUnmount,onMounted,reactive,ref,wat
 import {useRoute,useRouter} from 'vue-router';
 import {ArrowDown,Files,Upload} from '@element-plus/icons-vue';
 import MaterialLibrary from '../views/MaterialLibrary.vue';
-import WorkspacePageActions from '../components/WorkspacePageActions.vue';
 import MaterialBatchGovernance from '../components/MaterialBatchGovernance.vue';
 import MaterialDatasets from '../components/MaterialDatasets.vue';
 import AiCreateDialog from './AiCreateDialog.vue';
@@ -526,7 +525,6 @@ onMounted(()=>{
 <template>
   <MaterialLibrary ref="library" :context="context" :compact="compact" :restore-scroll="returnScroll" standalone delete-enabled @card="onCard" @bulk="onBulk">
     <template #actions>
-      <WorkspacePageActions>
       <div class="material-action-group" role="group" aria-label="素材操作">
         <el-button type="primary" :icon="Upload" @click="openUploadDialog">上传素材</el-button>
         <el-dropdown trigger="click" placement="bottom-end" popper-class="material-more-menu" @command="moreAction">
@@ -546,7 +544,6 @@ onMounted(()=>{
           </template>
         </el-dropdown>
       </div>
-      </WorkspacePageActions>
     </template>
     <template #notices>
       <el-alert v-if="storageFailed" title="浏览器无法保留选择，刷新或离开页面后需重新核对。" type="warning" :closable="false"/>
