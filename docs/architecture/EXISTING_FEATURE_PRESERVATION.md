@@ -1,5 +1,11 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 B3 第4项返修：恢复高级评测原入口（2026-12-22，42.24.601）
+
+- **保持一致**：不重建高级评测业务，不改旧 `AdvancedEvaluationRuntime` 的评测读取、复核/迭代写入、冻结 Test、正式 GT 或路由 Owner；其他质量中心 tab、标签审计、清洗治理、母模型评测、场景实测链接未改。
+- **发现差异并修正**：V4 #4 要求保留旧 quality411 的“高级评测”入口。`QualityCentre.vue` 头部在旧 schema 被误当第四页签后缺少该入口；源码检索确认原生 Vue 尚无高级评测 Owner。新增“高级评测”链接到原质量的旧页面，经既有 `spa_handoff` 白名单兼容桥携带仅限 `quality_tab=advanced` 的意图；`vue-app-handoff.js` 在受信任项目与“质量中心”页就绪后调用原 `setQualityCenterTab411('advanced')`，并继续由既有返回链接回 Vue 质量中心。未知参数不会打开操作；Owner 缺失时 fail-closed。
+- **本地验证**：`tests/frontend/vue-app-handoff.test.mjs` 32 passed（含新成功/缺 Owner 两例）；真实 Chrome `overview-tabs.spec.mjs` 原隔离项目用例扩展 1 passed（11.6s）：点击“高级评测”看到旧“模型深度评测”、返回“质量中心”链接回到原 Vue 页。`npm run build --prefix frontend` 通过。截图 `artifacts/test-runs/20261222-v4-b3-advanced-entry/`。四入口旧→新全量映射与高级评测实际业务操作/返回仍有待继续核实，独立视觉待验。
+
 ## V4 新增验证：触屏菜单真实交互与技术诊断显隐（2026-12-22，42.24.600，不升版）
 
 - **保持一致**：未改产品代码/API/权限；沿用既有素材卡无 hover 默认可达、菜单身份和关闭行为，以及训练详情的恢复资格、原始错误证据和单次重验证 POST 合同。

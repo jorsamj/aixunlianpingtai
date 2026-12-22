@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-22 · V4 B3 第4项返修：高级评测原入口恢复（42.24.601，本地）
+
+- **差异修复**：`QualityCentre.vue` 头部加“高级评测”链接，目标为 `legacyUrl(projectId,'质量中心') + &quality_tab=advanced`；既有 `static/modules/vue-app-handoff.js` 只在合法 handoff、受信任项目与目标页就绪后调用原 `setQualityCenterTab411('advanced')`，缺 Owner fail-closed；原旧页面返回链接回 `/app/#/projects/:id/quality`。不改高级评测自身业务 Owner、API、冻结 Test/GT 权限，不新增入口名/不放宽 handoff 白名单。
+- **验证**：`node --test tests/frontend/vue-app-handoff.test.mjs` 32 passed；真实 Chrome `overview-tabs.spec.mjs --grep "real overview retains project-scoped GT metrics"` 1 passed（11.6s）：质量中心点击“高级评测”真实打开旧“模型深度评测”，点“返回质量中心”回原 Vue 页；截图在 `artifacts/test-runs/20261222-v4-b3-advanced-entry/`。
+- **接续**：`VERSION.txt=42.24.601` 本地已 bump（未推送）；四入口逐项映射、高级评测内操作/返回、B3 其余、C/D/E 继续；不宣称 #4 已全部关闭。
+
 ## 2026-12-22 · V4 B3 第4项源码核查发现入口口径偏差（无代码改动/不升版）
 
 - **发现差异**：旧 `static/app.js::qualityTabs411()` 的四入口是质量概览、场景算法实测、高级评测、母模型评测；Vue `QualityCentre.vue` 当前四页签+头部链接是另一组能力（质量概览、素材与标注、训练与评测、智能审计；标签审计、清洗与治理、母模型评测、场景实测任务），且 `frontend/src` 全量检索无“高级评测”直达入口。此前把它当作第4项通过的口径错误，已在矩阵撤销。
