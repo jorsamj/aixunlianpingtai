@@ -31,12 +31,12 @@ const metrics=computed(()=>{
   if(!snapshot)return [];
   const {total,annotated,boxes}=snapshot.material_summary;
   return [
-    {label:'算法总数',value:snapshot.algorithms_total},
-    {label:'数据集',value:snapshot.datasets.length},
-    {label:'素材',value:total},
-    {label:'已标注',value:annotated},
-    {label:'标注框',value:boxes},
-    {label:'标注率',value:total?`${(annotated/total*100).toFixed(1)}%`:'0.0%'},
+    {label:'标注率',value:total?`${(annotated/total*100).toFixed(1)}%`:'0.0%',level:'primary'},
+    {label:'已标注',value:annotated,level:'primary'},
+    {label:'素材',value:total,level:'primary'},
+    {label:'标注框',value:boxes,level:'secondary'},
+    {label:'算法总数',value:snapshot.algorithms_total,level:'secondary'},
+    {label:'数据集',value:snapshot.datasets.length,level:'secondary'},
   ];
 });
 const progress=(value:number|null|undefined)=>value==null?'未提供':`${value}%`;
@@ -115,7 +115,7 @@ onMounted(()=>{void loadCore();void loadTraining();void loadAi();void loadFailed
     <p v-if="core&&reads.errors.core" class="overview-hint" role="status">以下为最近一次成功读取的指标；当前刷新失败，不代表最新值。</p>
       <el-skeleton v-if="!core&&reads.busy.core" :rows="2" animated/>
       <dl v-if="core" class="overview-metrics" aria-label="项目生产指标">
-        <div v-for="metric in metrics" :key="metric.label">
+        <div v-for="metric in metrics" :key="metric.label" :class="'is-'+metric.level">
           <dt>{{ metric.label }}</dt>
           <dd>{{ typeof metric.value==='number'?metric.value.toLocaleString():metric.value }}</dd>
         </div>
@@ -234,7 +234,10 @@ onMounted(()=>{void loadCore();void loadTraining();void loadAi();void loadFailed
 .overview-heading small,.overview-id{color:var(--el-text-color-secondary)}
 .overview-id{display:block;overflow-wrap:anywhere}
 .overview-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(112px,1fr));gap:12px;margin:0}
-.overview-metrics>div{padding:var(--ui-space-3);border-top:1px solid var(--workspace-line);background:var(--workspace-page);border-radius:var(--ui-radius-control)}
+.overview-metrics>div{padding:var(--ui-space-3);border-top:2px solid var(--workspace-line);background:var(--workspace-page);border-radius:var(--ui-radius-control)}
+.overview-metrics>div.is-primary{border-top-color:var(--ui-primary);background:var(--ui-primary-soft)}
+.overview-metrics>div.is-primary dd{font-size:28px;line-height:1.25}
+.overview-metrics>div.is-secondary dd{font-size:20px}
 .overview-metrics dt{font-size:13px;color:var(--el-text-color-secondary)}
 .overview-metrics dd{margin:6px 0 0;font-size:23px;font-weight:600;font-variant-numeric:tabular-nums}
 .overview-hint{margin:0 0 10px;font-size:12px;color:var(--el-text-color-secondary)}

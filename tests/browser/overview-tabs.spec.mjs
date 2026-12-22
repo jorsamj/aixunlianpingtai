@@ -38,6 +38,13 @@ test('real overview retains project-scoped GT metrics through a refresh failure'
   await expect(amount('标注框')).toHaveText('1');
   await expect(amount('标注率')).toHaveText('50.0%');
   await expect(amount('算法总数')).toHaveText('1');
+  await expect(metrics.locator('dt')).toHaveText(['标注率','已标注','素材','标注框','算法总数','数据集']);
+  const primaryMetric=metrics.locator('div').filter({has:page.getByText('标注率',{exact:true})});
+  const secondaryMetric=metrics.locator('div').filter({has:page.getByText('算法总数',{exact:true})});
+  await expect(primaryMetric).toHaveClass(/is-primary/);
+  await expect(primaryMetric.locator('dd')).toHaveCSS('font-size','28px');
+  await expect(secondaryMetric).toHaveClass(/is-secondary/);
+  await expect(secondaryMetric.locator('dd')).toHaveCSS('font-size','20px');
   const noFailures=page.getByRole('region',{name:'待处理失败任务',exact:true});
   await expect(noFailures).toContainText('当前读取范围内没有待处理失败任务。');
   await expect(noFailures).not.toHaveClass(/has-failures/);
