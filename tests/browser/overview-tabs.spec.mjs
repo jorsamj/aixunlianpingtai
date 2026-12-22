@@ -102,6 +102,16 @@ test('real overview retains project-scoped GT metrics through a refresh failure'
   await expect(page.getByRole('heading',{name:'评测历史',exact:true})).toBeVisible();
   await page.goBack();
   await expect(page.getByRole('heading',{name:'标注与训练质量',exact:true})).toBeVisible();
+  await page.getByRole('link',{name:'标签审计',exact:true}).click();
+  await expect(page).toHaveURL(new RegExp(`/projects/${project}/labels(?:$|[?])`));
+  await expect(page.getByRole('region',{name:'标签管理',exact:true})).toBeVisible();
+  await page.goBack();
+  await expect(page.getByRole('heading',{name:'标注与训练质量',exact:true})).toBeVisible();
+  await page.getByRole('link',{name:'清洗与治理',exact:true}).click();
+  await expect(page).toHaveURL(new RegExp(`/projects/${project}/ai/cleaning(?:$|[?])`));
+  await expect(page.getByRole('region',{name:'素材清洗任务',exact:true})).toBeVisible();
+  await page.goBack();
+  await expect(page.getByRole('heading',{name:'标注与训练质量',exact:true})).toBeVisible();
 });
 
 test('three overview tabs preserve production owner, render scoped facts and fail closed on telemetry', async ({page}) => {
