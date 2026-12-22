@@ -61,7 +61,7 @@ test('algorithm cards keep the first visible initial and a neutral monogram when
  expect(pageErrors).toEqual([]);
 });
 
-test('algorithm trainable toggle preserves unsubmitted query, industry and source filters',async({page})=>{
+test('algorithm trainable toggle preserves unsubmitted query, industry and source filters',async({page},info)=>{
  await assets(page);
  const rows=[
   {id:'safe',name:'安全帽识别',algorithm_type:'yolo_ultralytics',source_type:'internal',trainable:true,industry:'消防',version_count:0,successful_training_count:0},
@@ -99,6 +99,23 @@ test('algorithm trainable toggle preserves unsubmitted query, industry and sourc
  await page.mouse.move(1,1);
  await expect(toggle).toHaveCSS('background-color','rgb(49, 91, 232)');
  await expect(toggle).toHaveCSS('color','rgb(255, 255, 255)');
+ await expect(toggle).toHaveCSS('transition-duration', /0\.14s/);
+ await page.screenshot({path:info.outputPath('ux-algorithm-trainable-selected-1440x900.png'),animations:'disabled'});
+ const queryButton=page.getByRole('button',{name:'查询',exact:true});
+ const queryBox=await queryButton.boundingBox();
+ if(!queryBox)throw new Error('查询按钮未渲染');
+ const requestCountBeforeDrag=algorithmRequests.length;
+ await page.mouse.move(queryBox.x+queryBox.width/2,queryBox.y+queryBox.height/2);
+ await expect(queryButton).toHaveCSS('background-color','rgb(237, 244, 255)');
+ await page.screenshot({path:info.outputPath('ux-algorithm-secondary-hover-1440x900.png'),animations:'disabled'});
+ await page.mouse.down();
+ await expect(queryButton).toHaveCSS('background-color','rgb(223, 232, 248)');
+ await expect(queryButton).toHaveCSS('box-shadow', /inset/);
+ await page.screenshot({path:info.outputPath('ux-algorithm-secondary-active-1440x900.png'),animations:'disabled'});
+ await page.mouse.move(1,1);
+ await page.mouse.up();
+ await expect.poll(()=>algorithmRequests.length).toBe(requestCountBeforeDrag);
+ await page.mouse.move(1,1);
  await expect(count).toHaveText('1');
  await expect(cards).toHaveCount(1);
  await expect(cards).toContainText('安全帽识别');
@@ -123,6 +140,9 @@ test('algorithm trainable toggle preserves unsubmitted query, industry and sourc
  await page.getByRole('button',{name:'清空筛选',exact:true}).click();
  await expect(cards).toHaveCount(3);
  await expect(toggle).toHaveAttribute('aria-pressed','false');
+ await page.emulateMedia({reducedMotion:'reduce'});
+ await expect(toggle).toHaveCSS('transition-duration','0s');
+ await page.emulateMedia({reducedMotion:null});
 });
 
 

@@ -18,7 +18,20 @@
   --el-button-border-color: var(--ui-primary);
 }
 .el-button.is-loading { cursor: progress; }
-.el-button:not(.is-disabled):not(.is-loading):active { filter: brightness(.98); }
+.el-button {
+  transition: background-color var(--ui-motion-fast) var(--ui-ease), border-color var(--ui-motion-fast) var(--ui-ease),
+    color var(--ui-motion-fast) var(--ui-ease), box-shadow var(--ui-motion-fast) var(--ui-ease), filter 80ms var(--ui-ease);
+}
+.el-button:not(.is-disabled):not(.is-loading):active { filter: brightness(.97); }
+.el-button:not(.is-disabled):not(.is-loading):not(.is-link):not(.is-text):active {
+  box-shadow: inset 0 2px 3px rgb(15 23 42 / 16%);
+}
+.el-button.el-button--primary:not(.is-link):not(.is-text):not(.is-plain):not(.is-disabled):not(.is-loading) {
+  box-shadow: 0 1px 2px rgb(24 34 48 / 12%);
+}
+.el-button.el-button--primary:not(.is-link):not(.is-text):not(.is-plain):not(.is-disabled):not(.is-loading):hover {
+  box-shadow: 0 4px 10px rgb(37 99 235 / 22%);
+}
 .el-button:where(:not(.is-link,.is-text,.is-plain,.el-button--primary,.el-button--danger,.el-button--warning,.el-button--success,.el-button--info)) {
   --el-button-border-color: var(--ui-field-border);
   --el-button-hover-bg-color: var(--ui-action-neutral-hover);
@@ -37,9 +50,12 @@
   --el-button-active-border-color: var(--action-border, transparent);
 }
 .workspace-action-secondary {
-  --action-bg: var(--ui-action-secondary);
+  --action-bg: var(--ui-surface);
   --action-border: var(--ui-field-border);
   --action-ink: var(--ui-text);
+  --action-hover: var(--ui-shell-hover);
+  --action-hover-ink: var(--ui-text);
+  --action-active: var(--ui-action-neutral-active);
 }
 .workspace-action-soft {
   --action-bg: var(--ui-primary-soft);
@@ -431,7 +447,12 @@
   transition-duration: var(--ui-motion-fast);
   transition-timing-function: var(--ui-ease);
 }
+.dialog-fade-enter-active { animation-duration: var(--ui-motion-enter); animation-timing-function: var(--ui-ease); }
+.dialog-fade-leave-active { animation-duration: var(--ui-motion-fast); animation-timing-function: var(--ui-ease); }
+.el-drawer-fade-enter-active { transition-duration: var(--ui-motion-enter); transition-timing-function: var(--ui-ease); }
+.el-drawer-fade-leave-active { transition-duration: var(--ui-motion-fast); transition-timing-function: var(--ui-ease); }
 @media (prefers-reduced-motion: reduce) {
+  .el-button { transition-duration: 0ms; }
   .dialog-fade-enter-active, .dialog-fade-leave-active,
   .dialog-fade-enter-active .el-dialog, .dialog-fade-leave-active .el-dialog {
     animation-duration: .01ms;
