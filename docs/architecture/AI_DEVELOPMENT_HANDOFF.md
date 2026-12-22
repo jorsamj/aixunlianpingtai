@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-22 · V4 A 阶段：真实状态恢复、正式标注自动保存与历史帧（开工 0c484f260）
+
+- **基线与版本**：分支 `feature/external-algorithm-publishing`，PR #18 Open Draft，开工 HEAD `0c484f26018bee21e73653710b7ca5986e06c2f4`；本迭代 `VERSION.txt=42.24.594`（同步 `static/index.html` 缓存键与 `tools/a800_replacement_check.py` 期望值，版本检查 12 passed）。四份受保护未跟踪文档哈希保持原值。完整清单见 [V4_REMEDIATION_MATRIX_20261222.md](</D:/lab/p2b2-backend/docs/architecture/V4_REMEDIATION_MATRIX_20261222.md>)。
+- **A 已落地**：A-10 `3b6401a37`（源模型读取超时/失败不再落成空态，原身份重试，源选择不被旧响应覆盖）；A-22 `8c39e638d`（Vue 正式标注恢复旧版 900ms 自动保存、切图/离开守卫等待保存、冲突与未知回执保留编辑；最后一框删除仍为 `unannotated` 不自动确认负样本）；A-27 `7e1e15f75`（历史结果按 `result.materials` 分页缩略图/缺口事实/复用 MaterialPreview 放大/前后帧，VideoStage 补放大前后）；A-36 `fa8c64ad6`（训练策略加载、失败、管理员、只读态分开，未扩大全局写权限）；A-39 `4b4dcf04e`（完成后按真实 `storage_source_id` 回读素材，新增真实隔离 uvicorn+Worker+SQLite 连续用例）。A-21 为既有修复复核：正负样本筛选与公共负样本池既有证据通过，无新代码。
+- **本地验证**：Vue build/type/offline 检查通过；定向真实 Chrome：`native-conversion-history` 新源模型状态 1 passed、源身份/旧响应行测试 1 passed；`native-materials` 2 passed；真实服务 `material-workflows` 正式标注自动保存/跨页/409 1 passed、删除最后一框 1 passed；`native-video-tasks` 新历史帧 1 passed；真实隔离 `video-task-performance` 真实帧 1 passed；`training-presets-config` 4 passed；`storage-import.spec.ts` 6 passed 与新增真实隔离 `storage-import-continuous.spec.mjs` 1 passed；`test_material_sample_kind_filters.py` 2 passed、`test_negative_pool_source_contract.py` 10 passed、`test_training_presets_api.py` 4 passed、`test_a800_replacement_check.py` 12 passed。均为 `LOCALLY_VERIFIED` 小样本/隔离范围，不外推生产或真实硬件。
+- **尚未核实/接续**：独立目视 `VISUAL_NOT_VERIFIED`（本轮无图片识别可用，仅客观测量与功能证据）；最终候选 SHA 的 CI 待推送后单次查询；B 三组正式 Vue 样板（B1/B2/B3）与 C/D/E 仍待执行。未改后端 API/数据库/权限/安全核心，未操作真实训练、转换、硬件、生产数据或部署，`PG_CUTOVER=CUTOVER_NOT_READY`。
+
 ## 2026-12-22 · 42.24.593 发布候选收口（开工 85a05b848）
 
 - **版本/基线**：唯一分支 `feature/external-algorithm-publishing`，PR #18 Open Draft；`VERSION.txt` 仅本次从 `42.24.592` 升至 `42.24.593`，同步现有 `static/index.html` 缓存键与 `tools/a800_replacement_check.py` 当前版本检查。推送后以本段所在提交的完整 SHA 及单次查询回执为准。

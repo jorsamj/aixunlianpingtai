@@ -1,5 +1,12 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 A 阶段：源模型、正式标注、历史帧与权限状态（2026-12-22，42.24.594）
+
+- **保持一致**：未改任何后端 API、数据库、权限声明、Task/Scheduler/Worker 安全核心、GT/草稿/负样本准入合同、训练冻结或模型发布 Owner。转换源模型仍由同一项目/版本源列表、source manifest 与 resolve 资格判定；正式标注继续只由 AnnotationRepository 写入，自动保存复用原草稿、CAS、回执核对和负样本确认语义；视频帧继续由原视频任务结果与 MaterialPreview/Panzoom 承载；全局训练策略仍是管理员 allowlist，普通登录与未登录不能扩大全局写入；存储导入仍走原扫描、确认、Worker、标签映射和素材索引链。
+- **发现差异并修正**：A-10 `ConversionCreate.vue` 将源模型读取失败从“无源模型”空态分离，显示读取失败/超时并提供同项目/版本原身份重试，保留已成功读取的源选择；A-22 `FormalAnnotationEditor.vue` 恢复旧版 900ms 停止编辑后自动正式保存（非每帧写入，也不自动确认负样本），`FormalAnnotations.vue` 的切图/返回守卫等待同一次保存或保护提示；A-27 新增只读 `VideoFrameGallery.vue` 展示已完成任务结果中的分页历史帧，显示报告数与可读帧差异、缺图/缺清单事实，复用 `MaterialPreview` 放大并支持前后帧，原 `VideoStage` 详情也补前后帧；A-36 `TrainingPresets.vue` 区分核验中、核验失败与真正只读，失败不误报无权限，仅更新 UI 状态，未开放全局写权限；A-39 `StorageImport.vue` 在成功后提供按真实 `storage_source_id` 进入素材库的回读入口，未新增后端字段或绕过索引链。
+- **复核已有修复**：A-21 的素材“负样本”页签由既有 `sample_kind=negative` 正式 GT 筛选承载；既有源合同测试 10 passed，正式 API 正负样本筛选 2 passed，真实 Chrome 的正式负样本页签 1 passed，真实隔离公共负样本池 48 张分页 1 passed，未改变默认分类或入口。
+- **验证边界/尚未核实**：本地隔离真 Chrome/真实 SQLite 仓储与 Worker 的定向结果单独登记于 V4 证据矩阵；独立视觉签审为 `VISUAL_NOT_VERIFIED`，最终候选准确 SHA CI 为推送后单次查询，真实硬件/现场/生产均未验证。
+
 ## 存储导入刷新找回原任务（2026-12-22，42.24.593）
 
 - **保持一致**：既有 `POST /api/v61/projects/{project_id}/storage-imports/scan`、`GET …/storage-imports/{task_id}`、`POST …/{task_id}/confirm` 合同，原「从存储管理 → 导入任务 → 开始导入」入口、同一个 `StorageImport` 弹窗、扫描配置、类别映射、质量检查和确认请求体、原扫描/进度/终态状态语义均保留；未改后端 API、权限、数据库、Worker 或 Task 状态机。

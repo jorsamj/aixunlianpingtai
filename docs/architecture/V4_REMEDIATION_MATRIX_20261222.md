@@ -1,0 +1,75 @@
+# V4 正式整改活跃清单与证据索引（2026-12-22）
+
+- 分支：`feature/external-algorithm-publishing`；开工 HEAD `0c484f26018bee21e73653710b7ca5986e06c2f4`；基线版本 `42.24.593`；本迭代 `42.24.594`。
+- 状态说明：`IMPLEMENTED` 仅代码落地；`LOCALLY_VERIFIED` 仅当前隔离定向用例；`VISUAL_NOT_VERIFIED` 尚无独立目视签审；`CI_PENDING/CI_PASS` 必须绑定最终完整 SHA；生产、现场、真实硬件均不作为本轮验证。
+
+## A 阶段逐项回执
+
+| 编号 | 范围 | 状态与证据 |
+|---|---|---|
+| 10 | 转换源模型读取 | **已落地/本地定向通过/视觉待验**。修前：源模型 GET 403/超时后 `useReadScope` 错误与“当前项目没有可转换源模型”空态并存，原身份无法重试。`ConversionCreate.vue` 现在分开加载、超时、失败、成功无产物、指定版本无产物/资格不符，并只重试 sources；同项目/版本身份保留，旧请求仍由 `useReadScope` 取消。证据：`frontend/tests/native-conversion-history.spec.ts` 的 `conversion selectors preserve source identity…` 1 passed、`source model read separates timeout…` 1 passed（真实 Chrome 静态 Vue、隔离 HTTP）。提交 `3b6401a37`。剩余：独立目视及最终 SHA CI。 |
+| 21 | 负样本无数据 | **已有修复复核通过，无新代码**。当前素材“负样本”页签 = `sample_kind=negative`，后端只取正式 `confirmed_empty`，不把未标注/零框草稿/AI 候选当负样本；公共池来源区分 `project/algorithm`，仍只允许正式确认负样本被冻结。证据：`tests/api/test_material_sample_kind_filters.py` 2 passed；`tests/api/test_negative_pool_source_contract.py` 10 passed；真实 Chrome `experience-r2-material.spec.mjs` 的负样本页签（1 个已知正式负样本）1 passed；真实隔离公共池 48 张分页 `negative-pool-members.spec.mjs --grep 'public pool desktop gallery pages 48'` 1 passed。未改默认分类/入口；独立目视待验。 |
+| 22 | 正式人工标注自动保存 | **已落地/本地定向通过/视觉待验**。旧版 900ms `markDirty→saveAnn(true)` 与切图前保存作为依据；Vue 现在停止编辑约 900ms 后自动走原正式 `writeFormalAnnotation`，草稿仍只是本地安全副本；显式审核/空框确认未被自动化，已知删除最后一框按旧合同回到 `unannotated`；切图/离开守卫等待在途保存；回执未知仍用 `pending+verify` 原版本读取，不自动重发。证据：`tests/browser/material-workflows.spec.mjs` 的真实服务“Vue formal annotation saves across the real queue page boundary…”1 passed（刷新、切图、409 保留编辑）、新增“Vue formal annotation autosaves a last-box deletion as unannotated…”1 passed（7.8s）；`frontend/tests/native-materials.spec.ts` 2 passed（已知/未知回执与草稿，真实 Chrome 隔离 HTTP）。提交 `8c39e638d`。剩余：独立目视、全量 CI。 |
+| 27 | 帧的缩略图与放大 | **已落地/本地定向通过/视觉待验**。修前：完成任务的详情只给素材库链接，auto 入库/历史结果不展示帧；预览详情放大没有前后帧。新增只读 `VideoFrameGallery.vue` 从原任务 `result.materials` 分页展示历史帧，复用 `MaterialPreview`、复用真实素材 content/thumbnail URL；缺帧/清单数不一致有事实提示；`VideoStage.vue` 放大可跨页前后帧并保留返回页。证据：`frontend/tests/native-video-tasks.spec.ts` 新增 1 passed（30 帧/3 页、首末帧、缺一帧、404 占位与重试、放大前后、切任务归零，真实 Chrome 隔离 HTTP）；真实帧回归 `video-task-performance.spec.mjs` 1 passed（24.5s，隔离 uvicorn+真实 Worker+真实帧）。提交 `7e1e15f75`。剩余：独立目视（历史帧网格密度/弹窗信息层级）与最终 CI。 |
+| 36 | 训练策略权限 | **已落地最小 UI 状态修正/本地定向通过/视觉待验**。核旧：全局策略只读由服务端 `can_edit` + `MC_TRAINING_PRESET_ADMINS` allowlist 决定，未登录 401、非管理员写 403，普通账号可看；个人训练参数仍走创建训练页，无需扩大全局权限。`TrainingPresets.vue` 初载不再误显示“无权限只读”，新增“正在核验配置权限/配置权限待核验/管理员可维护/普通只读可看全局策略且个人参数在创建任务配置”；刷新失败禁用写按钮、403 收回编辑态。证据：`frontend/tests/training-presets-config.spec.ts` 4 passed（14.9s，含管理员、只读、加载中与读取失败）；`tests/api/test_training_presets_api.py` 4 passed。提交 `fa8c64ad6`。未改 allowlist、API 或写权限。 |
+| 39 | 导入任务是否能用 | **连续隔离证据通过/本地定向/视觉待验**。复用 42.24.593 的原任务恢复和标签映射修复；本轮新增真实 Chrome + 隔离 uvicorn + 真实 SQLite Task/Material/Annotation 仓储 + 真实 storage import Worker 的连续用例：扫描→刷新→原 task GET 恢复→映射 flame→fire→确认→Worker→SUCCEEDED→素材回读。`StorageImport.vue` 新增按真实 `storage_source_id` 进入素材库的链接，无后端/API/索引合同改变。证据：`tests/browser/storage-import-continuous.spec.mjs` 1 passed（21.2s）；既有 `frontend/tests/storage-import.spec.ts` 6 passed（40.3s，含原恢复/映射/丢响应/身份隔离）。后者为隔离 HTTP 路由夹具，前者为本地真实服务/Worker。提交 `4b4dcf04e`。剩余：独立目视、现场真实 OSS/NAS、最终 CI。 |
+
+## 其余编号（B–E 待进入）
+
+| 编号 | 范围 | 当前状态 |
+|---|---|---|
+| 1 | 总览 | PENDING（B3） |
+| 2 | 质量概览 | PENDING（B3） |
+| 3 | 全站按钮 | PENDING（B 共用规则） |
+| 4 | 质量中心四入口 | PENDING（B3） |
+| 5 | 算法头像 | PENDING（C） |
+| 6 | 算法库页头 | PENDING（C） |
+| 7 | 默认空间 | PENDING（C） |
+| 8 | 算法筛选 | PENDING（C） |
+| 9 | 算法信息弹窗 | PENDING（C） |
+| 11 | 弹窗与侧栏 | PENDING（B 共用规则） |
+| 12.1–12.4 | 创建训练 | PENDING（B2） |
+| 13 | 训练任务行高 | PENDING（B2） |
+| 14 | 任务详情中文 | PENDING（C） |
+| 15 | 报告切回重载 | PENDING（C） |
+| 16 | 报告过长 | PENDING（C） |
+| 17 | 报告内容 | PENDING（C） |
+| 18 | 素材卡对齐 | PENDING（B1） |
+| 19 | 选中底栏 | PENDING（B1） |
+| 20 | 正负样本 | PENDING（B1；默认入口变更需确认） |
+| 23 | 人工标注工作区 | PENDING（B1） |
+| 24 | 悬停卡片动作 | PENDING（B1） |
+| 25 | 按钮全跑顶栏 | PENDING（B/C 共用壳） |
+| 26 | 刷新按钮 | PENDING（B/C 共用控件） |
+| 28 | AI 创建 | PENDING（D） |
+| 29 | 自动清洗 | PENDING（D） |
+| 30 | 标签管理 | PENDING（D） |
+| 31 | 算力与节点 | PENDING（D） |
+| 32 | 母模型安全二次弹窗 | PENDING（C） |
+| 33 | 节点和安装 | PENDING（D） |
+| 34 | 转换资源和厂商字典 | PENDING（D） |
+| 35 | 整行切厂商 | PENDING（D） |
+| 37 | AI 辅助配置 | PENDING（D） |
+| 38 | 存储管理 | PENDING（D） |
+| 40 | 平台对接 | PENDING（D） |
+| 41.1 | 精致、好用 | PENDING（全局独立记录） |
+| 41.2 | 按钮体系 | PENDING（全局独立记录） |
+| 41.3 | 留白 | PENDING（全局独立记录） |
+| 41.4 | 文本换行 | PENDING（全局独立记录） |
+| 41.5 | 布局 | PENDING（全局独立记录） |
+| 41.6 | 图形化 | PENDING（全局独立记录） |
+| 41.7 | 弹窗 | PENDING（全局独立记录） |
+
+## 三组 B 样板占位
+
+| 样板 | 用户任务与首个检查点 | 状态 |
+|---|---|---|
+| B1 素材库与正式标注 | 有数据时识别并选中素材→正式保存→回原对象；必须验证 M0–M5 与视觉但不以几何代替目视 | PENDING |
+| B2 混合训练任务与三步创建 | 混合状态首屏找失败→三步可回退→最终只提交一次→返回原任务 | PENDING |
+| B3 总览与质量中心 | 总览找待处理项→沿同一范围进质量概览与真实样本→切回恢复位置 | PENDING |
+
+## 证据保存约定
+
+- 测试运行证据仅置 `test-results/`、`artifacts/test-runs/` 等忽略目录；不提交截图、日志或临时数据库。
+- 最终 CI 状态必须在推送后用最终 HEAD 的准确 SHA 单次查询；本条不预写 `CI_PASS`。
+- 自查看图/测量均为功能与几何证据，独立目视仍为 `VISUAL_NOT_VERIFIED`。
