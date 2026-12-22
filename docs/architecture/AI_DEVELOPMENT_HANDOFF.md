@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-22 · V4 B3 第 4 项质量中心四入口复核（无代码改动/不升版）
+
+- **复核**：`QualityCentre.vue` 当前已有四页签：质量概览、素材与标注、训练与评测、智能审计。本轮不改代码/API，版本保持 42.24.598。
+- **验证**：既有真实 Chrome 总览质量用例（10.4s）覆盖前三入口；本轮单独运行 `experience-r2-material.spec.mjs --grep "material audit entry separates integrity and smart analysis"` **1 passed（20.3s）**，验证智能审计入口、不写入与状态保持。证据在 `artifacts/test-runs/20261222-v4-b3-quality-audit/`。未形成四入口单一连续路径，`VISUAL_NOT_VERIFIED`。
+- **接续**：B2 第 16 项剩余连续断言、B3 其余项、C/D/E 仍待；文档提交准确 SHA CI 按推送后单次查询记录。
+
 ## 2026-12-22 · V4 B2 第 16 项报告过长复核（无代码改动/不升版）
 
 - **复核**：`NativeTrainingReport.vue` 首屏是核心指标/结论与 tab，独立评测内已有 TP/FP/FN 入口；`openSamples()` 沿用原报告身份跳同报告评测样本。既有 `native-training-report.spec.ts` 2 passed（20.7s）覆盖真实 TP/FP/FN、冻结图片与框级诊断。未改代码，版本仍 42.24.598。
