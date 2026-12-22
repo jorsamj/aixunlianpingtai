@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 B3 状态中文化/用途缺失/总览空失败中性态（42.24.608，本地）
+
+- **实际修复**：`QualityCentre.vue` 标注状态（annotated/unannotated/confirmed_empty/partial/needs_review）和用途（train/val/test/unassigned）中文化；未知非空“状态待核验”、真实缺失“未提供”，title保留服务端缺失说明。`Overview.vue` 失败区 `:class {has-failures:!!failed?.items.length}`，仅确有失败行时标题用danger；空行显示紧凑中性提示 `当前读取范围内没有待处理失败任务。`，不再渲染空表格。
+- **验证**：真实 Chrome 隔离后端 `overview-tabs.spec.mjs --grep "real overview retains project-scoped GT metrics"` **1 passed（13.8s）**。真实响应里 split 缺失的已标注行显示“已标注/未提供”，未标注行“未标注”；空失败区无红色类；随后刷新恢复、高级错评测/环境入口/标签清洗链仍通过。`npm run build --prefix frontend`通过；证据 `artifacts/test-runs/20261223-v4-b3-states-overview/`。
+- **接续**：`VERSION.txt=42.24.608` 本地，不尝试推送/凭据。剩余：总览六指标核心/次要视觉层次及成功/运行/异常混合图、U4其余刷新/弹窗、B1密度、B2#16及D/E。视觉待 GPT/用户。
+
 ## 2026-12-23 · V4 C9 算法信息弹窗首屏业务/技术字段分层（42.24.607，本地）
 
 - **已改**：`Algorithms.vue`算法详情对话框标题缺名回退“未命名算法”；`.algorithm-detail-summary`改为flex包含 `WorkspaceStatus` 中文 `algorithmState` + 类型/当前版本/模型版本数/框架；原`details.algorithm-metadata open`改为默认收起并标“技术信息”，raw ID/更新时间/外部标识仍只在展开可见。未改数据请求/版本操作/关闭/焦点恢复。
