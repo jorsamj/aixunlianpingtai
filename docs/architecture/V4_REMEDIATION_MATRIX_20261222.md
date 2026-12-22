@@ -32,7 +32,7 @@
 | 13 | 训练任务行高 | **已落地/本地定向通过/视觉待验**：长 `row.error` 不再直接撑高单元格；列表显示单行中文摘要（磁盘空间不足/显存或内存不足/权限不足/训练服务连接失败/训练请求超时/训练进程异常退出/未知通用兜底），完整错误进详情；`frontend/tests/training-tasks-native.spec.ts` 新用例 1 passed（4.5s，三个长错误行高差≤2），该文件全套 16 passed（46.6s）。改后 1440×900 截图在 `artifacts/test-runs/20261222-v4-b2-row13/`。未留改前截图。 |
 | 14 | 任务详情中文 | **已落地/本地定向通过/视觉待验**：详情失败首屏复用已知模式中文摘要与安全下一步（磁盘空间不足/显存或内存不足/权限/连接/超时/进程异常退出）；既有恢复诊断仍优先，未知给“训练执行异常”真实兜底，完整原错仍只在「技术诊断」展开可见。`native-training-actions.spec.ts` 全套 6 passed（11.4s），新增用例断言首屏不泄露原始 ENOSPC、建议可见、展开技术诊断后原错误可见。改后 1440×900 截图 `artifacts/test-runs/20261222-v4-b2-detail/`。 |
 | 15 | 报告切回重载 | **已落地/本地定向通过/视觉待验**：`NativeTrainingReport.vue` 首次进入后保留 NativeEvaluation，按 pane 保留/恢复滚动，身份变化重置；连续 3 次评测↔概况无新增评测 GET、DOM 保留、置信度筛选及滚动一致；现有完整报告用例 1 passed（18.2s）。见 `artifacts/test-runs/20261222-v4-b2-report-cache/`。 |
-| 16 | 报告过长 | PENDING（C） |
+| 16 | 报告过长 | **既有入口复核/本地定向/视觉待验**：`NativeTrainingReport.vue` 首屏先给核心指标与结论，独立评测页签保留 TP/FP/FN 样本入口；`samples` 页“查看 TP/FP/FN 样本”使用同一报告选择身份到评测样本，不重载原报告。真实 Chrome `native-training-report.spec.ts` 2 passed（20.7s）已有 TP/FP/FN 样本、冻结图片与框级诊断证据；未改代码。完整“进入误检→放大→下一张→返回”的单一连续断言与独立目视仍待补。 |
 | 17 | 报告内容 | **既有实现复核通过/本地定向/视觉待验**：`NativeTrainingReport.vue`/`NativeEvaluation.vue` 已区分最佳与最终、Val 与独立 Test、指标缺失与真实零证据，报告来源/绑定与冻结评测只读；未改代码。真实 Chrome 隔离 HTTP 全套 `native-training-report.spec.ts` 2 passed（20.7s）：任务来源/历史分页/冻结评测，以及隔离成功报告 fixture 的 best、last、独立 Test 证据。输出在 `artifacts/test-runs/20261222-v4-b2-report-full/`；独立目视仍待验。 |
 | 18 | 素材卡对齐 | **B1 已复核/本地定向通过/视觉待验**：`vue-material-filter-visual` 1 passed 保持同排同高/等宽/无溢出；本轮不修改图片比例与标注映射。 |
 | 19 | 选中底栏 | **B1 已复核/本地定向通过/视觉待验**：`vue-material-filter-visual` 1 passed 验证底栏出现/清除及滚到底末卡不被遮挡；`material-workflows` 选中队列到标注再返回 1 passed。 |
