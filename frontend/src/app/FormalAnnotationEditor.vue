@@ -18,10 +18,12 @@ const draftKey=actorKey?'formal-annotation-draft:'+JSON.stringify([actorKey,prop
 const row=shallowRef<Awaited<ReturnType<typeof readFormalAnnotation>>>();
 const boxes=shallowRef<AiEditorBox[]>([]),baseline=shallowRef<AiEditorBox[]>([]);
 const busy=ref(false),saving=ref(false),error=ref(''),notice=ref(''),conflict=ref(false),epoch=ref(0);
-type PendingSave={payload:FormalPayload;scope:string[];advance:boolean};
+type PendingSave={payload:FormalPayload;scope:string[];advance:boolean;automatic?:boolean};
 type LocalDraft={sha:string;version:number;boxes:AiEditorBox[];reviewed:string[];pending?:PendingSave};
 const pending=shallowRef<PendingSave>();
 let inFlight:PendingSave|undefined;
+let autoSaveTimer:number|undefined;
+let savePromise:Promise<void>|null=null;
 const draftMessage=ref('');
 const active=ref<string|null>(null),selectedLabel=ref(props.labels[0]?.code||''),filter=ref(''),reviewed=ref<string[]>([]);
 const view=ref({mode:'draw',visible:true,scale:1});
@@ -44,6 +46,7 @@ let kernel:Kernel|undefined,mountController:AbortController|undefined,geometryEr
 const label=()=>props.labels.find(item=>item.code===selectedLabel.value)||null;
 function sync(){kernel?.sync({label:label(),locked:locked.value})}
 function apply(value:NonNullable<typeof row.value>){
+  clearAutoSave();
   row.value=value;
   baseline.value=withLegacyBoxIdentities(value.annotation.boxes,{imageId:props.imageId});
   boxes.value=baseline.value;
@@ -57,17 +60,29 @@ function setBoxes(next:AiEditorBox[]){
   if(history.length>50)history.shift();
   redo.length=0;
   boxes.value=next;
+  scheduleAutoSave();
+}
+function clearAutoSave(){
+  if(autoSaveTimer!==undefined){window.clearTimeout(autoSaveTimer);autoSaveTimer=undefined}
+}
+function scheduleAutoSave(){
+  clearAutoSave();
+  if(!dirty.value||locked.value||conflict.value||!usable.value||!sameActor.value)return;
+  autoSaveTimer=window.setTimeout(()=>{
+    autoSaveTimer=undefined;
+    if(!locked.value&&dirty.value)void save(false,false,true);
+  },900);
 }
 function undo(){
   if(locked.value)return;
   kernel?.flush();
   const previous=history.pop();
-  if(previous){redo.push(boxes.value);boxes.value=previous;active.value=null;sync()}
+  if(previous){redo.push(boxes.value);boxes.value=previous;active.value=null;sync();scheduleAutoSave()}
 }
 function redoEdit(){
   if(locked.value)return;
   const next=redo.pop();
-  if(next){history.push(boxes.value);boxes.value=next;active.value=null;sync()}
+  if(next){history.push(boxes.value);boxes.value=next;active.value=null;sync();scheduleAutoSave()}
 }
 function select(index:number){
   const id=boxes.value[index]?.id;
@@ -78,6 +93,16 @@ function mayLeave(){
   if(saving.value)return false;
   kernel?.flush();
   return !(dirty.value||pending.value)||confirm('当前标注有未保存或待核对的修改。确定离开？');
+}
+async function settleForLeave(){
+  if(savePromise)await savePromise;
+  kernel?.flush();
+  if(!dirty.value)return !pending.value&&!conflict.value||confirm('当前标注有待核对或并发修改。确定离开？');
+  if(!locked.value&&usable.value&&sameActor.value&&!pending.value&&!conflict.value){
+    await save();
+    if(!dirty.value&&!pending.value&&!conflict.value)return true;
+  }
+  return mayLeave();
 }
 function rememberDraft(){
   const current=row.value;
@@ -151,16 +176,26 @@ async function verify(){
       ||JSON.stringify(scope)!==JSON.stringify(packet.scope)||!sameFormalBoxes(annotation.boxes,packet.payload.boxes)){
       conflict.value=true;throw new Error('服务端标注已变化。当前修改仍保留，请重新载入核对');
     }
-    apply(fresh);pending.value=undefined;draftMessage.value='';notice.value='已核对当前正式标注';
+    apply(fresh);pending.value=undefined;draftMessage.value='';notice.value=packet.automatic?'已自动保存正式标注':'已核对当前正式标注';
     emit('settled',props.imageId,packet.advance);
   }catch(cause){if(!controller.signal.aborted)error.value=browseError(cause)}
   finally{busy.value=false;sync()}
 }
-async function save(confirmReview=false,advance=false){
+function save(confirmReview=false,advance=false,automatic=false):Promise<void>{
+  if(savePromise)return savePromise;
+  const run=runSave(confirmReview,advance,automatic);
+  savePromise=run;
+  const clear=()=>{if(savePromise===run)savePromise=null};
+  void run.then(clear,clear);
+  return run;
+}
+async function runSave(confirmReview=false,advance=false,automatic=false){
   const current=row.value;
   if(!kernel||!current||locked.value)return;
+  clearAutoSave();
   error.value='';
   kernel.flush();
+  clearAutoSave();
   if(geometryError){error.value='框坐标转换有误，请重新载入核对后保存。';return}
   if(!confirmReview&&JSON.stringify(boxes.value)===JSON.stringify(baseline.value)){
     if(advance)emit('navigate',1);
@@ -171,7 +206,7 @@ async function save(confirmReview=false,advance=false){
     reviewedLabelCodes:confirmReview?reviewed.value:[],confirmEmpty:confirmReview});
   const prior=payload.annotation_state==='annotated'?current.annotation.annotation_scope||[]:[];
   const scope=[...new Set([...prior,...payload.reviewed_label_codes])].sort();
-  inFlight={payload,scope,advance};
+  inFlight={payload,scope,advance,automatic};
   if(!rememberDraft()){
     inFlight=undefined;
     error.value='无法记录待核对请求，未提交正式标注。';
@@ -241,8 +276,8 @@ function beforeUnload(event:BeforeUnloadEvent){
   if(dirty.value||saving.value||pending.value){event.preventDefault();event.returnValue=''}
 }
 onMounted(()=>{window.addEventListener('beforeunload',beforeUnload);void load(true)});
-onBeforeUnmount(()=>{window.removeEventListener('beforeunload',beforeUnload);controller.abort();context.release()});
-defineExpose({mayLeave});
+onBeforeUnmount(()=>{clearAutoSave();window.removeEventListener('beforeunload',beforeUnload);controller.abort();context.release()});
+defineExpose({mayLeave,settleForLeave});
 </script>
 
 <template>
@@ -252,7 +287,9 @@ defineExpose({mayLeave});
         <strong>{{ states[row?.image.annotation_state||row?.annotation.annotation_state||'']||'状态待核对' }}</strong>
         <small>已确认范围：{{ row?.annotation.annotation_scope?.join('、')||'无' }}</small>
         <small v-if="!usable">缺少可验证的原图身份，当前只读。</small>
+        <small v-else-if="saving" role="status">正在保存…</small>
         <small v-else-if="dirty" class="formal-unsaved">有未保存修改</small>
+        <small v-if="dirty&&!saving&&!conflict&&!pending&&!error" class="formal-autosave">停止编辑约 1 秒后自动保存</small>
         <small v-if="draftMessage" role="status">{{draftMessage}}</small>
         <span v-if="conflict" class="formal-unsaved">已检测到并发修改，请重新载入后核对。</span><span v-if="error" role="alert">{{ error }}</span><span v-else-if="notice" role="status">{{ notice }}</span>
       </div>
@@ -281,5 +318,6 @@ defineExpose({mayLeave});
 
 <style scoped>
 .opening{padding:24px}.formal-review{display:flex;flex-direction:column;gap:3px}.formal-unsaved{color:var(--el-color-warning-dark-2,#854d0e);font-weight:600}.formal-save{display:flex;gap:6px;flex-wrap:wrap}.formal-save .el-select{width:200px}
+.formal-autosave{color:var(--ui-text-secondary);font-size:12px}
 .formal-save :deep(.el-button){margin:0}.formal-review span{max-width:460px;overflow-wrap:anywhere}
 </style>

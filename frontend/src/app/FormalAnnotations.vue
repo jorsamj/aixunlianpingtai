@@ -130,7 +130,7 @@ function searchQueue(){
   void loadPage(1,'first',{...filters,query:search.value.trim(),annotation_state:annotationState.value});
 }
 function loadLabels(){return reads.run('labels',signal=>getReviewLabels(projectId,signal),value=>{labels.value=value})}
-function back(){
+async function back(){
   // An explicit ?back= (quality centre, report, sample review) keeps the user on
   // the page they came from; it only ever navigates, never moves samples.
   const source=typeof route.query.back==='string'?route.query.back:'';
@@ -139,7 +139,7 @@ function back(){
     if(target.params.projectId===projectId){void router.push(source);return}
   }
   if(returnToHref.value){
-    if(!editor.value||editor.value.mayLeave()){
+    if(!editor.value||await editor.value.settleForLeave()){
       if(window.dispatchEvent(new Event('workspace-before-leave',{cancelable:true})))window.location.assign(returnToHref.value);
     }
     return;
@@ -147,9 +147,9 @@ function back(){
   void router.push({name:'materials',params:{projectId},query:returnQuery()})
 }
 function beforeLogout(event:Event){if(editor.value&&!editor.value.mayLeave())event.preventDefault()}
-onBeforeRouteLeave(()=>editor.value?.mayLeave()??true);
-onBeforeRouteUpdate((to,from)=>
-  (to.params.projectId===from.params.projectId&&to.query.image===from.query.image&&to.query.selected===from.query.selected)||(editor.value?.mayLeave()??true));
+onBeforeRouteLeave(async()=>editor.value?await editor.value.settleForLeave():true);
+onBeforeRouteUpdate(async(to,from)=>
+  (to.params.projectId===from.params.projectId&&to.query.image===from.query.image&&to.query.selected===from.query.selected)||(editor.value?await editor.value.settleForLeave():true));
 onMounted(()=>{window.addEventListener('workspace-before-leave',beforeLogout);window.addEventListener('keydown',annotationShortcut);void loadLabels();void loadPage(pageNumber.value)});
 onBeforeUnmount(()=>{window.removeEventListener('workspace-before-leave',beforeLogout);window.removeEventListener('keydown',annotationShortcut);controller.abort()});
 </script>
