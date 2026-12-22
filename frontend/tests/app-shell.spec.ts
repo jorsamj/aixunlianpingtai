@@ -61,6 +61,70 @@ test('algorithm cards keep the first visible initial and a neutral monogram when
  expect(pageErrors).toEqual([]);
 });
 
+test('algorithm trainable toggle preserves unsubmitted query, industry and source filters',async({page})=>{
+ await assets(page);
+ const rows=[
+  {id:'safe',name:'安全帽识别',algorithm_type:'yolo_ultralytics',source_type:'internal',trainable:true,industry:'消防',version_count:0,successful_training_count:0},
+  {id:'fire',name:'明火检测',algorithm_type:'yolo_ultralytics',source_type:'external',trainable:false,industry:'工业',version_count:0,successful_training_count:0},
+  {id:'enter',name:'人员闯入',algorithm_type:'yolo_ultralytics',source_type:'internal',trainable:true,industry:'安防',version_count:0,successful_training_count:0},
+ ];
+ const algorithmRequests:URL[]=[];
+ await page.route('**/api/**',route=>{
+  const url=new URL(route.request().url()),path=url.pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'}]});
+  if(path==='/api/system/version')return route.fulfill({json:{version:'42.24.602'}});
+  if(path==='/api/v12/projects/p/algorithms'){
+   algorithmRequests.push(url);
+   const query=url.searchParams.get('query')||'',training=url.searchParams.get('training_state')||'all';
+   const industry=url.searchParams.get('industry')||'',source=url.searchParams.get('source_type')||'';
+   const items=rows.filter(row=>(!query||row.name.includes(query))&&(training!=='trainable'||row.trainable)&&(!industry||row.industry===industry)&&(!source||row.source_type===source));
+   return route.fulfill({json:{ok:true,project_id:'p',items,total:items.length,page:1,page_size:10,
+    filter_options:{industry:['消防','工业','安防'],algorithm_type:['yolo_ultralytics']}}});
+  }
+  return route.fulfill({status:404,json:{detail:'unhandled fixture request'}});
+ });
+ await page.goto('/app/#/projects/p/algorithms');
+ const cards=page.locator('.algorithm-card');
+ const count=page.locator('.algorithm-result-count strong');
+ const search=page.getByRole('textbox',{name:'搜索算法',exact:true});
+ const toggle=page.getByRole('button',{name:'仅看可训练',exact:true});
+ await expect(cards).toHaveCount(3);
+ await search.fill('安全帽');
+ await toggle.click();
+ await expect.poll(()=>algorithmRequests.at(-1)?.searchParams.get('training_state')).toBe('trainable');
+ expect(algorithmRequests.at(-1)?.searchParams.get('query')).toBe('安全帽');
+ await expect(search).toHaveValue('安全帽');
+ await expect(toggle).toHaveAttribute('aria-pressed','true');
+ await page.mouse.move(1,1);
+ await expect(toggle).toHaveCSS('background-color','rgb(49, 91, 232)');
+ await expect(toggle).toHaveCSS('color','rgb(255, 255, 255)');
+ await expect(count).toHaveText('1');
+ await expect(cards).toHaveCount(1);
+ await expect(cards).toContainText('安全帽识别');
+ await page.getByRole('button',{name:'重置',exact:true}).click();
+ await expect(search).toHaveValue('');
+ await expect(cards).toHaveCount(3);
+ await page.locator('.algorithm-filter-list .el-select').nth(1).click();
+ await page.getByRole('option',{name:'消防',exact:true}).click();
+ await page.locator('.algorithm-filter-list .el-select').nth(2).click();
+ await page.getByRole('option',{name:'本平台',exact:true}).click();
+ await toggle.click();
+ await expect.poll(()=>algorithmRequests.at(-1)?.searchParams.get('training_state')).toBe('trainable');
+ const direct=algorithmRequests.at(-1)!;
+ expect(direct.searchParams.get('industry')).toBe('消防');
+ expect(direct.searchParams.get('source_type')).toBe('internal');
+ expect(direct.searchParams.get('query')).toBe('');
+ await expect(page.locator('.algorithm-filter-meta')).toContainText('行业 · 消防');
+ await expect(page.locator('.algorithm-filter-meta')).toContainText('来源 · 本平台');
+ await expect(page.locator('.algorithm-filter-meta')).toContainText('训练状态 · 可训练');
+ await expect(cards).toHaveCount(1);
+ await expect(count).toHaveText('1');
+ await page.getByRole('button',{name:'清空筛选',exact:true}).click();
+ await expect(cards).toHaveCount(3);
+ await expect(toggle).toHaveAttribute('aria-pressed','false');
+});
+
 
 test('independent cards use canonical API for CRUD, versions and refresh without loading legacy code',async({page})=>{
  await assets(page);const calls:string[]=[],errors:string[]=[];page.on('pageerror',e=>errors.push(e.message));page.on('request',r=>calls.push(new URL(r.url()).pathname));

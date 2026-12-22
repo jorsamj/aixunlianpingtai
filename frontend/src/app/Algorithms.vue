@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {Aim, ArrowDown, InfoFilled, Refresh, Search} from '@element-plus/icons-vue';
+import {Aim, ArrowDown, Check, InfoFilled, Refresh, Search} from '@element-plus/icons-vue';
 import {computed,defineAsyncComponent,nextTick,onMounted,onUnmounted,reactive,ref,watch} from 'vue';
 import {useRoute,useRouter,type LocationQuery,type LocationQueryRaw} from 'vue-router';
 import {modelBrowseApi,browseError} from '../api/model-browse';
@@ -232,7 +232,11 @@ function applyFilters(next:typeof defaults){
 function search(page=1){applyFilters({...filters,page})}
 function paginate(page:number){applyFilters({...appliedFilters.value,page})}
 function clearTag(key:typeof filterKeys[number]){applyFilters({...appliedFilters.value,[key]:defaults[key],page:1})}
-function toggleTrainable(){applyFilters({...appliedFilters.value,training_state:appliedFilters.value.training_state==='trainable'?'all':'trainable',page:1})}
+function toggleTrainable(){
+ const training_state=filters.training_state==='trainable'?'all':'trainable';
+ filters.training_state=training_state;
+ applyFilters({...filters,training_state,page:1});
+}
 function algorithmTarget(id?:string){
  return {query:{...wipeNestedQuery({...route.query}),algorithm:id,version:undefined,version_page:undefined,convert_version:undefined,retirement:undefined}};
 }
@@ -572,7 +576,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
   <form class="algorithm-filters workspace-panel" @submit.prevent="search()">
   <div class="algorithm-query-row">
    <el-input v-model="filters.query" aria-label="搜索算法" placeholder="搜索算法名称 / ID" :prefix-icon="Search" clearable/>
-   <el-button :aria-pressed="appliedFilters.training_state==='trainable'" class="algorithm-trainable-toggle workspace-action-tertiary" @click="toggleTrainable">仅看可训练</el-button>
+   <el-button :aria-pressed="appliedFilters.training_state==='trainable'" :icon="appliedFilters.training_state==='trainable'?Check:undefined" class="algorithm-trainable-toggle workspace-action-tertiary" @click="toggleTrainable">仅看可训练</el-button>
    <div class="algorithm-filter-actions">
     <el-button native-type="submit" :loading="reads.busy.algorithms" class="workspace-action-secondary">查询</el-button>
     <el-button class="workspace-action-ghost" @click="applyFilters({...defaults})">重置</el-button>
@@ -825,7 +829,12 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
 .algorithm-filters :deep(.el-input__wrapper), .algorithm-filters :deep(.el-select__wrapper) { background:var(--ui-field-bg); }
 .algorithm-filters :deep(.el-input__wrapper.is-focus), .algorithm-filters :deep(.el-select__wrapper.is-focused) { background:var(--ui-surface); }
 .algorithm-query-row { display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:var(--ui-space-2);align-items:center; }
-.algorithm-trainable-toggle[aria-pressed=true] { --action-ink:var(--ui-primary-strong);--action-bg:var(--ui-primary-soft); }
+.algorithm-trainable-toggle[aria-pressed=true] {
+  --action-ink:#fff;--action-bg:var(--ui-primary);--action-border:var(--ui-primary);
+  --action-hover:var(--ui-action-primary-hover);--action-hover-ink:#fff;
+  --action-active:var(--ui-action-primary-active);
+  font-weight:600;
+}
 .algorithm-filter-list { display:grid;grid-template-columns:repeat(4,minmax(0,1fr)) auto;gap:var(--ui-space-2);align-items:center; }
 .algorithm-query-row .el-input,.algorithm-filter-list :is(.el-select,.el-cascader),.algorithm-filter-list :deep(.el-cascader .el-input){width:100%;min-inline-size:0;}
 .algorithm-advanced-filters{display:flex;justify-content:flex-end;}
