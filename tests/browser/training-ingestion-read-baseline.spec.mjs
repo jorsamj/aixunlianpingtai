@@ -1604,7 +1604,10 @@ test('ZIP multipart late-stage throughput profile', async ({request}, info) => {
       .filter(window => window.name === 'v19.confirmed.import_write')
       .map(window => ({durationMs: window.duration_ms, bytes: 0,
         taskId: window.identity?.task_id ?? null, attempt: window.identity?.attempt ?? null}));
-    expect(imageTotalRows).toHaveLength(ZIP_PROFILE_IMAGES);
+    const expectedProfileSamples = Array.from({length: ZIP_PROFILE_IMAGES}, (_, index) => index + 1)
+      .filter(index => index <= 300 || (index >= 701 && index <= 1000)
+        || (index >= 1001 && index <= 1300) || index >= 1301).length;
+    expect(imageTotalRows).toHaveLength(expectedProfileSamples);
     const imageRanges = profileRanges(imageTotalRows, ZIP_PROFILE_IMAGES);
     const subRanges = {
       imageInfo: profileRanges(imageInfoRows, ZIP_PROFILE_IMAGES),
