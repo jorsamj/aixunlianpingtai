@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 U4/C26 总览同范围刷新单飞（42.24.614，本地）
+
+- **实际修复**：`Overview.vue` 五个 `load*` 在 `reads.busy.*` 为 true 时直接 return，避免重复调用 useReadScope.run 取消旧请求再发第二份同范围请求；原 URL/错误/旧指标保留与区块独立性不动。
+- **验证**：真实Chrome `app-shell.spec.ts --grep "overview and quality present"`扩展：同任务DOM按钮连续click两次+首个snapshot被路由挂起→snapshotCalls只从1到2（非3）、按钮disabled→释放恢复enabled→跳质量中心覆盖率75%仍成功，**1 passed（4.5s）**；npm build通过。证据 `artifacts/test-runs/20261223-v4-u4-refresh-dedupe/`。
+- **接续**：`VERSION.txt=42.24.614`本地，不尝试推送/凭据。其他页局部刷新统一、独立视觉/缩放、弹窗全态、D/E继续。当前 UX首样板+四页头归属+总览单飞已本地证据。
+
 ## 2026-12-23 · V4 B2 第16项报告误检队列→样本复核→返回连续补证（不升版，无产品改动）
 
 - **新证据**：`frontend/tests/native-training-report.spec.ts` 大用例在“样本诊断→查看 FP 误检样本”队列后，进一步点击第一个“复核样本”打开同名对话框，确认 `.evaluation-review-preview img` 真实可见且 sample-head 有真实文件名，Escape 关闭后焦点返回该 FP 列表的复核按钮；之后仍继续返回训练概况/训练过程/评测/样本高级复核及下一张流程。目标真实 Chrome **1 passed（17.3s）**，输出 `artifacts/test-runs/20261223-v4-b2-report-continuous/`。

@@ -95,6 +95,10 @@
 
 - `VideoTasks.vue` 本地h2+说明+创建切帧主按钮（原disabled/openCreate），刷新/查看素材库留次级工具栏；App仅该路由隐藏重复h1。真实Chrome两恢复分支2 passed（8.1s）验证标题唯一/按钮在本地header/全局动作槽空/原回执恢复链路；截图 `artifacts/test-runs/20261223-v4-u4-video-heading/`。四页头动作归属样板（算法/训练/素材/视频）已本地实现并分别验证；独立视觉、缩放与局部刷新统一仍待。
 
+### 补充：U4/C26 总览同范围刷新单飞（42.24.614）
+
+- `Overview.vue` 五个区域load在busy时直接return，消除挂起期间再取消并重发；原区块独立与迟到隔离不变。真实Chrome `app-shell`总览质量用例扩展：1个snapshot初始+同任务两次click仅新增1个请求、disabled等待、释放后enabled及覆盖率75%后续通过，1 passed（4.5s），证据 `artifacts/test-runs/20261223-v4-u4-refresh-dedupe/`。其他页刷新统一/视觉/缩放仍待。
+
 - 测试运行证据仅置 `test-results/`、`artifacts/test-runs/` 等忽略目录；不提交截图、日志或临时数据库。
 - 最终 CI 状态必须在推送后用最终 HEAD 的准确 SHA 单次查询；本条不预写 `CI_PASS`。
 - 自查看图/测量均为功能与几何证据，独立目视仍为 `VISUAL_NOT_VERIFIED`。
