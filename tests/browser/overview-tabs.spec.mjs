@@ -92,6 +92,16 @@ test('real overview retains project-scoped GT metrics through a refresh failure'
   await page.getByRole('link',{name:'返回质量中心',exact:true}).click();
   await expect(page).toHaveURL(new RegExp(`/app/#/projects/${project}/quality(?:$|[?])`));
   await expect(page.getByRole('heading',{name:'标注与训练质量',exact:true})).toBeVisible();
+  await page.getByRole('link',{name:'场景实测任务',exact:true}).click();
+  await expect(page).toHaveURL(new RegExp(`/projects/${project}/scenario-validation(?:$|[?])`));
+  await expect(page.getByRole('button',{name:'新建场景检测',exact:true})).toBeVisible();
+  await page.goBack();
+  await expect(page.getByRole('heading',{name:'标注与训练质量',exact:true})).toBeVisible();
+  await page.getByRole('link',{name:'母模型评测',exact:true}).click();
+  await expect(page).toHaveURL(new RegExp(`/projects/${project}/quality/mother-model-evaluations(?:$|[?])`));
+  await expect(page.getByRole('heading',{name:'评测历史',exact:true})).toBeVisible();
+  await page.goBack();
+  await expect(page.getByRole('heading',{name:'标注与训练质量',exact:true})).toBeVisible();
 });
 
 test('three overview tabs preserve production owner, render scoped facts and fail closed on telemetry', async ({page}) => {
