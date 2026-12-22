@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-22 · V4 B2 第 12.1–12.4 项创建训练复核（无代码改动/不升版）
+
+- **复核**：当前 `TrainingCreate.vue` 已有原入口的居中三步（数据与模型、训练方案、确认创建）、返回保留输入与摘要；不改页面/API/合同，`VERSION.txt` 保持 42.24.597。
+- **真实 Chrome 隔离 HTTP**：`frontend/tests/native-training.spec.ts --grep "native training: overlay"` **1 passed（8.9s）** 覆盖 1→2→1→3 回退保留优先级 37、2 张训练素材摘要、第三次步骤摘要、确认只 POST 1 次并进入原任务详情、刷新后不重现弹窗；`native training: ordinary` **1 passed（6.9s）** 覆盖普通入口。证据在 `artifacts/test-runs/20261222-v4-b2-wizard/`。`VISUAL_NOT_VERIFIED`；该纯核查只记文档证据，不升 patch、不触发开发迭代。
+- **接续**：B2 15–17 报告、B3、C/D/E 仍未完成；本轮后续准确 SHA CI 以推送后单次查询为准。
+
 ## 2026-12-22 · V4 B2 第 14 项任务详情中文失败原因（42.24.597，承接 42.24.596）
 
 - **B2 #14**：`TrainingTasks.vue` 将 #13 的错误归类 helper 扩展为 `taskFailureCopy()`（中文原因+安全下一步），失败详情首屏优先使用既有恢复诊断 `failureDiagnosis`，否则给中文摘要与建议；未知只显示“训练执行异常”的真实兜底，完整 `task.error`/错误码/恢复诊断仍保存在「日志与诊断 › 技术诊断」，不改恢复资格、任务权限或任务身份合同。未改后端/API。
