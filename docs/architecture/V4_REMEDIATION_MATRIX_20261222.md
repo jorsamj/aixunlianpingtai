@@ -20,7 +20,7 @@
 |---|---|---|
 | 1 | 总览 | **已落地/本地定向/视觉待验**：真实 Chrome `overview-tabs` 用例 10.5s：素材 2/已标注 1/框 1/标注率 50.0%；刷新失败保留已成功指标与 alert，并新增 role=status 明示这是上次成功读取、当前刷新失败；恢复后更新为 3 张/33.3% 且陈旧提示消失，可沿入口到算法库。改后截图/输出在 `artifacts/test-runs/20261222-v4-b3-stale-overview/`。 |
 | 2 | 质量概览 | **既有实现复核通过/本地定向/视觉待验**：同一真实服务用例 10.4s 通过：质量中心标注覆盖率 33%、素材/已标注分母对账 3/1；切到素材与标注选择全部后只见当前项目素材并可沿真实 identity 进素材详情；训练与评测失败项可到原任务恢复资格。未改代码；独立目视待验。 |
-| 3 | 全站按钮 | PENDING（B 共用规则） |
+| 3 | 全站按钮 | **部分整改/本地定向通过/视觉待验**：42.24.604 公共 `.el-button` 加140ms色变/80ms filter、普通active亮度97%+inset、主按钮轻阴影+hover深蓝阴影、次按钮白底细边/hover淡蓝/active深一档；dialog/drawer使用 `--ui-motion-enter`/ `--ui-motion-fast`，reduced-motion按钮0ms。真实 Chrome 同用例验证算法库筛选toggle selected主色+白字+Check、次按钮 hover/active computed color、按下拖离不新增请求、reduced-motion duration0s；1 passed（6.2s），截图 `artifacts/test-runs/20261223-v4-ux-buttons/`。全站其余按钮/loading/disabled/成功失败/focus截图尚未全量验，PENDING保持分项。 |
 | 4 | 质量中心四入口 | **入口映射/本地定向通过/视觉待验**：旧 quality411 四入口已逐项映射；42.24.601 修复缺失的高级评测入口（旧 Owner、原返回）；质量概览、场景实测、母模型评测、标签审计、清洗治理均真实 Chrome 到达并返回。Node 32 passed，真实 Chrome 高级评测链 11.6s，场景/母模型/标签/清洗 links 11.9s 通过；旧高级评测 Owner 既有业务流另行 7.8s passed。旧→新→深链→返回表见本文件；不声称完整治理写入操作或独立目视通过。 |
 | 5 | 算法头像 | **已落地/本地定向通过/视觉待验**：`Algorithms.vue` 头像对空白中文/英文/数字/长中文按去空白首字符显示，并对 null/非字符串安全回退“算”，修复缺名渲染异常。真实 Chrome 隔离 HTTP 新用例 1 passed（4.2s），6 张卡“安/Y/1/超/算/算”无 pageerror；现有 `experience-r2-algorithm.spec.mjs` 版本列表/持久转换/共享同步回归 1 passed（8.7s）；未改卡片动作/版本口径。证据 `artifacts/test-runs/20261222-v4-c5-algo-initial/`、`artifacts/test-runs/20261223-v4-c6-algorithm-library/`。 |
 | 6 | 算法库页头 | PENDING（C） |

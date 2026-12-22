@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 UX 专项 U1–U3 公共按钮/动效首样板（42.24.604，本地）
+
+- **已改**：`frontend/src/styles/workspace-controls.css` 公共 `.el-button` 过渡(140ms色/阴影,80ms filter)、active亮度97%+inset shadow、主按钮轻外影/hover更柔阴影、次按钮白底细边并加 hover淡蓝/active深一档；`dialog-fade-*`/`el-drawer-fade-*`使用已有 `--ui-motion-enter`(200ms) 与 `--ui-motion-fast`(140ms)，reduced-motion下按钮0ms。未改产品业务/默认/权限。
+- **验证**：`app-shell.spec.ts` C8 用例扩充，真实 Chrome 1440×900 验证选中、hover、mouse.down active+inset、拖离松手不触发、reduced-motion 0s；1 passed（6.2s）；新截图 `artifacts/test-runs/20261223-v4-ux-buttons/`：ux-algorithm-trainable-selected / ux-algorithm-secondary-hover / ux-algorithm-secondary-active（1440×900）。
+- **接续优先级**：按用户新 U1–U7，继续公共 U4 页头归属/单空间/局部刷新与弹窗、素材库密度、B2#16连续、其余 C/D/E。`VERSION.txt=42.24.604` 本地，不尝试推送/凭据；独立视觉待 GPT/用户。
+
 ## 2026-12-23 · V4 C8 算法筛选 toggleTrainable 保留草稿修复（42.24.603，本地）
 
 - **实际修复**：`Algorithms.vue::toggleTrainable` 从 `appliedFilters` 改为基于当前 `filters` 草稿：设置 training_state 后一次 apply，保留尚未提交 query/algorithm_type/industry/source_type/category_ids/sort。按钮增加 Check icon + 主色实底白字 pressed 样式，hover 仍深。

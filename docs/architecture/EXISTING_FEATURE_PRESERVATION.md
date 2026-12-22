@@ -1,5 +1,12 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 U1–U3 公共控件首样板：按钮动效与按压状态（2026-12-23，42.24.604）
+
+- **保持一致**：不改任何业务绑定、提交保护、API/权限/任务 Owner；沿用现有 `--ui-primary*`/`--ui-action-*`/`--ui-motion-*` 语义变量。未大范围替换 Element Plus 控件，未改页面职责或入口。
+- **实际整改**：`workspace-controls.css` 给 `.el-button` 加背景/边框/颜色/阴影 140ms + filter 80ms 过渡；普通按钮 active brightness 97% + 轻内影，主按钮默认轻外影/hover柔和阴影；次按钮由灰底改为白底细边、hover 淡蓝、active 深一档。`.dialog-fade-enter/leave` 与 `.el-drawer-fade-enter/leave` 的 duration 使用既有 `--ui-motion-enter`(200ms)/`--ui-motion-fast`(140ms)，不新增位移动画；reduced-motion 下按钮 duration 0ms。与 C8 的仅看可训练主色实底/反白/Check 样板同批。
+- **真实 Chrome 验证**：`app-shell.spec.ts` 新用例在同一次 1440×900 运行中验证 toggle selected 主色 #315be8、hover 期间查询次按钮 rgb(237,244,255)、mouse.down 后 active rgb(223,232,248) 且含 inset box-shadow、按下拖离后松开不新增搜索请求、restore；`transition-duration` 含0.14s；prefers-reduced-motion reduce 时 toggle transition-duration=0s；最终 1 passed（6.2s）。截图 selected/hover/mouse-down 位于 `artifacts/test-runs/20261223-v4-ux-buttons/`。
+- **尚未核实 / 未完成**：仅公共按钮+算法筛选一组首样板；未验证所有按钮的 loading/disabled/success/failure 截图、真实焦点态和 dialog/drawer 动效录屏，`VISUAL_NOT_VERIFIED`。WorkspacePageActions/算法页头与单空间(U4/C6/C7)、弹窗、全站推广仍待后续；未触碰远端。
+
 ## V4 C8 算法筛选：仅看可训练保留未提交输入（2026-12-23，42.24.603）
 
 - **保持一致**：服务端仍按 query/algorithm_type/industry/source_type/training_state/category_ids/sort/page 判定结果与总数；清除、分页、返回、空结果、数组外部分类和 API 语义不变。
