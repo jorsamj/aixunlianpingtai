@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-22 · V4 B2 第 15 项训练报告评测页签缓存（42.24.598）
+
+- **B2 #15**：`NativeTrainingReport.vue` 初次进入评测后保留 `NativeEvaluation`（外层 `v-show`），切换 pane 时按 pane 保存/恢复滚动；`routeKey`（项目/算法/版本/任务）变化清空滚动缓存与已访问状态，原有 key 仍保证重建。原评测接口、状态、权限与报告口径未改。
+- **验证**：`native-training-report.spec.ts` 原完整用例增加连续 3 次评测↔概况断言：无新增评测 GET、`.evaluation-overview` DOM 标记保留、低置信度筛选与滚动保留；真实 Chrome 隔离 HTTP `1 passed`（18.2s），`npm run build --prefix frontend` 通过。证据在 `artifacts/test-runs/20261222-v4-b2-report-cache/`；`VISUAL_NOT_VERIFIED`。
+- **接续**：`VERSION.txt=42.24.598` 同步 cache marker/a800 期望；准确 SHA CI 单查见最终回执。B2 第 16–17、B3、C/D/E 未完成；不宣称整个目标或全站视觉完成。
+
 ## 2026-12-22 · V4 B2 第 12.1–12.4 项创建训练复核（无代码改动/不升版）
 
 - **复核**：当前 `TrainingCreate.vue` 已有原入口的居中三步（数据与模型、训练方案、确认创建）、返回保留输入与摘要；不改页面/API/合同，`VERSION.txt` 保持 42.24.597。
