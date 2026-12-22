@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 B3 总览六指标主次层次（42.24.609，本地）
+
+- **已改**：`Overview.vue` metrics数组区分level并调整顺序：核心素材标注进度 [标注率,已标注,素材] 用is-primary（主蓝顶边/浅蓝底/28px数值），辅助库存 [标注框,算法总数,数据集] 用is-secondary（中性顶边/20px）；原值/口径/aria label/刷新逻辑未改。
+- **验证**：真实 Chrome `overview-tabs.spec.mjs` 原用例新增顺序/class/字号断言 **1 passed（13.2s）**，同用例仍通过刷新失败保留恢复与高级评测链接回归；npm build通过。截图 `artifacts/test-runs/20261223-v4-b3-overview-hierarchy/overview-formal-material-denominator.png`（更正：位于 output子目录），该项仍 `VISUAL_NOT_VERIFIED`。
+- **接续**：`VERSION.txt=42.24.609` 本地，不尝试推送/凭据。未验证成功/运行/异常混合数据、跨项目迟到响应；继续 U4局部刷新/弹窗、B1密度、B2#16、D/E。
+
 ## 2026-12-23 · V4 B3 状态中文化/用途缺失/总览空失败中性态（42.24.608，本地）
 
 - **实际修复**：`QualityCentre.vue` 标注状态（annotated/unannotated/confirmed_empty/partial/needs_review）和用途（train/val/test/unassigned）中文化；未知非空“状态待核验”、真实缺失“未提供”，title保留服务端缺失说明。`Overview.vue` 失败区 `:class {has-failures:!!failed?.items.length}`，仅确有失败行时标题用danger；空行显示紧凑中性提示 `当前读取范围内没有待处理失败任务。`，不再渲染空表格。
