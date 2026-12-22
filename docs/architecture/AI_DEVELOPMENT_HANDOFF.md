@@ -1,5 +1,10 @@
 # AI 开发接续入口
 
+## 2026-12-22 · V4 B2 第14项增量：最终模型验证失败识别本地完成（42.24.600，待推送）
+
+- **代码**：`TrainingTasks.vue::taskFailureCopy()` 新增明确模式 `final validation failed|final_validation...` → “最终模型验证失败”与安全下一步；仍让服务端恢复诊断优先，不改状态、恢复资格、错误码或原始证据。真实 Chrome 隔离 HTTP：`training-tasks-native.spec.ts` 原恢复用例+行长错误用例 **2 passed（6.0s）**，前端构建通过。证据 `artifacts/test-runs/20261222-v4-b2-final-validation/`。
+- **版本/推送**：`VERSION.txt=42.24.600` 及 cache marker/a800 期望已同步（本地未推送）。GitHub HTTPS 仍连接重置；当前本地领先远端 10 个提交，远端 695c0d4e9，不能声称 CI 或远端完成。`VISUAL_NOT_VERIFIED` 由 GPT 项目指挥官目视承担；C/D/E 仍待办。
+
 ## 2026-12-22 · V4 三轮样板矩阵校准（无代码改动/不升版；本地未推送）
 
 - 按真实证据将 `V4_REMEDIATION_MATRIX_20261222.md` 末尾 B1/B2/B3 从 `PENDING` 改为 `PARTIAL / LOCALLY_VERIFIED / VISUAL_NOT_VERIFIED`，分别列明已通过小样本和缺口，不将局部子项通过写作整组样板完成。
