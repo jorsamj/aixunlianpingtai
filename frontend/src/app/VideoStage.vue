@@ -50,6 +50,9 @@ const statusLabels:Record<string,string> = {
   QUEUED:'等待入库', RUNNING:'正在入库', SUCCEEDED:'入库完成', PARTIAL_SUCCESS:'部分入库', FAILED:'入库失败', CANCELLED:'入库已停止',
 };
 const picture = (frame:Frame) => ({id:String(frame.frame_index),filename:`源帧 ${frame.frame_index}`});
+const activeAt = computed(() => page.value?.items.findIndex(row => row.frame_index === activeFrame.value?.frame_index) ?? -1);
+const canPreviousFrame = computed(() => activeAt.value > 0 || (activeAt.value === 0 && offset.value > 0));
+const canNextFrame = computed(() => activeAt.value >= 0 && (activeAt.value < (page.value?.items.length || 0) - 1 || page.value?.next_offset !== null));
 
 function load(next = offset.value) {
   return reads.run('frames', signal => request<FramePage>(`${base}?offset=${next}`,{signal}), value => {
@@ -63,6 +66,22 @@ function load(next = offset.value) {
   });
 }
 function clearSelection() { selected.value = new Set(); all.value = false; }
+async function stepActive(delta:number){
+  if(reads.busy.frames||!activeFrame.value||activeAt.value<0)return;
+  const items=page.value?.items||[];
+  const adjacent=items[activeAt.value+delta];
+  if(adjacent){activeFrame.value=adjacent;return}
+  if(delta>0){
+    const target=page.value?.next_offset;
+    if(typeof target!=='number')return;
+    await load(target);
+    if(offset.value===target&&page.value?.items[0])activeFrame.value=page.value.items[0];
+  }else if(offset.value>0){
+    const target=Math.max(0,offset.value-24);
+    await load(target);
+    if(offset.value===target)activeFrame.value=page.value?.items.at(-1);
+  }
+}
 function selectPage() {
   for (const row of page.value?.items || []) {
     if (all.value) selected.value.delete(row.frame_index);
@@ -173,7 +192,13 @@ void load();
     </div>
     </Teleport>
     <div v-if="activeFrame" role="group" aria-label="暂存帧图片详情">
-      <div class="stage-actions"><strong>源帧 {{activeFrame.frame_index}} · {{activeFrame.frame_time_seconds.toFixed(3)}} 秒</strong><el-button @click="activeFrame=undefined">关闭图片详情</el-button></div>
+      <div class="stage-actions">
+        <strong>源帧 {{activeFrame.frame_index}} · {{activeFrame.frame_time_seconds.toFixed(3)}} 秒</strong>
+        <el-button :disabled="!canPreviousFrame||reads.busy.frames" @click="stepActive(-1)">上一帧</el-button>
+        <el-button :disabled="!canNextFrame||reads.busy.frames" @click="stepActive(1)">下一帧</el-button>
+        <el-button @click="activeFrame=undefined">关闭图片详情</el-button>
+      </div>
+      <p v-if="activeFrame.error" class="frame-error" role="status">帧状态：{{ activeFrame.error }}</p>
       <MaterialPreview :image="picture(activeFrame)" :project-id="projectId" :staged-frame="{taskId,frameIndex:activeFrame.frame_index}" :show-boxes="false" full />
     </div>
   </section>
@@ -188,6 +213,7 @@ void load();
 .frame-grid :deep(.material-media) { --media-frame: 4 / 3; }
 .stage-confirm label:has(.el-select) { display:grid; gap:4px; flex:0 1 180px; min-width:145px; font-size:13px; }
 .stage-confirm { align-items:end; padding: .8rem; border: 1px solid var(--ui-border); border-radius: 8px; background: var(--el-fill-color-light); }
+.frame-error{margin:0;color:var(--el-color-danger);font-size:13px;line-height:1.5;overflow-wrap:anywhere}
 </style>
 
 <style scoped>

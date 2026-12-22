@@ -2,6 +2,13 @@ import {request} from '../app/http';
 import {normalizeVideoTask, videoTaskFormValues} from '../../../static/modules/video-tasks.js';
 import {digestHex, sha256Bytes} from './file-digest';
 
+export interface VideoResultMaterial {
+  image_id: string;
+  stored_name?: string;
+  sha256?: string;
+  source_frame_index?: number;
+}
+
 interface VideoRecord {
   id: string;
   request_id?: string;
@@ -18,7 +25,7 @@ interface VideoRecord {
   source_video_task_id?: string;
   ingestion_mode?: 'preview';
   operation?: 'ingest_staged_frames';
-  result?: {output_ref?: string; extracted_frames?: number; expected_frames?: number; ingestion_mode?: 'preview';
+  result?: {output_ref?: string; extracted_frames?: number; expected_frames?: number; ingestion_mode?: 'preview'; materials?: VideoResultMaterial[];
     ingested_frames?: number; failed_frames?: number; excluded_frames?: number};
 }
 

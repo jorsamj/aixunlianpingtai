@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import {computed, onMounted, onUnmounted, reactive, ref} from 'vue';
 import {isActiveVideoTask, videoTaskFormValues} from '../../../static/modules/video-tasks.js';
-import {videoCreationRequestId, videoFileFingerprint, videoTasks, type VideoRecovery, type VideoTask} from '../api/video-tasks';
+import {videoCreationRequestId, videoFileFingerprint, videoTasks, type VideoResultMaterial, type VideoRecovery, type VideoTask} from '../api/video-tasks';
 import {readWorkspaceSession,useWorkspace,workspaceActorKey} from './main';
 import VideoStage from './VideoStage.vue';
+import VideoFrameGallery from './VideoFrameGallery.vue';
 import WorkspacePageActions from '../components/WorkspacePageActions.vue';
 
 const {projectId} = defineProps<{projectId: string}>();
@@ -43,6 +44,12 @@ const next = ref('');
 const loading = ref(false);
 const error = ref('');
 const detail = ref<VideoTask>();
+const historicalFrames=computed<VideoResultMaterial[]|null>(()=>{
+  const current=detail.value;
+  if(!current||current.operation==='ingest_staged_frames'||current.result?.ingestion_mode==='preview'||current.status!=='SUCCEEDED')return null;
+  return Array.isArray(current.result?.materials)?current.result.materials:[];
+});
+const detailWide=computed(()=>detail.value?.result?.ingestion_mode==='preview'||historicalFrames.value!==null);
 const stagedFooter = ref<HTMLElement>();
 const showDetail = ref(false);
 const showCreate = ref(false);
@@ -393,7 +400,7 @@ async function stop(task: VideoTask) {
       </form>
       <template #footer><el-button :disabled="busy" @click="showCreate = false">取消</el-button><el-button v-if="uncertain&&pendingId" :loading="checking" :disabled="busy" @click="checkReceipt">核对原请求</el-button><el-button type="primary" native-type="submit" form="video-task-form" :disabled="uncertain" :loading="busy">创建任务</el-button></template>
     </el-dialog>
-    <el-dialog v-model="showDetail" title="切帧任务详情" :width="detail?.result?.ingestion_mode==='preview'?'min(1000px, 94vw)':'min(620px, 94vw)'" destroy-on-close>
+    <el-dialog v-model="showDetail" title="切帧任务详情" :width="detailWide?'min(1000px, 94vw)':'min(620px, 94vw)'" destroy-on-close>
       <dl v-if="detail" class="readonly-facts video-facts" :class="{'video-staged-facts':detail.result?.ingestion_mode==='preview'}">
         <dt>视频</dt><dd>{{ detail.video_name }}</dd>
         <dt>状态</dt><dd>{{ detail.statusText }}</dd>
@@ -405,6 +412,7 @@ async function stop(task: VideoTask) {
       </dl>
       <el-alert v-if="detail?.error" :title="detail.error" type="error" :closable="false"/>
       <VideoStage v-if="showDetail&&detail?.result?.ingestion_mode==='preview'" :key="detail.id" :project-id="projectId" :task-id="detail.id" :split="detail.split" :footer-target="stagedFooter" />
+      <VideoFrameGallery v-else-if="showDetail&&detail&&historicalFrames!==null" :key="detail.id" :project-id="projectId" :task-id="detail.id" :video-name="detail.video_name" :task-status="detail.statusText" :reported-frames="detail.extractedFrames" :frames="historicalFrames||[]" />
       <template #footer>
         <div v-if="detail?.result?.ingestion_mode==='preview'" ref="stagedFooter" class="video-staged-footer"></div>
         <el-button v-else tag="a" :href="$router.resolve({name:'materials', params:{projectId}, query:detail?.source_video_task_id?{source_batch_id:detail.source_video_task_id}:{}}).href">查看素材库</el-button>
