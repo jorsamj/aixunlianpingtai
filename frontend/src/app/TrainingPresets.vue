@@ -2,13 +2,16 @@
   <section class="preset-page" aria-label="训练策略配置">
     <header class="preset-head">
       <div>
-        <p class="preset-hint">快速、完整、复杂三种训练模式由平台统一维护；创建训练时按模式读取并冻结到任务中，之后修改模板不会改变已创建的任务。</p>
+        <p class="preset-hint">快速、完整、复杂三种训练模式由平台统一维护；创建训练时按模式读取并冻结到任务中，之后修改模板不会改变已创建的任务。创建页中的个人参数可单独调整，不改变本页全局策略。</p>
       </div>
       <div class="preset-meta">
         <span>版本 {{ config?.revision || '—' }}</span>
         <time v-if="config?.updated_at" :datetime="config.updated_at" :title="config.updated_at">更新于 {{ updatedText }}</time>
         <span v-if="config?.updated_by">操作者 {{ config.updated_by }}</span>
-        <el-tag v-if="!canEdit" type="info">只读：当前账号无配置权限</el-tag>
+        <el-tag v-if="!permissionKnown&&busy" type="info">正在核验配置权限</el-tag>
+        <el-tag v-else-if="!permissionKnown" type="warning">配置权限待核验</el-tag>
+        <el-tag v-else-if="!canEdit" type="info">当前账号可查看全局策略，个人训练参数在创建任务中配置</el-tag>
+        <el-tag v-else type="success">管理员：可维护全局策略</el-tag>
       </div>
     </header>
 
@@ -91,7 +94,7 @@ const mode=ref<'quick'|'full'|'complex'>('full');
 const stage=ref<'first'|'iteration'>('first');
 const openGroups=ref<string[]>(['basic','control']);
 const config=ref<any>(null),defaults=ref<any>(null),draft=ref<any>({modes:{}});
-const canEdit=ref(false),busy=ref(false),saving=ref(false),error=ref(''),notice=ref(''),conflict=ref(false);
+const canEdit=ref(false),permissionKnown=ref(false),busy=ref(false),saving=ref(false),error=ref(''),notice=ref(''),conflict=ref(false);
 const dirty=computed(()=>JSON.stringify(draft.value?.modes||{})!==JSON.stringify(config.value?.modes||{}));
 const updatedText=computed(()=>{
  const raw=String(config.value?.updated_at||'');
@@ -136,17 +139,18 @@ const groupedFields=computed(()=>fieldGroups.map(group=>({...group,fields:fields
 function clone(value:any){return JSON.parse(JSON.stringify(value));}
 
 async function load(){
-  busy.value=true;error.value='';notice.value='';conflict.value=false;
+  busy.value=true;permissionKnown.value=false;canEdit.value=false;error.value='';notice.value='';conflict.value=false;
   try{
     const response=await request<any>('/api/training-presets');
     if(response?.ok!==true||!response.config?.modes)throw new Error('训练策略响应格式无效');
     config.value=response.config;defaults.value=response.defaults;canEdit.value=response.can_edit===true;
-    draft.value=clone(response.config);
+    permissionKnown.value=true;draft.value=clone(response.config);
   }catch(cause){error.value=(cause as Error).message}
   finally{busy.value=false}
 }
 
 function resetDefaults(){
+  if(!canEdit.value)return;
   if(!defaults.value?.modes){error.value='默认值尚未读取';return}
   draft.value=clone({...draft.value,modes:defaults.value.modes});
   notice.value='已恢复默认值，保存后生效。';
@@ -165,6 +169,10 @@ async function save(){
   }catch(cause){
     const message=(cause as Error).message;
     error.value=message;
+    if((cause as Error&{httpStatus?:number}).httpStatus===403){
+      canEdit.value=false;permissionKnown.value=true;
+      error.value='当前账号没有训练策略配置权限；全局策略保持只读。';
+    }
     if(message.includes('其他管理员'))conflict.value=true;
   }finally{saving.value=false}
 }
