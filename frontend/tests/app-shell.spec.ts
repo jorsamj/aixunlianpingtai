@@ -39,6 +39,28 @@ test('algorithm library shows the structured API refusal and hides gateway respo
  await expect(page.getByText('响应缺少有效 JSON（HTTP 204）',{exact:true})).toBeVisible();
 });
 
+test('algorithm cards keep the first visible initial and a neutral monogram when name is missing',async({page})=>{
+ await assets(page);
+ const pageErrors:string[]=[];
+ page.on('pageerror',error=>pageErrors.push(error.message));
+ const rows=['  安全帽','YOLO','123算法','超长中文名称的算法示例','',null].map((name,index)=>({
+  id:`m${index}`,name,algorithm_type:'yolo_ultralytics',source_type:'local',trainable:true,
+  version_count:0,successful_training_count:0,industry:'工业',remark:'',
+ }));
+ await page.route('**/api/**',route=>{
+  const path=new URL(route.request().url()).pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'}]});
+  if(path==='/api/v12/projects/p/algorithms')return route.fulfill({json:{ok:true,project_id:'p',items:rows,total:rows.length,page:1,page_size:20,filter_options:{}}});
+  return route.fulfill({status:404,json:{detail:'unhandled fixture request'}});
+ });
+ await page.goto('/app/#/projects/p/algorithms');
+ const cards=page.locator('.algorithm-card');
+ await expect(cards).toHaveCount(6);
+ await expect(cards.locator('.algorithm-mark')).toHaveText(['安','Y','1','超','算','算']);
+ expect(pageErrors).toEqual([]);
+});
+
 
 test('independent cards use canonical API for CRUD, versions and refresh without loading legacy code',async({page})=>{
  await assets(page);const calls:string[]=[],errors:string[]=[];page.on('pageerror',e=>errors.push(e.message));page.on('request',r=>calls.push(new URL(r.url()).pathname));

@@ -621,7 +621,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
     <div class="algorithm-identity">
      <span class="algorithm-mark" :class="{'algorithm-mark-external':external(algorithm)}" aria-hidden="true">
       <el-icon v-if="external(algorithm)"><Aim/></el-icon>
-      <template v-else>{{ Array.from(algorithm.name.trim())[0]||'算' }}</template>
+      <template v-else>{{ (typeof algorithm.name==='string'?Array.from(algorithm.name.trim())[0]:'')||'算' }}</template>
      </span>
      <div class="algorithm-copy"><h2><router-link :id="'algorithm-link-'+algorithm.id" class="algorithm-title-link workspace-ellipsis" :title="algorithm.name" :to="algorithmTarget(algorithm.id)" @click="rememberLayerFocus()">{{ algorithm.name }}</router-link></h2>
      <div class="algorithm-identity-meta">
