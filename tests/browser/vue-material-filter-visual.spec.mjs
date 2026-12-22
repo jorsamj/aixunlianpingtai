@@ -119,7 +119,7 @@ async function readMaterialGridGeometry(page){
 
 async function expectMixedCardGrid(page,info,label,{columns}={}){
   await page.mouse.move(1,1);
-  await expect.poll(()=>page.locator('.material-card-name').evaluateAll(nodes=>nodes.every(node=>getComputedStyle(node).opacity==='0'))).toBe(true);
+  await expect.poll(()=>page.locator('.material-card-name').evaluateAll(nodes=>nodes.every(node=>getComputedStyle(node).opacity==='1'))).toBe(true);
   const cards=page.locator('.material-card');
   await expect(cards).toHaveCount(12);
   const geometry=await readMaterialGridGeometry(page);
@@ -147,7 +147,7 @@ async function expectMixedCardGrid(page,info,label,{columns}={}){
     expect(card.label.whiteSpace).toBe('nowrap');
     expect(card.box.whiteSpace).toBe('nowrap');
     expect(card.annotate.text).toBe('标注');
-    expect(card.nameOpacity).toBe('0');
+    expect(card.nameOpacity).toBe('1');
     expect(card.actions.opacity).toBe('0');
     expect(card.annotate.pointerEvents).toBe('none');
     expect(card.annotate.visibility).toBe('visible');

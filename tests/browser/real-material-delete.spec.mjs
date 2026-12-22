@@ -51,7 +51,7 @@ async function revealMoreActions(page, card, assertDefaultHidden=true) {
   if(assertDefaultHidden){
     await expect(actions).toHaveCSS('opacity','0');
     await expect(actions).toHaveCSS('pointer-events','none');
-    await expect(card.locator('.material-card-name')).toHaveCSS('opacity','0');
+    await expect(card.locator('.material-card-name')).toHaveCSS('opacity','1');
   }else{
     await expect(actions).toHaveCSS('opacity','1');
     await expect(actions).toHaveCSS('pointer-events','auto');

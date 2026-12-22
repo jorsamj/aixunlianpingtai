@@ -75,7 +75,7 @@ async function expectCardBusinessFacts(card, {status, boxes}) {
 async function expectCardActionsAvailable(page, card, filename) {
   await page.mouse.move(1,1);
   await expect.poll(()=>card.locator('.material-card-actions').evaluate(node=>getComputedStyle(node).opacity)).toBe('0');
-  await expect.poll(()=>card.locator('.material-card-name').evaluate(node=>getComputedStyle(node).opacity)).toBe('0');
+ await expect.poll(()=>card.locator('.material-card-name').evaluate(node=>getComputedStyle(node).opacity)).toBe('1');
   await card.hover();
   await expect.poll(()=>card.locator('.material-card-actions').evaluate(node=>getComputedStyle(node).opacity)).toBe('1');
   await expect.poll(()=>card.locator('.material-card-name').evaluate(node=>getComputedStyle(node).opacity)).toBe('1');

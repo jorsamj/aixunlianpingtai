@@ -730,12 +730,11 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
    <article v-for="row in page.items" :key="row.id" class="material-card" :class="{'is-selected':selectedSet.has(row.id)}">
     <div class="material-image-wrap">
      <MaterialPreview framed :openable="true" :image="row" :project-id="context.projectId" :boxes="row.annotation_preview" :show-boxes="showBoxes" @open="open(row.id)"/>
-      <el-checkbox class="material-card-check" :model-value="selectedSet.has(row.id)" :aria-label="`选择 ${row.filename}`" :title="row.filename" @click.stop @change="(value:unknown)=>choose(row.id,!!value)"/>
+     <el-checkbox class="material-card-check" :model-value="selectedSet.has(row.id)" :aria-label="`选择 ${row.filename}`" :title="row.filename" @click.stop @change="(value:unknown)=>choose(row.id,!!value)"/>
     </div>
     <div class="material-card-copy">
-     <div class="material-card-name" :title="row.filename">{{ row.filename }}</div>
-     <div class="material-card-meta">
-      <div class="material-card-status"><WorkspaceStatus :tone="annotationTones[row.annotation_state||'']||'unknown'" :label="stateLabel(row)" :title="stateLabel(row)"/><span :title="boxText(row)">{{ boxText(row) }}</span></div>
+     <div class="material-card-head">
+      <div class="material-card-name" :title="row.filename">{{ row.filename }}</div>
       <div v-if="standalone" class="material-card-actions">
        <el-button class="workspace-action-soft" :icon="row.annotation_state==='needs_review'?undefined:Edit" @click="cardAction(primaryAction(row).action,row)">{{ primaryAction(row).label }}</el-button>
        <OverflowActionMenu :label="`更多操作 ${row.filename}`">
@@ -747,6 +746,9 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
         <el-dropdown-item v-if="deleteEnabled" divided :disabled="deletion.state.busy" @click="cardAction('delete',row)">删除</el-dropdown-item>
        </OverflowActionMenu>
       </div>
+     </div>
+     <div class="material-card-meta">
+      <div class="material-card-status"><WorkspaceStatus :tone="annotationTones[row.annotation_state||'']||'unknown'" :label="stateLabel(row)" :title="stateLabel(row)"/><span :title="boxText(row)">{{ boxText(row) }}</span></div>
      </div>
     </div>
    </article>
@@ -948,20 +950,20 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
 .material-card-check :deep(.el-checkbox__label){display:none}
 .material-card-check :deep(.el-checkbox__inner){background:transparent}
 .material-card-check:has(.is-checked) :deep(.el-checkbox__inner){background:var(--ui-primary);border-color:var(--ui-primary)}
-.material-card-copy{display:flex;flex:1;flex-direction:column;gap:3px;min-width:0;padding:8px 10px 9px}
-.material-card-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ui-text);font-size:12.5px;font-weight:650;line-height:1.4;transition:opacity var(--ui-motion-fast) var(--ui-ease)}
-.material-card:hover .material-card-name,.material-card:focus-within .material-card-name,.material-card.is-selected .material-card-name{opacity:1}
+.material-card-copy{display:flex;flex:1;flex-direction:column;gap:2px;min-width:0;padding:6px 8px 7px}
+.material-card-head{display:flex;align-items:center;gap:6px;min-width:0;min-height:24px}
+.material-card-name{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ui-text);font-size:12.5px;font-weight:650;line-height:1.4}
 .material-card-meta{display:grid;grid-template-columns:minmax(0,1fr);align-items:center;gap:4px 6px;min-width:0}
 .material-card-status{display:flex;align-items:center;flex-wrap:nowrap;gap:3px 5px;min-height:20px;min-width:0;max-inline-size:100%;color:var(--workspace-muted);font-size:11.5px}
 .material-card-status :deep(.workspace-status){flex:0 0 auto;max-inline-size:100%;overflow:visible;white-space:nowrap}
 .material-card-status :deep(.workspace-status>span:last-child){min-inline-size:auto;overflow:visible;text-overflow:clip;white-space:nowrap}
 .material-card-status>span:not(.workspace-status){flex:0 0 auto;min-inline-size:auto;overflow:visible;text-overflow:clip;white-space:nowrap}
-.material-card-actions{display:flex;align-items:center;justify-content:flex-end;flex-wrap:nowrap;gap:4px;margin:0;padding:0;flex:0 0 auto;justify-self:end;max-inline-size:100%;transition:opacity var(--ui-motion-fast) var(--ui-ease)}
+.material-card-actions{display:flex;align-items:center;justify-content:flex-end;flex-wrap:nowrap;gap:4px;margin:0 0 0 auto;padding:0;flex:0 0 auto;max-inline-size:100%;transition:opacity var(--ui-motion-fast) var(--ui-ease)}
 .material-card:hover .material-card-actions,.material-card:focus-within .material-card-actions,.material-card.is-selected .material-card-actions{opacity:1;pointer-events:auto}
-@media (hover:hover){.material-card-name{opacity:0}.material-card-actions{opacity:0;pointer-events:none}.material-card:hover .material-card-name,.material-card:focus-within .material-card-name,.material-card.is-selected .material-card-name{opacity:1}.material-card:hover .material-card-actions,.material-card:focus-within .material-card-actions,.material-card.is-selected .material-card-actions{opacity:1;pointer-events:auto}}
+@media (hover:hover){.material-card-actions{opacity:0;pointer-events:none}.material-card:hover .material-card-actions,.material-card:focus-within .material-card-actions,.material-card.is-selected .material-card-actions{opacity:1;pointer-events:auto}}
 .material-card-actions :deep(.el-button){margin:0;min-height:24px;height:24px;padding:0 7px;font-size:11.5px}
 .material-card-actions :deep(.workspace-action-icon){min-width:24px;min-height:24px;padding:0}
-@media (prefers-reduced-motion: reduce){.material-card-name,.material-card-actions,.material-card-check,.material-list-check{transition:none}}
+@media (prefers-reduced-motion: reduce){.material-card-actions,.material-card-check,.material-list-check{transition:none}}
 /* Same-width cards share one arrangement chosen from card width, never status length. */
 @container material-card (max-width:220px){.material-card-status{align-items:flex-start;flex-direction:column}}
 @container material-card (min-width:320px){.material-card-meta{grid-template-columns:minmax(0,1fr) auto}}
