@@ -48,10 +48,12 @@ test('real overview retains project-scoped GT metrics through a refresh failure'
   const refresh=overview.getByRole('button',{name:'刷新概况',exact:true});
   await refresh.click();
   await expect(overview.getByRole('alert')).toBeVisible();
+  await expect(overview.getByRole('status')).toContainText('以下为最近一次成功读取的指标；当前刷新失败，不代表最新值。');
   await expect(amount('标注率')).toHaveText('50.0%');
   await add(project,4);
   await refresh.click();
   await expect(overview.getByRole('alert')).toHaveCount(0);
+  await expect(overview.getByRole('status')).toHaveCount(0);
   await expect(amount('素材')).toHaveText('3');
   await expect(amount('标注率')).toHaveText('33.3%');
   await page.screenshot({path:info.outputPath('overview-formal-material-denominator.png'),animations:'disabled'});

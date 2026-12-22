@@ -111,7 +111,8 @@ onMounted(()=>{void loadCore();void loadTraining();void loadAi();void loadFailed
           <el-button :loading="reads.busy.core" @click="loadCore">刷新概况</el-button>
         </div>
       </header>
-      <el-alert v-if="reads.errors.core" :title="reads.errors.core" type="error" :closable="false"/>
+    <el-alert v-if="reads.errors.core" :title="reads.errors.core" type="error" :closable="false"/>
+    <p v-if="core&&reads.errors.core" class="overview-hint" role="status">以下为最近一次成功读取的指标；当前刷新失败，不代表最新值。</p>
       <el-skeleton v-if="!core&&reads.busy.core" :rows="2" animated/>
       <dl v-if="core" class="overview-metrics" aria-label="项目生产指标">
         <div v-for="metric in metrics" :key="metric.label">
