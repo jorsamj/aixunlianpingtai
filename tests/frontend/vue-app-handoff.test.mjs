@@ -173,3 +173,18 @@ test('material handoff rejects a different server-owned project before navigatio
  await assert.rejects(resumeVueHandoff(c),/当前项目与请求项目不一致/);
  assert.deepEqual(c.calls,[]);
 });
+
+test('quality centre handoff opens the preserved legacy advanced-evaluation tab and returns to Vue',async()=>{
+ const c=context('p','');
+ c.windowRoot.location.search='?'+new URLSearchParams({spa_handoff:'1',project_id:'p',page:'质量中心',quality_tab:'advanced'});
+ c.windowRoot.setQualityCenterTab411=async tab=>c.calls.push(['tab',tab]);
+ await resumeVueHandoff(c);
+ assert.deepEqual(c.calls,['质量中心',['tab','advanced'],'consume']);
+ assert.equal(c.links[0].href,'/app/#/projects/p/quality');
+});
+
+test('quality centre handoff fails closed when the legacy advanced-evaluation owner is missing',async()=>{
+ const c=context('p','');
+ c.windowRoot.location.search='?'+new URLSearchParams({spa_handoff:'1',project_id:'p',page:'质量中心',quality_tab:'advanced'});
+ await assert.rejects(resumeVueHandoff(c),/高级评测原入口未就绪/);
+});

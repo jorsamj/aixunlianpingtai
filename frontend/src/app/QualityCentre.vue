@@ -8,12 +8,14 @@ import TaskStatusTag from '../components/TaskStatusTag.vue';
 import {trainingReaderApi,type TaskPage} from '../api/training-reader';
 import {useReadScope} from '../composables/useReadScope';
 import {request} from './http';
+import {legacyUrl} from './navigation';
 const NativeTrainingReport=defineAsyncComponent(()=>import('./NativeTrainingReport.vue'));
 
 const {projectId}=defineProps<{projectId:string}>();
 const route=useRoute(),router=useRouter();
 const params={projectId};
 const root=encodeURIComponent(projectId);
+const legacyAdvancedHref=computed(()=>`${legacyUrl(projectId,'质量中心')}&quality_tab=advanced`);
 const reads=useReadScope(new AbortController());
 const training=trainingReaderApi({projectId,get:request,memory:{}});
 const reportTarget=computed<{jobId?:string;algorithmId?:string;versionId?:string}|null>(()=>{
@@ -136,6 +138,7 @@ onMounted(()=>{void loadOverview();switchTab(tab.value)});
       <div class="actions">
         <router-link :to="{name:'labels',params,query:{back:issuesBack}}">标签审计</router-link>
         <router-link :to="{name:'native-cleaning',params,query:{back:issuesBack}}">清洗与治理</router-link>
+        <a :href="legacyAdvancedHref">高级评测</a>
         <router-link :to="{name:'mother-model-evaluation',params,query:{back:issuesBack}}">母模型评测</router-link>
         <router-link :to="{name:'scenario-validation',params,query:{back:issuesBack}}">场景实测任务</router-link>
       </div>

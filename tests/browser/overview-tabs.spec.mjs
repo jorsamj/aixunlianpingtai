@@ -85,6 +85,13 @@ test('real overview retains project-scoped GT metrics through a refresh failure'
   await page.getByRole('tab',{name:'训练与评测',exact:true}).click();
   await expect(page.getByRole('link',{name:'查看恢复资格',exact:true})).toHaveAttribute('href',/\/training\/tasks\?.*task=quality-failed-task/);
   await page.screenshot({path:info.outputPath('quality-centre-task-recovery-1280x720.png'),animations:'disabled'});
+  await page.getByRole('link',{name:'高级评测',exact:true}).click();
+  await expect(page.locator('[data-advanced-evaluation]').getByRole('heading',{name:'模型深度评测',exact:true})).toBeVisible();
+  await expect(page.getByRole('link',{name:'返回质量中心',exact:true})).toBeVisible();
+  await page.screenshot({path:info.outputPath('quality-centre-legacy-advanced-evaluation-1280x720.png'),animations:'disabled'});
+  await page.getByRole('link',{name:'返回质量中心',exact:true}).click();
+  await expect(page).toHaveURL(new RegExp(`/app/#/projects/${project}/quality(?:$|[?])`));
+  await expect(page.getByRole('heading',{name:'标注与训练质量',exact:true})).toBeVisible();
 });
 
 test('three overview tabs preserve production owner, render scoped facts and fail closed on telemetry', async ({page}) => {
