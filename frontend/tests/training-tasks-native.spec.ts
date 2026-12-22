@@ -750,3 +750,54 @@ test('training lifecycle bulk actions journal partial, failed and unknown receip
   await expect(journal).toContainText('已核验 1 · 未执行或拒绝 0 · 待核验 0');
   expect(writes).toHaveLength(5);
 });
+
+test('training task rows use one-line Chinese issue summaries and keep full raw errors in detail',async({page},info)=>{
+  const long='详细信息 '.repeat(50);
+  const tasks=[
+    {project_id:'p',task_id:'bad-space',kind:'TRAINING',algorithm_name:'磁盘巡检',status:'FAILED',phase:'training',
+      progress_percent:40,error:`ENOSPC: no space left on device, write ${long}`},
+    {project_id:'p',task_id:'bad-cuda',kind:'TRAINING',algorithm_name:'显存巡检',status:'FAILED',phase:'training',
+      progress_percent:55,error:`CUDA out of memory. Tried to allocate ${long}`},
+    {project_id:'p',task_id:'bad-unknown',kind:'TRAINING',algorithm_name:'未知故障',status:'FAILED',phase:'training',
+      progress_percent:61,error:`E_ISOLATED_FUTURE_CODE: ${long}`},
+  ];
+  await page.route('**/app/**',route=>{
+    const path=new URL(route.request().url()).pathname.slice(5)||'index.html';
+    return route.fulfill({path:resolve('../static/vue-app',path),
+      contentType:path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'text/html'});
+  });
+  await page.route('**/api/**',route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+    if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+    if(path==='/api/v62/projects/p/tasks')return route.fulfill({json:{ok:true,project_id:'p',items:tasks,
+      next_cursor:null,filter_options:{status:['FAILED'],kind:['TRAINING']}}});
+    const detail=path.match(/^\/api\/v62\/projects\/p\/tasks\/([^/]+)$/);
+    if(detail){
+      const task=tasks.find(row=>row.task_id===detail[1]);
+      return task?route.fulfill({json:{ok:true,project_id:'p',task}}):route.fulfill({status:404,json:{detail:'not found'}});
+    }
+    if(path==='/api/v62/projects/p/training-tasks/bad-space/recovery')
+      return route.fulfill({json:{ok:true,recovery:{task_id:'bad-space',project_id:'p',task_status:'FAILED',available:false,recoverable:false}}});
+    if(path==='/api/projects/p/jobs/bad-space/log')return route.fulfill({contentType:'text/plain',body:'isolated training log'});
+    return route.fulfill({status:404,json:{detail:'unhandled '+path}});
+  });
+  await page.setViewportSize({width:1440,height:900});
+  await page.goto('/app/#/projects/p/training/tasks');
+  const rows=page.locator('.el-table__body-wrapper .el-table__row');
+  await expect(rows).toHaveCount(3);
+  await expect(rows.filter({hasText:'bad-space'})).toContainText('磁盘空间不足');
+  await expect(rows.filter({hasText:'bad-cuda'})).toContainText('显存或内存不足');
+  await expect(rows.filter({hasText:'bad-unknown'})).toContainText('执行异常，查看详情核对原文');
+  for(const forbidden of ['ENOSPC','CUDA out of memory','E_ISOLATED_FUTURE_CODE','详细信息 详细信息']){
+    await expect(page.locator('.el-table__body-wrapper')).not.toContainText(forbidden);
+  }
+  const heights=await rows.evaluateAll(nodes=>nodes.map(node=>node.getBoundingClientRect().height));
+  expect(Math.max(...heights)-Math.min(...heights)).toBeLessThanOrEqual(2);
+  await page.screenshot({path:info.outputPath('training-task-row-issue-1440x900.png'),animations:'disabled'});
+  const bad=rows.filter({hasText:'bad-space'});
+  await bad.getByRole('button',{name:'详情',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:'任务详情'});
+  await expect(dialog).toContainText('ENOSPC: no space left on device, write');
+  await expect(dialog).toContainText('详细信息 详细信息');
+});
