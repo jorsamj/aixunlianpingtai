@@ -4,7 +4,7 @@ import {resolve} from 'node:path';
 import {createHash} from 'node:crypto';
 
 for (const alreadyAccepted of [true, false]) {
-test(`native video tasks recover ${alreadyAccepted ? 'an accepted' : 'an unregistered'} upload after reload`, async ({page}) => {
+test(`native video tasks recover ${alreadyAccepted ? 'an accepted' : 'an unregistered'} upload after reload`, async ({page}, info) => {
   const api = '/api/v33/projects/p/video-tasks';
   const task = {id: 'frame-task', project_id: 'p', kind: 'VIDEO_FRAMES', video_name: 'fixture.mp4', split: 'unassigned', mode: 'fixed_count',
     fixed_count: 50, dataset_id: 'default', status: 'QUEUED', progress: 0};
@@ -54,6 +54,12 @@ test(`native video tasks recover ${alreadyAccepted ? 'an accepted' : 'an unregis
   if (!alreadyAccepted) await expect.poll(() => page.evaluate(() => globalThis.isSecureContext || !!crypto.subtle)).toBe(false);
   await page.getByRole('link', {name: '视频切帧', exact: true}).click();
   await expect(page).toHaveURL(/video-tasks$/);
+  const videoHeading=page.locator('.video-tasks-heading');
+  await expect(videoHeading.getByRole('heading',{name:'视频切帧',exact:true})).toBeVisible();
+  await expect(videoHeading.getByRole('button',{name:'创建切帧任务',exact:true})).toBeVisible();
+  await expect(page.locator('#workspace-page-actions .el-button')).toHaveCount(0);
+  await expect(page.getByRole('heading',{name:'视频切帧',exact:true})).toHaveCount(1);
+  if(!alreadyAccepted)await page.screenshot({path:info.outputPath('ux-video-local-heading-1440x900.png'),animations:'disabled'});
   await expect(page.getByText('暂无切帧任务')).toBeVisible();
   await page.getByRole('button', {name: '创建切帧任务', exact: true}).click();
   const dialog = page.getByRole('dialog', {name: '创建切帧任务'});

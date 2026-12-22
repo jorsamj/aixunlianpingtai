@@ -5,7 +5,6 @@ import {videoCreationRequestId, videoFileFingerprint, videoTasks, type VideoResu
 import {readWorkspaceSession,useWorkspace,workspaceActorKey} from './main';
 import VideoStage from './VideoStage.vue';
 import VideoFrameGallery from './VideoFrameGallery.vue';
-import WorkspacePageActions from '../components/WorkspacePageActions.vue';
 
 const {projectId} = defineProps<{projectId: string}>();
 const api = videoTasks(projectId);
@@ -333,9 +332,10 @@ async function stop(task: VideoTask) {
 
 <template>
   <section aria-label="切帧任务记录" class="video-workspace">
-    <WorkspacePageActions>
+    <header class="video-tasks-heading">
+      <div><h2>视频切帧</h2><p>管理切帧任务并查看已入库的帧</p></div>
       <el-button type="primary" :disabled="uncertain" @click="openCreate">创建切帧任务</el-button>
-    </WorkspacePageActions>
+    </header>
     <div class="page-toolbar">
       <div><el-button class="workspace-action-ghost" @click="refresh()">刷新任务</el-button>
         <router-link :to="{name:'materials', params:{projectId}}">查看素材库</router-link>
@@ -423,6 +423,9 @@ async function stop(task: VideoTask) {
 
 <style scoped>
 .page-toolbar a {margin-inline: 12px; font-size: 14px;}
+.video-tasks-heading{display:flex;align-items:center;justify-content:space-between;gap:var(--ui-space-4);margin-block-end:var(--ui-space-4);flex-wrap:wrap}
+.video-tasks-heading h2{margin:0;font-size:var(--ui-font-heading);line-height:1.3;font-weight:var(--ui-weight-heading)}
+.video-tasks-heading p{margin:4px 0 0;color:var(--ui-text-secondary);font-size:var(--ui-font-secondary);line-height:1.5}
 .video-workspace :deep(.el-table) {border:1px solid var(--ui-border);border-radius:8px;}
 .el-table small {display: block; color: var(--workspace-subtle, #686872); overflow-wrap: anywhere;}
 .el-table .task-error {color: var(--el-color-danger);}
