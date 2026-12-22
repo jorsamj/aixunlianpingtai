@@ -45,6 +45,7 @@ const trainingLink=(task:string)=>({name:'training-tasks',params,query:{task}});
 const failedLink=computed(()=>({name:'training-tasks',params,query:{status:'FAILED'}}));
 
 function loadCore(){
+  if(reads.busy.core)return;
   const url='/api/v53/bootstrap/snapshot?'+new URLSearchParams({preferred_project_id:projectId,core:'true'});
   return reads.run('core',async signal=>{
     for(let retry=0;;retry++){
@@ -64,14 +65,17 @@ function loadCore(){
 }
 
 function loadTraining(){
+  if(reads.busy.training)return;
   return reads.run('training',signal=>trainingApi.tasks({},signal,5),page=>{training.value=page;});
 }
 
 function loadAi(){
+  if(reads.busy.ai)return;
   return reads.run('ai',signal=>aiApi.tasks('','',signal,5),page=>{ai.value=page;});
 }
 
 function loadFailed(){
+  if(reads.busy.failed)return;
   return reads.run('failed',signal=>trainingApi.tasks({status:'FAILED'},signal,5),page=>{failed.value=page;});
 }
 
@@ -89,6 +93,7 @@ const trendParts=computed(()=>{
 });
 // Bounded aggregation over the existing task repository; no full-history scan.
 function loadTrend(){
+  if(reads.busy.trend)return;
   return reads.run('trend',signal=>request<TrainingTrend>(`/api/v62/projects/${encodeURIComponent(projectId)}/tasks/summary?days=7`,{signal}),value=>{
     if(value.ok!==true||value.project_id!==projectId||!value.counts)throw new Error('训练趋势响应身份不一致');
     trend.value=value;

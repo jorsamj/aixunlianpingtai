@@ -459,13 +459,16 @@ test('workspace sign-in preserves provider controls, keyboard focus and error fe
 
 test('overview and quality present the same scoped coverage and real failure links',async({page})=>{
  await assets(page);
- await page.route('**/api/**',route=>{
+ let holdSnapshot=false,snapshotCalls=0,releaseSnapshot:()=>void=()=>{};
+ await page.route('**/api/**',async route=>{
   const url=new URL(route.request().url());
   expect(route.request().method()).toBe('GET');
   if(url.pathname==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
   if(url.pathname==='/api/projects')return route.fulfill({json:[{id:'p',name:'巡检项目'}]});
   if(url.pathname==='/api/v53/bootstrap/snapshot'){
    expect(url.searchParams.get('preferred_project_id')).toBe('p');
+   snapshotCalls++;
+   if(holdSnapshot)await new Promise<void>(resolve=>{releaseSnapshot=resolve});
    return route.fulfill({json:{ok:true,project:{id:'p'},datasets:[{id:'d'}],algorithms_total:4,
     material_summary:{total:120,annotated:90,boxes:320},generated_at:'2026-12-04T12:00:00'}});
   }
@@ -480,6 +483,17 @@ test('overview and quality present the same scoped coverage and real failure lin
  await expect(failures.getByText('输入检查失败',{exact:true})).toBeVisible();
  await expect(failures.getByRole('link',{name:'道路异物检测'})).toHaveAttribute('href',/task=failed-one/);
  await expect(page.getByText('75.0%',{exact:true})).toBeVisible();
+ const refreshCore=page.getByRole('button',{name:'刷新概况',exact:true});
+ expect(snapshotCalls).toBe(1);
+ holdSnapshot=true;
+ await refreshCore.evaluate(node=>{(node as HTMLButtonElement).click();(node as HTMLButtonElement).click()});
+ await expect.poll(()=>snapshotCalls).toBe(2);
+ await page.waitForTimeout(200);
+ expect(snapshotCalls).toBe(2);
+ await expect(refreshCore).toBeDisabled();
+ holdSnapshot=false;
+ releaseSnapshot();
+ await expect(refreshCore).toBeEnabled();
  await uxSample(page,'overview-project-health');
  await page.getByRole('link',{name:'质量中心',exact:true}).click();
  await expect(page.getByRole('progressbar',{name:'素材标注覆盖率'})).toHaveAttribute('aria-valuenow','75');
