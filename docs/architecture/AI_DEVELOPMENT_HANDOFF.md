@@ -1,5 +1,10 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 C18/C19 既有对齐与选择范围复核（不升版，无代码改动）
+
+- 复核 `vue-material-filter-visual.spec.mjs` 的 `expectMixedCardGrid`：12 张混合素材在多密度/侧栏宽度下同排等宽、全行等高误差≤1px、元素不越界；头像文本隐藏不代表布局位移。该真实 Chrome 文件本轮已通过（touch 增强后 21.9s）；独立视觉仍待 GPT。
+- `frontend/tests/native-material-selection.spec.ts --grep "material selection supports invert page"` **1 passed（11.3s）**，补页级反选和排除当前页已选的选中范围证据，输出在 `artifacts/test-runs/20261223-v4-c19-selection/`。未改代码/API，版本仍 42.24.602；完整跨页/筛选全选本轮未新增断言，不把它写作全部关闭。
+
 ## 2026-12-23 · V4 C5 算法头像修复后算法库回归（不升版，无代码改动）
 
 - `tests/browser/experience-r2-algorithm.spec.mjs` 真实 Chrome 隔离回归：版本列表、持久转换与共享同步流程 **1 passed（8.7s）**，证据 `artifacts/test-runs/20261223-v4-c6-algorithm-library/`。未改代码/API，版本仍 42.24.602，仅记录头像修复未破坏既有算法库业务流；不尝试推送/CI。
