@@ -1,5 +1,10 @@
 # AI 开发接续入口
 
+## 2026-12-22 · V4 三轮样板矩阵校准（无代码改动/不升版；本地未推送）
+
+- 按真实证据将 `V4_REMEDIATION_MATRIX_20261222.md` 末尾 B1/B2/B3 从 `PENDING` 改为 `PARTIAL / LOCALLY_VERIFIED / VISUAL_NOT_VERIFIED`，分别列明已通过小样本和缺口，不将局部子项通过写作整组样板完成。
+- 本地 HEAD 仍 `a00eba803ad4c66fbfb5e73a83f9887fa6d0fe1b`（领先远端 6，含 P0/P1 CI 返修），版本仍 42.24.599；GitHub 推送 HTTPS 连续多轮 `Connection was reset`，本轮未新增成功推送/CI 新证据，未重复触发 Workflow。独立视觉由 GPT 项目指挥官负责、用户最终认可；硬件/现场/生产仍未验证。
+
 ## 2026-12-22 · V4 CI 返修（42.24.599，无版本升版；4ee052b94 / 6e99a4f46）
 
 - **CI 证据**：GPT 指挥官独立核验 695c0d4e9 的 Frontend Runtime Stabilization Run 51057652677 为 18/19 Push 成功、1 失败；Job 157658100997 三例 `real-material-delete` 点击更多操作被 `.material-card-meta` 拦截；Job 157658100866 `training-tasks-native` 旧断言要求首屏 raw `final validation failed`。已读取真实 Job 日志。
