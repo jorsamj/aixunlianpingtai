@@ -1,5 +1,10 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 B2 第16项报告误检队列→样本复核→返回连续补证（不升版，无产品改动）
+
+- **新证据**：`frontend/tests/native-training-report.spec.ts` 大用例在“样本诊断→查看 FP 误检样本”队列后，进一步点击第一个“复核样本”打开同名对话框，确认 `.evaluation-review-preview img` 真实可见且 sample-head 有真实文件名，Escape 关闭后焦点返回该 FP 列表的复核按钮；之后仍继续返回训练概况/训练过程/评测/样本高级复核及下一张流程。目标真实 Chrome **1 passed（17.3s）**，输出 `artifacts/test-runs/20261223-v4-b2-report-continuous/`。
+- **口径**：与同一用例后续的 ArrowRight 下一张、框级诊断开关、Esc 回原样本合并，V4#16“从报告样本结论进真实误检样本→放大预览→下一张→返回原报告上下文”的本地连续交互证据已补强；未改产品/接口/权限，`VERSION.txt` 仍42.24.613。视觉仍待GPT/用户；不尝试推送/CI。
+
 ## 2026-12-23 · V4 U4/C25 视频切帧页头本地归属（42.24.613，本地）
 
 - **已改**：`VideoTasks.vue` 去掉 WorkspacePageActions import/Teleport，本地 `.video-tasks-heading`含h2视频切帧+说明+原唯一主按钮“创建切帧任务”（uncertain disabled/ openCreate未改）；page-toolbar刷新/查看素材库仍为次级工具栏。`App.vue` 对 video-tasks hide重复h1，全局上下文保留。
