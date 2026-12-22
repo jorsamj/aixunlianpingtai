@@ -355,6 +355,17 @@ test('final material library keeps the compact product workflow and captures evi
   await expect(reopenedUploadDialog).toBeHidden();
   await page.getByRole('button',{name:'返回素材库',exact:true}).click();
   await expect(page).toHaveURL(new RegExp(`/projects/${project.id}/materials$`));
+  const client=await page.context().newCDPSession(page);
+  await client.send('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:1});
+  await client.send('Emulation.setEmulatedMedia',{features:[{name:'hover',value:'none'},{name:'pointer',value:'none'}]});
+  await page.mouse.move(1,1);
+  const touchCard=page.locator('.material-card').first();
+  await expect(touchCard.locator('.material-card-actions')).toHaveCSS('opacity','1');
+  await expect(touchCard.locator('.material-card-actions')).toHaveCSS('pointer-events','auto');
+  await expect(touchCard.locator('.material-card-name')).toHaveCSS('opacity','1');
+  await client.send('Emulation.setEmulatedMedia',{features:[]});
+  await client.send('Emulation.setTouchEmulationEnabled',{enabled:false});
+  await client.detach();
   await page.route('**/api/v53/bootstrap/snapshot**',async route=>{
     const url=new URL(route.request().url());
     url.searchParams.set('preferred_project_id',project.id);

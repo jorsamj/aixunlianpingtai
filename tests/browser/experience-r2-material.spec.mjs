@@ -82,7 +82,11 @@ async function expectCardActionsAvailable(page, card, filename) {
   await expect(card.getByRole('button', {name: '标注', exact: true})).toBeVisible();
   const more = card.getByRole('button', {name: `更多操作 ${filename}`, exact: true});
   await expect(more).toBeVisible();
+  await page.mouse.move(1,1);
+  await expect.poll(()=>card.locator('.material-card-actions').evaluate(node=>getComputedStyle(node).opacity)).toBe('0');
   await more.focus();
+  await expect.poll(()=>card.locator('.material-card-actions').evaluate(node=>getComputedStyle(node).opacity)).toBe('1');
+  await expect.poll(()=>card.locator('.material-card-name').evaluate(node=>getComputedStyle(node).opacity)).toBe('1');
   await page.keyboard.press('Enter');
   const menu = page.getByRole('menu').last();
   await expect(menu).toBeVisible();

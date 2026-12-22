@@ -45,6 +45,24 @@ async function uploadOne(request, origin, projectId, name) {
   return (await uploaded.json()).uploaded[0];
 }
 
+async function revealMoreActions(page, card, assertDefaultHidden=true) {
+  await page.mouse.move(1, 1);
+  const actions=card.locator('.material-card-actions');
+  if(assertDefaultHidden){
+    await expect(actions).toHaveCSS('opacity','0');
+    await expect(actions).toHaveCSS('pointer-events','none');
+    await expect(card.locator('.material-card-name')).toHaveCSS('opacity','0');
+  }else{
+    await expect(actions).toHaveCSS('opacity','1');
+    await expect(actions).toHaveCSS('pointer-events','auto');
+    await expect(card.locator('.material-card-name')).toHaveCSS('opacity','1');
+  }
+  await card.hover();
+  await expect(actions).toHaveCSS('opacity','1');
+  await expect(actions).toHaveCSS('pointer-events','auto');
+  await expect(card.locator('.material-card-name')).toHaveCSS('opacity','1');
+}
+
 test('Vue standalone material library deletes one material through the v62 plan and keeps bytes', async ({page, request}) => {
   test.setTimeout(180_000);
   const data = mkdtempSync(join(tmpdir(), 'xjalgo-material-delete-'));
@@ -208,6 +226,7 @@ test('unknown create response keeps the original plan and never creates a second
     await page.goto(`${origin}/app/#/projects/${project.id}/materials`);
     const card = page.locator('.material-card').filter({hasText: row.filename});
     await expect(card).toBeVisible({timeout: 45000});
+    await revealMoreActions(page,card);
     await card.getByRole('button', {name: /^更多操作 /}).click();
     await page.getByRole('menuitem', {name: '删除', exact: true}).click();
     await expect(page.getByRole('dialog')).toContainText('本次删除 1 张素材', {timeout: 30000});
@@ -302,6 +321,7 @@ test('unresolved plan survives 503s, blocks a second plan and requires proven re
     blockTask = true;
     const estimateOne = page.waitForResponse(res => res.request().method() === 'POST'
       && new URL(res.url()).pathname.endsWith('/material-batches/estimate'));
+    await revealMoreActions(page,card(0));
     await card(0).getByRole('button', {name: /^更多操作 /}).click();
     await page.getByRole('menuitem', {name: '删除', exact: true}).click();
     firstPlan = (await (await estimateOne).json()).deletion_preview.plan_id;
@@ -309,6 +329,7 @@ test('unresolved plan survives 503s, blocks a second plan and requires proven re
     await expect(page.getByRole('dialog')).toContainText('只查询、不重复提交', {timeout: 30000});
     expect(creates).toBe(1);
     await page.getByRole('dialog').getByRole('button', {name: '取消'}).click();
+    await revealMoreActions(page,card(1));
     await card(1).getByRole('button', {name: /^更多操作 /}).click();
     await page.getByRole('menuitem', {name: '删除', exact: true}).click();
     await page.waitForTimeout(500);
@@ -321,6 +342,9 @@ test('unresolved plan survives 503s, blocks a second plan and requires proven re
     blockResults = true;
     const estimateTwo = page.waitForResponse(res => res.request().method() === 'POST'
       && new URL(res.url()).pathname.endsWith('/material-batches/estimate'));
+    // The previous plan dialog restored keyboard focus to this card, so the
+    // focus-within state already legitimately exposes its actions.
+    await revealMoreActions(page,card(1),false);
     await card(1).getByRole('button', {name: /^更多操作 /}).click();
     await page.getByRole('menuitem', {name: '删除', exact: true}).click();
     secondPlan = (await (await estimateTwo).json()).deletion_preview.plan_id;
@@ -332,6 +356,7 @@ test('unresolved plan survives 503s, blocks a second plan and requires proven re
     expect(await page.evaluate(() => Object.keys(localStorage).some(key => key.startsWith('ai-material-delete:v1:')))).toBe(false);
 
     // C. create receipt with a foreign task id is never adopted.
+    await revealMoreActions(page,card(2));
     await card(2).getByRole('button', {name: /^更多操作 /}).click();
     await page.getByRole('menuitem', {name: '删除', exact: true}).click();
     await expect(page.locator('.el-dialog')).toContainText('本次删除 1 张素材', {timeout: 30000});
@@ -375,6 +400,7 @@ test('storage failure aborts before create and leaves the dialog usable', async 
     await page.goto(`${origin}/app/#/projects/${project.id}/materials`);
     const card = page.locator('.material-card').filter({hasText: row.filename});
     await expect(card).toBeVisible({timeout: 45000});
+    await revealMoreActions(page,card);
     await card.getByRole('button', {name: /^更多操作 /}).click();
     await page.getByRole('menuitem', {name: '删除', exact: true}).click();
     await expect(page.getByRole('dialog')).toContainText('本次删除 1 张素材', {timeout: 30000});
