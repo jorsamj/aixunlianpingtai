@@ -1,6 +1,7 @@
 import {uxSample} from './ux-sample-evidence';
 import {test,expect,type Page} from '@playwright/test';
 import {resolve} from 'node:path';
+import {writeFileSync} from 'node:fs';
 
 async function assets(page:Page){
  await page.route('**/app/**',route=>{
@@ -364,4 +365,120 @@ test('label audit sample loading is reflected in panel aria-busy',async({page})=
  await expect(panel).toHaveAttribute('aria-busy','false');
  await expect(page.getByRole('dialog',{name:'历史样例 · old-label',exact:true})).toBeVisible();
  expect(samplesReads).toBe(1);
+});
+
+test('label unify primary action is single-flight on slow submit and recovers an unknown receipt by reading original',async({page},info)=>{
+ await assets(page);
+ const rows=initial();
+ let posts=0,createHeld=false,releaseCreate=()=>{};
+ const original={task_id:'original',id:'original',project_id:'p',operation:'REMAP_ANNOTATION_LABELS',status:'RUNNING',processed:2,total:7,succeeded:2,failed:0,source_labels:['person','worker'],target_label:'human',retire_sources_on_success:true,log_available:false};
+ await page.route('**/api/**',async route=>{
+  const url=new URL(route.request().url()),path=url.pathname,method=route.request().method();
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'operator'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'工程项目'}]});
+  if(path.endsWith('/label-schema')||path.endsWith('/labels')&&method==='GET')return route.fulfill({json:{ok:true,items:rows,governance:rows}});
+  if(path.endsWith('/unify/preview'))return route.fulfill({json:{ok:true,source_labels:['person','worker'],positive_images:4,scope_images:2,boxes:9,affected_images:7}});
+  if(path.endsWith('/labels/unify')&&method==='POST'){
+   posts++;
+   createHeld=true;
+   await new Promise<void>(resolve=>{releaseCreate=resolve});
+   return route.fulfill({status:503,json:{detail:'创建结果待确认'}});
+  }
+  if(path.endsWith('/material-batches/original')&&method==='GET')return route.fulfill({json:original});
+  return route.fulfill({status:404,json:{detail:'unhandled '+method+' '+path}});
+ });
+ await page.setViewportSize({width:1440,height:900});
+ await page.goto('/app/#/projects/p/labels?tab=unify');
+ const query=()=>new URLSearchParams(new URL(page.url()).hash.split('?')[1]||'');
+ const primary=page.getByRole('button',{name:'开始后台统一',exact:true});
+ const reason=page.locator('.unify-block-reason');
+ await expect(primary).toBeDisabled();
+ await expect(reason).toHaveText('请至少选择一个来源标签。');
+ const sources=page.locator('.unify-sources');
+ await sources.getByText('人员',{exact:true}).click();
+ await sources.getByText('作业人员',{exact:true}).click();
+ await page.getByRole('combobox',{name:'统一目标标签'}).click();
+ await page.getByRole('option',{name:'人员统一 · human',exact:true}).click();
+ await expect(primary).toBeEnabled();
+ await expect(reason).toHaveCount(0);
+ await primary.click();
+ await expect.poll(()=>createHeld).toBe(true);
+ await expect(primary).toHaveClass(/is-loading/);
+ await expect(primary).toBeDisabled();
+ await expect(reason).toHaveText('正在提交或核对任务，请稍候。');
+ await primary.evaluate(el=>{el.disabled=false;el.click()});
+ await page.waitForTimeout(80);
+ expect(posts).toBe(1);
+ await page.screenshot({path:info.outputPath('unify-slow-post-loading-1440x900.png'),animations:'disabled'});
+ releaseCreate();
+ const error=page.locator('.label-unify').getByRole('alert').filter({hasText:'创建结果待确认'});
+ await expect(error).toBeVisible();
+ await expect(page.locator('.label-recovery')).toContainText('创建结果待核对，请勿重复提交。请在原任务记录核对任务 ID 后读取。');
+ await expect(primary).toBeDisabled();
+ await expect(reason).toHaveText('创建结果待核对，请先在原任务记录核对任务 ID 后读取。');
+ expect(query().get('unify_pending')).toBe('1');
+ expect(query().get('unify_sources')).toBe('["person","worker"]');
+ expect(query().get('unify_target')).toBe('human');
+ await primary.evaluate(el=>{el.disabled=false;el.click()});
+ await page.waitForTimeout(80);
+ expect(posts).toBe(1);
+ await page.screenshot({path:info.outputPath('unify-unknown-receipt-1440x900.png'),animations:'disabled'});
+ await page.getByRole('textbox',{name:'标签统一任务 ID'}).fill('original');
+ await page.getByRole('button',{name:'读取已有任务',exact:true}).click();
+ await expect(page.locator('.unify-task')).toContainText('original');
+ await expect(page.locator('.unify-task')).toContainText('处理中');
+ expect(query().get('unify_pending')).toBeNull();
+ expect(query().get('unify_task')).toBe('original');
+ await expect(primary).toBeDisabled();
+ await expect(reason).toHaveText('当前统一任务尚未结束，请先等待或取消。');
+ expect(posts).toBe(1);
+ writeFileSync(info.outputPath('label-unify-primary-observations.json'),JSON.stringify({slowSubmitClickAttempts:2,createPosts:posts,unknownReceiptTask:'original',query:query().toString()},null,2));
+});
+
+test('label unify definitive rejection re-enables retry and only the accepted retry is counted once',async({page})=>{
+ await assets(page);
+ const rows=initial();
+ let posts=0,accepted=0,rejected=0;
+ let mode:'reject'|'accept'='reject';
+ const task={task_id:'merge-1',id:'merge-1',project_id:'p',operation:'REMAP_ANNOTATION_LABELS',status:'RUNNING',processed:0,total:7,succeeded:0,failed:0,source_labels:['person','worker'],target_label:'human',retire_sources_on_success:true,log_available:false};
+ await page.route('**/api/**',route=>{
+  const path=new URL(route.request().url()).pathname,method=route.request().method();
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'operator'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'工程项目'}]});
+  if(path.endsWith('/label-schema')||path.endsWith('/labels')&&method==='GET')return route.fulfill({json:{ok:true,items:rows,governance:rows}});
+  if(path.endsWith('/unify/preview'))return route.fulfill({json:{ok:true,source_labels:['person','worker'],positive_images:4,scope_images:2,boxes:9,affected_images:7}});
+  if(path.endsWith('/labels/unify')&&method==='POST'){
+   posts++;
+   if(mode==='reject'){rejected++;return route.fulfill({status:409,json:{detail:'标签映射冲突，请核对'}})}
+   accepted++;return route.fulfill({json:task});
+  }
+  if(path.endsWith('/merge-1')&&method==='GET')return route.fulfill({json:task});
+  return route.fulfill({status:404,json:{detail:'unhandled '+method+' '+path}});
+ });
+ await page.setViewportSize({width:1440,height:900});
+ await page.goto('/app/#/projects/p/labels?tab=unify');
+ const query=()=>new URLSearchParams(new URL(page.url()).hash.split('?')[1]||'');
+ const sources=page.locator('.unify-sources');
+ await sources.getByText('人员',{exact:true}).click();
+ await sources.getByText('作业人员',{exact:true}).click();
+ await page.getByRole('combobox',{name:'统一目标标签'}).click();
+ await page.getByRole('option',{name:'人员统一 · human',exact:true}).click();
+ const primary=page.getByRole('button',{name:'开始后台统一',exact:true});
+ await expect(primary).toBeEnabled();
+ await primary.click();
+ await expect(page.locator('.label-unify').getByRole('alert').filter({hasText:'标签映射冲突，请核对'})).toBeVisible();
+ await expect.poll(()=>posts).toBe(1);
+ await expect(primary).toBeEnabled();
+ await expect(page.locator('.unify-block-reason')).toHaveCount(0);
+ expect(query().get('unify_pending')).toBeNull();
+ mode='accept';
+ await primary.click();
+ await expect(page.locator('.unify-task')).toContainText('merge-1');
+ await expect.poll(()=>accepted).toBe(1);
+ expect(posts).toBe(2);
+ expect(rejected).toBe(1);
+ expect(query().get('unify_task')).toBe('merge-1');
+ expect(query().get('unify_pending')).toBeNull();
+ await expect(primary).toBeDisabled();
+ await expect(page.locator('.unify-block-reason')).toHaveText('当前统一任务尚未结束，请先等待或取消。');
 });

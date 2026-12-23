@@ -18,7 +18,19 @@ const active=computed(()=>!!task.value&&!terminal.has(task.value.status));
 const pending=computed(()=>route.query.unify_pending==='1');
 const visibleSources=computed(()=>props.labels.filter(row=>(row.affected_images??0)>0&&`${row.code} ${row.display_name||''}`.toLowerCase().includes(search.value.trim().toLowerCase())));
 const targets=computed(()=>props.labels.filter(row=>!sources.value.includes(row.class_id)));
-const canStart=computed(()=>!busy.value&&!previewBusy.value&&!pending.value&&!active.value&&(!route.query.unify_task||!!task.value)&&!!target.value&&!!preview.value&&sources.value.length>0&&sources.value.length<=50);
+const startBlockReason=computed(()=>{
+ if(busy.value)return '正在提交或核对任务，请稍候。';
+ if(previewBusy.value)return '正在核对影响范围，请稍候。';
+ if(pending.value)return '创建结果待核对，请先在原任务记录核对任务 ID 后读取。';
+ if(active.value)return '当前统一任务尚未结束，请先等待或取消。';
+ if(route.query.unify_task&&!task.value)return '请先读取已有统一任务。';
+ if(!sources.value.length)return '请至少选择一个来源标签。';
+ if(sources.value.length>50)return '最多选择 50 个来源标签。';
+ if(!target.value)return '请选择统一目标标签。';
+ if(!preview.value)return '请先核对影响范围。';
+ return '';
+});
+const canStart=computed(()=>!startBlockReason.value);
 let previewController:AbortController|undefined,taskController:AbortController|undefined,timer:ReturnType<typeof setTimeout>|undefined,alive=true,settledId='';
 
 function stop(){if(timer!==undefined){clearTimeout(timer);timer=undefined}}
@@ -106,7 +118,7 @@ onBeforeUnmount(()=>{alive=false;stop();previewController?.abort();taskControlle
  <div class="unify-columns"><section><h3>来源标签 · {{ sources.length }} / 50</h3><el-input v-model="search" aria-label="搜索来源标签" placeholder="搜索编码或名称" clearable/><el-checkbox-group v-model="sources" :disabled="busy||pending||active" :max="50" class="unify-sources"><el-checkbox v-for="row in visibleSources" :key="row.class_id" :value="row.class_id"><strong>{{ row.display_name||row.code }}</strong><span>{{ row.code }} · {{ row.affected_images }} 张素材</span></el-checkbox></el-checkbox-group><el-empty v-if="!visibleSources.length" description="暂无匹配的历史引用标签" :image-size="56"/></section>
  <section><h3>目标标签</h3><el-select v-model="target" :disabled="busy||pending||active" aria-label="统一目标标签" filterable placeholder="选择目标标签"><el-option v-for="row in targets" :key="row.class_id" :label="`${row.display_name||row.code} · ${row.code}`" :value="row.code"/></el-select>
  <dl class="impact" v-loading="previewBusy"><div v-for="[name,key] in [['正样本图片','positive_images'],['无目标范围','scope_images'],['标注框','boxes'],['受影响素材','affected_images']] as const" :key="key"><dt>{{name}}</dt><dd>{{preview?.[key]??'—'}}</dd></div></dl>
- <el-button type="primary" :disabled="!canStart" :loading="busy" @click="start">开始后台统一</el-button></section></div>
+  <el-button type="primary" :disabled="!canStart" :loading="busy" :title="startBlockReason||undefined" @click="start">开始后台统一</el-button><p v-if="startBlockReason" class="unify-block-reason" role="status">{{startBlockReason}}</p></section></div>
   <section v-if="task" class="unify-task" aria-live="polite"><header><h3>{{ labels[task.status]||task.status }}</h3><code>{{task.task_id}}</code></header><p>已处理 {{task.processed??'未知'}} / {{task.total??'未知'}} · 成功 {{task.succeeded??'未知'}} · 失败 {{task.failed??'未知'}}</p><p v-if="notice">{{notice}}</p><p v-for="(item,index) in task.error_examples||[]" :key="index">{{item.error}}</p><div class="task-actions"><el-button :icon="Refresh" :loading="refreshing" @click="manualRefresh">刷新状态</el-button><el-button v-if="active" :disabled="busy||task.status==='CANCEL_REQUESTED'" @click="cancel">取消任务</el-button><el-button v-if="task.log_available" tag="a" target="_blank" rel="noopener" :href="`/api/v62/projects/${encodeURIComponent(projectId)}/material-batches/${encodeURIComponent(task.task_id)}/log`">完整任务日志</el-button></div>
  <p v-if="task.changed_images!=null">已改写 {{task.changed_images}} 张素材 / {{task.changed_boxes??'未知'}} 个框。</p><p v-if="task.status==='PARTIAL_SUCCESS'||task.status==='FAILED'||task.status==='CANCELLED'">可能已有部分正式标注及素材投影更新，请在标签审计中复核；来源标签不能据此认定已经清零。</p></section>
 </section></template>
