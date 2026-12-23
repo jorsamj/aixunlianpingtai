@@ -11,6 +11,14 @@
 - **验证**：真实 Chrome + 隔离真实后端 `overview-tabs --grep "real overview retains..."` **1 passed（14.3s）**（质量问题/待处理 URL+真实请求、reload、待处理素材详情→Esc→App返回、正式标注返回、治理/高级/场景入口）；真实 Chrome + page.route `app-shell` 三具名 **3 passed（10.0s）**（legacy/非法值、失败点击重试与原身份重试、全部切页签+reload、已处理下一批 cursor/reload/回首批、链接 back+return_scroll 恢复、双击只1次 fetch、迟到响应/项目B隔离、原 overview+quality 回归）。`npm run build --prefix frontend`通过。证据 `artifacts/test-runs/20261223-v4-p1-quality-state/results-final/` 与 `.../real-final/`。
 - **缺口**：本模型无图片输入能力，未做独立目视；改前失败截图被后续重跑覆盖，当前无同场景改前图；真实125%/150%缩放未验；推送到真实远端与准确 SHA CI 仍受认证边界阻断（PUSH_BLOCKED_AUTH / CI_NOT_VERIFIED）。
 
+## P1-02 训练任务字段保留、操作列与真实缩放遮挡（2026-12-23）
+
+- **状态**：`LOCALLY_VERIFIED` / `VISUAL_NOT_VERIFIED` / **默认字段方案待用户决策** / `CI_NOT_VERIFIED`。修复提交 `9b7ad60d5`、`6764fb9a8`。
+- **实际复现/根因**：125%/150%真实Chrome缩放（DPR1.25/1.5；CSS1024×576/853×480；侧栏展开）下，窄屏操作列92px不足，详情+更多按钮77.4px溢出68px内宽并失去右侧留白；矮视口sticky footer（150% top427.33）覆盖首行操作按钮中心，命中测试落到分页按钮；150%固定操作列覆盖“耗时”部分内容。1440×900 100%无横滚，四列隐藏但详情可读全部字段。
+- **最小修复**：narrow操作列92→104；sticky footer限定min-height621px，矮视口static在表格下方；≤900px新增列密档（算法/状态/进度108/90/126；1101–1500仍按原列宽/隐藏策略，原118/90/140为窄档），使耗时cell完整落在操作列左侧，标题给完整时长+口径；不改默认列可见性/隐藏阈值、API、权限、状态/时间语义或详情字段。**提交给用户的方案A（推荐）**：仅1101–1500将`运行设备·优先级`放“算法/任务”第二行，保留原隐藏列，1440仍0横滚，超长可省略/详情可读；**B**恢复全部列只靠横滚（1440失去0横滚）；**C**可保存列设置（成本较大不建议）。等待明确批准后才改默认字段策略。
+- **验证**：真实Chrome 4 passed（16.4s）：1440/125%/150% 表头不换行；125% table755/764、150% table589/740，横滚后body/header同步（8.8/150.67）；125/150耗时cell右缘758.4/732均在固定操作列左缘901.6/733.33左侧；两操作按钮在组80px内完整且更多按钮中心命中，footer static位于表格下方（125 top599.13>587.13；150 top527.83>515.83）；125/150详情+技术诊断可读优先级/Worker/资源/类型/创建时间/日志。`npm run build --prefix frontend`通过。证据 `artifacts/test-runs/20261223-v4-p1-02-training-fields/final-v4/`。
+- **剩余**：默认字段显示（P1-02/原13）待用户选择A/B/C；真实硬件/生产未验证；独立视觉待验；认证边界未变，未推送/CI。
+
 ## A 阶段逐项回执
 
 | 编号 | 范围 | 状态与证据 |
@@ -37,7 +45,7 @@
 | 9 | 算法信息弹窗 | **部分修复/本地定向通过/视觉待验**：42.24.607 `Algorithms.vue` 对话框标题缺名回退“未命名算法”，首屏业务概览改显示 WorkspaceStatus 中文业务状态+当前版本/模型版本数/框架；原始 ID/更新时间/外部标识移入默认收起的“技术信息” details。真实 Chrome `app-shell` monogram用例 1 passed（5.8s）：业务状态“尚未训练”、当前版本缺失、raw m0 收起隐藏→展开可见→收起隐藏、Esc关闭焦点回项目卡、缺名打开“未命名算法”对话框；未改接口/版本/卡片业务。 |
 | 11 | 弹窗与侧栏 | PENDING（B 共用规则） |
 | 12.1–12.4 | 创建训练 | **既有实现复核通过/本地定向/视觉待验**：当前 `TrainingCreate.vue` 已为原入口居中三步（数据与模型→训练方案→确认创建），未改代码。真实 Chrome 隔离 HTTP：`native-training.spec.ts --grep "native training: overlay"` 1 passed（8.9s）覆盖 1→2→1→3 往返保留优先级 37 与 2 张素材、第 3 步摘要显示、闭合确认后仅 1 次 POST、查看原任务并刷新回原任务；`native training: ordinary` 1 passed（6.9s）覆盖普通入口提交与不写旧版入口。截图/输出在 `artifacts/test-runs/20261222-v4-b2-wizard/`。独立目视仍待验。 |
-| 13 | 训练任务行高 | **已落地/本地定向通过/视觉待验**：长 `row.error` 不再直接撑高单元格；列表显示单行中文摘要（磁盘空间不足/显存或内存不足/权限不足/训练服务连接失败/训练请求超时/训练进程异常退出/未知通用兜底），完整错误进详情；`frontend/tests/training-tasks-native.spec.ts` 新用例 1 passed（4.5s，三个长错误行高差≤2），该文件全套 16 passed（46.6s）。改后 1440×900 截图在 `artifacts/test-runs/20261222-v4-b2-row13/`。未留改前截图。 |
+| 13 | 训练任务行高 | **已落地/本地定向通过/视觉待验；P1-02补真实缩放与操作遮挡修复**：长 `row.error` 单行摘要及完整原文/下一步保留；`frontend/tests/training-tasks-native.spec.ts` 新用例（4.5s行高差≤2）。P1-02真实Chrome 4 passed（16.4s）修复窄操作列按钮溢出、矮视口sticky footer覆盖首行操作列、150%耗时被固定操作列覆盖；1440/125/150表头不换行、固定列/横滚/组内按钮命中与详情字段均有断言。默认四列隐藏方案仍待用户批准A/B/C（见P1-02段）；提交 `9b7ad60d5`、`6764fb9a8`；证据 `artifacts/test-runs/20261223-v4-p1-02-training-fields/final-v4/`。未留改前同场景截图/独立视觉待验。 |
 | 14 | 任务详情中文 | **已落地/本地定向通过/CI返修验证/视觉待验**：详情失败首屏复用已知模式中文摘要与安全下一步；既有恢复诊断优先，未知给“训练执行异常”兜底，完整原错只在技术诊断展开可见。`native-training-actions.spec.ts` 全套 6 passed（11.4s）；CI 失败旧断言已由 `6e99a4f46` 改为首屏中文+下一步、不泄露 raw，并验证展开「技术诊断」可见 raw 且保留恢复重验证合同；42.24.600 增量把 `final validation failed` 明确识别为“最终模型验证失败”，两项真实 Chrome 用例 2 passed（6.0s）；`39e633a52` 精确断言技术诊断收起/展开/再收起时 raw 的隐藏→可见→隐藏，并保留恢复资格/单次 POST 断言，目标用例 1 passed（5.2s）。截图在 `artifacts/test-runs/20261222-v4-b2-detail/`。 |
 | 15 | 报告切回重载 | **已落地/本地定向通过/视觉待验**：`NativeTrainingReport.vue` 首次进入后保留 NativeEvaluation，按 pane 保留/恢复滚动，身份变化重置；连续 3 次评测↔概况无新增评测 GET、DOM 保留、置信度筛选及滚动一致；现有完整报告用例 1 passed（18.2s）。见 `artifacts/test-runs/20261222-v4-b2-report-cache/`。 |
 | 16 | 报告过长 | **本地连续交互证据已补强/视觉待验**：`NativeTrainingReport.vue` 首屏先给核心指标与结论，`样本诊断`“查看 FP 误检样本”沿同一报告身份进入 FP 列表；`native-training-report.spec.ts` 新断言点击 FP 列表首个“复核样本”打开独立 Test 复核对话框、`.evaluation-review-preview img` 真实可见且样本名非空、Esc 关闭焦点返回原复核按钮；后续同用例覆盖框级诊断/下一张ArrowRight/回原报告/训练概况。真实 Chrome 1 passed（17.3s），`artifacts/test-runs/20261223-v4-b2-report-continuous/`；未改产品代码/版本；独立目视待验。 |

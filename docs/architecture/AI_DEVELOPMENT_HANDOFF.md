@@ -1,5 +1,13 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 P1-02 训练任务列表在 1440、125%、150% 真实缩放下字段与操作可达性（保持42.24.614，字段默认待用户决策）
+
+- **真实复现与根因**：`TrainingTasks.vue` 窄屏操作列仅 92px，`task-row-actions`（详情33.4 + gap8 + 更多36=77.4）在 `.cell` 内宽68px 下溢出容器9.4px，右缘距表格边仅2.4px；`min-width:800px` 就把分页 footer 设为 sticky bottom，导致 150% 真实缩放 CSS 853×480 时 footer top=427.33 覆盖首行“更多任务操作”中心(804.67,436.13)，`elementFromPoint` 命中底部翻页按钮而非行操作；150%固定操作列还盖到“耗时”内容。1440×900 无横滚（table client=scroll=1160），表头不换行；125%真实Chrome（DPR1.25、CSS1024×576，侧栏展开）初测 table client755/scroll784、150%（DPR1.5、CSS853×480）client589/scroll784；125/150%初始隐藏任务ID/类型/优先级/运行设备/创建时间（1440仅隐藏后四列），1440/125/150均可从行“详情”→“日志与诊断→技术诊断”读到 t-running、TRAINING、队列优先级30、Worker GPU节点A、资源训练GPU、创建时间及训练日志。
+- **最小整改**：操作列窄屏92→104px（桌面112不变）；分页 footer 仅 `min-width:800px and min-height:621px` 时 sticky，矮视口为 static 跟随表格之下；新增 CSS视口 ≤900px 的列密档，窄屏算法/状态/进度列宽由118/90/140 在 ≤900 收为108/90/126，使“耗时”`.cell`完整位于固定操作列左侧；耗时标题同时包含完整时长和自然经过时间口径，省略时仍可悬停/详情查看全文。未改字段可见性策略、API、权限、状态词、时间/ETA计算、行操作回调、字号或详情字段。
+- **真实Chrome验证（4 passed，16.4s）**：`frontend/tests/training-tasks-native.spec.ts --grep "training task table keeps progress|training task actions and data fields stay reachable|training task overview presents authoritative state"`。1440：全部核心列可见、无横滚、无表头换行、详情/诊断字段完整；125%真实Chrome：列密档下 table755/764（横滚9px），`.cell`右缘758.4 < 操作列左901.6，操作组80px内两按钮完整、更多中心命中自身，footer static top599.13 > table bottom587.13，横滚 body/header同步8.8；150%真实Chrome：table589/740（横滚150.67px），`.cell`右缘732 < 操作列左733.33，操作组80px于操作单元内两侧留12px、更多中心命中自身，footer static top527.83 > table bottom515.83，横滚 body/header同步150.67，滚动到末端“耗时/预计剩余”都在固定列左侧且与详情字段一致。`npm run build --prefix frontend`通过。证据 `artifacts/test-runs/20261223-v4-p1-02-training-fields/final-v4/`（真实zoom JSON、初始/横滚/详情截图及 .last-run passed）。
+- **待用户产品决策（不擅自改默认字段）**：当前 <=1500 隐藏类型/优先级/运行设备/创建时间，<=1100再做隐藏任务ID；实际使用损失是1440/125/150列表无法跨任务直观看设备/优先级/创建时间/类型，需打开详情逐条核对，150%初始还因固定列无法同屏看ETA（横滚可到）。**推荐A**：仅在1101–1500常用宽度把`运行设备 · 优先级`作为“算法/任务”第二行的次要身份（沿用现有title/详情全文、超长省略，1440仍可保持0横滚，不改隐藏列数、不新增列配置），保留原详情全部字段；代价是首列第二行更易截断/行高信息稍重。**备选B**：恢复全部列并只靠表格横滚（1440也会失去0横滚，扫读代价更大）。**备选C**：可保存的列显示配置（功能更重，不建议本轮）。未获批准前保持现列集合与隐藏阈值；后续只需实现获批方案并更新原“四列隐藏”断言为新的可达性合同。提交 `9b7ad60d5`、`6764fb9a8`。
+- **边界**：当前模型无图像输入，未做独立目视（VISUAL_NOT_VERIFIED）；本次为静态Vue+page.route夹具、真实Chrome及真实Chrome设置缩放，非生产/真实任务硬件；未升版、未推送/查CI。GitHub认证仍按PUSH_BLOCKED_AUTH边界。
+
 ## 2026-12-23 · V4 P1-01 质量中心筛选/分页/返回状态与竞态收口（保持42.24.614）
 
 - **实际整改**：`QualityCentre.vue` 改由路由查询参数作为当前项目、页签、筛选、分页游标与返回位置的权威来源。`quality_status` 使用 issue/pending_decision/processed/all；列表请求仅对前三者发送同名参数，“全部”不发送；`cursor` 使用服务端真实 next_cursor，旧 `tab=issues` 深链归一为 issue；非法筛选值安全回退 issue 并写回规范 URL。质量概览两个下钻按钮原子地更新 tab+筛选项并清空旧游标，切页签不再额外显式 loadIssues，持续页签/筛选保留同一状态。
