@@ -1,5 +1,10 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 B2/B3 真实体验 #4/#5：训练三步创建与质量返回验证边界（2026-12-23，保持42.24.614）
+
+- **B2 保持一致/已本地定向验证**：既有`native-training` overlay真点击选择素材/三类步骤下一步→上一步→下一步→确认创建，摘要与优先级37保真；确认核验前0 POST、确认后1 POST、详情同ID、返回任务列表/reload不重放；mixed混合摘要与组2张通过。**2 passed 10.0s**，无代码改动；真实后端创建/全部错误定位/独立视觉尚未核实。
+- **B3 部分验证**：既有overview/quality联动+scope返回通过（**4 passed 12.3s**）：同75 coverage、真实失败链接、过滤器/cursor/reload/返回scroll、双触发去重、A迟到隔离与B切换。缺口如实保留：未点击“检查本页素材”触发真实ECharts `QualityCheckChart`/label_images列表，也未推进41.6图形化或独立视觉；本项不能记完成。
+
 ## V4 B1 真实体验 #3：素材到正式标注再返回原位（2026-12-23，保持42.24.614）
 
 - **保持一致/验证复用**：隔离真实后端跑 `desktop Vue opens the exact selected annotation queue and restores selection` **1 passed（7.3s）**：筛选3卡→勾2→底栏“已选2张”→键盘焦点“批量标注”Enter保留scroll96→队列仅这2张按顺序→editor无错位旧框/保留GT版本与形状→下一张无第一张旧框→上一张原URL和原框→reload队列保留→返回素材库2选/outside不选/scroll96/GT原version2/box不变/0GT写；r23 JSON status VERIFIED/gt_write_requests[]。P1-03真实用例连续键盘、类别person→vehicle、画新框保存、删框自动保存、回执/形状反馈通过；共同支持B1高频操作/类别/保存/焦点/原位恢复。证据 `artifacts/test-runs/20261223-v4-b1-material-annotation/regression/`；无新增产品代码。

@@ -3,6 +3,11 @@
 - 分支：`feature/external-algorithm-publishing`；开工 HEAD `0c484f26018bee21e73653710b7ca5986e06c2f4`；当前有效版本 `42.24.614`（保持本轮返修不重复升版）。
 - 状态说明：`IMPLEMENTED` 仅代码落地；`LOCALLY_VERIFIED` 仅当前隔离定向用例；`VISUAL_NOT_VERIFIED` 尚无独立目视签审；`CI_PENDING/CI_PASS` 必须绑定最终完整 SHA；生产、现场、真实硬件均不作为本轮验证。
 
+## B2/B3 真实体验 #4/#5：训练创建三步往返与总览质量返回（2026-12-23，42.24.614）
+
+- **B2 LOCALLY_VERIFIED（复用）**：真实Chrome `native-training` overlay/mixed **2 passed（10.0s）**。overlay真点击三步下一步/上一步/再下一步、摘要2张/优先级37、核验前0POST→确认后1POST、详情保真、任务列表/reload无重放；mixed混合正负摘要3张/组2张并单次受理。截图 `artifacts/test-runs/20261223-v4-b2-training-create/regression/.../vue-creation-*-1440x900.png` 等。真实后端创建/所有错误定位/独立视觉仍待。
+- **B3 PARTIAL**：`app-shell` overview+quality **4 passed（12.3s）**：总览覆盖率75.0/失败链接→质量中心同75 progressbar、范围/批次/滚动返回、503恢复、新P1-04身份；重复点“查看待处理”只1 GET，切质量问题后A迟到响应不覆盖、切B只B列表。缺口：未实际驱动`QualityCheckChart` ECharts/标签列表（检查本页素材），41.6图形化未推进，未独立目视；下一步从该图与roadmap41.6做专用真实数据夹具。
+
 ## B1 真实体验 #3：素材库选择→正式标注→返回原位（2026-12-23，42.24.614）
 
 - 复用隔离真实后端 `material-workflows --grep desktop Vue opens...` **1 passed（7.3s）**：3卡过滤→选2→批量底栏焦点Enter→精确2项队列→正式编辑原GT框/版本→第二张无旧框→第一张恢复→reload队列保留→返回素材库2选/outside不选/scroll96恢复/GT版本2与框不变/GT写0；证据 `artifacts/test-runs/20261223-v4-b1-material-annotation/regression/` 的 `r23-annotation-return-evidence.json` 与6张截图。P1-03同链路连续键盘/类别切换/保存/删除保存通过（11.2s）。现代画布几何仅截图，独立目视/缩放/数值面积仍待；#4/#5未完成。本轮无新增代码，仅验证汇总。
