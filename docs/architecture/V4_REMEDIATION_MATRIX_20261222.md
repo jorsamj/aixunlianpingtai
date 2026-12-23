@@ -97,7 +97,7 @@
 | 31 | 算力与节点 | **D31本地定向通过/视觉待验（范围限只读总览刷新）**：`ServiceNodesOverview.vue` 在已有成功节点快照后刷新失败时保留旧数据，但新增 role=status 陈旧提示（上次成功时间+本次刷新失败+可能非最新）；重试200后旧节点/提示清除。真实Chrome `service-nodes.spec.ts --grep "node overview"` **3 passed（6.4s）**，含原服务器事实/过滤/返回取消/首读403-503-空回归与新陈旧用例；`npm run build --prefix frontend`通过；证据 `artifacts/test-runs/20261223-v4-d31-node-stale/`；提交 `2813c6481`。节点操作/轮换安装/真实硬件/独立视觉未在本轮完成，D31整项不关闭。 |
 | 32 | 母模型安全二次弹窗 | **本地定向通过/视觉与关闭路径待验**：`TrainingEnvironments.vue`安全校验二次确认改为结构化VNode，交代模型/来源/动作/风险并明确“开始安全校验/取消”；真实Chrome新增用例1 passed（5.6s），取消0 POST/按钮恢复、确认verify POST恰1且只显示受理或回执，原7用例回归7 passed（17.9s）；未声称独立UI验收或硬件。 |
 | 33 | 节点和安装 | PENDING（D） |
-| 34 | 转换资源和厂商字典 | PENDING（D） |
+| 34 | 转换资源和厂商字典 | **D34本地定向通过/视觉待验（范围限转换资源刷新）**：旧资源保留时新增role=status陈旧快照提示（上次成功时间+本次刷新失败+资源状态可能不是最新）；失败时现有动作仍禁用，200恢复后换新资源并解禁header新增。真实Chrome app-shell新用例 **1 passed（6.3s）**；构建通过；证据 `artifacts/test-runs/20261223-v4-d34-conversion-env-stale/final2/`；提交 `25f3a7407`。检测/删除/保存、厂商/芯片字典、真实工具链/硬件与独立视觉未验，整项不关闭。 |
 | 35 | 整行切厂商 | PENDING（D） |
 | 37 | AI 辅助配置 | **D37本地定向通过/视觉待验（模型+提示词列表陈旧状态均已补）**：视觉模型列表已有行时失败保留并新增role=status陈旧提示，成功恢复清；提示词模板在保存后刷新503时也保留旧行并显示陈旧提示/原读取错误，重试后新模板替换且提示清除。真实Chrome `app-shell.spec.ts --grep "AI configuration marks retained visual model rows stale"` **1 passed（6.8s）**（含模型+提示词）；`npm run build --prefix frontend`通过；证据 `artifacts/test-runs/20261223-v4-d37-ai-config-stale/final/`、`...-prompt-stale/final3/`；提交 `e31f76b7b`、`a5f9458c3`。其余D37链路/独立视觉/缩放未验，整项不关闭。 |
 | 38 | 存储管理 | **D38本地定向通过/视觉待验（范围限来源列表刷新）**：读取失败从共享操作错误分离到 readError，成功重读清旧读错并更新成功时间；旧sources保留时新增role=status陈旧提示。真实Chrome `app-shell` 新用例 **1 passed（4.3s）** + `storage-import` rescan回归 **1 passed（4.5s）**；构建通过；证据 `artifacts/test-runs/20261223-v4-d38-storage-stale/`；提交 `1b712d69d`。其他存储分区/真实导入重扫/视觉未验，整项不关闭。 |

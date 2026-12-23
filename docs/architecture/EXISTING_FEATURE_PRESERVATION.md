@@ -1,5 +1,11 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 D34：转换资源刷新失败陈旧快照标识（2026-12-23，保持42.24.614）
+
+- **发现差异**：模型转换环境已有资源快照后刷新失败，旧卡片/概览仍留且操作禁用，但除通用读取错误外未说明快照陈旧。现在成功读取记 `resourcesUpdated` 并在 `reads.errors.resources&&resources.length` 显示role=status陈旧提示；恢复成功后错误、提示消失并更换新资源，header新增/资源动作重新可用。未改转换资源API/Owner、检测或字典。
+- **真实Chrome**：新 app-shell 用例 **1 passed（6.3s）** 覆盖成功→503保留旧资源、动作disabled→200新资源/提示清除/动作enabled；构建通过；证据 `artifacts/test-runs/20261223-v4-d34-conversion-env-stale/final2/`；提交 `25f3a7407`。
+- **尚未核实**：资源检测/删除/保存写入、厂商/芯片字典、真实转换硬件、独立视觉；未推送。
+
 ## V4 D40 续：交互日志汇总/明细陈旧快照标识（2026-12-23，保持42.24.614）
 
 - `PlatformIntegration.vue` 新增独立 `logSummaryUpdated/logsUpdated`。刷新日志双503时旧汇总与旧日志行仍可读但分别显示role=status陈旧提示，恢复200后两条均消失；仅保留上次成功时间与可能非最新说明，原日志状态筛选/刷新按钮/响应体脱敏规则不变。另已补平台配置、交付映射、发布对账同类提示。

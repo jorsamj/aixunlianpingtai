@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 D34 模型转换环境：已有转换资源刷新失败时明示旧快照与恢复后操作解禁（保持42.24.614）
+
+- **实际缺口**：`ConversionEnvironment.vue` 的转换资源由 `reads.run('resources', loadConversionResources, ...)` 读取。已有成功资源后点“刷新状态”若503失败，旧卡片/概览/筛选仍可见且资源操作按原逻辑禁用（`locked||reads.errors.resources`），但旧资源没有“上次成功快照”标识，用户可能误以为其检测状态仍最新。
+- **最小修复**：新增 `resourcesUpdated` 记录成功读取时间；`reads.errors.resources && resources.length` 时显示 role=status `.environment-stale`：“当前显示上次成功读取的转换资源快照（时间）；本次刷新失败，资源状态可能不是最新。”成功重读后由 `useReadScope` 清错、更新时间、换新资源；原 error alert、筛选、检测/编辑/删除的失败时禁用与恢复后恢复可用保持。未改转换资源 Owner/API、检测写入、厂商字典。
+- **真实Chrome**：`app-shell.spec.ts --grep "conversion environment marks retained resources stale"` **1 passed（6.3s）**：首读资源可见、header“新增部署资源”enabled；503后旧资源可见+陈旧role=status+header动作disabled；200恢复后新资源替换、陈旧提示与旧行消失、动作enabled，资源读取共3次。`npm run build --prefix frontend`通过。证据 `artifacts/test-runs/20261223-v4-d34-conversion-env-stale/final2/`；提交 `25f3a7407`。
+- **边界**：只跑page.route的隔离Chrome新用例；资源检测/删除/保存、厂商/芯片字典预览、真实转换工具链/硬件和独立视觉未在本轮重跑；D34整项不关闭，未推送/CI未验。
+
 ## 2026-12-23 · V4 D40 续：交互日志汇总/明细刷新失败也标识旧快照（保持42.24.614）
 
 - **补口**：`PlatformIntegration.vue` 的日志汇总与日志明细分两个 `reads.run` 读取，刷新503后旧 `interactionSummary` / `interactionLogs` 会保留，但只显示一条错误。新增成功时间 `logSummaryUpdated`/`logsUpdated`，各自在 `reads.errors.logSummary&&interactionSummary`、`reads.errors.logs&&interactionLogs.length` 时显示 role=status `.platform-load-stale`（上次成功时间/本次刷新失败/汇总或日志可能不是最新）；刷新成功后各自清错/更新时间，陈旧条消失。原日志状态筛选、刷新按钮、脱敏显示不变。
