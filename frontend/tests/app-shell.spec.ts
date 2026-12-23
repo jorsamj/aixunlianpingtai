@@ -8,6 +8,9 @@ async function assets(page:Page){
   return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.css')?'text/css':name.endsWith('.js')?'text/javascript':'text/html'});
  });
 }
+function hashParams(value:string){
+ return new URLSearchParams(value.slice(value.indexOf('?')+1));
+}
 
 for(const body of ['<html>Session expired</html>', '']){
  test(`expired SPA session keeps its deep link with a ${body ? 'gateway HTML' : 'blank'} 401`,async({page})=>{
@@ -560,4 +563,228 @@ test('overview and quality present the same scoped coverage and real failure lin
  await page.getByRole('link',{name:'质量中心',exact:true}).click();
  await expect(page.getByRole('progressbar',{name:'素材标注覆盖率'})).toHaveAttribute('aria-valuenow','75');
  await uxSample(page,'quality-annotation-coverage');
+});
+
+test('quality centre restores filter and batch identity across reload, failure and return',async({page},info)=>{
+ await assets(page);
+ await page.setViewportSize({width:1280,height:720});
+ const row=(id:string)=>({id,filename:`${id}.png`,split:'train',annotation_state:'unannotated',box_count:0});
+ const issue=[row('issue-1')];
+ const pending=[row('pending-1'),row('pending-2')];
+ const processed=Array.from({length:31},(_,index)=>row(`processed-${index+1}`));
+ const all=Array.from({length:30},(_,index)=>row(`all-${index+1}`));
+ const materialRequests:{quality_status:string;cursor:string}[]=[];
+ let failPendingOnce=false;
+ await page.route('**/api/**',async route=>{
+  const url=new URL(route.request().url()),path=url.pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'}]});
+  if(path==='/api/system/version')return route.fulfill({json:{version:'42.24.614'}});
+  if(path==='/api/v53/bootstrap/snapshot')return route.fulfill({json:{ok:true,project:{id:'p'},datasets:[],
+   algorithms_total:0,material_summary:{total:65,annotated:0,boxes:0},generated_at:'2026-12-23T10:00:00+08:00'}});
+  if(path==='/api/v62/projects/p/tasks/summary')return route.fulfill({json:{ok:true,project_id:'p',window_days:7,total:0,counts:{}}});
+  if(path==='/api/v62/projects/p/tasks')return route.fulfill({json:{ok:true,project_id:'p',items:[],next_cursor:null,filter_options:{status:[]}}});
+  if(path==='/api/v62/projects/p/smart-material-audit/status')return route.fulfill({json:{enabled:false,message:'隔离环境未启用智能分析'}});
+  if(path==='/api/v61/projects/p/materials'){
+   const qualityStatus=url.searchParams.get('quality_status')||'';
+   const cursor=url.searchParams.get('cursor')||'';
+   materialRequests.push({quality_status:qualityStatus,cursor});
+   if(failPendingOnce&&qualityStatus==='pending_decision'){
+    failPendingOnce=false;
+    return route.fulfill({status:503,json:{detail:'隔离读取失败'}});
+   }
+   let items=qualityStatus===''?all:qualityStatus==='issue'?issue:qualityStatus==='pending_decision'?pending:
+    qualityStatus==='processed'?processed.slice(0,30):issue;
+   let nextCursor:string|null=null;
+   if(qualityStatus==='processed'){
+    if(cursor==='processed-2'){items=processed.slice(30);nextCursor=null}
+    else{items=processed.slice(0,30);nextCursor='processed-2'}
+   }
+   return route.fulfill({json:{ok:true,project_id:'p',items,next_cursor:nextCursor,total:items.length}});
+  }
+  return route.fulfill({status:404,json:{detail:'unhandled fixture request '+path}});
+ });
+ await page.goto('/app/#/projects/p/quality?tab=issues');
+ const filterSelect=page.locator('.quality-centre .tools .el-select').first();
+ await expect(page.getByRole('tab',{name:'素材与标注',exact:true})).toHaveAttribute('aria-selected','true');
+ await expect(filterSelect).toContainText('质量问题');
+ await expect(page.getByRole('row').filter({hasText:'issue-1.png'})).toBeVisible();
+ expect(materialRequests).toEqual([{quality_status:'issue',cursor:''}]);
+ await expect.poll(()=>hashParams(page.url()).get('quality_status')).toBe('issue');
+ await filterSelect.click();
+ await page.getByRole('option',{name:'待处理',exact:true}).click();
+ await expect(page.getByRole('row').filter({hasText:'pending-1.png'})).toBeVisible();
+ await expect.poll(()=>hashParams(page.url()).get('quality_status')).toBe('pending_decision');
+ expect(materialRequests.at(-1)).toEqual({quality_status:'pending_decision',cursor:''});
+ await page.reload();
+ await expect(filterSelect).toContainText('待处理');
+ await expect(page.getByRole('row').filter({hasText:'pending-1.png'})).toBeVisible();
+ expect(materialRequests.at(-1)).toEqual({quality_status:'pending_decision',cursor:''});
+ await filterSelect.click();
+ await page.getByRole('option',{name:'质量问题',exact:true}).click();
+ await expect(page.getByRole('row').filter({hasText:'issue-1.png'})).toBeVisible();
+ failPendingOnce=true;
+ await filterSelect.click();
+ await page.getByRole('option',{name:'待处理',exact:true}).click();
+ await expect(page.locator('.quality-centre .el-alert--error')).toBeVisible();
+ await expect(page.getByRole('row').filter({hasText:'issue-1.png'})).toHaveCount(0);
+ await expect(page.getByRole('row').filter({hasText:'pending-1.png'})).toHaveCount(0);
+ await page.getByRole('button',{name:'重试素材读取',exact:true}).click();
+ await expect(page.getByRole('row').filter({hasText:'pending-1.png'})).toBeVisible();
+ await expect(page.locator('.quality-centre .el-alert--error')).toHaveCount(0);
+ expect(materialRequests.slice(-2)).toEqual([
+  {quality_status:'pending_decision',cursor:''},
+  {quality_status:'pending_decision',cursor:''},
+ ]);
+ await filterSelect.click();
+ await page.getByRole('option',{name:'全部',exact:true}).click();
+ await expect(page.getByRole('row').filter({hasText:'all-1.png'})).toBeVisible();
+ await expect.poll(()=>hashParams(page.url()).get('quality_status')).toBe('all');
+ expect(materialRequests.at(-1)).toEqual({quality_status:'',cursor:''});
+ const beforeTab=materialRequests.length;
+ await page.getByRole('tab',{name:'训练与评测',exact:true}).click();
+ await expect(page.getByRole('tab',{name:'训练与评测',exact:true})).toHaveAttribute('aria-selected','true');
+ await page.getByRole('tab',{name:'素材与标注',exact:true}).click();
+ await expect(filterSelect).toContainText('全部');
+ await expect(page.getByRole('row').filter({hasText:'all-1.png'})).toBeVisible();
+ expect(materialRequests.length).toBe(beforeTab);
+ await page.reload();
+ await expect(filterSelect).toContainText('全部');
+ await expect(page.getByRole('row').filter({hasText:'all-1.png'})).toBeVisible();
+ expect(materialRequests.at(-1)).toEqual({quality_status:'',cursor:''});
+ await page.evaluate(()=>window.scrollTo({top:420,behavior:'instant'}));
+ await expect.poll(()=>page.evaluate(()=>window.scrollY)).toBeGreaterThan(0);
+ const scroll=await page.evaluate(()=>Math.round(window.scrollY));
+ const target=await page.locator('.quality-centre .el-table__body tbody tr').evaluateAll(rows=>{
+  for(const row of rows){
+   const rect=row.getBoundingClientRect();
+   if(rect.top<90||rect.bottom>window.innerHeight-30)continue;
+   const link=Array.from(row.querySelectorAll('a')).find(node=>node.textContent?.includes('素材详情'));
+   if(link){const box=link.getBoundingClientRect();return {text:row.textContent||'',x:box.x+box.width/2,y:box.y+box.height/2}}
+  }
+  return null;
+ });
+ expect(target).toBeTruthy();
+ await page.mouse.click(target!.x,target!.y);
+ await expect(page).toHaveURL(/\/projects\/p\/materials\?/);
+ const drilled=hashParams(page.url());
+ const back=drilled.get('back')||'';
+ expect(back).toContain('/projects/p/quality?');
+ const backParams=hashParams(back);
+ expect(backParams.get('tab')).toBe('issues');
+ expect(backParams.get('quality_status')).toBe('all');
+ expect(backParams.get('return_scroll')).toBe(String(scroll));
+ await page.goto('/app/#'+back);
+ await expect(page.getByRole('row').filter({hasText:'all-1.png'})).toHaveCount(1);
+ await expect.poll(()=>page.evaluate(()=>Math.round(window.scrollY))).toBe(scroll);
+ await filterSelect.click();
+ await page.getByRole('option',{name:'已处理',exact:true}).click();
+ await expect(page.getByRole('row').filter({hasText:'processed-1.png'})).toBeVisible();
+ expect(hashParams(page.url()).has('return_scroll')).toBe(false);
+ await page.getByRole('button',{name:'下一批',exact:true}).click();
+ await expect(page.getByRole('row').filter({hasText:'processed-31.png'})).toBeVisible();
+ expect(hashParams(page.url()).get('cursor')).toBe('processed-2');
+ expect(materialRequests.at(-1)).toEqual({quality_status:'processed',cursor:'processed-2'});
+ const batchLink=page.getByRole('row').filter({hasText:'processed-31.png'}).getByRole('link',{name:'素材详情',exact:true});
+ const batchHref=await batchLink.getAttribute('href');
+ expect(batchHref).toBeTruthy();
+ const nestedBack=hashParams(batchHref!).get('back')||'';
+ expect(hashParams(nestedBack).get('cursor')).toBe('processed-2');
+ expect(hashParams(nestedBack).get('quality_status')).toBe('processed');
+ await page.reload();
+ await expect(page.getByRole('row').filter({hasText:'processed-31.png'})).toBeVisible();
+ await expect(page.getByRole('row').filter({hasText:'processed-1.png'})).toHaveCount(0);
+ expect(materialRequests.at(-1)).toEqual({quality_status:'processed',cursor:'processed-2'});
+ await page.getByRole('button',{name:'回到首批',exact:true}).click();
+ await expect(page.getByRole('row').filter({hasText:'processed-1.png'})).toBeVisible();
+ expect(hashParams(page.url()).has('cursor')).toBe(false);
+ await page.screenshot({path:info.outputPath('ux-quality-filter-batch-return-1280x720.png'),animations:'disabled'});
+ await page.goto('/app/#/projects/p/quality?tab=issues&quality_status=not-a-filter');
+ await expect(page.getByRole('tab',{name:'素材与标注',exact:true})).toHaveAttribute('aria-selected','true');
+ await expect(page.locator('.quality-centre .tools .el-select').first()).toContainText('质量问题');
+ await expect.poll(()=>hashParams(page.url()).get('quality_status')).toBe('issue');
+ await expect(page.getByRole('row').filter({hasText:'issue-1.png'})).toBeVisible();
+ expect(materialRequests.at(-1)).toEqual({quality_status:'issue',cursor:''});
+ await page.goto('/app/#/projects/p/quality');
+ await page.reload();
+ await expect(page.getByRole('tab',{name:'质量概览',exact:true})).toHaveAttribute('aria-selected','true');
+ const beforeTabClick=materialRequests.length;
+ await page.getByRole('tab',{name:'素材与标注',exact:true}).click();
+ await expect(page.getByRole('row').filter({hasText:'issue-1.png'})).toBeVisible();
+ expect(materialRequests.length-beforeTabClick).toBe(1);
+ await expect.poll(()=>hashParams(page.url()).get('quality_status')).toBe('issue');
+});
+
+test('quality centre coalesces duplicate drilldown and isolates a late source project response',async({page})=>{
+ await assets(page);
+ await page.addInitScript(()=>{
+  const nativeFetch=window.fetch.bind(window);
+  (globalThis as any).__qualityMaterialFetches=0;
+  window.fetch=((input:RequestInfo|URL,init?:RequestInit)=>{
+   const url=typeof input==='string'?input:input instanceof URL?input.href:input.url;
+   if(url.includes('/api/v61/projects/p/materials'))(globalThis as any).__qualityMaterialFetches++;
+   return nativeFetch(input,init);
+  }) as typeof fetch;
+ });
+ const requests:{project:string;quality_status:string;cursor:string}[]=[];
+ let releaseA:()=>void=()=>{};
+ let holdA=true;
+ let lateAResponseAttempted=false;
+ await page.route('**/api/**',async route=>{
+  const url=new URL(route.request().url()),path=url.pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 A'},{id:'q',name:'项目 B'}]});
+  if(path==='/api/system/version')return route.fulfill({json:{version:'42.24.614'}});
+  if(path==='/api/v53/bootstrap/snapshot'){
+   const project=url.searchParams.get('preferred_project_id');
+   return route.fulfill({json:{ok:true,project:{id:project},datasets:[],algorithms_total:0,
+    material_summary:{total:project==='p'?2:1,annotated:0,boxes:0},generated_at:'2026-12-23T10:00:00+08:00'}});
+  }
+  if(path==='/api/v62/projects/p/tasks'||path==='/api/v62/projects/q/tasks')return route.fulfill({json:{ok:true,project_id:path.includes('/q/')?'q':'p',items:[],next_cursor:null,filter_options:{status:[]}}});
+  const auditStatus=path.match(/^\/api\/v62\/projects\/(p|q)\/smart-material-audit\/status$/);
+  if(auditStatus)return route.fulfill({json:{enabled:false,message:'隔离环境未启用智能分析'}});
+  const match=path.match(/^\/api\/v61\/projects\/(p|q)\/materials$/);
+  if(match){
+   const project=match[1],qualityStatus=url.searchParams.get('quality_status')||'',cursor=url.searchParams.get('cursor')||'';
+   requests.push({project,quality_status:qualityStatus,cursor});
+   if(project==='p'&&qualityStatus==='pending_decision'){
+    if(holdA){
+     await new Promise<void>(resolve=>{releaseA=resolve});
+     lateAResponseAttempted=true;
+    }
+    try{return await route.fulfill({json:{ok:true,project_id:project,items:[{id:'a-pending',filename:'a-pending.png'}],next_cursor:null,total:1}})}catch{return}
+   }
+   const items=project==='q'?[{id:'b-pending',filename:'b-pending.png'}]:[{id:'a-issue',filename:'a-issue.png'}];
+   return route.fulfill({json:{ok:true,project_id:project,items,next_cursor:null,total:items.length}});
+  }
+  return route.fulfill({status:404,json:{detail:'unhandled fixture request '+path}});
+ });
+ await page.goto('/app/#/projects/p/quality');
+ await expect(page.getByRole('progressbar',{name:'素材标注覆盖率'})).toBeVisible();
+ const pendingButton=page.getByRole('button',{name:'查看待处理',exact:true});
+ await pendingButton.evaluate((node:HTMLButtonElement)=>{node.click();node.click()});
+ await expect.poll(()=>page.evaluate(()=>(globalThis as any).__qualityMaterialFetches as number)).toBe(1);
+ await page.waitForTimeout(250);
+ expect(await page.evaluate(()=>(globalThis as any).__qualityMaterialFetches as number)).toBe(1);
+ expect(requests.filter(entry=>entry.project==='p'&&entry.quality_status==='pending_decision')).toHaveLength(1);
+ await expect(page.getByRole('row').filter({hasText:'a-pending.png'})).toHaveCount(0);
+ const sourceFilters=page.locator('.quality-centre .tools .el-select').first();
+ await sourceFilters.click();
+ await page.getByRole('option',{name:'质量问题',exact:true}).click();
+ await expect(page.getByRole('row').filter({hasText:'a-issue.png'})).toBeVisible();
+ holdA=false;
+ releaseA();
+ await expect.poll(()=>lateAResponseAttempted).toBe(true);
+ await expect(page.getByRole('row').filter({hasText:'a-issue.png'})).toBeVisible();
+ await expect(page.getByRole('row').filter({hasText:'a-pending.png'})).toHaveCount(0);
+ await expect.poll(()=>hashParams(page.url()).get('quality_status')).toBe('issue');
+ await page.getByRole('combobox',{name:'当前项目',exact:true}).click();
+ await page.getByRole('option',{name:'项目 B',exact:true}).click();
+ await expect(page).toHaveURL(/\/projects\/q\/quality/);
+ await expect(page.getByRole('progressbar',{name:'素材标注覆盖率'})).toBeVisible();
+ await expect(page.getByText('a-pending.png',{exact:true})).toHaveCount(0);
+ await page.getByRole('tab',{name:'素材与标注',exact:true}).click();
+ await expect(page.getByRole('row').filter({hasText:'b-pending.png'})).toBeVisible();
+ await expect(page.getByRole('row').filter({hasText:'a-pending.png'})).toHaveCount(0);
+ await expect(page).toHaveURL(/\/projects\/q\/quality/);
 });

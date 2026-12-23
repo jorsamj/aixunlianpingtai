@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import {computed,defineAsyncComponent,onMounted,ref} from 'vue';
-import {useRoute,useRouter} from 'vue-router';
+import {computed,defineAsyncComponent,nextTick,onMounted,ref,watch} from 'vue';
+import {useRoute,useRouter,type LocationQueryRaw} from 'vue-router';
 import {Edit} from '@element-plus/icons-vue';
 import QualityCheckChart from './QualityCheckChart.vue';
 import SmartAudit from './SmartAudit.vue';
@@ -73,48 +73,119 @@ interface Material {id:string;filename?:string;name?:string;split?:string;qualit
 interface MaterialPage {items:Material[];next_cursor?:string}
 interface Snapshot {ok:boolean;project:{id:string};material_summary:{total:number;annotated:number;boxes:number};generated_at:string}
 interface Quality {count:number;score:number;warnings?:string[];scores:Record<string,number>;split_counts:Record<string,number>;label_images:Record<string,number>}
-const filters=[{id:'issue',label:'质量问题'},{id:'pending_decision',label:'待处理'},{id:'processed',label:'已处理'},{id:'',label:'全部'}];
+type QualityFilter='issue'|'pending_decision'|'processed'|'all';
+type QualityTab='overview'|'issues'|'training'|'audit';
+const filters=[{id:'issue',label:'质量问题'},{id:'pending_decision',label:'待处理'},{id:'processed',label:'已处理'},{id:'all',label:'全部'}];
+const filterValues=new Set(filters.map(item=>item.id));
 const annotationLabels:Record<string,string>={annotated:'已标注',unannotated:'未标注',confirmed_empty:'已确认无目标',partial:'范围不完整',needs_review:'待审核'};
 const purposeLabels:Record<string,string>={train:'训练',val:'验证',test:'独立测试',unassigned:'未分配'};
 function annotationStateText(value?:string){return value?annotationLabels[value]||'状态待核验':'未提供'}
 function purposeText(value?:string){return value?purposeLabels[value]||'待核验':'未提供'}
-const filter=ref('issue'),page=ref<MaterialPage>(),summary=ref<Snapshot>(),tasks=ref<TaskPage>(),quality=ref<Quality>();
-const tab=ref(route.query.tab==='issues'||route.query.tab==='training'||route.query.tab==='audit'?route.query.tab:'overview');
-const cursor=ref('');
+const tab=computed<QualityTab>(()=>route.query.tab==='issues'||route.query.tab==='training'||route.query.tab==='audit'?route.query.tab:'overview');
+const filter=computed<QualityFilter>(()=>{
+  const value=route.query.quality_status;
+  return typeof value==='string'&&filterValues.has(value)?value as QualityFilter:'issue';
+});
+const cursor=computed(()=>typeof route.query.cursor==='string'?route.query.cursor:'');
+const summary=ref<Snapshot>(),tasks=ref<TaskPage>();
+const issuesData=ref<{key:string;value:MaterialPage}|null>(null);
+const quality=ref<{key:string;value:Quality}|null>(null);
+const issuesKey=computed(()=>`${projectId}|${filter.value}|${cursor.value}`);
+const issuesPage=computed(()=>issuesData.value?.key===issuesKey.value?issuesData.value.value:undefined);
+const issuesQuality=computed(()=>quality.value?.key===issuesKey.value?quality.value.value:undefined);
 // Explicit return path for every drill-down. Links only: no sample is moved
 // between splits and no training candidate is created from a Test sample here.
-const backPath=(name:'quality-centre',tabName:string)=>router.resolve({name,params,query:{tab:tabName}}).fullPath;
-const issuesBack=backPath('quality-centre','issues');
-const trainingBack=backPath('quality-centre','training');
+function qualityQuery(overrides:{tab?:QualityTab;filter?:QualityFilter;cursor?:string}={},keepReturnScroll=false){
+  const nextTab=overrides.tab??tab.value,nextFilter=overrides.filter??filter.value;
+  const nextCursor=overrides.cursor===undefined?cursor.value:overrides.cursor;
+  const query:LocationQueryRaw={...route.query};
+  if(nextTab==='overview')delete query.tab;else query.tab=nextTab;
+  if(nextTab==='issues'||nextFilter!=='issue'||route.query.quality_status!==undefined)query.quality_status=nextFilter;
+  else delete query.quality_status;
+  if(nextCursor)query.cursor=nextCursor;else delete query.cursor;
+  if(!keepReturnScroll)delete query.return_scroll;
+  return query;
+}
+function qualityStatePath({tab:pathTab=tab.value,filter:pathFilter=filter.value,cursor:pathCursor=cursor.value,scroll}:{
+  tab?:QualityTab;filter?:QualityFilter;cursor?:string;scroll?:number;
+}={}){
+  const query:Record<string,string>={quality_status:pathFilter};
+  if(pathTab!=='overview')query.tab=pathTab;
+  if(pathCursor)query.cursor=pathCursor;
+  if(typeof scroll==='number'&&Number.isFinite(scroll)&&scroll>0)query.return_scroll=String(Math.round(scroll));
+  return router.resolve({name:'quality-centre',params,query}).fullPath;
+}
+const trainingBack=computed(()=>qualityStatePath({tab:'training'}));
+const currentBack=computed(()=>qualityStatePath());
+let pendingScroll=(()=>{
+  const raw=Number(route.query.return_scroll);
+  return Number.isFinite(raw)&&raw>0?Math.min(Math.round(raw),1_000_000):0;
+})();
 function loadOverview(){
   return reads.run('summary',signal=>request<Snapshot>('/api/v53/bootstrap/snapshot?'+new URLSearchParams({preferred_project_id:projectId,core:'true'}),{signal}),value=>{
     if(value.ok!==true||value.project.id!==projectId)throw new Error('质量摘要项目不一致');
     summary.value=value;
   });
 }
-function reviewQuality(value:'issue'|'pending_decision'){
-  filter.value=value;
-  tab.value='issues';
-  void router.replace({query:{...route.query,tab:'issues'}});
-  void loadIssues();
+const reviewPending=ref<QualityFilter|null>(null);
+async function reviewQuality(value:'issue'|'pending_decision'){
+  if(reviewPending.value)return;
+  reviewPending.value=value;
+  try{
+    await router.replace({name:'quality-centre',params,query:qualityQuery({tab:'issues',filter:value,cursor:''})});
+  }finally{
+    if(reviewPending.value===value)reviewPending.value=null;
+  }
 }
-function loadIssues(next=''){
-  quality.value=undefined;
+function loadIssues(){
+  const key=issuesKey.value,requestedFilter=filter.value,requestedCursor=cursor.value;
+  quality.value=null;
   reads.cancel('check');
   const query=new URLSearchParams({limit:'30',reader_view:'true'});
-  if(filter.value)query.set('quality_status',filter.value);
-  if(next)query.set('cursor',next);
+  if(requestedFilter!=='all')query.set('quality_status',requestedFilter);
+  if(requestedCursor)query.set('cursor',requestedCursor);
   return reads.run('issues',signal=>request<MaterialPage>('/api/v61/projects/'+root+'/materials?'+query,{signal}),value=>{
+    if(issuesKey.value!==key)return;
     if(!Array.isArray(value.items)||value.items.length>30||value.items.some(row=>!row.id))throw new Error('素材质量分页无效');
-    page.value=value;cursor.value=next;
+    issuesData.value={key,value};
+    if(pendingScroll>0){
+      const top=pendingScroll;pendingScroll=0;
+      void nextTick(()=>window.requestAnimationFrame(()=>window.scrollTo({top,behavior:'instant'})));
+    }
   });
 }
+function refreshIssues(){
+  if(reads.busy.issues)return;
+  return loadIssues();
+}
+function setFilter(value:unknown){
+  if(typeof value!=='string'||!filterValues.has(value))return;
+  if(value===filter.value&&!cursor.value)return;
+  void router.replace({name:'quality-centre',params,query:qualityQuery({tab:'issues',filter:value as QualityFilter,cursor:''})});
+}
+function changeBatch(next:string){
+  if(next===cursor.value)return;
+  void router.replace({name:'quality-centre',params,query:qualityQuery({tab:'issues',cursor:next})});
+}
 function checkVisible(){
-  const ids=page.value?.items.map(row=>row.id)||[];
+  const ids=issuesPage.value?.items.map(row=>row.id)||[];
   if(!ids.length||ids.length>30||reads.busy.issues)return;
+  const key=issuesKey.value;
   return reads.run('check',signal=>request<{ok:boolean;quality:Quality}>('/api/v44/projects/'+root+'/data-quality',{
     method:'POST',signal,body:JSON.stringify({image_ids:ids,max_samples:ids.length}),
-  }),value=>{if(value.ok!==true||!value.quality)throw new Error('质量检查证据缺失');quality.value=value.quality});
+  }),value=>{if(issuesKey.value!==key)return;if(value.ok!==true||!value.quality)throw new Error('质量检查证据缺失');quality.value={key,value:value.quality}});
+}
+function issueTarget(row:Material,action:'annotate'|'detail',scroll=0){
+  const back=qualityStatePath({tab:'issues',filter:filter.value,cursor:cursor.value,scroll});
+  const quality=filter.value==='all'?{}:{quality_status:filter.value};
+  return action==='annotate'
+    ?{name:'formal-annotation',params,query:{image:row.id,...quality,back}}
+    :{name:'materials',params,query:{detail:row.id,...quality,back}};
+}
+function openIssueTarget(event:MouseEvent,row:Material,action:'annotate'|'detail'){
+  if(event.defaultPrevented||event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
+  event.preventDefault();
+  void router.push(issueTarget(row,action,window.scrollY));
 }
 interface TrainingTrend {ok:boolean;project_id:string;window_days:number;counts:Record<string,number>;total:number;prepare_total?:number}
 const trend=ref<TrainingTrend|null>(null);
@@ -134,11 +205,28 @@ function loadTraining(){
   return reads.run('training',signal=>training.tasks({},signal),value=>{tasks.value=value});
 }
 function switchTab(value:string|number){
-  void router.replace({query:{...route.query,tab:value==='overview'?undefined:String(value)}});
-  if(value==='issues'&&!page.value)void loadIssues();
-  if(value==='training'&&!tasks.value)void loadTraining();
+  const next=String(value);
+  if(next!=='overview'&&next!=='issues'&&next!=='training'&&next!=='audit')return;
+  if(next===tab.value)return;
+  void router.replace({name:'quality-centre',params,query:qualityQuery({tab:next})});
 }
-onMounted(()=>{void loadOverview();switchTab(tab.value)});
+function canonicalLocationNeeded(){
+  const rawTab=route.query.tab;
+  if(rawTab==='overview'||(rawTab!==undefined&&rawTab!==tab.value))return true;
+  const rawFilter=route.query.quality_status;
+  if(rawFilter===undefined)return tab.value==='issues';
+  return typeof rawFilter!=='string'||rawFilter!==filter.value;
+}
+watch(()=>[route.query.tab,route.query.quality_status],()=>{
+  if(canonicalLocationNeeded())void router.replace({name:'quality-centre',params,query:qualityQuery({},true)});
+},{immediate:true});
+watch([tab,issuesKey],([currentTab,key])=>{
+  if(currentTab==='issues'&&issuesData.value?.key!==key)void loadIssues();
+  if(currentTab==='training'&&!tasks.value)void loadTraining();
+}, {immediate:true});
+onMounted(()=>{
+  void loadOverview();
+});
 </script>
 
 <template>
@@ -146,14 +234,14 @@ onMounted(()=>{void loadOverview();switchTab(tab.value)});
     <header>
       <h2>标注与训练质量</h2>
       <div class="actions">
-        <router-link :to="{name:'labels',params,query:{back:issuesBack}}">标签审计</router-link>
-        <router-link :to="{name:'native-cleaning',params,query:{back:issuesBack}}">清洗与治理</router-link>
+        <router-link :to="{name:'labels',params,query:{back:currentBack}}">标签审计</router-link>
+        <router-link :to="{name:'native-cleaning',params,query:{back:currentBack}}">清洗与治理</router-link>
         <a :href="legacyAdvancedHref">高级评测</a>
-        <router-link :to="{name:'mother-model-evaluation',params,query:{back:issuesBack}}">母模型评测</router-link>
-        <router-link :to="{name:'scenario-validation',params,query:{back:issuesBack}}">场景实测任务</router-link>
+        <router-link :to="{name:'mother-model-evaluation',params,query:{back:currentBack}}">母模型评测</router-link>
+        <router-link :to="{name:'scenario-validation',params,query:{back:currentBack}}">场景实测任务</router-link>
       </div>
     </header>
-    <el-tabs v-model="tab" @tab-change="switchTab">
+    <el-tabs :model-value="tab" @tab-change="switchTab">
       <el-tab-pane name="overview" label="质量概览">
         <div class="quality-summary-head"><h3>标注覆盖</h3><el-button :loading="reads.busy.summary" @click="loadOverview">刷新概况</el-button></div>
         <el-skeleton v-if="reads.busy.summary&&!summary" :rows="2" animated/>
@@ -171,42 +259,49 @@ onMounted(()=>{void loadOverview();switchTab(tab.value)});
         </div>
         <div v-if="summary" class="quality-overview-links" aria-label="从质量问题进入素材列表">
           <span>进入当前项目素材列表：</span>
-          <el-button class="workspace-action-soft" @click="reviewQuality('issue')">查看质量问题</el-button>
-          <el-button class="workspace-action-secondary" @click="reviewQuality('pending_decision')">查看待处理</el-button>
+          <el-button class="workspace-action-soft" :loading="reviewPending==='issue'" @click="reviewQuality('issue')">查看质量问题</el-button>
+          <el-button class="workspace-action-secondary" :loading="reviewPending==='pending_decision'" @click="reviewQuality('pending_decision')">查看待处理</el-button>
         </div>
       </el-tab-pane>
       <el-tab-pane name="issues" label="素材与标注">
         <div class="tools">
-          <el-select v-model="filter" aria-label="质量筛选" @change="loadIssues()">
+          <el-select :model-value="filter" aria-label="质量筛选" @change="setFilter">
             <el-option v-for="item in filters" :key="item.id" :label="item.label" :value="item.id"/>
           </el-select>
-          <el-button :loading="reads.busy.issues" @click="loadIssues(cursor)">刷新</el-button>
-          <el-button :loading="reads.busy.check" :disabled="!page?.items.length||reads.busy.issues" @click="checkVisible">检查本页素材</el-button>
+          <el-button :loading="reads.busy.issues" @click="refreshIssues">刷新</el-button>
+          <el-button :loading="reads.busy.check" :disabled="!issuesPage?.items.length||reads.busy.issues" @click="checkVisible">检查本页素材</el-button>
           <span class="scope-note">仅检查当前页最多 30 张，不是全库审计</span>
         </div>
         <el-alert v-if="reads.errors.issues||reads.errors.check" :title="reads.errors.issues||reads.errors.check" type="error" :closable="false">
-          <el-button size="small" :loading="reads.busy.issues" @click="loadIssues(cursor)">重试素材读取</el-button>
-          <el-button v-if="page?.items.length" size="small" :loading="reads.busy.check" :disabled="reads.busy.issues" @click="checkVisible">重试本页检查</el-button>
+          <p v-if="issuesPage&&reads.errors.issues" role="status">当前仍显示上次成功读取的此范围结果，重试后会更新。</p>
+          <el-button size="small" :loading="reads.busy.issues" @click="refreshIssues">重试素材读取</el-button>
+          <el-button v-if="issuesPage?.items.length" size="small" :loading="reads.busy.check" :disabled="reads.busy.issues" @click="checkVisible">重试本页检查</el-button>
         </el-alert>
-        <el-table :data="page?.items||[]" v-loading="reads.busy.issues" row-key="id" empty-text="此范围暂无素材">
+        <el-table v-if="issuesPage" :data="issuesPage.items||[]" v-loading="reads.busy.issues" row-key="id" empty-text="此范围暂无素材">
           <el-table-column label="素材" min-width="230"><template #default="{row}">{{row.filename||row.name||row.id}}</template></el-table-column>
           <el-table-column label="用途" min-width="100"><template #default="{row}"><span :title="row.split||'服务端未提供用途'">{{purposeText(row.split)}}</span></template></el-table-column>
           <el-table-column label="标注状态" min-width="120"><template #default="{row}"><span :title="row.annotation_state||'服务端未提供标注状态'">{{annotationStateText(row.annotation_state)}}</span></template></el-table-column>
           <el-table-column label="操作" min-width="180"><template #default="{row}">
-            <el-button tag="router-link" class="workspace-action-soft" :icon="Edit" :to="{name:'formal-annotation',params,query:{image:row.id,quality_status:filter||undefined,back:issuesBack}}">标注</el-button>
-            <el-button tag="router-link" class="workspace-action-secondary" :to="{name:'materials',params,query:{detail:row.id,back:issuesBack,...(filter?{quality_status:filter}:{})}}">素材详情</el-button>
+            <router-link custom :to="issueTarget(row,'annotate')" v-slot="{href}">
+              <el-button tag="a" class="workspace-action-soft" :icon="Edit" :href="href" @click="openIssueTarget($event,row,'annotate')">标注</el-button>
+            </router-link>
+            <router-link custom :to="issueTarget(row,'detail')" v-slot="{href}">
+              <el-button tag="a" class="workspace-action-secondary" :href="href" @click="openIssueTarget($event,row,'detail')">素材详情</el-button>
+            </router-link>
           </template></el-table-column>
         </el-table>
+        <el-skeleton v-else-if="reads.busy.issues" :rows="4" animated/>
+        <p v-else-if="!reads.errors.issues" class="scope-note">此范围暂无素材</p>
         <div class="tools">
-          <el-button :disabled="!cursor||reads.busy.issues" @click="loadIssues()">回到首批</el-button>
-          <el-button :disabled="!page?.next_cursor||reads.busy.issues" @click="loadIssues(page?.next_cursor)">下一批</el-button>
+          <el-button :disabled="!cursor||reads.busy.issues" @click="changeBatch('')">回到首批</el-button>
+          <el-button :disabled="!issuesPage?.next_cursor||reads.busy.issues" @click="changeBatch(issuesPage?.next_cursor||'')">下一批</el-button>
         </div>
-        <section v-if="quality">
-          <h3>本页检查结果 · {{quality.count}} 张</h3>
+        <section v-if="issuesQuality">
+          <h3>本页检查结果 · {{issuesQuality.count}} 张</h3>
           <p class="scope-note">本次只检查当前页素材，结论不适用于全库。</p>
-          <QualityCheckChart :scores="quality.scores"/>
-          <ul v-if="quality.warnings?.length"><li v-for="warning in quality.warnings" :key="warning">{{warning}}</li></ul>
-          <el-table :data="Object.entries(quality.label_images).map(([label,count])=>({label,count}))" max-height="280" empty-text="本次没有标签记录">
+          <QualityCheckChart :scores="issuesQuality.scores"/>
+          <ul v-if="issuesQuality.warnings?.length"><li v-for="warning in issuesQuality.warnings" :key="warning">{{warning}}</li></ul>
+          <el-table :data="Object.entries(issuesQuality.label_images).map(([label,count])=>({label,count}))" max-height="280" empty-text="本次没有标签记录">
             <el-table-column prop="label" label="标签"/><el-table-column prop="count" label="覆盖素材"/>
           </el-table>
         </section>

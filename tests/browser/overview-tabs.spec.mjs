@@ -8,6 +8,12 @@ test('real overview retains project-scoped GT metrics through a refresh failure'
     return (await response.json()).id;
   };
   const project=await create('总览隔离指标'),other=await create('总览对照项目');
+  const queryOf=value=>new URLSearchParams(value.slice(value.indexOf('?')+1));
+  const issueRequests=[];
+  page.on('request',request=>{
+    const url=new URL(request.url());
+    if(url.pathname===`/api/v61/projects/${project}/materials`)issueRequests.push(url);
+  });
   const add=async (target,index)=>{
     const buffer=execFileSync('python',['-c',
       "from PIL import Image,ImageDraw; import sys; im=Image.new('RGB',(120,90),'#d8e4ed'); ImageDraw.Draw(im).rectangle((10+int(sys.argv[1])*4,12,72,68),fill='#3f6580'); im.save(sys.stdout.buffer,'PNG')",String(index)]);
@@ -18,7 +24,7 @@ test('real overview retains project-scoped GT metrics through a refresh failure'
     return (await response.json()).uploaded[0];
   };
   const annotated=await add(project,1);
-  await add(project,2);
+  const pendingMaterial=await add(project,2);
   await add(other,3);
   const gt=await request.post(`/api/projects/${project}/annotations/${annotated.id}`,{data:{
     boxes:[{class_id:0,label:'person',x1:14,y1:12,x2:72,y2:68}],annotation_state:'annotated',
@@ -60,7 +66,7 @@ test('real overview retains project-scoped GT metrics through a refresh failure'
   await expect(overview.getByRole('alert')).toBeVisible();
   await expect(overview.getByRole('status')).toContainText('以下为最近一次成功读取的指标；当前刷新失败，不代表最新值。');
   await expect(amount('标注率')).toHaveText('50.0%');
-  await add(project,4);
+  const secondPending=await add(project,4);
   await refresh.click();
   await expect(overview.getByRole('alert')).toHaveCount(0);
   await expect(overview.getByRole('status')).toHaveCount(0);
@@ -83,6 +89,12 @@ test('real overview retains project-scoped GT metrics through a refresh failure'
   await expect(page.getByRole('tab',{name:'素材与标注',exact:true})).toHaveAttribute('aria-selected','true');
   const filterSelect=page.locator('.quality-centre .tools .el-select').first();
   await expect(filterSelect).toContainText('质量问题');
+  await expect.poll(()=>queryOf(page.url()).get('quality_status')).toBe('issue');
+  await expect.poll(()=>issueRequests.some(url=>url.searchParams.get('quality_status')==='issue')).toBe(true);
+  await page.reload();
+  await expect(page.getByRole('tab',{name:'素材与标注',exact:true})).toHaveAttribute('aria-selected','true');
+  await expect(filterSelect).toContainText('质量问题');
+  expect(issueRequests.at(-1).searchParams.get('quality_status')).toBe('issue');
   await filterSelect.click();
   await page.getByRole('option',{name:'全部',exact:true}).click();
   const materialRow=page.getByRole('row').filter({hasText:'overview-1.png'});
@@ -130,8 +142,48 @@ test('real overview retains project-scoped GT metrics through a refresh failure'
   await page.getByRole('tab',{name:'质量概览',exact:true}).click();
   await page.getByRole('button',{name:'查看待处理',exact:true}).click();
   await expect(page.getByRole('tab',{name:'素材与标注',exact:true})).toHaveAttribute('aria-selected','true');
-  await expect(page.locator('.quality-centre .tools .el-select').first()).toContainText('待处理');
-  await expect(page).toHaveURL(new RegExp(`/projects/${project}/quality\\?tab=issues(?:&|$)`));
+  const pendingFilter=page.locator('.quality-centre .tools .el-select').first();
+  await expect(pendingFilter).toContainText('待处理');
+  await expect.poll(()=>queryOf(page.url()).get('quality_status')).toBe('pending_decision');
+  await expect.poll(()=>issueRequests.some(url=>url.searchParams.get('quality_status')==='pending_decision')).toBe(true);
+  const pendingRow=page.getByRole('row').filter({hasText:'overview-2.png'});
+  await expect(pendingRow).toBeVisible();
+  await expect(page.getByRole('row').filter({hasText:'overview-4.png'})).toBeVisible();
+  await expect(page.getByRole('row').filter({hasText:'overview-1.png'})).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByRole('tab',{name:'素材与标注',exact:true})).toHaveAttribute('aria-selected','true');
+  await expect(pendingFilter).toContainText('待处理');
+  await expect(page.getByRole('row').filter({hasText:'overview-2.png'})).toBeVisible();
+  await expect(page.getByRole('row').filter({hasText:'overview-4.png'})).toBeVisible();
+  await expect(page.getByRole('row').filter({hasText:'overview-1.png'})).toHaveCount(0);
+  expect(issueRequests.at(-1).searchParams.get('quality_status')).toBe('pending_decision');
+  await page.screenshot({path:info.outputPath('quality-centre-pending-after-reload.png'),animations:'disabled'});
+  await page.getByRole('row').filter({hasText:'overview-2.png'}).getByRole('link',{name:'素材详情',exact:true}).click();
+  await expect(page).toHaveURL(new RegExp(`/projects/${project}/materials\\?.*detail=${pendingMaterial.id}`));
+  await expect(page.locator('.detail-overview')).toBeVisible({timeout:30000});
+  const detailReturn=queryOf(page.url()).get('back')||'';
+  expect(queryOf(detailReturn).get('quality_status')).toBe('pending_decision');
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog',{name:'overview-2.png',exact:true})).toBeHidden();
+  await page.locator('.app-header .workspace-back-button').click();
+  await expect(page).toHaveURL(new RegExp(`/projects/${project}/quality\\?.*tab=issues`));
+  await expect(page.getByRole('tab',{name:'素材与标注',exact:true})).toHaveAttribute('aria-selected','true');
+  await expect(pendingFilter).toContainText('待处理');
+  await expect(page.getByRole('row').filter({hasText:'overview-2.png'})).toBeVisible();
+  await expect(page.getByRole('row').filter({hasText:'overview-1.png'})).toHaveCount(0);
+  await page.getByRole('row').filter({hasText:'overview-2.png'}).getByRole('link',{name:'标注',exact:true}).click();
+  await expect(page).toHaveURL(new RegExp(`/projects/${project}/materials/annotate\\?.*image=${pendingMaterial.id}`));
+  await expect(page.getByRole('region',{name:'正式人工标注编辑',exact:true})).toBeVisible({timeout:30000});
+  const annotateReturn=queryOf(page.url()).get('back')||'';
+  expect(queryOf(annotateReturn).get('quality_status')).toBe('pending_decision');
+  await page.locator('.app-header .workspace-back-button').click();
+  await expect(page).toHaveURL(new RegExp(`/projects/${project}/quality\\?.*tab=issues`));
+  await expect(page.getByRole('tab',{name:'素材与标注',exact:true})).toHaveAttribute('aria-selected','true');
+  await expect(pendingFilter).toContainText('待处理');
+  await expect(page.getByRole('row').filter({hasText:'overview-2.png'})).toBeVisible();
+  await expect(page.getByRole('row').filter({hasText:'overview-4.png'})).toBeVisible();
+  await expect(page.getByRole('row').filter({hasText:'overview-1.png'})).toHaveCount(0);
+  await page.screenshot({path:info.outputPath('quality-centre-pending-returned-from-annotation.png'),animations:'disabled'});
 });
 
 test('three overview tabs preserve production owner, render scoped facts and fail closed on telemetry', async ({page}) => {
