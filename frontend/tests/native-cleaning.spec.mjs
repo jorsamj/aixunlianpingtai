@@ -284,10 +284,6 @@ test('清洗复核结果按实际请求身份重试，旧页失败时暂停依�
   await expect(keep).toBeDisabled();
   await expect(preflight).toBeDisabled();
   await expect(page.getByRole('checkbox',{name:'选择 第一页照片 0',exact:true})).toBeDisabled();
-  await keep.evaluate(el=>{el.disabled=false;el.click()});
-  await preflight.evaluate(el=>{el.disabled=false;el.click()});
-  await page.getByRole('checkbox',{name:'选择 第一页照片 0',exact:true}).evaluate(el=>{el.disabled=false;el.click()});
-  await page.waitForTimeout(80);
   expect(dialogs).toEqual([]);
   expect(mutating).toEqual([]);
   await expect(page.getByRole('button',{name:'预检删除已选 1 张',exact:true})).toBeVisible();

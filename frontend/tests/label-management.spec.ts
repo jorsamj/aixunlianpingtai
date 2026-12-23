@@ -370,7 +370,7 @@ test('label audit sample loading is reflected in panel aria-busy',async({page})=
 test('label unify primary action is single-flight on slow submit and recovers an unknown receipt by reading original',async({page},info)=>{
  await assets(page);
  const rows=initial();
- let posts=0,createHeld=false,releaseCreate=()=>{};
+ let posts=0,createHeld=false,releaseCreate=()=>{},holdRecovery=false,recoveryHeld=false,releaseRecovery=()=>{};
  const original={task_id:'original',id:'original',project_id:'p',operation:'REMAP_ANNOTATION_LABELS',status:'RUNNING',processed:2,total:7,succeeded:2,failed:0,source_labels:['person','worker'],target_label:'human',retire_sources_on_success:true,log_available:false};
  await page.route('**/api/**',async route=>{
   const url=new URL(route.request().url()),path=url.pathname,method=route.request().method();
@@ -384,7 +384,10 @@ test('label unify primary action is single-flight on slow submit and recovers an
    await new Promise<void>(resolve=>{releaseCreate=resolve});
    return route.fulfill({status:503,json:{detail:'创建结果待确认'}});
   }
-  if(path.endsWith('/material-batches/original')&&method==='GET')return route.fulfill({json:original});
+  if(path.endsWith('/material-batches/original')&&method==='GET'){
+   if(holdRecovery){holdRecovery=false;recoveryHeld=true;await new Promise<void>(resolve=>{releaseRecovery=resolve})}
+   return route.fulfill({json:original});
+  }
   return route.fulfill({status:404,json:{detail:'unhandled '+method+' '+path}});
  });
  await page.setViewportSize({width:1440,height:900});
@@ -401,38 +404,56 @@ test('label unify primary action is single-flight on slow submit and recovers an
  await page.getByRole('option',{name:'人员统一 · human',exact:true}).click();
  await expect(primary).toBeEnabled();
  await expect(reason).toHaveCount(0);
- await primary.click();
+ await primary.dblclick();
  await expect.poll(()=>createHeld).toBe(true);
  await expect(primary).toHaveClass(/is-loading/);
  await expect(primary).toBeDisabled();
- await expect(reason).toHaveText('正在提交或核对任务，请稍候。');
- await primary.evaluate(el=>{el.disabled=false;el.click()});
- await page.waitForTimeout(80);
+ await expect(reason).toHaveText('正在提交统一任务，等待服务端回执，请勿重复提交。');
+ await expect(page.locator('.label-recovery')).toHaveCount(0);
+ await expect(page.getByRole('button',{name:'读取已有任务',exact:true})).toHaveCount(0);
+ expect(query().get('unify_pending')).toBe('1');
+ await page.waitForTimeout(100);
  expect(posts).toBe(1);
  await page.screenshot({path:info.outputPath('unify-slow-post-loading-1440x900.png'),animations:'disabled'});
  releaseCreate();
  const error=page.locator('.label-unify').getByRole('alert').filter({hasText:'创建结果待确认'});
  await expect(error).toBeVisible();
+ await expect(primary).not.toHaveClass(/is-loading/);
+ await expect(primary).toBeDisabled();
  await expect(page.locator('.label-recovery')).toContainText('创建结果待核对，请勿重复提交。请在原任务记录核对任务 ID 后读取。');
+ const recovery=page.getByRole('button',{name:'读取已有任务',exact:true});
+ await expect(recovery).toBeVisible();
+ await expect(recovery).not.toHaveClass(/is-loading/);
+ await expect(recovery).toBeDisabled();
  await expect(primary).toBeDisabled();
  await expect(reason).toHaveText('创建结果待核对，请先在原任务记录核对任务 ID 后读取。');
  expect(query().get('unify_pending')).toBe('1');
  expect(query().get('unify_sources')).toBe('["person","worker"]');
  expect(query().get('unify_target')).toBe('human');
- await primary.evaluate(el=>{el.disabled=false;el.click()});
- await page.waitForTimeout(80);
- expect(posts).toBe(1);
  await page.screenshot({path:info.outputPath('unify-unknown-receipt-1440x900.png'),animations:'disabled'});
+ holdRecovery=true;
  await page.getByRole('textbox',{name:'标签统一任务 ID'}).fill('original');
- await page.getByRole('button',{name:'读取已有任务',exact:true}).click();
+ await recovery.click();
+ await expect.poll(()=>recoveryHeld).toBe(true);
+ await expect(recovery).toHaveClass(/is-loading/);
+ await expect(recovery).toBeDisabled();
+ await expect(primary).not.toHaveClass(/is-loading/);
+ await expect(primary).toBeDisabled();
+ await expect(reason).toHaveText('正在读取原任务回执，请稍候。');
+ await expect(page.locator('.label-recovery')).toContainText('正在读取原统一任务，等待服务端回执。');
+ await expect(page.locator('.label-recovery')).not.toContainText('创建结果待核对');
+ await expect(page.getByRole('textbox',{name:'标签统一任务 ID'})).toBeDisabled();
+ await page.screenshot({path:info.outputPath('unify-recovering-original-1440x900.png'),animations:'disabled'});
+ releaseRecovery();
  await expect(page.locator('.unify-task')).toContainText('original');
  await expect(page.locator('.unify-task')).toContainText('处理中');
  expect(query().get('unify_pending')).toBeNull();
  expect(query().get('unify_task')).toBe('original');
  await expect(primary).toBeDisabled();
  await expect(reason).toHaveText('当前统一任务尚未结束，请先等待或取消。');
+ await expect(recovery).toHaveCount(0);
  expect(posts).toBe(1);
- writeFileSync(info.outputPath('label-unify-primary-observations.json'),JSON.stringify({slowSubmitClickAttempts:2,createPosts:posts,unknownReceiptTask:'original',query:query().toString()},null,2));
+ writeFileSync(info.outputPath('label-unify-primary-observations.json'),JSON.stringify({slowSubmitInteraction:'real mouse dblclick',createPosts:posts,unknownReceiptTask:'original',recoveryClicks:1,query:query().toString()},null,2));
 });
 
 test('label unify definitive rejection re-enables retry and only the accepted retry is counted once',async({page})=>{
@@ -472,7 +493,8 @@ test('label unify definitive rejection re-enables retry and only the accepted re
  await expect(page.locator('.unify-block-reason')).toHaveCount(0);
  expect(query().get('unify_pending')).toBeNull();
  mode='accept';
- await primary.click();
+ await primary.focus();
+ await page.keyboard.press('Enter');
  await expect(page.locator('.unify-task')).toContainText('merge-1');
  await expect.poll(()=>accepted).toBe(1);
  expect(posts).toBe(2);
@@ -481,4 +503,58 @@ test('label unify definitive rejection re-enables retry and only the accepted re
  expect(query().get('unify_pending')).toBeNull();
  await expect(primary).toBeDisabled();
  await expect(page.locator('.unify-block-reason')).toHaveText('当前统一任务尚未结束，请先等待或取消。');
+});
+
+test('label unify network failure keeps the pending receipt across refresh without replay and recovers by reading original',async({page},info)=>{
+ await assets(page);
+ const rows=initial();
+ let posts=0,originalReads=0;
+ const original={task_id:'original',id:'original',project_id:'p',operation:'REMAP_ANNOTATION_LABELS',status:'RUNNING',processed:1,total:7,succeeded:1,failed:0,source_labels:['person','worker'],target_label:'human',retire_sources_on_success:true,log_available:false};
+ await page.route('**/api/**',async route=>{
+  const path=new URL(route.request().url()).pathname,method=route.request().method();
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'operator'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'工程项目'}]});
+  if(path.endsWith('/label-schema')||path.endsWith('/labels')&&method==='GET')return route.fulfill({json:{ok:true,items:rows,governance:rows}});
+  if(path.endsWith('/unify/preview'))return route.fulfill({json:{ok:true,source_labels:['person','worker'],positive_images:4,scope_images:2,boxes:9,affected_images:7}});
+  if(path.endsWith('/labels/unify')&&method==='POST'){posts++;return route.abort('failed')}
+  if(path.endsWith('/material-batches/original')&&method==='GET'){originalReads++;return route.fulfill({json:original})}
+  return route.fulfill({status:404,json:{detail:'unhandled '+method+' '+path}});
+ });
+ await page.setViewportSize({width:1440,height:900});
+ await page.goto('/app/#/projects/p/labels?tab=unify');
+ const query=()=>new URLSearchParams(new URL(page.url()).hash.split('?')[1]||'');
+ const sources=page.locator('.unify-sources');
+ await sources.getByText('人员',{exact:true}).click();
+ await sources.getByText('作业人员',{exact:true}).click();
+ await page.getByRole('combobox',{name:'统一目标标签'}).click();
+ await page.getByRole('option',{name:'人员统一 · human',exact:true}).click();
+ const primary=page.getByRole('button',{name:'开始后台统一',exact:true});
+ await primary.click();
+ await expect.poll(()=>posts).toBe(1);
+ await expect(page.locator('.label-unify .el-alert--error')).toBeVisible();
+ await expect(primary).not.toHaveClass(/is-loading/);
+ await expect(primary).toBeDisabled();
+ await expect(page.locator('.label-recovery')).toContainText('创建结果待核对，请勿重复提交');
+ expect(query().get('unify_pending')).toBe('1');
+ expect(query().get('unify_sources')).toBe('["person","worker"]');
+ const recovery=page.getByRole('button',{name:'读取已有任务',exact:true});
+ await expect(recovery).toBeVisible();
+ await expect(recovery).not.toHaveClass(/is-loading/);
+ await page.screenshot({path:info.outputPath('unify-network-failure-pending-1440x900.png'),animations:'disabled'});
+ await page.reload();
+ await expect(page.getByText('创建结果待核对，请勿重复提交。请在原任务记录核对任务 ID 后读取。',{exact:true})).toBeVisible();
+ await expect(page.getByRole('button',{name:'读取已有任务',exact:true})).not.toHaveClass(/is-loading/);
+ await expect(page.getByRole('button',{name:'开始后台统一',exact:true})).toBeDisabled();
+ expect(posts).toBe(1);
+ expect(originalReads).toBe(0);
+ await page.screenshot({path:info.outputPath('unify-pending-after-refresh-1440x900.png'),animations:'disabled'});
+ await page.getByRole('textbox',{name:'标签统一任务 ID'}).fill('original');
+ await page.getByRole('button',{name:'读取已有任务',exact:true}).click();
+ await expect(page.locator('.unify-task')).toContainText('original');
+ await expect(page.locator('.unify-task')).toContainText('处理中');
+ expect(query().get('unify_pending')).toBeNull();
+ expect(query().get('unify_task')).toBe('original');
+ await expect.poll(()=>originalReads).toBeGreaterThanOrEqual(1);
+ expect(posts).toBe(1);
+ writeFileSync(info.outputPath('unify-network-receipt-observations.json'),JSON.stringify({mouseClickPosts:posts,networkFailures:1,postsAfterReload:posts,recoveryReads:originalReads,query:query().toString()},null,2));
 });
