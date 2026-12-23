@@ -1,5 +1,12 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 D30 续：服务端编码冲突错误贴到编码字段（2026-12-23，保持42.24.614）
+
+- **保持一致**：409错误仍取服务端真实 `browseError` 文本；不重试写、不更改 unknown状态/核对路径；重命名该字段后原错误清除，下一次提交仍照常到原 API。
+- **实际整改**：`LabelEditor.vue` `codeConflict` 识别服务端返回的“标签编码已存在/重复/占用”并显示在原编码字段下同样的 `role=alert` 区域，字段 `aria-invalid=true`，顶部通用error改为不重复显示；编码输入变更立即清除旧错误并解除 invalid；未匹配的其它错误仍顶部 alert。
+- **真实Chrome**：`label-management` catalog用例 **1 passed（9.0s）**：mock POST `conflict`→409 “标签编码已存在，请更换编码”，确认弹窗未误关闭、字段错误与aria-invalid命中；改为合法helmet后错误消失并继续原新增/编辑/引用拒绝/删除/多视口/长名。证据 `artifacts/test-runs/20261223-v4-d30-label-conflict/`，npm build通过。
+- **未核实**：其它语言/不同服务端冲突文案的映射范围、125%/150% zoom/独立视觉；不升版未触远端。
+
 ## V4 D30 续：标签编辑器编码校验贴字段（2026-12-23，保持42.24.614）
 
 - **保持一致**：合法编码规则/保存请求/成功核对/unknown及取消原路径不变；服务端冲突信息仍由顶部 error alert 呈现。

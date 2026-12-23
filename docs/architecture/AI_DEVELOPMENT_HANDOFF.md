@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 D30 续：服务端标签编码冲突贴字段（保持42.24.614）
+
+- **实际改动**：LabelEditor codeConflict computed识别服务端409错误文本中的标签编码已存在/重复/占用；模板把这种错误显示到编码字段下role=alert，aria-invalid=true，顶部通用error不重复；@input清error以解除冲突态。非识别错误仍顶部alert，不改API/不重试。
+- **验证**：真实Chrome label-management catalog **1 passed（9.0s）**：mock POST conflict→409中文，弹窗保留、字段error+aria-invalid；改合法后清错并继续原新增/编辑/引用拒绝/删除/多视口/长名；npm build通过。证据 `artifacts/test-runs/20261223-v4-d30-label-conflict/`。
+- **边界**：不同语言/服务端文案、视觉/zoom待；保持42.24.614不推送/凭据。
+
 ## 2026-12-23 · V4 D30 续：标签编辑器编码校验贴字段（保持42.24.614）
 
 - **实际改动**：`LabelEditor.vue` codeError+aria-invalid/aria-describedby到帮助/错误，错误 small role=alert贴在编码字段下；原服务端error alert与保存/unknown/核对路径未改，save仍按valid禁用。
