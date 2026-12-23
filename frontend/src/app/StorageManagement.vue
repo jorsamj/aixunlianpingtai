@@ -27,6 +27,8 @@ const sources = ref<StorageSource[]>([]);
 const loading = ref(false);
 const busy = ref(false);
 const error = ref('');
+const readError = ref('');
+const sourcesUpdated = ref('');
 const notice = ref('');
 const editOpen = ref(false);
 const editing = ref<StorageSource>();
@@ -173,8 +175,10 @@ async function load() {
     const result = await request<{items: StorageSource[]}>(storageSourcesUrl, {signal: scope.signal});
     if (!Array.isArray(result.items)) throw new Error('Invalid storage source response');
     sources.value = result.items;
+    readError.value = '';
+    sourcesUpdated.value = new Date().toLocaleTimeString('zh-CN',{hour12:false});
   } catch (cause) {
-    if (!scope.signal.aborted) error.value = storageError(cause, '读取存储来源失败');
+    if (!scope.signal.aborted) readError.value = storageError(cause, '读取存储来源失败');
   } finally {
     loading.value = false;
   }
@@ -332,6 +336,8 @@ onUnmounted(() => { scope.abort(); clearCredentials(); });
           <el-button :disabled="busy || loading" @click="importOpen = true">从存储导入素材</el-button>
         </div>
       </header>
+      <el-alert v-if="readError && !editOpen" :title="readError" type="error" :closable="false"/>
+      <p v-if="readError&&sources.length" class="storage-read-stale" role="status">当前显示上次成功读取的存储来源快照（{{sourcesUpdated||'读取时间未提供'}}）；本次刷新失败，列表可能不是最新。</p>
       <el-alert v-if="error && !editOpen" :title="error" type="error" :closable="false"/>
       <el-alert v-if="notice" :title="notice" type="success" :closable="false"/>
       <dl v-if="sources.length" class="storage-summary workspace-inline-facts" aria-label="存储源概览">
@@ -493,6 +499,7 @@ onUnmounted(() => { scope.abort(); clearCredentials(); });
 .storage-form-group>legend{padding-inline:4px;font-size:12px;font-weight:650;color:var(--ui-text-secondary)}
 .storage-form-group>label{display:grid;gap:5px;min-inline-size:0}
 .storage-field-error{margin:0;font-size:12px;line-height:1.5;color:var(--ui-danger)}
+.storage-read-stale{margin:0 0 10px;color:var(--ui-danger);font-size:12px;line-height:1.6}
 .storage-enabled-field{display:flex;align-items:center;min-width:0;margin:0}
 .storage-enabled-field :deep(.el-checkbox){display:inline-flex;align-items:center;min-height:22px;white-space:nowrap}
 .storage-enabled-field :deep(.el-checkbox__label){white-space:nowrap;line-height:1.4}

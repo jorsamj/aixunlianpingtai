@@ -1110,3 +1110,42 @@ test('AI configuration marks retained visual model rows stale after refresh fail
  await expect(modelPanel.getByText('模型配置读取失败，请重试。',{exact:true})).toHaveCount(0);
  expect(readModels).toBe(3);
 });
+
+test('storage management marks retained sources stale on failed refresh and clears the read error after recovery',async({page})=>{
+ await assets(page);
+ let readSources=0,fail=false;
+ let current={id:'local-stale',name:'上次成功的存储源',type:'local',config:{root:'/data/stale'},enabled:true,is_default:false,secret_configured:false,health_status:'HEALTHY',last_checked_at:'2026-12-22T01:00:00Z'};
+ await page.route('**/api/**',route=>{
+  const path=new URL(route.request().url()).pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'}]});
+  if(path==='/api/system/version')return route.fulfill({json:{version:'42.24.614'}});
+  if(path==='/api/v61/storage-sources'){
+   readSources++;
+   return fail?route.fulfill({status:503,json:{detail:'存储源暂不可用'}}):route.fulfill({json:{items:[current]}});
+  }
+  if(path==='/api/v62/projects/p/storage/lifecycle-summary')return route.fulfill({json:{ok:true,project_id:'p',metrics:{}}});
+  if(path==='/api/v64/model-artifacts/config')return route.fulfill({json:{ok:true,config:{}}});
+  return route.fulfill({status:404,json:{detail:'unhandled fixture request '+path}});
+ });
+ await page.goto('/app/#/projects/p/storage');
+ const sourcesPanel=page.getByRole('region',{name:'素材存储',exact:true});
+ const previous=sourcesPanel.getByText('上次成功的存储源',{exact:true});
+ await expect(previous).toBeVisible();
+ await expect(page.locator('.storage-read-stale')).toHaveCount(0);
+ fail=true;
+ await page.getByRole('button',{name:'刷新',exact:true}).click();
+ await expect(sourcesPanel.getByText('读取存储来源失败（HTTP 503）',{exact:true})).toBeVisible();
+ const stale=page.locator('.storage-read-stale');
+ await expect(stale).toContainText('当前显示上次成功读取的存储来源快照');
+ await expect(stale).toContainText('本次刷新失败，列表可能不是最新');
+ await expect(previous).toBeVisible();
+ fail=false;
+ current={...current,name:'恢复后的存储源',config:{root:'/data/recovered'}};
+ await page.getByRole('button',{name:'刷新',exact:true}).click();
+ await expect(sourcesPanel.getByText('恢复后的存储源',{exact:true})).toBeVisible();
+ await expect(previous).toHaveCount(0);
+ await expect(stale).toHaveCount(0);
+ await expect(sourcesPanel.getByText('读取存储来源失败（HTTP 503）',{exact:true})).toHaveCount(0);
+ expect(readSources).toBe(3);
+});
