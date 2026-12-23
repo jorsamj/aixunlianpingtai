@@ -11,7 +11,7 @@ async function assets(page:Page){
 const base={project_id:'p',task_id:'t',kind:'TRAINING',progress_percent:40,created_at:'2026-11-24T09:00:00',
  algorithm_id:'a',algorithm_name:'算法 A',version_id:'v'};
 
-function mockApi(page:Page,state:{task:Record<string,unknown>;writes:string[];pauseStatus?:number;logStatus?:number;recoveryAvailable?:boolean;recoveryStatus?:number}){
+function mockApi(page:Page,state:{task:Record<string,unknown>;writes:string[];pauseStatus?:number;logStatus?:number;logHold?:()=>Promise<void>;recoveryAvailable?:boolean;recoveryStatus?:number}){
  return page.route('**/api/**',async route=>{
   const url=new URL(route.request().url()),path=url.pathname,method=route.request().method();
   if(method!=='GET')state.writes.push(method+' '+path);
@@ -27,9 +27,12 @@ function mockApi(page:Page,state:{task:Record<string,unknown>;writes:string[];pa
     available:state.recoveryAvailable===true,recoverable:false,checkpoint_available:false,recovery_action:null,
     ...(state.recoveryAvailable?{primary_error_code:'MODEL_VALIDATION_FAILED',diagnosis:{code:'MODEL_VALIDATION_FAILED',title:'最终模型验证失败',summary:'训练结果未通过最终模型验证。',suggestions:['查看验证日志。']}}:{})}}});
   }
-  if(path==='/api/projects/p/jobs/t/log')return state.logStatus
-   ?route.fulfill({status:state.logStatus,json:{detail:'日志读取失败'}})
-   :route.fulfill({contentType:'text/plain',body:Array.from({length:100},(_,index)=>'epoch '+(index+1)+' loss 0.4').join('\n')});
+  if(path==='/api/projects/p/jobs/t/log'){
+   if(state.logHold)await state.logHold();
+   return state.logStatus
+    ?route.fulfill({status:state.logStatus,json:{detail:'日志读取失败'}})
+    :route.fulfill({contentType:'text/plain',body:Array.from({length:100},(_,index)=>'epoch '+(index+1)+' loss 0.4').join('\n')});
+  }
   if(path==='/api/v48/projects/p/jobs/t/pause'&&method==='POST'){
    if(state.pauseStatus&&state.pauseStatus>=400)return route.fulfill({status:state.pauseStatus,json:{detail:'只有训练中的任务可以暂停'}});
    state.task={...state.task,status:'PAUSED',phase:'paused'};
@@ -71,10 +74,22 @@ test('training detail retains previous logs and distinguishes evidence from reco
  await drawer.getByText('技术诊断',{exact:true}).click();
  const logs=drawer.getByRole('region',{name:'训练日志'});
  await expect(logs.locator('pre')).toContainText('epoch 1 loss 0.4');
- await expect.poll(()=>logs.locator('pre').evaluate(node=>node.scrollHeight>node.clientHeight)).toBe(true);
- state.logStatus=503;
- await logs.getByRole('button',{name:'刷新日志'}).click();
- await expect(logs.getByRole('alert')).toContainText('日志读取失败');
+  await expect.poll(()=>logs.locator('pre').evaluate(node=>node.scrollHeight>node.clientHeight)).toBe(true);
+  state.logStatus=503;
+  let releaseLog=()=>{};
+  state.logHold=()=>new Promise<void>(resolve=>{releaseLog=resolve});
+  const refreshLog=logs.getByRole('button',{name:'刷新日志'});
+  const beforeLogLoading=await refreshLog.boundingBox();
+  await refreshLog.click();
+  await expect(refreshLog).toHaveClass(/is-loading/);
+  await expect(refreshLog).toBeDisabled();
+  const duringLogLoading=await refreshLog.boundingBox();
+  expect(beforeLogLoading&&duringLogLoading&&Math.abs(duringLogLoading.width-beforeLogLoading.width)).toBeLessThanOrEqual(1);
+  state.logHold=undefined;
+  releaseLog();
+  await expect(refreshLog).not.toHaveClass(/is-loading/);
+  await expect(refreshLog).toBeEnabled();
+  await expect(logs.getByRole('alert')).toContainText('日志读取失败');
  await expect(logs.getByRole('alert')).toContainText('以下为上次读取内容');
  await expect(logs.getByText('暂无日志',{exact:true})).toHaveCount(0);
  await expect(logs.locator('pre')).toContainText('epoch 1 loss 0.4');

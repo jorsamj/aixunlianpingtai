@@ -1123,7 +1123,7 @@ async function deleteTask(){
         <h3>请求的执行配置</h3><ReadOnlyFacts :fields="Object.entries(task.requested_execution||{})"/>
       </el-tab-pane>
       <el-tab-pane label="日志与诊断" name="diagnostics">
-    <section ref="taskLog" class="diagnostic-section" aria-label="训练日志"><div class="detail-section-heading"><h3>训练日志</h3><el-button @click="loadLog(task.task_id)">刷新日志</el-button></div><p v-if="reads.busy.log" role="status">正在加载日志<span v-if="log">，以下为上次读取内容</span></p><p v-else-if="reads.errors.log" role="alert">{{reads.errors.log}}<span v-if="log">；以下为上次读取内容</span></p><pre v-if="log" tabindex="0" aria-label="训练日志">{{log}}</pre><p v-else-if="!reads.busy.log&&!reads.errors.log">暂无日志</p></section>
+    <section ref="taskLog" class="diagnostic-section" aria-label="训练日志"><div class="detail-section-heading"><h3>训练日志</h3><el-button :icon="Refresh" :loading="reads.busy.log" @click="loadLog(task.task_id)">刷新日志</el-button></div><p v-if="reads.busy.log" role="status">正在加载日志<span v-if="log">，以下为上次读取内容</span></p><p v-else-if="reads.errors.log" role="alert">{{reads.errors.log}}<span v-if="log">；以下为上次读取内容</span></p><pre v-if="log" tabindex="0" aria-label="训练日志">{{log}}</pre><p v-else-if="!reads.busy.log&&!reads.errors.log">暂无日志</p></section>
 
     <details class="detail-config">
       <summary>技术诊断</summary>
