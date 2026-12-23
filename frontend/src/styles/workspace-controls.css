@@ -32,6 +32,10 @@
 .el-button.el-button--primary:not(.is-link):not(.is-text):not(.is-plain):not(.is-disabled):not(.is-loading):hover {
   box-shadow: 0 4px 10px rgb(37 99 235 / 22%);
 }
+.el-button.el-button--primary:not(.is-link):not(.is-text):not(.is-plain):not(.is-disabled):not(.is-loading):active {
+  box-shadow: inset 0 2px 3px rgb(15 23 42 / 22%);
+  filter: brightness(.97);
+}
 .el-button:where(:not(.is-link,.is-text,.is-plain,.el-button--primary,.el-button--danger,.el-button--warning,.el-button--success,.el-button--info)) {
   --el-button-border-color: var(--ui-field-border);
   --el-button-hover-bg-color: var(--ui-action-neutral-hover);
