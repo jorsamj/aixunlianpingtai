@@ -69,7 +69,8 @@ test('清洗跨页全选在预检和创建使用相同手动排除范围', async
 test('清洗剔除先登记原删除计划，其余清洗确认只传排除项',async({page})=>{
   const project='clean-project',cleanId='clean-task',plan='delete-plan',image='needs-review';
   const writes=[], reads=[];
-  let deleted=false,confirmed=false,failSuggested=false;
+  let deleted=false,confirmed=false,failSuggested=false,failAudit=false;
+  const auditRequests=[];
   const clean=()=>({id:cleanId,name:'清洗隔离任务',status:confirmed?'done':'awaiting_confirmation',progress:100,
     processed_images:2,total_images:2,flagged_images:1});
   const deletion={id:plan,task_id:plan,project_id:project,operation:'DELETE_INDEX',status:'QUEUED',total:1};
@@ -95,6 +96,14 @@ test('清洗剔除先登记原删除计划，其余清洗确认只传排除项',
       }));
       return route.fulfill({json:{task:clean(),result:{items,page:pageNumber,page_size:20,total:filter==='suggested'?1:21,
         scanned:22,suggested:1,failed:20,issue_options:[['quality','质量异常']],...(initial?{suggested_ids:[image]}:{})}}});
+    }
+    if(path.endsWith('/annotation-audit')){
+      const auditPage=Number(searchParams.get('page')||1);
+      auditRequests.push(auditPage);
+      if(failAudit)return route.fulfill({status:503,json:{detail:'标注审计暂不可用'}});
+      return route.fulfill({json:{enabled:true,audited_images:2,review_images:21,warning_count:3,
+        issue_counts:{quality:2},provenance_counts:{manual:2},class_balance:[{label:'零件',count:2}],
+        heatmap:{cells:[1,2,3]},items:[{image_id:'audit-image',issues:[{name:'质量问题'}]}]}});
     }
     if(path.endsWith('/confirm')){
       const body=route.request().postDataJSON();
@@ -185,4 +194,29 @@ test('清洗剔除先登记原删除计划，其余清洗确认只传排除项',
       options:{deletion_plan_id:plan,confirmation_credential:'fixture'}}],
     ['clean',{delete_ids:[],skip_image_ids:[image],deletion_plan_id:plan}],
   ]);
+  failAudit=true;
+  await page.getByRole('tab',{name:'标注质量',exact:true}).click();
+  const auditAlert=page.getByRole('alert').filter({hasText:'标注质量审计读取失败'});
+  await expect(auditAlert).toContainText('标注审计暂不可用');
+  const retryInitial=page.getByRole('button',{name:'读取标注审计',exact:true});
+  await expect(retryInitial).toBeVisible();
+  failAudit=false;
+  await retryInitial.click();
+  await expect(page.getByText('正式已标注 2 张 · 需复核 21 张 · 警告 3 条',{exact:true})).toBeVisible();
+  await expect(auditAlert).toHaveCount(0);
+  const auditRow=page.getByText('audit-image',{exact:true});
+  await expect(auditRow).toBeVisible();
+  failAudit=true;
+  await page.locator('.el-pager').getByText('2',{exact:true}).click();
+  await expect(auditAlert).toBeVisible();
+  const staleAudit=page.getByRole('status').filter({hasText:'当前显示上次成功读取的标注质量审计'});
+  await expect(staleAudit).toContainText('第 1 页');
+  await expect(staleAudit).toContainText('本次读取失败，审计结果可能不是最新');
+  await expect(auditRow).toBeVisible();
+  failAudit=false;
+  await page.getByRole('button',{name:'重试读取标注审计',exact:true}).click();
+  await expect(staleAudit).toHaveCount(0);
+  await expect(auditAlert).toHaveCount(0);
+  await expect(auditRow).toBeVisible();
+  expect(auditRequests).toEqual([1,1,2,2]);
 });

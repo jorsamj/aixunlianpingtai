@@ -95,6 +95,7 @@ const resultLoading=ref(false), resultError=ref(''), resultQuery=ref('');
 const resultCurrent=computed(()=>!!task.value&&!!detail.value&&detail.value.task.id===task.value.id
   &&resultQuery.value===JSON.stringify([task.value.id,resultPage.value,resultFilter.value,issueFilter.value]));
 const audit=ref<CleaningAudit|null>(null), auditPage=ref(1),auditLoading=ref(false);
+const auditError=ref(''),auditRequestedPage=ref(1);
 const auditCells=computed(()=>audit.value?.heatmap?.cells||[]);
 const auditMaximum=computed(()=>Math.max(1,...auditCells.value));
 const active=(row:CleaningTask)=>cleanTaskView(row).active;
@@ -228,11 +229,13 @@ async function loadResult(row:CleaningTask,page=resultPage.value){
 async function loadAudit(page:number){
   if(!task.value)return;
   const id=task.value.id, generation=++auditGeneration;
+  auditRequestedPage.value=page;
   auditLoading.value=true;
+  auditError.value='';
   try{
     const value=await api.audit(id,page);
     if(generation===auditGeneration&&selected.value===id){audit.value=value;auditPage.value=page}
-  }catch(cause){if(generation===auditGeneration)reportError(cause)}
+  }catch(cause){if(generation===auditGeneration)auditError.value=browseError(cause)}
   finally{if(generation===auditGeneration)auditLoading.value=false}
 }
 function selectTask(row:CleaningTask){
@@ -245,6 +248,8 @@ function selectTask(row:CleaningTask){
   deleteSelection.value=[];
   audit.value=null;
   auditLoading.value=false;
+  auditError.value='';
+  auditRequestedPage.value=1;
   resultLoading.value=false;
   resultError.value='';
   resultQuery.value='';
@@ -528,7 +533,13 @@ onBeforeUnmount(()=>{lifetime.abort();clearTimeout(timer)});
               @current-change="(page:number)=>task&&loadResult(task,page)" />
           </el-tab-pane>
           <el-tab-pane label="标注质量" name="annotation">
+            <template v-if="auditError">
+              <el-alert :title="`标注质量审计读取失败：${auditError}`" type="error" :closable="false"/>
+              <p v-if="audit" class="cleaning-result-note error" role="status">当前显示上次成功读取的标注质量审计（第 {{auditPage}} 页）；本次读取失败，审计结果可能不是最新。</p>
+              <el-button v-if="audit" size="small" @click="loadAudit(auditRequestedPage)">重试读取标注审计</el-button>
+            </template>
             <template v-if="audit?.enabled">
+              <p v-if="auditLoading" class="cleaning-result-note" role="status">正在读取标注质量审计…</p>
               <p>正式已标注 {{audit.audited_images||0}} 张 · 需复核 {{audit.review_images||0}} 张 · 警告 {{audit.warning_count||0}} 条</p>
               <div class="cleaning-options">
                 <div v-if="Object.keys(audit.issue_counts||{}).length"><h4>问题分布</h4><p v-for="(count,key) in audit.issue_counts" :key="key">{{key}} · {{count}}</p></div>
