@@ -169,11 +169,48 @@ test('algorithm trainable toggle preserves unsubmitted query, industry and sourc
  const count=page.locator('.algorithm-result-count strong');
  const search=page.getByRole('textbox',{name:'搜索算法',exact:true});
  const toggle=page.getByRole('button',{name:'仅看可训练',exact:true});
+ const toggleIcon=toggle.locator('.el-icon');
  const toggleBefore=await toggle.boundingBox();
+ const callsBeforePointer=algorithmRequests.length;
  await expect(page.locator('.project-identity')).toHaveText('隔离项目');
  await expect(page.locator('.project-identity')).toHaveAttribute('aria-label','当前项目');
  await expect(page.getByRole('combobox',{name:'当前项目',exact:true})).toHaveCount(0);
  await expect(cards).toHaveCount(3);
+ await expect(toggle).toHaveAttribute('aria-pressed','false');
+ await expect(toggle).toHaveCSS('background-color','rgb(255, 255, 255)');
+ await expect(toggle).toHaveCSS('border-color','rgb(220, 227, 237)');
+ await expect(toggle).not.toHaveClass(/is-loading|is-disabled/);
+ await expect(toggleIcon.locator('svg')).toHaveCSS('visibility','hidden');
+ const offMark=await toggleIcon.evaluate(node=>{const style=getComputedStyle(node,'::after');return {content:style.content,width:style.borderTopWidth,style:style.borderTopStyle,radius:style.borderRadius,color:style.color}});
+ expect(offMark.content).not.toBe('none');
+ expect(offMark.content).not.toBe('normal');
+ expect(offMark.width).not.toBe('0px');
+ expect(offMark.style).toBe('solid');
+ expect(offMark.radius).toBe('50%');
+ await page.screenshot({path:info.outputPath('ux-algorithm-trainable-off-1440x900.png'),animations:'disabled'});
+ const toggleBox=await toggle.boundingBox();
+ if(!toggleBox)throw new Error('仅看可训练按钮未渲染');
+ await page.mouse.move(toggleBox.x+toggleBox.width/2,toggleBox.y+toggleBox.height/2);
+ await expect(toggle).toHaveCSS('background-color','rgb(237, 244, 255)');
+ await page.screenshot({path:info.outputPath('ux-algorithm-trainable-off-hover-1440x900.png'),animations:'disabled'});
+ await page.mouse.down();
+ await expect(toggle).toHaveCSS('background-color','rgb(223, 232, 248)');
+ await expect(toggle).toHaveCSS('box-shadow',/inset/);
+ await expect(toggleIcon.locator('svg')).toHaveCSS('visibility','hidden');
+ await page.screenshot({path:info.outputPath('ux-algorithm-trainable-off-active-1440x900.png'),animations:'disabled'});
+ await page.mouse.move(1,1);
+ await page.mouse.up();
+ await expect(toggle).toHaveCSS('background-color','rgb(255, 255, 255)');
+ await expect(toggle).toHaveAttribute('aria-pressed','false');
+ expect(algorithmRequests.length).toBe(callsBeforePointer);
+ await toggle.focus();
+ await page.keyboard.press('Tab');
+ await page.keyboard.press('Shift+Tab');
+ await expect(toggle).toBeFocused();
+ expect(await toggle.evaluate(node=>node.matches(':focus-visible'))).toBe(true);
+ await expect(toggle).toHaveCSS('outline-style','solid');
+ await page.screenshot({path:info.outputPath('ux-algorithm-trainable-off-focus-1440x900.png'),animations:'disabled'});
+ await page.mouse.move(1,1);
  await search.fill('安全帽');
  await toggle.click();
  await expect.poll(()=>algorithmRequests.at(-1)?.searchParams.get('training_state')).toBe('trainable');
@@ -183,6 +220,8 @@ test('algorithm trainable toggle preserves unsubmitted query, industry and sourc
  await page.mouse.move(1,1);
  await expect(toggle).toHaveCSS('background-color','rgb(49, 91, 232)');
  await expect(toggle).toHaveCSS('color','rgb(255, 255, 255)');
+ await expect(toggleIcon.locator('svg')).toHaveCSS('visibility','visible');
+ expect(await toggleIcon.evaluate(node=>getComputedStyle(node,'::after').content)).toBe('none');
  expect(toggleBefore&&(await toggle.boundingBox())?.width===toggleBefore.width).toBe(true);
  await expect(toggle).toHaveCSS('transition-duration', /0\.14s/);
  await page.screenshot({path:info.outputPath('ux-algorithm-trainable-selected-1440x900.png'),animations:'disabled'});
@@ -214,6 +253,7 @@ test('algorithm trainable toggle preserves unsubmitted query, industry and sourc
  await toggle.click();
  await expect.poll(()=>algorithmRequests.at(-1)?.searchParams.get('training_state')).toBe('all');
  await expect(toggle).toHaveAttribute('aria-pressed','false');
+ await expect(toggleIcon.locator('svg')).toHaveCSS('visibility','hidden');
  await expect(page.locator('.algorithm-filter-meta')).not.toContainText('训练状态 · 可训练');
  await page.locator('.algorithm-filter-list .el-select').nth(1).click();
  await page.getByRole('option',{name:'消防',exact:true}).click();
@@ -244,9 +284,142 @@ test('algorithm trainable toggle preserves unsubmitted query, industry and sourc
  await page.getByRole('button',{name:'清空筛选',exact:true}).click();
  await expect(cards).toHaveCount(3);
  await expect(toggle).toHaveAttribute('aria-pressed','false');
+ await expect(toggleIcon.locator('svg')).toHaveCSS('visibility','hidden');
+ expect(toggleBefore&&(await toggle.boundingBox())?.width===toggleBefore.width).toBe(true);
  await page.emulateMedia({reducedMotion:'reduce'});
  await expect(toggle).toHaveCSS('transition-duration','0s');
  await page.emulateMedia({reducedMotion:null});
+});
+
+test('algorithm trainable toggle preserves server totals, pagination, empty and failure identity',async({page})=>{
+ await assets(page);
+ const trainable=Array.from({length:13},(_,index)=>({id:`safe-${index}`,name:`可训练算法 ${String(index+1).padStart(2,'0')}`,algorithm_type:'yolo_ultralytics',
+  source_type:'internal',trainable:true,industry:'消防',version_count:0,successful_training_count:0}));
+ const other=Array.from({length:4},(_,index)=>({id:`other-${index}`,name:`其他算法 ${index+1}`,algorithm_type:'yolo_ultralytics',
+  source_type:'external',trainable:false,industry:'工业',version_count:0,successful_training_count:0}));
+ const training=[{...trainable[0],id:'training-a',name:'训练中样本A'},{...trainable[1],id:'training-b',name:'训练中样本B'}];
+ const requests:URL[]=[];
+ let failNext=false;
+ await page.route('**/api/**',route=>{
+  const url=new URL(route.request().url()),path=url.pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'}]});
+  if(path==='/api/system/version')return route.fulfill({json:{version:'42.24.614'}});
+  if(path==='/api/v12/projects/p/algorithms'){
+   requests.push(url);
+   if(failNext){failNext=false;return route.fulfill({status:503,json:{detail:'隔离读取失败'}})}
+   const state=url.searchParams.get('training_state')||'',query=url.searchParams.get('query')||'';
+   const selected=query==='无结果'?[]:state==='trainable'?trainable:state==='training'?training:[...trainable,...other];
+   const pageNo=Math.max(1,Number(url.searchParams.get('page'))||1);
+   const items=selected.slice((pageNo-1)*10,pageNo*10);
+   return route.fulfill({json:{ok:true,project_id:'p',items,total:selected.length,page:pageNo,page_size:10,
+    filter_options:{industry:['消防','工业'],algorithm_type:['yolo_ultralytics']}}});
+  }
+  return route.fulfill({status:404,json:{detail:'unhandled fixture request'}});
+ });
+ await page.goto('/app/#/projects/p/algorithms');
+ const cards=page.locator('.algorithm-card'),count=page.locator('.algorithm-result-count strong');
+ const toggle=page.getByRole('button',{name:'仅看可训练',exact:true});
+ const trainingSelect=page.locator('.algorithm-filter-list .el-select').nth(3);
+ await expect(cards).toHaveCount(10);
+ await expect(count).toHaveText('17');
+ await page.locator('.pagination .btn-next').click();
+ await expect.poll(()=>hashParams(page.url()).get('page')).toBe('2');
+ await expect(cards).toHaveCount(7);
+ await expect(count).toHaveText('17');
+ expect(requests.at(-1)?.searchParams.get('page')).toBe('2');
+ await toggle.click();
+ await expect.poll(()=>hashParams(page.url()).get('training_state')).toBe('trainable');
+ await expect.poll(()=>hashParams(page.url()).has('page')).toBe(false);
+ await expect(cards).toHaveCount(10);
+ await expect(count).toHaveText('13');
+ await expect(toggle).toHaveAttribute('aria-pressed','true');
+ expect(requests.at(-1)?.searchParams.get('training_state')).toBe('trainable');
+ await page.locator('.pagination .btn-next').click();
+ await expect.poll(()=>hashParams(page.url()).get('page')).toBe('2');
+ await expect(cards).toHaveCount(3);
+ await expect(count).toHaveText('13');
+ expect(requests.at(-1)?.searchParams.get('training_state')).toBe('trainable');
+ expect(requests.at(-1)?.searchParams.get('page')).toBe('2');
+ await page.goBack();
+ await expect.poll(()=>hashParams(page.url()).get('training_state')).toBe('trainable');
+ await expect.poll(()=>hashParams(page.url()).has('page')).toBe(false);
+ await expect(cards).toHaveCount(10);
+ await expect(toggle).toHaveAttribute('aria-pressed','true');
+ const search=page.getByRole('textbox',{name:'搜索算法',exact:true});
+ await search.fill('无结果');
+ await page.getByRole('button',{name:'查询',exact:true}).click();
+ await expect(cards).toHaveCount(0);
+ await expect(count).toHaveText('0');
+ await expect(page.getByText('暂无匹配算法',{exact:true})).toBeVisible();
+ await expect(page.locator('.algorithm-filter-meta')).toContainText('训练状态 · 可训练');
+ await expect(toggle).toHaveAttribute('aria-pressed','true');
+ failNext=true;
+ await toggle.click();
+ await expect(toggle).toHaveAttribute('aria-pressed','false');
+ const failure=page.getByRole('alert').filter({hasText:'隔离读取失败'});
+ await expect(failure).toBeVisible();
+ await expect(failure).toContainText('保留上次读取成功的算法列表。');
+ await expect(cards).toHaveCount(0);
+ await toggle.click();
+ await expect(toggle).toHaveAttribute('aria-pressed','true');
+ await expect(failure).toHaveCount(0);
+ await expect.poll(()=>requests.at(-1)?.searchParams.get('training_state')).toBe('trainable');
+});
+
+test('algorithm trainable toggle ignores a late trainable response after a newer toggle',async({page})=>{
+ await assets(page);
+ const trainable=Array.from({length:3},(_,index)=>({id:`safe-${index}`,name:`可训练算法 ${index+1}`,algorithm_type:'yolo_ultralytics',
+  source_type:'internal',trainable:true,industry:'消防',version_count:0,successful_training_count:0}));
+ const other=Array.from({length:2},(_,index)=>({...trainable[0],id:`other-${index}`,name:`其他算法 ${index+1}`,source_type:'external',trainable:false}));
+ const all=[...trainable,...other];
+ const requests:URL[]=[];
+ let holdTrainable=false,releaseTrainable:()=>{},trainableStarted=false,lateReleased=false;
+ await page.route('**/api/**',async route=>{
+  const url=new URL(route.request().url()),path=url.pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'}]});
+  if(path==='/api/system/version')return route.fulfill({json:{version:'42.24.614'}});
+  if(path==='/api/v12/projects/p/algorithms'){
+   requests.push(url);
+   const state=url.searchParams.get('training_state')||'';
+   if(state==='trainable'&&holdTrainable){
+    trainableStarted=true;
+    await new Promise<void>(resolve=>{releaseTrainable=resolve});
+    lateReleased=true;
+    try{
+     return await route.fulfill({json:{ok:true,project_id:'p',items:trainable,total:trainable.length,page:1,page_size:10,
+      filter_options:{industry:['消防'],algorithm_type:['yolo_ultralytics']}}});
+    }catch{return;}
+   }
+   const selected=state==='training'?training:state==='trainable'?trainable:all;
+   return route.fulfill({json:{ok:true,project_id:'p',items:selected,total:selected.length,page:1,page_size:10,
+    filter_options:{industry:['消防'],algorithm_type:['yolo_ultralytics']}}});
+  }
+  return route.fulfill({status:404,json:{detail:'unhandled fixture request'}});
+ });
+ await page.goto('/app/#/projects/p/algorithms');
+ const cards=page.locator('.algorithm-card'),count=page.locator('.algorithm-result-count strong');
+ const toggle=page.getByRole('button',{name:'仅看可训练',exact:true});
+ await expect(cards).toHaveCount(5);
+ holdTrainable=true;
+ await toggle.click();
+ await expect.poll(()=>trainableStarted).toBe(true);
+ expect(requests.at(-1)?.searchParams.get('training_state')).toBe('trainable');
+ await toggle.click();
+ await expect.poll(()=>hashParams(page.url()).has('training_state')).toBe(false);
+ await expect(cards).toHaveCount(5);
+ await expect(count).toHaveText('5');
+ await expect(toggle).toHaveAttribute('aria-pressed','false');
+ expect(requests.at(-1)?.searchParams.get('training_state')).toBe('all');
+ holdTrainable=false;
+ releaseTrainable();
+ await expect.poll(()=>lateReleased).toBe(true);
+ await page.waitForTimeout(150);
+ await expect(cards).toHaveCount(5);
+ await expect(cards.filter({hasText:'其他算法 1'})).toHaveCount(1);
+ await expect(count).toHaveText('5');
+ await expect(page).not.toHaveURL(/training_state=trainable/);
 });
 
 

@@ -844,7 +844,11 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
   --action-active:var(--ui-action-primary-active);
   font-weight:600;
 }
-.algorithm-trainable-toggle[aria-pressed=false] :deep(.el-icon){opacity:.42}
+.algorithm-trainable-toggle[aria-pressed=false] :deep(.el-icon){position:relative;opacity:1}
+.algorithm-trainable-toggle[aria-pressed=false] :deep(.el-icon svg){visibility:hidden}
+.algorithm-trainable-toggle[aria-pressed=false] :deep(.el-icon)::after{
+  content:"";position:absolute;inset:1px;box-sizing:border-box;border:1.5px solid currentColor;border-radius:50%;
+}
 .algorithm-filter-list { display:grid;grid-template-columns:repeat(4,minmax(0,1fr)) auto;gap:var(--ui-space-2);align-items:center; }
 .algorithm-query-row .el-input,.algorithm-filter-list :is(.el-select,.el-cascader),.algorithm-filter-list :deep(.el-cascader .el-input){width:100%;min-inline-size:0;}
 .algorithm-advanced-filters{display:flex;justify-content:flex-end;}
