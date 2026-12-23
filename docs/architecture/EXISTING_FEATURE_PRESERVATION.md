@@ -1,5 +1,11 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 U2 续：AI标注任务列表刷新按钮真实loading（2026-12-23，保持42.24.614）
+
+- `AiTasks.vue`列表“刷新任务列表”原仅disabled且无前置图标；补共享Refresh图标并绑定`:loading="reads.busy.tasks"`，在途同槽图标换spinner/disabled/宽度稳定，完成后恢复。未改cursor/status查询、v60 read API、行点击/详情或陈旧/取消语义。
+- **真实Chrome**：扩展native-ai-tasks身份拒绝/空列表用例，暂扣下一次list GET并断言is-loading/disabled、宽度差≤1px及释放恢复；定向 **1 passed（3.7s）**，整套 **3 passed（5.6s）**；构建通过；证据 `artifacts/test-runs/20261223-v4-u2-ai-tasks-refresh-loading/`；提交 `9ad1a50a6`。
+- **尚未核实**：详情“刷新进度”、自动轮询、全站其他按钮与独立视觉；未推送。
+
 ## V4 U2 续：训练任务刷新图标按钮真实loading（2026-12-23，保持42.24.614）
 
 - `TrainingTasks.vue` Refresh图标按钮原无loading/disabled；绑`:loading="reads.busy.tasks"`，列表读取在途同槽图标变spinner并disabled、宽度稳定，完成后恢复。未改refresh调用、筛选/详情读取、取消/错误/陈旧合同。

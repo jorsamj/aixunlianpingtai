@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 U2 续：AI标注任务列表刷新补真实loading与宽度稳定（保持42.24.614）
+
+- **真实缺口**：`AiTasks.vue` 的“刷新任务列表”只绑定 `:disabled="reads.busy.tasks"`，无前置图标/`:loading`；任务列表在途只变灰，没有按钮级加载反馈。
+- **最小修复**：补共享 `Refresh` 前置图标并改 `:loading="reads.busy.tasks"`。加载时spinner替代同槽图标并自动disabled、宽度稳定；完成后恢复。未改cursor/status查询参数、v60 reader API、行点击/详情或useReadScope的陈旧/取消语义；详情里的“刷新进度”按钮未在本轮改动。
+- **真实Chrome**：扩展 `native-ai-tasks.spec.ts --grep "rejects foreign project rows"`，在身份拒绝→重试空列表成功后暂扣下一次 `/api/v60/projects/p/annotation-tasks` GET：点击按钮后is-loading且disabled，加载前/中boundingBox宽度差≤1px；释放后恢复enabled、空列表状态保持。定向 **1 passed（3.7s）**，该spec整套 **3 passed（5.6s）**；构建通过。证据 `artifacts/test-runs/20261223-v4-u2-ai-tasks-refresh-loading/final/`、`.../full/`；提交 `9ad1a50a6`。
+- **边界**：仅刷新任务列表按钮；详情“刷新进度”、自动轮询/详情按钮loading和其余disabled-only按钮未穷举；独立视觉未验，U2不关闭；未推送/CI未验。
+
 ## 2026-12-23 · V4 U2 续：训练任务刷新图标按钮补真实loading（保持42.24.614）
 
 - **真实缺口**：`TrainingTasks.vue` 刷新任务按钮虽已有 `Refresh` 图标，但只有 `@click="refresh"`，未绑定 `:loading` 或禁用；列表读取期间无按钮内加载反馈，还能重复点击发出刷新。其`refresh()`同时调用列表/详情读取。
