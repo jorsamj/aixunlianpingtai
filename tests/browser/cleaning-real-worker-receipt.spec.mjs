@@ -181,6 +181,9 @@ for(const outcome of ['keep','delete','delete-lost-ack'])test({
     await page.getByRole('button',{name:'详情',exact:true}).first().click();
     await page.getByRole('button',{name:'核验删除回执',exact:true}).click();
     await expect(page.getByText(/已删除 1 · 失败 0/)).toBeVisible();
+    const removalStatus=page.getByRole('status').filter({hasText:/删除状态/});
+    await expect(removalStatus).toContainText('删除状态 已完成');
+    await expect(removalStatus.locator('span')).toHaveAttribute('title',/^(SUCCEEDED|COMPLETED)$/);
     const finalPath=`${base}/${task}/confirm`;
     const confirmButton=page.getByRole('button',{name:'核对删除任务并确认其余素材',exact:true});
     const expected={ok:true,deletion_plan_id:plan,processed_ids:[images[1].id]};
