@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 U2 续：AI标注任务详情“刷新进度”补仅手动loading（保持42.24.614）
+
+- **真实缺口**：`AiTasks.vue` 详情抽屉“刷新进度”按钮原先仅受actionBusy约束、无前置图标/loading；手动读取详情时按钮无加载态、且可重复点击。共享 `detailBusy`还用于2秒静默轮询，直接绑它会让按钮在自动轮询时持续闪spinner。
+- **最小修复**：新增`manualDetailRefreshing` ref和`refreshDetail` wrapper，仅显式点击置真/防重入/在finally复位；按钮补共享`Refresh`图标、`:loading="manualDetailRefreshing"`、`:disabled="!!actionBusy||manualDetailRefreshing"`。`loadDetail`、自动轮询、详情错误、动作busy与列表/审核路由不变。
+- **真实Chrome**：`native-ai-tasks.spec.ts`新增具名用例 **1 passed（4.2s）**：任务为不触发静默轮询的AWAITING_CONFIRMATION；点“查看进度”打开抽屉后暂扣下一次详情GET，点击“刷新进度”按钮is-loading/disabled、加载前/中宽度差≤1px；放行恢复enabled/任务名保持，详情读取恰2次。整套新增后 `native-ai-tasks.spec.ts` **4 passed（6.4s）**；构建通过。证据 `artifacts/test-runs/20261223-v4-u2-ai-task-detail-refresh-loading/final/`、`.../full/`；提交 `d261a53f9`。
+- **边界**：未用运行中任务实际等2秒验证“轮询不触发manual loading”；从代码仅手动flag推导，不声称已动态实测该边界。其他详情动作、全站剩余按钮与独立视觉未验，U2不关闭；未推送/CI未验。
+
 ## 2026-12-23 · V4 U2 续：训练素材选择器“刷新”补按读取态的loading（保持42.24.614）
 
 - **真实缺口**：`TrainingMaterialPicker.vue` 的“刷新”只由 `busy`（=s.loading||s.bulkPending||s.confirmPending）disabled，无前置图标/`:loading`；点刷新重新读取素材时只是变灰。若把loading也绑整个busy，会把批量操作/确认态误显示成刷新加载。

@@ -1,5 +1,11 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 U2 续：AI任务详情手动刷新进度loading（2026-12-23，保持42.24.614）
+
+- `AiTasks.vue` 详情“刷新进度”原无图标/loading；补共享Refresh图标，并用仅手动置真的`manualDetailRefreshing`+refreshDetail防重入/复位，避免2秒静默轮询共用detailBusy造成按钮闪spinner。未改loadDetail自动poll、错误、动作/列表/路由。
+- **真实Chrome**：新增AWAITING_CONFIRMATION详情用例，暂扣详情GET后点击，按钮is-loading/disabled、加载前/中宽度差≤1px、释放恢复enabled与任务名、详情请求2次；定向 **1 passed（4.2s）**，整套 **4 passed（6.4s）**；构建通过；证据 `artifacts/test-runs/20261223-v4-u2-ai-task-detail-refresh-loading/`；提交 `d261a53f9`。
+- **尚未核实**：运行中任务2秒静默轮询不触发手动标志的动态验证；全站其他按钮/视觉；未推送。
+
 ## V4 U2 续：训练素材选择器刷新按钮按读取态loading（2026-12-23，保持42.24.614）
 
 - `TrainingMaterialPicker.vue` 刷新原仅由合并busy(loading/bulk/confirm)禁用且无loading。补共享Refresh图标，`:loading="s.loading"`只反映读取，`:disabled="s.bulkPending||s.confirmPending"`保留批量/确认防重入，loading自动disable。未改reload、Draft owner、reference、分页、清选/确认合同。
