@@ -41,6 +41,9 @@
           <div><dt>重复/跳过</dt><dd>{{ count('duplicates', 'duplicates') }}</dd></div>
         </dl>
         <p v-if="task.error" class="si-error">{{ task.error }}</p>
+        <el-alert v-if="confirmationUnknown" title="确认结果尚未确认；请只读核验原导入任务，不能重复提交确认。" type="warning" :closable="false" role="alert">
+          <el-button size="small" :loading="recoveryChecking" @click="retryRecovery">核验原确认任务</el-button>
+        </el-alert>
         <section v-if="quality" class="si-quality">
           <h4>标注数据质量</h4>
           <p>有效框 {{ quality.boxes ?? 0 }} · 已标注 {{ quality.annotation_status?.annotated ?? 0 }} · 确认空标注 {{ quality.annotation_status?.confirmed_empty ?? 0 }}</p>
@@ -83,6 +86,7 @@ const recoveryRecordVersion=1;
 const sourceId=ref(''),prefix=ref(''),recursive=ref(true),format=ref<'auto'|'images'|'yolo'>('auto'),datasetYaml=ref('');
 const task=ref<Record<string, any>|null>(null),error=ref(''),notice=ref(''),recoveryWarning=ref('');
 const scanning=ref(false),confirming=ref(false),polling=ref(false),recoveryChecking=ref(false),acceptQuality=ref(false);
+const confirmationUnknown=ref(false),confirmationUnknownId=ref('');
 const recoveryId=ref(''),recoverySettled=ref(false);
 const mapping=reactive<Record<string,string>>({});
 const labels=ref<{code:string}[]>([]),labelsLoaded=ref(false),labelLoading=ref(false),labelError=ref('');
@@ -106,7 +110,7 @@ const taskScope=computed(()=>{
     value.recursive,value.import_format]);
 });
 const taskScopeCurrent=computed(()=>!!task.value&&!!taskScope.value&&taskScope.value===selectedScope.value);
-const canConfirm=computed(()=>status.value==='AWAITING_CONFIRMATION'&&taskScopeCurrent.value);
+const canConfirm=computed(()=>status.value==='AWAITING_CONFIRMATION'&&taskScopeCurrent.value&&!confirmationUnknown.value);
 const recoveryBlocked=computed(()=>Boolean(recoveryId.value)&&!recoverySettled.value);
 const metrics=computed<Record<string, any>>(()=>({...((task.value?.metrics as Record<string, any>)||{}),...((task.value?.result as Record<string, any>)||{})}));
 const quality=computed<Record<string, any>|null>(()=>{const value=(task.value?.result as Record<string, any>|undefined)?.quality;return value&&typeof value==='object'?value:null});
@@ -148,7 +152,7 @@ function cancelReads(){generation+=1;stopPolling();abortRead();recoveryChecking.
 function freshSignal(){abortRead();controller=new AbortController();return controller.signal}
 function close(value=false){cancelReads();emit('update:modelValue',value)}
 function reset(){
-  cancelReads();task.value=null;error.value='';notice.value='';recoveryWarning.value='';recoveryId.value='';recoverySettled.value=false;acceptQuality.value=false;scanning.value=false;confirming.value=false;recoveryChecking.value=false;
+  cancelReads();task.value=null;error.value='';notice.value='';recoveryWarning.value='';recoveryId.value='';recoverySettled.value=false;acceptQuality.value=false;scanning.value=false;confirming.value=false;recoveryChecking.value=false;confirmationUnknown.value=false;confirmationUnknownId.value='';
   labels.value=[];labelsLoaded.value=false;labelError.value='';
   clearMappings();
 }
@@ -185,6 +189,7 @@ function applyTask(value:any,expectedId?:string){
   if(!value||typeof value!=='object')throw new Error('导入任务响应格式无效');
   if(!validTask(value,expectedId))throw new Error('导入任务响应身份不一致，已丢弃本次响应');
   task.value=value;
+  if(confirmationUnknown.value&&confirmationUnknownId.value===String(value.task_id||'')){confirmationUnknown.value=false;confirmationUnknownId.value='';}
   if(taskScope.value){
     const scope=JSON.parse(taskScope.value);
     sourceId.value=scope[2];prefix.value=scope[3];recursive.value=scope[4];format.value=scope[5];
@@ -290,7 +295,7 @@ async function startScan(){
   if(running.value||!sourceId.value)return;
   if(recoveryBlocked.value){error.value='原导入任务尚未结束或状态尚待核验，请先核对原任务状态后再开始新的导入。';return;}
   const actor=workspace.actorKey,scopeProject=props.projectId,fromGeneration=generation;
-  scanning.value=true;error.value='';notice.value='';recoveryWarning.value='';task.value=null;acceptQuality.value=false;
+  scanning.value=true;error.value='';notice.value='';recoveryWarning.value='';task.value=null;acceptQuality.value=false;confirmationUnknown.value=false;confirmationUnknownId.value='';
   clearMappings();
   try{
     const source=enabledSources.value.find(row=>row.id===sourceId.value);
@@ -325,15 +330,24 @@ async function confirmImport(){
   const id=String(task.value?.task_id||''),actor=workspace.actorKey,scopeProject=props.projectId,fromGeneration=generation;
   if(!id)return;
   confirming.value=true;error.value='';
+  let sent=false;
   try{
     const label_mapping:Record<string,string>={};
     for(const row of classes.value){const key=String(row.class_id??row.name);const code=String(mapping[key]||'').trim();if(!code||!validLabelCodes.value.has(code))throw new Error(`请为外部类别 ${row.name||key} 选择有效的平台标签`);label_mapping[key]=code}
+    sent=true;
     const updated=await request<any>(`/api/v61/projects/${projectPath()}/storage-imports/${encodeURIComponent(id)}/confirm`,{signal:freshSignal(),method:'POST',body:JSON.stringify({label_mapping,accept_quality_report:acceptQuality.value})});
     if(fromGeneration!==generation||workspace.actorKey!==actor||props.projectId!==scopeProject)return;
     applyTask(updated,id);
     schedule(fromGeneration);
   }catch(cause){
-    if(fromGeneration===generation&&workspace.actorKey===actor&&props.projectId===scopeProject)error.value=(cause as Error).message||String(cause);
+    if(fromGeneration===generation&&workspace.actorKey===actor&&props.projectId===scopeProject){
+      const failure=cause as Error&{httpStatus?:number;outcome?:string};
+      const explicit=typeof failure.httpStatus==='number'&&failure.httpStatus>=400&&failure.httpStatus<500&&failure.httpStatus!==408&&failure.httpStatus!==429;
+      if(sent&&!explicit){
+        confirmationUnknown.value=true;confirmationUnknownId.value=id;
+        error.value=`确认结果待核验：${failure.message||String(cause)}`;
+      }else error.value=failure.message||String(cause);
+    }
   }finally{
     if(fromGeneration===generation&&workspace.actorKey===actor&&props.projectId===scopeProject)confirming.value=false;
   }
