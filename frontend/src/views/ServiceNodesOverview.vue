@@ -204,6 +204,7 @@ onMounted(()=>{loadRotationPending();props.context.signal.addEventListener('abor
  </dl>
  <p v-if="loaded&&nodes.length" class="node-fleet-note">在线与心跳只说明连接证据；中央持久任务与 Agent 上报任务来自不同来源，未合并为精确执行总数；可调度、环境就绪与 GPU 可训练资格需各自的服务端证据，本页不推断。</p>
  <el-alert v-if="error" :title="error" type="error" :closable="false"/>
+ <p v-if="error&&loaded&&nodes.length" class="node-stale-note" role="status">当前显示上次成功读取的节点快照（{{updated||'读取时间未提供'}}）；本次刷新失败，节点列表可能不是最新。</p>
  <el-skeleton v-if="busy&&!loaded" :rows="8" animated/>
  <el-empty v-else-if="!error&&!filtered.length" :description="nodes.length?'没有匹配的服务节点':'暂无已登记的服务节点'"/>
  <div class="node-card-grid" :aria-busy="busy"><ServiceNodeCard v-for="node in filtered" :key="node.node_id" :node="node"/></div>
@@ -216,6 +217,7 @@ onMounted(()=>{loadRotationPending();props.context.signal.addEventListener('abor
 .node-fleet-summary dd{margin:4px 0 0;font-size:20px;font-weight:650;font-variant-numeric:tabular-nums}
 .node-fleet-summary dd.warn{color:var(--el-color-warning)}
 .node-fleet-note{margin:0 0 12px;font-size:12px;color:var(--workspace-muted,#52525b)}
+.node-stale-note{margin:0 0 10px;color:var(--ui-danger);font-size:12px;line-height:1.6}
 .node-hint{margin:2px 0 10px;font-size:12px;line-height:1.6;color:var(--workspace-muted,#52525b)}
 .agent-guide{margin:10px 0 0;padding:12px 14px;border:1px solid var(--workspace-line,#e4e4e7);border-radius:8px;font-size:12px;line-height:1.7;color:var(--workspace-muted,#52525b)}
 .agent-guide summary{cursor:pointer;font-weight:600;color:var(--workspace-text,#18181b)}
