@@ -5,6 +5,7 @@
 
 ## U2 续：存储管理刷新按钮真实loading与宽度稳定（2026-12-23，42.24.614）
 
+- 同批后续（2026-12-23）：`CatalogPreview.vue` 的厂商/芯片“刷新”按钮由disabled-only补共享Refresh图标和`:loading`；真实Chrome延迟只读刷新验证is-loading/disabled、加载前/中宽度差≤1px、恢复enabled且当前厂商保持，`catalog-preview.spec.ts --grep vendor catalog row click` **1 passed（6.3s）**，整套 **5 passed（20.8s）**；证据 `artifacts/test-runs/20261223-v4-u2-catalog-refresh-loading/`；提交 `c623d79c0`。厂商区已单独量测，芯片区共用模板未单独延迟量测；全站其余按钮/视觉仍未穷举。
 - `StorageManagement.vue` 刷新按钮已有Refresh图标，但此前只有disabled无`:loading`；改为`:icon=Refresh :loading=loading :disabled=busy`。暂扣`/api/v61/storage-sources` GET时按钮is-loading+disabled、加载前/中boundingBox宽度差≤1px；放行后恢复enabled，读取共4次。扩展D38用例 **1 passed（3.7s）**；`npm run build --prefix frontend`通过；证据 `artifacts/test-runs/20261223-v4-u2-storage-refresh-loading/final/`；提交 `92068ab8c`。与U2 AI配置刷新loading证据合并，但全站其他disabled-only按钮/视觉仍未穷举。
 
 ## P1-01 质量中心筛选、分页、返回与竞态（2026-12-23，当前版本 42.24.614）

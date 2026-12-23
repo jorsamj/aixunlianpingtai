@@ -1,5 +1,11 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 U2 续：厂商/芯片字典刷新按钮真实loading与宽度稳定（2026-12-23，保持42.24.614）
+
+- `CatalogPreview.vue` 两个共用模板的刷新按钮原仅disabled且无前置图标；补共享Refresh图标并绑定`:loading="view.busy[entity]"`，loading时同槽图标换spinner且disable/宽度稳定，完成后恢复；芯片区无厂商选择的disabled条件保留。未改catalog API/store/权限/写入/检测。
+- **真实Chrome**：扩展catalog vendor用例延迟只读刷新，验证厂商区按钮is-loading/disabled、宽度差≤1px并恢复enabled、当前厂商保持；定向 **1 passed（6.3s）**，整套 **5 passed（20.8s）**；构建通过；证据 `artifacts/test-runs/20261223-v4-u2-catalog-refresh-loading/`；提交 `c623d79c0`。
+- **尚未核实**：芯片区每按钮候选loading未单独延迟测量（同构模板/共用busy），全站其他按钮及独立视觉；未推送。
+
 ## V4 U2 续：存储管理刷新按钮真实loading与宽度稳定（2026-12-23，保持42.24.614）
 
 - `StorageManagement.vue` 原刷新按钮已有Refresh图标但只绑disabled。现改 `:icon=Refresh :loading=loading :disabled=busy`，在途显示 spinner/is-loading且禁用、宽度稳定，完成后恢复。未改存储来源API/错误/权限/写入。真实Chrome暂扣GET验证宽度差≤1px及状态恢复，D38用例 **1 passed（3.7s）**；证据 `artifacts/test-runs/20261223-v4-u2-storage-refresh-loading/final/`；提交 `92068ab8c`。

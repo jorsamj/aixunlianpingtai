@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 U2 续：厂商/芯片字典“刷新”补真实loading与宽度稳定（保持42.24.614）
+
+- **真实缺口**：`CatalogPreview.vue` 厂商目录/芯片型号区各自的“刷新”按钮（在只读预览和正式管理层共用）仅 `:disabled="busy[...]"` 且无前置图标；刷新在途只是变灰，缺按钮级加载反馈。
+- **最小修复**：两个由 `v-for entity` 渲染的按钮统一补共享 `Refresh` 图标和 `:loading="view.busy[entity]"`；仍保留芯片区无当前厂商时的disabled条件。加载时同槽 Refresh→spinner、is-loading+disabled、宽度稳定；完成后恢复并可再次操作。未改catalog store、分页/查询、权限、编辑/检测/删除或写API。
+- **真实Chrome**：扩展 `catalog-preview.spec.ts --grep "vendor catalog row click"`：在既有行点击/按钮隔离/键盘选择之后，以夹具的只读延迟模式点击厂商区“刷新”，断言按钮 `is-loading`、disabled、加载前/中 boundingBox宽度差≤1px；请求结束恢复enabled且当前厂商仍为计算厂商02。定向 **1 passed（6.3s）**；整套该spec **5 passed（20.8s）**；构建通过。证据 `artifacts/test-runs/20261223-v4-u2-catalog-refresh-loading/final/`、`.../full/`；提交 `c623d79c0`。
+- **边界**：仅验证厂商区刷新按钮；芯片区的同构loading由共用模板/同一busy绑定和编译检查覆盖但未单独延迟量测（全量spec回归含芯片路径）；全站其他disabled-only按钮、真实管理写/检测/视觉仍待，U2不关闭；未推送/CI未验。
+
 ## 2026-12-23 · V4 U2 续：存储管理“刷新”补齐真实loading且宽度稳定（保持42.24.614）
 
 - **真实缺口**：`StorageManagement.vue` 刷新按钮已有 `Refresh` 图标，但只绑定 `:disabled="busy||loading"`，没有 `:loading`；列表刷新在途只变灰，不呈现按钮内加载态。与刚修AI模型刷新按钮同类。
