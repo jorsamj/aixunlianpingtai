@@ -9,7 +9,6 @@ import pytest
 
 import deployment_worker as worker
 from platform_core.sophon_runtime import SOPHON_RETENTION_1302, sophon_artifact_retention_verified
-from tests.unit.test_sophon_conversion import _onnx_identity
 
 
 @pytest.mark.parametrize("mode", ["retained", "unsupported-cleanup", "empty-after-cleanup", "stale-npz-cleanup", "simulation-timeout"])
@@ -17,7 +16,14 @@ def test_sophon_cleanup_lifecycle_keeps_original_input_and_only_uses_current_tas
     out = tmp_path / "current-task"
     out.mkdir()
     onnx = out / "fixture.onnx"
-    _onnx_identity(onnx, [1, 3, 32, 32])
+    import onnx as onnx_model
+    from onnx import TensorProto, helper
+    graph = helper.make_graph(
+        [helper.make_node("Identity", ["images"], ["output"])], "retention-fixture",
+        [helper.make_tensor_value_info("images", TensorProto.FLOAT, [1, 3, 32, 32])],
+        [helper.make_tensor_value_info("output", TensorProto.FLOAT, [1, 2, 4])],
+    )
+    onnx_model.save(helper.make_model(graph, opset_imports=[helper.make_opsetid("", 12)], ir_version=7), str(onnx))
     name = "fixture"
     args = ["--quantize", "F16", "--chip", "bm1688", "--model", str(out / f"{name}_bm1688_f16.bmodel")]
     output_name = "output"
