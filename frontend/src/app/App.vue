@@ -217,6 +217,7 @@ const accountProvider=computed(()=>{
   return provider==='local'?'本地账号':provider==='changlian'?'畅联云账号':'已登录';
 });
 const singleProject=computed(()=>!store.checking&&!store.invalidated&&!accessUnavailable.value&&store.projects.length===1&&store.projects[0].id===projectId.value?store.projects[0]:null);
+const pageOwnsTitle=computed(()=>['algorithms','training-tasks','materials','video-tasks'].includes(String(route.name)));
 watch(()=>route.path,()=>{
  if(menus.slice(3).some(group=>group.pages.some(([,page])=>activePage(page))))advanced.value=true;
 },{immediate:true});
@@ -269,7 +270,7 @@ onBeforeUnmount(()=>{
  <WorkspaceNavigation v-if="!immersive" v-model:advanced="advanced" v-model:collapsed="collapsed"
    :project-id="projectId" :version="version" :target="target" :active-page="activePage" :legacy-href="legacyEntryUrl"/>
  <div class="application-main">
-  <header class="app-header" :class="{'app-header-immersive':immersive}">
+  <header class="app-header" :class="{'app-header-immersive':immersive,'app-header-page-title':pageOwnsTitle}">
    <div class="app-page-heading">
     <nav v-if="activeGroup" class="app-crumb" aria-label="当前位置">
      <span>{{activeGroup.name}}</span>
@@ -280,7 +281,7 @@ onBeforeUnmount(()=>{
     </nav>
     <div class="app-title-row">
      <WorkspaceBackButton v-if="primaryBack" :label="primaryBack.label" @click="followBack(primaryBack)"/>
-     <h1 v-if="!['algorithms','training-tasks','materials','video-tasks'].includes(String(route.name))" :title="title">{{ title }}</h1>
+     <h1 v-if="!pageOwnsTitle" :title="title">{{ title }}</h1>
      <div id="workspace-page-actions" class="app-page-actions"></div>
     </div>
    </div>

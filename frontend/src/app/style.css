@@ -69,6 +69,7 @@ button, a { touch-action: manipulation; }
   border-bottom:1px solid var(--ui-border-soft);background:var(--ui-frost);backdrop-filter:blur(var(--ui-blur-popover));
 }
 .app-header-immersive{position:relative;z-index:auto}
+.app-header.app-header-page-title{min-height:40px;padding-block:4px}
 .app-page-heading{min-width:0;overflow-wrap:anywhere}
 .app-title-row{display:flex;align-items:center;flex-wrap:wrap;gap:var(--ui-space-2)}
 .app-title-row h1{min-width:0}

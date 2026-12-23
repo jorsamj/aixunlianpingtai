@@ -911,7 +911,8 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
 <style scoped>
 .material-library{padding-bottom:24px;min-width:0}
 .material-tab-row{display:flex;align-items:flex-end;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:14px 0 10px;padding-bottom:6px;border-bottom:1px solid var(--ui-border-soft)}
-.material-library-heading{display:flex;align-items:center;justify-content:space-between;gap:var(--ui-space-4);margin-block-end:var(--ui-space-4);flex-wrap:wrap}
+.material-library-heading + .material-tab-row{margin-block-start:0}
+.material-library-heading{display:flex;align-items:center;justify-content:space-between;gap:var(--ui-space-4);margin-block-end:var(--ui-space-2);flex-wrap:wrap}
 .material-library-title{min-width:0}
 .material-library-title h1{margin:0;font-size:var(--ui-font-heading);line-height:1.3;font-weight:var(--ui-weight-heading)}
 .material-top-actions{display:flex;align-items:center;gap:8px;margin-inline-start:auto;flex-wrap:wrap;flex:0 0 auto}
