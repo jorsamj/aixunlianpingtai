@@ -3,6 +3,11 @@
 - 分支：`feature/external-algorithm-publishing`；开工 HEAD `0c484f26018bee21e73653710b7ca5986e06c2f4`；当前有效版本 `42.24.614`（保持本轮返修不重复升版）。
 - 状态说明：`IMPLEMENTED` 仅代码落地；`LOCALLY_VERIFIED` 仅当前隔离定向用例；`VISUAL_NOT_VERIFIED` 尚无独立目视签审；`CI_PENDING/CI_PASS` 必须绑定最终完整 SHA；生产、现场、真实硬件均不作为本轮验证。
 
+## P1-02 续：清洗复核请求身份/失败页保护/精确重试（2026-12-23，42.24.614）
+
+- `NativeCleaning.vue`拆开最后成功data与最近request四元身份，首次503独立error+相同page1重试；page2/筛选失败保留旧页但显示上次成功页/本次失败页，重试传实际失败page/review/issue。resultCurrent要求请求/数据/当前视图一致且无loading/error；保留确认、预检删除提交、勾选handler同步拒绝过期结果（保留原disabled）。linkedDelete/已登记计划/未知回执/确认其余通道未动。
+- 真实Chrome新增两具名例：首次503→retry page1→页1选1→page2 503旧页保护/强制解除按钮disabled仍0dialog0mutate→retry page2 success **1 passed（4.0s）**；延迟旧筛选响应晚到不覆盖新筛选，旧任务晚到503不污染新任务 **1 passed（4.5s）**。整套 `native-cleaning.spec.mjs` **4 passed（11.8s）**；构建通过；改前图 `artifacts/test-runs/review-5987879-cleaning-first-fail.png`/`...stale.png`/`...page-fail.png`，改后图 `artifacts/test-runs/20261223-v4-p1-02-result-identity/final/` 三张1440×900；提交 `fe94774fd`。独立目视/缩放/真实后端仍待。
+
 ## U2 续：存储管理刷新按钮真实loading与宽度稳定（2026-12-23，42.24.614）
 
 - 同批补证：`label-management.spec.ts`新增已完成审计任务/问题报告/samples GET暂扣夹具，验证点击“查看样例”时audit-panel aria-busy在samplePending期间true、放行false、dialog可见、samples读取1次；定向 **1 passed（3.8s）**，整套 **6 passed（15.1s）**；仅测试提交 `3ef73a51c`，产品绑定归`e611a4334`；证据 `artifacts/test-runs/20261223-v4-u2-label-audit-sample-aria-busy/`。上轮samplePending仅推导边界已补；仍无实机AT朗读/视觉。

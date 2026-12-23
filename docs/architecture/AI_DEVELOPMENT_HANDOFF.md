@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 P1-02 续：自动清洗复核结果请求身份/精确失败页重试（保持42.24.614）
+
+- **独立复现与根因**：原`resultQuery`同时承担“最后成功”和“请求身份”，`resultPage`只在成功时更新；首次503时`detail`为空使错误/重试整块被隐藏；第二页503时`resultCurrent`仍按旧成功页判真，使保留确认、预检删除、行勾选未暂停；重试固定发page1。GPT改前1440×900证据：`artifacts/test-runs/review-5987879-cleaning-first-fail.png`、`review-5987879-cleaning-stale.png`、`review-5987879-cleaning-page-fail.png`。
+- **最小修复**：`NativeCleaning.vue`分开`resultData`（最后成功`taskId/page/review/issue`）与`resultRequest`（最近实际请求同四元身份）；`loadResult`用捕获的请求身份请求并在成功时归一并记录data/request，失败保留data但request指向实际失败范围。首次失败在详情外部独立显示error与“重试读取第N页”；旧页/旧筛选失败显示role=status旧数据说明（上次成功页 vs 本次请求页），重试传`resultRequest`三元page/review/issue并带task校验，page2精确重试。`resultCurrent`要求data与当前selector/page一致、request与data一致且非loading/非error；`action('keep')`、`prepareDeletion`、`submitDeletion`及新增`toggleDeletion`均同步守卫`resultCurrent`，disabled仍保留。`selectTask`清data/request并递增generation；既有linkedDelete/原计划回执、`acknowledgeRemaining`、readRemovalReceipt未知恢复通道未改。
+- **真实Chrome新增**：`native-cleaning.spec.mjs`新具名第一例 **1 passed（4.0s）**：首次task/page1/review=all 503→独立错误+同身份重试→页1选1张→page2 503→旧页保留并标上次成功1/本次2、旧页actions/checkbox disabled，强制解除disabled触发keep/preflight/checkbox事件仍0 dialog0非GET写入→重试精确page2成功。第二例 **1 passed（4.5s）**：延迟旧`suggested`响应期间快切`failed`并显示新rows→旧响应晚到不覆盖/不出错；task-a旧all请求held后切task-b→释放旧503不污染B状态/error。两例均真实证明失败期间零非GET请求；原删除计划/回执/确认其余/审计例回归。整套 `native-cleaning.spec.mjs` **4 passed（11.8s）**，`npm run build --prefix frontend`通过。改后1440×900截图：`artifacts/test-runs/20261223-v4-p1-02-result-identity/final/native-cleaning-清洗复核结果按实际请求身份重试，旧页失败时暂停依赖结果的操作/after-cleaning-first-fail-1440x900.png`、`after-cleaning-stale-page2-1440x900.png`、`after-cleaning-page2-recovered-1440x900.png`（均实测1440×900字节数分别70840/68769/85473）。提交 `fe94774fd`。
+- **边界**：本条未声称独立目视/缩放/真实后端；改前“page-fail”第三张改前图未在本次测试直接对应，只用同对象同视口的first/stale改前后及page2恢复图。CAS/actor/真实worker删除回执沿用既有隔离真实测试证据；其它cleaning筛选issue_code失败/连续多点快速切换未穷举。
+
 ## 2026-12-23 · V4 U2 补证：标签审计样例samplePending通过aria-busy暴露（保持42.24.614）
 
 - **补证目标**：上一轮区域aria-busy明确标注`samplePending`只由绑定推导未动态量测；本轮补真实Chrome取证，无新增产品代码（产品绑定见`e611a4334`）。

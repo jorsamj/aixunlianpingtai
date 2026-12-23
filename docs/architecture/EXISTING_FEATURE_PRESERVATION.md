@@ -1,5 +1,12 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 P1-02 续：自动清洗复核结果失败与操作guard（2026-12-23，保持42.24.614）
+
+- **发现差异/原缺陷**：首次result503时错误/重试被隐藏在`detail`条件内；page2失败仍按旧成功`resultPage`判current，旧页action未暂停；retry固定page1。GPT三张1440×900改前截图 `artifacts/test-runs/review-5987879-cleaning-first-fail.png`/`...stale.png`/`...page-fail.png`。
+- **保持一致**：拆开`resultData`与`resultRequest`真身份（task/page/review/issue），失败data保留但按实际请求精准retry；首次错误独立可见；旧数据标明上次成功/本次请求页；`resultCurrent`非loading/error且请求=数据=当前selector，一键保留/预检删除/提交删除/行勾选handler同步守卫；原linkedDelete既有计划/回执/未知恢复、确认其余、CAS/actor、真实删除合同未改。
+- **真实Chrome**：首503→同身份重试page1；页1选1→page2 503→旧页保护+强制解除disabled点击仍0dialog0mutate→精确page2重试成功；快速filter切换旧success晚到被丢弃；切换任务后旧503不串错误。整套 **4 passed（11.8s）**；改后三张1440×900截图在 `artifacts/test-runs/20261223-v4-p1-02-result-identity/final/`；提交 `fe94774fd`。
+- **尚未核实**：独立目视/真实125/150缩放/连续多点/issue_code筛选失败未穷举；沿用既有真实后端删除计划与回执证据，不做生产/硬件验收。
+
 ## V4 U2 补证：标签审计样例读取期间aria-busy动态验证（2026-12-23，保持42.24.614）
 
 - 对`e611a4334`的`busy||samplePending`绑定补真实Chrome夹具：已完成审计任务→问题报告→暂扣samples GET；点击查看样例期间面板aria-busy="true"，放行回到"false"，dialog历史样例保持可见，samples读取1次。无产品代码新增。
