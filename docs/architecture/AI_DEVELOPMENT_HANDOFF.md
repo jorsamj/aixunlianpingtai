@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 P0-01 返修：四页本地主标题恢复 h1、候选/基线标题选择器分离（保持42.24.614）
+
+- **实际修复**：`Algorithms.vue`/`TrainingTasks.vue`/`MaterialLibrary.vue`/`VideoTasks.vue` 本地标题 h2→h1，相应 scoped CSS `h2`→`h1`；App 仍对四路由隐藏全局 h1，因此每页唯一 h1。`tests/browser/vue-shell-visual.spec.mjs`: vue-candidate.title=`.algorithm-library-heading h1`，新建独立 `vue-current` 对象并以 `.app-header h1` 兼容旧 baseline，vue-before未改；`experience-r2-real-zoom` action box 测量本地 `.algorithm-library-heading .algorithm-toolbar`。
+- **验证**：`vue-shell-visual` candidate实测1 passed（26.5s）；workflow中`vue-algorithm-library-visual`1 passed（18.8s）；真实 Chrome 125%/150% `experience-r2-real-zoom` 2 passed（14.5s）；npm build通过。证据目录 `artifacts/test-runs/20261223-v4-p0-shell-heading/`、`...-p0-algorithm-visual/`、`...-p0-real-zoom/`。
+- **边界**：仅必要定向；baselineDir旧构建完整视图未本地重跑，交CI/GPT视觉；本轮返修不升版（仍42.24.614），未尝试推送/凭据。接续P1按钮active/主按钮级联→P1弹窗动效→P1训练表布局→P1筛选状态→U5。
+
 ## 2026-12-23 · V4 U4/C26 总览同范围刷新单飞（42.24.614，本地）
 
 - **实际修复**：`Overview.vue` 五个 `load*` 在 `reads.busy.*` 为 true 时直接 return，避免重复调用 useReadScope.run 取消旧请求再发第二份同范围请求；原 URL/错误/旧指标保留与区块独立性不动。

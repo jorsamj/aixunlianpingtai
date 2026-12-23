@@ -1,5 +1,12 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 P0-01 返修：本地页头恢复唯一 h1 与候选/基线选择器分离（2026-12-23，保持42.24.614）
+
+- **保持一致**：不改页面数据、路由、按钮回调/权限、侧栏/项目/账号/刷新退出等全局能力；旧 legacy 与旧构建仍用其 `.app-header h1` 对照。
+- **发现差异并修正**：四页迁移后本地标题为 h2，而 `vue-shell-visual.spec.mjs` 的 `.app-header h1` 不再匹配；同时 `vue-current` 直接复用 candidate 选择器对象会让旧基线被候选改选择器破坏。现在算法/训练/素材/视频本地标题恢复为页面唯一 h1（App 在这些路由不渲染 h1）；候选标题 selector 明确指向 `.algorithm-library-heading h1`，`vue-current` 独立复制且 title 保留 `.app-header h1`，`vue-before` 不动。真实缩放 geometry 的 action box 改测本地 `.algorithm-library-heading .algorithm-toolbar`，不再测量已空的全局槽。
+- **验证**：真实 Chrome `vue-shell-visual.spec.mjs`（candidate，三视口/键盘/导航/项目切换）**1 passed（26.5s）**；`vue-algorithm-library-visual.spec.mjs` workflow具名视觉用例 **1 passed（18.8s）**；`experience-r2-real-zoom --grep "R2 algorithm library remains single-column"` 125%/150% **2 passed（14.5s）**。`npm run build --prefix frontend`通过。证据 `artifacts/test-runs/20261223-v4-p0-shell-heading/`、`...-p0-algorithm-visual/`、`...-p0-real-zoom/`。
+- **边界**：仅定向验证，未在本地重跑全量 workflow；独立视觉/基线目录完整对照未由本模型确认，视觉仍 `VISUAL_NOT_VERIFIED`。本次是同一交付返修，不重复升版。
+
 ## V4 U4/C26：总览局部刷新同范围单飞（2026-12-23，42.24.614）
 
 - **保持一致**：五个区域（概况/近期训练/AI 标注/失败任务/近7天趋势）各自读取仍用原 URL、scope、useReadScope 取消/迟到响应隔离与旧成功内容保留；按钮 loading/disabled、失败恢复与错误语义未改，其他区块与筛选不受影响。

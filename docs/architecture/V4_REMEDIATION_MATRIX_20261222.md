@@ -39,8 +39,8 @@
 | 20 | 正负样本 | PENDING（B1；默认入口变更需确认） |
 | 23 | 人工标注工作区 | PENDING（B1） |
 | 24 | 悬停卡片动作 | **已落地/本地定向通过/CI返修验证/视觉待验**：`MaterialLibrary.vue` 默认隐藏仅在 `@media (hover:hover)`，桌面悬停/焦点/选中显露，触屏无 hover 默认可达；B1提交 `c86cfeca6`，CI 返修 `4ee052b94`。真实 Chrome：`real-material-delete` 3 个失败场景重跑通过（未知响应原计划/503 恢复/存储失败阻止创建）；`experience-r2-material` hover+键盘焦点 1 passed（15.0s）；`vue-material-filter-visual` 带 touch emulation 1 passed（24.0s），`6e6431b49` 又用真实 Input.dispatchTouchEvent 触摸更多按钮验证菜单打开/身份一致/无预览或选择副作用/触摸页标题关闭后恢复，1 passed（21.9s）；默认/悬停/焦点/已选截图与几何存 `artifacts/test-runs/20261222-v4-b1/`，独立目视待验。 |
-| 25 | 按钮全跑顶栏 | PENDING（B/C 共用壳） |
-| 26 | 刷新按钮 | PENDING（B/C 共用控件） |
+| 25 | 按钮全跑顶栏 | **部分落地/本地定向/视觉与全站待验**：42.24.605–614 四样板页将主操作归本地 h1/工具栏（算法库同步+新增、训练任务新建+批量、素材库上传+更多、视频切帧创建），移出全局Teleport，App四路由不再重复h1；P0-01恢复唯一h1并分离candidate/current/before选择器。真实Chrome四页分别通过，vue-shell candidate三视口26.5s、algorithm visual18.8s、真实125/150 zoom14.5s；证据见handoff。其他仍用全局页动作槽的页面/全站视觉未验。 |
+| 26 | 刷新按钮 | **部分实现/本地定向/视觉与全站待验**：总览5区同范围忙时直接return单飞，真实Chrome 1 passed（4.5s）显示snapshot初始1→双click只到2非3，disabled→enabled；Density segment控件选中态与素材真实refresh有回归。其余页局部刷新、图标/可访问名称/失败恢复统一与视觉未全量验，保持未闭合。 |
 | 28 | AI 创建 | PENDING（D） |
 | 29 | 自动清洗 | PENDING（D） |
 | 30 | 标签管理 | PENDING（D） |
