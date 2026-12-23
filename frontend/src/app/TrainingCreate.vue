@@ -254,8 +254,13 @@ const outputLabelScope=computed(()=>JSON.stringify([
 ]));
 const advancedLabels=computed<AdvancedOutputLabel[]>(()=>draft.advancedLabelConfig);
 function applyOutputLabels(config:AdvancedOutputLabel[]){
+  const changed=JSON.stringify(advancedLabels.value)!==JSON.stringify(config);
   transferPreview.value=null;
   draft.advancedLabelConfig=config;
+  if(changed){
+    backgroundConfirmed.value=false;negativePreview.value=null;negativeConfirmed.value=false;poolEvidence.value=null;negativeReceipt.value=[];negativeReceiptKey.value='';
+    diagnosis.value=null;diagnosisSignature.value='';diagnosisSelected.value=[];resolvedExclusion.value=null;exclusionConfirmed.value=false;finalConfirm.value=false;
+  }
 }
 function requireConfirmedOutputLabels(){
   if(advancedLabels.value.length&&!previewMatchesOutputLabels(transferPreview.value,advancedLabels.value)){
