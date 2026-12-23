@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 D37 AI 辅助配置：模型列表刷新失败的陈旧快照标识（保持42.24.614）
+
+- **实际缺口**：`AiConfiguration.vue` 的视觉模型与提示词已成功加载后再次刷新失败时保留旧值（这是必要的可用性行为），但视觉模型区域仅显示通用“模型配置读取失败，请重试。”，没有明示表格仍是上次成功快照。新增 `modelsUpdated` 与 `modelLoadError&&models.length` 的 role=status `.model-load-stale`，包含上次成功时间、本次刷新失败和列表可能不是最新；初读失败（无旧行）不显示该陈旧说明。仅改展示层，不改变模型写合同/权限/API。
+- **真实Chrome验证**：`app-shell.spec.ts --grep "AI configuration marks retained visual model rows stale"` **1 passed（5.3s）**：首读成功模型/模板可见且无陈旧条；刷新503后旧模型仍在并出现 role=status 与两部分说明；恢复200换新快照后旧行、error、陈旧条都清零，模型读取共3次。`npm run build --prefix frontend`通过。证据 `artifacts/test-runs/20261223-v4-d37-ai-config-stale/final/`；提交 `e31f76b7b`。
+- **边界**：只实测视觉模型列表；提示词模板自身的刷新失败陈旧状态未单独改/测；其他 AI 配置操作/独立视觉/缩放/D37整项仍未完成。未推送/CI未验。
+
 ## 2026-12-23 · V4 D31 算力与节点：刷新失败保留快照的陈旧标识（保持42.24.614）
 
 - **实际缺口**：`ServiceNodesOverview.vue` 首次读取失败会清空节点；但已有成功快照时再次刷新收到503/网络失败，旧节点卡与旧概览仍在页面上，只有一条错误 alert 和旧读取时间，没有明示这些事实是上次成功的陈旧快照。关闭/切走页面读取范围由原 signal abort 保持。
