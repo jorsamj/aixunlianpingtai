@@ -113,12 +113,13 @@ function checkView(raw:unknown,requested:number):CheckView{
  let returned:number|null=null;
  if(raw.images!==undefined)returned=countValue(raw.images,'实际返回数量');
  else if(raw.count!==undefined)returned=countValue(raw.count,'实际返回数量');
- const rawLabels=raw.label_images!==undefined?raw.label_images:raw.label_counts;
+ const rawLabels=raw.label_images;
  let labels:CheckLabel[]=[];
  if(rawLabels!==undefined){
   if(!plainRecord(rawLabels))throw new Error('质量检查响应无效：label_images格式错误');
   labels=Object.entries(rawLabels).map(([label,value])=>{
    const count=countValue(value,`${label}覆盖数量`);
+   if(count!==null&&returned!==null&&count>returned)throw new Error(`质量检查响应无效：${label}覆盖图片数不能超过实际返回图片数`);
    return {label,count,rate:count!==null&&returned!==null&&returned>0?`${(count/returned*100).toFixed(1)}%`:'—'};
   });
  }
@@ -165,6 +166,8 @@ const issuesPage=computed(()=>issuesData.value?.key===issuesKey.value?issuesData
 const issuesQuality=computed(()=>quality.value?.key===issuesKey.value?quality.value.view:undefined);
 const chartScores=computed<Record<string, number|null>>(()=>Object.fromEntries((issuesQuality.value?.dimensions||[]).map(item=>[item.label,item.score])));
 const hasValidScore=computed(()=>!!issuesQuality.value?.dimensions.some(item=>item.score!==null));
+const zeroSample=computed(()=>issuesQuality.value?.returned===0);
+const showScoreChart=computed(()=>!zeroSample.value&&hasValidScore.value);
 let checkEpoch=0;
 // Explicit return path for every drill-down. Links only: no sample is moved
 // between splits and no training candidate is created from a Test sample here.
@@ -395,25 +398,37 @@ onMounted(()=>{
           </header>
           <p v-if="reads.busy.check" role="status" class="quality-result-stale">正在重新检查本页；下方保留上次成功结果，并非本次检查结果，可能已过期。</p>
           <p v-else-if="reads.errors.check" role="status" class="quality-result-stale">最近一次检查失败；下方保留上次成功结果，可能已过期，图表与标签覆盖待更新。</p>
-          <div class="quality-overall"><span>综合评分</span><strong>{{ formatScore(issuesQuality.overall) }}</strong><span v-if="issuesQuality.overall!==null"> / 100</span></div>
-          <p class="scope-note">综合评分与维度评分来自服务端本次响应，评分刻度为 0–100。维度分表示本页数据质量，不等同于模型准确率或生产能力。</p>
-          <p v-if="issuesQuality.weights.length" class="scope-note">服务端综合权重：{{ issuesQuality.weights.map(item=>`${item.label} ${item.percent}`).join('、') }}。</p>
-          <h4>维度评分 <small>0–100</small></h4>
-          <p v-if="!hasValidScore" role="status" class="scope-note">服务端未返回有效评分；以下保留缺失标识和服务端原解释，不将缺失值当作 0 分。</p>
-          <QualityCheckChart v-if="hasValidScore" :scores="chartScores"/>
-          <dl v-if="issuesQuality.dimensions.length" class="quality-dimensions">
-            <div v-for="item in issuesQuality.dimensions" :key="item.label">
-              <dt><span>{{ item.label }}</span><strong class="quality-score-value">{{ formatScore(item.score) }}<span v-if="item.score!==null"> / 100</span></strong></dt>
-              <dd v-if="item.explanation">{{ item.explanation }}</dd>
+          <template v-if="zeroSample">
+            <el-alert title="本次没有可评估素材" type="warning" :closable="false">
+              <p role="status">服务端实际返回 0 张图片，不能形成有效质量结论。服务端默认计算结果不等同于有效评分，已隐藏综合评分与维度图表。</p>
+            </el-alert>
+            <details class="quality-zero-raw"><summary>查看服务端默认计算原值（非质量结论）</summary>
+              <p>服务端原始综合值：{{ formatScore(issuesQuality.overall) }} / 100；默认维度值不代表本页质量。</p>
+              <dl v-if="issuesQuality.dimensions.length" class="quality-raw-dimensions"><div v-for="item in issuesQuality.dimensions" :key="item.label"><dt>{{ item.label }}：{{ formatScore(item.score) }}<span v-if="item.score!==null"> / 100</span></dt><dd v-if="item.explanation">{{ item.explanation }}</dd></div></dl>
+              <ul v-if="issuesQuality.suggestions.length"><li v-for="(suggestion,index) in issuesQuality.suggestions" :key="index">{{ suggestion }}</li></ul>
+            </details>
+          </template>
+          <template v-else>
+            <div class="quality-overall"><span>综合评分</span><strong>{{ formatScore(issuesQuality.overall) }}</strong><span v-if="issuesQuality.overall!==null"> / 100</span></div>
+            <p class="scope-note">综合评分与维度评分来自服务端本次响应，评分刻度为 0–100。维度分表示本页数据质量，不等同于模型准确率或生产能力。</p>
+            <p v-if="issuesQuality.weights.length" class="scope-note">服务端综合权重：{{ issuesQuality.weights.map(item=>`${item.label} ${item.percent}`).join('、') }}。</p>
+            <h4>维度评分 <small>0–100</small></h4>
+            <p v-if="!hasValidScore" role="status" class="scope-note">服务端未返回有效评分；以下保留缺失标识和服务端原解释，不将缺失值当作 0 分。</p>
+            <QualityCheckChart v-if="showScoreChart" :scores="chartScores"/>
+            <dl v-if="issuesQuality.dimensions.length" class="quality-dimensions">
+              <div v-for="item in issuesQuality.dimensions" :key="item.label">
+                <dt><span>{{ item.label }}</span><strong class="quality-score-value">{{ formatScore(item.score) }}<span v-if="item.score!==null"> / 100</span></strong></dt>
+                <dd v-if="item.explanation">{{ item.explanation }}</dd>
+              </div>
+            </dl>
+            <p v-else class="scope-note">服务端未提供可解释的评分维度。</p>
+            <div v-if="issuesQuality.suggestions.length" class="quality-suggestions">
+              <h4>服务端建议</h4>
+              <ul><li v-for="(suggestion,index) in issuesQuality.suggestions" :key="index">{{ suggestion }}</li></ul>
             </div>
-          </dl>
-          <p v-else class="scope-note">服务端未提供可解释的评分维度。</p>
-          <div v-if="issuesQuality.suggestions.length" class="quality-suggestions">
-            <h4>服务端建议</h4>
-            <ul><li v-for="(suggestion,index) in issuesQuality.suggestions" :key="index">{{ suggestion }}</li></ul>
-          </div>
+          </template>
           <h4>标签覆盖 <small>覆盖素材数 / 服务端实际返回 {{ formatCount(issuesQuality.returned) }} 张</small></h4>
-          <p v-if="issuesQuality.labelsProvided" class="scope-note">覆盖率仅按服务端实际返回张数作分母；返回 0 张或计数缺失时不计算比例。零覆盖保留为 0.0%。</p>
+          <p v-if="issuesQuality.labelsProvided" class="scope-note">覆盖图片数只取服务端 label_images（同一图片可覆盖多个标签，覆盖数之和可超过实际返回张数）；覆盖率仅按实际返回张数作分母，返回 0 张或计数缺失时不计算比例。零覆盖保留为 0.0%。</p>
           <p v-else class="scope-note">服务端未提供标签覆盖数据。</p>
           <el-table :data="issuesQuality.labels" max-height="280" :empty-text="issuesQuality.labelsProvided?'本次检查没有返回标签记录。':'服务端未提供标签覆盖数据。'">
             <el-table-column prop="label" label="标签" min-width="160"/><el-table-column prop="count" label="覆盖素材数" min-width="120"><template #default="{row}">{{ formatCount(row.count) }}</template></el-table-column><el-table-column prop="rate" label="覆盖率 / 实际返回" min-width="150"/>
@@ -495,4 +510,9 @@ onMounted(()=>{
 .quality-dimensions dd{margin:4px 0 0;color:var(--workspace-muted);font-size:var(--ui-font-secondary);overflow-wrap:anywhere}
 .quality-suggestions ul{margin:6px 0 0;padding-left:20px}
 .quality-suggestions li{overflow-wrap:anywhere}
+.quality-zero-raw{padding:8px 10px;border:1px solid var(--workspace-line);border-radius:var(--ui-radius-control);background:var(--workspace-page)}
+.quality-zero-raw summary{cursor:pointer;font-weight:600}
+.quality-zero-raw p,.quality-zero-raw ul{margin:8px 0 0}
+.quality-raw-dimensions{display:grid;gap:4px;margin-top:8px}
+.quality-raw-dimensions dd{margin:2px 0 6px;color:var(--workspace-muted);font-size:var(--ui-font-secondary)}
 </style>

@@ -127,12 +127,16 @@ test('quality check uses real response contract, is single-flight and marks reta
  writeFileSync(info.outputPath('quality-check-observations.json'),JSON.stringify({clickAttempts:1,requests:checks.map((body,index)=>({index:index+1,image_ids:body.image_ids,max_samples:body.max_samples})),retainedStaleOverall:85.2,recoveredOverall:91.4},null,2));
 });
 
-test('quality check keeps legacy, empty, missing-score and malformed responses distinct and recoverable',async({page})=>{
+test('quality check keeps legacy, empty, missing-score and malformed responses distinct and recoverable',async({page},info)=>{
  let current:()=>({status?:number;json?:unknown})|Promise<{status?:number;json?:unknown}>=()=>({status:500,json:{detail:'unused'}});
  const checks=await qualityApp(page,async(route,index)=>{
   const reply=await current();return route.fulfill(reply.status?{status:reply.status,json:reply.json}:{json:{ok:true,quality:reply.json}});
  });
- const empty={...baseQuality(),images:0,overall_score:0,scores:{'标注完整度':0,'标注有效性':0,'标签均衡度':0,'重复控制':100,'分辨率质量':100,'划分完整度':0},radar:baseQuality().radar.map(item=>({...item,score:['duplicate_control','resolution_quality'].includes(item.key)?100:0,explanation:item.key==='annotation_completeness'?'0/0 张素材包含有效标注':item.explanation})),suggestions:[],label_images:{person:0}};
+ const empty={...baseQuality(),images:0,overall_score:30,annotated_images:0,box_count:0,label_counts:{},scores:{'标注完整度':0,'标注有效性':0,'标签均衡度':0,'重复控制':100,'分辨率质量':100,'划分完整度':0},radar:[
+  {key:'annotation_completeness',score:0,explanation:'0/0 张素材包含有效标注'},{key:'box_validity',score:0,explanation:'有效框 0 个，无效框 0 个'},
+  {key:'label_balance',score:0,explanation:'各标签框数量的最小值与最大值之比'},{key:'duplicate_control',score:100,explanation:'发现 0 张重复素材'},
+  {key:'resolution_quality',score:100,explanation:'0 张低于 640×480'},{key:'split_coverage',score:0,explanation:'训练/试验/评测三类用途覆盖 0 类'},
+ ],suggestions:baseQuality().suggestions,label_images:{person:0}};
  const sequence:Array<()=>{status?:number;json?:unknown}>=[
   ()=>({status:503,json:{detail:'首次检查暂不可用'}}),
   ()=>({json:{count:3,score:72.2,warnings:['旧版提示'],scores:{'覆盖质量':72.2,'未知维度':null},label_images:{person:1,vehicle:0}}}),
@@ -173,9 +177,17 @@ test('quality check keeps legacy, empty, missing-score and malformed responses d
  await expect(result.locator('.el-table__row').filter({hasText:'person'})).toContainText('未提供');
  await check.click();
  await expect(result).toContainText('请求 4 张 · 服务端实际返回 0 张');
- await expect(result.locator('.quality-overall')).toContainText('0.0 / 100');
- await expect(result.locator('.scores')).toBeVisible();
- await expect(result.locator('.scores')).toHaveAttribute('aria-label',/标注完整度 0\.0/);
+ await expect(result.getByRole('alert')).toContainText('本次没有可评估素材');
+ await expect(result).toContainText('服务端默认计算结果不等同于有效评分');
+ await expect(result.locator('.quality-overall')).toHaveCount(0);
+ await expect(result.locator('.scores')).toHaveCount(0);
+ await expect(result.locator('.quality-dimensions')).toHaveCount(0);
+ await expect(result.locator('.quality-zero-raw summary')).toHaveText('查看服务端默认计算原值（非质量结论）');
+ await page.screenshot({path:info.outputPath('quality-zero-sample-warning-1440x900.png'),animations:'disabled'});
+ await result.locator('.quality-zero-raw summary').click();
+ await expect(result.locator('.quality-zero-raw')).toContainText('服务端原始综合值：30.0 / 100');
+ await expect(result.locator('.quality-raw-dimensions')).toContainText('重复控制：100.0 / 100');
+ await page.screenshot({path:info.outputPath('quality-zero-sample-raw-details-1440x900.png'),animations:'disabled'});
  const zeroLabel=result.locator('.el-table__row').filter({hasText:'person'});
  await expect(zeroLabel).toContainText('0');await expect(zeroLabel).toContainText('—');
  await expect(result).toContainText('返回 0 张或计数缺失时不计算比例');
@@ -191,6 +203,59 @@ test('quality check keeps legacy, empty, missing-score and malformed responses d
  expect(checks).toHaveLength(7);
  expect(new Set(checks.map(body=>JSON.stringify(body))).size).toBe(1);
  expect(checks[0]).toEqual({image_ids:['m1','m2','m3','m4'],max_samples:4});
+});
+
+test('quality label coverage uses image counts, allows multi-label totals and rejects abnormal counts',async({page},info)=>{
+ const {label_images,...withoutImages}=baseQuality();
+ const checks=await qualityApp(page,(route,index)=>{
+  if(index===1)return route.fulfill({json:{ok:true,quality:{...baseQuality(),images:1,label_images:{person:1},label_counts:{person:3}}}});
+  if(index===2)return route.fulfill({json:{ok:true,quality:{...baseQuality(),images:1,label_images:{person:1,vehicle:1},label_counts:{person:3,vehicle:1}}}});
+  if(index===3)return route.fulfill({json:{ok:true,quality:{...withoutImages,images:1,label_counts:{person:3}}}});
+  if(index===4)return route.fulfill({json:{ok:true,quality:{...baseQuality(),images:4,label_images:{person:0}}}});
+  if(index===5)return route.fulfill({json:{ok:true,quality:{...baseQuality(),images:1,label_images:{person:2},label_counts:{person:2}}}});
+  if(index===6)return route.fulfill({json:{ok:true,quality:{...baseQuality(),images:4,label_images:{person:-1}}}});
+  return route.fulfill({json:{ok:true,quality:baseQuality()}});
+ });
+ await page.setViewportSize({width:1440,height:900});
+ await page.goto('/app/#/projects/p/quality?tab=issues&quality_status=all');
+ const check=page.getByRole('button',{name:'检查本页素材',exact:true});
+ const result=page.getByRole('region',{name:'本页质量检查结果'});
+ await expect(page.getByRole('row').filter({hasText:'quality-1.bmp'})).toBeVisible();
+ await check.click();
+ await expect(result).toContainText('请求 4 张 · 服务端实际返回 1 张');
+ const cells=async(label:string)=>(await result.locator('.el-table__row').filter({hasText:label}).locator('td').allTextContents()).map(text=>text.trim());
+ expect(await cells('person')).toEqual(['person','1','100.0%']);
+ await expect(result).not.toContainText('300.0%');
+ await expect(result).toContainText('覆盖图片数只取服务端 label_images');
+ await page.screenshot({path:info.outputPath('quality-label-single-image-multibox-1440x900.png'),animations:'disabled'});
+ await check.click();
+ await expect(result.locator('.el-table__row')).toHaveCount(2);
+ expect(await cells('person')).toEqual(['person','1','100.0%']);
+ expect(await cells('vehicle')).toEqual(['vehicle','1','100.0%']);
+ await page.screenshot({path:info.outputPath('quality-label-single-image-multilabel-1440x900.png'),animations:'disabled'});
+ await check.click();
+ await expect(result).toContainText('服务端实际返回 1 张');
+ await expect(result.locator('.el-table__row')).toHaveCount(0);
+ await expect(result.locator('.el-table__empty-block')).toContainText('服务端未提供标签覆盖数据。');
+ await expect(result).not.toContainText('person');
+ await expect(result).not.toContainText('300.0%');
+ await check.click();
+ await expect(result.locator('.el-table__row').filter({hasText:'person'})).toHaveCount(1);
+ expect(await cells('person')).toEqual(['person','0','0.0%']);
+ await check.click();
+ await expect(page.getByRole('alert').filter({hasText:'质量检查响应无效：person覆盖图片数不能超过实际返回图片数'})).toBeVisible();
+ await expect(result.locator('.quality-result-stale')).toContainText('最近一次检查失败');
+ expect(await cells('person')).toEqual(['person','0','0.0%']);
+ await page.getByRole('button',{name:'重试本页检查',exact:true}).click();
+ await expect(page.getByRole('alert').filter({hasText:'质量检查响应无效：person覆盖数量不是非负整数'})).toBeVisible();
+ expect(await cells('person')).toEqual(['person','0','0.0%']);
+ await page.getByRole('button',{name:'重试本页检查',exact:true}).click();
+ await expect(result.locator('.quality-overall')).toContainText('85.2 / 100');
+ expect(await cells('person')).toEqual(['person','2','50.0%']);
+ await expect(result.locator('.quality-result-stale')).toHaveCount(0);
+ await expect(page.locator('.quality-centre .el-alert--error')).toHaveCount(0);
+ expect(checks).toHaveLength(7);
+ expect(checks.every(body=>JSON.stringify(body)===JSON.stringify({image_ids:['m1','m2','m3','m4'],max_samples:4}))).toBe(true);
 });
 
 test('quality check late project-A responses cannot overwrite project B or a newer A check',async({page},info)=>{
