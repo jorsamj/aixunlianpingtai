@@ -1189,8 +1189,9 @@ test('AI configuration marks retained visual model rows stale after refresh fail
 
 test('storage management marks retained sources stale on failed refresh and clears the read error after recovery',async({page})=>{
  await assets(page);
- let readSources=0,fail=false,holdNextSource=false;
+ let readSources=0,fail=false,holdNextSource=false,artifactReads=0,holdArtifact=false,artifactHeld=false;
  let releaseHeldSource:(()=>void)|undefined;
+ let releaseArtifact:(()=>void)|undefined;
  let current={id:'local-stale',name:'上次成功的存储源',type:'local',config:{root:'/data/stale'},enabled:true,is_default:false,secret_configured:false,health_status:'HEALTHY',last_checked_at:'2026-12-22T01:00:00Z'};
  await page.route('**/api/**',async route=>{
   const path=new URL(route.request().url()).pathname;
@@ -1206,7 +1207,11 @@ test('storage management marks retained sources stale on failed refresh and clea
    return fail?route.fulfill({status:503,json:{detail:'存储源暂不可用'}}):route.fulfill({json:{items:[current]}});
   }
   if(path==='/api/v62/projects/p/storage/lifecycle-summary')return route.fulfill({json:{ok:true,project_id:'p',metrics:{}}});
-  if(path==='/api/v64/model-artifacts/config')return route.fulfill({json:{ok:true,config:{}}});
+  if(path==='/api/v64/model-artifacts/config'){
+   artifactReads++;
+   if(holdArtifact){holdArtifact=false;artifactHeld=true;await new Promise<void>(resolve=>{releaseArtifact=resolve})}
+   return route.fulfill({json:{ok:true,config:{}}});
+  }
   return route.fulfill({status:404,json:{detail:'unhandled fixture request '+path}});
  });
  await page.goto('/app/#/projects/p/storage');
@@ -1242,6 +1247,20 @@ test('storage management marks retained sources stale on failed refresh and clea
  await expect(refreshSources).not.toHaveClass(/is-loading/);
  await expect(refreshSources).toBeEnabled();
  expect(readSources).toBe(4);
+ await page.getByRole('button',{name:'产物归档',exact:true}).click();
+ const refreshArtifact=page.getByRole('button',{name:'刷新归档配置',exact:true});
+ const beforeArtifactLoading=await refreshArtifact.boundingBox();
+ holdArtifact=true;
+ await refreshArtifact.click();
+ await expect(refreshArtifact).toHaveClass(/is-loading/);
+ await expect(refreshArtifact).toBeDisabled();
+ const duringArtifactLoading=await refreshArtifact.boundingBox();
+ expect(beforeArtifactLoading&&duringArtifactLoading&&Math.abs(duringArtifactLoading.width-beforeArtifactLoading.width)).toBeLessThanOrEqual(1);
+ await expect.poll(()=>artifactHeld).toBe(true);
+ releaseArtifact?.();
+ await expect(refreshArtifact).not.toHaveClass(/is-loading/);
+ await expect(refreshArtifact).toBeEnabled();
+ expect(artifactReads).toBe(2);
 });
 
 test('conversion environment marks retained resources stale after failed refresh and recovers actions',async({page})=>{

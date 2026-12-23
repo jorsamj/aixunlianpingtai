@@ -71,6 +71,7 @@ interface ArtifactStorageSummary {
 const sampled = ref<LifecycleSummary>();
 const artifacts = ref<ArtifactStorageSummary>();
 const artifactsError = ref('');
+const artifactsLoading = ref(false);
 const lifecycleLabels = {
   original_index_logical_bytes: '原素材索引逻辑量',
   gt_index_logical_bytes: 'GT 索引逻辑量',
@@ -296,6 +297,8 @@ async function readUsage() {
   }
 }
 async function readArtifactStorage() {
+  if (artifactsLoading.value) return;
+  artifactsLoading.value = true;
   artifactsError.value = '';
   try {
     const data = await request<ArtifactStorageSummary>('/api/v64/model-artifacts/config', {signal: scope.signal});
@@ -303,6 +306,8 @@ async function readArtifactStorage() {
     artifacts.value = data;
   } catch (cause) {
     if (!scope.signal.aborted) artifactsError.value = storageError(cause, '读取算法产物归档配置失败');
+  } finally {
+    artifactsLoading.value = false;
   }
 }
 async function readDiagnostics() {
@@ -391,7 +396,7 @@ onUnmounted(() => { scope.abort(); clearCredentials(); });
     </section>
     <section class="version-panel" :data-section-active="currentSection==='archive'" aria-label="算法产物归档">
       <header><div><h2>算法产物归档</h2><h3>训练模型及转换结果</h3></div>
-        <div><el-button @click="readArtifactStorage">刷新归档配置</el-button>
+        <div><el-button :icon="Refresh" :loading="artifactsLoading" @click="readArtifactStorage">刷新归档配置</el-button>
           </div>
       </header>
       <el-alert v-if="artifactsError" :title="artifactsError" type="error" :closable="false"/>
