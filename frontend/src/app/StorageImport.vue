@@ -211,7 +211,9 @@ function applyTask(value:any,expectedId?:string){
   const nextStatus=String(value.status||'').toUpperCase();
   if(nextStatus==='SUCCEEDED'||nextStatus==='PARTIAL_SUCCESS'){
     const imported=Number((value.result as Record<string,any>|undefined)?.imported);
-    notice.value=`素材索引已建立：${Number.isFinite(imported)&&imported>=0?imported:0} 条`;
+    notice.value=Number.isFinite(imported)&&imported>=0
+      ?`素材索引已建立：${imported} 条`
+      :'导入任务已结束；服务端未提供导入数量，请从素材列表核对实际结果。';
     emit('imported');
   }
 }
