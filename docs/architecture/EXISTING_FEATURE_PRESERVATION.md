@@ -1,5 +1,11 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 U2 续：AI任务列表region aria-busy加载语义（2026-12-23，保持42.24.614）
+
+- `AiTasks.vue`根region绑定`:aria-busy="reads.busy.tasks"`，只反映列表读取，不与详情轮询/手动loading混用；未改v60 reader/cursor/status/身份/详情/动作合同。
+- **真实Chrome**：暂扣tasks GET期间按钮is-loading/disabled且region aria-busy="true"，放行恢复enabled后"false"，空列表保持；定向 **1 passed（3.8s）**，整套 **4 passed（10.1s）**；构建通过；证据 `artifacts/test-runs/20261223-v4-u2-ai-tasks-aria-busy/`；提交 `f53cdfd8e`。
+- **尚未核实**：详情/动作区域aria-busy、其它区域/实机AT/视觉；未推送。
+
 ## V4 U2 续：训练日志region aria-busy加载语义（2026-12-23，保持42.24.614）
 
 - `TrainingTasks.vue`日志section绑定`:aria-busy="reads.busy.log"`，复用真实读取态；未改日志API/旧内容保留/错误重读合同。

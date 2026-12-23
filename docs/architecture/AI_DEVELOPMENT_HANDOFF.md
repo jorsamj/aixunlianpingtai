@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 U2 续：AI任务列表region增加aria-busy（保持42.24.614）
+
+- **真实缺口**：`AiTasks.vue`列表已有刷新按钮spinner与表格v-loading，但根`<section class="ai-tasks" aria-label="AI 标注任务">`无区域级`aria-busy`。
+- **最小修复**：根region只绑定`:aria-busy="reads.busy.tasks"`（列表真实读取态），不与详情轮询/手动刷新状态混用；不改v60 reader、cursor/status、身份拒绝、详情或动作合同。
+- **真实Chrome**：扩展 `native-ai-tasks.spec.ts --grep "rejects foreign project rows"`：暂扣下一次tasks GET、点击刷新任务列表后按钮is-loading/disabled且“AI 标注任务”region `aria-busy="true"`；放行成功/enabled后region `"false"`，空列表保持；原详情手动loading/自动轮询隔离仍过。定向 **1 passed（3.8s）**，整套 `native-ai-tasks.spec.ts` **4 passed（10.1s）**；构建通过。证据 `artifacts/test-runs/20261223-v4-u2-ai-tasks-aria-busy/final/`、`.../full/`；提交 `f53cdfd8e`。
+- **边界**：根region只反映列表busy；详情对话框/动作的状态无单独区域aria-busy验证；其它区域/实机AT朗读/独立视觉未验，U2不关闭；未推送/CI未验。
+
 ## 2026-12-23 · V4 U2 续：训练日志region增加aria-busy（保持42.24.614）
 
 - **真实缺口**：`TrainingTasks.vue`训练日志已有刷新按钮spinner/inline“正在加载日志”，但日志`<section aria-label="训练日志">`没有区域级`aria-busy`。
