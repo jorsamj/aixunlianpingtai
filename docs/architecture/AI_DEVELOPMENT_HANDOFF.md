@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 D29 续：清洗标注质量审计读取失败恢复与翻页陈旧防护（保持42.24.614）
+
+- **真实缺口**：`NativeCleaning.vue.loadAudit` 出错走共享 `reportError` 写 `error`，重试成功从不清理共享错误；已有审计翻到新页若失败仍显示旧页数据却无“上次成功”标识，且没有按原请求页重试的入口。
+- **最小修复**：新增独立 `auditError`/`auditRequestedPage`。`loadAudit` 开始时清审计错误并记请求页；失败只写auditError，成功换audit/auditPage并清错。模板新增独立alert、`auditError&&audit` 的role=status“当前显示上次成功读取的标注质量审计（第{{auditPage}}页）；本次读取失败，审计结果可能不是最新。”及“重试读取标注审计”按钮（使用实际失败请求页，而非上一次成功页）；加载中显示“正在读取标注质量审计…”。`selectTask`清审计状态；generation仍防旧响应。未改审计API、审批/删除/结果筛选。
+- **真实Chrome**：`native-cleaning.spec.mjs --grep "清洗剔除先登记原删除计划"` **1 passed（8.7s）**：切到标注质量tab时第一次503→独立alert，原“读取标注审计”重试成功显示2已标注/21复核/3警告且alert消失；切第2页再503→旧audit-image仍可见、role=status陈指标识第1页失败、原页保留；失败解除点“重试读取标注审计”→请求精确为page2并成功，陈旧条/alert消失；audit请求队列为 [1,1,2,2]。整套 native-cleaning **2 passed（10.8s）**；构建通过。证据 `artifacts/test-runs/20261223-v4-d29-cleaning-audit-stale/final/`、`.../full/`；提交 `9765978fe`。
+- **边界**：审计只对读取失败/翻页/retry做隔离夹具验证；审计质量问题细节/长清单、独立视觉/缩放、真实worker其他状态未验；D29整项不关闭，未推送/CI未验。
+
 ## 2026-12-23 · V4 D29 续：清洗复核筛选失败保留旧结果时标记陈旧并暂停动作（保持42.24.614）
 
 - **真实缺陷**：`NativeCleaning.vue` 的 `loadResult` 带 generation/身份防迟到，但切换 `resultFilter`/`issueFilter` 后新请求失败仍留上一筛选的 `detail.result`，筛选器已显示新值，旧行上的勾选/预检删除仍可操作；没有成功请求身份或重试当前范围入口。
