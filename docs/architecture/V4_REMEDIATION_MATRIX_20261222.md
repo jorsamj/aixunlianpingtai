@@ -3,6 +3,10 @@
 - 分支：`feature/external-algorithm-publishing`；开工 HEAD `0c484f26018bee21e73653710b7ca5986e06c2f4`；当前有效版本 `42.24.614`（保持本轮返修不重复升版）。
 - 状态说明：`IMPLEMENTED` 仅代码落地；`LOCALLY_VERIFIED` 仅当前隔离定向用例；`VISUAL_NOT_VERIFIED` 尚无独立目视签审；`CI_PENDING/CI_PASS` 必须绑定最终完整 SHA；生产、现场、真实硬件均不作为本轮验证。
 
+## P1-14（部分）：提示词预览失效（2026-12-24，42.24.614）
+
+- **LOCALLY_VERIFIED子项**：`AiPromptSettings.vue`渲染预览绑定previewEpoch+prompt/labels签名；编辑prompt/labels立即清预览，旧响应仅签名/epoch当前才应用，预览进行中原busy输入disabled保持。真实Chrome `ai-prompt-library.spec.ts` **2 passed4.6s**（含原版本/删除回归）；build通过；提交`a6591884a`。**未完成**：模板新增响应丢失幂等创建/待核验、编辑删除未知回执、API/后端幂等身份均待；不把本子项当整项完成。
+
 ## P1-10：训练背景确认身份绑定（本轮阻断/未提交，HEAD未含修复）
 
 - **INCOMPLETE/BLOCKED（非完成）**：已确认背景确认false board缺口；试接`trainingAdmissionIdentity`后合法frozen流程Chrome被挡“请明确确认冻结训练范围的后台核验”、POST0而非1。未提交试接全部restore，rebuild后原frozen用例1 passed5.4s。需先细审计inspect/选择异步时序或用显式稳定selection token，不得把此试接当修复；原缺陷仍保留。

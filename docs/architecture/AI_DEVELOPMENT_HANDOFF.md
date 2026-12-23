@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-24 · V4 P1-14（部分）：提示词渲染预览随编辑失效（42.24.614；未知创建幂等仍待）
+
+- **已修复子项**：`AiPromptSettings.vue`原`preview`仅在edit()/新预览开始时清空，修改提示词或标签后旧渲染仍显示；在途响应也可能覆盖新输入。现增`previewEpoch`与prompt+labels签名：watch提示词/标签文本即清preview并递增epoch；edit也失效；renderPreview捕获epoch/signature，响应仅仍匹配当前输入才写preview。预览请求期间沿用原busy表单disabled，不允许多写；不清除其他状态、不改API/render后端。
+- **真实Chrome（ai-prompt-library.spec.ts）**：**2 passed4.6s**。原模板版本回读/活动引用删除409回归1例；新例preview暂扣时预览按钮/提示词输入disabled且POST1，放行显示原person预览→改prompt/labels为vehicle后预览区域立即消失→再次预览显示FRESH VEHICLE→再改prompt清空→重新预览→改labels再次清空，总POST3且无旧STALE覆盖当前。build通过；提交`a6591884a`。未独立目视。
+- **P1-14仍未完成**：新增模板POST响应丢失/Failed to fetch后的防重复创建、原request_id/服务端幂等身份、未知回执待核验、编辑/删除未知回执同类检查未实施；未改`ai-configuration.ts`/`ai_configuration_service.py`。本轮不能报P1-14整项完成。
+
 ## 2026-12-24 · V4 P1-10：背景确认身份绑定的原子试接被兼容性阻断（未提交，保持HEAD基线）
 
 - **已定位缺口**：`TrainingCreate.vue`的`backgroundConfirmed`普通ref未绑定训练范围身份，切换正/负样本、冻结引用、标签/ZIP/排除后旧true可能继续传给`training-api.submitNativeTraining`；`negativePreview/negativeConfirmed/poolEvidence/diagnosis/exclusion/finalConfirm`亦有跨范围残留风险。计划是让确认绑定仅含材料/准入身份的canonical key（排除config/priority/resource等普通训练参数）并在最终submit/API复核。

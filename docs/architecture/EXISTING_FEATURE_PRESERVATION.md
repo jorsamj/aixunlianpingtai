@@ -1,5 +1,10 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 P1-14（部分）：提示词预览与输入一致（2026-12-24，保持42.24.614）
+
+- **发现差异/修复**：原提示词渲染preview编辑prompt/labels后仍保留旧结果。现`AiPromptSettings.vue`watch提示词/标签立即清预览，previewEpoch+signature仅允许当前请求响应应用；保留busy preview期间表单disabled及原渲染API。真实Chrome2 passed4.6s（含原读回/删除）；提交`a6591884a`。
+- **未完成/边界**：新增模板POST lost-response重试不同ID、edit/delete未知回执待核验及后端幂等合同未实施，`ai-configuration.ts`/服务层未改；P1-14不完整。未独立目视。
+
 ## V4 P1-10：背景确认身份绑定试接被阻断（2026-12-24，未生效）
 
 - **发现差异**：原背景确认boolean未与训练范围身份绑定，有旧确认沿用风险。试接canonical身份+A PI复核时既有合法frozen流程被新门禁错误挡住（提示需要背景确认、实际未POST）。已全部撤回未提交修改并rebuild，frozen回归恢复1 passed5.4s。该风险仍未修复；后续需稳定显式选择token/细审计响应式时序后再实施。
