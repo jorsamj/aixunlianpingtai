@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-24 · V4 P1-10：背景确认身份绑定的原子试接被兼容性阻断（未提交，保持HEAD基线）
+
+- **已定位缺口**：`TrainingCreate.vue`的`backgroundConfirmed`普通ref未绑定训练范围身份，切换正/负样本、冻结引用、标签/ZIP/排除后旧true可能继续传给`training-api.submitNativeTraining`；`negativePreview/negativeConfirmed/poolEvidence/diagnosis/exclusion/finalConfirm`亦有跨范围残留风险。计划是让确认绑定仅含材料/准入身份的canonical key（排除config/priority/resource等普通训练参数）并在最终submit/API复核。
+- **试接与具体阻断**：曾加入`trainingAdmissionIdentity()`并绑定双处背景checkbox/最终submit，但真实Chrome `tests/native-training.spec.ts --grep "native training: frozen"`出现**合法已确认冻结范围提交被阻**：界面仍显示“请明确确认冻结训练范围的后台核验”，POST保持0（应1）。即使缩窄身份仅到稳定成员/引用字段并让inspect重新锚定仍未消除，说明变更/确认时序尚需更细审计。按不破坏既有主路径原则，**这两份源文件的所有未提交试接已`git restore`撤回**，重新build；恢复后同一frozen用例 **1 passed5.4s**。本轮没有P1-10代码提交，也不能宣称开始的部分已生效。
+- **下一步**：先给现有`native-training.spec.ts:531-533/695-697`冻结成功路径加显式观察（身份值、确认key、何时清空），或把确认引到独立稳定的材料选择version/token由所有选择mutator显式发出，而不是从响应式对象临时序列化；覆盖加公共负样本2→3、排除/标签/算法/fixedZIP实质变化失效，以及优先级/config/resource变化不清；再实施或另案。现HEAD无P1-10 changes。
+
 ## 2026-12-24 · V4 P1-12：训练策略保存/刷新竞争与失败分级（42.24.614）
 
 - **根因**：`TrainingPresets.vue`的PUT在途只置`saving`但刷新未禁用、`load`未检查`saving`，恢复默认仅禁busy；输入仅禁`!canEdit||saving`。因此PUT暂扣时可刷新GET旧revision覆盖rev4草稿却保留旧成功提示，也可改草稿/恢复默认。普通刷新直接覆盖dirty草稿无确认。409只按message设conflict仍可继续用旧expected_revision提交；503/断网与403未区分，未知写可盲目重试。`load`开始虽清canEdit但缺请求代际，迟到响应可覆盖新状态。

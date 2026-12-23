@@ -3,6 +3,10 @@
 - 分支：`feature/external-algorithm-publishing`；开工 HEAD `0c484f26018bee21e73653710b7ca5986e06c2f4`；当前有效版本 `42.24.614`（保持本轮返修不重复升版）。
 - 状态说明：`IMPLEMENTED` 仅代码落地；`LOCALLY_VERIFIED` 仅当前隔离定向用例；`VISUAL_NOT_VERIFIED` 尚无独立目视签审；`CI_PENDING/CI_PASS` 必须绑定最终完整 SHA；生产、现场、真实硬件均不作为本轮验证。
 
+## P1-10：训练背景确认身份绑定（本轮阻断/未提交，HEAD未含修复）
+
+- **INCOMPLETE/BLOCKED（非完成）**：已确认背景确认false board缺口；试接`trainingAdmissionIdentity`后合法frozen流程Chrome被挡“请明确确认冻结训练范围的后台核验”、POST0而非1。未提交试接全部restore，rebuild后原frozen用例1 passed5.4s。需先细审计inspect/选择异步时序或用显式稳定selection token，不得把此试接当修复；原缺陷仍保留。
+
 ## P1-12：训练策略保存/刷新竞争与403/409/未知结果（2026-12-24，42.24.614）
 
 - **LOCALLY_VERIFIED**：`TrainingPresets.vue`操作epoch+保存token；PUT暂扣锁按钮/输入；成功回执递增revision并显示绑定版本提示；旧GET较旧revision忽略且恢复权限/提示元数据；dirty普通刷新confirm，取消保草稿，接受重读；加载失败撤旧写权限；403撤canEdit、409 conflict禁旧expected_revision重存并待重读new revision；503/network未知冻结写、不自动重试、确认重读后按新revision保存。未改后端/API。新`training-presets-races.spec.ts` **7 passed9.4s**；原config+precision **6 passed12.4s**；build通过；提交`9b8a4251e`。未真实训练；408/429/400/422未逐项Chrome；P1-10/13/14仍待。
