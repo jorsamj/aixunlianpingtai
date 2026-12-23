@@ -1,5 +1,17 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 B1 正式人工标注：输入快捷键防误删、换类与图片失败隔离（保持42.24.614，仅测试）
+
+- **结果**：未改业务源码；新增真实Chrome+隔离真实后端用例 `material-workflows.spec.mjs --grep "Vue formal annotation guards input shortcuts"` **1 passed（13.5s）**。证明输入框聚焦时 Backspace/Delete 只改“搜索绘制标签”文本（person→perso→erso），已选框保持1、1秒内0次POST；清空搜索后点车辆，所选标签 aria-pressed=true，画新框自动保存 POST 的 boxes 含 person 与 vehicle 且 vehicle.class_id=1，服务端/DOM两框。输入框再次 Delete 不误删。焦点离开输入按键盘 Delete 只删第2框，POST剩下person、DOM1框。通过 route 让下一张原图 content 返回404，切图后旧形状0且对象0、明确显示“原图读取失败，请重新载入。”；解除失败并重新载入，下一张为空画布0形状，返回上一张恢复person框1个（无串图）。
+- **证据**：`artifacts/test-runs/20261223-v4-b1-formal-annotation/final/`（换类两框、失败无旧框截图）；提交 `a183779c2`。此前真实 Chrome 自动保存/并发冲突/未知回执/最后框删除/选中队列→正式标注→返回证据仍有效（本轮无生产源码改动，未重跑）。独立视觉、真实125/150缩放、硬件未验。
+
+## 2026-12-23 · V4 U3/U5 弹层：真实层级切换、Esc 顶层与滚动锁恢复（保持42.24.614）
+
+- **真实根因**：①算法详情→更多操作→基本编辑，Active layer 原来把详情当 exclusive dialog 关掉；从下拉打开菜单时 popper 焦点层先暂停了详情 focus trap，编辑器结束重开详情时沿用了 paused 状态，真实 Chrome 中再按 Esc `defaultPrevented=false` 且详情仍可见。②详情在关门动画尚未结束时重新打开（真实 Enter 落在已恢复焦点的标题链接），Element Plus lockscreen 的 cleanup 记 `withoutHiddenClass=false`，最终关闭后 `body.el-popup-parent--hidden` 仍留在5秒以上（可能锁死页面滚动）。
+- **最小修复**：`Algorithms.vue` 详情 dialog 的 modelValue 包含 `algorithm-editor`，编辑器成为真实上层、详情保持挂载/可见；关闭编辑器由下层 focus trap resume。`edit()` 将实际“更多操作”触发按钮作为返回目标并传 preferred 给 `rememberLayerFocus`（详情层和卡片层均能取到）。`App.vue` 在 `animationend/transitionend` 后240ms检查，如果 body 仍有旧锁且当前**不存在任何可见 `.el-overlay`**，才移除 `el-popup-parent--hidden` 并清掉内联 width；有真实弹层/正在退场层时不解除。未改API/权限/内容。
+- **真实Chrome验证**：`app-shell.spec.ts --grep "algorithm detail dialog survives interrupted transitions"` **1 passed（10.1s）**：刚进入对话框即对 Esc（等待 enter-active+50ms）能关且释放锁；连续3轮开关后焦点回标题；Esc 后在 `.dialog-fade-leave-active` 存在时用标题 Enter 重开成功；More→基本编辑等待250ms后两 overlay 仍可见（editor z-index>detail）、body锁true；Esc只关编辑器、详情可见、overlay1、锁仍true；焦点精确回到详情内“更多操作：隔离算法”按钮；再Esc关详情、标题获焦、overlay0、`el-popup-parent--hidden` false；reduced-motion 下 enter animation 时长 `1e-05s` 且同样关闭/解锁。保存的 `algorithm-dialog-layer-events.json` 记录实际 `modal-fade-in/dialog-fade-in 0.2s`、`*-out 0.14s` 各7次及 reopenDuringLeave=true、focusAfterNestedClose 等。截图与事件在 `artifacts/test-runs/20261223-v4-u3-dialog-layer/final7/`。关联真实Chrome回归：algorithm cards keep... / independent cards canonical CRUD... / unknown algorithm writes... **3 passed（18.0s）**；前端构建通过。提交 `0492b064b`、`dbf986476`。
+- **边界**：本轮是实际双层 Dialog 的交互动效/焦点/锁；真实任务详情使用 el-dialog 而非 el-drawer，未把它们混称。未做全站各页面连续弹层穷举/真实硬件/独立视觉；总体 U5、弹窗独立视觉仍 `VISUAL_NOT_VERIFIED`，CI未验/未推送。
+
 ## 2026-12-23 · V4 P1-05 素材卡悬停/选中/多选/清空几何稳定（保持42.24.614）
 
 - **真实复现（12张隔离夹具，1440×900真实Chrome）**：修前默认目标卡228.48高→选中240.47（+11.98），状态行下移12、文件名盒宽204.39→101.89（-102.5）、操作组位置偏移6/宽102.5→96.5；同 grid 邻卡 unselected 也由228.48被拉到240.47，下一行整体下移，多选跨行累计下移。根因：`MaterialLibrary.vue` 桌面 `.material-card-actions` 用 absolute 隐藏、`.is-selected` 改回文档流 static，且操作组实高36大于原 `.material-card-head`24。修复前几何 JSON `artifacts/test-runs/20261223-v4-p1-05-material-card/probe/.../material-card-state-geometry.json`。

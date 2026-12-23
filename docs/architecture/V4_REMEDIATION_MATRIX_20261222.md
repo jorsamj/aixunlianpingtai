@@ -42,6 +42,17 @@
 - **验证**：真实Chrome新用例 **1 passed（17.5s）**：默认/悬停/移出/焦点/选中/多选/取消一张/清空/无hover选择清除，所有卡、图、文件名、状态行、动作、check、邻卡与grid尺寸最大差 **0px**，根/容器无横溢出；截图7张与state/touch JSON在 `artifacts/test-runs/20261223-v4-p1-05-material-card/final-verified/`。关联回归真实Chrome：`final material library...` **1 passed（22.3s）**、R2 material formal **1 passed（14.6s）**、native selection invert **1 passed（9.6s）**、real-material-delete三场景 **3 passed（49.1s）**；`npm run build --prefix frontend`通过。
 - **缺口**：无修前同场景截图（仅存probe几何JSON）；无独立目视；未另测真实125/150 zoom或真实触屏；未推送/CI未验。
 
+## B1 正式人工标注输入快捷键/类别/失败隔离补证（2026-12-23，仅测试）
+
+- **状态**：`LOCALLY_VERIFIED` / `VISUAL_NOT_VERIFIED` / `CI_NOT_VERIFIED`；提交 `a183779c2`，未改业务代码。
+- **验证**：真实Chrome+隔离真实后端 **1 passed（13.5s）**；输入框聚焦 Backspace/Delete 仅编辑搜索文本，不删已选框/1秒内0POST；切换到vehicle后自动保存 POST 中 vehicle.class_id=1且DOM/服务端2框；离输入用键盘 Delete 只删选中框；下一张原图404时旧形状/对象清零、错误提示可见；恢复重新载入后空画布不串上一张，返回上一张恢复person单框。截图 `artifacts/test-runs/20261223-v4-b1-formal-annotation/final/`。既有自动保存/冲突/未知回执/返回原队列证据仍有效，不重跑；B1整组仍未独立目视签收。
+
+## U3/U5 弹窗层切换、Esc只关顶层、焦点与滚动锁恢复（2026-12-23）
+
+- **状态**：`LOCALLY_VERIFIED` / `VISUAL_NOT_VERIFIED` / `CI_NOT_VERIFIED`；提交 `0492b064b`、`dbf986476`。
+- **根因/修复**：算法详情原先把编辑器当exclusive层导致先关门再重开；菜单popper暂停过详情 focus trap，重开后paused残留，Esc失效。现在详情在editor打开期间保持可见（真实上层z-index），焦点返回目标改成实际“更多操作”触发按钮；App在动画结束后240ms仅当没有任何可见`.el-overlay`时清除遗留的 body 滚动锁 class/width，解决关闭过程中重开引发的lockscreen cleanup丢所有者。未改API/权限/数据。
+- **真实Chrome验证**：新用例 **1 passed（10.1s）**：进入中Esc/3轮开关/退场中Enter重开/详情+editor两层、Esc只关editor、焦点回详情触发按钮、再Esc回标题、锁释放；reduced-motion进入时长1e-05s同样关闭解锁。事件JSON记录0.2s in/0.14s out各7次；截图/事件在 `artifacts/test-runs/20261223-v4-u3-dialog-layer/final7/`。关联 algorithm cards/canonical CRUD/unknown writes **3 passed（18.0s）**；构建通过。独立视觉、全站各页面穷举与真实硬件未验。
+
 ## A 阶段逐项回执
 
 | 编号 | 范围 | 状态与证据 |
@@ -66,7 +77,7 @@
 | 7 | 默认空间 | **部分实现/本地定向通过/视觉待验**：`App.vue`单有效项目（loaded、非checking、非invalidated、无访问失败、服务端仅1项且与路由一致）显示带FolderOpened/role=status/title的静态项目身份，替代冗余选择器；多项目/加载中/失败保留原选择器与错误语义。真实 Chrome：单项目+筛选按压回归1 passed（6.4s），storage-import单项目1 passed（14.0s），双项目切换中止1 passed（4.6s）；证据 `artifacts/test-runs/20261223-v4-c7-single-project/` 等。未单独截图加载/失败/无权限，独立视觉待验。 |
 | 8 | 算法筛选 | **本地定向通过/视觉待验（P1-03补关闭态与分页/失败/迟到响应）**：原 `toggleTrainable` 保留未提交搜索/行业/来源仅切换 training_state 的基础上，关闭态由灰勾改为中性空心圆环，开启仍蓝底白字 Check、宽不变；真实Chrome `app-shell --grep "algorithm trainable toggle"` 3 passed（9.9s）覆盖悬停/按下/拖出/焦点/复位、不提交草稿、服务端total17/13分页与返回、空结果、503旧成功列表保留、重试、旧trainable迟到响应不覆盖all。`npm run build --prefix frontend`通过；证据 `artifacts/test-runs/20261223-v4-p1-03-trainable/final3/`；提交 `288a8777d`。独立目视/125–150缩放未验。 |
 | 9 | 算法信息弹窗 | **部分修复/本地定向通过/视觉待验**：42.24.607 `Algorithms.vue` 对话框标题缺名回退“未命名算法”，首屏业务概览改显示 WorkspaceStatus 中文业务状态+当前版本/模型版本数/框架；原始 ID/更新时间/外部标识移入默认收起的“技术信息” details。真实 Chrome `app-shell` monogram用例 1 passed（5.8s）：业务状态“尚未训练”、当前版本缺失、raw m0 收起隐藏→展开可见→收起隐藏、Esc关闭焦点回项目卡、缺名打开“未命名算法”对话框；未改接口/版本/卡片业务。 |
-| 11 | 弹窗与侧栏 | PENDING（B 共用规则） |
+| 11 | 弹窗与侧栏 | **U3/U5本地定向补强/视觉待验**：算法详情双层editor、Esc只关上层、进入中反向关闭、3轮开关、退场中重开、焦点回真实菜单触发器、滚动锁释放与reduced-motion进入时长均有真实Chrome新用例 **1 passed（10.1s）**；截图/事件 `artifacts/test-runs/20261223-v4-u3-dialog-layer/final7/`，提交 `0492b064b`、`dbf986476`；关联3条算法回归 passed（18.0s）。只覆盖实际 el-dialog 层与公共锁清理，不等于所有抽屉/页面穷举或独立目视。 |
 | 12.1–12.4 | 创建训练 | **既有实现复核通过/本地定向/视觉待验**：当前 `TrainingCreate.vue` 已为原入口居中三步（数据与模型→训练方案→确认创建），未改代码。真实 Chrome 隔离 HTTP：`native-training.spec.ts --grep "native training: overlay"` 1 passed（8.9s）覆盖 1→2→1→3 往返保留优先级 37 与 2 张素材、第 3 步摘要显示、闭合确认后仅 1 次 POST、查看原任务并刷新回原任务；`native training: ordinary` 1 passed（6.9s）覆盖普通入口提交与不写旧版入口。截图/输出在 `artifacts/test-runs/20261222-v4-b2-wizard/`。独立目视仍待验。 |
 | 13 | 训练任务行高 | **已落地/本地定向通过/视觉待验；P1-02补真实缩放与操作遮挡修复**：长 `row.error` 单行摘要及完整原文/下一步保留；`frontend/tests/training-tasks-native.spec.ts` 新用例（4.5s行高差≤2）。P1-02真实Chrome 4 passed（16.4s）修复窄操作列按钮溢出、矮视口sticky footer覆盖首行操作列、150%耗时被固定操作列覆盖；1440/125/150表头不换行、固定列/横滚/组内按钮命中与详情字段均有断言。默认四列隐藏方案仍待用户批准A/B/C（见P1-02段）；提交 `9b7ad60d5`、`6764fb9a8`；证据 `artifacts/test-runs/20261223-v4-p1-02-training-fields/final-v4/`。未留改前同场景截图/独立视觉待验。 |
 | 14 | 任务详情中文 | **已落地/本地定向通过/CI返修验证/视觉待验**：详情失败首屏复用已知模式中文摘要与安全下一步；既有恢复诊断优先，未知给“训练执行异常”兜底，完整原错只在技术诊断展开可见。`native-training-actions.spec.ts` 全套 6 passed（11.4s）；CI 失败旧断言已由 `6e99a4f46` 改为首屏中文+下一步、不泄露 raw，并验证展开「技术诊断」可见 raw 且保留恢复重验证合同；42.24.600 增量把 `final validation failed` 明确识别为“最终模型验证失败”，两项真实 Chrome 用例 2 passed（6.0s）；`39e633a52` 精确断言技术诊断收起/展开/再收起时 raw 的隐藏→可见→隐藏，并保留恢复资格/单次 POST 断言，目标用例 1 passed（5.2s）。截图在 `artifacts/test-runs/20261222-v4-b2-detail/`。 |
@@ -76,7 +87,7 @@
 | 18 | 素材卡对齐 | **本地定向通过/视觉待验（P1-05状态几何修复）**：`vue-material-filter-visual` 既有12卡/图片比例/等宽等高/无溢出 **1 passed（22.3s）**（本轮修改后）；新增状态几何 **1 passed（17.5s）** 证明默认→悬停/焦点→选中→多选→取消一张→清空以及无hover选择前后卡片/图片/文件名/状态行/动作/邻卡/容器尺寸最大差0px；默认卡高由228.48调为236.48稳定、未改比例/映射。修前选中+12px/邻卡被拉高等probe JSON与修后截图在 `artifacts/test-runs/20261223-v4-p1-05-material-card/`；提交 `75dc87025`、`e508535d2`。 |
 | 19 | 选中底栏 | **B1 已复核/本地定向通过/视觉待验；P1-05补状态几何**：`vue-material-filter-visual` 22.3s通过底栏出现/清除、末卡避让；新增状态几何 17.5s断言底栏出现/清除时卡几何与grid/scroll不变；`native-material-selection.spec.ts --grep "material selection supports invert page"` **1 passed（9.6s）**，`material-workflows`既有选中标注队列证据；完整跨页/筛选全选未在本用例中冒充通过。 |
 | 20 | 正负样本 | PENDING（B1；默认入口变更需确认） |
-| 23 | 人工标注工作区 | PENDING（B1） |
+| 23 | 人工标注工作区 | **B1本地定向补证/视觉待验**：新增真实Chrome 1 passed（13.5s）：输入框聚焦快捷键不删框、切换车辆类别class_id正确、键盘离输入可删所选框、下一张图404不串旧框并恢复重载。证据 `artifacts/test-runs/20261223-v4-b1-formal-annotation/final/`；提交 `a183779c2`。既有自动保存/冲突/返回队列证据复用；仍非整组目视签收。 |
 | 24 | 悬停卡片动作 | **本地定向通过/视觉待验（P1-05改同模式overlay与受控省略）**：默认/悬停/键盘焦点/选中/无hover动作均可达；P1-05把原 selected static 切流改为全状态同一absolute overlay，head32+图标32高使动作落在状态行上方2px，文件名仅在动作可见时内padding104受控省略且outer rect不变、完整名保留title/文本。真实Chrome 新几何用例 **1 passed（17.5s）** 七状态与邻卡/容器delta0（含无hover）；原compact workflow **1 passed（22.3s）**、R2 material **1 passed（14.6s）**、real-material-delete三场景 **3 passed（49.1s）**；7张状态截图+geometry JSON `artifacts/test-runs/20261223-v4-p1-05-material-card/final-verified/`；提交 `75dc87025`、`e508535d2`。独立目视/125–150zoom未验。 |
 | 25 | 按钮全跑顶栏 | **部分落地/本地定向/视觉与全站待验**：42.24.605–614 四样板页将主操作归本地 h1/工具栏（算法库同步+新增、训练任务新建+批量、素材库上传+更多、视频切帧创建），移出全局Teleport，App四路由不再重复h1；P0-01恢复唯一h1并分离candidate/current/before选择器。真实Chrome四页分别通过，vue-shell candidate三视口26.5s、algorithm visual18.8s、真实125/150 zoom14.5s；证据见handoff。其他仍用全局页动作槽的页面/全站视觉未验。 |
 | 26 | 刷新按钮 | **部分实现/本地定向/视觉与全站待验**：总览5区同范围忙时单飞与质量中心 issues 同范围 refresh 单飞已有定向断言；质量中心失败时保留同范围旧成功数据并标记陈旧、其他筛选失败不显示旧列表、原身份重试通过（P1-01 3 passed/10.0s）。其余页局部刷新、图标/可访问名称/失败恢复统一与视觉未全量验，保持未闭合。 |

@@ -1,5 +1,16 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 B1：正式人工标注输入快捷键、类别和失败隔离补证（2026-12-23，保持42.24.614，仅测试）
+
+- **保持一致**：未改正式标注、Annotorious、快捷键、类别、自动保存、错误语义。真实Chrome新测试1 passed（13.5s）确认输入框里的 Backspace/Delete 不会误删选中框，输入框外键盘 Delete 才删除；选择车辆后新框保存vehicle/class_id1；图片读取404时旧框/对象清空、提示可见，恢复后空画布，回到前一张仍只含person。证据 `artifacts/test-runs/20261223-v4-b1-formal-annotation/final/`；提交 `a183779c2`。
+- **尚未核实**：独立视觉/缩放/硬件；既有保存冲突、未知回执、返回队列只沿用此前证据未重跑。
+
+## V4 U3/U5：算法弹层真实叠放、Esc与焦点/滚动锁（2026-12-23，保持42.24.614）
+
+- **发现差异并修正**：详情dialog在editor打开时先被exclusive关闭，菜单popper曾暂停detail focus trap；editor关闭后详情重开沿用paused导致下一次Esc无效。现 `Algorithms.vue` 在editor打开时保持detail挂载可见（editor z>detail），`edit()`显式记录真正的“更多操作”触发器以便焦点返回。另有退场中重开导致Element Plus滚动锁class残留：`App.vue` 在动画end后240ms仅当无任何可见 `.el-overlay` 时清除 `el-popup-parent--hidden` 与body内联width，不主动关闭任何弹层。
+- **真实Chrome**：新用例 **1 passed（10.1s）**（进入中Esc、3轮快速开关、退场中Enter重开、详情+editor两层、Esc只关editor、焦点回详情菜单按钮、再Esc回标题、锁释放、reduced-motion 1e-05s 同样通过）；事件真实0.2s/0.14s各7对；截图+JSON `artifacts/test-runs/20261223-v4-u3-dialog-layer/final7/`；关联算法3条回归 **3 passed（18.0s）**；提交 `0492b064b`、`dbf986476`。
+- **尚未核实**：独立视觉；其他页/抽屉连续层未全站穷举；不改API/权限/数据。
+
 ## V4 P1-05：素材卡悬停/选中几何稳定与动作受控省略（2026-12-23，保持42.24.614）
 
 - **保持一致**：原素材库接口/总数/分页/筛选/选择集合与底栏动作、正式标注/预览/更多菜单/删除计划与历史保护、图片 contain/标注框映射/统一颜色、卡片列数/宽/密度、完整文件名与颜色/状态/框数均保持；未改触屏真实菜单与未知删除回执。无新API/权限/状态机。
