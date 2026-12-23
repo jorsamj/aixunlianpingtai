@@ -3,7 +3,7 @@
 ## V4 Sophon第二次增补：数值证据可信性（2026-12-24，保持42.24.614）
 
 - **发现差异/修复**：最终输出原set匹配可多对一/隐藏重复；比较只TPU与BMODEL互证未对源ONNX shape/dtype；npz能力探测只看exit0可能空比较通过；FP32 BMODEL续验带supplemental会进入FP16对照并写FP16 PASSED；诊断图片不同文件SHA但预处理张量相同仍重复计数。现`bind_final_outputs`严格无重复、逐required唯一alias、值域全映射1:1和全actual覆盖；源ONNX合同校验分别应用TPU/BMODEL要求实际别名映射一致，否则比较前ValueError；npz探测正/负样本CSV完整性与区分；resume检候选/请求精度及FP16-only supplemental；diagnostic按tensor_sha去重保留原文件sha/覆盖/阈值。
-- **验证/边界**：新增负向回归与既有套件 **167 passed4 skipped55.75s**；提交`a6c761888`。原合法单/多输出、原数值门槛/官方报告全集覆盖/FP16 FP32普通R1保留。未真实SDK/转换/硬件；动态维度只fail closed；**前端S6 BMODEL拒绝后切ONNX恢复未实施**，原request_id保护和前端能力未新增；P1-10..14/P2-02..04等仍待。
+- **验证/边界**：新增负向回归与既有套件 **167 passed4 skipped55.75s**；提交`a6c761888`。原合法单/多输出、原数值门槛/官方报告全集覆盖/FP16 FP32普通R1保留。未真实SDK/转换/硬件；动态维度只fail closed；**前端S6已补齐**：只有明确未受理400/409/413/422（非UNKNOWN）释放当前作用域旧恢复intent并回检查点，可重新选合法ONNX；网络未知/刷新/pending/一次未登记/身份冲突保留原request_id，不自动换ID或清其他记录；原接受回执路径保持。新S6真实Chrome **3 passed8.3s**，原恢复Spec合计 **6 passed13.1s**，build通过，提交`19425deea`；S4/S6真实SDK与硬件未验；P1-10..14/P2-02..04等仍待。
 
 ## V4 Sophon专项：官方清理导致TPU参考丢失的任务级保留（2026-12-24，保持42.24.614）
 

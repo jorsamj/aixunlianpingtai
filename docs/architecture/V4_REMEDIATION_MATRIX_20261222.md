@@ -6,7 +6,7 @@
 ## Sophon第二次增补：P0-S1~S3 / P1-S4~S5（2026-12-24，42.24.614）
 
 - **LOCALLY_VERIFIED / SDK_REAL_NOT_VERIFIED**：S1严格源→实际输出一一绑定、空/重复/歧义/多对一/额外拒绝、NPZ重复成员拒绝；S2从冻结ONNX读name/shape/dtype，TPU与BMODEL独立验证且映射一致后才比较，两方同错shape/NaN/空/dtype/extra均在npz_tool前阻断，动态维度无证据fail closed；S3能力预检正/负小NPZ+完整CSV，拒零比较/永远成功/无效报告，原报告全集覆盖与阈值保留；S4恢复候选精度与请求必须一致且仅FP16可走supplemental，FP32普通R1保留；S5诊断图原文件sha+预处理tensor_sha双层唯一，重复像素/元数据/记录阻断，覆盖/阈值原样。
-- 新numeric integrity测试+S5负向，六Sophon套件 **167 passed4 skipped55.75s**；提交`a6c761888`；示例fake改为实际比较/写CSV，无降低业务断言。**P1-S6未实施**（前端恢复阶段切换）；S2动态输出运行时证据未补，S3真实生产SDK报告格式/空交集待真实验收，产品/GT/硬件边界未改。
+- 新numeric integrity测试+S5负向，六Sophon套件 **167 passed4 skipped55.75s**；提交`a6c761888`；示例fake改为实际比较/写CSV，无降低业务断言。**P1-S6已实施/真实Chrome定向**：明确409/422未受理才释放当前作用域旧intent回检查点再选合法ONNX；未知/刷新/pending/found=false/身份冲突保留同一request_id核验直至匹配受理；弹窗明示来源/芯片/精度/当前/下一阶段。原Spec+3新S6 **6 passed13.1s**，新S6 **3 passed8.3s**，build通过，提交`19425deea`。S2动态输出运行时证据未补，S3真实生产SDK报告格式/空交集待真实验收，产品/GT/硬件边界未改。
 
 ## Sophon P0：官方v1.30.2清理生命周期与任务级TPU输出保留（2026-12-24，42.24.614）
 
