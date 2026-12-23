@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 U2 续：训练素材选择器“刷新”补按读取态的loading（保持42.24.614）
+
+- **真实缺口**：`TrainingMaterialPicker.vue` 的“刷新”只由 `busy`（=s.loading||s.bulkPending||s.confirmPending）disabled，无前置图标/`:loading`；点刷新重新读取素材时只是变灰。若把loading也绑整个busy，会把批量操作/确认态误显示成刷新加载。
+- **最小修复**：补共享 `Refresh` 图标，`:loading="s.loading"` 仅反映素材页读取；`:disabled="s.bulkPending||s.confirmPending"` 保留批量和确认时的防重入；loading自身disable。`a.reload()`、选择/引用/分页/清选/Draft owner未改。
+- **真实Chrome**：扩展 `training-picker.spec.ts --grep "Vue picker keeps original Draft owner"`：既有首次选材确认→重开后续页，以新`holdMaterials`在`/training-materials` GET暂扣并点刷新：按钮is-loading/disabled、加载前/中boundingBox宽度差≤1px、可见行保持；放行后恢复enabled并继续原清选/冻结/排他/失败回执/legacy回退全链。定向 **1 passed（7.6s）**；整套 `training-picker.spec.ts` **4 passed（8.1s）**；构建通过。证据 `artifacts/test-runs/20261223-v4-u2-training-picker-refresh-loading/final/`、`.../full/`；提交 `2f4467669`。
+- **边界**：只量测正常读取时的刷新按钮；批量/确认态下该按钮仍按显式disabled，不声称有loading；其它picker按钮、全站剩余disabled-only按钮与独立视觉未验，U2不关闭；未推送/CI未验。
+
 ## 2026-12-23 · V4 U2 续：标签统一任务“刷新状态”补手动loading反馈（保持42.24.614）
 
 - **真实缺口与试错**：`LabelUnify.vue` 的手动“刷新状态”原先只`disabled="busy"`；`busy`仅由创建/恢复设置，`readTask`未设置它，直接绑busy测试不会出现loading。`readTask`每2秒还会定时静默读取，若统一用busy会让按钮持续闪现/禁用，影响状态核对。

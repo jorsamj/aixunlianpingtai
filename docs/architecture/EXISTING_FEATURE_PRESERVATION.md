@@ -1,5 +1,11 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 U2 续：训练素材选择器刷新按钮按读取态loading（2026-12-23，保持42.24.614）
+
+- `TrainingMaterialPicker.vue` 刷新原仅由合并busy(loading/bulk/confirm)禁用且无loading。补共享Refresh图标，`:loading="s.loading"`只反映读取，`:disabled="s.bulkPending||s.confirmPending"`保留批量/确认防重入，loading自动disable。未改reload、Draft owner、reference、分页、清选/确认合同。
+- **真实Chrome**：暂扣`/training-materials` GET验证刷新按钮is-loading/disabled、加载前/中宽度差≤1px、放行恢复enabled且可见行保持、原picker全链继续通过；定向 **1 passed（7.6s）**，整套 **4 passed（8.1s）**；构建通过；证据 `artifacts/test-runs/20261223-v4-u2-training-picker-refresh-loading/`；提交 `2f4467669`。
+- **尚未核实**：批量/确认态按钮仍按要求disabled，未当作loading；全站其它按钮/视觉；未推送。
+
 ## V4 U2 续：标签统一任务手动刷新状态loading（2026-12-23，保持42.24.614）
 
 - `LabelUnify.vue` “刷新状态”原仅绑定`busy`（创建/恢复使用，不覆盖readTask）且无图标。新增仅手动刷新置真的`refreshing`与`manualRefresh`防重入，按钮补Refresh图标和`:loading=refreshing`；2秒静默读取保持不闪现，原busy、任务身份/源标签/目标/日志/cancel/恢复语义不变。
