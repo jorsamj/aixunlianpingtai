@@ -19,6 +19,7 @@ interface SyncState {
   readError:Ref<string>;
   actionError:Ref<string>;
   historyError:Ref<string>;
+  historyUpdated:Ref<string>;
   active:number;
   timer:number|undefined;
   historyLoaded:boolean;
@@ -62,7 +63,7 @@ export function useChanglianSync(projectId:string,actorKey:string){
     state={
       operation:ref<SyncOperation|null>(null),history:ref<SyncOperation[]>([]),pending,minimized:ref(false),
       reading:ref(false),submitting:ref(false),historyReading:ref(false),readError:ref(''),actionError:ref(''),
-      historyError:ref(''),active:0,timer:undefined,historyLoaded:false,
+      historyError:ref(''),historyUpdated:ref(''),active:0,timer:undefined,historyLoaded:false,
     };
     states.set(key,state);
   }
@@ -110,6 +111,7 @@ export function useChanglianSync(projectId:string,actorKey:string){
       if(value.ok!==true||!Array.isArray(value.items))throw new Error('同步历史响应格式无效');
       current.history.value=value.items.filter(row=>row&&typeof row==='object');
       current.historyLoaded=true;
+      current.historyUpdated.value=new Date().toLocaleTimeString('zh-CN',{hour12:false});
     }catch(cause){current.historyError.value='无法读取同步历史：'+syncSafe((cause as Error).message)}
     finally{current.historyReading.value=false}
   }
@@ -157,12 +159,12 @@ export function useChanglianSync(projectId:string,actorKey:string){
   return {
     operation:current.operation,history:current.history,pending:current.pending,minimized:current.minimized,
     reading:current.reading,submitting:current.submitting,historyReading:current.historyReading,
-    readError:current.readError,actionError:current.actionError,historyError:current.historyError,
+    readError:current.readError,actionError:current.actionError,historyError:current.historyError,historyUpdated:current.historyUpdated,
     syncActive,isOngoing,projectId,actorKey,start,readOperation,loadHistory,resume,stop,
     requestStatus,closeDialogForOngoing,openDialog,minimize,restore,
   } as {
     operation:Ref<SyncOperation|null>;history:Ref<SyncOperation[]>;pending:Ref<string|null>;minimized:Ref<boolean>;
-    reading:Ref<boolean>;submitting:Ref<boolean>;historyReading:Ref<boolean>;readError:Ref<string>;actionError:Ref<string>;historyError:Ref<string>;
+    reading:Ref<boolean>;submitting:Ref<boolean>;historyReading:Ref<boolean>;readError:Ref<string>;actionError:Ref<string>;historyError:Ref<string>;historyUpdated:Ref<string>;
     syncActive:ComputedRef<boolean>;isOngoing:ComputedRef<boolean>;projectId:string;actorKey:string;
     start:()=>Promise<boolean>;readOperation:()=>Promise<void>;loadHistory:()=>Promise<void>;resume:()=>void;stop:()=>void;
     requestStatus:()=>Promise<void>;closeDialogForOngoing:()=>boolean;openDialog:()=>void;minimize:()=>void;restore:()=>void;

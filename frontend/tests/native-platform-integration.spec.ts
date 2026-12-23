@@ -2,7 +2,7 @@ import {expect,test} from '@playwright/test';
 import {resolve} from 'node:path';
 
 test('platform integration is grouped into overview, sync, publish and diagnostics',async({page})=>{
- let failConfig=false,failPublish=false,failPending=false,failLogs=false,failWeight=false;
+ let failConfig=false,failPublish=false,failPending=false,failLogs=false,failWeight=false,failHistory=false;
  await page.route('**/app/**',route=>{
   const name=new URL(route.request().url()).pathname.slice('/app/'.length)||'index.html';
   return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'});
@@ -37,12 +37,14 @@ test('platform integration is grouped into overview, sync, publish and diagnosti
    {log_id:'log-2',operation:'sync',stage:'response',status:'SUCCESS',method:'GET',
     endpoint:'https://external.invalid/api/sync',http_status:200,duration_ms:14,request:{},response:{}},
    ]}});
-  if(path==='/api/v63/external-algorithm-platform/sync-history')return route.fulfill({json:{ok:true,items:[
-   {operation_id:'sync-1',project_id:'p',status:'success',sync_type:'manual',current_phase:'completed',
-    processed_products:3,total_products:3,finished_at:'2026-12-06T01:00:00Z'},
-   {operation_id:'sync-2',project_id:'p',status:'partial',sync_type:'manual',current_phase:'completed',
-    processed_products:2,total_products:3,finished_at:'2026-12-06T02:00:00Z',error:'部分产品同步失败'},
-  ]}});
+  if(path==='/api/v63/external-algorithm-platform/sync-history')return failHistory
+   ?route.fulfill({status:503,json:{message:'同步历史暂不可用'}})
+   :route.fulfill({json:{ok:true,items:[
+    {operation_id:'sync-1',project_id:'p',status:'success',sync_type:'manual',current_phase:'completed',
+     processed_products:3,total_products:3,finished_at:'2026-12-06T01:00:00Z'},
+    {operation_id:'sync-2',project_id:'p',status:'partial',sync_type:'manual',current_phase:'completed',
+     processed_products:2,total_products:3,finished_at:'2026-12-06T02:00:00Z',error:'部分产品同步失败'},
+   ]}});
   if(path==='/api/v63/external-algorithm-platform/projects/p/external-weights/status')return failWeight
    ?route.fulfill({status:503,json:{message:'PT 下载状态暂不可用'}})
    :route.fulfill({json:{
@@ -99,6 +101,22 @@ test('platform integration is grouped into overview, sync, publish and diagnosti
  await expect(sync).toContainText('sync-1');
  await expect(sync).toContainText('sync-2');
  await expect(sync).toContainText('部分成功');
+ await expect(sync).toContainText('部分产品同步失败');
+ failHistory=true;
+ const failedHistory=page.waitForResponse(response=>response.status()===503&&new URL(response.url()).pathname==='/api/v63/external-algorithm-platform/sync-history');
+ await sync.getByRole('button',{name:'刷新同步历史',exact:true}).click();
+ await failedHistory;
+ const staleHistory=sync.locator('.platform-load-stale').filter({hasText:'同步历史快照'});
+ await expect(staleHistory).toContainText('当前显示上次成功读取的同步历史快照');
+ await expect(staleHistory).toContainText('本次刷新失败，同步历史可能不是最新');
+ await expect(sync).toContainText('sync-1');
+ await expect(sync).toContainText('部分成功');
+ failHistory=false;
+ const recoveredHistory=page.waitForResponse(response=>response.status()===200&&new URL(response.url()).pathname==='/api/v63/external-algorithm-platform/sync-history');
+ await sync.getByRole('button',{name:'刷新同步历史',exact:true}).click();
+ await recoveredHistory;
+ await expect(staleHistory).toHaveCount(0);
+ await expect(sync).toContainText('sync-1');
  await expect(sync).toContainText('部分产品同步失败');
  // PT download truth is shown as a read-only classification.
  await expect(sync.getByText('PT 下载状态',{exact:true})).toBeVisible();

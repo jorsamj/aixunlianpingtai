@@ -51,7 +51,7 @@ const projectQuery='?project_id='+encodeURIComponent(props.projectId);
 const sync=useChanglianSync(props.projectId,actor);
 const {operation,history:syncHistory,pending:syncPending,reading:syncReading,submitting:syncSubmitting,
  historyReading:syncHistoryReading,readError:syncReadError,actionError:syncActionError,
- historyError:syncHistoryError,syncActive}=sync;
+  historyError:syncHistoryError,historyUpdated:syncHistoryUpdated,syncActive}=sync;
 const syncError=computed(()=>syncActionError.value||syncReadError.value);
 function readSync(){return sync.requestStatus()}
 function readSyncHistory(){return sync.loadHistory()}
@@ -429,9 +429,11 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
     <el-table-column prop="name" label="步骤"/><el-table-column prop="status" label="结果"/>
     <el-table-column prop="count" label="数量"/><el-table-column label="明细"><template #default="{row}">{{safe(row.detail)}}</template></el-table-column>
    </el-table>
-   <h3>最近同步历史</h3>
-   <p class="platform-note">最近 20 条服务端同步记录；只读，不触发远端操作。</p>
-   <el-alert v-if="syncHistoryError" :title="syncHistoryError" type="warning" :closable="false"/>
+    <h3>最近同步历史</h3>
+    <p class="platform-note">最近 20 条服务端同步记录；只读，不触发远端操作。</p>
+    <el-button class="workspace-action-ghost" size="small" :loading="syncHistoryReading" @click="readSyncHistory">刷新同步历史</el-button>
+    <el-alert v-if="syncHistoryError" :title="syncHistoryError" type="warning" :closable="false"/>
+    <p v-if="syncHistoryError&&syncHistory.length" class="platform-load-stale" role="status">当前显示上次成功读取的同步历史快照（{{syncHistoryUpdated||'读取时间未提供'}}）；本次刷新失败，同步历史可能不是最新。</p>
    <el-table v-if="syncHistory.length" :data="syncHistory" row-key="operation_id" size="small" max-height="260">
     <el-table-column label="操作" min-width="210"><template #default="{row}">{{row.operation_id||'未提供'}}<small v-if="row.sync_type">{{row.sync_type==='manual'?'手动同步':'自动同步'}}</small></template></el-table-column>
     <el-table-column label="状态" width="110"><template #default="{row}"><el-tag :type="syncTone(row.status)" effect="plain" size="small">{{syncToneLabel(row.status)}}</el-tag></template></el-table-column>
