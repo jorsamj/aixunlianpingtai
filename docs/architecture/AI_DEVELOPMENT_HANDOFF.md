@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 P1-03 续：正式标注原图失败恢复与组件错误分离（保持42.24.614）
+
+- **独立复现/根因**：GPT在`artifacts/test-runs/review-5987879-annotation.png`(1440×900)复现原图404后点“重试组件”，错误/按钮消失显示仍在读取，原图请求仍1次。根因`AnnotationEditor.vue`把`@error`写入同一`mountError`，`retry()`执行`invalidate()`清错后`mount()`因`img.naturalWidth===0`直接返回且不恢复错误；原图读取失败与标注组件初始化失败混为一态。
+- **最小修复**：新增独立`imageError`，`invalidate()`仅在新context/image变化、重试组件或卸载时清两错；`imageFailed`写`imageError`而`mount()`在imageError时直接退出；`retry()`遇imageError不执行（原图错误只走原`context.actions.reload()`重载所有者通道）；`mount()` catch仍写`mountError`，保留“重试组件”和通用重新载入；模板显示`imageError||mountError||读取中`，按钮按错误类型显示。未改`FormalAnnotationEditor.load`/epoch重载、保存/草稿/CAS/未知回执或AI候选上下文合同。
+- **真实Chrome（隔离真实后端）**：`tests/browser/material-workflows.spec.mjs --grep "guards input shortcuts"`改为第二张原图连续两次404：第1次后错误“原图读取失败，请重新载入。”+无重试组件+重新载入可用+旧框/对象0+无新增GT写入+contentRequests=1；点重新载入仍404→错误/重新载入保持、无重试组件/旧框/写入、contentRequests=2；故障解除再点重新载入→contentRequests=3，原图naturalWidth100、画框可用、0旧frame、0新增写入；切回第一张其原框恢复。原有快捷键/标签切换/删除/自动保存回归同用例通过，**1 passed（11.2s）**；共享AnnotationEditor的AI候选回归 `frontend/tests/ai-editor.spec.ts` **1 passed（3.5s）**；`npm run build --prefix frontend`通过。改前图 `artifacts/test-runs/review-5987879-annotation.png`；改后1440×900图 `artifacts/test-runs/20261223-v4-p1-03-annotation-image-recovery/real-final/material-workflows-Vue-for-f381c-recovers-from-image-failure/vue-formal-image-failure-no-stale-box.png`、`vue-formal-image-failure-persistent.png`、`vue-formal-image-failure-recovered.png`（实测均1440×900，字节69969/70068/63739）。提交 `6a51c6409`。
+- **边界**：原图连续失败/恢复、旧框隔离、零新增GT写入已验证；组件初始化抛错路径的“重试组件”代码保留但未以独立真实抛错夹具动态量测；未独立目视/真实125/150缩放，未操作生产/硬件。AI候选新上下文行为共享回归通过，其他AI候选错误用例未新增。
+
 ## 2026-12-23 · V4 P1-01 续：算法弹窗层级按真实进入来源区分（保持42.24.614）
 
 - **独立复现/根因**：`0492b064b`使详情dialog条件包含`activeLayer==='algorithm-editor'`，而`activeLayer`在`editing`时优先返回editor。Top“新增算法”及卡片“更多→基本编辑”都把editing设真，导致无对象的“未命名算法”详情也被打开，与编辑器形成两层；详情进入编辑才应该保留底详情。GPT改前1440×900图：`artifacts/test-runs/review-5987879-add.png`。

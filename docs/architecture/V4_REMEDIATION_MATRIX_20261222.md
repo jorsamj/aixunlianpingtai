@@ -3,6 +3,11 @@
 - 分支：`feature/external-algorithm-publishing`；开工 HEAD `0c484f26018bee21e73653710b7ca5986e06c2f4`；当前有效版本 `42.24.614`（保持本轮返修不重复升版）。
 - 状态说明：`IMPLEMENTED` 仅代码落地；`LOCALLY_VERIFIED` 仅当前隔离定向用例；`VISUAL_NOT_VERIFIED` 尚无独立目视签审；`CI_PENDING/CI_PASS` 必须绑定最终完整 SHA；生产、现场、真实硬件均不作为本轮验证。
 
+## P1-03 续：正式标注原图失败恢复/组件错误分离（2026-12-23，42.24.614）
+
+- `AnnotationEditor.vue`独立imageError；原图onerror只走原reload所有者通道，不再显示/可触会清错的组件重试；mount init异常仍mountError并可重试组件。invalidate/context切换重置两错，mount imageError guard。保留Formal load/epoch/草稿/CAS/GT/未知回执。
+- 真实Chrome+隔离真实后端 `material-workflows --grep "guards input shortcuts"` **1 passed（11.2s）**：连续两次图片404→错误+重新载入保持、重试组件0、旧框/对象0、无新增GT写入、contentRequests 1→2；解除后第三次请求成功naturalWidth100/画框enabled/shapes0，切回第一张原框恢复。共享AI候选 `ai-editor.spec.ts` **1 passed（3.5s）**；构建通过；改前 `artifacts/test-runs/review-5987879-annotation.png`，改后3张1440×900在 `artifacts/test-runs/20261223-v4-p1-03-annotation-image-recovery/real-final/.../`；提交`6a51c6409`。组件init抛错路径仅代码保留未独立动态夹具；独立目视/缩放待。
+
 ## P1-01 续：算法新增/卡片编辑单层，详情编辑双层（2026-12-23，42.24.614）
 
 - `Algorithms.vue`增`editingFromDetail`：edit()显式fromDetail来源；top新增/卡片基本编辑false，仅详情内菜单true；详情dialog只在`activeLayer==='algorithm'`或editor且fromDetail时显示，杜绝无对象“未命名算法”详情。保存/焦点/Esc/版本/删除不变。App全局240ms清锁复核：仍只在无可见el-overlay时清理；U3加250/300ms等待和注入width321px holder探针，确认嵌套关闭不误清锁/width，最后全关清。

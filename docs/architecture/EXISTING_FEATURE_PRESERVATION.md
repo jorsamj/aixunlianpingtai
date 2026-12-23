@@ -1,5 +1,12 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 P1-03 续：正式标注原图失败恢复分离（2026-12-23，保持42.24.614）
+
+- **发现差异/原缺陷**：`AnnotationEditor.vue`将原图加载404与组件mount失败共用mountError；点“重试组件”清错后因naturalWidth0 silent return，界面仅剩读取中且无重试，原图请求不增。
+- **保持一致/修复**：新增imageError，原图失败显示原“原图读取失败，请重新载入。”且仅沿context.actions.reload重载；mountError保留“重试组件”能力；`mount()` receiver imageError guard；invalidate在新context/image/retry/卸载时正确处理两态。FormalAnnotationEditor epoch reload、保存/草稿/CAS/未知回执/AI候选编辑合同不改。
+- **真实Chrome（隔离真实后端）**：目标formal annotation用例连续两次404→错误/重新载入按钮/no重试组件/old boxes0/no GT write，请求1→2；解除再重新载入请求3成功image100/画框enabled/0框；切回第一张1旧框恢复；AI候选共享回归通过。**11.2s +3.5s**；构建通过；改前/改后图在handoff路径；提交`6a51c6409`。
+- **尚未核实**：组件init异常后“重试组件”成功/连续失败动态夹具；独立视觉/真实125/150；AI候选原图错误场景未新增专项，仅共享回归。
+
 ## V4 P1-01 续：算法弹窗进入来源分层与body锁复核（2026-12-23，保持42.24.614）
 
 - **发现差异/原缺陷**：`Algorithms.vue`详情dialog条件含editor态使新增/卡片基本编辑都多开无对象“未命名算法”详情。现`edit(id,fromDetail)`显式记录来源；top新增、卡片更多→基本编辑为单editor层，仅详情→基本编辑保留底详情叠editor。仍沿用原dialog v-model/Esc/焦点/保存链。
