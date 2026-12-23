@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {computed,onBeforeUnmount,ref,watch} from 'vue';
+import {Refresh} from '@element-plus/icons-vue';
 import {useRoute,useRouter} from 'vue-router';
 import {modelBrowseApi} from '../api/model-browse';
 import type {AlgorithmSummary,Paged,VersionPage} from '../types/model-browse';
@@ -232,7 +233,16 @@ function stateText(value?:string|null){
  return labels[raw.toUpperCase()]||raw;
 }
 const boolText=(value:unknown,whenTrue:string,whenFalse:string)=>value===true?whenTrue:value===false?whenFalse:'未提供';
-const refreshAll=()=>{remoteResult.value=null;if(!isEmbedded.value)loadAlgorithms();if(!isEmbedded.value)loadVersions();loadStatus()};
+const refreshingAll=ref(false);
+watch(()=>reads.busy.algorithms||reads.busy.versions||reads.busy.publication,active=>{if(!active)refreshingAll.value=false});
+const refreshAll=()=>{
+ if(refreshingAll.value)return;
+ refreshingAll.value=true;
+ remoteResult.value=null;
+ if(!isEmbedded.value)loadAlgorithms();
+ if(!isEmbedded.value)loadVersions();
+ loadStatus();
+};
 const overallStatus=computed(()=>{
  if(!status.value)return '正在读取';
  if(pending.value)return '发布结果待核验';
@@ -292,7 +302,7 @@ const nextAction=computed(()=>{
  <section class="external-publish" :class="{embedded:isEmbedded}" aria-label="外部发布列表与只读详情">
   <div v-if="!isEmbedded" class="page-toolbar">
    <p>外部发布 / 新畅联交付</p>
-   <div><el-button @click="refreshAll">刷新</el-button></div>
+    <div><el-button :icon="Refresh" :loading="refreshingAll" @click="refreshAll">刷新</el-button></div>
   </div>
   <el-alert v-if="reads.errors.algorithms" :title="reads.errors.algorithms" type="error" :closable="false"/>
   <section v-if="!isEmbedded" class="version-panel" aria-label="外部平台算法列表">

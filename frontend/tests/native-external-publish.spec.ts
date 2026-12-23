@@ -14,12 +14,12 @@ test('SPA external publish verifies remote state without submitting a local publ
     weight_delivery_status:'SYNCED',requires_sync:false,mapped_artifact_count:1,blocked_artifact_count:0,ignored_artifact_count:0,deferred_conversion_count:0,
     transport_ready:true,identity_ready:true,publish_ready:true,conversion_active:false,
   };
-  let remoteChecks=0,publishWrites=0,statusReads=0;
+  let remoteChecks=0,publishWrites=0,statusReads=0,holdStatus=false,statusHeld=false,releaseStatus=()=>{};
   await page.route('**/app/**',route=>{
     const path=new URL(route.request().url()).pathname.slice(5)||'index.html';
     return route.fulfill({path:resolve('../static/vue-app',path),contentType:path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'text/html'});
   });
-  await page.route('**/api/**',route=>{
+  await page.route('**/api/**',async route=>{
     const url=new URL(route.request().url()),path=url.pathname,method=route.request().method();
     if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,provider:'local',user:{username:'tester'}}});
     if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
@@ -31,7 +31,11 @@ test('SPA external publish verifies remote state without submitting a local publ
       return route.fulfill({json:{ok:true,checked:true,reason:'matched',message:''}});
     }
     if(path.endsWith('/publish')&&method==='POST'){publishWrites+=1;return route.fulfill({json:{ok:true}})}
-    if(path==='/api/v64/external-publish/projects/p/algorithms/a/versions/v'&&method==='GET'){statusReads+=1;return route.fulfill({json:status})}
+    if(path==='/api/v64/external-publish/projects/p/algorithms/a/versions/v'&&method==='GET'){
+      statusReads+=1;
+      if(holdStatus){holdStatus=false;statusHeld=true;await new Promise<void>(resolve=>{releaseStatus=resolve})}
+      return route.fulfill({json:status});
+    }
     return route.fulfill({json:{ok:true,items:[]}});
   });
   await page.setViewportSize({width:1440,height:900});
@@ -43,6 +47,20 @@ test('SPA external publish verifies remote state without submitting a local publ
   expect(publishWrites).toBe(0);
   expect(statusReads).toBeGreaterThanOrEqual(2);
   await page.screenshot({path:info.outputPath('external-publish-remote-check-1440x900.png'),animations:'disabled'});
+  const refreshAllButton=page.getByRole('button',{name:'刷新',exact:true});
+  const beforeLoading=await refreshAllButton.boundingBox();
+  const statusReadsBefore=statusReads;
+  holdStatus=true;
+  await refreshAllButton.click();
+  await expect(refreshAllButton).toHaveClass(/is-loading/);
+  await expect(refreshAllButton).toBeDisabled();
+  const duringLoading=await refreshAllButton.boundingBox();
+  expect(beforeLoading&&duringLoading&&Math.abs(duringLoading.width-beforeLoading.width)).toBeLessThanOrEqual(1);
+  await expect.poll(()=>statusHeld).toBe(true);
+  releaseStatus();
+  await expect(refreshAllButton).not.toHaveClass(/is-loading/);
+  await expect(refreshAllButton).toBeEnabled();
+  await expect.poll(()=>statusReads).toBeGreaterThan(statusReadsBefore);
 });
 
 test('algorithm library opens external publish as a dialog without replacing the background page',async({page},info)=>{
