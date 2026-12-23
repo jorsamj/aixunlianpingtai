@@ -1,5 +1,11 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 U2 真实体验 #2：标签统一主按钮禁用原因与单次受理（2026-12-23，保持42.24.614）
+
+- **保持一致/补足**：`LabelUnify.vue`原按钮disabled无理由；新增startBlockReason派生canStart并显示role=status/title：提交/核对中、影响预览中、创建结果待核对、当前统一任务未结束、需读已有任务、缺来源标签、超过50、缺目标、缺预览。提交慢时loading+disabled；pending/active期间控制禁用；不改变创建/恢复/任务身份/CAS/取消合同或Post路径。
+- **真实Chrome**：慢POST held，2次点击尝试（真实click+一次解除disabled后click）POST仅1，loading/disabled/原因；503后保unify_pending/sources/target，按钮仍disabled，强行click仍POST1；读original不重放并进入active。409后error/清pending/使能，手动重试总POST2/受理1。新两例4.1s+3.7s，整套label-management **8 passed（15.3s）**；构建通过；改后2张1440×900和observations JSON在`artifacts/test-runs/20261223-v4-u2-primary-label-unify/slow2/...`；提交`39e377e21`。
+- **尚未核实**：其它业务主按钮、真实后端、独立目视与真实125/150缩放；本项无改前截图。
+
 ## V4 U3/U5：正式场景检测详情抽屉可恢复/焦点/锁/动效（2026-12-23，保持42.24.614）
 
 - **发现差异**：原抽屉慢读只有无标签skeleton，失败alert无重试按钮；关闭仅清detailId，未在退场期提前把焦点还给真实opener，无法键盘反向重开。现open保存event.currentTarget仅用于真实行内详情按钮；retryDetail重调不覆盖opener；close后nextTick仅未重开时focus(opener,preventScroll)；慢读role=status+原skeleton、失败alert+重试按钮，取消/保存/详情数据合同未变。

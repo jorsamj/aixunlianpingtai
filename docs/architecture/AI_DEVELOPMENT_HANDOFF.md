@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 U2 真实体验 #2：标签统一主按钮禁用原因/慢提交防重/失败与未知回执（保持42.24.614）
+
+- **范围/缺口**：`LabelUnify.vue` 的“开始后台统一”已有loading/canStart防重，但按钮禁用时无可读原因；需以真实Vue标签统一页点击验证U2慢提交/失败恢复/未知回执/单次受理。不是新增保险库/API合同。
+- **最小修复**：新增`startBlockReason`，按真实优先级输出“正在提交或核对任务，请稍候。”“正在核对影响范围，请稍候。”“创建结果待核对，请先在原任务记录核对任务 ID 后读取。”“当前统一任务尚未结束，请先等待或取消。”“请先读取已有统一任务。”“请至少选择一个来源标签。”“最多选择 50 个来源标签。”“请选择统一目标标签。”“请先核对影响范围。”；`canStart=!startBlockReason`，按钮保留loading/disabled，新title及`<p role=status class=unify-block-reason>`显示。原`start()`仍先检查canStart再写pending URL/调用既有POST，503保留待核、4xx清除，`recover/readTask`原身份/任务/取消合同不变。
+- **真实Chrome 主按钮走查**（1440×900，夹具）：`label-management.spec.ts`新增第一例 **1 passed（4.1s）**：初始按钮disabled+“请至少选择…”；选两来源但未目标时disabled+“请选择统一目标标签。”；选目标后enabled/reason消失→暂扣POST，真实点击后loading/disabled+“正在提交或核对任务…”；在真实按钮上移除disabled再真实click触发第二次尝试（共2次点击尝试）但POST仍1；放行503后error/“创建结果待核对”+disabled+待核理由，query保留`unify_pending=1`及sources/target，再次强行点击仍POST1；填`original`点“读取已有任务”，任务显示处理中、query清pending/置unify_task=original、active理由显示且posts仍1（无重放）。观测JSON `label-unify-primary-observations.json`：`slowSubmitClickAttempts:2,createPosts:1,unknownReceiptTask:"original"`；改后`unify-slow-post-loading-1440x900.png`、`unify-unknown-receipt-1440x900.png` 在 `artifacts/test-runs/20261223-v4-u2-primary-label-unify/slow2/label-management-label-uni-b3553-receipt-by-reading-original/`。新增第二例 **1 passed（3.7s）**：409明确拒绝后alert显示“标签映射冲突，请核对”、pending已清、button重新enabled/reason0；手动重试后受理1次、总POST2/拒绝1/受理1，task显示merge-1、pending null、task参数merge-1、active待结束理由。整套 `label-management.spec.ts`新增两例后 **8 passed（15.3s）**；`npm run build --prefix frontend`通过；提交 `39e377e21`。
+- **边界**：验证“真实点击”包括一次DOM解除disabled后的强制click尝试，不是仅读禁用属性；覆盖503未知回执读取原任务及409明确拒绝手动重试；未覆盖其他主按钮/真实生产后端/真实125%/150%/独立视觉。本项无改前截图，仅改后图与观测JSON交GPT目视。
+
 ## 2026-12-23 · V4 U3/U5：正式场景检测详情抽屉失败恢复/焦点/滚动锁/动效（保持42.24.614）
 
 - **优先级与范围**：四项返工完成后按新优先级进入真实体验 #1。复用`ScenarioValidation.vue`/`native-scenario-detail.spec.ts`的既有真实按钮与详情读取；原抽屉已有读取/正常内容/结果图但慢读只有无标签skeleton、失败只alert无有效重试、关闭不留存实际opener，退场期间焦点不能提前回到触发按钮。

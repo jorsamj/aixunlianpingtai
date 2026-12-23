@@ -3,6 +3,11 @@
 - 分支：`feature/external-algorithm-publishing`；开工 HEAD `0c484f26018bee21e73653710b7ca5986e06c2f4`；当前有效版本 `42.24.614`（保持本轮返修不重复升版）。
 - 状态说明：`IMPLEMENTED` 仅代码落地；`LOCALLY_VERIFIED` 仅当前隔离定向用例；`VISUAL_NOT_VERIFIED` 尚无独立目视签审；`CI_PENDING/CI_PASS` 必须绑定最终完整 SHA；生产、现场、真实硬件均不作为本轮验证。
 
+## U2 真实体验 #2：标签统一主按钮禁用原因/慢提交/未知回执（2026-12-23，42.24.614）
+
+- `LabelUnify.vue`增startBlockReason/title/role=status，canStart由原因空决定；显示提交/预览/待核/进行中/缺来源/目标/预览等禁用原因。慢提交loading/disabled且函数入口canStart同步守卫仍单POST；503保pending/原source/target只能读原任务，409清pending可手动重试。既有原POST身份/恢复/CAS/取消合同未改。
+- 真实Chrome：新增“slow submit/unknown receipt” **1 passed（4.1s）**：2次点击尝试(1原生+1解除disabled强制)→POST1，503强点→POST仍1，读original后active待结束且POST1；观测JSON `slowSubmitClickAttempts:2,createPosts:1` 与2张1440×900改后图在 `artifacts/test-runs/20261223-v4-u2-primary-label-unify/slow2/...`。新增409重试 **1 passed（3.7s）**：总POST2/拒绝1/受理1、pending清/重试使能/task merge-1及事后disabled原因。整套 `label-management.spec.ts` **8 passed（15.3s）**；构建通过；提交 `39e377e21`。未独立目视/缩放/真实后端验收其他主按钮。
+
 ## U3/U5：正式场景检测详情抽屉体验（2026-12-22 返工后的真实体验 #1，42.24.614）
 
 - `ScenarioValidation.vue`详情open捕获真实opener；close在nextTick仍关闭时归还焦点，支持退场中Enter反向重开；慢读role=status+skeleton，失败alert+重试按钮，重调原detailId不覆盖opener；epoch/身份/明细/结果图保留。App全局兜底未改。
