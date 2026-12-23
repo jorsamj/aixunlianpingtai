@@ -5,6 +5,7 @@
 
 ## U2 续：存储管理刷新按钮真实loading与宽度稳定（2026-12-23，42.24.614）
 
+- 同批后续：`LabelAudit.vue`审计面板根section绑定`:aria-busy="busy||samplePending"`；真实Chrome在manual-history GET暂扣期间断言region aria-busy true，成功恢复后false，原next/latest/任务刷新等仍过；定向 **1 passed（4.5s）**，整套 `label-management.spec.ts` **5 passed（14.6s）**；证据 `artifacts/test-runs/20261223-v4-u2-label-audit-aria-busy/`；提交 `e611a4334`。样例pending只由绑定推导未动态量测，其它区域/AT/视觉未验。
 - 同批后续：`AiConfiguration.vue`视觉模型面板根section绑定`:aria-busy="loadingModels"`；真实Chrome暂扣models GET时assert true，成功放行且刷新按钮退出loading/enabled后assert false；定向 **1 passed（6.1s）**；证据 `artifacts/test-runs/20261223-v4-u2-ai-model-aria-busy/final/`；提交 `7d2f3db62`。其它loading区域aria-busy与AT实机/视觉未验。
 - 同批后续：`AiPromptSettings.vue`面板根section绑定`:aria-busy="loading"`；真实Chrome在提示词暂扣重试GET时断言aria-busy true、成功换新且error/stale清除后false（按钮仅成功后消失）；定向 **1 passed（6.3s）**；证据 `artifacts/test-runs/20261223-v4-u2-ai-prompt-aria-busy/final/`；提交 `8c28b684c`。其它loading区域aria-busy与实机AT朗读/视觉未验。
 - 同批后续：AI提示词加载失败重试原无loading；首次仅绑loading被实测发现`reloadPrompts`开始即清error→错误区/按钮卸载。改为旧错误保留至成功响应，重试按钮补共享Refresh图标与`:loading="loading"`；真实Chrome暂扣重试GET验证is-loading/disabled、加载前/中宽度差≤1px、放行后新模板替换/error+stale清零/按钮消失、读取3次；定向 **1 passed（5.9s）**；证据 `artifacts/test-runs/20261223-v4-u2-ai-prompt-retry-loading/final2/`；提交 `abf127b7f`。提示词保存/删除/预览与全站按钮/视觉未验。

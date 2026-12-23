@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 U2 续：标签审计面板根加载语义aria-busy（保持42.24.614）
+
+- **真实缺口**：`LabelAudit.vue` 已有按钮spinner/`el-skeleton`与真实busy状态，但根`section.audit-panel`没有区域级`aria-busy`，辅助技术只能在具体控件上感知加载。
+- **最小修复**：根section绑定`:aria-busy="busy||samplePending"`，复用原真实busy（所有run读取/写操作）与样例读取态；不改busy归属、样例/身份/取消/写合同或layout。
+- **真实Chrome**：扩展现有标签审计用例，在暂扣manual-history GET的历史刷新期间断言`标签审计与修复`region `aria-busy="true"`；放行成功、按钮退出loading/enabled后断言`aria-busy="false"`；next/latest历史翻页、任务状态刷新等原流程仍过。定向 **1 passed（4.5s）**，整套 `label-management.spec.ts` **5 passed（14.6s）**；构建通过。证据 `artifacts/test-runs/20261223-v4-u2-label-audit-aria-busy/final/`、`.../full/`；提交 `e611a4334`。
+- **边界**：只验证标签审计面板区域aria-busy（在历史刷新在途时）；样例样本Pending的aria busy只由绑定推导未动态量测；其它区域aria-busy、实机AT朗读、真实worker/视觉未验，U2不关闭；未推送/CI未验。
+
 ## 2026-12-23 · V4 U2 续：AI视觉模型面板加载暴露aria-busy（保持42.24.614）
 
 - **真实缺口**：AI配置视觉模型面板已有刷新按钮spinner与表格v-loading，但根`<section class="panel settings-panel">`无区域级`aria-busy`，不利于辅助技术获知模型列表刷新在途。

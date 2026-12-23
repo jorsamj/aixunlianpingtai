@@ -1,5 +1,11 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 U2 续：标签审计面板区域aria-busy加载语义（2026-12-23，保持42.24.614）
+
+- `LabelAudit.vue`根section绑定`:aria-busy="busy||samplePending"`，复用原busy与样例读取态；未改busy归属、样例/身份/取消/写/布局。
+- **真实Chrome**：暂扣manual-history GET期间region aria-busy="true"，成功恢复/按钮enabled后aria-busy="false"；next/latest/任务刷新等原流程过。定向 **1 passed（4.5s）**，整套 **5 passed（14.6s）**；构建通过；证据 `artifacts/test-runs/20261223-v4-u2-label-audit-aria-busy/`；提交 `e611a4334`。
+- **尚未核实**：samplePending的aria busy仅由绑定推导未动态量测；其它区域/实机AT朗读/真实worker视觉；未推送。
+
 ## V4 U2 续：AI视觉模型面板aria-busy加载语义（2026-12-23，保持42.24.614）
 
 - `AiConfiguration.vue`视觉模型面板根绑定`:aria-busy="loadingModels"`，沿用真实刷新状态；无新状态/API/保存删除/诊断/提示词改动。
