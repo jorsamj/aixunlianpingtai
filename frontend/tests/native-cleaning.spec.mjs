@@ -158,13 +158,13 @@ test('清洗剔除先登记原删除计划，其余清洗确认只传排除项',
   await reviewRangeControl.click();
   await page.getByRole('option',{name:'建议剔除',exact:true}).click();
   const staleResult=page.locator('.cleaning-result-note.error');
-  await expect(staleResult).toContainText('当前显示上次成功读取的清洗复核结果；本次读取失败，结果可能不是最新');
+  await expect(staleResult).toContainText('当前显示上次成功读取的清洗复核结果（上次成功第 1 页）；本次读取第 1 页失败，结果可能不是最新');
   await expect(page.getByText('失败照片 0',{exact:true})).toBeVisible();
   await expect(page.getByText('复核照片.jpg',{exact:true})).toHaveCount(0);
   await expect(page.getByRole('button',{name:'预检删除已选 1 张',exact:true})).toBeDisabled();
   await expect(page.getByRole('checkbox',{name:/选择 失败照片 0/})).toBeDisabled();
   failSuggested=false;
-  await page.getByRole('button',{name:'重试当前复核范围',exact:true}).click();
+  await page.getByRole('button',{name:'重试读取第 1 页',exact:true}).click();
   await expect(staleResult).toHaveCount(0);
   await expect(page.getByText('复核照片.jpg',{exact:true})).toBeVisible();
   await expect(candidate).toBeChecked();
@@ -219,4 +219,159 @@ test('清洗剔除先登记原删除计划，其余清洗确认只传排除项',
   await expect(auditAlert).toHaveCount(0);
   await expect(auditRow).toBeVisible();
   expect(auditRequests).toEqual([1,1,2,2]);
+});
+
+test('清洗复核结果按实际请求身份重试，旧页失败时暂停依赖结果的操作',async({page},info)=>{
+  const project='clean-result-identity',taskId='clean-result-task';
+  const task={id:taskId,name:'清洗身份任务',status:'awaiting_confirmation',progress:100,processed_images:41,total_images:41,flagged_images:41};
+  const requests=[],mutating=[],dialogs=[];
+  let failFirst=true,failPage2=true;
+  page.on('request',request=>{if(request.method()!=='GET')mutating.push(request.method()+' '+new URL(request.url()).pathname)});
+  page.on('dialog',async dialog=>{dialogs.push(dialog.message());await dialog.dismiss()});
+  const pageOne=[{image_id:'chosen-1',name:'已选照片',filename:'chosen-1.jpg',suggest_delete:true,issues:[]},
+    ...Array.from({length:19},(_,index)=>({image_id:'p1-'+index,name:'第一页照片 '+index,filename:'first-'+index+'.jpg',status:'failed',issues:[]}))];
+  const pageTwo=Array.from({length:20},(_,index)=>({image_id:'p2-'+index,name:'第二页照片 '+index,filename:'second-'+index+'.jpg',status:'failed',issues:[]}));
+  const result=(pageNumber)=>({task,result:{items:pageNumber===2?pageTwo:pageOne,page:pageNumber,page_size:20,total:41,
+    scanned:41,suggested:1,failed:40,issue_options:[['quality','质量异常']]}});
+  await page.route('**/app/**',route=>{
+    const name=new URL(route.request().url()).pathname.slice('/app/'.length)||'index.html';
+    return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'});
+  });
+  await page.route('**/api/**',route=>{
+    const url=new URL(route.request().url()),path=url.pathname;
+    if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,provider:'local',user:{username:'reviewer'}}});
+    if(path==='/api/projects')return route.fulfill({json:[{id:project,name:'测试项目'}]});
+    const root='/api/v47/projects/'+project+'/clean-tasks',prefix=root+'/'+taskId;
+    if(path===root)return route.fulfill({json:{items:[task]}});
+    if(path===prefix+'/result'){
+      const pageNumber=Number(url.searchParams.get('page'));
+      const request={taskId,page:pageNumber,review:url.searchParams.get('review_filter')||'',issue:url.searchParams.get('issue_code')||''};
+      requests.push(request);
+      if(pageNumber===1&&failFirst)return route.fulfill({status:503,json:{detail:'首次复核结果暂不可用'}});
+      if(pageNumber===2&&failPage2)return route.fulfill({status:503,json:{detail:'第二页复核结果暂不可用'}});
+      return route.fulfill({json:result(pageNumber)});
+    }
+    return route.fulfill({status:404,json:{detail:'unexpected '+path}});
+  });
+  await page.goto(`/app/#/projects/${project}/ai/cleaning?task_id=${taskId}`);
+  await page.setViewportSize({width:1440,height:900});
+  const failure=page.locator('.cleaning-result-error');
+  await expect(failure).toContainText('首次复核结果暂不可用');
+  await page.screenshot({path:info.outputPath('after-cleaning-first-fail-1440x900.png'),animations:'disabled'});
+  const firstRetry=page.getByRole('button',{name:'重试读取第 1 页',exact:true});
+  await expect(firstRetry).toBeVisible();
+  await expect(page.getByRole('checkbox',{name:/^选择 /})).toHaveCount(0);
+  expect(requests).toEqual([{taskId,page:1,review:'all',issue:''}]);
+  expect(mutating).toEqual([]);
+  failFirst=false;
+  await firstRetry.click();
+  await expect(page.getByText('已选照片',{exact:true})).toBeVisible();
+  expect(requests[1]).toEqual(requests[0]);
+  const chosenRow=page.getByRole('row',{name:/已选照片/});
+  await chosenRow.locator('.el-checkbox').click();
+  await expect(page.getByRole('button',{name:'预检删除已选 1 张',exact:true})).toBeEnabled();
+  await page.locator('.el-pager').getByText('2',{exact:true}).click();
+  await expect(failure).toContainText('第二页复核结果暂不可用');
+  await expect.poll(()=>requests.at(-1)).toEqual({taskId,page:2,review:'all',issue:''});
+  const stale=page.locator('.cleaning-result-note.error');
+  await expect(stale).toContainText('上次成功第 1 页');
+  await expect(stale).toContainText('本次读取第 2 页失败，结果可能不是最新');
+  await expect(page.getByText('已选照片',{exact:true})).toBeVisible();
+  await expect(page.getByText('第二页照片 0',{exact:true})).toHaveCount(0);
+  await page.screenshot({path:info.outputPath('after-cleaning-stale-page2-1440x900.png'),animations:'disabled'});
+  const keep=page.getByRole('button',{name:'保留全部并确认',exact:true});
+  const preflight=page.getByRole('button',{name:'预检删除已选 1 张',exact:true});
+  await expect(keep).toBeDisabled();
+  await expect(preflight).toBeDisabled();
+  await expect(page.getByRole('checkbox',{name:'选择 第一页照片 0',exact:true})).toBeDisabled();
+  await keep.evaluate(el=>{el.disabled=false;el.click()});
+  await preflight.evaluate(el=>{el.disabled=false;el.click()});
+  await page.getByRole('checkbox',{name:'选择 第一页照片 0',exact:true}).evaluate(el=>{el.disabled=false;el.click()});
+  await page.waitForTimeout(80);
+  expect(dialogs).toEqual([]);
+  expect(mutating).toEqual([]);
+  await expect(page.getByRole('button',{name:'预检删除已选 1 张',exact:true})).toBeVisible();
+  failPage2=false;
+  await page.getByRole('button',{name:'重试读取第 2 页',exact:true}).click();
+  await expect(page.getByText('第二页照片 0',{exact:true})).toBeVisible();
+  await expect(page.getByText('已选照片',{exact:true})).toHaveCount(0);
+  await expect(failure).toHaveCount(0);
+  await expect(stale).toHaveCount(0);
+  await expect(keep).toBeEnabled();
+  await expect(preflight).toBeEnabled();
+  await expect(page.getByRole('checkbox',{name:'选择 第二页照片 0',exact:true})).toBeEnabled();
+  await page.screenshot({path:info.outputPath('after-cleaning-page2-recovered-1440x900.png'),animations:'disabled'});
+  await expect.poll(()=>requests.at(-1)).toEqual({taskId,page:2,review:'all',issue:''});
+  expect(mutating).toEqual([]);
+});
+
+test('清洗复核筛选快速切换和切任务时隔离迟到响应与错误',async({page})=>{
+  const project='clean-result-race';
+  const tasks=[{id:'task-a',name:'任务甲',status:'awaiting_confirmation',progress:100,processed_images:2,total_images:2,flagged_images:2},
+    {id:'task-b',name:'任务乙',status:'awaiting_confirmation',progress:100,processed_images:1,total_images:1,flagged_images:1}];
+  const requests=[],mutating=[];
+  let deferSuggested=false,suggestedStarted=false,releaseSuggested=()=>{};
+  let deferAAll=false,aAllStarted=false,releaseAAll=()=>{};
+  page.on('request',request=>{if(request.method()!=='GET')mutating.push(request.method()+' '+new URL(request.url()).pathname)});
+  const result=(task,review)=>({task,result:{items:[{image_id:`${task.id}-${review}`,name:`${task.id} ${review} 复核照片`,
+    filename:`${task.id}-${review}.jpg`,status:'failed',issues:[]}],page:1,page_size:20,total:1,scanned:1,suggested:0,failed:1,issue_options:[['quality','质量异常']]}});
+  await page.route('**/app/**',route=>{
+    const name=new URL(route.request().url()).pathname.slice('/app/'.length)||'index.html';
+    return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'});
+  });
+  await page.route('**/api/**',async route=>{
+    const url=new URL(route.request().url()),path=url.pathname,root='/api/v47/projects/'+project+'/clean-tasks';
+    if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,provider:'local',user:{username:'reviewer'}}});
+    if(path==='/api/projects')return route.fulfill({json:[{id:project,name:'测试项目'}]});
+    if(path===root)return route.fulfill({json:{items:tasks}});
+    const match=path.match(/^\/api\/v47\/projects\/clean-result-race\/clean-tasks\/(task-[ab])\/result$/);
+    if(match){
+      const taskId=match[1],task=tasks.find(row=>row.id===taskId);
+      const review=url.searchParams.get('review_filter')||'';
+      requests.push({taskId,page:Number(url.searchParams.get('page')),review,issue:url.searchParams.get('issue_code')||''});
+      if(taskId==='task-a'&&review==='suggested'&&deferSuggested){
+        deferSuggested=false;suggestedStarted=true;
+        await new Promise(resolve=>{releaseSuggested=resolve});
+        return route.fulfill({json:result(task,review)});
+      }
+      if(taskId==='task-a'&&review==='all'&&deferAAll){
+        deferAAll=false;aAllStarted=true;
+        await new Promise(resolve=>{releaseAAll=resolve});
+        return route.fulfill({status:503,json:{detail:'切换前旧任务失败'}});
+      }
+      return route.fulfill({json:result(task,review)});
+    }
+    return route.fulfill({status:404,json:{detail:'unexpected '+path}});
+  });
+  await page.goto(`/app/#/projects/${project}/ai/cleaning?task_id=task-a`);
+  await expect(page.getByText('task-a all 复核照片',{exact:true})).toBeVisible();
+  const range=page.getByRole('combobox',{name:'复核范围'});
+  const rangeControl=page.locator('.el-select__wrapper').filter({has:range});
+  deferSuggested=true;
+  await rangeControl.click();
+  await page.getByRole('option',{name:'建议剔除',exact:true}).click();
+  await expect.poll(()=>suggestedStarted).toBe(true);
+  await rangeControl.click();
+  await page.getByRole('option',{name:'扫描失败',exact:true}).click();
+  await expect(page.getByText('task-a failed 复核照片',{exact:true})).toBeVisible();
+  releaseSuggested();
+  await page.waitForTimeout(100);
+  await expect(page.getByText('task-a failed 复核照片',{exact:true})).toBeVisible();
+  await expect(page.getByText('task-a suggested 复核照片',{exact:true})).toHaveCount(0);
+  await expect(page.locator('.cleaning-result-error')).toHaveCount(0);
+  expect(requests.slice(-2).map(row=>row.review)).toEqual(['suggested','failed']);
+  deferAAll=true;
+  await rangeControl.click();
+  await page.getByRole('option',{name:'全部复核项',exact:true}).click();
+  await expect.poll(()=>aAllStarted).toBe(true);
+  await page.getByRole('row').filter({hasText:'任务乙'}).getByRole('button',{name:'详情',exact:true}).click();
+  await expect(page.getByText('task-b all 复核照片',{exact:true})).toBeVisible();
+  releaseAAll();
+  await page.waitForTimeout(100);
+  await expect(page.getByText('task-b all 复核照片',{exact:true})).toBeVisible();
+  await expect(page.getByText('task-a all 复核照片',{exact:true})).toHaveCount(0);
+  await expect(page.getByText('task-a failed 复核照片',{exact:true})).toHaveCount(0);
+  await expect(page.locator('.cleaning-result-error')).toHaveCount(0);
+  expect(requests.at(-1)?.taskId).toBe('task-b');
+  expect(mutating).toEqual([]);
 });

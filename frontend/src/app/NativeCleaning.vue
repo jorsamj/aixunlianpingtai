@@ -91,9 +91,17 @@ const thresholds=reactive({min_width:320,min_height:240,max_width:10000,max_heig
 const ruleLabels={exact_duplicate:'重复图',near_duplicate:'近似重复',low:'分辨率过低',high:'分辨率过高',blur_check:'疑似模糊',brightness_check:'过暗 / 过亮',corrupt_check:'图片损坏'};
 const thresholdLabels={min_width:'最小宽度',min_height:'最小高度',max_width:'最大宽度',max_height:'最大高度',near_duplicate_hamming:'近似重复距离',blur_min_laplacian:'模糊阈值',brightness_min:'最低亮度',brightness_max:'最高亮度'};
 const resultTab=ref('image'), resultFilter=ref('all'), issueFilter=ref(''), resultPage=ref(1);
-const resultLoading=ref(false), resultError=ref(''), resultQuery=ref('');
-const resultCurrent=computed(()=>!!task.value&&!!detail.value&&detail.value.task.id===task.value.id
-  &&resultQuery.value===JSON.stringify([task.value.id,resultPage.value,resultFilter.value,issueFilter.value]));
+type ResultIdentity={taskId:string;page:number;review:string;issue:string};
+const resultLoading=ref(false), resultError=ref('');
+const resultData=ref<ResultIdentity|null>(null), resultRequest=ref<ResultIdentity|null>(null);
+const resultIdentityKey=(value:ResultIdentity|null)=>value?JSON.stringify([value.taskId,value.page,value.review,value.issue]):'';
+const resultDataMatches=computed(()=>!!task.value&&!!detail.value&&detail.value.task.id===task.value.id&&!!resultData.value
+  &&resultData.value.taskId===task.value.id&&resultData.value.page===resultPage.value
+  &&resultData.value.review===resultFilter.value&&resultData.value.issue===issueFilter.value);
+const resultCurrent=computed(()=>resultDataMatches.value&&resultIdentityKey(resultData.value)===resultIdentityKey(resultRequest.value)
+  &&!resultLoading.value&&!resultError.value);
+const resultHasDataForTask=computed(()=>!!task.value&&!!detail.value&&detail.value.task.id===task.value.id
+  &&resultData.value?.taskId===task.value.id);
 const audit=ref<CleaningAudit|null>(null), auditPage=ref(1),auditLoading=ref(false);
 const auditError=ref(''),auditRequestedPage=ref(1);
 const auditCells=computed(()=>audit.value?.heatmap?.cells||[]);
@@ -213,18 +221,26 @@ function clearFilteredSelection(){
   excludedIds.value=[];
   pickerRows.value=[];
 }
-async function loadResult(row:CleaningTask,page=resultPage.value){
+async function loadResult(row:CleaningTask,page=resultPage.value,range?:{review?:string;issue?:string}){
   const generation=++resultGeneration;
+  const request:ResultIdentity={taskId:row.id,page,review:range?.review??resultFilter.value,issue:range?.issue??issueFilter.value};
+  resultRequest.value=request;
   resultLoading.value=true;resultError.value='';
   try{
-    const value=await api.result(row.id,page,resultFilter.value,issueFilter.value,false);
+    const value=await api.result(row.id,request.page,request.review,request.issue,false);
     if(generation!==resultGeneration||selected.value!==row.id)return;
     if(value.task.id!==row.id)throw new Error('清洗结果身份不一致');
     resultPage.value=value.result.page;
     detail.value=value;
-    resultQuery.value=JSON.stringify([row.id,value.result.page,resultFilter.value,issueFilter.value]);
-  }catch(cause){if(generation===resultGeneration)resultError.value=browseError(cause)}
+    const data:ResultIdentity={taskId:row.id,page:value.result.page,review:request.review,issue:request.issue};
+    resultData.value=data;resultRequest.value=data;
+  }catch(cause){if(generation===resultGeneration){resultError.value=browseError(cause);resultRequest.value=request}}
   finally{if(generation===resultGeneration)resultLoading.value=false}
+}
+function retryResult(){
+  const row=task.value, request=resultRequest.value;
+  if(!row||!request||request.taskId!==row.id||resultLoading.value||busy.value)return;
+  void loadResult(row,request.page,{review:request.review,issue:request.issue});
 }
 async function loadAudit(page:number){
   if(!task.value)return;
@@ -252,7 +268,8 @@ function selectTask(row:CleaningTask){
   auditRequestedPage.value=1;
   resultLoading.value=false;
   resultError.value='';
-  resultQuery.value='';
+  resultData.value=null;
+  resultRequest.value=null;
   resultTab.value='image';
   resultFilter.value='all';
   issueFilter.value='';
@@ -333,7 +350,7 @@ async function action(kind:'stop'|'retry'|'keep'){
   const row=task.value;
   if(busy.value||!row)return;
   if(kind==='keep'&&(row.status!=='awaiting_confirmation'||detail.value?.task.id!==row.id||confirmationUnknown.value===row.id
-    ||linkedDelete.value||deletion.state.dialog))return;
+    ||linkedDelete.value||deletion.state.dialog||!resultCurrent.value))return;
   if(kind==='keep'&&!window.confirm('确认保留本次全部素材，并将有效清洗范围标记为已处理？'))return;
   if(kind==='stop'&&!window.confirm('确认停止当前清洗任务？'))return;
   busy.value=true;
@@ -362,13 +379,17 @@ async function action(kind:'stop'|'retry'|'keep'){
     reportError(cause);
   }finally{await refresh();busy.value=false}
 }
+function toggleDeletion(row:CleaningItem,value:unknown){
+  if(!resultCurrent.value)return;
+  deleteSelection.value=value===true?[...new Set([...deleteSelection.value,row.image_id])]:deleteSelection.value.filter(id=>id!==row.image_id);
+}
 async function prepareDeletion(){
-  if(busy.value||linkInvalid.value||!deleteSelection.value.length||linkedDelete.value||task.value?.status!=='awaiting_confirmation')return;
+  if(busy.value||linkInvalid.value||!deleteSelection.value.length||linkedDelete.value||task.value?.status!=='awaiting_confirmation'||!resultCurrent.value)return;
   await deletion.prepareMany(deleteSelection.value);
 }
 async function submitDeletion(){
   const row=task.value,preview=deletion.state.estimate?.deletion_preview;
-  if(!row||row.status!=='awaiting_confirmation'||!preview||busy.value||linkedDelete.value)return;
+  if(!row||row.status!=='awaiting_confirmation'||!preview||busy.value||linkedDelete.value||!resultCurrent.value)return;
   busy.value=true;error.value='';
   try{
     await verifyActor();
@@ -492,10 +513,14 @@ onBeforeUnmount(()=>{lifetime.abort();clearTimeout(timer)});
         <ul v-if="failure.error_examples?.length"><li v-for="(item,index) in failure.error_examples" :key="index">{{item.error}}</li></ul>
         <el-button v-if="failure.log_available" tag="a" :href="'/api/v62/projects/'+encodeURIComponent(projectId)+'/material-batches/'+encodeURIComponent(task.id)+'/log'" target="_blank" rel="noopener">任务日志</el-button>
       </section>
+      <p v-if="resultLoading&&!detail" class="cleaning-result-note" role="status">正在读取清洗复核结果…</p>
+      <div v-if="resultError" class="cleaning-result-error">
+        <el-alert :title="resultError" type="error" :closable="false"/>
+        <p v-if="resultHasDataForTask" class="cleaning-result-note error" role="status">当前显示上次成功读取的清洗复核结果（上次成功第 {{resultData?.page}} 页）；本次读取第 {{resultRequest?.page??'—'}} 页失败，结果可能不是最新。依赖该结果的勾选、保留确认和删除预检已暂停。</p>
+        <el-button v-if="!resultLoading" size="small" :disabled="busy" @click="retryResult">重试读取第 {{resultRequest?.page??'—'}} 页</el-button>
+      </div>
       <template v-if="detail?.task.id===task.id">
         <p v-if="resultLoading&&!resultCurrent" class="cleaning-result-note" role="status">正在读取当前复核范围，以下暂为上次结果。</p>
-        <p v-else-if="resultError" class="cleaning-result-note error" role="status">当前显示上次成功读取的清洗复核结果；本次读取失败，结果可能不是最新。</p>
-        <el-button v-if="resultError&&!resultLoading" size="small" @click="task&&loadResult(task,1)">重试当前复核范围</el-button>
         <div v-if="task.status==='awaiting_confirmation' && !linkedDelete" class="cleaning-controls cleaning-review-actions">
           <el-button :disabled="busy || linkInvalid || confirmationUnknown===task.id || !resultCurrent || resultLoading" @click="action('keep')">保留全部并确认</el-button>
           <el-button type="danger" plain :disabled="busy || linkInvalid || !deleteSelection.length || confirmationUnknown===task.id || !resultCurrent || resultLoading"
@@ -514,7 +539,7 @@ onBeforeUnmount(()=>{lifetime.abort();clearTimeout(timer)});
                 <template #default="{row}"><el-checkbox
                   :model-value="deleteSelection.includes(row.image_id)" :disabled="busy || !!linkedDelete || linkInvalid || !resultCurrent || resultLoading"
                   :aria-label="'选择 '+(row.name||row.filename||row.image_id)"
-                  @change="(value:unknown)=>{deleteSelection=value===true?[...new Set([...deleteSelection,row.image_id])]:deleteSelection.filter(id=>id!==row.image_id)}" /></template>
+                  @change="(value:unknown)=>toggleDeletion(row,value)" /></template>
               </el-table-column>
               <el-table-column label="图片" min-width="200"><template #default="{row}">
                 <div class="cleaning-result-image">
