@@ -16,6 +16,12 @@ const names={vendors:'厂商',chips:'芯片'};
 const readiness=(fact?:{status?:string;status_label?:string})=>fact?.status_label || fact?.status || '未核验';
 const tone=(fact?:{status?:string})=>fact?.status==='convertible'?'success':['not_convertible','detection_failed','service_unavailable'].includes(fact?.status || '')?'danger':'info';
 function rowAction(entity:Entity,id:string,command:CatalogAction|'detect'){if(command==='detect')void view.detect(id);else void view.openEditor(entity,id,command)}
+function chooseVendorRow(entity:Entity,row:any,event:MouseEvent){
+ if(entity!=='vendors')return;
+ const target=event.target;
+ if(target instanceof Element&&target.closest('button,a,input,select,textarea,label,[role="button"],[role="menuitem"],.el-dropdown,.el-popper'))return;
+ void view.choose(String(row.id),String(row.name||''));
+}
 function search(entity:Entity){view.filters[entity].page=1;void view.load(entity)}
 function page(entity:Entity,value:number){view.filters[entity].page=value;void view.load(entity)}
 onMounted(()=>void view.initialize(props.context));
@@ -48,7 +54,7 @@ onUnmounted(()=>{view.dispose();view.$dispose()});
         <div v-if="view.errors[entity]" class="preview-feedback"><el-alert :title="view.errors[entity]" type="error" :closable="false" show-icon/><el-button @click="view.load(entity)">重新读取</el-button></div>
         <el-skeleton v-else-if="view.busy[entity]&&!view.pages[entity]" :rows="5" animated class="preview-skeleton"/>
         <el-empty v-else-if="entity==='chips'&&!view.selected" description="选择厂商后查看芯片型号"/>
-        <el-table v-else :data="view.pages[entity]?.items || []" row-key="id" :row-class-name="({row}:any)=>entity==='vendors'&&row.id===view.selected?'preview-selected':''" empty-text="暂无匹配记录" table-layout="auto">
+        <el-table v-else :data="view.pages[entity]?.items || []" row-key="id" :row-class-name="({row}:any)=>entity==='vendors'?('preview-vendor-row '+(row.id===view.selected?'preview-selected':'')):''" empty-text="暂无匹配记录" table-layout="auto" @row-click="(row:any,column:any,event:MouseEvent)=>chooseVendorRow(entity,row,event)">
           <el-table-column :label="names[entity]+'名称'" min-width="150"><template #default="{row}"><el-button v-if="entity==='vendors'" link type="primary" class="preview-record-name" @click="view.choose(row.id,row.name)">{{ row.name }}</el-button><strong v-else>{{ row.name }}</strong><small class="preview-record-id">{{ entity==='vendors'?row.template_name || '未声明模板':row.sdk_code || 'SDK 目标未声明' }}</small></template></el-table-column>
           <el-table-column v-if="entity==='vendors'" label="芯片" width="70"><template #default="{row}">{{ row.chip_count ?? '—' }}</template></el-table-column>
           <el-table-column v-else label="能力证据" min-width="120"><template #default="{row}"><el-tag :type="tone(row.capability)" effect="plain">{{ readiness(row.capability) }}</el-tag><small class="preview-record-id">{{ row.capability?.allowed_precisions?.join(' / ') || '精度未确认' }}</small></template></el-table-column>
@@ -71,3 +77,7 @@ onUnmounted(()=>{view.dispose();view.$dispose()});
     <CatalogEditor v-if="context.management&&view.editing"/>
   </section>
 </template>
+
+<style scoped>
+.catalog-preview :deep(.preview-vendor-row) { cursor: pointer; }
+</style>

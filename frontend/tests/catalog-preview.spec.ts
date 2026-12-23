@@ -52,7 +52,31 @@ test('original session and management coexist with paged read-only Vue preview',
   const before=h.requests.filter(r=>r.url.includes('observe_only=true')&&r.url.includes('entity=vendors')).length;
   await page.getByRole('button',{name:'只读预览',exact:true}).click();await expect(page.getByText('RK3588',{exact:true})).toBeVisible();
   expect(h.requests.filter(r=>r.url.includes('observe_only=true')&&r.url.includes('entity=vendors')).length).toBe(before+1);
-  expect(h.requests.every(r=>r.method==='GET')).toBe(true);expect(jsErrors).toEqual([]);
+ expect(h.requests.every(r=>r.method==='GET')).toBe(true);expect(jsErrors).toEqual([]);
+});
+
+test('vendor catalog row click switches chips while row buttons keep their own action',async({page})=>{
+ const h=await setup(page);
+ await page.getByRole('button',{name:'只读预览',exact:true}).click();
+ const vendorList=page.getByRole('region',{name:'厂商列表',exact:true});
+ const current=page.locator('.preview-current');
+ await expect(current).toHaveText('瑞芯微视觉计算');
+ await expect.poll(()=>h.requests.some(r=>r.url.includes('entity=chips')&&r.url.includes('vendor_id=vendor-0'))).toBe(true);
+ const row=code=>vendorList.getByRole('row').filter({hasText:`计算厂商 ${code}`});
+ await row('01').locator('td').nth(2).click();
+ await expect(current).toHaveText('计算厂商 01');
+ await expect.poll(()=>h.requests.some(r=>r.url.includes('entity=chips')&&r.url.includes('vendor_id=vendor-1'))).toBe(true);
+ const detailRow=vendorList.getByRole('row').filter({hasText:'瑞芯微视觉计算'});
+ const detail=detailRow.getByRole('button',{name:'查看瑞芯微视觉计算详情',exact:true});
+ await detail.click();
+ await expect(page.getByRole('button',{name:'关闭详情',exact:true})).toBeVisible();
+ await expect(current).toHaveText('计算厂商 01');
+ await page.getByRole('button',{name:'关闭详情',exact:true}).click();
+ const before=h.requests.filter(entry=>entry.url.includes('entity=chips')&&entry.url.includes('vendor_id=vendor-2')).length;
+ await vendorList.getByRole('button',{name:'计算厂商 02',exact:true}).focus();
+ await page.keyboard.press('Enter');
+ await expect(current).toHaveText('计算厂商 02');
+ await expect.poll(()=>h.requests.filter(entry=>entry.url.includes('entity=chips')&&entry.url.includes('vendor_id=vendor-2')).length).toBe(before+1);
 });
 
 test('failed reads can retry and navigation aborts pending preview reads',async({page})=>{
