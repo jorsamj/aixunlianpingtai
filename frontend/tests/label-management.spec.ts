@@ -45,8 +45,13 @@ test('label catalog preserves metadata, reference rejection and confirmed writes
  for(const [width,height] of [[1280,720],[1366,768],[1440,900],[1920,1080],[2560,1440]]){
   await page.setViewportSize({width,height});
   await expect(page.getByRole('button',{name:'新增标签',exact:true})).toBeInViewport();
-  await page.screenshot({path:testInfo.outputPath(`labels-${width}.png`),fullPage:true});
+ await page.screenshot({path:testInfo.outputPath(`labels-${width}.png`),fullPage:true});
  }
+ await expect(page.getByRole('row').filter({hasText:'人员统一'})).toContainText('引用未读取');
+ await page.getByRole('button',{name:'读取引用统计',exact:true}).click();
+ await expect(page.getByRole('row').filter({hasText:'人员统一'})).toContainText('未使用');
+ await expect(page.getByRole('row').filter({hasText:'作业人员'})).toContainText('使用中');
+ await expect(page.getByRole('row').filter({hasText:'作业人员'})).toContainText('3 / 3');
  await page.getByRole('button',{name:'新增标签',exact:true}).click();
  await expect(page.getByRole('dialog')).toBeVisible();
  await uxSample(page,'label-edit-dialog');
