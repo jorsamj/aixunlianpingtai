@@ -1,5 +1,11 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 U2 补证：AI任务详情静默轮询不显示手动loading（2026-12-23，保持42.24.614）
+
+- 对`d261a53f9`的`manualDetailRefreshing`隔离追加真实Chrome验证：详情任务转RUNNING后实际等待2秒并暂扣自动轮询GET，在`detailBusy`为真时按钮无is-loading且enabled；放行后detail读取共4次。不动产品代码，原手动loading/宽度/恢复流程仍过。
+- 定向 **1 passed（7.7s）**，整套 **4 passed（9.8s）**；证据 `artifacts/test-runs/20261223-v4-u2-ai-detail-poll-scope/`；测试提交 `926145668`。
+- **尚未核实**：全站其他按钮/视觉；未推送。
+
 ## V4 U2 续：标签审计任务状态仅手动loading（2026-12-23，保持42.24.614）
 
 - `LabelAudit.vue`任务行“刷新状态”原仅共享busy禁用且无loading。新增仅手动`manualTaskRefreshing`与`refreshTaskState`包装，仍委托readTask/run读取当前task_id，防重入/finally复位；按钮补共享Refresh图标/loading，保留disabled busy。未改审计/修复写入、cancel/retry/unknown/身份合同。

@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 U2 补证：AI任务详情2秒静默轮询不触发手动loading（保持42.24.614）
+
+- **补证目标**：上轮明确未动态验证的边界：`AiTasks.vue` 用`manualDetailRefreshing`隔离自动轮询与手动刷新，运行中任务每2秒轮询共用`detailBusy`，不应让“刷新进度”按钮显示手动loading。
+- **真实Chrome**：扩展 `native-ai-tasks.spec.ts --grep "manual progress refresh"`：初始AWAITING_CONFIRMATION完成手动loading/宽度检查后，将详情响应状态设为RUNNING并再次手动刷新；成功返回后定时器2秒发起自动轮询，夹具`holdNext`再次暂扣该详情GET（第4次detail读取）。在detailBusy/自动轮询在途时断言“刷新进度”按钮 **没有is-loading且enabled**；放行后detail读取完成到4次。定向 **1 passed（7.7s）**，整套 `native-ai-tasks.spec.ts` **4 passed（9.8s）**；无新增产品代码（产品提交`d261a53f9`）。证据 `artifacts/test-runs/20261223-v4-u2-ai-detail-poll-scope/final/`、`.../full/`；仅测试提交 `926145668`。
+- **边界**：证明此按钮的自动轮询不闪手动loading；其他详情动作/全站剩余按钮与独立视觉未验，U2不关闭；未推送/CI未验。
+
 ## 2026-12-23 · V4 U2 续：标签审计“刷新状态”补仅手动loading（保持42.24.614）
 
 - **真实缺口**：`LabelAudit.vue` 任务行的“刷新状态”原仅绑共享`busy`且无图标loading；busy也覆盖运行审计/修复/取消/重试，不可直接作为此按钮loading。
