@@ -17,7 +17,8 @@ from platform_core.rknn_runtime import (
 )
 
 from platform_core.sophon_runtime import (
-    find_sophon_tools, is_sophon_1302_compatible, require_sophon_toolchain, sophon_subprocess_env, tool_argv,
+    find_sophon_tools, is_sophon_1302_compatible, require_sophon_toolchain, sophon_artifact_retention_verified,
+    sophon_subprocess_env, tool_argv,
 )
 
 from platform_core.conversion import (
@@ -1047,6 +1048,13 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
     if split_simulation:
         tpu_output.unlink(missing_ok=True)
         deploy_args.append("--skip_validation")
+        if sophon_artifact_retention_verified(environment):
+            # Official v1.30.2 model_deploy treats gen_test_input as keep_test_artifacts.
+            # With explicit --test_input it does not generate an input; it skips cleanup
+            # registration for TPU/BMODEL NPZ outputs. Numeric thresholds and commands
+            # for transform/lowering/compile/skip_validation are otherwise unchanged.
+            deploy_args.append("--gen_test_input")
+            append_log(log_file, "Sophon 官方源码已核对：使用原 test_input，仅保留本次 TPU/BMODEL 输出供独立复核。")
 
     inspection_args = dict(python=py, tool=tools["model_tool"], chip=params["chip"],
                            cwd=out_dir, log_file=log_file, env=sdk_env, timeout=timeout)
@@ -1106,7 +1114,21 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
 
     split_evidence = None
     if split_simulation:
-        tpu_identity = file_record(tpu_output)
+        try:
+            if tpu_output.is_symlink() or not tpu_output.is_file() or tpu_output.stat().st_size <= 0:
+                raise FileNotFoundError("TPU参考输出缺失或为空")
+            tpu_identity = file_record(tpu_output)
+        except (OSError, ValueError) as error:
+            append_log(log_file, f"TPU 参考输出证据不可用：{error}")
+            try:
+                record_candidate("TPU_REFERENCE_MISSING", artifact, info)
+            except (OSError, ValueError) as evidence_error:
+                append_log(log_file, f"候选 BMODEL 证据记录失败：{evidence_error}")
+            raise ConversionError(
+                "SOPHON_TPU_REFERENCE_MISSING",
+                "BMODEL 编译及结构检查完成，但本次 TPU IR 参考输出缺失、为空或已被 SDK 清理；验证未完成，禁止发布。",
+                solution="使用已审计且通过产物保留源码校验的 TPU-MLIR 1.30.2 重试；保留原 BMODEL 与日志，不得用旧文件或其他任务输出替代。",
+            ) from error
         simulation_input = file_record(reference_input)
         model_output = out_dir / "sophon_bmodel_simulated.npz"
         model_output.unlink(missing_ok=True)

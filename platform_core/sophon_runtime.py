@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import subprocess
+import hashlib
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -28,6 +29,50 @@ SOPHON_1302_FLOAT_RULES = {
 def is_sophon_1302_compatible(version):
     """Match only an already-extracted TPU-MLIR 1.30.2 version token."""
     return isinstance(version, str) and re.fullmatch(r"v?1\.30\.2(?:-[0-9]{8})?", version) is not None
+
+
+# Audited official v1.30.2 source bytes (raw.githubusercontent.com/sophgo/tpu-mlir/v1.30.2).
+# --gen_test_input suppresses cleanup marks for TPU/BMODEL NPZ outputs. With explicit
+# --test_input it does not synthesize input; the original deterministic input remains.
+# Other SDK builds are not assumed compatible and retain the fail-closed base path.
+SOPHON_RETENTION_1302 = {
+    "protocol": "sophon-gen-test-input-keep-artifacts-v1",
+    "model_deploy_sha256": "e9e617c901814ea4082335e8dec3962e7741719d526dcf66873cc9185558539e",
+    "auto_remove_sha256": "1be3ea9e45a88bdb5b16b1705aed6036bac838e89e1d12d6b46fb6bc86481246",
+    "mlir_shell_sha256": "8fd2cac71918cf237e6baac530511c47170fc1245c1268b6695af0c182b9890c",
+}
+
+
+def _source_sha256(path):
+    try:
+        if not path.is_file() or path.is_symlink():
+            return ""
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return ""
+
+
+def sophon_retention_proof(tool):
+    """Return a source-bound proof only for the audited official v1.30.2 files."""
+    script = Path(str(tool or ""))
+    siblings = script.parent.parent / "utils"
+    actual = {
+        "model_deploy_sha256": _source_sha256(script),
+        "auto_remove_sha256": _source_sha256(siblings / "auto_remove.py"),
+        "mlir_shell_sha256": _source_sha256(siblings / "mlir_shell.py"),
+    }
+    expected = {key: SOPHON_RETENTION_1302[key] for key in actual}
+    if any(not value for value in actual.values()) or actual != expected:
+        return None
+    return {**SOPHON_RETENTION_1302, **actual}
+
+
+def sophon_artifact_retention_verified(environment):
+    """Accept retention only with exact proof from this audited SDK source set."""
+    proof = environment.get("artifact_retention") or {}
+    return (is_sophon_1302_compatible(environment.get("version"))
+            and proof.get("supported") is True
+            and all(proof.get(key) == value for key, value in SOPHON_RETENTION_1302.items()))
 
 
 def sophon_chip_capabilities(probe):
@@ -250,6 +295,14 @@ def probe_sophon_toolchain(resource: Mapping[str, Any], *, timeout: float = 10) 
             is_sophon_1302_compatible(result["version"]) and bool(tools.get("model_runner"))
             and re.search(r"(?<![\w-])--skip_validation(?![\w-])", help_texts["model_deploy"]) is not None
         )
+        retention = (sophon_retention_proof(tools.get("model_deploy"))
+                     if result["separate_bmodel_simulation"]
+                     and re.search(r"(?<![\w-])--gen_test_input(?![\w-])", help_texts["model_deploy"]) is not None
+                     else None)
+        result["artifact_retention"] = ({"supported": True, **retention} if retention else {
+            "supported": False,
+            "reason": "未确认当前安装的 model_deploy/auto_remove/mlir_shell 是已审计v1.30.2源码摘要；不启用生成输入保留路径",
+        })
         capabilities=sophon_chip_capabilities(result)
         chips=sorted(capabilities)
         if not chips:
