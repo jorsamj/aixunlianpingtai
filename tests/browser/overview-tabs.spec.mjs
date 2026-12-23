@@ -127,6 +127,11 @@ test('real overview retains project-scoped GT metrics through a refresh failure'
   await expect(page.getByRole('region',{name:'素材清洗任务',exact:true})).toBeVisible();
   await page.goBack();
   await expect(page.getByRole('heading',{name:'标注与训练质量',exact:true})).toBeVisible();
+  await page.getByRole('tab',{name:'质量概览',exact:true}).click();
+  await page.getByRole('button',{name:'查看待处理',exact:true}).click();
+  await expect(page.getByRole('tab',{name:'素材与标注',exact:true})).toHaveAttribute('aria-selected','true');
+  await expect(page.locator('.quality-centre .tools .el-select').first()).toContainText('待处理');
+  await expect(page).toHaveURL(new RegExp(`/projects/${project}/quality\\?tab=issues(?:&|$)`));
 });
 
 test('three overview tabs preserve production owner, render scoped facts and fail closed on telemetry', async ({page}) => {
