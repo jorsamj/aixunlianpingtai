@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 P1-03 “仅看可训练”关闭态去勾与筛选可靠性（保持42.24.614）
+
+- **实际整改**：`Algorithms.vue` 保留固定图标占位/按钮宽度与同一 `filters.training_state`、`aria-pressed` 真值，关闭时隐藏 Check SVG 并显示 `currentColor` 空心圆环（1.5px实线、50%圆角），开启仍为共享主色底白字+对勾；去掉原关闭态 `opacity:.42` 的灰勾误读。未新增第二份状态、未改 toggle/applyFilters/API/权限或服务端 trainable 资格。
+- **真实Chrome验证（3 passed，9.9s）**：`frontend/tests/app-shell.spec.ts --grep "algorithm trainable toggle"`。关闭态 aria-pressed=false、白底 rgb255/细边 rgb220,227,237、svg visibility:hidden、圆环 active、无 loading/disabled；悬停 rgb237,244,255；按下 rgb223,232,248+inset、圆环仍在；移出松开恢复 aria/背景且不新增请求；键盘 focus-visible outline solid；开启蓝 rgb49,91,232 白字、Check可见、伪元素无内容、宽度不变。保留未提交 query/行业/来源草稿；新增具名用例覆盖服务端 total 17→分页7→toggle回首批 trainable total13→下页3→浏览器返回恢复 trainable首批、无结果el-empty、503显示隔离失败并注明保留上次成功列表、重试复原、持有旧 trainable 响应后二次toggle到 all，放行旧响应不覆盖5条all结果/URL。`npm run build --prefix frontend`通过。截图/输出 `artifacts/test-runs/20261223-v4-p1-03-trainable/final3/`；提交 `288a8777d`。
+- **边界**：模型无图像输入，独立目视仍 `VISUAL_NOT_VERIFIED`；未留改前同场景截图；toggle 无禁用/加载业务态（正常读公开算法库保持可操作，读中按钮 loading 归查询按钮），未为满足用例虚构禁用态；未升版/未推送/CI 未验，GitHub 认证边界不变。
+
 ## 2026-12-23 · V4 P1-02 训练任务列表在 1440、125%、150% 真实缩放下字段与操作可达性（保持42.24.614，字段默认待用户决策）
 
 - **真实复现与根因**：`TrainingTasks.vue` 窄屏操作列仅 92px，`task-row-actions`（详情33.4 + gap8 + 更多36=77.4）在 `.cell` 内宽68px 下溢出容器9.4px，右缘距表格边仅2.4px；`min-width:800px` 就把分页 footer 设为 sticky bottom，导致 150% 真实缩放 CSS 853×480 时 footer top=427.33 覆盖首行“更多任务操作”中心(804.67,436.13)，`elementFromPoint` 命中底部翻页按钮而非行操作；150%固定操作列还盖到“耗时”内容。1440×900 无横滚（table client=scroll=1160），表头不换行；125%真实Chrome（DPR1.25、CSS1024×576，侧栏展开）初测 table client755/scroll784、150%（DPR1.5、CSS853×480）client589/scroll784；125/150%初始隐藏任务ID/类型/优先级/运行设备/创建时间（1440仅隐藏后四列），1440/125/150均可从行“详情”→“日志与诊断→技术诊断”读到 t-running、TRAINING、队列优先级30、Worker GPU节点A、资源训练GPU、创建时间及训练日志。

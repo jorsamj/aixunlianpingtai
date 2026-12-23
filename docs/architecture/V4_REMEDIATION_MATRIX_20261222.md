@@ -19,6 +19,13 @@
 - **验证**：真实Chrome 4 passed（16.4s）：1440/125%/150% 表头不换行；125% table755/764、150% table589/740，横滚后body/header同步（8.8/150.67）；125/150耗时cell右缘758.4/732均在固定操作列左缘901.6/733.33左侧；两操作按钮在组80px内完整且更多按钮中心命中，footer static位于表格下方（125 top599.13>587.13；150 top527.83>515.83）；125/150详情+技术诊断可读优先级/Worker/资源/类型/创建时间/日志。`npm run build --prefix frontend`通过。证据 `artifacts/test-runs/20261223-v4-p1-02-training-fields/final-v4/`。
 - **剩余**：默认字段显示（P1-02/原13）待用户选择A/B/C；真实硬件/生产未验证；独立视觉待验；认证边界未变，未推送/CI。
 
+## P1-03 算法库“仅看可训练”视觉关闭态与筛选可靠性（2026-12-23）
+
+- **状态**：`LOCALLY_VERIFIED` / `VISUAL_NOT_VERIFIED` / `CI_NOT_VERIFIED`；提交 `288a8777d`。默认算法库卡片定位、原 toggle 状态来源和 API 不变。
+- **改前/根因**：关闭态仍显示灰色 Check（opacity .42），容易被读成已选中；原具名测试只覆盖部分组合与选中态。现关闭态为空心圆环、白底细边（保留固定图标槽与116px宽），悬停/按下/焦点/拖出取消/开启/复位均与共享按钮体系一致；无新增状态。
+- **验证**：真实Chrome `app-shell --grep "algorithm trainable toggle"` **3 passed（9.9s）**：关闭/悬停/按下/focus-visible/开启/清空；未提交搜索/行业/来源保留；服务器 total 17/13、页1→页2→toggle回到首批→页2→浏览器返回、空结果、503保留上次成功列表、重试恢复、旧 trainable 迟到响应不覆盖后发的 all 结果与URL。`npm run build --prefix frontend`通过；证据 `artifacts/test-runs/20261223-v4-p1-03-trainable/final3/`。
+- **缺口**：独立目视/改前同图未得（VISUAL_NOT_VERIFIED）；真实125/150 zoom 未单独扩测；toggle 无禁用/加载业务态，未虚构；未推送/CI未验。
+
 ## A 阶段逐项回执
 
 | 编号 | 范围 | 状态与证据 |
@@ -41,7 +48,7 @@
 | 5 | 算法头像 | **已落地/本地定向通过/视觉待验**：`Algorithms.vue` 头像对空白中文/英文/数字/长中文按去空白首字符显示，并对 null/非字符串安全回退“算”，修复缺名渲染异常。真实 Chrome 隔离 HTTP 新用例 1 passed（4.2s），6 张卡“安/Y/1/超/算/算”无 pageerror；现有 `experience-r2-algorithm.spec.mjs` 版本列表/持久转换/共享同步回归 1 passed（8.7s）；未改卡片动作/版本口径。证据 `artifacts/test-runs/20261222-v4-c5-algo-initial/`、`artifacts/test-runs/20261223-v4-c6-algorithm-library/`。 |
 | 6 | 算法库页头 | **部分落地/本地定向通过/视觉待验**：42.24.606 算法库标题+同步/新增归本地 header，移除该页 WorkspacePageActions 全局 Teleport；App 对该路由隐藏重复 h1，保留全局项目/账号/面包屑。真实 Chrome 1440×900：`algorithm cards keep...`（含标题/动作边界/唯一标题/全局槽空断言）1 passed（4.5s），C8筛选/动效回归 `algorithm trainable toggle...` 1 passed（6.3s），截图 `artifacts/test-runs/20261223-v4-c6-library-header/`；跨页同模板对齐、缩放/窄屏/禁用/loading视觉仍待。 |
 | 7 | 默认空间 | **部分实现/本地定向通过/视觉待验**：`App.vue`单有效项目（loaded、非checking、非invalidated、无访问失败、服务端仅1项且与路由一致）显示带FolderOpened/role=status/title的静态项目身份，替代冗余选择器；多项目/加载中/失败保留原选择器与错误语义。真实 Chrome：单项目+筛选按压回归1 passed（6.4s），storage-import单项目1 passed（14.0s），双项目切换中止1 passed（4.6s）；证据 `artifacts/test-runs/20261223-v4-c7-single-project/` 等。未单独截图加载/失败/无权限，独立视觉待验。 |
-| 8 | 算法筛选 | **部分修复/本地定向通过/视觉待验**：修复 `toggleTrainable` 用 appliedFilters 覆盖搜索/行业/来源等未提交草稿；现从当前 filters 提交全部条件仅切换 training_state，pressed 改为主色实底+白字+Check。真实 Chrome 隔离 HTTP 新用例 1 passed（7.3s）：输入名称直接切换→请求含query+trainable且结果/输入/aria-pressed一致；重置后行业+来源+切换保留；清空恢复。`npm run build --prefix frontend` 通过；证据 `artifacts/test-runs/20261223-v4-c7-filter-toggle/`。仍欠组合查询/清除/分页/返回/空结果完整链和独立目视。 |
+| 8 | 算法筛选 | **本地定向通过/视觉待验（P1-03补关闭态与分页/失败/迟到响应）**：原 `toggleTrainable` 保留未提交搜索/行业/来源仅切换 training_state 的基础上，关闭态由灰勾改为中性空心圆环，开启仍蓝底白字 Check、宽不变；真实Chrome `app-shell --grep "algorithm trainable toggle"` 3 passed（9.9s）覆盖悬停/按下/拖出/焦点/复位、不提交草稿、服务端total17/13分页与返回、空结果、503旧成功列表保留、重试、旧trainable迟到响应不覆盖all。`npm run build --prefix frontend`通过；证据 `artifacts/test-runs/20261223-v4-p1-03-trainable/final3/`；提交 `288a8777d`。独立目视/125–150缩放未验。 |
 | 9 | 算法信息弹窗 | **部分修复/本地定向通过/视觉待验**：42.24.607 `Algorithms.vue` 对话框标题缺名回退“未命名算法”，首屏业务概览改显示 WorkspaceStatus 中文业务状态+当前版本/模型版本数/框架；原始 ID/更新时间/外部标识移入默认收起的“技术信息” details。真实 Chrome `app-shell` monogram用例 1 passed（5.8s）：业务状态“尚未训练”、当前版本缺失、raw m0 收起隐藏→展开可见→收起隐藏、Esc关闭焦点回项目卡、缺名打开“未命名算法”对话框；未改接口/版本/卡片业务。 |
 | 11 | 弹窗与侧栏 | PENDING（B 共用规则） |
 | 12.1–12.4 | 创建训练 | **既有实现复核通过/本地定向/视觉待验**：当前 `TrainingCreate.vue` 已为原入口居中三步（数据与模型→训练方案→确认创建），未改代码。真实 Chrome 隔离 HTTP：`native-training.spec.ts --grep "native training: overlay"` 1 passed（8.9s）覆盖 1→2→1→3 往返保留优先级 37 与 2 张素材、第 3 步摘要显示、闭合确认后仅 1 次 POST、查看原任务并刷新回原任务；`native training: ordinary` 1 passed（6.9s）覆盖普通入口提交与不写旧版入口。截图/输出在 `artifacts/test-runs/20261222-v4-b2-wizard/`。独立目视仍待验。 |
