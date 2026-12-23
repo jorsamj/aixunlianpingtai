@@ -1069,7 +1069,7 @@ test('algorithm detail dialog survives interrupted transitions and Esc closes on
  await page.emulateMedia({reducedMotion:null});
 });
 
-test('AI configuration marks retained visual model rows stale after refresh failure and clears them on recovery',async({page})=>{
+test('AI configuration marks retained visual model rows stale after refresh failure and clears them on recovery',async({page},info)=>{
  await assets(page);
  let readModels=0,fail=false,promptReads=0,failPrompts=false,promptSaved=false,capacityChecks=0,failCapacity=false;
  let current={id:'cfg-stale',name:'上次成功的视觉配置',model_name:'vision-test-1',provider_adapter:'local_openai',provider_type:'local_openai',enabled:true,
@@ -1106,6 +1106,12 @@ test('AI configuration marks retained visual model rows stale after refresh fail
  await expect(previous).toBeVisible();
  await expect(page.locator('.ai-prompt').getByText('上次成功模板',{exact:true})).toBeVisible();
  await expect(page.locator('.model-load-stale')).toHaveCount(0);
+ await page.setViewportSize({width:390,height:844});
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth),'AI configuration must not overflow at 390px').toBeLessThanOrEqual(1);
+ await expect(modelPanel.getByRole('button',{name:'刷新视觉模型',exact:true})).toBeVisible();
+ await expect(modelPanel.getByRole('button',{name:'测试与诊断',exact:true})).toBeVisible();
+ await page.screenshot({path:info.outputPath('ai-configuration-390x844.png'),animations:'disabled'});
+ await page.setViewportSize({width:1440,height:900});
  fail=true;
  await modelPanel.getByRole('button',{name:'刷新视觉模型',exact:true}).click();
  await expect(modelPanel.getByText('模型配置读取失败，请重试。',{exact:true})).toBeVisible();
