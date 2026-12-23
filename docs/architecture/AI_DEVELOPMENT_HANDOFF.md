@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 U5-01 续：版本行动作层级、视频局部刷新图标（保持42.24.614）
+
+- **实际整改**：`Algorithms.vue`版本表：训练报告保持workspace-action-soft，详情/转换/模型交付改workspace-action-secondary；其他版本操作菜单、回调/禁用未动。`VideoTasks.vue`刷新任务按钮加Refresh图标与`:loading="loading"`，仍ghost与原名，放在page-toolbar。
+- **验证**：真实Chrome `experience-r2-algorithm` **1 passed（11.2s）**（新增按钮class层级断言+原转换同步流程）；`native-video-tasks --grep "native video tasks recover"` **2 passed（8.3s）**（新刷新图标断言+原恢复流）；npm build通过。证据 `artifacts/test-runs/20261223-v4-u5-action-tier/`、`...-u5-video-refresh/`。
+- **边界**：版本行视觉/真实zoom/刷新loading慢请求截图仍待；保持42.24.614，不推送/凭据。继续U5-02质量结构等。
+
 ## 2026-12-23 · V4 U5-01 续：素材选择与批量动作层级（保持42.24.614）
 
 - **已改**：`MaterialLibrary.vue`选择工具按钮补层级类：多选/退出多选 secondary+pressed浅蓝，选择本页soft，反选本页tertiary，更多选择ghost；批量底栏AI预标注/质量检查secondary，更多操作tertiary；批量标注保持唯一primary、删除保持danger plain。未动回调/禁用/范围计数。
