@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 D30 续：标签表单间距紧凑化（保持42.24.614）
+
+- **实际改动**：`LabelEditor.vue`仅CSS间距：form/fieldset 18→12px，label内部7→5px，两列12px；字号/行为不变。
+- **验证**：真实Chrome label-management catalog **1 passed（8.7s）**（使用状态/非法编码/409字段冲突/原写入与保护全流程回归）；npm build通过。证据 `artifacts/test-runs/20261223-v4-d30-label-compact/`。
+- **边界**：视觉/zoom待；保持42.24.614，不推送/凭据。D30继续视觉等，其余D/E仍开。
+
 ## 2026-12-23 · V4 D30 续：服务端标签编码冲突贴字段（保持42.24.614）
 
 - **实际改动**：LabelEditor codeConflict computed识别服务端409错误文本中的标签编码已存在/重复/占用；模板把这种错误显示到编码字段下role=alert，aria-invalid=true，顶部通用error不重复；@input清error以解除冲突态。非识别错误仍顶部alert，不改API/不重试。
