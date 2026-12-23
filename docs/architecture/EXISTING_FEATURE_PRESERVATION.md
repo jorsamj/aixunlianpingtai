@@ -1,5 +1,10 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 P2-01：标签统一在途/未知/读取原任务状态反馈（2026-12-24，保持42.24.614）
+
+- **发现差异**：单busy让开始统一与读取已有任务同时loading，initial pending导致慢POST时提前显示待核warning。现拆creating/recovering/cancelling，保留unify_pending先持久化与原identity/start恢复/CAS/actor；主按钮仅creating loading，待核区仅pending且非creating；未知503/断网回待核，recovering读原任务只读按钮loading+info+input disabled，409清pending可重试；已受理active/取消cancelling各自反馈。
+- **真实Chrome**：正常dblclick慢POST仍POST1（无待核/无读按钮）；503后待核与恢复入口非loading；读original暂扣仅读取按钮loading/主不loading+原因读取中，成功后task待结束状态/posts1。409键盘Enter重试总POST2/受理1；网络abort后reload仍待核且POST1、original读取0→读取恢复。更新5张1440×900改后图/2JSON在`artifacts/test-runs/20261224-v4-p2-01-label-unify-state/`；label-management全9 passed16.7s；native-cleaning去disabled绕过后目标1 passed3.6s；build通过；提交`c3e4d2245`。已移除两文件共5处强制disabled click，保留正常交互/真实disabled/0写入断言；未独立目视/缩放。
+
 ## V4 P1-05：算法编辑弹窗内焦点与顶层保护（2026-12-24，保持42.24.614）
 
 - **发现差异**：Element Plus Dropdown关闭时把焦点还给原更多按钮，晚于Dialog trap聚焦顶层editor，导致新/卡片单层或详情叠层中Tab/Shift+Tab进入背景。仅改`Algorithms.vue`编辑dialog生命周期：`@open`一次性0ms settle+`@opened`；当active不在可见editor或落于disabled control（保存中）时聚焦第一个enabled内部控件或dialog容器；inside enabled不抢焦点。watch(saving)复用settle；timer卸载清理；无全局keydown/轮询。原进入来源/保存/加载/只读/Esc/焦点归还/滚动锁合同不变。

@@ -3,6 +3,11 @@
 - 分支：`feature/external-algorithm-publishing`；开工 HEAD `0c484f26018bee21e73653710b7ca5986e06c2f4`；当前有效版本 `42.24.614`（保持本轮返修不重复升版）。
 - 状态说明：`IMPLEMENTED` 仅代码落地；`LOCALLY_VERIFIED` 仅当前隔离定向用例；`VISUAL_NOT_VERIFIED` 尚无独立目视签审；`CI_PENDING/CI_PASS` 必须绑定最终完整 SHA；生产、现场、真实硬件均不作为本轮验证。
 
+## P2-01：标签统一错误/在途状态区分（2026-12-24，42.24.614）
+
+- **LOCALLY_VERIFIED**：`LabelUnify.vue` split creating/recovering/cancelling；persistent unify_pending仍先写再POST；creating仅主按钮loading/提交中反馈、隐藏恢复warning/读取；503或abort等未知才显示待核；recovering时info状态+输入disabled+仅读取按钮loading、主不loading；409清pending/可重试；cancel单独cancelling。原start/identity/preview/actor/回执合同不改。
+- 真实Chrome用例1慢提交真实dblclick→POST1/在途无待核/503后待核/读原任务仅读按钮loading/posts1 **1 passed4.3s**；二/三为409键盘Enter重试（POST总2/受理1）与abort断网→reload仍待核POST1→读original恢复 **2 passed5.2s**；label-management **9 passed16.7s**；native-cleaning stale页去force后 **1 passed3.6s**；build通过。改后1440×900图5张+两JSON在`artifacts/test-runs/20261224-v4-p2-01-label-unify-state/`；提交`c3e4d2245`。未独立目视/缩放；本批disabled改写已清除。
+
 ## P1-05：算法编辑弹窗焦点穿透（2026-12-24，42.24.614）
 
 - **LOCALLY_VERIFIED**：真实探针定位Element Plus dropdown focus release抢回Dialog trap焦点。`Algorithms.vue`仅新增编辑dialog的`@open`一次性timer+`@opened`兜底+saving时复用settle；只校正到可见顶层editor内enabled控件或容器，已有enabled内部焦点不动，timer卸载清；无全局keydown/轮询，不改Dropdown/滚动锁/Esc/原layerFocus。
