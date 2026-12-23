@@ -58,7 +58,8 @@
             </el-select>
           </div>
         </section>
-        <p v-if="!canConfirm && terminal && !error" class="si-hint">任务已结束；如需继续导入请重新扫描。</p>
+        <p v-if="task && status==='AWAITING_CONFIRMATION' && !taskScopeCurrent" class="si-hint si-scope-changed" role="status">当前来源、目录、递归或格式已不同于本次扫描任务；旧确认已禁用。请恢复原范围或重新扫描。</p>
+<p v-if="!canConfirm && terminal && !error" class="si-hint">任务已结束；如需继续导入请重新扫描。</p>
         <p v-if="['SUCCEEDED','PARTIAL_SUCCESS'].includes(status) && task.storage_source_id" class="si-hint si-materials-link">
           <router-link :to="{name:'materials',params:{projectId},query:{storage_source_id:String(task.storage_source_id)}}">查看本存储源素材</router-link>
         </p>
@@ -92,7 +93,20 @@ const enabledSources=computed(()=>props.sources.filter(row=>row.enabled!==false)
 const running=computed(()=>scanning.value||confirming.value||polling.value||recoveryChecking.value||labelLoading.value);
 const status=computed(()=>String(task.value?.status||'').toUpperCase());
 const terminal=computed(()=>['SUCCEEDED','PARTIAL_SUCCESS','FAILED','CANCELLED','BLOCKED_BY_ENVIRONMENT'].includes(status.value));
-const canConfirm=computed(()=>status.value==='AWAITING_CONFIRMATION');
+const selectedScope=computed(()=>{
+  const source=enabledSources.value.find(row=>row.id===sourceId.value);
+  return JSON.stringify([String(source?.type||'').toLowerCase()==='local'?'directory_scan':'storage_scan','local',
+    sourceId.value,prefix.value.trim(),recursive.value,format.value]);
+});
+const taskScope=computed(()=>{
+  const value=task.value;
+  if(!value||typeof value.mode!=='string'||typeof value.storage_source_id!=='string'
+    ||typeof value.prefix!=='string'||typeof value.recursive!=='boolean'||typeof value.import_format!=='string')return '';
+  return JSON.stringify([value.mode,String(value.execution_mode||'local'),value.storage_source_id,value.prefix,
+    value.recursive,value.import_format]);
+});
+const taskScopeCurrent=computed(()=>!!task.value&&(!taskScope.value||taskScope.value===selectedScope.value));
+const canConfirm=computed(()=>status.value==='AWAITING_CONFIRMATION'&&taskScopeCurrent.value);
 const recoveryBlocked=computed(()=>Boolean(recoveryId.value)&&!recoverySettled.value);
 const metrics=computed<Record<string, any>>(()=>({...((task.value?.metrics as Record<string, any>)||{}),...((task.value?.result as Record<string, any>)||{})}));
 const quality=computed<Record<string, any>|null>(()=>{const value=(task.value?.result as Record<string, any>|undefined)?.quality;return value&&typeof value==='object'?value:null});
@@ -171,6 +185,10 @@ function applyTask(value:any,expectedId?:string){
   if(!value||typeof value!=='object')throw new Error('导入任务响应格式无效');
   if(!validTask(value,expectedId))throw new Error('导入任务响应身份不一致，已丢弃本次响应');
   task.value=value;
+  if(taskScope.value){
+    const scope=JSON.parse(taskScope.value);
+    sourceId.value=scope[2];prefix.value=scope[3];recursive.value=scope[4];format.value=scope[5];
+  }
   recoverySettled.value=terminal.value;
   error.value='';
   const rows=(value.result as Record<string,any>|undefined)?.external_classes;
