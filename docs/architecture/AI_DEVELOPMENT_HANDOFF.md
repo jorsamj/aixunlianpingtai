@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 D37 续：提示词模板刷新失败也标识旧快照并恢复清除（保持42.24.614）
+
+- **补口**：`AiConfiguration.vue` 成功读取提示词模板后记录 `promptsUpdated` 并传给 `AiPromptSettings`；模板组件新增 `updated` prop 与 `loadError && prompts.length` 的 role=status `.prompt-load-stale`：显示“当前显示上次成功读取的提示词模板（时间）；本次刷新失败，列表可能不是最新”。原有 `loadError` alert/重试按钮保留；重试成功清error/陈旧提示并写入新列表。模型列表不变。
+- **真实Chrome**：扩展 `app-shell.spec.ts --grep "AI configuration marks retained visual model rows stale"` **1 passed（6.8s）**：原视觉模型 stale/恢复回归继续过；随后点新增模板→填名称→保存；POST成功但随后的模板刷新503，旧模板仍见且role=status陈旧条和读取错误出现；点重试返回含新保存模板列表，新行可见、旧提示/错误灭，prompt GET共3次。构建通过。证据 `artifacts/test-runs/20261223-v4-d37-prompt-stale/final3/`；提交 `a5f9458c3`。
+- **边界**：真实Chrome page.route隔离测试，不发真实模型请求、无独立视觉/缩放；D37其余业务暂不扩验，CI未验。
+
 ## 2026-12-23 · V4 D38 存储管理：读取失败与写错误分离、旧列表陈旧标识与恢复清除（保持42.24.614）
 
 - **真实缺陷**：`StorageManagement.vue.load()` 刷新失败写共享 `error`，而成功重读不清它，导致一次临时503后列表已成功恢复仍永久显示旧读取错误；同时旧 `sources` 在刷新失败时会保留却没有“上次成功快照”的明确标识。`error` 同时承载 `mutate` 的写操作结果，因此不能简单在load成功时清零。
