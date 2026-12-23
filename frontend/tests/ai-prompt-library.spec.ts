@@ -56,5 +56,45 @@ test('prompt library reads back the real template version and keeps a refused de
  await row.getByRole('button',{name:'删除',exact:true}).click();
  expect((await refused).status()).toBe(409);
  await expect(page.getByRole('alert').filter({hasText:'该提示词模板仍被活动中的 AI 标注任务引用'})).toBeVisible();
- await expect(row).toBeVisible();
+  await expect(row).toBeVisible();
+});
+
+test('prompt preview is invalidated by edits and a late old preview response cannot overwrite current inputs',async({page})=>{
+ await promptLibrary(page);
+ let release!:()=>void;
+ const gate=new Promise<void>(resolve=>{release=resolve});
+ let posts=0;
+ await page.route('**/api/v35/prompt-templates/preview',async route=>{
+  posts++;
+  if(posts===1)await gate;
+  return route.fulfill({json:{rendered_prompt:posts===1?'STALE PERSON PREVIEW':'FRESH VEHICLE PREVIEW'}});
+ });
+ await page.goto('/app/#/projects/p/ai-configuration');
+ await page.getByRole('button',{name:'新增模板',exact:true}).click();
+ const dialog=page.getByRole('dialog',{name:'新增模型标注模板'});
+ const prompt=dialog.getByLabel('提示词',{exact:true});
+ const labels=dialog.getByLabel('目标标签（逗号分隔）',{exact:true});
+ await prompt.fill('detect person');
+ await labels.fill('person');
+ await dialog.getByRole('button',{name:'预览提示词',exact:true}).click();
+ await expect.poll(()=>posts).toBe(1);
+ await expect(dialog.getByRole('button',{name:'预览提示词',exact:true})).toBeDisabled();
+ await expect(prompt).toBeDisabled();
+ expect(posts).toBe(1);
+ release();
+ await expect(dialog.getByRole('region',{name:'提示词渲染预览'})).toContainText('STALE PERSON PREVIEW');
+ await prompt.fill('detect vehicle');
+ await labels.fill('vehicle');
+ await expect(dialog.getByRole('region',{name:'提示词渲染预览'})).toHaveCount(0);
+ await dialog.getByRole('button',{name:'预览提示词',exact:true}).click();
+ await expect(dialog.getByRole('region',{name:'提示词渲染预览'})).toContainText('FRESH VEHICLE PREVIEW');
+ await expect(dialog.getByRole('region',{name:'提示词渲染预览'})).not.toContainText('STALE PERSON PREVIEW');
+ await prompt.fill('detect person again');
+ await expect(dialog.getByRole('region',{name:'提示词渲染预览'})).toHaveCount(0);
+ await prompt.fill('detect vehicle');
+ await dialog.getByRole('button',{name:'预览提示词',exact:true}).click();
+ await expect(dialog.getByRole('region',{name:'提示词渲染预览'})).toContainText('FRESH VEHICLE PREVIEW');
+ await labels.fill('person');
+ await expect(dialog.getByRole('region',{name:'提示词渲染预览'})).toHaveCount(0);
+ expect(posts).toBe(3);
 });

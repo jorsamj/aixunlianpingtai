@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref } from 'vue';
+import { onBeforeUnmount, ref, watch } from 'vue';
 import { Refresh } from '@element-plus/icons-vue';
 import { renderAiPrompt } from '../api/ai-annotation-create';
 import { deletePrompt, savePrompt, type ModelConfig, type PromptConfig, type PromptSettings } from '../api/ai-configuration';
@@ -15,6 +15,9 @@ const preview = ref('');
 const labelsText = ref('');
 const draft = ref<PromptSettings>(defaults());
 const controller = new AbortController();
+let previewEpoch = 0;
+function invalidatePreview(){ previewEpoch++; preview.value = ''; }
+watch([() => draft.value.prompt, labelsText], () => invalidatePreview());
 
 function defaults(): PromptSettings {
   return {
@@ -37,7 +40,7 @@ function edit(item?: PromptConfig) {
   };
   labelsText.value = draft.value.labels.join(',');
   error.value = '';
-  preview.value = '';
+  invalidatePreview();
   open.value = true;
 }
 function labels() {
@@ -79,12 +82,15 @@ function remove(item: PromptConfig) {
   });
 }
 function renderPreview() {
+  const epoch = ++previewEpoch;
+  const signature = JSON.stringify([draft.value.prompt, labels()]);
   preview.value = '';
   return run(async () => {
     const result = await renderAiPrompt({
       prompt: draft.value.prompt, labels: labels().map(code => ({ code, display_name_zh: code })),
       image_width: 640, image_height: 480, business_instruction: '',
     }, controller.signal);
+    if (epoch !== previewEpoch || signature !== JSON.stringify([draft.value.prompt, labels()])) return;
     preview.value = result.rendered_prompt;
   });
 }
