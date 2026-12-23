@@ -153,6 +153,7 @@ test('native report preserves task origin, pages history, and reads frozen evalu
         return route.fulfill({json:{...identity,filter_evidence_complete:false,diagnostic_low_confidence_threshold:.5,total:3,has_next:false,items:[]}});
       }
       rows.push({image_id:'bad',filename:'unsafe.png',image_content_sha256:digest,preview_url:'/api/materials/unsafe.png'});
+      rows.push(reviewRow(reviewById['i2']));
       return route.fulfill({json:{...identity,filter_evidence_complete:true,diagnostic_low_confidence_threshold:.5,items:rows}});
     }
     if(path===version+'/review'&&method==='GET'){
@@ -257,14 +258,27 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   const entryReview=page.getByRole('button',{name:'复核样本',exact:true}).first();
   await expect(entryReview).toBeVisible();
   await expect(page).toHaveURL(/report_tab=evaluation.*view=samples.*issue=fp/);
+  await entryReview.scrollIntoViewIfNeeded();
+  const fpScroll=await page.locator('.report-scroll').evaluate(node=>node.scrollTop);
+  expect(fpScroll).toBeGreaterThan(0);
   await entryReview.click();
   const entryDialog=page.getByRole('dialog',{name:'独立 Test 样本复核',exact:true});
   await expect(entryDialog).toBeVisible();
   await expect(entryDialog.locator('.evaluation-review-preview img')).toBeVisible();
-  await expect(entryDialog.locator('.evaluation-review-sample-head strong')).not.toBeEmpty();
+  await expect(entryDialog.locator('.evaluation-review-sample-head strong')).toHaveText('frame.png');
+  await expect(entryDialog.locator('.evaluation-review-preview .image-frame.expanded')).toBeVisible();
+  await expect(entryDialog.getByRole('button',{name:'下一张',exact:true})).toBeEnabled();
+  await entryDialog.getByRole('button',{name:'下一张',exact:true}).click();
+  await expect(entryDialog.locator('.evaluation-review-sample-head strong')).toHaveText('frame-b.png');
+  await expect(entryDialog.locator('.evaluation-review-preview .image-frame.expanded')).toBeVisible();
+  await expect(entryDialog.getByRole('img',{name:'frame-b.png',exact:true})).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(entryDialog).toBeHidden();
-  await expect(entryReview).toBeFocused();
+  await expect(page.locator('[data-review-sample="i2"]')).toBeFocused();
+  await expect(page.getByRole('button',{name:'复核样本',exact:true})).toHaveCount(2);
+  await expect(page.locator('.evaluation-filters .el-select').first()).toContainText('FP 误检');
+  await expect(page).toHaveURL(/report_tab=evaluation.*view=samples.*issue=fp/);
+  await expect(page.locator('.report-scroll')).toHaveJSProperty('scrollTop',fpScroll);
   await page.getByRole('button',{name:'训练概况',exact:true}).click();
   await page.getByText('冻结样本分布与完整技术证据',{exact:true}).click();
   for(const [label,value] of [['请求配置','4'],['实际执行参数','0'],['历史参数（来源未标注）','16']]){
@@ -300,7 +314,7 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   await page.getByRole('button',{name:'TP / FP / FN 样本'}).click();
   await expect(page.getByRole('img',{name:'frame.png'})).toHaveAttribute('src',image);
   await expect(page.getByText('冻结图片未提供或读取失败',{exact:true})).toBeVisible();
-  await page.getByRole('button',{name:'查看框级诊断'}).click();
+  await page.getByRole('button',{name:'查看框级诊断'}).first().click();
   const diagnosis=page.getByRole('list',{name:'框级诊断'});
   await expect(diagnosis).toContainText('GT · 烟雾 · 漏检');
   await expect(diagnosis).toContainText('预测 · 烟雾 · 误检 · 23.0%');
