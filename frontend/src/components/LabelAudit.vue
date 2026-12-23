@@ -35,6 +35,7 @@ const targetBySource=reactive<Record<string,string>>(Object.create(null));
 const sampleSource=ref(''), samples=shallowRef<Samples>(), samplePending=ref(false), sampleError=ref('');
 const error=ref(''), busy=ref(false), unknown=ref(false);
 const manualHistoryRefreshing=ref(false);
+const manualTaskRefreshing=ref(false);
 const actorKey=useWorkspace().actorKey;
 const pendingKey='label-audit.pending:'+JSON.stringify([actorKey,props.projectId]);
 try{unknown.value=sessionStorage.getItem(pendingKey)==='1'}catch{error.value='浏览器无法读取待核对的创建记录。'}
@@ -99,6 +100,12 @@ async function refreshHistory(){
   if(manualHistoryRefreshing.value||busy.value)return;
   manualHistoryRefreshing.value=true;
   try{await run(()=>readHistory())}finally{manualHistoryRefreshing.value=false}
+}
+async function refreshTaskState(){
+  const id=task.value?.task_id;
+  if(!id||manualTaskRefreshing.value)return;
+  manualTaskRefreshing.value=true;
+  try{await readTask(id)}finally{manualTaskRefreshing.value=false}
 }
 async function showTask(value:RepairTask){
   task.value=value;
@@ -222,7 +229,7 @@ onBeforeUnmount(()=>controller.abort());
    <p v-for="(item,index) in task.error_examples||[]" :key="index">{{ item.error }}</p>
    <p v-if="task.operation!==auditOperation&&['PARTIAL_SUCCESS','FAILED','CANCELLED'].includes(task.status)">部分素材可能已经更新，下一次完整性审计将重新核对实际影响。</p>
    <div class="audit-actions">
-    <el-button :disabled="busy" @click="readTask(task.task_id)">刷新状态</el-button>
+    <el-button :icon="Refresh" :loading="manualTaskRefreshing" :disabled="busy" @click="refreshTaskState">刷新状态</el-button>
     <el-button v-if="active" :disabled="busy||task.status==='CANCEL_REQUESTED'" @click="cancel">取消任务</el-button>
     <el-button v-if="terminal.has(task.status)&&task.status!=='SUCCEEDED'" :disabled="busy||unknown" @click="retry">重试原任务</el-button>
     <el-button v-if="task.log_available" tag="a" :href="`${batchBase}/${encodeURIComponent(task.task_id)}/log`" target="_blank" rel="noopener">任务日志</el-button>

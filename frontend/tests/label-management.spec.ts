@@ -247,7 +247,8 @@ test('unresolved label unify refresh only reads and refuses another task identit
 
 test('label audit manual history refresh shows a scoped loading state',async({page})=>{
  await assets(page);
- let historyReads=0,holdNext=false,historyHeld=false,releaseHistory=()=>{};
+ const auditTask={task_id:'audit-task',id:'audit-task',project_id:'p',operation:'AUDIT_LABEL_INTEGRITY',status:'RUNNING',processed:1,total:4,succeeded:1,failed:0};
+ let historyReads=0,holdNext=false,historyHeld=false,releaseHistory=()=>{},holdTask=false,taskHeld=false,releaseTask=()=>{},taskReads=0;
  await page.route('**/api/**',async route=>{
   const path=new URL(route.request().url()).pathname;
   if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'operator'}}});
@@ -256,7 +257,12 @@ test('label audit manual history refresh shows a scoped loading state',async({pa
   if(path==='/api/v62/projects/p/material-batches'){
    historyReads++;
    if(holdNext){holdNext=false;historyHeld=true;await new Promise<void>(resolve=>{releaseHistory=resolve})}
-   return route.fulfill({json:{items:[],next_cursor:null}});
+   return route.fulfill({json:{items:[auditTask],next_cursor:null}});
+  }
+  if(path==='/api/v62/projects/p/material-batches/audit-task'){
+   taskReads++;
+   if(holdTask){holdTask=false;taskHeld=true;await new Promise<void>(resolve=>{releaseTask=resolve})}
+   return route.fulfill({json:auditTask});
   }
   return route.fulfill({status:404,json:{detail:'unhandled '+path}});
  });
@@ -276,4 +282,20 @@ test('label audit manual history refresh shows a scoped loading state',async({pa
  await expect(refreshHistoryButton).not.toHaveClass(/is-loading/);
  await expect(refreshHistoryButton).toBeEnabled();
  expect(historyReads).toBe(2);
+ const auditPanel=page.locator('.audit-task');
+ await expect(auditPanel).toContainText('完整性审计 · 处理中');
+ const refreshTaskButton=auditPanel.getByRole('button',{name:'刷新状态',exact:true});
+ const beforeTaskLoading=await refreshTaskButton.boundingBox();
+ holdTask=true;
+ await refreshTaskButton.click();
+ await expect(refreshTaskButton).toHaveClass(/is-loading/);
+ await expect(refreshTaskButton).toBeDisabled();
+ const duringTaskLoading=await refreshTaskButton.boundingBox();
+ expect(beforeTaskLoading&&duringTaskLoading&&Math.abs(duringTaskLoading.width-beforeTaskLoading.width)).toBeLessThanOrEqual(1);
+ await expect.poll(()=>taskHeld).toBe(true);
+ releaseTask();
+ await expect(refreshTaskButton).not.toHaveClass(/is-loading/);
+ await expect(refreshTaskButton).toBeEnabled();
+ await expect(auditPanel).toContainText('完整性审计 · 处理中');
+ expect(taskReads).toBe(1);
 });
