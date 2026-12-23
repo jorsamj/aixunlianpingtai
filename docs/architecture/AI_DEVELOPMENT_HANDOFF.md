@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 U2 续：标签审计历史“更早记录/返回最新”按方向loading（保持42.24.614）
+
+- **真实缺口**：`LabelAudit.vue`“审计与修复任务记录”折叠面板中的“更早记录/返回最新”原先直接`run(()=>readHistory(...))`，只受共享busy禁用；翻页/回最新读取时没有按钮自身loading，也没有按方向区分，无法直接复用页头手动刷新标志。
+- **最小修复**：新增`manualHistoryNavigation`（``/next/latest`）与`navigateHistory(direction)`；入口检查其他手动刷新/导航/busy防重入，内部仍`run(()=>readHistory(direction==='next'?historyNext:'') )`保留原busy/error/emit/取消守卫并在finally复位。两按钮补共享Refresh图标与各自方向loading；页头“刷新任务记录”的guard也把导航状态纳入。原记录cursor/read API/审计修复写合同不变。
+- **真实Chrome**：扩展 `label-management.spec.ts --grep "label audit manual history refresh"`：先真实点开折叠summary（按钮原本折叠不可见，已修正测试路径），历史夹具`next_cursor:'older'`。暂扣“更早记录”GET后按钮is-loading/disabled、加载前/中宽度差≤1px，放行恢复到返回最新可用；再暂扣“返回最新”GET后同样is-loading/disabled/宽度差≤1px，放行后该按钮按状态消失（已回最新）、更早记录/页头刷新恢复可用，历史读取共4次。定向 **1 passed（4.3s）**；整套 `label-management.spec.ts` **5 passed（14.8s）**；构建通过。证据 `artifacts/test-runs/20261223-v4-u2-label-audit-history-nav-loading/final3/`、`.../full/`；提交 `46e7a961e`。
+- **边界**：只量测审计历史两方向手动翻页；折叠summary本身、样例/审计修复写/取消/重试、真实worker与独立视觉未验，U2不关闭；未推送/CI未验。
+
 ## 2026-12-23 · V4 U2 续：存储管理“刷新归档配置”补loading/单飞（保持42.24.614）
 
 - **真实缺口**：`StorageManagement.vue`的 `readArtifactStorage` 无loading/单飞，归档配置区按钮 `@click` 原无图标/loading；在途可重复点击，且无按钮反馈。归档区默认隐藏（需点“产物归档”节），测试首次点击时不可见，已修正为先切换到真实归档节。

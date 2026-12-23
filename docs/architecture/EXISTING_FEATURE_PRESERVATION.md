@@ -1,5 +1,11 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 U2 续：标签审计历史翻页按方向loading（2026-12-23，保持42.24.614）
+
+- `LabelAudit.vue`“更早记录/返回最新”原直接run/readHistory仅共享busy禁用无独立loading。新增`manualHistoryNavigation`及`navigateHistory(direction)`，防重入/与页头手动刷新互斥，内部复用run/readHistory并在finally复位；补共享Refresh图标与各自方向loading。未改cursor/read API/审计写/取消/重试合同。
+- **真实Chrome**：先展开折叠的审计记录面板并设next_cursor，分别暂扣next、latest GET，验证is-loading/disabled、加载前/中宽度差≤1px、放行恢复与回最新按钮消失，历史读取4次；定向 **1 passed（4.3s）**，整套 **5 passed（14.8s）**；构建通过；证据 `artifacts/test-runs/20261223-v4-u2-label-audit-history-nav-loading/final3/`、`.../full/`；提交 `46e7a961e`。
+- **尚未核实**：折叠summary、样例/审计写按钮、真实worker与独立视觉；未推送。
+
 ## V4 U2 续：存储管理刷新归档配置loading/单飞（2026-12-23，保持42.24.614）
 
 - `StorageManagement.vue` `readArtifactStorage`原无loading/单飞，按钮无图标/loading；新增`artifactsLoading` guard+finally复位，补共享Refresh图标与`:loading`。不改原API/错误/身份/abort，不改存储源/生命周期/导入界面。
