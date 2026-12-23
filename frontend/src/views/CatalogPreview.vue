@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {onMounted,onUnmounted,defineAsyncComponent} from 'vue';
+import {Refresh} from '@element-plus/icons-vue';
 import {useCatalogView} from '../stores/catalog';
 import type {CatalogAction,Entity,PreviewContext} from '../types/catalog';
 import PageHeader from '../components/PageHeader.vue';
@@ -43,7 +44,7 @@ onUnmounted(()=>{view.dispose();view.$dispose()});
     </div>
     <div class="preview-columns">
       <section v-for="entity in entities" :key="entity" class="preview-surface" :aria-label="`${names[entity]}列表`" :aria-busy="view.busy[entity]">
-        <header class="preview-section-head"><div><h2>{{ entity==='vendors'?'厂商目录':`${view.selectedName || '厂商'} · 芯片型号` }}</h2><span>{{ entity==='vendors'?'选择厂商查看对应芯片':'能力来自已有资源证据' }}</span></div><div class="preview-actions"><el-button text :disabled="view.busy[entity] || (entity==='chips'&&!view.selected)" @click="view.load(entity)">刷新</el-button><el-button v-if="context.management" type="primary" :disabled="!!view.pending||view.saving||(entity==='chips'&&!view.selected)" @click="view.openEditor(entity)">新增{{ names[entity] }}</el-button></div></header>
+        <header class="preview-section-head"><div><h2>{{ entity==='vendors'?'厂商目录':`${view.selectedName || '厂商'} · 芯片型号` }}</h2><span>{{ entity==='vendors'?'选择厂商查看对应芯片':'能力来自已有资源证据' }}</span></div><div class="preview-actions"><el-button text :icon="Refresh" :loading="view.busy[entity]" :disabled="entity==='chips'&&!view.selected" @click="view.load(entity)">刷新</el-button><el-button v-if="context.management" type="primary" :disabled="!!view.pending||view.saving||(entity==='chips'&&!view.selected)" @click="view.openEditor(entity)">新增{{ names[entity] }}</el-button></div></header>
         <form class="preview-filter" :class="{'preview-filter-vendor':entity==='vendors'&&context.management}" @submit.prevent="search(entity)">
           <el-input v-model="view.filters[entity].query" :aria-label="`搜索${names[entity]}`" :placeholder="`搜索${names[entity]}名称`" clearable />
           <el-select v-if="entity==='vendors'&&context.management" v-model="view.filters.vendors.template_id" aria-label="SDK 模板筛选" placeholder="全部 SDK 模板"><el-option label="全部 SDK 模板" value=""/><el-option v-for="item in view.pages.vendors?.templates || []" :key="item.id" :label="item.name" :value="item.id"/></el-select>

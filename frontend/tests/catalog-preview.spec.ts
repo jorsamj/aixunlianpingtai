@@ -77,6 +77,18 @@ test('vendor catalog row click switches chips while row buttons keep their own a
  await page.keyboard.press('Enter');
  await expect(current).toHaveText('计算厂商 02');
  await expect.poll(()=>h.requests.filter(entry=>entry.url.includes('entity=chips')&&entry.url.includes('vendor_id=vendor-2')).length).toBe(before+1);
+ const refreshVendors=vendorList.getByRole('button',{name:'刷新',exact:true});
+ const beforeLoading=await refreshVendors.boundingBox();
+ h.setHold(true);
+ await refreshVendors.click();
+ await expect(refreshVendors).toHaveClass(/is-loading/);
+ await expect(refreshVendors).toBeDisabled();
+ const duringLoading=await refreshVendors.boundingBox();
+ expect(beforeLoading&&duringLoading&&Math.abs(duringLoading.width-beforeLoading.width)).toBeLessThanOrEqual(1);
+ await expect(refreshVendors).not.toHaveClass(/is-loading/);
+ h.setHold(false);
+ await expect(refreshVendors).toBeEnabled();
+ await expect(current).toHaveText('计算厂商 02');
 });
 
 test('failed reads can retry and navigation aborts pending preview reads',async({page})=>{
