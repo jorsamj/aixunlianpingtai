@@ -37,7 +37,9 @@ async function fixture(page){
     holdSeal:false,sealStarted:false,sealGate:null,
     loseExecuteResponse:false,hideExecution:false,conflictExisting:false,
     sealedRequest:null,intentStatus:0,executionStatus:0,sealFailures:0,replayStatus:0,
-    transferPreview:null,transferWrites:[],transferUndo:0,transferReads:0,transferStatus:''};
+    transferPreview:null,previewRequests:[],previewCount:0,previewStarted:false,holdNextPreview:false,releasePreview:()=>{},failNextPreview:false,
+    transferWrites:[],transferUndo:0,transferReads:0,transferStatus:'',transferSubmitSucceeds:false,
+    algorithms:[{id:'alg-a',name:'目标算法甲',project_id:projectId},{id:'alg-b',name:'目标算法乙',project_id:projectId}]};
   await page.route('**/app/**',r=>{
     const path=new URL(r.request().url()).pathname.slice('/app/'.length)||'index.html';
     return r.fulfill({path:resolve('../static/vue-app',path),
@@ -50,8 +52,8 @@ async function fixture(page){
     body:'<svg xmlns="http://www.w3.org/2000/svg" width="80" height="60"><rect width="80" height="60" fill="#ddd"/></svg>'}));
   await page.route('**/api/v12/projects/*/labels',r=>r.fulfill({json:{items:[{code:'person',class_id:0}]}}));
   await page.route('**/api/v12/projects/*/algorithms?**',r=>r.fulfill({json:{
-    ok:true,project_id:projectId,items:[],page:1,page_size:20,total:0}}));
-  await page.route('**/negative-pool/categories',r=>r.fulfill({json:{items:[{id:'difficult',name:'困难负样本',enabled:true}]}}));
+    ok:true,project_id:projectId,items:state.algorithms,page:1,page_size:20,total:state.algorithms.length}}));
+  await page.route('**/negative-pool/categories',r=>r.fulfill({json:{items:[{id:'difficult',name:'困难负样本',enabled:true},{id:'background',name:'背景负样本',enabled:true}]}}));
   await page.route('**/api/v60/projects/*/annotation-tasks/**',async r=>{
     const request=r.request(),url=new URL(request.url()),method=request.method();
     const tail=url.pathname.split('/').slice(6);
@@ -69,12 +71,15 @@ async function fixture(page){
       filter:'all',purpose:request.postDataJSON().purpose,review_revision:1,filtered_total:30,count:available(state),
       excluded:30-available(state),reasons:{committed:30-available(state)}}});
     if(method==='POST'&&tail.at(-1)==='negative-transfer-preview'){
-      state.transferPreview=request.postDataJSON();
+      const body=request.postDataJSON();state.previewRequests.push(body);state.transferPreview=body;state.previewCount++;
+      if(state.failNextPreview){state.failNextPreview=false;return r.fulfill({status:503,json:{detail:'隔离预检暂不可用'}})}
+      if(state.holdNextPreview){state.holdNextPreview=false;state.previewStarted=true;await new Promise(resolve=>{state.releasePreview=resolve})}
       return r.fulfill({json:{total:29,eligible:29,conflicts:0,with_boxes:29,zero:0,discarded_boxes:29,
         ineligible_reasons:{},review_revision:1}});
     }
     if(method==='POST'&&tail.at(-1)==='negative-transfer'){
       state.transferWrites.push(request.postDataJSON());
+      if(state.transferSubmitSucceeds){state.transferStatus='completed';return r.fulfill({json:{request_id:request.postDataJSON().request_id,status:'completed',succeeded:29,failed:0,total:29}})}
       state.transferStatus='completed';
       return r.abort('failed');
     }
@@ -86,7 +91,7 @@ async function fixture(page){
       if(method==='GET'){
         state.transferReads++;
         return r.fulfill({json:{request_id:tail[2],total:29,processed:29,status:state.transferStatus,
-          target:{algorithm_id:'',category_ids:['difficult'],confirm_absent:false},
+          target:{algorithm_id:state.transferPreview?.algorithm_id||'',category_ids:state.transferPreview?.category_ids||['difficult'],confirm_absent:state.transferPreview?.confirm_absent||false},
           items:[{image_id:'image-0',filename:'候选 0.jpg',status:state.transferStatus==='undone'?'undone':'transferred'}],next_cursor:null}});
       }
     }
@@ -188,6 +193,98 @@ test('转池保留冻结排除及原预检身份，丢失响应后只读核验�
   expect(state.transferUndo).toBe(1);
   await dialog.getByRole('button',{name:'关闭并清除本地记录'}).click();
   await expect(page.getByRole('checkbox',{name:'选择 候选 0.jpg',exact:true})).toBeEnabled();
+});
+
+test('转负样本池预检快照绑定目标/分类/人工确认，切换与关闭使旧资格失效并只提交当前对象',async({page},info)=>{
+ const state=await fixture(page);state.transferSubmitSucceeds=true;
+ await page.setViewportSize({width:1440,height:900});
+ await page.goto(route);
+ await page.getByRole('button',{name:'选择筛选内可转池素材'}).click();
+ await expect(page.getByText(/可操作 30 张/)).toBeVisible();
+ await page.getByRole('button',{name:'已选转负样本池'}).click();
+ let dialog=page.getByRole('dialog',{name:'转入负样本池'});
+ const chooseCategory=async name=>{await dialog.locator('.negative-category-select').click();await page.getByRole('option',{name,exact:true}).click();await page.keyboard.press('Escape')};
+ const chooseAlgorithm=async name=>{
+  await dialog.locator('.el-form-item').filter({hasText:'目标算法（可选）'}).locator('.el-select').click();
+  await page.getByRole('option',{name,exact:true}).click();
+ };
+ const absentLabel=()=>dialog.locator('label.el-checkbox').filter({hasText:'确认目标不存在'});
+ const absentInput=()=>absentLabel().locator('input');
+ const consentLabel=()=>dialog.locator('label.el-checkbox').filter({hasText:'确认转池范围及候选框弃用'});
+ const consentInput=()=>consentLabel().locator('input');
+ const preflight=()=>dialog.getByRole('button',{name:'预检转池',exact:true});
+ await chooseCategory('困难负样本');await chooseAlgorithm('目标算法甲');await absentLabel().click();
+ expect(await absentInput().isChecked()).toBe(true);
+ state.holdNextPreview=true;
+ await preflight().click();await expect.poll(()=>state.previewStarted).toBe(true);
+ await expect.poll(()=>state.previewRequests.length).toBe(1);
+ expect(state.previewRequests[0]).toMatchObject({algorithm_id:'alg-a',confirm_absent:true,category_ids:['difficult'],selection_id:selectionId,review_revision:1});
+ await chooseAlgorithm('目标算法乙');
+ await expect(absentInput()).not.toBeChecked();
+ state.releasePreview();
+ await expect(preflight()).toBeEnabled();
+ await expect(dialog.getByText(/可转池 29 张/)).toHaveCount(0);
+ expect(state.transferWrites).toHaveLength(0);
+ await chooseAlgorithm('目标算法甲');
+ await expect(absentInput()).not.toBeChecked();
+ await absentLabel().click();
+ state.failNextPreview=true;
+ await preflight().click();
+ await expect(dialog.getByRole('alert').filter({hasText:'隔离预检暂不可用'})).toBeVisible();
+ await expect(dialog.getByText(/可转池 29 张/)).toHaveCount(0);
+ expect(state.previewRequests).toHaveLength(2);
+ state.holdNextPreview=true;
+ await preflight().click();await expect.poll(()=>state.previewStarted).toBe(true);
+ await expect.poll(()=>state.previewRequests.length).toBe(3);
+ expect(state.previewRequests[2]).toMatchObject({algorithm_id:'alg-a',confirm_absent:true,category_ids:['difficult']});
+ await dialog.locator('.negative-category-select').click();
+ await page.getByRole('option',{name:'背景负样本',exact:true}).click();
+ await page.keyboard.press('Escape');
+ await expect(absentInput()).not.toBeChecked();
+ state.releasePreview();
+ await expect(preflight()).toBeEnabled();
+ await expect(dialog.getByText(/可转池 29 张/)).toHaveCount(0);
+ expect(state.transferWrites).toHaveLength(0);
+ await absentLabel().click();
+ await preflight().click();
+ await expect(dialog.getByText(/可转池 29 张/)).toBeVisible();
+ await expect(dialog).toContainText('预检快照：审核修订 1 · 目标 目标算法甲（alg-a） · 困难负样本、背景负样本');
+ await expect(dialog).not.toContainText('目标算法乙');
+ await consentLabel().click();
+ await dialog.getByRole('button',{name:'关闭此对话框'}).click();
+ await expect(dialog).toBeHidden();
+ await page.getByRole('button',{name:'已选转负样本池'}).click();
+ dialog=page.getByRole('dialog',{name:'转入负样本池'});
+ await expect(dialog).toBeVisible();
+ await expect(dialog.getByText(/可转池 29 张/)).toHaveCount(0);
+ await expect(absentInput()).not.toBeChecked();
+ await expect(consentInput()).toHaveCount(0);
+ expect(state.transferWrites).toHaveLength(0);
+ await chooseAlgorithm('目标算法甲');await absentLabel().click();
+ await preflight().click();
+ await expect(dialog.getByText(/可转池 29 张/)).toBeVisible();
+ const preview=state.previewRequests.at(-1);
+ expect(preview).toMatchObject({algorithm_id:'alg-a',confirm_absent:true,selection_id:selectionId,review_revision:1});
+ expect(preview.category_ids).toEqual(expect.arrayContaining(['difficult','background']));
+ await consentLabel().click();
+ await dialog.getByRole('button',{name:'返回修改',exact:true}).click();
+ await expect(dialog.getByText(/可转池 29 张/)).toHaveCount(0);
+ await expect(absentInput()).not.toBeChecked();
+ await absentLabel().click();
+ await preflight().click();
+ await expect(dialog.getByText(/可转池 29 张/)).toBeVisible();
+ await expect(consentInput()).not.toBeChecked();
+ const finalPreview=state.previewRequests.at(-1);
+ expect(finalPreview).toMatchObject({algorithm_id:'alg-a',confirm_absent:true,selection_id:selectionId,review_revision:1});
+ expect(finalPreview.category_ids).toEqual(expect.arrayContaining(['difficult','background']));
+ expect(finalPreview.request_id).not.toBe(preview.request_id);
+ await consentLabel().click();
+ await page.screenshot({path:info.outputPath('review-transfer-preview-snapshot-1440x900.png'),animations:'disabled'});
+ await dialog.getByRole('button',{name:'确认转池',exact:true}).dblclick();
+ await expect.poll(()=>state.transferWrites.length).toBe(1);
+ expect(state.transferWrites[0]).toEqual(finalPreview);
+ await expect(dialog).toContainText('转池完成');
+ expect(state.transferWrites).toHaveLength(1);
 });
 
 test('冻结→排除→封存→确认→进度→成功，随后可发起第二笔新操作',async({page})=>{

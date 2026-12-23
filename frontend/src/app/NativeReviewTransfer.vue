@@ -19,12 +19,21 @@ const categories=ref<PoolCategory[]>([]);
 const algorithms=ref<AlgorithmSummary[]>([]),algorithmPage=ref(1),algorithmTotal=ref(0);
 const categoryIds=ref<string[]>([]),algorithmId=ref(''),confirmAbsent=ref(false),confirmed=ref(false);
 const selectedAlgorithm=shallowRef<AlgorithmSummary>();
-const preview=shallowRef<{result:TransferPreview;packet:TransferPacket}>();
+const preview=shallowRef<{result:TransferPreview;packet:TransferPacket;identity:string;targetLabel:string;categoryLabels:string[]}>();
 const receipt=shallowRef<TransferReceipt>();
 const record=shallowRef<{packet:TransferPacket;action:'submit'|'undo'}>();
 const history=shallowRef<TransferHistory>(),historyId=ref(''),historyOpen=ref(false);
 const offset=ref('0'),error=ref(''),targetError=ref(''),busy=ref(false),writing=ref(false),storageInvalid=ref(false);
 const undoConfirmed=ref(false);
+let prepareEpoch=0;
+const targetIdentity=computed(()=>JSON.stringify([scope.projectId,scope.taskId,props.range?.selection_id||'',props.range?.image_ids||[],
+  props.range?.excluded_image_ids||[],props.range?.review_revision??null,[...categoryIds.value],algorithmId.value,confirmAbsent.value]));
+const selectionIdentity=computed(()=>JSON.stringify([scope.projectId,scope.taskId,props.range?.selection_id||'',props.range?.image_ids||[],
+  props.range?.excluded_image_ids||[],props.range?.review_revision??null,[...categoryIds.value],algorithmId.value]));
+function invalidatePreview(){prepareEpoch++;preview.value=undefined;confirmed.value=false}
+watch(targetIdentity,()=>{const hadPreview=!!preview.value;invalidatePreview();if(hadPreview)error.value='范围、目标算法、分类或确认目标不存在已改变，原预检已失效，请重新预检。'});
+watch(selectionIdentity,()=>{confirmAbsent.value=false});
+function returnToEdit(){confirmAbsent.value=false;invalidatePreview()}
 const operationStatus=computed(()=>receipt.value?.status??(record.value?'unknown':''));
 const terminal=computed(()=>['completed','undone'].includes(operationStatus.value));
 const pendingUndo=computed(()=>operationStatus.value==='undo_pending');
@@ -149,15 +158,22 @@ async function prepare(){
   if(busy.value||!props.range||!props.reviewable||!categoryIds.value.length||storageInvalid.value
     ||(confirmAbsent.value&&!algorithmId.value))return;
   error.value='';busy.value=true;confirmed.value=false;
+  const epoch=++prepareEpoch,range=props.range!;
+  const requested=targetIdentity.value;
+  const targetId=algorithmId.value;
+  const chosen=algorithms.value.find(row=>row.id===targetId)||(selectedAlgorithm.value?.id===targetId?selectedAlgorithm.value:undefined);
+  const targetLabel=targetId?(chosen?.name||targetId):'公共负样本池';
+  const categoryLabels=categoryIds.value.map(categoryId=>categories.value.find(row=>row.id===categoryId)?.name||categoryId);
   const id=Array.from(crypto.getRandomValues(new Uint8Array(16)),byte=>byte.toString(16).padStart(2,'0')).join('');
-  const packet:TransferPacket={...props.range,request_id:id,category_ids:[...categoryIds.value],
+  const packet:TransferPacket={...range,image_ids:[...range.image_ids],excluded_image_ids:[...range.excluded_image_ids],request_id:id,category_ids:[...categoryIds.value],
     algorithm_id:algorithmId.value,confirm_absent:confirmAbsent.value};
   try{
     await verifyActor();
     const result=await transferReviewApi.preview(scope,packet,controller.signal);
+    if(epoch!==prepareEpoch||requested!==targetIdentity.value||!open.value)return;
     if(result.review_revision!==packet.review_revision)throw new Error('审核范围已变化，请刷新后重新预检');
-    preview.value={result,packet};
-  }catch(cause){if(!controller.signal.aborted)error.value=browseError(cause)}
+    preview.value={result,packet,identity:requested,targetLabel,categoryLabels};
+  }catch(cause){if(!controller.signal.aborted&&epoch===prepareEpoch)error.value=browseError(cause)}
   finally{busy.value=false}
 }
 async function run(action:'submit'|'undo'){
@@ -169,6 +185,8 @@ async function run(action:'submit'|'undo'){
     await exclusive(async()=>{
       await verifyActor();
       readJournal();
+      if(prepared&&(prepared.identity!==targetIdentity.value||preview.value?.packet.request_id!==prepared.packet.request_id
+        ||(action==='submit'&&(!confirmed.value||!prepared.result.eligible))))throw new Error('预检身份或确认已失效，请重新预检。');
       if(prepared&&record.value)throw new Error('已有待处理的转池记录，请先核验原操作');
       const packet=record.value?.packet??prepared?.packet;
       if(!packet)return;
@@ -229,8 +247,9 @@ async function finish(){
   finally{busy.value=false}
 }
 watch(open,visible=>{
+  prepareEpoch++;preview.value=undefined;confirmed.value=false;confirmAbsent.value=false;
   if(!visible)return;
-  error.value='';preview.value=undefined;confirmed.value=false;undoConfirmed.value=false;
+  error.value='';undoConfirmed.value=false;
   historyId.value='';historyOpen.value=false;history.value=undefined;syncJournal();
   if(record.value)void check();
   else if(props.range&&!storageInvalid.value)void loadTargets();
@@ -287,26 +306,26 @@ onBeforeUnmount(()=>controller.abort());
   <section v-else-if="preview" class="transfer-panel">
    <p>范围 {{ preview.result.total }} 张 · 可转池 {{ preview.result.eligible }} 张 · 冲突 {{ preview.result.conflicts }} 张</p>
    <p>有框 {{ preview.result.with_boxes }} 张 · 零框 {{ preview.result.zero }} 张 · 候选框 {{ preview.result.discarded_boxes }} 个</p>
-   <p>审核修订 {{ preview.result.review_revision }} · 目标 {{ selectedAlgorithm?.name || '公共负样本池' }} ·
-    {{ categories.filter(category=>preview?.packet.category_ids.includes(category.id)).map(category=>category.name).join('、') }}</p>
+    <p>预检快照：审核修订 {{ preview.packet.review_revision }} · 目标 {{ preview.targetLabel }}<template v-if="preview.packet.algorithm_id">（{{ preview.packet.algorithm_id }}）</template> ·
+    {{ preview.categoryLabels.join('、') }}</p>
    <p>已有正式 GT 的素材会被保护。{{ preview.packet.confirm_absent ? '通过校验后将登记正式负样本证据。' : '本次只变更候选与负样本池归属。' }}</p>
    <ul v-if="preview.result.ineligible_reasons"><li v-for="(count,reason) in preview.result.ineligible_reasons" :key="reason">{{ reason }}（{{ count }}）</li></ul>
-   <el-checkbox v-model="confirmed">确认转池范围及候选框弃用{{ preview.packet.confirm_absent ? '，并确认原算法目标不存在' : '' }}</el-checkbox>
+    <el-checkbox v-model="confirmed" :disabled="busy">确认转池范围及候选框弃用{{ preview.packet.confirm_absent ? '，并确认原算法目标不存在' : '' }}</el-checkbox>
    <div class="transfer-actions">
-    <el-button :disabled="busy" @click="preview=undefined">返回修改</el-button>
+    <el-button :disabled="busy" @click="returnToEdit">返回修改</el-button>
     <el-button type="primary" :loading="writing" :disabled="busy || !confirmed || !preview.result.eligible" @click="run('submit')">确认转池</el-button>
    </div>
   </section>
   <section v-else-if="range && !storageInvalid" class="transfer-panel">
    <el-alert v-if="targetError" type="error" :closable="false" :title="targetError" />
    <el-form label-position="top">
-    <el-form-item label="负样本分类">
+     <el-form-item label="负样本分类">
      <NegativeCategorySelect v-model="categoryIds" :categories="categories" label="负样本分类"
-      placeholder="选择分类" multiple assign :multiple-limit="100" :read-error="targetError"/>
+      placeholder="选择分类" multiple assign :multiple-limit="100" :read-error="targetError" :disabled="!!preview"/>
     </el-form-item>
     <el-form-item label="目标算法（可选）">
-     <el-select v-model="algorithmId" clearable placeholder="不指定算法" style="width:100%"
-      @change="selectedAlgorithm=algorithms.find(row=>row.id===algorithmId);if(!algorithmId)confirmAbsent=false">
+      <el-select v-model="algorithmId" clearable placeholder="不指定算法" style="width:100%" :disabled="!!preview"
+       @change="selectedAlgorithm=algorithms.find(row=>row.id===algorithmId)">
       <el-option v-if="selectedAlgorithm && !algorithms.some(row=>row.id===selectedAlgorithm?.id)" :label="selectedAlgorithm.name" :value="selectedAlgorithm.id" />
       <el-option v-for="algorithm in algorithms" :key="algorithm.id" :label="algorithm.name" :value="algorithm.id" />
      </el-select>
@@ -315,9 +334,9 @@ onBeforeUnmount(()=>controller.abort());
       <el-button :disabled="algorithmPage*20>=algorithmTotal || busy" @click="loadTargets(algorithmPage+1)">下一页算法</el-button>
      </div>
     </el-form-item>
-    <el-checkbox v-model="confirmAbsent" :disabled="!algorithmId">确认目标不存在（产生正式负样本证据，转池回执无法撤销）</el-checkbox>
+    <el-checkbox v-model="confirmAbsent" :disabled="!!preview||!algorithmId">确认目标不存在（产生正式负样本证据，转池回执无法撤销）</el-checkbox>
    </el-form>
-   <el-button type="primary" :loading="busy" :disabled="!categoryIds.length" @click="prepare">预检转池</el-button>
+    <el-button type="primary" :loading="busy" :disabled="busy||!categoryIds.length" @click="prepare">预检转池</el-button>
   </section>
   <p v-else-if="!storageInvalid">当前标签页没有待核验的转池记录。</p>
  </el-dialog>
