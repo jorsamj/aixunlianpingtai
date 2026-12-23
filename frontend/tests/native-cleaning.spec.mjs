@@ -270,7 +270,11 @@ test('清洗复核结果按实际请求身份重试，旧页失败时暂停依�
   const chosenRow=page.getByRole('row',{name:/已选照片/});
   await chosenRow.locator('.el-checkbox').click();
   await expect(page.getByRole('button',{name:'预检删除已选 1 张',exact:true})).toBeEnabled();
-  await page.locator('.el-pager').getByText('2',{exact:true}).click();
+  const secondPage=page.locator('.el-pager').getByText('2',{exact:true});
+  await secondPage.scrollIntoViewIfNeeded();
+  await expect.poll(()=>page.evaluate(()=>Math.round(window.scrollY))).toBeGreaterThan(200);
+  await page.screenshot({path:info.outputPath('after-cleaning-long-list-before-page2-1440x900.png'),animations:'disabled'});
+  await secondPage.click();
   await expect(failure).toContainText('第二页复核结果暂不可用');
   await expect.poll(()=>requests.at(-1)).toEqual({taskId,page:2,review:'all',issue:''});
   const stale=page.locator('.cleaning-result-note.error');
@@ -278,6 +282,14 @@ test('清洗复核结果按实际请求身份重试，旧页失败时暂停依�
   await expect(stale).toContainText('本次读取第 2 页失败，结果可能不是最新');
   await expect(page.getByText('已选照片',{exact:true})).toBeVisible();
   await expect(page.getByText('第二页照片 0',{exact:true})).toHaveCount(0);
+  const errorPanel=page.locator('.cleaning-result-error');
+  const errorPanelBox=await errorPanel.boundingBox();
+  expect(errorPanelBox).not.toBeNull();
+  expect(errorPanelBox.y).toBeGreaterThanOrEqual(0);
+  expect(errorPanelBox.y+errorPanelBox.height).toBeLessThanOrEqual(900);
+  const retrySecond=page.getByRole('button',{name:'重试读取第 2 页',exact:true});
+  await expect(retrySecond).toBeInViewport();
+  expect(await page.evaluate(()=>Math.round(window.scrollY))).toBeGreaterThan(200);
   await page.screenshot({path:info.outputPath('after-cleaning-stale-page2-1440x900.png'),animations:'disabled'});
   const keep=page.getByRole('button',{name:'保留全部并确认',exact:true});
   const preflight=page.getByRole('button',{name:'预检删除已选 1 张',exact:true});
@@ -288,7 +300,7 @@ test('清洗复核结果按实际请求身份重试，旧页失败时暂停依�
   expect(mutating).toEqual([]);
   await expect(page.getByRole('button',{name:'预检删除已选 1 张',exact:true})).toBeVisible();
   failPage2=false;
-  await page.getByRole('button',{name:'重试读取第 2 页',exact:true}).click();
+  await retrySecond.click();
   await expect(page.getByText('第二页照片 0',{exact:true})).toBeVisible();
   await expect(page.getByText('已选照片',{exact:true})).toHaveCount(0);
   await expect(failure).toHaveCount(0);
