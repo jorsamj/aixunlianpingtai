@@ -1,6 +1,7 @@
-import { expect, test } from '@playwright/test';
+import { chromium, expect, test } from '@playwright/test';
 import {uxSample} from './ux-sample-evidence';
 import { resolve } from 'node:path';
+import { writeFileSync } from 'node:fs';
 
 test('model initialization follows the current training task', async ({page}) => {
   const planDigest='a'.repeat(64), receiptDigest='b'.repeat(64), sourceSha='c'.repeat(64);
@@ -534,7 +535,7 @@ test('training task overview presents authoritative state at common viewports', 
 test('training task table keeps progress, elapsed, ETA and actions readable at desktop and narrowed widths',async({page},info)=>{
   test.setTimeout(120_000);
   const rows=[
-    {project_id:'p',task_id:'t-running',kind:'TRAINING',algorithm_name:'安全帽识别',status:'RUNNING',phase:'training',progress_percent:40,started_at:'2026-12-23T01:00:00Z',queue_priority:30,worker_id:'GPU 节点 A',resource_key:'训练 GPU',training_display_progress:{phase:'training',eta_seconds:420}},
+    {project_id:'p',task_id:'t-running',kind:'TRAINING',algorithm_name:'安全帽识别',status:'RUNNING',phase:'training',progress_percent:40,created_at:'2026-12-23T01:00:00Z',started_at:'2026-12-23T01:00:00Z',queue_priority:30,worker_id:'GPU 节点 A',resource_key:'训练 GPU',training_display_progress:{phase:'training',eta_seconds:420}},
     {project_id:'p',task_id:'t-wait',kind:'TRAINING',algorithm_name:'人员闯入',status:'WAITING_RESOURCE',phase:'waiting_resource',progress_percent:0,queue_priority:50},
     {project_id:'p',task_id:'t-failed',kind:'TRAINING',algorithm_name:'明火检测',status:'FAILED',phase:'final_validation',progress_percent:70,error:'ENOSPC: no space left on device',created_at:'2026-12-22T08:00:00Z'},
     {project_id:'p',task_id:'t-done',kind:'TRAINING',algorithm_name:'车辆计数',status:'SUCCEEDED',phase:'validation',progress_percent:100,started_at:'2026-12-22T07:00:00Z',finished_at:'2026-12-22T08:00:00Z',version_id:'v3'},
@@ -545,6 +546,12 @@ test('training task table keeps progress, elapsed, ETA and actions readable at d
     if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'测试'}}});
     if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
     if(path==='/api/v62/projects/p/tasks')return route.fulfill({json:{ok:true,project_id:'p',items:rows,next_cursor:null,filter_options:{status:['RUNNING','WAITING_RESOURCE','FAILED','SUCCEEDED'],kind:['TRAINING']}}});
+    if(path==='/api/v62/projects/p/tasks/t-running')return route.fulfill({json:{ok:true,project_id:'p',task:rows[0]}});
+    if(path==='/api/v62/projects/p/training-tasks/t-running/recovery')return route.fulfill({json:{ok:true,project_id:'p',recovery:{task_id:'t-running',project_id:'p',task_status:'RUNNING',available:false,recoverable:false}}});
+    if(path==='/api/projects/p/jobs/t-running')return route.fulfill({json:{id:'t-running',project_id:'p',runtime_metrics:{epochs:[]}}});
+    if(path==='/api/projects/p/jobs/t-running/log')return route.fulfill({contentType:'text/plain',body:'epoch 4 loss 0.12'});
+    if(path==='/api/projects/p/jobs/t-running/report')return route.fulfill({json:{ok:true,project_id:'p',job_id:'t-running',algorithm_id:'',version_id:'',state:'NOT_GENERATED',history:[]}});
+    if(path==='/api/v62/projects/p/tasks/t-running/model-initialization')return route.fulfill({status:404,json:{detail:'未提供初始化回执'}});
     return route.fulfill({status:404,json:{detail:'unhandled'}});
   });
   await page.setViewportSize({width:1440,height:900});
@@ -560,15 +567,41 @@ test('training task table keeps progress, elapsed, ETA and actions readable at d
   await expect(running.getByText('约 7 分',{exact:true})).toBeVisible();
   await expect(running.getByText('约 7 分',{exact:true})).toHaveAttribute('title','约 7 分（服务端训练 ETA）');
   const headerGeometry=await table.locator('.el-table__header-wrapper th').evaluateAll(nodes=>nodes.map(node=>{
-    const box=node.getBoundingClientRect();return {text:(node as HTMLElement).innerText.trim(),left:box.left,right:box.right};
+    const box=node.getBoundingClientRect(),cell=node.querySelector('.cell') as HTMLElement|null;
+    return {text:(node as HTMLElement).innerText.trim(),left:box.left,right:box.right,
+      clientHeight:cell?.clientHeight||0,scrollHeight:cell?.scrollHeight||0,whiteSpace:cell?getComputedStyle(cell).whiteSpace:''};
   }));
+  for(const header of headerGeometry)expect(header.scrollHeight).toBeLessThanOrEqual(header.clientHeight+1);
+  expect(headerGeometry.every(header=>header.whiteSpace==='nowrap')).toBe(true);
   const etaBox=headerGeometry.find(row=>row.text==='预计剩余');
   const actionBox=headerGeometry.find(row=>row.text==='操作');
   expect(etaBox&&actionBox&&etaBox.right<=actionBox.left+1).toBe(true);
   expect(await table.locator('.el-table__body-wrapper .el-scrollbar__wrap').evaluate(node=>({scroll:node.scrollWidth,client:node.clientWidth}))).toMatchObject({scroll:expect.any(Number),client:expect.any(Number)});
   const desktopOverflow=await table.locator('.el-table__body-wrapper .el-scrollbar__wrap').evaluate(node=>node.scrollWidth-node.clientWidth);
   expect(desktopOverflow).toBeLessThanOrEqual(1);
+  const desktopActionFit=await table.locator('.el-table__body-wrapper .task-row-actions').first().evaluate(node=>{
+    const group=node as HTMLElement,cell=group.closest('td') as HTMLElement|null;
+    const box=group.getBoundingClientRect(),cellBox=cell?.getBoundingClientRect();
+    return {left:box.left,right:box.right,cellRight:cellBox?.right??0,
+      buttons:Array.from(group.querySelectorAll('button')).map(button=>{const box=button.getBoundingClientRect();return {left:box.left,right:box.right}})};
+  });
+  expect(desktopActionFit.buttons.every(button=>button.left>=desktopActionFit.left-1&&button.right<=desktopActionFit.right+1)).toBe(true);
+  expect(desktopActionFit.right).toBeLessThanOrEqual(desktopActionFit.cellRight-11);
   await page.screenshot({path:info.outputPath('training-task-table-compact-1440x900.png'),animations:'disabled'});
+  await table.locator('.el-table__body-wrapper tr').filter({hasText:'t-running'}).getByRole('button',{name:'详情',exact:true}).click();
+  const detail=page.getByRole('dialog',{name:'任务详情'});
+  await expect(detail).toBeVisible();
+  await expect(detail.getByRole('region',{name:'当前任务状态'})).toContainText('队列优先级 30');
+  await expect(detail.getByRole('region',{name:'当前任务状态'})).toContainText('GPU 节点 A');
+  await detail.getByRole('tab',{name:'日志与诊断',exact:true}).click();
+  const technical=detail.locator('details.detail-config');
+  await technical.locator('summary').click();
+  for(const text of ['t-running','TRAINING','2026-12-23T01:00:00Z','GPU 节点 A','训练 GPU']){
+    await expect(technical).toContainText(text);
+  }
+  await expect(detail.getByRole('region',{name:'训练日志'})).toContainText('epoch 4 loss 0.12');
+  await page.keyboard.press('Escape');
+  await expect(detail).toBeHidden();
   for(const width of [1024,853]){
     await page.setViewportSize({width,height:720});
     await expect(page.locator('.training-scroll-hint')).toBeVisible();
@@ -581,6 +614,138 @@ test('training task table keeps progress, elapsed, ETA and actions readable at d
   await page.setViewportSize({width:1920,height:1080});
   await expect(table.locator('.el-table__header-wrapper th .cell')).toContainText(['任务 ID','类型','优先级','运行设备','创建时间']);
 });
+
+for(const zoom of [1.25,1.5]){
+  test(`training task actions and data fields stay reachable at real Chrome ${Math.round(zoom*100)} percent zoom`,async({},info)=>{
+    test.setTimeout(120_000);
+    const context=await chromium.launchPersistentContext(info.outputPath('profile-'+zoom),{channel:'chrome',viewport:{width:1280,height:720}});
+    try{
+      const page=context.pages()[0];
+      const settings=await context.newPage();
+      await settings.goto('chrome://settings/appearance',{waitUntil:'domcontentloaded'});
+      await settings.evaluate(value=>chrome.settingsPrivate.setDefaultZoom(value),zoom);
+      await expect.poll(()=>page.evaluate(()=>devicePixelRatio)).toBe(zoom);
+      await expect.poll(async()=>Math.abs(await page.evaluate(()=>innerWidth)-1280/zoom)).toBeLessThan(1);
+      const rows=[
+        {project_id:'p',task_id:'t-running',kind:'TRAINING',algorithm_name:'安全帽识别',task_name:'园区巡检第五轮训练',status:'RUNNING',phase:'training',progress_percent:40,created_at:'2026-12-23T01:00:00Z',started_at:'2026-12-23T01:00:00Z',queue_priority:30,worker_id:'GPU 节点 A',resource_key:'训练 GPU',training_display_progress:{phase:'training',eta_seconds:420}},
+        {project_id:'p',task_id:'t-wait',kind:'TRAINING',algorithm_name:'人员闯入',status:'WAITING_RESOURCE',phase:'waiting_resource',progress_percent:0,created_at:'2026-12-23T00:30:00Z',queue_priority:50},
+        {project_id:'p',task_id:'t-failed',kind:'TRAINING',algorithm_name:'明火检测',status:'FAILED',phase:'final_validation',progress_percent:70,created_at:'2026-12-22T08:00:00Z',error:'ENOSPC: no space left on device'},
+        {project_id:'p',task_id:'t-done',kind:'TRAINING',algorithm_name:'车辆计数',status:'SUCCEEDED',phase:'validation',progress_percent:100,created_at:'2026-12-22T07:00:00Z',started_at:'2026-12-22T07:00:00Z',finished_at:'2026-12-22T08:00:00Z',version_id:'v3',queue_priority:10,worker_id:'GPU 节点 B'},
+      ];
+      await serveApp(page);
+      await page.route('**/api/**',route=>{
+        const path=new URL(route.request().url()).pathname;
+        if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'测试'}}});
+        if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+        if(path==='/api/system/version')return route.fulfill({json:{version:'42.24.614'}});
+        if(path==='/api/v62/projects/p/tasks')return route.fulfill({json:{ok:true,project_id:'p',items:rows,next_cursor:null,filter_options:{status:['RUNNING','WAITING_RESOURCE','FAILED','SUCCEEDED'],kind:['TRAINING']}}});
+        if(path==='/api/v62/projects/p/tasks/t-running')return route.fulfill({json:{ok:true,project_id:'p',task:rows[0]}});
+        if(path==='/api/v62/projects/p/training-tasks/t-running/recovery')return route.fulfill({json:{ok:true,project_id:'p',recovery:{task_id:'t-running',project_id:'p',task_status:'RUNNING',available:false,recoverable:false}}});
+        if(path==='/api/projects/p/jobs/t-running')return route.fulfill({json:{id:'t-running',project_id:'p',runtime_metrics:{epochs:[]}}});
+        if(path==='/api/projects/p/jobs/t-running/log')return route.fulfill({contentType:'text/plain',body:'epoch 4 loss 0.12'});
+        if(path==='/api/projects/p/jobs/t-running/report')return route.fulfill({json:{ok:true,project_id:'p',job_id:'t-running',algorithm_id:'',version_id:'',state:'NOT_GENERATED',history:[]}});
+        if(path==='/api/v62/projects/p/tasks/t-running/model-initialization')return route.fulfill({status:404,json:{detail:'未提供初始化回执'}});
+        return route.fulfill({status:404,json:{detail:'unhandled'}});
+      });
+      await page.goto('/app/#/projects/p/training/tasks');
+      const table=page.locator('.training-tasks .el-table');
+      await expect(table.locator('.el-table__body-wrapper tr')).toHaveCount(4);
+      await expect(page.locator('.shell-navigation')).not.toHaveClass(/rail-collapsed/);
+      await expect(page.locator('.training-scroll-hint')).toBeVisible();
+      for(const label of ['任务 ID','类型','优先级','运行设备','创建时间'])await expect(table.getByRole('columnheader',{name:label,exact:true})).toHaveCount(0);
+      for(const label of ['操作'])await expect(table.getByRole('columnheader',{name:label,exact:true})).toBeInViewport();
+      const initial=await page.evaluate(()=>{
+        const rect=(node:Element)=>{const box=node.getBoundingClientRect();return {left:box.left,right:box.right,top:box.top,bottom:box.bottom,width:box.width,height:box.height}};
+        const table=document.querySelector('.training-tasks .el-table') as HTMLElement;
+        const wrap=table.querySelector('.el-table__body-wrapper .el-scrollbar__wrap') as HTMLElement;
+        const rows=Array.from(table.querySelectorAll('.el-table__body-wrapper tbody tr'));
+        const action=rows[0].querySelector('.task-row-actions') as HTMLElement;
+        const actionCell=action.closest('td') as HTMLElement;
+        const buttons=Array.from(action.querySelectorAll('button'));
+        const more=buttons.find(button=>button.getAttribute('aria-label')?.startsWith('更多任务操作')) as HTMLElement;
+        const moreBox=more.getBoundingClientRect();
+        const hitNode=document.elementFromPoint(moreBox.left+moreBox.width/2,moreBox.top+moreBox.height/2);
+        const footer=document.querySelector('.training-tasks > footer') as HTMLElement;
+        const headers=Array.from(table.querySelectorAll('.el-table__header-wrapper th')).map(node=>{
+          const cell=node.querySelector('.cell') as HTMLElement;
+          return {text:(node as HTMLElement).innerText.trim(),clientHeight:cell.clientHeight,scrollHeight:cell.scrollHeight,whiteSpace:getComputedStyle(cell).whiteSpace};
+        });
+        return {
+          viewport:{width:innerWidth,height:innerHeight,dpr:devicePixelRatio},
+          rootOverflow:document.documentElement.scrollWidth-document.documentElement.clientWidth,
+          table:rect(table),wrap:{scrollWidth:wrap.scrollWidth,clientWidth:wrap.clientWidth,scrollLeft:wrap.scrollLeft},
+          actionGroup:rect(action),actionCell:rect(actionCell),
+          actionButtons:buttons.map(button=>({label:button.getAttribute('aria-label')||button.textContent?.trim()||'',rect:rect(button)})),
+          hitAtMore:hitNode?.closest('button')?.getAttribute('aria-label')||null,
+          hitDebug:{tag:hitNode?.tagName||null,className:hitNode?.className||null,aria:hitNode?.getAttribute('aria-label')||null,
+            center:{x:moreBox.left+moreBox.width/2,y:moreBox.top+moreBox.height/2},more:rect(more)},
+          footer:{rect:rect(footer),position:getComputedStyle(footer).position},
+          headers,rowHeights:rows.map(row=>(row as HTMLElement).getBoundingClientRect().height),
+        };
+      });
+      expect(initial.viewport.dpr).toBe(zoom);
+      expect(Math.abs(initial.viewport.width-1280/zoom)).toBeLessThan(1);
+      expect(initial.viewport.height).toBe(Math.round(720/zoom));
+      expect(initial.rootOverflow).toBeLessThanOrEqual(1);
+      expect(initial.wrap.scrollWidth-initial.wrap.clientWidth).toBeGreaterThan(0);
+      expect(initial.headers.every(header=>header.scrollHeight<=header.clientHeight+1)).toBe(true);
+      expect(initial.headers.every(header=>header.whiteSpace==='nowrap')).toBe(true);
+      expect(initial.actionButtons).toHaveLength(2);
+      expect(initial.actionButtons.every(button=>button.rect.left>=initial.actionGroup.left-1&&button.rect.right<=initial.actionGroup.right+1)).toBe(true);
+      expect(initial.actionGroup.right).toBeLessThanOrEqual(initial.actionCell.right-11);
+      expect(initial.actionButtons[1].rect.right).toBeLessThanOrEqual(initial.table.right-10);
+      expect(initial.hitAtMore,JSON.stringify(initial.hitDebug)).toBe('更多任务操作：t-running');
+      expect(initial.footer.position).toBe('static');
+      expect(initial.footer.rect.top).toBeGreaterThanOrEqual(initial.table.bottom-1);
+      await page.screenshot({path:info.outputPath(`training-task-fields-${Math.round(zoom*100)}pct-initial.png`),animations:'disabled'});
+      const more=table.locator('.el-table__body-wrapper tr').filter({hasText:'安全帽识别'}).getByRole('button',{name:'更多任务操作：t-running',exact:true});
+      await more.click();
+      await expect(page.getByRole('menuitem',{name:'复制任务 ID',exact:true})).toBeVisible();
+      await page.keyboard.press('Escape');
+      const wrap=table.locator('.el-table__body-wrapper .el-scrollbar__wrap');
+      await wrap.evaluate((node:HTMLElement)=>{node.scrollLeft=node.scrollWidth});
+      await expect.poll(()=>wrap.evaluate((node:HTMLElement)=>node.scrollLeft)).toBeGreaterThan(0);
+      await expect.poll(()=>table.locator('.el-table__header-wrapper').evaluate((node:HTMLElement)=>node.scrollLeft)).toBeGreaterThan(0);
+      const scrolled=await page.evaluate(()=>{
+        const table=document.querySelector('.training-tasks .el-table') as HTMLElement;
+        const wrap=table.querySelector('.el-table__body-wrapper .el-scrollbar__wrap') as HTMLElement;
+        const head=table.querySelector('.el-table__header-wrapper') as HTMLElement;
+        const headers=Array.from(table.querySelectorAll('.el-table__header-wrapper th'));
+        const action=headers.find(node=>(node as HTMLElement).innerText.trim()==='操作') as HTMLElement;
+        const firstRow=table.querySelector('.el-table__body-wrapper tbody tr') as HTMLElement;
+        const cells=Array.from(firstRow.querySelectorAll('td'));
+        const columns=['耗时','预计剩余'].map(label=>{
+          const index=headers.findIndex(node=>(node as HTMLElement).innerText.trim()===label);
+          const cell=cells[index],text=cell.querySelector('span')||cell;
+          const cellBox=cell.getBoundingClientRect(),textBox=text.getBoundingClientRect();
+          return {label,cellLeft:cellBox.left,cellRight:cellBox.right,textLeft:textBox.left,textRight:textBox.right,text:cell.textContent?.trim()||''};
+        });
+        return {bodyScrollLeft:wrap.scrollLeft,headerScrollLeft:head.scrollLeft,actionLeft:action.getBoundingClientRect().left,
+          tableLeft:table.getBoundingClientRect().left,columns};
+      });
+      expect(Math.abs(scrolled.bodyScrollLeft-scrolled.headerScrollLeft)).toBeLessThan(1);
+      for(const column of scrolled.columns){
+        expect(column.cellLeft).toBeGreaterThanOrEqual(scrolled.tableLeft-1);
+        expect(column.cellRight).toBeLessThanOrEqual(scrolled.actionLeft+1);
+        expect(column.textLeft).toBeGreaterThanOrEqual(scrolled.tableLeft-1);
+        expect(column.textRight).toBeLessThanOrEqual(scrolled.actionLeft-1);
+      }
+      writeFileSync(info.outputPath(`training-task-fields-${Math.round(zoom*100)}pct.json`),JSON.stringify({initial,scrolled},null,2));
+      await page.screenshot({path:info.outputPath(`training-task-fields-${Math.round(zoom*100)}pct-scrolled.png`),animations:'disabled'});
+      await table.locator('.el-table__body-wrapper tr').filter({hasText:'安全帽识别'}).getByRole('button',{name:'详情',exact:true}).click();
+      const detail=page.getByRole('dialog',{name:'任务详情'});
+      await expect(detail).toBeVisible();
+      await expect(detail.getByRole('region',{name:'当前任务状态'})).toContainText('队列优先级 30');
+      await detail.getByRole('tab',{name:'日志与诊断',exact:true}).click();
+      const technical=detail.locator('details.detail-config');
+      await technical.locator('summary').click();
+      for(const text of ['t-running','TRAINING','2026-12-23T01:00:00Z','GPU 节点 A','训练 GPU']){
+        await expect(technical).toContainText(text);
+      }
+      await page.screenshot({path:info.outputPath(`training-task-fields-${Math.round(zoom*100)}pct-detail.png`),animations:'disabled'});
+    }finally{await context.close();}
+  });
+}
 
 test('training detail and report are independent overlays with scoped history', async ({page},info) => {
   await serveApp(page);
