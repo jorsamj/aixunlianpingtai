@@ -166,6 +166,7 @@ test('algorithm trainable toggle preserves unsubmitted query, industry and sourc
  const count=page.locator('.algorithm-result-count strong');
  const search=page.getByRole('textbox',{name:'搜索算法',exact:true});
  const toggle=page.getByRole('button',{name:'仅看可训练',exact:true});
+ const toggleBefore=await toggle.boundingBox();
  await expect(page.locator('.project-identity')).toHaveText('隔离项目');
  await expect(page.locator('.project-identity')).toHaveAttribute('aria-label','当前项目');
  await expect(page.getByRole('combobox',{name:'当前项目',exact:true})).toHaveCount(0);
@@ -179,6 +180,7 @@ test('algorithm trainable toggle preserves unsubmitted query, industry and sourc
  await page.mouse.move(1,1);
  await expect(toggle).toHaveCSS('background-color','rgb(49, 91, 232)');
  await expect(toggle).toHaveCSS('color','rgb(255, 255, 255)');
+ expect(toggleBefore&&(await toggle.boundingBox())?.width===toggleBefore.width).toBe(true);
  await expect(toggle).toHaveCSS('transition-duration', /0\.14s/);
  await page.screenshot({path:info.outputPath('ux-algorithm-trainable-selected-1440x900.png'),animations:'disabled'});
  const queryButton=page.getByRole('button',{name:'查询',exact:true});
@@ -202,6 +204,14 @@ test('algorithm trainable toggle preserves unsubmitted query, industry and sourc
  await page.getByRole('button',{name:'重置',exact:true}).click();
  await expect(search).toHaveValue('');
  await expect(cards).toHaveCount(3);
+ const trainingSelect=page.locator('.algorithm-filter-list .el-select').nth(3);
+ await trainingSelect.click();
+ await page.getByRole('option',{name:'可训练',exact:true}).click();
+ await expect(toggle).toHaveAttribute('aria-pressed','true');
+ await toggle.click();
+ await expect.poll(()=>algorithmRequests.at(-1)?.searchParams.get('training_state')).toBe('all');
+ await expect(toggle).toHaveAttribute('aria-pressed','false');
+ await expect(page.locator('.algorithm-filter-meta')).not.toContainText('训练状态 · 可训练');
  await page.locator('.algorithm-filter-list .el-select').nth(1).click();
  await page.getByRole('option',{name:'消防',exact:true}).click();
  await page.locator('.algorithm-filter-list .el-select').nth(2).click();
@@ -215,6 +225,17 @@ test('algorithm trainable toggle preserves unsubmitted query, industry and sourc
  await expect(page.locator('.algorithm-filter-meta')).toContainText('行业 · 消防');
  await expect(page.locator('.algorithm-filter-meta')).toContainText('来源 · 本平台');
  await expect(page.locator('.algorithm-filter-meta')).toContainText('训练状态 · 可训练');
+ await expect(cards).toHaveCount(1);
+ await expect(count).toHaveText('1');
+ await trainingSelect.click();
+ await page.getByRole('option',{name:'训练中',exact:true}).click();
+ await expect(toggle).toHaveAttribute('aria-pressed','false');
+ await expect(page.locator('.algorithm-filter-meta')).toContainText('训练状态 · 可训练');
+ await toggle.click();
+ await expect.poll(()=>algorithmRequests.at(-1)?.searchParams.get('training_state')).toBe('trainable');
+ await expect(toggle).toHaveAttribute('aria-pressed','true');
+ expect(algorithmRequests.at(-1)?.searchParams.get('industry')).toBe('消防');
+ expect(algorithmRequests.at(-1)?.searchParams.get('source_type')).toBe('internal');
  await expect(cards).toHaveCount(1);
  await expect(count).toHaveText('1');
  await page.getByRole('button',{name:'清空筛选',exact:true}).click();
