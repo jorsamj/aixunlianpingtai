@@ -669,7 +669,7 @@ test('storage rescan separates configuration, differences, mapping and applicati
  await page.screenshot({path:info.outputPath('storage-rescan-mapping-application-1440x900.png'),animations:'disabled'});
 });
 
-for(const readback of ['RUNNING','AWAITING_CONFIRMATION','REJECTED'] as const){
+for(const readback of ['RUNNING','AWAITING_CONFIRMATION','REJECTED','SUCCEEDED_NO_COUNT'] as const){
 test(`storage import lost confirm response keeps original task pending verification and readback ${readback} decides resubmission`,async({page})=>{
  await page.route('**/app/**',route=>{
   const name=new URL(route.request().url()).pathname.slice('/app/'.length)||'index.html';
@@ -693,6 +693,7 @@ test(`storage import lost confirm response keeps original task pending verificat
   if(path==='/api/v61/projects/p/storage-imports/task-lost-1/confirm'&&method==='POST'){
    confirms++;
    if(readback==='REJECTED'&&confirms===1)return route.fulfill({status:409,json:{detail:'外部类别映射已过期，请重新映射后再确认'}});
+   if(readback==='SUCCEEDED_NO_COUNT'){taskState='SUCCEEDED';return route.fulfill({status:202,json:task('task-lost-1',taskState)})}
    taskState=readback==='REJECTED'?'RUNNING':readback;
    if(readback==='REJECTED')return route.fulfill({status:202,json:task('task-lost-1',taskState)});
    return route.abort('failed');
@@ -715,6 +716,14 @@ test(`storage import lost confirm response keeps original task pending verificat
  const confirmButton=dialog.getByRole('button',{name:'确认建立索引',exact:true});
  await expect(confirmButton).toBeEnabled();
  await confirmButton.click();
+ if(readback==='SUCCEEDED_NO_COUNT'){
+  await expect(dialog.getByText('已完成',{exact:true})).toBeVisible();
+  await expect(dialog.getByText('导入任务已结束；服务端未提供导入数量，请从素材列表核对实际结果。',{exact:true})).toBeVisible();
+  await expect(dialog.getByText(/素材索引已建立：0 条/)).toHaveCount(0);
+  await expect(dialog.getByRole('button',{name:'确认建立索引',exact:true})).toHaveCount(0);
+  expect(confirms).toBe(1);expect(scans).toBe(1);expect(taskGets).toBe(0);
+  return;
+ }
  if(readback==='REJECTED'){
   await expect(dialog.getByText(/外部类别映射已过期/)).toBeVisible();
   await expect(dialog.getByText('确认结果尚未确认；请只读核验原导入任务，不能重复提交确认。',{exact:true})).toHaveCount(0);
