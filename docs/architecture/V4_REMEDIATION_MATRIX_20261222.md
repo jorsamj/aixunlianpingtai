@@ -3,6 +3,10 @@
 - 分支：`feature/external-algorithm-publishing`；开工 HEAD `0c484f26018bee21e73653710b7ca5986e06c2f4`；当前有效版本 `42.24.614`（保持本轮返修不重复升版）。
 - 状态说明：`IMPLEMENTED` 仅代码落地；`LOCALLY_VERIFIED` 仅当前隔离定向用例；`VISUAL_NOT_VERIFIED` 尚无独立目视签审；`CI_PENDING/CI_PASS` 必须绑定最终完整 SHA；生产、现场、真实硬件均不作为本轮验证。
 
+## P1-12：训练策略保存/刷新竞争与403/409/未知结果（2026-12-24，42.24.614）
+
+- **LOCALLY_VERIFIED**：`TrainingPresets.vue`操作epoch+保存token；PUT暂扣锁按钮/输入；成功回执递增revision并显示绑定版本提示；旧GET较旧revision忽略且恢复权限/提示元数据；dirty普通刷新confirm，取消保草稿，接受重读；加载失败撤旧写权限；403撤canEdit、409 conflict禁旧expected_revision重存并待重读new revision；503/network未知冻结写、不自动重试、确认重读后按新revision保存。未改后端/API。新`training-presets-races.spec.ts` **7 passed9.4s**；原config+precision **6 passed12.4s**；build通过；提交`9b8a4251e`。未真实训练；408/429/400/422未逐项Chrome；P1-10/13/14仍待。
+
 ## P1-11：训练策略字段级数值精度（2026-12-24，42.24.614）
 
 - **LOCALLY_VERIFIED**：`TrainingPresets.vue`将统一float3/time0替换字段显式precision：weight_decay4(.0005步长)、time1(.5步长)、lr0 3(.001)、mosaic/fliplr/hsv_s 2(.05)、degrees0(1)；数值范围/默认/null/0合同不变。真实Chrome新2例 **2 passed9.1s**：六模式×阶段初始显示，weight0.0005→.001、time1.5→2.0→回退；六组保存payload精确、恢复默认保存、刷新回读；time null为空/0为0.0/0.5保存。原config Spec **4 passed6.3s**；build通过；提交`e642e21a1`。未真实训练；P1-12同Owner竞争待做。

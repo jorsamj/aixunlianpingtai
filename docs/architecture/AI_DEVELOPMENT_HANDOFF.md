@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-24 · V4 P1-12：训练策略保存/刷新竞争与失败分级（42.24.614）
+
+- **根因**：`TrainingPresets.vue`的PUT在途只置`saving`但刷新未禁用、`load`未检查`saving`，恢复默认仅禁busy；输入仅禁`!canEdit||saving`。因此PUT暂扣时可刷新GET旧revision覆盖rev4草稿却保留旧成功提示，也可改草稿/恢复默认。普通刷新直接覆盖dirty草稿无确认。409只按message设conflict仍可继续用旧expected_revision提交；503/断网与403未区分，未知写可盲目重试。`load`开始虽清canEdit但缺请求代际，迟到响应可覆盖新状态。
+- **最小修复（仍仅TrainingPresets同一Owner，无新API/后端）**：增`saveUnknown`、`loadEpoch/saveEpoch`；保存期间刷新/保存/恢复默认禁用且handler再guard，输入禁用；save捕获提交时expected_revision/draft副本与response必须递增版本，响应仅当前token应用，成功后config/draft同置rev4，成功提示绑定`版本 4 · ...`。load开始清写权限/权限待核验，代际不符/saving在途忽略响应；成功响应revision不得低于当前config（旧rev3不覆盖rev4），忽略时恢复进入读前的canEdit/permission/notice/conflict/unknown元数据，不误锁。进入load代际失效在途。普通刷新先check dirty并`window.confirm`，取消保留草稿不发GET；接受后重读。403. 清canEdit+permissionKnown显示只读；409任何message设conflict（错误+warning重读），conflict期间禁用save/reset，必须成功重读外部更高revision后才能重新编辑保存；其他显式4xx(400/422)保留草稿允许纠正重存同expected_revision。503/断网/5xx/408/429/无HTTP状态等未知结果设`saveUnknown`，显示“保存结果待核验”+warning+重读按钮，输入/保存/恢复默认冻结、不自动重试；确认与刷新读取；加载失败保持canEdit=false/permissionKnown=false，旧可写资格不能残留，读取成功后才恢复。
+- **真实Chrome（1440×900，新`frontend/tests/training-presets-races.spec.ts`）**：**7 passed9.4s**。①PUT暂扣GET/PUT count1，刷新/恢复默认/保存/输入全disabled，release后版本4提示绑定，旧GET rev3迟到被忽略且字段33/rev4/成功提示/权限保持，没有覆盖；②dirty刷新先confirm，dismiss仍字段44、GET count不变，accept GET=2重置初值30/dirty消失；③保存403显示只读、输入/保存/默认禁用、无成功提示、rev3、PUT1；④先前管理员can_edit=true→刷新503→配置权限待核验/旧管理员标签消失/输入与按钮禁用；恢复GET成功后重新可编辑；⑤409 PUT body expected3，warning/error/重读显示，conflict下save/reset disabled，保存草稿仍33；外部管理员revision4/epochs55，确认重读后窗口rev4/55/新写权限，改66保存body expected4→rev5、PUTs2；⑥503与network两例都在服务端已可能提交rev4后丢失响应，UI仍rev3、warning/“保存结果待核验”、输入/保存/默认disable、PUTs1不自动重试，确认重读后rev4/已存33，再改34提交expected4→rev5。原有`training-presets-config`+`training-presets-precision` **6 passed12.4s**，仅把`getByText('版本 N')`收紧为exact header避免新版本化提示重复命中，无断言放宽；build通过；提交`9b8a4251e`。新增evidence在`artifacts/test-runs/20261224-v4-p1-12-preset-race/run4/`；未独立目视/真实训练。
+- **边界**：`timeout/无状态未知`与5xx共走unknown逻辑，Chrome测503与network abort，未逐种测408/429；400/422仅代码分支未新测；后端revision CAS与默认策略未改。P1-10/P1-13/P1-14等仍待。
+
 ## 2026-12-24 · V4 P1-11：训练策略字段级数值精度与步长（42.24.614）
 
 - **根因**：`TrainingPresets.vue`输入组件按类型统一`field.type==='float'?3:0`，导致`weight_decay`真实步长0.0005被三位小数舍入为0.001，ArrowUp后再误写0.002；`time`类型被`time→0`强制整数，合法1.5显示/变2，ArrowUp成3。数值精度不能只按type判断。
