@@ -1,5 +1,11 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 U2 续：标签审计任务状态仅手动loading（2026-12-23，保持42.24.614）
+
+- `LabelAudit.vue`任务行“刷新状态”原仅共享busy禁用且无loading。新增仅手动`manualTaskRefreshing`与`refreshTaskState`包装，仍委托readTask/run读取当前task_id，防重入/finally复位；按钮补共享Refresh图标/loading，保留disabled busy。未改审计/修复写入、cancel/retry/unknown/身份合同。
+- **真实Chrome**：审计夹具注入RUNNING任务，暂扣其material-batches GET，点击刷新状态验证is-loading/disabled、加载前/中宽度差≤1px，放行恢复enabled及任务状态保持；定向 **1 passed（3.9s）**，整套 **5 passed（12.5s）**；构建通过；证据 `artifacts/test-runs/20261223-v4-u2-label-audit-task-loading/`；提交 `c4ae5a5a1`。
+- **尚未核实**：样例/更早/下一页、审计/修复/取消/重试按钮、真实worker与独立视觉；未推送。
+
 ## V4 U2 续：标签审计刷新任务记录仅手动loading（2026-12-23，保持42.24.614）
 
 - `LabelAudit.vue`“刷新任务记录”原仅共享busy禁用，busy也覆盖审计运行/取消/修复，不能直接冒充刷新加载。新增仅手动置真/防重入的`manualHistoryRefreshing`与`refreshHistory`包装，内部仍走`run(()=>readHistory())`保留原busy/error/emit/guard，finally复位；补共享Refresh图标与`:loading`。未改任何审计/修复写入、记录读取、取消、未知/身份合同。

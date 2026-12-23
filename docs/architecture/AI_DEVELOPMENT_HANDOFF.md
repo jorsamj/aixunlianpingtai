@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 U2 续：标签审计“刷新状态”补仅手动loading（保持42.24.614）
+
+- **真实缺口**：`LabelAudit.vue` 任务行的“刷新状态”原仅绑共享`busy`且无图标loading；busy也覆盖运行审计/修复/取消/重试，不可直接作为此按钮loading。
+- **最小修复**：新增`manualTaskRefreshing`与`refreshTaskState`包装，绑定当前task_id调用既有`readTask`/`run`并挡重复手动点击，finally复位；按钮补共享`Refresh`图标与`:loading`，保留`:disabled="busy"`。不改任务身份/审计修复写入/cancel/retry/unknown合同；同页样例/历史下一页按钮未改。
+- **真实Chrome**：扩展现有标签审计具名用例，历史夹具注入一条RUNNING完整性审计任务并出现“完整性审计 · 处理中”；`holdTask`暂扣`/api/v62/projects/p/material-batches/audit-task` GET后点击任务行“刷新状态”：按钮is-loading/disabled，加载前/中宽度差≤1px；放行恢复enabled、审计标题/状态保持，任务详情手工读取1次。历史记录刷新检查仍在同用例通过。定向 **1 passed（3.9s）**；整套 `label-management.spec.ts` **5 passed（12.5s）**；构建通过。证据 `artifacts/test-runs/20261223-v4-u2-label-audit-task-loading/final/`、`.../full/`；提交 `c4ae5a5a1`。
+- **边界**：只验证RUNNING审计任务的手动状态刷新；样例/更早/下一页、运行/修复/取消/重试写按钮loading与实际审计写入/真实worker/独立视觉未验，U2不关闭；未推送/CI未验。
+
 ## 2026-12-23 · V4 U2 续：标签审计“刷新任务记录”补仅手动loading（保持42.24.614）
 
 - **真实缺口**：`LabelAudit.vue` 的“刷新任务记录”只以共享`busy`禁用且无图标loading；`busy`还覆盖运行完整性审计、修复/取消/重试等写操作，直接绑loading会在别的操作时误示为刷新加载。
