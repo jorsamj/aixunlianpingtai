@@ -528,7 +528,18 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
   await expect(picker).toBeHidden();
   expect(deriveRequests.at(-1).role).toBe('test');
   await page.getByText('smoke',{exact:true}).first().click();
-  await page.getByText('我确认审核本次训练范围内全部背景素材', {exact:false}).click();
+  const backgroundLabel=page.locator('label.el-checkbox').filter({hasText:'我确认审核本次训练范围内全部背景素材'});
+  await backgroundLabel.click();
+  if(variant==='frozen'){
+   await expect(backgroundLabel.locator('input')).toBeChecked();
+   const before=await page.getByRole('button',{name:/从公共池添加负样本/}).textContent();
+   await selectBackground();
+   await expect(backgroundLabel.locator('input')).not.toBeChecked();
+   const after=await page.getByRole('button',{name:/从公共池添加负样本/}).textContent();
+   expect(after).not.toBe(before);
+   await backgroundLabel.click();
+   await expect(backgroundLabel.locator('input')).toBeChecked();
+  }
   await page.getByRole('button',{name:'核验并创建训练',exact:true}).click();
   await page.getByRole('button',{name:'确认核验并创建',exact:true}).click();
   await expect.poll(()=>posts).toBe(1);
