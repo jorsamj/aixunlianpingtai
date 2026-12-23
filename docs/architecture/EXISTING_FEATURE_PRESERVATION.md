@@ -1,5 +1,11 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 U2 续：AI提示词面板aria-busy加载语义（2026-12-23，保持42.24.614）
+
+- `AiPromptSettings.vue`面板根绑定`:aria-busy="loading"`，沿用父层真实读取态，无新状态/API/保存删除预览改动。
+- **真实Chrome**：暂扣重试GET期间aria-busy="true"，成功换新并清error/stale后aria-busy="false"且重试按钮仅成功后消失；定向 **1 passed（6.3s）**；构建通过；证据 `artifacts/test-runs/20261223-v4-u2-ai-prompt-aria-busy/`；提交 `8c28b684c`。
+- **尚未核实**：其它区域aria-busy、实机辅助技术朗读与独立视觉；未推送。
+
 ## V4 U2 续：AI提示词失败上下文保留与重试loading（2026-12-23，保持42.24.614）
 
 - `AiConfiguration.reloadPrompts`原开始即清`promptLoadError`，导致错误区/重试按钮在重试期间卸载；改为保留旧错误直到成功响应才清，失败仍旧错，旧rows/stale提示保留。`AiPromptSettings.vue`重试补共享Refresh图标和父loading，宽度稳定；不改提示词API/保存删除预览或模型读取。

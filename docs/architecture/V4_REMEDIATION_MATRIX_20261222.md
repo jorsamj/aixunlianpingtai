@@ -5,6 +5,7 @@
 
 ## U2 续：存储管理刷新按钮真实loading与宽度稳定（2026-12-23，42.24.614）
 
+- 同批后续：`AiPromptSettings.vue`面板根section绑定`:aria-busy="loading"`；真实Chrome在提示词暂扣重试GET时断言aria-busy true、成功换新且error/stale清除后false（按钮仅成功后消失）；定向 **1 passed（6.3s）**；证据 `artifacts/test-runs/20261223-v4-u2-ai-prompt-aria-busy/final/`；提交 `8c28b684c`。其它loading区域aria-busy与实机AT朗读/视觉未验。
 - 同批后续：AI提示词加载失败重试原无loading；首次仅绑loading被实测发现`reloadPrompts`开始即清error→错误区/按钮卸载。改为旧错误保留至成功响应，重试按钮补共享Refresh图标与`:loading="loading"`；真实Chrome暂扣重试GET验证is-loading/disabled、加载前/中宽度差≤1px、放行后新模板替换/error+stale清零/按钮消失、读取3次；定向 **1 passed（5.9s）**；证据 `artifacts/test-runs/20261223-v4-u2-ai-prompt-retry-loading/final2/`；提交 `abf127b7f`。提示词保存/删除/预览与全站按钮/视觉未验。
 - 同批后续：`LabelAudit.vue`“更早记录/返回最新”补`manualHistoryNavigation`按方向loading、`navigateHistory`委托run并finally复位、共享Refresh图标，页头刷新guard兼容导航flag；真实Chrome先展开折叠记录面板并设next_cursor，暂扣next与latest历史GET分别验证is-loading/disabled/加载前中宽度差≤1px/放行恢复与回最新后按钮消失、历史读取4次；定向 **1 passed（4.3s）**，整套 `label-management.spec.ts` **5 passed（14.8s）**；证据 `artifacts/test-runs/20261223-v4-u2-label-audit-history-nav-loading/final3/`、`.../full/`；提交 `46e7a961e`。样例/折叠/审计写/视觉未验。
 - 同批后续：`StorageManagement.vue`“刷新归档配置”原无图标/loading/单飞；新增`artifactsLoading` guard+finally复位，补共享Refresh图标/`:loading`。真实Chrome先点“产物归档”节，再暂扣`/api/v64/model-artifacts/config` GET验证is-loading/disabled、加载前/中宽度差≤1px、放行恢复enabled且读取2次；定向 **1 passed（5.3s）**；证据 `artifacts/test-runs/20261223-v4-u2-storage-artifact-refresh-loading/final2/`；提交 `4b5368c2a`。归档写/校验、其他section按钮与视觉未穷举。

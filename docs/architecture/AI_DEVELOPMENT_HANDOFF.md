@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 U2 续：AI提示词面板加载暴露aria-busy给辅助技术（保持42.24.614）
+
+- **真实缺口**：上一轮提示词面板重试已有按钮spinner/行内loading，但面板根`<section class="panel ai-prompt">`没有`aria-busy`，屏幕阅读器只有视觉/按钮状态，缺少区域级加载语义。
+- **最小修复**：根section绑定`:aria-busy="loading"`（继承父层真实loading，不新增状态或改API/保存/删除/预览/模型行为）。
+- **真实Chrome**：扩展同一AI配置提示词失败重试用例：暂扣重试GET期间断言`.ai-prompt` `aria-busy="true"`；放行成功、新模板可见/error+stale清除后断言`aria-busy="false"`，重试按钮仅在成功后消失；定向 **1 passed（6.3s）**；构建通过。证据 `artifacts/test-runs/20261223-v4-u2-ai-prompt-aria-busy/final/`；提交 `8c28b684c`。
+- **边界**：只给提示词面板根加载语义；其它loading区域aria-busy、辅助技术实机朗读、独立视觉未验，U2不关闭；未推送/CI未验。
+
 ## 2026-12-23 · V4 U2 续：AI提示词加载失败保留上下文，重试按钮真实loading（保持42.24.614）
 
 - **真实缺口与试错**：`AiPromptSettings.vue` 错误旁“重试”无图标/loading。首次只给按钮补loading的真实Chrome测试失败，定位到`AiConfiguration.reloadPrompts`在发请求时就清空`promptLoadError`，导致错误区/重试按钮瞬间卸载，既无可见按钮反馈也过早丢掉失败上下文。
