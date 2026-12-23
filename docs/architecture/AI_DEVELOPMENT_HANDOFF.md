@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 B1 真实体验 #3：素材库→选中→批量底栏→正式标注→原位返回（保持42.24.614）
+
+- **复用证据重跑（无新增产品代码）**：`tests/browser/material-workflows.spec.mjs --grep "desktop Vue opens the exact selected annotation queue"` 在隔离真实后端+真实Chrome、1280×720重跑 **1 passed（7.3s）**（`artifacts/test-runs/20261223-v4-b1-material-annotation/regression/`）。关键实测：过滤pick后3张卡→卡内勾选两张→`.material-bulk-bar`显示“已选2张”→焦点到“批量标注”并保留scrollY96后按Enter→队列按钮恰2个、顺序pick-first/pick-second、pick-outside不在队列→正式编辑区显示第一张与既有1框/标注版本、绝不带旧框到第二张→下一张后第二张无旧形/旧对象→上一张恢复原URL和原框→reload仍保留队列/当前第一张→点“返回素材库”URL回到filtered materials、两个选中checkbox、outside不选、原scrollY96恢复→GT POST数为0、GT版本2及原person框前后相同。`r23-annotation-return-evidence.json`实测`before_annotate_scroll=96,max=117,after_return_scroll=96,scroll_restored=true,scroll_position_status=VERIFIED,gt_write_requests=[]`。同目录截图 `r22-materials-unselected.png`、`r22-materials-selected.png`、`r22-annotation-queue.png`、`material-annotation-formal-gt.png`、`material-annotation-return-selection.png`、`r23-expired-annotation-queue.png`。
+- **连续操作/类别/保存/焦点合并证据**：同一真实后端B1用例里连续键盘输入搜索/Home/Delete、类选person→vehicle并画新框保存→形状/对象列由1变2、POST恰1并校验回执；Delete删person框后保存只余vehicle、对象列表回1；上一张/下一张/前一张切换之间保存反馈与框隔离通过（**1 passed11.2s**，见P1-03条，同一测试）。原`material-workflows`另有legacy标注台画布几何多视口用例，但其为原壳不是此原生B1连续路径，不外推为现代B1已量测。本轮现代画布空间仅有实截图，未新测阈值/无独立目视；此缺口如实保留。
+- **边界**：原生B1连续路径的功能/请求/焦点/滚动恢复/旧框隔离/返回证据通过；独立视觉、现代画布面积数值、真实125/150缩放、真实外部数据/生产未验；#4 B2与#5 B3待下轮继续。
+
 ## 2026-12-23 · V4 U2 真实体验 #2：标签统一主按钮禁用原因/慢提交防重/失败与未知回执（保持42.24.614）
 
 - **范围/缺口**：`LabelUnify.vue` 的“开始后台统一”已有loading/canStart防重，但按钮禁用时无可读原因；需以真实Vue标签统一页点击验证U2慢提交/失败恢复/未知回执/单次受理。不是新增保险库/API合同。

@@ -1,5 +1,10 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 B1 真实体验 #3：素材到正式标注再返回原位（2026-12-23，保持42.24.614）
+
+- **保持一致/验证复用**：隔离真实后端跑 `desktop Vue opens the exact selected annotation queue and restores selection` **1 passed（7.3s）**：筛选3卡→勾2→底栏“已选2张”→键盘焦点“批量标注”Enter保留scroll96→队列仅这2张按顺序→editor无错位旧框/保留GT版本与形状→下一张无第一张旧框→上一张原URL和原框→reload队列保留→返回素材库2选/outside不选/scroll96/GT原version2/box不变/0GT写；r23 JSON status VERIFIED/gt_write_requests[]。P1-03真实用例连续键盘、类别person→vehicle、画新框保存、删框自动保存、回执/形状反馈通过；共同支持B1高频操作/类别/保存/焦点/原位恢复。证据 `artifacts/test-runs/20261223-v4-b1-material-annotation/regression/`；无新增产品代码。
+- **尚未核实**：现代画布空间仅保留1440/1280截图供GPT目视，未计算面积阈值；无独立视觉/真实125/150；B2/B3仍待。
+
 ## V4 U2 真实体验 #2：标签统一主按钮禁用原因与单次受理（2026-12-23，保持42.24.614）
 
 - **保持一致/补足**：`LabelUnify.vue`原按钮disabled无理由；新增startBlockReason派生canStart并显示role=status/title：提交/核对中、影响预览中、创建结果待核对、当前统一任务未结束、需读已有任务、缺来源标签、超过50、缺目标、缺预览。提交慢时loading+disabled；pending/active期间控制禁用；不改变创建/恢复/任务身份/CAS/取消合同或Post路径。

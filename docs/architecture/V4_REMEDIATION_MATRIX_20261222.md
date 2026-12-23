@@ -3,6 +3,10 @@
 - 分支：`feature/external-algorithm-publishing`；开工 HEAD `0c484f26018bee21e73653710b7ca5986e06c2f4`；当前有效版本 `42.24.614`（保持本轮返修不重复升版）。
 - 状态说明：`IMPLEMENTED` 仅代码落地；`LOCALLY_VERIFIED` 仅当前隔离定向用例；`VISUAL_NOT_VERIFIED` 尚无独立目视签审；`CI_PENDING/CI_PASS` 必须绑定最终完整 SHA；生产、现场、真实硬件均不作为本轮验证。
 
+## B1 真实体验 #3：素材库选择→正式标注→返回原位（2026-12-23，42.24.614）
+
+- 复用隔离真实后端 `material-workflows --grep desktop Vue opens...` **1 passed（7.3s）**：3卡过滤→选2→批量底栏焦点Enter→精确2项队列→正式编辑原GT框/版本→第二张无旧框→第一张恢复→reload队列保留→返回素材库2选/outside不选/scroll96恢复/GT版本2与框不变/GT写0；证据 `artifacts/test-runs/20261223-v4-b1-material-annotation/regression/` 的 `r23-annotation-return-evidence.json` 与6张截图。P1-03同链路连续键盘/类别切换/保存/删除保存通过（11.2s）。现代画布几何仅截图，独立目视/缩放/数值面积仍待；#4/#5未完成。本轮无新增代码，仅验证汇总。
+
 ## U2 真实体验 #2：标签统一主按钮禁用原因/慢提交/未知回执（2026-12-23，42.24.614）
 
 - `LabelUnify.vue`增startBlockReason/title/role=status，canStart由原因空决定；显示提交/预览/待核/进行中/缺来源/目标/预览等禁用原因。慢提交loading/disabled且函数入口canStart同步守卫仍单POST；503保pending/原source/target只能读原任务，409清pending可手动重试。既有原POST身份/恢复/CAS/取消合同未改。
