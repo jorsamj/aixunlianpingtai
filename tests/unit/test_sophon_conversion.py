@@ -190,8 +190,20 @@ def _dated_sophon_probe_fixture(root, *, version="v1.30.2-20260831", reference_t
         tools["model_runner_path"] = str(runner_path)
     if npz:
         npz_tool = root / "npz_tool.py"
-        npz_tool.write_text("import sys\n"
-            f"sys.exit({1 if npz_fails else 0})\n", encoding="utf-8")
+        if npz_fails:
+            npz_tool.write_text("import sys\nsys.exit(1)\n", encoding="utf-8")
+        else:
+            npz_tool.write_text(
+                "import csv, sys, numpy as np\n"
+                "args=sys.argv[1:]; a=np.load(args[1]); b=np.load(args[2])\n"
+                "keys=[k for k in a.files if k in b.files]\n"
+                "def same(k): return a[k].shape==b[k].shape and bool(np.isfinite(a[k]).all()) and bool(np.isfinite(b[k]).all()) and bool(np.allclose(a[k],b[k]))\n"
+                "ok=bool(keys) and a.files==b.files and all(same(k) for k in keys)\n"
+                "if '--save' in args:\n"
+                " with open(args[args.index('--save')+1],'w',newline='') as f:\n"
+                "  w=csv.writer(f); w.writerow(['name','op','quant','pass','sim_cos','sim_euc','sqnr'])\n"
+                "  for k in keys: w.writerow([k,'-','-',str(same(k)),1,1,133])\n"
+                "raise SystemExit(0 if ok else 1)\n", encoding="utf-8")
         tools["npz_tool_path"] = str(npz_tool)
     return {"python_path": sys.executable, **tools}
 

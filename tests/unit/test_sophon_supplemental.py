@@ -321,7 +321,7 @@ def test_simulator_cannot_pass_with_only_one_of_two_final_outputs():
         sophon_numeric.bind_final_outputs(["detection", "aux"], ["detection_Concat_f32"])
 
 
-@pytest.mark.parametrize("mode", ["passed", "drift", "missing_coverage"])
+@pytest.mark.parametrize("mode", ["passed", "drift", "missing_coverage", "duplicate_pixels", "duplicate_file_record"])
 def test_real_images_run_the_same_input_through_ort_and_sophon_protocol(tmp_path, mode):
     import onnx
     import onnxruntime as ort
@@ -351,11 +351,19 @@ def test_real_images_run_the_same_input_through_ort_and_sophon_protocol(tmp_path
         preprocessing=validate_target("sophon", {"chip": "bm1688"})["preprocessing"],
     )
     images = []
-    levels = (0, 64, 255) if mode == "missing_coverage" else (0, 128, 255)
+    levels = (0, 64, 255) if mode == "missing_coverage" else (0, 128, 255) if mode != "duplicate_pixels" else (128, 128, 255)
     for index, level in enumerate(levels, 1):
         image = tmp_path / f"image_{index:02}.png"
-        Image.new("RGB", (32, 32), (level,) * 3).save(image)
+        if mode == "duplicate_pixels":
+            from PIL.PngImagePlugin import PngInfo
+            info = PngInfo()
+            info.add_text("Comment", f"distinct-file-wrapper-{index}")
+            Image.new("RGB", (32, 32), (level,) * 3).save(image, pnginfo=info)
+        else:
+            Image.new("RGB", (32, 32), (level,) * 3).save(image)
         images.append(file_record(image))
+    if mode == "duplicate_file_record":
+        images = [images[0]] * 3
     session = ort.InferenceSession(str(source), providers=["CPUExecutionProvider"])
 
     def simulate(sample_id, inputs):

@@ -189,33 +189,62 @@ def _probe_npz_compare(python_path: str, npz_tool: str, env: Mapping[str, str], 
     import tempfile
 
     import numpy as np
+    from .deployment.sophon_numeric import read_official_comparison
 
     with tempfile.TemporaryDirectory(prefix="sophon-npz-probe-") as directory:
         root = Path(directory)
-        left, right = root / "left.npz", root / "right.npz"
-        np.savez(left, output=np.ones((1, 2), dtype=np.float32))
-        np.savez(right, output=np.ones((1, 2), dtype=np.float32))
-        commands = [
-            [python_path, npz_tool, "compare", "--npz1", str(left), "--npz2", str(right)],
-            [python_path, npz_tool, "compare", str(left), str(right)],
-        ]
-        last = ""
-        for command in commands:
+        report = root / "report.csv"
+
+        def probe(left_values, right_values, expected_keys):
+            left, right = root / "left.npz", root / "right.npz"
+            for path in (left, right, report):
+                path.unlink(missing_ok=True)
+            np.savez(left, **left_values)
+            np.savez(right, **right_values)
+            command = [python_path, npz_tool, "compare", str(left), str(right),
+                       "--tolerance", "0.99,0.90", "--forall", "--save", str(report)]
             try:
                 completed = subprocess.run(
                     command, capture_output=True, text=True, encoding="utf-8",
                     errors="replace", timeout=timeout, env=dict(env),
                 )
             except (OSError, subprocess.SubprocessError) as error:
-                last = str(error)
-                continue
+                return None, str(error), None
             output = (completed.stdout or "") + (completed.stderr or "")
-            if completed.returncode == 0:
-                return True, ""
+            failed = None
+            try:
+                failed = read_official_comparison(report, set(expected_keys))
+            except (OSError, ValueError):
+                pass
+            return completed.returncode, output, failed
+
+        one = {"output": np.ones((1, 2), dtype=np.float32)}
+        # Positive: a real compare must emit a complete, parseable pass report.
+        rc, output, failed = probe(one, {"output": np.ones((1, 2), dtype=np.float32)}, {"output"})
+        if rc is None or (rc != 0 and "ModuleNotFoundError" not in output and "ImportError" not in output):
+            return None, ("npz_tool 未给出成功的最小相等对照；" + output)[-1500:]
+        if "ModuleNotFoundError" in output or "ImportError" in output:
+            return False, output[-1500:]
+        if rc != 0 or failed != set():
+            return False, ("npz_tool 正向最小比较未给出完整通过报告；" + output)[-1500:]
+        # Negative cases: any tool that always returns success or cannot classify
+        # these concrete mismatches must not pass capability admission.
+        negatives = [
+            ("明显不同", {"output": np.zeros((1, 2), dtype=np.float32)}, one, {"output"}),
+            ("空交集", {"different": np.ones((1, 2), dtype=np.float32)}, one, {"output", "different"}),
+            ("缺少输出", one, {"output": one["output"], "missing": one["output"]}, {"output", "missing"}),
+            ("非有限值", {"output": np.array([[np.nan, 1]], dtype=np.float32)}, one, {"output"}),
+        ]
+        for name, left_values, right_values, expected_keys in negatives:
+            rc, output, failed = probe(left_values, right_values, expected_keys)
+            if rc is None:
+                return False, ("npz_tool 负向探测未能执行；" + output)[-1500:]
+            detected = rc != 0 or (failed is not None and bool(failed))
+            if not detected or (failed is not None and not failed and rc == 0):
+                return False, (f"npz_tool 无法识别负向样本“{name}”（exit={rc}）；" + output)[-1500:]
             if "ModuleNotFoundError" in output or "ImportError" in output:
                 return False, output[-1500:]
-            last = output[-1500:]
-        return None, last
+        return True, ""
 
 
 def probe_sophon_toolchain(resource: Mapping[str, Any], *, timeout: float = 10) -> dict[str, Any]:

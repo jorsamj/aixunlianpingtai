@@ -62,12 +62,23 @@ def test_npz_tool_real_compare_and_missing_dependency_are_distinguished(tmp_path
     good = tmp_path / "good_npz_tool.py"
     good.write_text(
         "#!/usr/bin/env python3\n"
-        "import numpy as np, sys\n"
+        "import csv, numpy as np, sys\n"
         "args = sys.argv[1:]\n"
         "left = args[args.index('--npz1') + 1] if '--npz1' in args else args[1]\n"
         "right = args[args.index('--npz2') + 1] if '--npz2' in args else args[2]\n"
         "a, b = np.load(left), np.load(right)\n"
-        "raise SystemExit(0 if np.allclose(a['output'], b['output']) else 1)\n",
+        "keys = [key for key in a.files if key in b.files]\n"
+        "def passed(key):\n"
+        "    x, y = a[key], b[key]\n"
+        "    return x.shape == y.shape and bool(np.isfinite(x).all()) and bool(np.isfinite(y).all()) and bool(np.allclose(x, y))\n"
+        "ok = bool(keys) and a.files == b.files and all(passed(key) for key in keys)\n"
+        "if '--save' in args:\n"
+        "    with open(args[args.index('--save') + 1], 'w', newline='') as stream:\n"
+        "        writer = csv.writer(stream)\n"
+        "        writer.writerow(['name', 'op', 'quant', 'pass', 'sim_cos', 'sim_euc', 'sqnr'])\n"
+        "        for key in keys:\n"
+        "            writer.writerow([key, '-', '-', str(passed(key)), 1, 1, 133])\n"
+        "raise SystemExit(0 if ok else 1)\n",
         encoding="utf-8",
     )
     ok, detail = _probe_npz_compare(sys.executable, str(good), env, 10)

@@ -766,20 +766,18 @@ def verify_sophon_top_failure(error, *, onnx, onnx_identity, mlir, name, baselin
             "samples": samples}
 
 
-def compare_sophon_simulation(simulator_output, tpu_output, *, command, required_outputs):
+def compare_sophon_simulation(simulator_output, tpu_output, *, command, required_outputs, onnx):
     import numpy as np
-    from platform_core.deployment.sophon_numeric import bind_final_outputs, read_official_comparison
+    from platform_core.deployment.sophon_numeric import read_official_comparison, source_output_contract, validate_final_output_archive
 
-    with np.load(simulator_output, allow_pickle=False) as actual, np.load(tpu_output, allow_pickle=False) as reference:
-        output_names = set(actual.files)
-        bind_final_outputs(required_outputs, actual.files)
-        if not output_names or not output_names <= set(reference.files) or any(
-            actual[key].shape != reference[key].shape or not actual[key].size
-            or actual[key].dtype.kind not in "fiub" or reference[key].dtype.kind not in "fiub"
-            or not np.isfinite(actual[key]).all() or not np.isfinite(reference[key]).all()
-            for key in output_names
-        ):
-            raise ValueError("BMODEL 模拟输出与 TPU IR 参考的名称、形状或数值不一致")
+    contract = source_output_contract(onnx)
+    if list(required_outputs) != list(contract):
+        raise ValueError("比较请求的输出列表与冻结源 ONNX 合同不一致")
+    bound_simulator = validate_final_output_archive(simulator_output, contract)
+    bound_tpu = validate_final_output_archive(tpu_output, contract)
+    if bound_simulator != bound_tpu:
+        raise ValueError("BMODEL 模拟输出与 TPU IR 参考的实际输出名称映射不一致")
+    output_names = set(bound_simulator.values())
     report = simulator_output.with_suffix(".csv")
     report.unlink(missing_ok=True)
     # TPU-MLIR 1.30.2 model_deploy's default BModel correctness threshold,
@@ -845,6 +843,12 @@ def resume_sophon_bmodel(onnx, work, resource, params, log_file, *, toolchain, r
             Path(resume["path"]).with_name(BMODEL_CHECKPOINT), work, digest=resume["bmodel"], onnx=onnx,
             job_id=resume["job_id"], attempt=resume["attempt"], identity=identity,
         )
+        candidate_precision = candidate.get("precision") or (
+            candidate.get("checkpoint_identity", {}).get("parameters", {}).get("precision"))
+        if candidate_precision != params.get("precision"):
+            raise ValueError("BMODEL 检查点精度与当前恢复请求不一致")
+        if supplemental and candidate_precision != "fp16":
+            raise ValueError("仅 FP16 候选具有现有补充验证协议；FP32 补充晋升不受支持，已阻断")
     except (OSError, ValueError, TypeError, KeyError) as error:
         raise ConversionError("SOPHON_BMODEL_CHECKPOINT_REJECTED", str(error),
                               solution="该候选不能续验，请选择 ONNX 检查点。") from error
@@ -874,7 +878,7 @@ def resume_sophon_bmodel(onnx, work, resource, params, log_file, *, toolchain, r
         simulation = simulate("rgb-gradient", baseline)
         graph = onnx_model.load(str(onnx), load_external_data=False).graph
         report = compare_sophon_simulation(simulation, reference, command=command,
-                                           required_outputs=[output.name for output in graph.output])
+                                           required_outputs=[output.name for output in graph.output], onnx=onnx)
         if supplemental:
             comparison = verify_sophon_fp16_candidate(
                 onnx, model, supplemental,
@@ -1153,6 +1157,7 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
             graph = onnx_model.load(str(onnx), load_external_data=False).graph
             report = compare_sophon_simulation(
                 model_output, tpu_output, required_outputs=[output.name for output in graph.output],
+                onnx=onnx,
                 command=lambda *args, **kwargs: stage_command(
                     *args, **kwargs, deadline=min(timeout, 300)),
             )
