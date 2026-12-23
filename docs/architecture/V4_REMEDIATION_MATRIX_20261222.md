@@ -99,6 +99,10 @@
 
 - `Overview.vue` 五个区域load在busy时直接return，消除挂起期间再取消并重发；原区块独立与迟到隔离不变。真实Chrome `app-shell`总览质量用例扩展：1个snapshot初始+同任务两次click仅新增1个请求、disabled等待、释放后enabled及覆盖率75%后续通过，1 passed（4.5s），证据 `artifacts/test-runs/20261223-v4-u4-refresh-dedupe/`。其他页刷新统一/视觉/缩放仍待。
 
+### 补充：U5-03 同一FP队列连续验证（不升版）
+
+- 同报告同FP过滤下：打开frame.png expanded复核→“下一张”到frame-b.png仍expanded→Esc焦点回对应i2触发按钮；filter/URL/rollback scroll保持，确认真实next与返回上下文，而非跨范围拼接。真实Chrome1 passed（18.7s），证据 `artifacts/test-runs/20261223-v4-u5-report-fp-chain/`。
+
 - 测试运行证据仅置 `test-results/`、`artifacts/test-runs/` 等忽略目录；不提交截图、日志或临时数据库。
 - 最终 CI 状态必须在推送后用最终 HEAD 的准确 SHA 单次查询；本条不预写 `CI_PASS`。
 - 自查看图/测量均为功能与几何证据，独立目视仍为 `VISUAL_NOT_VERIFIED`。

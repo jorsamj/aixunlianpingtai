@@ -1,5 +1,10 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 U5-03 同一 FP 范围放大/下一张/返回/上下文恢复补证（不升版，仅测试）
+
+- **补证**：`native-training-report.spec.ts` 为 FP 范围增加第二个可核验样本 `frame-b.png`（保留原 unsafe.png 的缺预览事实样例）；在同一 FP 队列从首个“复核样本”打开 `frame.png` 的 `.image-frame.expanded`，点击“下一张”验证 identity 切到 `frame-b.png`、放大预览仍展开；Esc 后焦点回对应 i2 行、焦点后 `.evaluation-filters` 仍 FP、URL仍report_tab=evaluation&view=samples&issue=fp、rollback `.report-scroll` 保持624px原位置。后续同用例低置信度队列/画像/下一张/返回原报告仍通过。真实 Chrome **1 passed（18.7s）**，证据 `artifacts/test-runs/20261223-v4-u5-report-fp-chain/`。未改产品代码、版本仍42.24.614。
+- **口径**：只补 V4#16/U5-03 缺口，不把同样断言外推到真实服务/独立视觉；下一步继续U5结构与D/E。
+
 ## 2026-12-23 · V4 U5-01 首样板：四页副说明精简、素材卡名称占满行宽（保持42.24.614）
 
 - **实际界面改进**：移除 Algorithms/TrainingTasks/MaterialLibrary/VideoTasks 本地 h1 下重复职责说明；`MaterialLibrary.vue`在`@media(hover:hover)`将隐藏的 `.material-card-actions` absolute到head右端（selected回static，touch保持原静态）。文件名单行可用的横向宽度不再为隐藏操作让位，高度/几何不变；原 hover/focus/selected/touch、更多菜单、删除/标注桥全保留。
