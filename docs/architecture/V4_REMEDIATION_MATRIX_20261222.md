@@ -3,6 +3,15 @@
 - 分支：`feature/external-algorithm-publishing`；开工 HEAD `0c484f26018bee21e73653710b7ca5986e06c2f4`；当前有效版本 `42.24.614`（保持本轮返修不重复升版）。
 - 状态说明：`IMPLEMENTED` 仅代码落地；`LOCALLY_VERIFIED` 仅当前隔离定向用例；`VISUAL_NOT_VERIFIED` 尚无独立目视签审；`CI_PENDING/CI_PASS` 必须绑定最终完整 SHA；生产、现场、真实硬件均不作为本轮验证。
 
+## P0-02：转负样本池预检/确认/提交同身份（2026-12-24，42.24.614）
+
+- **LOCALLY_VERIFIED**：`NativeReviewTransfer.vue`预览存完整packet+捕获target/category labels+identity；输入/算法/confirm_absent变化、A-B-A、返回/关闭重开使旧preview/consent/absent无效；epoch/key/open guard旧响应丢弃；提交锁内再核同一preview与当前identity、confirmed eligible，再persist/submit；request_id/revision/逐图回执/撤销/GT证据未改。
+- 真实Chrome新例 **1 passed8.0s**：held A预览，切B与回A均confirm_absent false，释放A无预览/0写；503重试；在途分类变更丢弃；最终A两分类 snapshot显示；关闭重开/返回修改清资格；最终重验双击确认只1 POST且body===finalPreview；旧丢失响应只读核验/回执撤销回归 **1 passed5.6s**；build通过；改后1440×900图在`artifacts/test-runs/20261224-v4-p0-02-review-transfer/new4/...`；提交`ec18151da`。单图↔批量切换未独立测、独立目视/缩放未验。
+
+## P0-01：AI模型/提示词满容拒绝不丢历史（2026-12-24，42.24.614）
+
+- **LOCALLY_VERIFIED（memory service）**：lock内先读集合、len>=100模型/len>=200模板HTTP409明确拒新增，在secret/default/publish/persist副作用前；移除items切片，更新既有不拦、历史>cap不截断、停用/引用不自动清。新增`tests/unit/test_ai_configuration_capacity.py` **9 passed0.31s**覆盖99/100/101、199/200/201、失败记录/默认/secret/publish零变化、update成功、两delete保护仍拦截、模型/模板8线程同锁各恰好5 accepted无丢记录；提交`afcb9bb1c`。真实配置/凭据/HTTP层/独立目视未验。
+
 ## P1-09：AI配置主页面优先级与说明移位（2026-12-24，42.24.614）
 
 - **LOCALLY_VERIFIED**：移除主页面reference-note；凭据托管/冻结任务/删除引用说明进编辑dialog凭据字段旁；参考素材保存/推理单图说明进通用提示词字段旁；配置能力/脱敏/状态不变。真实Chrome新2例 **2 passed4.9s**：configured主页面有模型/坐标确认/操作无旧note无假secret；dialog说明存在；permission403/read503/abort三failure均无模型行/无verified/summary0→configured恢复→empty安全。原retainedmodels刷新失败用例 **1 passed5.3s**；build通过；改后两张1440×900图在`artifacts/test-runs/20261224-v4-p1-09-ai-config-priorities/run3/`；提交`cf9493894`。独立目视/缩放/真实权限未验。

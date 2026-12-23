@@ -1,5 +1,15 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 P0-02：审核转负样本池快照与提交对象一致（2026-12-24，保持42.24.614）
+
+- **发现差异**：A预检在途切B后，响应packet仍A但确认页目标名取当前selectedAlgorithm B，确认后提交A；改算法不清confirm_absent；关闭/返回残留资格。现`NativeReviewTransfer.vue`快照绑定scope/selection/exclusions/revision/categories/algorithm/confirm_absent与request_id，显示target/categories仅来自捕获快照；变更/返回/关闭使preview与confirm资格失效，epoch/key/open拒旧响应，提交锁内复验同一快照与当前identity；算法切换/返回/重开清人工不存在确认；后端冻结/receipt/undo/GT不变。
+- **真实Chrome**：新例 **1 passed8.0s** A暂扣切B、B转A不复确认、旧A响应0写；503重试、在途分类变化不继承；关闭重开与返回修改清资格；最终A两分类真双击确认仅1 POST且body与final preview exact；既有丢失响应只读核验/撤销回归 **1 passed5.6s**；build通过；1440×900图在`artifacts/test-runs/20261224-v4-p0-02-review-transfer/new4/`；提交`ec18151da`。未独立单图↔批量切换脚本、独立目视/缩放。
+
+## V4 P0-01：AI模型与提示词容量拒绝/历史保留（2026-12-24，保持42.24.614）
+
+- **发现差异**：`ai_configuration_service.py`新增模型/模板持锁后先写凭据等副作用再items[:100]/[:200]截断，满容丢旧且绕过保护。现同锁内前置len>=上限HTTP409明确拒新增、不创建secret/不改默认/不发布/不写；移除截断；既有更新正常、已超限集合不自动整理、正常删除保护不变。
+- **验证**：内存真实service/FileLock小tests **9 passed0.31s**：99/100/101与199/200/201、失败零副作用/默认不变、更新保留、model secret_ref/prompt active reference删除仍拦截；8线程并发各恰好5接受、3拒、保留所有旧且无重复；提交`afcb9bb1c`。真实数据/凭据/HTTP呈现/独立目视未验。
+
 ## V4 P1-09：AI配置页面优先级（2026-12-24，保持42.24.614）
 
 - **发现差异**：主页面仍有与首屏主任务无关的reference-note；已知凭据说明应贴近字段。移除主页面details/style；在编辑dialog凭据字段旁显示服务端托管/不回显/原凭据保留已冻结任务/服务端删除引用保护；在通用自动标注提示词字段旁显示参考素材ID仅随任务保存/推理只发单图。保留模型/提示词、脱敏、冻结、删除引用和启停能力。
