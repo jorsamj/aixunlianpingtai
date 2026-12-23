@@ -23,9 +23,11 @@ test('node overview displays server facts, refreshes manually, filters locally a
   await refreshNodes.click();
   await expect(refreshNodes).toHaveClass(/is-loading/);
   await expect(refreshNodes).toBeDisabled();
+  await expect(page.getByRole('region',{name:'服务节点只读总览',exact:true})).toHaveAttribute('aria-busy','true');
   const duringLoading=await refreshNodes.boundingBox();
   expect(beforeLoading&&duringLoading&&Math.abs(duringLoading.width-beforeLoading.width)).toBeLessThanOrEqual(1);
   await expect.poll(()=>count).toBe(2);await expect(refreshNodes).not.toHaveClass(/is-loading/);await expect(refreshNodes).toBeEnabled();
+  await expect(page.getByRole('region',{name:'服务节点只读总览',exact:true})).toHaveAttribute('aria-busy','false');
   hold=true;let aborted=false;page.on('requestfailed',r=>{if(r.url().includes('/service-nodes'))aborted=true});await page.getByRole('button',{name:'刷新节点',exact:true}).click();await page.getByRole('button',{name:'返回服务节点与算力',exact:true}).click();await expect.poll(()=>aborted).toBe(true);expect(requests.every(r=>r.method==='GET')).toBe(true);expect(count).toBe(3);expect(errors).toEqual([]);await expect(page.getByRole('button',{name:'+ 新增厂商',exact:true})).toBeVisible();
 });
 
