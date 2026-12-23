@@ -72,7 +72,76 @@ function reportClosed(){
 interface Material {id:string;filename?:string;name?:string;split?:string;quality_status?:string;annotation_state?:string}
 interface MaterialPage {items:Material[];next_cursor?:string}
 interface Snapshot {ok:boolean;project:{id:string};material_summary:{total:number;annotated:number;boxes:number};generated_at:string}
-interface Quality {count:number;score:number;warnings?:string[];scores:Record<string,number>;split_counts:Record<string,number>;label_images:Record<string,number>}
+interface CheckDimension {label:string;score:number|null;explanation?:string}
+interface CheckLabel {label:string;count:number|null;rate:string}
+interface CheckView {requested:number;returned:number|null;overall:number|null;dimensions:CheckDimension[];labels:CheckLabel[];labelsProvided:boolean;suggestions:string[];weights:{label:string;percent:string}[]}
+type CheckPayload=Record<string,unknown>;
+const dimensionLabels:Record<string,string>={annotation_completeness:'标注完整度',box_validity:'标注有效性',label_balance:'标签均衡度',duplicate_control:'重复控制',resolution_quality:'分辨率质量',split_coverage:'划分完整度'};
+function scoreValue(raw:unknown,where:string):number|null{
+ if(raw===null||raw===undefined||raw==='')return null;
+ if(typeof raw!=='number'||!Number.isFinite(raw)||raw<0||raw>100)throw new Error(`质量检查响应无效：${where}不是0–100的有效评分`);
+ return raw;
+}
+function countValue(raw:unknown,where:string):number|null{
+ if(raw===null||raw===undefined)return null;
+ if(typeof raw!=='number'||!Number.isInteger(raw)||raw<0)throw new Error(`质量检查响应无效：${where}不是非负整数`);
+ return raw;
+}
+function plainRecord(raw:unknown):raw is CheckPayload{return !!raw&&typeof raw==='object'&&!Array.isArray(raw)}
+function checkView(raw:unknown,requested:number):CheckView{
+ if(!plainRecord(raw))throw new Error('质量检查响应缺少有效质量对象');
+ let dimensions:CheckDimension[]=[];
+ if(raw.radar!==undefined){
+  if(!Array.isArray(raw.radar))throw new Error('质量检查响应无效：radar格式错误');
+  for(const entry of raw.radar){
+   if(!plainRecord(entry))throw new Error('质量检查响应无效：radar项格式错误');
+   const key=typeof entry.key==='string'?entry.key:'';
+   const label=dimensionLabels[key]||key||'未命名维度';
+   dimensions.push({label,score:scoreValue(entry.score,label),...(typeof entry.explanation==='string'&&entry.explanation?{explanation:entry.explanation}:{})});
+  }
+ }
+ const scoreSource=raw.scores!==undefined?raw.scores:undefined;
+ if(!dimensions.length){
+  if(scoreSource!==undefined&&!plainRecord(scoreSource))throw new Error('质量检查响应无效：scores格式错误');
+  if(scoreSource!==undefined)for(const [label,value] of Object.entries(scoreSource))dimensions.push({label,score:scoreValue(value,label)});
+ }
+ if(!dimensions.length&&raw.dimensions!==undefined){
+  if(!plainRecord(raw.dimensions))throw new Error('质量检查响应无效：dimensions格式错误');
+  for(const [key,value] of Object.entries(raw.dimensions)){const label=dimensionLabels[key]||key;dimensions.push({label,score:scoreValue(value,label)})}
+ }
+ const overall=scoreValue(raw.overall_score??raw.score,'综合评分');
+ let returned:number|null=null;
+ if(raw.images!==undefined)returned=countValue(raw.images,'实际返回数量');
+ else if(raw.count!==undefined)returned=countValue(raw.count,'实际返回数量');
+ const rawLabels=raw.label_images!==undefined?raw.label_images:raw.label_counts;
+ let labels:CheckLabel[]=[];
+ if(rawLabels!==undefined){
+  if(!plainRecord(rawLabels))throw new Error('质量检查响应无效：label_images格式错误');
+  labels=Object.entries(rawLabels).map(([label,value])=>{
+   const count=countValue(value,`${label}覆盖数量`);
+   return {label,count,rate:count!==null&&returned!==null&&returned>0?`${(count/returned*100).toFixed(1)}%`:'—'};
+  });
+ }
+ let suggestions:string[]=[];
+ for(const key of ['suggestions','warnings']){
+  const value=raw[key];
+  if(value===undefined)continue;
+  if(!Array.isArray(value)||value.some(item=>typeof item!=='string'))throw new Error(`质量检查响应无效：${key}格式错误`);
+  suggestions.push(...value);
+ }
+ suggestions=[...new Set(suggestions)];
+ const weights:{label:string;percent:string}[]=[];
+ if(raw.weights!==undefined){
+  if(!plainRecord(raw.weights))throw new Error('质量检查响应无效：weights格式错误');
+  for(const [key,value] of Object.entries(raw.weights)){
+   if(typeof value!=='number'||!Number.isFinite(value)||value<0)throw new Error(`质量检查响应无效：${key}权重格式错误`);
+   weights.push({label:dimensionLabels[key]||key,percent:`${(value*100).toFixed(0)}%`});
+  }
+ }
+ return {requested,returned,overall,dimensions,labels,labelsProvided:rawLabels!==undefined,suggestions,weights};
+}
+function formatScore(value:number|null){return value===null?'未提供':value.toFixed(1)}
+function formatCount(value:number|null){return value===null?'未提供':String(value)}
 type QualityFilter='issue'|'pending_decision'|'processed'|'all';
 type QualityTab='overview'|'issues'|'training'|'audit';
 const filters=[{id:'issue',label:'质量问题'},{id:'pending_decision',label:'待处理'},{id:'processed',label:'已处理'},{id:'all',label:'全部'}];
@@ -90,10 +159,13 @@ const cursor=computed(()=>typeof route.query.cursor==='string'?route.query.curso
 const returnScrollKey=computed(()=>JSON.stringify([projectId,tab.value,filter.value,cursor.value]));
 const summary=ref<Snapshot>(),tasks=ref<TaskPage>();
 const issuesData=ref<{key:string;value:MaterialPage}|null>(null);
-const quality=ref<{key:string;value:Quality}|null>(null);
+const quality=ref<{key:string;view:CheckView}|null>(null);
 const issuesKey=computed(()=>`${projectId}|${filter.value}|${cursor.value}`);
 const issuesPage=computed(()=>issuesData.value?.key===issuesKey.value?issuesData.value.value:undefined);
-const issuesQuality=computed(()=>quality.value?.key===issuesKey.value?quality.value.value:undefined);
+const issuesQuality=computed(()=>quality.value?.key===issuesKey.value?quality.value.view:undefined);
+const chartScores=computed<Record<string, number|null>>(()=>Object.fromEntries((issuesQuality.value?.dimensions||[]).map(item=>[item.label,item.score])));
+const hasValidScore=computed(()=>!!issuesQuality.value?.dimensions.some(item=>item.score!==null));
+let checkEpoch=0;
 // Explicit return path for every drill-down. Links only: no sample is moved
 // between splits and no training candidate is created from a Test sample here.
 function qualityQuery(overrides:{tab?:QualityTab;filter?:QualityFilter;cursor?:string}={},keepReturnScroll=false){
@@ -143,6 +215,7 @@ async function reviewQuality(value:'issue'|'pending_decision'){
 function loadIssues(){
   const key=issuesKey.value,requestedFilter=filter.value,requestedCursor=cursor.value;
   const scrollKey=returnScrollKey.value;
+  checkEpoch++;
   quality.value=null;
   reads.cancel('check');
   const query=new URLSearchParams({limit:'30',reader_view:'true'});
@@ -180,11 +253,15 @@ function changeBatch(next:string){
 }
 function checkVisible(){
   const ids=issuesPage.value?.items.map(row=>row.id)||[];
-  if(!ids.length||ids.length>30||reads.busy.issues)return;
-  const key=issuesKey.value;
-  return reads.run('check',signal=>request<{ok:boolean;quality:Quality}>('/api/v44/projects/'+root+'/data-quality',{
+  if(!ids.length||ids.length>30||reads.busy.issues||reads.busy.check)return;
+  const key=issuesKey.value,epoch=checkEpoch,requested=ids.length;
+  return reads.run('check',async signal=>{
+   const value=await request<{ok:boolean;quality:unknown}>('/api/v44/projects/'+root+'/data-quality',{
     method:'POST',signal,body:JSON.stringify({image_ids:ids,max_samples:ids.length}),
-  }),value=>{if(issuesKey.value!==key)return;if(value.ok!==true||!value.quality)throw new Error('质量检查证据缺失');quality.value={key,value:value.quality}});
+   });
+   if(value.ok!==true||value.quality===undefined)throw new Error('质量检查响应未确认成功或缺少 quality。');
+   return checkView(value.quality,requested);
+  },view=>{if(issuesKey.value!==key||epoch!==checkEpoch)return;quality.value={key,view}});
 }
 function issueTarget(row:Material,action:'annotate'|'detail',scroll=0){
   const back=qualityStatePath({tab:'issues',filter:filter.value,cursor:cursor.value,scroll});
@@ -280,14 +357,18 @@ onMounted(()=>{
             <el-option v-for="item in filters" :key="item.id" :label="item.label" :value="item.id"/>
           </el-select>
           <el-button :loading="reads.busy.issues" @click="refreshIssues">刷新</el-button>
-          <el-button :loading="reads.busy.check" :disabled="!issuesPage?.items.length||reads.busy.issues" @click="checkVisible">检查本页素材</el-button>
+          <el-button :loading="reads.busy.check" :disabled="!issuesPage?.items.length||reads.busy.issues||reads.busy.check" @click="checkVisible">检查本页素材</el-button>
           <span class="scope-note">仅检查当前页最多 30 张，不是全库审计</span>
         </div>
-        <el-alert v-if="reads.errors.issues||reads.errors.check" :title="reads.errors.issues||reads.errors.check" type="error" :closable="false">
+        <el-alert v-if="reads.errors.issues" :title="reads.errors.issues" type="error" :closable="false">
           <p v-if="issuesPage&&reads.errors.issues" role="status">当前仍显示上次成功读取的此范围结果，重试后会更新。</p>
           <el-button size="small" :loading="reads.busy.issues" @click="refreshIssues">重试素材读取</el-button>
-          <el-button v-if="issuesPage?.items.length" size="small" :loading="reads.busy.check" :disabled="reads.busy.issues" @click="checkVisible">重试本页检查</el-button>
         </el-alert>
+        <el-alert v-if="reads.errors.check" :title="reads.errors.check" type="error" :closable="false">
+          <p role="status">{{ issuesQuality ? '最近一次检查失败；下方保留上次成功结果并明确标记为陈旧，尚无本次检查结果。' : '最近一次检查失败，尚无可用检查结果；重试只重做本页检查。' }}</p>
+          <el-button v-if="issuesPage?.items.length" size="small" :loading="reads.busy.check" :disabled="reads.busy.issues||reads.busy.check" @click="checkVisible">重试本页检查</el-button>
+        </el-alert>
+        <p v-if="reads.busy.check&&!issuesQuality" role="status" class="scope-note">正在检查本页 {{ issuesPage?.items.length||0 }} 张素材…</p>
         <el-table v-if="issuesPage" :data="issuesPage.items||[]" v-loading="reads.busy.issues" row-key="id" empty-text="此范围暂无素材">
           <el-table-column label="素材" min-width="230"><template #default="{row}">{{row.filename||row.name||row.id}}</template></el-table-column>
           <el-table-column label="用途" min-width="100"><template #default="{row}"><span :title="row.split||'服务端未提供用途'">{{purposeText(row.split)}}</span></template></el-table-column>
@@ -307,13 +388,35 @@ onMounted(()=>{
           <el-button :disabled="!cursor||reads.busy.issues" @click="changeBatch('')">回到首批</el-button>
           <el-button :disabled="!issuesPage?.next_cursor||reads.busy.issues" @click="changeBatch(issuesPage?.next_cursor||'')">下一批</el-button>
         </div>
-        <section v-if="issuesQuality">
-          <h3>本页检查结果 · {{issuesQuality.count}} 张</h3>
-          <p class="scope-note">本次只检查当前页素材，结论不适用于全库。</p>
-          <QualityCheckChart :scores="issuesQuality.scores"/>
-          <ul v-if="issuesQuality.warnings?.length"><li v-for="warning in issuesQuality.warnings" :key="warning">{{warning}}</li></ul>
-          <el-table :data="Object.entries(issuesQuality.label_images).map(([label,count])=>({label,count}))" max-height="280" empty-text="本次没有标签记录">
-            <el-table-column prop="label" label="标签"/><el-table-column prop="count" label="覆盖素材"/>
+        <section v-if="issuesQuality" class="quality-result" aria-label="本页质量检查结果">
+          <header class="quality-result-head">
+            <h3>本页检查结果</h3>
+            <p><strong>请求 {{ issuesQuality.requested }} 张</strong><span> · </span><strong>服务端实际返回 {{ formatCount(issuesQuality.returned) }} 张</strong></p>
+          </header>
+          <p v-if="reads.busy.check" role="status" class="quality-result-stale">正在重新检查本页；下方保留上次成功结果，并非本次检查结果，可能已过期。</p>
+          <p v-else-if="reads.errors.check" role="status" class="quality-result-stale">最近一次检查失败；下方保留上次成功结果，可能已过期，图表与标签覆盖待更新。</p>
+          <div class="quality-overall"><span>综合评分</span><strong>{{ formatScore(issuesQuality.overall) }}</strong><span v-if="issuesQuality.overall!==null"> / 100</span></div>
+          <p class="scope-note">综合评分与维度评分来自服务端本次响应，评分刻度为 0–100。维度分表示本页数据质量，不等同于模型准确率或生产能力。</p>
+          <p v-if="issuesQuality.weights.length" class="scope-note">服务端综合权重：{{ issuesQuality.weights.map(item=>`${item.label} ${item.percent}`).join('、') }}。</p>
+          <h4>维度评分 <small>0–100</small></h4>
+          <p v-if="!hasValidScore" role="status" class="scope-note">服务端未返回有效评分；以下保留缺失标识和服务端原解释，不将缺失值当作 0 分。</p>
+          <QualityCheckChart v-if="hasValidScore" :scores="chartScores"/>
+          <dl v-if="issuesQuality.dimensions.length" class="quality-dimensions">
+            <div v-for="item in issuesQuality.dimensions" :key="item.label">
+              <dt><span>{{ item.label }}</span><strong class="quality-score-value">{{ formatScore(item.score) }}<span v-if="item.score!==null"> / 100</span></strong></dt>
+              <dd v-if="item.explanation">{{ item.explanation }}</dd>
+            </div>
+          </dl>
+          <p v-else class="scope-note">服务端未提供可解释的评分维度。</p>
+          <div v-if="issuesQuality.suggestions.length" class="quality-suggestions">
+            <h4>服务端建议</h4>
+            <ul><li v-for="(suggestion,index) in issuesQuality.suggestions" :key="index">{{ suggestion }}</li></ul>
+          </div>
+          <h4>标签覆盖 <small>覆盖素材数 / 服务端实际返回 {{ formatCount(issuesQuality.returned) }} 张</small></h4>
+          <p v-if="issuesQuality.labelsProvided" class="scope-note">覆盖率仅按服务端实际返回张数作分母；返回 0 张或计数缺失时不计算比例。零覆盖保留为 0.0%。</p>
+          <p v-else class="scope-note">服务端未提供标签覆盖数据。</p>
+          <el-table :data="issuesQuality.labels" max-height="280" :empty-text="issuesQuality.labelsProvided?'本次检查没有返回标签记录。':'服务端未提供标签覆盖数据。'">
+            <el-table-column prop="label" label="标签" min-width="160"/><el-table-column prop="count" label="覆盖素材数" min-width="120"><template #default="{row}">{{ formatCount(row.count) }}</template></el-table-column><el-table-column prop="rate" label="覆盖率 / 实际返回" min-width="150"/>
           </el-table>
         </section>
       </el-tab-pane>
@@ -377,4 +480,19 @@ onMounted(()=>{
 .measures dt,.quality-coverage small{color:var(--workspace-muted)}
 .measures dd{font-variant-numeric:tabular-nums}
 .quality-coverage{max-width:640px;padding:var(--ui-space-2) 0}
+.quality-result{margin-top:var(--ui-space-4);padding-top:var(--ui-space-3);border-top:1px solid var(--workspace-line);display:grid;gap:var(--ui-space-2);min-width:0}
+.quality-result-head{display:flex;justify-content:space-between;align-items:baseline;gap:var(--ui-space-2);flex-wrap:wrap}
+.quality-result-head p{margin:0;font-size:var(--ui-font-secondary);color:var(--workspace-muted);font-variant-numeric:tabular-nums}
+.quality-result h4{margin:var(--ui-space-2) 0 0}
+.quality-result h4 small{font-weight:400;color:var(--workspace-muted)}
+.quality-result-stale{margin:0;padding:8px 10px;border:1px solid var(--ui-warning);border-radius:var(--ui-radius-control);background:var(--ui-warning-soft);color:var(--ui-text);font-weight:600}
+.quality-overall{display:flex;align-items:baseline;gap:8px;font-variant-numeric:tabular-nums}
+.quality-overall strong{font-size:1.7rem;line-height:1.2}
+.quality-dimensions{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr));gap:8px 18px;margin:0}
+.quality-dimensions>div{padding:8px 10px;border:1px solid var(--workspace-line);border-radius:var(--ui-radius-control);min-width:0}
+.quality-dimensions dt{display:flex;justify-content:space-between;gap:10px;font-weight:600}
+.quality-score-value{font-variant-numeric:tabular-nums;white-space:nowrap}
+.quality-dimensions dd{margin:4px 0 0;color:var(--workspace-muted);font-size:var(--ui-font-secondary);overflow-wrap:anywhere}
+.quality-suggestions ul{margin:6px 0 0;padding-left:20px}
+.quality-suggestions li{overflow-wrap:anywhere}
 </style>
