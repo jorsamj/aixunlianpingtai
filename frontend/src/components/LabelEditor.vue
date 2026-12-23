@@ -48,6 +48,6 @@ async function save(){
  <footer><el-button :disabled="busy||unknown" @click="emit('close')">取消</el-button><el-button v-if="unknown" type="primary" :loading="busy" @click="check">核对保存结果</el-button><el-button v-else type="primary" native-type="submit" :loading="busy" :disabled="!valid">保存</el-button></footer>
 </form></template>
 <style scoped>
-.label-form{display:grid;gap:18px}.label-form fieldset{border:0;padding:0;margin:0;display:grid;gap:18px;min-width:0}.label-form label{display:grid;gap:7px;font-size:13px}.label-form small{color:#737373}.label-form-row{display:grid;grid-template-columns:1fr 1fr;gap:18px}.label-form input[type=color]{height:32px;width:72px;padding:2px;border:1px solid #ddd;border-radius:4px;background:#fff}.label-form footer{display:flex;justify-content:flex-end;gap:8px}
+.label-form{display:grid;gap:12px}.label-form fieldset{border:0;padding:0;margin:0;display:grid;gap:12px;min-width:0}.label-form label{display:grid;gap:5px;font-size:13px}.label-form small{color:#737373}.label-form-row{display:grid;grid-template-columns:1fr 1fr;gap:12px}.label-form input[type=color]{height:32px;width:72px;padding:2px;border:1px solid #ddd;border-radius:4px;background:#fff}.label-form footer{display:flex;justify-content:flex-end;gap:8px}
 .label-form .label-field-error{color:var(--el-color-danger);line-height:1.5}
 </style>
