@@ -1118,7 +1118,7 @@ test('Vue formal annotation guards input shortcuts, keeps chosen label and recov
   }});
   expect(seed.ok(),await seed.text()).toBe(true);
   const writes=[];
-  page.on('request',request=>{if(request.method()==='POST'&&new URL(request.url()).pathname===firstEndpoint)writes.push(request)});
+  page.on('request',request=>{if(request.method()==='POST'&&new URL(request.url()).pathname.startsWith(`/api/projects/${project.id}/annotations/`))writes.push(request)});
   await page.setViewportSize({width:1440,height:900});
   await page.goto(`/app/#/projects/${project.id}/materials/annotate?image=${first.id}`);
   const editor=page.getByRole('region',{name:'正式人工标注编辑'});
@@ -1171,22 +1171,44 @@ test('Vue formal annotation guards input shortcuts, keeps chosen label and recov
   expect(removed.ok(),await removed.text()).toBe(true);
   expect(removed.request().postDataJSON().boxes.map(box=>box.label)).toEqual(['person']);
   await expect(shapes).toHaveCount(1);
-  let failNextContent=true;
+  let remainingContentFailures=2,contentRequests=0;
+  const writesBeforeFailure=writes.length;
   const secondContent=new RegExp(`/api/v61/projects/${project.id}/materials/${second.id}/content(?:\\?.*)?$`);
-  await page.route(secondContent,route=>failNextContent?route.fulfill({status:404,json:{detail:'隔离图片内容不可用'}}):route.continue());
+  await page.route(secondContent,route=>{
+    contentRequests++;
+    if(remainingContentFailures>0){
+      remainingContentFailures--;
+      return route.fulfill({status:404,json:{detail:'隔离图片内容不可用'}});
+    }
+    return route.continue();
+  });
   await page.getByRole('button',{name:'下一张',exact:true}).click();
   await expect(page).toHaveURL(new RegExp(`image=${second.id}(?:&|$)`));
   await expect(editor.locator('.editor-world img')).toHaveAttribute('alt','keyboard-next.bmp');
   await expect(editor.locator('.editor-overlay')).toContainText('原图读取失败，请重新载入。');
+  await expect.poll(()=>contentRequests).toBe(1);
+  await expect(editor.locator('.editor-overlay').getByRole('button',{name:'重试组件',exact:true})).toHaveCount(0);
+  await expect(editor.locator('.editor-overlay').getByRole('button',{name:'重新载入',exact:true})).toBeVisible();
   await expect(editor.locator('.editor-world .a9s-annotation')).toHaveCount(0);
   await expect(editor.locator('.editor-objects article')).toHaveCount(0);
+  expect(writes).toHaveLength(writesBeforeFailure);
   await page.screenshot({path:info.outputPath('vue-formal-image-failure-no-stale-box.png'),animations:'disabled'});
-  failNextContent=false;
   await editor.getByRole('button',{name:'重新载入',exact:true}).click();
+  await expect.poll(()=>contentRequests).toBe(2);
+  await expect(editor.locator('.editor-overlay')).toContainText('原图读取失败，请重新载入。');
+  await expect(editor.locator('.editor-overlay').getByRole('button',{name:'重试组件',exact:true})).toHaveCount(0);
+  await expect(editor.locator('.editor-overlay').getByRole('button',{name:'重新载入',exact:true})).toBeVisible();
+  await expect(editor.locator('.editor-world .a9s-annotation')).toHaveCount(0);
+  await expect(editor.locator('.editor-objects article')).toHaveCount(0);
+  expect(writes).toHaveLength(writesBeforeFailure);
+  await page.screenshot({path:info.outputPath('vue-formal-image-failure-persistent.png'),animations:'disabled'});
+  await editor.getByRole('button',{name:'重新载入',exact:true}).click();
+  await expect.poll(()=>contentRequests).toBe(3);
   await expect(editor.locator('.editor-world img')).toHaveAttribute('alt','keyboard-next.bmp');
   await expect.poll(()=>editor.locator('.editor-world img').evaluate(image=>image.naturalWidth)).toBe(100);
   await expect(editor.getByRole('button',{name:'画框',exact:true})).toBeEnabled();
   await expect(shapes).toHaveCount(0);
+  await page.screenshot({path:info.outputPath('vue-formal-image-failure-recovered.png'),animations:'disabled'});
   await page.getByRole('button',{name:'上一张',exact:true}).click();
   await expect(page).toHaveURL(new RegExp(`image=${first.id}(?:&|$)`));
   await expect(editor.locator('.editor-world img')).toHaveAttribute('alt','keyboard-first.bmp');
@@ -1194,4 +1216,5 @@ test('Vue formal annotation guards input shortcuts, keeps chosen label and recov
   await expect(shapes).toHaveCount(1);
   await expect(editor.locator('.editor-objects article select')).toHaveValue('person');
   await expect(editor.locator('.editor-world .a9s-annotation:is([data-id],.selected)')).toBeVisible();
+  expect(writes).toHaveLength(writesBeforeFailure);
 });

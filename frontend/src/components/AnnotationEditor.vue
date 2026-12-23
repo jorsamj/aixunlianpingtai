@@ -3,7 +3,7 @@ import {computed,nextTick,onBeforeUnmount,ref,watch} from 'vue';
 import type {AiEditorContext,AiEditorHandle,AiEditorSnapshot} from '../types/ai-editor';
 const props=defineProps<{context:AiEditorContext;snapshot:AiEditorSnapshot;native?:boolean;formal?:boolean}>();
 const root=ref<HTMLElement>(),viewport=ref<HTMLElement>(),world=ref<HTMLElement>(),image=ref<HTMLImageElement>();
-const mounting=ref(false),ready=ref(false),mountError=ref('');
+const mounting=ref(false),ready=ref(false),mountError=ref(''),imageError=ref('');
 const labelSearch=ref('');
 const visibleLabels=computed(()=>{
   const search=labelSearch.value.trim().toLowerCase();
@@ -23,10 +23,10 @@ async function toggleFullscreen(){
 let generation=0,alive=true,scope:AiEditorContext|undefined,handle:AiEditorHandle|undefined;
 const locked=computed(()=>props.snapshot.saving||props.snapshot.pending||props.snapshot.editingDisabled||!ready.value);
 function release(){const owner=scope,current=handle;scope=undefined;handle=undefined;if(owner)owner.release(current)}
-function invalidate(){generation++;release();ready.value=false;mounting.value=false;mountError.value=''}
+function invalidate(){generation++;release();ready.value=false;mounting.value=false;mountError.value='';imageError.value=''}
 async function mount(){
   const img=image.value,owner=props.context,epoch=generation,id=props.snapshot.imageId,url=props.snapshot.url;
-  if(!alive||mounting.value||ready.value||mountError.value||!img?.complete||!img.naturalWidth||!root.value||!viewport.value||!world.value)return;
+  if(!alive||mounting.value||ready.value||mountError.value||imageError.value||!img?.complete||!img.naturalWidth||!root.value||!viewport.value||!world.value)return;
   if(img.src!==new URL(url,document.baseURI).href)return;
   mounting.value=true;scope=owner;
   try{
@@ -40,8 +40,8 @@ async function mount(){
     }
   }finally{if(alive&&epoch===generation)mounting.value=false}
 }
-async function retry(){invalidate();await nextTick();await mount()}
-function imageFailed(){invalidate();mountError.value=props.native?'原图读取失败，请重新载入。':'候选图片读取失败，请通过原工作台重新载入。'}
+async function retry(){if(imageError.value)return;invalidate();await nextTick();await mount()}
+function imageFailed(){invalidate();imageError.value=props.native?'原图读取失败，请重新载入。':'候选图片读取失败，请通过原工作台重新载入。'}
 function changed(event:Event){return (event.target as HTMLSelectElement).value}
 watch([()=>props.context,()=>props.snapshot.imageId,()=>props.snapshot.url],async()=>{invalidate();await nextTick();await mount()},{immediate:true,flush:'post'});
 watch(root,(element,_previous,cleanup)=>{
@@ -65,7 +65,7 @@ onBeforeUnmount(()=>{alive=false;invalidate()});
  </div>
  <p v-if="fullscreenError" class="editor-notice" role="status">{{fullscreenError}}</p>
  <p v-if="snapshot.conflict" class="editor-notice" role="status">本图存在跨标签冲突，请核对框和类别；保存与入库由原审核规则校验。</p>
- <div class="editor-main"><div class="editor-canvas"><div ref="viewport" class="editor-viewport"><div ref="world" class="editor-world"><img ref="image" :key="snapshot.imageId+snapshot.url" :src="snapshot.url" :alt="snapshot.filename||'原图'" draggable="false" @load="mount" @error="imageFailed"></div></div><div v-if="!ready" class="editor-overlay" role="status"><p>{{ mountError||'正在读取原图与本地标注组件…' }}</p><el-button v-if="mountError" @click="retry">重试组件</el-button><el-button v-if="mountError" :disabled="snapshot.saving" @click="context.actions.reload()">{{ native ? '重新载入' : '原工作台重新载入' }}</el-button></div></div>
+ <div class="editor-main"><div class="editor-canvas"><div ref="viewport" class="editor-viewport"><div ref="world" class="editor-world"><img ref="image" :key="snapshot.imageId+snapshot.url" :src="snapshot.url" :alt="snapshot.filename||'原图'" draggable="false" @load="mount" @error="imageFailed"></div></div><div v-if="!ready" class="editor-overlay" role="status"><p>{{ imageError||mountError||'正在读取原图与本地标注组件…' }}</p><el-button v-if="mountError" @click="retry">重试组件</el-button><el-button v-if="imageError||mountError" :disabled="snapshot.saving" @click="context.actions.reload()">{{ native ? '重新载入' : '原工作台重新载入' }}</el-button></div></div>
  <aside class="editor-objects" :aria-label="formal?'正式标注对象列表':'候选对象列表'"><section v-if="formal" class="editor-label-catalog" aria-label="绘制标签目录">
    <h3>绘制标签</h3>
    <el-input v-model="labelSearch" aria-label="搜索绘制标签" placeholder="搜索名称或编码" clearable size="small"/>
