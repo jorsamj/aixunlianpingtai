@@ -45,7 +45,7 @@
 | 29 | 自动清洗 | PENDING（D） |
 | 30 | 标签管理 | PENDING（D） |
 | 31 | 算力与节点 | PENDING（D） |
-| 32 | 母模型安全二次弹窗 | PENDING（C） |
+| 32 | 母模型安全二次弹窗 | **本地定向通过/视觉与关闭路径待验**：`TrainingEnvironments.vue`安全校验二次确认改为结构化VNode，交代模型/来源/动作/风险并明确“开始安全校验/取消”；真实Chrome新增用例1 passed（5.6s），取消0 POST/按钮恢复、确认verify POST恰1且只显示受理或回执，原7用例回归7 passed（17.9s）；未声称独立UI验收或硬件。 |
 | 33 | 节点和安装 | PENDING（D） |
 | 34 | 转换资源和厂商字典 | PENDING（D） |
 | 35 | 整行切厂商 | PENDING（D） |

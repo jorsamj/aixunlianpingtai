@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 D32：母模型安全校验二次确认结构化（保持42.24.614）
+
+- **实际改动**：`TrainingEnvironments.vue`导入 h，`verifyAsset`的 ElMessageBox.confirm消息改VNode四段：模型/来源/动作/风险，标题“确认母模型安全校验”，confirm文案“开始安全校验”、cancel“取消”；校验请求代码与资格结论未改。
+- **验证**：真实Chrome新增 `native-training-environments`用例 **1 passed（5.6s）**：四段文案/按钮；取消后0 verify POST、按钮可再点；确认后正好1次verify并出现真实受理/回执文案。既有7用例同构建 **7 passed（17.9s）**；npm build通过。证据 `artifacts/test-runs/20261223-v4-d32-mother-confirm/`。
+- **未核实**：关闭X/Esc/焦点恢复、长名/窄屏/截图/独立视觉；保持42.24.614，未推送/凭据。矩阵32改为部分本地，继续其他D/E。
+
 ## 2026-12-23 · V4 U5-02 独立项：质量概览当前项目下钻按钮（保持42.24.614）
 
 - **实际界面改动**：`QualityCentre.vue`质量概览 summary后加 `查看质量问题`(soft)/`查看待处理`(secondary)；新 `reviewQuality(value)`设置现有 filter，切既有“素材与标注”tab并loadIssues，经原路由query与接口；不改主tab或治理入口结构（选项A/B/C仍待用户决定）。
