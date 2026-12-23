@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 U2 续：训练任务刷新图标按钮补真实loading（保持42.24.614）
+
+- **真实缺口**：`TrainingTasks.vue` 刷新任务按钮虽已有 `Refresh` 图标，但只有 `@click="refresh"`，未绑定 `:loading` 或禁用；列表读取期间无按钮内加载反馈，还能重复点击发出刷新。其`refresh()`同时调用列表/详情读取。
+- **最小修复**：按钮绑定 `:loading="reads.busy.tasks"`；在途时 Element Plus 用spinner替换原Refresh图标并自动disabled，宽度稳定；列表读取完成后恢复可用。未改`refresh()`、筛选/详情请求、useReadScope取消/错误/陈旧read或任务状态合同。
+- **真实Chrome**：扩展 `training-tasks-native.spec.ts --grep "training list distinguishes initial loading"`，在初次加载空列表后暂扣下一次tasks GET：点击刷新后is-loading且disabled，加载前/中boundingBox宽度差≤1px；释放后恢复enabled并显示原503错误与上次空列表，随后失败解除再刷新清错。用例 **1 passed（3.9s）**；构建通过。证据 `artifacts/test-runs/20261223-v4-u2-training-refresh-loading/final/`；提交 `592512789`。
+- **边界**：仅量测列表读取时的刷新按钮；`loadDetail`并行读取的loading未单独量测，未重跑该文件全部用例；全站其它disabled-only/无loading按钮及视觉仍待，U2不关闭；未推送/CI未验。
+
 ## 2026-12-23 · V4 U2 续：厂商/芯片字典“刷新”补真实loading与宽度稳定（保持42.24.614）
 
 - **真实缺口**：`CatalogPreview.vue` 厂商目录/芯片型号区各自的“刷新”按钮（在只读预览和正式管理层共用）仅 `:disabled="busy[...]"` 且无前置图标；刷新在途只是变灰，缺按钮级加载反馈。

@@ -1,5 +1,11 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 U2 续：训练任务刷新图标按钮真实loading（2026-12-23，保持42.24.614）
+
+- `TrainingTasks.vue` Refresh图标按钮原无loading/disabled；绑`:loading="reads.busy.tasks"`，列表读取在途同槽图标变spinner并disabled、宽度稳定，完成后恢复。未改refresh调用、筛选/详情读取、取消/错误/陈旧合同。
+- **真实Chrome**：扩展initial/empty/failed refresh用例并暂扣下一次tasks GET，断言is-loading/disabled/宽度差≤1px/释放恢复，随后原503旧空列表/重试清错仍过；**1 passed（3.9s）**；构建通过；证据 `artifacts/test-runs/20261223-v4-u2-training-refresh-loading/final/`；提交 `592512789`。
+- **尚未核实**：并行详情loading、该spec全部用例、全站其他按钮和独立视觉；未推送。
+
 ## V4 U2 续：厂商/芯片字典刷新按钮真实loading与宽度稳定（2026-12-23，保持42.24.614）
 
 - `CatalogPreview.vue` 两个共用模板的刷新按钮原仅disabled且无前置图标；补共享Refresh图标并绑定`:loading="view.busy[entity]"`，loading时同槽图标换spinner且disable/宽度稳定，完成后恢复；芯片区无厂商选择的disabled条件保留。未改catalog API/store/权限/写入/检测。
