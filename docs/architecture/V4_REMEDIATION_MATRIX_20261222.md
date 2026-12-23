@@ -3,6 +3,11 @@
 - 分支：`feature/external-algorithm-publishing`；开工 HEAD `0c484f26018bee21e73653710b7ca5986e06c2f4`；当前有效版本 `42.24.614`（保持本轮返修不重复升版）。
 - 状态说明：`IMPLEMENTED` 仅代码落地；`LOCALLY_VERIFIED` 仅当前隔离定向用例；`VISUAL_NOT_VERIFIED` 尚无独立目视签审；`CI_PENDING/CI_PASS` 必须绑定最终完整 SHA；生产、现场、真实硬件均不作为本轮验证。
 
+## P1-04 续：质量中心return_scroll身份绑定（2026-12-23，42.24.614）
+
+- `QualityCentre.vue` pendingScroll改{key,tag,top}，key=`[projectId,tab,filter,cursor]`，scope watcher清旧identity；成功后nextTick与rAF前各核验当前return key/issues key/data key才恢复；同身份失败可重试恢复，filter/cursor/project变化旧420失效。原normal back/filter/cursor与canonicalization保留。
+- 真实Chrome新具名例 **1 passed（5.4s）/final rerun5.5s**：pending503=0→同身份retry=420；失败后切all=0且无return_scroll；processed page2 503→回到首批=0且无cursor/return_scroll；p失败后切q=0。JSON观测 `pendingFailureScroll:0,sameIdentityRetryScroll:420,filterInvalidatedScroll:0,cursorInvalidatedScroll:0,projectInvalidatedScroll:0`；全套quality centre **3 passed（11.2s）**；构建通过。五张改后1280×720截图+JSON在 `artifacts/test-runs/20261223-v4-p1-04-return-scroll-identity/final/`；提交 `7148ec2a2`。reviewer未附改前图，独立目视/缩放待。
+
 ## P1-03 续：正式标注原图失败恢复/组件错误分离（2026-12-23，42.24.614）
 
 - `AnnotationEditor.vue`独立imageError；原图onerror只走原reload所有者通道，不再显示/可触会清错的组件重试；mount init异常仍mountError并可重试组件。invalidate/context切换重置两错，mount imageError guard。保留Formal load/epoch/草稿/CAS/GT/未知回执。

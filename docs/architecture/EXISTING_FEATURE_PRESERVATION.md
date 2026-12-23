@@ -1,5 +1,11 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 P1-04 续：质量中心return_scroll身份绑定（2026-12-23，保持42.24.614）
+
+- **发现差异/原缺陷**：原pendingScroll标量被首次失败保留后，筛选切换的新范围成功会错滚动旧420；已改keyed entry `{key:[projectId,tab,filter,cursor],top}`并在identity变更watch清除。成功消费只在key匹配；nextTick及rAF callback内再校验return key/issues key/data key。原normal return恢复、URL过滤/cursor/钻取back不变。
+- **真实Chrome**：1280×720 pending503 retry恢复420；filter切all/cursor切首批/project p→q均0；观测JSON与五张改后图在`artifacts/test-runs/20261223-v4-p1-04-return-scroll-identity/final/`；新例 **5.4s**（final5.5s），quality centre三例 **11.2s**；构建通过；提交`7148ec2a2`。
+- **尚未核实**：reviewer未提供改前截图，本轮只有改后图；tab切换独立场景未单独截图（由同一个key+watch处理）；独立目视/真实125/150缩放；无生产/API合同改动。
+
 ## V4 P1-03 续：正式标注原图失败恢复分离（2026-12-23，保持42.24.614）
 
 - **发现差异/原缺陷**：`AnnotationEditor.vue`将原图加载404与组件mount失败共用mountError；点“重试组件”清错后因naturalWidth0 silent return，界面仅剩读取中且无重试，原图请求不增。

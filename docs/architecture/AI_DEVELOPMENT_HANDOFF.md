@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 P1-04 续：质量中心return_scroll绑定项目/tab/filter/cursor身份（保持42.24.614）
+
+- **独立复现/根因**：原`pendingScroll`只是setup时读URL的标量，任何issues成功回调都消费；首次pending_decision请求503后pending保留，切筛选到all即使URL删return_scroll且新范围成功，仍用旧420滚动。`QualityCentre.vue`原直接把pending丢给rAF，无身份复核。
+- **最小修复**：`returnScrollKey`=`[projectId,tab,filter,cursor]`；`pendingScroll`改`{key,top}`，`watch(returnScrollKey)`在身份变化时清pending（同身份失败重试保留）。`loadIssues`捕获request的scope/return key；成功且pending key匹配时先置null；`stillCurrent()`校验returnScrollKey、issuesKey、issuesData.key，在`nextTick`回调前以及在`requestAnimationFrame`回调内各检查一次才`scrollTo(top,instant)`。原URL canonicalize/saved filter/cursor/drilldown back正常恢复合同不变。
+- **真实Chrome新增**：`app-shell.spec.ts`新具名例 **1 passed（5.4s）**（最终截图运行5.5s），1280×720，观测JSON实测：首次pending 503后scroll=0→同身份重试成功scroll=420；再次pending失败后切全部成功scroll=0且URL无return_scroll；processed cursor=processed-2 503后点回到首批成功scroll=0且cursor/return_scroll均移除；p的pending失败后真实hash切project q成功scroll=0。material请求记录确认分别为p pending两次、p all、p processed cursor2→空、q all。原质量中心两回归加本用例 `quality centre` **3 passed（11.2s）**；`npm run build --prefix frontend`通过。改后1280×720截图与观测位于 `artifacts/test-runs/20261223-v4-p1-04-return-scroll-identity/final/app-shell-quality-centre-b-40dfb-oject-tab-filter-and-cursor/quality-scroll-identity-*`（`failed`/`restored`/`filter-invalidated`/`cursor-invalidated`/`project-invalidated`，均1280×720；`quality-scroll-identity-observations.json`同目录）；提交 `7148ec2a2`。GPT本次P1-04只给文字复现未附改前图，故本轮无同对象改前截图，仅保留改后原图/观测，独立目视仍由GPT。
+- **边界**：动态验证filter/cursor/project变化；tab切换旧滚动由同一key watch设计覆盖未单独截图；未独立目视/真实125/150缩放；未调权限/接口/生产。四项复现问题至此均已本地修复并验证，接下来进入用户优先级五的真实体验条目。
+
 ## 2026-12-23 · V4 P1-03 续：正式标注原图失败恢复与组件错误分离（保持42.24.614）
 
 - **独立复现/根因**：GPT在`artifacts/test-runs/review-5987879-annotation.png`(1440×900)复现原图404后点“重试组件”，错误/按钮消失显示仍在读取，原图请求仍1次。根因`AnnotationEditor.vue`把`@error`写入同一`mountError`，`retry()`执行`invalidate()`清错后`mount()`因`img.naturalWidth===0`直接返回且不恢复错误；原图读取失败与标注组件初始化失败混为一态。
