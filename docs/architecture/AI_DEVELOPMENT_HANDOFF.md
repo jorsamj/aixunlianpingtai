@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 D33 续：母模型资产/节点清单/安装任务刷新失败也保留陈旧标识（保持42.24.614）
+
+- **补口**：`TrainingEnvironments.vue` 除训练设备探测外，资产/节点清单/安装任务也各自用 `reads.run` 保留旧数据。新增 `assetsUpdated`、`inventoryUpdated`、`installationsUpdated`；`reads.errors.assets&&assets?.items?.length`、`reads.errors.inventory&&inventory.length`、`reads.errors.installations&&installations.length` 分别显示 `.env-stale` role=status（上次成功时间+本次失败+列表可能不是最新）。成功重读清错、更新时间、换新列表；写/安装/取消/权限/校验合同均未改。
+- **真实Chrome**：`native-training-environments.spec.ts --grep "training environment marks retained asset, inventory and installation"` **1 passed（10.7s）**：资产tab刷新503→旧“已校验母模型甲”+陈旧提示→200清除；节点tab“刷新节点清单”503→旧“训练节点A”+陈旧提示→200；安装任务“刷新安装任务”503→旧`minstall_1`+陈旧提示→200。整套 `native-training-environments.spec.ts` **9 passed（36.1s）**（含安装uncertain阻断/取消/资产详情/资格待证/长SHA/安全确认与取消）。`npm run build --prefix frontend`通过。证据 `artifacts/test-runs/20261223-v4-d33-training-lists-stale/final/`、`.../full/`；提交 `1c86f4b0f`。
+- **边界**：状态提示只覆盖该页4类读取；未做独立视觉/缩放/真实节点安装或GPU硬件验证；D33不宣称独立验收，未推送/CI未验。
+
 ## 2026-12-23 · V4 D33 节点与安装：训练环境探测结果失败保留时明示旧快照（保持42.24.614）
 
 - **真实缺口**：`TrainingEnvironments.vue` 的训练环境探测 `reads.run('devices')` 成功渲染后，用户再次点“读取训练环境”若503失败，旧的 Python/目录/CUDA 证据仍保留而 `reads.errors.devices` 只提供错误提示，未明示旧探测结果可能过期。节点清单/安装任务/资产列表的其他读取面尚未补同类提示。
