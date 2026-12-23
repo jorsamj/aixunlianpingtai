@@ -1,5 +1,12 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 P1-02 返修：Element Plus 弹层内层动画与 reduced-motion 实际覆盖（2026-12-23，保持42.24.614）
+
+- **保持一致**：不改 dialog/drawer 的遮罩、焦点、关闭回调、路由/草稿保护、业务提交状态；只在既有动画节点上覆盖时长/缓动。
+- **发现差异并修正**：上一轮仅覆盖外层 `.dialog-fade-*`，Element Plus 同时对 `.el-overlay-dialog` 子节点使用独立 `dialog-fade-in/out var(--el-transition-duration)`；抽屉自身 `.el-drawer` 也有独立 transition。新增内层/子节点 duration（进入 `--ui-motion-enter`200ms、退出 `--ui-motion-fast`140ms、缓动`--ui-ease`），并将 `.el-overlay-dialog`、`.el-drawer-fade-*`、inner `.el-drawer` 纳入 reduced-motion 0ms/.01ms 覆盖。外层原来的规则保留。
+- **真实 Chrome 事件验证**：`app-shell.spec.ts` monogram 用例打开算法详情并订阅 `animationstart` 实际事件：`modal-fade-in` 与外层内 `.el-overlay-dialog` 的 `dialog-fade-in` 均 actual duration `0.2s`；Esc 关闭后 `modal-fade-out` 与 `dialog-fade-out` 均 `0.14s`；事件、目标class、delay 保存为测试附件 `algorithm-dialog-motion-events.json` 于 `artifacts/test-runs/20261223-v4-p1-motion/`。同用例仍通过 Esc/焦点回原卡、动态内容、主按钮状态断言，**1 passed（6.0s）**，npm build通过。
+- **尚未核实**：训练创建/任务详情抽屉的实际事件与 fast-reverse三次/滚动锁/录屏/reacted reduced-motion 独立断言仍待；`VISUAL_NOT_VERIFIED`。未尝试远端。
+
 ## V4 P1-01 返修：主按钮 active 内影级联优先级（2026-12-23，保持42.24.614）
 
 - **保持一致**：普通/次按钮既有动效、主按钮颜色 token、禁用/loading/reduced-motion 规则与业务点击处理均未改；无位移/尺寸变化。

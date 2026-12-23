@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 P1-02 返修：dialog内层/抽屉动效变量实际接入（保持42.24.614）
+
+- **实际修复**：`workspace-controls.css`在已有外层dialog基础上补 `.dialog-fade-enter/leave-active .el-overlay-dialog` animation-duration/timing、`.el-drawer-fade-enter/leave-active .el-drawer` transition-duration/timing；reduced-motion列表补 `.el-overlay-dialog`、`.el-drawer-fade-*`纳入。使用现有一进200ms/一出140ms token，不改业务与焦点自身逻辑。
+- **实测**：真实Chrome `app-shell` monogram用例新增 animationstart 事件采集，验证 modal-fade-in(外)与dialog-fade-in(内)实际200ms；Esc后 modal-fade-out/dialog-fade-out实际140ms；保存附件 `algorithm-dialog-motion-events.json` 到 `artifacts/test-runs/20261223-v4-p1-motion/`，用例 **1 passed（6.0s）**，npm build通过。未以静态截图替代，仍缺 drawer/训练创建实采与快速反向/reduced-motion动作验证。
+- **接续**：仅记录已实测范围，保持42.24.614不升版；不尝试推送/凭据。下一项P1-03训练表布局/P1-04筛选一致性/U5继续。
+
 ## 2026-12-23 · V4 P1-01 返修：主按钮 active 内影与 hover 级联（保持42.24.614）
 
 - **实际修复**：`frontend/src/styles/workspace-controls.css` 在 primary hover 之后新增同/更高优先级 `:active` 规则，`box-shadow: inset 0 2px 3px rgb(15 23 42 / 22%)`、`filter:brightness(.97)`，覆盖 hover 外影；其余按钮规则不动。
