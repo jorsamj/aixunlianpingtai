@@ -1,5 +1,11 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 D33：训练环境探测刷新失败陈旧快照标识（2026-12-23，保持42.24.614）
+
+- **发现差异**：训练环境已有探测结果后再次读取失败，旧目录/Python/GPU事实仍展示却只报读取错误，未标明可能过期。现记录 `devicesUpdated`，在 `reads.errors.devices&&devices` 时显示role=status陈旧提示；成功重读清错/更新时间并保留真实探测证据。未改设备探测、安装、取消、上传、校验或权限合同。
+- **真实Chrome**：原“training environment shows the real probed directories and timestamp”已扩展503→恢复，**1 passed（7.3s）**；构建通过；证据 `artifacts/test-runs/20261223-v4-d33-training-device-stale/final/`；提交 `908b5c900`。
+- **尚未核实**：节点清单/安装任务/资产列表同类陈旧提示；安装/取消/上传/校验全套回归和真实节点/硬件/独立视觉；未推送。
+
 ## V4 D34：转换资源刷新失败陈旧快照标识（2026-12-23，保持42.24.614）
 
 - **发现差异**：模型转换环境已有资源快照后刷新失败，旧卡片/概览仍留且操作禁用，但除通用读取错误外未说明快照陈旧。现在成功读取记 `resourcesUpdated` 并在 `reads.errors.resources&&resources.length` 显示role=status陈旧提示；恢复成功后错误、提示消失并更换新资源，header新增/资源动作重新可用。未改转换资源API/Owner、检测或字典。

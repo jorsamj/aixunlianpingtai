@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 D33 节点与安装：训练环境探测结果失败保留时明示旧快照（保持42.24.614）
+
+- **真实缺口**：`TrainingEnvironments.vue` 的训练环境探测 `reads.run('devices')` 成功渲染后，用户再次点“读取训练环境”若503失败，旧的 Python/目录/CUDA 证据仍保留而 `reads.errors.devices` 只提供错误提示，未明示旧探测结果可能过期。节点清单/安装任务/资产列表的其他读取面尚未补同类提示。
+- **最小修复**：新增 `devicesUpdated` 成功探测时间；当 `reads.errors.devices && devices` 时显示 role=status `.env-stale`“当前显示上次成功读取的训练环境探测结果（时间）；本次刷新失败，环境结果可能不是最新”。成功重读由原useReadScope清错/更新时间并刷新探测证据；原环境按钮、节点安装/取消、上传、校验与只读展示合同未改。
+- **真实Chrome**：扩展 `native-training-environments.spec.ts --grep "training environment shows the real probed directories"` **1 passed（7.3s）**：真实 mock探测展示目录/版本→503后旧 `/srv/weights`、`8.4.127`仍可见且陈旧role=status出现→200恢复后陈旧提示清零，目录/版本仍可见。`npm run build --prefix frontend`通过。证据 `artifacts/test-runs/20261223-v4-d33-training-device-stale/final/`；提交 `908b5c900`。
+- **边界**：只验证训练设备探测读取；节点清单、安装任务、资产列表失败陈旧、安装回执/取消全套回归与真实节点/硬件未本轮重跑；D33整项不关闭，未推送/CI未验。
+
 ## 2026-12-23 · V4 D34 模型转换环境：已有转换资源刷新失败时明示旧快照与恢复后操作解禁（保持42.24.614）
 
 - **实际缺口**：`ConversionEnvironment.vue` 的转换资源由 `reads.run('resources', loadConversionResources, ...)` 读取。已有成功资源后点“刷新状态”若503失败，旧卡片/概览/筛选仍可见且资源操作按原逻辑禁用（`locked||reads.errors.resources`），但旧资源没有“上次成功快照”标识，用户可能误以为其检测状态仍最新。
