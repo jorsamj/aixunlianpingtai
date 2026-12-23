@@ -1,5 +1,11 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 U3/U5：正式场景检测详情抽屉可恢复/焦点/锁/动效（2026-12-23，保持42.24.614）
+
+- **发现差异**：原抽屉慢读只有无标签skeleton，失败alert无重试按钮；关闭仅清detailId，未在退场期提前把焦点还给真实opener，无法键盘反向重开。现open保存event.currentTarget仅用于真实行内详情按钮；retryDetail重调不覆盖opener；close后nextTick仅未重开时focus(opener,preventScroll)；慢读role=status+原skeleton、失败alert+重试按钮，取消/保存/详情数据合同未变。
+- **真实Chrome**：1440×900慢读held→status/焦点在overlay/body锁/滚轮scroll不变→内容；三轮开关焦点恢复；leave-active时Enter反向重开、300ms后仍开/锁在；两连503重试仍alert+button，第三请求成功恢复。原正常详情例回归。**7.9s单例+8.1s全spec**；构建通过；trace8,080,381B/JSON20,462B/3张1440×900改后图在`artifacts/test-runs/20261223-v4-u3-scenario-detail-drawer/final2/...`；提交`f80ed5138`。
+- **尚未核实**：无改前图；真实125/150缩放；全站其他抽屉/动作；独立目视由GPT。
+
 ## V4 P1-04 续：质量中心return_scroll身份绑定（2026-12-23，保持42.24.614）
 
 - **发现差异/原缺陷**：原pendingScroll标量被首次失败保留后，筛选切换的新范围成功会错滚动旧420；已改keyed entry `{key:[projectId,tab,filter,cursor],top}`并在identity变更watch清除。成功消费只在key匹配；nextTick及rAF callback内再校验return key/issues key/data key。原normal return恢复、URL过滤/cursor/钻取back不变。

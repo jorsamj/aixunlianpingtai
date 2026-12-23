@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 U3/U5：正式场景检测详情抽屉失败恢复/焦点/滚动锁/动效（保持42.24.614）
+
+- **优先级与范围**：四项返工完成后按新优先级进入真实体验 #1。复用`ScenarioValidation.vue`/`native-scenario-detail.spec.ts`的既有真实按钮与详情读取；原抽屉已有读取/正常内容/结果图但慢读只有无标签skeleton、失败只alert无有效重试、关闭不留存实际opener，退场期间焦点不能提前回到触发按钮。
+- **最小修复**：`openDetail(row,event?)`只对真实行内“详情”open捕获`event.currentTarget`；`retryDetail()`用当前detailId重调原`openDetail`（不带event，不覆盖opener）；`closeDetail()`清状态后nextTick仅在仍未重开时把焦点还给实际opener；原detailEpoch/身份校验/返回结果不变。模板慢读加`role=status`“正在读取场景检测详情…”+原skeleton；`detailError`态既有alert下加“重试读取详情”按钮并保留loading态；App全局清锁未改。
+- **真实Chrome U3/U5走查**（1440×900，输出目录 `artifacts/test-runs/20261223-v4-u3-scenario-detail-drawer/final2/native-scenario-detail-sce-58db7-ocus-scroll-lock-and-motion/`）：新具名用例 **1 passed（7.9s）**。slow held详情GET：drawer可见、role=status读取中、焦点在overlay内、body `el-popup-parent--hidden`、真实mouse wheel 260px后scrollY不变；放行显示权威检测明细1/smoke；Esc退还焦点到真实“详情”按钮、锁清除、背景scroll恢复；连续3次开关均焦点/dispose；退场中（`.el-drawer-fade-leave-active`）按Enter反向重开，300ms后仍可见且锁保持，再Esc正确全清；连续两次503期间alert/按钮保留，第三次重试成功恢复明细/清除alert，请求数按预1+失2+成1精确核对。正常动效事件记录到el-drawer transform 0.2s进入、0.14s离开及overlay background-color，并有transitioncancel（反向重开）；reduced-motion下MutationObserver捕真实enter-active类computed transitionDuration `0s`（animation 1e-05s）。事件/样式JSON `scenario-drawer-motion-events.json`（20,462B）与 `trace.zip`（8,080,381B，`--trace=on`）同目录；三张1440×900截图 `scenario-drawer-slow-read-success-1440x900.png`/`scenario-drawer-read-failure-1440x900.png`/`scenario-drawer-retry-recovered-1440x900.png`。原happy场景详情用例+新U3用例整套 `native-scenario-detail.spec.ts` **2 passed（8.1s）**；`npm run build --prefix frontend`通过；提交 `f80ed5138`。
+- **边界**：本项无reviewer改前截图；提供3张改后原图与trace/真实事件给GPT独立目视。未真实125/150缩放；只验证该正式场景详情抽屉，未把U3/U5扩成全站所有抽屉；其他场景动作/生产未验。
+
 ## 2026-12-23 · V4 P1-04 续：质量中心return_scroll绑定项目/tab/filter/cursor身份（保持42.24.614）
 
 - **独立复现/根因**：原`pendingScroll`只是setup时读URL的标量，任何issues成功回调都消费；首次pending_decision请求503后pending保留，切筛选到all即使URL删return_scroll且新范围成功，仍用旧420滚动。`QualityCentre.vue`原直接把pending丢给rAF，无身份复核。

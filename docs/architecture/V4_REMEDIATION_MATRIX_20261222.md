@@ -3,6 +3,11 @@
 - 分支：`feature/external-algorithm-publishing`；开工 HEAD `0c484f26018bee21e73653710b7ca5986e06c2f4`；当前有效版本 `42.24.614`（保持本轮返修不重复升版）。
 - 状态说明：`IMPLEMENTED` 仅代码落地；`LOCALLY_VERIFIED` 仅当前隔离定向用例；`VISUAL_NOT_VERIFIED` 尚无独立目视签审；`CI_PENDING/CI_PASS` 必须绑定最终完整 SHA；生产、现场、真实硬件均不作为本轮验证。
 
+## U3/U5：正式场景检测详情抽屉体验（2026-12-22 返工后的真实体验 #1，42.24.614）
+
+- `ScenarioValidation.vue`详情open捕获真实opener；close在nextTick仍关闭时归还焦点，支持退场中Enter反向重开；慢读role=status+skeleton，失败alert+重试按钮，重调原detailId不覆盖opener；epoch/身份/明细/结果图保留。App全局兜底未改。
+- 真实Chrome新用例 **1 passed（7.9s）**：held详情GET慢读/焦点在overlay/body锁/滚轮不改scroll→放行内容；3轮开关+焦点还原；leave-active期间反向重开并300ms后仍开；2次503保持alert+重试，第三次成功；正常事件含transform0.2/0.14s+overlay background-color与cancel，reduced computed0s。JSON20,462B、trace8,080,381B、3张1440×900图和raw json在 `artifacts/test-runs/20261223-v4-u3-scenario-detail-drawer/final2/native-scenario-detail-sce-58db7-ocus-scroll-lock-and-motion/`；全套2 passed（8.1s）；构建通过；提交`f80ed5138`。未独立目视/缩放/全站其他抽屉。
+
 ## P1-04 续：质量中心return_scroll身份绑定（2026-12-23，42.24.614）
 
 - `QualityCentre.vue` pendingScroll改{key,tag,top}，key=`[projectId,tab,filter,cursor]`，scope watcher清旧identity；成功后nextTick与rAF前各核验当前return key/issues key/data key才恢复；同身份失败可重试恢复，filter/cursor/project变化旧420失效。原normal back/filter/cursor与canonicalization保留。
