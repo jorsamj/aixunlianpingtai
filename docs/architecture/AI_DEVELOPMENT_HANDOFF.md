@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 D29 续：清洗复核筛选失败保留旧结果时标记陈旧并暂停动作（保持42.24.614）
+
+- **真实缺陷**：`NativeCleaning.vue` 的 `loadResult` 带 generation/身份防迟到，但切换 `resultFilter`/`issueFilter` 后新请求失败仍留上一筛选的 `detail.result`，筛选器已显示新值，旧行上的勾选/预检删除仍可操作；没有成功请求身份或重试当前范围入口。
+- **最小修复**：新增 `resultLoading`、`resultError`、`resultQuery`（成功结果的 `[taskId,page,reviewFilter,issueFilter]` 身份）和 `resultCurrent` computed。`loadResult` 设 loading/清旧错，成功记录身份与 page，失败仅记 resultError（不再与共享 error 混用）。模板在加载新筛选而当前结果身份不符时提示“正在读取当前复核范围，以下暂为上次结果。”；失败时提示“当前显示上次成功读取的清洗复核结果；本次读取失败，结果可能不是最新。”并提供“重试当前复核范围”按钮。加载新范围或失败旧范围时，保留全部并确认/预检删除/行勾选均禁用；成功恢复后启用。`selectTask`清该状态；generation仍拒绝旧迟到响应。
+- **真实Chrome**：扩展 `native-cleaning.spec.mjs --grep "清洗剔除先登记原删除计划"` **1 passed（8.1s）**：建议剔除成功后切回全部（失败照片0可见）→切建议剔除人为503，旧全部行仍留但错误陈旧提示出现、复核照片.jpg旧建议行不冒充、预检删除按钮与原行checkbox禁用→失败解除后点“重试当前复核范围”，陈旧提示消失、复核照片.jpg与已选checkbox可见且enabled、预检重新启用→原删除计划/六态回执/确认其余合同仍通过。整套 `native-cleaning.spec.mjs` **2 passed（10.2s）**；`npm run build --prefix frontend`通过。证据 `artifacts/test-runs/20261223-v4-d29-cleaning-result-stale/final2/`、`.../full/`；提交 `0f3447cfb`。
+- **边界**：仅核实筛选切换/同范围重试状态和原有删除流程；标注质量审计tab、仅扫描/长清单视觉、真实worker其他状态/硬件未本轮扩验；D29不关闭，未推送/CI未验。
+
 ## 2026-12-23 · V4 D29 续：自动清洗删除回执全状态中文化与未知值安全回退（保持42.24.614）
 
 - **补口**：`NativeCleaning.vue` 的 `removalStatusLabel` 原先对未映射状态直接显示原始值。现统一trim/uppercase后映射，未知非空值显示“状态待核对”，空值保留“待核对”；`span :title="removalReceipt.status"`保留服务端原始状态，方便诊断。已映射 QUEUED/RUNNING/SUCCEEDED/COMPLETED/PARTIAL_SUCCESS/FAILED/CANCELLED；不猜未知状态、不改回执数值/删除确认/原计划/原字节保护。

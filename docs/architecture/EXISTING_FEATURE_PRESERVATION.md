@@ -1,5 +1,11 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 D29 续：清洗复核范围切换的旧结果隔离（2026-12-23，保持42.24.614）
+
+- **发现差异**：切换复核范围/问题类型时旧detail不变；新筛选读失败后界面筛选器显示新值但表内仍是上一筛选行，仍可在旧行上勾选/预检删除。现按成功结果的 `[taskId,page,reviewFilter,issueFilter]` 记录身份，加载新范围时明确“以下暂为上次结果”，失败时保留旧行但标为陈旧并提供“重试当前复核范围”；`resultCurrent` 不匹配时禁用保留全部并确认/预检删除/行勾选，成功后恢复。generation仍防迟到；未改筛选API、删除冻结/确认或原图字节合同。
+- **真实Chrome**：扩展原删除流程夹具：all→suggested成功→all成功→suggested 503保留旧all行+陈旧提示+checkbox/预检禁用→重试当前范围200恢复suggested行与已选状态、启用动作→原删除/回执/确认继续通过。整套 native-cleaning **2 passed（10.2s）**；构建通过；证据 `artifacts/test-runs/20261223-v4-d29-cleaning-result-stale/`；提交 `0f3447cfb`。
+- **尚未核实**：标注质量审计tab、仅扫描/长清单、独立视觉及真实worker其他状态；未推送。
+
 ## V4 D29 续：自动清洗删除回执未知状态安全中文化（2026-12-23，保持42.24.614）
 
 - `NativeCleaning.vue` 对回执状态trim/uppercase后映射中文；未知非空值显示“状态待核对”，空值“待核对”；raw status继续在span的title，不丢失诊断。原确认/删除/原图字节/原任务合同不变。
