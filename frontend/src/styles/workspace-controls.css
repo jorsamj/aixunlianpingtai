@@ -453,15 +453,20 @@
 }
 .dialog-fade-enter-active { animation-duration: var(--ui-motion-enter); animation-timing-function: var(--ui-ease); }
 .dialog-fade-leave-active { animation-duration: var(--ui-motion-fast); animation-timing-function: var(--ui-ease); }
+.dialog-fade-enter-active .el-overlay-dialog { animation-duration: var(--ui-motion-enter); animation-timing-function: var(--ui-ease); }
+.dialog-fade-leave-active .el-overlay-dialog { animation-duration: var(--ui-motion-fast); animation-timing-function: var(--ui-ease); }
 .el-drawer-fade-enter-active { transition-duration: var(--ui-motion-enter); transition-timing-function: var(--ui-ease); }
 .el-drawer-fade-leave-active { transition-duration: var(--ui-motion-fast); transition-timing-function: var(--ui-ease); }
+.el-drawer-fade-enter-active .el-drawer { transition-duration: var(--ui-motion-enter); transition-timing-function: var(--ui-ease); }
+.el-drawer-fade-leave-active .el-drawer { transition-duration: var(--ui-motion-fast); transition-timing-function: var(--ui-ease); }
 @media (prefers-reduced-motion: reduce) {
   .el-button { transition-duration: 0ms; }
   .dialog-fade-enter-active, .dialog-fade-leave-active,
+  .dialog-fade-enter-active .el-overlay-dialog, .dialog-fade-leave-active .el-overlay-dialog,
   .dialog-fade-enter-active .el-dialog, .dialog-fade-leave-active .el-dialog {
     animation-duration: .01ms;
   }
-  .el-drawer, .el-overlay, .el-skeleton.is-animated .el-skeleton__item { transition-duration: 0ms; animation-duration: .01ms; }
+  .el-drawer, .el-drawer-fade-enter-active, .el-drawer-fade-leave-active, .el-overlay, .el-skeleton.is-animated .el-skeleton__item { transition-duration: 0ms; animation-duration: .01ms; }
 }
 .workspace-section-nav,.workspace-desktop-zone{display:none}
 @media(min-width:740px){

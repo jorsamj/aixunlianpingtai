@@ -102,9 +102,20 @@ test('algorithm cards keep the first visible initial and a neutral monogram when
  const cards=page.locator('.algorithm-card');
  await expect(cards).toHaveCount(6);
  await expect(cards.locator('.algorithm-mark')).toHaveText(['安','Y','1','超','算','算']);
+ await page.evaluate(()=>{
+  (globalThis as any).__v4DialogMotion=[];
+  document.addEventListener('animationstart',(event:any)=>{
+   const node=event.target as Element,style=getComputedStyle(node);
+   (globalThis as any).__v4DialogMotion.push({name:event.animationName,duration:style.animationDuration,delay:style.animationDelay,target:String(node.className)});
+  },true);
+ });
  await cards.first().locator('.algorithm-title-link').click();
  const algorithmDialog=page.getByRole('dialog');
  await expect(algorithmDialog).toBeVisible();
+ await expect.poll(()=>page.evaluate(()=>(globalThis as any).__v4DialogMotion.some((event:any)=>event.name==='modal-fade-in'&&event.duration==='0.2s'))).toBe(true);
+ await expect.poll(()=>page.evaluate(()=>(globalThis as any).__v4DialogMotion.some((event:any)=>event.name==='dialog-fade-in'&&event.duration==='0.2s'))).toBe(true);
+ const dialogMotion=await page.evaluate(()=>(globalThis as any).__v4DialogMotion);
+ await info.attach('algorithm-dialog-motion-events.json',{body:JSON.stringify(dialogMotion,null,2),contentType:'application/json'});
  await expect(algorithmDialog.locator('.algorithm-detail-summary')).toContainText('尚未训练');
  await expect(algorithmDialog.locator('.algorithm-detail-summary')).toContainText('当前版本 未提供');
  const technicalInfo=algorithmDialog.locator('details.algorithm-metadata');
@@ -117,6 +128,8 @@ test('algorithm cards keep the first visible initial and a neutral monogram when
  await expect(rawId).toBeHidden();
  await page.keyboard.press('Escape');
  await expect(algorithmDialog).toBeHidden();
+ await expect.poll(()=>page.evaluate(()=>(globalThis as any).__v4DialogMotion.some((event:any)=>event.name==='modal-fade-out'&&event.duration==='0.14s'))).toBe(true);
+ await expect.poll(()=>page.evaluate(()=>(globalThis as any).__v4DialogMotion.some((event:any)=>event.name==='dialog-fade-out'&&event.duration==='0.14s'))).toBe(true);
  await expect(cards.first().locator('.algorithm-title-link')).toBeFocused();
  await cards.nth(5).click();
  await expect(page.getByRole('dialog',{name:'未命名算法',exact:true})).toBeVisible();
