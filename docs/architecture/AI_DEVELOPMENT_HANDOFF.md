@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 U5-01 收口：本地标题期顶栏与素材库首屏纵向紧凑（保持42.24.614）
+
+- **实际改动**：`App.vue`新增 pageOwnsTitle四路由computed并用于v-if/header class；`style.css` `.app-header.app-header-page-title{min-height:40px;padding-block:4px}`；`MaterialLibrary.vue` `.material-library-heading` margin16→8，新增 `.material-library-heading + .material-tab-row{margin-block-start:0}`（仅standalone本地标题后）。
+- **验证**：真实Chrome同fixture 1440x900/standard/sidebar-open，同几何JSON首卡top333→304（-29px），与引入本地标题前旧基线305持平；宽222.390/h228.484不变；`vue-material-filter-visual`1 passed（25.2s）；`vue-shell-visual`candidate1 passed（11.7s）；npm build通过。证据 `artifacts/test-runs/20261223-v4-u5-header-space/`、`...-u5-header-shell/`。
+- **边界**：独立视觉/真实125/150zoom仍待；保持42.24.614，不推送/凭据。下一步U5-02质量结构/D/E。
+
 ## 2026-12-23 · V4 U5-01 续：版本行动作层级、视频局部刷新图标（保持42.24.614）
 
 - **实际整改**：`Algorithms.vue`版本表：训练报告保持workspace-action-soft，详情/转换/模型交付改workspace-action-secondary；其他版本操作菜单、回调/禁用未动。`VideoTasks.vue`刷新任务按钮加Refresh图标与`:loading="loading"`，仍ghost与原名，放在page-toolbar。
