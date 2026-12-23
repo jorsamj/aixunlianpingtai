@@ -1,5 +1,13 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 P1-05 素材卡悬停/选中/多选/清空几何稳定（保持42.24.614）
+
+- **真实复现（12张隔离夹具，1440×900真实Chrome）**：修前默认目标卡228.48高→选中240.47（+11.98），状态行下移12、文件名盒宽204.39→101.89（-102.5）、操作组位置偏移6/宽102.5→96.5；同 grid 邻卡 unselected 也由228.48被拉到240.47，下一行整体下移，多选跨行累计下移。根因：`MaterialLibrary.vue` 桌面 `.material-card-actions` 用 absolute 隐藏、`.is-selected` 改回文档流 static，且操作组实高36大于原 `.material-card-head`24。修复前几何 JSON `artifacts/test-runs/20261223-v4-p1-05-material-card/probe/.../material-card-state-geometry.json`。
+- **最小修复**：card-head最小高24→32，操作组由布局高度驱动但仍保持同一绝对定位模式（hover/focus/selected/touch全部可达），去掉 selected 的 static 布局切换；桌面 hover/focus-within/selected 在文件名盒内加104px右内边距让文字在动作出现时受控省略（外侧 rect 不变、完整文件名仍在 title/可访问文本），同时把操作图标热区定为32×32并保留文字标注按钮，操作组与状态行留2px间距；无新增元素/状态/字体缩小；默认卡高228.48→236.48(+8)，换取所有状态同高。无hover模式保持动作 in-flow 可见、head固定32、原选择/触屏菜单操作不变。
+- **真实Chrome验证**：新增 `vue-material-filter-visual.spec.mjs --grep "material card states keep geometry stable"` **1 passed（17.5s）**：默认→悬停→移出→键盘焦点→选中→多选3张→取消1张→清空→无hover(touch)选择/清除，默认/悬停/焦点/选中/多选/部分/清空之间全部 card/imageWrap/media/image/copy/head/name/statusRow/badge/box/actions/annotate/more/check 与邻卡/grid读取尺寸最大差值 **0 CSS px**；文档/容器无横溢出；悬停时name title完整、padding104、文本盒（right-104）早于actions.left，actions.bottom=756.77<statusRow.top758.77。无hover态 actions static/opacity1/pointer auto，选择与清空 delta0。`npm run build --prefix frontend`通过。证据 `artifacts/test-runs/20261223-v4-p1-05-material-card/final-verified/`（7张默认/悬停/焦点/选中/多选/清空/touch-selected截图 + state/touch geometry JSON）。
+- **回归**：真实Chrome `final material library keeps the compact product workflow` **1 passed（22.3s）**（含12卡原宽度/比例/隐藏动作/触屏真实触摸菜单/长名/弹出/清除预检）；`experience-r2-material --grep "R2 material library: formal positive"` **1 passed（14.6s）**；`native-material-selection --grep "material selection supports invert page"` **1 passed（9.6s）**；动作命中相关 `real-material-delete` 三历史场景 **3 passed（49.1s）**（unknown create response / unresolved plan survives 503s / storage failure aborts）。提交 `75dc87025`、`e508535d2`。
+- **边界**：模型无图像输入，独立视觉仍 `VISUAL_NOT_VERIFIED`；改前没有同场景截图，只有修前几何 JSON，改后截图见上；本次只在桌面1440×900与无hover模拟，未另做真实125%/150%缩放/真实触屏硬件；未升版、未推送、CI未验（PUSH_BLOCKED_AUTH）。
+
 ## 2026-12-23 · V4 P1-04 标签引用证据完整性与标签页头/刷新/行操作（保持42.24.614）
 
 - **真实接口核实**：`GET /api/v54/projects/{p}/label-schema` 的 `AnnotationRepository.label_reference_usage()` 为 active `items` 写入 `usage_images`=有正式框的图片数、`usage_boxes`=正式框总数、`scope_images`=annotation_scope 引用图片数（包含 confirmed_empty 类别范围及 annotated 的显式/默认 scope，不宣称单指负样本）、`affected_images`=两类 union 图片总数；governance 历史停用仅保留原身份/状态，不带这些引用统计；删除/改码资格仍由服务端 `label_reference_preview().affected_images>0` 拦截（P1-04 未改后端）。

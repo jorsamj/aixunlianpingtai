@@ -34,6 +34,14 @@
 - **验证**：真实Chrome `label-management.spec.ts` **4 passed（11.8s）**：新增引用证据矩阵（全缺失、两项缺失、三项零一项缺失、完整零、仅范围2/0、明确正数、部分正向、503失败+重试、历史停用不渲染而保留计数）并回归目录/字段/409/引用拒绝/删除/视口/长名/统一历史标签；隔离真实后端 `label-catalog-receipt.spec.mjs` **1 passed（11.1s）** 保留类别ID、拒绝、改名、未知删除核验与governance历史；`npm run build --prefix frontend`通过。证据 `artifacts/test-runs/20261223-v4-p1-04-labels/final-full/`、`.../real/`。
 - **剩余**：独立目视、真实125/150缩放、生产现场未验；未改后端 scope_ref 是否区分 confirmed_empty 的既有聚合口径（前端不把 scope_images 单称负样本）；未推送/CI未验。
 
+## P1-05 素材卡悬停/选中/多选/清空布局稳定（2026-12-23）
+
+- **状态**：`LOCALLY_VERIFIED` / `VISUAL_NOT_VERIFIED` / `CI_NOT_VERIFIED`；提交 `75dc87025`、`e508535d2`。
+- **改前真实复现**：1440×900 隔离12卡夹具选中目标后卡高228.48→240.47，状态行+12，文件名盒宽204.39→101.89，操作组位置/宽度改变；同排未选邻卡被拉高11.98，下一行整体下移，多选跨行继续位移。根因：桌面隐藏态 absolute、selected 切 static 造成文档流切换，操作组实高36超出原head24。
+- **最小修复**：head固定/最小32；操作组所有状态保持同一absolute overlay模式（selected不再static），`--workspace-action-height:32px` 使图标热区32；仅当操作可见时给文件名盒内104px右padding实现受控省略，完整名称仍在title/文本，盒宽不变；无hover模式仍in-flow可达且head32。默认卡高228.48→236.48(+8)，全状态不再变动；不缩字号、不改图片/标注/选择/分页逻辑。
+- **验证**：真实Chrome新用例 **1 passed（17.5s）**：默认/悬停/移出/焦点/选中/多选/取消一张/清空/无hover选择清除，所有卡、图、文件名、状态行、动作、check、邻卡与grid尺寸最大差 **0px**，根/容器无横溢出；截图7张与state/touch JSON在 `artifacts/test-runs/20261223-v4-p1-05-material-card/final-verified/`。关联回归真实Chrome：`final material library...` **1 passed（22.3s）**、R2 material formal **1 passed（14.6s）**、native selection invert **1 passed（9.6s）**、real-material-delete三场景 **3 passed（49.1s）**；`npm run build --prefix frontend`通过。
+- **缺口**：无修前同场景截图（仅存probe几何JSON）；无独立目视；未另测真实125/150 zoom或真实触屏；未推送/CI未验。
+
 ## A 阶段逐项回执
 
 | 编号 | 范围 | 状态与证据 |
@@ -65,11 +73,11 @@
 | 15 | 报告切回重载 | **已落地/本地定向通过/视觉待验**：`NativeTrainingReport.vue` 首次进入后保留 NativeEvaluation，按 pane 保留/恢复滚动，身份变化重置；连续 3 次评测↔概况无新增评测 GET、DOM 保留、置信度筛选及滚动一致；现有完整报告用例 1 passed（18.2s）。见 `artifacts/test-runs/20261222-v4-b2-report-cache/`。 |
 | 16 | 报告过长 | **本地连续交互证据已补强/视觉待验**：`NativeTrainingReport.vue` 首屏先给核心指标与结论，`样本诊断`“查看 FP 误检样本”沿同一报告身份进入 FP 列表；`native-training-report.spec.ts` 新断言点击 FP 列表首个“复核样本”打开独立 Test 复核对话框、`.evaluation-review-preview img` 真实可见且样本名非空、Esc 关闭焦点返回原复核按钮；后续同用例覆盖框级诊断/下一张ArrowRight/回原报告/训练概况。真实 Chrome 1 passed（17.3s），`artifacts/test-runs/20261223-v4-b2-report-continuous/`；未改产品代码/版本；独立目视待验。 |
 | 17 | 报告内容 | **既有实现复核通过/本地定向/视觉待验**：`NativeTrainingReport.vue`/`NativeEvaluation.vue` 已区分最佳与最终、Val 与独立 Test、指标缺失与真实零证据，报告来源/绑定与冻结评测只读；未改代码。真实 Chrome 隔离 HTTP 全套 `native-training-report.spec.ts` 2 passed（20.7s）：任务来源/历史分页/冻结评测，以及隔离成功报告 fixture 的 best、last、独立 Test 证据。输出在 `artifacts/test-runs/20261222-v4-b2-report-full/`；独立目视仍待验。 |
-| 18 | 素材卡对齐 | **B1 已复核/本地定向通过/视觉待验**：`vue-material-filter-visual` 1 passed 保持同排同高/等宽/无溢出；本轮不修改图片比例与标注映射。 |
-| 19 | 选中底栏 | **B1 已复核/本地定向通过/视觉待验**：`vue-material-filter-visual` 1 passed 验证底栏出现/清除及滚到底末卡不被遮挡；`material-workflows` 选中队列到标注再返回 1 passed；`native-material-selection.spec.ts --grep "material selection supports invert page"` 1 passed（11.3s）补页级反选/排除当前页选择范围核对，证据 `artifacts/test-runs/20261223-v4-c19-selection/`；完整跨页/筛选全选未在此用例中冒充通过。 |
+| 18 | 素材卡对齐 | **本地定向通过/视觉待验（P1-05状态几何修复）**：`vue-material-filter-visual` 既有12卡/图片比例/等宽等高/无溢出 **1 passed（22.3s）**（本轮修改后）；新增状态几何 **1 passed（17.5s）** 证明默认→悬停/焦点→选中→多选→取消一张→清空以及无hover选择前后卡片/图片/文件名/状态行/动作/邻卡/容器尺寸最大差0px；默认卡高由228.48调为236.48稳定、未改比例/映射。修前选中+12px/邻卡被拉高等probe JSON与修后截图在 `artifacts/test-runs/20261223-v4-p1-05-material-card/`；提交 `75dc87025`、`e508535d2`。 |
+| 19 | 选中底栏 | **B1 已复核/本地定向通过/视觉待验；P1-05补状态几何**：`vue-material-filter-visual` 22.3s通过底栏出现/清除、末卡避让；新增状态几何 17.5s断言底栏出现/清除时卡几何与grid/scroll不变；`native-material-selection.spec.ts --grep "material selection supports invert page"` **1 passed（9.6s）**，`material-workflows`既有选中标注队列证据；完整跨页/筛选全选未在本用例中冒充通过。 |
 | 20 | 正负样本 | PENDING（B1；默认入口变更需确认） |
 | 23 | 人工标注工作区 | PENDING（B1） |
-| 24 | 悬停卡片动作 | **已落地/本地定向通过/CI返修验证/视觉待验**：`MaterialLibrary.vue` 默认隐藏仅在 `@media (hover:hover)`，桌面悬停/焦点/选中显露，触屏无 hover 默认可达；B1提交 `c86cfeca6`，CI 返修 `4ee052b94`。真实 Chrome：`real-material-delete` 3 个失败场景重跑通过（未知响应原计划/503 恢复/存储失败阻止创建）；`experience-r2-material` hover+键盘焦点 1 passed（15.0s）；`vue-material-filter-visual` 带 touch emulation 1 passed（24.0s），`6e6431b49` 又用真实 Input.dispatchTouchEvent 触摸更多按钮验证菜单打开/身份一致/无预览或选择副作用/触摸页标题关闭后恢复，1 passed（21.9s）；默认/悬停/焦点/已选截图与几何存 `artifacts/test-runs/20261222-v4-b1/`，独立目视待验。 |
+| 24 | 悬停卡片动作 | **本地定向通过/视觉待验（P1-05改同模式overlay与受控省略）**：默认/悬停/键盘焦点/选中/无hover动作均可达；P1-05把原 selected static 切流改为全状态同一absolute overlay，head32+图标32高使动作落在状态行上方2px，文件名仅在动作可见时内padding104受控省略且outer rect不变、完整名保留title/文本。真实Chrome 新几何用例 **1 passed（17.5s）** 七状态与邻卡/容器delta0（含无hover）；原compact workflow **1 passed（22.3s）**、R2 material **1 passed（14.6s）**、real-material-delete三场景 **3 passed（49.1s）**；7张状态截图+geometry JSON `artifacts/test-runs/20261223-v4-p1-05-material-card/final-verified/`；提交 `75dc87025`、`e508535d2`。独立目视/125–150zoom未验。 |
 | 25 | 按钮全跑顶栏 | **部分落地/本地定向/视觉与全站待验**：42.24.605–614 四样板页将主操作归本地 h1/工具栏（算法库同步+新增、训练任务新建+批量、素材库上传+更多、视频切帧创建），移出全局Teleport，App四路由不再重复h1；P0-01恢复唯一h1并分离candidate/current/before选择器。真实Chrome四页分别通过，vue-shell candidate三视口26.5s、algorithm visual18.8s、真实125/150 zoom14.5s；证据见handoff。其他仍用全局页动作槽的页面/全站视觉未验。 |
 | 26 | 刷新按钮 | **部分实现/本地定向/视觉与全站待验**：总览5区同范围忙时单飞与质量中心 issues 同范围 refresh 单飞已有定向断言；质量中心失败时保留同范围旧成功数据并标记陈旧、其他筛选失败不显示旧列表、原身份重试通过（P1-01 3 passed/10.0s）。其余页局部刷新、图标/可访问名称/失败恢复统一与视觉未全量验，保持未闭合。 |
 | 28 | AI 创建 | PENDING（D） |
