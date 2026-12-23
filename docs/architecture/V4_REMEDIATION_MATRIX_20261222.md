@@ -102,13 +102,13 @@
 | 37 | AI 辅助配置 | **D37本地定向通过/视觉待验**：模型列表/提示词列表失败保留旧值有role=status陈旧提示并恢复清除；容量证据检查发起前清瞬态旧结果，503后回落模型当前容量事实并显示错误，重试成功清错换新。真实Chrome `app-shell.spec.ts --grep "AI configuration marks retained visual model rows stale"` **1 passed（4.9s）**（含模型+提示词陈旧+容量诊断三态）；构建通过；证据 `artifacts/test-runs/20261223-v4-d37-capacity-stale/final/`、`...-ai-config-stale/`、`...-prompt-stale/`；提交 `e31f76b7b`、`a5f9458c3`、`a95952ef0`。其余D37链路/独立视觉/缩放未验，整项不关闭。 |
 | 38 | 存储管理 | **D38本地定向通过/视觉待验（范围限来源列表刷新）**：读取失败从共享操作错误分离到 readError，成功重读清旧读错并更新成功时间；旧sources保留时新增role=status陈旧提示。真实Chrome `app-shell` 新用例 **1 passed（4.3s）** + `storage-import` rescan回归 **1 passed（4.5s）**；构建通过；证据 `artifacts/test-runs/20261223-v4-d38-storage-stale/`；提交 `1b712d69d`。其他存储分区/真实导入重扫/视觉未验，整项不关闭。 |
 | 40 | 平台对接 | **D40本地定向通过/视觉待验（平台config/交付映射/发布对账/交互日志汇总+明细/PT权重/同步历史陈旧提示已补，后两者新增显式只读刷新）**：失败保留旧数据时显示role=status陈旧快照（上次成功时间+本次失败+可能不是最新），恢复200清除；原写/映射/同步/脱敏/不自动下载上传/轮询合同不变。真实Chrome首条分组用例扩展 **1 passed（7.3s）**，整套 `native-platform-integration.spec.ts` **3 passed（11.2s）**；构建通过；证据 `artifacts/test-runs/20261223-v4-d40-platform-history-stale/`；提交 `75b20c764`、`21b9031fb`、`8e67351d5`、`23e256e3f`、`4b147efde`。真实外部平台/独立视觉/缩放与共享组合其他消费者连测未验，整项不宣称独立验收。 |
-| 41.1 | 精致、好用 | PENDING（全局独立记录） |
-| 41.2 | 按钮体系 | PENDING（全局独立记录） |
-| 41.3 | 留白 | PENDING（全局独立记录） |
-| 41.4 | 文本换行 | PENDING（全局独立记录） |
-| 41.5 | 布局 | PENDING（全局独立记录） |
-| 41.6 | 图形化 | PENDING（全局独立记录） |
-| 41.7 | 弹窗 | PENDING（全局独立记录） |
+| 41.1 | 精致、好用 | **PARTIAL / LOCALLY_VERIFIED / VISUAL_NOT_VERIFIED**：局部改进证据有 P1-04 标签引用真实性/页头，P1-05 选中/悬停/多选/清空0px几何变化，D28 模型radiogroup键盘，D29/D37/D38/D40陈旧/失败恢复。未做全站逐页独立好用验收；非PASS。 |
+| 41.2 | 按钮体系 | **PARTIAL / LOCALLY_VERIFIED / VISUAL_NOT_VERIFIED**：U2早期真实Chrome已验主/次/软/ghost按钮色阶、active/focus-visible、reduced-motion toggle0s；本轮 D28 模型radio方向键/roving tab、P1-04特殊图标/刷新按钮、D33/34/37/38/40错误恢复按钮通过。全站各按钮loading/disabled/图标组合未独立逐页签收。 |
+| 41.3 | 留白 | **PARTIAL / LOCALLY_VERIFIED / VISUAL_NOT_VERIFIED**：P1-05默认卡高由228.48调为236.48以稳定动作命中区且全状态不变（历史密度266.984→原240.484→236.48），P1-04收敛标签页头，P1-02/33真实窄屏/缩放检查无新增大面积空白；无全站留白审计/独立目视。 |
+| 41.4 | 文本换行 | **PARTIAL / LOCALLY_VERIFIED / VISUAL_NOT_VERIFIED**：P1-02 1440/真实125%/150%表头无换行、耗时完整title；P1-04长标签/编码/409以及P1-05长文件名受控省略+完整title；本轮新增AI配置390px根无横溢且刷新/诊断可见（1 passed/5.0s，证据 `artifacts/test-runs/20261223-v4-e41-ai-config-narrow/`，提交 `0ee5da8c4`）。全站长文本未穷举。 |
+| 41.5 | 布局 | **PARTIAL / LOCALLY_VERIFIED / VISUAL_NOT_VERIFIED**：P1-02真实125/150缩放列密档/固定操作列/底栏不遮；P1-05七状态卡片/邻卡/grid0px；本轮AI配置390×844无横溢且关键操作可见；U3真实弹层双层；D29/D31/D33/D34/D37/D38/D40各局部布局状态通过。无全站逐路由独立布局验收。 |
+| 41.6 | 图形化 | **NOT_VERIFIED / PARTIAL_DISJOINT_EVIDENCE**：本轮未新增针对性图形化验收；分散证据仅见P1-03“仅看可训练”关闭环/蓝底Check状态、P1-04 Refresh图标与醒目告警、P1-05动作露出不改变图像/标注映射、D35整行可点击指针。未独立逐图验收或图表可读性签收。 |
+| 41.7 | 弹窗 | **PARTIAL / LOCALLY_VERIFIED / VISUAL_NOT_VERIFIED**：U3/U5新真实Chrome用例（10.1s；首个收口联接提交 `0492b064b`/`dbf986476`）覆盖进入中Esc、3轮开关、退场中重开、真实双层editor、Esc仅关顶层、焦点回真实触发按钮、再次Esc回标题、`el-popup-parent--hidden`释放、reduced-motion入口时长1e-05s；原button/U2首样板与D37容量诊断通过。未对全站抽屉/嵌套/安全确认逐页签收。 |
 
 ## 三组 B 样板占位
 
