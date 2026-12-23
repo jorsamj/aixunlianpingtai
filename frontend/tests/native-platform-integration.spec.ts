@@ -2,7 +2,7 @@ import {expect,test} from '@playwright/test';
 import {resolve} from 'node:path';
 
 test('platform integration is grouped into overview, sync, publish and diagnostics',async({page})=>{
- let failConfig=false,failPublish=false,failPending=false,failLogs=false;
+ let failConfig=false,failPublish=false,failPending=false,failLogs=false,failWeight=false;
  await page.route('**/app/**',route=>{
   const name=new URL(route.request().url()).pathname.slice('/app/'.length)||'index.html';
   return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'});
@@ -43,14 +43,16 @@ test('platform integration is grouped into overview, sync, publish and diagnosti
    {operation_id:'sync-2',project_id:'p',status:'partial',sync_type:'manual',current_phase:'completed',
     processed_products:2,total_products:3,finished_at:'2026-12-06T02:00:00Z',error:'部分产品同步失败'},
   ]}});
-  if(path==='/api/v63/external-algorithm-platform/projects/p/external-weights/status')return route.fulfill({json:{
-   ok:true,project_id:'p',storage_configured:true,
-   counts:{DONE:1,NEEDS_DOWNLOAD:1,NEEDS_UPLOAD:0,STORAGE_UNCONFIGURED:0,LOCAL_MISSING:0,UNCLASSIFIED:0},
-   items:[
-    {weight_id:'w1',file_name:'pt-a.pt',version_id:'v1',algorithm_id:'a1',state:'NEEDS_DOWNLOAD'},
-    {weight_id:'w2',file_name:'pt-b.pt',version_id:'v2',algorithm_id:'a1',state:'DONE',local_path:'/srv/pt-b.pt'},
-   ],skipped_versions:[],demand:null,
-  }});
+  if(path==='/api/v63/external-algorithm-platform/projects/p/external-weights/status')return failWeight
+   ?route.fulfill({status:503,json:{message:'PT 下载状态暂不可用'}})
+   :route.fulfill({json:{
+    ok:true,project_id:'p',storage_configured:true,
+    counts:{DONE:1,NEEDS_DOWNLOAD:1,NEEDS_UPLOAD:0,STORAGE_UNCONFIGURED:0,LOCAL_MISSING:0,UNCLASSIFIED:0},
+    items:[
+     {weight_id:'w1',file_name:'pt-a.pt',version_id:'v1',algorithm_id:'a1',state:'NEEDS_DOWNLOAD'},
+     {weight_id:'w2',file_name:'pt-b.pt',version_id:'v2',algorithm_id:'a1',state:'DONE',local_path:'/srv/pt-b.pt'},
+    ],skipped_versions:[],demand:null,
+   }});
   if(path==='/api/v12/projects/p/publish/pending')return failPending
    ?route.fulfill({status:503,json:{message:'发布对账暂不可用'}})
    :route.fulfill({json:{ok:true,items:[
@@ -103,6 +105,22 @@ test('platform integration is grouped into overview, sync, publish and diagnosti
  await expect(sync).toContainText('待下载 1');
  await expect(sync).toContainText('pt-a.pt');
  await expect(sync).toContainText('/srv/pt-b.pt');
+ failWeight=true;
+ const failedWeight=page.waitForResponse(response=>response.status()===503&&new URL(response.url()).pathname==='/api/v63/external-algorithm-platform/projects/p/external-weights/status');
+ await sync.getByRole('button',{name:'刷新权重状态',exact:true}).click();
+ await failedWeight;
+ const staleWeight=sync.locator('.platform-load-stale').filter({hasText:'PT 下载状态'});
+ await expect(staleWeight).toContainText('当前显示上次成功读取的 PT 下载状态');
+ await expect(staleWeight).toContainText('本次刷新失败，权重状态可能不是最新');
+ await expect(sync).toContainText('待下载 1');
+ await expect(sync).toContainText('pt-a.pt');
+ failWeight=false;
+ const recoveredWeight=page.waitForResponse(response=>response.status()===200&&new URL(response.url()).pathname==='/api/v63/external-algorithm-platform/projects/p/external-weights/status');
+ await sync.getByRole('button',{name:'刷新权重状态',exact:true}).click();
+ await recoveredWeight;
+ await expect(staleWeight).toHaveCount(0);
+ await expect(sync).toContainText('待下载 1');
+ await expect(sync).toContainText('pt-a.pt');
  failLogs=true;
  const logBase='/api/v63/external-algorithm-platform/interaction-logs';
  const failedSummary=page.waitForResponse(response=>response.status()===503&&new URL(response.url()).pathname===`${logBase}/summary`);

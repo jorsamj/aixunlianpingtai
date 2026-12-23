@@ -62,6 +62,7 @@ const runningAction=ref('');
 // panel never starts a download or an upload.
 const weightStatus=ref<{storageConfigured:boolean;counts:Record<string,number>;items:Record<string,unknown>[]}|null>(null);
 const logSummaryUpdated=ref(''),logsUpdated=ref('');
+const weightUpdated=ref('');
 const weightStateLabels:Record<string,string>={DONE:'已完成',NEEDS_DOWNLOAD:'待下载',NEEDS_UPLOAD:'待上传',STORAGE_UNCONFIGURED:'存储未配置',LOCAL_MISSING:'本地缺失',UNCLASSIFIED:'未分类'};
 function readWeightStatus(){
  void reads.run('weightStatus',signal=>request<{ok:boolean;storage_configured?:boolean;counts?:Record<string,number>;items?:Record<string,unknown>[]}>(
@@ -70,7 +71,7 @@ function readWeightStatus(){
    if(!Array.isArray(value.items)||!value.counts||typeof value.counts!=='object')throw new Error('PT 下载状态响应格式无效');
    return {storageConfigured:value.storage_configured===true,counts:value.counts,
     items:value.items.filter(row=>row&&typeof row==='object')};
-  }),value=>{weightStatus.value=value});
+  }),value=>{weightStatus.value=value;weightUpdated.value=new Date().toLocaleTimeString('zh-CN',{hour12:false})});
 }
 // Interaction logs are metadata only: request/response bodies are never rendered
 // here, so a credential that leaked into an audit body cannot be echoed by the UI.
@@ -440,9 +441,11 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
     <el-table-column label="错误" min-width="200"><template #default="{row}">{{safe(row.error)||'—'}}</template></el-table-column>
    </el-table>
    <p v-else-if="!syncHistoryReading&&!syncHistoryError" class="platform-note">尚未读取到同步历史。</p>
-   <h3>PT 下载状态</h3>
-   <p class="platform-note">只读分类：远程、本地文件、制品与存储事实；本页不会自动下载或上传。</p>
-   <el-alert v-if="reads.errors.weightStatus" :title="reads.errors.weightStatus" type="warning" :closable="false"/>
+    <h3>PT 下载状态</h3>
+    <el-button class="workspace-action-ghost" size="small" :loading="reads.busy.weightStatus" @click="readWeightStatus">刷新权重状态</el-button>
+    <p class="platform-note">只读分类：远程、本地文件、制品与存储事实；本页不会自动下载或上传。</p>
+    <el-alert v-if="reads.errors.weightStatus" :title="reads.errors.weightStatus" type="warning" :closable="false"/>
+    <p v-if="reads.errors.weightStatus&&weightStatus" class="platform-load-stale" role="status">当前显示上次成功读取的 PT 下载状态（{{weightUpdated||'读取时间未提供'}}）；本次刷新失败，权重状态可能不是最新。</p>
    <template v-if="weightStatus">
     <p class="platform-note">存储源{{weightStatus.storageConfigured?'已配置':'未配置（需先在发布配置中设置存储源）'}} · 已完成 {{weightStatus.counts.DONE||0}} · 待下载 {{weightStatus.counts.NEEDS_DOWNLOAD||0}} · 待上传 {{weightStatus.counts.NEEDS_UPLOAD||0}} · 存储未配置 {{weightStatus.counts.STORAGE_UNCONFIGURED||0}} · 本地缺失 {{weightStatus.counts.LOCAL_MISSING||0}} · 未分类 {{weightStatus.counts.UNCLASSIFIED||0}}</p>
     <el-table v-if="weightStatus.items.length" :data="weightStatus.items" row-key="weight_id" size="small" max-height="240">
