@@ -7,7 +7,7 @@ import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
 import ConversionHardwareValidation from '../components/ConversionHardwareValidation.vue';
 import {browseError} from '../api/model-browse';
 import {digestHex,sha256Bytes} from '../api/file-digest';
-import {canRecoverSophon,createNumericValidation,findNumericValidation,findSophonRecovery,loadConversionJob,loadConversionLog,loadConversionNumericHistory,loadNumericValidation,newConversionRequestId,resolveNumericVerificationId,stopConversionJob,submitSophonRecovery} from '../api/conversion-jobs';
+import {canRecoverSophon,createNumericValidation,findNumericValidation,findSophonRecovery,isDefinitiveSophonRefusal,loadConversionJob,loadConversionLog,loadConversionNumericHistory,loadNumericValidation,newConversionRequestId,resolveNumericVerificationId,stopConversionJob,submitSophonRecovery} from '../api/conversion-jobs';
 import type {ConversionJobDetail,ConversionJobOutput,ConversionNumericHistoryEntry,SophonRecoveryIntent,SophonRecoveryMode} from '../types/conversion-job';
 const props=defineProps<{projectId:string;jobId:string}>();
 const projectId=props.projectId,jobId=props.jobId,route=useRoute(),router=useRouter();
@@ -154,6 +154,15 @@ watch(sophonFiles,(files,_previous,onCleanup)=>{
 });
 const sophonSourceJob=computed(()=>traceText(job.value?.requested_params?.sophon_resume_bmodel_from)||traceText(job.value?.requested_params?.sophon_resume_onnx_from));
 const sophonSourceKind=computed(()=>job.value?.requested_params?.sophon_resume_bmodel_from?'BModel':'ONNX');
+const sophonStageFacts=computed<[string,string][]>(()=>{
+  const mode=sophonMode.value,original=sophonOriginal.value;
+  if(!mode||!original)return [];
+  const chip=String(original.params?.chip??original.requested_params?.chip??'')||'未记录';
+  const precision=String(original.params?.precision??original.requested_params?.precision??'')||'未记录';
+  const current=mode==='onnx'?'从已核验的 ONNX 检查点恢复后续编译与验证':mode==='bmodel'?'从已有 BMODEL 检查点继续独立验证':'对已有 BMODEL 候选进行独立诊断图片验证';
+  const next=mode==='onnx'?'创建新的转换任务，并重新通过正式编译及数值验证':mode==='bmodel'?'创建新任务仅续验合法 BMODEL；服务端拒绝时返回检查点改选 ONNX':'提交独立诊断样本；不等同正式晋升、Test 评测或硬件通过';
+  return [['来源任务',`${original.id}（保留原失败任务）`],['目标芯片',chip],['精度',precision],['当前阶段',current],['下一阶段',next]];
+});
 const conversionRoute=(id:string)=>({name:'conversion-detail-native',params:{projectId,jobId:id}});
 
 function restoreSophonIntent(){
@@ -220,7 +229,7 @@ async function checkSophonIntent(){
     else if(sophonReceipt.value)throw new Error('此次核对未返回已保存的回执，请从新任务详情复核。');
     else{
       sophonMissing.value=!outcome.pending;
-      sophonStatus.value=outcome.pending?'服务端正在处理原请求。':'服务端尚未登记，可重试同一请求。';
+      sophonStatus.value=outcome.pending?'服务端正在处理原请求，保留原请求编号待后续核验。':'核验未发现回执，原请求仍可能待处理或未落库；请保留原请求编号，可继续核对或重试同一请求。';
     }
   }catch(error){if(alive)sophonError.value=browseError(error)}
   finally{if(alive)sophonBusy.value=false}
@@ -259,8 +268,10 @@ async function confirmSophon(){
     const value=await submitSophonRecovery(projectId,latest,intent,files,controller.signal);
     if(alive)acceptSophonReceipt(value);
   }catch(error){
-    if(alive&&sent)sophonError.value=browseError(error);
-    else if(alive)sophonDialogError.value=browseError(error);
+    if(!alive)return;
+    if(sent&&isDefinitiveSophonRefusal(error))releaseRefusedSophon(error);
+    else if(sent)sophonError.value=browseError(error);
+    else sophonDialogError.value=browseError(error);
   }finally{if(alive)sophonBusy.value=false}
 }
 function clearAcceptedSophon(){
@@ -272,6 +283,19 @@ function clearAcceptedSophon(){
   sophonIntent.value=null;
   sophonReceipt.value=null;
   sophonStatus.value='';
+}
+function releaseRefusedSophon(error:unknown){
+  const message=browseError(error);
+  try{sessionStorage.removeItem(sophonKey)}catch{
+    sophonError.value=`${message}。本次请求未被受理，但无法更新本地请求记录，请保留请求编号并刷新后核对。`;
+    return false;
+  }
+  sophonIntent.value=null;
+  sophonReceipt.value=null;
+  sophonMissing.value=false;
+  sophonStatus.value='';
+  sophonError.value=`${message}。服务端明确未受理本次请求，已返回检查点操作，可重新选择恢复阶段。`;
+  return true;
 }
 function verificationBody(files:File[],requestId:string,params:NumericSamples){
   const body=new FormData();
@@ -722,7 +746,7 @@ function downloadUrl(output:ConversionJobOutput){
   </template>
  </el-dialog>
  <el-dialog v-if="sophonMode" :model-value="true" title="确认 Sophon 转换请求" width="min(600px, 92vw)" :show-close="!sophonBusy" :close-on-click-modal="false" :close-on-press-escape="!sophonBusy" @close="closeSophon">
-  <ReadOnlyFacts :fields="[['操作',sophonLabels[sophonMode]],['原任务',jobId],['源模型',sophonOriginal?.source_name||sophonOriginal?.source_id],['资源',sophonOriginal?.resource?.name||sophonOriginal?.resource_id]]"/>
+    <ReadOnlyFacts :fields="[['操作',sophonLabels[sophonMode]],['原任务',jobId],['源模型',sophonOriginal?.source_name||sophonOriginal?.source_id],['资源',sophonOriginal?.resource?.name||sophonOriginal?.resource_id],...sophonStageFacts]"/>
   <template v-if="sophonMode==='diagnostic'">
    <p id="sophon-image-rules" class="evidence-note">请选 3～6 张内容不同的 JPG、PNG、WebP 或 BMP，单张最多 10 MB。样本应覆盖正检出、无检出和阈值附近预测。诊断结果仅用于候选验证，正式 Test 精度与板端验收各有独立证据。</p>
    <label class="sophon-files">诊断图片 <input type="file" multiple accept=".jpg,.jpeg,.png,.webp,.bmp" aria-describedby="sophon-image-rules" :disabled="sophonBusy" @change="selectSophonFiles"></label>

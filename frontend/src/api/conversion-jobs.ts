@@ -169,6 +169,13 @@ export function canRecoverSophon(job: ConversionJobDetail | null, projectId: str
     Array.isArray(job.sophon_resume) && job.sophon_resume.includes(sophonCheckpoint(mode));
 }
 
+/** Only an explicit non-accepted mutation response can release a recovery intent. */
+export function isDefinitiveSophonRefusal(error: unknown) {
+  const value = (error && typeof error === 'object' ? error : {}) as {httpStatus?: unknown; outcome?: unknown};
+  return typeof value.httpStatus === 'number' && [400, 409, 413, 422].includes(value.httpStatus) &&
+    value.outcome !== 'UNKNOWN';
+}
+
 function verifySophonReceipt(job: ConversionJobDetail | undefined, projectId: string, intent: SophonRecoveryIntent) {
   if (!job?.id || job.id === intent.jobId || !job.task_id || job.project_id !== projectId ||
       job.request_id !== intent.requestId || job.target !== 'sophon' || job.source_id !== intent.sourceId ||

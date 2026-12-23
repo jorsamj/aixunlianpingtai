@@ -120,3 +120,151 @@ for (const stage of ['onnx', 'bmodel', 'diagnostic'] as const) {
     await card.screenshot({path: testInfo.outputPath(`sophon-${stage}-receipt.png`)});
   });
 }
+
+for (const rejection of [409, 422] as const) {
+  test(`S6 explicit ${rejection} BMODEL refusal returns to checkpoints and allows a new legal ONNX recovery`, async ({page}) => {
+    await page.setViewportSize({width: 1440, height: 900});
+    await page.route('**/app/**', route => {
+      const name = new URL(route.request().url()).pathname.slice('/app/'.length) || 'index.html';
+      return route.fulfill({path: resolve('../static/vue-app', name), contentType: name.endsWith('.js') ? 'text/javascript' : name.endsWith('.css') ? 'text/css' : 'text/html'});
+    });
+    const detail = rejection === 409
+      ? '没有可安全续验的 BMODEL，请选择已核验的 ONNX 检查点'
+      : '诊断图片格式不符合续验要求，请纠正后重新提交';
+    const writes: {requestId: string; params: Record<string, unknown>}[] = [];
+    let reads = 0;
+    await page.route('**/api/**', async route => {
+      const request = route.request(), path = new URL(request.url()).pathname;
+      if (path === '/api/auth/session') return route.fulfill({json: {authenticated: true, user: {username: '隔离用户'}}});
+      if (path === '/api/projects') return route.fulfill({json: [{id: 'p', name: '项目 P'}]});
+      if (path === `${jobs}/${jobId}`) return route.fulfill({json: source});
+      if (path === `${jobs}/${jobId}/log`) return route.fulfill({body: 'OFFICIAL FAIL'});
+      if (request.method() === 'POST') {
+        expect(path).toBe(jobs);
+        const body = request.postDataJSON();
+        writes.push({requestId: body.request_id, params: body.params});
+        if (writes.length === 1) return route.fulfill({status: rejection, json: {detail}});
+        return route.fulfill({json: {ok: true, job: {
+          ...source, id: 'bm1688-onnx-new', request_id: body.request_id, task_id: 'onnx-new-task', status: 'queued',
+          requested_params: body.params,
+        }}});
+      }
+      if (path.includes(`${jobs}/by-request/`)) {
+        reads++;
+        return route.fulfill({status: 500, json: {detail: '明确拒绝后不应自动查询/重放旧请求'}});
+      }
+      return route.fulfill({status: 404, json: {detail: `unexpected ${path}`}});
+    });
+    await page.goto(`/app/#/projects/p/conversions/${jobId}`);
+    await page.getByRole('tab', {name: '执行日志', exact: true}).click();
+    const card = page.getByRole('region', {name: 'Sophon 检查点与诊断'});
+    await card.getByRole('button', {name: '从 BModel 续跑'}).click();
+    const dialog = page.getByRole('dialog', {name: '确认 Sophon 转换请求'});
+    await expect(dialog).toContainText('来源任务');
+    await expect(dialog).toContainText(`${jobId}（保留原失败任务）`);
+    await expect(dialog).toContainText('目标芯片');
+    await expect(dialog).toContainText('bm1688');
+    await expect(dialog).toContainText('精度');
+    await expect(dialog).toContainText('fp16');
+    await expect(dialog).toContainText('当前阶段');
+    await expect(dialog).toContainText('从已有 BMODEL 检查点继续独立验证');
+    await expect(dialog).toContainText('下一阶段');
+    await dialog.getByRole('button', {name: '确认提交'}).click();
+    await expect(page.getByRole('alert').filter({hasText: detail})).toBeVisible();
+    await expect(page.getByRole('alert').filter({hasText: '服务端明确未受理本次请求，已返回检查点操作'})).toBeVisible();
+    await expect(card.getByText('原请求编号')).toHaveCount(0);
+    await expect(card.getByRole('button', {name: '核对原请求'})).toHaveCount(0);
+    await expect(card.getByRole('button', {name: '从 BModel 续跑'})).toBeVisible();
+    await expect(card.getByRole('button', {name: '从 ONNX 续跑'})).toBeVisible();
+    expect(writes).toHaveLength(1);
+    expect(writes[0].params).toEqual({chip: 'bm1688', precision: 'fp16', sophon_resume_bmodel_from: jobId});
+    expect(reads).toBe(0);
+    expect(await page.evaluate(() => Object.keys(sessionStorage).filter(key => key.startsWith('sophon-recovery:')))).toEqual([]);
+    await page.reload();
+    await page.getByRole('tab', {name: '执行日志', exact: true}).click();
+    await expect(card.getByRole('button', {name: '核对原请求'})).toHaveCount(0);
+    await card.getByRole('button', {name: '从 ONNX 续跑'}).click();
+    await expect(dialog).toContainText('从已核验的 ONNX 检查点恢复后续编译与验证');
+    await expect(dialog).toContainText('创建新的转换任务，并重新通过正式编译及数值验证');
+    await dialog.getByRole('button', {name: '确认提交'}).dblclick();
+    await expect(card.getByRole('link', {name: '查看新任务 bm1688-onnx-new'})).toBeVisible();
+    expect(writes).toHaveLength(2);
+    expect(writes[1].params).toEqual({chip: 'bm1688', precision: 'fp16', sophon_resume_onnx_from: jobId});
+    expect(writes[1].requestId).not.toBe(writes[0].requestId);
+    expect(reads).toBe(0);
+  });
+}
+
+test('S6 unknown, pending, unregistered and identity-conflict reads retain one original request id until matching acceptance', async ({page}) => {
+  await page.setViewportSize({width: 1440, height: 900});
+  await page.route('**/app/**', route => {
+    const name = new URL(route.request().url()).pathname.slice('/app/'.length) || 'index.html';
+    return route.fulfill({path: resolve('../static/vue-app', name), contentType: name.endsWith('.js') ? 'text/javascript' : name.endsWith('.css') ? 'text/css' : 'text/html'});
+  });
+  let requestId = '', writes = 0, reads = 0;
+  const acceptedJob = () => ({
+    ...source, id: 'bm1688-unknown-new', request_id: requestId, task_id: 'unknown-new-task', status: 'queued',
+    requested_params: {chip: 'bm1688', precision: 'fp16', sophon_resume_bmodel_from: jobId},
+  });
+  await page.route('**/api/**', async route => {
+    const request = route.request(), path = new URL(request.url()).pathname;
+    if (path === '/api/auth/session') return route.fulfill({json: {authenticated: true, user: {username: '隔离用户'}}});
+    if (path === '/api/projects') return route.fulfill({json: [{id: 'p', name: '项目 P'}]});
+    if (path === `${jobs}/${jobId}`) return route.fulfill({json: source});
+    if (path === `${jobs}/${jobId}/log`) return route.fulfill({body: 'OFFICIAL FAIL'});
+    if (request.method() === 'POST') {
+      expect(path).toBe(jobs);
+      const body = request.postDataJSON();
+      requestId = body.request_id;
+      writes++;
+      return route.abort('failed');
+    }
+    if (path === `${jobs}/by-request/${requestId}`) {
+      reads++;
+      if (reads === 1) return route.fulfill({json: {ok: true, found: false, pending: true}});
+      if (reads === 2) return route.fulfill({json: {ok: true, found: false, pending: false}});
+      if (reads === 3) return route.fulfill({json: {ok: true, found: true, pending: false,
+        job: {...acceptedJob(), source_id: 'different-source-identity'}}});
+      return route.fulfill({json: {ok: true, found: true, pending: false, job: acceptedJob()}});
+    }
+    return route.fulfill({status: 404, json: {detail: `unexpected ${path}`}});
+  });
+  await page.goto(`/app/#/projects/p/conversions/${jobId}`);
+  await page.getByRole('tab', {name: '执行日志', exact: true}).click();
+  const card = page.getByRole('region', {name: 'Sophon 检查点与诊断'});
+  await card.getByRole('button', {name: '从 BModel 续跑'}).click();
+  const dialog = page.getByRole('dialog', {name: '确认 Sophon 转换请求'});
+  await dialog.getByRole('button', {name: '确认提交'}).click();
+  await expect(card.getByText('提交回执待核验')).toBeVisible();
+  await expect(card.locator('code')).toHaveText(requestId);
+  await expect(card.getByRole('button', {name: '核对原请求'})).toBeVisible();
+  await expect(card.getByRole('button', {name: '从 ONNX 续跑'})).toHaveCount(0);
+  expect(writes).toBe(1);
+  const storedBefore = await page.evaluate(() => Object.keys(sessionStorage).filter(key => key.startsWith('sophon-recovery:')).map(key => sessionStorage.getItem(key)));
+  expect(storedBefore).toHaveLength(1);
+  expect(JSON.parse(storedBefore[0]).requestId).toBe(requestId);
+  await page.reload();
+  await page.getByRole('tab', {name: '执行日志', exact: true}).click();
+  await expect(card.locator('code')).toHaveText(requestId);
+  await expect(card.getByRole('button', {name: '从 ONNX 续跑'})).toHaveCount(0);
+  await card.getByRole('button', {name: '核对原请求'}).click();
+  await expect(card.getByText('服务端正在处理原请求，保留原请求编号待后续核验。')).toBeVisible();
+  await expect(card.locator('code')).toHaveText(requestId);
+  await expect(card.getByRole('button', {name: '重试同一请求'})).toHaveCount(0);
+  await expect(card.getByRole('button', {name: '从 ONNX 续跑'})).toHaveCount(0);
+  await card.getByRole('button', {name: '核对原请求'}).click();
+  await expect(card.getByText(/核验未发现回执，原请求仍可能待处理或未落库/)).toBeVisible();
+  await expect(card.getByRole('button', {name: '重试同一请求'})).toBeVisible();
+  await expect(card.locator('code')).toHaveText(requestId);
+  await expect(card.getByRole('button', {name: '从 ONNX 续跑'})).toHaveCount(0);
+  await card.getByRole('button', {name: '核对原请求'}).click();
+  await expect(card.getByRole('alert').filter({hasText: 'Sophon 转换回执与原请求身份不一致'})).toBeVisible();
+  await expect(card.locator('code')).toHaveText(requestId);
+  await expect(card.getByRole('button', {name: '核对原请求'})).toBeVisible();
+  await expect(card.getByRole('button', {name: '从 ONNX 续跑'})).toHaveCount(0);
+  await card.getByRole('button', {name: '核对原请求'}).click();
+  await expect(card.getByRole('link', {name: '查看新任务 bm1688-unknown-new'})).toBeVisible();
+  await expect(card.locator('code')).toHaveText(requestId);
+  expect(writes).toBe(1);
+  expect(reads).toBe(4);
+});
