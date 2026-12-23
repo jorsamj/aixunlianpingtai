@@ -1,5 +1,11 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 U2 续：节点总览刷新节点统一真实loading（2026-12-23，保持42.24.614）
+
+- `ServiceNodesOverview.vue`“刷新节点”原忙时换字“读取中…”并disabled，无图标/is-loading及宽度变化。改为固定文字+共享Refresh图标+`:loading="busy"`，完成后恢复；未改节点load/本地filter/返回取消/陈旧提示/节点管理写合同。
+- **真实Chrome**：800ms延迟刷新期间断言is-loading/disabled、加载前/中宽度差≤1px，完成后清除loading/enabled；定向 **1 passed（5.7s）**，整套 **4 passed（7.6s）**；构建通过；证据 `artifacts/test-runs/20261223-v4-u2-service-nodes-refresh-loading/`；提交 `cffeb7451`。
+- **尚未核实**：节点写操作/轮换/测试按钮、真实节点硬件与独立视觉；未推送。
+
 ## V4 U2 续：外部发布页刷新聚合并行读取的loading（2026-12-23，保持42.24.614）
 
 - `ExternalPublish.vue`独立页“刷新”原无图标/loading/防重入；补共享Refresh图标、`refreshingAll`手动状态与重入guard，watcher聚合`reads.busy.algorithms||versions||publication`三读取全部清除后复位。先误用busy.status被真实Chrome检查发现，已改为publication。refreshAll触发的三读取、embedded模式及对账/发布写合同未改。

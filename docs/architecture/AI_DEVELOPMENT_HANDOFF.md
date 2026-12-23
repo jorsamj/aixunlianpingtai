@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 U2 续：算力节点总览“刷新节点”改真实spinner/稳定宽度（保持42.24.614）
+
+- **真实缺口**：`ServiceNodesOverview.vue` 的刷新按钮在忙时换文字“读取中…”并disabled，无图标/`is-loading`；且每态文本长度变化会改按钮宽度。虽不是单纯disabled，但非统一真实loading。
+- **最小修复**：补共享`Refresh`图标并绑定`:loading="busy"`，按钮文本固定“刷新节点”（loading由Element Plus自动禁用并换spinner，完成后恢复）；不改变`load`、筛选本地逻辑、返回取消、陈旧快照或节点写操作合同。
+- **真实Chrome**：扩展 `service-nodes.spec.ts --grep "displays server facts"`：复用夹具的800ms延迟（hold=true）点击刷新，按钮is-loading/disabled、加载前/中boundingBox宽度差≤1px；等待读取完成后is-loading清除且enabled，原筛选/取消aborted/陈旧与恢复用例仍通过。定向 **1 passed（5.7s）**，整套 `service-nodes.spec.ts` **4 passed（7.6s）**；构建通过。证据 `artifacts/test-runs/20261223-v4-u2-service-nodes-refresh-loading/final/`、`.../full/`；提交 `cffeb7451`。
+- **边界**：只量测总览手动刷新；节点管理/轮换/连接测试/删除等操作按钮、真实节点硬件与独立视觉未验，U2不关闭；未推送/CI未验。
+
 ## 2026-12-23 · V4 U2 续：外部发布页“刷新”补聚合手动loading与防重入（保持42.24.614）
 
 - **真实缺口**：`ExternalPublish.vue` 独立页顶部“刷新”按钮只有`@click=refreshAll`，无图标、loading及disabled；一次会触发算法/版本/发布状态三读取，重复点击没有按钮防重入。第一次绑定试验用了不存在/错误的`reads.busy.status`（实际状态读取键为`publication`），被真实Chrome测试当场发现：算法/版本读完时手动loading提前复位，而发布状态仍被暂扣。
