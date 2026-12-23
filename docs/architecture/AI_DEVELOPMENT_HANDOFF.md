@@ -2,7 +2,7 @@
 
 ## 2026-12-24 · V4 P1-13补充：RUNNING阶段显示与缺失imported不伪造0（42.24.614，部分）
 
-- **缺失imported负向已补（`f5bda4c0a`）**：确认测试参数加`SUCCEEDED_NO_COUNT`，完成响应无result.imported→页面显示“已完成”和“导入任务已结束；服务端未提供导入数量，请从素材列表核对实际结果。”，无“素材索引已建立：0条”、确认按钮hidden、confirms1/scans1/gets0；四态合计4 passed9.9s，完整`storage-import.spec.ts` **10 passed39.0s**。P1-13仍未整体关闭（关闭重开/切项目/查询失败/迟到确认等仍待）。
+- **缺失imported负向已补（`f5bda4c0a`）**：确认测试参数加`SUCCEEDED_NO_COUNT`，完成响应无result.imported→页面显示“已完成”和“导入任务已结束；服务端未提供导入数量，请从素材列表核对实际结果。”，无“素材索引已建立：0条”、确认按钮hidden、confirms1/scans1/gets0；四态合计4 passed9.9s，完整`storage-import.spec.ts` **11 passed39.7s**（`59bce9154`补PARTIAL_SUCCESS_NO_COUNT：显示部分完成/缺失计数提示、不伪造0条、confirm仍1）。P1-13仍未整体关闭（关闭重开/切项目/查询失败/迟到确认等仍待）。
 - `StorageImport.vue`：`statusLabel`对RUNNING按权威task.stage区分：importing→建立索引中；其他（scanning）→扫描中。前端storage-import夹具同步scan RUNNING stage scanning、confirm后RUNNING stage importing，完整套件 **9 passed37.7s**；提交`6e0eca30a`。
 - `StorageImport.vue`完成通知：仅result.imported为有限非负数时显示“素材索引已建立：N 条”；缺失/非法时显示任务已结束、服务端未提供导入数量，请从素材列表核对，不再伪造0。build+主流程成功imported=5 Chrome回归1 passed15.2s；**未补缺失/非法imported/ PARTIAL_SUCCESS专门Chrome负向、未重跑完整套件**；提交`a4562e75b`。P1-13仍部分，不报全关闭。
 
