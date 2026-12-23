@@ -1256,12 +1256,14 @@ test('storage management marks retained sources stale on failed refresh and clea
  await refreshSources.click();
  await expect(refreshSources).toHaveClass(/is-loading/);
  await expect(refreshSources).toBeDisabled();
+ await expect(page.getByRole('region',{name:'存储管理',exact:true})).toHaveAttribute('aria-busy','true');
  const duringSourceLoading=await refreshSources.boundingBox();
  expect(beforeSourceLoading&&duringSourceLoading&&Math.abs(duringSourceLoading.width-beforeSourceLoading.width)).toBeLessThanOrEqual(1);
  expect(typeof releaseHeldSource).toBe('function');
  releaseHeldSource?.();
  await expect(refreshSources).not.toHaveClass(/is-loading/);
  await expect(refreshSources).toBeEnabled();
+ await expect(page.getByRole('region',{name:'存储管理',exact:true})).toHaveAttribute('aria-busy','false');
  expect(readSources).toBe(4);
  await page.getByRole('button',{name:'产物归档',exact:true}).click();
  const refreshArtifact=page.getByRole('button',{name:'刷新归档配置',exact:true});
@@ -1270,12 +1272,14 @@ test('storage management marks retained sources stale on failed refresh and clea
  await refreshArtifact.click();
  await expect(refreshArtifact).toHaveClass(/is-loading/);
  await expect(refreshArtifact).toBeDisabled();
+ await expect(page.getByRole('region',{name:'存储管理',exact:true})).toHaveAttribute('aria-busy','true');
  const duringArtifactLoading=await refreshArtifact.boundingBox();
  expect(beforeArtifactLoading&&duringArtifactLoading&&Math.abs(duringArtifactLoading.width-beforeArtifactLoading.width)).toBeLessThanOrEqual(1);
  await expect.poll(()=>artifactHeld).toBe(true);
  releaseArtifact?.();
  await expect(refreshArtifact).not.toHaveClass(/is-loading/);
  await expect(refreshArtifact).toBeEnabled();
+ await expect(page.getByRole('region',{name:'存储管理',exact:true})).toHaveAttribute('aria-busy','false');
  expect(artifactReads).toBe(2);
 });
 

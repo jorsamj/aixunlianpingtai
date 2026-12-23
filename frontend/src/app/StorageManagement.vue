@@ -326,7 +326,7 @@ onUnmounted(() => { scope.abort(); clearCredentials(); });
 </script>
 
 <template>
-  <section aria-label="存储管理">
+  <section aria-label="存储管理" :aria-busy="loading||busy||artifactsLoading||usageLoading">
     <WorkspacePageActions>
       <el-button class="workspace-action-secondary" :icon="Refresh" :loading="loading" :disabled="busy" @click="load">刷新</el-button>
       <el-button type="primary" :disabled="busy||loading" @click="openEditor()">新增存储源</el-button>
