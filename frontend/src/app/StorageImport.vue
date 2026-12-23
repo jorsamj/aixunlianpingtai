@@ -105,7 +105,7 @@ const taskScope=computed(()=>{
   return JSON.stringify([value.mode,String(value.execution_mode||'local'),value.storage_source_id,value.prefix,
     value.recursive,value.import_format]);
 });
-const taskScopeCurrent=computed(()=>!!task.value&&(!taskScope.value||taskScope.value===selectedScope.value));
+const taskScopeCurrent=computed(()=>!!task.value&&!!taskScope.value&&taskScope.value===selectedScope.value);
 const canConfirm=computed(()=>status.value==='AWAITING_CONFIRMATION'&&taskScopeCurrent.value);
 const recoveryBlocked=computed(()=>Boolean(recoveryId.value)&&!recoverySettled.value);
 const metrics=computed<Record<string, any>>(()=>({...((task.value?.metrics as Record<string, any>)||{}),...((task.value?.result as Record<string, any>)||{})}));

@@ -12,8 +12,9 @@ test('storage import wizard scans, maps and confirms through the real API contra
  const confirms:{url:string;body:any}[]=[];
  const taskReads:string[]=[];
  let sequence=0,activeTaskId='',taskState='AWAITING_CONFIRMATION',scanStatus='AWAITING_CONFIRMATION';
- const task=(id:string,status:string,extra:Record<string,unknown>={})=>({
-  task_id:id,project_id:'p',kind:'MATERIAL_IMPORT',status,
+  const task=(id:string,status:string,extra:Record<string,unknown>={})=>({
+   task_id:id,project_id:'p',kind:'MATERIAL_IMPORT',status,
+   mode:'directory_scan',execution_mode:'local',storage_source_id:'local-1',prefix:'',recursive:true,import_format:'auto',
   stage:status==='AWAITING_CONFIRMATION'?'awaiting_confirmation':status==='SUCCEEDED'?'done':'importing',
   progress:status==='SUCCEEDED'?1:status==='AWAITING_CONFIRMATION'?0:0.45,error:null,metrics:{scanned_files:12,importable_images:10,duplicates:2},
   result:status==='AWAITING_CONFIRMATION'?{
@@ -88,7 +89,16 @@ test('storage import wizard scans, maps and confirms through the real API contra
  await expect(dialog).toContainText('已扫描');
  await expect(dialog.locator('.si-facts > div').filter({hasText:'已扫描'}).locator('dd')).toHaveText('12');
  await expect(dialog).toContainText('可导入');
- await expect(dialog.locator('.si-facts > div').filter({hasText:'可导入'}).locator('dd')).toHaveText('10');
+  await expect(dialog.locator('.si-facts > div').filter({hasText:'可导入'}).locator('dd')).toHaveText('10');
+  const scopeConfirm=dialog.getByRole('button',{name:'确认建立索引',exact:true});
+  const prefixInput=dialog.getByLabel('目录前缀',{exact:true});
+  await expect(scopeConfirm).toBeVisible();
+  await prefixInput.fill('area-B');
+  await expect(scopeConfirm).toHaveCount(0);
+  await expect(dialog.getByText('当前来源、目录、递归或格式已不同于本次扫描任务；旧确认已禁用。请恢复原范围或重新扫描。',{exact:true})).toBeVisible();
+  expect(confirms).toHaveLength(0);
+  await prefixInput.fill('');
+  await expect(scopeConfirm).toBeVisible();
   await expect(dialog.getByText('外部类别映射',{exact:true})).toBeVisible();
   await expect(dialog).toContainText('fire');
   await dialog.locator('.si-mapping-row .el-select').click();
@@ -234,6 +244,7 @@ test('storage import recovery loads project labels for worker to person mapping 
  const labelGate=new Promise<void>(resolve=>{labelRelease=resolve});
  const task=(state:string)=>({
   task_id:'task-worker',project_id:'p',kind:'MATERIAL_IMPORT',status:state,
+  mode:'directory_scan',execution_mode:'local',storage_source_id:'local-1',prefix:'',recursive:true,import_format:'auto',
   stage:state==='AWAITING_CONFIRMATION'?'awaiting_confirmation':state==='SUCCEEDED'?'done':'scanning',progress:state==='AWAITING_CONFIRMATION'?0.45:state==='SUCCEEDED'?1:0.4,error:null,
   metrics:{scanned_files:12,importable_images:10,duplicates:2},
   result:state==='AWAITING_CONFIRMATION'
@@ -330,6 +341,7 @@ test('storage import recovery retries the same original task after a failed GET 
  let failFirst=true,mismatchNext=false,scanPosts=0,confirmPosts=0;
  const task=(id:string,status:string,extra:Record<string,unknown>={})=>({
   task_id:id,project_id:'p',kind:'MATERIAL_IMPORT',status,stage:'awaiting_confirmation',progress:0.45,error:null,
+  mode:'directory_scan',execution_mode:'local',storage_source_id:'local-1',prefix:'',recursive:true,import_format:'auto',
   metrics:{scanned_files:12,importable_images:10,duplicates:2},
   result:{quality:{boxes:37,annotation_status:{annotated:11,confirmed_empty:1}},external_classes:[{class_id:0,name:'fire',count:9}]},
   ...extra,
@@ -412,6 +424,7 @@ test('storage import recovery stays within actor and project scope and ignores l
  let sourceReads=0;
  const task=(projectId:string,id:string,status:string,extra:Record<string,unknown>={})=>({
   task_id:id,project_id:projectId,kind:'MATERIAL_IMPORT',status,stage:'awaiting_confirmation',progress:0.45,error:null,
+  mode:'directory_scan',execution_mode:'local',storage_source_id:'local-1',prefix:'',recursive:true,import_format:'auto',
   metrics:{scanned_files:2,importable_images:2,duplicates:0},
   result:{quality:{boxes:3,annotation_status:{annotated:2,confirmed_empty:0}},external_classes:[{class_id:0,name:'fire',count:2}],imported:status==='SUCCEEDED'?99:undefined},
   ...extra,
@@ -522,6 +535,7 @@ test('storage import keeps an in-dialog task visible when recovery storage fails
  let scanMode:'valid'|'lost'='valid',confirms=0;
  const task=(id:string)=>({
   task_id:id,project_id:'p',kind:'MATERIAL_IMPORT',status:'AWAITING_CONFIRMATION',stage:'awaiting_confirmation',progress:0.45,error:null,
+  mode:'directory_scan',execution_mode:'local',storage_source_id:'local-1',prefix:'',recursive:true,import_format:'auto',
   metrics:{scanned_files:12,importable_images:10,duplicates:2},
   result:{quality:{boxes:37,annotation_status:{annotated:11,confirmed_empty:1}},external_classes:[{class_id:0,name:'fire',count:9}]},
  });
