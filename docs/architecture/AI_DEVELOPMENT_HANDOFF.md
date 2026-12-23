@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 U2 续：版本转换历史“刷新”补真实loading与宽度稳定（保持42.24.614）
+
+- **真实缺口**：`ConversionHistory.vue` 的“刷新”按钮（调用 `load(true)` 带force刷新）只绑定 `:disabled="reads.busy.history"`，无前置图标/`:loading`；读历史在途只变灰。同行“查询记录”早已loading，刷新入口不一致。
+- **最小修复**：补共享 `Refresh` 图标，并将disabled-only改为 `:loading="reads.busy.history"`。Element Plus在途同槽图标换spinner并自动disabled，宽度稳定，完成后恢复；仍调用同一 `load(true)`，保留force=true、history/stale旧快照/错误、分页/筛选/external weights和只读诊断证据合同。
+- **真实Chrome**：扩展 `model-browse.spec.ts --grep "summary, lazy versions"`：从模型资产进入转换历史首屏成功（105条）后，以夹具新`holdHistory`暂扣下一次 `/api/v42/.../deployments` GET；点击“刷新”后按钮is-loading/disabled，加载前/中boundingBox宽度差≤1px；放行后恢复enabled且首屏105条保持，接着原第2页/详情/证据/返回恢复链路仍通过。定向 **1 passed（6.2s）**，整套 `model-browse.spec.ts` **2 passed（7.5s）**；构建通过。证据 `artifacts/test-runs/20261223-v4-u2-conversion-history-refresh-loading/final/`、`.../full/`；提交 `e8428427b`。
+- **边界**：只量测首屏force刷新在途；external-imports/weights错误重试小按钮、多次分页并发及独立视觉未单独量测，全部版式/其他disabled-only按钮仍待；U2不关闭，未推送/CI未验。
+
 ## 2026-12-23 · V4 U2 续：模型资产“刷新版本”延迟加载/宽度稳定补证（保持42.24.614）
 
 - **补证范围**：`c51a0dd24` 已为“刷新版本”按钮补Refresh图标和`:loading="reads.busy.versions"`，上一轮仅算法按钮延迟量测。本轮只扩展测试夹具：`model-browse` setup增加`holdVersions`/`releaseVersions`，在已选择算法00且版本列表首轮成功显示两个“当前版本”后，暂扣下一次版本列表GET（不是详情GET）。

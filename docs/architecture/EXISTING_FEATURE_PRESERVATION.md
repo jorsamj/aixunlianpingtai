@@ -1,5 +1,10 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 U2 续：版本转换历史刷新按钮真实loading（2026-12-23，保持42.24.614）
+
+- `ConversionHistory.vue` 刷新原仅disabled无图标loading。补共享Refresh图标并改`:loading="reads.busy.history"`；仍调用同一`load(true)`保持force刷新、旧快照/错误、分页/筛选/权重状态及只读诊断。真实Chrome暂扣v42 deployments GET，验证is-loading/disabled、加载前/中宽度差≤1px、放行恢复enabled且首屏105条/后续分页详情证据仍过；定向 **1 passed（6.2s）**，整套 **2 passed（7.5s）**；构建通过；证据 `artifacts/test-runs/20261223-v4-u2-conversion-history-refresh-loading/`；提交 `e8428427b`。
+- **尚未核实**：external-imports/weights小重试、分页并发、全站其他按钮与独立视觉；未推送。
+
 ## V4 U2 续：模型资产“刷新版本”延迟加载补证（2026-12-23，保持42.24.614）
 
 - 对`c51a0dd24`已补的版本刷新按钮追加真实Chrome延迟版本列表GET：在成功显示两个当前版本后点击，按钮is-loading并disabled，加载前/中宽度差≤1px；释放后恢复enabled与两行当前版本。只改夹具/测试，无新增产品行为；原详情/证据/转换/交付回归仍通过。定向 **1 passed（7.9s）**，整套 **2 passed（7.8s）**；证据 `artifacts/test-runs/20261223-v4-u2-model-versions-refresh-loading/`；提交 `0aa7a130e`。
