@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 U2：AI配置“刷新视觉模型”补齐真实loading且加载宽度稳定（保持42.24.614）
+
+- **真实缺口**：`AiConfiguration.vue` 刷新按钮只有 `:disabled="loadingModels"`、没有 `:loading` 和前置图标；在途期间只是禁用灰态，没有加载反馈，且若仅补 `:loading`，既有无图标按钮会因临时出现 spinner 增加宽度。真实Chrome延迟请求复现了 class 只有 `el-button is-disabled workspace-action-ghost`（无is-loading）。
+- **最小修复**：给按钮补共享 `Refresh` 图标并改为 `:loading="loadingModels"`，在途时 Element Plus 的 Loading 替换同槽前置图标，按钮同时暴露 `is-loading` 与 disabled，几何宽度不变；完成后回 enabled+Refresh。未改模型列表接口、过滤/能力/权限或写操作。其它按钮加载态不做无证扩张。
+- **真实Chrome**：扩展 app-shell AI配置用例，路由暂扣下一次models GET：点击后按钮is-loading+disabled，加载前/中 boundingBox宽度差≤1px；释放后恢复enabled，最终全流程（390窄屏无横溢→模型/提示词陈旧→容量诊断503/恢复→加载宽度） **1 passed（5.3s）**；构建通过。证据 `artifacts/test-runs/20261223-v4-u2-ai-refresh-loading/final3/`；提交 `1c201ffd8`。
+- **边界**：只测此具体按钮的loading/disabled/宽度恢复；全站所有按钮各种loading布局与错误消息未独立穷举，U2不关闭；未推送/CI未验。
+
 ## 2026-12-23 · V4 E41 独立验收证据索引（保持42.24.614；未签收）
 
 - **本轮新增窄屏实测**：`app-shell.spec.ts` 的AI配置用例在初始模型/提示词加载后将视口设为390×844，断言document根横向溢出≤1px、`刷新视觉模型`与`测试与诊断`均可见，截图 `ai-configuration-390x844.png` 后恢复1440×900继续原陈旧/容量诊断流程；同用例 **1 passed（5.0s）**。证据 `artifacts/test-runs/20261223-v4-e41-ai-config-narrow/final/`；提交 `0ee5da8c4`（仅测试，无产品源码更改）。

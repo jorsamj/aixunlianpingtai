@@ -1,5 +1,10 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 U2：AI配置刷新按钮真实loading与宽度稳定（2026-12-23，保持42.24.614）
+
+- 原刷新视觉模型按钮只绑定disabled，加载时无loading反馈。现补共享Refresh前置图标并绑定`:loading`，请求中变为Element Plus loading/disabled且宽度稳定，完成后恢复；未改模型API/列表语义/权限。真实Chrome延迟请求检查宽度差≤1px及状态恢复，并继续原D37全流程；用例 **1 passed（5.3s）**；证据 `artifacts/test-runs/20261223-v4-u2-ai-refresh-loading/final3/`；提交 `1c201ffd8`。
+- **尚未核实**：全站所有按钮loading/disabled/focus组合及独立视觉；未推送。
+
 ## V4 D37 续：容量证据检查失败清旧成功结果（2026-12-23，保持42.24.614）
 
 - `AiModelDiagnostics.vue` 新容量检查前先清旧瞬态 `capacity`，防止本次失败同时保留上次成功文案。失败只显示专用错误并回落到模型当前保存的 `inference_capacity`；成功清错并显示新policy/evidence。未改接口/容量判定/模型或样本合同。
