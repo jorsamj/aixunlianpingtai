@@ -25,7 +25,9 @@ test('label catalog preserves metadata, reference rejection and confirmed writes
   if(path.endsWith('/label-schema')){usageReads++;return route.fulfill({json:{ok:true,items:rows,governance:rows}})}
   if(path.endsWith('/labels')&&method==='GET')return route.fulfill({json:{ok:true,items:rows.map(({affected_images,usage_boxes,...row})=>row),governance:rows}});
   if(path.endsWith('/labels')&&method==='POST'){
-   writes++;const body=route.request().postDataJSON();rows.push({class_id:rows.length,code:body.label,display_name:body.display_name,color:body.color||'#111111',hotkey:'4',aliases:body.aliases,affected_images:0,usage_boxes:0});
+   const body=route.request().postDataJSON();
+   if(body.label==='conflict')return route.fulfill({status:409,json:{detail:'标签编码已存在，请更换编码'}});
+   writes++;rows.push({class_id:rows.length,code:body.label,display_name:body.display_name,color:body.color||'#111111',hotkey:'4',aliases:body.aliases,affected_images:0,usage_boxes:0});
    return route.fulfill({json:{ok:true}});
   }
   if(/\/labels\/\d+$/.test(path)){
@@ -60,9 +62,17 @@ test('label catalog preserves metadata, reference rejection and confirmed writes
  await expect(codeInput).toHaveAttribute('aria-invalid','true');
  await expect(page.getByRole('alert').filter({hasText:'标签编码需以英文字母开头'})).toBeVisible();
  await expect(page.getByRole('button',{name:'保存',exact:true})).toBeDisabled();
- await page.getByRole('textbox',{name:'标签编码',exact:true}).fill('helmet');await page.getByRole('textbox',{name:'标签显示名称',exact:true}).fill('安全帽');
+ await codeInput.fill('conflict');
+ await page.getByRole('textbox',{name:'标签显示名称',exact:true}).fill('冲突标签');
+ await page.getByRole('button',{name:'保存',exact:true}).click();
+ await expect(page.getByRole('dialog')).toBeVisible();
+ await expect(codeInput).toHaveAttribute('aria-invalid','true');
+ await expect(page.locator('.label-field-error')).toHaveText('标签编码已存在，请更换编码');
+ await codeInput.fill('helmet');
+ await page.getByRole('textbox',{name:'标签显示名称',exact:true}).fill('安全帽');
  await expect(codeInput).toHaveAttribute('aria-invalid','false');
  await expect(page.getByRole('alert').filter({hasText:'标签编码需以英文字母开头'})).toHaveCount(0);
+ await expect(page.locator('.label-field-error')).toHaveCount(0);
  await page.getByRole('textbox',{name:'标签别名',exact:true}).fill('头盔');await page.getByRole('button',{name:'保存',exact:true}).click();
  await expect(page.getByRole('dialog')).toHaveCount(0);await expect(page.getByText('安全帽',{exact:true})).toBeVisible();
  const row=page.getByRole('row').filter({hasText:'安全帽'});await row.getByRole('button',{name:'编辑',exact:true}).click();

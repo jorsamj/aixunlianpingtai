@@ -11,6 +11,7 @@ const busy=shallowRef(false),unknown=shallowRef(false),error=shallowRef('');
 let submitted:LabelFields|null=null;
 const valid=computed(()=>/^[A-Za-z][A-Za-z0-9_-]*$/.test(form.code));
 const codeError=computed(()=>form.code&&!valid.value?'标签编码需以英文字母开头，仅可包含英文字母、数字、下划线和连字符。':'');
+const codeConflict=computed(()=>/标签编码.*(已存在|重复|占用)|code.*(already exists|duplicate|conflict)/i.test(error.value)?error.value:'');
 function setUnknown(value:boolean){unknown.value=value;emit('pending',value)}
 async function verify(){
   if(!submitted)return;
@@ -38,9 +39,9 @@ async function save(){
 }
 </script>
 <template><form class="label-form" @submit.prevent="save">
- <el-alert v-if="error" :title="error" type="error" :closable="false"/>
+ <el-alert v-if="error&&!codeConflict" :title="error" type="error" :closable="false"/>
  <el-alert v-if="unknown" title="保存结果待核对，请勿重复提交。" type="warning" :closable="false"/>
- <fieldset :disabled="busy||unknown"><label>标签编码<el-input v-model="form.code" aria-label="标签编码" :aria-invalid="!!codeError" aria-describedby="label-code-help label-code-error" :disabled="busy||unknown"/><small id="label-code-help">以英文字母开头，可包含数字、_ 和 -。</small><small v-if="codeError" id="label-code-error" class="label-field-error" role="alert">{{codeError}}</small></label>
+ <fieldset :disabled="busy||unknown"><label>标签编码<el-input v-model="form.code" @input="error=''" aria-label="标签编码" :aria-invalid="!!(codeError||codeConflict)" aria-describedby="label-code-help label-code-error" :disabled="busy||unknown"/><small id="label-code-help">以英文字母开头，可包含数字、_ 和 -。</small><small v-if="codeError||codeConflict" id="label-code-error" class="label-field-error" role="alert">{{codeError||codeConflict}}</small></label>
  <label>显示名称<el-input v-model="form.display_name" aria-label="标签显示名称" :disabled="busy||unknown"/></label>
  <div class="label-form-row"><label>标注颜色<el-color-picker v-model="form.color" aria-label="标注颜色" :disabled="busy||unknown"/><small v-if="!label">不设置时使用自动配色。</small></label><label v-if="label">快捷键<el-input v-model="form.hotkey" aria-label="标签快捷键" :disabled="busy||unknown"/></label></div>
  <label>别名<el-input v-model="form.aliases" type="textarea" :rows="3" aria-label="标签别名" placeholder="每行一个别名" :disabled="busy||unknown"/></label></fieldset>
