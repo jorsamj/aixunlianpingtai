@@ -1,5 +1,10 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 U2 续：模型资产“刷新版本”延迟加载补证（2026-12-23，保持42.24.614）
+
+- 对`c51a0dd24`已补的版本刷新按钮追加真实Chrome延迟版本列表GET：在成功显示两个当前版本后点击，按钮is-loading并disabled，加载前/中宽度差≤1px；释放后恢复enabled与两行当前版本。只改夹具/测试，无新增产品行为；原详情/证据/转换/交付回归仍通过。定向 **1 passed（7.9s）**，整套 **2 passed（7.8s）**；证据 `artifacts/test-runs/20261223-v4-u2-model-versions-refresh-loading/`；提交 `0aa7a130e`。
+- **尚未核实**：全站其它按钮/视觉与生产；未推送。
+
 ## V4 U2 续：模型资产刷新算法/版本按钮真实loading（2026-12-23，保持42.24.614）
 
 - `ModelAssets.vue` 两按钮原仅有disabled无图标loading；补共享Refresh图标并分别绑定 `reads.busy.algorithms`/`reads.busy.versions`，版本仍保留`:disabled="!selected"`。在途spinner/disabled/宽度稳定，完成后恢复；未改API/项目隔离/版本懒加载/筛选/详情/转换或交付入口。

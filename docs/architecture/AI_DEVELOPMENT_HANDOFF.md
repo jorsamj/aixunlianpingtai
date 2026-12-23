@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 U2 续：模型资产“刷新版本”延迟加载/宽度稳定补证（保持42.24.614）
+
+- **补证范围**：`c51a0dd24` 已为“刷新版本”按钮补Refresh图标和`:loading="reads.busy.versions"`，上一轮仅算法按钮延迟量测。本轮只扩展测试夹具：`model-browse` setup增加`holdVersions`/`releaseVersions`，在已选择算法00且版本列表首轮成功显示两个“当前版本”后，暂扣下一次版本列表GET（不是详情GET）。
+- **真实Chrome**：点击“刷新版本”后按钮 `is-loading`、disabled，加载前/中 boundingBox宽度差≤1px；放行后恢复enabled，版本列表仍显示两个“当前版本”，随后原版本详情/只读证据/转换记录/交付入口全链回归通过。定向 **1 passed（7.9s）**，整套 `model-browse.spec.ts` **2 passed（7.8s）**。无新增产品代码；证据 `artifacts/test-runs/20261223-v4-u2-model-versions-refresh-loading/final/`、`.../full/`；提交 `0aa7a130e`。
+- **边界**：现两个模型资产刷新按钮均有真实Chrome延迟状态/宽度证据；仍仅隔离夹具，无全站按钮式覆盖/视觉/生产，U2不关闭；未推送/CI未验。
+
 ## 2026-12-23 · V4 U2 续：模型资产“刷新算法/刷新版本”补真实loading（保持42.24.614）
 
 - **真实缺口**：`ModelAssets.vue` 的“刷新算法”“刷新版本”只有disabled条件，无前置图标/`:loading`；读取模型列表或版本列表时按钮只变灰。版本按钮原 `:disabled="!selected||reads.busy.versions"` 将选择校验与busy混在一起。

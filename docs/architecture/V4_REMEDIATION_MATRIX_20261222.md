@@ -5,6 +5,7 @@
 
 ## U2 续：存储管理刷新按钮真实loading与宽度稳定（2026-12-23，42.24.614）
 
+- 同批补证：`model-browse.spec.ts`新增暂扣版本列表GET，验证“刷新版本”按钮is-loading/disabled、加载前/中宽度差≤1px、释放后enabled且两个当前版本仍显示；定向 **1 passed（7.9s）**，整套 **2 passed（7.8s）**；仅测试提交 `0aa7a130e`，产品代码归 `c51a0dd24`；证据 `artifacts/test-runs/20261223-v4-u2-model-versions-refresh-loading/`。上一轮“版本按钮未单独延迟量测”的边界已补上；仍无全站/视觉签收。
 - 同批后续：`ModelAssets.vue` 刷新算法/刷新版本补Refresh图标及各自`:loading`（版本保留无选择disabled守卫）；真实Chrome暂扣项目q算法GET+403验证is-loading/disabled、加载前/中宽度差≤1px、原403错误、解除后重刷恢复；定向1 passed（4.1s），整套 `model-browse.spec.ts` **2 passed（7.3s）**；证据 `artifacts/test-runs/20261223-v4-u2-model-assets-refresh-loading/`；提交 `c51a0dd24`。仅算法按钮延迟量测；版本按钮未单独延迟/视觉验证。
 - 同批后续：`AiTasks.vue` “刷新任务列表”补共享Refresh图标和`:loading="reads.busy.tasks"`；真实Chrome暂扣v60 tasks GET验证is-loading/disabled、加载前/中宽度差≤1px、放行恢复enabled且空列表保持；定向1 passed（3.7s），整套 `native-ai-tasks.spec.ts` **3 passed（5.6s）**；证据 `artifacts/test-runs/20261223-v4-u2-ai-tasks-refresh-loading/`；提交 `9ad1a50a6`。详情“刷新进度”与全站其余disabled-only按钮未穷举。
 - 同批后续：`TrainingTasks.vue` 刷新任务图标按钮补`:loading="reads.busy.tasks"`，真实Chrome暂扣tasks GET验证is-loading/disabled、宽度差≤1px、释放后enabled并在503错误/重试恢复全流程通过（`training-tasks-native.spec.ts --grep "training list distinguishes initial loading"` **1 passed（3.9s）**）；证据 `artifacts/test-runs/20261223-v4-u2-training-refresh-loading/final/`；提交 `592512789`。仅量测列表busy，未重跑该文件全部用例/视觉。
