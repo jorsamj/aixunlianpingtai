@@ -19,7 +19,7 @@ test('AI create freezes a large selection, excludes one image and recovers the o
     const url=new URL(route.request().url()),path=url.pathname,method=route.request().method();
     if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,provider:'local',user:{username:'operator'}}});
     if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目'}]});
-    if(path.endsWith('/model-configs'))return route.fulfill({json:{items:[{id:'vision',default_for_annotation:true,name:'视觉模型'}]}});
+    if(path.endsWith('/model-configs'))return route.fulfill({json:{items:[{id:'vision',default_for_annotation:true,name:'视觉模型'},{id:'vision-alt',name:'备用视觉模型',model_name:'vision-alt-v2'}]}});
     if(path.endsWith('/prompt-templates'))return route.fulfill({json:{items:[]}});
     if(path.endsWith('/labels'))return route.fulfill({json:{items:[{code:'smoke',class_id:0,display_name:'烟雾'}]}});
     if(path.endsWith('/materials'))return route.fulfill({json:{ok:true,project_id:'p',items:rows,page:1,page_size:48,total:20001,total_pages:417,has_next:true,repository_revision:3}});
@@ -88,20 +88,46 @@ test('AI create freezes a large selection, excludes one image and recovers the o
   await page.goto('/app/#/projects/p/materials');
   await expect(page.locator('.selection-count')).toHaveText('已选 20000 张');
   await page.getByRole('button',{name:'AI 预标注',exact:true}).click();
-  const dialog=page.getByRole('dialog',{name:'创建 AI 自动标注任务',exact:true});
-  await expect(dialog).toBeVisible();
-  await expect(dialog.getByText('已从素材库带入 20000 张已选素材。筛选只改变浏览范围。')).toBeVisible();
+ const dialog=page.getByRole('dialog',{name:'创建 AI 自动标注任务',exact:true});
+ await expect(dialog).toBeVisible();
+ await expect(dialog.getByText('已从素材库带入 20000 张已选素材。筛选只改变浏览范围。')).toBeVisible();
   expect(page.url()).not.toContain('visible-b');
   await expect(dialog.locator('article').filter({hasText:'visible-b.jpg'}).getByRole('checkbox')).toBeChecked();
   await dialog.getByRole('button',{name:'清除选择'}).click();
   await dialog.getByRole('button',{name:'冻结全部筛选结果'}).click();
   const first=dialog.locator('article').filter({hasText:'visible-a.jpg'});
   await expect(first.getByRole('checkbox')).toBeChecked();
-  await first.locator('.el-checkbox').click();
-  await expect(first.getByRole('checkbox')).not.toBeChecked();
-  await first.getByRole('button',{name:'设为参考'}).click();
-  await dialog.locator('article').filter({hasText:'visible-b.jpg'}).getByRole('button',{name:'试跑此图'}).click();
-  await dialog.getByRole('button',{name:'烟雾 smoke',exact:true}).click();
+ await first.locator('.el-checkbox').click();
+ await expect(first.getByRole('checkbox')).not.toBeChecked();
+ await first.getByRole('button',{name:'设为参考'}).click();
+ await dialog.locator('article').filter({hasText:'visible-b.jpg'}).getByRole('button',{name:'试跑此图'}).click();
+ const primaryModel=dialog.getByRole('radio',{name:'视觉模型',exact:true});
+ const alternativeModel=dialog.getByRole('radio',{name:'备用视觉模型',exact:true});
+ await expect(primaryModel).toHaveAttribute('aria-checked','true');
+ await expect(primaryModel).toHaveAttribute('tabindex','0');
+ await expect(alternativeModel).toHaveAttribute('tabindex','-1');
+ await primaryModel.focus();
+ for(const [key,checked,focused] of [
+  ['ArrowRight',alternativeModel,alternativeModel],
+  ['ArrowDown',primaryModel,primaryModel],
+  ['ArrowLeft',alternativeModel,alternativeModel],
+  ['ArrowUp',primaryModel,primaryModel],
+ ] as const){
+  await page.keyboard.press(key);
+  await expect(checked).toHaveAttribute('aria-checked','true');
+  await expect(focused).toBeFocused();
+  await expect(checked).toHaveAttribute('tabindex','0');
+ }
+ const modelSearch=dialog.getByRole('textbox',{name:'搜索模型',exact:true});
+ await modelSearch.fill('备用');
+ await expect(primaryModel).toHaveCount(0);
+ await expect(alternativeModel).toBeVisible();
+ await expect(alternativeModel).toHaveAttribute('tabindex','0');
+ await modelSearch.fill('');
+ await expect(primaryModel).toHaveAttribute('aria-checked','true');
+ await expect(primaryModel).toHaveAttribute('tabindex','0');
+ await expect(alternativeModel).toHaveAttribute('tabindex','-1');
+ await dialog.getByRole('button',{name:'烟雾 smoke',exact:true}).click();
   await expect(dialog.getByRole('button',{name:'烟雾 smoke',exact:true})).toHaveAttribute('aria-pressed','true');
   await uxSample(page,'ai-create-label-cards');
   await dialog.getByText('允许为已有标注素材生成候选',{exact:true}).click();

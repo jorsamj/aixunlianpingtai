@@ -41,6 +41,7 @@ const filteredModels=computed(()=>{
   const term=modelSearch.value.trim().toLowerCase();
   return term?models.value.filter(model=>[model.name,model.model_name,model.id].some(value=>String(value||'').toLowerCase().includes(term))):models.value;
 });
+const modelKeyboardCurrent=computed(()=>filteredModels.value.some(model=>model.id===configured.model)?configured.model:filteredModels.value[0]?.id||'');
 const filteredLabels=computed(()=>{
   const term=labelSearch.value.trim().toLowerCase();
   return term?labels.value.filter(label=>[label.code,label.display_name].some(value=>String(value||'').toLowerCase().includes(term))):labels.value;
@@ -59,6 +60,18 @@ function chooseModel(id:string){
   configured.prompt='';
   const template=selectedTemplate.value;
   if(template?.model_config_id&&template.model_config_id!==id)configured.template='';
+}
+function moveModelRadio(event:KeyboardEvent,delta:number){
+  if(configLocked.value||!filteredModels.value.length)return;
+  const root=(event.currentTarget as HTMLElement).closest('.model-choice-grid');
+  const buttons=[...(root?.querySelectorAll<HTMLButtonElement>('[role="radio"]:not([disabled])')||[])];
+  const current=buttons.indexOf(event.currentTarget as HTMLButtonElement);
+  if(current<0)return;
+  const next=buttons[(current+delta+buttons.length)%buttons.length];
+  const item=filteredModels.value.find(model=>model.id===next.dataset.modelId);
+  if(!item)return;
+  chooseModel(item.id);
+  next.focus();
 }
 function toggleLabel(code:string){
   if(configLocked.value||!labels.value.some(label=>label.code===code))return;
@@ -705,7 +718,10 @@ onBeforeUnmount(()=>{window.removeEventListener('storage',journalChanged);window
         <el-input v-model="modelSearch" class="choice-search" aria-label="搜索模型" placeholder="搜索模型名称或类型" clearable :disabled="configLocked"/>
         <div class="model-choice-grid" role="radiogroup" aria-label="视觉模型">
           <button v-for="item in filteredModels" :key="item.id" type="button" role="radio" :aria-checked="configured.model===item.id"
-            :aria-label="item.name||item.model_name||item.id" :class="['model-choice',{selected:configured.model===item.id}]" :disabled="configLocked" @click="chooseModel(item.id)">
+            :data-model-id="item.id" :tabindex="modelKeyboardCurrent===item.id?0:-1"
+            :aria-label="item.name||item.model_name||item.id" :class="['model-choice',{selected:configured.model===item.id}]" :disabled="configLocked" @click="chooseModel(item.id)"
+            @keydown.left.prevent="moveModelRadio($event,-1)" @keydown.up.prevent="moveModelRadio($event,-1)"
+            @keydown.right.prevent="moveModelRadio($event,1)" @keydown.down.prevent="moveModelRadio($event,1)">
             <span class="choice-radio" aria-hidden="true">{{ configured.model===item.id?'●':'○' }}</span>
             <span class="model-choice-copy">
               <strong>{{ item.name||item.model_name||item.id }}</strong>
