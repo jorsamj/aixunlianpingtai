@@ -1,5 +1,10 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 P1-11：训练策略字段级数值精度（2026-12-24，保持42.24.614）
+
+- **发现差异/修复**：原数字输入统一float三位/time整数使weight_decay0.0005被舍入为0.001、步进提交.002，time1.5显示2/步进3。现按字段真实步长显式精度：weight_decay4(.0005)、time1(.5)、lr0 3(.001)、mosaic/fliplr/hsv_s2(.05)、degrees0(1)；原默认策略、范围、null/0语义、后端与字段入口不变，不增数值容差/新API。
+- **验证/边界**：真实Chrome新2例 **2 passed9.1s**覆盖快速/完整/复杂×首次/迭代六组合初始、输入/上下键/Tab、保存重读、恢复默认，以及time null为空/0数值0/0.5小时。原配置回归 **4 passed6.3s**，build通过，提交`e642e21a1`。未改真实训练/发布，未独立目视；同Owner P1-12待。
+
 ## V4 Sophon第二次增补：数值证据可信性（2026-12-24，保持42.24.614）
 
 - **发现差异/修复**：最终输出原set匹配可多对一/隐藏重复；比较只TPU与BMODEL互证未对源ONNX shape/dtype；npz能力探测只看exit0可能空比较通过；FP32 BMODEL续验带supplemental会进入FP16对照并写FP16 PASSED；诊断图片不同文件SHA但预处理张量相同仍重复计数。现`bind_final_outputs`严格无重复、逐required唯一alias、值域全映射1:1和全actual覆盖；源ONNX合同校验分别应用TPU/BMODEL要求实际别名映射一致，否则比较前ValueError；npz探测正/负样本CSV完整性与区分；resume检候选/请求精度及FP16-only supplemental；diagnostic按tensor_sha去重保留原文件sha/覆盖/阈值。

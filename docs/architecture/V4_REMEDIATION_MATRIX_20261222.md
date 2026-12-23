@@ -3,6 +3,10 @@
 - 分支：`feature/external-algorithm-publishing`；开工 HEAD `0c484f26018bee21e73653710b7ca5986e06c2f4`；当前有效版本 `42.24.614`（保持本轮返修不重复升版）。
 - 状态说明：`IMPLEMENTED` 仅代码落地；`LOCALLY_VERIFIED` 仅当前隔离定向用例；`VISUAL_NOT_VERIFIED` 尚无独立目视签审；`CI_PENDING/CI_PASS` 必须绑定最终完整 SHA；生产、现场、真实硬件均不作为本轮验证。
 
+## P1-11：训练策略字段级数值精度（2026-12-24，42.24.614）
+
+- **LOCALLY_VERIFIED**：`TrainingPresets.vue`将统一float3/time0替换字段显式precision：weight_decay4(.0005步长)、time1(.5步长)、lr0 3(.001)、mosaic/fliplr/hsv_s 2(.05)、degrees0(1)；数值范围/默认/null/0合同不变。真实Chrome新2例 **2 passed9.1s**：六模式×阶段初始显示，weight0.0005→.001、time1.5→2.0→回退；六组保存payload精确、恢复默认保存、刷新回读；time null为空/0为0.0/0.5保存。原config Spec **4 passed6.3s**；build通过；提交`e642e21a1`。未真实训练；P1-12同Owner竞争待做。
+
 ## Sophon第二次增补：P0-S1~S3 / P1-S4~S5（2026-12-24，42.24.614）
 
 - **LOCALLY_VERIFIED / SDK_REAL_NOT_VERIFIED**：S1严格源→实际输出一一绑定、空/重复/歧义/多对一/额外拒绝、NPZ重复成员拒绝；S2从冻结ONNX读name/shape/dtype，TPU与BMODEL独立验证且映射一致后才比较，两方同错shape/NaN/空/dtype/extra均在npz_tool前阻断，动态维度无证据fail closed；S3能力预检正/负小NPZ+完整CSV，拒零比较/永远成功/无效报告，原报告全集覆盖与阈值保留；S4恢复候选精度与请求必须一致且仅FP16可走supplemental，FP32普通R1保留；S5诊断图原文件sha+预处理tensor_sha双层唯一，重复像素/元数据/记录阻断，覆盖/阈值原样。

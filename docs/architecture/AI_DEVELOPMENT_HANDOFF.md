@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-24 · V4 P1-11：训练策略字段级数值精度与步长（42.24.614）
+
+- **根因**：`TrainingPresets.vue`输入组件按类型统一`field.type==='float'?3:0`，导致`weight_decay`真实步长0.0005被三位小数舍入为0.001，ArrowUp后再误写0.002；`time`类型被`time→0`强制整数，合法1.5显示/变2，ArrowUp成3。数值精度不能只按type判断。
+- **修复**：仅改`TrainingPresets.vue`字段元数据与输入绑定：模板`:precision="field.precision ?? 0"`；`weight_decay` precision4/step0.0005、`time` precision1/step0.5、`lr0` precision3/step0.001、`mosaic/fliplr/hsv_s` precision2/step0.05、`degrees` precision0/step1；整数依然0。后端`training_preset_config.py`默认策略/接受范围/null/0语义不改；`time`仍`0表示不限制`，空值仍为未设置(null)，没有增加新字段/API/容差。
+- **真实Chrome（1440×900，新`frontend/tests/training-presets-precision.spec.ts`）**：**2 passed9.1s**。用例1遍历快速/完整/复杂×首次/迭代六组合，初始显示weight_decay0.0005、time1.5、lr0 0.010、mosaic1.00、fliplr0.50、hsv_s0.70、degrees0；完整/首次focus后ArrowUp weight0.0005→0.001、ArrowDown回0.0005，time1.5→2.0、ArrowDown回1.5；六组合真实fill/ArrowUp→0.001、time→2.0后按Tab/blur，保存payload expected_revision3且六组精确0.001/2.0；UI版本升4。恢复平台默认后六组显示0.0005/1.5（现有UI在dirty时显示“有未保存修改”而非notice，测试不伪造notice），再保存payload版本5为默认值；刷新重读仍0.0005/1.5。用例2：time=null初始输入为空、time=0初始0.0；首次填0.5保存payload=0.5不改迭代0；清空blur保存为null；显式填0保存数值0；刷新后0显示0.0、与前次null不混。无值竞态/其他未改动。
+- **回归/提交**：原`training-presets-config.spec.ts` **4 passed6.3s**（编辑保存、只读、权限读取失败、并发409）；build通过；新2例证图`artifacts/test-runs/20261224-v4-p1-11-preset-precision/...training-presets-precision-1440x900.png`（run6/run8）。提交`e642e21a1`。真实Chrome仅本地隔离fixture，不等于生产训练/CI。P1-12保存刷新竞争仍待。
+
 ## 2026-12-24 · V4 Sophon 第二次增补：严格输出合同、非空比较、精度/诊断独立性与恢复拒绝切换（42.24.614，SDK_REAL_NOT_VERIFIED）
 
 - **P0-S1 根因/修复**：`bind_final_outputs`用set(actual)去重并把每个required的alias交集随便pop，required含同essence/别名重合时可多对一。现先验证required/actual非空、均非空字符串、各列表无重复；对每个required枚举actual中匹配的别名必须唯一；绑定后要求值的集合大小==required数量并与actual集合完全相等；缺失/多重别名/交换/额外未授权输出均ValueError；保留合法单输出、多输出及`_f32`,`_Concat`,`_Concat_f32`别名。NPZ用`files=list`不再set掩盖重复成员，zip重复成员真实测试拒绝。`new test_sophon_numeric_integrity.py`覆盖8种非法绑定、合法单/多输出、重复成员NPZ。
