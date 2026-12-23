@@ -1,5 +1,10 @@
 # AI 开发接续入口
 
+## 2026-12-24 · V4 P1-13补充：RUNNING阶段显示与缺失imported不伪造0（42.24.614，部分）
+
+- `StorageImport.vue`：`statusLabel`对RUNNING按权威task.stage区分：importing→建立索引中；其他（scanning）→扫描中。前端storage-import夹具同步scan RUNNING stage scanning、confirm后RUNNING stage importing，完整套件 **9 passed37.7s**；提交`6e0eca30a`。
+- `StorageImport.vue`完成通知：仅result.imported为有限非负数时显示“素材索引已建立：N 条”；缺失/非法时显示任务已结束、服务端未提供导入数量，请从素材列表核对，不再伪造0。build+主流程成功imported=5 Chrome回归1 passed15.2s；**未补缺失/非法imported/ PARTIAL_SUCCESS专门Chrome负向、未重跑完整套件**；提交`a4562e75b`。P1-13仍部分，不报全关闭。
+
 ## 2026-12-24 · V4 P1-13：完整storage-import套件9 passed（部分范围闭环收口，42.24.614）
 
 - **完整回归（提交`6356ba468`/生产`d00a4c12e`）**：`frontend/tests/storage-import.spec.ts` 全套 **9 passed37.3s**：原主流程与范围A/area-A→B/area-B→A（source local-1↔local-2、prefix、recursive、format）守卫；恢复标签/同task重试/身份不匹配/actor-project隔离/恢复存储失败/rescan；三态确认恢复 RUNNING/AWAITING/REJECTED。证据`artifacts/test-runs/20261224-v4-p1-13-storage-scope/full-final/`。
