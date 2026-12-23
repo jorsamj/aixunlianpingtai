@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 D30 部分：标签目录“使用状态”真值列（保持42.24.614）
+
+- **实际改动**：`Labels.vue`新增 usageState(row) +“使用状态”列，usageReady=false为“引用未读取”，读取后受引用→“使用中”、0→“未使用”、缺引用字段→“未提供”；原引用数/各动作保留。CSS pill中性与primary-soft。
+- **验证**：真实Chrome `label-management` catalog用例 **1 passed（7.8s）**，新增未读→读取后 active/idle 与3/3数值断言，并覆盖原新增编辑/引用保护拒绝/删除/5 viewport/长名等；npm build通过。输出 `artifacts/test-runs/20261223-v4-d30-label-usage/`。
+- **未完成**：D30 其余冲突提示/紧凑表单/实际缩放视觉待；矩阵30改部分本地不闭项；保持42.24.614，未推送/凭据。继续其他D/E。
+
 ## 2026-12-23 · V4 D32：母模型安全校验二次确认结构化（保持42.24.614）
 
 - **实际改动**：`TrainingEnvironments.vue`导入 h，`verifyAsset`的 ElMessageBox.confirm消息改VNode四段：模型/来源/动作/风险，标题“确认母模型安全校验”，confirm文案“开始安全校验”、cancel“取消”；校验请求代码与资格结论未改。
