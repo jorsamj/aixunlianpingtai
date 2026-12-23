@@ -1,5 +1,11 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 D40：平台对接平台配置刷新失败陈旧快照标识（2026-12-23，保持42.24.614）
+
+- **发现差异**：已有成功平台config后“刷新对接配置”失败，旧配置/凭据事实仍显示，仅有读取错误没有标明快照陈旧。现在 `platformUpdated` 记录成功时间并显示role=status“当前显示上次成功读取的平台对接配置（时间）；本次刷新失败，配置可能不是最新”；恢复200清除。未改接口、平台凭据、同步/发布/日志/诊断/映射Owner。
+- **真实Chrome**：在首条平台对接测试加入动态503→恢复200验证，整份 `native-platform-integration.spec.ts` **3 passed（14.5s）**，首条 `platform integration is grouped` **1 passed（10.0s）**；`npm run build --prefix frontend`通过；证据 `artifacts/test-runs/20261223-v4-d40-platform-stale/`；提交 `75b20c764`。
+- **尚未核实**：publish/日志/权重/对账的同类陈旧提示、真实新畅联/外部平台、独立视觉与缩放；未推送。
+
 ## V4 D37 续：提示词模板列表刷新失败陈旧快照标识（2026-12-23，保持42.24.614）
 
 - **一致/新增**：未改模板API/权限/保存与重试合同。父组件成功读取记 `promptsUpdated` 并传 updated；`AiPromptSettings.vue` 在 `loadError&&prompts.length` 显示 role=status陈旧提示，明示上次成功时间/本次刷新失败/可能不是最新。保存成功触发刷新503后旧模板仍保留、错误和提示可见；点重试成功清错误/提示、新模板行出现。

@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 D40 平台对接：已有平台配置刷新失败时明示陈旧快照（保持42.24.614）
+
+- **实际缺口**：`PlatformIntegration.vue` 用共享 `reads.run('platform')` 读取平台配置；已有成功 `config` 后，用户点“刷新对接配置”若失败，旧配置、对接状态/凭据事实和旧 `configurationFacts` 仍会显示，错误虽出现但未明确旧配置是上次成功快照。
+- **最小修复**：新增 `platformUpdated` 成功读取时间；仅当 `reads.errors.platform && config` 时在顶部显示 role=status `.platform-load-stale`：“当前显示上次成功读取的平台对接配置（时间）；本次刷新失败，配置可能不是最新”。失败时旧内容保留；成功刷新时原 `useReadScope` 在新 run 开始清错、成功后更新时间，陈旧条自动消失。未改平台配置/凭据、发布、日志、同步和历史数据合同。
+- **真实Chrome验证**：`native-platform-integration.spec.ts` 扩展首条用例（在该测试末尾通过真实“连接配置→刷新对接配置”）：`PlatformIntegration is grouped...` **1 passed（10.0s）**，503刷新后旧配置文本“新畅联”仍在且陈旧role=status出现；恢复200后陈旧条0且旧配置仍可读。整套 `native-platform-integration.spec.ts` **3 passed（14.5s）**（并覆盖自动同步/发布开关回滚、映射编辑合同）。`npm run build --prefix frontend`通过。证据 `artifacts/test-runs/20261223-v4-d40-platform-stale/final/`、`.../full/`；提交 `75b20c764`。
+- **边界**：仅测平台 config 读取；publish映射、日志/权重/对账陈旧状态未补同类提示；隔离 Chrome夹具、无真实外部平台/独立视觉/缩放；D40整项不关闭，未推送/CI未验。
+
 ## 2026-12-23 · V4 D37 续：提示词模板刷新失败也标识旧快照并恢复清除（保持42.24.614）
 
 - **补口**：`AiConfiguration.vue` 成功读取提示词模板后记录 `promptsUpdated` 并传给 `AiPromptSettings`；模板组件新增 `updated` prop 与 `loadError && prompts.length` 的 role=status `.prompt-load-stale`：显示“当前显示上次成功读取的提示词模板（时间）；本次刷新失败，列表可能不是最新”。原有 `loadError` alert/重试按钮保留；重试成功清error/陈旧提示并写入新列表。模型列表不变。

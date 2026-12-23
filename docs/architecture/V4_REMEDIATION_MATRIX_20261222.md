@@ -101,7 +101,7 @@
 | 35 | 整行切厂商 | PENDING（D） |
 | 37 | AI 辅助配置 | **D37本地定向通过/视觉待验（模型+提示词列表陈旧状态均已补）**：视觉模型列表已有行时失败保留并新增role=status陈旧提示，成功恢复清；提示词模板在保存后刷新503时也保留旧行并显示陈旧提示/原读取错误，重试后新模板替换且提示清除。真实Chrome `app-shell.spec.ts --grep "AI configuration marks retained visual model rows stale"` **1 passed（6.8s）**（含模型+提示词）；`npm run build --prefix frontend`通过；证据 `artifacts/test-runs/20261223-v4-d37-ai-config-stale/final/`、`...-prompt-stale/final3/`；提交 `e31f76b7b`、`a5f9458c3`。其余D37链路/独立视觉/缩放未验，整项不关闭。 |
 | 38 | 存储管理 | **D38本地定向通过/视觉待验（范围限来源列表刷新）**：读取失败从共享操作错误分离到 readError，成功重读清旧读错并更新成功时间；旧sources保留时新增role=status陈旧提示。真实Chrome `app-shell` 新用例 **1 passed（4.3s）** + `storage-import` rescan回归 **1 passed（4.5s）**；构建通过；证据 `artifacts/test-runs/20261223-v4-d38-storage-stale/`；提交 `1b712d69d`。其他存储分区/真实导入重扫/视觉未验，整项不关闭。 |
-| 40 | 平台对接 | PENDING（D） |
+| 40 | 平台对接 | **D40本地定向通过/视觉待验（范围限平台配置刷新）**：保留旧config时新增role=status陈旧提示（上次成功时间+本次刷新失败+可能不是最新），恢复200后自动清除；原同步/发布/日志/权重/诊断/映射编辑不变。真实Chrome首条分组用例扩展 **1 passed（10.0s）**、整套 `native-platform-integration.spec.ts` **3 passed（14.5s）**；构建通过；证据 `artifacts/test-runs/20261223-v4-d40-platform-stale/`；提交 `75b20c764`。其他publish/日志等陈旧提示、真实外部平台与独立视觉未验，整项不关闭。 |
 | 41.1 | 精致、好用 | PENDING（全局独立记录） |
 | 41.2 | 按钮体系 | PENDING（全局独立记录） |
 | 41.3 | 留白 | PENDING（全局独立记录） |
