@@ -1071,8 +1071,9 @@ test('algorithm detail dialog survives interrupted transitions and Esc closes on
 
 test('AI configuration marks retained visual model rows stale after refresh failure and clears them on recovery',async({page},info)=>{
  await assets(page);
- let readModels=0,fail=false,promptReads=0,failPrompts=false,promptSaved=false,capacityChecks=0,failCapacity=false,holdNextModel=false;
+ let readModels=0,fail=false,promptReads=0,failPrompts=false,promptSaved=false,capacityChecks=0,failCapacity=false,holdNextModel=false,holdPromptRetry=false,promptHeld=false;
  let releaseHeldModel:(()=>void)|undefined;
+ let releasePromptRetry:(()=>void)|undefined;
  let current={id:'cfg-stale',name:'上次成功的视觉配置',model_name:'vision-test-1',provider_adapter:'local_openai',provider_type:'local_openai',enabled:true,
   default_for_annotation:false,base_url:'http://127.0.0.1:8000/v1',detect_url:'http://127.0.0.1:8000/v1',has_api_key:true,
   last_test:{status:'protocol_passed',checked_at:'2026-12-22T01:00:00Z'},coordinate_validation:{status:'verified'}};
@@ -1097,6 +1098,7 @@ test('AI configuration marks retained visual model rows stale after refresh fail
    }
    promptReads++;
    if(failPrompts)return route.fulfill({status:503,json:{message:'提示词模板暂不可用'}});
+   if(holdPromptRetry){holdPromptRetry=false;promptHeld=true;await new Promise<void>(resolve=>{releasePromptRetry=resolve})}
    return route.fulfill({json:{items:promptSaved?[prompt,{...prompt,id:'tpl-new',name:'新保存模板',version:2,version_id:'v2'}]:[prompt]}});
   }
   if(path==='/api/v35/model-configs/cfg-stale/capacity-check'){
@@ -1145,10 +1147,20 @@ test('AI configuration marks retained visual model rows stale after refresh fail
  await expect(promptStale).toContainText('本次刷新失败，列表可能不是最新');
  await expect(promptPanel.getByText('上次成功模板',{exact:true})).toBeVisible();
  failPrompts=false;
- await promptPanel.getByRole('button',{name:'重试',exact:true}).click();
+ const retryPrompts=promptPanel.getByRole('button',{name:'重试',exact:true});
+ const beforeRetryLoading=await retryPrompts.boundingBox();
+ holdPromptRetry=true;
+ await retryPrompts.click();
+ await expect(retryPrompts).toHaveClass(/is-loading/);
+ await expect(retryPrompts).toBeDisabled();
+ const duringRetryLoading=await retryPrompts.boundingBox();
+ expect(beforeRetryLoading&&duringRetryLoading&&Math.abs(duringRetryLoading.width-beforeRetryLoading.width)).toBeLessThanOrEqual(1);
+ await expect.poll(()=>promptHeld).toBe(true);
+ releasePromptRetry?.();
  await expect(promptPanel.getByText('新保存模板',{exact:true})).toBeVisible();
  await expect(promptStale).toHaveCount(0);
  await expect(promptError).toHaveCount(0);
+ await expect(promptPanel.getByRole('button',{name:'重试',exact:true})).toHaveCount(0);
  expect(promptReads).toBe(3);
  await modelPanel.getByRole('button',{name:'测试与诊断',exact:true}).click();
  const diagnosticDialog=page.getByRole('dialog',{name:/模型测试与诊断/});

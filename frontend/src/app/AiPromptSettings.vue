@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref } from 'vue';
+import { Refresh } from '@element-plus/icons-vue';
 import { renderAiPrompt } from '../api/ai-annotation-create';
 import { deletePrompt, savePrompt, type ModelConfig, type PromptConfig, type PromptSettings } from '../api/ai-configuration';
 
@@ -96,7 +97,7 @@ onBeforeUnmount(() => controller.abort());
       <h2>通用提示词模板</h2>
       <el-button :disabled="loading || busy" @click="edit()">新增模板</el-button>
     </header>
-    <p v-if="loadError" role="alert">{{ loadError }} <el-button @click="emit('retry')">重试</el-button></p>
+    <p v-if="loadError" role="alert">{{ loadError }} <el-button :icon="Refresh" :loading="loading" @click="emit('retry')">重试</el-button></p>
     <p v-if="loadError&&prompts.length" class="prompt-load-stale" role="status">当前显示上次成功读取的提示词模板（{{updated||'读取时间未提供'}}）；本次刷新失败，列表可能不是最新。</p>
     <p v-if="!open && error" role="alert">{{ error }}</p>
     <p v-if="status" role="status">{{ status }}</p>

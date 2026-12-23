@@ -154,10 +154,10 @@ async function reloadModels() {
 }
 async function reloadPrompts() {
   loadingPrompts.value = true;
-  promptLoadError.value = '';
   try {
     prompts.value = (await readPrompts(controller.signal)).items;
     promptsUpdated.value = new Date().toLocaleTimeString('zh-CN', {hour12:false});
+    promptLoadError.value = '';
   } catch {
     if (!controller.signal.aborted) promptLoadError.value = '提示词模板读取失败，请重试。';
   } finally {
