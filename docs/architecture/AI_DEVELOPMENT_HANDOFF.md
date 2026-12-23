@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 D29 自动清洗：删除回执状态中文化（保持42.24.614）
+
+- **实际改动**：`NativeCleaning.vue`新增 `removalStatusLabel` 只读展示 helper/映射（QUEUED/RUNNING/SUCCEEDED/COMPLETED/PARTIAL_SUCCESS/FAILED/CANCELLED→排队中/执行中/已完成/已完成/部分成功/失败/已取消），删除状态 span title保留原始 status；数值/身份/未知处理未改。
+- **验证**：`npm run build --prefix frontend`通过；真实Chrome复跑 `native-cleaning.spec.mjs` **2 passed（7.6s）**（跨页排除范围、剔除先登记/其余确认只传排除），证据 `artifacts/test-runs/20261223-v4-d29-cleaning-status/`。此定向未实际命中删除回执状态渲染，需后续补专证；不升版。
+- **边界**：仅状态文案中文化，不声称D29精修完成；版本42.24.614，未推送/凭据。
+
 ## 2026-12-23 · V4 D29 自动清洗：既有基线复核，精修未完成（保持42.24.614）
 
 - **仅基线**：真实Chrome复跑 `frontend/tests/native-cleaning.spec.mjs` 2条现成用例，**2 passed（7.7s）**：跨页全选手动排除在预检和创建范围一致；剔除先登记原删除计划，其余确认仅传排除项。证据 `artifacts/test-runs/20261223-v4-d29-cleaning-audit/`。本轮无产品改动；矩阵29从PENDING改为“原Owner/基线定向通过，精修未完成”，不把既有测试冒充29整项完成。下一继续范围/回执视觉、其他D/E。
