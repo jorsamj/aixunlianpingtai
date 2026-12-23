@@ -704,11 +704,11 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
      <el-table-column prop="framework" label="框架" min-width="90"/>
      <el-table-column label="操作" min-width="320" align="right" header-align="right"><template #default="{row}">
       <div class="algorithm-version-actions">
-       <el-button class="workspace-action-soft" @click="versionDetail(row.id)">详情</el-button>
+       <el-button class="workspace-action-secondary" @click="versionDetail(row.id)">详情</el-button>
        <el-button class="workspace-action-soft" @click="openVersionReport(row.id)">训练报告</el-button>
-       <el-button class="workspace-action-soft" @click="openConversions(row.id)">转换</el-button>
+       <el-button class="workspace-action-secondary" @click="openConversions(row.id)">转换</el-button>
        <el-tooltip :disabled="canOpenDeliveryFor(row)" content="当前版本没有可交付的模型产物" placement="top">
-        <span><el-button class="workspace-action-soft" :disabled="!canOpenDeliveryFor(row)"
+        <span><el-button class="workspace-action-secondary" :disabled="!canOpenDeliveryFor(row)"
          @click="openDelivery(row.id)">模型交付</el-button></span>
        </el-tooltip>
        <OverflowActionMenu :label="`版本操作：${row.version_name||row.id}`">

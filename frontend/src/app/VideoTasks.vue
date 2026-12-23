@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {computed, onMounted, onUnmounted, reactive, ref} from 'vue';
+import {Refresh} from '@element-plus/icons-vue';
 import {isActiveVideoTask, videoTaskFormValues} from '../../../static/modules/video-tasks.js';
 import {videoCreationRequestId, videoFileFingerprint, videoTasks, type VideoResultMaterial, type VideoRecovery, type VideoTask} from '../api/video-tasks';
 import {readWorkspaceSession,useWorkspace,workspaceActorKey} from './main';
@@ -337,7 +338,7 @@ async function stop(task: VideoTask) {
       <el-button type="primary" :disabled="uncertain" @click="openCreate">创建切帧任务</el-button>
     </header>
     <div class="page-toolbar">
-      <div><el-button class="workspace-action-ghost" @click="refresh()">刷新任务</el-button>
+      <div><el-button class="workspace-action-ghost" :icon="Refresh" :loading="loading" @click="refresh()">刷新任务</el-button>
         <router-link :to="{name:'materials', params:{projectId}}">查看素材库</router-link>
       </div>
     </div>

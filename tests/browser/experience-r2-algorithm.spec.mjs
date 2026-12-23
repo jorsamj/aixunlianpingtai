@@ -80,6 +80,10 @@ test('R2 algorithm library: version list, persistent conversion and shared sync 
   for (const label of ['详情', '训练报告', '转换', '模型交付']) {
     await expect(rows.first().getByRole('button', {name: label, exact: true})).toBeVisible();
   }
+  await expect(rows.first().getByRole('button', {name: '训练报告', exact: true})).toHaveClass(/workspace-action-soft/);
+  for (const label of ['详情', '转换', '模型交付']) {
+    await expect(rows.first().getByRole('button', {name: label, exact: true})).toHaveClass(/workspace-action-secondary/);
+  }
   const operationHeader=detail.locator('.el-table__header th').last();
   await expect(operationHeader).toContainText('操作');
   expect(await operationHeader.evaluate(el=>getComputedStyle(el).textAlign)).toBe('right');

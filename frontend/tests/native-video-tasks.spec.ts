@@ -59,6 +59,9 @@ test(`native video tasks recover ${alreadyAccepted ? 'an accepted' : 'an unregis
   await expect(videoHeading.getByRole('button',{name:'创建切帧任务',exact:true})).toBeVisible();
   await expect(page.locator('#workspace-page-actions .el-button')).toHaveCount(0);
   await expect(page.getByRole('heading',{name:'视频切帧',exact:true})).toHaveCount(1);
+  const refreshVideo=page.locator('.video-workspace .page-toolbar').getByRole('button',{name:'刷新任务',exact:true});
+  await expect(refreshVideo).toBeVisible();
+  await expect(refreshVideo.locator('.el-icon')).toHaveCount(1);
   if(!alreadyAccepted)await page.screenshot({path:info.outputPath('ux-video-local-heading-1440x900.png'),animations:'disabled'});
   await expect(page.getByText('暂无切帧任务')).toBeVisible();
   await page.getByRole('button', {name: '创建切帧任务', exact: true}).click();
