@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 D30 续：标签编辑器编码校验贴字段（保持42.24.614）
+
+- **实际改动**：`LabelEditor.vue` codeError+aria-invalid/aria-describedby到帮助/错误，错误 small role=alert贴在编码字段下；原服务端error alert与保存/unknown/核对路径未改，save仍按valid禁用。
+- **验证**：真实Chrome label-management catalog **1 passed（8.6s）**，新增无效9开头→aria-invalid=true、字段错误显示、保存disabled；合法helmet→aria-invalid=false、错误0并完成原全流程；npx build通过。证据 `artifacts/test-runs/20261223-v4-d30-label-field/`。
+- **未核实**：服务端重名冲突贴字段未做、间距/zoom/视觉待；保持42.24.614不推送/凭据。
+
 ## 2026-12-23 · V4 D30 部分：标签目录“使用状态”真值列（保持42.24.614）
 
 - **实际改动**：`Labels.vue`新增 usageState(row) +“使用状态”列，usageReady=false为“引用未读取”，读取后受引用→“使用中”、0→“未使用”、缺引用字段→“未提供”；原引用数/各动作保留。CSS pill中性与primary-soft。

@@ -43,7 +43,7 @@
 | 26 | 刷新按钮 | **部分实现/本地定向/视觉与全站待验**：总览5区同范围忙时直接return单飞，真实Chrome 1 passed（4.5s）显示snapshot初始1→双click只到2非3，disabled→enabled；Density segment控件选中态与素材真实refresh有回归。其余页局部刷新、图标/可访问名称/失败恢复统一与视觉未全量验，保持未闭合。 |
 | 28 | AI 创建 | PENDING（D） |
 | 29 | 自动清洗 | PENDING（D） |
-| 30 | 标签管理 | **部分落地/本地定向/视觉与表单项待验**：标签目录新增真实“使用状态”列（引用未读取/使用中/未使用/未提供），严格区分usageReady=false不冒充零引用，保留原引用素材/框数与所有写/删除/引用保护动作；真实Chrome label-management catalog **1 passed（7.8s）**，新增未读→读取统计→状态断言，原多视口、新增/编辑、拒绝仍有引用、删除、长名等继续通过。未完成紧凑表单冲突字段/全面视觉/真实zoom。 |
+| 30 | 标签管理 | **部分落地/本地定向/视觉与服务端冲突提示待验**：标签目录新增真实“使用状态”列（引用未读取/使用中/未使用/未提供），严格区分usageReady=false不冒充零引用，保留原引用素材/框数与所有写/删除/引用保护动作；`LabelEditor.vue`编码非法时字段下role=alert具体说明并aria-invalid/aria-describedby、保存禁用，合法清错。真实Chrome label-management catalog两次定向均通过（8.6s最新）：未读→读取统计→状态、非法→合法、原多视口、新增/编辑、拒绝仍有引用、删除、长名均过。尚未做服务端重名冲突定位/紧凑间距/全面视觉/真实zoom。 |
 | 31 | 算力与节点 | PENDING（D） |
 | 32 | 母模型安全二次弹窗 | **本地定向通过/视觉与关闭路径待验**：`TrainingEnvironments.vue`安全校验二次确认改为结构化VNode，交代模型/来源/动作/风险并明确“开始安全校验/取消”；真实Chrome新增用例1 passed（5.6s），取消0 POST/按钮恢复、确认verify POST恰1且只显示受理或回执，原7用例回归7 passed（17.9s）；未声称独立UI验收或硬件。 |
 | 33 | 节点和安装 | PENDING（D） |
