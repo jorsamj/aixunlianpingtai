@@ -3,7 +3,7 @@ import { onBeforeUnmount, ref } from 'vue';
 import { renderAiPrompt } from '../api/ai-annotation-create';
 import { deletePrompt, savePrompt, type ModelConfig, type PromptConfig, type PromptSettings } from '../api/ai-configuration';
 
-const props = defineProps<{ models: ModelConfig[]; prompts: PromptConfig[]; loading: boolean; loadError: string }>();
+const props = defineProps<{ models: ModelConfig[]; prompts: PromptConfig[]; loading: boolean; loadError: string; updated?: string }>();
 const emit = defineEmits<{ refresh: []; retry: [] }>();
 const open = ref(false);
 const id = ref('');
@@ -97,6 +97,7 @@ onBeforeUnmount(() => controller.abort());
       <el-button :disabled="loading || busy" @click="edit()">新增模板</el-button>
     </header>
     <p v-if="loadError" role="alert">{{ loadError }} <el-button @click="emit('retry')">重试</el-button></p>
+    <p v-if="loadError&&prompts.length" class="prompt-load-stale" role="status">当前显示上次成功读取的提示词模板（{{updated||'读取时间未提供'}}）；本次刷新失败，列表可能不是最新。</p>
     <p v-if="!open && error" role="alert">{{ error }}</p>
     <p v-if="status" role="status">{{ status }}</p>
     <el-table v-loading="loading" :data="prompts" empty-text="暂无提示词模板" aria-label="通用提示词模板列表">
@@ -177,4 +178,5 @@ onBeforeUnmount(() => controller.abort());
 .full { grid-column: 1 / -1; }
 .ai-prompt pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 260px; overflow: auto; }
 .prompt-version-id { display: block; color: var(--workspace-muted, #71717a); font-size: 11px; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.prompt-load-stale { margin: 0 0 10px; color: var(--ui-danger); font-size: 12px; line-height: 1.6; }
 </style>

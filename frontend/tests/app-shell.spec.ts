@@ -1071,7 +1071,7 @@ test('algorithm detail dialog survives interrupted transitions and Esc closes on
 
 test('AI configuration marks retained visual model rows stale after refresh failure and clears them on recovery',async({page})=>{
  await assets(page);
- let readModels=0,fail=false;
+ let readModels=0,fail=false,promptReads=0,failPrompts=false,promptSaved=false;
  let current={id:'cfg-stale',name:'上次成功的视觉配置',model_name:'vision-test-1',provider_adapter:'local_openai',provider_type:'local_openai',enabled:true,
   default_for_annotation:false,base_url:'http://127.0.0.1:8000/v1',detect_url:'http://127.0.0.1:8000/v1',has_api_key:true,
   last_test:{status:'protocol_passed',checked_at:'2026-12-22T01:00:00Z'},coordinate_validation:{status:'verified'}};
@@ -1085,7 +1085,15 @@ test('AI configuration marks retained visual model rows stale after refresh fail
    readModels++;
    return fail?route.fulfill({status:503,json:{message:'模型配置暂不可用'}}):route.fulfill({json:{items:[current]}});
   }
-  if(path==='/api/v35/prompt-templates')return route.fulfill({json:{items:[prompt]}});
+  if(path==='/api/v35/prompt-templates'){
+   if(route.request().method()==='POST'){
+    promptSaved=true;
+    return route.fulfill({json:{...prompt,id:'tpl-new',name:'新保存模板',version:2,version_id:'v2'}});
+   }
+   promptReads++;
+   if(failPrompts)return route.fulfill({status:503,json:{message:'提示词模板暂不可用'}});
+   return route.fulfill({json:{items:promptSaved?[prompt,{...prompt,id:'tpl-new',name:'新保存模板',version:2,version_id:'v2'}]:[prompt]}});
+  }
   return route.fulfill({status:404,json:{detail:'unhandled fixture request '+path}});
  });
  await page.goto('/app/#/projects/p/ai-configuration');
@@ -1109,6 +1117,24 @@ test('AI configuration marks retained visual model rows stale after refresh fail
  await expect(stale).toHaveCount(0);
  await expect(modelPanel.getByText('模型配置读取失败，请重试。',{exact:true})).toHaveCount(0);
  expect(readModels).toBe(3);
+ const promptPanel=page.locator('.ai-prompt');
+ failPrompts=true;
+ await promptPanel.getByRole('button',{name:'新增模板',exact:true}).click();
+ const promptDialog=page.getByRole('dialog',{name:'新增模型标注模板',exact:true});
+ await promptDialog.getByRole('textbox',{name:/模板名称/}).fill('新保存模板');
+ await promptDialog.getByRole('button',{name:'保存模板',exact:true}).click();
+ const promptError=promptPanel.getByRole('alert').filter({hasText:'提示词模板读取失败，请重试。'});
+ await expect(promptError).toBeVisible();
+ const promptStale=promptPanel.locator('.prompt-load-stale');
+ await expect(promptStale).toContainText('当前显示上次成功读取的提示词模板');
+ await expect(promptStale).toContainText('本次刷新失败，列表可能不是最新');
+ await expect(promptPanel.getByText('上次成功模板',{exact:true})).toBeVisible();
+ failPrompts=false;
+ await promptPanel.getByRole('button',{name:'重试',exact:true}).click();
+ await expect(promptPanel.getByText('新保存模板',{exact:true})).toBeVisible();
+ await expect(promptStale).toHaveCount(0);
+ await expect(promptError).toHaveCount(0);
+ expect(promptReads).toBe(3);
 });
 
 test('storage management marks retained sources stale on failed refresh and clears the read error after recovery',async({page})=>{

@@ -16,6 +16,7 @@ const loadingPrompts = ref(true);
 const modelLoadError = ref('');
 const modelsUpdated = ref('');
 const promptLoadError = ref('');
+const promptsUpdated = ref('');
 const modelError = ref('');
 const modelNotice = ref('');
 const modelWriteUnconfirmed = ref(false);
@@ -155,6 +156,7 @@ async function reloadPrompts() {
   promptLoadError.value = '';
   try {
     prompts.value = (await readPrompts(controller.signal)).items;
+    promptsUpdated.value = new Date().toLocaleTimeString('zh-CN', {hour12:false});
   } catch {
     if (!controller.signal.aborted) promptLoadError.value = '提示词模板读取失败，请重试。';
   } finally {
@@ -329,7 +331,7 @@ onBeforeUnmount(() => controller.abort());
         </el-table-column>
       </el-table>
     </section>
-    <AiPromptSettings :models="models" :prompts="prompts" :loading="loadingPrompts" :load-error="promptLoadError" @refresh="reloadPrompts" @retry="reloadPrompts" />
+    <AiPromptSettings :models="models" :prompts="prompts" :loading="loadingPrompts" :load-error="promptLoadError" :updated="promptsUpdated" @refresh="reloadPrompts" @retry="reloadPrompts" />
 
     <el-dialog v-model="editOpen" :title="editId ? '编辑视觉模型配置' : '新增视觉模型配置'" width="min(800px, 95vw)" :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving" destroy-on-close @closed="keyInput = ''">
       <el-form label-position="top" class="settings-form" :disabled="saving" @submit.prevent="save">
