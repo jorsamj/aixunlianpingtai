@@ -668,7 +668,21 @@ for(const zoom of [1.25,1.5]){
         const footer=document.querySelector('.training-tasks > footer') as HTMLElement;
         const headers=Array.from(table.querySelectorAll('.el-table__header-wrapper th')).map(node=>{
           const cell=node.querySelector('.cell') as HTMLElement;
-          return {text:(node as HTMLElement).innerText.trim(),clientHeight:cell.clientHeight,scrollHeight:cell.scrollHeight,whiteSpace:getComputedStyle(cell).whiteSpace};
+          return {text:(node as HTMLElement).innerText.trim(),rect:rect(node),clientHeight:cell.clientHeight,scrollHeight:cell.scrollHeight,whiteSpace:getComputedStyle(cell).whiteSpace};
+        });
+        const cells=Array.from(rows[0].querySelectorAll('td'));
+        const elapsed=headers.findIndex(header=>header.text==='耗时');
+        const elapsedCell=cells[elapsed],elapsedSpan=elapsedCell.querySelector('span')||elapsedCell;
+        const elapsedInner=elapsedCell.querySelector('.cell') as HTMLElement;
+        const elapsedRect=elapsedSpan.getBoundingClientRect(),innerRect=elapsedInner.getBoundingClientRect();
+        const columns=[{label:'耗时',textLeft:elapsedRect.left,textRight:elapsedRect.right,text:elapsedCell.textContent?.trim()||'',
+          innerLeft:innerRect.left,innerRight:innerRect.right,innerWidth:innerRect.width,innerClass:elapsedInner.className,
+          innerOverflow:getComputedStyle(elapsedInner).overflow,innerTextOverflow:getComputedStyle(elapsedInner).textOverflow,
+          innerWhiteSpace:getComputedStyle(elapsedInner).whiteSpace,title:elapsedSpan.getAttribute('title')}];
+        const columnLayouts=['算法 / 任务','状态','进度 / 阶段'].map(label=>{
+          const index=headers.findIndex(header=>header.text===label),td=cells[index],inner=td.querySelector('.cell') as HTMLElement;
+          return {label,clientWidth:inner.clientWidth,scrollWidth:inner.scrollWidth,text:(td as HTMLElement).innerText.replace(/\s+/g,' ').trim(),
+            rect:rect(inner)};
         });
         return {
           viewport:{width:innerWidth,height:innerHeight,dpr:devicePixelRatio},
@@ -680,9 +694,10 @@ for(const zoom of [1.25,1.5]){
           hitDebug:{tag:hitNode?.tagName||null,className:hitNode?.className||null,aria:hitNode?.getAttribute('aria-label')||null,
             center:{x:moreBox.left+moreBox.width/2,y:moreBox.top+moreBox.height/2},more:rect(more)},
           footer:{rect:rect(footer),position:getComputedStyle(footer).position},
-          headers,rowHeights:rows.map(row=>(row as HTMLElement).getBoundingClientRect().height),
+          headers,columns,columnLayouts,rowHeights:rows.map(row=>(row as HTMLElement).getBoundingClientRect().height),
         };
       });
+      writeFileSync(info.outputPath(`training-task-fields-${Math.round(zoom*100)}pct-initial.json`),JSON.stringify(initial,null,2));
       expect(initial.viewport.dpr).toBe(zoom);
       expect(Math.abs(initial.viewport.width-1280/zoom)).toBeLessThan(1);
       expect(initial.viewport.height).toBe(Math.round(720/zoom));
@@ -690,6 +705,14 @@ for(const zoom of [1.25,1.5]){
       expect(initial.wrap.scrollWidth-initial.wrap.clientWidth).toBeGreaterThan(0);
       expect(initial.headers.every(header=>header.scrollHeight<=header.clientHeight+1)).toBe(true);
       expect(initial.headers.every(header=>header.whiteSpace==='nowrap')).toBe(true);
+      for(const layout of initial.columnLayouts)expect(layout.scrollWidth,JSON.stringify(layout)).toBeLessThanOrEqual(layout.clientWidth+1);
+      const initialElapsed=initial.columns[0];
+      expect(initialElapsed.textLeft).toBeGreaterThanOrEqual(initial.table.left-1);
+      expect(initialElapsed.innerRight).toBeLessThanOrEqual(initial.actionCell.left-1);
+      expect(initialElapsed.innerTextOverflow).toBe('ellipsis');
+      expect(initialElapsed.innerWhiteSpace).toBe('nowrap');
+      expect(initialElapsed.title).toContain(initialElapsed.text);
+      expect(initialElapsed.title).toContain('自然经过时间');
       expect(initial.actionButtons).toHaveLength(2);
       expect(initial.actionButtons.every(button=>button.rect.left>=initial.actionGroup.left-1&&button.rect.right<=initial.actionGroup.right+1)).toBe(true);
       expect(initial.actionGroup.right).toBeLessThanOrEqual(initial.actionCell.right-11);

@@ -88,13 +88,16 @@ const algorithmFilter=ref('');
 const priorityFilter=ref('');
 const narrowTable=ref(false);
 const compactTable=ref(false);
+const tightTable=ref(false);
 const tableViewport=window.matchMedia('(max-width: 1100px)');
 const compactTableViewport=window.matchMedia('(max-width: 1500px)');
-function syncTableViewport(){narrowTable.value=tableViewport.matches;compactTable.value=compactTableViewport.matches;}
+const tightTableViewport=window.matchMedia('(max-width: 900px)');
+function syncTableViewport(){narrowTable.value=tableViewport.matches;compactTable.value=compactTableViewport.matches;tightTable.value=tightTableViewport.matches;}
 syncTableViewport();
 tableViewport.addEventListener('change',syncTableViewport);
 compactTableViewport.addEventListener('change',syncTableViewport);
-onBeforeUnmount(()=>{tableViewport.removeEventListener('change',syncTableViewport);compactTableViewport.removeEventListener('change',syncTableViewport)});
+tightTableViewport.addEventListener('change',syncTableViewport);
+onBeforeUnmount(()=>{tableViewport.removeEventListener('change',syncTableViewport);compactTableViewport.removeEventListener('change',syncTableViewport);tightTableViewport.removeEventListener('change',syncTableViewport)});
 const groups=[['all','全部'],['running','进行中'],['queued','排队中'],['completed','已完成'],['failed','失败'],['stopped','已停止']] as const;
 const groupCounts=computed(()=>!reads.errors.tasks?page.value?.counts:null);
 const algorithmOptions=computed(()=>Object.entries(page.value?.algorithms||{}).sort((a,b)=>a[1].localeCompare(b[1],'zh-CN')));
@@ -995,12 +998,12 @@ async function deleteTask(){
     :disabled="row.legacy_only||!hasLifecycleAction(row)||actionBlocked||reads.busy.tasks||!!reads.errors.tasks"
     @change="(value:unknown)=>selectLifecycle(row,!!value)"/></template>
 </el-table-column>
-<el-table-column v-else type="selection" width="44" :selectable="(row:TrainingTask)=>!reads.busy.tasks&&!reads.errors.tasks&&!actionBlocked&&deletableRow(row)"/><el-table-column label="算法 / 任务" :min-width="narrowTable?130:180">
+<el-table-column v-else type="selection" width="44" :selectable="(row:TrainingTask)=>!reads.busy.tasks&&!reads.errors.tasks&&!actionBlocked&&deletableRow(row)"/><el-table-column label="算法 / 任务" :min-width="narrowTable?(tightTable?108:118):180">
   <template #default="{row}">
     <strong class="task-list-name" :title="row.algorithm_name||row.algorithm_id">{{row.algorithm_name||row.algorithm_id||'—'}}</strong>
     <small v-if="row.task_name||row.version_id" class="task-version" :title="row.task_name||row.version_id">{{row.task_name||row.version_id}}</small>
   </template>
-</el-table-column><el-table-column label="状态" min-width="100"><template #default="{row}"><TaskStatusTag :status="row.status"/></template></el-table-column><el-table-column v-if="!narrowTable" prop="task_id" label="任务 ID" min-width="146" show-overflow-tooltip/><el-table-column v-if="!compactTable" label="类型" min-width="88"><template #default="{row}">{{ kinds[row.kind]||row.kind }}</template></el-table-column><el-table-column v-if="!compactTable" label="优先级" width="80"><template #default="{row}">{{row.queue_priority??'—'}}</template></el-table-column><el-table-column label="进度 / 阶段" min-width="150"><template #default="{row}">{{row.progress_percent==null?'未提供':row.progress_percent+'%'}} · {{rowPhase(row)||'—'}}<small v-if="row.error" class="task-error">{{taskTableIssue(row)}}</small></template></el-table-column><el-table-column v-if="!compactTable" label="运行设备" min-width="105" show-overflow-tooltip><template #default="{row}">{{row.worker_id||row.resource_key||'未提供'}}</template></el-table-column><el-table-column label="耗时" min-width="118" show-overflow-tooltip><template #default="{row}"><span :title="elapsedHint(row)">{{elapsed(row)}}</span></template></el-table-column><el-table-column label="预计剩余" min-width="150" show-overflow-tooltip><template #default="{row}"><span :title="eta(row)">{{etaCell(row)}}</span></template></el-table-column><el-table-column v-if="!compactTable" prop="created_at" label="创建时间" min-width="170" show-overflow-tooltip/><el-table-column label="操作" :width="narrowTable?104:112" fixed="right">
+</el-table-column><el-table-column label="状态" :min-width="narrowTable?90:100"><template #default="{row}"><TaskStatusTag :status="row.status"/></template></el-table-column><el-table-column v-if="!narrowTable" prop="task_id" label="任务 ID" min-width="146" show-overflow-tooltip/><el-table-column v-if="!compactTable" label="类型" min-width="88"><template #default="{row}">{{ kinds[row.kind]||row.kind }}</template></el-table-column><el-table-column v-if="!compactTable" label="优先级" width="80"><template #default="{row}">{{row.queue_priority??'—'}}</template></el-table-column><el-table-column label="进度 / 阶段" :min-width="narrowTable?(tightTable?126:140):150"><template #default="{row}">{{row.progress_percent==null?'未提供':row.progress_percent+'%'}} · {{rowPhase(row)||'—'}}<small v-if="row.error" class="task-error">{{taskTableIssue(row)}}</small></template></el-table-column><el-table-column v-if="!compactTable" label="运行设备" min-width="105" show-overflow-tooltip><template #default="{row}">{{row.worker_id||row.resource_key||'未提供'}}</template></el-table-column><el-table-column label="耗时" min-width="118" show-overflow-tooltip><template #default="{row}"><span :title="`${elapsed(row)} · ${elapsedHint(row)}`">{{elapsed(row)}}</span></template></el-table-column><el-table-column label="预计剩余" min-width="150" show-overflow-tooltip><template #default="{row}"><span :title="eta(row)">{{etaCell(row)}}</span></template></el-table-column><el-table-column v-if="!compactTable" prop="created_at" label="创建时间" min-width="170" show-overflow-tooltip/><el-table-column label="操作" :width="narrowTable?104:112" fixed="right">
   <template #default="{row}">
     <div class="task-row-actions">
       <el-button link type="primary" @click="open(row.task_id)">详情</el-button>
