@@ -3,6 +3,11 @@
 - 分支：`feature/external-algorithm-publishing`；开工 HEAD `0c484f26018bee21e73653710b7ca5986e06c2f4`；当前有效版本 `42.24.614`（保持本轮返修不重复升版）。
 - 状态说明：`IMPLEMENTED` 仅代码落地；`LOCALLY_VERIFIED` 仅当前隔离定向用例；`VISUAL_NOT_VERIFIED` 尚无独立目视签审；`CI_PENDING/CI_PASS` 必须绑定最终完整 SHA；生产、现场、真实硬件均不作为本轮验证。
 
+## P1-06/B3/41.6：质量中心真实检查合同与图形化（2026-12-23，42.24.614）
+
+- **IMPLEMENTED + LOCALLY_VERIFIED（独立视觉/缩放待）**：`QualityCentre.vue`归一化真实`images/overall_score/weights/radar/suggestions/label_images`并兼容旧count/score/warnings；显示请求N/实际返回M、综合/100、服务端权重、radar原解释/建议、标签覆盖/率（实际返回分母、缺失/0不造假）；比值/类型/0–100非法响应失败。`QualityCheckChart.vue`离线ECharts固定0–100、长/缺失标签可读、series真实值+aria/data-chart-values。检查失败保留同范围旧值并旁标陈旧，重检在途旧值标非本次；错误按刷新/检查分离重试；scope变化清结果取消在途；同步busy.check防重+checkEpoch防A→B→A旧响应覆盖。API/评分算法/导航未改。
+- **定向证据**：真实隔离后端四上传素材真Chrome **1 passed7.5s**：真实POST image_ids4/max_samples4/1次；服务端overall85、六维75/100/100/100/100/0、labels person2/vehicle2/smoke0、suggestions2；图表canvas1126×220、UI均与响应一致（`artifacts/test-runs/20261223-v4-p1-06-quality-chart/real-service/...`）。前端真实Chrome新3例 **3 passed9.4s**：dblclick仅1 POST→首检/503保留旧+陈旧→重试在途/恢复；legacy/无标签/无有效评分/空结果/101异常→恢复；A暂扣切B后释放A隔离+A-B-A代际隔离；4请求/每次4 IDs。原overview/quality **4 passed14.0s**；build通过；提交`b52d89096`。改前reviewer `review-c90dd1c40-quality-result.png`/`-failed.png` 1440×900；改后图见上述目录+`frontend-full/...`。`DSH-V4.md`缺失，41.6无法逐字对照；独立视觉/真实125/150未验。
+
 ## B2/B3 真实体验 #4/#5：训练创建三步往返与总览质量返回（2026-12-23，42.24.614）
 
 - **B2 LOCALLY_VERIFIED（复用）**：真实Chrome `native-training` overlay/mixed **2 passed（10.0s）**。overlay真点击三步下一步/上一步/再下一步、摘要2张/优先级37、核验前0POST→确认后1POST、详情保真、任务列表/reload无重放；mixed混合正负摘要3张/组2张并单次受理。截图 `artifacts/test-runs/20261223-v4-b2-training-create/regression/.../vue-creation-*-1440x900.png` 等。真实后端创建/所有错误定位/独立视觉仍待。

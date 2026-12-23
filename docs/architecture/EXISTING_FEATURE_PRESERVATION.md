@@ -1,5 +1,10 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 P1-06/B3/41.6：质量中心真实评分/解读/陈旧与竞态保护（2026-12-23，保持42.24.614）
+
+- **发现差异**：前端旧类型按count/score/warnings读取真实响应images/overall_score/radar/suggestions导致标题丢数、解释/权重/建议缺失；检查与素材错误/重试混淆；旧质检失败未在结果旁标陈旧；检查入口缺busy.check即时guard；同key的A-B-A晚到需代际隔离。现保留原API/QualityAnalysisService/ECharts与质量中心导航，只最小前端适配及展示：标题请求数+实际返回数；综合0–100/服务端权重；六维原radar解释、建议；标签覆盖实际返回分母且0/缺失清晰；无可靠时间不展示；错误分别重试各自对象；旧值陈旧/在途标注；scope变化清除取消；同步防重+checkEpoch。
+- **真实Chrome/后端**：真实隔离QualityAnalysisService四素材7.5s（overall85，六维75/100/100/100/100/0，labels2/2/0，suggestions2，4 IDs/max4，canvas1126×220）；新3例9.4s覆盖dblclick一请求、首检/失败保旧/陈旧/在途/重试新值、legacy/无标签/无有效评分/空结果/异常/恢复、A暂扣在切B之后释放隔离及A-B-A旧A1在新A2在途时释放隔离；原overview/quality4例14.0s；build通过；提交`b52d89096`。改前review图1440×900，改后5图与JSON在`artifacts/test-runs/20261223-v4-p1-06-quality-chart/`。`DSH-V4.md`缺失；独立目视/真实125%/150%未核实，41.6仅本地图形化证据。
+
 ## V4 B2/B3 真实体验 #4/#5：训练三步创建与质量返回验证边界（2026-12-23，保持42.24.614）
 
 - **B2 保持一致/已本地定向验证**：既有`native-training` overlay真点击选择素材/三类步骤下一步→上一步→下一步→确认创建，摘要与优先级37保真；确认核验前0 POST、确认后1 POST、详情同ID、返回任务列表/reload不重放；mixed混合摘要与组2张通过。**2 passed 10.0s**，无代码改动；真实后端创建/全部错误定位/独立视觉尚未核实。
