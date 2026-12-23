@@ -3,6 +3,20 @@
 - 分支：`feature/external-algorithm-publishing`；开工 HEAD `0c484f26018bee21e73653710b7ca5986e06c2f4`；当前有效版本 `42.24.614`（保持本轮返修不重复升版）。
 - 状态说明：`IMPLEMENTED` 仅代码落地；`LOCALLY_VERIFIED` 仅当前隔离定向用例；`VISUAL_NOT_VERIFIED` 尚无独立目视签审；`CI_PENDING/CI_PASS` 必须绑定最终完整 SHA；生产、现场、真实硬件均不作为本轮验证。
 
+## P1-09：AI配置主页面优先级与说明移位（2026-12-24，42.24.614）
+
+- **LOCALLY_VERIFIED**：移除主页面reference-note；凭据托管/冻结任务/删除引用说明进编辑dialog凭据字段旁；参考素材保存/推理单图说明进通用提示词字段旁；配置能力/脱敏/状态不变。真实Chrome新2例 **2 passed4.9s**：configured主页面有模型/坐标确认/操作无旧note无假secret；dialog说明存在；permission403/read503/abort三failure均无模型行/无verified/summary0→configured恢复→empty安全。原retainedmodels刷新失败用例 **1 passed5.3s**；build通过；改后两张1440×900图在`artifacts/test-runs/20261224-v4-p1-09-ai-config-priorities/run3/`；提交`cf9493894`。独立目视/缩放/真实权限未验。
+
+## P1-08：AI诊断旧sample/receipt身份失效（2026-12-24，42.24.614）
+
+- **LOCALLY_VERIFIED**：`AiModelDiagnostics.vue`输入身份（fileToken/normalized labels/operation/model revision+fields）变化或本地校验失败先清旧sample/verification/confirm；epoch+key防旧verify迟到；确认资格绑定当前有效receipt/revision/sha/boxes；确认一次尝试后禁用直到重验，不自动重试；后端未改。
+- 真实Chrome新2例 **2 passed7.6s**：A成功→B/改标签/清空验证失败/segment/matting切换均旧preview+confirm消失、confirmPosts0；B重新验证dblclick确认仅1 POST且body=新receipt/B sha；rev2后旧rev1verify迟到丢弃；unknown确认abort只1 POST且按钮disabled待重验，重验后确认成功。改后3张1440×900图在`artifacts/test-runs/20261224-v4-p1-08-diagnostics-identity/run4/`；build通过；提交`37af3f9f3`。未独立目视/缩放/真实模型后端。
+
+## P1-07：质量覆盖图片计数与零样本默认结论保护（2026-12-24，42.24.614）
+
+- **LOCALLY_VERIFIED**：`QualityCentre.vue`删除label_counts回退；只使用label_images覆盖图数/率，允许跨标签超图片总数；每计数非负整数且≤images，异常响应报错保留旧结果；缺失图计数未提供不截断100；zeroSample images=0不发有效评分图/综合分，明示无素材且默认分非结论，raw折叠保留30等默认值，不改算法。
+- 改isolated真实形状zero fixture；quality suite **4 passed9.9s**覆盖单图三人框label_images1 vs label_counts3、单图多标签(各1合计2>1)、缺label_images、零覆盖、过计数/负计数异常保旧恢复、zero images0/overall30/部分100不画有效图；原overview/quality **4 passed12.6s**；build通过；4张1440×900改后图在`artifacts/test-runs/20261224-v4-p1-07-quality-counts/final2/`；提交`ce95724b0`。未独立目视/缩放/真实服务零样本。
+
 ## 清洗失败反馈可发现性（2026-12-24，42.24.614）
 
 - **LOCALLY_VERIFIED**：`NativeCleaning.vue`仅新增既有`.cleaning-result-error`的sticky样式（避让App header），复用同一resultError/resultHasData/retryResult无重复状态/按钮。长列表第2页失败保留旧页+禁用依赖操作原逻辑不变；错误/重试在原分页viewport可见（bbox/toBeInViewport/scrollY>200）。

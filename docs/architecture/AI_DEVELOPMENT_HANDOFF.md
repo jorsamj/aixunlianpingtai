@@ -1,5 +1,25 @@
 # AI 开发接续入口
 
+## 2026-12-24 · V4 P1-09：AI配置主页面信息优先级与凭据/参考素材说明移位（42.24.614）
+
+- **差异/修改**：`AiConfiguration.vue`主页面删除不相关`.reference-note`“参考素材与凭据说明”details和旧样式；凭据由服务端托管不回显、已冻结任务继续原凭据、删除引用保护由服务端执行移入编辑dialog的API Key字段旁；通用自动标注提示词的“参考素材ID仅随任务保存、推理只发送待标注单图”移入高级字段旁。现有模型/提示词管理、总数/已启用/默认/测试状态摘要、配置/启停/删除/冻结保护/凭据脱敏均不改；原生WeVisOne不接收参考素材的专用说明保留。
+- **真实Chrome（1440×900）**：新`ai-configuration-states.spec.ts` **2 passed4.9s**。通用模型fixture含`has_api_key:true`但无密钥值：首屏可见模型名/状态“坐标已人工确认”/测试与诊断、配置、停用、删除操作，`.reference-note`/旧说明0、无假密钥；点配置→dialog“编辑视觉模型配置”出现凭据托管/不回显/冻结保留/删除引用说明，展开高级设置见参考素材说明，仍不含假密钥。五态同fixture：权限403→alert“模型配置读取失败，请重试。”/无模型行/无“坐标已人工确认”/无summary/暂无视觉模型；读503及`route.abort('failed')`同安全；改configured刷新→模型行回来且alert清除；改empty刷新→无行、暂无模型、无summary、无error。既有`AI configuration marks retained visual model rows stale...` **1 passed5.3s**。改后图 `ai-config-main-prioritized-1440x900.png`、`ai-config-field-policy-notes-1440x900.png`在`artifacts/test-runs/20261224-v4-p1-09-ai-config-priorities/run3/`；build通过；提交`cf9493894`。
+- **边界**：五种状态只证明模型面板安全区分，未独立目视/真实125/150；权限/失败均为隔离夹具，未用真实权限/生产；提示词空/失败等原能力未扩展。
+
+## 2026-12-24 · V4 P1-08：AI模型诊断旧样本/旧回执身份失效（42.24.614）
+
+- **独立复现根因**：`AiModelDiagnostics.vue`未监听文件/标签/operation/model identity变化；本地校验失败直接return不清旧sample；verify/confirm返回未绑定捕获输入/epoch，旧A receipt可误确认。现新增`fileToken`、规范化标签键、`operation`、模型字段+`coordinate_config_revision||updated_at||config_revision`身份串；`validationIdentity`变化立即清preview/detection boxes/evidence/confirmed/confirmAttempted并提示重新验证；本地输入不合法也先失效旧sample再校验，不发送verify。
+- **异步/确认合同**：唯一epoch捕获于verify请求，响应前核epoch+current key；结果必须带当前revision receipt/sample_sha256，否则抛错不应用；过期旧响应（model refresh迟到）丢弃且不回填。`verificationValid`比较当前key、modelId/revision、sample evidence status unverified、receipt/config_revision/sample_sha256及boxes>0；确认按钮v-if该资格，`canConfirm`还要求!confirmed/!confirmAttempted/!busy。确认按捕获的当前receipt/revision/sample_sha256传原positions_confirmed=true；成功后confirmed并emit refresh；任意失败保留`confirmAttempted=true`、按钮禁用文案“确认结果待核对，请重新验证”直到重新验证，run自身不自动重发。后端receipt/GT/权限/模型验证规则未改。
+- **真实Chrome**：`frontend/tests/ai-model-diagnostics.spec.ts` **2 passed7.6s**。专用WeVisOne模型fixture、实际文件setInputFiles与标签输入/select。① A person detect验证成功：preview/box/confirm可见；换B→confirm/preview0，notice失效，confirmPosts0。回A验证→改标签vehicle→立即失效0 POST；重新vehicle验证成功→清空标签→真实点验证本地报错且verifyPosts不增、preview/confirm0；重填vehicle验证→切segment→旧预览/confirm消失→segment验证无确认按钮→切matting旧预览消失；最后换B/vehicle/detect重新验证→真实鼠标`dblclick`确认按钮只发 **1次POST**，body精准=最终验证receipt（非旧A）/config_revision rev-1/B原始字节sha256/positions_confirmed true，成功按钮禁用“已确认当前样本”，等待后仍1。② hold第二次verify时父级刷新返回rev-2：先解封父级read触发props变化，再释放旧rev-1 verify响应；preview/confirm仍0、confirmPosts0，旧响应被代际拦下；随后rev2重新验证→confirm网络abort仅1POST并显示待核对按钮disabled（等待300ms仍1、不自动重试）→重新验证得新receipt→确认再1 POST且成功。改后1440×900图 `ai-diagnostics-A-verified-1440x900.png`、`ai-diagnostics-B-confirmed-1440x900.png`、`ai-diagnostics-unknown-confirm-blocked-1440x900.png`在`artifacts/test-runs/20261224-v4-p1-08-diagnostics-identity/run4/`；build通过；提交`37af3f9f3`。
+- **边界**：只做隔离前端真实合同；未独立目视/125/150/真实模型服务；原A receipt不再可确认与失效后0 POST已断言；后端未改。
+
+## 2026-12-24 · V4 P1-07：质量中心覆盖图片口径与零样本默认分保护（42.24.614）
+
+- **GPT追加独立发现**：QualityAnalysisService单图三人框返回images1/label_counts.person3/label_images.person1，两字段不同。`QualityCentre.vue`删除label_images缺失时回退label_counts：覆盖数/率只取`label_images`；每标签计数校验非负整数且不得超过实际返回图数，允许同一图片覆盖多个标签（各覆盖数之和可超图片数、未截断）；缺失label_images显示“未提供”；rate仅 returned>0计算，0返回不除；过/负计数抛错保留旧结果陈旧提示并不替换新值。
+- **真实零样本特性**：compute_quality([])会返回images0/overall_score30且duplicate_control/resolution_quality=100（默认而非有效质量）。新`zeroSample`分支当服务端images===0：显示“本次没有可评估素材”warning、明确默认结果非质量结论、隐藏`.quality-overall`/`.scores`/`.quality-dimensions`，不复用0值有效图；`<details>`“查看服务端默认计算原值（非质量结论）”保留服务端原始30.0与默认维度100等，明确非结论；不改评分算法。
+- **真实Chrome**：更新`quality-analysis-chart.spec.ts`，isolated zero fixture改为实际形状images0/overall30/部分维100/默认解释/suggestions与label_images{person0}。新具名用例及整套 **4 passed9.9s**：单图3框但label_images1→UI只显示person 1/100.0%，不把label_counts3冒充300%；单图多标签person1/vehicle1→两行均100%，合计200%不减到100%；仅label_counts缺label_images→无行“未提供”，不显示person/300%；零覆盖0/0.0%；count2>images1及count-1均报错保旧结果陈旧，恢复后base正常。零样本断言header实际返回0、warning、无有效评分图、raw折叠保留默认30.0与100；后接异常101保旧，重试验证恢复85.2。截图 `quality-zero-sample-warning-1440x900.png`、`quality-zero-sample-raw-details-1440x900.png`（整体详情展开）、`quality-label-single-image-multibox-1440x900.png`、`quality-label-single-image-multilabel-1440x900.png` 在`artifacts/test-runs/20261224-v4-p1-07-quality-counts/final2/`；原overview/quality **4 passed12.6s**；build通过；提交`ce95724b0`（文档含在本条提交）。
+- **边界**：零样本响应按GPT真实服务观察值建模，未在本轮另启真实服务零样本；未独立目视/125/150；其他维度统计口径未改。
+
 ## 2026-12-24 · V4 清洗失败可发现性：长列表翻页失败时原结果错误块吸顶（42.24.614）
 
 - **复现/问题**：`NativeCleaning.vue`原`.cleaning-result-error`在复核表格上方；20行/页长列表滚到分页点击第2页失败后，错误/重试已留在视口外。用户需要回到上方才能知道失败或重试。现有`resultError`、`resultHasDataForTask`、`resultRequest`、`resultData`、`retryResult`与generation/旧结果暂停合同已由P1-02建立，不改请求逻辑。

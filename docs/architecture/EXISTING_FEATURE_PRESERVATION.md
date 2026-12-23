@@ -1,5 +1,20 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 P1-09：AI配置页面优先级（2026-12-24，保持42.24.614）
+
+- **发现差异**：主页面仍有与首屏主任务无关的reference-note；已知凭据说明应贴近字段。移除主页面details/style；在编辑dialog凭据字段旁显示服务端托管/不回显/原凭据保留已冻结任务/服务端删除引用保护；在通用自动标注提示词字段旁显示参考素材ID仅随任务保存/推理只发单图。保留模型/提示词、脱敏、冻结、删除引用和启停能力。
+- **真实Chrome**：新2例 **2 passed4.9s**：configured有模型/坐标确认/测试诊断配置停用删除，无旧note无假secret；dialog说明新增且不泄密；空/403/503/断网五态均不显示模型/verified假状态，恢复/清空正确；原refresh stale回归5.3s通过；2张1440×900在`artifacts/test-runs/20261224-v4-p1-09-ai-config-priorities/run3/`；提交`cf9493894`；独立目视/缩放未验。
+
+## V4 P1-08：AI诊断样本/回执身份（2026-12-24，保持42.24.614）
+
+- **发现差异**：file/labels/operation/model改变未失效旧sample/confirmed，本地校验失败return保留旧回执，verify/confirm不绑epoch/key。现输入identity watcher立即清preview/boxes/confirmed并提示重验；epoch+key拒绝旧异步；验证需当前revision receipt/sha；确认按当前捕获身份，仅一次尝试，未知结果禁用直到重验；不自动重发；不改后端receipt/config/GT权限合同。
+- **真实Chrome**：新2例 **2 passed7.6s**，A→B、改标签、清空再验证失败、segment/matting切换全使旧预览/确认消失confirmPosts0；B重验新receipt/B sha真实dblclick只1 POST；rev1迟到响应在rev2刷新后丢弃；confirm网络abort只1次并blocked；重验后确认成功；3张1440×900在`artifacts/test-runs/20261224-v4-p1-08-diagnostics-identity/run4/`；提交`37af3f9f3`；未独立目视/缩放/真实后端。
+
+## V4 P1-07：质量覆盖率真正取图片计数（2026-12-24，保持42.24.614）
+
+- **发现差异**：label_images缺失回退label_counts把框数当覆盖图数；zero images0时服务端默认overall30/部分100会被当有效分数。现只读label_images；异常计数非负整数≤images否则响应错误；允许cross-label合计>images不截断；缺图计数/零分母不冒充，0覆盖保留0.0%；images0明示无素材且默认非质量结论，隐藏有效分/图，折叠原始默认值仅参考。API/算法未改。
+- **真实Chrome**：新计数用例+zero真实形状+全suite **4 passed9.9s**；原overview/quality **4 passed12.6s**；change images1 label_images1 vs label_counts3显示1/100；双标签各1不截总；missing不显示计数；异常count2>images1/negative均拒绝保旧后恢复；zero30无图表/有效分、raw30保留；4张1440×900在`artifacts/test-runs/20261224-v4-p1-07-quality-counts/final2/`；提交`ce95724b0`；未独立目视/缩放/真实zero service。
+
 ## V4 清洗长列表翻页失败可发现性（2026-12-24，保持42.24.614）
 
 - **发现差异**：清洗复核20行/页长表滚到分页后第2页读取503，原resultError/旧结果提示/retryResult位于表格上方视口外。现仅将同错误块样式设为sticky（top=App header+间距，z-index3、背景/边框/阴影），仍单DOM同状态，旧页结果、选择/暂停动作、identity/retry与零写请求合同不变。
