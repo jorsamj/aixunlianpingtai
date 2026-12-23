@@ -1,5 +1,10 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 D29 自动清洗：已完成删除回执中文化与原状态保留实测（保持42.24.614，仅测试）
+
+- **补充证据**：真实 Chrome + 隔离真实 FastAPI/SQLite + 真实 worker 的删除场景 `cleaning-real-worker-receipt.spec.mjs --grep "cleaning deletion cancellation and formal receipt"` **1 passed（18.9s）**。核验删除回执后 UI 显示 `删除状态 已完成 · 已删除 1 · 失败 0`，原状态仍存于状态 span title（SUCCEEDED/COMPLETED）；同时保留取消删除→记录原删除计划→确认其余只传排除、原图字节不变、刷新后按原任务核验。未改产品代码。证据 `artifacts/test-runs/20261223-v4-d29-cleaning-receipt-status/final/`；提交 `1f2ddf363`。
+- **边界**：只实测真实 SUCCEEDED（或 COMPLETED）入口；QUEUED/RUNNING/PARTIAL_SUCCESS/FAILED/CANCELLED 的 UI 映射仍来自代码/diff，未逐状态截图；未独立目视；D29仍只 PARTIAL。
+
 ## 2026-12-23 · V4 B1 正式人工标注：输入快捷键防误删、换类与图片失败隔离（保持42.24.614，仅测试）
 
 - **结果**：未改业务源码；新增真实Chrome+隔离真实后端用例 `material-workflows.spec.mjs --grep "Vue formal annotation guards input shortcuts"` **1 passed（13.5s）**。证明输入框聚焦时 Backspace/Delete 只改“搜索绘制标签”文本（person→perso→erso），已选框保持1、1秒内0次POST；清空搜索后点车辆，所选标签 aria-pressed=true，画新框自动保存 POST 的 boxes 含 person 与 vehicle 且 vehicle.class_id=1，服务端/DOM两框。输入框再次 Delete 不误删。焦点离开输入按键盘 Delete 只删第2框，POST剩下person、DOM1框。通过 route 让下一张原图 content 返回404，切图后旧形状0且对象0、明确显示“原图读取失败，请重新载入。”；解除失败并重新载入，下一张为空画布0形状，返回上一张恢复person框1个（无串图）。

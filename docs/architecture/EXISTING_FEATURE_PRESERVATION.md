@@ -1,5 +1,9 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 D29：删除回执已完成状态实测（2026-12-23，保持42.24.614，仅测试）
+
+- 未改产品源码；真实 Chrome+真实隔离 worker 删除场景 1 passed（18.9s）确认回执显示“删除状态 已完成 · 已删除1 · 失败0”，原状态保留在 span title；原有取消删除/原计划核验/原图字节/其余确认合同保持。证据 `artifacts/test-runs/20261223-v4-d29-cleaning-receipt-status/final/`；提交 `1f2ddf363`。其余状态与长清单/独立视觉尚未核实。
+
 ## V4 B1：正式人工标注输入快捷键、类别和失败隔离补证（2026-12-23，保持42.24.614，仅测试）
 
 - **保持一致**：未改正式标注、Annotorious、快捷键、类别、自动保存、错误语义。真实Chrome新测试1 passed（13.5s）确认输入框里的 Backspace/Delete 不会误删选中框，输入框外键盘 Delete 才删除；选择车辆后新框保存vehicle/class_id1；图片读取404时旧框/对象清空、提示可见，恢复后空画布，回到前一张仍只含person。证据 `artifacts/test-runs/20261223-v4-b1-formal-annotation/final/`；提交 `a183779c2`。
