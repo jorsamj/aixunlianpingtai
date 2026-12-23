@@ -2,13 +2,15 @@ import {test,expect,type Page} from '@playwright/test';
 import {fixture} from './fixture';
 
 async function setup(page:Page){
- const requests:{method:string;path:string;query:string}[]=[];let denied=false,hold=false;
+ const requests:{method:string;path:string;query:string}[]=[];let denied=false,hold=false,holdAlgorithms=false;
+ let releaseAlgorithms=()=>{};
  const algorithms=Array.from({length:23},(_,i)=>({id:`a${i}`,name:`算法 ${String(i).padStart(2,'0')}`,algorithm_type:'yolo_ultralytics',industry:'安全',source_type:'LOCAL',status:'active',versions_deferred:true,version_count:22,current_version_id:`v${i}-0`,current_version:{id:`v${i}-0`,version_name:'当前版本'},created_at:'2026-11-01'}));
  const versions=(aid:string)=>Array.from({length:22},(_,i)=>({id:`v${aid.slice(1)}-${i}`,algorithm_id:aid,version_name:i===0?'当前版本':`历史版本 ${i}`,training_status:'SUCCEEDED',framework:'ultralytics',artifact_verified:true,model_file:{file_name:'best.pt',extension:'pt',availability:'UNVERIFIED'},metrics:{map50:i===0?0:null},test_metrics:{map50:0.72}}));
  await page.route('**/model-fixture*',route=>route.fulfill({contentType:'text/html',body:fixture}));
  await page.route('**/api/**',async route=>{
   const url=new URL(route.request().url()),path=url.pathname;requests.push({method:route.request().method(),path,query:url.search});
   if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'原会话用户'}}});
+  if(holdAlgorithms&&/^\/api\/(v12|v42)\/projects\/[^/]+\/algorithms$/.test(path))await new Promise<void>(resolve=>{releaseAlgorithms=resolve});
   if(denied&&path.includes('/algorithms'))return route.fulfill({status:403,json:{code:'FORBIDDEN',message:'没有模型读取权限'}});
   const match=path.match(/^\/api\/(v12|v42)\/projects\/([^/]+)\/algorithms(?:\/([^/]+))?(?:\/versions\/([^/]+)\/deployments)?$/);
   if(match){
@@ -25,7 +27,7 @@ async function setup(page:Page){
   return route.fulfill({json:{ok:true,items:[],page:1,page_size:10,total:0,revision:1,templates:[]}});
  });
  await page.goto('/model-fixture?vue_model_assets=1');await page.waitForFunction(()=>window.fixtureReady);await page.evaluate(()=>window.setPage('模型资产只读浏览'));await expect(page.getByRole('heading',{name:'模型资产与算法版本',exact:true})).toBeVisible();
- return {requests,setDenied:(v:boolean)=>denied=v,setHold:(v:boolean)=>hold=v};
+ return {requests,setDenied:(v:boolean)=>denied=v,setHold:(v:boolean)=>hold=v,setHoldAlgorithms:(v:boolean)=>holdAlgorithms=v,releaseAlgorithms:()=>releaseAlgorithms()};
 }
 
 test('summary, lazy versions and evidence details lead into paged version history with preserved context',async({page})=>{
@@ -77,5 +79,19 @@ test('summary, lazy versions and evidence details lead into paged version histor
 
 test('project switch cancels old version detail and does not reuse old project records; errors remain distinct',async({page})=>{
  const h=await setup(page);await page.getByRole('button',{name:'选择算法算法 00',exact:true}).click();await expect(page.getByRole('button',{name:'查看版本v0-0详情',exact:true})).toBeVisible();h.setHold(true);let aborted=false;page.on('requestfailed',request=>{if(request.url().includes('version_id='))aborted=true});await page.getByRole('button',{name:'查看版本v0-0详情',exact:true}).click();await page.evaluate(()=>{window.state.project={id:'q'};window.setPage('模型资产只读浏览')});await expect(page.getByRole('button',{name:'选择算法新项目算法',exact:true})).toBeVisible();await expect(page.getByText('尚未读取版本，请先选择算法',{exact:true})).toBeVisible();await expect.poll(()=>aborted).toBe(true);await expect(page.locator('.evidence-details')).toHaveCount(0);
- h.setDenied(true);await page.getByRole('button',{name:'刷新算法',exact:true}).click();await expect(page.getByText('没有模型读取权限',{exact:true})).toBeVisible();await expect(page.getByText('暂无匹配算法',{exact:true})).toHaveCount(0);
+  const refreshAlgorithms=page.getByRole('button',{name:'刷新算法',exact:true});
+  const beforeLoading=await refreshAlgorithms.boundingBox();
+  h.setHoldAlgorithms(true);h.setDenied(true);
+  await refreshAlgorithms.click();
+  await expect(refreshAlgorithms).toHaveClass(/is-loading/);
+  await expect(refreshAlgorithms).toBeDisabled();
+  const duringLoading=await refreshAlgorithms.boundingBox();
+  expect(beforeLoading&&duringLoading&&Math.abs(duringLoading.width-beforeLoading.width)).toBeLessThanOrEqual(1);
+  h.setHoldAlgorithms(false);h.releaseAlgorithms();
+  await expect(refreshAlgorithms).not.toHaveClass(/is-loading/);
+  await expect(refreshAlgorithms).toBeEnabled();
+  await expect(page.getByText('没有模型读取权限',{exact:true})).toBeVisible();await expect(page.getByText('暂无匹配算法',{exact:true})).toHaveCount(0);
+  h.setDenied(false);
+  await refreshAlgorithms.click();
+  await expect(page.getByRole('button',{name:'选择算法新项目算法',exact:true})).toBeVisible();
 });
