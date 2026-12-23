@@ -669,7 +669,8 @@ test('storage rescan separates configuration, differences, mapping and applicati
  await page.screenshot({path:info.outputPath('storage-rescan-mapping-application-1440x900.png'),animations:'disabled'});
 });
 
-test('storage import lost confirm response keeps original task pending verification and never auto-reconfirms a RUNNING task',async({page})=>{
+for(const readback of ['RUNNING','AWAITING_CONFIRMATION'] as const){
+test(`storage import lost confirm response keeps original task pending verification and readback ${readback} decides resubmission`,async({page})=>{
  await page.route('**/app/**',route=>{
   const name=new URL(route.request().url()).pathname.slice('/app/'.length)||'index.html';
   return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'});
@@ -690,7 +691,7 @@ test('storage import lost confirm response keeps original task pending verificat
   if(path==='/api/v12/projects/p/labels')return route.fulfill({json:{items:[{code:'fire'}]}});
   if(path==='/api/v61/projects/p/storage-imports/scan'&&method==='POST'){scans++;return route.fulfill({status:202,json:task('task-lost-1','AWAITING_CONFIRMATION')})}
   if(path==='/api/v61/projects/p/storage-imports/task-lost-1/confirm'&&method==='POST'){
-   confirms++;taskState='RUNNING';
+   confirms++;taskState=readback;
    return route.abort('failed');
   }
   if(path==='/api/v61/projects/p/storage-imports/task-lost-1'&&method==='GET'){taskGets++;return route.fulfill({json:task('task-lost-1',taskState)})}
@@ -718,8 +719,9 @@ test('storage import lost confirm response keeps original task pending verificat
  const verify=dialog.getByRole('button',{name:'核验原确认任务',exact:true});
  await verify.click();
  await expect.poll(()=>taskGets).toBeGreaterThanOrEqual(1);
- await expect(dialog.getByText('扫描中',{exact:true})).toBeVisible();
+ await expect(dialog.getByText(readback==='RUNNING'?'扫描中':'待确认',{exact:true})).toBeVisible();
  await expect(dialog.getByText('确认结果尚未确认；请只读核验原导入任务，不能重复提交确认。',{exact:true})).toHaveCount(0);
- await expect(dialog.getByRole('button',{name:'确认建立索引',exact:true})).toHaveCount(0);
+ await expect(dialog.getByRole('button',{name:'确认建立索引',exact:true})).toHaveCount(readback==='RUNNING'?0:1);
  expect(confirms).toBe(1);expect(scans).toBe(1);
 });
+}
