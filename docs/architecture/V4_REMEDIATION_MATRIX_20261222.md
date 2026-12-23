@@ -3,6 +3,11 @@
 - 分支：`feature/external-algorithm-publishing`；开工 HEAD `0c484f26018bee21e73653710b7ca5986e06c2f4`；当前有效版本 `42.24.614`（保持本轮返修不重复升版）。
 - 状态说明：`IMPLEMENTED` 仅代码落地；`LOCALLY_VERIFIED` 仅当前隔离定向用例；`VISUAL_NOT_VERIFIED` 尚无独立目视签审；`CI_PENDING/CI_PASS` 必须绑定最终完整 SHA；生产、现场、真实硬件均不作为本轮验证。
 
+## Sophon第二次增补：P0-S1~S3 / P1-S4~S5（2026-12-24，42.24.614）
+
+- **LOCALLY_VERIFIED / SDK_REAL_NOT_VERIFIED**：S1严格源→实际输出一一绑定、空/重复/歧义/多对一/额外拒绝、NPZ重复成员拒绝；S2从冻结ONNX读name/shape/dtype，TPU与BMODEL独立验证且映射一致后才比较，两方同错shape/NaN/空/dtype/extra均在npz_tool前阻断，动态维度无证据fail closed；S3能力预检正/负小NPZ+完整CSV，拒零比较/永远成功/无效报告，原报告全集覆盖与阈值保留；S4恢复候选精度与请求必须一致且仅FP16可走supplemental，FP32普通R1保留；S5诊断图原文件sha+预处理tensor_sha双层唯一，重复像素/元数据/记录阻断，覆盖/阈值原样。
+- 新numeric integrity测试+S5负向，六Sophon套件 **167 passed4 skipped55.75s**；提交`a6c761888`；示例fake改为实际比较/写CSV，无降低业务断言。**P1-S6未实施**（前端恢复阶段切换）；S2动态输出运行时证据未补，S3真实生产SDK报告格式/空交集待真实验收，产品/GT/硬件边界未改。
+
 ## Sophon P0：官方v1.30.2清理生命周期与任务级TPU输出保留（2026-12-24，42.24.614）
 
 - **LOCALLY_VERIFIED（仅合成service夹具）/ SDK_REAL_NOT_VERIFIED / HARDWARE_PENDING**：定位model_deploy默认cleanup自动删TPU NPZ导致平台file_record缺参考。方案A：实测三官方v1.30.2源文件SHA256证明后，仅兼容env、split BM1688追加`--gen_test_input`（显式原test_input/reference时官方忽略输入生成但跳过NPZ清理登记）；保留skip_validation/原阈值，无debug/cache_skip/全局改。未证明SDK不启用；缺/空/符号链接TPU输出记TPU_REFERENCE_MISSING候选证据并抛SOPHON_TPU_REFERENCE_MISSING，不产生通过validation。原R1 BMODEL续验/ONNX续转未改；新增R2 TPU MLIR推理恢复、R3 TOP MLIR恢复编译、隔离复制中介/完整MLIR依赖解析未实现，历史失败需原完整检查点方可按既有入口恢复；不追认旧产物。
