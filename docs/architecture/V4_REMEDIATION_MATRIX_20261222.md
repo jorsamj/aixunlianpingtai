@@ -1,7 +1,15 @@
 # V4 正式整改活跃清单与证据索引（2026-12-22）
 
-- 分支：`feature/external-algorithm-publishing`；开工 HEAD `0c484f26018bee21e73653710b7ca5986e06c2f4`；基线版本 `42.24.593`；本迭代 `42.24.594`。
+- 分支：`feature/external-algorithm-publishing`；开工 HEAD `0c484f26018bee21e73653710b7ca5986e06c2f4`；当前有效版本 `42.24.614`（保持本轮返修不重复升版）。
 - 状态说明：`IMPLEMENTED` 仅代码落地；`LOCALLY_VERIFIED` 仅当前隔离定向用例；`VISUAL_NOT_VERIFIED` 尚无独立目视签审；`CI_PENDING/CI_PASS` 必须绑定最终完整 SHA；生产、现场、真实硬件均不作为本轮验证。
+
+## P1-01 质量中心筛选、分页、返回与竞态（2026-12-23，当前版本 42.24.614）
+
+- **结果**：`LOCALLY_VERIFIED`，独立视觉 `VISUAL_NOT_VERIFIED`，CI_NOT_VERIFIED。提交 `fc8b065ac3fd9a55d36d451112a2c13b474c0243`。
+- **改前**：`QualityCentre.vue` 的 filter/cursor 仅在本地 ref；URL 只写 `tab=issues`，刷新/返回恢复成默认质量问题；旧筛选请求结果/失败后旧行仍显示，切页签与显式 load 可能重叠，下钻 back 不带筛选/游标/scroll。
+- **根因与改动**：路由 query 是唯一权威：`quality_status`（issue/pending_decision/processed/all；all 映射为不传 API 参数）、`cursor`、`tab`、`return_scroll`。`el-tabs`/`el-select` 改为受控路由值，watch(tab, key) 触发单一 load；invalid/legacy 深链归一；成功快照按 `projectId|filter|cursor` key 限定，失败无同 key 旧数据时不显示旧表，同 key 刷新失败明确显示上次成功读取；refresh 忙时单飞；drilldown 链接 back 携当前 filter+cursor，普通点击捕获滚动并由返回页恢复；非副作用页签切换保留筛选。未改 API、筛选语义、权限、分页大小或主治理入口结构。
+- **验证**：真实 Chrome + 隔离真实后端 `overview-tabs --grep "real overview retains..."` **1 passed（14.3s）**（质量问题/待处理 URL+真实请求、reload、待处理素材详情→Esc→App返回、正式标注返回、治理/高级/场景入口）；真实 Chrome + page.route `app-shell` 三具名 **3 passed（10.0s）**（legacy/非法值、失败点击重试与原身份重试、全部切页签+reload、已处理下一批 cursor/reload/回首批、链接 back+return_scroll 恢复、双击只1次 fetch、迟到响应/项目B隔离、原 overview+quality 回归）。`npm run build --prefix frontend`通过。证据 `artifacts/test-runs/20261223-v4-p1-quality-state/results-final/` 与 `.../real-final/`。
+- **缺口**：本模型无图片输入能力，未做独立目视；改前失败截图被后续重跑覆盖，当前无同场景改前图；真实125%/150%缩放未验；推送到真实远端与准确 SHA CI 仍受认证边界阻断（PUSH_BLOCKED_AUTH / CI_NOT_VERIFIED）。
 
 ## A 阶段逐项回执
 
@@ -19,7 +27,7 @@
 | 编号 | 范围 | 当前状态 |
 |---|---|---|
 | 1 | 总览 | **已落地/本地定向/视觉待验**：真实 Chrome `overview-tabs` 用例 10.5s：素材 2/已标注 1/框 1/标注率 50.0%；刷新失败保留已成功指标与 alert，并新增 role=status 明示这是上次成功读取、当前刷新失败；恢复后更新为 3 张/33.3% 且陈旧提示消失，可沿入口到算法库。改后截图/输出在 `artifacts/test-runs/20261222-v4-b3-stale-overview/`。 |
-| 2 | 质量概览 | **既有实现复核通过/本地定向/视觉待验**：同一真实服务用例 10.4s 通过：质量中心标注覆盖率 33%、素材/已标注分母对账 3/1；切到素材与标注选择全部后只见当前项目素材并可沿真实 identity 进素材详情；训练与评测失败项可到原任务恢复资格。未改代码；独立目视待验。 |
+| 2 | 质量概览 | **本地定向通过/视觉待验（P1-01 状态修复）**：真实隔离后端用例（14.3s）与隔离路由用例（3 passed/10.0s）覆盖：覆盖分母 3/1、当前项目素材 identity、质量问题/待处理筛选在 URL+请求+刷新一致、失败不显示旧范围、原身份重试、详情/正式标注返回、分页游标恢复。根因/改动/证据见本文件顶部 P1-01；提交 `fc8b065ac`。独立目视仍待验。 |
 | 3 | 全站按钮 | **部分整改/本地定向通过/视觉待验**：42.24.604 公共 `.el-button` 加140ms色变/80ms filter、普通active亮度97%+inset、主按钮轻阴影+hover深蓝阴影、次按钮白底细边/hover淡蓝/active深一档；dialog/drawer使用 `--ui-motion-enter`/ `--ui-motion-fast`，reduced-motion按钮0ms。真实 Chrome 同用例验证算法库筛选toggle selected主色+白字+Check、次按钮 hover/active computed color、按下拖离不新增请求、reduced-motion duration0s；1 passed（6.2s），截图 `artifacts/test-runs/20261223-v4-ux-buttons/`。全站其余按钮/loading/disabled/成功失败/focus截图尚未全量验，PENDING保持分项。 |
 | 4 | 质量中心四入口 | **入口保留/映射本地通过；四业务入口同级结构待用户决策（未完成）**：历史表明四业务入口为质量概览/算法场景实测/高级评测/母模型评测；当前主 tab 仍为质量概览/素材与标注/训练与评测/智能审计，其余在右上链接。42.24.601 恢复高级评测旧Owner并经映射验证，但产品结构未因此宣称完成。2026-12-23 handoff 已给出重组方案：推荐“主级四业务入口+次级治理工作台”，保留所有现有深链与Owner，需用户确认页面职责/入口位置后才实施；不自行移动。旧→新映射与回退见本文件；旧高级评测与原业务流程本地分别通过。 |
 | 5 | 算法头像 | **已落地/本地定向通过/视觉待验**：`Algorithms.vue` 头像对空白中文/英文/数字/长中文按去空白首字符显示，并对 null/非字符串安全回退“算”，修复缺名渲染异常。真实 Chrome 隔离 HTTP 新用例 1 passed（4.2s），6 张卡“安/Y/1/超/算/算”无 pageerror；现有 `experience-r2-algorithm.spec.mjs` 版本列表/持久转换/共享同步回归 1 passed（8.7s）；未改卡片动作/版本口径。证据 `artifacts/test-runs/20261222-v4-c5-algo-initial/`、`artifacts/test-runs/20261223-v4-c6-algorithm-library/`。 |
@@ -40,7 +48,7 @@
 | 23 | 人工标注工作区 | PENDING（B1） |
 | 24 | 悬停卡片动作 | **已落地/本地定向通过/CI返修验证/视觉待验**：`MaterialLibrary.vue` 默认隐藏仅在 `@media (hover:hover)`，桌面悬停/焦点/选中显露，触屏无 hover 默认可达；B1提交 `c86cfeca6`，CI 返修 `4ee052b94`。真实 Chrome：`real-material-delete` 3 个失败场景重跑通过（未知响应原计划/503 恢复/存储失败阻止创建）；`experience-r2-material` hover+键盘焦点 1 passed（15.0s）；`vue-material-filter-visual` 带 touch emulation 1 passed（24.0s），`6e6431b49` 又用真实 Input.dispatchTouchEvent 触摸更多按钮验证菜单打开/身份一致/无预览或选择副作用/触摸页标题关闭后恢复，1 passed（21.9s）；默认/悬停/焦点/已选截图与几何存 `artifacts/test-runs/20261222-v4-b1/`，独立目视待验。 |
 | 25 | 按钮全跑顶栏 | **部分落地/本地定向/视觉与全站待验**：42.24.605–614 四样板页将主操作归本地 h1/工具栏（算法库同步+新增、训练任务新建+批量、素材库上传+更多、视频切帧创建），移出全局Teleport，App四路由不再重复h1；P0-01恢复唯一h1并分离candidate/current/before选择器。真实Chrome四页分别通过，vue-shell candidate三视口26.5s、algorithm visual18.8s、真实125/150 zoom14.5s；证据见handoff。其他仍用全局页动作槽的页面/全站视觉未验。 |
-| 26 | 刷新按钮 | **部分实现/本地定向/视觉与全站待验**：总览5区同范围忙时直接return单飞，真实Chrome 1 passed（4.5s）显示snapshot初始1→双click只到2非3，disabled→enabled；Density segment控件选中态与素材真实refresh有回归。其余页局部刷新、图标/可访问名称/失败恢复统一与视觉未全量验，保持未闭合。 |
+| 26 | 刷新按钮 | **部分实现/本地定向/视觉与全站待验**：总览5区同范围忙时单飞与质量中心 issues 同范围 refresh 单飞已有定向断言；质量中心失败时保留同范围旧成功数据并标记陈旧、其他筛选失败不显示旧列表、原身份重试通过（P1-01 3 passed/10.0s）。其余页局部刷新、图标/可访问名称/失败恢复统一与视觉未全量验，保持未闭合。 |
 | 28 | AI 创建 | PENDING（D） |
 | 29 | 自动清洗 | **已有原Owner/本地基线定向通过；精修未完成**：`NativeCleaning.vue` 沿用现有清洗Owner，已有跨页手动排除范围在预检/创建一致、剔除先登记原删除计划且其余确认只传排除项两条真实用例，最新复跑 **2 passed（7.7s）**，证据 `artifacts/test-runs/20261223-v4-d29-cleaning-audit/`。本轮只核实基线，未完成“检查范围→发现问题→可处理项→执行回执”全套仅扫描/部分成功/失败/未知视觉与长清单精修，不关闭。 |
 | 30 | 标签管理 | **部分落地/本地定向/视觉待验**：标签目录新增真实“使用状态”列（引用未读取/使用中/未使用/未提供），严格区分usageReady=false不冒充零引用，保留原引用素材/框数与所有写/删除/引用保护动作；`LabelEditor.vue`前端编码非法在字段下role=alert+aria-invalid/aria-describedby并禁保存，合法清错；服务端“标签编码已存在”409也贴编码字段、改输入清除，未识别错误仍顶部alert。真实Chrome label-management catalog最新定向 **1 passed（9.0s）**：未读→读取统计→状态、非法→合法、409重复冲突→改合法、原多视口/新增编辑/引用拒绝/删除/长名均过。尚未做紧凑间距/全面视觉/真实zoom。 |

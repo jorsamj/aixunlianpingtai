@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 P1-01 质量中心筛选/分页/返回状态与竞态收口（保持42.24.614）
+
+- **实际整改**：`QualityCentre.vue` 改由路由查询参数作为当前项目、页签、筛选、分页游标与返回位置的权威来源。`quality_status` 使用 issue/pending_decision/processed/all；列表请求仅对前三者发送同名参数，“全部”不发送；`cursor` 使用服务端真实 next_cursor，旧 `tab=issues` 深链归一为 issue；非法筛选值安全回退 issue 并写回规范 URL。质量概览两个下钻按钮原子地更新 tab+筛选项并清空旧游标，切页签不再额外显式 loadIssues，持续页签/筛选保留同一状态。
+- **失败与竞态**：读到新筛选/游标时旧快照依请求 key 立即失效，旧筛选行不再冒充新筛选结果；同 key 刷新保留上次成功读取并明确标注，完成后清除；同范围忙时 refresh 单飞。响应按 projectId+筛选+游标 key 校验，同时沿用 useReadScope 的取消和卸载中止。素材详情/正式标注链接的 `back` 携带当前筛选、游标，普通点击按真实 `window.scrollY` 带 `return_scroll`，返回后恢复滚动；主动改筛选/游标/页签会清除失效 return_scroll。
+- **验证**：真实 Chrome + 隔离真实 FastAPI/SQLite 后端的 `tests/browser/overview-tabs.spec.mjs --grep "real overview retains project-scoped GT metrics"` **1 passed（14.3s）**：质量问题/待处理 URL+请求一致、刷新恢复、待处理点素材详情 Esc 关闭后回质量中心、标注台返回、头部治理入口往返。真实 Chrome + page.route 隔离响应的 `frontend/tests/app-shell.spec.ts` 三具名用例 **3 passed（10.0s）**：legacy/非法值归一、失败不显示旧筛选项、原身份重试、全部切页签/刷新、游标下一批/刷新/回到首批、详情返回携带筛选/游标/scroll 与滚动恢复、双击下钻只发1次 fetch、待处理迟到响应/切换项目后不串入。`npm run build --prefix frontend`通过。证据 `artifacts/test-runs/20261223-v4-p1-quality-state/results-final/`、`.../real-final/`（截图、trace、请求记录在测试内断言；`.last-run.json` passed）。
+- **未完成/边界**：当前模型不支持图片输入，独立目视仍 **VISUAL_NOT_VERIFIED**；真实125%/150% Chrome缩放未扩大验证；改前首轮失败截图被后续重跑覆盖，当前缺改前同场景截图，失败首错日志保留在本轮记录；原质量四入口结构重组仍待用户决策。提交 `fc8b065ac3fd9a55d36d451112a2c13b474c0243`。未升版、未推送/查CI，GitHub认证与上一批次边界不变。
+
 ## 2026-12-23 · V4 D29 自动清洗：删除回执状态中文化（保持42.24.614）
 
 - **实际改动**：`NativeCleaning.vue`新增 `removalStatusLabel` 只读展示 helper/映射（QUEUED/RUNNING/SUCCEEDED/COMPLETED/PARTIAL_SUCCESS/FAILED/CANCELLED→排队中/执行中/已完成/已完成/部分成功/失败/已取消），删除状态 span title保留原始 status；数值/身份/未知处理未改。
