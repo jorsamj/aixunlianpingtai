@@ -1,5 +1,11 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 U2 续：AI提示词失败上下文保留与重试loading（2026-12-23，保持42.24.614）
+
+- `AiConfiguration.reloadPrompts`原开始即清`promptLoadError`，导致错误区/重试按钮在重试期间卸载；改为保留旧错误直到成功响应才清，失败仍旧错，旧rows/stale提示保留。`AiPromptSettings.vue`重试补共享Refresh图标和父loading，宽度稳定；不改提示词API/保存删除预览或模型读取。
+- **真实Chrome**：错误恢复路径暂扣重试GET，验证重试按钮is-loading/disabled、加载前/中宽度差≤1px，放行后新模板替换、error/stale清零、重试按钮仅在成功后消失；定向 **1 passed（5.9s）**；构建通过；证据 `artifacts/test-runs/20261223-v4-u2-ai-prompt-retry-loading/final2/`；提交 `abf127b7f`。
+- **尚未核实**：提示词保存/删除/预览、全站其余按钮与独立视觉；未推送。
+
 ## V4 U2 续：标签审计历史翻页按方向loading（2026-12-23，保持42.24.614）
 
 - `LabelAudit.vue`“更早记录/返回最新”原直接run/readHistory仅共享busy禁用无独立loading。新增`manualHistoryNavigation`及`navigateHistory(direction)`，防重入/与页头手动刷新互斥，内部复用run/readHistory并在finally复位；补共享Refresh图标与各自方向loading。未改cursor/read API/审计写/取消/重试合同。

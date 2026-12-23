@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 U2 续：AI提示词加载失败保留上下文，重试按钮真实loading（保持42.24.614）
+
+- **真实缺口与试错**：`AiPromptSettings.vue` 错误旁“重试”无图标/loading。首次只给按钮补loading的真实Chrome测试失败，定位到`AiConfiguration.reloadPrompts`在发请求时就清空`promptLoadError`，导致错误区/重试按钮瞬间卸载，既无可见按钮反馈也过早丢掉失败上下文。
+- **最小修复**：`reloadPrompts`改为开始时保留上次`promptLoadError`，只有成功读取新`prompts`后才清错；失败仍设同一错误，旧rows/stale提示保持。于是错误区/重试按钮在重试期间仍挂载：`AiPromptSettings.vue`补共享Refresh图标和`:loading="loading"`。未改提示词API、模型读取、保存/删除/预览合同或模型刷新行为。
+- **真实Chrome**：扩展 `app-shell.spec.ts --grep "AI configuration marks retained visual model rows stale"`：提示词刷新失败后旧row/错误/stale可见，解除503后以新`holdPromptRetry`暂扣重试GET；点“重试”后按钮is-loading/disabled、加载前/中宽度差≤1px；放行后新模板替换、error/stale清零且重试按钮仅在成功后消失（读取共3次）。定向 **1 passed（5.9s）**；构建通过。证据 `artifacts/test-runs/20261223-v4-u2-ai-prompt-retry-loading/final2/`；提交 `abf127b7f`。
+- **边界**：只验证提示词错误重试/旧上下文清除时点；模型列表保错/刷新loading仍沿前轮；提示词保存/删除/预览、全站剩余按钮/视觉/缩放未穷举，U2不关闭；未推送/CI未验。
+
 ## 2026-12-23 · V4 U2 续：标签审计历史“更早记录/返回最新”按方向loading（保持42.24.614）
 
 - **真实缺口**：`LabelAudit.vue`“审计与修复任务记录”折叠面板中的“更早记录/返回最新”原先直接`run(()=>readHistory(...))`，只受共享busy禁用；翻页/回最新读取时没有按钮自身loading，也没有按方向区分，无法直接复用页头手动刷新标志。
