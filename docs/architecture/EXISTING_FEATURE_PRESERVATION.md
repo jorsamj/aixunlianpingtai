@@ -1,5 +1,11 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 U2 续：训练日志region aria-busy加载语义（2026-12-23，保持42.24.614）
+
+- `TrainingTasks.vue`日志section绑定`:aria-busy="reads.busy.log"`，复用真实读取态；未改日志API/旧内容保留/错误重读合同。
+- **真实Chrome**：暂扣日志GET期间region aria-busy="true"，成功放行/按钮enabled后"false"，原旧日志/503/重试仍过；定向 **1 passed（5.2s）**，整套 **6 passed（11.8s）**；构建通过；证据 `artifacts/test-runs/20261223-v4-u2-training-log-aria-busy/`；提交 `3e6eb3bc5`。
+- **尚未核实**：训练详情其它区域、全站其它loading/实机AT/视觉；未推送。
+
 ## V4 U2 续：算力节点总览根region aria-busy加载语义（2026-12-23，保持42.24.614）
 
 - `ServiceNodesOverview.vue`根region绑定`:aria-busy="busy||!!actionBusy||nodeSaving"`，聚合列表读取/节点动作/保存态；未改读/筛选/取消/陈旧/轮换/新增编辑删除合同或布局。

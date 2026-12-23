@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 U2 续：训练日志region增加aria-busy（保持42.24.614）
+
+- **真实缺口**：`TrainingTasks.vue`训练日志已有刷新按钮spinner/inline“正在加载日志”，但日志`<section aria-label="训练日志">`没有区域级`aria-busy`。
+- **最小修复**：日志region绑定`:aria-busy="reads.busy.log"`复用真实读取态；不改日志API、旧内容保留、错误/重读合同或详情其他区域。
+- **真实Chrome**：扩展 `native-training-actions.spec.ts --grep "training detail retains previous logs"`：暂扣日志GET在途时日志region `aria-busy="true"`；放行成功、刷新按钮退出loading/enabled后`"false"`，原旧日志/503错误/重试清错换新仍过。定向 **1 passed（5.2s）**，整套 `native-training-actions.spec.ts` **6 passed（11.8s）**；构建通过。证据 `artifacts/test-runs/20261223-v4-u2-training-log-aria-busy/final/`、`.../full/`；提交 `3e6eb3bc5`。
+- **边界**：只验证日志读取在途的region aria-busy；训练详情其它区域/状态、全站其它loading区域aria-busy、实机AT朗读/独立视觉未验，U2不关闭；未推送/CI未验。
+
 ## 2026-12-23 · V4 U2 续：算力节点总览根region增加aria-busy（保持42.24.614）
 
 - **真实缺口**：`ServiceNodesOverview.vue`已有按钮spinner和节点动作loading，但根`<section class="catalog-preview node-overview">`无`aria-busy`，辅助技术无法获知整个节点总览在刷新或节点写操作中。
