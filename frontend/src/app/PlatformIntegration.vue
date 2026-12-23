@@ -41,7 +41,7 @@ function setSection(section:string){
 const controller=new AbortController();
 onBeforeUnmount(()=>{controller.abort();sync.stop()});
 const reads=useReadScope(controller);
-const config=ref<PlatformConfig|null>(null),publish=ref<PublishConfigBody|null>(null);
+const config=ref<PlatformConfig|null>(null),publish=ref<PublishConfigBody|null>(null),platformUpdated=ref('');
 const editing=ref(false),saving=ref(false),writeError=ref(''),notice=ref('');
 const form=reactive({base_url:'',access_key:'',access_secret:''});
 interface ConnectionStep {key:string;name:string;status:string;count?:number;detail?:string}
@@ -153,7 +153,7 @@ function loadPlatform(){
  void reads.run('platform',signal=>request<{ok:boolean;config:PlatformConfig}>('/api/v63/external-algorithm-platform/config',{signal}).then(body=>{
   if(body?.ok!==true||!body.config)throw new Error('平台配置响应格式无效');
   return body.config;
- }),value=>{config.value=value;if(!editing.value)resetForm()});
+ }),value=>{config.value=value;platformUpdated.value=new Date().toLocaleTimeString('zh-CN',{hour12:false});if(!editing.value)resetForm()});
 }
 function loadPublish(){ void reads.run('publish',signal=>request<PublishConfigBody>('/api/v64/external-publish/config',{signal}).then(body=>{
   if(body?.ok!==true||!body.config)throw new Error('交付映射配置响应格式无效');
@@ -375,6 +375,7 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
   </nav>
   <el-alert v-if="writeError" :title="writeError" type="error" :closable="false"/>
   <el-alert v-if="notice" :title="notice" type="success" :closable="false"/>
+  <p v-if="reads.errors.platform&&config" class="platform-load-stale" role="status">当前显示上次成功读取的平台对接配置（{{platformUpdated||'读取时间未提供'}}）；本次刷新失败，配置可能不是最新。</p>
   <dl v-if="config" class="platform-status" aria-label="平台对接状态">
    <div v-for="[label,value] in statusFacts" :key="label"><dt>{{ label }}</dt><dd>{{ value }}</dd></div>
   </dl>
@@ -598,6 +599,12 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
   margin: 0 0 10px;
   font-size: 12px;
   color: var(--workspace-muted, #52525b);
+}
+.platform-load-stale {
+  margin: 0 0 10px;
+  color: var(--ui-danger);
+  font-size: 12px;
+  line-height: 1.6;
 }
 .chip-binding {
   display: grid;

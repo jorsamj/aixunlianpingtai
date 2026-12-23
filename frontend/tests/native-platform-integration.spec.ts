@@ -2,6 +2,7 @@ import {expect,test} from '@playwright/test';
 import {resolve} from 'node:path';
 
 test('platform integration is grouped into overview, sync, publish and diagnostics',async({page})=>{
+ let failConfig=false;
  await page.route('**/app/**',route=>{
   const name=new URL(route.request().url()).pathname.slice('/app/'.length)||'index.html';
   return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'});
@@ -10,9 +11,11 @@ test('platform integration is grouped into overview, sync, publish and diagnosti
   const path=new URL(route.request().url()).pathname;
   if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
   if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'}]});
-  if(path==='/api/v63/external-algorithm-platform/config')return route.fulfill({json:{ok:true,config:{
-   provider:'CHANG_LIAN',provider_name:'新畅联',base_url:'https://external.invalid',mode:'manual',
-   enabled:true,sync_enabled:false,publish_enabled:false,last_synced_at:'2026-12-06T00:00:00Z',endpoints:{},
+  if(path==='/api/v63/external-algorithm-platform/config')return failConfig
+   ?route.fulfill({status:503,json:{message:'平台配置暂不可用'}})
+   :route.fulfill({json:{ok:true,config:{
+    provider:'CHANG_LIAN',provider_name:'新畅联',base_url:'https://external.invalid',mode:'manual',
+    enabled:true,sync_enabled:false,publish_enabled:false,last_synced_at:'2026-12-06T00:00:00Z',endpoints:{},
   }}});
   if(path==='/api/v64/external-publish/config')return route.fulfill({json:{ok:true,config:{
    revision:1,mapping_diagnostics:{},storage_sources:[],targets:{},
@@ -95,6 +98,23 @@ test('platform integration is grouped into overview, sync, publish and diagnosti
  // Visual evidence for the final acceptance (uploaded with the CI artifacts).
  await page.setViewportSize({width:1440,height:900});
  await page.screenshot({path:'../test-results/vue-catalog/platform-sync-1440x900.png',animations:'disabled'});
+ await open('连接配置');
+ const configPanel=page.locator('[aria-label="平台配置概览"]');
+ await expect(configPanel).toContainText('新畅联');
+ failConfig=true;
+ const failedRefresh=page.waitForResponse(response=>response.status()===503&&new URL(response.url()).pathname==='/api/v63/external-algorithm-platform/config');
+ await page.getByRole('button',{name:'刷新对接配置',exact:true}).click();
+ await failedRefresh;
+ const stale=page.locator('.platform-load-stale');
+ await expect(stale).toContainText('当前显示上次成功读取的平台对接配置');
+ await expect(stale).toContainText('本次刷新失败，配置可能不是最新');
+ await expect(configPanel).toContainText('新畅联');
+ failConfig=false;
+ const recoveredRefresh=page.waitForResponse(response=>response.status()===200&&new URL(response.url()).pathname==='/api/v63/external-algorithm-platform/config');
+ await page.getByRole('button',{name:'刷新对接配置',exact:true}).click();
+ await recoveredRefresh;
+ await expect(stale).toHaveCount(0);
+ await expect(configPanel).toContainText('新畅联');
 });
 
 test('auto sync and publish switches save with rollback on failure',async({page})=>{
