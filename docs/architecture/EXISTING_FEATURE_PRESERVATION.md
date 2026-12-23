@@ -1,5 +1,12 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 P1-01 返修：主按钮 active 内影级联优先级（2026-12-23，保持42.24.614）
+
+- **保持一致**：普通/次按钮既有动效、主按钮颜色 token、禁用/loading/reduced-motion 规则与业务点击处理均未改；无位移/尺寸变化。
+- **发现差异并修正**：原通用 active 选择器优先级低于后续 primary hover 规则，主按钮按住时仍保留外影。在 `workspace-controls.css` hover 规则之后追加同/更高优先级的 primary active 规则：`box-shadow: inset 0 2px 3px rgb(15 23 42 / 22%)`、`filter:brightness(.97)`，覆盖外影并即时加深。
+- **真实 Chrome**：`app-shell.spec.ts` monogram 用例扩展并 **1 passed（7.0s）**：新增算法主按钮 normal rgb(49,91,232)、hover rgb(37,79,210) 且外影0 4px10px、mouse.down rgb(28,64,180)+inset且不含外影+filter .97；拖出区域时不触发点击，松开后回常态且无弹窗，按钮宽高不变；键盘 focus-visible outline solid。截图 selected/hover/mousedown/drag-out/focus 在 `artifacts/test-runs/20261223-v4-p1-primary-active/`。npm build通过。
+- **尚未核实**：主按钮 disabled/加载中/失败恢复的专门截图与前次 toggle reduced-motion 之外的 primary reduced 动态检查仍待；`VISUAL_NOT_VERIFIED`。
+
 ## V4 P0-01 返修：本地页头恢复唯一 h1 与候选/基线选择器分离（2026-12-23，保持42.24.614）
 
 - **保持一致**：不改页面数据、路由、按钮回调/权限、侧栏/项目/账号/刷新退出等全局能力；旧 legacy 与旧构建仍用其 `.app-header h1` 对照。

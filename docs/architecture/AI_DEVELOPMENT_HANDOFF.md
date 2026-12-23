@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 P1-01 返修：主按钮 active 内影与 hover 级联（保持42.24.614）
+
+- **实际修复**：`frontend/src/styles/workspace-controls.css` 在 primary hover 之后新增同/更高优先级 `:active` 规则，`box-shadow: inset 0 2px 3px rgb(15 23 42 / 22%)`、`filter:brightness(.97)`，覆盖 hover 外影；其余按钮规则不动。
+- **验证**：真实Chrome 1440×900，`app-shell.spec.ts` monogram用例扩展 **1 passed（7.0s）**：新增算法主按钮 normal/hover/mousedown/拖出不触发/松开恢复/尺寸稳定/focus-visible全部computed値断言；截图 selected-hover-mousedown-dragout-focus 在 `artifacts/test-runs/20261223-v4-p1-primary-active/`，npm build通过。
+- **未完成**：主按钮disabled/loading慢提交/失败恢复与reduced-motion专项尚未单独验证，`VISUAL_NOT_VERIFIED`；先记录P1-01级联已修，继续P1-02/03/04及U5。
+
 ## 2026-12-23 · V4 P0-01 返修：四页本地主标题恢复 h1、候选/基线标题选择器分离（保持42.24.614）
 
 - **实际修复**：`Algorithms.vue`/`TrainingTasks.vue`/`MaterialLibrary.vue`/`VideoTasks.vue` 本地标题 h2→h1，相应 scoped CSS `h2`→`h1`；App 仍对四路由隐藏全局 h1，因此每页唯一 h1。`tests/browser/vue-shell-visual.spec.mjs`: vue-candidate.title=`.algorithm-library-heading h1`，新建独立 `vue-current` 对象并以 `.app-header h1` 兼容旧 baseline，vue-before未改；`experience-r2-real-zoom` action box 测量本地 `.algorithm-library-heading .algorithm-toolbar`。
