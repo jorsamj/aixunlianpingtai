@@ -889,6 +889,108 @@ test('quality centre restores filter and batch identity across reload, failure a
  await expect.poll(()=>hashParams(page.url()).get('quality_status')).toBe('issue');
 });
 
+test('quality centre binds return_scroll to project, tab, filter and cursor',async({page},info)=>{
+ await assets(page);
+ await page.setViewportSize({width:1280,height:720});
+ const row=(id:string)=>({id,filename:`${id}.png`,split:'train',annotation_state:'unannotated',box_count:0});
+ const pending=Array.from({length:30},(_,index)=>row(`pending-${index+1}`));
+ const processed=Array.from({length:31},(_,index)=>row(`processed-${index+1}`));
+ const all=Array.from({length:30},(_,index)=>row(`all-${index+1}`));
+ const qAll=Array.from({length:30},(_,index)=>row(`q-all-${index+1}`));
+ const materialRequests:{project:string;quality_status:string;cursor:string}[]=[];
+ let failPending=false,failProcessedCursor=false;
+ await page.route('**/api/**',async route=>{
+  const url=new URL(route.request().url()),path=url.pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目 P'},{id:'q',name:'隔离项目 Q'}]});
+  if(path==='/api/system/version')return route.fulfill({json:{version:'42.24.614'}});
+  if(path==='/api/v53/bootstrap/snapshot'){
+   const projectId=url.searchParams.get('preferred_project_id')||'p';
+   return route.fulfill({json:{ok:true,project:{id:projectId},datasets:[],algorithms_total:0,material_summary:{total:31,annotated:0,boxes:0},generated_at:'2026-12-23T10:00:00+08:00'}});
+  }
+  if(/^\/api\/v62\/projects\/[pq]\/tasks\/summary$/.test(path)){
+   const projectId=path.split('/')[4];
+   return route.fulfill({json:{ok:true,project_id:projectId,window_days:7,total:0,counts:{}}});
+  }
+  if(/^\/api\/v62\/projects\/[pq]\/tasks$/.test(path)){
+   const projectId=path.split('/')[4];
+   return route.fulfill({json:{ok:true,project_id:projectId,items:[],next_cursor:null,filter_options:{status:[]}}});
+  }
+  if(/^\/api\/v62\/projects\/[pq]\/smart-material-audit\/status$/.test(path))return route.fulfill({json:{enabled:false,message:'隔离环境未启用智能分析'}});
+  const materials=path.match(/^\/api\/v61\/projects\/([pq])\/materials$/);
+  if(materials){
+   const project=materials[1],qualityStatus=url.searchParams.get('quality_status')||'',cursor=url.searchParams.get('cursor')||'';
+   materialRequests.push({project,quality_status:qualityStatus,cursor});
+   if(project==='p'&&qualityStatus==='pending_decision'&&failPending){failPending=false;return route.fulfill({status:503,json:{detail:'待处理范围暂不可用'}})}
+   if(project==='p'&&qualityStatus==='processed'&&cursor==='processed-2'&&failProcessedCursor){failProcessedCursor=false;return route.fulfill({status:503,json:{detail:'已处理第二批暂不可用'}})}
+   if(project==='q')return route.fulfill({json:{ok:true,project_id:'q',items:qAll,next_cursor:null,total:qAll.length}});
+   let items=qualityStatus==='pending_decision'?pending:qualityStatus==='processed'?(cursor==='processed-2'?processed.slice(30):processed.slice(0,30)):all,nextCursor:string|null=null;
+   if(qualityStatus==='processed'&&cursor!=='processed-2')nextCursor='processed-2';
+   return route.fulfill({json:{ok:true,project_id:'p',items,next_cursor:nextCursor,total:qualityStatus==='processed'?processed.length:items.length}});
+  }
+  return route.fulfill({status:404,json:{detail:'unhandled fixture request '+path}});
+ });
+ const fresh=async(hash:string)=>{await page.goto('about:blank');await page.goto('/app/#'+hash)};
+ const scrollY=()=>page.evaluate(()=>Math.round(window.scrollY));
+ const filterSelect=page.locator('.quality-centre .tools .el-select').first();
+ const observations:Record<string,unknown>={};
+ failPending=true;
+ await fresh('/projects/p/quality?tab=issues&quality_status=pending_decision&return_scroll=420');
+ await expect(page.locator('.quality-centre .el-alert--error')).toBeVisible();
+ expect(await scrollY()).toBe(0);
+ observations.pendingFailureScroll=await scrollY();
+ await page.screenshot({path:info.outputPath('quality-scroll-identity-failed-1280x720.png'),animations:'disabled'});
+ await page.getByRole('button',{name:'重试素材读取',exact:true}).click();
+ await expect(page.getByRole('row').filter({hasText:'pending-1.png'})).toBeVisible();
+ await expect.poll(scrollY).toBe(420);
+ observations.sameIdentityRetryScroll=await scrollY();
+ await page.screenshot({path:info.outputPath('quality-scroll-identity-restored-1280x720.png'),animations:'disabled'});
+ expect(materialRequests.slice(-2)).toEqual([{project:'p',quality_status:'pending_decision',cursor:''},{project:'p',quality_status:'pending_decision',cursor:''}]);
+ failPending=true;
+ await fresh('/projects/p/quality?tab=issues&quality_status=pending_decision&return_scroll=420');
+ await expect(page.locator('.quality-centre .el-alert--error')).toBeVisible();
+ expect(await scrollY()).toBe(0);
+ await filterSelect.click();
+ await page.getByRole('option',{name:'全部',exact:true}).click();
+ await expect(page.getByRole('row').filter({hasText:'all-1.png'})).toBeVisible();
+ await page.waitForTimeout(150);
+ expect(await scrollY()).toBe(0);
+ observations.filterInvalidatedScroll=await scrollY();
+ await page.screenshot({path:info.outputPath('quality-scroll-identity-filter-invalidated-1280x720.png'),animations:'disabled'});
+ expect(hashParams(page.url()).get('quality_status')).toBe('all');
+ expect(hashParams(page.url()).has('return_scroll')).toBe(false);
+ expect(materialRequests.at(-1)).toEqual({project:'p',quality_status:'',cursor:''});
+ failProcessedCursor=true;
+ await fresh('/projects/p/quality?tab=issues&quality_status=processed&cursor=processed-2&return_scroll=420');
+ await expect(page.locator('.quality-centre .el-alert--error')).toBeVisible();
+ expect(await scrollY()).toBe(0);
+ const firstBatch=page.getByRole('button',{name:'回到首批',exact:true});
+ await expect(firstBatch).toBeEnabled();
+ await firstBatch.click();
+ await expect(page.getByRole('row').filter({hasText:'processed-1.png'})).toBeVisible();
+ await page.waitForTimeout(150);
+ expect(await scrollY()).toBe(0);
+ observations.cursorInvalidatedScroll=await scrollY();
+ await page.screenshot({path:info.outputPath('quality-scroll-identity-cursor-invalidated-1280x720.png'),animations:'disabled'});
+ expect(hashParams(page.url()).get('quality_status')).toBe('processed');
+ expect(hashParams(page.url()).has('cursor')).toBe(false);
+ expect(hashParams(page.url()).has('return_scroll')).toBe(false);
+ expect(materialRequests.at(-1)).toEqual({project:'p',quality_status:'processed',cursor:''});
+ failPending=true;
+ await fresh('/projects/p/quality?tab=issues&quality_status=pending_decision&return_scroll=420');
+ await expect(page.locator('.quality-centre .el-alert--error')).toBeVisible();
+ expect(await scrollY()).toBe(0);
+ await page.evaluate(()=>{window.location.hash='#/projects/q/quality?tab=issues&quality_status=all'});
+ await expect(page.getByRole('row').filter({hasText:'q-all-1.png'})).toBeVisible();
+ await page.waitForTimeout(150);
+ expect(await scrollY()).toBe(0);
+ observations.projectInvalidatedScroll=await scrollY();
+ await page.screenshot({path:info.outputPath('quality-scroll-identity-project-invalidated-1280x720.png'),animations:'disabled'});
+ expect(materialRequests.at(-1)).toEqual({project:'q',quality_status:'',cursor:''});
+ writeFileSync(info.outputPath('quality-scroll-identity-observations.json'),JSON.stringify({observations,materialRequests},null,2));
+ await info.attach('quality-scroll-identity-observations.json',{body:JSON.stringify({observations,materialRequests},null,2),contentType:'application/json'});
+});
+
 test('quality centre coalesces duplicate drilldown and isolates a late source project response',async({page})=>{
  await assets(page);
  await page.addInitScript(()=>{

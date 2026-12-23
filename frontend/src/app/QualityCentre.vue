@@ -87,6 +87,7 @@ const filter=computed<QualityFilter>(()=>{
   return typeof value==='string'&&filterValues.has(value)?value as QualityFilter:'issue';
 });
 const cursor=computed(()=>typeof route.query.cursor==='string'?route.query.cursor:'');
+const returnScrollKey=computed(()=>JSON.stringify([projectId,tab.value,filter.value,cursor.value]));
 const summary=ref<Snapshot>(),tasks=ref<TaskPage>();
 const issuesData=ref<{key:string;value:MaterialPage}|null>(null);
 const quality=ref<{key:string;value:Quality}|null>(null);
@@ -117,10 +118,12 @@ function qualityStatePath({tab:pathTab=tab.value,filter:pathFilter=filter.value,
 }
 const trainingBack=computed(()=>qualityStatePath({tab:'training'}));
 const currentBack=computed(()=>qualityStatePath());
-let pendingScroll=(()=>{
+type PendingScroll={key:string;top:number};
+let pendingScroll:PendingScroll|null=(()=>{
   const raw=Number(route.query.return_scroll);
-  return Number.isFinite(raw)&&raw>0?Math.min(Math.round(raw),1_000_000):0;
+  return Number.isFinite(raw)&&raw>0?{key:returnScrollKey.value,top:Math.min(Math.round(raw),1_000_000)}:null;
 })();
+watch(returnScrollKey,()=>{if(pendingScroll&&pendingScroll.key!==returnScrollKey.value)pendingScroll=null;});
 function loadOverview(){
   return reads.run('summary',signal=>request<Snapshot>('/api/v53/bootstrap/snapshot?'+new URLSearchParams({preferred_project_id:projectId,core:'true'}),{signal}),value=>{
     if(value.ok!==true||value.project.id!==projectId)throw new Error('质量摘要项目不一致');
@@ -139,6 +142,7 @@ async function reviewQuality(value:'issue'|'pending_decision'){
 }
 function loadIssues(){
   const key=issuesKey.value,requestedFilter=filter.value,requestedCursor=cursor.value;
+  const scrollKey=returnScrollKey.value;
   quality.value=null;
   reads.cancel('check');
   const query=new URLSearchParams({limit:'30',reader_view:'true'});
@@ -148,9 +152,16 @@ function loadIssues(){
     if(issuesKey.value!==key)return;
     if(!Array.isArray(value.items)||value.items.length>30||value.items.some(row=>!row.id))throw new Error('素材质量分页无效');
     issuesData.value={key,value};
-    if(pendingScroll>0){
-      const top=pendingScroll;pendingScroll=0;
-      void nextTick(()=>window.requestAnimationFrame(()=>window.scrollTo({top,behavior:'instant'})));
+    if(pendingScroll?.key===scrollKey){
+      const {top}=pendingScroll;pendingScroll=null;
+      const stillCurrent=()=>returnScrollKey.value===scrollKey&&issuesKey.value===key&&issuesData.value?.key===key;
+      void nextTick(()=>{
+        if(!stillCurrent())return;
+        window.requestAnimationFrame(()=>{
+          if(!stillCurrent())return;
+          window.scrollTo({top,behavior:'instant'});
+        });
+      });
     }
   });
 }
