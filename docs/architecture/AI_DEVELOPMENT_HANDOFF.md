@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 U2 补证：标签审计样例samplePending通过aria-busy暴露（保持42.24.614）
+
+- **补证目标**：上一轮区域aria-busy明确标注`samplePending`只由绑定推导未动态量测；本轮补真实Chrome取证，无新增产品代码（产品绑定见`e611a4334`）。
+- **真实Chrome**：`label-management.spec.ts`新增具名用例 **1 passed（3.8s）**：夹具历史返回一条已完成OLD审计任务，issues返回ORPHAN_LABEL组old-label；面板初始aria-busy false，点击“查看样例”打开“历史样例 · old-label”并让samples GET在途，断言面板aria-busy true；放行后回到false、dialog可见、samples读取1次。整套新增后 `label-management.spec.ts` **6 passed（15.1s）**；证据 `artifacts/test-runs/20261223-v4-u2-label-audit-sample-aria-busy/final/`、`.../full/`；仅测试提交 `3ef73a51c`。
+- **边界**：只补样例读取期间的区域aria-busy动态验证，仍无实机辅助技术朗读/独立视觉/生产；U2不关闭，未推送/CI未验。
+
 ## 2026-12-23 · V4 U2 续：AI任务列表region增加aria-busy（保持42.24.614）
 
 - **真实缺口**：`AiTasks.vue`列表已有刷新按钮spinner与表格v-loading，但根`<section class="ai-tasks" aria-label="AI 标注任务">`无区域级`aria-busy`。

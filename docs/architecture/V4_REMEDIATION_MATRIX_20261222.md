@@ -5,6 +5,7 @@
 
 ## U2 续：存储管理刷新按钮真实loading与宽度稳定（2026-12-23，42.24.614）
 
+- 同批补证：`label-management.spec.ts`新增已完成审计任务/问题报告/samples GET暂扣夹具，验证点击“查看样例”时audit-panel aria-busy在samplePending期间true、放行false、dialog可见、samples读取1次；定向 **1 passed（3.8s）**，整套 **6 passed（15.1s）**；仅测试提交 `3ef73a51c`，产品绑定归`e611a4334`；证据 `artifacts/test-runs/20261223-v4-u2-label-audit-sample-aria-busy/`。上轮samplePending仅推导边界已补；仍无实机AT朗读/视觉。
 - 同批后续：`AiTasks.vue`根region绑定`:aria-busy="reads.busy.tasks"`；真实Chrome暂扣list GET在途region true、放行恢复enabled后false，原详情手动loading/自动轮询隔离仍过；定向 **1 passed（3.8s）**，整套 `native-ai-tasks.spec.ts` **4 passed（10.1s）**；证据 `artifacts/test-runs/20261223-v4-u2-ai-tasks-aria-busy/`；提交 `f53cdfd8e`。详情/动作区域与其它AT/视觉未验。
 - 同批后续：`TrainingTasks.vue`训练日志region绑定`:aria-busy="reads.busy.log"`；真实Chrome暂扣日志GET期间region true、放行恢复enabled后false，原旧日志/503/重试新日志仍过；定向 **1 passed（5.2s）**，整套 `native-training-actions.spec.ts` **6 passed（11.8s）**；证据 `artifacts/test-runs/20261223-v4-u2-training-log-aria-busy/`；提交 `3e6eb3bc5`。训练详情其它区域、全站其余loading/AT/视觉未验。
 - 同批后续：`ServiceNodesOverview.vue`根region绑定`:aria-busy="busy||!!actionBusy||nodeSaving"`；真实Chrome 800ms refresh在途时region aria-busy true、完成enabled后false，原筛选/取消/陈旧流程仍过；定向 **1 passed（5.0s）**；证据 `artifacts/test-runs/20261223-v4-u2-service-nodes-aria-busy/`；提交 `ab477ceec`。actionBusy/nodeSaving只由绑定推导未逐动作量测，其它区域/AT/视觉未验。

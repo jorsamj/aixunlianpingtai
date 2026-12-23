@@ -1,5 +1,11 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 U2 补证：标签审计样例读取期间aria-busy动态验证（2026-12-23，保持42.24.614）
+
+- 对`e611a4334`的`busy||samplePending`绑定补真实Chrome夹具：已完成审计任务→问题报告→暂扣samples GET；点击查看样例期间面板aria-busy="true"，放行回到"false"，dialog历史样例保持可见，samples读取1次。无产品代码新增。
+- 定向 **1 passed（3.8s）**，整套 **6 passed（15.1s）**；证据 `artifacts/test-runs/20261223-v4-u2-label-audit-sample-aria-busy/`；测试提交 `3ef73a51c`。
+- **尚未核实**：实机辅助技术朗读、其它区域、独立视觉；未推送。
+
 ## V4 U2 续：AI任务列表region aria-busy加载语义（2026-12-23，保持42.24.614）
 
 - `AiTasks.vue`根region绑定`:aria-busy="reads.busy.tasks"`，只反映列表读取，不与详情轮询/手动loading混用；未改v60 reader/cursor/status/身份/详情/动作合同。
