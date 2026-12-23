@@ -965,7 +965,7 @@ async function deleteTask(){
   <el-option value="" label="全部算法"/><el-option v-for="[id,name] in algorithmOptions" :key="id" :value="id" :label="name"/>
 </el-select><el-select v-model="priorityFilter" aria-label="优先级" placeholder="优先级">
   <el-option value="" label="全部优先级"/><el-option v-for="value in priorityOptions" :key="value" :value="String(value)" :label="String(value)"/>
-</el-select><el-select v-model="kind" aria-label="类型"  placeholder="类型"><el-option label="全部类型" value=""/><el-option v-for="v in page?.filter_options.kind||[]" :key="v" :label="kinds[v]||v" :value="v"/></el-select></div><el-button native-type="submit" class="workspace-action-secondary">查询</el-button><el-button class="workspace-action-ghost" @click="resetFilters">重置</el-button><el-button class="workspace-action-icon" :icon="Refresh" aria-label="刷新任务" title="刷新任务" @click="refresh"/></form>
+</el-select><el-select v-model="kind" aria-label="类型"  placeholder="类型"><el-option label="全部类型" value=""/><el-option v-for="v in page?.filter_options.kind||[]" :key="v" :label="kinds[v]||v" :value="v"/></el-select></div><el-button native-type="submit" class="workspace-action-secondary">查询</el-button><el-button class="workspace-action-ghost" @click="resetFilters">重置</el-button><el-button class="workspace-action-icon" :icon="Refresh" :loading="reads.busy.tasks" aria-label="刷新任务" title="刷新任务" @click="refresh"/></form>
 <div v-if="managingLifecycle&&selectedLifecycle.size" class="training-batch-bar" role="group" aria-label="训练任务批量操作">
   <span>已选 {{selectedLifecycle.size}} 项，选择跨页保留</span>
   <el-button v-for="item in selectedActions" :key="item.action" size="small"

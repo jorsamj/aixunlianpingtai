@@ -834,7 +834,7 @@ test('training detail and report are independent overlays with scoped history', 
 
 test('training list distinguishes initial loading, empty, and failed refresh',async({page},info)=>{
   await serveApp(page);
-  let release=()=>{}, fail=false;
+  let release=()=>{}, releaseRefresh=()=>{}, holdRefresh=false, fail=false;
   const first=new Promise<void>(resolve=>release=resolve);
   await page.route('**/api/**',async route=>{
     const path=new URL(route.request().url()).pathname;
@@ -842,6 +842,7 @@ test('training list distinguishes initial loading, empty, and failed refresh',as
     if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
     if(path==='/api/v62/projects/p/tasks'){
       await first;
+      if(holdRefresh)await new Promise<void>(resolve=>{releaseRefresh=resolve});
       if(fail)return route.fulfill({status:503,json:{detail:'读取任务失败'}});
       return route.fulfill({json:{ok:true,project_id:'p',items:[],next_cursor:null,filter_options:{}}});
     }
@@ -856,12 +857,23 @@ test('training list distinguishes initial loading, empty, and failed refresh',as
   await expect(page.getByText('正在读取训练任务')).toHaveCount(0);
   await page.screenshot({path:info.outputPath('vue-empty-1440x900.png'),animations:'disabled'});
   fail=true;
-  await page.getByRole('button',{name:'刷新任务'}).click();
+  const refresh=page.getByRole('button',{name:'刷新任务'});
+  const beforeLoading=await refresh.boundingBox();
+  holdRefresh=true;
+  await refresh.click();
+  await expect(refresh).toHaveClass(/is-loading/);
+  await expect(refresh).toBeDisabled();
+  const duringLoading=await refresh.boundingBox();
+  expect(beforeLoading&&duringLoading&&Math.abs(duringLoading.width-beforeLoading.width)).toBeLessThanOrEqual(1);
+  holdRefresh=false;
+  releaseRefresh();
+  await expect(refresh).not.toHaveClass(/is-loading/);
+  await expect(refresh).toBeEnabled();
   await expect(page.getByRole('alert').filter({hasText:'读取任务失败'})).toBeVisible();
   await expect(page.getByText('暂无任务',{exact:true})).toBeVisible();
   await expect(page.getByText('更新失败，以下为上次成功读取的结果。')).toBeVisible();
   fail=false;
-  await page.getByRole('button',{name:'刷新任务'}).click();
+  await refresh.click();
   await expect(page.getByRole('alert').filter({hasText:'读取任务失败'})).toHaveCount(0);
   await expect(page.getByText('暂无任务',{exact:true})).toBeVisible();
 });
