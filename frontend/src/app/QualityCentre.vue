@@ -92,6 +92,12 @@ function loadOverview(){
     summary.value=value;
   });
 }
+function reviewQuality(value:'issue'|'pending_decision'){
+  filter.value=value;
+  tab.value='issues';
+  void router.replace({query:{...route.query,tab:'issues'}});
+  void loadIssues();
+}
 function loadIssues(next=''){
   quality.value=undefined;
   reads.cancel('check');
@@ -162,6 +168,11 @@ onMounted(()=>{void loadOverview();switchTab(tab.value)});
         <div v-if="summary&&summary.material_summary.total>0" class="quality-coverage">
           <el-progress :percentage="Math.min(100,Math.round(summary.material_summary.annotated/summary.material_summary.total*100))" :stroke-width="6" aria-label="素材标注覆盖率"/>
           <small>已标注素材占当前项目素材的比例</small>
+        </div>
+        <div v-if="summary" class="quality-overview-links" aria-label="从质量问题进入素材列表">
+          <span>进入当前项目素材列表：</span>
+          <el-button class="workspace-action-soft" @click="reviewQuality('issue')">查看质量问题</el-button>
+          <el-button class="workspace-action-secondary" @click="reviewQuality('pending_decision')">查看待处理</el-button>
         </div>
       </el-tab-pane>
       <el-tab-pane name="issues" label="素材与标注">
@@ -253,6 +264,9 @@ onMounted(()=>{void loadOverview();switchTab(tab.value)});
 .scope-note {font-size:12px;color:var(--el-text-color-secondary);margin:0}
 .quality-summary-head{display:flex;justify-content:space-between;align-items:center;gap:var(--ui-space-2)}
 .quality-centre :deep(.el-tab-pane){padding:var(--ui-space-3) var(--ui-space-4);background:var(--workspace-surface);border:1px solid var(--workspace-line);border-radius:var(--ui-radius-panel)}
+.quality-overview-links{display:flex;align-items:center;flex-wrap:wrap;gap:var(--ui-space-2);margin-top:var(--ui-space-3)}
+.quality-overview-links>span{color:var(--ui-text-secondary);font-size:var(--ui-font-secondary)}
+.quality-overview-links :deep(.el-button){margin:0}
 .measures{margin:0}.measures>div{background:var(--workspace-page);border-radius:var(--ui-radius-control)}
 .measures dt,.quality-coverage small{color:var(--workspace-muted)}
 .measures dd{font-variant-numeric:tabular-nums}

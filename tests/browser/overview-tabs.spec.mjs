@@ -79,8 +79,10 @@ test('real overview retains project-scoped GT metrics through a refresh failure'
   const measures=page.locator('dl.measures');
   await expect(measures.locator('div').filter({has:page.getByText('素材',{exact:true})}).locator('dd')).toHaveText('3');
   await expect(measures.locator('div').filter({has:page.getByText('已标注',{exact:true})}).locator('dd')).toHaveText('1');
-  await page.getByRole('tab',{name:'素材与标注',exact:true}).click();
+  await page.getByRole('button',{name:'查看质量问题',exact:true}).click();
+  await expect(page.getByRole('tab',{name:'素材与标注',exact:true})).toHaveAttribute('aria-selected','true');
   const filterSelect=page.locator('.quality-centre .tools .el-select').first();
+  await expect(filterSelect).toContainText('质量问题');
   await filterSelect.click();
   await page.getByRole('option',{name:'全部',exact:true}).click();
   const materialRow=page.getByRole('row').filter({hasText:'overview-1.png'});
