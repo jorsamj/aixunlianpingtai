@@ -429,3 +429,169 @@ test('final material library keeps the compact product workflow and captures evi
   await expect(page.getByRole('menuitem',{name:/兼容旧版/})).toBeVisible();
   await page.screenshot({path:info.outputPath('embedded-material-library-more-1440x900.png'),animations:'disabled'});
 });
+
+async function readCardGeometryStates(page){
+  return page.evaluate(()=>{
+    const rect=element=>{
+      if(!element)return null;
+      const box=element.getBoundingClientRect();
+      return {left:box.left,right:box.right,top:box.top,bottom:box.bottom,width:box.width,height:box.height};
+    };
+    const grid=document.querySelector('.material-results.grid');
+    return {
+      document:{scrollWidth:document.documentElement.scrollWidth,clientWidth:document.documentElement.clientWidth,scrollHeight:document.documentElement.scrollHeight,scrollY:window.scrollY,scrollX:window.scrollX},
+      grid:{...rect(grid),scrollWidth:grid.scrollWidth,clientWidth:grid.clientWidth},
+      cards:[...document.querySelectorAll('.material-card')].map((card,index)=>{
+        const actions=card.querySelector('.material-card-actions');
+        const actionStyle=actions?getComputedStyle(actions):null;
+        const name=card.querySelector('.material-card-name');
+        return {
+          index,filename:name?.textContent?.trim()||'',selected:card.classList.contains('is-selected'),
+          card:rect(card),
+          imageWrap:rect(card.querySelector('.material-image-wrap')),
+          media:rect(card.querySelector('.material-image-wrap .media-scroll')),
+          image:rect(card.querySelector('.material-image-wrap img')),
+          copy:rect(card.querySelector('.material-card-copy')),
+          head:rect(card.querySelector('.material-card-head')),
+          name:rect(name),
+          namePaddingRight:name?getComputedStyle(name).paddingInlineEnd:null,
+          nameScrollWidth:name?.scrollWidth||0,nameClientWidth:name?.clientWidth||0,
+          statusRow:rect(card.querySelector('.material-card-status')),
+          badge:rect(card.querySelector('.material-card-status .workspace-status')),
+          box:rect(card.querySelector('.material-card-status > span:not(.workspace-status)')),
+          actions:rect(actions),
+          actionsPosition:actionStyle?.position||null,
+          actionsOpacity:actionStyle?.opacity||null,
+          actionsPointerEvents:actionStyle?.pointerEvents||null,
+          annotate:rect(actions?.querySelector('.workspace-action-soft')),
+          more:rect(actions?.querySelector('[aria-label^="更多操作"]')),
+          check:rect(card.querySelector('.material-card-check')),
+        };
+      }),
+    };
+  });
+}
+
+function expectCardGeometrySame(before,after,label){
+  const fields=['card','imageWrap','media','image','copy','head','name','statusRow','badge','box','actions','annotate','more','check'];
+  const edges=['left','right','top','bottom','width','height'];
+  expect(after.cards,`${label} card count`).toHaveLength(before.cards.length);
+  for(let index=0;index<before.cards.length;index+=1){
+    for(const field of fields){
+      const left=before.cards[index][field],right=after.cards[index][field];
+      if(!left&&!right)continue;
+      expect(right,`${label} card ${index} ${field} exists`).toBeTruthy();
+      for(const edge of edges){
+        expect(Math.abs(right[edge]-left[edge]),`${label} card ${index} ${field}.${edge}`).toBeLessThanOrEqual(1);
+      }
+    }
+  }
+  for(const edge of ['left','right','top']){
+    expect(Math.abs(after.grid[edge]-before.grid[edge]),`${label} grid.${edge}`).toBeLessThanOrEqual(1);
+  }
+  expect(Math.abs(after.grid.width-before.grid.width),`${label} grid.width`).toBeLessThanOrEqual(1);
+  expect(after.grid.scrollWidth).toBe(before.grid.scrollWidth);
+  expect(after.grid.clientWidth).toBe(before.grid.clientWidth);
+  expect(after.document.scrollWidth).toBe(before.document.scrollWidth);
+  expect(after.document.scrollY).toBe(before.document.scrollY);
+  expect(after.document.scrollX).toBe(before.document.scrollX);
+  expect(after.document.scrollWidth).toBeLessThanOrEqual(after.document.clientWidth+1);
+}
+
+test('material card states keep geometry stable from hover to selection and clearing',async({page,request},info)=>{
+  test.setTimeout(180_000);
+  const project=await createMaterialEvidenceProject(request);
+  await page.setViewportSize({width:1440,height:900});
+  await page.goto(`/app/#/projects/${project.id}/materials`);
+  await waitVisibleImages(page,'.material-card .media-scroll');
+  const cards=page.locator('.material-card');
+  await expect(cards).toHaveCount(12);
+  await page.mouse.move(1,1);
+  await page.locator('.material-library-heading h1').click();
+  await expect(cards.nth(0).locator('.material-card-actions')).toHaveCSS('opacity','0');
+  const states={};
+  states.default=await readCardGeometryStates(page);
+  await page.screenshot({path:info.outputPath('material-card-default-1440x900.png'),animations:'disabled'});
+  const target=cards.nth(5);
+  await target.hover();
+  await expect(target.locator('.material-card-actions')).toHaveCSS('opacity','1');
+  states.hover=await readCardGeometryStates(page);
+  await page.screenshot({path:info.outputPath('material-card-hover-1440x900.png'),animations:'disabled'});
+  expect(states.hover.cards[5].actionsPointerEvents).toBe('auto');
+  expect(states.hover.cards[5].namePaddingRight).toBe('104px');
+  expect(states.hover.cards[5].name.right-104).toBeLessThanOrEqual(states.hover.cards[5].actions.left-1);
+  expect(states.hover.cards[5].actions.bottom).toBeLessThanOrEqual(states.hover.cards[5].statusRow.top+0.5);
+  const more=target.getByRole('button',{name:/^更多操作 /});
+  await page.mouse.move(1,1);
+  await expect(target.locator('.material-card-actions')).toHaveCSS('opacity','0');
+  states.leave=await readCardGeometryStates(page);
+  await more.focus();
+  await expect(target.locator('.material-card-actions')).toHaveCSS('opacity','1');
+  states.focus=await readCardGeometryStates(page);
+  await page.screenshot({path:info.outputPath('material-card-focus-1440x900.png'),animations:'disabled'});
+  await page.evaluate(()=>{if(document.activeElement instanceof HTMLElement)document.activeElement.blur()});
+  await target.hover();
+  await target.locator('.material-card-check').click();
+  await page.mouse.move(1,1);
+  await expect(target).toHaveClass(/is-selected/);
+  await expect(target.locator('.material-card-actions')).toHaveCSS('opacity','1');
+  states.selected=await readCardGeometryStates(page);
+  await page.screenshot({path:info.outputPath('material-card-selected-1440x900.png'),animations:'disabled'});
+  expect(states.selected.cards[5].actionsOpacity).toBe('1');
+  expect(states.selected.cards[5].namePaddingRight).toBe('104px');
+  for(const index of [4,6]){
+    await cards.nth(index).hover();
+    await cards.nth(index).locator('.material-card-check').click();
+  }
+  await page.mouse.move(1,1);
+  await expect(page.locator('.material-card.is-selected')).toHaveCount(3);
+  for(const index of [4,5,6])await expect(cards.nth(index).locator('.material-card-actions')).toHaveCSS('opacity','1');
+  states.multi=await readCardGeometryStates(page);
+  await page.screenshot({path:info.outputPath('material-card-multi-selected-1440x900.png'),animations:'disabled'});
+  await cards.nth(4).hover();
+  await cards.nth(4).locator('.material-card-check').click();
+  await page.mouse.move(1,1);
+  await expect(page.locator('.material-card.is-selected')).toHaveCount(2);
+  for(const index of [5,6])await expect(cards.nth(index).locator('.material-card-actions')).toHaveCSS('opacity','1');
+  states.partial=await readCardGeometryStates(page);
+  await page.locator('.material-bulk-bar').getByRole('button',{name:'清除选择',exact:true}).click();
+  await expect(page.locator('.material-card.is-selected')).toHaveCount(0);
+  await expect(page.locator('.material-bulk-bar')).toHaveCount(0);
+  await page.mouse.move(1,1);
+  await page.locator('.material-library-heading h1').click();
+  await expect(cards.nth(5).locator('.material-card-actions')).toHaveCSS('opacity','0');
+  states.cleared=await readCardGeometryStates(page);
+  await page.screenshot({path:info.outputPath('material-card-cleared-1440x900.png'),animations:'disabled'});
+  writeFileSync(info.outputPath('material-card-state-geometry.json'),JSON.stringify(states,null,2));
+  for(const key of ['hover','leave','focus','selected','multi','partial','cleared']){
+    expectCardGeometrySame(states.default,states[key],key);
+  }
+  expect(states.default.cards[5].namePaddingRight).toBe('0px');
+  expect(states.cleared.cards[5].namePaddingRight).toBe('0px');
+  const touch=await page.context().newCDPSession(page);
+  try{
+    await touch.send('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:1});
+    await touch.send('Emulation.setEmulatedMedia',{features:[{name:'hover',value:'none'},{name:'pointer',value:'none'}]});
+    await page.mouse.move(1,1);
+    const first=cards.nth(0);
+    await expect(first.locator('.material-card-actions')).toHaveCSS('opacity','1');
+    await expect(first.locator('.material-card-actions')).toHaveCSS('pointer-events','auto');
+    await expect(first.locator('.material-card-actions')).toHaveCSS('position','static');
+    const touchDefault=await readCardGeometryStates(page);
+    await page.getByRole('button',{name:'多选',exact:true}).click();
+    await first.locator('.material-card-check').click();
+    await expect(page.locator('.material-card.is-selected')).toHaveCount(1);
+    const touchSelected=await readCardGeometryStates(page);
+    await page.screenshot({path:info.outputPath('material-card-touch-selected-1440x900.png'),animations:'disabled'});
+    await page.locator('.material-bulk-bar').getByRole('button',{name:'清除选择',exact:true}).click();
+    await expect(page.locator('.material-card.is-selected')).toHaveCount(0);
+    const touchCleared=await readCardGeometryStates(page);
+    writeFileSync(info.outputPath('material-card-touch-geometry.json'),JSON.stringify({touchDefault,touchSelected,touchCleared},null,2));
+    expectCardGeometrySame(touchDefault,touchSelected,'touch selection');
+    expectCardGeometrySame(touchDefault,touchCleared,'touch clearing');
+  }finally{
+    await touch.send('Emulation.setEmulatedMedia',{features:[]});
+    await touch.send('Emulation.setTouchEmulationEnabled',{enabled:false});
+    await touch.detach();
+  }
+});
