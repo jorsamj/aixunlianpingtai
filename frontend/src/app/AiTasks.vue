@@ -52,7 +52,7 @@ function previous(){if(index.value<1)return;index.value-=1;page.value=null;void 
 
 // Detail/progress drawer: the v60 detail and failure reader are the only sources;
 // no list row is optimistically promoted to a done/failed state.
-const detailOpen=ref(false),detail=ref<AiTask|null>(null),detailBusy=ref(false),detailError=ref('');
+const detailOpen=ref(false),detail=ref<AiTask|null>(null),detailBusy=ref(false),detailError=ref(''),manualDetailRefreshing=ref(false);
 const failures=ref<AiFailure[]>([]),failuresTotal=ref(0),failuresNext=ref<string|null>(null),failuresBusy=ref(false),failuresError=ref('');
 const actionBusy=ref(''),actionError=ref(''),actionNotice=ref('');
 const exportBusy=ref(false),exportNotice=ref(''),exportError=ref(''),exportDone=ref(0),exportTotal=ref<number|null>(null);
@@ -144,7 +144,12 @@ async function loadDetail(){
  }catch(error){
   if(c.signal.aborted||!alive||!detailOpen.value||detail.value?.id!==id)return;
   detailError.value=browseError(error);
- }finally{if(detailController===c){detailController=null;detailBusy.value=false}}
+  }finally{if(detailController===c){detailController=null;detailBusy.value=false}}
+}
+async function refreshDetail(){
+ if(manualDetailRefreshing.value)return;
+ manualDetailRefreshing.value=true;
+ try{await loadDetail()}finally{manualDetailRefreshing.value=false}
 }
 async function loadFailures(cursor=''){
  failureController?.abort();
@@ -321,7 +326,7 @@ onMounted(async()=>{
     <el-button v-if="detailView.canRetry" type="primary" plain :loading="actionBusy==='retry'" :disabled="!!actionBusy" @click="runRetry">重试任务</el-button>
     <el-button v-if="detailView.canRecoverReview" :loading="actionBusy==='recover'" :disabled="!!actionBusy" @click="runRecoverReview">审核已完成（恢复审核）</el-button>
     <el-button v-if="detailView.canReview" type="primary" @click="enterReview">进入审核</el-button>
-    <el-button :disabled="!!actionBusy" @click="loadDetail">刷新进度</el-button>
+    <el-button :icon="Refresh" :loading="manualDetailRefreshing" :disabled="!!actionBusy||manualDetailRefreshing" @click="refreshDetail">刷新进度</el-button>
    </div>
    <p v-if="actionNotice" class="ai-action-notice" role="status">{{actionNotice}}</p>
    <el-alert v-if="actionError" :title="actionError" type="error" :closable="false"/>

@@ -116,5 +116,42 @@ test('native AI task list rejects foreign project rows and shows an honest empty
   releaseHeld();
   await expect(refreshTasks).not.toHaveClass(/is-loading/);
   await expect(refreshTasks).toBeEnabled();
-  await expect(page.getByText('当前条件下没有 AI 标注任务',{exact:true})).toBeVisible();
+ await expect(page.getByText('当前条件下没有 AI 标注任务',{exact:true})).toBeVisible();
+});
+
+test('native AI task detail manual progress refresh shows scoped loading',async({page})=>{
+ await assets(page);
+ let detailReads=0,holdNext=false,detailHeld=false,releaseDetail=()=>{};
+ await page.route('**/api/**',async route=>{
+  const {pathname}=new URL(route.request().url());
+  if(pathname==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+  if(pathname==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+  if(pathname==='/api/v60/projects/p/annotation-tasks')return route.fulfill({json:{ok:true,project_id:'p',items:[task('task-1',{name:'可手动刷新的任务'})],next_cursor:null}});
+  if(pathname==='/api/v60/projects/p/annotation-tasks/task-1'){
+   detailReads++;
+   if(holdNext){holdNext=false;detailHeld=true;await new Promise<void>(resolve=>{releaseDetail=resolve})}
+   return route.fulfill({json:{ok:true,project_id:'p',task:task('task-1',{name:'可手动刷新的任务'})}});
+  }
+  if(pathname==='/api/v60/projects/p/annotation-tasks/task-1/candidates')return route.fulfill({json:{ok:true,project_id:'p',task_id:'task-1',items:[],next_cursor:null,total:0,review_revision:1}});
+  return route.fulfill({status:404,json:{detail:'unexpected '+pathname}});
+ });
+ await page.goto('/app/#/projects/p/ai/tasks');
+ await page.getByRole('button',{name:'查看进度',exact:true}).click();
+ const dialog=page.getByRole('dialog',{name:'AI 标注任务详情',exact:true});
+ await expect(dialog).toBeVisible();
+ await expect(dialog).toContainText('可手动刷新的任务');
+ const refresh=dialog.getByRole('button',{name:'刷新进度',exact:true});
+ const beforeLoading=await refresh.boundingBox();
+ holdNext=true;
+ await refresh.click();
+ await expect(refresh).toHaveClass(/is-loading/);
+ await expect(refresh).toBeDisabled();
+ const duringLoading=await refresh.boundingBox();
+ expect(beforeLoading&&duringLoading&&Math.abs(duringLoading.width-beforeLoading.width)).toBeLessThanOrEqual(1);
+ await expect.poll(()=>detailHeld).toBe(true);
+ releaseDetail();
+ await expect(refresh).not.toHaveClass(/is-loading/);
+ await expect(refresh).toBeEnabled();
+ await expect(dialog).toContainText('可手动刷新的任务');
+ expect(detailReads).toBe(2);
 });
