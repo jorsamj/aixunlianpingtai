@@ -2,7 +2,7 @@ import {expect,test} from '@playwright/test';
 import {resolve} from 'node:path';
 
 test('platform integration is grouped into overview, sync, publish and diagnostics',async({page})=>{
- let failConfig=false,failPublish=false,failPending=false;
+ let failConfig=false,failPublish=false,failPending=false,failLogs=false;
  await page.route('**/app/**',route=>{
   const name=new URL(route.request().url()).pathname.slice('/app/'.length)||'index.html';
   return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'});
@@ -22,17 +22,21 @@ test('platform integration is grouped into overview, sync, publish and diagnosti
    :route.fulfill({json:{ok:true,config:{
     revision:1,mapping_diagnostics:{},storage_sources:[],targets:{},
    }}});
-  if(path==='/api/v63/external-algorithm-platform/interaction-logs/summary')return route.fulfill({json:{ok:true,summary:{
-   hours:24,total:3,success:2,failed:1,unknown:0,avg_duration_ms:42,
-  }}});
-  if(path==='/api/v63/external-algorithm-platform/interaction-logs')return route.fulfill({json:{ok:true,items:[
+  if(path==='/api/v63/external-algorithm-platform/interaction-logs/summary')return failLogs
+   ?route.fulfill({status:503,json:{message:'交互日志汇总暂不可用'}})
+   :route.fulfill({json:{ok:true,summary:{
+    hours:24,total:3,success:2,failed:1,unknown:0,avg_duration_ms:42,
+   }}});
+  if(path==='/api/v63/external-algorithm-platform/interaction-logs')return failLogs
+   ?route.fulfill({status:503,json:{message:'交互日志暂不可用'}})
+   :route.fulfill({json:{ok:true,items:[
    {log_id:'log-1',operation:'weight_create',stage:'request',status:'FAILED',method:'POST',
     endpoint:'https://external.invalid/api/weights',http_status:502,duration_ms:70,
     error_code:'EXTERNAL_UPSTREAM_FAILED',error_message:'上游返回 502',
     request:{access_secret:'super-secret-value'},response:{}}, 
    {log_id:'log-2',operation:'sync',stage:'response',status:'SUCCESS',method:'GET',
     endpoint:'https://external.invalid/api/sync',http_status:200,duration_ms:14,request:{},response:{}},
-  ]}});
+   ]}});
   if(path==='/api/v63/external-algorithm-platform/sync-history')return route.fulfill({json:{ok:true,items:[
    {operation_id:'sync-1',project_id:'p',status:'success',sync_type:'manual',current_phase:'completed',
     processed_products:3,total_products:3,finished_at:'2026-12-06T01:00:00Z'},
@@ -99,6 +103,28 @@ test('platform integration is grouped into overview, sync, publish and diagnosti
  await expect(sync).toContainText('待下载 1');
  await expect(sync).toContainText('pt-a.pt');
  await expect(sync).toContainText('/srv/pt-b.pt');
+ failLogs=true;
+ const logBase='/api/v63/external-algorithm-platform/interaction-logs';
+ const failedSummary=page.waitForResponse(response=>response.status()===503&&new URL(response.url()).pathname===`${logBase}/summary`);
+ const failedLogList=page.waitForResponse(response=>response.status()===503&&new URL(response.url()).pathname===logBase);
+ await logs.getByRole('button',{name:'刷新日志',exact:true}).click();
+ await Promise.all([failedSummary,failedLogList]);
+ const staleSummary=logs.locator('.platform-load-stale').filter({hasText:'日志汇总'});
+ const staleLogList=logs.locator('.platform-load-stale').filter({hasText:'交互日志快照'});
+ await expect(staleSummary).toContainText('当前显示上次成功读取的日志汇总');
+ await expect(staleSummary).toContainText('本次刷新失败，汇总可能不是最新');
+ await expect(staleLogList).toContainText('当前显示上次成功读取的交互日志快照');
+ await expect(staleLogList).toContainText('本次刷新失败，日志可能不是最新');
+ await expect(logs).toContainText('weight_create');
+ await expect(logs).toContainText('最近 24 小时：共 3 次');
+ failLogs=false;
+ const recoveredSummary=page.waitForResponse(response=>response.status()===200&&new URL(response.url()).pathname===`${logBase}/summary`);
+ const recoveredLogList=page.waitForResponse(response=>response.status()===200&&new URL(response.url()).pathname===logBase);
+ await logs.getByRole('button',{name:'刷新日志',exact:true}).click();
+ await Promise.all([recoveredSummary,recoveredLogList]);
+ await expect(logs.locator('.platform-load-stale')).toHaveCount(0);
+ await expect(logs).toContainText('weight_create');
+ await expect(logs).toContainText('最近 24 小时：共 3 次');
  // Visual evidence for the final acceptance (uploaded with the CI artifacts).
  await page.setViewportSize({width:1440,height:900});
  await page.screenshot({path:'../test-results/vue-catalog/platform-sync-1440x900.png',animations:'disabled'});

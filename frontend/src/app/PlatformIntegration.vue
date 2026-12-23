@@ -61,6 +61,7 @@ const runningAction=ref('');
 // PT download truth is a read-only classification from the existing owner; this
 // panel never starts a download or an upload.
 const weightStatus=ref<{storageConfigured:boolean;counts:Record<string,number>;items:Record<string,unknown>[]}|null>(null);
+const logSummaryUpdated=ref(''),logsUpdated=ref('');
 const weightStateLabels:Record<string,string>={DONE:'已完成',NEEDS_DOWNLOAD:'待下载',NEEDS_UPLOAD:'待上传',STORAGE_UNCONFIGURED:'存储未配置',LOCAL_MISSING:'本地缺失',UNCLASSIFIED:'未分类'};
 function readWeightStatus(){
  void reads.run('weightStatus',signal=>request<{ok:boolean;storage_configured?:boolean;counts?:Record<string,number>;items?:Record<string,unknown>[]}>(
@@ -76,18 +77,18 @@ function readWeightStatus(){
 const interactionLogs=ref<Record<string, unknown>[]>([]),interactionSummary=ref<{hours:number;total:number;success:number;failed:number;unknown:number;avg_duration_ms:number}|null>(null);
 const interactionStatus=ref('');
 function readInteractionLogs(){
- void reads.run('logSummary',signal=>request<{ok:boolean;summary?:typeof interactionSummary.value}>(
+  void reads.run('logSummary',signal=>request<{ok:boolean;summary?:typeof interactionSummary.value}>(
   platformRoot+'/interaction-logs/summary?hours=24',{signal}).then(value=>{
    if(value.ok!==true||!value.summary)throw new Error('交互日志汇总不可用');
    return value.summary;
-  }),value=>{interactionSummary.value=value});
+  }),value=>{interactionSummary.value=value;logSummaryUpdated.value=new Date().toLocaleTimeString('zh-CN',{hour12:false})});
  const query=new URLSearchParams({limit:'30'});
  if(interactionStatus.value)query.set('status',interactionStatus.value);
  void reads.run('logs',signal=>request<{ok:boolean;items?:Record<string, unknown>[]}>(
   platformRoot+'/interaction-logs?'+query,{signal}).then(value=>{
    if(value.ok!==true||!Array.isArray(value.items))throw new Error('交互日志响应格式无效');
    return value.items.filter(row=>row&&typeof row==='object');
-  }),value=>{interactionLogs.value=value});
+  }),value=>{interactionLogs.value=value;logsUpdated.value=new Date().toLocaleTimeString('zh-CN',{hour12:false})});
 }
 async function runPlatformAction(action:'test'|'diagnostics'|'sync'){
  if(!savedConnectionReady.value||editing.value||saving.value||runningAction.value||!actor)return;
@@ -490,6 +491,8 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
    </div></header>
    <p v-if="interactionSummary" class="platform-note">最近 24 小时：共 {{interactionSummary.total}} 次 · 成功 {{interactionSummary.success}} · 失败 {{interactionSummary.failed}} · 未知 {{interactionSummary.unknown}} · 平均 {{interactionSummary.avg_duration_ms}} ms</p>
    <el-alert v-if="reads.errors.logs||reads.errors.logSummary" :title="reads.errors.logs||reads.errors.logSummary" type="warning" :closable="false"/>
+    <p v-if="reads.errors.logSummary&&interactionSummary" class="platform-load-stale" role="status">当前显示上次成功读取的日志汇总（{{logSummaryUpdated||'读取时间未提供'}}）；本次刷新失败，汇总可能不是最新。</p>
+    <p v-if="reads.errors.logs&&interactionLogs.length" class="platform-load-stale" role="status">当前显示上次成功读取的交互日志快照（{{logsUpdated||'读取时间未提供'}}）；本次刷新失败，日志可能不是最新。</p>
    <el-table v-if="interactionLogs.length" :data="interactionLogs" row-key="log_id" size="small" max-height="300">
     <el-table-column label="时间" min-width="170"><template #default="{row}">{{row.created_at||'未提供'}}</template></el-table-column>
     <el-table-column label="操作" min-width="150"><template #default="{row}">{{row.operation||'未提供'}}<small v-if="row.stage"> · {{row.stage}}</small></template></el-table-column>
