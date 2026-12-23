@@ -668,3 +668,58 @@ test('storage rescan separates configuration, differences, mapping and applicati
  await dialog.getByRole('region',{name:'类别映射',exact:true}).scrollIntoViewIfNeeded();
  await page.screenshot({path:info.outputPath('storage-rescan-mapping-application-1440x900.png'),animations:'disabled'});
 });
+
+test('storage import lost confirm response keeps original task pending verification and never auto-reconfirms a RUNNING task',async({page})=>{
+ await page.route('**/app/**',route=>{
+  const name=new URL(route.request().url()).pathname.slice('/app/'.length)||'index.html';
+  return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'});
+ });
+ let taskState='AWAITING_CONFIRMATION',confirms=0,scans=0,taskGets=0;
+ const task=(id:string,status:string)=>({
+  task_id:id,project_id:'p',kind:'MATERIAL_IMPORT',status,stage:status==='AWAITING_CONFIRMATION'?'awaiting_confirmation':status==='RUNNING'?'importing':'done',
+  progress:status==='AWAITING_CONFIRMATION'?0.45:0.8,error:null,
+  mode:'directory_scan',execution_mode:'local',storage_source_id:'local-1',prefix:'',recursive:true,import_format:'auto',
+  metrics:{scanned_files:12,importable_images:10,duplicates:2},
+  result:{quality:{boxes:37,annotation_status:{annotated:11,confirmed_empty:1}},external_classes:[{class_id:0,name:'fire',count:9}]},
+ });
+ await page.route('**/api/**',async route=>{
+  const path=new URL(route.request().url()).pathname,method=route.request().method();
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'}]});
+  if(path==='/api/v61/storage-sources')return route.fulfill({json:{items:[{id:'local-1',name:'本地素材盘',type:'local',enabled:true,config:{},health_status:'HEALTHY',is_default:true,secret_configured:false}]}});
+  if(path==='/api/v12/projects/p/labels')return route.fulfill({json:{items:[{code:'fire'}]}});
+  if(path==='/api/v61/projects/p/storage-imports/scan'&&method==='POST'){scans++;return route.fulfill({status:202,json:task('task-lost-1','AWAITING_CONFIRMATION')})}
+  if(path==='/api/v61/projects/p/storage-imports/task-lost-1/confirm'&&method==='POST'){
+   confirms++;taskState='RUNNING';
+   return route.abort('failed');
+  }
+  if(path==='/api/v61/projects/p/storage-imports/task-lost-1'&&method==='GET'){taskGets++;return route.fulfill({json:task('task-lost-1',taskState)})}
+  return route.fulfill({json:{ok:true,items:[],config:{},metrics:{},can_edit:false}});
+ });
+ await page.goto('/app/#/projects/p/storage');
+ await page.getByRole('navigation',{name:'存储管理分区'}).getByRole('button',{name:'导入任务',exact:true}).click();
+ await page.getByRole('button',{name:'开始导入',exact:true}).click();
+ const dialog=page.getByRole('dialog',{name:'从存储导入素材'});
+ await dialog.locator('.el-select').first().click();
+ await page.getByRole('option',{name:/本地素材盘/}).click();
+ await dialog.getByRole('button',{name:'开始扫描',exact:true}).click();
+ await expect(dialog.getByText('待确认',{exact:true})).toBeVisible();
+ await expect(dialog.getByText('外部类别映射',{exact:true})).toBeVisible();
+ await dialog.locator('.si-mapping-row .el-select').click();
+ await page.getByRole('option',{name:'fire',exact:true}).click();
+ await dialog.locator('.si-quality .el-checkbox').click();
+ const confirmButton=dialog.getByRole('button',{name:'确认建立索引',exact:true});
+ await expect(confirmButton).toBeEnabled();
+ await confirmButton.click();
+ await expect(dialog.getByText('确认结果尚未确认；请只读核验原导入任务，不能重复提交确认。',{exact:true})).toBeVisible();
+ await expect(dialog.getByText(/确认结果待核验：/)).toBeVisible();
+ await expect(dialog.getByRole('button',{name:'确认建立索引',exact:true})).toHaveCount(0);
+ expect(confirms).toBe(1);expect(scans).toBe(1);expect(taskGets).toBe(0);
+ const verify=dialog.getByRole('button',{name:'核验原确认任务',exact:true});
+ await verify.click();
+ await expect.poll(()=>taskGets).toBeGreaterThanOrEqual(1);
+ await expect(dialog.getByText('扫描中',{exact:true})).toBeVisible();
+ await expect(dialog.getByText('确认结果尚未确认；请只读核验原导入任务，不能重复提交确认。',{exact:true})).toHaveCount(0);
+ await expect(dialog.getByRole('button',{name:'确认建立索引',exact:true})).toHaveCount(0);
+ expect(confirms).toBe(1);expect(scans).toBe(1);
+});
