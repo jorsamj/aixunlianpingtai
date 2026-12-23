@@ -1,5 +1,11 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 U2 续：存储管理根区域aria-busy加载语义（2026-12-23，保持42.24.614）
+
+- `StorageManagement.vue`根section绑定`:aria-busy="loading||busy||artifactsLoading||usageLoading"`，聚合原真实态；未改API/写/门控/错误/陈旧/归档行为。
+- **真实Chrome**：来源刷新暂扣与归档配置刷新暂扣时根region aria-busy="true"，成功放行后"false"，原503陈旧/恢复与归档宽度断言仍过；定向 **1 passed（4.6s）**；构建通过；证据 `artifacts/test-runs/20261223-v4-u2-storage-aria-busy/`；提交 `bc9bce76f`。
+- **尚未核实**：usageLoading/busy写入只由绑定推导未逐一动态量测；其它区域/实机AT/视觉；未推送。
+
 ## V4 U2 续：标签审计面板区域aria-busy加载语义（2026-12-23，保持42.24.614）
 
 - `LabelAudit.vue`根section绑定`:aria-busy="busy||samplePending"`，复用原busy与样例读取态；未改busy归属、样例/身份/取消/写/布局。

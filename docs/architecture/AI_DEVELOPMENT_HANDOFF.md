@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 U2 续：存储管理根区域aria-busy（保持42.24.614）
+
+- **真实缺口**：`StorageManagement.vue`已有按钮/表格loading，但根`<section aria-label="存储管理">`没有区域级`aria-busy`，辅助技术无法感知该页多路角读取或写入在途。
+- **最小修复**：根section绑定`:aria-busy="loading||busy||artifactsLoading||usageLoading"`，聚合原真实态；不改存储API/写入/section门控/错误/陈旧/归档操作合同。
+- **真实Chrome**：扩展现有D38存储用例：暂扣storage-source GET的“刷新”期间根region `aria-busy="true"`，放行成功/enabled后`"false"`；切到产物归档节、暂扣model-artifacts/config GET的“刷新归档配置”期间也为true，放行恢复后false。原有来源503陈旧/恢复、归档配置读取与宽度断言仍过。定向 **1 passed（4.6s）**；构建通过。证据 `artifacts/test-runs/20261223-v4-u2-storage-aria-busy/final/`；提交 `bc9bce76f`。
+- **边界**：只动态验证来源与归档两路hold；usageLoading/busy写入合并只由绑定推导未逐一动态量测；其它loading区域aria-busy、实机AT朗读、独立视觉未验，U2不关闭；未推送/CI未验。
+
 ## 2026-12-23 · V4 U2 续：标签审计面板根加载语义aria-busy（保持42.24.614）
 
 - **真实缺口**：`LabelAudit.vue` 已有按钮spinner/`el-skeleton`与真实busy状态，但根`section.audit-panel`没有区域级`aria-busy`，辅助技术只能在具体控件上感知加载。
