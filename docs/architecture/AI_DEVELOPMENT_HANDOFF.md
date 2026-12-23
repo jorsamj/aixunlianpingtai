@@ -1,5 +1,10 @@
 # AI 开发接续入口
 
+## 2026-12-24 · V4 P1-13（部分）：确认响应未知暂停写并只读核验原任务（42.24.614）
+
+- `StorageImport.vue`：仅confirm POST实际已发出且非明确4xx失败时置confirmationUnknown+保留原task_id；隐藏确认按钮、warning提示待核验；只能通过既有GET按原task核验。同task成功读回后清标记：AWAITING可重新确认，RUNNING/completed不可重复；新scan/reset清状态。提交`d00a4c12e`。
+- 真实Chrome新负向`storage-import.spec.ts`（提交`11adf6372`）：confirm POST abort但服务端已进入RUNNING，警告/待核验错误可见、确认按钮hidden，确认POST1/scan1/GET0；点核验只GET同task后读回RUNNING，warning清、确认仍hidden，POST/scan不变；**1 passed4.5s**。同代码此前主流程1 passed15.3s。仍缺AWAITING恢复、明确4xx重试、无imported/scanning-indexing等专项；P1-13整体未关闭。
+
 ## 2026-12-24 · V4 P1-10（部分）：成功材料选择mutator显式清背景确认（42.24.614；覆盖仍待）
 
 - **本轮解除阻断的窄方案**：不再使用响应式canonical快照/watch/generation。仅在`setTrain`成功（Train/正负冻结或显式选择）、独立Test选择成功、审计排除应用成功后，显式清`backgroundConfirmed`及旧`negativePreview/negativeConfirmed/poolEvidence/negativeReceipt/diagnosis/exclusion/finalConfirm`。普通priority/config/resource不调用这些mutator，不清背景确认。既有合法frozen Chrome流程 **1 passed5.7s**，不再被新guard误拒。提交`5ff1ebd5d`。
