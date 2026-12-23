@@ -1,5 +1,9 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 D29 自动清洗：既有基线复核，精修未完成（保持42.24.614）
+
+- **仅基线**：真实Chrome复跑 `frontend/tests/native-cleaning.spec.mjs` 2条现成用例，**2 passed（7.7s）**：跨页全选手动排除在预检和创建范围一致；剔除先登记原删除计划，其余确认仅传排除项。证据 `artifacts/test-runs/20261223-v4-d29-cleaning-audit/`。本轮无产品改动；矩阵29从PENDING改为“原Owner/基线定向通过，精修未完成”，不把既有测试冒充29整项完成。下一继续范围/回执视觉、其他D/E。
+
 ## 2026-12-23 · V4 D32 补证：安全确认 Esc关闭零写（保持42.24.614）
 
 - **仅验证**：`native-training-environments`新增D32用例再补 Escape关闭分支，可见→隐藏、0 verify POST、verify按钮enabled；重开后“开始安全校验”仍恰1 POST与真实回执。真实Chrome **1 passed（5.8s）**，证据 `artifacts/test-runs/20261223-v4-d32-mother-confirm/`；无产品改动、不升版。

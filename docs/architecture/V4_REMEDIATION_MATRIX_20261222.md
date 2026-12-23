@@ -42,7 +42,7 @@
 | 25 | 按钮全跑顶栏 | **部分落地/本地定向/视觉与全站待验**：42.24.605–614 四样板页将主操作归本地 h1/工具栏（算法库同步+新增、训练任务新建+批量、素材库上传+更多、视频切帧创建），移出全局Teleport，App四路由不再重复h1；P0-01恢复唯一h1并分离candidate/current/before选择器。真实Chrome四页分别通过，vue-shell candidate三视口26.5s、algorithm visual18.8s、真实125/150 zoom14.5s；证据见handoff。其他仍用全局页动作槽的页面/全站视觉未验。 |
 | 26 | 刷新按钮 | **部分实现/本地定向/视觉与全站待验**：总览5区同范围忙时直接return单飞，真实Chrome 1 passed（4.5s）显示snapshot初始1→双click只到2非3，disabled→enabled；Density segment控件选中态与素材真实refresh有回归。其余页局部刷新、图标/可访问名称/失败恢复统一与视觉未全量验，保持未闭合。 |
 | 28 | AI 创建 | PENDING（D） |
-| 29 | 自动清洗 | PENDING（D） |
+| 29 | 自动清洗 | **已有原Owner/本地基线定向通过；精修未完成**：`NativeCleaning.vue` 沿用现有清洗Owner，已有跨页手动排除范围在预检/创建一致、剔除先登记原删除计划且其余确认只传排除项两条真实用例，最新复跑 **2 passed（7.7s）**，证据 `artifacts/test-runs/20261223-v4-d29-cleaning-audit/`。本轮只核实基线，未完成“检查范围→发现问题→可处理项→执行回执”全套仅扫描/部分成功/失败/未知视觉与长清单精修，不关闭。 |
 | 30 | 标签管理 | **部分落地/本地定向/视觉待验**：标签目录新增真实“使用状态”列（引用未读取/使用中/未使用/未提供），严格区分usageReady=false不冒充零引用，保留原引用素材/框数与所有写/删除/引用保护动作；`LabelEditor.vue`前端编码非法在字段下role=alert+aria-invalid/aria-describedby并禁保存，合法清错；服务端“标签编码已存在”409也贴编码字段、改输入清除，未识别错误仍顶部alert。真实Chrome label-management catalog最新定向 **1 passed（9.0s）**：未读→读取统计→状态、非法→合法、409重复冲突→改合法、原多视口/新增编辑/引用拒绝/删除/长名均过。尚未做紧凑间距/全面视觉/真实zoom。 |
 | 31 | 算力与节点 | PENDING（D） |
 | 32 | 母模型安全二次弹窗 | **本地定向通过/视觉与关闭路径待验**：`TrainingEnvironments.vue`安全校验二次确认改为结构化VNode，交代模型/来源/动作/风险并明确“开始安全校验/取消”；真实Chrome新增用例1 passed（5.6s），取消0 POST/按钮恢复、确认verify POST恰1且只显示受理或回执，原7用例回归7 passed（17.9s）；未声称独立UI验收或硬件。 |
