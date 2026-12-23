@@ -62,6 +62,9 @@ class AiConfigurationService:
             detect_url = (payload.detect_url or payload.base_url or "").strip()
             if not detect_url:
                 raise HTTPException(status_code=400, detail="检测接口地址不能为空")
+            items = self.dependencies._v35_model_items()
+            if len(items) >= 100:
+                raise HTTPException(status_code=409, detail="模型配置已达上限 100 条；本次未新增，也未修改现有配置或凭据。可编辑现有配置，或停用不再使用的配置后再新增。")
             config_id = uuid.uuid4().hex[:12]
             item = payload.model_dump() if hasattr(payload, "model_dump") else payload.dict()
             self.dependencies._v35_normalize_adapter(item)
@@ -74,10 +77,9 @@ class AiConfigurationService:
                 self.dependencies._v35_secret_store().set(reference, api_key)
                 item["secret_ref"] = reference
             item.update({"coordinate_config_revision": uuid.uuid4().hex, "id": config_id, "name": name, "detect_url": detect_url, "created_at": self.dependencies.now_iso(), "updated_at": self.dependencies.now_iso()})
-            items = self.dependencies._v35_model_items()
             self.dependencies._v35_unique_default(items, item)
             items.insert(0, item)
-            self.dependencies._v35_save_items(self.dependencies.MODEL_CONFIGS_FILE(), items[:100])
+            self.dependencies._v35_save_items(self.dependencies.MODEL_CONFIGS_FILE(), items)
             return self.dependencies._v35_publish_model_config(item)
 
     def v35_update_model_config(self, config_id: str, payload: V35ModelConfigReq):
@@ -359,8 +361,10 @@ class AiConfigurationService:
         item = version_template(data, template_id=uuid.uuid4().hex[:12], now=self.dependencies.now_iso())
         with self._prompt_library_lock():
             items = self.dependencies._v35_prompt_items()
+            if len(items) >= 200:
+                raise HTTPException(status_code=409, detail="提示词模板已达上限 200 条；本次未新增，也未修改现有模板。请编辑现有模板或整理历史模板后再新增。")
             items.insert(0, item)
-            self.dependencies._v35_save_items(self.dependencies.PROMPT_LIBRARY_FILE(), items[:200])
+            self.dependencies._v35_save_items(self.dependencies.PROMPT_LIBRARY_FILE(), items)
         return item
 
     def v35_update_prompt_template(self, template_id: str, payload: V35PromptTemplateReq):
