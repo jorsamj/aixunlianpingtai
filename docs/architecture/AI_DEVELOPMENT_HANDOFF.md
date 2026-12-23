@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 D29 续：自动清洗删除回执全状态中文化与未知值安全回退（保持42.24.614）
+
+- **补口**：`NativeCleaning.vue` 的 `removalStatusLabel` 原先对未映射状态直接显示原始值。现统一trim/uppercase后映射，未知非空值显示“状态待核对”，空值保留“待核对”；`span :title="removalReceipt.status"`保留服务端原始状态，方便诊断。已映射 QUEUED/RUNNING/SUCCEEDED/COMPLETED/PARTIAL_SUCCESS/FAILED/CANCELLED；不猜未知状态、不改回执数值/删除确认/原计划/原字节保护。
+- **真实Chrome**：`native-cleaning.spec.mjs --grep "清洗剔除先登记原删除计划"` **1 passed（6.1s）**增加删除回执状态循环：QUEUED→排队中、RUNNING→执行中、PARTIAL_SUCCESS→部分成功、FAILED→失败、CANCELLED→已取消、未映射UNMAPPED_NEW→状态待核对，同时断言span title保留原raw；原删除预检、确认其余只传排除项等断言仍过。整套 `native-cleaning.spec.mjs` **2 passed（8.1s）**；`npm run build --prefix frontend`通过。证据 `artifacts/test-runs/20261223-v4-d29-cleaning-statuses/final/`、`.../full/`；提交 `854f88482`。
+- **边界**：状态文案映射/回退已本地验证，但仅扫描/部分成功/失败/未知实际长清单视觉与独立壳体仍待；真实 worker 的SUCCEEDED场景沿用 `1f2ddf363`证据，不冒充全量；D29整项不关闭，未推送/CI未验。
+
 ## 2026-12-23 · V4 D28 AI 创建：模型 radiogroup 补标准方向键/单一Tab停靠（保持42.24.614）
 
 - **真实缺口**：`AiCreate.vue` 模型卡片已有 `role=radiogroup` 与 `role=radio/aria-checked`，但每个模型按钮都是 Tab 停靠且没有方向键处理；键盘用户需逐个 Tab 浏览、方向键不能选择，ARIA单选组键盘合同不完整。

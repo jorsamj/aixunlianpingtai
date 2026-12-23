@@ -1,5 +1,11 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 D29 续：自动清洗删除回执未知状态安全中文化（2026-12-23，保持42.24.614）
+
+- `NativeCleaning.vue` 对回执状态trim/uppercase后映射中文；未知非空值显示“状态待核对”，空值“待核对”；raw status继续在span的title，不丢失诊断。原确认/删除/原图字节/原任务合同不变。
+- **真实Chrome**：修改现有native-cleaning夹具回执状态循环，验证QUEUED/RUNNING/PARTIAL_SUCCESS/FAILED/CANCELLED/UNMAPPED_NEW全部localized+raw title；两测试 **2 passed（8.1s）**；构建通过；证据 `artifacts/test-runs/20261223-v4-d29-cleaning-statuses/`；提交 `854f88482`。
+- **尚未核实**：仅扫描/长清单/独立视觉、真实worker其他结果；未推送。
+
 ## V4 D28：AI 创建模型 radiogroup 键盘行为（2026-12-23，保持42.24.614）
 
 - 原模型卡片只声明radiogroup/radio/aria-checked但全部Tab停靠、无方向键。现selected可见模型roving tabindex0，其余-1；当前选中的被搜索过滤走时首个可见项0；ArrowLeft/Up与Right/Down在enabled按钮间循环，调用既有chooseModel并移焦；click/选择后副作用不变。
