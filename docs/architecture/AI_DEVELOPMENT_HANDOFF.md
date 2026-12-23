@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 U2 续：训练详情“刷新日志”补真实loading与宽度稳定（保持42.24.614）
+
+- **真实缺口**：`TrainingTasks.vue` 训练详情“日志与诊断”内的“刷新日志”按钮无前置图标与`:loading`；日志读取在途虽显示“正在加载日志”文字，但按钮自身仍可重复点击且无按钮级反馈。
+- **最小修复**：补共享 `Refresh` 前置图标并绑定 `:loading="reads.busy.log"`；在途同槽图标换spinner、自动disabled、宽度稳定，完成后恢复。仍调用同一`loadLog(task.task_id)`，未改日志读取/旧内容保留/错误/read-only合同；详情`刷新详情`和自动轮询按钮未修改。
+- **真实Chrome**：扩展 `native-training-actions.spec.ts --grep "training detail retains previous logs"`：在真实样本日志已显示并设置503前，通过新可选`logHold`暂扣下一次 `/api/projects/p/jobs/t/log` GET；点击刷新日志后按钮is-loading/disabled、加载前/中宽度差≤1px；放行后恢复enabled并保留旧`epoch 1 loss 0.4`、显示503错误，再解除故障重读清错且新epoch100内容通过。定向 **1 passed（4.4s）**，整套 `native-training-actions.spec.ts` **6 passed（10.3s）**；构建通过。证据 `artifacts/test-runs/20261223-v4-u2-training-log-refresh-loading/final/`、`.../full/`；提交 `0eb7fbd59`。
+- **边界**：只补训练详情日志刷新按钮；详情“刷新详情”、自动轮询/其他details动作的loading、全站剩余disabled-only按钮与独立视觉未穷举，U2不关闭；未推送/CI未验。
+
 ## 2026-12-23 · V4 U2 续：版本转换历史“刷新”补真实loading与宽度稳定（保持42.24.614）
 
 - **真实缺口**：`ConversionHistory.vue` 的“刷新”按钮（调用 `load(true)` 带force刷新）只绑定 `:disabled="reads.busy.history"`，无前置图标/`:loading`；读历史在途只变灰。同行“查询记录”早已loading，刷新入口不一致。

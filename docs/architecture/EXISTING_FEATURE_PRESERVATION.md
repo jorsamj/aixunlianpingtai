@@ -1,5 +1,10 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 U2 续：训练详情刷新日志按钮真实loading（2026-12-23，保持42.24.614）
+
+- `TrainingTasks.vue` 详情日志“刷新日志”原只有加载文字无按钮loading/图标；补共享Refresh图标并绑`:loading="reads.busy.log"`，在途spinner/disabled/宽度稳定，完成后恢复；仍同一`loadLog`调用，旧日志/错误/read-only合同未改。真实Chrome暂扣日志GET验证is-loading/disabled、宽度差≤1px、放行后旧日志保留/503错误/重试清错换新；定向 **1 passed（4.4s）**，整套 **6 passed（10.3s）**；构建通过；证据 `artifacts/test-runs/20261223-v4-u2-training-log-refresh-loading/`；提交 `0eb7fbd59`。
+- **尚未核实**：详情刷新详情/自动轮询、全站其他按钮与独立视觉；未推送。
+
 ## V4 U2 续：版本转换历史刷新按钮真实loading（2026-12-23，保持42.24.614）
 
 - `ConversionHistory.vue` 刷新原仅disabled无图标loading。补共享Refresh图标并改`:loading="reads.busy.history"`；仍调用同一`load(true)`保持force刷新、旧快照/错误、分页/筛选/权重状态及只读诊断。真实Chrome暂扣v42 deployments GET，验证is-loading/disabled、加载前/中宽度差≤1px、放行恢复enabled且首屏105条/后续分页详情证据仍过；定向 **1 passed（6.2s）**，整套 **2 passed（7.5s）**；构建通过；证据 `artifacts/test-runs/20261223-v4-u2-conversion-history-refresh-loading/`；提交 `e8428427b`。
