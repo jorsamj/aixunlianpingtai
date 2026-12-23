@@ -627,7 +627,6 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
  <header v-if="standalone" class="material-library-heading">
   <div class="material-library-title">
    <h1>素材库</h1>
-   <p>浏览与标注素材，管理上传、筛选和批量操作</p>
   </div>
   <div class="material-top-actions"><slot name="actions" :refresh="refresh" :loading="reads.busy.materials"/></div>
  </header>
@@ -915,7 +914,6 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
 .material-library-heading{display:flex;align-items:center;justify-content:space-between;gap:var(--ui-space-4);margin-block-end:var(--ui-space-4);flex-wrap:wrap}
 .material-library-title{min-width:0}
 .material-library-title h1{margin:0;font-size:var(--ui-font-heading);line-height:1.3;font-weight:var(--ui-weight-heading)}
-.material-library-title p{margin:4px 0 0;color:var(--ui-text-secondary);font-size:var(--ui-font-secondary);line-height:1.5}
 .material-top-actions{display:flex;align-items:center;gap:8px;margin-inline-start:auto;flex-wrap:wrap;flex:0 0 auto}
 .material-top-actions :deep(.el-button){margin:0}
 .material-tabs{display:flex;gap:6px;flex-wrap:wrap;flex:1 1 auto;min-width:0}
@@ -964,7 +962,7 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
 .material-card-check :deep(.el-checkbox__inner){background:transparent}
 .material-card-check:has(.is-checked) :deep(.el-checkbox__inner){background:var(--ui-primary);border-color:var(--ui-primary)}
 .material-card-copy{display:flex;flex:1;flex-direction:column;gap:2px;min-width:0;padding:6px 8px 7px}
-.material-card-head{display:flex;align-items:center;gap:6px;min-width:0;min-height:24px}
+.material-card-head{position:relative;display:flex;align-items:center;gap:6px;min-width:0;min-height:24px}
 .material-card-name{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ui-text);font-size:12.5px;font-weight:650;line-height:1.4}
 .material-card-meta{display:grid;grid-template-columns:minmax(0,1fr);align-items:center;gap:4px 6px;min-width:0}
 .material-card-status{display:flex;align-items:center;flex-wrap:nowrap;gap:3px 5px;min-height:20px;min-width:0;max-inline-size:100%;color:var(--workspace-muted);font-size:11.5px}
@@ -973,7 +971,11 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
 .material-card-status>span:not(.workspace-status){flex:0 0 auto;min-inline-size:auto;overflow:visible;text-overflow:clip;white-space:nowrap}
 .material-card-actions{display:flex;align-items:center;justify-content:flex-end;flex-wrap:nowrap;gap:4px;margin:0 0 0 auto;padding:0;flex:0 0 auto;max-inline-size:100%;transition:opacity var(--ui-motion-fast) var(--ui-ease)}
 .material-card:hover .material-card-actions,.material-card:focus-within .material-card-actions,.material-card.is-selected .material-card-actions{opacity:1;pointer-events:auto}
-@media (hover:hover){.material-card-actions{opacity:0;pointer-events:none}.material-card:hover .material-card-actions,.material-card:focus-within .material-card-actions,.material-card.is-selected .material-card-actions{opacity:1;pointer-events:auto}}
+@media (hover:hover){
+ .material-card-actions{position:absolute;inset-block-start:50%;inset-inline-end:0;z-index:2;margin:0;padding:0 0 0 6px;transform:translateY(-50%);border-radius:var(--ui-radius-control);background:var(--workspace-surface);opacity:0;pointer-events:none}
+ .material-card.is-selected .material-card-actions{position:static;margin-inline-start:auto;padding:0;transform:none;background:transparent}
+ .material-card:hover .material-card-actions,.material-card:focus-within .material-card-actions,.material-card.is-selected .material-card-actions{opacity:1;pointer-events:auto}
+}
 .material-card-actions :deep(.el-button){margin:0;min-height:24px;height:24px;padding:0 7px;font-size:11.5px}
 .material-card-actions :deep(.workspace-action-icon){min-width:24px;min-height:24px;padding:0}
 @media (prefers-reduced-motion: reduce){.material-card-actions,.material-card-check,.material-list-check{transition:none}}

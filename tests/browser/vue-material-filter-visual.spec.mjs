@@ -105,6 +105,7 @@ async function readMaterialGridGeometry(page){
           index,
           filename:card.querySelector('.material-card-name')?.textContent?.trim(),
           nameOpacity:getComputedStyle(card.querySelector('.material-card-name')).opacity,
+          name:metrics(card.querySelector('.material-card-name')),
           card:metrics(card),statusRow:metrics(statusRow),badge:metrics(badge),
           label:{...metrics(label),text:label.textContent.trim(),lineCount:labelRange.getClientRects().length,whiteSpace:getComputedStyle(label).whiteSpace},
           box:{...metrics(box),text:box.textContent.trim(),lineCount:boxRange.getClientRects().length,whiteSpace:getComputedStyle(box).whiteSpace},
@@ -135,6 +136,7 @@ async function expectMixedCardGrid(page,info,label,{columns}={}){
     expect(card.filename).toBe(`装配线_零件_${String(index+1).padStart(2,'0')}.bmp`);
     expect(card.label.text).toBe(expected.status);
     expect(card.box.text).toBe(expected.boxes);
+    expect(card.name.width,'文件名在动作隐藏时不应让出横向空间').toBeGreaterThan(card.card.width-24);
     for(const part of ['card','statusRow','badge','label','box','actions','annotate','more']){
       const item=card[part];
       expect(item,`${part} must exist for ${card.filename}`).toBeTruthy();

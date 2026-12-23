@@ -333,7 +333,7 @@ async function stop(task: VideoTask) {
 <template>
   <section aria-label="切帧任务记录" class="video-workspace">
     <header class="video-tasks-heading">
-      <div><h1>视频切帧</h1><p>管理切帧任务并查看已入库的帧</p></div>
+      <div><h1>视频切帧</h1></div>
       <el-button type="primary" :disabled="uncertain" @click="openCreate">创建切帧任务</el-button>
     </header>
     <div class="page-toolbar">
@@ -425,7 +425,6 @@ async function stop(task: VideoTask) {
 .page-toolbar a {margin-inline: 12px; font-size: 14px;}
 .video-tasks-heading{display:flex;align-items:center;justify-content:space-between;gap:var(--ui-space-4);margin-block-end:var(--ui-space-4);flex-wrap:wrap}
 .video-tasks-heading h1{margin:0;font-size:var(--ui-font-heading);line-height:1.3;font-weight:var(--ui-weight-heading)}
-.video-tasks-heading p{margin:4px 0 0;color:var(--ui-text-secondary);font-size:var(--ui-font-secondary);line-height:1.5}
 .video-workspace :deep(.el-table) {border:1px solid var(--ui-border);border-radius:8px;}
 .el-table small {display: block; color: var(--workspace-subtle, #686872); overflow-wrap: anywhere;}
 .el-table .task-error {color: var(--el-color-danger);}
