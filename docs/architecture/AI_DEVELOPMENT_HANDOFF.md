@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 D40 续：交付映射与发布对账同样标识旧快照（保持42.24.614）
+
+- **补口**：`PlatformIntegration.vue` 的 `publish` 与 `publishPending` 读取已有成功值后，刷新503仍会保留旧列表/旧映射，错误提示存在但未明示旧快照。新增 `publishUpdated`、`publishPendingUpdated` 成功时间；当 `reads.errors.publish && publish?.config` 时显示 `.platform-load-stale` role=status（交付映射上次成功时间/本次失败/可能不是最新），当 `reads.errors.publishPending && publishPending` 时显示对应发布对账陈旧提示。成功重读由原 `useReadScope` 清错并更新时间，提示消失；未改 mapping 保存/启用/发布/对账写合同。
+- **真实Chrome**：扩展 `native-platform-integration.spec.ts` 首条：平台配置失败/恢复后，再让 `/api/v64/external-publish/config` 503→旧映射details仍可见+陈旧提示→200清除；让 `/api/v12/projects/p/publish/pending` 503→旧deliverable.pt仍可见+对账陈旧提示→200清除。首条 **1 passed（9.3s）**；完整 `native-platform-integration.spec.ts` **3 passed（13.5s）**；构建通过。证据 `artifacts/test-runs/20261223-v4-d40-platform-reads-stale/final2/`、`.../full/`；提交 `21b9031fb`。
+- **边界**：日志汇总/列表、远程权重状态与同步历史的同类陈旧提示未新增；全部为隔离Chrome夹具，无真实外部平台/独立视觉；D40不关闭，未推送/CI未验。
+
 ## 2026-12-23 · V4 D40 平台对接：已有平台配置刷新失败时明示陈旧快照（保持42.24.614）
 
 - **实际缺口**：`PlatformIntegration.vue` 用共享 `reads.run('platform')` 读取平台配置；已有成功 `config` 后，用户点“刷新对接配置”若失败，旧配置、对接状态/凭据事实和旧 `configurationFacts` 仍会显示，错误虽出现但未明确旧配置是上次成功快照。
