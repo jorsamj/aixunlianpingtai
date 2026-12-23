@@ -1192,12 +1192,14 @@ test('AI configuration marks retained visual model rows stale after refresh fail
  await refreshModels.click();
  await expect(refreshModels).toHaveClass(/is-loading/);
  await expect(refreshModels).toBeDisabled();
+ await expect(modelPanel).toHaveAttribute('aria-busy','true');
  const duringLoading=await refreshModels.boundingBox();
  expect(beforeLoading&&duringLoading&&Math.abs(duringLoading.width-beforeLoading.width)).toBeLessThanOrEqual(1);
  expect(typeof releaseHeldModel).toBe('function');
  releaseHeldModel?.();
  await expect(refreshModels).not.toHaveClass(/is-loading/);
  await expect(refreshModels).toBeEnabled();
+ await expect(modelPanel).toHaveAttribute('aria-busy','false');
  expect(readModels).toBe(4);
 });
 

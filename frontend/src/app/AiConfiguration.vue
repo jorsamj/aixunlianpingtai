@@ -272,7 +272,7 @@ onBeforeUnmount(() => controller.abort());
     <WorkspacePageActions>
       <el-button type="primary" :disabled="loadingModels || saving || modelWriteUnconfirmed || !!modelLoadError" @click="editModel()">新增视觉模型</el-button>
     </WorkspacePageActions>
-    <section class="panel settings-panel">
+    <section class="panel settings-panel" :aria-busy="loadingModels">
       <header class="section-head">
         <h2>视觉模型管理</h2>
         <div class="actions">
