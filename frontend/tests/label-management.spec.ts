@@ -55,7 +55,14 @@ test('label catalog preserves metadata, reference rejection and confirmed writes
  await page.getByRole('button',{name:'新增标签',exact:true}).click();
  await expect(page.getByRole('dialog')).toBeVisible();
  await uxSample(page,'label-edit-dialog');
+ const codeInput=page.getByRole('textbox',{name:'标签编码',exact:true});
+ await codeInput.fill('9 无效编码');
+ await expect(codeInput).toHaveAttribute('aria-invalid','true');
+ await expect(page.getByRole('alert').filter({hasText:'标签编码需以英文字母开头'})).toBeVisible();
+ await expect(page.getByRole('button',{name:'保存',exact:true})).toBeDisabled();
  await page.getByRole('textbox',{name:'标签编码',exact:true}).fill('helmet');await page.getByRole('textbox',{name:'标签显示名称',exact:true}).fill('安全帽');
+ await expect(codeInput).toHaveAttribute('aria-invalid','false');
+ await expect(page.getByRole('alert').filter({hasText:'标签编码需以英文字母开头'})).toHaveCount(0);
  await page.getByRole('textbox',{name:'标签别名',exact:true}).fill('头盔');await page.getByRole('button',{name:'保存',exact:true}).click();
  await expect(page.getByRole('dialog')).toHaveCount(0);await expect(page.getByText('安全帽',{exact:true})).toBeVisible();
  const row=page.getByRole('row').filter({hasText:'安全帽'});await row.getByRole('button',{name:'编辑',exact:true}).click();
