@@ -4,6 +4,7 @@
 
 - **实际界面改动**：`QualityCentre.vue`质量概览 summary后加 `查看质量问题`(soft)/`查看待处理`(secondary)；新 `reviewQuality(value)`设置现有 filter，切既有“素材与标注”tab并loadIssues，经原路由query与接口；不改主tab或治理入口结构（选项A/B/C仍待用户决定）。
 - **验证**：真实隔离后端 Chrome `overview-tabs` 1 passed（15.7s）：点击质量问题按钮 tab aria-selected=true、筛选器显示“质量问题”，继续选全部核对当前项目3张素材和identity，其他总览刷新错误/入口链仍过。证据 `artifacts/test-runs/20261223-v4-u5-quality-drilldown/`；npm build通过。
+- **补证（不升版）**：同一真实用例末尾补点击“查看待处理”→素材与标注tab selected、筛选项“待处理”、URL `/quality?tab=issues`仍保留；同目录 **1 passed（13.6s）**。未通过额外接口/筛选值；待处理实际结果数/空态/失败视觉仍未。
 - **未完成**：待处理按钮成功路径/空结果/失败视觉与独立视觉；保持42.24.614，不推送/凭据。继续质量结构等待决策与其他独立项。
 
 ## 2026-12-23 · V4 U5-02 质量中心四入口结构：待用户确认的重组方案（保持42.24.614，无代码更改）
