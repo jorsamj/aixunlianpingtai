@@ -717,10 +717,10 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
   </div>
   <div v-if="standalone" class="selection-tools" role="group" aria-label="选择工具">
    <el-button class="workspace-action-secondary" :aria-pressed="selectMode" @click="selectMode=!selectMode">{{selectMode?'退出多选':'多选'}}</el-button>
-   <el-button :disabled="!page?.items.length||reads.busy.materials" @click="choosePage">选择本页</el-button>
-   <el-button :disabled="!page?.items.length||reads.busy.materials" @click="invertPage">反选本页</el-button>
+   <el-button class="workspace-action-soft" :disabled="!page?.items.length||reads.busy.materials" @click="choosePage">选择本页</el-button>
+   <el-button class="workspace-action-tertiary" :disabled="!page?.items.length||reads.busy.materials" @click="invertPage">反选本页</el-button>
    <el-dropdown trigger="click" placement="bottom-end">
-    <el-button>更多选择<el-icon class="el-icon--right"><ArrowDown/></el-icon></el-button>
+    <el-button class="workspace-action-ghost">更多选择<el-icon class="el-icon--right"><ArrowDown/></el-icon></el-button>
     <template #dropdown><el-dropdown-menu>
      <el-dropdown-item :disabled="reads.busy.materials||!page?.total" @click="selectFiltered">全选筛选结果</el-dropdown-item>
      <el-dropdown-item :disabled="!hasSelection" @click="excludePageSelected">排除当前页已选</el-dropdown-item>
@@ -796,10 +796,10 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
   <div class="bulk-summary"><button type="button" class="bulk-count selection-count" @click="selectionOpen=true">已选 {{ selectedCount }} 张<template v-if="filteredAll&&excluded.length"> · 已排除 {{ excluded.length }} 张</template></button><span>{{ filteredAll?'筛选全选':'跨页选择' }}</span><el-button link @click="clearSelection">清除选择</el-button></div>
   <div class="bulk-actions" role="group" aria-label="批量操作">
    <el-button type="primary" :icon="Edit" :disabled="filteredAll||!selected.length" :title="filteredAll?'筛选全选不能直接逐张标注，请保留筛选并明确勾选素材':''" @click="emit('bulk','annotate')">批量标注</el-button>
-   <el-button @click="emit('bulk','ai')">AI 预标注</el-button>
-   <el-button @click="emit('bulk','quality')">质量检查</el-button>
+   <el-button class="workspace-action-secondary" @click="emit('bulk','ai')">AI 预标注</el-button>
+   <el-button class="workspace-action-secondary" @click="emit('bulk','quality')">质量检查</el-button>
    <el-dropdown trigger="click" placement="top-end">
-    <el-button>更多操作<el-icon class="el-icon--right"><ArrowDown/></el-icon></el-button>
+    <el-button class="workspace-action-tertiary">更多操作<el-icon class="el-icon--right"><ArrowDown/></el-icon></el-button>
     <template #dropdown><el-dropdown-menu>
      <el-dropdown-item :disabled="!negativeAvailable" @click="bulkMore('negative')">加入负样本池</el-dropdown-item>
      <el-dropdown-item @click="bulkMore('export')">导出选择清单</el-dropdown-item>
@@ -945,6 +945,7 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
 .range-counts.error{color:var(--ui-danger)}
 .selection-tools{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
 .selection-tools :deep(.el-button){margin:0}
+.selection-tools [aria-pressed="true"]{--action-bg:var(--ui-primary-soft);--action-ink:var(--ui-primary-strong);--action-border:var(--ui-shell-selected-border)}
 .material-results.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,var(--material-card-min,200px)),1fr));gap:var(--material-grid-gap,12px);align-items:stretch}
 .material-results.grid.density-large{--material-card-min:260px;--material-grid-gap:16px}
 .material-results.grid.density-standard{--material-card-min:200px;--material-grid-gap:12px}

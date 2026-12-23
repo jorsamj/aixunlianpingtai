@@ -217,6 +217,11 @@ test('final material library keeps the compact product workflow and captures evi
   await expect(materialHeader.getByRole('heading',{name:'素材库',exact:true})).toBeVisible();
   await expect(materialHeader.getByRole('button',{name:'上传素材',exact:true})).toBeVisible();
   await expect(materialHeader.getByRole('button',{name:'更多操作',exact:true})).toBeVisible();
+  const selectionTools=page.locator('.selection-tools');
+  await expect(selectionTools.getByRole('button',{name:'多选',exact:true})).toHaveClass(/workspace-action-secondary/);
+  await expect(selectionTools.getByRole('button',{name:'选择本页',exact:true})).toHaveClass(/workspace-action-soft/);
+  await expect(selectionTools.getByRole('button',{name:'反选本页',exact:true})).toHaveClass(/workspace-action-tertiary/);
+  await expect(selectionTools.getByRole('button',{name:'更多选择',exact:true})).toHaveClass(/workspace-action-ghost/);
   await expect(page.getByRole('heading',{name:'素材库',exact:true})).toHaveCount(1);
   await expect(page.locator('#workspace-page-actions .el-button')).toHaveCount(0);
   await expect(page.locator('.density-controls')).toHaveCSS('background-color','rgb(242, 245, 250)');
@@ -296,6 +301,11 @@ test('final material library keeps the compact product workflow and captures evi
   const bulk=page.locator('.material-bulk-bar');
   await expect(bulk).toBeVisible();
   await expect(bulk).toContainText('已选 2 张');
+  await expect(bulk.getByRole('button',{name:'批量标注',exact:true})).toHaveClass(/el-button--primary/);
+  await expect(bulk.getByRole('button',{name:'AI 预标注',exact:true})).toHaveClass(/workspace-action-secondary/);
+  await expect(bulk.getByRole('button',{name:'质量检查',exact:true})).toHaveClass(/workspace-action-secondary/);
+  await expect(bulk.getByRole('button',{name:'更多操作',exact:true})).toHaveClass(/workspace-action-tertiary/);
+  await expect(bulk.getByRole('button',{name:/^删除所选/})).toHaveClass(/el-button--danger/);
   await expect(page.getByRole('navigation',{name:'素材分页'})).toBeInViewport();
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
   await page.screenshot({path:info.outputPath('material-rectification-selection-1440x900.png'),animations:'disabled'});
