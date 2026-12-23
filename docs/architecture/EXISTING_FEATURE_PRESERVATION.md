@@ -1,5 +1,12 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 P1-04：标签引用证据、页头归属与刷新/行操作（2026-12-23，保持42.24.614）
+
+- **保持一致**：v12 labels/v54 label-schema、标签写入/改名/删除回执、服务端引用保护、class_id历史身份、统一历史标签后台任务/回执/取消/恢复、标签审计入口、颜色/类别ID/别名/快捷键/编码与名称、历史停用保留计数、App全局项目/账号/导航与返回上下文均保持。未改API、权限、数据库或引用规则。
+- **发现差异**：原 usageState 在字段缺失时用0纳入判断，会把部分缺失或仅一项0误报未使用；无独立统计读取失败状态；新增标签用全局动作槽、刷新无图标、编辑删除紧邻。现在四项证据完整且全0才未使用，明确正数即使用中，缺失/无效为引用数据不完整，未读取/失败独立；失败清空可见统计并由alert说明，重试恢复；四项拆分在title。新增标签回到本地h1标签管理页头（App仅该路由隐藏重复h1），刷新带Refresh图标/loading/title，编辑删除形成8px间距与危险色；数据事实/资格/接口没变。
+- **真实Chrome**：`label-management.spec.ts` 全部 **4 passed（11.8s）**（原catalog流程+新证据矩阵：全缺失/两项缺失/一项缺失/仅范围引用/全0/部分正向/503失败重试/历史停用）与真实隔离后端 `label-catalog-receipt.spec.mjs` **1 passed（11.1s）**；`npm run build --prefix frontend`通过；证据 `artifacts/test-runs/20261223-v4-p1-04-labels/final-full/` 与 `.../real/`；提交 `6bc84f1fd`。
+- **尚未核实**：独立目视、真实125%/150%缩放与生产现场；前端不将 scope_images 单称 confirmed_empty 引用（服务端聚合包含所有 annotation_scope）；历史停用仅保留在governance计数而非目录行。
+
 ## V4 P1-03：算法“仅看可训练”关闭态视觉与筛选身份（2026-12-23，保持42.24.614）
 
 - **保持一致**：算法库名称/卡片定位/筛选字段顺序与原入口、未提交搜索/行业/来源草稿、toggle与训练状态下拉共用的 `filters.training_state` 与 `aria-pressed`、原 v12 list 的 query/industry/source/training_state/page 参数、分页总数/返回、清空筛选、服务端资格判定均保持；不改 API/权限/样本资格/第二份状态。

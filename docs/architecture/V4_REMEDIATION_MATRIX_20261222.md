@@ -26,6 +26,14 @@
 - **验证**：真实Chrome `app-shell --grep "algorithm trainable toggle"` **3 passed（9.9s）**：关闭/悬停/按下/focus-visible/开启/清空；未提交搜索/行业/来源保留；服务器 total 17/13、页1→页2→toggle回到首批→页2→浏览器返回、空结果、503保留上次成功列表、重试恢复、旧 trainable 迟到响应不覆盖后发的 all 结果与URL。`npm run build --prefix frontend`通过；证据 `artifacts/test-runs/20261223-v4-p1-03-trainable/final3/`。
 - **缺口**：独立目视/改前同图未得（VISUAL_NOT_VERIFIED）；真实125/150 zoom 未单独扩测；toggle 无禁用/加载业务态，未虚构；未推送/CI未验。
 
+## P1-04 标签引用状态完整性、页头归属与管理体验（2026-12-23）
+
+- **状态**：`LOCALLY_VERIFIED` / `VISUAL_NOT_VERIFIED` / `CI_NOT_VERIFIED`；提交 `6bc84f1fd`。未改标签 API/权限/类别ID/服务端删除与改码引用保护。
+- **改前/根因**：原 `usageState` 只要 affected_images/usage_boxes 两项都缺失就标“未提供”，其余按 `||0` 判断：affected_images=0 而 usage_boxes 缺失会被误报“未使用”；没有呈现统计读取失败；页头新增动作仍挂全局 WorkspacePageActions、刷新无图标。服务端 v54 schema 实际给 active items 四项：usage_images/usage_boxes 正式框、scope_images 范围引用（含 confirmed_empty 范围，也可含 annotated scope；不单称负样本）、affected_images union 总数；历史 disabled governance 不带统计。
+- **实际修复**：任意明确正数→使用中；四项合法非负且全0→未使用；其余缺失/无效→引用数据不完整（禁用推断未使用）；unread/失败独立；usageError时顶部alert说明、概览读取失败、列显示—，重试恢复。四项拆分 title 与计数标题可查完整值；本地h1标签管理+新增标签移动归本页（App仅该路由隐藏重复h1）、刷新按钮加图标/title/loading、编辑删除留8px间距；原有颜色/编码/ID/别名/快捷键/历史停用计数/统一历史标签/审计/引用保护不变。
+- **验证**：真实Chrome `label-management.spec.ts` **4 passed（11.8s）**：新增引用证据矩阵（全缺失、两项缺失、三项零一项缺失、完整零、仅范围2/0、明确正数、部分正向、503失败+重试、历史停用不渲染而保留计数）并回归目录/字段/409/引用拒绝/删除/视口/长名/统一历史标签；隔离真实后端 `label-catalog-receipt.spec.mjs` **1 passed（11.1s）** 保留类别ID、拒绝、改名、未知删除核验与governance历史；`npm run build --prefix frontend`通过。证据 `artifacts/test-runs/20261223-v4-p1-04-labels/final-full/`、`.../real/`。
+- **剩余**：独立目视、真实125/150缩放、生产现场未验；未改后端 scope_ref 是否区分 confirmed_empty 的既有聚合口径（前端不把 scope_images 单称负样本）；未推送/CI未验。
+
 ## A 阶段逐项回执
 
 | 编号 | 范围 | 状态与证据 |
@@ -66,7 +74,7 @@
 | 26 | 刷新按钮 | **部分实现/本地定向/视觉与全站待验**：总览5区同范围忙时单飞与质量中心 issues 同范围 refresh 单飞已有定向断言；质量中心失败时保留同范围旧成功数据并标记陈旧、其他筛选失败不显示旧列表、原身份重试通过（P1-01 3 passed/10.0s）。其余页局部刷新、图标/可访问名称/失败恢复统一与视觉未全量验，保持未闭合。 |
 | 28 | AI 创建 | PENDING（D） |
 | 29 | 自动清洗 | **已有原Owner/本地基线定向通过；精修未完成**：`NativeCleaning.vue` 沿用现有清洗Owner，已有跨页手动排除范围在预检/创建一致、剔除先登记原删除计划且其余确认只传排除项两条真实用例，最新复跑 **2 passed（7.7s）**，证据 `artifacts/test-runs/20261223-v4-d29-cleaning-audit/`。本轮只核实基线，未完成“检查范围→发现问题→可处理项→执行回执”全套仅扫描/部分成功/失败/未知视觉与长清单精修，不关闭。 |
-| 30 | 标签管理 | **部分落地/本地定向/视觉待验**：标签目录新增真实“使用状态”列（引用未读取/使用中/未使用/未提供），严格区分usageReady=false不冒充零引用，保留原引用素材/框数与所有写/删除/引用保护动作；`LabelEditor.vue`前端编码非法在字段下role=alert+aria-invalid/aria-describedby并禁保存，合法清错；服务端“标签编码已存在”409也贴编码字段、改输入清除，未识别错误仍顶部alert。真实Chrome label-management catalog最新定向 **1 passed（9.0s）**：未读→读取统计→状态、非法→合法、409重复冲突→改合法、原多视口/新增编辑/引用拒绝/删除/长名均过。尚未做紧凑间距/全面视觉/真实zoom。 |
+| 30 | 标签管理 | **本轮P1-04本地定向通过/视觉待验**：使用状态改按完整业务证据：任意明确正数=使用中，四项均合法且全0=未使用，部分缺失/无效=引用数据不完整；未读取与统计503失败独立（失败隐藏旧计数、alert说明、重试恢复）；标题展示四项拆分与不按0。页头新增标签归本地、刷新加Refresh图标/title/loading、编辑删除间距与危险区分；保留颜色/名称/编码/类别ID/别名/快捷键/历史停用计数/统一历史标签/审计/原回执和删除保护。真实Chrome label-management全4条 **4 passed（11.8s）**（含新增证据矩阵与503重试），隔离真实后端 label-catalog-receipt **1 passed（11.1s）**；`npm run build --prefix frontend`通过；证据 `artifacts/test-runs/20261223-v4-p1-04-labels/final-full/`、`.../real/`；提交 `6bc84f1fd`。独立目视、真实125/150缩放待验。 |
 | 31 | 算力与节点 | PENDING（D） |
 | 32 | 母模型安全二次弹窗 | **本地定向通过/视觉与关闭路径待验**：`TrainingEnvironments.vue`安全校验二次确认改为结构化VNode，交代模型/来源/动作/风险并明确“开始安全校验/取消”；真实Chrome新增用例1 passed（5.6s），取消0 POST/按钮恢复、确认verify POST恰1且只显示受理或回执，原7用例回归7 passed（17.9s）；未声称独立UI验收或硬件。 |
 | 33 | 节点和安装 | PENDING（D） |

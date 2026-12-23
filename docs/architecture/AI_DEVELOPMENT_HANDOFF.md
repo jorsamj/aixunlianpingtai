@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 P1-04 标签引用证据完整性与标签页头/刷新/行操作（保持42.24.614）
+
+- **真实接口核实**：`GET /api/v54/projects/{p}/label-schema` 的 `AnnotationRepository.label_reference_usage()` 为 active `items` 写入 `usage_images`=有正式框的图片数、`usage_boxes`=正式框总数、`scope_images`=annotation_scope 引用图片数（包含 confirmed_empty 类别范围及 annotated 的显式/默认 scope，不宣称单指负样本）、`affected_images`=两类 union 图片总数；governance 历史停用仅保留原身份/状态，不带这些引用统计；删除/改码资格仍由服务端 `label_reference_preview().affected_images>0` 拦截（P1-04 未改后端）。
+- **实际整改**：`Labels.vue` `usageState` 未读取显示引用未读取、统计读取失败显示引用读取失败且清空可见统计、任意明确正数（图片/框/范围/合计）显示使用中、仅四项均为合法非负数值且全零才显示未使用，部分/全部缺失或无效显示引用数据不完整（不推断未使用）；标题说明四项拆分与缺失项不按0。读取引用统计失败时 `usageError` 驱动页头 alert 描述、概览显示读取失败、计数列隐藏为—；重试成功后恢复。新增本地 h1 标签管理+主按钮（App 该路由隐藏重复 h1），刷新标签补 Refresh 图标/title/loading，编辑删除放入清楚间距容器；保留颜色/名称/编码/类别ID/别名/快捷键/历史停用计数/原回执与删除保护。
+- **真实Chrome验证**：`frontend/tests/label-management.spec.ts` 全4条 **4 passed（11.8s）**（含新增“label usage evidence is incomplete until all four reference counts are present”）：未读取→503失败状态/隐藏旧计数→重试成功；全缺失/只给零与缺项/部分正式框正数/仅范围引用/完整四项均0/仅部分正向；历史停用仍只作保留计数；原目录新增/编码字段/409/引用拒绝/删除/多视口/长名/统一历史标签/防重复任务回归通过。真实Chrome+隔离真实后端 `tests/browser/label-catalog-receipt.spec.mjs` **1 passed（11.1s）**：原 class_id、引用拒绝、长名编辑、删除未知回执核对、governance 历史保留完整。`npm run build --prefix frontend`通过。证据 `artifacts/test-runs/20261223-v4-p1-04-labels/final-full/`、`.../real/`。提交 `6bc84f1fd`。
+- **边界**：模型无图像输入，独立目视 `VISUAL_NOT_VERIFIED`；未做真实125/150%缩放专项；未改服务端scope/引用/删除/权限/API；未升版、未推送/CI未验（PUSH_BLOCKED_AUTH）。
+
 ## 2026-12-23 · V4 P1-03 “仅看可训练”关闭态去勾与筛选可靠性（保持42.24.614）
 
 - **实际整改**：`Algorithms.vue` 保留固定图标占位/按钮宽度与同一 `filters.training_state`、`aria-pressed` 真值，关闭时隐藏 Check SVG 并显示 `currentColor` 空心圆环（1.5px实线、50%圆角），开启仍为共享主色底白字+对勾；去掉原关闭态 `opacity:.42` 的灰勾误读。未新增第二份状态、未改 toggle/applyFilters/API/权限或服务端 trainable 资格。
