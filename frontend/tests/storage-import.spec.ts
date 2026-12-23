@@ -30,6 +30,7 @@ test('storage import wizard scans, maps and confirms through the real API contra
   if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'}]});
   if(path==='/api/v61/storage-sources')return route.fulfill({json:{items:[
    {id:'local-1',name:'本地素材盘',type:'local',enabled:true,config:{},health_status:'HEALTHY',is_default:true,secret_configured:false},
+   {id:'local-2',name:'备用本地盘',type:'local',enabled:true,config:{},health_status:'HEALTHY',is_default:false,secret_configured:false},
   ]}});
   if(path==='/api/v12/projects/p/labels')return route.fulfill({json:{items:[{code:'fire'},{code:'person'}]}});
    if(path==='/api/v61/projects/p/storage-imports/scan'&&method==='POST'){
@@ -60,9 +61,9 @@ test('storage import wizard scans, maps and confirms through the real API contra
  await page.setViewportSize({width:1440,height:900});
  await page.screenshot({path:'../test-results/vue-catalog/storage-management-1440x900.png',animations:'disabled'});
  const navigation=page.getByRole('navigation',{name:'存储管理分区'});
- await expect(page.locator('.el-tag[title="HEALTHY"]')).toHaveText('连接正常');
+  await expect(page.locator('.el-tag[title="HEALTHY"]').first()).toHaveText('连接正常');
  await page.getByRole('row').filter({hasText:'本地素材盘'}).getByRole('button',{name:'更多操作 本地素材盘',exact:true}).click();
- await expect(page.getByText('查看引用',{exact:true})).toBeVisible();
+  await expect(page.getByText('查看引用',{exact:true}).first()).toBeVisible();
  await page.keyboard.press('Escape');
  await navigation.getByRole('button',{name:'产物归档',exact:true}).click();
  await expect(page.getByRole('heading',{name:'算法产物归档',exact:true})).toBeVisible();
@@ -99,6 +100,15 @@ test('storage import wizard scans, maps and confirms through the real API contra
   expect(confirms).toHaveLength(0);
   await prefixInput.fill('');
   await expect(scopeConfirm).toBeVisible();
+  const sourceSelect=dialog.locator('.el-select').first();
+  await sourceSelect.click();
+  await page.getByRole('option',{name:/备用本地盘/}).click();
+  await expect(scopeConfirm).toHaveCount(0);
+  await expect(dialog.getByText('当前来源、目录、递归或格式已不同于本次扫描任务；旧确认已禁用。请恢复原范围或重新扫描。',{exact:true})).toBeVisible();
+  await sourceSelect.click();
+  await page.getByRole('option',{name:/本地素材盘（local）/}).click();
+  await expect(scopeConfirm).toBeVisible();
+  expect(confirms).toHaveLength(0);
   const recursiveSwitch=dialog.getByRole('switch',{name:'递归扫描'});
   await expect(recursiveSwitch).toBeChecked();
   const recursiveLabel=dialog.locator('label.si-inline').filter({hasText:'递归扫描'});
