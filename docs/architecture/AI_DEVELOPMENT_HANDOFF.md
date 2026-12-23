@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 D38 存储管理：读取失败与写错误分离、旧列表陈旧标识与恢复清除（保持42.24.614）
+
+- **真实缺陷**：`StorageManagement.vue.load()` 刷新失败写共享 `error`，而成功重读不清它，导致一次临时503后列表已成功恢复仍永久显示旧读取错误；同时旧 `sources` 在刷新失败时会保留却没有“上次成功快照”的明确标识。`error` 同时承载 `mutate` 的写操作结果，因此不能简单在load成功时清零。
+- **最小修复**：新增独立 `readError`、`sourcesUpdated`；读取失败只写readError，成功则写入真实来源、清readError、记成功时间。模板保留原 `error` 操作错误 alert 作为独立通道（写失败不被列表成功刷新清掉），读取错误独立 alert；当 `readError && sources.length` 显示 role=status `.storage-read-stale`，含上次成功时间、本次刷新失败和可能不是最新。不改接口/权限/删除/导入/存储源配置Owner。
+- **真实Chrome**: `app-shell.spec.ts --grep "storage management marks retained sources stale"` **1 passed（4.3s）**：首读成功显示存储源；503后旧行保留且出现 `读取存储来源失败（HTTP 503）` 与陈旧role=status；随后200换新源，旧行、读错和陈旧条全部清零，共3次列表读取。`storage-import.spec.ts --grep "storage rescan separates configuration"` **1 passed（4.5s）** 回归原扫描/风险策略/确认链路；`npm run build --prefix frontend` 通过。证据 `artifacts/test-runs/20261223-v4-d38-storage-stale/final/`、`.../regression/`；提交 `1b712d69d`。
+- **边界**：只验证隔离page.route模型列表与既有rescan回归；未改其他存储分区读错、真实导入/重扫/对象存储、独立视觉或缩放；D38整项不关闭。未推送/CI未验。
+
 ## 2026-12-23 · V4 D37 AI 辅助配置：模型列表刷新失败的陈旧快照标识（保持42.24.614）
 
 - **实际缺口**：`AiConfiguration.vue` 的视觉模型与提示词已成功加载后再次刷新失败时保留旧值（这是必要的可用性行为），但视觉模型区域仅显示通用“模型配置读取失败，请重试。”，没有明示表格仍是上次成功快照。新增 `modelsUpdated` 与 `modelLoadError&&models.length` 的 role=status `.model-load-stale`，包含上次成功时间、本次刷新失败和列表可能不是最新；初读失败（无旧行）不显示该陈旧说明。仅改展示层，不改变模型写合同/权限/API。
