@@ -961,3 +961,108 @@ test('quality centre coalesces duplicate drilldown and isolates a late source pr
  await expect(page.getByRole('row').filter({hasText:'a-pending.png'})).toHaveCount(0);
  await expect(page).toHaveURL(/\/projects\/q\/quality/);
 });
+
+test('algorithm detail dialog survives interrupted transitions and Esc closes only the top editor',async({page},info)=>{
+ await assets(page);
+ const algorithm={id:'m0',name:'隔离算法',algorithm_type:'yolo_ultralytics',source_type:'internal',editable:true,
+  trainable:true,industry:'工业',remark:'',version_count:0,successful_training_count:0};
+ await page.route('**/api/**',route=>{
+  const url=new URL(route.request().url()),path=url.pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'}]});
+  if(path==='/api/system/version')return route.fulfill({json:{version:'42.24.614'}});
+  if(path==='/api/v12/projects/p/algorithms')return route.fulfill({json:{ok:true,project_id:'p',items:[algorithm],total:1,page:1,page_size:10,
+   filter_options:{industry:['工业'],algorithm_type:['yolo_ultralytics']}}});
+  if(path==='/api/v12/projects/p/algorithms/m0'){
+   if(url.searchParams.get('basic_only')==='true')return route.fulfill({json:{ok:true,project_id:'p',algorithm}});
+   return route.fulfill({json:{ok:true,project_id:'p',algorithm,items:[],total:0,page:1,page_size:20,versions_deferred:false}});
+  }
+  return route.fulfill({status:404,json:{detail:'unhandled fixture request '+path}});
+ });
+ await page.goto('/app/#/projects/p/algorithms');
+ await expect(page.locator('.algorithm-card')).toHaveCount(1);
+ const title=page.locator('.algorithm-title-link');
+ const detailDialog=page.getByRole('dialog',{name:'隔离算法',exact:true});
+ const editorDialog=page.getByRole('dialog',{name:'编辑算法',exact:true});
+ await page.evaluate(()=>{
+  (globalThis as any).__v4LayerEvents=[];
+  for(const type of ['animationstart','animationend','transitionrun','transitionstart','transitionend']){
+   document.addEventListener(type,(event:any)=>{
+    const node=event.target as Element,style=getComputedStyle(node);
+    (globalThis as any).__v4LayerEvents.push({type,name:event.animationName||event.propertyName||'',duration:type.startsWith('animation')?style.animationDuration:style.transitionDuration,target:String(node.className),at:Math.round(performance.now())});
+   },true);
+  }
+ });
+ await title.click();
+ await page.waitForFunction(()=>document.querySelectorAll('.dialog-fade-enter-active').length>0);
+ await page.waitForTimeout(50);
+ await page.keyboard.press('Escape');
+ await expect(detailDialog).toBeHidden();
+ await expect(page.locator('.el-overlay-dialog:visible')).toHaveCount(0);
+ await expect(title).toBeFocused();
+ await expect.poll(()=>page.evaluate(()=>document.body.classList.contains('el-popup-parent--hidden'))).toBe(false);
+ for(let cycle=0;cycle<3;cycle++){
+  await title.click();
+  await expect(detailDialog).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(detailDialog).toBeHidden();
+  await expect.poll(()=>page.evaluate(()=>document.body.classList.contains('el-popup-parent--hidden'))).toBe(false);
+  await expect(title).toBeFocused();
+ }
+ await title.click();
+ await expect(detailDialog).toBeVisible();
+ await page.keyboard.press('Escape');
+ await expect(title).toBeFocused();
+ const reopenDuringLeave=await page.locator('.dialog-fade-leave-active').count()>0;
+ expect(reopenDuringLeave,'the title link is focused and the leaving overlay is still animating').toBe(true);
+ await title.press('Enter');
+ await expect(detailDialog).toBeVisible();
+ const reopenState={reopenDuringLeave};
+ await page.waitForTimeout(250);
+ await expect(detailDialog).toBeVisible();
+ await detailDialog.getByRole('button',{name:'更多操作：隔离算法',exact:true}).click();
+ await page.getByRole('menuitem',{name:'基本编辑',exact:true}).click();
+ await expect(editorDialog).toBeVisible();
+ await page.waitForTimeout(250);
+ await expect(detailDialog).toBeVisible();
+ await expect(page.locator('.el-overlay-dialog:visible')).toHaveCount(2);
+ await expect.poll(()=>page.evaluate(()=>document.body.classList.contains('el-popup-parent--hidden'))).toBe(true);
+ const layerZ=await page.evaluate(()=>{
+  const z=selector=>Number(getComputedStyle(document.querySelector(selector)?.closest('.el-overlay')??document.querySelector(selector)??document.body).zIndex)||0;
+  return {detail:z('.algorithm-detail-dialog'),editor:z('.algorithm-editor')};
+ });
+ expect(layerZ.editor).toBeGreaterThan(layerZ.detail);
+ await page.screenshot({path:info.outputPath('algorithm-editor-over-detail-1440x900.png'),animations:'disabled'});
+ await page.keyboard.press('Escape');
+ await expect(editorDialog).toBeHidden();
+ await expect(detailDialog).toBeVisible();
+ await expect(page.locator('.el-overlay-dialog:visible')).toHaveCount(1);
+ await expect.poll(()=>page.evaluate(()=>document.body.classList.contains('el-popup-parent--hidden'))).toBe(true);
+ const focusAfterNestedClose=await page.evaluate(()=>{
+  const node=document.activeElement;return node instanceof HTMLElement?{tag:node.tagName,label:node.getAttribute('aria-label'),text:(node.textContent||'').trim().slice(0,80),insideDetail:!!node.closest('.algorithm-detail-dialog')}:null;
+ });
+ expect(focusAfterNestedClose,`focus after nested close ${JSON.stringify(focusAfterNestedClose)}`).toMatchObject({tag:'BUTTON',label:'更多操作：隔离算法',insideDetail:true});
+ await page.screenshot({path:info.outputPath('algorithm-detail-focus-restored-1440x900.png'),animations:'disabled'});
+ await page.keyboard.press('Escape');
+ await expect(detailDialog).toBeHidden();
+ await expect(title).toBeFocused();
+ await expect(page.locator('.el-overlay-dialog:visible')).toHaveCount(0);
+ await expect.poll(()=>page.evaluate(()=>document.body.classList.contains('el-popup-parent--hidden'))).toBe(false);
+ const events=await page.evaluate(()=>(globalThis as any).__v4LayerEvents);
+ await info.attach('algorithm-dialog-layer-events.json',{body:JSON.stringify({reopenState,focusAfterNestedClose,events},null,2),contentType:'application/json'});
+ expect(events.some((event:any)=>event.type==='animationstart'&&event.name==='dialog-fade-in'&&event.duration==='0.2s')).toBe(true);
+ expect(events.some((event:any)=>event.type==='animationstart'&&event.name==='dialog-fade-out'&&event.duration==='0.14s')).toBe(true);
+ await page.emulateMedia({reducedMotion:'reduce'});
+ await title.click();
+ await expect(detailDialog).toBeVisible();
+ await expect.poll(()=>page.evaluate(()=>{
+  const events=(globalThis as any).__v4LayerEvents as Array<{type:string;name:string;duration:string}>;
+  return [...events].reverse().find(event=>event.type==='animationstart'&&event.name==='dialog-fade-in')?.duration;
+ })).toBe('1e-05s');
+ await page.keyboard.press('Escape');
+ await expect(detailDialog).toBeHidden();
+ await expect(title).toBeFocused();
+ await expect(page.locator('.el-overlay-dialog:visible')).toHaveCount(0);
+ await expect.poll(()=>page.evaluate(()=>document.body.classList.contains('el-popup-parent--hidden'))).toBe(false);
+ await page.emulateMedia({reducedMotion:null});
+});

@@ -244,6 +244,23 @@ function windowFocused(){verifyWorkspace()}
 let sessionChannel:BroadcastChannel|undefined;
 function sessionChanged(){verifyWorkspace(true)}
 function pageRestored(event:PageTransitionEvent){if(event.persisted)verifyWorkspace()}
+let staleModalLockTimer:number|undefined;
+function releaseStaleModalLock(event:Event){
+ const target=event.target;
+ if(!(target instanceof Element)||!target.closest('.el-overlay,.el-drawer'))return;
+ if(staleModalLockTimer!==undefined)window.clearTimeout(staleModalLockTimer);
+ staleModalLockTimer=window.setTimeout(()=>{
+  staleModalLockTimer=undefined;
+  if(!document.body.classList.contains('el-popup-parent--hidden'))return;
+  const stillOpen=[...document.querySelectorAll<HTMLElement>('.el-overlay')].some(node=>{
+   const style=getComputedStyle(node);
+   return node.getClientRects().length>0&&style.display!=='none'&&style.visibility!=='hidden';
+  });
+  if(stillOpen)return;
+  document.body.classList.remove('el-popup-parent--hidden');
+  document.body.style.removeProperty('width');
+ },240);
+}
 onMounted(async()=>{
  try{await store.load()}
  catch(cause){accessUnavailable.value=true;error.value=(cause as Error).message;return}
@@ -254,6 +271,8 @@ onMounted(async()=>{
  }catch{/* Visibility and focus still recheck the session. */}
  window.addEventListener('pageshow',pageRestored);
  document.addEventListener('visibilitychange',windowFocused);
+ document.addEventListener('animationend',releaseStaleModalLock,true);
+ document.addEventListener('transitionend',releaseStaleModalLock,true);
  try{
   const metadata=await request<{version:string}>('/api/system/version');
   if(typeof metadata.version==='string'&&/^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/.test(metadata.version))version.value=metadata.version;
@@ -264,6 +283,9 @@ onBeforeUnmount(()=>{
  sessionChannel?.close();
  window.removeEventListener('pageshow',pageRestored);
  document.removeEventListener('visibilitychange',windowFocused);
+ document.removeEventListener('animationend',releaseStaleModalLock,true);
+ document.removeEventListener('transitionend',releaseStaleModalLock,true);
+ if(staleModalLockTimer!==undefined)window.clearTimeout(staleModalLockTimer);
 });
 </script>
 <template><div class="application-shell" :style="{'--app-sidebar-size':collapsed?'var(--ui-shell-rail-compact)':'var(--ui-shell-rail)'}">

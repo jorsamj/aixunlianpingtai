@@ -327,8 +327,8 @@ const activeLayer=computed<'algorithm-report'|'conversion'|'conversions'|'report
 const versionFrameworks=computed(()=>[...new Set((versions.value?.items||[]).map(row=>row.framework).filter((value):value is string=>!!value))]);
 const layerDepth:Record<string,number>={library:0,algorithm:1,version:2,conversions:3,conversion:4,report:4,delivery:4,'external-publish':4,convert:4,'algorithm-report':4,'algorithm-editor':6,'catalog-operations':4,retirement:4,lifecycle:5};
 const layerFocus=new Map<string,HTMLElement>();
-function rememberLayerFocus(){
- const layer=activeLayer.value||'library',element=document.activeElement;
+function rememberLayerFocus(preferred?:HTMLElement){
+ const layer=activeLayer.value||'library',element=preferred??document.activeElement;
  if(element instanceof HTMLElement&&element.isConnected)layerFocus.set(layer,element);
 }
 watch(activeLayer,async(next,previous)=>{
@@ -481,7 +481,13 @@ async function saveVersionRemark(){
  }catch(cause){if(!scope.signal.aborted)versionSaveError.value=browseError(cause)}
  finally{saving.value=false}
 }
-function edit(id=''){rememberLayerFocus();reads.cancel('basic');editing.value=true;editingId.value=id;basic.value=null;writeError.value='';Object.assign(form,{name:'',remark:'',industry:'',algorithm_type:''});if(id)void reads.run('basic',signal=>management.basic(id,signal),value=>{basic.value=value;Object.assign(form,{name:value.name,remark:value.remark||'',industry:value.industry||'',algorithm_type:value.algorithm_type||''})})}
+function edit(id=''){
+ const detail=[...document.querySelectorAll<HTMLElement>('.algorithm-detail-dialog')].find(element=>element.offsetParent!==null);
+ const name=selectedAlgorithm.value?.name||id;
+ const opener=detail?[...detail.querySelectorAll<HTMLElement>('button[aria-label]')].find(button=>button.getAttribute('aria-label')===`更多操作：${name}`)
+  :document.querySelector(`#algorithm-link-${CSS.escape(id)}`)?.closest('.algorithm-card')?.querySelector<HTMLElement>('.algorithm-card-actions button[aria-label]');
+ rememberLayerFocus(opener??undefined);
+ reads.cancel('basic');editing.value=true;editingId.value=id;basic.value=null;writeError.value='';Object.assign(form,{name:'',remark:'',industry:'',algorithm_type:''});if(id)void reads.run('basic',signal=>management.basic(id,signal),value=>{basic.value=value;Object.assign(form,{name:value.name,remark:value.remark||'',industry:value.industry||'',algorithm_type:value.algorithm_type||''})})}
 async function save(){
  if(saving.value||unconfirmed.value||readOnlyAlgorithm.value)return;
  if(!form.name.trim()){writeError.value='请填写算法名称';return}
@@ -671,7 +677,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
  </div>
  <el-empty v-if="algorithms&&!algorithms.items.length" description="暂无匹配算法"/>
   <div v-if="algorithms" class="pagination"><el-pagination :current-page="appliedFilters.page" :page-size="10" :total="algorithms.total" layout="prev, pager, next" @current-change="paginate"/></div>
-   <el-dialog :model-value="activeLayer==='algorithm'" :title="selectedAlgorithm?.name||'未命名算法'" width="min(1180px,calc(100vw - 48px))" align-center append-to-body
+   <el-dialog :model-value="activeLayer==='algorithm'||activeLayer==='algorithm-editor'" :title="selectedAlgorithm?.name||'未命名算法'" width="min(1180px,calc(100vw - 48px))" align-center append-to-body
    class="algorithm-detail-dialog" :close-on-click-modal="false" :before-close="finishCloseAlgorithm">
    <section class="algorithm-detail" aria-label="算法详情与版本">
     <div class="algorithm-detail-heading">
