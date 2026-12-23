@@ -2,16 +2,16 @@
 
 ## V4 P1-13（部分）：存储导入确认与扫描范围一致（2026-12-24，保持42.24.614）
 
-- **发现差异/修复**：原确认只凭AWAITING状态，表单可改B后仍用旧task确认。现`StorageImport.vue`从任务权威投影同步mode/execution/source/prefix/recursive/format；表单与任务范围不一致或无完整范围时禁用确认并提示；恢复任务同步原扫描范围。未改API/Owner；Chrome整套6 passed30.9s（含新A→area-B→A），build通过，提交`787b56778`。indexing/unknown只读核验/其他参数负向未覆盖，整体P1-13仍待。
+- **发现差异/修复**：原确认只凭AWAITING状态，表单可改B后仍用旧task确认。现从权威投影同步范围并fail closed；source/prefix/recursive/format变化隐藏确认并提示、恢复才可用；未知确认暂停写、仅原task只读核验并按RUNNING/AWAITING/明确4xx分支；RUNNING按stage区分扫描中/建立索引中；无imported不伪造0。实际Prod提交`787b56778`,`d00a4c12e`,`6e0eca30a`,`a4562e75b`；Chrome完整套件 **11 passed39.7s**至测试`59bce9154`。仍未测关闭重开/切项目/查询失败/迟到确认/真实服务端4xx集成；P1-13部分，未整项关闭。
 
 ## V4 P1-14（部分）：提示词预览与输入一致（2026-12-24，保持42.24.614）
 
 - **发现差异/修复**：原提示词渲染preview编辑prompt/labels后仍保留旧结果。现`AiPromptSettings.vue`watch提示词/标签立即清预览，previewEpoch+signature仅允许当前请求响应应用；保留busy preview期间表单disabled及原渲染API。真实Chrome2 passed4.6s（含原读回/删除）；提交`a6591884a`。
 - **未完成/边界**：新增模板POST lost-response重试不同ID、edit/delete未知回执待核验及后端幂等合同未实施，`ai-configuration.ts`/服务层未改；P1-14不完整。未独立目视。
 
-## V4 P1-10：背景确认身份绑定试接被阻断（2026-12-24，未生效）
+## V4 P1-10（部分）：显式成功mutator清背景确认（2026-12-24，保持42.24.614）
 
-- **发现差异**：原背景确认boolean未与训练范围身份绑定，有旧确认沿用风险。试接canonical身份+A PI复核时既有合法frozen流程被新门禁错误挡住（提示需要背景确认、实际未POST）。已全部撤回未提交修改并rebuild，frozen回归恢复1 passed5.4s。该风险仍未修复；后续需稳定显式选择token/细审计响应式时序后再实施。
+- **发现差异/部分修复**：全局身份watch/generation及标签group/checkbox事件试接均误伤合法frozen提交，已撤回。保留窄修复`5ff1ebd5d`,`804918834`,`6d59d94e0`：成功材料选择mutator、applied输出标签变化、显式splitMode change清背景确认及旧负向/诊断/排除/finalConfirm；普通参数不触发。公共池加负样本2→3旧确认先unchecked须再确认已Chrome负向`4bf57fc33`；完整native-training25 passed1.3m；新label/split仅正向回归。仍缺直接标签稳定入口、算法/base/ZIP/历史来源等与最终submit复核；P1-10部分未整体完成。
 
 ## V4 P1-12：训练策略保存/刷新竞争（2026-12-24，保持42.24.614）
 

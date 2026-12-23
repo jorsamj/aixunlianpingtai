@@ -5,15 +5,15 @@
 
 ## P1-13（部分）：存储导入确认绑定权威扫描范围（2026-12-24，42.24.614）
 
-- **LOCALLY_VERIFIED子项**：`StorageImport.vue`确认要求任务权威mode/execution/source/prefix/recursive/format完整且与当前表单一致，applyTask同步范围，缺失字段fail closed；参数修改隐藏确认并提示。Chrome整套6 passed30.9s含A→B→A prefix新断言；build通过；提交`787b56778`。scanning/indexing、unknown确认只读恢复、无imported计数、其他来源/递归/格式逐项负向与关闭重开/切项目尚待，P1-13未整项完成。
+- **LOCALLY_VERIFIED（部分）**：`StorageImport.vue`确认要求任务权威mode/execution/source/prefix/recursive/format完整且与当前表单一致并同步范围，缺字段fail closed；source/prefix/recursive/format变化隐藏确认并提示、恢复才可用。未知确认POST后warning+隐藏按钮，只本人原task GET读回；RUNNING仍禁确认、AWAITING才恢复、明确409可纠正重试；RUNNING按stage显示扫描中/建立索引中；SUCCEEDED/PARTIAL_SUCCESS无imported不伪造0。生产提交`787b56778`,`d00a4c12e`,`6e0eca30a`,`a4562e75b`；完整真实Chrome `storage-import.spec.ts`最后 **11 passed39.7s**（提交至`59bce9154`）。仍待：关闭重开/切项目/查询失败/迟到确认响应专项、真实服务端4xx合同集成；P1-13未整项关闭。
 
 ## P1-14（部分）：提示词预览失效（2026-12-24，42.24.614）
 
 - **LOCALLY_VERIFIED子项**：`AiPromptSettings.vue`渲染预览绑定previewEpoch+prompt/labels签名；编辑prompt/labels立即清预览，旧响应仅签名/epoch当前才应用，预览进行中原busy输入disabled保持。真实Chrome `ai-prompt-library.spec.ts` **2 passed4.6s**（含原版本/删除回归）；build通过；提交`a6591884a`。**未完成**：模板新增响应丢失幂等创建/待核验、编辑删除未知回执、API/后端幂等身份均待；不把本子项当整项完成。
 
-## P1-10：训练背景确认身份绑定（本轮阻断/未提交，HEAD未含修复）
+## P1-10（部分）：显式成功mutator失效背景确认（2026-12-24，42.24.614）
 
-- **INCOMPLETE/BLOCKED（非完成）**：已确认背景确认false board缺口；试接`trainingAdmissionIdentity`后合法frozen流程Chrome被挡“请明确确认冻结训练范围的后台核验”、POST0而非1。未提交试接全部restore，rebuild后原frozen用例1 passed5.4s。需先细审计inspect/选择异步时序或用显式稳定selection token，不得把此试接当修复；原缺陷仍保留。
+- **LOCALLY_VERIFIED（部分）**：全局响应式canonical身份/watch/generation及标签group/checkbox事件试接均误伤合法frozen提交，已全部撤回未提交。生产窄修复`5ff1ebd5d`,`804918834`,`6d59d94e0`：成功setTrain/Train-正负选择、独立Test、排除应用、applied输出标签真实变化、显式splitMode change清背景确认与旧负向/诊断/排除/finalConfirm；普通参数不触发。真实Chrome公共池加负样本2→3旧背景确认自动unchecked并须再确认（`4bf57fc33`，frozen1 passed5.7s），完整native-training此前25 passed1.3m；新label/split行为仅frozen正向通过，无专门负向。仍缺直接标签稳定信号、算法/base/ZIP/历史来源等入口、逐类旧残留与submit复核；P1-10未整体完成。
 
 ## P1-12：训练策略保存/刷新竞争与403/409/未知结果（2026-12-24，42.24.614）
 
