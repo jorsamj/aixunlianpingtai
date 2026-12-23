@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 D40 续：交互日志汇总/明细刷新失败也标识旧快照（保持42.24.614）
+
+- **补口**：`PlatformIntegration.vue` 的日志汇总与日志明细分两个 `reads.run` 读取，刷新503后旧 `interactionSummary` / `interactionLogs` 会保留，但只显示一条错误。新增成功时间 `logSummaryUpdated`/`logsUpdated`，各自在 `reads.errors.logSummary&&interactionSummary`、`reads.errors.logs&&interactionLogs.length` 时显示 role=status `.platform-load-stale`（上次成功时间/本次刷新失败/汇总或日志可能不是最新）；刷新成功后各自清错/更新时间，陈旧条消失。原日志状态筛选、刷新按钮、脱敏显示不变。
+- **真实Chrome**：扩展首条平台对接测试：在“同步与日志”成功显示日志后，令 summary+list双503→旧“最近24小时3次/weight_create”仍显示且两独立陈旧提示出现→双200恢复清陈旧条；首条 **1 passed（8.5s）**；完整 `native-platform-integration.spec.ts` **3 passed（12.9s）**；构建通过。证据 `artifacts/test-runs/20261223-v4-d40-platform-logs-stale/final/`、`.../full/`；提交 `8e67351d5`。
+- **边界**：仍未补 weightStatus 与 syncHistory 的同类陈旧提示；无真实新畅联/外部平台/独立视觉；D40不关闭，未推送/CI未验。
+
 ## 2026-12-23 · V4 D40 续：交付映射与发布对账同样标识旧快照（保持42.24.614）
 
 - **补口**：`PlatformIntegration.vue` 的 `publish` 与 `publishPending` 读取已有成功值后，刷新503仍会保留旧列表/旧映射，错误提示存在但未明示旧快照。新增 `publishUpdated`、`publishPendingUpdated` 成功时间；当 `reads.errors.publish && publish?.config` 时显示 `.platform-load-stale` role=status（交付映射上次成功时间/本次失败/可能不是最新），当 `reads.errors.publishPending && publishPending` 时显示对应发布对账陈旧提示。成功重读由原 `useReadScope` 清错并更新时间，提示消失；未改 mapping 保存/启用/发布/对账写合同。
