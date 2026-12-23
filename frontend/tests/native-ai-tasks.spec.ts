@@ -85,20 +85,36 @@ test('native AI task list opens the existing review route and links back to the 
 });
 
 test('native AI task list rejects foreign project rows and shows an honest empty state',async({page})=>{
- let foreign=true;
+ let foreign=true,holdNext=false;
+ let releaseHeld=()=>{};
  await assets(page);
- await page.route('**/api/**',route=>{
+ await page.route('**/api/**',async route=>{
   const path=new URL(route.request().url()).pathname;
   if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
   if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
-  if(path==='/api/v60/projects/p/annotation-tasks')
+  if(path==='/api/v60/projects/p/annotation-tasks'){
+   if(holdNext)await new Promise<void>(resolve=>{releaseHeld=resolve});
    return route.fulfill({json:{ok:true,project_id:'p',items:foreign?[{...task('other'),project_id:'q'}]:[],next_cursor:null}});
+  }
   return route.fulfill({status:404,json:{detail:'unexpected '+path}});
  });
  await page.goto('/app/#/projects/p/ai/tasks');
  await expect(page.getByText('AI任务分页身份不一致',{exact:true})).toBeVisible();
  await expect(page.getByText('other',{exact:true})).toHaveCount(0);
- foreign=false;
- await page.getByRole('button',{name:'刷新任务列表',exact:true}).click();
- await expect(page.getByText('当前条件下没有 AI 标注任务',{exact:true})).toBeVisible();
+  foreign=false;
+  const refreshTasks=page.getByRole('button',{name:'刷新任务列表',exact:true});
+  await refreshTasks.click();
+  await expect(page.getByText('当前条件下没有 AI 标注任务',{exact:true})).toBeVisible();
+  const beforeLoading=await refreshTasks.boundingBox();
+  holdNext=true;
+  await refreshTasks.click();
+  await expect(refreshTasks).toHaveClass(/is-loading/);
+  await expect(refreshTasks).toBeDisabled();
+  const duringLoading=await refreshTasks.boundingBox();
+  expect(beforeLoading&&duringLoading&&Math.abs(duringLoading.width-beforeLoading.width)).toBeLessThanOrEqual(1);
+  holdNext=false;
+  releaseHeld();
+  await expect(refreshTasks).not.toHaveClass(/is-loading/);
+  await expect(refreshTasks).toBeEnabled();
+  await expect(page.getByText('当前条件下没有 AI 标注任务',{exact:true})).toBeVisible();
 });
