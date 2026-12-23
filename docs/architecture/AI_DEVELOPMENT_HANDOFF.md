@@ -1,5 +1,10 @@
 # AI 开发接续入口
 
+## 2026-12-24 · V4 P1-13：完整storage-import套件9 passed（部分范围闭环收口，42.24.614）
+
+- **完整回归（提交`6356ba468`/生产`d00a4c12e`）**：`frontend/tests/storage-import.spec.ts` 全套 **9 passed37.3s**：原主流程与范围A/area-A→B/area-B→A（source local-1↔local-2、prefix、recursive、format）守卫；恢复标签/同task重试/身份不匹配/actor-project隔离/恢复存储失败/rescan；三态确认恢复 RUNNING/AWAITING/REJECTED。证据`artifacts/test-runs/20261224-v4-p1-13-storage-scope/full-final/`。
+- **仍不完整**：scanning/indexing展示区分、无imported不伪造0、关闭重开/切项目/查询失败/晚到确认响应专项未新增；409明确业务拒绝合同仅由隔离fixture验证，未真实服务端集成/真实SDK；未改后端任务Owner/API。P1-13仅范围/确认恢复子项收口，整体不报完整。
+
 ## 2026-12-24 · V4 P1-13（部分）：确认响应未知暂停写并只读核验原任务（42.24.614）
 
 - `StorageImport.vue`：仅confirm POST实际已发出且非明确4xx失败时置confirmationUnknown+保留原task_id；隐藏确认按钮、warning提示待核验；只能通过既有GET按原task核验。同task成功读回后清标记：AWAITING可重新确认，RUNNING/completed不可重复；新scan/reset清状态。提交`d00a4c12e`。
