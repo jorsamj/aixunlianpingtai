@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 D35 厂商字典：整行切换厂商并保持行内动作独立（保持42.24.614）
+
+- **真实缺口**：`CatalogPreview.vue` 厂商列表原先只有名称按钮可切换当前厂商并加载对应芯片；点击“芯片数/状态”等普通单元格没有反馈，与“整行切厂商”的预期不一致。
+- **最小修复**：厂商表加 `@row-click`，仅 `entity==='vendors'` 且事件目标不在 `button/a/input/select/textarea/label/[role=button]/[role=menuitem]/.el-dropdown/.el-popper` 内时调用既有 `view.choose(row.id,row.name)`。名称按钮继续保留并负责键盘可访问；原 `preview-selected` 仍只标当前厂商，另加 `.preview-vendor-row` cursor:pointer。芯片行点击不切厂商；详情/编辑/更多等动作不触发选厂商。未改查询、分页、权限、检测、写入或目录Owner。
+- **真实Chrome**：`catalog-preview.spec.ts --grep "vendor catalog row click"` **1 passed（4.8s）**：初始瑞芯微/vendor-0→点计算厂商01行的状态单元格，当前厂商切为01且实际发出 chips vendor_id=vendor-1 请求→点原厂商行的“查看详情”按钮，drawer打开但当前仍为01（按钮不误触整行）→关闭后对计算厂商02名称按钮键盘 Enter 切换，仅新增一次vendor-2 chips请求。完整该spec **5 passed（20.9s）**（原分页/只读/失败重试/导航取消/状态标签/控件宿主回归均过）。`npm run build --prefix frontend`通过。证据 `artifacts/test-runs/20261223-v4-d35-vendor-row/final/`、`.../full/`；提交 `4dfca87ff`。
+- **边界**：只验证隔离catalog预览；正式管理写动作/检测、真实转换硬件、独立视觉/缩放未重新验收；D35整项不关闭，未推送/CI未验。
+
 ## 2026-12-23 · V4 D40 续：同步历史增加只读刷新与陈旧快照标识（保持42.24.614）
 
 - **补口**：`changlian-sync.ts`共享同步状态新增 `historyUpdated`，成功 `loadHistory` 时记录时间；被平台对接页解构为 `syncHistoryUpdated`。`PlatformIntegration.vue` 的“最近同步历史”新增只读“刷新同步历史”按钮（loading绑定`syncHistoryReading`）调用既有 `readSyncHistory`；`syncHistoryError&&syncHistory.length` 时显示 role=status `.platform-load-stale`：“当前显示上次成功读取的同步历史快照（时间）；本次刷新失败，同步历史可能不是最新。”成功重读清错/更新时间、换新行。共享组合原供其他消费者使用的接口只新增字段，原状态/历史/轮询/取消合同不改。
