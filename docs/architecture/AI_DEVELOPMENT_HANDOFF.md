@@ -4,7 +4,7 @@
 
 - **根因/修复**：`StorageImport.vue`原`canConfirm`仅看`AWAITING_CONFIRMATION`，`applyTask`不同步表单；A/area-A扫描task-1后改B/area-B仍可用旧task确认。现从权威任务投影读取`mode/execution_mode/storage_source_id/prefix/recursive/import_format`；applyTask/恢复/轮询更新时回填该范围，selectedScope必须等于taskScope才启用确认；缺任一权威字段fail closed，不再对不完整旧投影保留可确认兼容。范围不一致按钮隐藏+明确提示需恢复范围或重新扫描。未改后端任务Owner或确认API/调度。
 - **真实Chrome**：更新既有任务fixtures加入真实权威字段；`storage-import.spec.ts` **6 passed30.9s**（含原主流程、恢复读、标签失败重试、身份不匹配丢弃、actor/project迟到响应、配额恢复、rescan）。主流程新断言A/area-A扫描后改prefix area-B→确认按钮消失/范围变化提示可见/确认POST0→恢复原prefix→确认按钮重新出现。build通过；提交`787b56778`。
-- **补测（提交`550a0504f`）**：同一主流程追加真实Chrome断言——扫描A/area-A后关闭递归开关→确认按钮消失/范围提示、恢复递归→确认恢复；素材格式自动识别→仅图片→确认消失，恢复自动识别→确认恢复，期间确认POST0。主用例1 passed14.7s，同一代码完整套件此前6 passed30.9s。**仍未完成/边界**：未新增scan→改storage_source独立Chrome断言（现有夹具只1本地源）；未做unknown confirm原task只读核验、RUNNING/completed不重复confirm、scanning/indexing区分、无imported不伪造0、关闭重开/切换项目/查询失败/晚到旧响应专项（部分既有恢复回归通过）。P1-13整体未关闭。
+- **补测（提交`550a0504f`、`d11c974cb`）**：同一主流程追加真实Chrome断言——扫描A/area-A后关闭递归开关→确认按钮消失/范围提示、恢复递归→确认恢复；素材格式自动识别→仅图片→确认消失，恢复自动识别→确认恢复，期间确认POST0。新增第二本地源local-2：扫描local-1后切源local-2→确认消失/范围提示，切回local-1→确认恢复，confirms仍0。主用例1 passed14.3s（第二源加入后），同一生产代码在更早完整套件6 passed30.9s。**仍未完成/边界**：未做unknown confirm原task只读核验、RUNNING/completed不重复confirm、scanning/indexing区分、无imported不伪造0、关闭重开/切换项目/查询失败/晚到旧响应专项（部分既有恢复回归通过）。P1-13整体未关闭。
 
 ## 2026-12-24 · V4 P1-14（部分）：提示词渲染预览随编辑失效（42.24.614；未知创建幂等仍待）
 
