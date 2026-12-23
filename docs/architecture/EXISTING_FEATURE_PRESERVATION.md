@@ -1,5 +1,11 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 U2 续：标签统一任务手动刷新状态loading（2026-12-23，保持42.24.614）
+
+- `LabelUnify.vue` “刷新状态”原仅绑定`busy`（创建/恢复使用，不覆盖readTask）且无图标。新增仅手动刷新置真的`refreshing`与`manualRefresh`防重入，按钮补Refresh图标和`:loading=refreshing`；2秒静默读取保持不闪现，原busy、任务身份/源标签/目标/日志/cancel/恢复语义不变。
+- **真实Chrome**：暂扣merge-1任务GET，断言is-loading/disabled、加载前/中宽度差≤1px、放行收到CANCELLED显示已取消并恢复enabled；原创建1次/取消1次/日志链接/恢复不重复提交均通过。定向 **1 passed（7.7s）**，整套 **4 passed（16.7s）**；构建通过；证据 `artifacts/test-runs/20261223-v4-u2-label-unify-refresh-loading/final2/`、`.../full/`；提交 `7ebeff5b5`。
+- **尚未核实**：完整性审计/历史修复等其它标签按钮、全站其它按钮与独立视觉；未推送。
+
 ## V4 U2 续：训练详情刷新日志按钮真实loading（2026-12-23，保持42.24.614）
 
 - `TrainingTasks.vue` 详情日志“刷新日志”原只有加载文字无按钮loading/图标；补共享Refresh图标并绑`:loading="reads.busy.log"`，在途spinner/disabled/宽度稳定，完成后恢复；仍同一`loadLog`调用，旧日志/错误/read-only合同未改。真实Chrome暂扣日志GET验证is-loading/disabled、宽度差≤1px、放行后旧日志保留/503错误/重试清错换新；定向 **1 passed（4.4s）**，整套 **6 passed（10.3s）**；构建通过；证据 `artifacts/test-runs/20261223-v4-u2-training-log-refresh-loading/`；提交 `0eb7fbd59`。

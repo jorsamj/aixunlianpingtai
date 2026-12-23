@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 U2 续：标签统一任务“刷新状态”补手动loading反馈（保持42.24.614）
+
+- **真实缺口与试错**：`LabelUnify.vue` 的手动“刷新状态”原先只`disabled="busy"`；`busy`仅由创建/恢复设置，`readTask`未设置它，直接绑busy测试不会出现loading。`readTask`每2秒还会定时静默读取，若统一用busy会让按钮持续闪现/禁用，影响状态核对。
+- **最小修复**：新增独立`refreshing` shallowRef，仅显式手动刷新调用`readTask(id,true)`时置真；按钮补共享Refresh图标与`:loading="refreshing"`，`manualRefresh`挡住重复手动点击；完成后finally清relative flag。定时读取仍`readTask(id)`静默，原`busy`用于创建/恢复/取消和`canStart`不改；若手动读在途，readTask原有abort旧controller、任务身份/源标签/目标一致校验、日志/cancel/任务恢复语义保留。
+- **真实Chrome**：扩展 `label-management.spec.ts --grep "label unification keeps exact sources"`：刷新前`merge-1`任务在RUNNING并已取消CANCEL_REQUESTED；夹具新`holdTask`暂扣任务GET，点击“刷新状态”后按钮is-loading/disabled、加载前/中boundingBox宽度差≤1px；放行后状态CANCELLED显示“已取消”，恢复enabled；创建仅1次、取消仅1次、源/目标标签、日志链接与恢复不重提未变。定向 **1 passed（7.7s）**（修前绑定busy会失败，确认测到真实缺口）；整套 `label-management.spec.ts` **4 passed（16.7s）**；构建通过。证据 `artifacts/test-runs/20261223-v4-u2-label-unify-refresh-loading/final2/`、`.../full/`；提交 `7ebeff5b5`。
+- **边界**：只补标签统一任务的手动刷新状态；标签完整性审计/历史修复等其它按钮、静默轮询的视觉与非手工loading、全站与独立视觉未穷举，U2不关闭；未推送/CI未验。
+
 ## 2026-12-23 · V4 U2 续：训练详情“刷新日志”补真实loading与宽度稳定（保持42.24.614）
 
 - **真实缺口**：`TrainingTasks.vue` 训练详情“日志与诊断”内的“刷新日志”按钮无前置图标与`:loading`；日志读取在途虽显示“正在加载日志”文字，但按钮自身仍可重复点击且无按钮级反馈。

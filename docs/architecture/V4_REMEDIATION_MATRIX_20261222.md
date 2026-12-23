@@ -5,6 +5,7 @@
 
 ## U2 续：存储管理刷新按钮真实loading与宽度稳定（2026-12-23，42.24.614）
 
+- 同批后续：`LabelUnify.vue` 标签统一任务“刷新状态”原busy不覆盖readTask且2秒静默轮询不宜共用；新增仅手动`refreshing`，补共享Refresh图标与`:loading=refreshing`，`manualRefresh`防重入且finally清。真实Chrome暂扣merge-1任务GET验证is-loading/disabled、加载前/中宽度差≤1px、放行显示CANCELLED“已取消”、恢复enabled且原创建/取消/日志/恢复校验保持；定向 **1 passed（7.7s）**，整套 `label-management.spec.ts` **4 passed（16.7s）**；证据 `artifacts/test-runs/20261223-v4-u2-label-unify-refresh-loading/final2/`、`.../full/`；提交 `7ebeff5b5`。标签完整性审计/历史修复与全站其余按钮未穷举。
 - 同批后续：`TrainingTasks.vue` 训练详情“刷新日志”补共享Refresh图标与`:loading="reads.busy.log"`；真实Chrome暂扣日志GET验证is-loading/disabled、加载前/中宽度差≤1px、放行恢复enabled且旧日志/503错误/重试清错换新仍过；定向 **1 passed（4.4s）**，整套 `native-training-actions.spec.ts` **6 passed（10.3s）**；证据 `artifacts/test-runs/20261223-v4-u2-training-log-refresh-loading/`；提交 `0eb7fbd59`。详情刷新详情/自动轮询/全站其他按钮未穷举。
 - 同批后续：`ConversionHistory.vue` 刷新补共享Refresh图标与`:loading="reads.busy.history"`；真实Chrome暂扣v42 deployments GET验证is-loading/disabled、加载前/中宽度差≤1px、放行恢复enabled且105条首屏/分页/详情/证据流程保持；定向 **1 passed（6.2s）**，整套 `model-browse.spec.ts` **2 passed（7.5s）**；证据 `artifacts/test-runs/20261223-v4-u2-conversion-history-refresh-loading/`；提交 `e8428427b`。未单独量测external-imports/weights小重试按钮或视觉。
 - 同批补证：`model-browse.spec.ts`新增暂扣版本列表GET，验证“刷新版本”按钮is-loading/disabled、加载前/中宽度差≤1px、释放后enabled且两个当前版本仍显示；定向 **1 passed（7.9s）**，整套 **2 passed（7.8s）**；仅测试提交 `0aa7a130e`，产品代码归 `c51a0dd24`；证据 `artifacts/test-runs/20261223-v4-u2-model-versions-refresh-loading/`。上一轮“版本按钮未单独延迟量测”的边界已补上；仍无全站/视觉签收。
