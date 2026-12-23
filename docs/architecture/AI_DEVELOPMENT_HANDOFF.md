@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 U5-01 续：素材选择与批量动作层级（保持42.24.614）
+
+- **已改**：`MaterialLibrary.vue`选择工具按钮补层级类：多选/退出多选 secondary+pressed浅蓝，选择本页soft，反选本页tertiary，更多选择ghost；批量底栏AI预标注/质量检查secondary，更多操作tertiary；批量标注保持唯一primary、删除保持danger plain。未动回调/禁用/范围计数。
+- **验证**：真实Chrome `vue-material-filter-visual` **1 passed（23.8s）**新增按钮class断言仍过选择/清除/末卡避让/分页/touch；`native-material-selection --grep invert page` **1 passed（10.6s）**。输出 `artifacts/test-runs/20261223-v4-u5-selection-hierarchy/` 等；npm build通过。
+- **未完成**：pressed视觉与缩放/独立目视；版本保持42.24.614不升版，不尝试推送/凭据。继续U5-02质量结构/D/E。
+
 ## 2026-12-23 · V4 U5-03 同一 FP 范围放大/下一张/返回/上下文恢复补证（不升版，仅测试）
 
 - **补证**：`native-training-report.spec.ts` 为 FP 范围增加第二个可核验样本 `frame-b.png`（保留原 unsafe.png 的缺预览事实样例）；在同一 FP 队列从首个“复核样本”打开 `frame.png` 的 `.image-frame.expanded`，点击“下一张”验证 identity 切到 `frame-b.png`、放大预览仍展开；Esc 后焦点回对应 i2 行、焦点后 `.evaluation-filters` 仍 FP、URL仍report_tab=evaluation&view=samples&issue=fp、rollback `.report-scroll` 保持624px原位置。后续同用例低置信度队列/画像/下一张/返回原报告仍通过。真实 Chrome **1 passed（18.7s）**，证据 `artifacts/test-runs/20261223-v4-u5-report-fp-chain/`。未改产品代码、版本仍42.24.614。
