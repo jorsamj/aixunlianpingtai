@@ -1189,15 +1189,20 @@ test('AI configuration marks retained visual model rows stale after refresh fail
 
 test('storage management marks retained sources stale on failed refresh and clears the read error after recovery',async({page})=>{
  await assets(page);
- let readSources=0,fail=false;
+ let readSources=0,fail=false,holdNextSource=false;
+ let releaseHeldSource:(()=>void)|undefined;
  let current={id:'local-stale',name:'上次成功的存储源',type:'local',config:{root:'/data/stale'},enabled:true,is_default:false,secret_configured:false,health_status:'HEALTHY',last_checked_at:'2026-12-22T01:00:00Z'};
- await page.route('**/api/**',route=>{
+ await page.route('**/api/**',async route=>{
   const path=new URL(route.request().url()).pathname;
   if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
   if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'}]});
   if(path==='/api/system/version')return route.fulfill({json:{version:'42.24.614'}});
   if(path==='/api/v61/storage-sources'){
    readSources++;
+   if(holdNextSource){
+    holdNextSource=false;
+    await new Promise<void>(resolve=>{releaseHeldSource=resolve});
+   }
    return fail?route.fulfill({status:503,json:{detail:'存储源暂不可用'}}):route.fulfill({json:{items:[current]}});
   }
   if(path==='/api/v62/projects/p/storage/lifecycle-summary')return route.fulfill({json:{ok:true,project_id:'p',metrics:{}}});
@@ -1224,6 +1229,19 @@ test('storage management marks retained sources stale on failed refresh and clea
  await expect(stale).toHaveCount(0);
  await expect(sourcesPanel.getByText('读取存储来源失败（HTTP 503）',{exact:true})).toHaveCount(0);
  expect(readSources).toBe(3);
+ const refreshSources=page.getByRole('button',{name:'刷新',exact:true});
+ const beforeSourceLoading=await refreshSources.boundingBox();
+ holdNextSource=true;
+ await refreshSources.click();
+ await expect(refreshSources).toHaveClass(/is-loading/);
+ await expect(refreshSources).toBeDisabled();
+ const duringSourceLoading=await refreshSources.boundingBox();
+ expect(beforeSourceLoading&&duringSourceLoading&&Math.abs(duringSourceLoading.width-beforeSourceLoading.width)).toBeLessThanOrEqual(1);
+ expect(typeof releaseHeldSource).toBe('function');
+ releaseHeldSource?.();
+ await expect(refreshSources).not.toHaveClass(/is-loading/);
+ await expect(refreshSources).toBeEnabled();
+ expect(readSources).toBe(4);
 });
 
 test('conversion environment marks retained resources stale after failed refresh and recovers actions',async({page})=>{
