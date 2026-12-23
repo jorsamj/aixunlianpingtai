@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 U2 续：外部发布页“刷新”补聚合手动loading与防重入（保持42.24.614）
+
+- **真实缺口**：`ExternalPublish.vue` 独立页顶部“刷新”按钮只有`@click=refreshAll`，无图标、loading及disabled；一次会触发算法/版本/发布状态三读取，重复点击没有按钮防重入。第一次绑定试验用了不存在/错误的`reads.busy.status`（实际状态读取键为`publication`），被真实Chrome测试当场发现：算法/版本读完时手动loading提前复位，而发布状态仍被暂扣。
+- **最小修复**：补共享Refresh图标与`refreshingAll`手动状态；`refreshAll`在同一次手动刷新未完成时直接return；watcher聚合`reads.busy.algorithms||reads.busy.versions||reads.busy.publication`，仅在都清除后复位，按钮`:loading="refreshingAll"`。原refreshAll触发的三个读取、embedded模式、对账/发布写及所有身份合同未改。
+- **真实Chrome**：扩展 `native-external-publish.spec.ts --grep "verifies remote state"`：远端对账通过后暂扣一次`/api/v64/external-publish/projects/p/algorithms/a/versions/v` GET（publication busy），点击页头“刷新”后按钮is-loading/disabled，加载前/中宽度差≤1px；放行恢复enabled，状态读取计数增加；原有零publish写入/远端核对用例通过。定向 **1 passed（3.8s）**，整套该spec **2 passed（5.9s）**；构建通过。证据 `artifacts/test-runs/20261223-v4-u2-external-publish-refresh-loading/final2/`、`.../full/`；提交 `2484db4cc`。
+- **边界**：只量测手动refreshAll；嵌入算法库dialog模式、按钮点击期间其他单个读操作、全站剩余disabled-only按钮与独立视觉未验，U2不关闭；未推送/CI未验。
+
 ## 2026-12-23 · V4 U2 补证：AI任务详情2秒静默轮询不触发手动loading（保持42.24.614）
 
 - **补证目标**：上轮明确未动态验证的边界：`AiTasks.vue` 用`manualDetailRefreshing`隔离自动轮询与手动刷新，运行中任务每2秒轮询共用`detailBusy`，不应让“刷新进度”按钮显示手动loading。

@@ -1,5 +1,11 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 U2 续：外部发布页刷新聚合并行读取的loading（2026-12-23，保持42.24.614）
+
+- `ExternalPublish.vue`独立页“刷新”原无图标/loading/防重入；补共享Refresh图标、`refreshingAll`手动状态与重入guard，watcher聚合`reads.busy.algorithms||versions||publication`三读取全部清除后复位。先误用busy.status被真实Chrome检查发现，已改为publication。refreshAll触发的三读取、embedded模式及对账/发布写合同未改。
+- **真实Chrome**：对账后暂扣publication状态GET，点击刷新按钮验证is-loading/disabled、加载前/中宽度差≤1px、放行恢复enabled且状态读取增加、0发布写；定向 **1 passed（3.8s）**，整套 **2 passed（5.9s）**；构建通过；证据 `artifacts/test-runs/20261223-v4-u2-external-publish-refresh-loading/final2/`、`.../full/`；提交 `2484db4cc`。
+- **尚未核实**：嵌入dialog模式、单个读操作触发的loading边界、全站其它按钮与独立视觉；未推送。
+
 ## V4 U2 补证：AI任务详情静默轮询不显示手动loading（2026-12-23，保持42.24.614）
 
 - 对`d261a53f9`的`manualDetailRefreshing`隔离追加真实Chrome验证：详情任务转RUNNING后实际等待2秒并暂扣自动轮询GET，在`detailBusy`为真时按钮无is-loading且enabled；放行后detail读取共4次。不动产品代码，原手动loading/宽度/恢复流程仍过。
