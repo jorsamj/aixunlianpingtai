@@ -43,7 +43,7 @@ test('an administrator edits and saves the platform training policy',async({page
  await page.goto('/app/#/projects/p/training-presets');
  await expect(page.locator('.preset-page h1')).toHaveCount(0);
   await expect(page.getByRole('banner').getByRole('heading',{name:'训练策略',exact:true})).toHaveCount(1);
-  await expect(page.getByText('版本 3')).toBeVisible();
+  await expect(page.getByText('版本 3', {exact: true})).toBeVisible();
   await expect(page.getByText('管理员：可维护全局策略',{exact:true})).toBeVisible();
   await expect(page.getByText('更新于 2026-12-06 18:00',{exact:true})).toBeVisible();
  await page.getByRole('tab',{name:'快速训练',exact:true}).click();
@@ -59,7 +59,7 @@ test('an administrator edits and saves the platform training policy',async({page
  await page.screenshot({path:'../test-results/vue-catalog/training-presets-1440x900.png',fullPage:true,animations:'disabled'});
  expect(saved.expected_revision).toBe(3);
  expect(saved.modes.quick.first.epochs).toBe(33);
- await expect(page.getByText('版本 4')).toBeVisible();
+  await expect(page.getByText('版本 4', {exact: true})).toBeVisible();
 });
 
 test('a read-only account sees the policy but cannot save it',async({page})=>{

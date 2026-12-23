@@ -66,7 +66,7 @@ test('P1-11 all training modes and stages preserve field-specific precision thro
   const state = await mount(page);
   await page.setViewportSize({width: 1440, height: 900});
   await page.goto('/app/#/projects/p/training-presets');
-  await expect(page.getByText('版本 3')).toBeVisible();
+  await expect(page.getByText('版本 3', {exact: true})).toBeVisible();
   await page.locator('.el-tab-pane:visible').getByText('优化器与学习率', {exact: true}).click();
   await page.locator('.el-tab-pane:visible').getByText('数据增强', {exact: true}).click();
   for (const [modeLabel, , stageLabel] of modes) {
@@ -112,7 +112,7 @@ test('P1-11 all training modes and stages preserve field-specific precision thro
   await expect(page.getByText('有未保存的修改')).toBeVisible();
   await page.getByRole('button', {name: '保存训练策略', exact: true}).click();
   await expect(page.getByText('训练策略已保存；新创建的任务将使用该版本。')).toBeVisible();
-  await expect(page.getByText('版本 4')).toBeVisible();
+  await expect(page.getByText('版本 4', {exact: true})).toBeVisible();
   expect(state.saved[0].expected_revision).toBe(3);
   for (const [, key, , stage] of modes) {
     expect(state.saved[0].modes[key][stage].weight_decay).toBeCloseTo(0.001, 10);
@@ -124,7 +124,7 @@ test('P1-11 all training modes and stages preserve field-specific precision thro
   await expect(fieldInput(page, '复杂训练', '迭代训练', 'weight_decay')).toHaveValue('0.0005');
   await expect(fieldInput(page, '复杂训练', '迭代训练', 'time')).toHaveValue('1.5');
   await page.getByRole('button', {name: '保存训练策略', exact: true}).click();
-  await expect(page.getByText('版本 5')).toBeVisible();
+  await expect(page.getByText('版本 5', {exact: true})).toBeVisible();
   for (const [, key, , stage] of modes) {
     expect(state.saved[1].modes[key][stage].weight_decay).toBeCloseTo(0.0005, 10);
     expect(state.saved[1].modes[key][stage].time).toBeCloseTo(1.5, 10);
@@ -157,7 +157,7 @@ test('P1-11 time keeps null, zero and legal 0.5h decimals distinct', async ({pag
   await expect(firstTime).toHaveValue('0.5');
   await expect(page.getByText('有未保存的修改')).toBeVisible();
   await page.getByRole('button', {name: '保存训练策略', exact: true}).click();
-  await expect(page.getByText('版本 4')).toBeVisible();
+  await expect(page.getByText('版本 4', {exact: true})).toBeVisible();
   expect(state.saved[0].modes.quick.first.time).toBe(0.5);
   expect(state.saved[0].modes.quick.iteration.time).toBe(0);
   // Clearing the field must stay null/unset rather than silently becoming 0.
@@ -165,7 +165,7 @@ test('P1-11 time keeps null, zero and legal 0.5h decimals distinct', async ({pag
   await firstTime.blur();
   await expect(firstTime).toHaveValue('');
   await page.getByRole('button', {name: '保存训练策略', exact: true}).click();
-  await expect(page.getByText('版本 5')).toBeVisible();
+  await expect(page.getByText('版本 5', {exact: true})).toBeVisible();
   expect(state.saved[1].modes.quick.first.time).toBeNull();
   expect(state.saved[1].modes.quick.iteration.time).toBe(0);
   // Explicit zero stays numeric zero and remains distinct from null.
@@ -173,7 +173,7 @@ test('P1-11 time keeps null, zero and legal 0.5h decimals distinct', async ({pag
   await firstTime.blur();
   await expect(firstTime).toHaveValue('0.0');
   await page.getByRole('button', {name: '保存训练策略', exact: true}).click();
-  await expect(page.getByText('版本 6')).toBeVisible();
+  await expect(page.getByText('版本 6', {exact: true})).toBeVisible();
   expect(state.saved[2].modes.quick.first.time).toBe(0);
   await page.reload();
   await page.getByRole('tab', {name: '快速训练', exact: true}).click();
