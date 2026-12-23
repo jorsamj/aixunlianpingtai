@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 U2 续：AI视觉模型面板加载暴露aria-busy（保持42.24.614）
+
+- **真实缺口**：AI配置视觉模型面板已有刷新按钮spinner与表格v-loading，但根`<section class="panel settings-panel">`无区域级`aria-busy`，不利于辅助技术获知模型列表刷新在途。
+- **最小修复**：根section绑定`:aria-busy="loadingModels"`（同一真实状态）；不改模型列表/刷新API、保存/删除/诊断/提示词行为。
+- **真实Chrome**：扩展现有AI配置用例：暂扣models GET期间断言模型面板`aria-busy="true"`；放行成功/刷新按钮退出is-loading并enabled后断言`aria-busy="false"`。提示词/窄屏/容量诊断等原流程仍通过；定向 **1 passed（6.1s）**；构建通过。证据 `artifacts/test-runs/20261223-v4-u2-ai-model-aria-busy/final/`；提交 `7d2f3db62`。
+- **边界**：仅AI模型面板的区域加载语义；其它loading区域aria-busy、实机辅助技术朗读、视觉未验，U2不关闭；未推送/CI未验。
+
 ## 2026-12-23 · V4 U2 续：AI提示词面板加载暴露aria-busy给辅助技术（保持42.24.614）
 
 - **真实缺口**：上一轮提示词面板重试已有按钮spinner/行内loading，但面板根`<section class="panel ai-prompt">`没有`aria-busy`，屏幕阅读器只有视觉/按钮状态，缺少区域级加载语义。

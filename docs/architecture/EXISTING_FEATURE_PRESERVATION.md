@@ -1,5 +1,11 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 U2 续：AI视觉模型面板aria-busy加载语义（2026-12-23，保持42.24.614）
+
+- `AiConfiguration.vue`视觉模型面板根绑定`:aria-busy="loadingModels"`，沿用真实刷新状态；无新状态/API/保存删除/诊断/提示词改动。
+- **真实Chrome**：暂扣models GET期间aria-busy="true"，成功换新且刷新按钮is-loading清除并enabled后aria-busy="false"；定向 **1 passed（6.1s）**；构建通过；证据 `artifacts/test-runs/20261223-v4-u2-ai-model-aria-busy/`；提交 `7d2f3db62`。
+- **尚未核实**：其它区域aria-busy、实机辅助技术朗读与独立视觉；未推送。
+
 ## V4 U2 续：AI提示词面板aria-busy加载语义（2026-12-23，保持42.24.614）
 
 - `AiPromptSettings.vue`面板根绑定`:aria-busy="loading"`，沿用父层真实读取态，无新状态/API/保存删除预览改动。
