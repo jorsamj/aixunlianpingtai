@@ -516,6 +516,9 @@ test('material card states keep geometry stable from hover to selection and clea
   await target.hover();
   await expect(target.locator('.material-card-actions')).toHaveCSS('opacity','1');
   states.hover=await readCardGeometryStates(page);
+  await expect(target.locator('.material-card-name')).toHaveAttribute('title','装配线_零件_06.bmp');
+  expect(states.hover.cards[5].nameScrollWidth).toBeGreaterThan(states.hover.cards[5].nameClientWidth);
+  expect(states.default.cards[5].nameScrollWidth).toBe(states.default.cards[5].nameClientWidth);
   await page.screenshot({path:info.outputPath('material-card-hover-1440x900.png'),animations:'disabled'});
   expect(states.hover.cards[5].actionsPointerEvents).toBe('auto');
   expect(states.hover.cards[5].namePaddingRight).toBe('104px');
