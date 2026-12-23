@@ -1,5 +1,11 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 U2 续：模型资产刷新算法/版本按钮真实loading（2026-12-23，保持42.24.614）
+
+- `ModelAssets.vue` 两按钮原仅有disabled无图标loading；补共享Refresh图标并分别绑定 `reads.busy.algorithms`/`reads.busy.versions`，版本仍保留`:disabled="!selected"`。在途spinner/disabled/宽度稳定，完成后恢复；未改API/项目隔离/版本懒加载/筛选/详情/转换或交付入口。
+- **真实Chrome**：扩展model-browse项目切换/拒绝用例，暂扣项目q算法GET并设403，断言is-loading/disabled、加载前/中宽度差≤1px，解除后保留403错误且解除拒绝重刷恢复新项目算法；定向 **1 passed（4.1s）**，整套 **2 passed（7.3s）**；构建通过；证据 `artifacts/test-runs/20261223-v4-u2-model-assets-refresh-loading/`；提交 `c51a0dd24`。
+- **尚未核实**：版本刷新按钮单独延迟量测、其他按钮与独立视觉；未推送。
+
 ## V4 U2 续：AI标注任务列表刷新按钮真实loading（2026-12-23，保持42.24.614）
 
 - `AiTasks.vue`列表“刷新任务列表”原仅disabled且无前置图标；补共享Refresh图标并绑定`:loading="reads.busy.tasks"`，在途同槽图标换spinner/disabled/宽度稳定，完成后恢复。未改cursor/status查询、v60 read API、行点击/详情或陈旧/取消语义。

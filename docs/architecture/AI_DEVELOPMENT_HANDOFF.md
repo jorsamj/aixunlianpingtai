@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 U2 续：模型资产“刷新算法/刷新版本”补真实loading（保持42.24.614）
+
+- **真实缺口**：`ModelAssets.vue` 的“刷新算法”“刷新版本”只有disabled条件，无前置图标/`:loading`；读取模型列表或版本列表时按钮只变灰。版本按钮原 `:disabled="!selected||reads.busy.versions"` 将选择校验与busy混在一起。
+- **最小修复**：两按钮补共享 `Refresh` 图标，分别绑定 `:loading="reads.busy.algorithms"` 与 `:loading="reads.busy.versions"`；版本按钮保留 `:disabled="!selected"` 作为无选择守卫，busy 禁用交由loading。加载时同槽图标换spinner、disabled、宽度稳定；成功后恢复。未改 model-browse read API、项目隔离、版本懒加载、筛选/选中、详情/转换历史/交付或错误语义。
+- **真实Chrome**：扩展 `model-browse.spec.ts --grep "project switch cancels old version detail"`，暂扣项目切换后下一次 `/api/v12/projects/q/algorithms` GET 且同时设403：点击刷新算法后is-loading/disabled，加载前/中boundingBox宽度差≤1px；解除暂扣收到原403错误，随后解除拒绝再刷新恢复“选择算法新项目算法”。定向 **1 passed（4.1s）**；整套 `model-browse.spec.ts` **2 passed（7.3s）**；`npm run build --prefix frontend`通过。证据 `artifacts/test-runs/20261223-v4-u2-model-assets-refresh-loading/final/`、`.../full/`；提交 `c51a0dd24`。
+- **边界**：仅算法按钮有延迟加载量测；版本按钮由共用图标/loading绑定与编译、整套回归覆盖但未单独延迟/量测，也未验证每次真实版本加载的视觉；其他disabled-only按钮与独立视觉未穷举；U2不关闭，未推送/CI未验。
+
 ## 2026-12-23 · V4 U2 续：AI标注任务列表刷新补真实loading与宽度稳定（保持42.24.614）
 
 - **真实缺口**：`AiTasks.vue` 的“刷新任务列表”只绑定 `:disabled="reads.busy.tasks"`，无前置图标/`:loading`；任务列表在途只变灰，没有按钮级加载反馈。
