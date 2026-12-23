@@ -11,7 +11,7 @@ test('storage import wizard scans, maps and confirms through the real API contra
  const scans:{url:string;body:any;taskId:string}[]=[];
  const confirms:{url:string;body:any}[]=[];
  const taskReads:string[]=[];
- let sequence=0,activeTaskId='',taskState='AWAITING_CONFIRMATION',scanStatus='AWAITING_CONFIRMATION';
+ let sequence=0,activeTaskId='',activeStage='scanning',taskState='AWAITING_CONFIRMATION',scanStatus='AWAITING_CONFIRMATION';
   const task=(id:string,status:string,extra:Record<string,unknown>={})=>({
    task_id:id,project_id:'p',kind:'MATERIAL_IMPORT',status,
    mode:'directory_scan',execution_mode:'local',storage_source_id:'local-1',prefix:'',recursive:true,import_format:'auto',
@@ -34,22 +34,22 @@ test('storage import wizard scans, maps and confirms through the real API contra
   ]}});
   if(path==='/api/v12/projects/p/labels')return route.fulfill({json:{items:[{code:'fire'},{code:'person'}]}});
    if(path==='/api/v61/projects/p/storage-imports/scan'&&method==='POST'){
-    sequence+=1;activeTaskId=`task-${sequence}`;taskState=scanStatus;
+    sequence+=1;activeTaskId=`task-${sequence}`;taskState=scanStatus;activeStage='scanning';
     scans.push({url:path,body:route.request().postDataJSON(),taskId:activeTaskId});
-    return route.fulfill({status:202,json:task(activeTaskId,scanStatus)});
+    return route.fulfill({status:202,json:task(activeTaskId,scanStatus,scanStatus==='RUNNING'?{stage:'scanning'}:{})});
    }
    const confirmPath=new RegExp('^/api/v61/projects/p/storage-imports/([^/]+)/confirm$');
    const confirm=confirmPath.exec(path);
    if(confirm&&method==='POST'){
     confirms.push({url:path,body:route.request().postDataJSON()});
-    activeTaskId=confirm[1];taskState='RUNNING';
+    activeTaskId=confirm[1];taskState='RUNNING';activeStage='importing';
     return route.fulfill({status:202,json:task(activeTaskId,'RUNNING')});
    }
    const taskPath=new RegExp('^/api/v61/projects/p/storage-imports/([^/]+)$');
    const currentTask=taskPath.exec(path);
    if(currentTask&&method==='GET'){
     taskReads.push(currentTask[1]);
-    return route.fulfill({json:task(currentTask[1],currentTask[1]===activeTaskId?taskState:'SUCCEEDED')});
+    return route.fulfill({json:task(currentTask[1],currentTask[1]===activeTaskId?taskState:'SUCCEEDED',currentTask[1]===activeTaskId&&taskState==='RUNNING'?{stage:activeStage}:{})});
    }
    return route.fulfill({json:{ok:true,items:[],config:{},metrics:{}}});
  });
@@ -141,7 +141,7 @@ test('storage import wizard scans, maps and confirms through the real API contra
  await expect(dialog.locator('.si-quality .el-checkbox')).toHaveClass(/is-checked/);
  await expect(confirmButton).toBeEnabled();
  await confirmButton.click();
- await expect(dialog.locator('.si-facts > div').filter({hasText:'状态'}).locator('dd')).toHaveText('扫描中');
+  await expect(dialog.locator('.si-facts > div').filter({hasText:'状态'}).locator('dd')).toHaveText('建立索引中');
  await expect(dialog.getByText('正在处理，请稍候…')).toBeVisible();
  await expect(dialog.getByText(/素材索引已建立/)).toHaveCount(0);
  expect(confirms).toHaveLength(1);
@@ -166,9 +166,9 @@ test('storage import wizard scans, maps and confirms through the real API contra
  // A second accepted import stays RUNNING across a real browser reload. Its
  // identity is persisted by actor/project; the reload only offers a recovery
  // entry and never creates another scan or confirmation by itself.
- scanStatus='RUNNING';
- await dialog.getByRole('button',{name:'开始扫描',exact:true}).click();
- await expect(dialog.getByText('扫描中',{exact:true})).toBeVisible();
+  scanStatus='RUNNING';
+  await dialog.getByRole('button',{name:'开始扫描',exact:true}).click();
+  await expect(dialog.getByText('扫描中',{exact:true})).toBeVisible();
  expect(scans).toHaveLength(2);
  expect(scans[1].taskId).toBe('task-2');
  await expect(dialog.getByRole('button',{name:'确认建立索引',exact:true})).toHaveCount(0);
@@ -221,7 +221,7 @@ test('storage import wizard scans, maps and confirms through the real API contra
  await restoredDialog.locator('.si-quality .el-checkbox').click();
  await expect(restoredConfirm).toBeEnabled();
  await restoredConfirm.click();
- await expect(restoredDialog.locator('.si-facts > div').filter({hasText:'状态'}).locator('dd')).toHaveText('扫描中');
+ await expect(restoredDialog.locator('.si-facts > div').filter({hasText:'状态'}).locator('dd')).toHaveText('建立索引中');
  expect(confirms).toHaveLength(2);
  expect(confirms[1]).toEqual({url:'/api/v61/projects/p/storage-imports/task-2/confirm',body:{label_mapping:{'0':'fire'},accept_quality_report:true}});
  expect(writes).toEqual([
@@ -720,9 +720,9 @@ test(`storage import lost confirm response keeps original task pending verificat
   await expect(dialog.getByText('确认结果尚未确认；请只读核验原导入任务，不能重复提交确认。',{exact:true})).toHaveCount(0);
   await expect(dialog.getByRole('button',{name:'确认建立索引',exact:true})).toBeEnabled();
   expect(confirms).toBe(1);expect(scans).toBe(1);expect(taskGets).toBe(0);
-  await confirmButton.click();
-  await expect(dialog.getByText('扫描中',{exact:true})).toBeVisible();
-  await expect(dialog.getByText('确认结果尚未确认；请只读核验原导入任务，不能重复提交确认。',{exact:true})).toHaveCount(0);
+ await confirmButton.click();
+ await expect(dialog.getByText('建立索引中',{exact:true})).toBeVisible();
+ await expect(dialog.getByText('确认结果尚未确认；请只读核验原导入任务，不能重复提交确认。',{exact:true})).toHaveCount(0);
   await expect(dialog.getByRole('button',{name:'确认建立索引',exact:true})).toHaveCount(0);
   expect(confirms).toBe(2);expect(scans).toBe(1);
   return;
@@ -734,7 +734,7 @@ test(`storage import lost confirm response keeps original task pending verificat
  const verify=dialog.getByRole('button',{name:'核验原确认任务',exact:true});
  await verify.click();
  await expect.poll(()=>taskGets).toBeGreaterThanOrEqual(1);
- await expect(dialog.getByText(readback==='RUNNING'?'扫描中':'待确认',{exact:true})).toBeVisible();
+ await expect(dialog.getByText(readback==='RUNNING'?'建立索引中':'待确认',{exact:true})).toBeVisible();
  await expect(dialog.getByText('确认结果尚未确认；请只读核验原导入任务，不能重复提交确认。',{exact:true})).toHaveCount(0);
  await expect(dialog.getByRole('button',{name:'确认建立索引',exact:true})).toHaveCount(readback==='RUNNING'?0:1);
  expect(confirms).toBe(1);expect(scans).toBe(1);

@@ -125,7 +125,10 @@ const mappingReady=computed(()=>{
     return !!code&&validLabelCodes.value.has(code);
   });
 });
-const statusLabel=computed(()=>({QUEUED:'排队中',RUNNING:'扫描中',AWAITING_CONFIRMATION:'待确认',SUCCEEDED:'已完成',PARTIAL_SUCCESS:'部分完成',FAILED:'失败',CANCELLED:'已取消',BLOCKED_BY_ENVIRONMENT:'环境阻塞'}[status.value]||status.value||'未提供'));
+const statusLabel=computed(()=>{
+  if(status.value==='RUNNING')return String(task.value?.stage??'').trim()==='importing'?'建立索引中':'扫描中';
+  return {QUEUED:'排队中',AWAITING_CONFIRMATION:'待确认',SUCCEEDED:'已完成',PARTIAL_SUCCESS:'部分完成',FAILED:'失败',CANCELLED:'已取消',BLOCKED_BY_ENVIRONMENT:'环境阻塞'}[status.value]||status.value||'未提供';
+});
 const stageNames:Record<string,string>={
   queued:'排队',scanning:'扫描文件',awaiting_confirmation:'核对映射',importing:'建立索引',done:'结束',
 };
