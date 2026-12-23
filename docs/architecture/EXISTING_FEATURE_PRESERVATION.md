@@ -1,5 +1,10 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 Sophon专项：官方清理导致TPU参考丢失的任务级保留（2026-12-24，保持42.24.614）
+
+- **发现差异**：原build_sophon在BMODEL编译/结构检查后直接file_record TPU参考；官方v1.30.2清理会删该NPZ，原mock错误假设保留。现`platform_core/sophon_runtime.py`对已审计三源码hash/版本/flag生成保留证明；`deployment_worker.py`仅证明成立时追加`--gen_test_input`，仍原输入/reference/skip_validation/阈值，未debug。未证明SDK不启用；缺/空TPU输出记CANDIDATE TPU_REFERENCE_MISSING并抛同名ConversionError，保留合法BMODEL/log，不通过validation。R1/ONNX原续验未改；R2/R3/新恢复入口/完整MLIR依赖解析未实现，不追认旧失败产物。
+- **验证/边界**：新增cleanup-aware6用例 **6 passed0.84s**；原四Sophon套件 **134 passed4 skipped35.94s**；提交`7e76c00d3`。官方三源hash/取舍与后续授权验收见handoff；未真实SDK/转换/硬件，debug未启用，SDK_REAL_NOT_VERIFIED/HARDWARE_PENDING。未引入第二调度器、未修改生产/凭据/硬件/Task安全核心。
+
 ## V4 P0-02：审核转负样本池快照与提交对象一致（2026-12-24，保持42.24.614）
 
 - **发现差异**：A预检在途切B后，响应packet仍A但确认页目标名取当前selectedAlgorithm B，确认后提交A；改算法不清confirm_absent；关闭/返回残留资格。现`NativeReviewTransfer.vue`快照绑定scope/selection/exclusions/revision/categories/algorithm/confirm_absent与request_id，显示target/categories仅来自捕获快照；变更/返回/关闭使preview与confirm资格失效，epoch/key/open拒旧响应，提交锁内复验同一快照与当前identity；算法切换/返回/重开清人工不存在确认；后端冻结/receipt/undo/GT不变。

@@ -3,6 +3,11 @@
 - 分支：`feature/external-algorithm-publishing`；开工 HEAD `0c484f26018bee21e73653710b7ca5986e06c2f4`；当前有效版本 `42.24.614`（保持本轮返修不重复升版）。
 - 状态说明：`IMPLEMENTED` 仅代码落地；`LOCALLY_VERIFIED` 仅当前隔离定向用例；`VISUAL_NOT_VERIFIED` 尚无独立目视签审；`CI_PENDING/CI_PASS` 必须绑定最终完整 SHA；生产、现场、真实硬件均不作为本轮验证。
 
+## Sophon P0：官方v1.30.2清理生命周期与任务级TPU输出保留（2026-12-24，42.24.614）
+
+- **LOCALLY_VERIFIED（仅合成service夹具）/ SDK_REAL_NOT_VERIFIED / HARDWARE_PENDING**：定位model_deploy默认cleanup自动删TPU NPZ导致平台file_record缺参考。方案A：实测三官方v1.30.2源文件SHA256证明后，仅兼容env、split BM1688追加`--gen_test_input`（显式原test_input/reference时官方忽略输入生成但跳过NPZ清理登记）；保留skip_validation/原阈值，无debug/cache_skip/全局改。未证明SDK不启用；缺/空/符号链接TPU输出记TPU_REFERENCE_MISSING候选证据并抛SOPHON_TPU_REFERENCE_MISSING，不产生通过validation。原R1 BMODEL续验/ONNX续转未改；新增R2 TPU MLIR推理恢复、R3 TOP MLIR恢复编译、隔离复制中介/完整MLIR依赖解析未实现，历史失败需原完整检查点方可按既有入口恢复；不追认旧产物。
+- 新cleanup-aware小夹具 **6 passed0.84s**；原Sophon四套件 **134 passed4 skipped35.94s**；提交`7e76c00d3`。官方三文件SHA256见handoff，原始下载仅ignored artifacts不入git。未真实SDK/转换/硬件；后续授权环境按handoff最小验收步骤只读版本/源hash及白名单小合成对照，debug仅候选未启用。未新增磁盘预检/R2-R3等仍在未完成清单。
+
 ## P0-02：转负样本池预检/确认/提交同身份（2026-12-24，42.24.614）
 
 - **LOCALLY_VERIFIED**：`NativeReviewTransfer.vue`预览存完整packet+捕获target/category labels+identity；输入/算法/confirm_absent变化、A-B-A、返回/关闭重开使旧preview/consent/absent无效；epoch/key/open guard旧响应丢弃；提交锁内再核同一preview与当前identity、confirmed eligible，再persist/submit；request_id/revision/逐图回执/撤销/GT证据未改。
