@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 D31 算力与节点：刷新失败保留快照的陈旧标识（保持42.24.614）
+
+- **实际缺口**：`ServiceNodesOverview.vue` 首次读取失败会清空节点；但已有成功快照时再次刷新收到503/网络失败，旧节点卡与旧概览仍在页面上，只有一条错误 alert 和旧读取时间，没有明示这些事实是上次成功的陈旧快照。关闭/切走页面读取范围由原 signal abort 保持。
+- **最小修复**：`load()` 原有状态保留逻辑不改；在 `error && loaded && nodes.length` 时增加 role=status 的 `node-stale-note`：显示上次成功读取时间、明确“本次刷新失败，节点列表可能不是最新”。刷新成功清 error 时该提示与旧节点一起消失；首次403/503/空结果行为保持。只改模板与提示样式，不改变Owner、请求、筛选、概览数值口径或节点操作。
+- **真实Chrome验证**：`frontend/tests/service-nodes.spec.ts --grep "node overview"` **3 passed（6.4s）**：原服务器事实/手动刷新/本地筛选/返回取消回归通过；原403/503/空列表回归通过；新增“先成功→503”仍显示上次节点且陈旧role=status含读取时间/本次失败；随后200新快照替换旧节点、提示和错误消失，共3次真实mock请求。`npm run build --prefix frontend`通过。证据 `artifacts/test-runs/20261223-v4-d31-node-stale/`（.last-run passed）；提交 `2813c6481`。
+- **边界**：仅page.route隔离Chrome夹具，无独立视觉（VISUAL_NOT_VERIFIED）；不涉及节点写操作/Agent/真实硬件；D31其余节点/轮换/安装路径未在本轮扩验，不宣称D31整项完成；未推送/CI未验。
+
 ## 2026-12-23 · V4 D29 自动清洗：已完成删除回执中文化与原状态保留实测（保持42.24.614，仅测试）
 
 - **补充证据**：真实 Chrome + 隔离真实 FastAPI/SQLite + 真实 worker 的删除场景 `cleaning-real-worker-receipt.spec.mjs --grep "cleaning deletion cancellation and formal receipt"` **1 passed（18.9s）**。核验删除回执后 UI 显示 `删除状态 已完成 · 已删除 1 · 失败 0`，原状态仍存于状态 span title（SUCCEEDED/COMPLETED）；同时保留取消删除→记录原删除计划→确认其余只传排除、原图字节不变、刷新后按原任务核验。未改产品代码。证据 `artifacts/test-runs/20261223-v4-d29-cleaning-receipt-status/final/`；提交 `1f2ddf363`。

@@ -94,7 +94,7 @@
 | 28 | AI 创建 | PENDING（D） |
 | 29 | 自动清洗 | **原Owner/本地定向通过；精修未完成**：`NativeCleaning.vue` 沿用现有清洗Owner，跨页全选/排除、剔除先登记原删除计划且其余确认只传排除项 **2 passed（7.7s）**；删除回执文案已中文化，本轮补真实 worker 删除场景 **1 passed（18.9s）**，界面实际显示“删除状态 已完成 · 已删除 1 · 失败 0”，原状态仍在 title；证据 `artifacts/test-runs/20261223-v4-d29-cleaning-receipt-status/final/`、提交 `1f2ddf363`。QUEUED/RUNNING/PARTIAL_SUCCESS/FAILED/CANCELLED 的UI映射与仅扫描/未知回执/长清单视觉仍待，D29不关闭。 |
 | 30 | 标签管理 | **本轮P1-04本地定向通过/视觉待验**：使用状态改按完整业务证据：任意明确正数=使用中，四项均合法且全0=未使用，部分缺失/无效=引用数据不完整；未读取与统计503失败独立（失败隐藏旧计数、alert说明、重试恢复）；标题展示四项拆分与不按0。页头新增标签归本地、刷新加Refresh图标/title/loading、编辑删除间距与危险区分；保留颜色/名称/编码/类别ID/别名/快捷键/历史停用计数/统一历史标签/审计/原回执和删除保护。真实Chrome label-management全4条 **4 passed（11.8s）**（含新增证据矩阵与503重试），隔离真实后端 label-catalog-receipt **1 passed（11.1s）**；`npm run build --prefix frontend`通过；证据 `artifacts/test-runs/20261223-v4-p1-04-labels/final-full/`、`.../real/`；提交 `6bc84f1fd`。独立目视、真实125/150缩放待验。 |
-| 31 | 算力与节点 | PENDING（D） |
+| 31 | 算力与节点 | **D31本地定向通过/视觉待验（范围限只读总览刷新）**：`ServiceNodesOverview.vue` 在已有成功节点快照后刷新失败时保留旧数据，但新增 role=status 陈旧提示（上次成功时间+本次刷新失败+可能非最新）；重试200后旧节点/提示清除。真实Chrome `service-nodes.spec.ts --grep "node overview"` **3 passed（6.4s）**，含原服务器事实/过滤/返回取消/首读403-503-空回归与新陈旧用例；`npm run build --prefix frontend`通过；证据 `artifacts/test-runs/20261223-v4-d31-node-stale/`；提交 `2813c6481`。节点操作/轮换安装/真实硬件/独立视觉未在本轮完成，D31整项不关闭。 |
 | 32 | 母模型安全二次弹窗 | **本地定向通过/视觉与关闭路径待验**：`TrainingEnvironments.vue`安全校验二次确认改为结构化VNode，交代模型/来源/动作/风险并明确“开始安全校验/取消”；真实Chrome新增用例1 passed（5.6s），取消0 POST/按钮恢复、确认verify POST恰1且只显示受理或回执，原7用例回归7 passed（17.9s）；未声称独立UI验收或硬件。 |
 | 33 | 节点和安装 | PENDING（D） |
 | 34 | 转换资源和厂商字典 | PENDING（D） |
