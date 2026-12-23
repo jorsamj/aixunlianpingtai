@@ -3,6 +3,10 @@
 - 分支：`feature/external-algorithm-publishing`；开工 HEAD `0c484f26018bee21e73653710b7ca5986e06c2f4`；当前有效版本 `42.24.614`（保持本轮返修不重复升版）。
 - 状态说明：`IMPLEMENTED` 仅代码落地；`LOCALLY_VERIFIED` 仅当前隔离定向用例；`VISUAL_NOT_VERIFIED` 尚无独立目视签审；`CI_PENDING/CI_PASS` 必须绑定最终完整 SHA；生产、现场、真实硬件均不作为本轮验证。
 
+## P1-13（部分）：存储导入确认绑定权威扫描范围（2026-12-24，42.24.614）
+
+- **LOCALLY_VERIFIED子项**：`StorageImport.vue`确认要求任务权威mode/execution/source/prefix/recursive/format完整且与当前表单一致，applyTask同步范围，缺失字段fail closed；参数修改隐藏确认并提示。Chrome整套6 passed30.9s含A→B→A prefix新断言；build通过；提交`787b56778`。scanning/indexing、unknown确认只读恢复、无imported计数、其他来源/递归/格式逐项负向与关闭重开/切项目尚待，P1-13未整项完成。
+
 ## P1-14（部分）：提示词预览失效（2026-12-24，42.24.614）
 
 - **LOCALLY_VERIFIED子项**：`AiPromptSettings.vue`渲染预览绑定previewEpoch+prompt/labels签名；编辑prompt/labels立即清预览，旧响应仅签名/epoch当前才应用，预览进行中原busy输入disabled保持。真实Chrome `ai-prompt-library.spec.ts` **2 passed4.6s**（含原版本/删除回归）；build通过；提交`a6591884a`。**未完成**：模板新增响应丢失幂等创建/待核验、编辑删除未知回执、API/后端幂等身份均待；不把本子项当整项完成。

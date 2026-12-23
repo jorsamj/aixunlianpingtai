@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-24 · V4 P1-13（范围确认子项）：存储导入确认绑定权威扫描范围（42.24.614；未知扫描/索引ing仍待）
+
+- **根因/修复**：`StorageImport.vue`原`canConfirm`仅看`AWAITING_CONFIRMATION`，`applyTask`不同步表单；A/area-A扫描task-1后改B/area-B仍可用旧task确认。现从权威任务投影读取`mode/execution_mode/storage_source_id/prefix/recursive/import_format`；applyTask/恢复/轮询更新时回填该范围，selectedScope必须等于taskScope才启用确认；缺任一权威字段fail closed，不再对不完整旧投影保留可确认兼容。范围不一致按钮隐藏+明确提示需恢复范围或重新扫描。未改后端任务Owner或确认API/调度。
+- **真实Chrome**：更新既有任务fixtures加入真实权威字段；`storage-import.spec.ts` **6 passed30.9s**（含原主流程、恢复读、标签失败重试、身份不匹配丢弃、actor/project迟到响应、配额恢复、rescan）。主流程新断言A/area-A扫描后改prefix area-B→确认按钮消失/范围变化提示可见/确认POST0→恢复原prefix→确认按钮重新出现。build通过；提交`787b56778`。
+- **仍未完成/边界**：未新增scan→改source/recursive/format各自独立Chrome断言；未做unknown confirm原task只读核验、RUNNING/completed不重复confirm、scanning/indexing区分、无imported不伪造0、关闭重开/切换项目/查询失败/晚到旧响应专项（部分既有恢复回归通过）。本项只能算范围确认子项，P1-13整体未关闭。
+
 ## 2026-12-24 · V4 P1-14（部分）：提示词渲染预览随编辑失效（42.24.614；未知创建幂等仍待）
 
 - **已修复子项**：`AiPromptSettings.vue`原`preview`仅在edit()/新预览开始时清空，修改提示词或标签后旧渲染仍显示；在途响应也可能覆盖新输入。现增`previewEpoch`与prompt+labels签名：watch提示词/标签文本即清preview并递增epoch；edit也失效；renderPreview捕获epoch/signature，响应仅仍匹配当前输入才写preview。预览请求期间沿用原busy表单disabled，不允许多写；不清除其他状态、不改API/render后端。

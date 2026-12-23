@@ -1,5 +1,9 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 P1-13（部分）：存储导入确认与扫描范围一致（2026-12-24，保持42.24.614）
+
+- **发现差异/修复**：原确认只凭AWAITING状态，表单可改B后仍用旧task确认。现`StorageImport.vue`从任务权威投影同步mode/execution/source/prefix/recursive/format；表单与任务范围不一致或无完整范围时禁用确认并提示；恢复任务同步原扫描范围。未改API/Owner；Chrome整套6 passed30.9s（含新A→area-B→A），build通过，提交`787b56778`。indexing/unknown只读核验/其他参数负向未覆盖，整体P1-13仍待。
+
 ## V4 P1-14（部分）：提示词预览与输入一致（2026-12-24，保持42.24.614）
 
 - **发现差异/修复**：原提示词渲染preview编辑prompt/labels后仍保留旧结果。现`AiPromptSettings.vue`watch提示词/标签立即清预览，previewEpoch+signature仅允许当前请求响应应用；保留busy preview期间表单disabled及原渲染API。真实Chrome2 passed4.6s（含原读回/删除）；提交`a6591884a`。
