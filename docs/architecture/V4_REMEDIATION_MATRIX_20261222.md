@@ -3,6 +3,11 @@
 - 分支：`feature/external-algorithm-publishing`；开工 HEAD `0c484f26018bee21e73653710b7ca5986e06c2f4`；当前有效版本 `42.24.614`（保持本轮返修不重复升版）。
 - 状态说明：`IMPLEMENTED` 仅代码落地；`LOCALLY_VERIFIED` 仅当前隔离定向用例；`VISUAL_NOT_VERIFIED` 尚无独立目视签审；`CI_PENDING/CI_PASS` 必须绑定最终完整 SHA；生产、现场、真实硬件均不作为本轮验证。
 
+## P1-05：算法编辑弹窗焦点穿透（2026-12-24，42.24.614）
+
+- **LOCALLY_VERIFIED**：真实探针定位Element Plus dropdown focus release抢回Dialog trap焦点。`Algorithms.vue`仅新增编辑dialog的`@open`一次性timer+`@opened`兜底+saving时复用settle；只校正到可见顶层editor内enabled控件或容器，已有enabled内部焦点不动，timer卸载清；无全局keydown/轮询，不改Dropdown/滚动锁/Esc/原layerFocus。
+- 真实Chrome新具名例 **1 passed10.5s**（trace）44快照/155focus事件：新/卡片/详情编辑focus inside后续Tab+ShiftTab循环全inside；详情编辑overlays2且Esc只关顶层回详情触发器；503/只读/保存中保护，保存中active不落body；PUT在途Esc不可关，成功回执1。7张1440×900图、timeline57,583B、trace6,374,110B在`artifacts/test-runs/20261224-v4-p1-05-algorithm-focus/final-trace/...`。原单层/CRUD与U3回归通过（U3 8.9s；reduced wait300不改原duration断言）。build通过；提交`88d5118e6`。未独立目视/缩放/全站其他弹窗。
+
 ## P1-06/B3/41.6：质量中心真实检查合同与图形化（2026-12-23，42.24.614）
 
 - **IMPLEMENTED + LOCALLY_VERIFIED（独立视觉/缩放待）**：`QualityCentre.vue`归一化真实`images/overall_score/weights/radar/suggestions/label_images`并兼容旧count/score/warnings；显示请求N/实际返回M、综合/100、服务端权重、radar原解释/建议、标签覆盖/率（实际返回分母、缺失/0不造假）；比值/类型/0–100非法响应失败。`QualityCheckChart.vue`离线ECharts固定0–100、长/缺失标签可读、series真实值+aria/data-chart-values。检查失败保留同范围旧值并旁标陈旧，重检在途旧值标非本次；错误按刷新/检查分离重试；scope变化清结果取消在途；同步busy.check防重+checkEpoch防A→B→A旧响应覆盖。API/评分算法/导航未改。

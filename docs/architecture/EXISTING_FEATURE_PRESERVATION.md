@@ -1,5 +1,11 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 P1-05：算法编辑弹窗内焦点与顶层保护（2026-12-24，保持42.24.614）
+
+- **发现差异**：Element Plus Dropdown关闭时把焦点还给原更多按钮，晚于Dialog trap聚焦顶层editor，导致新/卡片单层或详情叠层中Tab/Shift+Tab进入背景。仅改`Algorithms.vue`编辑dialog生命周期：`@open`一次性0ms settle+`@opened`；当active不在可见editor或落于disabled control（保存中）时聚焦第一个enabled内部控件或dialog容器；inside enabled不抢焦点。watch(saving)复用settle；timer卸载清理；无全局keydown/轮询。原进入来源/保存/加载/只读/Esc/焦点归还/滚动锁合同不变。
+- **真实Chrome**：新具名例 **1 passed10.5s**，44快照/155 focus事件证明新、卡片慢读/loaded、503、只读、详情双层和保存中均focus inEditor；14 Tab循环回起点+8 ShiftTab与详情10混合键全inside；详情editor Esc后detail/触发器为真实opener，card编辑Esc后overlays0/卡片更多focused；保存中PUT暂扣Esc不关、active editor内DIV、回执1后关闭。改前GPT `review-c90dd1c40-interactions.json`；改后7张1440×900/timeline/trace6,374,110B在`artifacts/test-runs/20261224-v4-p1-05-algorithm-focus/final-trace/...`；原单层/CRUD/ U3回归（U3 8.9s，reduced wait300后原1e-05s断言通过）；build通过；提交`88d5118e6`。
+- **尚未核实**：独立目视与真实125/150；新算法初始焦点是dialog容器而非输入框；全站其他弹出层；加载/503沿用原只读标题，本项不改。
+
 ## V4 P1-06/B3/41.6：质量中心真实评分/解读/陈旧与竞态保护（2026-12-23，保持42.24.614）
 
 - **发现差异**：前端旧类型按count/score/warnings读取真实响应images/overall_score/radar/suggestions导致标题丢数、解释/权重/建议缺失；检查与素材错误/重试混淆；旧质检失败未在结果旁标陈旧；检查入口缺busy.check即时guard；同key的A-B-A晚到需代际隔离。现保留原API/QualityAnalysisService/ECharts与质量中心导航，只最小前端适配及展示：标题请求数+实际返回数；综合0–100/服务端权重；六维原radar解释、建议；标签覆盖实际返回分母且0/缺失清晰；无可靠时间不展示；错误分别重试各自对象；旧值陈旧/在途标注；scope变化清除取消；同步防重+checkEpoch。
