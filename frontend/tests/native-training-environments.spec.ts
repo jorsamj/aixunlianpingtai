@@ -143,6 +143,26 @@ test('training environment shows the real probed directories and timestamp',asyn
  await expect(page.getByText('最近探测')).toBeVisible();
  await page.setViewportSize({width:1440,height:900});
  await page.screenshot({path:'../test-results/vue-catalog/training-environment-probe-1440x900.png',fullPage:true,animations:'disabled'});
+ let failDevice=false;
+ await page.route('**/api/v62/training-devices',route=>failDevice
+  ?route.fulfill({status:503,json:{detail:'训练环境暂不可用'}})
+  :route.fallback());
+ failDevice=true;
+ const failed=page.waitForResponse(response=>response.status()===503&&new URL(response.url()).pathname==='/api/v62/training-devices');
+ await page.getByRole('button',{name:'读取训练环境',exact:true}).click();
+ await failed;
+ const stale=page.locator('.env-stale');
+ await expect(stale).toContainText('当前显示上次成功读取的训练环境探测结果');
+ await expect(stale).toContainText('本次刷新失败，环境结果可能不是最新');
+ await expect(page.getByText('/srv/weights')).toBeVisible();
+ await expect(page.getByText('8.4.127')).toBeVisible();
+ failDevice=false;
+ const recovered=page.waitForResponse(response=>response.status()===200&&new URL(response.url()).pathname==='/api/v62/training-devices');
+ await page.getByRole('button',{name:'读取训练环境',exact:true}).click();
+ await recovered;
+ await expect(stale).toHaveCount(0);
+ await expect(page.getByText('/srv/weights')).toBeVisible();
+ await expect(page.getByText('8.4.127')).toBeVisible();
 });
 
 test('a node without install capability disables installation with the real reason',async({page})=>{

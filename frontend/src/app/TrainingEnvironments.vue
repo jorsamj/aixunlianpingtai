@@ -63,6 +63,7 @@ interface InstallRow {
 
 const devices=ref<DeviceReport|null>(null),assets=ref<AssetPage|null>(null);
 const inventory=ref<NodeInventoryRow[]>([]),installations=ref<InstallRow[]>([]);
+const devicesUpdated=ref('');
 const actionError=ref(''),notice=ref(''),verifying=ref(''),uploading=ref(false);
 const assetsLoaded=ref(false),installationsLoaded=ref(false),inventoryLoaded=ref(false);
 const assetQuery=shallowRef(''),classQuery=shallowRef(''),selectedAssetId=shallowRef('');
@@ -356,6 +357,7 @@ const cudaLabel=computed(()=>{
 // explicit user action; the page never auto-detects on open.
 function loadDevices(){
   return reads.run('devices',signal=>request<DeviceReport>('/api/v62/training-devices',{signal}),value=>{
+   devicesUpdated.value=new Date().toLocaleTimeString('zh-CN',{hour12:false});
     if(!Array.isArray(value.gpus)&&value.ok!==false)throw new Error('训练环境响应缺少设备证据');
     devices.value=value;
   });
@@ -491,6 +493,7 @@ loadAll();
     <el-button :loading="reads.busy.devices" @click="loadDevices">读取训练环境</el-button>
    </header>
    <el-alert v-if="reads.errors.devices" :title="reads.errors.devices" type="error" :closable="false"/>
+   <p v-if="reads.errors.devices&&devices" class="env-stale" role="status">当前显示上次成功读取的训练环境探测结果（{{devicesUpdated||'读取时间未提供'}}）；本次刷新失败，环境结果可能不是最新。</p>
    <el-skeleton v-if="reads.busy.devices&&!devices" :rows="4" animated/>
    <p v-else-if="!devices" class="env-note">尚未探测。点击“读取训练环境”查看当前训练解释器、目录和设备。</p>
    <template v-else>
@@ -807,6 +810,7 @@ loadAll();
 .env-card-head{display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:8px}
 .env-card-head h3{margin:0;font-size:16px}
 .env-note{margin:0 0 10px;font-size:12px;color:var(--workspace-muted,#52525b);overflow-wrap:anywhere}
+.env-stale{margin:0 0 10px;color:var(--ui-danger);font-size:12px;line-height:1.6}
 .env-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px;margin:0 0 12px}
 .env-facts>div{padding:8px 10px;background:var(--workspace-page,#f7f8fa);border-radius:6px;min-width:0}
 .env-facts dt{font-size:12px;color:var(--workspace-subtle,#686872)}
