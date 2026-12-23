@@ -64,6 +64,7 @@ interface InstallRow {
 const devices=ref<DeviceReport|null>(null),assets=ref<AssetPage|null>(null);
 const inventory=ref<NodeInventoryRow[]>([]),installations=ref<InstallRow[]>([]);
 const devicesUpdated=ref('');
+const assetsUpdated=ref(''),inventoryUpdated=ref(''),installationsUpdated=ref('');
 const actionError=ref(''),notice=ref(''),verifying=ref(''),uploading=ref(false);
 const assetsLoaded=ref(false),installationsLoaded=ref(false),inventoryLoaded=ref(false);
 const assetQuery=shallowRef(''),classQuery=shallowRef(''),selectedAssetId=shallowRef('');
@@ -366,12 +367,14 @@ function loadAssets(){
   return reads.run('assets',signal=>request<AssetPage>('/api/v63/base-models/assets',{signal}),value=>{
     if(!Array.isArray(value.items))throw new Error('母模型资产响应格式无效');
     assets.value=value;assetsLoaded.value=true;
+    assetsUpdated.value=new Date().toLocaleTimeString('zh-CN',{hour12:false});
   });
 }
 function loadInventory(){
   return reads.run('inventory',signal=>request<{items:NodeInventoryRow[]}>('/api/v63/base-models/node-inventory',{signal}),value=>{
     if(!Array.isArray(value.items))throw new Error('节点母模型清单格式无效');
     inventory.value=value.items;inventoryLoaded.value=true;
+    inventoryUpdated.value=new Date().toLocaleTimeString('zh-CN',{hour12:false});
   });
 }
 function loadInstallations(cursor=''){
@@ -382,6 +385,7 @@ function loadInstallations(cursor=''){
     installCursors.value=[...installCursors.value.slice(0,installCursors.value.indexOf(cursor)+1)];
     installNext.value=value.next_cursor||'';
     installationsLoaded.value=true;
+    installationsUpdated.value=new Date().toLocaleTimeString('zh-CN',{hour12:false});
   });
 }
 function nextInstallations(){
@@ -553,7 +557,8 @@ loadAll();
     </div>
    </details>
    </div>
-   <el-alert v-if="reads.errors.assets" :title="reads.errors.assets" type="error" :closable="false"/>
+     <el-alert v-if="reads.errors.assets" :title="reads.errors.assets" type="error" :closable="false"/>
+     <p v-if="reads.errors.assets&&assets?.items?.length" class="env-stale" role="status">当前显示上次成功读取的母模型资产快照（{{assetsUpdated||'读取时间未提供'}}）；本次刷新失败，资产列表可能不是最新。</p>
    <el-table class="asset-table" v-loading="reads.busy.assets&&!assetsLoaded" :data="filteredAssets" row-key="asset_id" size="small" :empty-text="assetsLoaded?(hasAssetFilters?'没有匹配的母模型':'暂无已登记母模型'):'尚未读取母模型资产'">
     <el-table-column label="母模型" min-width="220">
      <template #default="{row}">
@@ -605,7 +610,8 @@ loadAll();
   <section class="env-card workspace-panel" aria-label="节点母模型清单">
    <header class="env-card-head"><h3>节点已发现母模型</h3><el-button size="small" class="workspace-action-ghost" :loading="reads.busy.inventory" @click="loadInventory">刷新节点清单</el-button></header>
    <p class="env-note">{{ distributionStatus }}。本机可用的母模型可直接用于本机训练。</p>
-   <el-alert v-if="reads.errors.inventory" :title="reads.errors.inventory" type="error" :closable="false"/>
+    <el-alert v-if="reads.errors.inventory" :title="reads.errors.inventory" type="error" :closable="false"/>
+    <p v-if="reads.errors.inventory&&inventory.length" class="env-stale" role="status">当前显示上次成功读取的节点母模型清单（{{inventoryUpdated||'读取时间未提供'}}）；本次刷新失败，清单可能不是最新。</p>
    <el-table :data="inventory" row-key="node_id" size="small" :empty-text="inventoryLoaded?'没有 Agent 上报母模型路径':'尚未读取节点清单'">
     <el-table-column label="节点" min-width="170"><template #default="{row}">{{row.display_name||row.node_id}}<small>Agent · {{row.node_id}}</small></template></el-table-column>
     <el-table-column label="在线" width="90"><template #default="{row}">{{row.online===true?'在线':row.online===false?'离线':'未核验'}}</template></el-table-column>
@@ -625,7 +631,8 @@ loadAll();
    <el-alert v-if="installUncertain" type="warning" :title="installDialogError" :closable="false"/>
    <el-button v-if="installUncertain&&originalInstall?.operationId" :loading="installing" @click="verifyInstall">查原安装回执</el-button>
    <p v-if="installBlockedReason" class="env-note">安装不可用：{{installBlockedReason}}</p>
-   <el-alert v-if="reads.errors.installations" :title="reads.errors.installations" type="error" :closable="false"/>
+    <el-alert v-if="reads.errors.installations" :title="reads.errors.installations" type="error" :closable="false"/>
+    <p v-if="reads.errors.installations&&installations.length" class="env-stale" role="status">当前显示上次成功读取的安装任务快照（{{installationsUpdated||'读取时间未提供'}}）；本次刷新失败，任务列表可能不是最新。</p>
    <el-table :data="installations" row-key="task_id" size="small" :empty-text="installationsLoaded?'暂无母模型安装任务':'尚未读取安装任务'">
     <el-table-column prop="task_id" label="任务" min-width="180"/>
     <el-table-column label="资产 / 节点" min-width="200"><template #default="{row}">{{row.asset_id||'未提供'}} · {{row.node_id||'未提供'}}</template></el-table-column>
