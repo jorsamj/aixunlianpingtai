@@ -279,9 +279,6 @@ onBeforeUnmount(() => controller.abort());
         <el-button class="workspace-action-ghost" :icon="Refresh" :loading="loadingModels" @click="reloadModels">刷新视觉模型</el-button>
         </div>
       </header>
-      <details class="reference-note"><summary>参考素材与凭据说明</summary>
-        <p>通用模型的参考素材 ID 仅随任务保存，当前推理使用待标注的单张图片。凭据和删除引用保护由服务端执行。</p>
-      </details>
       <p v-if="modelLoadError" role="alert">{{ modelLoadError }}</p>
       <p v-if="modelLoadError&&models.length" class="model-load-stale" role="status">当前显示上次成功读取的视觉模型配置（{{modelsUpdated||'读取时间未提供'}}）；本次刷新失败，列表可能不是最新。</p>
       <p v-if="!editOpen && modelError" role="alert">{{ modelError }}</p>
@@ -352,7 +349,8 @@ onBeforeUnmount(() => controller.abort());
             <el-radio v-if="hasKey" value="clear" disabled>清除</el-radio>
           </el-radio-group>
           <el-input v-if="credential === 'update'" v-model="keyInput" type="password" autocomplete="new-password" aria-label="新 API Key" />
-          <small v-else-if="hasKey">原凭据保留给已冻结任务。更换凭据可停用原配置并新增配置。</small>
+           <small v-else-if="hasKey">原凭据保留给已冻结任务。更换凭据可停用原配置并新增配置。</small>
+           <small>凭据由服务端托管、不回显；已冻结任务继续使用原凭据，删除引用保护由服务端执行。</small>
         </el-form-item>
         <el-form-item class="full">
           <el-checkbox v-model="draft.enabled">启用此模型配置</el-checkbox>
@@ -376,6 +374,7 @@ onBeforeUnmount(() => controller.abort());
               <el-input v-model="draft.annotation_prompt_template" type="textarea" :rows="5" />
               <el-button @click="draft.annotation_prompt_template = personExample">填入人员识别示例</el-button>
               <small>允许变量 labels_json、image_width、image_height、business_instruction、output_schema</small>
+              <small>参考素材 ID 仅随任务保存；当前推理使用待标注的单张图片。</small>
             </el-form-item>
             <el-form-item label="输出协议"><span>JSON boxes / x1 y1 x2 y2</span></el-form-item>
             <el-form-item label="坐标范围">
@@ -446,7 +445,6 @@ onBeforeUnmount(() => controller.abort());
 .section-head h2, .section-head h3 { margin: 0; font-size: 18px; }
 .actions :deep(.el-button + .el-button) { margin-left: 0; }
 .settings-panel small { display: block; color: #666; }
-.reference-note { color: #555; margin: 0 0 12px; }
 .model-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; margin: 0 0 12px; }
 .model-summary > div { padding: 10px 12px; background: var(--workspace-surface, #fff); border: 1px solid var(--workspace-line, #e4e4e7); border-radius: 8px; }
 .model-summary dt { font-size: 12px; color: var(--workspace-subtle, #686872); }
@@ -473,6 +471,6 @@ onBeforeUnmount(() => controller.abort());
 </style>
 
 <style scoped>
-.settings-panel small,.reference-note,.provider-help{color:var(--workspace-muted,var(--el-text-color-secondary));line-height:1.6}.settings-panel :deep(.el-table th.el-table__cell){background:var(--el-fill-color-light)}.settings-panel :deep(.el-table .cell){line-height:1.55;overflow-wrap:anywhere}.settings-form :deep(.el-form-item__label){line-height:1.4}.query-section{padding:12px;border:1px solid var(--el-border-color-light);border-radius:8px;background:var(--el-fill-color-lighter)}.advanced{padding:12px;border:1px solid var(--el-border-color-light);border-radius:8px}.advanced summary:focus-visible{outline:2px solid var(--el-color-primary);outline-offset:3px}
+.settings-panel small,.provider-help{color:var(--workspace-muted,var(--el-text-color-secondary));line-height:1.6}.settings-panel :deep(.el-table th.el-table__cell){background:var(--el-fill-color-light)}.settings-panel :deep(.el-table .cell){line-height:1.55;overflow-wrap:anywhere}.settings-form :deep(.el-form-item__label){line-height:1.4}.query-section{padding:12px;border:1px solid var(--el-border-color-light);border-radius:8px;background:var(--el-fill-color-lighter)}.advanced{padding:12px;border:1px solid var(--el-border-color-light);border-radius:8px}.advanced summary:focus-visible{outline:2px solid var(--el-color-primary);outline-offset:3px}
 @media(max-width:540px){.settings-panel{padding:12px}}
 </style>
