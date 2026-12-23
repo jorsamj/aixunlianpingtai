@@ -1175,3 +1175,43 @@ test('storage management marks retained sources stale on failed refresh and clea
  await expect(sourcesPanel.getByText('读取存储来源失败（HTTP 503）',{exact:true})).toHaveCount(0);
  expect(readSources).toBe(3);
 });
+
+test('conversion environment marks retained resources stale after failed refresh and recovers actions',async({page})=>{
+ await assets(page);
+ let readResources=0,fail=false;
+ let current={id:'resource-stale',name:'上次成功的转换资源',kind:'sophon',mode:'local',builtin:false,status:'ready',version:'toolkit-1',
+  targets:['x86_linux'],supported_chips:['bm1684'],supported_precisions:['fp32'],detection:{state:'available',checked_at:'2026-12-22T01:00:00Z'}};
+ await page.route('**/api/**',route=>{
+  const path=new URL(route.request().url()).pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'}]});
+  if(path==='/api/system/version')return route.fulfill({json:{version:'42.24.614'}});
+  if(path==='/api/v39/deploy/resources'){
+   readResources++;
+   return fail?route.fulfill({status:503,json:{message:'转换资源暂不可用'}}):route.fulfill({json:{ok:true,items:[current]}});
+  }
+  return route.fulfill({status:404,json:{detail:'unhandled fixture request '+path}});
+ });
+ await page.goto('/app/#/projects/p/conversion-environment');
+ const environment=page.getByRole('region',{name:'模型转换环境',exact:true});
+ const previous=environment.locator('.environment-resource').filter({hasText:'上次成功的转换资源'});
+ const add=page.getByRole('button',{name:'新增部署资源',exact:true});
+ await expect(previous).toBeVisible();
+ await expect(add).toBeEnabled();
+ await expect(environment.locator('.environment-stale')).toHaveCount(0);
+ fail=true;
+ await environment.getByRole('button',{name:'刷新状态',exact:true}).click();
+ const stale=environment.locator('.environment-stale');
+ await expect(stale).toContainText('当前显示上次成功读取的转换资源快照');
+ await expect(stale).toContainText('本次刷新失败，资源状态可能不是最新');
+ await expect(previous).toBeVisible();
+ await expect(add).toBeDisabled();
+ fail=false;
+ current={...current,name:'恢复后的转换资源',version:'toolkit-2'};
+ await environment.getByRole('button',{name:'刷新状态',exact:true}).click();
+ await expect(environment.locator('.environment-resource').filter({hasText:'恢复后的转换资源'})).toBeVisible();
+ await expect(previous).toHaveCount(0);
+ await expect(stale).toHaveCount(0);
+ await expect(add).toBeEnabled();
+ expect(readResources).toBe(3);
+});

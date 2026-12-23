@@ -22,6 +22,7 @@ onBeforeUnmount(()=>controller.abort());
 const tab=ref('resources');
 const catalogOpened=ref(false);
 const resources=shallowRef<DeployResource[]>([]);
+const resourcesUpdated=ref('');
 const editing=ref(false);
 const selected=shallowRef<DeployResource|null>(null);
 const saving=ref(false);
@@ -73,7 +74,7 @@ const catalogContext:PreviewContext={
   returnToManagement:()=>void router.push({name:'conversion-environment',params:{projectId:props.projectId}}),
 };
 
-function load(){return reads.run('resources',loadConversionResources,value=>{resources.value=value})}
+function load(){return reads.run('resources',loadConversionResources,value=>{resources.value=value;resourcesUpdated.value=new Date().toLocaleTimeString('zh-CN',{hour12:false})})}
 onMounted(load);
 function switchTab(value:string|number){
   if(value==='catalog')catalogOpened.value=true;
@@ -156,6 +157,7 @@ async function detectLocal(){
     </div></div>
     <p class="environment-note">各验证阶段与交付资格独立，具体结果以转换记录为准。</p>
     <el-alert v-if="reads.errors.resources" :title="reads.errors.resources" type="error" :closable="false"/>
+    <p v-if="reads.errors.resources&&resources.length" class="environment-stale" role="status">当前显示上次成功读取的转换资源快照（{{resourcesUpdated||'读取时间未提供'}}）；本次刷新失败，资源状态可能不是最新。</p>
     <el-alert v-if="actionError&&!editing" :title="actionError" type="error" :closable="false"/>
     <el-alert v-if="notice" :title="notice" type="info" :closable="false"/>
     <dl v-if="resources.length" class="environment-summary" aria-label="转换资源概览">
@@ -229,6 +231,7 @@ async function detectLocal(){
 .environment-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px}.environment-actions :deep(.el-button + .el-button){margin-left:0}
 .environment-help{margin:16px 0}.environment-help summary{cursor:pointer}
 .environment-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;margin:12px 0}
+.environment-stale{margin:0 0 10px;color:var(--ui-danger);font-size:12px;line-height:1.6}
 .environment-summary>div{padding:10px 12px;background:var(--el-bg-color);border:1px solid var(--el-border-color);border-radius:8px}
 .environment-summary dt{font-size:12px;color:var(--el-text-color-secondary)}
 .environment-summary dd{margin:4px 0 0;font-size:20px;font-weight:650;font-variant-numeric:tabular-nums}
