@@ -56,6 +56,7 @@ function connectionTest() {
   }, '连接或标注协议测试未通过。请检查服务地址、模型 ID、API Key 和输出协议。');
 }
 function capacityTest() {
+  capacity.value = '';
   return run(async () => {
     const result = await inspectCapacity(props.model.id, controller.signal);
     capacity.value = `${capacityText(result.policy)}。 ${result.message}`;

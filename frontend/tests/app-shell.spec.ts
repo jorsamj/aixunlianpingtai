@@ -1071,7 +1071,7 @@ test('algorithm detail dialog survives interrupted transitions and Esc closes on
 
 test('AI configuration marks retained visual model rows stale after refresh failure and clears them on recovery',async({page})=>{
  await assets(page);
- let readModels=0,fail=false,promptReads=0,failPrompts=false,promptSaved=false;
+ let readModels=0,fail=false,promptReads=0,failPrompts=false,promptSaved=false,capacityChecks=0,failCapacity=false;
  let current={id:'cfg-stale',name:'上次成功的视觉配置',model_name:'vision-test-1',provider_adapter:'local_openai',provider_type:'local_openai',enabled:true,
   default_for_annotation:false,base_url:'http://127.0.0.1:8000/v1',detect_url:'http://127.0.0.1:8000/v1',has_api_key:true,
   last_test:{status:'protocol_passed',checked_at:'2026-12-22T01:00:00Z'},coordinate_validation:{status:'verified'}};
@@ -1093,6 +1093,10 @@ test('AI configuration marks retained visual model rows stale after refresh fail
    promptReads++;
    if(failPrompts)return route.fulfill({status:503,json:{message:'提示词模板暂不可用'}});
    return route.fulfill({json:{items:promptSaved?[prompt,{...prompt,id:'tpl-new',name:'新保存模板',version:2,version_id:'v2'}]:[prompt]}});
+  }
+  if(path==='/api/v35/model-configs/cfg-stale/capacity-check'){
+   capacityChecks++;
+   return failCapacity?route.fulfill({status:503,json:{message:'容量检查暂不可用'}}):route.fulfill({json:{ok:true,policy:{concurrency:2,evidence_status:'operator_attested'},message:'容量证据来自隔离夹具'}});
   }
   return route.fulfill({status:404,json:{detail:'unhandled fixture request '+path}});
  });
@@ -1135,6 +1139,26 @@ test('AI configuration marks retained visual model rows stale after refresh fail
  await expect(promptStale).toHaveCount(0);
  await expect(promptError).toHaveCount(0);
  expect(promptReads).toBe(3);
+ await modelPanel.getByRole('button',{name:'测试与诊断',exact:true}).click();
+ const diagnosticDialog=page.getByRole('dialog',{name:/模型测试与诊断/});
+ await expect(diagnosticDialog).toBeVisible();
+ const capacityStatus=diagnosticDialog.getByRole('status').filter({hasText:'有效并发'});
+ await expect(capacityStatus).toContainText('有效并发 1 · 容量未知');
+ const capacityButton=diagnosticDialog.getByRole('button',{name:'检查已保存容量证据',exact:true});
+ await capacityButton.click();
+ await expect(capacityStatus).toContainText('有效并发 2 · 运维证据已核对');
+ await expect(capacityStatus).toContainText('容量证据来自隔离夹具');
+ failCapacity=true;
+ await capacityButton.click();
+ const capacityError=diagnosticDialog.getByText('容量证据读取失败，请重试。',{exact:true});
+ await expect(capacityError).toBeVisible();
+ await expect(capacityStatus).toContainText('有效并发 1 · 容量未知');
+ await expect(capacityStatus).not.toContainText('容量证据来自隔离夹具');
+ failCapacity=false;
+ await capacityButton.click();
+ await expect(capacityStatus).toContainText('有效并发 2 · 运维证据已核对');
+ await expect(capacityError).toHaveCount(0);
+ expect(capacityChecks).toBe(3);
 });
 
 test('storage management marks retained sources stale on failed refresh and clears the read error after recovery',async({page})=>{
