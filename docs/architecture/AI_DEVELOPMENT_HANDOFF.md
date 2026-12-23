@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 D28 AI 创建：模型 radiogroup 补标准方向键/单一Tab停靠（保持42.24.614）
+
+- **真实缺口**：`AiCreate.vue` 模型卡片已有 `role=radiogroup` 与 `role=radio/aria-checked`，但每个模型按钮都是 Tab 停靠且没有方向键处理；键盘用户需逐个 Tab 浏览、方向键不能选择，ARIA单选组键盘合同不完整。
+- **最小修复**：`modelKeyboardCurrent` 决定roving tabindex：当前选中模型在可见筛选结果中则仅它 tabindex0，否则筛选结果第一个为0；所有模型按钮其余为-1。每个 enabled radio 绑定 ArrowLeft/Up→前一个enabled radio、ArrowRight/Down→后一个（循环），`moveModelRadio` 调用既有 `chooseModel` 并同步焦点到新radio；click原行为不变。未有配置改动/默认值/API/冻结/创建/回执语义变更。
+- **真实Chrome**：扩展 `native-ai-create.spec.ts --grep "AI create freezes a large selection"` **1 passed（7.1s）**：进入模型与配置步骤后，默认视觉模型aria-checked true/tabindex0，备用模型-1；ArrowRight→备用获焦且checked/tabindex0，ArrowDown→回主，ArrowLeft→备用，ArrowUp→主；搜索“备用”隐藏当前模型时备用成为唯一tabindex0，清空搜索后主模型仍checked/tabindex0/备选-1；后续冻结、试跑、标签、next、确认创建及原请求恢复全链路仍过。`npm run build --prefix frontend`通过。证据 `artifacts/test-runs/20261223-v4-d28-ai-create-keyboard/final2/`；提交 `6ed206d2f`。
+- **边界**：仅模型单选卡片键盘行为；标签多选、AI预览/审核、真实模型调用、独立视觉/缩放/真实硬件未本轮验收，D28整项不关闭；未推送/CI未验。
+
 ## 2026-12-23 · V4 D35 厂商字典：整行切换厂商并保持行内动作独立（保持42.24.614）
 
 - **真实缺口**：`CatalogPreview.vue` 厂商列表原先只有名称按钮可切换当前厂商并加载对应芯片；点击“芯片数/状态”等普通单元格没有反馈，与“整行切厂商”的预期不一致。

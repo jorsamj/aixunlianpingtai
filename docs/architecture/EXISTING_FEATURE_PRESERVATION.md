@@ -1,5 +1,11 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 D28：AI 创建模型 radiogroup 键盘行为（2026-12-23，保持42.24.614）
+
+- 原模型卡片只声明radiogroup/radio/aria-checked但全部Tab停靠、无方向键。现selected可见模型roving tabindex0，其余-1；当前选中的被搜索过滤走时首个可见项0；ArrowLeft/Up与Right/Down在enabled按钮间循环，调用既有chooseModel并移焦；click/选择后副作用不变。
+- **真实Chrome**：既有native-ai-create全链路用例追加键盘步骤，**1 passed（7.1s）**；构建通过；证据 `artifacts/test-runs/20261223-v4-d28-ai-create-keyboard/final2/`；提交 `6ed206d2f`。
+- **尚未核实**：标签多选键盘、AI预览/审核、真实模型调用、独立视觉和缩放；未推送。
+
 ## V4 D35：厂商字典整行切换厂商（2026-12-23，保持42.24.614）
 
 - **发现差异**：原厂商表仅名称按钮可切换厂商；点芯片数或状态单元格无响应，不符合整行切厂商。现点击厂商行中非交互单元格调用既有 choose 重载芯片；按钮/链接/菜单仍只执行自己动作（详情打开不切厂商），名称按钮键盘Enter继续可用；厂商行加pointer指针。未改分页/查询/权限/写入/检测协议。
