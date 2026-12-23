@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {computed,onBeforeUnmount,ref,shallowRef,watch} from 'vue';
+import {Refresh} from '@element-plus/icons-vue';
 import {useRoute,useRouter} from 'vue-router';
 import {previewLabelUnify,createLabelUnify,type ProjectLabel,type LabelImpact} from '../api/label-management';
 import {getMaterialBatch,type MaterialBatchTask} from '../api/material-batches';
@@ -10,7 +11,7 @@ const emit=defineEmits<{settled:[];pending:[value:boolean]}>();
 const route=useRoute(),router=useRouter();
 const sources=ref<number[]>([]),target=shallowRef(''),search=shallowRef('');
 const preview=shallowRef<LabelImpact|null>(null),task=shallowRef<MaterialBatchTask|null>(null),error=shallowRef('');
-const busy=shallowRef(false),previewBusy=shallowRef(false),notice=shallowRef('');
+const busy=shallowRef(false),previewBusy=shallowRef(false),refreshing=shallowRef(false),notice=shallowRef('');
 const labels:Record<string,string>={QUEUED:'排队中',WAITING_RESOURCE:'等待资源',RUNNING:'处理中',CANCEL_REQUESTED:'正在取消',SUCCEEDED:'已完成',PARTIAL_SUCCESS:'部分成功',FAILED:'失败',CANCELLED:'已取消',BLOCKED_BY_ENVIRONMENT:'环境阻断',BLOCKED_BY_HARDWARE:'硬件阻断'};
 const terminal=new Set(['SUCCEEDED','PARTIAL_SUCCESS','FAILED','CANCELLED','BLOCKED_BY_ENVIRONMENT','BLOCKED_BY_HARDWARE']);
 const active=computed(()=>!!task.value&&!terminal.has(task.value.status));
@@ -28,8 +29,9 @@ function identity(value:MaterialBatchTask,id?:string){
  if(expectedSources&&(JSON.stringify([...(value.source_labels||[])].sort())!==expectedSources||value.target_label!==expectedTarget))throw new Error('任务来源及目标标签与原请求不一致');
  return value;
 }
-async function readTask(id:string){
+async function readTask(id:string,indicate=false){
  stop();taskController?.abort();const current=new AbortController();taskController=current;error.value='';
+ if(indicate)refreshing.value=true;
  try{
   const value=identity(await getMaterialBatch(props.projectId,id,current.signal),id);
   if(!alive||current.signal.aborted)return;
@@ -38,7 +40,9 @@ async function readTask(id:string){
    if(settledId!==id){settledId=id;sources.value=[];target.value='';preview.value=null;emit('settled')}
   }else timer=setTimeout(()=>void readTask(id),2000);
  }catch(cause){if(alive&&!current.signal.aborted)error.value=browseError(cause)}
+ finally{if(indicate)refreshing.value=false}
 }
+function manualRefresh(){if(!task.value||refreshing.value)return;void readTask(task.value.task_id,true)}
 watch(()=>sources.value.join(','),async(_value,_old,onCleanup)=>{
  previewController?.abort();preview.value=null;error.value='';
  if(!targets.value.some(row=>row.code===target.value))target.value='';
@@ -103,7 +107,7 @@ onBeforeUnmount(()=>{alive=false;stop();previewController?.abort();taskControlle
  <section><h3>目标标签</h3><el-select v-model="target" :disabled="busy||pending||active" aria-label="统一目标标签" filterable placeholder="选择目标标签"><el-option v-for="row in targets" :key="row.class_id" :label="`${row.display_name||row.code} · ${row.code}`" :value="row.code"/></el-select>
  <dl class="impact" v-loading="previewBusy"><div v-for="[name,key] in [['正样本图片','positive_images'],['无目标范围','scope_images'],['标注框','boxes'],['受影响素材','affected_images']] as const" :key="key"><dt>{{name}}</dt><dd>{{preview?.[key]??'—'}}</dd></div></dl>
  <el-button type="primary" :disabled="!canStart" :loading="busy" @click="start">开始后台统一</el-button></section></div>
- <section v-if="task" class="unify-task" aria-live="polite"><header><h3>{{ labels[task.status]||task.status }}</h3><code>{{task.task_id}}</code></header><p>已处理 {{task.processed??'未知'}} / {{task.total??'未知'}} · 成功 {{task.succeeded??'未知'}} · 失败 {{task.failed??'未知'}}</p><p v-if="notice">{{notice}}</p><p v-for="(item,index) in task.error_examples||[]" :key="index">{{item.error}}</p><div class="task-actions"><el-button :disabled="busy" @click="readTask(task.task_id)">刷新状态</el-button><el-button v-if="active" :disabled="busy||task.status==='CANCEL_REQUESTED'" @click="cancel">取消任务</el-button><el-button v-if="task.log_available" tag="a" target="_blank" rel="noopener" :href="`/api/v62/projects/${encodeURIComponent(projectId)}/material-batches/${encodeURIComponent(task.task_id)}/log`">完整任务日志</el-button></div>
+  <section v-if="task" class="unify-task" aria-live="polite"><header><h3>{{ labels[task.status]||task.status }}</h3><code>{{task.task_id}}</code></header><p>已处理 {{task.processed??'未知'}} / {{task.total??'未知'}} · 成功 {{task.succeeded??'未知'}} · 失败 {{task.failed??'未知'}}</p><p v-if="notice">{{notice}}</p><p v-for="(item,index) in task.error_examples||[]" :key="index">{{item.error}}</p><div class="task-actions"><el-button :icon="Refresh" :loading="refreshing" @click="manualRefresh">刷新状态</el-button><el-button v-if="active" :disabled="busy||task.status==='CANCEL_REQUESTED'" @click="cancel">取消任务</el-button><el-button v-if="task.log_available" tag="a" target="_blank" rel="noopener" :href="`/api/v62/projects/${encodeURIComponent(projectId)}/material-batches/${encodeURIComponent(task.task_id)}/log`">完整任务日志</el-button></div>
  <p v-if="task.changed_images!=null">已改写 {{task.changed_images}} 张素材 / {{task.changed_boxes??'未知'}} 个框。</p><p v-if="task.status==='PARTIAL_SUCCESS'||task.status==='FAILED'||task.status==='CANCELLED'">可能已有部分正式标注及素材投影更新，请在标签审计中复核；来源标签不能据此认定已经清零。</p></section>
 </section></template>
 <style scoped>

@@ -177,7 +177,8 @@ test('label usage evidence is incomplete until all four reference counts are pre
 });
 
 test('label unification keeps exact sources, original task logs, task recovery and cancel truth',async({page},testInfo)=>{
- await assets(page);const rows=initial();let creates=0,cancels=0,previews:number[][]=[],resultReads=0;
+ await assets(page);const rows=initial();let creates=0,cancels=0,previews:number[][]=[],resultReads=0,holdTask=false,taskHeld=false;
+ let releaseTask=()=>{};
  let task={task_id:'merge-1',id:'merge-1',project_id:'p',operation:'REMAP_ANNOTATION_LABELS',status:'RUNNING',total:7,processed:2,succeeded:2,failed:0,source_labels:['person','worker'],target_label:'human',retire_sources_on_success:true,log_available:true};
  await page.route('**/api/**',async route=>{
   const url=new URL(route.request().url()),method=route.request().method(),path=url.pathname;
@@ -188,7 +189,10 @@ test('label unification keeps exact sources, original task logs, task recovery a
   if(path.endsWith('/labels/unify')){creates++;expect(route.request().postDataJSON()).toEqual({source_class_ids:[0,1],target_label:'human'});return route.fulfill({json:task})}
   if(path.endsWith('/merge-1/cancel')){cancels++;task={...task,status:'CANCEL_REQUESTED'};return route.fulfill({json:task})}
   if(path.endsWith('/merge-1/results')){resultReads++;return route.fulfill({status:409,json:{detail:'this task has no cleaning results'}})}
-  if(path.endsWith('/merge-1'))return route.fulfill({json:task});
+  if(path.endsWith('/merge-1')){
+   if(holdTask){holdTask=false;taskHeld=true;await new Promise<void>(resolve=>{releaseTask=resolve})}
+   return route.fulfill({json:task});
+  }
   return route.fulfill({status:404,json:{detail:path}});
  });
  await page.goto('/app/#/projects/p/labels?tab=unify');
@@ -205,7 +209,20 @@ test('label unification keeps exact sources, original task logs, task recovery a
  await page.reload();await expect(page.locator('.unify-task')).toContainText('merge-1');expect(creates).toBe(1);
  await expect(page.getByRole('link',{name:'完整任务日志'})).toHaveAttribute('href','/api/v62/projects/p/material-batches/merge-1/log');expect(resultReads).toBe(0);
  await page.getByRole('button',{name:'取消任务',exact:true}).click();await expect(page.locator('.unify-task')).toContainText('正在取消');expect(cancels).toBe(1);
- task={...task,status:'CANCELLED'};await page.getByRole('button',{name:'刷新状态'}).click();await expect(page.locator('.unify-task')).toContainText('已取消');expect(creates).toBe(1);
+  task={...task,status:'CANCELLED'};
+  const refreshTask=page.getByRole('button',{name:'刷新状态'});
+  const beforeLoading=await refreshTask.boundingBox();
+  holdTask=true;
+  await refreshTask.click();
+  await expect(refreshTask).toHaveClass(/is-loading/);
+  await expect(refreshTask).toBeDisabled();
+  const duringLoading=await refreshTask.boundingBox();
+  expect(beforeLoading&&duringLoading&&Math.abs(duringLoading.width-beforeLoading.width)).toBeLessThanOrEqual(1);
+  await expect.poll(()=>taskHeld).toBe(true);
+  releaseTask();
+  await expect(refreshTask).not.toHaveClass(/is-loading/);
+  await expect(refreshTask).toBeEnabled();
+  await expect(page.locator('.unify-task')).toContainText('已取消');expect(creates).toBe(1);
 });
 
 test('unresolved label unify refresh only reads and refuses another task identity',async({page})=>{
