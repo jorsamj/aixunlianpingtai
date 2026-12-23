@@ -408,6 +408,10 @@ async function readRemovalReceipt(link=linkedDelete.value){
     throw Object.assign(new Error('删除任务身份或冻结数量不一致，请核验原计划'),{httpStatus:409});
   if(linkedDelete.value?.planId===link.planId)removalReceipt.value=receipt;
 }
+const removalLabels:Record<string,string>={QUEUED:'排队中',RUNNING:'执行中',SUCCEEDED:'已完成',COMPLETED:'已完成',PARTIAL_SUCCESS:'部分成功',FAILED:'失败',CANCELLED:'已取消'};
+function removalStatusLabel(value?:string){
+  return removalLabels[String(value||'').toUpperCase()]||value||'待核对';
+}
 function resolveCreate(){
   if(!window.confirm('请先核对清洗任务列表。确认后才能开始创建另一项任务。'))return;
   try{sessionStorage.removeItem(createKey);uncertain.value=false}
@@ -534,7 +538,7 @@ onBeforeUnmount(()=>{lifetime.abort();clearTimeout(timer)});
           <p>删除任务 {{linkedDelete.planId}} · {{deletion.state.task?.task_id===linkedDelete.planId ? deletion.statusLabel.value : '待核对'}}</p>
           <p v-if="deletion.state.task?.task_id===linkedDelete.planId">{{deletion.state.notice}}</p>
           <p v-if="removalReceipt?.task_id===linkedDelete.planId" role="status">
-            删除状态 {{removalReceipt.status}} · 已删除 {{removalReceipt.logical_removed ?? '待核对'}} · 失败 {{removalReceipt.failed ?? '待核对'}}
+            删除状态 <span :title="removalReceipt.status">{{removalStatusLabel(removalReceipt.status)}}</span> · 已删除 {{removalReceipt.logical_removed ?? '待核对'}} · 失败 {{removalReceipt.failed ?? '待核对'}}
           </p>
           <el-button :disabled="busy" @click="readRemovalReceipt().catch(reportError)">核验删除回执</el-button>
           <el-button v-if="deletion.state.pendingPlanId===linkedDelete.planId" :disabled="busy" @click="deletion.openTask()">查看删除任务</el-button>
