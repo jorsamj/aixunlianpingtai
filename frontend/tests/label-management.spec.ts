@@ -257,7 +257,7 @@ test('label audit manual history refresh shows a scoped loading state',async({pa
   if(path==='/api/v62/projects/p/material-batches'){
    historyReads++;
    if(holdNext){holdNext=false;historyHeld=true;await new Promise<void>(resolve=>{releaseHistory=resolve})}
-   return route.fulfill({json:{items:[auditTask],next_cursor:null}});
+   return route.fulfill({json:{items:[auditTask],next_cursor:'older'}});
   }
   if(path==='/api/v62/projects/p/material-batches/audit-task'){
    taskReads++;
@@ -282,6 +282,36 @@ test('label audit manual history refresh shows a scoped loading state',async({pa
  await expect(refreshHistoryButton).not.toHaveClass(/is-loading/);
  await expect(refreshHistoryButton).toBeEnabled();
  expect(historyReads).toBe(2);
+ await page.locator('.audit-records > summary').click();
+ historyHeld=false;
+ const older=page.getByRole('button',{name:'更早记录',exact:true});
+ const beforeOlderLoading=await older.boundingBox();
+ holdNext=true;
+ await older.click();
+ await expect(older).toHaveClass(/is-loading/);
+ await expect(older).toBeDisabled();
+ const duringOlderLoading=await older.boundingBox();
+ expect(beforeOlderLoading&&duringOlderLoading&&Math.abs(duringOlderLoading.width-beforeOlderLoading.width)).toBeLessThanOrEqual(1);
+ await expect.poll(()=>historyHeld).toBe(true);
+ releaseHistory();
+ await expect(older).not.toHaveClass(/is-loading/);
+ await expect(older).toBeEnabled();
+ expect(historyReads).toBe(3);
+ const latest=page.getByRole('button',{name:'返回最新',exact:true});
+ const beforeLatestLoading=await latest.boundingBox();
+ historyHeld=false;
+ holdNext=true;
+ await latest.click();
+ await expect(latest).toHaveClass(/is-loading/);
+ await expect(latest).toBeDisabled();
+ const duringLatestLoading=await latest.boundingBox();
+ expect(beforeLatestLoading&&duringLatestLoading&&Math.abs(duringLatestLoading.width-beforeLatestLoading.width)).toBeLessThanOrEqual(1);
+ await expect.poll(()=>historyHeld).toBe(true);
+ releaseHistory();
+ await expect(latest).toHaveCount(0);
+ await expect(older).toBeEnabled();
+ await expect(refreshHistoryButton).toBeEnabled();
+ expect(historyReads).toBe(4);
  const auditPanel=page.locator('.audit-task');
  await expect(auditPanel).toContainText('完整性审计 · 处理中');
  const refreshTaskButton=auditPanel.getByRole('button',{name:'刷新状态',exact:true});

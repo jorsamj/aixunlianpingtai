@@ -35,6 +35,7 @@ const targetBySource=reactive<Record<string,string>>(Object.create(null));
 const sampleSource=ref(''), samples=shallowRef<Samples>(), samplePending=ref(false), sampleError=ref('');
 const error=ref(''), busy=ref(false), unknown=ref(false);
 const manualHistoryRefreshing=ref(false);
+const manualHistoryNavigation=ref<''|'next'|'latest'>('');
 const manualTaskRefreshing=ref(false);
 const actorKey=useWorkspace().actorKey;
 const pendingKey='label-audit.pending:'+JSON.stringify([actorKey,props.projectId]);
@@ -97,9 +98,14 @@ async function readHistory(cursor=''){
   historyCursor.value=cursor;historyNext.value=result.next_cursor||'';
 }
 async function refreshHistory(){
-  if(manualHistoryRefreshing.value||busy.value)return;
+  if(manualHistoryRefreshing.value||manualHistoryNavigation.value||busy.value)return;
   manualHistoryRefreshing.value=true;
   try{await run(()=>readHistory())}finally{manualHistoryRefreshing.value=false}
+}
+async function navigateHistory(direction:'next'|'latest'){
+  if(manualHistoryRefreshing.value||manualHistoryNavigation.value||busy.value)return;
+  manualHistoryNavigation.value=direction;
+  try{await run(()=>readHistory(direction==='next'?historyNext.value:''))}finally{manualHistoryNavigation.value=''}
 }
 async function refreshTaskState(){
   const id=task.value?.task_id;
@@ -244,8 +250,8 @@ onBeforeUnmount(()=>controller.abort());
     <span v-if="item.mappings?.length"> · {{ item.mappings.map(mapping=>mapping.source_label+' → '+mapping.target_label).join('、') }}</span>
    </li></ul>
    <div class="audit-actions">
-    <el-button v-if="historyCursor" :disabled="busy" @click="run(()=>readHistory())">返回最新</el-button>
-    <el-button v-if="historyNext" :disabled="busy" @click="run(()=>readHistory(historyNext))">更早记录</el-button>
+    <el-button v-if="historyCursor" :icon="Refresh" :loading="manualHistoryNavigation==='latest'" :disabled="busy" @click="navigateHistory('latest')">返回最新</el-button>
+    <el-button v-if="historyNext" :icon="Refresh" :loading="manualHistoryNavigation==='next'" :disabled="busy" @click="navigateHistory('next')">更早记录</el-button>
    </div>
   </details>
   <section v-if="report" aria-label="完整性审计结果">
