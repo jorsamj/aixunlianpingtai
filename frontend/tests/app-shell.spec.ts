@@ -1068,3 +1068,45 @@ test('algorithm detail dialog survives interrupted transitions and Esc closes on
  await expect.poll(()=>page.evaluate(()=>document.body.classList.contains('el-popup-parent--hidden'))).toBe(false);
  await page.emulateMedia({reducedMotion:null});
 });
+
+test('AI configuration marks retained visual model rows stale after refresh failure and clears them on recovery',async({page})=>{
+ await assets(page);
+ let readModels=0,fail=false;
+ let current={id:'cfg-stale',name:'上次成功的视觉配置',model_name:'vision-test-1',provider_adapter:'local_openai',provider_type:'local_openai',enabled:true,
+  default_for_annotation:false,base_url:'http://127.0.0.1:8000/v1',detect_url:'http://127.0.0.1:8000/v1',has_api_key:true,
+  last_test:{status:'protocol_passed',checked_at:'2026-12-22T01:00:00Z'},coordinate_validation:{status:'verified'}};
+ const prompt={id:'tpl-stale',name:'上次成功模板',version:1,version_id:'v1',framework:'common',labels:['person'],save_format:'internal',model_config_id:'cfg-stale',updated_at:'2026-12-22 01:00'};
+ await page.route('**/api/**',route=>{
+  const path=new URL(route.request().url()).pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'}]});
+  if(path==='/api/system/version')return route.fulfill({json:{version:'42.24.614'}});
+  if(path==='/api/v35/model-configs'){
+   readModels++;
+   return fail?route.fulfill({status:503,json:{message:'模型配置暂不可用'}}):route.fulfill({json:{items:[current]}});
+  }
+  if(path==='/api/v35/prompt-templates')return route.fulfill({json:{items:[prompt]}});
+  return route.fulfill({status:404,json:{detail:'unhandled fixture request '+path}});
+ });
+ await page.goto('/app/#/projects/p/ai-configuration');
+ const modelPanel=page.locator('.settings-panel');
+ const previous=modelPanel.getByText('上次成功的视觉配置',{exact:true});
+ await expect(previous).toBeVisible();
+ await expect(page.locator('.ai-prompt').getByText('上次成功模板',{exact:true})).toBeVisible();
+ await expect(page.locator('.model-load-stale')).toHaveCount(0);
+ fail=true;
+ await modelPanel.getByRole('button',{name:'刷新视觉模型',exact:true}).click();
+ await expect(modelPanel.getByText('模型配置读取失败，请重试。',{exact:true})).toBeVisible();
+ const stale=page.locator('.model-load-stale');
+ await expect(stale).toContainText('当前显示上次成功读取的视觉模型配置');
+ await expect(stale).toContainText('本次刷新失败，列表可能不是最新');
+ await expect(previous).toBeVisible();
+ fail=false;
+ current={...current,name:'恢复后的视觉配置',model_name:'vision-test-2'};
+ await modelPanel.getByRole('button',{name:'刷新视觉模型',exact:true}).click();
+ await expect(modelPanel.getByText('恢复后的视觉配置',{exact:true})).toBeVisible();
+ await expect(previous).toHaveCount(0);
+ await expect(stale).toHaveCount(0);
+ await expect(modelPanel.getByText('模型配置读取失败，请重试。',{exact:true})).toHaveCount(0);
+ expect(readModels).toBe(3);
+});

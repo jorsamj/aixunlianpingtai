@@ -14,6 +14,7 @@ const prompts = ref<PromptConfig[]>([]);
 const loadingModels = ref(true);
 const loadingPrompts = ref(true);
 const modelLoadError = ref('');
+const modelsUpdated = ref('');
 const promptLoadError = ref('');
 const modelError = ref('');
 const modelNotice = ref('');
@@ -141,6 +142,7 @@ async function reloadModels() {
   modelLoadError.value = '';
   try {
     models.value = (await readModels(controller.signal)).items;
+    modelsUpdated.value = new Date().toLocaleTimeString('zh-CN', {hour12:false});
     modelWriteUnconfirmed.value = false;
   } catch {
     if (!controller.signal.aborted) modelLoadError.value = '模型配置读取失败，请重试。';
@@ -278,6 +280,7 @@ onBeforeUnmount(() => controller.abort());
         <p>通用模型的参考素材 ID 仅随任务保存，当前推理使用待标注的单张图片。凭据和删除引用保护由服务端执行。</p>
       </details>
       <p v-if="modelLoadError" role="alert">{{ modelLoadError }}</p>
+      <p v-if="modelLoadError&&models.length" class="model-load-stale" role="status">当前显示上次成功读取的视觉模型配置（{{modelsUpdated||'读取时间未提供'}}）；本次刷新失败，列表可能不是最新。</p>
       <p v-if="!editOpen && modelError" role="alert">{{ modelError }}</p>
       <p v-if="modelNotice" role="status">{{ modelNotice }}</p>
       <dl v-if="models.length" class="model-summary workspace-inline-facts" aria-label="视觉模型概览">
@@ -446,6 +449,7 @@ onBeforeUnmount(() => controller.abort());
 .model-summary dt { font-size: 12px; color: var(--workspace-subtle, #686872); }
 .model-summary dd { margin: 4px 0 0; font-size: 20px; font-weight: 650; font-variant-numeric: tabular-nums; }
 .model-summary dd.warn { color: var(--el-color-warning); }
+.model-load-stale { color: var(--ui-danger); font-size: 12px; line-height: 1.6; margin: 0 0 10px; }
 .service-url { overflow-wrap: anywhere; }
 .settings-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr)); gap: 0 16px; }
 .full { grid-column: 1 / -1; }
