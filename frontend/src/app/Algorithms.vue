@@ -138,7 +138,7 @@ function versionReport(algorithmId:string,versionId:string,evaluation=false){
  return {name:'version-report',params:{projectId,algorithmId,versionId},query:{tab:evaluation?'evaluation':undefined,back:route.fullPath}};
 }
 const algorithms=ref<Paged<AlgorithmSummary>|null>(null),versions=ref<VersionPage|null>(null),detail=ref<VersionDetail|null>(null),basic=ref<AlgorithmBasic|null>(null);
-const selected=computed(()=>String(route.query.algorithm||'')),versionPage=ref(1),drawer=ref(false),editing=ref(false),editingId=ref(''),saving=ref(false),writeError=ref('');
+const selected=computed(()=>String(route.query.algorithm||'')),versionPage=ref(1),drawer=ref(false),editing=ref(false),editingFromDetail=ref(false),editingId=ref(''),saving=ref(false),writeError=ref('');
 const versionWorkspaceBusy=ref(false);
 const lifecycleTarget=ref<LifecycleTarget|null>(null);
 const catalogOperations=ref<{id:string;name:string;mode:'deletion'|'history'}>();
@@ -481,12 +481,13 @@ async function saveVersionRemark(){
  }catch(cause){if(!scope.signal.aborted)versionSaveError.value=browseError(cause)}
  finally{saving.value=false}
 }
-function edit(id=''){
+function edit(id='',fromDetail=false){
  const detail=[...document.querySelectorAll<HTMLElement>('.algorithm-detail-dialog')].find(element=>element.offsetParent!==null);
  const name=selectedAlgorithm.value?.name||id;
  const opener=detail?[...detail.querySelectorAll<HTMLElement>('button[aria-label]')].find(button=>button.getAttribute('aria-label')===`更多操作：${name}`)
   :document.querySelector(`#algorithm-link-${CSS.escape(id)}`)?.closest('.algorithm-card')?.querySelector<HTMLElement>('.algorithm-card-actions button[aria-label]');
  rememberLayerFocus(opener??undefined);
+ editingFromDetail.value=fromDetail;
  reads.cancel('basic');editing.value=true;editingId.value=id;basic.value=null;writeError.value='';Object.assign(form,{name:'',remark:'',industry:'',algorithm_type:''});if(id)void reads.run('basic',signal=>management.basic(id,signal),value=>{basic.value=value;Object.assign(form,{name:value.name,remark:value.remark||'',industry:value.industry||'',algorithm_type:value.algorithm_type||''})})}
 async function save(){
  if(saving.value||unconfirmed.value||readOnlyAlgorithm.value)return;
@@ -677,7 +678,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
  </div>
  <el-empty v-if="algorithms&&!algorithms.items.length" description="暂无匹配算法"/>
   <div v-if="algorithms" class="pagination"><el-pagination :current-page="appliedFilters.page" :page-size="10" :total="algorithms.total" layout="prev, pager, next" @current-change="paginate"/></div>
-   <el-dialog :model-value="activeLayer==='algorithm'||activeLayer==='algorithm-editor'" :title="selectedAlgorithm?.name||'未命名算法'" width="min(1180px,calc(100vw - 48px))" align-center append-to-body
+    <el-dialog :model-value="activeLayer==='algorithm'||(activeLayer==='algorithm-editor'&&editingFromDetail)" :title="selectedAlgorithm?.name||'未命名算法'" width="min(1180px,calc(100vw - 48px))" align-center append-to-body
    class="algorithm-detail-dialog" :close-on-click-modal="false" :before-close="finishCloseAlgorithm">
    <section class="algorithm-detail" aria-label="算法详情与版本">
     <div class="algorithm-detail-heading">
@@ -689,7 +690,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
      <div v-if="selectedAlgorithm" class="algorithm-toolbar">
       <el-button v-if="selectedAlgorithm.trainable===true" type="primary" @click="router.push(trainingTarget(selected))">训练</el-button>
       <AlgorithmActionsMenu :name="selectedAlgorithm.name" :external="external(selectedAlgorithm)" :edit-disabled="unconfirmed"
-       :integration-to="integrationTarget()" @report="reportTarget=selectedAlgorithm.id" @edit="edit(selectedAlgorithm.id)"
+        :integration-to="integrationTarget()" @report="reportTarget=selectedAlgorithm.id" @edit="edit(selectedAlgorithm.id,true)"
        @remove="catalogOperations={id:selectedAlgorithm.id,name:selectedAlgorithm.name,mode:'deletion'}"/>
      </div>
     </div>

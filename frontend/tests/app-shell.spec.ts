@@ -963,6 +963,66 @@ test('quality centre coalesces duplicate drilldown and isolates a late source pr
  await expect(page).toHaveURL(/\/projects\/q\/quality/);
 });
 
+test('algorithm create and card edit open one dialog while detail edit keeps its base layer',async({page},info)=>{
+ await assets(page);
+ const algorithm={id:'m0',name:'隔离算法',algorithm_type:'yolo_ultralytics',source_type:'internal',editable:true,
+  trainable:true,industry:'工业',remark:'',version_count:0,successful_training_count:0};
+ await page.route('**/api/**',route=>{
+  const url=new URL(route.request().url()),path=url.pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'}]});
+  if(path==='/api/system/version')return route.fulfill({json:{version:'42.24.614'}});
+  if(path==='/api/v12/projects/p/algorithms')return route.fulfill({json:{ok:true,project_id:'p',items:[algorithm],total:1,page:1,page_size:10,
+   filter_options:{industry:['工业'],algorithm_type:['yolo_ultralytics']}}});
+  if(path==='/api/v12/projects/p/algorithms/m0'){
+   if(url.searchParams.get('basic_only')==='true')return route.fulfill({json:{ok:true,project_id:'p',algorithm}});
+   return route.fulfill({json:{ok:true,project_id:'p',algorithm,items:[],total:0,page:1,page_size:20,versions_deferred:false}});
+  }
+  return route.fulfill({status:404,json:{detail:'unhandled fixture request '+path}});
+ });
+ await page.setViewportSize({width:1440,height:900});
+ await page.goto('/app/#/projects/p/algorithms');
+ await expect(page.locator('.algorithm-card')).toHaveCount(1);
+ const overlays=page.locator('.el-overlay-dialog:visible');
+ const detailDialog=page.locator('.algorithm-detail-dialog:visible');
+ const addDialog=page.getByRole('dialog',{name:'新增算法',exact:true});
+ const editDialog=page.getByRole('dialog',{name:'编辑算法',exact:true});
+ await page.getByRole('button',{name:'新增算法',exact:true}).click();
+ await expect(addDialog).toBeVisible();
+ await expect(overlays).toHaveCount(1);
+ await expect(detailDialog).toHaveCount(0);
+ await page.screenshot({path:info.outputPath('after-algorithm-add-single-dialog-1440x900.png'),animations:'disabled'});
+ await addDialog.getByRole('button',{name:'取消',exact:true}).click();
+ await expect(addDialog).toBeHidden();
+ await expect(overlays).toHaveCount(0);
+ const card=page.locator('.algorithm-card').filter({hasText:'隔离算法'});
+ await card.getByRole('button',{name:'更多操作：隔离算法',exact:true}).click();
+ await page.getByRole('menuitem',{name:'基本编辑',exact:true}).click();
+ await expect(editDialog).toBeVisible();
+ await expect(overlays).toHaveCount(1);
+ await expect(detailDialog).toHaveCount(0);
+ await page.screenshot({path:info.outputPath('after-algorithm-card-edit-single-dialog-1440x900.png'),animations:'disabled'});
+ await editDialog.getByRole('button',{name:'取消',exact:true}).click();
+ await expect(editDialog).toBeHidden();
+ await expect(overlays).toHaveCount(0);
+ await page.locator('.algorithm-title-link').click();
+ const actualDetail=page.getByRole('dialog',{name:'隔离算法',exact:true});
+ await expect(actualDetail).toBeVisible();
+ await actualDetail.getByRole('button',{name:'更多操作：隔离算法',exact:true}).click();
+ await page.getByRole('menuitem',{name:'基本编辑',exact:true}).click();
+ await expect(editDialog).toBeVisible();
+ await expect(actualDetail).toBeVisible();
+ await expect(overlays).toHaveCount(2);
+ await page.screenshot({path:info.outputPath('after-algorithm-detail-edit-two-dialogs-1440x900.png'),animations:'disabled'});
+ await page.keyboard.press('Escape');
+ await expect(editDialog).toBeHidden();
+ await expect(actualDetail).toBeVisible();
+ await expect.poll(()=>page.evaluate(()=>document.body.classList.contains('el-popup-parent--hidden'))).toBe(true);
+ await page.keyboard.press('Escape');
+ await expect(actualDetail).toBeHidden();
+ await expect.poll(()=>page.evaluate(()=>document.body.classList.contains('el-popup-parent--hidden'))).toBe(false);
+});
+
 test('algorithm detail dialog survives interrupted transitions and Esc closes only the top editor',async({page},info)=>{
  await assets(page);
  const algorithm={id:'m0',name:'隔离算法',algorithm_type:'yolo_ultralytics',source_type:'internal',editable:true,
@@ -1021,6 +1081,7 @@ test('algorithm detail dialog survives interrupted transitions and Esc closes on
  const reopenState={reopenDuringLeave};
  await page.waitForTimeout(250);
  await expect(detailDialog).toBeVisible();
+ await expect.poll(()=>page.evaluate(()=>document.body.classList.contains('el-popup-parent--hidden'))).toBe(true);
  await detailDialog.getByRole('button',{name:'更多操作：隔离算法',exact:true}).click();
  await page.getByRole('menuitem',{name:'基本编辑',exact:true}).click();
  await expect(editorDialog).toBeVisible();
@@ -1028,6 +1089,9 @@ test('algorithm detail dialog survives interrupted transitions and Esc closes on
  await expect(detailDialog).toBeVisible();
  await expect(page.locator('.el-overlay-dialog:visible')).toHaveCount(2);
  await expect.poll(()=>page.evaluate(()=>document.body.classList.contains('el-popup-parent--hidden'))).toBe(true);
+ await page.evaluate(()=>{document.body.style.width='321px'});
+ const widthWhileNested=await page.evaluate(()=>document.body.style.width);
+ expect(widthWhileNested).toBe('321px');
  const layerZ=await page.evaluate(()=>{
   const z=selector=>Number(getComputedStyle(document.querySelector(selector)?.closest('.el-overlay')??document.querySelector(selector)??document.body).zIndex)||0;
   return {detail:z('.algorithm-detail-dialog'),editor:z('.algorithm-editor')};
@@ -1038,7 +1102,10 @@ test('algorithm detail dialog survives interrupted transitions and Esc closes on
  await expect(editorDialog).toBeHidden();
  await expect(detailDialog).toBeVisible();
  await expect(page.locator('.el-overlay-dialog:visible')).toHaveCount(1);
+ await page.waitForTimeout(300);
+ await expect(detailDialog).toBeVisible();
  await expect.poll(()=>page.evaluate(()=>document.body.classList.contains('el-popup-parent--hidden'))).toBe(true);
+ expect(await page.evaluate(()=>document.body.style.width)).toBe(widthWhileNested);
  const focusAfterNestedClose=await page.evaluate(()=>{
   const node=document.activeElement;return node instanceof HTMLElement?{tag:node.tagName,label:node.getAttribute('aria-label'),text:(node.textContent||'').trim().slice(0,80),insideDetail:!!node.closest('.algorithm-detail-dialog')}:null;
  });
@@ -1049,6 +1116,7 @@ test('algorithm detail dialog survives interrupted transitions and Esc closes on
  await expect(title).toBeFocused();
  await expect(page.locator('.el-overlay-dialog:visible')).toHaveCount(0);
  await expect.poll(()=>page.evaluate(()=>document.body.classList.contains('el-popup-parent--hidden'))).toBe(false);
+ await expect.poll(()=>page.evaluate(()=>document.body.style.width)).toBe('');
  const events=await page.evaluate(()=>(globalThis as any).__v4LayerEvents);
  writeFileSync(info.outputPath('algorithm-dialog-layer-events.json'),JSON.stringify({reopenState,focusAfterNestedClose,events},null,2));
  await info.attach('algorithm-dialog-layer-events.json',{body:JSON.stringify({reopenState,focusAfterNestedClose,events},null,2),contentType:'application/json'});
