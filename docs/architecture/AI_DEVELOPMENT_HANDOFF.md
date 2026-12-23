@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 U2 续：存储管理“刷新”补齐真实loading且宽度稳定（保持42.24.614）
+
+- **真实缺口**：`StorageManagement.vue` 刷新按钮已有 `Refresh` 图标，但只绑定 `:disabled="busy||loading"`，没有 `:loading`；列表刷新在途只变灰，不呈现按钮内加载态。与刚修AI模型刷新按钮同类。
+- **最小修复**：改 `:icon="Refresh" :loading="loading" :disabled="busy"`（Element Plus loading 自身 disable），loading 时 Refresh 同槽替换为 spinner并呈 `is-loading`；宽度与布局稳定，加载完成后回 enabled。未改存储来源访问/写入/错误/权限契约；仍由 `load()` 单飞防重复。
+- **真实Chrome**：扩展D38 suspend fixture，在成功→503旧读错/陈旧→200恢复之后暂扣下一次 `/api/v61/storage-sources` GET：点击刷新后按钮 is-loading、disabled，加载前/中 boundingBox宽度差≤1px；放行后恢复enabled，读取共4次。用例 **1 passed（3.7s）**；构建通过。证据 `artifacts/test-runs/20261223-v4-u2-storage-refresh-loading/final/`；提交 `92068ab8c`。
+- **边界**：只补该按钮loading视觉/状态；全站其他disabled-only按钮、错误提示/视觉与独立验收未穷举，U2不关闭；未推送/CI未验。
+
 ## 2026-12-23 · V4 U2：AI配置“刷新视觉模型”补齐真实loading且加载宽度稳定（保持42.24.614）
 
 - **真实缺口**：`AiConfiguration.vue` 刷新按钮只有 `:disabled="loadingModels"`、没有 `:loading` 和前置图标；在途期间只是禁用灰态，没有加载反馈，且若仅补 `:loading`，既有无图标按钮会因临时出现 spinner 增加宽度。真实Chrome延迟请求复现了 class 只有 `el-button is-disabled workspace-action-ghost`（无is-loading）。

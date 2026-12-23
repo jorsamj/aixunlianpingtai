@@ -3,6 +3,10 @@
 - 分支：`feature/external-algorithm-publishing`；开工 HEAD `0c484f26018bee21e73653710b7ca5986e06c2f4`；当前有效版本 `42.24.614`（保持本轮返修不重复升版）。
 - 状态说明：`IMPLEMENTED` 仅代码落地；`LOCALLY_VERIFIED` 仅当前隔离定向用例；`VISUAL_NOT_VERIFIED` 尚无独立目视签审；`CI_PENDING/CI_PASS` 必须绑定最终完整 SHA；生产、现场、真实硬件均不作为本轮验证。
 
+## U2 续：存储管理刷新按钮真实loading与宽度稳定（2026-12-23，42.24.614）
+
+- `StorageManagement.vue` 刷新按钮已有Refresh图标，但此前只有disabled无`:loading`；改为`:icon=Refresh :loading=loading :disabled=busy`。暂扣`/api/v61/storage-sources` GET时按钮is-loading+disabled、加载前/中boundingBox宽度差≤1px；放行后恢复enabled，读取共4次。扩展D38用例 **1 passed（3.7s）**；`npm run build --prefix frontend`通过；证据 `artifacts/test-runs/20261223-v4-u2-storage-refresh-loading/final/`；提交 `92068ab8c`。与U2 AI配置刷新loading证据合并，但全站其他disabled-only按钮/视觉仍未穷举。
+
 ## P1-01 质量中心筛选、分页、返回与竞态（2026-12-23，当前版本 42.24.614）
 
 - **结果**：`LOCALLY_VERIFIED`，独立视觉 `VISUAL_NOT_VERIFIED`，CI_NOT_VERIFIED。提交 `fc8b065ac3fd9a55d36d451112a2c13b474c0243`。

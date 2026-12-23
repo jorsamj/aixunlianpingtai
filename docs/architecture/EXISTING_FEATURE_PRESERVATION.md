@@ -1,5 +1,10 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 U2 续：存储管理刷新按钮真实loading与宽度稳定（2026-12-23，保持42.24.614）
+
+- `StorageManagement.vue` 原刷新按钮已有Refresh图标但只绑disabled。现改 `:icon=Refresh :loading=loading :disabled=busy`，在途显示 spinner/is-loading且禁用、宽度稳定，完成后恢复。未改存储来源API/错误/权限/写入。真实Chrome暂扣GET验证宽度差≤1px及状态恢复，D38用例 **1 passed（3.7s）**；证据 `artifacts/test-runs/20261223-v4-u2-storage-refresh-loading/final/`；提交 `92068ab8c`。
+- **尚未核实**：全站其他按钮loading组合及独立视觉；未推送。
+
 ## V4 U2：AI配置刷新按钮真实loading与宽度稳定（2026-12-23，保持42.24.614）
 
 - 原刷新视觉模型按钮只绑定disabled，加载时无loading反馈。现补共享Refresh前置图标并绑定`:loading`，请求中变为Element Plus loading/disabled且宽度稳定，完成后恢复；未改模型API/列表语义/权限。真实Chrome延迟请求检查宽度差≤1px及状态恢复，并继续原D37全流程；用例 **1 passed（5.3s）**；证据 `artifacts/test-runs/20261223-v4-u2-ai-refresh-loading/final3/`；提交 `1c201ffd8`。
