@@ -83,12 +83,14 @@ test('training detail retains previous logs and distinguishes evidence from reco
   await refreshLog.click();
   await expect(refreshLog).toHaveClass(/is-loading/);
   await expect(refreshLog).toBeDisabled();
+  await expect(logs).toHaveAttribute('aria-busy','true');
   const duringLogLoading=await refreshLog.boundingBox();
   expect(beforeLogLoading&&duringLogLoading&&Math.abs(duringLogLoading.width-beforeLogLoading.width)).toBeLessThanOrEqual(1);
   state.logHold=undefined;
   releaseLog();
   await expect(refreshLog).not.toHaveClass(/is-loading/);
   await expect(refreshLog).toBeEnabled();
+  await expect(logs).toHaveAttribute('aria-busy','false');
   await expect(logs.getByRole('alert')).toContainText('日志读取失败');
  await expect(logs.getByRole('alert')).toContainText('以下为上次读取内容');
  await expect(logs.getByText('暂无日志',{exact:true})).toHaveCount(0);
