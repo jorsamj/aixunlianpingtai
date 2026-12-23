@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 U2 续：存储管理“刷新归档配置”补loading/单飞（保持42.24.614）
+
+- **真实缺口**：`StorageManagement.vue`的 `readArtifactStorage` 无loading/单飞，归档配置区按钮 `@click` 原无图标/loading；在途可重复点击，且无按钮反馈。归档区默认隐藏（需点“产物归档”节），测试首次点击时不可见，已修正为先切换到真实归档节。
+- **最小修复**：新增`artifactsLoading` ref；`readArtifactStorage`入口忙时return防重入，终态finally复位（保留错误/身份/abort检查与原API）；按钮补共享Refresh图标、`:loading="artifactsLoading"`。存储源刷新/画面其他section/生命周期/导入API不变。
+- **真实Chrome**：扩展 `app-shell.spec.ts --grep "storage management marks retained sources stale"`：在既有来源刷新/503陈旧/恢复后点击“产物归档”节显示归档区，暂扣下一次`/api/v64/model-artifacts/config` GET并刷新：按钮is-loading/disabled、加载前/中宽度差≤1px；放行恢复enabled，归档读取共2次（含首次挂载）。定向 **1 passed（5.3s）**；构建通过。证据 `artifacts/test-runs/20261223-v4-u2-storage-artifact-refresh-loading/final2/`；提交 `4b5368c2a`。
+- **边界**：只量测归档配置手动刷新；归档配置保存/删除/校验、`readUsage/readArtifactStorage`失败恢复、其它section按钮与独立视觉未验，U2不关闭；未推送/CI未验。
+
 ## 2026-12-23 · V4 U2 续：算力节点总览“刷新节点”改真实spinner/稳定宽度（保持42.24.614）
 
 - **真实缺口**：`ServiceNodesOverview.vue` 的刷新按钮在忙时换文字“读取中…”并disabled，无图标/`is-loading`；且每态文本长度变化会改按钮宽度。虽不是单纯disabled，但非统一真实loading。

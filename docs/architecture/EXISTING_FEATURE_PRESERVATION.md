@@ -1,5 +1,11 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 U2 续：存储管理刷新归档配置loading/单飞（2026-12-23，保持42.24.614）
+
+- `StorageManagement.vue` `readArtifactStorage`原无loading/单飞，按钮无图标/loading；新增`artifactsLoading` guard+finally复位，补共享Refresh图标与`:loading`。不改原API/错误/身份/abort，不改存储源/生命周期/导入界面。
+- **真实Chrome**：切换到产物归档节后暂扣model-artifacts/config GET，验证is-loading/disabled、加载前/中宽度差≤1px、释放恢复enabled，归档读取2次；定向 **1 passed（5.3s）**；构建通过；证据 `artifacts/test-runs/20261223-v4-u2-storage-artifact-refresh-loading/final2/`；提交 `4b5368c2a`。
+- **尚未核实**：归档写/校验、其它section动作与独立视觉；未推送。
+
 ## V4 U2 续：节点总览刷新节点统一真实loading（2026-12-23，保持42.24.614）
 
 - `ServiceNodesOverview.vue`“刷新节点”原忙时换字“读取中…”并disabled，无图标/is-loading及宽度变化。改为固定文字+共享Refresh图标+`:loading="busy"`，完成后恢复；未改节点load/本地filter/返回取消/陈旧提示/节点管理写合同。
