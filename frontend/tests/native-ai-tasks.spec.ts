@@ -122,6 +122,7 @@ test('native AI task list rejects foreign project rows and shows an honest empty
 test('native AI task detail manual progress refresh shows scoped loading',async({page})=>{
  await assets(page);
  let detailReads=0,holdNext=false,detailHeld=false,releaseDetail=()=>{};
+ let detailStatus='AWAITING_CONFIRMATION';
  await page.route('**/api/**',async route=>{
   const {pathname}=new URL(route.request().url());
   if(pathname==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
@@ -130,7 +131,7 @@ test('native AI task detail manual progress refresh shows scoped loading',async(
   if(pathname==='/api/v60/projects/p/annotation-tasks/task-1'){
    detailReads++;
    if(holdNext){holdNext=false;detailHeld=true;await new Promise<void>(resolve=>{releaseDetail=resolve})}
-   return route.fulfill({json:{ok:true,project_id:'p',task:task('task-1',{name:'可手动刷新的任务'})}});
+   return route.fulfill({json:{ok:true,project_id:'p',task:task('task-1',{name:'可手动刷新的任务',status:detailStatus})}});
   }
   if(pathname==='/api/v60/projects/p/annotation-tasks/task-1/candidates')return route.fulfill({json:{ok:true,project_id:'p',task_id:'task-1',items:[],next_cursor:null,total:0,review_revision:1}});
   return route.fulfill({status:404,json:{detail:'unexpected '+pathname}});
@@ -154,4 +155,20 @@ test('native AI task detail manual progress refresh shows scoped loading',async(
  await expect(refresh).toBeEnabled();
  await expect(dialog).toContainText('可手动刷新的任务');
  expect(detailReads).toBe(2);
+ detailStatus='RUNNING';detailHeld=false;
+ holdNext=true;
+ await refresh.click();
+ await expect(refresh).toHaveClass(/is-loading/);
+ await expect.poll(()=>detailHeld).toBe(true);
+ releaseDetail();
+ await expect(refresh).not.toHaveClass(/is-loading/);
+ await expect(refresh).toBeEnabled();
+ await expect.poll(()=>detailReads).toBe(3);
+ detailHeld=false;
+ holdNext=true;
+ await expect.poll(()=>detailHeld,{timeout:5000}).toBe(true);
+ await expect(refresh).not.toHaveClass(/is-loading/);
+ await expect(refresh).toBeEnabled();
+ releaseDetail();
+ await expect.poll(()=>detailReads).toBe(4);
 });
