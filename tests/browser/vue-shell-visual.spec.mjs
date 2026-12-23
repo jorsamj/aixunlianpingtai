@@ -32,11 +32,11 @@ const selectors={
     icon:'nav [aria-label="算法库"] .shell-nav-icon', arrow:'nav [aria-label="质量中心"] .shell-nav-chevron',
     disclosure:'.shell-advanced', advanced:'nav [aria-label="算力与节点"]',
     product:'.shell-demo', footer:'.shell-nav-version', collapse:'.shell-collapse', header:'.app-header',
-    title:'.app-header h1', breadcrumb:'.app-crumb', version:'.app-version', account:'.session-user',
+    title:'.algorithm-library-heading h1', breadcrumb:'.app-crumb', version:'.app-version', account:'.session-user',
     refresh:'button[aria-label="刷新页面"]', logout:'button[aria-label="退出"]',
   },
 };
-selectors['vue-current']=selectors['vue-candidate'];
+selectors['vue-current']={...selectors['vue-candidate'],title:'.app-header h1'};
 
 async function styles(page,source){
   return page.evaluate(mapping=>{

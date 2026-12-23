@@ -931,7 +931,7 @@ async function deleteTask(){
 <template><section class="training-tasks">
   <header class="training-tasks-heading">
    <div>
-    <h2>训练任务</h2>
+    <h1>训练任务</h1>
     <p>查看任务状态、失败原因与恢复入口</p>
    </div>
    <div class="task-page-actions">
@@ -1153,7 +1153,7 @@ async function deleteTask(){
 
 .training-tasks{padding:0}
 .training-tasks-heading{display:flex;align-items:center;justify-content:space-between;gap:var(--ui-space-4);margin-block-end:var(--ui-space-4);flex-wrap:wrap}
-.training-tasks-heading h2{margin:0;font-size:var(--ui-font-heading);line-height:1.3;font-weight:var(--ui-weight-heading)}
+.training-tasks-heading h1{margin:0;font-size:var(--ui-font-heading);line-height:1.3;font-weight:var(--ui-weight-heading)}
 .training-tasks-heading p{margin:4px 0 0;color:var(--ui-text-secondary);font-size:var(--ui-font-secondary);line-height:1.5}
 .detail-toolbar,.detail-section-heading,.detail-actions{display:flex;align-items:center;flex-wrap:wrap;gap:var(--ui-space-2)}
 .detail-toolbar{justify-content:space-between;gap:var(--ui-space-3)}

@@ -55,7 +55,7 @@ async function checkZoom(request, info, zoom) {
         return {left: bounds.left, right: bounds.right, width: bounds.width, top: bounds.top};
       }),
       header: document.querySelector('.app-header')?.getBoundingClientRect().toJSON(),
-      action: document.querySelector('.app-page-actions')?.getBoundingClientRect().toJSON(),
+      action: document.querySelector('.algorithm-library-heading .algorithm-toolbar')?.getBoundingClientRect().toJSON(),
     }));
     expect(geometry.dpr).toBe(zoom);
     expect(Math.abs(geometry.innerWidth - 1280 / zoom)).toBeLessThan(1);

@@ -558,7 +558,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
 <template><section class="algorithm-library" aria-label="算法库卡片管理">
   <header class="algorithm-library-heading">
    <div class="algorithm-library-title">
-    <h2>算法库</h2>
+    <h1>算法库</h1>
     <p>管理算法卡片、版本与训练入口</p>
    </div>
    <div class="algorithm-toolbar">
@@ -823,7 +823,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
 .algorithm-library { padding-block-end:var(--ui-space-6); }
 .algorithm-library-heading{display:flex;align-items:center;justify-content:space-between;gap:var(--ui-space-4);margin-block-end:var(--ui-space-4);flex-wrap:wrap}
 .algorithm-library-title{min-width:0}
-.algorithm-library-title h2{margin:0;font-size:var(--ui-font-heading);line-height:1.3;font-weight:var(--ui-weight-heading)}
+.algorithm-library-title h1{margin:0;font-size:var(--ui-font-heading);line-height:1.3;font-weight:var(--ui-weight-heading)}
 .algorithm-library-title p{margin:4px 0 0;color:var(--ui-text-secondary);font-size:var(--ui-font-secondary);line-height:1.5}
 .algorithm-toolbar { display:flex;flex:none;flex-wrap:wrap;justify-content:flex-end;gap:var(--ui-space-2); }
 .algorithm-toolbar .el-button + .el-button { margin: 0; }

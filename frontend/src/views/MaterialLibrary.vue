@@ -626,7 +626,7 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
  <slot name="notices"/>
  <header v-if="standalone" class="material-library-heading">
   <div class="material-library-title">
-   <h2>素材库</h2>
+   <h1>素材库</h1>
    <p>浏览与标注素材，管理上传、筛选和批量操作</p>
   </div>
   <div class="material-top-actions"><slot name="actions" :refresh="refresh" :loading="reads.busy.materials"/></div>
@@ -914,7 +914,7 @@ defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUplo
 .material-tab-row{display:flex;align-items:flex-end;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:14px 0 10px;padding-bottom:6px;border-bottom:1px solid var(--ui-border-soft)}
 .material-library-heading{display:flex;align-items:center;justify-content:space-between;gap:var(--ui-space-4);margin-block-end:var(--ui-space-4);flex-wrap:wrap}
 .material-library-title{min-width:0}
-.material-library-title h2{margin:0;font-size:var(--ui-font-heading);line-height:1.3;font-weight:var(--ui-weight-heading)}
+.material-library-title h1{margin:0;font-size:var(--ui-font-heading);line-height:1.3;font-weight:var(--ui-weight-heading)}
 .material-library-title p{margin:4px 0 0;color:var(--ui-text-secondary);font-size:var(--ui-font-secondary);line-height:1.5}
 .material-top-actions{display:flex;align-items:center;gap:8px;margin-inline-start:auto;flex-wrap:wrap;flex:0 0 auto}
 .material-top-actions :deep(.el-button){margin:0}
