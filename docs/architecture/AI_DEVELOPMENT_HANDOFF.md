@@ -1,5 +1,10 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 D32 补证：安全确认 Esc关闭零写（保持42.24.614）
+
+- **仅验证**：`native-training-environments`新增D32用例再补 Escape关闭分支，可见→隐藏、0 verify POST、verify按钮enabled；重开后“开始安全校验”仍恰1 POST与真实回执。真实Chrome **1 passed（5.8s）**，证据 `artifacts/test-runs/20261223-v4-d32-mother-confirm/`；无产品改动、不升版。
+- **未核实**：X关闭/焦点恢复/长名窄屏视觉；继续其余独立D/E，不推送/凭据。
+
 ## 2026-12-23 · V4 D30 续：标签表单间距紧凑化（保持42.24.614）
 
 - **实际改动**：`LabelEditor.vue`仅CSS间距：form/fieldset 18→12px，label内部7→5px，两列12px；字号/行为不变。
