@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 D40 续：PT 下载状态增加显式刷新与陈旧快照提示（保持42.24.614）
+
+- **补口**：`PlatformIntegration.vue` 的 PT 权重只读分类此前仅首读，界面没有刷新入口。新增显式“刷新权重状态”按钮（loading 绑定 `reads.busy.weightStatus`）调用既有 `readWeightStatus`；成功记 `weightUpdated` 时间。刷新503保留旧 `weightStatus` 时显示 role=status `.platform-load-stale`：“当前显示上次成功读取的 PT 下载状态（时间）；本次刷新失败，权重状态可能不是最新。”成功重读清错/更新时间并显示新的只读分类；原下载/上传不触发、项目隔离与只读提示不变。
+- **真实Chrome**：扩展 `native-platform-integration.spec.ts` 首条：初始待下载1/pt-a.pt→点击新按钮第一次503旧分类仍在+陈旧提示→200恢复清除提示且待下载1/pt-a.pt仍正确。首条 **1 passed（7.2s）**；完整该spec **3 passed（10.2s）**；构建通过。证据 `artifacts/test-runs/20261223-v4-d40-platform-weight-stale/final/`、`.../full/`；提交 `23e256e3f`。
+- **边界**：同步历史没有刷新入口/陈旧标识，仍未补；不接真实外部平台/无独立视觉；D40不关闭，未推送/CI未验。
+
 ## 2026-12-23 · V4 D33 续：母模型资产/节点清单/安装任务刷新失败也保留陈旧标识（保持42.24.614）
 
 - **补口**：`TrainingEnvironments.vue` 除训练设备探测外，资产/节点清单/安装任务也各自用 `reads.run` 保留旧数据。新增 `assetsUpdated`、`inventoryUpdated`、`installationsUpdated`；`reads.errors.assets&&assets?.items?.length`、`reads.errors.inventory&&inventory.length`、`reads.errors.installations&&installations.length` 分别显示 `.env-stale` role=status（上次成功时间+本次失败+列表可能不是最新）。成功重读清错、更新时间、换新列表；写/安装/取消/权限/校验合同均未改。
