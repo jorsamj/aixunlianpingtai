@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {computed,onMounted,onBeforeUnmount,reactive,ref,shallowRef} from 'vue';
+import {Refresh} from '@element-plus/icons-vue';
 import {getMaterialBatch,type MaterialBatchTask} from '../api/material-batches';
 import {browseError} from '../api/model-browse';
 import type {ProjectLabel} from '../api/label-management';
@@ -33,6 +34,7 @@ const records=shallowRef<RepairTask[]>([]), historyNext=ref(''), historyCursor=r
 const targetBySource=reactive<Record<string,string>>(Object.create(null));
 const sampleSource=ref(''), samples=shallowRef<Samples>(), samplePending=ref(false), sampleError=ref('');
 const error=ref(''), busy=ref(false), unknown=ref(false);
+const manualHistoryRefreshing=ref(false);
 const actorKey=useWorkspace().actorKey;
 const pendingKey='label-audit.pending:'+JSON.stringify([actorKey,props.projectId]);
 try{unknown.value=sessionStorage.getItem(pendingKey)==='1'}catch{error.value='浏览器无法读取待核对的创建记录。'}
@@ -92,6 +94,11 @@ async function readHistory(cursor=''){
   const result=await request<{items:RepairTask[];next_cursor:string|null}>(`${batchBase}?${params}`,{signal:controller.signal,cache:'no-store'});
   records.value=result.items.filter(value=>value.project_id===props.projectId&&isAuditTask(value));
   historyCursor.value=cursor;historyNext.value=result.next_cursor||'';
+}
+async function refreshHistory(){
+  if(manualHistoryRefreshing.value||busy.value)return;
+  manualHistoryRefreshing.value=true;
+  try{await run(()=>readHistory())}finally{manualHistoryRefreshing.value=false}
 }
 async function showTask(value:RepairTask){
   task.value=value;
@@ -201,7 +208,7 @@ onBeforeUnmount(()=>controller.abort());
   <h2>标签完整性</h2>
   <div class="audit-actions">
    <el-button type="primary" :loading="busy" :disabled="unknown||active" @click="start('audit')">运行完整性审计</el-button>
-   <el-button :disabled="busy" @click="run(()=>readHistory())">刷新任务记录</el-button>
+   <el-button :icon="Refresh" :loading="manualHistoryRefreshing" :disabled="busy" @click="refreshHistory">刷新任务记录</el-button>
    <el-button tag="a" :href="legacyLabels">智能质量建议与人工复核</el-button>
   </div>
   <el-alert v-if="error" :title="error" :closable="false" type="error"/>

@@ -244,3 +244,36 @@ test('unresolved label unify refresh only reads and refuses another task identit
  await expect(page.getByText('任务来源及目标标签与原请求不一致',{exact:true})).toBeVisible();await expect(page.getByRole('button',{name:'开始后台统一'})).toBeDisabled();
  await page.getByRole('textbox',{name:'标签统一任务 ID'}).fill('original');await page.getByRole('button',{name:'读取已有任务'}).click();await expect(page.locator('.unify-task')).toContainText('original');expect(posts).toBe(0);
 });
+
+test('label audit manual history refresh shows a scoped loading state',async({page})=>{
+ await assets(page);
+ let historyReads=0,holdNext=false,historyHeld=false,releaseHistory=()=>{};
+ await page.route('**/api/**',async route=>{
+  const path=new URL(route.request().url()).pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'operator'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'工程项目'}]});
+  if(path.endsWith('/label-schema')||path.endsWith('/labels'))return route.fulfill({json:{ok:true,items:initial(),governance:initial()}});
+  if(path==='/api/v62/projects/p/material-batches'){
+   historyReads++;
+   if(holdNext){holdNext=false;historyHeld=true;await new Promise<void>(resolve=>{releaseHistory=resolve})}
+   return route.fulfill({json:{items:[],next_cursor:null}});
+  }
+  return route.fulfill({status:404,json:{detail:'unhandled '+path}});
+ });
+ await page.goto('/app/#/projects/p/labels?tab=audit');
+ await expect(page.getByRole('button',{name:'运行完整性审计',exact:true})).toBeVisible();
+ await expect.poll(()=>historyReads).toBe(1);
+ const refreshHistoryButton=page.getByRole('button',{name:'刷新任务记录',exact:true});
+ const beforeLoading=await refreshHistoryButton.boundingBox();
+ holdNext=true;
+ await refreshHistoryButton.click();
+ await expect(refreshHistoryButton).toHaveClass(/is-loading/);
+ await expect(refreshHistoryButton).toBeDisabled();
+ const duringLoading=await refreshHistoryButton.boundingBox();
+ expect(beforeLoading&&duringLoading&&Math.abs(duringLoading.width-beforeLoading.width)).toBeLessThanOrEqual(1);
+ await expect.poll(()=>historyHeld).toBe(true);
+ releaseHistory();
+ await expect(refreshHistoryButton).not.toHaveClass(/is-loading/);
+ await expect(refreshHistoryButton).toBeEnabled();
+ expect(historyReads).toBe(2);
+});
