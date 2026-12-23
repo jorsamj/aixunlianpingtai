@@ -3,6 +3,11 @@
 - 分支：`feature/external-algorithm-publishing`；开工 HEAD `0c484f26018bee21e73653710b7ca5986e06c2f4`；当前有效版本 `42.24.614`（保持本轮返修不重复升版）。
 - 状态说明：`IMPLEMENTED` 仅代码落地；`LOCALLY_VERIFIED` 仅当前隔离定向用例；`VISUAL_NOT_VERIFIED` 尚无独立目视签审；`CI_PENDING/CI_PASS` 必须绑定最终完整 SHA；生产、现场、真实硬件均不作为本轮验证。
 
+## 清洗失败反馈可发现性（2026-12-24，42.24.614）
+
+- **LOCALLY_VERIFIED**：`NativeCleaning.vue`仅新增既有`.cleaning-result-error`的sticky样式（避让App header），复用同一resultError/resultHasData/retryResult无重复状态/按钮。长列表第2页失败保留旧页+禁用依赖操作原逻辑不变；错误/重试在原分页viewport可见（bbox/toBeInViewport/scrollY>200）。
+- 真实Chrome目标用例 **1 passed4.0s**；native-cleaning全套 **4 passed11.5s**；build通过。连续1440×900图 before/stale/recovered在`artifacts/test-runs/20261224-v4-cleaning-sticky-failure/run1/...`；提交`6c274d926`。独立目视/缩放/审计tab其他error未新增。
+
 ## P2-01：标签统一错误/在途状态区分（2026-12-24，42.24.614）
 
 - **LOCALLY_VERIFIED**：`LabelUnify.vue` split creating/recovering/cancelling；persistent unify_pending仍先写再POST；creating仅主按钮loading/提交中反馈、隐藏恢复warning/读取；503或abort等未知才显示待核；recovering时info状态+输入disabled+仅读取按钮loading、主不loading；409清pending/可重试；cancel单独cancelling。原start/identity/preview/actor/回执合同不改。

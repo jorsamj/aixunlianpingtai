@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-24 · V4 清洗失败可发现性：长列表翻页失败时原结果错误块吸顶（42.24.614）
+
+- **复现/问题**：`NativeCleaning.vue`原`.cleaning-result-error`在复核表格上方；20行/页长列表滚到分页点击第2页失败后，错误/重试已留在视口外。用户需要回到上方才能知道失败或重试。现有`resultError`、`resultHasDataForTask`、`resultRequest`、`resultData`、`retryResult`与generation/旧结果暂停合同已由P1-02建立，不改请求逻辑。
+- **最小修复**：仅1条scoped样式把既有`.cleaning-result-error`变sticky，`top:calc(var(--ui-shell-header,52px) + var(--ui-space-2,8px))`、z-index3、稳定背景/边框/阴影/内边距，仍在原DOM同一处且复用同一错误、旧结果说明和`retryResult`按钮（无第二状态/重复按钮）。原第2页失败保留第1页旧结果、选择/keep/preflight暂停、0非GET均由原逻辑保持。
+- **真实Chrome（1440×900）**：扩展原具名用例`清洗复核结果按实际请求身份重试，旧页失败时暂停依赖结果的操作`，真实20行第一页→选已选照片→预检可用→滚到分页scrollY>200并截“翻页前”→实际点2页503→错误面板bbox在0..900内且`重试读取第 2 页`toBeInViewport、仍scroll>200→旧页选行保留/动作disabled→同identity重试恢复2页截图。连续改后图在`artifacts/test-runs/20261224-v4-cleaning-sticky-failure/run1/native-cleaning-清洗复核结果按实际请求身份重试，旧页失败时暂停依赖结果的操作/`：`after-cleaning-long-list-before-page2-1440x900.png`(68,984B)、`after-cleaning-stale-page2-1440x900.png`(77,741B)、`after-cleaning-page2-recovered-1440x900.png`(68,861B)，均1440×900（另first-fail图同目录）。改前对应旧证据：P1-02/GPT失败截图本轮未附新路径，以原test失败时错误上方/目前新增几何断言作为前后差异。目标用例 **1 passed4.0s**；整套`native-cleaning.spec.mjs` **4 passed11.5s**；`npm run build --prefix frontend`通过；提交`6c274d926`。
+- **边界**：长列表第2页失败/恢复的可见性经真实滚动与bbox验证；未独立目视、真实125/150；未改标注质量审计tab其他错误（它自有auditError重试）；未被要求新增同一test的失败trace，仅连续截图/真实滚动。P2-01也移除本文件原先3处disabled绕过点击，目标与整套回归均通过。
+
 ## 2026-12-24 · V4 P2-01：标签统一创建中/未知回执/读取原任务状态反馈分离（42.24.614）
 
 - **GPT独立证据/根因**：`artifacts/test-runs/review-c90dd1c40-interactions.json`已确认正常鼠标双击只1 POST、503后刷新无重放；但慢POST期间同时显示“创建结果待核对”警告且主按钮+读取已有任务两处loading。根因`LabelUnify.vue`单一`busy`同时驱动start/recover/cancel且模板`busy`给两按钮loading、`pending&&`永远显警告；`pending`来自route.query又是刷新恢复保护，不能推迟写。

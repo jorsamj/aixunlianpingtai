@@ -1,5 +1,10 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 清洗长列表翻页失败可发现性（2026-12-24，保持42.24.614）
+
+- **发现差异**：清洗复核20行/页长表滚到分页后第2页读取503，原resultError/旧结果提示/retryResult位于表格上方视口外。现仅将同错误块样式设为sticky（top=App header+间距，z-index3、背景/边框/阴影），仍单DOM同状态，旧页结果、选择/暂停动作、identity/retry与零写请求合同不变。
+- **真实Chrome**：原具名用例扩展验证scrollY>200时真实点第2页后error panel bbox完全在900px视口内、retry按钮toBeInViewport、第1页旧行保留且操作disabled；同identity重试回到第2页。before/stale/recovered三张1440×900连续截图在`artifacts/test-runs/20261224-v4-cleaning-sticky-failure/run1/...`；1 passed4.0s+整套4 passed11.5s；build通过；提交`6c274d926`。未独立目视/真实125/150；审计tab另错误区域未新增。
+
 ## V4 P2-01：标签统一在途/未知/读取原任务状态反馈（2026-12-24，保持42.24.614）
 
 - **发现差异**：单busy让开始统一与读取已有任务同时loading，initial pending导致慢POST时提前显示待核warning。现拆creating/recovering/cancelling，保留unify_pending先持久化与原identity/start恢复/CAS/actor；主按钮仅creating loading，待核区仅pending且非creating；未知503/断网回待核，recovering读原任务只读按钮loading+info+input disabled，409清pending可重试；已受理active/取消cancelling各自反馈。
