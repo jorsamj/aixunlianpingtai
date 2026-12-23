@@ -331,3 +331,37 @@ test('label audit manual history refresh shows a scoped loading state',async({pa
  await expect(auditPanel).toContainText('完整性审计 · 处理中');
  expect(taskReads).toBe(1);
 });
+
+test('label audit sample loading is reflected in panel aria-busy',async({page})=>{
+ await assets(page);
+ let sampleHeld=false,samplesReads=0;
+ let releaseSample=()=>{};
+ const auditTask={task_id:'audit-task',id:'audit-task',project_id:'p',operation:'AUDIT_LABEL_INTEGRITY',status:'SUCCEEDED',processed:1,total:1,succeeded:1,failed:0};
+ await page.route('**/api/**',async route=>{
+  const path=new URL(route.request().url()).pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'operator'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'工程项目'}]});
+  if(path.endsWith('/label-schema')||path.endsWith('/labels'))return route.fulfill({json:{ok:true,items:initial(),governance:initial()}});
+  if(path==='/api/v62/projects/p/material-batches')return route.fulfill({json:{items:[auditTask],next_cursor:null}});
+  if(path==='/api/v54/projects/p/labels/integrity/audits/audit-task/issues')return route.fulfill({json:{summary:{scanned_images:2,affected_images:1,issue_count:1},groups:[{label_code:'old-label',issue_type:'ORPHAN_LABEL',image_count:1,box_count:2}],repair_defaults:{}}});
+  if(path==='/api/v54/projects/p/labels/integrity/audits/audit-task/samples'){
+   samplesReads++;
+   sampleHeld=true;
+   await new Promise<void>(resolve=>{releaseSample=resolve});
+   return route.fulfill({json:{items:[],next_cursor:null,candidate_count:1}});
+  }
+  return route.fulfill({status:404,json:{detail:'unhandled '+path}});
+ });
+ await page.goto('/app/#/projects/p/labels?tab=audit');
+ const panel=page.getByRole('region',{name:'标签审计与修复',exact:true});
+ await expect(panel).toContainText('完整性审计');
+ await expect(panel).toContainText('old-label');
+ await expect(panel).toHaveAttribute('aria-busy','false');
+ await panel.getByRole('button',{name:'查看样例',exact:true}).click();
+ await expect.poll(()=>sampleHeld).toBe(true);
+ await expect(panel).toHaveAttribute('aria-busy','true');
+ releaseSample();
+ await expect(panel).toHaveAttribute('aria-busy','false');
+ await expect(page.getByRole('dialog',{name:'历史样例 · old-label',exact:true})).toBeVisible();
+ expect(samplesReads).toBe(1);
+});
