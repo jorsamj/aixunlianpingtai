@@ -669,7 +669,7 @@ test('storage rescan separates configuration, differences, mapping and applicati
  await page.screenshot({path:info.outputPath('storage-rescan-mapping-application-1440x900.png'),animations:'disabled'});
 });
 
-for(const readback of ['RUNNING','AWAITING_CONFIRMATION','REJECTED','SUCCEEDED_NO_COUNT'] as const){
+for(const readback of ['RUNNING','AWAITING_CONFIRMATION','REJECTED','SUCCEEDED_NO_COUNT','PARTIAL_SUCCESS_NO_COUNT'] as const){
 test(`storage import lost confirm response keeps original task pending verification and readback ${readback} decides resubmission`,async({page})=>{
  await page.route('**/app/**',route=>{
   const name=new URL(route.request().url()).pathname.slice('/app/'.length)||'index.html';
@@ -694,6 +694,7 @@ test(`storage import lost confirm response keeps original task pending verificat
    confirms++;
    if(readback==='REJECTED'&&confirms===1)return route.fulfill({status:409,json:{detail:'外部类别映射已过期，请重新映射后再确认'}});
    if(readback==='SUCCEEDED_NO_COUNT'){taskState='SUCCEEDED';return route.fulfill({status:202,json:task('task-lost-1',taskState)})}
+   if(readback==='PARTIAL_SUCCESS_NO_COUNT'){taskState='PARTIAL_SUCCESS';return route.fulfill({status:202,json:task('task-lost-1',taskState)})}
    taskState=readback==='REJECTED'?'RUNNING':readback;
    if(readback==='REJECTED')return route.fulfill({status:202,json:task('task-lost-1',taskState)});
    return route.abort('failed');
@@ -716,8 +717,8 @@ test(`storage import lost confirm response keeps original task pending verificat
  const confirmButton=dialog.getByRole('button',{name:'确认建立索引',exact:true});
  await expect(confirmButton).toBeEnabled();
  await confirmButton.click();
- if(readback==='SUCCEEDED_NO_COUNT'){
-  await expect(dialog.getByText('已完成',{exact:true})).toBeVisible();
+ if(readback==='SUCCEEDED_NO_COUNT'||readback==='PARTIAL_SUCCESS_NO_COUNT'){
+  await expect(dialog.getByText(readback==='SUCCEEDED_NO_COUNT'?'已完成':'部分完成',{exact:true})).toBeVisible();
   await expect(dialog.getByText('导入任务已结束；服务端未提供导入数量，请从素材列表核对实际结果。',{exact:true})).toBeVisible();
   await expect(dialog.getByText(/素材索引已建立：0 条/)).toHaveCount(0);
   await expect(dialog.getByRole('button',{name:'确认建立索引',exact:true})).toHaveCount(0);
