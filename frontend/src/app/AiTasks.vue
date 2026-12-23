@@ -291,7 +291,7 @@ onMounted(async()=>{
  if(id)await openTaskById(id);
 });
 </script>
-<template><section class="ai-tasks" aria-label="AI 标注任务">
+<template><section class="ai-tasks" aria-label="AI 标注任务" :aria-busy="reads.busy.tasks">
  <nav class="ai-task-tabs" role="tablist" aria-label="自动标注及清洗业务">
   <button type="button" role="tab" aria-selected="true">AI 标注任务</button>
   <button type="button" role="tab" aria-selected="false" @click="router.push(cleaningTarget)">自动清洗任务</button>

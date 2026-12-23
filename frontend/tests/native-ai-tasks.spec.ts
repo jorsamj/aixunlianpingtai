@@ -110,12 +110,14 @@ test('native AI task list rejects foreign project rows and shows an honest empty
   await refreshTasks.click();
   await expect(refreshTasks).toHaveClass(/is-loading/);
   await expect(refreshTasks).toBeDisabled();
+  await expect(page.getByRole('region',{name:'AI 标注任务',exact:true})).toHaveAttribute('aria-busy','true');
   const duringLoading=await refreshTasks.boundingBox();
   expect(beforeLoading&&duringLoading&&Math.abs(duringLoading.width-beforeLoading.width)).toBeLessThanOrEqual(1);
   holdNext=false;
   releaseHeld();
   await expect(refreshTasks).not.toHaveClass(/is-loading/);
   await expect(refreshTasks).toBeEnabled();
+  await expect(page.getByRole('region',{name:'AI 标注任务',exact:true})).toHaveAttribute('aria-busy','false');
  await expect(page.getByText('当前条件下没有 AI 标注任务',{exact:true})).toBeVisible();
 });
 
