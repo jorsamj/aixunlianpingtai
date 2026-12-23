@@ -1,6 +1,7 @@
 import {test,expect,type Page} from '@playwright/test';
 import {uxSample} from './ux-sample-evidence';
 import {resolve} from 'node:path';
+import {writeFileSync} from 'node:fs';
 async function assets(page:Page){
  await page.route('**/app/**',route=>{
   const name=new URL(route.request().url()).pathname.slice('/app/'.length)||'index.html';
@@ -1049,6 +1050,7 @@ test('algorithm detail dialog survives interrupted transitions and Esc closes on
  await expect(page.locator('.el-overlay-dialog:visible')).toHaveCount(0);
  await expect.poll(()=>page.evaluate(()=>document.body.classList.contains('el-popup-parent--hidden'))).toBe(false);
  const events=await page.evaluate(()=>(globalThis as any).__v4LayerEvents);
+ writeFileSync(info.outputPath('algorithm-dialog-layer-events.json'),JSON.stringify({reopenState,focusAfterNestedClose,events},null,2));
  await info.attach('algorithm-dialog-layer-events.json',{body:JSON.stringify({reopenState,focusAfterNestedClose,events},null,2),contentType:'application/json'});
  expect(events.some((event:any)=>event.type==='animationstart'&&event.name==='dialog-fade-in'&&event.duration==='0.2s')).toBe(true);
  expect(events.some((event:any)=>event.type==='animationstart'&&event.name==='dialog-fade-out'&&event.duration==='0.14s')).toBe(true);
