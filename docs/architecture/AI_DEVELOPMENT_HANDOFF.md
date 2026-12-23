@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 P1-03 返修：训练任务表可读列/阶段中文/紧凑ETA（保持42.24.614）
+
+- **实际修复**：`TrainingTasks.vue` 增加 compactTable(media≤1500) 与 narrowTable阈值640→1100；1440隐藏类型/优先级/运行设备/创建时间（宽屏恢复，详情仍全部可查），≤1100还隐藏任务ID并有滑动提示。进度列新增rowPhase，training→模型训练、final_validation→最终验证；ETA单元格用etaCell缩为待估算/不适用/约分钟，完整原因在title。
+- **真实Chrome**：新用例 `training-tasks-native.spec.ts --grep "training task table keeps progress"` **1 passed（4.9s）**，混合四状态行；1440表头无溢出(≤1px)、预计剩余右边界在操作列左前、40% · 模型训练、约7分 title全。1024/853 CSS宽度有scroll提示，滚到右ETA可见；1920恢复原全部字段。既有overview三视口4状态回归1 passed（9.2s）；npm build通过。截图/输出 `artifacts/test-runs/20261223-v4-p1-training-table/`。
+- **边界**：1024/853为视口模拟不是Chrome真实zoom；125/150%真实zoom与视觉待续，不宣称已验。保持42.24.614不升版；下一步P1-04筛选状态一致性→U5；不尝试推送/凭据。
+
 ## 2026-12-23 · V4 P1-02 返修：dialog内层/抽屉动效变量实际接入（保持42.24.614）
 
 - **实际修复**：`workspace-controls.css`在已有外层dialog基础上补 `.dialog-fade-enter/leave-active .el-overlay-dialog` animation-duration/timing、`.el-drawer-fade-enter/leave-active .el-drawer` transition-duration/timing；reduced-motion列表补 `.el-overlay-dialog`、`.el-drawer-fade-*`纳入。使用现有一进200ms/一出140ms token，不改业务与焦点自身逻辑。

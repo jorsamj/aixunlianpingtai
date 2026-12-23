@@ -1,5 +1,12 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 P1-03 返修：训练任务表 1440 可读列、阶段中文与紧凑 ETA（2026-12-23，保持42.24.614）
+
+- **保持一致**：任务列表仍使用原 API/对象、状态/进度/耗时口径、分页、详情与恢复/停止/批量/权限合同；原有字段未删，在宽屏继续显示，较窄 width 在单元格 title 或任务详情/技术诊断可查。
+- **发现差异并修正**：1440 宽时全部列总宽约1443px，固定操作列覆盖右端 ETA/创建时间；`training-tasks-native`新用例在真实Chrome 1440×900验证：表头只保留 状态/进度阶段/任务ID/耗时/预计剩余/操作，辅助 类型/优先级/运行设备/创建时间 由 compactTable 条件隐藏，总宽适配且 `scrollWidth-clientWidth<=1`，ETA header right≤操作列left。进度阶段改用新 `rowPhase`（不借用详情的全局 recovery），training显示“模型训练”、final_validation显示“最终验证”；ETA cell 精简为“待估算/不适用/约7分”，完整原因和“服务端训练 ETA”仍在 title。≤1100 CSS宽度隐藏任务ID并显示横向滑动提示；1920宽恢复所有字段。
+- **验证**：真实Chrome `training-tasks-native.spec.ts --grep "training task table keeps progress"` **1 passed（4.9s）**，混合RUNNING/WAITING_RESOURCE/FAILED/SUCCEEDED四行；1440无水平溢出、进度40%·模型训练且不含`· training`、预计剩余约7分标题完整、1024/853（CSS宽度）出现滑动提示且滚到right后ETA进入视口；1920原字段齐全。原 overview 3视口×4状态用例 **1 passed（9.2s）**；截图为 `training-task-table-compact-1440x900.png`，档案 `artifacts/test-runs/20261223-v4-p1-training-table/`。`npm run build --prefix frontend`通过。
+- **尚未核实**：本轮为 CSS viewport 宽度模拟而非真实浏览器zoom；真实125%/150% Chrome缩放及独立视觉仍待，未声称匹配。未触碰远端。
+
 ## V4 P1-02 返修：Element Plus 弹层内层动画与 reduced-motion 实际覆盖（2026-12-23，保持42.24.614）
 
 - **保持一致**：不改 dialog/drawer 的遮罩、焦点、关闭回调、路由/草稿保护、业务提交状态；只在既有动画节点上覆盖时长/缓动。
