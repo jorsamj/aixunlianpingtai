@@ -217,7 +217,7 @@ const accountProvider=computed(()=>{
   return provider==='local'?'本地账号':provider==='changlian'?'畅联云账号':'已登录';
 });
 const singleProject=computed(()=>!store.checking&&!store.invalidated&&!accessUnavailable.value&&store.projects.length===1&&store.projects[0].id===projectId.value?store.projects[0]:null);
-const pageOwnsTitle=computed(()=>['algorithms','training-tasks','materials','video-tasks'].includes(String(route.name)));
+const pageOwnsTitle=computed(()=>['algorithms','training-tasks','materials','video-tasks','labels'].includes(String(route.name)));
 watch(()=>route.path,()=>{
  if(menus.slice(3).some(group=>group.pages.some(([,page])=>activePage(page))))advanced.value=true;
 },{immediate:true});

@@ -10,9 +10,9 @@ async function assets(page:Page){
  });
 }
 const initial=()=>[
- {class_id:0,code:'person',display_name:'人员',color:'#525252',hotkey:'1',aliases:[],affected_images:4,usage_boxes:6},
- {class_id:1,code:'worker',display_name:'作业人员',color:'#737373',hotkey:'2',aliases:[],affected_images:3,usage_boxes:3},
- {class_id:2,code:'human',display_name:'人员统一',color:'#404040',hotkey:'3',aliases:[],affected_images:0,usage_boxes:0},
+ {class_id:0,code:'person',display_name:'人员',color:'#525252',hotkey:'1',aliases:[],affected_images:4,usage_images:4,scope_images:0,usage_boxes:6},
+ {class_id:1,code:'worker',display_name:'作业人员',color:'#737373',hotkey:'2',aliases:[],affected_images:3,usage_images:3,scope_images:0,usage_boxes:3},
+ {class_id:2,code:'human',display_name:'人员统一',color:'#404040',hotkey:'3',aliases:[],affected_images:0,usage_images:0,scope_images:0,usage_boxes:0},
 ];
 
 test('label catalog preserves metadata, reference rejection and confirmed writes at desktop sizes',async({page},testInfo)=>{
@@ -23,11 +23,11 @@ test('label catalog preserves metadata, reference rejection and confirmed writes
   if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,provider:'local',user:{username:'operator'}}});
   if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'工程项目'}]});
   if(path.endsWith('/label-schema')){usageReads++;return route.fulfill({json:{ok:true,items:rows,governance:rows}})}
-  if(path.endsWith('/labels')&&method==='GET')return route.fulfill({json:{ok:true,items:rows.map(({affected_images,usage_boxes,...row})=>row),governance:rows}});
+  if(path.endsWith('/labels')&&method==='GET')return route.fulfill({json:{ok:true,items:rows.map(({affected_images,usage_images,scope_images,usage_boxes,...row})=>row),governance:rows}});
   if(path.endsWith('/labels')&&method==='POST'){
    const body=route.request().postDataJSON();
    if(body.label==='conflict')return route.fulfill({status:409,json:{detail:'标签编码已存在，请更换编码'}});
-   writes++;rows.push({class_id:rows.length,code:body.label,display_name:body.display_name,color:body.color||'#111111',hotkey:'4',aliases:body.aliases,affected_images:0,usage_boxes:0});
+   writes++;rows.push({class_id:rows.length,code:body.label,display_name:body.display_name,color:body.color||'#111111',hotkey:'4',aliases:body.aliases,affected_images:0,usage_images:0,scope_images:0,usage_boxes:0});
    return route.fulfill({json:{ok:true}});
   }
   if(/\/labels\/\d+$/.test(path)){
@@ -44,6 +44,12 @@ test('label catalog preserves metadata, reference rejection and confirmed writes
  await page.goto(`/app/#/projects/p/labels?returnTo=${encodeURIComponent(returnTo)}`);
  await expect(page.getByRole('button',{name:'返回旧版工作区',exact:true})).toBeVisible();
  await expect(page.getByText('人员',{exact:true})).toBeVisible();expect(usageReads).toBe(0);
+ await expect(page.getByRole('heading',{name:'标签管理',exact:true})).toHaveCount(1);
+ await expect(page.locator('.labels-heading').getByRole('button',{name:'新增标签',exact:true})).toBeVisible();
+ await expect(page.locator('#workspace-page-actions .el-button')).toHaveCount(0);
+ const refresh=page.getByRole('button',{name:'刷新标签',exact:true});
+ await expect(refresh).toHaveAttribute('title','刷新当前项目标签目录');
+ await expect(refresh.locator('.el-icon svg')).toBeVisible();
  for(const [width,height] of [[1280,720],[1366,768],[1440,900],[1920,1080],[2560,1440]]){
   await page.setViewportSize({width,height});
   await expect(page.getByRole('button',{name:'新增标签',exact:true})).toBeInViewport();
@@ -54,6 +60,10 @@ test('label catalog preserves metadata, reference rejection and confirmed writes
  await expect(page.getByRole('row').filter({hasText:'人员统一'})).toContainText('未使用');
  await expect(page.getByRole('row').filter({hasText:'作业人员'})).toContainText('使用中');
  await expect(page.getByRole('row').filter({hasText:'作业人员'})).toContainText('3 / 3');
+ const editButton=page.getByRole('row').filter({hasText:'作业人员'}).getByRole('button',{name:'编辑',exact:true});
+ const deleteButton=page.getByRole('row').filter({hasText:'作业人员'}).getByRole('button',{name:'删除',exact:true});
+ const editBox=await editButton.boundingBox(),deleteBox=await deleteButton.boundingBox();
+ expect(editBox&&deleteBox&&deleteBox.x-(editBox.x+editBox.width)).toBeGreaterThanOrEqual(7);
  await page.getByRole('button',{name:'新增标签',exact:true}).click();
  await expect(page.getByRole('dialog')).toBeVisible();
  await uxSample(page,'label-edit-dialog');
@@ -85,7 +95,7 @@ test('label catalog preserves metadata, reference rejection and confirmed writes
  for(const count of [80,300]){
   rows=[...initial(),...Array.from({length:count-3},(_,i)=>({
    class_id:i+3,code:`line_${i+3}`,display_name:i===count-4?longName:`输送线区域 ${i+3}`,
-   color:'#404040',hotkey:'',aliases:[],affected_images:0,usage_boxes:0,
+   color:'#404040',hotkey:'',aliases:[],affected_images:0,usage_images:0,scope_images:0,usage_boxes:0,
   }))];
   await page.setViewportSize({width:1280,height:720});
   await page.getByRole('button',{name:'刷新标签',exact:true}).click();
@@ -98,6 +108,72 @@ test('label catalog preserves metadata, reference rejection and confirmed writes
   expect(await fullName.evaluate(element=>getComputedStyle(element).whiteSpace)).toBe('nowrap');
   await page.screenshot({path:testInfo.outputPath(`labels-${count}-1280x720.png`),animations:'disabled'});
  }
+});
+
+test('label usage evidence is incomplete until all four reference counts are present',async({page},info)=>{
+ await assets(page);
+ const rows=[
+  {class_id:10,code:'all_missing',display_name:'全部缺失',aliases:[]},
+  {class_id:11,code:'empty_missing',display_name:'两项缺失',aliases:[],affected_images:0,usage_boxes:0},
+  {class_id:12,code:'scope_missing',display_name:'范围缺失',aliases:[],usage_images:0,usage_boxes:0,affected_images:0},
+  {class_id:13,code:'positive',display_name:'正式框引用',aliases:[],usage_images:2,usage_boxes:3,scope_images:2,affected_images:2},
+  {class_id:14,code:'scope_only',display_name:'仅范围引用',aliases:[],usage_images:0,usage_boxes:0,scope_images:2,affected_images:2},
+  {class_id:15,code:'complete_zero',display_name:'完整零引用',aliases:[],usage_images:0,usage_boxes:0,scope_images:0,affected_images:0},
+  {class_id:16,code:'partial_positive',display_name:'部分正向引用',aliases:[],usage_boxes:2},
+ ];
+ const retired={class_id:99,code:'retired_label',display_name:'历史停用标签',aliases:[],status:'inactive',active:false};
+ let schemaReads=0,failSchema=false;
+ await page.route('**/api/**',route=>{
+  const path=new URL(route.request().url()).pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,provider:'local',user:{username:'operator'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'工程项目'}]});
+  if(path.endsWith('/label-schema')){
+   schemaReads++;
+   if(failSchema)return route.fulfill({status:503,json:{detail:'引用统计隔离失败'}});
+   return route.fulfill({json:{ok:true,items:rows,governance:[...rows,retired]}});
+  }
+  if(path.endsWith('/labels')&&route.request().method()==='GET'){
+   const stripped=rows.map(({affected_images,usage_images,scope_images,usage_boxes,...row})=>row);
+   return route.fulfill({json:{ok:true,items:stripped,governance:[...stripped,retired]}});
+  }
+  return route.fulfill({status:404,json:{detail:'unexpected fixture request'}});
+ });
+ await page.goto('/app/#/projects/p/labels');
+ const row=label=>page.getByRole('row').filter({hasText:label}).first();
+ const usageSummary=page.locator('.label-summary > div').filter({hasText:'引用统计'}).locator('dd');
+ await expect(page.getByText('1 个历史停用标签保留原类别 ID',{exact:true})).toBeVisible();
+ await expect(row('全部缺失')).toContainText('引用未读取');
+ await expect(page.getByText('历史停用标签',{exact:true})).toHaveCount(0);
+ failSchema=true;
+ await page.getByRole('button',{name:'读取引用统计',exact:true}).click();
+ await expect(page.getByRole('alert').filter({hasText:'引用统计隔离失败'})).toContainText('引用统计读取失败；当前不能根据缺失数据判断标签未被引用。');
+ await expect(usageSummary).toHaveText('读取失败');
+ await expect(row('全部缺失')).toContainText('引用读取失败');
+ await expect(row('全部缺失').locator('td').nth(5)).toHaveText('— / —');
+ failSchema=false;
+ await page.getByRole('button',{name:'读取引用统计',exact:true}).click();
+ await expect(page.getByRole('alert').filter({hasText:'引用统计隔离失败'})).toHaveCount(0);
+ await expect(usageSummary).toHaveText('已读取');
+ await expect(row('全部缺失')).toContainText('引用数据不完整');
+ await expect(row('两项缺失')).toContainText('引用数据不完整');
+ await expect(row('范围缺失')).toContainText('引用数据不完整');
+ await expect(row('正式框引用')).toContainText('使用中');
+ await expect(row('仅范围引用')).toContainText('使用中');
+ await expect(row('完整零引用')).toContainText('未使用');
+ await expect(row('部分正向引用')).toContainText('使用中');
+ await expect(row('完整零引用').locator('.label-usage')).toHaveClass(/usage-idle/);
+ await expect(row('仅范围引用').locator('.label-usage')).toHaveClass(/usage-active/);
+ await expect(row('全部缺失').locator('.label-usage')).toHaveClass(/usage-unknown/);
+ await expect(row('正式框引用').locator('td').nth(5)).toHaveText('2 / 3');
+ await expect(row('仅范围引用').locator('td').nth(5)).toHaveText('2 / 0');
+ await expect(row('完整零引用').locator('td').nth(5)).toHaveText('0 / 0');
+ await expect(row('部分正向引用').locator('td').nth(5)).toContainText('— / 2');
+ await expect(row('仅范围引用').locator('td').nth(5).locator('span')).toHaveAttribute('title',/范围引用图片 2/);
+ await expect(row('全部缺失').locator('.label-usage')).toHaveAttribute('title',/缺少部分引用统计/);
+ await expect(row('全部缺失').locator('td').nth(5).locator('span')).toHaveAttribute('title',/缺失或无效项不按 0 处理/);
+ expect(await row('完整零引用').locator('td').nth(5).locator('span').getAttribute('title')).not.toContain('缺失');
+ await page.screenshot({path:info.outputPath('label-usage-evidence-1280x720.png'),animations:'disabled'});
+ expect(schemaReads).toBe(2);
 });
 
 test('label unification keeps exact sources, original task logs, task recovery and cancel truth',async({page},testInfo)=>{
