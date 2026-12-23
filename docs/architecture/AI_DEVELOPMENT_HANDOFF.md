@@ -1,5 +1,13 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 P1-01 续：算法弹窗层级按真实进入来源区分（保持42.24.614）
+
+- **独立复现/根因**：`0492b064b`使详情dialog条件包含`activeLayer==='algorithm-editor'`，而`activeLayer`在`editing`时优先返回editor。Top“新增算法”及卡片“更多→基本编辑”都把editing设真，导致无对象的“未命名算法”详情也被打开，与编辑器形成两层；详情进入编辑才应该保留底详情。GPT改前1440×900图：`artifacts/test-runs/review-5987879-add.png`。
+- **最小修复**：`Algorithms.vue`新增`editingFromDetail`，`edit(id='',fromDetail=false)`按调用来源设置；卡片`@edit="edit(algorithm.id)"`/top新增保持false，只有详情内`@edit="edit(selectedAlgorithm.id,true)"`为true。详情dialog `:model-value="activeLayer==='algorithm'||(activeLayer==='algorithm-editor'&&editingFromDetail)"`；不再按`selectedAlgorithm`是否存在来猜（否则已选算法下卡片编辑仍误开详情）。保存/取消/焦点/返回/版本/删除/外部发布未改；编辑器仍用原`v-model=editing`保持原生命周期。
+- **真实Chrome新增**：`algorithm create and card edit open one dialog while detail edit keeps its base layer` **1 passed（6.3s）**：1440×900下top新增只1个`新增算法` visible overlay、无`.algorithm-detail-dialog:visible`；取消后卡片更多→基本编辑只1个`编辑算法`、无详情；取消后连接卡片标题→详情内更多→基本编辑则有2层，Esc只关编辑器详情仍可见且body锁保留，再Esc全清且锁清除。改后图：`artifacts/test-runs/20261223-v4-p1-01-algorithm-dialog-layer/new/.../after-algorithm-add-single-dialog-1440x900.png`、`after-algorithm-card-edit-single-dialog-1440x900.png`、`after-algorithm-detail-edit-two-dialogs-1440x900.png`（均1440×900）。回归：原U3 interrupted-transition/nested **1 passed（8.6s）**，原canonical card CRUD **1 passed（11.2s）**；`npm run build --prefix frontend`通过。提交 `826a3a176`。
+- **App 240ms 清锁复核**：实际阅读`App.vue releaseStaleModalLock`：animation/transition结束(仅overlay/drawer内部)会重置单个240ms timer；到期先查任何可见`.el-overlay`(display非none、visibility非hidden、client rects>0)，若仍存在直接return；仅在无overlay时才remove隐藏class/width。因此未观察到误清另一仍在显示弹层的锁；本轮未扩大或改App全局DOM兜底。U3暂时性用例追加：反向重开后等250ms仍body-hidden；detail+editor时注入`body.style.width='321px'`模拟另一holder原宽，Esc只关editor后等300ms仍body-hidden且width保持321px，最后全关body-hidden清除且width清空。定向 **1 passed（8.6s）**。
+- **边界**：未独立目视/真实125/150缩放；未对所有非Element Plus portal（例如其他自绘遮罩）的body锁做全站验证；U3/U5真实场景抽屉、U2业务主按钮、B1/B2/B3待按新优先级继续，E41整体仍VISUAL_NOT_VERIFIED。
+
 ## 2026-12-23 · V4 P1-02 续：自动清洗复核结果请求身份/精确失败页重试（保持42.24.614）
 
 - **独立复现与根因**：原`resultQuery`同时承担“最后成功”和“请求身份”，`resultPage`只在成功时更新；首次503时`detail`为空使错误/重试整块被隐藏；第二页503时`resultCurrent`仍按旧成功页判真，使保留确认、预检删除、行勾选未暂停；重试固定发page1。GPT改前1440×900证据：`artifacts/test-runs/review-5987879-cleaning-first-fail.png`、`review-5987879-cleaning-stale.png`、`review-5987879-cleaning-page-fail.png`。

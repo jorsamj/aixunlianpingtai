@@ -1,5 +1,13 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 P1-01 续：算法弹窗进入来源分层与body锁复核（2026-12-23，保持42.24.614）
+
+- **发现差异/原缺陷**：`Algorithms.vue`详情dialog条件含editor态使新增/卡片基本编辑都多开无对象“未命名算法”详情。现`edit(id,fromDetail)`显式记录来源；top新增、卡片更多→基本编辑为单editor层，仅详情→基本编辑保留底详情叠editor。仍沿用原dialog v-model/Esc/焦点/保存链。
+- **保持一致**：详情关闭/焦点归还/版本/删除/外部发布/算法保存合同、具体操作入口不变。原U3 interrupted transitions/nested用例通过。
+- **App全局清锁复核**：阅读`App.vue`及实际测试：240ms timer到期先看可见`.el-overlay`；detail+editor时Esc仅关editor，等待300ms后body lock仍在，注入的width=321px模拟另一holder原宽也未被清除；最后全关闭才清hidden class/width。未发现可复现误清，未改/扩大该全局兜底。
+- **真实Chrome**：新单/双层来源用例 **1 passed（6.3s）**；U3扩展delay/width探针 **1 passed（8.6s）**；canonical CRUD **1 passed（11.2s）**；改前图`artifacts/test-runs/review-5987879-add.png`，改后3张1440×900图在`artifacts/test-runs/20261223-v4-p1-01-algorithm-dialog-layer/new/`；提交`826a3a176`。
+- **尚未核实**：独立目视、真实125%/150%、所有非Element Plus遮罩/body原宽；其他U3/U5场景仍待。
+
 ## V4 P1-02 续：自动清洗复核结果失败与操作guard（2026-12-23，保持42.24.614）
 
 - **发现差异/原缺陷**：首次result503时错误/重试被隐藏在`detail`条件内；page2失败仍按旧成功`resultPage`判current，旧页action未暂停；retry固定page1。GPT三张1440×900改前截图 `artifacts/test-runs/review-5987879-cleaning-first-fail.png`/`...stale.png`/`...page-fail.png`。

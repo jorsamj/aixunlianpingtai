@@ -3,6 +3,11 @@
 - 分支：`feature/external-algorithm-publishing`；开工 HEAD `0c484f26018bee21e73653710b7ca5986e06c2f4`；当前有效版本 `42.24.614`（保持本轮返修不重复升版）。
 - 状态说明：`IMPLEMENTED` 仅代码落地；`LOCALLY_VERIFIED` 仅当前隔离定向用例；`VISUAL_NOT_VERIFIED` 尚无独立目视签审；`CI_PENDING/CI_PASS` 必须绑定最终完整 SHA；生产、现场、真实硬件均不作为本轮验证。
 
+## P1-01 续：算法新增/卡片编辑单层，详情编辑双层（2026-12-23，42.24.614）
+
+- `Algorithms.vue`增`editingFromDetail`：edit()显式fromDetail来源；top新增/卡片基本编辑false，仅详情内菜单true；详情dialog只在`activeLayer==='algorithm'`或editor且fromDetail时显示，杜绝无对象“未命名算法”详情。保存/焦点/Esc/版本/删除不变。App全局240ms清锁复核：仍只在无可见el-overlay时清理；U3加250/300ms等待和注入width321px holder探针，确认嵌套关闭不误清锁/width，最后全关清。
+- 真实Chrome：新create/card/detail三层来源用例 **1 passed（6.3s）**，U3原回退中断/嵌套 **1 passed（8.6s）**，原canonical CRUD **1 passed（11.2s）**；构建通过。改前图 `artifacts/test-runs/review-5987879-add.png`；改后3张1440×900图在 `artifacts/test-runs/20261223-v4-p1-01-algorithm-dialog-layer/new/`；提交 `826a3a176`。独立目视/缩放/其他自绘遮罩仍待。
+
 ## P1-02 续：清洗复核请求身份/失败页保护/精确重试（2026-12-23，42.24.614）
 
 - `NativeCleaning.vue`拆开最后成功data与最近request四元身份，首次503独立error+相同page1重试；page2/筛选失败保留旧页但显示上次成功页/本次失败页，重试传实际失败page/review/issue。resultCurrent要求请求/数据/当前视图一致且无loading/error；保留确认、预检删除提交、勾选handler同步拒绝过期结果（保留原disabled）。linkedDelete/已登记计划/未知回执/确认其余通道未动。
