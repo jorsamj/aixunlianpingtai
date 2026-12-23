@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { confirmCoordinates, inspectCapacity, testModel, verifyCoordinates, type DiagnosticResult, type ModelConfig } from '../api/ai-configuration';
 
 const props = defineProps<{ model: ModelConfig }>();
@@ -13,11 +13,51 @@ const file = ref<File>();
 const labelsText = ref('');
 const operation = ref('detect');
 const confirmed = ref(false);
+const notice = ref('');
+const confirmAttempted = ref(false);
+const fileToken = ref(0);
+const samplePending = ref(false);
 const controller = new AbortController();
 const dedicated = computed(() => (props.model.provider_adapter || props.model.provider_type) === 'wevisone_vl');
 const boxes = computed(() => sample.value?.parsed_boxes ?? []);
 const instances = computed(() => sample.value?.instances ?? (sample.value?.images ? [{ images: sample.value.images, label: '' }] : []));
 const evidence = computed(() => sample.value?.coordinate_validation);
+const normalizedLabels = computed(() => [...new Set(labelsText.value.split(/[,，]/).map(label => label.trim()).filter(Boolean))]);
+const labelsKey = computed(() => JSON.stringify(normalizedLabels.value));
+const modelIdentity = computed(() => {
+  const model = props.model as ModelConfig & { coordinate_config_revision?: string; config_revision?: string; updated_at?: string };
+  const revision = model.coordinate_config_revision || model.updated_at || model.config_revision || '';
+  return JSON.stringify([model.id, model.name || '', model.model_name || '', model.provider_type || '', model.provider_adapter || '',
+    model.base_url || '', model.detect_url || '', model.health_url || '', model.api_protocol || '', model.coordinate_space || '',
+    model.coordinate_order || '', model.coordinate_origin || '', model.coordinate_image_space || '', model.output_protocol || '',
+    model.coordinate_contract_version ?? '', revision, model.enabled ?? null, model.capabilities || []]);
+});
+const validationIdentity = computed(() => JSON.stringify([fileToken.value, labelsKey.value, operation.value, modelIdentity.value]));
+type VerifiedIdentity = { epoch: number; key: string; modelId: string; revision: string; receipt: string; configRevision: string; sampleSha: string };
+const verification = ref<VerifiedIdentity | null>(null);
+let validationEpoch = 0;
+function currentRevision() {
+  const model = props.model as ModelConfig & { coordinate_config_revision?: string; config_revision?: string; updated_at?: string };
+  return model.coordinate_config_revision || model.updated_at || model.config_revision || '';
+}
+function invalidateVerification(showNotice = true) {
+  const hadEvidence = !!sample.value || !!verification.value || confirmed.value || samplePending.value;
+  validationEpoch++;
+  samplePending.value = false;
+  sample.value = undefined;
+  verification.value = null;
+  confirmAttempted.value = false;
+  confirmed.value = false;
+  if (showNotice && hadEvidence) notice.value = '样本、目标标签、验证能力或模型配置已改变；旧验证结果和确认资格已失效，请重新验证当前输入。';
+}
+watch(validationIdentity, () => invalidateVerification(true));
+const verificationValid = computed(() => {
+  const active = verification.value, current = evidence.value;
+  return !!active && !!sample.value && active.epoch === validationEpoch && active.key === validationIdentity.value && active.modelId === props.model.id
+    && active.revision === currentRevision() && current?.status === 'unverified' && current.receipt === active.receipt
+    && current.config_revision === active.configRevision && current.sample_sha256 === active.sampleSha && boxes.value.length > 0;
+});
+const canConfirm = computed(() => verificationValid.value && !confirmed.value && !confirmAttempted.value && !busy.value);
 const capacityNames: Record<string, string> = {
   unknown: '容量未知', legacy: '历史串行', operator_attested: '运维证据已核对',
   expired: '容量证据已过期', configuration_changed: '配置变化需重新核验', insufficient_evidence: '容量证据不足',
@@ -30,6 +70,7 @@ function imageUrl(value?: string) {
 }
 function chooseFile(event: Event) {
   file.value = (event.target as HTMLInputElement).files?.[0];
+  fileToken.value++;
 }
 async function run(action: () => Promise<void>, fallback: string) {
   if (busy.value) return;
@@ -71,31 +112,43 @@ function readSample(image: File) {
   });
 }
 function sampleTest() {
+  invalidateVerification(false);
+  notice.value = '';
+  confirmAttempted.value = false;
   const image = file.value;
-  const labels = [...new Set(labelsText.value.split(/[,，]/).map(label => label.trim()).filter(Boolean))];
+  const labels = [...normalizedLabels.value];
   if (!image || image.size > 10000000 || !labels.length || labels.length > 100) {
     error.value = '请选择 10 MB 以内的真实样本图片并填写 1 至 100 个目标标签。';
     return;
   }
-  sample.value = undefined;
-  confirmed.value = false;
+  const epoch = validationEpoch, key = validationIdentity.value, revision = currentRevision(), modelId = props.model.id;
+  samplePending.value = true;
   return run(async () => {
     try {
-      sample.value = await verifyCoordinates(props.model.id, {
+      const result = await verifyCoordinates(modelId, {
         image_base64: await readSample(image), labels, operation: operation.value,
       }, controller.signal);
+      if (controller.signal.aborted || epoch !== validationEpoch || key !== validationIdentity.value) return;
+      const current = result.coordinate_validation;
+      if (!current?.receipt || !current.config_revision || !current.sample_sha256 || current.config_revision !== revision) throw new Error('样本验证回执缺少当前配置与样本身份');
+      sample.value = result;
+      verification.value = { epoch, key, modelId, revision, receipt: current.receipt, configRevision: current.config_revision, sampleSha: current.sample_sha256 };
     } finally {
-      if (!controller.signal.aborted && operation.value === 'detect') emit('refresh');
+      if (!controller.signal.aborted && epoch === validationEpoch && key === validationIdentity.value && operation.value === 'detect') emit('refresh');
     }
-  }, '样本验证失败。请检查样本图片、已保存的模型及坐标配置，并重新验证。');
+  }, '样本验证失败。请检查样本图片、已保存的模型及坐标配置，并重新验证。').finally(() => { if (epoch === validationEpoch) samplePending.value = false; });
 }
 function confirmSample() {
-  const current = evidence.value;
-  if (!current?.receipt || !current.config_revision || !current.sample_sha256 || !boxes.value.length) return;
+  const current = evidence.value, active = verification.value;
+  if (!canConfirm.value || !verificationValid.value || !active || !current?.receipt || !current.config_revision || !current.sample_sha256) return;
   const { receipt, config_revision, sample_sha256 } = current;
+  const epoch = validationEpoch, key = validationIdentity.value;
+  confirmAttempted.value = true;
   return run(async () => {
     await confirmCoordinates(props.model.id, receipt, config_revision, sample_sha256, controller.signal);
+    if (controller.signal.aborted || epoch !== validationEpoch || key !== validationIdentity.value || props.model.id !== active.modelId) return;
     confirmed.value = true;
+    notice.value = '已收到当前样本与配置的坐标确认回执。';
     emit('refresh');
   }, '确认结果未取得。请刷新模型状态，必要时重新验证真实样本。');
 }
@@ -140,6 +193,7 @@ onBeforeUnmount(() => controller.abort());
       <el-button :disabled="busy || model.enabled === false" @click="sampleTest">验证真实样本</el-button>
     </fieldset>
     <p v-if="busy" role="status">正在处理诊断请求…</p>
+    <p v-if="notice" role="status">{{ notice }}</p>
     <p v-if="error" role="alert">{{ error }}</p>
     <section v-if="sample">
       <template v-if="evidence && sample.image_width && sample.image_height && imageUrl(sample.input_image_url)">
@@ -166,8 +220,8 @@ onBeforeUnmount(() => controller.abort());
           <pre>{{ sample.raw_preview }}</pre>
           <pre>{{ JSON.stringify(boxes, null, 2) }}</pre>
         </details>
-        <el-button v-if="boxes.length && evidence.receipt" :disabled="busy || confirmed" @click="confirmSample">
-          {{ confirmed ? '已确认当前样本' : '框位置正确，确认此配置' }}
+        <el-button v-if="verificationValid" :disabled="!canConfirm" @click="confirmSample">
+          {{ confirmed ? '已确认当前样本' : confirmAttempted ? '确认结果待核对，请重新验证' : '框位置正确，确认此配置' }}
         </el-button>
       </template>
       <template v-else>
