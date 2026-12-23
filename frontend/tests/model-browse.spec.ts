@@ -2,9 +2,10 @@ import {test,expect,type Page} from '@playwright/test';
 import {fixture} from './fixture';
 
 async function setup(page:Page){
- const requests:{method:string;path:string;query:string}[]=[];let denied=false,hold=false,holdAlgorithms=false,holdVersions=false;
+ const requests:{method:string;path:string;query:string}[]=[];let denied=false,hold=false,holdAlgorithms=false,holdVersions=false,holdHistory=false;
  let releaseAlgorithms=()=>{};
  let releaseVersions=()=>{};
+ let releaseHistory=()=>{};
  const algorithms=Array.from({length:23},(_,i)=>({id:`a${i}`,name:`算法 ${String(i).padStart(2,'0')}`,algorithm_type:'yolo_ultralytics',industry:'安全',source_type:'LOCAL',status:'active',versions_deferred:true,version_count:22,current_version_id:`v${i}-0`,current_version:{id:`v${i}-0`,version_name:'当前版本'},created_at:'2026-11-01'}));
  const versions=(aid:string)=>Array.from({length:22},(_,i)=>({id:`v${aid.slice(1)}-${i}`,algorithm_id:aid,version_name:i===0?'当前版本':`历史版本 ${i}`,training_status:'SUCCEEDED',framework:'ultralytics',artifact_verified:true,model_file:{file_name:'best.pt',extension:'pt',availability:'UNVERIFIED'},metrics:{map50:i===0?0:null},test_metrics:{map50:0.72}}));
  await page.route('**/model-fixture*',route=>route.fulfill({contentType:'text/html',body:fixture}));
@@ -17,6 +18,7 @@ async function setup(page:Page){
   if(match){
    const [,api,project,aid,vid]=match,index=Number(url.searchParams.get('page')||1),version=url.searchParams.get('version_id');
    if(holdVersions&&api==='v12'&&aid&&!vid&&!version)await new Promise<void>(resolve=>{releaseVersions=resolve});
+   if(holdHistory&&api==='v42')await new Promise<void>(resolve=>{releaseHistory=resolve});
    if(hold&&version)await new Promise(resolve=>setTimeout(resolve,700));
    if(api==='v42'){
     const rows=Array.from({length:105},(_,i)=>({id:`j${i}`,status:i%2?'failed':'done',target:'onnx',target_name:'ONNX',stage:'任务结束',progress:i%2?null:100,created_at:'2026-11-15',params:{chip:'rk3568',precision:'fp16',csc_preset:'none'},source_identity:{algorithm_id:aid,version_id:vid,sha256:'immutable-source-sha'},outputs:[{file_name:'model.onnx',exists:false}],numeric_status:null,publication_status:null,hardware_verified:false,validation_status:'unverified',error:i%2?'编译依赖缺失':''}));
@@ -29,7 +31,7 @@ async function setup(page:Page){
   return route.fulfill({json:{ok:true,items:[],page:1,page_size:10,total:0,revision:1,templates:[]}});
  });
  await page.goto('/model-fixture?vue_model_assets=1');await page.waitForFunction(()=>window.fixtureReady);await page.evaluate(()=>window.setPage('模型资产只读浏览'));await expect(page.getByRole('heading',{name:'模型资产与算法版本',exact:true})).toBeVisible();
- return {requests,setDenied:(v:boolean)=>denied=v,setHold:(v:boolean)=>hold=v,setHoldAlgorithms:(v:boolean)=>holdAlgorithms=v,releaseAlgorithms:()=>releaseAlgorithms(),setHoldVersions:(v:boolean)=>holdVersions=v,releaseVersions:()=>releaseVersions()};
+ return {requests,setDenied:(v:boolean)=>denied=v,setHold:(v:boolean)=>hold=v,setHoldAlgorithms:(v:boolean)=>holdAlgorithms=v,releaseAlgorithms:()=>releaseAlgorithms(),setHoldVersions:(v:boolean)=>holdVersions=v,releaseVersions:()=>releaseVersions(),setHoldHistory:(v:boolean)=>holdHistory=v,releaseHistory:()=>releaseHistory()};
 }
 
 test('summary, lazy versions and evidence details lead into paged version history with preserved context',async({page})=>{
@@ -71,6 +73,19 @@ test('summary, lazy versions and evidence details lead into paged version histor
  await expect(page.getByText('未核验，请使用原授权入口',{exact:true})).toBeVisible();
  await page.getByRole('button',{name:'查看转换历史',exact:true}).click();await expect(page.getByText('共 105 条 · 当前版本范围',{exact:true})).toBeVisible();expect(h.requests.filter(row=>row.path.endsWith('/deployments')).length).toBe(1);
  const list=page.getByRole('region',{name:'版本转换记录列表',exact:true});
+ const refreshHistory=page.getByRole('button',{name:'刷新',exact:true});
+ const beforeHistoryLoading=await refreshHistory.boundingBox();
+ h.setHoldHistory(true);
+ await refreshHistory.click();
+ await expect(refreshHistory).toHaveClass(/is-loading/);
+ await expect(refreshHistory).toBeDisabled();
+ const duringHistoryLoading=await refreshHistory.boundingBox();
+ expect(beforeHistoryLoading&&duringHistoryLoading&&Math.abs(duringHistoryLoading.width-beforeHistoryLoading.width)).toBeLessThanOrEqual(1);
+ h.setHoldHistory(false);
+ h.releaseHistory();
+ await expect(refreshHistory).not.toHaveClass(/is-loading/);
+ await expect(refreshHistory).toBeEnabled();
+ await expect(page.getByText('共 105 条 · 当前版本范围',{exact:true})).toBeVisible();
  await list.locator('.btn-next').click();
  await list.getByRole('button',{name:'查看转换j20详情',exact:true}).click();
  const evidence=page.getByRole('dialog',{name:'转换任务诊断与证据',exact:true});
