@@ -1153,6 +1153,7 @@ test('AI configuration marks retained visual model rows stale after refresh fail
  await retryPrompts.click();
  await expect(retryPrompts).toHaveClass(/is-loading/);
  await expect(retryPrompts).toBeDisabled();
+ await expect(promptPanel).toHaveAttribute('aria-busy','true');
  const duringRetryLoading=await retryPrompts.boundingBox();
  expect(beforeRetryLoading&&duringRetryLoading&&Math.abs(duringRetryLoading.width-beforeRetryLoading.width)).toBeLessThanOrEqual(1);
  await expect.poll(()=>promptHeld).toBe(true);
@@ -1161,6 +1162,7 @@ test('AI configuration marks retained visual model rows stale after refresh fail
  await expect(promptStale).toHaveCount(0);
  await expect(promptError).toHaveCount(0);
  await expect(promptPanel.getByRole('button',{name:'重试',exact:true})).toHaveCount(0);
+ await expect(promptPanel).toHaveAttribute('aria-busy','false');
  expect(promptReads).toBe(3);
  await modelPanel.getByRole('button',{name:'测试与诊断',exact:true}).click();
  const diagnosticDialog=page.getByRole('dialog',{name:/模型测试与诊断/});

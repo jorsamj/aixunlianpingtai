@@ -92,7 +92,7 @@ onBeforeUnmount(() => controller.abort());
 </script>
 
 <template>
-  <section class="panel ai-prompt">
+  <section class="panel ai-prompt" :aria-busy="loading">
     <header class="section-head">
       <h2>通用提示词模板</h2>
       <el-button :disabled="loading || busy" @click="edit()">新增模板</el-button>
