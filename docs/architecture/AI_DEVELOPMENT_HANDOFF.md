@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 U2 续：算力节点总览根region增加aria-busy（保持42.24.614）
+
+- **真实缺口**：`ServiceNodesOverview.vue`已有按钮spinner和节点动作loading，但根`<section class="catalog-preview node-overview">`无`aria-busy`，辅助技术无法获知整个节点总览在刷新或节点写操作中。
+- **最小修复**：根本地region绑定`:aria-busy="busy||!!actionBusy||nodeSaving"`，聚合列表读取与节点动作/保存真实态；不改读/筛选/取消/陈旧提示/轮换/新增编辑删除API合同或布局。
+- **真实Chrome**：扩展 `service-nodes.spec.ts --grep "displays server facts"`：800ms刷新在途时“服务节点只读总览”region `aria-busy="true"`，完成且刷新按钮退出loading/enabled后`"false"`；原筛选/返回取消/陈旧恢复均过。定向 **1 passed（5.0s）**；构建通过。证据 `artifacts/test-runs/20261223-v4-u2-service-nodes-aria-busy/final/`；提交 `ab477ceec`。
+- **边界**：只动态验证手动刷新在途的aria-busy；actionBusy/nodeSaving合并只由绑定推导未逐一动态量测；其它区域aria-busy、实机AT朗读/视觉未验，U2不关闭；未推送/CI未验。
+
 ## 2026-12-23 · V4 U2 续：存储管理根区域aria-busy（保持42.24.614）
 
 - **真实缺口**：`StorageManagement.vue`已有按钮/表格loading，但根`<section aria-label="存储管理">`没有区域级`aria-busy`，辅助技术无法感知该页多路角读取或写入在途。

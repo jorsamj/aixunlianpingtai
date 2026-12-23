@@ -5,6 +5,7 @@
 
 ## U2 续：存储管理刷新按钮真实loading与宽度稳定（2026-12-23，42.24.614）
 
+- 同批后续：`ServiceNodesOverview.vue`根region绑定`:aria-busy="busy||!!actionBusy||nodeSaving"`；真实Chrome 800ms refresh在途时region aria-busy true、完成enabled后false，原筛选/取消/陈旧流程仍过；定向 **1 passed（5.0s）**；证据 `artifacts/test-runs/20261223-v4-u2-service-nodes-aria-busy/`；提交 `ab477ceec`。actionBusy/nodeSaving只由绑定推导未逐动作量测，其它区域/AT/视觉未验。
 - 同批后续：`StorageManagement.vue`根section绑定`:aria-busy="loading||busy||artifactsLoading||usageLoading"`；真实Chrome在source-refresh与archive-config-held期间分别assert根region true、成功放行false，原503陈旧/恢复/归档读取宽度断言仍过；定向 **1 passed（4.6s）**；证据 `artifacts/test-runs/20261223-v4-u2-storage-aria-busy/`；提交 `bc9bce76f`。usage/write合并且未逐一动态量测，其它区域/AT/视觉未验。
 - 同批后续：`LabelAudit.vue`审计面板根section绑定`:aria-busy="busy||samplePending"`；真实Chrome在manual-history GET暂扣期间断言region aria-busy true，成功恢复后false，原next/latest/任务刷新等仍过；定向 **1 passed（4.5s）**，整套 `label-management.spec.ts` **5 passed（14.6s）**；证据 `artifacts/test-runs/20261223-v4-u2-label-audit-aria-busy/`；提交 `e611a4334`。样例pending只由绑定推导未动态量测，其它区域/AT/视觉未验。
 - 同批后续：`AiConfiguration.vue`视觉模型面板根section绑定`:aria-busy="loadingModels"`；真实Chrome暂扣models GET时assert true，成功放行且刷新按钮退出loading/enabled后assert false；定向 **1 passed（6.1s）**；证据 `artifacts/test-runs/20261223-v4-u2-ai-model-aria-busy/final/`；提交 `7d2f3db62`。其它loading区域aria-busy与AT实机/视觉未验。

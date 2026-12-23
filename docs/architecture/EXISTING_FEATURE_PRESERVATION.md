@@ -1,5 +1,11 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 U2 续：算力节点总览根region aria-busy加载语义（2026-12-23，保持42.24.614）
+
+- `ServiceNodesOverview.vue`根region绑定`:aria-busy="busy||!!actionBusy||nodeSaving"`，聚合列表读取/节点动作/保存态；未改读/筛选/取消/陈旧/轮换/新增编辑删除合同或布局。
+- **真实Chrome**：800ms刷新在途根region aria-busy="true"，完成enabled后"false"，原筛选/取消/陈旧恢复通过；定向 **1 passed（5.0s）**；构建通过；证据 `artifacts/test-runs/20261223-v4-u2-service-nodes-aria-busy/`；提交 `ab477ceec`。
+- **尚未核实**：actionBusy/nodeSaving合并仅由绑定推导未逐动作动态量测，其它区域/实机AT/视觉；未推送。
+
 ## V4 U2 续：存储管理根区域aria-busy加载语义（2026-12-23，保持42.24.614）
 
 - `StorageManagement.vue`根section绑定`:aria-busy="loading||busy||artifactsLoading||usageLoading"`，聚合原真实态；未改API/写/门控/错误/陈旧/归档行为。
