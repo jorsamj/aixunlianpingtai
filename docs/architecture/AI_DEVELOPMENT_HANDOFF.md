@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 P1-04 返修：可训练筛选开关显示与草稿同源（保持42.24.614）
+
+- **实际修复**：`Algorithms.vue`的toggle按钮 `aria-pressed`/icon 改取 `filters.training_state`（与toggle函数一致）；关闭态用 `workspace-action-secondary` 白底细边，Check图标常驻、关闭opacity.42、开启白显，最小116px+居中；开启主色实底白字保留。旧 appliedFilters只留给已提交标签/结果。提交/URL/请求仍原applyFilters。
+- **验证**：真实Chrome `app-shell.spec.ts --grep "algorithm trainable toggle preserves"` **1 passed（8.4s）**：重置→下拉可训练但未查询→pressed真→点击切all并请求all、pressed假；已应用trainable→下拉改训练中未查询→pressed假而applied标签仍trainable→点击提交trainable并将行业/来源草稿保留；宽度前后一致，清空恢复3张/关态。截图/输出 `artifacts/test-runs/20261223-v4-p1-filter-state/`。
+- **未完成**：完整分页/返回/空结果/读取失败与视觉略；与P1-01/02/03同保持42.24.614不升版。本返修结束，接续U5及剩余任务；不尝试推送/凭据。
+
 ## 2026-12-23 · V4 P1-03 返修：训练任务表可读列/阶段中文/紧凑ETA（保持42.24.614）
 
 - **实际修复**：`TrainingTasks.vue` 增加 compactTable(media≤1500) 与 narrowTable阈值640→1100；1440隐藏类型/优先级/运行设备/创建时间（宽屏恢复，详情仍全部可查），≤1100还隐藏任务ID并有滑动提示。进度列新增rowPhase，training→模型训练、final_validation→最终验证；ETA单元格用etaCell缩为待估算/不适用/约分钟，完整原因在title。

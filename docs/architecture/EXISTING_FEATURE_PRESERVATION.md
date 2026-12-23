@@ -1,5 +1,12 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 P1-04 返修：可训练筛选开关与下拉草稿同源（2026-12-23，保持42.24.614）
+
+- **保持一致**：筛选提交/清空/重置/分页/返回、URL filter 真源、服务端资格/总数仍由原 API 判定；不改数据或权限。开关语义仍为互斥切换（当前 drafting training_state 为 trainable 时点击回 all，否则设为 trainable）。
+- **发现差异并修正**：`aria-pressed`/Check icon 原据 appliedFilters，而 toggle 依据 filters，导致下拉先选可训练但未提交时开关仍显示关/点击反向。现在按钮显示、装饰图标、切换方向全部同源 `filters.training_state`；提交后 filters/applied/URL/请求仍一起更新。关闭态改用次级按钮白底细边而非普通文字，Check 图标常驻（关闭灰显、开启白显），设最小稳定宽度116px，不因 icon/字重出现跳动。
+- **真实 Chrome**：`app-shell.spec.ts` 原筛选用例扩为 **1 passed（8.4s）**：重置后下拉选可训练但未查询→开关 pressed 真；点击→请求 training_state=all 且 pressed 假/标签不含训练状态；已有 applied=trainable 时下拉改训练中未查询→开关 false且 applied标签仍为trainable→点击后请求恢复trainable且行业/来源草稿一直保留；toggle 宽度 selected 与初始一致；清空恢复3张且 pressed false。证据 `artifacts/test-runs/20261223-v4-p1-filter-state/`，npm build通过。
+- **尚未核实**：本轮未重跑所有分页/返回/无结果/读取失败组合；视觉待验。此前 C8 首修提交及本返修共用42.24.614，不重复升版。
+
 ## V4 P1-03 返修：训练任务表 1440 可读列、阶段中文与紧凑 ETA（2026-12-23，保持42.24.614）
 
 - **保持一致**：任务列表仍使用原 API/对象、状态/进度/耗时口径、分页、详情与恢复/停止/批量/权限合同；原有字段未删，在宽屏继续显示，较窄 width 在单元格 title 或任务详情/技术诊断可查。
