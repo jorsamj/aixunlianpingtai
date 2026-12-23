@@ -334,6 +334,12 @@ test('mother-model safety confirmation names model/source/action/risk and cancel
  await expect(verify).toBeEnabled();
  await verify.click();
  await expect(confirm).toBeVisible();
+ await page.keyboard.press('Escape');
+ await expect(confirm).toBeHidden();
+ expect(calls.some(call=>call.path.endsWith('/verify'))).toBe(false);
+ await expect(verify).toBeEnabled();
+ await verify.click();
+ await expect(confirm).toBeVisible();
  await confirm.getByRole('button',{name:'开始安全校验',exact:true}).click();
  await expect.poll(()=>calls.filter(call=>call.path.endsWith('/verify')).length).toBe(1);
  await expect(page.getByText(/已受理母模型安全校验|校验受理回执不完整/)).toBeVisible();
