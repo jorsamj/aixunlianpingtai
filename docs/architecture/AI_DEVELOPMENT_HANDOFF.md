@@ -3,7 +3,7 @@
 ## 2026-12-24 · V4 P1-10（部分）：成功材料选择mutator显式清背景确认（42.24.614；覆盖仍待）
 
 - **本轮解除阻断的窄方案**：不再使用响应式canonical快照/watch/generation。仅在`setTrain`成功（Train/正负冻结或显式选择）、独立Test选择成功、审计排除应用成功后，显式清`backgroundConfirmed`及旧`negativePreview/negativeConfirmed/poolEvidence/negativeReceipt/diagnosis/exclusion/finalConfirm`。普通priority/config/resource不调用这些mutator，不清背景确认。既有合法frozen Chrome流程 **1 passed5.7s**，不再被新guard误拒。提交`5ff1ebd5d`。
-- **仍不完整**：标签/advanced labels、splitMode、算法/base、固定ZIP来源/历史来源等范围变化尚未全部显式接入；未做"背景确认后加公共负样本2→3旧确认false/旧preview失效"的专门负向Chrome回归；未做最终submit身份二次核验。因此本轮只是恢复安全基线后的部分关闭，P1-10不得报完整完成，以下历史阻断记录仍供审计。
+- **新增负向证明（提交`4bf57fc33`）**：原frozen流程背景确认checkbox已勾选后，通过现有公共池picker加入第二张公共负样本（picker按钮计数改变）→旧背景确认自动unchecked；不重新确认不提交；再次人工勾选后合法提交通过。frozen **1 passed5.7s**；整套`native-training.spec.ts` **25 passed1.3m**（含其他24条路径；生产代码仍是`5ff1ebd5d`，本轮仅扩展测试）。**仍不完整**：标签/advanced labels、splitMode、算法/base、固定ZIP来源/历史来源等范围变化尚未全部显式接入；旧negativePreview/负向接收等由同一mutator清但仍需专门逐类负向断言；未做最终submit身份二次核验。因此P1-10仍部分完成，以下历史阻断记录供审计。
 
 ## 2026-12-24 · V4 P1-13（范围确认子项）：存储导入确认绑定权威扫描范围（42.24.614；未知扫描/索引ing仍待）
 
