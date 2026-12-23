@@ -489,6 +489,21 @@ function edit(id='',fromDetail=false){
  rememberLayerFocus(opener??undefined);
  editingFromDetail.value=fromDetail;
  reads.cancel('basic');editing.value=true;editingId.value=id;basic.value=null;writeError.value='';Object.assign(form,{name:'',remark:'',industry:'',algorithm_type:''});if(id)void reads.run('basic',signal=>management.basic(id,signal),value=>{basic.value=value;Object.assign(form,{name:value.name,remark:value.remark||'',industry:value.industry||'',algorithm_type:value.algorithm_type||''})})}
+function focusEditorOnOpened(){
+ const editor=[...document.querySelectorAll<HTMLElement>('.algorithm-editor')].find(element=>element.getClientRects().length>0&&getComputedStyle(element).display!=='none');
+ if(!editor)return;
+ const active=document.activeElement,disabledInside=active instanceof HTMLButtonElement||active instanceof HTMLInputElement||active instanceof HTMLTextAreaElement||active instanceof HTMLSelectElement?active.disabled:false;
+ if(editor.contains(active)&&!disabledInside)return;
+ const first=editor.querySelector<HTMLElement>('input:not([disabled]),textarea:not([disabled]),button:not([disabled]):not(.el-dialog__headerbtn)');
+ (first??editor).focus({preventScroll:true});
+}
+let editorFocusTimer:number|undefined;
+function focusEditorOnOpen(){
+ if(editorFocusTimer!==undefined)window.clearTimeout(editorFocusTimer);
+ editorFocusTimer=window.setTimeout(()=>{editorFocusTimer=undefined;focusEditorOnOpened()},0);
+}
+watch(saving,isSaving=>{if(isSaving)focusEditorOnOpen()});
+onUnmounted(()=>{if(editorFocusTimer!==undefined)window.clearTimeout(editorFocusTimer)});
 async function save(){
  if(saving.value||unconfirmed.value||readOnlyAlgorithm.value)return;
  if(!form.name.trim()){writeError.value='请填写算法名称';return}
@@ -669,7 +684,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
      <div class="algorithm-card-actions">
      <el-button v-if="algorithm.trainable===true" class="workspace-action-soft" tag="router-link" :to="trainingTarget(algorithm.id)">训练</el-button>
      <AlgorithmActionsMenu :name="algorithm.name" :external="external(algorithm)" :edit-disabled="unconfirmed"
-       :integration-to="integrationTarget()" @report="reportTarget=algorithm.id" @edit="edit(algorithm.id)"
+        :integration-to="integrationTarget()" @report="reportTarget=algorithm.id" @edit="edit(algorithm.id)"
        @remove="catalogOperations={id:algorithm.id,name:algorithm.name,mode:'deletion'}"/>
      </div>
     </footer>
@@ -742,7 +757,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
  <el-dialog v-model="editing" class="algorithm-editor" append-to-body align-center
   :title="editingId?(readOnlyAlgorithm?'算法基本信息':'编辑算法'):'新增算法'"
   width="min(620px,calc(100vw - 48px))"
-  :close-on-click-modal="!saving" :show-close="!saving" :close-on-press-escape="!saving">
+  :close-on-click-modal="!saving" :show-close="!saving" :close-on-press-escape="!saving" @open="focusEditorOnOpen" @opened="focusEditorOnOpened">
   <el-alert v-if="writeError||reads.errors.basic" :title="writeError||reads.errors.basic" type="error" :closable="false"/>
   <el-skeleton v-if="reads.busy.basic" :rows="5"/>
   <form v-else-if="!reads.errors.basic" id="algorithm-editor-form" class="algorithm-form" @submit.prevent="save">

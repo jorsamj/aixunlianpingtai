@@ -1227,6 +1227,7 @@ test('algorithm detail dialog survives interrupted transitions and Esc closes on
  await page.emulateMedia({reducedMotion:'reduce'});
  await title.click();
  await expect(detailDialog).toBeVisible();
+ await page.waitForTimeout(300);
  await expect.poll(()=>page.evaluate(()=>{
   const events=(globalThis as any).__v4LayerEvents as Array<{type:string;name:string;duration:string}>;
   return [...events].reverse().find(event=>event.type==='animationstart'&&event.name==='dialog-fade-in')?.duration;
