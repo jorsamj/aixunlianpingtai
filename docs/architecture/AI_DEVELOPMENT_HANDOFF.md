@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 D40 续：同步历史增加只读刷新与陈旧快照标识（保持42.24.614）
+
+- **补口**：`changlian-sync.ts`共享同步状态新增 `historyUpdated`，成功 `loadHistory` 时记录时间；被平台对接页解构为 `syncHistoryUpdated`。`PlatformIntegration.vue` 的“最近同步历史”新增只读“刷新同步历史”按钮（loading绑定`syncHistoryReading`）调用既有 `readSyncHistory`；`syncHistoryError&&syncHistory.length` 时显示 role=status `.platform-load-stale`：“当前显示上次成功读取的同步历史快照（时间）；本次刷新失败，同步历史可能不是最新。”成功重读清错/更新时间、换新行。共享组合原供其他消费者使用的接口只新增字段，原状态/历史/轮询/取消合同不改。
+- **真实Chrome**：扩展平台对接首条：初始sync-1/sync-2/部分成功/部分产品同步失败可见→点击新按钮503旧行仍见+陈旧提示→200恢复清除提示且旧历史仍正确；首条 **1 passed（7.3s）**、整套 `native-platform-integration.spec.ts` **3 passed（11.2s）**；构建通过。证据 `artifacts/test-runs/20261223-v4-d40-platform-history-stale/final/`、`.../full/`；提交 `4b147efde`。
+- **边界**：D40列出的平台配置/交付映射/发布对账/日志汇总+明细/PT权重/同步历史目前都有隔离Chrome失败→恢复陈旧证据；仍无真实外部平台、独立视觉、缩放和全站消费者连测；不将整项D40标独立验收，未推送/CI未验。
+
 ## 2026-12-23 · V4 D40 续：PT 下载状态增加显式刷新与陈旧快照提示（保持42.24.614）
 
 - **补口**：`PlatformIntegration.vue` 的 PT 权重只读分类此前仅首读，界面没有刷新入口。新增显式“刷新权重状态”按钮（loading 绑定 `reads.busy.weightStatus`）调用既有 `readWeightStatus`；成功记 `weightUpdated` 时间。刷新503保留旧 `weightStatus` 时显示 role=status `.platform-load-stale`：“当前显示上次成功读取的 PT 下载状态（时间）；本次刷新失败，权重状态可能不是最新。”成功重读清错/更新时间并显示新的只读分类；原下载/上传不触发、项目隔离与只读提示不变。
