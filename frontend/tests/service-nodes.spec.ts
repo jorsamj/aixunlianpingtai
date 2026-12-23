@@ -17,7 +17,15 @@ test('node overview displays server facts, refreshes manually, filters locally a
  const card=page.getByRole('article',{name:'边缘计算节点',exact:true});await expect(card.getByLabel('管理员允许的能力')).toContainText('training');await expect(card.getByLabel('当前有效能力')).not.toContainText('training');await expect(card.getByLabel('当前可调度能力')).toContainText('未提供独立调度准入证据');
  await page.getByRole('textbox',{name:'搜索节点',exact:true}).fill('不存在');await expect(page.getByText('没有匹配的服务节点')).toBeVisible();expect(count).toBe(1);await page.getByRole('textbox',{name:'搜索节点',exact:true}).fill('');
  for(const width of [1366,768]){await page.setViewportSize({width,height:1000});await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);await page.screenshot({path:`../test-results/vue-catalog/service-nodes-${width}.png`,fullPage:true,animations:'disabled'})}
- await page.getByRole('button',{name:'刷新节点',exact:true}).click();await expect.poll(()=>count).toBe(2);await expect(page.getByRole('button',{name:'刷新节点',exact:true})).toBeEnabled();
+  const refreshNodes=page.getByRole('button',{name:'刷新节点',exact:true});
+  const beforeLoading=await refreshNodes.boundingBox();
+  hold=true;
+  await refreshNodes.click();
+  await expect(refreshNodes).toHaveClass(/is-loading/);
+  await expect(refreshNodes).toBeDisabled();
+  const duringLoading=await refreshNodes.boundingBox();
+  expect(beforeLoading&&duringLoading&&Math.abs(duringLoading.width-beforeLoading.width)).toBeLessThanOrEqual(1);
+  await expect.poll(()=>count).toBe(2);await expect(refreshNodes).not.toHaveClass(/is-loading/);await expect(refreshNodes).toBeEnabled();
   hold=true;let aborted=false;page.on('requestfailed',r=>{if(r.url().includes('/service-nodes'))aborted=true});await page.getByRole('button',{name:'刷新节点',exact:true}).click();await page.getByRole('button',{name:'返回服务节点与算力',exact:true}).click();await expect.poll(()=>aborted).toBe(true);expect(requests.every(r=>r.method==='GET')).toBe(true);expect(count).toBe(3);expect(errors).toEqual([]);await expect(page.getByRole('button',{name:'+ 新增厂商',exact:true})).toBeVisible();
 });
 
