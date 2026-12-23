@@ -410,7 +410,8 @@ async function readRemovalReceipt(link=linkedDelete.value){
 }
 const removalLabels:Record<string,string>={QUEUED:'排队中',RUNNING:'执行中',SUCCEEDED:'已完成',COMPLETED:'已完成',PARTIAL_SUCCESS:'部分成功',FAILED:'失败',CANCELLED:'已取消'};
 function removalStatusLabel(value?:string){
-  return removalLabels[String(value||'').toUpperCase()]||value||'待核对';
+  const status=String(value||'').trim().toUpperCase();
+  return status?removalLabels[status]||'状态待核对':'待核对';
 }
 function resolveCreate(){
   if(!window.confirm('请先核对清洗任务列表。确认后才能开始创建另一项任务。'))return;

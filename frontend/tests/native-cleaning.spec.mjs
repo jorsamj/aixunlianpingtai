@@ -147,6 +147,14 @@ test('清洗剔除先登记原删除计划，其余清洗确认只传排除项',
   await dialog.getByRole('button',{name:'确认删除',exact:true}).click();
   await expect(dialog).toContainText(plan);
   await dialog.getByRole('button',{name:'关闭',exact:true}).last().click();
+  const receiptButton=page.getByRole('button',{name:'核验删除回执',exact:true});
+  const receipt=page.getByRole('status').filter({hasText:'删除状态'});
+  for(const [raw,label] of [['QUEUED','排队中'],['RUNNING','执行中'],['PARTIAL_SUCCESS','部分成功'],['FAILED','失败'],['CANCELLED','已取消'],['UNMAPPED_NEW','状态待核对']]){
+    deletion.status=raw;
+    await receiptButton.click();
+    await expect(receipt).toContainText(`删除状态 ${label}`);
+    await expect(receipt.locator('span')).toHaveAttribute('title',raw);
+  }
   await page.getByRole('button',{name:'核对删除任务并确认其余素材'}).click();
   await expect(page.getByText(/已确认其余 1 张/)).toBeVisible();
   expect(writes).toEqual([
