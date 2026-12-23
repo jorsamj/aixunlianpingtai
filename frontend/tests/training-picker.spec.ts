@@ -2,9 +2,10 @@ import {uxSample} from './ux-sample-evidence';
 import {test,expect} from '@playwright/test';import {fixture} from './fixture';
 test('Vue picker keeps original Draft owner across pages, bounded reference and legacy fallback',async({page})=>{
  const deriveIds:string[]=[];const refs=new Map<string,string[]>([['trainselection_fixture',Array.from({length:8},(_,i)=>'i'+(i+1))]]);const expiredParents=new Set<string>();
+ let holdMaterials=false,materialsHeld=false,releaseMaterials=()=>{};
  const calls:{path:string;body:any}[]=[],rev={repository_revision:1,annotation_revision:2,usage_revision:'unknown',negative_pool_revision:'0',negative_confirmation_revision:0};
  await page.route('**/picker-fixture*',r=>r.fulfill({contentType:'text/html',body:fixture}));
- await page.route('**/api/**',r=>{const u=new URL(r.request().url()),path=u.pathname,body=r.request().method()==='POST'?r.request().postDataJSON():{};calls.push({path,body});
+ await page.route('**/api/**',async r=>{const u=new URL(r.request().url()),path=u.pathname,body=r.request().method()==='POST'?r.request().postDataJSON():{};calls.push({path,body});
  if(path==='/api/auth/session')return r.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
  if(path.endsWith('/thumbnail'))return r.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="640" height="480"><rect width="640" height="480" fill="#dbe4ef"/></svg>'});
  if(path.endsWith('/revision'))return r.fulfill({json:rev});
@@ -23,13 +24,30 @@ test('Vue picker keeps original Draft owner across pages, bounded reference and 
   return r.fulfill({json:{items:body.image_ids.filter((id:string)=>refs.get(body.selection_ref)?.includes(id))}});
  }
  if(path.endsWith('/selection-summary')){const count=body.train_selection_ref?refs.get(body.train_selection_ref)!.length:body.image_ids.length;return r.fulfill({json:{...rev,requested_count:count,matched_count:count,eligible_count:count,positive_label_codes:['smoke'],selection_reference:!!body.train_selection_ref,selection_validation:{...rev,requested_count:count,eligible_count:count,excluded_count:0,unknown_count:0}}})}
- if(path.endsWith('/training-materials')){const number=Number(u.searchParams.get('page')||1);return r.fulfill({json:{...rev,items:[{id:'i'+number,filename:'隔离素材 '+number,width:640,height:480,annotation_state:'annotated',box_count:1,boxes:[{label:'smoke',x1:64,y1:48,x2:320,y2:240}],thumbnail_url:`/api/v62/projects/p/training-materials/i${number}/thumbnail?size=256`,training_usage:{state:'unknown',excluded:false}}],page:number,page_size:60,total:null,has_next:true}})}
+ if(path.endsWith('/training-materials')){
+  if(holdMaterials){holdMaterials=false;materialsHeld=true;await new Promise<void>(resolve=>{releaseMaterials=resolve})}
+  const number=Number(u.searchParams.get('page')||1);return r.fulfill({json:{...rev,items:[{id:'i'+number,filename:'隔离素材 '+number,width:640,height:480,annotation_state:'annotated',box_count:1,boxes:[{label:'smoke',x1:64,y1:48,x2:320,y2:240}],thumbnail_url:`/api/v62/projects/p/training-materials/i${number}/thumbnail?size=256`,training_usage:{state:'unknown',excluded:false}}],page:number,page_size:60,total:null,has_next:true}})
+ }
  return r.fulfill({json:{items:[],ok:true,total:0,page:1,page_size:10,templates:[],revision:1}})});
  await page.goto('/picker-fixture');await page.waitForFunction(()=>window.fixtureReady);
  await page.evaluate(async()=>{const draftModule=await import('/static/modules/training-draft.js'),{installTrainingDraftRuntime}=await import('/static/modules/training-draft-runtime.js'),{installTrainingMaterialPickerRuntime}=await import('/static/modules/training-material-picker-runtime.js');(window as any).PlatformCore={...(window as any).PlatformCore,pagination:await import('/static/modules/pagination.js')};(window as any).__changLianAuthSession={authenticated:true,user:{username:'隔离用户'}};const s=(window as any).state;s.algorithms=[{id:'a',versions:[]}];const draft=installTrainingDraftRuntime({getState:()=>s,...draftModule});draft.update({algorithmId:'a'});let layer:HTMLElement;(window as any).modal=(_title:string,html:string)=>{layer=document.createElement('div');layer.innerHTML=html;document.body.append(layer);return layer};(window as any).closeModal=()=>{(window as any).TrainingMaterialPickerRuntime.beforeModalClose(layer);layer?.remove()};const runtime=installTrainingMaterialPickerRuntime({getState:()=>s,projectId:()=>s.project.id,trainingDraftRuntime:draft});runtime.setVuePresenter((host:HTMLElement,context:unknown)=>(window as any).preview.mountTrainingPicker(host,context));await runtime.open('train')});
  await expect(page.locator('.picker-material')).toHaveCount(1);await page.getByRole('checkbox',{name:'选择训练素材 隔离素材 1',exact:true}).check();await page.getByRole('button',{name:'下一页素材',exact:true}).click();await expect(page.locator('.picker-pagination')).toContainText('第 2 页');await page.getByRole('checkbox',{name:'选择训练素材 隔离素材 2',exact:true}).check();await page.getByRole('button',{name:'核验并确认选择',exact:true}).click();await expect(page.locator('.vue-training-picker')).toHaveCount(0);expect(await page.evaluate(()=>(window as any).TrainingDraftRuntime.current().materialIds)).toEqual(['i1','i2']);
  const reopen=()=>page.evaluate(()=>(window as any).openTrainMaterialPickerV3('train'));
  await reopen();
+ await expect(page.locator('.picker-material')).toHaveCount(1);
+ const picker=page.locator('.vue-training-picker');
+ const refreshPicker=picker.getByRole('button',{name:'刷新',exact:true});
+ const beforeLoading=await refreshPicker.boundingBox();
+ holdMaterials=true;
+ await refreshPicker.click();
+ await expect(refreshPicker).toHaveClass(/is-loading/);
+ await expect(refreshPicker).toBeDisabled();
+ const duringLoading=await refreshPicker.boundingBox();
+ expect(beforeLoading&&duringLoading&&Math.abs(duringLoading.width-beforeLoading.width)).toBeLessThanOrEqual(1);
+ await expect.poll(()=>materialsHeld).toBe(true);
+ releaseMaterials();
+ await expect(refreshPicker).not.toHaveClass(/is-loading/);
+ await expect(refreshPicker).toBeEnabled();
  await expect(page.locator('.picker-material')).toHaveCount(1);
  await page.getByRole('button',{name:'清除选择',exact:true}).click();
  await page.getByRole('button',{name:'冻结当前筛选',exact:true}).click();
