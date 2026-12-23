@@ -275,12 +275,14 @@ test('label audit manual history refresh shows a scoped loading state',async({pa
  await refreshHistoryButton.click();
  await expect(refreshHistoryButton).toHaveClass(/is-loading/);
  await expect(refreshHistoryButton).toBeDisabled();
+ await expect(page.getByRole('region',{name:'标签审计与修复',exact:true})).toHaveAttribute('aria-busy','true');
  const duringLoading=await refreshHistoryButton.boundingBox();
  expect(beforeLoading&&duringLoading&&Math.abs(duringLoading.width-beforeLoading.width)).toBeLessThanOrEqual(1);
  await expect.poll(()=>historyHeld).toBe(true);
  releaseHistory();
  await expect(refreshHistoryButton).not.toHaveClass(/is-loading/);
  await expect(refreshHistoryButton).toBeEnabled();
+ await expect(page.getByRole('region',{name:'标签审计与修复',exact:true})).toHaveAttribute('aria-busy','false');
  expect(historyReads).toBe(2);
  await page.locator('.audit-records > summary').click();
  historyHeld=false;

@@ -217,7 +217,7 @@ onBeforeUnmount(()=>controller.abort());
 </script>
 
 <template>
- <section class="audit-panel" aria-label="标签审计与修复">
+ <section class="audit-panel" aria-label="标签审计与修复" :aria-busy="busy||samplePending">
   <h2>标签完整性</h2>
   <div class="audit-actions">
    <el-button type="primary" :loading="busy" :disabled="unknown||active" @click="start('audit')">运行完整性审计</el-button>
