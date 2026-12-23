@@ -1,5 +1,11 @@
 # AI 开发接续入口
 
+## 2026-12-23 · V4 U5-01 首样板：四页副说明精简、素材卡名称占满行宽（保持42.24.614）
+
+- **实际界面改进**：移除 Algorithms/TrainingTasks/MaterialLibrary/VideoTasks 本地 h1 下重复职责说明；`MaterialLibrary.vue`在`@media(hover:hover)`将隐藏的 `.material-card-actions` absolute到head右端（selected回static，touch保持原静态）。文件名单行可用的横向宽度不再为隐藏操作让位，高度/几何不变；原 hover/focus/selected/touch、更多菜单、删除/标注桥全保留。
+- **验证**：真实Chrome `vue-material-filter-visual` **1 passed（24.8s）**（新 name.width>card.width-24断言 + 原12卡同排/触屏）；`experience-r2-material` **1 passed（14.8s）**；`real-material-delete unknown-response` **1 passed（13.3s）**；npm build通过。输出 `artifacts/test-runs/20261223-v4-u5-density/`、`...-u5-density-r2/`、`...-u5-density-delete/`。
+- **接续**：保持42.24.614不升版。视觉/焦点与selected覆盖/真实zoom、底栏多选层级、U5-02质量结构、D/E仍待；未尝试推送/凭据。
+
 ## 2026-12-23 · V4 P1-04 返修：可训练筛选开关显示与草稿同源（保持42.24.614）
 
 - **实际修复**：`Algorithms.vue`的toggle按钮 `aria-pressed`/icon 改取 `filters.training_state`（与toggle函数一致）；关闭态用 `workspace-action-secondary` 白底细边，Check图标常驻、关闭opacity.42、开启白显，最小116px+居中；开启主色实底白字保留。旧 appliedFilters只留给已提交标签/结果。提交/URL/请求仍原applyFilters。

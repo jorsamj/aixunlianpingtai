@@ -1,5 +1,12 @@
 # 既有功能保护与 Vue 试点边界
 
+## V4 U5-01 密度精修：四页标题去重复说明、素材卡名称不再让出隐藏动作宽度（2026-12-23，保持42.24.614）
+
+- **保持一致**：四页操作组/路由/按钮回调、标题语义h1、面包屑与全局上下文未变；素材卡完整文件名/动作/选择/触屏/键盘可达性、批量底栏、删除业务链保留。未改字体尺度或业务数据。
+- **实际整改**：删除算法库/训练任务/素材库/视频切帧本地标题下重复标题和已有操作的职责副文案，收窄页头垂直空间。素材库在 hover-capable 环境默认让隐藏 `.material-card-actions` 脱离文档流并定位到卡片标题行右端，使文件名可用整行宽度；hover/focus-within 才显露并覆盖尾端、selected 回到行内、触屏/无hover仍按原文档流显示操作。无高度变化，单行/省略规则保持。
+- **真实Chrome**：`vue-material-filter-visual`同夹具 **1 passed（24.8s）**：新增断言每张卡 `.material-card-name` 宽 > 卡宽−24（此前动作仍占横向空间时达不到）；12卡等高/等宽/无溢出、触屏菜单路径仍过。`experience-r2-material` **1 passed（14.8s）**；`real-material-delete --grep "unknown create response"` **1 passed（13.3s）**。npm build通过；证据 `artifacts/test-runs/20261223-v4-u5-density/` 及相邻 density-r2/delete。
+- **尚未核实**：改前改后视觉与焦点/selected覆盖位置、125%/150%真实zoom、分页底栏更多选择权重分层仍待；未升版、未触碰远端。
+
 ## V4 P1-04 返修：可训练筛选开关与下拉草稿同源（2026-12-23，保持42.24.614）
 
 - **保持一致**：筛选提交/清空/重置/分页/返回、URL filter 真源、服务端资格/总数仍由原 API 判定；不改数据或权限。开关语义仍为互斥切换（当前 drafting training_state 为 trainable 时点击回 all，否则设为 trainable）。
