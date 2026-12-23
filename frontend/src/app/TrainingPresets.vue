@@ -53,7 +53,7 @@
                     v-if="field.type === 'int' || field.type === 'float' || field.type === 'time'"
                     v-model="draft.modes[row.key][stage][field.key]"
                     :min="field.min" :max="field.max" :step="field.step || 1"
-                    :precision="field.type === 'float' ? 3 : 0"
+                    :precision="field.precision ?? 0"
                     :disabled="!canEdit || saving"
                     controls-position="right"/>
                   <el-select
@@ -118,14 +118,14 @@ const fields=[
   {key:'amp',label:'混合精度 AMP',type:'bool',hint:'fp32 精度下必须关闭'},
   {key:'patience',label:'早停耐心 patience',type:'int',min:1,max:500,hint:'连续无提升的最大轮数'},
   {key:'early_stopping_enabled',label:'启用早停 early_stopping',type:'bool',hint:'达到耐心后提前结束'},
-  {key:'time',label:'最长训练时长 time（小时）',type:'time',min:0,max:100000,step:0.5,hint:'0 表示不限制'},
+  {key:'time',label:'最长训练时长 time（小时）',type:'time',min:0,max:100000,step:0.5,precision:1,hint:'0 表示不限制；空值保持未设置'},
   {key:'optimizer',label:'优化器 optimizer',type:'choice',options:['auto','SGD','Adam','AdamW','Adamax','NAdam','RAdam','RMSProp'],hint:'auto 交给 Ultralytics 选择'},
-  {key:'lr0',label:'初始学习率 lr0',type:'float',min:0,max:1,step:0.001,hint:'相对初始学习率'},
-  {key:'weight_decay',label:'权重衰减 weight_decay',type:'float',min:0,max:1,step:0.0005,hint:'权重衰减系数'},
-  {key:'mosaic',label:'Mosaic 拼接增强',type:'float',min:0,max:1,step:0.05,hint:'0～1'},
-  {key:'fliplr',label:'水平翻转 fliplr',type:'float',min:0,max:1,step:0.05,hint:'0～1'},
-  {key:'hsv_s',label:'HSV 饱和度 hsv_s',type:'float',min:0,max:1,step:0.05,hint:'0～1'},
-  {key:'degrees',label:'旋转角度 degrees',type:'float',min:0,max:180,step:1,hint:'0～180'},
+  {key:'lr0',label:'初始学习率 lr0',type:'float',min:0,max:1,step:0.001,precision:3,hint:'相对初始学习率'},
+  {key:'weight_decay',label:'权重衰减 weight_decay',type:'float',min:0,max:1,step:0.0005,precision:4,hint:'权重衰减系数'},
+  {key:'mosaic',label:'Mosaic 拼接增强',type:'float',min:0,max:1,step:0.05,precision:2,hint:'0～1'},
+  {key:'fliplr',label:'水平翻转 fliplr',type:'float',min:0,max:1,step:0.05,precision:2,hint:'0～1'},
+  {key:'hsv_s',label:'HSV 饱和度 hsv_s',type:'float',min:0,max:1,step:0.05,precision:2,hint:'0～1'},
+  {key:'degrees',label:'旋转角度 degrees',type:'float',min:0,max:180,step:1,precision:0,hint:'0～180'},
 ];
 const fieldGroups=[
   {key:'basic',label:'训练基础',keys:['epochs','imgsz','workers','precision','amp','time']},
