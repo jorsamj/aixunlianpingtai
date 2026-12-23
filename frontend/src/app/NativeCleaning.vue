@@ -91,6 +91,9 @@ const thresholds=reactive({min_width:320,min_height:240,max_width:10000,max_heig
 const ruleLabels={exact_duplicate:'重复图',near_duplicate:'近似重复',low:'分辨率过低',high:'分辨率过高',blur_check:'疑似模糊',brightness_check:'过暗 / 过亮',corrupt_check:'图片损坏'};
 const thresholdLabels={min_width:'最小宽度',min_height:'最小高度',max_width:'最大宽度',max_height:'最大高度',near_duplicate_hamming:'近似重复距离',blur_min_laplacian:'模糊阈值',brightness_min:'最低亮度',brightness_max:'最高亮度'};
 const resultTab=ref('image'), resultFilter=ref('all'), issueFilter=ref(''), resultPage=ref(1);
+const resultLoading=ref(false), resultError=ref(''), resultQuery=ref('');
+const resultCurrent=computed(()=>!!task.value&&!!detail.value&&detail.value.task.id===task.value.id
+  &&resultQuery.value===JSON.stringify([task.value.id,resultPage.value,resultFilter.value,issueFilter.value]));
 const audit=ref<CleaningAudit|null>(null), auditPage=ref(1),auditLoading=ref(false);
 const auditCells=computed(()=>audit.value?.heatmap?.cells||[]);
 const auditMaximum=computed(()=>Math.max(1,...auditCells.value));
@@ -211,13 +214,16 @@ function clearFilteredSelection(){
 }
 async function loadResult(row:CleaningTask,page=resultPage.value){
   const generation=++resultGeneration;
+  resultLoading.value=true;resultError.value='';
   try{
     const value=await api.result(row.id,page,resultFilter.value,issueFilter.value,false);
     if(generation!==resultGeneration||selected.value!==row.id)return;
     if(value.task.id!==row.id)throw new Error('清洗结果身份不一致');
     resultPage.value=value.result.page;
     detail.value=value;
-  }catch(cause){if(generation===resultGeneration)reportError(cause)}
+    resultQuery.value=JSON.stringify([row.id,value.result.page,resultFilter.value,issueFilter.value]);
+  }catch(cause){if(generation===resultGeneration)resultError.value=browseError(cause)}
+  finally{if(generation===resultGeneration)resultLoading.value=false}
 }
 async function loadAudit(page:number){
   if(!task.value)return;
@@ -239,6 +245,9 @@ function selectTask(row:CleaningTask){
   deleteSelection.value=[];
   audit.value=null;
   auditLoading.value=false;
+  resultLoading.value=false;
+  resultError.value='';
+  resultQuery.value='';
   resultTab.value='image';
   resultFilter.value='all';
   issueFilter.value='';
@@ -479,9 +488,12 @@ onBeforeUnmount(()=>{lifetime.abort();clearTimeout(timer)});
         <el-button v-if="failure.log_available" tag="a" :href="'/api/v62/projects/'+encodeURIComponent(projectId)+'/material-batches/'+encodeURIComponent(task.id)+'/log'" target="_blank" rel="noopener">任务日志</el-button>
       </section>
       <template v-if="detail?.task.id===task.id">
+        <p v-if="resultLoading&&!resultCurrent" class="cleaning-result-note" role="status">正在读取当前复核范围，以下暂为上次结果。</p>
+        <p v-else-if="resultError" class="cleaning-result-note error" role="status">当前显示上次成功读取的清洗复核结果；本次读取失败，结果可能不是最新。</p>
+        <el-button v-if="resultError&&!resultLoading" size="small" @click="task&&loadResult(task,1)">重试当前复核范围</el-button>
         <div v-if="task.status==='awaiting_confirmation' && !linkedDelete" class="cleaning-controls cleaning-review-actions">
-          <el-button :disabled="busy || linkInvalid || confirmationUnknown===task.id" @click="action('keep')">保留全部并确认</el-button>
-          <el-button type="danger" plain :disabled="busy || linkInvalid || !deleteSelection.length || confirmationUnknown===task.id"
+          <el-button :disabled="busy || linkInvalid || confirmationUnknown===task.id || !resultCurrent || resultLoading" @click="action('keep')">保留全部并确认</el-button>
+          <el-button type="danger" plain :disabled="busy || linkInvalid || !deleteSelection.length || confirmationUnknown===task.id || !resultCurrent || resultLoading"
             @click="prepareDeletion">预检删除已选 {{deleteSelection.length}} 张</el-button>
           <span v-if="deletion.state.error" role="alert">{{deletion.state.error}}</span>
         </div>
@@ -495,7 +507,7 @@ onBeforeUnmount(()=>{lifetime.abort();clearTimeout(timer)});
             <el-table :data="detail.result.items" empty-text="暂无需复核图片">
               <el-table-column v-if="task.status==='awaiting_confirmation'" label="选为剔除" width="95">
                 <template #default="{row}"><el-checkbox
-                  :model-value="deleteSelection.includes(row.image_id)" :disabled="busy || !!linkedDelete || linkInvalid"
+                  :model-value="deleteSelection.includes(row.image_id)" :disabled="busy || !!linkedDelete || linkInvalid || !resultCurrent || resultLoading"
                   :aria-label="'选择 '+(row.name||row.filename||row.image_id)"
                   @change="(value:unknown)=>{deleteSelection=value===true?[...new Set([...deleteSelection,row.image_id])]:deleteSelection.filter(id=>id!==row.image_id)}" /></template>
               </el-table-column>
@@ -637,6 +649,7 @@ onBeforeUnmount(()=>{lifetime.abort();clearTimeout(timer)});
 .cleaning-head-actions :deep(.el-button){margin:0}
 .cleaning{display:grid;gap:16px}.cleaning-head,.cleaning-controls{display:flex;align-items:center;flex-wrap:wrap;gap:12px}.cleaning-head{justify-content:space-between}.cleaning-head a{font-size:13px}.cleaning-controls>*{max-width:260px}.cleaning-summary{display:flex;flex-wrap:wrap;gap:6px 14px;margin:0;font-size:12px;color:var(--workspace-muted,#52525b)}.cleaning-summary span{white-space:nowrap}.cleaning-section{border:1px solid var(--workspace-line,#e4e4e7);border-radius:8px;padding:16px}.cleaning-section .el-progress{margin:12px 0}.cleaning-options{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:4px 14px}.cleaning fieldset{border:1px solid var(--workspace-line,#e4e4e7);border-radius:6px;padding:10px 14px;margin:10px 0;min-width:0}.cleaning-heatmap{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:3px;max-width:250px;text-align:center}.cleaning-heatmap span{padding:4px}
 .cleaning-result-summary{display:flex;flex-wrap:wrap;gap:10px}.cleaning-result-summary>div{min-width:105px;padding:8px 12px;border:1px solid var(--ui-border,#e2e8f0);border-radius:6px;background:var(--workspace-surface)}.cleaning-result-summary dd{margin:3px 0 0;font-weight:650}.cleaning-result-summary dt{font-size:12px;color:var(--workspace-muted)}.cleaning fieldset.cleaning-inherited{background:var(--ui-primary-soft,#eef3ff);border-color:var(--ui-primary,#315be8)}
+.cleaning-result-note{margin:0 0 10px;color:var(--workspace-muted);font-size:12px;line-height:1.6}.cleaning-result-note.error{color:var(--ui-danger)}
 .cleaning-detail-heading{display:flex;align-items:center;justify-content:space-between;gap:var(--ui-space-2)}
 .cleaning-detail-heading h3{margin:0;overflow-wrap:anywhere}
 .cleaning-result-image{display:flex;align-items:center;gap:var(--ui-space-2);min-width:0}

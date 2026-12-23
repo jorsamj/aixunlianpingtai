@@ -69,7 +69,7 @@ test('清洗跨页全选在预检和创建使用相同手动排除范围', async
 test('清洗剔除先登记原删除计划，其余清洗确认只传排除项',async({page})=>{
   const project='clean-project',cleanId='clean-task',plan='delete-plan',image='needs-review';
   const writes=[], reads=[];
-  let deleted=false,confirmed=false;
+  let deleted=false,confirmed=false,failSuggested=false;
   const clean=()=>({id:cleanId,name:'清洗隔离任务',status:confirmed?'done':'awaiting_confirmation',progress:100,
     processed_images:2,total_images:2,flagged_images:1});
   const deletion={id:plan,task_id:plan,project_id:project,operation:'DELETE_INDEX',status:'QUEUED',total:1};
@@ -84,6 +84,7 @@ test('清洗剔除先登记原删除计划，其余清洗确认只传排除项',
     const {pathname:path,searchParams}=new URL(route.request().url());
     if(path.endsWith('/result')){
       const pageNumber=Number(searchParams.get('page')), filter=searchParams.get('review_filter');
+      if(filter==='suggested'&&failSuggested)return route.fulfill({status:503,json:{detail:'复核范围暂不可用'}});
       const initial=searchParams.get('include_suggested_ids')==='true';
       reads.push([pageNumber,filter,initial]);
       expect(searchParams.get('page_size')).toBe('20');
@@ -135,11 +136,31 @@ test('清洗剔除先登记原删除计划，其余清洗确认只传排除项',
   await expect(candidate).toBeChecked();
   expect(reads.slice(0,2)).toEqual([[1,'all',false],[2,'all',false]]);
   const reviewRange=page.getByRole('combobox',{name:'复核范围'});
-  await page.locator('.el-select__wrapper').filter({has:reviewRange}).click();
+  const reviewRangeControl=page.locator('.el-select__wrapper').filter({has:reviewRange});
+  await reviewRangeControl.click();
   await page.getByRole('option',{name:'建议剔除',exact:true}).click();
   await expect(secondPage).toHaveCount(0);
   await expect(candidate).toBeChecked();
   expect(reads[2]).toEqual([1,'suggested',false]);
+  await reviewRangeControl.click();
+  await page.getByRole('option',{name:'全部复核项',exact:true}).click();
+  await expect(page.getByText('失败照片 0',{exact:true})).toBeVisible();
+  failSuggested=true;
+  await reviewRangeControl.click();
+  await page.getByRole('option',{name:'建议剔除',exact:true}).click();
+  const staleResult=page.locator('.cleaning-result-note.error');
+  await expect(staleResult).toContainText('当前显示上次成功读取的清洗复核结果；本次读取失败，结果可能不是最新');
+  await expect(page.getByText('失败照片 0',{exact:true})).toBeVisible();
+  await expect(page.getByText('复核照片.jpg',{exact:true})).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'预检删除已选 1 张',exact:true})).toBeDisabled();
+  await expect(page.getByRole('checkbox',{name:/选择 失败照片 0/})).toBeDisabled();
+  failSuggested=false;
+  await page.getByRole('button',{name:'重试当前复核范围',exact:true}).click();
+  await expect(staleResult).toHaveCount(0);
+  await expect(page.getByText('复核照片.jpg',{exact:true})).toBeVisible();
+  await expect(candidate).toBeChecked();
+  await expect(candidate).toBeEnabled();
+  await expect(page.getByRole('button',{name:'预检删除已选 1 张',exact:true})).toBeEnabled();
   await page.getByRole('button',{name:'预检删除已选 1 张'}).click();
   const dialog=page.getByRole('dialog',{name:'清洗素材删除'});
   await expect(dialog).toContainText('保留原图字节');
