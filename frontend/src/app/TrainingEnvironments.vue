@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import WorkspaceStatus, {type StatusTone} from '../components/WorkspaceStatus.vue';
 import WorkspacePageActions from '../components/WorkspacePageActions.vue';
-import {computed,onBeforeUnmount,ref,shallowRef,useTemplateRef} from 'vue';
+import {computed,h,onBeforeUnmount,ref,shallowRef,useTemplateRef} from 'vue';
 import {ElMessageBox} from 'element-plus';
 import {useRoute} from 'vue-router';
 import {browseError} from '../api/model-browse';
@@ -398,8 +398,14 @@ async function verifyAsset(row:MotherAsset){
   if(!id||verifying.value||row.validation_status==='CHECKING')return;
   verifying.value=id;
   try{
-    try{await ElMessageBox.confirm(`对母模型 ${assetName(row)} 执行隔离安全校验？`,'安全校验',{
-      type:'warning',confirmButtonText:'开始校验',cancelButtonText:'返回',
+    const verifyMessage=h('div',{class:'mother-verify-confirm'},[
+      h('p',[h('strong','模型：'),h('span',assetName(row))]),
+      h('p',[h('strong','来源：'),h('span',assetSource(row))]),
+      h('p',[h('strong','动作：'),h('span','执行隔离环境内的模型安全校验')]),
+      h('p',[h('strong','风险：'),h('span','校验可能占用资源；受理不等于通过，也不自动取得训练资格。')]),
+    ]);
+    try{await ElMessageBox.confirm(verifyMessage,'确认母模型安全校验',{
+      type:'warning',confirmButtonText:'开始安全校验',cancelButtonText:'取消',
     });}catch{return}
     actionError.value='';notice.value='';
     const result=await request<{accepted?:boolean;asset_id?:string;validation_status?:string;deduplicated?:boolean}>(

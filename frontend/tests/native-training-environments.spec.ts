@@ -101,6 +101,8 @@ function mock(page:Page,{installable=true,installations=[installation] as any[],
   }
   if(path.endsWith('/upload'))return route.fulfill({json:{ok:true,asset_id:asset.asset_id,sha256:asset.sha256,reused:true,
    validation_status:'VERIFIED',public_mother_eligible:true}});
+  if(path.endsWith('/verify'))return route.fulfill({status:202,json:{accepted:true,asset_id:path.split('/').at(-2),
+   validation_status:'CHECKING',deduplicated:false}});
   if(path.endsWith('/cancel'))return route.fulfill({json:{ok:true,task_id:'minstall_1'}});
   return route.fulfill({status:404,json:{detail:'unexpected '+path}});
  })};
@@ -308,4 +310,31 @@ test('mother-model install confirmation keeps a single-line SHA value, exposes t
  await expect(install).toContainText('minstall_2');
  expect(calls.find(call=>call.path.endsWith('/install'))).toMatchObject({body:{node_id:'node-a',expected_sha256:asset.sha256}});
  await page.screenshot({path:info.outputPath('mother-install-sha-390x844.png'),animations:'disabled'});
+});
+
+test('mother-model safety confirmation names model/source/action/risk and cancels without a verification POST',async({page})=>{
+ await serveSpa(page);
+ const {calls}=mock(page,{assetItems:[asset,pendingAsset,...additionalAssets]});
+ await page.setViewportSize({width:1440,height:900});
+ await page.goto('/app/#/projects/p/nodes/environments?section=assets');
+ const row=page.getByRole('row').filter({hasText:'车间入口与高位巡检联合检测母模型'});
+ const verify=row.getByRole('button',{name:'安全校验',exact:true});
+ await expect(verify).toBeEnabled();
+ await verify.click();
+ const confirm=page.getByRole('dialog',{name:'确认母模型安全校验',exact:true});
+ await expect(confirm).toBeVisible();
+ await expect(confirm).toContainText('模型：车间入口与高位巡检联合检测母模型');
+ await expect(confirm).toContainText('来源：用户上传');
+ await expect(confirm).toContainText('动作：执行隔离环境内的模型安全校验');
+ await expect(confirm).toContainText('受理不等于通过，也不自动取得训练资格');
+ await expect(confirm.getByRole('button',{name:'开始安全校验',exact:true})).toBeVisible();
+ await confirm.getByRole('button',{name:'取消',exact:true}).click();
+ await expect(confirm).toBeHidden();
+ expect(calls.some(call=>call.path.endsWith('/verify'))).toBe(false);
+ await expect(verify).toBeEnabled();
+ await verify.click();
+ await expect(confirm).toBeVisible();
+ await confirm.getByRole('button',{name:'开始安全校验',exact:true}).click();
+ await expect.poll(()=>calls.filter(call=>call.path.endsWith('/verify')).length).toBe(1);
+ await expect(page.getByText(/已受理母模型安全校验|校验受理回执不完整/)).toBeVisible();
 });
