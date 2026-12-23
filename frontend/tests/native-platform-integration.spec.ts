@@ -2,7 +2,7 @@ import {expect,test} from '@playwright/test';
 import {resolve} from 'node:path';
 
 test('platform integration is grouped into overview, sync, publish and diagnostics',async({page})=>{
- let failConfig=false;
+ let failConfig=false,failPublish=false,failPending=false;
  await page.route('**/app/**',route=>{
   const name=new URL(route.request().url()).pathname.slice('/app/'.length)||'index.html';
   return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'});
@@ -17,9 +17,11 @@ test('platform integration is grouped into overview, sync, publish and diagnosti
     provider:'CHANG_LIAN',provider_name:'新畅联',base_url:'https://external.invalid',mode:'manual',
     enabled:true,sync_enabled:false,publish_enabled:false,last_synced_at:'2026-12-06T00:00:00Z',endpoints:{},
   }}});
-  if(path==='/api/v64/external-publish/config')return route.fulfill({json:{ok:true,config:{
-   revision:1,mapping_diagnostics:{},storage_sources:[],targets:{},
-  }}});
+  if(path==='/api/v64/external-publish/config')return failPublish
+   ?route.fulfill({status:503,json:{message:'交付映射配置暂不可用'}})
+   :route.fulfill({json:{ok:true,config:{
+    revision:1,mapping_diagnostics:{},storage_sources:[],targets:{},
+   }}});
   if(path==='/api/v63/external-algorithm-platform/interaction-logs/summary')return route.fulfill({json:{ok:true,summary:{
    hours:24,total:3,success:2,failed:1,unknown:0,avg_duration_ms:42,
   }}});
@@ -45,9 +47,11 @@ test('platform integration is grouped into overview, sync, publish and diagnosti
     {weight_id:'w2',file_name:'pt-b.pt',version_id:'v2',algorithm_id:'a1',state:'DONE',local_path:'/srv/pt-b.pt'},
    ],skipped_versions:[],demand:null,
   }});
-  if(path==='/api/v12/projects/p/publish/pending')return route.fulfill({json:{ok:true,items:[
-   {model_key:'project::deliverable.pt',name:'deliverable.pt',type:'pt',size_mb:12.5,created_at:'2026-12-06T00:00:00Z'},
-  ],total:1,page:1,page_size:20,has_next:false}});
+  if(path==='/api/v12/projects/p/publish/pending')return failPending
+   ?route.fulfill({status:503,json:{message:'发布对账暂不可用'}})
+   :route.fulfill({json:{ok:true,items:[
+    {model_key:'project::deliverable.pt',name:'deliverable.pt',type:'pt',size_mb:12.5,created_at:'2026-12-06T00:00:00Z'},
+   ],total:1,page:1,page_size:20,has_next:false}});
   return route.fulfill({status:404,json:{detail:'unexpected '+path}});
  });
  await page.goto('/app/#/projects/p/platform-integration');
@@ -115,6 +119,37 @@ test('platform integration is grouped into overview, sync, publish and diagnosti
  await recoveredRefresh;
  await expect(stale).toHaveCount(0);
  await expect(configPanel).toContainText('新畅联');
+ failPublish=true;
+ const failedPublish=page.waitForResponse(response=>response.status()===503&&new URL(response.url()).pathname==='/api/v64/external-publish/config');
+ await page.getByRole('button',{name:'刷新对接配置',exact:true}).click();
+ await failedPublish;
+ await open('发布与对账');
+ const mappingPanel=page.locator('[aria-label="交付映射配置（只读）"]');
+ const staleMapping=mappingPanel.locator('.platform-load-stale');
+ await expect(staleMapping).toContainText('当前显示上次成功读取的交付映射配置');
+ await expect(staleMapping).toContainText('本次刷新失败，映射可能不是最新');
+ await expect(mappingPanel.locator('details summary')).toBeVisible();
+ failPublish=false;
+ const recoveredPublish=page.waitForResponse(response=>response.status()===200&&new URL(response.url()).pathname==='/api/v64/external-publish/config');
+ await page.getByRole('button',{name:'刷新对接配置',exact:true}).click();
+ await recoveredPublish;
+ await expect(staleMapping).toHaveCount(0);
+ await expect(mappingPanel.locator('details summary')).toBeVisible();
+ await expect(reconciliation).toContainText('deliverable.pt');
+ failPending=true;
+ const stalePending=reconciliation.locator('.platform-load-stale');
+ const failedPending=page.waitForResponse(response=>response.status()===503&&new URL(response.url()).pathname==='/api/v12/projects/p/publish/pending');
+ await reconciliation.getByRole('button',{name:'刷新对账',exact:true}).click();
+ await failedPending;
+ await expect(stalePending).toContainText('当前显示上次成功读取的发布对账快照');
+ await expect(stalePending).toContainText('本次刷新失败，对账可能不是最新');
+ await expect(reconciliation).toContainText('deliverable.pt');
+ failPending=false;
+ const recoveredPending=page.waitForResponse(response=>response.status()===200&&new URL(response.url()).pathname==='/api/v12/projects/p/publish/pending');
+ await reconciliation.getByRole('button',{name:'刷新对账',exact:true}).click();
+ await recoveredPending;
+ await expect(stalePending).toHaveCount(0);
+ await expect(reconciliation).toContainText('deliverable.pt');
 });
 
 test('auto sync and publish switches save with rollback on failure',async({page})=>{

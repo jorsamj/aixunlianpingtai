@@ -42,6 +42,7 @@ const controller=new AbortController();
 onBeforeUnmount(()=>{controller.abort();sync.stop()});
 const reads=useReadScope(controller);
 const config=ref<PlatformConfig|null>(null),publish=ref<PublishConfigBody|null>(null),platformUpdated=ref('');
+const publishUpdated=ref('');
 const editing=ref(false),saving=ref(false),writeError=ref(''),notice=ref('');
 const form=reactive({base_url:'',access_key:'',access_secret:''});
 interface ConnectionStep {key:string;name:string;status:string;count?:number;detail?:string}
@@ -158,7 +159,7 @@ function loadPlatform(){
 function loadPublish(){ void reads.run('publish',signal=>request<PublishConfigBody>('/api/v64/external-publish/config',{signal}).then(body=>{
   if(body?.ok!==true||!body.config)throw new Error('交付映射配置响应格式无效');
   return body;
- }),value=>{publish.value=value});
+ }),value=>{publish.value=value;publishUpdated.value=new Date().toLocaleTimeString('zh-CN',{hour12:false})});
 }
 async function toggleMapping(row:{key:string;label:string;enabled:boolean}){
  if(saving.value||!publish.value?.config)return;
@@ -231,7 +232,7 @@ void readPublishReconciliation();
 void readWeightStatus();
 // Publish reconciliation: local model artifacts that are not bound to any
 // algorithm version yet. This is a server-owned read; it never publishes.
-const publishPending=ref<{total:number;items:Record<string, unknown>[];hasNext:boolean}|null>(null);
+const publishPending=ref<{total:number;items:Record<string, unknown>[];hasNext:boolean}|null>(null),publishPendingUpdated=ref('');
 function readPublishReconciliation(){
  void reads.run('publishPending',signal=>request<{ok:boolean;items?:Record<string, unknown>[];total?:number;has_next?:boolean}>(
   `/api/v12/projects/${encodeURIComponent(props.projectId)}/publish/pending?page=1&page_size=20`,{signal}).then(value=>{
@@ -239,7 +240,7 @@ function readPublishReconciliation(){
    const total=Number(value.total);
    if(!Number.isFinite(total)||total<0)throw new Error('发布对账总数无效');
    return {total,items:value.items.filter(row=>row&&typeof row==='object'),hasNext:value.has_next===true};
-  }),value=>{publishPending.value=value});
+ }),value=>{publishPending.value=value;publishPendingUpdated.value=new Date().toLocaleTimeString('zh-CN',{hour12:false})});
 }
 function startEdit(){editing.value=true;writeError.value='';notice.value='';resetForm()}
 function cancelEdit(){editing.value=false;writeError.value='';notice.value='';resetForm()}
@@ -454,8 +455,9 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
   </section>
 
   <section class="version-panel" v-loading="reads.busy.publish" :data-section-active="currentSection==='publish'" aria-label="交付映射配置（只读）">
-   <header><h2>交付映射配置</h2></header>
-   <el-alert v-if="reads.errors.publish" :title="reads.errors.publish" type="error" :closable="false"/>
+    <header><h2>交付映射配置</h2></header>
+    <el-alert v-if="reads.errors.publish" :title="reads.errors.publish" type="error" :closable="false"/>
+    <p v-if="reads.errors.publish&&publish?.config" class="platform-load-stale" role="status">当前显示上次成功读取的交付映射配置（{{publishUpdated||'读取时间未提供'}}）；本次刷新失败，映射可能不是最新。</p>
    <template v-if="publish?.config">
     <details><summary>查看映射版本和接口</summary><ReadOnlyFacts :fields="mappingFacts"/></details>
     <el-table :data="mappingRows" row-key="key" size="small" empty-text="尚无映射配置">
@@ -503,6 +505,7 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
    <header><div><h2>发布对账</h2><h3>本地模型产物与算法版本的归属核对；只读，不触发发布</h3></div>
     <el-button class="workspace-action-ghost" size="small" :loading="reads.busy.publishPending" @click="readPublishReconciliation">刷新对账</el-button></header>
    <el-alert v-if="reads.errors.publishPending" :title="reads.errors.publishPending" type="warning" :closable="false"/>
+    <p v-if="reads.errors.publishPending&&publishPending" class="platform-load-stale" role="status">当前显示上次成功读取的发布对账快照（{{publishPendingUpdated||'读取时间未提供'}}）；本次刷新失败，对账可能不是最新。</p>
    <template v-if="publishPending">
 <p class="platform-note">未归属算法版本的本地模型：<strong>{{publishPending.total}}</strong> 个<template v-if="publishPending.hasNext">（仅显示前 20 个，更多记录未在本页展开）</template>。</p>
     <el-table v-if="publishPending.items.length" :data="publishPending.items" row-key="model_key" size="small" max-height="240">
