@@ -531,6 +531,57 @@ test('training task overview presents authoritative state at common viewports', 
   }
 });
 
+test('training task table keeps progress, elapsed, ETA and actions readable at desktop and narrowed widths',async({page},info)=>{
+  test.setTimeout(120_000);
+  const rows=[
+    {project_id:'p',task_id:'t-running',kind:'TRAINING',algorithm_name:'安全帽识别',status:'RUNNING',phase:'training',progress_percent:40,started_at:'2026-12-23T01:00:00Z',queue_priority:30,worker_id:'GPU 节点 A',resource_key:'训练 GPU',training_display_progress:{phase:'training',eta_seconds:420}},
+    {project_id:'p',task_id:'t-wait',kind:'TRAINING',algorithm_name:'人员闯入',status:'WAITING_RESOURCE',phase:'waiting_resource',progress_percent:0,queue_priority:50},
+    {project_id:'p',task_id:'t-failed',kind:'TRAINING',algorithm_name:'明火检测',status:'FAILED',phase:'final_validation',progress_percent:70,error:'ENOSPC: no space left on device',created_at:'2026-12-22T08:00:00Z'},
+    {project_id:'p',task_id:'t-done',kind:'TRAINING',algorithm_name:'车辆计数',status:'SUCCEEDED',phase:'validation',progress_percent:100,started_at:'2026-12-22T07:00:00Z',finished_at:'2026-12-22T08:00:00Z',version_id:'v3'},
+  ];
+  await serveApp(page);
+  await page.route('**/api/**',route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'测试'}}});
+    if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+    if(path==='/api/v62/projects/p/tasks')return route.fulfill({json:{ok:true,project_id:'p',items:rows,next_cursor:null,filter_options:{status:['RUNNING','WAITING_RESOURCE','FAILED','SUCCEEDED'],kind:['TRAINING']}}});
+    return route.fulfill({status:404,json:{detail:'unhandled'}});
+  });
+  await page.setViewportSize({width:1440,height:900});
+  await page.goto('/app/#/projects/p/training/tasks');
+  const table=page.locator('.training-tasks .el-table');
+  const headings=table.locator('.el-table__header-wrapper th .cell');
+  await expect(headings).toContainText(['状态','进度 / 阶段','耗时','预计剩余','操作']);
+  for(const label of ['类型','优先级','运行设备','创建时间'])await expect(headings.filter({hasText:label})).toHaveCount(0);
+  for(const label of ['状态','进度 / 阶段','耗时','预计剩余','操作'])await expect(table.getByRole('columnheader',{name:label,exact:true})).toBeInViewport();
+  const running=table.locator('.el-table__body-wrapper tr').filter({hasText:'t-running'});
+  await expect(running).toContainText('40% · 模型训练');
+  await expect(running).not.toContainText(' · training');
+  await expect(running.getByText('约 7 分',{exact:true})).toBeVisible();
+  await expect(running.getByText('约 7 分',{exact:true})).toHaveAttribute('title','约 7 分（服务端训练 ETA）');
+  const headerGeometry=await table.locator('.el-table__header-wrapper th').evaluateAll(nodes=>nodes.map(node=>{
+    const box=node.getBoundingClientRect();return {text:(node as HTMLElement).innerText.trim(),left:box.left,right:box.right};
+  }));
+  const etaBox=headerGeometry.find(row=>row.text==='预计剩余');
+  const actionBox=headerGeometry.find(row=>row.text==='操作');
+  expect(etaBox&&actionBox&&etaBox.right<=actionBox.left+1).toBe(true);
+  expect(await table.locator('.el-table__body-wrapper .el-scrollbar__wrap').evaluate(node=>({scroll:node.scrollWidth,client:node.clientWidth}))).toMatchObject({scroll:expect.any(Number),client:expect.any(Number)});
+  const desktopOverflow=await table.locator('.el-table__body-wrapper .el-scrollbar__wrap').evaluate(node=>node.scrollWidth-node.clientWidth);
+  expect(desktopOverflow).toBeLessThanOrEqual(1);
+  await page.screenshot({path:info.outputPath('training-task-table-compact-1440x900.png'),animations:'disabled'});
+  for(const width of [1024,853]){
+    await page.setViewportSize({width,height:720});
+    await expect(page.locator('.training-scroll-hint')).toBeVisible();
+    const overflow=await table.locator('.el-table__body-wrapper .el-scrollbar__wrap').evaluate(node=>node.scrollWidth-node.clientWidth);
+    expect(overflow).toBeGreaterThan(0);
+    await expect(table.getByRole('columnheader',{name:'任务 ID',exact:true})).toHaveCount(0);
+    await table.locator('.el-table__body-wrapper .el-scrollbar__wrap').evaluate(node=>{node.scrollLeft=node.scrollWidth});
+    await expect(table.locator('.el-table__body-wrapper tr').filter({hasText:'安全帽识别'}).getByText('约 7 分',{exact:true})).toBeInViewport();
+  }
+  await page.setViewportSize({width:1920,height:1080});
+  await expect(table.locator('.el-table__header-wrapper th .cell')).toContainText(['任务 ID','类型','优先级','运行设备','创建时间']);
+});
+
 test('training detail and report are independent overlays with scoped history', async ({page},info) => {
   await serveApp(page);
   const row={task_id:'t',project_id:'p',kind:'TRAINING',status:'RUNNING',algorithm_name:'园区巡检检测',worker_id:'隔离节点 A'};
