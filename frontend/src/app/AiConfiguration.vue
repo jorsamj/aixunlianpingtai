@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import { ElMessageBox } from 'element-plus';
+import { Refresh } from '@element-plus/icons-vue';
 import { useRoute } from 'vue-router';
 import AiModelDiagnostics from './AiModelDiagnostics.vue';
 import AiPromptSettings from './AiPromptSettings.vue';
@@ -275,7 +276,7 @@ onBeforeUnmount(() => controller.abort());
       <header class="section-head">
         <h2>视觉模型管理</h2>
         <div class="actions">
-          <el-button class="workspace-action-ghost" :disabled="loadingModels" @click="reloadModels">刷新视觉模型</el-button>
+        <el-button class="workspace-action-ghost" :icon="Refresh" :loading="loadingModels" @click="reloadModels">刷新视觉模型</el-button>
         </div>
       </header>
       <details class="reference-note"><summary>参考素材与凭据说明</summary>

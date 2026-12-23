@@ -1071,18 +1071,23 @@ test('algorithm detail dialog survives interrupted transitions and Esc closes on
 
 test('AI configuration marks retained visual model rows stale after refresh failure and clears them on recovery',async({page},info)=>{
  await assets(page);
- let readModels=0,fail=false,promptReads=0,failPrompts=false,promptSaved=false,capacityChecks=0,failCapacity=false;
+ let readModels=0,fail=false,promptReads=0,failPrompts=false,promptSaved=false,capacityChecks=0,failCapacity=false,holdNextModel=false;
+ let releaseHeldModel:(()=>void)|undefined;
  let current={id:'cfg-stale',name:'上次成功的视觉配置',model_name:'vision-test-1',provider_adapter:'local_openai',provider_type:'local_openai',enabled:true,
   default_for_annotation:false,base_url:'http://127.0.0.1:8000/v1',detect_url:'http://127.0.0.1:8000/v1',has_api_key:true,
   last_test:{status:'protocol_passed',checked_at:'2026-12-22T01:00:00Z'},coordinate_validation:{status:'verified'}};
  const prompt={id:'tpl-stale',name:'上次成功模板',version:1,version_id:'v1',framework:'common',labels:['person'],save_format:'internal',model_config_id:'cfg-stale',updated_at:'2026-12-22 01:00'};
- await page.route('**/api/**',route=>{
+ await page.route('**/api/**',async route=>{
   const path=new URL(route.request().url()).pathname;
   if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
   if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'}]});
   if(path==='/api/system/version')return route.fulfill({json:{version:'42.24.614'}});
   if(path==='/api/v35/model-configs'){
    readModels++;
+   if(holdNextModel){
+    holdNextModel=false;
+    await new Promise<void>(resolve=>{releaseHeldModel=resolve});
+   }
    return fail?route.fulfill({status:503,json:{message:'模型配置暂不可用'}}):route.fulfill({json:{items:[current]}});
   }
   if(path==='/api/v35/prompt-templates'){
@@ -1165,6 +1170,21 @@ test('AI configuration marks retained visual model rows stale after refresh fail
  await expect(capacityStatus).toContainText('有效并发 2 · 运维证据已核对');
  await expect(capacityError).toHaveCount(0);
  expect(capacityChecks).toBe(3);
+ await page.keyboard.press('Escape');
+ await expect(diagnosticDialog).toBeHidden();
+ const refreshModels=modelPanel.getByRole('button',{name:'刷新视觉模型',exact:true});
+ const beforeLoading=await refreshModels.boundingBox();
+ holdNextModel=true;
+ await refreshModels.click();
+ await expect(refreshModels).toHaveClass(/is-loading/);
+ await expect(refreshModels).toBeDisabled();
+ const duringLoading=await refreshModels.boundingBox();
+ expect(beforeLoading&&duringLoading&&Math.abs(duringLoading.width-beforeLoading.width)).toBeLessThanOrEqual(1);
+ expect(typeof releaseHeldModel).toBe('function');
+ releaseHeldModel?.();
+ await expect(refreshModels).not.toHaveClass(/is-loading/);
+ await expect(refreshModels).toBeEnabled();
+ expect(readModels).toBe(4);
 });
 
 test('storage management marks retained sources stale on failed refresh and clears the read error after recovery',async({page})=>{
