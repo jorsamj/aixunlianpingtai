@@ -31,10 +31,12 @@ const startingId=ref(''),readingId=ref(''),localChecking=ref(false);
 const checkErrors=reactive<Record<string,string>>({});
 const discovery=shallowRef<ConversionDiscoveryResult|null>(null);
 const discoveryMode=ref(''),discoveryChip=ref(''),discoveryPrecision=ref('');
+const discoveryKind=ref('');
 const discoveryLiveRemote=ref(false);
 const discoverySignature=ref('');
 const discoveryFresh=computed(()=>Boolean(discovery.value)&&!reads.busy.discovery&&!reads.errors.discovery&&
  discoverySignature.value===discoveryQuerySignature({mode:(discoveryMode.value||undefined) as ConversionDiscoveryQuery['mode'],
+  ...(discoveryKind.value?{kind:discoveryKind.value}:{}),
   ...(discoveryChip.value.trim()?{chip:discoveryChip.value.trim()}:{}),
   ...(discoveryPrecision.value?{precision:discoveryPrecision.value}:{}),
   ...(discoveryLiveRemote.value?{live_remote:true}:{})}));
@@ -182,7 +184,7 @@ function invalidateDiscovery(){
 function loadDiscovery(){
  const mode=discoveryMode.value as ConversionDiscoveryQuery['mode'];
  const query:ConversionDiscoveryQuery={
-  ...(mode?{mode}:{}),...(discoveryChip.value.trim()?{chip:discoveryChip.value.trim()}:{}),
+ ...(mode?{mode}:{}),...(discoveryKind.value?{kind:discoveryKind.value}:{}),...(discoveryChip.value.trim()?{chip:discoveryChip.value.trim()}:{}),
   ...(discoveryPrecision.value?{precision:discoveryPrecision.value}:{}),
   ...(discoveryLiveRemote.value?{live_remote:true}:{}),
  };
@@ -195,6 +197,7 @@ function discoveryQuerySignature(query:ConversionDiscoveryQuery){return JSON.str
 function discoveryCandidateActive(item:ConversionDiscoveryResult['items'][number]){
  if(reads.busy.discovery||reads.errors.discovery||!discovery.value||
     discoverySignature.value!==discoveryQuerySignature({mode:(discoveryMode.value||undefined) as ConversionDiscoveryQuery['mode'],
+      ...(discoveryKind.value?{kind:discoveryKind.value}:{}),
       ...(discoveryChip.value.trim()?{chip:discoveryChip.value.trim()}:{}),
       ...(discoveryPrecision.value?{precision:discoveryPrecision.value}:{}),
       ...(discoveryLiveRemote.value?{live_remote:true}:{})})||item.state!=='available'||!item.selectable)return false;
@@ -206,7 +209,7 @@ function chooseDiscoveredResource(item:ConversionDiscoveryResult['items'][number
  if(!row){actionError.value='该候选不在当前已登记的资源配置快照中，请刷新状态后重新读取，未发起保存。';return}
  startEditing(row);
 }
-watch([discoveryMode,discoveryChip,discoveryPrecision,discoveryLiveRemote],()=>{
+watch([discoveryMode,discoveryKind,discoveryChip,discoveryPrecision,discoveryLiveRemote],()=>{
  invalidateDiscovery();
 });
 watch(discoveryMode,mode=>{
@@ -240,6 +243,9 @@ watch(()=>props.projectId,()=>{
      <div class="environment-discovery-query">
       <el-select v-model="discoveryMode" aria-label="按运行位置发现" placeholder="全部运行位置" clearable>
        <el-option label="全部运行位置" value=""/><el-option label="本机" value="local"/><el-option label="远程转换服务器" value="remote"/><el-option label="服务节点 Agent" value="agent"/>
+      </el-select>
+      <el-select v-model="discoveryKind" aria-label="按工具链发现" placeholder="全部工具链" clearable>
+       <el-option label="全部工具链" value=""/><el-option label="瑞芯微 RKNN" value="rockchip"/><el-option label="算能 Sophon" value="sophon"/><el-option label="Ascend CANN" value="ascend"/><el-option label="ONNX" value="onnx"/>
       </el-select>
       <el-input v-model="discoveryChip" aria-label="按目标芯片反查" placeholder="按目标芯片反查，如 rk3588" clearable/>
       <el-select v-model="discoveryPrecision" aria-label="按目标精度反查" placeholder="全部精度" clearable>
