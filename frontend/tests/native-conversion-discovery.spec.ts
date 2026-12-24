@@ -2,7 +2,7 @@ import {expect,test,type Page} from '@playwright/test';
 import {resolve} from 'node:path';
 
 test('conversion environment reads unified candidates without save/detect side effects',async({page})=>{
- const writes:string[]=[];let query:any=null,failNext=false;
+ const writes:string[]=[];let query:any=null,failNext=false,put:any=null;
  await page.route('**/app/**',route=>{
   const name=new URL(route.request().url()).pathname.slice('/app/'.length)||'index.html';
   return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'});
@@ -53,9 +53,13 @@ test('conversion environment reads unified candidates without save/detect side e
   if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'},{id:'q',name:'项目 Q'}]});
   if(path==='/api/v39/deploy/resources/local-rk/detect/start'){
    await new Promise(resolve=>setTimeout(resolve,300));
-   return route.fulfill({json:{id:'local-rk',name:'本机RKNN',kind:'rockchip',mode:'local',status:'ready',targets:['rockchip'],supported_chips:['rk3588'],supported_precisions:['fp16','int8'],detection:{state:'checking',checked_at:'2026-12-24T06:00:00Z'}}});
+   return route.fulfill({json:{id:'local-rk',name:'本机RKNN',kind:'rockchip',mode:'local',status:'ready',targets:['rockchip'],supported_chips:['rk3588'],supported_precisions:['fp16','int8'],config_revision:'loc-1',detection:{state:'checking',checked_at:'2026-12-24T06:00:00Z'}}});
   }
-  if(path==='/api/v39/deploy/resources')return route.fulfill({json:{ok:true,items:[{id:'local-rk',name:'本机RKNN',kind:'rockchip',mode:'local',status:'ready',targets:['rockchip'],supported_chips:['rk3588'],supported_precisions:['fp16','int8'],detection:{state:'available'}}]}});
+  if(path==='/api/v39/deploy/resources/local-rk'&&request.method()==='PUT'){
+   const body=request.postDataJSON();put={headers:request.headers(),body};
+   return route.fulfill({json:{id:'local-rk',name:body.name,kind:body.kind,mode:body.mode,status:'ready',targets:['rockchip'],supported_chips:['rk3588'],supported_precisions:['fp16','int8'],remark:body.remark,config_revision:'loc-1',detection:{state:'available'}}});
+  }
+  if(path==='/api/v39/deploy/resources')return route.fulfill({json:{ok:true,items:[{id:'local-rk',name:'本机RKNN',kind:'rockchip',mode:'local',status:'ready',config_revision:'loc-1',remark:'',targets:['rockchip'],supported_chips:['rk3588'],supported_precisions:['fp16','int8'],detection:{state:'available'}}]}});
   return route.fulfill({json:{ok:true,items:[]}});
  });
  await page.goto('/app/#/projects/p/conversion-environment');
@@ -170,10 +174,20 @@ test('conversion environment reads unified candidates without save/detect side e
  await panel.getByRole('button',{name:'上一页',exact:true}).click();
  await expect.poll(()=>query).toEqual({mode:'local',kind:'rockchip',sdk_version:'2.3.2',chip:'paged'});
  await expect(panel.locator('[data-candidate-id]')).toHaveCount(100);
+ await panel.getByRole('button',{name:'编辑已登记资源',exact:true}).first().click();
+ const candidateEditor=page.getByRole('dialog',{name:'编辑部署资源',exact:true});
+ await candidateEditor.getByRole('textbox',{name:'备注',exact:true}).fill('候选证据保存验证');
+ await candidateEditor.getByRole('button',{name:'保存并返回',exact:true}).click();
+ await expect(candidateEditor).toHaveCount(0);
+ const savedHeaders=Object.fromEntries(Object.entries(put?.headers||{}).map(([key,value])=>[key.toLowerCase(),value]));
+ expect(savedHeaders['if-match']).toBe('loc-1');
+ expect(savedHeaders['x-conversion-discovery-candidate']).toBe('ce_local_0');
+ expect(put?.body?.remark).toBe('候选证据保存验证');
+ await expect(panel.locator('[data-candidate-id]')).toHaveCount(0);
  await page.goto('/app/#/projects/q/conversion-environment');
  await expect(panel).toBeVisible();
  await expect(panel.locator('[data-candidate-id]')).toHaveCount(0);
  await expect(panel).not.toContainText('只读发现匹配 3 / 共 3');
  await expect(panel.getByRole('button',{name:'编辑已登记资源',exact:true})).toHaveCount(0);
- expect(writes).toEqual(['POST /api/v39/deploy/resources/local-rk/detect/start']);
+ expect(writes).toEqual(['POST /api/v39/deploy/resources/local-rk/detect/start','PUT /api/v39/deploy/resources/local-rk']);
 });
