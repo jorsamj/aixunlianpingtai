@@ -25,6 +25,7 @@
 - **当前宿主未登记候选（`0eee27cd3`）— LOCALLY_VERIFIED**：API以纯宿主/包元数据输出未登记Python当前环境候选，state not_checked/selectable false/targets&chips空/SDK版本空，不import SDK/不子进程/不扫目录；API2 passed0.45s。仍仅当前宿主，多环境/容器未覆盖。
 - **发现损坏快照部分失败（`9540a24a6`）— LOCALLY_VERIFIED**：JSON损坏/读取异常记resource_snapshot_unreadable failure，保留宿主等其它源、不覆盖文件；API3 passed0.54s。未UI/旧版专项。
 - **发现响应计数完整性（`d1a0ee836`）— LOCALLY_VERIFIED**：客户端严验total/matched安全整数、matched=items.length、counts符合items，畸形响应alert拒绝不显示；Chrome1 passed4.5s（`next127-conversion-discovery-integrity`）。
+- **Agent既有ONNX候选（`3c249405a`）— LOCALLY_VERIFIED**：按节点capability分别声明RKNN/ONNX候选不同ID，ONNX只targets onnx、空chip矩阵不造假；在线授权conversion才available。API3 passed0.40s。未寒武纪/真实节点。
 
 ## 2026-12-24 接续批次（基于 127ce6369，42.24.614）
 
