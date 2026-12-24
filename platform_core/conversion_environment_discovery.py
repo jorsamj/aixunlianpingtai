@@ -262,6 +262,8 @@ def _remote_runtime_candidate(row: dict[str, Any], metadata: dict[str, Any], now
     interpreter = str(env.get("python_executable") or "")
     version = str(env.get("python_version") or "")
     machine = str(env.get("machine") or "")
+    if not interpreter.strip() or not version.strip() or not machine.strip():
+        raise ValueError("远程只读发现元数据不完整：缺少运行环境身份")
     resource_id = str(row.get("id") or "")
     packages = env.get("packages") if isinstance(env.get("packages"), dict) else {}
     identity = {"remote_runtime": resource_id, "python": interpreter, "version": version, "machine": machine}

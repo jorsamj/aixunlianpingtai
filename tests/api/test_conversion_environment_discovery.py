@@ -186,6 +186,10 @@ def test_explicit_live_remote_discovery_adds_unverified_metadata_candidate_and_i
     assert any(f['code']=='remote_runtime_unreadable' for f in failed['failures'])
     assert any(item['resource_id']=='remote-live' and item['state']=='available' for item in failed['items'])
     assert not any(item['evidence_source']=='remote_runtime_metadata' for item in failed['items'])
+    incomplete=discover_conversion_environments('p',query,resources_file=file,node_rows=[],
+                                                remote_metadata_provider=lambda raw:{'ok':True,'read_only':True,'server':'mc-deploy-server','environment':{}})
+    assert any(f['code']=='remote_runtime_unreadable' and '不完整' in f['message'] for f in incomplete['failures'])
+    assert not any(item['evidence_source']=='remote_runtime_metadata' for item in incomplete['items'])
 
 
 def test_remote_live_metadata_requires_exact_200_and_disables_redirects(monkeypatch):
