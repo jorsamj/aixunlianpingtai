@@ -28,14 +28,25 @@ async function save(){
   submitted={code:form.code,display_name:form.display_name,color:form.color,hotkey:form.hotkey,aliases:[...new Set(form.aliases.split(/\n/).map(value=>value.trim()).filter(Boolean))]};
   busy.value=true;error.value='';
   try{
-    setUnknown(true);
-    try{await writeLabel(props.projectId,props.label?.class_id??null,submitted)}catch(cause){
+    try{
+      await writeLabel(props.projectId,props.label?.class_id??null,submitted);
+    }catch(cause){
+      if(controller.signal.aborted)return;
       const status=(cause as {httpStatus?:number}).httpStatus;
-      if(status&&[400,401,403,404,409,422].includes(status))setUnknown(false);
-      throw cause;
+      const definite=typeof status==='number'&&[400,401,403,404,409,422].includes(status);
+      setUnknown(!definite);
+      error.value=browseError(cause);
+      return;
     }
     await verify();
-  }catch(cause){if(!controller.signal.aborted)error.value=browseError(cause)}finally{busy.value=false}
+  }catch(cause){
+    if(controller.signal.aborted)return;
+    // The write was sent and accepted far enough to reach the verification
+    // read. A missing/mismatched or unreadable result is unknown, never a
+    // confirmed rejection and never a duplicate-submit permission.
+    setUnknown(true);
+    error.value=browseError(cause);
+  }finally{busy.value=false}
 }
 </script>
 <template><form class="label-form" @submit.prevent="save">

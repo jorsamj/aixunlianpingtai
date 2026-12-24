@@ -558,3 +558,58 @@ test('label unify network failure keeps the pending receipt across refresh witho
  expect(posts).toBe(1);
  writeFileSync(info.outputPath('unify-network-receipt-observations.json'),JSON.stringify({mouseClickPosts:posts,networkFailures:1,postsAfterReload:posts,recoveryReads:originalReads,query:query().toString()},null,2));
 });
+
+test('label editor shows unknown receipt only after a real uncertain write and recovers by reading original labels',async({page})=>{
+ await assets(page);
+ let rows=initial(),posts=0,getLabels=0,holdWrite=false,writeHeld=false,releaseWrite:()=>void=()=>{},mode:'success'|'abort'='success';
+ await page.route('**/api/**',async route=>{
+  const request=route.request(),path=new URL(request.url()).pathname,method=request.method();
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,provider:'local',user:{username:'operator'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'工程项目'}]});
+  if(path.endsWith('/labels')&&method==='GET'){
+   getLabels++;return route.fulfill({json:{ok:true,items:rows.map(({affected_images,usage_images,scope_images,usage_boxes,...row})=>row)}});
+  }
+  if(path.endsWith('/labels')&&method==='POST'){
+   posts++;const body=request.postDataJSON();
+   if(holdWrite){holdWrite=false;writeHeld=true;await new Promise<void>(resolve=>{releaseWrite=resolve});}
+   rows.push({class_id:rows.length,code:body.label,display_name:body.display_name,color:body.color||'#111111',hotkey:'4',aliases:body.aliases||[]});
+   if(mode==='abort')return route.abort('failed');
+   return route.fulfill({json:{ok:true}});
+  }
+  return route.fulfill({status:404,json:{detail:'unexpected '+path}});
+ });
+ await page.goto('/app/#/projects/p/labels');
+ const dialog=page.getByRole('dialog');
+ await page.getByRole('button',{name:'新增标签',exact:true}).click();
+ await dialog.getByRole('textbox',{name:'标签编码',exact:true}).fill('helmet');
+ await dialog.getByRole('textbox',{name:'标签显示名称',exact:true}).fill('安全帽');
+ holdWrite=true;
+ const save=dialog.getByRole('button',{name:'保存',exact:true});
+ await save.click();
+ await expect.poll(()=>writeHeld).toBe(true);
+ await expect(save).toHaveClass(/is-loading/);
+ await expect(dialog.getByText('保存结果待核对，请勿重复提交。',{exact:true})).toHaveCount(0);
+ await expect(dialog.getByRole('button',{name:'核对保存结果',exact:true})).toHaveCount(0);
+ releaseWrite();
+ await expect(dialog).toHaveCount(0);
+ await expect(page.getByRole('row').filter({hasText:'安全帽'})).toBeVisible();
+ expect(posts).toBe(1);
+ const readsAfterSuccess=getLabels;
+ expect(readsAfterSuccess).toBeGreaterThanOrEqual(1);
+
+ await page.getByRole('button',{name:'新增标签',exact:true}).click();
+ await dialog.getByRole('textbox',{name:'标签编码',exact:true}).fill('lostcoat');
+ await dialog.getByRole('textbox',{name:'标签显示名称',exact:true}).fill('丢响应标签');
+ mode='abort';
+ await dialog.getByRole('button',{name:'保存',exact:true}).click();
+ await expect(dialog.getByText('保存结果待核对，请勿重复提交。',{exact:true})).toBeVisible();
+ await expect(dialog.getByRole('button',{name:'核对保存结果',exact:true})).toBeVisible();
+ await expect(dialog.getByRole('button',{name:'保存',exact:true})).toHaveCount(0);
+ expect(posts).toBe(2);
+ expect(getLabels).toBe(readsAfterSuccess);
+ await dialog.getByRole('button',{name:'核对保存结果',exact:true}).click();
+ await expect(dialog).toHaveCount(0);
+ await expect(page.getByRole('row').filter({hasText:'丢响应标签'})).toBeVisible();
+ expect(getLabels).toBeGreaterThanOrEqual(readsAfterSuccess+1);
+ expect(posts).toBe(2);
+});
