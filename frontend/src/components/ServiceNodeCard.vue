@@ -5,6 +5,18 @@ import {heartbeatAgeText,nodeStatusMeta} from '../../../static/modules/service-n
 import ResourceMeter from './ResourceMeter.vue';
 const props=defineProps<{node:ServiceNode;selected?:boolean}>();
 const emit=defineEmits<{select:[nodeId:string]}>();
+function selectByKeyboard(event:KeyboardEvent,nodeId:string){
+ if(event.target!==event.currentTarget)return;
+ event.preventDefault();
+ emit('select',nodeId);
+}
+function selectByPointer(event:MouseEvent,nodeId:string){
+ const target=event.target;
+ if(target instanceof Element&&target!==event.currentTarget&&target.closest('summary,button,a,input,select,textarea,label,[role="button"],[tabindex]')){
+  return;
+ }
+ emit('select',nodeId);
+}
 function bytes(value?:number){if(typeof value!=='number'||!Number.isFinite(value)||value<0)return '未上报';const units=['B','KB','MB','GB','TB'];let i=0;while(value>=1024&&i<4){value/=1024;i++}return `${value.toFixed(i?1:0)} ${units[i]}`}
 const groups=[['allowed_capabilities','管理员允许的能力'],['reported_capabilities','Agent 实际上报能力'],['effective_capabilities','当前有效能力']] as const;
 // Heartbeat age is the only connectivity evidence in this snapshot; a stale
@@ -26,7 +38,7 @@ const cuda=computed(()=>props.node.runtime?.cuda_available===true?'CUDA 已上�
   :props.node.runtime?.cuda_available===false?'CUDA 已上报不可用'
   :props.node.runtime?.cuda_version?`CUDA ${props.node.runtime.cuda_version}（可用性未核验）`:'运行环境未上报');
 </script>
-<template><article class="node-card" :class="{selected:selected===true}" :aria-label="node.display_name||node.node_id" :aria-current="selected===true?'true':undefined" tabindex="0" @click="emit('select',node.node_id)" @keydown.enter.prevent="emit('select',node.node_id)" @keydown.space.prevent="emit('select',node.node_id)">
+<template><article class="node-card" :class="{selected:selected===true}" :aria-label="node.display_name||node.node_id" :aria-current="selected===true?'true':undefined" tabindex="0" @click="selectByPointer($event,node.node_id)" @keydown.enter="selectByKeyboard($event,node.node_id)" @keydown.space="selectByKeyboard($event,node.node_id)">
  <header><div><h2>{{ node.display_name||'未命名节点' }}</h2><small :title="node.node_id">{{ node.node_id }}</small></div><el-tag :type="node.status==='ONLINE'?'success':'info'" effect="plain">{{ nodeStatusMeta(node.status).label }}</el-tag></header>
  <p class="node-summary">
   <span :class="{stale:heartbeat.stale}">心跳 {{ heartbeat.text }}</span>

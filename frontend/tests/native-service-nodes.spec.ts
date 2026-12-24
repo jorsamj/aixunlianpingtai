@@ -30,15 +30,17 @@ test('native service nodes page exposes the authorized node management actions',
  await expect(card).toContainText('2026-11-24T06:00:00Z');
  await expect(card.getByLabel('当前有效能力')).toContainText('conversion');
  await expect(card).toContainText('最近一次心跳上报缺少磁盘信息');
- const nodeSelect=page.getByRole('combobox',{name:'选择操作节点',exact:true});
- await card.focus();await page.keyboard.press('Enter');
- await expect(card).toHaveAttribute('aria-current','true');
- await expect(page.locator('.node-actions .el-select').filter({has:nodeSelect})).toContainText('边缘测试节点');
- await expect(page.getByRole('button',{name:'删除节点',exact:true})).toBeEnabled();
- await page.keyboard.press('Space');
- await expect(card).toHaveAttribute('aria-current','true');
- await card.getByText('任务占用与 Worker · 1 项持久任务',{exact:true}).click();
- await expect(card).toContainText('persist-task-1');
+  const nodeSelect=page.getByRole('combobox',{name:'选择操作节点',exact:true});
+  await card.locator('summary').first().focus();
+  await page.keyboard.press('Enter');
+  await expect(card).toContainText('persist-task-1');
+  await expect(card).not.toHaveAttribute('aria-current','true');
+  await card.focus();await page.keyboard.press('Enter');
+  await expect(card).toHaveAttribute('aria-current','true');
+  await expect(page.locator('.node-actions .el-select').filter({has:nodeSelect})).toContainText('边缘测试节点');
+  await expect(page.getByRole('button',{name:'删除节点',exact:true})).toBeEnabled();
+  await page.keyboard.press('Space');
+  await expect(card).toHaveAttribute('aria-current','true');
  for(const name of ['连接测试','轮换令牌','编辑节点','删除节点','新增节点']){
   await expect(page.getByRole('button',{name,exact:true})).toBeVisible();
  }
