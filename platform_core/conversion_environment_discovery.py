@@ -13,7 +13,7 @@ import json
 from pathlib import Path
 import platform
 import sys
-from typing import Any, Literal
+from typing import Any, Callable, Literal
 
 from pydantic import BaseModel, Field
 
@@ -30,6 +30,7 @@ class ConversionEnvironmentDiscoveryReq(BaseModel):
     resource_id: str = Field(default="", max_length=120)
     node_id: str = Field(default="", max_length=160)
     environment_id: str = Field(default="", max_length=500)
+    live_remote: bool = False
 
 
 def _iso(value: Any) -> str:
@@ -254,12 +255,36 @@ def _redact_discovery(value: Any, secrets: list[str]) -> Any:
     return value
 
 
+def _remote_runtime_candidate(row: dict[str, Any], metadata: dict[str, Any], now: datetime) -> dict[str, Any]:
+    if metadata.get("ok") is not True or metadata.get("read_only") is not True or metadata.get("server") != "mc-deploy-server":
+        raise ValueError("远程只读发现响应身份无效")
+    env = metadata.get("environment") if isinstance(metadata.get("environment"), dict) else {}
+    interpreter = str(env.get("python_executable") or "")
+    version = str(env.get("python_version") or "")
+    machine = str(env.get("machine") or "")
+    resource_id = str(row.get("id") or "")
+    packages = env.get("packages") if isinstance(env.get("packages"), dict) else {}
+    identity = {"remote_runtime": resource_id, "python": interpreter, "version": version, "machine": machine}
+    return {
+        "candidate_id": _candidate_id("remote_runtime", identity), "source": "remote", "mode": "remote",
+        "kind": "python", "resource_id": resource_id, "node_id": "", "environment_id": interpreter,
+        "display_name": f"远程服务 Python {version} · {machine}",
+        "sdk_version": "", "targets": [], "chip_capabilities": [], "state": "not_checked",
+        "reason_code": "explicit_detection_required",
+        "reason": "仅读取远程服务运行进程元数据与包版本，未导入 SDK、未执行能力探测；工具链仍待明确检测"
+                  + (f"；包元数据：{', '.join(str(k)+' '+str(v) for k,v in packages.items())}" if packages else ""),
+        "observed_at": _iso(metadata.get("observed_at")) or now.isoformat(), "expires_at": "",
+        "evidence_source": "remote_runtime_metadata", "selectable": False,
+    }
+
+
 def discover_conversion_environments(
     project_id: str,
     query: ConversionEnvironmentDiscoveryReq,
     *,
     resources_file: Path,
     node_rows: list[dict[str, Any]],
+    remote_metadata_provider: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     current = now or datetime.now(timezone.utc)
@@ -281,7 +306,17 @@ def discover_conversion_environments(
             mode = str(row.get("mode") or "local").lower()
             if mode == "agent":
                 continue  # Agent candidates come from current node registry, never unioned saved rows.
-            candidates.append(_from_resource(row, current))
+            candidate = _from_resource(row, current)
+            candidates.append(candidate)
+            if query.live_remote and mode == "remote" and remote_metadata_provider is not None:
+                try:
+                    metadata = remote_metadata_provider(row)
+                    live = _remote_runtime_candidate(row, metadata, current)
+                    if _matches(live, query):
+                        candidates.append(live)
+                except Exception as error:
+                    failures.append({"source": "remote_runtime", "resource_id": str(row.get("id") or ""),
+                                     "code": "remote_runtime_unreadable", "message": str(error)[:200]})
         except Exception as error:
             failures.append({"source": "resources", "resource_id": str(row.get("id") or "") if isinstance(row, dict) else "",
                              "code": "resource_candidate_invalid", "message": str(error)[:200]})

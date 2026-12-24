@@ -3,6 +3,9 @@ import json
 
 import app as api
 from platform_core.conversion_resource_detection import resource_configuration_key, environment_fingerprint
+from platform_core.conversion_environment_discovery import (
+    ConversionEnvironmentDiscoveryReq, discover_conversion_environments,
+)
 
 
 def _setup_resources(tmp_path,monkeypatch):
@@ -154,3 +157,30 @@ def test_host_runtime_metadata_failure_is_partial_and_preserves_other_candidates
     assert any(item['node_id']=='node-a' for item in body['items'])
     assert not any(item['evidence_source']=='host_runtime_metadata' for item in body['items'])
     assert file.read_text(encoding='utf-8')==original and file.stat().st_mtime_ns>=0
+
+
+def test_explicit_live_remote_discovery_adds_unverified_metadata_candidate_and_isolates_failure(tmp_path):
+    file=tmp_path/'deploy_resources.json'
+    row={'id':'remote-live','name':'远程元数据读取','kind':'rockchip','mode':'remote','status':'ready',
+         'targets':['rockchip'],'supported_chips':['rk3588'],'supported_precisions':['fp16'],
+         'version':'2.3.2','last_checked_at':datetime.now(timezone.utc).isoformat(),
+         'config_revision':'remote-1','base_url':'http://isolated.invalid','secret_ref':'xjalgo:deploy-resource:remote-live'}
+    file.write_text(json.dumps([row]),encoding='utf-8')
+    metadata={'ok':True,'read_only':True,'server':'mc-deploy-server','version':'server-42.24.614',
+              'config_revision':'r2','observed_at':'2026-12-24T06:00:00Z',
+              'environment':{'python_executable':'/remote/venv/python','python_version':'3.10.12','machine':'x86_64','packages':{'rknn-toolkit2':'2.3.2'}}}
+    query=ConversionEnvironmentDiscoveryReq(mode='remote',resource_id='remote-live',live_remote=True)
+    result=discover_conversion_environments('p',query,resources_file=file,node_rows=[],
+                                            remote_metadata_provider=lambda raw:metadata)
+    live=[item for item in result['items'] if item['evidence_source']=='remote_runtime_metadata']
+    assert len(live)==1 and live[0]['state']=='not_checked' and live[0]['selectable'] is False
+    assert live[0]['targets']==[] and live[0]['chip_capabilities']==[] and live[0]['sdk_version']==''
+    assert live[0]['environment_id']=='/remote/venv/python'
+    assert 'secret_ref' not in json.dumps(result) and 'xjalgo:deploy-resource' not in json.dumps(result)
+    cached=[item for item in result['items'] if item['evidence_source']=='registered_remote_response']
+    assert len(cached)==1 and cached[0]['state']=='available'
+    failed=discover_conversion_environments('p',query,resources_file=file,node_rows=[],
+                                            remote_metadata_provider=lambda raw: (_ for _ in ()).throw(RuntimeError('timeout')))
+    assert any(f['code']=='remote_runtime_unreadable' for f in failed['failures'])
+    assert any(item['resource_id']=='remote-live' and item['state']=='available' for item in failed['items'])
+    assert not any(item['evidence_source']=='remote_runtime_metadata' for item in failed['items'])

@@ -14961,8 +14961,27 @@ def _read_only_conversion_discovery_nodes():
     return ServiceNodeRepository(shared_task_repository()).list_public()
 
 
+def _read_only_remote_conversion_metadata(row):
+    base = str(row.get("base_url") or "").strip().rstrip("/")
+    reference = str(row.get("secret_ref") or "")
+    if not base or not reference:
+        raise ValueError("远程资源缺少已登记的地址或密钥引用，未发起只读请求")
+    response = requests.get(base + "/api/deploy/discovery",
+                            headers={"X-API-Key": str(_v35_secret_store().get(reference) or "")},
+                            timeout=(3, 8), allow_redirects=False)
+    if not response.ok:
+        raise ValueError(f"HTTP {response.status_code}")
+    content = getattr(response, "content", b"")
+    if isinstance(content, (bytes, bytearray)) and len(content) > 65536:
+        raise ValueError("远程只读发现响应体过大")
+    data = response.json()
+    if not isinstance(data, dict) or data.get("ok") is not True or data.get("read_only") is not True or data.get("server") != "mc-deploy-server":
+        raise ValueError("远程只读发现响应身份或格式无效")
+    return data
+
+
 app.include_router(create_conversion_environment_discovery_router(
-    lambda: DEPLOY_RESOURCES_FILE, _read_only_conversion_discovery_nodes,
+    lambda: DEPLOY_RESOURCES_FILE, _read_only_conversion_discovery_nodes, _read_only_remote_conversion_metadata,
 ))
 
 
