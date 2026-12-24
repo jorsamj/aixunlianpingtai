@@ -462,12 +462,16 @@ def discover_conversion_environments(
     candidates: list[dict[str, Any]] = []
     snapshot_state = "read"
     live_attempted = False
-    try:
-        raw = json.loads(resources_file.read_text(encoding="utf-8")) if resources_file.exists() else []
-    except (OSError, ValueError) as error:
-        snapshot_state = "unavailable"
-        failures.append({"source": "resources", "code": "resource_snapshot_unreadable",
-                         "message": f"资源快照不可读或格式损坏，未尝试修复：{type(error).__name__}"})
+    snapshot_requested = not query.source or query.source in {"resources", "resource_file", "remote_runtime"}
+    if snapshot_requested:
+        try:
+            raw = json.loads(resources_file.read_text(encoding="utf-8")) if resources_file.exists() else []
+        except (OSError, ValueError) as error:
+            snapshot_state = "unavailable"
+            failures.append({"source": "resources", "code": "resource_snapshot_unreadable",
+                             "message": f"资源快照不可读或格式损坏，未尝试修复：{type(error).__name__}"})
+            raw = []
+    else:
         raw = []
     if not isinstance(raw, list):
         snapshot_state = "unavailable"
@@ -532,7 +536,7 @@ def discover_conversion_environments(
             for template in CONVERSION_TEMPLATES if not template.get("implemented")
         ],
         "scope": {
-            "resources_snapshot": snapshot_state if resource_requested else "not_requested",
+            "resources_snapshot": snapshot_state if snapshot_requested else "not_requested",
             "agent_registry": "read" if agent_requested else "not_requested",
             "local_runtime": "read" if local_requested else "not_requested",
             "configured_python": ("read" if configured else "not_configured") if local_requested else "not_requested",

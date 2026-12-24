@@ -490,3 +490,9 @@ def test_discovery_single_source_retry_does_not_touch_other_sources(tmp_path,mon
         remote_metadata_provider=provider)
     assert all(item['evidence_source']=='remote_runtime_metadata' for item in retry_remote['items'])
     assert not any(f['source']=='resources' for f in retry_remote['failures'])
+    file.write_text('{broken snapshot',encoding='utf-8')
+    local_without_snapshot=discover_conversion_environments('p',ConversionEnvironmentDiscoveryReq(
+        source='local_runtime'),resources_file=file,node_rows=[])
+    assert any(item['evidence_source']=='host_runtime_metadata' for item in local_without_snapshot['items'])
+    assert not any(f['source']=='resources' for f in local_without_snapshot['failures'])
+    assert local_without_snapshot['scope']['resources_snapshot']=='not_requested'
