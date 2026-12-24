@@ -19,6 +19,7 @@
 - **Agent节点chip×precision交集（`5c602a538`）— LOCALLY_VERIFIED**：上一轮chip按node但precision只union，池甲乙可拼成不存在组合。现matchingAgentNodes同时按node.chips+precisions筛选当前选择；chip选rk3588仅列甲(fp16)，切int8无匹配→option禁用说明同时支持芯片与精度且解除选择。真实Chrome1 passed7.2s（`next127-agent-precision-combo2`），vue-tsc shadow修正后build通过；未真实节点/调度。
 - **等价远程URL身份（`c3d18a4c3`）— LOCALLY_VERIFIED**：TDD红为尾斜杠/首尾空格等价地址被当新地址摘key清ready。现create/update规范化base_url，SDK比较与secret复用都以规范化URL判断；等价地址保留secret/config_revision/detection，真变地址/切Agent仍detach且旧密钥字节不删。API4 passed0.45s+display/probe回归2 passed0.37s；未真实远程。
 - **三位置统一发现新契约 — APPROVED，首片IMPLEMENTED/LOCALLY_VERIFIED，总项未完成**：用户正式批准范围见审批件（已更新APPROVED），不含远程/Agent寒武纪执行、真实SDK/硬件。`d37251824`落地独立v66只读查询后端/spawn schema适配：raw JSON不迁移旧Key、local/remote已有观测+Agent实时注册逐节点矩阵、稳定candidate id/原因/证据时效/局部failures、同源双向过滤；API2 passed0.35s验证legacy inline secret零写/无泄漏、chip×precision查询一致、离线与过期。尚未接Vue/旧版UI、未实现未登记多环境真实探测、远程授权只读协议与寒武纪候选合同完整补全、真实环境验证。
+- **统一发现Vue首版（`3951901bb`）— LOCALLY_VERIFIED / 总项未完成**：API封装严格响应校验+资源页只读发现面板按mode/chip/precision查询，独立loading/error、匹配/总数、三来源候选矩阵/证据时长/原因、局部failure保留成功；明确只读不作保存/检测。Chrome1 passed4.9s（`next127-conversion-discovery-ui3`），无save/detect/convert请求。未旧版UI/多环境真实发现/保存前重核/寒武纪候选。
 
 ## 2026-12-24 接续批次（基于 127ce6369，42.24.614）
 

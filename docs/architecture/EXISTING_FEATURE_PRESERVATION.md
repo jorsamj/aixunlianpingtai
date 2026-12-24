@@ -15,6 +15,7 @@
 - **发现差异（旧无detection记录）**：统一状态转换时遗漏旧记录无detection的status=missing/unavailable，导致被显示待核验而非不可用。现无detection回退旧status语义与旧statusPill标签，不伪造探测证据；有detection仍requires ready+available与冲突待核验。提交`823c30d40`，真实函数VM harness4 passed；未完整旧版浏览器。
 - **发现差异（Agent精度组合）**：节点级过滤上一版只看chip，precision仍信resource并集，存在甲芯片A/fp16、乙芯片B/int8被拼成A/int8的误选。现按节点同时验证chip+precision，只有存在同时支持该组合的节点才列该候选；option列匹配节点并显示由平台调度不锁单机，无匹配禁用/清选。提交`5c602a538`，Chrome1 passed7.2s；未真实Agent/硬件或改变调度。
 - **新批准范围（统一只读发现）**：用户正式批准新增独立v66只读接口及前后端改造；首片`d37251824`仅后端合同：raw资源直读无迁移/写缓存，local/remote映射已保存观测，Agent逐节点读注册runtime矩阵，同源双向过滤部分failures。旧v39入口/调度核心/DB schema/资源Owner未改；未接新旧页面，未实现远程新读协议执行或寒武纪执行，不把后端首片当UX/实机验收。
+- **统一发现Vue首版（`3951901bb`）**：资源页新增独立只读发现区与API校验封装，按位置/芯片/精度过滤、展示三来源/证据/失败而不保存或调用检测，保持原列表/检测/保存入口不变。Chrome1 passed4.9s，未旧版UI/完整场景/真实环境。
 - **发现差异（等价远程URL）**：同一远程服务的尾斜杠/首尾空格被保存为新身份，留空Key编辑导致密钥引用摘除且ready探测清空。现create/update规范化URL，SDK比较和凭据沿用按规范化身份，同等地址只改格式沿用原secret/config_revision/检测；不同URL/模式仍要求重新绑定，不删除旧密钥。提交`c3d18a4c3`，API4 passed0.45s+既有回归2 passed；未真实远程/凭据。
 - **尚未核实**：A剩余“候选/检测证据随地址/环境/SDK/项目变化失效与迟到响应丢弃”、旧版整页Chrome、B检测状态/统计/筛选一致、C七处顶栏按钮区域、三角色统一发现及寒武纪集成/实机；不得据本子项报新增能力完成。
 
