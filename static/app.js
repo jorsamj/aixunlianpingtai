@@ -2212,11 +2212,12 @@ window.installUsability417=function(){
     return source(original)===source(candidate)&&(resource(original)?resource(candidate)===resource(original):!resource(candidate))&&(node(original)?node(candidate)===node(original):!node(candidate));
   }
   function conversionDiscoveryFailureImpact(failure){
-    if(['resource_snapshot_unreadable','invalid_snapshot','agent_registry_unreadable','host_runtime_unreadable','configured_python_metadata_unreadable','configured_container_manifest_unreadable'].includes(failure.code||''))return '整个来源（本来源全部对象）';
+    if(conversionDiscoverySourceWideCodes.includes(failure.code||''))return '整个来源（本来源全部对象）';
     if(failure.node_id)return `仅节点 ${failure.node_id}`;
     if(failure.resource_id)return `仅资源 ${failure.resource_id}`;
     return '整个来源（未限定单个资源或节点）';
   }
+  const conversionDiscoverySourceWideCodes=['resource_snapshot_unreadable','invalid_snapshot','agent_registry_unreadable','host_runtime_unreadable','configured_python_metadata_unreadable','configured_container_manifest_unreadable'];
   function conversionDiscoveryScopeKeys(source){
     if(source==='resources'||source==='resource_file')return ['resources_snapshot'];
     if(source==='remote_runtime')return ['live_remote'];
@@ -2250,11 +2251,12 @@ window.installUsability417=function(){
       const valid=r&&r.ok===true&&r.read_only===true&&r.project_id===pid()&&r.query&&typeof r.query==='object'&&Object.keys(expected).every(key=>r.query[key]===expected[key])&&Array.isArray(r.items)&&Array.isArray(r.failures)&&Number.isSafeInteger(r.matched)&&r.matched>=0&&Number.isSafeInteger(r.total)&&r.total>=0&&r.matched<=r.total&&r.items.length<=200&&r.page&&typeof r.page==='object'&&r.page.limit===expected.limit&&r.page.offset===expected.offset&&Number.isSafeInteger(r.page.returned)&&r.page.returned===r.items.length&&r.page.returned<=r.page.limit&&typeof r.page.has_more==='boolean'&&r.page.has_more===(r.page.offset+r.page.returned<r.matched)&&r.page.offset+r.page.returned<=r.matched&&(!r.page.has_more||r.page.returned===r.page.limit)&&(r.page.has_more||r.page.returned===Math.max(0,Math.min(r.page.limit,r.matched-r.page.offset)))&&r.counts&&typeof r.counts==='object'&&states.every(state=>Number.isSafeInteger(r.counts[state])&&r.counts[state]>=0&&r.counts[state]===r.items.filter(item=>item.state===state).length)&&new Set(r.items.map(item=>item.candidate_id)).size===r.items.length&&r.items.every(item=>item&&typeof item.candidate_id==='string'&&item.candidate_id&&typeof item.display_name==='string'&&states.includes(item.state)&&Array.isArray(item.targets)&&Array.isArray(item.chip_capabilities)&&typeof item.selectable==='boolean'&&(!item.selectable||item.state==='available')&&(!item.expires_at||Number.isFinite(Date.parse(item.expires_at))));
       if(!valid)throw new Error('只读发现响应身份或格式无效');
       const scoped=r.failures.filter(item=>conversionDiscoveryFailureMatches(failure,item));
-      const sourceWide=r.failures.filter(item=>(item.source||'resources')===(failure.source||'resources')&&!item.resource_id&&!item.node_id).map(item=>({...item,...(failure.resource_id?{resource_id:failure.resource_id}:{}),...(failure.node_id?{node_id:failure.node_id}:{})}));
+      const sourceWide=r.failures.filter(item=>(item.source||'resources')===(failure.source||'resources')&&!item.resource_id&&!item.node_id&&conversionDiscoverySourceWideCodes.includes(item.code||'')).map(item=>({...item,...(failure.resource_id?{resource_id:failure.resource_id}:{}),...(failure.node_id?{node_id:failure.node_id}:{})}));
       const replacement=[...sourceWide,...scoped];
-      result.failures=result.failures.flatMap((item,i)=>i===index?replacement:[item]);
+      const settled=replacement.length>0||r.items.length>0;
+      if(settled)result.failures=result.failures.flatMap((item,i)=>i===index?replacement:[item]);
       const scopeKeys=conversionDiscoveryScopeKeys(failure.source);
-      if(result.scope&&scopeKeys.length&&r.scope){
+      if(settled&&result.scope&&scopeKeys.length&&r.scope){
         const scope={...result.scope};for(const key of scopeKeys){if(typeof r.scope[key]==='string')scope[key]=r.scope[key];}result.scope=scope;
         const scopeNode=out.querySelector?.('[data-discovery-scope]');
         if(scopeNode){const labels={read:'已读取',not_requested:'本次未请求',unavailable:'读取失败',not_configured:'未配置授权清单',no_target:'已请求但无可读对象'};const s=result.scope;scopeNode.textContent=`读取范围：资源快照${labels[s.resources_snapshot]||'待核验'} · Agent注册表${labels[s.agent_registry]||'待核验'} · 当前宿主${labels[s.local_runtime]||'待核验'} · 授权解释器清单${labels[s.configured_python]||'待核验'} · 容器清单${labels[s.configured_containers]||'待核验'} · 远程元数据${labels[s.live_remote]||'待核验'}`;}
@@ -2264,13 +2266,15 @@ window.installUsability417=function(){
       recovered.push(...newItems);
       window._conversionDiscoveryVersions=[...new Set([...(window._conversionDiscoveryVersions||[]),...r.items.map(item=>item.sdk_version).filter(Boolean)])];
       const versionList=document.getElementById('deployDiscoveryVersionOptions');if(versionList&&versionList.tagName==='DATALIST')versionList.innerHTML=window._conversionDiscoveryVersions.map(value=>`<option value="${esc(value)}"></option>`).join('');
+      if(settled){
       const oldRow=out.querySelector?.(`[data-failure-index="${index}"]`),list=out.querySelector?.('[data-failure-list]');
       if(replacement.length===0)oldRow?.remove();else if(oldRow){oldRow.textContent=`来源重试仍失败 · ${replacement[0].message||'未提供详情'}（影响范围：${conversionDiscoveryFailureImpact(replacement[0])}）`;oldRow.insertAdjacentHTML?.('beforeend',` <button class="btn mini" type="button" data-discovery-retry="${index}" onclick="retryConversionDiscoveryFailure(${index})">重试此来源</button>`);}
       if(list){const summary=list.querySelector('[data-failure-summary]');if(summary)summary.textContent=`有 ${result.failures.length} 项读取不完整；其余候选保留，未自动重试。`;if(result.failures.length===0)list.remove();else [...list.querySelectorAll('li[data-failure-index]')].forEach((row,newIndex)=>{row.dataset.failureIndex=String(newIndex);const retry=row.querySelector('[data-discovery-retry]');if(retry){retry.dataset.discoveryRetry=String(newIndex);retry.setAttribute('onclick',`retryConversionDiscoveryFailure(${newIndex})`)}});}
+      }
       if(newItems.length){let section=out.querySelector?.('[data-recovered-list]');if(!section&&out.insertAdjacentHTML){out.insertAdjacentHTML('beforeend','<section aria-label="来源重试恢复的候选" data-recovered-list><p role="status" data-recovered-summary></p><ul></ul></section>');section=out.querySelector?.('[data-recovered-list]');}if(section){const summary=section.querySelector('[data-recovered-summary]');if(summary)summary.textContent=`来源重试恢复 ${recovered.length} 个候选（仅重试来源，不改变主列表计数）`;const ul=section.querySelector('ul');if(ul)ul.insertAdjacentHTML('beforeend',newItems.map(recoveredDiscoveryRow).join(''));}}
       out.querySelector?.('[data-retry-notice]')?.remove();
-      if(out.insertAdjacentHTML){const message=r.items.length?'来源重试成功，已展示恢复候选；主列表计数保持不变。':(sourceWide.length?'来源整体读取失败，影响整个来源；请修复后重试此来源，未扩大请求范围。':(replacement.length?'来源重试仍失败。':'来源重试成功，此来源没有可展示候选。'));out.insertAdjacentHTML('beforeend',`<p class="subline" role="status" data-retry-notice>${esc(message)}</p>`);}
-      else{window._conversionDiscoveryRetryNotice=r.items.length?'来源重试成功，已展示恢复候选；主列表计数保持不变。':(sourceWide.length?'来源整体读取失败，影响整个来源；请修复后重试此来源，未扩大请求范围。':(replacement.length?'来源重试仍失败。':'来源重试成功，此来源没有可展示候选。'));}
+      if(out.insertAdjacentHTML){const message=r.items.length?'来源重试成功，已展示恢复候选；主列表计数保持不变。':(sourceWide.length?'来源整体读取失败，影响整个来源；请修复后重试此来源，未扩大请求范围。':(replacement.length?'来源重试仍失败。':(settled?'来源重试成功，此来源没有可展示候选。':'来源重试未返回当前对象结果；原失败保留，请重新读取并核验。')));out.insertAdjacentHTML('beforeend',`<p class="subline" role="status" data-retry-notice>${esc(message)}</p>`);}
+      else{window._conversionDiscoveryRetryNotice=r.items.length?'来源重试成功，已展示恢复候选；主列表计数保持不变。':(sourceWide.length?'来源整体读取失败，影响整个来源；请修复后重试此来源，未扩大请求范围。':(replacement.length?'来源重试仍失败。':(settled?'来源重试成功，此来源没有可展示候选。':'来源重试未返回当前对象结果；原失败保留，请重新读取并核验。')));}
     }catch(e){if(token===window._conversionDiscoveryReadToken){const message=`来源重试失败：${e?.message||e}`;window._conversionDiscoveryRetryNotice=message;out.querySelector?.('[data-retry-notice]')?.remove();if(out.insertAdjacentHTML)out.insertAdjacentHTML('beforeend',`<div class="alert err" role="status" data-retry-notice>${esc(message)}</div>`);}}
     finally{window._conversionDiscoveryRetryBusy=false;if(token===window._conversionDiscoveryReadToken){mainButton.disabled=false;retryButtons.forEach(button=>button.disabled=false);out.setAttribute('aria-busy','false')}}
   };

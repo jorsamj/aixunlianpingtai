@@ -267,19 +267,20 @@ async function retryDiscoveryFailure(failure:ConversionDiscoveryResult['failures
  await reads.run(key, signal=>discoverConversionEnvironments(props.projectId,query,signal),result=>{
   if(discovery.value!==before||discoverySignature.value!==signature)return;
   const scoped=result.failures.filter(item=>discoveryFailureMatchesScope(failure,item));
-  const sourceWide=result.failures.filter(item=>(item.source||'resources')===(failure.source||'resources')&&!item.resource_id&&!item.node_id)
+  const sourceWide=result.failures.filter(item=>(item.source||'resources')===(failure.source||'resources')&&!item.resource_id&&!item.node_id&&discoverySourceWideCodes.has(item.code||''))
    .map(item=>({...item,...(failure.resource_id?{resource_id:failure.resource_id}:{}),...(failure.node_id?{node_id:failure.node_id}:{})}));
   const replacement=[...sourceWide,...scoped];
+  const settled=replacement.length>0||result.items.length>0;
   const scopeKeys=discoveryScopeKeysForSource(failure.source);
-  const scope=before.scope&&scopeKeys.length&&result.scope?{...before.scope}:before.scope;
-  if(scope&&result.scope)for(const key of scopeKeys){const next=result.scope[key as keyof typeof result.scope];if(typeof next==='string')scope[key as keyof typeof scope]=next;}
-  discovery.value={...before,failures:before.failures.flatMap((item,i)=>i===index?replacement:[item]),...(scope?{scope}:{})};
+  const scope=settled&&before.scope&&scopeKeys.length&&result.scope?{...before.scope}:before.scope;
+  if(settled&&scope&&result.scope)for(const key of scopeKeys){const next=result.scope[key as keyof typeof result.scope];if(typeof next==='string')scope[key as keyof typeof scope]=next;}
+  discovery.value={...before,failures:settled?before.failures.flatMap((item,i)=>i===index?replacement:[item]):before.failures,...(scope?{scope}:{})};
   if(result.items.length){
    discoveryVersionOptions.value=[...new Set([...discoveryVersionOptions.value,...result.items.map(item=>item.sdk_version).filter(Boolean)])];
    const known=new Set(discoveryRecovered.value.map(item=>item.candidate_id));
    discoveryRecovered.value=[...discoveryRecovered.value,...result.items.filter(item=>!known.has(item.candidate_id))];
   }
-  notice.value=result.items.length?'来源重试成功，已展示恢复候选；主列表计数保持不变。':(replacement.length?'来源重试仍失败，已更新失败原因。':'来源重试成功，此来源没有可展示候选。');
+  notice.value=result.items.length?'来源重试成功，已展示恢复候选；主列表计数保持不变。':(replacement.length?'来源重试仍失败，已更新失败原因。':(settled?'来源重试成功，此来源没有可展示候选。':'来源重试未返回当前对象结果；原失败保留，请重新读取并核验。'));
  });
 }
 function loadDiscovery(){
@@ -390,7 +391,7 @@ watch(()=>props.projectId,()=>{
       <p v-if="!discoveryFresh" class="environment-stale" role="status">上次成功读取（<span :title="discovery.observed_at">{{ discoveryLocalTime(discovery.observed_at) }}</span>）已失效：当前条件或读取结果不可用于编辑或保存；请重新读取。</p>
       <el-alert v-if="discoveryFresh&&discovery.failures.length" :title="`有 ${discovery.failures.length} 项读取不完整；其余候选仍可使用，未自动重试。`" type="warning" :closable="false"/>
       <ul v-if="discoveryFresh&&discovery.failures.length" class="environment-discovery-failures">
-       <li v-for="(failure,index) in discovery.failures" :key="discoveryFailureKey(failure,index)">
+       <li v-for="(failure,index) in discovery.failures" :key="discoveryFailureKey(failure,index)" :data-failure-resource-id="failure.resource_id||''">
         <span>{{ discoveryFailureSourceLabel(failure.source) }} · <span :title="failure.code||''">{{ discoveryFailureLabel(failure.code) }}</span> · {{ failure.message||'未提供详情' }}</span>
         <small>影响范围：{{ discoveryFailureImpact(failure) }}</small>
         <small>下一步：{{ discoveryFailureNext(failure.code) }}（原始代码 <code>{{ failure.code||'未提供' }}</code>）</small>

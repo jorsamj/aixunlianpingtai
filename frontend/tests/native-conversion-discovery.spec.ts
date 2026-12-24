@@ -2,7 +2,7 @@ import {expect,test,type Page} from '@playwright/test';
 import {resolve} from 'node:path';
 
 test('conversion environment reads unified candidates without save/detect side effects',async({page})=>{
- const writes:string[]=[];let query:any=null,failNext=false,put:any=null,rejectedPut:any=null,agentPost:any=null;
+ const writes:string[]=[];let discoverCalls=0,unrelatedResponses=0;let query:any=null,failNext=false,unrelatedRetry=false,put:any=null,rejectedPut:any=null,agentPost:any=null;
  await page.route('**/app/**',route=>{
   const name=new URL(route.request().url()).pathname.slice('/app/'.length)||'index.html';
   return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'});
@@ -12,6 +12,7 @@ test('conversion environment reads unified candidates without save/detect side e
   if(request.method()!=='GET'&&!path.includes('/conversion-environment/discover'))writes.push(request.method()+' '+path);
   if(path.startsWith('/api/v66/projects/')&&path.endsWith('/conversion-environment/discover')){
    const projectId=path.split('/')[4];
+   discoverCalls++;
    query=request.postDataJSON();
    if(query.chip==='race')await new Promise(resolve=>setTimeout(resolve,500));
    if(failNext){failNext=false;return route.fulfill({status:503,json:{detail:'isolated discovery unavailable'}})}
@@ -47,6 +48,8 @@ test('conversion environment reads unified candidates without save/detect side e
     payload.page={limit:100,offset:0,returned:1,has_more:false};
    }
    if(query.source==='resources'&&query.resource_id==='still-bad'){
+    if(unrelatedRetry){unrelatedResponses++;return route.fulfill({json:{...payload,matched:0,total:0,items:[],failures:[{source:'resources',code:'resource_candidate_invalid',message:'另一条无ID损坏行'}],
+     counts:{available:0,checking:0,not_checked:0,expired:0,unavailable:0},page:{limit:100,offset:0,returned:0,has_more:false}}});}
     payload.matched=0;payload.total=0;payload.items=[];payload.failures=[{source:'resources',code:'resource_snapshot_unreadable',message:'资源快照不可读或格式损坏，未尝试修复：JSONDecodeError'}];
     payload.counts={available:0,checking:0,not_checked:0,expired:0,unavailable:0};
     payload.page={limit:100,offset:0,returned:0,has_more:false};
@@ -160,15 +163,26 @@ test('conversion environment reads unified candidates without save/detect side e
  await expect(page.getByText('来源重试成功，已展示恢复候选；主列表计数保持不变。',{exact:true})).toHaveCount(0);
  await expect(panel).toContainText('资源快照不可读');
  await expect(panel).toContainText('影响范围：整个来源（本来源全部对象）');
+ await expect(panel.locator('.environment-discovery-failures li')).toHaveAttribute('data-failure-resource-id','still-bad');
  await expect(panel).toContainText('读取范围：资源快照读取失败');
  await expect(panel).toContainText('读取范围：资源快照读取失败 · Agent注册表已读取 · 当前宿主已读取');
  await expect(panel).toContainText('有 1 项读取不完整');
  await expect(panel.locator('.environment-discovery-list')).toContainText('本机RKNN');
  await expect(panel.getByLabel('来源重试恢复的候选').locator('[data-recovered-id]')).toHaveCount(1);
  await expect(panel.getByRole('button',{name:'重试此来源',exact:true})).toHaveCount(1);
+ unrelatedRetry=true;
+ const beforeUnrelated=discoverCalls;
  await panel.getByRole('button',{name:'重试此来源',exact:true}).click();
+ await expect.poll(()=>discoverCalls).toBe(beforeUnrelated+1);
+ await expect.poll(()=>unrelatedResponses).toBe(1);
  await expect.poll(()=>query).toEqual({chip:'rk3588',source:'resources',resource_id:'still-bad'});
+ await expect(page.getByText('来源重试成功，已展示恢复候选；主列表计数保持不变。',{exact:true})).toHaveCount(0);
+ await expect(page.getByText('来源重试未返回当前对象结果；原失败保留，请重新读取并核验。',{exact:true})).toBeVisible();
+ await expect(panel).toContainText('资源快照不可读');
+ await expect(panel).not.toContainText('另一条无ID损坏行');
  await expect(panel).toContainText('影响范围：整个来源（本来源全部对象）');
+ await expect(panel.locator('.environment-discovery-list')).toContainText('本机RKNN');
+ await expect(panel.getByLabel('来源重试恢复的候选').locator('[data-recovered-id]')).toHaveCount(1);
  await expect(panel.getByRole('button',{name:'基于此候选新增资源',exact:true})).toHaveCount(1);
  await panel.getByRole('button',{name:'基于此候选新增资源',exact:true}).click();
  const newDialog=page.getByRole('dialog',{name:'新增部署资源',exact:true});
