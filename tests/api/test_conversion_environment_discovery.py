@@ -447,6 +447,10 @@ def test_v39_update_with_discovery_candidate_revalidates_fresh_evidence(client,m
     stale=client.put('/api/v39/deploy/resources/local-rk',headers={'If-Match':row['config_revision'],
         'X-Conversion-Discovery-Candidate':candidate['candidate_id']},json=changed)
     assert stale.status_code==409 and '配置变更不能沿用' in stale.json()['detail'] and file.read_bytes()==before
+    no_revision=client.put('/api/v39/deploy/resources/local-rk',
+        headers={'X-Conversion-Discovery-Candidate':candidate['candidate_id']},json=payload)
+    assert no_revision.status_code==409 and '必须同时携带资源配置版本' in no_revision.json()['detail']
+    assert file.read_bytes()==before
     good=client.put('/api/v39/deploy/resources/local-rk',headers={'If-Match':row['config_revision'],
         'X-Conversion-Discovery-Candidate':candidate['candidate_id']},json=payload)
     assert good.status_code==200 and good.json()['name']=='经发现证据重核后的备注'
