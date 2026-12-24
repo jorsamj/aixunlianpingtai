@@ -813,6 +813,41 @@ def test_agent_rknn_detection_real_endpoint_survives_partial_matrix_and_keeps_he
         'rk3568':['fp16'],'rk3588':['fp16']}
 
 
+def test_rknn_probe_without_precision_evidence_stays_unselectable_until_explicit_matrix(monkeypatch):
+    import types
+    import platform_core.rknn_runtime as rknn_runtime
+    from platform_core.conversion_environment_discovery import _agent_candidates
+    monkeypatch.setattr(rknn_runtime.subprocess,'run',lambda *args,**kwargs:types.SimpleNamespace(
+        returncode=0,stderr='',stdout='{"version":"2.3.2","onnx_version":"1.18.0","onnx_mapping_available":true,"supported_chips":["rk3568","rk3576"]}\n'))
+    probe=rknn_runtime.probe_rknn_toolkit(sys.executable,target_chips=['rk3568','rk3576'])
+    assert probe['available'] is True and probe['version']=='2.3.2' and probe['checked_at']
+    assert probe['supported_chips']==['rk3568','rk3576']
+    assert 'supported_precisions' not in probe and 'chip_capabilities' not in probe
+    now=datetime.now(timezone.utc)
+    def node_for(runtime_value):
+        return {'node_id':'probe-source-node','display_name':'探针原始节点','connection_mode':'agent','online':True,
+                'effective_capabilities':['conversion.rknn'],'last_heartbeat_at':probe['checked_at'],
+                'runtime':{'rknn_toolkit2':runtime_value}}
+    node=node_for(probe)
+    items,failures=_agent_candidates([node],now)
+    assert failures==[] and len(items)==1
+    assert items[0]['state']=='not_checked' and items[0]['reason_code']=='precision_not_reported'
+    assert items[0]['selectable'] is False and all(cap['precisions']==[] for cap in items[0]['chip_capabilities'])
+    class FakeNodes:
+        def __init__(self,_repository):pass
+        def list_public(self):return [node]
+    monkeypatch.setattr(app_module,'ServiceNodeRepository',FakeNodes)
+    monkeypatch.setattr(app_module,'shared_task_repository',lambda:object())
+    missing=app_module._detect_agent_deploy_resource(_agent_rknn_resource())
+    assert missing['status']=='missing' and missing['supported_chips']==[] and missing['chip_capabilities']=={}
+    assert missing['agent_nodes']==[] and '精度' in missing['message']
+    explicit={**probe,'chip_capabilities':{'rk3568':{'precisions':['fp16']},'rk3576':{'precisions':['int8']}}}
+    explicit_items,_=_agent_candidates([node_for(explicit)],now)
+    caps={cap['chip']:cap['precisions'] for cap in explicit_items[0]['chip_capabilities']}
+    assert explicit_items[0]['state']=='available' and explicit_items[0]['selectable'] is True
+    assert caps=={'rk3568':['fp16'],'rk3576':['int8']}
+
+
 def test_explicit_agent_rknn_creation_persists_target_and_portable_contract(
     tmp_path, monkeypatch
 ):
