@@ -56,7 +56,7 @@ async function verifyRotation(){
   try{
     const response=await props.context.get<ServiceNodeList>('/api/v63/service-nodes');
     if(!Array.isArray(response.items))throw new Error('节点响应格式无效');
-    nodes.value=response.items;loaded.value=true;
+    nodes.value=response.items;loaded.value=true;reconcileActionTarget(nodes.value);
     if(rotationPending.value?.node!==target)return;
     const row=nodes.value.find(value=>value.node_id===target);
     const current=row?.token_version,baseline=rotationPending.value.baseline;
@@ -70,7 +70,7 @@ async function verifyRotation(){
     }
     saveRotationPending();
     actionResult.value=rotationPending.value.state==='ROTATED_TOKEN_LOST'?'权威 token_version 已变化，但无证据归因于本次请求；一次性令牌不可恢复，禁止自动重轮换。':'权威 token_version 未变化或不可核验，只能说明未观察到变化，不能证明旧请求未执行，保持未知。';
-  }catch(e){if(rotationPending.value?.node===target){rotationPending.value={...rotationPending.value,state:'UNKNOWN'};saveRotationPending();}actionResult.value=`核验轮换状态失败，保持未知：${e instanceof Error?e.message:'未知错误'}`}
+  }catch(e){if([401,403].includes((e as {httpStatus?:number}).httpStatus||0)){nodes.value=[];clearActionTarget()}if(rotationPending.value?.node===target){rotationPending.value={...rotationPending.value,state:'UNKNOWN'};saveRotationPending();}if(actionNode.value===target)actionResult.value=`核验轮换状态失败，保持未知：${e instanceof Error?e.message:'未知错误'}`}
   finally{actionBusy.value=''}
 }
 
@@ -98,12 +98,18 @@ const summary=computed(()=>{
 });
 async function load(){
  if(busy.value||!alive)return;controller=new AbortController();const current=controller;busy.value=true;error.value='';
- try{const response=await props.context.get<ServiceNodeList>('/api/v63/service-nodes',{signal:current.signal});if(!alive||current.signal.aborted)return;if(!Array.isArray(response.items)||response.items.some(node=>typeof node?.node_id!=='string'))throw new Error('节点响应格式无效');nodes.value=response.items;loaded.value=true;updated.value=new Date().toLocaleTimeString('zh-CN',{hour12:false})}
- catch(e){if(alive&&!current.signal.aborted){error.value=e instanceof Error?e.message:'读取失败';if([401,403].includes((e as {httpStatus?:number}).httpStatus||0))nodes.value=[]}}
+ try{const response=await props.context.get<ServiceNodeList>('/api/v63/service-nodes',{signal:current.signal});if(!alive||current.signal.aborted)return;if(!Array.isArray(response.items)||response.items.some(node=>typeof node?.node_id!=='string'))throw new Error('节点响应格式无效');nodes.value=response.items;loaded.value=true;updated.value=new Date().toLocaleTimeString('zh-CN',{hour12:false});reconcileActionTarget(nodes.value)}
+ catch(e){if(alive&&!current.signal.aborted){error.value=e instanceof Error?e.message:'读取失败';if([401,403].includes((e as {httpStatus?:number}).httpStatus||0)){nodes.value=[];clearActionTarget()}}}
  finally{if(alive&&controller===current)busy.value=false}
 }
+function clearActionFeedback(){actionResult.value='';rotatedToken.value='';rotatedNode.value=''}
+function clearActionTarget(){actionNode.value='';clearActionFeedback()}
+function reconcileActionTarget(items:ServiceNode[]){
+ if(actionNode.value&&!items.some(node=>node.node_id===actionNode.value))clearActionTarget()
+}
 async function runNodeAction(kind:'connectivity-test'|'rotate-token'){
-  const node=actionNode.value;if(!node||actionBusy.value||!props.context.post)return;
+  const node=actionNode.value;if(!node||actionBusy.value||!props.context.post||!nodes.value.some(row=>row.node_id===node))return;
+  const targetAvailable=()=>actionNode.value===node&&nodes.value.some(row=>row.node_id===node);
   if(kind==='rotate-token'){
     if(rotationCorrupt.value){actionResult.value='轮换恢复记录损坏，失败关闭；请先显式清除损坏记录，再核对权威状态';return}
     if(rotationPending.value){actionResult.value=`存在待核验轮换：${rotationPending.value.node}（${rotationPending.value.state}），请先核验并明确处理`;return}
@@ -127,6 +133,7 @@ async function runNodeAction(kind:'connectivity-test'|'rotate-token'){
       rotationPending.value=null;saveRotationPending();rotatedNode.value=node;rotatedToken.value=payload.agent_token;
       actionResult.value=`节点 ${node} 令牌已轮换，令牌版本 ${payload.token_version??payload.node?.token_version??'未提供'}。新令牌只显示一次，请立即配置到 Agent；关闭或切换节点后清除。`;
     }else{
+      if(!targetAvailable())return;
       const payload=result as {network_tested?:boolean;network_reachable?:boolean;network_error?:string;heartbeat_online?:boolean;heartbeat_status?:string;heartbeat_age_seconds?:number|null;authentication_status?:string;node_id?:string};
       if(payload.node_id&&payload.node_id!==node)throw new Error('连接测试响应节点身份不一致');
       const network=payload.network_tested!==true?'网络未测试':payload.network_reachable===true?'网络可达':payload.network_reachable===false?'网络不可达':'网络结果未知';
@@ -135,7 +142,7 @@ async function runNodeAction(kind:'connectivity-test'|'rotate-token'){
       const authentication=payload.authentication_status==='NOT_CHECKED'?' · 本次未校验 Agent 认证':'';
       actionResult.value=`节点 ${node} 连接测试：${network} · ${heartbeat} · ${age}${payload.network_error?` · ${payload.network_error}`:''}${authentication}`;
     }
-  }catch(e){if(kind==='rotate-token'){rotationPending.value={node,baseline:baselineVersion,state:'UNKNOWN'};saveRotationPending();actionResult.value=`令牌轮换结果未知：${e instanceof Error?e.message:'未知错误'}。原令牌版本 ${baselineVersion??'未提供'}；已记录待核验，禁止直接重复轮换。`;}else actionResult.value=`连接测试失败：${e instanceof Error?e.message:'未知错误'}`;}
+  }catch(e){if(kind==='rotate-token'){rotationPending.value={node,baseline:baselineVersion,state:'UNKNOWN'};saveRotationPending();if(targetAvailable())actionResult.value=`令牌轮换结果未知：${e instanceof Error?e.message:'未知错误'}。原令牌版本 ${baselineVersion??'未提供'}；已记录待核验，禁止直接重复轮换。`;}else if(targetAvailable())actionResult.value=`连接测试失败：${e instanceof Error?e.message:'未知错误'}`;}
   finally{actionBusy.value=''}
 }
 async function deleteNode(){
@@ -144,7 +151,7 @@ async function deleteNode(){
   if(actionNode.value!==node)return;
   actionBusy.value='delete';actionResult.value='';rotatedToken.value='';
   try{const result=await props.context.delete<{ok?:boolean;node_id?:string}>(`/api/v63/service-nodes/${encodeURIComponent(node)}`);if(result?.ok!==true||result.node_id!==node)throw new Error('删除响应节点身份不一致');noticeSuccess(node);}
-  catch(e){actionResult.value=`删除节点失败：${e instanceof Error?e.message:'未知错误'}`}
+  catch(e){if(actionNode.value===node&&nodes.value.some(row=>row.node_id===node))actionResult.value=`删除节点失败：${e instanceof Error?e.message:'未知错误'}`}
   finally{actionBusy.value=''}
 }
 async function createNode(){

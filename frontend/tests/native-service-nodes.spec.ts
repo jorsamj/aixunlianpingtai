@@ -171,3 +171,141 @@ test('service node actions clear prior receipt on node switch and cannot change 
  await expect.poll(()=>connectivityB).toBe(1);
  await expect(page.locator('.node-action-result')).toContainText('节点 node-b 连接测试：网络可达');
 });
+
+test('service node refresh clears a selected target that disappeared without selecting another or keeping its receipt',async({page})=>{
+ await assets(page);
+ const a={...node,node_id:'node-a',display_name:'节点甲'},b={...node,node_id:'node-b',display_name:'节点乙'};
+ let listMode='all';let connectivityA=0;
+ await page.route('**/api/**',route=>{
+  const request=route.request(),path=new URL(request.url()).pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+  if(path==='/api/v63/service-nodes'){
+   if(listMode==='error')return route.fulfill({status:500,json:{detail:'isolated refresh unavailable'}});
+   return route.fulfill({json:{items:listMode==='withoutA'?[b]:[a,b],supported_capabilities:['training','conversion']}});
+  }
+  if(path==='/api/v63/service-nodes/node-a/connectivity-test'){
+   connectivityA++;
+   return route.fulfill({json:{node_id:'node-a',network_tested:true,network_reachable:true,heartbeat_online:true,heartbeat_status:'ONLINE',heartbeat_age_seconds:2,authentication_status:'NOT_CHECKED'}});
+  }
+  return route.fulfill({status:404,json:{detail:'unexpected '+path}});
+ });
+ await page.goto('/app/#/projects/p/nodes');
+ const aCard=page.getByRole('article',{name:'节点甲',exact:true}),bCard=page.getByRole('article',{name:'节点乙',exact:true});
+ const select=page.getByRole('combobox',{name:'选择操作节点',exact:true});
+ const connect=page.getByRole('button',{name:'连接测试',exact:true});
+ await page.locator('.node-actions .el-select__wrapper').click();
+ await page.getByRole('option',{name:'节点甲',exact:true}).click();
+ await expect(connect).toBeEnabled();
+ await connect.click();
+ await expect.poll(()=>connectivityA).toBe(1);
+ await expect(page.locator('.node-action-result')).toContainText('节点 node-a 连接测试：网络可达');
+ listMode='error';
+ await page.getByRole('button',{name:'刷新节点',exact:true}).click();
+ await expect(page.getByRole('alert').filter({hasText:/isolated refresh unavailable|500/})).toBeVisible();
+ await expect(aCard).toHaveAttribute('aria-current','true');
+ await expect(select).toBeEnabled();
+ listMode='withoutA';
+ await page.getByRole('button',{name:'刷新节点',exact:true}).click();
+ await expect(aCard).toHaveCount(0);
+ await expect(bCard).toHaveCount(1);
+ await expect(bCard).not.toHaveAttribute('aria-current','true');
+ await expect(page.locator('.node-action-result')).toHaveCount(0);
+ await expect(page.locator('.node-actions .el-select__wrapper')).not.toContainText('节点甲');
+ for(const name of ['连接测试','轮换令牌','编辑节点','删除节点']){
+  await expect(page.getByRole('button',{name,exact:true})).toBeDisabled();
+ }
+ await expect(page.getByRole('button',{name:'新增节点',exact:true})).toBeEnabled();
+ await bCard.locator('h2').click();
+ await expect(bCard).toHaveAttribute('aria-current','true');
+ await expect(connect).toBeEnabled();
+ await expect(page.locator('.node-action-result')).toHaveCount(0);
+ expect(connectivityA).toBe(1);
+});
+
+test('service node in-flight connectivity result and 403 refresh cannot leave stale target or write into the refreshed list',async({page})=>{
+ await assets(page);
+ const a={...node,node_id:'node-a',display_name:'节点甲'},b={...node,node_id:'node-b',display_name:'节点乙'};
+ let listMode='all',releaseA!:()=>void,connectivityA=0,connectivityB=0,connectivityAResolved=0;
+ let gateA=new Promise<void>(resolve=>{releaseA=resolve});
+ await page.route('**/api/**',async route=>{
+  const request=route.request(),path=new URL(request.url()).pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+  if(path==='/api/v63/service-nodes'){
+   if(listMode==='denied')return route.fulfill({status:403,json:{detail:'isolated refresh forbidden'}});
+   return route.fulfill({json:{items:listMode==='withoutA'?[b]:[a,b],supported_capabilities:['training','conversion']}});
+  }
+  if(path==='/api/v63/service-nodes/node-a/connectivity-test'){
+   connectivityA++;await gateA;connectivityAResolved++;
+   return route.fulfill({json:{node_id:'node-a',network_tested:true,network_reachable:true,heartbeat_online:true,heartbeat_status:'ONLINE',heartbeat_age_seconds:2,authentication_status:'NOT_CHECKED'}});
+  }
+  if(path==='/api/v63/service-nodes/node-b/connectivity-test'){
+   connectivityB++;
+   return route.fulfill({json:{node_id:'node-b',network_tested:true,network_reachable:true,heartbeat_online:true,heartbeat_status:'ONLINE',heartbeat_age_seconds:3,authentication_status:'NOT_CHECKED'}});
+  }
+  return route.fulfill({status:404,json:{detail:'unexpected '+path}});
+ });
+ const gotoNodes=async()=>page.goto('/app/#/projects/p/nodes');
+ await gotoNodes();
+ const aCard=page.getByRole('article',{name:'节点甲',exact:true}),bCard=page.getByRole('article',{name:'节点乙',exact:true});
+ const select=page.getByRole('combobox',{name:'选择操作节点',exact:true});
+ const connect=page.getByRole('button',{name:'连接测试',exact:true});
+ const choose=async(name:string)=>{await page.locator('.node-actions .el-select__wrapper').click();await page.getByRole('option',{name,exact:true}).click()};
+ await choose('节点甲');
+ await connect.click();
+ await expect.poll(()=>connectivityA).toBe(1);
+ await expect(select).toBeDisabled();
+ listMode='withoutA';
+ await page.getByRole('button',{name:'刷新节点',exact:true}).click();
+ await expect(aCard).toHaveCount(0);
+ await expect(bCard).toHaveCount(1);
+ await expect(bCard).not.toHaveAttribute('aria-current','true');
+ await expect(page.locator('.node-actions .el-select__wrapper')).not.toContainText('节点甲');
+ await expect(page.locator('.node-action-result')).toHaveCount(0);
+ releaseA();
+ await expect.poll(()=>connectivityAResolved).toBe(1);
+ await page.waitForTimeout(80);
+ await expect(page.locator('.node-action-result')).toHaveCount(0);
+ await expect(connect).toBeDisabled();
+ expect(connectivityA).toBe(1);
+ await bCard.locator('h2').click();
+ await expect(bCard).toHaveAttribute('aria-current','true');
+ await connect.click();
+ await expect.poll(()=>connectivityB).toBe(1);
+ await expect(page.locator('.node-action-result')).toContainText('节点 node-b 连接测试：网络可达');
+
+ listMode='all';releaseA=()=>{};gateA=new Promise<void>(resolve=>{releaseA=resolve});
+ await page.reload();
+ await expect(aCard).toBeVisible();
+ await choose('节点甲');
+ await connect.click();
+ await expect.poll(()=>connectivityA).toBe(2);
+ await expect(select).toBeDisabled();
+ listMode='denied';
+ await page.getByRole('button',{name:'刷新节点',exact:true}).click();
+ await expect(page.getByRole('alert').filter({hasText:/isolated refresh forbidden|403/})).toBeVisible();
+ await expect(page.getByRole('article')).toHaveCount(0);
+ await expect(page.locator('.node-action-result')).toHaveCount(0);
+ await expect(page.locator('.node-actions .el-select__wrapper')).not.toContainText('节点甲');
+ for(const name of ['连接测试','轮换令牌','编辑节点','删除节点']){
+  await expect(page.getByRole('button',{name,exact:true})).toBeDisabled();
+ }
+ releaseA();
+ await expect.poll(()=>connectivityAResolved).toBe(2);
+ await page.waitForTimeout(80);
+ await expect(select).not.toBeDisabled();
+ await expect(page.locator('.node-action-result')).toHaveCount(0);
+ await expect(page.getByRole('article')).toHaveCount(0);
+ listMode='all';
+ await page.getByRole('button',{name:'刷新节点',exact:true}).click();
+ await expect(aCard).toBeVisible();
+ await expect(bCard).toBeVisible();
+ await expect(aCard).not.toHaveAttribute('aria-current','true');
+ await expect(bCard).not.toHaveAttribute('aria-current','true');
+ await expect(connect).toBeDisabled();
+ await choose('节点乙');
+ await expect(bCard).toHaveAttribute('aria-current','true');
+ await expect(connect).toBeEnabled();
+ expect(connectivityA).toBe(2);
+});
