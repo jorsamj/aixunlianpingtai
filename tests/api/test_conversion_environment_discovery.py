@@ -462,7 +462,7 @@ def test_agent_candidates_use_reported_precision_per_chip_and_expire_old_reports
 
 @pytest.mark.parametrize('matrix',[{},None,[], 'corrupt', {'rk3568':None}, {'rk3568':{'precisions':None}},
     {'RK3568':{'precisions':['fp16']},'rk3568':{'precisions':['int8']}}])
-def test_declared_empty_or_corrupt_rknn_matrix_never_falls_back_to_tool_precision(monkeypatch,matrix):
+def test_declared_empty_or_corrupt_rknn_matrix_never_falls_back_to_tool_precision(client,monkeypatch,tmp_path,matrix):
     now=datetime.now(timezone.utc)
     node={'node_id':'matrix-gap','display_name':'矩阵缺口节点','online':True,'connection_mode':'agent',
         'last_heartbeat_at':now.isoformat(),'effective_capabilities':['conversion.rknn'],
@@ -479,6 +479,17 @@ def test_declared_empty_or_corrupt_rknn_matrix_never_falls_back_to_tool_precisio
     monkeypatch.setattr(api,'shared_task_repository',lambda:object())
     checked=api._detect_agent_deploy_resource({'id':'agent-matrix-gap','kind':'rockchip','mode':'agent','status':'unchecked'})
     assert checked['status']=='missing' and checked['supported_chips']==[] and checked['chip_capabilities']=={}
+    from platform_core import conversion_management_service as management_service
+    file,_,_=_setup_resources(tmp_path,monkeypatch)
+    monkeypatch.setattr(api,'ServiceNodeRepository',FakeNodes)
+    monkeypatch.setattr(management_service,'ServiceNodeRepository',FakeNodes)
+    candidate=next(item for item in client.post('/api/v66/projects/p/conversion-environment/discover',
+        json={'mode':'agent','kind':'rockchip'}).json()['items'] if item['kind']=='rockchip')
+    assert candidate['selectable'] is False
+    before=file.read_bytes();mtime=file.stat().st_mtime_ns
+    rejected=client.post('/api/v39/deploy/resources',headers={'X-Conversion-Discovery-Candidate':candidate['candidate_id']},
+                         json={'name':'显式坏矩阵不得保存','kind':'rockchip','mode':'agent'})
+    assert rejected.status_code==409 and file.read_bytes()==before and file.stat().st_mtime_ns==mtime
 
 
 def test_rknn_matrix_keys_are_normalized_for_discovery_and_formal_detection(monkeypatch):
