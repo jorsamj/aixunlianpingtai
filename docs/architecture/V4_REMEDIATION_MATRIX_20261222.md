@@ -44,6 +44,7 @@
 - **live远程响应边界验证（`16ef58fe6`）— LOCALLY_VERIFIED**：超64K与错误server身份均拒绝；11 passed0.82s。未生产改动/真实远程。
 - **live远程元数据完整性（`50cf3897e`）— LOCALLY_VERIFIED**：environment缺executable/version/machine拒绝为空身份候选并局部failure；11 passed0.66s。
 - **live远端包元数据白名单（`1bd424819`）— LOCALLY_VERIFIED**：packages只取4已知包非空字符串截80，未知键/嵌套丢弃；11 passed0.85s。
+- **环境引用脱路径（`516761eaf`）— LOCALLY_VERIFIED**：environment_id改稳定不可逆hash前缀，仍可筛选但响应不含interpreter/root路径；11 passed0.80s。未真实权限。
 
 ## 2026-12-24 接续批次（基于 127ce6369，42.24.614）
 
