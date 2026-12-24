@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {computed,onBeforeUnmount,onMounted,ref,shallowRef} from 'vue';
+import {computed,onBeforeUnmount,onMounted,reactive,ref,shallowRef} from 'vue';
 import {useRouter} from 'vue-router';
 import {loadConversionResources,newConversionRequestId} from '../api/conversion-jobs';
 import {detectLocalResources,readResourceCheck,saveResourceConfiguration,startResourceCheck} from '../api/conversion-environment';
@@ -26,32 +26,42 @@ const resourcesUpdated=ref('');
 const editing=ref(false);
 const selected=shallowRef<DeployResource|null>(null);
 const saving=ref(false);
-const checking=ref('');
+const startingId=ref(''),readingId=ref(''),localChecking=ref(false);
+const checkErrors=reactive<Record<string,string>>({});
 const notice=ref('');
 const actionError=ref('');
 const kinds:Record<string,string>={sophon:'算能 TPU-MLIR',ascend:'华为 CANN / ATC',rockchip:'瑞芯微 RKNN-Toolkit2',
   tensorrt:'NVIDIA TensorRT',ultralytics:'Ultralytics 导出',paddle:'PaddleDetection 导出'};
 const modes:Record<string,string>={local:'本机',remote:'远程转换服务器',agent:'服务节点 Agent'};
-const detectionStates:Record<string,string>={not_checked:'待检测',checking:'检测中',available:'检测通过',
-  unavailable:'检测未通过',expired:'检测已过期',failed:'检测失败'};
+const detectionLabels:Record<string,string>={not_checked:'待检测',checking:'检测中',available:'检测通过',
+  unavailable:'检测未通过（工具不可用）',expired:'检测已过期',failed:'检测未通过（请求失败）',unknown:'待核验'};
 const reasons:Record<string,string>={resource_configuration_changed:'资源配置已变更',local_environment_changed:'本机环境已变更',
   interrupted_detection:'上次检测已中断',review_due:'检测证据已过期'};
-const detectionLabel=(row:DeployResource)=>detectionStates[row.detection?.state||'']||'待核验';
-const runnable=(row:DeployResource)=>row.detection?.state==='available'&&row.status==='ready';
-const locked=computed(()=>reads.busy.resources||saving.value||!!checking.value);
+function detectionCategory(row:DeployResource){
+  const state=row.detection?.state;
+  if(state==='available')return row.status==='ready'?'available':'unknown';
+  if(state==='unavailable'||state==='failed'||state==='checking'||state==='expired'||state==='not_checked')return state;
+  return 'unknown';
+}
+const detectionLabel=(row:DeployResource)=>detectionLabels[detectionCategory(row)]||'待核验';
+const runnable=(row:DeployResource)=>detectionCategory(row)==='available';
+const checkBusy=computed(()=>!!startingId.value||!!readingId.value||localChecking.value);
+const locked=computed(()=>reads.busy.resources||saving.value||checkBusy.value);
 const failureText=(error:unknown)=>error instanceof Error?error.message:'请求失败';
 const filterKind=ref(''),filterState=ref('');
 const kindsPresent=computed(()=>[...new Set(resources.value.map(row=>row.kind||'').filter(Boolean))]);
 const visibleResources=computed(()=>resources.value.filter(row=>
   (!filterKind.value||row.kind===filterKind.value)&&
-  (!filterState.value||(filterState.value==='available'?runnable(row):(row.detection?.state||'not_checked')===filterState.value))));
+  (!filterState.value||(filterState.value==='not_passed'
+    ?['unavailable','failed'].includes(detectionCategory(row)):detectionCategory(row)===filterState.value))));
 const summary=computed(()=>{
   const list=resources.value;
+  const count=(categories:string[])=>list.filter(row=>categories.includes(detectionCategory(row))).length;
   return {
     total:list.length,
-    available:list.filter(row=>runnable(row)).length,
-    failed:list.filter(row=>['unavailable','failed'].includes(row.detection?.state||'')).length,
-    pending:list.filter(row=>['not_checked','checking','expired'].includes(row.detection?.state||'')).length,
+    available:count(['available']),failed:count(['unavailable','failed']),unavailable:count(['unavailable']),
+    failedRequests:count(['failed']),checking:count(['checking']),notChecked:count(['not_checked']),
+    expired:count(['expired']),unknown:count(['unknown']),
   };
 });
 
@@ -121,27 +131,35 @@ async function removeResource(row:DeployResource){
 }
 async function check(row:DeployResource,observeOnly:boolean){
   if(locked.value||editing.value)return;
-  checking.value=row.id;actionError.value='';notice.value='';
+  const key=`${observeOnly?'read':'start'}:${row.id}`;
+  if(observeOnly)readingId.value=row.id;else startingId.value=row.id;
+  delete checkErrors[key];actionError.value='';notice.value='';
   try{
     const result=await (observeOnly?readResourceCheck(row.id,controller.signal):startResourceCheck(row,controller.signal));
     if(controller.signal.aborted)return;
+    if(result.id!==row.id)throw new Error('检测回执资源身份不一致');
     resources.value=resources.value.map(item=>item.id===result.id?result:item);
     notice.value=`${row.name||row.id}：${detectionLabel(result)}${result.detection?.state==='checking'?'，稍后可读取检测结果。':'。'}`;
   }catch(error){
-    if(!controller.signal.aborted)actionError.value=`${failureText(error)}${observeOnly?'':'。启动结果未确认，可先读取检测结果。'}`;
-  }finally{checking.value=''}
+    if(!controller.signal.aborted)checkErrors[key]=`${failureText(error)}${observeOnly?'':'。启动结果未确认，可先读取检测结果。'}`;
+  }finally{
+    if(observeOnly&&readingId.value===row.id)readingId.value='';
+    if(!observeOnly&&startingId.value===row.id)startingId.value='';
+  }
 }
 async function detectLocal(){
   if(locked.value||editing.value)return;
-  checking.value='local-batch';actionError.value='';notice.value='';
+  localChecking.value=true;delete checkErrors['local-batch'];actionError.value='';notice.value='';
   try{
     const found=await detectLocalResources(controller.signal);
     notice.value=found.length?`本机检测通过 ${found.length} 项。`:'本次未核验到可用的本机工具。';
+    localChecking.value=false;
     await load();
   }catch(error){
-    if(!controller.signal.aborted)actionError.value=`本机检测结果待核对。 ${failureText(error)}`;
-  }finally{checking.value=''}
+    if(!controller.signal.aborted)checkErrors['local-batch']=`本机检测结果待核对。 ${failureText(error)}`;
+  }finally{localChecking.value=false}
 }
+const checkErrorFor=(row:DeployResource)=>checkErrors[`start:${row.id}`]||checkErrors[`read:${row.id}`]||'';
 </script>
 
 <template>
@@ -152,26 +170,32 @@ async function detectLocal(){
   <el-tabs v-model="tab" @tab-change="switchTab">
    <el-tab-pane name="resources" label="转换资源">
     <div class="page-toolbar"><p>转换资源</p><div class="environment-actions">
-     <el-button :loading="reads.busy.resources" :disabled="saving||!!checking" @click="load">刷新状态</el-button>
-     <el-button :loading="checking==='local-batch'" :disabled="locked||editing" @click="detectLocal">检测本机工具</el-button>
+     <el-button :loading="reads.busy.resources" :aria-busy="reads.busy.resources" :disabled="saving||checkBusy" @click="load">刷新状态</el-button>
+     <el-button :loading="localChecking" :aria-busy="localChecking" :disabled="locked||editing" @click="detectLocal">检测本机工具</el-button>
     </div></div>
     <p class="environment-note">各验证阶段与交付资格独立，具体结果以转换记录为准。</p>
     <el-alert v-if="reads.errors.resources" :title="reads.errors.resources" type="error" :closable="false"/>
     <p v-if="reads.errors.resources&&resources.length" class="environment-stale" role="status">当前显示上次成功读取的转换资源快照（{{resourcesUpdated||'读取时间未提供'}}）；本次刷新失败，资源状态可能不是最新。</p>
     <el-alert v-if="actionError&&!editing" :title="actionError" type="error" :closable="false"/>
+    <el-alert v-if="checkErrors['local-batch']" :title="checkErrors['local-batch']" type="error" :closable="false"/>
     <el-alert v-if="notice" :title="notice" type="info" :closable="false"/>
     <dl v-if="resources.length" class="environment-summary" aria-label="转换资源概览">
      <div><dt>资源</dt><dd>{{ summary.total }}</dd></div>
      <div><dt>检测通过</dt><dd>{{ summary.available }}</dd></div>
      <div><dt>检测未通过</dt><dd :class="{warn:summary.failed>0}">{{ summary.failed }}</dd></div>
-     <div><dt>待检测 / 过期</dt><dd>{{ summary.pending }}</dd></div>
+     <div><dt>工具不可用</dt><dd>{{ summary.unavailable }}</dd></div>
+     <div><dt>检测请求失败</dt><dd>{{ summary.failedRequests }}</dd></div>
+     <div><dt>检测中</dt><dd>{{ summary.checking }}</dd></div>
+     <div><dt>待检测</dt><dd>{{ summary.notChecked }}</dd></div>
+     <div><dt>已过期</dt><dd>{{ summary.expired }}</dd></div>
+     <div><dt>待核验</dt><dd :class="{warn:summary.unknown>0}">{{ summary.unknown }}</dd></div>
     </dl>
     <div v-if="resources.length" class="environment-filters">
      <el-select v-model="filterKind" aria-label="按厂商工具链筛选" placeholder="全部厂商工具链" clearable>
       <el-option label="全部厂商工具链" value=""/><el-option v-for="kind in kindsPresent" :key="kind" :label="kinds[kind]||kind" :value="kind"/>
      </el-select>
      <el-select v-model="filterState" aria-label="按检测状态筛选" placeholder="全部检测状态" clearable>
-      <el-option label="全部检测状态" value=""/><el-option label="检测通过" value="available"/><el-option label="检测未通过" value="unavailable"/><el-option label="检测失败" value="failed"/><el-option label="待检测" value="not_checked"/><el-option label="检测已过期" value="expired"/>
+      <el-option label="全部检测状态" value=""/><el-option label="检测通过" value="available"/><el-option label="检测未通过（全部）" value="not_passed"/><el-option label="工具不可用（检测未通过）" value="unavailable"/><el-option label="检测请求失败（检测未通过）" value="failed"/><el-option label="检测中" value="checking"/><el-option label="待检测" value="not_checked"/><el-option label="检测已过期" value="expired"/><el-option label="待核验" value="unknown"/>
      </el-select>
      <span>{{ visibleResources.length }} / {{ resources.length }} 项</span>
     </div>
@@ -203,9 +227,10 @@ async function detectLocal(){
       <footer class="environment-actions">
        <el-button v-if="!row.builtin" :disabled="locked||!!reads.errors.resources" @click="startEditing(row)">编辑</el-button>
        <el-button v-if="!row.builtin" type="danger" plain :disabled="locked||!!reads.errors.resources" @click="removeResource(row)">删除</el-button>
-       <el-button :disabled="locked||!!reads.errors.resources||row.detection?.state==='checking'" @click="check(row,false)">检测</el-button>
-       <el-button :loading="checking===row.id" :disabled="locked" @click="check(row,true)">读取检测结果</el-button>
+       <el-button :loading="startingId===row.id" :aria-busy="startingId===row.id" :disabled="locked||!!reads.errors.resources||row.detection?.state==='checking'" @click="check(row,false)">检测</el-button>
+       <el-button :loading="readingId===row.id" :aria-busy="readingId===row.id" :disabled="locked" @click="check(row,true)">读取检测结果</el-button>
       </footer>
+      <p v-if="checkErrorFor(row)" class="environment-check-error" role="status">{{ checkErrorFor(row) }}</p>
      </article>
     </div>
     <details class="environment-help"><summary>远程工具链接入说明</summary>
@@ -232,6 +257,7 @@ async function detectLocal(){
 .environment-help{margin:16px 0}.environment-help summary{cursor:pointer}
 .environment-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;margin:12px 0}
 .environment-stale{margin:0 0 10px;color:var(--ui-danger);font-size:12px;line-height:1.6}
+.environment-check-error{margin:8px 0 0;color:var(--el-color-danger);font-size:12px;line-height:1.6;overflow-wrap:anywhere}
 .environment-summary>div{padding:10px 12px;background:var(--el-bg-color);border:1px solid var(--el-border-color);border-radius:8px}
 .environment-summary dt{font-size:12px;color:var(--el-text-color-secondary)}
 .environment-summary dd{margin:4px 0 0;font-size:20px;font-weight:650;font-variant-numeric:tabular-nums}
