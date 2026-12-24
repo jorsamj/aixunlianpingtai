@@ -17,7 +17,7 @@ test('conversion environment reads unified candidates without save/detect side e
    if(failNext){failNext=false;return route.fulfill({status:503,json:{detail:'isolated discovery unavailable'}})}
    const payload:any={ok:true,project_id:projectId,read_only:true,observed_at:'2026-12-24T05:00:00Z',total:3,matched:3,
     query:{mode:query.mode??null,kind:query.kind??'',sdk_version:query.sdk_version??'',source:query.source??'',chip:query.chip??'',precision:query.precision??'',resource_id:query.resource_id??'',node_id:query.node_id??'',environment_id:query.environment_id??'',live_remote:query.live_remote??false,limit:query.limit??100,offset:query.offset??0},
-    counts:{available:2,checking:0,not_checked:0,expired:0,unavailable:1},failures:[{source:'resources',resource_id:'broken',code:'resource_candidate_invalid',message:'快照记录无效'}],
+ counts:{available:2,checking:0,not_checked:0,expired:0,unavailable:1},failures:[{source:'resources',resource_id:'broken',code:'resource_candidate_invalid',message:'快照记录无效'},{source:'resources',resource_id:'still-bad',code:'resource_candidate_invalid',message:'另一个快照记录仍无效'}],
     target_notices:[{template_id:'cambricon',name:'寒武纪（待适配）',state:'unavailable',reason_code:'not_adapted',reason:'该平台模板尚未适配转换执行；当前没有由其生成可执行候选，未进行真实探测或转换'}],
     scope:{resources_snapshot:'read',agent_registry:'read',local_runtime:'read',configured_python:'not_configured',configured_containers:'not_configured',live_remote:'not_requested'},
     items:[
@@ -42,7 +42,7 @@ test('conversion environment reads unified candidates without save/detect side e
     payload.page={limit:100,offset:0,returned:0,has_more:false};
    }
    if(query.source==='resources'&&query.resource_id==='broken'){
-    payload.matched=1;payload.items=[{...payload.items[0],candidate_id:'ce_recovered',sdk_version:'2.3.9'}];payload.failures=[];
+  payload.matched=1;payload.items=[{...payload.items[0],candidate_id:'ce_recovered',sdk_version:'2.3.9'}];payload.failures=[{source:'resources',resource_id:'still-bad',code:'resource_candidate_invalid',message:'另一个快照记录仍无效'}];
     payload.counts={available:1,checking:0,not_checked:0,expired:0,unavailable:0};
     payload.page={limit:100,offset:0,returned:1,has_more:false};
    }
@@ -96,10 +96,10 @@ test('conversion environment reads unified candidates without save/detect side e
  await panel.getByRole('button',{name:'读取环境信息',exact:true}).click();
  await expect.poll(()=>query).toEqual({chip:'rk3588'});
  await expect(panel).toContainText('只读发现匹配 3 / 共 3 个环境候选');
- await expect(panel).toContainText('有 1 项读取不完整');
+ await expect(panel).toContainText('有 2 项读取不完整');
  await expect(panel).toContainText('单条资源配置无效');
  await expect(panel).toContainText('下一步：检查该资源的类型、模式、身份字段或隔离损坏记录后再试');
- await expect(panel.locator('[title="resource_candidate_invalid"]')).toHaveCount(1);
+ await expect(panel.locator('[title="resource_candidate_invalid"]')).toHaveCount(2);
  await expect(panel.getByRole('note')).toContainText('寒武纪（待适配） · 尚未适配转换执行；未进行真实探测或转换');
  await expect(panel).toContainText('读取范围：资源快照已读取 · Agent注册表已读取 · 当前宿主已读取 · 授权解释器清单未配置授权清单 · 容器清单未配置授权清单 · 远程元数据本次未请求');
  await expect(page.locator('#discoveryVersionOptions option')).toHaveCount(1);
@@ -123,10 +123,12 @@ test('conversion environment reads unified candidates without save/detect side e
  await panel.getByRole('textbox',{name:'按目标芯片反查',exact:true}).fill('rk3588');
  await panel.getByRole('button',{name:'读取环境信息',exact:true}).click();
  await expect(panel.locator('[data-candidate-id]')).toHaveCount(3);
- await panel.getByRole('button',{name:'重试此来源',exact:true}).click();
+ await panel.getByRole('button',{name:'重试此来源',exact:true}).first().click();
  await expect.poll(()=>query).toEqual({chip:'rk3588',source:'resources',resource_id:'broken'});
  await expect(page.getByText('来源重试成功，已展示恢复候选；主列表计数保持不变。',{exact:true})).toBeVisible();
- await expect(panel).not.toContainText('有 1 项读取不完整');
+ await expect(panel).toContainText('有 1 项读取不完整');
+ await expect(panel).toContainText('另一个快照记录仍无效');
+ await expect(panel).not.toContainText('快照记录无效');
  await expect(panel.locator('[data-candidate-id]')).toHaveCount(3);
  await expect(panel.getByLabel('来源重试恢复的候选').locator('[data-recovered-id]')).toHaveCount(1);
  await expect(panel.getByLabel('来源重试恢复的候选')).toContainText('来源重试恢复 1 个候选');
@@ -165,7 +167,7 @@ test('conversion environment reads unified candidates without save/detect side e
  await expect(panel).not.toContainText('其余候选仍可使用');
  await panel.getByRole('button',{name:'读取环境信息',exact:true}).click();
  await expect(panel.getByRole('button',{name:'编辑已登记资源',exact:true})).toBeEnabled();
- await expect(panel).toContainText('有 1 项读取不完整；其余候选仍可使用');
+ await expect(panel).toContainText('有 2 项读取不完整；其余候选仍可使用');
  await expect(panel).not.toContainText('上次成功读取');
  await panel.getByRole('textbox',{name:'按目标芯片反查',exact:true}).fill('race');
  await panel.getByRole('button',{name:'读取环境信息',exact:true}).click();

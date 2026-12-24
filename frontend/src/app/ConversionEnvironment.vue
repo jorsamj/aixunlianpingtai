@@ -220,6 +220,14 @@ function invalidateDiscovery(){
 function discoveryFailureKey(failure:ConversionDiscoveryResult['failures'][number],index:number){
  return `${failure.source||''}|${failure.resource_id||''}|${failure.node_id||''}|${failure.code||''}|${index}`;
 }
+function discoveryFailureMatchesScope(original:ConversionDiscoveryResult['failures'][number],candidate:ConversionDiscoveryResult['failures'][number]){
+ const source=(failure:ConversionDiscoveryResult['failures'][number])=>failure.source||'resources';
+ const resourceId=(failure:ConversionDiscoveryResult['failures'][number])=>String(failure.resource_id||'');
+ const nodeId=(failure:ConversionDiscoveryResult['failures'][number])=>String(failure.node_id||'');
+ return source(original)===source(candidate)&&
+  (resourceId(original)?resourceId(candidate)===resourceId(original):!resourceId(candidate))&&
+  (nodeId(original)?nodeId(candidate)===nodeId(original):!nodeId(candidate));
+}
 function discoveryFailureSourceLabel(source?:string){
  const labels:Record<string,string>={resources:'资源快照',resource_file:'资源文件',remote_runtime:'远程运行元数据',agent:'Agent节点',agent_registry:'Agent节点注册表',local_runtime:'当前宿主环境'};
  return labels[source||'']||source||'未知来源';
@@ -244,14 +252,14 @@ async function retryDiscoveryFailure(failure:ConversionDiscoveryResult['failures
  };
  await reads.run(key, signal=>discoverConversionEnvironments(props.projectId,query,signal),result=>{
   if(discovery.value!==before||discoverySignature.value!==signature)return;
-  const replacement=result.failures.filter(item=>(item.source||'resources')===query.source);
+  const replacement=result.failures.filter(item=>discoveryFailureMatchesScope(failure,item));
   discovery.value={...before,failures:before.failures.flatMap((item,i)=>i===index?replacement:[item])};
-  if(replacement.length===0&&result.items.length){
+  if(result.items.length){
    discoveryVersionOptions.value=[...new Set([...discoveryVersionOptions.value,...result.items.map(item=>item.sdk_version).filter(Boolean)])];
    const known=new Set(discoveryRecovered.value.map(item=>item.candidate_id));
    discoveryRecovered.value=[...discoveryRecovered.value,...result.items.filter(item=>!known.has(item.candidate_id))];
   }
-  notice.value=replacement.length?'来源重试仍失败，已更新失败原因。':(result.items.length?'来源重试成功，已展示恢复候选；主列表计数保持不变。':'来源重试成功，此来源没有可展示候选。');
+  notice.value=result.items.length?'来源重试成功，已展示恢复候选；主列表计数保持不变。':(replacement.length?'来源重试仍失败，已更新失败原因。':'来源重试成功，此来源没有可展示候选。');
  });
 }
 function loadDiscovery(){
