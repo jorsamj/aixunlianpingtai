@@ -133,6 +133,7 @@ test('conversion environment shows each Agent node own chips and precision witho
  await expect(rows.filter({hasText:'节点乙'})).toContainText('SDK 版本：2.3.1');
  await expect(card).toContainText('由平台调度候选节点，不锁定单机');
  const matrixCard=page.locator('.environment-resource').filter({hasText:'Agent 逐芯片矩阵'});
+ await expect(matrixCard).toContainText('节点汇总精度（不代表逐节点组合）');
  await expect(matrixCard.locator('.agent-node-row')).toContainText('支持精度：rk3588(fp16)；rk3576(int8)');
  await expect(matrixCard.locator('.agent-node-row')).not.toContainText('支持精度：fp16 / int8');
  await expect(matrixCard.locator('.agent-node-row')).toContainText('SDK 版本：2.3.3');

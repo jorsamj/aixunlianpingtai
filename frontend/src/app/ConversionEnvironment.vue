@@ -435,7 +435,7 @@ watch(()=>props.projectId,()=>{
        <dt>SDK 安装证据</dt><dd>{{ row.version?`已上报版本 ${row.version}`:'未上报版本' }}</dd>
        <dt>工具上报目标</dt><dd>{{ row.targets?.join(' / ')||'未上报' }}</dd>
        <dt>工具上报芯片</dt><dd>{{ row.supported_chips?.join(' / ')||'未上报' }}</dd>
-       <dt>工具上报精度</dt><dd>{{ row.supported_precisions?.join(' / ')||'未上报' }}</dd>
+       <dt>{{ row.mode==='agent'?'节点汇总精度（不代表逐节点组合）':'工具上报精度' }}</dt><dd>{{ row.supported_precisions?.join(' / ')||'未上报' }}</dd>
        <template v-if="row.agent_nodes?.length"><dt>服务节点 Agent</dt><dd class="agent-node-evidence">
         <span v-for="node in row.agent_nodes" :key="node.node_id||node.display_name" class="agent-node-row">
          <strong>{{ node.display_name||node.node_id||'未命名节点' }}</strong>
