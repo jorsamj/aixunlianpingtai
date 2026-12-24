@@ -613,6 +613,43 @@ def test_remote_ping_never_scans_sdk_or_returns_credentials(tmp_path,monkeypatch
     assert 'do-not-echo' not in str(ping)
 
 
+def test_remote_rknn_probe_reports_sdk_chips_and_precisions_not_server_version(monkeypatch):
+    import requests
+    payload={'ok':True,'server':'mc-deploy-server','version':'server-42.24.614','config_revision':'rev-1','targets':['rockchip'],
+             'tools':{'rknn_toolkit2':True,'rknn_version':'2.3.2','rknn_onnx_version':'1.18.0','onnx_mapping_available':True,
+                      'supported_chips':['rk3588'],'supported_precisions':['fp16','int8']}}
+    class Response:
+        ok=True;status_code=200;text='{}'
+        def json(self):return payload
+    calls=[]
+    def fake_get(url,*,headers,timeout):
+        calls.append((url,headers.get('X-API-Key'),timeout));return Response()
+    monkeypatch.setattr(requests,'get',fake_get)
+    result=api._detect_remote_deploy_resource({'id':'rk-remote','kind':'rockchip','mode':'remote',
+        'base_url':'http://isolated.invalid:8030','api_key':'fixture-key'})
+    assert calls==[('http://isolated.invalid:8030/api/deploy/health','fixture-key',12)]
+    assert result['status']=='ready' and result['targets']==['rockchip']
+    assert result['supported_chips']==['rk3588']
+    assert result['supported_precisions']==['fp16','int8']
+    assert result['version']=='2.3.2'
+    assert result['version']!='server-42.24.614'
+
+
+def test_old_remote_rknn_health_without_capability_fields_is_not_claimed_ready(monkeypatch):
+    import requests
+    payload={'ok':True,'server':'mc-deploy-server','version':'server-old','config_revision':'rev-old',
+             'targets':['rockchip'],'tools':{'rknn_toolkit2':True,'rknn_version':'2.3.0'}}
+    class Response:
+        ok=True;status_code=200;text='{}'
+        def json(self):return payload
+    monkeypatch.setattr(requests,'get',lambda url,*,headers,timeout:Response())
+    result=api._detect_remote_deploy_resource({'id':'old-rk-remote','kind':'rockchip','mode':'remote',
+        'base_url':'http://old.invalid:8030','api_key':'fixture-key'})
+    assert result['status']!='ready'
+    assert result['supported_chips']==[] and result['supported_precisions']==[]
+    assert '未上报' in result['message'] and '芯片' in result['message']
+
+
 def test_local_bulk_probe_does_not_resurrect_concurrently_edited_resource(tmp_path, monkeypatch):
     import threading
     from concurrent.futures import ThreadPoolExecutor

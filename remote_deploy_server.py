@@ -125,14 +125,21 @@ def detect_tools():
         'sophon':sophon_probe,'targets':targets,'rknn_toolkit2':rknn,'rknn_version':rknn_version,
         'rknn_onnx_version':str(rknn_probe.get('onnx_version') or ''),
         'rknn_error_code':str(rknn_probe.get('error_code') or ''),
-        'rknn_error':str(rknn_probe.get('error') or ''),'npu_info':npu,'npu_smi':nsmi,'soc_versions':soc_versions,'atlas_om_ready':bool(atc),'versions':{'trtexec':command_version(trtexec),'atc':command_version(atc),'model_deploy':command_version(deploy),'rknn_toolkit2':rknn_version}
+        'rknn_error':str(rknn_probe.get('error') or ''),'npu_info':npu,'npu_smi':nsmi,'soc_versions':soc_versions,'atlas_om_ready':bool(atc),
+        'supported_chips':list(rknn_probe.get('supported_chips') or []) if rknn else [],
+        'supported_precisions':['fp16','int8'] if rknn else [],
+        'rknn_supported_chips':list(rknn_probe.get('supported_chips') or []) if rknn else [],
+        'versions':{'trtexec':command_version(trtexec),'atc':command_version(atc),'model_deploy':command_version(deploy),'rknn_toolkit2':rknn_version}
     }
 
 @app.get('/api/deploy/health')
 def health(x_api_key:str=Header(default='')):
     check_key(x_api_key);cfg=read_json(CONFIG_FILE,{})
     tools=detect_tools()
-    return {'ok':True,'server':'mc-deploy-server','version':DEPLOY_SERVER_VERSION,'config_revision':remote_config_revision(),'name':cfg.get('name') or '算法部署转换服务器','time':now(),'base_dir':str(BASE_DIR),'tools':tools,'targets':tools['targets']}
+    return {'ok':True,'server':'mc-deploy-server','version':DEPLOY_SERVER_VERSION,'config_revision':remote_config_revision(),
+            'name':cfg.get('name') or '算法部署转换服务器','time':now(),'base_dir':str(BASE_DIR),'tools':tools,'targets':tools['targets'],
+            'supported_chips':list(tools.get('supported_chips') or []),
+            'supported_precisions':list(tools.get('supported_precisions') or [])}
 
 
 @app.get('/api/deploy/ping')

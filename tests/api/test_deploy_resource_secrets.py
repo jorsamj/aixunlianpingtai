@@ -33,7 +33,10 @@ def test_remote_deploy_api_key_is_secret_and_used_for_health_check(client, monke
 
         @staticmethod
         def json():
-            return {"targets": ["rockchip"], "version": "2.3"}
+            return {"targets": ["rockchip"], "version": "server-2.3", "supported_chips": ["rk3588"],
+                    "supported_precisions": ["fp16", "int8"],
+                    "tools": {"rknn_version": "2.3", "supported_chips": ["rk3588"],
+                              "supported_precisions": ["fp16", "int8"]}}
 
     def fake_get(url, *, headers, timeout):
         assert url == "http://converter.local/api/deploy/health"

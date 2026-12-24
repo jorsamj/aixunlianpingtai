@@ -13835,7 +13835,31 @@ def _detect_remote_deploy_resource(item: Dict[str, Any]) -> Dict[str, Any]:
             else:
                 item["message"] = "远程算能资源可用：" + " / ".join(chip.upper() for chip in item["supported_chips"]) + " · " + "/".join(item["supported_precisions"])
         if str(item.get("kind") or "").lower() == "rockchip":
-            item["supported_chips"] = list(data.get("supported_chips") or [])
+            tools = data.get("tools") or {}
+            reported = next((entry for entry in (
+                data.get("supported_chips"), tools.get("supported_chips"),
+                (tools.get("rknn_probe") or {}).get("supported_chips"),
+                (tools.get("rknn") or {}).get("supported_chips"),
+            ) if isinstance(entry, list)), [])
+            precisions = next((entry for entry in (
+                data.get("supported_precisions"), tools.get("supported_precisions"),
+                (tools.get("rknn_probe") or {}).get("supported_precisions"),
+                (tools.get("rknn") or {}).get("supported_precisions"),
+            ) if isinstance(entry, list)), [])
+            item["supported_chips"] = [str(chip) for chip in reported if str(chip).strip()]
+            item["supported_precisions"] = [str(precision) for precision in precisions if str(precision).strip()]
+            # Remote health reports the service software version separately.
+            # The SDK version is only the value reported by the tool probe.
+            sdk_version = tools.get("rknn_version") or (tools.get("versions") or {}).get("rknn_toolkit2") or ""
+            if sdk_version:
+                item["version"] = str(sdk_version)
+            if ("rockchip" not in (item.get("targets") or []) or not item["supported_chips"]
+                    or not item["supported_precisions"]):
+                item.update(status="missing", targets=[], supported_chips=[], supported_precisions=[],
+                            message="远程服务可达，但未上报 RKNN 支持目标、芯片或精度，不能确认可转换",
+                            last_checked_at=now_iso())
+            else:
+                item["message"] = "远程 RKNN 资源可用：" + " / ".join(chip.upper() for chip in item["supported_chips"]) + " · " + "/".join(item["supported_precisions"])
     except Exception as e:
         item.update(status="missing", targets=[], supported_chips=[], message=f"远程资源不可用：{e}", last_checked_at=now_iso())
     return item
