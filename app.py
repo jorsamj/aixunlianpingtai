@@ -539,10 +539,20 @@ async def http_error_handler(_request: Request, exc: HTTPException):
 
 @app.exception_handler(RequestValidationError)
 async def validation_error_handler(_request: Request, exc: RequestValidationError):
+    # Validation errors may carry the whole rejected body in ``input`` and
+    # arbitrary validator diagnostics in ``ctx``/``url``. Only expose stable
+    # location/type/message fields; never echo submitted credentials.
+    public_errors = []
+    for item in exc.errors():
+        public_errors.append({
+            "type": str(item.get("type") or ""),
+            "loc": list(item.get("loc") or ()),
+            "msg": str(item.get("msg") or "字段格式不正确"),
+        })
     error = PlatformError(
         code="VALIDATION_ERROR",
         message="提交的数据不完整或格式不正确",
-        detail=json.dumps(exc.errors(), ensure_ascii=False, default=str),
+        detail=json.dumps(public_errors, ensure_ascii=False, default=str),
         solution="请检查必填项和字段格式。",
         status_code=422,
     )
