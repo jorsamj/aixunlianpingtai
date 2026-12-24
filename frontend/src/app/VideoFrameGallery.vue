@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {computed,ref} from 'vue';
+import {computed,nextTick,onMounted,onUnmounted,ref} from 'vue';
 import MaterialPreview from '../components/MaterialPreview.vue';
 import type {MaterialRow} from '../types/materials';
 import type {VideoResultMaterial} from '../api/video-tasks';
@@ -10,10 +10,11 @@ const props=defineProps<{
   videoName?:string;
   taskStatus:string;
   frames:VideoResultMaterial[];
-  reportedFrames?:number;
+  reportedFrames?:unknown;
 }>();
 const pageSize=12;
 const page=ref(1),activeId=ref('');
+const opener=ref<HTMLElement|null>(null),scrollHost=ref<HTMLElement|null>(null),openerScroll=ref(0);
 const frames=computed(()=>{
   const seen=new Set<string>();
   return props.frames.map((frame,index)=>({...frame,id:String(frame.image_id||''),
@@ -29,8 +30,8 @@ const visible=computed(()=>frames.value.slice((page.value-1)*pageSize,page.value
 const activeIndex=computed(()=>frames.value.findIndex(frame=>frame.id===activeId.value));
 const active=computed(()=>activeIndex.value>=0?frames.value[activeIndex.value]:null);
 const reported=computed(()=>{
-  const value=Number(props.reportedFrames);
-  return Number.isSafeInteger(value)&&value>=0?value:null;
+  const value=props.reportedFrames;
+  return typeof value==='number'&&Number.isSafeInteger(value)&&value>=0?value:null;
 });
 const missing=computed(()=>reported.value!==null&&reported.value>total.value?reported.value-total.value:0);
 const mismatch=computed(()=>reported.value!==null&&reported.value<total.value);
@@ -47,7 +48,36 @@ function picture(frame:VideoResultMaterial&{id:string}):MaterialRow{
     content_url:`/api/v61/projects/${project}/materials/${id}/content`,
     content_sha256:frame.sha256||'',width:0,height:0};
 }
-function openFrame(id:string){activeId.value=id}
+function scrollParent(start:HTMLElement|null){
+  for(let node=start?.parentElement||null;node;node=node.parentElement){
+    const style=getComputedStyle(node);
+    if(/(auto|scroll)/.test(style.overflowY)&&node.scrollHeight>node.clientHeight+2)return node;
+  }
+  return document.scrollingElement as HTMLElement|null;
+}
+function openFrame(id:string){
+  const focused=document.activeElement;
+  opener.value=focused instanceof HTMLElement&&focused.isConnected?focused:null;
+  scrollHost.value=scrollParent(opener.value);
+  openerScroll.value=scrollHost.value?.scrollTop??0;
+  activeId.value=id;
+}
+function closeFrame(){
+  const target=opener.value,host=scrollHost.value,top=openerScroll.value;
+  activeId.value='';
+  opener.value=null;scrollHost.value=null;openerScroll.value=0;
+  void nextTick(()=>{
+    if(host&&top>=0)host.scrollTop=top;
+    if(target?.isConnected)target.focus({preventScroll:true});
+  });
+}
+function viewerKeydown(event:KeyboardEvent){
+  if(event.key!=='Escape'||!activeId.value)return;
+  event.preventDefault();event.stopPropagation();event.stopImmediatePropagation();
+  closeFrame();
+}
+onMounted(()=>window.addEventListener('keydown',viewerKeydown,true));
+onUnmounted(()=>window.removeEventListener('keydown',viewerKeydown,true));
 function stepFrame(delta:number){
   const next=activeIndex.value+delta;
   if(next<0||next>=frames.value.length)return;
@@ -59,7 +89,7 @@ function previousPage(){if(page.value>1)page.value--}
 
 <template>
  <section class="video-history-frames" aria-label="历史切帧图像">
-  <p role="status">任务状态：{{ taskStatus }} · 任务记录已生成 {{ reported ?? '未提供' }} 张 · 可查看历史帧 {{ total }} 张 · {{ pageLabel }}</p>
+  <p role="status">任务状态：{{ taskStatus }} · 任务记录已生成 {{ reported !== null ? `${reported} 张` : '未提供' }} · 可查看历史帧 {{ total }} 张 · {{ pageLabel }}</p>
   <el-alert v-if="!total" type="warning" :closable="false" title="该历史任务没有可读取的帧清单"
     :description="`任务记录已生成 ${reported ?? '未提供'} 张，但未保留可读取的历史帧对象。请回到素材库核对已入库结果。`"/>
   <el-alert v-else-if="missing" type="warning" :closable="false" :title="`有 ${missing} 张已生成帧不在历史帧清单中`"
@@ -83,7 +113,7 @@ function previousPage(){if(page.value>1)page.value--}
     <div>
      <el-button size="small" :disabled="activeIndex<=0" @click="stepFrame(-1)">上一帧</el-button>
      <el-button size="small" :disabled="activeIndex>=total-1" @click="stepFrame(1)">下一帧</el-button>
-     <el-button size="small" @click="activeId=''">关闭放大查看</el-button>
+     <el-button size="small" @click="closeFrame">关闭放大查看</el-button>
     </div>
    </div>
    <MaterialPreview :image="picture(active)" :project-id="projectId" :show-boxes="false" full native-size/>

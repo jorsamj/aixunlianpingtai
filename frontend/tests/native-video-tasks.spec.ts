@@ -136,6 +136,7 @@ test('completed video tasks keep paged frame ownership and zoomable history fram
     size_bytes: 4096, state: index === 26 ? 'FAILED' : 'PENDING_CONFIRMATION', ...(index === 26 ? {error: '源帧文件缺失'} : {})}));
   const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="96" height="72"><rect width="96" height="72" fill="#5079bc"/></svg>');
   let stagedPage = 0;
+  let failedFrameReads = 0;
   await page.route('**/api/**', route => {
     const request=route.request(),url=new URL(request.url()),path=url.pathname;
     if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
@@ -152,7 +153,7 @@ test('completed video tasks keep paged frame ownership and zoomable history fram
     if(path.startsWith(api+'/preview-30/staged-frames/')&&path.endsWith('/content'))
       return route.fulfill({contentType:'image/svg+xml',body:svg});
     if(path.startsWith('/api/v61/projects/p/materials/auto-frame-')&&path.endsWith('/content/thumbnail')){
-      if(path.endsWith('/auto-frame-4/content/thumbnail'))return route.fulfill({status:404,body:'帧缩略图缺失'});
+      if(path.endsWith('/auto-frame-4/content/thumbnail')&&failedFrameReads++===0)return route.fulfill({status:404,body:'帧缩略图缺失'});
       return route.fulfill({contentType:'image/svg+xml',body:svg});
     }
     if(path.startsWith('/api/v61/projects/p/materials/auto-frame-')&&path.endsWith('/content'))
@@ -176,7 +177,12 @@ test('completed video tasks keep paged frame ownership and zoomable history fram
   await expect(historyCards.last()).toContainText('源帧 11');
   const missing=historyCards.filter({hasText:'源帧 4'});
   await expect(missing.getByText('图片读取失败')).toBeVisible();
-  await expect(missing.getByRole('button',{name:'重试图片'})).toBeVisible();
+  const retryFrame=missing.getByRole('button',{name:'重试图片'});
+  await expect(retryFrame).toBeVisible();
+  await retryFrame.click();
+  await expect(missing.getByText('图片读取失败')).toHaveCount(0);
+  await expect(missing.getByRole('button',{name:/预览 .*源帧 4/})).toBeVisible();
+  expect(failedFrameReads).toBe(2);
   await history.getByRole('button',{name:'下一页',exact:true}).click();
   await expect(history).toContainText('第 2 / 3 页');
   await expect(historyCards.last()).toContainText('源帧 23');
@@ -235,4 +241,146 @@ test('completed video tasks keep paged frame ownership and zoomable history fram
   await expect(history.getByRole('status')).toContainText('第 1 / 3 页');
   await expect(history.getByRole('group',{name:'历史帧放大查看'})).toHaveCount(0);
   expect(stagedPage).toBeGreaterThanOrEqual(4);
+});
+
+test('video frame viewer crosses page boundary, zooms, and restores original page scroll and opener focus',async({page},info)=>{
+ await page.setViewportSize({width:1440,height:900});
+ await page.route('**/app/**',route=>{
+  const name=new URL(route.request().url()).pathname.slice('/app/'.length)||'index.html';
+  return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'});
+ });
+ const api='/api/v33/projects/p/video-tasks';
+ const frames=Array.from({length:30},(_,index)=>({image_id:`focus-frame-${index}`,stored_name:`focus-frame-${index}.jpg`,sha256:'b'.repeat(64),source_frame_index:index}));
+ const task={id:'focus-30',project_id:'p',kind:'VIDEO_FRAMES',video_name:'焦点返回-30.mp4',split:'unassigned',dataset_id:'default',
+  mode:'fixed_count',fixed_count:30,status:'SUCCEEDED',progress:100,result:{extracted_frames:30,expected_frames:30,output_ref:'frames',materials:frames}};
+ const svg=Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="96" height="72"><rect width="96" height="72" fill="#5079bc"/></svg>');
+ await page.route('**/api/**',route=>{
+  const path=new URL(route.request().url()).pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+  if(path===api)return route.fulfill({json:{items:[task]}});
+  if(path===api+'/focus-30')return route.fulfill({json:task});
+  if(path.startsWith('/api/v61/projects/p/materials/focus-frame-'))return route.fulfill({contentType:'image/svg+xml',body:svg});
+  return route.fulfill({status:404,json:{detail:'unexpected '+path}});
+ });
+ await page.goto('/app/#/projects/p/video-tasks');
+ await page.getByRole('row',{name:/焦点返回-30\.mp4/}).getByRole('button',{name:'详情',exact:true}).click();
+ const detail=page.getByRole('dialog',{name:'切帧任务详情'});
+ const history=detail.getByRole('region',{name:'历史切帧图像'});
+ await expect(history).toContainText('第 1 / 3 页');
+ const opener=history.locator('.history-frame-grid article').filter({hasText:'源帧 11'}).getByRole('button',{name:/预览 .*源帧 11/});
+ await opener.scrollIntoViewIfNeeded();
+ const scrollerBefore=await page.evaluate(()=>{
+  const findScroller=(start:Element|null)=>{for(let node=start;node;node=node.parentElement){const style=getComputedStyle(node);if(/(auto|scroll)/.test(style.overflowY)&&node.scrollHeight>node.clientHeight+2)return node;}return (document.scrollingElement||document.documentElement) as HTMLElement;};
+  const target=document.querySelector('[aria-label="历史切帧图像"] .media-open-button');
+  const host=findScroller(target);
+  const max=Math.max(0,host.scrollHeight-host.clientHeight);
+  const wanted=Math.min(max,Math.max(20,host.scrollTop+20));
+  host.scrollTop=wanted;return {top:host.scrollTop,max};
+ });
+ await expect.poll(()=>page.evaluate(()=>{
+  for(let node=document.querySelector('[aria-label="历史切帧图像"] .media-open-button');node;node=node.parentElement){const style=getComputedStyle(node);if(/(auto|scroll)/.test(style.overflowY)&&node.scrollHeight>node.clientHeight+2)return (node as HTMLElement).scrollTop;}return window.scrollY;
+ })).toBe(scrollerBefore.top);
+ await opener.click();
+ const viewer=history.getByRole('group',{name:'历史帧放大查看'});
+ await expect(viewer).toContainText('源帧 11 · 12 / 30');
+ await expect(history).toContainText('第 1 / 3 页');
+ if(scrollerBefore.max>10)await page.evaluate(()=>{
+  for(let node=document.querySelector('[aria-label="历史帧放大查看"]');node;node=node.parentElement){const style=getComputedStyle(node);if(/(auto|scroll)/.test(style.overflowY)&&node.scrollHeight>node.clientHeight+2){(node as HTMLElement).scrollTop=Math.max(0,(node as HTMLElement).scrollTop-15);break;}}
+ });
+ await viewer.getByRole('button',{name:'下一帧',exact:true}).click();
+ await expect(viewer).toContainText('源帧 12 · 13 / 30');
+ await expect(history).toContainText('第 1 / 3 页');
+ await viewer.getByRole('button',{name:'放大图片'}).click();
+ await expect(viewer.getByText('125%',{exact:true})).toBeVisible();
+ await viewer.getByRole('button',{name:'上一帧',exact:true}).click();
+ await expect(viewer).toContainText('源帧 11 · 12 / 30');
+ await viewer.getByRole('button',{name:'关闭放大查看',exact:true}).click();
+ await expect(viewer).toHaveCount(0);
+ await expect(history).toContainText('第 1 / 3 页');
+ await expect.poll(()=>page.evaluate(()=>document.activeElement?.getAttribute('aria-label')||'')).toContain('源帧 11');
+ if(scrollerBefore.max>10)await expect.poll(()=>page.evaluate(()=>{
+  for(let node=document.querySelector('[aria-label="历史切帧图像"] .media-open-button');node;node=node.parentElement){const style=getComputedStyle(node);if(/(auto|scroll)/.test(style.overflowY)&&node.scrollHeight>node.clientHeight+2)return (node as HTMLElement).scrollTop;}return window.scrollY;
+ })).toBe(scrollerBefore.top);
+ await history.getByRole('button',{name:'下一页',exact:true}).click();
+ await expect(history).toContainText('第 2 / 3 页');
+ await expect(history.locator('.history-frame-grid article').last()).toContainText('源帧 23');
+ await page.screenshot({path:info.outputPath('video-history-page2-after-return.png'),animations:'disabled'});
+});
+
+test('video tasks distinguish unknown frame counts from true zero and keep rapid detail responses bound to current task',async({page})=>{
+ const api='/api/v33/projects/p/video-tasks';
+ const base={project_id:'p',kind:'VIDEO_FRAMES',split:'unassigned',dataset_id:'default',mode:'fixed_count',fixed_count:30,status:'SUCCEEDED',progress:100};
+ const frame=(id:string,index:number)=>({image_id:id,stored_name:`${id}.jpg`,sha256:'c'.repeat(64),source_frame_index:index});
+ const unknown={...base,id:'unknown-count',video_name:'未知帧数.mp4',result:{materials:[frame('unknown-frame-0',0)]}};
+ const nullCount={...base,id:'null-count',video_name:'空计数.mp4',result:{extracted_frames:null,materials:[frame('null-frame-0',0)]}};
+ const zero={...base,id:'zero-count',video_name:'真实零帧.mp4',result:{extracted_frames:0,expected_frames:0,materials:[]}};
+ const taskA={...base,id:'switch-a',video_name:'旧A延迟.mp4',result:{extracted_frames:0,materials:[]}};
+ const taskB={...base,id:'switch-b',video_name:'切换B.mp4',result:{extracted_frames:0,materials:[]}};
+ const tasks=[unknown,nullCount,zero,taskA,taskB];
+ let aReads=0,releaseA!:()=>void;
+ const heldA=new Promise<void>(resolve=>{releaseA=resolve});
+ await page.route('**/app/**',route=>{
+  const name=new URL(route.request().url()).pathname.slice('/app/'.length)||'index.html';
+  return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'});
+ });
+ await page.route('**/api/**',async route=>{
+  const path=new URL(route.request().url()).pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+  if(path===api)return route.fulfill({json:{items:tasks}});
+  if(path===api+'/unknown-count')return route.fulfill({json:unknown});
+  if(path===api+'/null-count')return route.fulfill({json:nullCount});
+  if(path===api+'/zero-count')return route.fulfill({json:zero});
+  if(path===api+'/switch-a'){
+   aReads++;
+   if(aReads===1){await heldA;return route.fulfill({json:{...taskA,video_name:'旧A延迟回包.mp4'}});}
+   return route.fulfill({json:{...taskA,video_name:'最新A.mp4'}});
+  }
+  if(path===api+'/switch-b')return route.fulfill({json:{...taskB,video_name:'切换B最新.mp4'}});
+  return route.fulfill({status:404,json:{detail:'unexpected '+path}});
+ });
+ await page.goto('/app/#/projects/p/video-tasks');
+ for(const [name,text] of [['未知帧数.mp4','帧数未提供'],['空计数.mp4','帧数未提供'],['真实零帧.mp4','0 张']]){
+  const row=page.getByRole('row',{name:new RegExp(name)});
+  await expect(row).toContainText(text);
+ }
+ const summary=page.locator('.video-summary');
+ await expect(summary).not.toContainText('已生成 0 帧');
+ await expect(summary).toContainText('部分帧数未提供');
+ await page.getByRole('row',{name:/未知帧数\.mp4/}).getByRole('button',{name:'详情',exact:true}).click();
+ let detail=page.getByRole('dialog',{name:'切帧任务详情'});
+ await expect(detail.locator('.video-facts')).toContainText('已生成未提供');
+ await expect(detail.getByRole('region',{name:'历史切帧图像'}).getByRole('status')).toContainText('任务记录已生成 未提供');
+ await expect(detail.getByRole('region',{name:'历史切帧图像'})).not.toContainText('任务记录已生成 0 张');
+ await page.keyboard.press('Escape');
+ await expect(detail).toHaveCount(0);
+ await page.getByRole('row',{name:/真实零帧\.mp4/}).getByRole('button',{name:'详情',exact:true}).click();
+ detail=page.getByRole('dialog',{name:'切帧任务详情'});
+ await expect(detail.locator('.video-facts')).toContainText('已生成0 张');
+ const zeroHistory=detail.getByRole('region',{name:'历史切帧图像'});
+ await expect(zeroHistory.getByRole('status')).toContainText('任务记录已生成 0 张');
+ await expect(zeroHistory.getByRole('status')).toContainText('可查看历史帧 0 张');
+ await expect(zeroHistory.getByRole('alert')).toContainText('没有可读取的帧清单');
+ await page.keyboard.press('Escape');
+ await expect(detail).toHaveCount(0);
+
+ await page.getByRole('row',{name:/旧A延迟\.mp4/}).getByRole('button',{name:'详情',exact:true}).click();
+ detail=page.getByRole('dialog',{name:'切帧任务详情'});
+ await expect.poll(()=>aReads).toBe(1);
+ await page.keyboard.press('Escape');
+ await expect(detail).toHaveCount(0);
+ await page.getByRole('row',{name:/切换B\.mp4/}).getByRole('button',{name:'详情',exact:true}).click();
+ detail=page.getByRole('dialog',{name:'切帧任务详情'});
+ await expect(detail).toContainText('切换B最新.mp4');
+ await page.keyboard.press('Escape');
+ await expect(detail).toHaveCount(0);
+ await page.getByRole('row',{name:/旧A延迟\.mp4/}).getByRole('button',{name:'详情',exact:true}).click();
+ detail=page.getByRole('dialog',{name:'切帧任务详情'});
+ await expect(detail).toContainText('最新A.mp4');
+ await expect.poll(()=>aReads).toBe(2);
+ releaseA();
+ await page.waitForTimeout(180);
+ await expect(detail).toContainText('最新A.mp4');
+ await expect(detail).not.toContainText('旧A延迟回包.mp4');
 });

@@ -6,6 +6,7 @@ declare module '*static/modules/video-tasks.js' {
     runtimeText: string;
     progress: number;
     extractedFrames: number;
+    extractedFramesKnown: boolean;
   };
   export function isActiveVideoTask(task: {status: string}): boolean;
   export function videoTaskFormValues(mode: string, values: {
