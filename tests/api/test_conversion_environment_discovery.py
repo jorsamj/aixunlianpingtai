@@ -218,9 +218,10 @@ def test_remote_live_metadata_requires_exact_200_and_disables_redirects(monkeypa
     class Response:
         ok=True
         status_code=302
-        content=b'{}'
-        def json(self):return {'ok':True,'read_only':True,'server':'mc-deploy-server',
-                               'environment':{'python_executable':'/redirect/python','python_version':'3.10','machine':'x86_64'}}
+        @property
+        def content(self):raise AssertionError('302 body must not be read')
+        def iter_content(self,chunk_size):raise AssertionError('302 body must not be streamed')
+        def close(self):self.closed=True
     def fake_get(url,**kwargs):calls.append((url,kwargs));return Response()
     monkeypatch.setattr(api.requests,'get',fake_get)
     monkeypatch.setattr(api,'_v35_secret_store',lambda:type('Store',(),{'get':lambda self,ref:'fixture-secret'})())
@@ -229,15 +230,20 @@ def test_remote_live_metadata_requires_exact_200_and_disables_redirects(monkeypa
     assert len(calls)==1
     assert calls[0][0]=='http://isolated.invalid/api/deploy/discovery'
     assert calls[0][1]['allow_redirects'] is False and calls[0][1]['timeout']==(3,8)
+    assert calls[0][1]['stream'] is True
     assert calls[0][1]['headers']['X-API-Key']=='fixture-secret'
 
 
 def test_v66_live_remote_route_wires_provider_and_default_issues_no_network_request(client,monkeypatch,tmp_path):
     _setup_resources(tmp_path,monkeypatch)
     class Response:
-        ok=True;status_code=200;content=b'{}'
-        def json(self):return {'ok':True,'read_only':True,'server':'mc-deploy-server','observed_at':'2026-12-24T06:00:00Z',
-                               'environment':{'python_executable':'/remote/isolated/python','python_version':'3.10.12','machine':'x86_64','packages':{}}}
+        ok=True;status_code=200
+        payload=b'{"ok":true,"read_only":true,"server":"mc-deploy-server","observed_at":"2026-12-24T06:00:00Z","environment":{"python_executable":"/remote/isolated/python","python_version":"3.10.12","machine":"x86_64","packages":{}}}'
+        @property
+        def content(self):raise AssertionError('content must not be prefetched')
+        def iter_content(self,chunk_size):
+            for start in range(0,len(self.payload),chunk_size):yield self.payload[start:start+chunk_size]
+        def close(self):self.closed=True
     calls=[]
     def fake_get(url,**kwargs):calls.append((url,kwargs));return Response()
     monkeypatch.setattr(api.requests,'get',fake_get)
@@ -251,6 +257,7 @@ def test_v66_live_remote_route_wires_provider_and_default_issues_no_network_requ
     assert live.status_code==200 and len(calls)==1, live.json()['failures']
     assert calls[0][0]=='http://old.invalid:8030/api/deploy/discovery'
     assert calls[0][1]['allow_redirects'] is False and calls[0][1]['timeout']==(3,8)
+    assert calls[0][1]['stream'] is True
     assert calls[0][1]['headers']['X-API-Key']=='fixture-remote-key'
     body=live.json()
     meta=[item for item in body['items'] if item['evidence_source']=='remote_runtime_metadata']
@@ -263,8 +270,12 @@ def test_remote_live_metadata_rejects_oversized_body_and_wrong_server_identity(m
     monkeypatch.setattr(api,'_v35_secret_store',lambda:type('Store',(),{'get':lambda self,ref:'fixture-secret'})())
     class Response:
         ok=True;status_code=200
-        def __init__(self,body,payload):self.content=body;self.payload=payload
-        def json(self):return self.payload
+        def __init__(self,body,payload):self.body=body;self.payload=payload;self.closed=False
+        @property
+        def content(self):raise AssertionError('content must not be prefetched')
+        def iter_content(self,chunk_size):
+            for start in range(0,len(self.body),chunk_size):yield self.body[start:start+chunk_size]
+        def close(self):self.closed=True
     row={'base_url':'http://isolated.invalid','secret_ref':'xjalgo:deploy-resource:live'}
     monkeypatch.setattr(api.requests,'get',lambda url,**kwargs:Response(b'x'*65537,{'ok':True,'read_only':True,'server':'mc-deploy-server'}))
     with pytest.raises(ValueError,match='过大'):

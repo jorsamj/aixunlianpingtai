@@ -14982,13 +14982,26 @@ def _read_only_remote_conversion_metadata(row):
         raise ValueError("远程资源缺少已登记的地址或密钥引用，未发起只读请求")
     response = requests.get(base + "/api/deploy/discovery",
                             headers={"X-API-Key": str(_v35_secret_store().get(reference) or "")},
-                            timeout=(3, 8), allow_redirects=False)
-    if response.status_code != 200:
-        raise ValueError(f"HTTP {response.status_code}")
-    content = getattr(response, "content", b"")
-    if isinstance(content, (bytes, bytearray)) and len(content) > 65536:
-        raise ValueError("远程只读发现响应体过大")
-    data = response.json()
+                            timeout=(3, 8), allow_redirects=False, stream=True)
+    try:
+        if response.status_code != 200:
+            raise ValueError(f"HTTP {response.status_code}")
+        chunks = []
+        total = 0
+        for chunk in response.iter_content(chunk_size=8192):
+            if not chunk:
+                continue
+            if not isinstance(chunk, (bytes, bytearray)):
+                raise ValueError("远程只读发现响应体类型无效")
+            total += len(chunk)
+            if total > 65536:
+                raise ValueError("远程只读发现响应体过大")
+            chunks.append(bytes(chunk))
+        data = json.loads(b"".join(chunks).decode("utf-8"))
+    finally:
+        close = getattr(response, "close", None)
+        if callable(close):
+            close()
     if not isinstance(data, dict) or data.get("ok") is not True or data.get("read_only") is not True or data.get("server") != "mc-deploy-server":
         raise ValueError("远程只读发现响应身份或格式无效")
     return data
