@@ -13990,9 +13990,11 @@ def v39_create_deploy_resource(payload: DeployResourceReq):
 
 
 def v39_update_deploy_resource(resource_id: str, payload: DeployResourceReq,
-                               expected_revision: str | None = None):
+                               expected_revision: str | None = None,
+                               expected_candidate_id: str | None = None):
     return _conversion_management_service().v39_update_deploy_resource(
-        resource_id, payload, expected_revision=expected_revision)
+        resource_id, payload, expected_revision=expected_revision,
+        expected_candidate_id=expected_candidate_id)
 
 
 def v39_delete_deploy_resource(resource_id: str):

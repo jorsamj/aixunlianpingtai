@@ -141,7 +141,8 @@ class ConversionManagementService:
         return self.dependencies._deploy_resource_public(item)
 
     def v39_update_deploy_resource(self, resource_id: str, payload: DeployResourceReq,
-                                   *, expected_revision: str | None = None):
+                                   *, expected_revision: str | None = None,
+                                   expected_candidate_id: str | None = None):
         with self.dependencies._DEPLOY_RESOURCES_WRITE_LOCK():
             items = self.dependencies._load_saved_deploy_resources()
             for i, x in enumerate(items):
@@ -164,6 +165,23 @@ class ConversionManagementService:
                     if api_key:
                         previous = self.dependencies._v35_secret_store().get(str(x.get('secret_ref') or '')) if x.get('secret_ref') else ''
                         changed = changed or previous != api_key
+                    if expected_candidate_id:
+                        if changed:
+                            raise HTTPException(status_code=409, detail="已选择的发现证据对应原配置，配置变更不能沿用，请取消并重新读取或检测后再保存，未写入本次修改。")
+                        from .conversion_environment_discovery import (
+                            ConversionEnvironmentDiscoveryReq, discover_conversion_environments,
+                        )
+                        checked = discover_conversion_environments(
+                            "", ConversionEnvironmentDiscoveryReq(mode=str(x.get("mode") or "local"),
+                                resource_id=resource_id, limit=200),
+                            resources_file=Path(self.dependencies.DEPLOY_RESOURCES_FILE()), node_rows=[],
+                        )
+                        candidate = next((item for item in checked["items"]
+                                          if item.get("candidate_id") == expected_candidate_id), None)
+                        if (not candidate or candidate.get("state") != "available"
+                                or candidate.get("selectable") is not True
+                                or candidate.get("resource_id") != resource_id):
+                            raise HTTPException(status_code=409, detail="所选发现候选的证据已失效或身份不符，请重新读取环境后再保存，未写入本次修改。")
                     if not changed and all(x.get(k)==v for k,v in data.items()):
                         return self.dependencies._deploy_resource_public(x)
                     new = {**x, **data, "updated_at": self.dependencies.now_iso()}

@@ -35,8 +35,10 @@ def create_conversion_management_router_2(service: Callable[[], ConversionManage
 
     @router.put('/api/v39/deploy/resources/{resource_id}')
     def v39_update_deploy_resource(resource_id: str, payload: DeployResourceReq,
-                                   if_match: str | None = Header(default=None, alias='If-Match')):
-        return service().v39_update_deploy_resource(resource_id, payload, expected_revision=if_match)
+                                   if_match: str | None = Header(default=None, alias='If-Match'),
+                                   expected_candidate: str | None = Header(default=None, alias='X-Conversion-Discovery-Candidate')):
+        return service().v39_update_deploy_resource(resource_id, payload, expected_revision=if_match,
+                                                    expected_candidate_id=expected_candidate)
 
     @router.delete('/api/v39/deploy/resources/{resource_id}')
     def v39_delete_deploy_resource(resource_id: str):

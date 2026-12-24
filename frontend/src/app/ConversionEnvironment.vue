@@ -26,6 +26,7 @@ const resources=shallowRef<DeployResource[]>([]);
 const resourcesUpdated=ref('');
 const editing=ref(false);
 const selected=shallowRef<DeployResource|null>(null);
+const selectedCandidateId=ref('');
 const saving=ref(false);
 const startingId=ref(''),readingId=ref(''),localChecking=ref(false);
 const checkErrors=reactive<Record<string,string>>({});
@@ -108,23 +109,23 @@ function switchTab(value:string|number){
   if(value==='catalog')catalogOpened.value=true;
   if(value==='resources')void load();
 }
-function startEditing(row:DeployResource|null){
+function startEditing(row:DeployResource|null,candidateId=''){
   if(locked.value||reads.errors.resources||row?.builtin)return;
-  actionError.value='';notice.value='';selected.value=row;editing.value=true;
+  actionError.value='';notice.value='';selected.value=row;selectedCandidateId.value=candidateId;editing.value=true;
 }
 function closeEditor(){
   if(saving.value)return;
-  editing.value=false;selected.value=null;actionError.value='';
+  editing.value=false;selected.value=null;selectedCandidateId.value='';actionError.value='';
 }
 async function save(configuration:ResourceSavePayload){
   if(saving.value||!editing.value)return;
   const id=selected.value?.id||'';
   saving.value=true;actionError.value='';notice.value='';
   try{
-    await saveResourceConfiguration(id,configuration,controller.signal,selected.value?.config_revision);
+    await saveResourceConfiguration(id,configuration,controller.signal,selected.value?.config_revision,selectedCandidateId.value||undefined);
     if(controller.signal.aborted)return;
     invalidateDiscovery();
-    editing.value=false;selected.value=null;notice.value='资源已保存，可以读取状态或执行检测。';
+    editing.value=false;selected.value=null;selectedCandidateId.value='';notice.value='资源已保存，可以读取状态或执行检测。';
     await load();
   }catch(error){
     if(controller.signal.aborted)return;
@@ -241,7 +242,7 @@ function chooseDiscoveredResource(item:ConversionDiscoveryResult['items'][number
  if(!discoveryCandidateActive(item)||!item.resource_id){actionError.value='该候选读取已失效或不在当前查询范围内，请重新读取环境信息后再选择。';return;}
  const row=resources.value.find(candidate=>candidate.id===item.resource_id);
  if(!row){actionError.value='该候选不在当前已登记的资源配置快照中，请刷新状态后重新读取，未发起保存。';return}
- startEditing(row);
+ startEditing(row,item.candidate_id);
 }
 function changeDiscoveryPage(next:number){
  discoveryOffset.value=Math.max(0,next);

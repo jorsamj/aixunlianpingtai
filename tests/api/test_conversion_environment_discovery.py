@@ -419,6 +419,31 @@ def test_v39_resource_update_if_match_rejects_stale_revision_without_writing(cli
     assert saved['name']=='备注更新' and saved['config_revision']=='rem-1'
 
 
+def test_v39_update_with_discovery_candidate_revalidates_fresh_evidence(client,monkeypatch,tmp_path):
+    file,_,_=_setup_resources(tmp_path,monkeypatch)
+    stored=json.loads(file.read_text(encoding='utf-8'))
+    row=next(item for item in stored if item['id']=='local-rk')
+    row.pop('api_key',None)
+    file.write_text(json.dumps(stored,ensure_ascii=False),encoding='utf-8')
+    candidate=client.post('/api/v66/projects/p/conversion-environment/discover',
+                          json={'mode':'local','resource_id':'local-rk'}).json()['items'][0]
+    assert candidate['state']=='available' and candidate['selectable'] is True
+    payload={key:row.get(key,'') for key in ('name','kind','mode','base_url','api_key','python_path','ultralytics_python',
+        'paddledet_dir','paddle2onnx_path','tool_root','trtexec_path','atc_path','env_script','remark')}
+    payload['name']='经发现证据重核后的备注'
+    before=file.read_bytes()
+    wrong=client.put('/api/v39/deploy/resources/local-rk',headers={'If-Match':row['config_revision'],
+        'X-Conversion-Discovery-Candidate':'ce_wrong_candidate'},json=payload)
+    assert wrong.status_code==409 and file.read_bytes()==before
+    changed={**payload,'python_path':'/changed/python'}
+    stale=client.put('/api/v39/deploy/resources/local-rk',headers={'If-Match':row['config_revision'],
+        'X-Conversion-Discovery-Candidate':candidate['candidate_id']},json=changed)
+    assert stale.status_code==409 and '配置变更不能沿用' in stale.json()['detail'] and file.read_bytes()==before
+    good=client.put('/api/v39/deploy/resources/local-rk',headers={'If-Match':row['config_revision'],
+        'X-Conversion-Discovery-Candidate':candidate['candidate_id']},json=payload)
+    assert good.status_code==200 and good.json()['name']=='经发现证据重核后的备注'
+
+
 def test_discovery_filters_by_reported_sdk_version(client,monkeypatch,tmp_path):
     _setup_resources(tmp_path,monkeypatch)
     found=client.post('/api/v66/projects/p/conversion-environment/discover',
