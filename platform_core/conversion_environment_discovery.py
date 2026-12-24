@@ -88,6 +88,26 @@ def _rknn_precision_values(raw: Any) -> list[str]:
                    if isinstance(value, str) and str(value).lower() in {"fp16", "int8"}})
 
 
+def _rknn_chip_matrix(raw: Any) -> dict[str, list[str]]:
+    """Normalized explicit per-chip matrix; malformed shape is empty evidence, not absence."""
+    if not isinstance(raw, dict):
+        return {}
+    normalized: dict[str, frozenset[str]] = {}
+    conflicts: set[str] = set()
+    for key, entry in raw.items():
+        name = str(key).strip().lower()
+        if not name:
+            continue
+        precision_raw = entry.get("precisions") if isinstance(entry, dict) else entry
+        values = frozenset(_rknn_precision_values(precision_raw))
+        if name in normalized and normalized[name] != values:
+            conflicts.add(name)
+        normalized[name] = values
+    for name in conflicts:
+        normalized[name] = frozenset()
+    return {name: sorted(values) for name, values in normalized.items()}
+
+
 def _environment_ref(prefix: str, *parts: Any) -> str:
     raw = "\0".join(str(part or "") for part in parts)
     return prefix + hashlib.sha256(raw.encode()).hexdigest()[:16]
@@ -267,24 +287,19 @@ def _agent_candidates(nodes: list[dict[str, Any]], now: datetime) -> tuple[list[
             if supported:
                 policy_precisions = {"fp16", "int8"}
                 reported_precisions = rknn.get("supported_precisions") if isinstance(rknn.get("supported_precisions"), list) else None
-                chip_matrix = rknn.get("chip_capabilities") if isinstance(rknn.get("chip_capabilities"), dict) else {}
+                matrix_declared = "chip_capabilities" in rknn
+                chip_matrix = _rknn_chip_matrix(rknn.get("chip_capabilities")) if matrix_declared else None
                 allowed_chips = [str(chip).lower() for chip in rknn.get("supported_chips") or []
                                  if str(chip).lower() in {"rk3566", "rk3568", "rk3576", "rk3588", "rk3588s"}]
                 normalized_reported = (set(_rknn_precision_values(reported_precisions))
                                        if reported_precisions is not None else set())
-                ambiguous_tool_level = (bool(chip_matrix) is False and len(allowed_chips) > 1
+                ambiguous_tool_level = (not matrix_declared and len(allowed_chips) > 1
                                         and len(normalized_reported) > 1)
                 for chip in rknn.get("supported_chips") or []:
-                    name = str(chip).lower()
+                    name = str(chip).strip().lower()
                     if name in {"rk3566", "rk3568", "rk3576", "rk3588", "rk3588s"}:
-                        if chip in chip_matrix:
-                            entry = chip_matrix[chip]
-                            raw = entry.get("precisions") if isinstance(entry, dict) else entry
-                        elif name in chip_matrix:
-                            entry = chip_matrix[name]
-                            raw = entry.get("precisions") if isinstance(entry, dict) else entry
-                        elif chip_matrix:
-                            raw = []
+                        if chip_matrix is not None:
+                            raw = chip_matrix.get(name, [])
                         elif ambiguous_tool_level:
                             raw = []
                         else:

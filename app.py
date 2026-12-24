@@ -13878,7 +13878,7 @@ def _detect_remote_deploy_resource(item: Dict[str, Any]) -> Dict[str, Any]:
 
 def _detect_agent_deploy_resource(item: Dict[str, Any]) -> Dict[str, Any]:
     item = dict(item)
-    from platform_core.conversion_environment_discovery import _rknn_precision_values
+    from platform_core.conversion_environment_discovery import _rknn_chip_matrix, _rknn_precision_values
     kind = str(item.get("kind") or "").strip().lower()
     if kind not in {"rockchip", "onnx", "ultralytics", "paddle"}:
         item.update(
@@ -13929,14 +13929,10 @@ def _detect_agent_deploy_resource(item: Dict[str, Any]) -> Dict[str, Any]:
             reported_precisions = rknn.get("supported_precisions")
             reported = (_rknn_precision_values(reported_precisions)
                         if isinstance(reported_precisions, list) else None)
-            raw_matrix = rknn.get("chip_capabilities") if isinstance(rknn.get("chip_capabilities"), dict) else None
-            chip_matrix = ({str(key).lower(): value for key, value in raw_matrix.items()}
-                           if raw_matrix is not None else None)
+            chip_matrix = _rknn_chip_matrix(rknn.get("chip_capabilities")) if "chip_capabilities" in rknn else None
             for chip in node_chips:
                 if chip_matrix is not None:
-                    entry = chip_matrix.get(chip, {})
-                    raw = entry.get("precisions") if isinstance(entry, dict) else entry if isinstance(entry, list) else None
-                    values = _rknn_precision_values(raw)
+                    values = _rknn_precision_values(chip_matrix.get(chip, []))
                 elif reported is not None and (len(node_chips) == 1 or len(reported) == 1):
                     values = sorted(set(reported))
                 else:

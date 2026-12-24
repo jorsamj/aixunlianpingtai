@@ -460,6 +460,48 @@ def test_agent_candidates_use_reported_precision_per_chip_and_expire_old_reports
     assert missing_version[0]['selectable'] is False
 
 
+@pytest.mark.parametrize('matrix',[{},None,[], 'corrupt', {'rk3568':None}, {'rk3568':{'precisions':None}},
+    {'RK3568':{'precisions':['fp16']},'rk3568':{'precisions':['int8']}}])
+def test_declared_empty_or_corrupt_rknn_matrix_never_falls_back_to_tool_precision(monkeypatch,matrix):
+    now=datetime.now(timezone.utc)
+    node={'node_id':'matrix-gap','display_name':'矩阵缺口节点','online':True,'connection_mode':'agent',
+        'last_heartbeat_at':now.isoformat(),'effective_capabilities':['conversion.rknn'],
+        'runtime':{'rknn_toolkit2':{'available':True,'version':'2.3.2','checked_at':now.isoformat(),
+            'supported_chips':['rk3568'],'supported_precisions':['fp16','int8'],'chip_capabilities':matrix}}}
+    items,_=_agent_candidates([node],now)
+    rknn=next(item for item in items if item['kind']=='rockchip')
+    assert rknn['state']=='not_checked' and rknn['selectable'] is False
+    assert rknn['chip_capabilities'][0]['precisions']==[]
+    class FakeNodes:
+        def __init__(self,_repository):pass
+        def list_public(self):return [json.loads(json.dumps(node))]
+    monkeypatch.setattr(api,'ServiceNodeRepository',FakeNodes)
+    monkeypatch.setattr(api,'shared_task_repository',lambda:object())
+    checked=api._detect_agent_deploy_resource({'id':'agent-matrix-gap','kind':'rockchip','mode':'agent','status':'unchecked'})
+    assert checked['status']=='missing' and checked['supported_chips']==[] and checked['chip_capabilities']=={}
+
+
+def test_rknn_matrix_keys_are_normalized_for_discovery_and_formal_detection(monkeypatch):
+    now=datetime.now(timezone.utc)
+    node={'node_id':'matrix-key','display_name':'规范化矩阵节点','online':True,'connection_mode':'agent',
+        'last_heartbeat_at':now.isoformat(),'effective_capabilities':['conversion.rknn'],
+        'runtime':{'rknn_toolkit2':{'available':True,'version':'2.3.2','checked_at':now.isoformat(),
+            'supported_chips':[' rk3568 '],'supported_precisions':['fp16'],
+            'chip_capabilities':{' RK3568 ':{'precisions':['fp16']}}}}}
+    items,_=_agent_candidates([node],now)
+    rknn=next(item for item in items if item['kind']=='rockchip')
+    assert rknn['state']=='available' and rknn['selectable'] is True
+    assert rknn['chip_capabilities']==[{'chip':'rk3568','precisions':['fp16'],'evidence_source':'agent_report'}]
+    class FakeNodes:
+        def __init__(self,_repository):pass
+        def list_public(self):return [json.loads(json.dumps(node))]
+    monkeypatch.setattr(api,'ServiceNodeRepository',FakeNodes)
+    monkeypatch.setattr(api,'shared_task_repository',lambda:object())
+    checked=api._detect_agent_deploy_resource({'id':'agent-matrix-key','kind':'rockchip','mode':'agent','status':'unchecked'})
+    assert checked['status']=='ready' and checked['supported_chips']==['rk3568']
+    assert checked['chip_capabilities']=={'rk3568':{'precisions':['fp16']}}
+
+
 def test_onnx_agent_freshness_is_independent_of_rknn_probe_timestamp():
     now=datetime.now(timezone.utc)
     def node(rknn_at=None,runtime_at=None):
