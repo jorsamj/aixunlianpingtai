@@ -31,6 +31,7 @@
 - **旧版live开关（`fc29c7f95`）**：static只读发现新增默认关checkbox，仅勾选发live_remote:true；VM5 passed，未完整旧版浏览器。
 - **旧版live切换旧响应（`f650fa231`）**：toggle清旧候选并废弃在途read token，迟到响应不覆盖；VM5 passed。
 - **旧版发现筛选（`37f25a1dd`）**：mode/chip/precision控件按当前值组v66query，变更清旧结果；VM5 passed，未完整旧版浏览器。
+- **live远程HTTP校验（`2e48cbf2c`）**：仅200接收元数据，302无效响应不再冒充成功；不跟重定向，timeout3/8。9 passed0.75s。
 - **发现差异（等价远程URL）**：同一远程服务的尾斜杠/首尾空格被保存为新身份，留空Key编辑导致密钥引用摘除且ready探测清空。现create/update规范化URL，SDK比较和凭据沿用按规范化身份，同等地址只改格式沿用原secret/config_revision/检测；不同URL/模式仍要求重新绑定，不删除旧密钥。提交`c3d18a4c3`，API4 passed0.45s+既有回归2 passed；未真实远程/凭据。
 - **尚未核实**：A剩余“候选/检测证据随地址/环境/SDK/项目变化失效与迟到响应丢弃”、旧版整页Chrome、B检测状态/统计/筛选一致、C七处顶栏按钮区域、三角色统一发现及寒武纪集成/实机；不得据本子项报新增能力完成。
 
