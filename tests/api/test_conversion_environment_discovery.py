@@ -509,6 +509,12 @@ def test_configured_container_manifest_is_static_unverified_and_path_private(mon
     assert result['scope']['configured_containers']=='read'
     dumped=json.dumps(result,ensure_ascii=False)
     assert 'private-image-a' not in dumped and str(tmp_path) not in dumped
+    manifest.write_text('{broken',encoding='utf-8')
+    unavailable=discover_conversion_environments('p',ConversionEnvironmentDiscoveryReq(source='local_runtime'),
+                                                  resources_file=tmp_path/'unused.json',node_rows=[])
+    assert unavailable['scope']['configured_containers']=='unavailable'
+    assert any(f['code']=='configured_container_manifest_unreadable' for f in unavailable['failures'])
+    assert not any(item['evidence_source']=='configured_container_manifest' for item in unavailable['items'])
 
 
 def test_discovery_single_source_retry_does_not_touch_other_sources(tmp_path,monkeypatch):

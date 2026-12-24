@@ -293,7 +293,7 @@ watch(()=>props.projectId,()=>{
        <el-option label="全部运行位置" value=""/><el-option label="本机" value="local"/><el-option label="远程转换服务器" value="remote"/><el-option label="服务节点 Agent" value="agent"/>
       </el-select>
       <el-select v-model="discoveryKind" aria-label="按工具链发现" placeholder="全部工具链" clearable>
-       <el-option label="全部工具链" value=""/><el-option label="瑞芯微 RKNN" value="rockchip"/><el-option label="算能 Sophon" value="sophon"/><el-option label="Ascend CANN" value="ascend"/><el-option label="ONNX" value="onnx"/><el-option label="Python 环境" value="python"/>
+       <el-option label="全部工具链" value=""/><el-option label="瑞芯微 RKNN" value="rockchip"/><el-option label="算能 Sophon" value="sophon"/><el-option label="Ascend CANN" value="ascend"/><el-option label="ONNX" value="onnx"/><el-option label="Python 环境" value="python"/><el-option label="容器环境" value="container"/>
       </el-select>
       <el-input v-model="discoverySdkVersion" aria-label="按SDK版本筛选" placeholder="SDK 版本，如 2.3.2" clearable/>
       <el-input v-model="discoveryChip" aria-label="按目标芯片反查" placeholder="按目标芯片反查，如 rk3588" clearable/>
