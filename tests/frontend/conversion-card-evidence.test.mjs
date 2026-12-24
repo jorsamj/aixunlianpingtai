@@ -70,7 +70,8 @@ test('legacy read environment action is read-only, keeps partial results and res
  const out={attrs:{},html:'',setAttribute(key,value){this.attrs[key]=value},set innerHTML(value){this.html=value}};
  let request=null,live=false,mode='',chip='',precision='';
  const ctx={window:null,esc:value=>String(value??''),pid:()=>'p',
-  document:{querySelector:()=>button,getElementById:id=>id==='deployDiscoveryLive'?{checked:live}:id==='deployDiscoveryMode'?{value:mode}:id==='deployDiscoveryChip'?{value:chip}:id==='deployDiscoveryPrecision'?{value:precision}:out},api:async(url,options)=>{request={url,options};return {
+  document:{querySelector:()=>button,getElementById:id=>id==='deployDiscoveryLive'?{checked:live}:id==='deployDiscoveryMode'?{value:mode}:id==='deployDiscoveryChip'?{value:chip}:id==='deployDiscoveryPrecision'?{value:precision}:out},api:async(url,options)=>{request={url,options};const q=JSON.parse(options?.body||'{}');return {
+   query:{mode:q.mode??null,kind:q.kind??'',chip:q.chip??'',precision:q.precision??'',resource_id:q.resource_id??'',node_id:q.node_id??'',environment_id:q.environment_id??'',live_remote:q.live_remote??false},
    ok:true,read_only:true,project_id:'p',matched:2,total:3,counts:{available:2,checking:0,not_checked:0,expired:0,unavailable:0},failures:[{code:'bad_row'}],items:[{candidate_id:'ce_1',resource_id:'local-rk',selectable:true,display_name:'隔离候选',mode:'local',kind:'rockchip',state:'available',sdk_version:'2.3.2',targets:['rockchip'],chip_capabilities:[{chip:'rk3588',precisions:['fp16']}],evidence_source:'local_cached_observation',observed_at:'2026-12-24T00:00:00Z',reason:''},{candidate_id:'ce_2',resource_id:'other.resource',selectable:true,display_name:'非法身份候选',mode:'local',kind:'rockchip',state:'available',sdk_version:'2.3.2',targets:['rockchip'],chip_capabilities:[],evidence_source:'local_cached_observation',observed_at:'2026-12-24T00:00:00Z',reason:''}]};}};
  ctx.window=ctx;vm.runInNewContext(source.slice(start,end),ctx);
  await ctx.readConversionDiscovery();
@@ -102,7 +103,7 @@ test('legacy read environment action is read-only, keeps partial results and res
  mode='local';live=true;
  await ctx.readConversionDiscovery();
  assert.equal(request.options.body,'{"mode":"local","chip":"rk3588","precision":"fp16"}');
- const validResponse=await originalApi('/unused',{});
+ const validResponse=await originalApi('/unused',{body:'{"mode":"local","chip":"rk3588","precision":"fp16"}'});
  ctx.api=async()=>({...validResponse,project_id:'another-project'});
  await ctx.readConversionDiscovery();
  assert.match(out.html,/只读发现响应身份或计数无效/);assert.doesNotMatch(out.html,/编辑已登记资源/);
@@ -110,6 +111,9 @@ test('legacy read environment action is read-only, keeps partial results and res
  await ctx.readConversionDiscovery();
  assert.match(out.html,/只读发现响应身份或计数无效/);assert.doesNotMatch(out.html,/编辑已登记资源/);
  ctx.api=async()=>({...validResponse,counts:{...validResponse.counts,available:1}});
+ await ctx.readConversionDiscovery();
+ assert.match(out.html,/只读发现响应身份或计数无效/);assert.doesNotMatch(out.html,/编辑已登记资源/);
+ ctx.api=async()=>({...validResponse,query:{...validResponse.query,chip:'different-chip'}});
  await ctx.readConversionDiscovery();
  assert.match(out.html,/只读发现响应身份或计数无效/);assert.doesNotMatch(out.html,/编辑已登记资源/);
 });
