@@ -7,11 +7,12 @@ test('conversion environment reads unified candidates without save/detect side e
   const name=new URL(route.request().url()).pathname.slice('/app/'.length)||'index.html';
   return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'});
  });
- await page.route('**/api/**',route=>{
+ await page.route('**/api/**',async route=>{
   const request=route.request(),path=new URL(request.url()).pathname;
   if(request.method()!=='GET'&&!path.includes('/conversion-environment/discover'))writes.push(request.method()+' '+path);
   if(path.startsWith('/api/v66/projects/p/conversion-environment/discover')){
    query=request.postDataJSON();
+   if(query.chip==='race')await new Promise(resolve=>setTimeout(resolve,500));
    if(failNext){failNext=false;return route.fulfill({status:503,json:{detail:'isolated discovery unavailable'}})}
    const payload:any={ok:true,project_id:'p',read_only:true,observed_at:'2026-12-24T05:00:00Z',total:3,matched:3,
     query:{mode:query.mode??null,kind:query.kind??'',chip:query.chip??'',precision:query.precision??'',resource_id:query.resource_id??'',node_id:query.node_id??'',environment_id:query.environment_id??'',live_remote:query.live_remote??false},
@@ -60,6 +61,17 @@ test('conversion environment reads unified candidates without save/detect side e
  await expect(panel.getByRole('button',{name:'编辑已登记资源',exact:true})).toBeEnabled();
  await expect(panel).toContainText('有 1 项读取不完整；其余候选仍可使用');
  await expect(panel).not.toContainText('上次成功读取');
+ await panel.getByRole('textbox',{name:'按目标芯片反查',exact:true}).fill('race');
+ await panel.getByRole('button',{name:'读取环境信息',exact:true}).click();
+ await panel.getByRole('textbox',{name:'按目标芯片反查',exact:true}).fill('rk3588');
+ await panel.getByRole('button',{name:'读取环境信息',exact:true}).click();
+ await expect.poll(()=>query).toEqual({chip:'rk3588'});
+ await expect(panel.locator('[data-candidate-id]')).toHaveCount(3);
+ await page.waitForTimeout(800);
+ await expect(panel.locator('[data-candidate-id]')).toHaveCount(3);
+ await expect(panel.getByRole('button',{name:'编辑已登记资源',exact:true})).toBeEnabled();
+ await expect(panel).not.toContainText('转换环境发现响应身份或格式无效');
+ await expect.poll(()=>query).toEqual({chip:'rk3588'});
  await panel.getByRole('button',{name:'编辑已登记资源',exact:true}).click();
  const editor=page.getByRole('dialog',{name:'编辑部署资源',exact:true});
  await expect(editor).toBeVisible();
