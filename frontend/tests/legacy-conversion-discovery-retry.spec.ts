@@ -85,6 +85,7 @@ test('legacy static source retry uses a scoped read and keeps same-source failur
  await expect(out.locator('[data-failure-list]').getByRole('button',{name:'重试此来源',exact:true})).toBeEnabled();
  await expect(out.locator('[data-failure-list]')).toContainText('资源快照不可读');
  await expect(out.locator('[data-failure-list]')).toContainText('影响范围：整个来源（本来源全部对象）');
+ await expect(out.locator('[data-discovery-scope]')).toContainText('读取范围：资源快照读取失败 · Agent注册表已读取 · 当前宿主已读取');
  await expect(out.locator('[data-candidate-id]')).toHaveCount(2);
  await expect(out).toContainText('只读发现匹配 2 / 共 2');
  await expect(out.locator('[data-recovered-list] [data-recovered-id="ce_retry"]')).toHaveCount(1);

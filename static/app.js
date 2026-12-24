@@ -2186,7 +2186,7 @@ window.installUsability417=function(){
       const rows=r.items.map((item,i)=>`<li data-candidate-id="${esc(item.candidate_id)}"><b>${esc(item.display_name)}</b> · ${esc(item.mode)} · <span title="${esc(item.kind)}">${esc(toolLabels[String(item.kind||'').toLowerCase()]||'其它工具链')}</span> · ${esc(labels[item.state]||'待核验')} · SDK ${esc(item.sdk_version||'未上报')}<br><small>目标 ${esc((item.targets||[]).join(' / ')||'未上报')} · 芯片/精度 ${esc((item.chip_capabilities||[]).map(x=>`${x.chip}(${(x.precisions||[]).join('/')})`).join('；')||'未上报')} · 来源 <span title="${esc(item.evidence_source)}">${esc(evidenceLabels[item.evidence_source]||'其它证据来源')}</span> · 时间 <span title="${esc(item.observed_at||'')}">${esc(localTime(item.observed_at))}</span></small>${item.reason?`<br><small>原因：${esc(item.reason)}</small>`:''}${item.selectable&&item.resource_id&&/^[A-Za-z0-9_-]+$/.test(String(item.resource_id))?` <button class="btn mini" title="编辑已登记资源：${esc(item.display_name)}" onclick="editDeployResource('${item.resource_id}','${String(item.candidate_id).replace(/[^A-Za-z0-9_-]/g,'')}')">编辑已登记资源</button>`:''}${item.selectable&&!item.resource_id&&item.mode==='agent'?` <button class="btn mini" title="基于 ${esc(item.display_name)} 新增资源（不锁定节点）" onclick="openDiscoveryAgentResourceDraft(${i})">基于此候选新增资源</button>`:''}</li>`).join('');
       const paging=`<p role="status">当前页显示 ${r.page.returned} 条（偏移 ${r.page.offset}，每页 ${r.page.limit}）</p><div>${r.page.offset>0?`<button class="btn mini" onclick="window._conversionDiscoveryOffset=${Math.max(0,r.page.offset-r.page.limit)};readConversionDiscovery()">上一页</button>`:''}${r.page.has_more?`<button class="btn mini" onclick="window._conversionDiscoveryOffset=${r.page.offset+r.page.returned};readConversionDiscovery()">下一页</button>`:''}</div>`;
       const scopeLabel=state=>({read:'已读取',not_requested:'本次未请求',unavailable:'读取失败',not_configured:'未配置授权清单',no_target:'已请求但无可读对象'}[state]||'待核验');
-      const scope=r.scope?`<p class="subline" role="status">读取范围：资源快照${scopeLabel(r.scope.resources_snapshot)} · Agent注册表${scopeLabel(r.scope.agent_registry)} · 当前宿主${scopeLabel(r.scope.local_runtime)} · 授权解释器清单${scopeLabel(r.scope.configured_python)} · 容器清单${scopeLabel(r.scope.configured_containers)} · 远程元数据${scopeLabel(r.scope.live_remote)}</p>`:'';
+      const scope=r.scope?`<p class="subline" role="status" data-discovery-scope>读取范围：资源快照${scopeLabel(r.scope.resources_snapshot)} · Agent注册表${scopeLabel(r.scope.agent_registry)} · 当前宿主${scopeLabel(r.scope.local_runtime)} · 授权解释器清单${scopeLabel(r.scope.configured_python)} · 容器清单${scopeLabel(r.scope.configured_containers)} · 远程元数据${scopeLabel(r.scope.live_remote)}</p>`:'';
       window._conversionDiscoveryLastResult=r;
       window._conversionDiscoveryRecovered=[];
       if(window._conversionDiscoveryVersionsProject!==pid()){window._conversionDiscoveryVersions=[];window._conversionDiscoveryVersionsProject=pid();}
@@ -2217,6 +2217,13 @@ window.installUsability417=function(){
     if(failure.resource_id)return `仅资源 ${failure.resource_id}`;
     return '整个来源（未限定单个资源或节点）';
   }
+  function conversionDiscoveryScopeKey(source){
+    if(source==='resources'||source==='resource_file')return 'resources_snapshot';
+    if(source==='remote_runtime')return 'live_remote';
+    if(source==='agent'||source==='agent_registry')return 'agent_registry';
+    if(source==='local_runtime')return 'local_runtime';
+    return null;
+  }
   function recoveredDiscoveryRow(item){
     const candidateId=String(item.candidate_id||'').replace(/[^A-Za-z0-9_-]/g,'');
     const resourceId=String(item.resource_id||'');
@@ -2246,6 +2253,12 @@ window.installUsability417=function(){
       const sourceWide=r.failures.filter(item=>(item.source||'resources')===(failure.source||'resources')&&!item.resource_id&&!item.node_id).map(item=>({...item,...(failure.resource_id?{resource_id:failure.resource_id}:{}),...(failure.node_id?{node_id:failure.node_id}:{})}));
       const replacement=[...sourceWide,...scoped];
       result.failures=result.failures.flatMap((item,i)=>i===index?replacement:[item]);
+      const scopeKey=conversionDiscoveryScopeKey(failure.source);
+      if(result.scope&&scopeKey&&r.scope&&typeof r.scope[scopeKey]==='string'){
+        result.scope={...result.scope,[scopeKey]:r.scope[scopeKey]};
+        const scopeNode=out.querySelector?.('[data-discovery-scope]');
+        if(scopeNode){const labels={read:'已读取',not_requested:'本次未请求',unavailable:'读取失败',not_configured:'未配置授权清单',no_target:'已请求但无可读对象'};const s=result.scope;scopeNode.textContent=`读取范围：资源快照${labels[s.resources_snapshot]||'待核验'} · Agent注册表${labels[s.agent_registry]||'待核验'} · 当前宿主${labels[s.local_runtime]||'待核验'} · 授权解释器清单${labels[s.configured_python]||'待核验'} · 容器清单${labels[s.configured_containers]||'待核验'} · 远程元数据${labels[s.live_remote]||'待核验'}`;}
+      }
       const recovered=window._conversionDiscoveryRecovered||(window._conversionDiscoveryRecovered=[]);
       const known=new Set(recovered.map(item=>item.candidate_id)),newItems=r.items.filter(item=>!known.has(item.candidate_id));
       recovered.push(...newItems);

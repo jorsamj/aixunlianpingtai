@@ -160,6 +160,8 @@ test('conversion environment reads unified candidates without save/detect side e
  await expect(page.getByText('来源重试成功，已展示恢复候选；主列表计数保持不变。',{exact:true})).toHaveCount(0);
  await expect(panel).toContainText('资源快照不可读');
  await expect(panel).toContainText('影响范围：整个来源（本来源全部对象）');
+ await expect(panel).toContainText('读取范围：资源快照读取失败');
+ await expect(panel).toContainText('读取范围：资源快照读取失败 · Agent注册表已读取 · 当前宿主已读取');
  await expect(panel).toContainText('有 1 项读取不完整');
  await expect(panel.locator('.environment-discovery-list')).toContainText('本机RKNN');
  await expect(panel.getByLabel('来源重试恢复的候选').locator('[data-recovered-id]')).toHaveCount(1);
