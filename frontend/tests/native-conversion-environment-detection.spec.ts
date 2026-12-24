@@ -114,7 +114,11 @@ test('conversion environment shows each Agent node own chips and precision witho
    {node_id:'node-b',display_name:'节点乙',supported_chips:['rk3576'],supported_precisions:['fp16']},
   ],
  });
- await serve(page,[item]);
+ const matrixItem=resource('agent-matrix','Agent 逐芯片矩阵',{mode:'agent',targets:['rockchip'],
+  supported_chips:['rk3588','rk3576'],supported_precisions:['fp16','int8'],detection:{state:'available'},
+  agent_nodes:[{node_id:'node-matrix',display_name:'矩阵节点',supported_chips:['rk3588','rk3576'],
+   supported_precisions:['fp16','int8'],chip_capabilities:{rk3588:{precisions:['fp16']},rk3576:{precisions:['int8']}}}]});
+ await serve(page,[item,matrixItem]);
  await page.goto('/app/#/projects/p/conversion-environment');
  const card=page.locator('.environment-resource').filter({hasText:'Agent 独立能力池'});
  await expect(card).toContainText('节点甲');
@@ -126,4 +130,7 @@ test('conversion environment shows each Agent node own chips and precision witho
  await expect(rows.filter({hasText:'节点甲'})).not.toContainText('rk3576');
  await expect(rows.filter({hasText:'节点乙'})).not.toContainText('int8');
  await expect(card).toContainText('由平台调度候选节点，不锁定单机');
+ const matrixCard=page.locator('.environment-resource').filter({hasText:'Agent 逐芯片矩阵'});
+ await expect(matrixCard.locator('.agent-node-row')).toContainText('支持精度：rk3588(fp16)；rk3576(int8)');
+ await expect(matrixCard.locator('.agent-node-row')).not.toContainText('支持精度：fp16 / int8');
 });

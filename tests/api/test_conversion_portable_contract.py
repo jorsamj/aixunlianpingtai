@@ -106,6 +106,8 @@ def _agent_rknn_resource():
         "kind": "rockchip",
         "supported_chips": ["rk3568", "rk3576"],
         "supported_precisions": ["fp16", "int8"],
+        "chip_capabilities": {"rk3568": {"precisions": ["int8"]},
+                              "rk3576": {"precisions": ["fp16"]}},
         "last_checked_at": datetime.now(timezone.utc).isoformat(),
     }
 
@@ -670,6 +672,9 @@ def test_agent_rknn_resource_requires_effective_rknn_capability_and_probe(monkey
                             "available": True,
                             "version": "2.3.2",
                             "supported_chips": ["rk3568", "rk3578", "rk3576"],
+                            "checked_at": datetime.now(timezone.utc).isoformat(),
+                            "chip_capabilities": {"rk3568": {"precisions": ["fp16"]},
+                                                  "rk3576": {"precisions": ["fp16"]}},
                         }
                     },
                     "build_id": "b3",
@@ -687,6 +692,58 @@ def test_agent_rknn_resource_requires_effective_rknn_capability_and_probe(monkey
     assert checked["supported_chips"] == ["rk3568", "rk3576"]
     assert [row["node_id"] for row in checked["agent_nodes"]] == ["rknn-ready"]
     assert checked["agent_nodes"][0]["capability"] == "conversion.rknn"
+
+
+def test_agent_rknn_detection_and_resolve_keep_per_chip_precision_matrix(monkeypatch):
+    now=datetime.now(timezone.utc).isoformat()
+    class FakeNodes:
+        def __init__(self,_repository):pass
+        def list_public(self):
+            return [{'node_id':'matrix-node','display_name':'矩阵节点','connection_mode':'agent','online':True,
+                     'effective_capabilities':['conversion.rknn'],'build_id':'b1','last_heartbeat_at':now,
+                     'runtime':{'rknn_toolkit2':{'available':True,'version':'2.3.2','checked_at':now,
+                        'supported_chips':['rk3588','rk3576'],
+                        'chip_capabilities':{'rk3588':{'precisions':['fp16']},'rk3576':{'precisions':['int8']}}}}}]
+    monkeypatch.setattr(app_module,'ServiceNodeRepository',FakeNodes)
+    monkeypatch.setattr(app_module,'shared_task_repository',lambda:object())
+    checked=app_module._detect_agent_deploy_resource(_agent_rknn_resource())
+    assert checked['status']=='ready'
+    assert {chip:sorted(cap['precisions']) for chip,cap in checked['chip_capabilities'].items()}=={
+        'rk3588':['fp16'],'rk3576':['int8']}
+    assert checked['agent_nodes'][0]['chip_capabilities']==checked['chip_capabilities']
+    from platform_core.compute_platform_catalog import resolve_chip_capability,resolve_conversion_contract
+    data={'vendors':[{'id':'local-r','name':'瑞芯微','template_id':'rknn','enabled':True}],
+          'chips':[{'id':'chip-3588','vendor_id':'local-r','name':'RK3588','code':'RK3588','sdk_code':'rk3588','enabled':True},
+                   {'id':'chip-3576','vendor_id':'local-r','name':'RK3576','code':'RK3576','sdk_code':'rk3576','enabled':True}]}
+    for vendor_id,chip_id,good,bad in [('local-r','chip-3588','fp16','int8'),('local-r','chip-3576','int8','fp16')]:
+        cap=resolve_chip_capability(data,vendor_id=vendor_id,chip_id=chip_id,resource=checked)
+        assert cap['ready'] and cap['allowed_precisions']==[good]
+        good_contract=resolve_conversion_contract(data,vendor_id=vendor_id,chip_id=chip_id,resource=checked,version={},params={'precision':good})
+        assert good_contract['ready'] and good_contract['params']['precision']==good
+        bad_contract=resolve_conversion_contract(data,vendor_id=vendor_id,chip_id=chip_id,resource=checked,version={},params={'precision':bad})
+        assert not bad_contract['ready'] and any('精度' in message for message in bad_contract['errors'])
+
+
+def test_agent_rknn_tool_level_multi_precision_does_not_become_cartesian_and_requires_fresh_version(monkeypatch):
+    now=datetime.now(timezone.utc).isoformat()
+    runtime={'available':True,'version':'2.3.2','checked_at':now,'supported_chips':['rk3588','rk3576'],
+             'supported_precisions':['fp16','int8']}
+    class FakeNodes:
+        def __init__(self,_repository):pass
+        def list_public(self):
+            return [{'node_id':'tool-scope','display_name':'工具汇总节点','connection_mode':'agent','online':True,
+                     'effective_capabilities':['conversion.rknn'],'last_heartbeat_at':now,
+                     'runtime':{'rknn_toolkit2':dict(runtime)}}]
+    monkeypatch.setattr(app_module,'ServiceNodeRepository',FakeNodes)
+    monkeypatch.setattr(app_module,'shared_task_repository',lambda:object())
+    checked=app_module._detect_agent_deploy_resource(_agent_rknn_resource())
+    assert checked['status']=='missing' and checked['supported_chips']==[] and '精度' in checked['message']
+    runtime['supported_precisions']=['fp16'];runtime['supported_chips']=['rk3588'];runtime['version']=''
+    missing_version=app_module._detect_agent_deploy_resource(_agent_rknn_resource())
+    assert missing_version['status']=='missing' and '版本' in missing_version['message']
+    runtime['version']='2.3.2';runtime['checked_at']='2000-01-01T00:00:00Z'
+    expired=app_module._detect_agent_deploy_resource(_agent_rknn_resource())
+    assert expired['status']=='missing' and '过期' in expired['message']
 
 
 def test_explicit_agent_rknn_creation_persists_target_and_portable_contract(
@@ -925,6 +982,7 @@ def _local_rknn_resource(chips=None, status="ready"):
         "targets": ["rockchip"] if status == "ready" else [],
         "supported_chips": chips if chips is not None else ["rk3568", "rk3576"],
         "supported_precisions": ["fp16", "int8"],
+        "chip_capabilities": {chip: {"precisions": ["fp16", "int8"]} for chip in (chips if chips is not None else ["rk3568", "rk3576"])},
         "last_checked_at": datetime.now(timezone.utc).isoformat(),
     }
 

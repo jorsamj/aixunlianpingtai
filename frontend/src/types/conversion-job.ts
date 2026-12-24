@@ -122,6 +122,7 @@ export interface DeployResource {
   agent_nodes?: {
     node_id?:string;display_name?:string;build_id?:string;capability?:string;
     supported_chips?:string[];supported_precisions?:string[];
+    chip_capabilities?:Record<string,{precisions?:string[]}|string[]>;
   }[];
 }
 

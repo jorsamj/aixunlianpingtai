@@ -252,6 +252,13 @@ def _agent_candidates(nodes: list[dict[str, Any]], now: datetime) -> tuple[list[
                 policy_precisions = {"fp16", "int8"}
                 reported_precisions = rknn.get("supported_precisions") if isinstance(rknn.get("supported_precisions"), list) else None
                 chip_matrix = rknn.get("chip_capabilities") if isinstance(rknn.get("chip_capabilities"), dict) else {}
+                allowed_chips = [str(chip).lower() for chip in rknn.get("supported_chips") or []
+                                 if str(chip).lower() in {"rk3566", "rk3568", "rk3576", "rk3588", "rk3588s"}]
+                normalized_reported = ({str(value).lower() for value in reported_precisions
+                                        if str(value).lower() in policy_precisions}
+                                       if reported_precisions is not None else set())
+                ambiguous_tool_level = (bool(chip_matrix) is False and len(allowed_chips) > 1
+                                        and len(normalized_reported) > 1)
                 for chip in rknn.get("supported_chips") or []:
                     name = str(chip).lower()
                     if name in {"rk3566", "rk3568", "rk3576", "rk3588", "rk3588s"}:
@@ -261,6 +268,10 @@ def _agent_candidates(nodes: list[dict[str, Any]], now: datetime) -> tuple[list[
                         elif name in chip_matrix:
                             entry = chip_matrix[name]
                             raw = entry.get("precisions") if isinstance(entry, dict) else entry
+                        elif chip_matrix:
+                            raw = []
+                        elif ambiguous_tool_level:
+                            raw = []
                         else:
                             raw = reported_precisions
                         values = [str(value).lower() for value in (raw or []) if isinstance(value, str)]
@@ -272,6 +283,8 @@ def _agent_candidates(nodes: list[dict[str, Any]], now: datetime) -> tuple[list[
                     state, code, reason = "not_checked", "agent_report_time_missing", "节点上报时间缺失或无效，不能确认证据仍然有效"
                 elif report_age >= TTL_SECONDS:
                     state, code, reason = "expired", "agent_report_expired", "节点能力上报已过期，请重新上报后再选择"
+                elif not _iso(rknn.get("version")).strip():
+                    state, code, reason = "not_checked", "sdk_version_missing", "节点未上报 SDK 版本，不能确认可执行工具链"
             identity = {"node_id": node_id, "kind": "rockchip", "python": _iso(runtime.get("python_path"))}
             items.append({
                 "candidate_id": _candidate_id("agent", identity), "source": "agent", "mode": "agent",

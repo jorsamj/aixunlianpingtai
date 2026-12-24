@@ -13887,6 +13887,7 @@ def _detect_agent_deploy_resource(item: Dict[str, Any]) -> Dict[str, Any]:
             agent_nodes=[],
             supported_chips=[],
             supported_precisions=[],
+            chip_capabilities={},
             last_checked_at=now_iso(),
         )
         return item
@@ -13897,6 +13898,10 @@ def _detect_agent_deploy_resource(item: Dict[str, Any]) -> Dict[str, Any]:
     eligible = []
     supported_chips = set()
     supported_precisions = set()
+    chip_capabilities: Dict[str, set] = {}
+    evidence_gaps: list[str] = []
+    from platform_core.conversion_resource_detection import TTL_SECONDS as _resource_ttl_seconds
+    checked_now = datetime.now(timezone.utc)
     for node in nodes:
         if (
             str(node.get("connection_mode") or "") != "agent"
@@ -13908,6 +13913,7 @@ def _detect_agent_deploy_resource(item: Dict[str, Any]) -> Dict[str, Any]:
         node_runtime = dict(node_runtime) if isinstance(node_runtime, Mapping) else {}
         node_chips = []
         node_precisions = ["fp32"] if kind != "rockchip" else []
+        node_chip_precisions: Dict[str, list] = {}
         if kind == "rockchip":
             rknn = node_runtime.get("rknn_toolkit2")
             rknn = dict(rknn) if isinstance(rknn, Mapping) else {}
@@ -13919,20 +13925,48 @@ def _detect_agent_deploy_resource(item: Dict[str, Any]) -> Dict[str, Any]:
             if not bool(rknn.get("available")) or not node_chips:
                 continue
             reported_precisions = rknn.get("supported_precisions")
-            if isinstance(reported_precisions, list):
-                node_precisions = sorted({
-                    str(value).lower() for value in reported_precisions
-                    if str(value).lower() in {"fp16", "int8"}
-                })
-                precision_source = "agent_report"
-            else:
-                # Existing agents do not report precision separately. This is
-                # the platform's narrower RKNN policy, not a measured claim.
-                node_precisions = ["fp16", "int8"]
-                precision_source = "platform_policy_rknn"
-            if not node_precisions:
+            reported = ([str(value).lower() for value in reported_precisions
+                         if str(value).lower() in {"fp16", "int8"}]
+                        if isinstance(reported_precisions, list) else None)
+            raw_matrix = rknn.get("chip_capabilities") if isinstance(rknn.get("chip_capabilities"), dict) else None
+            chip_matrix = ({str(key).lower(): value for key, value in raw_matrix.items()}
+                           if raw_matrix is not None else None)
+            for chip in node_chips:
+                if chip_matrix is not None:
+                    entry = chip_matrix.get(chip, {})
+                    raw = entry.get("precisions") if isinstance(entry, dict) else entry if isinstance(entry, list) else []
+                    values = sorted({str(value).lower() for value in raw if str(value).lower() in {"fp16", "int8"}})
+                elif reported is not None and (len(node_chips) == 1 or len(reported) == 1):
+                    values = sorted(set(reported))
+                else:
+                    values = []
+                node_chip_precisions[chip] = values
+            reported_at = rknn.get("checked_at") or node_runtime.get("checked_at") or node.get("last_heartbeat_at")
+            try:
+                observed = datetime.fromisoformat(str(reported_at or "").replace("Z", "+00:00"))
+                if observed.tzinfo is None:
+                    observed = observed.replace(tzinfo=timezone.utc)
+                report_age = (checked_now - observed).total_seconds()
+            except (ValueError, TypeError):
+                report_age = None
+            if report_age is None:
+                evidence_gaps.append("节点上报时间缺失或无效")
                 continue
+            if report_age >= _resource_ttl_seconds:
+                evidence_gaps.append("节点能力上报已过期")
+                continue
+            if not any(node_chip_precisions.values()):
+                evidence_gaps.append("节点缺少逐芯片精度证据")
+                continue
+            if not str(rknn.get("version") or "").strip():
+                evidence_gaps.append("节点未上报 SDK 版本")
+                continue
+            node_chips = [chip for chip in node_chips if node_chip_precisions.get(chip)]
+            node_precisions = sorted({precision for chip in node_chips for precision in node_chip_precisions[chip]})
+            precision_source = "agent_report"
             supported_chips.update(node_chips)
+            for chip in node_chips:
+                chip_capabilities.setdefault(chip, set()).update(node_chip_precisions[chip])
         supported_precisions.update(node_precisions)
         node_row = {
             "node_id": str(node.get("node_id") or ""),
@@ -13944,6 +13978,7 @@ def _detect_agent_deploy_resource(item: Dict[str, Any]) -> Dict[str, Any]:
         if kind == "rockchip":
             node_row["supported_precisions"] = sorted(set(node_precisions))
             node_row["supported_precisions_evidence"] = precision_source
+            node_row["chip_capabilities"] = {chip: {"precisions": node_chip_precisions[chip]} for chip in node_chips}
         eligible.append(node_row)
 
     if eligible:
@@ -13958,6 +13993,7 @@ def _detect_agent_deploy_resource(item: Dict[str, Any]) -> Dict[str, Any]:
             message=detail,
             agent_nodes=eligible,
             supported_chips=sorted(supported_chips),
+            chip_capabilities={chip: {"precisions": sorted(precisions)} for chip, precisions in chip_capabilities.items()} if kind == "rockchip" else {},
             last_checked_at=now_iso(),
         )
         if kind == "rockchip":
@@ -13966,10 +14002,12 @@ def _detect_agent_deploy_resource(item: Dict[str, Any]) -> Dict[str, Any]:
             item.pop("supported_precisions", None)
     else:
         detail = (
-            "没有在线且已授权 conversion.rknn、并通过 RKNN-Toolkit2 探测的 Agent 节点"
+            (("在线授权 Agent 的证据不足：" + "；".join(dict.fromkeys(evidence_gaps)))
+             if evidence_gaps else "没有在线且已授权 conversion.rknn、并通过 RKNN-Toolkit2 探测的 Agent 节点")
             if kind == "rockchip"
             else "没有在线且已授权 conversion 能力的 Agent 节点"
         )
+        item["chip_capabilities"] = {}
         item.update(
             status="missing",
             targets=[],

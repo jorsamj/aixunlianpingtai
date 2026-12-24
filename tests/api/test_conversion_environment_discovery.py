@@ -359,6 +359,14 @@ def test_agent_candidates_use_reported_precision_per_chip_and_expire_old_reports
             'chip_capabilities':{'rk3588':{'precisions':['int8']},'rk3576':{'precisions':['fp16','int8']}}}}}],now)
     caps={cap['chip']:cap['precisions'] for cap in matrix[0]['chip_capabilities']}
     assert caps=={'rk3588':['int8'],'rk3576':['fp16','int8']}
+    ambiguous_node=node(supported_precisions=['fp16','int8'],checked_at=now.isoformat())
+    ambiguous_node['runtime']['rknn_toolkit2']['supported_chips']=['rk3588','rk3576']
+    ambiguous,_=_agent_candidates([ambiguous_node],now)
+    assert ambiguous[0]['state']=='not_checked' and ambiguous[0]['reason_code']=='precision_not_reported'
+    assert ambiguous[0]['selectable'] is False and all(cap['precisions']==[] for cap in ambiguous[0]['chip_capabilities'])
+    missing_version,_=_agent_candidates([node(checked_at=now.isoformat(),version='',supported_precisions=['fp16'])],now)
+    assert missing_version[0]['state']=='not_checked' and missing_version[0]['reason_code']=='sdk_version_missing'
+    assert missing_version[0]['selectable'] is False
 
 
 def test_resource_discovery_state_matches_authoritative_time_error_and_capability_evidence():

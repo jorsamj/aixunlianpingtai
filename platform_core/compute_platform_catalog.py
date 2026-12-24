@@ -151,7 +151,21 @@ def resolve_chip_capability(catalog, *, vendor_id, chip_id, resource):
         allowed=cap["precisions"]
         effective="tpu-mlir-1.30.2" if cap.get("evidence")=="tpu-mlir-v1.30.2-regression/chip.py" else "sophon-fp16-verified"
     elif target=="rockchip":
-        allowed=[p for p in resource.get("supported_precisions",[]) if p in {"fp16","int8"}]
+        matrix=resource.get("chip_capabilities") if isinstance(resource.get("chip_capabilities"),dict) else (
+            resource.get("precision_capabilities") if isinstance(resource.get("precision_capabilities"),dict) else None)
+        supported=resource.get("supported_chips",[])
+        if matrix is not None:
+            normalized={str(key).lower():value for key,value in matrix.items()}
+            entry=normalized.get(str(sdk).lower()) or normalized.get(str(chip_id).lower()) or {}
+            raw=entry.get("precisions") if isinstance(entry,dict) else entry if isinstance(entry,list) else []
+            allowed=sorted({str(p).lower() for p in raw if str(p).lower() in {"fp16","int8"}})
+        elif len(supported)==1:
+            # Legacy single-chip observations only had a chip-wide precision
+            # list. It is unambiguous for that one chip; multi-chip summaries
+            # must never be expanded into a Cartesian product.
+            allowed=sorted({str(p).lower() for p in resource.get("supported_precisions",[]) if str(p).lower() in {"fp16","int8"}})
+        else:
+            allowed=[]
         effective="rknn-verified"
     else:
         allowed=["fp16","fp32"]

@@ -150,8 +150,23 @@ function matchingAgentNodes(row:DeployResource){
   if(row.mode!=='agent'||!chipId.value||!Array.isArray(row.agent_nodes))return [];
   const candidates=chipIdentityCandidates();
   const selectedPrecision=String(precision.value||'').toLowerCase();
-  return row.agent_nodes.filter(node=>(node.supported_chips||[]).map(String).some(chip=>candidates.includes(chip))
-    &&(!selectedPrecision||(node.supported_precisions||[]).map(value=>String(value).toLowerCase()).includes(selectedPrecision)));
+  return row.agent_nodes.filter(node=>{
+    const chips=(node.supported_chips||[]).map(String);
+    if(!chips.some(chip=>candidates.includes(chip)))return false;
+    if(!selectedPrecision)return true;
+    const matrix=node.chip_capabilities;
+    if(matrix){
+      const normalized=Object.fromEntries(Object.entries(matrix).map(([key,value])=>[String(key).toLowerCase(),value]));
+      return candidates.some(code=>{
+        const entry=normalized[String(code).toLowerCase()];
+        const precisions=Array.isArray(entry)?entry:entry?.precisions||[];
+        return precisions.map(value=>String(value).toLowerCase()).includes(selectedPrecision);
+      });
+    }
+    // Legacy single-chip reports remain readable; a multi-chip summary list
+    // is not enough to prove a particular chip/precision pair.
+    return chips.length===1&&(node.supported_precisions||[]).map(value=>String(value).toLowerCase()).includes(selectedPrecision);
+  });
 }
 function agentCandidateText(row:DeployResource){
   if(row.mode!=='agent'||!chipId.value||!Array.isArray(row.agent_nodes)||!row.agent_nodes.length)return '';

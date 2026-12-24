@@ -73,6 +73,16 @@ const actionError=ref('');
 const kinds:Record<string,string>={sophon:'算能 TPU-MLIR',ascend:'华为 CANN / ATC',rockchip:'瑞芯微 RKNN-Toolkit2',
   tensorrt:'NVIDIA TensorRT',ultralytics:'Ultralytics 导出',paddle:'PaddleDetection 导出'};
 const modes:Record<string,string>={local:'本机',remote:'远程转换服务器',agent:'服务节点 Agent'};
+type AgentNodeEvidence={supported_precisions?:string[];chip_capabilities?:Record<string,{precisions?:string[]}|string[]>};
+function agentNodePrecisionText(node:AgentNodeEvidence){
+ if(node.chip_capabilities&&Object.keys(node.chip_capabilities).length){
+  return Object.entries(node.chip_capabilities).map(([chip,entry])=>{
+   const values=Array.isArray(entry)?entry:entry?.precisions||[];
+   return `${chip}(${values.join('/')||'未上报'})`;
+  }).join('；');
+ }
+ return (node.supported_precisions||[]).join(' / ');
+}
 const detectionLabels:Record<string,string>={not_checked:'待检测',checking:'检测中',available:'检测通过',
   unavailable:'检测未通过（工具不可用）',expired:'检测已过期',failed:'检测未通过（请求失败）',unknown:'待核验'};
 const reasons:Record<string,string>={resource_configuration_changed:'资源配置已变更',local_environment_changed:'本机环境已变更',
@@ -421,7 +431,7 @@ watch(()=>props.projectId,()=>{
        <template v-if="row.agent_nodes?.length"><dt>服务节点 Agent</dt><dd class="agent-node-evidence">
         <span v-for="node in row.agent_nodes" :key="node.node_id||node.display_name" class="agent-node-row">
          <strong>{{ node.display_name||node.node_id||'未命名节点' }}</strong>
-         <small>支持芯片：{{ (node.supported_chips||[]).join(' / ')||'未上报' }}<template v-if="node.supported_precisions?.length"> · 支持精度：{{ node.supported_precisions.join(' / ') }}</template></small>
+  <small>支持芯片：{{ (node.supported_chips||[]).join(' / ')||'未上报' }}<template v-if="agentNodePrecisionText(node)"> · 支持精度：{{ agentNodePrecisionText(node) }}</template></small>
         </span>
         <small>以上按节点展示各自上报能力；由平台调度候选节点，不锁定单机。</small>
        </dd></template>

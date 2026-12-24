@@ -277,3 +277,28 @@ def test_conversion_default_inherits_actual_training_precision_with_sdk_constrai
     assert result['ready'] and result['params']['precision']==expected
     assert result['params']['source_training_precision']==source
     assert result['params']['input_height']==result['params']['input_width']==800
+
+
+def test_local_rockchip_resolve_uses_chip_capability_matrix_instead_of_pooled_precisions():
+    from platform_core.compute_platform_catalog import resolve_chip_capability
+    data=catalog()
+    data['vendors'].append({'id':'local-r','name':'瑞芯微','template_id':'rknn','enabled':True})
+    data['chips'].extend([
+        {'id':'chip-3588','vendor_id':'local-r','name':'RK3588','code':'RK3588','sdk_code':'rk3588','enabled':True},
+        {'id':'chip-3576','vendor_id':'local-r','name':'RK3576','code':'RK3576','sdk_code':'rk3576','enabled':True},
+    ])
+    resource={'id':'local-rk','kind':'rockchip','mode':'local','status':'ready','targets':['rockchip'],
+              'version':'2.3.2','supported_chips':['rk3588','rk3576'],'supported_precisions':['fp16','int8'],
+              'chip_capabilities':{'rk3588':{'precisions':['fp16']},'rk3576':{'precisions':['int8']}}}
+    for chip_id,good,bad in [('chip-3588','fp16','int8'),('chip-3576','int8','fp16')]:
+        capability=resolve_chip_capability(data,vendor_id='local-r',chip_id=chip_id,resource=resource)
+        assert capability['ready'] and capability['allowed_precisions']==[good]
+        good_contract=resolve_conversion_contract(data,vendor_id='local-r',chip_id=chip_id,resource=resource,version={},params={'precision':good})
+        assert good_contract['ready'] and good_contract['params']['precision']==good
+        bad_contract=resolve_conversion_contract(data,vendor_id='local-r',chip_id=chip_id,resource=resource,version={},params={'precision':bad})
+        assert not bad_contract['ready'] and '精度' in bad_contract['errors'][0]
+    pooled={key:value for key,value in resource.items() if key!='chip_capabilities'}
+    blocked=resolve_chip_capability(data,vendor_id='local-r',chip_id='chip-3588',resource=pooled)
+    assert not blocked['ready'] and blocked['status']=='pending_detection'
+    single={**pooled,'supported_chips':['rk3588']}
+    assert resolve_chip_capability(data,vendor_id='local-r',chip_id='chip-3588',resource=single)['allowed_precisions']==['fp16','int8']

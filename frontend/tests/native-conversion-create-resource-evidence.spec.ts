@@ -32,6 +32,11 @@ test('conversion create disables resources with stale/conflicting/chip/precision
    supported_chips:['rk3588','rk3576'],supported_precisions:['fp16','int8'],status:'ready',detection:{state:'available'},
    agent_nodes:[{node_id:'node-a',display_name:'仅RK3588节点',supported_chips:['rk3588'],supported_precisions:['fp16']},
     {node_id:'node-b',display_name:'仅RK3576节点',supported_chips:['rk3576'],supported_precisions:['int8']}]},
+  {id:'agent-matrix',name:'Agent逐芯片矩阵',kind:'rockchip',mode:'agent',version:'v1',targets:['rockchip'],
+   supported_chips:['rk3588','rk3576'],supported_precisions:['fp16','int8'],status:'ready',detection:{state:'available'},
+   agent_nodes:[{node_id:'node-matrix',display_name:'矩阵节点',supported_chips:['rk3588','rk3576'],
+    supported_precisions:['fp16','int8'],
+    chip_capabilities:{rk3588:{precisions:['fp16']},rk3576:{precisions:['int8']}}}]},
   {id:'agent-conflict',name:'节点与汇总冲突',kind:'rockchip',mode:'agent',version:'v1',targets:['rockchip'],
    supported_chips:['rk3588'],supported_precisions:['fp16'],status:'ready',detection:{state:'available'},
    agent_nodes:[{node_id:'node-b',display_name:'不支持RK3588节点',supported_chips:['rk3576'],supported_precisions:['fp16']}]},
@@ -91,6 +96,7 @@ test('conversion create disables resources with stale/conflicting/chip/precision
  await expect(options('转换资源').getByRole('option',{name:/多芯片全局精度.*多芯片资源仅上报工具级精度/})).toBeDisabled();
  await expect(options('转换资源').getByRole('option',{name:/多芯片显式精度/})).toBeEnabled();
  await expect(options('转换资源').getByRole('option',{name:/Agent候选池.*候选节点：仅RK3588节点（由平台调度，不锁定单机）/})).toBeEnabled();
+ await expect(options('转换资源').getByRole('option',{name:/Agent逐芯片矩阵/})).toBeEnabled();
  await expect(options('转换资源').getByRole('option',{name:/Agent候选池/})).not.toContainText('仅RK3576节点');
  await expect(options('转换资源').getByRole('option',{name:/节点与汇总冲突.*没有已授权在线节点声明支持目标芯片/})).toBeDisabled();
  await expect(options('转换资源').getByRole('option',{name:/仅FP16/})).toBeEnabled();
@@ -103,6 +109,7 @@ test('conversion create disables resources with stale/conflicting/chip/precision
  await trigger('转换资源').click();
  await expect(options('转换资源').getByRole('option',{name:/仅FP16.*工具链未声明支持目标精度/})).toBeDisabled();
  await expect(options('转换资源').getByRole('option',{name:/Agent候选池.*没有已授权在线节点同时声明支持目标芯片与精度/})).toBeDisabled();
+ await expect(options('转换资源').getByRole('option',{name:/Agent逐芯片矩阵.*没有已授权在线节点同时声明支持目标芯片与精度/})).toBeDisabled();
  await expect(options('转换资源').getByRole('option',{name:/多芯片显式精度.*工具链未声明支持目标精度/})).toBeDisabled();
  await expect(options('转换资源').getByRole('option',{name:/正常证据/})).toBeEnabled();
 });
