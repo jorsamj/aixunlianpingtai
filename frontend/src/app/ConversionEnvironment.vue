@@ -220,8 +220,12 @@ function invalidateDiscovery(){
 function discoveryFailureKey(failure:ConversionDiscoveryResult['failures'][number],index:number){
  return `${failure.source||''}|${failure.resource_id||''}|${failure.node_id||''}|${failure.code||''}|${index}`;
 }
+function discoverySourceGroup(source?:string){const value=source||'resources';return value==='resource_file'?'resources':value}
+function discoveryFailureSemanticKey(failure:ConversionDiscoveryResult['failures'][number]){
+ return JSON.stringify([discoverySourceGroup(failure.source),failure.resource_id||'',failure.node_id||'',failure.code||'',failure.message||'']);
+}
 function discoveryFailureMatchesScope(original:ConversionDiscoveryResult['failures'][number],candidate:ConversionDiscoveryResult['failures'][number]){
- const source=(failure:ConversionDiscoveryResult['failures'][number])=>failure.source||'resources';
+ const source=(failure:ConversionDiscoveryResult['failures'][number])=>discoverySourceGroup(failure.source);
  const resourceId=(failure:ConversionDiscoveryResult['failures'][number])=>String(failure.resource_id||'');
  const nodeId=(failure:ConversionDiscoveryResult['failures'][number])=>String(failure.node_id||'');
  return source(original)===source(candidate)&&
@@ -267,9 +271,9 @@ async function retryDiscoveryFailure(failure:ConversionDiscoveryResult['failures
  await reads.run(key, signal=>discoverConversionEnvironments(props.projectId,query,signal),result=>{
   if(discovery.value!==before||discoverySignature.value!==signature)return;
   const scoped=result.failures.filter(item=>discoveryFailureMatchesScope(failure,item));
-  const sourceWide=result.failures.filter(item=>(item.source||'resources')===(failure.source||'resources')&&!item.resource_id&&!item.node_id&&discoverySourceWideCodes.has(item.code||''))
+  const sourceWide=result.failures.filter(item=>discoverySourceGroup(item.source)===discoverySourceGroup(failure.source)&&!item.resource_id&&!item.node_id&&discoverySourceWideCodes.has(item.code||''))
    .map(item=>({...item,...(failure.resource_id?{resource_id:failure.resource_id}:{}),...(failure.node_id?{node_id:failure.node_id}:{})}));
-  const replacement=[...sourceWide,...scoped];
+  const replacement=[...sourceWide,...scoped].filter((item,i,all)=>all.findIndex(other=>discoveryFailureSemanticKey(other)===discoveryFailureSemanticKey(item))===i);
   const emptyOutcome=result.failures.length===0&&result.items.length===0;
   const settled=replacement.length>0||result.items.length>0||emptyOutcome;
   const scopeKeys=discoveryScopeKeysForSource(failure.source);
