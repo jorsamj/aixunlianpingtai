@@ -134,10 +134,13 @@ class ConversionManagementService:
             from .conversion_environment_discovery import (
                 ConversionEnvironmentDiscoveryReq, discover_conversion_environments,
             )
+            try:
+                node_rows = ServiceNodeRepository(self.dependencies.shared_task_repository()).list_public()
+            except Exception as error:
+                raise HTTPException(status_code=409, detail="无法核验Agent节点发现证据，未写入本次修改，请稍后重试。") from error
             checked = discover_conversion_environments(
                 "", ConversionEnvironmentDiscoveryReq(mode=item["mode"], kind=item["kind"], limit=200),
-                resources_file=Path(self.dependencies.DEPLOY_RESOURCES_FILE()),
-                node_rows=ServiceNodeRepository(self.dependencies.shared_task_repository()).list_public(),
+                resources_file=Path(self.dependencies.DEPLOY_RESOURCES_FILE()), node_rows=node_rows,
             )
             candidate = next((row for row in checked["items"]
                               if row.get("candidate_id") == expected_candidate_id), None)

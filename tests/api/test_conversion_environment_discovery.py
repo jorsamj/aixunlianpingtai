@@ -484,6 +484,14 @@ def test_v39_create_with_discovery_candidate_revalidates_before_writing(client,m
     assert good.status_code==200 and good.json()['name']=='Agent发现新建'
     assert good.json()['mode']=='agent' and 'node_id' not in good.json()
     assert len(json.loads(file.read_text(encoding='utf-8')))==4
+    class RaiseNodes:
+        def __init__(self,_repository):raise RuntimeError('isolated registry unavailable')
+    monkeypatch.setattr(management_service,'ServiceNodeRepository',RaiseNodes)
+    before=file.read_bytes()
+    unavailable=client.post('/api/v39/deploy/resources',headers={'X-Conversion-Discovery-Candidate':candidate['candidate_id']},
+                            json={**payload,'name':'不应写入的Agent资源'})
+    assert unavailable.status_code==409 and '无法核验Agent节点发现证据' in unavailable.json()['detail']
+    assert file.read_bytes()==before
 
 
 def test_discovery_filters_by_reported_sdk_version(client,monkeypatch,tmp_path):
