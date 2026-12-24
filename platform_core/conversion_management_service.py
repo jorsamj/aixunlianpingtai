@@ -130,33 +130,28 @@ class ConversionManagementService:
         # fields. Reject before any secret-store or resource-file side effect.
         validate_deploy_resource_fields(item)
         item["base_url"] = str(item.get("base_url") or "").strip().rstrip("/")
-        if expected_candidate_id:
-            from .conversion_environment_discovery import (
-                ConversionEnvironmentDiscoveryReq, discover_conversion_environments,
-            )
-            try:
-                node_rows = ServiceNodeRepository(self.dependencies.shared_task_repository()).list_public()
-            except Exception as error:
-                raise HTTPException(status_code=409, detail="无法核验Agent节点发现证据，未写入本次修改，请稍后重试。") from error
-            checked = discover_conversion_environments(
-                "", ConversionEnvironmentDiscoveryReq(mode=item["mode"], kind=item["kind"], limit=200),
-                resources_file=Path(self.dependencies.DEPLOY_RESOURCES_FILE()), node_rows=node_rows,
-            )
-            candidate = next((row for row in checked["items"]
-                              if row.get("candidate_id") == expected_candidate_id), None)
-            if (not candidate or candidate.get("state") != "available" or candidate.get("selectable") is not True
-                    or candidate.get("mode") != item["mode"] or candidate.get("kind") != item["kind"]
-                    or item["mode"] != "agent" or str(candidate.get("resource_id") or "")
-                    or not str(candidate.get("node_id") or "")):
-                raise HTTPException(status_code=409, detail="所选发现候选证据已失效或与新建配置不符，请重新读取环境后再保存，未写入本次修改。")
-        api_key = str(item.pop("api_key", "") or "")
-        if api_key:
-            reference = secret_ref("deploy-resource", resource_id)
-            self.dependencies._v35_secret_store().set(reference, api_key)
-            item["secret_ref"] = reference
-        item.update({"id": resource_id, "created_at": self.dependencies.now_iso(), "updated_at": self.dependencies.now_iso(),
-                     "config_revision": uuid.uuid4().hex, "status": "unchecked", "targets": []})
         with self.dependencies._DEPLOY_RESOURCES_WRITE_LOCK():
+            if expected_candidate_id:
+                from .conversion_environment_discovery import _agent_candidates
+                try:
+                    node_rows = ServiceNodeRepository(self.dependencies.shared_task_repository()).list_public()
+                except Exception as error:
+                    raise HTTPException(status_code=409, detail="无法核验Agent节点发现证据，未写入本次修改，请稍后重试。") from error
+                checked, _ = _agent_candidates(node_rows, datetime.now(timezone.utc))
+                candidate = next((row for row in checked
+                                  if row.get("candidate_id") == expected_candidate_id), None)
+                if (not candidate or candidate.get("state") != "available" or candidate.get("selectable") is not True
+                        or candidate.get("mode") != item["mode"] or candidate.get("kind") != item["kind"]
+                        or item["mode"] != "agent" or str(candidate.get("resource_id") or "")
+                        or not str(candidate.get("node_id") or "")):
+                    raise HTTPException(status_code=409, detail="所选发现候选证据已失效或与新建配置不符，请重新读取环境后再保存，未写入本次修改。")
+            api_key = str(item.pop("api_key", "") or "")
+            if api_key:
+                reference = secret_ref("deploy-resource", resource_id)
+                self.dependencies._v35_secret_store().set(reference, api_key)
+                item["secret_ref"] = reference
+            item.update({"id": resource_id, "created_at": self.dependencies.now_iso(), "updated_at": self.dependencies.now_iso(),
+                         "config_revision": uuid.uuid4().hex, "status": "unchecked", "targets": []})
             items = self.dependencies._load_saved_deploy_resources(); items.insert(0, item); self.dependencies._save_deploy_resources(items)
         return self.dependencies._deploy_resource_public(item)
 

@@ -291,15 +291,19 @@ def _agent_candidates(nodes: list[dict[str, Any]], now: datetime) -> tuple[list[
                     state, code, reason = "expired", "agent_report_expired", "节点能力上报已过期，请重新上报后再选择"
                 elif not _iso(rknn.get("version")).strip():
                     state, code, reason = "not_checked", "sdk_version_missing", "节点未上报 SDK 版本，不能确认可执行工具链"
-            identity = {"node_id": node_id, "kind": "rockchip", "python": _iso(runtime.get("python_path"))}
+            rockchip_environment_id = _environment_ref(
+                "agent_env_", node_id, runtime.get("environment_id"), runtime.get("python_path"), "rockchip")
+            identity = {"node_id": node_id, "kind": "rockchip", "python": _iso(runtime.get("python_path")),
+                        "environment_id": rockchip_environment_id}
             identity["observation"] = {"state": state, "reason_code": code,
                 "sdk_version": _iso(rknn.get("version")), "chip_capabilities": chips,
                 "observed_at": reported_at, "targets": ["rockchip"] if supported else [],
-                "authorization": sorted(str(value) for value in effective)}
+                "authorization": sorted(str(value) for value in effective),
+                "environment_id": rockchip_environment_id}
             items.append({
                 "candidate_id": _candidate_id("agent", identity), "source": "agent", "mode": "agent",
                 "kind": "rockchip", "resource_id": "", "node_id": node_id,
-                "environment_id": _environment_ref("agent_env_", node_id, runtime.get("environment_id"), runtime.get("python_path"), "rockchip"),
+                "environment_id": rockchip_environment_id,
                 "display_name": str(node.get("display_name") or node_id),
                 "sdk_version": _iso(rknn.get("version")), "targets": ["rockchip"] if supported else [],
                 "chip_capabilities": chips, "state": state, "reason_code": code, "reason": reason,
@@ -312,14 +316,18 @@ def _agent_candidates(nodes: list[dict[str, Any]], now: datetime) -> tuple[list[
                     onnx_state, onnx_code, onnx_reason = "not_checked", "agent_report_time_missing", "节点上报时间缺失或无效，不能确认证据仍然有效"
                 elif report_age >= TTL_SECONDS:
                     onnx_state, onnx_code, onnx_reason = "expired", "agent_report_expired", "节点能力上报已过期，请重新上报后再选择"
-                identity_onnx = {**identity, "kind": "onnx", "capability": "conversion"}
+                onnx_environment_id = _environment_ref(
+                    "agent_env_", node_id, runtime.get("environment_id"), runtime.get("python_path"), "onnx")
+                identity_onnx = {**identity, "kind": "onnx", "capability": "conversion",
+                                 "environment_id": onnx_environment_id}
                 identity_onnx["observation"] = {"state": onnx_state, "reason_code": onnx_code,
                     "observed_at": reported_at, "targets": ["onnx"],
-                    "authorization": sorted(str(value) for value in effective)}
+                    "authorization": sorted(str(value) for value in effective),
+                    "environment_id": onnx_environment_id}
                 items.append({
                     "candidate_id": _candidate_id("agent", identity_onnx), "source": "agent", "mode": "agent",
                     "kind": "onnx", "resource_id": "", "node_id": node_id,
-                    "environment_id": _environment_ref("agent_env_", node_id, runtime.get("environment_id"), runtime.get("python_path"), "onnx"),
+                    "environment_id": onnx_environment_id,
                     "display_name": str(node.get("display_name") or node_id), "sdk_version": "",
                     "targets": ["onnx"], "chip_capabilities": [], "state": onnx_state,
                     "reason_code": onnx_code, "reason": onnx_reason,

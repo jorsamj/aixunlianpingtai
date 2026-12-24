@@ -55,6 +55,26 @@ def _setup_resources(tmp_path,monkeypatch):
     return file,original,now
 
 
+def _post_agent_nodes(count=1,*,environment='env-a',checked_at=None,online=True,authorized=True):
+    stamp=checked_at or datetime.now(timezone.utc).isoformat()
+    return [{'node_id':f'post-node-{index}','display_name':f'新建节点{index}','connection_mode':'agent',
+        'online':online,'effective_capabilities':['conversion.rknn'] if authorized else [],
+        'last_heartbeat_at':stamp,'runtime':{'environment_id':environment,'rknn_toolkit2':{
+            'available':True,'version':'2.3.2','checked_at':stamp,'supported_chips':['rk3588'],
+            'chip_capabilities':{'rk3588':{'precisions':['fp16']}}}}} for index in range(count)]
+
+
+def _install_agent_write_counter(api,monkeypatch):
+    class CountingStore(MemorySecretStore):
+        def __init__(self):super().__init__();self.set_calls=0
+        def set(self,reference,value):self.set_calls+=1;super().set(reference,value)
+    secrets=CountingStore();monkeypatch.setattr(api,'MODEL_SECRET_STORE',secrets)
+    saves=[];original_save=api._save_deploy_resources
+    def counting_save(items):saves.append(len(items));return original_save(items)
+    monkeypatch.setattr(api,'_save_deploy_resources',counting_save)
+    return secrets,saves
+
+
 def test_discovery_is_read_only_and_maps_sources_without_leaking_legacy_keys(client,monkeypatch,tmp_path):
     file,original,now=_setup_resources(tmp_path,monkeypatch)
     before=file.stat().st_mtime_ns
@@ -639,6 +659,95 @@ def test_v39_create_with_discovery_candidate_revalidates_before_writing(client,m
                             json={**payload,'name':'不应写入的Agent资源'})
     assert unavailable.status_code==409 and '无法核验Agent节点发现证据' in unavailable.json()['detail']
     assert file.read_bytes()==before
+
+
+def test_v39_create_candidate_is_bound_to_agent_environment_and_rechecked(client,monkeypatch,tmp_path):
+    file,_,_=_setup_resources(tmp_path,monkeypatch)
+    from platform_core import conversion_management_service as management_service
+    stamp=datetime.now(timezone.utc).isoformat()
+    nodes=_post_agent_nodes(checked_at=stamp)
+    class ServiceNodes:
+        def __init__(self,_repository):pass
+        def list_public(self):return json.loads(json.dumps(nodes))
+    monkeypatch.setattr(management_service,'ServiceNodeRepository',ServiceNodes)
+    monkeypatch.setattr(api,'ServiceNodeRepository',ServiceNodes)
+    secrets,saves=_install_agent_write_counter(api,monkeypatch)
+    old=client.post('/api/v66/projects/p/conversion-environment/discover',json={'mode':'agent','kind':'rockchip'}).json()['items'][0]
+    assert old['selectable'] is True and old['environment_id']
+    before=file.read_bytes();mtime=file.stat().st_mtime_ns
+    nodes[0]['runtime']['environment_id']='env-b'
+    payload={'name':'环境变化后旧候选不应新建','kind':'rockchip','mode':'agent'}
+    stale=client.post('/api/v39/deploy/resources',headers={'X-Conversion-Discovery-Candidate':old['candidate_id']},json=payload)
+    assert stale.status_code==409 and file.read_bytes()==before and file.stat().st_mtime_ns==mtime
+    assert secrets.set_calls==0 and saves==[]
+    refreshed=client.post('/api/v66/projects/p/conversion-environment/discover',json={'mode':'agent','kind':'rockchip'}).json()['items'][0]
+    assert refreshed['selectable'] is True and refreshed['environment_id']!=old['environment_id']
+    assert refreshed['candidate_id']!=old['candidate_id']
+    good=client.post('/api/v39/deploy/resources',headers={'X-Conversion-Discovery-Candidate':refreshed['candidate_id']},json=payload)
+    assert good.status_code==200 and len(json.loads(file.read_text(encoding='utf-8')))==4
+
+
+@pytest.mark.parametrize('mutation',['authorization','offline','expired','removed'])
+def test_v39_create_agent_candidate_rechecks_mutated_authority_at_lock_entry(client,monkeypatch,tmp_path,mutation):
+    file,_,_=_setup_resources(tmp_path,monkeypatch)
+    from platform_core import conversion_management_service as management_service
+    stamp=datetime.now(timezone.utc).isoformat()
+    nodes=_post_agent_nodes(checked_at=stamp)
+    class ServiceNodes:
+        def __init__(self,_repository):pass
+        def list_public(self):return json.loads(json.dumps(nodes))
+    monkeypatch.setattr(management_service,'ServiceNodeRepository',ServiceNodes)
+    monkeypatch.setattr(api,'ServiceNodeRepository',ServiceNodes)
+    candidate=client.post('/api/v66/projects/p/conversion-environment/discover',
+                          json={'mode':'agent','kind':'rockchip'}).json()['items'][0]
+    assert candidate['selectable'] is True
+    secrets,saves=_install_agent_write_counter(api,monkeypatch)
+    original_lock=api._DEPLOY_RESOURCES_WRITE_LOCK
+    class RevokeBeforeLock:
+        entered=False
+        def __enter__(self):
+            if not self.entered:
+                self.entered=True
+                if mutation=='authorization':nodes[0]['effective_capabilities']=[]
+                elif mutation=='offline':nodes[0]['online']=False
+                elif mutation=='expired':nodes[0]['runtime']['rknn_toolkit2']['checked_at']='2000-01-01T00:00:00+00:00'
+                else:nodes.clear()
+            return original_lock.__enter__()
+        def __exit__(self,*args):return original_lock.__exit__(*args)
+    monkeypatch.setattr(api,'_DEPLOY_RESOURCES_WRITE_LOCK',RevokeBeforeLock())
+    before=file.read_bytes();mtime=file.stat().st_mtime_ns
+    rejected=client.post('/api/v39/deploy/resources',
+                          headers={'X-Conversion-Discovery-Candidate':candidate['candidate_id']},
+                          json={'name':'锁入口失效不得写入','kind':'rockchip','mode':'agent'})
+    assert rejected.status_code==409 and '证据已失效' in rejected.json()['detail']
+    assert file.read_bytes()==before and file.stat().st_mtime_ns==mtime
+    assert secrets.set_calls==0 and saves==[]
+
+
+@pytest.mark.parametrize('expired',[False,True])
+def test_v39_create_agent_candidate_finds_only_candidate_beyond_first_page(client,monkeypatch,tmp_path,expired):
+    file,_,_=_setup_resources(tmp_path,monkeypatch)
+    from platform_core import conversion_management_service as management_service
+    stamp=datetime.now(timezone.utc).isoformat()
+    nodes=_post_agent_nodes(201,checked_at=stamp)
+    class ServiceNodes:
+        def __init__(self,_repository):pass
+        def list_public(self):return json.loads(json.dumps(nodes))
+    monkeypatch.setattr(management_service,'ServiceNodeRepository',ServiceNodes)
+    monkeypatch.setattr(api,'ServiceNodeRepository',ServiceNodes)
+    page=client.post('/api/v66/projects/p/conversion-environment/discover',
+                     json={'mode':'agent','kind':'rockchip','limit':1,'offset':200}).json()
+    assert page['matched']==201 and len(page['items'])==1
+    candidate=page['items'][0];assert candidate['selectable'] is True and candidate['node_id']=='post-node-200'
+    if expired:nodes[200]['runtime']['rknn_toolkit2']['checked_at']='2000-01-01T00:00:00+00:00'
+    before=file.read_bytes()
+    response=client.post('/api/v39/deploy/resources',
+                         headers={'X-Conversion-Discovery-Candidate':candidate['candidate_id']},
+                         json={'name':'第201节点候选新建','kind':'rockchip','mode':'agent'})
+    if expired:
+        assert response.status_code==409 and file.read_bytes()==before
+    else:
+        assert response.status_code==200 and len(json.loads(file.read_text(encoding='utf-8')))==4
 
 
 def test_discovery_filters_by_reported_sdk_version(client,monkeypatch,tmp_path):
