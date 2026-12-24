@@ -15013,6 +15013,7 @@ def _read_only_remote_conversion_metadata(row):
 
 app.include_router(create_conversion_environment_discovery_router(
     lambda: DEPLOY_RESOURCES_FILE, _read_only_conversion_discovery_nodes, _read_only_remote_conversion_metadata,
+    lambda project_id: _authorize_business_file_project(project_id),
 ))
 
 

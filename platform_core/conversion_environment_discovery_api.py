@@ -5,12 +5,15 @@ from .conversion_environment_discovery import (
 )
 
 
-def create_conversion_environment_discovery_router(resources_file_provider, nodes_provider, remote_metadata_provider=None) -> APIRouter:
+def create_conversion_environment_discovery_router(resources_file_provider, nodes_provider, remote_metadata_provider=None,
+                                                   project_authorizer=None) -> APIRouter:
     router = APIRouter(tags=["conversion-environment-discovery"])
 
     @router.post("/api/v66/projects/{project_id}/conversion-environment/discover")
     def discover(project_id: str, payload: ConversionEnvironmentDiscoveryReq = Body(default=ConversionEnvironmentDiscoveryReq())):
         """Read-only candidate query; this endpoint has no save/detect/convert operation."""
+        if callable(project_authorizer):
+            project_authorizer(project_id)
         resources_file = resources_file_provider() if callable(resources_file_provider) else resources_file_provider
         needs_nodes = (payload.source in {"agent", "agent_registry"} if payload.source
                        else payload.mode in (None, "agent") and not payload.resource_id)

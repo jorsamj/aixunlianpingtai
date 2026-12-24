@@ -548,3 +548,9 @@ def test_discovery_single_source_retry_does_not_touch_other_sources(tmp_path,mon
     assert any(item['evidence_source']=='host_runtime_metadata' for item in local_without_snapshot['items'])
     assert not any(f['source']=='resources' for f in local_without_snapshot['failures'])
     assert local_without_snapshot['scope']['resources_snapshot']=='not_requested'
+
+
+def test_v66_discovery_applies_existing_project_authorization_before_read(client):
+    denied=client.post('/api/v66/projects/bad.project/conversion-environment/discover',json={})
+    assert denied.status_code==404
+    assert '无权访问' in denied.json()['detail']
