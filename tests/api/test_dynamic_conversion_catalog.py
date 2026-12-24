@@ -650,6 +650,26 @@ def test_old_remote_rknn_health_without_capability_fields_is_not_claimed_ready(m
     assert '未上报' in result['message'] and '芯片' in result['message']
 
 
+def test_remote_rknn_failed_or_missing_address_probe_clears_prior_capabilities(monkeypatch):
+    import requests
+    prior={'id':'rk-prior','name':'曾可用远程 RKNN','kind':'rockchip','mode':'remote',
+           'base_url':'http://prior.invalid:8030','api_key':'fixture-key','status':'ready',
+           'targets':['rockchip'],'supported_chips':['rk3588'],'supported_precisions':['fp16','int8'],
+           'version':'2.3.1','remote_health':{'version':'old-server'}}
+    def fail_get(*args,**kwargs):
+        raise RuntimeError('isolated connection refused')
+    monkeypatch.setattr(requests,'get',fail_get)
+    failed=api._detect_remote_deploy_resource(prior)
+    assert failed['status']=='missing' and failed['targets']==[]
+    assert failed['supported_chips']==[] and failed['supported_precisions']==[]
+    assert failed.get('version')=='' and 'remote_health' not in failed
+    assert 'isolated connection refused' in failed['message']
+    missing=api._detect_remote_deploy_resource({**prior,'base_url':''})
+    assert missing['status']=='missing' and missing['targets']==[]
+    assert missing['supported_chips']==[] and missing['supported_precisions']==[]
+    assert missing.get('version')==''
+
+
 def test_local_bulk_probe_does_not_resurrect_concurrently_edited_resource(tmp_path, monkeypatch):
     import threading
     from concurrent.futures import ThreadPoolExecutor

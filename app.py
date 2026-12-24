@@ -13814,7 +13814,8 @@ def _detect_remote_deploy_resource(item: Dict[str, Any]) -> Dict[str, Any]:
         item.update(targets=[], supported_chips=[], supported_precisions=[])
     item.pop("remote_health", None)
     if not base:
-        item.update(status="missing", targets=[], message="未填写远程服务地址", last_checked_at=now_iso())
+        item.update(status="missing", targets=[], supported_chips=[], supported_precisions=[], version="",
+                    message="未填写远程服务地址", last_checked_at=now_iso())
         return item
     try:
         r = requests.get(base + "/api/deploy/health", headers={"X-API-Key": str(item.get("api_key") or "")}, timeout=12)
@@ -13861,7 +13862,8 @@ def _detect_remote_deploy_resource(item: Dict[str, Any]) -> Dict[str, Any]:
             else:
                 item["message"] = "远程 RKNN 资源可用：" + " / ".join(chip.upper() for chip in item["supported_chips"]) + " · " + "/".join(item["supported_precisions"])
     except Exception as e:
-        item.update(status="missing", targets=[], supported_chips=[], message=f"远程资源不可用：{e}", last_checked_at=now_iso())
+        item.update(status="missing", targets=[], supported_chips=[], supported_precisions=[], version="",
+                    message=f"远程资源不可用：{e}", last_checked_at=now_iso())
     return item
 
 
