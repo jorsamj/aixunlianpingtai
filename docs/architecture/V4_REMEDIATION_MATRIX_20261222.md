@@ -31,6 +31,7 @@
 - **宿主元数据失败隔离（`323e94af8`）— LOCALLY_VERIFIED**：host_runtime_unreadable failure，保留其它成功候选与文件未写；API5 passed0.48s。
 - **远程轻量发现协议首片（`ce584abc8`）— LOCALLY_VERIFIED**：remote server新增GET /api/deploy/discovery仅运行进程元数据/包版本，无SDK import/subprocess/detect_tools/写，空能力待检测、不泄密钥；unit2 passed0.16s。**平台v66尚未live读取此端点/前端未接**。
 - **v66 live远程元数据（`9d34e6de0`）— 后端LOCALLY_VERIFIED**：live_remote显式开启、仅secret_ref已登记远程服务端读、timeout/禁重定向/64K限制/身份校验，追加not_checked不可选元数据候选，失败保留缓存候选；8 passed0.87s。未前端开关/真实远程。
+- **Vue live远程显式开关（`1ff87ab40`）— LOCALLY_VERIFIED**：默认关闭不发远程live；勾选才query live_remote true，变更清旧结果/取消；Chrome1 passed4.4s（`next127-conversion-discovery-live2`）。未旧版live/真实远程。
 
 ## 2026-12-24 接续批次（基于 127ce6369，42.24.614）
 
