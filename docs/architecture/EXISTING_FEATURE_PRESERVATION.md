@@ -9,6 +9,7 @@
 - **发现差异（A路径指纹）**：`environment_fingerprint`原只监视python_path/tool_root/env_script，实际用户配置的ultralytics_python/paddledet_dir/paddle2onnx_path/trtexec_path/atc_path文件变化不影响周六有效快照，旧观测可继续available。现8个本机配置路径均参与文件和configuration key哈希，文件内容/状态变化即使未改资源记录也expired/local_environment_changed；只改显示名/备注仍保留原探测和合格证据、并发探测编辑fence不变。提交`df280c484`。未处理镜像/解释器入口/代理身份，未改远程/Agent能力或旧版渲染。
 - **发现差异（旧版卡与检测busy）**：旧static资源卡仅按status标绿/可用，expired/checking/failed、available与unchecked冲突可误导；检测按钮无自身busy、toast仅status。现旧卡canonical状态与Vue同口径，只ready+available绿/可用，冲突→待核验，其他状态/服务错误原因可见；检测按钮aria-busy、disabled、检测中、finally恢复，按canonical结果toast。无detection旧记录保留兼容，原编辑/删除/检测端点/旧模板路径未改。提交`f88deab63`，Node VM真实函数2 passed；未跑旧版完整浏览器/筛选/三位置统一发现。
 - **发现差异（远程RKNN能力读取）**：首次隔离核对显示远端detect_tools已有RKNN probe supported_chips，但health未返回、平台只读顶层导致ready空chips；SDK version被server version覆盖；旧响应缺能力仍ready。现health新增顶层芯片/精度，平台兼容既有响应的多种嵌套形状和SDK版本，required能力缺失→missing/清楚未上报，不将其用于转换选择。原health路径/ping/convert/secret未改，未执行真实远程转换。提交`e971b5d22`（测试隔离修正`90bfe9e17`），定向5 passed；未实现新读取协议/远程寒武纪执行。
+- **发现差异（Agent节点池展示）**：后端对每个在线已授权节点分别返回自己的RKNN芯片/精度，环境页却只拼节点名；创建页只按汇总芯片放行，可能把甲支持A、乙支持B误解为任一组合且不告知候选节点。现环境卡逐节点展示自己芯片/精度，明确平台调度不锁单机；创建页按所选chip过滤node级证据，列合格候选节点，汇总与节点矛盾/缺node证据→待核验禁用。原调度安全核心、节点授权/心跳过滤和节点池不锁单机合同未改。提交`3065085f1`，Chrome4 passed12.6s；未真实Agent/远程执行。
 - **尚未核实**：A剩余“候选/检测证据随地址/环境/SDK/项目变化失效与迟到响应丢弃”、旧版整页Chrome、B检测状态/统计/筛选一致、C七处顶栏按钮区域、三角色统一发现及寒武纪集成/实机；不得据本子项报新增能力完成。
 
 ## 2026-12-24 接续批次（基于 127ce6369，保持42.24.614）
