@@ -5,7 +5,7 @@ import pytest
 import app as api
 from platform_core.conversion_resource_detection import resource_configuration_key, environment_fingerprint
 from platform_core.conversion_environment_discovery import (
-    ConversionEnvironmentDiscoveryReq, _agent_candidates, discover_conversion_environments,
+    ConversionEnvironmentDiscoveryReq, _agent_candidates, _from_resource, discover_conversion_environments,
 )
 
 
@@ -134,7 +134,7 @@ def test_redaction_never_corrupts_structural_enums_when_legacy_key_looks_like_en
     file=tmp_path/'deploy_resources.json'
     local={'id':'local-short-key','name':'短旧密钥资源','kind':'rockchip','mode':'local','status':'ready',
            'targets':['rockchip'],'supported_chips':['rk3588'],'supported_precisions':['fp16'],
-           'last_checked_at':datetime.now(timezone.utc).isoformat(),'config_revision':'r1',
+           'version':'2.3.2','last_checked_at':datetime.now(timezone.utc).isoformat(),'config_revision':'r1',
            'api_key':'available','message':'old failed request with available credential'}
     local['detection_config_key']=resource_configuration_key(local)
     local['detection_environment_fingerprint']=environment_fingerprint(local)
@@ -327,3 +327,27 @@ def test_agent_candidates_use_reported_precision_per_chip_and_expire_old_reports
             'chip_capabilities':{'rk3588':{'precisions':['int8']},'rk3576':{'precisions':['fp16','int8']}}}}}],now)
     caps={cap['chip']:cap['precisions'] for cap in matrix[0]['chip_capabilities']}
     assert caps=={'rk3588':['int8'],'rk3576':['fp16','int8']}
+
+
+def test_resource_discovery_state_matches_authoritative_time_error_and_capability_evidence():
+    now=datetime.now(timezone.utc)
+    def row(**changes):
+        base={'id':'local-evidence','kind':'rockchip','mode':'local','status':'ready','targets':['rockchip'],
+              'supported_chips':['rk3588'],'supported_precisions':['fp16'],'version':'2.3.2',
+              'last_checked_at':now.isoformat(),'config_revision':'r1'}
+        base.update(changes);base['detection_config_key']=resource_configuration_key(base)
+        base['detection_environment_fingerprint']=environment_fingerprint(base)
+        return base
+    assert _from_resource(row(),now)['state']=='available'
+    invalid=_from_resource(row(last_checked_at='invalid-time'),now)
+    assert invalid['state']=='not_checked' and invalid['reason_code']=='checked_time_invalid'
+    failed=_from_resource(row(detection_error='isolated SDK probe failed'),now)
+    assert failed['state']=='failed' and failed['reason_code']=='detection_failed' and 'isolated SDK probe failed' in failed['reason']
+    missing_chips=_from_resource(row(supported_chips=[]),now)
+    assert missing_chips['state']=='not_checked' and missing_chips['reason_code']=='capability_evidence_incomplete'
+    missing_version=_from_resource(row(version=''),now)
+    assert missing_version['state']=='not_checked' and missing_version['reason_code']=='capability_evidence_incomplete'
+    ascend=_from_resource(row(kind='ascend',targets=['ascend'],detected_soc_versions=['Ascend310P3'],
+                              supported_chips=[],supported_precisions=[],version='7.0'),now)
+    assert ascend['state']=='available'
+    assert [(cap['chip'],cap['precisions']) for cap in ascend['chip_capabilities']]==[('Ascend310P3',['fp16','fp32'])]

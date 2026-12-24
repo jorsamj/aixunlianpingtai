@@ -18,7 +18,8 @@ from typing import Any, Callable, Literal
 from pydantic import BaseModel, Field
 
 from .conversion_resource_detection import (
-    TTL_SECONDS, environment_fingerprint, resource_configuration_key,
+    DETECTION_LEASE_SECONDS, TTL_SECONDS, detection_owner_alive,
+    environment_fingerprint, resource_configuration_key,
 )
 
 
@@ -65,20 +66,30 @@ def _environment_ref(prefix: str, *parts: Any) -> str:
 def _resource_state(row: dict[str, Any], now: datetime) -> tuple[str, str, str]:
     checked = _iso(row.get("last_checked_at") or (row.get("detection") or {}).get("checked_at"))
     age = _age_seconds(checked, now)
-    if not checked:
-        return "not_checked", "not_checked", "尚未完成环境检测"
+    run = row.get("detection_run") if isinstance(row.get("detection_run"), dict) else {}
+    run_age = _age_seconds(run.get("started_at"), now)
+    active = (run.get("state") == "checking"
+              and run.get("config_key") == resource_configuration_key(row)
+              and run_age is not None and run_age < DETECTION_LEASE_SECONDS
+              and detection_owner_alive(run))
     expected = str(row.get("detection_config_key") or "")
     if expected and expected != resource_configuration_key(row):
         return "not_checked", "configuration_changed", "资源配置已变更，旧检测证据无效"
+    if active:
+        return "checking", "detection_in_progress", "检测进行中，尚未形成可用证据"
+    if str(row.get("detection_error") or "").strip():
+        return "failed", "detection_failed", str(row.get("detection_error") or "")[:500]
     saved_fingerprint = str(row.get("detection_environment_fingerprint") or "")
     if saved_fingerprint and saved_fingerprint != environment_fingerprint(row):
         return "expired", "environment_changed", "本机执行环境已变更，旧检测证据已过期"
-    run = row.get("detection_run")
-    if isinstance(run, dict) and str(run.get("state") or "") == "checking":
-        return "checking", "detection_in_progress", "检测进行中，尚未形成可用证据"
     if age is not None and age >= TTL_SECONDS:
         return "expired", "review_due", "检测证据已过期，请重新检测"
-    if str(row.get("status") or "") in {"ready", "available"}:
+    if run.get("state") == "checking":
+        return "expired", "interrupted_detection", "上次检测未正常完成，旧证据只能待核验"
+    if age is None:
+        return "not_checked", ("checked_time_invalid" if checked else "not_checked"), (
+            "检测时间缺失或无效，不能确认证据有效" if checked else "尚未完成环境检测")
+    if str(row.get("status") or "") == "ready":
         return "available", "", _iso(row.get("message") or "已读取到可用环境证据")
     return "unavailable", "not_available", _iso(row.get("message") or "当前检测未确认可运行环境")
 
@@ -89,17 +100,39 @@ def _from_resource(row: dict[str, Any], now: datetime) -> dict[str, Any]:
     resource_id = str(row.get("id") or "")
     if mode not in {"local", "remote"} or not resource_id:
         raise ValueError("资源身份或模式不支持只读候选映射")
-    thresholds = list(row.get("supported_precisions") or [])
+    thresholds = [str(p).lower() for p in (row.get("supported_precisions") or []) if str(p).strip()]
     capabilities: list[dict[str, Any]] = []
     if kind == "sophon":
         probe = row.get("sophon_probe") or {}
         matrix = probe.get("chip_capabilities") or {}
         for chip, item in matrix.items():
             capabilities.append(_capability(chip, list(item.get("precisions") or []), "sdk_probe"))
+    elif kind == "ascend":
+        remote = row.get("remote_health") if isinstance(row.get("remote_health"), dict) else {}
+        remote_tools = remote.get("tools") if isinstance(remote.get("tools"), dict) else {}
+        chips = (row.get("detected_soc_versions") or remote_tools.get("soc_versions")
+                 or remote.get("soc_versions") or [])
+        policy = sorted(set(thresholds) & {"fp16", "fp32"}) if thresholds else ["fp16", "fp32"]
+        for chip in chips:
+            capabilities.append(_capability(chip, policy, "detected_soc_or_remote_health"))
     else:
+        if kind == "rockchip":
+            thresholds = sorted(set(thresholds) & {"fp16", "int8"})
         for chip in (row.get("supported_chips") or []):
             capabilities.append(_capability(chip, thresholds, "sdk_probe" if mode == "local" else "remote_health"))
     state, code, message = _resource_state(row, now)
+    if state == "available":
+        version = _iso(row.get("version")).strip()
+        if kind == "rockchip":
+            complete = bool(capabilities) and any(cap["precisions"] for cap in capabilities) and bool(version)
+        elif kind == "sophon":
+            complete = bool(capabilities) and any(cap["precisions"] for cap in capabilities) and bool(version)
+        elif kind == "ascend":
+            complete = bool(capabilities)
+        else:
+            complete = True
+        if not complete:
+            state, code, message = "not_checked", "capability_evidence_incomplete", "检测标记就绪但缺少 SDK 版本、目标芯片或精度证据，待核验"
     observed_at = _iso(row.get("last_checked_at"))
     checked = observed_at or ""
     expires_at = ""
