@@ -26,6 +26,10 @@ def create_conversion_environment_discovery_router(resources_file_provider, node
         result = discover_conversion_environments(project_id, payload, resources_file=resources_file,
                                                   node_rows=node_rows, remote_metadata_provider=remote_metadata_provider)
         if node_failure is not None:
+            result["scope"]["agent_registry"] = "unavailable"
+        elif not needs_nodes:
+            result["scope"]["agent_registry"] = "not_requested"
+        if node_failure is not None:
             result["failures"].insert(0, node_failure)
         return result
 

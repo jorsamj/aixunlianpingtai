@@ -52,6 +52,7 @@ export interface ConversionDiscoveryResult {
   failures: {source?: string; resource_id?: string; node_id?: string; code?: string; message?: string}[];
   target_notices: {template_id:string;name:string;state:'unavailable';reason_code:string;reason:string}[];
   counts: Record<string, number>;
+  scope?: {resources_snapshot:string;agent_registry:string;local_runtime:string;configured_python:string;live_remote:string};
 }
 
 // This endpoint is a read-only candidate query. It never saves resources,
@@ -107,7 +108,12 @@ export async function discoverConversionEnvironments(
        }))||
      !Array.isArray(value.target_notices)||!value.target_notices.every(notice=>notice&&typeof notice==='object'&&
        typeof notice.template_id==='string'&&typeof notice.name==='string'&&notice.state==='unavailable'&&
-       typeof notice.reason_code==='string'&&typeof notice.reason==='string'))
+       typeof notice.reason_code==='string'&&typeof notice.reason==='string')||
+     (value.scope!==undefined&&(!value.scope||typeof value.scope!=='object'||
+       ['resources_snapshot','agent_registry','local_runtime','configured_python','live_remote'].some(key=>{
+         const state=value.scope![key as keyof NonNullable<typeof value.scope>];
+         return typeof state!=='string'||!['read','not_requested','unavailable','not_configured','no_target'].includes(state);
+       }))))
     throw new Error('转换环境发现响应身份或格式无效');
   return value;
 }

@@ -460,13 +460,17 @@ def discover_conversion_environments(
     current = now or datetime.now(timezone.utc)
     failures: list[dict[str, Any]] = []
     candidates: list[dict[str, Any]] = []
+    snapshot_state = "read"
+    live_attempted = False
     try:
         raw = json.loads(resources_file.read_text(encoding="utf-8")) if resources_file.exists() else []
     except (OSError, ValueError) as error:
+        snapshot_state = "unavailable"
         failures.append({"source": "resources", "code": "resource_snapshot_unreadable",
                          "message": f"资源快照不可读或格式损坏，未尝试修复：{type(error).__name__}"})
         raw = []
     if not isinstance(raw, list):
+        snapshot_state = "unavailable"
         failures.append({"source": "resource_file", "code": "invalid_snapshot", "message": "资源快照格式无效"})
         raw = []
     for row in raw:
@@ -482,6 +486,7 @@ def discover_conversion_environments(
                 candidates.append(candidate)
             if remote_metadata_provider is not None and _may_probe_remote_live(row, query):
                 try:
+                    live_attempted = True
                     metadata = remote_metadata_provider(row)
                     live = _remote_runtime_candidate(row, metadata, current)
                     if _matches(live, query):
@@ -510,6 +515,10 @@ def discover_conversion_environments(
                              "message": f"授权解释器静态元数据读取失败，其他来源候选保留：{type(error).__name__}"})
     matched = [item for item in candidates if _matches(item, query)]
     page_items = matched[query.offset:query.offset + query.limit]
+    resource_requested = not query.source or query.source in {"resources", "resource_file"}
+    agent_requested = not query.source or query.source in {"agent", "agent_registry"}
+    local_requested = not query.source or query.source == "local_runtime"
+    configured = bool(str(os.environ.get("MC_CONVERSION_PYTHON_EXECUTABLES") or "").strip())
     result = {
         "ok": True, "project_id": project_id, "read_only": True, "observed_at": current.isoformat(),
         "query": query.model_dump(), "total": len(candidates), "matched": len(matched),
@@ -522,6 +531,13 @@ def discover_conversion_environments(
              "reason": "该平台模板尚未适配转换执行；当前没有由其生成可执行候选，未进行真实探测或转换"}
             for template in CONVERSION_TEMPLATES if not template.get("implemented")
         ],
+        "scope": {
+            "resources_snapshot": snapshot_state if resource_requested else "not_requested",
+            "agent_registry": "read" if agent_requested else "not_requested",
+            "local_runtime": "read" if local_requested else "not_requested",
+            "configured_python": ("read" if configured else "not_configured") if local_requested else "not_requested",
+            "live_remote": ("read" if live_attempted else "no_target") if query.live_remote and (not query.source or query.source == "remote_runtime") else "not_requested",
+        },
         "counts": {state: sum(1 for item in page_items if item["state"] == state)
                    for state in ("available", "checking", "not_checked", "expired", "unavailable")},
     }

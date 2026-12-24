@@ -45,6 +45,7 @@ const discoveryFresh=computed(()=>Boolean(discovery.value)&&!reads.busy.discover
   ...(discoveryLiveRemote.value?{live_remote:true}:{}),...(discoveryOffset.value?{offset:discoveryOffset.value}:{})}));
 const discoveryStateLabels:Record<string,string>={available:'有可用证据',checking:'检测中',not_checked:'待检测/未上报',expired:'证据已过期',unavailable:'不可用'};
 const discoveryStateLabel=(state:string)=>discoveryStateLabels[state]||'待核验';
+const discoveryScopeLabel=(state:string)=>(({read:'已读取',not_requested:'本次未请求',unavailable:'读取失败',not_configured:'未配置授权清单',no_target:'已请求但无可读对象'}[state]||'待核验'));
 const notice=ref('');
 const actionError=ref('');
 const kinds:Record<string,string>={sophon:'算能 TPU-MLIR',ascend:'华为 CANN / ATC',rockchip:'瑞芯微 RKNN-Toolkit2',
@@ -301,6 +302,7 @@ watch(()=>props.projectId,()=>{
       <div v-if="discovery.target_notices.length" class="environment-note" role="note">
        <p v-for="notice in discovery.target_notices" :key="notice.template_id">{{ notice.name }} · 尚未适配转换执行；未进行真实探测或转换。</p>
       </div>
+      <p v-if="discovery.scope" class="environment-note" role="status">读取范围：资源快照{{ discoveryScopeLabel(discovery.scope.resources_snapshot) }} · Agent注册表{{ discoveryScopeLabel(discovery.scope.agent_registry) }} · 当前宿主{{ discoveryScopeLabel(discovery.scope.local_runtime) }} · 授权解释器清单{{ discoveryScopeLabel(discovery.scope.configured_python) }} · 远程元数据{{ discoveryScopeLabel(discovery.scope.live_remote) }}</p>
       <p v-if="discovery.page" role="status">当前页显示 {{ discovery.page.returned }} 条（偏移 {{ discovery.page.offset }}，每页 {{ discovery.page.limit }}）</p>
       <div class="environment-discovery-query">
        <el-button :disabled="!discoveryFresh||discovery.page.offset===0" @click="changeDiscoveryPage(discovery.page.offset-discovery.page.limit)">上一页</el-button>
