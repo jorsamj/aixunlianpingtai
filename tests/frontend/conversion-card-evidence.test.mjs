@@ -79,6 +79,8 @@ test('legacy read environment action is read-only, keeps partial results and res
  assert.equal(request.options.method,'POST');assert.equal(request.options.body,'{}');
  assert.match(out.html,/只读发现匹配 2 \/ 共 3/);
  assert.match(out.html,/隔离候选/);assert.match(out.html,/有 1 项读取不完整/);
+ assert.match(out.html,/瑞芯微 RKNN/);assert.match(out.html,/本机已登记检测/);
+ assert.match(out.html,/title="local_cached_observation"/);
  assert.match(out.html,/未登记资源.*未保存密钥/);
  assert.match(out.html,/读取范围：资源快照已读取.*授权解释器清单未配置授权清单.*容器清单未配置授权清单.*远程元数据本次未请求/);
  assert.match(out.html,/编辑已登记资源/);assert.match(out.html,/editDeployResource\('local-rk'\)/);

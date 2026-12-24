@@ -127,6 +127,11 @@ test('conversion environment reads unified candidates without save/detect side e
  await expect(panel).toContainText('本机RKNN');
  await expect(panel).toContainText('节点甲');
  await expect(panel).toContainText('有可用证据');
+ await expect(panel).toContainText('瑞芯微 RKNN');
+ await expect(panel).toContainText('本机已登记检测');
+ await expect(panel.locator('.environment-discovery-list [title="local_cached_observation"]')).toHaveCount(1);
+ await expect(panel.locator('.environment-discovery-list [title="2026-12-24T04:50:00Z"]')).toHaveCount(1);
+ await expect(panel.getByLabel('来源重试恢复的候选').locator('[title="local_cached_observation"]')).toHaveCount(1);
  await expect(panel).toContainText('不登记资源、不触发 SDK 检测、不保存密钥');
  await expect(panel.locator('.environment-discovery-list').getByRole('button',{name:'编辑已登记资源',exact:true})).toHaveCount(1);
  await expect(panel.getByLabel('来源重试恢复的候选').getByRole('button',{name:'编辑已登记资源',exact:true})).toHaveCount(1);

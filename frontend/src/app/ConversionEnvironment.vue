@@ -61,6 +61,11 @@ function resetDiscoveryFilters(){
 }
 const discoveryStateLabels:Record<string,string>={available:'有可用证据',checking:'检测中',not_checked:'待检测/未上报',expired:'证据已过期',unavailable:'不可用'};
 const discoveryStateLabel=(state:string)=>discoveryStateLabels[state]||'待核验';
+const discoveryToolLabels:Record<string,string>={rockchip:'瑞芯微 RKNN',sophon:'算能 Sophon',ascend:'Ascend CANN',onnx:'ONNX',tensorrt:'TensorRT',ultralytics:'Ultralytics',paddle:'PaddleDetection',paddle_inference:'Paddle Inference',python:'Python 环境',container:'容器环境'};
+const discoveryEvidenceLabels:Record<string,string>={local_cached_observation:'本机已登记检测',registered_remote_response:'远程已登记响应',host_runtime_metadata:'当前宿主运行元数据',configured_python_metadata:'运维授权解释器清单',configured_container_manifest:'运维容器轻量清单',remote_runtime_metadata:'远端只读元数据',agent_report:'Agent 节点上报',sdk_probe:'SDK 检测',remote_health:'远程健康响应',detected_soc_or_remote_health:'SoC/远程健康'};
+const discoveryToolLabel=(kind:string)=>discoveryToolLabels[kind.toLowerCase()]||'其它工具链';
+const discoveryEvidenceLabel=(source:string)=>discoveryEvidenceLabels[source]||'其它证据来源';
+function discoveryLocalTime(value:string){if(!value)return '未记录';const date=new Date(value);return Number.isFinite(date.getTime())?date.toLocaleString('zh-CN',{hour12:false}):'时间无法解析';}
 const discoveryScopeLabel=(state:string)=>(({read:'已读取',not_requested:'本次未请求',unavailable:'读取失败',not_configured:'未配置授权清单',no_target:'已请求但无可读对象'}[state]||'待核验'));
 const notice=ref('');
 const actionError=ref('');
@@ -325,7 +330,7 @@ watch(()=>props.projectId,()=>{
      </div>
      <el-alert v-if="reads.errors.discovery" :title="reads.errors.discovery" type="error" :closable="false"/>
      <template v-if="discovery">
-      <p role="status">只读发现匹配 {{ discovery.matched }} / 共 {{ discovery.total }} 个环境候选，读取时间 {{ discovery.observed_at }}</p>
+      <p role="status">只读发现匹配 {{ discovery.matched }} / 共 {{ discovery.total }} 个环境候选，读取时间 <span :title="discovery.observed_at">{{ discoveryLocalTime(discovery.observed_at) }}</span></p>
       <div v-if="discovery.target_notices.length" class="environment-note" role="note">
        <p v-for="notice in discovery.target_notices" :key="notice.template_id">{{ notice.name }} · 尚未适配转换执行；未进行真实探测或转换。</p>
       </div>
@@ -335,7 +340,7 @@ watch(()=>props.projectId,()=>{
        <el-button :disabled="!discoveryFresh||discovery.page.offset===0" @click="changeDiscoveryPage(discovery.page.offset-discovery.page.limit)">上一页</el-button>
        <el-button :disabled="!discoveryFresh||!discovery.page.has_more" @click="changeDiscoveryPage(discovery.page.offset+discovery.page.returned)">下一页</el-button>
       </div>
-      <p v-if="!discoveryFresh" class="environment-stale" role="status">上次成功读取（{{ discovery.observed_at }}）已失效：当前条件或读取结果不可用于编辑或保存；请重新读取。</p>
+      <p v-if="!discoveryFresh" class="environment-stale" role="status">上次成功读取（<span :title="discovery.observed_at">{{ discoveryLocalTime(discovery.observed_at) }}</span>）已失效：当前条件或读取结果不可用于编辑或保存；请重新读取。</p>
       <el-alert v-if="discoveryFresh&&discovery.failures.length" :title="`有 ${discovery.failures.length} 项读取不完整；其余候选仍可使用，未自动重试。`" type="warning" :closable="false"/>
       <ul v-if="discoveryFresh&&discovery.failures.length" class="environment-discovery-failures">
        <li v-for="(failure,index) in discovery.failures" :key="discoveryFailureKey(failure,index)">
@@ -348,8 +353,8 @@ watch(()=>props.projectId,()=>{
        <p role="status">来源重试恢复 {{ discoveryRecovered.length }} 个候选（仅重试来源，不改变当前页计数）</p>
        <ul>
         <li v-for="item in discoveryRecovered" :key="item.candidate_id" :data-recovered-id="item.candidate_id">
-         <strong>{{ item.display_name }}</strong> · {{ modes[item.mode]||item.mode }} · {{ item.kind }} · {{ discoveryStateLabel(item.state) }} · SDK {{ item.sdk_version||'未上报' }}
-         <small>目标 {{ item.targets.join(' / ')||'未上报' }} · 芯片/精度 {{ item.chip_capabilities.map(cap=>cap.chip+'('+cap.precisions.join('/')+')').join('；')||'未上报' }} · 来源 {{ item.evidence_source }} · 时间 {{ item.observed_at||'未记录' }}</small>
+         <strong>{{ item.display_name }}</strong> · {{ modes[item.mode]||item.mode }} · <span :title="item.kind">{{ discoveryToolLabel(item.kind) }}</span> · {{ discoveryStateLabel(item.state) }} · SDK {{ item.sdk_version||'未上报' }}
+         <small>目标 {{ item.targets.join(' / ')||'未上报' }} · 芯片/精度 {{ item.chip_capabilities.map(cap=>cap.chip+'('+cap.precisions.join('/')+')').join('；')||'未上报' }} · 来源 <span :title="item.evidence_source">{{ discoveryEvidenceLabel(item.evidence_source) }}</span> · 时间 <span :title="item.observed_at||''">{{ discoveryLocalTime(item.observed_at) }}</span></small>
          <div v-if="item.selectable&&item.resource_id"><el-button size="small" :disabled="locked||!!reads.errors.resources||!discoveryCandidateActive(item)" @click="chooseDiscoveredResource(item)">编辑已登记资源</el-button></div>
         </li>
        </ul>
@@ -358,9 +363,9 @@ watch(()=>props.projectId,()=>{
       <el-button v-if="discoveryFresh&&!discovery.items.length&&discoveryHasFilters&&discovery.total>0&&discovery.matched===0" @click="resetDiscoveryFilters">清除筛选</el-button>
       <ul v-else class="environment-discovery-list">
        <li v-for="item in discovery.items" :key="item.candidate_id" :data-candidate-id="item.candidate_id">
-        <strong>{{ item.display_name }}</strong> · {{ modes[item.mode]||item.mode }} · {{ item.kind }}
+        <strong>{{ item.display_name }}</strong> · {{ modes[item.mode]||item.mode }} · <span :title="item.kind">{{ discoveryToolLabel(item.kind) }}</span>
         <span>｜{{ discoveryStateLabel(item.state) }}｜SDK {{ item.sdk_version||'未上报' }}</span>
-        <small>目标 {{ item.targets.join(' / ')||'未上报' }} · 芯片/精度 {{ item.chip_capabilities.map(cap=>cap.chip+'('+cap.precisions.join('/')+')').join('；')||'未上报' }} · 来源 {{ item.evidence_source }} · 时间 {{ item.observed_at||'未记录' }}</small>
+        <small>目标 {{ item.targets.join(' / ')||'未上报' }} · 芯片/精度 {{ item.chip_capabilities.map(cap=>cap.chip+'('+cap.precisions.join('/')+')').join('；')||'未上报' }} · 来源 <span :title="item.evidence_source">{{ discoveryEvidenceLabel(item.evidence_source) }}</span> · 时间 <span :title="item.observed_at||''">{{ discoveryLocalTime(item.observed_at) }}</span></small>
         <small v-if="item.reason">原因：{{ item.reason }}</small>
         <div v-if="item.selectable&&item.resource_id"><el-button size="small" :disabled="locked||!!reads.errors.resources||!discoveryCandidateActive(item)" @click="chooseDiscoveredResource(item)">编辑已登记资源</el-button></div>
         <div v-else-if="item.selectable&&item.mode==='agent'"><el-button size="small" :disabled="locked||!discoveryCandidateActive(item)" @click="startNewFromDiscoveryCandidate(item)">基于此候选新增资源</el-button><small>仅预填 Agent 运行位置与工具链；不锁定节点，保存后仍需显式检测。</small></div>
