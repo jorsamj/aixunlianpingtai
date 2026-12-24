@@ -68,9 +68,9 @@ test('legacy read environment action is read-only, keeps partial results and res
  assert.ok(start>0&&end>start);
  const button={disabled:false,attrs:{},textContent:'读取环境信息',setAttribute(key,value){this.attrs[key]=value}};
  const out={attrs:{},html:'',setAttribute(key,value){this.attrs[key]=value},set innerHTML(value){this.html=value}};
- let request=null;
+ let request=null,live=false;
  const ctx={window:null,esc:value=>String(value??''),pid:()=>'p',
-  document:{querySelector:()=>button,getElementById:()=>out},api:async(url,options)=>{request={url,options};return {
+  document:{querySelector:()=>button,getElementById:id=>id==='deployDiscoveryLive'?{checked:live}:out},api:async(url,options)=>{request={url,options};return {
    ok:true,read_only:true,matched:1,total:2,failures:[{code:'bad_row'}],items:[{candidate_id:'ce_1',display_name:'隔离候选',mode:'local',kind:'rockchip',state:'available',sdk_version:'2.3.2',targets:['rockchip'],chip_capabilities:[{chip:'rk3588',precisions:['fp16']}],evidence_source:'local_cached_observation',observed_at:'2026-12-24T00:00:00Z',reason:''}]};}};
  ctx.window=ctx;vm.runInNewContext(source.slice(start,end),ctx);
  await ctx.readConversionDiscovery();
@@ -80,4 +80,7 @@ test('legacy read environment action is read-only, keeps partial results and res
  assert.match(out.html,/隔离候选/);assert.match(out.html,/有 1 项读取不完整/);
  assert.match(out.html,/未登记资源.*未保存密钥/);
  assert.equal(button.disabled,false);assert.equal(button.attrs['aria-busy'],'false');assert.equal(out.attrs['aria-busy'],'false');
+ assert.match(source,/id="deployDiscoveryLive"[^>]*type="checkbox"/);
+ live=true;await ctx.readConversionDiscovery();
+ assert.equal(request.options.body,'{"live_remote":true}');assert.equal(request.options.method,'POST');
 });
