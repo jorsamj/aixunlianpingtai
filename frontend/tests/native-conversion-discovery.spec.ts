@@ -41,6 +41,7 @@ test('conversion environment reads unified candidates without save/detect side e
  await expect(panel).toContainText('节点甲');
  await expect(panel).toContainText('有可用证据');
  await expect(panel).toContainText('不登记资源、不触发 SDK 检测、不保存密钥');
+ await expect(panel.getByRole('button',{name:'选用并核验编辑',exact:true})).toHaveCount(1);
  await panel.getByRole('button',{name:'选用并核验编辑',exact:true}).click();
  const editor=page.getByRole('dialog',{name:'编辑部署资源',exact:true});
  await expect(editor).toBeVisible();
