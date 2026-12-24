@@ -3,6 +3,7 @@ import {request} from '../app/http';
 export interface ConversionDiscoveryQuery {
   mode?: 'local'|'remote'|'agent';
   kind?: string;
+  sdk_version?: string;
   chip?: string;
   precision?: string;
   resource_id?: string;
@@ -40,7 +41,7 @@ export interface ConversionDiscoveryResult {
   project_id: string;
   read_only: true;
   observed_at: string;
-  query: {mode:'local'|'remote'|'agent'|null;kind:string;chip:string;precision:string;resource_id:string;node_id:string;environment_id:string;live_remote:boolean};
+  query: {mode:'local'|'remote'|'agent'|null;kind:string;sdk_version:string;chip:string;precision:string;resource_id:string;node_id:string;environment_id:string;live_remote:boolean};
   total: number;
   matched: number;
   items: ConversionDiscoveryCandidate[];
@@ -59,7 +60,7 @@ export async function discoverConversionEnvironments(
   );
   const counts=value?.counts;
  const states=['available','checking','not_checked','expired','unavailable'];
- const expectedQuery={mode:query.mode??null,kind:query.kind??'',chip:query.chip??'',precision:query.precision??'',
+ const expectedQuery={mode:query.mode??null,kind:query.kind??'',sdk_version:query.sdk_version??'',chip:query.chip??'',precision:query.precision??'',
    resource_id:query.resource_id??'',node_id:query.node_id??'',environment_id:query.environment_id??'',live_remote:query.live_remote??false};
  const echoed=value?.query;
  const stringFields=['candidate_id','source','mode','kind','resource_id','node_id','environment_id','display_name',

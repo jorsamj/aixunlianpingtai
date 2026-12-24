@@ -405,3 +405,15 @@ def test_v39_resource_update_if_match_rejects_stale_revision_without_writing(cli
     assert current.status_code==200 and current.json()['name']=='备注更新'
     saved=next(row for row in json.loads(file.read_text(encoding='utf-8')) if row['id']=='remote-old')
     assert saved['name']=='备注更新' and saved['config_revision']=='rem-1'
+
+
+def test_discovery_filters_by_reported_sdk_version(client,monkeypatch,tmp_path):
+    _setup_resources(tmp_path,monkeypatch)
+    found=client.post('/api/v66/projects/p/conversion-environment/discover',
+                      json={'mode':'agent','sdk_version':'2.3.2'})
+    assert found.status_code==200
+    assert found.json()['matched']>=1
+    assert all(item['sdk_version']=='2.3.2' for item in found.json()['items'])
+    missing=client.post('/api/v66/projects/p/conversion-environment/discover',
+                        json={'mode':'agent','sdk_version':'9.9.9'})
+    assert missing.status_code==200 and missing.json()['matched']==0

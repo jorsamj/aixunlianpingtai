@@ -26,6 +26,7 @@ from .conversion_resource_detection import (
 class ConversionEnvironmentDiscoveryReq(BaseModel):
     mode: Literal["local", "remote", "agent"] | None = None
     kind: str = Field(default="", max_length=80)
+    sdk_version: str = Field(default="", max_length=80)
     chip: str = Field(default="", max_length=120)
     precision: str = Field(default="", max_length=40)
     resource_id: str = Field(default="", max_length=120)
@@ -310,6 +311,8 @@ def _matches(item: dict[str, Any], query: ConversionEnvironmentDiscoveryReq) -> 
     if query.mode and item["mode"] != query.mode:
         return False
     if query.kind and item["kind"] != query.kind.lower():
+        return False
+    if query.sdk_version and item["sdk_version"].lower() != query.sdk_version.lower():
         return False
     if query.resource_id and item["resource_id"] != query.resource_id:
         return False
