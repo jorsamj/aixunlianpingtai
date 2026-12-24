@@ -352,7 +352,7 @@ class PostgresMaterialRepository:
             clauses.append("m.processing_status='processed'")
         elif selected.quality_status == "issue":
             clauses.append("m.payload->>'quality_status'='issue'")
-        review_flags = "(COALESCE((m.payload->>'annotation_needs_review')::int,0)<>0 OR COALESCE((m.payload->>'external_annotation_needs_review')::int,0)<>0 OR COALESCE((m.payload->>'needs_review')::int,0)<>0)"
+        review_flags = "(LOWER(COALESCE(m.payload->>'annotation_needs_review','false')) IN ('true','1') OR LOWER(COALESCE(m.payload->>'external_annotation_needs_review','false')) IN ('true','1') OR LOWER(COALESCE(m.payload->>'needs_review','false')) IN ('true','1'))"
         if selected.annotation_state == "needs_review":
             clauses.append(review_flags)
         elif selected.annotation_state == "partial":
