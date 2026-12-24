@@ -237,6 +237,11 @@ def _matches(item: dict[str, Any], query: ConversionEnvironmentDiscoveryReq) -> 
 
 def _redact_discovery(value: Any, secrets: list[str]) -> Any:
     """Never echo legacy inline credentials copied into old messages or errors."""
+    structural = {
+        "ok", "project_id", "read_only", "observed_at", "query", "total", "matched", "counts",
+        "candidate_id", "source", "mode", "kind", "resource_id", "node_id", "state",
+        "reason_code", "evidence_source", "selectable", "expires_at", "code",
+    }
     if isinstance(value, str):
         for secret in secrets:
             value = value.replace(secret, "[redacted]")
@@ -244,7 +249,8 @@ def _redact_discovery(value: Any, secrets: list[str]) -> Any:
     if isinstance(value, list):
         return [_redact_discovery(item, secrets) for item in value]
     if isinstance(value, dict):
-        return {key: _redact_discovery(item, secrets) for key, item in value.items()}
+        return {key: (item if key in structural else _redact_discovery(item, secrets))
+                for key, item in value.items()}
     return value
 
 

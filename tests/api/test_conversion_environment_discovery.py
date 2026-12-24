@@ -113,3 +113,30 @@ def test_discovery_reports_corrupt_resource_snapshot_without_overwriting_or_drop
     host=next(item for item in body['items'] if item['evidence_source']=='host_runtime_metadata')
     assert host['state']=='not_checked' and host['selectable'] is False
     assert file.read_text(encoding='utf-8')==original and file.stat().st_mtime_ns==before
+
+
+def test_redaction_never_corrupts_structural_enums_when_legacy_key_looks_like_enum(client,monkeypatch,tmp_path):
+    file=tmp_path/'deploy_resources.json'
+    local={'id':'local-short-key','name':'短旧密钥资源','kind':'rockchip','mode':'local','status':'ready',
+           'targets':['rockchip'],'supported_chips':['rk3588'],'supported_precisions':['fp16'],
+           'last_checked_at':datetime.now(timezone.utc).isoformat(),'config_revision':'r1',
+           'api_key':'available','message':'old failed request with available credential'}
+    local['detection_config_key']=resource_configuration_key(local)
+    local['detection_environment_fingerprint']=environment_fingerprint(local)
+    original=json.dumps([local],ensure_ascii=False)
+    file.write_text(original,encoding='utf-8')
+    before=file.stat().st_mtime_ns
+    monkeypatch.setattr(api,'DEPLOY_RESOURCES_FILE',file)
+    class EmptyNodes:
+        def __init__(self,_repository):pass
+        def list_public(self):return []
+    monkeypatch.setattr(api,'ServiceNodeRepository',EmptyNodes)
+    monkeypatch.setattr(api,'shared_task_repository',lambda:object())
+    response=client.post('/api/v66/projects/p/conversion-environment/discover',json={'mode':'local','resource_id':'local-short-key'})
+    assert response.status_code==200
+    body=response.json()
+    assert body['items'][0]['state']=='available' and body['items'][0]['mode']=='local'
+    assert body['items'][0]['display_name']=='短旧密钥资源'
+    assert 'available credential' not in response.text and '[redacted] credential' in response.text
+    assert body['counts']['available']==1
+    assert file.read_text(encoding='utf-8')==original and file.stat().st_mtime_ns==before
