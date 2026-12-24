@@ -39,5 +39,8 @@ test('conversion environment reads unified candidates without save/detect side e
  await expect(panel).toContainText('节点甲');
  await expect(panel).toContainText('有可用证据');
  await expect(panel).toContainText('不登记资源、不触发 SDK 检测、不保存密钥');
+ await panel.getByRole('textbox',{name:'按目标芯片反查',exact:true}).fill('rk3576');
+ await expect(panel.locator('[data-candidate-id]')).toHaveCount(0);
+ await expect(panel).not.toContainText('只读发现匹配 3 / 共 3');
  expect(writes).toEqual([]);
 });

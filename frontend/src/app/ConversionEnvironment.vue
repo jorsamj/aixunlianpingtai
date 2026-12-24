@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {computed,onBeforeUnmount,onMounted,reactive,ref,shallowRef} from 'vue';
+import {computed,onBeforeUnmount,onMounted,reactive,ref,shallowRef,watch} from 'vue';
 import {useRouter} from 'vue-router';
 import {loadConversionResources,newConversionRequestId} from '../api/conversion-jobs';
 import {detectLocalResources,readResourceCheck,saveResourceConfiguration,startResourceCheck} from '../api/conversion-environment';
@@ -173,6 +173,10 @@ function loadDiscovery(){
  };
  void reads.run('discovery',signal=>discoverConversionEnvironments(props.projectId,query,signal),value=>{discovery.value=value});
 }
+watch([discoveryMode,discoveryChip,discoveryPrecision],()=>{
+ reads.cancel('discovery');
+ discovery.value=null;
+});
 </script>
 
 <template>
