@@ -270,7 +270,8 @@ async function retryDiscoveryFailure(failure:ConversionDiscoveryResult['failures
   const sourceWide=result.failures.filter(item=>(item.source||'resources')===(failure.source||'resources')&&!item.resource_id&&!item.node_id&&discoverySourceWideCodes.has(item.code||''))
    .map(item=>({...item,...(failure.resource_id?{resource_id:failure.resource_id}:{}),...(failure.node_id?{node_id:failure.node_id}:{})}));
   const replacement=[...sourceWide,...scoped];
-  const settled=replacement.length>0||result.items.length>0;
+  const emptyOutcome=result.failures.length===0&&result.items.length===0;
+  const settled=replacement.length>0||result.items.length>0||emptyOutcome;
   const scopeKeys=discoveryScopeKeysForSource(failure.source);
   const scope=settled&&before.scope&&scopeKeys.length&&result.scope?{...before.scope}:before.scope;
   if(settled&&scope&&result.scope)for(const key of scopeKeys){const next=result.scope[key as keyof typeof result.scope];if(typeof next==='string')scope[key as keyof typeof scope]=next;}

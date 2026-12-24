@@ -33,6 +33,9 @@ test('legacy static source retry uses a scoped read and keeps same-source failur
     return {...payload,matched:1,total:1,counts:{available:1,checking:0,not_checked:0,expired:0,unavailable:0},items:[item('ce_retry','2.3.9')],failures:[failure('still-bad','另一个仍坏')],page:{limit:100,offset:0,returned:1,has_more:false}};
    }
    if(query.source==='resources'&&query.resource_id==='still-bad'){
+    if((window as any).__legacyEmptyFailure===true){
+     return {...payload,matched:0,total:0,counts:{available:0,checking:0,not_checked:0,expired:0,unavailable:0},items:[],failures:[],page:{limit:100,offset:0,returned:0,has_more:false}};
+    }
     if((window as any).__legacyUnrelatedFailure===true){
      return {...payload,matched:0,total:0,counts:{available:0,checking:0,not_checked:0,expired:0,unavailable:0},items:[],
       failures:[{source:'resources',code:'resource_candidate_invalid',message:'另一条无ID损坏行'}],page:{limit:100,offset:0,returned:0,has_more:false}};
@@ -107,6 +110,16 @@ test('legacy static source retry uses a scoped read and keeps same-source failur
  await expect(out.locator('[data-failure-list]')).toContainText('影响范围：整个来源（本来源全部对象）');
  await expect(out.locator('[data-discovery-scope]')).toContainText('读取范围：资源快照读取失败');
  await expect(out.locator('[data-failure-list]').getByRole('button',{name:'重试此来源',exact:true})).toBeEnabled();
+ await expect(out.locator('[data-candidate-id]')).toHaveCount(2);
+ await expect(out.locator('[data-recovered-list] [data-recovered-id="ce_retry"]')).toHaveCount(1);
+ await page.evaluate(()=>{(window as any).__legacyUnrelatedFailure=false;(window as any).__legacyEmptyFailure=true});
+ await expect(out.locator('[data-failure-list]').getByRole('button',{name:'重试此来源',exact:true})).toBeEnabled();
+ await out.getByRole('button',{name:'重试此来源',exact:true}).click();
+ await expect.poll(()=>page.evaluate(()=>(window as any).__legacyCalls)).toHaveLength(7);
+ expect(await page.evaluate(()=>(window as any).__legacyCalls[6])).toEqual({method:'POST',query:{source:'resources',resource_id:'still-bad'}});
+ await expect(out.locator('[data-retry-notice]')).toContainText('来源重试成功，此来源没有可展示候选。');
+ await expect(out.locator('[data-failure-list]')).toHaveCount(0);
+ await expect(out.locator('[data-discovery-scope]')).toContainText('读取范围：资源快照已读取 · Agent注册表已读取 · 当前宿主已读取');
  await expect(out.locator('[data-candidate-id]')).toHaveCount(2);
  await expect(out.locator('[data-recovered-list] [data-recovered-id="ce_retry"]')).toHaveCount(1);
  mkdirSync(resolve('../artifacts/test-runs/post148-p1-file-source-legacy'),{recursive:true});

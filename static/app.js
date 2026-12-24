@@ -2253,7 +2253,8 @@ window.installUsability417=function(){
       const scoped=r.failures.filter(item=>conversionDiscoveryFailureMatches(failure,item));
       const sourceWide=r.failures.filter(item=>(item.source||'resources')===(failure.source||'resources')&&!item.resource_id&&!item.node_id&&conversionDiscoverySourceWideCodes.includes(item.code||'')).map(item=>({...item,...(failure.resource_id?{resource_id:failure.resource_id}:{}),...(failure.node_id?{node_id:failure.node_id}:{})}));
       const replacement=[...sourceWide,...scoped];
-      const settled=replacement.length>0||r.items.length>0;
+      const emptyOutcome=r.failures.length===0&&r.items.length===0;
+      const settled=replacement.length>0||r.items.length>0||emptyOutcome;
       if(settled)result.failures=result.failures.flatMap((item,i)=>i===index?replacement:[item]);
       const scopeKeys=conversionDiscoveryScopeKeys(failure.source);
       if(settled&&result.scope&&scopeKeys.length&&r.scope){
