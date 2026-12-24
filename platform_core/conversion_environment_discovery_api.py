@@ -15,8 +15,9 @@ def create_conversion_environment_discovery_router(resources_file_provider, node
         if callable(project_authorizer):
             project_authorizer(project_id)
         resources_file = resources_file_provider() if callable(resources_file_provider) else resources_file_provider
-        needs_nodes = (payload.source in {"agent", "agent_registry"} if payload.source
-                       else payload.mode in (None, "agent") and not payload.resource_id)
+        needs_nodes = payload.mode in (None, "agent") and (
+            payload.source in {"agent", "agent_registry"} if payload.source
+            else not payload.resource_id)
         node_failure = None
         node_rows = []
         if needs_nodes:

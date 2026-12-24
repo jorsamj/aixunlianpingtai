@@ -633,3 +633,16 @@ def test_v66_discovery_applies_existing_project_authorization_before_read(client
 def test_discovery_rejects_unknown_retry_source_instead_of_silent_empty(client):
     response=client.post('/api/v66/projects/p/conversion-environment/discover',json={'source':'not-a-source'})
     assert response.status_code==422
+
+
+def test_agent_mode_prefilters_resource_and_local_sources_before_reading(tmp_path):
+    file=tmp_path/'broken-resources.json';file.write_text('{broken',encoding='utf-8')
+    result=discover_conversion_environments('p',ConversionEnvironmentDiscoveryReq(mode='agent'),
+                                            resources_file=file,node_rows=[])
+    assert result['matched']==0 and result['items']==[]
+    assert result['failures']==[]
+    assert result['scope']['resources_snapshot']=='not_requested'
+    assert result['scope']['local_runtime']=='not_requested'
+    assert result['scope']['configured_python']=='not_requested'
+    assert result['scope']['configured_containers']=='not_requested'
+    assert result['scope']['agent_registry']=='read'

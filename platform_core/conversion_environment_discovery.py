@@ -513,7 +513,11 @@ def discover_conversion_environments(
     snapshot_state = "read"
     live_attempted = False
     containers_failed = False
-    snapshot_requested = not query.source or query.source in {"resources", "resource_file", "remote_runtime"}
+    mode_allows_resources = query.mode != "agent"
+    mode_allows_local = query.mode in (None, "local")
+    mode_allows_agents = query.mode in (None, "agent")
+    snapshot_requested = mode_allows_resources and (
+        not query.source or query.source in {"resources", "resource_file", "remote_runtime"})
     if snapshot_requested:
         try:
             raw = json.loads(resources_file.read_text(encoding="utf-8")) if resources_file.exists() else []
@@ -528,8 +532,9 @@ def discover_conversion_environments(
         snapshot_state = "unavailable"
         failures.append({"source": "resource_file", "code": "invalid_snapshot", "message": "资源快照格式无效"})
         raw = []
+    resource_scope_allowed = mode_allows_resources and (not query.source or query.source in {"resources", "resource_file"})
     for row in raw:
-        resource_scope = not query.source or query.source in {"resources", "resource_file"}
+        resource_scope = resource_scope_allowed
         try:
             if not isinstance(row, dict):
                 raise ValueError("资源记录不是对象")
@@ -553,11 +558,11 @@ def discover_conversion_environments(
             if resource_scope:
                 failures.append({"source": "resources", "resource_id": str(row.get("id") or "") if isinstance(row, dict) else "",
                                  "code": "resource_candidate_invalid", "message": str(error)[:200]})
-    if not query.source or query.source in {"agent", "agent_registry"}:
+    if mode_allows_agents and (not query.source or query.source in {"agent", "agent_registry"}):
         agents, agent_failures = _agent_candidates(node_rows, current)
         candidates.extend(agents)
         failures.extend(agent_failures)
-    if not query.source or query.source == "local_runtime":
+    if mode_allows_local and (not query.source or query.source == "local_runtime"):
         try:
             candidates.append(_current_host_candidate(current))
         except Exception as error:
@@ -576,9 +581,9 @@ def discover_conversion_environments(
                              "message": f"容器轻量清单不可读或格式无效，其他来源候选保留：{type(error).__name__}"})
     matched = [item for item in candidates if _matches(item, query)]
     page_items = matched[query.offset:query.offset + query.limit]
-    resource_requested = not query.source or query.source in {"resources", "resource_file"}
-    agent_requested = not query.source or query.source in {"agent", "agent_registry"}
-    local_requested = not query.source or query.source == "local_runtime"
+    resource_requested = mode_allows_resources and (not query.source or query.source in {"resources", "resource_file"})
+    agent_requested = mode_allows_agents and (not query.source or query.source in {"agent", "agent_registry"})
+    local_requested = mode_allows_local and (not query.source or query.source == "local_runtime")
     configured = bool(str(os.environ.get("MC_CONVERSION_PYTHON_EXECUTABLES") or "").strip())
     configured_containers = bool(str(os.environ.get("MC_CONVERSION_CONTAINER_MANIFEST") or "").strip())
     result = {
