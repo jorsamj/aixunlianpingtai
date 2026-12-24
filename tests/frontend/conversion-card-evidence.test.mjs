@@ -81,6 +81,7 @@ test('legacy read environment action is read-only, keeps partial results and res
  assert.match(out.html,/隔离候选/);assert.match(out.html,/有 1 项读取不完整/);
  assert.match(out.html,/瑞芯微 RKNN/);assert.match(out.html,/本机已登记检测/);
  assert.match(out.html,/title="编辑已登记资源：隔离候选"/);
+ assert.deepEqual(Array.from(ctx._conversionDiscoveryVersions),['2.3.2']);
  assert.match(out.html,/title="local_cached_observation"/);
  assert.match(out.html,/未登记资源.*未保存密钥/);
  assert.match(out.html,/单条资源配置无效/);assert.match(out.html,/下一步：检查该资源的类型、模式、身份字段或隔离损坏记录后再试/);
