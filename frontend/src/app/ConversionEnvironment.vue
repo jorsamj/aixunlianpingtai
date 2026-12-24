@@ -184,6 +184,34 @@ const checkErrorFor=(row:DeployResource)=>checkErrors[`start:${row.id}`]||checkE
 function invalidateDiscovery(){
  reads.cancel('discovery');discovery.value=null;discoverySignature.value='';
 }
+function discoveryFailureKey(failure:ConversionDiscoveryResult['failures'][number],index:number){
+ return `${failure.source||''}|${failure.resource_id||''}|${failure.node_id||''}|${failure.code||''}|${index}`;
+}
+function discoveryFailureSourceLabel(source?:string){
+ const labels:Record<string,string>={resources:'资源快照',resource_file:'资源文件',remote_runtime:'远程运行元数据',agent:'Agent节点',agent_registry:'Agent节点注册表',local_runtime:'当前宿主环境'};
+ return labels[source||'']||source||'未知来源';
+}
+async function retryDiscoveryFailure(failure:ConversionDiscoveryResult['failures'][number],index:number){
+ if(!discovery.value||!discoveryFresh.value||reads.busy.discovery)return;
+ const before=discovery.value,signature=discoverySignature.value,key='retry:'+discoveryFailureKey(failure,index);
+ const query:ConversionDiscoveryQuery={
+  ...(discoveryMode.value?{mode:discoveryMode.value as ConversionDiscoveryQuery['mode']}:{}),
+  ...(discoveryKind.value?{kind:discoveryKind.value}:{}),
+  ...(discoverySdkVersion.value.trim()?{sdk_version:discoverySdkVersion.value.trim()}:{}),
+  ...(discoveryChip.value.trim()?{chip:discoveryChip.value.trim()}:{}),
+  ...(discoveryPrecision.value?{precision:discoveryPrecision.value}:{}),
+  ...(discoveryLiveRemote.value?{live_remote:true}:{}),
+  source:failure.source||'resources',
+  ...(failure.resource_id?{resource_id:failure.resource_id}:{}),
+  ...(failure.node_id?{node_id:failure.node_id}:{}),
+ };
+ await reads.run(key, signal=>discoverConversionEnvironments(props.projectId,query,signal),result=>{
+  if(discovery.value!==before||discoverySignature.value!==signature)return;
+  const replacement=result.failures.filter(item=>(item.source||'resources')===query.source);
+  discovery.value={...before,failures:before.failures.flatMap((item,i)=>i===index?replacement:[item])};
+  notice.value=replacement.length?'来源重试仍失败，已更新失败原因。':'来源重试成功，请重新读取环境信息刷新候选。';
+ });
+}
 function loadDiscovery(){
  const mode=discoveryMode.value as ConversionDiscoveryQuery['mode'];
  const query:ConversionDiscoveryQuery={
@@ -280,6 +308,13 @@ watch(()=>props.projectId,()=>{
       </div>
       <p v-if="!discoveryFresh" class="environment-stale" role="status">上次成功读取（{{ discovery.observed_at }}）已失效：当前条件或读取结果不可用于编辑或保存；请重新读取。</p>
       <el-alert v-if="discoveryFresh&&discovery.failures.length" :title="`有 ${discovery.failures.length} 项读取不完整；其余候选仍可使用，未自动重试。`" type="warning" :closable="false"/>
+      <ul v-if="discoveryFresh&&discovery.failures.length" class="environment-discovery-failures">
+       <li v-for="(failure,index) in discovery.failures" :key="discoveryFailureKey(failure,index)">
+        <span>{{ discoveryFailureSourceLabel(failure.source) }} · {{ failure.code||'原因未知' }} · {{ failure.message||'未提供详情' }}</span>
+        <el-button size="small" :loading="reads.busy['retry:'+discoveryFailureKey(failure,index)]" :disabled="reads.busy.discovery" @click="retryDiscoveryFailure(failure,index)">重试此来源</el-button>
+        <el-alert v-if="reads.errors['retry:'+discoveryFailureKey(failure,index)]" :title="reads.errors['retry:'+discoveryFailureKey(failure,index)]" type="error" :closable="false"/>
+       </li>
+      </ul>
       <el-empty v-if="!discovery.items.length" description="当前查询没有匹配环境；读取失败、无候选和未匹配分别处理"/>
       <ul v-else class="environment-discovery-list">
        <li v-for="item in discovery.items" :key="item.candidate_id" :data-candidate-id="item.candidate_id">

@@ -25,6 +25,11 @@ test('conversion environment reads unified candidates without save/detect side e
      {candidate_id:'ce_remote',source:'remote',mode:'remote',kind:'rockchip',resource_id:'remote-rk',node_id:'',environment_id:'remote-rk',display_name:'远程不可用',sdk_version:'',targets:[],chip_capabilities:[],state:'unavailable',reason_code:'remote_unavailable',reason:'远程服务不可用：HTTP 502',observed_at:'',expires_at:'',evidence_source:'remote_health',selectable:false},
    ]};
    payload.page={limit:query.limit??100,offset:query.offset??0,returned:payload.items.length,has_more:false};
+   if(query.source==='resources'&&query.resource_id==='broken'){
+    payload.matched=0;payload.items=[];payload.failures=[];
+    payload.counts={available:0,checking:0,not_checked:0,expired:0,unavailable:0};
+    payload.page={limit:100,offset:0,returned:0,has_more:false};
+   }
    if(query.chip==='rk3576')payload.matched=2;
    if(query.chip==='bad-counts')delete payload.counts.expired;
    if(query.chip==='dup-ids')payload.items[1].candidate_id=payload.items[0].candidate_id;
@@ -62,6 +67,11 @@ test('conversion environment reads unified candidates without save/detect side e
  await expect(panel).toContainText('只读发现匹配 3 / 共 3 个环境候选');
  await expect(panel).toContainText('有 1 项读取不完整');
  await expect(panel.getByRole('note')).toContainText('寒武纪（待适配） · 尚未适配转换执行；未进行真实探测或转换');
+ await panel.getByRole('button',{name:'重试此来源',exact:true}).click();
+ await expect.poll(()=>query).toEqual({chip:'rk3588',source:'resources',resource_id:'broken'});
+ await expect(page.getByText('来源重试成功，请重新读取环境信息刷新候选。',{exact:true})).toBeVisible();
+ await expect(panel).not.toContainText('有 1 项读取不完整');
+ await expect(panel.locator('[data-candidate-id]')).toHaveCount(3);
  await expect(panel.locator('[data-candidate-id]')).toHaveCount(3);
  await expect(panel).toContainText('本机RKNN');
  await expect(panel).toContainText('节点甲');
