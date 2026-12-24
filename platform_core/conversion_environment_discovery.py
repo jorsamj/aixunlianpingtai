@@ -8,8 +8,11 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import hashlib
+import importlib.metadata
 import json
 from pathlib import Path
+import platform
+import sys
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -175,6 +178,29 @@ def _agent_candidates(nodes: list[dict[str, Any]], now: datetime) -> tuple[list[
     return items, failures
 
 
+def _current_host_candidate(now: datetime) -> dict[str, Any]:
+    interpreter = str(Path(sys.executable).resolve())
+    version = platform.python_version()
+    packages: dict[str, str] = {}
+    for distribution in ("rknn-toolkit2", "ultralytics", "paddlepaddle", "tensorrt"):
+        try:
+            packages[distribution] = str(importlib.metadata.version(distribution))
+        except importlib.metadata.PackageNotFoundError:
+            continue
+    identity = {"host_python": interpreter, "version": version, "machine": platform.machine()}
+    return {
+        "candidate_id": _candidate_id("local_runtime", identity),
+        "source": "local", "mode": "local", "kind": "python", "resource_id": "", "node_id": "",
+        "environment_id": interpreter,
+        "display_name": f"当前平台 Python {version} · {platform.machine()}",
+        "sdk_version": "", "targets": [], "chip_capabilities": [], "state": "not_checked",
+        "reason_code": "explicit_detection_required",
+        "reason": "仅读取当前执行主机解释器与环境元数据；未运行 SDK 检测，尚未确认工具链能力"
+                  + (f"；已安装包元数据：{', '.join(f'{name} {ver}' for name, ver in packages.items())}" if packages else ""),
+        "observed_at": now.isoformat(), "expires_at": "", "evidence_source": "host_runtime_metadata", "selectable": False,
+    }
+
+
 def _matches(item: dict[str, Any], query: ConversionEnvironmentDiscoveryReq) -> bool:
     if query.mode and item["mode"] != query.mode:
         return False
@@ -226,6 +252,7 @@ def discover_conversion_environments(
     agents, agent_failures = _agent_candidates(node_rows, current)
     candidates.extend(agents)
     failures.extend(agent_failures)
+    candidates.append(_current_host_candidate(current))
     matched = [item for item in candidates if _matches(item, query)]
     return {
         "ok": True, "project_id": project_id, "read_only": True, "observed_at": current.isoformat(),

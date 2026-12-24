@@ -44,7 +44,7 @@ def test_discovery_is_read_only_and_maps_sources_without_leaking_legacy_keys(cli
     assert first.status_code==200,first.text
     body=first.json()
     assert body['ok'] is True and body['read_only'] is True and body['project_id']=='p'
-    assert body['total']==4 and len(body['items'])==4, body
+    assert body['total']==5 and len(body['items'])==5, body
     assert 'legacy-inline-secret' not in first.text and 'secret_ref' not in first.text
     local=next(item for item in body['items'] if item['resource_id']=='local-rk')
     assert local['state']=='available' and local['sdk_version']=='2.3.2'
@@ -56,8 +56,11 @@ def test_discovery_is_read_only_and_maps_sources_without_leaking_legacy_keys(cli
     assert node['state']=='available' and node['chip_capabilities'][0]['chip']=='rk3588'
     offline=next(item for item in body['items'] if item['node_id']=='node-offline')
     assert offline['state']=='unavailable' and offline['reason_code']=='agent_offline' and offline['selectable'] is False
+    host=next(item for item in body['items'] if item['evidence_source']=='host_runtime_metadata')
+    assert host['state']=='not_checked' and host['reason_code']=='explicit_detection_required'
+    assert host['environment_id'] and host['selectable'] is False and host['sdk_version']==''
     second=client.post('/api/v66/projects/p/conversion-environment/discover',json={'mode':'local'})
-    assert second.status_code==200 and second.json()['matched']==1
+    assert second.status_code==200 and second.json()['matched']==2
     assert file.read_text(encoding='utf-8')==original
     assert file.stat().st_mtime_ns==before
     assert not (tmp_path/'.cache').exists()
