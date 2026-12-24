@@ -120,12 +120,20 @@ const canSubmit=computed(()=>!!contract.value?.ready&&contractSignature.value===
 const parameterFacts=computed<[string,unknown][]>(()=>Object.entries(contract.value?.params||{}).slice(0,80).map(([key,value])=>[key,fact(value)]));
 const parameterSourceFacts=computed<[string,unknown][]>(()=>Object.entries(contract.value?.parameter_sources||{}));
 const contractErrorFacts=computed(()=>contract.value?.errors||[]);
-const resourceFacts=computed<[string,unknown][]>(()=>resource.value?[
-  ['资源名称',resource.value.name||resource.value.id],['资源类型',resource.value.kind],['执行模式',resource.value.mode],
-  ['资源状态',resource.value.status],['SDK 检测状态',resource.value.detection?.state],['检测时间',resource.value.detection?.checked_at],
-  ['检测说明',resource.value.detection?.reason||resource.value.detection?.error],['支持芯片',(resource.value.supported_chips||[]).join(' / ')],
-  ['支持精度',(resource.value.supported_precisions||[]).join(' / ')],
-]:[]);
+const resourceFacts=computed<[string,unknown][]>(()=>{
+  if(!resource.value)return [];
+  const values: [string,unknown][]=[
+    ['资源名称',resource.value.name||resource.value.id],['资源类型',resource.value.kind],['执行模式',resource.value.mode],
+    ['资源状态',resource.value.status],['SDK 检测状态',resource.value.detection?.state],['检测时间',resource.value.detection?.checked_at],
+    ['检测说明',resource.value.detection?.reason||resource.value.detection?.error],['支持芯片',(resource.value.supported_chips||[]).join(' / ')],
+    ['支持精度',(resource.value.supported_precisions||[]).join(' / ')],
+  ];
+  if(resource.value.mode==='agent'&&chipId.value){
+    values.push(['候选节点（目标芯片）',matchingAgentNodes(resource.value).map(node=>node.display_name||node.node_id).filter(Boolean).join(' / ')||'未提供节点级证据']);
+    values.push(['调度方式','由平台调度候选节点，不承诺锁定单机']);
+  }
+  return values;
+});
 function sourceOptionLabel(row:ConversionSource){
   return [row.label||row.name||row.id,row.algorithm_name||row.algorithm_id,row.version_name||row.version_id,
     row.model_source_label,row.publication_status,row.artifact_status]
@@ -133,7 +141,20 @@ function sourceOptionLabel(row:ConversionSource){
 }
 function resourceOptionDetail(row:DeployResource){
   const blocked=resourceBlockReason(row);
-  return [row.version,blocked||null].filter(Boolean).join(' · ');
+  return [row.version,blocked||agentCandidateText(row)].filter(Boolean).join(' · ');
+}
+function chipIdentityCandidates(){
+  return [...new Set([chipId.value,chip.value?.sdk_code,chip.value?.code].filter(Boolean).map(String))];
+}
+function matchingAgentNodes(row:DeployResource){
+  if(row.mode!=='agent'||!chipId.value||!Array.isArray(row.agent_nodes))return [];
+  const candidates=chipIdentityCandidates();
+  return row.agent_nodes.filter(node=>(node.supported_chips||[]).map(String).some(chip=>candidates.includes(chip)));
+}
+function agentCandidateText(row:DeployResource){
+  if(row.mode!=='agent'||!chipId.value||!Array.isArray(row.agent_nodes)||!row.agent_nodes.length)return '';
+  const matches=matchingAgentNodes(row).map(node=>node.display_name||node.node_id).filter(Boolean);
+  return matches.length?`候选节点：${matches.join('、')}（由平台调度，不锁定单机）`:'';
 }
 function resourceBlockReason(row:DeployResource){
   const detection=row.detection;
@@ -156,9 +177,13 @@ function resourceBlockReason(row:DeployResource){
     return `未声明支持目标格式 ${target.value}`;
   if(requiresSilicon.value&&chipId.value){
     const chips=(row.supported_chips||[]).map(String);
-    const candidates=[chipId.value,chip.value?.sdk_code,chip.value?.code].filter(Boolean).map(String);
+    const candidates=chipIdentityCandidates();
     if(chips.length&&!chips.some(value=>candidates.includes(value)))return '工具链未声明支持目标芯片';
     if(!chips.length)return '工具链未声明目标芯片，请核验后再选择';
+    if(row.mode==='agent'){
+      if(!Array.isArray(row.agent_nodes)||!row.agent_nodes.length)return '未提供节点级芯片候选证据，待核验';
+      if(!matchingAgentNodes(row).length)return '没有已授权在线节点声明支持目标芯片';
+    }
   }
   if(requiresSilicon.value&&precision.value){
     const precisions=(row.supported_precisions||[]).map(value=>String(value).toLowerCase());

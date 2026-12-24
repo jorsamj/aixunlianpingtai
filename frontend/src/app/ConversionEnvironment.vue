@@ -210,7 +210,13 @@ const checkErrorFor=(row:DeployResource)=>checkErrors[`start:${row.id}`]||checkE
        <dt>工具上报目标</dt><dd>{{ row.targets?.join(' / ')||'未上报' }}</dd>
        <dt>工具上报芯片</dt><dd>{{ row.supported_chips?.join(' / ')||'未上报' }}</dd>
        <dt>工具上报精度</dt><dd>{{ row.supported_precisions?.join(' / ')||'未上报' }}</dd>
-       <template v-if="row.agent_nodes?.length"><dt>服务节点 Agent</dt><dd>{{ row.agent_nodes.map(node=>node.display_name||node.node_id).filter(Boolean).join(' / ') }}</dd></template>
+       <template v-if="row.agent_nodes?.length"><dt>服务节点 Agent</dt><dd class="agent-node-evidence">
+        <span v-for="node in row.agent_nodes" :key="node.node_id||node.display_name" class="agent-node-row">
+         <strong>{{ node.display_name||node.node_id||'未命名节点' }}</strong>
+         <small>支持芯片：{{ (node.supported_chips||[]).join(' / ')||'未上报' }}<template v-if="node.supported_precisions?.length"> · 支持精度：{{ node.supported_precisions.join(' / ') }}</template></small>
+        </span>
+        <small>以上按节点展示各自上报能力；由平台调度候选节点，不锁定单机。</small>
+       </dd></template>
       </dl>
       <h3>检测证据</h3>
       <dl>
@@ -262,6 +268,7 @@ const checkErrorFor=(row:DeployResource)=>checkErrors[`start:${row.id}`]||checkE
 .environment-filters{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:0 0 4px;font-size:12px;color:var(--el-text-color-secondary)}
 .environment-filters .el-select{width:180px}
 .environment-resource h3{margin:12px 0 4px;font-size:13px;color:var(--el-text-color-secondary);font-weight:600}
+.agent-node-evidence{display:grid;gap:4px}.agent-node-row{display:grid;gap:2px}.agent-node-row small{color:var(--el-text-color-secondary);font-weight:400}
 </style>
 
 <style scoped>

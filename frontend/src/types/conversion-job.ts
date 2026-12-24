@@ -116,7 +116,10 @@ export interface DeployResource {
   env_script?: string;
   remark?: string;
   last_checked_at?: string;
-  agent_nodes?: {node_id?:string;display_name?:string}[];
+  agent_nodes?: {
+    node_id?:string;display_name?:string;build_id?:string;capability?:string;
+    supported_chips?:string[];supported_precisions?:string[];
+  }[];
 }
 
 export interface ConversionSource {

@@ -25,6 +25,13 @@ test('conversion create disables resources with stale/conflicting/chip/precision
   resource('wrong-chip','芯片不匹配',{supported_chips:['other-chip']}),
   resource('no-chip','未声明芯片',{supported_chips:[]}),
   resource('fp16-only','仅FP16',{supported_precisions:['fp16']}),
+  {id:'agent-pool',name:'Agent候选池',kind:'rockchip',mode:'agent',version:'v1',targets:['rockchip'],
+   supported_chips:['rk3588','rk3576'],supported_precisions:['fp16','int8'],status:'ready',detection:{state:'available'},
+   agent_nodes:[{node_id:'node-a',display_name:'仅RK3588节点',supported_chips:['rk3588'],supported_precisions:['fp16','int8']},
+    {node_id:'node-b',display_name:'仅RK3576节点',supported_chips:['rk3576'],supported_precisions:['fp16']}]},
+  {id:'agent-conflict',name:'节点与汇总冲突',kind:'rockchip',mode:'agent',version:'v1',targets:['rockchip'],
+   supported_chips:['rk3588'],supported_precisions:['fp16'],status:'ready',detection:{state:'available'},
+   agent_nodes:[{node_id:'node-b',display_name:'不支持RK3588节点',supported_chips:['rk3576'],supported_precisions:['fp16']}]},
   {id:'legacy',name:'旧版无证据',kind:'rockchip',version:'v0',status:'ready'},
  ];
  const resolved:Record<string,unknown>[]=[];
@@ -78,6 +85,9 @@ test('conversion create disables resources with stale/conflicting/chip/precision
  await trigger('转换资源').click();
  await expect(options('转换资源').getByRole('option',{name:/芯片不匹配.*未声明支持目标芯片/})).toBeDisabled();
  await expect(options('转换资源').getByRole('option',{name:/未声明芯片.*工具链未声明目标芯片/})).toBeDisabled();
+ await expect(options('转换资源').getByRole('option',{name:/Agent候选池.*候选节点：仅RK3588节点（由平台调度，不锁定单机）/})).toBeEnabled();
+ await expect(options('转换资源').getByRole('option',{name:/Agent候选池/})).not.toContainText('仅RK3576节点');
+ await expect(options('转换资源').getByRole('option',{name:/节点与汇总冲突.*没有已授权在线节点声明支持目标芯片/})).toBeDisabled();
  await expect(options('转换资源').getByRole('option',{name:/仅FP16/})).toBeEnabled();
  await expect(options('转换资源').getByRole('option',{name:/正常证据/})).toBeEnabled();
  await options('转换资源').getByRole('option',{name:/仅FP16/}).click();

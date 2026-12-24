@@ -104,3 +104,26 @@ test('conversion detection summary, conflict safety and every filter use the sam
  await choose('检测通过');
  await expect(page.locator('.environment-resource')).toContainText('正常通过');
 });
+
+test('conversion environment shows each Agent node own chips and precision without pooling combinations',async({page})=>{
+ const item=resource('agent-pool','Agent 独立能力池',{
+  mode:'agent',targets:['rockchip'],supported_chips:['rk3588','rk3576'],supported_precisions:['fp16','int8'],
+  detection:{state:'available'},
+  agent_nodes:[
+   {node_id:'node-a',display_name:'节点甲',supported_chips:['rk3588'],supported_precisions:['fp16','int8']},
+   {node_id:'node-b',display_name:'节点乙',supported_chips:['rk3576'],supported_precisions:['fp16']},
+  ],
+ });
+ await serve(page,[item]);
+ await page.goto('/app/#/projects/p/conversion-environment');
+ const card=page.locator('.environment-resource').filter({hasText:'Agent 独立能力池'});
+ await expect(card).toContainText('节点甲');
+ await expect(card).toContainText('节点乙');
+ const rows=card.locator('.agent-node-row');
+ await expect(rows).toHaveCount(2);
+ await expect(rows.filter({hasText:'节点甲'})).toContainText('支持芯片：rk3588 · 支持精度：fp16 / int8');
+ await expect(rows.filter({hasText:'节点乙'})).toContainText('支持芯片：rk3576 · 支持精度：fp16');
+ await expect(rows.filter({hasText:'节点甲'})).not.toContainText('rk3576');
+ await expect(rows.filter({hasText:'节点乙'})).not.toContainText('int8');
+ await expect(card).toContainText('由平台调度候选节点，不锁定单机');
+});
