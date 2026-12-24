@@ -12,8 +12,9 @@ function selectByKeyboard(event:KeyboardEvent,nodeId:string){
 }
 function selectByPointer(event:MouseEvent,nodeId:string){
  const target=event.target;
- if(target instanceof Element&&target!==event.currentTarget&&target.closest('summary,button,a,input,select,textarea,label,[role="button"],[tabindex]')){
-  return;
+ if(target instanceof Element&&target!==event.currentTarget){
+  const interactive=target.closest('summary,button,a,input,select,textarea,label,[role="button"],[tabindex]');
+  if(interactive&&interactive!==event.currentTarget)return;
  }
  emit('select',nodeId);
 }

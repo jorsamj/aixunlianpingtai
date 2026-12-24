@@ -128,3 +128,46 @@ test('local Worker and mother-model readiness stay independent of Agent heartbea
  await page.getByRole('tab',{name:'节点与安装',exact:true}).click();
  await expect(page.getByRole('region',{name:'节点母模型清单'}).getByText(/没有配置远程分发节点/)).toBeVisible();
 });
+
+test('service node actions clear prior receipt on node switch and cannot change selection while busy',async({page})=>{
+ await assets(page);
+ const nodes=[{...node,node_id:'node-a',display_name:'节点甲'},{...node,node_id:'node-b',display_name:'节点乙',token_version:2}];
+ let releaseA!:()=>void;const gateA=new Promise<void>(resolve=>{releaseA=resolve});
+ let connectivityA=0,connectivityB=0;
+ await page.route('**/api/**',async route=>{
+  const request=route.request(),path=new URL(request.url()).pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+  if(path==='/api/v63/service-nodes')return route.fulfill({json:{items:nodes,supported_capabilities:['training','conversion']}});
+  if(path==='/api/v63/service-nodes/node-a/connectivity-test'){
+   connectivityA++;await gateA;
+   return route.fulfill({json:{node_id:'node-a',network_tested:true,network_reachable:true,heartbeat_online:true,heartbeat_status:'ONLINE',heartbeat_age_seconds:2,authentication_status:'NOT_CHECKED'}});
+  }
+  if(path==='/api/v63/service-nodes/node-b/connectivity-test'){
+   connectivityB++;
+   return route.fulfill({json:{node_id:'node-b',network_tested:true,network_reachable:true,heartbeat_online:true,heartbeat_status:'ONLINE',heartbeat_age_seconds:3,authentication_status:'NOT_CHECKED'}});
+  }
+  return route.fulfill({status:404,json:{detail:'unexpected '+path}});
+ });
+ await page.goto('/app/#/projects/p/nodes');
+ const a=page.getByRole('article',{name:'节点甲',exact:true}),b=page.getByRole('article',{name:'节点乙',exact:true});
+ const select=page.getByRole('combobox',{name:'选择操作节点',exact:true});
+ const choose=async(name:string)=>{await page.locator('.node-actions .el-select__wrapper').click();await page.getByRole('option',{name,exact:true}).click()};
+ await choose('节点甲');
+ await expect(a).toHaveAttribute('aria-current','true');
+ await page.getByRole('button',{name:'连接测试',exact:true}).click();
+ await expect.poll(()=>connectivityA).toBe(1);
+ await expect(select).toBeDisabled();
+ await b.locator('h2').click();
+ await expect(a).toHaveAttribute('aria-current','true');
+ await expect(b).not.toHaveAttribute('aria-current','true');
+ releaseA();
+ await expect(page.locator('.node-action-result')).toContainText('节点 node-a 连接测试：网络可达');
+ await b.locator('h2').click();
+ await expect(b).toHaveAttribute('aria-current','true');
+ await expect(page.locator('.node-action-result')).toHaveCount(0);
+ await expect(page.getByText(/节点 node-a 连接测试/)).toHaveCount(0);
+ await page.getByRole('button',{name:'连接测试',exact:true}).click();
+ await expect.poll(()=>connectivityB).toBe(1);
+ await expect(page.locator('.node-action-result')).toContainText('节点 node-b 连接测试：网络可达');
+});
