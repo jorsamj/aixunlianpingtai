@@ -172,6 +172,18 @@ def _agent_candidates(nodes: list[dict[str, Any]], now: datetime) -> tuple[list[
                 "observed_at": _iso(runtime.get("checked_at") or node.get("last_heartbeat_at")),
                 "expires_at": "", "evidence_source": "agent_report", "selectable": state == "available",
             })
+            if online and "conversion" in effective:
+                identity_onnx = {**identity, "kind": "onnx", "capability": "conversion"}
+                items.append({
+                    "candidate_id": _candidate_id("agent", identity_onnx), "source": "agent", "mode": "agent",
+                    "kind": "onnx", "resource_id": "", "node_id": node_id,
+                    "environment_id": _iso(runtime.get("environment_id") or runtime.get("python_path") or node_id),
+                    "display_name": str(node.get("display_name") or node_id), "sdk_version": "",
+                    "targets": ["onnx"], "chip_capabilities": [], "state": "available",
+                    "reason_code": "", "reason": "节点已获授权 conversion，可按既有 ONNX 能力执行",
+                    "observed_at": _iso(runtime.get("checked_at") or node.get("last_heartbeat_at")),
+                    "expires_at": "", "evidence_source": "agent_report", "selectable": True,
+                })
         except Exception as error:  # Keep successful nodes when one report is malformed.
             failures.append({"source": "agent", "node_id": node_id, "code": "node_report_invalid",
                              "message": str(error)[:200]})

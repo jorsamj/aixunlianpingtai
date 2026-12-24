@@ -31,6 +31,8 @@ def _setup_resources(tmp_path,monkeypatch):
             {'node_id':'node-offline','display_name':'节点乙离线','connection_mode':'agent','online':False,
              'effective_capabilities':['conversion.rknn'],'runtime':{'rknn_toolkit2':{'available':True,
              'version':'2.3.2','supported_chips':['rk3576']}},'last_heartbeat_at':now},
+            {'node_id':'node-onnx','display_name':'节点丙ONNX','connection_mode':'agent','online':True,
+             'effective_capabilities':['conversion'],'runtime':{},'last_heartbeat_at':now},
         ]
     monkeypatch.setattr(api,'ServiceNodeRepository',FakeNodes)
     monkeypatch.setattr(api,'shared_task_repository',lambda:object())
@@ -44,7 +46,7 @@ def test_discovery_is_read_only_and_maps_sources_without_leaking_legacy_keys(cli
     assert first.status_code==200,first.text
     body=first.json()
     assert body['ok'] is True and body['read_only'] is True and body['project_id']=='p'
-    assert body['total']==5 and len(body['items'])==5, body
+    assert body['total']==7 and len(body['items'])==7, body
     assert 'legacy-inline-secret' not in first.text and 'secret_ref' not in first.text
     local=next(item for item in body['items'] if item['resource_id']=='local-rk')
     assert local['state']=='available' and local['sdk_version']=='2.3.2'
@@ -59,6 +61,9 @@ def test_discovery_is_read_only_and_maps_sources_without_leaking_legacy_keys(cli
     host=next(item for item in body['items'] if item['evidence_source']=='host_runtime_metadata')
     assert host['state']=='not_checked' and host['reason_code']=='explicit_detection_required'
     assert host['environment_id'] and host['selectable'] is False and host['sdk_version']==''
+    onnx=next(item for item in body['items'] if item['node_id']=='node-onnx' and item['kind']=='onnx')
+    assert onnx['state']=='available' and onnx['targets']==['onnx'] and onnx['chip_capabilities']==[]
+    assert onnx['selectable'] is True
     second=client.post('/api/v66/projects/p/conversion-environment/discover',json={'mode':'local'})
     assert second.status_code==200 and second.json()['matched']==2
     assert file.read_text(encoding='utf-8')==original
