@@ -350,7 +350,7 @@ watch(()=>props.projectId,()=>{
        <li v-for="(failure,index) in discovery.failures" :key="discoveryFailureKey(failure,index)">
         <span>{{ discoveryFailureSourceLabel(failure.source) }} · <span :title="failure.code||''">{{ discoveryFailureLabel(failure.code) }}</span> · {{ failure.message||'未提供详情' }}</span>
         <small>下一步：{{ discoveryFailureNext(failure.code) }}（原始代码 <code>{{ failure.code||'未提供' }}</code>）</small>
-        <el-button size="small" :loading="reads.busy['retry:'+discoveryFailureKey(failure,index)]" :disabled="reads.busy.discovery" @click="retryDiscoveryFailure(failure,index)">重试此来源</el-button>
+        <el-button size="small" :title="`重试${discoveryFailureSourceLabel(failure.source)}`" :loading="reads.busy['retry:'+discoveryFailureKey(failure,index)]" :disabled="reads.busy.discovery" @click="retryDiscoveryFailure(failure,index)">重试此来源</el-button>
         <el-alert v-if="reads.errors['retry:'+discoveryFailureKey(failure,index)]" :title="reads.errors['retry:'+discoveryFailureKey(failure,index)]" type="error" :closable="false"/>
        </li>
       </ul>
@@ -360,7 +360,7 @@ watch(()=>props.projectId,()=>{
         <li v-for="item in discoveryRecovered" :key="item.candidate_id" :data-recovered-id="item.candidate_id">
          <strong>{{ item.display_name }}</strong> · {{ modes[item.mode]||item.mode }} · <span :title="item.kind">{{ discoveryToolLabel(item.kind) }}</span> · {{ discoveryStateLabel(item.state) }} · SDK {{ item.sdk_version||'未上报' }}
          <small>目标 {{ item.targets.join(' / ')||'未上报' }} · 芯片/精度 {{ item.chip_capabilities.map(cap=>cap.chip+'('+cap.precisions.join('/')+')').join('；')||'未上报' }} · 来源 <span :title="item.evidence_source">{{ discoveryEvidenceLabel(item.evidence_source) }}</span> · 时间 <span :title="item.observed_at||''">{{ discoveryLocalTime(item.observed_at) }}</span></small>
-         <div v-if="item.selectable&&item.resource_id"><el-button size="small" :disabled="locked||!!reads.errors.resources||!discoveryCandidateActive(item)" @click="chooseDiscoveredResource(item)">编辑已登记资源</el-button></div>
+         <div v-if="item.selectable&&item.resource_id"><el-button size="small" :title="`编辑已登记资源：${item.display_name}`" :disabled="locked||!!reads.errors.resources||!discoveryCandidateActive(item)" @click="chooseDiscoveredResource(item)">编辑已登记资源</el-button></div>
         </li>
        </ul>
       </section>
@@ -372,8 +372,8 @@ watch(()=>props.projectId,()=>{
         <span>｜{{ discoveryStateLabel(item.state) }}｜SDK {{ item.sdk_version||'未上报' }}</span>
         <small>目标 {{ item.targets.join(' / ')||'未上报' }} · 芯片/精度 {{ item.chip_capabilities.map(cap=>cap.chip+'('+cap.precisions.join('/')+')').join('；')||'未上报' }} · 来源 <span :title="item.evidence_source">{{ discoveryEvidenceLabel(item.evidence_source) }}</span> · 时间 <span :title="item.observed_at||''">{{ discoveryLocalTime(item.observed_at) }}</span></small>
         <small v-if="item.reason">原因：{{ item.reason }}</small>
-        <div v-if="item.selectable&&item.resource_id"><el-button size="small" :disabled="locked||!!reads.errors.resources||!discoveryCandidateActive(item)" @click="chooseDiscoveredResource(item)">编辑已登记资源</el-button></div>
-        <div v-else-if="item.selectable&&item.mode==='agent'"><el-button size="small" :disabled="locked||!discoveryCandidateActive(item)" @click="startNewFromDiscoveryCandidate(item)">基于此候选新增资源</el-button><small>仅预填 Agent 运行位置与工具链；不锁定节点，保存后仍需显式检测。</small></div>
+        <div v-if="item.selectable&&item.resource_id"><el-button size="small" :title="`编辑已登记资源：${item.display_name}`" :disabled="locked||!!reads.errors.resources||!discoveryCandidateActive(item)" @click="chooseDiscoveredResource(item)">编辑已登记资源</el-button></div>
+        <div v-else-if="item.selectable&&item.mode==='agent'"><el-button size="small" :title="`基于 ${item.display_name} 新增资源（不锁定节点）`" :disabled="locked||!discoveryCandidateActive(item)" @click="startNewFromDiscoveryCandidate(item)">基于此候选新增资源</el-button><small>仅预填 Agent 运行位置与工具链；不锁定节点，保存后仍需显式检测。</small></div>
         <small v-else-if="item.mode==='agent'">节点候选由既有平台调度使用，本页不自动登记或锁定单机。</small>
        </li>
       </ul>
