@@ -369,6 +369,11 @@ def test_resource_discovery_state_matches_authoritative_time_error_and_capabilit
                                chip_capabilities={'rk3588':{'precisions':['fp16']},'rk3576':{'precisions':['int8']}}),now)
     assert explicit['state']=='available'
     assert [(cap['chip'],cap['precisions']) for cap in explicit['chip_capabilities']]==[('rk3588',['fp16']),('rk3576',['int8'])]
+    sophon=_from_resource(row(kind='sophon',targets=['sophon'],supported_chips=['bm1688'],supported_precisions=['fp16'],
+                              version='1.30.2',sophon_probe={'available':True,'version':'1.30.2',
+                              'supported_chips':['bm1688'],'supported_precisions':['fp16']}),now)
+    assert sophon['state']=='available'
+    assert [(cap['chip'],cap['precisions']) for cap in sophon['chip_capabilities']]==[('bm1688',['fp16'])]
 
 
 def test_agent_resource_detection_honors_explicit_fp16_only_precision(monkeypatch):
