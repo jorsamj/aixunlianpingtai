@@ -13,6 +13,7 @@
 - **发现差异（远程探测失败残留）**：远程RKNN连接失败或缺地址时异常更新只清chips，仍保留旧supported_precisions/version，易让后续界面看到伪能力；现两类失败清空全部推导能力与SDK版本，保留真实错误和missing，原health请求/secret不进响应不变。提交`c85cb4f78`，API3 passed0.25s。新三位置只读发现API方案只列审批件，未实施、未改旧入口写入或安全核心。
 - **发现差异（远程SDK版本缺失）**：health已报chips/precisions但tools缺rknn_version时，旧实现保留顶层server版本作SDK版本。现始终用tools.rknn_version/versions.rknn_toolkit2，缺失为空，不把服务器软件版本当SDK证据；chip/precision仍按原验证结果。提交`c606943b1`，远程回归4 passed0.41s；未真实远程/执行。
 - **发现差异（旧无detection记录）**：统一状态转换时遗漏旧记录无detection的status=missing/unavailable，导致被显示待核验而非不可用。现无detection回退旧status语义与旧statusPill标签，不伪造探测证据；有detection仍requires ready+available与冲突待核验。提交`823c30d40`，真实函数VM harness4 passed；未完整旧版浏览器。
+- **发现差异（Agent精度组合）**：节点级过滤上一版只看chip，precision仍信resource并集，存在甲芯片A/fp16、乙芯片B/int8被拼成A/int8的误选。现按节点同时验证chip+precision，只有存在同时支持该组合的节点才列该候选；option列匹配节点并显示由平台调度不锁单机，无匹配禁用/清选。提交`5c602a538`，Chrome1 passed7.2s；未真实Agent/硬件或改变调度。
 - **尚未核实**：A剩余“候选/检测证据随地址/环境/SDK/项目变化失效与迟到响应丢弃”、旧版整页Chrome、B检测状态/统计/筛选一致、C七处顶栏按钮区域、三角色统一发现及寒武纪集成/实机；不得据本子项报新增能力完成。
 
 ## 2026-12-24 接续批次（基于 127ce6369，保持42.24.614）
