@@ -145,7 +145,9 @@ class ConversionManagementService:
             candidate = next((row for row in checked["items"]
                               if row.get("candidate_id") == expected_candidate_id), None)
             if (not candidate or candidate.get("state") != "available" or candidate.get("selectable") is not True
-                    or candidate.get("mode") != item["mode"] or candidate.get("kind") != item["kind"]):
+                    or candidate.get("mode") != item["mode"] or candidate.get("kind") != item["kind"]
+                    or item["mode"] != "agent" or str(candidate.get("resource_id") or "")
+                    or not str(candidate.get("node_id") or "")):
                 raise HTTPException(status_code=409, detail="所选发现候选证据已失效或与新建配置不符，请重新读取环境后再保存，未写入本次修改。")
         api_key = str(item.pop("api_key", "") or "")
         if api_key:

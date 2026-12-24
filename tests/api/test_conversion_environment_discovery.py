@@ -481,7 +481,12 @@ def test_v39_create_with_discovery_candidate_revalidates_before_writing(client,m
     row=next(item for item in listed if item['id']=='local-rk')
     row.pop('api_key',None)
     stored=json.loads(file.read_text(encoding='utf-8'))
-    next(item for item in stored if item['id']=='local-rk').pop('api_key',None)
+    local_stored=next(item for item in stored if item['id']=='local-rk')
+    local_stored.pop('api_key',None)
+    local_stored['last_checked_at']=stamp
+    from platform_core.conversion_resource_detection import resource_configuration_key, environment_fingerprint
+    local_stored['detection_config_key']=resource_configuration_key(local_stored)
+    local_stored['detection_environment_fingerprint']=environment_fingerprint(local_stored)
     file.write_text(json.dumps(stored,ensure_ascii=False),encoding='utf-8')
     discovery=client.post('/api/v66/projects/p/conversion-environment/discover',
                           json={'mode':'agent','kind':'rockchip'})
@@ -491,6 +496,12 @@ def test_v39_create_with_discovery_candidate_revalidates_before_writing(client,m
     assert candidate['selectable'] is True
     payload={'name':'Agent发现新建','kind':'rockchip','mode':'agent'}
     before=file.read_bytes()
+    local_candidate=client.post('/api/v66/projects/p/conversion-environment/discover',
+                                json={'mode':'local','resource_id':'local-rk'}).json()['items'][0]
+    assert local_candidate['selectable'] is True and local_candidate['resource_id']=='local-rk'
+    duplicate=client.post('/api/v39/deploy/resources',headers={'X-Conversion-Discovery-Candidate':local_candidate['candidate_id']},
+                          json={'name':'不得重复登记','kind':'rockchip','mode':'local'})
+    assert duplicate.status_code==409 and file.read_bytes()==before
     wrong=client.post('/api/v39/deploy/resources',headers={'X-Conversion-Discovery-Candidate':'ce_wrong'},json=payload)
     assert wrong.status_code==409 and '证据已失效' in wrong.json()['detail'] and file.read_bytes()==before
     good=client.post('/api/v39/deploy/resources',headers={'X-Conversion-Discovery-Candidate':candidate['candidate_id']},json=payload)
