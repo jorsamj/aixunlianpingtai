@@ -14,7 +14,8 @@
 - **Sophon BM1688 保留专项 — 源码审计/隔离合同已验证；R2/R3 待独立审查**：决策/依赖核验/资源治理方案见 `docs/architecture/SOPHON_BM1688_RECOVERY_DECISION_20261224.md`。保留R1白名单不含TPU_REFERENCE_MISSING；不启用debug/cache_skip/替换输入；R2/R3新执行入口、多依赖解析、资源预算治理未实现未授权。`SDK_REAL_NOT_VERIFIED`、`HARDWARE_PENDING`。
 - **V4 #27 视频切帧 — LOCALLY_VERIFIED / VISUAL_NOT_VERIFIED**：提交 `9048e9d73`。严格区分真实0与未知帧数（列表/摘要/详情不再把缺失/null归一0）；跨页上一帧/下一帧、125%缩放、原页保留、关闭恢复opener焦点与滚动；Esc只关放大层；A→B→A迟到详情回包由detailEpoch丢弃；缩略图原身份404→重试成功。真实Chrome `native-video-tasks.spec.ts` **5 passed16.0s**；证据 `next127-video-green`、`next127-video-full`，负向trace `next127-video-red`。未独立目视/真实缩放。
 - **V4 #29 自动清洗执行回执 — LOCALLY_VERIFIED（隔离Chrome）/ 真实worker本项未重跑**：提交 `007695603`。根因把后端 `ok:false` 的部分成功（processed_ids非空+failed_items）误判回执无效并落入未知；有效success/partial/failed统一严格分类，成功保留防重pending、部分成功warning、失败error且未处理素材不冒充processed，有效结果清除链接确认pending；畸形/未知仍保留待核对且零自动重放。真实Chrome `native-cleaning.spec.mjs` **8 passed17.3s**（新增四态断言+原范围/剔除计划/结果身份回归），证据 `next127-cleaning-green`/`next127-cleaning-outcomes`，改前失败trace `next127-cleaning-red`。未重跑真实worker套件或独立目视。
-- **其余V4体验/全站验收 — NOT_VERIFIED/部分旧记录仍开**：#20-21全链、#28、#30剩余、#31-35、U1-U7未覆盖、B/C/D/E与41独立签审未在本批次全部完成；#27/#29仅本地定向/未独立视觉及#29真实worker未重跑，不继承旧局部亮点为全站通过。
+- **V4 #28 AI 创建切步与待核验 — LOCALLY_VERIFIED / VISUAL_NOT_VERIFIED**：提交 `fce54d387`。根因 `previousStep`未取消在途 summary校验，返回步骤后迟到冻结回执仍自动step3；现先`reads.cancel('summary')`丢弃旧异步、保留待核验journal与选择/配置/预览，返回后通过“核对原冻结”显式恢复再创建。真实Chrome `native-ai-create.spec.ts` **1 passed7.2s**（held `/annotation-selections` edited回执→上一步→释放仍待核验/confirm0→核对→创建1次），相邻 `native-ai-frozen-recovery.spec.ts` **3 passed10.4s**；证据 `next127-aicreate-green4`/`next127-aicreate-frozen2`，改前失败trace `next127-aicreate-red2`。未独立目视/窄屏。
+- **其余V4体验/全站验收 — NOT_VERIFIED/部分旧记录仍开**：#20-21全链、#30剩余、#31-35、U1-U7未覆盖、B/C/D/E与41独立签审未在本批次全部完成；#27/#28/#29仅本地定向/未独立视觉、#29真实worker未重跑，不继承旧局部亮点为全站通过。
 
 ## P1-13（部分）：存储导入确认绑定权威扫描范围（2026-12-24，42.24.614）
 
