@@ -9,6 +9,7 @@ from platform_core.conversion_resource_detection import resource_configuration_k
 from platform_core.conversion_environment_discovery import (
     ConversionEnvironmentDiscoveryReq, _agent_candidates, _from_resource, discover_conversion_environments,
 )
+import platform_core.conversion_environment_discovery as discovery_module
 
 
 @pytest.fixture(autouse=True)
@@ -180,6 +181,22 @@ def test_scoped_resource_retry_reports_source_wide_failure_without_resource_id(c
     assert body['scope']['resources_snapshot']=='unavailable'
     assert body['query']['resource_id']=='broken'
     assert file.read_bytes()==before
+
+
+def test_local_source_failures_mark_only_affected_scope_unavailable(monkeypatch,tmp_path):
+    file=tmp_path/'deploy_resources.json';file.write_text('[]',encoding='utf-8')
+    monkeypatch.setenv('MC_CONVERSION_PYTHON_EXECUTABLES','isolated-placeholder')
+    monkeypatch.setattr(discovery_module,'_current_host_candidate',
+                        lambda now:(_ for _ in ()).throw(RuntimeError('host metadata unavailable')))
+    monkeypatch.setattr(discovery_module,'_configured_python_candidates',
+                        lambda now:(_ for _ in ()).throw(ValueError('interpreters metadata unavailable')))
+    result=discover_conversion_environments('p',ConversionEnvironmentDiscoveryReq(mode='local',source='local_runtime'),
+                                             resources_file=file,node_rows=[])
+    failures={item['code'] for item in result['failures']}
+    assert {'host_runtime_unreadable','configured_python_metadata_unreadable'}<=failures
+    assert result['scope']['local_runtime']=='unavailable'
+    assert result['scope']['configured_python']=='unavailable'
+    assert result['items']==[] and result['matched']==0
 
 
 def test_redaction_never_corrupts_structural_enums_when_legacy_key_looks_like_enum(client,monkeypatch,tmp_path):

@@ -565,6 +565,8 @@ def discover_conversion_environments(
     snapshot_state = "read"
     live_attempted = False
     containers_failed = False
+    host_failed = False
+    configured_python_failed = False
     mode_allows_resources = query.mode != "agent"
     mode_allows_local = query.mode in (None, "local")
     mode_allows_agents = query.mode in (None, "agent")
@@ -618,11 +620,13 @@ def discover_conversion_environments(
         try:
             candidates.append(_current_host_candidate(current))
         except Exception as error:
+            host_failed = True
             failures.append({"source": "local_runtime", "code": "host_runtime_unreadable",
                              "message": f"当前宿主环境元数据读取失败，其他来源候选保留：{type(error).__name__}"})
         try:
             candidates.extend(_configured_python_candidates(current))
         except Exception as error:
+            configured_python_failed = True
             failures.append({"source": "local_runtime", "code": "configured_python_metadata_unreadable",
                              "message": f"授权解释器静态元数据读取失败，其他来源候选保留：{type(error).__name__}"})
         try:
@@ -653,8 +657,8 @@ def discover_conversion_environments(
         "scope": {
             "resources_snapshot": snapshot_state if snapshot_requested else "not_requested",
             "agent_registry": "read" if agent_requested else "not_requested",
-            "local_runtime": "read" if local_requested else "not_requested",
-            "configured_python": ("read" if configured else "not_configured") if local_requested else "not_requested",
+            "local_runtime": (("unavailable" if host_failed else "read") if local_requested else "not_requested"),
+            "configured_python": (("unavailable" if configured_python_failed else "read") if configured else "not_configured") if local_requested else "not_requested",
             "configured_containers": (("unavailable" if containers_failed else "read") if configured_containers else "not_configured") if local_requested else "not_requested",
             "live_remote": ("read" if live_attempted else "no_target") if query.live_remote and (not query.source or query.source == "remote_runtime") else "not_requested",
         },

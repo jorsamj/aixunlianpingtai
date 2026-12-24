@@ -2217,12 +2217,12 @@ window.installUsability417=function(){
     if(failure.resource_id)return `仅资源 ${failure.resource_id}`;
     return '整个来源（未限定单个资源或节点）';
   }
-  function conversionDiscoveryScopeKey(source){
-    if(source==='resources'||source==='resource_file')return 'resources_snapshot';
-    if(source==='remote_runtime')return 'live_remote';
-    if(source==='agent'||source==='agent_registry')return 'agent_registry';
-    if(source==='local_runtime')return 'local_runtime';
-    return null;
+  function conversionDiscoveryScopeKeys(source){
+    if(source==='resources'||source==='resource_file')return ['resources_snapshot'];
+    if(source==='remote_runtime')return ['live_remote'];
+    if(source==='agent'||source==='agent_registry')return ['agent_registry'];
+    if(source==='local_runtime')return ['local_runtime','configured_python','configured_containers'];
+    return [];
   }
   function recoveredDiscoveryRow(item){
     const candidateId=String(item.candidate_id||'').replace(/[^A-Za-z0-9_-]/g,'');
@@ -2253,9 +2253,9 @@ window.installUsability417=function(){
       const sourceWide=r.failures.filter(item=>(item.source||'resources')===(failure.source||'resources')&&!item.resource_id&&!item.node_id).map(item=>({...item,...(failure.resource_id?{resource_id:failure.resource_id}:{}),...(failure.node_id?{node_id:failure.node_id}:{})}));
       const replacement=[...sourceWide,...scoped];
       result.failures=result.failures.flatMap((item,i)=>i===index?replacement:[item]);
-      const scopeKey=conversionDiscoveryScopeKey(failure.source);
-      if(result.scope&&scopeKey&&r.scope&&typeof r.scope[scopeKey]==='string'){
-        result.scope={...result.scope,[scopeKey]:r.scope[scopeKey]};
+      const scopeKeys=conversionDiscoveryScopeKeys(failure.source);
+      if(result.scope&&scopeKeys.length&&r.scope){
+        const scope={...result.scope};for(const key of scopeKeys){if(typeof r.scope[key]==='string')scope[key]=r.scope[key];}result.scope=scope;
         const scopeNode=out.querySelector?.('[data-discovery-scope]');
         if(scopeNode){const labels={read:'已读取',not_requested:'本次未请求',unavailable:'读取失败',not_configured:'未配置授权清单',no_target:'已请求但无可读对象'};const s=result.scope;scopeNode.textContent=`读取范围：资源快照${labels[s.resources_snapshot]||'待核验'} · Agent注册表${labels[s.agent_registry]||'待核验'} · 当前宿主${labels[s.local_runtime]||'待核验'} · 授权解释器清单${labels[s.configured_python]||'待核验'} · 容器清单${labels[s.configured_containers]||'待核验'} · 远程元数据${labels[s.live_remote]||'待核验'}`;}
       }

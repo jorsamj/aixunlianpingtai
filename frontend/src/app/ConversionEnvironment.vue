@@ -241,12 +241,12 @@ const discoveryFailureImpact=(failure:ConversionDiscoveryResult['failures'][numb
  if(failure.resource_id)return `仅资源 ${failure.resource_id}`;
  return '整个来源（未限定单个资源或节点）';
 };
-function discoveryScopeKeyForSource(source?:string){
- if(source==='resources'||source==='resource_file')return 'resources_snapshot' as const;
- if(source==='remote_runtime')return 'live_remote' as const;
- if(source==='agent'||source==='agent_registry')return 'agent_registry' as const;
- if(source==='local_runtime')return 'local_runtime' as const;
- return null;
+function discoveryScopeKeysForSource(source?:string){
+ if(source==='resources'||source==='resource_file')return ['resources_snapshot'];
+ if(source==='remote_runtime')return ['live_remote'];
+ if(source==='agent'||source==='agent_registry')return ['agent_registry'];
+ if(source==='local_runtime')return ['local_runtime','configured_python','configured_containers'];
+ return [];
 }
 const discoveryFailureLabel=(code?:string)=>discoveryFailureLabels[code||'']||'读取来源未完成';
 const discoveryFailureNext=(code?:string)=>discoveryFailureNextActions[code||'']||'查看原始原因后修复该来源，再只重试此来源。';
@@ -270,8 +270,9 @@ async function retryDiscoveryFailure(failure:ConversionDiscoveryResult['failures
   const sourceWide=result.failures.filter(item=>(item.source||'resources')===(failure.source||'resources')&&!item.resource_id&&!item.node_id)
    .map(item=>({...item,...(failure.resource_id?{resource_id:failure.resource_id}:{}),...(failure.node_id?{node_id:failure.node_id}:{})}));
   const replacement=[...sourceWide,...scoped];
-  const scopeKey=discoveryScopeKeyForSource(failure.source);
-  const scope=before.scope&&scopeKey&&result.scope?{...before.scope,[scopeKey]:result.scope[scopeKey]}:before.scope;
+  const scopeKeys=discoveryScopeKeysForSource(failure.source);
+  const scope=before.scope&&scopeKeys.length&&result.scope?{...before.scope}:before.scope;
+  if(scope&&result.scope)for(const key of scopeKeys){const next=result.scope[key as keyof typeof result.scope];if(typeof next==='string')scope[key as keyof typeof scope]=next;}
   discovery.value={...before,failures:before.failures.flatMap((item,i)=>i===index?replacement:[item]),...(scope?{scope}:{})};
   if(result.items.length){
    discoveryVersionOptions.value=[...new Set([...discoveryVersionOptions.value,...result.items.map(item=>item.sdk_version).filter(Boolean)])];
