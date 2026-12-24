@@ -470,13 +470,14 @@ def discover_conversion_environments(
         failures.append({"source": "resource_file", "code": "invalid_snapshot", "message": "资源快照格式无效"})
         raw = []
     for row in raw:
+        resource_scope = not query.source or query.source in {"resources", "resource_file"}
         try:
             if not isinstance(row, dict):
                 raise ValueError("资源记录不是对象")
             mode = str(row.get("mode") or "local").lower()
             if mode == "agent":
                 continue  # Agent candidates come from current node registry, never unioned saved rows.
-            if not query.source or query.source in {"resources", "resource_file"}:
+            if resource_scope:
                 candidate = _from_resource(row, current)
                 candidates.append(candidate)
             if remote_metadata_provider is not None and _may_probe_remote_live(row, query):
@@ -489,8 +490,9 @@ def discover_conversion_environments(
                     failures.append({"source": "remote_runtime", "resource_id": str(row.get("id") or ""),
                                      "code": "remote_runtime_unreadable", "message": str(error)[:200]})
         except Exception as error:
-            failures.append({"source": "resources", "resource_id": str(row.get("id") or "") if isinstance(row, dict) else "",
-                             "code": "resource_candidate_invalid", "message": str(error)[:200]})
+            if resource_scope:
+                failures.append({"source": "resources", "resource_id": str(row.get("id") or "") if isinstance(row, dict) else "",
+                                 "code": "resource_candidate_invalid", "message": str(error)[:200]})
     if not query.source or query.source in {"agent", "agent_registry"}:
         agents, agent_failures = _agent_candidates(node_rows, current)
         candidates.extend(agents)

@@ -316,6 +316,17 @@ def test_local_or_agent_discovery_never_calls_node_registry_and_registry_failure
     assert any(f['code']=='agent_registry_unreadable' for f in agent.json()['failures'])
     assert any(item['evidence_source']=='host_runtime_metadata' for item in agent.json()['items']) is False
     assert any(item['evidence_source']=='host_runtime_metadata' for item in local.json()['items'])
+    local_only=client.post('/api/v66/projects/p/conversion-environment/discover',json={'source':'local_runtime'})
+    assert local_only.status_code==200
+    assert any(item['evidence_source']=='host_runtime_metadata' for item in local_only.json()['items'])
+    assert not any(f['source'] in {'agent','agent_registry'} for f in local_only.json()['failures'])
+    resources_only=client.post('/api/v66/projects/p/conversion-environment/discover',json={'mode':'agent','source':'resources'})
+    assert resources_only.status_code==200
+    assert not any(f['source'] in {'agent','agent_registry'} for f in resources_only.json()['failures'])
+    registry_retry=client.post('/api/v66/projects/p/conversion-environment/discover',json={'source':'agent_registry'})
+    assert any(f['source']=='agent_registry' and f['code']=='agent_registry_unreadable' for f in registry_retry.json()['failures'])
+    agent_retry=client.post('/api/v66/projects/p/conversion-environment/discover',json={'source':'agent'})
+    assert any(f['source']=='agent' and f['code']=='agent_registry_unreadable' for f in agent_retry.json()['failures'])
 
 
 def test_agent_candidates_use_reported_precision_per_chip_and_expire_old_reports():
@@ -473,3 +484,9 @@ def test_discovery_single_source_retry_does_not_touch_other_sources(tmp_path,mon
     assert calls==['remote-old']
     assert {item['mode'] for item in local['items']}=={'local'}
     assert all(item['evidence_source'] in {'host_runtime_metadata','configured_python_metadata'} for item in local['items'])
+    raw=json.loads(file.read_text(encoding='utf-8'));file.write_text(json.dumps([*raw,'not-an-object']),encoding='utf-8')
+    retry_remote=discover_conversion_environments('p',ConversionEnvironmentDiscoveryReq(mode='remote',
+        resource_id='remote-old',live_remote=True,source='remote_runtime'),resources_file=file,node_rows=[],
+        remote_metadata_provider=provider)
+    assert all(item['evidence_source']=='remote_runtime_metadata' for item in retry_remote['items'])
+    assert not any(f['source']=='resources' for f in retry_remote['failures'])
