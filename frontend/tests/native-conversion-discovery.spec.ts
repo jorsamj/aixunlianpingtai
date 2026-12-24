@@ -298,6 +298,7 @@ test('conversion environment reads unified candidates without save/detect side e
  await expect(panel).toBeVisible();
  await expect(panel.locator('[data-candidate-id]')).toHaveCount(0);
  await expect(panel).not.toContainText('只读发现匹配 3 / 共 3');
+ await expect(page.locator('#discoveryVersionOptions option')).toHaveCount(0);
  await expect(panel.getByRole('button',{name:'编辑已登记资源',exact:true})).toHaveCount(0);
  expect(writes).toEqual(['POST /api/v39/deploy/resources/local-rk/detect/start','PUT /api/v39/deploy/resources/local-rk','PUT /api/v39/deploy/resources/local-rk','POST /api/v39/deploy/resources','PUT /api/v39/deploy/resources/local-rk']);
 });
