@@ -22,6 +22,7 @@ def _setup_resources(tmp_path,monkeypatch):
     expired={'id':'remote-old','name':'远程过期 RKNN','kind':'rockchip','mode':'remote','status':'ready',
              'targets':['rockchip'],'supported_chips':['rk3576'],'supported_precisions':['int8'],
              'version':'2.3.0','last_checked_at':'2000-01-01T00:00:00+00:00','config_revision':'rem-1',
+             'base_url':'http://old.invalid:8030',
              'secret_ref':'xjalgo:deploy-resource:remote-old'}
     raw=[local,expired,{'id':'bad-row','mode':'agent','kind':'rockchip'}]
     original=json.dumps(raw,ensure_ascii=False)
@@ -204,3 +205,30 @@ def test_remote_live_metadata_requires_exact_200_and_disables_redirects(monkeypa
     assert calls[0][0]=='http://isolated.invalid/api/deploy/discovery'
     assert calls[0][1]['allow_redirects'] is False and calls[0][1]['timeout']==(3,8)
     assert calls[0][1]['headers']['X-API-Key']=='fixture-secret'
+
+
+def test_v66_live_remote_route_wires_provider_and_default_issues_no_network_request(client,monkeypatch,tmp_path):
+    _setup_resources(tmp_path,monkeypatch)
+    class Response:
+        ok=True;status_code=200;content=b'{}'
+        def json(self):return {'ok':True,'read_only':True,'server':'mc-deploy-server','observed_at':'2026-12-24T06:00:00Z',
+                               'environment':{'python_executable':'/remote/isolated/python','python_version':'3.10.12','machine':'x86_64','packages':{}}}
+    calls=[]
+    def fake_get(url,**kwargs):calls.append((url,kwargs));return Response()
+    monkeypatch.setattr(api.requests,'get',fake_get)
+    monkeypatch.setattr(api,'_v35_secret_store',lambda:type('Store',(),{'get':lambda self,ref:'fixture-remote-key'})())
+    offline=client.post('/api/v66/projects/p/conversion-environment/discover',
+                        json={'mode':'remote','resource_id':'remote-old'})
+    assert offline.status_code==200 and calls==[]
+    assert not any(item['evidence_source']=='remote_runtime_metadata' for item in offline.json()['items'])
+    live=client.post('/api/v66/projects/p/conversion-environment/discover',
+                     json={'mode':'remote','resource_id':'remote-old','live_remote':True})
+    assert live.status_code==200 and len(calls)==1, live.json()['failures']
+    assert calls[0][0]=='http://old.invalid:8030/api/deploy/discovery'
+    assert calls[0][1]['allow_redirects'] is False and calls[0][1]['timeout']==(3,8)
+    assert calls[0][1]['headers']['X-API-Key']=='fixture-remote-key'
+    body=live.json()
+    meta=[item for item in body['items'] if item['evidence_source']=='remote_runtime_metadata']
+    assert len(meta)==1 and meta[0]['state']=='not_checked' and meta[0]['selectable'] is False
+    assert meta[0]['environment_id']=='/remote/isolated/python'
+    assert 'fixture-remote-key' not in live.text and 'xjalgo:deploy-resource:remote-old' not in live.text
