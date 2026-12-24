@@ -1,0 +1,85 @@
+from datetime import datetime, timezone
+import json
+
+import app as api
+from platform_core.conversion_resource_detection import resource_configuration_key, environment_fingerprint
+
+
+def _setup_resources(tmp_path,monkeypatch):
+    file=tmp_path/'deploy_resources.json'
+    now=datetime.now(timezone.utc).isoformat()
+    local={'id':'local-rk','name':'本机 RKNN 环境','kind':'rockchip','mode':'local','status':'ready',
+           'targets':['rockchip'],'supported_chips':['rk3588'],'supported_precisions':['fp16','int8'],
+           'version':'2.3.2','last_checked_at':now,'config_revision':'loc-1','python_path':'/isolated/venv/python',
+           'api_key':'legacy-inline-secret-must-not-migrate'}
+    local['detection_config_key']=resource_configuration_key(local)
+    local['detection_environment_fingerprint']=environment_fingerprint(local)
+    expired={'id':'remote-old','name':'远程过期 RKNN','kind':'rockchip','mode':'remote','status':'ready',
+             'targets':['rockchip'],'supported_chips':['rk3576'],'supported_precisions':['int8'],
+             'version':'2.3.0','last_checked_at':'2000-01-01T00:00:00+00:00','config_revision':'rem-1',
+             'secret_ref':'xjalgo:deploy-resource:remote-old'}
+    raw=[local,expired,{'id':'bad-row','mode':'agent','kind':'rockchip'}]
+    original=json.dumps(raw,ensure_ascii=False)
+    file.write_text(original,encoding='utf-8')
+    monkeypatch.setattr(api,'DEPLOY_RESOURCES_FILE',file)
+    class FakeNodes:
+        def __init__(self,_repository):pass
+        def list_public(self):return [
+            {'node_id':'node-a','display_name':'节点甲','connection_mode':'agent','online':True,
+             'effective_capabilities':['conversion.rknn'],'runtime':{'rknn_toolkit2':{'available':True,
+             'version':'2.3.2','supported_chips':['rk3588']}},'last_heartbeat_at':now},
+            {'node_id':'node-offline','display_name':'节点乙离线','connection_mode':'agent','online':False,
+             'effective_capabilities':['conversion.rknn'],'runtime':{'rknn_toolkit2':{'available':True,
+             'version':'2.3.2','supported_chips':['rk3576']}},'last_heartbeat_at':now},
+        ]
+    monkeypatch.setattr(api,'ServiceNodeRepository',FakeNodes)
+    monkeypatch.setattr(api,'shared_task_repository',lambda:object())
+    return file,original,now
+
+
+def test_discovery_is_read_only_and_maps_sources_without_leaking_legacy_keys(client,monkeypatch,tmp_path):
+    file,original,now=_setup_resources(tmp_path,monkeypatch)
+    before=file.stat().st_mtime_ns
+    first=client.post('/api/v66/projects/p/conversion-environment/discover',json={})
+    assert first.status_code==200,first.text
+    body=first.json()
+    assert body['ok'] is True and body['read_only'] is True and body['project_id']=='p'
+    assert body['total']==4 and len(body['items'])==4, body
+    assert 'legacy-inline-secret' not in first.text and 'secret_ref' not in first.text
+    local=next(item for item in body['items'] if item['resource_id']=='local-rk')
+    assert local['state']=='available' and local['sdk_version']=='2.3.2'
+    assert local['chip_capabilities'][0]['chip']=='rk3588'
+    assert local['chip_capabilities'][0]['precisions']==['fp16','int8']
+    expired=next(item for item in body['items'] if item['resource_id']=='remote-old')
+    assert expired['state']=='expired' and expired['reason_code']=='review_due'
+    node=next(item for item in body['items'] if item['node_id']=='node-a')
+    assert node['state']=='available' and node['chip_capabilities'][0]['chip']=='rk3588'
+    offline=next(item for item in body['items'] if item['node_id']=='node-offline')
+    assert offline['state']=='unavailable' and offline['reason_code']=='agent_offline' and offline['selectable'] is False
+    second=client.post('/api/v66/projects/p/conversion-environment/discover',json={'mode':'local'})
+    assert second.status_code==200 and second.json()['matched']==1
+    assert file.read_text(encoding='utf-8')==original
+    assert file.stat().st_mtime_ns==before
+    assert not (tmp_path/'.cache').exists()
+
+
+def test_discovery_environment_and_chip_queries_share_same_capability_matrix(client,monkeypatch,tmp_path):
+    _setup_resources(tmp_path,monkeypatch)
+    env=client.post('/api/v66/projects/p/conversion-environment/discover',
+                    json={'mode':'agent','environment_id':'node-a'})
+    assert env.status_code==200
+    env_items=env.json()['items']
+    assert [item['node_id'] for item in env_items]==['node-a']
+    assert env_items[0]['chip_capabilities'][0]['chip']=='rk3588'
+    reverse=client.post('/api/v66/projects/p/conversion-environment/discover',
+                        json={'mode':'agent','chip':'rk3588'})
+    assert [item['node_id'] for item in reverse.json()['items']]==['node-a']
+    mismatched=client.post('/api/v66/projects/p/conversion-environment/discover',
+                           json={'mode':'agent','chip':'rk3588','precision':'fp32'})
+    assert mismatched.json()['matched']==0
+    local_chip=client.post('/api/v66/projects/p/conversion-environment/discover',
+                           json={'mode':'local','chip':'rk3588','precision':'int8'})
+    assert [item['resource_id'] for item in local_chip.json()['items']]==['local-rk']
+    wrong=client.post('/api/v66/projects/p/conversion-environment/discover',
+                      json={'chip':'rk3576','precision':'fp32'})
+    assert wrong.json()['matched']==0

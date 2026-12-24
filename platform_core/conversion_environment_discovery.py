@@ -1,0 +1,236 @@
+"""Read-only three-location conversion environment discovery.
+
+This module never saves resources, observations, cache entries, secrets or
+tasks. It deliberately reads the raw resource JSON instead of the legacy
+loader, because that loader may migrate inline API keys.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import hashlib
+import json
+from pathlib import Path
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+from .conversion_resource_detection import (
+    TTL_SECONDS, environment_fingerprint, resource_configuration_key,
+)
+
+
+class ConversionEnvironmentDiscoveryReq(BaseModel):
+    mode: Literal["local", "remote", "agent"] | None = None
+    kind: str = Field(default="", max_length=80)
+    chip: str = Field(default="", max_length=120)
+    precision: str = Field(default="", max_length=40)
+    resource_id: str = Field(default="", max_length=120)
+    node_id: str = Field(default="", max_length=160)
+    environment_id: str = Field(default="", max_length=500)
+
+
+def _iso(value: Any) -> str:
+    return str(value or "")
+
+
+def _age_seconds(value: Any, now: datetime) -> float | None:
+    try:
+        stamp = datetime.fromisoformat(str(value or "").replace("Z", "+00:00"))
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=timezone.utc)
+        return max(0.0, (now - stamp).total_seconds())
+    except (ValueError, TypeError):
+        return None
+
+
+def _candidate_id(source: str, identity: dict[str, Any]) -> str:
+    raw = json.dumps([source, identity], sort_keys=True, ensure_ascii=False, default=str)
+    return "ce_" + hashlib.sha256(raw.encode()).hexdigest()[:24]
+
+
+def _capability(chip: str, precisions: list[str], evidence_source: str) -> dict[str, Any]:
+    return {"chip": str(chip), "precisions": sorted({str(p).lower() for p in precisions if str(p).strip()}),
+            "evidence_source": evidence_source}
+
+
+def _resource_state(row: dict[str, Any], now: datetime) -> tuple[str, str, str]:
+    checked = _iso(row.get("last_checked_at") or (row.get("detection") or {}).get("checked_at"))
+    age = _age_seconds(checked, now)
+    if not checked:
+        return "not_checked", "not_checked", "尚未完成环境检测"
+    expected = str(row.get("detection_config_key") or "")
+    if expected and expected != resource_configuration_key(row):
+        return "not_checked", "configuration_changed", "资源配置已变更，旧检测证据无效"
+    saved_fingerprint = str(row.get("detection_environment_fingerprint") or "")
+    if saved_fingerprint and saved_fingerprint != environment_fingerprint(row):
+        return "expired", "environment_changed", "本机执行环境已变更，旧检测证据已过期"
+    run = row.get("detection_run")
+    if isinstance(run, dict) and str(run.get("state") or "") == "checking":
+        return "checking", "detection_in_progress", "检测进行中，尚未形成可用证据"
+    if age is not None and age >= TTL_SECONDS:
+        return "expired", "review_due", "检测证据已过期，请重新检测"
+    if str(row.get("status") or "") in {"ready", "available"}:
+        return "available", "", _iso(row.get("message") or "已读取到可用环境证据")
+    return "unavailable", "not_available", _iso(row.get("message") or "当前检测未确认可运行环境")
+
+
+def _from_resource(row: dict[str, Any], now: datetime) -> dict[str, Any]:
+    mode = str(row.get("mode") or "local").lower()
+    kind = str(row.get("kind") or "").lower()
+    resource_id = str(row.get("id") or "")
+    if mode not in {"local", "remote"} or not resource_id:
+        raise ValueError("资源身份或模式不支持只读候选映射")
+    thresholds = list(row.get("supported_precisions") or [])
+    capabilities: list[dict[str, Any]] = []
+    if kind == "sophon":
+        probe = row.get("sophon_probe") or {}
+        matrix = probe.get("chip_capabilities") or {}
+        for chip, item in matrix.items():
+            capabilities.append(_capability(chip, list(item.get("precisions") or []), "sdk_probe"))
+    else:
+        for chip in (row.get("supported_chips") or []):
+            capabilities.append(_capability(chip, thresholds, "sdk_probe" if mode == "local" else "remote_health"))
+    state, code, message = _resource_state(row, now)
+    observed_at = _iso(row.get("last_checked_at"))
+    checked = observed_at or ""
+    expires_at = ""
+    if checked:
+        try:
+            from datetime import timedelta
+            stamp = datetime.fromisoformat(checked.replace("Z", "+00:00"))
+            if stamp.tzinfo is None:
+                stamp = stamp.replace(tzinfo=timezone.utc)
+            expires_at = (stamp + timedelta(seconds=TTL_SECONDS)).isoformat()
+        except (ValueError, TypeError):
+            pass
+    identity = {"mode": mode, "resource_id": resource_id, "kind": kind,
+                "configured_python": str(row.get("python_path") or ""),
+                "tool_root": str(row.get("tool_root") or "")}
+    return {
+        "candidate_id": _candidate_id("resource", identity),
+        "source": mode,
+        "mode": mode,
+        "kind": kind,
+        "resource_id": resource_id,
+        "node_id": "",
+        "environment_id": str(row.get("python_path") or row.get("tool_root") or resource_id),
+        "display_name": str(row.get("name") or resource_id),
+        "sdk_version": _iso(row.get("version")),
+        "targets": list(row.get("targets") or []),
+        "chip_capabilities": capabilities,
+        "state": state,
+        "reason_code": code,
+        "reason": message,
+        "observed_at": observed_at,
+        "expires_at": expires_at,
+        "evidence_source": "registered_remote_response" if mode == "remote" else "local_cached_observation",
+        "selectable": state == "available" and bool(identity),
+    }
+
+
+def _agent_candidates(nodes: list[dict[str, Any]], now: datetime) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    items: list[dict[str, Any]] = []
+    failures: list[dict[str, Any]] = []
+    for node in nodes:
+        if not isinstance(node, dict):
+            failures.append({"source": "agent", "code": "invalid_node_report", "message": "节点上报格式无效"})
+            continue
+        node_id = str(node.get("node_id") or "")
+        if not node_id:
+            continue
+        try:
+            online = bool(node.get("online") or node.get("status") == "ONLINE")
+            effective = set(node.get("effective_capabilities") or [])
+            runtime = node.get("runtime") if isinstance(node.get("runtime"), dict) else {}
+            rknn = runtime.get("rknn_toolkit2") if isinstance(runtime.get("rknn_toolkit2"), dict) else {}
+            supported = bool(rknn.get("available")) and bool(rknn.get("supported_chips"))
+            state, code, reason = "available", "", "节点已上报可用工具链"
+            if not online:
+                state, code, reason = "unavailable", "agent_offline", "节点离线，不能使用旧上报作为实时能力"
+            elif "conversion.rknn" not in effective:
+                state, code, reason = "unavailable", "not_authorized", "节点未获授权 conversion.rknn，未适配寒武纪执行"
+            elif not rknn:
+                state, code, reason = "not_checked", "not_reported", "节点尚未上报 RKNN 工具链能力"
+            elif not supported:
+                state, code, reason = "unavailable", "toolchain_unavailable", _iso(rknn.get("error") or "节点上报 RKNN-Toolkit2 不可用")
+            chips = []
+            if supported:
+                for chip in rknn.get("supported_chips") or []:
+                    if str(chip).lower() in {"rk3566", "rk3568", "rk3576", "rk3588", "rk3588s"}:
+                        chips.append(_capability(str(chip).lower(), ["fp16", "int8"], "agent_report"))
+            identity = {"node_id": node_id, "kind": "rockchip", "python": _iso(runtime.get("python_path"))}
+            items.append({
+                "candidate_id": _candidate_id("agent", identity), "source": "agent", "mode": "agent",
+                "kind": "rockchip", "resource_id": "", "node_id": node_id,
+                "environment_id": _iso(runtime.get("environment_id") or runtime.get("python_path") or node_id),
+                "display_name": str(node.get("display_name") or node_id),
+                "sdk_version": _iso(rknn.get("version")), "targets": ["rockchip"] if supported else [],
+                "chip_capabilities": chips, "state": state, "reason_code": code, "reason": reason,
+                "observed_at": _iso(runtime.get("checked_at") or node.get("last_heartbeat_at")),
+                "expires_at": "", "evidence_source": "agent_report", "selectable": state == "available",
+            })
+        except Exception as error:  # Keep successful nodes when one report is malformed.
+            failures.append({"source": "agent", "node_id": node_id, "code": "node_report_invalid",
+                             "message": str(error)[:200]})
+    return items, failures
+
+
+def _matches(item: dict[str, Any], query: ConversionEnvironmentDiscoveryReq) -> bool:
+    if query.mode and item["mode"] != query.mode:
+        return False
+    if query.kind and item["kind"] != query.kind.lower():
+        return False
+    if query.resource_id and item["resource_id"] != query.resource_id:
+        return False
+    if query.node_id and item["node_id"] != query.node_id:
+        return False
+    if query.environment_id and item["environment_id"] != query.environment_id:
+        return False
+    if query.chip:
+        caps = [cap for cap in item["chip_capabilities"] if cap["chip"].lower() == query.chip.lower()]
+        if not caps:
+            return False
+        if query.precision and not any(query.precision.lower() in cap["precisions"] for cap in caps):
+            return False
+    elif query.precision:
+        return any(query.precision.lower() in cap["precisions"] for cap in item["chip_capabilities"])
+    return True
+
+
+def discover_conversion_environments(
+    project_id: str,
+    query: ConversionEnvironmentDiscoveryReq,
+    *,
+    resources_file: Path,
+    node_rows: list[dict[str, Any]],
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    current = now or datetime.now(timezone.utc)
+    raw = json.loads(resources_file.read_text(encoding="utf-8")) if resources_file.exists() else []
+    failures: list[dict[str, Any]] = []
+    candidates: list[dict[str, Any]] = []
+    if not isinstance(raw, list):
+        failures.append({"source": "resource_file", "code": "invalid_snapshot", "message": "资源快照格式无效"})
+        raw = []
+    for row in raw:
+        try:
+            if not isinstance(row, dict):
+                raise ValueError("资源记录不是对象")
+            mode = str(row.get("mode") or "local").lower()
+            if mode == "agent":
+                continue  # Agent candidates come from current node registry, never unioned saved rows.
+            candidates.append(_from_resource(row, current))
+        except Exception as error:
+            failures.append({"source": "resources", "resource_id": str(row.get("id") or "") if isinstance(row, dict) else "",
+                             "code": "resource_candidate_invalid", "message": str(error)[:200]})
+    agents, agent_failures = _agent_candidates(node_rows, current)
+    candidates.extend(agents)
+    failures.extend(agent_failures)
+    matched = [item for item in candidates if _matches(item, query)]
+    return {
+        "ok": True, "project_id": project_id, "read_only": True, "observed_at": current.isoformat(),
+        "query": query.model_dump(), "total": len(candidates), "matched": len(matched),
+        "items": matched, "failures": failures,
+        "counts": {state: sum(1 for item in matched if item["state"] == state)
+                   for state in ("available", "checking", "not_checked", "expired", "unavailable")},
+    }

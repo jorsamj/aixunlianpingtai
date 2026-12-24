@@ -14954,6 +14954,18 @@ def _version_deploy_conversion_defaults(project_id: str, version: Mapping[str, A
 app.include_router(create_conversion_management_router_5(_conversion_management_service))
 
 
+from platform_core.conversion_environment_discovery_api import create_conversion_environment_discovery_router
+
+
+def _read_only_conversion_discovery_nodes():
+    return ServiceNodeRepository(shared_task_repository()).list_public()
+
+
+app.include_router(create_conversion_environment_discovery_router(
+    lambda: DEPLOY_RESOURCES_FILE, _read_only_conversion_discovery_nodes,
+))
+
+
 def v423_version_deployments(project_id: str, algorithm_id: str, version_id: str, page: int=1, page_size: int=100, status: str='', target: str='', chip: str='', precision: str='', csc: str='', created_from: str='', created_to: str='', force: bool=False, asset_view: bool=False, import_page:int=1, import_page_size:int=20):
     return _conversion_management_service().v423_version_deployments(project_id, algorithm_id, version_id, page, page_size, status, target, chip, precision, csc, created_from, created_to, force, asset_view, import_page, import_page_size)
 
