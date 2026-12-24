@@ -36,6 +36,7 @@
 - **旧版live切换旧响应隔离（`f650fa231`）— VM隔离**：read token随toggle递增、旧结果/迟到响应丢弃、busy恢复；VM5 passed总。
 - **旧版发现筛选控件（`37f25a1dd`）— VM隔离**：position/chip/precision非空进同源query、变更清旧结果token，live显式；VM5 passed总。
 - **live远程只认HTTP200（`2e48cbf2c`）— LOCALLY_VERIFIED**：拒绝3xx body冒充元数据，显式allow_redirects false/timeout/secret header测试；9 passed0.75s。未真实远程安全审计。
+- **live远程路由端到端测试（`76f3807d8`）— LOCALLY_VERIFIED**：FastAPI client验证默认不触网、显式live仅1次只读GET、store Key只在header、响应无secret，追加metadata候选；10 passed0.72s。未真实远程。
 
 ## 2026-12-24 接续批次（基于 127ce6369，42.24.614）
 
