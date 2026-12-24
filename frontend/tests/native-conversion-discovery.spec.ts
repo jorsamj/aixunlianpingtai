@@ -220,6 +220,9 @@ test('conversion environment reads unified candidates without save/detect side e
  await panel.getByRole('button',{name:'读取环境信息',exact:true}).click();
  await expect(panel.locator('[data-candidate-id]')).toHaveCount(3);
  await page.getByRole('combobox',{name:'按工具链发现',exact:true}).locator('xpath=ancestor::div[contains(@class,"el-select__wrapper")][1]').click();
+ await expect(page.getByRole('option',{name:'NVIDIA TensorRT',exact:true})).toHaveCount(1);
+ await expect(page.getByRole('option',{name:'Ultralytics 导出',exact:true})).toHaveCount(1);
+ await expect(page.getByRole('option',{name:'PaddleDetection 导出',exact:true})).toHaveCount(1);
  await page.getByRole('option',{name:'瑞芯微 RKNN',exact:true}).click();
  await expect(panel.locator('[data-candidate-id]')).toHaveCount(0);
  await panel.getByRole('button',{name:'读取环境信息',exact:true}).click();
