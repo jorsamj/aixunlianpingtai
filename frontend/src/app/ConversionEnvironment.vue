@@ -237,6 +237,7 @@ async function retryDiscoveryFailure(failure:ConversionDiscoveryResult['failures
   const replacement=result.failures.filter(item=>(item.source||'resources')===query.source);
   discovery.value={...before,failures:before.failures.flatMap((item,i)=>i===index?replacement:[item])};
   if(replacement.length===0&&result.items.length){
+   discoveryVersionOptions.value=[...new Set([...discoveryVersionOptions.value,...result.items.map(item=>item.sdk_version).filter(Boolean)])];
    const known=new Set(discoveryRecovered.value.map(item=>item.candidate_id));
    discoveryRecovered.value=[...discoveryRecovered.value,...result.items.filter(item=>!known.has(item.candidate_id))];
   }

@@ -42,7 +42,7 @@ test('conversion environment reads unified candidates without save/detect side e
     payload.page={limit:100,offset:0,returned:0,has_more:false};
    }
    if(query.source==='resources'&&query.resource_id==='broken'){
-    payload.matched=1;payload.items=[{...payload.items[0],candidate_id:'ce_recovered'}];payload.failures=[];
+    payload.matched=1;payload.items=[{...payload.items[0],candidate_id:'ce_recovered',sdk_version:'2.3.9'}];payload.failures=[];
     payload.counts={available:1,checking:0,not_checked:0,expired:0,unavailable:0};
     payload.page={limit:100,offset:0,returned:1,has_more:false};
    }
@@ -130,6 +130,8 @@ test('conversion environment reads unified candidates without save/detect side e
  await expect(panel.locator('[data-candidate-id]')).toHaveCount(3);
  await expect(panel.getByLabel('来源重试恢复的候选').locator('[data-recovered-id]')).toHaveCount(1);
  await expect(panel.getByLabel('来源重试恢复的候选')).toContainText('来源重试恢复 1 个候选');
+ await expect(page.locator('#discoveryVersionOptions option')).toHaveCount(2);
+ await expect(page.locator('#discoveryVersionOptions option[value="2.3.9"]')).toHaveCount(1);
  await expect(panel.locator('[data-candidate-id]')).toHaveCount(3);
  await expect(panel).toContainText('本机RKNN');
  await expect(panel).toContainText('节点甲');
