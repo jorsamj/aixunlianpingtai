@@ -232,3 +232,18 @@ def test_v66_live_remote_route_wires_provider_and_default_issues_no_network_requ
     assert len(meta)==1 and meta[0]['state']=='not_checked' and meta[0]['selectable'] is False
     assert meta[0]['environment_id']=='/remote/isolated/python'
     assert 'fixture-remote-key' not in live.text and 'xjalgo:deploy-resource:remote-old' not in live.text
+
+
+def test_remote_live_metadata_rejects_oversized_body_and_wrong_server_identity(monkeypatch):
+    monkeypatch.setattr(api,'_v35_secret_store',lambda:type('Store',(),{'get':lambda self,ref:'fixture-secret'})())
+    class Response:
+        ok=True;status_code=200
+        def __init__(self,body,payload):self.content=body;self.payload=payload
+        def json(self):return self.payload
+    row={'base_url':'http://isolated.invalid','secret_ref':'xjalgo:deploy-resource:live'}
+    monkeypatch.setattr(api.requests,'get',lambda url,**kwargs:Response(b'x'*65537,{'ok':True,'read_only':True,'server':'mc-deploy-server'}))
+    with pytest.raises(ValueError,match='过大'):
+        api._read_only_remote_conversion_metadata(row)
+    monkeypatch.setattr(api.requests,'get',lambda url,**kwargs:Response(b'{}',{'ok':True,'read_only':True,'server':'not-the-approved-server'}))
+    with pytest.raises(ValueError,match='身份或格式无效'):
+        api._read_only_remote_conversion_metadata(row)
