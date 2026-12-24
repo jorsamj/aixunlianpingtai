@@ -25,6 +25,7 @@
 - **发现文本脱敏（`4cefd17f8`）**：响应中历史消息/候选原因等递归替换旧inline api_key，避免reason透传泄漏；raw文件仍保持不变无迁移。API3 passed0.45s。
 - **脱敏不破坏结构（`ebcff5a56`）**：当旧key字面量像available/local时，state/mode/counts/身份等结构字段不再被替换；人类文本仍被[redacted]。API4 passed0.45s。
 - **宿主元数据失败（`323e94af8`）**：异常仅记录host_runtime_unreadable，不丢资源/Agent候选或改文件。API5 passed0.48s。
+- **远程只读元数据协议（`ce584abc8`）**：remote新增独立/api/deploy/discovery仅元数据、无探测/写、空验证能力；不返回配置密钥。未平台live读取/前端接入，原health/ping/convert未改。unit2 passed0.16s。
 - **发现差异（等价远程URL）**：同一远程服务的尾斜杠/首尾空格被保存为新身份，留空Key编辑导致密钥引用摘除且ready探测清空。现create/update规范化URL，SDK比较和凭据沿用按规范化身份，同等地址只改格式沿用原secret/config_revision/检测；不同URL/模式仍要求重新绑定，不删除旧密钥。提交`c3d18a4c3`，API4 passed0.45s+既有回归2 passed；未真实远程/凭据。
 - **尚未核实**：A剩余“候选/检测证据随地址/环境/SDK/项目变化失效与迟到响应丢弃”、旧版整页Chrome、B检测状态/统计/筛选一致、C七处顶栏按钮区域、三角色统一发现及寒武纪集成/实机；不得据本子项报新增能力完成。
 

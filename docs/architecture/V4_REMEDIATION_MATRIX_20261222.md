@@ -29,6 +29,7 @@
 - **发现文本旧密钥脱敏（`4cefd17f8`）— LOCALLY_VERIFIED**：旧inline api_key若在历史message中也会被原因字段泄漏；现最终整包递归redacted，raw不迁移不写回。API3 passed0.45s。未全站日志审计。
 - **脱敏保结构字段（`ebcff5a56`）— LOCALLY_VERIFIED**：literal key=available不再破坏state/mode/counts等枚举/身份，仅文本脱敏；API4 passed0.45s。
 - **宿主元数据失败隔离（`323e94af8`）— LOCALLY_VERIFIED**：host_runtime_unreadable failure，保留其它成功候选与文件未写；API5 passed0.48s。
+- **远程轻量发现协议首片（`ce584abc8`）— LOCALLY_VERIFIED**：remote server新增GET /api/deploy/discovery仅运行进程元数据/包版本，无SDK import/subprocess/detect_tools/写，空能力待检测、不泄密钥；unit2 passed0.16s。**平台v66尚未live读取此端点/前端未接**。
 
 ## 2026-12-24 接续批次（基于 127ce6369，42.24.614）
 
