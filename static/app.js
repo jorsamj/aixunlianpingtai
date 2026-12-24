@@ -2185,7 +2185,13 @@ window.installUsability417=function(){
       const scopeLabel=state=>({read:'已读取',not_requested:'本次未请求',unavailable:'读取失败',not_configured:'未配置授权清单',no_target:'已请求但无可读对象'}[state]||'待核验');
       const scope=r.scope?`<p class="subline" role="status">读取范围：资源快照${scopeLabel(r.scope.resources_snapshot)} · Agent注册表${scopeLabel(r.scope.agent_registry)} · 当前宿主${scopeLabel(r.scope.local_runtime)} · 授权解释器清单${scopeLabel(r.scope.configured_python)} · 容器清单${scopeLabel(r.scope.configured_containers)} · 远程元数据${scopeLabel(r.scope.live_remote)}</p>`:'';
       window._conversionDiscoveryLastResult=r;
-      out.innerHTML=`<p role="status">只读发现匹配 ${Number(r.matched)||0} / 共 ${Number(r.total)||0} 个环境候选</p>${scope}${r.target_notices?.length?`<div class="subline">${r.target_notices.map(n=>esc(n.name)+' · 尚未适配转换执行；未进行真实探测或转换').join('；')}</div>`:''}${paging}${r.failures?.length?`<div class="alert soft">有 ${r.failures.length} 项读取不完整；其余候选保留，未自动重试。</div>`:''}${rows?`<ul>${rows}</ul>`:'<div class="empty">当前没有匹配环境</div>'}<p class="subline">本次仅查询候选，未登记资源、未触发检测、未保存密钥。</p>`;
+      const hasFilters=Boolean(mode||kind||sdk||chip||precision||document.getElementById('deployDiscoveryLive')?.checked);
+      const emptyText=r.items.length?'':r.matched>0?'当前页没有候选；请返回上一页或重新读取环境信息。'
+        :(r.failures.length&&r.total===0?'本次读取未能取得环境候选，请查看失败来源原因后重试；不会自动检测或登记资源。'
+        :(hasFilters&&r.total>0?'当前筛选下没有匹配环境；可清除筛选或调整条件后重新读取。'
+        :(r.total===0?'当前读取范围未发现已读取的环境候选。未配置的来源不等同于未安装，也不会自动执行检测。':'当前没有可展示的环境候选，请重新读取环境信息。')));
+      const emptyHtml=r.items.length?'':`<div class="empty" role="status">${esc(emptyText)}</div>${hasFilters&&r.total>0&&r.matched===0?'<button class="btn" onclick="resetConversionDiscoveryFilters()">清除筛选</button>':''}`;
+      out.innerHTML=`<p role="status">只读发现匹配 ${Number(r.matched)||0} / 共 ${Number(r.total)||0} 个环境候选</p>${scope}${r.target_notices?.length?`<div class="subline">${r.target_notices.map(n=>esc(n.name)+' · 尚未适配转换执行；未进行真实探测或转换').join('；')}</div>`:''}${paging}${r.failures?.length?`<div class="alert soft">有 ${r.failures.length} 项读取不完整；其余候选保留，未自动重试。</div>`:''}${rows?`<ul>${rows}</ul>`:emptyHtml}<p class="subline">本次仅查询候选，未登记资源、未触发检测、未保存密钥。</p>`;
     }catch(e){if(token===window._conversionDiscoveryReadToken)out.innerHTML=`<div class="alert err">读取环境信息失败：${esc(e?.message||e)}。未保存资源或触发检测，可稍后重试。</div>`}
     finally{if(token===window._conversionDiscoveryReadToken){button.disabled=false;button.setAttribute('aria-busy','false');button.textContent='读取环境信息';out.setAttribute('aria-busy','false')}}
   };
@@ -2198,6 +2204,15 @@ window.installUsability417=function(){
     if(live){if(mode==='local'||mode==='agent'){live.checked=false;live.disabled=true}else live.disabled=false}
     if(button){button.disabled=false;button.setAttribute('aria-busy','false');button.textContent='读取环境信息'}
     if(out){out.setAttribute('aria-busy','false');out.innerHTML='<p class="subline">查询条件已变更，请重新读取环境信息。</p>'}
+  };
+  window.resetConversionDiscoveryFilters=()=>{
+    for(const id of ['deployDiscoveryMode','deployDiscoveryKind','deployDiscoverySdkVersion','deployDiscoveryChip','deployDiscoveryPrecision']){
+      const field=document.getElementById(id);if(field)field.value='';
+    }
+    const live=document.getElementById('deployDiscoveryLive');if(live)live.checked=false;
+    window._conversionDiscoveryOffset=0;
+    window.clearConversionDiscoveryResult();
+    window.readConversionDiscovery();
   };
   window.openDiscoveryAgentResourceDraft=index=>{
     const r=window._conversionDiscoveryLastResult,item=r?.items?.[index];

@@ -146,6 +146,11 @@ test('legacy read environment action is read-only, keeps partial results and res
  assert.equal(drafted.name,'节点甲 的转换资源');assert.equal(drafted.kind,'rockchip');assert.equal(drafted.mode,'agent');
  assert.equal(drafted.remark,'');assert.equal(Object.hasOwn(drafted,'node_id'),false);
  assert.equal(draftCandidate,'ce_agent');
+ const emptyFiltered={...validResponse,matched:0,items:[],failures:[],counts:{...validResponse.counts,available:0},
+  page:{limit:100,offset:0,returned:0,has_more:false},query:validResponse.query};
+ ctx.api=async()=>emptyFiltered;await ctx.readConversionDiscovery();
+ assert.match(out.html,/当前筛选下没有匹配环境/);assert.match(out.html,/resetConversionDiscoveryFilters\(\)/);
+ assert.doesNotMatch(out.html,/当前读取范围未发现已读取/);
 });
 
 test('legacy Agent discovery draft adds candidate header only to POST and clears it only after success',async()=>{
