@@ -190,6 +190,16 @@ def test_explicit_live_remote_discovery_adds_unverified_metadata_candidate_and_i
                                                 remote_metadata_provider=lambda raw:{'ok':True,'read_only':True,'server':'mc-deploy-server','environment':{}})
     assert any(f['code']=='remote_runtime_unreadable' and '不完整' in f['message'] for f in incomplete['failures'])
     assert not any(item['evidence_source']=='remote_runtime_metadata' for item in incomplete['items'])
+    untrusted={**metadata,'environment':{**metadata['environment'],'packages':{
+        'rknn-toolkit2':'2.3.2','unapproved-secret':'remote-injected-value','ultralytics':{'nested':'must-not-leak'}}}}
+    sanitized=discover_conversion_environments('p',query,resources_file=file,node_rows=[],
+                                               remote_metadata_provider=lambda raw:untrusted)
+    live=[item for item in sanitized['items'] if item['evidence_source']=='remote_runtime_metadata']
+    assert len(live)==1
+    assert 'rknn-toolkit2 2.3.2' in live[0]['reason']
+    dumped=json.dumps(sanitized)
+    assert 'unapproved-secret' not in dumped and 'remote-injected-value' not in dumped
+    assert 'must-not-leak' not in dumped and 'nested' not in dumped
 
 
 def test_remote_live_metadata_requires_exact_200_and_disables_redirects(monkeypatch):

@@ -265,7 +265,12 @@ def _remote_runtime_candidate(row: dict[str, Any], metadata: dict[str, Any], now
     if not interpreter.strip() or not version.strip() or not machine.strip():
         raise ValueError("远程只读发现元数据不完整：缺少运行环境身份")
     resource_id = str(row.get("id") or "")
-    packages = env.get("packages") if isinstance(env.get("packages"), dict) else {}
+    allowed_packages = {"rknn-toolkit2", "ultralytics", "paddlepaddle", "tensorrt"}
+    raw_packages = env.get("packages") if isinstance(env.get("packages"), dict) else {}
+    packages = {
+        name: str(value)[:80] for name, value in raw_packages.items()
+        if name in allowed_packages and isinstance(value, str) and value
+    }
     identity = {"remote_runtime": resource_id, "python": interpreter, "version": version, "machine": machine}
     return {
         "candidate_id": _candidate_id("remote_runtime", identity), "source": "remote", "mode": "remote",
