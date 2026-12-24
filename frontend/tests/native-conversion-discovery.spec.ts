@@ -51,6 +51,7 @@ test('conversion environment reads unified candidates without save/detect side e
    if(query.chip==='dup-ids')payload.items[1].candidate_id=payload.items[0].candidate_id;
    if(query.chip==='missing-field')delete payload.items[0].source;
    if(query.chip==='wrong-echo')payload.query.chip='different-chip';
+   if(query.chip==='bad-failure-source')payload.failures[0].source='not-a-source';
    if(query.chip==='paged'){
     if((query.offset??0)>=100){
      payload.items=[{...payload.items[0],candidate_id:'ce_tail'}];payload.matched=101;payload.total=101;
@@ -205,7 +206,7 @@ test('conversion environment reads unified candidates without save/detect side e
  await panel.getByRole('button',{name:'读取环境信息',exact:true}).click();
  await expect(panel.getByRole('alert')).toContainText('转换环境发现响应身份或格式无效');
  await expect(panel.locator('[data-candidate-id]')).toHaveCount(0);
- for(const invalid of ['bad-counts','dup-ids','missing-field','wrong-echo']){
+ for(const invalid of ['bad-counts','dup-ids','missing-field','wrong-echo','bad-failure-source']){
   await panel.getByRole('textbox',{name:'按目标芯片反查',exact:true}).fill(invalid);
   await panel.getByRole('button',{name:'读取环境信息',exact:true}).click();
   await expect(panel.getByRole('alert')).toContainText('转换环境发现响应身份或格式无效');

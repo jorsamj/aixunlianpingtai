@@ -1,10 +1,12 @@
 import {request} from '../app/http';
 
+export const conversionDiscoverySources=['resources','resource_file','remote_runtime','agent','agent_registry','local_runtime'] as const;
+export type ConversionDiscoverySource=typeof conversionDiscoverySources[number];
 export interface ConversionDiscoveryQuery {
   mode?: 'local'|'remote'|'agent';
   kind?: string;
   sdk_version?: string;
-  source?: string;
+  source?: ConversionDiscoverySource;
   chip?: string;
   precision?: string;
   resource_id?: string;
@@ -44,12 +46,12 @@ export interface ConversionDiscoveryResult {
   project_id: string;
   read_only: true;
   observed_at: string;
-  query: {mode:'local'|'remote'|'agent'|null;kind:string;sdk_version:string;source:string;chip:string;precision:string;resource_id:string;node_id:string;environment_id:string;live_remote:boolean;limit:number;offset:number};
+  query: {mode:'local'|'remote'|'agent'|null;kind:string;sdk_version:string;source:ConversionDiscoverySource|'';chip:string;precision:string;resource_id:string;node_id:string;environment_id:string;live_remote:boolean;limit:number;offset:number};
   total: number;
   matched: number;
   page: {limit:number;offset:number;returned:number;has_more:boolean};
   items: ConversionDiscoveryCandidate[];
-  failures: {source?: string; resource_id?: string; node_id?: string; code?: string; message?: string}[];
+  failures: {source?: ConversionDiscoverySource; resource_id?: string; node_id?: string; code?: string; message?: string}[];
   target_notices: {template_id:string;name:string;state:'unavailable';reason_code:string;reason:string}[];
   counts: Record<string, number>;
   scope?: {resources_snapshot:string;agent_registry:string;local_runtime:string;configured_python:string;configured_containers:string;live_remote:string};
@@ -105,7 +107,7 @@ export async function discoverConversionEnvironments(
      !value.failures.every(failure=>failure&&typeof failure==='object'&&
        ['source','resource_id','node_id','code','message'].every(key=>{
          const field=failure[key as keyof typeof failure];return field===undefined||typeof field==='string';
-       }))||
+       })&&(failure.source===undefined||conversionDiscoverySources.includes(failure.source as ConversionDiscoverySource)))||
      !Array.isArray(value.target_notices)||!value.target_notices.every(notice=>notice&&typeof notice==='object'&&
        typeof notice.template_id==='string'&&typeof notice.name==='string'&&notice.state==='unavailable'&&
        typeof notice.reason_code==='string'&&typeof notice.reason==='string')||
