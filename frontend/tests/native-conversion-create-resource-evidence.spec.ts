@@ -1,0 +1,91 @@
+import {expect,test,type Page} from '@playwright/test';
+import {resolve} from 'node:path';
+
+async function assets(page:Page){
+ await page.route('**/app/**',route=>{
+  const name=new URL(route.request().url()).pathname.slice('/app/'.length)||'index.html';
+  return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'});
+ });
+}
+
+test('conversion create disables resources with stale/conflicting/chip/precision evidence and revokes invalid selection',async({page})=>{
+ await assets(page);
+ const sourceId='version::a::v',root='/api/v39/projects/p/deploy';
+ const algorithm={id:'a',name:'设备巡检',algorithm_type:'yolo_ultralytics',source_type:'local',trainable:true,version_count:1,current_version_id:'v',current_version:{id:'v',version_name:'版本 V1'},editable:true};
+ const version={id:'v',algorithm_id:'a',version_name:'版本 V1',training_status:'SUCCEEDED',framework:'ultralytics',has_model:true};
+ const base={kind:'rockchip',mode:'local',version:'v1',targets:['rockchip'],supported_chips:['rk'],supported_precisions:['fp16','int8'],status:'ready'};
+ const resource=(id:string,name:string,extra:Record<string,unknown>)=>(
+  {id,name,...base,...extra,detection:extra.detection===undefined?{state:'available'}:extra.detection});
+ const resources=[
+  resource('normal','正常证据',{}),
+  resource('expired','过期证据',{detection:{state:'expired',reason:'review_due'}}),
+  resource('checking','检测中资源',{detection:{state:'checking'}}),
+  resource('failed','失败证据',{detection:{state:'failed',error:'探测请求超时'}}),
+  resource('no-target','未声明目标',{targets:[]}),
+  resource('wrong-chip','芯片不匹配',{supported_chips:['other-chip']}),
+  resource('no-chip','未声明芯片',{supported_chips:[]}),
+  resource('fp16-only','仅FP16',{supported_precisions:['fp16']}),
+  {id:'legacy',name:'旧版无证据',kind:'rockchip',version:'v0',status:'ready'},
+ ];
+ const resolved:Record<string,unknown>[]=[];
+ await page.route('**/api/**',route=>{
+  const request=route.request(),url=new URL(request.url()),path=url.pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,provider:'changlian',user:{username:'operator'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+  if(path==='/api/v12/projects/p/algorithms')return route.fulfill({json:{ok:true,project_id:'p',items:[algorithm],total:1,page:1,page_size:10}});
+  if(path==='/api/v12/projects/p/algorithms/a')return route.fulfill({json:{ok:true,project_id:'p',algorithm,items:[version],total:1,page:1,page_size:20,versions_deferred:false}});
+  if(path==='/api/v39/deploy/catalog')return route.fulfill({json:{
+   templates:[{id:'tpl',name:'RKNN',adapter:'rockchip',implemented:true,advanced_fields:[]}],
+   vendors:[{id:'rv',name:'瑞芯微',template_id:'tpl',enabled:true}],
+   chips:[{id:'rk',name:'RK3588',vendor_id:'rv',sdk_code:'rk3588',enabled:true}],
+   chip_capabilities:{rk:{status_label:'兼容',allowed_precisions:['fp16','int8']}},
+  }});
+  if(path==='/api/v39/deploy/resources'){
+   expect(url.searchParams.get('detect_missing')).toBe('false');
+   return route.fulfill({json:{ok:true,items:resources}});
+  }
+  if(path===root+'/source-models')return route.fulfill({json:{ok:true,items:[
+   {id:sourceId,kind:'algorithm_version',label:'巡检检测模型',algorithm_name:'设备巡检',version_name:'版本 V1',framework:'Ultralytics'},
+  ]}});
+  if(path===root+'/resolve'){
+   const body=request.postDataJSON();resolved.push(body);
+   return route.fulfill({json:{ready:true,status:'convertible',allowed_precisions:['fp16','int8'],params:{}}});
+  }
+  return route.fulfill({status:404,json:{detail:'unexpected '+path}});
+ });
+ await page.goto('/app/#/projects/p/algorithms');
+ await page.getByRole('link',{name:'设备巡检',exact:true}).click();
+ await page.getByRole('row',{name:/版本 V1/}).getByRole('button',{name:'转换',exact:true}).click();
+ const records=page.getByRole('dialog',{name:'转换记录',exact:true});
+ await records.getByRole('button',{name:'新建转换',exact:true}).click();
+ const dialog=page.getByRole('dialog',{name:'创建模型转换'});
+ await expect(dialog).toBeVisible();
+ const trigger=(name:string)=>dialog.locator('.el-select__wrapper').filter({has:page.getByRole('combobox',{name,exact:true})});
+ const options=(name:string)=>page.getByRole('listbox',{name,exact:true});
+ const choose=async(name:string,option:string|RegExp)=>{
+  await trigger(name).click();await options(name).getByRole('option',{name:option}).click();
+  await expect(dialog.getByRole('combobox',{name,exact:true})).toHaveAttribute('aria-expanded','false');
+ };
+ await choose('目标格式',/RKNN/);
+ await trigger('转换资源').click();
+ for(const name of ['过期证据','检测中资源','失败证据','未声明目标'])await expect(options('转换资源').getByRole('option',{name:new RegExp(name)})).toBeDisabled();
+ await expect(options('转换资源').getByRole('option',{name:/正常证据/})).toBeEnabled();
+ await expect(options('转换资源').getByRole('option',{name:/旧版无证据/})).toBeEnabled();
+ await expect(options('转换资源').getByRole('option',{name:/过期证据.*检测证据已过期/})).toBeVisible();
+ await page.getByRole('combobox',{name:'转换资源',exact:true}).press('Escape');
+ await choose('目标厂商','瑞芯微');
+ await choose('目标芯片','RK3588');
+ await trigger('转换资源').click();
+ await expect(options('转换资源').getByRole('option',{name:/芯片不匹配.*未声明支持目标芯片/})).toBeDisabled();
+ await expect(options('转换资源').getByRole('option',{name:/未声明芯片.*工具链未声明目标芯片/})).toBeDisabled();
+ await expect(options('转换资源').getByRole('option',{name:/仅FP16/})).toBeEnabled();
+ await expect(options('转换资源').getByRole('option',{name:/正常证据/})).toBeEnabled();
+ await options('转换资源').getByRole('option',{name:/仅FP16/}).click();
+ await expect.poll(()=>resolved.at(-1)).toMatchObject({source_id:sourceId,target:'rockchip',resource_id:'fp16-only',params:{local_vendor_id:'rv',local_chip_id:'rk'}});
+ await choose('转换精度','INT8');
+ await expect(dialog.getByRole('combobox',{name:'转换资源',exact:true})).toHaveValue('');
+ await expect(dialog.getByText('配置通过',{exact:true})).toHaveCount(0);
+ await trigger('转换资源').click();
+ await expect(options('转换资源').getByRole('option',{name:/仅FP16.*工具链未声明支持目标精度/})).toBeDisabled();
+ await expect(options('转换资源').getByRole('option',{name:/正常证据/})).toBeEnabled();
+});

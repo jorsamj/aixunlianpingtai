@@ -132,7 +132,39 @@ function sourceOptionLabel(row:ConversionSource){
     .filter((value,index,parts)=>value&&parts.indexOf(value)===index).join(' · ');
 }
 function resourceOptionDetail(row:DeployResource){
-  return [row.version,row.status!=='ready'?row.detection?.reason||row.message||row.status||'资格待核验':null].filter(Boolean).join(' · ');
+  const blocked=resourceBlockReason(row);
+  return [row.version,blocked||null].filter(Boolean).join(' · ');
+}
+function resourceBlockReason(row:DeployResource){
+  const detection=row.detection;
+  const reason=detection?.reason||detection?.error||row.message||'';
+  if(!detection){
+    // Older/legacy fixtures omit the observation envelope. Keep their original
+    // status gate; authoritative resolve/submit still checks current evidence.
+    return row.status==='ready'?'':`当前资源状态：${row.status||'未提供'}${reason?` · ${reason}`:''}`;
+  }
+  const state=detection.state;
+  if(state==='checking')return '正在检测，请稍后读取检测结果';
+  if(state==='expired')return '检测证据已过期，请先在转换环境重新检测';
+  if(state==='not_checked')return '尚未完成环境检测';
+  if(state==='unavailable')return `工具不可用${reason?`：${reason}`:'，尚未确认可运行环境'}`;
+  if(state==='failed')return `检测请求失败${reason?`：${reason}`:'，检测证据不完整'}`;
+  if(state!=='available')return `检测状态待核验${state?`：${state}`:''}`;
+  if(row.status!=='ready')return `状态与检测证据冲突，待核验${reason?`：${reason}`:''}`;
+  if(!target.value)return '';
+  if(!Array.isArray(row.targets)||!row.targets.includes(target.value))
+    return `未声明支持目标格式 ${target.value}`;
+  if(requiresSilicon.value&&chipId.value){
+    const chips=(row.supported_chips||[]).map(String);
+    const candidates=[chipId.value,chip.value?.sdk_code,chip.value?.code].filter(Boolean).map(String);
+    if(chips.length&&!chips.some(value=>candidates.includes(value)))return '工具链未声明支持目标芯片';
+    if(!chips.length)return '工具链未声明目标芯片，请核验后再选择';
+  }
+  if(requiresSilicon.value&&precision.value){
+    const precisions=(row.supported_precisions||[]).map(value=>String(value).toLowerCase());
+    if(!precisions.includes(String(precision.value).toLowerCase()))return '工具链未声明支持目标精度';
+  }
+  return '';
 }
 function resourceOptionLabel(row:DeployResource){
   return [row.name||row.id,resourceOptionDetail(row)].filter(Boolean).join(' · ');
@@ -340,7 +372,11 @@ async function retrySources(){
 watch(targetId,()=>{vendorId.value='';chipId.value='';resourceId.value='';precision.value='';precisionEdited.value=false;advanced.value={};confirmed.value=false});
 watch(vendorId,()=>{chipId.value='';precision.value='';precisionEdited.value=false;confirmed.value=false;resetAdvanced()});
 watch(chipId,()=>{precision.value='';precisionEdited.value=false;confirmed.value=false});
-watch(resourceOptions,rows=>{if(resourceId.value&&!rows.some(row=>row.id===resourceId.value))resourceId.value=''});
+watch([resourceId,resourceOptions,chipId,precision,targetId],()=>{
+  if(!resourceId.value)return;
+  const row=resourceOptions.value.find(item=>item.id===resourceId.value);
+  if(!row||resourceBlockReason(row))resourceId.value='';
+});
 watch(()=>[sourceId.value,precision.value,inputSize.value,resourceId.value].join('\0'),()=>{confirmed.value=false});
 watch(formSignature,scheduleResolve);
 </script>
@@ -430,7 +466,7 @@ watch(formSignature,scheduleResolve);
        </label>
        <label>转换环境
         <el-select v-model="resourceId" filterable :disabled="!target" aria-label="转换资源" placeholder="搜索转换环境" popper-class="conversion-options">
-         <el-option v-for="row in resourceOptions" :key="row.id" :label="resourceOptionLabel(row)" :value="row.id" :disabled="row.status!=='ready'">
+          <el-option v-for="row in resourceOptions" :key="row.id" :label="resourceOptionLabel(row)" :value="row.id" :disabled="!!resourceBlockReason(row)">
           <div class="conversion-option resource-option" :title="resourceOptionLabel(row)">
            <strong>{{row.name||row.id}}</strong>
            <span v-if="resourceOptionDetail(row)">{{resourceOptionDetail(row)}}</span>
