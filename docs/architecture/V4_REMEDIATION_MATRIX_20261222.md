@@ -34,6 +34,7 @@
 - **Vue live远程显式开关（`1ff87ab40`）— LOCALLY_VERIFIED**：默认关闭不发远程live；勾选才query live_remote true，变更清旧结果/取消；Chrome1 passed4.4s（`next127-conversion-discovery-live2`）。未旧版live/真实远程。
 - **旧版live远程显式开关（`fc29c7f95`）— 旧版函数VM隔离**：checkbox默认关；勾选body={live_remote:true}，否则{}；无保存/检测写；VM5 passed总。未完整浏览器。
 - **旧版live切换旧响应隔离（`f650fa231`）— VM隔离**：read token随toggle递增、旧结果/迟到响应丢弃、busy恢复；VM5 passed总。
+- **旧版发现筛选控件（`37f25a1dd`）— VM隔离**：position/chip/precision非空进同源query、变更清旧结果token，live显式；VM5 passed总。
 
 ## 2026-12-24 接续批次（基于 127ce6369，42.24.614）
 
