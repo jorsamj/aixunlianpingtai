@@ -83,6 +83,7 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
   if(path.endsWith('/train/start')&&fixedZip){
    posts++; expect(data).toMatchObject({split_mode:'fixed_zip_train_val_test',train_selection_ref:'train-ref',validation_selection_ref:'val-ref',test_selection_ref:'test-ref',validation_percent:null,experiment_percent:null});
    expect(data.train_image_ids).toBeUndefined();expect(data.validation_image_ids).toBeUndefined();expect(data.test_image_ids).toBeUndefined();
+   expect(data.review_all_training_backgrounds).toBe(true);
    return route.fulfill({json:{ok:true,task:{task_id:data.task_id,kind:'TRAINING',status:'QUEUED',project_id:'p'}}});
   }
   if(path.endsWith('/revision'))return route.fulfill({json:revision});
@@ -128,6 +129,7 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
    posts++;
    expect(data.train_image_ids).toEqual([]);expect(data.test_image_ids).toEqual([]);
    expect(data.split_mode).toBe('independent_test_set');
+   expect(data.review_all_training_backgrounds).toBe(true);
    expect(selectionMembers.get(data.train_selection_ref)).toEqual(fixtureIds('train'));
    expect(selectionMembers.get(data.test_selection_ref)).toEqual(fixtureIds('test').filter(id=>id!=='test-5'));
    return route.fulfill({json:{ok:true,task:{task_id:data.task_id,kind:'TRAINING',task_type:'TRAINING',status:'QUEUED',project_id:'p'}}});
@@ -182,6 +184,8 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
   if(path.endsWith('/train/start')){
    posts++;
    expect(data.advanced_label_config).toEqual(advancedOutputs?expectedOutputLabels:undefined);
+   if(mixed||frozen||advancedOutputs)expect(data.review_all_training_backgrounds).toBe(true);
+   if(variant==='mixed')expect(data.queue_priority).toBe(51);
    if(overlay){
     expect(data.queue_priority).toBe(37);
     createdId=data.task_id;
@@ -443,12 +447,17 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
   await page.locator('label.el-checkbox').filter({has:page.getByRole('checkbox',{name:'smoke',exact:true})}).click();
   await page.getByRole('button',{name:'预览固定划分'}).click();
   await expect(page.getByRole('row',{name:/Train/})).toBeVisible();
+  const fixedBackground=page.locator('label.el-checkbox').filter({hasText:'我确认审核本次训练范围内全部背景素材'});
+  await fixedBackground.click();
+  await expect(fixedBackground.locator('input')).toBeChecked();
+  await expect(page.getByRole('row',{name:/Train/})).toBeVisible();
   await page.getByRole('button',{name:'核验并创建训练',exact:true}).click();
   await page.getByRole('button',{name:'确认核验并创建',exact:true}).click();
   await expect.poll(()=>posts).toBe(1);
   return;
  }
  const picker=page.locator('.training-materials');
+ const backgroundLabel=page.locator('label.el-checkbox').filter({hasText:'我确认审核本次训练范围内全部背景素材'});
  if(derived){
   const freeze=picker.getByRole('button',{name:'冻结全部筛选结果',exact:true});
   const confirm=picker.getByRole('button',{name:'确认选择',exact:true});
@@ -528,18 +537,8 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
   await expect(picker).toBeHidden();
   expect(deriveRequests.at(-1).role).toBe('test');
   await page.getByText('smoke',{exact:true}).first().click();
-  const backgroundLabel=page.locator('label.el-checkbox').filter({hasText:'我确认审核本次训练范围内全部背景素材'});
   await backgroundLabel.click();
-  if(variant==='frozen'){
-   await expect(backgroundLabel.locator('input')).toBeChecked();
-   const before=await page.getByRole('button',{name:/从公共池添加负样本/}).textContent();
-   await selectBackground();
-   await expect(backgroundLabel.locator('input')).not.toBeChecked();
-   const after=await page.getByRole('button',{name:/从公共池添加负样本/}).textContent();
-   expect(after).not.toBe(before);
-   await backgroundLabel.click();
-   await expect(backgroundLabel.locator('input')).toBeChecked();
-  }
+  await expect(backgroundLabel.locator('input')).toBeChecked();
   await page.getByRole('button',{name:'核验并创建训练',exact:true}).click();
   await page.getByRole('button',{name:'确认核验并创建',exact:true}).click();
   await expect.poll(()=>posts).toBe(1);
@@ -553,6 +552,10 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
   await expect(picker).toBeHidden();
  }
  if(variant==='negative-first')await selectBackground();
+ if(variant==='mixed'){
+  await backgroundLabel.click();
+  await expect(backgroundLabel.locator('input')).toBeChecked();
+ }
  await page.getByRole('button',{name:/选择训练素材/}).click();
  if(variant==='ordinary'){
   await picker.getByText('范围详情',{exact:true}).click();
@@ -654,9 +657,25 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
   if(variant==='mixed')await selectBackground();
   await expect(page.getByText(/合并后 3 张/)).toBeVisible();
   await expect(page.getByRole('button',{name:/正样本组 2 张/})).toBeVisible();
+  if(variant==='mixed'){
+   await expect(backgroundLabel.locator('input')).not.toBeChecked();
+   await backgroundLabel.click();
+   await expect(backgroundLabel.locator('input')).toBeChecked();
+  }
  }
  await page.locator('label.el-checkbox').filter({has:page.getByRole('checkbox',{name:'smoke',exact:true})}).click();
  await expect(page.getByRole('checkbox',{name:'smoke',exact:true})).toBeChecked();
+ if(mixed||frozen){
+  await expect(backgroundLabel.locator('input')).not.toBeChecked();
+  await page.screenshot({path:info.outputPath(`training-background-cleared-${variant}.png`),animations:'disabled'});
+  await backgroundLabel.click();
+  await expect(backgroundLabel.locator('input')).toBeChecked();
+  await page.screenshot({path:info.outputPath(`training-background-reconfirmed-${variant}.png`),animations:'disabled'});
+ }
+ if(advancedOutputs){
+  await backgroundLabel.click();
+  await expect(backgroundLabel.locator('input')).toBeChecked();
+ }
  if(advancedOutputs){
   await page.getByRole('button',{name:'高级输出标签',exact:true}).click();
   const editor=page.getByRole('dialog',{name:'高级输出标签'});
@@ -679,6 +698,16 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
   await confirmedPlan;
   await expect(editor).toBeHidden();
   await expect(page.getByRole('checkbox',{name:'smoke',exact:true})).toBeChecked();
+  await expect(backgroundLabel.locator('input')).not.toBeChecked();
+  await backgroundLabel.click();
+  await expect(backgroundLabel.locator('input')).toBeChecked();
+ }
+ if(variant==='mixed'){
+  const priority=page.locator('.el-form-item').filter({hasText:'队列优先级'}).getByRole('spinbutton');
+  await priority.fill('51');
+  await priority.press('Tab');
+  await expect(priority).toHaveValue('51');
+  await expect(backgroundLabel.locator('input')).toBeChecked();
  }
  if(overlay){
   await creation.getByRole('button',{name:'下一步'}).click();

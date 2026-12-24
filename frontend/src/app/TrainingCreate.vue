@@ -254,13 +254,8 @@ const outputLabelScope=computed(()=>JSON.stringify([
 ]));
 const advancedLabels=computed<AdvancedOutputLabel[]>(()=>draft.advancedLabelConfig);
 function applyOutputLabels(config:AdvancedOutputLabel[]){
-  const changed=JSON.stringify(advancedLabels.value)!==JSON.stringify(config);
   transferPreview.value=null;
   draft.advancedLabelConfig=config;
-  if(changed){
-    backgroundConfirmed.value=false;negativePreview.value=null;negativeConfirmed.value=false;poolEvidence.value=null;negativeReceipt.value=[];negativeReceiptKey.value='';
-    diagnosis.value=null;diagnosisSignature.value='';diagnosisSelected.value=[];resolvedExclusion.value=null;exclusionConfirmed.value=false;finalConfirm.value=false;
-  }
 }
 function requireConfirmedOutputLabels(){
   if(advancedLabels.value.length&&!previewMatchesOutputLabels(transferPreview.value,advancedLabels.value)){
@@ -287,17 +282,86 @@ const diagnosis=ref<any>(null),diagnosisSelected=ref<string[]>([]),resolvedExclu
 const previewSignature=ref('');
 const fixedSources=ref<any[]>([]),fixedNext=ref<number|null>(0),fixedPreview=ref<any>(null),fixedSignature=ref(''),fixedRequestId=ref(''),projectLabels=ref<string[]>([]);
 const fixedRoleRows=computed(()=>[['train','Train'],['validation','Val'],['test','Test']].map(([key,role])=>{const row=fixedPreview.value?.roles?.[key]||{};return {role,total:row.total||0,positive:row.positive||0,negative:row.confirmed_negative||0,pending:row.pending_confirmation||0,ineligible:row.ineligible||0}}));
-const fixedScope=computed(()=>({...identity.value,zip_source_job_ids:draft.zipSourceJobIds,review_all_training_backgrounds:backgroundConfirmed.value}));
+const fixedScope=computed(()=>({...identity.value,zip_source_job_ids:draft.zipSourceJobIds}));
 async function loadFixedSources(){if(fixedNext.value===null)return;try{const r=await trainingApi.fixedZipSources(projectId,fixedNext.value,controller.signal);fixedSources.value.push(...r.items);fixedNext.value=r.next_offset??null}catch(e){error.value=(e as Error).message}}
 async function loadProjectLabels(){try{const r=await request<any>(`/api/v12/projects/${encodeURIComponent(projectId)}/labels`,{signal:controller.signal});projectLabels.value=(r.items||[]).map((x:any)=>typeof x==='string'?x:x.code).filter(Boolean)}catch(e){error.value=(e as Error).message}}
-async function previewFixed(){busy.value=true;error.value='';try{const signature=JSON.stringify(fixedScope.value);const result=await trainingApi.previewFixedZip(projectId,fixedScope.value,controller.signal);if(signature!==JSON.stringify(fixedScope.value))throw new Error('选择已变化，请重新预览');fixedPreview.value=result;fixedSignature.value=signature;const key='fixed-freeze:'+draftScope.value;let saved:any=null;try{saved=JSON.parse(sessionStorage.getItem(key)||'null')}catch{};fixedRequestId.value=saved?.signature===signature&&saved?.digest===result.preview_digest?saved.id:trainingApi.trainingSelectionRequestId();sessionStorage.setItem(key,JSON.stringify({signature,digest:result.preview_digest,id:fixedRequestId.value}));}catch(e){error.value=(e as Error).message}finally{busy.value=false}}
+async function previewFixed(){busy.value=true;error.value='';try{const signature=JSON.stringify(fixedScope.value);const result=await trainingApi.previewFixedZip(projectId,{...fixedScope.value,review_all_training_backgrounds:backgroundConfirmed.value},controller.signal);if(signature!==JSON.stringify(fixedScope.value))throw new Error('选择已变化，请重新预览');fixedPreview.value=result;fixedSignature.value=signature;const key='fixed-freeze:'+draftScope.value;let saved:any=null;try{saved=JSON.parse(sessionStorage.getItem(key)||'null')}catch{};fixedRequestId.value=saved?.signature===signature&&saved?.digest===result.preview_digest?saved.id:trainingApi.trainingSelectionRequestId();sessionStorage.setItem(key,JSON.stringify({signature,digest:result.preview_digest,id:fixedRequestId.value}));}catch(e){error.value=(e as Error).message}finally{busy.value=false}}
 
 const benchmark=ref<any>(null),backgroundConfirmed=ref(false),negativePreview=ref<any>(null),negativeConfirmed=ref(false),negativeReceipt=ref<string[]>([]),negativeReceiptKey=ref(''),finalConfirm=ref(false),preview=ref<any>(null);
+const backgroundConfirmationScope=ref('');
 // A task-level negative receipt is bound to the exact negative member set it was confirmed for.
 const negativeReceiptCurrent=computed(()=>negativeReceipt.value.length>0&&negativeReceiptKey.value===negative.value.ids.slice().sort().join(','));
 const historicalScopeBlocked=computed(()=>draft.history_policy!=='include_history'&&
   Boolean(positive.value.reference||negative.value.reference||test.value.reference||draft.trainSelectionRef));
 watch(()=>JSON.stringify(fixedScope.value),()=>{fixedPreview.value=null;fixedSignature.value='';finalConfirm.value=false});
+function sortedScopeIds(values:unknown){
+  return [...new Set((Array.isArray(values)?values:[]).map(value=>String(value)))].sort();
+}
+function selectionScope(value:any){
+  if(!value)return null;
+  const summary=value.summary;
+  return {
+    ids:sortedScopeIds(value.ids), count:Number(value.count||0), reference:String(value.reference||''),
+    positiveReference:String(value.positiveReference||''), positiveCount:Number(value.positiveCount??0),
+    summary:summary?{
+      requested_count:Number(summary.requested_count||0), matched_count:Number(summary.matched_count||0),
+      eligible_count:Number(summary.eligible_count||0), pending_annotation_count:Number(summary.pending_annotation_count||0),
+      selection_reference:summary.selection_reference===true,
+      positive_label_codes:sortedScopeIds(summary.positive_label_codes),
+      label_counts:Object.fromEntries(Object.entries(summary.label_counts||{}).sort(([left],[right])=>left.localeCompare(right))),
+      selection_validation:summary.selection_validation||null,
+    }:null,
+  };
+}
+const trainingScopeIdentity=computed(()=>JSON.stringify({
+  projectId, algorithmId, algorithmAssetId:asset.value?.id||'', baseMode:baseMode.value,
+  baseVersionId:draft.baseVersionId, targetId:targetId.value, engineKey:engineKey.value,
+  framework:target.value?.framework||'', motherModel:effectiveTransferModel.value,
+  outputLabels:advancedLabels.value, transferStrategy:draft.config.transfer_strategy||'auto',
+  transferPretrained:draft.config.pretrained!==false, baseLabelMapping:draft.config.base_label_mapping||[],
+  splitMode:draft.splitMode, validationPercent:draft.validationPercent??null,
+  experimentPercent:draft.experimentPercent??null, benchmarkReuse:draft.benchmarkReuseEnabled===true,
+  historyPolicy:draft.history_policy,
+  historicalSource:source?{versionId:source.versionId,evaluationId:source.evaluationId,candidateSetId:source.candidateSetId||''}:null,
+  historicalEvidence:historicalEvidence.value,
+  targetLabels:sortedScopeIds(draft.newLabelCodes),
+  trainIds:sortedScopeIds(draft.materialIds), trainReference:String(draft.trainSelectionRef||''),
+  trainCount:Number(draft.trainSelectionCount||0), trainSelection:selectionScope(train.value),
+  positiveSelection:selectionScope(positive.value), negativeSelection:selectionScope(negative.value),
+  testIds:sortedScopeIds(draft.testMaterialIds), testReference:String(draft.testSelectionRef||''),
+  testCount:Number(draft.testSelectionCount||0), testSelection:selectionScope(test.value),
+  zipSourceJobIds:sortedScopeIds(draft.zipSourceJobIds),
+  duplicateReview:draft.duplicateReview||null, robustness:draft.robustness_policy||null,
+}));
+function invalidateTrainingScopeConfirmations(){
+  backgroundConfirmed.value=false;
+  backgroundConfirmationScope.value='';
+  negativePreview.value=null;
+  negativeConfirmed.value=false;
+  poolEvidence.value=null;
+  negativeReceipt.value=[];
+  negativeReceiptKey.value='';
+  diagnosis.value=null;
+  diagnosisSignature.value='';
+  diagnosisSelected.value=[];
+  resolvedExclusion.value=null;
+  exclusionConfirmed.value=false;
+  finalConfirm.value=false;
+  preview.value=null;
+  previewSignature.value='';
+  fixedPreview.value=null;
+  fixedSignature.value='';
+  fixedRequestId.value='';
+}
+function setBackgroundConfirmation(value:boolean|string|number){
+  if(Boolean(value)){
+    backgroundConfirmationScope.value=trainingScopeIdentity.value;
+    backgroundConfirmed.value=true;
+  }else{
+    backgroundConfirmed.value=false;
+    backgroundConfirmationScope.value='';
+  }
+}
 function chooseTarget(){
   engineKey.value=target.value?.algorithms?.[0]?.key||'';
   draft.config.model=baseMode.value==='mother'?motherOptions.value[0]?.value||'':engine.value?.base_model||'';
@@ -369,19 +433,14 @@ function setTrain(value:PickerSelection){
  train.value=value;
  draft.materialIds=value.ids;
  draft.trainSelectionRef=value.reference||'';
- draft.trainSelectionCount=value.count;
- labels.value=value.summary?.positive_label_codes||[];
+  draft.trainSelectionCount=value.count;
+  labels.value=value.summary?.positive_label_codes||[];
   draft.newLabelCodes=draft.newLabelCodes.filter((code:string)=>labels.value.includes(code));
-  backgroundConfirmed.value=false;negativePreview.value=null;negativeConfirmed.value=false;poolEvidence.value=null;negativeReceipt.value=[];negativeReceiptKey.value='';diagnosis.value=null;diagnosisSignature.value='';diagnosisSelected.value=[];resolvedExclusion.value=null;exclusionConfirmed.value=false;finalConfirm.value=false;
-}
-function invalidateMaterialScopeConfirmation(){
-  backgroundConfirmed.value=false;negativePreview.value=null;negativeConfirmed.value=false;poolEvidence.value=null;negativeReceipt.value=[];negativeReceiptKey.value='';
-  diagnosis.value=null;diagnosisSignature.value='';diagnosisSelected.value=[];resolvedExclusion.value=null;exclusionConfirmed.value=false;finalConfirm.value=false;
 }
 async function selected(value:PickerSelection){
  if(controller.signal.aborted)return;
  if(picker.value==='robustness'){draft.robustness_policy.selection.image_ids=value.ids;picker.value=null;return}
- if(picker.value==='test'){test.value=value;draft.testMaterialIds=value.ids;draft.testSelectionRef=value.reference||'';draft.testSelectionCount=value.count;backgroundConfirmed.value=false;negativePreview.value=null;negativeConfirmed.value=false;poolEvidence.value=null;diagnosis.value=null;diagnosisSignature.value='';diagnosisSelected.value=[];resolvedExclusion.value=null;exclusionConfirmed.value=false;finalConfirm.value=false;picker.value=null;return}
+ if(picker.value==='test'){test.value=value;draft.testMaterialIds=value.ids;draft.testSelectionRef=value.reference||'';draft.testSelectionCount=value.count;picker.value=null;return}
  if(busy.value)return;
  busy.value=true;
  error.value='';
@@ -495,7 +554,7 @@ async function load(){const epoch=++loadEpoch;busy.value=true;ready.value=false;
 async function inspect(){if(legacyReceiptWarning.value)return;try{assertFinalActionReady();requireConfirmedOutputLabels();assertManualResources();if(source&&benchmark.value?.available&&benchmark.value.source_version_id===source.versionId&&(!draft.benchmarkReuseEnabled||draft.splitMode==='fixed_zip_train_val_test'||draft.testMaterialIds.length||draft.testSelectionRef))throw new Error('请保留来源版本的固定 Test 基准');if(draft.splitMode==='fixed_zip_train_val_test'&&(!fixedPreview.value||fixedSignature.value!==JSON.stringify(fixedScope.value)||fixedPreview.value.issue_count||fixedPreview.value.conflict_count))throw new Error('请先完成无问题的固定 ZIP 划分预览');preview.value=payload();previewSignature.value=JSON.stringify(draft);finalConfirm.value=true;error.value='';}catch(e){error.value=(e as Error).message}}
 async function diagnose(){busy.value=true;try{const signature=JSON.stringify(draft);const response=await trainingApi.trainingCompatibility(projectId,{...payload(),...identity.value,limit:50},controller.signal);if(controller.signal.aborted||JSON.stringify(draft)!==signature)return;diagnosis.value=response;diagnosisSignature.value=signature;diagnosisSelected.value=[];}catch(e){error.value=(e as Error).message}finally{busy.value=false}}
 async function resolveExclusion(){if(draft.trainSelectionRef||!diagnosisSelected.value.length)return;if((diagnosis.value?.items||[]).some((row:any)=>row.issue_type==='content_hash_leakage'&&diagnosisSelected.value.includes(row.image_id))){error.value='内容重叠需要审核 Train / Test 角色调整';return;}busy.value=true;try{if(JSON.stringify(draft)!==diagnosisSignature.value)throw new Error('草稿已变化，请重新诊断');const response:any=await trainingApi.trainingCompatibility(projectId,{...payload(),...identity.value,selection_action:'RESOLVE_SELECTION',expected_material_revision:diagnosis.value.material_revision,expected_annotation_revision:diagnosis.value.annotation_revision,selection:{image_ids:diagnosisSelected.value}},controller.signal);if(controller.signal.aborted||JSON.stringify(draft)!==diagnosisSignature.value)return;resolvedExclusion.value=response;exclusionConfirmed.value=false;}catch(e){error.value=(e as Error).message}finally{busy.value=false}}
-async function applyExclusion(){if(!resolvedExclusion.value||!exclusionConfirmed.value)return;busy.value=true;try{if(JSON.stringify(draft)!==diagnosisSignature.value)throw new Error('草稿已变化，请重新诊断');removeResolvedTrainingMaterials({update:(patch:any)=>Object.assign(draft,patch)},draft,resolvedExclusion.value.matching_image_ids,resolvedExclusion.value);for(const selection of [positive,negative]){const ids=selection.value.ids.filter(id=>draft.materialIds.includes(id));selection.value={...selection.value,ids,count:ids.length};}train.value={...train.value,ids:[...draft.materialIds],count:draft.materialIds.length,summary:null};test.value={...test.value,ids:[...draft.testMaterialIds],count:draft.testMaterialIds.length,summary:null};resolvedExclusion.value=null;for(const role of ['train','test'] as const){const selection=role==='train'?train:test;if(!selection.value.count)continue;const revision=await trainingApi.trainingMaterialRevision(projectId,algorithmId,controller.signal);const summary=await trainingApi.verifyTrainingSelection(projectId,{...identity.value,algorithm_asset_id:algorithmId,role,image_ids:selection.value.ids},revision,selection.value.count,controller.signal);if(controller.signal.aborted)return;selection.value={...selection.value,revision,summary};}diagnosis.value=null;backgroundConfirmed.value=false;negativePreview.value=null;negativeConfirmed.value=false;poolEvidence.value=null;diagnosisSignature.value='';diagnosisSelected.value=[];resolvedExclusion.value=null;exclusionConfirmed.value=false;finalConfirm.value=false;error.value='已审计调整本次选择；创建前将重新执行全部准入核验';}catch(e){error.value=(e as Error).message}finally{busy.value=false}}
+async function applyExclusion(){if(!resolvedExclusion.value||!exclusionConfirmed.value)return;busy.value=true;try{if(JSON.stringify(draft)!==diagnosisSignature.value)throw new Error('草稿已变化，请重新诊断');const beforeScope=trainingScopeIdentity.value;removeResolvedTrainingMaterials({update:(patch:any)=>Object.assign(draft,patch)},draft,resolvedExclusion.value.matching_image_ids,resolvedExclusion.value);for(const selection of [positive,negative]){const ids=selection.value.ids.filter(id=>draft.materialIds.includes(id));selection.value={...selection.value,ids,count:ids.length};}train.value={...train.value,ids:[...draft.materialIds],count:draft.materialIds.length,summary:null};test.value={...test.value,ids:[...draft.testMaterialIds],count:draft.testMaterialIds.length,summary:null};if(trainingScopeIdentity.value!==beforeScope)invalidateTrainingScopeConfirmations();resolvedExclusion.value=null;for(const role of ['train','test'] as const){const selection=role==='train'?train:test;if(!selection.value.count)continue;const revision=await trainingApi.trainingMaterialRevision(projectId,algorithmId,controller.signal);const summary=await trainingApi.verifyTrainingSelection(projectId,{...identity.value,algorithm_asset_id:algorithmId,role,image_ids:selection.value.ids},revision,selection.value.count,controller.signal);if(controller.signal.aborted)return;selection.value={...selection.value,revision,summary};}diagnosis.value=null;backgroundConfirmed.value=false;negativePreview.value=null;negativeConfirmed.value=false;poolEvidence.value=null;diagnosisSignature.value='';diagnosisSelected.value=[];resolvedExclusion.value=null;exclusionConfirmed.value=false;finalConfirm.value=false;error.value='已审计调整本次选择；创建前将重新执行全部准入核验';}catch(e){error.value=(e as Error).message}finally{busy.value=false}}
 function negativeScope(){
  return {...payload(),
   // The canonical start payload drops explicit ids when a frozen selection reference is used;
@@ -534,16 +593,16 @@ async function previewNegatives(){
 async function confirmNegatives(){
  if(!negativeConfirmed.value||!negativePreview.value)return;
  busy.value=true;
- try{
+  try{
   const receipt=await trainingApi.confirmTrainingNegatives(projectId,await negativeEvidenceScope(),negativePreview.value.proof_digest,controller.signal);
   negativePreview.value=null;
-  negativeReceipt.value=[...(receipt.receipt_ids||[])];
-  negativeReceiptKey.value=negative.value.ids.slice().sort().join(',');
   if(positive.value.reference){
    if(!receipt.selection_ref||receipt.count!==positive.value.count)throw new Error('确认已保存，旧冻结引用已失效。请重新冻结正样本范围后合并。');
    positive.value={...positive.value,reference:receipt.selection_ref};
   }
   setTrain(await mergeSelections(positive.value,negative.value));
+  negativeReceipt.value=[...(receipt.receipt_ids||[])];
+  negativeReceiptKey.value=negative.value.ids.slice().sort().join(',');
   error.value='';
  }catch(cause){error.value=(cause as Error).message}
  finally{busy.value=false}
@@ -555,10 +614,48 @@ async function verifySession(){
   throw new Error('登录账号已变化，请刷新后重新进入训练创建。');
  }
 }
-async function submit(){if(busy.value||legacyReceiptWarning.value||!finalConfirm.value)return;try{assertFinalActionReady();}catch(cause){finalConfirm.value=false;error.value=(cause as Error).message;return;}if(JSON.stringify(draft)!==previewSignature.value){finalConfirm.value=false;error.value='草稿已变化，请重新预览确认';return;}busy.value=true;const signature=JSON.stringify(draft);try{await verifySession();try{assertFinalActionReady();}catch(cause){finalConfirm.value=false;throw cause;}if(JSON.stringify(draft)!==signature)throw new Error('草稿已变化，请重新预览确认');requireConfirmedOutputLabels();stage.value='checking';result.value=await trainingApi.submitNativeTraining({projectId,receiptScope,source,asset:asset.value,draft:JSON.parse(signature),target:target.value,engine:engine.value,devices:devices.value,trainSummary:train.value.summary,trainRevision:train.value.revision,testSummary:test.value.summary,testRevision:test.value.revision,backgroundConfirmed:backgroundConfirmed.value,benchmark:benchmark.value,fixedPreview:fixedPreview.value,fixedRequestId:fixedRequestId.value,serverPresets:serverPresets.value,stillCurrent:()=>!controller.signal.aborted&&JSON.stringify(draft)===signature,signal:controller.signal});taskId.value=result.value.task_id;stage.value='created';finalConfirm.value=false;}catch(e){error.value=(e as Error).message;try{stage.value=trainingApi.pendingTrainingCreation(projectId,receiptScope)?'unknown':'idle';}catch(journalError){stage.value='unknown';error.value=(journalError as Error).message;}}finally{busy.value=false}}
+function assertBackgroundScopeCurrent(){
+ if(backgroundConfirmed.value&&backgroundConfirmationScope.value!==trainingScopeIdentity.value){
+  invalidateTrainingScopeConfirmations();
+  throw new Error('训练实际范围已变化，原背景核验确认已失效；请重新预览并确认。');
+ }
+}
+async function submit(){
+ if(busy.value||legacyReceiptWarning.value||!finalConfirm.value)return;
+ try{assertFinalActionReady();assertBackgroundScopeCurrent();}catch(cause){finalConfirm.value=false;error.value=(cause as Error).message;return;}
+ if(JSON.stringify(draft)!==previewSignature.value){finalConfirm.value=false;error.value='草稿已变化，请重新预览确认';return;}
+ const signature=JSON.stringify(draft);
+ const submittedBackground=backgroundConfirmed.value;
+ const submittedBackgroundScope=backgroundConfirmationScope.value;
+ busy.value=true;
+ try{
+  await verifySession();
+  try{assertFinalActionReady();assertBackgroundScopeCurrent();}catch(cause){finalConfirm.value=false;throw cause;}
+  if(JSON.stringify(draft)!==signature)throw new Error('草稿已变化，请重新预览确认');
+  if(submittedBackground&&(!backgroundConfirmed.value||backgroundConfirmationScope.value!==submittedBackgroundScope||trainingScopeIdentity.value!==submittedBackgroundScope)){
+   invalidateTrainingScopeConfirmations();
+   throw new Error('训练实际范围已变化，原背景核验确认已失效；请重新预览并确认。');
+  }
+  requireConfirmedOutputLabels();
+  stage.value='checking';
+  result.value=await trainingApi.submitNativeTraining({
+   projectId,receiptScope,source,asset:asset.value,draft:JSON.parse(signature),target:target.value,engine:engine.value,devices:devices.value,
+   trainSummary:train.value.summary,trainRevision:train.value.revision,testSummary:test.value.summary,testRevision:test.value.revision,
+   backgroundConfirmed:submittedBackground,benchmark:benchmark.value,fixedPreview:fixedPreview.value,fixedRequestId:fixedRequestId.value,serverPresets:serverPresets.value,
+   stillCurrent:()=>!controller.signal.aborted&&JSON.stringify(draft)===signature&&
+    (!submittedBackground||(backgroundConfirmed.value&&backgroundConfirmationScope.value===submittedBackgroundScope&&trainingScopeIdentity.value===submittedBackgroundScope)),
+   signal:controller.signal,
+  });
+  taskId.value=result.value.task_id;stage.value='created';finalConfirm.value=false;
+ }catch(e){
+  error.value=(e as Error).message;
+  try{stage.value=trainingApi.pendingTrainingCreation(projectId,receiptScope)?'unknown':'idle';}catch(journalError){stage.value='unknown';error.value=(journalError as Error).message;}
+ }finally{busy.value=false}
+}
 async function recover(){if(busy.value)return;busy.value=true;try{await verifySession();result.value=await trainingApi.recoverNativeTraining(projectId,controller.signal,receiptScope);if(result.value){taskId.value=result.value.task_id;stage.value='created';}}catch(e){error.value=(e as Error).message}finally{busy.value=false}}
 watch(()=>draft.splitMode,()=>{const normalized=createTrainingDraft(draft);draft.testMaterialIds=normalized.testMaterialIds;draft.testSelectionRef=normalized.testSelectionRef;draft.testSelectionCount=normalized.testSelectionCount;draft.experimentPercent=normalized.experimentPercent;draft.validationPercent=normalized.validationPercent;if(draft.splitMode!=='independent_test_set')test.value={ids:[],count:0};if(draft.splitMode==='fixed_zip_train_val_test'){if(!fixedSources.value.length)void loadFixedSources();if(!projectLabels.value.length)void loadProjectLabels();}});
-watch(()=>JSON.stringify(draft),()=>{negativePreview.value=null;negativeConfirmed.value=false;poolEvidence.value=null;if(finalConfirm.value&&JSON.stringify(draft)!==previewSignature.value)finalConfirm.value=false;});
+watch(trainingScopeIdentity,(value,previous)=>{if(!ready.value||value===previous)return;invalidateTrainingScopeConfirmations();},{flush:'sync'});
+watch(()=>JSON.stringify(draft),value=>{if(finalConfirm.value&&value!==previewSignature.value)finalConfirm.value=false;});
 watch(outputLabelScope,()=>{if(ready.value&&advancedLabels.value.length)applyOutputLabels([])});
 watch(()=>JSON.stringify({draft,train:train.value,positive:positive.value,negative:negative.value,test:test.value,targetId:targetId.value,engineKey:engineKey.value,outputLabelScope:outputLabelScope.value,historicalEvidence:historicalEvidence.value}),value=>{if(!ready.value)return;try{sessionStorage.setItem(draftStorageKey.value,value)}catch{} });
 watch(stage,value=>{
@@ -646,7 +743,7 @@ void load();
    </template>
   </div>
 </section>
-<section v-show="!embedded||step===1"><h2><el-icon><Files /></el-icon>Train / Val / Test</h2><div class="split-fields"><el-form-item label="划分模式"><el-select v-model="draft.splitMode" @change="invalidateMaterialScopeConfirmation"><el-option value="random_test_from_training_pool" label="训练池随机 Test"/><el-option value="independent_test_set" label="独立 Test"/><el-option value="fixed_zip_train_val_test" label="按 ZIP 来源固定划分"/></el-select></el-form-item></div><template v-if="draft.splitMode==='fixed_zip_train_val_test'"><p>选择已归集的 ZIP 来源；未指定用途素材不会参与训练。</p><el-checkbox-group v-model="draft.zipSourceJobIds"><div v-for="source in fixedSources" :key="source.job_id"><el-checkbox :value="source.job_id">{{source.job_id}} · {{source.image_count}} 张</el-checkbox></div></el-checkbox-group><el-button v-if="fixedNext!==null" @click="loadFixedSources">加载更多来源</el-button><h3>正式 GT 标签</h3><el-checkbox-group v-model="draft.newLabelCodes"><el-checkbox v-for="code in projectLabels" :key="code" :value="code">{{code}}</el-checkbox></el-checkbox-group><el-checkbox v-model="backgroundConfirmed">我确认审核本次训练范围内全部背景素材</el-checkbox><el-button @click="previewFixed" :disabled="!draft.zipSourceJobIds.length">预览固定划分</el-button><div v-if="fixedPreview" aria-label="固定划分核验结果"><el-table :data="fixedRoleRows"><el-table-column prop="role" label="角色"/><el-table-column prop="total" label="素材"/><el-table-column prop="positive" label="正样本"/><el-table-column prop="negative" label="已确认负样本"/><el-table-column prop="pending" label="待确认"/><el-table-column prop="ineligible" label="资格不足"/></el-table><p>未指定 {{fixedPreview.unassigned}} 张 · 问题 {{fixedPreview.issue_count}} · 冲突 {{fixedPreview.conflict_count}}</p><ul v-if="fixedPreview.problems?.length"><li v-for="(problem,index) in fixedPreview.problems" :key="index">{{problem}}</li></ul></div></template><template v-else><el-button @click="picker='train'">选择训练素材 · 正样本组 {{positive.count}} 张</el-button><TrainingHistoricalMaterials v-if="draft.baseVersionId" :project-id="projectId" :algorithm-id="algorithmId"
+<section v-show="!embedded||step===1"><h2><el-icon><Files /></el-icon>Train / Val / Test</h2><div class="split-fields"><el-form-item label="划分模式"><el-select v-model="draft.splitMode"><el-option value="random_test_from_training_pool" label="训练池随机 Test"/><el-option value="independent_test_set" label="独立 Test"/><el-option value="fixed_zip_train_val_test" label="按 ZIP 来源固定划分"/></el-select></el-form-item></div><template v-if="draft.splitMode==='fixed_zip_train_val_test'"><p>选择已归集的 ZIP 来源；未指定用途素材不会参与训练。</p><el-checkbox-group v-model="draft.zipSourceJobIds"><div v-for="source in fixedSources" :key="source.job_id"><el-checkbox :value="source.job_id">{{source.job_id}} · {{source.image_count}} 张</el-checkbox></div></el-checkbox-group><el-button v-if="fixedNext!==null" @click="loadFixedSources">加载更多来源</el-button><h3>正式 GT 标签</h3><el-checkbox-group v-model="draft.newLabelCodes"><el-checkbox v-for="code in projectLabels" :key="code" :value="code">{{code}}</el-checkbox></el-checkbox-group><el-checkbox :model-value="backgroundConfirmed" @update:model-value="setBackgroundConfirmation">我确认审核本次训练范围内全部背景素材</el-checkbox><el-button @click="previewFixed" :disabled="!draft.zipSourceJobIds.length">预览固定划分</el-button><div v-if="fixedPreview" aria-label="固定划分核验结果"><el-table :data="fixedRoleRows"><el-table-column prop="role" label="角色"/><el-table-column prop="total" label="素材"/><el-table-column prop="positive" label="正样本"/><el-table-column prop="negative" label="已确认负样本"/><el-table-column prop="pending" label="待确认"/><el-table-column prop="ineligible" label="资格不足"/></el-table><p>未指定 {{fixedPreview.unassigned}} 张 · 问题 {{fixedPreview.issue_count}} · 冲突 {{fixedPreview.conflict_count}}</p><ul v-if="fixedPreview.problems?.length"><li v-for="(problem,index) in fixedPreview.problems" :key="index">{{problem}}</li></ul></div></template><template v-else><el-button @click="picker='train'">选择训练素材 · 正样本组 {{positive.count}} 张</el-button><TrainingHistoricalMaterials v-if="draft.baseVersionId" :project-id="projectId" :algorithm-id="algorithmId"
     :version-id="draft.baseVersionId" :new-labels="draft.newLabelCodes" :disabled="busy||historicalScopeBlocked||stage==='unknown'||stage==='created'"
     :apply-selection="applyHistoricalTrain" />
   <el-button @click="picker='negative'">从公共池添加负样本 · {{negative.count}} 张</el-button><p>合并后 {{train.count}} 张（去重）；正式角色以当前目标标签核验为准。</p>
@@ -695,7 +792,7 @@ void load();
 <el-form-item label="精度"><el-select v-model="draft.config.precision"><el-option value="auto" label="自动"/><el-option value="fp16" label="FP16"/><el-option value="fp32" label="FP32"/></el-select></el-form-item>
 
 <el-form-item label="参数来源"><ul class="parameter-sources"><li v-for="item in parameterSources" :key="item.label">{{item.label}}：{{item.value}} · {{item.source}}</li><li>权重 dtype：{{inheritedActual.weight_dtype||inheritedActual.model_dtype||'未取得（服务端尚未记录该基座的训练权重精度）'}}</li></ul></el-form-item>
-<el-form-item v-for="[key,label] in (draft.trainingMode==='custom'?numericFields.slice(3):numericFields)" :key="key" :label="label"><el-input-number v-model="draft.config[key]" :disabled="draft.trainingMode!=='custom'"/></el-form-item><el-form-item label="Batch"><el-input-number v-model="draft.resource.batch" :disabled="draft.trainingMode!=='custom'"/></el-form-item><el-form-item label="Workers"><el-input-number v-model="draft.resource.workers" :disabled="draft.trainingMode!=='custom'"/></el-form-item><el-form-item label="Cache"><el-select v-model="draft.resource.cache" :disabled="draft.trainingMode!=='custom'"><el-option v-for="value in ['False','True','ram','disk']" :key="value" :value="value" :label="value"/></el-select></el-form-item><el-form-item label="评测指标"><el-select v-model="draft.config.eval_metric" :disabled="draft.trainingMode!=='custom'"><el-option value="map50" label="mAP50"/><el-option value="map50_95" label="mAP50-95"/></el-select></el-form-item><el-form-item label="Optimizer"><el-input v-model="draft.config.optimizer" :disabled="draft.trainingMode!=='custom'"/></el-form-item><el-checkbox v-for="[key,label] in booleanFields" :key="key" v-model="draft.config[key]" :disabled="draft.trainingMode!=='custom'">{{label}}</el-checkbox></div></details><details class="training-advanced"><summary>跨设备颜色鲁棒性</summary><p v-if="draft.splitMode==='fixed_zip_train_val_test'">固定 ZIP 划分使用已确认的原始成员。若全局启用了增强，请关闭本任务的跨设备颜色鲁棒性。</p><p v-else>仅训练集生成增强副本，Val 与 Test 保留原图；实际增强数量以 Worker 回执为准。</p><el-select v-model="draft.robustness_policy.mode" @change="robustnessMode"><el-option value="inherit" label="继承全局默认"/><el-option value="enabled" label="本任务启用"/><el-option value="disabled" label="本任务禁用"/></el-select><template v-if="draft.robustness_policy.mode==='enabled'"><el-select v-model="draft.robustness_policy.selection.mode"><el-option value="ratio" label="按训练集比例"/><el-option value="count" label="按数量"/><el-option value="manual" label="手动选图"/></el-select><el-input-number v-if="draft.robustness_policy.selection.mode==='ratio'" v-model="draft.robustness_policy.selection.ratio" :min="1" :max="100"/><el-input-number v-if="draft.robustness_policy.selection.mode==='count'" v-model="draft.robustness_policy.selection.count" :min="1"/><div v-if="draft.robustness_policy.selection.mode==='manual'"><el-button :disabled="!train.count" @click="picker='robustness'">选择训练范围内增强原图</el-button><span>已选 {{draft.robustness_policy.selection.image_ids?.length||0}} 张</span></div><el-form-item label="每图副本数"><el-input-number v-model="draft.robustness_policy.copies" :min="1" :max="3"/></el-form-item><el-form-item label="随机种子"><el-input-number v-model="draft.robustness_policy.seed" :min="0"/></el-form-item><el-checkbox-group v-model="draft.robustness_policy.presets"><el-checkbox v-for="value in ['bt601_limited','bt601_full','bt709_limited','bt709_full']" :key="value" :value="value">{{value}}</el-checkbox></el-checkbox-group></template></details><details class="training-advanced"><summary>训练结束自动转换</summary><el-checkbox-group v-model="draft.config.auto_convert_targets"><el-checkbox value="ascend">华为 Atlas</el-checkbox><el-checkbox value="rockchip">瑞芯微</el-checkbox><el-checkbox value="sophon">算能</el-checkbox></el-checkbox-group></details><section v-if="draft.splitMode!=='fixed_zip_train_val_test'"><h2>正式素材诊断</h2><el-button :disabled="busy||!train.count" @click="diagnose">执行正式素材诊断</el-button><template v-if="diagnosis"><p>问题 {{diagnosis.issue_count||0}} 项；每次最多展示 50 项。内容重叠须回到 Train / Test 选择调整，不提供直接排除。</p><el-checkbox-group v-model="diagnosisSelected"><div v-for="row in (diagnosis.items||[])" :key="row.image_id+':'+row.issue_type"><el-checkbox :value="row.image_id" :disabled="!!draft.trainSelectionRef||(diagnosis.items||[]).some((item:any)=>item.image_id===row.image_id&&item.issue_type==='content_hash_leakage')">{{row.filename||row.image_id}} · {{row.issue_type}}</el-checkbox></div></el-checkbox-group><el-button :disabled="busy||!!draft.trainSelectionRef||!diagnosisSelected.length" @click="resolveExclusion">核验人工选择的排除范围</el-button></template><el-dialog append-to-body :model-value="!!resolvedExclusion" title="确认仅调整本次训练选择" :close-on-click-modal="false" @close="resolvedExclusion=null"><p>将从本次 Train / Test 选择排除 {{resolvedExclusion?.matching_image_ids?.length||0}} 张；保留素材库、正式 GT 与历史证据。</p><el-checkbox v-model="exclusionConfirmed">我已审核上述问题，确认仅从本次训练选择中排除</el-checkbox><template #footer><el-button @click="resolvedExclusion=null">取消</el-button><el-button :disabled="!exclusionConfirmed||busy" @click="applyExclusion">确认排除并重新核验</el-button></template></el-dialog></section><section v-if="draft.splitMode!=='fixed_zip_train_val_test'"><h2>评测与背景核验</h2><p v-if="recommendation">实时建议仅作参考，不覆盖当前草稿：{{ recommendation.recommendation||recommendation }}</p><el-checkbox v-model="draft.benchmarkReuseEnabled" :disabled="!benchmark?.available||!!source">复用当前版本基准 Test · {{benchmark?.test_image_count||0}} 张</el-checkbox><p>{{benchmark?.reason}}</p><el-checkbox v-model="backgroundConfirmed">我确认审核本次训练范围内全部背景素材，允许后台正式资格核验</el-checkbox><el-button @click="previewNegatives" :disabled="busy||!train.count||(!!draft.trainSelectionRef&&(!negative.count||!!negative.reference))">预览待确认负样本证据</el-button><template v-if="negativePreview"><p>待确认 {{negativePreview.pending_count}} 张</p><ul><li v-for="row in negativePreview.pending_preview" :key="row.image_id">{{row.filename||row.image_id}}</li></ul><el-checkbox v-model="negativeConfirmed">我已人工核对当前标签目标不存在，确认以上负样本证据</el-checkbox><el-button :disabled="busy||!negativeConfirmed" @click="confirmNegatives">确认负样本</el-button></template></section></div></div>
+<el-form-item v-for="[key,label] in (draft.trainingMode==='custom'?numericFields.slice(3):numericFields)" :key="key" :label="label"><el-input-number v-model="draft.config[key]" :disabled="draft.trainingMode!=='custom'"/></el-form-item><el-form-item label="Batch"><el-input-number v-model="draft.resource.batch" :disabled="draft.trainingMode!=='custom'"/></el-form-item><el-form-item label="Workers"><el-input-number v-model="draft.resource.workers" :disabled="draft.trainingMode!=='custom'"/></el-form-item><el-form-item label="Cache"><el-select v-model="draft.resource.cache" :disabled="draft.trainingMode!=='custom'"><el-option v-for="value in ['False','True','ram','disk']" :key="value" :value="value" :label="value"/></el-select></el-form-item><el-form-item label="评测指标"><el-select v-model="draft.config.eval_metric" :disabled="draft.trainingMode!=='custom'"><el-option value="map50" label="mAP50"/><el-option value="map50_95" label="mAP50-95"/></el-select></el-form-item><el-form-item label="Optimizer"><el-input v-model="draft.config.optimizer" :disabled="draft.trainingMode!=='custom'"/></el-form-item><el-checkbox v-for="[key,label] in booleanFields" :key="key" v-model="draft.config[key]" :disabled="draft.trainingMode!=='custom'">{{label}}</el-checkbox></div></details><details class="training-advanced"><summary>跨设备颜色鲁棒性</summary><p v-if="draft.splitMode==='fixed_zip_train_val_test'">固定 ZIP 划分使用已确认的原始成员。若全局启用了增强，请关闭本任务的跨设备颜色鲁棒性。</p><p v-else>仅训练集生成增强副本，Val 与 Test 保留原图；实际增强数量以 Worker 回执为准。</p><el-select v-model="draft.robustness_policy.mode" @change="robustnessMode"><el-option value="inherit" label="继承全局默认"/><el-option value="enabled" label="本任务启用"/><el-option value="disabled" label="本任务禁用"/></el-select><template v-if="draft.robustness_policy.mode==='enabled'"><el-select v-model="draft.robustness_policy.selection.mode"><el-option value="ratio" label="按训练集比例"/><el-option value="count" label="按数量"/><el-option value="manual" label="手动选图"/></el-select><el-input-number v-if="draft.robustness_policy.selection.mode==='ratio'" v-model="draft.robustness_policy.selection.ratio" :min="1" :max="100"/><el-input-number v-if="draft.robustness_policy.selection.mode==='count'" v-model="draft.robustness_policy.selection.count" :min="1"/><div v-if="draft.robustness_policy.selection.mode==='manual'"><el-button :disabled="!train.count" @click="picker='robustness'">选择训练范围内增强原图</el-button><span>已选 {{draft.robustness_policy.selection.image_ids?.length||0}} 张</span></div><el-form-item label="每图副本数"><el-input-number v-model="draft.robustness_policy.copies" :min="1" :max="3"/></el-form-item><el-form-item label="随机种子"><el-input-number v-model="draft.robustness_policy.seed" :min="0"/></el-form-item><el-checkbox-group v-model="draft.robustness_policy.presets"><el-checkbox v-for="value in ['bt601_limited','bt601_full','bt709_limited','bt709_full']" :key="value" :value="value">{{value}}</el-checkbox></el-checkbox-group></template></details><details class="training-advanced"><summary>训练结束自动转换</summary><el-checkbox-group v-model="draft.config.auto_convert_targets"><el-checkbox value="ascend">华为 Atlas</el-checkbox><el-checkbox value="rockchip">瑞芯微</el-checkbox><el-checkbox value="sophon">算能</el-checkbox></el-checkbox-group></details><section v-if="draft.splitMode!=='fixed_zip_train_val_test'"><h2>正式素材诊断</h2><el-button :disabled="busy||!train.count" @click="diagnose">执行正式素材诊断</el-button><template v-if="diagnosis"><p>问题 {{diagnosis.issue_count||0}} 项；每次最多展示 50 项。内容重叠须回到 Train / Test 选择调整，不提供直接排除。</p><el-checkbox-group v-model="diagnosisSelected"><div v-for="row in (diagnosis.items||[])" :key="row.image_id+':'+row.issue_type"><el-checkbox :value="row.image_id" :disabled="!!draft.trainSelectionRef||(diagnosis.items||[]).some((item:any)=>item.image_id===row.image_id&&item.issue_type==='content_hash_leakage')">{{row.filename||row.image_id}} · {{row.issue_type}}</el-checkbox></div></el-checkbox-group><el-button :disabled="busy||!!draft.trainSelectionRef||!diagnosisSelected.length" @click="resolveExclusion">核验人工选择的排除范围</el-button></template><el-dialog append-to-body :model-value="!!resolvedExclusion" title="确认仅调整本次训练选择" :close-on-click-modal="false" @close="resolvedExclusion=null"><p>将从本次 Train / Test 选择排除 {{resolvedExclusion?.matching_image_ids?.length||0}} 张；保留素材库、正式 GT 与历史证据。</p><el-checkbox v-model="exclusionConfirmed">我已审核上述问题，确认仅从本次训练选择中排除</el-checkbox><template #footer><el-button @click="resolvedExclusion=null">取消</el-button><el-button :disabled="!exclusionConfirmed||busy" @click="applyExclusion">确认排除并重新核验</el-button></template></el-dialog></section><section v-if="draft.splitMode!=='fixed_zip_train_val_test'"><h2>评测与背景核验</h2><p v-if="recommendation">实时建议仅作参考，不覆盖当前草稿：{{ recommendation.recommendation||recommendation }}</p><el-checkbox v-model="draft.benchmarkReuseEnabled" :disabled="!benchmark?.available||!!source">复用当前版本基准 Test · {{benchmark?.test_image_count||0}} 张</el-checkbox><p>{{benchmark?.reason}}</p><el-checkbox :model-value="backgroundConfirmed" @update:model-value="setBackgroundConfirmation">我确认审核本次训练范围内全部背景素材，允许后台正式资格核验</el-checkbox><el-button @click="previewNegatives" :disabled="busy||!train.count||(!!draft.trainSelectionRef&&(!negative.count||!!negative.reference))">预览待确认负样本证据</el-button><template v-if="negativePreview"><p>待确认 {{negativePreview.pending_count}} 张</p><ul><li v-for="row in negativePreview.pending_preview" :key="row.image_id">{{row.filename||row.image_id}}</li></ul><el-checkbox v-model="negativeConfirmed">我已人工核对当前标签目标不存在，确认以上负样本证据</el-checkbox><el-button :disabled="busy||!negativeConfirmed" @click="confirmNegatives">确认负样本</el-button></template></section></div></div>
 <aside class="training-summary" aria-label="训练摘要">
   <h2><el-icon><Setting /></el-icon>训练摘要</h2>
   <dl>
