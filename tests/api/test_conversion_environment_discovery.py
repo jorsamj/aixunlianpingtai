@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 import json
 import os
+import time
 import pytest
 from platform_core.secrets import MemorySecretStore
 
@@ -74,6 +75,30 @@ def _install_agent_write_counter(api,monkeypatch):
     def counting_save(items):saves.append(len(items));return original_save(items)
     monkeypatch.setattr(api,'_save_deploy_resources',counting_save)
     return secrets,saves
+
+
+def _real_agent_registry(tmp_path,monkeypatch,*,with_rknn=True,with_checked_at=True):
+    from tests.unit.test_service_nodes import registry
+    from platform_core import conversion_management_service as management_service
+    repository,nodes=registry(tmp_path)
+    allowed=['conversion']+(['conversion.rknn'] if with_rknn else [])
+    _,token=nodes.create({'node_id':'real-agent','display_name':'真实注册表节点','allowed_capabilities':allowed})
+    stamp=datetime.now(timezone.utc).isoformat()
+    runtime={'python_executable':'/isolated/onnx/py-a','environment_id':'env-a'}
+    if with_checked_at:runtime['checked_at']=stamp
+    if with_rknn:
+        runtime['rknn_toolkit2']={'available':True,'version':'2.3.2','supported_chips':['rk3588'],
+            'chip_capabilities':{'rk3588':{'precisions':['fp16']}},'python_executable':'/isolated/rknn/py-a'}
+        if with_checked_at:runtime['rknn_toolkit2']['checked_at']=stamp
+    nodes.heartbeat('real-agent',token,{'reported_capabilities':allowed,'runtime':runtime})
+    monkeypatch.setattr(api,'ServiceNodeRepository',lambda _repository:nodes)
+    monkeypatch.setattr(management_service,'ServiceNodeRepository',lambda _repository:nodes)
+    return repository,nodes,token,runtime
+
+
+def _one_candidate(client,kind):
+    return next(item for item in client.post('/api/v66/projects/p/conversion-environment/discover',
+        json={'mode':'agent','kind':kind}).json()['items'] if item['kind']==kind)
 
 
 def test_discovery_is_read_only_and_maps_sources_without_leaking_legacy_keys(client,monkeypatch,tmp_path):
@@ -777,6 +802,80 @@ def test_v39_create_onnx_candidate_is_bound_to_agent_environment_and_rechecked(c
                      json={'name':'新ONNX候选允许新建','kind':'onnx','mode':'agent'})
     assert good.status_code==200 and good.json()['kind']=='onnx'
     assert len(json.loads(file.read_text(encoding='utf-8')))==4
+
+
+def test_v39_create_agent_connection_mode_change_uses_real_registry_and_rejects_old_candidates(client,monkeypatch,tmp_path):
+    file,_,_=_setup_resources(tmp_path,monkeypatch)
+    repository,nodes,token,runtime=_real_agent_registry(tmp_path,monkeypatch)
+    old_onnx=_one_candidate(client,'onnx');old_rknn=_one_candidate(client,'rockchip')
+    assert old_onnx['selectable'] is True and old_rknn['selectable'] is True
+    updated=nodes.update('real-agent',{'connection_mode':'local'})
+    assert updated['connection_mode']=='local' and nodes.get_public('real-agent')['connection_mode']=='local'
+    for kind in ('onnx','rockchip'):
+        current=client.post('/api/v66/projects/p/conversion-environment/discover',
+                            json={'mode':'agent','kind':kind}).json()
+        assert not any(item['source']=='agent' and item['kind']==kind for item in current['items'])
+    secrets,saves=_install_agent_write_counter(api,monkeypatch)
+    before=file.read_bytes();mtime=file.stat().st_mtime_ns
+    for kind,old in [('onnx',old_onnx),('rockchip',old_rknn)]:
+        response=client.post('/api/v39/deploy/resources',
+                             headers={'X-Conversion-Discovery-Candidate':old['candidate_id']},
+                             json={'name':'位置改为local后旧Agent头不得新建','kind':kind,'mode':'agent'})
+        assert response.status_code==409 and file.read_bytes()==before and file.stat().st_mtime_ns==mtime
+    assert secrets.set_calls==0 and saves==[]
+    local=client.post('/api/v66/projects/p/conversion-environment/discover',
+                      json={'mode':'local','kind':'rockchip'}).json()
+    assert any(item['source']=='local' and item['resource_id']=='local-rk' for item in local['items'])
+
+
+def test_v39_create_agent_candidate_tracks_actual_toolchain_interpreters_not_raw_paths(client,monkeypatch,tmp_path):
+    file,_,_=_setup_resources(tmp_path,monkeypatch)
+    repository,nodes,token,runtime=_real_agent_registry(tmp_path,monkeypatch,with_checked_at=True)
+    old_onnx=_one_candidate(client,'onnx');old_rknn=_one_candidate(client,'rockchip')
+    before=file.read_bytes()
+    changed=json.loads(json.dumps(runtime));changed['rknn_toolkit2']['python_executable']='/isolated/rknn/py-b'
+    nodes.heartbeat('real-agent',token,{'reported_capabilities':['conversion','conversion.rknn'],'runtime':changed})
+    new_rknn=_one_candidate(client,'rockchip');new_onnx=_one_candidate(client,'onnx')
+    assert new_rknn['environment_id']!=old_rknn['environment_id'] and new_rknn['candidate_id']!=old_rknn['candidate_id']
+    assert new_onnx['candidate_id']==old_onnx['candidate_id']
+    stale=client.post('/api/v39/deploy/resources',headers={'X-Conversion-Discovery-Candidate':old_rknn['candidate_id']},
+                      json={'name':'旧RKNN解释器候选不得新建','kind':'rockchip','mode':'agent'})
+    assert stale.status_code==409 and file.read_bytes()==before
+    fresh=client.post('/api/v39/deploy/resources',headers={'X-Conversion-Discovery-Candidate':new_rknn['candidate_id']},
+                      json={'name':'新RKNN解释器候选','kind':'rockchip','mode':'agent'})
+    assert fresh.status_code==200
+    changed2=json.loads(json.dumps(changed));changed2['python_executable']='/isolated/onnx/py-b'
+    nodes.heartbeat('real-agent',token,{'reported_capabilities':['conversion','conversion.rknn'],'runtime':changed2})
+    newer_onnx=_one_candidate(client,'onnx');same_rknn=_one_candidate(client,'rockchip')
+    assert newer_onnx['environment_id']!=old_onnx['environment_id'] and newer_onnx['candidate_id']!=old_onnx['candidate_id']
+    assert same_rknn['candidate_id']==new_rknn['candidate_id']
+    stale_onnx=client.post('/api/v39/deploy/resources',headers={'X-Conversion-Discovery-Candidate':old_onnx['candidate_id']},
+                           json={'name':'旧ONNX解释器候选不得新建','kind':'onnx','mode':'agent'})
+    assert stale_onnx.status_code==409
+    fresh_onnx=client.post('/api/v39/deploy/resources',headers={'X-Conversion-Discovery-Candidate':newer_onnx['candidate_id']},
+                           json={'name':'新ONNX解释器候选','kind':'onnx','mode':'agent'})
+    assert fresh_onnx.status_code==200
+    discovered=client.post('/api/v66/projects/p/conversion-environment/discover',json={'mode':'agent'}).text
+    assert '/isolated/rknn/' not in discovered and '/isolated/onnx/' not in discovered
+
+
+def test_v39_create_agent_candidate_id_ignores_liveness_heartbeat_when_observation_content_is_unchanged(client,monkeypatch,tmp_path):
+    file,_,_=_setup_resources(tmp_path,monkeypatch)
+    repository,nodes,token,runtime=_real_agent_registry(tmp_path,monkeypatch,with_rknn=False,with_checked_at=False)
+    old=_one_candidate(client,'onnx')
+    assert old['selectable'] is True and 'checked_at' not in runtime
+    first_hb=nodes.get_public('real-agent')['last_heartbeat_at']
+    time.sleep(0.02)
+    nodes.heartbeat('real-agent',token,{'reported_capabilities':['conversion'],'runtime':json.loads(json.dumps(runtime))})
+    second_hb=nodes.get_public('real-agent')['last_heartbeat_at']
+    assert second_hb!=first_hb
+    new=_one_candidate(client,'onnx')
+    assert new['state']=='available' and new['environment_id']==old['environment_id']
+    assert new['candidate_id']==old['candidate_id']
+    before=file.read_bytes()
+    accepted=client.post('/api/v39/deploy/resources',headers={'X-Conversion-Discovery-Candidate':old['candidate_id']},
+                         json={'name':'心跳刷新不改观察候选','kind':'onnx','mode':'agent'})
+    assert accepted.status_code==200 and len(json.loads(file.read_text(encoding='utf-8')))==4
 
 
 @pytest.mark.parametrize('mutation',['authorization','offline','expired','removed'])

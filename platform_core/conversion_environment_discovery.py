@@ -244,6 +244,8 @@ def _agent_candidates(nodes: list[dict[str, Any]], now: datetime) -> tuple[list[
         node_id = str(node.get("node_id") or "")
         if not node_id:
             continue
+        if str(node.get("connection_mode") or "agent").strip().lower() != "agent":
+            continue
         try:
             online = bool(node.get("online") or node.get("status") == "ONLINE")
             effective = set(node.get("effective_capabilities") or [])
@@ -298,13 +300,15 @@ def _agent_candidates(nodes: list[dict[str, Any]], now: datetime) -> tuple[list[
                     state, code, reason = "expired", "agent_report_expired", "节点能力上报已过期，请重新上报后再选择"
                 elif not _iso(rknn.get("version")).strip():
                     state, code, reason = "not_checked", "sdk_version_missing", "节点未上报 SDK 版本，不能确认可执行工具链"
+            rknn_python = _iso(rknn.get("python_executable") or runtime.get("python_path"))
             rockchip_environment_id = _environment_ref(
-                "agent_env_", node_id, runtime.get("environment_id"), runtime.get("python_path"), "rockchip")
-            identity = {"node_id": node_id, "kind": "rockchip", "python": _iso(runtime.get("python_path")),
+                "agent_env_", node_id, runtime.get("environment_id"), rknn_python, "rockchip")
+            rknn_observation_at = _iso(rknn.get("checked_at") or runtime.get("checked_at"))
+            identity = {"node_id": node_id, "kind": "rockchip", "python": rknn_python,
                         "environment_id": rockchip_environment_id}
             identity["observation"] = {"state": state, "reason_code": code,
                 "sdk_version": _iso(rknn.get("version")), "chip_capabilities": chips,
-                "observed_at": reported_at, "targets": ["rockchip"] if supported else [],
+                "observed_at": rknn_observation_at, "targets": ["rockchip"] if supported else [],
                 "authorization": sorted(str(value) for value in effective),
                 "environment_id": rockchip_environment_id}
             items.append({
@@ -318,19 +322,21 @@ def _agent_candidates(nodes: list[dict[str, Any]], now: datetime) -> tuple[list[
                 "expires_at": "", "evidence_source": "agent_report", "selectable": state == "available",
             })
             if online and "conversion" in effective:
-                onnx_reported_at = _iso(runtime.get("checked_at") or node.get("last_heartbeat_at"))
+                onnx_explicit_at = _iso(runtime.get("checked_at"))
+                onnx_reported_at = _iso(onnx_explicit_at or node.get("last_heartbeat_at"))
                 onnx_report_age = _age_seconds(onnx_reported_at, now)
                 onnx_state, onnx_code, onnx_reason = "available", "", "节点已获授权 conversion，可按既有 ONNX 能力执行"
                 if onnx_report_age is None:
                     onnx_state, onnx_code, onnx_reason = "not_checked", "agent_report_time_missing", "节点上报时间缺失或无效，不能确认证据仍然有效"
                 elif onnx_report_age >= TTL_SECONDS:
                     onnx_state, onnx_code, onnx_reason = "expired", "agent_report_expired", "节点能力上报已过期，请重新上报后再选择"
+                onnx_python = _iso(runtime.get("python_executable") or runtime.get("python_path"))
                 onnx_environment_id = _environment_ref(
-                    "agent_env_", node_id, runtime.get("environment_id"), runtime.get("python_path"), "onnx")
+                    "agent_env_", node_id, runtime.get("environment_id"), onnx_python, "onnx")
                 identity_onnx = {**identity, "kind": "onnx", "capability": "conversion",
-                                 "environment_id": onnx_environment_id}
+                                 "python": onnx_python, "environment_id": onnx_environment_id}
                 identity_onnx["observation"] = {"state": onnx_state, "reason_code": onnx_code,
-                    "observed_at": onnx_reported_at, "targets": ["onnx"],
+                    "observed_at": onnx_explicit_at, "targets": ["onnx"],
                     "authorization": sorted(str(value) for value in effective),
                     "environment_id": onnx_environment_id}
                 items.append({
