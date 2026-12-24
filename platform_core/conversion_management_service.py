@@ -164,7 +164,8 @@ class ConversionManagementService:
                                    *, expected_revision: str | None = None,
                                    expected_candidate_id: str | None = None):
         with self.dependencies._DEPLOY_RESOURCES_WRITE_LOCK():
-            items = self.dependencies._load_saved_deploy_resources()
+            raw = self.dependencies.read_json(self.dependencies.DEPLOY_RESOURCES_FILE(), [])
+            items = raw if isinstance(raw, list) else []
             for i, x in enumerate(items):
                 if x.get("id") == resource_id:
                     if expected_candidate_id and expected_revision is None:
@@ -204,6 +205,12 @@ class ConversionManagementService:
                                 or candidate.get("selectable") is not True
                                 or candidate.get("resource_id") != resource_id):
                             raise HTTPException(status_code=409, detail="所选发现候选的证据已失效或身份不符，请重新读取环境后再保存，未写入本次修改。")
+                    # Every rejection above must happen before legacy inline-key
+                    # migration can write. Only an accepted edit enters the
+                    # existing loader/migration and persistence path.
+                    items = self.dependencies._load_saved_deploy_resources()
+                    i = next(index for index, item in enumerate(items) if item.get("id") == resource_id)
+                    x = items[i]
                     if not changed and all(x.get(k)==v for k,v in data.items()):
                         return self.dependencies._deploy_resource_public(x)
                     new = {**x, **data, "updated_at": self.dependencies.now_iso()}

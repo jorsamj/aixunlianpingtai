@@ -2,6 +2,7 @@ from datetime import datetime, timezone
 import json
 import os
 import pytest
+from platform_core.secrets import MemorySecretStore
 
 import app as api
 from platform_core.conversion_resource_detection import resource_configuration_key, environment_fingerprint
@@ -451,6 +452,8 @@ def test_v39_update_with_discovery_candidate_revalidates_fresh_evidence(client,m
         headers={'X-Conversion-Discovery-Candidate':candidate['candidate_id']},json=payload)
     assert no_revision.status_code==409 and '必须同时携带资源配置版本' in no_revision.json()['detail']
     assert file.read_bytes()==before
+
+
     good=client.put('/api/v39/deploy/resources/local-rk',headers={'If-Match':row['config_revision'],
         'X-Conversion-Discovery-Candidate':candidate['candidate_id']},json=payload)
     assert good.status_code==200 and good.json()['name']=='经发现证据重核后的备注'
@@ -463,6 +466,45 @@ def test_v39_update_with_discovery_candidate_revalidates_fresh_evidence(client,m
         'X-Conversion-Discovery-Candidate':candidate['candidate_id']},json={**payload,'name':'过期证据不得保存'})
     assert expired.status_code==409 and '证据已失效或身份不符' in expired.json()['detail']
     assert file.read_bytes()==before
+
+
+def test_v39_update_rejections_do_not_migrate_legacy_inline_key(client,monkeypatch,tmp_path):
+    file,original,_=_setup_resources(tmp_path,monkeypatch)
+    rows=json.loads(file.read_text(encoding='utf-8'))
+    next(item for item in rows if item['id']=='local-rk').pop('api_key',None)
+    rows.append({'id':'remote-legacy-inline','name':'旧内联远程资源','kind':'rockchip','mode':'remote',
+                 'status':'unchecked','base_url':'http://legacy-inline.invalid:8030',
+                 'api_key':'legacy-remote-inline-must-migrate','config_revision':'inline-1'})
+    file.write_text(json.dumps(rows,ensure_ascii=False),encoding='utf-8')
+    class CountingStore(MemorySecretStore):
+        def __init__(self):super().__init__();self.set_calls=0
+        def set(self,reference,value):self.set_calls+=1;super().set(reference,value)
+    secrets=CountingStore();monkeypatch.setattr(api,'MODEL_SECRET_STORE',secrets)
+    saves=[];original_save=api._save_deploy_resources
+    def counting_save(items):saves.append(len(items));return original_save(items)
+    monkeypatch.setattr(api,'_save_deploy_resources',counting_save)
+    before=file.read_bytes();mtime=file.stat().st_mtime_ns
+    payload={'name':'拒绝不得写入','kind':'rockchip','mode':'local','python_path':'/isolated/venv/python'}
+    no_match=client.put('/api/v39/deploy/resources/local-rk',
+                        headers={'X-Conversion-Discovery-Candidate':'any-candidate'},json=payload)
+    stale=client.put('/api/v39/deploy/resources/local-rk',
+                      headers={'If-Match':'stale-revision'},json=payload)
+    wrong=client.put('/api/v39/deploy/resources/local-rk',
+                     headers={'If-Match':'loc-1','X-Conversion-Discovery-Candidate':'ce_wrong'},json=payload)
+    missing=client.put('/api/v39/deploy/resources/no-such-resource',json=payload)
+    assert [no_match.status_code,stale.status_code,wrong.status_code,missing.status_code]==[409,409,409,404]
+    assert file.read_bytes()==before and file.stat().st_mtime_ns==mtime
+    assert secrets.set_calls==0 and saves==[]
+    assert next(item for item in json.loads(file.read_text(encoding='utf-8')) if item['id']=='remote-legacy-inline')['api_key']=='legacy-remote-inline-must-migrate'
+    accepted_payload={'name':'旧内联远程手工更新','kind':'rockchip','mode':'remote',
+                      'base_url':'http://legacy-inline.invalid:8030','remark':'合法手工编辑触发原有迁移'}
+    accepted=client.put('/api/v39/deploy/resources/remote-legacy-inline',headers={'If-Match':'inline-1'},json=accepted_payload)
+    assert accepted.status_code==200 and secrets.set_calls==1 and saves
+    migrated=json.loads(file.read_text(encoding='utf-8'))
+    persisted=next(item for item in migrated if item['id']=='remote-legacy-inline')
+    assert 'api_key' not in persisted and persisted['secret_ref']
+    assert secrets.get(persisted['secret_ref'])=='legacy-remote-inline-must-migrate'
+    assert persisted['remark']=='合法手工编辑触发原有迁移'
 
 
 def test_v39_create_with_discovery_candidate_revalidates_before_writing(client,monkeypatch,tmp_path):
