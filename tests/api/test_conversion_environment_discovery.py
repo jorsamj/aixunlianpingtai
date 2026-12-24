@@ -452,3 +452,24 @@ def test_configured_python_allowlist_lists_distinct_environments_without_executi
     assert all('3.10.12' in item['display_name'] for item in configured)
     dumped=json.dumps(result)
     assert 'fixture only' not in dumped and str(tmp_path) not in dumped
+
+
+def test_discovery_single_source_retry_does_not_touch_other_sources(tmp_path,monkeypatch):
+    file,_,_=_setup_resources(tmp_path,monkeypatch)
+    metadata={'ok':True,'read_only':True,'server':'mc-deploy-server','environment':{
+        'python_executable':'/remote/venv/python','python_version':'3.10.12','machine':'x86_64','packages':{}}}
+    calls=[]
+    def provider(row):calls.append(row['id']);return metadata
+    resources=discover_conversion_environments('p',ConversionEnvironmentDiscoveryReq(mode='remote',resource_id='remote-old',
+        live_remote=True,source='resources'),resources_file=file,node_rows=[],remote_metadata_provider=provider)
+    assert calls==[] and resources['matched']==1
+    assert [item['evidence_source'] for item in resources['items']]==['registered_remote_response']
+    remote=discover_conversion_environments('p',ConversionEnvironmentDiscoveryReq(mode='remote',resource_id='remote-old',
+        live_remote=True,source='remote_runtime'),resources_file=file,node_rows=[],remote_metadata_provider=provider)
+    assert calls==['remote-old']
+    assert [item['evidence_source'] for item in remote['items']]==['remote_runtime_metadata']
+    local=discover_conversion_environments('p',ConversionEnvironmentDiscoveryReq(source='local_runtime',live_remote=True),
+        resources_file=file,node_rows=[],remote_metadata_provider=provider)
+    assert calls==['remote-old']
+    assert {item['mode'] for item in local['items']}=={'local'}
+    assert all(item['evidence_source'] in {'host_runtime_metadata','configured_python_metadata'} for item in local['items'])

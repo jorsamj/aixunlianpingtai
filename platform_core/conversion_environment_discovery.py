@@ -37,6 +37,7 @@ class ConversionEnvironmentDiscoveryReq(BaseModel):
     live_remote: bool = False
     limit: int = Field(default=100, ge=1, le=200)
     offset: int = Field(default=0, ge=0, le=1000000)
+    source: str = Field(default="", max_length=40)
 
 
 def _iso(value: Any) -> str:
@@ -387,6 +388,7 @@ def _may_probe_remote_live(row: dict[str, Any], query: ConversionEnvironmentDisc
     """Approve the minimum scope before any outbound read is allowed."""
     return (
         bool(query.live_remote)
+        and (not query.source or query.source == "remote_runtime")
         and str(row.get("mode") or "local").lower() == "remote"
         and query.mode in (None, "remote")
         and (not query.resource_id or str(row.get("id") or "") == query.resource_id)
@@ -474,8 +476,9 @@ def discover_conversion_environments(
             mode = str(row.get("mode") or "local").lower()
             if mode == "agent":
                 continue  # Agent candidates come from current node registry, never unioned saved rows.
-            candidate = _from_resource(row, current)
-            candidates.append(candidate)
+            if not query.source or query.source in {"resources", "resource_file"}:
+                candidate = _from_resource(row, current)
+                candidates.append(candidate)
             if remote_metadata_provider is not None and _may_probe_remote_live(row, query):
                 try:
                     metadata = remote_metadata_provider(row)
@@ -488,19 +491,21 @@ def discover_conversion_environments(
         except Exception as error:
             failures.append({"source": "resources", "resource_id": str(row.get("id") or "") if isinstance(row, dict) else "",
                              "code": "resource_candidate_invalid", "message": str(error)[:200]})
-    agents, agent_failures = _agent_candidates(node_rows, current)
-    candidates.extend(agents)
-    failures.extend(agent_failures)
-    try:
-        candidates.append(_current_host_candidate(current))
-    except Exception as error:
+    if not query.source or query.source in {"agent", "agent_registry"}:
+        agents, agent_failures = _agent_candidates(node_rows, current)
+        candidates.extend(agents)
+        failures.extend(agent_failures)
+    if not query.source or query.source == "local_runtime":
+        try:
+            candidates.append(_current_host_candidate(current))
+        except Exception as error:
             failures.append({"source": "local_runtime", "code": "host_runtime_unreadable",
                              "message": f"当前宿主环境元数据读取失败，其他来源候选保留：{type(error).__name__}"})
-    try:
-        candidates.extend(_configured_python_candidates(current))
-    except Exception as error:
-        failures.append({"source": "local_runtime", "code": "configured_python_metadata_unreadable",
-                         "message": f"授权解释器静态元数据读取失败，其他来源候选保留：{type(error).__name__}"})
+        try:
+            candidates.extend(_configured_python_candidates(current))
+        except Exception as error:
+            failures.append({"source": "local_runtime", "code": "configured_python_metadata_unreadable",
+                             "message": f"授权解释器静态元数据读取失败，其他来源候选保留：{type(error).__name__}"})
     matched = [item for item in candidates if _matches(item, query)]
     page_items = matched[query.offset:query.offset + query.limit]
     result = {

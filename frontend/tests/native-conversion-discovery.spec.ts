@@ -16,7 +16,7 @@ test('conversion environment reads unified candidates without save/detect side e
    if(query.chip==='race')await new Promise(resolve=>setTimeout(resolve,500));
    if(failNext){failNext=false;return route.fulfill({status:503,json:{detail:'isolated discovery unavailable'}})}
    const payload:any={ok:true,project_id:projectId,read_only:true,observed_at:'2026-12-24T05:00:00Z',total:3,matched:3,
-    query:{mode:query.mode??null,kind:query.kind??'',sdk_version:query.sdk_version??'',chip:query.chip??'',precision:query.precision??'',resource_id:query.resource_id??'',node_id:query.node_id??'',environment_id:query.environment_id??'',live_remote:query.live_remote??false,limit:query.limit??100,offset:query.offset??0},
+    query:{mode:query.mode??null,kind:query.kind??'',sdk_version:query.sdk_version??'',source:query.source??'',chip:query.chip??'',precision:query.precision??'',resource_id:query.resource_id??'',node_id:query.node_id??'',environment_id:query.environment_id??'',live_remote:query.live_remote??false,limit:query.limit??100,offset:query.offset??0},
     counts:{available:2,checking:0,not_checked:0,expired:0,unavailable:1},failures:[{source:'resources',resource_id:'broken',code:'resource_candidate_invalid',message:'快照记录无效'}],
     target_notices:[{template_id:'cambricon',name:'寒武纪（待适配）',state:'unavailable',reason_code:'not_adapted',reason:'该平台模板尚未适配转换执行；当前没有由其生成可执行候选，未进行真实探测或转换'}],
     items:[
