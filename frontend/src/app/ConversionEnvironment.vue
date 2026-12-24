@@ -110,13 +110,14 @@ function closeEditor(){
   if(saving.value)return;
   editing.value=false;selected.value=null;actionError.value='';
 }
-  async function save(configuration:ResourceSavePayload){
+async function save(configuration:ResourceSavePayload){
   if(saving.value||!editing.value)return;
   const id=selected.value?.id||'';
   saving.value=true;actionError.value='';notice.value='';
   try{
     await saveResourceConfiguration(id,configuration,controller.signal,selected.value?.config_revision);
     if(controller.signal.aborted)return;
+    invalidateDiscovery();
     editing.value=false;selected.value=null;notice.value='资源已保存，可以读取状态或执行检测。';
     await load();
   }catch(error){
@@ -133,6 +134,7 @@ async function removeResource(row:DeployResource){
   try{await ElMessageBox.confirm(`删除转换资源“${row.name||row.id}”？删除后相关转换任务仍按原历史保护处理。`,'删除转换资源',{type:'warning',confirmButtonText:'删除',cancelButtonText:'取消'});}catch{return}
   if(controller.signal.aborted)return;
   saving.value=true;actionError.value='';notice.value='';
+  invalidateDiscovery();
   try{
     await request(`/api/v39/deploy/resources/${encodeURIComponent(row.id)}`,{method:'DELETE',signal:controller.signal});
     notice.value='转换资源已删除。';
@@ -146,6 +148,7 @@ async function check(row:DeployResource,observeOnly:boolean){
   const key=`${observeOnly?'read':'start'}:${row.id}`;
   if(observeOnly)readingId.value=row.id;else startingId.value=row.id;
   delete checkErrors[key];actionError.value='';notice.value='';
+  invalidateDiscovery();
   try{
     const result=await (observeOnly?readResourceCheck(row.id,controller.signal):startResourceCheck(row,controller.signal));
     if(controller.signal.aborted)return;
@@ -162,6 +165,7 @@ async function check(row:DeployResource,observeOnly:boolean){
 async function detectLocal(){
   if(locked.value||editing.value)return;
   localChecking.value=true;delete checkErrors['local-batch'];actionError.value='';notice.value='';
+  invalidateDiscovery();
   try{
     const found=await detectLocalResources(controller.signal);
     notice.value=found.length?`本机检测通过 ${found.length} 项。`:'本次未核验到可用的本机工具。';
@@ -172,6 +176,9 @@ async function detectLocal(){
   }finally{localChecking.value=false}
 }
 const checkErrorFor=(row:DeployResource)=>checkErrors[`start:${row.id}`]||checkErrors[`read:${row.id}`]||'';
+function invalidateDiscovery(){
+ reads.cancel('discovery');discovery.value=null;discoverySignature.value='';
+}
 function loadDiscovery(){
  const mode=discoveryMode.value as ConversionDiscoveryQuery['mode'];
  const query:ConversionDiscoveryQuery={
@@ -200,22 +207,14 @@ function chooseDiscoveredResource(item:ConversionDiscoveryResult['items'][number
  startEditing(row);
 }
 watch([discoveryMode,discoveryChip,discoveryPrecision,discoveryLiveRemote],()=>{
- reads.cancel('discovery');
- discovery.value=null;
- discoverySignature.value='';
+ invalidateDiscovery();
 });
 watch(discoveryMode,mode=>{
 if((mode==='local'||mode==='agent')&&discoveryLiveRemote.value)discoveryLiveRemote.value=false;
 });
-watch(resources,()=>{
- reads.cancel('discovery');
- discovery.value=null;
- discoverySignature.value='';
-});
+watch(resources,()=>{invalidateDiscovery()});
 watch(()=>props.projectId,()=>{
- reads.cancel('discovery');
- discovery.value=null;
- discoverySignature.value='';
+ invalidateDiscovery();
  actionError.value='';
  if(!saving.value){editing.value=false;selected.value=null}
 });
