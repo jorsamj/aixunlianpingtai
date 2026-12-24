@@ -186,6 +186,7 @@ def sophon_subprocess_env(
 
 def _probe_npz_compare(python_path: str, npz_tool: str, env: Mapping[str, str], timeout: float):
     """Exercise a real minimal NPZ comparison; --help is not a valid gate."""
+    import csv
     import tempfile
 
     import numpy as np
@@ -214,7 +215,7 @@ def _probe_npz_compare(python_path: str, npz_tool: str, env: Mapping[str, str], 
             failed = None
             try:
                 failed = read_official_comparison(report, set(expected_keys))
-            except (OSError, ValueError):
+            except (OSError, ValueError, UnicodeError, csv.Error):
                 pass
             return completed.returncode, output, failed
 
@@ -227,23 +228,27 @@ def _probe_npz_compare(python_path: str, npz_tool: str, env: Mapping[str, str], 
             return False, output[-1500:]
         if rc != 0 or failed != set():
             return False, ("npz_tool 正向最小比较未给出完整通过报告；" + output)[-1500:]
-        # Negative cases: any tool that always returns success or cannot classify
-        # these concrete mismatches must not pass capability admission.
+        # The official v1.30.2 comparator compares only same-name tensors and
+        # does not fail on an empty intersection. Missing/extra outputs,
+        # nonfinite values and duplicate bindings are therefore platform gates,
+        # not SDK capability probes. The SDK probe must still prove that its
+        # exit state and complete CSV agree on a concrete finite value mismatch.
         negatives = [
             ("明显不同", {"output": np.zeros((1, 2), dtype=np.float32)}, one, {"output"}),
-            ("空交集", {"different": np.ones((1, 2), dtype=np.float32)}, one, {"output", "different"}),
-            ("缺少输出", one, {"output": one["output"], "missing": one["output"]}, {"output", "missing"}),
-            ("非有限值", {"output": np.array([[np.nan, 1]], dtype=np.float32)}, one, {"output"}),
         ]
         for name, left_values, right_values, expected_keys in negatives:
             rc, output, failed = probe(left_values, right_values, expected_keys)
             if rc is None:
                 return False, ("npz_tool 负向探测未能执行；" + output)[-1500:]
-            detected = rc != 0 or (failed is not None and bool(failed))
-            if not detected or (failed is not None and not failed and rc == 0):
-                return False, (f"npz_tool 无法识别负向样本“{name}”（exit={rc}）；" + output)[-1500:]
             if "ModuleNotFoundError" in output or "ImportError" in output:
                 return False, output[-1500:]
+            if failed is None:
+                return False, (f"npz_tool 负向样本“{name}”没有完整有效的官方报告（exit={rc}）；" + output)[-1500:]
+            if rc == 0 or failed != set(expected_keys):
+                # Missing report rows, an all-pass report with a nonzero exit,
+                # or a failed report with zero exit are contradictions. Crashes
+                # without a complete report never reach this branch as pass.
+                return False, (f"npz_tool 无法识别负向样本“{name}”（exit={rc}）；" + output)[-1500:]
         return True, ""
 
 

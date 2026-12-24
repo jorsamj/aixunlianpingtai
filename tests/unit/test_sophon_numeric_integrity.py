@@ -226,6 +226,50 @@ def test_npz_tool_capability_probe_rejects_always_success_zero_compare_and_inval
     env = sophon_subprocess_env({"python_path": sys.executable})
     ok, detail = _probe_npz_compare(sys.executable, str(tool), env, 10)
     assert ok is expected, detail
+    if behaviour == "official-intersection":
+        source = tmp_path / "intersection.onnx"
+        _onnx_output(source)
+        value = np.ones((1, 5, 2), dtype=np.float32)
+        left, right = tmp_path / "left-extra.npz", tmp_path / "right-extra.npz"
+        np.savez(left, unmatched=value)
+        np.savez(right, output=value)
+        with pytest.raises(ValueError, match="最终输出"):
+            sophon_numeric.compare_sophon_outputs(
+                source, left, right, command=lambda *a, **k: pytest.fail("空交集不得交给 SDK 冒充比较"),
+                required_outputs=["output"], tolerance="0.99,0.90", stage="platform-contract")
+
+
+@pytest.mark.parametrize("behaviour,expected", [
+    ("official-intersection", True),
+    ("crash-negative", False),
+    ("rc0-with-false-report", False),
+    ("rc1-with-all-pass-report", False),
+])
+def test_npz_tool_probe_requires_consistent_real_value_disagreement_evidence(tmp_path, behaviour, expected):
+    tool = tmp_path / "probe_tool.py"
+    tool.write_text(
+        "import csv, sys, numpy as np\n"
+        "args=sys.argv[1:]; a=np.load(args[1]); b=np.load(args[2])\n"
+        "keys=[k for k in a.files if k in b.files]\n"
+        "def same(k):\n"
+        "    x,y=a[k],b[k]\n"
+        "    return x.shape==y.shape and bool(np.isfinite(x).all()) and bool(np.isfinite(y).all()) and bool(np.allclose(x,y))\n"
+        f"behaviour={behaviour!r}\n"
+        "ok=all(same(k) for k in keys)\n"
+        "if behaviour=='crash-negative' and not ok:\n"
+        "    print('Traceback ... RuntimeError: crash', file=sys.stderr)\n"
+        "    raise SystemExit(137)\n"
+        "if '--save' in args:\n"
+        "    with open(args[args.index('--save')+1],'w',newline='') as f:\n"
+        "        w=csv.writer(f); w.writerow(['name','op','quant','pass','sim_cos','sim_euc','sqnr'])\n"
+        "        for k in keys:\n"
+        "            passed=(True if behaviour=='rc1-with-all-pass-report' else same(k))\n"
+        "            w.writerow([k,'-','-',str(passed),1,1,133])\n"
+        "if behaviour=='rc0-with-false-report': raise SystemExit(0)\n"
+        "raise SystemExit(0 if ok else 1)\n", encoding="utf-8")
+    env = sophon_subprocess_env({"python_path": sys.executable})
+    ok, detail = _probe_npz_compare(sys.executable, str(tool), env, 10)
+    assert ok is expected, detail
 
 
 @pytest.mark.parametrize("requested,candidate_precision,supplemental", [
