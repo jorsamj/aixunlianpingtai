@@ -11,6 +11,7 @@
 - **发现差异（远程RKNN能力读取）**：首次隔离核对显示远端detect_tools已有RKNN probe supported_chips，但health未返回、平台只读顶层导致ready空chips；SDK version被server version覆盖；旧响应缺能力仍ready。现health新增顶层芯片/精度，平台兼容既有响应的多种嵌套形状和SDK版本，required能力缺失→missing/清楚未上报，不将其用于转换选择。原health路径/ping/convert/secret未改，未执行真实远程转换。提交`e971b5d22`（测试隔离修正`90bfe9e17`），定向5 passed；未实现新读取协议/远程寒武纪执行。
 - **发现差异（Agent节点池展示）**：后端对每个在线已授权节点分别返回自己的RKNN芯片/精度，环境页却只拼节点名；创建页只按汇总芯片放行，可能把甲支持A、乙支持B误解为任一组合且不告知候选节点。现环境卡逐节点展示自己芯片/精度，明确平台调度不锁单机；创建页按所选chip过滤node级证据，列合格候选节点，汇总与节点矛盾/缺node证据→待核验禁用。原调度安全核心、节点授权/心跳过滤和节点池不锁单机合同未改。提交`3065085f1`，Chrome4 passed12.6s；未真实Agent/远程执行。
 - **发现差异（远程探测失败残留）**：远程RKNN连接失败或缺地址时异常更新只清chips，仍保留旧supported_precisions/version，易让后续界面看到伪能力；现两类失败清空全部推导能力与SDK版本，保留真实错误和missing，原health请求/secret不进响应不变。提交`c85cb4f78`，API3 passed0.25s。新三位置只读发现API方案只列审批件，未实施、未改旧入口写入或安全核心。
+- **发现差异（远程SDK版本缺失）**：health已报chips/precisions但tools缺rknn_version时，旧实现保留顶层server版本作SDK版本。现始终用tools.rknn_version/versions.rknn_toolkit2，缺失为空，不把服务器软件版本当SDK证据；chip/precision仍按原验证结果。提交`c606943b1`，远程回归4 passed0.41s；未真实远程/执行。
 - **尚未核实**：A剩余“候选/检测证据随地址/环境/SDK/项目变化失效与迟到响应丢弃”、旧版整页Chrome、B检测状态/统计/筛选一致、C七处顶栏按钮区域、三角色统一发现及寒武纪集成/实机；不得据本子项报新增能力完成。
 
 ## 2026-12-24 接续批次（基于 127ce6369，保持42.24.614）

@@ -14,6 +14,7 @@
 - **远程转换health能力/版本对齐（`e971b5d22`,`90bfe9e17`）— LOCALLY_VERIFIED**：TDD红在remote health无rknn supported_chips/precisions，平台只取top→ready+空chips、server version冒充SDK版本、旧缺字段仍ready。现remote detect_tools/health透传候选芯片与已验证fp16/int8，平台兼容top/tools/rknn_probe/rknn多形状、SDK version仅tools.rknn_version/versions.rknn_toolkit2；缺target/chip/precision→missing清空能力数组并说明远程可达但未上报。API2+health1+secrets3合计5 passed0.58s。未调用真实远程、未开远程执行/新读取协议，不把health可达当远程寒武纪可用。
 - **Agent节点级能力展示/选芯片门控（`3065085f1`）— LOCALLY_VERIFIED**：后端已有每node supported_chips/precisions，环境卡之前只join名字、创建选项只信union。现环境卡按node逐行展示岗位能力与平台调度不锁单机；ConversionCreate按当前chip过滤节点级证据，候选池只列匹配节点，汇总与node冲突/缺节点证据→禁用待核验。Chrome新增Agent池与创建候选断言连同既有用例4 passed12.6s（`next127-agent-validation`）；未真实Agent/硬件或改变调度。
 - **远程失败清旧能力（`c85cb4f78`）— LOCALLY_VERIFIED**：先TDD红（supported_precisions/version残留），现缺地址与请求异常清空targets/chips/precisions/version并missing，保留服务错误，不给旧能力继续展示/选用；API3 passed0.25s。未真实远程/执行。
+- **远程缺SDK版本不冒用服务版本（`c606943b1`）— LOCALLY_VERIFIED**：红测为chips/precisions在但tools.rknn_version缺，旧if跳过覆盖留server版本。现rockchip总从tools.rknn_version/versions.rknn_toolkit2给SDK version，缺失为空；回归4 passed0.41s。未真实远程/执行。
 - **三位置统一发现新契约 — PENDING_APPROVAL**：审批件`CONVERSION_ENVIRONMENT_DISCOVERY_APPROVAL_PROPOSAL_20261224.md`已列实际缺口（现有发现/探测写资源、无稳定候选+有效期/指纹/矩阵/部分失败/反向筛选、Agent寒武纪未适配）、独立只读API兼容方案与公共API/权限/DB/性能影响。未实现新公共API/远程执行/Agent寒武纪，待用户决策。
 
 ## 2026-12-24 接续批次（基于 127ce6369，42.24.614）
