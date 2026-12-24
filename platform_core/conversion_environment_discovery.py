@@ -16,7 +16,7 @@ import platform
 import sys
 from typing import Any, Callable, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from .compute_platform_catalog import CONVERSION_TEMPLATES
 from .conversion_resource_detection import (
@@ -38,6 +38,13 @@ class ConversionEnvironmentDiscoveryReq(BaseModel):
     limit: int = Field(default=100, ge=1, le=200)
     offset: int = Field(default=0, ge=0, le=1000000)
     source: str = Field(default="", max_length=40)
+
+    @field_validator("source")
+    @classmethod
+    def validate_source(cls, value: str) -> str:
+        if value and value not in {"resources", "resource_file", "remote_runtime", "agent", "agent_registry", "local_runtime"}:
+            raise ValueError("不支持的发现来源")
+        return value
 
 
 def _iso(value: Any) -> str:

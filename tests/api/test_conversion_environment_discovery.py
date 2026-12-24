@@ -617,3 +617,8 @@ def test_v66_discovery_applies_existing_project_authorization_before_read(client
     denied=client.post('/api/v66/projects/bad.project/conversion-environment/discover',json={})
     assert denied.status_code==404
     assert '无权访问' in denied.json()['detail']
+
+
+def test_discovery_rejects_unknown_retry_source_instead_of_silent_empty(client):
+    response=client.post('/api/v66/projects/p/conversion-environment/discover',json={'source':'not-a-source'})
+    assert response.status_code==422
