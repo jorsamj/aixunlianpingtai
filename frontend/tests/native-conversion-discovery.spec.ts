@@ -46,6 +46,12 @@ test('conversion environment reads unified candidates without save/detect side e
     payload.counts={available:1,checking:0,not_checked:0,expired:0,unavailable:0};
     payload.page={limit:100,offset:0,returned:1,has_more:false};
    }
+   if(query.source==='resources'&&query.resource_id==='still-bad'){
+    payload.matched=0;payload.total=0;payload.items=[];payload.failures=[{source:'resources',code:'resource_snapshot_unreadable',message:'资源快照不可读或格式损坏，未尝试修复：JSONDecodeError'}];
+    payload.counts={available:0,checking:0,not_checked:0,expired:0,unavailable:0};
+    payload.page={limit:100,offset:0,returned:0,has_more:false};
+    payload.scope={...payload.scope,resources_snapshot:'unavailable'};
+   }
    if(query.chip==='rk3576')payload.matched=2;
    if(query.chip==='bad-counts')delete payload.counts.expired;
    if(query.chip==='dup-ids')payload.items[1].candidate_id=payload.items[0].candidate_id;
@@ -149,6 +155,18 @@ test('conversion environment reads unified candidates without save/detect side e
  await expect(panel).toContainText('不登记资源、不触发 SDK 检测、不保存密钥');
  await expect(panel.locator('.environment-discovery-list').getByRole('button',{name:'编辑已登记资源',exact:true})).toHaveCount(1);
  await expect(panel.getByLabel('来源重试恢复的候选').getByRole('button',{name:'编辑已登记资源',exact:true})).toHaveCount(1);
+ await panel.getByRole('button',{name:'重试此来源',exact:true}).click();
+ await expect.poll(()=>query).toEqual({chip:'rk3588',source:'resources',resource_id:'still-bad'});
+ await expect(page.getByText('来源重试成功，已展示恢复候选；主列表计数保持不变。',{exact:true})).toHaveCount(0);
+ await expect(panel).toContainText('资源快照不可读');
+ await expect(panel).toContainText('影响范围：整个来源（本来源全部对象）');
+ await expect(panel).toContainText('有 1 项读取不完整');
+ await expect(panel.locator('.environment-discovery-list')).toContainText('本机RKNN');
+ await expect(panel.getByLabel('来源重试恢复的候选').locator('[data-recovered-id]')).toHaveCount(1);
+ await expect(panel.getByRole('button',{name:'重试此来源',exact:true})).toHaveCount(1);
+ await panel.getByRole('button',{name:'重试此来源',exact:true}).click();
+ await expect.poll(()=>query).toEqual({chip:'rk3588',source:'resources',resource_id:'still-bad'});
+ await expect(panel).toContainText('影响范围：整个来源（本来源全部对象）');
  await expect(panel.getByRole('button',{name:'基于此候选新增资源',exact:true})).toHaveCount(1);
  await panel.getByRole('button',{name:'基于此候选新增资源',exact:true}).click();
  const newDialog=page.getByRole('dialog',{name:'新增部署资源',exact:true});

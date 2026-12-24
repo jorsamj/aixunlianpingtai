@@ -160,6 +160,28 @@ def test_discovery_reports_corrupt_resource_snapshot_without_overwriting_or_drop
     assert file.read_text(encoding='utf-8')==original and file.stat().st_mtime_ns==before
 
 
+@pytest.mark.parametrize('source,broken,code',[
+    ('resources','{broken-json','resource_snapshot_unreadable'),
+    ('resource_file','{"not":"a resource list"}','invalid_snapshot'),
+])
+def test_scoped_resource_retry_reports_source_wide_failure_without_resource_id(client,monkeypatch,tmp_path,source,broken,code):
+    file,_,_=_setup_resources(tmp_path,monkeypatch)
+    before=broken.encode()
+    file.write_bytes(before)
+    response=client.post('/api/v66/projects/p/conversion-environment/discover',
+                         json={'source':source,'resource_id':'broken'})
+    assert response.status_code==200
+    body=response.json()
+    assert body['items']==[] and body['matched']==0 and body['total']==0
+    assert len(body['failures'])==1
+    failure=body['failures'][0]
+    assert failure['source']==source and failure['code']==code
+    assert 'resource_id' not in failure and 'node_id' not in failure
+    assert body['scope']['resources_snapshot']=='unavailable'
+    assert body['query']['resource_id']=='broken'
+    assert file.read_bytes()==before
+
+
 def test_redaction_never_corrupts_structural_enums_when_legacy_key_looks_like_enum(client,monkeypatch,tmp_path):
     file=tmp_path/'deploy_resources.json'
     local={'id':'local-short-key','name':'短旧密钥资源','kind':'rockchip','mode':'local','status':'ready',
