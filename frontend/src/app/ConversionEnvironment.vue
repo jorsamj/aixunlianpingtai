@@ -32,6 +32,7 @@ const checkErrors=reactive<Record<string,string>>({});
 const discovery=shallowRef<ConversionDiscoveryResult|null>(null);
 const discoveryMode=ref(''),discoveryChip=ref(''),discoveryPrecision=ref('');
 const discoveryLiveRemote=ref(false);
+const discoverySignature=ref('');
 const discoveryStateLabels:Record<string,string>={available:'有可用证据',checking:'检测中',not_checked:'待检测/未上报',expired:'证据已过期',unavailable:'不可用'};
 const discoveryStateLabel=(state:string)=>discoveryStateLabels[state]||'待核验';
 const notice=ref('');
@@ -173,10 +174,22 @@ function loadDiscovery(){
   ...(discoveryPrecision.value?{precision:discoveryPrecision.value}:{}),
   ...(discoveryLiveRemote.value?{live_remote:true}:{}),
  };
- void reads.run('discovery',signal=>discoverConversionEnvironments(props.projectId,query,signal),value=>{discovery.value=value});
+ const signature=discoveryQuerySignature(query);
+ void reads.run('discovery',signal=>discoverConversionEnvironments(props.projectId,query,signal),value=>{
+  discovery.value=value;discoverySignature.value=signature;
+ });
+}
+function discoveryQuerySignature(query:ConversionDiscoveryQuery){return JSON.stringify(query);}
+function discoveryCandidateActive(item:ConversionDiscoveryResult['items'][number]){
+ if(reads.busy.discovery||reads.errors.discovery||!discovery.value||
+    discoverySignature.value!==discoveryQuerySignature({mode:(discoveryMode.value||undefined) as ConversionDiscoveryQuery['mode'],
+      ...(discoveryChip.value.trim()?{chip:discoveryChip.value.trim()}:{}),
+      ...(discoveryPrecision.value?{precision:discoveryPrecision.value}:{}),
+      ...(discoveryLiveRemote.value?{live_remote:true}:{})})||item.state!=='available'||!item.selectable)return false;
+ return !item.expires_at||Date.parse(item.expires_at)>Date.now();
 }
 function chooseDiscoveredResource(item:ConversionDiscoveryResult['items'][number]){
- if(!item.selectable||!item.resource_id)return;
+ if(!discoveryCandidateActive(item)||!item.resource_id){actionError.value='该候选读取已失效或不在当前查询范围内，请重新读取环境信息后再选择。';return;}
  const row=resources.value.find(candidate=>candidate.id===item.resource_id);
  if(!row){actionError.value='该候选不在当前已登记的资源配置快照中，请刷新状态后重新读取，未发起保存。';return}
  startEditing(row);
@@ -184,9 +197,15 @@ function chooseDiscoveredResource(item:ConversionDiscoveryResult['items'][number
 watch([discoveryMode,discoveryChip,discoveryPrecision,discoveryLiveRemote],()=>{
  reads.cancel('discovery');
  discovery.value=null;
+ discoverySignature.value='';
 });
 watch(discoveryMode,mode=>{
- if((mode==='local'||mode==='agent')&&discoveryLiveRemote.value)discoveryLiveRemote.value=false;
+if((mode==='local'||mode==='agent')&&discoveryLiveRemote.value)discoveryLiveRemote.value=false;
+});
+watch(resources,()=>{
+ reads.cancel('discovery');
+ discovery.value=null;
+ discoverySignature.value='';
 });
 </script>
 
@@ -229,7 +248,7 @@ watch(discoveryMode,mode=>{
         <span>｜{{ discoveryStateLabel(item.state) }}｜SDK {{ item.sdk_version||'未上报' }}</span>
         <small>目标 {{ item.targets.join(' / ')||'未上报' }} · 芯片/精度 {{ item.chip_capabilities.map(cap=>cap.chip+'('+cap.precisions.join('/')+')').join('；')||'未上报' }} · 来源 {{ item.evidence_source }} · 时间 {{ item.observed_at||'未记录' }}</small>
         <small v-if="item.reason">原因：{{ item.reason }}</small>
-        <div v-if="item.selectable&&item.resource_id"><el-button size="small" :disabled="locked||!!reads.errors.resources" @click="chooseDiscoveredResource(item)">选用并核验编辑</el-button></div>
+        <div v-if="item.selectable&&item.resource_id"><el-button size="small" :disabled="locked||!!reads.errors.resources||!discoveryCandidateActive(item)" @click="chooseDiscoveredResource(item)">选用并核验编辑</el-button></div>
         <small v-else-if="item.mode==='agent'">节点候选由既有平台调度使用，本页不自动登记或锁定单机。</small>
        </li>
       </ul>

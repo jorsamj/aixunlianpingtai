@@ -2,7 +2,7 @@ import {expect,test,type Page} from '@playwright/test';
 import {resolve} from 'node:path';
 
 test('conversion environment reads unified candidates without save/detect side effects',async({page})=>{
- const writes:string[]=[];let query:any=null;
+ const writes:string[]=[];let query:any=null,failNext=false;
  await page.route('**/app/**',route=>{
   const name=new URL(route.request().url()).pathname.slice('/app/'.length)||'index.html';
   return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'});
@@ -12,6 +12,7 @@ test('conversion environment reads unified candidates without save/detect side e
   if(request.method()!=='GET'&&!path.includes('/conversion-environment/discover'))writes.push(request.method()+' '+path);
   if(path.startsWith('/api/v66/projects/p/conversion-environment/discover')){
    query=request.postDataJSON();
+   if(failNext){failNext=false;return route.fulfill({status:503,json:{detail:'isolated discovery unavailable'}})}
    const payload:any={ok:true,project_id:'p',read_only:true,observed_at:'2026-12-24T05:00:00Z',total:3,matched:3,
     counts:{available:2,unavailable:1},failures:[{source:'resources',resource_id:'broken',code:'resource_candidate_invalid',message:'快照记录无效'}],
     items:[
@@ -42,6 +43,13 @@ test('conversion environment reads unified candidates without save/detect side e
  await expect(panel).toContainText('有可用证据');
  await expect(panel).toContainText('不登记资源、不触发 SDK 检测、不保存密钥');
  await expect(panel.getByRole('button',{name:'选用并核验编辑',exact:true})).toHaveCount(1);
+ failNext=true;
+ await panel.getByRole('button',{name:'读取环境信息',exact:true}).click();
+ await expect(panel.getByRole('alert').filter({hasText:'isolated discovery unavailable'})).toBeVisible();
+ await expect(panel.getByRole('button',{name:'选用并核验编辑',exact:true})).toBeDisabled();
+ await expect(panel.locator('[data-candidate-id]')).toHaveCount(3);
+ await panel.getByRole('button',{name:'读取环境信息',exact:true}).click();
+ await expect(panel.getByRole('button',{name:'选用并核验编辑',exact:true})).toBeEnabled();
  await panel.getByRole('button',{name:'选用并核验编辑',exact:true}).click();
  const editor=page.getByRole('dialog',{name:'编辑部署资源',exact:true});
  await expect(editor).toBeVisible();
