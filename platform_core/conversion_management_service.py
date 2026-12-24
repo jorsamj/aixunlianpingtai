@@ -128,6 +128,7 @@ class ConversionManagementService:
         # record cannot include remote authentication or another vendor's SDK
         # fields. Reject before any secret-store or resource-file side effect.
         validate_deploy_resource_fields(item)
+        item["base_url"] = str(item.get("base_url") or "").strip().rstrip("/")
         api_key = str(item.pop("api_key", "") or "")
         if api_key:
             reference = secret_ref("deploy-resource", resource_id)
@@ -146,10 +147,15 @@ class ConversionManagementService:
                 if x.get("id") == resource_id:
                     data = payload.model_dump(); api_key = str(data.pop("api_key", "") or "")
                     validate_deploy_resource_fields(payload.model_dump())
+                    data["base_url"] = str(data.get("base_url") or "").strip().rstrip("/")
+                    normalized_base = lambda value: str(value or "").strip().rstrip("/")
                     # Display-only edits are not SDK changes and must not erase a
                     # legitimate scan, including a scan another Web worker runs.
                     sdk_fields = set(DeployResourceReq.model_fields)-{'name','remark','api_key'}
-                    changed = any(data.get(field) != x.get(field, DeployResourceReq.model_fields[field].default)
+                    changed = any(
+                        (normalized_base(data.get(field)) != normalized_base(x.get(field))
+                         if field == "base_url"
+                         else data.get(field) != x.get(field, DeployResourceReq.model_fields[field].default))
                                   for field in sdk_fields)
                     reference = str(x.get("secret_ref") or secret_ref("deploy-resource", resource_id))
                     if api_key:
@@ -172,7 +178,7 @@ class ConversionManagementService:
                         str(x.get("mode") or "local").lower() == "remote"
                         and str(data.get("mode") or "local").lower() == "remote"
                         and str(x.get("kind") or "") == str(data.get("kind") or "")
-                        and str(x.get("base_url") or "") == str(data.get("base_url") or "")
+                        and normalized_base(x.get("base_url")) == normalized_base(data.get("base_url"))
                     )
                     # Reuse an existing credential only for the same remote
                     # service/toolchain and an omitted api_key. A changed URL,

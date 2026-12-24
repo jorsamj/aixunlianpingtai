@@ -142,3 +142,34 @@ def test_remote_secret_is_reused_only_for_same_remote_identity_and_detached_for_
     assert to_remote_without_key.status_code == 200
     assert to_remote_without_key.json()["has_api_key"] is False
     assert "secret_ref" not in json.loads(resource_file.read_text(encoding="utf-8"))[0]
+
+
+def test_remote_identity_treats_trailing_slash_and_surrounding_space_as_same_service(client, monkeypatch, tmp_path):
+    import app as app_module
+
+    resource_file = tmp_path / "deploy_resources.json"
+    resource_file.write_text("[]", encoding="utf-8")
+    secrets = MemorySecretStore()
+    monkeypatch.setattr(app_module, "DEPLOY_RESOURCES_FILE", resource_file)
+    monkeypatch.setattr(app_module, "MODEL_SECRET_STORE", secrets)
+    created = client.post("/api/v39/deploy/resources", json={
+        "name": "等价地址远程", "kind": "rockchip", "mode": "remote",
+        "base_url": "  http://same-remote.invalid:8030/  ", "api_key": "fixture-secret-same",
+    })
+    assert created.status_code == 200, created.text
+    assert created.json()["base_url"] == "http://same-remote.invalid:8030"
+    resource_id = created.json()["id"]
+    persisted = json.loads(resource_file.read_text(encoding="utf-8"))[0]
+    reference = persisted["secret_ref"]
+    persisted.update(status="ready", targets=["rockchip"], supported_chips=["rk3588"],
+                     supported_precisions=["fp16"], version="2.3.2", remote_health={"config_revision": "rev"})
+    resource_file.write_text(json.dumps([persisted]), encoding="utf-8")
+    kept = client.put(f"/api/v39/deploy/resources/{resource_id}", json={
+        "name": "等价地址远程", "kind": "rockchip", "mode": "remote",
+        "base_url": "http://same-remote.invalid:8030/", "api_key": "",
+    })
+    assert kept.status_code == 200, kept.text
+    assert kept.json()["base_url"] == "http://same-remote.invalid:8030"
+    assert kept.json()["status"] == "ready" and kept.json()["has_api_key"] is True
+    assert json.loads(resource_file.read_text(encoding="utf-8"))[0]["secret_ref"] == reference
+    assert secrets.get(reference) == "fixture-secret-same"
