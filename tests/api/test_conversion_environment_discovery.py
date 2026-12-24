@@ -391,3 +391,17 @@ def test_agent_resource_detection_honors_explicit_fp16_only_precision(monkeypatc
     assert checked['supported_chips']==['rk3588']
     assert checked['agent_nodes'][0]['supported_precisions']==['fp16']
     assert checked['agent_nodes'][0]['supported_precisions_evidence']=='agent_report'
+
+
+def test_v39_resource_update_if_match_rejects_stale_revision_without_writing(client,monkeypatch,tmp_path):
+    file,_,_=_setup_resources(tmp_path,monkeypatch)
+    assert client.get('/api/v39/deploy/resources?detect_missing=false').status_code==200
+    before=file.read_bytes()
+    payload={'name':'备注更新','kind':'rockchip','mode':'remote','base_url':'http://old.invalid:8030'}
+    stale=client.put('/api/v39/deploy/resources/remote-old',headers={'If-Match':'older-revision'},json=payload)
+    assert stale.status_code==409 and '未写入本次修改' in stale.json()['detail']
+    assert file.read_bytes()==before
+    current=client.put('/api/v39/deploy/resources/remote-old',headers={'If-Match':'rem-1'},json=payload)
+    assert current.status_code==200 and current.json()['name']=='备注更新'
+    saved=next(row for row in json.loads(file.read_text(encoding='utf-8')) if row['id']=='remote-old')
+    assert saved['name']=='备注更新' and saved['config_revision']=='rem-1'

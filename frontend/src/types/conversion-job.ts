@@ -92,6 +92,7 @@ export interface DeployResourceDetection {
 
 export interface DeployResource {
   id: string;
+  config_revision?: string;
   name?: string;
   kind?: string;
   mode?: string;

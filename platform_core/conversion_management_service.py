@@ -140,11 +140,14 @@ class ConversionManagementService:
             items = self.dependencies._load_saved_deploy_resources(); items.insert(0, item); self.dependencies._save_deploy_resources(items)
         return self.dependencies._deploy_resource_public(item)
 
-    def v39_update_deploy_resource(self, resource_id: str, payload: DeployResourceReq):
+    def v39_update_deploy_resource(self, resource_id: str, payload: DeployResourceReq,
+                                   *, expected_revision: str | None = None):
         with self.dependencies._DEPLOY_RESOURCES_WRITE_LOCK():
             items = self.dependencies._load_saved_deploy_resources()
             for i, x in enumerate(items):
                 if x.get("id") == resource_id:
+                    if expected_revision is not None and str(x.get("config_revision") or "") != expected_revision:
+                        raise HTTPException(status_code=409, detail="部署资源配置已变化，请刷新后再保存，未写入本次修改。")
                     data = payload.model_dump(); api_key = str(data.pop("api_key", "") or "")
                     validate_deploy_resource_fields(payload.model_dump())
                     data["base_url"] = str(data.get("base_url") or "").strip().rstrip("/")

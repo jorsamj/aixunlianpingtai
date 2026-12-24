@@ -110,7 +110,7 @@ function closeEditor(){
   const id=selected.value?.id||'';
   saving.value=true;actionError.value='';notice.value='';
   try{
-    await saveResourceConfiguration(id,configuration,controller.signal);
+    await saveResourceConfiguration(id,configuration,controller.signal,selected.value?.config_revision);
     if(controller.signal.aborted)return;
     editing.value=false;selected.value=null;notice.value='资源已保存，可以读取状态或执行检测。';
     await load();

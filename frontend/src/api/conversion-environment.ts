@@ -28,9 +28,10 @@ function verifyResource(value:DeployResource,id?:string){
   return value;
 }
 
-export async function saveResourceConfiguration(id:string,configuration:ResourceSavePayload,signal:AbortSignal){
+export async function saveResourceConfiguration(id:string,configuration:ResourceSavePayload,signal:AbortSignal,expectedRevision?:string){
+  const headers=id&&expectedRevision?{'If-Match':expectedRevision}:undefined;
   return verifyResource(await request<DeployResource>(id?resourcePath(id):resources,
-    {method:id?'PUT':'POST',body:JSON.stringify(configuration),signal}),id);
+    {method:id?'PUT':'POST',headers,body:JSON.stringify(configuration),signal}),id);
 }
 
 export async function startResourceCheck(resource:DeployResource,signal:AbortSignal){
