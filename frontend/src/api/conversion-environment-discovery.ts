@@ -40,6 +40,7 @@ export interface ConversionDiscoveryResult {
   project_id: string;
   read_only: true;
   observed_at: string;
+  query: {mode:'local'|'remote'|'agent'|null;kind:string;chip:string;precision:string;resource_id:string;node_id:string;environment_id:string;live_remote:boolean};
   total: number;
   matched: number;
   items: ConversionDiscoveryCandidate[];
@@ -56,19 +57,41 @@ export async function discoverConversionEnvironments(
     `/api/v66/projects/${encodeURIComponent(projectId)}/conversion-environment/discover`,
     {method:'POST',body:JSON.stringify(query),signal},
   );
- const counts=value?.counts;
+  const counts=value?.counts;
+ const states=['available','checking','not_checked','expired','unavailable'];
+ const expectedQuery={mode:query.mode??null,kind:query.kind??'',chip:query.chip??'',precision:query.precision??'',
+   resource_id:query.resource_id??'',node_id:query.node_id??'',environment_id:query.environment_id??'',live_remote:query.live_remote??false};
+ const echoed=value?.query;
+ const stringFields=['candidate_id','source','mode','kind','resource_id','node_id','environment_id','display_name',
+   'sdk_version','state','reason_code','reason','observed_at','expires_at','evidence_source'] as const;
  if(value?.ok!==true||value.read_only!==true||value.project_id!==projectId||
      !Number.isSafeInteger(value.total)||value.total<0||
      !Number.isSafeInteger(value.matched)||value.matched<0||value.matched>value.total||
      !Array.isArray(value.items)||value.items.length!==value.matched||!Array.isArray(value.failures)||
+     !value.observed_at||!echoed||typeof echoed!=='object'||
+     Object.keys(expectedQuery).some(key=>echoed[key as keyof typeof echoed]!==expectedQuery[key as keyof typeof expectedQuery])||
      value.items.length>200||new Set(value.items.map(item=>item.candidate_id)).size!==value.items.length||
-     value.items.some(item=>!item.candidate_id||!['local','remote','agent'].includes(item.mode)||
+     value.items.some(item=>!item||stringFields.some(key=>typeof item[key]!=='string')||
+       !item.candidate_id||!['local','remote','agent'].includes(item.source)||
+       !['local','remote','agent'].includes(item.mode)||
        !['available','checking','not_checked','expired','unavailable'].includes(item.state)||
-       !Array.isArray(item.targets)||!Array.isArray(item.chip_capabilities))||
+       typeof item.selectable!=='boolean'||(item.selectable&&item.state!=='available')||
+       !Array.isArray(item.targets)||!item.targets.every(target=>typeof target==='string')||
+       !Array.isArray(item.chip_capabilities)||!item.chip_capabilities.every(cap=>cap&&typeof cap==='object'&&
+         typeof cap.chip==='string'&&cap.chip&&typeof cap.evidence_source==='string'&&
+         Array.isArray(cap.precisions)&&cap.precisions.every(p=>typeof p==='string'))||
+       !Number.isFinite(Date.parse(item.observed_at))&&item.observed_at!==''||
+       (item.expires_at!==''&&!Number.isFinite(Date.parse(item.expires_at)))||
+       (item.expires_at!==''&&item.observed_at!==''&&Date.parse(item.expires_at)<=Date.parse(item.observed_at)))||
      !counts||typeof counts!=='object'||
-     Object.keys(counts).some(key=>!Number.isSafeInteger(counts[key])||counts[key]<0)||
+     states.some(state=>!Number.isSafeInteger(counts[state])||counts[state]<0)||
+     Object.keys(counts).some(key=>!states.includes(key))||
      Object.entries(counts).some(([state,count])=>typeof count==='number'&&
-       count!==value.items.filter(item=>item.state===state).length))
+       count!==value.items.filter(item=>item.state===state).length)||
+     !value.failures.every(failure=>failure&&typeof failure==='object'&&
+       ['source','resource_id','node_id','code','message'].every(key=>{
+         const field=failure[key as keyof typeof failure];return field===undefined||typeof field==='string';
+       })))
     throw new Error('转换环境发现响应身份或格式无效');
   return value;
 }
