@@ -85,7 +85,7 @@ test('legacy read environment action is read-only, keeps partial results and res
  assert.match(out.html,/单条资源配置无效/);assert.match(out.html,/下一步：检查该资源的类型、模式、身份字段或隔离损坏记录后再试/);
  assert.match(out.html,/title="resource_candidate_invalid"/);
  assert.match(out.html,/读取范围：资源快照已读取.*授权解释器清单未配置授权清单.*容器清单未配置授权清单.*远程元数据本次未请求/);
- assert.match(out.html,/编辑已登记资源/);assert.match(out.html,/editDeployResource\('local-rk'\)/);
+ assert.match(out.html,/编辑已登记资源/);assert.match(out.html,/editDeployResource\('local-rk','ce_1'\)/);
  assert.equal((out.html.match(/editDeployResource\('/g)||[]).length,1);
  assert.doesNotMatch(out.html,/editDeployResource\('other/);
  assert.equal(button.disabled,false);assert.equal(button.attrs['aria-busy'],'false');assert.equal(out.attrs['aria-busy'],'false');
@@ -176,8 +176,13 @@ test('legacy Agent discovery draft adds candidate header only to POST and clears
  await ctx.saveDeployResource('existing-rk');
  assert.equal(request.url,'/api/v39/deploy/resources/existing-rk');assert.equal(request.options.method,'PUT');
  assert.equal(Object.hasOwn(request.options.headers,'X-Conversion-Discovery-Candidate'),false);
+ ctx._deployDiscoveryEdit={candidateId:'ce_indexed',revision:'rev-1'};
+ await ctx.saveDeployResource('existing-rk');
+ assert.equal(request.options.headers['X-Conversion-Discovery-Candidate'],'ce_indexed');
+ assert.equal(request.options.headers['If-Match'],'rev-1');
+ assert.equal(ctx._deployDiscoveryEdit,null);
  ctx._deployDiscoveryDraftCandidate='ce_agent';
  ctx.api=async()=>{throw new Error('隔离保存409')};await ctx.saveDeployResource('');
  assert.equal(ctx._deployDiscoveryDraftCandidate,'ce_agent');
- assert.equal(refreshed,2);assert.equal(rendered,2);
+ assert.equal(refreshed,3);assert.equal(rendered,3);
 });
