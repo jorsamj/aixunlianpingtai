@@ -31,7 +31,7 @@ function verifyResource(value:DeployResource,id?:string){
 export async function saveResourceConfiguration(id:string,configuration:ResourceSavePayload,signal:AbortSignal,expectedRevision?:string,expectedCandidate?:string){
   const headers:Record<string,string>={};
   if(id&&expectedRevision)headers['If-Match']=expectedRevision;
-  if(id&&expectedCandidate)headers['X-Conversion-Discovery-Candidate']=expectedCandidate;
+  if(expectedCandidate)headers['X-Conversion-Discovery-Candidate']=expectedCandidate;
   return verifyResource(await request<DeployResource>(id?resourcePath(id):resources,
     {method:id?'PUT':'POST',headers:Object.keys(headers).length?headers:undefined,body:JSON.stringify(configuration),signal}),id);
 }

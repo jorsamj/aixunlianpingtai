@@ -13985,8 +13985,8 @@ def v39_list_deploy_resources(detect_missing: bool=True):
     return _conversion_management_service().v39_list_deploy_resources(detect_missing=detect_missing)
 
 
-def v39_create_deploy_resource(payload: DeployResourceReq):
-    return _conversion_management_service().v39_create_deploy_resource(payload)
+def v39_create_deploy_resource(payload: DeployResourceReq, expected_candidate_id: str | None = None):
+    return _conversion_management_service().v39_create_deploy_resource(payload, expected_candidate_id=expected_candidate_id)
 
 
 def v39_update_deploy_resource(resource_id: str, payload: DeployResourceReq,

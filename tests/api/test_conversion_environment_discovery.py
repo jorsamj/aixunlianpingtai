@@ -10,6 +10,14 @@ from platform_core.conversion_environment_discovery import (
 )
 
 
+@pytest.fixture(autouse=True)
+def allow_isolated_discovery_project(monkeypatch):
+    """The API-level authorization path is tested separately; other cases use isolated project p."""
+    monkeypatch.setattr(api,'_authorize_business_file_project',
+                        lambda project_id: {'id':project_id} if project_id=='p'
+                        else (_ for _ in ()).throw(api.HTTPException(status_code=404,detail='文件不存在或无权访问')))
+
+
 def _setup_resources(tmp_path,monkeypatch):
     file=tmp_path/'deploy_resources.json'
     now=datetime.now(timezone.utc).isoformat()
@@ -442,6 +450,40 @@ def test_v39_update_with_discovery_candidate_revalidates_fresh_evidence(client,m
     good=client.put('/api/v39/deploy/resources/local-rk',headers={'If-Match':row['config_revision'],
         'X-Conversion-Discovery-Candidate':candidate['candidate_id']},json=payload)
     assert good.status_code==200 and good.json()['name']=='经发现证据重核后的备注'
+
+
+def test_v39_create_with_discovery_candidate_revalidates_before_writing(client,monkeypatch,tmp_path):
+    file,_,_=_setup_resources(tmp_path,monkeypatch)
+    from platform_core import conversion_management_service as management_service
+    from types import SimpleNamespace
+    stamp=datetime.now(timezone.utc).isoformat()
+    class ServiceNodes:
+        def __init__(self,_repository):pass
+        def list_public(self):return [{'node_id':'node-a','display_name':'节点甲','connection_mode':'agent',
+            'online':True,'effective_capabilities':['conversion.rknn'],'last_heartbeat_at':stamp,
+            'runtime':{'rknn_toolkit2':{'available':True,'version':'2.3.2','supported_chips':['rk3588'],
+                'supported_precisions':['fp16']}}}]
+    monkeypatch.setattr(management_service,'ServiceNodeRepository',ServiceNodes)
+    listed=client.get('/api/v39/deploy/resources?detect_missing=false').json()['items']
+    row=next(item for item in listed if item['id']=='local-rk')
+    row.pop('api_key',None)
+    stored=json.loads(file.read_text(encoding='utf-8'))
+    next(item for item in stored if item['id']=='local-rk').pop('api_key',None)
+    file.write_text(json.dumps(stored,ensure_ascii=False),encoding='utf-8')
+    discovery=client.post('/api/v66/projects/p/conversion-environment/discover',
+                          json={'mode':'agent','kind':'rockchip'})
+    assert discovery.status_code==200,discovery.text
+    found=discovery.json()['items']
+    candidate=next(item for item in found if item['node_id']=='node-a' and item['state']=='available')
+    assert candidate['selectable'] is True
+    payload={'name':'Agent发现新建','kind':'rockchip','mode':'agent'}
+    before=file.read_bytes()
+    wrong=client.post('/api/v39/deploy/resources',headers={'X-Conversion-Discovery-Candidate':'ce_wrong'},json=payload)
+    assert wrong.status_code==409 and '证据已失效' in wrong.json()['detail'] and file.read_bytes()==before
+    good=client.post('/api/v39/deploy/resources',headers={'X-Conversion-Discovery-Candidate':candidate['candidate_id']},json=payload)
+    assert good.status_code==200 and good.json()['name']=='Agent发现新建'
+    assert good.json()['mode']=='agent' and 'node_id' not in good.json()
+    assert len(json.loads(file.read_text(encoding='utf-8')))==4
 
 
 def test_discovery_filters_by_reported_sdk_version(client,monkeypatch,tmp_path):

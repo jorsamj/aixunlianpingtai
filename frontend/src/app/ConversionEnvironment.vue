@@ -252,7 +252,7 @@ function chooseDiscoveredResource(item:ConversionDiscoveryResult['items'][number
 }
 function startNewFromDiscoveryCandidate(item:ConversionDiscoveryResult['items'][number]){
  if(!discoveryCandidateActive(item)||item.mode!=='agent'||!item.selectable){actionError.value='该候选当前不可用于新建资源，请重新读取环境信息。';return;}
- actionError.value='';notice.value='';selectedCandidateId.value='';
+ actionError.value='';notice.value='';selectedCandidateId.value=item.candidate_id;
  selected.value={id:'',name:`${item.display_name} 的转换资源`,kind:item.kind,mode:'agent',remark:''};
  editing.value=true;
 }

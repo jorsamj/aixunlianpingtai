@@ -225,7 +225,7 @@ test('conversion environment reads unified candidates without save/detect side e
  await expect(agentDialog).toHaveCount(0);
  expect(agentPost?.body).toEqual({name:'节点甲 的转换资源',kind:'rockchip',mode:'agent',remark:'Agent候选草稿保存'});
  const postHeaders=Object.fromEntries(Object.entries(agentPost?.headers||{}).map(([key,value])=>[key.toLowerCase(),value]));
- expect(postHeaders['x-conversion-discovery-candidate']).toBeUndefined();
+ expect(postHeaders['x-conversion-discovery-candidate']).toBe('ce_node');
  expect(postHeaders['if-match']).toBeUndefined();
  expect(JSON.stringify(agentPost?.body)).not.toContain('node-a');
  await expect(panel.locator('[data-candidate-id]')).toHaveCount(0);

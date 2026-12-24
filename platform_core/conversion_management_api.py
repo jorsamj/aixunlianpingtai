@@ -30,8 +30,9 @@ def create_conversion_management_router_2(service: Callable[[], ConversionManage
         return service().v39_list_deploy_resources(detect_missing=detect_missing)
 
     @router.post('/api/v39/deploy/resources')
-    def v39_create_deploy_resource(payload: DeployResourceReq):
-        return service().v39_create_deploy_resource(payload)
+    def v39_create_deploy_resource(payload: DeployResourceReq,
+                                   expected_candidate: str | None = Header(default=None, alias='X-Conversion-Discovery-Candidate')):
+        return service().v39_create_deploy_resource(payload, expected_candidate_id=expected_candidate)
 
     @router.put('/api/v39/deploy/resources/{resource_id}')
     def v39_update_deploy_resource(resource_id: str, payload: DeployResourceReq,

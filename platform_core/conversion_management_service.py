@@ -120,7 +120,8 @@ class ConversionManagementService:
             (self.dependencies._DEPLOY_BUILTIN_RESOURCE_CACHE().snapshot()["items"] or self.dependencies._builtin_deploy_resource_summary()))
         return {"ok": True, "items": [self.dependencies._deploy_resource_public(observe(x)) for x in builtin + self.dependencies._load_saved_deploy_resources()], **self.dependencies._builtin_deploy_resource_cache_meta()}
 
-    def v39_create_deploy_resource(self, payload: DeployResourceReq):
+    def v39_create_deploy_resource(self, payload: DeployResourceReq,
+                                   *, expected_candidate_id: str | None = None):
         if not payload.name.strip():
             raise HTTPException(status_code=400, detail="请输入部署资源名称")
         item = payload.model_dump(); resource_id = uuid.uuid4().hex[:12]
@@ -129,6 +130,20 @@ class ConversionManagementService:
         # fields. Reject before any secret-store or resource-file side effect.
         validate_deploy_resource_fields(item)
         item["base_url"] = str(item.get("base_url") or "").strip().rstrip("/")
+        if expected_candidate_id:
+            from .conversion_environment_discovery import (
+                ConversionEnvironmentDiscoveryReq, discover_conversion_environments,
+            )
+            checked = discover_conversion_environments(
+                "", ConversionEnvironmentDiscoveryReq(mode=item["mode"], kind=item["kind"], limit=200),
+                resources_file=Path(self.dependencies.DEPLOY_RESOURCES_FILE()),
+                node_rows=ServiceNodeRepository(self.dependencies.shared_task_repository()).list_public(),
+            )
+            candidate = next((row for row in checked["items"]
+                              if row.get("candidate_id") == expected_candidate_id), None)
+            if (not candidate or candidate.get("state") != "available" or candidate.get("selectable") is not True
+                    or candidate.get("mode") != item["mode"] or candidate.get("kind") != item["kind"]):
+                raise HTTPException(status_code=409, detail="所选发现候选证据已失效或与新建配置不符，请重新读取环境后再保存，未写入本次修改。")
         api_key = str(item.pop("api_key", "") or "")
         if api_key:
             reference = secret_ref("deploy-resource", resource_id)
