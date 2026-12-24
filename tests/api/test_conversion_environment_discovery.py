@@ -555,6 +555,38 @@ def test_discovery_candidate_id_binds_observation_not_only_resource_location(cli
     assert control.status_code==200 and control.json()['remark']=='旧观测不得沿用保存'
 
 
+def test_candidate_observation_changed_before_lock_entry_is_rejected_without_write(client,monkeypatch,tmp_path):
+    file,_,_=_setup_resources(tmp_path,monkeypatch)
+    rows=json.loads(file.read_text(encoding='utf-8'))
+    local=next(item for item in rows if item['id']=='local-rk')
+    local.pop('api_key',None)
+    file.write_text(json.dumps(rows,ensure_ascii=False),encoding='utf-8')
+    old=client.post('/api/v66/projects/p/conversion-environment/discover',
+                    json={'mode':'local','resource_id':'local-rk'}).json()['items'][0]
+    original_lock=api._DEPLOY_RESOURCES_WRITE_LOCK
+    locked={'bytes':None}
+    class MutateBeforeLock:
+        entered=False
+        def __enter__(self):
+            if not self.entered:
+                self.entered=True
+                current=json.loads(file.read_text(encoding='utf-8'))
+                next(item for item in current if item['id']=='local-rk')['version']='2.3.4'
+                file.write_text(json.dumps(current,ensure_ascii=False),encoding='utf-8')
+                locked['bytes']=file.read_bytes()
+            return original_lock.__enter__()
+        def __exit__(self,*args):
+            return original_lock.__exit__(*args)
+    monkeypatch.setattr(api,'_DEPLOY_RESOURCES_WRITE_LOCK',MutateBeforeLock())
+    payload={key:local.get(key,'') for key in ('name','kind','mode','base_url','api_key','python_path','ultralytics_python',
+        'paddledet_dir','paddle2onnx_path','tool_root','trtexec_path','atc_path','env_script','remark')}
+    payload['remark']='等待写锁期间刷新不得保存'
+    stale=client.put('/api/v39/deploy/resources/local-rk',
+                      headers={'If-Match':'loc-1','X-Conversion-Discovery-Candidate':old['candidate_id']},json=payload)
+    assert stale.status_code==409 and '证据已失效或身份不符' in stale.json()['detail']
+    assert locked['bytes'] and file.read_bytes()==locked['bytes']
+
+
 def test_v39_create_with_discovery_candidate_revalidates_before_writing(client,monkeypatch,tmp_path):
     file,_,_=_setup_resources(tmp_path,monkeypatch)
     from platform_core import conversion_management_service as management_service
