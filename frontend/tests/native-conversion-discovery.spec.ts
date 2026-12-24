@@ -53,8 +53,13 @@ test('conversion environment reads unified candidates without save/detect side e
  await expect(panel.getByRole('alert').filter({hasText:'isolated discovery unavailable'})).toBeVisible();
  await expect(panel.getByRole('button',{name:'编辑已登记资源',exact:true})).toBeDisabled();
  await expect(panel.locator('[data-candidate-id]')).toHaveCount(3);
+ await expect(panel).toContainText('上次成功读取');
+ await expect(panel).toContainText('已失效：当前条件或读取结果不可用于编辑或保存');
+ await expect(panel).not.toContainText('其余候选仍可使用');
  await panel.getByRole('button',{name:'读取环境信息',exact:true}).click();
  await expect(panel.getByRole('button',{name:'编辑已登记资源',exact:true})).toBeEnabled();
+ await expect(panel).toContainText('有 1 项读取不完整；其余候选仍可使用');
+ await expect(panel).not.toContainText('上次成功读取');
  await panel.getByRole('button',{name:'编辑已登记资源',exact:true}).click();
  const editor=page.getByRole('dialog',{name:'编辑部署资源',exact:true});
  await expect(editor).toBeVisible();

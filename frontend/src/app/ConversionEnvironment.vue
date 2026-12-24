@@ -33,6 +33,11 @@ const discovery=shallowRef<ConversionDiscoveryResult|null>(null);
 const discoveryMode=ref(''),discoveryChip=ref(''),discoveryPrecision=ref('');
 const discoveryLiveRemote=ref(false);
 const discoverySignature=ref('');
+const discoveryFresh=computed(()=>Boolean(discovery.value)&&!reads.busy.discovery&&!reads.errors.discovery&&
+ discoverySignature.value===discoveryQuerySignature({mode:(discoveryMode.value||undefined) as ConversionDiscoveryQuery['mode'],
+  ...(discoveryChip.value.trim()?{chip:discoveryChip.value.trim()}:{}),
+  ...(discoveryPrecision.value?{precision:discoveryPrecision.value}:{}),
+  ...(discoveryLiveRemote.value?{live_remote:true}:{})}));
 const discoveryStateLabels:Record<string,string>={available:'有可用证据',checking:'检测中',not_checked:'待检测/未上报',expired:'证据已过期',unavailable:'不可用'};
 const discoveryStateLabel=(state:string)=>discoveryStateLabels[state]||'待核验';
 const notice=ref('');
@@ -240,7 +245,8 @@ watch(resources,()=>{
      <el-alert v-if="reads.errors.discovery" :title="reads.errors.discovery" type="error" :closable="false"/>
      <template v-if="discovery">
       <p role="status">只读发现匹配 {{ discovery.matched }} / 共 {{ discovery.total }} 个环境候选，读取时间 {{ discovery.observed_at }}</p>
-      <el-alert v-if="discovery.failures.length" :title="`有 ${discovery.failures.length} 项读取不完整；其余候选仍可使用，未自动重试。`" type="warning" :closable="false"/>
+      <p v-if="!discoveryFresh" class="environment-stale" role="status">上次成功读取（{{ discovery.observed_at }}）已失效：当前条件或读取结果不可用于编辑或保存；请重新读取。</p>
+      <el-alert v-if="discoveryFresh&&discovery.failures.length" :title="`有 ${discovery.failures.length} 项读取不完整；其余候选仍可使用，未自动重试。`" type="warning" :closable="false"/>
       <el-empty v-if="!discovery.items.length" description="当前查询没有匹配环境；读取失败、无候选和未匹配分别处理"/>
       <ul v-else class="environment-discovery-list">
        <li v-for="item in discovery.items" :key="item.candidate_id" :data-candidate-id="item.candidate_id">
