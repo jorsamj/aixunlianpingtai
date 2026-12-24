@@ -35,6 +35,7 @@ const discoveryRecovered=ref<ConversionDiscoveryResult['items']>([]);
 const discoveryMode=ref(''),discoveryChip=ref(''),discoveryPrecision=ref('');
 const discoveryKind=ref('');
 const discoverySdkVersion=ref('');
+const discoveryVersionOptions=ref<string[]>([]);
 const discoveryOffset=ref(0);
 const discoveryLiveRemote=ref(false);
 const discoverySignature=ref('');
@@ -254,6 +255,7 @@ function loadDiscovery(){
  const signature=discoveryQuerySignature(query);
  void reads.run('discovery',signal=>discoverConversionEnvironments(props.projectId,query,signal),value=>{
   discovery.value=value;discoverySignature.value=signature;
+  discoveryVersionOptions.value=[...new Set([...discoveryVersionOptions.value,...value.items.map(item=>item.sdk_version).filter(Boolean)])];
  });
 }
 function discoveryQuerySignature(query:ConversionDiscoveryQuery){return JSON.stringify(query);}
@@ -295,6 +297,7 @@ watch(resources,()=>{invalidateDiscovery()});
 watch(()=>props.projectId,()=>{
  invalidateDiscovery();
  discoveryOffset.value=0;
+ discoveryVersionOptions.value=[];
  actionError.value='';
  if(!saving.value){editing.value=false;selected.value=null}
 });
@@ -324,7 +327,8 @@ watch(()=>props.projectId,()=>{
       <el-select v-model="discoveryKind" aria-label="按工具链发现" placeholder="全部工具链" clearable>
        <el-option label="全部工具链" value=""/><el-option label="瑞芯微 RKNN" value="rockchip"/><el-option label="算能 Sophon" value="sophon"/><el-option label="Ascend CANN" value="ascend"/><el-option label="ONNX" value="onnx"/><el-option label="NVIDIA TensorRT" value="tensorrt"/><el-option label="Ultralytics 导出" value="ultralytics"/><el-option label="PaddleDetection 导出" value="paddle"/><el-option label="Python 环境" value="python"/><el-option label="容器环境" value="container"/>
       </el-select>
-      <el-input v-model="discoverySdkVersion" aria-label="按SDK版本筛选" placeholder="SDK 版本，如 2.3.2" clearable/>
+      <el-input v-model="discoverySdkVersion" aria-label="按SDK版本筛选" placeholder="SDK 版本，如 2.3.2" list="discoveryVersionOptions" clearable/>
+      <datalist id="discoveryVersionOptions"><option v-for="version in discoveryVersionOptions" :key="version" :value="version"/></datalist>
       <el-input v-model="discoveryChip" aria-label="按目标芯片反查" placeholder="按目标芯片反查，如 rk3588" clearable/>
       <el-select v-model="discoveryPrecision" aria-label="按目标精度反查" placeholder="全部精度" clearable>
        <el-option label="全部精度" value=""/><el-option label="FP16" value="fp16"/><el-option label="INT8" value="int8"/><el-option label="FP32" value="fp32"/>

@@ -102,6 +102,8 @@ test('conversion environment reads unified candidates without save/detect side e
  await expect(panel.locator('[title="resource_candidate_invalid"]')).toHaveCount(1);
  await expect(panel.getByRole('note')).toContainText('寒武纪（待适配） · 尚未适配转换执行；未进行真实探测或转换');
  await expect(panel).toContainText('读取范围：资源快照已读取 · Agent注册表已读取 · 当前宿主已读取 · 授权解释器清单未配置授权清单 · 容器清单未配置授权清单 · 远程元数据本次未请求');
+ await expect(page.locator('#discoveryVersionOptions option')).toHaveCount(1);
+ await expect(page.locator('#discoveryVersionOptions option')).toHaveAttribute('value','2.3.2');
  await panel.getByRole('textbox',{name:'按目标芯片反查',exact:true}).fill('empty-filter');
  await panel.getByRole('button',{name:'读取环境信息',exact:true}).click();
  await expect(panel).toContainText('当前筛选下没有匹配环境；可清除筛选或调整条件后重新读取');
@@ -228,7 +230,7 @@ test('conversion environment reads unified candidates without save/detect side e
  await panel.getByRole('button',{name:'读取环境信息',exact:true}).click();
  await expect.poll(()=>query).toEqual({mode:'local',kind:'rockchip',chip:'rk3588'});
  await expect(panel.locator('[data-candidate-id]')).toHaveCount(3);
- await panel.getByRole('textbox',{name:'按SDK版本筛选',exact:true}).fill('2.3.2');
+ await panel.getByRole('combobox',{name:'按SDK版本筛选',exact:true}).fill('2.3.2');
  await expect(panel.locator('[data-candidate-id]')).toHaveCount(0);
  await panel.getByRole('button',{name:'读取环境信息',exact:true}).click();
  await expect.poll(()=>query).toEqual({mode:'local',kind:'rockchip',sdk_version:'2.3.2',chip:'rk3588'});
