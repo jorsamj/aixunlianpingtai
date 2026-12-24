@@ -29,6 +29,17 @@ test('conversion environment reads unified candidates without save/detect side e
    if(query.chip==='dup-ids')payload.items[1].candidate_id=payload.items[0].candidate_id;
    if(query.chip==='missing-field')delete payload.items[0].source;
    if(query.chip==='wrong-echo')payload.query.chip='different-chip';
+   if(query.chip==='paged'){
+    if((query.offset??0)>=100){
+     payload.items=[{...payload.items[0],candidate_id:'ce_tail'}];payload.matched=101;payload.total=101;
+     payload.counts={available:1,checking:0,not_checked:0,expired:0,unavailable:0};
+     payload.page={limit:100,offset:100,returned:1,has_more:false};
+    }else{
+     payload.items=Array.from({length:100},(_,i)=>({...payload.items[0],candidate_id:'ce_local_'+i}));
+     payload.matched=101;payload.total=101;payload.counts={available:100,checking:0,not_checked:0,expired:0,unavailable:0};
+     payload.page={limit:100,offset:0,returned:100,has_more:true};
+    }
+   }
    return route.fulfill({json:payload});
   }
   if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
@@ -134,6 +145,17 @@ test('conversion environment reads unified candidates without save/detect side e
  await panel.getByRole('button',{name:'读取环境信息',exact:true}).click();
  await expect.poll(()=>query).toEqual({mode:'local',kind:'rockchip',sdk_version:'2.3.2',chip:'rk3588'});
  await expect(panel.locator('[data-candidate-id]')).toHaveCount(3);
+ await panel.getByRole('textbox',{name:'按目标芯片反查',exact:true}).fill('paged');
+ await panel.getByRole('button',{name:'读取环境信息',exact:true}).click();
+ await expect(panel.locator('[data-candidate-id]')).toHaveCount(100);
+ await expect(panel).toContainText('当前页显示 100 条（偏移 0，每页 100）');
+ await panel.getByRole('button',{name:'下一页',exact:true}).click();
+ await expect.poll(()=>query).toEqual({mode:'local',kind:'rockchip',sdk_version:'2.3.2',chip:'paged',offset:100});
+ await expect(panel.locator('[data-candidate-id]')).toHaveCount(1);
+ await expect(panel).toContainText('当前页显示 1 条（偏移 100，每页 100）');
+ await panel.getByRole('button',{name:'上一页',exact:true}).click();
+ await expect.poll(()=>query).toEqual({mode:'local',kind:'rockchip',sdk_version:'2.3.2',chip:'paged'});
+ await expect(panel.locator('[data-candidate-id]')).toHaveCount(100);
  await page.goto('/app/#/projects/q/conversion-environment');
  await expect(panel).toBeVisible();
  await expect(panel.locator('[data-candidate-id]')).toHaveCount(0);

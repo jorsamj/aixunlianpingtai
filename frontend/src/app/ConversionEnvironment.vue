@@ -42,7 +42,7 @@ const discoveryFresh=computed(()=>Boolean(discovery.value)&&!reads.busy.discover
   ...(discoverySdkVersion.value.trim()?{sdk_version:discoverySdkVersion.value.trim()}:{}),
   ...(discoveryChip.value.trim()?{chip:discoveryChip.value.trim()}:{}),
   ...(discoveryPrecision.value?{precision:discoveryPrecision.value}:{}),
-  ...(discoveryLiveRemote.value?{live_remote:true}:{})}));
+  ...(discoveryLiveRemote.value?{live_remote:true}:{}),...(discoveryOffset.value?{offset:discoveryOffset.value}:{})}));
 const discoveryStateLabels:Record<string,string>={available:'有可用证据',checking:'检测中',not_checked:'待检测/未上报',expired:'证据已过期',unavailable:'不可用'};
 const discoveryStateLabel=(state:string)=>discoveryStateLabels[state]||'待核验';
 const notice=ref('');
@@ -205,7 +205,7 @@ function discoveryCandidateActive(item:ConversionDiscoveryResult['items'][number
       ...(discoverySdkVersion.value.trim()?{sdk_version:discoverySdkVersion.value.trim()}:{}),
       ...(discoveryChip.value.trim()?{chip:discoveryChip.value.trim()}:{}),
       ...(discoveryPrecision.value?{precision:discoveryPrecision.value}:{}),
-      ...(discoveryLiveRemote.value?{live_remote:true}:{})})||item.state!=='available'||!item.selectable)return false;
+      ...(discoveryLiveRemote.value?{live_remote:true}:{}),...(discoveryOffset.value?{offset:discoveryOffset.value}:{})})||item.state!=='available'||!item.selectable)return false;
  return !item.expires_at||Date.parse(item.expires_at)>Date.now();
 }
 function chooseDiscoveredResource(item:ConversionDiscoveryResult['items'][number]){
@@ -214,11 +214,15 @@ function chooseDiscoveredResource(item:ConversionDiscoveryResult['items'][number
  if(!row){actionError.value='该候选不在当前已登记的资源配置快照中，请刷新状态后重新读取，未发起保存。';return}
  startEditing(row);
 }
+function changeDiscoveryPage(next:number){
+ discoveryOffset.value=Math.max(0,next);
+ invalidateDiscovery();
+ loadDiscovery();
+}
 watch([discoveryMode,discoveryKind,discoverySdkVersion,discoveryChip,discoveryPrecision,discoveryLiveRemote],()=>{
  discoveryOffset.value=0;
  invalidateDiscovery();
 });
-watch(discoveryOffset,()=>{invalidateDiscovery()});
 watch(discoveryMode,mode=>{
 if((mode==='local'||mode==='agent')&&discoveryLiveRemote.value)discoveryLiveRemote.value=false;
 });
@@ -268,8 +272,8 @@ watch(()=>props.projectId,()=>{
       <p role="status">只读发现匹配 {{ discovery.matched }} / 共 {{ discovery.total }} 个环境候选，读取时间 {{ discovery.observed_at }}</p>
       <p v-if="discovery.page" role="status">当前页显示 {{ discovery.page.returned }} 条（偏移 {{ discovery.page.offset }}，每页 {{ discovery.page.limit }}）</p>
       <div class="environment-discovery-query">
-       <el-button :disabled="!discoveryFresh||discovery.page.offset===0" @click="discoveryOffset=Math.max(0,discovery.page.offset-discovery.page.limit)">上一页</el-button>
-       <el-button :disabled="!discoveryFresh||!discovery.page.has_more" @click="discoveryOffset=discovery.page.offset+discovery.page.returned">下一页</el-button>
+       <el-button :disabled="!discoveryFresh||discovery.page.offset===0" @click="changeDiscoveryPage(discovery.page.offset-discovery.page.limit)">上一页</el-button>
+       <el-button :disabled="!discoveryFresh||!discovery.page.has_more" @click="changeDiscoveryPage(discovery.page.offset+discovery.page.returned)">下一页</el-button>
       </div>
       <p v-if="!discoveryFresh" class="environment-stale" role="status">上次成功读取（{{ discovery.observed_at }}）已失效：当前条件或读取结果不可用于编辑或保存；请重新读取。</p>
       <el-alert v-if="discoveryFresh&&discovery.failures.length" :title="`有 ${discovery.failures.length} 项读取不完整；其余候选仍可使用，未自动重试。`" type="warning" :closable="false"/>
