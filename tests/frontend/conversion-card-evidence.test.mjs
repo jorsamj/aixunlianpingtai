@@ -83,4 +83,13 @@ test('legacy read environment action is read-only, keeps partial results and res
  assert.match(source,/id="deployDiscoveryLive"[^>]*type="checkbox"/);
  live=true;await ctx.readConversionDiscovery();
  assert.equal(request.options.body,'{"live_remote":true}');assert.equal(request.options.method,'POST');
+ const originalApi=ctx.api;let releaseStale;
+ ctx.api=()=>new Promise(resolve=>{releaseStale=resolve});
+ const stale=ctx.readConversionDiscovery();
+ ctx.clearConversionDiscoveryResult();
+ assert.equal(button.disabled,false);assert.match(out.html,/查询条件已变更/);
+ const staleResponse=await originalApi('/unused-for-response',{});
+ releaseStale(staleResponse);await stale;
+ assert.match(out.html,/查询条件已变更/);assert.doesNotMatch(out.html,/隔离候选/);
+ assert.match(source,/id="deployDiscoveryLive"[^>]*onchange="clearConversionDiscoveryResult\(\)"/);
 });
