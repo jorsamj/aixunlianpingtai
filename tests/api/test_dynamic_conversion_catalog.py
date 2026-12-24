@@ -670,6 +670,23 @@ def test_remote_rknn_failed_or_missing_address_probe_clears_prior_capabilities(m
     assert missing.get('version')==''
 
 
+def test_remote_rknn_never_substitutes_server_version_when_sdk_version_missing(monkeypatch):
+    import requests
+    payload={'ok':True,'server':'mc-deploy-server','version':'server-42.24.614','config_revision':'rev-2',
+             'targets':['rockchip'],'supported_chips':['rk3588'],'supported_precisions':['fp16'],
+             'tools':{'rknn_toolkit2':True,'supported_chips':['rk3588'],'supported_precisions':['fp16']}}
+    class Response:
+        ok=True;status_code=200;text='{}'
+        def json(self):return payload
+    monkeypatch.setattr(requests,'get',lambda url,*,headers,timeout:Response())
+    result=api._detect_remote_deploy_resource({'id':'rk-no-sdk-version','kind':'rockchip','mode':'remote',
+        'base_url':'http://isolated.invalid:8030','api_key':'fixture-key'})
+    assert result['status']=='ready'
+    assert result['supported_chips']==['rk3588'] and result['supported_precisions']==['fp16']
+    assert result.get('version')==''
+    assert result.get('version')!='server-42.24.614'
+
+
 def test_local_bulk_probe_does_not_resurrect_concurrently_edited_resource(tmp_path, monkeypatch):
     import threading
     from concurrent.futures import ThreadPoolExecutor

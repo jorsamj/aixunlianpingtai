@@ -13852,8 +13852,7 @@ def _detect_remote_deploy_resource(item: Dict[str, Any]) -> Dict[str, Any]:
             # Remote health reports the service software version separately.
             # The SDK version is only the value reported by the tool probe.
             sdk_version = tools.get("rknn_version") or (tools.get("versions") or {}).get("rknn_toolkit2") or ""
-            if sdk_version:
-                item["version"] = str(sdk_version)
+            item["version"] = str(sdk_version or "")
             if ("rockchip" not in (item.get("targets") or []) or not item["supported_chips"]
                     or not item["supported_precisions"]):
                 item.update(status="missing", targets=[], supported_chips=[], supported_precisions=[],
