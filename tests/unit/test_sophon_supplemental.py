@@ -54,6 +54,7 @@ def test_worker_resumes_bmodel_without_export_or_compilation(tmp_path, monkeypat
     output_name = onnx_model.load(str(onnx)).graph.output[0].name
     output = np.ones((1, 3, 32, 32), dtype=np.float32)
     np.savez(paths["tpu_reference"], **{output_name: output})
+    np.savez(paths["top_reference"], **{output_name: output})
     candidate = origin / BMODEL_CHECKPOINT
     candidate_data = {
         "source_identity": {"job_id": "old"}, "attempt": 2, "checkpoint_identity": identity,
@@ -128,7 +129,7 @@ def test_worker_resumes_bmodel_without_export_or_compilation(tmp_path, monkeypat
         assert not (new_job / "artifacts" / "manifest.json").exists()
         return
     worker.main()
-    assert commands == ["model_tool", "model_runner", "npz_tool"]
+    assert commands == ["model_tool", "npz_tool", "model_runner", "npz_tool"]
     assert json.loads((new_job / "job.json").read_text(encoding="utf-8"))["status"] == "done"
     manifest = json.loads((new_job / "artifacts" / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["sophon_resume_identity"]["checkpoint_sha256"] == sha256_file(candidate)
@@ -572,7 +573,7 @@ def test_sophon_dated_probe_worker_requires_each_split_capability_and_never_spli
         if "--model_def" in argv:
             arg(argv, "--mlir").write_text("module fixture", encoding="utf-8")
             if "--test_result" in argv:
-                np.savez(arg(argv, "--test_result"), output=np.ones((1, 5, 2), dtype=np.float32))
+                np.savez(arg(argv, "--test_result"), output=np.ones((1, 3, 32, 32), dtype=np.float32))
             return ""
         if "--quantize" in argv:
             actions.append("deploy")

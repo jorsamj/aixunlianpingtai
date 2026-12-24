@@ -17,6 +17,7 @@ from platform_core.sophon_runtime import _probe_npz_compare, sophon_subprocess_e
     (["output", "output_f32"], ["output_f32"]),
     (["output", "output"], ["output"]),
     (["output"], ["output", "output"]),
+    (["a", "b"], ["a"]),
     (["", "output"], ["output"]),
     (["output"], [""]),
     (["x", "x_f32"], ["x_f32", "x_Concat"]),
@@ -154,6 +155,48 @@ def test_simulation_comparison_accepts_exact_contract_and_requires_full_report(t
         return ""
     with pytest.raises(ValueError):
         worker.compare_sophon_simulation(sim, tpu, command=empty_report, required_outputs=["output"], onnx=source)
+
+
+def test_compare_sophon_outputs_accepts_legal_multi_output_aliases_and_rejects_missing_output(tmp_path):
+    import onnx
+    from onnx import TensorProto, helper
+
+    source = tmp_path / "multi.onnx"
+    graph = helper.make_graph(
+        [helper.make_node("Identity", ["images"], ["head"]),
+         helper.make_node("Identity", ["images"], ["tail"])],
+        "multi-output-contract",
+        [helper.make_tensor_value_info("images", TensorProto.FLOAT, [1, 3, 4, 4])],
+        [helper.make_tensor_value_info("head", TensorProto.FLOAT, [1, 3, 4, 4]),
+         helper.make_tensor_value_info("tail", TensorProto.FLOAT, [1, 3, 4, 4])],
+    )
+    onnx.save(helper.make_model(
+        graph, opset_imports=[helper.make_opsetid("", 12)], ir_version=7), str(source))
+    value = np.arange(48, dtype=np.float32).reshape(1, 3, 4, 4)
+    left, right = tmp_path / "left.npz", tmp_path / "right.npz"
+    np.savez(left, head_f32=value, tail_Concat=value)
+    np.savez(right, head_f32=value, tail_Concat=value)
+    calls = []
+
+    def command(role, *args, stage):
+        assert role == "npz_tool"
+        report = tmp_path / "right.csv"
+        report.write_text(
+            "name, op, quant, pass, sim_cos, sim_euc, sqnr\n"
+            "head_f32, -, -, True, 1, 1, 133\n"
+            "tail_Concat, -, -, True, 1, 1, 133\n", encoding="utf-8")
+        calls.append(args)
+
+    record = sophon_numeric.compare_sophon_outputs(
+        source, left, right, command=command, required_outputs=["head", "tail"],
+        tolerance="0.99,0.90", stage="multi-output-fixture")
+    assert record["sha256"] and len(calls) == 1
+    np.savez(right, head_f32=value)
+    with pytest.raises(ValueError, match="最终输出"):
+        sophon_numeric.compare_sophon_outputs(
+            source, left, right, command=command, required_outputs=["head", "tail"],
+            tolerance="0.99,0.90", stage="multi-output-fixture")
+    assert len(calls) == 1, "缺失最终输出必须在调用 SDK 比较之前拒绝"
 
 
 def _fake_tool(path, behaviour):

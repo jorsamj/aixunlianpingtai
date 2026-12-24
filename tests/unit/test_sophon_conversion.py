@@ -283,7 +283,7 @@ def test_sophon_compiler_passes_official_reference_flags_when_sdk_supports_them(
     import numpy as np
 
     source = tmp_path / "input.onnx"
-    source.write_bytes(b"isolated-model")
+    _onnx_identity(source, [1, 3, 32, 32])
     environment = {"tools": {"model_transform": "transform.py", "model_deploy": "deploy.py", "model_tool": "model_tool"},
                    "python_path": "python", "version": "fixture", "chip_option": "--chip",
                    "offline_reference_available": True, "offline_compare_all_available": True}
@@ -298,7 +298,7 @@ def test_sophon_compiler_passes_official_reference_flags_when_sdk_supports_them(
     def run(argv, *args, **kwargs):
         commands.append(argv)
         if "--test_result" in argv:
-            np.savez(Path(argv[argv.index("--test_result") + 1]), output=np.ones((1, 5), dtype=np.float32))
+            np.savez(Path(argv[argv.index("--test_result") + 1]), output=np.ones((1, 3, 32, 32), dtype=np.float32))
         if "--mlir" in argv and "--model_def" in argv:
             Path(argv[argv.index("--mlir") + 1]).write_bytes(b"mlir")
         if "--model" in argv:
@@ -327,7 +327,7 @@ def test_sophon_compiler_reference_failure_is_not_published(tmp_path, monkeypatc
     import numpy as np
 
     source = tmp_path / "input.onnx"
-    source.write_bytes(b"model")
+    _onnx_identity(source, [1, 3, 32, 32])
     environment = {"tools": {"model_transform": "transform.py", "model_deploy": "deploy.py", "model_tool": "model_tool"},
                    "python_path": "python", "offline_reference_available": True}
 
@@ -339,7 +339,8 @@ def test_sophon_compiler_reference_failure_is_not_published(tmp_path, monkeypatc
     def run(argv, *args, **kwargs):
         if "--model_def" in argv:
             Path(argv[argv.index("--mlir") + 1]).write_bytes(b"mlir")
-            np.savez(Path(argv[argv.index("--test_result") + 1]), output=np.ones((1, 5)))
+            np.savez(Path(argv[argv.index("--test_result") + 1]),
+                     output=np.ones((1, 3, 32, 32), dtype=np.float32))
         if "--model" in argv:
             raise RuntimeError("compiler comparison mismatch")
         return ""

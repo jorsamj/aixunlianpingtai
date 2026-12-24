@@ -3,6 +3,7 @@
 import csv
 import hashlib
 import re
+from pathlib import Path
 
 from platform_core.conversion import file_record
 from platform_core.deployment.numeric_consistency import (
@@ -80,7 +81,7 @@ def compare_detector_outputs(reference, converted, *, class_count, input_extent,
             "coordinate_budget": coordinate_budget, "score_budget": score_budget}
 
 
-def bind_final_outputs(required, actual):
+def bind_final_outputs(required, actual, *, allow_additional=False):
     """Resolve only ONNX output names and the audited SDK's output suffixes."""
     required = list(required)
     actual = list(actual)
@@ -95,7 +96,8 @@ def bind_final_outputs(required, actual):
         if len(matches) != 1:
             raise ValueError(f"BMODEL 最终输出缺失、歧义或别名冲突：{name}")
         bound[name] = matches[0]
-    if len(bound) != len(required) or len(set(bound.values())) != len(required) or set(bound.values()) != names:
+    if (len(bound) != len(required) or len(set(bound.values())) != len(required)
+            or (not allow_additional and set(bound.values()) != names)):
         raise ValueError("BMODEL 最终输出集合与源 ONNX 合同不一致")
     return bound
 
@@ -131,13 +133,13 @@ def source_output_contract(onnx_path):
     return contract
 
 
-def validate_final_output_archive(path, contract):
+def validate_final_output_archive(path, contract, *, allow_additional=False):
     """Strictly bind and validate one actual archive against the source ONNX outputs."""
     import numpy as np
 
     with np.load(path, allow_pickle=False) as archive:
         files = list(archive.files)
-        bound = bind_final_outputs(list(contract), files)
+        bound = bind_final_outputs(list(contract), files, allow_additional=allow_additional)
         for source_name, actual_name in bound.items():
             value = archive[actual_name]
             expected = contract[source_name]
@@ -145,6 +147,43 @@ def validate_final_output_archive(path, contract):
                     or not value.size or not np.isfinite(value).all()):
                 raise ValueError(f"最终输出与源 ONNX 合同不一致：{source_name}")
         return bound
+
+
+def compare_sophon_outputs(onnx, left_output, right_output, *, command, required_outputs,
+                            tolerance, stage, report_path=None, allow_additional_left=False,
+                            allow_additional_right=False):
+    """Compare every declared final output using an actual, complete npz_tool report."""
+    import numpy as np
+
+    contract = source_output_contract(onnx)
+    if list(required_outputs) != list(contract):
+        raise ValueError("比较请求的输出列表与冻结源 ONNX 合同不一致")
+    left_path, right_path = Path(left_output), Path(right_output)
+    if left_path.is_symlink() or right_path.is_symlink():
+        raise ValueError("阶段数值比较输入不允许符号链接")
+    left_record, right_record = file_record(left_path), file_record(right_path)
+    bound_left = validate_final_output_archive(
+        left_path, contract, allow_additional=allow_additional_left)
+    bound_right = validate_final_output_archive(
+        right_path, contract, allow_additional=allow_additional_right)
+    if bound_left != bound_right:
+        raise ValueError("阶段输出与参考的实际最终输出名称映射不一致")
+    with np.load(left_path, allow_pickle=False) as left, np.load(right_path, allow_pickle=False) as right:
+        left_files, right_files = list(left.files), list(right.files)
+    common = set(left_files) & set(right_files)
+    if not set(bound_left.values()) <= common:
+        raise ValueError("阶段数值比较的空交集或遗漏最终输出")
+    report = Path(report_path) if report_path is not None else right_path.with_suffix(".csv")
+    report.unlink(missing_ok=True)
+    command("npz_tool", "compare", str(left_path), str(right_path), "--tolerance", tolerance,
+            "--forall", "--save", str(report), stage=stage)
+    failed = read_official_comparison(report, common)
+    if failed:
+        raise ValueError(f"阶段数值比较存在未通过输出：{', '.join(sorted(failed))}")
+    if (file_record(left_path) != left_record or file_record(right_path) != right_record
+            or report.is_symlink()):
+        raise ValueError("阶段数值比较期间输入或报告身份发生变化")
+    return file_record(report)
 
 
 def require_synthetic_sample_set(evidence):
