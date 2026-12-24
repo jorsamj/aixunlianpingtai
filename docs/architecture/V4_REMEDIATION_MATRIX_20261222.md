@@ -3,6 +3,17 @@
 - 分支：`feature/external-algorithm-publishing`；开工 HEAD `0c484f26018bee21e73653710b7ca5986e06c2f4`；当前有效版本 `42.24.614`（保持本轮返修不重复升版）。
 - 状态说明：`IMPLEMENTED` 仅代码落地；`LOCALLY_VERIFIED` 仅当前隔离定向用例；`VISUAL_NOT_VERIFIED` 尚无独立目视签审；`CI_PENDING/CI_PASS` 必须绑定最终完整 SHA；生产、现场、真实硬件均不作为本轮验证。
 
+## 2026-12-24 接续批次（基于 127ce6369，42.24.614）
+
+- **P0 Sophon 数值真实性 — LOCALLY_VERIFIED / SDK_REAL_NOT_VERIFIED**：提交 `3e39bb3b3`。根因 split mode 只比较 BMODEL↔TPU 且 TOP 参考未核源输出合同，空交集/只有中间张量仍可写 `passed_synthetic_reference`。`sophon_numeric.compare_sophon_outputs` 逐阶段按源 ONNX 合同校验完整最终输出、唯一绑定/shape/dtype/有限性/实际共同张量覆盖及官方完整报告，TOP↔TPU 与 BMODEL↔TPU 均重跑并绑定同 attempt/输入/ONNX/摘要；恢复也重放 TOP↔TPU并保留 FP16/FP32 隔离。新增/更新定向：numeric integrity+artifact retention **44 passed**、conversion具名19 passed、supplemental具名30 passed；无真实SDK。
+- **P0 Sophon SDK 比较能力 — LOCALLY_VERIFIED / SDK_REAL_NOT_VERIFIED**：提交 `d204b14bd`。探针只以同名/同形/有限值明确相等和明显不等样本验证，正向 rc0+完整全通过 CSV，负向需非零 rc+完整失败 CSV；崩溃/空报告/缺行/rc矛盾/常成功均拒绝；空交集、缺失输出、重复、非法shape/dtype/非有限由平台前置合同拒绝，不再要求官方交集比较器拒绝坏输入。numeric 31 passed（含新增4行为）；真实SDK未验证。
+- **P0 Sophon S6 续跑 — LOCALLY_VERIFIED**：提交 `3394c07f9`。根因所有400/409/413/422被当未受理；新结构化分类保留 `CONVERSION_CREATE_IN_PROGRESS` 与未知原 request_id；通用409 Conflict只读原任务，pending/身份冲突保留，仅权威 found=false,pending=false才回到检查点；回执核完整参数/task/源/资源时序。真实 Chrome `native-sophon-recovery.spec.ts` **11 passed21.8s**；截图/失败trace在 `next127-s6-green`、`next127-s6-evidence`、`next127-s6-red`。
+- **P1-10 训练背景确认 — LOCALLY_VERIFIED（主要可达路径）/ VISUAL_NOT_VERIFIED**：提交 `576a12780`。先纠正旧 `4bf57fc33` 断言位于 derived 内又要求 frozen 的不可达证据，移除并把正/负例移到可达 mixed/frozen/fixed-zip/advanced；`TrainingCreate.vue`显式稳定业务范围身份同步失效背景确认/旧预览/诊断/排除/回执/finalConfirm，普通priority不清、固定ZIP预览不被确认布尔清除，提交前及stillCurrent重核。真实Chrome **25 passed**两批，证据 `next127-train-red`（负向）与 `next127-train-evidence`（mixed/frozen cleared/reconfirmed截图）。仍缺逐类范围变化专门用例及独立视觉。
+- **P1-13 存储导入范围/计数 — LOCALLY_VERIFIED（隔离Chrome及真实隔离HTTP）**：提交 `264eabf56`。`dataset_yaml`进入持久化扫描范围/任务解析路径核验；a→b失效，缺失/null不猜；恢复原请求/解析证据，无证据只读重查且AWAITING停止自动轮询；质量/类别映射变更重置复核；imported仅安全整数非负，缺失/null/空白/布尔/负/小数/非有限拒绝伪造0并覆盖SUCCEEDED/PARTIAL_SUCCESS。Chrome **14 passed57.4s**，真实隔离服务 **1 passed13.0s**；证据 `next127-storage-yaml-green`、`next127-storage-green2`、`next127-storage-http-green`；原“11 passed”记录保留为历史。真实服务新增dataset_yaml拒绝路径未单独注入。
+- **P1-14 提示词未知回执 — IMPLEMENTED+LOCALLY_VERIFIED（仅客户端防重）/ 服务端幂等 NOT_VERIFIED**：提交 `01de3f93f`。新增/编辑/删除明确4xx与网络/5xx/缺ID/错ID区分，未知时草稿与 actor/project sessionStorage pending保留，刷新恢复并禁写，不自动重放；列表读取只呈现人工核验差异不判定成功；人工结束待核验后才允许新的主动保存。Chrome `ai-prompt-library.spec.ts` **4 passed15.0s**。服务端仍以随机uuid创建、无request_id幂等；已提出需授权的 request_id/持久回执最小兼容设计，未改公共API/Schema，不能宣称服务端幂等。
+- **Sophon BM1688 保留专项 — 源码审计/隔离合同已验证；R2/R3 待独立审查**：决策/依赖核验/资源治理方案见 `docs/architecture/SOPHON_BM1688_RECOVERY_DECISION_20261224.md`。保留R1白名单不含TPU_REFERENCE_MISSING；不启用debug/cache_skip/替换输入；R2/R3新执行入口、多依赖解析、资源预算治理未实现未授权。`SDK_REAL_NOT_VERIFIED`、`HARDWARE_PENDING`。
+- **其余V4体验/全站验收 — NOT_VERIFIED/部分旧记录仍开**：#27、#20-21全链、#28、#29新增命中回执行、#30剩余、#31-35、U1-U7未覆盖、B/C/D/E与41独立签审未在本批次全部完成，不继承旧局部亮点为全站通过。
+
 ## P1-13（部分）：存储导入确认绑定权威扫描范围（2026-12-24，42.24.614）
 
 - **LOCALLY_VERIFIED（部分）**：`StorageImport.vue`确认要求任务权威mode/execution/source/prefix/recursive/format完整且与当前表单一致并同步范围，缺字段fail closed；source/prefix/recursive/format变化隐藏确认并提示、恢复才可用。未知确认POST后warning+隐藏按钮，只本人原task GET读回；RUNNING仍禁确认、AWAITING才恢复、明确409可纠正重试；RUNNING按stage显示扫描中/建立索引中；SUCCEEDED/PARTIAL_SUCCESS无imported不伪造0。生产提交`787b56778`,`d00a4c12e`,`6e0eca30a`,`a4562e75b`；完整真实Chrome `storage-import.spec.ts`最后 **11 passed39.7s**（提交至`59bce9154`）。仍待：关闭重开/切项目/查询失败/迟到确认响应专项、真实服务端4xx合同集成；P1-13未整项关闭。
