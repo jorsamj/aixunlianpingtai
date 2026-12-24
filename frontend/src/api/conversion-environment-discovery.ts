@@ -55,12 +55,19 @@ export async function discoverConversionEnvironments(
     `/api/v66/projects/${encodeURIComponent(projectId)}/conversion-environment/discover`,
     {method:'POST',body:JSON.stringify(query),signal},
   );
-  if(value?.ok!==true||value.read_only!==true||value.project_id!==projectId||
-     !Array.isArray(value.items)||!Array.isArray(value.failures)||
+ const counts=value?.counts;
+ if(value?.ok!==true||value.read_only!==true||value.project_id!==projectId||
+     !Number.isSafeInteger(value.total)||value.total<0||
+     !Number.isSafeInteger(value.matched)||value.matched<0||value.matched>value.total||
+     !Array.isArray(value.items)||value.items.length!==value.matched||!Array.isArray(value.failures)||
      value.items.length>200||new Set(value.items.map(item=>item.candidate_id)).size!==value.items.length||
      value.items.some(item=>!item.candidate_id||!['local','remote','agent'].includes(item.mode)||
        !['available','checking','not_checked','expired','unavailable'].includes(item.state)||
-       !Array.isArray(item.targets)||!Array.isArray(item.chip_capabilities)))
+       !Array.isArray(item.targets)||!Array.isArray(item.chip_capabilities))||
+     !counts||typeof counts!=='object'||
+     Object.keys(counts).some(key=>!Number.isSafeInteger(counts[key])||counts[key]<0)||
+     Object.entries(counts).some(([state,count])=>typeof count==='number'&&
+       count!==value.items.filter(item=>item.state===state).length))
     throw new Error('转换环境发现响应身份或格式无效');
   return value;
 }
