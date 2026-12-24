@@ -195,7 +195,13 @@ def _from_resource(row: dict[str, Any], now: datetime) -> dict[str, Any]:
             pass
     identity = {"mode": mode, "resource_id": resource_id, "kind": kind,
                 "configured_python": str(row.get("python_path") or ""),
-                "tool_root": str(row.get("tool_root") or "")}
+                "tool_root": str(row.get("tool_root") or ""),
+                "observation": {"config_revision": _iso(row.get("config_revision")),
+                    "config_key": _iso(row.get("detection_config_key")),
+                    "environment_fingerprint": _iso(row.get("detection_environment_fingerprint")),
+                    "sdk_version": _iso(row.get("version")), "state": state, "reason_code": code,
+                    "targets": list(row.get("targets") or []), "chip_capabilities": capabilities,
+                    "observed_at": observed_at, "expires_at": expires_at}}
     return {
         "candidate_id": _candidate_id("resource", identity),
         "source": mode,
@@ -286,6 +292,10 @@ def _agent_candidates(nodes: list[dict[str, Any]], now: datetime) -> tuple[list[
                 elif not _iso(rknn.get("version")).strip():
                     state, code, reason = "not_checked", "sdk_version_missing", "节点未上报 SDK 版本，不能确认可执行工具链"
             identity = {"node_id": node_id, "kind": "rockchip", "python": _iso(runtime.get("python_path"))}
+            identity["observation"] = {"state": state, "reason_code": code,
+                "sdk_version": _iso(rknn.get("version")), "chip_capabilities": chips,
+                "observed_at": reported_at, "targets": ["rockchip"] if supported else [],
+                "authorization": sorted(str(value) for value in effective)}
             items.append({
                 "candidate_id": _candidate_id("agent", identity), "source": "agent", "mode": "agent",
                 "kind": "rockchip", "resource_id": "", "node_id": node_id,
@@ -303,6 +313,9 @@ def _agent_candidates(nodes: list[dict[str, Any]], now: datetime) -> tuple[list[
                 elif report_age >= TTL_SECONDS:
                     onnx_state, onnx_code, onnx_reason = "expired", "agent_report_expired", "节点能力上报已过期，请重新上报后再选择"
                 identity_onnx = {**identity, "kind": "onnx", "capability": "conversion"}
+                identity_onnx["observation"] = {"state": onnx_state, "reason_code": onnx_code,
+                    "observed_at": reported_at, "targets": ["onnx"],
+                    "authorization": sorted(str(value) for value in effective)}
                 items.append({
                     "candidate_id": _candidate_id("agent", identity_onnx), "source": "agent", "mode": "agent",
                     "kind": "onnx", "resource_id": "", "node_id": node_id,

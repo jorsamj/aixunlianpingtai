@@ -354,11 +354,15 @@ def test_agent_candidates_use_reported_precision_per_chip_and_expire_old_reports
     assert invalid[0]['state']=='not_checked' and invalid[0]['reason_code']=='agent_report_time_missing'
     missing,_=_agent_candidates([node(checked_at=now.isoformat())],now)
     assert missing[0]['state']=='not_checked' and missing[0]['reason_code']=='precision_not_reported' and missing[0]['selectable'] is False
-    matrix,_=_agent_candidates([{**node(checked_at=now.isoformat()),
+    matrix_node={**node(checked_at=now.isoformat()),
         'runtime':{'rknn_toolkit2':{'available':True,'version':'2.3.2','supported_chips':['rk3588','rk3576'],
-            'chip_capabilities':{'rk3588':{'precisions':['int8']},'rk3576':{'precisions':['fp16','int8']}}}}}],now)
+            'chip_capabilities':{'rk3588':{'precisions':['int8']},'rk3576':{'precisions':['fp16','int8']}}}}}
+    matrix,_=_agent_candidates([matrix_node],now)
     caps={cap['chip']:cap['precisions'] for cap in matrix[0]['chip_capabilities']}
     assert caps=={'rk3588':['int8'],'rk3576':['fp16','int8']}
+    newer_node=json.loads(json.dumps(matrix_node));newer_node['runtime']['rknn_toolkit2']['version']='2.3.3'
+    newer_items,_=_agent_candidates([newer_node],now)
+    assert newer_items[0]['candidate_id']!=matrix[0]['candidate_id']
     ambiguous_node=node(supported_precisions=['fp16','int8'],checked_at=now.isoformat())
     ambiguous_node['runtime']['rknn_toolkit2']['supported_chips']=['rk3588','rk3576']
     ambiguous,_=_agent_candidates([ambiguous_node],now)
@@ -519,6 +523,38 @@ def test_v39_update_rejections_do_not_migrate_legacy_inline_key(client,monkeypat
     assert persisted['remark']=='合法手工编辑触发原有迁移'
 
 
+@pytest.mark.parametrize('changed',['version','precision'])
+def test_discovery_candidate_id_binds_observation_not_only_resource_location(client,monkeypatch,tmp_path,changed):
+    file,_,_=_setup_resources(tmp_path,monkeypatch)
+    rows=json.loads(file.read_text(encoding='utf-8'))
+    local=next(item for item in rows if item['id']=='local-rk')
+    local.pop('api_key',None)
+    file.write_text(json.dumps(rows,ensure_ascii=False),encoding='utf-8')
+    old=client.post('/api/v66/projects/p/conversion-environment/discover',
+                    json={'mode':'local','resource_id':'local-rk'}).json()['items'][0]
+    assert old['selectable'] is True and old['state']=='available'
+    if changed=='version':
+        local['version']='2.3.3'
+    else:
+        local['supported_precisions']=['fp16']
+    file.write_text(json.dumps(rows,ensure_ascii=False),encoding='utf-8')
+    before=file.read_bytes()
+    refreshed=client.post('/api/v66/projects/p/conversion-environment/discover',
+                          json={'mode':'local','resource_id':'local-rk'}).json()['items'][0]
+    assert refreshed['selectable'] is True and refreshed['state']=='available'
+    assert refreshed['candidate_id']!=old['candidate_id']
+    payload={key:local.get(key,'') for key in ('name','kind','mode','base_url','api_key','python_path','ultralytics_python',
+        'paddledet_dir','paddle2onnx_path','tool_root','trtexec_path','atc_path','env_script','remark')}
+    payload['remark']='旧观测不得沿用保存'
+    stale=client.put('/api/v39/deploy/resources/local-rk',
+                      headers={'If-Match':local['config_revision'],'X-Conversion-Discovery-Candidate':old['candidate_id']},json=payload)
+    assert stale.status_code==409 and '证据已失效或身份不符' in stale.json()['detail']
+    assert file.read_bytes()==before
+    control=client.put('/api/v39/deploy/resources/local-rk',
+                       headers={'If-Match':local['config_revision'],'X-Conversion-Discovery-Candidate':refreshed['candidate_id']},json=payload)
+    assert control.status_code==200 and control.json()['remark']=='旧观测不得沿用保存'
+
+
 def test_v39_create_with_discovery_candidate_revalidates_before_writing(client,monkeypatch,tmp_path):
     file,_,_=_setup_resources(tmp_path,monkeypatch)
     from platform_core import conversion_management_service as management_service
@@ -531,6 +567,7 @@ def test_v39_create_with_discovery_candidate_revalidates_before_writing(client,m
             'runtime':{'rknn_toolkit2':{'available':True,'version':'2.3.2','supported_chips':['rk3588'],
                 'supported_precisions':['fp16']}}}]
     monkeypatch.setattr(management_service,'ServiceNodeRepository',ServiceNodes)
+    monkeypatch.setattr(api,'ServiceNodeRepository',ServiceNodes)
     listed=client.get('/api/v39/deploy/resources?detect_missing=false').json()['items']
     row=next(item for item in listed if item['id']=='local-rk')
     row.pop('api_key',None)
