@@ -72,7 +72,9 @@ Image.new('RGB',(96,64),'red').save(root/'images/train/positive.jpg',format='JPE
   execFileSync('python',['-c',workerCode,data],{env,timeout:30000,stdio:'pipe'});
   await expect(dialog.locator('.si-facts > div').filter({hasText:'状态'}).locator('dd')).toHaveText('待确认',{timeout:15000});
   const persisted=await page.evaluate(()=>Object.entries(sessionStorage).find(([key])=>key.startsWith('storage-import-recovery:v1:'))?.[1]||'');
-  expect(JSON.parse(persisted)).toEqual({version:1,task_id:taskId});
+  expect(JSON.parse(persisted)).toEqual({version:1,task_id:taskId,scope:{
+    taskId,sourceId,prefix:'',recursive:true,format:'yolo',datasetYaml:'data.yaml',
+  }});
   expect(scanWrites).toHaveLength(1);expect(confirmWrites).toHaveLength(0);
   await page.screenshot({path:info.outputPath('a39-awaiting-confirmation-1440x900.png'),animations:'disabled'});
   await page.reload();
@@ -85,6 +87,7 @@ Image.new('RGB',(96,64),'red').save(root/'images/train/positive.jpg',format='JPE
   await expect(restored).toBeVisible();
   await expect(restored.locator('.si-recovery-identity')).toContainText(taskId);
   await expect(restored.locator('.si-facts > div').filter({hasText:'状态'}).locator('dd')).toHaveText('待确认',{timeout:10000});
+  await expect(restored.locator('label').filter({hasText:'dataset.yaml'}).locator('input')).toHaveValue('data.yaml');
   expect(scanWrites).toHaveLength(1);
   await expect(restored.getByText('外部类别映射',{exact:true})).toBeVisible();
   await expect(restored).toContainText('flame');

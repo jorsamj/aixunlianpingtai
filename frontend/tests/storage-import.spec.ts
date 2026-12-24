@@ -184,7 +184,9 @@ test('storage import wizard scans, maps and confirms through the real API contra
  const recoveryEntries=Object.entries(saved).filter(([key])=>key.startsWith('storage-import-recovery:v1:'));
  expect(recoveryEntries).toHaveLength(1);
  expect(JSON.parse(recoveryEntries[0][0].slice('storage-import-recovery:v1:'.length))).toEqual([JSON.stringify(['','隔离用户']),'p']);
- expect(JSON.parse(recoveryEntries[0][1])).toEqual({version:1,task_id:'task-2'});
+  expect(JSON.parse(recoveryEntries[0][1])).toEqual({
+   version:1,task_id:'task-2',scope:{taskId:'task-2',sourceId:'local-1',prefix:'',recursive:true,format:'auto',datasetYaml:''},
+  });
  const writesBeforeReload=writes.length, readsBeforeReload=taskReads.length;
  expect(writes).toEqual([
   'POST /api/v61/projects/p/storage-imports/scan',
@@ -749,4 +751,190 @@ test(`storage import lost confirm response keeps original task pending verificat
  await expect(dialog.getByRole('button',{name:'确认建立索引',exact:true})).toHaveCount(readback==='RUNNING'?0:1);
  expect(confirms).toBe(1);expect(scans).toBe(1);
 });
+}
+
+test('storage import YOLO confirmation is bound to resolved dataset_yaml and restores only recorded or proven scope',async({page},info)=>{
+ test.setTimeout(60000);
+ await page.route('**/app/**',route=>{
+  const name=new URL(route.request().url()).pathname.slice('/app/'.length)||'index.html';
+  return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'});
+ });
+ const scans:any[]=[],confirms:any[]=[];
+ let taskGets=0,activeTaskId='',yamlEvidence:string|null|undefined='a.yaml',qualityBoxes=3,externalClass='fire';
+ const task=(id:string,status='AWAITING_CONFIRMATION')=>{
+  const result:Record<string,unknown>=status==='AWAITING_CONFIRMATION'?{
+   quality:{boxes:qualityBoxes,annotation_status:{annotated:2,confirmed_empty:1}},
+   external_classes:[{class_id:0,name:externalClass,count:3}],
+  }:{imported:2};
+  if(status==='AWAITING_CONFIRMATION'&&yamlEvidence!==undefined)result.dataset_yaml=yamlEvidence;
+  return {
+   task_id:id,project_id:'p',kind:'MATERIAL_IMPORT',status,
+   mode:'directory_scan',execution_mode:'local',storage_source_id:'local-1',prefix:'',recursive:true,import_format:'yolo',
+   stage:status==='AWAITING_CONFIRMATION'?'awaiting_confirmation':'importing',progress:status==='AWAITING_CONFIRMATION'?0.4:0.8,error:null,
+   metrics:{scanned_files:3,importable_images:3,duplicates:0},result,
+  };
+ };
+ await page.route('**/api/**',async route=>{
+  const path=new URL(route.request().url()).pathname,method=route.request().method();
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'}]});
+  if(path==='/api/v61/storage-sources')return route.fulfill({json:{items:[{id:'local-1',name:'本地素材盘',type:'local',enabled:true,config:{},health_status:'HEALTHY',is_default:true,secret_configured:false}]}});
+  if(path==='/api/v12/projects/p/labels')return route.fulfill({json:{items:[{code:'fire'}]}});
+  if(path==='/api/v61/projects/p/storage-imports/scan'&&method==='POST'){
+   scans.push(route.request().postDataJSON());activeTaskId=`yolo-task-${scans.length}`;
+   return route.fulfill({status:202,json:task(activeTaskId)});
+  }
+  if(/^\/api\/v61\/projects\/p\/storage-imports\/[^/]+\/confirm$/.test(path)&&method==='POST'){
+   confirms.push(route.request().postDataJSON());return route.fulfill({status:202,json:task(activeTaskId,'RUNNING')});
+  }
+  const match=/^\/api\/v61\/projects\/p\/storage-imports\/([^/]+)$/.exec(path);
+  if(match&&method==='GET'){taskGets++;return route.fulfill({json:task(match[1])});}
+  return route.fulfill({json:{ok:true,items:[],config:{},metrics:{}}});
+ });
+ await page.goto('/app/#/projects/p/storage?section=imports');
+ await page.getByRole('button',{name:'开始导入',exact:true}).click();
+ const dialog=page.getByRole('dialog',{name:'从存储导入素材'});
+ await dialog.locator('.el-select').first().click();
+ await page.getByRole('option',{name:/本地素材盘/}).click();
+ const formatSelect=dialog.locator('label').filter({hasText:'素材格式'}).locator('.el-select');
+ await formatSelect.click();
+ await page.getByRole('option',{name:'YOLO 标注',exact:true}).click();
+ const yamlInput=dialog.locator('label').filter({hasText:'dataset.yaml'}).locator('input');
+ await yamlInput.fill('a.yaml');
+ await dialog.getByRole('button',{name:'开始扫描',exact:true}).click();
+ await expect(dialog.getByText('待确认',{exact:true})).toBeVisible();
+ expect(scans).toHaveLength(1);
+ expect(scans[0]).toMatchObject({import_format:'yolo',dataset_yaml:'a.yaml',storage_source_id:'local-1'});
+ await expect(dialog.locator('.si-dataset-resolved')).toContainText('a.yaml');
+ const confirmButton=dialog.getByRole('button',{name:'确认建立索引',exact:true});
+ await expect(confirmButton).toBeVisible();
+ await dialog.locator('.si-mapping-row .el-select').click();
+ await page.getByRole('option',{name:'fire',exact:true}).click();
+ await dialog.locator('.si-quality .el-checkbox').click();
+ await expect(confirmButton).toBeEnabled();
+ qualityBoxes=4;
+ await dialog.getByRole('button',{name:'再次查询原任务',exact:true}).click();
+ await expect(dialog.locator('.si-quality')).toContainText('有效框 4');
+ await expect(confirmButton).toBeDisabled();
+ await expect(confirmButton).toBeVisible();
+ await dialog.locator('.si-quality .el-checkbox').click();
+ await expect(confirmButton).toBeEnabled();
+ expect(confirms).toHaveLength(0);
+ externalClass='smoke';
+ await dialog.getByRole('button',{name:'再次查询原任务',exact:true}).click();
+ await expect(dialog.locator('.si-mapping-row')).toContainText('smoke');
+ await expect(dialog.locator('.si-mapping-row .el-select')).not.toContainText('fire');
+ await expect(confirmButton).toBeDisabled();
+ await dialog.locator('.si-mapping-row .el-select').click();
+ await page.getByRole('option',{name:'fire',exact:true}).click();
+ await dialog.locator('.si-quality .el-checkbox').click();
+ await expect(confirmButton).toBeEnabled();
+ expect(confirms).toHaveLength(0);
+ await yamlInput.fill('b.yaml');
+ await expect(confirmButton).toHaveCount(0);
+ await expect(dialog.locator('.si-scope-changed')).toContainText('dataset.yaml');
+ expect(confirms).toHaveLength(0);
+ await yamlInput.fill('a.yaml');
+ await expect(confirmButton).toBeVisible();
+ await page.screenshot({path:info.outputPath('storage-import-yolo-scope.png'),animations:'disabled'});
+ await page.reload();
+ await page.getByRole('button',{name:'查看原导入任务',exact:true}).click();
+ const restored=page.getByRole('dialog',{name:'从存储导入素材'});
+ await expect(restored.getByText('待确认',{exact:true})).toBeVisible();
+ await expect(restored.locator('label').filter({hasText:'dataset.yaml'}).locator('input')).toHaveValue('a.yaml');
+ await expect(restored.getByRole('button',{name:'确认建立索引',exact:true})).toBeVisible();
+ await page.evaluate(()=>{
+  for(let i=0;i<sessionStorage.length;i+=1){
+   const key=sessionStorage.key(i);
+   if(key?.startsWith('storage-import-recovery:v1:')){
+    const value=JSON.parse(sessionStorage.getItem(key)||'{}');delete value.scope;sessionStorage.setItem(key,JSON.stringify(value));
+   }
+  }
+ });
+ yamlEvidence=null;
+ await page.reload();
+ await page.getByRole('button',{name:'查看原导入任务',exact:true}).click();
+ await expect(restored.getByText('待确认',{exact:true})).toBeVisible();
+ await expect(restored.locator('label').filter({hasText:'dataset.yaml'}).locator('input')).toHaveValue('');
+ await expect(restored.getByRole('button',{name:'确认建立索引',exact:true})).toHaveCount(0);
+ await expect(restored.locator('.si-yaml-unverified')).toBeVisible();
+ expect(confirms).toHaveLength(0);
+ yamlEvidence=undefined;
+ const retryRecovery=restored.getByRole('button',{name:'再次查询原任务',exact:true});
+ await expect(retryRecovery).toBeEnabled();
+ await retryRecovery.click();
+ await expect.poll(()=>taskGets).toBeGreaterThanOrEqual(3);
+ await expect(restored.locator('.si-yaml-unverified')).toBeVisible();
+ await expect(restored.getByRole('button',{name:'确认建立索引',exact:true})).toHaveCount(0);
+ yamlEvidence='a.yaml';
+ await expect(retryRecovery).toBeEnabled();
+ await retryRecovery.click();
+ await expect(restored.locator('label').filter({hasText:'dataset.yaml'}).locator('input')).toHaveValue('a.yaml');
+ await expect(restored.getByRole('button',{name:'确认建立索引',exact:true})).toBeVisible();
+ expect(confirms).toHaveLength(0);
+ expect(scans).toHaveLength(1);
+ });
+
+for(const status of ['SUCCEEDED','PARTIAL_SUCCESS'] as const){
+ test(`storage import ${status} reports only a finite nonnegative integer imported count`,async({page})=>{
+  test.setTimeout(120000);
+  await page.route('**/app/**',route=>{
+   const name=new URL(route.request().url()).pathname.slice('/app/'.length)||'index.html';
+   return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'});
+  });
+  const cases=[
+   {label:'missing',result:{},shows:false},{label:'null',result:{imported:null},shows:false},
+   {label:'empty',result:{imported:''},shows:false},{label:'whitespace',result:{imported:'   '},shows:false},
+   {label:'boolean',result:{imported:true},shows:false},{label:'negative',result:{imported:-1},shows:false},
+   {label:'decimal',result:{imported:1.5},shows:false},{label:'decimal-string',result:{imported:'1.5'},shows:false},
+   {label:'nonfinite',result:{imported:'__DSH_NONFINITE__'},raw:true,shows:false},
+   {label:'zero',result:{imported:0},shows:true,count:'0'},{label:'positive',result:{imported:5},shows:true,count:'5'},
+  ] as const;
+  let sequence=0,expected:any=null;
+  const task=(id:string,currentStatus:string,result:Record<string,unknown>)=>({
+   task_id:id,project_id:'p',kind:'MATERIAL_IMPORT',status:currentStatus,
+   mode:'directory_scan',execution_mode:'local',storage_source_id:'local-1',prefix:'',recursive:true,import_format:'images',
+   stage:currentStatus==='AWAITING_CONFIRMATION'?'awaiting_confirmation':'done',progress:currentStatus==='AWAITING_CONFIRMATION'?0.4:1,error:null,
+   metrics:{scanned_files:1,importable_images:1,duplicates:0},result,
+  });
+  await page.route('**/api/**',async route=>{
+   const path=new URL(route.request().url()).pathname,method=route.request().method();
+   if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+   if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'}]});
+   if(path==='/api/v61/storage-sources')return route.fulfill({json:{items:[{id:'local-1',name:'本地素材盘',type:'local',enabled:true,config:{},health_status:'HEALTHY',is_default:true,secret_configured:false}]}});
+   if(path==='/api/v12/projects/p/labels')return route.fulfill({json:{items:[]}});
+   if(path==='/api/v61/projects/p/storage-imports/scan'&&method==='POST'){
+    sequence+=1;expected=cases[sequence-1];
+    return route.fulfill({status:202,json:task(`count-task-${sequence}`,'AWAITING_CONFIRMATION',{})});
+   }
+   if(/^\/api\/v61\/projects\/p\/storage-imports\/[^/]+\/confirm$/.test(path)&&method==='POST'){
+    const value=task(`count-task-${sequence}`,status,expected.result);
+    if(expected.raw)return route.fulfill({status:202,contentType:'application/json',body:JSON.stringify(value).replace('"__DSH_NONFINITE__"','1e999')});
+    return route.fulfill({status:202,json:value});
+   }
+   return route.fulfill({json:{ok:true,items:[],config:{},metrics:{}}});
+  });
+  await page.goto('/app/#/projects/p/storage?section=imports');
+  await page.getByRole('button',{name:'开始导入',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:'从存储导入素材'});
+  await dialog.locator('.el-select').first().click();
+  await page.getByRole('option',{name:/本地素材盘/}).click();
+  for(const item of cases){
+   await dialog.getByRole('button',{name:'开始扫描',exact:true}).click();
+   await expect(dialog.getByText('待确认',{exact:true})).toBeVisible();
+   const confirm=dialog.getByRole('button',{name:'确认建立索引',exact:true});
+   await expect(confirm).toBeEnabled();
+   await confirm.click();
+   await expect(dialog.getByText(status==='SUCCEEDED'?'已完成':'部分完成',{exact:true})).toBeVisible();
+   if(item.shows){
+    await expect(dialog.getByText(`素材索引已建立：${item.count} 条`,{exact:true})).toBeVisible();
+    await expect(dialog.getByText('导入任务已结束；服务端未提供导入数量，请从素材列表核对实际结果。',{exact:true})).toHaveCount(0);
+   }else{
+    await expect(dialog.getByText('导入任务已结束；服务端未提供导入数量，请从素材列表核对实际结果。',{exact:true})).toBeVisible();
+    await expect(dialog.getByText(/素材索引已建立：/)).toHaveCount(0);
+   }
+   await expect(dialog.getByRole('button',{name:'开始扫描',exact:true})).toBeEnabled();
+  }
+  expect(sequence).toBe(cases.length);
+ });
 }

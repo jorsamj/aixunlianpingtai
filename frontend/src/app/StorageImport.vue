@@ -44,6 +44,8 @@
         <el-alert v-if="confirmationUnknown" title="确认结果尚未确认；请只读核验原导入任务，不能重复提交确认。" type="warning" :closable="false" role="alert">
           <el-button size="small" :loading="recoveryChecking" @click="retryRecovery">核验原确认任务</el-button>
         </el-alert>
+        <p v-if="task && taskDatasetYaml" class="si-hint si-dataset-resolved">任务实际解析的 dataset_yaml：<code>{{ taskDatasetYaml }}</code><template v-if="savedScopeForTask && normalizeDatasetYaml(savedScopeForTask.datasetYaml) && normalizeDatasetYaml(savedScopeForTask.datasetYaml)!==taskDatasetYaml"> · 原扫描请求：<code>{{ savedScopeForTask.datasetYaml }}</code></template></p>
+        <p v-if="task && status==='AWAITING_CONFIRMATION' && task.import_format==='yolo' && !taskDatasetYaml && !savedScopeForTask" class="si-hint si-yaml-unverified" role="status">原任务未返回 dataset.yaml 解析路径，无法核实本次 YOLO 扫描范围；请点“再次查询原任务”，未核实前不能确认。脚本只读取原任务，不会自动重写。</p>
         <section v-if="quality" class="si-quality">
           <h4>标注数据质量</h4>
           <p>有效框 {{ quality.boxes ?? 0 }} · 已标注 {{ quality.annotation_status?.annotated ?? 0 }} · 确认空标注 {{ quality.annotation_status?.confirmed_empty ?? 0 }}</p>
@@ -61,7 +63,7 @@
             </el-select>
           </div>
         </section>
-        <p v-if="task && status==='AWAITING_CONFIRMATION' && !taskScopeCurrent" class="si-hint si-scope-changed" role="status">当前来源、目录、递归或格式已不同于本次扫描任务；旧确认已禁用。请恢复原范围或重新扫描。</p>
+        <p v-if="task && status==='AWAITING_CONFIRMATION' && !taskScopeCurrent" class="si-hint si-scope-changed" role="status">当前{{ format==='yolo'&&task.import_format==='yolo'?'来源、目录、递归、格式或 dataset.yaml':'来源、目录、递归或格式' }}已不同于本次扫描任务；旧确认已禁用。请恢复原范围或重新扫描。</p>
 <p v-if="!canConfirm && terminal && !error" class="si-hint">任务已结束；如需继续导入请重新扫描。</p>
         <p v-if="['SUCCEEDED','PARTIAL_SUCCESS'].includes(status) && task.storage_source_id" class="si-hint si-materials-link">
           <router-link :to="{name:'materials',params:{projectId},query:{storage_source_id:String(task.storage_source_id)}}">查看本存储源素材</router-link>
@@ -88,6 +90,8 @@ const task=ref<Record<string, any>|null>(null),error=ref(''),notice=ref(''),reco
 const scanning=ref(false),confirming=ref(false),polling=ref(false),recoveryChecking=ref(false),acceptQuality=ref(false);
 const confirmationUnknown=ref(false),confirmationUnknownId=ref('');
 const recoveryId=ref(''),recoverySettled=ref(false);
+type StorageImportScope={taskId:string;sourceId:string;prefix:string;recursive:boolean;format:'auto'|'images'|'yolo';datasetYaml:string};
+const recoveryScope=ref<StorageImportScope|null>(null);
 const mapping=reactive<Record<string,string>>({});
 const labels=ref<{code:string}[]>([]),labelsLoaded=ref(false),labelLoading=ref(false),labelError=ref('');
 let timer:number|undefined;
@@ -109,7 +113,31 @@ const taskScope=computed(()=>{
   return JSON.stringify([value.mode,String(value.execution_mode||'local'),value.storage_source_id,value.prefix,
     value.recursive,value.import_format]);
 });
-const taskScopeCurrent=computed(()=>!!task.value&&!!taskScope.value&&taskScope.value===selectedScope.value);
+function normalizeDatasetYaml(value:unknown){
+  return typeof value==='string'?value.trim().replace(/\\/g,'/').replace(/^\.\//,''):'';
+}
+const taskDatasetYaml=computed(()=>{
+  if(!task.value||String(task.value.import_format||'').toLowerCase()!=='yolo')return '';
+  const result=task.value.result as Record<string,any>|undefined;
+  return normalizeDatasetYaml(result?.dataset_yaml);
+});
+const savedScopeForTask=computed(()=>{
+  const saved=recoveryScope.value,id=String(task.value?.task_id||'');
+  return saved&&id&&saved.taskId===id?saved:null;
+});
+const taskScopeCurrent=computed(()=>{
+  if(!task.value||!taskScope.value||taskScope.value!==selectedScope.value)return false;
+  if(String(task.value.import_format||'').toLowerCase()!=='yolo')return format.value!=='yolo';
+  if(format.value!=='yolo')return false;
+  const selected=normalizeDatasetYaml(datasetYaml.value),resolved=taskDatasetYaml.value;
+  if(!selected)return false;
+  if(resolved&&selected===resolved)return true;
+  // A saved request may contain a host-absolute or user-form local path that
+  // the worker canonically resolves into taskDatasetYaml. Only that exact
+  // submitted value can be reused; an empty field is never guessed.
+  return !!savedScopeForTask.value&&savedScopeForTask.value.format==='yolo'&&
+    selected===normalizeDatasetYaml(savedScopeForTask.value.datasetYaml);
+});
 const canConfirm=computed(()=>status.value==='AWAITING_CONFIRMATION'&&taskScopeCurrent.value&&!confirmationUnknown.value);
 const recoveryBlocked=computed(()=>Boolean(recoveryId.value)&&!recoverySettled.value);
 const metrics=computed<Record<string, any>>(()=>({...((task.value?.metrics as Record<string, any>)||{}),...((task.value?.result as Record<string, any>)||{})}));
@@ -155,7 +183,7 @@ function cancelReads(){generation+=1;stopPolling();abortRead();recoveryChecking.
 function freshSignal(){abortRead();controller=new AbortController();return controller.signal}
 function close(value=false){cancelReads();emit('update:modelValue',value)}
 function reset(){
-  cancelReads();task.value=null;error.value='';notice.value='';recoveryWarning.value='';recoveryId.value='';recoverySettled.value=false;acceptQuality.value=false;scanning.value=false;confirming.value=false;recoveryChecking.value=false;confirmationUnknown.value=false;confirmationUnknownId.value='';
+  cancelReads();task.value=null;error.value='';notice.value='';recoveryWarning.value='';recoveryId.value='';recoveryScope.value=null;recoverySettled.value=false;acceptQuality.value=false;scanning.value=false;confirming.value=false;recoveryChecking.value=false;confirmationUnknown.value=false;confirmationUnknownId.value='';
   labels.value=[];labelsLoaded.value=false;labelError.value='';
   clearMappings();
 }
@@ -196,6 +224,11 @@ function applyTask(value:any,expectedId?:string){
   if(taskScope.value){
     const scope=JSON.parse(taskScope.value);
     sourceId.value=scope[2];prefix.value=scope[3];recursive.value=scope[4];format.value=scope[5];
+    if(format.value==='yolo'){
+      const saved=savedScopeForTask.value;
+      if(saved&&saved.format==='yolo')datasetYaml.value=saved.datasetYaml;
+      else if(taskDatasetYaml.value)datasetYaml.value=taskDatasetYaml.value;
+    }else datasetYaml.value='';
   }
   recoverySettled.value=terminal.value;
   error.value='';
@@ -210,8 +243,9 @@ function applyTask(value:any,expectedId?:string){
   }
   const nextStatus=String(value.status||'').toUpperCase();
   if(nextStatus==='SUCCEEDED'||nextStatus==='PARTIAL_SUCCESS'){
-    const imported=Number((value.result as Record<string,any>|undefined)?.imported);
-    notice.value=Number.isFinite(imported)&&imported>=0
+    const importedRaw=(value.result as Record<string,any>|undefined)?.imported;
+    const imported=typeof importedRaw==='number'&&Number.isSafeInteger(importedRaw)&&importedRaw>=0?importedRaw:null;
+    notice.value=imported!==null
       ?`素材索引已建立：${imported} 条`
       :'导入任务已结束；服务端未提供导入数量，请从素材列表核对实际结果。';
     emit('imported');
@@ -221,23 +255,30 @@ function recoveryKey(){
   if(!workspace.actorKey||!props.projectId)return '';
   return 'storage-import-recovery:v1:'+JSON.stringify([workspace.actorKey,props.projectId]);
 }
-function readRecoveryId(){
-  if(!workspace.actorKey||!props.projectId)return '';
+function readRecoveryRecord():{id:string;scope:StorageImportScope|null}{
+  if(!workspace.actorKey||!props.projectId)return {id:'',scope:null};
   try{
     const raw=sessionStorage.getItem(recoveryKey());
-    if(!raw)return '';
+    if(!raw)return {id:'',scope:null};
     const value=JSON.parse(raw);
-    if(!value||value.version!==recoveryRecordVersion||typeof value.task_id!=='string')return '';
-    return value.task_id.trim();
-  }catch{return ''}
+    if(!value||value.version!==recoveryRecordVersion||typeof value.task_id!=='string')return {id:'',scope:null};
+    const id=value.task_id.trim();
+    const saved=value.scope;
+    const scope=saved&&typeof saved==='object'&&saved.taskId===id&&typeof saved.sourceId==='string'&&
+      typeof saved.prefix==='string'&&typeof saved.recursive==='boolean'&&
+      ['auto','images','yolo'].includes(saved.format)&&typeof saved.datasetYaml==='string'
+      ?{taskId:id,sourceId:saved.sourceId,prefix:saved.prefix,recursive:saved.recursive,
+        format:saved.format as StorageImportScope['format'],datasetYaml:saved.datasetYaml}:null;
+    return {id,scope};
+  }catch{return {id:'',scope:null}}
 }
-function rememberRecovery(taskId:string){
+function rememberRecovery(taskId:string,scope:StorageImportScope){
   if(!workspace.actorKey||!props.projectId){
     recoveryWarning.value='当前账号身份不可用，未保存刷新恢复记录；刷新恢复不可用，当前弹窗内任务仍可继续核对。';
     return false;
   }
   try{
-    sessionStorage.setItem(recoveryKey(),JSON.stringify({version:recoveryRecordVersion,task_id:taskId}));
+    sessionStorage.setItem(recoveryKey(),JSON.stringify({version:recoveryRecordVersion,task_id:taskId,scope}));
     recoveryWarning.value='';emit('recovery-change');return true;
   }catch{
     recoveryWarning.value='浏览器未能保存原导入任务记录，刷新恢复不可用；当前弹窗内任务仍可继续核对。';
@@ -246,7 +287,7 @@ function rememberRecovery(taskId:string){
 }
 function schedule(fromGeneration=generation){
   stopPolling();
-  if(fromGeneration!==generation||!task.value||terminal.value||canConfirm.value)return;
+  if(fromGeneration!==generation||!task.value||terminal.value||status.value==='AWAITING_CONFIRMATION')return;
   polling.value=true;
   timer=window.setTimeout(()=>{void poll(fromGeneration)},2000);
 }
@@ -292,9 +333,10 @@ function retryRecovery(){
 }
 function beginDialog(){
   const fromGeneration=generation;
-  const id=readRecoveryId();
-  recoveryId.value=id;
-  if(id)void queryRecovery(fromGeneration,id);
+  const record=readRecoveryRecord();
+  recoveryId.value=record.id;
+  recoveryScope.value=record.scope;
+  if(record.id)void queryRecovery(fromGeneration,record.id);
 }
 async function startScan(){
   if(running.value||!sourceId.value)return;
@@ -302,6 +344,10 @@ async function startScan(){
   const actor=workspace.actorKey,scopeProject=props.projectId,fromGeneration=generation;
   scanning.value=true;error.value='';notice.value='';recoveryWarning.value='';task.value=null;acceptQuality.value=false;confirmationUnknown.value=false;confirmationUnknownId.value='';
   clearMappings();
+  const submittedScope:StorageImportScope={
+    taskId:'',sourceId:sourceId.value,prefix:prefix.value.trim(),recursive:recursive.value,
+    format:format.value,datasetYaml:format.value==='yolo'?datasetYaml.value.trim():'',
+  };
   try{
     const source=enabledSources.value.find(row=>row.id===sourceId.value);
     const mode=String(source?.type||'').toLowerCase()==='local'?'directory_scan':'storage_scan';
@@ -315,10 +361,12 @@ async function startScan(){
     if(fromGeneration!==generation||workspace.actorKey!==actor||props.projectId!==scopeProject)return;
     if(!created?.task_id)throw new Error('导入任务未返回任务 ID');
     if(!validTask(created,created.task_id))throw new Error('导入任务响应身份不一致，已丢弃本次响应');
+    submittedScope.taskId=created.task_id;
+    recoveryScope.value=submittedScope;
     applyTask(created,created.task_id);
     maybeLoadLabels(fromGeneration);
     recoveryId.value=created.task_id;
-    rememberRecovery(created.task_id);
+    rememberRecovery(created.task_id,submittedScope);
     schedule(fromGeneration);
   }catch(cause){
     if(fromGeneration===generation&&workspace.actorKey===actor&&props.projectId===scopeProject)error.value=(cause as Error).message||String(cause);
@@ -333,6 +381,7 @@ async function confirmImport(){
     return;
   }
   const id=String(task.value?.task_id||''),actor=workspace.actorKey,scopeProject=props.projectId,fromGeneration=generation;
+  const submittedScope=selectedScope.value,submittedYaml=normalizeDatasetYaml(datasetYaml.value);
   if(!id)return;
   confirming.value=true;error.value='';
   let sent=false;
@@ -342,6 +391,11 @@ async function confirmImport(){
     sent=true;
     const updated=await request<any>(`/api/v61/projects/${projectPath()}/storage-imports/${encodeURIComponent(id)}/confirm`,{signal:freshSignal(),method:'POST',body:JSON.stringify({label_mapping,accept_quality_report:acceptQuality.value})});
     if(fromGeneration!==generation||workspace.actorKey!==actor||props.projectId!==scopeProject)return;
+    if(task.value?.task_id!==id||selectedScope.value!==submittedScope||normalizeDatasetYaml(datasetYaml.value)!==submittedYaml){
+      confirmationUnknown.value=true;confirmationUnknownId.value=id;
+      error.value='确认结果待核验：当前显示范围已变化，原确认回执不会覆盖新的选择，请只读核验原导入任务。';
+      return;
+    }
     applyTask(updated,id);
     schedule(fromGeneration);
   }catch(cause){
@@ -357,6 +411,35 @@ async function confirmImport(){
     if(fromGeneration===generation&&workspace.actorKey===actor&&props.projectId===scopeProject)confirming.value=false;
   }
 }
+const taskReviewScope=computed(()=>{
+  if(!task.value)return '';
+  const result=task.value.result as Record<string,any>|undefined;
+  const rows=classes.value.map(row=>({
+    key:String(row.class_id??row.name??''),name:String(row.name??''),count:row.count??null,
+  })).sort((left,right)=>left.key.localeCompare(right.key));
+  return JSON.stringify({
+    format:String(task.value.import_format||''),
+    dataset_yaml:taskDatasetYaml.value,
+    quality:result?.quality??null,
+    classes:rows,
+  });
+});
+watch(taskReviewScope,(value,previous)=>{
+  if(value===previous)return;
+  acceptQuality.value=false;
+  let previousRows:Record<string,{name?:string,count?:unknown}>={};
+  try{
+    const parsed=previous?JSON.parse(previous):{};
+    if(Array.isArray(parsed.classes))previousRows=Object.fromEntries(parsed.classes.map((row:any)=>[String(row.key),row]));
+  }catch{previousRows={};}
+  const currentRows=Object.fromEntries(classes.value.map(row=>[
+    String(row.class_id??row.name),{name:String(row.name??''),count:row.count??null},
+  ]));
+  for(const key of Object.keys(mapping)){
+    const current=currentRows[key],before=previousRows[key];
+    if(!current||!before||String(before.name??'')!==current.name)delete mapping[key];
+  }
+},{flush:'sync'});
 watch(()=>props.modelValue,value=>{
   if(!value){cancelReads();return;}
   reset();
