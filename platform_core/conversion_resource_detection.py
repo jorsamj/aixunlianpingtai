@@ -21,6 +21,10 @@ from .performance_diagnostics import stage
 # invalidate evidence immediately. Remote liveness is checked independently.
 TTL_SECONDS = 7 * 24 * 3600
 DETECTION_LEASE_SECONDS = 10 * 60
+LOCAL_CONFIGURED_PATH_FIELDS = (
+    'python_path', 'ultralytics_python', 'paddledet_dir', 'paddle2onnx_path',
+    'tool_root', 'trtexec_path', 'atc_path', 'env_script',
+)
 _entries = {}
 _registry_lock = threading.Lock()
 _OBSERVATIONS = {'status', 'targets', 'supported_chips', 'supported_precisions',
@@ -43,7 +47,7 @@ def environment_fingerprint(resource):
     """
     paths = {}
     if str(resource.get('mode') or 'local').lower() == 'local':
-        for field in ('python_path', 'tool_root', 'env_script'):
+        for field in LOCAL_CONFIGURED_PATH_FIELDS:
             value = str(resource.get(field) or '').strip()
             if not value:
                 continue
@@ -98,8 +102,7 @@ def resource_configuration_key(resource):
     # Current API writes a new config_revision for every real SDK/secret edit.
     # Normalize missing optional fields: filling their default '' on a later
     # metadata-only PUT must not invalidate a previously detected SDK.
-    stable_fields = ('id', 'config_revision', 'kind', 'mode', 'base_url', 'secret_ref',
-        'python_path', 'ultralytics_python', 'paddledet_dir', 'tool_root', 'env_script')
+    stable_fields = ('id', 'config_revision', 'kind', 'mode', 'base_url', 'secret_ref', *LOCAL_CONFIGURED_PATH_FIELDS)
     config = {key:str(resource.get(key) or '') for key in stable_fields}
     if not resource.get('config_revision'):
         # Legacy hand-authored resources lack a revision: keep the actual
