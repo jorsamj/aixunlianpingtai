@@ -5,6 +5,7 @@ import json
 import re
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -60,6 +61,7 @@ def probe_rknn_toolkit(
         executable = candidate
     result = {
         "available": False,
+        "checked_at": datetime.now(timezone.utc).isoformat(),
         "python_executable": str(executable),
         "version": "",
         "onnx_version": "",
