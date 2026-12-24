@@ -118,8 +118,19 @@ def _from_resource(row: dict[str, Any], now: datetime) -> dict[str, Any]:
     else:
         if kind == "rockchip":
             thresholds = sorted(set(thresholds) & {"fp16", "int8"})
-        for chip in (row.get("supported_chips") or []):
-            capabilities.append(_capability(chip, thresholds, "sdk_probe" if mode == "local" else "remote_health"))
+        chips = list(row.get("supported_chips") or [])
+        matrix = row.get("chip_capabilities") if isinstance(row.get("chip_capabilities"), dict) else (
+            row.get("precision_capabilities") if isinstance(row.get("precision_capabilities"), dict) else None)
+        for chip in chips:
+            if matrix is not None:
+                entry = matrix.get(chip) or matrix.get(str(chip).lower()) or {}
+                raw = entry.get("precisions") if isinstance(entry, dict) else entry if isinstance(entry, list) else []
+                precisions = sorted(set(str(p).lower() for p in raw if str(p).strip()) & set(thresholds))
+                capabilities.append(_capability(chip, precisions, "per_chip_evidence"))
+            elif len(chips) == 1:
+                capabilities.append(_capability(chip, thresholds, "sdk_probe" if mode == "local" else "remote_health"))
+            else:
+                capabilities.append(_capability(chip, [], "tool_level_precision_needs_chip_evidence"))
     state, code, message = _resource_state(row, now)
     if state == "available":
         version = _iso(row.get("version")).strip()
