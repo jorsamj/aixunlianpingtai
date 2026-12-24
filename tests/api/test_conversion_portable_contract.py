@@ -530,6 +530,7 @@ def test_agent_resource_detection_requires_fresh_effective_conversion_capability
                     "connection_mode": "agent",
                     "online": True,
                     "effective_capabilities": ["conversion"],
+                    "last_heartbeat_at": datetime.now(timezone.utc).isoformat(),
                     "build_id": "b3",
                 },
             ]
@@ -846,6 +847,33 @@ def test_rknn_probe_without_precision_evidence_stays_unselectable_until_explicit
     caps={cap['chip']:cap['precisions'] for cap in explicit_items[0]['chip_capabilities']}
     assert explicit_items[0]['state']=='available' and explicit_items[0]['selectable'] is True
     assert caps=={'rk3568':['fp16'],'rk3576':['int8']}
+
+
+def test_agent_onnx_detection_freshness_is_independent_from_rknn_probe_time(monkeypatch):
+    now=datetime.now(timezone.utc).isoformat()
+    stale='2000-01-01T00:00:00+00:00'
+    def node(rknn_at,runtime_at):
+        runtime={'rknn_toolkit2':{'available':True,'version':'2.3.2','checked_at':rknn_at,
+            'supported_chips':['rk3588'],'supported_precisions':['fp16']}}
+        if runtime_at is not None:runtime['checked_at']=runtime_at
+        return {'node_id':'onnx-independent','display_name':'ONNX独立时效节点','connection_mode':'agent','online':True,
+                'effective_capabilities':['conversion','conversion.rknn'],'last_heartbeat_at':now,'runtime':runtime}
+    current=[node(stale,now)]
+    class FakeNodes:
+        def __init__(self,_repository):pass
+        def list_public(self):return [json.loads(json.dumps(row)) for row in current]
+    monkeypatch.setattr(app_module,'ServiceNodeRepository',FakeNodes)
+    monkeypatch.setattr(app_module,'shared_task_repository',lambda:object())
+    item={**_agent_rknn_resource(),'kind':'onnx'}
+    fresh=app_module._detect_agent_deploy_resource(item)
+    assert fresh['status']=='ready' and fresh['targets']==['onnx']
+    current[:]=[node(now,stale)]
+    expired=app_module._detect_agent_deploy_resource(item)
+    assert expired['status']=='missing' and expired['targets']==[]
+    assert '过期' in expired['message']
+    current[:]=[node(stale,None)]
+    fallback=app_module._detect_agent_deploy_resource(item)
+    assert fallback['status']=='ready'
 
 
 def test_explicit_agent_rknn_creation_persists_target_and_portable_contract(

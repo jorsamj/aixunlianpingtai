@@ -13969,6 +13969,24 @@ def _detect_agent_deploy_resource(item: Dict[str, Any]) -> Dict[str, Any]:
             supported_chips.update(node_chips)
             for chip in node_chips:
                 chip_capabilities.setdefault(chip, set()).update(node_chip_precisions[chip])
+        else:
+            # ONNX Agent capability has its own runtime report time. An old
+            # RKNN probe timestamp must not expire it, and a fresh heartbeat
+            # must not renew stale runtime evidence.
+            reported_at = node_runtime.get("checked_at") or node.get("last_heartbeat_at")
+            try:
+                observed = datetime.fromisoformat(str(reported_at or "").replace("Z", "+00:00"))
+                if observed.tzinfo is None:
+                    observed = observed.replace(tzinfo=timezone.utc)
+                report_age = (checked_now - observed).total_seconds()
+            except (ValueError, TypeError):
+                report_age = None
+            if report_age is None:
+                evidence_gaps.append("节点上报时间缺失或无效")
+                continue
+            if report_age >= _resource_ttl_seconds:
+                evidence_gaps.append("节点能力上报已过期")
+                continue
         supported_precisions.update(node_precisions)
         node_row = {
             "node_id": str(node.get("node_id") or ""),
@@ -14012,7 +14030,8 @@ def _detect_agent_deploy_resource(item: Dict[str, Any]) -> Dict[str, Any]:
             (("在线授权 Agent 的证据不足：" + "；".join(dict.fromkeys(evidence_gaps)))
              if evidence_gaps else "没有在线且已授权 conversion.rknn、并通过 RKNN-Toolkit2 探测的 Agent 节点")
             if kind == "rockchip"
-            else "没有在线且已授权 conversion 能力的 Agent 节点"
+            else (("在线授权 Agent 的证据不足：" + "；".join(dict.fromkeys(evidence_gaps)))
+                  if evidence_gaps else "没有在线且已授权 conversion 能力的 Agent 节点")
         )
         item["chip_capabilities"] = {}
         item.update(

@@ -393,6 +393,28 @@ def test_agent_candidates_use_reported_precision_per_chip_and_expire_old_reports
     assert missing_version[0]['selectable'] is False
 
 
+def test_onnx_agent_freshness_is_independent_of_rknn_probe_timestamp():
+    now=datetime.now(timezone.utc)
+    def node(rknn_at=None,runtime_at=None):
+        return {'node_id':'n-both','display_name':'双工具节点','online':True,'last_heartbeat_at':now.isoformat(),
+            'effective_capabilities':['conversion','conversion.rknn'],
+            'runtime':{'checked_at':runtime_at if runtime_at is not None else now.isoformat(),
+                'rknn_toolkit2':{'available':True,'version':'2.3.2','checked_at':rknn_at if rknn_at is not None else now.isoformat(),
+                    'supported_chips':['rk3588'],'supported_precisions':['fp16']}}}
+    def states(value):
+        items,_=_agent_candidates([value],now)
+        return {item['kind']:item for item in items}
+    both=states(node(rknn_at='2000-01-01T00:00:00+00:00'))
+    assert both['rockchip']['state']=='expired' and both['onnx']['state']=='available'
+    reverse=states(node(runtime_at='2000-01-01T00:00:00+00:00'))
+    assert reverse['onnx']['state']=='expired' and reverse['rockchip']['state']=='available'
+    without_rknn=node(rknn_at='2000-01-01T00:00:00+00:00')
+    del without_rknn['runtime']['rknn_toolkit2']
+    assert states(without_rknn)['onnx']['state']=='available'
+    invalid_time=states({**node(),'runtime':{**node()['runtime'],'checked_at':'not-a-time'}})
+    assert invalid_time['onnx']['state']=='not_checked' and invalid_time['onnx']['reason_code']=='agent_report_time_missing'
+
+
 def test_resource_discovery_state_matches_authoritative_time_error_and_capability_evidence():
     now=datetime.now(timezone.utc)
     def row(**changes):

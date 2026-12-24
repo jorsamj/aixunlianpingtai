@@ -318,17 +318,19 @@ def _agent_candidates(nodes: list[dict[str, Any]], now: datetime) -> tuple[list[
                 "expires_at": "", "evidence_source": "agent_report", "selectable": state == "available",
             })
             if online and "conversion" in effective:
+                onnx_reported_at = _iso(runtime.get("checked_at") or node.get("last_heartbeat_at"))
+                onnx_report_age = _age_seconds(onnx_reported_at, now)
                 onnx_state, onnx_code, onnx_reason = "available", "", "节点已获授权 conversion，可按既有 ONNX 能力执行"
-                if report_age is None:
+                if onnx_report_age is None:
                     onnx_state, onnx_code, onnx_reason = "not_checked", "agent_report_time_missing", "节点上报时间缺失或无效，不能确认证据仍然有效"
-                elif report_age >= TTL_SECONDS:
+                elif onnx_report_age >= TTL_SECONDS:
                     onnx_state, onnx_code, onnx_reason = "expired", "agent_report_expired", "节点能力上报已过期，请重新上报后再选择"
                 onnx_environment_id = _environment_ref(
                     "agent_env_", node_id, runtime.get("environment_id"), runtime.get("python_path"), "onnx")
                 identity_onnx = {**identity, "kind": "onnx", "capability": "conversion",
                                  "environment_id": onnx_environment_id}
                 identity_onnx["observation"] = {"state": onnx_state, "reason_code": onnx_code,
-                    "observed_at": reported_at, "targets": ["onnx"],
+                    "observed_at": onnx_reported_at, "targets": ["onnx"],
                     "authorization": sorted(str(value) for value in effective),
                     "environment_id": onnx_environment_id}
                 items.append({
@@ -338,7 +340,7 @@ def _agent_candidates(nodes: list[dict[str, Any]], now: datetime) -> tuple[list[
                     "display_name": str(node.get("display_name") or node_id), "sdk_version": "",
                     "targets": ["onnx"], "chip_capabilities": [], "state": onnx_state,
                     "reason_code": onnx_code, "reason": onnx_reason,
-                    "observed_at": reported_at, "expires_at": "", "evidence_source": "agent_report", "selectable": onnx_state == "available",
+                    "observed_at": onnx_reported_at, "expires_at": "", "evidence_source": "agent_report", "selectable": onnx_state == "available",
                 })
         except Exception as error:  # Keep successful nodes when one report is malformed.
             failures.append({"source": "agent", "node_id": node_id, "code": "node_report_invalid",
