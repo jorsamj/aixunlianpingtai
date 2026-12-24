@@ -2188,6 +2188,7 @@ window.installUsability417=function(){
       const scopeLabel=state=>({read:'已读取',not_requested:'本次未请求',unavailable:'读取失败',not_configured:'未配置授权清单',no_target:'已请求但无可读对象'}[state]||'待核验');
       const scope=r.scope?`<p class="subline" role="status">读取范围：资源快照${scopeLabel(r.scope.resources_snapshot)} · Agent注册表${scopeLabel(r.scope.agent_registry)} · 当前宿主${scopeLabel(r.scope.local_runtime)} · 授权解释器清单${scopeLabel(r.scope.configured_python)} · 容器清单${scopeLabel(r.scope.configured_containers)} · 远程元数据${scopeLabel(r.scope.live_remote)}</p>`:'';
       window._conversionDiscoveryLastResult=r;
+      if(window._conversionDiscoveryVersionsProject!==pid()){window._conversionDiscoveryVersions=[];window._conversionDiscoveryVersionsProject=pid();}
       window._conversionDiscoveryVersions=[...new Set([...(window._conversionDiscoveryVersions||[]),...r.items.map(item=>item.sdk_version).filter(Boolean)])];
       const versionList=document.getElementById('deployDiscoveryVersionOptions');
       if(versionList&&versionList.tagName==='DATALIST')versionList.innerHTML=window._conversionDiscoveryVersions.map(value=>`<option value="${esc(value)}"></option>`).join('');

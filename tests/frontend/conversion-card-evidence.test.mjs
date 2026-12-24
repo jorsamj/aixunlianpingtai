@@ -157,6 +157,13 @@ test('legacy read environment action is read-only, keeps partial results and res
  ctx.api=async()=>emptyFiltered;await ctx.readConversionDiscovery();
  assert.match(out.html,/当前筛选下没有匹配环境/);assert.match(out.html,/resetConversionDiscoveryFilters\(\)/);
  assert.doesNotMatch(out.html,/当前读取范围未发现已读取/);
+ ctx.pid=()=> 'q';
+ ctx.api=async()=>({...emptyFiltered,project_id:'q',matched:1,total:1,
+  items:[{...validResponse.items[0],candidate_id:'q-candidate',sdk_version:'9.9.9'}],
+  counts:{...emptyFiltered.counts,available:1},page:{limit:100,offset:0,returned:1,has_more:false}});
+ await ctx.readConversionDiscovery();
+ assert.deepEqual(Array.from(ctx._conversionDiscoveryVersions),['9.9.9']);
+ assert.equal(ctx._conversionDiscoveryVersionsProject,'q');
 });
 
 test('legacy Agent discovery draft adds candidate header only to POST and clears it only after success',async()=>{
