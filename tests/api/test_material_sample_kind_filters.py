@@ -110,3 +110,27 @@ def test_historical_annotated_zero_box_is_positive_by_sample_kind_not_annotation
     assert set(schema["components"]["schemas"][ref]["properties"]) == {
         "labels", "query", "annotation_state", "previous_ref", "image_ids", "excluded_image_ids",
     }
+
+
+def test_ai_review_candidate_is_exclusive_from_formal_positive_negative_and_unannotated_tabs(client, seeded_project):
+    project_id, unannotated = seeded_project
+    positive = _upload(client, project_id, "formal-positive-exclusive.jpg")
+    negative = _upload(client, project_id, "formal-negative-exclusive.jpg")
+    ai_candidate = _upload(client, project_id, "ai-candidate-review.jpg")
+    app_module.write_annotation(project_id, positive["id"], [_box()], "annotated", annotation_scope=["fire"])
+    app_module.write_annotation(project_id, negative["id"], [], "confirmed_empty", annotation_scope=["fire"])
+    app_module.material_store(project_id).patch({ai_candidate["id"]: {"annotation_needs_review": True}})
+    base = f"/api/v61/projects/{project_id}/materials"
+    def listed(state):
+        response=client.get(base,params={"reader_view":"true","page":"1","page_size":"24","annotation_state":state})
+        assert response.status_code==200,response.text
+        return [item["id"] for item in response.json()["items"]]
+    assert listed("needs_review")==[ai_candidate["id"]]
+    assert listed("unannotated")==[unannotated["id"]]
+    assert listed("annotated")==[positive["id"]]
+    for kind in ("positive","negative"):
+        response=client.get(base,params={"reader_view":"true","page":"1","page_size":"24","sample_kind":kind})
+        assert response.status_code==200,response.text
+        ids=[item["id"] for item in response.json()["items"]]
+        assert ai_candidate["id"] not in ids
+    assert listed("annotated").count(ai_candidate["id"])==0

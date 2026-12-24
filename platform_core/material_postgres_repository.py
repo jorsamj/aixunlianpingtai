@@ -352,9 +352,11 @@ class PostgresMaterialRepository:
             clauses.append("m.processing_status='processed'")
         elif selected.quality_status == "issue":
             clauses.append("m.payload->>'quality_status'='issue'")
+        review_flags = "(COALESCE((m.payload->>'annotation_needs_review')::int,0)<>0 OR COALESCE((m.payload->>'external_annotation_needs_review')::int,0)<>0 OR COALESCE((m.payload->>'needs_review')::int,0)<>0)"
         if selected.annotation_state == "needs_review":
-            clauses.append("(COALESCE((m.payload->>'annotation_needs_review')::int,0)<>0 OR COALESCE((m.payload->>'external_annotation_needs_review')::int,0)<>0 OR COALESCE((m.payload->>'needs_review')::int,0)<>0)")
+            clauses.append(review_flags)
         elif selected.annotation_state == "partial":
+            clauses.append(f"NOT {review_flags}")
             clauses.append("m.annotated <> 0")
             clauses.append(f"NOT EXISTS (SELECT 1 FROM {SCHEMA}.material_annotation_scope s WHERE s.project_id=m.project_id AND s.material_id=m.id AND s.label_code='*')")
             if selected.partial_labels:
@@ -363,11 +365,14 @@ class PostgresMaterialRepository:
         elif selected.annotation_state:
             clauses.append(f"{_ANNOTATION_STATE_SQL}=%s")
             params.append(selected.annotation_state)
+            clauses.append(f"NOT {review_flags}")
         if selected.sample_kind == "positive":
             clauses.append(f"{_ANNOTATION_STATE_SQL}='annotated'")
             clauses.append("m.box_count > 0")
+            clauses.append(f"NOT {review_flags}")
         elif selected.sample_kind == "negative":
             clauses.append(f"{_ANNOTATION_STATE_SQL}='confirmed_empty'")
+            clauses.append(f"NOT {review_flags}")
         if selected.labels:
             clauses.append(f"EXISTS (SELECT 1 FROM {SCHEMA}.material_label ml WHERE ml.project_id=m.project_id AND ml.material_id=m.id AND ml.label_code = ANY(%s))")
             params.append(list(selected.labels))

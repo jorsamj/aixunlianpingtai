@@ -1492,11 +1492,13 @@ class MaterialRepository:
             clauses.append("m.processing_status='processed'")
         elif selected.quality_status == 'issue':
             clauses.append("json_extract(m.payload_json,'$.quality_status')='issue'")
+        review_flags = "(COALESCE(json_extract(m.payload_json,'$.annotation_needs_review'),0)<>0 OR COALESCE(json_extract(m.payload_json,'$.external_annotation_needs_review'),0)<>0 OR COALESCE(json_extract(m.payload_json,'$.needs_review'),0)<>0)"
         if selected.annotation_state == 'needs_review':
-            clauses.append("(COALESCE(json_extract(m.payload_json,'$.annotation_needs_review'),0)<>0 OR COALESCE(json_extract(m.payload_json,'$.external_annotation_needs_review'),0)<>0 OR COALESCE(json_extract(m.payload_json,'$.needs_review'),0)<>0)")
+            clauses.append(review_flags)
         elif selected.annotation_state == "partial":
             # A virtual view of positive GT whose review scope does not cover all
             # requested labels, never a new persisted annotation state.
+            clauses.append(f"NOT {review_flags}")
             clauses.append("m.annotated <> 0")
             clauses.append("NOT EXISTS (SELECT 1 FROM material_annotation_scopes s WHERE s.material_id=m.id AND s.label_code='*')")
             if selected.partial_labels:
@@ -1507,17 +1509,20 @@ class MaterialRepository:
         elif selected.annotation_state:
             clauses.append(f"{_ANNOTATION_STATE_SQL} = ?")
             params.append(selected.annotation_state)
+            clauses.append(f"NOT {review_flags}")
         if selected.sample_kind == 'positive':
             # Positive browse uses formal GT state, never the AI-candidate or
             # merely non-empty box projection. box_count is a secondary guard
             # against a stale ``annotated`` status without a concrete target.
             clauses.append(f"{_ANNOTATION_STATE_SQL} = 'annotated'")
             clauses.append("m.box_count > 0")
+            clauses.append(f"NOT {review_flags}")
         elif selected.sample_kind == 'negative':
             # Only an explicit formal confirmed-empty state is a negative
             # sample. Unannotated, empty AI candidates and zero-box drafts are
             # deliberately not included by this project-level browse filter.
             clauses.append(f"{_ANNOTATION_STATE_SQL} = 'confirmed_empty'")
+            clauses.append(f"NOT {review_flags}")
         if selected.labels:
             placeholders = ",".join("?" for _ in selected.labels)
             # A label absent from the whole library cannot match any material.
