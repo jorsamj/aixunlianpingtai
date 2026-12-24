@@ -61,3 +61,23 @@ test('legacy detect action has its own busy state and canonical response toast',
  assert.match(toasts.at(-1),/环境证据已过期/);
  assert.doesNotMatch(toasts.at(-1),/部署资源可用/);
 });
+
+test('legacy read environment action is read-only, keeps partial results and restores its own busy state',async()=>{
+ const start=source.indexOf('  window.readConversionDiscovery=async()=>{');
+ const end=source.indexOf('\n  function deployResourceForm',start);
+ assert.ok(start>0&&end>start);
+ const button={disabled:false,attrs:{},textContent:'读取环境信息',setAttribute(key,value){this.attrs[key]=value}};
+ const out={attrs:{},html:'',setAttribute(key,value){this.attrs[key]=value},set innerHTML(value){this.html=value}};
+ let request=null;
+ const ctx={window:null,esc:value=>String(value??''),pid:()=>'p',
+  document:{querySelector:()=>button,getElementById:()=>out},api:async(url,options)=>{request={url,options};return {
+   ok:true,read_only:true,matched:1,total:2,failures:[{code:'bad_row'}],items:[{candidate_id:'ce_1',display_name:'隔离候选',mode:'local',kind:'rockchip',state:'available',sdk_version:'2.3.2',targets:['rockchip'],chip_capabilities:[{chip:'rk3588',precisions:['fp16']}],evidence_source:'local_cached_observation',observed_at:'2026-12-24T00:00:00Z',reason:''}]};}};
+ ctx.window=ctx;vm.runInNewContext(source.slice(start,end),ctx);
+ await ctx.readConversionDiscovery();
+ assert.equal(request.url,'/api/v66/projects/p/conversion-environment/discover');
+ assert.equal(request.options.method,'POST');assert.equal(request.options.body,'{}');
+ assert.match(out.html,/只读发现匹配 1 \/ 共 2/);
+ assert.match(out.html,/隔离候选/);assert.match(out.html,/有 1 项读取不完整/);
+ assert.match(out.html,/未登记资源.*未保存密钥/);
+ assert.equal(button.disabled,false);assert.equal(button.attrs['aria-busy'],'false');assert.equal(out.attrs['aria-busy'],'false');
+});
