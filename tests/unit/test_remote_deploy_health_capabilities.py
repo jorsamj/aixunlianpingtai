@@ -1,7 +1,7 @@
-import remote_deploy_server as server
+def test_remote_health_exposes_rknn_sdk_capability_fields(monkeypatch,tmp_path):
+    monkeypatch.setenv('MC_REMOTE_DEPLOY_DATA_DIR',str(tmp_path/'isolated-remote'))
+    import remote_deploy_server as server
 
-
-def test_remote_health_exposes_rknn_sdk_capability_fields(monkeypatch):
     tools={
         'targets':['rockchip'],'rknn_toolkit2':True,'rknn_version':'2.3.2',
         'rknn_supported_chips':['rk3588'],'supported_chips':['rk3588'],
