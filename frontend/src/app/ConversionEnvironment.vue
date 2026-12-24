@@ -213,6 +213,10 @@ function discoveryFailureSourceLabel(source?:string){
  const labels:Record<string,string>={resources:'资源快照',resource_file:'资源文件',remote_runtime:'远程运行元数据',agent:'Agent节点',agent_registry:'Agent节点注册表',local_runtime:'当前宿主环境'};
  return labels[source||'']||source||'未知来源';
 }
+const discoveryFailureLabels:Record<string,string>={resource_snapshot_unreadable:'资源快照不可读',invalid_snapshot:'资源快照格式无效',resource_candidate_invalid:'单条资源配置无效',remote_runtime_unreachable:'远端只读元数据读取失败',remote_runtime_unreadable:'远端只读元数据读取失败',agent_registry_unreadable:'Agent 节点注册表不可读',node_report_invalid:'Agent 节点上报无效',invalid_node_report:'Agent 节点上报无效',host_runtime_unreadable:'当前宿主元数据读取失败',configured_python_metadata_unreadable:'授权解释器清单读取失败',configured_container_manifest_unreadable:'容器轻量清单读取失败'};
+const discoveryFailureNextActions:Record<string,string>={resource_snapshot_unreadable:'检查快照文件权限与 JSON 格式后再试该来源。',invalid_snapshot:'检查快照是否为资源数组后再试该来源。',resource_candidate_invalid:'检查该资源的类型、模式、身份字段或隔离损坏记录后再试。',remote_runtime_unreachable:'检查远程服务、密钥授权和只读发现接口后再试。',remote_runtime_unreadable:'检查远程服务、密钥授权和只读发现接口后再试。',agent_registry_unreadable:'检查节点注册表访问状态后再试。',node_report_invalid:'检查该节点心跳上报格式后再试。',invalid_node_report:'检查该节点心跳上报格式后再试。',host_runtime_unreadable:'检查当前宿主运行环境后再试。',configured_python_metadata_unreadable:'检查授权解释器清单文件与权限后再试。',configured_container_manifest_unreadable:'检查容器轻量清单路径、JSON 和字段后再试。'};
+const discoveryFailureLabel=(code?:string)=>discoveryFailureLabels[code||'']||'读取来源未完成';
+const discoveryFailureNext=(code?:string)=>discoveryFailureNextActions[code||'']||'查看原始原因后修复该来源，再只重试此来源。';
 async function retryDiscoveryFailure(failure:ConversionDiscoveryResult['failures'][number],index:number){
  if(!discovery.value||!discoveryFresh.value||reads.busy.discovery)return;
  const before=discovery.value,signature=discoverySignature.value,key='retry:'+discoveryFailureKey(failure,index);
@@ -344,7 +348,8 @@ watch(()=>props.projectId,()=>{
       <el-alert v-if="discoveryFresh&&discovery.failures.length" :title="`有 ${discovery.failures.length} 项读取不完整；其余候选仍可使用，未自动重试。`" type="warning" :closable="false"/>
       <ul v-if="discoveryFresh&&discovery.failures.length" class="environment-discovery-failures">
        <li v-for="(failure,index) in discovery.failures" :key="discoveryFailureKey(failure,index)">
-        <span>{{ discoveryFailureSourceLabel(failure.source) }} · {{ failure.code||'原因未知' }} · {{ failure.message||'未提供详情' }}</span>
+        <span>{{ discoveryFailureSourceLabel(failure.source) }} · <span :title="failure.code||''">{{ discoveryFailureLabel(failure.code) }}</span> · {{ failure.message||'未提供详情' }}</span>
+        <small>下一步：{{ discoveryFailureNext(failure.code) }}（原始代码 <code>{{ failure.code||'未提供' }}</code>）</small>
         <el-button size="small" :loading="reads.busy['retry:'+discoveryFailureKey(failure,index)]" :disabled="reads.busy.discovery" @click="retryDiscoveryFailure(failure,index)">重试此来源</el-button>
         <el-alert v-if="reads.errors['retry:'+discoveryFailureKey(failure,index)]" :title="reads.errors['retry:'+discoveryFailureKey(failure,index)]" type="error" :closable="false"/>
        </li>

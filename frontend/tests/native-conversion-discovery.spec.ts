@@ -95,6 +95,9 @@ test('conversion environment reads unified candidates without save/detect side e
  await expect.poll(()=>query).toEqual({chip:'rk3588'});
  await expect(panel).toContainText('只读发现匹配 3 / 共 3 个环境候选');
  await expect(panel).toContainText('有 1 项读取不完整');
+ await expect(panel).toContainText('单条资源配置无效');
+ await expect(panel).toContainText('下一步：检查该资源的类型、模式、身份字段或隔离损坏记录后再试');
+ await expect(panel.locator('[title="resource_candidate_invalid"]')).toHaveCount(1);
  await expect(panel.getByRole('note')).toContainText('寒武纪（待适配） · 尚未适配转换执行；未进行真实探测或转换');
  await expect(panel).toContainText('读取范围：资源快照已读取 · Agent注册表已读取 · 当前宿主已读取 · 授权解释器清单未配置授权清单 · 容器清单未配置授权清单 · 远程元数据本次未请求');
  await panel.getByRole('textbox',{name:'按目标芯片反查',exact:true}).fill('empty-filter');
