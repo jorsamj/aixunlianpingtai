@@ -32,6 +32,10 @@ test('conversion environment reads unified candidates without save/detect side e
   }
   if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
   if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'},{id:'q',name:'项目 Q'}]});
+  if(path==='/api/v39/deploy/resources/local-rk/detect/start'){
+   await new Promise(resolve=>setTimeout(resolve,300));
+   return route.fulfill({json:{id:'local-rk',name:'本机RKNN',kind:'rockchip',mode:'local',status:'ready',targets:['rockchip'],supported_chips:['rk3588'],supported_precisions:['fp16','int8'],detection:{state:'checking',checked_at:'2026-12-24T06:00:00Z'}}});
+  }
   if(path==='/api/v39/deploy/resources')return route.fulfill({json:{ok:true,items:[{id:'local-rk',name:'本机RKNN',kind:'rockchip',mode:'local',status:'ready',targets:['rockchip'],supported_chips:['rk3588'],supported_precisions:['fp16','int8'],detection:{state:'available'}}]}});
   return route.fulfill({json:{ok:true,items:[]}});
  });
@@ -78,6 +82,12 @@ test('conversion environment reads unified candidates without save/detect side e
  await expect(editor).toBeVisible();
  await editor.getByRole('button',{name:'取消',exact:true}).click();
  await expect(editor).toHaveCount(0);
+ await expect(panel.locator('[data-candidate-id]')).toHaveCount(3);
+ await page.getByRole('button',{name:'检测',exact:true}).first().click();
+ await expect(panel.locator('[data-candidate-id]')).toHaveCount(0);
+ await page.waitForTimeout(350);
+ await expect(panel.locator('[data-candidate-id]')).toHaveCount(0);
+ expect(writes).toEqual(['POST /api/v39/deploy/resources/local-rk/detect/start']);
  const liveToggle=panel.getByRole('checkbox',{name:'同时读取远程服务元数据（显式只读）',exact:true});
  const liveControl=panel.locator('.el-checkbox').filter({hasText:'同时读取远程服务元数据（显式只读）'});
  await expect(liveToggle).not.toBeChecked();
@@ -117,5 +127,5 @@ test('conversion environment reads unified candidates without save/detect side e
  await expect(panel.locator('[data-candidate-id]')).toHaveCount(0);
  await expect(panel).not.toContainText('只读发现匹配 3 / 共 3');
  await expect(panel.getByRole('button',{name:'编辑已登记资源',exact:true})).toHaveCount(0);
- expect(writes).toEqual([]);
+ expect(writes).toEqual(['POST /api/v39/deploy/resources/local-rk/detect/start']);
 });
