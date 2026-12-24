@@ -24,7 +24,7 @@ test('conversion environment reads unified candidates without save/detect side e
   }
   if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
   if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
-  if(path==='/api/v39/deploy/resources')return route.fulfill({json:{ok:true,items:[]}});
+  if(path==='/api/v39/deploy/resources')return route.fulfill({json:{ok:true,items:[{id:'local-rk',name:'本机RKNN',kind:'rockchip',mode:'local',status:'ready',targets:['rockchip'],supported_chips:['rk3588'],supported_precisions:['fp16','int8'],detection:{state:'available'}}]}});
   return route.fulfill({json:{ok:true,items:[]}});
  });
  await page.goto('/app/#/projects/p/conversion-environment');
@@ -41,6 +41,11 @@ test('conversion environment reads unified candidates without save/detect side e
  await expect(panel).toContainText('节点甲');
  await expect(panel).toContainText('有可用证据');
  await expect(panel).toContainText('不登记资源、不触发 SDK 检测、不保存密钥');
+ await panel.getByRole('button',{name:'选用并核验编辑',exact:true}).click();
+ const editor=page.getByRole('dialog',{name:'编辑部署资源',exact:true});
+ await expect(editor).toBeVisible();
+ await editor.getByRole('button',{name:'取消',exact:true}).click();
+ await expect(editor).toHaveCount(0);
  const liveToggle=panel.getByRole('checkbox',{name:'同时读取远程服务元数据（显式只读）',exact:true});
  const liveControl=panel.locator('.el-checkbox').filter({hasText:'同时读取远程服务元数据（显式只读）'});
  await expect(liveToggle).not.toBeChecked();

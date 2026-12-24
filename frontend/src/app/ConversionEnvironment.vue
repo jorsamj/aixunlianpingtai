@@ -175,6 +175,12 @@ function loadDiscovery(){
  };
  void reads.run('discovery',signal=>discoverConversionEnvironments(props.projectId,query,signal),value=>{discovery.value=value});
 }
+function chooseDiscoveredResource(item:ConversionDiscoveryResult['items'][number]){
+ if(!item.selectable||!item.resource_id)return;
+ const row=resources.value.find(candidate=>candidate.id===item.resource_id);
+ if(!row){actionError.value='该候选不在当前已登记的资源配置快照中，请刷新状态后重新读取，未发起保存。';return}
+ startEditing(row);
+}
 watch([discoveryMode,discoveryChip,discoveryPrecision,discoveryLiveRemote],()=>{
  reads.cancel('discovery');
  discovery.value=null;
@@ -220,6 +226,8 @@ watch([discoveryMode,discoveryChip,discoveryPrecision,discoveryLiveRemote],()=>{
         <span>｜{{ discoveryStateLabel(item.state) }}｜SDK {{ item.sdk_version||'未上报' }}</span>
         <small>目标 {{ item.targets.join(' / ')||'未上报' }} · 芯片/精度 {{ item.chip_capabilities.map(cap=>cap.chip+'('+cap.precisions.join('/')+')').join('；')||'未上报' }} · 来源 {{ item.evidence_source }} · 时间 {{ item.observed_at||'未记录' }}</small>
         <small v-if="item.reason">原因：{{ item.reason }}</small>
+        <div v-if="item.selectable&&item.resource_id"><el-button size="small" :disabled="locked||!!reads.errors.resources" @click="chooseDiscoveredResource(item)">选用并核验编辑</el-button></div>
+        <small v-else-if="item.mode==='agent'">节点候选由既有平台调度使用，本页不自动登记或锁定单机。</small>
        </li>
       </ul>
      </template>
