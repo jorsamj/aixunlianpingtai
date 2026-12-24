@@ -42,6 +42,7 @@
 - **Agent候选无编辑入口（`120075e9b`）— LOCALLY_VERIFIED**：Chrome3候选仅1个选用编辑按钮，selectable Agent无resource_id不暴露；1 passed5.2s。未生产改动。
 - **旧版候选ID白名单（`39719b85a`）— VM隔离**：非法ID不再清洗后误编辑其他资源，严格白名单才渲染入口；VM5 passed总。
 - **live远程响应边界验证（`16ef58fe6`）— LOCALLY_VERIFIED**：超64K与错误server身份均拒绝；11 passed0.82s。未生产改动/真实远程。
+- **live远程元数据完整性（`50cf3897e`）— LOCALLY_VERIFIED**：environment缺executable/version/machine拒绝为空身份候选并局部failure；11 passed0.66s。
 
 ## 2026-12-24 接续批次（基于 127ce6369，42.24.614）
 
