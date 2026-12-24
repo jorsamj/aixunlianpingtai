@@ -110,13 +110,13 @@ test('conversion environment shows each Agent node own chips and precision witho
   mode:'agent',targets:['rockchip'],supported_chips:['rk3588','rk3576'],supported_precisions:['fp16','int8'],
   detection:{state:'available'},
   agent_nodes:[
-   {node_id:'node-a',display_name:'节点甲',supported_chips:['rk3588'],supported_precisions:['fp16','int8']},
-   {node_id:'node-b',display_name:'节点乙',supported_chips:['rk3576'],supported_precisions:['fp16']},
+   {node_id:'node-a',display_name:'节点甲',sdk_version:'2.3.2',supported_chips:['rk3588'],supported_precisions:['fp16','int8']},
+   {node_id:'node-b',display_name:'节点乙',sdk_version:'2.3.1',supported_chips:['rk3576'],supported_precisions:['fp16']},
   ],
  });
  const matrixItem=resource('agent-matrix','Agent 逐芯片矩阵',{mode:'agent',targets:['rockchip'],
   supported_chips:['rk3588','rk3576'],supported_precisions:['fp16','int8'],detection:{state:'available'},
-  agent_nodes:[{node_id:'node-matrix',display_name:'矩阵节点',supported_chips:['rk3588','rk3576'],
+ agent_nodes:[{node_id:'node-matrix',display_name:'矩阵节点',sdk_version:'2.3.3',supported_chips:['rk3588','rk3576'],
    supported_precisions:['fp16','int8'],chip_capabilities:{rk3588:{precisions:['fp16']},rk3576:{precisions:['int8']}}}]});
  await serve(page,[item,matrixItem]);
  await page.goto('/app/#/projects/p/conversion-environment');
@@ -129,8 +129,11 @@ test('conversion environment shows each Agent node own chips and precision witho
  await expect(rows.filter({hasText:'节点乙'})).toContainText('支持芯片：rk3576 · 支持精度：fp16');
  await expect(rows.filter({hasText:'节点甲'})).not.toContainText('rk3576');
  await expect(rows.filter({hasText:'节点乙'})).not.toContainText('int8');
+ await expect(rows.filter({hasText:'节点甲'})).toContainText('SDK 版本：2.3.2');
+ await expect(rows.filter({hasText:'节点乙'})).toContainText('SDK 版本：2.3.1');
  await expect(card).toContainText('由平台调度候选节点，不锁定单机');
  const matrixCard=page.locator('.environment-resource').filter({hasText:'Agent 逐芯片矩阵'});
  await expect(matrixCard.locator('.agent-node-row')).toContainText('支持精度：rk3588(fp16)；rk3576(int8)');
  await expect(matrixCard.locator('.agent-node-row')).not.toContainText('支持精度：fp16 / int8');
+ await expect(matrixCard.locator('.agent-node-row')).toContainText('SDK 版本：2.3.3');
 });

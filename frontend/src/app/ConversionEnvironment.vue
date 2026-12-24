@@ -439,7 +439,7 @@ watch(()=>props.projectId,()=>{
        <template v-if="row.agent_nodes?.length"><dt>服务节点 Agent</dt><dd class="agent-node-evidence">
         <span v-for="node in row.agent_nodes" :key="node.node_id||node.display_name" class="agent-node-row">
          <strong>{{ node.display_name||node.node_id||'未命名节点' }}</strong>
-  <small>支持芯片：{{ (node.supported_chips||[]).join(' / ')||'未上报' }}<template v-if="agentNodePrecisionText(node)"> · 支持精度：{{ agentNodePrecisionText(node) }}</template></small>
+  <small>SDK 版本：{{ node.sdk_version||'未上报' }} · 支持芯片：{{ (node.supported_chips||[]).join(' / ')||'未上报' }}<template v-if="agentNodePrecisionText(node)"> · 支持精度：{{ agentNodePrecisionText(node) }}</template></small>
         </span>
         <small>以上按节点展示各自上报能力；由平台调度候选节点，不锁定单机。</small>
        </dd></template>
