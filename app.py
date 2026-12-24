@@ -14969,7 +14969,7 @@ def _read_only_remote_conversion_metadata(row):
     response = requests.get(base + "/api/deploy/discovery",
                             headers={"X-API-Key": str(_v35_secret_store().get(reference) or "")},
                             timeout=(3, 8), allow_redirects=False)
-    if not response.ok:
+    if response.status_code != 200:
         raise ValueError(f"HTTP {response.status_code}")
     content = getattr(response, "content", b"")
     if isinstance(content, (bytes, bytearray)) and len(content) > 65536:

@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
 import json
+import pytest
 
 import app as api
 from platform_core.conversion_resource_detection import resource_configuration_key, environment_fingerprint
@@ -184,3 +185,22 @@ def test_explicit_live_remote_discovery_adds_unverified_metadata_candidate_and_i
     assert any(f['code']=='remote_runtime_unreadable' for f in failed['failures'])
     assert any(item['resource_id']=='remote-live' and item['state']=='available' for item in failed['items'])
     assert not any(item['evidence_source']=='remote_runtime_metadata' for item in failed['items'])
+
+
+def test_remote_live_metadata_requires_exact_200_and_disables_redirects(monkeypatch):
+    calls=[]
+    class Response:
+        ok=True
+        status_code=302
+        content=b'{}'
+        def json(self):return {'ok':True,'read_only':True,'server':'mc-deploy-server',
+                               'environment':{'python_executable':'/redirect/python','python_version':'3.10','machine':'x86_64'}}
+    def fake_get(url,**kwargs):calls.append((url,kwargs));return Response()
+    monkeypatch.setattr(api.requests,'get',fake_get)
+    monkeypatch.setattr(api,'_v35_secret_store',lambda:type('Store',(),{'get':lambda self,ref:'fixture-secret'})())
+    with pytest.raises(ValueError,match='HTTP 302'):
+        api._read_only_remote_conversion_metadata({'base_url':'http://isolated.invalid','secret_ref':'xjalgo:deploy-resource:live'})
+    assert len(calls)==1
+    assert calls[0][0]=='http://isolated.invalid/api/deploy/discovery'
+    assert calls[0][1]['allow_redirects'] is False and calls[0][1]['timeout']==(3,8)
+    assert calls[0][1]['headers']['X-API-Key']=='fixture-secret'
