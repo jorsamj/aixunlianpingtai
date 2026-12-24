@@ -2,6 +2,7 @@
 
 ## 2026-12-24 增量《转换环境全端能力发现与跨页面UIUX整改》批次1
 
+- **收尾UIUX差异（转换发现/节点，LOCALLY_VERIFIED局部）**：转换资源工具栏删除重复“转换资源”P而保留操作组；候选默认显示中文工具链/证据/本地时间（raw title可查）、失败中文标签/下一步、重复动作title；Vue/旧static SDK版本输入加观察值datalist并在项目切换清空；Vue明确区分筛选无匹配/范围无候选/全失败/当前页空；空态清除筛选重置UI条件不改业务资源。目标范围/模式预筛、来源重试保留其它已成功结果、保存前后端可选候选绑定均在原Owner；旧功能入口、字段路径、错误码和普通手工编辑保留。节点ServiceNodeCard新增键盘/点击选择操作节点、aria-current及focus-visible，summary内部按键/点击保持原生不误选；原连接/删除/轮换仍独立按钮明确触发。未独立视觉/真实缩放或旧static真实Chrome全验，不宣称整站保持通过。
 - **发现差异**：新旧资源编辑器把隐藏的远程地址/API Key及非当前厂商本地路径带入保存请求；更新接口跨位置/地址/厂商仍合并旧 secret_ref。现已按运行位置及工具链白名单发字段、切换时清输入key；后端独立拒绝非法组合，只有相同remote身份+留空key才复用secret_ref，否则摘除非活引用且保留历史密钥字节。原保存/检测/历史引用Owner与API字段名/路径/响应结构未改，未删除任何密钥；未证实真实外泄。提交`f39175d25`。
 - **发现差异（B）**：检测启动让读回按钮假loading、全局锁而没有各自错误；统计用runnable而筛选用raw state致unavailable/failed总组不一致、checking无选项，status缺失+detection available会被标签写“检测通过”却“当前未证实”。现已拆分启动/读回/批量loading与aria-busy/错误；统一canonical检测分类，冲突/缺字段→待核验不计通过，未通过总组含工具不可用/请求失败两子筛，新增检测中/待检测/过期/待核验筛选且匹配数/总数保留。原资源保存/检测回执/自动检测写入范围与历史保护未改。提交`11494c7e4`，Chrome新增2 passed，未改ConversionCreate选项/旧版逻辑。
 - **发现差异（B-创建）**：创建转换资源选项仍只凭status，历史ready+expired/checking/failed可选，芯片/精度/目标声明缺失或冲突未阻挡；切换条件也不撤销失效资源。现显式detection必须available且与ready一致，必须有当前target/chip/precision声明证据，原因直接显示并禁用选项；变化时撤销资源并清resolve/confirmed。旧响应无detection envelope和既有resolve/提交合同保留；未修改后端权限或调度安全。提交`939d738e6`，新Chrome1 passed，旧转换选择器回归1 passed；旧版创建页未改/未跑完整。

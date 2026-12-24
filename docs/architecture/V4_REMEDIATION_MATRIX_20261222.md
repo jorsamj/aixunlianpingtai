@@ -3,6 +3,7 @@
 - 分支：`feature/external-algorithm-publishing`；开工 HEAD `0c484f26018bee21e73653710b7ca5986e06c2f4`；当前有效版本 `42.24.614`（保持本轮返修不重复升版）。
 - 状态说明：`IMPLEMENTED` 仅代码落地；`LOCALLY_VERIFIED` 仅当前隔离定向用例；`VISUAL_NOT_VERIFIED` 尚无独立目视签审；`CI_PENDING/CI_PASS` 必须绑定最终完整 SHA；生产、现场、真实硬件均不作为本轮验证。
 - **2026-12-24 #20 AI审核候选互斥（`dce55def4`）— SQLite定向LOCALLY_VERIFIED**：正/负/unannotated/annotated/partial过滤均排除review flags，needs_review优先独立；四类对象API对账3 passed3.42s。Postgres filter源码同步但未实时DB验；默认入口与全站目视/完整分页未验，#20仍PARTIAL不整项关闭。
+- **2026-12-24 #31 服务节点卡片键盘选择首片（`cc12ef2df`,`7baec99f9`）— Chrome定向LOCALLY_VERIFIED**：卡片可focus，Enter/Space/空白点击仅选择既有操作节点并aria-current；内部summary Enter/点击仍展开详情且不误选；独立操作按钮仍需自身激活。native-service-nodes定向1 passed6.7s。完整Tab顺序/真实节点/独立视觉未验，#31仍PARTIAL不整项关闭。
 
 ## 2026-12-24 增量《转换环境全端能力发现与跨页面UIUX整改》批次1
 
