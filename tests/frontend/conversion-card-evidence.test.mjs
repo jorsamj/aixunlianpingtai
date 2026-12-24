@@ -136,4 +136,13 @@ test('legacy read environment action is read-only, keeps partial results and res
  ctx.api=async()=>({...validResponse,query:{...validResponse.query,chip:'different-chip'}});
  await ctx.readConversionDiscovery();
  assert.match(out.html,/只读发现响应身份或计数无效/);assert.doesNotMatch(out.html,/编辑已登记资源/);
+ const agentItem={...validResponse.items[0],candidate_id:'ce_agent',source:'agent',mode:'agent',resource_id:'',node_id:'node-a',display_name:'节点甲',evidence_source:'agent_report'};
+ const agentResponse={...validResponse,matched:1,total:1,items:[agentItem],counts:{...validResponse.counts,available:1},
+  page:{limit:100,offset:0,returned:1,has_more:false},query:validResponse.query};
+ ctx.api=async()=>agentResponse;await ctx.readConversionDiscovery();
+ assert.match(out.html,/基于此候选新增资源/);assert.doesNotMatch(out.html,/编辑已登记资源/);
+ let drafted=null;ctx.openDeployResourceModal=form=>{drafted=form};
+ ctx.openDiscoveryAgentResourceDraft(0);
+ assert.equal(drafted.name,'节点甲 的转换资源');assert.equal(drafted.kind,'rockchip');assert.equal(drafted.mode,'agent');
+ assert.equal(drafted.remark,'');assert.equal(Object.hasOwn(drafted,'node_id'),false);
 });
