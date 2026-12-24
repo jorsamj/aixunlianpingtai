@@ -149,7 +149,9 @@ function chipIdentityCandidates(){
 function matchingAgentNodes(row:DeployResource){
   if(row.mode!=='agent'||!chipId.value||!Array.isArray(row.agent_nodes))return [];
   const candidates=chipIdentityCandidates();
-  return row.agent_nodes.filter(node=>(node.supported_chips||[]).map(String).some(chip=>candidates.includes(chip)));
+  const selectedPrecision=String(precision.value||'').toLowerCase();
+  return row.agent_nodes.filter(node=>(node.supported_chips||[]).map(String).some(chip=>candidates.includes(chip))
+    &&(!selectedPrecision||(node.supported_precisions||[]).map(value=>String(value).toLowerCase()).includes(selectedPrecision)));
 }
 function agentCandidateText(row:DeployResource){
   if(row.mode!=='agent'||!chipId.value||!Array.isArray(row.agent_nodes)||!row.agent_nodes.length)return '';
@@ -182,7 +184,7 @@ function resourceBlockReason(row:DeployResource){
     if(!chips.length)return '工具链未声明目标芯片，请核验后再选择';
     if(row.mode==='agent'){
       if(!Array.isArray(row.agent_nodes)||!row.agent_nodes.length)return '未提供节点级芯片候选证据，待核验';
-      if(!matchingAgentNodes(row).length)return '没有已授权在线节点声明支持目标芯片';
+      if(!matchingAgentNodes(row).length)return precision.value?'没有已授权在线节点同时声明支持目标芯片与精度':'没有已授权在线节点声明支持目标芯片';
     }
   }
   if(requiresSilicon.value&&precision.value){

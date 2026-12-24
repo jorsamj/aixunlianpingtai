@@ -27,8 +27,8 @@ test('conversion create disables resources with stale/conflicting/chip/precision
   resource('fp16-only','仅FP16',{supported_precisions:['fp16']}),
   {id:'agent-pool',name:'Agent候选池',kind:'rockchip',mode:'agent',version:'v1',targets:['rockchip'],
    supported_chips:['rk3588','rk3576'],supported_precisions:['fp16','int8'],status:'ready',detection:{state:'available'},
-   agent_nodes:[{node_id:'node-a',display_name:'仅RK3588节点',supported_chips:['rk3588'],supported_precisions:['fp16','int8']},
-    {node_id:'node-b',display_name:'仅RK3576节点',supported_chips:['rk3576'],supported_precisions:['fp16']}]},
+   agent_nodes:[{node_id:'node-a',display_name:'仅RK3588节点',supported_chips:['rk3588'],supported_precisions:['fp16']},
+    {node_id:'node-b',display_name:'仅RK3576节点',supported_chips:['rk3576'],supported_precisions:['int8']}]},
   {id:'agent-conflict',name:'节点与汇总冲突',kind:'rockchip',mode:'agent',version:'v1',targets:['rockchip'],
    supported_chips:['rk3588'],supported_precisions:['fp16'],status:'ready',detection:{state:'available'},
    agent_nodes:[{node_id:'node-b',display_name:'不支持RK3588节点',supported_chips:['rk3576'],supported_precisions:['fp16']}]},
@@ -97,5 +97,6 @@ test('conversion create disables resources with stale/conflicting/chip/precision
  await expect(dialog.getByText('配置通过',{exact:true})).toHaveCount(0);
  await trigger('转换资源').click();
  await expect(options('转换资源').getByRole('option',{name:/仅FP16.*工具链未声明支持目标精度/})).toBeDisabled();
+ await expect(options('转换资源').getByRole('option',{name:/Agent候选池.*没有已授权在线节点同时声明支持目标芯片与精度/})).toBeDisabled();
  await expect(options('转换资源').getByRole('option',{name:/正常证据/})).toBeEnabled();
 });
