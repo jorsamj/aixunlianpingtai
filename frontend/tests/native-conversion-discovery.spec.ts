@@ -1,0 +1,43 @@
+import {expect,test,type Page} from '@playwright/test';
+import {resolve} from 'node:path';
+
+test('conversion environment reads unified candidates without save/detect side effects',async({page})=>{
+ const writes:string[]=[];let query:any=null;
+ await page.route('**/app/**',route=>{
+  const name=new URL(route.request().url()).pathname.slice('/app/'.length)||'index.html';
+  return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'});
+ });
+ await page.route('**/api/**',route=>{
+  const request=route.request(),path=new URL(request.url()).pathname;
+  if(request.method()!=='GET'&&!path.includes('/conversion-environment/discover'))writes.push(request.method()+' '+path);
+  if(path.startsWith('/api/v66/projects/p/conversion-environment/discover')){
+   query=request.postDataJSON();
+   return route.fulfill({json:{ok:true,project_id:'p',read_only:true,observed_at:'2026-12-24T05:00:00Z',total:3,matched:3,
+    counts:{available:1,unavailable:1},failures:[{source:'resources',resource_id:'broken',code:'resource_candidate_invalid',message:'快照记录无效'}],
+    items:[
+     {candidate_id:'ce_local',source:'local',mode:'local',kind:'rockchip',resource_id:'local-rk',node_id:'',environment_id:'/venv/python',display_name:'本机RKNN',sdk_version:'2.3.2',targets:['rockchip'],chip_capabilities:[{chip:'rk3588',precisions:['fp16','int8'],evidence_source:'sdk_probe'}],state:'available',reason_code:'',reason:'已有证据',observed_at:'2026-12-24T04:50:00Z',expires_at:'2026-12-31T04:50:00Z',evidence_source:'local_cached_observation',selectable:true},
+     {candidate_id:'ce_node',source:'agent',mode:'agent',kind:'rockchip',resource_id:'',node_id:'node-a',environment_id:'node-a',display_name:'节点甲',sdk_version:'2.3.2',targets:['rockchip'],chip_capabilities:[{chip:'rk3588',precisions:['fp16'],evidence_source:'agent_report'}],state:'available',reason_code:'',reason:'节点上报',observed_at:'2026-12-24T04:55:00Z',expires_at:'',evidence_source:'agent_report',selectable:true},
+     {candidate_id:'ce_remote',source:'remote',mode:'remote',kind:'rockchip',resource_id:'remote-rk',node_id:'',environment_id:'remote-rk',display_name:'远程不可用',sdk_version:'',targets:[],chip_capabilities:[],state:'unavailable',reason_code:'remote_unavailable',reason:'远程服务不可用：HTTP 502',observed_at:'',expires_at:'',evidence_source:'remote_health',selectable:false},
+    ]}});
+  }
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+  if(path==='/api/v39/deploy/resources')return route.fulfill({json:{ok:true,items:[]}});
+  return route.fulfill({json:{ok:true,items:[]}});
+ });
+ await page.goto('/app/#/projects/p/conversion-environment');
+ const panel=page.getByLabel('转换环境只读发现');
+ await expect(panel).toBeVisible();
+ await expect(page.locator('#workspace-page-actions .el-button')).toHaveCount(0);
+ await panel.getByRole('textbox',{name:'按目标芯片反查',exact:true}).fill('rk3588');
+ await panel.getByRole('button',{name:'读取环境信息',exact:true}).click();
+ await expect.poll(()=>query).toEqual({chip:'rk3588'});
+ await expect(panel).toContainText('只读发现匹配 3 / 共 3 个环境候选');
+ await expect(panel).toContainText('有 1 项读取不完整');
+ await expect(panel.locator('[data-candidate-id]')).toHaveCount(3);
+ await expect(panel).toContainText('本机RKNN');
+ await expect(panel).toContainText('节点甲');
+ await expect(panel).toContainText('有可用证据');
+ await expect(panel).toContainText('不登记资源、不触发 SDK 检测、不保存密钥');
+ expect(writes).toEqual([]);
+});

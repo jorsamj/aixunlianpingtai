@@ -4,6 +4,8 @@ import {useRouter} from 'vue-router';
 import {loadConversionResources,newConversionRequestId} from '../api/conversion-jobs';
 import {detectLocalResources,readResourceCheck,saveResourceConfiguration,startResourceCheck} from '../api/conversion-environment';
 import type {ResourceSavePayload} from '../api/conversion-environment';
+import {discoverConversionEnvironments} from '../api/conversion-environment-discovery';
+import type {ConversionDiscoveryQuery,ConversionDiscoveryResult} from '../api/conversion-environment-discovery';
 import {useReadScope} from '../composables/useReadScope';
 import type {CatalogOperation,PendingSlot,PreviewContext} from '../types/catalog';
 import type {DeployResource} from '../types/conversion-job';
@@ -27,6 +29,10 @@ const selected=shallowRef<DeployResource|null>(null);
 const saving=ref(false);
 const startingId=ref(''),readingId=ref(''),localChecking=ref(false);
 const checkErrors=reactive<Record<string,string>>({});
+const discovery=shallowRef<ConversionDiscoveryResult|null>(null);
+const discoveryMode=ref(''),discoveryChip=ref(''),discoveryPrecision=ref('');
+const discoveryStateLabels:Record<string,string>={available:'有可用证据',checking:'检测中',not_checked:'待检测/未上报',expired:'证据已过期',unavailable:'不可用'};
+const discoveryStateLabel=(state:string)=>discoveryStateLabels[state]||'待核验';
 const notice=ref('');
 const actionError=ref('');
 const kinds:Record<string,string>={sophon:'算能 TPU-MLIR',ascend:'华为 CANN / ATC',rockchip:'瑞芯微 RKNN-Toolkit2',
@@ -159,6 +165,14 @@ async function detectLocal(){
   }finally{localChecking.value=false}
 }
 const checkErrorFor=(row:DeployResource)=>checkErrors[`start:${row.id}`]||checkErrors[`read:${row.id}`]||'';
+function loadDiscovery(){
+ const mode=discoveryMode.value as ConversionDiscoveryQuery['mode'];
+ const query:ConversionDiscoveryQuery={
+  ...(mode?{mode}:{}),...(discoveryChip.value.trim()?{chip:discoveryChip.value.trim()}:{}),
+  ...(discoveryPrecision.value?{precision:discoveryPrecision.value}:{}),
+ };
+ void reads.run('discovery',signal=>discoverConversionEnvironments(props.projectId,query,signal),value=>{discovery.value=value});
+}
 </script>
 
 <template>
@@ -176,6 +190,33 @@ const checkErrorFor=(row:DeployResource)=>checkErrors[`start:${row.id}`]||checkE
     <el-alert v-if="actionError&&!editing" :title="actionError" type="error" :closable="false"/>
     <el-alert v-if="checkErrors['local-batch']" :title="checkErrors['local-batch']" type="error" :closable="false"/>
     <el-alert v-if="notice" :title="notice" type="info" :closable="false"/>
+    <div class="environment-discovery" aria-label="转换环境只读发现">
+     <p class="environment-note"><strong>读取环境信息</strong>：只读列出候选与已有证据，不登记资源、不触发 SDK 检测、不保存密钥。</p>
+     <div class="environment-discovery-query">
+      <el-select v-model="discoveryMode" aria-label="按运行位置发现" placeholder="全部运行位置" clearable>
+       <el-option label="全部运行位置" value=""/><el-option label="本机" value="local"/><el-option label="远程转换服务器" value="remote"/><el-option label="服务节点 Agent" value="agent"/>
+      </el-select>
+      <el-input v-model="discoveryChip" aria-label="按目标芯片反查" placeholder="按目标芯片反查，如 rk3588" clearable/>
+      <el-select v-model="discoveryPrecision" aria-label="按目标精度反查" placeholder="全部精度" clearable>
+       <el-option label="全部精度" value=""/><el-option label="FP16" value="fp16"/><el-option label="INT8" value="int8"/><el-option label="FP32" value="fp32"/>
+      </el-select>
+      <el-button :loading="reads.busy.discovery" :aria-busy="reads.busy.discovery" @click="loadDiscovery">读取环境信息</el-button>
+     </div>
+     <el-alert v-if="reads.errors.discovery" :title="reads.errors.discovery" type="error" :closable="false"/>
+     <template v-if="discovery">
+      <p role="status">只读发现匹配 {{ discovery.matched }} / 共 {{ discovery.total }} 个环境候选，读取时间 {{ discovery.observed_at }}</p>
+      <el-alert v-if="discovery.failures.length" :title="`有 ${discovery.failures.length} 项读取不完整；其余候选仍可使用，未自动重试。`" type="warning" :closable="false"/>
+      <el-empty v-if="!discovery.items.length" description="当前查询没有匹配环境；读取失败、无候选和未匹配分别处理"/>
+      <ul v-else class="environment-discovery-list">
+       <li v-for="item in discovery.items" :key="item.candidate_id" :data-candidate-id="item.candidate_id">
+        <strong>{{ item.display_name }}</strong> · {{ modes[item.mode]||item.mode }} · {{ item.kind }}
+        <span>｜{{ discoveryStateLabel(item.state) }}｜SDK {{ item.sdk_version||'未上报' }}</span>
+        <small>目标 {{ item.targets.join(' / ')||'未上报' }} · 芯片/精度 {{ item.chip_capabilities.map(cap=>cap.chip+'('+cap.precisions.join('/')+')').join('；')||'未上报' }} · 来源 {{ item.evidence_source }} · 时间 {{ item.observed_at||'未记录' }}</small>
+        <small v-if="item.reason">原因：{{ item.reason }}</small>
+       </li>
+      </ul>
+     </template>
+    </div>
     <dl v-if="resources.length" class="environment-summary" aria-label="转换资源概览">
      <div><dt>资源</dt><dd>{{ summary.total }}</dd></div>
      <div><dt>检测通过</dt><dd>{{ summary.available }}</dd></div>
@@ -261,6 +302,9 @@ const checkErrorFor=(row:DeployResource)=>checkErrors[`start:${row.id}`]||checkE
 .environment-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;margin:12px 0}
 .environment-stale{margin:0 0 10px;color:var(--ui-danger);font-size:12px;line-height:1.6}
 .environment-check-error{margin:8px 0 0;color:var(--el-color-danger);font-size:12px;line-height:1.6;overflow-wrap:anywhere}
+.environment-discovery{display:grid;gap:8px;padding:12px;border:1px solid var(--el-border-color-lighter);border-radius:8px;background:var(--el-fill-color-lighter)}
+.environment-discovery-query{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.environment-discovery-query .el-select{width:190px}.environment-discovery-query .el-input{width:230px}
+.environment-discovery-list{list-style:none;margin:0;padding:0;display:grid;gap:8px}.environment-discovery-list li{display:grid;gap:3px;padding:10px;background:var(--el-bg-color);border:1px solid var(--el-border-color-lighter);border-radius:6px;overflow-wrap:anywhere}.environment-discovery-list small{color:var(--el-text-color-secondary);line-height:1.5}
 .environment-summary>div{padding:10px 12px;background:var(--el-bg-color);border:1px solid var(--el-border-color);border-radius:8px}
 .environment-summary dt{font-size:12px;color:var(--el-text-color-secondary)}
 .environment-summary dd{margin:4px 0 0;font-size:20px;font-weight:650;font-variant-numeric:tabular-nums}
