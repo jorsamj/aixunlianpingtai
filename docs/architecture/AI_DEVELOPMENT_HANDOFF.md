@@ -2,6 +2,7 @@
 
 ## 2026-12-24 · 增量授权《转换环境全端能力发现与跨页面UIUX整改》批次1（42.24.614）
 
+- **第128轮后增量·Agent检测版本聚合不残留（`b4dd28463`，unit/API定向）**：app `_detect_agent_deploy_resource`原ready不更新顶层version、missing不清旧version，导致重检后可能保留旧SDK版本；现只有新鲜授权完整证据节点参与，唯一版本才写顶层，多节点不同版本不挑一个高层冒充，每节点输出sdk_version，无可用节点移除旧version并清空矩阵。测试旧资源v2.3.2→节点v2.3.3得新顶层、混合v2.3.3/v2.3.4顶层无version且每节点可读、节点空时missing/清；相关3用例passed0.12s，py_compile。未真实节点跨版本/调度选节点验证。
 - **第128轮后增量·Round139组合回归**：backend error_contract+discovery+portable_contract+deploy_secrets+dynamic_catalog+rknn_runtime **117 passed9.72s**；Chrome conversion discovery/create evidence/env detection/resource editor/service nodes + legacy retry DOM + material library tabs **11 passed37.3s**（`artifacts/test-runs/post128-round139-combined`）；旧static VM **4 passed** + nodecheck。仅定向隔离，不是完整套件/GitHub CI/真实硬件/生产；保护文件/版本/树状态另按最终命令核对。
 - **第128轮后增量·Agent RKNN探针自己的时效时间（`a7e2c730e`，unit定向）**：注意真实`probe_rknn_toolkit`原来不返回checked_at，discovery/app detector只能回退持续更新的last_heartbeat_at；心跳会让启动时旧SDK探测被永远视为新鲜。现仅probe结果构造写UTC `checked_at=datetime.now(timezone.utc).isoformat()`（成功/失败早退均带该字段，available=false仍不可用），不改heartbeat/调度/Node安全核心。TDD先红（现有成功探针无checked_at）；修复后rknn probe 4 passed、连同node entrypoint rknn **15 passed0.35s**。原有app/v66显式过期用checked_at反例保持；未真实Agent进程重启后TTL/时钟偏差验证。
 - **Agent TTL续期边界复核（Round134，只读确认）**：`node_agent.py`主循环只构造一次`runtime_probe`并在每次heartbeat重发同一对象；未修改安全核心前这是fail-closed：7天后旧SDK能力自动过期但不会因持续心跳续期，直到节点重启/重新取得探针。若需自动周期重探须另评估Node Agent loop与SDK子进程频率/资源预算，不假装已续期。该事实写入handoff，无新生产代码。
