@@ -17,7 +17,8 @@
 - **V4 #28 AI 创建切步与待核验 — LOCALLY_VERIFIED / VISUAL_NOT_VERIFIED**：提交 `fce54d387`。根因 `previousStep`未取消在途 summary校验，返回步骤后迟到冻结回执仍自动step3；现先`reads.cancel('summary')`丢弃旧异步、保留待核验journal与选择/配置/预览，返回后通过“核对原冻结”显式恢复再创建。真实Chrome `native-ai-create.spec.ts` **1 passed7.2s**（held `/annotation-selections` edited回执→上一步→释放仍待核验/confirm0→核对→创建1次），相邻 `native-ai-frozen-recovery.spec.ts` **3 passed10.4s**；证据 `next127-aicreate-green4`/`next127-aicreate-frozen2`，改前失败trace `next127-aicreate-red2`。未独立目视/窄屏。
 - **V4 #30 标签管理错误/回执反馈 — 子项LOCALLY_VERIFIED / VISUAL_NOT_VERIFIED**：提交 `a0b6ada71`。根因保存前预置unknown、正常慢写隐藏保存按钮并显示“保存结果待核对”，写后读回失败还会误按明确4xx清unknown。现明确writeLabel 4xx才复位并字段错误；网络/5xx/写后回读失败保留unknown与“核对保存结果”，正常等待只显示真实loading，读回确认后恢复。Chrome `label-management.spec.ts`具名原目录CRUD/长名称/引用拒绝+新慢写/失联核对 **2 passed11.2s**，证据 `next127-label-green3`、`next127-label-regression`，改前失败trace `next127-label-red`。既有长名称/引用/停用/统一审计证据保留，未全量重跑/独立目视。
 - **V4 #31 服务节点 — 既有本地证据复核（无代码改动）/ 未完整验收**：重跑 `native-service-nodes.spec.ts`+`service-nodes.spec.ts` **6 passed12.1s**（`next127-nodes-evidence`）；覆盖心跳在线/离线/从未心跳、任务与Worker分离、三类能力分组、显式“未提供独立调度准入证据”、GPU上报/占用、删除取消零写入并焦点恢复、失败保留stale、无离线CSS不挂载Vue。尚缺键盘Enter/Space与行内独立操作专项、真实节点/硬件未验，不报整项关闭。
-- **其余V4体验/全站验收 — NOT_VERIFIED/部分旧记录仍开**：#20-21全链、#31-35、U1-U7未覆盖、B/C/D/E与41独立签审未在本批次全部完成；#27/#28/#29/#30仅本地定向/未独立视觉、#29真实worker未重跑、#30全标签套件未重跑，不继承旧局部亮点为全站通过。
+- **V4 #32～#35 母模型/环境/目录 — 既有本地证据复核（无代码改动）/ 未完整验收**：重跑 `native-training-environments.spec.ts`+`catalog-preview.spec.ts` **14 passed40.1s**（`next127-environment-catalog-evidence`）；覆盖不确定安装跨刷新阻塞不重POST、取消原安装身份、真实探测目录/无能力原因、母模型详情权重/公共资格分离、SHA完整可读单行确认、安全校验确认四要素及取消/Esc零verify回焦、读快照失败stale恢复、厂商整行键盘切芯片而行内按钮独立、失败重试/导航abort、后端标签不冒充SDK就绪、teleported控件主题/焦点/Esc。尚缺真实硬件和部分行内键盘/独立视觉，不报整项关闭。
+- **其余V4体验/全站验收 — NOT_VERIFIED/部分旧记录仍开**：#20-21全链、#31-35剩余、U1-U7未覆盖、B/C/D/E与41独立签审未在本批次全部完成；#27/#28/#29/#30仅本地定向/未独立视觉、#29真实worker未重跑、#30全标签套件未重跑，#31-35本轮仅重跑既有回归，不继承旧局部亮点为全站通过。
 
 ## P1-13（部分）：存储导入确认绑定权威扫描范围（2026-12-24，42.24.614）
 
