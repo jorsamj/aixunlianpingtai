@@ -255,6 +255,7 @@ def test_explicit_live_remote_discovery_adds_unverified_metadata_candidate_and_i
                                             remote_metadata_provider=lambda raw:metadata)
     live=[item for item in result['items'] if item['evidence_source']=='remote_runtime_metadata']
     assert len(live)==1 and live[0]['state']=='not_checked' and live[0]['selectable'] is False
+    assert result['scope']['live_remote']=='read'
     assert live[0]['targets']==[] and live[0]['chip_capabilities']==[] and live[0]['sdk_version']==''
     assert live[0]['environment_id'].startswith('remote_python_') and '/remote' not in live[0]['environment_id']
     assert '/remote/venv/python' not in json.dumps(result)
@@ -264,11 +265,13 @@ def test_explicit_live_remote_discovery_adds_unverified_metadata_candidate_and_i
     failed=discover_conversion_environments('p',query,resources_file=file,node_rows=[],
                                             remote_metadata_provider=lambda raw: (_ for _ in ()).throw(RuntimeError('timeout')))
     assert any(f['code']=='remote_runtime_unreadable' for f in failed['failures'])
+    assert failed['scope']['live_remote']=='unavailable'
     assert any(item['resource_id']=='remote-live' and item['state']=='available' for item in failed['items'])
     assert not any(item['evidence_source']=='remote_runtime_metadata' for item in failed['items'])
     incomplete=discover_conversion_environments('p',query,resources_file=file,node_rows=[],
                                                 remote_metadata_provider=lambda raw:{'ok':True,'read_only':True,'server':'mc-deploy-server','environment':{}})
     assert any(f['code']=='remote_runtime_unreadable' and '不完整' in f['message'] for f in incomplete['failures'])
+    assert incomplete['scope']['live_remote']=='unavailable'
     assert not any(item['evidence_source']=='remote_runtime_metadata' for item in incomplete['items'])
     untrusted={**metadata,'environment':{**metadata['environment'],'packages':{
         'rknn-toolkit2':'2.3.2','unapproved-secret':'remote-injected-value','ultralytics':{'nested':'must-not-leak'}}}}

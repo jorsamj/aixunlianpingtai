@@ -564,6 +564,7 @@ def discover_conversion_environments(
     candidates: list[dict[str, Any]] = []
     snapshot_state = "read"
     live_attempted = False
+    live_failed = False
     containers_failed = False
     host_failed = False
     configured_python_failed = False
@@ -606,6 +607,7 @@ def discover_conversion_environments(
                     if _matches(live, query):
                         candidates.append(live)
                 except Exception as error:
+                    live_failed = True
                     failures.append({"source": "remote_runtime", "resource_id": str(row.get("id") or ""),
                                      "code": "remote_runtime_unreadable", "message": str(error)[:200]})
         except Exception as error:
@@ -660,7 +662,7 @@ def discover_conversion_environments(
             "local_runtime": (("unavailable" if host_failed else "read") if local_requested else "not_requested"),
             "configured_python": (("unavailable" if configured_python_failed else "read") if configured else "not_configured") if local_requested else "not_requested",
             "configured_containers": (("unavailable" if containers_failed else "read") if configured_containers else "not_configured") if local_requested else "not_requested",
-            "live_remote": ("read" if live_attempted else "no_target") if query.live_remote and (not query.source or query.source == "remote_runtime") else "not_requested",
+            "live_remote": (("unavailable" if live_failed else "read") if live_attempted else "no_target") if query.live_remote and (not query.source or query.source == "remote_runtime") else "not_requested",
         },
         "counts": {state: sum(1 for item in page_items if item["state"] == state)
                    for state in ("available", "checking", "not_checked", "expired", "unavailable")},
