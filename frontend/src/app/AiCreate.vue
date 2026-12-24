@@ -285,6 +285,10 @@ const footerScopeText=computed(()=>{
 });
 function previousStep(){
   if(step.value<=1||submitting.value||recovering.value||pending.value||journalProblem.value)return;
+  // Going back must not let the abandoned "next" read apply a stale receipt
+  // over the page the operator is now viewing. Any saved selection journal
+  // remains available for explicit verification or discard.
+  reads.cancel('summary');
   confirmed.value=undefined;finalReceipt.value=undefined;scopeCount.value=undefined;stateCounts.value=undefined;
   reads.errors.summary='';
   context.actions.step(Math.max(1,step.value-1));
