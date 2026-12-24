@@ -141,8 +141,9 @@ test('legacy read environment action is read-only, keeps partial results and res
   page:{limit:100,offset:0,returned:1,has_more:false},query:validResponse.query};
  ctx.api=async()=>agentResponse;await ctx.readConversionDiscovery();
  assert.match(out.html,/基于此候选新增资源/);assert.doesNotMatch(out.html,/编辑已登记资源/);
- let drafted=null;ctx.openDeployResourceModal=form=>{drafted=form};
+ let drafted=null,draftCandidate='';ctx.openDeployResourceModal=(form,candidate)=>{drafted=form;draftCandidate=candidate};
  ctx.openDiscoveryAgentResourceDraft(0);
  assert.equal(drafted.name,'节点甲 的转换资源');assert.equal(drafted.kind,'rockchip');assert.equal(drafted.mode,'agent');
  assert.equal(drafted.remark,'');assert.equal(Object.hasOwn(drafted,'node_id'),false);
+ assert.equal(draftCandidate,'ce_agent');
 });
