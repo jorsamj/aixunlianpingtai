@@ -57,6 +57,11 @@ def _capability(chip: str, precisions: list[str], evidence_source: str) -> dict[
             "evidence_source": evidence_source}
 
 
+def _environment_ref(prefix: str, *parts: Any) -> str:
+    raw = "\0".join(str(part or "") for part in parts)
+    return prefix + hashlib.sha256(raw.encode()).hexdigest()[:16]
+
+
 def _resource_state(row: dict[str, Any], now: datetime) -> tuple[str, str, str]:
     checked = _iso(row.get("last_checked_at") or (row.get("detection") or {}).get("checked_at"))
     age = _age_seconds(checked, now)
@@ -117,7 +122,9 @@ def _from_resource(row: dict[str, Any], now: datetime) -> dict[str, Any]:
         "kind": kind,
         "resource_id": resource_id,
         "node_id": "",
-        "environment_id": str(row.get("python_path") or row.get("tool_root") or resource_id),
+        "environment_id": _environment_ref("resource_env_", mode, kind, resource_id,
+                                           row.get("python_path"), row.get("ultralytics_python"),
+                                           row.get("paddledet_dir"), row.get("tool_root"), row.get("atc_path"), row.get("env_script")),
         "display_name": str(row.get("name") or resource_id),
         "sdk_version": _iso(row.get("version")),
         "targets": list(row.get("targets") or []),
@@ -166,7 +173,7 @@ def _agent_candidates(nodes: list[dict[str, Any]], now: datetime) -> tuple[list[
             items.append({
                 "candidate_id": _candidate_id("agent", identity), "source": "agent", "mode": "agent",
                 "kind": "rockchip", "resource_id": "", "node_id": node_id,
-                "environment_id": _iso(runtime.get("environment_id") or runtime.get("python_path") or node_id),
+                "environment_id": _environment_ref("agent_env_", node_id, runtime.get("environment_id"), runtime.get("python_path"), "rockchip"),
                 "display_name": str(node.get("display_name") or node_id),
                 "sdk_version": _iso(rknn.get("version")), "targets": ["rockchip"] if supported else [],
                 "chip_capabilities": chips, "state": state, "reason_code": code, "reason": reason,
@@ -178,7 +185,7 @@ def _agent_candidates(nodes: list[dict[str, Any]], now: datetime) -> tuple[list[
                 items.append({
                     "candidate_id": _candidate_id("agent", identity_onnx), "source": "agent", "mode": "agent",
                     "kind": "onnx", "resource_id": "", "node_id": node_id,
-                    "environment_id": _iso(runtime.get("environment_id") or runtime.get("python_path") or node_id),
+                    "environment_id": _environment_ref("agent_env_", node_id, runtime.get("environment_id"), runtime.get("python_path"), "onnx"),
                     "display_name": str(node.get("display_name") or node_id), "sdk_version": "",
                     "targets": ["onnx"], "chip_capabilities": [], "state": "available",
                     "reason_code": "", "reason": "节点已获授权 conversion，可按既有 ONNX 能力执行",
@@ -204,7 +211,7 @@ def _current_host_candidate(now: datetime) -> dict[str, Any]:
     return {
         "candidate_id": _candidate_id("local_runtime", identity),
         "source": "local", "mode": "local", "kind": "python", "resource_id": "", "node_id": "",
-        "environment_id": interpreter,
+        "environment_id": _environment_ref("local_python_", interpreter, version, platform.machine()),
         "display_name": f"当前平台 Python {version} · {platform.machine()}",
         "sdk_version": "", "targets": [], "chip_capabilities": [], "state": "not_checked",
         "reason_code": "explicit_detection_required",
@@ -274,7 +281,8 @@ def _remote_runtime_candidate(row: dict[str, Any], metadata: dict[str, Any], now
     identity = {"remote_runtime": resource_id, "python": interpreter, "version": version, "machine": machine}
     return {
         "candidate_id": _candidate_id("remote_runtime", identity), "source": "remote", "mode": "remote",
-        "kind": "python", "resource_id": resource_id, "node_id": "", "environment_id": interpreter,
+        "kind": "python", "resource_id": resource_id, "node_id": "",
+        "environment_id": _environment_ref("remote_python_", resource_id, interpreter, version, machine),
         "display_name": f"远程服务 Python {version} · {machine}",
         "sdk_version": "", "targets": [], "chip_capabilities": [], "state": "not_checked",
         "reason_code": "explicit_detection_required",

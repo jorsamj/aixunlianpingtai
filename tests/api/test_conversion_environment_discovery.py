@@ -80,8 +80,12 @@ def test_discovery_is_read_only_and_maps_sources_without_leaking_legacy_keys(cli
 
 def test_discovery_environment_and_chip_queries_share_same_capability_matrix(client,monkeypatch,tmp_path):
     _setup_resources(tmp_path,monkeypatch)
+    agent=client.post('/api/v66/projects/p/conversion-environment/discover',
+                      json={'mode':'agent','node_id':'node-a'})
+    environment_ref=agent.json()['items'][0]['environment_id']
+    assert environment_ref.startswith('agent_env_') and 'node-a' not in environment_ref
     env=client.post('/api/v66/projects/p/conversion-environment/discover',
-                    json={'mode':'agent','environment_id':'node-a'})
+                    json={'mode':'agent','environment_id':environment_ref})
     assert env.status_code==200
     env_items=env.json()['items']
     assert [item['node_id'] for item in env_items]==['node-a']
@@ -177,7 +181,8 @@ def test_explicit_live_remote_discovery_adds_unverified_metadata_candidate_and_i
     live=[item for item in result['items'] if item['evidence_source']=='remote_runtime_metadata']
     assert len(live)==1 and live[0]['state']=='not_checked' and live[0]['selectable'] is False
     assert live[0]['targets']==[] and live[0]['chip_capabilities']==[] and live[0]['sdk_version']==''
-    assert live[0]['environment_id']=='/remote/venv/python'
+    assert live[0]['environment_id'].startswith('remote_python_') and '/remote' not in live[0]['environment_id']
+    assert '/remote/venv/python' not in json.dumps(result)
     assert 'secret_ref' not in json.dumps(result) and 'xjalgo:deploy-resource' not in json.dumps(result)
     cached=[item for item in result['items'] if item['evidence_source']=='registered_remote_response']
     assert len(cached)==1 and cached[0]['state']=='available'
@@ -244,7 +249,7 @@ def test_v66_live_remote_route_wires_provider_and_default_issues_no_network_requ
     body=live.json()
     meta=[item for item in body['items'] if item['evidence_source']=='remote_runtime_metadata']
     assert len(meta)==1 and meta[0]['state']=='not_checked' and meta[0]['selectable'] is False
-    assert meta[0]['environment_id']=='/remote/isolated/python'
+    assert meta[0]['environment_id'].startswith('remote_python_') and '/remote' not in meta[0]['environment_id']
     assert 'fixture-remote-key' not in live.text and 'xjalgo:deploy-resource:remote-old' not in live.text
 
 
