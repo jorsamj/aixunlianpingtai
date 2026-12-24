@@ -6,6 +6,7 @@
 - **发现差异（B）**：检测启动让读回按钮假loading、全局锁而没有各自错误；统计用runnable而筛选用raw state致unavailable/failed总组不一致、checking无选项，status缺失+detection available会被标签写“检测通过”却“当前未证实”。现已拆分启动/读回/批量loading与aria-busy/错误；统一canonical检测分类，冲突/缺字段→待核验不计通过，未通过总组含工具不可用/请求失败两子筛，新增检测中/待检测/过期/待核验筛选且匹配数/总数保留。原资源保存/检测回执/自动检测写入范围与历史保护未改。提交`11494c7e4`，Chrome新增2 passed，未改ConversionCreate选项/旧版逻辑。
 - **发现差异（B-创建）**：创建转换资源选项仍只凭status，历史ready+expired/checking/failed可选，芯片/精度/目标声明缺失或冲突未阻挡；切换条件也不撤销失效资源。现显式detection必须available且与ready一致，必须有当前target/chip/precision声明证据，原因直接显示并禁用选项；变化时撤销资源并清resolve/confirmed。旧响应无detection envelope和既有resolve/提交合同保留；未修改后端权限或调度安全。提交`939d738e6`，新Chrome1 passed，旧转换选择器回归1 passed；旧版创建页未改/未跑完整。
 - **发现差异（C）**：七页业务操作被共享 WorkspacePageActions Teleport 到全局顶栏，业务按钮与全局栏混放且整页定位测试不能识别。现七处移除该挂载，原按钮/事件/权限/禁用/路由回到各自操作区域（转换资源工具栏、存储源header、视觉模型panel、AI任务form、清洗header、评测历史bar、母模型资产tab header），其余分区不显示对应按钮；App.vue宿主与共享组件本体保留，不改菜单/页面职责/全局操作。提交`b09fd1112`，七页8定向Chrome通过；未做完整七页全量套件/独立视觉/窄屏。
+- **发现差异（A路径指纹）**：`environment_fingerprint`原只监视python_path/tool_root/env_script，实际用户配置的ultralytics_python/paddledet_dir/paddle2onnx_path/trtexec_path/atc_path文件变化不影响周六有效快照，旧观测可继续available。现8个本机配置路径均参与文件和configuration key哈希，文件内容/状态变化即使未改资源记录也expired/local_environment_changed；只改显示名/备注仍保留原探测和合格证据、并发探测编辑fence不变。提交`df280c484`。未处理镜像/解释器入口/代理身份，未改远程/Agent能力或旧版渲染。
 - **尚未核实**：A剩余“候选/检测证据随地址/环境/SDK/项目变化失效与迟到响应丢弃”、旧版整页Chrome、B检测状态/统计/筛选一致、C七处顶栏按钮区域、三角色统一发现及寒武纪集成/实机；不得据本子项报新增能力完成。
 
 ## 2026-12-24 接续批次（基于 127ce6369，保持42.24.614）
