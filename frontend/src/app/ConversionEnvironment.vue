@@ -31,6 +31,7 @@ const startingId=ref(''),readingId=ref(''),localChecking=ref(false);
 const checkErrors=reactive<Record<string,string>>({});
 const discovery=shallowRef<ConversionDiscoveryResult|null>(null);
 const discoveryMode=ref(''),discoveryChip=ref(''),discoveryPrecision=ref('');
+const discoveryLiveRemote=ref(false);
 const discoveryStateLabels:Record<string,string>={available:'有可用证据',checking:'检测中',not_checked:'待检测/未上报',expired:'证据已过期',unavailable:'不可用'};
 const discoveryStateLabel=(state:string)=>discoveryStateLabels[state]||'待核验';
 const notice=ref('');
@@ -170,10 +171,11 @@ function loadDiscovery(){
  const query:ConversionDiscoveryQuery={
   ...(mode?{mode}:{}),...(discoveryChip.value.trim()?{chip:discoveryChip.value.trim()}:{}),
   ...(discoveryPrecision.value?{precision:discoveryPrecision.value}:{}),
+  ...(discoveryLiveRemote.value?{live_remote:true}:{}),
  };
  void reads.run('discovery',signal=>discoverConversionEnvironments(props.projectId,query,signal),value=>{discovery.value=value});
 }
-watch([discoveryMode,discoveryChip,discoveryPrecision],()=>{
+watch([discoveryMode,discoveryChip,discoveryPrecision,discoveryLiveRemote],()=>{
  reads.cancel('discovery');
  discovery.value=null;
 });
@@ -204,6 +206,7 @@ watch([discoveryMode,discoveryChip,discoveryPrecision],()=>{
       <el-select v-model="discoveryPrecision" aria-label="按目标精度反查" placeholder="全部精度" clearable>
        <el-option label="全部精度" value=""/><el-option label="FP16" value="fp16"/><el-option label="INT8" value="int8"/><el-option label="FP32" value="fp32"/>
       </el-select>
+      <el-checkbox v-model="discoveryLiveRemote">同时读取远程服务元数据（显式只读）</el-checkbox>
       <el-button :loading="reads.busy.discovery" :aria-busy="reads.busy.discovery" @click="loadDiscovery">读取环境信息</el-button>
      </div>
      <el-alert v-if="reads.errors.discovery" :title="reads.errors.discovery" type="error" :closable="false"/>

@@ -8,6 +8,7 @@ export interface ConversionDiscoveryQuery {
   resource_id?: string;
   node_id?: string;
   environment_id?: string;
+  live_remote?: boolean;
 }
 export interface ConversionDiscoveryCapability {
   chip: string;

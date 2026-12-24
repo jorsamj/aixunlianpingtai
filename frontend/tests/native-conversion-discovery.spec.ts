@@ -41,6 +41,18 @@ test('conversion environment reads unified candidates without save/detect side e
  await expect(panel).toContainText('节点甲');
  await expect(panel).toContainText('有可用证据');
  await expect(panel).toContainText('不登记资源、不触发 SDK 检测、不保存密钥');
+ const liveToggle=panel.getByRole('checkbox',{name:'同时读取远程服务元数据（显式只读）',exact:true});
+ const liveControl=panel.locator('.el-checkbox').filter({hasText:'同时读取远程服务元数据（显式只读）'});
+ await expect(liveToggle).not.toBeChecked();
+ await liveControl.click();
+ await expect(liveToggle).toBeChecked();
+ await expect(panel.locator('[data-candidate-id]')).toHaveCount(0);
+ await panel.getByRole('button',{name:'读取环境信息',exact:true}).click();
+ await expect.poll(()=>query).toEqual({chip:'rk3588',live_remote:true});
+ await expect(panel.locator('[data-candidate-id]')).toHaveCount(3);
+ await liveControl.click();
+ await expect(liveToggle).not.toBeChecked();
+ await expect(panel.locator('[data-candidate-id]')).toHaveCount(0);
  await panel.getByRole('textbox',{name:'按目标芯片反查',exact:true}).fill('rk3576');
  await expect(panel.locator('[data-candidate-id]')).toHaveCount(0);
  await expect(panel).not.toContainText('只读发现匹配 3 / 共 3');
