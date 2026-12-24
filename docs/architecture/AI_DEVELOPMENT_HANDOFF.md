@@ -2,6 +2,7 @@
 
 ## 2026-12-24 · 增量授权《转换环境全端能力发现与跨页面UIUX整改》批次1（42.24.614）
 
+- **第148轮后接续·整来源失败后scope同步（`0ac8b3d65`，Chrome双端LOCALLY_VERIFIED）**：P1-5续修：Vue/旧static此前retry只合并failure/recovered而未更新scope，响应resources_snapshot=unavailable后仍显示“资源快照已读取”。现按failure.source映射只回填对应scope（resources/resource_file→resources_snapshot、remote_runtime→live_remote、agent/agent_registry→agent_registry、local_runtime→local_runtime），其它范围保持原状态，不重置主query/计数/恢复。Vue先红（stale已读不变），修后“资源快照读取失败 · Agent注册表已读取 · 当前宿主已读取”可见；旧static新增data-discovery-scope同步重绘并Chrome断言。Vue **1 passed11.2s**（`post148-source-scope-sync2`），旧static真实Chrome DOM **1 passed11.2s**（组合`post148-source-scope-sync`，首次Vue仅在辅助断言的未请求期望写错后纠正；核心失败断言保留并通过），nodecheck/build。
 - **Round154组合回归**：在ONNX环境候选补测后复跑discovery+portable_contract **81 passed7.44s**，HEAD893086332干净、VERSION42.24.614。无新增生产代码/新功能；定向非全量，P0-3审批与其余V4队列仍未完成。
 - **第148轮后接续·ONNX环境候选补测（`c4ba08b5e`，Round153）**：P0-1环境身份合同已有RKNN例，本轮补同节点effective `conversion+conversion.rknn`、`mode=agent kind=onnx` 候选：环境A→B后旧ONNX候选POST409、原文件bytes不变，新环境候选ID/环境变化后200新增1条kind onnx。直接验证原样加入的ONNX identity/observation environment_id绑定；定向1 passed0.82s，无生产改动。
 - **Round151服务节点回归**：`native-service-nodes.spec.ts` **3 passed7.8s**（含点击选中/忙时拒切/切节点清旧回执/Tab），旧VM **6 passed**，后端`test_service_node_api.py`+`test_service_nodes.py` **12 passed1.39s**。无新生产代码；#31仍未完整签审。
