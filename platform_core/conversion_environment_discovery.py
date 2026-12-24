@@ -232,9 +232,14 @@ def discover_conversion_environments(
     now: datetime | None = None,
 ) -> dict[str, Any]:
     current = now or datetime.now(timezone.utc)
-    raw = json.loads(resources_file.read_text(encoding="utf-8")) if resources_file.exists() else []
     failures: list[dict[str, Any]] = []
     candidates: list[dict[str, Any]] = []
+    try:
+        raw = json.loads(resources_file.read_text(encoding="utf-8")) if resources_file.exists() else []
+    except (OSError, ValueError) as error:
+        failures.append({"source": "resources", "code": "resource_snapshot_unreadable",
+                         "message": f"资源快照不可读或格式损坏，未尝试修复：{type(error).__name__}"})
+        raw = []
     if not isinstance(raw, list):
         failures.append({"source": "resource_file", "code": "invalid_snapshot", "message": "资源快照格式无效"})
         raw = []

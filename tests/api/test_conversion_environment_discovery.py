@@ -86,3 +86,23 @@ def test_discovery_environment_and_chip_queries_share_same_capability_matrix(cli
     wrong=client.post('/api/v66/projects/p/conversion-environment/discover',
                       json={'chip':'rk3576','precision':'fp32'})
     assert wrong.json()['matched']==0
+
+
+def test_discovery_reports_corrupt_resource_snapshot_without_overwriting_or_dropping_other_sources(client,monkeypatch,tmp_path):
+    file=tmp_path/'deploy_resources.json'
+    original='{"broken": [not json'
+    file.write_text(original,encoding='utf-8')
+    before=file.stat().st_mtime_ns
+    monkeypatch.setattr(api,'DEPLOY_RESOURCES_FILE',file)
+    class EmptyNodes:
+        def __init__(self,_repository):pass
+        def list_public(self):return []
+    monkeypatch.setattr(api,'ServiceNodeRepository',EmptyNodes)
+    monkeypatch.setattr(api,'shared_task_repository',lambda:object())
+    response=client.post('/api/v66/projects/p/conversion-environment/discover',json={})
+    assert response.status_code==200
+    body=response.json()
+    assert any(failure['code']=='resource_snapshot_unreadable' for failure in body['failures'])
+    host=next(item for item in body['items'] if item['evidence_source']=='host_runtime_metadata')
+    assert host['state']=='not_checked' and host['selectable'] is False
+    assert file.read_text(encoding='utf-8')==original and file.stat().st_mtime_ns==before
