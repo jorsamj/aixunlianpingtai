@@ -147,3 +147,28 @@ test('legacy read environment action is read-only, keeps partial results and res
  assert.equal(drafted.remark,'');assert.equal(Object.hasOwn(drafted,'node_id'),false);
  assert.equal(draftCandidate,'ce_agent');
 });
+
+test('legacy Agent discovery draft adds candidate header only to POST and clears it only after success',async()=>{
+ const start=source.indexOf('  window.saveDeployResource=async id=>{');
+ const end=source.indexOf('\n  window.deleteDeployResource=',start);
+ assert.ok(start>0&&end>start);
+ let request=null,closed=false,refreshed=0,rendered=0;
+ const values={drMode:'agent',drKind:'rockchip',drName:'节点甲 的转换资源',drRemark:'草稿保存'};
+ const ctx={window:null,document:{getElementById:id=>({value:values[id]??''})},
+  api:async(url,options)=>{request={url,options};return {ok:true}},toast:()=>{},closeModal:()=>{closed=true},
+  refreshDeployResourcesV39:async()=>{refreshed++},renderDeployResources:()=>{rendered++}};
+ ctx.window=ctx;vm.runInNewContext(source.slice(start,end),ctx);
+ ctx._deployDiscoveryDraftCandidate='ce_agent';
+ await ctx.saveDeployResource('');
+ assert.equal(request.url,'/api/v39/deploy/resources');assert.equal(request.options.method,'POST');
+ assert.equal(request.options.headers['X-Conversion-Discovery-Candidate'],'ce_agent');
+ assert.equal(request.options.body,'{"name":"节点甲 的转换资源","kind":"rockchip","mode":"agent","remark":"草稿保存"}');
+ assert.equal(ctx._deployDiscoveryDraftCandidate,'');assert.equal(closed,true);
+ await ctx.saveDeployResource('existing-rk');
+ assert.equal(request.url,'/api/v39/deploy/resources/existing-rk');assert.equal(request.options.method,'PUT');
+ assert.equal(Object.hasOwn(request.options.headers,'X-Conversion-Discovery-Candidate'),false);
+ ctx._deployDiscoveryDraftCandidate='ce_agent';
+ ctx.api=async()=>{throw new Error('隔离保存409')};await ctx.saveDeployResource('');
+ assert.equal(ctx._deployDiscoveryDraftCandidate,'ce_agent');
+ assert.equal(refreshed,2);assert.equal(rendered,2);
+});
