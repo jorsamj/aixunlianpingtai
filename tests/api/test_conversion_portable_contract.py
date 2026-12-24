@@ -774,6 +774,45 @@ def test_agent_rknn_detection_tracks_current_and_ambiguous_sdk_versions(monkeypa
     assert missing['status']=='missing' and 'version' not in missing and missing['chip_capabilities']=={}
 
 
+def test_agent_rknn_detection_real_endpoint_survives_partial_matrix_and_keeps_healthy_node(tmp_path,monkeypatch,client):
+    from platform_core.secrets import MemorySecretStore
+    stamp=datetime.now(timezone.utc).isoformat()
+    nodes=[
+        {'node_id':'partial-matrix-node','display_name':'部分矩阵节点','connection_mode':'agent','online':True,
+         'effective_capabilities':['conversion.rknn'],'last_heartbeat_at':stamp,
+         'runtime':{'rknn_toolkit2':{'available':True,'version':'2.3.2','checked_at':stamp,
+             'supported_chips':['rk3568','rk3576'],
+             'chip_capabilities':{'rk3568':{'precisions':['fp16']},'rk3576':{'precisions':None}}}}},
+        {'node_id':'healthy-node','display_name':'健康节点','connection_mode':'agent','online':True,
+         'effective_capabilities':['conversion.rknn'],'last_heartbeat_at':stamp,
+         'runtime':{'rknn_toolkit2':{'available':True,'version':'2.3.3','checked_at':stamp,
+             'supported_chips':['rk3588'],'chip_capabilities':{'rk3588':{'precisions':['fp16']}}}}},
+    ]
+    class FakeNodes:
+        def __init__(self,_repository):pass
+        def list_public(self):return nodes
+    resource={'id':'agent-partial','name':'部分矩阵Agent资源','kind':'rockchip','mode':'agent',
+              'status':'unchecked','targets':[],'config_revision':'partial-1'}
+    deploy_file=tmp_path/'deploy_resources.json'
+    deploy_file.write_text(json.dumps([resource],ensure_ascii=False),encoding='utf-8')
+    monkeypatch.setattr(app_module,'DEPLOY_RESOURCES_FILE',deploy_file)
+    monkeypatch.setattr(app_module,'MODEL_SECRET_STORE',MemorySecretStore())
+    monkeypatch.setattr(app_module,'ServiceNodeRepository',FakeNodes)
+    monkeypatch.setattr(app_module,'shared_task_repository',lambda:object())
+    response=client.post('/api/v39/deploy/resources/agent-partial/detect')
+    assert response.status_code==200,response.text
+    body=response.json()
+    assert body['status']=='ready' and body['detection']['state']=='available',body
+    assert {node['node_id'] for node in body['agent_nodes']}=={'partial-matrix-node','healthy-node'}
+    partial=next(node for node in body['agent_nodes'] if node['node_id']=='partial-matrix-node')
+    healthy=next(node for node in body['agent_nodes'] if node['node_id']=='healthy-node')
+    assert partial['supported_chips']==['rk3568'] and set(partial['chip_capabilities'])=={'rk3568'}
+    assert healthy['supported_chips']==['rk3588'] and set(healthy['chip_capabilities'])=={'rk3588'}
+    assert set(body['supported_chips'])=={'rk3568','rk3588'} and 'rk3576' not in body['supported_chips']
+    assert {chip:cap['precisions'] for chip,cap in body['chip_capabilities'].items()}=={
+        'rk3568':['fp16'],'rk3588':['fp16']}
+
+
 def test_explicit_agent_rknn_creation_persists_target_and_portable_contract(
     tmp_path, monkeypatch
 ):

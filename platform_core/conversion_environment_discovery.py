@@ -80,6 +80,14 @@ def _capability(chip: str, precisions: list[str], evidence_source: str) -> dict[
             "evidence_source": evidence_source}
 
 
+def _rknn_precision_values(raw: Any) -> list[str]:
+    """Explicit RKNN precision list only; malformed/null entries are unknown."""
+    if not isinstance(raw, (list, tuple, set)):
+        return []
+    return sorted({str(value).lower() for value in raw
+                   if isinstance(value, str) and str(value).lower() in {"fp16", "int8"}})
+
+
 def _environment_ref(prefix: str, *parts: Any) -> str:
     raw = "\0".join(str(part or "") for part in parts)
     return prefix + hashlib.sha256(raw.encode()).hexdigest()[:16]
@@ -260,8 +268,7 @@ def _agent_candidates(nodes: list[dict[str, Any]], now: datetime) -> tuple[list[
                 chip_matrix = rknn.get("chip_capabilities") if isinstance(rknn.get("chip_capabilities"), dict) else {}
                 allowed_chips = [str(chip).lower() for chip in rknn.get("supported_chips") or []
                                  if str(chip).lower() in {"rk3566", "rk3568", "rk3576", "rk3588", "rk3588s"}]
-                normalized_reported = ({str(value).lower() for value in reported_precisions
-                                        if str(value).lower() in policy_precisions}
+                normalized_reported = (set(_rknn_precision_values(reported_precisions))
                                        if reported_precisions is not None else set())
                 ambiguous_tool_level = (bool(chip_matrix) is False and len(allowed_chips) > 1
                                         and len(normalized_reported) > 1)
@@ -280,7 +287,7 @@ def _agent_candidates(nodes: list[dict[str, Any]], now: datetime) -> tuple[list[
                             raw = []
                         else:
                             raw = reported_precisions
-                        values = [str(value).lower() for value in (raw or []) if isinstance(value, str)]
+                        values = _rknn_precision_values(raw)
                         chips.append(_capability(name, sorted(set(values) & policy_precisions), "agent_report"))
                 if state == "available" and not any(cap["precisions"] for cap in chips):
                     state, code, reason = "not_checked", "precision_not_reported", "节点上报的工具链未给出有效精度证据，不能确认可执行组合"
