@@ -731,6 +731,34 @@ def test_v39_create_candidate_is_bound_to_agent_environment_and_rechecked(client
     assert good.status_code==200 and len(json.loads(file.read_text(encoding='utf-8')))==4
 
 
+def test_v39_create_onnx_candidate_is_bound_to_agent_environment_and_rechecked(client,monkeypatch,tmp_path):
+    file,_,_=_setup_resources(tmp_path,monkeypatch)
+    from platform_core import conversion_management_service as management_service
+    nodes=_post_agent_nodes(checked_at=datetime.now(timezone.utc).isoformat())
+    nodes[0]['effective_capabilities']=['conversion','conversion.rknn']
+    class ServiceNodes:
+        def __init__(self,_repository):pass
+        def list_public(self):return json.loads(json.dumps(nodes))
+    monkeypatch.setattr(management_service,'ServiceNodeRepository',ServiceNodes)
+    monkeypatch.setattr(api,'ServiceNodeRepository',ServiceNodes)
+    old=next(item for item in client.post('/api/v66/projects/p/conversion-environment/discover',
+               json={'mode':'agent','kind':'onnx'}).json()['items'] if item['kind']=='onnx')
+    assert old['selectable'] is True and old['environment_id']
+    before=file.read_bytes()
+    nodes[0]['runtime']['environment_id']='env-onnx-b'
+    stale=client.post('/api/v39/deploy/resources',headers={'X-Conversion-Discovery-Candidate':old['candidate_id']},
+                      json={'name':'旧ONNX候选不得新建','kind':'onnx','mode':'agent'})
+    assert stale.status_code==409 and file.read_bytes()==before
+    refreshed=next(item for item in client.post('/api/v66/projects/p/conversion-environment/discover',
+                    json={'mode':'agent','kind':'onnx'}).json()['items'] if item['kind']=='onnx')
+    assert refreshed['selectable'] is True and refreshed['candidate_id']!=old['candidate_id']
+    assert refreshed['environment_id']!=old['environment_id']
+    good=client.post('/api/v39/deploy/resources',headers={'X-Conversion-Discovery-Candidate':refreshed['candidate_id']},
+                     json={'name':'新ONNX候选允许新建','kind':'onnx','mode':'agent'})
+    assert good.status_code==200 and good.json()['kind']=='onnx'
+    assert len(json.loads(file.read_text(encoding='utf-8')))==4
+
+
 @pytest.mark.parametrize('mutation',['authorization','offline','expired','removed'])
 def test_v39_create_agent_candidate_rechecks_mutated_authority_at_lock_entry(client,monkeypatch,tmp_path,mutation):
     file,_,_=_setup_resources(tmp_path,monkeypatch)
