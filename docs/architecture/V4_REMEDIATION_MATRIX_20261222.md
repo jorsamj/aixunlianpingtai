@@ -27,6 +27,7 @@
 - **发现响应计数完整性（`d1a0ee836`）— LOCALLY_VERIFIED**：客户端严验total/matched安全整数、matched=items.length、counts符合items，畸形响应alert拒绝不显示；Chrome1 passed4.5s（`next127-conversion-discovery-integrity`）。
 - **Agent既有ONNX候选（`3c249405a`）— LOCALLY_VERIFIED**：按节点capability分别声明RKNN/ONNX候选不同ID，ONNX只targets onnx、空chip矩阵不造假；在线授权conversion才available。API3 passed0.40s。未寒武纪/真实节点。
 - **发现文本旧密钥脱敏（`4cefd17f8`）— LOCALLY_VERIFIED**：旧inline api_key若在历史message中也会被原因字段泄漏；现最终整包递归redacted，raw不迁移不写回。API3 passed0.45s。未全站日志审计。
+- **脱敏保结构字段（`ebcff5a56`）— LOCALLY_VERIFIED**：literal key=available不再破坏state/mode/counts等枚举/身份，仅文本脱敏；API4 passed0.45s。
 
 ## 2026-12-24 接续批次（基于 127ce6369，42.24.614）
 

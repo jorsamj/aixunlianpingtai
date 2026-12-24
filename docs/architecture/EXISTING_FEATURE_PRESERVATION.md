@@ -23,6 +23,7 @@
 - **发现响应计数（`d1a0ee836`）**：客户端拒绝matched与items数量、counts与候选不一致的畸形响应，不再展示误导统计；正常只读显示/清旧结果保持。Chrome1 passed4.5s。
 - **Agent ONNX发现候选（`3c249405a`）**：已有conversion授权在线节点现在在v66只读结果中出现ONNX候选，不因无RKNN被整体误标不可用；RKNN和ONNX分候选ID，不合并芯片。API3 passed0.40s。
 - **发现文本脱敏（`4cefd17f8`）**：响应中历史消息/候选原因等递归替换旧inline api_key，避免reason透传泄漏；raw文件仍保持不变无迁移。API3 passed0.45s。
+- **脱敏不破坏结构（`ebcff5a56`）**：当旧key字面量像available/local时，state/mode/counts/身份等结构字段不再被替换；人类文本仍被[redacted]。API4 passed0.45s。
 - **发现差异（等价远程URL）**：同一远程服务的尾斜杠/首尾空格被保存为新身份，留空Key编辑导致密钥引用摘除且ready探测清空。现create/update规范化URL，SDK比较和凭据沿用按规范化身份，同等地址只改格式沿用原secret/config_revision/检测；不同URL/模式仍要求重新绑定，不删除旧密钥。提交`c3d18a4c3`，API4 passed0.45s+既有回归2 passed；未真实远程/凭据。
 - **尚未核实**：A剩余“候选/检测证据随地址/环境/SDK/项目变化失效与迟到响应丢弃”、旧版整页Chrome、B检测状态/统计/筛选一致、C七处顶栏按钮区域、三角色统一发现及寒武纪集成/实机；不得据本子项报新增能力完成。
 
