@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import {reactive} from 'vue';
-import type {ResourceConfiguration} from '../api/conversion-environment';
+import {reactive,watch} from 'vue';
+import type {ResourceConfiguration,ResourceSavePayload} from '../api/conversion-environment';
 import type {DeployResource} from '../types/conversion-job';
 
 const props=defineProps<{resource:DeployResource|null;kinds:Record<string,string>;busy:boolean;error:string}>();
-const emit=defineEmits<{close:[];save:[configuration:ResourceConfiguration]}>();
+const emit=defineEmits<{close:[];save:[configuration:ResourceSavePayload]}>();
 const row=props.resource;
 const form=reactive<ResourceConfiguration>({
   name:row?.name||'',kind:row?.kind||'sophon',
@@ -15,10 +15,29 @@ const form=reactive<ResourceConfiguration>({
   trtexec_path:row?.trtexec_path||'',atc_path:row?.atc_path||'',
   env_script:row?.env_script||'',remark:row?.remark||'',
 });
+const remoteIdentity=()=>`${form.kind}|${form.mode}|${form.base_url.trim()}`;
+let remoteIdentityBefore=remoteIdentity();
+watch([()=>form.mode,()=>form.kind,()=>form.base_url],()=>{
+  const next=remoteIdentity();
+  if(next!==remoteIdentityBefore||form.mode!=='remote'){
+    if(form.mode!=='remote'||next!==remoteIdentityBefore)form.api_key='';
+    remoteIdentityBefore=next;
+  }
+});
 
 function submit(){
   if(props.busy||!form.name.trim())return;
-  emit('save',{...form});
+  const payload:ResourceSavePayload={name:form.name,kind:form.kind,mode:form.mode,remark:form.remark};
+  if(form.mode==='remote'){
+    payload.base_url=form.base_url;payload.api_key=form.api_key;
+  }else if(form.mode==='local'){
+    payload.tool_root=form.tool_root;payload.python_path=form.python_path;
+    if(form.kind==='ultralytics')payload.ultralytics_python=form.ultralytics_python;
+    if(form.kind==='paddle'){payload.paddledet_dir=form.paddledet_dir;payload.paddle2onnx_path=form.paddle2onnx_path}
+    if(form.kind==='tensorrt')payload.trtexec_path=form.trtexec_path;
+    if(form.kind==='ascend'){payload.atc_path=form.atc_path;payload.env_script=form.env_script}
+  }
+  emit('save',payload);
   form.api_key='';
 }
 </script>

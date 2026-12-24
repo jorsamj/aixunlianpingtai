@@ -3,7 +3,7 @@ import {computed,onBeforeUnmount,onMounted,ref,shallowRef} from 'vue';
 import {useRouter} from 'vue-router';
 import {loadConversionResources,newConversionRequestId} from '../api/conversion-jobs';
 import {detectLocalResources,readResourceCheck,saveResourceConfiguration,startResourceCheck} from '../api/conversion-environment';
-import type {ResourceConfiguration} from '../api/conversion-environment';
+import type {ResourceSavePayload} from '../api/conversion-environment';
 import {useReadScope} from '../composables/useReadScope';
 import type {CatalogOperation,PendingSlot,PreviewContext} from '../types/catalog';
 import type {DeployResource} from '../types/conversion-job';
@@ -88,7 +88,7 @@ function closeEditor(){
   if(saving.value)return;
   editing.value=false;selected.value=null;actionError.value='';
 }
-async function save(configuration:ResourceConfiguration){
+  async function save(configuration:ResourceSavePayload){
   if(saving.value||!editing.value)return;
   const id=selected.value?.id||'';
   saving.value=true;actionError.value='';notice.value='';

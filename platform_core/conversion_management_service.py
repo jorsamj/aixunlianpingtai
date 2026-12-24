@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Mapping
 from fastapi import Query, HTTPException
-from .conversion_management_contracts import DeployJobReq, DeployResourceReq, ModelExportReq
+from .conversion_management_contracts import DeployJobReq, DeployResourceReq, ModelExportReq, validate_deploy_resource_fields
 
 import json
 import asyncio
@@ -124,6 +124,10 @@ class ConversionManagementService:
         if not payload.name.strip():
             raise HTTPException(status_code=400, detail="请输入部署资源名称")
         item = payload.model_dump(); resource_id = uuid.uuid4().hex[:12]
+        # Independent of the HTTP schema and browser whitelist: a local/Agent
+        # record cannot include remote authentication or another vendor's SDK
+        # fields. Reject before any secret-store or resource-file side effect.
+        validate_deploy_resource_fields(item)
         api_key = str(item.pop("api_key", "") or "")
         if api_key:
             reference = secret_ref("deploy-resource", resource_id)
@@ -141,6 +145,7 @@ class ConversionManagementService:
             for i, x in enumerate(items):
                 if x.get("id") == resource_id:
                     data = payload.model_dump(); api_key = str(data.pop("api_key", "") or "")
+                    validate_deploy_resource_fields(payload.model_dump())
                     # Display-only edits are not SDK changes and must not erase a
                     # legitimate scan, including a scan another Web worker runs.
                     sdk_fields = set(DeployResourceReq.model_fields)-{'name','remark','api_key'}
@@ -163,6 +168,19 @@ class ConversionManagementService:
                                       "model_deploy_path", "run_calibration_path", "model_tool_path",
                                       "detected_soc_versions"):
                             new.pop(field, None)
+                    same_remote_identity = (
+                        str(x.get("mode") or "local").lower() == "remote"
+                        and str(data.get("mode") or "local").lower() == "remote"
+                        and str(x.get("kind") or "") == str(data.get("kind") or "")
+                        and str(x.get("base_url") or "") == str(data.get("base_url") or "")
+                    )
+                    # Reuse an existing credential only for the same remote
+                    # service/toolchain and an omitted api_key. A changed URL,
+                    # mode, or vendor must not inherit the previous secret.
+                    # The old secret-store entry is retained for history; only
+                    # the live resource reference is detached.
+                    if not same_remote_identity and not api_key:
+                        new.pop("secret_ref", None)
                     if api_key:
                         self.dependencies._v35_secret_store().set(reference, api_key); new["secret_ref"] = reference
                     items[i] = new; self.dependencies._save_deploy_resources(items); return self.dependencies._deploy_resource_public(new)

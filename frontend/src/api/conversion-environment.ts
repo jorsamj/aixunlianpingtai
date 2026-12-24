@@ -17,6 +17,8 @@ export interface ResourceConfiguration {
   env_script:string;
   remark:string;
 }
+export type ResourceSavePayload=Pick<ResourceConfiguration,'name'|'kind'|'mode'|'remark'>
+  &Partial<Omit<ResourceConfiguration,'name'|'kind'|'mode'|'remark'>>;
 
 const resources='/api/v39/deploy/resources';
 const resourcePath=(id:string)=>`${resources}/${encodeURIComponent(id)}`;
@@ -26,7 +28,7 @@ function verifyResource(value:DeployResource,id?:string){
   return value;
 }
 
-export async function saveResourceConfiguration(id:string,configuration:ResourceConfiguration,signal:AbortSignal){
+export async function saveResourceConfiguration(id:string,configuration:ResourceSavePayload,signal:AbortSignal){
   return verifyResource(await request<DeployResource>(id?resourcePath(id):resources,
     {method:id?'PUT':'POST',body:JSON.stringify(configuration),signal}),id);
 }
