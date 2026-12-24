@@ -362,3 +362,20 @@ def test_resource_discovery_state_matches_authoritative_time_error_and_capabilit
                               supported_chips=[],supported_precisions=[],version='7.0'),now)
     assert ascend['state']=='available'
     assert [(cap['chip'],cap['precisions']) for cap in ascend['chip_capabilities']]==[('Ascend310P3',['fp16','fp32'])]
+
+
+def test_agent_resource_detection_honors_explicit_fp16_only_precision(monkeypatch):
+    from datetime import datetime, timezone
+    class FakeNodes:
+        def __init__(self,_repository):pass
+        def list_public(self):return [{'node_id':'node-fp16','display_name':'仅FP16节点','connection_mode':'agent',
+            'online':True,'effective_capabilities':['conversion.rknn'],'build_id':'b1',
+            'last_heartbeat_at':datetime.now(timezone.utc).isoformat(),
+            'runtime':{'rknn_toolkit2':{'available':True,'version':'2.3.2','supported_chips':['rk3588'],'supported_precisions':['fp16']}}}]
+    monkeypatch.setattr(api,'ServiceNodeRepository',FakeNodes)
+    monkeypatch.setattr(api,'shared_task_repository',lambda:object())
+    checked=api._detect_agent_deploy_resource({'kind':'rockchip','mode':'agent'})
+    assert checked['status']=='ready' and checked['supported_precisions']==['fp16']
+    assert checked['supported_chips']==['rk3588']
+    assert checked['agent_nodes'][0]['supported_precisions']==['fp16']
+    assert checked['agent_nodes'][0]['supported_precisions_evidence']=='agent_report'
