@@ -17,6 +17,7 @@
 - **远程缺SDK版本不冒用服务版本（`c606943b1`）— LOCALLY_VERIFIED**：红测为chips/precisions在但tools.rknn_version缺，旧if跳过覆盖留server版本。现rockchip总从tools.rknn_version/versions.rknn_toolkit2给SDK version，缺失为空；回归4 passed0.41s。未真实远程/执行。
 - **旧版无detection状态兼容（`823c30d40`）— 旧版函数VM隔离**：红测旧missing/unavailable被新canonical当待核验。现无detection记录依旧status语义：ready绿可用、missing/unavailable不可用、failed失败、unchecked未检测且pill保旧label；有detection仍canonical。node tests 4 passed含旧payload whitelist；未完整旧版浏览器。
 - **Agent节点chip×precision交集（`5c602a538`）— LOCALLY_VERIFIED**：上一轮chip按node但precision只union，池甲乙可拼成不存在组合。现matchingAgentNodes同时按node.chips+precisions筛选当前选择；chip选rk3588仅列甲(fp16)，切int8无匹配→option禁用说明同时支持芯片与精度且解除选择。真实Chrome1 passed7.2s（`next127-agent-precision-combo2`），vue-tsc shadow修正后build通过；未真实节点/调度。
+- **等价远程URL身份（`c3d18a4c3`）— LOCALLY_VERIFIED**：TDD红为尾斜杠/首尾空格等价地址被当新地址摘key清ready。现create/update规范化base_url，SDK比较与secret复用都以规范化URL判断；等价地址保留secret/config_revision/detection，真变地址/切Agent仍detach且旧密钥字节不删。API4 passed0.45s+display/probe回归2 passed0.37s；未真实远程。
 - **三位置统一发现新契约 — PENDING_APPROVAL**：审批件`CONVERSION_ENVIRONMENT_DISCOVERY_APPROVAL_PROPOSAL_20261224.md`已列实际缺口（现有发现/探测写资源、无稳定候选+有效期/指纹/矩阵/部分失败/反向筛选、Agent寒武纪未适配）、独立只读API兼容方案与公共API/权限/DB/性能影响。未实现新公共API/远程执行/Agent寒武纪，待用户决策。
 
 ## 2026-12-24 接续批次（基于 127ce6369，42.24.614）
