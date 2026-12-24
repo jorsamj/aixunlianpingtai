@@ -184,6 +184,26 @@ def test_atlas_remote_health_soc_evidence_is_used_without_external_mapping():
         resource={"id":"r","kind":"ascend","status":"ready","targets":["ascend"],"remote_health":{"tools":{"soc_versions":["Ascend310P3"]}}})
     assert result["ready"] and result["params"]["soc_version"]=="Ascend310P3"
 
+
+def test_atlas_resolve_intersects_explicit_precisions_and_accepts_detected_soc_only():
+    from platform_core.compute_platform_catalog import resolve_chip_capability
+    data={"vendors":[{"id":"atlas","name":"Atlas","template_id":"atlas-atc","enabled":True}],
+          "chips":[{"id":"local-310","vendor_id":"atlas","name":"310P3","code":"310","sdk_code":"Ascend310P3","enabled":True,"constraint_id":"atc-detected"}]}
+    base={"id":"r","kind":"ascend","status":"ready","targets":["ascend"],"detected_soc_versions":["Ascend310P3"],"supported_chips":[]}
+    capability=resolve_chip_capability(data,vendor_id="atlas",chip_id="local-310",resource=base)
+    assert capability["ready"] and capability["allowed_precisions"]==["fp16","fp32"]
+    fp16=resolve_conversion_contract(data,vendor_id="atlas",chip_id="local-310",resource=base,version={},params={"precision":"fp16"})
+    fp32=resolve_conversion_contract(data,vendor_id="atlas",chip_id="local-310",resource=base,version={},params={"precision":"fp32"})
+    assert fp16["ready"] and fp32["ready"]
+    explicit={**base,"supported_precisions":["fp16"]}
+    blocked=resolve_conversion_contract(data,vendor_id="atlas",chip_id="local-310",resource=explicit,version={},params={"precision":"fp32"})
+    assert not blocked["ready"] and blocked["allowed_precisions"]==["fp16"] and "精度" in blocked["errors"][0]
+    assert resolve_chip_capability(data,vendor_id="atlas",chip_id="local-310",resource=explicit)["allowed_precisions"]==["fp16"]
+    remote={"id":"r","kind":"ascend","status":"ready","targets":["ascend"],"remote_health":{"tools":{"soc_versions":["Ascend310P3"]}}}
+    assert resolve_conversion_contract(data,vendor_id="atlas",chip_id="local-310",resource=remote,version={},params={"precision":"fp16"})["ready"]
+    no_evidence={"id":"r","kind":"ascend","status":"ready","targets":["ascend"]}
+    assert not resolve_chip_capability(data,vendor_id="atlas",chip_id="local-310",resource=no_evidence)["ready"]
+
 def test_frozen_preprocessing_is_inherited_and_unsupported_semantics_are_rejected():
     version={"model_input_contract":{"preprocessing":{"owner":"caller","pixel_format":"bgr","mean":[0,0,0],"scale":[1,1,1],"letterbox":False},"postprocessing":{"nms":"external","coordinates":"xywh"}}}
     result=resolve_conversion_contract(catalog(),vendor_id="local-s",chip_id="chip-84",resource=live(),version=version,params={})

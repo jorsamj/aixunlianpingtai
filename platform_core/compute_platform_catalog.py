@@ -168,7 +168,8 @@ def resolve_chip_capability(catalog, *, vendor_id, chip_id, resource):
             allowed=[]
         effective="rknn-verified"
     else:
-        allowed=["fp16","fp32"]
+        reported_ascend=[str(p).lower() for p in resource.get("supported_precisions",[]) if str(p).strip()]
+        allowed=(sorted(set(reported_ascend)&{"fp16","fp32"}) if reported_ascend else ["fp16","fp32"])
         effective="atc-detected"
     result["constraint_id"]=effective
     result["allowed_precisions"]=list(allowed)

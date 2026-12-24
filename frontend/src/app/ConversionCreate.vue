@@ -125,7 +125,7 @@ const resourceFacts=computed<[string,unknown][]>(()=>{
   const values: [string,unknown][]=[
     ['资源名称',resource.value.name||resource.value.id],['资源类型',resource.value.kind],['执行模式',resource.value.mode],
     ['资源状态',resource.value.status],['SDK 检测状态',resource.value.detection?.state],['检测时间',resource.value.detection?.checked_at],
-    ['检测说明',resource.value.detection?.reason||resource.value.detection?.error],['支持芯片',(resource.value.supported_chips||[]).join(' / ')],
+    ['检测说明',resource.value.detection?.reason||resource.value.detection?.error],['支持芯片',resourceTargetChips(resource.value).join(' / ')],
     ['支持精度',(resource.value.supported_precisions||[]).join(' / ')],
   ];
   if(resource.value.mode==='agent'&&chipId.value){
@@ -145,6 +145,14 @@ function resourceOptionDetail(row:DeployResource){
 }
 function chipIdentityCandidates(){
   return [...new Set([chipId.value,chip.value?.sdk_code,chip.value?.code].filter(Boolean).map(String))];
+}
+function resourceTargetChips(row:DeployResource){
+  const direct=(row.supported_chips||[]).map(String).filter(Boolean);
+  if(direct.length)return direct;
+  const remoteTools=row.remote_health?.tools;
+  const detected=[...(row.detected_soc_versions||[]),...(remoteTools?.soc_versions||[]),...(row.remote_health?.soc_versions||[])]
+    .map(String).filter(Boolean);
+  return [...new Set(detected)];
 }
 function matchingAgentNodes(row:DeployResource){
   if(row.mode!=='agent'||!chipId.value||!Array.isArray(row.agent_nodes))return [];
@@ -193,7 +201,7 @@ function resourceBlockReason(row:DeployResource){
   if(!Array.isArray(row.targets)||!row.targets.includes(target.value))
     return `未声明支持目标格式 ${target.value}`;
   if(requiresSilicon.value&&chipId.value){
-    const chips=(row.supported_chips||[]).map(String);
+    const chips=resourceTargetChips(row);
     const candidates=chipIdentityCandidates();
     if(chips.length&&!chips.some(value=>candidates.includes(value)))return '工具链未声明支持目标芯片';
     if(!chips.length)return '工具链未声明目标芯片，请核验后再选择';
@@ -212,7 +220,9 @@ function resourceBlockReason(row:DeployResource){
   if(requiresSilicon.value&&precision.value){
     const matrix=row.chip_capabilities||row.precision_capabilities;
     const entry=matrix&&chipId.value?(matrix[chipId.value]||matrix[String(chipId.value).toLowerCase()]):undefined;
-    const reported=matrix&&entry?(Array.isArray(entry)?entry:entry.precisions||[]):(row.supported_precisions||[]);
+    const explicit=row.supported_precisions||[];
+    const reported=matrix&&entry?(Array.isArray(entry)?entry:entry.precisions||[])
+      :explicit.length?explicit:(row.kind==='ascend'?['fp16','fp32']:[]);
     const precisions=reported.map(value=>String(value).toLowerCase());
     if(!precisions.includes(String(precision.value).toLowerCase()))return '工具链未声明支持目标精度';
   }

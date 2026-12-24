@@ -41,6 +41,10 @@ test('conversion create disables resources with stale/conflicting/chip/precision
    supported_chips:['rk3588'],supported_precisions:['fp16'],status:'ready',detection:{state:'available'},
    agent_nodes:[{node_id:'node-b',display_name:'不支持RK3588节点',supported_chips:['rk3576'],supported_precisions:['fp16']}]},
   {id:'legacy',name:'旧版无证据',kind:'rockchip',version:'v0',status:'ready'},
+  {id:'ascend-detected',name:'昇腾仅SoC证据',kind:'ascend',mode:'local',version:'7.0',targets:['ascend'],
+   supported_chips:[],supported_precisions:[],detected_soc_versions:['Ascend310P3'],status:'ready',detection:{state:'available'}},
+  {id:'ascend-fp16',name:'昇腾显式仅FP16',kind:'ascend',mode:'local',version:'7.0',targets:['ascend'],
+   supported_chips:[],supported_precisions:['fp16'],detected_soc_versions:['Ascend310P3'],status:'ready',detection:{state:'available'}},
  ];
  const resolved:Record<string,unknown>[]=[];
  await page.route('**/api/**',route=>{
@@ -50,10 +54,14 @@ test('conversion create disables resources with stale/conflicting/chip/precision
   if(path==='/api/v12/projects/p/algorithms')return route.fulfill({json:{ok:true,project_id:'p',items:[algorithm],total:1,page:1,page_size:10}});
   if(path==='/api/v12/projects/p/algorithms/a')return route.fulfill({json:{ok:true,project_id:'p',algorithm,items:[version],total:1,page:1,page_size:20,versions_deferred:false}});
   if(path==='/api/v39/deploy/catalog')return route.fulfill({json:{
-   templates:[{id:'tpl',name:'RKNN',adapter:'rockchip',implemented:true,advanced_fields:[]}],
-   vendors:[{id:'rv',name:'瑞芯微',template_id:'tpl',enabled:true}],
-   chips:[{id:'rk',name:'RK3588',vendor_id:'rv',sdk_code:'rk3588',enabled:true}],
-   chip_capabilities:{rk:{status_label:'兼容',allowed_precisions:['fp16','int8']}},
+   templates:[{id:'tpl',name:'RKNN',adapter:'rockchip',implemented:true,advanced_fields:[]},
+    {id:'tpl-ascend',name:'华为 Atlas ATC',adapter:'ascend',implemented:true,advanced_fields:[]}],
+   vendors:[{id:'rv',name:'瑞芯微',template_id:'tpl',enabled:true},
+    {id:'atlas',name:'华为 Atlas ATC',template_id:'tpl-ascend',enabled:true}],
+   chips:[{id:'rk',name:'RK3588',vendor_id:'rv',sdk_code:'rk3588',enabled:true},
+    {id:'local-310',name:'Ascend310P3',vendor_id:'atlas',sdk_code:'Ascend310P3',enabled:true}],
+   chip_capabilities:{rk:{status_label:'兼容',allowed_precisions:['fp16','int8']},
+    'local-310':{status_label:'兼容',allowed_precisions:['fp16','fp32']}},
   }});
   if(path==='/api/v39/deploy/resources'){
    expect(url.searchParams.get('detect_missing')).toBe('false');
@@ -112,4 +120,15 @@ test('conversion create disables resources with stale/conflicting/chip/precision
  await expect(options('转换资源').getByRole('option',{name:/Agent逐芯片矩阵.*没有已授权在线节点同时声明支持目标芯片与精度/})).toBeDisabled();
  await expect(options('转换资源').getByRole('option',{name:/多芯片显式精度.*工具链未声明支持目标精度/})).toBeDisabled();
  await expect(options('转换资源').getByRole('option',{name:/正常证据/})).toBeEnabled();
+ await page.keyboard.press('Escape');
+ await choose('目标格式',/华为 Atlas ATC/);
+ await choose('目标厂商',/华为 Atlas ATC/);
+ await choose('目标芯片','Ascend310P3');
+ await trigger('转换资源').click();
+ await expect(options('转换资源').getByRole('option',{name:/昇腾仅SoC证据/})).toBeEnabled();
+ await page.keyboard.press('Escape');
+ await choose('转换精度','FP32');
+ await trigger('转换资源').click();
+ await expect(options('转换资源').getByRole('option',{name:/昇腾仅SoC证据/})).toBeEnabled();
+ await expect(options('转换资源').getByRole('option',{name:/昇腾显式仅FP16.*工具链未声明支持目标精度/})).toBeDisabled();
 });

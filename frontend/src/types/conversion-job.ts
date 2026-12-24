@@ -100,6 +100,8 @@ export interface DeployResource {
   targets?: string[];
   supported_chips?: string[];
   supported_precisions?: string[];
+  detected_soc_versions?: string[];
+  remote_health?: {tools?: {soc_versions?: string[]};soc_versions?: string[]};
   chip_capabilities?: Record<string, string[] | {precisions?: string[]}>;
   precision_capabilities?: Record<string, string[] | {precisions?: string[]}>;
   detection?: DeployResourceDetection | null;

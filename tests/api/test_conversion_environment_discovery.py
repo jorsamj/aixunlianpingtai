@@ -391,6 +391,10 @@ def test_resource_discovery_state_matches_authoritative_time_error_and_capabilit
                               supported_chips=[],supported_precisions=[],version='7.0'),now)
     assert ascend['state']=='available'
     assert [(cap['chip'],cap['precisions']) for cap in ascend['chip_capabilities']]==[('Ascend310P3',['fp16','fp32'])]
+    ascend_fp16=_from_resource(row(kind='ascend',targets=['ascend'],detected_soc_versions=['Ascend310P3'],
+                                    supported_chips=[],supported_precisions=['fp16'],version='7.0'),now)
+    assert ascend_fp16['state']=='available'
+    assert [(cap['chip'],cap['precisions']) for cap in ascend_fp16['chip_capabilities']]==[('Ascend310P3',['fp16'])]
     multi=_from_resource(row(supported_chips=['rk3588','rk3576'],supported_precisions=['fp16','int8']),now)
     assert multi['state']=='not_checked' and multi['reason_code']=='capability_evidence_incomplete'
     assert [(cap['chip'],cap['precisions']) for cap in multi['chip_capabilities']]==[('rk3588',[]),('rk3576',[])]
