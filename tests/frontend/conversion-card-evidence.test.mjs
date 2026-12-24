@@ -68,9 +68,9 @@ test('legacy read environment action is read-only, keeps partial results and res
  assert.ok(start>0&&end>start);
  const button={disabled:false,attrs:{},textContent:'读取环境信息',setAttribute(key,value){this.attrs[key]=value}};
  const out={attrs:{},html:'',setAttribute(key,value){this.attrs[key]=value},set innerHTML(value){this.html=value}};
- let request=null,live=false;
+ let request=null,live=false,mode='',chip='',precision='';
  const ctx={window:null,esc:value=>String(value??''),pid:()=>'p',
-  document:{querySelector:()=>button,getElementById:id=>id==='deployDiscoveryLive'?{checked:live}:out},api:async(url,options)=>{request={url,options};return {
+  document:{querySelector:()=>button,getElementById:id=>id==='deployDiscoveryLive'?{checked:live}:id==='deployDiscoveryMode'?{value:mode}:id==='deployDiscoveryChip'?{value:chip}:id==='deployDiscoveryPrecision'?{value:precision}:out},api:async(url,options)=>{request={url,options};return {
    ok:true,read_only:true,matched:1,total:2,failures:[{code:'bad_row'}],items:[{candidate_id:'ce_1',display_name:'隔离候选',mode:'local',kind:'rockchip',state:'available',sdk_version:'2.3.2',targets:['rockchip'],chip_capabilities:[{chip:'rk3588',precisions:['fp16']}],evidence_source:'local_cached_observation',observed_at:'2026-12-24T00:00:00Z',reason:''}]};}};
  ctx.window=ctx;vm.runInNewContext(source.slice(start,end),ctx);
  await ctx.readConversionDiscovery();
@@ -92,4 +92,8 @@ test('legacy read environment action is read-only, keeps partial results and res
  releaseStale(staleResponse);await stale;
  assert.match(out.html,/查询条件已变更/);assert.doesNotMatch(out.html,/隔离候选/);
  assert.match(source,/id="deployDiscoveryLive"[^>]*onchange="clearConversionDiscoveryResult\(\)"/);
+ assert.match(source,/id="deployDiscoveryMode"[^>]*aria-label="按运行位置发现"/);
+ mode='remote';chip=' rk3588 ';precision='fp16';live=true;ctx.api=originalApi;
+ await ctx.readConversionDiscovery();
+ assert.equal(request.options.body,'{"mode":"remote","chip":"rk3588","precision":"fp16","live_remote":true}');
 });
