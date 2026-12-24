@@ -8394,6 +8394,15 @@ window.editModelConfigV35 = window.editModelConfigV35 || ((id)=>window.openModel
       }
       return Promise.resolve(null);
     }
+    const contractResource=(state.conv428Resources||[]).find(row=>String(row.id)===String(ctx.resourceId));
+    if(ctx.target==='rockchip'&&contractResource&&(contractResource.supported_chips||[]).length>1&&(contractResource.supported_precisions||[]).length>0&&
+       !(contractResource.chip_capabilities||contractResource.precision_capabilities)){
+      retireConversionContract428();state.conv428Resolved=null;
+      if(ctx.button)ctx.button.disabled=true;
+      const warn=document.getElementById('conv428Warn');
+      if(warn)warn.textContent='多芯片资源仅上报工具级精度，缺少逐芯片证据，待核验';
+      return Promise.resolve(null);
+    }
     const {form,project,signature}=ctx;
     if(!force&&conversionResolveFlight428?.form===form&&conversionResolveFlight428.signature===signature)
       return conversionResolveFlight428.promise;
@@ -8448,7 +8457,7 @@ window.editModelConfigV35 = window.editModelConfigV35 || ((id)=>window.openModel
     const advancedKey=String(document.querySelector('input[name="conv428Target"]:checked')?.dataset?.vendorId||target);state.conv428TargetAdvanced=state.conv428TargetAdvanced||{};if(state.conv428AdvancedKey)state.conv428TargetAdvanced[state.conv428AdvancedKey]={...(state.conv428AdvancedValues||{})};state.conv428AdvancedKey=advancedKey;state.conv428AdvancedValues={...(state.conv428TargetAdvanced[advancedKey]||{})};
     refreshConvertTargetFields428(target);
     const hasPerChipPrecision428=x=>Boolean(x&&((x.chip_capabilities&&typeof x.chip_capabilities==='object')||(x.precision_capabilities&&typeof x.precision_capabilities==='object')));
-    const all=state.conv428ResourcesCurrent===true?(state.conv428Resources||[]):[],configured=matching416(all,target),ready=configured.filter(x=>x.status==='ready'&&(x.targets||[]).includes(target)&&(!x.detection||x.detection.state==='available')&&(target!=='rockchip'||(x.supported_chips||[]).length<=1||hasPerChipPrecision428(x))),sel=document.getElementById('conv428Resource'),warn=document.getElementById('conv428Warn'),status=document.getElementById('conv428ResourceStatus');
+    const all=state.conv428ResourcesCurrent===true?(state.conv428Resources||[]):[],configured=matching416(all,target),ready=configured.filter(x=>x.status==='ready'&&(x.targets||[]).includes(target)&&(!x.detection||x.detection.state==='available')&&(target!=='rockchip'||(x.supported_chips||[]).length<=1||!(x.supported_precisions||[]).length||hasPerChipPrecision428(x))),sel=document.getElementById('conv428Resource'),warn=document.getElementById('conv428Warn'),status=document.getElementById('conv428ResourceStatus');
     state.conv428PreviousResourceTarget=state.conv428ResourceTarget;
     const oldResource=state.conv428ResourceTarget&&state.conv428ResourceTarget!==target?'':sel?.value||'',oldChip=document.getElementById('conv428Chip')?.value||'';
     state.conv428ResourceTarget=target;

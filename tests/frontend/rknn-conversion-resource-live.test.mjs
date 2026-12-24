@@ -140,6 +140,22 @@ test('multiple local chips require an explicit choice before a successful backen
   assert.equal(h.submit.disabled,false);
 });
 
+test('multi-chip RKNN global precision is not ready until per-chip evidence exists',async()=>{
+  const global=resource('global-precision',['rk3568','rk3576']);global.supported_precisions=['fp16','int8'];
+  const h=setup(async()=>({items:[global]}));
+  await h.win.openNewConvertCore416('a','v');
+  assert.equal(h.submit.disabled,true);
+  h.chip.value='rk3568';await h.win.refreshConvertContract428();
+  assert.equal(h.submit.disabled,true);
+  const explicit=resource('per-chip-precision',['rk3568','rk3576']);explicit.supported_precisions=['fp16','int8'];
+  explicit.chip_capabilities={rk3568:{precisions:['fp16']},rk3576:{precisions:['int8']}};
+  const h2=setup(async()=>({items:[explicit]}));
+  await h2.win.openNewConvertCore416('a','v');
+  assert.equal(h2.select.value,'per-chip-precision');
+  h2.chip.value='rk3568';await h2.win.refreshConvertContract428();
+  assert.equal(h2.submit.disabled,false);
+});
+
 test('unsupported chip remains visible and cannot submit even though another chip works',async()=>{
   const h=setup(async()=>({items:[resource('r',['rk3576'])]}));
   await h.win.openNewConvertCore416('a','v');
