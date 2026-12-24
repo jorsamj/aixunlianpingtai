@@ -10,6 +10,8 @@ export interface ConversionDiscoveryQuery {
   node_id?: string;
   environment_id?: string;
   live_remote?: boolean;
+  limit?: number;
+  offset?: number;
 }
 export interface ConversionDiscoveryCapability {
   chip: string;
@@ -41,9 +43,10 @@ export interface ConversionDiscoveryResult {
   project_id: string;
   read_only: true;
   observed_at: string;
-  query: {mode:'local'|'remote'|'agent'|null;kind:string;sdk_version:string;chip:string;precision:string;resource_id:string;node_id:string;environment_id:string;live_remote:boolean};
+  query: {mode:'local'|'remote'|'agent'|null;kind:string;sdk_version:string;chip:string;precision:string;resource_id:string;node_id:string;environment_id:string;live_remote:boolean;limit:number;offset:number};
   total: number;
   matched: number;
+  page: {limit:number;offset:number;returned:number;has_more:boolean};
   items: ConversionDiscoveryCandidate[];
   failures: {source?: string; resource_id?: string; node_id?: string; code?: string; message?: string}[];
   counts: Record<string, number>;
@@ -61,14 +64,21 @@ export async function discoverConversionEnvironments(
   const counts=value?.counts;
  const states=['available','checking','not_checked','expired','unavailable'];
  const expectedQuery={mode:query.mode??null,kind:query.kind??'',sdk_version:query.sdk_version??'',chip:query.chip??'',precision:query.precision??'',
-   resource_id:query.resource_id??'',node_id:query.node_id??'',environment_id:query.environment_id??'',live_remote:query.live_remote??false};
+   resource_id:query.resource_id??'',node_id:query.node_id??'',environment_id:query.environment_id??'',live_remote:query.live_remote??false,
+   limit:query.limit??100,offset:query.offset??0};
  const echoed=value?.query;
+ const page=value?.page;
  const stringFields=['candidate_id','source','mode','kind','resource_id','node_id','environment_id','display_name',
    'sdk_version','state','reason_code','reason','observed_at','expires_at','evidence_source'] as const;
  if(value?.ok!==true||value.read_only!==true||value.project_id!==projectId||
      !Number.isSafeInteger(value.total)||value.total<0||
      !Number.isSafeInteger(value.matched)||value.matched<0||value.matched>value.total||
-     !Array.isArray(value.items)||value.items.length!==value.matched||!Array.isArray(value.failures)||
+     !Array.isArray(value.items)||!Array.isArray(value.failures)||
+     !page||typeof page!=='object'||page.limit!==expectedQuery.limit||page.offset!==expectedQuery.offset||
+     !Number.isSafeInteger(page.returned)||page.returned!==value.items.length||typeof page.has_more!=='boolean'||
+     page.has_more!==(page.offset+page.returned<value.matched)||page.returned>page.limit||
+     page.offset+page.returned>value.matched||(page.has_more&&page.returned!==page.limit)||
+     (!page.has_more&&page.returned!==Math.max(0,Math.min(page.limit,value.matched-page.offset)))||
      !value.observed_at||!echoed||typeof echoed!=='object'||
      Object.keys(expectedQuery).some(key=>echoed[key as keyof typeof echoed]!==expectedQuery[key as keyof typeof expectedQuery])||
      value.items.length>200||new Set(value.items.map(item=>item.candidate_id)).size!==value.items.length||

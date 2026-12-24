@@ -33,6 +33,8 @@ class ConversionEnvironmentDiscoveryReq(BaseModel):
     node_id: str = Field(default="", max_length=160)
     environment_id: str = Field(default="", max_length=500)
     live_remote: bool = False
+    limit: int = Field(default=100, ge=1, le=200)
+    offset: int = Field(default=0, ge=0, le=1000000)
 
 
 def _iso(value: Any) -> str:
@@ -445,11 +447,14 @@ def discover_conversion_environments(
         failures.append({"source": "local_runtime", "code": "host_runtime_unreadable",
                          "message": f"当前宿主环境元数据读取失败，其他来源候选保留：{type(error).__name__}"})
     matched = [item for item in candidates if _matches(item, query)]
+    page_items = matched[query.offset:query.offset + query.limit]
     result = {
         "ok": True, "project_id": project_id, "read_only": True, "observed_at": current.isoformat(),
         "query": query.model_dump(), "total": len(candidates), "matched": len(matched),
-        "items": matched, "failures": failures,
-        "counts": {state: sum(1 for item in matched if item["state"] == state)
+        "items": page_items, "failures": failures,
+        "page": {"limit": query.limit, "offset": query.offset, "returned": len(page_items),
+                 "has_more": query.offset + len(page_items) < len(matched)},
+        "counts": {state: sum(1 for item in page_items if item["state"] == state)
                    for state in ("available", "checking", "not_checked", "expired", "unavailable")},
     }
     legacy_secrets = [

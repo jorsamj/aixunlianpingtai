@@ -417,3 +417,12 @@ def test_discovery_filters_by_reported_sdk_version(client,monkeypatch,tmp_path):
     missing=client.post('/api/v66/projects/p/conversion-environment/discover',
                         json={'mode':'agent','sdk_version':'9.9.9'})
     assert missing.status_code==200 and missing.json()['matched']==0
+    first=client.post('/api/v66/projects/p/conversion-environment/discover',json={'mode':'agent','limit':1})
+    first_body=first.json()
+    assert first_body['matched']==4 and len(first_body['items'])==1
+    assert first_body['page']=={'limit':1,'offset':0,'returned':1,'has_more':True}
+    second=client.post('/api/v66/projects/p/conversion-environment/discover',json={'mode':'agent','limit':1,'offset':3})
+    second_body=second.json()
+    assert second_body['matched']==4 and len(second_body['items'])==1
+    assert second_body['page']=={'limit':1,'offset':3,'returned':1,'has_more':False}
+    assert first_body['items'][0]['candidate_id']!=second_body['items'][0]['candidate_id']

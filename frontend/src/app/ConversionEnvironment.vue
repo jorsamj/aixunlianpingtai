@@ -33,6 +33,7 @@ const discovery=shallowRef<ConversionDiscoveryResult|null>(null);
 const discoveryMode=ref(''),discoveryChip=ref(''),discoveryPrecision=ref('');
 const discoveryKind=ref('');
 const discoverySdkVersion=ref('');
+const discoveryOffset=ref(0);
 const discoveryLiveRemote=ref(false);
 const discoverySignature=ref('');
 const discoveryFresh=computed(()=>Boolean(discovery.value)&&!reads.busy.discovery&&!reads.errors.discovery&&
@@ -189,6 +190,7 @@ function loadDiscovery(){
  ...(mode?{mode}:{}),...(discoveryKind.value?{kind:discoveryKind.value}:{}),...(discoverySdkVersion.value.trim()?{sdk_version:discoverySdkVersion.value.trim()}:{}),...(discoveryChip.value.trim()?{chip:discoveryChip.value.trim()}:{}),
   ...(discoveryPrecision.value?{precision:discoveryPrecision.value}:{}),
   ...(discoveryLiveRemote.value?{live_remote:true}:{}),
+  ...(discoveryOffset.value?{offset:discoveryOffset.value}:{}),
  };
  const signature=discoveryQuerySignature(query);
  void reads.run('discovery',signal=>discoverConversionEnvironments(props.projectId,query,signal),value=>{
@@ -213,14 +215,17 @@ function chooseDiscoveredResource(item:ConversionDiscoveryResult['items'][number
  startEditing(row);
 }
 watch([discoveryMode,discoveryKind,discoverySdkVersion,discoveryChip,discoveryPrecision,discoveryLiveRemote],()=>{
+ discoveryOffset.value=0;
  invalidateDiscovery();
 });
+watch(discoveryOffset,()=>{invalidateDiscovery()});
 watch(discoveryMode,mode=>{
 if((mode==='local'||mode==='agent')&&discoveryLiveRemote.value)discoveryLiveRemote.value=false;
 });
 watch(resources,()=>{invalidateDiscovery()});
 watch(()=>props.projectId,()=>{
  invalidateDiscovery();
+ discoveryOffset.value=0;
  actionError.value='';
  if(!saving.value){editing.value=false;selected.value=null}
 });
@@ -261,6 +266,11 @@ watch(()=>props.projectId,()=>{
      <el-alert v-if="reads.errors.discovery" :title="reads.errors.discovery" type="error" :closable="false"/>
      <template v-if="discovery">
       <p role="status">只读发现匹配 {{ discovery.matched }} / 共 {{ discovery.total }} 个环境候选，读取时间 {{ discovery.observed_at }}</p>
+      <p v-if="discovery.page" role="status">当前页显示 {{ discovery.page.returned }} 条（偏移 {{ discovery.page.offset }}，每页 {{ discovery.page.limit }}）</p>
+      <div class="environment-discovery-query">
+       <el-button :disabled="!discoveryFresh||discovery.page.offset===0" @click="discoveryOffset=Math.max(0,discovery.page.offset-discovery.page.limit)">上一页</el-button>
+       <el-button :disabled="!discoveryFresh||!discovery.page.has_more" @click="discoveryOffset=discovery.page.offset+discovery.page.returned">下一页</el-button>
+      </div>
       <p v-if="!discoveryFresh" class="environment-stale" role="status">上次成功读取（{{ discovery.observed_at }}）已失效：当前条件或读取结果不可用于编辑或保存；请重新读取。</p>
       <el-alert v-if="discoveryFresh&&discovery.failures.length" :title="`有 ${discovery.failures.length} 项读取不完整；其余候选仍可使用，未自动重试。`" type="warning" :closable="false"/>
       <el-empty v-if="!discovery.items.length" description="当前查询没有匹配环境；读取失败、无候选和未匹配分别处理"/>

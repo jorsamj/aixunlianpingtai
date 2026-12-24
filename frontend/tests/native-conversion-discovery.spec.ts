@@ -16,13 +16,14 @@ test('conversion environment reads unified candidates without save/detect side e
    if(query.chip==='race')await new Promise(resolve=>setTimeout(resolve,500));
    if(failNext){failNext=false;return route.fulfill({status:503,json:{detail:'isolated discovery unavailable'}})}
    const payload:any={ok:true,project_id:projectId,read_only:true,observed_at:'2026-12-24T05:00:00Z',total:3,matched:3,
-    query:{mode:query.mode??null,kind:query.kind??'',sdk_version:query.sdk_version??'',chip:query.chip??'',precision:query.precision??'',resource_id:query.resource_id??'',node_id:query.node_id??'',environment_id:query.environment_id??'',live_remote:query.live_remote??false},
+    query:{mode:query.mode??null,kind:query.kind??'',sdk_version:query.sdk_version??'',chip:query.chip??'',precision:query.precision??'',resource_id:query.resource_id??'',node_id:query.node_id??'',environment_id:query.environment_id??'',live_remote:query.live_remote??false,limit:query.limit??100,offset:query.offset??0},
     counts:{available:2,checking:0,not_checked:0,expired:0,unavailable:1},failures:[{source:'resources',resource_id:'broken',code:'resource_candidate_invalid',message:'快照记录无效'}],
     items:[
      {candidate_id:'ce_local',source:'local',mode:'local',kind:'rockchip',resource_id:'local-rk',node_id:'',environment_id:'/venv/python',display_name:'本机RKNN',sdk_version:'2.3.2',targets:['rockchip'],chip_capabilities:[{chip:'rk3588',precisions:['fp16','int8'],evidence_source:'sdk_probe'}],state:'available',reason_code:'',reason:'已有证据',observed_at:'2026-12-24T04:50:00Z',expires_at:'2026-12-31T04:50:00Z',evidence_source:'local_cached_observation',selectable:true},
      {candidate_id:'ce_node',source:'agent',mode:'agent',kind:'rockchip',resource_id:'',node_id:'node-a',environment_id:'node-a',display_name:'节点甲',sdk_version:'2.3.2',targets:['rockchip'],chip_capabilities:[{chip:'rk3588',precisions:['fp16'],evidence_source:'agent_report'}],state:'available',reason_code:'',reason:'节点上报',observed_at:'2026-12-24T04:55:00Z',expires_at:'',evidence_source:'agent_report',selectable:true},
      {candidate_id:'ce_remote',source:'remote',mode:'remote',kind:'rockchip',resource_id:'remote-rk',node_id:'',environment_id:'remote-rk',display_name:'远程不可用',sdk_version:'',targets:[],chip_capabilities:[],state:'unavailable',reason_code:'remote_unavailable',reason:'远程服务不可用：HTTP 502',observed_at:'',expires_at:'',evidence_source:'remote_health',selectable:false},
    ]};
+   payload.page={limit:query.limit??100,offset:query.offset??0,returned:payload.items.length,has_more:false};
    if(query.chip==='rk3576')payload.matched=2;
    if(query.chip==='bad-counts')delete payload.counts.expired;
    if(query.chip==='dup-ids')payload.items[1].candidate_id=payload.items[0].candidate_id;
