@@ -30,6 +30,11 @@ test('legacy deployment card paints only canonical ready evidence and exposes de
  const legacy=card(base);
  assert.match(legacy,/is-ready/);
  assert.match(legacy,/>可用</);
+ for(const [status,label] of [['missing','不可用'],['unavailable','不可用'],['failed','失败'],['unchecked','未检测']]){
+  const oldRecord=card({...base,status});
+  assert.doesNotMatch(oldRecord,/is-ready/);
+  assert.match(oldRecord,new RegExp(`>${label}<`));
+ }
 });
 
 test('legacy detect action has its own busy state and canonical response toast',async()=>{

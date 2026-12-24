@@ -2139,12 +2139,13 @@ window.installUsability417=function(){
 
   function deployResourceState(r){
     const d=r.detection;
-    if(!d)return r.status==='ready'?'available':r.status==='failed'?'failed':r.status==='unchecked'?'not_checked':'unknown';
+    if(!d)return r.status==='ready'?'available':['missing','unavailable'].includes(r.status)?'unavailable':r.status==='failed'?'failed':r.status==='unchecked'?'not_checked':'unknown';
     if(d.state==='available')return r.status==='ready'?'available':'unknown';
     if(['unavailable','failed','checking','expired','not_checked'].includes(d.state))return d.state;
     return 'unknown';
   }
   function deployResourcePill(r){
+    if(!r.detection)return statusPill(r.status==='unavailable'?'missing':r.status);
     const state=deployResourceState(r);
     if(state==='available')return statusPill('ready');
     return statusPill({unavailable:'工具不可用',failed:'检测请求失败',checking:'检测中',expired:'检测已过期',not_checked:'待检测',unknown:'待核验'}[state]||'待核验');
