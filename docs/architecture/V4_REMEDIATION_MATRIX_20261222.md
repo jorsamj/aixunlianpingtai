@@ -6,6 +6,7 @@
 ## 2026-12-24 增量《转换环境全端能力发现与跨页面UIUX整改》批次1
 
 - **A/隐藏字段与认证绑定（`f39175d25`）— LOCALLY_VERIFIED**：Vue `ConversionResourceEditor` 按位置/工具链白名单构造payload并监听mode/kind/base_url清除旧key；旧 `static/app.js` toggle/save同样清key且只发当前位置/当前厂商字段；后端 `DeployResourceReq`+service create/update独立校验，非法组合422且无文件/secret写入；update同remote身份(kind+base_url)不换位置留空沿用旧secret_ref，URL/kind/mode改且无新key时摘除活资源引用、不删除旧secret字节，提供新key才重新绑定。真实Chrome新2 passed10.6s，后端3 passed0.54s，旧版两函数VM门控2 passed，build/syntax通过；未完成A剩余候选/检测失效迟到响应、旧版整页Chrome、B/C/三位置能力与寒武纪。证据 `next127-resource-editor-whitelist3`。
+- **B/检测loading、统计、筛选冲突（`11494c7e4`）— LOCALLY_VERIFIED**：起步loading与读回loading按资源+操作分开（startingId/readingId/localChecking各自aria-busy/error），检测受理显示“检测中”、检测按钮禁用而读回可用且不复发启动；统一detectionCategory后，仅 status=ready且detection=available 算通过，冲突/缺字段/未知→待核验，unavailable/failed分别归工具不可用/请求失败且“未通过”总组合并；summary、明细、全部筛选共用同源分类，筛选保留匹配/总数。真实Chrome新增2 passed（连同A资源白名单 **4 passed14.0s**），证据 `next127-conversion-env-detection`。未补ConversionCreate按新证据禁用/清选、旧版检测UI/筛选、芯片/目标声明匹配。
 
 ## 2026-12-24 接续批次（基于 127ce6369，42.24.614）
 
