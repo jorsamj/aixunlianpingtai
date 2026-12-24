@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {computed,onBeforeUnmount,onMounted,reactive,ref,watch} from 'vue';
 import {useRoute,useRouter} from 'vue-router';
-import {cleaningApi,type CleaningAudit,type CleaningItem,type CleaningResult,type CleaningRuntime,type CleaningTask} from '../api/cleaning';
+import {cleaningApi,type CleaningAudit,type CleaningConfirmation,type CleaningItem,type CleaningResult,type CleaningRuntime,type CleaningTask} from '../api/cleaning';
 import {materialsApi,materialMediaUrl} from '../api/materials';
 import MaterialPreview from '../components/MaterialPreview.vue';
 import WorkspacePageActions from '../components/WorkspacePageActions.vue';
@@ -44,7 +44,7 @@ function createdAt(value?:string){
 const failure=ref<MaterialBatchTask>();
 const removalReceipt=ref<MaterialBatchTask>();
 const task=computed(()=>rows.value.find(row=>row.id===selected.value));
-const form=ref(!!inherited), error=ref(''), notice=ref(''), busy=ref(false), refreshing=ref(false), checking=ref(false);
+const form=ref(!!inherited), error=ref(''), notice=ref(''), noticeTone=ref<'success'|'warning'|'error'|'info'>('success'), busy=ref(false), refreshing=ref(false), checking=ref(false);
 const preflightError=ref('');
 const uncertain=ref(false), confirmationUnknown=ref('');
 const createKey='clean-create:'+JSON.stringify([actor,projectId]);
@@ -126,6 +126,29 @@ const taskBreakdown=computed(()=>{
   ];
 });
 const reportError=(cause:unknown)=>{if(!lifetime.signal.aborted)error.value=browseError(cause)};
+type ConfirmationOutcome={state:'success'|'partial'|'failed';processed:string[];failed:{id:string;errors:string[]}[];deleted:number};
+function readConfirmation(result:CleaningConfirmation|undefined,expectedPlanId?:string):ConfirmationOutcome|null{
+  if(!result||typeof result.ok!=='boolean'||!Array.isArray(result.processed_ids)
+    ||result.processed_ids.some(id=>typeof id!=='string'||!id)||new Set(result.processed_ids).size!==result.processed_ids.length)return null;
+  if(expectedPlanId&&result.deletion_plan_id!==expectedPlanId)return null;
+  const failedRaw=result.failed_items??[];
+  if(!Array.isArray(failedRaw)||failedRaw.some(item=>!item||typeof item!=='object'))return null;
+  const failed=failedRaw.map(item=>{
+    const errors=Array.isArray(item.errors)?item.errors.filter(value=>typeof value==='string'):[];
+    return {id:String(item.id||'未提供 ID'),errors};
+  });
+  if(result.ok&&failed.length)return null;
+  if(!result.ok&&!failed.length)return null;
+  const deleted=typeof result.deleted==='number'&&Number.isSafeInteger(result.deleted)&&result.deleted>=0?result.deleted:0;
+  return {state:result.ok?'success':result.processed_ids.length?'partial':'failed',
+    processed:[...result.processed_ids],failed,deleted};
+}
+function confirmationNotice(outcome:ConfirmationOutcome){
+  noticeTone.value=outcome.state==='success'?'success':outcome.state==='partial'?'warning':'error';
+  if(outcome.state==='success')return `已确认清洗，${outcome.processed.length} 张素材进入已处理。`;
+  if(outcome.state==='partial')return `部分成功：${outcome.processed.length} 张素材进入已处理，${outcome.failed.length} 项失败未标为已处理；请核对失败项后重试。`;
+  return `清洗确认失败：${outcome.failed.length} 项失败，未把失败素材标为已处理；请核对后重试。`;
+}
 
 function selection(repositoryRevision?:number){
   if(inherited)return {selection_mode:'selected',clean_scope:'all',image_ids:[],
@@ -311,6 +334,7 @@ async function submit(){
   busy.value=true;
   error.value='';
   notice.value='';
+  noticeTone.value='success';
   try{
     await verifyActor();
     const isAgent=execution.value==='agent';
@@ -356,6 +380,7 @@ async function action(kind:'stop'|'retry'|'keep'){
   busy.value=true;
   error.value='';
   notice.value='';
+  noticeTone.value='success';
   try{
     await verifyActor();
     if(kind==='stop')await api.stop(row.id);
@@ -366,9 +391,14 @@ async function action(kind:'stop'|'retry'|'keep'){
     if(kind==='keep'){
       sessionStorage.setItem(keepKey(row.id),'pending');
       const result=await api.confirm(row.id,[]);
-      if(!result.ok||!Array.isArray(result.processed_ids))throw new Error('清洗确认回执无效');
-      confirmationUnknown.value=row.id;
-      notice.value='已确认清洗，'+result.processed_ids.length+' 张素材进入已处理。';
+      const outcome=readConfirmation(result);
+      if(!outcome)throw new Error('清洗确认回执无效');
+      notice.value=confirmationNotice(outcome);
+      if(outcome.state==='success')confirmationUnknown.value=row.id;
+      else{
+        confirmationUnknown.value='';
+        sessionStorage.removeItem(keepKey(row.id));
+      }
     }
   }catch(cause){
     const status=(cause as {httpStatus?:number})?.httpStatus;
@@ -413,6 +443,7 @@ async function refreshAfterUnknown(){
   if(link?.confirmationPending&&current?.status==='done'){
     const cleared={...link};delete cleared.confirmationPending;
     localStorage.setItem(linkKey(current.id),JSON.stringify(cleared));linkedDelete.value=cleared;
+    noticeTone.value='success';
     notice.value='确认已由服务端完成，已按任务终态核验。';
   }
 }
@@ -426,8 +457,14 @@ async function acknowledgeRemaining(){
     const pending={...link,confirmationPending:true};
     localStorage.setItem(linkKey(row.id),JSON.stringify(pending));linkedDelete.value=pending;
     const result=await api.confirm(row.id,link.ids,link.planId);
-    if(!result.ok||result.deletion_plan_id!==link.planId||!Array.isArray(result.processed_ids))throw new Error('清洗确认回执无效');
-    notice.value='已确认其余 '+result.processed_ids.length+' 张。已排除 '+link.ids.length+' 张，按原删除任务回执核算。';
+    const outcome=readConfirmation(result,link.planId);
+    if(!outcome)throw new Error('清洗确认回执无效');
+    const settled={...link};delete settled.confirmationPending;
+    localStorage.setItem(linkKey(row.id),JSON.stringify(settled));linkedDelete.value=settled;
+    if(outcome.state==='success'){
+      noticeTone.value='success';
+      notice.value='已确认其余 '+outcome.processed.length+' 张。已排除 '+link.ids.length+' 张，按原删除任务回执核算。';
+    }else notice.value=confirmationNotice(outcome);
   }catch(cause){
     const status=(cause as {httpStatus?:number})?.httpStatus;
     if(status&&status>=400&&status<500&&linkedDelete.value?.confirmationPending){
@@ -477,7 +514,7 @@ onBeforeUnmount(()=>{lifetime.abort();clearTimeout(timer)});
     </header>
     <el-alert v-if="inheritedRequested&&!inherited" title="无法核对素材库交接范围，请返回素材库重新进入。" type="warning" :closable="false"/>
     <el-alert v-if="error" :title="error" type="error" @close="error=''" />
-    <el-alert v-if="notice" :title="notice" type="success" @close="notice=''" />
+    <el-alert v-if="notice" :title="notice" :type="noticeTone" @close="notice=''" />
     <el-alert v-if="uncertain" title="上次创建结果待确认。请刷新并核对已有任务。" type="warning" :closable="false">
       <el-button :disabled="refreshing" @click="resolveCreate">已核对任务列表</el-button>
     </el-alert>

@@ -383,3 +383,63 @@ test('清洗复核筛选快速切换和切任务时隔离迟到响应与错误',
   expect(requests.at(-1)?.taskId).toBe('task-b');
   expect(mutating).toEqual([]);
 });
+
+for(const outcome of ['success','partial','failure','unknown']){
+ test(`cleaning keep confirmation renders the real ${outcome} execution outcome without duplicate writes`,async({page})=>{
+  const project='clean-confirm-run',taskId='clean-confirm-task',root='/api/v47/projects/'+project,base=root+'/clean-tasks';
+  let status='awaiting_confirmation',confirmPosts=0,listGets=0;
+  const task=()=>({id:taskId,name:'清洗执行回执任务',status,status_text:status==='done'?'已完成':'待确认',progress:100,processed_images:2,total_images:2,flagged_images:2});
+  const result=()=>({task:task(),result:{items:[{image_id:'img-keep',name:'保留照片.jpg',filename:'保留照片.jpg',status:'succeeded',issues:[]}],
+   page:1,page_size:20,total:1,scanned:2,suggested:1,failed:0,issue_options:[['quality','质量异常']]}});
+  await page.route('**/app/**',route=>{
+   const name=new URL(route.request().url()).pathname.slice('/app/'.length)||'index.html';
+   return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'});
+  });
+  await page.route('**/api/**',async route=>{
+   const request=route.request(),url=new URL(request.url()),path=url.pathname;
+   if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,provider:'local',user:{username:'隔离用户'}}});
+   if(path==='/api/projects')return route.fulfill({json:[{id:project,name:'隔离项目'}]});
+   if(path===base&&request.method()==='GET'){listGets++;return route.fulfill({json:{items:[task()]}});}
+   if(path===base+'/'+taskId+'/result')return route.fulfill({json:result()});
+   if(path===base+'/'+taskId+'/confirm'&&request.method()==='POST'){
+    confirmPosts++;
+    if(outcome==='success'){status='done';return route.fulfill({json:{ok:true,processed_ids:['img-keep']}});}
+    if(outcome==='partial')return route.fulfill({json:{ok:false,processed_ids:['img-keep'],failed_items:[{id:'img-failed',errors:['目标删除失败']}]}});
+    if(outcome==='failure')return route.fulfill({json:{ok:false,processed_ids:[],failed_items:[{id:'img-failed',errors:['目标删除失败']}]}});
+    return route.abort('failed');
+   }
+   return route.fulfill({status:404,json:{detail:'unexpected '+path}});
+  });
+  await page.goto(`/app/#/projects/${project}/ai/cleaning?task_id=${taskId}`);
+  const keep=page.getByRole('button',{name:'保留全部并确认',exact:true});
+  await expect(keep).toBeEnabled();
+  page.once('dialog',dialog=>void dialog.accept());
+  await keep.click();
+  await expect.poll(()=>confirmPosts).toBe(1);
+  if(outcome==='success'){
+   await expect(page.getByText('已确认清洗，1 张素材进入已处理。',{exact:true})).toBeVisible();
+   await expect(keep).toHaveCount(0);
+   await expect(page.getByRole('row').filter({hasText:'清洗执行回执任务'})).toContainText('已完成');
+  }else if(outcome==='partial'){
+   await expect(page.locator('.el-alert--success, .el-alert--warning, .el-alert--error')).toContainText('部分成功：1 张素材进入已处理，1 项失败');
+   await expect(page.getByText('清洗确认回执无效',{exact:false})).toHaveCount(0);
+   await expect(keep).toBeEnabled();
+  }else if(outcome==='failure'){
+   await expect(page.locator('.el-alert--error')).toContainText('清洗确认失败：1 项失败');
+   await expect(page.getByText('清洗确认回执无效',{exact:false})).toHaveCount(0);
+   await expect(keep).toBeEnabled();
+  }else{
+   await expect(page.getByText('确认结果待核对，请刷新任务。',{exact:true})).toBeVisible();
+   await expect(keep).toBeDisabled();
+   status='done';
+   const refreshed=page.waitForResponse(response=>response.request().method()==='GET'&&new URL(response.url()).pathname===base);
+   await page.getByRole('button',{name:'刷新任务',exact:true}).click();
+   await refreshed;
+   await expect(page.getByText('确认结果待核对，请刷新任务。',{exact:true})).toHaveCount(0);
+   await expect(page.getByRole('row').filter({hasText:'清洗执行回执任务'})).toContainText('已完成');
+  }
+  await page.waitForTimeout(200);
+  expect(confirmPosts).toBe(1);
+  expect(listGets).toBeGreaterThanOrEqual(outcome==='unknown'?2:2);
+ });
+}

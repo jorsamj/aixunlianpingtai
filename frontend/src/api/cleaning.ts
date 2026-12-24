@@ -34,6 +34,15 @@ export interface CleaningResult {
     suggested_ids?:string[]; annotation_audit?:CleaningAudit;
   };
 }
+export interface CleaningConfirmation {
+  ok:boolean;
+  processed_ids:string[];
+  deleted?:number;
+  deleted_ids?:string[];
+  deleted_images?:unknown[];
+  failed_items?:{id?:string;errors?:string[]}[];
+  deletion_plan_id?:string;
+}
 
 export function cleaningApi(projectId:string, signal:AbortSignal) {
   const root='/api/v47/projects/'+encodeURIComponent(projectId);
@@ -58,7 +67,7 @@ export function cleaningApi(projectId:string, signal:AbortSignal) {
       if(value.task_id!==id||value.project_id!==projectId||value.operation!=='CLEAN')throw new Error('清洗重试回执身份不一致');
       return value;
     },
-    confirm:(id:string,excluded:string[],planId?:string,validateOnly=false)=>post<{ok:boolean; processed_ids:string[]; deletion_plan_id?:string}>(
+    confirm:(id:string,excluded:string[],planId?:string,validateOnly=false)=>post<CleaningConfirmation>(
       task(id)+'/confirm',{delete_ids:[],skip_image_ids:excluded,...(planId?{deletion_plan_id:planId}:{}),
         ...(validateOnly?{validate_only:true}:{})}),
   };
