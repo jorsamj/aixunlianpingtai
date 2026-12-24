@@ -2,6 +2,7 @@
 
 - 分支：`feature/external-algorithm-publishing`；开工 HEAD `0c484f26018bee21e73653710b7ca5986e06c2f4`；当前有效版本 `42.24.614`（保持本轮返修不重复升版）。
 - 状态说明：`IMPLEMENTED` 仅代码落地；`LOCALLY_VERIFIED` 仅当前隔离定向用例；`VISUAL_NOT_VERIFIED` 尚无独立目视签审；`CI_PENDING/CI_PASS` 必须绑定最终完整 SHA；生产、现场、真实硬件均不作为本轮验证。
+- **2026-12-24 #20 AI审核候选互斥（`dce55def4`）— SQLite定向LOCALLY_VERIFIED**：正/负/unannotated/annotated/partial过滤均排除review flags，needs_review优先独立；四类对象API对账3 passed3.42s。Postgres filter源码同步但未实时DB验；默认入口与全站目视/完整分页未验，#20仍PARTIAL不整项关闭。
 
 ## 2026-12-24 增量《转换环境全端能力发现与跨页面UIUX整改》批次1
 
@@ -289,7 +290,7 @@
 | 17 | 报告内容 | **既有实现复核通过/本地定向/视觉待验**：`NativeTrainingReport.vue`/`NativeEvaluation.vue` 已区分最佳与最终、Val 与独立 Test、指标缺失与真实零证据，报告来源/绑定与冻结评测只读；未改代码。真实 Chrome 隔离 HTTP 全套 `native-training-report.spec.ts` 2 passed（20.7s）：任务来源/历史分页/冻结评测，以及隔离成功报告 fixture 的 best、last、独立 Test 证据。输出在 `artifacts/test-runs/20261222-v4-b2-report-full/`；独立目视仍待验。 |
 | 18 | 素材卡对齐 | **本地定向通过/视觉待验（P1-05状态几何修复）**：`vue-material-filter-visual` 既有12卡/图片比例/等宽等高/无溢出 **1 passed（22.3s）**（本轮修改后）；新增状态几何 **1 passed（17.5s）** 证明默认→悬停/焦点→选中→多选→取消一张→清空以及无hover选择前后卡片/图片/文件名/状态行/动作/邻卡/容器尺寸最大差0px；默认卡高由228.48调为236.48稳定、未改比例/映射。修前选中+12px/邻卡被拉高等probe JSON与修后截图在 `artifacts/test-runs/20261223-v4-p1-05-material-card/`；提交 `75dc87025`、`e508535d2`。 |
 | 19 | 选中底栏 | **B1 已复核/本地定向通过/视觉待验；P1-05补状态几何**：`vue-material-filter-visual` 22.3s通过底栏出现/清除、末卡避让；新增状态几何 17.5s断言底栏出现/清除时卡几何与grid/scroll不变；`native-material-selection.spec.ts --grep "material selection supports invert page"` **1 passed（9.6s）**，`material-workflows`既有选中标注队列证据；完整跨页/筛选全选未在本用例中冒充通过。 |
-| 20 | 正负样本 | PENDING（B1；默认入口变更需确认） |
+| 20 | 正负样本 | **PARTIAL / 本地定向**：`dce55def4` 修复AI review候选与正式正/负/unannotated/annotated/partial分组重叠，SQLite API 3 passed3.42s；Postgres同步未真验。默认主要浏览维度仍PENDING待产品确认，未独立目视/完整分页排除验收。 |
 | 23 | 人工标注工作区 | **B1本地定向补证/视觉待验**：新增真实Chrome 1 passed（13.5s）：输入框聚焦快捷键不删框、切换车辆类别class_id正确、键盘离输入可删所选框、下一张图404不串旧框并恢复重载。证据 `artifacts/test-runs/20261223-v4-b1-formal-annotation/final/`；提交 `a183779c2`。既有自动保存/冲突/返回队列证据复用；仍非整组目视签收。 |
 | 24 | 悬停卡片动作 | **本地定向通过/视觉待验（P1-05改同模式overlay与受控省略）**：默认/悬停/键盘焦点/选中/无hover动作均可达；P1-05把原 selected static 切流改为全状态同一absolute overlay，head32+图标32高使动作落在状态行上方2px，文件名仅在动作可见时内padding104受控省略且outer rect不变、完整名保留title/文本。真实Chrome 新几何用例 **1 passed（17.5s）** 七状态与邻卡/容器delta0（含无hover）；原compact workflow **1 passed（22.3s）**、R2 material **1 passed（14.6s）**、real-material-delete三场景 **3 passed（49.1s）**；7张状态截图+geometry JSON `artifacts/test-runs/20261223-v4-p1-05-material-card/final-verified/`；提交 `75dc87025`、`e508535d2`。独立目视/125–150zoom未验。 |
 | 25 | 按钮全跑顶栏 | **部分落地/本地定向/视觉与全站待验**：42.24.605–614 四样板页将主操作归本地 h1/工具栏（算法库同步+新增、训练任务新建+批量、素材库上传+更多、视频切帧创建），移出全局Teleport，App四路由不再重复h1；P0-01恢复唯一h1并分离candidate/current/before选择器。真实Chrome四页分别通过，vue-shell candidate三视口26.5s、algorithm visual18.8s、真实125/150 zoom14.5s；证据见handoff。其他仍用全局页动作槽的页面/全站视觉未验。 |
