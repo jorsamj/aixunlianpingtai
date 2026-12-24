@@ -2,7 +2,7 @@ import {expect,test,type Page} from '@playwright/test';
 import {resolve} from 'node:path';
 
 test('conversion environment reads unified candidates without save/detect side effects',async({page})=>{
- const writes:string[]=[];let query:any=null,failNext=false,put:any=null;
+ const writes:string[]=[];let query:any=null,failNext=false,put:any=null,rejectedPut:any=null;
  await page.route('**/app/**',route=>{
   const name=new URL(route.request().url()).pathname.slice('/app/'.length)||'index.html';
   return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'});
@@ -57,6 +57,10 @@ test('conversion environment reads unified candidates without save/detect side e
   }
   if(path==='/api/v39/deploy/resources/local-rk'&&request.method()==='PUT'){
    const body=request.postDataJSON();put={headers:request.headers(),body};
+   if(body.python_path==='/changed/python'){
+    rejectedPut=put;
+    return route.fulfill({status:409,json:{detail:'已选择的发现证据对应原配置，配置变更不能沿用，请取消并重新读取或检测后再保存，未写入本次修改。'}});
+   }
    return route.fulfill({json:{id:'local-rk',name:body.name,kind:body.kind,mode:body.mode,status:'ready',targets:['rockchip'],supported_chips:['rk3588'],supported_precisions:['fp16','int8'],remark:body.remark,config_revision:'loc-1',detection:{state:'available'}}});
   }
   if(path==='/api/v39/deploy/resources')return route.fulfill({json:{ok:true,items:[{id:'local-rk',name:'本机RKNN',kind:'rockchip',mode:'local',status:'ready',config_revision:'loc-1',remark:'',targets:['rockchip'],supported_chips:['rk3588'],supported_precisions:['fp16','int8'],detection:{state:'available'}}]}});
@@ -175,7 +179,18 @@ test('conversion environment reads unified candidates without save/detect side e
  await expect.poll(()=>query).toEqual({mode:'local',kind:'rockchip',sdk_version:'2.3.2',chip:'paged'});
  await expect(panel.locator('[data-candidate-id]')).toHaveCount(100);
  await panel.getByRole('button',{name:'编辑已登记资源',exact:true}).first().click();
- const candidateEditor=page.getByRole('dialog',{name:'编辑部署资源',exact:true});
+ let candidateEditor=page.getByRole('dialog',{name:'编辑部署资源',exact:true});
+ await candidateEditor.getByRole('textbox',{name:'Python 路径',exact:true}).fill('/changed/python');
+ await candidateEditor.getByRole('button',{name:'保存并返回',exact:true}).click();
+ await expect(candidateEditor).toBeVisible();
+ await expect(candidateEditor.getByRole('alert')).toContainText('配置变更不能沿用');
+ const rejectedHeaders=Object.fromEntries(Object.entries(rejectedPut?.headers||{}).map(([key,value])=>[key.toLowerCase(),value]));
+ expect(rejectedHeaders['x-conversion-discovery-candidate']).toBe('ce_local_0');
+ await candidateEditor.getByRole('button',{name:'取消',exact:true}).click();
+ await expect(candidateEditor).toHaveCount(0);
+ await expect(panel.locator('[data-candidate-id]')).toHaveCount(100);
+ await panel.getByRole('button',{name:'编辑已登记资源',exact:true}).first().click();
+ candidateEditor=page.getByRole('dialog',{name:'编辑部署资源',exact:true});
  await candidateEditor.getByRole('textbox',{name:'备注',exact:true}).fill('候选证据保存验证');
  await candidateEditor.getByRole('button',{name:'保存并返回',exact:true}).click();
  await expect(candidateEditor).toHaveCount(0);
@@ -189,5 +204,5 @@ test('conversion environment reads unified candidates without save/detect side e
  await expect(panel.locator('[data-candidate-id]')).toHaveCount(0);
  await expect(panel).not.toContainText('只读发现匹配 3 / 共 3');
  await expect(panel.getByRole('button',{name:'编辑已登记资源',exact:true})).toHaveCount(0);
- expect(writes).toEqual(['POST /api/v39/deploy/resources/local-rk/detect/start','PUT /api/v39/deploy/resources/local-rk']);
+ expect(writes).toEqual(['POST /api/v39/deploy/resources/local-rk/detect/start','PUT /api/v39/deploy/resources/local-rk','PUT /api/v39/deploy/resources/local-rk']);
 });
