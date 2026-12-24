@@ -106,6 +106,16 @@ test('legacy read environment action is read-only, keeps partial results and res
  assert.deepEqual(Array.from(ctx._conversionDiscoveryRecovered).map(item=>item.candidate_id),['ce_retry']);
  assert.match(ctx._conversionDiscoveryRetryNotice,/来源重试成功，已展示恢复候选/);
  assert.equal(ctx._conversionDiscoveryRetryBusy,false);assert.equal(button.disabled,false);
+ ctx.api=async(url,options)=>{request={url,options};return {...discoveredSnapshot,matched:1,total:1,
+  items:[{...discoveredSnapshot.items[0],candidate_id:'ce_bad'}],
+  failures:[{source:'resources',resource_id:'still-bad',code:'resource_candidate_invalid',message:'另一个仍失败'}],
+  counts:{...discoveredSnapshot.counts,available:2},page:{limit:100,offset:0,returned:1,has_more:false},
+  query:{...discoveredSnapshot.query,source:'resources',resource_id:'still-bad'}};};
+ await ctx.retryConversionDiscoveryFailure(0);
+ assert.match(ctx._conversionDiscoveryRetryNotice,/来源重试失败：只读发现响应身份或格式无效/);
+ assert.deepEqual(Array.from(ctx._conversionDiscoveryRecovered).map(item=>item.candidate_id),['ce_retry']);
+ assert.equal(ctx._conversionDiscoveryLastResult.failures[0].resource_id,'still-bad');
+ assert.equal(ctx._conversionDiscoveryRetryBusy,false);
  ctx.api=async()=>{throw new Error('隔离重试失败')};
  await ctx.retryConversionDiscoveryFailure(0);
  assert.match(ctx._conversionDiscoveryRetryNotice,/来源重试失败：隔离重试失败/);
