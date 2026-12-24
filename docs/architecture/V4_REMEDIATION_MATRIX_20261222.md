@@ -12,7 +12,8 @@
 - **P1-13 存储导入范围/计数 — LOCALLY_VERIFIED（隔离Chrome及真实隔离HTTP）**：提交 `264eabf56`。`dataset_yaml`进入持久化扫描范围/任务解析路径核验；a→b失效，缺失/null不猜；恢复原请求/解析证据，无证据只读重查且AWAITING停止自动轮询；质量/类别映射变更重置复核；imported仅安全整数非负，缺失/null/空白/布尔/负/小数/非有限拒绝伪造0并覆盖SUCCEEDED/PARTIAL_SUCCESS。Chrome **14 passed57.4s**，真实隔离服务 **1 passed13.0s**；证据 `next127-storage-yaml-green`、`next127-storage-green2`、`next127-storage-http-green`；原“11 passed”记录保留为历史。真实服务新增dataset_yaml拒绝路径未单独注入。
 - **P1-14 提示词未知回执 — IMPLEMENTED+LOCALLY_VERIFIED（仅客户端防重）/ 服务端幂等 NOT_VERIFIED**：提交 `01de3f93f`。新增/编辑/删除明确4xx与网络/5xx/缺ID/错ID区分，未知时草稿与 actor/project sessionStorage pending保留，刷新恢复并禁写，不自动重放；列表读取只呈现人工核验差异不判定成功；人工结束待核验后才允许新的主动保存。Chrome `ai-prompt-library.spec.ts` **4 passed15.0s**。服务端仍以随机uuid创建、无request_id幂等；已提出需授权的 request_id/持久回执最小兼容设计，未改公共API/Schema，不能宣称服务端幂等。
 - **Sophon BM1688 保留专项 — 源码审计/隔离合同已验证；R2/R3 待独立审查**：决策/依赖核验/资源治理方案见 `docs/architecture/SOPHON_BM1688_RECOVERY_DECISION_20261224.md`。保留R1白名单不含TPU_REFERENCE_MISSING；不启用debug/cache_skip/替换输入；R2/R3新执行入口、多依赖解析、资源预算治理未实现未授权。`SDK_REAL_NOT_VERIFIED`、`HARDWARE_PENDING`。
-- **其余V4体验/全站验收 — NOT_VERIFIED/部分旧记录仍开**：#27、#20-21全链、#28、#29新增命中回执行、#30剩余、#31-35、U1-U7未覆盖、B/C/D/E与41独立签审未在本批次全部完成，不继承旧局部亮点为全站通过。
+- **V4 #27 视频切帧 — LOCALLY_VERIFIED / VISUAL_NOT_VERIFIED**：提交 `9048e9d73`。严格区分真实0与未知帧数（列表/摘要/详情不再把缺失/null归一0）；跨页上一帧/下一帧、125%缩放、原页保留、关闭恢复opener焦点与滚动；Esc只关放大层；A→B→A迟到详情回包由detailEpoch丢弃；缩略图原身份404→重试成功。真实Chrome `native-video-tasks.spec.ts` **5 passed16.0s**；证据 `next127-video-green`、`next127-video-full`，负向trace `next127-video-red`。未独立目视/真实缩放。
+- **其余V4体验/全站验收 — NOT_VERIFIED/部分旧记录仍开**：#20-21全链、#28、#29新增命中回执行、#30剩余、#31-35、U1-U7未覆盖、B/C/D/E与41独立签审未在本批次全部完成；#27仅本地定向/未独立视觉，不继承旧局部亮点为全站通过。
 
 ## P1-13（部分）：存储导入确认绑定权威扫描范围（2026-12-24，42.24.614）
 
