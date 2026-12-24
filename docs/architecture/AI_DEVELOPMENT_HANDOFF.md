@@ -1,5 +1,12 @@
 # AI 开发接续入口
 
+## 2026-12-24 · 增量授权《转换环境全端能力发现与跨页面UIUX整改》批次1（42.24.614）
+
+- **接续基线**：新授权文件已读，含《寒武纪_MLU370-S4_转换适配审计与架构设计》相关章节及《资源配置与双页面交互补充》全文；接续时 HEAD `89c35cbce324d48bffc2b9e51976ec39a47ae852`，版本不改。审查基线之后的原批次提交保留，不回退。
+- **P0-A 隐藏认证/位置工具链字段白名单（`f39175d25`，LOCALLY_VERIFIED）**：根因 Vue `ConversionResourceEditor.submit` 展开完整 reactive form、旧 static `saveDeployResource` 无条件读取所有隐藏 input；切回本机/Agent 仍向 POST/PUT 带 base_url、api_key 与旧厂商 SDK 路径；后端 `DeployResourceReq` 原不拒绝跨位置字段，update 合并旧记录保留 secret_ref。现 Vue 按 mode/kind 组装最小 `ResourceSavePayload`（common+当前位置字段+当前厂商专属字段；Agent 只common；remote清掉本地字段；本地只当前 vendor 字段），Vue监听 mode/kind/base_url 变更清除已输入/缓存的 api_key；旧 static payload同样白名单，URL input `oninput` 触发toggle并清旧key，编辑同一远程服务留空仍可沿用既有密钥。后端新增 `validate_deploy_resource_fields`（contracts + service create/update独立复核），拒绝 local/Agent remote认证、remote本地字段、local其他厂商字段，返回422零资源/密钥副作用；update仅在旧/新mode、kind、base_url完全同且api_key空时复用 secret_ref；切位置/地址/vendor无新key时仅摘除活资源secret_ref，不删除历史secret store条目，重绑新key才写引用。未改公共请求字段名/路径/响应结构，仅收紧非法组合。
+- **实测**：`tests/api/test_deploy_resource_secrets.py`（新增2例+原remote health/secret 1例）**3 passed0.54s**；Vue真实Chrome新 `native-conversion-resource-editor.spec.ts` **2 passed10.6s**（remote→local/tensorrt只发当前字段无secret；remote→Agent只common；local→remote无本地路径；remote编辑改URL/vendor/mode清key；同URL留空复用；请求记录无虚构密钥值）；旧版真实static两函数在VM DOM门控harness `tests/frontend/conversion-resource-location.test.mjs` **2 passed**（remote→local/Agent、local→remote、remote改URL清key，无隐藏字段）；`node --check static/app.js`、py_compile、frontend build通过。证据 `artifacts/test-runs/next127-resource-editor-whitelist3`。尚未跑完整旧版浏览器页面/真实服务/真实设备；未验证真实凭据，未打印密钥。
+- **继续点（未完成）**：同一A项剩余的“地址/凭据/运行位置/执行环境/SDK/项目变更清候选、检测证据和选择，迟到响应”同时覆盖ConversionCreate/Vue与旧页；B 检测按钮/统计/筛选口径冲突；C 七处WorkspacePageActions回归页面区域；三位置统一发现、寒武纪集成、真实SDK/硬件审批；原V4其余仍按上批状态。详见 [V4_REMEDIATION_MATRIX_20261222.md](</D:/lab/p2b2-backend/docs/architecture/V4_REMEDIATION_MATRIX_20261222.md>)新增顶层与 [EXISTING_FEATURE_PRESERVATION.md](</D:/lab/p2b2-backend/docs/architecture/EXISTING_FEATURE_PRESERVATION.md>)。
+
 ## 2026-12-24 · 127ce6369 接续批次：Sophon 数值/探针/S6、训练确认、存储导入、提示词未知回执（42.24.614）
 
 - **基线和边界**：开工 `feature/external-algorithm-publishing` / `127ce6369b99c0e19d833925a5b77f1831e20014` 工作树干净；四份保护文件 SHA256 全匹配且未跟踪；VERSION 未改。仅本地提交，未 push，`PUSH_BLOCKED_AUTH` / `CI_NOT_VERIFIED`；无真实 SDK、转换、硬件或生产操作。

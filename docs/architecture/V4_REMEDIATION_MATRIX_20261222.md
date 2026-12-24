@@ -3,6 +3,10 @@
 - 分支：`feature/external-algorithm-publishing`；开工 HEAD `0c484f26018bee21e73653710b7ca5986e06c2f4`；当前有效版本 `42.24.614`（保持本轮返修不重复升版）。
 - 状态说明：`IMPLEMENTED` 仅代码落地；`LOCALLY_VERIFIED` 仅当前隔离定向用例；`VISUAL_NOT_VERIFIED` 尚无独立目视签审；`CI_PENDING/CI_PASS` 必须绑定最终完整 SHA；生产、现场、真实硬件均不作为本轮验证。
 
+## 2026-12-24 增量《转换环境全端能力发现与跨页面UIUX整改》批次1
+
+- **A/隐藏字段与认证绑定（`f39175d25`）— LOCALLY_VERIFIED**：Vue `ConversionResourceEditor` 按位置/工具链白名单构造payload并监听mode/kind/base_url清除旧key；旧 `static/app.js` toggle/save同样清key且只发当前位置/当前厂商字段；后端 `DeployResourceReq`+service create/update独立校验，非法组合422且无文件/secret写入；update同remote身份(kind+base_url)不换位置留空沿用旧secret_ref，URL/kind/mode改且无新key时摘除活资源引用、不删除旧secret字节，提供新key才重新绑定。真实Chrome新2 passed10.6s，后端3 passed0.54s，旧版两函数VM门控2 passed，build/syntax通过；未完成A剩余候选/检测失效迟到响应、旧版整页Chrome、B/C/三位置能力与寒武纪。证据 `next127-resource-editor-whitelist3`。
+
 ## 2026-12-24 接续批次（基于 127ce6369，42.24.614）
 
 - **P0 Sophon 数值真实性 — LOCALLY_VERIFIED / SDK_REAL_NOT_VERIFIED**：提交 `3e39bb3b3`。根因 split mode 只比较 BMODEL↔TPU 且 TOP 参考未核源输出合同，空交集/只有中间张量仍可写 `passed_synthetic_reference`。`sophon_numeric.compare_sophon_outputs` 逐阶段按源 ONNX 合同校验完整最终输出、唯一绑定/shape/dtype/有限性/实际共同张量覆盖及官方完整报告，TOP↔TPU 与 BMODEL↔TPU 均重跑并绑定同 attempt/输入/ONNX/摘要；恢复也重放 TOP↔TPU并保留 FP16/FP32 隔离。新增/更新定向：numeric integrity+artifact retention **44 passed**、conversion具名19 passed、supplemental具名30 passed；无真实SDK。
