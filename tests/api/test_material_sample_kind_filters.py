@@ -5,13 +5,13 @@ from PIL import Image
 import app as app_module
 
 
-def _upload(client, project_id: str, filename: str):
+def _upload(client, project_id: str, filename: str, dataset_id: str = "default"):
     payload = io.BytesIO()
     Image.new("RGB", (96, 80), "#dbeafe").save(payload, format="JPEG")
     response = client.post(
         f"/api/projects/{project_id}/images",
         files=[("files", (filename, payload.getvalue(), "image/jpeg"))],
-        data={"dataset_id": "default"},
+        data={"dataset_id": dataset_id},
     )
     assert response.status_code == 200, response.text
     return response.json()["uploaded"][0]
@@ -134,3 +134,80 @@ def test_ai_review_candidate_is_exclusive_from_formal_positive_negative_and_unan
         ids=[item["id"] for item in response.json()["items"]]
         assert ai_candidate["id"] not in ids
     assert listed("annotated").count(ai_candidate["id"])==0
+
+
+def test_formal_sample_kinds_reconcile_across_dataset_pages_projects_and_public_pool(client, seeded_project):
+    project_id, unannotated = seeded_project
+    other=client.post('/api/projects',json={'name':'isolated-other-project','description':'other','labels':[
+        {'code':'fire','display_name':'明火'},{'code':'smoke','display_name':'烟雾'}]}).json()
+    dataset_b=client.post(f'/api/projects/{project_id}/datasets',json={'name':'dataset-b','description':''}).json()['id']
+    def upload(project,filename,dataset='default'):
+        return _upload(client,project,filename,dataset)
+    def formal_annotation(material,boxes=None,state=None):
+        if state is None:
+            (app_module.write_annotation(project_id,material['id'],[_box()],'annotated',annotation_scope=['fire'])
+             if boxes is True else app_module.write_annotation(project_id,material['id'],[],'confirmed_empty',annotation_scope=['fire']))
+        else:
+            app_module.write_annotation(project_id,material['id'],boxes or [],state,annotation_scope=['fire'])
+    p1_pos=[upload(project_id,'p1-pos-1.jpg'),upload(project_id,'p1-pos-2.jpg')]
+    p1_neg=[upload(project_id,'p1-neg-1.jpg'),upload(project_id,'p1-neg-2.jpg'),upload(project_id,'p1-neg-3.jpg',dataset_b)]
+    p1_pos_b=[upload(project_id,'p1-pos-b.jpg',dataset_b)]
+    p1_ai=upload(project_id,'p1-ai-review.jpg')
+    p1_draft=upload(project_id,'p1-zero-draft.jpg')
+    for material in p1_pos+p1_pos_b: formal_annotation(material,True)
+    for material in p1_neg: formal_annotation(material,False)
+    app_module.write_annotation(project_id,p1_ai['id'],[_box()],'annotated',annotation_scope=['fire'])
+    app_module.write_annotation(project_id,p1_draft['id'],[_box()],'annotated',annotation_scope=['fire'])
+    store=app_module.material_store(project_id)
+    store.patch({p1_ai['id']:{'annotation_needs_review':True},p1_draft['id']:{'box_count':0}})
+    foreign_neg=upload(other['id'],'other-neg.jpg')
+    app_module.write_annotation(other['id'],foreign_neg['id'],[],'confirmed_empty',annotation_scope=['fire'])
+    base=f'/api/v61/projects/{project_id}/materials'
+    def page(kind,dataset='default',number=1,size=1):
+        response=client.get(base,params={'reader_view':'true','page':number,'page_size':size,
+                                         'sample_kind':kind,'dataset_id':dataset})
+        assert response.status_code==200,response.text
+        return response.json()
+    def ids(kind,dataset='default'):
+        response=client.get(base+'/ids',params={'sample_kind':kind,'dataset_id':dataset,'narrow':'true','limit':'20'})
+        assert response.status_code==200,response.text
+        return response.json()['items']
+    def counts(kind,dataset='default'):
+        response=client.get(base+'/annotation-counts',params={'sample_kind':kind,'dataset_id':dataset})
+        assert response.status_code==200,response.text
+        return response.json()
+
+    # Switching positive -> negative -> positive with dataset scope must keep the
+    # server total and every page member exact, independent of prior requests.
+    pos1=page('positive','default',1,1);pos2=page('positive','default',2,1)
+    assert pos1['total']==pos2['total']==2
+    assert {row['id'] for row in pos1['items']+pos2['items']}=={row['id'] for row in p1_pos}
+    neg1=page('negative','default',1,1);neg2=page('negative','default',2,1)
+    assert [neg1['total'],neg2['total']]==[2,2]
+    assert {row['id'] for row in neg1['items']+neg2['items']}=={row['id'] for row in p1_neg[:2]}
+    assert {row['id'] for row in page('positive','default',1,24)['items']}==set(ids('positive'))
+    assert set(ids('negative'))=={row['id'] for row in p1_neg[:2]}
+    for excluded in (unannotated['id'],p1_ai['id'],p1_draft['id']):
+        assert excluded not in set(ids('positive'))|set(ids('negative'))
+    assert counts('positive')['total']==2 and counts('positive')['annotated']==2
+    assert counts('negative')['total']==2 and counts('negative')['confirmed_empty']==2
+
+    # A different dataset is additive but strictly scoped: B has one positive
+    # and one confirmed negative, and switching back does not retain B members.
+    assert page('positive','default',1,24)['total']==2
+    bneg=page('negative',dataset_b,1,24);bpos=page('positive',dataset_b,1,24)
+    assert bneg['total']==1 and bpos['total']==1
+    assert [row['id'] for row in bneg['items']]==[p1_neg[2]['id']]
+    assert [row['id'] for row in bpos['items']]==[p1_pos_b[0]['id']]
+    assert ids('negative',dataset_b)==[p1_neg[2]['id']]
+    assert page('negative','default',1,24)['total']==2
+
+    # A second project's formal negative is never visible through P's dataset
+    # filter or ids/counts, while its own project view contains only that row.
+    other_base=f"/api/v61/projects/{other['id']}/materials"
+    other_neg=client.get(other_base,params={'reader_view':'true','page':1,'page_size':24,'sample_kind':'negative'})
+    assert other_neg.status_code==200 and [row['id'] for row in other_neg.json()['items']]==[foreign_neg['id']]
+    cross=client.get(base,params={'reader_view':'true','page':1,'page_size':24,'sample_kind':'negative','dataset_id':dataset_b})
+    assert foreign_neg['id'] not in {row['id'] for row in cross.json()['items']}
+    cross_ids=client.get(base+'/ids',params={'sample_kind':'negative','dataset_id':dataset_b,'narrow':'true','limit':'20'}).json()
+    assert foreign_neg['id'] not in cross_ids['items']
