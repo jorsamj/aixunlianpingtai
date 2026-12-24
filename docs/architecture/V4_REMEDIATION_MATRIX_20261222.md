@@ -15,6 +15,7 @@
 - **Agent节点级能力展示/选芯片门控（`3065085f1`）— LOCALLY_VERIFIED**：后端已有每node supported_chips/precisions，环境卡之前只join名字、创建选项只信union。现环境卡按node逐行展示岗位能力与平台调度不锁单机；ConversionCreate按当前chip过滤节点级证据，候选池只列匹配节点，汇总与node冲突/缺节点证据→禁用待核验。Chrome新增Agent池与创建候选断言连同既有用例4 passed12.6s（`next127-agent-validation`）；未真实Agent/硬件或改变调度。
 - **远程失败清旧能力（`c85cb4f78`）— LOCALLY_VERIFIED**：先TDD红（supported_precisions/version残留），现缺地址与请求异常清空targets/chips/precisions/version并missing，保留服务错误，不给旧能力继续展示/选用；API3 passed0.25s。未真实远程/执行。
 - **远程缺SDK版本不冒用服务版本（`c606943b1`）— LOCALLY_VERIFIED**：红测为chips/precisions在但tools.rknn_version缺，旧if跳过覆盖留server版本。现rockchip总从tools.rknn_version/versions.rknn_toolkit2给SDK version，缺失为空；回归4 passed0.41s。未真实远程/执行。
+- **旧版无detection状态兼容（`823c30d40`）— 旧版函数VM隔离**：红测旧missing/unavailable被新canonical当待核验。现无detection记录依旧status语义：ready绿可用、missing/unavailable不可用、failed失败、unchecked未检测且pill保旧label；有detection仍canonical。node tests 4 passed含旧payload whitelist；未完整旧版浏览器。
 - **三位置统一发现新契约 — PENDING_APPROVAL**：审批件`CONVERSION_ENVIRONMENT_DISCOVERY_APPROVAL_PROPOSAL_20261224.md`已列实际缺口（现有发现/探测写资源、无稳定候选+有效期/指纹/矩阵/部分失败/反向筛选、Agent寒武纪未适配）、独立只读API兼容方案与公共API/权限/DB/性能影响。未实现新公共API/远程执行/Agent寒武纪，待用户决策。
 
 ## 2026-12-24 接续批次（基于 127ce6369，42.24.614）
