@@ -132,8 +132,10 @@ test('training environment page cancels a queued mother-model installation expli
 
 test('training environment shows the real probed directories and timestamp',async({page})=>{
  await serveSpa(page);
- mock(page);
- await page.goto('/app/#/projects/p/nodes/environments');
+  mock(page);
+  await page.goto('/app/#/projects/p/nodes/environments');
+  await expect(page.locator('#workspace-page-actions .el-button')).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'上传 .pt 母模型',exact:true})).toHaveCount(0);
  await page.getByRole('button',{name:'读取训练环境',exact:true}).click();
  await expect(page.getByText('/srv/weights')).toBeVisible();
  await expect(page.getByText('/srv/datasets')).toBeVisible();
@@ -337,6 +339,8 @@ test('mother-model safety confirmation names model/source/action/risk and cancel
  const {calls}=mock(page,{assetItems:[asset,pendingAsset,...additionalAssets]});
  await page.setViewportSize({width:1440,height:900});
  await page.goto('/app/#/projects/p/nodes/environments?section=assets');
+ await expect(page.locator('#workspace-page-actions .el-button')).toHaveCount(0);
+ await expect(page.getByRole('region',{name:'母模型资产',exact:true}).getByRole('button',{name:'上传 .pt 母模型',exact:true})).toBeVisible();
  const row=page.getByRole('row').filter({hasText:'车间入口与高位巡检联合检测母模型'});
  const verify=row.getByRole('button',{name:'安全校验',exact:true});
  await expect(verify).toBeEnabled();

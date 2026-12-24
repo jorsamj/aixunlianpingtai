@@ -38,6 +38,8 @@ test('native AI task list reads the existing v60 reader page with cursor paging 
  });
  await page.goto('/app/#/projects/p/ai/tasks');
  await expect(page.getByRole('heading',{level:1,name:'自动标注及清洗',exact:true})).toBeVisible();
+ await expect(page.locator('#workspace-page-actions .el-button')).toHaveCount(0);
+ await expect(page.locator('form').filter({has:page.getByRole('combobox',{name:'AI任务状态',exact:true})}).getByRole('link',{name:'新建任务',exact:true})).toBeVisible();
  const firstRow=page.getByRole('row').filter({hasText:'task-1'});
  await expect(firstRow).toContainText('等待确认');
  await expect(firstRow).toContainText('100%');

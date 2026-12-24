@@ -1407,7 +1407,10 @@ test('storage management marks retained sources stale on failed refresh and clea
  await expect(previous).toBeVisible();
  await expect(page.locator('.storage-read-stale')).toHaveCount(0);
  fail=true;
- await page.getByRole('button',{name:'刷新',exact:true}).click();
+ const sourceRefresh=page.getByRole('button',{name:'刷新存储源',exact:true});
+ await expect(page.locator('#workspace-page-actions .el-button')).toHaveCount(0);
+ await expect(sourcesPanel.getByRole('button',{name:'新增存储源',exact:true})).toBeVisible();
+ await sourceRefresh.click();
  await expect(sourcesPanel.getByText('读取存储来源失败（HTTP 503）',{exact:true})).toBeVisible();
  const stale=page.locator('.storage-read-stale');
  await expect(stale).toContainText('当前显示上次成功读取的存储来源快照');
@@ -1415,13 +1418,13 @@ test('storage management marks retained sources stale on failed refresh and clea
  await expect(previous).toBeVisible();
  fail=false;
  current={...current,name:'恢复后的存储源',config:{root:'/data/recovered'}};
- await page.getByRole('button',{name:'刷新',exact:true}).click();
+ await sourceRefresh.click();
  await expect(sourcesPanel.getByText('恢复后的存储源',{exact:true})).toBeVisible();
  await expect(previous).toHaveCount(0);
  await expect(stale).toHaveCount(0);
  await expect(sourcesPanel.getByText('读取存储来源失败（HTTP 503）',{exact:true})).toHaveCount(0);
  expect(readSources).toBe(3);
- const refreshSources=page.getByRole('button',{name:'刷新',exact:true});
+ const refreshSources=sourceRefresh;
  const beforeSourceLoading=await refreshSources.boundingBox();
  holdNextSource=true;
  await refreshSources.click();
@@ -1437,6 +1440,8 @@ test('storage management marks retained sources stale on failed refresh and clea
  await expect(page.getByRole('region',{name:'存储管理',exact:true})).toHaveAttribute('aria-busy','false');
  expect(readSources).toBe(4);
  await page.getByRole('button',{name:'产物归档',exact:true}).click();
+ await expect(page.getByRole('button',{name:'刷新存储源',exact:true})).toHaveCount(0);
+ await expect(page.getByRole('button',{name:'新增存储源',exact:true})).toHaveCount(0);
  const refreshArtifact=page.getByRole('button',{name:'刷新归档配置',exact:true});
  const beforeArtifactLoading=await refreshArtifact.boundingBox();
  holdArtifact=true;
@@ -1476,6 +1481,8 @@ test('conversion environment marks retained resources stale after failed refresh
  const add=page.getByRole('button',{name:'新增部署资源',exact:true});
  await expect(previous).toBeVisible();
  await expect(add).toBeEnabled();
+ await expect(page.locator('#workspace-page-actions .el-button')).toHaveCount(0);
+ await expect(environment.locator('.environment-actions').getByRole('button',{name:'新增部署资源',exact:true})).toBeVisible();
  await expect(environment.locator('.environment-stale')).toHaveCount(0);
  fail=true;
  await environment.getByRole('button',{name:'刷新状态',exact:true}).click();

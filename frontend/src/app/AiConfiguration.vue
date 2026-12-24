@@ -5,7 +5,6 @@ import { Refresh } from '@element-plus/icons-vue';
 import { useRoute } from 'vue-router';
 import AiModelDiagnostics from './AiModelDiagnostics.vue';
 import AiPromptSettings from './AiPromptSettings.vue';
-import WorkspacePageActions from '../components/WorkspacePageActions.vue';
 import { deleteModel, readModels, readPrompts, saveModel, setModelAvailability, type ModelConfig, type ModelSettings, type PromptConfig } from '../api/ai-configuration';
 
 const route = useRoute();
@@ -269,13 +268,11 @@ onBeforeUnmount(() => controller.abort());
 
 <template>
   <div ref="pageRoot" class="ai-configuration">
-    <WorkspacePageActions>
-      <el-button type="primary" :disabled="loadingModels || saving || modelWriteUnconfirmed || !!modelLoadError" @click="editModel()">新增视觉模型</el-button>
-    </WorkspacePageActions>
     <section class="panel settings-panel" :aria-busy="loadingModels">
       <header class="section-head">
         <h2>视觉模型管理</h2>
         <div class="actions">
+        <el-button type="primary" :disabled="loadingModels || saving || modelWriteUnconfirmed || !!modelLoadError" @click="editModel()">新增视觉模型</el-button>
         <el-button class="workspace-action-ghost" :icon="Refresh" :loading="loadingModels" @click="reloadModels">刷新视觉模型</el-button>
         </div>
       </header>

@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import WorkspaceStatus, {type StatusTone} from '../components/WorkspaceStatus.vue';
-import WorkspacePageActions from '../components/WorkspacePageActions.vue';
 import {computed,h,onBeforeUnmount,ref,shallowRef,useTemplateRef} from 'vue';
 import {ElMessageBox} from 'element-plus';
 import {useRoute} from 'vue-router';
@@ -479,9 +478,6 @@ loadAll();
 
 <template>
  <section class="training-environments" aria-label="训练环境与母模型">
-  <WorkspacePageActions v-if="section==='assets'">
-   <el-button type="primary" :loading="uploading" @click="uploadDialog=true">上传 .pt 母模型</el-button>
-  </WorkspacePageActions>
   <header class="env-head">
    <div class="env-actions">
    </div>
@@ -531,6 +527,7 @@ loadAll();
    <header class="env-card-head">
     <h3>母模型资产</h3>
     <div class="env-actions">
+     <el-button type="primary" :loading="uploading" @click="uploadDialog=true">上传 .pt 母模型</el-button>
      <el-button class="workspace-action-ghost" :loading="reads.busy.assets" @click="loadAssets">刷新母模型资产</el-button>
     </div>
    </header>

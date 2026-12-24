@@ -93,6 +93,8 @@ test('native mother-model evaluation submits a frozen batch and compares the sam
   });
   await page.setViewportSize({width:1440,height:900});
   await page.goto('/app/#/projects/p/quality/mother-model-evaluations');
+  await expect(page.locator('#workspace-page-actions .el-button')).toHaveCount(0);
+  await expect(page.locator('.mme-bar').getByRole('button',{name:'新建评测',exact:true})).toBeVisible();
   await page.getByRole('button',{name:'新建评测'}).click();
   const dialog=page.getByRole('dialog',{name:'新建母模型评测'});
   await dialog.getByRole('textbox',{name:'批次名称'}).fill('巡检照片 · 测试夹具');
@@ -111,6 +113,7 @@ test('native mother-model evaluation submits a frozen batch and compares the sam
   await expect(dialog.getByText('25 张图片已取得上传回执')).toBeVisible();
   await dialog.getByRole('button',{name:'确认创建评测'}).click();
   await expect(page).toHaveURL(/batch=batch-a/);
+  await expect(page.getByRole('button',{name:'新建评测',exact:true})).toHaveCount(0);
   expect(createBody?.runs).toMatchObject([{asset_id:'asset-0'},{asset_id:'asset-1'}]);
   expect(createBody?.samples).toHaveLength(25);
   expect(writes).toBe(1);

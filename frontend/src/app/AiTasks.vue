@@ -10,7 +10,6 @@ import {useReadScope} from '../composables/useReadScope';
 import {request} from './http';
 import {annotationTaskView,type AnnotationTaskViewModel} from '../../../static/modules/annotation-task-view.js';
 import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
-import WorkspacePageActions from '../components/WorkspacePageActions.vue';
 import AiCreateDialog from './AiCreateDialog.vue';
 import { Refresh } from '@element-plus/icons-vue';
 
@@ -296,9 +295,8 @@ onMounted(async()=>{
   <button type="button" role="tab" aria-selected="true">AI 标注任务</button>
   <button type="button" role="tab" aria-selected="false" @click="router.push(cleaningTarget)">自动清洗任务</button>
  </nav>
- <WorkspacePageActions><el-button tag="router-link" type="primary" :to="createTarget">新建任务</el-button></WorkspacePageActions>
  <el-alert v-if="typeof route.query.created==='string'" :title="`任务已创建：${route.query.created}`" type="success" :closable="false"/>
- <form @submit.prevent="search"><el-select v-model="status" aria-label="AI任务状态"><el-option label="全部状态" value=""/><el-option v-for="(name,code) in statuses" :key="code" :label="name" :value="code"/></el-select><el-button native-type="submit" class="workspace-action-secondary" :disabled="reads.busy.tasks">查询</el-button><el-button class="workspace-action-ghost" :icon="Refresh" :loading="reads.busy.tasks" @click="load">刷新任务列表</el-button></form>
+ <form @submit.prevent="search"><el-select v-model="status" aria-label="AI任务状态"><el-option label="全部状态" value=""/><el-option v-for="(name,code) in statuses" :key="code" :label="name" :value="code"/></el-select><el-button native-type="submit" class="workspace-action-secondary" :disabled="reads.busy.tasks">查询</el-button><el-button class="workspace-action-ghost" :icon="Refresh" :loading="reads.busy.tasks" @click="load">刷新任务列表</el-button><el-button tag="router-link" type="primary" :to="createTarget">新建任务</el-button></form>
  <el-alert v-if="reads.errors.tasks" :title="reads.errors.tasks" type="error" :closable="false"/>
  <p v-if="reads.errors.tasks&&page" class="ai-tasks-note">下方为上次读取的快照，不能作为最新任务状态。</p>
  <el-alert v-if="page?.indexing" :title="`历史搜索索引准备中：已索引 ${shown(page.indexed)}，待处理 ${shown(page.remaining)}；当前空列表不代表没有任务。`" type="info" :closable="false"/>

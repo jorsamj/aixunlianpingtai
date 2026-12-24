@@ -6,7 +6,6 @@ import {ElMessageBox} from 'element-plus';
 import {readWorkspaceSession,useWorkspace,workspaceActorKey} from './main';
 import {useReadScope} from '../composables/useReadScope';
 import MaterialPreview from '../components/MaterialPreview.vue';
-import WorkspacePageActions from '../components/WorkspacePageActions.vue';
 import {motherModelEvaluation,type EvaluationBatch,type EvaluationCreate,type EvaluationRun,
   type EvaluationSample,type EvaluationResult,type EvaluationMetricReport} from '../api/mother-model-evaluation';
 import {browseError} from '../api/model-browse';
@@ -331,9 +330,6 @@ onBeforeUnmount(()=>{window.removeEventListener('keydown',evaluationSampleShortc
 
 <template>
  <section class="mme">
-  <WorkspacePageActions v-if="!selectedBatch">
-   <el-button type="primary" :disabled="!!pending||!!journalError" @click="openCreation">新建评测</el-button>
-  </WorkspacePageActions>
   <header class="mme-bar">
    <div class="mme-nav">
     <el-button v-if="selectedBatch" link type="primary" @click="locationFor()">评测历史</el-button>
@@ -343,6 +339,7 @@ onBeforeUnmount(()=>{window.removeEventListener('keydown',evaluationSampleShortc
    <div class="mme-actions">
     <el-button v-if="selectedBatch" class="workspace-action-ghost" :loading="reads.busy.batch" @click="loadBatch">刷新批次</el-button>
     <el-button v-else class="workspace-action-ghost" :loading="reads.busy.history" @click="loadHistory()">刷新历史</el-button>
+    <el-button v-if="!selectedBatch" type="primary" :disabled="!!pending||!!journalError" @click="openCreation">新建评测</el-button>
     <el-button v-if="batch?.runs.some(row=>stoppable(row.status))" type="danger" plain :disabled="busy" @click="cancel()">取消批次</el-button>
   </div>
   </header>

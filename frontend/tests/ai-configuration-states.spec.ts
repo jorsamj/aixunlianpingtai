@@ -27,6 +27,8 @@ test('AI configuration prioritizes models/actions and moves credential and refer
  await page.goto('/app/#/projects/p/ai-configuration');
  const panel=page.locator('.settings-panel');
  await expect(panel.getByText('隔离视觉模型',{exact:true})).toBeVisible();
+ await expect(page.locator('#workspace-page-actions .el-button')).toHaveCount(0);
+ await expect(panel.getByRole('button',{name:'新增视觉模型',exact:true})).toBeVisible();
  await expect(panel.locator('.el-table').first()).toBeVisible();
  await expect(panel.getByRole('button',{name:'测试与诊断',exact:true})).toBeVisible();
  await expect(panel.getByRole('button',{name:'配置',exact:true})).toBeVisible();

@@ -39,6 +39,8 @@ test('清洗跨页全选在预检和创建使用相同手动排除范围', async
     return route.fulfill({status:404,json:{detail:'unexpected '+pathname}});
   });
   await page.goto(`/app/#/projects/${project}/ai/cleaning`);
+  await expect(page.locator('#workspace-page-actions .el-button')).toHaveCount(0);
+  await expect(page.locator('.cleaning-head-actions').getByRole('button',{name:'创建自动清洗任务',exact:true})).toBeVisible();
   await page.getByRole('button',{name:'创建自动清洗任务',exact:true}).click();
   const dialog=page.getByRole('dialog',{name:'创建自动清洗任务'});
   await dialog.locator('label').filter({hasText:'选定图片'}).click();

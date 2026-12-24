@@ -9,7 +9,6 @@ import {useWorkspace} from './main';
 import {legacyUrl} from './navigation';
 import StorageRescan from './StorageRescan.vue';
 import StorageImport from './StorageImport.vue';
-import WorkspacePageActions from '../components/WorkspacePageActions.vue';
 import {storageAddress, storageError, storageHealthLabel, storageResponseUnknown, storageSourcesUrl, storageSourceUrl, type StorageSource} from './storage-management';
 
 const {projectId} = defineProps<{projectId: string}>();
@@ -327,10 +326,6 @@ onUnmounted(() => { scope.abort(); clearCredentials(); });
 
 <template>
   <section aria-label="存储管理" :aria-busy="loading||busy||artifactsLoading||usageLoading">
-    <WorkspacePageActions>
-      <el-button class="workspace-action-secondary" :icon="Refresh" :loading="loading" :disabled="busy" @click="load">刷新</el-button>
-      <el-button type="primary" :disabled="busy||loading" @click="openEditor()">新增存储源</el-button>
-    </WorkspacePageActions>
     <nav class="workspace-section-nav" aria-label="存储管理分区">
       <el-button v-for="(title,key) in sections" :key="key" text :aria-current="currentSection===key?'page':undefined" @click="setSection(key)">{{title}}</el-button>
     </nav>
@@ -338,6 +333,8 @@ onUnmounted(() => { scope.abort(); clearCredentials(); });
       <header>
         <div><h2>素材存储</h2></div>
         <div>
+          <el-button class="workspace-action-secondary" :icon="Refresh" title="刷新当前项目的存储源列表" :loading="loading" :disabled="busy" @click="load">刷新存储源</el-button>
+          <el-button type="primary" :disabled="busy||loading" @click="openEditor()">新增存储源</el-button>
           <el-button :disabled="busy || loading" @click="importOpen = true">从存储导入素材</el-button>
         </div>
       </header>
