@@ -2,6 +2,7 @@
 
 ## 2026-12-24 · 增量授权《转换环境全端能力发现与跨页面UIUX整改》批次1（42.24.614）
 
+- **第128轮后增量·Round139组合回归**：backend error_contract+discovery+portable_contract+deploy_secrets+dynamic_catalog+rknn_runtime **117 passed9.72s**；Chrome conversion discovery/create evidence/env detection/resource editor/service nodes + legacy retry DOM + material library tabs **11 passed37.3s**（`artifacts/test-runs/post128-round139-combined`）；旧static VM **4 passed** + nodecheck。仅定向隔离，不是完整套件/GitHub CI/真实硬件/生产；保护文件/版本/树状态另按最终命令核对。
 - **第128轮后增量·Agent RKNN探针自己的时效时间（`a7e2c730e`，unit定向）**：注意真实`probe_rknn_toolkit`原来不返回checked_at，discovery/app detector只能回退持续更新的last_heartbeat_at；心跳会让启动时旧SDK探测被永远视为新鲜。现仅probe结果构造写UTC `checked_at=datetime.now(timezone.utc).isoformat()`（成功/失败早退均带该字段，available=false仍不可用），不改heartbeat/调度/Node安全核心。TDD先红（现有成功探针无checked_at）；修复后rknn probe 4 passed、连同node entrypoint rknn **15 passed0.35s**。原有app/v66显式过期用checked_at反例保持；未真实Agent进程重启后TTL/时钟偏差验证。
 - **Agent TTL续期边界复核（Round134，只读确认）**：`node_agent.py`主循环只构造一次`runtime_probe`并在每次heartbeat重发同一对象；未修改安全核心前这是fail-closed：7天后旧SDK能力自动过期但不会因持续心跳续期，直到节点重启/重新取得探针。若需自动周期重探须另评估Node Agent loop与SDK子进程频率/资源预算，不假装已续期。该事实写入handoff，无新生产代码。
 - **RKNN探针失败分支时间戳测试补强（`de33dd352`，Round135）**：在导入失败/无可用目标芯片早退的既有断言追加`checked_at`可解析UTC，4 probe tests通过0.09s。V4 #20–21代码复查未发现不需产品决策的新明确缺口；未改默认正负浏览入口、未声称全链关闭。
