@@ -6,6 +6,7 @@
 - **2026-12-24 #31 服务节点卡片键盘选择首片（`cc12ef2df`,`7baec99f9`）— Chrome定向LOCALLY_VERIFIED**：卡片可focus，Enter/Space/空白点击仅选择既有操作节点并aria-current；内部summary Enter/点击仍展开详情且不误选；独立操作按钮仍需自身激活。native-service-nodes定向1 passed6.7s。完整Tab顺序/真实节点/独立视觉未验，#31仍PARTIAL不整项关闭。
 - **2026-12-24 第128轮后独立增量（`7b17329ee`,`685a0e545`,`81f2010b7`,`41274611b`,`e40fd27bc`,`a4ce2904e`,`345574f72`,`89ff8ea3e`,`ee74269f5`,`a7e2c730e`）— 本地定向LOCALLY_VERIFIED**：认证校验422脱敏、失败保存前无旧secret迁移、逐chip精度矩阵贯穿Agent/detect/resolve/Vue、Ascend显式精度交集、来源重试按失败对象归并、observation-bound不透明candidate_id、旧static逐项重试/恢复区及归并后索引修复、写锁前观测变异反例、真实RKNN探针带采集时间防止心跳刷新陈旧证据分别独立提交；P0/P1功能链结果见handoff顶部。最终组合：backend error_contract+discovery+portable+deploy_secrets+dynamic **107 passed**；Chrome create evidence+environment detection+discovery **5 passed**；旧static函数VM **4 passed**、真实Chrome DOM片段 **1 passed**（截图artifacts，旧完整菜单未跑）。以上局部验证不代表当前HEAD全量套件；V4 #20–21及其余队列仍未整体关闭；强制持久化目标/精度绑定未审批，真实SDK/硬件/生产/CI未验。
 - **V4 #20–21前端请求补证（`cf2473aad`，Chrome定向）**：素材库Chrome用例补正/负tab `sample_kind`请求与清除annotation_state覆盖，1 passed5.9s；结合已有SQLite四类互斥API的3 passed，仍缺实际PG/Picker全链与独立目视/产品默认入口确认。
+- **V4 #31 Tab顺序补证（`aea8f5005`，Chrome定向）**：选中节点卡后Tab→内部原生summary获得焦点并展开，Shift+Tab→卡片焦点/aria-current保持；native-service-nodes **2 passed6.9s**。仍缺完整全页Tab/真实节点/独立视觉，不整项关闭。
 
 ## 2026-12-24 增量《转换环境全端能力发现与跨页面UIUX整改》批次1
 
