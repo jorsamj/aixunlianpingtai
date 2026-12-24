@@ -235,6 +235,19 @@ def _matches(item: dict[str, Any], query: ConversionEnvironmentDiscoveryReq) -> 
     return True
 
 
+def _redact_discovery(value: Any, secrets: list[str]) -> Any:
+    """Never echo legacy inline credentials copied into old messages or errors."""
+    if isinstance(value, str):
+        for secret in secrets:
+            value = value.replace(secret, "[redacted]")
+        return value
+    if isinstance(value, list):
+        return [_redact_discovery(item, secrets) for item in value]
+    if isinstance(value, dict):
+        return {key: _redact_discovery(item, secrets) for key, item in value.items()}
+    return value
+
+
 def discover_conversion_environments(
     project_id: str,
     query: ConversionEnvironmentDiscoveryReq,
@@ -271,10 +284,15 @@ def discover_conversion_environments(
     failures.extend(agent_failures)
     candidates.append(_current_host_candidate(current))
     matched = [item for item in candidates if _matches(item, query)]
-    return {
+    result = {
         "ok": True, "project_id": project_id, "read_only": True, "observed_at": current.isoformat(),
         "query": query.model_dump(), "total": len(candidates), "matched": len(matched),
         "items": matched, "failures": failures,
         "counts": {state: sum(1 for item in matched if item["state"] == state)
                    for state in ("available", "checking", "not_checked", "expired", "unavailable")},
     }
+    legacy_secrets = [
+        str(row.get("api_key")) for row in raw
+        if isinstance(row, dict) and isinstance(row.get("api_key"), str) and row.get("api_key")
+    ]
+    return _redact_discovery(result, legacy_secrets)

@@ -11,7 +11,8 @@ def _setup_resources(tmp_path,monkeypatch):
     local={'id':'local-rk','name':'本机 RKNN 环境','kind':'rockchip','mode':'local','status':'ready',
            'targets':['rockchip'],'supported_chips':['rk3588'],'supported_precisions':['fp16','int8'],
            'version':'2.3.2','last_checked_at':now,'config_revision':'loc-1','python_path':'/isolated/venv/python',
-           'api_key':'legacy-inline-secret-must-not-migrate'}
+           'api_key':'legacy-inline-secret-must-not-migrate',
+           'message':'旧检测错误包含凭据 legacy-inline-secret-must-not-migrate 不得透传'}
     local['detection_config_key']=resource_configuration_key(local)
     local['detection_environment_fingerprint']=environment_fingerprint(local)
     expired={'id':'remote-old','name':'远程过期 RKNN','kind':'rockchip','mode':'remote','status':'ready',
@@ -48,6 +49,7 @@ def test_discovery_is_read_only_and_maps_sources_without_leaking_legacy_keys(cli
     assert body['ok'] is True and body['read_only'] is True and body['project_id']=='p'
     assert body['total']==7 and len(body['items'])==7, body
     assert 'legacy-inline-secret' not in first.text and 'secret_ref' not in first.text
+    assert '[redacted]' in first.text
     local=next(item for item in body['items'] if item['resource_id']=='local-rk')
     assert local['state']=='available' and local['sdk_version']=='2.3.2'
     assert local['chip_capabilities'][0]['chip']=='rk3588'
