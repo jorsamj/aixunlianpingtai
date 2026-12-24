@@ -86,6 +86,7 @@ test('conversion environment reads unified candidates without save/detect side e
   return route.fulfill({json:{ok:true,items:[]}});
  });
  await page.goto('/app/#/projects/p/conversion-environment');
+ await expect(page.locator('.page-toolbar > p').filter({hasText:'转换资源'})).toHaveCount(0);
  const panel=page.getByLabel('转换环境只读发现');
  await expect(panel).toBeVisible();
  await expect(page.locator('#workspace-page-actions .el-button')).toHaveCount(0);

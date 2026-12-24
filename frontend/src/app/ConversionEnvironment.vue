@@ -295,7 +295,7 @@ watch(()=>props.projectId,()=>{
  <section aria-label="模型转换环境">
   <el-tabs v-model="tab" @tab-change="switchTab">
    <el-tab-pane name="resources" label="转换资源">
-    <div class="page-toolbar"><p>转换资源</p><div class="environment-actions">
+    <div class="page-toolbar" aria-label="转换资源操作"><div class="environment-actions">
      <el-button :loading="reads.busy.resources" :aria-busy="reads.busy.resources" :disabled="saving||checkBusy" @click="load">刷新状态</el-button>
      <el-button :loading="localChecking" :aria-busy="localChecking" :disabled="locked||editing" @click="detectLocal">检测本机工具</el-button>
      <el-button type="primary" :disabled="locked||!!reads.errors.resources" @click="startEditing(null)">新增部署资源</el-button>
