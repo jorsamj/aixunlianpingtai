@@ -52,6 +52,7 @@ def test_probe_rknn_toolkit_fails_closed_when_import_fails(monkeypatch):
     assert result["available"] is False
     assert result["supported_chips"] == []
     assert "No module named rknn" in result["error"]
+    assert datetime.fromisoformat(result["checked_at"]).tzinfo is not None
 
 
 def test_probe_rknn_toolkit_fails_closed_when_no_supported_target_passes(monkeypatch):
@@ -68,6 +69,7 @@ def test_probe_rknn_toolkit_fails_closed_when_no_supported_target_passes(monkeyp
     assert result["supported_chips"] == []
     assert "rk3568" in result["error"] and "rk3588" in result["error"]
     assert "passed target_platform config probing" in result["error"]
+    assert datetime.fromisoformat(result["checked_at"]).tzinfo is not None
 
 
 
