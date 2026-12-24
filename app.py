@@ -13898,6 +13898,7 @@ def _detect_agent_deploy_resource(item: Dict[str, Any]) -> Dict[str, Any]:
     eligible = []
     supported_chips = set()
     supported_precisions = set()
+    reported_versions: set = set()
     chip_capabilities: Dict[str, set] = {}
     evidence_gaps: list[str] = []
     from platform_core.conversion_resource_detection import TTL_SECONDS as _resource_ttl_seconds
@@ -13961,6 +13962,7 @@ def _detect_agent_deploy_resource(item: Dict[str, Any]) -> Dict[str, Any]:
             if not str(rknn.get("version") or "").strip():
                 evidence_gaps.append("节点未上报 SDK 版本")
                 continue
+            reported_versions.add(str(rknn.get("version") or "").strip())
             node_chips = [chip for chip in node_chips if node_chip_precisions.get(chip)]
             node_precisions = sorted({precision for chip in node_chips for precision in node_chip_precisions[chip]})
             precision_source = "agent_report"
@@ -13979,6 +13981,7 @@ def _detect_agent_deploy_resource(item: Dict[str, Any]) -> Dict[str, Any]:
             node_row["supported_precisions"] = sorted(set(node_precisions))
             node_row["supported_precisions_evidence"] = precision_source
             node_row["chip_capabilities"] = {chip: {"precisions": node_chip_precisions[chip]} for chip in node_chips}
+            node_row["sdk_version"] = str(rknn.get("version") or "").strip()
         eligible.append(node_row)
 
     if eligible:
@@ -13998,6 +14001,10 @@ def _detect_agent_deploy_resource(item: Dict[str, Any]) -> Dict[str, Any]:
         )
         if kind == "rockchip":
             item["supported_precisions"] = sorted(supported_precisions)
+            if len(reported_versions) == 1:
+                item["version"] = next(iter(reported_versions))
+            else:
+                item.pop("version", None)
         else:
             item.pop("supported_precisions", None)
     else:
@@ -14018,6 +14025,7 @@ def _detect_agent_deploy_resource(item: Dict[str, Any]) -> Dict[str, Any]:
         )
         if kind == "rockchip":
             item["supported_precisions"] = []
+            item.pop("version", None)
         else:
             item.pop("supported_precisions", None)
     return item

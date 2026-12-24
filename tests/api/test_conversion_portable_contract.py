@@ -4,6 +4,7 @@ import platform_core.conversion_management_service as conversion_management_owne
 
 from pathlib import Path
 from datetime import datetime, timezone
+import json
 import sys
 
 import pytest
@@ -744,6 +745,33 @@ def test_agent_rknn_tool_level_multi_precision_does_not_become_cartesian_and_req
     runtime['version']='2.3.2';runtime['checked_at']='2000-01-01T00:00:00Z'
     expired=app_module._detect_agent_deploy_resource(_agent_rknn_resource())
     assert expired['status']=='missing' and '过期' in expired['message']
+
+
+def test_agent_rknn_detection_tracks_current_and_ambiguous_sdk_versions(monkeypatch):
+    now=datetime.now(timezone.utc).isoformat()
+    def node(node_id,version):
+        return {'node_id':node_id,'display_name':node_id,'connection_mode':'agent','online':True,
+                'effective_capabilities':['conversion.rknn'],'last_heartbeat_at':now,
+                'runtime':{'rknn_toolkit2':{'available':True,'version':version,'checked_at':now,
+                    'supported_chips':['rk3588'],'supported_precisions':['fp16']}}}
+    rows=[node('node-v1','2.3.2')]
+    class FakeNodes:
+        def __init__(self,_repository):pass
+        def list_public(self):return [json.loads(json.dumps(row)) for row in rows]
+    monkeypatch.setattr(app_module,'ServiceNodeRepository',FakeNodes)
+    monkeypatch.setattr(app_module,'shared_task_repository',lambda:object())
+    first=app_module._detect_agent_deploy_resource(_agent_rknn_resource())
+    assert first['version']=='2.3.2' and first['agent_nodes'][0]['sdk_version']=='2.3.2'
+    rows=[node('node-v1','2.3.3')]
+    changed=app_module._detect_agent_deploy_resource({**first,'version':'2.3.2'})
+    assert changed['version']=='2.3.3' and changed['agent_nodes'][0]['sdk_version']=='2.3.3'
+    rows=[node('node-v1','2.3.3'),node('node-v2','2.3.4')]
+    mixed=app_module._detect_agent_deploy_resource(changed)
+    assert mixed['status']=='ready' and 'version' not in mixed
+    assert {item['node_id']:item['sdk_version'] for item in mixed['agent_nodes']}=={'node-v1':'2.3.3','node-v2':'2.3.4'}
+    rows=[]
+    missing=app_module._detect_agent_deploy_resource(mixed)
+    assert missing['status']=='missing' and 'version' not in missing and missing['chip_capabilities']=={}
 
 
 def test_explicit_agent_rknn_creation_persists_target_and_portable_contract(
