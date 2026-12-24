@@ -73,7 +73,8 @@ test('conversion environment reads unified candidates without save/detect side e
   }
   if(path==='/api/v39/deploy/resources/local-rk'&&request.method()==='PUT'){
    const body=request.postDataJSON();put={headers:request.headers(),body};
-   if(body.python_path==='/changed/python'){
+   const requestCandidate=Object.entries(request.headers()).find(([key])=>key.toLowerCase()==='x-conversion-discovery-candidate')?.[1];
+   if(body.python_path==='/changed/python'&&requestCandidate){
     rejectedPut=put;
     return route.fulfill({status:409,json:{detail:'已选择的发现证据对应原配置，配置变更不能沿用，请取消并重新读取或检测后再保存，未写入本次修改。'}});
    }
@@ -273,10 +274,22 @@ test('conversion environment reads unified candidates without save/detect side e
  expect(postHeaders['if-match']).toBeUndefined();
  expect(JSON.stringify(agentPost?.body)).not.toContain('node-a');
  await expect(panel.locator('[data-candidate-id]')).toHaveCount(0);
+ await page.getByRole('button',{name:'编辑',exact:true}).first().click();
+ const manualDialog=page.getByRole('dialog',{name:'编辑部署资源',exact:true});
+ await expect(manualDialog).toBeVisible();
+ await manualDialog.getByRole('textbox',{name:'Python 路径',exact:true}).fill('/changed/python');
+ await manualDialog.getByRole('textbox',{name:'备注',exact:true}).fill('普通手工编辑配置');
+ await manualDialog.getByRole('button',{name:'保存并返回',exact:true}).click();
+ await expect(manualDialog).toHaveCount(0);
+ const manualHeaders=Object.fromEntries(Object.entries(put?.headers||{}).map(([key,value])=>[key.toLowerCase(),value]));
+ expect(manualHeaders['x-conversion-discovery-candidate']).toBeUndefined();
+ expect(manualHeaders['if-match']).toBe('loc-1');
+ expect(put?.body?.python_path).toBe('/changed/python');
+ expect(put?.body?.remark).toBe('普通手工编辑配置');
  await page.goto('/app/#/projects/q/conversion-environment');
  await expect(panel).toBeVisible();
  await expect(panel.locator('[data-candidate-id]')).toHaveCount(0);
  await expect(panel).not.toContainText('只读发现匹配 3 / 共 3');
  await expect(panel.getByRole('button',{name:'编辑已登记资源',exact:true})).toHaveCount(0);
- expect(writes).toEqual(['POST /api/v39/deploy/resources/local-rk/detect/start','PUT /api/v39/deploy/resources/local-rk','PUT /api/v39/deploy/resources/local-rk','POST /api/v39/deploy/resources']);
+ expect(writes).toEqual(['POST /api/v39/deploy/resources/local-rk/detect/start','PUT /api/v39/deploy/resources/local-rk','PUT /api/v39/deploy/resources/local-rk','POST /api/v39/deploy/resources','PUT /api/v39/deploy/resources/local-rk']);
 });
