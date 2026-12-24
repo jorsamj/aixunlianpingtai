@@ -23,4 +23,9 @@ test('embedded material library uses the shared gallery, lazy images and explici
  await page.getByRole('button',{name:'上一页',exact:true}).click();await page.getByRole('textbox',{name:'素材名称',exact:true}).fill('合成');
  await expect.poll(()=>reads.some(url=>url.includes('query=%E5%90%88%E6%88%90')||url.includes('query=合成'))).toBe(true);
  for(const width of [1366,768]){await page.setViewportSize({width,height:1000});await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);await page.screenshot({path:`../test-results/vue-catalog/material-library-${width}.png`,fullPage:true,animations:'disabled'})}
+ for(const kind of ['正样本','负样本']){
+  const tab=library.getByRole('tab',{name:kind,exact:true});
+  await tab.click();await expect(tab).toHaveAttribute('aria-selected','true');
+  await expect.poll(()=>reads.some(url=>url.includes(`sample_kind=${kind==='正样本'?'positive':'negative'}`)&&!url.includes('annotation_state='))).toBe(true);
+ }
 });
