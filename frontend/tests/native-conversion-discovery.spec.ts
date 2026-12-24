@@ -26,6 +26,21 @@ test('conversion environment reads unified candidates without save/detect side e
      {candidate_id:'ce_remote',source:'remote',mode:'remote',kind:'rockchip',resource_id:'remote-rk',node_id:'',environment_id:'remote-rk',display_name:'远程不可用',sdk_version:'',targets:[],chip_capabilities:[],state:'unavailable',reason_code:'remote_unavailable',reason:'远程服务不可用：HTTP 502',observed_at:'',expires_at:'',evidence_source:'remote_health',selectable:false},
    ]};
    payload.page={limit:query.limit??100,offset:query.offset??0,returned:payload.items.length,has_more:false};
+   if(query.chip==='empty-filter'){
+    payload.matched=0;payload.items=[];payload.failures=[];
+    payload.counts={available:0,checking:0,not_checked:0,expired:0,unavailable:0};
+    payload.page={limit:100,offset:0,returned:0,has_more:false};
+   }
+   if(query.chip==='no-candidates'){
+    payload.matched=0;payload.total=0;payload.items=[];payload.failures=[];
+    payload.counts={available:0,checking:0,not_checked:0,expired:0,unavailable:0};
+    payload.page={limit:100,offset:0,returned:0,has_more:false};
+   }
+   if(query.chip==='all-failed'){
+    payload.matched=0;payload.total=0;payload.items=[];payload.failures=[{source:'local_runtime',code:'host_runtime_unreadable',message:'隔离本机读取失败'}];
+    payload.counts={available:0,checking:0,not_checked:0,expired:0,unavailable:0};
+    payload.page={limit:100,offset:0,returned:0,has_more:false};
+   }
    if(query.source==='resources'&&query.resource_id==='broken'){
     payload.matched=1;payload.items=[{...payload.items[0],candidate_id:'ce_recovered'}];payload.failures=[];
     payload.counts={available:1,checking:0,not_checked:0,expired:0,unavailable:0};
@@ -81,6 +96,25 @@ test('conversion environment reads unified candidates without save/detect side e
  await expect(panel).toContainText('有 1 项读取不完整');
  await expect(panel.getByRole('note')).toContainText('寒武纪（待适配） · 尚未适配转换执行；未进行真实探测或转换');
  await expect(panel).toContainText('读取范围：资源快照已读取 · Agent注册表已读取 · 当前宿主已读取 · 授权解释器清单未配置授权清单 · 容器清单未配置授权清单 · 远程元数据本次未请求');
+ await panel.getByRole('textbox',{name:'按目标芯片反查',exact:true}).fill('empty-filter');
+ await panel.getByRole('button',{name:'读取环境信息',exact:true}).click();
+ await expect(panel).toContainText('当前筛选下没有匹配环境；可清除筛选或调整条件后重新读取');
+ await expect(panel.getByRole('button',{name:'清除筛选',exact:true})).toBeVisible();
+ await panel.getByRole('button',{name:'清除筛选',exact:true}).click();
+ await expect(panel.getByRole('textbox',{name:'按目标芯片反查',exact:true})).toHaveValue('');
+ await panel.getByRole('textbox',{name:'按目标芯片反查',exact:true}).fill('rk3588');
+ await panel.getByRole('button',{name:'读取环境信息',exact:true}).click();
+ await expect(panel.locator('[data-candidate-id]')).toHaveCount(3);
+ await panel.getByRole('textbox',{name:'按目标芯片反查',exact:true}).fill('no-candidates');
+ await panel.getByRole('button',{name:'读取环境信息',exact:true}).click();
+ await expect(panel).toContainText('当前读取范围未发现已读取的环境候选。未配置的来源不等同于未安装，也不会自动执行检测');
+ await panel.getByRole('textbox',{name:'按目标芯片反查',exact:true}).fill('all-failed');
+ await panel.getByRole('button',{name:'读取环境信息',exact:true}).click();
+ await expect(panel).toContainText('本次读取未能取得环境候选，请查看失败来源原因后重试；不会自动检测或登记资源');
+ await expect(panel).toContainText('隔离本机读取失败');
+ await panel.getByRole('textbox',{name:'按目标芯片反查',exact:true}).fill('rk3588');
+ await panel.getByRole('button',{name:'读取环境信息',exact:true}).click();
+ await expect(panel.locator('[data-candidate-id]')).toHaveCount(3);
  await panel.getByRole('button',{name:'重试此来源',exact:true}).click();
  await expect.poll(()=>query).toEqual({chip:'rk3588',source:'resources',resource_id:'broken'});
  await expect(page.getByText('来源重试成功，已展示恢复候选；主列表计数保持不变。',{exact:true})).toBeVisible();

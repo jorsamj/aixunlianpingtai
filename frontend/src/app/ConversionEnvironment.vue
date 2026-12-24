@@ -44,7 +44,21 @@ const discoveryFresh=computed(()=>Boolean(discovery.value)&&!reads.busy.discover
   ...(discoverySdkVersion.value.trim()?{sdk_version:discoverySdkVersion.value.trim()}:{}),
   ...(discoveryChip.value.trim()?{chip:discoveryChip.value.trim()}:{}),
   ...(discoveryPrecision.value?{precision:discoveryPrecision.value}:{}),
-  ...(discoveryLiveRemote.value?{live_remote:true}:{}),...(discoveryOffset.value?{offset:discoveryOffset.value}:{})}));
+ ...(discoveryLiveRemote.value?{live_remote:true}:{}),...(discoveryOffset.value?{offset:discoveryOffset.value}:{})}));
+const discoveryHasFilters=computed(()=>Boolean(discoveryMode.value||discoveryKind.value||discoverySdkVersion.value.trim()||
+ discoveryChip.value.trim()||discoveryPrecision.value||discoveryLiveRemote.value));
+const discoveryEmptyText=computed(()=>{
+ const result=discovery.value;if(!result||result.items.length)return '';
+ if(result.matched>0)return '当前页没有候选；请返回上一页或重新读取环境信息。';
+ if(result.failures.length&&result.total===0)return '本次读取未能取得环境候选，请查看失败来源原因后重试；不会自动检测或登记资源。';
+ if(discoveryHasFilters.value&&result.total>0)return '当前筛选下没有匹配环境；可清除筛选或调整条件后重新读取。';
+ if(result.total===0)return '当前读取范围未发现已读取的环境候选。未配置的来源不等同于未安装，也不会自动执行检测。';
+ return '当前没有可展示的环境候选，请重新读取环境信息。';
+});
+function resetDiscoveryFilters(){
+ discoveryMode.value='';discoveryKind.value='';discoverySdkVersion.value='';discoveryChip.value='';discoveryPrecision.value='';
+ discoveryLiveRemote.value=false;discoveryOffset.value=0;
+}
 const discoveryStateLabels:Record<string,string>={available:'有可用证据',checking:'检测中',not_checked:'待检测/未上报',expired:'证据已过期',unavailable:'不可用'};
 const discoveryStateLabel=(state:string)=>discoveryStateLabels[state]||'待核验';
 const discoveryScopeLabel=(state:string)=>(({read:'已读取',not_requested:'本次未请求',unavailable:'读取失败',not_configured:'未配置授权清单',no_target:'已请求但无可读对象'}[state]||'待核验'));
@@ -340,7 +354,8 @@ watch(()=>props.projectId,()=>{
         </li>
        </ul>
       </section>
-      <el-empty v-if="!discovery.items.length" description="当前查询没有匹配环境；读取失败、无候选和未匹配分别处理"/>
+      <el-empty v-if="!discovery.items.length" :description="discoveryEmptyText"/>
+      <el-button v-if="discoveryFresh&&!discovery.items.length&&discoveryHasFilters&&discovery.total>0&&discovery.matched===0" @click="resetDiscoveryFilters">清除筛选</el-button>
       <ul v-else class="environment-discovery-list">
        <li v-for="item in discovery.items" :key="item.candidate_id" :data-candidate-id="item.candidate_id">
         <strong>{{ item.display_name }}</strong> · {{ modes[item.mode]||item.mode }} · {{ item.kind }}
