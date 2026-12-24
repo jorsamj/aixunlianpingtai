@@ -71,15 +71,17 @@ test('legacy read environment action is read-only, keeps partial results and res
  let request=null,live=false,mode='',chip='',precision='';
  const ctx={window:null,esc:value=>String(value??''),pid:()=>'p',
   document:{querySelector:()=>button,getElementById:id=>id==='deployDiscoveryLive'?{checked:live}:id==='deployDiscoveryMode'?{value:mode}:id==='deployDiscoveryChip'?{value:chip}:id==='deployDiscoveryPrecision'?{value:precision}:out},api:async(url,options)=>{request={url,options};return {
-   ok:true,read_only:true,matched:1,total:2,failures:[{code:'bad_row'}],items:[{candidate_id:'ce_1',resource_id:'local-rk',selectable:true,display_name:'隔离候选',mode:'local',kind:'rockchip',state:'available',sdk_version:'2.3.2',targets:['rockchip'],chip_capabilities:[{chip:'rk3588',precisions:['fp16']}],evidence_source:'local_cached_observation',observed_at:'2026-12-24T00:00:00Z',reason:''}]};}};
+   ok:true,read_only:true,matched:2,total:3,failures:[{code:'bad_row'}],items:[{candidate_id:'ce_1',resource_id:'local-rk',selectable:true,display_name:'隔离候选',mode:'local',kind:'rockchip',state:'available',sdk_version:'2.3.2',targets:['rockchip'],chip_capabilities:[{chip:'rk3588',precisions:['fp16']}],evidence_source:'local_cached_observation',observed_at:'2026-12-24T00:00:00Z',reason:''},{candidate_id:'ce_2',resource_id:'other.resource',selectable:true,display_name:'非法身份候选',mode:'local',kind:'rockchip',state:'available',sdk_version:'2.3.2',targets:['rockchip'],chip_capabilities:[],evidence_source:'local_cached_observation',observed_at:'2026-12-24T00:00:00Z',reason:''}]};}};
  ctx.window=ctx;vm.runInNewContext(source.slice(start,end),ctx);
  await ctx.readConversionDiscovery();
  assert.equal(request.url,'/api/v66/projects/p/conversion-environment/discover');
  assert.equal(request.options.method,'POST');assert.equal(request.options.body,'{}');
- assert.match(out.html,/只读发现匹配 1 \/ 共 2/);
+ assert.match(out.html,/只读发现匹配 2 \/ 共 3/);
  assert.match(out.html,/隔离候选/);assert.match(out.html,/有 1 项读取不完整/);
  assert.match(out.html,/未登记资源.*未保存密钥/);
  assert.match(out.html,/选用并核验编辑/);assert.match(out.html,/editDeployResource\('local-rk'\)/);
+ assert.equal((out.html.match(/editDeployResource\('/g)||[]).length,1);
+ assert.doesNotMatch(out.html,/editDeployResource\('other/);
  assert.equal(button.disabled,false);assert.equal(button.attrs['aria-busy'],'false');assert.equal(out.attrs['aria-busy'],'false');
  assert.match(source,/id="deployDiscoveryLive"[^>]*type="checkbox"/);
  live=true;await ctx.readConversionDiscovery();
