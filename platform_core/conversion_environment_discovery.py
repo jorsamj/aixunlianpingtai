@@ -288,7 +288,11 @@ def discover_conversion_environments(
     agents, agent_failures = _agent_candidates(node_rows, current)
     candidates.extend(agents)
     failures.extend(agent_failures)
-    candidates.append(_current_host_candidate(current))
+    try:
+        candidates.append(_current_host_candidate(current))
+    except Exception as error:
+        failures.append({"source": "local_runtime", "code": "host_runtime_unreadable",
+                         "message": f"当前宿主环境元数据读取失败，其他来源候选保留：{type(error).__name__}"})
     matched = [item for item in candidates if _matches(item, query)]
     result = {
         "ok": True, "project_id": project_id, "read_only": True, "observed_at": current.isoformat(),

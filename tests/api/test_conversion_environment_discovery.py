@@ -140,3 +140,17 @@ def test_redaction_never_corrupts_structural_enums_when_legacy_key_looks_like_en
     assert 'available credential' not in response.text and '[redacted] credential' in response.text
     assert body['counts']['available']==1
     assert file.read_text(encoding='utf-8')==original and file.stat().st_mtime_ns==before
+
+
+def test_host_runtime_metadata_failure_is_partial_and_preserves_other_candidates(client,monkeypatch,tmp_path):
+    from platform_core import conversion_environment_discovery as discovery
+    file,original,now=_setup_resources(tmp_path,monkeypatch)
+    monkeypatch.setattr(discovery,'_current_host_candidate',lambda now: (_ for _ in ()).throw(RuntimeError('metadata corrupt')))
+    response=client.post('/api/v66/projects/p/conversion-environment/discover',json={})
+    assert response.status_code==200
+    body=response.json()
+    assert any(failure['code']=='host_runtime_unreadable' for failure in body['failures'])
+    assert any(item['resource_id']=='local-rk' for item in body['items'])
+    assert any(item['node_id']=='node-a' for item in body['items'])
+    assert not any(item['evidence_source']=='host_runtime_metadata' for item in body['items'])
+    assert file.read_text(encoding='utf-8')==original and file.stat().st_mtime_ns>=0
