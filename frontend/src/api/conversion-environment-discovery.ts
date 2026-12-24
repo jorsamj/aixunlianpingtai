@@ -49,6 +49,7 @@ export interface ConversionDiscoveryResult {
   page: {limit:number;offset:number;returned:number;has_more:boolean};
   items: ConversionDiscoveryCandidate[];
   failures: {source?: string; resource_id?: string; node_id?: string; code?: string; message?: string}[];
+  target_notices: {template_id:string;name:string;state:'unavailable';reason_code:string;reason:string}[];
   counts: Record<string, number>;
 }
 
@@ -102,7 +103,10 @@ export async function discoverConversionEnvironments(
      !value.failures.every(failure=>failure&&typeof failure==='object'&&
        ['source','resource_id','node_id','code','message'].every(key=>{
          const field=failure[key as keyof typeof failure];return field===undefined||typeof field==='string';
-       })))
+       }))||
+     !Array.isArray(value.target_notices)||!value.target_notices.every(notice=>notice&&typeof notice==='object'&&
+       typeof notice.template_id==='string'&&typeof notice.name==='string'&&notice.state==='unavailable'&&
+       typeof notice.reason_code==='string'&&typeof notice.reason==='string'))
     throw new Error('转换环境发现响应身份或格式无效');
   return value;
 }

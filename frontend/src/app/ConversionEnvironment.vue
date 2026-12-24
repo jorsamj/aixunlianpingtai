@@ -270,6 +270,9 @@ watch(()=>props.projectId,()=>{
      <el-alert v-if="reads.errors.discovery" :title="reads.errors.discovery" type="error" :closable="false"/>
      <template v-if="discovery">
       <p role="status">只读发现匹配 {{ discovery.matched }} / 共 {{ discovery.total }} 个环境候选，读取时间 {{ discovery.observed_at }}</p>
+      <div v-if="discovery.target_notices.length" class="environment-note" role="note">
+       <p v-for="notice in discovery.target_notices" :key="notice.template_id">{{ notice.name }} · 尚未适配转换执行；未进行真实探测或转换。</p>
+      </div>
       <p v-if="discovery.page" role="status">当前页显示 {{ discovery.page.returned }} 条（偏移 {{ discovery.page.offset }}，每页 {{ discovery.page.limit }}）</p>
       <div class="environment-discovery-query">
        <el-button :disabled="!discoveryFresh||discovery.page.offset===0" @click="changeDiscoveryPage(discovery.page.offset-discovery.page.limit)">上一页</el-button>

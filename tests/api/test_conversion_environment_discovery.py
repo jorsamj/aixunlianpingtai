@@ -427,6 +427,9 @@ def test_discovery_filters_by_reported_sdk_version(client,monkeypatch,tmp_path):
     assert second_body['matched']==4 and len(second_body['items'])==1
     assert second_body['page']=={'limit':1,'offset':3,'returned':1,'has_more':False}
     assert first_body['items'][0]['candidate_id']!=second_body['items'][0]['candidate_id']
+    notices=first_body['target_notices']
+    assert any(n['template_id']=='cambricon' and n['state']=='unavailable' and n['reason_code']=='not_adapted' for n in notices)
+    assert not any(item['kind']=='cambricon' for item in first_body['items'])
 
 
 def test_configured_python_allowlist_lists_distinct_environments_without_execution_or_paths(monkeypatch,tmp_path):

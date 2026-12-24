@@ -18,6 +18,7 @@ from typing import Any, Callable, Literal
 
 from pydantic import BaseModel, Field
 
+from .compute_platform_catalog import CONVERSION_TEMPLATES
 from .conversion_resource_detection import (
     DETECTION_LEASE_SECONDS, TTL_SECONDS, detection_owner_alive,
     environment_fingerprint, resource_configuration_key,
@@ -508,6 +509,12 @@ def discover_conversion_environments(
         "items": page_items, "failures": failures,
         "page": {"limit": query.limit, "offset": query.offset, "returned": len(page_items),
                  "has_more": query.offset + len(page_items) < len(matched)},
+        "target_notices": [
+            {"template_id": str(template.get("id") or ""), "name": str(template.get("name") or ""),
+             "state": "unavailable", "reason_code": "not_adapted",
+             "reason": "该平台模板尚未适配转换执行；当前没有由其生成可执行候选，未进行真实探测或转换"}
+            for template in CONVERSION_TEMPLATES if not template.get("implemented")
+        ],
         "counts": {state: sum(1 for item in page_items if item["state"] == state)
                    for state in ("available", "checking", "not_checked", "expired", "unavailable")},
     }

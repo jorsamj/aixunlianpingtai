@@ -18,6 +18,7 @@ test('conversion environment reads unified candidates without save/detect side e
    const payload:any={ok:true,project_id:projectId,read_only:true,observed_at:'2026-12-24T05:00:00Z',total:3,matched:3,
     query:{mode:query.mode??null,kind:query.kind??'',sdk_version:query.sdk_version??'',chip:query.chip??'',precision:query.precision??'',resource_id:query.resource_id??'',node_id:query.node_id??'',environment_id:query.environment_id??'',live_remote:query.live_remote??false,limit:query.limit??100,offset:query.offset??0},
     counts:{available:2,checking:0,not_checked:0,expired:0,unavailable:1},failures:[{source:'resources',resource_id:'broken',code:'resource_candidate_invalid',message:'快照记录无效'}],
+    target_notices:[{template_id:'cambricon',name:'寒武纪（待适配）',state:'unavailable',reason_code:'not_adapted',reason:'该平台模板尚未适配转换执行；当前没有由其生成可执行候选，未进行真实探测或转换'}],
     items:[
      {candidate_id:'ce_local',source:'local',mode:'local',kind:'rockchip',resource_id:'local-rk',node_id:'',environment_id:'/venv/python',display_name:'本机RKNN',sdk_version:'2.3.2',targets:['rockchip'],chip_capabilities:[{chip:'rk3588',precisions:['fp16','int8'],evidence_source:'sdk_probe'}],state:'available',reason_code:'',reason:'已有证据',observed_at:'2026-12-24T04:50:00Z',expires_at:'2026-12-31T04:50:00Z',evidence_source:'local_cached_observation',selectable:true},
      {candidate_id:'ce_node',source:'agent',mode:'agent',kind:'rockchip',resource_id:'',node_id:'node-a',environment_id:'node-a',display_name:'节点甲',sdk_version:'2.3.2',targets:['rockchip'],chip_capabilities:[{chip:'rk3588',precisions:['fp16'],evidence_source:'agent_report'}],state:'available',reason_code:'',reason:'节点上报',observed_at:'2026-12-24T04:55:00Z',expires_at:'',evidence_source:'agent_report',selectable:true},
@@ -60,6 +61,7 @@ test('conversion environment reads unified candidates without save/detect side e
  await expect.poll(()=>query).toEqual({chip:'rk3588'});
  await expect(panel).toContainText('只读发现匹配 3 / 共 3 个环境候选');
  await expect(panel).toContainText('有 1 项读取不完整');
+ await expect(panel.getByRole('note')).toContainText('寒武纪（待适配） · 尚未适配转换执行；未进行真实探测或转换');
  await expect(panel.locator('[data-candidate-id]')).toHaveCount(3);
  await expect(panel).toContainText('本机RKNN');
  await expect(panel).toContainText('节点甲');
