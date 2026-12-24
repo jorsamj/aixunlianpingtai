@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
 import json
+import os
 import pytest
 
 import app as api
@@ -426,3 +427,25 @@ def test_discovery_filters_by_reported_sdk_version(client,monkeypatch,tmp_path):
     assert second_body['matched']==4 and len(second_body['items'])==1
     assert second_body['page']=={'limit':1,'offset':3,'returned':1,'has_more':False}
     assert first_body['items'][0]['candidate_id']!=second_body['items'][0]['candidate_id']
+
+
+def test_configured_python_allowlist_lists_distinct_environments_without_execution_or_paths(monkeypatch,tmp_path):
+    interpreters=[]
+    for name in ('env-a','env-b'):
+        root=tmp_path/name;target=root/'bin'/'python.exe';target.parent.mkdir(parents=True);target.write_text('fixture only')
+        (root/'pyvenv.cfg').write_text('home = isolated\nversion = 3.10.12\n',encoding='utf-8');interpreters.append(str(target))
+    monkeypatch.setenv('MC_CONVERSION_PYTHON_EXECUTABLES',os.pathsep.join(interpreters+['relative/ignored']))
+    row={'id':'isolated-local','kind':'python','mode':'local','status':'ready','targets':['onnx'],'supported_chips':[],
+         'supported_precisions':[],'version':'','last_checked_at':''}
+    file=tmp_path/'deploy_resources.json';file.write_text(json.dumps([row]),encoding='utf-8')
+    result=discover_conversion_environments('p',ConversionEnvironmentDiscoveryReq(mode='local',kind='python'),
+                                            resources_file=file,node_rows=[])
+    configured=[item for item in result['items'] if item['evidence_source']=='configured_python_metadata']
+    assert len(configured)==2
+    assert len({item['candidate_id'] for item in configured})==2
+    assert len({item['environment_id'] for item in configured})==2
+    assert all(item['state']=='not_checked' and item['selectable'] is False and item['sdk_version']=='' for item in configured)
+    assert all(item['environment_id'].startswith('local_python_') for item in configured)
+    assert all('3.10.12' in item['display_name'] for item in configured)
+    dumped=json.dumps(result)
+    assert 'fixture only' not in dumped and str(tmp_path) not in dumped

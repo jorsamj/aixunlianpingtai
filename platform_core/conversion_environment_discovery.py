@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 import hashlib
 import importlib.metadata
 import json
+import os
 from pathlib import Path
 import platform
 import sys
@@ -309,6 +310,54 @@ def _current_host_candidate(now: datetime) -> dict[str, Any]:
     }
 
 
+def _configured_python_candidates(now: datetime) -> list[dict[str, Any]]:
+    """Read only the explicitly authorized interpreter allowlist; never execute it."""
+    configured = str(os.environ.get("MC_CONVERSION_PYTHON_EXECUTABLES") or "")
+    if not configured.strip():
+        return []
+    current = str(Path(sys.executable).resolve()).casefold()
+    seen: set[str] = {current}
+    items: list[dict[str, Any]] = []
+    for raw in configured.split(os.pathsep):
+        raw = raw.strip()
+        if not raw or len(items) >= 16:
+            continue
+        candidate = Path(raw)
+        if not candidate.is_absolute() or not candidate.is_file():
+            continue
+        try:
+            resolved = str(candidate.resolve())
+        except OSError:
+            continue
+        if resolved.casefold() in seen:
+            continue
+        seen.add(resolved.casefold())
+        version = ""
+        try:
+            config_file = candidate.parent.parent / "pyvenv.cfg"
+            for line in config_file.read_text(encoding="utf-8").splitlines():
+                key, separator, value = line.partition("=")
+                if separator and key.strip().lower() in {"version", "version_info"}:
+                    version = value.strip()[:40]
+                    break
+        except (OSError, UnicodeError):
+            version = ""
+        machine = platform.machine()
+        environment_id = _environment_ref("local_python_", resolved, version, machine)
+        items.append({
+            "candidate_id": _candidate_id("configured_python", {"interpreter": resolved, "version": version}),
+            "source": "local", "mode": "local", "kind": "python", "resource_id": "", "node_id": "",
+            "environment_id": environment_id,
+            "display_name": f"已配置 Python {version or '版本未记录'} · {machine} · 环境 {environment_id[-8:]}",
+            "sdk_version": "", "targets": [], "chip_capabilities": [], "state": "not_checked",
+            "reason_code": "configured_python_static_metadata_only",
+            "reason": "来自显式授权解释器清单的静态元数据；未执行该解释器或 SDK 检测，尚未确认工具链能力",
+            "observed_at": now.isoformat(), "expires_at": "", "evidence_source": "configured_python_metadata",
+            "selectable": False,
+        })
+    return items
+
+
 def _matches(item: dict[str, Any], query: ConversionEnvironmentDiscoveryReq) -> bool:
     if query.mode and item["mode"] != query.mode:
         return False
@@ -444,8 +493,13 @@ def discover_conversion_environments(
     try:
         candidates.append(_current_host_candidate(current))
     except Exception as error:
-        failures.append({"source": "local_runtime", "code": "host_runtime_unreadable",
-                         "message": f"当前宿主环境元数据读取失败，其他来源候选保留：{type(error).__name__}"})
+            failures.append({"source": "local_runtime", "code": "host_runtime_unreadable",
+                             "message": f"当前宿主环境元数据读取失败，其他来源候选保留：{type(error).__name__}"})
+    try:
+        candidates.extend(_configured_python_candidates(current))
+    except Exception as error:
+        failures.append({"source": "local_runtime", "code": "configured_python_metadata_unreadable",
+                         "message": f"授权解释器静态元数据读取失败，其他来源候选保留：{type(error).__name__}"})
     matched = [item for item in candidates if _matches(item, query)]
     page_items = matched[query.offset:query.offset + query.limit]
     result = {
