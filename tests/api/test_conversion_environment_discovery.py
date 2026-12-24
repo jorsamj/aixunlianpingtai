@@ -328,7 +328,7 @@ def test_local_or_agent_discovery_never_calls_node_registry_and_registry_failure
     assert local_only.status_code==200
     assert any(item['evidence_source']=='host_runtime_metadata' for item in local_only.json()['items'])
     assert not any(f['source'] in {'agent','agent_registry'} for f in local_only.json()['failures'])
-    resources_only=client.post('/api/v66/projects/p/conversion-environment/discover',json={'mode':'agent','source':'resources'})
+    resources_only=client.post('/api/v66/projects/p/conversion-environment/discover',json={'mode':'remote','source':'resources'})
     assert resources_only.status_code==200
     assert not any(f['source'] in {'agent','agent_registry'} for f in resources_only.json()['failures'])
     registry_retry=client.post('/api/v66/projects/p/conversion-environment/discover',json={'source':'agent_registry'})
@@ -633,6 +633,9 @@ def test_v66_discovery_applies_existing_project_authorization_before_read(client
 def test_discovery_rejects_unknown_retry_source_instead_of_silent_empty(client):
     response=client.post('/api/v66/projects/p/conversion-environment/discover',json={'source':'not-a-source'})
     assert response.status_code==422
+    conflict=client.post('/api/v66/projects/p/conversion-environment/discover',
+                         json={'source':'agent_registry','mode':'local'})
+    assert conflict.status_code==422
 
 
 def test_agent_mode_prefilters_resource_and_local_sources_before_reading(tmp_path):

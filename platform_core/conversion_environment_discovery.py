@@ -16,7 +16,7 @@ import platform
 import sys
 from typing import Any, Callable, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from .compute_platform_catalog import CONVERSION_TEMPLATES
 from .conversion_resource_detection import (
@@ -45,6 +45,15 @@ class ConversionEnvironmentDiscoveryReq(BaseModel):
         if value and value not in {"resources", "resource_file", "remote_runtime", "agent", "agent_registry", "local_runtime"}:
             raise ValueError("不支持的发现来源")
         return value
+
+    @model_validator(mode="after")
+    def validate_source_mode(self):
+        compatible={"resources":{None,"local","remote"},"resource_file":{None,"local","remote"},
+                    "remote_runtime":{None,"remote"},"agent":{None,"agent"},"agent_registry":{None,"agent"},
+                    "local_runtime":{None,"local"}}
+        if self.source and self.mode not in compatible.get(self.source,set()):
+            raise ValueError("发现来源与运行位置筛选不兼容")
+        return self
 
 
 def _iso(value: Any) -> str:
