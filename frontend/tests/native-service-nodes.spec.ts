@@ -41,6 +41,12 @@ test('native service nodes page exposes the authorized node management actions',
   await expect(page.getByRole('button',{name:'删除节点',exact:true})).toBeEnabled();
   await page.keyboard.press('Space');
   await expect(card).toHaveAttribute('aria-current','true');
+  await page.keyboard.press('Tab');
+  await expect(card.locator('summary').first()).toBeFocused();
+  expect(await card.locator('summary').first().evaluate(element=>(element.parentElement as HTMLDetailsElement|null)?.open===true)).toBe(true);
+  await page.keyboard.press('Shift+Tab');
+  await expect(card).toBeFocused();
+  await expect(card).toHaveAttribute('aria-current','true');
  for(const name of ['连接测试','轮换令牌','编辑节点','删除节点','新增节点']){
   await expect(page.getByRole('button',{name,exact:true})).toBeVisible();
  }
