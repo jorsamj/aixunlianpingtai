@@ -454,6 +454,15 @@ def test_v39_update_with_discovery_candidate_revalidates_fresh_evidence(client,m
     good=client.put('/api/v39/deploy/resources/local-rk',headers={'If-Match':row['config_revision'],
         'X-Conversion-Discovery-Candidate':candidate['candidate_id']},json=payload)
     assert good.status_code==200 and good.json()['name']=='经发现证据重核后的备注'
+    stored=json.loads(file.read_text(encoding='utf-8'))
+    local=next(item for item in stored if item['id']=='local-rk')
+    local['last_checked_at']='2000-01-01T00:00:00+00:00'
+    file.write_text(json.dumps(stored,ensure_ascii=False),encoding='utf-8')
+    before=file.read_bytes()
+    expired=client.put('/api/v39/deploy/resources/local-rk',headers={'If-Match':row['config_revision'],
+        'X-Conversion-Discovery-Candidate':candidate['candidate_id']},json={**payload,'name':'过期证据不得保存'})
+    assert expired.status_code==409 and '证据已失效或身份不符' in expired.json()['detail']
+    assert file.read_bytes()==before
 
 
 def test_v39_create_with_discovery_candidate_revalidates_before_writing(client,monkeypatch,tmp_path):
