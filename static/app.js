@@ -2167,7 +2167,7 @@ window.installUsability417=function(){
     if(!button||!out||button.disabled)return;
     const token=(window._conversionDiscoveryReadToken=Number(window._conversionDiscoveryReadToken||0)+1);
     const query={},mode=document.getElementById('deployDiscoveryMode')?.value||'',chip=document.getElementById('deployDiscoveryChip')?.value.trim()||'',precision=document.getElementById('deployDiscoveryPrecision')?.value||'';
-    if(mode)query.mode=mode;if(chip)query.chip=chip;if(precision)query.precision=precision;if(document.getElementById('deployDiscoveryLive')?.checked)query.live_remote=true;
+    if(mode)query.mode=mode;if(chip)query.chip=chip;if(precision)query.precision=precision;if(mode!=='local'&&mode!=='agent'&&document.getElementById('deployDiscoveryLive')?.checked)query.live_remote=true;
     const queryBody=JSON.stringify(query);
     button.disabled=true;button.setAttribute('aria-busy','true');button.textContent='读取中…';out.setAttribute('aria-busy','true');out.innerHTML='<p role="status">正在只读读取环境候选…</p>';
     try{
@@ -2183,6 +2183,8 @@ window.installUsability417=function(){
   window.clearConversionDiscoveryResult=()=>{
     window._conversionDiscoveryReadToken=Number(window._conversionDiscoveryReadToken||0)+1;
     const button=document.querySelector('[data-read-conversion-discovery]'),out=document.getElementById('deployConversionDiscovery');
+    const mode=document.getElementById('deployDiscoveryMode')?.value||'',live=document.getElementById('deployDiscoveryLive');
+    if(live){if(mode==='local'||mode==='agent'){live.checked=false;live.disabled=true}else live.disabled=false}
     if(button){button.disabled=false;button.setAttribute('aria-busy','false');button.textContent='读取环境信息'}
     if(out){out.setAttribute('aria-busy','false');out.innerHTML='<p class="subline">查询条件已变更，请重新读取环境信息。</p>'}
   };

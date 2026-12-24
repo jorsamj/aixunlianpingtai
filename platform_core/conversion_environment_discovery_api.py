@@ -12,7 +12,19 @@ def create_conversion_environment_discovery_router(resources_file_provider, node
     def discover(project_id: str, payload: ConversionEnvironmentDiscoveryReq = Body(default=ConversionEnvironmentDiscoveryReq())):
         """Read-only candidate query; this endpoint has no save/detect/convert operation."""
         resources_file = resources_file_provider() if callable(resources_file_provider) else resources_file_provider
-        return discover_conversion_environments(project_id, payload, resources_file=resources_file,
-                                                node_rows=nodes_provider(), remote_metadata_provider=remote_metadata_provider)
+        needs_nodes = payload.mode in (None, "agent") and not payload.resource_id
+        node_failure = None
+        node_rows = []
+        if needs_nodes:
+            try:
+                node_rows = nodes_provider()
+            except Exception as error:
+                node_failure = {"source": "agent_registry", "code": "agent_registry_unreadable",
+                                "message": f"节点注册读取失败，其他来源候选保留：{type(error).__name__}"}
+        result = discover_conversion_environments(project_id, payload, resources_file=resources_file,
+                                                  node_rows=node_rows, remote_metadata_provider=remote_metadata_provider)
+        if node_failure is not None:
+            result["failures"].insert(0, node_failure)
+        return result
 
     return router

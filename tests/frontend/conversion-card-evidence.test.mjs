@@ -99,4 +99,7 @@ test('legacy read environment action is read-only, keeps partial results and res
  mode='remote';chip=' rk3588 ';precision='fp16';live=true;ctx.api=originalApi;
  await ctx.readConversionDiscovery();
  assert.equal(request.options.body,'{"mode":"remote","chip":"rk3588","precision":"fp16","live_remote":true}');
+ mode='local';live=true;
+ await ctx.readConversionDiscovery();
+ assert.equal(request.options.body,'{"mode":"local","chip":"rk3588","precision":"fp16"}');
 });

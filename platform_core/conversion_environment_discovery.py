@@ -243,6 +243,19 @@ def _matches(item: dict[str, Any], query: ConversionEnvironmentDiscoveryReq) -> 
     return True
 
 
+def _may_probe_remote_live(row: dict[str, Any], query: ConversionEnvironmentDiscoveryReq) -> bool:
+    """Approve the minimum scope before any outbound read is allowed."""
+    return (
+        bool(query.live_remote)
+        and str(row.get("mode") or "local").lower() == "remote"
+        and query.mode in (None, "remote")
+        and (not query.resource_id or str(row.get("id") or "") == query.resource_id)
+        and not query.node_id and not query.environment_id
+        and not query.chip and not query.precision
+        and (not query.kind or query.kind.lower() == "python")
+    )
+
+
 def _redact_discovery(value: Any, secrets: list[str]) -> Any:
     """Never echo legacy inline credentials copied into old messages or errors."""
     structural = {
@@ -323,7 +336,7 @@ def discover_conversion_environments(
                 continue  # Agent candidates come from current node registry, never unioned saved rows.
             candidate = _from_resource(row, current)
             candidates.append(candidate)
-            if query.live_remote and mode == "remote" and remote_metadata_provider is not None:
+            if remote_metadata_provider is not None and _may_probe_remote_live(row, query):
                 try:
                     metadata = remote_metadata_provider(row)
                     live = _remote_runtime_candidate(row, metadata, current)

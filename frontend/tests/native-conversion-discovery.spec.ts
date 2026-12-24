@@ -59,6 +59,13 @@ test('conversion environment reads unified candidates without save/detect side e
  await liveControl.click();
  await expect(liveToggle).not.toBeChecked();
  await expect(panel.locator('[data-candidate-id]')).toHaveCount(0);
+ await page.getByRole('combobox',{name:'按运行位置发现',exact:true}).locator('xpath=ancestor::div[contains(@class,"el-select__wrapper")][1]').click();
+ await page.getByRole('option',{name:'本机',exact:true}).click();
+ await expect(liveToggle).toBeDisabled();
+ await expect(liveToggle).not.toBeChecked();
+ await expect(panel.locator('[data-candidate-id]')).toHaveCount(0);
+ await panel.getByRole('button',{name:'读取环境信息',exact:true}).click();
+ await expect.poll(()=>query).toEqual({mode:'local',chip:'rk3588'});
  await panel.getByRole('textbox',{name:'按目标芯片反查',exact:true}).fill('rk3576');
  await expect(panel.locator('[data-candidate-id]')).toHaveCount(0);
  await expect(panel).not.toContainText('只读发现匹配 3 / 共 3');

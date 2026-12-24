@@ -185,6 +185,9 @@ watch([discoveryMode,discoveryChip,discoveryPrecision,discoveryLiveRemote],()=>{
  reads.cancel('discovery');
  discovery.value=null;
 });
+watch(discoveryMode,mode=>{
+ if((mode==='local'||mode==='agent')&&discoveryLiveRemote.value)discoveryLiveRemote.value=false;
+});
 </script>
 
 <template>
@@ -212,7 +215,7 @@ watch([discoveryMode,discoveryChip,discoveryPrecision,discoveryLiveRemote],()=>{
       <el-select v-model="discoveryPrecision" aria-label="按目标精度反查" placeholder="全部精度" clearable>
        <el-option label="全部精度" value=""/><el-option label="FP16" value="fp16"/><el-option label="INT8" value="int8"/><el-option label="FP32" value="fp32"/>
       </el-select>
-      <el-checkbox v-model="discoveryLiveRemote">同时读取远程服务元数据（显式只读）</el-checkbox>
+      <el-checkbox v-model="discoveryLiveRemote" :disabled="discoveryMode==='local'||discoveryMode==='agent'">同时读取远程服务元数据（显式只读）</el-checkbox>
       <el-button :loading="reads.busy.discovery" :aria-busy="reads.busy.discovery" @click="loadDiscovery">读取环境信息</el-button>
      </div>
      <el-alert v-if="reads.errors.discovery" :title="reads.errors.discovery" type="error" :closable="false"/>

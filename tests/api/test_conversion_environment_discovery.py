@@ -266,3 +266,35 @@ def test_remote_live_metadata_rejects_oversized_body_and_wrong_server_identity(m
     monkeypatch.setattr(api.requests,'get',lambda url,**kwargs:Response(b'{}',{'ok':True,'read_only':True,'server':'not-the-approved-server'}))
     with pytest.raises(ValueError,match='身份或格式无效'):
         api._read_only_remote_conversion_metadata(row)
+
+
+def test_live_remote_request_scope_is_filtered_before_calling_provider(tmp_path,monkeypatch):
+    file,original,_=_setup_resources(tmp_path,monkeypatch)
+    rows=json.loads(file.read_text(encoding='utf-8'))
+    second={**rows[1],'id':'remote-two','name':'第二个远程资源','base_url':'http://two.invalid:8030','secret_ref':'xjalgo:deploy-resource:remote-two'}
+    file.write_text(json.dumps([second,*rows],ensure_ascii=False),encoding='utf-8')
+    metadata={'ok':True,'read_only':True,'server':'mc-deploy-server','environment':{
+        'python_executable':'/remote/venv/python','python_version':'3.10.12','machine':'x86_64','packages':{}}}
+    calls=[]
+    def provider(row):calls.append(row['id']);return metadata
+    def discover(query):return discover_conversion_environments('p',query,resources_file=file,node_rows=[],
+                                                               remote_metadata_provider=provider)
+    discover(ConversionEnvironmentDiscoveryReq(mode='local',live_remote=True));assert calls==[]
+    discover(ConversionEnvironmentDiscoveryReq(mode='agent',live_remote=True));assert calls==[]
+    discover(ConversionEnvironmentDiscoveryReq(mode='remote',resource_id='remote-two',live_remote=True));assert calls==['remote-two']
+    calls.clear();discover(ConversionEnvironmentDiscoveryReq(mode='remote',chip='rk3588',live_remote=True));assert calls==[]
+
+
+def test_local_or_agent_discovery_never_calls_node_registry_and_registry_failure_is_partial(client,monkeypatch,tmp_path):
+    _setup_resources(tmp_path,monkeypatch)
+    class RaisingRepository:
+        def __init__(self,_repository):raise RuntimeError('isolated node registry unavailable')
+    monkeypatch.setattr(api,'ServiceNodeRepository',RaisingRepository)
+    local=client.post('/api/v66/projects/p/conversion-environment/discover',json={'mode':'local'})
+    assert local.status_code==200 and local.json()['matched']==2
+    assert not any(f['source']=='agent_registry' for f in local.json()['failures'])
+    agent=client.post('/api/v66/projects/p/conversion-environment/discover',json={'mode':'agent'})
+    assert agent.status_code==200
+    assert any(f['code']=='agent_registry_unreadable' for f in agent.json()['failures'])
+    assert any(item['evidence_source']=='host_runtime_metadata' for item in agent.json()['items']) is False
+    assert any(item['evidence_source']=='host_runtime_metadata' for item in local.json()['items'])
