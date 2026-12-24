@@ -13908,7 +13908,20 @@ def _detect_agent_deploy_resource(item: Dict[str, Any]) -> Dict[str, Any]:
             ]
             if not bool(rknn.get("available")) or not node_chips:
                 continue
-            node_precisions = ["fp16", "int8"]
+            reported_precisions = rknn.get("supported_precisions")
+            if isinstance(reported_precisions, list):
+                node_precisions = sorted({
+                    str(value).lower() for value in reported_precisions
+                    if str(value).lower() in {"fp16", "int8"}
+                })
+                precision_source = "agent_report"
+            else:
+                # Existing agents do not report precision separately. This is
+                # the platform's narrower RKNN policy, not a measured claim.
+                node_precisions = ["fp16", "int8"]
+                precision_source = "platform_policy_rknn"
+            if not node_precisions:
+                continue
             supported_chips.update(node_chips)
         supported_precisions.update(node_precisions)
         node_row = {
@@ -13920,6 +13933,7 @@ def _detect_agent_deploy_resource(item: Dict[str, Any]) -> Dict[str, Any]:
         }
         if kind == "rockchip":
             node_row["supported_precisions"] = sorted(set(node_precisions))
+            node_row["supported_precisions_evidence"] = precision_source
         eligible.append(node_row)
 
     if eligible:

@@ -155,6 +155,8 @@ def _agent_candidates(nodes: list[dict[str, Any]], now: datetime) -> tuple[list[
             runtime = node.get("runtime") if isinstance(node.get("runtime"), dict) else {}
             rknn = runtime.get("rknn_toolkit2") if isinstance(runtime.get("rknn_toolkit2"), dict) else {}
             supported = bool(rknn.get("available")) and bool(rknn.get("supported_chips"))
+            reported_at = _iso(rknn.get("checked_at") or runtime.get("checked_at") or node.get("last_heartbeat_at"))
+            report_age = _age_seconds(reported_at, now)
             state, code, reason = "available", "", "节点已上报可用工具链"
             if not online:
                 state, code, reason = "unavailable", "agent_offline", "节点离线，不能使用旧上报作为实时能力"
@@ -166,9 +168,29 @@ def _agent_candidates(nodes: list[dict[str, Any]], now: datetime) -> tuple[list[
                 state, code, reason = "unavailable", "toolchain_unavailable", _iso(rknn.get("error") or "节点上报 RKNN-Toolkit2 不可用")
             chips = []
             if supported:
+                policy_precisions = {"fp16", "int8"}
+                reported_precisions = rknn.get("supported_precisions") if isinstance(rknn.get("supported_precisions"), list) else None
+                chip_matrix = rknn.get("chip_capabilities") if isinstance(rknn.get("chip_capabilities"), dict) else {}
                 for chip in rknn.get("supported_chips") or []:
-                    if str(chip).lower() in {"rk3566", "rk3568", "rk3576", "rk3588", "rk3588s"}:
-                        chips.append(_capability(str(chip).lower(), ["fp16", "int8"], "agent_report"))
+                    name = str(chip).lower()
+                    if name in {"rk3566", "rk3568", "rk3576", "rk3588", "rk3588s"}:
+                        if chip in chip_matrix:
+                            entry = chip_matrix[chip]
+                            raw = entry.get("precisions") if isinstance(entry, dict) else entry
+                        elif name in chip_matrix:
+                            entry = chip_matrix[name]
+                            raw = entry.get("precisions") if isinstance(entry, dict) else entry
+                        else:
+                            raw = reported_precisions
+                        values = [str(value).lower() for value in (raw or []) if isinstance(value, str)]
+                        chips.append(_capability(name, sorted(set(values) & policy_precisions), "agent_report"))
+                if state == "available" and not any(cap["precisions"] for cap in chips):
+                    state, code, reason = "not_checked", "precision_not_reported", "节点上报的工具链未给出有效精度证据，不能确认可执行组合"
+            if state == "available":
+                if report_age is None:
+                    state, code, reason = "not_checked", "agent_report_time_missing", "节点上报时间缺失或无效，不能确认证据仍然有效"
+                elif report_age >= TTL_SECONDS:
+                    state, code, reason = "expired", "agent_report_expired", "节点能力上报已过期，请重新上报后再选择"
             identity = {"node_id": node_id, "kind": "rockchip", "python": _iso(runtime.get("python_path"))}
             items.append({
                 "candidate_id": _candidate_id("agent", identity), "source": "agent", "mode": "agent",
@@ -177,20 +199,24 @@ def _agent_candidates(nodes: list[dict[str, Any]], now: datetime) -> tuple[list[
                 "display_name": str(node.get("display_name") or node_id),
                 "sdk_version": _iso(rknn.get("version")), "targets": ["rockchip"] if supported else [],
                 "chip_capabilities": chips, "state": state, "reason_code": code, "reason": reason,
-                "observed_at": _iso(runtime.get("checked_at") or node.get("last_heartbeat_at")),
+                "observed_at": reported_at,
                 "expires_at": "", "evidence_source": "agent_report", "selectable": state == "available",
             })
             if online and "conversion" in effective:
+                onnx_state, onnx_code, onnx_reason = "available", "", "节点已获授权 conversion，可按既有 ONNX 能力执行"
+                if report_age is None:
+                    onnx_state, onnx_code, onnx_reason = "not_checked", "agent_report_time_missing", "节点上报时间缺失或无效，不能确认证据仍然有效"
+                elif report_age >= TTL_SECONDS:
+                    onnx_state, onnx_code, onnx_reason = "expired", "agent_report_expired", "节点能力上报已过期，请重新上报后再选择"
                 identity_onnx = {**identity, "kind": "onnx", "capability": "conversion"}
                 items.append({
                     "candidate_id": _candidate_id("agent", identity_onnx), "source": "agent", "mode": "agent",
                     "kind": "onnx", "resource_id": "", "node_id": node_id,
                     "environment_id": _environment_ref("agent_env_", node_id, runtime.get("environment_id"), runtime.get("python_path"), "onnx"),
                     "display_name": str(node.get("display_name") or node_id), "sdk_version": "",
-                    "targets": ["onnx"], "chip_capabilities": [], "state": "available",
-                    "reason_code": "", "reason": "节点已获授权 conversion，可按既有 ONNX 能力执行",
-                    "observed_at": _iso(runtime.get("checked_at") or node.get("last_heartbeat_at")),
-                    "expires_at": "", "evidence_source": "agent_report", "selectable": True,
+                    "targets": ["onnx"], "chip_capabilities": [], "state": onnx_state,
+                    "reason_code": onnx_code, "reason": onnx_reason,
+                    "observed_at": reported_at, "expires_at": "", "evidence_source": "agent_report", "selectable": onnx_state == "available",
                 })
         except Exception as error:  # Keep successful nodes when one report is malformed.
             failures.append({"source": "agent", "node_id": node_id, "code": "node_report_invalid",

@@ -5,7 +5,7 @@ import pytest
 import app as api
 from platform_core.conversion_resource_detection import resource_configuration_key, environment_fingerprint
 from platform_core.conversion_environment_discovery import (
-    ConversionEnvironmentDiscoveryReq, discover_conversion_environments,
+    ConversionEnvironmentDiscoveryReq, _agent_candidates, discover_conversion_environments,
 )
 
 
@@ -33,7 +33,7 @@ def _setup_resources(tmp_path,monkeypatch):
         def list_public(self):return [
             {'node_id':'node-a','display_name':'节点甲','connection_mode':'agent','online':True,
              'effective_capabilities':['conversion.rknn'],'runtime':{'rknn_toolkit2':{'available':True,
-             'version':'2.3.2','supported_chips':['rk3588']}},'last_heartbeat_at':now},
+             'version':'2.3.2','supported_chips':['rk3588'],'supported_precisions':['fp16']}},'last_heartbeat_at':now},
             {'node_id':'node-offline','display_name':'节点乙离线','connection_mode':'agent','online':False,
              'effective_capabilities':['conversion.rknn'],'runtime':{'rknn_toolkit2':{'available':True,
              'version':'2.3.2','supported_chips':['rk3576']}},'last_heartbeat_at':now},
@@ -71,6 +71,12 @@ def test_discovery_is_read_only_and_maps_sources_without_leaking_legacy_keys(cli
     onnx=next(item for item in body['items'] if item['node_id']=='node-onnx' and item['kind']=='onnx')
     assert onnx['state']=='available' and onnx['targets']==['onnx'] and onnx['chip_capabilities']==[]
     assert onnx['selectable'] is True
+    reported=client.post('/api/v66/projects/p/conversion-environment/discover',
+                         json={'mode':'agent','chip':'rk3588','precision':'fp16'})
+    assert [item['node_id'] for item in reported.json()['items']]==['node-a']
+    wrong_precision=client.post('/api/v66/projects/p/conversion-environment/discover',
+                               json={'mode':'agent','chip':'rk3588','precision':'int8'})
+    assert wrong_precision.json()['matched']==0
     second=client.post('/api/v66/projects/p/conversion-environment/discover',json={'mode':'local'})
     assert second.status_code==200 and second.json()['matched']==2
     assert file.read_text(encoding='utf-8')==original
@@ -298,3 +304,26 @@ def test_local_or_agent_discovery_never_calls_node_registry_and_registry_failure
     assert any(f['code']=='agent_registry_unreadable' for f in agent.json()['failures'])
     assert any(item['evidence_source']=='host_runtime_metadata' for item in agent.json()['items']) is False
     assert any(item['evidence_source']=='host_runtime_metadata' for item in local.json()['items'])
+
+
+def test_agent_candidates_use_reported_precision_per_chip_and_expire_old_reports():
+    now=datetime.now(timezone.utc)
+    def node(**rknn):
+        return {'node_id':'n-perf','display_name':'隔离节点','online':True,'last_heartbeat_at':now.isoformat(),
+                'effective_capabilities':['conversion.rknn'],'runtime':{'rknn_toolkit2':{
+                    'available':True,'version':'2.3.2','supported_chips':['rk3588'],**rknn}}}
+    items,failures=_agent_candidates([node(supported_precisions=['fp16'],checked_at=now.isoformat())],now)
+    assert failures==[] and len(items)==1
+    assert items[0]['state']=='available' and items[0]['selectable'] is True
+    assert items[0]['chip_capabilities'][0]['precisions']==['fp16']
+    expired,_=_agent_candidates([node(supported_precisions=['fp16'],checked_at='2022-01-01T00:00:00Z')],now)
+    assert expired[0]['state']=='expired' and expired[0]['reason_code']=='agent_report_expired' and expired[0]['selectable'] is False
+    invalid,_=_agent_candidates([node(supported_precisions=['fp16'],checked_at='not-a-time')],now)
+    assert invalid[0]['state']=='not_checked' and invalid[0]['reason_code']=='agent_report_time_missing'
+    missing,_=_agent_candidates([node(checked_at=now.isoformat())],now)
+    assert missing[0]['state']=='not_checked' and missing[0]['reason_code']=='precision_not_reported' and missing[0]['selectable'] is False
+    matrix,_=_agent_candidates([{**node(checked_at=now.isoformat()),
+        'runtime':{'rknn_toolkit2':{'available':True,'version':'2.3.2','supported_chips':['rk3588','rk3576'],
+            'chip_capabilities':{'rk3588':{'precisions':['int8']},'rk3576':{'precisions':['fp16','int8']}}}}}],now)
+    caps={cap['chip']:cap['precisions'] for cap in matrix[0]['chip_capabilities']}
+    assert caps=={'rk3588':['int8'],'rk3576':['fp16','int8']}
