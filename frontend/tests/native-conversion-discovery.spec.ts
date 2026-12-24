@@ -19,7 +19,7 @@ test('conversion environment reads unified candidates without save/detect side e
     query:{mode:query.mode??null,kind:query.kind??'',sdk_version:query.sdk_version??'',source:query.source??'',chip:query.chip??'',precision:query.precision??'',resource_id:query.resource_id??'',node_id:query.node_id??'',environment_id:query.environment_id??'',live_remote:query.live_remote??false,limit:query.limit??100,offset:query.offset??0},
     counts:{available:2,checking:0,not_checked:0,expired:0,unavailable:1},failures:[{source:'resources',resource_id:'broken',code:'resource_candidate_invalid',message:'快照记录无效'}],
     target_notices:[{template_id:'cambricon',name:'寒武纪（待适配）',state:'unavailable',reason_code:'not_adapted',reason:'该平台模板尚未适配转换执行；当前没有由其生成可执行候选，未进行真实探测或转换'}],
-    scope:{resources_snapshot:'read',agent_registry:'read',local_runtime:'read',configured_python:'not_configured',live_remote:'not_requested'},
+    scope:{resources_snapshot:'read',agent_registry:'read',local_runtime:'read',configured_python:'not_configured',configured_containers:'not_configured',live_remote:'not_requested'},
     items:[
      {candidate_id:'ce_local',source:'local',mode:'local',kind:'rockchip',resource_id:'local-rk',node_id:'',environment_id:'/venv/python',display_name:'本机RKNN',sdk_version:'2.3.2',targets:['rockchip'],chip_capabilities:[{chip:'rk3588',precisions:['fp16','int8'],evidence_source:'sdk_probe'}],state:'available',reason_code:'',reason:'已有证据',observed_at:'2026-12-24T04:50:00Z',expires_at:'2026-12-31T04:50:00Z',evidence_source:'local_cached_observation',selectable:true},
      {candidate_id:'ce_node',source:'agent',mode:'agent',kind:'rockchip',resource_id:'',node_id:'node-a',environment_id:'node-a',display_name:'节点甲',sdk_version:'2.3.2',targets:['rockchip'],chip_capabilities:[{chip:'rk3588',precisions:['fp16'],evidence_source:'agent_report'}],state:'available',reason_code:'',reason:'节点上报',observed_at:'2026-12-24T04:55:00Z',expires_at:'',evidence_source:'agent_report',selectable:true},
@@ -80,7 +80,7 @@ test('conversion environment reads unified candidates without save/detect side e
  await expect(panel).toContainText('只读发现匹配 3 / 共 3 个环境候选');
  await expect(panel).toContainText('有 1 项读取不完整');
  await expect(panel.getByRole('note')).toContainText('寒武纪（待适配） · 尚未适配转换执行；未进行真实探测或转换');
- await expect(panel).toContainText('读取范围：资源快照已读取 · Agent注册表已读取 · 当前宿主已读取 · 授权解释器清单未配置授权清单 · 远程元数据本次未请求');
+ await expect(panel).toContainText('读取范围：资源快照已读取 · Agent注册表已读取 · 当前宿主已读取 · 授权解释器清单未配置授权清单 · 容器清单未配置授权清单 · 远程元数据本次未请求');
  await panel.getByRole('button',{name:'重试此来源',exact:true}).click();
  await expect.poll(()=>query).toEqual({chip:'rk3588',source:'resources',resource_id:'broken'});
  await expect(page.getByText('来源重试成功，请重新读取环境信息刷新候选。',{exact:true})).toBeVisible();

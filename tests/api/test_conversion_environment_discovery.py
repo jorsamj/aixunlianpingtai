@@ -490,6 +490,27 @@ def test_configured_python_allowlist_lists_distinct_environments_without_executi
     assert 'fixture only' not in dumped and str(tmp_path) not in dumped
 
 
+def test_configured_container_manifest_is_static_unverified_and_path_private(monkeypatch,tmp_path):
+    manifest=tmp_path/'containers.json'
+    manifest.write_text(json.dumps([
+        {'id':'ctr-a','name':'隔离容器甲','image':'registry.internal/private-image-a:sha256-aaa','python_version':'3.10.12'},
+        {'id':'ctr-b','name':'隔离容器乙','image':'registry.internal/private-image-b:sha256-bbb','python_version':'3.10.12'},
+        {'id':'ctr-a','name':'重复身份应忽略','image':'other'},
+        'not-an-object',
+    ],ensure_ascii=False),encoding='utf-8')
+    monkeypatch.setenv('MC_CONVERSION_CONTAINER_MANIFEST',str(manifest))
+    result=discover_conversion_environments('p',ConversionEnvironmentDiscoveryReq(source='local_runtime'),
+                                            resources_file=tmp_path/'unused.json',node_rows=[])
+    containers=[item for item in result['items'] if item['evidence_source']=='configured_container_manifest']
+    assert [item['display_name'].split(' · ')[0] for item in containers]==['已配置容器 隔离容器甲','已配置容器 隔离容器乙']
+    assert len({item['environment_id'] for item in containers})==2
+    assert all(item['kind']=='container' and item['state']=='not_checked' and item['selectable'] is False for item in containers)
+    assert all(item['targets']==[] and item['chip_capabilities']==[] and item['sdk_version']=='' for item in containers)
+    assert result['scope']['configured_containers']=='read'
+    dumped=json.dumps(result,ensure_ascii=False)
+    assert 'private-image-a' not in dumped and str(tmp_path) not in dumped
+
+
 def test_discovery_single_source_retry_does_not_touch_other_sources(tmp_path,monkeypatch):
     file,_,_=_setup_resources(tmp_path,monkeypatch)
     metadata={'ok':True,'read_only':True,'server':'mc-deploy-server','environment':{

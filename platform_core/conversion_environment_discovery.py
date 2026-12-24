@@ -360,6 +360,49 @@ def _configured_python_candidates(now: datetime) -> list[dict[str, Any]]:
     return items
 
 
+def _configured_container_candidates(now: datetime) -> list[dict[str, Any]]:
+    """Read an explicitly configured lightweight inventory; never contact Docker."""
+    configured = str(os.environ.get("MC_CONVERSION_CONTAINER_MANIFEST") or "").strip()
+    if not configured:
+        return []
+    manifest = Path(configured)
+    if not manifest.is_absolute():
+        raise ValueError("容器清单配置不是绝对路径")
+    if manifest.stat().st_size > 1048576:
+        raise ValueError("容器清单过大")
+    rows = json.loads(manifest.read_text(encoding="utf-8"))
+    if not isinstance(rows, list):
+        raise ValueError("容器清单必须为数组")
+    machine = platform.machine()
+    items: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for entry in rows:
+        if len(items) >= 32:
+            break
+        if not isinstance(entry, dict):
+            continue
+        identity = str(entry.get("id") or "").strip()[:128]
+        name = str(entry.get("name") or "").strip()[:120]
+        image = str(entry.get("image") or "").strip()[:500]
+        version = str(entry.get("python_version") or "").strip()[:40]
+        if not identity or identity in seen or not name or not image:
+            continue
+        seen.add(identity)
+        environment_id = _environment_ref("container_env_", identity, image, version, machine)
+        items.append({
+            "candidate_id": _candidate_id("configured_container", {"id": identity, "image": image, "version": version}),
+            "source": "local", "mode": "local", "kind": "container", "resource_id": "", "node_id": "",
+            "environment_id": environment_id,
+            "display_name": f"已配置容器 {name} · Python {version or '版本未记录'} · 环境 {environment_id[-8:]}",
+            "sdk_version": "", "targets": [], "chip_capabilities": [], "state": "not_checked",
+            "reason_code": "configured_container_static_metadata_only",
+            "reason": "来自运维显式配置的轻量容器清单；未连接 Docker、未启动容器、未执行 SDK 检测，尚未确认工具链能力",
+            "observed_at": now.isoformat(), "expires_at": "", "evidence_source": "configured_container_manifest",
+            "selectable": False,
+        })
+    return items
+
+
 def _matches(item: dict[str, Any], query: ConversionEnvironmentDiscoveryReq) -> bool:
     if query.mode and item["mode"] != query.mode:
         return False
@@ -462,6 +505,7 @@ def discover_conversion_environments(
     candidates: list[dict[str, Any]] = []
     snapshot_state = "read"
     live_attempted = False
+    containers_failed = False
     snapshot_requested = not query.source or query.source in {"resources", "resource_file", "remote_runtime"}
     if snapshot_requested:
         try:
@@ -517,12 +561,19 @@ def discover_conversion_environments(
         except Exception as error:
             failures.append({"source": "local_runtime", "code": "configured_python_metadata_unreadable",
                              "message": f"授权解释器静态元数据读取失败，其他来源候选保留：{type(error).__name__}"})
+        try:
+            candidates.extend(_configured_container_candidates(current))
+        except Exception as error:
+            containers_failed = True
+            failures.append({"source": "local_runtime", "code": "configured_container_manifest_unreadable",
+                             "message": f"容器轻量清单不可读或格式无效，其他来源候选保留：{type(error).__name__}"})
     matched = [item for item in candidates if _matches(item, query)]
     page_items = matched[query.offset:query.offset + query.limit]
     resource_requested = not query.source or query.source in {"resources", "resource_file"}
     agent_requested = not query.source or query.source in {"agent", "agent_registry"}
     local_requested = not query.source or query.source == "local_runtime"
     configured = bool(str(os.environ.get("MC_CONVERSION_PYTHON_EXECUTABLES") or "").strip())
+    configured_containers = bool(str(os.environ.get("MC_CONVERSION_CONTAINER_MANIFEST") or "").strip())
     result = {
         "ok": True, "project_id": project_id, "read_only": True, "observed_at": current.isoformat(),
         "query": query.model_dump(), "total": len(candidates), "matched": len(matched),
@@ -540,6 +591,7 @@ def discover_conversion_environments(
             "agent_registry": "read" if agent_requested else "not_requested",
             "local_runtime": "read" if local_requested else "not_requested",
             "configured_python": ("read" if configured else "not_configured") if local_requested else "not_requested",
+            "configured_containers": (("unavailable" if containers_failed else "read") if configured_containers else "not_configured") if local_requested else "not_requested",
             "live_remote": ("read" if live_attempted else "no_target") if query.live_remote and (not query.source or query.source == "remote_runtime") else "not_requested",
         },
         "counts": {state: sum(1 for item in page_items if item["state"] == state)

@@ -309,7 +309,7 @@ watch(()=>props.projectId,()=>{
       <div v-if="discovery.target_notices.length" class="environment-note" role="note">
        <p v-for="notice in discovery.target_notices" :key="notice.template_id">{{ notice.name }} · 尚未适配转换执行；未进行真实探测或转换。</p>
       </div>
-      <p v-if="discovery.scope" class="environment-note" role="status">读取范围：资源快照{{ discoveryScopeLabel(discovery.scope.resources_snapshot) }} · Agent注册表{{ discoveryScopeLabel(discovery.scope.agent_registry) }} · 当前宿主{{ discoveryScopeLabel(discovery.scope.local_runtime) }} · 授权解释器清单{{ discoveryScopeLabel(discovery.scope.configured_python) }} · 远程元数据{{ discoveryScopeLabel(discovery.scope.live_remote) }}</p>
+      <p v-if="discovery.scope" class="environment-note" role="status">读取范围：资源快照{{ discoveryScopeLabel(discovery.scope.resources_snapshot) }} · Agent注册表{{ discoveryScopeLabel(discovery.scope.agent_registry) }} · 当前宿主{{ discoveryScopeLabel(discovery.scope.local_runtime) }} · 授权解释器清单{{ discoveryScopeLabel(discovery.scope.configured_python) }} · 容器清单{{ discoveryScopeLabel(discovery.scope.configured_containers) }} · 远程元数据{{ discoveryScopeLabel(discovery.scope.live_remote) }}</p>
       <p v-if="discovery.page" role="status">当前页显示 {{ discovery.page.returned }} 条（偏移 {{ discovery.page.offset }}，每页 {{ discovery.page.limit }}）</p>
       <div class="environment-discovery-query">
        <el-button :disabled="!discoveryFresh||discovery.page.offset===0" @click="changeDiscoveryPage(discovery.page.offset-discovery.page.limit)">上一页</el-button>
