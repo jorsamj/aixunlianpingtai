@@ -110,6 +110,19 @@ test('legacy read environment action is read-only, keeps partial results and res
  await ctx.readConversionDiscovery();
  assert.equal(request.options.body,'{"mode":"local","kind":"rockchip","sdk_version":"2.3.2","chip":"rk3588","precision":"fp16"}');
  const validResponse=await originalApi('/unused',{body:'{"mode":"local","kind":"rockchip","sdk_version":"2.3.2","chip":"rk3588","precision":"fp16"}'});
+ const manyItems=Array.from({length:100},(_,i)=>({...validResponse.items[0],candidate_id:'many-'+i}));
+ const manyResponse={...validResponse,matched:101,total:101,items:manyItems,counts:{...validResponse.counts,available:100},
+  page:{limit:100,offset:0,returned:100,has_more:true}};
+ ctx.api=async()=>manyResponse;await ctx.readConversionDiscovery();
+ assert.match(out.html,/当前页显示 100 条/);assert.match(out.html,/下一页/);assert.doesNotMatch(out.html,/上一页/);
+ ctx._conversionDiscoveryOffset=100;
+ ctx.api=async(url,options)=>{request={url,options};const q=JSON.parse(options.body);return {...validResponse,matched:101,total:101,
+  items:[{...validResponse.items[0],candidate_id:'last-page'}],counts:{...validResponse.counts,available:1},
+  page:{limit:100,offset:100,returned:1,has_more:false},query:{...validResponse.query,offset:q.offset??0}}};
+ await ctx.readConversionDiscovery();
+ assert.equal(JSON.parse(request.options.body).offset,100);
+ assert.match(out.html,/当前页显示 1 条/);assert.match(out.html,/上一页/);assert.doesNotMatch(out.html,/下一页/);
+ ctx._conversionDiscoveryOffset=0;ctx.api=originalApi;
  ctx.api=async()=>({...validResponse,project_id:'another-project'});
  await ctx.readConversionDiscovery();
  assert.match(out.html,/只读发现响应身份或计数无效/);assert.doesNotMatch(out.html,/编辑已登记资源/);

@@ -2168,6 +2168,7 @@ window.installUsability417=function(){
     const token=(window._conversionDiscoveryReadToken=Number(window._conversionDiscoveryReadToken||0)+1);
     const query={},mode=document.getElementById('deployDiscoveryMode')?.value||'',kind=document.getElementById('deployDiscoveryKind')?.value||'',sdk=document.getElementById('deployDiscoverySdkVersion')?.value.trim()||'',chip=document.getElementById('deployDiscoveryChip')?.value.trim()||'',precision=document.getElementById('deployDiscoveryPrecision')?.value||'';
     if(mode)query.mode=mode;if(kind)query.kind=kind;if(sdk)query.sdk_version=sdk;if(chip)query.chip=chip;if(precision)query.precision=precision;if(mode!=='local'&&mode!=='agent'&&document.getElementById('deployDiscoveryLive')?.checked)query.live_remote=true;
+    const offset=Number(window._conversionDiscoveryOffset||0);if(Number.isSafeInteger(offset)&&offset>0)query.offset=offset;
     const queryBody=JSON.stringify(query);
     button.disabled=true;button.setAttribute('aria-busy','true');button.textContent='读取中…';out.setAttribute('aria-busy','true');out.innerHTML='<p role="status">正在只读读取环境候选…</p>';
     try{
@@ -2180,12 +2181,14 @@ window.installUsability417=function(){
       if(!valid)throw new Error('只读发现响应身份或计数无效');
       const labels={available:'有可用证据',checking:'检测中',not_checked:'待检测/未上报',expired:'证据已过期',unavailable:'不可用'};
       const rows=r.items.map(item=>`<li data-candidate-id="${esc(item.candidate_id)}"><b>${esc(item.display_name)}</b> · ${esc(item.mode)} · ${esc(item.kind)} · ${esc(labels[item.state]||'待核验')} · SDK ${esc(item.sdk_version||'未上报')}<br><small>目标 ${esc((item.targets||[]).join(' / ')||'未上报')} · 芯片/精度 ${esc((item.chip_capabilities||[]).map(x=>`${x.chip}(${(x.precisions||[]).join('/')})`).join('；')||'未上报')} · 来源 ${esc(item.evidence_source||'未上报')} · 时间 ${esc(item.observed_at||'未记录')}</small>${item.reason?`<br><small>原因：${esc(item.reason)}</small>`:''}${item.selectable&&item.resource_id&&/^[A-Za-z0-9_-]+$/.test(String(item.resource_id))?` <button class="btn mini" onclick="editDeployResource('${item.resource_id}')">编辑已登记资源</button>`:''}</li>`).join('');
-      out.innerHTML=`<p role="status">只读发现匹配 ${Number(r.matched)||0} / 共 ${Number(r.total)||0} 个环境候选</p>${r.failures?.length?`<div class="alert soft">有 ${r.failures.length} 项读取不完整；其余候选保留，未自动重试。</div>`:''}${rows?`<ul>${rows}</ul>`:'<div class="empty">当前没有匹配环境</div>'}<p class="subline">本次仅查询候选，未登记资源、未触发检测、未保存密钥。</p>`;
+      const paging=`<p role="status">当前页显示 ${r.page.returned} 条（偏移 ${r.page.offset}，每页 ${r.page.limit}）</p><div>${r.page.offset>0?`<button class="btn mini" onclick="window._conversionDiscoveryOffset=${Math.max(0,r.page.offset-r.page.limit)};readConversionDiscovery()">上一页</button>`:''}${r.page.has_more?`<button class="btn mini" onclick="window._conversionDiscoveryOffset=${r.page.offset+r.page.returned};readConversionDiscovery()">下一页</button>`:''}</div>`;
+      out.innerHTML=`<p role="status">只读发现匹配 ${Number(r.matched)||0} / 共 ${Number(r.total)||0} 个环境候选</p>${paging}${r.failures?.length?`<div class="alert soft">有 ${r.failures.length} 项读取不完整；其余候选保留，未自动重试。</div>`:''}${rows?`<ul>${rows}</ul>`:'<div class="empty">当前没有匹配环境</div>'}<p class="subline">本次仅查询候选，未登记资源、未触发检测、未保存密钥。</p>`;
     }catch(e){if(token===window._conversionDiscoveryReadToken)out.innerHTML=`<div class="alert err">读取环境信息失败：${esc(e?.message||e)}。未保存资源或触发检测，可稍后重试。</div>`}
     finally{if(token===window._conversionDiscoveryReadToken){button.disabled=false;button.setAttribute('aria-busy','false');button.textContent='读取环境信息';out.setAttribute('aria-busy','false')}}
   };
   window.clearConversionDiscoveryResult=()=>{
     window._conversionDiscoveryReadToken=Number(window._conversionDiscoveryReadToken||0)+1;
+    window._conversionDiscoveryOffset=0;
     const button=document.querySelector('[data-read-conversion-discovery]'),out=document.getElementById('deployConversionDiscovery');
     const mode=document.getElementById('deployDiscoveryMode')?.value||'',live=document.getElementById('deployDiscoveryLive');
     if(live){if(mode==='local'||mode==='agent'){live.checked=false;live.disabled=true}else live.disabled=false}
