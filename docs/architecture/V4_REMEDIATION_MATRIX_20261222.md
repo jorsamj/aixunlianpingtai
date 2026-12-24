@@ -45,6 +45,7 @@
 - **live远程元数据完整性（`50cf3897e`）— LOCALLY_VERIFIED**：environment缺executable/version/machine拒绝为空身份候选并局部failure；11 passed0.66s。
 - **live远端包元数据白名单（`1bd424819`）— LOCALLY_VERIFIED**：packages只取4已知包非空字符串截80，未知键/嵌套丢弃；11 passed0.85s。
 - **环境引用脱路径（`516761eaf`）— LOCALLY_VERIFIED**：environment_id改稳定不可逆hash前缀，仍可筛选但响应不含interpreter/root路径；11 passed0.80s。未真实权限。
+- **远程发现HTTP路由鉴权（`0ee590186`）— LOCALLY_VERIFIED**：TestClient缺header401/正确key200、空能力待检测、不触detect_tools、无secret；3 passed0.27s。未生产改动。
 
 ## 2026-12-24 接续批次（基于 127ce6369，42.24.614）
 
