@@ -10,11 +10,12 @@ test('conversion environment reads unified candidates without save/detect side e
  await page.route('**/api/**',async route=>{
   const request=route.request(),path=new URL(request.url()).pathname;
   if(request.method()!=='GET'&&!path.includes('/conversion-environment/discover'))writes.push(request.method()+' '+path);
-  if(path.startsWith('/api/v66/projects/p/conversion-environment/discover')){
+  if(path.startsWith('/api/v66/projects/')&&path.endsWith('/conversion-environment/discover')){
+   const projectId=path.split('/')[4];
    query=request.postDataJSON();
    if(query.chip==='race')await new Promise(resolve=>setTimeout(resolve,500));
    if(failNext){failNext=false;return route.fulfill({status:503,json:{detail:'isolated discovery unavailable'}})}
-   const payload:any={ok:true,project_id:'p',read_only:true,observed_at:'2026-12-24T05:00:00Z',total:3,matched:3,
+   const payload:any={ok:true,project_id:projectId,read_only:true,observed_at:'2026-12-24T05:00:00Z',total:3,matched:3,
     query:{mode:query.mode??null,kind:query.kind??'',chip:query.chip??'',precision:query.precision??'',resource_id:query.resource_id??'',node_id:query.node_id??'',environment_id:query.environment_id??'',live_remote:query.live_remote??false},
     counts:{available:2,checking:0,not_checked:0,expired:0,unavailable:1},failures:[{source:'resources',resource_id:'broken',code:'resource_candidate_invalid',message:'快照记录无效'}],
     items:[
@@ -30,7 +31,7 @@ test('conversion environment reads unified candidates without save/detect side e
    return route.fulfill({json:payload});
   }
   if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
-  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'},{id:'q',name:'项目 Q'}]});
   if(path==='/api/v39/deploy/resources')return route.fulfill({json:{ok:true,items:[{id:'local-rk',name:'本机RKNN',kind:'rockchip',mode:'local',status:'ready',targets:['rockchip'],supported_chips:['rk3588'],supported_precisions:['fp16','int8'],detection:{state:'available'}}]}});
   return route.fulfill({json:{ok:true,items:[]}});
  });
@@ -108,5 +109,13 @@ test('conversion environment reads unified candidates without save/detect side e
   await expect(panel.getByRole('alert')).toContainText('转换环境发现响应身份或格式无效');
   await expect(panel.locator('[data-candidate-id]')).toHaveCount(0);
  }
+ await panel.getByRole('textbox',{name:'按目标芯片反查',exact:true}).fill('rk3588');
+ await panel.getByRole('button',{name:'读取环境信息',exact:true}).click();
+ await expect(panel.locator('[data-candidate-id]')).toHaveCount(3);
+ await page.goto('/app/#/projects/q/conversion-environment');
+ await expect(panel).toBeVisible();
+ await expect(panel.locator('[data-candidate-id]')).toHaveCount(0);
+ await expect(panel).not.toContainText('只读发现匹配 3 / 共 3');
+ await expect(panel.getByRole('button',{name:'编辑已登记资源',exact:true})).toHaveCount(0);
  expect(writes).toEqual([]);
 });

@@ -212,6 +212,13 @@ watch(resources,()=>{
  discovery.value=null;
  discoverySignature.value='';
 });
+watch(()=>props.projectId,()=>{
+ reads.cancel('discovery');
+ discovery.value=null;
+ discoverySignature.value='';
+ actionError.value='';
+ if(!saving.value){editing.value=false;selected.value=null}
+});
 </script>
 
 <template>
