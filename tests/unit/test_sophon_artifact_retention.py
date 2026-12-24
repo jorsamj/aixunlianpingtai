@@ -226,3 +226,14 @@ def test_sophon_retention_proof_requires_exact_version_hashes_and_support_flag()
             changed["artifact_retention"][mutation] = "0" * 64
         assert sophon_artifact_retention_verified(changed) is False
     assert sophon_artifact_retention_verified({"version": "v1.30.2"}) is False
+
+
+def test_tpu_reference_missing_is_not_promoted_to_a_resumable_bmodel_checkpoint():
+    from platform_core.deployment.sophon_checkpoint import BMODEL_RESUMABLE
+
+    assert BMODEL_RESUMABLE == frozenset({
+        "SIMULATION_TIMEOUT", "PASSED_SYNTHETIC_SOURCE_COMPARISON",
+        "AWAITING_REAL_IMAGE_VALIDATION",
+    })
+    assert "TPU_REFERENCE_MISSING" not in BMODEL_RESUMABLE
+    assert "UNKNOWN" not in BMODEL_RESUMABLE
