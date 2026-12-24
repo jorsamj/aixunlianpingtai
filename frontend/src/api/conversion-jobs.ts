@@ -169,20 +169,81 @@ export function canRecoverSophon(job: ConversionJobDetail | null, projectId: str
     Array.isArray(job.sophon_resume) && job.sophon_resume.includes(sophonCheckpoint(mode));
 }
 
-/** Only an explicit non-accepted mutation response can release a recovery intent. */
-export function isDefinitiveSophonRefusal(error: unknown) {
-  const value = (error && typeof error === 'object' ? error : {}) as {httpStatus?: unknown; outcome?: unknown};
-  return typeof value.httpStatus === 'number' && [400, 409, 413, 422].includes(value.httpStatus) &&
-    value.outcome !== 'UNKNOWN';
+export type SophonRefusalKind = 'not_accepted' | 'in_progress' | 'conflict' | 'unknown';
+
+/**
+ * Classify only the structured refusal signals returned by the existing
+ * conversion API. A generic 409 or a network error never proves "not
+ * accepted"; the caller must retain the original request identity.
+ */
+export function classifySophonRefusal(error: unknown): SophonRefusalKind {
+  const value = (error && typeof error === 'object' ? error : {}) as {
+    httpStatus?: unknown; outcome?: unknown; code?: unknown;
+  };
+  const status = value.httpStatus;
+  if (typeof status !== 'number' || ![400, 409, 413, 422].includes(status) ||
+      value.outcome === 'UNKNOWN' || value.outcome === 'PENDING') return 'unknown';
+  const code = typeof value.code === 'string' ? value.code.trim() : '';
+  if (status === 409 && code === 'CONVERSION_CREATE_IN_PROGRESS') return 'in_progress';
+  if (status === 400 || status === 413 || status === 422) return 'not_accepted';
+  if (status === 409) {
+    // The current backend wraps ordinary HTTPException(409) as CONFLICT. It
+    // can mean either an explicit checkpoint refusal or an unclear existing
+    // creation record, so only an authoritative read-back may resolve it.
+    if (code === 'CONFLICT' || code === 'HTTP_409') return 'conflict';
+    // Legacy plain-detail responses had no structured code and are retained
+    // as the explicit refusal contract used by older servers/fixtures.
+    if (!code) return 'not_accepted';
+  }
+  return 'unknown';
 }
 
-function verifySophonReceipt(job: ConversionJobDetail | undefined, projectId: string, intent: SophonRecoveryIntent) {
-  if (!job?.id || job.id === intent.jobId || !job.task_id || job.project_id !== projectId ||
+/** Only an explicit non-accepted mutation response can release a recovery intent. */
+export function isDefinitiveSophonRefusal(error: unknown) {
+  return classifySophonRefusal(error) === 'not_accepted';
+}
+
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value as Record<string, unknown>).sort().map(key =>
+      `${JSON.stringify(key)}:${stableJson((value as Record<string, unknown>)[key])}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
+/** Exact request parameters the server must echo for this recovery intent. */
+export function sophonRecoveryParameters(
+  source: ConversionJobDetail,
+  intent: Pick<SophonRecoveryIntent, 'mode' | 'jobId' | 'sampleDigests'>,
+): Record<string, unknown> {
+  if (!source.requested_params || typeof source.requested_params !== 'object' ||
+      Array.isArray(source.requested_params)) throw new Error('原任务缺少可核验的请求参数');
+  const params: Record<string, unknown> = {...source.requested_params};
+  delete params.sophon_resume_bmodel_from;
+  delete params.sophon_resume_onnx_from;
+  delete params.sophon_diagnostic_sha256;
+  if (intent.mode === 'diagnostic') {
+    params.sophon_resume_bmodel_from = intent.jobId;
+    params.sophon_diagnostic_sha256 = [...intent.sampleDigests];
+  } else {
+    params[sophonReference(intent.mode)] = intent.jobId;
+  }
+  return params;
+}
+
+function verifySophonReceipt(
+  job: ConversionJobDetail | undefined, projectId: string, intent: SophonRecoveryIntent,
+  expectedParameters?: Record<string, unknown>,
+) {
+  if (!job?.id || job.id === intent.jobId || typeof job.task_id !== 'string' || !job.task_id.trim() ||
+      job.project_id !== projectId ||
       job.request_id !== intent.requestId || job.target !== 'sophon' || job.source_id !== intent.sourceId ||
       job.resource_id !== intent.resourceId || job.source_trace?.sha256 !== intent.sourceSha256 ||
       job.requested_params?.[sophonReference(intent.mode)] !== intent.jobId ||
       job.requested_params?.[sophonReference(intent.mode === 'onnx' ? 'bmodel' : 'onnx')] != null ||
-      JSON.stringify(job.requested_params?.sophon_diagnostic_sha256 ?? []) !== JSON.stringify(intent.sampleDigests))
+      JSON.stringify(job.requested_params?.sophon_diagnostic_sha256 ?? []) !== JSON.stringify(intent.sampleDigests) ||
+      (expectedParameters && stableJson(job.requested_params) !== stableJson(expectedParameters)))
     throw new Error('Sophon 转换回执与原请求身份不一致');
   return job;
 }
@@ -190,6 +251,7 @@ function verifySophonReceipt(job: ConversionJobDetail | undefined, projectId: st
 export async function submitSophonRecovery(
   projectId: string, source: ConversionJobDetail, intent: SophonRecoveryIntent, files: File[], signal: AbortSignal,
 ) {
+  const expectedParameters = sophonRecoveryParameters(source, intent);
   if (intent.mode === 'diagnostic') {
     const body = new FormData();
     body.set('request_id', intent.requestId);
@@ -198,26 +260,26 @@ export async function submitSophonRecovery(
     const value = await request<{ok?: boolean; job?: ConversionJobDetail}>(
       numericRoot(projectId, intent.jobId), {method: 'POST', body, signal},
     );
-    return verifySophonReceipt(value?.ok === true ? value.job : undefined, projectId, intent);
+    return verifySophonReceipt(
+      value?.ok === true ? value.job : undefined, projectId, intent, expectedParameters);
   }
-  const params = {...source.requested_params};
-  delete params.sophon_resume_bmodel_from;
-  delete params.sophon_resume_onnx_from;
-  delete params.sophon_diagnostic_sha256;
-  params[sophonReference(intent.mode)] = intent.jobId;
   const job = await createConversionJob(projectId, {
     target: 'sophon', source_id: intent.sourceId, resource_id: intent.resourceId,
-    request_id: intent.requestId, params,
+    request_id: intent.requestId, params: expectedParameters,
   }, signal);
-  return verifySophonReceipt(job, projectId, intent);
+  return verifySophonReceipt(job, projectId, intent, expectedParameters);
 }
 
-export async function findSophonRecovery(projectId: string, intent: SophonRecoveryIntent, signal: AbortSignal) {
+export async function findSophonRecovery(
+  projectId: string, intent: SophonRecoveryIntent, signal: AbortSignal, source?: ConversionJobDetail | null,
+) {
+  if (!source) throw new Error('原任务尚未加载，暂时不能核验受理回执');
+  const expectedParameters = sophonRecoveryParameters(source, intent);
   const value = await findConversionByRequest(projectId, intent.requestId, signal);
   if (typeof value.pending !== 'boolean' || (value.found && value.pending))
     throw new Error('Sophon 请求核验响应格式无效');
   return value.found
-    ? {job: verifySophonReceipt(value.job, projectId, intent), pending: false}
+    ? {job: verifySophonReceipt(value.job, projectId, intent, expectedParameters), pending: false}
     : {job: null, pending: value.pending};
 }
 

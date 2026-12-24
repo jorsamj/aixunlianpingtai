@@ -7,7 +7,7 @@ import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
 import ConversionHardwareValidation from '../components/ConversionHardwareValidation.vue';
 import {browseError} from '../api/model-browse';
 import {digestHex,sha256Bytes} from '../api/file-digest';
-import {canRecoverSophon,createNumericValidation,findNumericValidation,findSophonRecovery,isDefinitiveSophonRefusal,loadConversionJob,loadConversionLog,loadConversionNumericHistory,loadNumericValidation,newConversionRequestId,resolveNumericVerificationId,stopConversionJob,submitSophonRecovery} from '../api/conversion-jobs';
+import {canRecoverSophon,classifySophonRefusal,createNumericValidation,findNumericValidation,findSophonRecovery,loadConversionJob,loadConversionLog,loadConversionNumericHistory,loadNumericValidation,newConversionRequestId,resolveNumericVerificationId,stopConversionJob,submitSophonRecovery} from '../api/conversion-jobs';
 import type {ConversionJobDetail,ConversionJobOutput,ConversionNumericHistoryEntry,SophonRecoveryIntent,SophonRecoveryMode} from '../types/conversion-job';
 const props=defineProps<{projectId:string;jobId:string}>();
 const projectId=props.projectId,jobId=props.jobId,route=useRoute(),router=useRouter();
@@ -209,10 +209,13 @@ async function sophonBinding(source:ConversionJobDetail){
     source.resource_id,source.requested_params];
   return digestHex(await sha256Bytes(new TextEncoder().encode(JSON.stringify(fields)).buffer));
 }
-function acceptSophonReceipt(value:ConversionJobDetail){
+function acceptSophonReceipt(value:ConversionJobDetail,intent:SophonRecoveryIntent){
+  if(sophonIntent.value?.requestId!==intent.requestId||value.request_id!==intent.requestId)
+    throw new Error('Sophon 回执与当前原请求不一致');
   sophonReceipt.value=value;
   sophonMissing.value=false;
   sophonStatus.value='已受理新转换任务';
+  sophonError.value='';
 }
 async function checkSophonIntent(){
   const intent=sophonIntent.value;
@@ -223,9 +226,10 @@ async function checkSophonIntent(){
   if(!sophonReceipt.value)sophonStatus.value='';
   try{
     await verifySophonActor();
-    const outcome=await findSophonRecovery(projectId,intent,controller.signal);
-    if(!alive)return;
-    if(outcome.job)acceptSophonReceipt(outcome.job);
+    const outcome=await findSophonRecovery(projectId,intent,controller.signal,job.value);
+    await verifySophonActor();
+    if(!alive||sophonIntent.value?.requestId!==intent.requestId)return;
+    if(outcome.job)acceptSophonReceipt(outcome.job,intent);
     else if(sophonReceipt.value)throw new Error('此次核对未返回已保存的回执，请从新任务详情复核。');
     else{
       sophonMissing.value=!outcome.pending;
@@ -242,6 +246,8 @@ async function confirmSophon(){
   sophonDialogError.value='';
   sophonError.value='';
   let sent=false;
+  let submitted:SophonRecoveryIntent|null=null;
+  let sourceAtSubmit:ConversionJobDetail|null=null;
   try{
     await verifySophonActor();
     const digests=await sampleDigests(files);
@@ -264,14 +270,53 @@ async function confirmSophon(){
     sophonStatus.value='';
     sophonReceipt.value=null;
     closeSophon();
+    submitted=intent;
+    sourceAtSubmit=latest;
     sent=true;
     const value=await submitSophonRecovery(projectId,latest,intent,files,controller.signal);
-    if(alive)acceptSophonReceipt(value);
+    await verifySophonActor();
+    if(!alive||sophonIntent.value?.requestId!==intent.requestId)return;
+    acceptSophonReceipt(value,intent);
   }catch(error){
     if(!alive)return;
-    if(sent&&isDefinitiveSophonRefusal(error))releaseRefusedSophon(error);
-    else if(sent)sophonError.value=browseError(error);
-    else sophonDialogError.value=browseError(error);
+    if(!sent){sophonDialogError.value=browseError(error);return;}
+    if(!submitted||sophonIntent.value?.requestId!==submitted.requestId)return;
+    const refusal=classifySophonRefusal(error);
+    if(refusal==='not_accepted'){releaseRefusedSophon(error);return;}
+    if(refusal==='in_progress'){
+      sophonReceipt.value=null;
+      sophonMissing.value=false;
+      sophonStatus.value='服务端正在创建相同的原请求；保留原请求编号，请核对原请求回执。';
+      sophonError.value=browseError(error);
+      return;
+    }
+    if(refusal==='conflict'&&sourceAtSubmit){
+      sophonReceipt.value=null;
+      sophonMissing.value=false;
+      sophonError.value='';
+      sophonStatus.value='服务端返回请求冲突；正在仅按原请求编号核验受理状态。';
+      try{
+        await verifySophonActor();
+        const outcome=await findSophonRecovery(projectId,submitted,controller.signal,sourceAtSubmit);
+        await verifySophonActor();
+        if(!alive||sophonIntent.value?.requestId!==submitted.requestId)return;
+        if(outcome.job){acceptSophonReceipt(outcome.job,submitted);return;}
+        if(outcome.pending){
+          sophonStatus.value='服务端正在处理原请求，保留原请求编号待后续核验。';
+          return;
+        }
+        releaseRefusedSophon(error);
+        return;
+      }catch(authorityError){
+        if(!alive||sophonIntent.value?.requestId!==submitted.requestId)return;
+        sophonStatus.value='请求冲突后无法确认原请求状态，保留原请求编号，请继续核对原请求。';
+        sophonError.value=browseError(authorityError);
+        return;
+      }
+    }
+    sophonReceipt.value=null;
+    sophonMissing.value=false;
+    sophonError.value=browseError(error);
   }finally{if(alive)sophonBusy.value=false}
 }
 function clearAcceptedSophon(){

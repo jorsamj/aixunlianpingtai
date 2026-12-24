@@ -35,6 +35,7 @@ for (const stage of ['onnx', 'bmodel', 'diagnostic'] as const) {
     const newJob = () => ({
       ...source, id: 'bm1688-new', request_id: requestId, task_id: 'new-task', status: 'queued',
       requested_params: {
+        chip: 'bm1688', precision: 'fp16',
         [marker]: jobId,
         ...(isDiagnostic ? {sophon_diagnostic_sha256: digests} : {}),
       },
@@ -268,3 +269,191 @@ test('S6 unknown, pending, unregistered and identity-conflict reads retain one o
   expect(writes).toBe(1);
   expect(reads).toBe(4);
 });
+
+test('S6 409 CONVERSION_CREATE_IN_PROGRESS keeps the original request id and only reads it back', async ({page}, testInfo) => {
+  await page.setViewportSize({width: 1440, height: 900});
+  await page.route('**/app/**', route => {
+    const name = new URL(route.request().url()).pathname.slice('/app/'.length) || 'index.html';
+    return route.fulfill({path: resolve('../static/vue-app', name), contentType: name.endsWith('.js') ? 'text/javascript' : name.endsWith('.css') ? 'text/css' : 'text/html'});
+  });
+  let requestId = '', writes = 0, reads = 0;
+  const acceptedJob = () => ({
+    ...source, id: 'bm1688-in-progress-new', request_id: requestId, task_id: 'in-progress-task', status: 'queued',
+    requested_params: {chip: 'bm1688', precision: 'fp16', sophon_resume_bmodel_from: jobId},
+  });
+  await page.route('**/api/**', async route => {
+    const request = route.request(), path = new URL(request.url()).pathname;
+    if (path === '/api/auth/session') return route.fulfill({json: {authenticated: true, user: {username: '隔离用户'}}});
+    if (path === '/api/projects') return route.fulfill({json: [{id: 'p', name: '项目 P'}]});
+    if (path === `${jobs}/${jobId}`) return route.fulfill({json: source});
+    if (path === `${jobs}/${jobId}/log`) return route.fulfill({body: 'OFFICIAL FAIL'});
+    if (request.method() === 'POST') {
+      const body = request.postDataJSON();
+      requestId = body.request_id;
+      writes++;
+      return route.fulfill({status: 409, json: {
+        ok: false, code: 'CONVERSION_CREATE_IN_PROGRESS', message: '相同转换请求正在创建，请按请求 ID 查询结果',
+        detail: requestId, solution: '请保留原请求 ID，不要换一个 ID 重复提交。',
+      }});
+    }
+    if (path === `${jobs}/by-request/${requestId}`) {
+      reads++;
+      return route.fulfill({json: {ok: true, found: true, pending: false, job: acceptedJob()}});
+    }
+    return route.fulfill({status: 404, json: {detail: `unexpected ${path}`}});
+  });
+  await page.goto(`/app/#/projects/p/conversions/${jobId}`);
+  await page.getByRole('tab', {name: '执行日志', exact: true}).click();
+  const card = page.getByRole('region', {name: 'Sophon 检查点与诊断'});
+  await card.getByRole('button', {name: '从 BModel 续跑'}).click();
+  await page.getByRole('dialog', {name: '确认 Sophon 转换请求'}).getByRole('button', {name: '确认提交'}).click();
+  await expect(card.getByText('CONVERSION_CREATE_IN_PROGRESS').or(card.getByText(/正在创建相同/))).toBeVisible();
+  await expect(card.locator('code')).toHaveText(requestId);
+  await expect(card.getByRole('button', {name: '核对原请求'})).toBeVisible();
+  await expect(card.getByRole('button', {name: '从 ONNX 续跑'})).toHaveCount(0);
+  await expect(page.getByText('服务端明确未受理本次请求，已返回检查点操作')).toHaveCount(0);
+  await card.screenshot({path: testInfo.outputPath('sophon-409-in-progress.png')});
+  expect(writes).toBe(1);
+  expect(reads).toBe(0);
+  expect(await page.evaluate(() => Object.keys(sessionStorage).filter(key => key.startsWith('sophon-recovery:')))).toHaveLength(1);
+  await page.reload();
+  await page.getByRole('tab', {name: '执行日志', exact: true}).click();
+  await expect(card.locator('code')).toHaveText(requestId);
+  await expect(card.getByRole('button', {name: '从 ONNX 续跑'})).toHaveCount(0);
+  await card.getByRole('button', {name: '核对原请求'}).click();
+  await expect(card.getByRole('link', {name: '查看新任务 bm1688-in-progress-new'})).toBeVisible();
+  await expect(card.locator('code')).toHaveText(requestId);
+  expect(writes).toBe(1);
+  expect(reads).toBe(1);
+});
+
+test('S6 structured conflict stays unresolved while the original request is pending', async ({page}, testInfo) => {
+  await page.setViewportSize({width: 1440, height: 900});
+  await page.route('**/app/**', route => {
+    const name = new URL(route.request().url()).pathname.slice('/app/'.length) || 'index.html';
+    return route.fulfill({path: resolve('../static/vue-app', name), contentType: name.endsWith('.js') ? 'text/javascript' : name.endsWith('.css') ? 'text/css' : 'text/html'});
+  });
+  let requestId = '', writes = 0, reads = 0;
+  await page.route('**/api/**', async route => {
+    const request = route.request(), path = new URL(request.url()).pathname;
+    if (path === '/api/auth/session') return route.fulfill({json: {authenticated: true, user: {username: '隔离用户'}}});
+    if (path === '/api/projects') return route.fulfill({json: [{id: 'p', name: '项目 P'}]});
+    if (path === `${jobs}/${jobId}`) return route.fulfill({json: source});
+    if (path === `${jobs}/${jobId}/log`) return route.fulfill({body: 'OFFICIAL FAIL'});
+    if (request.method() === 'POST') {
+      const body = request.postDataJSON();
+      requestId = body.request_id;
+      writes++;
+      return route.fulfill({status: 409, json: {
+        ok: false, code: 'CONFLICT', message: '请求存在未确认的受理记录', detail: '必须按原请求 ID 核对', solution: '保留原请求 ID。',
+      }});
+    }
+    if (path === `${jobs}/by-request/${requestId}`) {
+      reads++;
+      return route.fulfill({json: {ok: true, found: false, pending: reads === 1}});
+    }
+    return route.fulfill({status: 404, json: {detail: `unexpected ${path}`}});
+  });
+  await page.goto(`/app/#/projects/p/conversions/${jobId}`);
+  await page.getByRole('tab', {name: '执行日志', exact: true}).click();
+  const card = page.getByRole('region', {name: 'Sophon 检查点与诊断'});
+  await card.getByRole('button', {name: '从 BModel 续跑'}).click();
+  await page.getByRole('dialog', {name: '确认 Sophon 转换请求'}).getByRole('button', {name: '确认提交'}).click();
+  await expect.poll(() => requestId).toMatch(/^conv_/);
+  await expect(card.locator('code')).toHaveText(requestId);
+  await expect(card.getByRole('button', {name: '核对原请求'})).toBeVisible();
+  await expect(card.getByRole('button', {name: '从 ONNX 续跑'})).toHaveCount(0);
+  await expect(page.getByText('服务端明确未受理本次请求，已返回检查点操作')).toHaveCount(0);
+  await card.screenshot({path: testInfo.outputPath('sophon-conflict-pending.png')});
+  expect(writes).toBe(1);
+  expect(reads).toBe(1);
+  await card.getByRole('button', {name: '核对原请求'}).click();
+  await expect(card.getByText(/核验未发现回执，原请求仍可能待处理或未落库/)).toBeVisible();
+  await expect(card.getByRole('button', {name: '重试同一请求'})).toBeVisible();
+  await expect(card.locator('code')).toHaveText(requestId);
+  expect(writes).toBe(1);
+  expect(reads).toBe(2);
+});
+
+test('S6 structured conflict releases only after the original request is authoritatively absent', async ({page}) => {
+  await page.setViewportSize({width: 1440, height: 900});
+  await page.route('**/app/**', route => {
+    const name = new URL(route.request().url()).pathname.slice('/app/'.length) || 'index.html';
+    return route.fulfill({path: resolve('../static/vue-app', name), contentType: name.endsWith('.js') ? 'text/javascript' : name.endsWith('.css') ? 'text/css' : 'text/html'});
+  });
+  let requestId = '', writes = 0, reads = 0;
+  await page.route('**/api/**', async route => {
+    const request = route.request(), path = new URL(request.url()).pathname;
+    if (path === '/api/auth/session') return route.fulfill({json: {authenticated: true, user: {username: '隔离用户'}}});
+    if (path === '/api/projects') return route.fulfill({json: [{id: 'p', name: '项目 P'}]});
+    if (path === `${jobs}/${jobId}`) return route.fulfill({json: source});
+    if (path === `${jobs}/${jobId}/log`) return route.fulfill({body: 'OFFICIAL FAIL'});
+    if (request.method() === 'POST') {
+      const body = request.postDataJSON();
+      requestId = body.request_id;
+      writes++;
+      return route.fulfill({status: 409, json: {
+        ok: false, code: 'CONFLICT', message: '服务端拒绝继续当前阶段', detail: '按原请求编号核对后再决定', solution: '请核对转换检查点。',
+      }});
+    }
+    if (path === `${jobs}/by-request/${requestId}`) {
+      reads++;
+      return route.fulfill({json: {ok: true, found: false, pending: false}});
+    }
+    return route.fulfill({status: 404, json: {detail: `unexpected ${path}`}});
+  });
+  await page.goto(`/app/#/projects/p/conversions/${jobId}`);
+  await page.getByRole('tab', {name: '执行日志', exact: true}).click();
+  const card = page.getByRole('region', {name: 'Sophon 检查点与诊断'});
+  await card.getByRole('button', {name: '从 BModel 续跑'}).click();
+  await page.getByRole('dialog', {name: '确认 Sophon 转换请求'}).getByRole('button', {name: '确认提交'}).click();
+  await expect(page.getByRole('alert').filter({hasText: '服务端明确未受理本次请求，已返回检查点操作'})).toBeVisible();
+  await expect(card.getByText('原请求编号')).toHaveCount(0);
+  await expect(card.getByRole('button', {name: '从 ONNX 续跑'})).toBeVisible();
+  expect(writes).toBe(1);
+  expect(reads).toBe(1);
+  expect(await page.evaluate(() => Object.keys(sessionStorage).filter(key => key.startsWith('sophon-recovery:')))).toEqual([]);
+});
+
+for (const corruption of ['parameters', 'task'] as const) {
+  test(`S6 accepted receipt must match complete ${corruption} identity before success`, async ({page}) => {
+    await page.setViewportSize({width: 1440, height: 900});
+    await page.route('**/app/**', route => {
+      const name = new URL(route.request().url()).pathname.slice('/app/'.length) || 'index.html';
+      return route.fulfill({path: resolve('../static/vue-app', name), contentType: name.endsWith('.js') ? 'text/javascript' : name.endsWith('.css') ? 'text/css' : 'text/html'});
+    });
+    let requestId = '', writes = 0;
+    await page.route('**/api/**', async route => {
+      const request = route.request(), path = new URL(request.url()).pathname;
+      if (path === '/api/auth/session') return route.fulfill({json: {authenticated: true, user: {username: '隔离用户'}}});
+      if (path === '/api/projects') return route.fulfill({json: [{id: 'p', name: '项目 P'}]});
+      if (path === `${jobs}/${jobId}`) return route.fulfill({json: source});
+      if (path === `${jobs}/${jobId}/log`) return route.fulfill({body: 'OFFICIAL FAIL'});
+      if (request.method() === 'POST') {
+        const body = request.postDataJSON();
+        requestId = body.request_id;
+        writes++;
+        const receipt = {
+          ...source, id: 'bm1688-corrupt-new', request_id: requestId, task_id: 'corrupt-task', status: 'queued',
+          requested_params: {chip: 'bm1688', precision: 'fp16', sophon_resume_bmodel_from: jobId},
+        };
+        if (corruption === 'parameters') receipt.requested_params.chip = 'bm1690';
+        else receipt.task_id = '';
+        return route.fulfill({json: {ok: true, job: receipt}});
+      }
+      return route.fulfill({status: 404, json: {detail: `unexpected ${path}`}});
+    });
+    await page.goto(`/app/#/projects/p/conversions/${jobId}`);
+    await page.getByRole('tab', {name: '执行日志', exact: true}).click();
+    const card = page.getByRole('region', {name: 'Sophon 检查点与诊断'});
+    await card.getByRole('button', {name: '从 BModel 续跑'}).click();
+    await page.getByRole('dialog', {name: '确认 Sophon 转换请求'}).getByRole('button', {name: '确认提交'}).click();
+    await expect(page.getByText(/原请求身份不一致/)).toBeVisible();
+    await expect.poll(() => requestId).toMatch(/^conv_/);
+    await expect(card.locator('code')).toHaveText(requestId);
+    await expect(card.getByRole('link', {name: /查看新任务/})).toHaveCount(0);
+    await expect(card.getByRole('button', {name: '核对原请求'})).toBeVisible();
+    expect(writes).toBe(1);
+    expect(await page.evaluate(() => Object.keys(sessionStorage).filter(key => key.startsWith('sophon-recovery:')))).toHaveLength(1);
+  });
+}
