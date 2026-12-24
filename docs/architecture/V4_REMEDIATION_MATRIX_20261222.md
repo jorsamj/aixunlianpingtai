@@ -4,6 +4,7 @@
 - 状态说明：`IMPLEMENTED` 仅代码落地；`LOCALLY_VERIFIED` 仅当前隔离定向用例；`VISUAL_NOT_VERIFIED` 尚无独立目视签审；`CI_PENDING/CI_PASS` 必须绑定最终完整 SHA；生产、现场、真实硬件均不作为本轮验证。
 - **2026-12-24 #20 AI审核候选互斥（`dce55def4`）— SQLite定向LOCALLY_VERIFIED**：正/负/unannotated/annotated/partial过滤均排除review flags，needs_review优先独立；四类对象API对账3 passed3.42s。Postgres filter源码同步但未实时DB验；默认入口与全站目视/完整分页未验，#20仍PARTIAL不整项关闭。
 - **2026-12-24 #31 服务节点卡片键盘选择首片（`cc12ef2df`,`7baec99f9`）— Chrome定向LOCALLY_VERIFIED**：卡片可focus，Enter/Space/空白点击仅选择既有操作节点并aria-current；内部summary Enter/点击仍展开详情且不误选；独立操作按钮仍需自身激活。native-service-nodes定向1 passed6.7s。完整Tab顺序/真实节点/独立视觉未验，#31仍PARTIAL不整项关闭。
+- **2026-12-24 第128轮后独立增量（`7b17329ee`,`685a0e545`,`81f2010b7`,`41274611b`,`e40fd27bc`,`a4ce2904e`,`345574f72`）— 本地定向LOCALLY_VERIFIED**：认证校验422脱敏、失败保存前无旧secret迁移、逐chip精度矩阵贯穿Agent/detect/resolve/Vue、Ascend显式精度交集、来源重试按失败对象归并（Vue+旧static VM）、observation-bound不透明candidate_id分别独立提交；P0/P1功能链结果见handoff顶部。最终组合：backend error_contract+discovery+portable+deploy_secrets+dynamic **107 passed**；Chrome create evidence+environment detection+discovery **5 passed**；旧static VM **4 passed**（旧版Chrome未实跑）。V4 #20–21及其余队列仍未整体关闭；强制持久化目标/精度绑定未审批，真实SDK/硬件/生产/CI未验。
 
 ## 2026-12-24 增量《转换环境全端能力发现与跨页面UIUX整改》批次1
 
