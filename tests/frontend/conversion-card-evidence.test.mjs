@@ -72,13 +72,13 @@ test('legacy read environment action is read-only, keeps partial results and res
  const ctx={window:null,esc:value=>String(value??''),pid:()=>'p',
   document:{querySelector:()=>button,getElementById:id=>id==='deployDiscoveryLive'?{checked:live}:id==='deployDiscoveryMode'?{value:mode}:id==='deployDiscoveryKind'?{value:kind}:id==='deployDiscoverySdkVersion'?{value:sdk}:id==='deployDiscoveryChip'?{value:chip}:id==='deployDiscoveryPrecision'?{value:precision}:out},api:async(url,options)=>{request={url,options};const q=JSON.parse(options?.body||'{}');return {
    query:{mode:q.mode??null,kind:q.kind??'',sdk_version:q.sdk_version??'',source:q.source??'',chip:q.chip??'',precision:q.precision??'',resource_id:q.resource_id??'',node_id:q.node_id??'',environment_id:q.environment_id??'',live_remote:q.live_remote??false,limit:q.limit??100,offset:q.offset??0},
-   ok:true,read_only:true,project_id:'p',scope:{resources_snapshot:'read',agent_registry:'read',local_runtime:'read',configured_python:'not_configured',configured_containers:'not_configured',live_remote:'not_requested'},matched:2,total:3,page:{limit:100,offset:0,returned:2,has_more:false},counts:{available:2,checking:0,not_checked:0,expired:0,unavailable:0},failures:[{code:'resource_candidate_invalid',message:'隔离损坏行'}],items:[{candidate_id:'ce_1',resource_id:'local-rk',selectable:true,display_name:'隔离候选',mode:'local',kind:'rockchip',state:'available',sdk_version:'2.3.2',targets:['rockchip'],chip_capabilities:[{chip:'rk3588',precisions:['fp16']}],evidence_source:'local_cached_observation',observed_at:'2026-12-24T00:00:00Z',reason:''},{candidate_id:'ce_2',resource_id:'other.resource',selectable:true,display_name:'非法身份候选',mode:'local',kind:'rockchip',state:'available',sdk_version:'2.3.2',targets:['rockchip'],chip_capabilities:[],evidence_source:'local_cached_observation',observed_at:'2026-12-24T00:00:00Z',reason:''}]};}};
+   ok:true,read_only:true,project_id:'p',scope:{resources_snapshot:'read',agent_registry:'read',local_runtime:'read',configured_python:'not_configured',configured_containers:'not_configured',live_remote:'not_requested'},matched:2,total:3,page:{limit:100,offset:0,returned:2,has_more:false},counts:{available:2,checking:0,not_checked:0,expired:0,unavailable:0},failures:[{source:'resources',resource_id:'broken',code:'resource_candidate_invalid',message:'隔离损坏行'},{source:'resources',resource_id:'still-bad',code:'resource_candidate_invalid',message:'另一个仍失败'}],items:[{candidate_id:'ce_1',resource_id:'local-rk',selectable:true,display_name:'隔离候选',mode:'local',kind:'rockchip',state:'available',sdk_version:'2.3.2',targets:['rockchip'],chip_capabilities:[{chip:'rk3588',precisions:['fp16']}],evidence_source:'local_cached_observation',observed_at:'2026-12-24T00:00:00Z',reason:''},{candidate_id:'ce_2',resource_id:'other.resource',selectable:true,display_name:'非法身份候选',mode:'local',kind:'rockchip',state:'available',sdk_version:'2.3.2',targets:['rockchip'],chip_capabilities:[],evidence_source:'local_cached_observation',observed_at:'2026-12-24T00:00:00Z',reason:''}]};}};
  ctx.window=ctx;vm.runInNewContext(source.slice(start,end),ctx);
  await ctx.readConversionDiscovery();
  assert.equal(request.url,'/api/v66/projects/p/conversion-environment/discover');
  assert.equal(request.options.method,'POST');assert.equal(request.options.body,'{}');
  assert.match(out.html,/只读发现匹配 2 \/ 共 3/);
- assert.match(out.html,/隔离候选/);assert.match(out.html,/有 1 项读取不完整/);
+ assert.match(out.html,/隔离候选/);assert.match(out.html,/有 2 项读取不完整/);
  assert.match(out.html,/瑞芯微 RKNN/);assert.match(out.html,/本机已登记检测/);
  assert.match(out.html,/title="编辑已登记资源：隔离候选"/);
  assert.deepEqual(Array.from(ctx._conversionDiscoveryVersions),['2.3.2']);
@@ -86,11 +86,31 @@ test('legacy read environment action is read-only, keeps partial results and res
  assert.match(out.html,/未登记资源.*未保存密钥/);
  assert.match(out.html,/单条资源配置无效/);assert.match(out.html,/下一步：检查该资源的类型、模式、身份字段或隔离损坏记录后再试/);
  assert.match(out.html,/title="resource_candidate_invalid"/);
+ assert.match(out.html,/data-discovery-retry="0"[^>]*>重试此来源/);
  assert.match(out.html,/读取范围：资源快照已读取.*授权解释器清单未配置授权清单.*容器清单未配置授权清单.*远程元数据本次未请求/);
  assert.match(out.html,/编辑已登记资源/);assert.match(out.html,/editDeployResource\('local-rk','ce_1'\)/);
  assert.equal((out.html.match(/editDeployResource\('/g)||[]).length,1);
  assert.doesNotMatch(out.html,/editDeployResource\('other/);
  assert.equal(button.disabled,false);assert.equal(button.attrs['aria-busy'],'false');assert.equal(out.attrs['aria-busy'],'false');
+ const discoveredSnapshot=ctx._conversionDiscoveryLastResult;
+ const preRetryApi=ctx.api;
+ ctx.api=async(url,options)=>{request={url,options};const q=JSON.parse(options.body);return {...discoveredSnapshot,matched:1,total:1,
+  items:[{...discoveredSnapshot.items[0],candidate_id:'ce_retry',sdk_version:'2.3.9'}],
+  failures:[{source:'resources',resource_id:'still-bad',code:'resource_candidate_invalid',message:'另一个仍失败'}],
+  counts:{...discoveredSnapshot.counts,available:1},page:{limit:100,offset:0,returned:1,has_more:false},query:{...discoveredSnapshot.query,source:'resources',resource_id:'broken'}};};
+ await ctx.retryConversionDiscoveryFailure(0);
+ assert.equal(JSON.parse(request.options.body).source,'resources');
+ assert.equal(JSON.parse(request.options.body).resource_id,'broken');
+ assert.equal(ctx._conversionDiscoveryLastResult.failures.length,1);
+ assert.equal(ctx._conversionDiscoveryLastResult.failures[0].resource_id,'still-bad');
+ assert.deepEqual(Array.from(ctx._conversionDiscoveryRecovered).map(item=>item.candidate_id),['ce_retry']);
+ assert.match(ctx._conversionDiscoveryRetryNotice,/来源重试成功，已展示恢复候选/);
+ assert.equal(ctx._conversionDiscoveryRetryBusy,false);assert.equal(button.disabled,false);
+ ctx.api=async()=>{throw new Error('隔离重试失败')};
+ await ctx.retryConversionDiscoveryFailure(0);
+ assert.match(ctx._conversionDiscoveryRetryNotice,/来源重试失败：隔离重试失败/);
+ assert.equal(ctx._conversionDiscoveryLastResult.failures[0].resource_id,'still-bad');
+ ctx.api=preRetryApi;
  assert.match(source,/id="deployDiscoveryLive"[^>]*type="checkbox"/);
  live=true;await ctx.readConversionDiscovery();
  assert.equal(request.options.body,'{"live_remote":true}');assert.equal(request.options.method,'POST');

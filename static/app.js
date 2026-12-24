@@ -2188,6 +2188,7 @@ window.installUsability417=function(){
       const scopeLabel=state=>({read:'已读取',not_requested:'本次未请求',unavailable:'读取失败',not_configured:'未配置授权清单',no_target:'已请求但无可读对象'}[state]||'待核验');
       const scope=r.scope?`<p class="subline" role="status">读取范围：资源快照${scopeLabel(r.scope.resources_snapshot)} · Agent注册表${scopeLabel(r.scope.agent_registry)} · 当前宿主${scopeLabel(r.scope.local_runtime)} · 授权解释器清单${scopeLabel(r.scope.configured_python)} · 容器清单${scopeLabel(r.scope.configured_containers)} · 远程元数据${scopeLabel(r.scope.live_remote)}</p>`:'';
       window._conversionDiscoveryLastResult=r;
+      window._conversionDiscoveryRecovered=[];
       if(window._conversionDiscoveryVersionsProject!==pid()){window._conversionDiscoveryVersions=[];window._conversionDiscoveryVersionsProject=pid();}
       window._conversionDiscoveryVersions=[...new Set([...(window._conversionDiscoveryVersions||[]),...r.items.map(item=>item.sdk_version).filter(Boolean)])];
       const versionList=document.getElementById('deployDiscoveryVersionOptions');
@@ -2196,7 +2197,7 @@ window.installUsability417=function(){
       const failureLabels={resource_snapshot_unreadable:'资源快照不可读',invalid_snapshot:'资源快照格式无效',resource_candidate_invalid:'单条资源配置无效',remote_runtime_unreachable:'远端只读元数据读取失败',remote_runtime_unreadable:'远端只读元数据读取失败',agent_registry_unreadable:'Agent 节点注册表不可读',node_report_invalid:'Agent 节点上报无效',invalid_node_report:'Agent 节点上报无效',host_runtime_unreadable:'当前宿主元数据读取失败',configured_python_metadata_unreadable:'授权解释器清单读取失败',configured_container_manifest_unreadable:'容器轻量清单读取失败'};
       const failureNext={resource_snapshot_unreadable:'检查快照文件权限与 JSON 格式后再试该来源。',invalid_snapshot:'检查快照是否为资源数组后再试该来源。',resource_candidate_invalid:'检查该资源的类型、模式、身份字段或隔离损坏记录后再试。',remote_runtime_unreachable:'检查远程服务、密钥授权和只读发现接口后再试。',remote_runtime_unreadable:'检查远程服务、密钥授权和只读发现接口后再试。',agent_registry_unreadable:'检查节点注册表访问状态后再试。',node_report_invalid:'检查该节点心跳上报格式后再试。',invalid_node_report:'检查该节点心跳上报格式后再试。',host_runtime_unreadable:'检查当前宿主运行环境后再试。',configured_python_metadata_unreadable:'检查授权解释器清单文件与权限后再试。',configured_container_manifest_unreadable:'检查容器轻量清单路径、JSON 和字段后再试。'};
       const sourceLabels={resources:'资源快照',resource_file:'资源文件',remote_runtime:'远程运行元数据',agent:'Agent节点',agent_registry:'Agent节点注册表',local_runtime:'当前宿主环境'};
-      const failureHtml=r.failures?.length?`<div class="alert soft"><p>有 ${r.failures.length} 项读取不完整；其余候选保留，未自动重试。</p><ul>${r.failures.map(f=>`<li>${esc(sourceLabels[f.source]||'未知来源')} · <span title="${esc(f.code||'')}">${esc(failureLabels[f.code]||'读取来源未完成')}</span> · ${esc(f.message||'未提供详情')}<br><small>下一步：${esc(failureNext[f.code]||'查看原始原因后修复该来源，再只重试此来源。')}（原始代码 ${esc(f.code||'未提供')}）</small></li>`).join('')}</ul></div>`:'';
+      const failureHtml=r.failures?.length?`<div class="alert soft" data-failure-list><p data-failure-summary>有 ${r.failures.length} 项读取不完整；其余候选保留，未自动重试。</p><ul>${r.failures.map((f,i)=>`<li data-failure-index="${i}">${esc(sourceLabels[f.source]||'未知来源')} · <span title="${esc(f.code||'')}">${esc(failureLabels[f.code]||'读取来源未完成')}</span> · ${esc(f.message||'未提供详情')}<br><small>下一步：${esc(failureNext[f.code]||'查看原始原因后修复该来源，再只重试此来源。')}（原始代码 ${esc(f.code||'未提供')}）</small> <button class="btn mini" type="button" data-discovery-retry="${i}" onclick="retryConversionDiscoveryFailure(${i})">重试此来源</button></li>`).join('')}</ul></div>`:'';
       const emptyText=r.items.length?'':r.matched>0?'当前页没有候选；请返回上一页或重新读取环境信息。'
         :(r.failures.length&&r.total===0?'本次读取未能取得环境候选，请查看失败来源原因后重试；不会自动检测或登记资源。'
         :(hasFilters&&r.total>0?'当前筛选下没有匹配环境；可清除筛选或调整条件后重新读取。'
@@ -2206,10 +2207,61 @@ window.installUsability417=function(){
     }catch(e){if(token===window._conversionDiscoveryReadToken)out.innerHTML=`<div class="alert err">读取环境信息失败：${esc(e?.message||e)}。未保存资源或触发检测，可稍后重试。</div>`}
     finally{if(token===window._conversionDiscoveryReadToken){button.disabled=false;button.setAttribute('aria-busy','false');button.textContent='读取环境信息';out.setAttribute('aria-busy','false')}}
   };
+  function conversionDiscoveryFailureMatches(original,candidate){
+    const source=x=>x.source||'resources',resource=x=>String(x.resource_id||''),node=x=>String(x.node_id||'');
+    return source(original)===source(candidate)&&(resource(original)?resource(candidate)===resource(original):!resource(candidate))&&(node(original)?node(candidate)===node(original):!node(candidate));
+  }
+  function recoveredDiscoveryRow(item){
+    const candidateId=String(item.candidate_id||'').replace(/[^A-Za-z0-9_-]/g,'');
+    const resourceId=String(item.resource_id||'');
+    const edit=item.selectable&&/^[A-Za-z0-9_-]+$/.test(resourceId)&&candidateId?` <button class="btn mini" type="button" onclick="editDeployResource('${resourceId}','${candidateId}')">编辑已登记资源</button>`:'';
+    const add=item.selectable&&!resourceId&&item.mode==='agent'&&candidateId?` <button class="btn mini" type="button" onclick="openRecoveredDiscoveryAgentDraft('${candidateId}')">基于此候选新增资源</button>`:'';
+    return `<li data-recovered-id="${esc(item.candidate_id)}"><b>${esc(item.display_name)}</b> · SDK ${esc(item.sdk_version||'未上报')}${edit}${add}</li>`;
+  }
+  window.retryConversionDiscoveryFailure=async index=>{
+    const result=window._conversionDiscoveryLastResult,out=document.getElementById('deployConversionDiscovery'),mainButton=document.querySelector('[data-read-conversion-discovery]');
+    const failure=result?.failures?.[index];
+    if(!failure||!out||!mainButton||window._conversionDiscoveryRetryBusy)return;
+    const token=window._conversionDiscoveryReadToken;
+    window._conversionDiscoveryRetryBusy=true;
+    const retryButtons=out.querySelectorAll?[...out.querySelectorAll('[data-discovery-retry]')]:[];
+    retryButtons.forEach(button=>button.disabled=true);mainButton.disabled=true;out.setAttribute('aria-busy','true');
+    const query={},mode=document.getElementById('deployDiscoveryMode')?.value||'',kind=document.getElementById('deployDiscoveryKind')?.value||'',sdk=document.getElementById('deployDiscoverySdkVersion')?.value.trim()||'',chip=document.getElementById('deployDiscoveryChip')?.value.trim()||'',precision=document.getElementById('deployDiscoveryPrecision')?.value||'';
+    if(mode)query.mode=mode;if(kind)query.kind=kind;if(sdk)query.sdk_version=sdk;if(chip)query.chip=chip;if(precision)query.precision=precision;if(mode!=='local'&&mode!=='agent'&&document.getElementById('deployDiscoveryLive')?.checked)query.live_remote=true;
+    query.source=failure.source||'resources';if(failure.resource_id)query.resource_id=failure.resource_id;if(failure.node_id)query.node_id=failure.node_id;
+    try{
+      const r=await api(`/api/v66/projects/${encodeURIComponent(pid())}/conversion-environment/discover`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(query)});
+      if(token!==window._conversionDiscoveryReadToken||window._conversionDiscoveryLastResult!==result)return;
+      const expected={mode:query.mode??null,kind:query.kind??'',sdk_version:query.sdk_version??'',source:query.source??'',chip:query.chip??'',precision:query.precision??'',resource_id:query.resource_id??'',node_id:query.node_id??'',environment_id:query.environment_id??'',live_remote:query.live_remote??false,limit:query.limit??100,offset:query.offset??0};
+      const valid=r&&r.ok===true&&r.read_only===true&&r.project_id===pid()&&r.query&&typeof r.query==='object'&&Object.keys(expected).every(key=>r.query[key]===expected[key])&&Array.isArray(r.items)&&Array.isArray(r.failures)&&r.items.length<=200&&r.items.every(item=>item&&typeof item.candidate_id==='string'&&item.candidate_id&&typeof item.display_name==='string');
+      if(!valid)throw new Error('只读发现响应身份或格式无效');
+      const replacement=r.failures.filter(item=>conversionDiscoveryFailureMatches(failure,item));
+      result.failures=result.failures.flatMap((item,i)=>i===index?replacement:[item]);
+      const recovered=window._conversionDiscoveryRecovered||(window._conversionDiscoveryRecovered=[]);
+      const known=new Set(recovered.map(item=>item.candidate_id)),newItems=r.items.filter(item=>!known.has(item.candidate_id));
+      recovered.push(...newItems);
+      window._conversionDiscoveryVersions=[...new Set([...(window._conversionDiscoveryVersions||[]),...r.items.map(item=>item.sdk_version).filter(Boolean)])];
+      const versionList=document.getElementById('deployDiscoveryVersionOptions');if(versionList&&versionList.tagName==='DATALIST')versionList.innerHTML=window._conversionDiscoveryVersions.map(value=>`<option value="${esc(value)}"></option>`).join('');
+      const oldRow=out.querySelector?.(`[data-failure-index="${index}"]`),list=out.querySelector?.('[data-failure-list]');
+      if(replacement.length===0)oldRow?.remove();else if(oldRow){oldRow.textContent=`来源重试仍失败 · ${replacement[0].message||'未提供详情'}`;oldRow.insertAdjacentHTML?.('beforeend',` <button class="btn mini" type="button" data-discovery-retry="${index}" onclick="retryConversionDiscoveryFailure(${index})">重试此来源</button>`);}
+      if(list){const summary=list.querySelector('[data-failure-summary]');if(summary)summary.textContent=`有 ${result.failures.length} 项读取不完整；其余候选保留，未自动重试。`;if(result.failures.length===0)list.remove();}
+      if(newItems.length){let section=out.querySelector?.('[data-recovered-list]');if(!section&&out.insertAdjacentHTML){out.insertAdjacentHTML('beforeend','<section aria-label="来源重试恢复的候选" data-recovered-list><p role="status" data-recovered-summary></p><ul></ul></section>');section=out.querySelector?.('[data-recovered-list]');}if(section){const summary=section.querySelector('[data-recovered-summary]');if(summary)summary.textContent=`来源重试恢复 ${recovered.length} 个候选（仅重试来源，不改变主列表计数）`;const ul=section.querySelector('ul');if(ul)ul.insertAdjacentHTML('beforeend',newItems.map(recoveredDiscoveryRow).join(''));}}
+      out.querySelector?.('[data-retry-notice]')?.remove();
+      if(out.insertAdjacentHTML){const message=r.items.length?'来源重试成功，已展示恢复候选；主列表计数保持不变。':(replacement.length?'来源重试仍失败。':'来源重试成功，此来源没有可展示候选。');out.insertAdjacentHTML('beforeend',`<p class="subline" role="status" data-retry-notice>${esc(message)}</p>`);}
+      else{window._conversionDiscoveryRetryNotice=r.items.length?'来源重试成功，已展示恢复候选；主列表计数保持不变。':(replacement.length?'来源重试仍失败。':'来源重试成功，此来源没有可展示候选。');}
+    }catch(e){if(token===window._conversionDiscoveryReadToken){const message=`来源重试失败：${e?.message||e}`;window._conversionDiscoveryRetryNotice=message;out.querySelector?.('[data-retry-notice]')?.remove();if(out.insertAdjacentHTML)out.insertAdjacentHTML('beforeend',`<div class="alert err" role="status" data-retry-notice>${esc(message)}</div>`);}}
+    finally{window._conversionDiscoveryRetryBusy=false;if(token===window._conversionDiscoveryReadToken){mainButton.disabled=false;retryButtons.forEach(button=>button.disabled=false);out.setAttribute('aria-busy','false')}}
+  };
+  window.openRecoveredDiscoveryAgentDraft=candidateId=>{
+    const item=(window._conversionDiscoveryRecovered||[]).find(candidate=>candidate.candidate_id===candidateId);
+    if(!item||item.mode!=='agent'||item.state!=='available'||!item.selectable)return toast('该恢复候选当前不可用于新增资源，请重新读取环境信息。');
+    window.openDeployResourceModal({name:`${item.display_name||'Agent'} 的转换资源`,kind:item.kind,mode:'agent',remark:''},item.candidate_id);
+  };
   window.clearConversionDiscoveryResult=()=>{
     window._conversionDiscoveryReadToken=Number(window._conversionDiscoveryReadToken||0)+1;
     window._conversionDiscoveryOffset=0;
     window._conversionDiscoveryLastResult=null;
+    window._conversionDiscoveryRecovered=[];
     const button=document.querySelector('[data-read-conversion-discovery]'),out=document.getElementById('deployConversionDiscovery');
     const mode=document.getElementById('deployDiscoveryMode')?.value||'',live=document.getElementById('deployDiscoveryLive');
     if(live){if(mode==='local'||mode==='agent'){live.checked=false;live.disabled=true}else live.disabled=false}
