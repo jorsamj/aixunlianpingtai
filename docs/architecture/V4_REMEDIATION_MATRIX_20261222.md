@@ -23,6 +23,7 @@
 - **发现查询旧响应隔离（`cf311e129`）— LOCALLY_VERIFIED**：mode/chip/precision变化watch取消在途discovery并清旧候选；Chrome扩展改chip后旧3候选/统计消失仍0写请求，1 passed4.7s（`next127-conversion-discovery-stale`）。未慢在途竞态专项/旧版。
 - **旧版static发现首版（`61cafea16`）— 真实函数VM隔离**：旧资源页仅增只读“读取环境信息”入口/结果区；v66 POST、自有busy/aria-busy、匹配/总数候选证据/部分failure、错误说明，未调用save/detect且不写state；VM真实函数新增1例总5 passed；未完整旧版浏览器。
 - **当前宿主未登记候选（`0eee27cd3`）— LOCALLY_VERIFIED**：API以纯宿主/包元数据输出未登记Python当前环境候选，state not_checked/selectable false/targets&chips空/SDK版本空，不import SDK/不子进程/不扫目录；API2 passed0.45s。仍仅当前宿主，多环境/容器未覆盖。
+- **发现损坏快照部分失败（`9540a24a6`）— LOCALLY_VERIFIED**：JSON损坏/读取异常记resource_snapshot_unreadable failure，保留宿主等其它源、不覆盖文件；API3 passed0.54s。未UI/旧版专项。
 
 ## 2026-12-24 接续批次（基于 127ce6369，42.24.614）
 
