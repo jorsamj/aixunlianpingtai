@@ -248,7 +248,7 @@ watch(resources,()=>{
         <span>｜{{ discoveryStateLabel(item.state) }}｜SDK {{ item.sdk_version||'未上报' }}</span>
         <small>目标 {{ item.targets.join(' / ')||'未上报' }} · 芯片/精度 {{ item.chip_capabilities.map(cap=>cap.chip+'('+cap.precisions.join('/')+')').join('；')||'未上报' }} · 来源 {{ item.evidence_source }} · 时间 {{ item.observed_at||'未记录' }}</small>
         <small v-if="item.reason">原因：{{ item.reason }}</small>
-        <div v-if="item.selectable&&item.resource_id"><el-button size="small" :disabled="locked||!!reads.errors.resources||!discoveryCandidateActive(item)" @click="chooseDiscoveredResource(item)">选用并核验编辑</el-button></div>
+        <div v-if="item.selectable&&item.resource_id"><el-button size="small" :disabled="locked||!!reads.errors.resources||!discoveryCandidateActive(item)" @click="chooseDiscoveredResource(item)">编辑已登记资源</el-button></div>
         <small v-else-if="item.mode==='agent'">节点候选由既有平台调度使用，本页不自动登记或锁定单机。</small>
        </li>
       </ul>

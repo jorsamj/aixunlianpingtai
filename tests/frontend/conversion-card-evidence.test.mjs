@@ -79,7 +79,7 @@ test('legacy read environment action is read-only, keeps partial results and res
  assert.match(out.html,/只读发现匹配 2 \/ 共 3/);
  assert.match(out.html,/隔离候选/);assert.match(out.html,/有 1 项读取不完整/);
  assert.match(out.html,/未登记资源.*未保存密钥/);
- assert.match(out.html,/选用并核验编辑/);assert.match(out.html,/editDeployResource\('local-rk'\)/);
+ assert.match(out.html,/编辑已登记资源/);assert.match(out.html,/editDeployResource\('local-rk'\)/);
  assert.equal((out.html.match(/editDeployResource\('/g)||[]).length,1);
  assert.doesNotMatch(out.html,/editDeployResource\('other/);
  assert.equal(button.disabled,false);assert.equal(button.attrs['aria-busy'],'false');assert.equal(out.attrs['aria-busy'],'false');
@@ -105,11 +105,11 @@ test('legacy read environment action is read-only, keeps partial results and res
  const validResponse=await originalApi('/unused',{});
  ctx.api=async()=>({...validResponse,project_id:'another-project'});
  await ctx.readConversionDiscovery();
- assert.match(out.html,/只读发现响应身份或计数无效/);assert.doesNotMatch(out.html,/选用并核验编辑/);
+ assert.match(out.html,/只读发现响应身份或计数无效/);assert.doesNotMatch(out.html,/编辑已登记资源/);
  ctx.api=async()=>({...validResponse,matched:1});
  await ctx.readConversionDiscovery();
- assert.match(out.html,/只读发现响应身份或计数无效/);assert.doesNotMatch(out.html,/选用并核验编辑/);
+ assert.match(out.html,/只读发现响应身份或计数无效/);assert.doesNotMatch(out.html,/编辑已登记资源/);
  ctx.api=async()=>({...validResponse,counts:{...validResponse.counts,available:1}});
  await ctx.readConversionDiscovery();
- assert.match(out.html,/只读发现响应身份或计数无效/);assert.doesNotMatch(out.html,/选用并核验编辑/);
+ assert.match(out.html,/只读发现响应身份或计数无效/);assert.doesNotMatch(out.html,/编辑已登记资源/);
 });
