@@ -27,9 +27,9 @@ test('conversion environment reads unified candidates without save/detect side e
    ]};
    payload.page={limit:query.limit??100,offset:query.offset??0,returned:payload.items.length,has_more:false};
    if(query.source==='resources'&&query.resource_id==='broken'){
-    payload.matched=0;payload.items=[];payload.failures=[];
-    payload.counts={available:0,checking:0,not_checked:0,expired:0,unavailable:0};
-    payload.page={limit:100,offset:0,returned:0,has_more:false};
+    payload.matched=1;payload.items=[{...payload.items[0],candidate_id:'ce_recovered'}];payload.failures=[];
+    payload.counts={available:1,checking:0,not_checked:0,expired:0,unavailable:0};
+    payload.page={limit:100,offset:0,returned:1,has_more:false};
    }
    if(query.chip==='rk3576')payload.matched=2;
    if(query.chip==='bad-counts')delete payload.counts.expired;
@@ -83,15 +83,18 @@ test('conversion environment reads unified candidates without save/detect side e
  await expect(panel).toContainText('读取范围：资源快照已读取 · Agent注册表已读取 · 当前宿主已读取 · 授权解释器清单未配置授权清单 · 容器清单未配置授权清单 · 远程元数据本次未请求');
  await panel.getByRole('button',{name:'重试此来源',exact:true}).click();
  await expect.poll(()=>query).toEqual({chip:'rk3588',source:'resources',resource_id:'broken'});
- await expect(page.getByText('来源重试成功，请重新读取环境信息刷新候选。',{exact:true})).toBeVisible();
+ await expect(page.getByText('来源重试成功，已展示恢复候选；主列表计数保持不变。',{exact:true})).toBeVisible();
  await expect(panel).not.toContainText('有 1 项读取不完整');
  await expect(panel.locator('[data-candidate-id]')).toHaveCount(3);
+ await expect(panel.getByLabel('来源重试恢复的候选').locator('[data-recovered-id]')).toHaveCount(1);
+ await expect(panel.getByLabel('来源重试恢复的候选')).toContainText('来源重试恢复 1 个候选');
  await expect(panel.locator('[data-candidate-id]')).toHaveCount(3);
  await expect(panel).toContainText('本机RKNN');
  await expect(panel).toContainText('节点甲');
  await expect(panel).toContainText('有可用证据');
  await expect(panel).toContainText('不登记资源、不触发 SDK 检测、不保存密钥');
- await expect(panel.getByRole('button',{name:'编辑已登记资源',exact:true})).toHaveCount(1);
+ await expect(panel.locator('.environment-discovery-list').getByRole('button',{name:'编辑已登记资源',exact:true})).toHaveCount(1);
+ await expect(panel.getByLabel('来源重试恢复的候选').getByRole('button',{name:'编辑已登记资源',exact:true})).toHaveCount(1);
  await expect(panel.getByRole('button',{name:'基于此候选新增资源',exact:true})).toHaveCount(1);
  await panel.getByRole('button',{name:'基于此候选新增资源',exact:true}).click();
  const newDialog=page.getByRole('dialog',{name:'新增部署资源',exact:true});

@@ -31,6 +31,7 @@ const saving=ref(false);
 const startingId=ref(''),readingId=ref(''),localChecking=ref(false);
 const checkErrors=reactive<Record<string,string>>({});
 const discovery=shallowRef<ConversionDiscoveryResult|null>(null);
+const discoveryRecovered=ref<ConversionDiscoveryResult['items']>([]);
 const discoveryMode=ref(''),discoveryChip=ref(''),discoveryPrecision=ref('');
 const discoveryKind=ref('');
 const discoverySdkVersion=ref('');
@@ -184,7 +185,7 @@ async function detectLocal(){
 }
 const checkErrorFor=(row:DeployResource)=>checkErrors[`start:${row.id}`]||checkErrors[`read:${row.id}`]||'';
 function invalidateDiscovery(){
- reads.cancel('discovery');discovery.value=null;discoverySignature.value='';
+ reads.cancel('discovery');discovery.value=null;discoverySignature.value='';discoveryRecovered.value=[];
 }
 function discoveryFailureKey(failure:ConversionDiscoveryResult['failures'][number],index:number){
  return `${failure.source||''}|${failure.resource_id||''}|${failure.node_id||''}|${failure.code||''}|${index}`;
@@ -211,10 +212,15 @@ async function retryDiscoveryFailure(failure:ConversionDiscoveryResult['failures
   if(discovery.value!==before||discoverySignature.value!==signature)return;
   const replacement=result.failures.filter(item=>(item.source||'resources')===query.source);
   discovery.value={...before,failures:before.failures.flatMap((item,i)=>i===index?replacement:[item])};
-  notice.value=replacement.length?'来源重试仍失败，已更新失败原因。':'来源重试成功，请重新读取环境信息刷新候选。';
+  if(replacement.length===0&&result.items.length){
+   const known=new Set(discoveryRecovered.value.map(item=>item.candidate_id));
+   discoveryRecovered.value=[...discoveryRecovered.value,...result.items.filter(item=>!known.has(item.candidate_id))];
+  }
+  notice.value=replacement.length?'来源重试仍失败，已更新失败原因。':(result.items.length?'来源重试成功，已展示恢复候选；主列表计数保持不变。':'来源重试成功，此来源没有可展示候选。');
  });
 }
 function loadDiscovery(){
+ discoveryRecovered.value=[];
  const mode=discoveryMode.value as ConversionDiscoveryQuery['mode'];
  const query:ConversionDiscoveryQuery={
  ...(mode?{mode}:{}),...(discoveryKind.value?{kind:discoveryKind.value}:{}),...(discoverySdkVersion.value.trim()?{sdk_version:discoverySdkVersion.value.trim()}:{}),...(discoveryChip.value.trim()?{chip:discoveryChip.value.trim()}:{}),
@@ -324,6 +330,16 @@ watch(()=>props.projectId,()=>{
         <el-alert v-if="reads.errors['retry:'+discoveryFailureKey(failure,index)]" :title="reads.errors['retry:'+discoveryFailureKey(failure,index)]" type="error" :closable="false"/>
        </li>
       </ul>
+      <section v-if="discoveryRecovered.length" aria-label="来源重试恢复的候选">
+       <p role="status">来源重试恢复 {{ discoveryRecovered.length }} 个候选（仅重试来源，不改变当前页计数）</p>
+       <ul>
+        <li v-for="item in discoveryRecovered" :key="item.candidate_id" :data-recovered-id="item.candidate_id">
+         <strong>{{ item.display_name }}</strong> · {{ modes[item.mode]||item.mode }} · {{ item.kind }} · {{ discoveryStateLabel(item.state) }} · SDK {{ item.sdk_version||'未上报' }}
+         <small>目标 {{ item.targets.join(' / ')||'未上报' }} · 芯片/精度 {{ item.chip_capabilities.map(cap=>cap.chip+'('+cap.precisions.join('/')+')').join('；')||'未上报' }} · 来源 {{ item.evidence_source }} · 时间 {{ item.observed_at||'未记录' }}</small>
+         <div v-if="item.selectable&&item.resource_id"><el-button size="small" :disabled="locked||!!reads.errors.resources||!discoveryCandidateActive(item)" @click="chooseDiscoveredResource(item)">编辑已登记资源</el-button></div>
+        </li>
+       </ul>
+      </section>
       <el-empty v-if="!discovery.items.length" description="当前查询没有匹配环境；读取失败、无候选和未匹配分别处理"/>
       <ul v-else class="environment-discovery-list">
        <li v-for="item in discovery.items" :key="item.candidate_id" :data-candidate-id="item.candidate_id">
