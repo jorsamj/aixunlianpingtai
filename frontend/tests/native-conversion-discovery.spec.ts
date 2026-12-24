@@ -88,6 +88,14 @@ test('conversion environment reads unified candidates without save/detect side e
  await expect(panel).toContainText('有可用证据');
  await expect(panel).toContainText('不登记资源、不触发 SDK 检测、不保存密钥');
  await expect(panel.getByRole('button',{name:'编辑已登记资源',exact:true})).toHaveCount(1);
+ await expect(panel.getByRole('button',{name:'基于此候选新增资源',exact:true})).toHaveCount(1);
+ await panel.getByRole('button',{name:'基于此候选新增资源',exact:true}).click();
+ const newDialog=page.getByRole('dialog',{name:'新增部署资源',exact:true});
+ await expect(newDialog).toBeVisible();
+ await expect(newDialog.getByRole('textbox',{name:'资源名称',exact:true})).toHaveValue('节点甲 的转换资源');
+ await expect(newDialog.getByRole('combobox',{name:'运行位置',exact:true}).locator('xpath=ancestor::div[contains(@class,"el-select__wrapper")][1]')).toContainText('服务节点 Agent');
+ await newDialog.getByRole('button',{name:'取消',exact:true}).click();
+ await expect(newDialog).toHaveCount(0);
  failNext=true;
  await panel.getByRole('button',{name:'读取环境信息',exact:true}).click();
  await expect(panel.getByRole('alert').filter({hasText:'isolated discovery unavailable'})).toBeVisible();

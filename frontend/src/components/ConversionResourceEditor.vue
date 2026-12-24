@@ -43,7 +43,7 @@ function submit(){
 </script>
 
 <template>
- <el-dialog :model-value="true" :title="resource?'编辑部署资源':'新增部署资源'"
+ <el-dialog :model-value="true" :title="resource?.id?'编辑部署资源':'新增部署资源'"
   width="min(620px, 95vw)" :close-on-click-modal="false" :close-on-press-escape="!busy" :show-close="!busy" @close="emit('close')">
   <form class="resource-form" @submit.prevent="submit">
    <el-alert v-if="error" :title="error" type="error" :closable="false"/>
