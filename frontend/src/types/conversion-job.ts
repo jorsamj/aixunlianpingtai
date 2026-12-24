@@ -99,6 +99,8 @@ export interface DeployResource {
   targets?: string[];
   supported_chips?: string[];
   supported_precisions?: string[];
+  chip_capabilities?: Record<string, string[] | {precisions?: string[]}>;
+  precision_capabilities?: Record<string, string[] | {precisions?: string[]}>;
   detection?: DeployResourceDetection | null;
   message?: string;
   solution?: string;

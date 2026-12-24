@@ -185,10 +185,20 @@ function resourceBlockReason(row:DeployResource){
     if(row.mode==='agent'){
       if(!Array.isArray(row.agent_nodes)||!row.agent_nodes.length)return '未提供节点级芯片候选证据，待核验';
       if(!matchingAgentNodes(row).length)return precision.value?'没有已授权在线节点同时声明支持目标芯片与精度':'没有已授权在线节点声明支持目标芯片';
+    }else{
+      const matrix=row.chip_capabilities||row.precision_capabilities;
+      if(matrix){
+        const entry=matrix[chipId.value]||matrix[String(chipId.value).toLowerCase()];
+        const values=Array.isArray(entry)?entry:Array.isArray(entry?.precisions)?entry.precisions:[];
+        if(!values.length)return '该芯片未上报逐芯片有效精度证据，待核验';
+      }else if(chips.length>1)return '多芯片资源仅上报工具级精度，缺少逐芯片证据，待核验';
     }
   }
   if(requiresSilicon.value&&precision.value){
-    const precisions=(row.supported_precisions||[]).map(value=>String(value).toLowerCase());
+    const matrix=row.chip_capabilities||row.precision_capabilities;
+    const entry=matrix&&chipId.value?(matrix[chipId.value]||matrix[String(chipId.value).toLowerCase()]):undefined;
+    const reported=matrix&&entry?(Array.isArray(entry)?entry:entry.precisions||[]):(row.supported_precisions||[]);
+    const precisions=reported.map(value=>String(value).toLowerCase());
     if(!precisions.includes(String(precision.value).toLowerCase()))return '工具链未声明支持目标精度';
   }
   return '';
