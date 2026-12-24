@@ -39,6 +39,7 @@
 - **live远程路由端到端测试（`76f3807d8`）— LOCALLY_VERIFIED**：FastAPI client验证默认不触网、显式live仅1次只读GET、store Key只在header、响应无secret，追加metadata候选；10 passed0.72s。未真实远程。
 - **候选进入编辑首片（`d15ba6b89`）— LOCALLY_VERIFIED**：selectable+resource_id候选可打开既有编辑dialog，缺失快照明确不保存；Agent/不可选/未登记无入口。Chrome1 passed4.6s（`next127-conversion-discovery-select`）。未保存前重核。
 - **旧版候选编辑入口（`e49e796b8`）— VM隔离**：selectable+安全resource_id候选显示并调用既有editDeployResource，无Agent/未登记入口；VM5 passed总。未完整旧版浏览器。
+- **Agent候选无编辑入口（`120075e9b`）— LOCALLY_VERIFIED**：Chrome3候选仅1个选用编辑按钮，selectable Agent无resource_id不暴露；1 passed5.2s。未生产改动。
 
 ## 2026-12-24 接续批次（基于 127ce6369，42.24.614）
 

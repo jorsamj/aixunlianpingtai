@@ -35,6 +35,7 @@
 - **live远程路由覆盖（`76f3807d8`）**：端到端验证default不访问、显式live一次GET、secret仅header不回显；10 passed0.72s。
 - **发现候选选用编辑（`d15ba6b89`）**：selectable已登记候选打开既有资源编辑dialog且取消零写；Agent/不可选/未登记不提供自动保存。Chrome1 passed4.6s。
 - **旧版候选编辑（`e49e796b8`）**：static发现结果可选已登记候选提供选用编辑按钮调用既有editDeployResource，不自动保存或登记Agent/未登记宿主。VM5 passed总。
+- **Agent无编辑入口（`120075e9b`）**：Chrome断言3候选仅1个已登记可编辑候选按钮，Agent selectable但无resource_id不冒充可登记/可编辑。1 passed5.2s。
 - **发现差异（等价远程URL）**：同一远程服务的尾斜杠/首尾空格被保存为新身份，留空Key编辑导致密钥引用摘除且ready探测清空。现create/update规范化URL，SDK比较和凭据沿用按规范化身份，同等地址只改格式沿用原secret/config_revision/检测；不同URL/模式仍要求重新绑定，不删除旧密钥。提交`c3d18a4c3`，API4 passed0.45s+既有回归2 passed；未真实远程/凭据。
 - **尚未核实**：A剩余“候选/检测证据随地址/环境/SDK/项目变化失效与迟到响应丢弃”、旧版整页Chrome、B检测状态/统计/筛选一致、C七处顶栏按钮区域、三角色统一发现及寒武纪集成/实机；不得据本子项报新增能力完成。
 
