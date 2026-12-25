@@ -238,7 +238,10 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   await page.screenshot({path:info.outputPath('vue-report-trace-1280x720.png'),animations:'disabled'});
   expect(paths.filter(path=>path==='/api/v12/projects/p/algorithms/a')).toHaveLength(1);
   await page.getByRole('button',{name:'训练概况',exact:true}).click();
-  await expect(page.getByRole('region',{name:'核心训练指标'}).getByText('记录为失败',{exact:true})).toBeVisible();
+  const coreMetrics=page.getByRole('region',{name:'核心训练指标'});
+  await expect(coreMetrics.locator('.report-result-state')).toHaveText('失败');
+  await expect(coreMetrics).not.toContainText('记录为失败 · 失败');
+  await expect(coreMetrics.getByRole('region',{name:'失败摘要与下一步'})).toContainText('未记录失败原因');
   await page.getByText('冻结样本分布与完整技术证据',{exact:true}).click();
   await expect(page.getByText('（Epoch 1）')).toBeVisible();
   await expect(page.getByRole('heading',{name:'独立 Test 指标'}).locator('..')).toContainText('未提供');
@@ -291,7 +294,7 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   for(const [label,value] of [['请求配置','4'],['实际执行参数','0'],['历史参数（来源未标注）','16']]){
     await expect(page.getByRole('heading',{name:label,exact:true}).locator('xpath=following-sibling::dl[1]').locator('dd')).toHaveText(value);
   }
-  await page.getByRole('button',{name:'训练过程'}).click();
+  await page.getByRole('button',{name:'训练过程',exact:true}).click();
   const chart=page.getByRole('img',{name:'Val 指标（原记录数值）'});
   await expect(chart.locator('canvas')).toBeVisible();
   const epochTwo=page.getByRole('row').filter({has:page.getByRole('cell',{name:'2',exact:true})});
@@ -809,4 +812,134 @@ test('isolated successful report fixture shows best, last and independent Test e
   await expect(missingSummary.locator('[data-metric="best"]')).not.toContainText('Epoch 3');
   await expect(missingSummary.locator('[data-metric="final"]')).toContainText('未提供');
   await expect(missingSummary.locator('[data-metric="final"]')).not.toContainText('Epoch 6');
+});
+
+function overviewReport(overrides:Record<string,unknown>={}){
+ return {ok:true,project_id:'p',job_id:'t',algorithm_id:'a',version_id:'v',state:'AVAILABLE',
+  val_metrics:{map50:0,map50_95:.4},test_metrics:{},best_metrics:{map50:.5},test_status:'not_generated',
+  final_metrics:{map50:.45,precision:.61,recall:0},metric_source:'history',history_source:'telemetry',
+  evaluation_summary:{status:'succeeded',image_count:2,ground_truth_box_count:3,prediction_box_count:1,error_sample_count:1},
+  configuration:{workers:4},actual_parameters:{workers:0},historical_parameters:{batch:16},
+  result:{status:'FAILED',best_epoch:1,completed_epochs:2,final_epoch:2,completion_reason:'recorded_failure'},
+  model_binding:{basis:'recorded_history',identity:'recorded_save',current_attempt:1,archived_phase:'training',
+   best:{file_name:'best.pt',size_bytes:123,checkpoint_epoch:1,phase:'training',checkpoint_fitness:.5},
+   last:{file_name:'last.pt',identity:'post_save_rewrite',checkpoint_epoch:1,phase:'training',checkpoint_fitness:.5,rewritten_by_final_eval:true}},
+  history:[{epoch:1,map50:0,precision:.12,box_loss:.41,val_box_loss:.38},{epoch:2,precision:.29,box_loss:.2,val_box_loss:.3},{epoch:3,map50:.45,precision:.61,box_loss:.162,val_box_loss:.25},{epoch:4,map50:.5,precision:.67,box_loss:.15,val_box_loss:.22}],
+  history_total:4,history_has_next:false,history_offset:0,...overrides};
+}
+
+async function mountOverviewReport(page:any,report:Record<string,unknown>,responseStatus=200){
+ await page.route('**/app/**',route=>{
+  const name=new URL(route.request().url()).pathname.slice('/app/'.length)||'index.html';
+  return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'});
+ });
+ await page.route('**/api/**',route=>{
+  const url=new URL(route.request().url()),path=url.pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,provider:'local',user:{username:'隔离审核员'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+  if(path==='/api/v62/projects/p/tasks')return route.fulfill({json:{ok:true,project_id:'p',items:[{task_id:'t',project_id:'p',report_job_id:'t',kind:'TRAINING',status:'FAILED',algorithm_id:'a',version_id:'v',algorithm_name:'隔离报告'}],next_cursor:null,filter_options:{status:['FAILED']}}});
+  if(path.includes('/jobs/')&&path.endsWith('/report')){
+   if(responseStatus!==200)return route.fulfill({status:responseStatus,json:{detail:'报告读取失败'}});
+   return route.fulfill({json:report});
+  }
+  if(path==='/api/v12/projects/p/algorithms/a')return route.fulfill({json:{ok:true,project_id:'p',algorithm_id:'a',algorithm:{id:'a',name:'隔离'},version:{id:'v',algorithm_id:'a',training_job_id:'t',metrics:{map50:.27},training_lineage:{},artifacts:[]},artifacts:{items:[],total:0,truncated:false},items:[],total:0,page:1,page_size:20}});
+  return route.fulfill({status:404,json:{detail:'fixture '+path}});
+ });
+ await page.setViewportSize({width:1440,height:900});
+ await page.goto('/app/#/projects/p/training/tasks?report=t');
+ await expect(page.getByRole('dialog',{name:'训练报告与评测',exact:true})).toBeVisible();
+}
+
+test('report overview deduplicates failure wording and surfaces safe failure summary with executable next steps',async({page},info)=>{
+ const sensitive='CUDA out of memory at /isolated/private/training-cache/train.pt token=secret123 http://internal.local/api';
+ const report=overviewReport({result:{status:'FAILED',best_epoch:1,completed_epochs:2,final_epoch:2,completion_reason:'recorded_failure',error:sensitive}});
+ await mountOverviewReport(page,report);
+ const dialog=page.getByRole('dialog',{name:'训练报告与评测',exact:true});
+ await expect(dialog.getByRole('heading',{name:'报告已记录'})).toBeVisible();
+ const core=dialog.getByRole('region',{name:'核心训练指标'});
+ await expect(core.locator('.report-result-state')).toHaveText('失败');
+ await expect(core).not.toContainText('记录为失败 · 失败');
+ const failure=core.getByRole('region',{name:'失败摘要与下一步'});
+ await expect(failure).toBeVisible();
+ await expect(failure).toBeInViewport({ratio:1});
+ await expect(failure).toContainText('失败摘要');
+ await expect(failure).toContainText('CUDA out of memory');
+ await expect(failure).not.toContainText('/isolated/private');
+ await expect(failure).not.toContainText('secret123');
+ await expect(failure).not.toContainText('http://internal.local');
+ await expect(failure).toContainText('下一步');
+ const processButton=failure.getByRole('button',{name:'查看训练过程',exact:true});
+ await expect(processButton).toBeEnabled();
+ await expect(failure.getByRole('button',{name:'查看训练溯源',exact:true})).toBeEnabled();
+ await page.screenshot({path:info.outputPath('report-overview-failure-1440x900.png'),animations:'disabled'});
+ await processButton.click();
+ await expect(page.getByRole('button',{name:'训练过程',exact:true})).toHaveAttribute('aria-current','page');
+ await expect(page.getByText('已记录训练过程',{exact:true})).toBeVisible();
+});
+
+test('report overview honestly marks missing failure reason and keeps zero metrics as zero',async({page})=>{
+ const report=overviewReport({best_metrics:{precision:0,recall:0,map50:0,map50_95:0}});
+ await mountOverviewReport(page,report);
+ const core=page.getByRole('region',{name:'核心训练指标'});
+ const failure=core.getByRole('region',{name:'失败摘要与下一步'});
+ await expect(failure).toContainText('未记录失败原因');
+ await expect(failure).not.toContainText('CUDA out of memory');
+ await expect(core.locator('.report-core-metrics strong')).toHaveText(['0','0','0','0']);
+ await expect(core.locator('.report-core-metrics .is-missing')).toHaveCount(0);
+ await expect(core.locator('.report-core-metrics')).not.toContainText('未提供');
+});
+
+const overviewVariants=[
+ {name:'distinct completion reason',report:overviewReport({result:{status:'FAILED',completion_reason:'quality_gate_below_continue_threshold'}}),
+  state:'失败',reason:'完成原因：质量门禁低于继续阈值',failure:true},
+ {name:'successful training',report:overviewReport({result:{status:'SUCCEEDED',completion_reason:'completed',best_epoch:1,final_epoch:2}}),
+  state:'已完成',reason:null,failure:false},
+ {name:'partial results',report:overviewReport({state:'PARTIAL',result:{status:'PARTIAL_SUCCESS',completion_reason:'early_stopping'}}),
+  state:'部分成功',reason:'完成原因：触发早停',failure:false},
+];
+for(const variant of overviewVariants){
+ test(`report overview preserves ${variant.name} without conflating report existence and training state`,async({page})=>{
+  await mountOverviewReport(page,variant.report);
+  const core=page.getByRole('region',{name:'核心训练指标'});
+  await expect(core.locator('.report-result-state')).toHaveText(variant.state);
+  if(variant.reason){
+   await expect(core.locator('.report-result-line')).toContainText(variant.reason);
+  }else{
+   await expect(core.locator('.report-result-line')).not.toContainText('完成原因：');
+  }
+  await expect(core.getByRole('region',{name:'失败摘要与下一步'})).toHaveCount(variant.failure?1:0);
+  if(variant.name==='partial results')await expect(page.getByRole('heading',{name:'仅有部分训练结果'})).toBeVisible();
+ });
+}
+
+test('report overview keeps missing report and read failure distinct from training failure',async({page})=>{
+ await mountOverviewReport(page,{ok:true,project_id:'p',job_id:'t',state:'NOT_FOUND',message:'报告或任务记录不存在'});
+ await expect(page.getByRole('heading',{name:'报告或任务记录不存在'})).toBeVisible();
+ await expect(page.getByRole('region',{name:'失败摘要与下一步'})).toHaveCount(0);
+ const dialog=page.getByRole('dialog',{name:'训练报告与评测',exact:true});
+ await dialog.getByRole('button',{name:'关闭此对话框',exact:true}).click();
+ await expect(dialog).toBeHidden();
+ await mountOverviewReport(page,{},503);
+ await expect(dialog).toBeVisible();
+ await expect(dialog.getByRole('alert').first()).toBeVisible();
+ await expect(page.getByRole('region',{name:'核心训练指标'})).toHaveCount(0);
+});
+
+test('report overview clamps long failure summary but keeps the full execution evidence reachable',async({page},info)=>{
+ const long='训练进程异常退出：'+'内存分配失败，训练进程退出。'.repeat(46);
+ const report=overviewReport({result:{status:'FAILED',completion_reason:'recorded_failure',error:long}});
+ await mountOverviewReport(page,report);
+ const core=page.getByRole('region',{name:'核心训练指标'});
+ const failure=core.getByRole('region',{name:'失败摘要与下一步'});
+ const text=failure.locator('.report-failure-text');
+ const box=await text.boundingBox();
+ expect(box&&box.height).toBeLessThanOrEqual(50);
+ expect(await text.evaluate(node=>node.scrollHeight>node.clientHeight)).toBe(true);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+ await expect(failure.getByRole('button',{name:'查看训练过程',exact:true})).toBeEnabled();
+ await page.screenshot({path:info.outputPath('report-overview-long-failure-1440x900.png'),animations:'disabled'});
+ await page.getByText('训练状态、计时与执行记录',{exact:true}).click();
+ const deep=page.locator('.report-deep-evidence[open]');
+ await expect(deep).toContainText('训练进程异常退出：');
+ await expect(deep).toContainText(long);
 });

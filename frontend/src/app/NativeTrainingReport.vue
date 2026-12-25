@@ -196,6 +196,33 @@ const reportSources:Record<string,string>={DURABLE_FINALIZED:'正式训练产物
 const resultLabels:Record<string,string>={SUCCEEDED:'已完成',FAILED:'失败',CANCELLED:'已取消',PARTIAL_SUCCESS:'部分成功',
   RUNNING:'运行中',QUEUED:'排队中',NOT_GENERATED:'未生成',UNAVAILABLE:'不可用',COMPLETED:'已完成',FINISHED:'已完成',DONE:'已完成'};
 const statusText=(value?:string)=>value?resultLabels[value.toUpperCase()]||value:undefined;
+function reportResultText(result:Record<string,unknown>){
+  return statusText(typeof result.status==='string'?result.status:undefined)||'未提供';
+}
+function reportCompletionDetail(result:Record<string,unknown>){
+  const completion=completionText(typeof result.completion_reason==='string'?result.completion_reason:undefined);
+  if(!completion||completion==='未记录')return '';
+  const status=reportResultText(result);
+  if(completion===status||(status==='失败'&&completion==='记录为失败')||(status==='已完成'&&completion==='正常完成'))return '';
+  return completion;
+}
+function reportSafeSummary(value:unknown){
+  if(typeof value!=='string'||!value.trim())return '';
+  return browseError(new Error(value)).replace(/\s+/g,' ').trim();
+}
+const failureSummary=computed(()=>{
+  const result=report.value?.result as Record<string,unknown>|undefined;
+  if(!result||String(result.status||'').toUpperCase()!=='FAILED')return '';
+  const parts=[reportSafeSummary(result.error),reportSafeSummary(result.completion_message)].filter(Boolean);
+  const distinct=[...new Set(parts)];
+  return distinct.length?distinct.join(' · '):'未记录失败原因';
+});
+const failureNextStep=computed(()=>{
+  if(!failureSummary.value)return '';
+  return canonical.value
+    ? '查看训练过程，核对失败阶段与已记录执行证据；完整技术字段保留在下方“训练状态、计时与执行记录”。'
+    : '报告未关联算法版本；请重新读取报告并核对执行记录。';
+});
 const metricFields=[['Precision','precision'],['Recall','recall'],['mAP50','map50'],['mAP50-95','map50_95']] as const;
 type MetricSourceKey='best'|'val'|'test'|'final';
 const metricSource=ref<MetricSourceKey>('best');
@@ -374,15 +401,29 @@ watch(pane,(next,previous)=>{
     <template v-if="pane!=='evaluation'&&report">
       <section v-if="pane==='overview'" class="report-panel report-metric-panel" aria-label="核心训练指标">
         <header class="report-metric-head">
-          <div><h3>{{ states[report.state]||report.state }}</h3><p v-if="report.result"><span>训练结果：</span><strong>{{completionText(typeof report.result.completion_reason==='string'?report.result.completion_reason:undefined)}}</strong><span> · {{ statusText(typeof report.result.status==='string'?report.result.status:undefined) }}</span></p><p v-else>{{ report.message }}</p><p class="report-source">报告来源：{{ reportSources[report.source||'']||report.source||'未提供' }}</p></div>
+          <div><h3>{{ states[report.state]||report.state }}</h3><p v-if="report.result" class="report-result-line"><span>训练结果：</span><strong class="report-result-state">{{ reportResultText(report.result) }}</strong><span v-if="reportCompletionDetail(report.result)"> · 完成原因：{{ reportCompletionDetail(report.result) }}</span></p><p v-else>{{ report.message }}</p><p class="report-source">报告来源：{{ reportSources[report.source||'']||report.source||'未提供' }}</p></div>
           <el-radio-group v-if="metricSources.length" :model-value="activeMetricSource?.key||''" aria-label="指标来源" size="small" @change="chooseMetricSource">
             <el-radio-button v-for="source in metricSources" :key="source.key" :value="source.key">{{source.label}}</el-radio-button>
           </el-radio-group>
         </header>
+        <section v-if="failureSummary" class="report-failure-summary" aria-label="失败摘要与下一步">
+          <div class="report-failure-main">
+            <h4>失败摘要</h4>
+            <p class="report-failure-text">{{ failureSummary }}</p>
+          </div>
+          <div class="report-failure-next">
+            <h4>下一步</h4>
+            <p>{{ failureNextStep }}</p>
+            <div class="report-actions">
+              <el-button class="workspace-action-soft" size="small" :disabled="!canonical" @click="selectPane('history')">查看训练过程</el-button>
+              <el-button class="workspace-action-soft" size="small" :disabled="!canonical" @click="selectPane('trace')">查看训练溯源</el-button>
+            </div>
+          </div>
+        </section>
         <template v-if="activeMetricSource">
           <p class="report-badge">{{activeMetricSource.label}} · {{activeMetricSource.note}}</p>
           <div class="report-core-metrics">
-            <div v-for="[label,key] in metricFields" :key="key">
+            <div v-for="[label,key] in metricFields" :key="key" :class="{ 'is-missing': activeMetricSource.values[key]==null }">
               <span>{{label}}</span><strong>{{activeMetricSource.values[key]??'未提供'}}</strong>
             </div>
           </div>
@@ -583,10 +624,19 @@ watch(pane,(next,previous)=>{
 .report-metric-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap}
 .report-metric-head h3{margin:0;font-size:16px}
 .report-metric-head p{margin:3px 0 0;color:var(--ui-text-secondary);font-size:12px}
-.report-core-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:12px 0}
-.report-core-metrics>div{min-width:0;padding:12px;border:1px solid var(--ui-border-soft);border-radius:10px;background:var(--ui-field-bg)}
+.report-core-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:8px 0}
+.report-core-metrics>div{min-width:0;padding:8px 10px;border:1px solid var(--ui-border-soft);border-radius:10px;background:var(--ui-field-bg)}
 .report-core-metrics span{display:block;color:var(--ui-text-secondary);font-size:12px}
-.report-core-metrics strong{display:block;margin-top:6px;font-size:22px;font-weight:600;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.report-core-metrics strong{display:block;margin-top:4px;font-size:22px;font-weight:600;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.report-core-metrics>div.is-missing{padding:8px 10px;background:transparent;border-style:dashed}
+.report-core-metrics>div.is-missing strong{font-size:13px;font-weight:500;margin-top:2px;color:var(--ui-text-secondary)}
+.report-metric-panel .report-failure-summary{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:12px;margin:8px 0 10px;padding:8px 10px;border:1px solid var(--el-color-warning-light-5);border-left:3px solid var(--el-color-danger);border-radius:8px;background:var(--el-fill-color-lighter)}
+.report-metric-panel .report-failure-summary h4{margin:0 0 2px;font-size:12px;color:var(--ui-text-secondary);font-weight:600}
+.report-failure-summary p{margin:0;font-size:13px;line-height:1.55;overflow-wrap:anywhere}
+.report-failure-text{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.report-failure-next .report-actions{margin-top:5px}
+.report-failure-next :deep(.el-button){margin-left:0}
+@media(max-width:900px){.report-metric-panel .report-failure-summary{grid-template-columns:minmax(0,1fr)}}
 .report-deep-evidence>summary{cursor:pointer;list-style:none;display:flex;align-items:center;justify-content:space-between;gap:12px;color:var(--ui-text-secondary);font-size:13px;font-weight:600}
 .report-deep-evidence>summary::after{content:"展开";color:var(--ui-primary-strong);font-size:12px}
 .report-deep-evidence[open]>summary{margin-bottom:12px}
