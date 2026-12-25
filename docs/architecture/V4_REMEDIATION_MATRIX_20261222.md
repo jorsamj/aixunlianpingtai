@@ -9,6 +9,7 @@
 - **V4 #31 服务节点切节点旧回执/鼠标选择（`f85932be2`，Chrome定向LOCALLY_VERIFIED）**：修pointer closest把article自身tabindex当interactive导致普通文本点击不选中；忙碌时由chooseActionNode阻止卡片切换（对齐select disabled）；A回执成功后切B清旧actionResult、删除成功仍保留。Chrome新场景含held在途+切换+B操作 **3 passed8.0s**；在途旋转/删除响应、真实节点/视觉仍未全验，#31不整项关闭。
 - **2026-12-24 第148轮后独立验收续修（`0ac8b3d65`,`7a7adcadf`,`9f595ac15`,`c4ba08b5e`,`5b31a6f45`）— LOCAL定向**：重试后scope按来源组同步、host/configured Python/remote live失败正确标记unavailable、ONNX环境身份补测、无关无ID失败不覆盖原失败、真正空结果成功无候选分别提交。Round163组合backend **133 passed**、Chrome **12 passed**、旧VM **6 passed**；P0-3真实精度仍待审批，未完整关闭全部队列。
 - **2026-12-25 第168轮后独立验收增量（`3fb1d3b9e`,`219ef444e`,`7fec971fd`,`3b4effead`）— LOCAL定向**：Agent真实connection_mode/实际解释器环境身份/心跳身份分离；RKNN显式矩阵存在性与规范化键冲突统一；连续重试去重/source alias invalid_snapshot/真实旧版菜单可见验证；V4#31刷新移除与403旧选择清理/延迟回执保护。P0-3只提交最小技术方案待审批，未改Agent核心/真实SDK；未关闭长期全部队列。
+- **2026-12-25 发布候选42.24.615 四项返修（`475625dcf`,`10213dd46`,`33248851f`;版本`49505084b`）— LOCAL定向**：supported_chips统一归一化+坏上报按节点/工具链隔离（健康RKNN ready/坏节点ONNX保留）；双端同源两错组重试2→2→2→1→0、主列已有候选不算恢复、旧scope/notice可见；V4#31打开编辑在403/目标移除后PATCH0并明确失效原因、500保留合法编辑恰1。相关后端114、Vue/旧static及真实菜单、节点8+5 passed。发布/真实硬件/SDK/CI未验；长期V4未销账。
 - **V4 #20–21前端请求补证（`cf2473aad`，Chrome定向）**：素材库Chrome用例补正/负tab `sample_kind`请求与清除annotation_state覆盖，1 passed5.9s；结合已有SQLite四类互斥API的3 passed，仍缺实际PG/Picker全链与独立目视/产品默认入口确认。
 - **V4 #31 Tab顺序补证（`aea8f5005`，Chrome定向）**：选中节点卡后Tab→内部原生summary获得焦点并展开，Shift+Tab→卡片焦点/aria-current保持；native-service-nodes **2 passed6.9s**。仍缺完整全页Tab/真实节点/独立视觉，不整项关闭。
 
