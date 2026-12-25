@@ -30,7 +30,7 @@ const reportJobId=computed({get:()=>param('report'),set:id=>{
   }
   void router.replace({query:{...query,report:id||undefined}});
 }});
-const detailTab=ref('curves');
+const detailTab=ref('curves'),detailInstance=ref(0);
 const detailHistory=ref<Record<string,unknown>[]>([]);
 const detailBest=ref<Record<string,string|number|boolean|null|undefined>>({});
 // A queued/running/failed task must not all look like the same empty chart.
@@ -747,7 +747,7 @@ watch(()=>Object.values(listParams()).join('\0'),()=>{
   priorityFilter.value=filters.priority;
   void loadList();
 },{immediate:true});
-watch(()=>param('task'),()=>{detailTab.value=param('detail')==='data'?'data':'curves';void loadDetail()},{immediate:true});
+watch(()=>param('task'),(task,previous)=>{if(task&&!previous)detailInstance.value++;detailTab.value=param('detail')==='data'?'data':'curves';void loadDetail()},{immediate:true});
 watch(detailTab,tab=>{if((tab==='curves'||tab==='resources')&&task.value?.kind==='TRAINING'&&!reads.busy.curves&&!telemetry.value&&!detailHistory.value.length)loadCurves(task.value)});
 function prev() {
   const cursor = page.value?.offset!=null?page.value.previous_cursor||'':previousCursors.get(param('cursor'))||param('previous');
@@ -1019,7 +1019,7 @@ async function deleteTask(){
   <TrainingCreate :key="createAlgorithm" embedded :algorithm="createAlgorithm"
     @cancel="creating=false" @algorithm="createAlgorithm=$event" @created="loadList" @view-task="viewCreatedTask"/>
 </el-dialog>
-<el-dialog :model-value="!!param('task')" append-to-body destroy-on-close class="training-workflow-dialog"
+<el-dialog :key="detailInstance" :model-value="!!param('task')" append-to-body destroy-on-close class="training-workflow-dialog"
   title="任务详情" width="min(1000px, calc(100vw - 24px))" align-center :close-on-click-modal="false" @close="close">
   <template v-if="param('task')===lifecycleTaskId">
     <el-alert v-if="lifecycleError" :title="lifecycleError" type="error" :closable="false"/>

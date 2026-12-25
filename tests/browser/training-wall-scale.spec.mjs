@@ -183,6 +183,9 @@ test('the real desktop training wall pages 1500+ tasks with scoped history and d
       await expect.poll(()=>page.evaluate(()=>new URLSearchParams(location.hash.split('?')[1]||'').get('task'))).toBeNull();
       const afterCloseQuery=new URLSearchParams(page.url().split('#')[1]?.split('?')[1]||'');
       expect(afterCloseQuery.get('cursor')).toBe(prefix+'.1500');
+      await expect(legacyDetail).toBeFocused();
+      await expect(page.getByText('本页 2 条 · 共 1502 条',{exact:true})).toBeVisible();
+      await expect.poll(()=>page.evaluate(()=>document.body.classList.contains('el-popup-parent--hidden'))).toBe(false);
     }
     await page.goto(url);
     await expect(page.getByText('本页 20 条 · 共 1502 条',{exact:true})).toBeVisible();

@@ -1089,3 +1089,65 @@ test('training task rows use one-line Chinese issue summaries and keep full raw 
   await expect(dialog).toContainText('ENOSPC: no space left on device, write');
   await expect(dialog).toContainText('详细信息 详细信息');
 });
+
+test('top report closes alone and same-document hash navigation reopens task detail with one-Escape focus', async ({page},info) => {
+  await serveApp(page);
+  const normal={project_id:'p',task_id:'normal-task',kind:'TRAINING',status:'SUCCEEDED',task_name:'普通任务',algorithm_name:'测试算法',progress_percent:100};
+  const legacy={project_id:'p',task_id:'legacy-only-scale',kind:'TRAINING',status:'SUCCEEDED',legacy_only:true,report_job_id:'legacy-only-scale',task_name:'旧流程报告',progress_percent:null};
+  await page.route('**/api/**',route=>{
+    const url=new URL(route.request().url()),path=url.pathname,method=route.request().method();
+    if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+    if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+    if(path==='/api/system/version')return route.fulfill({json:{version:'42.24.615'}});
+    if(path==='/api/v62/projects/p/tasks'&&method==='GET'){
+      const tail=url.searchParams.get('cursor')==='wall.test.1500';
+      return route.fulfill({json:{ok:true,project_id:'p',items:tail?[legacy]:[normal],next_cursor:null,previous_cursor:null,total:1502,
+        counts:{all:1502,completed:1502,running:0,queued:0,failed:0,stopped:0},algorithms:{},priorities:[],filter_options:{},offset:tail?1500:0}});
+    }
+    if(path==='/api/v62/projects/p/tasks/normal-task'&&method==='GET')return route.fulfill({json:{ok:true,project_id:'p',task:normal}});
+    return route.fulfill({status:404,json:{detail:'unhandled '+method+' '+path}});
+  });
+  await page.setViewportSize({width:1280,height:720});
+  await page.goto('/app/#/projects/p/training/tasks');
+  await page.getByRole('row').filter({hasText:'普通任务'}).getByRole('button',{name:'详情',exact:true}).click();
+  const detail=page.getByRole('dialog',{name:'任务详情',exact:true});
+  await expect(detail).toBeVisible();
+  await detail.getByRole('button',{name:'训练报告',exact:true}).click();
+  const report=page.getByRole('dialog',{name:'训练报告与评测',exact:true});
+  await expect(report).toBeVisible();
+  await expect.poll(()=>report.evaluate(node=>!node.closest('.el-overlay')?.classList.contains('dialog-fade-enter-active'))).toBe(true);
+  // A top-level report owns Escape first; the detail stays visible and keeps the lock.
+  await page.keyboard.press('Escape');
+  await expect(report).toBeHidden();
+  await expect(detail).toBeVisible();
+  await expect.poll(()=>page.evaluate(()=>document.body.classList.contains('el-popup-parent--hidden'))).toBe(true);
+  // Leave the report open while the app changes its own hash to another cursor page.
+  await detail.getByRole('button',{name:'训练报告',exact:true}).click();
+  await expect(report).toBeVisible();
+  await expect.poll(()=>report.evaluate(node=>!node.closest('.el-overlay')?.classList.contains('dialog-fade-enter-active'))).toBe(true);
+  await page.evaluate(()=>{(window as any).__keepTrainingWallDocument=true});
+  await page.goto('/app/#/projects/p/training/tasks?cursor=wall.test.1500');
+  await expect(page.getByText('本页 1 条 · 共 1502 条',{exact:true})).toBeVisible();
+  expect(await page.evaluate(()=>(window as any).__keepTrainingWallDocument===true)).toBe(true);
+  await expect(detail).toBeHidden();
+  await expect(report).toBeHidden();
+  await expect.poll(()=>page.evaluate(()=>document.body.classList.contains('el-popup-parent--hidden'))).toBe(false);
+  const row=page.getByRole('row').filter({has:page.getByRole('button',{name:'更多任务操作：legacy-only-scale',exact:true})});
+  await expect(row).toHaveCount(1);
+  const legacyDetail=row.getByRole('button',{name:'详情',exact:true});
+  await legacyDetail.click();
+  const legacyDialog=page.getByRole('dialog',{name:'任务详情',exact:true});
+  await expect(legacyDialog.getByRole('heading',{name:'legacy-only-scale',exact:true})).toBeVisible();
+  await expect(legacyDialog).toContainText('历史任务来自旧版任务摘要');
+  await expect.poll(()=>page.evaluate(()=>{
+    const dialog=document.querySelector('.el-overlay-dialog[aria-label="任务详情"]');const overlay=dialog?.closest('.el-overlay');
+    return !!dialog&&!!overlay&&!overlay.classList.contains('dialog-fade-enter-active')&&dialog.contains(document.activeElement);
+  })).toBe(true);
+  await page.screenshot({path:info.outputPath('training-detail-after-hash-ready-1280x720.png'),animations:'disabled'});
+  await page.keyboard.press('Escape');
+  await expect(legacyDialog).toBeHidden();
+  await expect.poll(()=>page.evaluate(()=>new URLSearchParams(location.hash.split('?')[1]||'').get('task'))).toBeNull();
+  expect(new URLSearchParams(page.url().split('#')[1]?.split('?')[1]||'').get('cursor')).toBe('wall.test.1500');
+  await expect(legacyDetail).toBeFocused();
+  await expect.poll(()=>page.evaluate(()=>document.body.classList.contains('el-popup-parent--hidden'))).toBe(false);
+});
