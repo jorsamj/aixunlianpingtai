@@ -1873,6 +1873,7 @@ def test_rockchip_auto_conversion_uses_single_detected_supported_chip(tmp_path, 
             "status": "ready",
             "targets": ["rockchip"],
             "supported_chips": ["rk3568"],
+            "version": "2.3.2",
         }],
     )
     monkeypatch.setattr(app_module, "_load_saved_deploy_resources", lambda: [])
@@ -1922,6 +1923,7 @@ def test_rockchip_auto_conversion_fails_closed_when_chip_is_ambiguous(tmp_path, 
             "status": "ready",
             "targets": ["rockchip"],
             "supported_chips": ["rk3568", "rk3576", "rk3588"],
+            "version": "2.3.2",
             "chip_capabilities": {
                 "rk3568": {"precisions": ["fp16"]},
                 "rk3576": {"precisions": ["fp16"]},

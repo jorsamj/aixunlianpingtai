@@ -2139,9 +2139,13 @@ window.installUsability417=function(){
 
   function deployResourceHasRknnCombination(r){
     if(!r||String(r.kind||'').toLowerCase()!=='rockchip')return true;
+    if(r.mode==='agent'){
+      const nodes=Array.isArray(r.agent_nodes)?r.agent_nodes:[];
+      return nodes.some(node=>node&&deployResourceHasRknnCombination({...node,kind:'rockchip',mode:'local',version:node.sdk_version}));
+    }
     const chips=Array.isArray(r.supported_chips)?r.supported_chips.map(String).filter(Boolean):[];
     const thresholds=(Array.isArray(r.supported_precisions)?r.supported_precisions:[]).map(x=>String(x).toLowerCase()).filter(x=>x==='fp16'||x==='int8');
-    if(!String(r.version||'').trim()||!chips.length)return false;
+    if(typeof r.version!=='string'||!r.version.trim()||!chips.length)return false;
     const matrix=r.chip_capabilities&&typeof r.chip_capabilities==='object'&&!Array.isArray(r.chip_capabilities)?r.chip_capabilities:
       r.precision_capabilities&&typeof r.precision_capabilities==='object'&&!Array.isArray(r.precision_capabilities)?r.precision_capabilities:null;
     if(matrix){return chips.some(chip=>{const key=Object.keys(matrix).find(name=>name.toLowerCase()===chip.toLowerCase());if(!key)return false;const entry=matrix[key];const raw=Array.isArray(entry)?entry:entry&&entry.precisions;return Array.isArray(raw)&&raw.some(value=>thresholds.includes(String(value).toLowerCase()));});}
@@ -2149,13 +2153,13 @@ window.installUsability417=function(){
   }
   function deployResourceState(r){
     const d=r.detection;
-    if(!d)return r.status==='ready'?'available':['missing','unavailable'].includes(r.status)?'unavailable':r.status==='failed'?'failed':r.status==='unchecked'?'not_checked':'unknown';
+    if(!d)return r.status==='ready'?(deployResourceHasRknnCombination(r)?'available':'evidence_incomplete'):['missing','unavailable'].includes(r.status)?'unavailable':r.status==='failed'?'failed':r.status==='unchecked'?'not_checked':'unknown';
     if(d.state==='available')return r.status==='ready'?(deployResourceHasRknnCombination(r)?'available':'evidence_incomplete'):'unknown';
     if(['unavailable','failed','checking','expired','not_checked'].includes(d.state))return d.state;
     return 'unknown';
   }
   function deployResourcePill(r){
-    if(!r.detection)return statusPill(r.status==='unavailable'?'missing':r.status);
+    if(!r.detection&&deployResourceState(r)!=='evidence_incomplete')return statusPill(r.status==='unavailable'?'missing':r.status);
     const state=deployResourceState(r);
     if(state==='available')return statusPill('ready');
     if(state==='evidence_incomplete')return '<span class="pill warn">工具检测通过，芯片精度待核验</span>';
@@ -2164,7 +2168,10 @@ window.installUsability417=function(){
   function deployResourceCard(r){
     const targetHtml=(r.targets||[]).map(x=>`<span class="chip-tag">${esc(targetName(x))}</span>`).join('')||'<span class="muted-line">暂无可用转换能力</span>';
     const built=!!r.builtin;
-    return `<div class="deploy-resource-card" data-resource-id="${esc(r.id)}" ${deployResourceState(r)==='available'?'is-ready':''}"><div class="deploy-res-head"><div class="deploy-res-logo">${r.kind==='sophon'?'BM':r.kind==='ascend'?'A':r.kind==='rockchip'?'RK':r.kind==='tensorrt'?'N':r.kind==='paddle'?'P':'U'}</div><div class="grow"><div class="item-title">${esc(r.name)}</div><div class="item-sub">${esc(r.mode==='agent'?'服务节点 Agent':r.mode==='remote'?'远程服务器':'本机')} · ${esc(r.version||'')}</div></div>${deployResourcePill(r)}</div><div class="deploy-capabilities">${targetHtml}</div><div class="item-sub deploy-message">${esc(deployResourceState(r)==='evidence_incomplete'?'工具检测通过，芯片精度待核验；缺少逐芯片精度证据。':(r.detection?.error||r.message||''))}</div><div class="row end">${!built?`<button class="btn mini" onclick="editDeployResource('${r.id}')">编辑</button>`:''}<button class="btn mini primary" data-deploy-detect aria-busy="false" onclick="detectDeployResource('${r.id}')">检测</button>${!built?`<button class="btn mini danger" onclick="deleteDeployResource('${r.id}')">删除</button>`:''}</div></div>`;
+    const missingSdk=r.mode==='agent'
+      ? !(Array.isArray(r.agent_nodes)&&r.agent_nodes.some(node=>typeof node?.sdk_version==='string'&&node.sdk_version.trim()))
+      : typeof r.version!=='string'||!r.version.trim();
+    return `<div class="deploy-resource-card" data-resource-id="${esc(r.id)}" ${deployResourceState(r)==='available'?'is-ready':''}"><div class="deploy-res-head"><div class="deploy-res-logo">${r.kind==='sophon'?'BM':r.kind==='ascend'?'A':r.kind==='rockchip'?'RK':r.kind==='tensorrt'?'N':r.kind==='paddle'?'P':'U'}</div><div class="grow"><div class="item-title">${esc(r.name)}</div><div class="item-sub">${esc(r.mode==='agent'?'服务节点 Agent':r.mode==='remote'?'远程服务器':'本机')} · ${esc(r.version||'')}</div></div>${deployResourcePill(r)}</div><div class="deploy-capabilities">${targetHtml}</div><div class="item-sub deploy-message">${esc(deployResourceState(r)==='evidence_incomplete'?(missingSdk?'工具检测通过，芯片精度待核验；缺少 SDK 版本。':'工具检测通过，芯片精度待核验；缺少逐芯片精度证据。'):(r.detection?.error||r.message||''))}</div><div class="row end">${!built?`<button class="btn mini" onclick="editDeployResource('${r.id}')">编辑</button>`:''}<button class="btn mini primary" data-deploy-detect aria-busy="false" onclick="detectDeployResource('${r.id}')">检测</button>${!built?`<button class="btn mini danger" onclick="deleteDeployResource('${r.id}')">删除</button>`:''}</div></div>`;
   }
   window.renderDeployResources=function(){
     if(!primeDeployRenderV39('部署资源',window.renderDeployResources,'首次读取部署资源...'))return;

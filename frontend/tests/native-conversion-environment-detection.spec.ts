@@ -122,6 +122,8 @@ test('conversion environment shows each Agent node own chips and precision witho
  await serve(page,[item,matrixItem]);
  await page.goto('/app/#/projects/p/conversion-environment');
  const card=page.locator('.environment-resource').filter({hasText:'Agent 独立能力池'});
+ await expect(card.locator('.environment-capability')).toHaveAttribute('data-capability','confirmed');
+ await expect(card.locator('.environment-combos')).toHaveCount(0);
  await expect(card).toContainText('节点甲');
  await expect(card).toContainText('节点乙');
  const rows=card.locator('.agent-node-row');
@@ -151,6 +153,10 @@ test('conversion environment separates tool detection from confirmed chip precis
    detection:{state:'available'}}),
   resource('empty-matrix','逐芯片矩阵为空',{version,supported_chips:['rk3568'],supported_precisions:['fp16'],
    chip_capabilities:{},detection:{state:'available'}}),
+  resource('missing-sdk','单芯片缺 SDK 版本',{supported_chips:['rk3568'],supported_precisions:['fp16'],
+   detection:{state:'available'}}),
+  resource('blank-sdk','有矩阵但 SDK 版本为空',{version:'  ',supported_chips:['rk3568'],supported_precisions:['fp16'],
+   chip_capabilities:{rk3568:{precisions:['fp16']}},detection:{state:'available'}}),
  ];
  await serve(page,items);
  await page.goto('/app/#/projects/p/conversion-environment');
@@ -181,6 +187,13 @@ test('conversion environment separates tool detection from confirmed chip precis
  await expect(emptyMatrix).toContainText('工具检测通过，芯片精度待核验');
  await expect(emptyMatrix).toContainText('逐芯片精度证据为空');
  await expect(emptyMatrix.locator('.environment-combos')).toHaveCount(0);
+ for(const name of ['单芯片缺 SDK 版本','有矩阵但 SDK 版本为空']){
+  const card=page.locator('.environment-resource').filter({has:page.getByRole('heading',{name,exact:true})});
+  await expect(card.locator('.el-tag')).toHaveText('工具检测通过');
+  await expect(card.locator('.environment-capability')).toHaveAttribute('data-capability','evidence_incomplete');
+  await expect(card).toContainText('缺少 SDK 版本');
+  await expect(card.locator('.environment-combos')).toHaveCount(0);
+ }
 });
 
 test('conversion environment first resource evidence and detect action fit the first screen',async({page},info)=>{

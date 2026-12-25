@@ -12,6 +12,11 @@ from typing import Any, Iterable, Mapping
 _ROOT_PARENT_IDS = frozenset({"", "0", "-1"})
 
 
+def reported_sdk_version(value: Any) -> str:
+    """Use the observed SDK version, never values coerced from other types."""
+    return value.strip() if isinstance(value, str) else ""
+
+
 def local_chip_key(value: Any) -> str:
     """Stable matching key: rk-3568 and RK3568 are the same local chip."""
     return re.sub(r"[^A-Za-z0-9]", "", str(value or "")).upper()
@@ -102,6 +107,25 @@ def validate_conversion_catalog(payload):
     return result
 
 
+def _rknn_chip_precisions(evidence, sdk, chip_id):
+    supported = evidence.get("supported_chips") or []
+    if sdk not in supported:
+        return set()
+    matrix = evidence.get("chip_capabilities")
+    if not isinstance(matrix, dict):
+        matrix = evidence.get("precision_capabilities")
+    if isinstance(matrix, dict):
+        normalized = {str(key).lower(): value for key, value in matrix.items()}
+        entry = normalized.get(sdk.lower()) or normalized.get(str(chip_id).lower()) or {}
+        raw = entry.get("precisions") if isinstance(entry, dict) else entry
+    elif len(supported) == 1:
+        # Older single-chip observations reported precision at tool level.
+        raw = evidence.get("supported_precisions")
+    else:
+        raw = []
+    return {value.lower() for value in raw if isinstance(value, str) and value.lower() in {"fp16", "int8"}} if isinstance(raw, list) else set()
+
+
 def resolve_chip_capability(catalog, *, vendor_id, chip_id, resource):
     """Shared SDK/chip admission facts for dictionary projection and conversion resolve."""
     vendors={v["id"]:v for v in catalog.get("vendors",[])}
@@ -151,21 +175,26 @@ def resolve_chip_capability(catalog, *, vendor_id, chip_id, resource):
         allowed=cap["precisions"]
         effective="tpu-mlir-1.30.2" if cap.get("evidence")=="tpu-mlir-v1.30.2-regression/chip.py" else "sophon-fp16-verified"
     elif target=="rockchip":
-        matrix=resource.get("chip_capabilities") if isinstance(resource.get("chip_capabilities"),dict) else (
-            resource.get("precision_capabilities") if isinstance(resource.get("precision_capabilities"),dict) else None)
-        supported=resource.get("supported_chips",[])
-        if matrix is not None:
-            normalized={str(key).lower():value for key,value in matrix.items()}
-            entry=normalized.get(str(sdk).lower()) or normalized.get(str(chip_id).lower()) or {}
-            raw=entry.get("precisions") if isinstance(entry,dict) else entry if isinstance(entry,list) else []
-            allowed=sorted({str(p).lower() for p in raw if str(p).lower() in {"fp16","int8"}})
-        elif len(supported)==1:
-            # Legacy single-chip observations only had a chip-wide precision
-            # list. It is unambiguous for that one chip; multi-chip summaries
-            # must never be expanded into a Cartesian product.
-            allowed=sorted({str(p).lower() for p in resource.get("supported_precisions",[]) if str(p).lower() in {"fp16","int8"}})
+        if resource.get("mode") == "agent":
+            # An Agent pool need not advertise a single version. A chip and
+            # its precision must be backed by the same versioned node.
+            evidence = [(node, reported_sdk_version(node.get("sdk_version")))
+                        for node in resource.get("agent_nodes") or [] if isinstance(node, Mapping)]
         else:
-            allowed=[]
+            evidence = [(resource, reported_sdk_version(resource.get("version")))]
+        if not any(version for _, version in evidence):
+            return reject("pending_detection", "缺少 RKNN SDK 版本证据，请重新检测")
+        precisions = set()
+        versions = set()
+        for observation, version in evidence:
+            if not version:
+                continue
+            observed = _rknn_chip_precisions(observation, sdk, chip_id)
+            if observed:
+                precisions.update(observed)
+                versions.add(version)
+        allowed = sorted(precisions)
+        result["sdk_version"] = next(iter(versions)) if len(versions) == 1 else ""
         effective="rknn-verified"
     else:
         reported_ascend=[str(p).lower() for p in resource.get("supported_precisions",[]) if str(p).strip()]

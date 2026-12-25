@@ -43,9 +43,12 @@ test('legacy deployment card paints only canonical ready evidence and exposes de
  assert.doesNotMatch(conflict,/is-ready|>可用</);
  assert.match(conflict,/待核验/);
  assert.doesNotMatch(conflict,/工具检测通过/);
- const legacy=card(base);
+ const legacy=card(combination);
  assert.match(legacy,/is-ready/);
  assert.match(legacy,/>可用</);
+ const legacyMissingVersion=card({...combination,version:''});
+ assert.doesNotMatch(legacyMissingVersion,/is-ready|>可用</);
+ assert.match(legacyMissingVersion,/缺少 SDK 版本/);
  for(const [status,label] of [['missing','不可用'],['unavailable','不可用'],['failed','失败'],['unchecked','未检测']]){
   const oldRecord=card({...base,status});
   assert.doesNotMatch(oldRecord,/is-ready/);

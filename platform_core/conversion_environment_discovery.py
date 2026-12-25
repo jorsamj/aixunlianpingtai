@@ -18,7 +18,7 @@ from typing import Any, Callable, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from .compute_platform_catalog import CONVERSION_TEMPLATES
+from .compute_platform_catalog import CONVERSION_TEMPLATES, reported_sdk_version
 from .conversion_resource_detection import (
     DETECTION_LEASE_SECONDS, TTL_SECONDS, detection_owner_alive,
     environment_fingerprint, resource_configuration_key,
@@ -217,7 +217,7 @@ def _from_resource(row: dict[str, Any], now: datetime) -> dict[str, Any]:
                 capabilities.append(_capability(chip, [], "tool_level_precision_needs_chip_evidence"))
     state, code, message = _resource_state(row, now)
     if state == "available":
-        version = _iso(row.get("version")).strip()
+        version = reported_sdk_version(row.get("version"))
         if kind == "rockchip":
             complete = bool(capabilities) and any(cap["precisions"] for cap in capabilities) and bool(version)
         elif kind == "sophon":
@@ -335,7 +335,7 @@ def _agent_candidates(nodes: list[dict[str, Any]], now: datetime) -> tuple[list[
                     state, code, reason = "not_checked", "agent_report_time_missing", "节点上报时间缺失或无效，不能确认证据仍然有效"
                 elif report_age >= TTL_SECONDS:
                     state, code, reason = "expired", "agent_report_expired", "节点能力上报已过期，请重新上报后再选择"
-                elif not _iso(rknn.get("version")).strip():
+                elif not reported_sdk_version(rknn.get("version")):
                     state, code, reason = "not_checked", "sdk_version_missing", "节点未上报 SDK 版本，不能确认可执行工具链"
             rknn_python = _iso(rknn.get("python_executable") or runtime.get("python_path"))
             rockchip_environment_id = _environment_ref(

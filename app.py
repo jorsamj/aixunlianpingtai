@@ -13861,8 +13861,9 @@ def _detect_remote_deploy_resource(item: Dict[str, Any]) -> Dict[str, Any]:
             item["supported_precisions"] = [str(precision) for precision in precisions if str(precision).strip()]
             # Remote health reports the service software version separately.
             # The SDK version is only the value reported by the tool probe.
-            sdk_version = tools.get("rknn_version") or (tools.get("versions") or {}).get("rknn_toolkit2") or ""
-            item["version"] = str(sdk_version or "")
+            from platform_core.compute_platform_catalog import reported_sdk_version
+            sdk_version = tools.get("rknn_version") or (tools.get("versions") or {}).get("rknn_toolkit2")
+            item["version"] = reported_sdk_version(sdk_version)
             if ("rockchip" not in (item.get("targets") or []) or not item["supported_chips"]
                     or not item["supported_precisions"]):
                 item.update(status="missing", targets=[], supported_chips=[], supported_precisions=[],
@@ -13878,6 +13879,7 @@ def _detect_remote_deploy_resource(item: Dict[str, Any]) -> Dict[str, Any]:
 
 def _detect_agent_deploy_resource(item: Dict[str, Any]) -> Dict[str, Any]:
     item = dict(item)
+    from platform_core.compute_platform_catalog import reported_sdk_version
     from platform_core.conversion_environment_discovery import _age_seconds, _rknn_chip_matrix, _rknn_precision_values, _rknn_supported_chips
     kind = str(item.get("kind") or "").strip().lower()
     if kind not in {"rockchip", "onnx", "ultralytics", "paddle"}:
@@ -13948,10 +13950,11 @@ def _detect_agent_deploy_resource(item: Dict[str, Any]) -> Dict[str, Any]:
             if not any(node_chip_precisions.values()):
                 evidence_gaps.append("节点缺少逐芯片精度证据")
                 continue
-            if not str(rknn.get("version") or "").strip():
+            sdk_version = reported_sdk_version(rknn.get("version"))
+            if not sdk_version:
                 evidence_gaps.append("节点未上报 SDK 版本")
                 continue
-            reported_versions.add(str(rknn.get("version") or "").strip())
+            reported_versions.add(sdk_version)
             node_chips = [chip for chip in node_chips if node_chip_precisions.get(chip)]
             node_precisions = sorted({precision for chip in node_chips for precision in node_chip_precisions[chip]})
             precision_source = "agent_report"
@@ -13982,7 +13985,7 @@ def _detect_agent_deploy_resource(item: Dict[str, Any]) -> Dict[str, Any]:
             node_row["supported_precisions"] = sorted(set(node_precisions))
             node_row["supported_precisions_evidence"] = precision_source
             node_row["chip_capabilities"] = {chip: {"precisions": node_chip_precisions[chip]} for chip in node_chips}
-            node_row["sdk_version"] = str(rknn.get("version") or "").strip()
+            node_row["sdk_version"] = sdk_version
         eligible.append(node_row)
 
     if eligible:
@@ -14777,14 +14780,14 @@ from platform_core.rknn_runtime import probe_rknn_toolkit
 
 
 def _v41_rknn_info(py: str) -> Dict[str, Any]:
-    from platform_core.compute_platform_catalog import conversion_templates
+    from platform_core.compute_platform_catalog import conversion_templates, reported_sdk_version
     catalog=_conversion_catalog_repository(DATA_DIR).conversion_catalog()
     vendors={v["id"] for v in catalog["vendors"] if v.get("template_id")=="rknn" and v.get("enabled",True)}
     candidates=[c["sdk_code"].lower() for c in catalog["chips"] if c["vendor_id"] in vendors and c.get("enabled",True)]
     result=probe_rknn_toolkit(py,**({"target_chips":candidates} if candidates else {}))
     return {
         'ok':bool(result.get('available')),
-        'version':str(result.get('version') or ''),
+        'version':reported_sdk_version(result.get('version')),
         'supported_chips':list(result.get('supported_chips') or []),
         'error':str(result.get('error') or ''),
     }

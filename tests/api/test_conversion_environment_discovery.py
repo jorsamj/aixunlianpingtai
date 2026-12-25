@@ -1073,6 +1073,39 @@ def test_v39_create_agent_candidate_finds_only_candidate_beyond_first_page(clien
         assert response.status_code==200 and len(json.loads(file.read_text(encoding='utf-8')))==4
 
 
+@pytest.mark.parametrize("version", [None, "", " \t", 23, "2.3.2"])
+@pytest.mark.parametrize("explicit_matrix", [False, True])
+def test_rknn_discovery_and_admission_require_observed_sdk_version(
+    client, monkeypatch, tmp_path, version, explicit_matrix,
+):
+    from platform_core.compute_platform_catalog import resolve_chip_capability, resolve_conversion_contract
+
+    file, *_ = _setup_resources(tmp_path, monkeypatch)
+    resource = json.loads(file.read_text(encoding="utf-8"))[0]
+    resource["version"] = version
+    if explicit_matrix:
+        resource["chip_capabilities"] = {"rk3588": {"precisions": ["fp16"]}}
+    file.write_text(json.dumps([resource]), encoding="utf-8")
+    result = client.post("/api/v66/projects/p/conversion-environment/discover", json={
+        "mode": "local", "kind": "rockchip", "resource_id": resource["id"],
+    })
+    assert result.status_code == 200, result.text
+    candidate, = result.json()["items"]
+    catalog = {
+        "vendors": [{"id": "r", "template_id": "rknn", "enabled": True}],
+        "chips": [{"id": "rk3588", "vendor_id": "r", "sdk_code": "rk3588", "enabled": True}],
+    }
+    scope = {"vendor_id": "r", "chip_id": "rk3588", "resource": resource}
+    capability = resolve_chip_capability(catalog, **scope)
+    contract = resolve_conversion_contract(catalog, **scope, version={}, params={"precision": "fp16"})
+    allowed = version == "2.3.2"
+    assert candidate["selectable"] is capability["ready"] is contract["ready"] is allowed
+    if not allowed:
+        assert candidate["reason_code"] == "capability_evidence_incomplete"
+        assert capability["status"] == contract["status"] == "pending_detection"
+        assert capability["allowed_precisions"] == []
+
+
 def test_discovery_filters_by_reported_sdk_version(client,monkeypatch,tmp_path):
     _setup_resources(tmp_path,monkeypatch)
     found=client.post('/api/v66/projects/p/conversion-environment/discover',

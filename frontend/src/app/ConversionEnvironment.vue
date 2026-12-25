@@ -110,6 +110,10 @@ function matrixPrecisions(matrix:Record<string,unknown>,chip:string,allowed:stri
   const raw=Array.isArray(entry)?entry:(entry&&typeof entry==='object'?entry.precisions:[]);
   return [...new Set(lowerPrecisions(raw).filter(value=>allowed.includes(value)))].sort();
 }
+function observedVersion(value:unknown){
+  return typeof value==='string'&&!!value.trim();
+}
+
 function capabilityAssessment(row:DeployResource):CapabilityAssessment{
   const category=detectionCategory(row);
   if(category!=='available'){
@@ -125,6 +129,20 @@ function capabilityAssessment(row:DeployResource):CapabilityAssessment{
   const kind=String(row.kind||'').toLowerCase();
   if(!['rockchip','ascend','sophon'].includes(kind)){
     return {qualified:true,headline:'工具检测通过；转换资格以服务端合同为准',combos:[],gap:'',next:''};
+  }
+  if(kind==='rockchip'&&row.mode==='agent'){
+    const nodes=(row.agent_nodes||[]).filter(node=>observedVersion(node.sdk_version));
+    const confirmed=nodes.some(node=>{
+      const chips=node.supported_chips||[];
+      const policy=['fp16','int8'];
+      const matrix=node.chip_capabilities;
+      return matrix
+        ? chips.some(chip=>matrixPrecisions(matrix,chip,policy).length>0)
+        : chips.length===1&&lowerPrecisions(node.supported_precisions).some(precision=>policy.includes(precision));
+    });
+    if(confirmed)return {qualified:true,headline:'工具检测通过，已确认节点转换能力',combos:[],gap:'',next:'具体芯片、精度与 SDK 版本见各节点证据。'};
+    const gap=nodes.length?'未确认节点芯片与精度组合':'缺少节点 SDK 版本';
+    return {qualified:false,headline:'工具检测通过，芯片精度待核验',combos:[],gap,next:'核对节点 SDK 与精度上报后重新检测。'};
   }
   const remote=row.remote_health||{},remoteTools=remote.tools||{};
   const rawChips=kind==='ascend'?[...(row.detected_soc_versions||[]),...(remoteTools.soc_versions||[]),...(remote.soc_versions||[])]:(row.supported_chips||[]);
@@ -142,12 +160,14 @@ function capabilityAssessment(row:DeployResource):CapabilityAssessment{
   }else if(kind==='rockchip'&&chips.length===1&&thresholds.length){
     rawCombos.push({chip:chips[0],precisions:thresholds});
   }
-  const combos=rawCombos.filter(item=>item.precisions.length);
+  const hasVersion=kind==='ascend'||observedVersion(row.version);
+  const combinations=rawCombos.filter(item=>item.precisions.length);
+  const combos=hasVersion?combinations:[];
   const gapParts:string[]=[];
   if(!chips.length)gapParts.push('未上报支持芯片');
-  if(kind!=='ascend'&&!String(row.version||'').trim())gapParts.push('缺少 SDK 版本');
+  if(!hasVersion)gapParts.push('缺少 SDK 版本');
   if(kind==='rockchip'&&!matrix&&chips.length>1)gapParts.push('多个芯片仅上报工具级精度，缺少逐芯片精度证据');
-  if(matrix&&chips.length&&!combos.length)gapParts.push('逐芯片精度证据为空');
+  if(matrix&&chips.length&&!combinations.length)gapParts.push('逐芯片精度证据为空');
   const emptyChips=rawCombos.filter(item=>!item.precisions.length).map(item=>item.chip);
   if(combos.length&&emptyChips.length)gapParts.push(`${emptyChips.join('、')} 未确认精度`);
   if(!combos.length&&!gapParts.length)gapParts.push('尚未形成可确认的芯片与精度组合');

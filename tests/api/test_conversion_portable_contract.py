@@ -98,6 +98,9 @@ def _agent_resource():
 
 
 def _agent_rknn_resource():
+    chips = ["rk3568", "rk3576"]
+    precisions = ["fp16", "int8"]
+    matrix = {"rk3568": {"precisions": ["int8"]}, "rk3576": {"precisions": ["fp16"]}}
     return {
         "id": "agent-rknn",
         "name": "Agent RKNN",
@@ -105,10 +108,13 @@ def _agent_rknn_resource():
         "status": "ready",
         "targets": ["rockchip"],
         "kind": "rockchip",
-        "supported_chips": ["rk3568", "rk3576"],
-        "supported_precisions": ["fp16", "int8"],
-        "chip_capabilities": {"rk3568": {"precisions": ["int8"]},
-                              "rk3576": {"precisions": ["fp16"]}},
+        "version": "2.3.2",
+        "supported_chips": chips,
+        "supported_precisions": precisions,
+        "chip_capabilities": matrix,
+        "agent_nodes": [{"node_id": "node-rknn", "sdk_version": "2.3.2",
+                         "supported_chips": chips, "supported_precisions": precisions,
+                         "chip_capabilities": matrix}],
         "last_checked_at": datetime.now(timezone.utc).isoformat(),
     }
 
@@ -769,6 +775,14 @@ def test_agent_rknn_detection_tracks_current_and_ambiguous_sdk_versions(monkeypa
     rows=[node('node-v1','2.3.3'),node('node-v2','2.3.4')]
     mixed=app_module._detect_agent_deploy_resource(changed)
     assert mixed['status']=='ready' and 'version' not in mixed
+    from platform_core.compute_platform_catalog import resolve_chip_capability
+    catalog={'vendors':[{'id':'r','template_id':'rknn','enabled':True}],
+             'chips':[{'id':'rk3588','vendor_id':'r','sdk_code':'rk3588','enabled':True}]}
+    resolved=resolve_chip_capability(catalog,vendor_id='r',chip_id='rk3588',resource=mixed)
+    assert resolved['ready'] is True and resolved['allowed_precisions']==['fp16']
+    assert resolved['sdk_version']==''
+    assert resolve_chip_capability(catalog,vendor_id='r',chip_id='rk3588',
+        resource={**mixed,'agent_nodes':[]})['status']=='pending_detection'
     assert {item['node_id']:item['sdk_version'] for item in mixed['agent_nodes']}=={'node-v1':'2.3.3','node-v2':'2.3.4'}
     rows=[]
     missing=app_module._detect_agent_deploy_resource(mixed)
@@ -1110,6 +1124,7 @@ def _local_rknn_resource(chips=None, status="ready"):
         "python_path": sys.executable,
         "status": status,
         "targets": ["rockchip"] if status == "ready" else [],
+        "version": "2.3.2",
         "supported_chips": chips if chips is not None else ["rk3568", "rk3576"],
         "supported_precisions": ["fp16", "int8"],
         "chip_capabilities": {chip: {"precisions": ["fp16", "int8"]} for chip in (chips if chips is not None else ["rk3568", "rk3576"])},
@@ -1141,18 +1156,20 @@ def test_local_rknn_fp16_creation_uses_exact_resource_chip_and_python(tmp_path, 
     assert jobs[job["id"]]["resource_id"] == "a800-rknn"
 
 
-@pytest.mark.parametrize("chips, request_chip, state", [
-    (["rk3568"], "rk3576", "ready"),
-    ([], "rk3568", "ready"),
-    (["rk3568", "rk3576"], "rk3568", "missing"),
-    (["rk3568", "rk3576"], "rk3588", "ready"),
+@pytest.mark.parametrize("chips, request_chip, state, sdk_version", [
+    (["rk3568"], "rk3576", "ready", "2.3.2"),
+    ([], "rk3568", "ready", "2.3.2"),
+    (["rk3568", "rk3576"], "rk3568", "missing", "2.3.2"),
+    (["rk3568", "rk3576"], "rk3588", "ready", "2.3.2"),
+    (["rk3568"], "rk3568", "ready", ""),
 ])
 def test_local_rknn_saved_evidence_rejects_unavailable_and_unsupported_before_job(
-    tmp_path, monkeypatch, chips, request_chip, state,
+    tmp_path, monkeypatch, chips, request_chip, state, sdk_version,
 ):
     transport = FakeTransport(result=_rknn_contract())
     _model, _jobs, _artifacts, repository = _patch_creation(monkeypatch, tmp_path, transport)
     saved = _local_rknn_resource(chips, state)
+    saved["version"] = sdk_version
     monkeypatch.setattr(app_module, "_deploy_resource_by_id", lambda _: dict(saved))
     monkeypatch.setattr(app_module, "_detect_local_deploy_resource",
                         lambda _: pytest.fail('formal admission must not rescan SDK'))
@@ -1164,6 +1181,8 @@ def test_local_rknn_saved_evidence_rejects_unavailable_and_unsupported_before_jo
             )
         )
     assert failure.value.status_code == 400
+    if not sdk_version:
+        assert "SDK 版本证据" in failure.value.detail
     assert repository.created == []
     assert transport.calls == []
 
