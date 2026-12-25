@@ -169,8 +169,20 @@ test('the real desktop training wall pages 1500+ tasks with scoped history and d
       await expect(legacyDialog).toBeVisible();
       await expect(legacyDialog.getByRole('heading',{name:'legacy-only-scale',exact:true})).toBeVisible();
       await expect(legacyDialog).toContainText('历史任务来自旧版任务摘要');
+      // Opening a task dialog installs its focus trap asynchronously and runs a
+      // 0.2s enter animation. Wait for that real state instead of pressing Escape
+      // while the new dialog is still entering.
+      await expect.poll(()=>page.evaluate(()=>{
+        const dialog=document.querySelector('.el-overlay-dialog[aria-label="任务详情"]');
+        const overlay=dialog?.closest('.el-overlay');
+        return !!dialog&&!!overlay&&!overlay.classList.contains('dialog-fade-enter-active')&&dialog.contains(document.activeElement);
+      })).toBe(true);
+      console.log('[training-wall-scope]',JSON.stringify({zoom,phase:'dialog-ready'}));
       await page.keyboard.press('Escape');
       await expect(legacyDialog).toBeHidden();
+      await expect.poll(()=>page.evaluate(()=>new URLSearchParams(location.hash.split('?')[1]||'').get('task'))).toBeNull();
+      const afterCloseQuery=new URLSearchParams(page.url().split('#')[1]?.split('?')[1]||'');
+      expect(afterCloseQuery.get('cursor')).toBe(prefix+'.1500');
     }
     await page.goto(url);
     await expect(page.getByText('本页 20 条 · 共 1502 条',{exact:true})).toBeVisible();
