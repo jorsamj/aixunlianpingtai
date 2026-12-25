@@ -90,6 +90,11 @@ function requestNavigate(direction:-1|1){
   if(dirty.value&&!window.confirm('当前复核意见或说明尚未提交，切换后本次修改会丢弃。确定切换到相邻样本？'))return;
   emit('navigate',direction);
 }
+function requestClose(done:()=>void){
+  if(busy.value)return;
+  if(dirty.value&&!window.confirm('当前复核意见或说明尚未提交，关闭后本次修改会丢弃。确定关闭复核？'))return;
+  done();
+}
 function onKeydown(event:KeyboardEvent){
   if(event.defaultPrevented||event.isComposing||event.ctrlKey||event.metaKey||event.altKey||event.shiftKey)return;
   if(event.key!=='ArrowLeft'&&event.key!=='ArrowRight')return;
@@ -109,7 +114,7 @@ onBeforeUnmount(()=>window.removeEventListener('keydown',onKeydown));
 <template>
  <el-dialog :model-value="true" title="独立 Test 样本复核" width="min(1040px,calc(100vw - 32px))" align-center
   class="evaluation-review-dialog" :close-on-click-modal="false" :close-on-press-escape="!busy" :show-close="!busy"
-  @close="emit('close')" @closed="emit('closed')">
+  :before-close="requestClose" @close="emit('close')" @closed="emit('closed')">
   <div class="evaluation-review-layout">
    <section class="evaluation-review-preview" aria-label="当前冻结样本图片与框级诊断">
     <div class="evaluation-review-sample-head"><strong>{{filename}}</strong><span>{{imageId}}</span></div>
