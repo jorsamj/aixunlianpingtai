@@ -272,6 +272,13 @@ test('native report preserves task origin, pages history, and reads frozen evalu
   await expect(entryDialog.locator('.evaluation-review-sample-head strong')).toHaveText('frame-b.png');
   await expect(entryDialog.locator('.evaluation-review-preview .image-frame.expanded')).toBeVisible();
   await expect(entryDialog.getByRole('img',{name:'frame-b.png',exact:true})).toBeVisible();
+  // 换样按样本身份 key 重建复核对话框，新实例先核对原复核回执；等该实例就绪（表单可编辑）并持有焦点后再发 Escape。
+  await expect(entryDialog.getByRole('textbox',{name:'复核说明',exact:true})).toBeEditable();
+  await expect.poll(()=>page.evaluate(()=>{
+    const dialog=document.querySelector('.evaluation-review-dialog');
+    const active=document.activeElement;
+    return !!dialog&&!!active&&(active===dialog||dialog.contains(active));
+  })).toBe(true);
   await page.keyboard.press('Escape');
   await expect(entryDialog).toBeHidden();
   await expect(page.locator('[data-review-sample="i2"]')).toBeFocused();
