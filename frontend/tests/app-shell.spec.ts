@@ -1225,13 +1225,36 @@ test('algorithm detail dialog survives interrupted transitions and Esc closes on
  expect(events.some((event:any)=>event.type==='animationstart'&&event.name==='dialog-fade-in'&&event.duration==='0.2s')).toBe(true);
  expect(events.some((event:any)=>event.type==='animationstart'&&event.name==='dialog-fade-out'&&event.duration==='0.14s')).toBe(true);
  await page.emulateMedia({reducedMotion:'reduce'});
+ await page.evaluate(()=>{
+  (globalThis as any).__v4ReducedDialog={media:matchMedia('(prefers-reduced-motion: reduce)').matches,samples:[] as {target:string;duration:string}[]};
+  const record=(node:Element)=>{
+   const overlay=node.closest('.el-overlay');
+   if(!overlay?.classList.contains('dialog-fade-enter-active')||!overlay.querySelector('.algorithm-detail-dialog'))return;
+   for(const part of [overlay,overlay.querySelector('.el-overlay-dialog'),overlay.querySelector('.el-dialog')]){
+    if(!(part instanceof HTMLElement))continue;
+    (globalThis as any).__v4ReducedDialog.samples.push({target:String(part.className),duration:getComputedStyle(part).animationDuration});
+   }
+  };
+  const observer=new MutationObserver(records=>{
+   for(const mutation of records){
+    if(mutation.type==='attributes'&&mutation.target instanceof Element)record(mutation.target);
+    else if(mutation.type==='childList')for(const node of mutation.addedNodes)if(node instanceof Element)record(node);
+   }
+  });
+  (globalThis as any).__v4ReducedDialogObserver=observer;
+  observer.observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:['class','style']});
+ });
  await title.click();
  await expect(detailDialog).toBeVisible();
  await page.waitForTimeout(300);
- await expect.poll(()=>page.evaluate(()=>{
-  const events=(globalThis as any).__v4LayerEvents as Array<{type:string;name:string;duration:string}>;
-  return [...events].reverse().find(event=>event.type==='animationstart'&&event.name==='dialog-fade-in')?.duration;
- })).toBe('1e-05s');
+ const reducedMotion=await page.evaluate(()=>{
+  (globalThis as any).__v4ReducedDialogObserver?.disconnect();
+  return (globalThis as any).__v4ReducedDialog;
+ });
+ expect(reducedMotion.media).toBe(true);
+ expect(reducedMotion.samples.length).toBeGreaterThan(0);
+ expect([...new Set(reducedMotion.samples.map((row:any)=>row.duration))]).toEqual(['1e-05s']);
+ expect(reducedMotion.samples.some((row:any)=>row.target.includes('el-dialog'))).toBe(true);
  await page.keyboard.press('Escape');
  await expect(detailDialog).toBeHidden();
  await expect(title).toBeFocused();
