@@ -116,10 +116,34 @@ test('scene detail drawer recovers slow/failed reads and keeps focus, scroll loc
  await page.waitForTimeout(300);
  await expect(drawer).toBeVisible();
  await expect.poll(()=>page.evaluate(()=>document.body.classList.contains('el-popup-parent--hidden'))).toBe(true);
+ const finalCloseAt=await page.evaluate(()=>Math.round(performance.now()));
  await page.keyboard.press('Escape');
  await expect(drawer).toBeHidden();
  await expect(trigger).toBeFocused();
  await expect.poll(()=>page.evaluate(()=>document.body.classList.contains('el-popup-parent--hidden'))).toBe(false);
+ const closeState=await page.evaluate(after=>{
+  const events=(globalThis as any).__scenarioDrawerEvents as Array<{type:string;name:string;target:string;at:number}>;
+  const overlay=document.querySelector('.el-overlay.is-drawer');
+  const active=document.activeElement as HTMLElement|null;
+  return {drawerVisible:[...document.querySelectorAll<HTMLElement>('.el-drawer')].some(node=>node.getClientRects().length>0),
+   overlayVisible:overlay?overlay.getClientRects().length>0:false,
+   bodyLocked:document.body.classList.contains('el-popup-parent--hidden'),bodyWidth:document.body.style.width,
+   scrollY:Math.round(window.scrollY),focusedText:active?.textContent?.trim()||'',
+   transitionEnds:events.filter(event=>event.at>=after&&event.type==='transitionend').map(event=>({name:event.name,target:event.target.slice(0,100)}))};
+ },finalCloseAt);
+ expect(closeState.drawerVisible).toBe(false);
+ expect(closeState.overlayVisible).toBe(false);
+ expect(closeState.bodyLocked).toBe(false);
+ expect(closeState.bodyWidth).toBe('');
+ expect(closeState.scrollY).toBe(openedScroll);
+ expect(closeState.focusedText).toContain('详情');
+ expect(closeState.transitionEnds.some(event=>event.target.includes('el-drawer')||event.target.includes('el-overlay'))).toBe(true);
+ const beforeUnlockScroll=closeState.scrollY;
+ await page.mouse.move(300,450);await page.mouse.wheel(0,120);
+ await expect.poll(()=>page.evaluate(()=>Math.round(window.scrollY))).toBeGreaterThan(beforeUnlockScroll);
+ const unlockedScroll=await page.evaluate(()=>Math.round(window.scrollY));
+ await page.evaluate(y=>window.scrollTo(0,y),openedScroll);
+ const lockLifecycle={reopenDuringLeave,closed:closeState,unlockedScroll};
  failRemaining=2;
  const requestsBeforeFailure=detailRequests;
  await trigger.click();
@@ -173,8 +197,9 @@ test('scene detail drawer recovers slow/failed reads and keeps focus, scroll loc
  await expect(drawer).toBeHidden();
  await expect(trigger).toBeFocused();
  const events=await page.evaluate(()=>(globalThis as any).__scenarioDrawerEvents);
- const motionEvidence={styleBeforeReduced,reducedStyles,reducedMotionEvents:events};
+ const motionEvidence={styleBeforeReduced,reducedStyles,reducedMotionEvents:events,lockLifecycle};
  writeFileSync(info.outputPath('scenario-drawer-motion-events.json'),JSON.stringify(motionEvidence,null,2));
+ writeFileSync(info.outputPath('scenario-drawer-lock-lifecycle.json'),JSON.stringify(lockLifecycle,null,2));
  await info.attach('scenario-drawer-motion-events.json',{body:JSON.stringify(motionEvidence,null,2),contentType:'application/json'});
  await page.emulateMedia({reducedMotion:null});
 });

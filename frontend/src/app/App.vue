@@ -8,6 +8,7 @@ import {menus,legacyUrl} from './navigation';
 import {safeReturnHref} from '../views/native-workspace';
 import WorkspaceNavigation from './WorkspaceNavigation.vue';
 import WorkspaceBackButton from '../components/WorkspaceBackButton.vue';
+import {releaseStaleModalLockIfIdle} from './modal-lock';
 const store=useWorkspace(),route=useRoute(),router=useRouter(),error=ref(''),accessUnavailable=ref(false);
 const returnToHref=computed(()=>safeReturnHref(route.query.returnTo));
 function preference(key:string){
@@ -251,14 +252,7 @@ function releaseStaleModalLock(event:Event){
  if(staleModalLockTimer!==undefined)window.clearTimeout(staleModalLockTimer);
  staleModalLockTimer=window.setTimeout(()=>{
   staleModalLockTimer=undefined;
-  if(!document.body.classList.contains('el-popup-parent--hidden'))return;
-  const stillOpen=[...document.querySelectorAll<HTMLElement>('.el-overlay')].some(node=>{
-   const style=getComputedStyle(node);
-   return node.getClientRects().length>0&&style.display!=='none'&&style.visibility!=='hidden';
-  });
-  if(stillOpen)return;
-  document.body.classList.remove('el-popup-parent--hidden');
-  document.body.style.removeProperty('width');
+  releaseStaleModalLockIfIdle();
  },240);
 }
 onMounted(async()=>{
