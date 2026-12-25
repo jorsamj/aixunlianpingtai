@@ -150,7 +150,16 @@ test('the real desktop training wall pages 1500+ tasks with scoped history and d
       await page.screenshot({path:info.outputPath(`training-wall-last-page-1280x720-zoom-${zoom*100}.png`),animations:'disabled'});
       const lastRow=page.getByRole('row').filter({hasText:'legacy-only-scale'});
       const legacyDetail=lastRow.getByRole('button',{name:'详情',exact:true});
-      await legacyDetail.scrollIntoViewIfNeeded();
+      const scopeStart=Date.now();
+      const located={rows:await lastRow.count(),details:await legacyDetail.count()};
+      console.log('[training-wall-scope]',JSON.stringify({zoom,phase:'before-scroll',located,elapsed_ms:Date.now()-scopeStart}));
+      await page.evaluate(()=>{
+        const row=[...document.querySelectorAll('.training-tasks .el-table__body tr')].find(node=>node.textContent?.includes('legacy-only-scale'));
+        const detail=row?[...row.querySelectorAll('button')].find(node=>node.textContent?.trim()==='详情'):null;
+        if(!detail)throw new Error('training-wall-scroll-target-missing');
+        detail.scrollIntoView({block:'center',inline:'center'});
+      });
+      console.log('[training-wall-scope]',JSON.stringify({zoom,phase:'after-scroll',elapsed_ms:Date.now()-scopeStart}));
       await expect(legacyDetail).toBeInViewport({ratio:1});
       await expect(page.getByRole('button',{name:'上一页',exact:true})).toBeInViewport();
     }
