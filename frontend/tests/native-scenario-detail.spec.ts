@@ -138,12 +138,13 @@ test('scene detail drawer recovers slow/failed reads and keeps focus, scroll loc
  expect(closeState.scrollY).toBe(openedScroll);
  expect(closeState.focusedText).toContain('详情');
  expect(closeState.transitionEnds.some(event=>event.target.includes('el-drawer')||event.target.includes('el-overlay'))).toBe(true);
- const beforeUnlockScroll=closeState.scrollY;
- await page.mouse.move(300,450);await page.mouse.wheel(0,120);
- await expect.poll(()=>page.evaluate(()=>Math.round(window.scrollY))).toBeGreaterThan(beforeUnlockScroll);
+ const scrollBounds=await page.evaluate(()=>Math.max(0,document.documentElement.scrollHeight-innerHeight));
+ const wheelDelta=closeState.scrollY>=scrollBounds-1?-120:120;
+ await page.mouse.move(300,450);await page.mouse.wheel(0,wheelDelta);
+ await expect.poll(()=>page.evaluate(()=>Math.round(window.scrollY))).not.toBe(closeState.scrollY);
  const unlockedScroll=await page.evaluate(()=>Math.round(window.scrollY));
  await page.evaluate(y=>window.scrollTo(0,y),openedScroll);
- const lockLifecycle={reopenDuringLeave,closed:closeState,unlockedScroll};
+ const lockLifecycle={reopenDuringLeave,closed:closeState,wheelDelta,unlockedScroll};
  failRemaining=2;
  const requestsBeforeFailure=detailRequests;
  await trigger.click();
