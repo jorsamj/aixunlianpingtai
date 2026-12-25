@@ -109,8 +109,13 @@ test('native training tasks preserve cursor, detail identity and cancellation tr
   });
 
   await page.goto('/app/#/projects/p/training/tasks?query=train');
-  await expect(page.getByRole('cell',{name:'已请求取消',exact:true})).toBeVisible();
-  await expect(page.getByText('100% · cancelling')).toBeVisible();
+  // The authority is CANCEL_REQUESTED at 100%: the same task row must show the
+  // in-flight cancellation status and its localized phase, never a success label.
+  const parentRow=page.getByRole('row').filter({has:page.getByRole('checkbox',{name:'选择当前行',exact:true})});
+  await expect(parentRow).toHaveCount(1);
+  await expect(parentRow.getByRole('cell',{name:'已请求取消',exact:true})).toBeVisible();
+  await expect(parentRow.getByRole('cell',{name:/^100% · 正在停止/})).toBeVisible();
+  await expect(parentRow.getByRole('cell',{name:'已完成',exact:true})).toHaveCount(0);
   await page.getByRole('button',{name:'下一页'}).click();
   await expect(page.getByRole('cell',{name:'trainprep_t',exact:true})).toBeVisible();
   await expect(page).toHaveURL(/cursor=next/);
@@ -1011,11 +1016,17 @@ test('training lifecycle bulk actions journal partial, failed and unknown receip
   await expect(journal).toContainText('待核验 1');
   await expect(page.getByRole('button',{name:'批量停止（1）'})).toBeDisabled();
   await page.screenshot({path:info.outputPath('vue-batch-390x844.png'),animations:'disabled'});
-  const row=page.getByRole('row').filter({has:page.getByRole('cell',{name:'one',exact:true})});
-  await row.getByRole('button',{name:'详情',exact:true}).click();
+  // At 390px the task-ID column is intentionally hidden; the selection checkbox
+  // keeps the same accessible identity for this row without restoring that column.
+  const row=page.getByRole('row').filter({has:checkbox('one')});
+  await expect(row).toHaveCount(1);
+  const detailButton=row.getByRole('button',{name:'详情',exact:true});
+  await expect(detailButton).toBeVisible();
+  await detailButton.click();
   const detail=page.getByRole('dialog',{name:'任务详情'});
   await expect(detail.getByRole('button',{name:'停止任务',exact:true})).toBeDisabled();
   await expect(detail.getByRole('button',{name:'暂停训练',exact:true})).toBeDisabled();
+  await page.screenshot({path:info.outputPath('vue-batch-detail-390x844.png'),animations:'disabled'});
   expect(writes).toHaveLength(5);
   await page.keyboard.press('Escape');
   await expect(detail).toBeHidden();
