@@ -51,8 +51,9 @@ test('conversion detection start and result-read keep independent loading, ident
  await expect(start).toBeDisabled();
  await expect(start).not.toHaveClass(/is-loading/);
  releaseRead();
- await expect(card.locator('.el-tag')).toHaveText('检测通过');
- await expect(card).toContainText('当前检测通过');
+ await expect(card.locator('.el-tag')).toHaveText('工具检测通过');
+ await expect(card).toContainText('工具检测通过，芯片精度待核验');
+ await expect(card).not.toContainText('当前检测通过');
  expect(starts).toBe(1);
  expect(reads).toBe(1);
 });
@@ -137,4 +138,94 @@ test('conversion environment shows each Agent node own chips and precision witho
  await expect(matrixCard.locator('.agent-node-row')).toContainText('支持精度：rk3588(fp16)；rk3576(int8)');
  await expect(matrixCard.locator('.agent-node-row')).not.toContainText('支持精度：fp16 / int8');
  await expect(matrixCard.locator('.agent-node-row')).toContainText('SDK 版本：2.3.3');
+});
+
+test('conversion environment separates tool detection from confirmed chip precision combinations',async({page})=>{
+ const version='2.3.2';
+ const items=[
+  resource('chip-matrix','逐芯片矩阵',{version,supported_chips:['rk3568','rk3576'],supported_precisions:['fp16','int8'],
+   chip_capabilities:{rk3568:{precisions:['int8']},rk3576:{precisions:['fp16']}},detection:{state:'available'}}),
+  resource('tool-only-multi','多芯片缺矩阵',{version,supported_chips:['rk3568','rk3576'],supported_precisions:['fp16','int8'],
+   detection:{state:'available'}}),
+  resource('single-legacy','单芯片工具级',{version,supported_chips:['rk3568'],supported_precisions:['fp16','int8'],
+   detection:{state:'available'}}),
+  resource('empty-matrix','逐芯片矩阵为空',{version,supported_chips:['rk3568'],supported_precisions:['fp16'],
+   chip_capabilities:{},detection:{state:'available'}}),
+ ];
+ await serve(page,items);
+ await page.goto('/app/#/projects/p/conversion-environment');
+ await expect(page.locator('.environment-resource').first()).toBeVisible();
+ await expect(page.getByText('实际可运行')).toHaveCount(0);
+ const matrixCard=page.locator('.environment-resource').filter({has:page.getByRole('heading',{name:'逐芯片矩阵',exact:true})});
+ await expect(matrixCard.locator('.el-tag')).toHaveText('工具检测通过');
+ await expect(matrixCard.locator('.environment-capability')).toHaveAttribute('data-capability','confirmed');
+ await expect(matrixCard.locator('.environment-combos li')).toHaveCount(2);
+ await expect(matrixCard.locator('.environment-combos')).toContainText('rk3568');
+ await expect(matrixCard.locator('.environment-combos')).toContainText('INT8');
+ await expect(matrixCard.locator('.environment-combos')).toContainText('rk3576');
+ await expect(matrixCard.locator('.environment-combos')).toContainText('FP16');
+ const toolOnly=page.locator('.environment-resource').filter({hasText:'多芯片缺矩阵'});
+ await expect(toolOnly.locator('.el-tag')).toHaveText('工具检测通过');
+ await expect(toolOnly.locator('.environment-capability')).toHaveAttribute('data-capability','evidence_incomplete');
+ await expect(toolOnly).toContainText('工具检测通过，芯片精度待核验');
+ await expect(toolOnly).toContainText('缺少逐芯片精度证据');
+ await expect(toolOnly.locator('.environment-combos')).toHaveCount(0);
+ await expect(toolOnly.locator('.el-tag')).not.toHaveClass(/el-tag--success/);
+ const single=page.locator('.environment-resource').filter({hasText:'单芯片工具级'});
+ await expect(single.locator('.environment-capability')).toHaveAttribute('data-capability','confirmed');
+ await expect(single.locator('.environment-combos li')).toHaveCount(1);
+ await expect(single.locator('.environment-combos')).toContainText('rk3568');
+ await expect(single.locator('.environment-combos')).toContainText('FP16 / INT8');
+ const emptyMatrix=page.locator('.environment-resource').filter({hasText:'逐芯片矩阵为空'});
+ await expect(emptyMatrix.locator('.environment-capability')).toHaveAttribute('data-capability','evidence_incomplete');
+ await expect(emptyMatrix).toContainText('工具检测通过，芯片精度待核验');
+ await expect(emptyMatrix).toContainText('逐芯片精度证据为空');
+ await expect(emptyMatrix.locator('.environment-combos')).toHaveCount(0);
+});
+
+test('conversion environment first resource evidence and detect action fit the first screen',async({page},info)=>{
+ const items=[
+  resource('available','正常通过',{detection:{state:'available'}}),
+  resource('tool-missing','工具不可用',{detection:{state:'unavailable',error:'未发现 RKNN 工具链'}}),
+  resource('request-failed','请求失败',{detection:{state:'failed',error:'探测请求超时'}}),
+  resource('checking','检测进行中',{detection:{state:'checking'}}),
+  resource('not-checked','尚未检测',{detection:{state:'not_checked'}}),
+  resource('expired','证据过期',{detection:{state:'expired'}}),
+  resource('conflict','冲突待核验',{status:'unchecked',detection:{state:'available'}}),
+  resource('unknown','未知状态',{detection:{state:'mystery'}}),
+ ];
+ let starts=0;
+ await serve(page,items);
+ await page.route('**/api/v39/deploy/resources/available/detect/start',route=>{
+  starts++;
+  return route.fulfill({json:{...items[0],detection:{state:'checking',checked_at:null}}});
+ });
+ await page.goto('/app/#/projects/p/conversion-environment');
+ const first=page.locator('.environment-resource').first();
+ await expect(first).toBeVisible();
+ for(const [width,height] of [[1440,900],[1280,720]]){
+  await page.setViewportSize({width,height});
+  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  const layout=await page.evaluate(()=>{
+   const card=document.querySelector('.environment-resource') as HTMLElement;
+   const box=(selector:string)=>{const el=card.querySelector(selector);if(!el)return null;const b=el.getBoundingClientRect();return {top:Math.round(b.top),bottom:Math.round(b.bottom),left:Math.round(b.left),right:Math.round(b.right)}};
+   return {scrollWidth:document.documentElement.scrollWidth,innerWidth,
+    cardTop:Math.round(card.getBoundingClientRect().top),headline:card.querySelector('.environment-capability-headline')?.textContent||'',
+    capability:box('.environment-capability'),gap:box('.environment-capability-gap'),
+    tag:box('.el-tag'),buttons:[...card.querySelectorAll('button')].map(el=>{const b=el.getBoundingClientRect();return {text:el.textContent,top:Math.round(b.top),bottom:Math.round(b.bottom)}})};
+  });
+  expect(layout.scrollWidth,`width ${width}`).toBeLessThanOrEqual(layout.innerWidth);
+  expect(layout.cardTop).toBeLessThan(height);
+  expect(layout.capability?.bottom).toBeLessThan(height);
+  expect(layout.headline).toBe('工具检测通过，芯片精度待核验');
+  const detect=first.getByRole('button',{name:'检测',exact:true});
+  await expect(detect).toBeInViewport();
+  const box=await detect.boundingBox();
+  expect(box&&box.y+box.height,`detect ${width}`).toBeLessThanOrEqual(height);
+  await page.screenshot({path:info.outputPath(`conversion-environment-first-screen-${width}x${height}.png`),animations:'disabled'});
+ }
+ const detect=first.getByRole('button',{name:'检测',exact:true});
+ await detect.click();
+ await expect.poll(()=>starts).toBe(1);
+ await expect(first.locator('.el-tag')).toHaveText('检测中');
 });

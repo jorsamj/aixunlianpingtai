@@ -4,7 +4,7 @@ import vm from 'node:vm';
 import {readFileSync} from 'node:fs';
 
 const source=readFileSync(new URL('../../static/app.js',import.meta.url),'utf8');
-const cardStart=source.indexOf('  function deployResourceState(r){');
+const cardStart=source.indexOf('  function deployResourceHasRknnCombination(r){');
 const cardEnd=source.indexOf('  window.renderDeployResources=function(){',cardStart);
 assert.ok(cardStart>0&&cardEnd>cardStart);
 const pill=source.split('\n').find(line=>line.trim().startsWith('function statusPill(s)'));
@@ -15,9 +15,24 @@ const card=row=>ctx.deployResourceCard(row);
 
 test('legacy deployment card paints only canonical ready evidence and exposes detection failures',()=>{
  const base={id:'r1',name:'隔离资源',kind:'rockchip',mode:'local',status:'ready',targets:['rockchip']};
- const available=card({...base,detection:{state:'available'}});
+ const combination={...base,version:'2.3.2',supported_chips:['rk3568','rk3576'],supported_precisions:['fp16','int8'],
+  chip_capabilities:{rk3568:{precisions:['int8']},rk3576:{precisions:['fp16']}}};
+ const available=card({...combination,detection:{state:'available'}});
  assert.match(available, /is-ready/);
  assert.match(available, />可用</);
+ const singleLegacy=card({...base,version:'2.3.2',supported_chips:['rk3568'],supported_precisions:['fp16','int8'],
+  detection:{state:'available'}});
+ assert.match(singleLegacy, /is-ready/);
+ assert.match(singleLegacy, />可用</);
+ for(const evidence of [
+  {...base,version:'2.3.2',supported_chips:['rk3568','rk3576'],supported_precisions:['fp16','int8']},
+  {...base,version:'2.3.2',supported_chips:['rk3568'],supported_precisions:['fp16'],chip_capabilities:{}},
+  {...base,supported_chips:['rk3568'],supported_precisions:['fp16'],chip_capabilities:{rk3568:{precisions:['fp16']}}},
+ ]){
+  const incomplete=card({...evidence,detection:{state:'available'}});
+  assert.doesNotMatch(incomplete,/is-ready|>可用</);
+  assert.match(incomplete,/工具检测通过，芯片精度待核验/);
+ }
  for(const [state,label] of [['expired','检测已过期'],['checking','检测中'],['failed','检测请求失败'],['unavailable','工具不可用'],['not_checked','待检测']]){
   const html=card({...base,detection:{state,error:state==='failed'?'探测请求超时':undefined}});
   assert.doesNotMatch(html,/is-ready/);
@@ -27,6 +42,7 @@ test('legacy deployment card paints only canonical ready evidence and exposes de
  const conflict=card({...base,status:'unchecked',detection:{state:'available'}});
  assert.doesNotMatch(conflict,/is-ready|>可用</);
  assert.match(conflict,/待核验/);
+ assert.doesNotMatch(conflict,/工具检测通过/);
  const legacy=card(base);
  assert.match(legacy,/is-ready/);
  assert.match(legacy,/>可用</);
