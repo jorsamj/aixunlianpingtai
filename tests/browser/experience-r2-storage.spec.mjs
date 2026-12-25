@@ -70,8 +70,9 @@ test('R2 storage management columns and four-step rescan dialog keep safe defaul
   for (const header of ['存储源名称', '类型', '容量', '状态', '操作']) {
     await expect(page.getByRole('columnheader', {name: header, exact: true})).toBeVisible();
   }
-  await expect(page.locator('.app-page-actions').getByRole('button', {name: '新增存储源', exact: true})).toBeVisible();
-  await expect(page.locator('.app-page-actions').getByRole('button', {name: '刷新', exact: true})).toBeVisible();
+  const sourcesPanel = page.getByRole('region', {name: '素材存储', exact: true});
+  await expect(sourcesPanel.getByRole('button', {name: '新增存储源', exact: true})).toBeVisible();
+  await expect(sourcesPanel.getByRole('button', {name: '刷新存储源', exact: true})).toBeVisible();
   await expect(row.getByRole('button', {name: '测试连接', exact: true})).toHaveClass(/workspace-action-secondary/);
   await expect(row.getByRole('button', {name: '编辑', exact: true})).toHaveClass(/workspace-action-secondary/);
   await page.screenshot({path: info.outputPath('experience-r2-storage-management-1440x900.png'), animations: 'disabled'});
