@@ -55,9 +55,12 @@ test('native AI task detail shows real progress and writes through the existing 
  expect(await page.locator('.ai-task-tabs').evaluate(el=>{
    const selected=el.querySelector('button[aria-selected="true"]') as HTMLElement|null;
    const plain=el.querySelector('button') as HTMLElement|null;
-    const create=document.querySelector('.app-page-actions a.el-button') as HTMLElement|null;
-   return {underline:selected?getComputedStyle(selected).textDecorationLine:null,border:selected?getComputedStyle(selected).borderBottomStyle:null,plainUnderline:plain?getComputedStyle(plain).textDecorationLine:null,createUnderline:create?getComputedStyle(create).textDecorationLine:null};
- })).toEqual({underline:'none',border:'solid',plainUnderline:'none',createUnderline:'none'});
+   return {underline:selected?getComputedStyle(selected).textDecorationLine:null,border:selected?getComputedStyle(selected).borderBottomStyle:null,plainUnderline:plain?getComputedStyle(plain).textDecorationLine:null};
+ })).toEqual({underline:'none',border:'solid',plainUnderline:'none'});
+ const aiTasks=page.getByRole('region',{name:'AI 标注任务',exact:true});
+ const createTask=aiTasks.getByRole('link',{name:'新建任务',exact:true});
+ await expect(createTask).toBeVisible();
+ await expect(createTask).toHaveCSS('text-decoration-line','none');
  await page.setViewportSize({width:1440,height:900});
  await page.screenshot({path:info.outputPath('ai-tasks-spa-1440x900.png'),animations:'disabled'});
  expect(writes).toEqual([]);
