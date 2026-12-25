@@ -1,5 +1,7 @@
 # V4 正式整改活跃清单与证据索引（2026-12-22）
 
+- **2026-12-26 补验收四项 · 42.24.615**：转换环境 #34 的缺 SDK 版本反例、训练墙 125%/150% 的分页与详情操作、同项目原任务删除回执、嵌套抽屉动效与滚动恢复已定向 LOCALLY_VERIFIED。全局视觉和规模用例保留原未闭状态。证据见 `artifacts/test-runs/codex-f0cec1f0-followup/`。
+
 - 分支：`feature/external-algorithm-publishing`；开工 HEAD `0c484f26018bee21e73653710b7ca5986e06c2f4`；当前有效版本 `42.24.614`（保持本轮返修不重复升版）。
 - 状态说明：`IMPLEMENTED` 仅代码落地；`LOCALLY_VERIFIED` 仅当前隔离定向用例；`VISUAL_NOT_VERIFIED` 尚无独立目视签审；`CI_PENDING/CI_PASS` 必须绑定最终完整 SHA；生产、现场、真实硬件均不作为本轮验证。
 - **2026-12-26 42.24.615 A–G联合返修（`d1e376668`,`2be32edcf`,`6e1e143ac`,`0d9b407b0`,`d7e627aa3`,`fb1bbfec0`）— LOCAL定向 LOCALLY_VERIFIED / CI_PENDING**：A training detail FocusTrap paused残留经隔离真实Chrome125/150%三对照证实，detailInstance key在empty→non-empty task重建，3对照修后3 passed15.6s、训练任务native全24 passed1.0m；B/C observation完整失效+检测替换不继承、未来年龄拒绝、naive本地/UTC归一，52条转换定向 passed、unit6 passed、全四文件159 passed另1本地spawn harness环境限制；D ConversionEnvironment按服务端逐芯片证据区分工具检测与可确认组合、首屏压缩（1440按钮910→671/1280按钮991→688无横溢），旧static同源资格门，检测UI5 passed、相关8 passed、node:test4 passed；E deleteTask以发起时project/task/detailEpoch/detailInstance/token控制迟到成功/失败/UNKNOWN/close/notice/busy/列表，late deletion4 passed、训练任务native全24 passed；F 复核弹窗Esc/右上角关闭前复用dirty确认，取消保留/确认仅关复核层/POST0，报告UI9 passed27.3s；G 报告概况去同义重复、失败安全摘要+下一步、缺失指标紧凑(0保持0)，9 passed27.3s。独立目视工具超时，D/G **VISUAL_NOT_VERIFIED**，1500+规模与真实SDK/硬件/PG/Picker/生产未验，待新SHA CI一次查询。
