@@ -13878,7 +13878,7 @@ def _detect_remote_deploy_resource(item: Dict[str, Any]) -> Dict[str, Any]:
 
 def _detect_agent_deploy_resource(item: Dict[str, Any]) -> Dict[str, Any]:
     item = dict(item)
-    from platform_core.conversion_environment_discovery import _rknn_chip_matrix, _rknn_precision_values
+    from platform_core.conversion_environment_discovery import _rknn_chip_matrix, _rknn_precision_values, _rknn_supported_chips
     kind = str(item.get("kind") or "").strip().lower()
     if kind not in {"rockchip", "onnx", "ultralytics", "paddle"}:
         item.update(
@@ -13919,11 +13919,10 @@ def _detect_agent_deploy_resource(item: Dict[str, Any]) -> Dict[str, Any]:
         if kind == "rockchip":
             rknn = node_runtime.get("rknn_toolkit2")
             rknn = dict(rknn) if isinstance(rknn, Mapping) else {}
-            node_chips = [
-                str(chip).strip().lower()
-                for chip in (rknn.get("supported_chips") or [])
-                if str(chip).strip().lower() in SUPPORTED_PORTABLE_RKNN_CHIPS
-            ]
+            node_chips,chip_report_malformed=(_rknn_supported_chips(rknn.get("supported_chips"))
+                                               if "supported_chips" in rknn else ([],False))
+            if chip_report_malformed:
+                evidence_gaps.append("节点上报 supported_chips 类型或成员无效")
             if not bool(rknn.get("available")) or not node_chips:
                 continue
             reported_precisions = rknn.get("supported_precisions")
@@ -13933,7 +13932,7 @@ def _detect_agent_deploy_resource(item: Dict[str, Any]) -> Dict[str, Any]:
             for chip in node_chips:
                 if chip_matrix is not None:
                     values = _rknn_precision_values(chip_matrix.get(chip, []))
-                elif reported is not None and (len(node_chips) == 1 or len(reported) == 1):
+                elif not chip_report_malformed and reported is not None and (len(node_chips) == 1 or len(reported) == 1):
                     values = sorted(set(reported))
                 else:
                     values = []

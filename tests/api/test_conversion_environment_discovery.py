@@ -931,6 +931,85 @@ def test_v39_create_agent_candidate_id_ignores_liveness_heartbeat_when_observati
     assert accepted.status_code==200 and len(json.loads(file.read_text(encoding='utf-8')))==4
 
 
+@pytest.mark.parametrize('chips',[
+    ['rk3568','rk3576'],
+    ['RK3568',' rk3576 '],
+    [' RK3568 ',' RK3576 '],
+    ['rk3576','rk3568'],
+    ['rk3568',' RK3568 ','rk3576','RK3576 '],
+    ['rk3568',23,'rk3576',None],
+    ['rk3568','rk9999','RK3576'],
+])
+def test_agent_chip_names_are_canonical_unique_for_ambiguity_discovery_detection_and_post(client,monkeypatch,tmp_path,chips):
+    file,_,_=_setup_resources(tmp_path,monkeypatch)
+    repository,nodes,token,runtime=_real_agent_registry(tmp_path,monkeypatch,with_checked_at=True)
+    stamp=runtime['checked_at']
+    def report(names):
+        return {'python_executable':'/isolated/onnx/py-a','environment_id':'env-a','checked_at':stamp,
+                'rknn_toolkit2':{'available':True,'version':'2.3.2','checked_at':stamp,
+                    'supported_chips':names,'supported_precisions':['fp16','int8'],
+                    'python_executable':'/isolated/rknn/py-a'}}
+    nodes.heartbeat('real-agent',token,{'reported_capabilities':['conversion','conversion.rknn'],'runtime':report(['rk3568','rk3576'])})
+    baseline=_one_candidate(client,'rockchip')
+    assert baseline['state']=='not_checked' and baseline['selectable'] is False
+    assert [cap['precisions'] for cap in baseline['chip_capabilities']]==[[],[]]
+    nodes.heartbeat('real-agent',token,{'reported_capabilities':['conversion','conversion.rknn'],'runtime':report(chips)})
+    candidate=_one_candidate(client,'rockchip')
+    assert candidate['state']=='not_checked' and candidate['selectable'] is False
+    assert candidate['candidate_id']==baseline['candidate_id'] and candidate['environment_id']==baseline['environment_id']
+    assert candidate['chip_capabilities']==baseline['chip_capabilities']
+    reverse=client.post('/api/v66/projects/p/conversion-environment/discover',
+                        json={'mode':'agent','kind':'rockchip','chip':'rk3576','precision':'int8'}).json()
+    assert reverse['matched']==0 and reverse['items']==[]
+    checked=api._detect_agent_deploy_resource({'id':'canonical-chips','kind':'rockchip','mode':'agent','status':'unchecked'})
+    assert checked['status']=='missing' and checked['supported_chips']==[]
+    secrets,saves=_install_agent_write_counter(api,monkeypatch)
+    before=file.read_bytes();mtime=file.stat().st_mtime_ns
+    rejected=client.post('/api/v39/deploy/resources',headers={'X-Conversion-Discovery-Candidate':candidate['candidate_id']},
+                         json={'name':'多芯片模糊候选不得新建','kind':'rockchip','mode':'agent'})
+    assert rejected.status_code==409 and file.read_bytes()==before and file.stat().st_mtime_ns==mtime
+    assert secrets.set_calls==0 and saves==[]
+
+
+@pytest.mark.parametrize('bad_chips',[23,'rk3568',{'rk3568':{'precisions':['fp16']}},None,[23],[None,23],['rk3568',23]])
+@pytest.mark.parametrize('bad_first',[False,True])
+def test_malformed_agent_rknn_chip_report_is_isolated_by_node_and_toolchain(client,monkeypatch,tmp_path,bad_chips,bad_first):
+    file,_,_=_setup_resources(tmp_path,monkeypatch)
+    repository,nodes,token,runtime=_real_agent_registry(tmp_path,monkeypatch,with_checked_at=True)
+    stamp=runtime['checked_at']
+    allowed=['conversion','conversion.rknn']
+    _,bad_token=nodes.create({'node_id':'bad-agent','display_name':'坏上报节点','allowed_capabilities':allowed})
+    nodes.heartbeat('bad-agent',bad_token,{'reported_capabilities':allowed,'runtime':{
+        'python_executable':'/isolated/bad/onnx','environment_id':'bad-env','checked_at':stamp,
+        'rknn_toolkit2':{'available':True,'version':'2.3.2','checked_at':stamp,
+            'supported_chips':bad_chips,'supported_precisions':['fp16','int8'],
+            'python_executable':'/isolated/bad/rknn'}}})
+    class OrderedNodes:
+        def __init__(self,_repository):pass
+        def list_public(self):
+            rows=nodes.list_public()
+            return list(reversed(rows)) if bad_first else rows
+    monkeypatch.setattr(api,'ServiceNodeRepository',OrderedNodes)
+    rockchip=client.post('/api/v66/projects/p/conversion-environment/discover',
+                         json={'mode':'agent','kind':'rockchip'}).json()
+    rknn_items=[item for item in rockchip['items'] if item['kind']=='rockchip']
+    healthy=[item for item in rknn_items if item['node_id']=='real-agent']
+    assert len(healthy)==1 and healthy[0]['state']=='available' and healthy[0]['selectable'] is True
+    assert all(not item['selectable'] for item in rknn_items if item['node_id']=='bad-agent')
+    assert any(f.get('node_id')=='bad-agent' and f.get('code')=='node_report_invalid' for f in rockchip['failures'])
+    onnx=client.post('/api/v66/projects/p/conversion-environment/discover',
+                     json={'mode':'agent','kind':'onnx'}).json()
+    assert {item['node_id'] for item in onnx['items'] if item['kind']=='onnx'}=={'real-agent','bad-agent'}
+    assert all(item['state']=='available' and item['selectable'] for item in onnx['items'] if item['kind']=='onnx')
+    checked=api._detect_agent_deploy_resource({'id':'rknn-health','kind':'rockchip','mode':'agent','status':'unchecked'})
+    assert checked['status']=='ready'
+    assert [row['node_id'] for row in checked['agent_nodes']]==['real-agent']
+    assert checked['supported_chips']==['rk3588'] and checked['supported_precisions']==['fp16']
+    checked_onnx=api._detect_agent_deploy_resource({'id':'onnx-health','kind':'onnx','mode':'agent','status':'unchecked'})
+    assert checked_onnx['status']=='ready'
+    assert {row['node_id'] for row in checked_onnx['agent_nodes']}=={'real-agent','bad-agent'}
+
+
 @pytest.mark.parametrize('mutation',['authorization','offline','expired','removed'])
 def test_v39_create_agent_candidate_rechecks_mutated_authority_at_lock_entry(client,monkeypatch,tmp_path,mutation):
     file,_,_=_setup_resources(tmp_path,monkeypatch)

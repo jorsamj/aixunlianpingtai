@@ -108,6 +108,22 @@ def _rknn_chip_matrix(raw: Any) -> dict[str, list[str]]:
     return {name: sorted(values) for name, values in normalized.items()}
 
 
+def _rknn_supported_chips(raw: Any) -> tuple[list[str], bool]:
+    """Canonical unique supported RKNN chips plus a malformed-report flag."""
+    if not isinstance(raw, (list, tuple)):
+        return [], True
+    malformed = False
+    chips: set[str] = set()
+    for value in raw:
+        if not isinstance(value, str):
+            malformed = True
+            continue
+        name = value.strip().lower()
+        if name in {"rk3566", "rk3568", "rk3576", "rk3588", "rk3588s"}:
+            chips.add(name)
+    return sorted(chips), malformed
+
+
 def _environment_ref(prefix: str, *parts: Any) -> str:
     raw = "\0".join(str(part or "") for part in parts)
     return prefix + hashlib.sha256(raw.encode()).hexdigest()[:16]
@@ -271,7 +287,13 @@ def _agent_candidates(nodes: list[dict[str, Any]], now: datetime) -> tuple[list[
             effective = set(node.get("effective_capabilities") or [])
             runtime = node.get("runtime") if isinstance(node.get("runtime"), dict) else {}
             rknn = runtime.get("rknn_toolkit2") if isinstance(runtime.get("rknn_toolkit2"), dict) else {}
-            supported = bool(rknn.get("available")) and bool(rknn.get("supported_chips"))
+            chip_names, chip_report_malformed = (
+                _rknn_supported_chips(rknn.get("supported_chips")) if "supported_chips" in rknn else ([], False)
+            )
+            if chip_report_malformed:
+                failures.append({"source": "agent", "node_id": node_id, "code": "node_report_invalid",
+                                 "message": "节点上报 supported_chips 类型或成员无效，已隔离到该节点工具链"})
+            supported = bool(rknn.get("available")) and bool(chip_names)
             reported_at = _iso(rknn.get("checked_at") or runtime.get("checked_at") or node.get("last_heartbeat_at"))
             report_age = _age_seconds(reported_at, now)
             state, code, reason = "available", "", "节点已上报可用工具链"
@@ -282,25 +304,22 @@ def _agent_candidates(nodes: list[dict[str, Any]], now: datetime) -> tuple[list[
             elif not rknn:
                 state, code, reason = "not_checked", "not_reported", "节点尚未上报 RKNN 工具链能力"
             elif not supported:
-                state, code, reason = "unavailable", "toolchain_unavailable", _iso(rknn.get("error") or "节点上报 RKNN-Toolkit2 不可用")
+                state, code, reason = "unavailable", "toolchain_unavailable", _iso(rknn.get("error") or ("节点上报 supported_chips 类型或成员无效" if chip_report_malformed else "节点上报 RKNN-Toolkit2 不可用"))
             chips = []
             if supported:
                 policy_precisions = {"fp16", "int8"}
                 reported_precisions = rknn.get("supported_precisions") if isinstance(rknn.get("supported_precisions"), list) else None
                 matrix_declared = "chip_capabilities" in rknn
                 chip_matrix = _rknn_chip_matrix(rknn.get("chip_capabilities")) if matrix_declared else None
-                allowed_chips = [str(chip).lower() for chip in rknn.get("supported_chips") or []
-                                 if str(chip).lower() in {"rk3566", "rk3568", "rk3576", "rk3588", "rk3588s"}]
                 normalized_reported = (set(_rknn_precision_values(reported_precisions))
                                        if reported_precisions is not None else set())
-                ambiguous_tool_level = (not matrix_declared and len(allowed_chips) > 1
+                ambiguous_tool_level = (not matrix_declared and len(chip_names) > 1
                                         and len(normalized_reported) > 1)
-                for chip in rknn.get("supported_chips") or []:
-                    name = str(chip).strip().lower()
+                for name in chip_names:
                     if name in {"rk3566", "rk3568", "rk3576", "rk3588", "rk3588s"}:
                         if chip_matrix is not None:
                             raw = chip_matrix.get(name, [])
-                        elif ambiguous_tool_level:
+                        elif ambiguous_tool_level or chip_report_malformed:
                             raw = []
                         else:
                             raw = reported_precisions
