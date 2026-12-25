@@ -148,20 +148,29 @@ test('the real desktop training wall pages 1500+ tasks with scoped history and d
       await expect.poll(async()=>Math.abs(await page.evaluate(()=>innerWidth)-1280/zoom)).toBeLessThan(1);
       await expect(page.getByRole('button',{name:'上一页',exact:true})).toBeInViewport();
       await page.screenshot({path:info.outputPath(`training-wall-last-page-1280x720-zoom-${zoom*100}.png`),animations:'disabled'});
-      const lastRow=page.getByRole('row').filter({hasText:'legacy-only-scale'});
+      // At 125%/150% (<=1100px CSS) the task ID column is intentionally hidden.
+      // The history row keeps its user-visible name and the row-scoped accessible
+      // identity of its existing overflow action; locate that same row by them.
+      const lastRow=page.getByRole('row').filter({has:page.getByRole('button',{name:'更多任务操作：legacy-only-scale',exact:true})});
+      await expect(lastRow).toHaveCount(1);
+      await expect(lastRow).toContainText('旧流程报告');
       const legacyDetail=lastRow.getByRole('button',{name:'详情',exact:true});
+      await expect(legacyDetail).toHaveCount(1);
+      await expect(legacyDetail).toBeEnabled();
       const scopeStart=Date.now();
       const located={rows:await lastRow.count(),details:await legacyDetail.count()};
-      console.log('[training-wall-scope]',JSON.stringify({zoom,phase:'before-scroll',located,elapsed_ms:Date.now()-scopeStart}));
-      await page.evaluate(()=>{
-        const row=[...document.querySelectorAll('.training-tasks .el-table__body tr')].find(node=>node.textContent?.includes('legacy-only-scale'));
-        const detail=row?[...row.querySelectorAll('button')].find(node=>node.textContent?.trim()==='详情'):null;
-        if(!detail)throw new Error('training-wall-scroll-target-missing');
-        detail.scrollIntoView({block:'center',inline:'center'});
-      });
+      console.log('[training-wall-scope]',JSON.stringify({zoom,phase:'before-scroll',located,row_name:'旧流程报告',identity:'更多任务操作：legacy-only-scale',elapsed_ms:Date.now()-scopeStart}));
+      await legacyDetail.evaluate(node=>node.scrollIntoView({block:'center',inline:'center'}));
       console.log('[training-wall-scope]',JSON.stringify({zoom,phase:'after-scroll',elapsed_ms:Date.now()-scopeStart}));
       await expect(legacyDetail).toBeInViewport({ratio:1});
       await expect(page.getByRole('button',{name:'上一页',exact:true})).toBeInViewport();
+      await legacyDetail.click();
+      const legacyDialog=page.getByRole('dialog',{name:'任务详情',exact:true});
+      await expect(legacyDialog).toBeVisible();
+      await expect(legacyDialog.getByRole('heading',{name:'legacy-only-scale',exact:true})).toBeVisible();
+      await expect(legacyDialog).toContainText('历史任务来自旧版任务摘要');
+      await page.keyboard.press('Escape');
+      await expect(legacyDialog).toBeHidden();
     }
     await page.goto(url);
     await expect(page.getByText('本页 20 条 · 共 1502 条',{exact:true})).toBeVisible();
