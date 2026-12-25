@@ -144,6 +144,7 @@ test('the real desktop training wall pages 1500+ tasks with scoped history and d
     for(const zoom of [1.25,1.5]){
       await settings.evaluate(value=>chrome.settingsPrivate.setDefaultZoom(value),zoom);
       await expect.poll(()=>page.evaluate(()=>devicePixelRatio)).toBe(zoom);
+      await page.bringToFront();
       await expect.poll(async()=>Math.abs(await page.evaluate(()=>innerWidth)-1280/zoom)).toBeLessThan(1);
       await expect(page.getByRole('button',{name:'上一页',exact:true})).toBeInViewport();
       await page.screenshot({path:info.outputPath(`training-wall-last-page-1280x720-zoom-${zoom*100}.png`),animations:'disabled'});
