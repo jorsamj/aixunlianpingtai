@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {computed,defineAsyncComponent,ref,watch,onBeforeUnmount} from 'vue';
+import {computed,defineAsyncComponent,nextTick,ref,watch,onBeforeUnmount} from 'vue';
 import {Refresh} from '@element-plus/icons-vue';
 import {useRoute,useRouter} from 'vue-router';
 import {request,requestText} from './http';
@@ -31,6 +31,8 @@ const reportJobId=computed({get:()=>param('report'),set:id=>{
   void router.replace({query:{...query,report:id||undefined}});
 }});
 const detailTab=ref('curves'),detailInstance=ref(0);
+const detailActionTrigger=ref<{ $el: HTMLButtonElement }|null>(null);
+let pendingMenuDelete: { taskId: string; instance: number }|null=null;
 const detailHistory=ref<Record<string,unknown>[]>([]);
 const detailBest=ref<Record<string,string|number|boolean|null|undefined>>({});
 // A queued/running/failed task must not all look like the same empty chart.
@@ -921,6 +923,22 @@ async function lifecycleAction(action:'pause'|'resume'|'promote'){
     if(lifecycleNotice.value)startStatusPolling(id);
   }finally{if(request===lifecycleRequest)lifecycleBusy.value=''}
 }
+function selectDetailAction(command: string){
+  if(command==='delete'&&task.value){
+    pendingMenuDelete={taskId:task.value.task_id,instance:detailInstance.value};
+  }
+}
+async function onDetailMenuVisibility(visible: boolean){
+  if(visible||!pendingMenuDelete)return;
+  const origin=pendingMenuDelete;
+  pendingMenuDelete=null;
+  // Let the teleported menu release its focus trap before opening the
+  // browser confirmation. Escape then belongs to the task detail again.
+  await nextTick();
+  if(!alive||origin.instance!==detailInstance.value||origin.taskId!==param('task')||origin.taskId!==task.value?.task_id)return;
+  detailActionTrigger.value?.$el.focus({preventScroll:true});
+  await deleteTask();
+}
 async function deleteTask(){
   const current=task.value;
   // Only a pending record that covers this task conflicts with deleting it; an
@@ -1090,14 +1108,14 @@ async function deleteTask(){
       <p v-if="taskWriteBlocked(task.task_id)" role="status">{{recoveryProgress||'该任务有操作正在执行或待核验。'}}<el-button link :loading="singleCheckBusy" @click="verifySingleOperation(task.task_id)">查询原任务状态</el-button></p><p v-if="singleCheckMessage" role="status">{{singleCheckMessage}}</p><div class="detail-toolbar"><div class="detail-actions"><el-button v-if="canPause" size="small" :loading="lifecycleBusy==='pause'" :disabled="!!lifecycleBusy||taskWriteBlocked(task.task_id)" @click="lifecycleAction('pause')">暂停训练</el-button> <el-button v-if="canResume" size="small" :loading="lifecycleBusy==='resume'" :disabled="!!lifecycleBusy||taskWriteBlocked(task.task_id)" @click="lifecycleAction('resume')">继续训练</el-button> <el-button v-if="canPromote" size="small" :loading="lifecycleBusy==='promote'" :disabled="!!lifecycleBusy||taskWriteBlocked(task.task_id)" @click="lifecycleAction('promote')">插队（排到最前）</el-button> <el-button v-if="canStop(task)" type="danger" plain size="small" :loading="stopBusy" :disabled="stopPending||taskWriteBlocked(task.task_id)" @click="stopTask()">{{ stopPending ? '停止待核验' : '停止任务' }}</el-button> <el-button v-if="recoverable" type="primary" plain size="small" :loading="recoveryBusy" :disabled="taskWriteBlocked(task.task_id)" @click="recoverResult()">恢复结果校验</el-button> <el-button v-if="task.kind==='TRAINING'&&(recoveryPendingTaskId===task.task_id||(recovery&&!recoverable))" size="small" @click="verifyRecovery()">核验恢复状态</el-button><el-button v-if="stopPending" size="small" @click="loadDetail">核验停止状态</el-button></div><div class="detail-secondary">
         <el-button v-if="task.kind==='TRAINING'" link @click="openReport(task)">训练报告</el-button>
         <el-button link @click="loadDetail">刷新详情</el-button>
-        <el-dropdown trigger="click">
-          <el-button link>更多任务操作</el-button>
+        <el-dropdown trigger="click" @command="selectDetailAction" @visible-change="onDetailMenuVisibility">
+          <el-button ref="detailActionTrigger" link>更多任务操作</el-button>
           <template #dropdown><el-dropdown-menu>
             <el-dropdown-item @click="copyTaskId(task.task_id)">复制任务 ID</el-dropdown-item>
             <el-dropdown-item v-if="task.kind==='TRAINING'" @click="showDetailTab('diagnostics',taskLog)">训练日志</el-dropdown-item>
             <el-dropdown-item v-if="task.kind==='TRAINING'" @click="showDetailTab('data',initializationSection)">模型初始化回执</el-dropdown-item>
             <el-dropdown-item v-if="task.related_task_id" @click="open(task.related_task_id!)">打开准备子任务</el-dropdown-item>
-            <el-dropdown-item v-if="canDeleteRecord" divided @click="deleteTask()">删除任务记录</el-dropdown-item>
+            <el-dropdown-item v-if="canDeleteRecord" divided command="delete">删除任务记录</el-dropdown-item>
             <el-dropdown-item v-if="task.legacy_only" :divided="!canDeleteRecord">
               <a :href="bridge('task-detail',task.task_id)">旧版历史任务操作（兼容）</a>
             </el-dropdown-item>
@@ -1236,8 +1254,19 @@ footer{justify-content:flex-end;margin-top:12px;color:var(--workspace-muted);fon
   .task-filters :deep(.el-select){width:100%;min-width:0}
 }
 @media(min-width:800px) and (max-height:620px){
+  .training-tasks-heading{margin-block-end:8px}
+  .training-tasks > form{
+    display:grid;grid-template-columns:minmax(0,1fr) repeat(3,auto);
+    gap:6px;margin:6px 0;padding:6px
+  }
+  .training-tasks > form > .el-button{margin:0}
+  .training-tasks > form > .task-filters{
+    grid-column:1/-1;grid-row:2;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px
+  }
+  .task-filters :deep(.el-select){width:100%;min-width:0}
+  .training-tasks > footer{margin-top:4px}
   .training-tasks > .el-table :deep(.el-table__body-wrapper .el-scrollbar__wrap){
-    max-height:max(96px,calc(100dvh - 370px));
+    max-height:max(96px,calc(100dvh - 380px));
   }
 }
 .training-batch-bar{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:0 0 8px;padding:8px 12px;background:var(--workspace-hover);border-radius:6px;font-size:12px;color:var(--workspace-ink)}

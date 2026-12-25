@@ -725,6 +725,8 @@ for(const zoom of [1.25,1.5]){
       expect(initial.hitAtMore,JSON.stringify(initial.hitDebug)).toBe('更多任务操作：t-running');
       expect(initial.footer.position).toBe('static');
       expect(initial.footer.rect.top).toBeGreaterThanOrEqual(initial.table.bottom-1);
+      await expect(page.getByRole('button',{name:'上一页',exact:true})).toBeInViewport({ratio:0.99});
+      await expect(page.getByRole('button',{name:'下一页',exact:true})).toBeInViewport({ratio:0.99});
       await page.screenshot({path:info.outputPath(`training-task-fields-${Math.round(zoom*100)}pct-initial.png`),animations:'disabled'});
       const more=table.locator('.el-table__body-wrapper tr').filter({hasText:'安全帽识别'}).getByRole('button',{name:'更多任务操作：t-running',exact:true});
       await more.click();
