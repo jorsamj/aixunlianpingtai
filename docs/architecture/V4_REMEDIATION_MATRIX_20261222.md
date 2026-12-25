@@ -12,6 +12,7 @@
 - **2026-12-25 发布候选42.24.615 四项返修（`475625dcf`,`10213dd46`,`33248851f`;版本`49505084b`）— LOCAL定向**：supported_chips统一归一化+坏上报按节点/工具链隔离（健康RKNN ready/坏节点ONNX保留）；双端同源两错组重试2→2→2→1→0、主列已有候选不算恢复、旧scope/notice可见；V4#31打开编辑在403/目标移除后PATCH0并明确失效原因、500保留合法编辑恰1。相关后端114、Vue/旧static及真实菜单、节点8+5 passed。发布/真实硬件/SDK/CI未验；长期V4未销账。
 - **2026-12-25 42.24.615 CI返修（`9582b54fa`,`3c7bf9e67`）— LOCAL定向**：旧版app/styles缓存键改单调未使用42.25.639（版本仍42.24.615）；legacy RKNN UI两例补formal catalog implemented/per-chip facts及资源逐chip矩阵，缺证据int8禁用、合法rk3568 int8校准POST保留；rockchip auto-convert歧义夹具补逐chip fp16，新缺矩阵零候选负例。Node16/Chrome2/training3通过；等待新SHA推送及一次CI结果。
 - **2026-12-25 42.24.615 CI返修第二轮（`98cdab4e6`,`4c7ede895`,`e7e2a16ac`）— LOCAL定向+CI待验**：main.mjs入口key统一42.25.639，七Node42通过；存储四步重扫测试改owning-region新增/刷新存储源，真实Chrome1通过；training-wall trace证据定位后台页rAF导致scrollIntoView卡住，补bringToFront未改超时/规模断言（本机不跑规模）。待新SHA推送+同SHA CI。
+- **2026-12-25 42.24.615 CI返修第三轮（`c29ce07e8`,`6c4f503e0`）— LOCAL定向+CI待验**：AI任务测试按AI标注任务区限定新建任务link可见+toHaveCSS，Chrome1通过；新trace否定后台rAF假设，最后卡在zoom125截图后的scrollIntoViewIfNeeded；保留原浏览器证据并把等待改可观测原生DOM scroll+计数/耗时日志，未放宽规模/分页/历史断言。待新SHA CI。
 - **V4 #20–21前端请求补证（`cf2473aad`，Chrome定向）**：素材库Chrome用例补正/负tab `sample_kind`请求与清除annotation_state覆盖，1 passed5.9s；结合已有SQLite四类互斥API的3 passed，仍缺实际PG/Picker全链与独立目视/产品默认入口确认。
 - **V4 #31 Tab顺序补证（`aea8f5005`，Chrome定向）**：选中节点卡后Tab→内部原生summary获得焦点并展开，Shift+Tab→卡片焦点/aria-current保持；native-service-nodes **2 passed6.9s**。仍缺完整全页Tab/真实节点/独立视觉，不整项关闭。
 
