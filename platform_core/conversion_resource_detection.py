@@ -28,6 +28,7 @@ LOCAL_CONFIGURED_PATH_FIELDS = (
 _entries = {}
 _registry_lock = threading.Lock()
 _OBSERVATIONS = {'status', 'targets', 'supported_chips', 'supported_precisions',
+    'chip_capabilities', 'precision_capabilities', 'supported_precisions_evidence',
     'message', 'version', 'last_checked_at', 'remote_health', 'sophon_probe',
     'agent_nodes', 'detection', 'detection_error', 'error_code', 'api_key', 'has_api_key', 'api_key_masked',
     'detection_run', 'detection_config_key', 'detection_environment_fingerprint',
@@ -36,6 +37,17 @@ _OBSERVATIONS = {'status', 'targets', 'supported_chips', 'supported_precisions',
     'run_calibration_path', 'model_tool_path', 'npu_smi_path', 'cann_home',
     'device_info', 'detected_soc_versions', 'atlas_products', 'conversion_ready',
     'hardware_detected', 'trtexec_path', 'atc_path', 'paddle2onnx_path'}
+OBSERVATION_FIELDS = frozenset(_OBSERVATIONS)
+
+
+def without_observations(resource):
+    """Keep configuration (plus runtime credential and the two cross-worker
+    status stamps) but drop old evidence content. Detectors overwrite status
+    and last_checked_at themselves; older matrices/versions/aliases must not
+    leak into the fresh probe result."""
+    keep = {'api_key', 'status', 'last_checked_at'}
+    return {key: value for key, value in resource.items()
+            if key not in _OBSERVATIONS or key in keep}
 
 
 def environment_fingerprint(resource):
@@ -62,8 +74,9 @@ def environment_fingerprint(resource):
 def _age(timestamp):
     try:
         stamp = datetime.fromisoformat(str(timestamp or '').replace('Z', '+00:00'))
-        stamp = stamp.replace(tzinfo=timezone.utc) if stamp.tzinfo is None else stamp
-        return max(0., (datetime.now(timezone.utc)-stamp).total_seconds())
+        stamp = stamp.astimezone(timezone.utc)
+        seconds = (datetime.now(timezone.utc)-stamp).total_seconds()
+        return seconds if seconds >= 0 else None
     except (ValueError, TypeError):
         return None
 

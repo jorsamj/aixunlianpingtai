@@ -1204,3 +1204,193 @@ def test_agent_mode_prefilters_resource_and_local_sources_before_reading(tmp_pat
     assert result['scope']['configured_python']=='not_requested'
     assert result['scope']['configured_containers']=='not_requested'
     assert result['scope']['agent_registry']=='read'
+
+
+def test_agent_to_local_environment_change_invalidates_old_chip_matrix_and_candidate(client,monkeypatch,tmp_path):
+    """Real isolated registry + FastAPI: a switched local resource must not inherit
+    the Agent per-chip matrix, and the stale discovery candidate must fail closed."""
+    from filelock import FileLock
+    from tests.unit.test_service_nodes import registry
+    from platform_core import conversion_management_service as management_service
+    from platform_core.compute_platform_catalog import resolve_chip_capability
+    file=tmp_path/'deploy_resources.json';file.write_text('[]',encoding='utf-8')
+    monkeypatch.setattr(api,'DEPLOY_RESOURCES_FILE',file)
+    monkeypatch.setattr(api,'_DEPLOY_RESOURCES_WRITE_LOCK',FileLock(str(file)+'.lock'))
+    repository,nodes=registry(tmp_path)
+    caps=['conversion','conversion.rknn']
+    _,token=nodes.create({'node_id':'alpha','display_name':'test','connection_mode':'agent',
+                          'allowed_capabilities':caps})
+    stamp=datetime.now(timezone.utc).isoformat()
+    rknn={'available':True,'version':'2.2.0','checked_at':stamp,
+          'supported_chips':['rk3568','rk3576'],
+          'chip_capabilities':{'rk3568':{'precisions':['int8']},'rk3576':{'precisions':['fp16']}}}
+    nodes.heartbeat('alpha',token,{'reported_capabilities':caps,'runtime':{'rknn_toolkit2':rknn}})
+    monkeypatch.setattr(api,'shared_task_repository',lambda:repository)
+    monkeypatch.setattr(api,'ServiceNodeRepository',lambda _repository:nodes)
+    monkeypatch.setattr(management_service,'ServiceNodeRepository',lambda _repository:nodes)
+    monkeypatch.setattr(api,'_builtin_deploy_resources',lambda:[])
+    catalog={'vendors':[{'id':'v','template_id':'rknn','enabled':True}],
+             'chips':[{'id':c,'vendor_id':'v','name':c.upper(),'sdk_code':c,'enabled':True,'constraint_id':'rknn-verified'}
+                      for c in ('rk3568','rk3576')]}
+    base='/api/v39/deploy/resources'
+    discover='/api/v66/projects/p/conversion-environment/discover'
+    created=client.post(base,json={'name':'isolated-switch','kind':'rockchip','mode':'agent'})
+    assert created.status_code==200,created.text
+    rid=created.json()['id'];url=base+'/'+rid
+    agent=client.post(url+'/detect')
+    assert agent.status_code==200,agent.text
+    agent_body=agent.json()
+    assert agent_body['status']=='ready' and agent_body['chip_capabilities']=={
+        'rk3568':{'precisions':['int8']},'rk3576':{'precisions':['fp16']}}
+    good_agent=resolve_chip_capability(catalog,vendor_id='v',chip_id='rk3568',resource=agent_body)
+    assert good_agent['status']=='convertible' and good_agent['allowed_precisions']==['int8']
+    old_candidate=client.post(discover,json={'mode':'agent','kind':'rockchip'}).json()['items']
+    old_candidate=next(item for item in old_candidate if item.get('node_id')=='alpha')
+    assert old_candidate['selectable'] is True
+    edit=client.put(url,headers={'If-Match':agent_body['config_revision']},
+                    json={'name':'isolated-switch','kind':'rockchip','mode':'local','python_path':'/isolated/py'})
+    assert edit.status_code==200,edit.text
+    edited=edit.json()
+    assert edited['mode']=='local' and edited['status']=='unchecked'
+    # This is the exact stale-state anti-example: old Agent fields were still present.
+    assert not edited.get('chip_capabilities')
+    assert not edited.get('precision_capabilities')
+    assert not edited.get('supported_precisions') and not edited.get('supported_chips')
+    persisted=next(item for item in json.loads(file.read_text(encoding='utf-8')) if item['id']==rid)
+    assert not persisted.get('chip_capabilities') and not persisted.get('version')
+    assert not persisted.get('agent_nodes') and not persisted.get('last_checked_at')
+    probe={'available':True,'version':'2.3.2','supported_chips':['rk3568','rk3576']}
+    monkeypatch.setattr(api,'probe_rknn_toolkit',lambda *args,**kwargs:dict(probe))
+    local=client.post(url+'/detect')
+    assert local.status_code==200,local.text
+    local_body=local.json()
+    assert local_body['status']=='ready' and local_body['version']=='2.3.2'
+    assert local_body['supported_chips']==['rk3568','rk3576']
+    assert not local_body.get('chip_capabilities')
+    switched=client.post(discover,json={'mode':'local','resource_id':rid,'kind':'rockchip'}).json()['items'][0]
+    assert switched['state']=='not_checked' and switched['reason_code']=='capability_evidence_incomplete'
+    assert switched['selectable'] is False
+    assert all(cap['precisions']==[] for cap in switched['chip_capabilities'])
+    contract=resolve_chip_capability(catalog,vendor_id='v',chip_id='rk3568',resource=local_body)
+    assert contract['status']=='pending_detection' and contract['allowed_precisions']==[]
+    # A brand-new local resource with the same tool evidence gets the same conclusion.
+    fresh=client.post(base,json={'name':'isolated-local-new','kind':'rockchip','mode':'local','python_path':'/isolated/py'})
+    assert fresh.status_code==200,fresh.text
+    fresh_detect=client.post(base+'/'+fresh.json()['id']+'/detect')
+    assert fresh_detect.status_code==200
+    fresh_body=fresh_detect.json()
+    assert fresh_body['status']=='ready' and not fresh_body.get('chip_capabilities')
+    fresh_obs=next(item for item in client.post(discover,json={'mode':'local','kind':'rockchip'}).json()['items']
+                   if item.get('resource_id')==fresh.json()['id'])
+    assert (fresh_obs['state'],fresh_obs['reason_code'],fresh_obs['selectable'])==(
+        switched['state'],switched['reason_code'],switched['selectable'])
+    # A carried-over candidate header and an invalid combination are rejected before any write.
+    before=file.read_bytes();mtime=file.stat().st_mtime_ns
+    secrets,saves=_install_agent_write_counter(api,monkeypatch)
+    payload={'name':'isolated-switch','kind':'rockchip','mode':'local','python_path':'/isolated/py','remark':'confirm'}
+    stale_put=client.put(url,headers={'If-Match':local_body['config_revision'],
+                                       'X-Conversion-Discovery-Candidate':switched['candidate_id']},json=payload)
+    stale_post=client.post(base,headers={'X-Conversion-Discovery-Candidate':switched['candidate_id']},
+                           json={'name':'isolated-stale-create','kind':'rockchip','mode':'local'})
+    assert stale_put.status_code==409 and stale_post.status_code==409
+    assert file.read_bytes()==before and file.stat().st_mtime_ns==mtime
+    assert secrets.set_calls==0 and saves==[]
+    # A metadata-only edit keeps the valid local observation and writes exactly once.
+    accepted=client.put(url,headers={'If-Match':local_body['config_revision']},
+                        json={**payload,'remark':'display-only after rejected candidates'})
+    assert accepted.status_code==200,accepted.text
+    assert accepted.json()['remark']=='display-only after rejected candidates'
+    assert accepted.json()['status']=='ready' and accepted.json()['supported_chips']==['rk3568','rk3576']
+    assert len(saves)==1 and secrets.set_calls==0
+    stored=next(item for item in json.loads(file.read_text(encoding='utf-8')) if item['id']==rid)
+    assert stored['remark']=='display-only after rejected candidates'
+    assert stored['status']=='ready' and not stored.get('chip_capabilities')
+
+
+def test_agent_report_time_boundaries_reject_future_and_keep_healthy_sibling(client,monkeypatch,tmp_path):
+    from datetime import timedelta
+    from filelock import FileLock
+    from platform_core import conversion_management_service as management_service
+    from platform_core.conversion_resource_detection import TTL_SECONDS
+    fixed=datetime(2026,12,20,12,0,0,tzinfo=timezone.utc)
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls,tz=None):
+            return fixed.astimezone(tz) if tz else fixed.replace(tzinfo=None)
+    monkeypatch.setattr(discovery_module,'datetime',FrozenDateTime)
+    monkeypatch.setattr(api,'datetime',FrozenDateTime)
+    monkeypatch.setattr(management_service,'datetime',FrozenDateTime)
+
+    def node(node_id,checked_at,heartbeat=None):
+        rknn={'available':True,'version':'2.3.2','supported_chips':['rk3588'],
+              'chip_capabilities':{'rk3588':{'precisions':['fp16']}}}
+        if checked_at is not None:rknn['checked_at']=checked_at
+        return {'node_id':node_id,'display_name':node_id,'online':True,'connection_mode':'agent',
+                'effective_capabilities':['conversion.rknn'],
+                'last_heartbeat_at':heartbeat if heartbeat is not None else fixed.isoformat(),
+                'runtime':{'rknn_toolkit2':rknn}}
+    checked={
+        'normal':(fixed-timedelta(days=2)).isoformat(),
+        'legal_tz':(fixed-timedelta(days=2)).astimezone(timezone(timedelta(hours=8))).isoformat(),
+        'ttl_before':(fixed-timedelta(seconds=TTL_SECONDS-1)).isoformat(),
+        'ttl_at':(fixed-timedelta(seconds=TTL_SECONDS)).isoformat(),
+        'ttl_after':(fixed-timedelta(seconds=TTL_SECONDS+1)).isoformat(),
+        'expired':(fixed-timedelta(days=365)).isoformat(),
+        'future':(fixed+timedelta(days=365)).isoformat(),
+        'invalid':'not-a-time',
+    }
+    for label,stamp in checked.items():
+        items,_=_agent_candidates([node(label,stamp)],fixed)
+        rockchip=next(item for item in items if item['kind']=='rockchip')
+        if label in {'normal','legal_tz','ttl_before'}:
+            assert rockchip['state']=='available' and rockchip['selectable'] is True,label
+        elif label in {'ttl_at','ttl_after','expired'}:
+            assert rockchip['state']=='expired' and rockchip['selectable'] is False,label
+        else:
+            assert rockchip['state']=='not_checked' and rockchip['selectable'] is False,label
+            assert rockchip['reason_code']=='agent_report_time_missing',label
+    # Missing explicit field keeps the existing heartbeat fallback; an explicit
+    # invalid value must never fall back to that heartbeat.
+    missing,_=_agent_candidates([node('missing',None)],fixed)
+    assert missing[0]['state']=='available' and missing[0]['selectable'] is True
+    invalid,_=_agent_candidates([node('explicit-invalid','not-a-time',fixed.isoformat())],fixed)
+    assert invalid[0]['state']=='not_checked' and invalid[0]['reason_code']=='agent_report_time_missing'
+    # A future report beside a healthy sibling must leave only the healthy candidate usable.
+    future_at=(fixed+timedelta(days=365)).isoformat()
+    items,_=_agent_candidates([node('future',future_at),node('healthy',fixed.isoformat())],fixed)
+    rockchip={item['node_id']:item for item in items if item['kind']=='rockchip'}
+    assert rockchip['future']['state']=='not_checked' and rockchip['future']['selectable'] is False
+    assert rockchip['healthy']['state']=='available' and rockchip['healthy']['selectable'] is True
+
+    # Formal detection uses the same future validity rule and does not treat the
+    # future node as an eligible Agent observation.
+    file=tmp_path/'deploy_resources.json';file.write_text('[]',encoding='utf-8')
+    monkeypatch.setattr(api,'DEPLOY_RESOURCES_FILE',file)
+    monkeypatch.setattr(api,'_DEPLOY_RESOURCES_WRITE_LOCK',FileLock(str(file)+'.lock'))
+    monkeypatch.setattr(api,'_builtin_deploy_resources',lambda:[])
+    class FakeNodes:
+        def __init__(self,_repository):pass
+        def list_public(self):return [node('future',future_at),node('healthy',fixed.isoformat())]
+    monkeypatch.setattr(api,'ServiceNodeRepository',FakeNodes)
+    monkeypatch.setattr(management_service,'ServiceNodeRepository',FakeNodes)
+    monkeypatch.setattr(api,'shared_task_repository',lambda:object())
+    detected=api._detect_agent_deploy_resource({'id':'agent-future-proof','kind':'rockchip','mode':'agent','status':'unchecked'})
+    assert detected['status']=='ready' and detected['supported_chips']==['rk3588']
+    assert [item['node_id'] for item in detected['agent_nodes']]==['healthy']
+    assert detected['agent_nodes'][0]['chip_capabilities']=={'rk3588':{'precisions':['fp16']}}
+    observed=client.post('/api/v66/projects/p/conversion-environment/discover',json={'mode':'agent','kind':'rockchip'}).json()
+    by_node={item['node_id']:item for item in observed['items'] if item['kind']=='rockchip'}
+    assert by_node['future']['state']=='not_checked' and by_node['future']['selectable'] is False
+    assert by_node['healthy']['state']=='available' and by_node['healthy']['selectable'] is True
+    before=file.read_bytes();mtime=file.stat().st_mtime_ns
+    secrets,saves=_install_agent_write_counter(api,monkeypatch)
+    rejected=client.post('/api/v39/deploy/resources',
+                         headers={'X-Conversion-Discovery-Candidate':by_node['future']['candidate_id']},
+                         json={'name':'future-candidate-must-not-save','kind':'rockchip','mode':'agent'})
+    assert rejected.status_code==409 and file.read_bytes()==before and file.stat().st_mtime_ns==mtime
+    assert secrets.set_calls==0 and saves==[]
+    good=client.post('/api/v39/deploy/resources',
+                     headers={'X-Conversion-Discovery-Candidate':by_node['healthy']['candidate_id']},
+                     json={'name':'healthy-candidate-saves-once','kind':'rockchip','mode':'agent'})
+    assert good.status_code==200,good.text
+    assert len(json.loads(file.read_text(encoding='utf-8')))==1 and len(saves)==1 and secrets.set_calls==0

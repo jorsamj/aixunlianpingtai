@@ -13878,7 +13878,7 @@ def _detect_remote_deploy_resource(item: Dict[str, Any]) -> Dict[str, Any]:
 
 def _detect_agent_deploy_resource(item: Dict[str, Any]) -> Dict[str, Any]:
     item = dict(item)
-    from platform_core.conversion_environment_discovery import _rknn_chip_matrix, _rknn_precision_values, _rknn_supported_chips
+    from platform_core.conversion_environment_discovery import _age_seconds, _rknn_chip_matrix, _rknn_precision_values, _rknn_supported_chips
     kind = str(item.get("kind") or "").strip().lower()
     if kind not in {"rockchip", "onnx", "ultralytics", "paddle"}:
         item.update(
@@ -13938,13 +13938,7 @@ def _detect_agent_deploy_resource(item: Dict[str, Any]) -> Dict[str, Any]:
                     values = []
                 node_chip_precisions[chip] = values
             reported_at = rknn.get("checked_at") or node_runtime.get("checked_at") or node.get("last_heartbeat_at")
-            try:
-                observed = datetime.fromisoformat(str(reported_at or "").replace("Z", "+00:00"))
-                if observed.tzinfo is None:
-                    observed = observed.replace(tzinfo=timezone.utc)
-                report_age = (checked_now - observed).total_seconds()
-            except (ValueError, TypeError):
-                report_age = None
+            report_age = _age_seconds(reported_at, checked_now)
             if report_age is None:
                 evidence_gaps.append("节点上报时间缺失或无效")
                 continue
@@ -13969,13 +13963,7 @@ def _detect_agent_deploy_resource(item: Dict[str, Any]) -> Dict[str, Any]:
             # RKNN probe timestamp must not expire it, and a fresh heartbeat
             # must not renew stale runtime evidence.
             reported_at = node_runtime.get("checked_at") or node.get("last_heartbeat_at")
-            try:
-                observed = datetime.fromisoformat(str(reported_at or "").replace("Z", "+00:00"))
-                if observed.tzinfo is None:
-                    observed = observed.replace(tzinfo=timezone.utc)
-                report_age = (checked_now - observed).total_seconds()
-            except (ValueError, TypeError):
-                report_age = None
+            report_age = _age_seconds(reported_at, checked_now)
             if report_age is None:
                 evidence_gaps.append("节点上报时间缺失或无效")
                 continue
@@ -14090,6 +14078,9 @@ def _finish_background_conversion_detection(resource_id: str, run_id: str, error
             return  # Edited resource, deleted/replaced run, or abandoned worker.
         current.pop('detection_run', None)
         if error is not None:
+            from platform_core.conversion_resource_detection import OBSERVATION_FIELDS
+            for field in OBSERVATION_FIELDS:
+                current.pop(field, None)
             current.update(status='error', targets=[], supported_chips=[],
                 supported_precisions=[], detection_error=str(error)[:1200],
                 last_checked_at=now_iso(),
@@ -14117,11 +14108,13 @@ def v39_conversion_resource_detection_status(resource_id: str):
 
 
 def _inspect_conversion_resource(resource, *, force=False):
-    from platform_core.conversion_resource_detection import detect
+    from platform_core.conversion_resource_detection import detect, without_observations
     mode = str(resource.get("mode") or "local").lower()
     detector = (_detect_remote_deploy_resource if mode=="remote" else
         _detect_agent_deploy_resource if mode=="agent" else _detect_local_deploy_resource)
-    return detect(resource, detector, force=force)
+    # A fresh probe starts from configuration plus runtime credential only.
+    # Never let a detector inherit a previous mode's matrix/version/health.
+    return detect(without_observations(resource), detector, force=force)
 
 
 def v39_detect_local_deploy_resources():
@@ -14802,6 +14795,10 @@ def _detect_local_deploy_resource(item: Dict[str, Any]) -> Dict[str, Any]:
     if str(item.get('kind') or '').lower()!='rockchip':
         return _v41_old_detect_local_deploy_resource(item)
     row=dict(item); row['last_checked_at']=now_iso(); row['targets']=[]
+    # The local RKNN probe reports tool-level chips/version only; it never
+    # produces per-chip precision evidence. Do not carry an older matrix.
+    for field in ('chip_capabilities','precision_capabilities','supported_precisions_evidence'):
+        row.pop(field,None)
     py=str(row.get('python_path') or sys.executable)
     info=_v41_rknn_info(py)
     row['rknn_python']=py

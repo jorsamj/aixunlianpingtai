@@ -63,9 +63,12 @@ def _iso(value: Any) -> str:
 def _age_seconds(value: Any, now: datetime) -> float | None:
     try:
         stamp = datetime.fromisoformat(str(value or "").replace("Z", "+00:00"))
-        if stamp.tzinfo is None:
-            stamp = stamp.replace(tzinfo=timezone.utc)
-        return max(0.0, (now - stamp).total_seconds())
+        # Server-local naive timestamps (now_iso) and explicit offsets are all
+        # normalized to UTC. A future timestamp is not fresh evidence and has
+        # no approved clock grace window.
+        stamp = stamp.astimezone(timezone.utc)
+        seconds = (now - stamp).total_seconds()
+        return seconds if seconds >= 0 else None
     except (ValueError, TypeError):
         return None
 

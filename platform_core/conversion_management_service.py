@@ -210,15 +210,15 @@ class ConversionManagementService:
                         return self.dependencies._deploy_resource_public(x)
                     new = {**x, **data, "updated_at": self.dependencies.now_iso()}
                     if changed:
-                        new.update(config_revision=uuid.uuid4().hex, status="unchecked", targets=[],
-                            supported_chips=[], supported_precisions=[], last_checked_at="", detection_error="")
-                        for field in ("remote_health", "sophon_probe", "agent_nodes",
-                                      "detection_run", "detection_config_key",
-                                      "detection_environment_fingerprint", "detection_timings_ms",
-                                      "rknn_python", "rknn_version", "model_transform_path",
-                                      "model_deploy_path", "run_calibration_path", "model_tool_path",
-                                      "detected_soc_versions"):
+                        from platform_core.conversion_resource_detection import OBSERVATION_FIELDS
+                        # Configuration identity changed (mode/node/interpreter/toolchain/
+                        # secret). No old observation, matrix alias, version, message,
+                        # timing or detection fence may survive into the new identity.
+                        for field in OBSERVATION_FIELDS:
                             new.pop(field, None)
+                        new.update(config_revision=uuid.uuid4().hex, status="unchecked", targets=[],
+                            supported_chips=[], supported_precisions=[], last_checked_at="",
+                            detection_error="")
                     same_remote_identity = (
                         str(x.get("mode") or "local").lower() == "remote"
                         and str(data.get("mode") or "local").lower() == "remote"
@@ -291,13 +291,20 @@ class ConversionManagementService:
                     raise HTTPException(409, detail="资源配置已变化，请重新检测")
                 if str((items[idx].get('detection_run') or {}).get('id') or '') != run_id:
                     raise HTTPException(409, detail="检测任务已被新的资源检测取代")
+                from platform_core.conversion_resource_detection import OBSERVATION_FIELDS
                 clean = dict(checked); clean.pop("api_key", None)
                 clean['detection_timings_ms'] = {**(clean.get('detection_timings_ms') or {}),
                     'lock_wait_ms':lock_wait_ms}
-                # Metadata-only edits may arrive during the SDK scan. Preserve
-                # their newer values; they do not invalidate the SDK config key.
-                items[idx] = {**items[idx], **{k:v for k,v in clean.items()
-                    if k not in {'detection','name','remark','updated_at'}}}
+                # A detection result replaces the prior observation. Metadata-only
+                # edits (name/remark) may arrive during the SDK scan and are kept;
+                # every field that is not produced by this fresh evidence is
+                # removed rather than merged back from the previous environment.
+                current = dict(items[idx])
+                for field in OBSERVATION_FIELDS:
+                    current.pop(field, None)
+                current.update({k:v for k,v in clean.items()
+                    if k not in {'detection','name','remark','updated_at'}})
+                items[idx] = current
                 self.dependencies._save_deploy_resources(items)
         finally:
             lock.release()
@@ -349,7 +356,7 @@ class ConversionManagementService:
 
     def v39_detect_local_deploy_resources(self, ):
         """只检测当前机器真正存在的部署编译器；不存在的不会伪造为 ready。"""
-        from platform_core.conversion_resource_detection import resource_configuration_key
+        from platform_core.conversion_resource_detection import resource_configuration_key, without_observations
         items = self.dependencies._load_saved_deploy_resources()
         original_items = [dict(row) for row in items]
         found = []
@@ -364,7 +371,8 @@ class ConversionManagementService:
             if existing:
                 # Never replace an explicitly configured RKNN Python with sys.executable.
                 # Re-detect the user's saved environment, including failure transitions.
-                checked = self.dependencies._detect_local_deploy_resource(self.dependencies._deploy_resource_runtime(existing))
+                checked = self.dependencies._detect_local_deploy_resource(
+                    without_observations(self.dependencies._deploy_resource_runtime(existing)))
                 checked.pop("api_key", None)
                 if existing.get("secret_ref"):
                     checked["secret_ref"] = existing["secret_ref"]
