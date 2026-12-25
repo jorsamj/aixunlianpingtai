@@ -2209,6 +2209,7 @@ window.installUsability417=function(){
   };
 function conversionDiscoveryFailureMatches(original,candidate){
 const source=x=>conversionDiscoverySourceGroup(x.source),resource=x=>String(x.resource_id||''),node=x=>String(x.node_id||'');
+if(!resource(original)&&!node(original))return source(original)===source(candidate);
 return source(original)===source(candidate)&&(resource(original)?resource(candidate)===resource(original):!resource(candidate))&&(node(original)?node(candidate)===node(original):!node(candidate));
 }
 function conversionDiscoverySourceGroup(source){const value=source||'resources';return value==='resource_file'?'resources':value}
@@ -2261,9 +2262,10 @@ function conversionDiscoveryFailureRowHtml(failure,index){
       const scoped=r.failures.filter(item=>conversionDiscoveryFailureMatches(failure,item));
       const sourceWide=r.failures.filter(item=>conversionDiscoverySourceGroup(item.source)===conversionDiscoverySourceGroup(failure.source)&&!item.resource_id&&!item.node_id&&conversionDiscoverySourceWideCodes.includes(item.code||'')).map(item=>({...item,...(failure.resource_id?{resource_id:failure.resource_id}:{}),...(failure.node_id?{node_id:failure.node_id}:{})}));
       const replacement=[...sourceWide,...scoped].filter((item,i,all)=>all.findIndex(other=>conversionDiscoveryFailureSemanticKey(other)===conversionDiscoveryFailureSemanticKey(item))===i);
+      const affected=result.failures.flatMap((item,i)=>conversionDiscoveryFailureMatches(failure,item)?[i]:[]),anchor=affected.length?affected[0]:index;
       const emptyOutcome=r.failures.length===0&&r.items.length===0;
       const settled=replacement.length>0||r.items.length>0||emptyOutcome;
-      if(settled)result.failures=result.failures.flatMap((item,i)=>i===index?replacement:[item]);
+      if(settled)result.failures=result.failures.flatMap((item,i)=>affected.includes(i)?(i===anchor?replacement:[]):[item]);
       const scopeKeys=conversionDiscoveryScopeKeys(failure.source);
       if(settled&&result.scope&&scopeKeys.length&&r.scope){
         const scope={...result.scope};for(const key of scopeKeys){if(typeof r.scope[key]==='string')scope[key]=r.scope[key];}result.scope=scope;
@@ -2271,19 +2273,19 @@ function conversionDiscoveryFailureRowHtml(failure,index){
         if(scopeNode){const labels={read:'已读取',not_requested:'本次未请求',unavailable:'读取失败',not_configured:'未配置授权清单',no_target:'已请求但无可读对象'};const s=result.scope;scopeNode.textContent=`读取范围：资源快照${labels[s.resources_snapshot]||'待核验'} · Agent注册表${labels[s.agent_registry]||'待核验'} · 当前宿主${labels[s.local_runtime]||'待核验'} · 授权解释器清单${labels[s.configured_python]||'待核验'} · 容器清单${labels[s.configured_containers]||'待核验'} · 远程元数据${labels[s.live_remote]||'待核验'}`;}
       }
       const recovered=window._conversionDiscoveryRecovered||(window._conversionDiscoveryRecovered=[]);
-      const known=new Set(recovered.map(item=>item.candidate_id)),newItems=r.items.filter(item=>!known.has(item.candidate_id));
+      const known=new Set([...result.items.map(item=>item.candidate_id),...recovered.map(item=>item.candidate_id)]),newItems=r.items.filter(item=>!known.has(item.candidate_id));
       recovered.push(...newItems);
       window._conversionDiscoveryVersions=[...new Set([...(window._conversionDiscoveryVersions||[]),...r.items.map(item=>item.sdk_version).filter(Boolean)])];
       const versionList=document.getElementById('deployDiscoveryVersionOptions');if(versionList&&versionList.tagName==='DATALIST')versionList.innerHTML=window._conversionDiscoveryVersions.map(value=>`<option value="${esc(value)}"></option>`).join('');
       if(settled){
-      const oldRow=out.querySelector?.(`[data-failure-index="${index}"]`),list=out.querySelector?.('[data-failure-list]');
- if(replacement.length===0)oldRow?.remove();else if(oldRow){oldRow.insertAdjacentHTML?.('beforebegin',replacement.map((next,offset)=>conversionDiscoveryFailureRowHtml(next,index+offset)).join(''));oldRow.remove();}
+ const affectedRows=out.querySelectorAll?[...out.querySelectorAll('li[data-failure-index]')].filter(row=>affected.includes(Number(row.dataset.failureIndex))):[],list=out.querySelector?.('[data-failure-list]');
+ if(replacement.length===0)affectedRows.forEach(row=>row.remove());else if(affectedRows.length){affectedRows[0].insertAdjacentHTML?.('beforebegin',replacement.map((next,offset)=>conversionDiscoveryFailureRowHtml(next,anchor+offset)).join(''));affectedRows.forEach(row=>row.remove());}
       if(list){const summary=list.querySelector('[data-failure-summary]');if(summary)summary.textContent=`有 ${result.failures.length} 项读取不完整；其余候选保留，未自动重试。`;if(result.failures.length===0)list.remove();else [...list.querySelectorAll('li[data-failure-index]')].forEach((row,newIndex)=>{row.dataset.failureIndex=String(newIndex);const retry=row.querySelector('[data-discovery-retry]');if(retry){retry.dataset.discoveryRetry=String(newIndex);retry.setAttribute('onclick',`retryConversionDiscoveryFailure(${newIndex})`)}});}
       }
       if(newItems.length){let section=out.querySelector?.('[data-recovered-list]');if(!section&&out.insertAdjacentHTML){out.insertAdjacentHTML('beforeend','<section aria-label="来源重试恢复的候选" data-recovered-list><p role="status" data-recovered-summary></p><ul></ul></section>');section=out.querySelector?.('[data-recovered-list]');}if(section){const summary=section.querySelector('[data-recovered-summary]');if(summary)summary.textContent=`来源重试恢复 ${recovered.length} 个候选（仅重试来源，不改变主列表计数）`;const ul=section.querySelector('ul');if(ul)ul.insertAdjacentHTML('beforeend',newItems.map(recoveredDiscoveryRow).join(''));}}
       out.querySelector?.('[data-retry-notice]')?.remove();
-      if(out.insertAdjacentHTML){const message=r.items.length?'来源重试成功，已展示恢复候选；主列表计数保持不变。':(sourceWide.length?'来源整体读取失败，影响整个来源；请修复后重试此来源，未扩大请求范围。':(replacement.length?'来源重试仍失败。':(settled?'来源重试成功，此来源没有可展示候选。':'来源重试未返回当前对象结果；原失败保留，请重新读取并核验。')));out.insertAdjacentHTML('beforeend',`<p class="subline" role="status" data-retry-notice>${esc(message)}</p>`);}
-      else{window._conversionDiscoveryRetryNotice=r.items.length?'来源重试成功，已展示恢复候选；主列表计数保持不变。':(sourceWide.length?'来源整体读取失败，影响整个来源；请修复后重试此来源，未扩大请求范围。':(replacement.length?'来源重试仍失败。':(settled?'来源重试成功，此来源没有可展示候选。':'来源重试未返回当前对象结果；原失败保留，请重新读取并核验。')));}
+ if(out.insertAdjacentHTML){const message=newItems.length?'来源重试成功，已展示恢复候选；主列表计数保持不变。':(sourceWide.length?'来源整体读取失败，影响整个来源；请修复后重试此来源，未扩大请求范围。':(replacement.length?'来源重试仍失败。':(r.items.length?'来源重试成功，已清除来源失败；主列表保持不变。':(settled?'来源重试成功，此来源没有可展示候选。':'来源重试未返回当前对象结果；原失败保留，请重新读取并核验。'))));out.insertAdjacentHTML('beforeend',`<p class="subline" role="status" data-retry-notice>${esc(message)}</p>`);}
+ else{window._conversionDiscoveryRetryNotice=newItems.length?'来源重试成功，已展示恢复候选；主列表计数保持不变。':(sourceWide.length?'来源整体读取失败，影响整个来源；请修复后重试此来源，未扩大请求范围。':(replacement.length?'来源重试仍失败。':(r.items.length?'来源重试成功，已清除来源失败；主列表保持不变。':(settled?'来源重试成功，此来源没有可展示候选。':'来源重试未返回当前对象结果；原失败保留，请重新读取并核验。'))));}
     }catch(e){if(token===window._conversionDiscoveryReadToken){const message=`来源重试失败：${e?.message||e}`;window._conversionDiscoveryRetryNotice=message;out.querySelector?.('[data-retry-notice]')?.remove();if(out.insertAdjacentHTML)out.insertAdjacentHTML('beforeend',`<div class="alert err" role="status" data-retry-notice>${esc(message)}</div>`);}}
     finally{window._conversionDiscoveryRetryBusy=false;if(token===window._conversionDiscoveryReadToken){mainButton.disabled=false;retryButtons.forEach(button=>button.disabled=false);out.setAttribute('aria-busy','false')}}
   };

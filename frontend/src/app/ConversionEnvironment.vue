@@ -228,6 +228,7 @@ function discoveryFailureMatchesScope(original:ConversionDiscoveryResult['failur
  const source=(failure:ConversionDiscoveryResult['failures'][number])=>discoverySourceGroup(failure.source);
  const resourceId=(failure:ConversionDiscoveryResult['failures'][number])=>String(failure.resource_id||'');
  const nodeId=(failure:ConversionDiscoveryResult['failures'][number])=>String(failure.node_id||'');
+ if(!resourceId(original)&&!nodeId(original))return source(original)===source(candidate);
  return source(original)===source(candidate)&&
   (resourceId(original)?resourceId(candidate)===resourceId(original):!resourceId(candidate))&&
   (nodeId(original)?nodeId(candidate)===nodeId(original):!nodeId(candidate));
@@ -274,18 +275,22 @@ async function retryDiscoveryFailure(failure:ConversionDiscoveryResult['failures
   const sourceWide=result.failures.filter(item=>discoverySourceGroup(item.source)===discoverySourceGroup(failure.source)&&!item.resource_id&&!item.node_id&&discoverySourceWideCodes.has(item.code||''))
    .map(item=>({...item,...(failure.resource_id?{resource_id:failure.resource_id}:{}),...(failure.node_id?{node_id:failure.node_id}:{})}));
   const replacement=[...sourceWide,...scoped].filter((item,i,all)=>all.findIndex(other=>discoveryFailureSemanticKey(other)===discoveryFailureSemanticKey(item))===i);
+  const affected=before.failures.flatMap((item,i)=>discoveryFailureMatchesScope(failure,item)?[i]:[]);
+  const anchor=affected.length?affected[0]:index;
   const emptyOutcome=result.failures.length===0&&result.items.length===0;
   const settled=replacement.length>0||result.items.length>0||emptyOutcome;
   const scopeKeys=discoveryScopeKeysForSource(failure.source);
   const scope=settled&&before.scope&&scopeKeys.length&&result.scope?{...before.scope}:before.scope;
   if(settled&&scope&&result.scope)for(const key of scopeKeys){const next=result.scope[key as keyof typeof result.scope];if(typeof next==='string')scope[key as keyof typeof scope]=next;}
-  discovery.value={...before,failures:settled?before.failures.flatMap((item,i)=>i===index?replacement:[item]):before.failures,...(scope?{scope}:{})};
+  discovery.value={...before,failures:settled?before.failures.flatMap((item,i)=>affected.includes(i)?(i===anchor?replacement:[]):[item]):before.failures,...(scope?{scope}:{})};
+  const mainIds=new Set(before.items.map(item=>item.candidate_id));
+  const known=new Set([...mainIds,...discoveryRecovered.value.map(item=>item.candidate_id)]);
+  const newItems=result.items.filter(item=>!known.has(item.candidate_id));
   if(result.items.length){
    discoveryVersionOptions.value=[...new Set([...discoveryVersionOptions.value,...result.items.map(item=>item.sdk_version).filter(Boolean)])];
-   const known=new Set(discoveryRecovered.value.map(item=>item.candidate_id));
-   discoveryRecovered.value=[...discoveryRecovered.value,...result.items.filter(item=>!known.has(item.candidate_id))];
+   discoveryRecovered.value=[...discoveryRecovered.value,...newItems];
   }
-  notice.value=result.items.length?'来源重试成功，已展示恢复候选；主列表计数保持不变。':(replacement.length?'来源重试仍失败，已更新失败原因。':(settled?'来源重试成功，此来源没有可展示候选。':'来源重试未返回当前对象结果；原失败保留，请重新读取并核验。'));
+  notice.value=newItems.length?'来源重试成功，已展示恢复候选；主列表计数保持不变。':(replacement.length?'来源重试仍失败，已更新失败原因。':(result.items.length?'来源重试成功，已清除来源失败；主列表保持不变。':(settled?'来源重试成功，此来源没有可展示候选。':'来源重试未返回当前对象结果；原失败保留，请重新读取并核验。')));
  });
 }
 function loadDiscovery(){

@@ -2040,3 +2040,6 @@ button[aria-busy="true"]:has(.tiny-spinner)::before{display:none}
 .convert428-source-facts .warn{color:#b45309}
 
 @media(max-width:480px){.material-integrity47-plan .material-integrity47-summary{grid-template-columns:1fr}}
+
+/* Source-retry scope and feedback remain visible despite the legacy subline hide rule. */
+[data-discovery-scope],[data-retry-notice]{display:block!important;font-size:12px;line-height:1.6;color:#64748b;white-space:normal}
