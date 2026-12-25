@@ -113,11 +113,19 @@ test('scene detail drawer recovers slow/failed reads and keeps focus, scroll loc
  await expect(trigger).toBeFocused();
  await trigger.press('Enter');
  await expect(drawer).toBeVisible();
- await page.waitForTimeout(300);
+ const drawerOverlay=page.locator('.el-overlay.is-drawer').filter({has:drawer});
+ await expect(drawerOverlay).not.toHaveClass(/el-drawer-fade-(?:enter|leave)-active/);
+ await expect.poll(()=>drawerOverlay.evaluate(node=>
+  node.getAnimations({subtree:true}).filter(animation=>animation.pending||animation.playState==='running').length
+ )).toBe(0);
  await expect(drawer).toBeVisible();
  await expect.poll(()=>page.evaluate(()=>document.body.classList.contains('el-popup-parent--hidden'))).toBe(true);
  const finalCloseAt=await page.evaluate(()=>Math.round(performance.now()));
  await page.keyboard.press('Escape');
+ await expect.poll(()=>page.evaluate(after=>(globalThis as any).__scenarioDrawerEvents.some(
+  (event:{type:string;target:string;at:number})=>event.at>=after&&event.type==='transitionend'&&
+   (event.target.includes('el-drawer')||event.target.includes('el-overlay'))
+ ),finalCloseAt),{message:'a real drawer transition completes for the final Escape'}).toBe(true);
  await expect(drawer).toBeHidden();
  await expect(trigger).toBeFocused();
  await expect.poll(()=>page.evaluate(()=>document.body.classList.contains('el-popup-parent--hidden'))).toBe(false);
