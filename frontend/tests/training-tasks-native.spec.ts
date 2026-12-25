@@ -1,4 +1,4 @@
-import { chromium, expect, test } from '@playwright/test';
+import { chromium, expect, test, type Page } from '@playwright/test';
 import {uxSample} from './ux-sample-evidence';
 import { resolve } from 'node:path';
 import { writeFileSync } from 'node:fs';
@@ -1151,3 +1151,140 @@ test('top report closes alone and same-document hash navigation reopens task det
   await expect(legacyDetail).toBeFocused();
   await expect.poll(()=>page.evaluate(()=>document.body.classList.contains('el-popup-parent--hidden'))).toBe(false);
 });
+
+async function lateDeletionFixture(page:Page,outcome:'success'|'rejected'|'unknown'){
+  const rows:Record<string,unknown>[]=['alpha','beta'].map(task_id=>({task_id,project_id:'p',kind:'TRAINING',status:'SUCCEEDED',progress_percent:100}));
+  let release=()=>{};const gate=new Promise<void>(resolve=>{release=resolve});
+  const writes:string[]=[];let listRequests=0;
+  await serveApp(page);
+  await page.route('**/api/**',async route=>{
+    const request=route.request(),url=new URL(request.url()),path=url.pathname,method=request.method();
+    if(method!=='GET'){
+      writes.push(method+' '+path);
+      if(method==='DELETE'&&path==='/api/v12/projects/p/jobs/alpha'){
+        await gate;
+        if(outcome==='success'){
+          const index=rows.findIndex(row=>row.task_id==='alpha');
+          if(index>=0)rows.splice(index,1);
+          return route.fulfill({json:{ok:true}});
+        }
+        if(outcome==='rejected')return route.fulfill({status:409,json:{detail:'任务记录受保护，不能删除'}});
+        return route.fulfill({status:503,json:{detail:'删除结果未知'}});
+      }
+      return route.abort();
+    }
+    if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+    if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+    if(path==='/api/v62/projects/p/tasks'){
+      listRequests++;
+      return route.fulfill({json:{ok:true,project_id:'p',items:rows.map(row=>({...row})),next_cursor:null,
+        filter_options:{status:['SUCCEEDED'],kind:['TRAINING']},counts:{all:rows.length,completed:rows.length,running:0,queued:0,failed:0,stopped:0},algorithms:{},priorities:[]}});
+    }
+    const detail=path.match(/^\/api\/v62\/projects\/p\/tasks\/([^/]+)$/);
+    if(detail){
+      const row=rows.find(item=>item.task_id===detail[1]);
+      return row?route.fulfill({json:{ok:true,project_id:'p',task:row}}):route.fulfill({status:404,json:{detail:'任务不存在'}});
+    }
+    return route.fulfill({status:404,json:{detail:'fixture'}});
+  });
+  await page.goto('/app/#/projects/p/training/tasks?task=alpha');
+  const drawer=page.getByRole('dialog',{name:'任务详情',exact:true});
+  await expect(drawer.getByRole('heading',{name:'alpha',exact:true})).toBeVisible();
+  return {rows,writes,release:(()=>release()),listRequests:()=>listRequests,drawer};
+}
+
+function lateDeletionTask(page:Page){
+  return new URLSearchParams(page.url().split('#')[1]?.split('?')[1]||'').get('task');
+}
+
+async function requestLateDeletion(page:Page,drawer:ReturnType<Page['getByRole']>){
+  await drawer.getByRole('button',{name:'更多任务操作',exact:true}).click();
+  await page.getByRole('menuitem',{name:'删除任务记录',exact:true}).click();
+}
+
+test('late deletion success after switching to Beta preserves Beta detail and refreshes authoritative list',async({page},info)=>{
+  const f=await lateDeletionFixture(page,'success');
+  let accept=false;
+  page.on('dialog',dialog=>{void (accept?dialog.accept():dialog.dismiss());});
+  await requestLateDeletion(page,f.drawer);
+  // Cancelling the existing confirmation writes nothing and keeps Alpha open.
+  await expect(f.drawer.getByRole('heading',{name:'alpha',exact:true})).toBeVisible();
+  expect(f.writes.length).toBe(0);
+  accept=true;
+  await requestLateDeletion(page,f.drawer);
+  await expect.poll(()=>f.writes.length).toBe(1);
+  await page.keyboard.press('Escape');
+  await expect(f.drawer).toBeHidden();
+  await page.getByRole('row').filter({hasText:'beta'}).getByRole('button',{name:'详情',exact:true}).click();
+  await expect(f.drawer.getByRole('heading',{name:'beta',exact:true})).toBeVisible();
+  expect(lateDeletionTask(page)).toBe('beta');
+  await page.screenshot({path:info.outputPath('late-deletion-beta-open.png'),animations:'disabled'});
+  const list=page.waitForResponse(response=>response.url().includes('/api/v62/projects/p/tasks?')&&response.request().method()==='GET');
+  f.release();
+  await list;
+  await expect(f.drawer.getByRole('heading',{name:'beta',exact:true})).toBeVisible();
+  expect(lateDeletionTask(page)).toBe('beta');
+  await expect(f.drawer).toBeVisible();
+  await expect(page.getByText('已结束的训练任务记录已删除；已生成的算法版本不受影响。')).toHaveCount(0);
+  await expect(page.getByRole('row').filter({hasText:'alpha'})).toHaveCount(0);
+  await expect(page.getByRole('row').filter({hasText:'beta'})).toHaveCount(1);
+  expect(f.writes.filter(item=>item.startsWith('DELETE '))).toEqual(['DELETE /api/v12/projects/p/jobs/alpha']);
+  expect(f.listRequests()).toBeGreaterThan(1);
+});
+
+test('late deletion success cannot close a later reopened detail of the same task id',async({page},info)=>{
+  const f=await lateDeletionFixture(page,'success');
+  page.on('dialog',dialog=>void dialog.accept());
+  await requestLateDeletion(page,f.drawer);
+  await expect.poll(()=>f.writes.length).toBe(1);
+  await page.keyboard.press('Escape');
+  await expect(f.drawer).toBeHidden();
+  await page.getByRole('row').filter({hasText:'alpha'}).getByRole('button',{name:'详情',exact:true}).click();
+  await expect(f.drawer.getByRole('heading',{name:'alpha',exact:true})).toBeVisible();
+  await page.screenshot({path:info.outputPath('late-deletion-alpha-reopened.png'),animations:'disabled'});
+  const list=page.waitForResponse(response=>response.url().includes('/api/v62/projects/p/tasks?')&&response.request().method()==='GET');
+  f.release();
+  await list;
+  await expect(f.drawer.getByRole('heading',{name:'alpha',exact:true})).toBeVisible();
+  await expect(f.drawer).toBeVisible();
+  expect(lateDeletionTask(page)).toBe('alpha');
+  await expect(page.getByText('已结束的训练任务记录已删除；已生成的算法版本不受影响。')).toBeVisible();
+  await expect(page.getByRole('row').filter({hasText:'alpha'})).toHaveCount(0);
+});
+
+for(const outcome of ['rejected','unknown'] as const){
+  test(`late deletion ${outcome} stays on Alpha's identity and never reissues the write`,async({page},info)=>{
+    const f=await lateDeletionFixture(page,outcome);
+    page.on('dialog',dialog=>void dialog.accept());
+    await requestLateDeletion(page,f.drawer);
+    await expect.poll(()=>f.writes.length).toBe(1);
+    await page.keyboard.press('Escape');
+    await expect(f.drawer).toBeHidden();
+    await page.getByRole('row').filter({hasText:'beta'}).getByRole('button',{name:'详情',exact:true}).click();
+    await expect(f.drawer.getByRole('heading',{name:'beta',exact:true})).toBeVisible();
+    const list=page.waitForResponse(response=>response.url().includes('/api/v62/projects/p/tasks?')&&response.request().method()==='GET');
+    f.release();
+    await list;
+    await expect(f.drawer.getByRole('heading',{name:'beta',exact:true})).toBeVisible();
+    await expect(f.drawer).toBeVisible();
+    expect(lateDeletionTask(page)).toBe('beta');
+    await expect(page.getByRole('row').filter({hasText:'alpha'})).toHaveCount(1);
+    await expect(page.getByRole('row').filter({hasText:'beta'})).toHaveCount(1);
+    if(outcome==='rejected'){
+      await expect(page.getByText('删除任务记录请求未受理：任务记录受保护，不能删除')).toHaveCount(0);
+    }else{
+      await expect(page.getByText(/删除任务记录结果待核验/)).toHaveCount(0);
+    }
+    await page.screenshot({path:info.outputPath(`late-deletion-${outcome}-beta.png`),animations:'disabled'});
+    await page.keyboard.press('Escape');
+    await expect(f.drawer).toBeHidden();
+    await page.getByRole('row').filter({hasText:'alpha'}).getByRole('button',{name:'详情',exact:true}).click();
+    await expect(f.drawer.getByRole('heading',{name:'alpha',exact:true})).toBeVisible();
+    if(outcome==='rejected'){
+      await expect(page.getByText('删除任务记录请求未受理：任务记录受保护，不能删除')).toBeVisible();
+    }else{
+      await expect(page.getByText(/删除任务记录结果待核验/)).toBeVisible();
+    }
+    expect(f.writes.filter(item=>item.startsWith('DELETE '))).toEqual(['DELETE /api/v12/projects/p/jobs/alpha']);
+  });
+}

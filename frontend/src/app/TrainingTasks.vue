@@ -80,6 +80,7 @@ const TERMINAL_STATUSES = ['CANCELLED','FAILED','SUCCEEDED','PARTIAL_SUCCESS','B
 let stopTimer: number | undefined;
 let pollController: AbortController | null = null;
 let detailEpoch = 0;
+let lifecycleRequest = 0;
 let alive = true;
 const query = ref('');
 const status = ref('');
@@ -900,6 +901,7 @@ async function lifecycleAction(action:'pause'|'resume'|'promote'){
   if(!current||current.legacy_only||taskWriteBlocked(current.task_id)||lifecycleBusy.value)return;
   if((action==='pause'&&!canPause.value)||(action==='resume'&&!canResume.value)||(action==='promote'&&!canPromote.value))return;
   const id=current.task_id;
+  const request=++lifecycleRequest;
   lifecycleTaskId.value=id;
   lifecycleBusy.value=action;lifecycleNotice.value='';lifecycleError.value='';actionNotice.value='';
   const signal=mutationSignal();
@@ -917,7 +919,7 @@ async function lifecycleAction(action:'pause'|'resume'|'promote'){
     lifecycleFailure(action==='pause'?'暂停':action==='resume'?'继续训练':'插队',error);
     await loadDetail().catch(()=>{});
     if(lifecycleNotice.value)startStatusPolling(id);
-  }finally{lifecycleBusy.value=''}
+  }finally{if(request===lifecycleRequest)lifecycleBusy.value=''}
 }
 async function deleteTask(){
   const current=task.value;
@@ -928,20 +930,31 @@ async function deleteTask(){
   if(!current||current.legacy_only||taskWriteBlocked(current.task_id)||!canDeleteRecord.value||lifecycleBusy.value)return;
   if(!window.confirm('确认删除这条已结束训练任务记录？已经生成的算法版本不会删除。'))return;
   const id=current.task_id;
+  const requestProject=projectId;
+  const requestEpoch=detailEpoch;
+  const requestInstance=detailInstance.value;
+  const request=++lifecycleRequest;
+  const sameOpenDetail=()=>alive&&projectId===requestProject&&detailEpoch===requestEpoch&&
+    detailInstance.value===requestInstance&&param('task')===id&&task.value?.task_id===id;
   lifecycleTaskId.value=id;
   lifecycleBusy.value='delete';lifecycleNotice.value='';lifecycleError.value='';actionNotice.value='';
   const signal=mutationSignal();
   try{
     await guardedWrite(id,'delete',()=>deleteTrainingTaskRecord(projectId,id,signal));
-    if(!alive)return;
-    lifecycleNotice.value='已结束的训练任务记录已删除；已生成的算法版本不受影响。';
-    close();
+    if(!alive||projectId!==requestProject)return;
+    // A late result belongs to the original project/task/open generation.
+    // It can refresh the authoritative list, but must neither close another
+    // detail (including a later reopen of the same task id) nor overwrite
+    // another task's lifecycle notice/error.
+    if(lifecycleTaskId.value===id)
+      lifecycleNotice.value='已结束的训练任务记录已删除；已生成的算法版本不受影响。';
+    if(sameOpenDetail())close();
     await loadList();
   }catch(error){
-    if(signal.aborted||!alive)return;
-    lifecycleFailure('删除任务记录',error);
+    if(signal.aborted||!alive||projectId!==requestProject)return;
+    if(lifecycleTaskId.value===id)lifecycleFailure('删除任务记录',error);
     await loadList().catch(()=>{});
-  }finally{lifecycleBusy.value=''}
+  }finally{if(request===lifecycleRequest)lifecycleBusy.value=''}
 }
 </script>
 <template><section class="training-tasks">
