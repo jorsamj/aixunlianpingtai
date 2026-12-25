@@ -309,3 +309,100 @@ test('service node in-flight connectivity result and 403 refresh cannot leave st
  await expect(connect).toBeEnabled();
  expect(connectivityA).toBe(2);
 });
+
+for(const invalidKind of ['denied','removed'] as const){
+ test(`an already-open node edit cannot PATCH after refresh ${invalidKind==='denied'?'403':'removes the target'}`,async({page})=>{
+  await assets(page);
+  const a={...node,node_id:'node-a',display_name:'节点甲'},b={...node,node_id:'node-b',display_name:'节点乙'};
+  let listMode='all',listCalls=0,release!:()=>void;let gate=new Promise<void>(resolve=>{release=resolve});const patches:any[]=[];
+  await page.route('**/api/**',async route=>{
+   const request=route.request(),path=new URL(request.url()).pathname,method=request.method();
+   if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+   if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+   if(path==='/api/v63/service-nodes'&&method==='GET'){
+    listCalls++;
+    if(listMode==='hold')await gate;
+    if(listMode==='denied')return route.fulfill({status:403,json:{detail:'isolated edit refresh forbidden'}});
+    return route.fulfill({json:{items:listMode==='removed'?[b]:[a,b],supported_capabilities:['training','conversion']}});
+   }
+   if(path==='/api/v63/service-nodes/node-a'&&method==='PATCH'){
+    patches.push(request.postDataJSON());
+    return route.fulfill({json:{node_id:'node-a',...request.postDataJSON()}});
+   }
+   return route.fulfill({status:404,json:{detail:'unexpected '+method+' '+path}});
+  });
+  await page.goto('/app/#/projects/p/nodes');
+  const aCard=page.getByRole('article',{name:'节点甲',exact:true}),bCard=page.getByRole('article',{name:'节点乙',exact:true});
+  await page.locator('.node-actions .el-select__wrapper').click();
+  await page.getByRole('option',{name:'节点甲',exact:true}).click();
+  listMode='hold';
+  await page.getByRole('button',{name:'刷新节点',exact:true}).click();
+  await expect.poll(()=>listCalls).toBe(2);
+  await page.getByRole('button',{name:'编辑节点',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:'编辑节点配置',exact:true});
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText('节点 node-a');
+  listMode=invalidKind;
+  release();
+  const reason=invalidKind==='denied'?'读取权限失效':'已不在最新节点列表中';
+  await expect(dialog.getByRole('alert')).toContainText(reason);
+  await expect(dialog).toContainText('节点 node-a');
+  const save=dialog.getByRole('button',{name:'保存',exact:true});
+  await expect(save).toBeDisabled();
+  await save.click({force:true}).catch(()=>{});
+  await page.waitForTimeout(120);
+  expect(patches).toHaveLength(0);
+  await expect(page.locator('.node-action-result')).toHaveCount(0);
+  await expect(aCard).toHaveCount(0);
+  await expect(bCard).toHaveCount(invalidKind==='removed'?1:0);
+  if(invalidKind==='removed')await expect(bCard).not.toHaveAttribute('aria-current','true');
+ });
+}
+
+test('an ordinary 500 refresh keeps an opened node edit valid and a legitimate save PATCHes exactly once',async({page})=>{
+ await assets(page);
+ const a={...node,node_id:'node-a',display_name:'节点甲',token_version:3};
+ let listMode='all',listCalls=0,release!:()=>void;let gate=new Promise<void>(resolve=>{release=resolve});const patches:any[]=[];
+ await page.route('**/api/**',async route=>{
+  const request=route.request(),path=new URL(request.url()).pathname,method=request.method();
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+  if(path==='/api/v63/service-nodes'&&method==='GET'){
+   listCalls++;
+   if(listMode==='hold')await gate;
+   if(listMode==='error')return route.fulfill({status:500,json:{detail:'isolated refresh unavailable'}});
+   return route.fulfill({json:{items:[a],supported_capabilities:['training','conversion']}});
+  }
+  if(path==='/api/v63/service-nodes/node-a'&&method==='PATCH'){
+   const body=request.postDataJSON();patches.push(body);
+   return route.fulfill({json:{...a,...body,node_id:'node-a'}});
+  }
+  return route.fulfill({status:404,json:{detail:'unexpected '+method+' '+path}});
+ });
+ await page.goto('/app/#/projects/p/nodes');
+ const aCard=page.getByRole('article',{name:'节点甲',exact:true});
+ await page.locator('.node-actions .el-select__wrapper').click();
+ await page.getByRole('option',{name:'节点甲',exact:true}).click();
+ listMode='hold';
+ await page.getByRole('button',{name:'刷新节点',exact:true}).click();
+ await expect.poll(()=>listCalls).toBe(2);
+ await page.getByRole('button',{name:'编辑节点',exact:true}).click();
+ const dialog=page.getByRole('dialog',{name:'编辑节点配置',exact:true});
+ await expect(dialog).toBeVisible();
+ const save=dialog.getByRole('button',{name:'保存',exact:true});
+ await expect(save).toBeEnabled();
+ listMode='error';release();
+ await expect(page.getByRole('alert').filter({hasText:/isolated refresh unavailable|500/})).toBeVisible();
+ await expect(aCard).toHaveAttribute('aria-current','true');
+ await expect(dialog).toBeVisible();
+ await expect(save).toBeEnabled();
+ await dialog.getByRole('textbox',{name:'显示名称',exact:true}).fill('节点甲改名');
+ listMode='all';
+ await save.click();
+ await expect.poll(()=>patches.length).toBe(1);
+ expect(patches[0]).toMatchObject({display_name:'节点甲改名',connection_mode:'agent',placement:'unclassified'});
+ await expect(dialog).toBeHidden();
+ await expect(page.locator('.node-action-result')).toContainText('节点 node-a 配置已保存。');
+ await page.waitForTimeout(100);
+ expect(patches).toHaveLength(1);
+});

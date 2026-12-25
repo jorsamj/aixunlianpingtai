@@ -10,7 +10,7 @@ import {heartbeatAgeText,nodeStatusMeta} from '../../../static/modules/service-n
 const props=defineProps<{context:PreviewContext;shellHeading?:boolean}>();
 const nodes=ref<ServiceNode[]>([]),query=ref(''),status=ref(''),capability=ref(''),error=ref(''),busy=ref(false),loaded=ref(false),updated=ref('');
 const actionNode=ref(''),actionBusy=ref(''),actionResult=ref(''),rotatedToken=ref(''),rotatedNode=ref('');
-const nodeEdit=ref<{node_id:string;display_name:string;connection_mode:string;placement:string;agent_url:string}|null>(null),nodeSaving=ref(false),nodeCreate=ref<{node_id:string;display_name:string;connection_mode:string;placement:string;agent_url:string}|null>(null);
+const nodeEdit=ref<{node_id:string;display_name:string;connection_mode:string;placement:string;agent_url:string}|null>(null),nodeEditInvalid=ref(''),nodeSaving=ref(false),nodeCreate=ref<{node_id:string;display_name:string;connection_mode:string;placement:string;agent_url:string}|null>(null);
 const rotationKey=`scenario-rotation:${props.context.projectId||'unknown'}`;
 const rotationPending=ref<{node:string;baseline?:number;state:string}|null>(null);
 const rotationCorrupt=ref(false);
@@ -56,7 +56,7 @@ async function verifyRotation(){
   try{
     const response=await props.context.get<ServiceNodeList>('/api/v63/service-nodes');
     if(!Array.isArray(response.items))throw new Error('节点响应格式无效');
-    nodes.value=response.items;loaded.value=true;reconcileActionTarget(nodes.value);
+    nodes.value=response.items;loaded.value=true;reconcileActionTarget(nodes.value);reconcileNodeEdit(nodes.value);
     if(rotationPending.value?.node!==target)return;
     const row=nodes.value.find(value=>value.node_id===target);
     const current=row?.token_version,baseline=rotationPending.value.baseline;
@@ -98,14 +98,17 @@ const summary=computed(()=>{
 });
 async function load(){
  if(busy.value||!alive)return;controller=new AbortController();const current=controller;busy.value=true;error.value='';
- try{const response=await props.context.get<ServiceNodeList>('/api/v63/service-nodes',{signal:current.signal});if(!alive||current.signal.aborted)return;if(!Array.isArray(response.items)||response.items.some(node=>typeof node?.node_id!=='string'))throw new Error('节点响应格式无效');nodes.value=response.items;loaded.value=true;updated.value=new Date().toLocaleTimeString('zh-CN',{hour12:false});reconcileActionTarget(nodes.value)}
- catch(e){if(alive&&!current.signal.aborted){error.value=e instanceof Error?e.message:'读取失败';if([401,403].includes((e as {httpStatus?:number}).httpStatus||0)){nodes.value=[];clearActionTarget()}}}
+ try{const response=await props.context.get<ServiceNodeList>('/api/v63/service-nodes',{signal:current.signal});if(!alive||current.signal.aborted)return;if(!Array.isArray(response.items)||response.items.some(node=>typeof node?.node_id!=='string'))throw new Error('节点响应格式无效');nodes.value=response.items;loaded.value=true;updated.value=new Date().toLocaleTimeString('zh-CN',{hour12:false});reconcileActionTarget(nodes.value);reconcileNodeEdit(nodes.value)}
+ catch(e){if(alive&&!current.signal.aborted){error.value=e instanceof Error?e.message:'读取失败';if([401,403].includes((e as {httpStatus?:number}).httpStatus||0)){nodes.value=[];clearActionTarget();if(nodeEdit.value)nodeEditInvalid.value='节点读取权限失效，原编辑表单已停用；请重新授权并重新读取节点。'}}}
  finally{if(alive&&controller===current)busy.value=false}
 }
 function clearActionFeedback(){actionResult.value='';rotatedToken.value='';rotatedNode.value=''}
 function clearActionTarget(){actionNode.value='';clearActionFeedback()}
 function reconcileActionTarget(items:ServiceNode[]){
  if(actionNode.value&&!items.some(node=>node.node_id===actionNode.value))clearActionTarget()
+}
+function reconcileNodeEdit(items:ServiceNode[]){
+ const edit=nodeEdit.value;if(edit&&!items.some(node=>node.node_id===edit.node_id))nodeEditInvalid.value=`节点 ${edit.node_id} 已不在最新节点列表中，原编辑表单已停用；请关闭后重新读取。`
 }
 async function runNodeAction(kind:'connectivity-test'|'rotate-token'){
   const node=actionNode.value;if(!node||actionBusy.value||!props.context.post||!nodes.value.some(row=>row.node_id===node))return;
@@ -164,14 +167,17 @@ async function createNode(){
 }
 function openNodeEdit(){
   const node=nodes.value.find(row=>row.node_id===actionNode.value);if(!node)return;
+  nodeEditInvalid.value='';
   nodeEdit.value={node_id:node.node_id,display_name:node.display_name||node.node_id,connection_mode:node.connection_mode||'agent',placement:node.placement||'unclassified',agent_url:node.agent_url||''};
 }
 async function saveNodeEdit(){
-  if(!nodeEdit.value||nodeSaving.value||!props.context.patch)return;
+  if(!nodeEdit.value||nodeEditInvalid.value||nodeSaving.value||!props.context.patch)return;
   nodeSaving.value=true;actionResult.value='';
   const edit=nodeEdit.value;
-  try{const result=await props.context.patch<{node_id?:string}>(`/api/v63/service-nodes/${encodeURIComponent(edit.node_id)}`,{display_name:edit.display_name,connection_mode:edit.connection_mode,placement:edit.placement,agent_url:edit.agent_url.trim()});if(result?.node_id!==edit.node_id)throw new Error('保存响应节点身份不一致');actionResult.value=`节点 ${edit.node_id} 配置已保存。`;nodeEdit.value=null;await load();}
-  catch(e){actionResult.value=`保存节点配置失败：${e instanceof Error?e.message:'未知错误'}`}
+  const current=()=>nodeEdit.value?.node_id===edit.node_id&&!nodeEditInvalid.value&&actionNode.value===edit.node_id&&nodes.value.some(row=>row.node_id===edit.node_id);
+  if(!current()){nodeEditInvalid.value=`节点 ${edit.node_id} 已失效，原编辑表单已停用；请关闭后重新读取。`;nodeSaving.value=false;return}
+  try{const result=await props.context.patch<{node_id?:string}>(`/api/v63/service-nodes/${encodeURIComponent(edit.node_id)}`,{display_name:edit.display_name,connection_mode:edit.connection_mode,placement:edit.placement,agent_url:edit.agent_url.trim()});if(result?.node_id!==edit.node_id)throw new Error('保存响应节点身份不一致');if(!current())return;actionResult.value=`节点 ${edit.node_id} 配置已保存。`;nodeEdit.value=null;await load();}
+  catch(e){if(nodeEdit.value?.node_id===edit.node_id&&!nodeEditInvalid.value)actionResult.value=`保存节点配置失败：${e instanceof Error?e.message:'未知错误'}`}
   finally{nodeSaving.value=false}
 }
 function noticeSuccess(node:string){actionResult.value=`节点 ${node} 已删除。`;actionNode.value='';void load();}
@@ -218,7 +224,7 @@ onMounted(()=>{loadRotationPending();props.context.signal.addEventListener('abor
  <el-empty v-else-if="!error&&!filtered.length" :description="nodes.length?'没有匹配的服务节点':'暂无已登记的服务节点'"/>
 <div class="node-card-grid" :aria-busy="busy"><ServiceNodeCard v-for="node in filtered" :key="node.node_id" :node="node" :selected="actionNode===node.node_id" @select="chooseActionNode"/></div>
 <el-dialog :model-value="!!nodeCreate" title="新增服务节点" width="min(520px,95vw)" :close-on-click-modal="!nodeSaving" @close="nodeCreate=null"><template v-if="nodeCreate"><label>节点 ID<el-input v-model="nodeCreate.node_id" aria-label="节点 ID"/></label><label>显示名称<el-input v-model="nodeCreate.display_name" aria-label="显示名称"/></label><label>连接模式<el-select v-model="nodeCreate.connection_mode" aria-label="连接模式"><el-option label="本机" value="local"/><el-option label="Agent" value="agent"/></el-select></label><label>部署位置<el-select v-model="nodeCreate.placement" aria-label="部署位置"><el-option label="中心" value="center"/><el-option label="边缘" value="edge"/><el-option label="未分类" value="unclassified"/></el-select></label><label>Agent 地址<el-input v-model="nodeCreate.agent_url" aria-label="Agent 地址" placeholder="http://10.0.0.12:8722"/></label><p class="node-hint">Agent 地址用于中心主动探测连通性。仅经 NAT 单向连出的节点可留空：心跳仍能证明在线，但中心无法主动探测网络。创建后一次性令牌只显示一次，请立即配置到该节点的 Agent。</p><el-button type="primary" :loading="nodeSaving" :disabled="!nodeCreate.node_id.trim()" @click="createNode">创建节点</el-button></template></el-dialog>
-<el-dialog :model-value="!!nodeEdit" title="编辑节点配置" width="min(520px,95vw)" :close-on-click-modal="!nodeSaving" @close="nodeEdit=null"><template v-if="nodeEdit"><p>节点 {{nodeEdit.node_id}}</p><label>显示名称<el-input v-model="nodeEdit.display_name" aria-label="显示名称"/></label><label>连接模式<el-select v-model="nodeEdit.connection_mode" aria-label="连接模式"><el-option label="本机" value="local"/><el-option label="Agent" value="agent"/></el-select></label><label>部署位置<el-select v-model="nodeEdit.placement" aria-label="部署位置"><el-option label="中心" value="center"/><el-option label="边缘" value="edge"/><el-option label="未分类" value="unclassified"/></el-select></label><label>Agent 地址<el-input v-model="nodeEdit.agent_url" aria-label="Agent 地址" placeholder="http://10.0.0.12:8722"/></label><p class="node-hint">留空表示该 Agent 只主动上报心跳，中心不做反向探测；此时“连接测试”只展示心跳与认证证据，不把无法探测当作离线。</p><p v-if="actionResult" role="status">{{actionResult}}</p><el-button type="primary" :loading="nodeSaving" @click="saveNodeEdit">保存</el-button></template></el-dialog></section></template>
+<el-dialog :model-value="!!nodeEdit" title="编辑节点配置" width="min(520px,95vw)" :close-on-click-modal="!nodeSaving" @close="nodeEdit=null"><template v-if="nodeEdit"><p>节点 {{nodeEdit.node_id}}</p><el-alert v-if="nodeEditInvalid" :title="nodeEditInvalid" type="warning" :closable="false"/><label>显示名称<el-input v-model="nodeEdit.display_name" aria-label="显示名称"/></label><label>连接模式<el-select v-model="nodeEdit.connection_mode" aria-label="连接模式"><el-option label="本机" value="local"/><el-option label="Agent" value="agent"/></el-select></label><label>部署位置<el-select v-model="nodeEdit.placement" aria-label="部署位置"><el-option label="中心" value="center"/><el-option label="边缘" value="edge"/><el-option label="未分类" value="unclassified"/></el-select></label><label>Agent 地址<el-input v-model="nodeEdit.agent_url" aria-label="Agent 地址" placeholder="http://10.0.0.12:8722"/></label><p class="node-hint">留空表示该 Agent 只主动上报心跳，中心不做反向探测；此时“连接测试”只展示心跳与认证证据，不把无法探测当作离线。</p><p v-if="actionResult" role="status">{{actionResult}}</p><el-button type="primary" :loading="nodeSaving" :disabled="!!nodeEditInvalid||nodeSaving" @click="saveNodeEdit">保存</el-button></template></el-dialog></section></template>
 <style scoped>
 .node-fleet-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;margin:0 0 8px}
 .node-fleet-summary>div{padding:10px 12px;background:var(--workspace-surface,#fff);border:1px solid var(--workspace-line,#e4e4e7);border-radius:8px}
