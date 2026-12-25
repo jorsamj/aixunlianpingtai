@@ -1922,6 +1922,10 @@ def test_rockchip_auto_conversion_fails_closed_when_chip_is_ambiguous(tmp_path, 
             "status": "ready",
             "targets": ["rockchip"],
             "supported_chips": ["rk3568", "rk3576", "rk3588"],
+            "chip_capabilities": {
+                "rk3568": {"precisions": ["fp16"]},
+                "rk3576": {"precisions": ["fp16"]},
+            },
         }],
     )
     monkeypatch.setattr(app_module, "_load_saved_deploy_resources", lambda: [])
@@ -1944,6 +1948,35 @@ def test_rockchip_auto_conversion_fails_closed_when_chip_is_ambiguous(tmp_path, 
     assert "RK3568" in result["errors"][0]["message"]
     assert "RK3576" in result["errors"][0]["message"]
     assert "RK3588" not in result["errors"][0]["message"]
+
+
+def test_rockchip_auto_conversion_fails_closed_when_multichip_resource_has_no_per_chip_matrix(tmp_path, monkeypatch):
+    import app as app_module
+
+    from platform_core.model_artifacts import ModelArtifactRepository
+    monkeypatch.setattr(app_module, "DATA_DIR", tmp_path)
+    ModelArtifactRepository(tmp_path).save_conversion_catalog({
+        "vendors": [{"id": "local-rk", "name": "Rockchip", "template_id": "rknn", "enabled": True}],
+        "chips": [{"id": "local-"+code, "vendor_id": "local-rk", "name": code.upper(), "code": code, "sdk_code": code,
+                   "constraint_id": "rknn-verified", "enabled": True} for code in ['rk3568', 'rk3576']],
+    }, expected_revision=0)
+    monkeypatch.setattr(app_module, "_deploy_resource_runtime", lambda r: r)
+    monkeypatch.setattr(app_module, "_detect_local_deploy_resource", lambda r: {**r, "kind": "rockchip", "supported_precisions": ["fp16", "int8"]})
+    created = []
+    monkeypatch.setattr(app_module, "_v48_quality_reached", lambda _job: True)
+    monkeypatch.setattr(app_module, "_builtin_deploy_resources", lambda: [{
+        "id": "rk-agent", "name": "RKNN Agent", "status": "ready", "targets": ["rockchip"],
+        "supported_chips": ["rk3568", "rk3576"], "supported_precisions": ["fp16", "int8"],
+    }])
+    monkeypatch.setattr(app_module, "_load_saved_deploy_resources", lambda: [])
+    monkeypatch.setattr(ConversionManagementService, "v39_create_deploy_job",
+                        staticmethod(lambda project_id, payload: created.append((project_id, payload)) or {"job": {"id": "should-not-run"}}))
+    result = app_module._v48_auto_convert_version(
+        "p1", "a1", {"id": "v1", "stored_path": "/models/best.pt"},
+        {"imgsz": 640, "auto_convert_targets": ["rockchip"]},
+    )
+    assert created == [] and result["jobs"] == [] and len(result["errors"]) == 1
+    assert "当前候选：无" in result["errors"][0]["message"]
 
 
 def test_training_truth_validation_keeps_material_reads_batched():
