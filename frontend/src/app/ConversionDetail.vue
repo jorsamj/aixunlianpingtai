@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {computed,onBeforeUnmount,onMounted,ref,watch} from 'vue';
+import {computed,onBeforeUnmount,onMounted,ref,useId,watch} from 'vue';
 import {useRoute,useRouter} from 'vue-router';
 import {readWorkspaceSession,useWorkspace,workspaceActorKey} from './main';
 import {useReadScope} from '../composables/useReadScope';
@@ -21,7 +21,29 @@ const verdictLabels:Record<string,string>={consistent:'一致',matched:'一致',
 const verdictLabel=(value?:string)=>{const raw=String(value||'');return verdictLabels[raw.toLowerCase()]||raw||'未提供'};
 const displayTime=(value?:string)=>{if(!value)return '未提供';const date=new Date(value);return Number.isNaN(date.getTime())?value:date.toLocaleString('zh-CN',{hour12:false,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})};
 const controller=new AbortController(),reads=useReadScope(controller);
-const job=ref<ConversionJobDetail|null>(null),log=ref(''),activeTab=ref<'result'|'quality'|'logs'>(route.query.conversion_detail_tab==='logs'?'logs':'result');
+const detailTabs=[
+ {id:'result',label:'转换结果'}, {id:'quality',label:'质量验证'}, {id:'logs',label:'执行日志'},
+] as const;
+type DetailTab = typeof detailTabs[number]['id'];
+const job=ref<ConversionJobDetail|null>(null),log=ref(''),activeTab=ref<DetailTab>(route.query.conversion_detail_tab==='logs'?'logs':'result');
+const detailId=useId();
+const tabId=(tab:DetailTab)=>`${detailId}-tab-${tab}`;
+const panelId=(tab:DetailTab)=>`${detailId}-panel-${tab}`;
+function navigateDetailTab(event:KeyboardEvent,index:number){
+  if(event.altKey||event.ctrlKey||event.metaKey||event.shiftKey)return;
+  const last=detailTabs.length-1;
+  let next:number;
+  switch(event.key){
+    case 'ArrowLeft':next=index===0?last:index-1;break;
+    case 'ArrowRight':next=index===last?0:index+1;break;
+    case 'Home':next=0;break;
+    case 'End':next=last;break;
+    default:return;
+  }
+  event.preventDefault();
+  activeTab.value=detailTabs[next].id;
+  document.getElementById(tabId(activeTab.value))?.focus();
+}
 const numericHistory=ref<ConversionNumericHistoryEntry[]|null>(null);
 const numericFiles=ref<File[]>([]),confidence=ref(0.25),nmsIou=ref(0.7);
 const numericDialog=ref(false),numericBusy=ref(false),numericError=ref('');
@@ -553,6 +575,7 @@ const overviewFacts=computed<[string,unknown][]>(()=>[
 const tagType=computed<'success'|'warning'|'danger'|'info'>(()=>{
   const value=status.value.toLowerCase();
   if(value==='done')return 'success';
+  if(value==='blocked_by_hardware'&&magicmindCompiled.value)return 'warning';
   if(['failed','stopped','cancelled','blocked_by_hardware','blocked_by_environment'].includes(value))return 'danger';
   if(['queued','waiting_resource','pending','waiting'].includes(value))return 'warning';
   return 'info';
@@ -627,8 +650,8 @@ function downloadUrl(output:ConversionJobOutput){
  <template v-else-if="job">
    <section class="card conversion-progress" aria-label="转换任务进度">
     <header class="card-head"><h3>{{ job.target==='cambricon'?'离线编译进度':'转换进度' }}</h3><strong class="progress-percent">{{progress}}%</strong></header>
-    <div class="status-line"><strong>{{ conversionStageLabel(job.stage) }}</strong><span v-if="job.task_status&&job.task_status!==job.status">任务状态 {{ conversionStatusLabel(job.task_status) }}</span></div>
-    <el-progress :percentage="progress" :stroke-width="10"/>
+    <div class="status-line"><strong>{{ conversionStageLabel(job.stage) }}</strong><span v-if="job.task_status&&conversionStatusLabel(job.task_status)!==conversionStatusLabel(job.status)">任务状态 {{ conversionStatusLabel(job.task_status) }}</span></div>
+    <el-progress :percentage="progress" :stroke-width="10" :show-text="false" aria-label="完成百分比"/>
     <el-alert v-if="magicmindCompiled" title="MagicMind 模型已编译并完成独立加载" type="info" :closable="false">
      MLU370-S4 尚待板端推理和精度验证。可下载离线产物供授权测试使用。
     </el-alert>
@@ -644,11 +667,11 @@ function downloadUrl(output:ConversionJobOutput){
     <el-alert v-else-if="job.message" :title="job.message" type="info" :closable="false"/>
    </section>
    <nav class="detail-tabs" role="tablist" aria-label="转换详情内容">
-    <button type="button" role="tab" :aria-selected="activeTab==='result'" :class="{active:activeTab==='result'}" @click="activeTab='result'">转换结果</button>
-    <button type="button" role="tab" :aria-selected="activeTab==='quality'" :class="{active:activeTab==='quality'}" @click="activeTab='quality'">质量验证</button>
-    <button type="button" role="tab" :aria-selected="activeTab==='logs'" :class="{active:activeTab==='logs'}" @click="activeTab='logs'">执行日志</button>
+    <button v-for="(tab,index) in detailTabs" :id="tabId(tab.id)" :key="tab.id" type="button" role="tab"
+     :aria-controls="panelId(tab.id)" :aria-selected="activeTab===tab.id" :tabindex="activeTab===tab.id?0:-1"
+     :class="{active:activeTab===tab.id}" @click="activeTab=tab.id" @keydown="navigateDetailTab($event,index)">{{ tab.label }}</button>
    </nav>
-   <section v-show="activeTab==='result'" class="detail-pane" aria-label="转换结果">
+   <section v-show="activeTab==='result'" :id="panelId('result')" class="detail-pane" role="tabpanel" :aria-labelledby="tabId('result')" tabindex="0">
     <section class="card" aria-label="质量准入摘要">
      <header class="card-head"><h3>质量准入摘要</h3></header>
      <p class="admission-status" :data-eligible="quality?.formal_activation_eligible===true"><span>正式交付准入</span><strong>{{ eligibilityLabel }}</strong></p>
@@ -675,36 +698,7 @@ function downloadUrl(output:ConversionJobOutput){
    <template v-if="unregistered.length"><h4>未登记为模型资产的原始输出</h4><ReadOnlyFacts :fields="unregistered.slice(0,20).map(row=>[row.name||row.rel||'输出',`${row.delivery_presentation||'未提供'}${row.archive_download_allowed?' · 允许归档下载':' · 不可下载'}`])"/></template>
   </section>
    </section>
-   <section v-show="activeTab==='logs'" class="card technical-card" aria-label="任务执行与技术信息">
-    <header class="card-head"><h3>任务执行与技术信息</h3></header>
-    <h4>任务执行</h4>
-    <ReadOnlyFacts :fields="statusFacts" compact :truncate="['转换任务 ID','Durable Task ID','Worker']"/>
-    <h4>完整概况字段</h4>
-    <ReadOnlyFacts :fields="overviewFacts" compact :truncate="['源模型','创建时间','完成时间']"/>
-   </section>
-  <section v-show="activeTab==='logs'" v-if="job.target==='sophon'&&(job.status==='failed'||sophonSourceJob||sophonIntent)" class="card" aria-label="Sophon 检查点与诊断">
-   <h3>Sophon 检查点与诊断</h3>
-   <ReadOnlyFacts :fields="[['转换任务',job.id],['芯片',job.params?.chip||job.requested_params?.chip],['精度',job.params?.precision||job.requested_params?.precision],['源模型',job.source_name||job.source_id],['源模型 SHA256',job.source_trace?.sha256],['转换资源',job.resource?.name||job.resource_id]]"/>
-   <p v-if="sophonSourceJob" class="evidence-note sophon-lineage">请求使用 {{ sophonSourceKind }} 检查点，<RouterLink :to="conversionRoute(sophonSourceJob)">查看原任务 {{ sophonSourceJob }}</RouterLink>。执行阶段以正式任务日志与 Manifest 为准。</p>
-   <ReadOnlyFacts v-if="job.execution_evidence?.compiler_numeric_status" :fields="[['编译器数值验证',job.execution_evidence.compiler_numeric_status],['数值证据范围',job.execution_evidence.compiler_numeric_scope]]"/>
-   <p v-if="sophonActions.length" class="evidence-note">服务端会在受理时复核原尝试、源模型、资源及检查点摘要。续跑或诊断会启动独立转换任务，保留原失败记录。</p>
-   <p v-else-if="!sophonIntent&&job.status==='failed'" class="evidence-note">当前未取得可操作的正式检查点。</p>
-   <div v-if="!sophonIntent&&!sophonJournalError&&sophonActions.length" class="sophon-actions">
-    <el-button v-for="mode in sophonActions" :key="mode" :disabled="sophonBusy||reads.busy.job" @click="openSophon(mode)">{{ sophonLabels[mode] }}</el-button>
-   </div>
-   <div v-if="sophonIntent" class="sophon-receipt">
-    <p v-if="!sophonReceipt" role="status">{{ sophonStatus || '提交回执待核验' }}</p>
-    <p>原请求编号 <code>{{ sophonIntent.requestId }}</code></p>
-    <p v-if="sophonReceipt" role="status">{{ sophonStatus }} · <RouterLink :to="conversionRoute(sophonReceipt.id)">查看新任务 {{ sophonReceipt.id }}</RouterLink></p>
-    <div class="sophon-actions">
-     <el-button :loading="sophonBusy" @click="checkSophonIntent">核对原请求</el-button>
-     <el-button v-if="sophonMissing&&sophonActions.includes(sophonIntent.mode)" :disabled="sophonBusy||reads.busy.job" @click="openSophon(sophonIntent.mode)">重试同一请求</el-button>
-     <el-button v-if="sophonReceipt&&sophonActions.length" :disabled="sophonBusy" @click="clearAcceptedSophon">返回检查点操作</el-button>
-    </div>
-   </div>
-   <el-alert v-if="sophonError" :title="sophonError" type="error" :closable="false"/>
-  </section>
-   <section v-show="activeTab==='quality'" class="detail-pane" aria-label="质量验证">
+   <section v-show="activeTab==='quality'" :id="panelId('quality')" class="detail-pane" role="tabpanel" :aria-labelledby="tabId('quality')" tabindex="0">
    <section class="card" aria-label="质量与验证投影">
     <h3>质量准入与验证</h3>
     <p class="admission-status" :data-eligible="quality?.formal_activation_eligible===true"><span>正式交付准入</span><strong>{{ eligibilityLabel }}</strong></p>
@@ -764,7 +758,37 @@ function downloadUrl(output:ConversionJobOutput){
    </el-table>
    </section>
    </section>
-  <section v-show="activeTab==='logs'" class="card technical-card" aria-label="技术诊断：Manifest 与执行证据">
+   <section v-show="activeTab==='logs'" :id="panelId('logs')" class="detail-pane" role="tabpanel" :aria-labelledby="tabId('logs')" tabindex="0">
+   <section class="card technical-card" aria-label="任务执行与技术信息">
+    <header class="card-head"><h3>任务执行与技术信息</h3></header>
+    <h4>任务执行</h4>
+    <ReadOnlyFacts :fields="statusFacts" compact :truncate="['转换任务 ID','Durable Task ID','Worker']"/>
+    <h4>完整概况字段</h4>
+    <ReadOnlyFacts :fields="overviewFacts" compact :truncate="['源模型','创建时间','完成时间']"/>
+   </section>
+  <section v-if="job.target==='sophon'&&(job.status==='failed'||sophonSourceJob||sophonIntent)" class="card" aria-label="Sophon 检查点与诊断">
+   <h3>Sophon 检查点与诊断</h3>
+   <ReadOnlyFacts :fields="[['转换任务',job.id],['芯片',job.params?.chip||job.requested_params?.chip],['精度',job.params?.precision||job.requested_params?.precision],['源模型',job.source_name||job.source_id],['源模型 SHA256',job.source_trace?.sha256],['转换资源',job.resource?.name||job.resource_id]]"/>
+   <p v-if="sophonSourceJob" class="evidence-note sophon-lineage">请求使用 {{ sophonSourceKind }} 检查点，<RouterLink :to="conversionRoute(sophonSourceJob)">查看原任务 {{ sophonSourceJob }}</RouterLink>。执行阶段以正式任务日志与 Manifest 为准。</p>
+   <ReadOnlyFacts v-if="job.execution_evidence?.compiler_numeric_status" :fields="[['编译器数值验证',job.execution_evidence.compiler_numeric_status],['数值证据范围',job.execution_evidence.compiler_numeric_scope]]"/>
+   <p v-if="sophonActions.length" class="evidence-note">服务端会在受理时复核原尝试、源模型、资源及检查点摘要。续跑或诊断会启动独立转换任务，保留原失败记录。</p>
+   <p v-else-if="!sophonIntent&&job.status==='failed'" class="evidence-note">当前未取得可操作的正式检查点。</p>
+   <div v-if="!sophonIntent&&!sophonJournalError&&sophonActions.length" class="sophon-actions">
+    <el-button v-for="mode in sophonActions" :key="mode" :disabled="sophonBusy||reads.busy.job" @click="openSophon(mode)">{{ sophonLabels[mode] }}</el-button>
+   </div>
+   <div v-if="sophonIntent" class="sophon-receipt">
+    <p v-if="!sophonReceipt" role="status">{{ sophonStatus || '提交回执待核验' }}</p>
+    <p>原请求编号 <code>{{ sophonIntent.requestId }}</code></p>
+    <p v-if="sophonReceipt" role="status">{{ sophonStatus }} · <RouterLink :to="conversionRoute(sophonReceipt.id)">查看新任务 {{ sophonReceipt.id }}</RouterLink></p>
+    <div class="sophon-actions">
+     <el-button :loading="sophonBusy" @click="checkSophonIntent">核对原请求</el-button>
+     <el-button v-if="sophonMissing&&sophonActions.includes(sophonIntent.mode)" :disabled="sophonBusy||reads.busy.job" @click="openSophon(sophonIntent.mode)">重试同一请求</el-button>
+     <el-button v-if="sophonReceipt&&sophonActions.length" :disabled="sophonBusy" @click="clearAcceptedSophon">返回检查点操作</el-button>
+    </div>
+   </div>
+   <el-alert v-if="sophonError" :title="sophonError" type="error" :closable="false"/>
+  </section>
+  <section class="card technical-card" aria-label="技术诊断：Manifest 与执行证据">
    <h3>Manifest 摘要</h3>
    <h4>源模型身份</h4>
    <ReadOnlyFacts :fields="sourceFacts"/>
@@ -774,16 +798,17 @@ function downloadUrl(output:ConversionJobOutput){
    <template v-if="executionFacts.length"><h4>执行证据</h4><ReadOnlyFacts :fields="executionFacts"/></template>
    </details>
   </section>
-  <section v-show="activeTab==='logs'" class="card technical-card" aria-label="技术诊断：转换日志">
+  <section class="card technical-card" aria-label="技术诊断：转换日志">
    <header class="card-head"><h3>转换日志（技术诊断）</h3><el-button class="workspace-action-ghost" size="small" :loading="reads.busy.log" @click="loadLog">刷新日志</el-button></header>
    <el-alert v-if="reads.errors.log" :title="reads.errors.log" type="error" :closable="false"/>
    <details class="technical-disclosure"><summary><strong>查看转换日志</strong><span>技术诊断</span></summary><pre class="log">{{ log||'暂无转换日志' }}</pre></details>
   </section>
-  <section v-show="activeTab==='logs'" class="card technical-card" aria-label="技术诊断：转换参数">
+  <section class="card technical-card" aria-label="技术诊断：转换参数">
    <h3>转换参数（技术诊断）</h3>
    <details :open="paramFacts.length<=12"><summary>实际转换参数</summary><ReadOnlyFacts :fields="paramFacts"/><p v-if="paramFacts.length>=80" class="evidence-note">仅展示前 80 个字段，完整参数以原任务记录为准。</p></details>
    <details><summary>原请求参数</summary><ReadOnlyFacts :fields="requestedParamFacts"/></details>
   </section>
+   </section>
  </template>
  <el-empty v-else-if="!reads.busy.job" description="没有读取到转换任务记录"/>
  <el-dialog v-model="stopDialog" title="停止转换" width="min(520px, 92vw)">

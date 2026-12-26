@@ -177,6 +177,9 @@ test('conversion create disables resources with stale/conflicting/chip/precision
  await dialog.getByRole('button',{name:'创建转换任务',exact:true}).click();
  await expect(page.getByText('MagicMind 模型已编译并完成独立加载')).toBeVisible();
  await expect(page.getByRole('heading',{name:'离线编译进度'})).toBeVisible();
+ const hardwareStatus=page.locator('.detail-title .el-tag');
+ await expect(hardwareStatus).toHaveText('硬件待验证');
+ await expect(hardwareStatus).toHaveClass(/el-tag--warning/);
  await expect(page.getByRole('link',{name:'下载离线产物'})).toHaveAttribute('href',root+'/jobs/'+offlineJob.id+'/package');
  expect(creates).toHaveLength(1);
  expect(creates[0]).toMatchObject({target:'cambricon',resource_id:'mlu-sdk',params:{local_chip_id:'s4'}});
