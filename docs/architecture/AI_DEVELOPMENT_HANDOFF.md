@@ -1,5 +1,7 @@
 # AI 开发接续入口
 
+- **42.24.615 · 部署资源读取拆分与旧凭据写入边界**。内置 Ultralytics/Paddle 摘要、已知快照、后台刷新策略和缓存元数据迁入 `platform_core/deployment/resource_listing.py`。142 处 FastAPI 绑定比对一致。v39 资源列表、检测状态和转换预览、v41 插件列表直接读取资源快照，对旧凭据仅返回掩码，显式检测保留带写锁的迁移。隔离 HTTP 证明四种 GET 和预览均不改文件 bytes/mtime、不写 Secret、不请求远程服务，显式 POST 才迁移并使用原凭据发起检测。后端 131 项通过，Windows 多进程夹具交现有 CI，旧版前端 5 项通过。生产、真实 SDK、板端及 PostgreSQL 切换验收仍待独立验证。
+
 - **42.24.615 · 转换合同、详情交互与 U3 预检**。以 `8cd0468e4` 为基线。U3 预检纳入已登记且缺库的项目，项目扫描不完整时阻断回退准备报告。7 项定向验证使用小型 SQLite 和隔离 PG 就绪夹具，未运行真实库迁移。寒武纪 ONNX 预览、提交与 Worker 复用固定图合同，多类别输出、错误任务类型在入队前拒绝，合法单类预览及独立加载夹具保留。源合同解析迁入 `platform_core/deployment/conversion_contract.py`，原 53 个直接路由装饰器、93 处 Router 挂载和性能阶段等价。转换详情标签支持方向键与 Home/End，Tab 可进入面板，板端待验证用等待色，进度只展示一次百分比。转换合同与路由定向 47 通过，ONNX 准入复测 43 通过，训练/素材定向 11 通过，Chrome 3 通过，两套前端构建通过。验收证据在 `artifacts/test-runs/codex-platform-followup`。先以真实 PG 隔离环境验证重复迁移、增量对账与回退门，再单独评估 Picker 切换，SQLite 仍是唯一写入 Owner。真实 MagicMind 和板端验收仍待完成，发布冻结记录见下方。
 
 - **42.24.615 · 寒武纪 MLU370-S4 平台首版**。首版策略为正式算法版本 YOLO11s 单类普通 Detect、640×640、batch 1、FP32 输入输出、FP16 编译，板卡 `mlu370-s4` 与编译架构 `mtp_372` 分开。Linux x86_64 运维可用环境变量 `MC_MAGICMIND_PYTHON` 登记 MagicMind 1.14.2 的绝对解释器路径。应用侧无 SDK 旁路，按原方式在厂商芯片字典登记寒武纪和 MLU370-S4，再新增本机资源并显式检测。探针沿用已拆模块，Web 复用 v39 配置/预览/提交及 v66 发现，进程复用原 `MODEL_CONVERSION`，同主机资源共用串行队列。编译前核验冻结来源与类别、ONNX BASIC 派生和 CPU 输出，产物经另进程独立加载并核对 I/O 与 SHA。项目内归档下载可用，自动外发及正式激活保持关闭。隔离 SDK 夹具只验证平台链路，真实 SDK/板卡、现场资源预算和执行授权仍待独立验收。当前发版冻结 SHA 仍为已通过 CI 的 `18b46d50bad4aff54dad2ecbbf17aa4bb26c8797`。

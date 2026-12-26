@@ -55,6 +55,79 @@ def test_remote_deploy_api_key_is_secret_and_used_for_health_check(client, monke
     assert "secret_ref" not in listed.text
 
 
+def test_deployment_reads_mask_legacy_credentials_without_migrating_them(client, monkeypatch, tmp_path):
+    import app as app_module
+    from types import SimpleNamespace
+
+    secret = "legacy-fixture-credential-8721"
+    path = tmp_path / "deploy_resources.json"
+    rows = [{
+        "id": "legacy-read", "name": "旧版远程算能", "kind": "sophon", "mode": "remote",
+        "base_url": "http://isolated.invalid:8030", "api_key": secret, "status": "ready",
+        "last_checked_at": app_module.now_iso(), "targets": ["sophon"],
+    }]
+    original = json.dumps(rows).encode()
+    path.write_bytes(original)
+    stamp = path.stat().st_mtime_ns
+    calls = []
+    secrets = MemorySecretStore()
+
+    def record_secret(reference, value):
+        calls.append(("set", reference))
+        MemorySecretStore.set(secrets, reference, value)
+
+    def probe(_url, *, headers, timeout):
+        assert headers["X-API-Key"] == secret
+        calls.append(("probe", timeout))
+        return SimpleNamespace(ok=True, json=lambda: {
+            "targets": ["sophon"], "tools": {"sophon": {
+                "available": True, "version": "1.30.2", "supported_chips": ["bm1684x"],
+                "supported_precisions": ["fp16"],
+            }},
+        })
+
+    monkeypatch.setattr(secrets, "set", record_secret)
+    monkeypatch.setattr(app_module, "MODEL_SECRET_STORE", secrets)
+    monkeypatch.setattr(app_module, "DEPLOY_RESOURCES_FILE", path)
+    monkeypatch.setattr(app_module, "_builtin_deploy_resources", lambda: [])
+    monkeypatch.setattr(app_module, "_known_builtin_deploy_resources", lambda: [])
+    monkeypatch.setattr(app_module.requests, "get", probe)
+    root = "/api/v39/deploy/resources"
+    for route in (root + "?detect_missing=false", root, "/api/v41/deploy/plugins", root + "/legacy-read/detect/status"):
+        response = client.get(route)
+        assert response.status_code == 200, response.text
+        assert secret not in response.text and "secret_ref" not in response.text
+        payload = response.json()
+        if route == "/api/v41/deploy/plugins":
+            resource = next(row for row in payload["items"] if row["id"] == "sophon")["resources"][0]
+        elif route.endswith("/status"):
+            resource = payload
+        else:
+            resource = next(row for row in payload["items"] if row["id"] == "legacy-read")
+        assert resource["id"] == "legacy-read"
+        assert resource["has_api_key"] is True and resource["api_key_masked"] == "leg****8721"
+        assert path.read_bytes() == original and path.stat().st_mtime_ns == stamp
+        assert not calls
+
+    monkeypatch.setattr(app_module, "_resolve_deploy_source", lambda *_: {"kind": "imported", "path": "isolated.pt"})
+    response = client.post("/api/v39/projects/isolated/deploy/resolve", json={
+        "source_id": "model-1", "target": "sophon", "resource_id": "legacy-read",
+        "params": {"local_vendor_id": "missing", "local_chip_id": "missing"},
+    })
+    assert response.status_code == 200, response.text
+    preview = response.json()
+    assert preview["ready"] is False
+    assert preview["resource_detection"]["state"] == "available"
+    assert path.read_bytes() == original and path.stat().st_mtime_ns == stamp
+    assert not calls
+
+    detected = client.post(root + "/legacy-read/detect")
+    assert detected.status_code == 200 and detected.json()["status"] == "ready"
+    assert [action for action, _ in calls] == ["set", "probe"]
+    saved = json.loads(path.read_bytes())[0]
+    assert "api_key" not in saved and secrets.get(saved["secret_ref"]) == secret
+
+
 def test_deploy_resource_rejects_hidden_location_or_vendor_fields_before_side_effects(client, monkeypatch, tmp_path):
     import app as app_module
 

@@ -18,7 +18,7 @@ def test_resolve_uses_local_dictionary_sdk_identity_and_backend_defaults(tmp_pat
     monkeypatch.setattr(api,"DATA_DIR",tmp_path)
     ModelArtifactRepository(tmp_path).save_conversion_catalog(catalog(),expected_revision=0)
     monkeypatch.setattr(api,"_resolve_deploy_source",lambda *a:{"kind":"imported","path":str(tmp_path/"best.pt")})
-    monkeypatch.setattr(api,"_deploy_resource_by_id",lambda *a:live())
+    monkeypatch.setattr(api, "_read_deploy_resource_snapshot", lambda: [live()])
     monkeypatch.setattr(api,"_detect_local_deploy_resource",lambda r:r)
     body=api.DeployJobReq(source_id="s",target="sophon",resource_id="s",params={"local_vendor_id":"local-s","local_chip_id":"chip-84"})
     result=api.v39_resolve_conversion("p",body)
@@ -73,7 +73,7 @@ def test_resolver_and_history_share_actual_training_job_dimensions(tmp_path,monk
     version={"id":"v","job_id":"train1","stored_path":str(tmp_path/"best.pt")}
     monkeypatch.setattr(api,"list_algorithms_internal",lambda *a:[{"id":"a","versions":[version]}])
     monkeypatch.setattr(api,"_resolve_deploy_source",lambda *a:{"algorithm_id":"a","version_id":"v","path":version["stored_path"]})
-    monkeypatch.setattr(api,"_deploy_resource_by_id",lambda *a:live())
+    monkeypatch.setattr(api, "_read_deploy_resource_snapshot", lambda: [live()])
     monkeypatch.setattr(api,"_detect_local_deploy_resource",lambda r:r)
     result=api.v39_resolve_conversion("p",api.DeployJobReq(source_id="src",target="sophon",resource_id="s",params={"local_vendor_id":"local-s","local_chip_id":"chip-84"}))
     defaults=api._version_deploy_conversion_defaults("p",version)
@@ -87,7 +87,7 @@ def test_existing_onnx_shape_is_the_default_input_contract(tmp_path,monkeypatch)
     ModelArtifactRepository(tmp_path).save_conversion_catalog(catalog(),expected_revision=0)
     path=tmp_path/"model.onnx";_onnx_identity(path,[1,3,384,640])
     monkeypatch.setattr(api,"_resolve_deploy_source",lambda *a:{"path":str(path),"kind":"imported"})
-    monkeypatch.setattr(api,"_deploy_resource_by_id",lambda *a:live())
+    monkeypatch.setattr(api, "_read_deploy_resource_snapshot", lambda: [live()])
     monkeypatch.setattr(api,"_detect_local_deploy_resource",lambda r:r)
     body=api.DeployJobReq(source_id="s",target="sophon",resource_id="s",params={"local_vendor_id":"local-s","local_chip_id":"chip-84"})
     result=api.v39_resolve_conversion("p",body)
@@ -278,7 +278,7 @@ def test_resolve_reads_observations_without_running_any_detector(tmp_path,monkey
     ModelArtifactRepository(tmp_path).save_conversion_catalog(catalog(),expected_revision=0)
     monkeypatch.setattr(api,'_resolve_deploy_source',lambda *a:{'kind':'imported','path':str(tmp_path/'best.pt')})
     resource=live()
-    monkeypatch.setattr(api,'_deploy_resource_by_id',lambda *a:resource)
+    monkeypatch.setattr(api, "_read_deploy_resource_snapshot", lambda: [resource])
     monkeypatch.setattr(api,'_detect_local_deploy_resource',lambda *a:pytest.fail('preview must not probe SDK'))
     body=api.DeployJobReq(source_id='s',target='sophon',resource_id='s',params={'local_vendor_id':'local-s','local_chip_id':'chip-84'})
     first=api.v39_resolve_conversion('p',body)
@@ -289,7 +289,6 @@ def test_resolve_reads_observations_without_running_any_detector(tmp_path,monkey
     assert not stale['ready'] and stale['resource_detection']['state']=='expired'
     monkeypatch.setattr(api,'_builtin_deploy_resources',lambda:pytest.fail('read-only list cannot start all probes'))
     monkeypatch.setattr(api,'_builtin_deploy_resource_summary',lambda:[])
-    monkeypatch.setattr(api,'_load_saved_deploy_resources',lambda:[resource])
     assert any(r['id']==resource['id'] for r in api.v39_list_deploy_resources(detect_missing=False)['items'])
 
 
@@ -319,7 +318,7 @@ def test_version_resolve_reads_only_selected_sql_algorithm_not_project_history(t
     monkeypatch.setattr(ConversionManagementService, '_deploy_source_models', staticmethod(lambda *_:pytest.fail('version lookup must not browse entire project')))
     monkeypatch.setattr(api, 'list_algorithms_internal', lambda *_:pytest.fail('no second full algorithm list'))
     monkeypatch.setattr(api, 'list_models_internal', lambda *_:pytest.fail('no training job.json scan'))
-    monkeypatch.setattr(api, '_deploy_resource_by_id', lambda *_:live())
+    monkeypatch.setattr(api, "_read_deploy_resource_snapshot", lambda: [live()])
     result = api.v39_resolve_conversion('p', api.DeployJobReq(source_id='version::a1::v2',
         target='sophon', resource_id='s', params={'local_vendor_id':'local-s','local_chip_id':'chip-84'}))
     assert result['ready'] and result['params']['local_chip_id']=='chip-84'

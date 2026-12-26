@@ -1184,6 +1184,7 @@ def test_saved_rknn_evidence_agrees_across_discovery_preview_and_admission(
     monkeypatch.setattr(app_module, "_authorize_business_file_project", lambda project_id: {"id": project_id})
     snapshot = tmp_path / "deploy_resources.json"
     snapshot.write_text(json.dumps([resource]), encoding="utf-8")
+    monkeypatch.setattr(app_module, "DEPLOY_RESOURCES_FILE", snapshot)
     isolated = FastAPI()
     isolated.include_router(create_conversion_environment_discovery_router(lambda: snapshot, lambda: []))
     with TestClient(isolated) as client:

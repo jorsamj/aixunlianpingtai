@@ -28,6 +28,7 @@ from platform_core.algorithms import project_current_version
 from platform_core.conversion import sha256_file, validate_target
 from platform_core.errors import PlatformError
 from platform_core.model_artifacts import ModelArtifactService, SUCCESSFUL_CONVERSION_STATUSES, delivery_artifact_quality_preflight
+from platform_core.performance_diagnostics import stage as performance_stage
 from platform_core.material_repository import material_annotation_lifecycle_fence
 from platform_core.secrets import secret_ref
 from platform_core.service_nodes import ServiceNodeRepository
@@ -67,6 +68,7 @@ class ConversionManagementDependencies:
     _finish_background_conversion_detection: Callable[..., Any]
     _inspect_conversion_resource: Callable[..., Any]
     _load_saved_deploy_resources: Callable[..., Any]
+    _read_deploy_resource_snapshot: Callable[..., Any]
     _remote_conversion_resource_online: Callable[..., Any]
     _remote_execution_transport_service: Callable[..., Any]
     _resolve_business_file: Callable[..., Any]
@@ -117,7 +119,12 @@ class ConversionManagementService:
         from platform_core.conversion_resource_detection import observe
         builtin = (self.dependencies._builtin_deploy_resources() if detect_missing else
                    self.dependencies._known_builtin_deploy_resources())
-        return {"ok": True, "items": [self.dependencies._deploy_resource_public(observe(x)) for x in builtin + self.dependencies._load_saved_deploy_resources()], **self.dependencies._builtin_deploy_resource_cache_meta()}
+        resources = builtin + self.dependencies._read_deploy_resource_snapshot()
+        return {
+            "ok": True,
+            "items": [self.dependencies._deploy_resource_public(observe(row)) for row in resources],
+            **self.dependencies._builtin_deploy_resource_cache_meta(),
+        }
 
     def v39_create_deploy_resource(self, payload: DeployResourceReq,
                                    *, expected_candidate_id: str | None = None):
@@ -349,9 +356,17 @@ class ConversionManagementService:
             raise HTTPException(503, detail='无法启动SDK检测，请检查服务状态后重试') from error
         return pending
 
+    @performance_stage("conversion.resource_read")
+    def _read_resource_for_observation(self, resource_id: str):
+        for read in (self.dependencies._known_builtin_deploy_resources, self.dependencies._read_deploy_resource_snapshot):
+            for row in read():
+                if row.get("id") == resource_id:
+                    return row
+        raise HTTPException(status_code=404, detail="部署资源不存在")
+
     def v39_conversion_resource_detection_status(self, resource_id: str):
         from platform_core.conversion_resource_detection import observe
-        return self.dependencies._deploy_resource_public(observe(self.dependencies._deploy_resource_by_id(resource_id)))
+        return self.dependencies._deploy_resource_public(observe(self._read_resource_for_observation(resource_id)))
 
     def v39_detect_local_deploy_resources(self, ):
         """只检测当前机器真正存在的部署编译器；不存在的不会伪造为 ready。"""
@@ -942,7 +957,7 @@ class ConversionManagementService:
         began=time.perf_counter()
         source=self.dependencies._resolve_deploy_source(project_id,payload.source_id)
         source_done=time.perf_counter()
-        resource=observe(self.dependencies._deploy_resource_by_id(payload.resource_id)) if payload.resource_id else {}
+        resource=observe(self._read_resource_for_observation(payload.resource_id)) if payload.resource_id else {}
         resource_done=time.perf_counter()
         result=self.dependencies._conversion_contract_for_source(project_id,source,resource,dict(payload.params or {}),payload.target,preview=True)
         if payload.target == "cambricon" and result.get("ready"):

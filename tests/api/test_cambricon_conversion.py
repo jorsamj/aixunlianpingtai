@@ -47,7 +47,9 @@ def test_mlu370_uses_the_same_evidence_for_detection_preview_and_durable_admissi
     resource = api._detect_local_deploy_resource({"id": "magicmind", "name": "MagicMind",
                                                  "mode": "local", "kind": "cambricon"})
     assert _from_resource(resource, datetime.now(timezone.utc))["selectable"]
-    monkeypatch.setattr(api, "_deploy_resource_by_id", lambda _: dict(resource))
+    selected_resource = resource
+    monkeypatch.setattr(api, "_deploy_resource_by_id", lambda _: dict(selected_resource))
+    monkeypatch.setattr(api, "_read_deploy_resource_snapshot", lambda: [dict(selected_resource)])
     request = {"source_id": "version::algorithm-a::version-1", "resource_id": "magicmind", "target": "cambricon",
                "params": {"local_vendor_id": "cam", "local_chip_id": "s4"}}
     preview = api.v39_resolve_conversion("p1", api.DeployJobReq(**request))
@@ -60,14 +62,13 @@ def test_mlu370_uses_the_same_evidence_for_detection_preview_and_durable_admissi
     assert invalid.value.status_code == 400
     assert not jobs and not repository.created
 
-    unavailable = dict(resource, cambricon_probe={})
-    monkeypatch.setattr(api, "_deploy_resource_by_id", lambda _: unavailable)
+    selected_resource = dict(resource, cambricon_probe={})
     assert not api.v39_resolve_conversion("p1", api.DeployJobReq(**request))["ready"]
     with pytest.raises(api.HTTPException):
         api.v39_create_deploy_job("p1", api.DeployJobReq(**request))
     assert not jobs and not repository.created
 
-    monkeypatch.setattr(api, "_deploy_resource_by_id", lambda _: resource)
+    selected_resource = resource
     for name, shape, task, message in (
         ("multi-class.onnx", [1, 6, 8400], "detect", "FP32"),
         ("wrong-task.onnx", mm.OUTPUT_SHAPE, "segment", "Detect"),

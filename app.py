@@ -153,7 +153,7 @@ from platform_core.resource_discovery.tasks import (
     CACHE_FILENAME as RESOURCE_DISCOVERY_CACHE_FILENAME,
     PROGRESS_REF as RESOURCE_DISCOVERY_PROGRESS_REF,
 )
-from platform_core.secrets import KeyringSecretStore, SecretCredentialStore, secret_ref
+from platform_core.secrets import KeyringSecretStore, SecretCredentialStore, mask_secret, secret_ref
 from platform_core.service_nodes import ServiceNodeRepository
 from platform_core.task_node_assignments import (
     CentralTaskAllocator,
@@ -12107,6 +12107,7 @@ def _conversion_management_service() -> ConversionManagementService:
         _finish_background_conversion_detection=lambda *args, **kwargs: _finish_background_conversion_detection(*args, **kwargs),
         _inspect_conversion_resource=lambda *args, **kwargs: _inspect_conversion_resource(*args, **kwargs),
         _load_saved_deploy_resources=lambda *args, **kwargs: _load_saved_deploy_resources(*args, **kwargs),
+        _read_deploy_resource_snapshot=lambda: _read_deploy_resource_snapshot(),
         _remote_conversion_resource_online=lambda *args, **kwargs: _remote_conversion_resource_online(*args, **kwargs),
         _remote_execution_transport_service=lambda *args, **kwargs: _remote_execution_transport_service(*args, **kwargs),
         _resolve_business_file=lambda *args, **kwargs: _resolve_business_file(*args, **kwargs),
@@ -13612,6 +13613,11 @@ def _builtin_deploy_resource_cache_meta() -> Dict[str, Any]:
     return builtin_cache_metadata(_DEPLOY_BUILTIN_RESOURCE_CACHE)
 
 
+def _read_deploy_resource_snapshot() -> List[Dict[str, Any]]:
+    data = read_json(DEPLOY_RESOURCES_FILE, [])
+    return [row for row in data if isinstance(row, dict)] if isinstance(data, list) else []
+
+
 def _load_saved_deploy_resources() -> List[Dict[str, Any]]:
     data = read_json(DEPLOY_RESOURCES_FILE, [])
     items = data if isinstance(data, list) else []
@@ -13653,12 +13659,12 @@ def _deploy_resource_runtime(item: Dict[str, Any]) -> Dict[str, Any]:
 
 def _deploy_resource_public(item: Dict[str, Any]) -> Dict[str, Any]:
     public = dict(item)
-    public.pop("api_key", None)
+    inline = public.pop("api_key", None)
     # Internal worker ownership/PID is never part of the public capability
     # contract. The queryable detection.run_id and state are sufficient.
     public.pop("detection_run", None)
     reference = str(public.pop("secret_ref", "") or "")
-    masked = _v35_secret_store().masked(reference) if reference else ""
+    masked = mask_secret(inline) if inline else (_v35_secret_store().masked(reference) if reference else "")
     public["has_api_key"] = bool(masked)
     public["api_key_masked"] = masked
     if item.get("kind") == "rockchip" and item.get("mode") != "agent":
@@ -14369,7 +14375,7 @@ def _v41_rknn_info(py: str) -> Dict[str, Any]:
 @app.get('/api/v41/deploy/plugins')
 def v41_deploy_plugins():
     from platform_core.conversion_resource_detection import observe
-    saved=_load_saved_deploy_resources()
+    saved=_read_deploy_resource_snapshot()
     # Do not even schedule the builtin SDK scanner on a catalog GET. The
     # ordinary resource endpoint may refresh its existing background snapshot;
     # the plugin catalog itself only projects already-known evidence.
