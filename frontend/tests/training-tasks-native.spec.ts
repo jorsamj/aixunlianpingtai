@@ -1199,20 +1199,28 @@ function lateDeletionTask(page:Page){
   return new URLSearchParams(page.url().split('#')[1]?.split('?')[1]||'').get('task');
 }
 
-async function requestLateDeletion(page:Page,drawer:ReturnType<Page['getByRole']>){
-  await drawer.getByRole('button',{name:'更多任务操作',exact:true}).click();
-  await page.getByRole('menuitem',{name:'删除任务记录',exact:true}).click();
+async function requestLateDeletion(page:Page,drawer:ReturnType<Page['getByRole']>,accept=true){
+  const trigger=drawer.getByRole('button',{name:'更多任务操作',exact:true});
+  const remove=page.getByRole('menuitem',{name:'删除任务记录',exact:true});
+  await trigger.click();
+  const handleConfirmation=page.waitForEvent('dialog').then(async dialog=>{
+    const message=dialog.message();
+    if(accept)await dialog.accept();
+    else await dialog.dismiss();
+    return message;
+  });
+  const [message]=await Promise.all([handleConfirmation,remove.click()]);
+  expect(message).toContain('确认删除这条已结束训练任务记录');
+  await expect(remove).toBeHidden();
+  await expect(trigger).toBeFocused();
 }
 
 test('late deletion success after switching to Beta preserves Beta detail and refreshes authoritative list',async({page},info)=>{
   const f=await lateDeletionFixture(page,'success');
-  let accept=false;
-  page.on('dialog',dialog=>{void (accept?dialog.accept():dialog.dismiss());});
-  await requestLateDeletion(page,f.drawer);
+  await requestLateDeletion(page,f.drawer,false);
   // Cancelling the existing confirmation writes nothing and keeps Alpha open.
   await expect(f.drawer.getByRole('heading',{name:'alpha',exact:true})).toBeVisible();
   expect(f.writes.length).toBe(0);
-  accept=true;
   await requestLateDeletion(page,f.drawer);
   await expect.poll(()=>f.writes.length).toBe(1);
   await page.keyboard.press('Escape');
@@ -1236,7 +1244,6 @@ test('late deletion success after switching to Beta preserves Beta detail and re
 
 test('late deletion success cannot close a later reopened detail of the same task id',async({page},info)=>{
   const f=await lateDeletionFixture(page,'success');
-  page.on('dialog',dialog=>void dialog.accept());
   await requestLateDeletion(page,f.drawer);
   await expect.poll(()=>f.writes.length).toBe(1);
   await page.keyboard.press('Escape');
@@ -1257,7 +1264,6 @@ test('late deletion success cannot close a later reopened detail of the same tas
 for(const outcome of ['rejected','unknown'] as const){
   test(`late deletion ${outcome} stays on Alpha's identity and never reissues the write`,async({page},info)=>{
     const f=await lateDeletionFixture(page,outcome);
-    page.on('dialog',dialog=>void dialog.accept());
     await requestLateDeletion(page,f.drawer);
     await expect.poll(()=>f.writes.length).toBe(1);
     await page.keyboard.press('Escape');
