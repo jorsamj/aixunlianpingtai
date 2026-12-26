@@ -20,6 +20,7 @@ import ChanglianSyncDialog from './ChanglianSyncDialog.vue';
 import {request} from './http';
 import {useWorkspace} from './main';
 import {useChanglianSync} from './changlian-sync';
+import {scheduleModalLockRelease} from './modal-lock';
 const ConversionCreate=defineAsyncComponent(()=>import('./ConversionCreate.vue'));
 const ConversionHistoryView=defineAsyncComponent(()=>import('./ConversionHistory.vue'));
 const ConversionDetailView=defineAsyncComponent(()=>import('./ConversionDetail.vue'));
@@ -694,7 +695,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
  <el-empty v-if="algorithms&&!algorithms.items.length" description="暂无匹配算法"/>
   <div v-if="algorithms" class="pagination"><el-pagination :current-page="appliedFilters.page" :page-size="10" :total="algorithms.total" layout="prev, pager, next" @current-change="paginate"/></div>
     <el-dialog :model-value="activeLayer==='algorithm'||(activeLayer==='algorithm-editor'&&editingFromDetail)" :title="selectedAlgorithm?.name||'未命名算法'" width="min(1180px,calc(100vw - 48px))" align-center append-to-body
-   class="algorithm-detail-dialog" :close-on-click-modal="false" :before-close="finishCloseAlgorithm">
+   class="algorithm-detail-dialog" :close-on-click-modal="false" :before-close="finishCloseAlgorithm" @closed="scheduleModalLockRelease">
    <section class="algorithm-detail" aria-label="算法详情与版本">
     <div class="algorithm-detail-heading">
      <div v-if="selectedAlgorithm" class="algorithm-detail-summary" aria-label="算法业务概览">
@@ -757,7 +758,7 @@ watch([selected,()=>route.query.version],([algorithm,version])=>{
  <el-dialog v-model="editing" class="algorithm-editor" append-to-body align-center
   :title="editingId?(readOnlyAlgorithm?'算法基本信息':'编辑算法'):'新增算法'"
   width="min(620px,calc(100vw - 48px))"
-  :close-on-click-modal="!saving" :show-close="!saving" :close-on-press-escape="!saving" @open="focusEditorOnOpen" @opened="focusEditorOnOpened">
+  :close-on-click-modal="!saving" :show-close="!saving" :close-on-press-escape="!saving" @open="focusEditorOnOpen" @opened="focusEditorOnOpened" @closed="scheduleModalLockRelease">
   <el-alert v-if="writeError||reads.errors.basic" :title="writeError||reads.errors.basic" type="error" :closable="false"/>
   <el-skeleton v-if="reads.busy.basic" :rows="5"/>
   <form v-else-if="!reads.errors.basic" id="algorithm-editor-form" class="algorithm-form" @submit.prevent="save">

@@ -8,7 +8,7 @@ import {menus,legacyUrl} from './navigation';
 import {safeReturnHref} from '../views/native-workspace';
 import WorkspaceNavigation from './WorkspaceNavigation.vue';
 import WorkspaceBackButton from '../components/WorkspaceBackButton.vue';
-import {releaseStaleModalLockIfIdle} from './modal-lock';
+import {scheduleModalLockRelease} from './modal-lock';
 const store=useWorkspace(),route=useRoute(),router=useRouter(),error=ref(''),accessUnavailable=ref(false);
 const returnToHref=computed(()=>safeReturnHref(route.query.returnTo));
 function preference(key:string){
@@ -245,15 +245,10 @@ function windowFocused(){verifyWorkspace()}
 let sessionChannel:BroadcastChannel|undefined;
 function sessionChanged(){verifyWorkspace(true)}
 function pageRestored(event:PageTransitionEvent){if(event.persisted)verifyWorkspace()}
-let staleModalLockTimer:number|undefined;
 function releaseStaleModalLock(event:Event){
  const target=event.target;
  if(!(target instanceof Element)||!target.closest('.el-overlay,.el-drawer'))return;
- if(staleModalLockTimer!==undefined)window.clearTimeout(staleModalLockTimer);
- staleModalLockTimer=window.setTimeout(()=>{
-  staleModalLockTimer=undefined;
-  releaseStaleModalLockIfIdle();
- },240);
+ scheduleModalLockRelease();
 }
 onMounted(async()=>{
  try{await store.load()}
@@ -279,7 +274,6 @@ onBeforeUnmount(()=>{
  document.removeEventListener('visibilitychange',windowFocused);
  document.removeEventListener('animationend',releaseStaleModalLock,true);
  document.removeEventListener('transitionend',releaseStaleModalLock,true);
- if(staleModalLockTimer!==undefined)window.clearTimeout(staleModalLockTimer);
 });
 </script>
 <template><div class="application-shell" :style="{'--app-sidebar-size':collapsed?'var(--ui-shell-rail-compact)':'var(--ui-shell-rail)'}">

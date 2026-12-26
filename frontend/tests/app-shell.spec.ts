@@ -1125,7 +1125,8 @@ test('algorithm create and card edit open one dialog while detail edit keeps its
  await expect.poll(()=>page.evaluate(()=>document.body.classList.contains('el-popup-parent--hidden'))).toBe(false);
 });
 
-test('algorithm detail dialog survives interrupted transitions and Esc closes only the top editor',async({page},info)=>{
+for(const withoutFinalAnimation of [false,true]){
+test(`algorithm detail dialog survives interrupted transitions and Esc closes only the top editor${withoutFinalAnimation?' without a final animation event':''}`,async({page},info)=>{
  await assets(page);
  const algorithm={id:'m0',name:'隔离算法',algorithm_type:'yolo_ultralytics',source_type:'internal',editable:true,
   trainable:true,industry:'工业',remark:'',version_count:0,successful_training_count:0};
@@ -1213,6 +1214,15 @@ test('algorithm detail dialog survives interrupted transitions and Esc closes on
  });
  expect(focusAfterNestedClose,`focus after nested close ${JSON.stringify(focusAfterNestedClose)}`).toMatchObject({tag:'BUTTON',label:'更多操作：隔离算法',insideDetail:true});
  await page.screenshot({path:info.outputPath('algorithm-detail-focus-restored-1440x900.png'),animations:'disabled'});
+ // The last dialog can leave without emitting animationend. Exercise that
+ // path while the earlier cycles still verify the normal motion timings.
+ const noFinalAnimation=withoutFinalAnimation?await page.addStyleTag({content:`
+  .dialog-fade-leave-active:has(.algorithm-detail-dialog),
+  .dialog-fade-leave-active:has(.algorithm-detail-dialog) .el-overlay-dialog,
+  .dialog-fade-leave-active .algorithm-detail-dialog{animation:none!important}
+  body{min-height:160vh}
+ `}):null;
+ const finalCloseAt=await page.evaluate(()=>performance.now());
  await page.keyboard.press('Escape');
  await expect(detailDialog).toBeHidden();
  await expect(title).toBeFocused();
@@ -1220,6 +1230,15 @@ test('algorithm detail dialog survives interrupted transitions and Esc closes on
  await expect.poll(()=>page.evaluate(()=>document.body.classList.contains('el-popup-parent--hidden'))).toBe(false);
  await expect.poll(()=>page.evaluate(()=>document.body.style.width)).toBe('');
  const events=await page.evaluate(()=>(globalThis as any).__v4LayerEvents);
+ if(noFinalAnimation){
+  expect(events.some((event:any)=>event.at>=Math.ceil(finalCloseAt)&&event.name==='dialog-fade-out')).toBe(false);
+  const scrollBefore=await page.evaluate(()=>window.scrollY);
+  await page.mouse.move(1080,600);
+  await page.mouse.wheel(0,160);
+  await expect.poll(()=>page.evaluate(()=>window.scrollY)).toBeGreaterThan(scrollBefore);
+  await page.evaluate(()=>window.scrollTo(0,0));
+  await noFinalAnimation.evaluate(node=>node.remove());
+ }
  writeFileSync(info.outputPath('algorithm-dialog-layer-events.json'),JSON.stringify({reopenState,focusAfterNestedClose,events},null,2));
  await info.attach('algorithm-dialog-layer-events.json',{body:JSON.stringify({reopenState,focusAfterNestedClose,events},null,2),contentType:'application/json'});
  expect(events.some((event:any)=>event.type==='animationstart'&&event.name==='dialog-fade-in'&&event.duration==='0.2s')).toBe(true);
@@ -1262,6 +1281,7 @@ test('algorithm detail dialog survives interrupted transitions and Esc closes on
  await expect.poll(()=>page.evaluate(()=>document.body.classList.contains('el-popup-parent--hidden'))).toBe(false);
  await page.emulateMedia({reducedMotion:null});
 });
+}
 
 test('AI configuration marks retained visual model rows stale after refresh failure and clears them on recovery',async({page},info)=>{
  await assets(page);

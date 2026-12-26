@@ -12,3 +12,15 @@ export function releaseStaleModalLockIfIdle(){
  document.body.style.removeProperty('width');
  return true;
 }
+
+let releaseTimer:number|undefined;
+
+export function scheduleModalLockRelease(){
+ if(releaseTimer!==undefined)window.clearTimeout(releaseTimer);
+ // Let Element Plus finish its 200ms lockscreen cleanup. At check time a
+ // reopened or nested overlay may already own the body lock again.
+ releaseTimer=window.setTimeout(()=>{
+  releaseTimer=undefined;
+  releaseStaleModalLockIfIdle();
+ },240);
+}
