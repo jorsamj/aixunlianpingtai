@@ -46,12 +46,11 @@ class ConversionManagementDependencies:
     IMAGE_EXTS: Callable[..., Any]
     V423_DEPLOY_TARGET_NAMES: Callable[..., Any]
     _CONVERSION_HISTORY_PROJECTION: Callable[..., Any]
-    _DEPLOY_BUILTIN_RESOURCE_CACHE: Callable[..., Any]
     _DEPLOY_RESOURCES_WRITE_LOCK: Callable[..., Any]
     _algorithm_version_reference_fence: Callable[..., Any]
     _authorize_business_file_project: Callable[..., Any]
     _builtin_deploy_resource_cache_meta: Callable[..., Any]
-    _builtin_deploy_resource_summary: Callable[..., Any]
+    _known_builtin_deploy_resources: Callable[..., Any]
     _builtin_deploy_resources: Callable[..., Any]
     _business_file_url: Callable[..., Any]
     _conversion_contract_for_source: Callable[..., Any]
@@ -117,7 +116,7 @@ class ConversionManagementService:
     def v39_list_deploy_resources(self, detect_missing: bool = True):
         from platform_core.conversion_resource_detection import observe
         builtin = (self.dependencies._builtin_deploy_resources() if detect_missing else
-            (self.dependencies._DEPLOY_BUILTIN_RESOURCE_CACHE().snapshot()["items"] or self.dependencies._builtin_deploy_resource_summary()))
+                   self.dependencies._known_builtin_deploy_resources())
         return {"ok": True, "items": [self.dependencies._deploy_resource_public(observe(x)) for x in builtin + self.dependencies._load_saved_deploy_resources()], **self.dependencies._builtin_deploy_resource_cache_meta()}
 
     def v39_create_deploy_resource(self, payload: DeployResourceReq,

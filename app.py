@@ -137,6 +137,10 @@ from platform_core.prompts import render_prompt, template_version_id, version_te
 from platform_core.quality import compute_quality
 from platform_core.reports import build_algorithm_report, build_version_report
 from platform_core.resource_cache import ResourceCache
+from platform_core.deployment.resource_listing import (
+    builtin_cache_metadata, known_builtin_resources, list_builtin_resources,
+    scan_builtin_resources, summarize_builtin_resources,
+)
 from platform_core.resource_discovery import (
     DiscoveryCache,
     ModelResolution,
@@ -12082,12 +12086,11 @@ def _conversion_management_service() -> ConversionManagementService:
         IMAGE_EXTS=lambda: IMAGE_EXTS,
         V423_DEPLOY_TARGET_NAMES=lambda: V423_DEPLOY_TARGET_NAMES,
         _CONVERSION_HISTORY_PROJECTION=lambda: _CONVERSION_HISTORY_PROJECTION,
-        _DEPLOY_BUILTIN_RESOURCE_CACHE=lambda: _DEPLOY_BUILTIN_RESOURCE_CACHE,
         _DEPLOY_RESOURCES_WRITE_LOCK=lambda: _DEPLOY_RESOURCES_WRITE_LOCK,
         _algorithm_version_reference_fence=lambda *args, **kwargs: _algorithm_version_reference_fence(*args, **kwargs),
         _authorize_business_file_project=lambda *args, **kwargs: _authorize_business_file_project(*args, **kwargs),
         _builtin_deploy_resource_cache_meta=lambda *args, **kwargs: _builtin_deploy_resource_cache_meta(*args, **kwargs),
-        _builtin_deploy_resource_summary=lambda *args, **kwargs: _builtin_deploy_resource_summary(*args, **kwargs),
+        _known_builtin_deploy_resources=lambda: _known_builtin_deploy_resources(),
         _builtin_deploy_resources=lambda *args, **kwargs: _builtin_deploy_resources(*args, **kwargs),
         _business_file_url=lambda *args, **kwargs: _business_file_url(*args, **kwargs),
         _conversion_contract_for_source=lambda *args, **kwargs: _conversion_contract_for_source(*args, **kwargs),
@@ -13580,94 +13583,33 @@ _DEPLOY_BUILTIN_RESOURCE_CACHE = ResourceCache(ttl_seconds=300)
 
 
 def _scan_builtin_deploy_resources() -> List[Dict[str, Any]]:
-    rows: List[Dict[str, Any]] = []
-    ultra = get_active_ultralytics_env() or {}
-    upy = str(ultra.get("python_path") or "")
-    ui = _deploy_ultra_info(upy) if upy else {"ok": False}
-    rows.append({
-        "id": "builtin_ultralytics", "name": "Ultralytics 导出环境", "kind": "ultralytics", "mode": "local", "builtin": True,
-        "python_path": upy, "status": "ready" if ui.get("ok") else "missing", "version": ui.get("version", ""),
-        "targets": ["onnx"] if ui.get("ok") else [], "message": "可将 .pt 真实导出为 ONNX" if ui.get("ok") else "请先在训练资源启用 Ultralytics 环境",
-        "last_checked_at": now_iso(),
-    })
-    penv = get_active_paddle_env() or {}
-    ppy = str(penv.get("python_path") or "")
-    pd_dir = str(penv.get("paddledet_dir") or "")
-    pi = _deploy_paddle_info(ppy) if ppy else {"ok": False}
-    pd_ok = bool(pi.get("ok") and pd_dir and (Path(pd_dir) / "tools" / "export_model.py").exists())
-    p2o = _deploy_which(str(Path(ppy).parent / "paddle2onnx.exe") if ppy else "", "paddle2onnx")
-    rows.append({
-        "id": "builtin_paddle", "name": "PaddleDetection 导出环境", "kind": "paddle", "mode": "local", "builtin": True,
-        "python_path": ppy, "paddledet_dir": pd_dir, "paddle2onnx_path": p2o,
-        "status": "ready" if pd_ok else "missing", "version": pi.get("version", ""),
-        "targets": (["paddle_inference"] + (["onnx"] if p2o else [])) if pd_ok else [],
-        "message": "可将 .pdparams 导出为 Paddle Inference" + ("，并可转 ONNX" if p2o else "") if pd_ok else "请先在训练资源配置 PaddleDetection",
-        "last_checked_at": now_iso(),
-    })
-    return rows
+    return scan_builtin_resources(
+        active_ultralytics=get_active_ultralytics_env, active_paddle=get_active_paddle_env,
+        probe_ultralytics=_deploy_ultra_info, probe_paddle=_deploy_paddle_info,
+        find_command=_deploy_which, now_iso=now_iso,
+    )
 
 
 def _builtin_deploy_resource_summary() -> List[Dict[str, Any]]:
-    """Return a cheap status snapshot while optional SDK imports run in background."""
-    ultra = read_json(ULTRALYTICS_ENV_FILE, {})
-    ultra = ultra if isinstance(ultra, dict) else {}
-    upy = str(ultra.get("python_path") or sys.executable)
-    ultra_path_ok = bool(upy and Path(upy).exists())
-    ultra_verified = bool(ultra.get("version") and (ultra.get("package_path") or ultra.get("updated_at")))
-    rows: List[Dict[str, Any]] = [{
-        "id": "builtin_ultralytics",
-        "name": "Ultralytics 导出环境",
-        "kind": "ultralytics",
-        "mode": "local",
-        "builtin": True,
-        "python_path": upy,
-        "status": "ready" if ultra_verified else ("unchecked" if ultra_path_ok else "missing"),
-        "version": str(ultra.get("version") or ""),
-        "targets": ["onnx"] if ultra_verified else [],
-        "message": "可将 .pt 真实导出为 ONNX" if ultra_verified else ("正在后台检测 Ultralytics 导出环境" if ultra_path_ok else "请先配置可用的 Ultralytics Python"),
-    }]
-    paddle = read_json(PADDLE_ENV_FILE, {})
-    paddle = paddle if isinstance(paddle, dict) else {}
-    ppy = str(paddle.get("python_path") or "")
-    pd_dir = str(paddle.get("paddledet_dir") or "")
-    paddle_configured = bool(ppy and Path(ppy).exists() and pd_dir and Path(pd_dir).exists())
-    rows.append({
-        "id": "builtin_paddle",
-        "name": "PaddleDetection 导出环境",
-        "kind": "paddle",
-        "mode": "local",
-        "builtin": True,
-        "python_path": ppy,
-        "paddledet_dir": pd_dir,
-        "paddle2onnx_path": str(paddle.get("paddle2onnx_path") or ""),
-        "status": "unchecked" if paddle_configured else "missing",
-        "version": "",
-        "targets": [],
-        "message": "正在后台检测 PaddleDetection 导出环境" if paddle_configured else "请先在训练资源配置 PaddleDetection",
-    })
-    return rows
+    return summarize_builtin_resources(
+        read_json(ULTRALYTICS_ENV_FILE, {}), read_json(PADDLE_ENV_FILE, {}),
+        default_python=sys.executable,
+    )
+
+
+def _known_builtin_deploy_resources() -> List[Dict[str, Any]]:
+    return known_builtin_resources(_DEPLOY_BUILTIN_RESOURCE_CACHE, _builtin_deploy_resource_summary)
 
 
 def _builtin_deploy_resources(force: bool = False) -> List[Dict[str, Any]]:
-    """Return resource status without blocking the request on SDK imports."""
-    if force:
-        return _DEPLOY_BUILTIN_RESOURCE_CACHE.get_or_refresh(_scan_builtin_deploy_resources)["items"]
-    snapshot = _DEPLOY_BUILTIN_RESOURCE_CACHE.snapshot()
-    if snapshot["items"] and not snapshot["stale"]:
-        return snapshot["items"]
-    _DEPLOY_BUILTIN_RESOURCE_CACHE.refresh_in_background(_scan_builtin_deploy_resources)
-    return snapshot["items"] or _builtin_deploy_resource_summary()
+    return list_builtin_resources(
+        _DEPLOY_BUILTIN_RESOURCE_CACHE, _scan_builtin_deploy_resources,
+        _builtin_deploy_resource_summary, force=force,
+    )
 
 
 def _builtin_deploy_resource_cache_meta() -> Dict[str, Any]:
-    snapshot = _DEPLOY_BUILTIN_RESOURCE_CACHE.snapshot()
-    return {
-        "stale": bool(snapshot.get("stale")),
-        "refreshing": bool(snapshot.get("refreshing")),
-        "updated_at": snapshot.get("updated_at") or "",
-        "age_seconds": snapshot.get("age_seconds"),
-        "error": snapshot.get("error") or "",
-    }
+    return builtin_cache_metadata(_DEPLOY_BUILTIN_RESOURCE_CACHE)
 
 
 def _load_saved_deploy_resources() -> List[Dict[str, Any]]:
@@ -13923,7 +13865,7 @@ def _resolve_deploy_source(project_id: str, source_id: str) -> Dict[str, Any]:
 
 @performance_stage("conversion.resource_read")
 def _deploy_resource_by_id(resource_id: str) -> Dict[str, Any]:
-    for r in (_DEPLOY_BUILTIN_RESOURCE_CACHE.snapshot()["items"] or _builtin_deploy_resource_summary()):
+    for r in _known_builtin_deploy_resources():
         if r.get("id") == resource_id: return r
     for r in _load_saved_deploy_resources():
         if r.get("id") == resource_id: return _deploy_resource_runtime(r)
@@ -14431,7 +14373,7 @@ def v41_deploy_plugins():
     # Do not even schedule the builtin SDK scanner on a catalog GET. The
     # ordinary resource endpoint may refresh its existing background snapshot;
     # the plugin catalog itself only projects already-known evidence.
-    builtin=_DEPLOY_BUILTIN_RESOURCE_CACHE.snapshot()["items"] or _builtin_deploy_resource_summary()
+    builtin=_known_builtin_deploy_resources()
     # GET is a read-only catalog. SDK import, remote health probing and saving
     # observations belong to the explicit /deploy/resources/{id}/detect POST.
     resources=[_deploy_resource_public(observe(r)) for r in builtin+saved]
