@@ -1,0 +1,297 @@
+import {expect,test} from '@playwright/test';
+import {resolve} from 'node:path';
+
+test('material selection supports invert page and exclude page selected',async({page})=>{
+  let freezeRevision=8,listRevision=7,summaryRevision=7;
+  const receipts=new Map<string,unknown>();
+  const row=(id:string)=>({id,filename:id+'.png',width:32,height:32,annotation_state:'annotated',box_count:1,content_sha256:'a'.repeat(64),quality_status:'processed',storage_source_id:'local',content_url:'/api/v61/projects/p/materials/'+id+'/content',thumbnail_url:'/api/v61/projects/p/materials/'+id+'/content/thumbnail',annotation_preview:[],dataset_id:'ds-fire',source_batch_id:'batch-7'});
+  await page.route('**/app/**',route=>{
+    const path=new URL(route.request().url()).pathname.slice(5)||'index.html';
+    return route.fulfill({path:resolve('../static/vue-app',path),contentType:path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'text/html'});
+  });
+  await page.route('**/api/**',route=>{
+    const path=new URL(route.request().url()).pathname;
+    if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
+    if(path==='/api/system/version')return route.fulfill({json:{version:'fixture'}});
+    if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+    if(path.endsWith('/materials/ids')){
+      expect(new URL(route.request().url()).searchParams.get('limit')).toBe('1');
+      return route.fulfill({json:{items:['m1'],total:2,repository_revision:7}});
+    }
+    if(path.endsWith('/materials'))return route.fulfill({json:{ok:true,project_id:'p',page:1,page_size:48,total:2,total_pages:1,has_next:false,repository_revision:listRevision,items:[row('m1'),row('m2')]}});
+    if(path.endsWith('/annotation-selections')){
+      const body=route.request().postDataJSON();
+      if(body.mode==='filtered'){
+        expect(body).toMatchObject({mode:'filtered',expected_repository_revision:7,filters:{},excluded_image_ids:['m1']});
+        if(freezeRevision!==7)return route.fulfill({status:409,json:{detail:'筛选范围版本已变化，请刷新并重新全选筛选结果。'}});
+        const receipt={version:1,request_type:'ai_annotation_material_selection_v61',
+          request_id:body.request_id,project_id:'p',selection_ref:'materials-frozen',count:2,repository_revision:freezeRevision,
+          state_counts:{annotated:2},sha256:'a'.repeat(64),mode:'filtered',
+          filters:{query:'',labels:[],annotation_state:null,sample_kind:null,storage_source_id:[],processing_status:null,
+            annotated:null,source_batch_id:null,quality_status:null,created_from:null,created_to:null,dataset_id:null},
+          excluded_count:1,effective_count:1,candidate_count:2};
+        receipts.set(body.request_id,receipt);
+        return route.fulfill({json:receipt});
+      }
+      expect(body).toMatchObject({mode:'edited',expected_repository_revision:7,previous_ref:'materials-frozen',
+        added_image_ids:[],excluded_image_ids:['m1']});
+      if(summaryRevision!==7)return route.fulfill({status:409,json:{detail:'素材库已更新，请刷新并重新核对当前选择'}});
+      const receipt={version:1,request_type:'ai_annotation_material_selection_v61',
+        request_id:body.request_id,project_id:'p',selection_ref:'materials-final',count:1,repository_revision:7,
+        state_counts:{annotated:1},sha256:'b'.repeat(64),mode:'edited',
+        filters:{query:'',labels:[],annotation_state:null,sample_kind:null,storage_source_id:[],processing_status:null,
+          annotated:null,source_batch_id:null,quality_status:null,created_from:null,created_to:null,dataset_id:null},
+        previous_ref:'materials-frozen',baseline_revision:7,baseline_sha256:'a'.repeat(64),added_count:0,
+        excluded_count:1,added_sha256:'c'.repeat(64),excluded_sha256:'d'.repeat(64)};
+      receipts.set(body.request_id,receipt);
+      return route.fulfill({json:receipt});
+    }
+    if(path.includes('/annotation-selections/by-request/')){
+      const id=path.split('/').at(-1)!;
+      if(!receipts.has(id))return route.fulfill({status:404,json:{detail:'not found'}});
+      return route.fulfill({json:receipts.get(id)});
+    }
+    if(path.endsWith('/annotation-selections/summary')){
+      return route.fulfill({json:{count:1,repository_revision:7,state_counts:{annotated:1}}});
+    }
+    if(path.endsWith('/annotation-selections/membership')){
+      expect(route.request().postDataJSON().selection_ref).toBe('materials-frozen');
+      return route.fulfill({json:{items:['m1','m2']}});
+    }
+    if(path.endsWith('/clean-runtime/preflight')||path.endsWith('/material-batches/estimate')){
+      const selection=route.request().postDataJSON().selection_spec;
+      expect(selection).toMatchObject({scope:'FILTERED',excluded_image_ids:['m1'],repository_revision:7});
+      return route.fulfill({json:path.endsWith('/estimate')
+        ?{supported:true,operation:'MARK_CLEAN_SKIPPED',count:1,selection_spec:{...selection,repository_revision:8}}
+        :{selected_count:1,repository_revision:8}});
+    }
+    if(path.endsWith('/model-configs'))return route.fulfill({json:{items:[{id:'vision',default_for_annotation:true,name:'视觉模型'}]}});
+    if(/^\/api\/projects\/p\/annotations\/m[12]$/.test(path)){
+      return route.fulfill({json:{ok:true,project_id:'p',image:row(path.split('/').at(-1)!),annotation:{boxes:[],annotation_state:'annotated'},boxes_total:0,boxes_truncated:false}});
+    }
+    if(/^\/api\/v61\/projects\/p\/materials\/m[12]\/content(?:\/thumbnail)?$/.test(path)){
+      return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"/>'});
+    }
+    if(path.endsWith('/status-counts'))return route.fulfill({json:{total:2,annotated:2,boxes:2,unprocessed:0,processed:2,revision:1}});
+    if(path.endsWith('/annotation-counts'))return route.fulfill({json:{total:2,annotated:2,unannotated:0,confirmed_empty:0,unknown:0}});
+    if(path.endsWith('/labels'))return route.fulfill({json:{items:[{code:'fire',class_id:0}]}});
+    return route.fulfill({json:{ok:true,items:[]}});
+  });
+  await page.goto('/app/#/projects/p/materials');
+  await expect(page.getByText('m1.png')).toBeVisible();
+  await page.getByRole('button',{name:'标注统计',exact:true}).click();
+  const counts=page.getByRole('status').filter({hasText:'当前范围 共 2 张'});
+  await expect(counts).toContainText('已标注 2');
+  await page.keyboard.press('Escape');
+  const firstCard=page.locator('.material-card').filter({hasText:'m1.png'});
+  await page.getByLabel('素材名称').fill('m1');
+  await page.getByRole('button',{name:'筛选',exact:true}).click();
+  await page.getByRole('button',{name:'重置',exact:true}).click();
+  await expect(page.getByLabel('素材名称')).toHaveValue('');
+  await firstCard.getByRole('button',{name:'预览 m1.png'}).press('Enter');
+  const drawer=page.locator('.el-dialog').filter({has:page.locator('.detail-overview')});
+  await drawer.getByRole('tab',{name:'素材信息',exact:true}).click();
+  await expect(drawer).toContainText('质量状态');
+  await expect(drawer).toContainText('数据集ds-fire');
+  await expect(drawer.getByRole('button',{name:'上一张'})).toBeDisabled();
+  await drawer.getByRole('button',{name:'原始尺寸'}).click();
+  await expect(drawer.getByRole('button',{name:'原始尺寸'})).toHaveAttribute('aria-pressed','true');
+  await expect(drawer.getByRole('img',{name:'m1.png'})).toHaveCSS('width','32px');
+  await drawer.getByRole('button',{name:'下一张'}).click();
+  await expect(drawer.getByRole('heading',{name:'m2.png'})).toBeVisible();
+  await expect(drawer.getByRole('button',{name:'下一张'})).toBeDisabled();
+  await drawer.getByRole('button',{name:'上一张'}).click();
+  await expect(drawer.getByRole('heading',{name:'m1.png'})).toBeVisible();
+  await drawer.getByRole('button',{name:'关闭',exact:true}).click();
+  await page.getByRole('button',{name:'选择本页'}).click();
+  await expect(page.locator('.selection-count')).toContainText('已选 2 张');
+  await page.locator('.selection-count').click();
+  const selectionSummary=page.getByRole('dialog',{name:'已选素材摘要',exact:true});
+  await expect(selectionSummary).toContainText('已选 2 张');
+  await selectionSummary.getByRole('button',{name:'关闭',exact:true}).click();
+  await page.getByRole('button',{name:'反选本页'}).click();
+  await expect(page.locator('.selection-count')).toHaveCount(0);
+  await page.getByRole('button',{name:'选择本页'}).click();
+  await page.getByRole('button',{name:'更多选择',exact:true}).click();
+  await page.getByRole('menuitem',{name:'排除当前页已选',exact:true}).click();
+  await expect(page.locator('.selection-count')).toHaveCount(0);
+  await page.getByRole('button',{name:'更多选择',exact:true}).click();
+  await page.getByRole('menuitem',{name:'全选筛选结果',exact:true}).click();
+  await expect(page.locator('.selection-count')).toContainText('已选 2 张');
+  await page.getByRole('button',{name:'反选本页'}).click();
+  await expect(page.locator('.selection-count')).toContainText('已选 0 张');
+  await page.getByRole('button',{name:'反选本页'}).click();
+  await expect(page.locator('.selection-count')).toContainText('已选 2 张');
+  await page.locator('.material-card').filter({hasText:'m1.png'}).locator('label.el-checkbox').click();
+  await expect(page.locator('.selection-count')).toContainText('已排除 1 张');
+  await page.reload();
+  await expect(page.locator('.selection-count')).toContainText('已排除 1 张');
+  await expect(page.locator('.material-card').filter({hasText:'m1.png'}).getByRole('checkbox')).not.toBeChecked();
+  await page.locator('.material-action-group').getByRole('button',{name:'更多操作',exact:true}).click();
+  await page.getByRole('menuitem',{name:'素材治理',exact:true}).click();
+  const governance=page.getByRole('dialog',{name:'素材批量治理'});
+  await governance.getByText('确认无需清洗',{exact:true}).click();
+  await governance.getByRole('button',{name:'预检范围'}).click();
+  await expect(governance.getByRole('alert')).toContainText('继承范围版本已变化');
+  await expect(governance.getByRole('button',{name:'确认执行'})).toBeDisabled();
+  await governance.getByRole('button',{name:'关闭此对话框'}).click();
+  await page.getByRole('button',{name:'质量检查',exact:true}).click();
+  await expect(page.getByRole('dialog',{name:'创建自动清洗任务'}).getByRole('alert')).toContainText('继承范围或版本已变化');
+  await expect(page.getByRole('button',{name:'开始清洗'})).toBeDisabled();
+  await page.goBack();
+  await expect(page.locator('.selection-count')).toContainText('已排除 1 张');
+  await page.getByRole('button',{name:'AI 预标注',exact:true}).click();
+  await expect(page.getByRole('alert').filter({hasText:'筛选范围版本已变化'})).toBeVisible();
+  freezeRevision=7;
+  await page.getByRole('button',{name:'AI 预标注',exact:true}).click();
+  await expect(page).toHaveURL(/material_scope=frozen/);
+  const frozenSummary=page.locator('.create-scope-summary');
+  await expect(frozenSummary).toContainText('已选 1 张');
+  await expect(frozenSummary).toContainText('已排除 1 张');
+  await expect(frozenSummary).toContainText('已冻结基线 2 张');
+  await page.reload();
+  await expect(frozenSummary).toContainText('已选 1 张');
+  await expect(frozenSummary).toContainText('已排除 1 张');
+  await expect(frozenSummary).toContainText('已冻结基线 2 张');
+  await expect(page.locator('.material-choice article').filter({hasText:'m1.png'}).getByRole('checkbox')).not.toBeChecked();
+  summaryRevision=8;
+  await page.getByText('模型与配置',{exact:true}).click();
+  await page.getByRole('button',{name:'fire fire',exact:true}).click();
+  await expect(page.getByRole('button',{name:'fire fire',exact:true})).toHaveAttribute('aria-pressed','true');
+  await page.getByRole('button',{name:'下一步',exact:true}).click();
+  await expect(page.getByRole('alert').filter({hasText:'素材库已更新，请刷新并重新核对当前选择'})).toBeVisible();
+  await page.goto('/app/#/projects/p/materials');
+  await page.getByRole('textbox',{name:'素材名称'}).fill('m2');
+  await page.getByRole('textbox',{name:'素材名称'}).press('Enter');
+  // Changing the query drops the explicit selection; no empty selection surface may stay.
+  await expect(page.locator('.selection-count')).toHaveCount(0);
+  await expect(page.getByRole('button',{name:/^删除所选 \d+ 张$/})).toHaveCount(0);
+});
+
+test('dataset deep links bind restored filtered selections and hand off the complete supported AI range',async({page},info)=>{
+  const base='/app/#/projects/p/materials';
+  const calls:{path:string;dataset:string|null}[]=[];
+  let filteredBody:Record<string,unknown>|undefined;
+  const receipts=new Map<string,unknown>();
+  const row=(id:string,dataset:string|null)=>({id,filename:id+'.png',width:640,height:480,annotation_state:'annotated',dataset_id:dataset,
+    content_sha256:'a'.repeat(64),content_url:`/api/v61/projects/p/materials/${id}/content`,
+    thumbnail_url:`/api/v61/projects/p/materials/${id}/content/thumbnail`});
+  await page.route('**/app/**',route=>{
+    const path=new URL(route.request().url()).pathname.slice(5)||'index.html';
+    return route.fulfill({path:resolve('../static/vue-app',path),contentType:path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'text/html'});
+  });
+  await page.route('**/api/**',route=>{
+    const url=new URL(route.request().url()),path=url.pathname,dataset=url.searchParams.get('dataset_id');
+    calls.push({path,dataset});
+    if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
+    if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+    if(path.endsWith('/materials')){
+      const ids=dataset==='ds-fire'?['fire-1','fire-2']:dataset==='ds-smoke'?['smoke-1','smoke-2']:['fire-1','smoke-1'];
+      return route.fulfill({json:{ok:true,project_id:'p',page:1,page_size:48,total:2,total_pages:1,has_next:false,
+        repository_revision:7,items:ids.map(id=>row(id,dataset))}});
+    }
+    if(path.endsWith('/labels'))return route.fulfill({json:{items:[{code:'smoke',class_id:0}]}});
+    if(path.includes('/annotations/')){
+      const id=path.split('/').at(-1)!;
+      return route.fulfill({json:{ok:true,image:row(id,'ds-smoke'),annotation:{
+        version:2,annotation_state:'annotated',annotation_scope:['smoke'],
+        boxes:[{id:'fixture-box',class_id:0,label:'smoke',x1:250,y1:180,x2:550,y2:380}],
+      }}});
+    }
+    if(path.includes('/content'))return route.fulfill({contentType:'image/svg+xml',
+      body:'<svg xmlns="http://www.w3.org/2000/svg" width="640" height="480"><path fill="#dbe4e6" d="M0 0h640v480H0z"/><path fill="#73828c" d="M0 320h640v160H0z"/><path fill="#a0a6a6" d="M255 320c-33-150 136-86 120-140 147-25 165 54 150 140Z"/></svg>'});
+    if(path.endsWith('/materials/ids'))return route.fulfill({json:{items:['fire-1'],total:2,repository_revision:7}});
+    if(path.endsWith('/annotation-selections')){
+      const body=route.request().postDataJSON();
+      filteredBody=body;
+      const receipt={version:1,request_type:'ai_annotation_material_selection_v61',
+        request_id:body.request_id,project_id:'p',selection_ref:'dataset-frozen',count:2,repository_revision:7,
+        state_counts:{annotated:2},sha256:'e'.repeat(64),mode:'filtered',filters:{dataset_id:'ds-fire'},
+        excluded_count:1,effective_count:1,candidate_count:2};
+      receipts.set(body.request_id,receipt);
+      return route.fulfill({json:receipt});
+    }
+    if(path.includes('/annotation-selections/by-request/')){
+      const id=path.split('/').at(-1)!;
+      if(!receipts.has(id))return route.fulfill({status:404,json:{detail:'not found'}});
+      return route.fulfill({json:receipts.get(id)});
+    }
+    if(path.endsWith('/annotation-selections/membership')){
+      const body=route.request().postDataJSON();
+      expect(body.selection_ref).toBe('dataset-frozen');
+      return route.fulfill({json:{items:body.image_ids}});
+    }
+    if(path.endsWith('/annotation-counts'))return route.fulfill({json:{total:2,annotated:2,unannotated:0,confirmed_empty:0,unknown:0}});
+    if(path.endsWith('/status-counts'))return route.fulfill({json:{total:2,annotated:2,boxes:2,unprocessed:0,processed:2}});
+    if(path.endsWith('/material-batches/estimate')){
+      const selection=route.request().postDataJSON().selection_spec;
+      expect(selection).toEqual({scope:'FILTERED',filters:{dataset_id:'ds-fire'},excluded_image_ids:['fire-1'],repository_revision:7});
+      return route.fulfill({json:{supported:true,operation:'MARK_CLEAN_SKIPPED',count:1,selection_spec:{...selection,repository_revision:7}}});
+    }
+    return route.fulfill({json:{ok:true,items:[]}});
+  });
+  await page.setViewportSize({width:1440,height:900});
+  await page.goto(base+'?dataset_id=ds-fire');
+  await expect(page.getByText('fire-2.png',{exact:true})).toBeVisible();
+  await expect(page.getByText('smoke-1.png',{exact:true})).toHaveCount(0);
+  await page.getByRole('button',{name:'更多选择',exact:true}).click();
+  await page.getByRole('menuitem',{name:'全选筛选结果',exact:true}).click();
+  await expect(page.locator('.selection-count')).toContainText('已选 2 张');
+  expect(calls.filter(call=>call.path.endsWith('/materials/ids')).map(call=>call.dataset)).toEqual(['ds-fire']);
+  await page.locator('.material-card').filter({hasText:'fire-1.png'}).locator('label.el-checkbox').click();
+  await expect(page.locator('.selection-count')).toContainText('已排除 1 张');
+  await page.reload();
+  await expect(page).toHaveURL(/dataset_id=ds-fire/);
+  await expect(page.locator('.selection-count')).toContainText('已排除 1 张');
+  await expect(page.getByRole('checkbox',{name:'选择 fire-1.png',exact:true})).not.toBeChecked();
+  await page.getByRole('button',{name:'AI 预标注',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:'创建 AI 自动标注任务',exact:true});
+  await expect(dialog).toBeVisible();
+  await expect(page).toHaveURL(/material_scope=frozen/);
+  expect(filteredBody).toMatchObject({mode:'filtered',expected_repository_revision:7,
+    filters:{dataset_id:'ds-fire'},excluded_image_ids:['fire-1']});
+  const summary=dialog.locator('.create-scope-summary');
+  await expect(summary).toContainText('已选 1 张');
+  await expect(summary).toContainText('已排除 1 张');
+  await expect(summary).toContainText('已冻结基线 2 张');
+  await expect(dialog.locator('.material-choice article').filter({hasText:'fire-1.png'}).getByRole('checkbox')).not.toBeChecked();
+  await dialog.getByRole('button',{name:'取消',exact:true}).click();
+  await expect(dialog).toBeHidden();
+  await page.locator('.material-action-group').getByRole('button',{name:'更多操作',exact:true}).click();
+  await page.getByRole('menuitem',{name:'素材治理',exact:true}).click();
+  const governance=page.getByRole('dialog',{name:'素材批量治理'});
+  await governance.getByText('确认无需清洗',{exact:true}).click();
+  await governance.getByRole('button',{name:'预检范围',exact:true}).click();
+  await expect(governance.getByRole('button',{name:'确认执行'})).toBeEnabled();
+  await governance.getByRole('button',{name:'关闭此对话框'}).click();
+  await expect(governance).toBeHidden();
+  await expect(page.locator('.el-overlay:visible')).toHaveCount(0);
+  await page.screenshot({path:info.outputPath('materials-dataset-restored-1440x900.png'),animations:'disabled'});
+
+  await page.goto(base+'?dataset_id=ds-smoke');
+  await page.reload();
+  await expect(page.getByText('smoke-2.png',{exact:true})).toBeVisible();
+  await expect(page.locator('.selection-count')).toHaveCount(0);
+  await expect(page.getByRole('button',{name:/^删除所选 \d+ 张$/})).toHaveCount(0);
+  await page.goto(base+'/annotate?dataset_id=ds-smoke&image=smoke-1');
+  const queue=page.getByRole('complementary').filter({has:page.getByRole('heading',{name:'素材队列'})});
+  await expect(queue.getByRole('button',{name:'smoke-2.png',exact:true})).toBeVisible();
+  await expect(queue.getByRole('button',{name:'fire-1.png',exact:true})).toHaveCount(0);
+  await queue.getByRole('button',{name:'下一张',exact:true}).click();
+  await expect(page).toHaveURL(/image=smoke-2/);
+  await expect(page.getByRole('region',{name:'正式人工标注编辑'})).toBeVisible();
+  await page.screenshot({path:info.outputPath('formal-annotation-dataset-queue-1440x900.png'),animations:'disabled'});
+  await page.goto(base+'?dataset_id=ds-smoke');
+  const datasetFilter=page.getByRole('button',{name:'移除筛选 数据集：ds-smoke',exact:true});
+  await expect(datasetFilter).toBeVisible();
+  await page.screenshot({path:info.outputPath('materials-applied-filter-1440x900.png'),animations:'disabled'});
+  await datasetFilter.press('Enter');
+  await expect(page).toHaveURL(/\/materials$/);
+  await expect(page.getByRole('textbox',{name:'素材名称',exact:true})).toBeFocused();
+  await expect(page.getByText('fire-1.png',{exact:true})).toBeVisible();
+  await page.goto(base+'?dataset_id=ds-smoke');
+  await page.getByRole('button',{name:'筛选',exact:true}).click();
+  await page.getByRole('button',{name:'重置',exact:true}).click();
+  await expect(page).toHaveURL(/\/materials$/);
+  await expect(page.getByText('fire-1.png',{exact:true})).toBeVisible();
+});

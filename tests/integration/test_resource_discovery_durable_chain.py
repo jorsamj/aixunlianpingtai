@@ -1,6 +1,8 @@
+from hashlib import sha256
 from pathlib import Path
 
 from platform_core.resource_discovery.cache import DiscoveryCache
+from platform_core.mother_model_assets import initial_asset
 from platform_core.resource_discovery.tasks import CACHE_FILENAME, RESULT_REF, ResourceDiscoveryHandler
 from platform_core.task_runtime import ArtifactStore, Scheduler, TaskKind, TaskRecord, TaskRepository, TaskStatus
 
@@ -76,3 +78,40 @@ def test_durable_full_model_discovery_uses_only_frozen_roots_and_publishes_cache
     discovered = Path(page.items[0]["path"]).resolve()
     assert discovered == included_model.resolve()
     assert discovered != excluded_model.resolve()
+
+
+def test_center_mother_scan_uses_configured_scope_and_preserves_asset_owner(tmp_path, monkeypatch):
+    data = tmp_path / "platform"
+    imports = tmp_path / "imports"
+    imports.mkdir()
+    monkeypatch.setenv("MC_MOTHER_MODEL_IMPORT_ROOTS", str(imports))
+    model_dir = data / "models"
+    model_dir.mkdir(parents=True)
+    owned = model_dir / "owned.pt"
+    owned.write_bytes(b"x" * 2048)
+    initial_asset(data, owned, sha256(owned.read_bytes()).hexdigest())
+    discovered = imports / "unknown.pt"
+    discovered.write_bytes(b"y" * 2048)
+    (tmp_path / "not-an-import.pt").write_bytes(b"z" * 2048)
+    missing = imports / "missing"
+
+    repository = TaskRepository(data / "task_runtime" / "tasks.sqlite3")
+    artifacts = ArtifactStore(data / "task_runtime" / "artifacts")
+    task_id = "controller-mother-scan"
+    artifacts.atomic_write_json(task_id, "request.json", {
+        "discovery_type": "mother_models", "scope": "directory",
+        "roots": [str(model_dir), str(imports), str(missing)],
+    })
+    repository.create(TaskRecord.new(task_id, "__system__", TaskKind.RESOURCE_DISCOVERY,
+                                     "request.json", "cpu:discovery", required_capabilities=("resource.discovery",)))
+    scheduler = Scheduler(repository, artifacts, "fixture-worker",
+                          {TaskKind.RESOURCE_DISCOVERY: ResourceDiscoveryHandler(data)}, {"resource.discovery"})
+    assert scheduler.run_once() is True
+    task = repository.get(task_id)
+    assert task.status is TaskStatus.PARTIAL_SUCCESS
+    report = artifacts.read_json(task_id, task.result_ref)
+    assert report["scan_source"] == "central_worker"
+    assert report["status"] == "PARTIAL"
+    assert report["diagnostics"][0]["code"] == "DIRECTORY_MISSING"
+    assert [(row["name"], row["trainable"]) for row in report["items"]] == [("unknown.pt", False)]
+    assert DiscoveryCache(data / CACHE_FILENAME).metadata()["models"]["completed_generation"] == 0

@@ -127,6 +127,15 @@ def test_server_zip_extracts_scans_waits_and_indexes_without_upload_copy(tmp_pat
     assert not (env.project / "uploads").exists()
     assert not (env.storage_root / "fire" / OWNER_MARKER).exists()
 
+    # Stage timings make a slow import diagnosable: resolve/extract/publish/scan
+    # each report their own elapsed milliseconds and the total covers them.
+    timings = env.artifacts.read_json(env.task.task_id, "import-timings.json")
+    assert timings["kind"] == "server_zip"
+    stages = timings["stages"]
+    for name in ("resolve_ms", "extract_ms", "publish_ms", "scan_ms", "total_ms"):
+        assert isinstance(stages[name], (int, float)) and stages[name] >= 0
+    assert stages["total_ms"] >= stages["scan_ms"]
+
     env.confirm_and_run()
     assert env.repository.get(env.task.task_id).status is TaskStatus.SUCCEEDED
     materials = MaterialRepository(env.project)
@@ -135,6 +144,35 @@ def test_server_zip_extracts_scans_waits_and_indexes_without_upload_copy(tmp_pat
         "fire/images/a.jpg", "fire/images/nested/b.jpg",
     }
     assert not (env.project / "uploads").exists()
+
+
+def test_server_zip_phase_windows_remain_aligned_and_identity_bound(tmp_path, monkeypatch):
+    monkeypatch.setenv("MC_PERFORMANCE_DIAGNOSTICS", "1")
+    env = Runtime(tmp_path, monkeypatch, {"images/a.jpg": jpg("red"), "images/b.jpg": jpg("blue")})
+    assert env.scheduler().run_once() is True
+    timings = env.artifacts.read_json(env.task.task_id, "import-timings.json")
+    assert timings["schema_version"] == 3
+    scan_windows = timings["windows"]
+    assert {row["name"] for row in scan_windows} == {
+        "zip.resolve", "zip.extract", "zip.publish", "zip.scan",
+    }
+    for row in scan_windows:
+        assert row["completed"] is True
+        assert row["identity"]["task_id"] == env.task.task_id
+        assert row["identity"]["attempt"] == 1
+        assert row["wall_end_ms"] >= row["wall_start_ms"]
+        assert row["monotonic_end_ns"] > row["monotonic_start_ns"]
+        assert row["duration_ms"] > 0
+
+    env.confirm_and_run()
+    assert env.repository.get(env.task.task_id).status is TaskStatus.SUCCEEDED
+    final_timings = env.artifacts.read_json(env.task.task_id, "import-timings.json")
+    restarted = final_timings["windows"]
+    assert {row["name"] for row in restarted} == {
+        "zip.resolve", "zip.extract", "zip.publish", "zip.scan", "zip.import_write",
+    }
+    assert any(row["name"] == "zip.import_write" and row["identity"]["attempt"] == 2
+               and row["wall_end_ms"] > row["wall_start_ms"] for row in restarted)
 
 
 def test_server_zip_refuses_existing_nonempty_target_with_structured_error(tmp_path, monkeypatch):

@@ -2,6 +2,8 @@ __pycache__/
 *.pyc
 .pytest_cache/
 node_modules/
+/static/vue-catalog/
+/static/vue-app/
 test-results/
 playwright-report/
 .superpowers/
@@ -13,3 +15,9 @@ artifacts/test-runs/
 .task-check-data/
 /yolo11n.pt
 
+
+# 受保护未跟踪文档：只保护这四个精确路径，不影响其他文档
+/DSH_C2B_HANDOFF_20261121.md
+/docs/architecture/P2B_4A_2A_TASK_RUNTIME_ARCHITECTURE_AUDIT_20261118.md
+/docs/architecture/P2B_4A_2B_LOCAL_CLAIM_PIPELINE_20261118.md
+/docs/architecture/P2B_4A_2B_PAYLOAD_PUBLICATION_DESIGN_20261118.md

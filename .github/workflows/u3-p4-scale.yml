@@ -1,0 +1,301 @@
+﻿name: U3 P4 Scale Measurement
+
+# Explicit, opt-in only. Full-freeze retry after 500-image batching fix. The workflow exists on the feature branch so it can be
+# triggered from that branch without merging main. A push job runs only when the
+# commit message contains [p4-scale]; otherwise the job is skipped. The
+# workflow_dispatch entry remains available once the file is on the default
+# branch.
+on:
+  workflow_dispatch:
+    inputs:
+      materials:
+        description: "Synthetic material rows"
+        required: false
+        default: "200000"
+      gt_rows:
+        description: "Formal GT rows"
+        required: false
+        default: "40000"
+      samples:
+        description: "Measured samples per scenario"
+        required: false
+        default: "15"
+      full_freeze:
+        description: "Run 20k/30k full TRAINING_PREPARE input freeze"
+        type: boolean
+        required: false
+        default: false
+  push:
+    paths:
+      - ".github/workflows/u3-p4-scale.yml"
+      - "tests/performance/test_u3_p4_scale.py"
+      - "tests/api/test_training_request.py"
+      - "platform_core/u3_*.py"
+      - "platform_core/training_material_business_read.py"
+      - "platform_core/training_material_picker_read.py"
+
+jobs:
+  u3-p4-scale:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && !inputs.full_freeze) ||
+      (github.event_name == 'push' && contains(github.event.head_commit.message, '[p4-scale]'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: changlian_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      MC_TEST_POSTGRES_DSN: postgresql://postgres:postgres@localhost:5432/changlian_test
+      MC_REQUIRE_POSTGRES: "1"
+      RUN_U3_P4_SCALE: "1"
+      SCALE_MATERIALS: ${{ inputs.materials || '200000' }}
+      SCALE_GT: ${{ inputs.gt_rows || '40000' }}
+      P4_SAMPLES: ${{ inputs.samples || '15' }}
+      P4_SYNC_LIMIT: "500"
+      P4_SYNC_BATCHES: "200"
+      P4_RESULTS_PATH: u3-p4-results.json
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install P4 measurement dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --disable-pip-version-check \
+            fastapi uvicorn python-multipart pillow pyyaml requests \
+            psutil keyring filelock boto3 oss2 pytest httpx "psycopg[binary]"
+      - name: Run 200k U3 P4 measurement
+        run: |
+          python -m pytest -q -p no:cacheprovider -s \
+            --confcutdir=tests/performance \
+            tests/performance/test_u3_p4_scale.py
+      - name: Upload P4 result evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: u3-p4-scale-results
+          path: u3-p4-results.json
+          if-no-files-found: error
+          retention-days: 14
+
+  training-full-freeze:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.full_freeze) ||
+      (github.event_name == 'push' && contains(github.event.head_commit.message, '[full-freeze]'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: changlian_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      MC_TEST_POSTGRES_DSN: postgresql://postgres:postgres@localhost:5432/changlian_test
+      MC_REQUIRE_POSTGRES: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install training freeze dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --disable-pip-version-check \
+            fastapi uvicorn python-multipart pillow pyyaml requests \
+            psutil keyring cryptography filelock boto3 oss2 pytest httpx opencv-python-headless numpy "psycopg[binary]"
+      - name: Run 12 SQLite and 12/20k/30k PostgreSQL full input freezes
+        env:
+          U3_SCALE_FULL_FREEZE: "1"
+          U3_FULL_FREEZE_ARTIFACT: full-freeze-evidence.json
+        run: |
+          set -o pipefail
+          python -m pytest -q -p no:cacheprovider -s --junitxml=full-freeze-junit.xml \
+            tests/api/test_training_request.py::test_full_input_freeze_12_sqlite_handler_run \
+            tests/api/test_training_request.py::test_full_input_freeze_12_pg_handler_run \
+            tests/api/test_training_request.py::test_full_input_freeze_scale_real_handler_run \
+            2>&1 | tee training-full-freeze.log
+      - name: Reject skipped and verify full-freeze evidence
+        run: |
+          python - <<'PY'
+          import json, os, xml.etree.ElementTree as ET
+          from pathlib import Path
+          report = ET.parse('full-freeze-junit.xml').getroot()
+          suite = report.find('testsuite') if report.tag == 'testsuites' else report
+          tests = int(suite.get('tests', '0'))
+          skipped = int(suite.get('skipped', '0'))
+          failures = int(suite.get('failures', '0')) + int(suite.get('errors', '0'))
+          assert tests == 4, f'expected 12 SQLite + 12/20k/30k PostgreSQL, collected {tests}'
+          assert skipped == 0, f'unexpected skipped full-freeze cases: {skipped}'
+          assert failures == 0, f'full-freeze failures: {failures}'
+          expected = {(12, 'sqlite'), (12, 'postgresql'), (20000, 'postgresql'), (30000, 'postgresql')}
+          seen = set()
+          for path in sorted(Path('.').glob('full-freeze-evidence-*.json')):
+              data = json.loads(path.read_text(encoding='utf-8'))
+              key = (int(data['batch_size']), str(data.get('provider') or ''))
+              assert key in expected and key not in seen, path
+              seen.add(key)
+              assert data['sha'] == os.environ['GITHUB_SHA'], path
+              assert data['handler_run_status'] == 'SUCCEEDED', path
+              assert data['parent_status'] in {'QUEUED','READY'}, path
+              assert data['total_material_count'] >= data['requested_train_pool_count'] >= 1, path
+              assert data['train_count'] > 0 and data['validation_count'] > 0, path
+              assert data['test_count'] == 2, path
+              assert data['negative_count'] == 2, path
+              assert data['excluded_count'] == 1, path
+              assert data.get('duplicate_review_present') is True, path
+              assert data['original_candidate_count'] == key[0] + 1, path
+              assert data['total_material_count'] == key[0] + 3, path
+              assert data['requested_train_pool_count'] == key[0], path
+              assert data['selected_train_count'] == key[0], path
+              assert data['train_count'] + data['validation_count'] == key[0], path
+              assert isinstance(data.get('excluded_digest'), str) and len(data['excluded_digest']) == 64 and all(ch in '0123456789abcdef' for ch in data['excluded_digest']), path
+              for field in ('train_digest','validation_digest','test_digest','input_freeze_ref','input_freeze_id','frozen_digest'):
+                  assert data.get(field), (path, field)
+          assert seen == expected, f'missing evidence: {expected - seen}'
+          assert (12, 'sqlite') in seen and (12, 'postgresql') in seen
+          print('FULL_FREEZE_EVIDENCE_OK', sorted(seen))
+          PY
+      - name: Upload full-freeze evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: training-full-freeze-evidence
+          path: |
+            training-full-freeze.log
+            full-freeze-junit.xml
+            full-freeze-evidence-*.json
+          if-no-files-found: error
+          retention-days: 14
+
+  scale-200k-baseline:
+    if: >-
+      github.event_name == 'push' && contains(github.event.head_commit.message, '[scale-200k]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      RUN_SCALE_PERF: "1"
+      SCALE_MATERIALS: "200000"
+      SCALE_GT: "40000"
+      SCALE_PERF_REPORT: scale-200k-results.json
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install 200k baseline dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --disable-pip-version-check \
+            fastapi uvicorn python-multipart pillow pyyaml requests \
+            psutil keyring cryptography filelock boto3 oss2 pytest httpx numpy opencv-python-headless
+      - name: Run 200k platform baseline
+        run: |
+          set -o pipefail
+          python -m pytest -q -p no:cacheprovider -s tests/performance/test_scale_200k_baseline.py \
+            2>&1 | tee scale-200k-baseline.log
+      - name: Preserve 200k baseline evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scale-200k-baseline-results
+          path: |
+            scale-200k-results.json
+            scale-200k-baseline.log
+          if-no-files-found: error
+          retention-days: 14
+
+
+  sel-sqlite-full-freeze:
+    if: >-
+      github.event_name == 'push' && contains(github.event.head_commit.message, '[sel-sqlite-scale]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      SEL_SQLITE_SCALE: "1"
+      SEL_SQLITE_SCALE_ARTIFACT: sel-sqlite-evidence.json
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install SEL SQLite scale dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --disable-pip-version-check \
+            fastapi uvicorn python-multipart pillow pyyaml requests \
+            psutil keyring cryptography filelock boto3 oss2 pytest httpx opencv-python-headless numpy
+      - name: Run 20k/30k SEL SQLite full consumption
+        run: |
+          set -o pipefail
+          python -m pytest -q -p no:cacheprovider -s --junitxml=sel-sqlite-junit.xml \
+            tests/api/test_training_request.py::test_sel_sqlite_multi_source_full_consumption \
+            2>&1 | tee sel-sqlite-full-freeze.log
+      - name: Reject skipped and verify SEL SQLite evidence
+        run: |
+          python - <<'PY'
+          import json, os, xml.etree.ElementTree as ET
+          from pathlib import Path
+          report = ET.parse('sel-sqlite-junit.xml').getroot()
+          suite = report.find('testsuite') if report.tag == 'testsuites' else report
+          tests = int(suite.get('tests', '0'))
+          skipped = int(suite.get('skipped', '0'))
+          failures = int(suite.get('failures', '0')) + int(suite.get('errors', '0'))
+          assert tests == 2, f'expected 20k and 30k, collected {tests}'
+          assert skipped == 0, f'unexpected skipped SEL cases: {skipped}'
+          assert failures == 0, f'SEL failures: {failures}'
+          expected = {20000: 19900, 30000: 29900}
+          seen = set()
+          for path in sorted(Path('.').glob('sel-sqlite-evidence-*.json')):
+              data = json.loads(path.read_text(encoding='utf-8'))
+              size = int(data['batch_size'])
+              assert size in expected and size not in seen, path
+              seen.add(size)
+              assert data['sha'] == os.environ['GITHUB_SHA'], path
+              assert data['provider'] == 'sqlite', path
+              assert data['mode'] == 'SEL_MULTI_SOURCE_FULL_CONSUMPTION', path
+              assert data['ordinary_source_count'] == size - 1, path
+              assert data['project_source_count'] >= 2 and data['algorithm_source_count'] >= 2, path
+              assert data['supplement_count'] == 1 and data['excluded_count'] == 100, path
+              assert data['unique_before_exclusion'] == size, path
+              assert data['unique_after_exclusion'] == expected[size], path
+              assert data['train_count'] + data['validation_count'] == expected[size], path
+              assert data['test_count'] == 2 and data['negative_count'] == 4, path
+              for field in ('union_selection_ref', 'input_freeze_ref'):
+                  assert data.get(field), (path, field)
+              assert data['phase_ms']['prepare_ms'] > 0, path
+              assert data['request_bytes'] < 2000, path
+          assert seen == set(expected), f'missing evidence: {set(expected) - seen}'
+          print('SEL_SQLITE_EVIDENCE_OK', sorted(seen))
+          PY
+      - name: Upload SEL SQLite evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sel-sqlite-full-freeze-evidence
+          path: |
+            sel-sqlite-full-freeze.log
+            sel-sqlite-junit.xml
+            sel-sqlite-evidence-*.json
+          if-no-files-found: error
+          retention-days: 14
