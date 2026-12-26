@@ -138,7 +138,7 @@ from platform_core.quality import compute_quality
 from platform_core.reports import build_algorithm_report, build_version_report
 from platform_core.resource_cache import ResourceCache
 from platform_core.deployment.resource_listing import (
-    builtin_cache_metadata, known_builtin_resources, list_builtin_resources,
+    builtin_cache_metadata, known_builtin_resources, list_builtin_resources, project_plugin_catalog,
     scan_builtin_resources, summarize_builtin_resources,
 )
 from platform_core.resource_discovery import (
@@ -14383,29 +14383,8 @@ def v41_deploy_plugins():
     # GET is a read-only catalog. SDK import, remote health probing and saving
     # observations belong to the explicit /deploy/resources/{id}/detect POST.
     resources=[_deploy_resource_public(observe(r)) for r in builtin+saved]
-    rows=[]
-    from platform_core.compute_platform_catalog import conversion_templates
     catalog=_conversion_catalog_repository(DATA_DIR).conversion_catalog()
-    templates={t['id']:t.get('adapter') for t in conversion_templates()}
-    for p in _v41_plugin_catalog():
-        vendor_ids={v['id'] for v in catalog['vendors'] if v.get('enabled',True) and templates.get(v.get('template_id'))==p['id']}
-        p['chips']=[c['name'] for c in catalog['chips'] if c['vendor_id'] in vendor_ids]
-        matches=[r for r in resources if str(r.get('kind'))==p['id'] or (p['id']=='onnx' and str(r.get('kind')) in {'ultralytics','paddle'})]
-        ready=[]
-        for r in matches:
-            chk=r
-            if chk.get('detection',{}).get('state')!='available':
-                continue
-            if p['id']=='rockchip':
-                if chk.get('status')=='ready' and 'rockchip' in (chk.get('targets') or []) and chk.get('supported_chips'):
-                    ready.append(chk)
-            elif chk.get('status')=='ready' and (p['id'] in (chk.get('targets') or []) or (p['id']=='onnx' and 'onnx' in (chk.get('targets') or []))):
-                ready.append(chk)
-        p['status']='ready' if ready else ('unchecked' if matches and any(
-            r.get('detection',{}).get('state') in {'checking','not_checked','expired'} for r in matches
-        ) else 'missing')
-        p['resources']=ready; p['configured_count']=len(matches)
-        rows.append(p)
+    rows=project_plugin_catalog(_v41_plugin_catalog(),catalog,resources)
     return {'ok':True,'items':rows,'version':APP_VERSION,'host_os':'windows' if os.name=='nt' else 'linux'}
 
 

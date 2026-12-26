@@ -3,6 +3,10 @@
 from pathlib import Path
 from typing import Any
 
+from ..cambricon_runtime import has_compatible_evidence
+from ..compute_platform_catalog import conversion_templates, rknn_versioned_capabilities
+from ..rknn_runtime import rknn_supported_chips
+
 
 def scan_builtin_resources(
     *, active_ultralytics, active_paddle, probe_ultralytics, probe_paddle, find_command, now_iso,
@@ -97,3 +101,40 @@ def builtin_cache_metadata(cache) -> dict[str, Any]:
         "age_seconds": snapshot.get("age_seconds"),
         "error": snapshot.get("error") or "",
     }
+
+
+def project_plugin_catalog(plugins, catalog, resources) -> list[dict[str, Any]]:
+    """Project already observed toolchains. This view never starts a detector."""
+    templates = {row["id"]: row.get("adapter") for row in conversion_templates()}
+    rows = []
+    for plugin in plugins:
+        target = plugin["id"]
+        builtin_onnx = {"ultralytics", "paddle"} if target == "onnx" else set()
+        vendor_ids = {row["id"] for row in catalog["vendors"]
+                      if row.get("enabled", True) and templates.get(row.get("template_id")) == target}
+        matches = [row for row in resources if row.get("kind") == target or str(row.get("kind")) in builtin_onnx]
+        ready = []
+        pending = False
+        for row in matches:
+            detection = (row.get("detection") or {}).get("state")
+            if detection in {"checking", "not_checked", "expired"}:
+                pending = True
+            if detection != "available" or row.get("status") != "ready" or target not in (row.get("targets") or []):
+                continue
+            if target == "cambricon" and not has_compatible_evidence(row):
+                pending = True
+                continue
+            if target == "rockchip":
+                supported, _ = rknn_supported_chips(row.get("supported_chips"))
+                if not any(matrix.get(chip) for _, matrix in rknn_versioned_capabilities(row) for chip in supported):
+                    pending = True
+                    continue
+            ready.append(row)
+        rows.append({
+            **plugin,
+            "chips": [chip["name"] for chip in catalog["chips"] if chip["vendor_id"] in vendor_ids],
+            "status": "ready" if ready else "unchecked" if pending else "missing",
+            "resources": ready,
+            "configured_count": len(matches),
+        })
+    return rows

@@ -13,6 +13,46 @@ def live():
     from datetime import datetime, timezone
     return {**_live(),'last_checked_at':datetime.now(timezone.utc).isoformat()}
 
+
+def test_plugin_catalog_requires_verified_magicmind_profile_and_versioned_rknn_pairs(tmp_path, monkeypatch):
+    from platform_core import cambricon_runtime as mm
+
+    monkeypatch.setattr(api, "DATA_DIR", tmp_path)
+    roundtrip = []
+    candidates = [
+        {"id": "mm", "kind": "cambricon", "mode": "local", "targets": ["cambricon"], "version": mm.VERSION,
+         "supported_chips": [mm.BOARD], "supported_precisions": ["fp16"],
+         "chip_capabilities": {mm.BOARD: {"precisions": ["fp16"]}}},
+        {"id": "local-rk", "kind": "rockchip", "mode": "local", "targets": ["rockchip"], "version": "2.3.2",
+         "supported_chips": ["rk3568", "rk3576"], "supported_precisions": ["fp16"]},
+        {"id": "agent-rk", "kind": "rockchip", "mode": "agent", "targets": ["rockchip"],
+         "supported_chips": ["rk3568"], "agent_nodes": [
+             {"supported_chips": ["rk3568"], "supported_precisions": ["fp16"]},
+         ]},
+    ]
+    for row in candidates:
+        row.update(status="ready", last_checked_at=api.now_iso())
+    monkeypatch.setattr(api, "_known_builtin_deploy_resources", lambda: [])
+    monkeypatch.setattr(api, "_read_deploy_resource_snapshot", lambda: candidates)
+    monkeypatch.setattr(api, "_builtin_deploy_resources", lambda: roundtrip.append("scan"))
+    selected = {row["id"]: row for row in api.v41_deploy_plugins()["items"]}
+    for target in ("cambricon", "rockchip"):
+        assert selected[target]["status"] == "unchecked"
+        assert not selected[target]["resources"]
+    assert selected["cambricon"]["configured_count"] == 1
+    assert selected["rockchip"]["configured_count"] == 2
+
+    candidates[0]["cambricon_probe"] = {"available": True, "profile": mm.PROFILE, "version": mm.VERSION,
+                                       "fingerprint": "a" * 64}
+    candidates[1]["chip_capabilities"] = {"rk3576": {"precisions": ["fp16"]}}
+    candidates[2]["agent_nodes"][0]["sdk_version"] = "2.3.2"
+    selected = {row["id"]: row for row in api.v41_deploy_plugins()["items"]}
+    assert selected["cambricon"]["status"] == "ready"
+    assert [row["id"] for row in selected["cambricon"]["resources"]] == ["mm"]
+    assert selected["rockchip"]["status"] == "ready"
+    assert [row["id"] for row in selected["rockchip"]["resources"]] == ["local-rk", "agent-rk"]
+    assert roundtrip == []
+
 def test_resolve_uses_local_dictionary_sdk_identity_and_backend_defaults(tmp_path,monkeypatch):
     from platform_core.model_artifacts import ModelArtifactRepository
     monkeypatch.setattr(api,"DATA_DIR",tmp_path)
@@ -125,7 +165,7 @@ def test_catalog_management_never_admits_jobs_without_verified_sdk_evidence(tmp_
     data=catalog();resource=live()
     if mode=="pending_sdk": data["chips"][0].update(sdk_code="",constraint_id="")
     if mode=="missing_resource": resource.update(status="missing",targets=[])
-    if mode=="unknown_adapter": data["vendors"][0]["template_id"]="cambricon"
+    if mode=="unknown_adapter": data["vendors"][0]["template_id"]="huawei"
     ModelArtifactRepository(tmp_path).save_conversion_catalog(data,expected_revision=0)
     source=tmp_path/"best.pt";source.write_bytes(b"isolated source")
     monkeypatch.setattr(api,"_resolve_deploy_source",lambda *a:{"kind":"imported","path":str(source)})

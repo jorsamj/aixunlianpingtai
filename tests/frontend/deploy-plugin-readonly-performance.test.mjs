@@ -10,5 +10,5 @@ test('plugin catalog GET observes recent capability without starting vendor dete
   assert.match(section,/resources=\[_deploy_resource_public\(observe\(r\)\)/);
   assert.doesNotMatch(section,/v39_detect_deploy_resource\(/);
   assert.doesNotMatch(section,/_detect_local_deploy_resource\(/);
-  assert.match(section,/\['status'\]='ready'/);
+  assert.match(section,/project_plugin_catalog\(_v41_plugin_catalog\(\),catalog,resources\)/);
 });

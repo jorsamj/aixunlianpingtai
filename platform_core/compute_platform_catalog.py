@@ -19,6 +19,17 @@ def reported_sdk_version(value: Any) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
+def rknn_versioned_capabilities(resource: Mapping[str, Any]) -> list[tuple[str, dict[str, list[str]]]]:
+    agent = resource.get("mode") == "agent"
+    if agent:
+        observations = [(node, reported_sdk_version(node.get("sdk_version")))
+                        for node in resource.get("agent_nodes") or [] if isinstance(node, Mapping)]
+    else:
+        observations = [(resource, reported_sdk_version(resource.get("version")))]
+    return [(version, rknn_chip_precisions(row, agent_report=agent))
+            for row, version in observations if version]
+
+
 def local_chip_key(value: Any) -> str:
     """Stable matching key: rk-3568 and RK3568 are the same local chip."""
     return re.sub(r"[^A-Za-z0-9]", "", str(value or "")).upper()
@@ -169,22 +180,14 @@ def resolve_chip_capability(catalog, *, vendor_id, chip_id, resource):
         allowed=cap["precisions"]
         effective="tpu-mlir-1.30.2" if cap.get("evidence")=="tpu-mlir-v1.30.2-regression/chip.py" else "sophon-fp16-verified"
     elif target=="rockchip":
-        agent = resource.get("mode") == "agent"
-        if agent:
-            # An Agent pool need not advertise a single version. A chip and
-            # its precision must be backed by the same versioned node.
-            evidence = [(node, reported_sdk_version(node.get("sdk_version")))
-                        for node in resource.get("agent_nodes") or [] if isinstance(node, Mapping)]
-        else:
-            evidence = [(resource, reported_sdk_version(resource.get("version")))]
-        if not any(version for _, version in evidence):
+        # Every allowed chip and precision comes from the same versioned tool or node.
+        evidence = rknn_versioned_capabilities(resource)
+        if not evidence:
             return reject("pending_detection", "缺少 RKNN SDK 版本证据，请重新检测")
         precisions = set()
         versions = set()
-        for observation, version in evidence:
-            if not version:
-                continue
-            observed = rknn_chip_precisions(observation, agent_report=agent).get(sdk, [])
+        for version, matrix in evidence:
+            observed = matrix.get(sdk, [])
             if observed:
                 precisions.update(observed)
                 versions.add(version)

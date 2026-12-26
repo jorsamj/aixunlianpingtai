@@ -71,7 +71,7 @@ def test_readiness_separates_dictionary_adapter_sdk_and_resource(mode,expected):
     if mode=="offline": r["status"]="missing"
     if mode=="unsupported": r["supported_chips"]=["bm1688"]
     if mode=="unknown": r["sophon_probe"]["chip_capabilities"]={}
-    if mode=="adapter": data["vendors"][0]["template_id"]="cambricon"
+    if mode=="adapter": data["vendors"][0]["template_id"]="huawei"
     result=resolve_conversion_contract(data,vendor_id="local-s",chip_id="chip-84",resource=r,version={},params={})
     assert not result["ready"] and result["status"]==expected and result["errors"]
 
