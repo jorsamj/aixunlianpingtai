@@ -1045,7 +1045,7 @@ async function deleteTask(){
     </div>
   </template>
 </el-table-column></el-table><footer v-if="page"><span>本页 {{page.items.length}} 条<template v-if="page.total!=null"> · 共 {{page.total}} 条</template></span><el-button :disabled="reads.busy.tasks||!(page.previous_cursor??param('cursor'))" @click="prev">上一页</el-button><el-button :disabled="reads.busy.tasks||!page?.next_cursor" @click="next">下一页</el-button></footer>
-<el-dialog v-model="creating" append-to-body destroy-on-close class="training-workflow-dialog"
+<el-dialog v-model="creating" append-to-body destroy-on-close class="training-workflow-dialog training-create-dialog"
   title="创建训练任务" width="min(1160px, calc(100vw - 24px))" align-center :close-on-click-modal="false">
   <TrainingCreate :key="createAlgorithm" embedded :algorithm="createAlgorithm"
     @cancel="creating=false" @algorithm="createAlgorithm=$event" @created="loadList" @view-task="viewCreatedTask"/>
@@ -1196,6 +1196,7 @@ async function deleteTask(){
 :global(.training-workflow-dialog > .el-dialog__header){padding:16px 48px 14px 20px;margin:0;border-bottom:1px solid var(--el-border-color-lighter)}
 :global(.training-workflow-dialog > .el-dialog__body){padding:16px 20px;min-height:0;overflow:auto;overscroll-behavior:contain}
 @media(max-width:600px){:global(.training-workflow-dialog > .el-dialog__body){padding:12px}}
+@media(max-width:600px){:global(.el-dialog.training-create-dialog > .el-dialog__body){display:flex;flex-direction:column;overflow:hidden;padding:0}}
 
 .training-tasks{padding:0}
 .training-tasks-heading{display:flex;align-items:center;justify-content:space-between;gap:var(--ui-space-4);margin-block-end:var(--ui-space-4);flex-wrap:wrap}

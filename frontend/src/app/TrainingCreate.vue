@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {computed,nextTick,reactive,ref,onBeforeUnmount,watch} from 'vue';
+import {computed,nextTick,reactive,ref,onBeforeUnmount,useId,watch} from 'vue';
 import {useRoute,useRouter} from 'vue-router';
 import {ElDialog} from 'element-plus';
 import {Cpu, Files, Search, Setting} from '@element-plus/icons-vue';
@@ -22,11 +22,16 @@ const props=defineProps<{embedded?:boolean;algorithm?:string}>();
 const emit=defineEmits<{algorithm:[id:string];created:[id:string];viewTask:[id:string];cancel:[]}>();
 const step=ref(1);
 const stepHeading=ref<HTMLElement>();
+const creationScroll=ref<HTMLElement>();
+const formId=useId();
 const steps=['数据与模型','训练方案','确认创建'];
 function changeStep(next:number){
  if(next<1||next>3||busy.value)return;
  step.value=next;
- void nextTick(()=>stepHeading.value?.focus());
+ void nextTick(()=>{
+  stepHeading.value?.focus();
+  if(creationScroll.value)creationScroll.value.scrollTop=0;
+ });
 }
 const router=useRouter();
 const route=useRoute(),projectId=String(route.params.projectId),algorithmId=String(props.algorithm??(route.params.algorithmId||route.query.algorithm||''));
@@ -665,7 +670,8 @@ watch(stage,value=>{
 void load();
 </script>
 <template>
-<section class="native-training-create" :aria-label="embedded?undefined:'创建训练任务'">
+<section class="native-training-create" :class="{'is-embedded':embedded}" :aria-label="embedded?undefined:'创建训练任务'">
+ <div ref="creationScroll" class="creation-scroll">
   <ol v-if="embedded" class="creation-steps" aria-label="训练创建步骤">
     <li v-for="(label,index) in steps" :key="label" :aria-current="step===index+1?'step':undefined"><span>{{index+1}}</span> {{label}}</li>
   </ol>
@@ -707,7 +713,7 @@ void load();
      constraint validation must never block the submit event: Element Plus renders number inputs with
      step="1", so decimal custom hyper-parameters (lr0, lrf, momentum…) inside the collapsed advanced
      section would silently prevent "核验并创建训练" from running at all. -->
-<el-form :disabled="busy" label-position="top" novalidate @submit.prevent="embedded&&step<3?changeStep(step+1):inspect()"><div class="training-layout" :class="{'creation-single':embedded&&step===3}">
+<el-form :id="formId" :disabled="busy" label-position="top" novalidate @submit.prevent="embedded&&step<3?changeStep(step+1):inspect()"><div class="training-layout" :class="{'creation-single':embedded&&step===3}">
 <div class="training-main">
 <section v-show="!embedded||step===1" aria-label="模型与训练资源"><h2><el-icon><Cpu /></el-icon>模型与训练资源</h2>
   <div v-if="baseMode==='authoritative'" class="base-card" aria-label="自动继承训练基座"><div class="base-card-head"><strong>自动继承训练基座</strong><span>自动继承，无需选择模型文件</span></div><dl class="base-facts"><div><dt>训练算法</dt><dd>{{asset?.name||algorithmId}}</dd></div><div><dt>算法来源</dt><dd>{{externalAlgorithm?'新畅联':'本平台'}}</dd></div><div><dt>正式继承版本</dt><dd>{{inheritedBaseFacts.versionLabel}}</dd></div><div><dt>模型文件</dt><dd class="mono">{{inheritedBaseFacts.modelFile}}</dd></div><div><dt>{{externalAlgorithm?'PT 下载及校验状态':'模型产物状态'}}</dt><dd>{{inheritedBaseFacts.status}}</dd></div><div><dt>模型框架</dt><dd>{{inheritedBaseFacts.framework}} · {{inheritedBaseFacts.task}}</dd></div><div><dt>继承标签</dt><dd>{{inheritedBaseFacts.classCount}} 类<template v-if="inheritedBaseFacts.labels.length"> · {{inheritedBaseFacts.labels.slice(0,8).join('、')}}{{inheritedBaseFacts.labels.length>8?'…':''}}</template></dd></div></dl><el-collapse class="base-technical"><el-collapse-item title="技术详情" name="base-technical"><dl class="base-facts"><div><dt>版本 ID</dt><dd class="mono">{{inheritedBaseFacts.versionId}}</dd></div><div v-if="inheritedBaseFacts.externalVersionNo"><dt>业务版本号</dt><dd>{{inheritedBaseFacts.externalVersionNo}}</dd></div><div v-if="inheritedBaseFacts.productId"><dt>外部产品 ID</dt><dd class="mono">{{inheritedBaseFacts.productId}}</dd></div><div v-if="inheritedBaseFacts.weightId"><dt>权重 ID</dt><dd class="mono">{{inheritedBaseFacts.weightId}}</dd></div><div v-if="inheritedBaseFacts.sha"><dt>SHA256</dt><dd class="mono">{{inheritedBaseFacts.sha}}</dd></div></dl><a :href="inheritedBaseFacts.libraryHref">在算法库查看该版本</a></el-collapse-item></el-collapse></div>
@@ -838,15 +844,15 @@ void load();
   <p class="summary-status" role="status">{{stage==='idle'?'提交前核验训练资格与素材范围':stageLabel}}</p>
 </aside>
 </div>
-<el-dialog append-to-body v-model="finalConfirm" title="确认本次训练" width="min(720px, 94vw)" :close-on-click-modal="false"><ReadOnlyFacts compact two-column :truncate="['素材冻结引用']" :fields="confirmFacts"/><p>实际 Worker、冻结划分与类别顺序在任务创建后由服务端确认；此处不会提前宣称训练成功。</p><details class="training-confirm-evidence"><summary>查看本次核验证据</summary><pre>{{JSON.stringify(preview,null,2)}}</pre></details><template #footer><el-button @click="finalConfirm=false" :disabled="busy">返回修改</el-button><el-button type="primary" @click="submit" :loading="busy">确认核验并创建</el-button></template></el-dialog><footer v-if="embedded" class="creation-footer">
- <el-button class="creation-cancel" @click="emit('cancel')">{{stage==='created'?'关闭':'取消'}}</el-button>
+<el-dialog append-to-body v-model="finalConfirm" title="确认本次训练" width="min(720px, 94vw)" :close-on-click-modal="false"><ReadOnlyFacts compact two-column :truncate="['素材冻结引用']" :fields="confirmFacts"/><p>实际 Worker、冻结划分与类别顺序在任务创建后由服务端确认；此处不会提前宣称训练成功。</p><details class="training-confirm-evidence"><summary>查看本次核验证据</summary><pre>{{JSON.stringify(preview,null,2)}}</pre></details><template #footer><el-button @click="finalConfirm=false" :disabled="busy">返回修改</el-button><el-button type="primary" @click="submit" :loading="busy">确认核验并创建</el-button></template></el-dialog><footer v-if="!embedded"><el-button v-if="stage==='unknown'" :disabled="busy" @click="recover">核验原任务结果</el-button><el-button type="primary" native-type="submit" :disabled="busy||legacyReceiptWarning||stage==='unknown'||stage==='created'">核验并创建训练</el-button><a v-if="stage==='created'" :href="'/app/#/projects/'+encodeURIComponent(projectId)+'/training/tasks?task='+encodeURIComponent(taskId)">查看训练任务</a><span v-if="taskId">任务 {{taskId}} · {{stageLabel}}</span></footer></el-form><el-dialog append-to-body :model-value="!!picker" title="选择训练素材" width="90%" :close-on-click-modal="false" @close="picker=null"><TrainingMaterials v-if="picker" :key="picker" :project-id="projectId" :draft-scope="draftScope" :identity="identity" :role="picker==='test'?'test':'train'" :pool-only="picker==='negative'" :positive-only="picker==='train'" :explicit-only="picker==='robustness'" :hide-full-workbench="!!source" :train-scope="{reference:draft.trainSelectionRef,ids:draft.materialIds,count:draft.trainSelectionCount}" :allowed-reference="picker==='robustness'?draft.trainSelectionRef:undefined" :allowed-ids="picker==='robustness'&&!draft.trainSelectionRef?draft.materialIds:undefined" :initial="picker==='robustness'?{ids:draft.robustness_policy.selection.image_ids||[],count:draft.robustness_policy.selection.image_ids?.length||0}:picker==='train'?positive:picker==='negative'?negative:test" @confirm="selected" @cancel="picker=null"/></el-dialog></template></div><footer v-if="embedded&&ready" class="creation-footer">
+ <el-button class="creation-cancel" :disabled="busy" @click="emit('cancel')">{{stage==='created'?'关闭':'取消'}}</el-button>
  <el-button v-if="step>1&&stage==='idle'" :disabled="busy" @click="changeStep(step-1)">上一步</el-button>
  <el-button v-if="step<3" type="primary" :disabled="busy" @click="changeStep(step+1)">下一步</el-button>
  <el-button v-else-if="stage==='unknown'" :disabled="busy" @click="recover">核验原任务结果</el-button>
- <el-button v-else-if="stage==='created'" type="primary" @click="emit('viewTask',taskId)">查看训练任务</el-button>
- <el-button v-else type="primary" native-type="submit" :disabled="busy||legacyReceiptWarning">核验并创建训练</el-button>
+ <el-button v-else-if="stage==='created'" type="primary" :disabled="busy" @click="emit('viewTask',taskId)">查看训练任务</el-button>
+ <el-button v-else type="primary" native-type="submit" :form="formId" :disabled="busy||legacyReceiptWarning">核验并创建训练</el-button>
  <span v-if="taskId" role="status">任务 {{taskId}} · {{stageLabel}}</span>
-</footer><footer v-else><el-button v-if="stage==='unknown'" :disabled="busy" @click="recover">核验原任务结果</el-button><el-button type="primary" native-type="submit" :disabled="busy||legacyReceiptWarning||stage==='unknown'||stage==='created'">核验并创建训练</el-button><a v-if="stage==='created'" :href="'/app/#/projects/'+encodeURIComponent(projectId)+'/training/tasks?task='+encodeURIComponent(taskId)">查看训练任务</a><span v-if="taskId">任务 {{taskId}} · {{stageLabel}}</span></footer></el-form><el-dialog append-to-body :model-value="!!picker" title="选择训练素材" width="90%" :close-on-click-modal="false" @close="picker=null"><TrainingMaterials v-if="picker" :key="picker" :project-id="projectId" :draft-scope="draftScope" :identity="identity" :role="picker==='test'?'test':'train'" :pool-only="picker==='negative'" :positive-only="picker==='train'" :explicit-only="picker==='robustness'" :hide-full-workbench="!!source" :train-scope="{reference:draft.trainSelectionRef,ids:draft.materialIds,count:draft.trainSelectionCount}" :allowed-reference="picker==='robustness'?draft.trainSelectionRef:undefined" :allowed-ids="picker==='robustness'&&!draft.trainSelectionRef?draft.materialIds:undefined" :initial="picker==='robustness'?{ids:draft.robustness_policy.selection.image_ids||[],count:draft.robustness_policy.selection.image_ids?.length||0}:picker==='train'?positive:picker==='negative'?negative:test" @confirm="selected" @cancel="picker=null"/></el-dialog></template></section></template>
+</footer></section></template>
 <style scoped>
 .training-mode-options{display:flex;flex-wrap:wrap;gap:4px}
 .training-mode-options :deep(.el-radio-button__inner){border:1px solid var(--el-border-color);border-radius:6px;box-shadow:none}
@@ -920,6 +926,12 @@ void load();
 .training-advanced[open] summary { margin-bottom:14px; }
 .native-training-create summary { font-weight:600;cursor:pointer; }
 .native-training-create footer { position:sticky;bottom:0;z-index:2;background:var(--workspace-surface,#fff);border-top:1px solid var(--workspace-line);display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;padding:10px 12px;margin-top:4px; }
+@media(max-width:600px){
+ .native-training-create.is-embedded{display:flex;flex:1;flex-direction:column;min-height:0;min-width:0;margin:0}
+ .is-embedded .creation-scroll{overflow:auto;min-height:0;overscroll-behavior:contain;padding:12px}
+ .native-training-create.is-embedded .creation-footer{position:static;margin-top:0;padding:8px 12px max(8px,env(safe-area-inset-bottom));flex-shrink:0;gap:6px}
+ .creation-footer :deep(.el-button + .el-button){margin-left:0}
+}
 @supports (backdrop-filter:blur(8px)) {
   .native-training-create footer { background:color-mix(in srgb,var(--workspace-surface,#fff) 90%,transparent);backdrop-filter:blur(8px); }
 }

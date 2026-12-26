@@ -743,6 +743,27 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
   await expect(summary).toContainText('2 张');
   await expect(summary).toContainText(/队列优先级\s*37/);
   await page.setViewportSize({width:390,height:844});
+  const footer=creation.locator('.creation-footer');
+  const submit=footer.getByRole('button',{name:'核验并创建训练',exact:true});
+  await expect(submit).toBeInViewport({ratio:1});
+  const scroller=creation.locator('.creation-scroll');
+  const geometry=await scroller.evaluate(node=>{
+   node.scrollTop=node.scrollHeight;
+   const body=node.closest('.el-dialog__body')!;
+   const footer=body.querySelector('.creation-footer')!;
+   const summary=node.querySelector('.summary-status')!;
+   return {needsScroll:node.scrollHeight>node.clientHeight,
+    contentWidth:node.scrollWidth,visibleWidth:node.clientWidth,
+    scrollerBottom:node.getBoundingClientRect().bottom,
+    summaryBottom:summary.getBoundingClientRect().bottom,
+    footerTop:footer.getBoundingClientRect().top,footerBottom:footer.getBoundingClientRect().bottom,
+    bodyBottom:body.getBoundingClientRect().bottom};
+  });
+  expect(geometry.needsScroll).toBe(true);
+  expect(geometry.contentWidth).toBeLessThanOrEqual(geometry.visibleWidth);
+  expect(geometry.summaryBottom).toBeLessThanOrEqual(geometry.footerTop);
+  expect(geometry.scrollerBottom).toBeLessThanOrEqual(geometry.footerTop);
+  expect(Math.abs(geometry.footerBottom-geometry.bodyBottom)).toBeLessThan(2);
   await page.screenshot({path:info.outputPath('vue-creation-confirm-390x844.png'),animations:'disabled'});
  }
  await page.getByRole('button',{name:'核验并创建训练',exact:true}).click();

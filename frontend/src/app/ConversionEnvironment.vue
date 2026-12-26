@@ -118,11 +118,11 @@ function capabilityAssessment(row:DeployResource):CapabilityAssessment{
   const category=detectionCategory(row);
   if(category!=='available'){
     const label=detectionLabel(row);
-    if(category==='checking')return {qualified:false,headline:'检测进行中，尚未形成转换组合',combos:[],gap:'',next:'完成后读取检测结果。'};
-    if(category==='not_checked')return {qualified:false,headline:'待检测，尚未形成转换组合',combos:[],gap:'尚未完成当前工具环境检测。',next:'点击“检测”获取当前工具证据。'};
+    if(category==='checking')return {qualified:false,headline:'尚未形成转换组合',combos:[],gap:'',next:'完成后读取检测结果。'};
+    if(category==='not_checked')return {qualified:false,headline:'尚未形成转换组合',combos:[],gap:'尚未完成当前工具环境检测。',next:'点击“检测”获取当前工具证据。'};
     if(category==='expired')return {qualified:false,headline:label+'，尚未形成转换组合',combos:[],gap:row.detection?.reason?reasons[row.detection.reason]||row.detection.reason:'检测证据已过期，需重新验证。',next:'重新检测当前环境。'};
     if(category==='unavailable'||category==='failed'){
-      return {qualified:false,headline:label+'，当前未证实可转换组合',combos:[],gap:row.detection?.error||row.message||'检测请求未通过。',next:'修复原始错误后重新检测。'};
+      return {qualified:false,headline:'当前未证实可转换组合',combos:[],gap:row.detection?.error||row.message||'检测请求未通过。',next:'修复原始错误后重新检测。'};
     }
     return {qualified:false,headline:'当前未证实可转换组合（待核验）',combos:[],gap:row.detection?.reason?reasons[row.detection.reason]||row.detection.reason:'资源状态与检测证据冲突，待核验。',next:'核对资源配置状态后重新检测。'};
   }
@@ -439,8 +439,8 @@ watch(()=>props.projectId,()=>{
   <el-tabs v-model="tab" @tab-change="switchTab">
    <el-tab-pane name="resources" label="转换资源">
     <div class="page-toolbar" aria-label="转换资源操作"><div class="environment-actions">
-     <el-button :loading="reads.busy.resources" :aria-busy="reads.busy.resources" :disabled="saving||checkBusy" @click="load">刷新状态</el-button>
-     <el-button :loading="localChecking" :aria-busy="localChecking" :disabled="locked||editing" @click="detectLocal">检测本机工具</el-button>
+     <el-button :loading="reads.busy.resources" :aria-busy="reads.busy.resources" :disabled="saving||checkBusy" title="重读已登记资源及其上次检测状态" @click="load">刷新资源列表</el-button>
+     <el-button :loading="localChecking" :aria-busy="localChecking" :disabled="locked||editing" title="针对本机触发工具检测" @click="detectLocal">检测本机工具</el-button>
      <el-button type="primary" :disabled="locked||!!reads.errors.resources" @click="startEditing(null)">新增部署资源</el-button>
     </div></div>
     <el-alert v-if="reads.errors.resources" :title="reads.errors.resources" type="error" :closable="false"/>
@@ -449,7 +449,7 @@ watch(()=>props.projectId,()=>{
     <el-alert v-if="checkErrors['local-batch']" :title="checkErrors['local-batch']" type="error" :closable="false"/>
     <el-alert v-if="notice" :title="notice" type="info" :closable="false"/>
     <div class="environment-discovery" aria-label="转换环境只读发现">
-     <p class="environment-note"><strong>读取环境信息</strong>：只读列出候选与已有证据，不登记资源、不触发 SDK 检测、不保存密钥。</p>
+     <p class="environment-note"><strong>环境发现</strong><span>按条件查看候选及已有证据。此操作只读。</span></p>
      <div class="environment-discovery-query">
       <el-select v-model="discoveryMode" aria-label="按运行位置发现" placeholder="全部运行位置" clearable>
        <el-option label="全部运行位置" value=""/><el-option label="本机" value="local"/><el-option label="远程转换服务器" value="remote"/><el-option label="服务节点 Agent" value="agent"/>
@@ -550,8 +550,8 @@ watch(()=>props.projectId,()=>{
        <p v-if="capabilityAssessment(row).next" class="environment-capability-next">下一步：{{ capabilityAssessment(row).next }}</p>
       </section>
       <footer class="environment-actions">
-       <el-button :loading="startingId===row.id" :aria-busy="startingId===row.id" :disabled="locked||!!reads.errors.resources||row.detection?.state==='checking'" @click="check(row,false)">检测</el-button>
-       <el-button :loading="readingId===row.id" :aria-busy="readingId===row.id" :disabled="locked" @click="check(row,true)">读取检测结果</el-button>
+       <el-button :loading="startingId===row.id" :aria-busy="startingId===row.id" :disabled="locked||!!reads.errors.resources||row.detection?.state==='checking'" :title="'触发 '+(row.name||row.id)+' 的工具检测'" @click="check(row,false)">检测</el-button>
+       <el-button :loading="readingId===row.id" :aria-busy="readingId===row.id" :disabled="locked" :title="'只读 '+(row.name||row.id)+' 的检测回执'" @click="check(row,true)">读取检测结果</el-button>
        <el-button v-if="!row.builtin" :disabled="locked||!!reads.errors.resources" @click="startEditing(row)">编辑</el-button>
        <el-button v-if="!row.builtin" type="danger" plain :disabled="locked||!!reads.errors.resources" @click="removeResource(row)">删除</el-button>
       </footer>
@@ -613,6 +613,8 @@ watch(()=>props.projectId,()=>{
 .environment-stale{margin:0 0 10px;color:var(--ui-danger);font-size:12px;line-height:1.6}
 .environment-check-error{margin:8px 0 0;color:var(--el-color-danger);font-size:12px;line-height:1.6;overflow-wrap:anywhere}
 .environment-discovery{display:grid;gap:4px;padding:6px;border:1px solid var(--el-border-color-lighter);border-radius:8px;background:var(--el-fill-color-lighter)}
+.environment-discovery > .environment-note{display:flex;flex-wrap:wrap;column-gap:8px;margin:0}
+.environment-discovery > .environment-note strong{color:var(--el-text-color-primary)}
 .environment-discovery-query{display:flex;flex-wrap:wrap;gap:6px;align-items:center}.environment-discovery-query .el-select{width:170px}.environment-discovery-query .el-input{width:200px}
 .environment-discovery-list{list-style:none;margin:0;padding:0;display:grid;gap:8px}.environment-discovery-list li{display:grid;gap:3px;padding:10px;background:var(--el-bg-color);border:1px solid var(--el-border-color-lighter);border-radius:6px;overflow-wrap:anywhere}.environment-discovery-list small{color:var(--el-text-color-secondary);line-height:1.5}
 .environment-summary>div{background:var(--el-bg-color);border:1px solid var(--el-border-color);border-radius:8px}
