@@ -892,7 +892,7 @@ test('catalog CRUD preserves hidden identities, references, pending chips, and c
   const before=await (await request.get('/api/v39/deploy/catalog')).json();
   let writes=0;page.on('request',r=>{if(r.url().endsWith('/catalog/operations')&&r.method()==='POST')writes++});
   await editor.getByRole('button',{name:'+ 新增厂商',exact:true}).click();
-  await form.locator('[name="name"]').fill('待适配厂商');await form.locator('[name="template_id"]').selectOption('cambricon');
+  await form.locator('[name="name"]').fill('待适配厂商');await form.locator('[name="template_id"]').selectOption('huawei');
   await form.getByRole('button',{name:'保存厂商',exact:true}).click();await expect(form).toHaveCount(0);
   const vendor=editor.locator('[data-catalog-vendor]').filter({hasText:'待适配厂商'});
   await expect(vendor).toContainText('暂未适配');const vendorId=await vendor.getAttribute('data-catalog-vendor');

@@ -45,10 +45,20 @@ function search(){filters.page=1;importPage.value=1;void load()}
 function changePage(value:number){filters.page=value;void load()}
 const evidence=(value:boolean|undefined)=>value===true?'已有通过字段':value===false?'未记录通过':'未提供证据';
 const stateLabels:Record<string,string>={queued:'排队中',running:'执行中',done:'已结束',completed:'已完成',
-  succeeded:'已完成',failed:'失败',cancelled:'已取消',passed:'通过',matched:'一致',mismatched:'不一致',hardware_pending:'待硬件验证'};
+  succeeded:'已完成',failed:'失败',cancelled:'已取消',passed:'通过',matched:'一致',mismatched:'不一致',
+  waiting_resource:'等待资源',cancel_requested:'正在取消',stopping:'正在停止',stopped:'已停止',
+  blocked_by_hardware:'硬件待验证',hardware_pending:'硬件待验证',blocked_by_environment:'环境不可用',imported:'外部导入'};
 const stateLabel=(value?:string)=>value?stateLabels[value.toLowerCase()]||'状态待核验':'未提供';
-const stageLabels:Record<string,string>={converting:'转换中',completed:'已完成',finished:'已完成',queued:'排队中',resource_waiting:'等待资源'};
-const stageLabel=(value?:string)=>value?stageLabels[value.toLowerCase()]||'阶段待核验':'未提供';
+const stageLabels:Record<string,string>={converting:'转换中',completed:'已完成',finished:'已完成',queued:'排队中',
+  resource_waiting:'等待资源',waiting_resource:'等待资源',blocked_by_hardware:'等待目标硬件验证',blocked_by_environment:'环境不可用'};
+const stageLabel=(value?:string)=>value?stageLabels[value.toLowerCase()]||(/\p{Script=Han}/u.test(value)?value:'阶段待核验'):'未提供';
+const filterLabel=(key:string,value:string)=>key==='status'?(stateLabels[value.toLowerCase()]||value):value;
+function statusTone(value?:string){
+ const code=String(value||'').toLowerCase();
+ if(['blocked_by_hardware','hardware_pending','waiting_resource'].includes(code))return 'warning';
+ if(['failed','blocked_by_environment'].includes(code))return 'danger';
+ return 'info';
+}
 const copied=ref('');
 async function copySourceDigest(){
  const digest=record.value?.source_identity?.sha256;
@@ -66,12 +76,12 @@ onMounted(()=>void load());
   <p v-if="reads.errors.externalWeights" role="alert">{{ reads.errors.externalWeights }}</p>
   <ul v-else><li v-for="weight in weightIssues" :key="weight.weight_id">{{ weight.file_name||weight.weight_id }} · {{ weight.processing_label||'状态未知' }} <span v-if="weight.processing_reason"> · {{ localizedReason(weight.processing_reason) }}</span></li></ul>
  </section><el-empty v-if="!selection?.versionId" description="尚未选择版本，请从模型资产页进入"/>
- <template v-else><form class="browse-filters history-filters" @submit.prevent="search"><el-select v-for="[key,label] in filterFields" :key="key" v-model="filters[key]" :aria-label="'转换'+label" :placeholder="'全部'+label"><el-option :label="'全部'+label" value=""/><el-option v-for="value in filterValues(key)" :key="value" :label="value" :value="value"/></el-select><el-input v-model="filters.created_from" type="date" aria-label="转换开始日期"/><el-input v-model="filters.created_to" type="date" aria-label="转换结束日期"/><el-button native-type="submit" class="workspace-action-secondary" :loading="reads.busy.history">查询记录</el-button><el-button class="workspace-action-ghost" :icon="Refresh" :loading="reads.busy.history" @click="load(true)">刷新</el-button></form>
+ <template v-else><form class="browse-filters history-filters" @submit.prevent="search"><el-select v-for="[key,label] in filterFields" :key="key" v-model="filters[key]" :aria-label="'转换'+label" :placeholder="'全部'+label"><el-option :label="'全部'+label" value=""/><el-option v-for="value in filterValues(key)" :key="value" :label="filterLabel(key,value)" :value="value"/></el-select><el-input v-model="filters.created_from" type="date" aria-label="转换开始日期"/><el-input v-model="filters.created_to" type="date" aria-label="转换结束日期"/><el-button native-type="submit" class="workspace-action-secondary" :loading="reads.busy.history">查询记录</el-button><el-button class="workspace-action-ghost" :icon="Refresh" :loading="reads.busy.history" @click="load(true)">刷新</el-button></form>
  <el-alert v-if="reads.errors.history" :title="reads.errors.history" type="error" :closable="false"/><p v-if="reads.errors.history&&history" class="evidence-note">以下为上次成功读取的快照，不能作为最新状态。</p><el-alert v-if="history?.complete===false" title="历史投影不完整，部分任务状态或记录未能核验。" type="warning" :closable="false"/>
  <section class="browse-panel" aria-label="版本转换记录列表" :aria-busy="reads.busy.history"><el-skeleton v-if="reads.busy.history&&!history" :rows="8" animated/><el-table v-else-if="history" :data="history.items" max-height="620" row-key="id" empty-text="当前条件下没有转换记录">
   <el-table-column label="任务 / 时间" min-width="175"><template #default="{row}"><strong class="history-ellipsis" :title="row.id">{{ row.id }}</strong><small class="browse-secondary">{{ row.created_at||'创建时间未提供' }}</small><small class="browse-secondary">完成：{{ row.finished_at||'未提供' }}</small></template></el-table-column>
   <el-table-column label="目标 / 参数" min-width="150"><template #default="{row}">{{ row.target_name||row.target||'目标未提供' }}<small class="browse-secondary">芯片 {{ shownValue(row.params?.chip||row.params?.soc_version) }} · {{ shownValue(row.params?.precision) }}</small><small class="browse-secondary">SDK {{ shownValue(row.params?.sdk_version) }}</small></template></el-table-column>
-  <el-table-column label="执行状态" min-width="145"><template #default="{row}"><el-tag type="info" effect="plain" :title="row.status||'状态未提供'">{{ stateLabel(row.status) }}</el-tag><small class="browse-secondary"><span :title="row.stage||'阶段未提供'">{{ stageLabel(row.stage) }}</span> · {{ shownValue(row.progress) }}{{ typeof row.progress==='number'?'%':'' }}</small><small class="browse-secondary">{{ row.resource_name||row.worker_id||'执行资源未提供' }}</small></template></el-table-column>
+  <el-table-column label="执行状态" min-width="145"><template #default="{row}"><el-tag :type="statusTone(row.status)" effect="plain" :title="row.status||'状态未提供'">{{ stateLabel(row.status) }}</el-tag><small class="browse-secondary"><span :title="row.stage||'阶段未提供'">{{ stageLabel(row.stage) }}</span> · {{ shownValue(row.progress) }}{{ typeof row.progress==='number'?'%':'' }}</small><small class="browse-secondary">{{ row.resource_name||row.worker_id||'执行资源未提供' }}</small></template></el-table-column>
   <el-table-column label="产物 / 诊断" min-width="180"><template #default="{row}"><small class="history-ellipsis" :title="row.outputs?.length?row.outputs.map((item:any)=>item.file_name||'名称未提供').join(' / '):'没有提供输出产物'">{{ row.outputs?.length?row.outputs.map((item:any)=>item.file_name||'名称未提供').join(' / '):'没有提供输出产物' }}</small><small class="browse-secondary history-ellipsis" :title="row.error||row.message||row.resource_wait_reason||'诊断未提供'">{{ row.error||row.message||row.resource_wait_reason||'诊断未提供' }}</small></template></el-table-column>
    <el-table-column label="操作" width="132" align="right" header-align="right"><template #default="{row}"><div class="conversion-row-actions"><el-button class="workspace-action-soft" :aria-label="`查看转换${row.id}详情`" @click="openDetail(row)">详情</el-button><OverflowActionMenu :label="`更多操作：${row.id}`"><el-dropdown-item @click="openDetail(row)">查看详情</el-dropdown-item><el-dropdown-item v-if="props.context.openConversionLog" @click="openLog(row)">任务日志</el-dropdown-item></OverflowActionMenu></div></template></el-table-column>
  </el-table><footer v-if="history" class="preview-pagination"><span>共 {{ history.total }} 条 · 当前版本范围</span><el-pagination layout="prev, pager, next" :pager-count="5" :page-size="20" :total="history.total" :current-page="history.page" @current-change="changePage"/></footer></section></template>

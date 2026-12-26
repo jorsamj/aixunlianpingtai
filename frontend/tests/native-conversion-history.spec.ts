@@ -226,6 +226,9 @@ test('native conversion stop requires confirmation and reads server state after 
 
 test('native conversion history reuses the pilot read-only view against the v42 asset projection',async({page})=>{
  const writes:string[]=[];page.on('request',r=>{if(!['GET','HEAD'].includes(r.method()))writes.push(r.method()+' '+new URL(r.url()).pathname)});
+ const offline={...deployment,id:'mm-offline',target:'cambricon',target_name:'寒武纪 MagicMind',status:'blocked_by_hardware',
+  stage:'等待目标硬件验证',hardware_verified:false,runtime_verified:false,params:{chip:'mlu370-s4',precision:'fp16',sdk_version:'1.14.2'},
+  outputs:[{...deployment.outputs[0],file_name:'mlu370-s4-fp16.mm_model'}]};
  await assets(page);
  await page.route('**/api/**',route=>{
   const url=new URL(route.request().url()),path=url.pathname;
@@ -235,7 +238,8 @@ test('native conversion history reuses the pilot read-only view against the v42 
    expect(url.searchParams.get('asset_view')).toBe('true');
    expect(url.searchParams.get('page')).toBe('1');
    expect(url.searchParams.get('page_size')).toBe('20');
-   return route.fulfill({json:historyPage});
+   return route.fulfill({json:{...historyPage,total:2,items:[deployment,offline],
+    filter_options:{...historyPage.filter_options,status:['done','blocked_by_hardware']}}});
   }
   return route.fulfill({status:404,json:{detail:'unexpected '+path}});
  });
@@ -244,7 +248,16 @@ test('native conversion history reuses the pilot read-only view against the v42 
  await expect(page.getByText('算法 A',{exact:true})).toBeVisible();
  await expect(page.getByRole('row').filter({hasText:'job-1'})).toBeVisible();
  await expect(page.getByRole('row').filter({hasText:'job-1'})).toContainText('RKNN');
- await expect(page.getByText('共 1 条 · 当前版本范围',{exact:true})).toBeVisible();
+ const offlineRow=page.getByRole('row').filter({hasText:'mm-offline'});
+ await expect(offlineRow.getByText('硬件待验证',{exact:true})).toBeVisible();
+ await expect(offlineRow.getByText('等待目标硬件验证',{exact:true})).toBeVisible();
+ await expect(offlineRow.locator('.el-tag')).toHaveClass(/el-tag--warning/);
+ await expect(page.getByText('共 2 条 · 当前版本范围',{exact:true})).toBeVisible();
+ const statusFilter=page.getByRole('combobox',{name:'转换状态',exact:true});
+ await page.locator('.el-select__wrapper').filter({has:statusFilter}).click();
+ await expect(page.getByRole('option',{name:'硬件待验证',exact:true})).toBeVisible();
+ await statusFilter.press('Escape');
+ await page.screenshot({path:test.info().outputPath('conversion-history-hardware-pending.png'),animations:'disabled'});
  // T2-C: creation is native now; the read-only pilot list still owns the records.
    await expect(page.getByRole('button',{name:'新建转换',exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:'完整版本转换与验证',exact:true})).toHaveCount(0);

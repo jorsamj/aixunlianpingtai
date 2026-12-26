@@ -1,5 +1,7 @@
 # AI 开发接续入口
 
+- **42.24.615 · 转换插件就绪、历史状态和 U3 迁移预检**。v41 插件读模型迁出 app.py，142 处 FastAPI 绑定一致。RKNN 复用版本与逐芯片精度证据，MagicMind 复用固定策略证据，有缺口时目录保留资源配置计数并提示待核验。Vue 历史显示板端待验证与实际任务阶段，状态筛选保留 API 原值。旧版新增寒武纪目标和环境不可用筛选，用仍待适配的华为通用占位模板验证原字典合同。U3 只读预检拒绝超出工具支持的 PG Schema 版本、迁移校验和不符及缺失负样本池表。后端 114 通过，1 项 Windows 多进程夹具留 CI。旧版 Node 24 通过，Vue Chrome 三个相关场景及旧版真实目录 CRUD 通过，两套前端构建通过。证据在 artifacts/test-runs/codex-conversion-closure。真实 SDK、板端及 PostgreSQL 切换保持待验。
+
 - **42.24.615 · 部署资源读取拆分与旧凭据写入边界**。内置 Ultralytics/Paddle 摘要、已知快照、后台刷新策略和缓存元数据迁入 `platform_core/deployment/resource_listing.py`。142 处 FastAPI 绑定比对一致。v39 资源列表、检测状态和转换预览、v41 插件列表直接读取资源快照，对旧凭据仅返回掩码，显式检测保留带写锁的迁移。隔离 HTTP 证明四种 GET 和预览均不改文件 bytes/mtime、不写 Secret、不请求远程服务，显式 POST 才迁移并使用原凭据发起检测。后端 131 项通过，Windows 多进程夹具交现有 CI，旧版前端 5 项通过。生产、真实 SDK、板端及 PostgreSQL 切换验收仍待独立验证。
 
 - **42.24.615 · 转换合同、详情交互与 U3 预检**。以 `8cd0468e4` 为基线。U3 预检纳入已登记且缺库的项目，项目扫描不完整时阻断回退准备报告。7 项定向验证使用小型 SQLite 和隔离 PG 就绪夹具，未运行真实库迁移。寒武纪 ONNX 预览、提交与 Worker 复用固定图合同，多类别输出、错误任务类型在入队前拒绝，合法单类预览及独立加载夹具保留。源合同解析迁入 `platform_core/deployment/conversion_contract.py`，原 53 个直接路由装饰器、93 处 Router 挂载和性能阶段等价。转换详情标签支持方向键与 Home/End，Tab 可进入面板，板端待验证用等待色，进度只展示一次百分比。转换合同与路由定向 47 通过，ONNX 准入复测 43 通过，训练/素材定向 11 通过，Chrome 3 通过，两套前端构建通过。验收证据在 `artifacts/test-runs/codex-platform-followup`。先以真实 PG 隔离环境验证重复迁移、增量对账与回退门，再单独评估 Picker 切换，SQLite 仍是唯一写入 Owner。真实 MagicMind 和板端验收仍待完成，发布冻结记录见下方。
