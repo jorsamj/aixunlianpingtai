@@ -13960,111 +13960,18 @@ _conversion_catalog_api_router = create_conversion_catalog_router(
 app.include_router(_conversion_catalog_api_router)
 
 
-from functools import lru_cache as _conversion_lru_cache
-
-
-@_conversion_lru_cache(maxsize=64)
-def _conversion_onnx_shape_preview(path, file_signature):
-    # Preview only: admission passes preview=False and always reopens the source.
-    import onnx
-    model=onnx.load(str(path),load_external_data=False)
-    initializers={value.name for value in model.graph.initializer}
-    return tuple(tuple(d.dim_value for d in item.type.tensor_type.shape.dim)
-        for item in model.graph.input if item.name not in initializers)
-
-
 @performance_stage("conversion.contract_resolution")
 def _conversion_contract_for_source(project_id, source, resource, params, target, *, preview=False):
-    from platform_core.compute_platform_catalog import (resolve_conversion_contract,
-        resolve_chip_capability, conversion_templates, conversion_chip_status_label)
-    catalog=_conversion_catalog_repository(DATA_DIR).conversion_catalog()
-    vendor_id=str(params.get("local_vendor_id") or "")
-    chip_id=str(params.get("local_chip_id") or "")
-    # Existing API clients may use SDK code only, but still require one enabled local identity.
-    if not vendor_id and not chip_id:
-        template_ids={t["id"] for t in conversion_templates() if t.get("adapter")==target}
-        vendors={v["id"] for v in catalog["vendors"] if v.get("enabled",True) and v.get("template_id") in template_ids}
-        candidates=[c for c in catalog["chips"] if c["vendor_id"] in vendors and c.get("enabled",True)
-                    and c["sdk_code"].lower()==str(params.get("chip") or params.get("soc_version") or "").lower()]
-        if len(candidates)==1: vendor_id,chip_id=candidates[0]["vendor_id"],candidates[0]["id"]
-    version=source.get("_resolved_version") or {}
-    if not version and source.get("algorithm_id") and source.get("version_id"):
-        # Legacy in-process callers can supply an unfrozen source projection.
-        # The real resolve endpoint uses _resolved_version from the indexed
-        # lookup above and does not enter this compatibility path.
-        algorithm=next((a for a in list_algorithms_internal(project_id)
-                        if str(a.get("id"))==str(source["algorithm_id"])),{})
-        version=next((v for v in algorithm.get("versions",[])
-                      if str(v.get("id"))==str(source["version_id"])),{})
-    onnx_shapes=None
-    shape_from_onnx=False
-    path=Path(str(source.get("path") or ""))
-    if path.suffix.lower()==".onnx" and path.is_file():
-        try:
-            import onnx
-            if preview:
-                stat=path.stat()
-                onnx_shapes=[list(shape) for shape in _conversion_onnx_shape_preview(str(path.resolve()),
-                    (stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns,stat.st_ino))]
-            else:
-                model=onnx.load(str(path),load_external_data=False)
-                onnx_shapes=[[d.dim_value for d in item.type.tensor_type.shape.dim] for item in model.graph.input
-                             if item.name not in {i.name for i in model.graph.initializer}]
-            if not any(k in params for k in ("input_height","input_width","input_size")) and len(onnx_shapes)==1 and len(onnx_shapes[0])==4:
-                params={**params,"input_height":onnx_shapes[0][2],"input_width":onnx_shapes[0][3]}
-                shape_from_onnx=True
-        except Exception as error:
-            return {"ready":False,"status":"not_convertible","errors":["无法核验ONNX输入合同："+str(error)],"params":{},"allowed_precisions":[],"chip_options":[]}
-    training_job=_version_deploy_training_job(project_id,version)
-    if str(target or "").strip().lower() == "onnx" and not vendor_id and not chip_id:
-        # ONNX is a direct export target, not a vendor/chip adapter. It must not
-        # be blocked by an unconfigured local silicon dictionary.
-        from platform_core.conversion import derive_version_conversion_defaults, validate_target
-        defaults = derive_version_conversion_defaults(version, training_job)
-        values = dict(params or {})
-        if not any(key in values for key in ("input_height", "input_width", "input_size")):
-            values.update(input_height=defaults["input_height"], input_width=defaults["input_width"])
-        values.setdefault("precision", str(defaults.get("training_precision") or "fp16"))
-        values = validate_target("onnx", values, require_calibration=False)
-        return {
-            "ready": True,
-            "status": "convertible",
-            "errors": [],
-            "params": values,
-            "parameter_sources": {
-                "precision": "用户自定义" if params.get("precision") else "训练成果继承",
-                "input_shape": "用户自定义" if any(k in params for k in ("input_size", "input_width", "input_height")) else defaults["input_size_source"],
-            },
-            "vendor_id": "",
-            "chip_id": "",
-            "template": {"id": "onnx", "adapter": "onnx", "version": 1, "implemented": True},
-            "allowed_precisions": ["fp16", "fp32"],
-            "chip_options": [],
-            "constraint_id": "",
-        }
-    result=resolve_conversion_contract(catalog,vendor_id=vendor_id,chip_id=chip_id,resource=resource,version=version,params=params,training_job=training_job)
-    result["chip_options"]=[]
-    for entry in catalog["chips"]:
-        if entry["vendor_id"]!=vendor_id:
-            continue
-        capability=resolve_chip_capability(catalog,vendor_id=vendor_id,chip_id=entry["id"],resource=resource)
-        result["chip_options"].append({"id":entry["id"],"name":entry["name"],"enabled":entry.get("enabled",True),
-            "status":capability["status"],"status_label":conversion_chip_status_label(capability["status"]),
-            "reason":"；".join(capability["errors"])})
-    if result["ready"] and result["template"].get("adapter")!=target:
-        result.update(ready=False,status="not_convertible",errors=["厂商模板与请求target不一致"])
-    if result["ready"]:
-        from platform_core.model_metadata import model_metadata
-        result["source_metadata"]=model_metadata(DATA_DIR,version)
-        if onnx_shapes is not None:
-            from platform_core.conversion import conversion_input_shape
-            height,width=conversion_input_shape(result["params"])
-            result["source_input_shapes"]=onnx_shapes
-            if onnx_shapes!=[[int(result["params"].get("batch") or 1),3,height,width]]:
-                result.update(ready=False,status="not_convertible",errors=["现有ONNX真实输入Shape与所选参数不一致，需重新导出"])
-            elif shape_from_onnx:
-                result["parameter_sources"]["input_shape"]="真实ONNX输入Shape"
-    return result
+    from platform_core.deployment.conversion_contract import resolve_source_contract
+
+    return resolve_source_contract(
+        source, resource, params, target,
+        catalog=_conversion_catalog_repository(DATA_DIR).conversion_catalog(),
+        data_dir=DATA_DIR,
+        load_algorithms=lambda: list_algorithms_internal(project_id),
+        load_training_job=lambda version: _version_deploy_training_job(project_id, version),
+        preview=preview,
+    )
 
 
 app.include_router(create_conversion_management_router_3(_conversion_management_service))
