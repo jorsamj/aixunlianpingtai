@@ -16,6 +16,55 @@ async function serve(page:Page,items:any[]){
 }
 const resource=(id:string,name:string,extra:Record<string,unknown>)=>({id,name,kind:'rockchip',mode:'local',status:'ready',targets:['rockchip'],remark:'',...extra});
 
+test('conversion resource card delegates confirmed deletion for the selected resource only',async({page})=>{
+ const items=[resource('saved-sdk','已登记资源',{}),resource('builtin-sdk','内置资源',{builtin:true})];
+ const deleted:string[]=[];
+ await serve(page,items);
+ await page.route('**/api/v39/deploy/resources/*',route=>{
+  if(route.request().method()!=='DELETE')return route.fallback();
+  const id=new URL(route.request().url()).pathname.split('/').at(-1)!;
+  deleted.push(id);
+  const index=items.findIndex(item=>item.id===id);
+  if(index>=0)items.splice(index,1);
+  return route.fulfill({json:{ok:true}});
+ });
+ await page.goto('/app/#/projects/p/conversion-environment');
+ const saved=page.locator('.environment-resource').filter({has:page.getByRole('heading',{name:'已登记资源',exact:true})});
+ const builtin=page.locator('.environment-resource').filter({has:page.getByRole('heading',{name:'内置资源',exact:true})});
+ await expect(builtin).toBeVisible();
+ await expect(builtin.getByRole('button',{name:'编辑',exact:true})).toHaveCount(0);
+ await expect(builtin.getByRole('button',{name:'删除',exact:true})).toHaveCount(0);
+ const remove=saved.getByRole('button',{name:'删除',exact:true});
+ const confirmation=page.getByRole('dialog',{name:'删除转换资源'});
+ await remove.click();
+ await expect(confirmation).toContainText('已登记资源');
+ await confirmation.getByRole('button',{name:'取消',exact:true}).click();
+ await expect(confirmation).toBeHidden();
+ expect(deleted).toEqual([]);
+ await remove.click();
+ await confirmation.getByRole('button',{name:'删除',exact:true}).click();
+ await expect(saved).toHaveCount(0);
+ await expect(builtin).toBeVisible();
+ expect(deleted).toEqual(['saved-sdk']);
+});
+
+test('conversion status summary keeps labels readable on a narrow screen',async({page},info)=>{
+ await page.setViewportSize({width:390,height:844});
+ await serve(page,[resource('saved-sdk','已登记资源',{detection:{state:'failed'}})]);
+ await page.goto('/app/#/projects/p/conversion-environment');
+ const summary=page.getByLabel('转换资源概览');
+ await expect(summary.locator('dt')).toHaveCount(9);
+ const metrics=await summary.getByText('检测请求失败',{exact:true}).evaluate(label=>{
+  const text=document.createRange();
+  text.selectNodeContents(label);
+  return {width:label.getBoundingClientRect().width,lines:text.getClientRects().length};
+ });
+ expect(metrics.width).toBeGreaterThanOrEqual(72);
+ expect(metrics.lines).toBeLessThanOrEqual(1);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+ await page.screenshot({path:info.outputPath('conversion-environment-summary-390x844.png'),animations:'disabled'});
+});
+
 test('conversion detection start and result-read keep independent loading, identity and no duplicate start',async({page})=>{
  const item=resource('start-one','独立加载资源',{detection:{state:'not_checked'}});
  let starts=0,reads=0,releaseStart:()=>void=()=>{},releaseRead:()=>void=()=>{};

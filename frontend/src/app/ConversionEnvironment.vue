@@ -10,6 +10,7 @@ import {useReadScope} from '../composables/useReadScope';
 import type {CatalogOperation,PendingSlot,PreviewContext} from '../types/catalog';
 import type {DeployResource} from '../types/conversion-job';
 import ConversionResourceEditor from '../components/ConversionResourceEditor.vue';
+import ConversionEnvironmentResourceCard from './ConversionEnvironmentResourceCard.vue';
 import CatalogPreview from '../views/CatalogPreview.vue';
 import {request} from './http';
 import {ElMessageBox} from 'element-plus';
@@ -73,20 +74,8 @@ const actionError=ref('');
 const kinds:Record<string,string>={sophon:'算能 TPU-MLIR',ascend:'华为 CANN / ATC',rockchip:'瑞芯微 RKNN-Toolkit2',cambricon:'寒武纪 MagicMind',
   tensorrt:'NVIDIA TensorRT',ultralytics:'Ultralytics 导出',paddle:'PaddleDetection 导出'};
 const modes:Record<string,string>={local:'本机',remote:'远程转换服务器',agent:'服务节点 Agent'};
-type AgentNodeEvidence={supported_precisions?:string[];chip_capabilities?:Record<string,{precisions?:string[]}|string[]>};
-function agentNodePrecisionText(node:AgentNodeEvidence){
- if(node.chip_capabilities&&Object.keys(node.chip_capabilities).length){
-  return Object.entries(node.chip_capabilities).map(([chip,entry])=>{
-   const values=Array.isArray(entry)?entry:entry?.precisions||[];
-   return `${chip}(${values.join('/')||'未上报'})`;
-  }).join('；');
- }
- return (node.supported_precisions||[]).join(' / ');
-}
 const detectionLabels:Record<string,string>={not_checked:'待检测',checking:'检测中',available:'工具检测通过',
   unavailable:'工具不可用',expired:'检测已过期',failed:'检测请求失败',unknown:'待核验'};
-const reasons:Record<string,string>={resource_configuration_changed:'资源配置已变更',local_environment_changed:'本机环境已变更',
-  interrupted_detection:'上次检测已中断',review_due:'检测证据已过期'};
 function detectionCategory(row:DeployResource){
   const state=row.detection?.state;
   if(state==='available')return row.status==='ready'?'available':'unknown';
@@ -94,88 +83,6 @@ function detectionCategory(row:DeployResource){
   return 'unknown';
 }
 const detectionLabel=(row:DeployResource)=>detectionLabels[detectionCategory(row)]||'待核验';
-type CapabilityCombo={chip:string;precisions:string[]};
-type CapabilityAssessment={qualified:boolean;headline:string;combos:CapabilityCombo[];gap:string;next:string};
-function lowerPrecisions(value:unknown){
-  return (Array.isArray(value)?value:[]).map(item=>String(item||'').toLowerCase()).filter(Boolean);
-}
-function chipMatrix(row:DeployResource){
-  const raw=row.chip_capabilities??row.precision_capabilities;
-  return raw&&typeof raw==='object'&&!Array.isArray(raw)?raw:null;
-}
-function matrixPrecisions(matrix:Record<string,unknown>,chip:string,allowed:string[]){
-  const key=Object.keys(matrix).find(name=>name.toLowerCase()===chip.toLowerCase());
-  if(!key)return [];
-  const entry=matrix[key] as {precisions?:unknown}|unknown[];
-  const raw=Array.isArray(entry)?entry:(entry&&typeof entry==='object'?entry.precisions:[]);
-  return [...new Set(lowerPrecisions(raw).filter(value=>allowed.includes(value)))].sort();
-}
-function observedVersion(value:unknown){
-  return typeof value==='string'&&!!value.trim();
-}
-
-function capabilityAssessment(row:DeployResource):CapabilityAssessment{
-  const category=detectionCategory(row);
-  if(category!=='available'){
-    const label=detectionLabel(row);
-    if(category==='checking')return {qualified:false,headline:'尚未形成转换组合',combos:[],gap:'',next:'完成后读取检测结果。'};
-    if(category==='not_checked')return {qualified:false,headline:'尚未形成转换组合',combos:[],gap:'尚未完成当前工具环境检测。',next:'点击“检测”获取当前工具证据。'};
-    if(category==='expired')return {qualified:false,headline:label+'，尚未形成转换组合',combos:[],gap:row.detection?.reason?reasons[row.detection.reason]||row.detection.reason:'检测证据已过期，需重新验证。',next:'重新检测当前环境。'};
-    if(category==='unavailable'||category==='failed'){
-      return {qualified:false,headline:'当前未证实可转换组合',combos:[],gap:row.detection?.error||row.message||'检测请求未通过。',next:'修复原始错误后重新检测。'};
-    }
-    return {qualified:false,headline:'当前未证实可转换组合（待核验）',combos:[],gap:row.detection?.reason?reasons[row.detection.reason]||row.detection.reason:'资源状态与检测证据冲突，待核验。',next:'核对资源配置状态后重新检测。'};
-  }
-  const kind=String(row.kind||'').toLowerCase();
-  if(!['rockchip','ascend','sophon','cambricon'].includes(kind)){
-    return {qualified:true,headline:'工具检测通过；转换资格以服务端合同为准',combos:[],gap:'',next:''};
-  }
-  if(kind==='rockchip'&&row.mode==='agent'){
-    const nodes=(row.agent_nodes||[]).filter(node=>observedVersion(node.sdk_version));
-    const confirmed=nodes.some(node=>{
-      const chips=node.supported_chips||[];
-      const policy=['fp16','int8'];
-      const matrix=node.chip_capabilities;
-      return matrix
-        ? chips.some(chip=>matrixPrecisions(matrix,chip,policy).length>0)
-        : chips.length===1&&lowerPrecisions(node.supported_precisions).some(precision=>policy.includes(precision));
-    });
-    if(confirmed)return {qualified:true,headline:'工具检测通过，已确认节点转换能力',combos:[],gap:'',next:'具体芯片、精度与 SDK 版本见各节点证据。'};
-    const gap=nodes.length?'未确认节点芯片与精度组合':'缺少节点 SDK 版本';
-    return {qualified:false,headline:'工具检测通过，芯片精度待核验',combos:[],gap,next:'核对节点 SDK 与精度上报后重新检测。'};
-  }
-  const remote=row.remote_health||{},remoteTools=remote.tools||{};
-  const rawChips=kind==='ascend'?[...(row.detected_soc_versions||[]),...(remoteTools.soc_versions||[]),...(remote.soc_versions||[])]:(row.supported_chips||[]);
-  const chips=[...new Set(rawChips.map(value=>String(value||'')).filter(Boolean))];
-  const declared=lowerPrecisions(row.supported_precisions);
-  const policy=kind==='rockchip'?['fp16','int8']:kind==='ascend'?['fp16','fp32']:declared;
-  const thresholds=declared.filter(value=>policy.includes(value));
-  const matrix=chipMatrix(row);
-  const rawCombos:CapabilityCombo[]=[];
-  if(kind==='ascend'){
-    const values=thresholds.length?thresholds:['fp16','fp32'];
-    for(const chip of chips)rawCombos.push({chip,precisions:values});
-  }else if(matrix){
-    for(const chip of chips)rawCombos.push({chip,precisions:matrixPrecisions(matrix as Record<string,unknown>,chip,thresholds)});
-  }else if(kind==='rockchip'&&chips.length===1&&thresholds.length){
-    rawCombos.push({chip:chips[0],precisions:thresholds});
-  }
-  const hasVersion=kind==='ascend'||observedVersion(row.version);
-  const combinations=rawCombos.filter(item=>item.precisions.length);
-  const combos=hasVersion?combinations:[];
-  const gapParts:string[]=[];
-  if(!chips.length)gapParts.push('未上报支持芯片');
-  if(!hasVersion)gapParts.push('缺少 SDK 版本');
-  if(kind==='rockchip'&&!matrix&&chips.length>1)gapParts.push('多个芯片仅上报工具级精度，缺少逐芯片精度证据');
-  if(matrix&&chips.length&&!combinations.length)gapParts.push('逐芯片精度证据为空');
-  const emptyChips=rawCombos.filter(item=>!item.precisions.length).map(item=>item.chip);
-  if(combos.length&&emptyChips.length)gapParts.push(`${emptyChips.join('、')} 未确认精度`);
-  if(!combos.length&&!gapParts.length)gapParts.push('尚未形成可确认的芯片与精度组合');
-  if(combos.length){
-    return {qualified:true,headline:'工具检测通过，可确认以下转换组合',combos,gap:gapParts.join('；'),next:gapParts.length?'其余芯片请补齐逐芯片精度证据后重新检测。':''};
-  }
-  return {qualified:false,headline:'工具检测通过，芯片精度待核验',combos:[],gap:gapParts.join('；'),next:'核对 SDK 与逐芯片精度上报后重新检测。'};
-}
 const checkBusy=computed(()=>!!startingId.value||!!readingId.value||localChecking.value);
 const locked=computed(()=>reads.busy.resources||saving.value||checkBusy.value);
 const failureText=(error:unknown)=>error instanceof Error?error.message:'请求失败';
@@ -538,53 +445,14 @@ watch(()=>props.projectId,()=>{
     <el-empty v-else-if="!resources.length&&!reads.errors.resources" description="暂无转换资源"/>
     <el-empty v-else-if="!visibleResources.length" description="当前筛选没有匹配的转换资源"/>
     <div v-else class="environment-grid">
-     <article v-for="row in visibleResources" :key="row.id" class="environment-resource">
-      <header><div><h2>{{ row.name||row.id }}</h2><p>{{ kinds[row.kind||'']||row.kind||'未知资源类型' }} · {{ modes[row.mode||'']||row.mode||'运行位置未记录' }}</p></div>
-       <el-tag :type="capabilityAssessment(row).qualified?'success':row.detection?.state==='failed'?'danger':'info'" effect="plain">{{ detectionLabel(row) }}</el-tag></header>
-      <section class="environment-capability" :data-capability="capabilityAssessment(row).qualified?'confirmed':detectionCategory(row)==='available'?'evidence_incomplete':'unconfirmed'" aria-label="转换组合证据">
-       <p class="environment-capability-headline">{{ capabilityAssessment(row).headline }}</p>
-       <ul v-if="capabilityAssessment(row).combos.length" class="environment-combos" aria-label="服务端确认的转换组合">
-        <li v-for="combo in capabilityAssessment(row).combos" :key="combo.chip"><code>{{ combo.chip }}</code><span>{{ combo.precisions.map(p=>p.toUpperCase()).join(' / ') }}</span></li>
-       </ul>
-       <p v-if="row.kind==='cambricon'&&capabilityAssessment(row).qualified" class="environment-capability-next">离线编译环境已核验，MLU370-S4 实机待验证。</p>
-       <p v-if="capabilityAssessment(row).gap" class="environment-capability-gap">缺证据原因：{{ capabilityAssessment(row).gap }}</p>
-       <p v-if="capabilityAssessment(row).next" class="environment-capability-next">下一步：{{ capabilityAssessment(row).next }}</p>
-      </section>
-      <footer class="environment-actions">
-       <el-button :loading="startingId===row.id" :aria-busy="startingId===row.id" :disabled="locked||!!reads.errors.resources||row.detection?.state==='checking'" :title="'触发 '+(row.name||row.id)+' 的工具检测'" @click="check(row,false)">检测</el-button>
-       <el-button :loading="readingId===row.id" :aria-busy="readingId===row.id" :disabled="locked" :title="'只读 '+(row.name||row.id)+' 的检测回执'" @click="check(row,true)">读取检测结果</el-button>
-       <el-button v-if="!row.builtin" :disabled="locked||!!reads.errors.resources" @click="startEditing(row)">编辑</el-button>
-       <el-button v-if="!row.builtin" type="danger" plain :disabled="locked||!!reads.errors.resources" @click="removeResource(row)">删除</el-button>
-      </footer>
-      <p v-if="checkErrorFor(row)" class="environment-check-error" role="status">{{ checkErrorFor(row) }}</p>
-      <details class="environment-resource-details">
-       <summary>环境与工具链 · 检测证据</summary>
-       <h3>环境与工具链</h3>
-       <dl>
-        <dt>资源配置</dt><dd>{{ row.builtin?'内置':'已登记' }}</dd>
-        <dt>SDK 安装证据</dt><dd>{{ row.version?`已上报版本 ${row.version}`:'未上报版本' }}</dd>
-        <dt>工具上报目标</dt><dd>{{ row.targets?.join(' / ')||'未上报' }}</dd>
-        <dt>工具上报芯片</dt><dd>{{ row.supported_chips?.join(' / ')||'未上报' }}</dd>
-        <dt>{{ row.mode==='agent'?'节点汇总精度（不代表逐节点组合）':'工具上报精度' }}</dt><dd>{{ row.supported_precisions?.join(' / ')||'未上报' }}</dd>
-        <template v-if="row.agent_nodes?.length"><dt>服务节点 Agent</dt><dd class="agent-node-evidence">
-         <span v-for="node in row.agent_nodes" :key="node.node_id||node.display_name" class="agent-node-row">
-          <strong>{{ node.display_name||node.node_id||'未命名节点' }}</strong>
-          <small>SDK 版本：{{ node.sdk_version||'未上报' }} · 支持芯片：{{ (node.supported_chips||[]).join(' / ')||'未上报' }}<template v-if="agentNodePrecisionText(node)"> · 支持精度：{{ agentNodePrecisionText(node) }}</template></small>
-         </span>
-         <small>以上按节点展示各自上报能力；由平台调度候选节点，不锁定单机。</small>
-        </dd></template>
-       </dl>
-       <h3>检测证据</h3>
-       <dl>
-        <dt>工具检测</dt><dd>{{ detectionLabel(row) }}</dd>
-        <dt>最近检测</dt><dd>{{ row.detection?.checked_at||row.last_checked_at||'未记录' }}</dd>
-       </dl>
-       <p v-if="row.detection?.reason">{{ reasons[row.detection.reason]||row.detection.reason }}</p>
-       <p v-if="row.message">{{ row.message }}</p>
-       <p v-if="row.detection?.error" role="status">{{ row.detection.error }}</p>
-       <p v-if="row.solution">{{ row.solution }}</p>
-      </details>
-     </article>
+     <ConversionEnvironmentResourceCard
+      v-for="row in visibleResources" :key="row.id" :row="row"
+      :kind-label="kinds[row.kind||'']||row.kind||'未知资源类型'"
+      :mode-label="modes[row.mode||'']||row.mode||'运行位置未记录'"
+      :category="detectionCategory(row)" :detection-label="detectionLabel(row)"
+      :locked="locked" :resource-list-failed="!!reads.errors.resources"
+      :starting="startingId===row.id" :reading="readingId===row.id" :check-error="checkErrorFor(row)"
+      @detect="check(row,false)" @read="check(row,true)" @edit="startEditing(row)" @remove="removeResource(row)"/>
     </div>
     <details class="environment-help"><summary>远程工具链接入说明</summary>
      <p>瑞芯微 RKNN-Toolkit2、算能 TPU-MLIR、华为 CANN / ATC 按厂商工具链执行。Windows 主机可执行 ONNX 导出。RKNN 可使用 Linux/WSL2、远程转换服务器或已安装相应工具的服务节点 Agent。</p>
@@ -602,17 +470,11 @@ watch(()=>props.projectId,()=>{
 
 <style scoped>
 .environment-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:16px;margin:8px 0}
-.environment-resource{min-width:0;padding:14px 16px;border:1px solid var(--el-border-color);border-radius:8px;overflow-wrap:anywhere}
-.environment-resource header{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
-.environment-resource h2{font-size:1rem;margin:0}.environment-resource p{margin:8px 0}
-.environment-resource dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 12px;margin:12px 0}
-.environment-resource dd{margin:0}.environment-resource dt,.environment-note{color:var(--el-text-color-secondary)}
-.environment-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px}.environment-actions :deep(.el-button + .el-button){margin-left:0}
+.environment-note{color:var(--el-text-color-secondary)}
 .environment-help{margin:16px 0}.environment-help summary{cursor:pointer}
-.environment-summary{display:grid;grid-template-columns:repeat(9,minmax(0,1fr));gap:6px;margin:6px 0}
+.environment-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,92px),1fr));gap:6px;margin:6px 0}
 .environment-summary>div{min-width:0;padding:6px 8px}
 .environment-stale{margin:0 0 10px;color:var(--ui-danger);font-size:12px;line-height:1.6}
-.environment-check-error{margin:8px 0 0;color:var(--el-color-danger);font-size:12px;line-height:1.6;overflow-wrap:anywhere}
 .environment-discovery{display:grid;gap:4px;padding:6px;border:1px solid var(--el-border-color-lighter);border-radius:8px;background:var(--el-fill-color-lighter)}
 .environment-discovery > .environment-note{display:flex;flex-wrap:wrap;column-gap:8px;margin:0}
 .environment-discovery > .environment-note strong{color:var(--el-text-color-primary)}
@@ -622,25 +484,11 @@ watch(()=>props.projectId,()=>{
 .environment-summary dt{font-size:12px;color:var(--el-text-color-secondary)}
 .environment-summary dd{margin:2px 0 0;font-size:20px;font-weight:650;line-height:1.2;font-variant-numeric:tabular-nums}
 .environment-summary dd.warn{color:var(--el-color-warning)}
-.environment-capability{margin:8px 0;padding:8px 10px;border:1px solid var(--el-border-color-lighter);border-radius:6px;background:var(--el-fill-color-light)}
-.environment-capability p{margin:0 0 4px;line-height:1.5;overflow-wrap:anywhere}
-.environment-capability p:last-child{margin-bottom:0}
-.environment-capability-headline{font-weight:600}
-.environment-capability-gap,.environment-capability-next{font-size:12px;color:var(--el-text-color-secondary)}
-.environment-capability-next{color:var(--el-text-color-regular)}
-.environment-combos{display:flex;flex-wrap:wrap;gap:6px;list-style:none;margin:4px 0 6px;padding:0}
-.environment-combos li{display:flex;align-items:center;gap:6px;padding:1px 7px;border:1px solid var(--el-border-color);border-radius:4px;background:var(--el-bg-color);line-height:1.6}
-.environment-combos code{font-weight:600}
-.environment-resource-details{margin:10px 0 0;padding-top:8px;border-top:1px solid var(--el-border-color-lighter)}
-.environment-resource-details>summary{cursor:pointer;color:var(--el-text-color-secondary);font-size:12px;line-height:1.6}
-.environment-resource-details>summary:focus-visible{outline:2px solid var(--el-color-primary);outline-offset:2px}
 .environment-filters{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:0 0 4px;font-size:12px;color:var(--el-text-color-secondary)}
 .environment-filters .el-select{width:180px}
-.environment-resource h3{margin:12px 0 4px;font-size:13px;color:var(--el-text-color-secondary);font-weight:600}
-.agent-node-evidence{display:grid;gap:4px}.agent-node-row{display:grid;gap:2px}.agent-node-row small{color:var(--el-text-color-secondary);font-weight:400}
 </style>
 
 <style scoped>
-.environment-note{font-size:13px;line-height:1.6;overflow-wrap:anywhere}.environment-resource{background:var(--workspace-surface,var(--el-bg-color))}.environment-resource dl{line-height:1.5}.environment-resource dd{overflow-wrap:anywhere}.environment-help{padding:12px;border:1px solid var(--el-border-color-light);border-radius:8px;background:var(--el-fill-color-light)}.environment-help summary:focus-visible{outline:2px solid var(--el-color-primary);outline-offset:3px}.environment-filters{padding:6px 8px;border:1px solid var(--el-border-color-light);border-radius:8px;background:var(--el-fill-color-light)}
-@media(max-width:600px){.environment-grid{gap:10px}.environment-resource{padding:12px}.environment-filters .el-select{width:100%}}
+.environment-note{font-size:13px;line-height:1.6;overflow-wrap:anywhere}.environment-help{padding:12px;border:1px solid var(--el-border-color-light);border-radius:8px;background:var(--el-fill-color-light)}.environment-help summary:focus-visible{outline:2px solid var(--el-color-primary);outline-offset:3px}.environment-filters{padding:6px 8px;border:1px solid var(--el-border-color-light);border-radius:8px;background:var(--el-fill-color-light)}
+@media(max-width:600px){.environment-grid{gap:10px}.environment-filters .el-select{width:100%}}
 </style>
