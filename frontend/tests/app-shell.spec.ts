@@ -1540,7 +1540,7 @@ test('conversion environment marks retained resources stale after failed refresh
  await expect(environment.locator('.environment-actions').getByRole('button',{name:'新增部署资源',exact:true})).toBeVisible();
  await expect(environment.locator('.environment-stale')).toHaveCount(0);
  fail=true;
- await environment.getByRole('button',{name:'刷新状态',exact:true}).click();
+ await environment.getByRole('button',{name:'刷新资源列表',exact:true}).click();
  const stale=environment.locator('.environment-stale');
  await expect(stale).toContainText('当前显示上次成功读取的转换资源快照');
  await expect(stale).toContainText('本次刷新失败，资源状态可能不是最新');
@@ -1548,7 +1548,7 @@ test('conversion environment marks retained resources stale after failed refresh
  await expect(add).toBeDisabled();
  fail=false;
  current={...current,name:'恢复后的转换资源',version:'toolkit-2'};
- await environment.getByRole('button',{name:'刷新状态',exact:true}).click();
+ await environment.getByRole('button',{name:'刷新资源列表',exact:true}).click();
  await expect(environment.locator('.environment-resource').filter({hasText:'恢复后的转换资源'})).toBeVisible();
  await expect(previous).toHaveCount(0);
  await expect(stale).toHaveCount(0);

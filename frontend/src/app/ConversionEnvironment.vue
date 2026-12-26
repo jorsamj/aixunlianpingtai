@@ -403,7 +403,7 @@ function discoveryCandidateActive(item:ConversionDiscoveryResult['items'][number
 function chooseDiscoveredResource(item:ConversionDiscoveryResult['items'][number]){
  if(!discoveryCandidateActive(item)||!item.resource_id){actionError.value='该候选读取已失效或不在当前查询范围内，请重新读取环境信息后再选择。';return;}
  const row=resources.value.find(candidate=>candidate.id===item.resource_id);
- if(!row){actionError.value='该候选不在当前已登记的资源配置快照中，请刷新状态后重新读取，未发起保存。';return}
+ if(!row){actionError.value='该候选不在当前已登记的资源配置快照中，请先刷新资源列表，再重新读取环境信息。未发起保存。';return}
  startEditing(row,item.candidate_id);
 }
 function startNewFromDiscoveryCandidate(item:ConversionDiscoveryResult['items'][number]){
@@ -449,7 +449,7 @@ watch(()=>props.projectId,()=>{
     <el-alert v-if="checkErrors['local-batch']" :title="checkErrors['local-batch']" type="error" :closable="false"/>
     <el-alert v-if="notice" :title="notice" type="info" :closable="false"/>
     <div class="environment-discovery" aria-label="转换环境只读发现">
-     <p class="environment-note"><strong>环境发现</strong><span>按条件查看候选及已有证据。此操作只读。</span></p>
+     <p class="environment-note"><strong>环境发现</strong><span>按条件查看候选及已有证据，不登记资源、不触发 SDK 检测、不保存密钥。</span></p>
      <div class="environment-discovery-query">
       <el-select v-model="discoveryMode" aria-label="按运行位置发现" placeholder="全部运行位置" clearable>
        <el-option label="全部运行位置" value=""/><el-option label="本机" value="local"/><el-option label="远程转换服务器" value="remote"/><el-option label="服务节点 Agent" value="agent"/>

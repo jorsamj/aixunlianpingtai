@@ -220,7 +220,7 @@ test('conversion environment first resource evidence and detect action fit the f
  await expect(page.getByRole('button',{name:'检测本机工具',exact:true})).toHaveAttribute('title','针对本机触发工具检测');
  const discovery=page.getByLabel('转换环境只读发现');
  await expect(discovery.getByText('环境发现',{exact:true})).toBeVisible();
- await expect(discovery.getByText('按条件查看候选及已有证据。此操作只读。')).toBeVisible();
+ await expect(discovery.getByText('按条件查看候选及已有证据，不登记资源、不触发 SDK 检测、不保存密钥。')).toBeVisible();
  await expect(first.getByRole('button',{name:'读取检测结果',exact:true})).toHaveAttribute('title',/^只读 .+ 的检测回执$/);
  for(const [width,height] of [[1440,900],[1280,720]]){
   await page.setViewportSize({width,height});
