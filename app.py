@@ -13744,8 +13744,11 @@ def _finish_background_conversion_detection(resource_id: str, run_id: str, error
         resource_configuration_key, environment_fingerprint,
     )
     with _DEPLOY_RESOURCES_WRITE_LOCK:
-        items = _load_saved_deploy_resources()
-        current = next((row for row in items if row.get('id') == resource_id), None)
+        # Stale completions must not start a legacy credential migration.
+        items = read_json(DEPLOY_RESOURCES_FILE, [])
+        if not isinstance(items, list):
+            return
+        current = next((row for row in items if isinstance(row, dict) and row.get('id') == resource_id), None)
         if current is None:
             return
         running = current.get('detection_run') or {}
@@ -13767,7 +13770,7 @@ def _finish_background_conversion_detection(resource_id: str, run_id: str, error
 def _run_background_conversion_detection(resource_id: str, run_id: str):
     error = None
     try:
-        v39_detect_deploy_resource(resource_id)
+        _conversion_management_service().v39_detect_deploy_resource(resource_id, expected_run_id=run_id)
     except Exception as exc:
         error = exc
     finally:
