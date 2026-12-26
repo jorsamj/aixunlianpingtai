@@ -42,7 +42,32 @@ def test_preflight_rejects_missing_retirement_ledger(tmp_path):
     assert result["projects"]["p1"]["reason"] == "MATERIAL_TABLES_MISSING"
 
 
-def test_preflight_refuses_an_unbounded_project_scan(tmp_path):
+def test_preflight_reports_registered_project_with_missing_material_database(tmp_path, monkeypatch):
+    from platform_core import u3_deployment_preflight as checker
+
+    projects = tmp_path / "projects"
+    healthy = projects / "p1"
+    MaterialRepository(healthy)
+    AnnotationRepository(healthy)
+    incomplete = projects / "p2"
+    incomplete.mkdir()
+    (incomplete / "meta.json").write_text('{"id":"p2"}', encoding="utf-8")
+    (projects / "unrelated").mkdir()
+    monkeypatch.setattr(checker, "_pg_state", lambda _: {
+        "status": "AVAILABLE", "supports_u3": True, "projection_tables": True,
+    })
+    result = preflight(tmp_path, "")
+    assert result["status"] == "BLOCKED"
+    assert result["blockers"] == ["OWNER_UNREADABLE:p2"]
+    assert set(result["projects"]) == {"p1", "p2"}
+    assert result["projects"]["p2"]["reason"] == "SQLITE_OWNER_MISSING"
+    assert rollback_readiness(tmp_path, "")["ready"] is False
+    assert not (incomplete / "materials.sqlite3").exists()
+
+
+def test_preflight_and_rollback_refuse_an_incomplete_project_scan(tmp_path, monkeypatch):
+    from platform_core import u3_deployment_preflight as checker
+
     data_dir = tmp_path / "data"
     for project_id in ("p1", "p2"):
         project = data_dir / "projects" / project_id
@@ -52,6 +77,13 @@ def test_preflight_refuses_an_unbounded_project_scan(tmp_path):
     assert result["status"] == "BLOCKED"
     assert "PROJECT_SCAN_UNBOUNDED:2" in result["blockers"]
     assert result["writes_performed"] is False
+    monkeypatch.setattr(checker, "_pg_state", lambda _: {
+        "status": "AVAILABLE", "supports_u3": True, "projection_tables": True,
+    })
+    monkeypatch.setattr(checker, "preflight", lambda root, dsn: preflight(root, dsn, max_projects=1))
+    rollback = rollback_readiness(data_dir, "")
+    assert rollback["sqlite_owner_available"] is False
+    assert rollback["ready"] is False
 
 
 def test_preflight_rejects_unsupported_owner_schema(tmp_path):

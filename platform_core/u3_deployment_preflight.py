@@ -140,7 +140,9 @@ def preflight(
     projects_root = root / "projects"
     candidates = sorted(
         path for path in projects_root.iterdir()
-        if path.is_dir() and (path / "materials.sqlite3").is_file()
+        if path.is_dir() and any(
+            (path / name).is_file() for name in ("meta.json", "materials.sqlite3", "annotations.sqlite3")
+        )
     ) if projects_root.is_dir() else []
     blockers: list[str] = []
     if len(candidates) > int(max_projects):
@@ -185,7 +187,8 @@ def preflight(
 def rollback_readiness(data_dir: str | Path, dsn: str) -> dict[str, Any]:
     """Confirm the SQLite owner remains usable while PG stays a projection."""
     state = preflight(data_dir, dsn)
-    owners_ok = bool(state["projects"]) and all(
+    scan_incomplete = any(blocker.startswith("PROJECT_SCAN_UNBOUNDED:") for blocker in state["blockers"])
+    owners_ok = not scan_incomplete and bool(state["projects"]) and all(
         row.get("status") == "AVAILABLE" for row in state["projects"].values()
     )
     return {
