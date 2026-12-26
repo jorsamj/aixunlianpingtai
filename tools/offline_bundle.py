@@ -45,7 +45,19 @@ APP_PAYLOAD_ENTRIES = (
     "train_worker.py",
     "deployment_worker.py",
     "remote_train_server.py",
+    "remote_deploy_server.py",
+    "remote_material_server.py",
+    "node_agent.py",
     "paddle_worker.py",
+    "train_worker_safe.py",
+    "train_checkpoint_resume_worker.py",
+    "checkpoint_validation_worker.py",
+    "conversion_numeric_verification_worker.py",
+    "conversion_sophon_offline_runner.py",
+    "rknn_convert_runner.py",
+    "predict_ultralytics_runner.py",
+    "predict_paddle_runner.py",
+    "predict_rknn_lite_runner.py",
     "platform_core",
     "tools",
     "optional-dependencies",
@@ -56,7 +68,16 @@ APP_PAYLOAD_ENTRIES = (
     "AGENTS.md",
 )
 FRONTEND_PAYLOAD = Path("static") / "vue-app"
-FRONTEND_REQUIRED_FILES = ("index.html", "offline-assets.json")
+CATALOG_PAYLOAD = Path("static") / "vue-catalog"
+FRONTEND_REQUIRED_FILES = ("index.html", "manifest.json", "offline-assets.json")
+CATALOG_REQUIRED_FILES = ("catalog-preview.js", "catalog-preview.css", "manifest.json", "offline-assets.json")
+LEGACY_REQUIRED_FILES = ("index.html", "login.html", "app.js", "styles.css", "main.mjs")
+RUNTIME_REQUIRED_FILES = (
+    "app.py", "VERSION.txt", "requirements.txt",
+    *(f"static/{name}" for name in LEGACY_REQUIRED_FILES),
+    *(f"{FRONTEND_PAYLOAD.as_posix()}/{name}" for name in FRONTEND_REQUIRED_FILES),
+    *(f"{CATALOG_PAYLOAD.as_posix()}/{name}" for name in CATALOG_REQUIRED_FILES),
+)
 
 _SECRET_NAME_PATTERNS = (
     re.compile(r"(^|/)\.env($|\.)", re.IGNORECASE),
@@ -221,39 +242,55 @@ def _upgrade_identity(repo: Path, code_sha: str) -> dict:
     }
 
 
-def _frontend_identity(dist: Path) -> dict:
+def _frontend_identity(dist: Path, relative: Path, required_files: tuple[str, ...], code_sha: str) -> dict:
     """Digest of the exact frontend asset set shipped in the bundle."""
     if not dist.is_dir():
         raise OfflineBundleError(
             "OFFLINE_BUNDLE_FRONTEND_MISSING",
             f"frontend assets are not built at {dist}",
         )
-    missing = [name for name in FRONTEND_REQUIRED_FILES if not (dist / name).is_file()]
+    missing = [name for name in required_files if not (dist / name).is_file()]
     if missing:
         raise OfflineBundleError(
             "OFFLINE_BUNDLE_FRONTEND_INCOMPLETE",
             "frontend build is missing " + ", ".join(missing),
         )
+    try:
+        receipt = json.loads((dist / "offline-assets.json").read_text(encoding="utf-8"))
+        declared = receipt["assets"]
+        if not isinstance(declared, dict) or not declared:
+            raise ValueError("asset list is empty")
+    except (OSError, TypeError, KeyError, ValueError) as error:
+        raise OfflineBundleError("OFFLINE_BUNDLE_FRONTEND_RECEIPT_INVALID", str(dist)) from error
+    source_shas = [receipt[key] for key in ("sha", "checkout_sha") if receipt.get(key)]
+    if any(sha != code_sha for sha in source_shas):
+        raise OfflineBundleError("OFFLINE_BUNDLE_FRONTEND_SHA_MISMATCH", str(dist))
     digest = hashlib.sha256()
-    count = 0
+    actual = {}
     total = 0
     for path in _iter_payload_files(dist):
-        relative = _posix(path.relative_to(dist))
+        name = _posix(path.relative_to(dist))
+        _assert_safe_payload_name(name)
         size = path.stat().st_size
-        digest.update(relative.encode("utf-8"))
+        sha = _sha256_file(path)
+        digest.update(name.encode("utf-8"))
         digest.update(b"\0")
         digest.update(str(size).encode("ascii"))
         digest.update(b"\0")
-        digest.update(_sha256_file(path).encode("ascii"))
+        digest.update(sha.encode("ascii"))
         digest.update(b"\0")
-        count += 1
+        if name != "offline-assets.json":
+            actual[name] = {"bytes": size, "sha256": sha}
         total += size
+    if actual != declared:
+        raise OfflineBundleError("OFFLINE_BUNDLE_FRONTEND_ASSET_MISMATCH", str(dist))
     return {
-        "path": "frontend",
+        "path": (Path("app") / relative).as_posix(),
         "build_id": digest.hexdigest()[:32],
-        "files": count,
+        "files": len(actual) + 1,
         "bytes": total,
-        "required_files": list(FRONTEND_REQUIRED_FILES),
+        "required_files": list(required_files),
+        "source_sha": source_shas[0] if source_shas else None,
         "verified_against": "bundled asset bytes",
     }
 
@@ -268,6 +305,20 @@ def _copy_tree(source: Path, destination: Path) -> int:
         shutil.copy2(path, target)
         count += 1
     return count
+
+
+def _copy_legacy_static(source: Path, destination: Path) -> None:
+    for entry in sorted(source.iterdir()):
+        if entry.name in {FRONTEND_PAYLOAD.name, CATALOG_PAYLOAD.name}:
+            continue
+        _assert_safe_payload_name(entry.name)
+        if entry.is_symlink():
+            raise OfflineBundleError("OFFLINE_BUNDLE_SYMLINK", str(entry))
+        if entry.is_dir():
+            _copy_tree(entry, destination / entry.name)
+        elif entry.is_file():
+            destination.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(entry, destination / entry.name)
 
 
 def _write_manifest(bundle_dir: Path, files: dict[str, dict]) -> str:
@@ -300,6 +351,7 @@ def build_bundle(
     *,
     wheelhouse: Path,
     frontend_dist: Path,
+    catalog_dist: Path | None = None,
     code_sha: str | None = None,
     install_path: str = "/opt/changlian",
     service_name: str = "changlian",
@@ -310,6 +362,7 @@ def build_bundle(
     output_dir = Path(output_dir).resolve()
     wheelhouse = Path(wheelhouse).resolve()
     frontend_dist = Path(frontend_dist).resolve()
+    catalog_dist = Path(catalog_dist or repo / CATALOG_PAYLOAD).resolve()
 
     sha = resolve_code_sha(repo, code_sha)
     identity = _upgrade_identity(repo, sha)
@@ -339,6 +392,16 @@ def build_bundle(
             "OFFLINE_BUNDLE_OUTPUT_EXISTS",
             f"{output_dir} already exists; refusing to overwrite an artefact",
         )
+    frontend_identity = _frontend_identity(frontend_dist, FRONTEND_PAYLOAD, FRONTEND_REQUIRED_FILES, sha)
+    catalog_identity = _frontend_identity(catalog_dist, CATALOG_PAYLOAD, CATALOG_REQUIRED_FILES, sha)
+    if (repo / "static").is_symlink():
+        raise OfflineBundleError("OFFLINE_BUNDLE_SYMLINK", str(repo / "static"))
+    for name in LEGACY_REQUIRED_FILES:
+        if not (repo / "static" / name).is_file():
+            raise OfflineBundleError("OFFLINE_BUNDLE_RUNTIME_INCOMPLETE", f"static/{name}")
+    for name in ("app.py", "requirements.txt"):
+        if not (repo / name).is_file():
+            raise OfflineBundleError("OFFLINE_BUNDLE_RUNTIME_INCOMPLETE", name)
     output_dir.mkdir(parents=True)
 
     copied: list[str] = []
@@ -365,10 +428,10 @@ def build_bundle(
         if path.is_file() and path.suffix.lower() == ".whl":
             shutil.copy2(path, wheel_dir / path.name)
 
-    frontend_identity = _frontend_identity(frontend_dist)
-    frontend_target = output_dir / "frontend"
-    frontend_target.mkdir()
-    _copy_tree(frontend_dist, frontend_target)
+    _copy_legacy_static(repo / "static", app_dir / "static")
+    _copy_tree(frontend_dist, app_dir / FRONTEND_PAYLOAD)
+    _copy_tree(catalog_dist, app_dir / CATALOG_PAYLOAD)
+    copied.append("static/")
 
     deploy_dir = output_dir / "deploy"
     deploy_dir.mkdir()
@@ -379,7 +442,8 @@ def build_bundle(
         _env_template(service_name, install_path), encoding="utf-8"
     )
 
-    for script, name in ((_INSTALL_SCRIPT, "install_offline.sh"), (_HEALTHCHECK, "healthcheck.py")):
+    healthcheck = _HEALTHCHECK.replace("__RUNTIME_FILES__", repr(RUNTIME_REQUIRED_FILES))
+    for script, name in ((_INSTALL_SCRIPT, "install_offline.sh"), (healthcheck, "healthcheck.py")):
         target = output_dir / name
         target.write_text(script, encoding="utf-8")
         if name.endswith(".sh"):
@@ -405,6 +469,7 @@ def build_bundle(
         "build_id": identity["build_id"],
         "python_dependencies": identity["python_dependencies"],
         "frontend": frontend_identity,
+        "catalog_frontend": catalog_identity,
         "install_path": install_path,
         "service_name": service_name,
         "python_executable": python_executable,
@@ -511,10 +576,10 @@ def verify_bundle(bundle_dir: Path, *, require_complete_wheels: bool = True) -> 
         for missing_listing in sorted(set(declared) - listed):
             problem("OFFLINE_MANIFEST_UNLISTED_FILE", missing_listing)
 
-    frontend_dir = bundle_dir / "frontend"
-    for name in FRONTEND_REQUIRED_FILES:
-        if not (frontend_dir / name).is_file():
-            problem("OFFLINE_BUNDLE_FRONTEND_INCOMPLETE", f"frontend/{name}")
+    for name in RUNTIME_REQUIRED_FILES:
+        relative = f"app/{name}"
+        if relative not in declared or not (bundle_dir / relative).is_file():
+            problem("OFFLINE_BUNDLE_RUNTIME_INCOMPLETE", relative)
 
     if not (bundle_dir / "install_offline.sh").is_file():
         problem("OFFLINE_BUNDLE_INCOMPLETE", "install_offline.sh is missing")
@@ -570,7 +635,8 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory={install_path}
+WorkingDirectory={install_path}/app
+Environment=MC_DATA_DIR={install_path}/data
 EnvironmentFile=-{install_path}/.env
 ExecStart={install_path}/.venv/bin/python -m uvicorn app:app --host 0.0.0.0 --port 8000
 Restart=on-failure
@@ -617,7 +683,7 @@ Usage: install_offline.sh [--prefix DIR] [--data-dir DIR] [--service NAME] [--st
 
   --prefix DIR    install directory (default /opt/changlian)
   --data-dir DIR  platform data directory (default <prefix>/data)
-  --service NAME  systemd unit name to install (skip with --no-service)
+    --service NAME  systemd unit name to install (omit to skip systemd)
   --start         start the service after a successful health check
 USAGE
 }
@@ -659,6 +725,8 @@ fi
 command -v python3 >/dev/null 2>&1 || fail "OFFLINE_PYTHON_MISSING" "python3 not available"
 python3 -c 'import venv, sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)' \
     || fail "OFFLINE_PYTHON_UNSUPPORTED" "python3 >= 3.10 with venv is required"
+python3 "$BUNDLE_DIR/healthcheck.py" --prefix "$BUNDLE_DIR" --layout-only \
+    || fail "OFFLINE_BUNDLE_RUNTIME_INCOMPLETE" "application layout verification failed"
 
 mkdir -p "$PREFIX" "$DATA_DIR"
 
@@ -666,7 +734,6 @@ mkdir -p "$PREFIX" "$DATA_DIR"
 rm -rf "$PREFIX/app.previous"
 [ -d "$PREFIX/app" ] && mv "$PREFIX/app" "$PREFIX/app.previous"
 cp -a "$BUNDLE_DIR/app" "$PREFIX/app"
-cp -a "$BUNDLE_DIR/frontend" "$PREFIX/frontend"
 cp -a "$BUNDLE_DIR/healthcheck.py" "$PREFIX/healthcheck.py"
 cp -a "$BUNDLE_DIR/bundle.json" "$PREFIX/bundle.json"
 [ -d "$BUNDLE_DIR/deploy" ] && cp -a "$BUNDLE_DIR/deploy" "$PREFIX/deploy"
@@ -711,34 +778,32 @@ import sys
 from pathlib import Path
 
 
-def check(prefix: Path) -> dict:
+def check(prefix: Path, *, layout_only: bool = False) -> dict:
     problems: list[str] = []
     app = prefix / "app"
-    if not app.is_dir():
-        problems.append("app directory is missing")
+    for relative in __RUNTIME_FILES__:
+        if not (app / relative).is_file():
+            problems.append(f"app/{relative} is missing")
     version_file = app / "VERSION.txt"
     version = ""
     if version_file.is_file():
         version = version_file.read_text(encoding="utf-8").strip()
-    else:
-        problems.append("VERSION.txt is missing")
-    for relative in ("index.html", "offline-assets.json"):
-        if not (prefix / "frontend" / relative).is_file():
-            problems.append(f"frontend/{relative} is missing")
-    try:
-        import fastapi  # noqa: F401
-        import uvicorn  # noqa: F401
-        import sqlite3  # noqa: F401
-    except Exception as error:  # pragma: no cover - install check
-        problems.append(f"runtime dependency import failed: {type(error).__name__}: {error}")
+    if not layout_only:
+        try:
+            import fastapi  # noqa: F401
+            import uvicorn  # noqa: F401
+            import sqlite3  # noqa: F401
+        except Exception as error:  # pragma: no cover - install check
+            problems.append(f"runtime dependency import failed: {type(error).__name__}: {error}")
     return {"ok": not problems, "version": version, "problems": problems}
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--prefix", required=True)
+    parser.add_argument("--layout-only", action="store_true")
     args = parser.parse_args()
-    result = check(Path(args.prefix).resolve())
+    result = check(Path(args.prefix).resolve(), layout_only=args.layout_only)
     print(json.dumps(result, ensure_ascii=False))
     return 0 if result["ok"] else 1
 
@@ -756,7 +821,8 @@ def main() -> int:
     build.add_argument("--repo", default=str(REPO_ROOT))
     build.add_argument("--output", required=True)
     build.add_argument("--wheelhouse", required=True)
-    build.add_argument("--frontend-dist", default=str(REPO_ROOT / FRONTEND_PAYLOAD))
+    build.add_argument("--frontend-dist", default=None)
+    build.add_argument("--catalog-dist", default=None)
     build.add_argument("--code-sha", default=None)
     build.add_argument("--install-path", default="/opt/changlian")
     build.add_argument("--service-name", default="changlian")
@@ -771,7 +837,8 @@ def main() -> int:
             result = build_bundle(
                 Path(args.repo), Path(args.output),
                 wheelhouse=Path(args.wheelhouse),
-                frontend_dist=Path(args.frontend_dist),
+                frontend_dist=Path(args.frontend_dist) if args.frontend_dist else Path(args.repo) / FRONTEND_PAYLOAD,
+                catalog_dist=Path(args.catalog_dist) if args.catalog_dist else None,
                 code_sha=args.code_sha,
                 install_path=args.install_path,
                 service_name=args.service_name,
