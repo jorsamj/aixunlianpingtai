@@ -187,9 +187,11 @@ const primaryBack=computed<{label:string;to?:string;href?:string}|null>(()=>{
   const returnScroll=route.query.return_scroll;
   if(internal.name==='materials'&&typeof returnScroll==='string'&&/^\d+$/.test(returnScroll)){
    const target=router.resolve(internal.fullPath);
-   const annotationReturn=route.name==='formal-annotation'&&typeof route.query.selected==='string'?route.query.selected:undefined;
+   const query:LocationQuery={...target.query,return_scroll:returnScroll};
+   if(route.name==='formal-annotation'&&typeof route.query.selected==='string')query.annotation_return=route.query.selected;
+   else delete query.annotation_return;
    return {label:backLabel(internal.name),to:resolvedPath(
-    internal.name,{projectId:projectId.value},{...target.query,return_scroll:returnScroll,annotation_return:annotationReturn},
+    internal.name,{projectId:projectId.value},query,
    )};
   }
   return {label:backLabel(internal.name),to:internal.fullPath};
