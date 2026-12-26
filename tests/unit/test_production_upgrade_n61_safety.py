@@ -310,6 +310,27 @@ def test_identity_binding_records_explicit_unavailable_without_guessing(
     assert verify_data_backup(backup_dir)["ok"] is True
 
 
+@pytest.mark.parametrize("sha, checkout_sha, status, matches", [
+    (TARGET_SHA, None, "invalid", False),
+    (None, PREVIOUS_SHA, "ok", True),
+    (None, None, "ok", "unknown"),
+    (PREVIOUS_SHA, TARGET_SHA, "invalid", False),
+])
+def test_frontend_release_identity_checks_each_receipt_and_its_checkout(
+    tmp_path, sha, checkout_sha, status, matches,
+):
+    _write_frontend_build(tmp_path, code_sha=PREVIOUS_SHA)
+    receipt_path = tmp_path / "static/vue-app/offline-assets.json"
+    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    receipt.update(sha=sha, checkout_sha=checkout_sha)
+    receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
+
+    result = resolve_frontend_build_identity(tmp_path, expected_code_sha=PREVIOUS_SHA)
+    assert result["status"] == status
+    assert result["matches_code_sha"] == matches
+    assert result["receipt_code_sha"] == (PREVIOUS_SHA if matches is True else None)
+
+
 def test_rollback_reports_frontend_and_python_identity_risks(
     tmp_path, monkeypatch,
 ):

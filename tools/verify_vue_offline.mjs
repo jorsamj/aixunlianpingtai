@@ -2,6 +2,7 @@ import {readFile,writeFile,readdir} from 'node:fs/promises';
 import {resolve,dirname,relative,sep} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {createHash} from 'node:crypto';
+import {execFileSync} from 'node:child_process';
 
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
 export async function verifyVueOffline(directory,{requirePages=true,sha=process.env.GITHUB_SHA||null}={}) {
@@ -35,7 +36,9 @@ export async function verifyVueOffline(directory,{requirePages=true,sha=process.
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
   const directory=resolve(root,'static/vue-catalog');
-  const receipt=await verifyVueOffline(directory);
+  const checkout_sha=execFileSync('git',['rev-parse','HEAD'],{cwd:root,encoding:'utf8'}).trim();
+  if(process.env.GITHUB_SHA&&process.env.GITHUB_SHA!==checkout_sha)throw new Error('Catalog source SHA does not match checkout');
+  const receipt={...await verifyVueOffline(directory),checkout_sha};
   await writeFile(resolve(directory,'offline-assets.json'),JSON.stringify(receipt,null,2)+'\n');
   console.log(`Verified ${Object.keys(receipt.assets).length} local Vue files, including every dynamic page and shared chunk`);
 }

@@ -553,8 +553,16 @@ def _frontend_receipt_entry(
         entry["status"] = "invalid"
         entry["reason"] = "RECEIPT_ASSETS_INVALID"
         return entry
-    recorded_sha = receipt.get("sha")
-    entry["receipt_code_sha"] = recorded_sha if isinstance(recorded_sha, str) else None
+    source_shas = [receipt[key] for key in ("sha", "checkout_sha") if receipt.get(key) not in (None, "")]
+    if any(not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha) for sha in source_shas):
+        entry["status"] = "invalid"
+        entry["reason"] = "RECEIPT_CODE_SHA_INVALID"
+        return entry
+    if len(set(source_shas)) > 1:
+        entry["status"] = "invalid"
+        entry["reason"] = "RECEIPT_CODE_SHA_CONFLICT"
+        return entry
+    entry["receipt_code_sha"] = source_shas[0] if source_shas else None
     origin = receipt.get("build_origin")
     entry["build_origin"] = origin if isinstance(origin, str) else None
     normalized: dict[str, dict] = {}
@@ -648,6 +656,10 @@ def resolve_frontend_build_identity(
     ok = [entry for entry in receipts if entry["status"] == "ok"]
     invalid = [entry for entry in receipts if entry["status"] == "invalid"]
     missing = [entry["path"] for entry in receipts if entry["status"] == "unavailable"]
+    source_shas = {entry["receipt_code_sha"] for entry in ok if entry["receipt_code_sha"]}
+    conflicting = len(source_shas) > 1 or any(
+        entry["reason"] == "RECEIPT_CODE_SHA_CONFLICT" for entry in invalid
+    )
     if ok:
         result["identity"] = hashlib.sha256(_canonical_json(
             {entry["path"]: entry["receipt_sha256"] for entry in ok}
@@ -655,26 +667,17 @@ def resolve_frontend_build_identity(
         result["verified_asset_bytes"] = sum(
             entry["verified_asset_bytes"] for entry in ok
         )
-        receipt_code_sha = next(
-            (
-                entry["receipt_code_sha"]
-                for entry in ok
-                if isinstance(entry["receipt_code_sha"], str)
-                and re.fullmatch(r"[0-9a-f]{40}", entry["receipt_code_sha"])
-            ),
-            None,
-        )
-        result["receipt_code_sha"] = receipt_code_sha
+        if len(ok) == len(receipts) and len(source_shas) == 1 and all(entry["receipt_code_sha"] for entry in ok):
+            result["receipt_code_sha"] = next(iter(source_shas))
         result["build_origin"] = next(
             (entry["build_origin"] for entry in ok if entry["build_origin"]),
             None,
         )
-        if (
-            receipt_code_sha is not None
-            and isinstance(expected_code_sha, str)
-            and re.fullmatch(r"[0-9a-f]{40}", expected_code_sha)
-        ):
-            result["matches_code_sha"] = receipt_code_sha == expected_code_sha
+    if isinstance(expected_code_sha, str) and re.fullmatch(r"[0-9a-f]{40}", expected_code_sha):
+        if conflicting or source_shas - {expected_code_sha}:
+            result["matches_code_sha"] = False
+        elif result["receipt_code_sha"] is not None:
+            result["matches_code_sha"] = True
     ui_build = _read_repo_bytes(repo, code_sha, UI_BUILD_VERSION_PATH)
     if ui_build is not None:
         try:
@@ -686,7 +689,10 @@ def resolve_frontend_build_identity(
         )
         if match is not None:
             result["ui_build_version"] = match.group(1)
-    if invalid:
+    if len(source_shas) > 1:
+        result["status"] = "invalid"
+        result["reason"] = "FRONTEND_BUILD_RECEIPT_SHA_CONFLICT"
+    elif invalid:
         result["status"] = "invalid"
         result["reason"] = "; ".join(
             f"{entry['path']}: {entry['reason']}" for entry in invalid[:3]
@@ -833,7 +839,7 @@ def assess_application_identity_binding(
         target_frontend = _unavailable_frontend_identity("NO_REPOSITORY_REFERENCE")
     else:
         repo = Path(repo)
-        current_frontend = resolve_frontend_build_identity(repo)
+        current_frontend = resolve_frontend_build_identity(repo, expected_code_sha=app_sha)
         current_dependencies = resolve_python_dependency_fingerprint(repo)
         if isinstance(app_sha, str) and re.fullmatch(r"[0-9a-f]{40}", app_sha):
             target_frontend = resolve_frontend_build_identity(
@@ -865,7 +871,7 @@ def assess_application_identity_binding(
     if recorded_frontend.get("status") == "unavailable":
         risks.append("FRONTEND_BUILD_IDENTITY_UNAVAILABLE")
     recorded_receipt_sha = recorded_frontend.get("receipt_code_sha")
-    recorded_receipt_matches_backup_code: bool | str = "unknown"
+    recorded_receipt_matches_backup_code: bool | str = recorded_frontend.get("matches_code_sha", "unknown")
     previous_sha = manifest.get("previous_sha")
     if (
         isinstance(recorded_receipt_sha, str)
@@ -874,19 +880,12 @@ def assess_application_identity_binding(
         and re.fullmatch(r"[0-9a-f]{40}", previous_sha)
     ):
         recorded_receipt_matches_backup_code = recorded_receipt_sha == previous_sha
-        if not recorded_receipt_matches_backup_code:
-            risks.append("FRONTEND_BUILD_BOUND_TO_DIFFERENT_BACKUP_CODE_SHA")
+    if recorded_receipt_matches_backup_code is False:
+        risks.append("FRONTEND_BUILD_BOUND_TO_DIFFERENT_BACKUP_CODE_SHA")
     current_receipt_sha = current_frontend.get("receipt_code_sha")
-    receipt_sha_matches: bool | str = "unknown"
-    if (
-        isinstance(current_receipt_sha, str)
-        and re.fullmatch(r"[0-9a-f]{40}", current_receipt_sha)
-        and isinstance(app_sha, str)
-        and re.fullmatch(r"[0-9a-f]{40}", app_sha)
-    ):
-        receipt_sha_matches = current_receipt_sha == app_sha
-        if not receipt_sha_matches:
-            risks.append("FRONTEND_BUILD_BOUND_TO_DIFFERENT_CODE_SHA")
+    receipt_sha_matches: bool | str = current_frontend.get("matches_code_sha", "unknown")
+    if receipt_sha_matches is False:
+        risks.append("FRONTEND_BUILD_BOUND_TO_DIFFERENT_CODE_SHA")
     restorable_by_git = target_frontend.get("status") in ("ok", "partial")
     frontend = {
         "recorded_status": recorded_frontend.get("status"),
