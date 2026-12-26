@@ -1,5 +1,7 @@
 # AI 开发接续入口
 
+- **42.24.615 · 旧版行菜单真实输入采样**。基线 `eeb9b586f` 的 Run 51909172332 分片 3 首轮合成点击测得 145.5ms，Chrome trace 的首个输入标记至 click 分发约 119.6ms，click 处理约 4.9ms。改用真实指针释放的浏览器时间戳计到第二帧，保留事件排队、菜单挂载诊断、100ms 门槛、四档视口和 1200 条 CI 夹具。未改菜单运行时。Node 位置合同 1 项通过，真实 Chrome 24 条隔离夹具 3 项通过，四档首开 26.9/29.9/30.0/26.2ms。CI 原始 trace 和本地日志见 `artifacts/test-runs/codex-eeb9b586-row-menu/`，规模结果待新 SHA 的 GitHub-hosted CI。
+
 - **42.24.615 · 标注返回参数类型补修**。Run 51875231181 在 `App.vue` 的 `annotation_return` 命中 TS2322。只有从有效标注队列返回时才附带该参数，普通返回省略该字段。完整 `npm --prefix frontend run build`（含 `vue-tsc`）通过，37+131 项离线资源核验通过。真实隔离标注保存返回与质量中心下钻返回各 1 项 Chrome 通过，证据见 `artifacts/test-runs/codex-1d23f3b1-build/`。上一 Run 在浏览器用例之前终止，P1Z 和同 SHA 交付制品待新 Run。
 
 - **42.24.615 · 离线交付与 V4 样板补验（基线 `26ed4ee57`）**。离线包将旧版静态、登录、Vue SPA 与目录构建一起放到服务使用的 `app/static`，修正服务工作目录。两个前端收据的文件和哈希须匹配，带 SHA 的收据必须匹配候选。缺运行文件校验失败，构建会拒绝缺入口、缺制品、SHA 不符和损坏资源。离线包 17 项通过，1 项因 Windows 默认 PATH 缺 POSIX sh 跳过，随后用 Git sh 完成语法检查。隔离回滚 1 项通过。轮子夹具与现有解释器验证包目录和 HTTP 路径，真实断网安装、依赖闭包和 systemd 仍未验证。

@@ -57,49 +57,62 @@ test('row menu: measured response, viewport, keyboard and single owner', async (
       const summary = page.locator('.entity-more summary').first();
       await summary.scrollIntoViewIfNeeded();
       const metricsBefore = await metricSnapshot();
-      const result = await summary.evaluate(async el => {
+      // Measure the first real input from its browser timestamp. Timing a
+      // DevTools evaluation around el.click() also includes work before the
+      // synthetic event is dispatched, with no equivalent user input.
+      await summary.evaluate(el => {
         const card = el.closest('[data-algorithm-id]');
         const longTasks = [];
         const longTaskSupported = typeof PerformanceObserver !== 'undefined'
           && (PerformanceObserver.supportedEntryTypes || []).includes('longtask');
-        let longTaskObserver = null;
-        if (longTaskSupported) {
-          longTaskObserver = new PerformanceObserver(list => {
-            for (const entry of list.getEntries()) longTasks.push({startMs: Number((entry.startTime - start).toFixed(3)), durationMs: Number(entry.duration.toFixed(3))});
+        window.__rowMenuSample = null;
+        el.addEventListener('pointerup', event => {
+          if (!event.isTrusted || event.button !== 0) return;
+          const start = event.timeStamp;
+          const inputDelayMs = performance.now() - start;
+          const fontsBefore = document.fonts?.status || null;
+          const longTaskObserver = longTaskSupported ? new PerformanceObserver(list => {
+            for (const entry of list.getEntries()) {
+              longTasks.push({startMs: Number((entry.startTime - start).toFixed(3)), durationMs: Number(entry.duration.toFixed(3))});
+            }
+          }) : null;
+          longTaskObserver?.observe({entryTypes: ['longtask']});
+          let mountObservedMs = null;
+          const mountObserver = new MutationObserver(() => {
+            if (mountObservedMs == null && document.querySelector('.entity-action-menu')) {
+              mountObservedMs = performance.now() - start;
+            }
           });
-          longTaskObserver.observe({entryTypes: ['longtask']});
-        }
-        let mountObservedMs = null;
-        const mountObserver = new MutationObserver(() => {
-          if (mountObservedMs == null && document.querySelector('.entity-action-menu')) mountObservedMs = performance.now() - start;
-        });
-        const fontsBefore = document.fonts?.status || null;
-        const start = performance.now();
-        mountObserver.observe(document.body, {childList: true, subtree: false});
-        el.click();
-        const clickReturnMs = performance.now() - start;
-        const menuAtClickReturn = Boolean(document.querySelector('.entity-action-menu'));
-        let firstRafAtMs = null, secondRafAtMs = null;
-        await new Promise(resolve => requestAnimationFrame(() => { firstRafAtMs = performance.now() - start; resolve(); }));
-        await new Promise(resolve => requestAnimationFrame(() => { secondRafAtMs = performance.now() - start; resolve(); }));
-        const ms = performance.now() - start;
-        const menu = document.querySelector('.entity-action-menu') || el.nextElementSibling;
-        const rect = menu.getBoundingClientRect();
-        const value = {ms, width: rect.width, height: rect.height, x: rect.x, y: rect.y,
-          font: getComputedStyle(menu.querySelector('button')).fontSize,
-          itemHeight: menu.querySelector('button').getBoundingClientRect().height,
-          sameCard: card === document.querySelector('[data-algorithm-id="' + card.dataset.algorithmId + '"]') && el.isConnected,
-          timing: {clickReturnMs, menuAtClickReturn, mountObservedMs,
-            firstRafAtMs, secondRafAtMs,
-            raf1WaitAfterClickReturnMs: firstRafAtMs - clickReturnMs,
-            raf2WaitAfterFirstRafMs: secondRafAtMs - firstRafAtMs,
-            fontsBefore, fontsAfter: document.fonts?.status || null,
-            longTaskSupported, longTasks}};
-        mountObserver.disconnect();
-        await new Promise(resolve => setTimeout(resolve, 0));
-        longTaskObserver?.disconnect();
-        return value;
+          mountObserver.observe(document.body, {childList: true});
+          requestAnimationFrame(() => {
+            const firstRafAtMs = performance.now() - start;
+            requestAnimationFrame(() => {
+              const ms = performance.now() - start;
+              const menu = document.querySelector('.entity-action-menu');
+              const item = menu?.querySelector('button');
+              mountObserver.disconnect();
+              const rect = menu?.getBoundingClientRect();
+              const value = {
+                ms, width: rect?.width, height: rect?.height, x: rect?.x, y: rect?.y,
+                font: item ? getComputedStyle(item).fontSize : null,
+                itemHeight: item?.getBoundingClientRect().height,
+                sameCard: card === document.querySelector('[data-algorithm-id="' + card.dataset.algorithmId + '"]') && el.isConnected,
+                timing: {inputDelayMs, mountObservedMs, firstRafAtMs, secondRafAtMs: ms,
+                  raf2WaitAfterFirstRafMs: ms - firstRafAtMs,
+                  fontsBefore, fontsAfter: document.fonts?.status || null,
+                  longTaskSupported, longTasks},
+              };
+              setTimeout(() => {
+                longTaskObserver?.disconnect();
+                window.__rowMenuSample = value;
+              }, 0);
+            });
+          });
+        }, {once: true, capture: true});
       });
+      await summary.click();
+      await expect.poll(() => page.evaluate(() => window.__rowMenuSample?.ms)).toBeDefined();
+      const result = await page.evaluate(() => window.__rowMenuSample);
       const metricsAfter = await metricSnapshot();
       measures.push({viewportWidth: width, viewportHeight: height, ...result, performanceMetrics: metricDelta(metricsBefore, metricsAfter)});
       console.log('ROW_MENU_SAMPLE', JSON.stringify(measures.at(-1)));
@@ -107,6 +120,7 @@ test('row menu: measured response, viewport, keyboard and single owner', async (
       await page.locator('.entity-action-menu').evaluate(el => Promise.all(el.getAnimations().map(animation => animation.finished)));
       await page.screenshot({path: info.outputPath(`after-${width}.png`)});
       expect(result.ms).toBeLessThan(100);
+      expect(result.timing.mountObservedMs).not.toBeNull();
       expect(result.width).toBeGreaterThanOrEqual(220);
       expect(result.itemHeight).toBeGreaterThanOrEqual(42);
       expect(parseFloat(result.font)).toBeGreaterThanOrEqual(14);
