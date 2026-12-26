@@ -254,13 +254,21 @@ class ConversionManagementService:
             self.dependencies._v35_secret_store().delete(str(removed.get("secret_ref")))
         return {"ok": True}
 
-    def v39_detect_deploy_resource(self, resource_id: str, force: bool = True):
+    def v39_detect_deploy_resource(self, resource_id: str, force: bool = True, *,
+                                   expected_run_id: str | None = None):
         from platform_core.conversion_resource_detection import observe, resource_configuration_key
-        resource = self.dependencies._deploy_resource_by_id(resource_id)
-        if resource_id.startswith("builtin_"):
+        background = expected_run_id is not None
+        # A delayed callback must establish ownership before opening runtime credentials.
+        read_resource = self._read_resource_for_observation if background else self.dependencies._deploy_resource_by_id
+        resource = read_resource(resource_id)
+        if not background and resource_id.startswith("builtin_"):
             return self.dependencies._deploy_resource_public(self.dependencies._inspect_conversion_resource(resource, force=force))
         identity = resource_configuration_key(resource)
-        run_id = str((resource.get('detection_run') or {}).get('id') or '')
+        running = resource.get('detection_run') or {}
+        run_id = str(running.get('id') or '')
+        if background and (run_id != expected_run_id or not run_id
+                           or running.get('state') != 'checking' or running.get('config_key') != identity):
+            raise HTTPException(409, detail="检测任务已失效，请重新检测")
         # Coalesce the same resource across Web workers. Different resource IDs do
         # not hold each other's SDK inspection locks; no global lock during probe.
         probe_lock = self.dependencies.DEPLOY_RESOURCES_FILE().with_name(
@@ -273,16 +281,19 @@ class ConversionManagementService:
             raise HTTPException(status_code=409, detail="此转换资源仍在检测中，请稍后读取结果或重试") from error
         lock_wait_ms = round((time.perf_counter()-waiting_at)*1000, 3)
         try:
-            fresh = self.dependencies._deploy_resource_by_id(resource_id)
+            fresh = read_resource(resource_id)
             if resource_configuration_key(fresh) != identity:
                 raise HTTPException(409, detail="资源配置已变化，请重新检测")
-            if str((fresh.get('detection_run') or {}).get('id') or '') != run_id:
+            fresh_run = fresh.get('detection_run') or {}
+            if (str(fresh_run.get('id') or '') != run_id or
+                    (background and (fresh_run.get('state') != 'checking' or fresh_run.get('config_key') != identity))):
                 raise HTTPException(409, detail="检测任务已被新的资源检测取代")
             if str(fresh.get("last_checked_at") or "") != str(resource.get("last_checked_at") or ""):
                 # Another worker finished this configuration while we waited.
                 return self.dependencies._deploy_resource_public(observe(fresh))
+            runtime = self.dependencies._deploy_resource_runtime(fresh) if background else fresh
             try:
-                checked = self.dependencies._inspect_conversion_resource(fresh, force=force)
+                checked = self.dependencies._inspect_conversion_resource(runtime, force=force)
             except Exception:
                 # detect() already records a timestamped failure observation in
                 # its resource cache. Preserve that evidence across Web workers

@@ -596,6 +596,62 @@ def test_background_detection_cannot_leave_checking_or_overwrite_new_config(tmp_
     else:assert result['config_revision']!='v1' and result['status']=='unchecked'
 
 
+@pytest.mark.parametrize("rescheduled", [False, True])
+def test_background_detector_checks_run_identity_before_starting_sdk(tmp_path, monkeypatch, rescheduled):
+    from queue import Queue
+    from filelock import FileLock
+    from platform_core.secrets import MemorySecretStore, secret_ref
+
+    filename = tmp_path / "deploy_resources.json"
+    monkeypatch.setattr(api, "DEPLOY_RESOURCES_FILE", filename)
+    monkeypatch.setattr(api, "_DEPLOY_RESOURCES_WRITE_LOCK", FileLock(str(filename) + ".lock"))
+    secrets = MemorySecretStore()
+    monkeypatch.setattr(api, "MODEL_SECRET_STORE", secrets)
+    identity = "delayed-sdk"
+    api._save_deploy_resources([{
+        "id": identity, "name": "isolated", "kind": "sophon", "mode": "local",
+        "config_revision": "v1", "tool_root": "/old-tool", "status": "unchecked", "targets": [],
+    }])
+    scheduled = Queue()
+    run_detection = api._run_background_conversion_detection
+    monkeypatch.setattr(api, "_run_background_conversion_detection",
+                        lambda *args: scheduled.put(args))
+    probes = []
+
+    def probe(row, *, force=False):
+        probes.append(row["tool_root"])
+        return {**row, "status": "ready", "targets": ["sophon"], "last_checked_at": api.now_iso()}
+
+    monkeypatch.setattr(api, "_inspect_conversion_resource", probe)
+    first = api.v39_start_deploy_resource_detection(identity)
+    old = scheduled.get(timeout=2)
+    assert old == (identity, first["detection"]["run_id"])
+    api.v39_update_deploy_resource(identity, api.DeployResourceReq(
+        name="updated", kind="sophon", tool_root="/new-tool",
+    ))
+    if rescheduled:
+        second = api.v39_start_deploy_resource_detection(identity)
+        new = scheduled.get(timeout=2)
+        assert new == (identity, second["detection"]["run_id"]) and new != old
+
+    # An unrelated old row must not trigger credential migration during stale callback cleanup.
+    rows = api._read_deploy_resource_snapshot()
+    rows.append({"id": "old-unrelated", "api_key": "isolated-test-credential"})
+    api._save_deploy_resources(rows)
+    before = (filename.read_bytes(), filename.stat().st_mtime_ns)
+    run_detection(*old)
+    assert probes == []
+    assert (filename.read_bytes(), filename.stat().st_mtime_ns) == before
+    assert secrets.get(secret_ref("deploy-resource", "old-unrelated")) is None
+    expected = "checking" if rescheduled else "not_checked"
+    assert api.v39_conversion_resource_detection_status(identity)["detection"]["state"] == expected
+
+    if rescheduled:
+        run_detection(*new)
+        assert probes == ["/new-tool"]
+        assert api.v39_conversion_resource_detection_status(identity)["detection"]["state"] == "available"
+
+
 def test_display_only_resource_edit_keeps_sdk_evidence_but_real_path_change_invalidates(tmp_path,monkeypatch):
     from filelock import FileLock
     from platform_core.conversion_resource_detection import resource_configuration_key, observe
