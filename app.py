@@ -12066,7 +12066,9 @@ def _do_export_model_package(project_id: str, payload: ModelExportReq):
 
 
 from platform_core.conversion_management_service import ConversionManagementDependencies, ConversionManagementService
-from platform_core.conversion_resource_probes import probe_remote_conversion_resource
+from platform_core.conversion_resource_probes import (
+    probe_agent_conversion_resource, probe_remote_conversion_resource,
+)
 from platform_core.conversion_management_api import create_conversion_management_router_1, create_conversion_management_router_2, create_conversion_management_router_3, create_conversion_management_router_4, create_conversion_management_router_5
 
 
@@ -13835,152 +13837,12 @@ def _detect_remote_deploy_resource(item: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _detect_agent_deploy_resource(item: Dict[str, Any]) -> Dict[str, Any]:
-    item = dict(item)
-    from platform_core.compute_platform_catalog import reported_sdk_version
-    from platform_core.conversion_environment_discovery import _age_seconds
-    from platform_core.rknn_runtime import rknn_chip_precisions, rknn_supported_chips
-    kind = str(item.get("kind") or "").strip().lower()
-    if kind not in {"rockchip", "onnx", "ultralytics", "paddle"}:
-        item.update(
-            status="missing",
-            targets=[],
-            message="服务节点 Agent 当前只开放 ONNX 与瑞芯微 RKNN 转换",
-            agent_nodes=[],
-            supported_chips=[],
-            supported_precisions=[],
-            chip_capabilities={},
-            last_checked_at=now_iso(),
-        )
-        return item
-
-    required_capability = "conversion.rknn" if kind == "rockchip" else "conversion"
-    target = "rockchip" if kind == "rockchip" else "onnx"
-    nodes = ServiceNodeRepository(shared_task_repository()).list_public()
-    eligible = []
-    supported_chips = set()
-    supported_precisions = set()
-    reported_versions: set = set()
-    chip_capabilities: Dict[str, set] = {}
-    evidence_gaps: list[str] = []
-    from platform_core.conversion_resource_detection import TTL_SECONDS as _resource_ttl_seconds
-    checked_now = datetime.now(timezone.utc)
-    for node in nodes:
-        if (
-            str(node.get("connection_mode") or "") != "agent"
-            or not bool(node.get("online"))
-            or required_capability not in set(node.get("effective_capabilities") or [])
-        ):
-            continue
-        node_runtime = node.get("runtime")
-        node_runtime = dict(node_runtime) if isinstance(node_runtime, Mapping) else {}
-        node_chips = []
-        node_precisions = ["fp32"] if kind != "rockchip" else []
-        node_chip_precisions: Dict[str, list] = {}
-        if kind == "rockchip":
-            rknn = node_runtime.get("rknn_toolkit2")
-            rknn = dict(rknn) if isinstance(rknn, Mapping) else {}
-            node_chips,chip_report_malformed=(rknn_supported_chips(rknn.get("supported_chips"))
-                                               if "supported_chips" in rknn else ([],False))
-            if chip_report_malformed:
-                evidence_gaps.append("节点上报 supported_chips 类型或成员无效")
-            if not bool(rknn.get("available")) or not node_chips:
-                continue
-            node_chip_precisions = rknn_chip_precisions(rknn, agent_report=True)
-            reported_at = rknn.get("checked_at") or node_runtime.get("checked_at") or node.get("last_heartbeat_at")
-            report_age = _age_seconds(reported_at, checked_now)
-            if report_age is None:
-                evidence_gaps.append("节点上报时间缺失或无效")
-                continue
-            if report_age >= _resource_ttl_seconds:
-                evidence_gaps.append("节点能力上报已过期")
-                continue
-            if not any(node_chip_precisions.values()):
-                evidence_gaps.append("节点缺少逐芯片精度证据")
-                continue
-            sdk_version = reported_sdk_version(rknn.get("version"))
-            if not sdk_version:
-                evidence_gaps.append("节点未上报 SDK 版本")
-                continue
-            reported_versions.add(sdk_version)
-            node_chips = [chip for chip in node_chips if node_chip_precisions.get(chip)]
-            node_precisions = sorted({precision for chip in node_chips for precision in node_chip_precisions[chip]})
-            precision_source = "agent_report"
-            supported_chips.update(node_chips)
-            for chip in node_chips:
-                chip_capabilities.setdefault(chip, set()).update(node_chip_precisions[chip])
-        else:
-            # ONNX Agent capability has its own runtime report time. An old
-            # RKNN probe timestamp must not expire it, and a fresh heartbeat
-            # must not renew stale runtime evidence.
-            reported_at = node_runtime.get("checked_at") or node.get("last_heartbeat_at")
-            report_age = _age_seconds(reported_at, checked_now)
-            if report_age is None:
-                evidence_gaps.append("节点上报时间缺失或无效")
-                continue
-            if report_age >= _resource_ttl_seconds:
-                evidence_gaps.append("节点能力上报已过期")
-                continue
-        supported_precisions.update(node_precisions)
-        node_row = {
-            "node_id": str(node.get("node_id") or ""),
-            "display_name": str(node.get("display_name") or ""),
-            "build_id": str(node.get("build_id") or ""),
-            "capability": required_capability,
-            "supported_chips": sorted(set(node_chips)),
-        }
-        if kind == "rockchip":
-            node_row["supported_precisions"] = sorted(set(node_precisions))
-            node_row["supported_precisions_evidence"] = precision_source
-            node_row["chip_capabilities"] = {chip: {"precisions": node_chip_precisions[chip]} for chip in node_chips}
-            node_row["sdk_version"] = sdk_version
-        eligible.append(node_row)
-
-    if eligible:
-        detail = (
-            f"检测到 {len(eligible)} 个在线 Agent 可执行 RKNN 转换"
-            if kind == "rockchip"
-            else f"检测到 {len(eligible)} 个在线 Agent 可执行 ONNX 转换"
-        )
-        item.update(
-            status="ready",
-            targets=[target],
-            message=detail,
-            agent_nodes=eligible,
-            supported_chips=sorted(supported_chips),
-            chip_capabilities={chip: {"precisions": sorted(precisions)} for chip, precisions in chip_capabilities.items()} if kind == "rockchip" else {},
-            last_checked_at=now_iso(),
-        )
-        if kind == "rockchip":
-            item["supported_precisions"] = sorted(supported_precisions)
-            if len(reported_versions) == 1:
-                item["version"] = next(iter(reported_versions))
-            else:
-                item.pop("version", None)
-        else:
-            item.pop("supported_precisions", None)
-    else:
-        detail = (
-            (("在线授权 Agent 的证据不足：" + "；".join(dict.fromkeys(evidence_gaps)))
-             if evidence_gaps else "没有在线且已授权 conversion.rknn、并通过 RKNN-Toolkit2 探测的 Agent 节点")
-            if kind == "rockchip"
-            else (("在线授权 Agent 的证据不足：" + "；".join(dict.fromkeys(evidence_gaps)))
-                  if evidence_gaps else "没有在线且已授权 conversion 能力的 Agent 节点")
-        )
-        item["chip_capabilities"] = {}
-        item.update(
-            status="missing",
-            targets=[],
-            message=detail,
-            agent_nodes=[],
-            supported_chips=[],
-            last_checked_at=now_iso(),
-        )
-        if kind == "rockchip":
-            item["supported_precisions"] = []
-            item.pop("version", None)
-        else:
-            item.pop("supported_precisions", None)
-    return item
+    return probe_agent_conversion_resource(
+        item,
+        list_nodes=lambda: ServiceNodeRepository(shared_task_repository()).list_public(),
+        now_iso=now_iso,
+        now_utc=lambda: datetime.now(timezone.utc),
+    )
 
 
 from platform_core.conversion_management_contracts import DeployResourceReq
