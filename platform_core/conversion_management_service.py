@@ -65,7 +65,6 @@ class ConversionManagementDependencies:
     _detect_local_deploy_resource: Callable[..., Any]
     _find_job_for_model: Callable[..., Any]
     _find_model_meta: Callable[..., Any]
-    _finish_background_conversion_detection: Callable[..., Any]
     _inspect_conversion_resource: Callable[..., Any]
     _load_saved_deploy_resources: Callable[..., Any]
     _read_deploy_resource_snapshot: Callable[..., Any]
@@ -73,7 +72,6 @@ class ConversionManagementDependencies:
     _remote_execution_transport_service: Callable[..., Any]
     _resolve_business_file: Callable[..., Any]
     _resolve_deploy_source: Callable[..., Any]
-    _run_background_conversion_detection: Callable[..., Any]
     _save_deploy_resources: Callable[..., Any]
     _storage_source_fence: Callable[..., Any]
     _storage_source_runtime_generation: Callable[..., Any]
@@ -359,13 +357,50 @@ class ConversionManagementService:
             self.dependencies._save_deploy_resources(items)
             pending = self.dependencies._deploy_resource_public(observe(current))
         try:
-            thread = threading.Thread(target=self.dependencies._run_background_conversion_detection,
+            thread = threading.Thread(target=self._run_background_conversion_detection,
                 args=(resource_id, run_id), name='conversion-sdk-'+resource_id, daemon=True)
             thread.start()
         except Exception as error:
-            self.dependencies._finish_background_conversion_detection(resource_id, run_id, error)
+            self._finish_background_conversion_detection(resource_id, run_id, error)
             raise HTTPException(503, detail='无法启动SDK检测，请检查服务状态后重试') from error
         return pending
+
+    def _run_background_conversion_detection(self, resource_id: str, run_id: str):
+        error = None
+        try:
+            self.v39_detect_deploy_resource(resource_id, expected_run_id=run_id)
+        except Exception as exc:
+            error = exc
+        finally:
+            self._finish_background_conversion_detection(resource_id, run_id, error)
+
+    def _finish_background_conversion_detection(self, resource_id: str, run_id: str, error=None):
+        """Finalize the resource's own durable observation with a run-ID CAS."""
+        from platform_core.conversion_resource_detection import (
+            OBSERVATION_FIELDS, environment_fingerprint, resource_configuration_key,
+        )
+
+        with self.dependencies._DEPLOY_RESOURCES_WRITE_LOCK():
+            # Stale completions must not start a legacy credential migration.
+            items = self.dependencies.read_json(self.dependencies.DEPLOY_RESOURCES_FILE(), [])
+            if not isinstance(items, list):
+                return
+            current = next((row for row in items if isinstance(row, dict) and row.get('id') == resource_id), None)
+            if current is None:
+                return
+            running = current.get('detection_run') or {}
+            if running.get('id') != run_id or running.get('config_key') != resource_configuration_key(current):
+                return  # Edited resource, deleted/replaced run, or abandoned worker.
+            current.pop('detection_run', None)
+            if error is not None:
+                for field in OBSERVATION_FIELDS:
+                    current.pop(field, None)
+                current.update(status='error', targets=[], supported_chips=[],
+                    supported_precisions=[], detection_error=str(error)[:1200],
+                    last_checked_at=self.dependencies.now_iso(),
+                    detection_config_key=resource_configuration_key(current),
+                    detection_environment_fingerprint=environment_fingerprint(current))
+            self.dependencies._save_deploy_resources(items)
 
     @performance_stage("conversion.resource_read")
     def _read_resource_for_observation(self, resource_id: str):

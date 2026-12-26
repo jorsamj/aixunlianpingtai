@@ -12104,7 +12104,6 @@ def _conversion_management_service() -> ConversionManagementService:
         _detect_local_deploy_resource=lambda *args, **kwargs: _detect_local_deploy_resource(*args, **kwargs),
         _find_job_for_model=lambda *args, **kwargs: _find_job_for_model(*args, **kwargs),
         _find_model_meta=lambda *args, **kwargs: _find_model_meta(*args, **kwargs),
-        _finish_background_conversion_detection=lambda *args, **kwargs: _finish_background_conversion_detection(*args, **kwargs),
         _inspect_conversion_resource=lambda *args, **kwargs: _inspect_conversion_resource(*args, **kwargs),
         _load_saved_deploy_resources=lambda *args, **kwargs: _load_saved_deploy_resources(*args, **kwargs),
         _read_deploy_resource_snapshot=lambda: _read_deploy_resource_snapshot(),
@@ -12112,7 +12111,6 @@ def _conversion_management_service() -> ConversionManagementService:
         _remote_execution_transport_service=lambda *args, **kwargs: _remote_execution_transport_service(*args, **kwargs),
         _resolve_business_file=lambda *args, **kwargs: _resolve_business_file(*args, **kwargs),
         _resolve_deploy_source=lambda *args, **kwargs: _resolve_deploy_source(*args, **kwargs),
-        _run_background_conversion_detection=lambda *args, **kwargs: _run_background_conversion_detection(*args, **kwargs),
         _save_deploy_resources=lambda *args, **kwargs: _save_deploy_resources(*args, **kwargs),
         _storage_source_fence=lambda *args, **kwargs: _storage_source_fence(*args, **kwargs),
         _storage_source_runtime_generation=lambda *args, **kwargs: _storage_source_runtime_generation(*args, **kwargs),
@@ -13736,45 +13734,6 @@ def v39_delete_deploy_resource(resource_id: str):
 
 def v39_detect_deploy_resource(resource_id: str, force: bool=True):
     return _conversion_management_service().v39_detect_deploy_resource(resource_id, force)
-
-
-def _finish_background_conversion_detection(resource_id: str, run_id: str, error=None):
-    """Finalize the resource's own durable observation with a run-ID CAS."""
-    from platform_core.conversion_resource_detection import (
-        resource_configuration_key, environment_fingerprint,
-    )
-    with _DEPLOY_RESOURCES_WRITE_LOCK:
-        # Stale completions must not start a legacy credential migration.
-        items = read_json(DEPLOY_RESOURCES_FILE, [])
-        if not isinstance(items, list):
-            return
-        current = next((row for row in items if isinstance(row, dict) and row.get('id') == resource_id), None)
-        if current is None:
-            return
-        running = current.get('detection_run') or {}
-        if running.get('id') != run_id or running.get('config_key') != resource_configuration_key(current):
-            return  # Edited resource, deleted/replaced run, or abandoned worker.
-        current.pop('detection_run', None)
-        if error is not None:
-            from platform_core.conversion_resource_detection import OBSERVATION_FIELDS
-            for field in OBSERVATION_FIELDS:
-                current.pop(field, None)
-            current.update(status='error', targets=[], supported_chips=[],
-                supported_precisions=[], detection_error=str(error)[:1200],
-                last_checked_at=now_iso(),
-                detection_config_key=resource_configuration_key(current),
-                detection_environment_fingerprint=environment_fingerprint(current))
-        _save_deploy_resources(items)
-
-
-def _run_background_conversion_detection(resource_id: str, run_id: str):
-    error = None
-    try:
-        _conversion_management_service().v39_detect_deploy_resource(resource_id, expected_run_id=run_id)
-    except Exception as exc:
-        error = exc
-    finally:
-        _finish_background_conversion_detection(resource_id, run_id, error)
 
 
 def v39_start_deploy_resource_detection(resource_id: str):

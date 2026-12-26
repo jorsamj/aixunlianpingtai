@@ -564,33 +564,53 @@ def test_two_web_worker_processes_share_one_durable_sdk_scan(tmp_path,monkeypatc
     assert state=='available'
 
 
-@pytest.mark.parametrize('outcome',['failed','edited'])
+@pytest.mark.parametrize('outcome',['failed','edited','deleted'])
 def test_background_detection_cannot_leave_checking_or_overwrite_new_config(tmp_path,monkeypatch,outcome):
     import threading
-    import time
     from filelock import FileLock
     filename=tmp_path/'deploy_resources.json'
     monkeypatch.setattr(api,'DEPLOY_RESOURCES_FILE',filename)
     monkeypatch.setattr(api,'_DEPLOY_RESOURCES_WRITE_LOCK',FileLock(str(filename)+'.lock'))
     api._save_deploy_resources([{'id':'async-fence','name':'fenced','kind':'sophon',
         'mode':'local','config_revision':'v1','status':'unchecked','targets':[]}])
-    began=threading.Event();finish=threading.Event()
+    began = threading.Event()
+    finish = threading.Event()
+    completed = threading.Event()
+    run_detection = ConversionManagementService._run_background_conversion_detection
+
+    def tracked_detection(service, resource_id, run_id):
+        try:
+            run_detection(service, resource_id, run_id)
+        finally:
+            completed.set()
+
     def probe(row, *, force=False):
         began.set();assert finish.wait(4)
         if outcome=='failed':raise RuntimeError('isolated SDK subprocess failed')
         return {**row,'status':'ready','targets':['sophon'],'last_checked_at':api.now_iso()}
+    monkeypatch.setattr(ConversionManagementService, '_run_background_conversion_detection', tracked_detection)
     monkeypatch.setattr(api,'_inspect_conversion_resource',probe)
     api.v39_start_deploy_resource_detection('async-fence')
-    assert began.wait(2)
-    if outcome=='edited':
-        api.v39_update_deploy_resource('async-fence',api.DeployResourceReq(
-            name='changed SDK',kind='sophon',tool_root='/new-location'))
-    finish.set()
+    try:
+        assert began.wait(2)
+        if outcome == 'edited':
+            api.v39_update_deploy_resource('async-fence', api.DeployResourceReq(
+                name='changed SDK', kind='sophon', tool_root='/new-location'))
+        elif outcome == 'deleted':
+            api.v39_delete_deploy_resource('async-fence')
+        before_completion = (filename.read_bytes(), filename.stat().st_mtime_ns)
+    finally:
+        finish.set()
+    assert completed.wait(2)
+    if outcome != 'failed':
+        assert (filename.read_bytes(), filename.stat().st_mtime_ns) == before_completion
+    if outcome == 'deleted':
+        with pytest.raises(HTTPException) as exc_info:
+            api.v39_conversion_resource_detection_status('async-fence')
+        assert exc_info.value.status_code == 404
+        return
+    result = api.v39_conversion_resource_detection_status('async-fence')
     expected='failed' if outcome=='failed' else 'not_checked'
-    for _ in range(100):
-        result=api.v39_conversion_resource_detection_status('async-fence')
-        if result['detection']['state']==expected:break
-        time.sleep(.02)
     assert result['detection']['state']==expected
     if outcome=='failed':assert 'isolated SDK subprocess failed' in result['detection']['error']
     else:assert result['config_revision']!='v1' and result['status']=='unchecked'
@@ -613,9 +633,9 @@ def test_background_detector_checks_run_identity_before_starting_sdk(tmp_path, m
         "config_revision": "v1", "tool_root": "/old-tool", "status": "unchecked", "targets": [],
     }])
     scheduled = Queue()
-    run_detection = api._run_background_conversion_detection
-    monkeypatch.setattr(api, "_run_background_conversion_detection",
-                        lambda *args: scheduled.put(args))
+    run_detection = api._conversion_management_service()._run_background_conversion_detection
+    monkeypatch.setattr(ConversionManagementService, "_run_background_conversion_detection",
+                        lambda _service, *args: scheduled.put(args))
     probes = []
 
     def probe(row, *, force=False):
