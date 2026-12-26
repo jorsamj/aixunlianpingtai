@@ -230,7 +230,7 @@ function load(clamp=false,refreshCounts=false,verifyDeleteSurvivors=false){
     let verified=false;
     const revision=value.repository_revision;
     if(props.standalone&&previousSelection.length&&validMaterialRevision(revision)&&
-      (verifyDeleteSurvivors||(restoredExplicit&&revision===explicitRevision.value))){
+      (verifyDeleteSurvivors||(restoredExplicit&&(revision===explicitRevision.value||saved?.recheckAnnotationReturn)))){
       try{verified=await confirmMaterialSelection(props.context.projectId,previousSelection,signal)===revision}
       catch{/* A failed membership read cannot authorize restoration. */}
     }

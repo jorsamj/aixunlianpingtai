@@ -14,7 +14,7 @@ import {legacyUrl} from './navigation';
 import {aiSelectionFilters,freezeAiMaterialsFiltered,newAiSelectionRequestId,readAiSelectionReceipt,type AiSelectionReceipt} from '../api/ai-annotation-create';
 import {clearAiSelectionJournal,filteredJournalMatchesReceipt,isDefiniteAiSelectionRejection,readAiSelectionJournal,rememberVerifiedSelectionReceipt,sameAiSelectionFilters,saveAiSelectionJournal,type AiFilteredSelectionJournal} from '../api/ai-selection-journal';
 import {browseError} from '../api/model-browse';
-import {confirmMaterialSelection,materialSelectionKey,readMaterialSelection,saveMaterialSelection,startAnnotationQueue,startPoolTransfer,validMaterialRevision} from './material-selection';
+import {confirmMaterialSelection,materialSelectionKey,readAnnotationQueue,readMaterialSelection,saveMaterialSelection,startAnnotationQueue,startPoolTransfer,validMaterialRevision} from './material-selection';
 import {storageSourcesUrl,type StorageSource} from './storage-management';
 const MaterialUploadView=defineAsyncComponent(()=>import('./MaterialUpload.vue'));
 const ZipImportView=defineAsyncComponent(()=>import('./ZipImport.vue'));
@@ -51,6 +51,7 @@ const page=Number(queryValue('page'));
 const returnScroll=Math.max(0,Math.min(Number(queryValue('return_scroll'))||0,1000000));
 let restoredExplicit:string[]|undefined;
 let explicitRevision:number|undefined;
+let recheckAnnotationReturn=false;
 const scopeKey=selectionKey+':filtered';
 let filteredScope:{filters?:MaterialFilters;excludedItems?:string[];selectionRevision?:number}|undefined;
 try{
@@ -58,6 +59,8 @@ try{
   if(stored){
     explicitRevision=stored.revision;
     restoredExplicit=stored.ids;
+    const previousQueue=readAnnotationQueue(actorKey,projectId,route.query.annotation_return);
+    recheckAnnotationReturn=previousQueue.length===stored.ids.length&&previousQueue.every((id,index)=>id===stored.ids[index]);
   }
   filteredScope=JSON.parse(sessionStorage.getItem(scopeKey)||'null')||undefined;
 }catch{storageFailed.value=true}
@@ -69,7 +72,7 @@ let current:MaterialMemory={
   filters,page:Number.isSafeInteger(page)&&page>=1?page:1,
   layout:queryValue('layout')==='list'?'list':'grid',
   density:['large','standard','compact'].includes(queryValue('density'))?queryValue('density') as MaterialMemory['density']:'standard',
-  detailId:queryValue('detail'),selectedItems:[],restoredExplicit,explicitRevision,
+  detailId:queryValue('detail'),selectedItems:[],restoredExplicit,explicitRevision,recheckAnnotationReturn,
   filteredAll:!!restoredScope,
   excludedItems:restoredScope&&Array.isArray(filteredScope?.excludedItems)?filteredScope.excludedItems:[],
   selectionRevision:restoredScope?filteredScope?.selectionRevision:undefined,

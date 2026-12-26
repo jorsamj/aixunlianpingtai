@@ -136,7 +136,15 @@ async function back(){
   const source=typeof route.query.back==='string'?route.query.back:'';
   if(source.startsWith('/projects/')){
     const target=router.resolve(source);
-    if(target.params.projectId===projectId){void router.push(source);return}
+    if(target.params.projectId===projectId){
+      if(target.name==='materials'){
+        const query={...target.query,return_scroll:returnQuery().return_scroll};
+        if(selectionOnly&&selectionIds.length&&typeof route.query.selected==='string'){
+          void router.push({path:target.path,query:{...query,annotation_return:route.query.selected}});
+        }else void router.push({path:target.path,query});
+      }else void router.push(source);
+      return;
+    }
   }
   if(returnToHref.value){
     if(!editor.value||await editor.value.settleForLeave()){

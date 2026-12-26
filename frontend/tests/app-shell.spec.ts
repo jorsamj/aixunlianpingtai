@@ -759,6 +759,9 @@ test('quality centre restores filter and batch identity across reload, failure a
   if(path==='/api/v62/projects/p/tasks/summary')return route.fulfill({json:{ok:true,project_id:'p',window_days:7,total:0,counts:{}}});
   if(path==='/api/v62/projects/p/tasks')return route.fulfill({json:{ok:true,project_id:'p',items:[],next_cursor:null,filter_options:{status:[]}}});
   if(path==='/api/v62/projects/p/smart-material-audit/status')return route.fulfill({json:{enabled:false,message:'隔离环境未启用智能分析'}});
+  const materialId=path.match(/^\/api\/projects\/p\/annotations\/(all-\d+)$/)?.[1];
+  if(materialId)return route.fulfill({json:{ok:true,project_id:'p',image:row(materialId),
+   annotation:{annotation_state:'unannotated',boxes:[]},boxes_total:0,boxes_truncated:false}});
   if(path==='/api/v61/projects/p/materials'){
    const qualityStatus=url.searchParams.get('quality_status')||'';
    const cursor=url.searchParams.get('cursor')||'';
@@ -778,7 +781,9 @@ test('quality centre restores filter and batch identity across reload, failure a
   }
   return route.fulfill({status:404,json:{detail:'unhandled fixture request '+path}});
  });
- await page.goto('/app/#/projects/p/quality?tab=issues');
+ await page.goto('/app/#/projects/p/overview');
+ await page.getByRole('link',{name:'质量中心',exact:true}).click();
+ await page.getByRole('tab',{name:'素材与标注',exact:true}).click();
  const filterSelect=page.locator('.quality-centre .tools .el-select').first();
  await expect(page.getByRole('tab',{name:'素材与标注',exact:true})).toHaveAttribute('aria-selected','true');
  await expect(filterSelect).toContainText('质量问题');
@@ -842,13 +847,20 @@ test('quality centre restores filter and batch identity across reload, failure a
  await page.mouse.click(target!.x,target!.y);
  await expect(page).toHaveURL(/\/projects\/p\/materials\?/);
  const drilled=hashParams(page.url());
+ const materialId=drilled.get('detail');
+ expect(materialId).toMatch(/^all-\d+$/);
  const back=drilled.get('back')||'';
  expect(back).toContain('/projects/p/quality?');
  const backParams=hashParams(back);
  expect(backParams.get('tab')).toBe('issues');
  expect(backParams.get('quality_status')).toBe('all');
  expect(backParams.get('return_scroll')).toBe(String(scroll));
- await page.goto('/app/#'+back);
+ const material=page.getByRole('dialog',{name:`${materialId}.png`,exact:true});
+ await expect(material).toBeVisible();
+ await page.keyboard.press('Escape');
+ await expect(material).toBeHidden();
+ await page.getByRole('button',{name:'返回质量中心',exact:true}).click();
+ await expect.poll(()=>hashParams(page.url()).get('quality_status')).toBe('all');
  await expect(page.getByRole('row').filter({hasText:'all-1.png'})).toHaveCount(1);
  await expect.poll(()=>page.evaluate(()=>Math.round(window.scrollY))).toBe(scroll);
  await filterSelect.click();

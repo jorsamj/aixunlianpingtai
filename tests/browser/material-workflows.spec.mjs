@@ -937,6 +937,16 @@ test('desktop Vue opens the exact selected annotation queue and restores selecti
   await expect(items).toHaveCount(2);
   await expect(editor.locator('.editor-world img')).toHaveAttribute('alt','pick-first.jpg');
   await expect(editor.locator('.editor-world .a9s-annotation[data-id]')).toHaveCount(1);
+  const savedResponse=page.waitForResponse(response=>response.request().method()==='POST'&&
+    new URL(response.url()).pathname===annotationUrl);
+  await editor.locator('.editor-objects article select').selectOption('vehicle');
+  const save=await savedResponse;
+  expect(save.ok(),await save.text()).toBe(true);
+  await expect(editor.getByText('已自动保存正式标注',{exact:true})).toBeVisible();
+  const savedGT=await readFormal();
+  expect(savedGT.version).toBeGreaterThan(initialGT.version);
+  expect(savedGT.boxes).toHaveLength(1);
+  expect(savedGT.boxes[0]).toMatchObject({class_id:1,label:'vehicle'});
   await page.getByRole('button',{name:'返回素材库',exact:true}).first().click();
   await expect(page).toHaveURL(/materials\?query=pick$/);
   await expect(page.locator('.material-card.is-selected')).toHaveCount(2);
@@ -953,15 +963,15 @@ test('desktop Vue opens the exact selected annotation queue and restores selecti
   }
   const afterGT=await readFormal();
   expect(afterGT.annotation_state).toBe(initialGT.annotation_state);
-  expect(afterGT.version).toBe(initialGT.version);
-  expect(afterGT.boxes).toEqual(initialGT.boxes);
+  expect(afterGT.version).toBe(savedGT.version);
+  expect(afterGT.boxes).toEqual(savedGT.boxes);
   const readOnlySelectionSummary=`POST /api/v60/projects/${project.id}/annotation-selections/summary`;
-  expect(writesDuringBrowse).toEqual([readOnlySelectionSummary]);
-  expect(writesDuringBrowse.filter(entry=>entry.includes(`/api/projects/${project.id}/annotations/`))).toEqual([]);
+  const formalWrite=`POST ${annotationUrl}`;
+  expect(writesDuringBrowse).toEqual([formalWrite,readOnlySelectionSummary]);
   writeFileSync(info.outputPath('r23-annotation-return-evidence.json'),JSON.stringify({
     project_id:project.id,first_image_id:first.id,second_image_id:second.id,outside_image_id:outside.id,
     initial_gt_version:initialGT.version,after_gt_version:afterGT.version,initial_gt_boxes:initialGT.boxes,
-    writes_during_browse:writesDuringBrowse,gt_write_requests:[],original_queue_url:originalQueue,return_url:page.url(),return_scroll_query:returnScrollQuery,
+    writes_during_browse:writesDuringBrowse,gt_write_requests:[formalWrite],original_queue_url:originalQueue,return_url:page.url(),return_scroll_query:returnScrollQuery,
     before_annotate_scroll:beforeAnnotateScroll,after_return_scroll:afterReturnScroll,
     scroll_restored:scrollRestored,
     scroll_position_status:beforeAnnotateScroll.y>0?(scrollRestored?'VERIFIED':'FOUND_GAP'):'NOT_VERIFIED',

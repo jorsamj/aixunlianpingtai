@@ -31,6 +31,11 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
  const unionIds:string[]=[];
  const freezeIds:string[]=[];let summaries=0;const poolScopes:string[]=[];
  let createdId='',submittedPriority:number|undefined;
+ const priorTasks=[
+  {project_id:'p',task_id:'failed-before-creation',kind:'TRAINING',status:'FAILED',error:'原列表标注资格不满足',algorithm_name:'历史失败任务'},
+  {project_id:'p',task_id:'running-before-creation',kind:'TRAINING',status:'RUNNING',algorithm_name:'已有训练任务'},
+ ];
+ const reportReads:string[]=[];
  let posts=0,resolutionCalls=0;const paths:string[]=[];const revision={repository_revision:1,annotation_revision:1,usage_revision:1,negative_pool_revision:1,negative_confirmation_revision:1};
  await page.route('**/app/**',route=>{const name=new URL(route.request().url()).pathname.slice(5)||'index.html';return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'})});
  page.on('request',r=>paths.push(new URL(r.url()).pathname));
@@ -40,10 +45,17 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
   if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,provider,user:{username:'测试'}}});
   if(path==='/api/projects/p/jobs')return route.fulfill({json:[]});
   if(path.endsWith('/log'))return route.fulfill({body:'',contentType:'text/plain'});
+  if(overlay&&createdId&&path===`/api/v44/projects/p/jobs/${createdId}/report`){
+   reportReads.push(createdId);
+   return route.fulfill({json:{ok:true,project_id:'p',job_id:createdId,state:'NOT_GENERATED',history:[]}});
+  }
+  if(overlay&&createdId&&path===`/api/projects/p/jobs/${createdId}`){
+   return route.fulfill({json:{id:createdId,project_id:'p',runtime_metrics:{epochs:[]}}});
+  }
   if(path.endsWith('/recovery')||path.endsWith('/model-initialization')||path.endsWith('/report')||path.includes('/api/projects/p/jobs/'))return route.fulfill({status:404,json:{detail:'无历史记录'}});
   if(createdId&&path==='/api/v62/projects/p/tasks/'+createdId)return route.fulfill({json:{ok:true,project_id:'p',task:{
     project_id:'p',task_id:createdId,kind:'TRAINING',status:'QUEUED',queue_priority:submittedPriority,algorithm_name:'原生训练算法'}}});
-  if(path==='/api/v62/projects/p/tasks')return route.fulfill({json:{ok:true,project_id:'p',items:[],next_cursor:null,filter_options:{}}});
+  if(path==='/api/v62/projects/p/tasks')return route.fulfill({json:{ok:true,project_id:'p',items:overlay?priorTasks:[],next_cursor:null,filter_options:{}}});
   if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'},...(staleProjectDevice?[{id:'q',name:'第二隔离项目'}]:[])]});
   if(path.endsWith('/algorithms')){
    expect(url.searchParams.get('page_size')).toBe('20');
@@ -234,6 +246,8 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
  if(overlay){
   await page.setViewportSize({width:1440,height:900});
   await page.goto(listURL);
+  await expect(page.getByRole('row').filter({hasText:'历史失败任务'})).toContainText('失败');
+  await expect(page.getByRole('row').filter({hasText:'已有训练任务'})).toBeVisible();
   await page.getByRole('button',{name:'新建训练'}).click();
   await expect(creation).toBeVisible();
   const bounds=await creation.locator('.el-dialog').boundingBox();
@@ -751,10 +765,19 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
   await expect(detail.locator('.task-identity code')).toHaveText(createdId);
   await expect(detail.locator('.task-identity')).toContainText('队列优先级 37');
   expect(posts).toBe(1);
+  await detail.getByRole('button',{name:'训练报告',exact:true}).click();
+  const report=page.getByRole('dialog',{name:'训练报告与评测',exact:true});
+  await expect(report.getByRole('heading',{name:'报告尚未生成',exact:true})).toBeVisible();
+  expect(reportReads).toEqual([createdId]);
+  await page.keyboard.press('Escape');
+  await expect(report).toBeHidden();
+  await expect(detail.locator('.task-identity code')).toHaveText(createdId);
   await page.keyboard.press('Escape');
   await expect(detail).toBeHidden();
   await expect(creation).toBeHidden();
   await expect(page).toHaveURL(/training\/tasks\?query=/);
+  expect(new URLSearchParams(page.url().split('#')[1].split('?')[1]).get('query')).toBe('原列表');
+  await expect(page.getByRole('row').filter({hasText:'历史失败任务'})).toBeVisible();
   await page.reload();
   await expect(creation).toBeHidden();
  }else await expect(page.getByRole('button',{name:'核验并创建训练',exact:true})).toBeDisabled();
