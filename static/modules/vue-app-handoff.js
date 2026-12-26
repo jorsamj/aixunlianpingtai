@@ -139,6 +139,10 @@ export async function resumeVueHandoff({state,navigate,request,windowRoot=window
  await navigate(page);
  if(expectedEvaluation)await readAlgorithm();
  if(state.project?.id!==project||state.page!==page)throw new Error('原业务页未就绪，未执行操作');
+ if(page==='质量中心'&&query.get('quality_tab')==='advanced'){
+  if(typeof windowRoot.setQualityCenterTab411!=='function')throw new Error('高级评测原入口未就绪');
+  await windowRoot.setQualityCenterTab411('advanced');
+ }
  const link=documentRoot.createElement('a');
  link.textContent='返回算法库';
  const path=`/projects/${encodeURIComponent(project)}/algorithms`;

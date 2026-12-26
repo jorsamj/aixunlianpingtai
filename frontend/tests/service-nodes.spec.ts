@@ -17,8 +17,18 @@ test('node overview displays server facts, refreshes manually, filters locally a
  const card=page.getByRole('article',{name:'边缘计算节点',exact:true});await expect(card.getByLabel('管理员允许的能力')).toContainText('training');await expect(card.getByLabel('当前有效能力')).not.toContainText('training');await expect(card.getByLabel('当前可调度能力')).toContainText('未提供独立调度准入证据');
  await page.getByRole('textbox',{name:'搜索节点',exact:true}).fill('不存在');await expect(page.getByText('没有匹配的服务节点')).toBeVisible();expect(count).toBe(1);await page.getByRole('textbox',{name:'搜索节点',exact:true}).fill('');
  for(const width of [1366,768]){await page.setViewportSize({width,height:1000});await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);await page.screenshot({path:`../test-results/vue-catalog/service-nodes-${width}.png`,fullPage:true,animations:'disabled'})}
- await page.getByRole('button',{name:'刷新节点',exact:true}).click();await expect.poll(()=>count).toBe(2);await expect(page.getByRole('button',{name:'刷新节点',exact:true})).toBeEnabled();
- hold=true;let aborted=false;page.on('requestfailed',r=>{if(r.url().includes('/service-nodes'))aborted=true});await page.getByRole('button',{name:'刷新节点',exact:true}).click();await page.getByRole('button',{name:'返回完整管理',exact:true}).click();await expect.poll(()=>aborted).toBe(true);expect(requests.every(r=>r.method==='GET')).toBe(true);expect(count).toBe(3);expect(errors).toEqual([]);await expect(page.getByRole('button',{name:'+ 新增厂商',exact:true})).toBeVisible();
+  const refreshNodes=page.getByRole('button',{name:'刷新节点',exact:true});
+  const beforeLoading=await refreshNodes.boundingBox();
+  hold=true;
+  await refreshNodes.click();
+  await expect(refreshNodes).toHaveClass(/is-loading/);
+  await expect(refreshNodes).toBeDisabled();
+  await expect(page.getByRole('region',{name:'服务节点只读总览',exact:true})).toHaveAttribute('aria-busy','true');
+  const duringLoading=await refreshNodes.boundingBox();
+  expect(beforeLoading&&duringLoading&&Math.abs(duringLoading.width-beforeLoading.width)).toBeLessThanOrEqual(1);
+  await expect.poll(()=>count).toBe(2);await expect(refreshNodes).not.toHaveClass(/is-loading/);await expect(refreshNodes).toBeEnabled();
+  await expect(page.getByRole('region',{name:'服务节点只读总览',exact:true})).toHaveAttribute('aria-busy','false');
+  hold=true;let aborted=false;page.on('requestfailed',r=>{if(r.url().includes('/service-nodes'))aborted=true});await page.getByRole('button',{name:'刷新节点',exact:true}).click();await page.getByRole('button',{name:'返回服务节点与算力',exact:true}).click();await expect.poll(()=>aborted).toBe(true);expect(requests.every(r=>r.method==='GET')).toBe(true);expect(count).toBe(3);expect(errors).toEqual([]);await expect(page.getByRole('button',{name:'+ 新增厂商',exact:true})).toBeVisible();
 });
 
 test('node overview distinguishes forbidden, failed, and empty responses',async({page})=>{
@@ -30,6 +40,42 @@ test('node overview distinguishes forbidden, failed, and empty responses',async(
   return route.fulfill({json:{ok:true,items:[],page:1,page_size:10,total:0,revision:1,templates:[]}});
  });
  await page.goto('/preview-fixture?vue_service_nodes=1');await page.waitForFunction(()=>window.fixtureReady);await page.evaluate(()=>window.setPage('服务节点只读总览'));await expect(page.getByText('没有节点读取权限',{exact:true})).toBeVisible();status=503;await page.getByRole('button',{name:'刷新节点',exact:true}).click();await expect(page.getByText('服务节点暂不可读',{exact:true})).toBeVisible();status=200;await page.getByRole('button',{name:'刷新节点',exact:true}).click();await expect(page.getByText('暂无已登记的服务节点',{exact:true})).toBeVisible();
+});
+
+test('node overview marks retained facts stale after refresh failure and clears the warning on recovery',async({page})=>{
+ let status=200,reads=0;
+ const node={node_id:'node-retained',display_name:'上次成功的节点',connection_mode:'agent',status:'ONLINE',allowed_capabilities:['training'],reported_capabilities:[],effective_capabilities:['training'],resources:{cpu:{usage_percent:17}},durable_tasks:[],reported_active_tasks:[],workers:[]};
+ await page.route('**/preview-fixture*',r=>r.fulfill({contentType:'text/html',body:fixture}));
+ await page.route('**/api/**',route=>{
+  const path=new URL(route.request().url()).pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+  if(path==='/api/v63/service-nodes'){
+   reads++;
+   return status===200?route.fulfill({json:{items:[node],supported_capabilities:['training']}}):route.fulfill({status,json:{code:'TEMPORARY',message:'节点刷新暂不可用'}});
+  }
+  return route.fulfill({json:{ok:true,items:[],page:1,page_size:10,total:0,revision:1,templates:[]}});
+ });
+ await page.goto('/preview-fixture?vue_service_nodes=1');
+ await page.waitForFunction(()=>window.fixtureReady);
+ await page.evaluate(()=>window.setPage('服务节点只读总览'));
+ const previous=page.getByRole('article',{name:'上次成功的节点',exact:true});
+ await expect(previous).toBeVisible();
+ await expect(page.locator('.node-stale-note')).toHaveCount(0);
+ status=503;
+ await page.getByRole('button',{name:'刷新节点',exact:true}).click();
+ await expect(page.getByText('节点刷新暂不可用',{exact:true})).toBeVisible();
+ const stale=page.locator('.node-stale-note');
+ await expect(stale).toContainText('当前显示上次成功读取的节点快照');
+ await expect(stale).toContainText('本次刷新失败，节点列表可能不是最新');
+ await expect(previous).toBeVisible();
+ status=200;
+ node.display_name='恢复后的节点';
+ await page.getByRole('button',{name:'刷新节点',exact:true}).click();
+ await expect(page.getByRole('article',{name:'恢复后的节点',exact:true})).toBeVisible();
+ await expect(previous).toHaveCount(0);
+ await expect(stale).toHaveCount(0);
+ await expect(page.getByText('节点刷新暂不可用',{exact:true})).toHaveCount(0);
+ expect(reads).toBe(3);
 });
 
 test('missing offline CSS keeps Vue unmounted and exposes the original management return',async({page})=>{

@@ -10,6 +10,18 @@ const task=(id,projectId,status='AWAITING_CONFIRMATION')=>({project_id:projectId
 const candidate=index=>({image_id:'image-'+index,filename:'候选 '+index+'.jpg',width:640,height:480,
   status:'success',boxes:[{label:'person',x1:64,y1:64,x2:352,y2:336,confidence:0.8}]});
 const svg='<svg xmlns="http://www.w3.org/2000/svg" width="640" height="480" viewBox="0 0 80 60"><path fill="#bccdd4" d="M0 0h80v60H0z"/><path fill="#969b95" d="M0 10h80v34H0z"/><path fill="#4a5559" d="M0 44h80v16H0z"/><path fill="#414e52" d="M47 18h22v23H47z"/><path stroke="#d9c18b" d="M0 53h80" stroke-dasharray="8 5"/><circle fill="#d1a480" cx="26" cy="15" r="4"/><path fill="#bd762a" d="M21 20h10l2 12H19z"/><path fill="#253746" d="M21 32h5v10h-5zm6 0h5v10h-5z"/></svg>';
+async function waitReviewThumbs(page){
+  await expect.poll(()=>page.evaluate(()=>{
+    const nodes=[...document.querySelectorAll('.review-candidate .media-scroll')].filter(node=>{
+      const rect=node.getBoundingClientRect();
+      return rect.width>0&&rect.height>0&&rect.bottom>0&&rect.top<window.innerHeight&&rect.right>0&&rect.left<window.innerWidth;
+    });
+    return nodes.length>0&&nodes.every(node=>{
+      const image=node.querySelector('img');
+      return node.getAttribute('aria-busy')==='false'&&image?.complete===true&&image.naturalWidth>0;
+    });
+  }),{timeout:30000}).toBe(true);
+}
 async function fixture(page){
   await page.route('**/app/**',r=>{
     const path=new URL(r.request().url()).pathname.slice('/app/'.length)||'index.html';
@@ -58,22 +70,41 @@ test('原生审核读取 24 张分页及失败诊断，三个视口保留原工�
   });
   await page.setViewportSize({width:1920,height:1080});
   await page.goto(route());
-  await expect(page.getByText('任务 review-a · 待人工审核')).toBeVisible();
+  const taskIdentity=page.locator('.review-heading').getByTitle('review-a',{exact:true});
+  await expect(taskIdentity).toBeVisible();
+  await expect(taskIdentity).toContainText('待人工审核');
   const cards=page.locator('.review-candidate');
   await expect(cards).toHaveCount(24);
   await expect(page.getByText('20000 张',{exact:true})).toBeVisible();
   expect(reads).toEqual([['all',null]]);
   expect(media.filter(path=>path.endsWith('/thumbnail')).length).toBeLessThanOrEqual(24);
   expect(media.filter(path=>path.endsWith('/content'))).toHaveLength(0);
-  await page.getByRole('button',{name:'列表',exact:true}).click();
-  await expect(page.locator('.review-cards')).toHaveClass(/list/);
-  await page.getByRole('button',{name:'网格',exact:true}).click();
+  const queue=page.getByRole('region',{name:'候选队列'});
+  await expect(queue).toBeVisible();
+  await expect(page.getByRole('button',{name:'列表',exact:true})).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'网格',exact:true})).toHaveCount(0);
+  expect(await queue.evaluate(node=>node.scrollHeight>node.clientHeight&&getComputedStyle(node).overflowY==='auto')).toBe(true);
   await page.getByRole('button',{name:'候选 0.jpg'}).click();
   const inspector=page.getByRole('complementary',{name:'当前图片检查'});
   await expect(inspector.getByText('草稿版本 2')).toBeVisible();
+  await page.evaluate(()=>{
+    const layer=document.createElement('div');
+    layer.id='modal-shortcut-probe';
+    layer.setAttribute('role','alertdialog');
+    layer.setAttribute('aria-modal','true');
+    layer.textContent='确认操作';
+    document.body.append(layer);
+    const event=new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true,cancelable:true});
+    document.body.dispatchEvent(event);
+    layer.dataset.passthrough=String(!event.defaultPrevented);
+  });
+  await expect(page.locator('#modal-shortcut-probe')).toHaveAttribute('data-passthrough','true');
+  await expect(inspector.getByText('草稿版本 2')).toBeVisible();
+  await page.locator('#modal-shortcut-probe').evaluate(layer=>layer.remove());
   const canvas=page.getByRole('region',{name:'当前候选图像'});
   await expect(canvas.locator('svg rect')).toHaveCount(1);
   await expect.poll(()=>canvas.locator('img').evaluate(img=>img.naturalWidth)).toBeGreaterThan(0);
+  await waitReviewThumbs(page);
   await uxSample(page,'ai-review-dense-candidates');
   await expect(inspector.locator('img')).toHaveCount(0);
   await inspector.getByRole('button',{name:'原始候选框'}).click();
@@ -96,6 +127,12 @@ test('原生审核读取 24 张分页及失败诊断，三个视口保留原工�
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
     if(width!==768){
       expect(await page.locator('.review-columns').evaluate(el=>getComputedStyle(el).gridTemplateColumns.split(' ').length)).toBe(3);
+      const widths=await page.locator('.review-columns').evaluate(el=>Array.from(el.children).map(child=>child.getBoundingClientRect().width));
+      expect(widths[0]).toBeGreaterThanOrEqual(220);
+      expect(widths[0]).toBeLessThanOrEqual(260);
+      expect(widths[2]).toBeGreaterThanOrEqual(280);
+      expect(widths[2]).toBeLessThanOrEqual(340);
+      await waitReviewThumbs(page);
       await page.screenshot({path:`../test-results/vue-catalog/review-workspace-${width}.png`,animations:'disabled'});
       await page.getByRole('button',{name:'关闭检查'}).click();
     }
@@ -107,16 +144,8 @@ test('原生审核读取 24 张分页及失败诊断，三个视口保留原工�
   expect(reads.filter(([operation])=>operation==='diagnostics')).toHaveLength(1);
   expect(writes).toEqual([]);
   await page.getByRole('button',{name:'关闭检查'}).click();
-  const legacy=page.getByRole('link',{name:'完整审核工作台'});
-  const destination=new URL(await legacy.getAttribute('href'),page.url());
-  expect(destination.pathname).toBe('/');
-  expect(destination.searchParams.get('project_id')).toBe(project.id);
-  expect(destination.searchParams.get('page')).toBe('自动标注及清洗');
-  expect(await page.evaluate(()=>typeof window.reviewAiLabel427)).toBe('undefined');
-  await page.route(url=>url.pathname==='/',r=>r.fulfill({path:resolve('../static/index.html'),contentType:'text/html'}));
-  await legacy.click();
-  await expect(page).toHaveURL(url=>url.pathname==='/');
-  await expect.poll(()=>page.evaluate(()=>typeof window.reviewAiLabel427==='function')).toBe(true);
+  await expect(page.getByText('其他入口',{exact:true})).toHaveCount(0);
+  await expect(page.getByRole('link',{name:'完整审核工作台'})).toHaveCount(0);
 });
 
 test('原生审核拒绝错配身份，切项目与离页取消在途读取',async({page})=>{
@@ -147,7 +176,9 @@ test('原生审核拒绝错配身份，切项目与离页取消在途读取',asy
   const cancelled=page.waitForEvent('requestfailed',{predicate:r=>r.url().includes('/slow/candidates')});
   await navigate(route('empty',other.id));
   await cancelled;
-  await expect(page.getByText('任务 empty · 失败')).toBeVisible();
+  const emptyIdentity=page.locator('.review-heading').getByTitle('empty',{exact:true});
+  await expect(emptyIdentity).toBeVisible();
+  await expect(emptyIdentity).toContainText('失败');
   await expect(page.getByText('尚未生成候选结果')).toBeVisible();
   await expect(page.getByText('0 张',{exact:true})).toHaveCount(0);
 
@@ -194,7 +225,8 @@ test('原生审核拒绝错配身份，切项目与离页取消在途读取',asy
     review_revision:1,filtered_total:1,count:1,reasons:{}}}).catch(()=>{});
   await expect(page.getByText('reviewer-three',{exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:'候选 3.jpg'})).toBeVisible();
-  await expect(page.getByText('已选 0 张',{exact:true})).toBeVisible();
+  // Switching account drops the in-flight freeze instead of showing a zero-count selection surface.
+  await expect(page.locator('.review-selection').getByText(/已选 \d+ 张/)).toHaveCount(0);
   await expect(page.getByText(/可操作 1 张/)).toHaveCount(0);
 });
 
@@ -267,4 +299,108 @@ test('正式入库仅接受有权威策略的有界显式范围',async({page})=>
   await expect(controls.getByRole('button',{name:'选择本页'})).toBeEnabled();
   await expect(recover).toHaveCount(0);
   expect(writes).toEqual([]);
+});
+
+test('迟到的结束整批回执不能污染已切换的任务',async({page})=>{
+  await fixture(page);
+  const state={task:'review-a'};
+  let release;
+  const held=new Promise(resolve=>{release=resolve});
+  const finishBodies=[];
+  await page.route('**/api/v60/projects/*/annotation-tasks/**',async r=>{
+    const {pathname}=new URL(r.request().url()),method=r.request().method();
+    if(method==='GET'&&pathname.endsWith('/'+state.task))return r.fulfill({json:task(state.task,project.id)});
+    if(method==='GET'&&pathname.endsWith('/candidates'))return r.fulfill({json:{items:[candidate(0)],total:1,next_cursor:null,review_revision:1,summary:{remaining_reviewable:1}}});
+    if(method==='POST'&&pathname.endsWith('/decisions')){
+      finishBodies.push(r.request().postDataJSON());
+      await held;
+      return r.fulfill({json:{ok:true,queued_for_commit:false,applied_images:1,boxes_added:1,
+        task:{id:'review-a',project_id:project.id,status:'SUCCEEDED'}}});
+    }
+    if(method==='GET'&&pathname.includes('/candidates/image-0'))return r.fulfill({json:{item:candidate(0),review_revision:1}});
+    return r.fulfill({json:{ok:true}});
+  });
+  await page.goto(route('review-a'));
+  await expect(page.locator('.review-heading').getByTitle('review-a')).toBeVisible();
+  await page.getByRole('button',{name:'结束整批',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:'结束本批审核'});
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button',{name:'确认结束整批',exact:true}).click();
+  await expect.poll(()=>finishBodies.length).toBe(1);
+  state.task='review-b';
+  await page.evaluate(()=>{location.hash='#/projects/review-project/ai/tasks/review-b/review'});
+  await expect(page.locator('.review-heading').getByTitle('review-b')).toBeVisible();
+  release();
+  await page.waitForTimeout(150);
+  await expect(page.locator('.review-heading').getByTitle('review-b')).toBeVisible();
+  await expect(page.getByText(/整批已结束/)).toHaveCount(0);
+  expect(finishBodies[0].reject_unmentioned).toBe(true);
+});
+
+test('结束整批回执 404 只允许同一请求编号重试',async({page})=>{
+  await fixture(page);
+  const posts=[];
+  await page.route('**/api/v60/projects/*/annotation-tasks/**',async r=>{
+    const {pathname}=new URL(r.request().url()),method=r.request().method();
+    if(method==='GET'&&pathname.endsWith('/review-missing'))return r.fulfill({json:task('review-missing',project.id)});
+    if(method==='GET'&&pathname.endsWith('/candidates'))return r.fulfill({json:{items:[candidate(0)],total:1,next_cursor:null,review_revision:1,summary:{remaining_reviewable:1}}});
+    if(method==='GET'&&pathname.includes('/candidates/image-0'))return r.fulfill({json:{item:candidate(0),review_revision:1}});
+    if(method==='GET'&&pathname.includes('/decisions/by-request/'))return r.fulfill({status:404,json:{detail:'尚无该审核操作的持久回执'}});
+    if(method==='POST'&&pathname.endsWith('/decisions')){
+      posts.push(r.request().postDataJSON());
+      if(posts.length===1)return r.abort('failed');
+      return r.fulfill({json:{ok:true,queued_for_commit:false,applied_images:0,boxes_added:0,
+        task:{id:'review-missing',project_id:project.id,status:'SUCCEEDED'}}});
+    }
+    return r.fulfill({json:{ok:true}});
+  });
+  await page.goto(route('review-missing'));
+  await page.getByRole('button',{name:'结束整批',exact:true}).click();
+  const dialog=page.getByRole('dialog',{name:'结束本批审核'});
+  await dialog.getByRole('button',{name:'确认结束整批',exact:true}).click();
+  await expect(page.getByText(/提交结果未确认/)).toBeVisible();
+  expect(posts).toHaveLength(1);
+  await page.getByRole('button',{name:'核验原操作',exact:true}).click();
+  const retry=page.getByRole('button',{name:'重试原提交（同编号）',exact:true});
+  await expect(retry).toBeVisible();
+  await retry.click();
+  await expect(page.getByText(/整批已结束/)).toBeVisible();
+  expect(posts).toHaveLength(2);
+  expect(posts[1].request_id).toBe(posts[0].request_id);
+});
+
+test('缺少跨标签锁时提前禁用结束整批',async({page})=>{
+  await page.addInitScript(()=>{
+    try{Object.defineProperty(Navigator.prototype,'locks',{value:undefined,configurable:true})}catch{}
+  });
+  await fixture(page);
+  await page.route('**/api/v60/projects/*/annotation-tasks/**',r=>{
+    const {pathname}=new URL(r.request().url());
+    if(pathname.endsWith('/review-no-lock'))return r.fulfill({json:task('review-no-lock',project.id)});
+    if(pathname.endsWith('/candidates'))return r.fulfill({json:{items:[candidate(0)],total:1,next_cursor:null,review_revision:1,summary:{remaining_reviewable:1}}});
+    if(pathname.includes('/candidates/image-0'))return r.fulfill({json:{item:candidate(0),review_revision:1}});
+    return r.fulfill({json:{ok:true}});
+  });
+  await page.goto(route('review-no-lock'));
+  await expect(page.getByRole('button',{name:'结束整批',exact:true})).toBeDisabled();
+  await expect(page.getByText(/不支持跨标签恢复锁/)).toBeVisible();
+});
+
+test('原生审核仅在 returnTo 为同源业务路径时显示返回来源',async({page})=>{
+  await fixture(page);
+  await page.route('**/api/v60/projects/*/annotation-tasks/**',r=>{
+    const {pathname}=new URL(r.request().url());
+    if(pathname.endsWith('/review-return'))return r.fulfill({json:task('review-return',project.id)});
+    if(pathname.endsWith('/candidates'))return r.fulfill({json:{items:[candidate(0)],total:1,next_cursor:null,review_revision:1,summary:{remaining_reviewable:1}}});
+    if(pathname.includes('/candidates/image-0'))return r.fulfill({json:{item:candidate(0),review_revision:1}});
+    return r.fulfill({json:{ok:true}});
+  });
+  const valid='/legacy/workbench?page=%E6%A0%87%E6%B3%A8&project_id=review-project';
+  await page.goto(`${route('review-return')}?returnTo=${encodeURIComponent(valid)}`);
+  await page.getByRole('button',{name:'更多兼容入口',exact:true}).click();
+  await expect(page.getByRole('link',{name:/返回旧版/})).toHaveAttribute('href',valid);
+  for(const bad of ['//evil.example/x','https://evil.example/x','/api/v60/projects/review-project','/app/#/projects/review-project']){
+    await page.goto(`${route('review-return')}?returnTo=${encodeURIComponent(bad)}`);
+    await expect(page.getByRole('button',{name:'更多兼容入口',exact:true})).toHaveCount(0);
+  }
 });

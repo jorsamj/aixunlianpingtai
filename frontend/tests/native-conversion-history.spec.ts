@@ -1,5 +1,7 @@
-import {expect,test,type Page} from '@playwright/test';
-import {resolve} from 'node:path';
+import {chromium,expect,test,type Page} from '@playwright/test';
+import {mkdtempSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join,resolve} from 'node:path';
 import {createHash} from 'node:crypto';
 
 async function assets(page:Page){
@@ -41,9 +43,36 @@ test('native conversion detail reads bound numeric history without creating vali
   return route.fulfill({status:404,json:{detail:'unexpected '+path}});
  });
  await page.goto('/app/#/projects/p/conversions/job-1');
+ const qualitySummary=page.getByRole('region',{name:'质量准入摘要'});
+ await expect(qualitySummary).toBeVisible();
+ const progress=page.getByRole('region',{name:'转换任务进度'});
+ await expect(progress.getByText('100%',{exact:true})).toHaveCount(1);
+ await expect(progress.getByText('任务状态 已完成',{exact:true})).toHaveCount(0);
+ await expect(progress.getByRole('progressbar',{name:'完成百分比'})).toHaveAttribute('aria-valuenow','100');
+ await expect(qualitySummary.locator('.admission-status')).toContainText('正式交付准入');
+ await expect(qualitySummary.locator('.admission-status')).toContainText('不允许（未满足正式交付准入）');
+ await page.setViewportSize({width:1280,height:720});
+ await page.screenshot({path:'../test-results/vue-catalog/conversion-detail-1280x720.png',fullPage:true,animations:'disabled'});
+ const resultsTab=page.getByRole('tab',{name:'转换结果',exact:true});
+ const logsTab=page.getByRole('tab',{name:'执行日志',exact:true});
+ const qualityTab=page.getByRole('tab',{name:'质量验证',exact:true});
+ await resultsTab.focus();
+ await page.keyboard.press('ArrowLeft');
+ await expect(logsTab).toBeFocused();
+ await expect(logsTab).toHaveAttribute('aria-selected','true');
+ await expect(page.getByRole('tabpanel',{name:'执行日志',exact:true})).toBeVisible();
+ await page.screenshot({path:test.info().outputPath('conversion-log-keyboard-focus.png'),animations:'disabled'});
  await expect(page.getByRole('heading',{name:'源模型身份'})).toBeVisible();
  await expect(page.getByText('a'.repeat(64),{exact:true})).toBeVisible();
+ await expect(page.locator('details.technical-disclosure').first()).not.toHaveAttribute('open','');
  expect(historyReads).toBe(0);
+ await page.keyboard.press('Home');
+ await expect(resultsTab).toBeFocused();
+ await page.keyboard.press('ArrowRight');
+ await expect(qualityTab).toBeFocused();
+ await expect(resultsTab).toHaveAttribute('tabindex','-1');
+ await page.keyboard.press('Tab');
+ await expect(page.getByRole('tabpanel',{name:'质量验证',exact:true})).toBeFocused();
  await page.getByRole('button',{name:'读取数值验证历史'}).click();
  await expect(page.getByRole('row').filter({hasText:'nv_previous'})).toContainText('consistent');
  await page.getByRole('button',{name:'刷新数值验证历史'}).click();
@@ -85,12 +114,14 @@ test('native numeric validation sends the original multipart contract and recove
   return route.fulfill({status:404,json:{detail:'unexpected '+path}});
  });
  await page.goto('/app/#/projects/p/conversions/job-1');
+ await page.getByRole('tab',{name:'质量验证',exact:true}).click();
  await page.getByLabel('验证图片').setInputFiles({name:'sample.png',mimeType:'image/png',buffer:Buffer.from('fixture')});
  await page.getByRole('button',{name:'开始数值验证'}).click();
  expect(writes).toBe(0);
  await page.getByRole('button',{name:'确认发起验证'}).click();
  await expect(page.getByText('数值验证提交回执未知。')).toBeVisible();
  await page.reload();
+ await page.getByRole('tab',{name:'质量验证',exact:true}).click();
  await expect.poll(()=>readbacks).toBe(1);
  await expect(page.getByRole('button',{name:'刷新验证报告'})).toBeVisible();
  await expect(page.getByText('unavailable',{exact:true})).toBeVisible();
@@ -137,12 +168,14 @@ test('native numeric validation resumes the same ordered samples on plain LAN HT
   return route.fulfill({status:404,json:{detail:'unexpected '+path}});
  });
  await page.goto('http://training.test/app/#/projects/p/conversions/job-1');
+ await page.getByRole('tab',{name:'质量验证',exact:true}).click();
  await expect.poll(()=>page.evaluate(()=>globalThis.isSecureContext||!!crypto.subtle)).toBe(false);
  await page.getByLabel('验证图片').setInputFiles(files);
  await page.getByRole('button',{name:'开始数值验证'}).click();
  await page.getByRole('button',{name:'确认发起验证'}).click();
  await expect(page.getByText('数值验证提交回执未知。')).toBeVisible();
  await page.reload();
+ await page.getByRole('tab',{name:'质量验证',exact:true}).click();
  await expect.poll(()=>readbacks).toBe(1);
  expect(writes).toBe(1);
  const original=page.getByLabel('按原顺序重选验证图片');
@@ -193,6 +226,9 @@ test('native conversion stop requires confirmation and reads server state after 
 
 test('native conversion history reuses the pilot read-only view against the v42 asset projection',async({page})=>{
  const writes:string[]=[];page.on('request',r=>{if(!['GET','HEAD'].includes(r.method()))writes.push(r.method()+' '+new URL(r.url()).pathname)});
+ const offline={...deployment,id:'mm-offline',target:'cambricon',target_name:'寒武纪 MagicMind',status:'blocked_by_hardware',
+  stage:'等待目标硬件验证',hardware_verified:false,runtime_verified:false,params:{chip:'mlu370-s4',precision:'fp16',sdk_version:'1.14.2'},
+  outputs:[{...deployment.outputs[0],file_name:'mlu370-s4-fp16.mm_model'}]};
  await assets(page);
  await page.route('**/api/**',route=>{
   const url=new URL(route.request().url()),path=url.pathname;
@@ -202,7 +238,8 @@ test('native conversion history reuses the pilot read-only view against the v42 
    expect(url.searchParams.get('asset_view')).toBe('true');
    expect(url.searchParams.get('page')).toBe('1');
    expect(url.searchParams.get('page_size')).toBe('20');
-   return route.fulfill({json:historyPage});
+   return route.fulfill({json:{...historyPage,total:2,items:[deployment,offline],
+    filter_options:{...historyPage.filter_options,status:['done','blocked_by_hardware']}}});
   }
   return route.fulfill({status:404,json:{detail:'unexpected '+path}});
  });
@@ -211,30 +248,25 @@ test('native conversion history reuses the pilot read-only view against the v42 
  await expect(page.getByText('算法 A',{exact:true})).toBeVisible();
  await expect(page.getByRole('row').filter({hasText:'job-1'})).toBeVisible();
  await expect(page.getByRole('row').filter({hasText:'job-1'})).toContainText('RKNN');
- await expect(page.getByText('共 1 条 · 当前版本范围',{exact:true})).toBeVisible();
+ const offlineRow=page.getByRole('row').filter({hasText:'mm-offline'});
+ await expect(offlineRow.getByText('硬件待验证',{exact:true})).toBeVisible();
+ await expect(offlineRow.getByText('等待目标硬件验证',{exact:true})).toBeVisible();
+ await expect(offlineRow.locator('.el-tag')).toHaveClass(/el-tag--warning/);
+ await expect(page.getByText('共 2 条 · 当前版本范围',{exact:true})).toBeVisible();
+ const statusFilter=page.getByRole('combobox',{name:'转换状态',exact:true});
+ await page.locator('.el-select__wrapper').filter({has:statusFilter}).click();
+ await expect(page.getByRole('option',{name:'硬件待验证',exact:true})).toBeVisible();
+ await statusFilter.press('Escape');
+ await page.screenshot({path:test.info().outputPath('conversion-history-hardware-pending.png'),animations:'disabled'});
  // T2-C: creation is native now; the read-only pilot list still owns the records.
- await expect(page.getByRole('button',{name:'创建版本转换',exact:true})).toBeVisible();
- await expect(page.getByRole('button',{name:'完整版本转换与验证',exact:true})).toBeVisible();
- await page.getByRole('button',{name:'查看转换job-1详情',exact:true}).click();
- const drawer=page.getByRole('dialog',{name:'转换任务诊断与证据'});
- await expect(drawer).toBeVisible();
- await expect(drawer).toContainText('数值一致性状态');
- await expect(drawer).toContainText('matched');
- await expect(drawer).toContainText('model.rknn');
- await expect(drawer).toContainText('2.3.0');
- await drawer.getByText('源模型身份与摘要',{exact:true}).click();
- await expect(drawer.getByText('a'.repeat(64),{exact:true})).toBeVisible();
- if(process.env.MC_UI3E_EVIDENCE)for(const [width,height] of [[1280,720],[1440,900],[1920,1080]]){
-  await page.setViewportSize({width,height});
-  await page.screenshot({path:resolve(process.env.MC_UI3E_EVIDENCE,`history-drawer-${width}x${height}.png`),animations:'disabled'});
- }
- await expect(drawer.getByRole('button',{name:'转换任务详情',exact:true})).toBeVisible();
- await drawer.getByRole('button',{name:'返回当前记录列表',exact:true}).click();
- await expect(drawer).toBeHidden();
- expect(writes).toEqual([]);
+   await expect(page.getByRole('button',{name:'新建转换',exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'完整版本转换与验证',exact:true})).toHaveCount(0);
+  await page.getByRole('button',{name:'查看转换job-1详情',exact:true}).click();
+  await expect(page).toHaveURL(/\/app\/#\/projects\/p\/conversions\/job-1/);
+  expect(writes).toEqual([]);
 });
 
-test('algorithm library keeps conversion creation and opens the matching version history',async({page})=>{
+test('algorithm library keeps conversion creation and opens the matching version history',async({page},info)=>{
  await assets(page);
  const algorithm={id:'a',name:'算法 A',algorithm_type:'yolo_ultralytics',source_type:'local',trainable:true,version_count:1,current_version_id:'v',current_version:{id:'v',version_name:'版本 V1'},editable:true};
  const version={id:'v',algorithm_id:'a',version_name:'版本 V1',training_status:'SUCCEEDED',framework:'ultralytics',has_model:true};
@@ -245,20 +277,32 @@ test('algorithm library keeps conversion creation and opens the matching version
   if(path==='/api/v12/projects/p/algorithms')return route.fulfill({json:{ok:true,project_id:'p',items:[algorithm],total:1,page:1,page_size:10,filter_options:{algorithm_type:['yolo_ultralytics'],industry:[]}}});
   if(path==='/api/v12/projects/p/algorithms/a')return route.fulfill({json:{ok:true,project_id:'p',algorithm,items:[version],total:1,page:1,page_size:20,versions_deferred:false}});
   if(path==='/api/v42/projects/p/algorithms/a/versions/v/deployments')return route.fulfill({json:historyPage});
+  const job='/api/v39/projects/p/deploy/jobs/job-1';
+  if(path===job)return route.fulfill({json:{...deployment,project_id:'p',source_trace:deployment.source_identity}});
+  if(path===job+'/log')return route.fulfill({contentType:'text/plain',body:'转换完成'});
   return route.fulfill({status:404,json:{detail:'unexpected '+path}});
  });
  await page.goto('/app/#/projects/p/algorithms');
- await page.getByRole('button',{name:'算法 A',exact:true}).click();
+ await page.getByRole('link',{name:'算法 A',exact:true}).click();
  const row=page.getByRole('row',{name:/版本 V1/});
- const nativeLink=row.getByRole('link',{name:'转换记录',exact:true});
- await expect(nativeLink).toBeVisible();
- await expect(nativeLink).toHaveAttribute('href',/#\/projects\/p\/algorithms\/a\/versions\/v\/conversions\?.*algorithm_name=/);
- await expect(row.getByRole('link',{name:'创建转换',exact:true})).toHaveAttribute('href',/algorithm=a&convert_version=v/);
- await nativeLink.click();
- await expect(page).toHaveURL(/\/app\/#\/projects\/p\/algorithms\/a\/versions\/v\/conversions\?/);
- await expect(page.getByRole('heading',{name:'转换记录与诊断',exact:true})).toHaveText('转换记录与诊断');
- await expect(page.getByRole('row').filter({hasText:'job-1'})).toBeVisible();
-});
+ const historyButton=row.getByRole('button',{name:'转换',exact:true});
+ await expect(historyButton).toBeVisible();
+ await expect(row.getByRole('button',{name:'创建转换',exact:true})).toHaveCount(0);
+ await historyButton.click();
+ await expect(page).toHaveURL(/algorithms\?.*conversions=v/);
+  const historyDialog=page.getByRole('dialog',{name:'转换记录',exact:true});
+  await expect(historyDialog).toBeVisible();
+  await expect(historyDialog.getByRole('button',{name:'新建转换',exact:true})).toBeVisible();
+  await expect(historyDialog.getByRole('row').filter({hasText:'job-1'})).toBeVisible();
+  await page.setViewportSize({width:1440,height:900});
+  await page.screenshot({path:info.outputPath('algorithm-library-conversion-history-1440x900.png'),animations:'disabled'});
+  await historyDialog.getByRole('button',{name:'查看转换job-1详情',exact:true}).click();
+  const conversionDetail=page.getByRole('dialog',{name:'转换任务详情',exact:true});
+  await expect(conversionDetail.getByRole('tab',{name:'转换结果',exact:true})).toBeVisible();
+  await page.screenshot({path:info.outputPath('algorithm-library-conversion-detail-1440x900.png'),animations:'disabled'});
+  await conversionDetail.getByRole('tab',{name:'执行日志',exact:true}).click();
+  await expect(conversionDetail.getByRole('heading',{name:'源模型身份',exact:true})).toBeVisible();
+ });
 
 
 test('imported external conversion pages reset to page one when the filter is submitted',async({page})=>{
@@ -319,9 +363,11 @@ test('conversion selectors preserve source identity and invalidate parameters wh
  const resolved:Record<string,unknown>[]=[];
  const created:Record<string,unknown>[]=[];
  let lookups=0;
+ let provider='changlian';
+ let sourceReads=0;
  await page.route('**/api/**',route=>{
   const request=route.request(),url=new URL(request.url()),path=url.pathname;
-  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true}});
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,provider,user:{username:'operator'}}});
   if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
   if(path==='/api/v12/projects/p/algorithms')return route.fulfill({json:{ok:true,project_id:'p',items:[algorithm],total:1,page:1,page_size:10}});
   if(path==='/api/v12/projects/p/algorithms/a')return route.fulfill({json:{ok:true,project_id:'p',algorithm,items:[version],total:1,page:1,page_size:20,versions_deferred:false}});
@@ -339,10 +385,14 @@ test('conversion selectors preserve source identity and invalidate parameters wh
     {id:'offline',name:'RKNN 备用环境',kind:'rockchip',status:'unavailable',message:'未安装对应 SDK'},
    ]}});
   }
-  if(path===root+'/source-models')return route.fulfill({json:{ok:true,items:[
-   {id:sourceId,kind:'algorithm_version',label:'巡检检测模型',algorithm_name:'设备巡检',version_name:'版本 V1',framework:'Ultralytics',size_mb:12},
-   {id:'version::a::v2',kind:'algorithm_version',label:'巡检检测模型',algorithm_name:'设备巡检',version_name:'版本 V2（补充夜间低照度样本与密集目标）',framework:'Ultralytics'},
-  ]}});
+  if(path===root+'/source-models'){
+   sourceReads++;
+   if(sourceReads===1)return route.fulfill({status:403,json:{detail:'源模型列表无权读取'}});
+   return route.fulfill({json:{ok:true,items:[
+    {id:sourceId,kind:'algorithm_version',label:'巡检检测模型',algorithm_name:'设备巡检',version_name:'版本 V1',framework:'Ultralytics',size_mb:12},
+    {id:'version::a::v2',kind:'algorithm_version',label:'巡检检测模型',algorithm_name:'设备巡检',version_name:'版本 V2（补充夜间低照度样本与密集目标）',framework:'Ultralytics'},
+   ]}});
+  }
   if(path===root+'/resolve'){
    expect(request.method()).toBe('POST');
    const body=request.postDataJSON();
@@ -357,13 +407,14 @@ test('conversion selectors preserve source identity and invalidate parameters wh
   }
   if(path===root+'/jobs'&&request.method()==='POST'){
    created.push(request.postDataJSON());
-   return route.abort();
+   return route.fulfill({status:429,body:'gateway response',contentType:'text/plain'});
   }
   return route.fulfill({status:404,json:{detail:'unexpected '+path}});
  });
- const combo=(name:string)=>page.getByRole('combobox',{name,exact:true});
+ const conversionDialog=()=>page.getByRole('dialog',{name:'创建模型转换',exact:true});
+ const combo=(name:string)=>conversionDialog().getByRole('combobox',{name,exact:true});
  const options=(name:string)=>page.getByRole('listbox',{name,exact:true});
- const trigger=(name:string)=>page.locator('.el-select__wrapper').filter({has:combo(name)});
+ const trigger=(name:string)=>conversionDialog().locator('.el-select__wrapper').filter({has:page.getByRole('combobox',{name,exact:true})});
  async function expectSelectClosed(name:string){
   await expect(combo(name)).toHaveAttribute('aria-expanded','false');
   await expect(options(name)).toBeHidden();
@@ -408,15 +459,29 @@ test('conversion selectors preserve source identity and invalidate parameters wh
   if(initialViewport)await page.setViewportSize(initialViewport);
  }
  await page.goto('/app/#/projects/p/algorithms');
- await page.getByRole('button',{name:'设备巡检',exact:true}).click();
- const launcher=page.getByRole('row',{name:/版本 V1/}).getByRole('link',{name:'创建转换',exact:true});
+ await page.getByRole('link',{name:'设备巡检',exact:true}).click();
+ const launcher=page.getByRole('row',{name:/版本 V1/}).getByRole('button',{name:'转换',exact:true});
  await launcher.click();
+ const records=page.getByRole('dialog',{name:'转换记录',exact:true});
+ await expect(records).toBeVisible();
+ await records.getByRole('button',{name:'新建转换',exact:true}).click();
  const dialog=page.getByRole('dialog',{name:'创建模型转换'});
  await expect(dialog).toBeVisible();
- await expect(dialog.getByRole('heading',{name:'创建模型转换'})).toBeVisible();
- await expect(page).toHaveURL(/algorithms\?algorithm=a&convert_version=v/);
- await expect(page.getByRole('link',{name:'完整转换工作台'})).toHaveAttribute('href',/algorithm_id=a&version_id=v&action=conversion/);
- await combo('源模型').click();
+  await expect(dialog.getByRole('heading',{name:'创建模型转换'})).toBeVisible();
+   await expect(page).toHaveURL(/algorithms\?algorithm=a&conversions=v&convert_version=v/);
+  // A rejected source read is a recoverable error, never the successful-empty state.
+  const sourceFailure=dialog.getByRole('alert').filter({hasText:'源模型读取失败'});
+  await expect(sourceFailure).toContainText('源模型列表无权读取');
+  await expect(dialog.getByText('当前项目没有可转换的源模型。',{exact:true})).toHaveCount(0);
+  await expect(combo('源模型')).toHaveCount(0);
+  expect(sourceReads).toBe(1);
+  await dialog.getByRole('button',{name:'重新读取',exact:true}).click();
+  await expect(sourceFailure).toHaveCount(0);
+  await expect(combo('源模型')).toBeVisible();
+  await expect(trigger('源模型')).toContainText('巡检检测模型');
+  await expect(trigger('源模型')).toContainText('版本 V1');
+  expect(sourceReads).toBe(2);
+  await combo('源模型').click();
  await combo('源模型').fill('低照度');
  await expect(page.getByRole('option',{name:/版本 V2/})).toBeVisible();
  await expect(page.getByRole('option',{name:/版本 V1/})).toHaveCount(0);
@@ -465,8 +530,9 @@ test('conversion selectors preserve source identity and invalidate parameters wh
  await page.getByRole('textbox',{name:'输入尺寸'}).fill('640');
  await dialog.getByRole('button',{name:'关闭',exact:true}).click();
  await expect(dialog).toBeHidden();
- await expect(launcher).toBeFocused();
- await launcher.click();
+ const newConversion=records.getByRole('button',{name:'新建转换',exact:true});
+ await expect(newConversion).toBeFocused();
+ await newConversion.click();
  await expect(dialog.getByRole('textbox',{name:'输入尺寸'})).toHaveValue('640');
  await page.getByRole('textbox',{name:'输入尺寸'}).clear();
  await choose('目标格式',/ONNX/);
@@ -488,8 +554,189 @@ test('conversion selectors preserve source identity and invalidate parameters wh
  const verify=dialog.getByRole('button',{name:'核验原请求',exact:true});
  await expect(verify).toBeVisible();
  await capture('receipt-unknown');
+ provider='local';
+ await verify.click();
+ await expect(dialog.getByText(/登录账号已变化/)).toBeVisible();
+ expect(lookups).toBe(0);
+ provider='changlian';
  await verify.click();
  await expect(dialog.getByText('服务器正在准备该转换请求，请稍后继续核验。')).toBeVisible();
  expect(lookups).toBe(1);
  expect(created).toHaveLength(1);
+});
+
+test('source model read separates timeout, confirmed empty and unqualified version without substituting identity',async({page})=>{
+ await assets(page);
+ await page.clock.install();
+ const root='/api/v39/projects/p/deploy';
+ const wanted='version::a::v';
+ let mode:'timeout'|'empty'|'blocked'='timeout',reads=0;
+ let heldRoute:import('@playwright/test').Route|null=null;
+ await page.route('**/api/**',async route=>{
+  const request=route.request(),path=new URL(request.url()).pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+  if(path==='/api/v39/deploy/catalog')return route.fulfill({json:{templates:[],vendors:[],chips:[]}});
+  if(path==='/api/v39/deploy/resources')return route.fulfill({json:{ok:true,items:[]}});
+  if(path===root+'/source-models'){
+   reads++;
+   if(mode==='timeout'){heldRoute=route;return;}
+   if(mode==='blocked')return route.fulfill({json:{ok:true,items:[
+    {id:'version::a::other',kind:'algorithm_version',label:'其他模型',algorithm_name:'设备巡检',version_name:'版本 V2'},
+   ],blocked:[{id:wanted,algorithm_id:'a',version_id:'v',blocked_message:'该版本缺少合格的转换产物',blocked_action:'回到版本详情验证产物'}]}});
+   return route.fulfill({json:{ok:true,items:[],blocked:[]}});
+  }
+  return route.fulfill({status:404,json:{detail:'unexpected '+path}});
+ });
+ const dialog=()=>page.locator('.conversion-workspace');
+ await page.goto(`/app/#/projects/p/conversions/new?algorithm=a&version=v`);
+ await expect(dialog()).toBeVisible();
+ await expect(dialog().getByRole('status').filter({hasText:'正在读取源模型'})).toBeVisible();
+ expect(reads).toBe(1);
+ await page.clock.fastForward(31000);
+ const sourceError=dialog().getByRole('alert').filter({hasText:'源模型读取超时'});
+ await expect(sourceError).toContainText('请求超时');
+ await expect(dialog().getByText('当前项目没有可转换的源模型。',{exact:true})).toHaveCount(0);
+ await expect(dialog().getByRole('combobox',{name:'源模型',exact:true})).toHaveCount(0);
+ if(heldRoute)await heldRoute.abort('timedout').catch(()=>{});
+ mode='empty';
+ await dialog().getByRole('button',{name:'重新读取',exact:true}).click();
+ await expect(sourceError).toHaveCount(0);
+ await expect(dialog().getByRole('alert').filter({hasText:'指定的源模型版本没有可转换的模型文件'})).toBeVisible();
+ await expect(dialog().getByText('当前项目没有可转换的源模型。',{exact:true})).toHaveCount(0);
+ expect(reads).toBe(2);
+ await page.goto('/app/#/projects/p/conversions/new');
+ await page.reload();
+ await expect(dialog()).toBeVisible();
+ await expect(dialog().getByText('当前项目没有可转换的源模型。',{exact:true})).toBeVisible();
+ await expect(dialog().getByRole('button',{name:'重新读取',exact:true})).toHaveCount(0);
+ expect(reads).toBe(3);
+ mode='blocked';
+ await page.goto(`/app/#/projects/p/conversions/new?algorithm=a&version=v`);
+ await page.reload();
+ await expect(dialog()).toBeVisible();
+ await expect(dialog().getByRole('alert').filter({hasText:'该版本缺少合格的转换产物'})).toContainText('回到版本详情验证产物');
+ await expect(dialog().getByRole('combobox',{name:'源模型',exact:true})).toHaveValue('');
+ await expect(dialog().getByRole('option',{name:/版本 V2/})).toHaveCount(0);
+ expect(reads).toBe(4);
+});
+
+function conversionStatusFixture(){
+ const history={...historyPage,total:6,filter_options:{status:['done','running','queued','mystery_state'],target:['rknn'],chip:['rk3588'],precision:['fp16'],csc:['0']},items:[
+  {...deployment,id:'job-success',status:'done',stage:'completed',progress:100,task_status:'SUCCEEDED'},
+  {...deployment,id:'job-progress',status:'running',stage:'converting',progress:62,task_status:'RUNNING'},
+  {...deployment,id:'job-unknown',status:'mystery_state',stage:'mystery_stage',progress:40},
+  {...deployment,id:'job-no-progress',status:'queued',stage:'resource_waiting',progress:null},
+  {...deployment,id:'job-zero',status:'queued',stage:'queued',progress:0},
+  {...deployment,id:'job-missing',status:undefined,stage:undefined,progress:undefined},
+ ]};
+ return history as any;
+}
+
+async function routeConversionStatuses(page:Page,history:any){
+ await page.route('**/api/**',route=>{
+  const url=new URL(route.request().url()),path=url.pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'隔离用户'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+  if(path==='/api/v42/projects/p/algorithms/a/versions/v/deployments'){
+   expect(url.searchParams.get('asset_view')).toBe('true');
+   expect(url.searchParams.get('page')).toBe('1');
+   expect(url.searchParams.get('page_size')).toBe('20');
+   return route.fulfill({json:history});
+  }
+  return route.fulfill({status:404,json:{detail:'unexpected '+path}});
+ });
+}
+
+test('conversion history shows Chinese execution state and verified stage names with raw evidence kept',async({page},info)=>{
+ await assets(page);
+ const history=conversionStatusFixture();await routeConversionStatuses(page,history);
+ await page.setViewportSize({width:1440,height:900});
+ await page.goto('/app/#/projects/p/algorithms/a/versions/v/conversions?algorithm_name='+encodeURIComponent('算法 A')+'&version_name='+encodeURIComponent('版本 V1'));
+ await expect(page.getByRole('heading',{name:'转换记录与诊断',exact:true})).toBeVisible();
+ const row=id=>page.getByRole('row').filter({hasText:id});
+ await expect(row('job-success').locator('td').nth(2)).toContainText('已完成');
+ const progress=row('job-progress').locator('td').nth(2);
+ await expect(progress.locator('.el-tag')).toHaveText('执行中');
+ await expect(progress).toContainText('转换中 · 62%');
+ const unknown=row('job-unknown').locator('td').nth(2);
+ await expect(unknown.locator('.el-tag')).toHaveText('状态待核验');
+ await expect(unknown.locator('.el-tag')).toHaveAttribute('title','mystery_state');
+ await expect(unknown.locator('span[title="mystery_stage"]')).toHaveText('阶段待核验');
+ await expect(unknown).toContainText('40%');
+ const missingProgress=row('job-no-progress').locator('td').nth(2);
+ await expect(missingProgress).toContainText('等待资源 · 未提供');
+ const zero=row('job-zero').locator('td').nth(2);
+ await expect(zero).toContainText('排队中 · 0%');
+ const missing=row('job-missing').locator('td').nth(2);
+ await expect(missing.locator('.el-tag')).toHaveText('未提供');
+ await expect(missing).toContainText('未提供 · 未提供');
+ await expect(page.getByRole('button',{name:'查看转换job-success详情',exact:true})).toBeVisible();
+ await expect(page.getByRole('button',{name:'更多操作：job-success',exact:true})).toBeVisible();
+ await page.locator('.history-filters .el-select').first().click();
+ await expect(page.getByRole('option',{name:'mystery_state',exact:true})).toBeVisible();
+ await page.getByRole('option',{name:'mystery_state',exact:true}).click();
+ const request=page.waitForRequest(req=>new URL(req.url()).pathname==='/api/v42/projects/p/algorithms/a/versions/v/deployments'&&new URL(req.url()).searchParams.get('status')==='mystery_state');
+ await page.getByRole('button',{name:'查询记录',exact:true}).click();
+ const sent=new URL((await request).url());
+ expect(sent.searchParams.get('asset_view')).toBe('true');expect(sent.searchParams.get('page')).toBe('1');expect(sent.searchParams.get('page_size')).toBe('20');
+ expect(sent.searchParams.get('status')).toBe('mystery_state');
+ await page.screenshot({path:info.outputPath('conversion-history-statuses-1440x900.png'),animations:'disabled'});
+});
+
+test('conversion history row actions stay reachable and row menu opens at real Chrome 150 percent zoom',async({},info)=>{
+ test.setTimeout(60_000);
+ const directory=mkdtempSync(join(tmpdir(),'conversion-history-real-zoom-'));
+ const context=await chromium.launchPersistentContext(join(directory,'profile'),{channel:'chrome',viewport:{width:1280,height:720}});
+ try{
+  const page=context.pages()[0];const settings=await context.newPage();
+  await settings.goto('chrome://settings/appearance',{waitUntil:'domcontentloaded'});
+  await settings.evaluate(value=>chrome.settingsPrivate.setDefaultZoom(value),1.5);
+  await expect.poll(()=>page.evaluate(()=>devicePixelRatio)).toBe(1.5);
+  await expect.poll(async()=>Math.abs(await page.evaluate(()=>innerWidth)-1280/1.5)).toBeLessThan(1);
+  await assets(page);await routeConversionStatuses(page,conversionStatusFixture());
+  await page.goto('http://127.0.0.1:8027/app/#/projects/p/algorithms/a/versions/v/conversions?algorithm_name='+encodeURIComponent('算法 A')+'&version_name='+encodeURIComponent('版本 V1'));
+  await expect(page.getByRole('heading',{name:'转换记录与诊断',exact:true})).toBeVisible({timeout:30000});
+  const menuButton=page.getByRole('button',{name:'更多操作：job-success',exact:true});
+  await menuButton.evaluate(element=>element.scrollIntoView({block:'center',inline:'nearest'}));
+  await expect(menuButton).toBeInViewport();
+  await menuButton.click();
+  const visibleMenu=page.locator('[role="menu"]:visible');
+  await expect(visibleMenu).toHaveCount(1);
+  const menuItems=visibleMenu.getByRole('menuitem');
+  await expect(menuItems.getByText('查看详情',{exact:true})).toBeVisible();
+  const menuBox=await visibleMenu.boundingBox();
+  const triggerBox=await menuButton.boundingBox();
+  expect(triggerBox).not.toBeNull();
+  const itemBoxes=await menuItems.evaluateAll(nodes=>nodes.map(node=>{
+    const r=node.getBoundingClientRect();
+    return {left:r.left,top:r.top,right:r.right,bottom:r.bottom,width:r.width,height:r.height};
+  }));
+  expect(menuBox).not.toBeNull();
+  const viewport=await page.evaluate(()=>({width:innerWidth,height:innerHeight,dpr:devicePixelRatio,scrollX,scrollY,documentWidth:document.documentElement.scrollWidth}));
+  const within=(box:{left:number;top:number;right:number;bottom:number})=>
+    box.left>=0&&box.top>=0&&box.right<=viewport.width+1&&box.bottom<=viewport.height+1;
+  writeFileSync(info.outputPath('conversion-history-row-menu-150pct-geometry.json'),JSON.stringify({
+    viewport,trigger:triggerBox,menu:menuBox,items:itemBoxes,
+  },null,2));
+  expect(viewport.dpr).toBe(1.5);
+  expect(viewport.documentWidth).toBeLessThanOrEqual(viewport.width+1);
+  expect(within({left:triggerBox!.x,top:triggerBox!.y,right:triggerBox!.x+triggerBox!.width,bottom:triggerBox!.y+triggerBox!.height})).toBe(true);
+  expect(within({left:menuBox!.x,top:menuBox!.y,right:menuBox!.x+menuBox!.width,bottom:menuBox!.y+menuBox!.height})).toBe(true);
+  expect(itemBoxes.length).toBeGreaterThan(0);
+  expect(itemBoxes.every(within)).toBe(true);
+  await expect(menuItems.first()).toBeInViewport();
+  await expect(menuItems.last()).toBeInViewport();
+  const screenshotSession=await context.newCDPSession(page);
+  const screenshot=await screenshotSession.send('Page.captureScreenshot',{
+    format:'png',fromSurface:true,captureBeyondViewport:false,
+  });
+  await screenshotSession.detach();
+  writeFileSync(info.outputPath('conversion-history-row-menu-150pct-1280x720.png'),Buffer.from(screenshot.data,'base64'));
+  const detailItem=menuItems.getByText('查看详情',{exact:true});
+  const detailBox=await detailItem.boundingBox();
+  expect(detailBox).not.toBeNull();
+  await page.mouse.click(detailBox!.x+detailBox!.width/2,detailBox!.y+detailBox!.height/2);
+  await expect(page).toHaveURL(/\/app\/#\/projects\/p\/conversions\/job-success(?:\?|$)/);
+ }finally{await context.close();}
 });

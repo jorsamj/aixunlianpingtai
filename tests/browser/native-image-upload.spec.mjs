@@ -1,5 +1,5 @@
 import {test, expect} from '@playwright/test';
-import {spawn} from 'node:child_process';
+import {execFileSync, spawn} from 'node:child_process';
 import {mkdtempSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -42,9 +42,10 @@ function files(count, prefix = 'upload') {
 }
 async function openUpload(page, origin, projectId) {
   await page.goto(`${origin}/app/#/projects/${projectId}/materials`);
-  const actions = page.getByRole('navigation', {name: '素材操作'});
-  await actions.getByRole('button', {name: '上传图片', exact: true}).click({timeout: 15000});
-  await expect(page).toHaveURL(new RegExp(`/projects/${projectId}/materials/upload`));
+  await page.getByRole('button', {name: '上传素材', exact: true}).click({timeout: 15000});
+  const upload = page.getByRole('dialog', {name: '上传素材', exact: true});
+  await expect(upload).toBeVisible({timeout: 30000});
+  await expect(upload.getByRole('tab', {name: '图片上传'})).toHaveAttribute('aria-selected', 'true');
   await expect(page.locator('.uppy-Dashboard')).toBeVisible({timeout: 45000});
   await expect(page.locator('.uppy-Dashboard input[type=file]').first()).toBeAttached();
 }
@@ -59,22 +60,36 @@ const session = page => page.evaluate(() => {
   return key ? JSON.parse(localStorage.getItem(key)) : null;
 });
 
-test('native Vue uploads five images through the original request_id runtime and confirmation owner', async ({page, request}) => {
+test('native Vue uploads five images through the original request_id runtime and confirmation owner', async ({page, request}, info) => {
   test.setTimeout(180_000);
   const data = mkdtempSync(join(tmpdir(), 'xjalgo-native-upload-'));
   const env = {...process.env, MC_TRAIN_DATA_DIR: data, MC_PLATFORM_VERSION: 'browser-test',
     MC_ALLOW_MULTIPLE_PROJECTS_FOR_TESTS: '1', YOLO_CONFIG_DIR: join(data, 'ultralytics')};
   const {origin, child} = await startIsolated(env);
   const external = [];
+  const uploadPosts = [], poolPosts = [];
   page.on('request', req => {
     const url = new URL(req.url());
+    if (req.method() === 'POST' && /^\/api\/projects\/[^/]+\/images$/.test(url.pathname)) uploadPosts.push(req);
+    if (req.method() === 'POST' && url.pathname.endsWith('/negative-pool/members')) poolPosts.push(req);
     if (!['http:', 'https:'].includes(url.protocol)) return;
     if (url.hostname !== '127.0.0.1' && url.hostname !== 'localhost') external.push(url.href);
   });
   try {
     const project = await newProject(request, origin, '原生图片上传');
     await openUpload(page, origin, project.id);
-    await chooseAndUpload(page, files(5));
+    const sample = execFileSync('python', ['-c', `
+from PIL import Image, ImageDraw
+import sys
+image = Image.new("RGB", (96, 64), "#bccad5")
+draw = ImageDraw.Draw(image)
+draw.rectangle((0, 38, 96, 64), fill="#687b84")
+draw.rectangle((7, 8, 28, 38), fill="#455e73", outline="#d9e3ea")
+draw.rectangle((68, 8, 89, 38), fill="#455e73", outline="#d9e3ea")
+draw.rectangle((36, 32, 61, 52), fill="#c59249", outline="#6e4927")
+image.save(sys.stdout.buffer, "JPEG")
+`]);
+    await chooseAndUpload(page, files(5).map(file=>({...file,buffer:sample})));
     await expect(page.getByText(/服务器已确认 5 \/ 5 张/)).toBeVisible({timeout: 90000});
     await expect(page.locator('.upload-confirmation')).toContainText('成功入库', {timeout: 30000});
     const stored = await session(page);
@@ -88,9 +103,72 @@ test('native Vue uploads five images through the original request_id runtime and
     const list = await (await request.get(
       `${origin}/api/v61/projects/${project.id}/materials?reader_view=true&page=1&page_size=48`)).json();
     expect(list.total).toBe(5);
+    const ids = receipt.items.map(item => item.image?.id || item.image_id).sort();
+    expect(ids).toEqual(list.items.map(item => item.id).sort());
     await page.getByRole('button', {name: '查看已上传素材（5 张）', exact: true}).click();
     await expect(page).toHaveURL(new RegExp(`/projects/${project.id}/materials$`));
     await expect(page.getByText(/已选 5 张/)).toBeVisible({timeout: 30000});
+    for (const item of list.items)
+      await expect(page.getByRole('checkbox', {name: `选择 ${item.filename}`})).toBeChecked();
+    const poolPath = `${origin}/app/#/projects/${project.id}/materials/algorithm-negative-pool`;
+    const selectionSummary = page.waitForResponse(response => response.request().method() === 'POST' &&
+      new URL(response.url()).pathname.endsWith('/annotation-selections/summary'));
+    await page.goto(poolPath);
+    const summary = await selectionSummary;
+    expect(summary.ok()).toBe(true);
+    expect(summary.request().postDataJSON().image_ids.sort()).toEqual(ids);
+    expect(await summary.json()).toMatchObject({count:5, repository_revision:list.repository_revision});
+    await expect(page.getByTestId('pool-inherited-selection')).toHaveText('素材库已选 5 张');
+    await page.getByRole('button', {name:'返回素材库', exact:true}).click();
+    await expect(page.getByText(/已选 5 张/)).toBeVisible();
+    const viewports = process.env.MC_PC_LAYOUT_ONLY === '1' ? [[1440,900]] : [[390,844],[1440,900]];
+    for (const [width,height] of viewports) {
+      await page.setViewportSize({width,height});
+      if (width === 390) {
+        const images = page.locator('.material-results .material-card img');
+        await expect(images.first()).toBeInViewport({ratio:0.15});
+        await expect(images.nth(1)).toBeInViewport({ratio:0.15});
+        await expect.poll(() => images.first().evaluate(img => img.naturalWidth)).toBeGreaterThan(0);
+        await expect(page.getByRole('button', {name:'删除所选 5 张',exact:true})).toBeVisible();
+        await page.evaluate(() => window.scrollTo(0,0));
+      }
+      await page.screenshot({path:info.outputPath(`materials-uploaded-${width}x${height}.png`),animations:'disabled'});
+    }
+    const estimate = page.waitForRequest(req => req.method() === 'POST' &&
+      new URL(req.url()).pathname.endsWith('/material-batches/estimate'));
+    await page.getByRole('button', {name:'删除所选 5 张', exact:true}).click();
+    expect((await estimate).postDataJSON().selection_spec.image_ids.sort()).toEqual(ids);
+    const algorithmName = '五张素材范围核对';
+    const created = await request.post(`${origin}/api/v12/projects/${project.id}/algorithms`,
+      {data:{name:algorithmName, algorithm_type:'yolo_ultralytics'}});
+    expect(created.ok()).toBe(true);
+    const algorithmId = (await created.json()).algorithm.id;
+    const poolApi = `${origin}/api/v61/projects/${project.id}/negative-pool`;
+    const scopedPool = `${poolApi}?membership_scope=algorithm&algorithm_id=${algorithmId}`;
+    const before = await (await request.get(scopedPool)).json();
+    await page.goto(poolPath);
+    await page.getByRole('button',{name:'选择算法',exact:true}).click();
+    await page.getByRole('button',{name:algorithmName,exact:true}).click();
+    await expect(page.getByTestId('pool-inherited-selection')).toHaveText('素材库已选 5 张');
+    await page.getByRole('button',{name:'加入已选素材',exact:true}).click();
+    await page.getByRole('button',{name:'确认加入',exact:true}).click();
+    await expect(page.getByRole('checkbox',{name:/^选择池素材 /})).toHaveCount(5);
+    expect(poolPosts).toHaveLength(1);
+    const packet = poolPosts[0].postDataJSON();
+    expect(packet).toMatchObject({action:'add',algorithm_id:algorithmId,expected_revision:before.negative_pool_revision});
+    expect(packet.image_ids.sort()).toEqual(ids);
+    const operation = await request.get(`${poolApi}/operations/${packet.operation_id}?algorithm_id=${algorithmId}`);
+    expect(operation.ok()).toBe(true);
+    expect(await operation.json()).toMatchObject({operation_id:packet.operation_id,added:5});
+    const after = await (await request.get(scopedPool)).json();
+    expect(after.items.map(item=>item.id).sort()).toEqual(ids);
+    for (const item of list.items) {
+      const card = page.locator('.pool-grid article').filter({hasText:item.filename});
+      await expect(card).toBeVisible();
+      await expect(card.getByRole('checkbox',{name:`选择池素材 ${item.filename}`})).not.toBeChecked();
+    }
+    await page.screenshot({path:info.outputPath('five-confirmed-algorithm-members-1440x900.png'),animations:'disabled'});
+    expect(uploadPosts).toHaveLength(1);
     expect(external).toEqual([]);
   } finally { child.kill(); }
 });
@@ -173,7 +251,8 @@ test('switching projects never shows the previous project upload progress', asyn
 
     await page.goto(`${origin}/app/?switch=${second.id}#/projects/${second.id}/materials/upload`);
     await expect(page.locator('.uppy-Dashboard')).toBeVisible({timeout: 45000});
-    await expect(page.getByText(/服务器已确认 0 \/ 0 张/)).toBeVisible();
+    await expect(page.locator('.upload-progress')).toHaveCount(0);
+    await expect(page.getByText(/服务器已确认 1 \/ 1 张/)).toHaveCount(0);
     await expect(page.getByRole('button', {name: /查看已上传素材/})).toHaveCount(0);
     const sessions = await page.evaluate(() => Object.keys(localStorage)
       .filter(key => key.startsWith('material-upload-session:')));
@@ -221,17 +300,27 @@ test('two tabs of the same account and project cannot upload over each other', a
   }
 });
 
-test('a second tab cannot clear the active upload identity through fresh', async ({page, context, request}) => {
+test('a second tab without a completed batch cannot offer fresh while another upload owns the identity', async ({page, context, request}) => {
   test.setTimeout(240_000);
   const data = mkdtempSync(join(tmpdir(), 'xjalgo-native-upload-fresh-tabs-'));
   const env = {...process.env, MC_TRAIN_DATA_DIR: data, MC_PLATFORM_VERSION: 'browser-test',
     MC_ALLOW_MULTIPLE_PROJECTS_FOR_TESTS: '1', YOLO_CONFIG_DIR: join(data, 'ultralytics')};
   const {origin, child} = await startIsolated(env);
   let second;
+  let releaseFirstRequest;
   try {
     const project = await newProject(request, origin, '双标签清除保护');
+    let signalFirstRequest;
+    const firstRequestStarted = new Promise(resolve => { signalFirstRequest = resolve; });
+    const firstRequestHeld = new Promise(resolve => { releaseFirstRequest = resolve; });
+    let heldFirstRequest = false;
     await page.route('**/api/projects/*/images', async route => {
-      await new Promise(resolve => setTimeout(resolve, 900));
+      if (route.request().method() !== 'POST') return route.continue();
+      if (!heldFirstRequest) {
+        heldFirstRequest = true;
+        signalFirstRequest();
+        await firstRequestHeld;
+      }
       return route.continue();
     });
     await openUpload(page, origin, project.id);
@@ -241,14 +330,19 @@ test('a second tab cannot clear the active upload identity through fresh', async
     const start = page.locator('.uppy-StatusBar-actionBtn--upload');
     await expect(start).toBeVisible({timeout: 15000});
     await start.click();
-    await second.getByRole('button', {name: '再选一批', exact: true}).click();
-    await expect(second.getByText(/另一个标签页正在修改同一账号/)).toBeVisible({timeout: 30000});
+    await firstRequestStarted;
+    await expect.poll(()=>page.evaluate(()=>Object.entries(localStorage)
+      .filter(([key])=>key.startsWith('material-upload-session:v2:'))
+      .some(([,value])=>{try{return JSON.parse(value).status==='UPLOADING'}catch{return false}}))).toBe(true);
+    await expect(second.getByRole('button', {name: '再选一批', exact: true})).toHaveCount(0);
     const stillActive = await second.evaluate(() => Object.entries(localStorage)
       .filter(([key]) => key.startsWith('material-upload-session:v2:'))
       .map(([, value]) => JSON.parse(value).status));
     expect(stillActive).toContain('UPLOADING');
+    releaseFirstRequest();
     await expect(page.getByText(/服务器已确认 65 \/ 65 张/)).toBeVisible({timeout: 180000});
   } finally {
+    releaseFirstRequest?.();
     await second?.close().catch(() => {});
     child.kill();
   }
@@ -299,7 +393,7 @@ test('a second tab cannot switch the current pointer while another upload owns i
   }
 });
 
-test('without Web Locks a new upload and fresh fail closed instead of racing', async ({page, request}) => {
+test('without Web Locks an upload stops without posting and the fresh action is not offered', async ({page, request}) => {
   test.setTimeout(150_000);
   const data = mkdtempSync(join(tmpdir(), 'xjalgo-native-upload-no-locks-'));
   const env = {...process.env, MC_TRAIN_DATA_DIR: data, MC_PLATFORM_VERSION: 'browser-test',
@@ -319,7 +413,7 @@ test('without Web Locks a new upload and fresh fail closed instead of racing', a
     await chooseAndUpload(page, files(1, 'no-locks'));
     await expect(page.getByText(/不支持上传并发保护/)).toBeVisible({timeout: 30000});
     expect(posts).toBe(0);
-    await page.getByRole('button', {name: '再选一批', exact: true}).click();
+    await expect(page.getByRole('button', {name: '再选一批', exact: true})).toHaveCount(0);
     await expect(page.getByText(/不支持上传并发保护/)).toBeVisible();
   } finally { child.kill(); }
 });
@@ -368,7 +462,7 @@ function sessionKey(actorKey, projectId) {
   return `material-upload-session:v2:${encodeURIComponent(actorKey)}:${encodeURIComponent(projectId)}`;
 }
 
-test('an unresolved upload request blocks new uploads until the server proves its receipt', async ({page, request}) => {
+test('an unresolved upload request blocks new uploads until the server proves its receipt', async ({page, request}, info) => {
   test.setTimeout(180_000);
   const data = mkdtempSync(join(tmpdir(), 'xjalgo-native-upload-block-'));
   const env = {...process.env, MC_TRAIN_DATA_DIR: data, MC_PLATFORM_VERSION: 'browser-test',
@@ -391,7 +485,18 @@ test('an unresolved upload request blocks new uploads until the server proves it
     await page.goto(`${origin}/app/#/projects/${project.id}/materials/upload`);
     await expect(page.getByText('原上传请求尚未核验', {exact: false}).first()).toBeVisible({timeout: 45000});
     await expect(page.locator('.uppy-Dashboard')).toHaveCount(0);
-    await expect(page.getByRole('button', {name: '再选一批', exact: true})).toBeDisabled();
+    await expect(page.getByRole('button', {name: '再选一批', exact: true})).toHaveCount(0);
+    await expect(page.getByRole('button', {name: '核验原上传请求', exact: true})).toHaveCount(1);
+    await expect(page.getByRole('button', {name: '重新加载上传界面', exact: true})).toHaveCount(0);
+    const batchRoute=`**/api/v55/projects/${project.id}/upload-batches/${requestId}`;
+    await page.route(batchRoute,route=>route.fulfill({json:{
+      id:'another-upload',project_id:project.id,upload_request_status:'SUCCEEDED',items:[],
+    }}),{times:1});
+    await page.getByRole('button', {name: '核验原上传请求', exact: true}).first().click();
+    await expect(page.getByText(/保持待核验/)).toBeVisible({timeout:30000});
+    await expect(page.locator('.uppy-Dashboard')).toHaveCount(0);
+    await page.setViewportSize({width:1440,height:900});
+    await page.screenshot({path:info.outputPath('upload-unmatched-receipt-1440x900.png'),animations:'disabled'});
     await page.getByRole('button', {name: '核验原上传请求', exact: true}).first().click();
     await expect(page.getByText(/保持待核验|没有回执/)).toBeVisible({timeout: 30000});
     expect(posts).toBe(0);

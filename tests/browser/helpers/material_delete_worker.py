@@ -8,9 +8,21 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 import app  # noqa: E402
+from platform_core.annotation_repository import AnnotationRepository  # noqa: E402
 from platform_core.material_batches import worker_registration  # noqa: E402
 from platform_core.task_runtime.fenced_repository import FencedTaskRepository  # noqa: E402
 from platform_core.task_runtime.scheduler import Scheduler  # noqa: E402
+
+fail_ids = set(filter(None, os.environ.get("MC_TEST_DELETE_FAIL_IDS", "").split(",")))
+if fail_ids:
+    prepare_delete = AnnotationRepository.prepare_delete
+
+    def prepare_with_failure(self, token, image_ids):
+        if fail_ids.intersection(image_ids):
+            raise RuntimeError("isolated test retirement failure")
+        return prepare_delete(self, token, image_ids)
+
+    AnnotationRepository.prepare_delete = prepare_with_failure
 
 registration = worker_registration(os.environ["MC_TRAIN_DATA_DIR"])
 repository = app.shared_task_repository()

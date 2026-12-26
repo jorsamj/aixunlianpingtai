@@ -171,7 +171,7 @@ def image_rule(plan, path):
     return plan['rules'].get(folder_key(path))
 
 
-def normalize_purposes(images, selected_paths, class_purposes, group_purposes, mapping, classes, active_labels, categories):
+def normalize_purposes(images, selected_paths, class_purposes, group_purposes, mapping, classes, active_labels, categories, image_purposes=None):
     source_classes = {str(row['class_id']) for row in classes if row.get('box_count')}
     if class_purposes.keys() != source_classes:
         raise ValueError('请确认扫描中有有效标注的全部原始类别')
@@ -186,6 +186,9 @@ def normalize_purposes(images, selected_paths, class_purposes, group_purposes, m
     selected = set(valid if selected_paths is None else selected_paths)
     if not selected or not selected <= valid.keys():
         raise ValueError('选择范围为空或包含损坏、未知图片')
+    overrides = image_purposes or {}
+    if not overrides.keys() <= selected:
+        raise ValueError('逐图用途必须指向当前扫描范围内的图片')
     groups = {group['group_id']: group for folder in folder_rows(valid[path] for path in sorted(selected))
               for group in folder.get('annotation_groups', [])}
     for key, rule in group_purposes.items():
@@ -194,6 +197,13 @@ def normalize_purposes(images, selected_paths, class_purposes, group_purposes, m
         if (not group or (kind == 'negative' and (group['state'] == 'INVALID_ANNOTATION' or category not in categories))
                 or (kind != 'negative' and category)):
             raise ValueError('无标注图片分组或负样本归属无效')
+
+    excluded = {path for path, rule in overrides.items() if rule['purpose'] == 'exclude'}
+    if any(overrides[path]['category_id'] for path in excluded):
+        raise ValueError('排除图片不应包含负样本分类')
+    selected -= excluded
+    if not selected:
+        raise ValueError('请保留至少一张待导入图片')
 
     by_content = defaultdict(list)
     for path in sorted(selected):
@@ -215,6 +225,22 @@ def normalize_purposes(images, selected_paths, class_purposes, group_purposes, m
             if kind == 'negative' and usage == 'test':
                 kind = 'unclassified'
             negative = [decision['category_id']] if kind == 'negative' else []
+        if path in overrides:
+            decision = overrides[path]
+            kind, category = decision['purpose'], decision['category_id']
+            if kind == 'negative':
+                if usage == 'test' or state == 'INVALID_ANNOTATION' or category not in categories:
+                    raise ValueError('逐图负样本分类无效，或图片属于 Test/标注损坏')
+                negative = [category]
+                approved = []
+            elif category:
+                raise ValueError('只有逐图负样本可选择负样本分类')
+            elif kind == 'positive' and state == 'VALID_GT' and not approved:
+                raise ValueError('逐图正样本需要至少一个已映射的正样本标签')
+            elif kind == 'positive' and state == 'INVALID_ANNOTATION':
+                raise ValueError('标注损坏的图片不能逐图确认正样本')
+            elif kind == 'unclassified':
+                approved = []
         by_content[row['content_sha256']].append((path, {
             'folder_key': key, 'usage_intent': usage, 'sample_type': kind,
             'intended_label_codes': sorted({mapping[class_id] for class_id in approved}),

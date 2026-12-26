@@ -46,13 +46,49 @@ test('original session and management coexist with paged read-only Vue preview',
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
     await page.screenshot({path:`../test-results/vue-catalog/catalog-${width}.png`,fullPage:true});
   }
-  await page.getByRole('button',{name:'返回完整管理'}).click();
+  await page.getByRole('button',{name:'返回厂商与芯片',exact:true}).click();
   await expect(page.getByRole('button',{name:'+ 新增厂商'})).toBeVisible();
   await expect(page.locator('.catalog-preview')).toHaveCount(0);
   const before=h.requests.filter(r=>r.url.includes('observe_only=true')&&r.url.includes('entity=vendors')).length;
   await page.getByRole('button',{name:'只读预览',exact:true}).click();await expect(page.getByText('RK3588',{exact:true})).toBeVisible();
   expect(h.requests.filter(r=>r.url.includes('observe_only=true')&&r.url.includes('entity=vendors')).length).toBe(before+1);
-  expect(h.requests.every(r=>r.method==='GET')).toBe(true);expect(jsErrors).toEqual([]);
+ expect(h.requests.every(r=>r.method==='GET')).toBe(true);expect(jsErrors).toEqual([]);
+});
+
+test('vendor catalog row click switches chips while row buttons keep their own action',async({page})=>{
+ const h=await setup(page);
+ await page.getByRole('button',{name:'只读预览',exact:true}).click();
+ const vendorList=page.getByRole('region',{name:'厂商列表',exact:true});
+ const current=page.locator('.preview-current');
+ await expect(current).toHaveText('瑞芯微视觉计算');
+ await expect.poll(()=>h.requests.some(r=>r.url.includes('entity=chips')&&r.url.includes('vendor_id=vendor-0'))).toBe(true);
+ const row=code=>vendorList.getByRole('row').filter({hasText:`计算厂商 ${code}`});
+ await row('01').locator('td').nth(2).click();
+ await expect(current).toHaveText('计算厂商 01');
+ await expect.poll(()=>h.requests.some(r=>r.url.includes('entity=chips')&&r.url.includes('vendor_id=vendor-1'))).toBe(true);
+ const detailRow=vendorList.getByRole('row').filter({hasText:'瑞芯微视觉计算'});
+ const detail=detailRow.getByRole('button',{name:'查看瑞芯微视觉计算详情',exact:true});
+ await detail.click();
+ await expect(page.getByRole('button',{name:'关闭详情',exact:true})).toBeVisible();
+ await expect(current).toHaveText('计算厂商 01');
+ await page.getByRole('button',{name:'关闭详情',exact:true}).click();
+ const before=h.requests.filter(entry=>entry.url.includes('entity=chips')&&entry.url.includes('vendor_id=vendor-2')).length;
+ await vendorList.getByRole('button',{name:'计算厂商 02',exact:true}).focus();
+ await page.keyboard.press('Enter');
+ await expect(current).toHaveText('计算厂商 02');
+ await expect.poll(()=>h.requests.filter(entry=>entry.url.includes('entity=chips')&&entry.url.includes('vendor_id=vendor-2')).length).toBe(before+1);
+ const refreshVendors=vendorList.getByRole('button',{name:'刷新',exact:true});
+ const beforeLoading=await refreshVendors.boundingBox();
+ h.setHold(true);
+ await refreshVendors.click();
+ await expect(refreshVendors).toHaveClass(/is-loading/);
+ await expect(refreshVendors).toBeDisabled();
+ const duringLoading=await refreshVendors.boundingBox();
+ expect(beforeLoading&&duringLoading&&Math.abs(duringLoading.width-beforeLoading.width)).toBeLessThanOrEqual(1);
+ await expect(refreshVendors).not.toHaveClass(/is-loading/);
+ h.setHold(false);
+ await expect(refreshVendors).toBeEnabled();
+ await expect(current).toHaveText('计算厂商 02');
 });
 
 test('failed reads can retry and navigation aborts pending preview reads',async({page})=>{
@@ -62,7 +98,7 @@ test('failed reads can retry and navigation aborts pending preview reads',async(
   h.setFail(false);await page.getByRole('button',{name:'重新读取'}).click();await expect(page.getByText('RK3588',{exact:true})).toBeVisible();
   h.setHold(true);let aborted=false;page.on('requestfailed',r=>{if(r.url().includes('observe_only=true'))aborted=true});
   await page.getByRole('region',{name:'厂商列表',exact:true}).getByRole('button',{name:'刷新',exact:true}).click();
-  await page.getByRole('button',{name:'返回完整管理'}).click();
+  await page.getByRole('button',{name:'返回厂商与芯片',exact:true}).click();
   await expect(page.getByRole('button',{name:'+ 新增厂商'})).toBeVisible();await expect.poll(()=>aborted).toBe(true);
   await expect(page.locator('.catalog-preview')).toHaveCount(0);expect(h.requests.every(r=>r.method==='GET')).toBe(true);
 });
@@ -104,7 +140,10 @@ test('Catalog opt-in controls share the teleported theme and keep focus on dismi
   };
   for(const [width,height] of (screenshots?[[1280,720],[1440,900],[1920,1080]]:[[1280,720]])){
     await page.setViewportSize({width,height});
-    await panel.locator('.el-select__wrapper').filter({has:select}).click();
+    const selectWrapper=panel.locator('.el-select__wrapper').filter({has:select});
+    await selectWrapper.hover();
+    await selectWrapper.locator('.el-select__clear').click();
+    await selectWrapper.click();
     await expect(options.getByRole('option',{name:/已归档测试集/})).toBeDisabled();
     await expect(options.getByRole('option',{name:/低照度巡检/})).toBeVisible();
     await scene('catalog-multiselect',width,height);
@@ -129,7 +168,7 @@ test('Catalog opt-in controls share the teleported theme and keep focus on dismi
     await opener.click();
     const dialog=page.getByRole('dialog',{name:'示例对话框'});
     await expect(dialog).toBeVisible();
-    expect(await dialog.evaluate(el=>({outer:!el.closest('.catalog-preview'),brand:getComputedStyle(el).getPropertyValue('--el-color-primary').trim()}))).toEqual({outer:true,brand:'#2563eb'});
+    expect(await dialog.evaluate(el=>({outer:!el.closest('.catalog-preview'),brand:getComputedStyle(el).getPropertyValue('--el-color-primary').trim()}))).toEqual({outer:true,brand:'#315be8'});
     await scene('catalog-dialog',width,height);
     await dialog.getByRole('button',{name:'取消'}).click();
     await expect(opener).toBeFocused();
@@ -142,11 +181,30 @@ test('Catalog opt-in controls share the teleported theme and keep focus on dismi
     await expect(drawer).toBeHidden();
     await expect(openDrawer).toBeFocused();
   }
+  await page.setViewportSize({width:1440,height:900});
+  const matrix=panel.getByRole('region',{name:'按钮状态矩阵'});
+  const focusButton=panel.getByRole('button',{name:'焦点操作',exact:true});
+  await panel.getByRole('button',{name:'主要操作',exact:true}).focus();
+  for(let tab=0;tab<14;tab++){
+    await page.keyboard.press('Tab');
+    if(await focusButton.evaluate(el=>document.activeElement===el))break;
+  }
+  await expect(focusButton).toBeFocused();
+  await expect.poll(()=>focusButton.evaluate(el=>el.matches(':focus-visible'))).toBe(true);
+  await matrix.scrollIntoViewIfNeeded();
+  if(screenshots)await page.screenshot({path:`${screenshots}/catalog-button-states-1440x900.png`,animations:'disabled'});
   await panel.getByRole('button',{name:'更多操作'}).click();
   const menuItem=page.getByRole('menuitem',{name:'示例操作'});
   await expect(menuItem).toBeVisible();
   await menuItem.press('Enter');
   await expect(menuItem).toBeHidden();
+  await panel.getByRole('button',{name:'危险菜单示例',exact:true}).click();
+  const dangerItem=page.getByRole('menuitem',{name:'危险操作',exact:true});
+  await expect(dangerItem).toBeVisible();
+  await expect(dangerItem).toHaveClass(/workspace-menu-danger/);
+  if(screenshots)await page.screenshot({path:`${screenshots}/catalog-danger-menu-1440x900.png`,animations:'disabled'});
+  await panel.getByRole('button',{name:'危险菜单示例',exact:true}).click();
+  await expect(dangerItem).toBeHidden();
   await panel.getByRole('button',{name:'悬停提示'}).hover();
   await expect(page.getByRole('tooltip',{name:'控件提示'})).toBeVisible();
   await panel.getByRole('button',{name:'查看说明'}).click();

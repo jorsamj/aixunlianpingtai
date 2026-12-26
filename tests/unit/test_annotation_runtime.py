@@ -289,3 +289,60 @@ def test_task_prompt_override_rejects_unknown_variables_and_excessive_length(tmp
             tmp_path, "p1", {**base, "prompt_override": "x" * 12001},
             runtime=False, model_configs=[_model()], prompt_templates=[],
         )
+
+
+def test_a_frozen_task_keeps_its_prompt_version_after_the_template_changes_or_is_deleted(
+    tmp_path, monkeypatch,
+):
+    """G13.1: the frozen template version is self-contained and immutable.
+
+    Editing or deleting the library entry afterwards must not change what the
+    already-submitted task renders or which version it reports.
+    """
+    _write_project(tmp_path)
+    template = {
+        "id": "tpl-1", "name": "门岗提示词", "version": 1, "version_id": "v1",
+        "prompt": "旧模板 {{labels_json}} {{output_schema}}",
+    }
+    frozen = annotation_runtime.prepare_request(
+        tmp_path, "p1",
+        {"image_ids": ["image-1"], "labels_text": "fire",
+         "model_config_id": "model-1", "prompt_template_id": "tpl-1"},
+        runtime=False, model_configs=[_model()], prompt_templates=[template],
+    )
+    assert frozen["prompt_template_snapshot"]["version_id"] == "v1"
+    assert frozen["prompt_template_version_id"] == "v1"
+    assert frozen["prompt_source"] == "prompt_template"
+    revision = frozen["effective_prompt_revision"]
+
+    class FakeSecrets:
+        def get(self, _reference):
+            return "secret"
+
+    monkeypatch.setattr(annotation_runtime, "KeyringSecretStore", FakeSecrets)
+    monkeypatch.setattr(annotation_runtime, "provider_factory", lambda _config: object())
+
+    updated = {
+        "id": "tpl-1", "name": "门岗提示词", "version": 2, "version_id": "v2",
+        "prompt": "新模板 {{labels_json}}",
+    }
+    # The template is first edited, then removed entirely.
+    for library in ([updated], []):
+        recovered = annotation_runtime.prepare_request(
+            tmp_path, "p1", frozen, runtime=True, prompt_templates=library)
+        assert recovered["prompt_template"] == template["prompt"]
+        assert recovered["prompt_template_snapshot"]["version_id"] == "v1"
+        assert recovered["prompt_template_version_id"] == "v1"
+        assert recovered["effective_prompt_revision"] == revision
+
+
+def test_a_task_without_a_frozen_template_snapshot_refuses_a_deleted_template(tmp_path):
+    """G13.1: a bare template id may never silently fall back to another prompt."""
+    _write_project(tmp_path)
+    with pytest.raises(ValueError, match="AI_PROMPT_NOT_FOUND"):
+        annotation_runtime.prepare_request(
+            tmp_path, "p1",
+            {"labels": ["fire"], "model_config_id": "model-1",
+             "prompt_template_id": "deleted-template"},
+            runtime=True, model_configs=[_model()], prompt_templates=[],
+        )

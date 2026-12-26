@@ -102,6 +102,14 @@ export async function selectZipPositiveSample(scope){
   await kind.locator('input[type="radio"]').first().check();
   await kind.locator('.zip-sample-categories input[type="checkbox"]').first().check();
 }
+export async function confirmSignedZip(page, scope){
+  const id=await scope.locator('[data-review-key]').or(scope.and(page.locator('[data-review-key]'))).getAttribute('data-review-key');
+  const start=page.waitForRequest(request=>request.method()==='POST'&&request.url().endsWith(`/import/jobs/${id}/start`));
+  const dialog=page.waitForEvent('dialog',{predicate:item=>item.type()==='confirm'&&
+    /^确认导入 \d+ 张？正样本 \d+ 张，负样本 \d+ 张，待处理 \d+ 张。$/.test(item.message())});
+  await Promise.all([scope.locator('[data-zip-confirm-button]').click(),dialog.then(item=>item.accept())]);
+  expect((await start).postDataJSON().impact_token).toMatch(/^[a-f0-9]{64}$/);
+}
 export async function watch(page){await page.evaluate(()=>{window.__zipEvents=[];window.__zipOff?.();window.__zipOff=window.ZipImportRuntime.subscribeTransfers(e=>window.__zipEvents.push({type:e.type,uploadId:e.uploadId,jobId:e.jobId,name:e.file?.name,loaded:e.loaded,total:e.total}));});}
 export async function successes(page,n){await expect.poll(()=>page.evaluate(()=>window.__zipEvents.filter(e=>e.type==='success').length),{timeout:60000}).toBe(n);return page.evaluate(()=>window.__zipEvents.filter(e=>e.type==='success'));}
 export async function jobs(request,id){return (await (await request.get(`/api/v19/projects/${id}/import/jobs`)).json()).items||[];}

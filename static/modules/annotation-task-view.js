@@ -46,17 +46,20 @@ export function annotationTaskView(task = {}) {
     attempt > 1
     && ['RUNNING', 'CANCEL_REQUESTED'].includes(status)
   ) ? `恢复执行 · 第 ${attempt} 次执行${workerId ? ` · Worker ${workerId}` : ''}` : '';
-  const reviewRuntime = phase === 'APPLYING_REVIEW'
+  const terminal = new Set(['SUCCEEDED','PARTIAL_SUCCESS','FAILED','CANCELLED','BLOCKED_BY_ENVIRONMENT','BLOCKED_BY_HARDWARE']).has(status);
+  const reviewRuntime = !terminal && phase === 'APPLYING_REVIEW'
     ? String(task.current_item || '正在统一标签并写入正式标注')
     : '';
   const runtimeText = reviewRuntime || (['QUEUED', 'WAITING_RESOURCE'].includes(status)
     ? queuedRuntime
     : (recoveryRuntime || (workerId ? `Worker ${workerId}` : '')));
-  const statusText = phase === 'REVIEW_QUEUED'
-    ? '等待标注入库'
-    : phase === 'APPLYING_REVIEW'
-      ? '统一标签并入库'
-      : (LABELS[status] || status || '未知');
+  const statusText = terminal
+    ? (LABELS[status] || status || '未知')
+    : phase === 'REVIEW_QUEUED'
+      ? '等待标注入库'
+      : phase === 'APPLYING_REVIEW'
+        ? '统一标签并入库'
+        : (LABELS[status] || status || '未知');
   const execution=task.generation_execution,metric=value=>value!=null&&Number.isFinite(Number(value))?Number(value):'未记录';
   const executionText=execution&&typeof execution==='object'
     ? `本次执行 · 并发上限 ${metric(execution.concurrency)} · ${metric(execution.images_per_second)} 图/秒 · P50 ${metric(execution.p50_ms)} ms · P95 ${metric(execution.p95_ms)} ms · 重试 ${metric(execution.retries)}`:'';

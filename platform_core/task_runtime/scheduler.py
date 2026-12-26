@@ -11,6 +11,7 @@ from collections.abc import Mapping
 from .models import TaskKind, TaskStatus
 from .worker import ExecutionFencedError, TaskHandler, WorkerContext
 from .sqlite_busy import is_sqlite_busy
+from ..performance_diagnostics import mark as performance_mark
 
 
 logger = logging.getLogger(__name__)
@@ -285,6 +286,7 @@ class Scheduler:
         self._reap_before_claim()
         if self.gpu_resources is not None:
             self.gpu_resources.refresh()
+        performance_mark("worker.claim_begin")
         lease = self.repository.claim_next(
             self.worker_id,
             tuple(self.handlers),
@@ -294,6 +296,10 @@ class Scheduler:
         )
         if lease is None:
             return False
+        performance_mark("worker.task_claimed", {
+            "task_id": str(lease.task.task_id), "attempt": int(lease.task.attempt),
+            "kind": str(lease.task.kind.value),
+        })
 
         context = WorkerContext(
             lease.task,

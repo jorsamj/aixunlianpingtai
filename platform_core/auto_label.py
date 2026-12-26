@@ -137,7 +137,20 @@ def coordinate_contract(config, *, legacy=False):
     return result
 
 
-def adapt_coordinates(coordinates, *, width, height, coordinate_space, coordinate_order, coordinate_origin="top_left", geometry=None):
+def adapt_coordinates(coordinates, *, width, height, coordinate_space, coordinate_order, coordinate_origin="top_left", geometry=None, clip="reject", diagnostics=None):
+    """Map one box into original-image pixels under an explicit coordinate contract.
+
+    ``clip`` defaults to ``reject``: annotation candidates must arrive inside the
+    declared canvas and inside the original image, otherwise they are refused.
+    Detection verification passes ``clip="clip"`` because a real detector may
+    predict a box that crosses the processed-canvas border; clamping such a box
+    is a documented operation, while a box with no positive overlap, a reversed
+    box or a zero-size box is still refused. Both paths share this single
+    geometry kernel; callers never re-implement the inverse mapping.
+    """
+    if clip not in {"reject", "clip"}:
+        raise ValueError("UNVERIFIED_CONTRACT: unsupported clipping mode")
+    clipped = {"input_canvas": False, "original_image": False}
     original_width, original_height = width, height
     if geometry is not None:
         required = ("width", "height", "scale_x", "scale_y", "pad_x", "pad_y", "crop_x", "crop_y")
@@ -168,14 +181,28 @@ def adapt_coordinates(coordinates, *, width, height, coordinate_space, coordinat
         x1, x2 = x1 * width / divisor, x2 * width / divisor
         y1, y2 = y1 * height / divisor, y2 * height / divisor
     if not (0 <= x1 < x2 <= width and 0 <= y1 < y2 <= height):
-        raise ValueError("COORDINATE_CONVERSION_ERROR: reversed or out-of-bounds box")
+        if clip == "reject":
+            raise ValueError("COORDINATE_CONVERSION_ERROR: reversed or out-of-bounds box")
+        x1, y1, x2, y2 = (min(max(x1, 0.0), width), min(max(y1, 0.0), height),
+                          min(max(x2, 0.0), width), min(max(y2, 0.0), height))
+        clipped["input_canvas"] = True
+        if not (x1 < x2 and y1 < y2):
+            raise ValueError("COORDINATE_CONVERSION_ERROR: box outside input canvas")
     if coordinate_origin == "bottom_left":
         y1, y2 = height - y2, height - y1
     if geometry is not None:
         x1, x2 = ((v - geometry["pad_x"]) / geometry["scale_x"] + geometry["crop_x"] for v in (x1,x2))
         y1, y2 = ((v - geometry["pad_y"]) / geometry["scale_y"] + geometry["crop_y"] for v in (y1,y2))
         if not (0 <= x1 < x2 <= original_width and 0 <= y1 < y2 <= original_height):
-            raise ValueError("COORDINATE_CONVERSION_ERROR: inverse mapping outside original pixels")
+            if clip == "reject":
+                raise ValueError("COORDINATE_CONVERSION_ERROR: inverse mapping outside original pixels")
+            x1, y1, x2, y2 = (min(max(x1, 0.0), original_width), min(max(y1, 0.0), original_height),
+                              min(max(x2, 0.0), original_width), min(max(y2, 0.0), original_height))
+            clipped["original_image"] = True
+            if not (x1 < x2 and y1 < y2):
+                raise ValueError("COORDINATE_CONVERSION_ERROR: box outside original image")
+    if diagnostics is not None:
+        diagnostics.update(clipped)
     return x1, y1, x2, y2
 
 

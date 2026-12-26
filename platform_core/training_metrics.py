@@ -10,6 +10,7 @@ import math
 import os
 import shutil
 import sqlite3
+import sys
 import threading
 import time
 from contextlib import closing
@@ -25,6 +26,26 @@ from .training_resource_policy import (
     precision_policy,
     resource_profile_config,
 )
+
+
+# Facts that belong to exactly one execution attempt. A retried task reuses the
+# same metrics store, so these may never be inherited by a different attempt:
+# the previous identity is preserved as history and then cleared.
+_ATTEMPT_SCOPED_SUMMARY_KEYS = (
+    "best_epoch", "best_epoch_fitness", "best_epoch_phase",
+    "best_checkpoint_epoch", "best_checkpoint_phase", "best_checkpoint_fitness",
+    "last_checkpoint_epoch", "last_checkpoint_phase", "last_checkpoint_fitness",
+    "last_checkpoint_history",
+    "final_validation", "final_validations", "checkpoint_history",
+)
+
+
+def _summary_dict(value):
+    try:
+        summary = json.loads(value) if value else {}
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return {}
+    return summary if isinstance(summary, dict) else {}
 
 
 def host_resources():
@@ -660,6 +681,8 @@ def resolve_resources(request, context, model, torch):
         f"requested(batch={requested_batch}, workers={requested_workers}, cache={requested_cache}); "
         f"effective(batch={batch}, workers={workers}, cache={cache}); "
         f"adjustments={adjustments or ['none']}",
+        # Diagnostics never share stdout with a machine-readable command result.
+        file=sys.stderr,
         flush=True,
     )
     return resolved
@@ -695,6 +718,26 @@ def diagnose_window(samples, oom=False):
                 gpu_utilization=gpu, gpu_memory_percent=memory, window_samples=len(samples))
 
 
+def _latest_attempt_epochs(epochs, summary_attempt=None):
+    """Keep only the newest recorded execution attempt of one task metrics store.
+
+    A retried task reuses the same ``training-metrics.sqlite3``, so rows from the
+    previous attempt would otherwise mix into the current curve. Rows written by
+    older workers carry no ``attempt``; they stay readable and are never dropped
+    merely because a newer attempt exists.
+    """
+    attempts = [row.get('attempt') for row in epochs
+                if isinstance(row, dict) and type(row.get('attempt')) is int]
+    if not attempts:
+        return epochs
+    newest = max(attempts)
+    if type(summary_attempt) is int and summary_attempt > newest:
+        newest = summary_attempt
+    selected = [row for row in epochs
+                if not (isinstance(row, dict) and type(row.get('attempt')) is int) or row['attempt'] == newest]
+    return selected
+
+
 def read_metrics(path, *, include_history=False):
     path = Path(path)
     if not path.is_file():
@@ -706,8 +749,12 @@ def read_metrics(path, *, include_history=False):
             if include_history:
                 tables = {item[0] for item in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
                 if 'epochs' in tables:
-                    result['epochs'] = [json.loads(item[0]) for item in reversed(list(
+                    epochs = [json.loads(item[0]) for item in reversed(list(
                         db.execute('SELECT value FROM epochs ORDER BY id DESC LIMIT 1000')))]
+                    result['epochs'] = _latest_attempt_epochs(epochs, result.get('attempt'))
+                    result['epoch_attempt'] = max(
+                        (row['attempt'] for row in epochs
+                         if isinstance(row, dict) and type(row.get('attempt')) is int), default=None)
                 if 'samples' in tables:
                     result['samples'] = [json.loads(item[0]) for item in reversed(list(
                         db.execute('SELECT value FROM samples ORDER BY id DESC LIMIT 720')))]
@@ -778,21 +825,202 @@ def _learning_rate_snapshot(trainer):
     return result
 
 
-def _trainer_total_epochs(trainer, completed):
-    total = getattr(trainer, "epochs", None)
-    if total is None:
-        total = getattr(getattr(trainer, "args", None), "epochs", None)
+def _trainer_total_epochs(trainer, completed, *, offset=0):
+    """Return the cumulative planned epoch target for the bound segment.
+
+    ``trainer.epochs`` only counts the epochs of the *current* segment. Once an
+    ``epoch_offset`` places that segment after already-completed epochs, the
+    cumulative target is ``offset + planned``; using the bare plan would make
+    the reported total grow with the current epoch and understate the run.
+    ``completed`` is already expressed in the cumulative coordinate system.
+    """
+    planned = getattr(trainer, "epochs", None)
+    if planned is None:
+        planned = getattr(getattr(trainer, "args", None), "epochs", None)
     try:
-        return max(int(completed), int(total))
+        planned_total = max(0, int(planned)) + max(0, int(offset or 0))
     except (TypeError, ValueError):
         return int(completed)
+    return max(int(completed), planned_total)
+
+
+def _finite_float(value):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _file_stamp(path):
+    """Cheap identity of a checkpoint file, used to detect a real rewrite."""
+    try:
+        stat = Path(path).stat()
+    except (OSError, TypeError):
+        return None
+    return (int(stat.st_size), int(stat.st_mtime_ns))
+
+
+def _trainer_best_epoch(trainer):
+    """Return the recorded best epoch, or None when no epoch is known yet.
+
+    Ultralytics 8.x keeps the best epoch on EarlyStopping
+    (``trainer.stopper.best_epoch``), already 1-based: ``BaseTrainer._do_train``
+    calls ``self.stopper(epoch + 1, self.fitness)`` before ``on_fit_epoch_end``.
+    ``best_epoch == 0`` means no improvement has been recorded, so it must stay
+    unknown instead of being turned into epoch 1.
+    """
+    stopper = getattr(trainer, "stopper", None)
+    recorded = getattr(stopper, "best_epoch", None)
+    if type(recorded) is int and recorded > 0:
+        return recorded
+    # Compatibility for trainers that publish their own 0-based counter.
+    legacy = getattr(trainer, "best_epoch", None)
+    if type(legacy) is int and legacy >= 0:
+        return legacy + 1
+    return None
+
+
+def checkpoint_binding(path, summary, *, allow_post_save_rewrite=False, role="best"):
+    """Bind one archived weight file to the recorder's own save evidence.
+
+    A file name or a fresh mtime is not proof of which epoch produced the
+    weights. The recorder captures the path, size and nanosecond mtime of every
+    real ``best.pt`` and ``last.pt`` save (and the checkpoint file each
+    ``final_eval`` validated), so an archived file is bound only when it is
+    still that exact version. The archived copy's own SHA256 is computed by the
+    finalization owner; this function only answers *which* recorded save the
+    bytes belong to.
+
+    ``allow_post_save_rewrite`` is reserved for the hardened finalization path:
+    the runtime stops the trainer as soon as Ultralytics logs
+    ``Optimizer stripped from .../best.pt`` and validates that rewritten copy in
+    a separate process. In that one documented case the last recorded save of the
+    same path is the origin of the rewritten file, so the binding reports a
+    ``post_save_rewrite`` identity with the recorded epoch instead of guessing.
+    """
+    role = "last" if str(role or "").lower() == "last" else "best"
+    history_key = "last_checkpoint_history" if role == "last" else "checkpoint_history"
+    history_evidence = "last_checkpoint_history" if role == "last" else "checkpoint_history"
+    path_field = "last_path" if role == "last" else "best_path"
+    binding = {
+        "identity": "unrecorded",
+        "phase": None,
+        "checkpoint_epoch": None,
+        "checkpoint_fitness": None,
+        "recorded_at": None,
+        "evidence": None,
+        "derived_from_epoch": None,
+        "rewritten_by_final_eval": False,
+        "rewritten_after_save": False,
+    }
+    if not isinstance(summary, dict):
+        return binding
+    stamp = _file_stamp(path)
+    try:
+        target = str(Path(path).resolve())
+    except (OSError, TypeError):
+        target = None
+    if target is None:
+        return binding
+    candidates = []
+    for row in summary.get(history_key) or ():
+        if isinstance(row, dict):
+            candidates.append((history_evidence, row, "recorded_save",
+                               row.get("recorded_at")))
+    if role == "best":
+        for row in summary.get("final_validations") or ():
+            checkpoint = row.get("checkpoint") if isinstance(row, dict) else None
+            if isinstance(checkpoint, dict):
+                candidates.append(("final_validation", checkpoint, "final_validation_model",
+                                   row.get("at")))
+    path_matched = None
+    for evidence, row, identity, recorded_at in candidates:
+        recorded_path = row.get(path_field)
+        if not recorded_path:
+            continue
+        try:
+            recorded = str(Path(recorded_path).resolve())
+        except (OSError, TypeError):
+            continue
+        if recorded != target:
+            continue
+        if (stamp is not None and row.get("size_bytes") == stamp[0]
+                and row.get("mtime_ns") == stamp[1]):
+            if evidence in {"checkpoint_history", "last_checkpoint_history"}:
+                recorded_epoch = row.get("epoch")
+                recorded_fitness = row.get("fitness")
+                rewritten_by_final_eval = bool(row.get("rewritten_by_final_eval"))
+                if rewritten_by_final_eval:
+                    binding["derived_from_epoch"] = row.get("derived_from_epoch")
+                    binding["rewritten_by_final_eval"] = True
+                    binding["rewritten_after_save"] = True
+            else:
+                # final_eval validated a strip_optimizer rewrite of the save;
+                # its epoch is the originating recorded save, never guessed.
+                recorded_epoch = row.get("checkpoint_epoch")
+                recorded_fitness = row.get("checkpoint_fitness")
+                binding["derived_from_epoch"] = row.get("derived_from_epoch")
+                binding["rewritten_by_final_eval"] = bool(
+                    row.get("rewritten_by_final_eval"))
+            binding.update(
+                identity="post_save_rewrite" if (
+                    evidence in {"checkpoint_history", "last_checkpoint_history"}
+                    and bool(row.get("rewritten_by_final_eval"))) else identity,
+                phase=row.get("phase"),
+                checkpoint_epoch=recorded_epoch if type(recorded_epoch) is int else None,
+                checkpoint_fitness=_finite_float(recorded_fitness),
+                recorded_at=recorded_at,
+                evidence=evidence,
+            )
+            return binding
+        # Remember the latest recorded save for this path in case a documented
+        # post-save rewrite is allowed below.
+        path_matched = (evidence, row, recorded_at)
+    if path_matched is not None:
+        evidence, row, recorded_at = path_matched
+        if allow_post_save_rewrite and evidence == history_evidence:
+            binding.update(
+                identity="post_save_rewrite",
+                phase=row.get("phase"),
+                checkpoint_epoch=row.get("epoch") if type(row.get("epoch")) is int else None,
+                checkpoint_fitness=_finite_float(row.get("fitness")),
+                recorded_at=recorded_at,
+                evidence=history_evidence,
+                derived_from_epoch=row.get("epoch"),
+                rewritten_after_save=True,
+            )
+            return binding
+        # The recorded checkpoint was rewritten after the save the recorder saw;
+        # the bytes are not that evidence, so no epoch may be claimed.
+        binding["identity"] = "stamp_mismatch"
+        binding["evidence"] = evidence
+        return binding
+    # Historical stores wrote only the summary identity, with no per-save row.
+    # A store that does have per-save history must not fall back: the file is
+    # simply not one of the recorded saves.
+    if role == "best":
+        recorded_epoch = summary.get("best_checkpoint_epoch")
+        if not candidates and type(recorded_epoch) is int:
+            binding.update(
+                identity="legacy_summary",
+                phase=summary.get("best_checkpoint_phase"),
+                checkpoint_epoch=recorded_epoch,
+                checkpoint_fitness=_finite_float(summary.get("best_checkpoint_fitness")),
+                evidence="summary",
+            )
+    return binding
 
 
 class TrainingMetrics:
-    def __init__(self, path, resolved, gpu_uuid=None, interval=5, task_id=None):
+    def __init__(self, path, resolved, gpu_uuid=None, interval=5, task_id=None, attempt=None):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.resolved = dict(resolved)
+        self.attempt = attempt if type(attempt) is int and attempt >= 0 else None
+        if self.attempt is not None:
+            # Bound to every summary/epoch row so a retried attempt is separable.
+            self.resolved['attempt'] = self.attempt
         self.gpu_uuid = gpu_uuid
         self.task_id = str(task_id or resolved.get("task_id") or "") or None
         self.interval = max(5, float(interval))
@@ -801,6 +1029,15 @@ class TrainingMetrics:
         self.epoch_duration = self.images_per_second = None
         self.epoch_durations = []
         self.latest_epoch = None
+        self.epoch_offset = 0
+        self.phase = "training"
+        self.final_eval_active = False
+        self.final_validation = None
+        self.best_checkpoint_epoch = None
+        self.best_checkpoint_phase = None
+        self.last_checkpoint_epoch = None
+        self.last_checkpoint_phase = None
+        self._trainer = None
         self.oom = False
         self.stop_event = threading.Event()
         self.lock = threading.Lock()
@@ -816,10 +1053,44 @@ class TrainingMetrics:
             db.executescript("CREATE TABLE IF NOT EXISTS samples (id INTEGER PRIMARY KEY, value TEXT NOT NULL);"
                              "CREATE TABLE IF NOT EXISTS summary (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL);"
                              "CREATE TABLE IF NOT EXISTS epochs (id INTEGER PRIMARY KEY, value TEXT NOT NULL);")
+        self._isolate_attempt()
         self.thread = threading.Thread(target=self._run, name="training-metrics", daemon=True)
 
     def connect(self):
         return sqlite3.connect(self.path, timeout=2)
+
+    def _isolate_attempt(self):
+        """Never let a retried attempt inherit the previous attempt's identity.
+
+        A failed attempt's best epoch, checkpoint and final validation are its
+        own evidence. When the same store is reused by another attempt they are
+        moved into ``previous_attempts`` (history stays readable) and cleared, so
+        the new attempt cannot publish the old attempt's facts as its own. A
+        restart of the *same* attempt keeps them: it is the same execution.
+        """
+        if self.attempt is None:
+            return
+        with self.lock, closing(self.connect()) as db, db:
+            row = db.execute("SELECT value FROM summary WHERE id=1").fetchone()
+            summary = _summary_dict(row[0] if row else None)
+            recorded = summary.get("attempt")
+            if type(recorded) is int and recorded != self.attempt:
+                previous = {
+                    key: summary[key] for key in _ATTEMPT_SCOPED_SUMMARY_KEYS
+                    if key in summary
+                }
+                if previous:
+                    previous["attempt"] = recorded
+                    history = [item for item in (summary.get("previous_attempts") or ())
+                               if isinstance(item, dict)]
+                    history.append(previous)
+                    summary["previous_attempts"] = history[-10:]
+                for key in _ATTEMPT_SCOPED_SUMMARY_KEYS:
+                    summary.pop(key, None)
+                summary["attempt_isolated_from"] = recorded
+            summary["attempt"] = self.attempt
+            summary.setdefault("attempt_started_at", datetime.now(timezone.utc).isoformat())
+            db.execute("INSERT OR REPLACE INTO summary VALUES (1,?)", (json.dumps(summary),))
 
     def start(self):
         self.thread.start()
@@ -904,7 +1175,14 @@ class TrainingMetrics:
             db.execute("INSERT INTO samples(value) VALUES (?)", (json.dumps(sample),))
             db.execute("DELETE FROM samples WHERE id NOT IN (SELECT id FROM samples ORDER BY id DESC LIMIT 720)")
             rows = [json.loads(row[0]) for row in db.execute("SELECT value FROM samples ORDER BY id DESC LIMIT 6")]
-            summary = dict(self.resolved, latest=sample, diagnostic=diagnose_window(rows, self.oom),
+            # The sampler only owns runtime telemetry. Merge into the persisted
+            # summary instead of replacing it: checkpoint, final-validation and
+            # attempt evidence written by the callbacks must survive every sample
+            # (including the one close() performs after training).
+            row = db.execute("SELECT value FROM summary WHERE id=1").fetchone()
+            summary = _summary_dict(row[0] if row else None)
+            summary.update(self.resolved)
+            summary.update(latest=sample, diagnostic=diagnose_window(rows, self.oom),
                            epoch_duration_seconds=self.epoch_duration, images_per_second=self.images_per_second,
                            latest_epoch=self.latest_epoch,
                            total_duration_seconds=round(time.monotonic() - self.started, 3),
@@ -958,17 +1236,360 @@ class TrainingMetrics:
         if actual is None or int(actual) != self.resolved["resolved_batch"]:
             raise RuntimeError("RESOURCE_RUNTIME_MISMATCH: runtime changed batch; explicit worker retry required")
 
-    def on_epoch_end(self, trainer):
+    def bind_trainer(self, trainer, *, epoch_offset=0, phase="training"):
+        """Bind the recorder to the real trainer once per trainer instance.
+
+        Two facts cannot be read from the finished PT: which epoch Ultralytics
+        actually wrote to ``best.pt`` (it re-saves on a positive-fitness tie while
+        EarlyStopping keeps the earlier epoch), and that ``final_eval`` re-enters
+        ``on_fit_epoch_end`` with a temporarily incremented epoch. Both are
+        captured here from the live trainer instead of being inferred later.
+        """
+        self._trainer = trainer
+        self.epoch_offset = max(0, int(epoch_offset or 0))
+        self.phase = str(phase or "training")
+        if getattr(trainer, "_platform_metrics_bound", None) is self:
+            return
+        self._guard_final_eval(trainer)
+        self._record_best_checkpoint(trainer)
+        # The report may only claim final-validation / checkpoint provenance when
+        # the wrappers were really installed on this trainer, never because a
+        # callback was merely intended.
+        self._merge_summary({"recorder_capabilities": {
+            "final_eval_guard": bool(getattr(
+                getattr(trainer, "final_eval", None), "_platform_metrics_guarded", False)),
+            "checkpoint_recorder": bool(getattr(
+                getattr(trainer, "save_model", None), "_platform_metrics_recording", False)),
+        }})
+        try:
+            trainer._platform_metrics_bound = self
+        except Exception:
+            pass
+
+    def _guard_final_eval(self, trainer):
+        original = getattr(trainer, "final_eval", None)
+        if not callable(original) or getattr(original, "_platform_metrics_guarded", False):
+            return
+        recorder = self
+
+        def guarded_final_eval(*args, **kwargs):
+            # Mirror Ultralytics: final_eval validates only when best.pt exists.
+            best = getattr(trainer, "best", None)
+            try:
+                will_validate = bool(best) and Path(best).exists()
+            except (OSError, TypeError):
+                will_validate = False
+            recorder.final_eval_active = True
+            try:
+                result = original(*args, **kwargs)
+            finally:
+                recorder.final_eval_active = False
+            # The post-training validation of best.pt is recorded from the
+            # completed call itself, not from whichever project callback happens
+            # to be registered on this trainer. ``trainer.metrics`` now holds
+            # the real validation result and the guarded epoch never became a
+            # training epoch.
+            if will_validate:
+                recorder.record_final_validation(trainer)
+            return result
+
+        guarded_final_eval._platform_metrics_guarded = True
+        try:
+            trainer.final_eval = guarded_final_eval
+        except Exception:
+            pass
+
+    def _record_best_checkpoint(self, trainer):
+        original = getattr(trainer, "save_model", None)
+        if not callable(original) or getattr(original, "_platform_metrics_recording", False):
+            return
+        recorder = self
+
+        def recording_save_model(*args, **kwargs):
+            best_path = getattr(trainer, "best", None)
+            last_path = getattr(trainer, "last", None)
+            before_best = _file_stamp(best_path)
+            before_last = _file_stamp(last_path)
+            result = original(*args, **kwargs)
+            after_best = _file_stamp(best_path)
+            if after_best is not None and after_best != before_best:
+                recorder.record_best_checkpoint(int(getattr(trainer, "epoch", 0)) + 1)
+            after_last = _file_stamp(last_path)
+            if after_last is not None and after_last != before_last:
+                recorder.record_last_checkpoint(int(getattr(trainer, "epoch", 0)) + 1)
+            return result
+
+        recording_save_model._platform_metrics_recording = True
+        try:
+            trainer.save_model = recording_save_model
+        except Exception:
+            pass
+
+    def _merge_summary(self, values, *, only_higher_fitness_for=None, history=None):
+        """Merge into the persisted summary; the best evidence keeps the higher fitness.
+
+        ``history`` is ``(key, entry, identity_fields)``: the entry is always
+        appended (one row per identity inside the same attempt) even when the
+        higher-fitness guard refuses to replace the published best. Per-phase
+        checkpoint identity therefore stays readable when a weaker later phase
+        is correctly refused.
+        """
+        accepted = True
+        with self.lock, closing(self.connect()) as db, db:
+            row = db.execute("SELECT value FROM summary WHERE id=1").fetchone()
+            summary = _summary_dict(row[0] if row else None)
+            if only_higher_fitness_for is not None:
+                recorded = _finite_float(summary.get(only_higher_fitness_for))
+                incoming = _finite_float(values.get(only_higher_fitness_for))
+                # Unknown fitness can never displace a proven better identity.
+                if recorded is not None and (incoming is None or incoming < recorded):
+                    accepted = False
+            if accepted:
+                summary.update(values)
+            if history is not None:
+                key, entry, identity_fields = history
+                rows = [item for item in (summary.get(key) or ()) if isinstance(item, dict)]
+                identity = tuple(entry.get(field) for field in identity_fields)
+                rows = [item for item in rows
+                        if tuple(item.get(field) for field in identity_fields) != identity]
+                stored = dict(entry)
+                stored["accepted_as_best"] = accepted
+                rows.append(stored)
+                summary[key] = rows[-20:]
+            db.execute("INSERT OR REPLACE INTO summary VALUES (1,?)", (json.dumps(summary),))
+        return summary
+
+    def _checkpoint_identity(self, trainer):
+        """The actual checkpoint file the trainer is holding right now."""
+        path = getattr(trainer, "best", None) if trainer is not None else None
+        stamp = _file_stamp(path) if path else None
+        return {
+            "best_path": str(Path(path)) if path else None,
+            "size_bytes": stamp[0] if stamp else None,
+            "mtime_ns": stamp[1] if stamp else None,
+            "fitness": _finite_float(getattr(trainer, "fitness", None)),
+            "phase": self.phase,
+            "attempt": self.attempt,
+        }
+
+    def _read_summary(self):
+        with self.lock, closing(self.connect()) as db:
+            row = db.execute("SELECT value FROM summary WHERE id=1").fetchone()
+        return _summary_dict(row[0] if row else None)
+
+    def _latest_saved_checkpoint(self, best_path):
+        """The recorded save of this phase that produced the current best file."""
+        if not best_path:
+            return None
+        try:
+            target = str(Path(best_path).resolve())
+        except (OSError, TypeError):
+            return None
+        summary = self._read_summary()
+        for row in reversed(summary.get("checkpoint_history") or ()):
+            if not isinstance(row, dict):
+                continue
+            if row.get("phase") != self.phase or row.get("attempt") != self.attempt:
+                continue
+            recorded = row.get("best_path")
+            if not recorded:
+                continue
+            try:
+                if str(Path(recorded).resolve()) == target:
+                    return row
+            except (OSError, TypeError):
+                continue
+        return None
+
+    def _latest_saved_last_checkpoint(self, last_path):
+        """The recorded ``last.pt`` save of this phase/attempt for the same path."""
+        if not last_path:
+            return None
+        try:
+            target = str(Path(last_path).resolve())
+        except (OSError, TypeError):
+            return None
+        summary = self._read_summary()
+        for row in reversed(summary.get("last_checkpoint_history") or ()):
+            if not isinstance(row, dict):
+                continue
+            if row.get("phase") != self.phase or row.get("attempt") != self.attempt:
+                continue
+            recorded = row.get("last_path")
+            if not recorded:
+                continue
+            try:
+                if str(Path(recorded).resolve()) == target:
+                    return row
+            except (OSError, TypeError):
+                continue
+        return None
+
+    def record_best_checkpoint(self, local_epoch, *, fitness=None, best_path=None):
+        """Record the epoch and fitness Ultralytics actually wrote to ``best.pt``.
+
+        ``save_model`` runs when ``best_fitness == fitness`` (a positive tie
+        re-saves the file), so the saved model's own ``fitness`` is preferred
+        over ``stopper.best_fitness``, which keeps the earlier epoch.
+        """
+        trainer = self._trainer
+        epoch = max(1, int(local_epoch) + self.epoch_offset)
+        actual = _finite_float(fitness)
+        if actual is None and trainer is not None:
+            actual = _finite_float(getattr(trainer, "fitness", None))
+        if actual is None and trainer is not None:
+            stopper = getattr(trainer, "stopper", None)
+            actual = _finite_float(getattr(stopper, "best_fitness", None))
+        if best_path is None and trainer is not None:
+            best_path = getattr(trainer, "best", None)
+        stamp = _file_stamp(best_path) if best_path else None
+        fact = {
+            "epoch": epoch,
+            "local_epoch": int(local_epoch),
+            "phase": self.phase,
+            "attempt": self.attempt,
+            "fitness": actual,
+            "best_path": str(Path(best_path)) if best_path else None,
+            "size_bytes": stamp[0] if stamp else None,
+            "mtime_ns": stamp[1] if stamp else None,
+            "recorded_at": datetime.now(timezone.utc).isoformat(),
+        }
+        summary = self._merge_summary(
+            {
+                "best_checkpoint_epoch": epoch,
+                "best_checkpoint_phase": self.phase,
+                "best_checkpoint_fitness": actual,
+            },
+            only_higher_fitness_for="best_checkpoint_fitness",
+            history=("checkpoint_history", fact,
+                     ("attempt", "phase", "epoch", "size_bytes", "mtime_ns")),
+        )
+        # In-memory identity mirrors what was actually persisted; a refused
+        # weaker phase must not leave the object disagreeing with SQLite.
+        recorded_epoch = summary.get("best_checkpoint_epoch")
+        recorded_phase = summary.get("best_checkpoint_phase")
+        self.best_checkpoint_epoch = recorded_epoch if type(recorded_epoch) is int else None
+        self.best_checkpoint_phase = str(recorded_phase) if recorded_phase else None
+
+    def record_last_checkpoint(self, local_epoch, *, fitness=None, last_path=None,
+                               rewritten_by_final_eval=False, derived_from_epoch=None):
+        """Record the epoch and fitness Ultralytics actually wrote to ``last.pt``.
+
+        ``last.pt`` is rewritten every saved epoch even when ``best.pt`` does not
+        change. Its own recorded save identity must never borrow the best
+        checkpoint epoch (for example an earlier best in a continuation phase).
+        """
+        trainer = self._trainer
+        epoch = max(1, int(local_epoch) + self.epoch_offset)
+        actual = _finite_float(fitness)
+        if actual is None and trainer is not None:
+            actual = _finite_float(getattr(trainer, "fitness", None))
+        if last_path is None and trainer is not None:
+            last_path = getattr(trainer, "last", None)
+        stamp = _file_stamp(last_path) if last_path else None
+        fact = {
+            "epoch": epoch,
+            "local_epoch": int(local_epoch),
+            "phase": self.phase,
+            "attempt": self.attempt,
+            "fitness": actual,
+            "last_path": str(Path(last_path)) if last_path else None,
+            "size_bytes": stamp[0] if stamp else None,
+            "mtime_ns": stamp[1] if stamp else None,
+            "recorded_at": datetime.now(timezone.utc).isoformat(),
+            "rewritten_by_final_eval": bool(rewritten_by_final_eval),
+            "derived_from_epoch": derived_from_epoch,
+        }
+        summary = self._merge_summary(
+            {
+                "last_checkpoint_epoch": epoch,
+                "last_checkpoint_phase": self.phase,
+                "last_checkpoint_fitness": actual,
+            },
+            history=("last_checkpoint_history", fact,
+                     ("attempt", "phase", "epoch", "size_bytes", "mtime_ns")),
+        )
+        recorded_epoch = summary.get("last_checkpoint_epoch")
+        recorded_phase = summary.get("last_checkpoint_phase")
+        self.last_checkpoint_epoch = recorded_epoch if type(recorded_epoch) is int else None
+        self.last_checkpoint_phase = str(recorded_phase) if recorded_phase else None
+
+    def record_final_validation(self, trainer):
+        """Keep the post-training best-model validation as separate evidence.
+
+        Each phase keeps its own entry, linked to the checkpoint file that was
+        actually validated, so a continuation phase cannot overwrite the base
+        phase's final validation (or vice versa).
+
+        Ultralytics ``final_eval`` calls ``strip_optimizer`` on ``best.pt``
+        before validating it, so the validated bytes are a rewritten copy of the
+        recorded save. The entry therefore carries the originating save epoch and
+        flags the rewrite instead of pretending the file is byte-identical.
+        """
+        checkpoint = self._checkpoint_identity(trainer)
+        source = self._latest_saved_checkpoint(checkpoint.get("best_path"))
+        if source is not None:
+            checkpoint["checkpoint_epoch"] = source.get("epoch")
+            checkpoint["checkpoint_fitness"] = _finite_float(source.get("fitness"))
+            checkpoint["derived_from_epoch"] = source.get("epoch")
+            if (source.get("size_bytes"), source.get("mtime_ns")) != (
+                    checkpoint.get("size_bytes"), checkpoint.get("mtime_ns")):
+                checkpoint["rewritten_by_final_eval"] = True
+        validation = {
+            "phase": self.phase,
+            "attempt": self.attempt,
+            "metrics": _numeric_mapping(getattr(trainer, "metrics", None)),
+            "checkpoint": checkpoint,
+            "at": datetime.now(timezone.utc).isoformat(),
+        }
+        self.final_validation = validation
+        last_path = getattr(trainer, "last", None)
+        last_stamp = _file_stamp(last_path) if last_path else None
+        last_source = self._latest_saved_last_checkpoint(last_path)
+        if (last_source is not None and last_stamp is not None and
+                (last_source.get("size_bytes"), last_source.get("mtime_ns")) != last_stamp):
+            # Ultralytics final_eval strips optimizer state from last.pt as well.
+            # Record that documented rewrite with the originating save epoch; the
+            # raw save row above remains intact for audit.
+            self.record_last_checkpoint(
+                int(last_source.get("local_epoch") or 0),
+                fitness=_finite_float(last_source.get("fitness")),
+                last_path=last_path,
+                rewritten_by_final_eval=True,
+                derived_from_epoch=last_source.get("epoch"),
+            )
+        self._merge_summary(
+            {"final_validation": validation},
+            history=("final_validations", validation, ("attempt", "phase")),
+        )
+
+    def on_epoch_end(self, trainer, *, epoch_offset=None, phase=None):
         now = time.monotonic()
+        offset = self.epoch_offset if epoch_offset is None else max(0, int(epoch_offset or 0))
+        phase_name = str(phase or self.phase)
+        self._trainer = trainer
         duration = max(0.001, now - self.epoch_started)
         count = len(trainer.train_loader.dataset)
-        completed = int(trainer.epoch) + 1
-        total = _trainer_total_epochs(trainer, completed)
+        completed = int(trainer.epoch) + 1 + offset
+        total = _trainer_total_epochs(trainer, completed, offset=offset)
         sampled_at = datetime.now(timezone.utc).isoformat()
         with self.lock, closing(self.connect()) as db, db:
-            best_epoch = getattr(trainer, 'best_epoch', None)
-            if type(best_epoch) is int and best_epoch >= 0:
-                self.resolved['best_epoch'] = best_epoch + 1
+            summary_row = db.execute("SELECT value FROM summary WHERE id=1").fetchone()
+            existing_summary = _summary_dict(summary_row[0] if summary_row else None)
+            best_epoch = _trainer_best_epoch(trainer)
+            if best_epoch is not None:
+                stopper = getattr(trainer, "stopper", None)
+                fitness = _finite_float(getattr(stopper, "best_fitness", None))
+                # Compare against what is persisted for this attempt, not only
+                # against what this process has seen, so a restarted worker
+                # cannot replace a stronger recorded best.
+                recorded = _finite_float(existing_summary.get("best_epoch_fitness"))
+                # A later phase must not replace a better recorded best, and an
+                # unknown fitness cannot displace a proven numeric one.
+                if recorded is None or (fitness is not None and fitness >= recorded):
+                    self.resolved['best_epoch'] = best_epoch + offset
+                    self.resolved['best_epoch_fitness'] = fitness
+                    self.resolved['best_epoch_phase'] = phase_name
             self.epoch_duration = round(duration, 3)
             self.images_per_second = round(count / duration, 3)
             self.epoch_durations.append(self.epoch_duration)
@@ -978,6 +1599,9 @@ class TrainingMetrics:
             eta_seconds = round(average_duration * max(0, total - completed), 3)
             epoch = {
                 "epoch": completed,
+                "attempt": self.attempt,
+                "phase": phase_name,
+                "epoch_offset": offset,
                 "total_epochs": total,
                 "duration_seconds": self.epoch_duration,
                 "average_epoch_duration_seconds": average_duration,

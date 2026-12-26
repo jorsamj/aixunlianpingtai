@@ -75,11 +75,16 @@ def test_blind_test_workers_pass_explicit_image_size_to_predict():
 
     project_root = Path(__file__).resolve().parents[2]
     expected = {
-        "train_worker.py": "args.imgsz",
-        "checkpoint_validation_worker.py": "imgsz",
+        "train_worker.py": "blind_imgsz",
+        "checkpoint_validation_worker.py": "blind_imgsz",
+    }
+    floors = {
+        "train_worker.py": "max(int(args.imgsz), FORMAL_BLIND_EVALUATION_MIN_IMGSZ)",
+        "checkpoint_validation_worker.py": "max(int(imgsz), FORMAL_BLIND_EVALUATION_MIN_IMGSZ)",
     }
     for file_name, size_expression in expected.items():
-        tree = ast.parse((project_root / file_name).read_text(encoding="utf-8"))
+        source = (project_root / file_name).read_text(encoding="utf-8")
+        tree = ast.parse(source)
         blind_functions = [
             node for node in ast.walk(tree)
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
@@ -93,6 +98,10 @@ def test_blind_test_workers_pass_explicit_image_size_to_predict():
         ]
         assert len(predictions) == 1, file_name
         params = {item.arg: ast.unparse(item.value) for item in predictions[0].keywords}
-        assert params["imgsz"] == f"int({size_expression})", (file_name, params)
+        assert params["imgsz"] == size_expression, (file_name, params)
+        # The explicit size is the formal blind-benchmark floor applied to the
+        # training/probe size, never the bare size and never the model default.
+        assert floors[file_name] in source, file_name
+        assert '"predict_imgsz": int(blind_imgsz)' in source, file_name
     checkpoint = (project_root / "checkpoint_validation_worker.py").read_text(encoding="utf-8")
     assert "_blind_test(best_model, data_yaml, runtime_device, args.imgsz)" in checkpoint

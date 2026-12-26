@@ -2029,9 +2029,34 @@ def training_material_picker_router(
         annotations = open_annotation_repository(repository.project_path)
         revisions = (repository.current_revision(), annotations.current_revision())
         contract = task_contract(project_id, payload, repository)
-        ids = _normalize_selection_ids([*(payload.get("train_image_ids") or []),
+        explicit_ids = _normalize_selection_ids([*(payload.get("train_image_ids") or []),
             *(payload.get("val_image_ids") or []), *(payload.get("selected_image_ids") or []), *(payload.get("image_ids") or []),
         ])
+        train_reference = str(payload.get("train_selection_ref") or "").strip()
+        frozen_train_ids: list[str] = []
+        if train_reference:
+            # The negative evidence owners consume a frozen train selection by
+            # reference. The browser no longer materializes the whole member
+            # list: this owner expands the same immutable manifest under the
+            # freeze's own context/revision fence, and the digest below binds
+            # the expanded identities together with the reference itself.
+            from .training_selection_reference import read_selection, selection_context
+            frozen_train_ids = read_selection(
+                data_dir(), train_reference,
+                selection_context(data_dir(), project_id, payload, "train"),
+            )
+        ids = _normalize_selection_ids([*explicit_ids, *frozen_train_ids])
+        test_reference = str(payload.get("test_selection_ref") or "").strip()
+        frozen_test_ids: list[str] = []
+        if test_reference:
+            # The frozen independent Test is validated as a real cohort, not only
+            # carried as a string: project, algorithm, base version, role, the
+            # five evidence revisions and the exact members must still match.
+            from .training_selection_reference import read_selection, selection_context
+            frozen_test_ids = read_selection(
+                data_dir(), test_reference,
+                selection_context(data_dir(), project_id, payload, "test"),
+            )
         rows = _ORIGINAL_SELECTED_PROJECT_IMAGES(repository, repository.project_path, ids)
         counts = dict(positive=0, confirmed_negative=0, pending_negative=0, pending_review=0)
         pending, pending_negatives, pending_partials, problems = [], [], [], []
@@ -2114,12 +2139,19 @@ def training_material_picker_router(
             "pending_negative_count": len(pending_negatives),
             "pending_partial_count": len(pending_partials),
             "pending_negative_preview": pending_negatives,
-            "material_revision": revisions[0], "annotation_revision": revisions[1]}
+            "material_revision": revisions[0], "annotation_revision": revisions[1],
+            "test_selection_count": len(frozen_test_ids)}
         digest = hashlib.sha256(json.dumps({"context":task_negative_context(contract),
             "base_version_id":str(payload.get("base_version_id") or ""),
             "test_image_ids":sorted(_normalize_selection_ids(payload.get("test_image_ids") or [])),
+            # An independent-Test frozen reference is part of the previewed scope:
+            # switching it must invalidate an already issued proof digest instead of
+            # letting a receipt confirm against a different Test cohort.
+            **({"test_selection_ref":str(payload.get("test_selection_ref"))} if payload.get("test_selection_ref") else {}),
+            **({"test_selection_ids":sorted(frozen_test_ids)} if frozen_test_ids else {}),
             "revisions": revisions, "selected":sorted(ids),
             **({"rebind_train_reference":payload["rebind_train_reference"]} if payload.get("rebind_train_reference") else {}),
+            **({"train_selection_ref":train_reference} if train_reference else {}),
             "identities":[task_negative_identity(row, contract) for row in rows], "pending":pending}, sort_keys=True).encode()).hexdigest()
         return repository, contract, counts, pending, digest, coverage
 
@@ -2656,6 +2688,30 @@ def training_material_picker_router(
             context=selection_context(data_dir(),project_id,payload,str(payload.get('role') or 'train'))
             return {'items':selection_membership(data_dir(),payload.get('selection_ref'),context,payload.get('image_ids') or [])}
         except (ValueError,TypeError) as error:raise HTTPException(422,str(error)) from error
+
+    @router.post('/selection-members')
+    def training_selection_members(project_id: str, payload: dict):
+        """Read-only member enumeration of one frozen selection reference.
+
+        The negative evidence owners validate a split request from explicit member
+        ids, while a frozen reference intentionally omits the browser-side id list.
+        Administered selections therefore need an owner-side read that returns the
+        frozen members under the same context/revision fence as the freeze.
+        """
+        from .training_selection_reference import read_selection, selection_context
+        materials(project_id)
+        try:
+            context = selection_context(data_dir(), project_id, payload, str(payload.get('role') or 'train'))
+            offset = int(payload.get('offset') or 0)
+            limit = int(payload.get('limit') or 500)
+            if offset < 0 or not 1 <= limit <= 500:
+                raise ValueError('selection member page is invalid')
+            ids = sorted(read_selection(data_dir(), payload.get('selection_ref'), context))
+            page = ids[offset:offset + limit]
+            next_offset = offset + limit if offset + limit < len(ids) else None
+            return {'items': page, 'total': len(ids), 'offset': offset, 'next_offset': next_offset}
+        except (ValueError, TypeError) as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
 
     @router.get('/zip-fixed-sources')
     def fixed_zip_sources(project_id: str, offset: int = 0, limit: int = 30):

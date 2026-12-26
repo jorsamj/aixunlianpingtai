@@ -14,6 +14,20 @@ async function clickCatalogSecondary(row,label) {
   if (!(await more.evaluate(el=>el.open))) await more.locator('summary').click();
   await row.getByRole('button',{name:label,exact:true}).click();
 }
+function rknnCatalog(resourceId) {
+  return {
+    ...uiCatalog,
+    templates: uiCatalog.templates.map(template => ({...template, implemented: true})),
+    chip_capabilities: Object.fromEntries(uiCatalog.chips.filter(chip => chip.vendor_id === 'v-rk').map(chip => [chip.id, {
+      resources: [{
+        resource_id: resourceId,
+        last_checked_at: '2026-12-25T00:00:00Z',
+        detection_state: 'available',
+        status_label: '可转换',
+      }],
+    }])),
+  };
+}
 test.beforeEach(async({page})=>{
   await page.route('**/api/v39/deploy/catalog',route=>route.fulfill({json:uiCatalog}));
   await page.route('**/api/v39/projects/*/deploy/resolve',async route=>{
@@ -21,8 +35,11 @@ test.beforeEach(async({page})=>{
     const context=await page.evaluate(()=>({resources:state.conv428Resources||[],defaults:state.conv428ModelDefaults||{}}));
     const resource=context.resources.find(r=>r.id===body.resource_id);
     const chips=uiCatalog.chips.filter(c=>c.vendor_id===p.local_vendor_id),chip=chips.find(c=>c.id===p.local_chip_id);
-    const supported=resource?.status==='ready'&&[...(resource.supported_chips||[]),...(resource.detected_soc_versions||[])].includes(chip?.sdk_code);
-    const allowed=body.target==='sophon'?['fp16']:body.target==='rockchip'?['fp16','int8']:['fp16','fp32'];
+    const matrix=resource?.chip_capabilities||resource?.precision_capabilities;
+    const entry=matrix&&chip?(matrix[chip.sdk_code]||matrix[chip.id]||matrix[String(chip.id).toLowerCase()]):undefined;
+    const explicit=Array.isArray(entry)?entry:(Array.isArray(entry?.precisions)?entry.precisions:[]);
+    const allowed=body.target==='sophon'?['fp16']:body.target==='rockchip'?(matrix?[...new Set(explicit.map(value=>String(value).toLowerCase()).filter(value=>['fp16','int8'].includes(value)))]:['fp16','int8']):['fp16','fp32'];
+    const supported=resource?.status==='ready'&&[...(resource.supported_chips||[]),...(resource.detected_soc_versions||[])].includes(chip?.sdk_code)&&(!matrix||allowed.length>0);
     const precision=p.precision||allowed[0],ready=!!supported&&allowed.includes(precision);
     const height=p.input_height||p.input_size||context.defaults.input_height||context.defaults.input_size||640;
     const width=p.input_width||p.input_size||context.defaults.input_width||context.defaults.input_size||640;
@@ -134,7 +151,7 @@ test('vision providers, candidate review, and vendor target parameters are expli
   await reference.click();
   await expect.poll(()=>page.evaluate(()=>state.ai429RefSelected.size)).toBe(1);
   await expect(createAiDialog.locator('#ai429Labels')).toHaveValue('fire');
-  await expect(createAiDialog.locator('#ai429ReferenceCount')).toContainText('仅作视觉示例，不改变任务标签');
+  await expect(createAiDialog.locator('#ai429ReferenceCount')).toContainText('仅记录，不发送给模型，不改变任务标签');
   await createAiDialog.getByRole('button', {name: '取消'}).click();
 
   await page.route(`**/api/v60/projects/${project.id}/annotation-tasks/fake-task/candidates?*`, route => route.fulfill({
@@ -157,7 +174,8 @@ test('vision providers, candidate review, and vendor target parameters are expli
   // the safety statement still must exist in the canonical page contract.
   await expect(reviewPage.getByText(/不会自动写入正式标注/)).toHaveText(/不会自动写入正式标注/);
   await expect(reviewPage.locator('.data412-box')).toBeVisible();
-  await expect(reviewPage.getByRole('button', {name:/审核剩余/})).toBeVisible();
+  await reviewPage.getByText('整批任务操作',{exact:true}).click();
+  await expect(reviewPage.getByRole('button',{name:/通过剩余全部/})).toBeVisible();
   await reviewPage.getByRole('button', {name: '暂不处理'}).click();
   await expect(reviewPage).toHaveCount(0);
 
@@ -291,11 +309,15 @@ test('deployment resource editor exposes service-node Agent for RKNN', async ({p
       mode: 'agent',
       status: 'ready',
       targets: ['rockchip'],
+      last_checked_at: '2026-12-25T00:00:00Z',
+      detection: {state: 'available', checked_at: '2026-12-25T00:00:00Z'},
       supported_chips: ['rk3568', 'rk3576'],
       supported_precisions: ['fp16', 'int8'],
+      chip_capabilities: {rk3568: {precisions: ['fp16', 'int8']}, rk3576: {precisions: ['fp16']}},
       agent_nodes: [{node_id: 'rknn-agent-01', display_name: 'RKNN Agent 01'}]
     }]})
   }));
+  await page.route('**/api/v39/deploy/catalog',route=>route.fulfill({json:rknnCatalog('rknn-agent-ui')}));
 
   await selectIsolatedTestProject(page, project.id);
   await page.addInitScript(() => {
@@ -341,6 +363,9 @@ test('deployment resource editor exposes service-node Agent for RKNN', async ({p
   await expect(createDialog.locator('#conv428Chip option')).toHaveText(['请选择目标芯片',/RK3568.*可转换/,/RK3576.*可转换/]);
   await expect(createDialog.locator('.convert428-resource-status')).toContainText('RK3568');
   await expect(createDialog.locator('.convert428-resource-status')).toContainText('RK3576');
+  await createDialog.locator('#conv428Chip').selectOption('rk3576');
+  await expect(createDialog.locator('#conv428Precision option[value="fp16"]')).toBeEnabled();
+  await expect(createDialog.locator('#conv428Precision option[value="int8"]')).toBeDisabled();
 });
 
 test('RKNN converted_unverified job exposes board verification and upgrades after real task success', async ({page, request}) => {
@@ -578,11 +603,15 @@ test('RKNN Agent INT8 conversion submits frozen calibration selection from the U
       status: 'ready',
       targets: ['rockchip'],
       message: '检测到 1 个在线 Agent 可执行 RKNN 转换',
+      last_checked_at: '2026-12-25T00:00:00Z',
+      detection: {state: 'available', checked_at: '2026-12-25T00:00:00Z'},
       supported_chips: ['rk3568', 'rk3576'],
       supported_precisions: ['fp16', 'int8'],
+      chip_capabilities: {rk3568: {precisions: ['fp16', 'int8']}, rk3576: {precisions: ['fp16']}},
       agent_nodes: [{node_id: 'node-rknn', display_name: 'RKNN 转换节点'}]
     }]})
   }));
+  await page.route('**/api/v39/deploy/catalog',route=>route.fulfill({json:rknnCatalog('rknn-agent-int8')}));
   await page.route(`**/api/v39/projects/${project.id}/deploy/jobs`, async route => {
     if (route.request().method() !== 'POST') {
       await route.continue();
@@ -620,6 +649,9 @@ test('RKNN Agent INT8 conversion submits frozen calibration selection from the U
   await expect(dialog.locator('#conv428Resource')).toHaveValue('rknn-agent-int8');
   await expect(dialog.locator('#conv428Chip')).toHaveValue('');
   await expect(dialog.locator('[data-convert-submit]')).toBeDisabled();
+  await dialog.locator('#conv428Chip').selectOption('rk3576');
+  await expect(dialog.locator('#conv428Precision option[value="fp16"]')).toBeEnabled();
+  await expect(dialog.locator('#conv428Precision option[value="int8"]')).toBeDisabled();
   await dialog.locator('#conv428Chip').selectOption('rk3568');
   await expect(dialog.locator('#conv428Precision option[value="fp32"]')).toBeDisabled();
   await expect(dialog.locator('#conv428Precision option[value="int8"]')).toBeEnabled();
@@ -860,7 +892,7 @@ test('catalog CRUD preserves hidden identities, references, pending chips, and c
   const before=await (await request.get('/api/v39/deploy/catalog')).json();
   let writes=0;page.on('request',r=>{if(r.url().endsWith('/catalog/operations')&&r.method()==='POST')writes++});
   await editor.getByRole('button',{name:'+ 新增厂商',exact:true}).click();
-  await form.locator('[name="name"]').fill('待适配厂商');await form.locator('[name="template_id"]').selectOption('cambricon');
+  await form.locator('[name="name"]').fill('待适配厂商');await form.locator('[name="template_id"]').selectOption('huawei');
   await form.getByRole('button',{name:'保存厂商',exact:true}).click();await expect(form).toHaveCount(0);
   const vendor=editor.locator('[data-catalog-vendor]').filter({hasText:'待适配厂商'});
   await expect(vendor).toContainText('暂未适配');const vendorId=await vendor.getAttribute('data-catalog-vendor');

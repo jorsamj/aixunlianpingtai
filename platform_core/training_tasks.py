@@ -50,7 +50,7 @@ from .storage import StorageManager
 from .task_runtime import ProcessController, TaskKind, TaskStatus, launch_process
 from .training_splits import SplitMode, SplitRequest, build_split_manifest, assert_training_duplicate_safety, training_annotation_digest
 from .training_devices import normalize_training_device, training_python, validate_training_device
-from .training_metrics import read_metrics
+from .training_metrics import checkpoint_binding, read_metrics
 from .training_bundle_cache import TrainingBundleCache
 from .training_lineage import build_training_lineage
 from .training_evaluation import build_evaluation_truth, build_iteration_decision, build_training_metric_credibility, build_evaluation_benchmark_scope
@@ -2752,6 +2752,21 @@ def _completion_int(*values: Any) -> int:
     return 0
 
 
+def _training_base_version_id(job: Mapping[str, Any], payload: Mapping[str, Any]) -> str:
+    """The base/current version identity recorded in training lineage.
+
+    Inherited training stores the CAS base as ``reference_version_id`` while
+    historical rows may carry ``base_version_id`` or
+    ``effective_base_version_id``; all three name the same owner fact.
+    """
+    for source in (job, payload):
+        for key in ("base_version_id", "reference_version_id", "effective_base_version_id"):
+            value = str(source.get(key) or "").strip()
+            if value:
+                return value
+    return ""
+
+
 def _training_completion_metadata(job: Mapping[str, Any], payload: Mapping[str, Any]) -> dict[str, Any]:
     progress = job.get("training_progress") if isinstance(job.get("training_progress"), dict) else {}
     completed_epochs = _completion_int(job.get("completed_epochs"), progress.get("epoch"), job.get("current_epoch"))
@@ -2791,6 +2806,7 @@ def _training_completion_metadata(job: Mapping[str, Any], payload: Mapping[str, 
 
 def _assert_prepare_mother_model_identity(
     data_dir: Path, *, payload: Mapping[str, Any], algorithm: Mapping[str, Any], model_path: str,
+    project_id: str | None = None,
 ) -> None:
     """Re-check the registered asset and its source scope at execution time."""
     from .mother_model_assets import list_assets, public_mother_model_identity_conflict
@@ -2813,8 +2829,13 @@ def _assert_prepare_mother_model_identity(
     }
     scope = asset.get("algorithm_scope")
     if scope:
+        effective_project_id = (
+            str(project_id or "")
+            if project_id is not None
+            else str(payload.get("project_id") or "")
+        )
         if not external or (
-            str(scope.get("project_id") or "") != str(payload.get("project_id") or "")
+            str(scope.get("project_id") or "") != effective_project_id
             or str(scope.get("algorithm_id") or "") != str(algorithm.get("id") or "")
         ):
             raise ValueError("frozen algorithm-scoped PT is not owned by this algorithm")
@@ -3287,6 +3308,110 @@ class TrainingHandler:
             model for model in verified_models
             if str(model.get("ref") or "") == str(primary_ref)
         )
+        # Formal archive binding, owned here so it also covers the hardened path
+        # where the trainer is stopped as soon as best.pt is stripped and the
+        # final validation/archival happens in a separate process.
+        telemetry_summary = result.get("training_metrics")
+        telemetry_summary = telemetry_summary if isinstance(telemetry_summary, Mapping) else {}
+        run_dir_value = str(job.get("run_dir") or "").strip()
+        run_dir_path = Path(run_dir_value) if run_dir_value else None
+        archived_phase = "ai_continuation" if isinstance(job.get("ai_continuation"), dict) else "training"
+        # The hardened validator records this marker; only then may a rewritten
+        # best.pt be attributed to the last recorded save of the same path.
+        post_save_rewrite_allowed = bool(job.get("final_validation_resource_profile"))
+
+        def _archived_weight(name: str, ref: str | None) -> dict[str, Any]:
+            source = (run_dir_path / "weights" / name) if run_dir_path else None
+            role = "last" if name.startswith("last") else "best"
+            binding = (
+                checkpoint_binding(source, telemetry_summary,
+                                   allow_post_save_rewrite=post_save_rewrite_allowed,
+                                   role=role)
+                if source is not None else {"identity": "unrecorded"}
+            )
+            evidence = next(
+                (row for row in verified_models
+                 if str(row.get("ref") or "") == str(ref)), None)
+            binding = dict(binding)
+            binding.update(
+                role=name.split(".", 1)[0],
+                file_name=name,
+                sha256=str(evidence["sha256"]) if evidence else None,
+                size_bytes=int(evidence["size_bytes"]) if evidence else None,
+                archived_run=run_dir_path.name if run_dir_path else None,
+                archived_phase=archived_phase,
+            )
+            if not binding.get("phase"):
+                binding["phase"] = archived_phase
+            return binding
+
+        def _checkpoint_row(row: Mapping[str, Any]) -> dict[str, Any]:
+            return {key: row.get(key) for key in (
+                "epoch", "local_epoch", "phase", "attempt", "fitness",
+                "size_bytes", "mtime_ns", "recorded_at", "accepted_as_best",
+            ) if key in row}
+
+        def _validation_row(row: Mapping[str, Any]) -> dict[str, Any]:
+            checkpoint = row.get("checkpoint") if isinstance(row.get("checkpoint"), Mapping) else {}
+            return {
+                "phase": row.get("phase"),
+                "attempt": row.get("attempt"),
+                "metrics": dict(row.get("metrics") or {}) if isinstance(row.get("metrics"), Mapping) else {},
+                "at": row.get("at"),
+                "checkpoint": {key: checkpoint.get(key) for key in (
+                    "size_bytes", "mtime_ns", "fitness", "phase", "attempt",
+                    "checkpoint_epoch", "checkpoint_fitness", "derived_from_epoch",
+                    "rewritten_by_final_eval",
+                ) if key in checkpoint},
+            }
+
+        report_body = result.get("training_report") if isinstance(result.get("training_report"), dict) else {}
+        report_body = dict(report_body)
+        existing_archive = report_body.get("model_archive") if isinstance(
+            report_body.get("model_archive"), dict) else {}
+        computed_archive = {
+            "selection_rule": "final_segment_best_else_last",
+            "archived_phase": archived_phase,
+            "archived_run": run_dir_path.name if run_dir_path else None,
+            "best": _archived_weight("best.pt", result["best_model_ref"]),
+            "last": _archived_weight("last.pt", result["last_model_ref"]),
+            "history_best": {
+                "epoch": telemetry_summary.get("best_epoch"),
+                "phase": telemetry_summary.get("best_epoch_phase"),
+                "fitness": telemetry_summary.get("best_epoch_fitness"),
+                "basis": "training_history",
+            },
+            "phase_checkpoints": [
+                _checkpoint_row(row)
+                for row in (telemetry_summary.get("checkpoint_history") or ())
+                if isinstance(row, Mapping)
+            ][-20:],
+            "final_validations": [
+                _validation_row(row)
+                for row in (telemetry_summary.get("final_validations") or ())
+                if isinstance(row, Mapping)
+            ][-10:],
+        }
+        computed_bound = str((computed_archive.get("best") or {}).get("identity") or "") not in {
+            "", "unrecorded", "stamp_mismatch", "missing"}
+        # Remote results carry the worker's own archive binding (its run dir is
+        # not local here). Never replace a real binding with an unbound rewrite;
+        # keep the recorded evidence and only fall back when nothing was recorded.
+        archive = computed_archive if computed_bound or not existing_archive else existing_archive
+        report_body["model_archive"] = archive
+        report_metrics = report_body.get("metrics")
+        existing_best_metrics = report_body.get("best_metrics")
+        if (result["best_model_ref"] and isinstance(report_metrics, Mapping) and report_metrics
+                and (computed_bound or existing_archive)):
+            # The formal validation above ran on the archived best file.
+            report_body["best_metrics"] = dict(report_metrics)
+            report_body["metrics_basis"] = (
+                report_body.get("metrics_basis") or "archived_best_checkpoint_validation")
+        elif isinstance(existing_best_metrics, Mapping) and existing_best_metrics:
+            report_body["best_metrics"] = dict(existing_best_metrics)
+        elif isinstance(report_metrics, Mapping) and report_metrics:
+            report_body["metrics_basis"] = "archived_last_checkpoint_validation"
+        result["training_report"] = report_body
         finished_at = str(job.get("finished_at") or datetime.now(timezone.utc).isoformat())
         model_sha256 = str(primary_evidence["sha256"])
         model_size_bytes = int(primary_evidence["size_bytes"])
@@ -3297,7 +3422,7 @@ class TrainingHandler:
             snapshot_id=snapshot_id,
             dataset_revision_id=dataset_revision_id,
             framework=str(payload.get("framework") or "ultralytics"),
-            base_version_id=job.get("base_version_id"),
+            base_version_id=_training_base_version_id(job, payload),
             base_version_name=job.get("base_version_name"),
             base_model=job.get("model") or payload.get("model"),
             base_selection_reason=job.get("base_selection_reason"),
@@ -3825,6 +3950,7 @@ class TrainingHandler:
             _assert_prepare_mother_model_identity(
                 self.data_dir, payload=payload, algorithm=algorithm,
                 model_path=str(base.get("base_model_path") or mother),
+                project_id=str(context.task.project_id),
             )
         if base is None:
             # Compatibility for tasks created before submit-time base freezing.

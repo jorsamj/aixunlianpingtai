@@ -71,7 +71,7 @@ def test_readiness_separates_dictionary_adapter_sdk_and_resource(mode,expected):
     if mode=="offline": r["status"]="missing"
     if mode=="unsupported": r["supported_chips"]=["bm1688"]
     if mode=="unknown": r["sophon_probe"]["chip_capabilities"]={}
-    if mode=="adapter": data["vendors"][0]["template_id"]="cambricon"
+    if mode=="adapter": data["vendors"][0]["template_id"]="huawei"
     result=resolve_conversion_contract(data,vendor_id="local-s",chip_id="chip-84",resource=r,version={},params={})
     assert not result["ready"] and result["status"]==expected and result["errors"]
 
@@ -81,12 +81,14 @@ def test_explicit_illegal_precision_not_silently_replaced():
     assert not result["ready"] and "精度" in " ".join(result["errors"])
 
 
-def test_probe_keeps_declared_targets_but_not_cartesian_precision(tmp_path):
+@pytest.mark.parametrize("sdk_version", ["v1.30.2", "v1.30.2-20260831"])
+def test_probe_keeps_declared_targets_but_not_cartesian_precision(tmp_path, sdk_version):
     resource=_tool_fixture(tmp_path,chips="bm1684,bm1684x,bm1688,bm1690,unproved")
     deploy=tmp_path/"model_deploy.py"
-    text=deploy.read_text().replace("1.18.0-fixture","1.30.2-fixture").replace("{F16,INT8}","{F32,F16,INT8}")
+    text=deploy.read_text().replace("1.18.0-fixture",sdk_version).replace("{F16,INT8}","{F32,F16,INT8}")
     deploy.write_text(text)
     facts=probe_sophon_toolchain(resource)
+    assert facts["version"] == sdk_version
     assert facts["available"] and "bm1684" in facts["supported_chips"]
     assert "unproved" in facts["declared_chips"]
     assert facts["chip_capabilities"]["bm1684"]["precisions"] == ["fp32"]
@@ -182,6 +184,26 @@ def test_atlas_remote_health_soc_evidence_is_used_without_external_mapping():
         resource={"id":"r","kind":"ascend","status":"ready","targets":["ascend"],"remote_health":{"tools":{"soc_versions":["Ascend310P3"]}}})
     assert result["ready"] and result["params"]["soc_version"]=="Ascend310P3"
 
+
+def test_atlas_resolve_intersects_explicit_precisions_and_accepts_detected_soc_only():
+    from platform_core.compute_platform_catalog import resolve_chip_capability
+    data={"vendors":[{"id":"atlas","name":"Atlas","template_id":"atlas-atc","enabled":True}],
+          "chips":[{"id":"local-310","vendor_id":"atlas","name":"310P3","code":"310","sdk_code":"Ascend310P3","enabled":True,"constraint_id":"atc-detected"}]}
+    base={"id":"r","kind":"ascend","status":"ready","targets":["ascend"],"detected_soc_versions":["Ascend310P3"],"supported_chips":[]}
+    capability=resolve_chip_capability(data,vendor_id="atlas",chip_id="local-310",resource=base)
+    assert capability["ready"] and capability["allowed_precisions"]==["fp16","fp32"]
+    fp16=resolve_conversion_contract(data,vendor_id="atlas",chip_id="local-310",resource=base,version={},params={"precision":"fp16"})
+    fp32=resolve_conversion_contract(data,vendor_id="atlas",chip_id="local-310",resource=base,version={},params={"precision":"fp32"})
+    assert fp16["ready"] and fp32["ready"]
+    explicit={**base,"supported_precisions":["fp16"]}
+    blocked=resolve_conversion_contract(data,vendor_id="atlas",chip_id="local-310",resource=explicit,version={},params={"precision":"fp32"})
+    assert not blocked["ready"] and blocked["allowed_precisions"]==["fp16"] and "精度" in blocked["errors"][0]
+    assert resolve_chip_capability(data,vendor_id="atlas",chip_id="local-310",resource=explicit)["allowed_precisions"]==["fp16"]
+    remote={"id":"r","kind":"ascend","status":"ready","targets":["ascend"],"remote_health":{"tools":{"soc_versions":["Ascend310P3"]}}}
+    assert resolve_conversion_contract(data,vendor_id="atlas",chip_id="local-310",resource=remote,version={},params={"precision":"fp16"})["ready"]
+    no_evidence={"id":"r","kind":"ascend","status":"ready","targets":["ascend"]}
+    assert not resolve_chip_capability(data,vendor_id="atlas",chip_id="local-310",resource=no_evidence)["ready"]
+
 def test_frozen_preprocessing_is_inherited_and_unsupported_semantics_are_rejected():
     version={"model_input_contract":{"preprocessing":{"owner":"caller","pixel_format":"bgr","mean":[0,0,0],"scale":[1,1,1],"letterbox":False},"postprocessing":{"nms":"external","coordinates":"xywh"}}}
     result=resolve_conversion_contract(catalog(),vendor_id="local-s",chip_id="chip-84",resource=live(),version=version,params={})
@@ -275,3 +297,28 @@ def test_conversion_default_inherits_actual_training_precision_with_sdk_constrai
     assert result['ready'] and result['params']['precision']==expected
     assert result['params']['source_training_precision']==source
     assert result['params']['input_height']==result['params']['input_width']==800
+
+
+def test_local_rockchip_resolve_uses_chip_capability_matrix_instead_of_pooled_precisions():
+    from platform_core.compute_platform_catalog import resolve_chip_capability
+    data=catalog()
+    data['vendors'].append({'id':'local-r','name':'瑞芯微','template_id':'rknn','enabled':True})
+    data['chips'].extend([
+        {'id':'chip-3588','vendor_id':'local-r','name':'RK3588','code':'RK3588','sdk_code':'rk3588','enabled':True},
+        {'id':'chip-3576','vendor_id':'local-r','name':'RK3576','code':'RK3576','sdk_code':'rk3576','enabled':True},
+    ])
+    resource={'id':'local-rk','kind':'rockchip','mode':'local','status':'ready','targets':['rockchip'],
+              'version':'2.3.2','supported_chips':['rk3588','rk3576'],'supported_precisions':['fp16','int8'],
+              'chip_capabilities':{'rk3588':{'precisions':['fp16']},'rk3576':{'precisions':['int8']}}}
+    for chip_id,good,bad in [('chip-3588','fp16','int8'),('chip-3576','int8','fp16')]:
+        capability=resolve_chip_capability(data,vendor_id='local-r',chip_id=chip_id,resource=resource)
+        assert capability['ready'] and capability['allowed_precisions']==[good]
+        good_contract=resolve_conversion_contract(data,vendor_id='local-r',chip_id=chip_id,resource=resource,version={},params={'precision':good})
+        assert good_contract['ready'] and good_contract['params']['precision']==good
+        bad_contract=resolve_conversion_contract(data,vendor_id='local-r',chip_id=chip_id,resource=resource,version={},params={'precision':bad})
+        assert not bad_contract['ready'] and '精度' in bad_contract['errors'][0]
+    pooled={key:value for key,value in resource.items() if key!='chip_capabilities'}
+    blocked=resolve_chip_capability(data,vendor_id='local-r',chip_id='chip-3588',resource=pooled)
+    assert not blocked['ready'] and blocked['status']=='pending_detection'
+    single={**pooled,'supported_chips':['rk3588']}
+    assert resolve_chip_capability(data,vendor_id='local-r',chip_id='chip-3588',resource=single)['allowed_precisions']==['fp16','int8']

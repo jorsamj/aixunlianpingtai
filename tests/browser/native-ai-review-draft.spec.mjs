@@ -87,6 +87,12 @@ test('原生 Annotorious 保存、原请求恢复及冲突保护使用真实草�
     };
     const scope=page.getByRole('region',{name:'AI候选标注编辑'});
     const save=scope.getByRole('button',{name:'保存候选修改'});
+    const closeInspector=async()=>{
+      const close=page.getByRole('complementary',{name:'当前图片检查'}).getByRole('button',{name:'关闭检查',exact:true});
+      await expect(close).toBeVisible();
+      await close.click();
+      await expect(close).toHaveCount(0);
+    };
     await page.setViewportSize({width:1366,height:768});
     await page.goto(origin+'/app/#/projects/'+project+'/ai/tasks/native-draft/review');
     await open();
@@ -154,11 +160,13 @@ test('原生 Annotorious 保存、原请求恢复及冲突保护使用真实草�
     expect(await (await request.get(gt)).json()).toEqual(originalGt);
     await scope.getByRole('button',{name:'返回审核列表'}).click();
     await expect(page.getByRole('button',{name:'采用候选',exact:true})).toBeEnabled();
+    await closeInspector();
     await page.getByRole('button',{name:'rotated-draft.jpg',exact:true}).click();
     await page.getByRole('button',{name:'编辑候选',exact:true}).click();
     await expect(scope.getByText('原图方向或尺寸与服务端候选不一致，已阻止编辑。')).toBeVisible();
     await expect(save).toBeDisabled();
     await scope.getByRole('button',{name:'返回审核列表'}).click();
+    await closeInspector();
 
     const current=await latest();
     const actorKey=JSON.stringify(['test','isolated-test-runtime']);
@@ -183,6 +191,7 @@ test('原生 Annotorious 保存、原请求恢复及冲突保护使用真实草�
     await expect(page.getByText('请先在候选编辑器核验原草稿保存。')).toBeVisible();
     await expect(page.getByRole('button',{name:'采用候选',exact:true})).toBeDisabled();
     await expect(page.getByRole('button',{name:'拒绝候选',exact:true})).toBeDisabled();
+    await closeInspector();
 
     await seedRecovery({...identity,imageId:rotatedRow.id});
     await page.getByRole('button',{name:'native-draft.jpg',exact:true}).click();

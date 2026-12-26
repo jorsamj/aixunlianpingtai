@@ -1,19 +1,49 @@
 <script setup lang="ts">
-import {computed,onBeforeUnmount,onMounted,ref} from 'vue';
+import {computed,onBeforeUnmount,onMounted,ref,useId,watch} from 'vue';
 import {useRoute,useRouter} from 'vue-router';
-import {legacyUrl} from './navigation';
 import {readWorkspaceSession,useWorkspace,workspaceActorKey} from './main';
 import {useReadScope} from '../composables/useReadScope';
 import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
 import ConversionHardwareValidation from '../components/ConversionHardwareValidation.vue';
 import {browseError} from '../api/model-browse';
 import {digestHex,sha256Bytes} from '../api/file-digest';
-import {createNumericValidation,findNumericValidation,loadConversionJob,loadConversionLog,loadConversionNumericHistory,loadNumericValidation,newConversionRequestId,resolveNumericVerificationId,stopConversionJob} from '../api/conversion-jobs';
-import type {ConversionJobDetail,ConversionJobOutput,ConversionNumericHistoryEntry} from '../types/conversion-job';
+import {canRecoverSophon,classifySophonRefusal,createNumericValidation,findNumericValidation,findSophonRecovery,loadConversionJob,loadConversionLog,loadConversionNumericHistory,loadNumericValidation,newConversionRequestId,resolveNumericVerificationId,stopConversionJob,submitSophonRecovery} from '../api/conversion-jobs';
+import type {ConversionJobDetail,ConversionJobOutput,ConversionNumericHistoryEntry,SophonRecoveryIntent,SophonRecoveryMode} from '../types/conversion-job';
 const props=defineProps<{projectId:string;jobId:string}>();
 const projectId=props.projectId,jobId=props.jobId,route=useRoute(),router=useRouter();
+const conversionStatusLabels:Record<string,string>={QUEUED:'排队中',PENDING:'等待中',WAITING:'等待中',WAITING_RESOURCE:'等待资源',RUNNING:'转换中',SUCCEEDED:'已完成',DONE:'已完成',FINISHED:'已完成',FAILED:'失败',STOPPED:'已停止',CANCELLED:'已取消',CANCEL_REQUESTED:'正在停止',STOPPING:'正在停止',BLOCKED:'已阻断',BLOCKED_BY_HARDWARE:'硬件待验证',BLOCKED_BY_ENVIRONMENT:'环境不可用',REVIEW_QUEUED:'等待标注入库',APPLYING_REVIEW:'统一标签并入库'};
+const conversionStatusLabel=(value?:string)=>{const raw=String(value||'');return conversionStatusLabels[raw.toUpperCase()]||raw||'未提供'};
+const conversionStageLabels:Record<string,string>={finished:'已完成',done:'已完成',completed:'已完成',converting:'转换中',convert:'转换中',queued:'排队中',pending:'等待中',waiting:'等待中',preparing:'准备中',validating:'验证中',uploading:'上传中',downloading:'下载中',failed:'失败',stopped:'已停止',cancelled:'已取消',cancel_requested:'正在停止',waiting_resource:'等待资源',blocked_by_hardware:'硬件待验证',blocked_by_environment:'环境不可用',starting:'启动中',recovering:'恢复中',running:'转换中',succeeded:'已完成'};
+const conversionStageLabel=(value?:string)=>{const raw=String(value||'');return conversionStageLabels[raw.toLowerCase()]||raw||'未提供'};
+const validationStatusLabels:Record<string,string>={passed:'通过',completed:'已完成',verified:'已验证',runtime_verified:'Runtime 已验证',hardware_verified:'硬件已验证',digest_verified:'摘要已验证',digest_recorded:'已记录摘要',digest_mismatch:'摘要不一致',failed:'未通过',blocked:'已阻断',pending:'待验证',not_verified:'未验证',missing:'缺失'};
+const validationStatusLabel=(value?:string)=>{const raw=String(value||'');return validationStatusLabels[raw.toLowerCase()]||raw||'未提供'};
+const verdictLabels:Record<string,string>={consistent:'一致',matched:'一致',difference_detected:'检测到差异',not_comparable:'不可比较',unavailable:'不可用或未完成',not_verified:'未验证'};
+const verdictLabel=(value?:string)=>{const raw=String(value||'');return verdictLabels[raw.toLowerCase()]||raw||'未提供'};
+const displayTime=(value?:string)=>{if(!value)return '未提供';const date=new Date(value);return Number.isNaN(date.getTime())?value:date.toLocaleString('zh-CN',{hour12:false,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'})};
 const controller=new AbortController(),reads=useReadScope(controller);
-const job=ref<ConversionJobDetail|null>(null),log=ref('');
+const detailTabs=[
+ {id:'result',label:'转换结果'}, {id:'quality',label:'质量验证'}, {id:'logs',label:'执行日志'},
+] as const;
+type DetailTab = typeof detailTabs[number]['id'];
+const job=ref<ConversionJobDetail|null>(null),log=ref(''),activeTab=ref<DetailTab>(route.query.conversion_detail_tab==='logs'?'logs':'result');
+const detailId=useId();
+const tabId=(tab:DetailTab)=>`${detailId}-tab-${tab}`;
+const panelId=(tab:DetailTab)=>`${detailId}-panel-${tab}`;
+function navigateDetailTab(event:KeyboardEvent,index:number){
+  if(event.altKey||event.ctrlKey||event.metaKey||event.shiftKey)return;
+  const last=detailTabs.length-1;
+  let next:number;
+  switch(event.key){
+    case 'ArrowLeft':next=index===0?last:index-1;break;
+    case 'ArrowRight':next=index===last?0:index+1;break;
+    case 'Home':next=0;break;
+    case 'End':next=last;break;
+    default:return;
+  }
+  event.preventDefault();
+  activeTab.value=detailTabs[next].id;
+  document.getElementById(tabId(activeTab.value))?.focus();
+}
 const numericHistory=ref<ConversionNumericHistoryEntry[]|null>(null);
 const numericFiles=ref<File[]>([]),confidence=ref(0.25),nmsIou=ref(0.7);
 const numericDialog=ref(false),numericBusy=ref(false),numericError=ref('');
@@ -58,7 +88,6 @@ const query=(name:string)=>typeof route.query[name]==='string'?String(route.quer
 const traceText=(value:unknown)=>typeof value==='string'&&value?value:'';
 const algorithmId=computed(()=>query('algorithm')||traceText(job.value?.source_trace?.algorithm_id));
 const versionId=computed(()=>query('version')||traceText(job.value?.source_trace?.version_id));
-const legacy=computed(()=>legacyUrl(projectId,'算法列表',algorithmId.value,versionId.value,'conversion'));
 onBeforeUnmount(()=>{alive=false;stopPolling();controller.abort()});
 function fact(value:unknown):string{
   if(value===null||value===undefined||value==='')return '未提供';
@@ -110,6 +139,10 @@ function loadNumericHistory(){
 const canStartNumeric=computed(()=>['done','blocked_by_hardware'].includes(String(job.value?.status||'').toLowerCase())&&
   /\.pt(?:h)?$/i.test(job.value?.source_name||'')&&
   job.value?.outputs?.some(output=>/\.onnx$/i.test(output.rel||output.name||''))&&!reads.errors.job);
+const magicmindCompiled=computed(()=>job.value?.target==='cambricon'&&
+  (job.value.execution_evidence?.magicmind as {deserialized?:boolean}|undefined)?.deserialized===true);
+const targetLabel=computed(()=>job.value?.target==='cambricon'?'寒武纪 MagicMind · MLU370-S4':
+  job.value?.target_name||job.value?.target||'未提供');
 const validNumericInput=computed(()=>numericFiles.value.length>=1&&numericFiles.value.length<=12&&
   numericFiles.value.every(file=>file.size>0&&file.size<=10*1024*1024&&/\.(jpe?g|png|webp|bmp)$/i.test(file.name))&&
   numericFiles.value.reduce((size,file)=>size+file.size,0)<=60*1024*1024&&
@@ -125,6 +158,215 @@ async function sampleDigests(files:File[]){
     digests.push(digestHex(await sha256Bytes(await file.arrayBuffer())));
   }
   return digests;
+}
+
+const sophonLabels:Record<SophonRecoveryMode,string>={onnx:'从 ONNX 续跑',bmodel:'从 BModel 续跑',diagnostic:'发起诊断样本验证'};
+const sophonModes:SophonRecoveryMode[]=['onnx','bmodel','diagnostic'];
+const sophonActions=computed(()=>actor&&!reads.errors.job?sophonModes.filter(mode=>canRecoverSophon(job.value,projectId,mode)):[]);
+const sophonKey='sophon-recovery:'+JSON.stringify([actor,projectId,jobId]);
+const sophonIntent=ref<SophonRecoveryIntent|null>(null),sophonReceipt=ref<ConversionJobDetail|null>(null);
+const sophonMode=ref<SophonRecoveryMode|null>(null),sophonFiles=ref<File[]>([]);
+const sophonBusy=ref(false),sophonMissing=ref(false),sophonJournalError=ref(false);
+const sophonError=ref(''),sophonDialogError=ref(''),sophonStatus=ref('');
+const sophonOriginal=ref<ConversionJobDetail|null>(null);
+const validSophonInput=computed(()=>sophonFiles.value.length>=3&&sophonFiles.value.length<=6&&sophonFiles.value.every(
+  file=>file.size>0&&file.size<=10*1024*1024&&/\.(jpe?g|png|webp|bmp)$/i.test(file.name),
+));
+const sophonPreviews=ref<{name:string;url:string}[]>([]);
+watch(sophonFiles,(files,_previous,onCleanup)=>{
+  const previews=files.slice(0,6).map(file=>({name:file.name,url:URL.createObjectURL(file)}));
+  sophonPreviews.value=previews;
+  onCleanup(()=>{for(const item of previews)URL.revokeObjectURL(item.url)});
+});
+const sophonSourceJob=computed(()=>traceText(job.value?.requested_params?.sophon_resume_bmodel_from)||traceText(job.value?.requested_params?.sophon_resume_onnx_from));
+const sophonSourceKind=computed(()=>job.value?.requested_params?.sophon_resume_bmodel_from?'BModel':'ONNX');
+const sophonStageFacts=computed<[string,string][]>(()=>{
+  const mode=sophonMode.value,original=sophonOriginal.value;
+  if(!mode||!original)return [];
+  const chip=String(original.params?.chip??original.requested_params?.chip??'')||'未记录';
+  const precision=String(original.params?.precision??original.requested_params?.precision??'')||'未记录';
+  const current=mode==='onnx'?'从已核验的 ONNX 检查点恢复后续编译与验证':mode==='bmodel'?'从已有 BMODEL 检查点继续独立验证':'对已有 BMODEL 候选进行独立诊断图片验证';
+  const next=mode==='onnx'?'创建新的转换任务，并重新通过正式编译及数值验证':mode==='bmodel'?'创建新任务仅续验合法 BMODEL；服务端拒绝时返回检查点改选 ONNX':'提交独立诊断样本；不等同正式晋升、Test 评测或硬件通过';
+  return [['来源任务',`${original.id}（保留原失败任务）`],['目标芯片',chip],['精度',precision],['当前阶段',current],['下一阶段',next]];
+});
+const conversionRoute=(id:string)=>({name:'conversion-detail-native',params:{projectId,jobId:id}});
+
+function restoreSophonIntent(){
+  if(!actor)return;
+  try{
+    const raw=sessionStorage.getItem(sophonKey);
+    if(!raw)return;
+    const value=JSON.parse(raw) as SophonRecoveryIntent|null;
+    const isDigest=(item:unknown)=>typeof item==='string'&&/^[a-f0-9]{64}$/.test(item);
+    if(!value||typeof value.requestId!=='string'||!/^[A-Za-z0-9_-]{12,80}$/.test(value.requestId)||
+        value.jobId!==jobId||!sophonModes.includes(value.mode)||!isDigest(value.binding)||!isDigest(value.sourceSha256)||
+        typeof value.sourceId!=='string'||!value.sourceId||typeof value.resourceId!=='string'||!value.resourceId||
+        !Array.isArray(value.sampleDigests)||!value.sampleDigests.every(isDigest)||
+        (value.mode==='diagnostic'?(value.sampleDigests.length<3||value.sampleDigests.length>6||new Set(value.sampleDigests).size!==value.sampleDigests.length):value.sampleDigests.length!==0))
+      throw new Error('invalid intent');
+    sophonIntent.value=value;
+  }catch{
+    sophonJournalError.value=true;
+    sophonError.value='无法读取此账号的原请求记录，请先核对转换记录。';
+  }
+}
+async function verifySophonActor(){
+  if(!actor||workspaceActorKey(await readWorkspaceSession(controller.signal))!==actor)
+    throw new Error('登录账号已变化，请刷新后重新进入转换工作台。');
+}
+function openSophon(mode:SophonRecoveryMode){
+  if(!sophonActions.value.includes(mode)||sophonBusy.value||sophonJournalError.value||
+      (sophonIntent.value&&(sophonIntent.value.mode!==mode||!sophonMissing.value)))return;
+  sophonOriginal.value=job.value;
+  sophonFiles.value=[];
+  sophonDialogError.value='';
+  sophonMode.value=mode;
+}
+function selectSophonFiles(event:Event){
+  sophonFiles.value=Array.from((event.target as HTMLInputElement).files||[]);
+  sophonDialogError.value='';
+}
+function closeSophon(){
+  sophonMode.value=null;
+  sophonFiles.value=[];
+}
+async function sophonBinding(source:ConversionJobDetail){
+  const fields=[source.id,source.task_id,source.source_id,source.source_trace?.version_id,source.source_trace?.sha256,
+    source.resource_id,source.requested_params];
+  return digestHex(await sha256Bytes(new TextEncoder().encode(JSON.stringify(fields)).buffer));
+}
+function acceptSophonReceipt(value:ConversionJobDetail,intent:SophonRecoveryIntent){
+  if(sophonIntent.value?.requestId!==intent.requestId||value.request_id!==intent.requestId)
+    throw new Error('Sophon 回执与当前原请求不一致');
+  sophonReceipt.value=value;
+  sophonMissing.value=false;
+  sophonStatus.value='已受理新转换任务';
+  sophonError.value='';
+}
+async function checkSophonIntent(){
+  const intent=sophonIntent.value;
+  if(!intent||sophonBusy.value)return;
+  sophonBusy.value=true;
+  sophonMissing.value=false;
+  sophonError.value='';
+  if(!sophonReceipt.value)sophonStatus.value='';
+  try{
+    await verifySophonActor();
+    const outcome=await findSophonRecovery(projectId,intent,controller.signal,job.value);
+    await verifySophonActor();
+    if(!alive||sophonIntent.value?.requestId!==intent.requestId)return;
+    if(outcome.job)acceptSophonReceipt(outcome.job,intent);
+    else if(sophonReceipt.value)throw new Error('此次核对未返回已保存的回执，请从新任务详情复核。');
+    else{
+      sophonMissing.value=!outcome.pending;
+      sophonStatus.value=outcome.pending?'服务端正在处理原请求，保留原请求编号待后续核验。':'核验未发现回执，原请求仍可能待处理或未落库；请保留原请求编号，可继续核对或重试同一请求。';
+    }
+  }catch(error){if(alive)sophonError.value=browseError(error)}
+  finally{if(alive)sophonBusy.value=false}
+}
+async function confirmSophon(){
+  const mode=sophonMode.value,original=sophonOriginal.value,previous=sophonIntent.value,files=[...sophonFiles.value];
+  if(!mode||!original||sophonBusy.value||!sophonActions.value.includes(mode)||
+      (previous&&(!sophonMissing.value||previous.mode!==mode))||(mode==='diagnostic'&&!validSophonInput.value))return;
+  sophonBusy.value=true;
+  sophonDialogError.value='';
+  sophonError.value='';
+  let sent=false;
+  let submitted:SophonRecoveryIntent|null=null;
+  let sourceAtSubmit:ConversionJobDetail|null=null;
+  try{
+    await verifySophonActor();
+    const digests=await sampleDigests(files);
+    if(new Set(digests).size!==digests.length)throw new Error('诊断图片内容必须互不相同');
+    if(previous&&JSON.stringify(digests)!==JSON.stringify(previous.sampleDigests))throw new Error('诊断图片内容或顺序与原请求不同');
+    const latest=await loadConversionJob(projectId,jobId,controller.signal);
+    const binding=await sophonBinding(latest);
+    if(!canRecoverSophon(latest,projectId,mode)||binding!==(previous?.binding??await sophonBinding(original)))
+      throw new Error('原任务、源模型或转换参数已变化，请刷新后核对正式检查点。');
+    await verifySophonActor();
+    if(!alive)return;
+    const intent=previous??{
+      requestId:newConversionRequestId(),mode,jobId,sourceId:latest.source_id!,sourceSha256:String(latest.source_trace?.sha256),
+      resourceId:latest.resource_id!,binding,sampleDigests:digests,
+    };
+    try{sessionStorage.setItem(sophonKey,JSON.stringify(intent))}
+    catch{throw new Error('无法保存原请求编号，本次未提交。')}
+    sophonIntent.value=intent;
+    sophonMissing.value=false;
+    sophonStatus.value='';
+    sophonReceipt.value=null;
+    closeSophon();
+    submitted=intent;
+    sourceAtSubmit=latest;
+    sent=true;
+    const value=await submitSophonRecovery(projectId,latest,intent,files,controller.signal);
+    await verifySophonActor();
+    if(!alive||sophonIntent.value?.requestId!==intent.requestId)return;
+    acceptSophonReceipt(value,intent);
+  }catch(error){
+    if(!alive)return;
+    if(!sent){sophonDialogError.value=browseError(error);return;}
+    if(!submitted||sophonIntent.value?.requestId!==submitted.requestId)return;
+    const refusal=classifySophonRefusal(error);
+    if(refusal==='not_accepted'){releaseRefusedSophon(error);return;}
+    if(refusal==='in_progress'){
+      sophonReceipt.value=null;
+      sophonMissing.value=false;
+      sophonStatus.value='服务端正在创建相同的原请求；保留原请求编号，请核对原请求回执。';
+      sophonError.value=browseError(error);
+      return;
+    }
+    if(refusal==='conflict'&&sourceAtSubmit){
+      sophonReceipt.value=null;
+      sophonMissing.value=false;
+      sophonError.value='';
+      sophonStatus.value='服务端返回请求冲突；正在仅按原请求编号核验受理状态。';
+      try{
+        await verifySophonActor();
+        const outcome=await findSophonRecovery(projectId,submitted,controller.signal,sourceAtSubmit);
+        await verifySophonActor();
+        if(!alive||sophonIntent.value?.requestId!==submitted.requestId)return;
+        if(outcome.job){acceptSophonReceipt(outcome.job,submitted);return;}
+        if(outcome.pending){
+          sophonStatus.value='服务端正在处理原请求，保留原请求编号待后续核验。';
+          return;
+        }
+        releaseRefusedSophon(error);
+        return;
+      }catch(authorityError){
+        if(!alive||sophonIntent.value?.requestId!==submitted.requestId)return;
+        sophonStatus.value='请求冲突后无法确认原请求状态，保留原请求编号，请继续核对原请求。';
+        sophonError.value=browseError(authorityError);
+        return;
+      }
+    }
+    sophonReceipt.value=null;
+    sophonMissing.value=false;
+    sophonError.value=browseError(error);
+  }finally{if(alive)sophonBusy.value=false}
+}
+function clearAcceptedSophon(){
+  if(!sophonReceipt.value||sophonBusy.value)return;
+  try{sessionStorage.removeItem(sophonKey)}catch{
+    sophonError.value='无法更新原请求记录，请保留该请求编号。';
+    return;
+  }
+  sophonIntent.value=null;
+  sophonReceipt.value=null;
+  sophonStatus.value='';
+}
+function releaseRefusedSophon(error:unknown){
+  const message=browseError(error);
+  try{sessionStorage.removeItem(sophonKey)}catch{
+    sophonError.value=`${message}。本次请求未被受理，但无法更新本地请求记录，请保留请求编号并刷新后核对。`;
+    return false;
+  }
+  sophonIntent.value=null;
+  sophonReceipt.value=null;
+  sophonMissing.value=false;
+  sophonStatus.value='';
+  sophonError.value=`${message}。服务端明确未受理本次请求，已返回检查点操作，可重新选择恢复阶段。`;
+  return true;
 }
 function verificationBody(files:File[],requestId:string,params:NumericSamples){
   const body=new FormData();
@@ -270,31 +512,70 @@ async function confirmStop(){
     if(alive){stopBusy.value=false;refresh()}
   }
 }
-function back(){void router.push(algorithmId.value&&versionId.value?{name:'version-conversions',params:{projectId,algorithmId:algorithmId.value,versionId:versionId.value}}:{name:'algorithms',params:{projectId}})}
-onMounted(()=>{void loadJob();void loadLog();restoreNumericIntent()});
+onMounted(()=>{void loadJob();void loadLog();restoreNumericIntent();restoreSophonIntent()});
 const progress=computed(()=>{const value=Number(job.value?.progress||0);return Number.isFinite(value)?Math.max(0,Math.min(100,value)):0});
 const status=computed(()=>String(job.value?.status||''));
 const quality=computed(()=>job.value?.delivery_quality);
 const numeric=computed(()=>job.value?.numeric_validation);
-const numericLabel=computed(()=>{const value=String(job.value?.numeric_status||'');return value?`${value}（${NUMERIC_HINTS[value]||'语义以后端为准'}）`:'NOT_VERIFIED（尚无已发布的数值验证摘要）'});
+const numericLabel=computed(()=>{const value=String(job.value?.numeric_status||'');if(!value)return '未验证（尚无已发布的数值验证摘要）';const key=value.toLowerCase();return `${verdictLabels[key]||value}${NUMERIC_HINTS[key]?'（'+NUMERIC_HINTS[key]+'）':''}`});
+const numericShort=computed(()=>{const value=String(numeric.value?.verdict||job.value?.numeric_status||'').toLowerCase();return value?verdictLabel(value):'未验证'});
+const detectionLabel=computed(()=>{const value=String(numeric.value?.detection_status||'').toLowerCase();return value?verdictLabel(value):'未验证'});
+const conversionCompleteLabel=computed(()=>job.value?.conversion_status?validationStatusLabel(job.value.conversion_status):'未提供');
+const hardwareSummary=computed(()=>{
+  const acceptance=String(quality.value?.hardware_acceptance||'').toUpperCase();
+  if(acceptance==='VERIFIED')return '已通过';
+  if(!acceptance)return job.value?.hardware_verified===true?'已通过':'未验证';
+  if(acceptance==='HARDWARE_PENDING'||acceptance==='PENDING')return '硬件待验证';
+  if(acceptance==='FAILED')return '未通过';
+  return `${validationStatusLabels[acceptance.toLowerCase()]||acceptance}（未完成实机验收）`;
+});
+const qualitySummary=computed<[string,unknown][]>(()=>[
+  ['编译/转换完成',conversionCompleteLabel.value],
+  ['数值一致性',numericShort.value],
+  ['检测一致性',detectionLabel.value],
+  ['硬件验证',hardwareSummary.value],
+]);
 const runtimeLabel=computed(()=>{
   const validation=String(job.value?.validation_status||'').toLowerCase();
-  if(job.value?.runtime_verified===true)return 'VERIFIED（已记录目标 Runtime 真实加载验证）';
-  if(validation==='runtime_verified')return 'VERIFIED（validation_status=runtime_verified）';
-  if(validation==='hardware_verified')return 'VERIFIED（已记录目标硬件 Runtime 验收）';
-  return 'NOT_VERIFIED（未记录真实 Runtime 验证）';
+  if(job.value?.runtime_verified===true)return '已验证（已记录目标 Runtime 真实加载验证）';
+  if(validation==='runtime_verified')return '已验证（已记录目标 Runtime 真实加载验证）';
+  if(validation==='hardware_verified')return '已验证（已记录目标硬件 Runtime 验收）';
+  return '未验证（未记录真实 Runtime 验证）';
 });
 const hardwareLabel=computed(()=>{
-  const acceptance=String(quality.value?.hardware_acceptance||'');
-  if(acceptance)return acceptance==='VERIFIED'?'VERIFIED（目标硬件实机验收）':`${acceptance}（未完成实机验收）`;
-  return job.value?.hardware_verified===true?'VERIFIED（目标硬件实机验收）':'NOT_VERIFIED（未完成实机验收）';
+  const acceptance=String(quality.value?.hardware_acceptance||'').toUpperCase();
+  if(acceptance==='VERIFIED')return '已通过目标硬件实机验收';
+  if(acceptance)return `${validationStatusLabels[acceptance.toLowerCase()]||acceptance}（未完成实机验收）`;
+  return job.value?.hardware_verified===true?'已通过目标硬件实机验收':'未验证（未完成实机验收）';
 });
 const supportsBoardVerification=computed(()=>['rockchip','rknn'].includes(String(job.value?.target||'').toLowerCase())&&
   ['done','blocked_by_hardware'].includes(status.value.toLowerCase()));
 const eligibilityLabel=computed(()=>quality.value?.formal_activation_eligible===true?'允许正式交付/激活':'不允许（未满足正式交付准入）');
+const durationLabel=computed(()=>{
+  const start=job.value?.started_at?new Date(job.value.started_at).getTime():NaN;
+  const end=job.value?.finished_at?new Date(job.value.finished_at).getTime():NaN;
+  if(!Number.isFinite(start)||!Number.isFinite(end)||end<start)return '未提供';
+  const seconds=Math.round((end-start)/1000),minutes=Math.floor(seconds/60),hours=Math.floor(minutes/60);
+  if(seconds<60)return `${seconds} 秒`;
+  if(minutes<60)return `${minutes} 分 ${seconds%60} 秒`;
+  return `${hours} 小时 ${minutes%60} 分`;
+});
+const overviewFacts=computed<[string,unknown][]>(()=>[
+  ['转换状态',conversionStatusLabel(job.value?.status)],
+  ['阶段',conversionStageLabel(job.value?.stage)],
+  ['目标格式',targetLabel.value],
+  ['源模型',job.value?.source_name||job.value?.source_id||'未提供'],
+  ['进度',`${progress.value}%`],
+  ['耗时',durationLabel.value],
+  ['创建时间',displayTime(job.value?.created_at)],
+  ['完成时间',displayTime(job.value?.finished_at)],
+  ['质量准入',eligibilityLabel.value],
+  ['转换产物',outputs.value.length?`${outputs.value.length} 个`:'未提供产物记录'],
+]);
 const tagType=computed<'success'|'warning'|'danger'|'info'>(()=>{
   const value=status.value.toLowerCase();
   if(value==='done')return 'success';
+  if(value==='blocked_by_hardware'&&magicmindCompiled.value)return 'warning';
   if(['failed','stopped','cancelled','blocked_by_hardware','blocked_by_environment'].includes(value))return 'danger';
   if(['queued','waiting_resource','pending','waiting'].includes(value))return 'warning';
   return 'info';
@@ -305,13 +586,13 @@ const statusFacts=computed<[string,unknown][]>(()=>[
   ['进度',`${progress.value}%`],['目标格式',job.value?.target],['源模型',job.value?.source_name],
   ['转换资源',job.value?.resource?.name||job.value?.resource_id],['执行模式',job.value?.resource?.mode],
   ['Worker',job.value?.worker_id],['等待原因',job.value?.resource_wait_reason],
-  ['创建时间',job.value?.created_at],['开始时间',job.value?.started_at],['完成时间',job.value?.finished_at],
+  ['创建时间',displayTime(job.value?.created_at)],['开始时间',displayTime(job.value?.started_at)],['完成时间',displayTime(job.value?.finished_at)],
   ['错误代码',job.value?.error_code],['错误',job.value?.error],['消息',job.value?.message],['建议',job.value?.solution],
 ]);
 const qualityFacts=computed<[string,unknown][]>(()=>[
-  ['转换执行状态',job.value?.status],['转换完成状态',job.value?.conversion_status],['产物完整性状态',job.value?.validation_status],
-  ['数值质量状态',numericLabel.value],['数值验证结论',numeric.value?.verdict],['数值验证绑定',numeric.value?.binding_status],
-  ['数值验证样本数',numeric.value?.sample_count],['数值验证完成时间',numeric.value?.completed_at],
+  ['转换执行状态',conversionStatusLabel(job.value?.status)],['转换完成状态',validationStatusLabel(job.value?.conversion_status)],['产物完整性状态',validationStatusLabel(job.value?.validation_status)],
+  ['数值质量状态',numericLabel.value],['数值验证结论',verdictLabel(numeric.value?.verdict)],['数值验证绑定',validationStatusLabel(numeric.value?.binding_status)],
+  ['数值验证样本数',numeric.value?.sample_count],['数值验证完成时间',numeric.value?.completed_at?displayTime(numeric.value.completed_at):'未提供'],
   ['Runtime 验证',runtimeLabel.value],['目标硬件验收',hardwareLabel.value],
   ['发布准入',eligibilityLabel.value],['交付呈现',quality.value?.delivery_presentation],
   ['发布状态字段',job.value?.publication_status],['附件交付',quality.value?.attachment_delivery_allowed===true?'允许':'不允许'],
@@ -337,6 +618,11 @@ const requestedParamFacts=computed<[string,unknown][]>(()=>facts(job.value?.requ
 const outputs=computed(()=>job.value?.outputs||[]);
 const artifacts=computed(()=>quality.value?.artifacts||[]);
 const unregistered=computed(()=>quality.value?.unregistered_outputs||[]);
+const progressFacts=computed<[string,unknown][]>(()=>[
+  ['目标格式',targetLabel.value],
+  ['耗时',durationLabel.value],
+  ['产物数量',outputs.value.length?`${outputs.value.length} 个`:'未提供产物记录'],
+]);
 function downloadUrl(output:ConversionJobOutput){
   const rel=String(output.rel||'');
   if(!rel)return '';
@@ -347,30 +633,87 @@ function downloadUrl(output:ConversionJobOutput){
 </script>
 <template>
 <section class="conversion-detail-page">
- <header class="detail-head"><div><button class="back" @click="back">返回转换记录</button><h2>转换任务详情</h2></div><div class="head-actions"><el-button :loading="reads.busy.job" :disabled="stopBusy" @click="refresh">刷新</el-button><a :href="legacy">原任务操作与验证</a></div></header>
+ <header class="detail-head">
+  <div class="detail-title">
+   <div class="title-line"><h2>转换任务 {{job?.id||jobId}}</h2><el-tag v-if="job" :type="tagType" effect="plain">{{ conversionStatusLabel(job.status) }}</el-tag></div>
+   <p class="detail-context">源模型：{{job?.source_name||job?.source_id||'未提供'}}<template v-if="job?.source_trace?.algorithm_id"> · 算法 {{job.source_trace.algorithm_id}}</template><template v-if="job?.source_trace?.version_id"> · 版本 {{job.source_trace.version_id}}</template></p>
+  </div>
+  <div class="head-actions">
+   <el-button v-if="magicmindCompiled&&job?.status==='blocked_by_hardware'&&!reads.errors.job" tag="a" type="primary" plain
+    :href="`/api/v39/projects/${encodeURIComponent(projectId)}/deploy/jobs/${encodeURIComponent(jobId)}/package`">下载离线产物</el-button>
+   <el-button :loading="reads.busy.job" :disabled="stopBusy" @click="refresh">刷新</el-button>
+  </div>
+ </header>
  <el-alert v-if="reads.errors.job" :title="reads.errors.job" type="error" :closable="false"/>
  <el-alert v-if="job&&reads.errors.job" title="以下为上次成功读取的快照，不能作为最新状态。" type="warning" :closable="false"/>
  <el-skeleton v-if="reads.busy.job&&!job" :rows="10" animated/>
  <template v-else-if="job">
-  <section class="card" aria-label="转换任务状态与进度">
-   <header class="card-head"><h3>任务状态与进度</h3><el-tag :type="tagType" effect="plain">{{ job.status||'未提供' }}</el-tag></header>
-   <div class="status-line"><strong>{{ job.stage||'阶段未提供' }}</strong><span v-if="job.task_status">任务状态 {{ job.task_status }}</span><span v-if="job.durable_status">持久状态 {{ job.durable_status }}</span></div>
-   <el-progress :percentage="progress" :stroke-width="10"/>
-   <ReadOnlyFacts :fields="statusFacts"/>
-   <el-button v-if="canStop" type="danger" plain :loading="stopBusy" :disabled="reads.busy.job" @click="openStopDialog">停止转换</el-button>
-   <p v-if="stopNotice" role="status">{{ stopNotice }}</p>
-   <p v-if="stopError&&(!stopReceipt||(stopReceipt==='unknown'&&ACTIVE.has(status.toLowerCase())&&!cancellationRequested(job)))" role="alert">{{ stopError }}</p>
-   <el-alert v-if="job.error" :title="`转换错误：${job.error}`" type="error" :closable="false"/>
-   <el-alert v-else-if="job.message" :title="job.message" type="info" :closable="false"/>
+   <section class="card conversion-progress" aria-label="转换任务进度">
+    <header class="card-head"><h3>{{ job.target==='cambricon'?'离线编译进度':'转换进度' }}</h3><strong class="progress-percent">{{progress}}%</strong></header>
+    <div class="status-line"><strong>{{ conversionStageLabel(job.stage) }}</strong><span v-if="job.task_status&&conversionStatusLabel(job.task_status)!==conversionStatusLabel(job.status)">任务状态 {{ conversionStatusLabel(job.task_status) }}</span></div>
+    <el-progress :percentage="progress" :stroke-width="10" :show-text="false" aria-label="完成百分比"/>
+    <el-alert v-if="magicmindCompiled" title="MagicMind 模型已编译并完成独立加载" type="info" :closable="false">
+     MLU370-S4 尚待板端推理和精度验证。可下载离线产物供授权测试使用。
+    </el-alert>
+    <div class="overview-grid" aria-label="转换进度摘要">
+     <div v-for="[label,value] in progressFacts" :key="label" class="overview-fact">
+      <span>{{ label }}</span><strong :title="String(value)">{{ value||'未提供' }}</strong>
+     </div>
+    </div>
+    <el-button v-if="canStop" type="danger" plain :loading="stopBusy" :disabled="reads.busy.job" @click="openStopDialog">停止转换</el-button>
+    <p v-if="stopNotice" role="status">{{ stopNotice }}</p>
+    <p v-if="stopError&&(!stopReceipt||(stopReceipt==='unknown'&&ACTIVE.has(status.toLowerCase())&&!cancellationRequested(job)))" role="alert">{{ stopError }}</p>
+    <el-alert v-if="job.error" :title="`转换错误：${job.error}`" type="error" :closable="false"/>
+    <el-alert v-else-if="job.message" :title="job.message" type="info" :closable="false"/>
+   </section>
+   <nav class="detail-tabs" role="tablist" aria-label="转换详情内容">
+    <button v-for="(tab,index) in detailTabs" :id="tabId(tab.id)" :key="tab.id" type="button" role="tab"
+     :aria-controls="panelId(tab.id)" :aria-selected="activeTab===tab.id" :tabindex="activeTab===tab.id?0:-1"
+     :class="{active:activeTab===tab.id}" @click="activeTab=tab.id" @keydown="navigateDetailTab($event,index)">{{ tab.label }}</button>
+   </nav>
+   <section v-show="activeTab==='result'" :id="panelId('result')" class="detail-pane" role="tabpanel" :aria-labelledby="tabId('result')" tabindex="0">
+    <section class="card" aria-label="质量准入摘要">
+     <header class="card-head"><h3>质量准入摘要</h3></header>
+     <p class="admission-status" :data-eligible="quality?.formal_activation_eligible===true"><span>正式交付准入</span><strong>{{ eligibilityLabel }}</strong></p>
+     <div class="quality-summary" aria-label="四项质量状态">
+      <span v-for="[label,value] in qualitySummary" :key="label" class="summary-chip"><small>{{ label }}</small><strong>{{ value }}</strong></span>
+     </div>
+     <div v-if="quality?.reasons?.length" class="quality-blockers">
+      <h4>阻断原因</h4>
+      <ul class="reasons"><li v-for="(reason,index) in quality.reasons" :key="index">{{ reason }}</li></ul>
+     </div>
+     <p v-else class="evidence-note">未记录阻断原因；未记录不代表已通过质量准入。</p>
+    </section>
+  <section class="card" aria-label="转换产物">
+   <header class="card-head"><h3>转换产物</h3><span v-if="outputs.length" class="evidence-note">共 {{ outputs.length }} 个</span></header>
+   <p v-if="!outputs.length" class="evidence-note">没有提供产物证据，不能据此生成下载链接。</p>
+   <el-table v-else :data="outputs.slice(0,20)" empty-text="没有提供产物证据" size="small" max-height="260">
+    <el-table-column type="expand" width="40"><template #default="{row}"><div class="output-detail"><ReadOnlyFacts compact :fields="[['相对路径',row.rel],['SHA256',row.sha256],['完整性记录',validationStatusLabel(row.validation_status)]]"/></div></template></el-table-column>
+    <el-table-column label="产物" min-width="200"><template #default="{row}"><strong>{{ row.name||'名称未提供' }}</strong><small>{{ row.rel||'相对路径未提供' }}</small></template></el-table-column>
+    <el-table-column label="大小" min-width="90"><template #default="{row}">{{ row.size_mb!=null?row.size_mb+' MB':row.size_bytes!=null?row.size_bytes+' B':'未提供' }}</template></el-table-column>
+    <el-table-column label="完整性记录" min-width="120"><template #default="{row}">{{ validationStatusLabel(row.validation_status) }}</template></el-table-column>
+    <el-table-column label="" width="110"><template #default="{row}"><a v-if="downloadUrl(row)" :href="downloadUrl(row)">归档下载</a></template></el-table-column>
+   </el-table>
+   <template v-if="artifacts.length"><h4>已登记模型资产（交付质量投影）</h4><el-table :data="artifacts" max-height="260" size="small"><el-table-column prop="artifact_id" label="Artifact ID" min-width="150"/><el-table-column label="文件" min-width="160"><template #default="{row}">{{ row.file_name||'未提供' }}</template></el-table-column><el-table-column label="交付呈现" min-width="150"><template #default="{row}">{{ row.delivery_presentation||'未提供' }}</template></el-table-column><el-table-column label="正式交付准入" min-width="110"><template #default="{row}">{{ row.formal_activation_eligible===true?'允许':'不允许' }}</template></el-table-column><el-table-column label="硬件验收" min-width="110"><template #default="{row}">{{ row.hardware_acceptance==='VERIFIED'?'已通过实机验收':row.hardware_acceptance?'未完成实机验收':'未验证' }}</template></el-table-column><el-table-column label="原因" min-width="200"><template #default="{row}">{{ (row.reasons||[]).join('；')||'未提供' }}</template></el-table-column></el-table></template>
+   <template v-if="unregistered.length"><h4>未登记为模型资产的原始输出</h4><ReadOnlyFacts :fields="unregistered.slice(0,20).map(row=>[row.name||row.rel||'输出',`${row.delivery_presentation||'未提供'}${row.archive_download_allowed?' · 允许归档下载':' · 不可下载'}`])"/></template>
   </section>
-  <section class="card" aria-label="质量与验证投影">
-   <h3>质量与验证</h3>
-   <p class="evidence-ladder">证据分层：转换结果 → 结构验证 → 张量与检测框一致性 → 板端验证 → 交付准入。各阶段独立记录，未记录一律显示未验证；转换成功不等于准确率或硬件验证通过。</p>
-   <ReadOnlyFacts :fields="qualityFacts"/>
-   <ul v-if="quality?.reasons?.length" class="reasons"><li v-for="(reason,index) in quality.reasons" :key="index">{{ reason }}</li></ul>
-   <h4 v-if="hardwareFacts.length">目标硬件验收字段</h4>
-   <ReadOnlyFacts v-if="hardwareFacts.length" :fields="hardwareFacts"/>
-   <p class="evidence-note">数值一致、Runtime 加载与目标硬件验收分别记录、互不代替；未知或未记录一律显示 NOT_VERIFIED。数值状态不会单独构成正式交付准入。</p>
+   </section>
+   <section v-show="activeTab==='quality'" :id="panelId('quality')" class="detail-pane" role="tabpanel" :aria-labelledby="tabId('quality')" tabindex="0">
+   <section class="card" aria-label="质量与验证投影">
+    <h3>质量准入与验证</h3>
+    <p class="admission-status" :data-eligible="quality?.formal_activation_eligible===true"><span>正式交付准入</span><strong>{{ eligibilityLabel }}</strong></p>
+    <div class="quality-summary" aria-label="质量验证状态">
+     <span v-for="[label,value] in qualitySummary" :key="label" class="summary-chip"><small>{{ label }}</small><strong>{{ value }}</strong></span>
+    </div>
+    <p class="evidence-ladder">转换结果、数值一致性、检测一致性、硬件验证与交付准入分别独立记录；未记录的阶段不会显示为通过。</p>
+   <details class="technical-disclosure">
+    <summary><strong>质量准入详细证据</strong><span>展开查看</span></summary>
+    <ReadOnlyFacts :fields="qualityFacts" compact/>
+    <ul v-if="quality?.reasons?.length" class="reasons"><li v-for="(reason,index) in quality.reasons" :key="index">{{ reason }}</li></ul>
+    <h4 v-if="hardwareFacts.length">目标硬件验收字段</h4>
+    <ReadOnlyFacts v-if="hardwareFacts.length" :fields="hardwareFacts"/>
+    <p class="evidence-note">数值一致、Runtime 加载与目标硬件验收分别记录、互不代替；未知或未记录一律显示未验证，数值状态不会单独构成正式交付准入。</p>
+   </details>
    <ConversionHardwareValidation v-if="supportsBoardVerification" :project-id="projectId" :job-id="jobId" :verified="job.hardware_verified===true" :stale="!!reads.errors.job" @refresh="refresh"/>
    <section v-if="canStartNumeric" aria-label="发起数值验证">
     <h4>PT／ONNX 数值验证</h4>
@@ -406,45 +749,66 @@ function downloadUrl(output:ConversionJobOutput){
    <p v-if="numericHistory" class="evidence-note">最多显示 20 条近期记录。当前产物的有效绑定与交付准入见本节上方。</p>
    <el-table v-if="numericHistory" :data="numericHistory" row-key="id" max-height="400" empty-text="近期范围内没有数值验证记录">
     <el-table-column prop="id" label="验证任务 ID" min-width="180"/>
-    <el-table-column label="创建时间" min-width="160"><template #default="{row}">{{row.created_at||'未提供'}}</template></el-table-column>
-    <el-table-column label="任务状态" min-width="130"><template #default="{row}">{{row.task.status||'未提供'}}</template></el-table-column>
+    <el-table-column label="创建时间" min-width="160"><template #default="{row}">{{displayTime(row.created_at)}}</template></el-table-column>
+    <el-table-column label="任务状态" min-width="130"><template #default="{row}">{{conversionStatusLabel(row.task.status)}}</template></el-table-column>
     <el-table-column label="历史报告结论" min-width="140"><template #default="{row}">{{row.result?.verdict||'未提供'}}</template></el-table-column>
     <el-table-column label="样本数" min-width="90"><template #default="{row}">{{row.result?.sample_count??'未提供'}}</template></el-table-column>
     <el-table-column label="任务错误" min-width="150"><template #default="{row}">{{row.task.error||row.result?.error||'未提供'}}</template></el-table-column>
     <el-table-column label="报告" width="100"><template #default="{row}"><el-button link @click="readNumericResult(row.id)">查看报告</el-button></template></el-table-column>
    </el-table>
+   </section>
+   </section>
+   <section v-show="activeTab==='logs'" :id="panelId('logs')" class="detail-pane" role="tabpanel" :aria-labelledby="tabId('logs')" tabindex="0">
+   <section class="card technical-card" aria-label="任务执行与技术信息">
+    <header class="card-head"><h3>任务执行与技术信息</h3></header>
+    <h4>任务执行</h4>
+    <ReadOnlyFacts :fields="statusFacts" compact :truncate="['转换任务 ID','Durable Task ID','Worker']"/>
+    <h4>完整概况字段</h4>
+    <ReadOnlyFacts :fields="overviewFacts" compact :truncate="['源模型','创建时间','完成时间']"/>
+   </section>
+  <section v-if="job.target==='sophon'&&(job.status==='failed'||sophonSourceJob||sophonIntent)" class="card" aria-label="Sophon 检查点与诊断">
+   <h3>Sophon 检查点与诊断</h3>
+   <ReadOnlyFacts :fields="[['转换任务',job.id],['芯片',job.params?.chip||job.requested_params?.chip],['精度',job.params?.precision||job.requested_params?.precision],['源模型',job.source_name||job.source_id],['源模型 SHA256',job.source_trace?.sha256],['转换资源',job.resource?.name||job.resource_id]]"/>
+   <p v-if="sophonSourceJob" class="evidence-note sophon-lineage">请求使用 {{ sophonSourceKind }} 检查点，<RouterLink :to="conversionRoute(sophonSourceJob)">查看原任务 {{ sophonSourceJob }}</RouterLink>。执行阶段以正式任务日志与 Manifest 为准。</p>
+   <ReadOnlyFacts v-if="job.execution_evidence?.compiler_numeric_status" :fields="[['编译器数值验证',job.execution_evidence.compiler_numeric_status],['数值证据范围',job.execution_evidence.compiler_numeric_scope]]"/>
+   <p v-if="sophonActions.length" class="evidence-note">服务端会在受理时复核原尝试、源模型、资源及检查点摘要。续跑或诊断会启动独立转换任务，保留原失败记录。</p>
+   <p v-else-if="!sophonIntent&&job.status==='failed'" class="evidence-note">当前未取得可操作的正式检查点。</p>
+   <div v-if="!sophonIntent&&!sophonJournalError&&sophonActions.length" class="sophon-actions">
+    <el-button v-for="mode in sophonActions" :key="mode" :disabled="sophonBusy||reads.busy.job" @click="openSophon(mode)">{{ sophonLabels[mode] }}</el-button>
+   </div>
+   <div v-if="sophonIntent" class="sophon-receipt">
+    <p v-if="!sophonReceipt" role="status">{{ sophonStatus || '提交回执待核验' }}</p>
+    <p>原请求编号 <code>{{ sophonIntent.requestId }}</code></p>
+    <p v-if="sophonReceipt" role="status">{{ sophonStatus }} · <RouterLink :to="conversionRoute(sophonReceipt.id)">查看新任务 {{ sophonReceipt.id }}</RouterLink></p>
+    <div class="sophon-actions">
+     <el-button :loading="sophonBusy" @click="checkSophonIntent">核对原请求</el-button>
+     <el-button v-if="sophonMissing&&sophonActions.includes(sophonIntent.mode)" :disabled="sophonBusy||reads.busy.job" @click="openSophon(sophonIntent.mode)">重试同一请求</el-button>
+     <el-button v-if="sophonReceipt&&sophonActions.length" :disabled="sophonBusy" @click="clearAcceptedSophon">返回检查点操作</el-button>
+    </div>
+   </div>
+   <el-alert v-if="sophonError" :title="sophonError" type="error" :closable="false"/>
   </section>
-  <section class="card" aria-label="Manifest 摘要">
+  <section class="card technical-card" aria-label="技术诊断：Manifest 与执行证据">
    <h3>Manifest 摘要</h3>
    <h4>源模型身份</h4>
    <ReadOnlyFacts :fields="sourceFacts"/>
+   <details class="technical-disclosure"><summary><strong>Manifest 与执行证据</strong><span>技术诊断</span></summary>
    <ReadOnlyFacts :fields="manifestFacts"/>
-   <p class="evidence-note">本页只投影转换任务记录中的 manifest 身份与完整性字段；后端当前没有独立的 manifest 汇总读取接口，完整 manifest 内容仍由原转换任务目录与原管理入口持有。</p>
+ <p class="evidence-note">本页只投影转换任务记录中的 manifest 身份与完整性字段；后端当前没有独立的 manifest 汇总读取接口，完整 manifest 内容仍由转换任务目录持有。</p>
    <template v-if="executionFacts.length"><h4>执行证据</h4><ReadOnlyFacts :fields="executionFacts"/></template>
+   </details>
   </section>
-  <section class="card" aria-label="转换产物">
-   <h3>转换产物</h3>
-   <p v-if="!outputs.length" class="evidence-note">没有提供产物证据，不能据此生成下载链接。</p>
-   <el-table v-else :data="outputs.slice(0,20)" empty-text="没有提供产物证据">
-    <el-table-column label="产物" min-width="200"><template #default="{row}"><strong>{{ row.name||'名称未提供' }}</strong><small>{{ row.rel||'相对路径未提供' }}</small></template></el-table-column>
-    <el-table-column label="大小" min-width="90"><template #default="{row}">{{ row.size_mb!=null?row.size_mb+' MB':row.size_bytes!=null?row.size_bytes+' B':'未提供' }}</template></el-table-column>
-    <el-table-column label="SHA256" min-width="170"><template #default="{row}"><code :title="row.sha256">{{ row.sha256?String(row.sha256).slice(0,16)+'…':'未提供' }}</code></template></el-table-column>
-    <el-table-column label="完整性记录" min-width="120"><template #default="{row}">{{ row.validation_status||'未提供' }}</template></el-table-column>
-    <el-table-column label="" width="110"><template #default="{row}"><a v-if="downloadUrl(row)" :href="downloadUrl(row)">归档下载</a></template></el-table-column>
-   </el-table>
-   <template v-if="artifacts.length"><h4>已登记模型资产（交付质量投影）</h4><el-table :data="artifacts" max-height="360"><el-table-column prop="artifact_id" label="Artifact ID" min-width="150"/><el-table-column label="文件" min-width="160"><template #default="{row}">{{ row.file_name||'未提供' }}</template></el-table-column><el-table-column label="交付呈现" min-width="150"><template #default="{row}">{{ row.delivery_presentation||'未提供' }}</template></el-table-column><el-table-column label="正式交付准入" min-width="110"><template #default="{row}">{{ row.formal_activation_eligible===true?'允许':'不允许' }}</template></el-table-column><el-table-column label="硬件验收" min-width="110"><template #default="{row}">{{ row.hardware_acceptance||'NOT_VERIFIED' }}</template></el-table-column><el-table-column label="原因" min-width="200"><template #default="{row}">{{ (row.reasons||[]).join('；')||'未提供' }}</template></el-table-column></el-table></template>
-   <template v-if="unregistered.length"><h4>未登记为模型资产的原始输出</h4><ReadOnlyFacts :fields="unregistered.slice(0,20).map(row=>[row.name||row.rel||'输出',`${row.delivery_presentation||'未提供'}${row.archive_download_allowed?' · 允许归档下载':' · 不可下载'}`])"/></template>
-  </section>
-  <section class="card" aria-label="转换日志">
-   <header class="card-head"><h3>转换日志</h3><el-button size="small" :loading="reads.busy.log" @click="loadLog">刷新日志</el-button></header>
+  <section class="card technical-card" aria-label="技术诊断：转换日志">
+   <header class="card-head"><h3>转换日志（技术诊断）</h3><el-button class="workspace-action-ghost" size="small" :loading="reads.busy.log" @click="loadLog">刷新日志</el-button></header>
    <el-alert v-if="reads.errors.log" :title="reads.errors.log" type="error" :closable="false"/>
-   <pre class="log">{{ log||'暂无转换日志' }}</pre>
+   <details class="technical-disclosure"><summary><strong>查看转换日志</strong><span>技术诊断</span></summary><pre class="log">{{ log||'暂无转换日志' }}</pre></details>
   </section>
-  <section class="card" aria-label="转换参数">
-   <h3>转换参数</h3>
+  <section class="card technical-card" aria-label="技术诊断：转换参数">
+   <h3>转换参数（技术诊断）</h3>
    <details :open="paramFacts.length<=12"><summary>实际转换参数</summary><ReadOnlyFacts :fields="paramFacts"/><p v-if="paramFacts.length>=80" class="evidence-note">仅展示前 80 个字段，完整参数以原任务记录为准。</p></details>
    <details><summary>原请求参数</summary><ReadOnlyFacts :fields="requestedParamFacts"/></details>
   </section>
+   </section>
  </template>
  <el-empty v-else-if="!reads.busy.job" description="没有读取到转换任务记录"/>
  <el-dialog v-model="stopDialog" title="停止转换" width="min(520px, 92vw)">
@@ -462,8 +826,53 @@ function downloadUrl(output:ConversionJobOutput){
    <el-button type="primary" :disabled="!canStartNumeric||!validNumericInput" @click="confirmNumeric">确认发起验证</el-button>
   </template>
  </el-dialog>
+ <el-dialog v-if="sophonMode" :model-value="true" title="确认 Sophon 转换请求" width="min(600px, 92vw)" :show-close="!sophonBusy" :close-on-click-modal="false" :close-on-press-escape="!sophonBusy" @close="closeSophon">
+    <ReadOnlyFacts :fields="[['操作',sophonLabels[sophonMode]],['原任务',jobId],['源模型',sophonOriginal?.source_name||sophonOriginal?.source_id],['资源',sophonOriginal?.resource?.name||sophonOriginal?.resource_id],...sophonStageFacts]"/>
+  <template v-if="sophonMode==='diagnostic'">
+   <p id="sophon-image-rules" class="evidence-note">请选 3～6 张内容不同的 JPG、PNG、WebP 或 BMP，单张最多 10 MB。样本应覆盖正检出、无检出和阈值附近预测。诊断结果仅用于候选验证，正式 Test 精度与板端验收各有独立证据。</p>
+   <label class="sophon-files">诊断图片 <input type="file" multiple accept=".jpg,.jpeg,.png,.webp,.bmp" aria-describedby="sophon-image-rules" :disabled="sophonBusy" @change="selectSophonFiles"></label>
+   <p role="status">已选 {{ sophonFiles.length }} 张<span v-if="sophonFiles.length&&!validSophonInput">，请按上传要求调整</span></p>
+   <ul v-if="sophonPreviews.length" class="sophon-previews">
+    <li v-for="(item,index) in sophonPreviews" :key="item.url"><img :src="item.url" alt=""><span>{{ index+1 }}. {{ item.name }}</span></li>
+   </ul>
+  </template>
+  <el-alert v-if="sophonDialogError" :title="sophonDialogError" type="error" :closable="false"/>
+  <template #footer>
+   <el-button :disabled="sophonBusy" @click="closeSophon">返回</el-button>
+   <el-button type="primary" :loading="sophonBusy" :disabled="sophonMode==='diagnostic'&&!validSophonInput" @click="confirmSophon">确认提交</el-button>
+  </template>
+ </el-dialog>
 </section>
 </template>
 <style scoped>
+.sophon-actions{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}.sophon-actions :deep(.el-button){margin:0}
+.sophon-receipt{margin:12px 0;padding:12px;background:var(--workspace-page,#f7f8fa);border-radius:var(--workspace-radius,8px);overflow-wrap:anywhere}
+.sophon-receipt p{margin:0 0 6px}.sophon-receipt .sophon-actions{margin-bottom:0}
+.sophon-receipt a,.sophon-lineage a{text-decoration:underline;text-underline-offset:.18em}
+.sophon-files{display:grid;gap:8px;margin-top:12px}.sophon-files input{max-width:100%}
+.sophon-previews{display:grid;grid-template-columns:repeat(auto-fit,minmax(100px,1fr));gap:8px;padding:0;list-style:none}
+.sophon-previews li{min-width:0;overflow-wrap:anywhere}.sophon-previews img{display:block;width:100%;height:68px;object-fit:contain;background:var(--workspace-page,#f7f8fa)}
 .conversion-detail-page{padding:0;min-width:0}.detail-head{display:flex;justify-content:space-between;gap:16px;align-items:flex-start;margin-bottom:16px}.detail-head h2{margin:8px 0 6px;font-size:20px}.detail-head p{margin:0;color:var(--workspace-muted,#52525b);line-height:1.7;max-width:860px}.head-actions{display:flex;align-items:center;gap:12px;flex-shrink:0}.back{border:0;background:transparent;color:var(--workspace-accent,#242424);cursor:pointer;padding:0;text-decoration:underline}.card{background:var(--workspace-surface,#fff);border:1px solid var(--workspace-line,#e4e4e7);border-radius:var(--workspace-radius,8px);padding:16px;margin-bottom:16px;min-width:0}.card h3{margin:0 0 14px;font-size:16px}.card h4{margin:16px 0 8px;font-size:14px}.card-head{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:12px}.card-head h3{margin:0}.status-line{display:flex;flex-wrap:wrap;gap:12px;align-items:center;font-size:13px;color:var(--workspace-muted,#52525b);margin-bottom:12px}.status-line strong{color:var(--workspace-ink,#171717)}.evidence-ladder{margin:0 0 12px;font-size:12px;color:var(--workspace-muted,#52525b);line-height:1.7}.card :deep(.readonly-facts){grid-template-columns:minmax(120px,.8fr) minmax(0,1.6fr);font-size:13px;gap:8px}.evidence-note{color:var(--workspace-muted,#52525b);font-size:12px;line-height:1.7;margin:10px 0 0}.reasons{margin:10px 0;padding-left:20px;color:var(--el-color-warning);font-size:13px;line-height:1.7;overflow-wrap:anywhere}.log{white-space:pre-wrap;overflow:auto;max-height:360px;background:var(--workspace-page,#f7f8fa);padding:12px;border-radius:6px;font-size:12px}.card small{display:block;color:var(--workspace-muted,#52525b);font-size:11px;line-height:1.5}details{margin-top:10px}summary{cursor:pointer;font-size:13px;color:var(--workspace-ink,#171717);margin-bottom:8px}code{font-size:11px;overflow-wrap:anywhere}@media(max-width:760px){.detail-head{flex-wrap:wrap}.head-actions{flex-wrap:wrap}}
+.technical-card{border-style:dashed;background:var(--ui-field-bg)}
+.technical-disclosure>summary{display:flex;align-items:center;justify-content:space-between;gap:10px;cursor:pointer;list-style:none}
+.technical-disclosure>summary::-webkit-details-marker{display:none}
+.technical-disclosure>summary strong{font-size:15px}
+.technical-disclosure>summary span{font-size:12px;color:var(--workspace-muted)}
+.technical-disclosure[open]>summary{margin-bottom:8px}
+.detail-title{min-width:0}.title-line{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.title-line h2{margin:0;font-size:20px}.detail-context{margin:6px 0 0;color:var(--workspace-muted);font-size:12px;line-height:1.6}.progress-percent{font-size:16px;color:var(--ui-primary-strong);font-variant-numeric:tabular-nums}.detail-tabs{display:flex;gap:4px;flex-wrap:wrap;margin:0 0 12px;border-bottom:1px solid var(--ui-border-soft)}.detail-tabs button{min-height:36px;padding:0 12px;border:0;border-bottom:2px solid transparent;background:transparent;color:var(--ui-text-secondary);font:inherit;font-size:13px;cursor:pointer}.detail-tabs button:hover{color:var(--ui-text);background:var(--ui-action-neutral-hover)}.detail-tabs button.active{color:var(--ui-primary-strong);border-bottom-color:var(--ui-primary);font-weight:650}.detail-tabs button:focus-visible{outline:2px solid var(--ui-focus);outline-offset:-2px}.detail-pane{min-width:0}.quality-blockers{margin:10px 0 0}.quality-blockers h4{margin:0 0 4px}.quality-blockers .reasons{margin:4px 0 0}.output-detail{padding:8px 12px}
+.overview-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px;margin:10px 0 8px}
+.overview-fact{display:grid;gap:3px;min-width:0;padding:8px 10px;border:1px solid var(--workspace-line,#e4e4e7);border-radius:7px;background:var(--workspace-page,#f7f8fa)}
+.overview-fact span{font-size:11.5px;color:var(--workspace-muted)}
+.overview-fact strong{font-size:13px;font-weight:600;overflow-wrap:anywhere}
+.overview-fact.admission{border-color:var(--el-color-primary-light-7);background:var(--el-color-primary-light-9)}
+.admission-status{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:8px 0 10px;padding:10px 12px;border:1px solid var(--ui-field-border);border-radius:var(--ui-radius-control);background:var(--ui-field-bg);color:var(--ui-text);font-size:13px}
+.admission-status span{color:var(--ui-text-secondary);font-weight:var(--ui-weight-label)}
+.admission-status strong{font-weight:650}
+.admission-status[data-eligible="true"]{border-color:var(--ui-status-success);background:var(--ui-status-success-bg);color:var(--ui-status-success)}
+.admission-status[data-eligible="false"]{border-color:var(--ui-status-warning);background:var(--ui-status-warning-bg);color:var(--ui-status-warning)}
+.quality-summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin:6px 0 10px}
+.summary-chip{display:grid;gap:2px;min-width:0;padding:6px 8px;border:1px solid var(--el-border-color-lighter);border-radius:6px}
+.summary-chip small{font-size:11px;color:var(--workspace-muted)}
+.summary-chip strong{font-size:12px;font-weight:600;overflow-wrap:anywhere}
+@media(max-width:760px){.quality-summary{grid-template-columns:repeat(2,minmax(0,1fr))}}
 </style>

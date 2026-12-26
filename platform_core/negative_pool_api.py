@@ -1,11 +1,16 @@
 """Routes use the host application's existing project/session authorization."""
 import sqlite3
-from fastapi import APIRouter, Body, HTTPException, Query
-from .negative_pool import NegativePool, open_negative_pool, MemberOperationConflict, MemberOperationScopeError, NegativePoolAnnotationConflict
+from typing import Literal
+from fastapi import APIRouter, Body, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
+from .negative_pool import (
+    CategoryRevisionConflict, NegativePool, open_negative_pool,
+    MemberOperationConflict, MemberOperationScopeError, NegativePoolAnnotationConflict,
+)
 from .algorithm_repository import open_algorithm_repository
 
 
-def create_negative_pool_router(material_store, get_project, public_material, usage_for_page=None):
+def create_negative_pool_router(material_store, get_project, public_material, usage_for_page=None, category_actor=None):
     router = APIRouter(prefix='/api/v61/projects/{project_id}/negative-pool')
 
     def pool(project_id):
@@ -35,6 +40,12 @@ def create_negative_pool_router(material_store, get_project, public_material, us
     def invoke(call):
         try:
             return call()
+        except CategoryRevisionConflict as error:
+            return JSONResponse(status_code=409, content={
+                'ok': False, 'code': 'CATEGORY_REVISION_CHANGED',
+                'message': '分类已变化，请刷新后重新确认',
+                'detail': str(error),
+            })
         except MemberOperationConflict as error:
             raise HTTPException(409, str(error)) from error
         except MemberOperationScopeError as error:
@@ -56,7 +67,7 @@ def create_negative_pool_router(material_store, get_project, public_material, us
     from fastapi import Depends
 
     @router.get('')
-    def listing(project_id: str, page: int = 1, page_size: int = 50, target_label: list[str] = Query(default=[]), selected: dict = Depends(filters), reader_view: bool = False):
+    def listing(project_id: str, page: int = 1, page_size: int = 50, target_label: list[str] = Query(default=[]), selected: dict = Depends(filters), reader_view: bool = False, membership_scope: Literal['project', 'algorithm'] = 'project'):
         get_project(project_id)
         if reader_view and page_size > 120:
             raise HTTPException(400, 'reader view page_size must not exceed 120')
@@ -65,13 +76,16 @@ def create_negative_pool_router(material_store, get_project, public_material, us
         annotations = AnnotationRepository(store.project_path)
         pool_owner = pool(project_id)
         revisions = (store.current_revision(), annotations.current_revision(), pool_owner.revision())
-        # The public pool is project-wide. Historical algorithm / target-scope
-        # parameters stay accepted for wire compatibility, but they never filter
-        # this listing and never resolve an external PT label contract: managing
-        # background material must not depend on an algorithm's latest PT.
-        result = invoke(lambda: pool_owner.query(page=page, page_size=page_size, **selected))
+        # Existing callers can still supply an algorithm id as display metadata.
+        # The algorithm workbench opts into filtering by stored membership.
+        if membership_scope == 'algorithm':
+            if not selected['algorithm_id']:
+                raise HTTPException(400, 'algorithm membership scope requires algorithm_id')
+            invoke(lambda: algorithm_scope(project_id, selected['algorithm_id']))
+        result = invoke(lambda: pool_owner.query(page=page, page_size=page_size,
+                                                algorithm_membership=membership_scope == 'algorithm', **selected))
         result['effective_label_codes'] = []
-        result['scope_kind'] = 'project'
+        result['scope_kind'] = membership_scope
         if result['items']:
             # Bounded page projection from the formal GT owner. It marks legacy
             # members whose current annotation was never transferred; those do
@@ -119,15 +133,44 @@ def create_negative_pool_router(material_store, get_project, public_material, us
 
     @router.get('/categories')
     def categories(project_id: str, query: str = ''):
-        return {'items':invoke(lambda: pool(project_id).categories(query))}
+        owner = pool(project_id)
+        revision = owner.revision()
+        items = invoke(lambda: owner.categories(query))
+        if revision != owner.revision():
+            raise HTTPException(409, 'negative pool changed; refresh categories')
+        return {'items': items, 'category_revision': revision,
+                'category_operations_supported': isinstance(owner, NegativePool) and category_actor is not None}
+
+    def verified_category_actor(request, project_id, owner):
+        if category_actor is None:
+            raise HTTPException(401, 'category operation requires a verified browser session')
+        if not isinstance(owner, NegativePool):
+            raise HTTPException(501, 'category operation receipts are unavailable for the active material owner')
+        return category_actor(request, project_id)
+
+    def category_write(request, project_id, body, category_id=None, delete=False):
+        owner = pool(project_id)
+        options = {'name': body.get('name'), 'enabled': body.get('enabled') if category_id else None, 'delete': delete}
+        if 'operation_id' in body or 'expected_revision' in body:
+            if body.get('operation_id') is None or body.get('expected_revision') is None:
+                raise HTTPException(400, 'category operation requires paired revision/id')
+            options.update(operation_id=body['operation_id'], expected_revision=body['expected_revision'], project_id=project_id,
+                           actor=verified_category_actor(request, project_id, owner))
+        return invoke(lambda: owner.category(category_id, **options))
 
     @router.post('/categories')
-    def create(project_id: str, body: dict = Body(...)):
-        return invoke(lambda: pool(project_id).category(name=body.get('name')))
+    def create(project_id: str, request: Request, body: dict = Body(...)):
+        return category_write(request, project_id, body)
 
     @router.patch('/categories/{category_id}')
-    def edit(project_id: str, category_id: str, body: dict = Body(...)):
-        return invoke(lambda: pool(project_id).category(category_id,name=body.get('name'),enabled=body.get('enabled')))
+    def edit(project_id: str, category_id: str, request: Request, body: dict = Body(...)):
+        return category_write(request, project_id, body, category_id)
+
+    @router.get('/category-operations/{operation_id}')
+    def category_operation(project_id: str, operation_id: str, request: Request):
+        owner = pool(project_id)
+        actor = verified_category_actor(request, project_id, owner)
+        return invoke(lambda: owner.category_operation(operation_id, actor=actor, project_id=project_id))
 
     @router.delete('/categories/{category_id}')
     def delete(project_id: str, category_id: str):
@@ -145,6 +188,33 @@ def create_negative_pool_router(material_store, get_project, public_material, us
     def member_preflight(project_id: str, body: dict = Body(...)):
         """Read-only conflict/version preflight for an explicit pool transfer."""
         return invoke(lambda: pool(project_id).annotation_conflicts(body.get('image_ids', [])))
+
+    @router.post('/members/readback')
+    def member_readback(project_id: str, body: dict = Body(...)):
+        """Read explicit members at the exact public pool revision."""
+        ids = body.get('image_ids')
+        revision = body.get('expected_revision')
+        if (
+            not isinstance(ids, list) or not 1 <= len(ids) <= 200
+            or any(not isinstance(value, str) or not value or len(value) > 256 for value in ids)
+            or len(set(ids)) != len(ids)
+            or not isinstance(revision, str) or not revision.isdecimal()
+        ):
+            raise HTTPException(422, 'invalid member readback scope')
+        owner = pool(project_id)
+        if owner.revision() != revision:
+            raise HTTPException(409, 'negative pool revision changed before readback')
+        items = []
+        for image_id in ids:
+            snapshot = owner.member_snapshot(image_id)
+            items.append({
+                'image_id': image_id,
+                'is_member': snapshot['member'] is not None,
+                'category_ids': sorted(snapshot['categories']),
+            })
+        if owner.revision() != revision:
+            raise HTTPException(409, 'negative pool revision changed during readback')
+        return {'project_id': project_id, 'negative_pool_revision': revision, 'items': items}
 
     @router.get('/operations/{operation_id}')
     def member_operation(project_id: str, operation_id: str, algorithm_id: str = '', operation_kind: str = ''):

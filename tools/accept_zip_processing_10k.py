@@ -41,7 +41,7 @@ def tiny_jpeg() -> bytes:
     return buffer.getvalue()
 
 
-def build_yolo_zip(path: Path) -> dict[str, float | int]:
+def build_yolo_zip(path: Path, image_count: int = IMAGE_COUNT) -> dict[str, float | int]:
     payload = tiny_jpeg()
     label = b"0 0.5 0.5 0.5 0.5\n"
     started = time.perf_counter()
@@ -50,7 +50,7 @@ def build_yolo_zip(path: Path) -> dict[str, float | int]:
             "data.yaml",
             "train: images/train\nval: images/train\nnc: 1\nnames: [object]\n",
         )
-        for index in range(IMAGE_COUNT):
+        for index in range(image_count):
             stem = f"image_{index:05d}"
             archive.writestr(f"images/train/{stem}.jpg", payload)
             archive.writestr(f"labels/train/{stem}.txt", label)
@@ -218,7 +218,14 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--timeout", type=float, default=1200.0)
     parser.add_argument("--output", type=Path, default=None)
+    parser.add_argument("--images", type=int, default=IMAGE_COUNT,
+                        help="Isolated acceptance fixture count; workflow acceptance keeps the 10000 default.")
+    parser.add_argument("--preflight", action="store_true",
+                        help="Stop after real multipart complete -> storage Worker -> selecting; no start/formal import.")
     args = parser.parse_args()
+    image_count = int(args.images)
+    if image_count <= 0:
+        raise SystemExit("--images must be positive")
 
     repo_root = Path(__file__).resolve().parents[1]
     workspace = Path(tempfile.mkdtemp(prefix="zip-processing-10k-acceptance-")).resolve()
@@ -226,7 +233,8 @@ def main() -> None:
     data_root.mkdir(parents=True, exist_ok=True)
     zip_path = workspace / "ten-thousand-yolo.zip"
     server_log = workspace / "uvicorn.log"
-    metrics = build_yolo_zip(zip_path)
+    worker_log = workspace / "storage-worker.log"
+    metrics = build_yolo_zip(zip_path, image_count)
 
     env = os.environ.copy()
     env["MC_TRAIN_DATA_DIR"] = str(data_root)
@@ -259,15 +267,92 @@ def main() -> None:
             text=True,
         )
 
+    worker: subprocess.Popen[str] | None = None
+    worker_cleanup: dict[str, object] | None = None
+    server_cleanup: dict[str, object] | None = None
+
+    def stop_server() -> dict[str, object]:
+        nonlocal server_cleanup
+        if server_cleanup is not None:
+            return server_cleanup
+        before = server.poll()
+        forced = False
+        if before is None:
+            try:
+                server.send_signal(signal.SIGTERM)
+                server.wait(timeout=10)
+            except Exception:
+                forced = True
+                server.kill()
+                server.wait(timeout=5)
+        log_text = server_log.read_text(encoding="utf-8", errors="replace") if server_log.exists() else ""
+        server_cleanup = {
+            "role": "uvicorn web",
+            "pid": server.pid,
+            "was_alive_before_cleanup": before is None,
+            "exit_code": server.returncode,
+            "forced_kill": forced,
+            "log_file": server_log.name,
+            "log_bytes": len(log_text.encode("utf-8")),
+        }
+        return server_cleanup
+
+    def stop_storage_worker() -> dict[str, object]:
+        nonlocal worker, worker_cleanup
+        if worker_cleanup is not None:
+            return worker_cleanup
+        before = worker.poll() if worker is not None else None
+        forced = False
+        if worker is not None and before is None:
+            try:
+                worker.send_signal(signal.SIGTERM)
+                worker.wait(timeout=10)
+            except Exception:
+                forced = True
+                worker.kill()
+                worker.wait(timeout=5)
+        log_text = worker_log.read_text(encoding="utf-8", errors="replace") if worker_log.exists() else ""
+        worker_cleanup = {
+            "role": "storage",
+            "command": "task_worker.py --roles storage (test-isolated; no --once)",
+            "pid": worker.pid if worker is not None else None,
+            "was_alive_before_cleanup": before is None and worker is not None,
+            "exit_code": worker.returncode if worker is not None else None,
+            "forced_kill": forced,
+            "log_file": worker_log.name,
+            "log_bytes": len(log_text.encode("utf-8")),
+            "log_tail": log_text[-4000:],
+        }
+        return worker_cleanup
+
     process = psutil.Process(server.pid)
     session = requests.Session()
     result: dict[str, object] = {
-        "image_count": IMAGE_COUNT,
+        "image_count": image_count,
         "workspace": str(workspace),
         **metrics,
     }
     try:
         wait_for_server(session, base_url, server)
+        with worker_log.open("w", encoding="utf-8") as worker_handle:
+            worker = subprocess.Popen(
+                [
+                    sys.executable, "task_worker.py", "--data-dir", str(data_root),
+                    "--roles", "storage", "--worker-id",
+                    f"zip-10k-acceptance-storage-{os.getpid()}-{args.port}",
+                ],
+                cwd=repo_root, env=env, stdout=worker_handle,
+                stderr=subprocess.STDOUT, text=True,
+            )
+        result["storage_worker_shared_data_root"] = (
+            Path(env["MC_TRAIN_DATA_DIR"]).resolve() == data_root.resolve()
+        )
+        result["storage_worker_started_at"] = time.time()
+        result["storage_worker_pid"] = worker.pid
+        result["storage_worker_alive_for_preflight"] = worker.poll() is None
+        if worker.poll() is not None:
+            raise RuntimeError("storage Worker exited before multipart acceptance: "
+                               + worker_log.read_text(encoding="utf-8", errors="replace")[-2000:])
         rss_baseline_mb, fd_baseline = process_resources(process)
         fd_baseline_snapshot = fd_snapshot(process)
         result["rss_baseline_mb"] = round(rss_baseline_mb, 3)
@@ -387,6 +472,53 @@ def main() -> None:
             time.sleep(0.1)
         if job is None:
             raise TimeoutError("multipart ZIP did not reach selecting state within 300s")
+
+        raw_job_path = data_root / "projects" / project_id / "import_jobs" / upload_id / "job.json"
+        raw_job = json.loads(raw_job_path.read_text(encoding="utf-8"))
+        finalize_owner = str(raw_job.get("finalize_execution_owner") or "")
+        finalize_task_id = str(raw_job.get("finalize_task_id") or "")
+        finalize_artifact = (
+            data_root / "task_runtime" / "artifacts" / finalize_task_id / "finalize" / "result.json"
+        )
+        artifact_deadline = time.monotonic() + 10
+        while not finalize_artifact.is_file() and time.monotonic() < artifact_deadline:
+            time.sleep(0.02)
+        finalize_result = (
+            json.loads(finalize_artifact.read_text(encoding="utf-8")) if finalize_artifact.is_file() else {}
+        )
+        worker_alive_at_selecting = worker.poll() is None
+        result["multipart_finalize_owner"] = finalize_owner
+        result["multipart_finalize_task_id"] = finalize_task_id
+        result["multipart_finalize_result"] = {
+            "execution_owner": finalize_result.get("execution_owner"),
+            "upload_id_matches": finalize_result.get("upload_id") == upload_id,
+            "project_id_matches": finalize_result.get("project_id") == project_id,
+            "task_id_matches": finalize_result.get("finalize_task_id") == finalize_task_id,
+            "job_status": finalize_result.get("job_status"),
+            "scan_ready": finalize_result.get("scan_ready"),
+            "attempt": finalize_result.get("attempt"),
+            "worker_id": finalize_result.get("worker_id"),
+            "worker_pid": finalize_result.get("worker_pid"),
+        }
+        result["storage_worker_alive_at_selecting"] = worker_alive_at_selecting
+        if finalize_owner != "worker" or not finalize_task_id:
+            raise RuntimeError(f"multipart finalize was not admitted to storage Worker: {raw_job}")
+        if finalize_result.get("execution_owner") != "worker" or finalize_result.get("scan_ready") is not True:
+            raise RuntimeError(f"missing real Worker finalize artifact: {finalize_result}")
+        if finalize_result.get("upload_id") != upload_id or finalize_result.get("project_id") != project_id:
+            raise RuntimeError("Worker finalize artifact identity mismatch")
+        if not worker_alive_at_selecting:
+            raise RuntimeError("storage Worker exited before multipart selecting")
+        if args.preflight:
+            result["preflight_only"] = True
+            result["worker_process"] = stop_storage_worker()
+            result["server_process"] = stop_server()
+            output = json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True)
+            print("ZIP_10K_PREFLIGHT=" + json.dumps(result, ensure_ascii=False, sort_keys=True))
+            if args.output:
+                args.output.parent.mkdir(parents=True, exist_ok=True)
+                args.output.write_text(output + "\n", encoding="utf-8")
+            return
 
         preview_response = session.get(
             f"{base_url}/api/v19/projects/{project_id}/import/jobs/{upload_id}",
@@ -515,7 +647,7 @@ def main() -> None:
         result.update(
             {
                 "worker_wall_seconds": round(worker_wall_seconds, 6),
-                "images_per_second": round(IMAGE_COUNT / worker_wall_seconds, 3),
+                "images_per_second": round(image_count / worker_wall_seconds, 3),
                 "terminal_status": terminal_job.get("status"),
                 "terminal_progress": float(terminal_job.get("progress") or 0.0),
                 "server_processing_seconds": float(terminal_job.get("processing_seconds") or 0.0),
@@ -570,17 +702,17 @@ def main() -> None:
         assertions = {
             "terminal_done": terminal_job.get("status") == "done",
             "progress_100": float(terminal_job.get("progress") or 0.0) == 100.0,
-            "create_10k": result["create_image_count"] == IMAGE_COUNT,
+            "create_10k": result["create_image_count"] == image_count,
             "multipart_protocol": result["upload_protocol"] == "multipart",
             "multipart_resume": result["multipart_resume_verified"] is True,
             "multipart_parts_complete": result["multipart_total_parts"] >= 1 and len(result["multipart_part_seconds"]) <= result["multipart_total_parts"],
             "manual_label_confirmation": result["label_confirmation_required"] is True,
             "bounded_create_preview": result["create_preview_count"] <= 500 and result["create_images_truncated"] is True,
-            "report_truth": result["report_imported_images"] == IMAGE_COUNT and result["report_annotated_images"] == IMAGE_COUNT and result["report_boxes"] == IMAGE_COUNT,
-            "material_truth": result["material_total"] == IMAGE_COUNT and result["material_boxes"] == IMAGE_COUNT and result["material_annotated"] == IMAGE_COUNT,
-            "annotation_truth": result["annotation_total"] == IMAGE_COUNT and result["annotation_annotated"] == IMAGE_COUNT and result["annotation_boxes"] == IMAGE_COUNT,
-            "stored_file_truth": result["upload_file_count"] == IMAGE_COUNT,
-            "manifest_truth": result["scan_manifest_count"] == IMAGE_COUNT,
+            "report_truth": result["report_imported_images"] == image_count and result["report_annotated_images"] == image_count and result["report_boxes"] == image_count,
+            "material_truth": result["material_total"] == image_count and result["material_boxes"] == image_count and result["material_annotated"] == image_count,
+            "annotation_truth": result["annotation_total"] == image_count and result["annotation_annotated"] == image_count and result["annotation_boxes"] == image_count,
+            "stored_file_truth": result["upload_file_count"] == image_count,
+            "manifest_truth": result["scan_manifest_count"] == image_count,
             "hot_job_bounded": result["job_json_bytes"] < 64 * 1024,
             "progress_is_live": result["observed_job_updates"] >= 10 and result["observed_progress_values"] >= 10,
             "start_is_background": result["start_http_seconds"] < 5.0,
@@ -593,6 +725,8 @@ def main() -> None:
         }
         result["assertions"] = assertions
         result["acceptance_passed"] = all(assertions.values())
+        result["worker_process"] = stop_storage_worker()
+        result["server_process"] = stop_server()
 
         output = json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True)
         print("ZIP_10K_ACCEPTANCE=" + json.dumps(result, ensure_ascii=False, sort_keys=True))
@@ -608,16 +742,20 @@ def main() -> None:
             session.close()
         except Exception:
             pass
-        if server.poll() is None:
-            try:
-                server.send_signal(signal.SIGTERM)
-                server.wait(timeout=10)
-            except Exception:
-                server.kill()
-                server.wait(timeout=5)
+        try:
+            stop_storage_worker()
+        except Exception as error:
+            print(f"ZIP_10K_STORAGE_WORKER_CLEANUP_ERROR: {error}")
+        try:
+            stop_server()
+        except Exception as error:
+            print(f"ZIP_10K_SERVER_CLEANUP_ERROR: {error}")
         if server_log.exists():
             print("ZIP_10K_SERVER_LOG_TAIL")
             print(server_log.read_text(encoding="utf-8", errors="replace")[-8000:])
+        if worker_log.exists():
+            print("ZIP_10K_STORAGE_WORKER_LOG_TAIL")
+            print(worker_log.read_text(encoding="utf-8", errors="replace")[-4000:])
 
 
 if __name__ == "__main__":

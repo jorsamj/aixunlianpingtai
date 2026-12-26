@@ -6,6 +6,8 @@ on:
     branches:
       - feature/external-algorithm-publishing
     paths:
+      - 'VERSION.txt'
+      - tests/api/test_v53_annotation_provider_integration.py
       - 'app.py'
       - platform_core/model_inference_*.py
       - platform_core/conversion_management_*.py
@@ -46,6 +48,8 @@ on:
       - main
       - refactor/frontend-runtime-stabilization
     paths:
+      - 'VERSION.txt'
+      - tests/api/test_v53_annotation_provider_integration.py
       - 'app.py'
       - platform_core/model_inference_*.py
       - platform_core/conversion_management_*.py

@@ -15,6 +15,7 @@ export interface TrainingRecoveryTruth {
   primary_error_code?: string | null;
   diagnosis?: string | {code?: string; title?: string; summary?: string; suggestions?: string[]} | null;
   completion_handshake?: string | null;
+  checkpoint_execution?: {attempt: number; status: string; checkpoint_sha256: string} | null;
 }
 
 const root = (projectId: string) =>
@@ -145,10 +146,24 @@ export type TrainingLifecycleAction = 'pause' | 'resume' | 'promote';
 export async function runTrainingLifecycleAction(
   projectId: string, taskId: string, action: TrainingLifecycleAction, signal: AbortSignal,
 ) {
-  return request<Record<string, unknown>>(
+  const receipt = await request<Record<string, unknown>>(
     `/api/v48/projects/${encodeURIComponent(projectId)}/jobs/${encodeURIComponent(taskId)}/${action}`,
     { method: 'POST', signal },
   );
+  // v48 returns the updated job record. "ok" alone, when supplied by an
+  // intermediary, is insufficient evidence that the requested action ran.
+  const hasTime = (value: unknown) => typeof value === 'string' && Number.isFinite(Date.parse(value));
+  const matches = receipt && (receipt.ok === undefined || receipt.ok === true)
+    && (receipt.task_id ?? receipt.id) === taskId
+    && (receipt.id == null || receipt.id === taskId)
+    && (receipt.project_id == null || receipt.project_id === projectId);
+  const accepted = matches && (action === 'pause'
+    ? receipt.status === 'paused' && hasTime(receipt.paused_at)
+    : action === 'resume'
+      ? receipt.status === 'running' && hasTime(receipt.resumed_at)
+      : hasTime(receipt.promoted_at) && Number.isSafeInteger(receipt.queue_priority));
+  if (!accepted) throw new Error('训练操作回执缺少与原任务及动作匹配的证据，结果待核验');
+  return receipt;
 }
 
 // Terminal-only record deletion; the original endpoint refuses active tasks.
@@ -190,11 +205,13 @@ export async function requestTrainingRecovery(
   projectId: string, taskId: string, action: 'revalidate_checkpoint', signal: AbortSignal,
 ) {
   const result = await request<{ok: boolean; task_id: string; status: string;
-    stage?: string; attempt?: number; recovery_requested: boolean}>(
+    stage?: string; attempt?: number; recovery_requested: boolean; recovery_action: string}>(
     `${root(projectId)}/training-tasks/${encodeURIComponent(taskId)}/recovery`,
     {method: 'POST', signal, body: JSON.stringify({action})},
   );
   if (!result?.ok || result.task_id !== taskId)
     throw new Error('恢复受理回执与当前训练任务身份不一致');
+  if (result.recovery_requested !== true || result.recovery_action !== action)
+    throw new Error('恢复回执缺少与本次操作匹配的受理证据');
   return result;
 }

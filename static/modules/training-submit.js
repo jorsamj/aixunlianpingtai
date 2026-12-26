@@ -56,7 +56,11 @@ export function validatePreparedMotherModel({draft, target} = {}) {
   if (String(draft?.baseVersionId || '').trim()) return true;
   if (!Array.isArray(target?.base_models)) return true; // legacy standalone builder
   const selected = String(draft?.config?.model || '').trim();
-  const available = target.base_models.some(model =>
+  const scoped = (Array.isArray(target.algorithm_base_models) ? target.algorithm_base_models : [])
+    .filter(model => model?.source === 'algorithm_upload' && model.trainable === true
+      && model.algorithm_scope?.project_id
+      && model.algorithm_scope?.algorithm_id === draft?.algorithmId);
+  const available = [...target.base_models, ...scoped].some(model =>
     String(model?.value || '') === selected
     && String(model?.model_status || '').toUpperCase() === 'FOUND'
     && model?.trainable !== false

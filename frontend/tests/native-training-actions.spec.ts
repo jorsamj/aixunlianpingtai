@@ -11,7 +11,7 @@ async function assets(page:Page){
 const base={project_id:'p',task_id:'t',kind:'TRAINING',progress_percent:40,created_at:'2026-11-24T09:00:00',
  algorithm_id:'a',algorithm_name:'算法 A',version_id:'v'};
 
-function mockApi(page:Page,state:{task:Record<string,unknown>;writes:string[];pauseStatus?:number;logStatus?:number;recoveryAvailable?:boolean;recoveryStatus?:number}){
+function mockApi(page:Page,state:{task:Record<string,unknown>;writes:string[];pauseStatus?:number;logStatus?:number;logHold?:()=>Promise<void>;recoveryAvailable?:boolean;recoveryStatus?:number}){
  return page.route('**/api/**',async route=>{
   const url=new URL(route.request().url()),path=url.pathname,method=route.request().method();
   if(method!=='GET')state.writes.push(method+' '+path);
@@ -27,20 +27,23 @@ function mockApi(page:Page,state:{task:Record<string,unknown>;writes:string[];pa
     available:state.recoveryAvailable===true,recoverable:false,checkpoint_available:false,recovery_action:null,
     ...(state.recoveryAvailable?{primary_error_code:'MODEL_VALIDATION_FAILED',diagnosis:{code:'MODEL_VALIDATION_FAILED',title:'最终模型验证失败',summary:'训练结果未通过最终模型验证。',suggestions:['查看验证日志。']}}:{})}}});
   }
-  if(path==='/api/projects/p/jobs/t/log')return state.logStatus
-   ?route.fulfill({status:state.logStatus,json:{detail:'日志读取失败'}})
-   :route.fulfill({contentType:'text/plain',body:Array.from({length:100},(_,index)=>'epoch '+(index+1)+' loss 0.4').join('\n')});
+  if(path==='/api/projects/p/jobs/t/log'){
+   if(state.logHold)await state.logHold();
+   return state.logStatus
+    ?route.fulfill({status:state.logStatus,json:{detail:'日志读取失败'}})
+    :route.fulfill({contentType:'text/plain',body:Array.from({length:100},(_,index)=>'epoch '+(index+1)+' loss 0.4').join('\n')});
+  }
   if(path==='/api/v48/projects/p/jobs/t/pause'&&method==='POST'){
    if(state.pauseStatus&&state.pauseStatus>=400)return route.fulfill({status:state.pauseStatus,json:{detail:'只有训练中的任务可以暂停'}});
    state.task={...state.task,status:'PAUSED',phase:'paused'};
-   return route.fulfill({json:{status:'paused'}});
+   return route.fulfill({json:{id:'t',project_id:'p',status:'paused',paused_at:'2026-11-24T09:05:00Z'}});
   }
   if(path==='/api/v48/projects/p/jobs/t/resume'&&method==='POST'){
    state.task={...state.task,status:'RUNNING',phase:'training'};
-   return route.fulfill({json:{status:'running'}});
+   return route.fulfill({json:{id:'t',project_id:'p',status:'running',resumed_at:'2026-11-24T09:06:00Z'}});
   }
   if(path==='/api/v48/projects/p/jobs/t/promote'&&method==='POST')
-   return route.fulfill({json:{status:'queued'}});
+   return route.fulfill({json:{id:'t',project_id:'p',status:'queued',promoted_at:'2026-11-24T09:05:00Z',queue_priority:0}});
   if(path==='/api/v12/projects/p/jobs/t'&&method==='DELETE'){
    state.task={...state.task,status:'SUCCEEDED'};
    return route.fulfill({json:{ok:true}});
@@ -64,16 +67,31 @@ test('training detail retains previous logs and distinguishes evidence from reco
  await expect(technicalEvidence).toBeHidden();
  await expect(drawer.getByRole('button',{name:'恢复结果校验',exact:true})).toHaveCount(0);
  await uxSample(page,'training-task-recovery-not-authorized');
+ await drawer.getByRole('tab',{name:'日志与诊断'}).click();
  await drawer.getByText('技术诊断',{exact:true}).click();
  await expect(technicalEvidence).toBeVisible();
  await expect(drawer.getByText('final validation exit 1',{exact:true})).toBeVisible();
  await drawer.getByText('技术诊断',{exact:true}).click();
  const logs=drawer.getByRole('region',{name:'训练日志'});
  await expect(logs.locator('pre')).toContainText('epoch 1 loss 0.4');
- await expect.poll(()=>logs.locator('pre').evaluate(node=>node.scrollHeight>node.clientHeight)).toBe(true);
- state.logStatus=503;
- await logs.getByRole('button',{name:'刷新日志'}).click();
- await expect(logs.getByRole('alert')).toContainText('日志读取失败');
+  await expect.poll(()=>logs.locator('pre').evaluate(node=>node.scrollHeight>node.clientHeight)).toBe(true);
+  state.logStatus=503;
+  let releaseLog=()=>{};
+  state.logHold=()=>new Promise<void>(resolve=>{releaseLog=resolve});
+  const refreshLog=logs.getByRole('button',{name:'刷新日志'});
+  const beforeLogLoading=await refreshLog.boundingBox();
+  await refreshLog.click();
+  await expect(refreshLog).toHaveClass(/is-loading/);
+  await expect(refreshLog).toBeDisabled();
+  await expect(logs).toHaveAttribute('aria-busy','true');
+  const duringLogLoading=await refreshLog.boundingBox();
+  expect(beforeLogLoading&&duringLogLoading&&Math.abs(duringLogLoading.width-beforeLogLoading.width)).toBeLessThanOrEqual(1);
+  state.logHold=undefined;
+  releaseLog();
+  await expect(refreshLog).not.toHaveClass(/is-loading/);
+  await expect(refreshLog).toBeEnabled();
+  await expect(logs).toHaveAttribute('aria-busy','false');
+  await expect(logs.getByRole('alert')).toContainText('日志读取失败');
  await expect(logs.getByRole('alert')).toContainText('以下为上次读取内容');
  await expect(logs.getByText('暂无日志',{exact:true})).toHaveCount(0);
  await expect(logs.locator('pre')).toContainText('epoch 1 loss 0.4');
@@ -142,12 +160,18 @@ test('native training page promotes queued tasks and deletes only terminal recor
  await drawer.getByRole('button',{name:'插队（排到最前）',exact:true}).click();
  await expect(page.getByText('已请求将任务排到当前训练资源队列最前')).toBeVisible();
  await expect.poll(()=>state.writes.filter(row=>row.endsWith('/promote')).length).toBe(1);
- await expect(drawer.getByRole('button',{name:'删除任务记录',exact:true})).toHaveCount(0);
+ await expect(drawer.getByRole('button',{name:'更多任务操作',exact:true})).toBeVisible();
+ await drawer.getByRole('button',{name:'更多任务操作',exact:true}).click();
+ await expect(page.getByRole('menuitem',{name:'删除任务记录',exact:true})).toHaveCount(0);
+ await drawer.locator('.task-brief-header h2').click();
+ await expect(drawer).toBeVisible();
  state.task={...state.task,status:'SUCCEEDED',phase:'finished'};
  await drawer.getByRole('button',{name:'刷新详情',exact:true}).click();
- await expect(drawer.getByRole('button',{name:'删除任务记录',exact:true})).toBeVisible({timeout:5000});
+ await drawer.getByRole('button',{name:'更多任务操作',exact:true}).click();
+ const removeRecord=page.getByRole('menuitem',{name:'删除任务记录',exact:true});
+ await expect(removeRecord).toBeVisible({timeout:5000});
  page.on('dialog',dialog=>void dialog.accept());
- await drawer.getByRole('button',{name:'删除任务记录',exact:true}).click();
+ await removeRecord.click();
  await expect(page.getByText('已结束的训练任务记录已删除')).toBeVisible();
  await expect.poll(()=>state.writes.filter(row=>row==='DELETE /api/v12/projects/p/jobs/t').length).toBe(1);
  await expect(drawer).toBeHidden();
@@ -163,4 +187,24 @@ test('rejected training lifecycle writes show the server reason and are never au
  await expect(page.getByText(/暂停请求未受理：只有训练中的任务可以暂停/)).toBeVisible();
  await page.waitForTimeout(1200);
  expect(state.writes.filter(row=>row.endsWith('/pause')).length).toBe(1);
+});
+
+test('known training failure detail localizes the reason and keeps raw evidence in technical diagnostics',async({page},info)=>{
+ const raw='ENOSPC: no space left on device, write /isolated/private/training-cache';
+ const state={task:{...base,status:'FAILED',phase:'training',error:raw},writes:[] as string[],recoveryAvailable:false};
+ await assets(page);
+ await mockApi(page,state);
+ await page.goto('/app/#/projects/p/training/tasks?task=t');
+ const drawer=page.getByRole('dialog',{name:'任务详情'});
+ const overview=drawer.getByRole('region',{name:'当前任务状态'});
+ await expect(overview).toContainText('磁盘空间不足');
+ await expect(overview).toContainText('释放训练磁盘空间后重试，或核对任务恢复资格。');
+ await expect(overview).not.toContainText('ENOSPC');
+ await drawer.getByRole('tab',{name:'日志与诊断'}).click();
+ const technical=drawer.getByText(raw,{exact:true});
+ await expect(technical).toBeHidden();
+ await drawer.getByText('技术诊断',{exact:true}).click();
+ await expect(technical).toBeVisible();
+ await expect(drawer).toContainText('磁盘空间不足');
+ await page.screenshot({path:info.outputPath('training-detail-localized-failure-1440x900.png'),animations:'disabled'});
 });

@@ -38,6 +38,7 @@ class MaterialFilters:
     labels: tuple[str, ...] = ()
     annotated: bool | None = None
     annotation_state: str | None = None
+    sample_kind: str | None = None
     partial_labels: tuple[str, ...] = ()
     dataset_id: str | None = None
     source_batch_id: str | None = None
@@ -59,11 +60,15 @@ class MaterialFilters:
         object.__setattr__(self, "labels", _normalized_values(self.labels))
         object.__setattr__(self, "partial_labels", _normalized_values(self.partial_labels))
         object.__setattr__(self, "source_batch_image_ids", _normalized_values(self.source_batch_image_ids))
-        for field_name in ("processing_status", "split", "annotation_state"):
+        for field_name in ("processing_status", "split", "annotation_state", "sample_kind"):
             value = getattr(self, field_name)
             object.__setattr__(self, field_name, str(value).strip().lower() if value is not None and str(value).strip() else None)
         if self.annotation_state == "all":
             object.__setattr__(self, "annotation_state", None)
+        if self.sample_kind == "all":
+            object.__setattr__(self, "sample_kind", None)
+        if self.sample_kind not in (None, "positive", "negative"):
+            raise ValueError("invalid sample_kind")
         object.__setattr__(self, 'dataset_id', str(self.dataset_id or '').strip() or None)
         object.__setattr__(self, 'source_batch_id', str(self.source_batch_id).strip() if self.source_batch_id else None)
         if self.quality_status not in (None, '', 'pending_decision', 'processed', 'issue'):
@@ -97,6 +102,7 @@ class MaterialFilters:
             "labels": list(self.labels),
             "annotated": self.annotated,
             "annotation_state": self.annotation_state,
+            **({"sample_kind": self.sample_kind} if self.sample_kind else {}),
             **({"partial_labels": list(self.partial_labels)} if self.partial_labels else {}),
             **{key:getattr(self,key) for key in ('dataset_id','source_batch_id','quality_status','created_from','created_to') if getattr(self,key)},
         }

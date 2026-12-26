@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import {computed,onBeforeUnmount,onMounted,ref,watch} from 'vue';
 import {ElDialog} from 'element-plus';
-import {Connection, Document, Setting, CircleCheck, TopRight} from '@element-plus/icons-vue';
+import {Connection, Document, Setting, CircleCheck} from '@element-plus/icons-vue';
 import {useRoute,useRouter} from 'vue-router';
-import {legacyUrl} from './navigation';
+import {readWorkspaceSession,useWorkspace,workspaceActorKey} from './main';
 import {useReadScope} from '../composables/useReadScope';
 import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
 import {browseError} from '../api/model-browse';
@@ -20,12 +20,14 @@ const contract=ref<ConversionContractResult|null>(null),contractError=ref(''),co
 const submitting=ref(false),error=ref(''),notice=ref('');
 let contractController:AbortController|null=null,contractTimer:number|undefined,contractTicket=0;
 let mutationController:AbortController|null=null;
-const pendingKey=`native-conversion-pending:${projectId}`;
+const actorKey=useWorkspace().actorKey;
+const legacyPendingKey=`native-conversion-pending:${projectId}`;
+const pendingKey='native-conversion-pending:'+JSON.stringify([actorKey,projectId]);
+const journalError=ref('');
 interface PendingConversion {requestId:string;payload:ConversionJobRequest;createdAt:number}
 const pending=ref<PendingConversion|null>(readPending()),verifying=ref(false),retrying=ref(false);
 const query=(name:string)=>typeof route.query[name]==='string'?String(route.query[name]):'';
 const algorithmId=props.sourceAlgorithm||query('algorithm'),versionId=props.sourceVersion||query('version');
-const legacy=legacyUrl(projectId,'算法列表',algorithmId,versionId,'conversion');
 onBeforeUnmount(()=>{
   contractController?.abort();
   mutationController?.abort();
@@ -34,12 +36,28 @@ onBeforeUnmount(()=>{
 });
 function readPending():PendingConversion|null{
   try{
-    const value=JSON.parse(sessionStorage.getItem(pendingKey)||'null') as PendingConversion|null;
-    return value?.requestId&&value?.payload?.request_id===value.requestId?value:null;
-  }catch{return null}
+    if(!actorKey)throw new Error();
+    if(sessionStorage.getItem(legacyPendingKey)!==null){
+      journalError.value='检测到无法确认账号的旧转换回执，请先在转换记录中核对原操作。';
+    }
+    const raw=sessionStorage.getItem(pendingKey);
+    if(raw===null)return null;
+    const value=JSON.parse(raw) as PendingConversion|null;
+    if(!value?.requestId||value.payload?.request_id!==value.requestId||!value.payload.source_id)throw new Error();
+    return value;
+  }catch{journalError.value='无法读取转换回执记录，请先核对原操作。';return null}
 }
-function savePending(body:ConversionJobRequest){pending.value={requestId:String(body.request_id),payload:body,createdAt:Date.now()};try{sessionStorage.setItem(pendingKey,JSON.stringify(pending.value))}catch{/* private mode keeps the in-memory guard */}}
+function savePending(body:ConversionJobRequest){
+  const value={requestId:String(body.request_id),payload:body,createdAt:Date.now()};
+  try{sessionStorage.setItem(pendingKey,JSON.stringify(value))}
+  catch{throw new Error('无法保存原请求编号，本次未提交。')}
+  pending.value=value;
+}
 function clearPending(){pending.value=null;try{sessionStorage.removeItem(pendingKey)}catch{/* nothing to clear */}}
+async function verifySession(signal:AbortSignal){
+  if(workspaceActorKey(await readWorkspaceSession(signal))!==actorKey||!actorKey)
+    throw new Error('登录账号已变化，请刷新后重新进入转换工作台。');
+}
 const vendor=computed(()=>catalog.value?.vendors.find(row=>row.id===vendorId.value));
 const template=computed(()=>catalog.value?.templates.find(row=>row.id===vendor.value?.template_id));
 const target=computed(()=>targetId.value);
@@ -60,7 +78,11 @@ const targetOptions=computed(()=>{
 });
 const source=computed(()=>sources.value.find(row=>row.id===sourceId.value));
 const blockedForAlgorithm=computed(()=>algorithmId?blockedSources.value.filter(row=>row.algorithm_id===algorithmId).slice(0,5):[]);
-const sourceLoading=computed(()=>reads.busy.sources===true);
+const sourceLoaded=ref(false),sourceLookupError=ref('');
+const sourceError=computed(()=>reads.errors.sources||'');
+const sourceErrorTitle=computed(()=>/超时/.test(sourceError.value)?'源模型读取超时':'源模型读取失败');
+const sourceLoading=computed(()=>reads.busy.sources===true||(!sourceLoaded.value&&!sourceError.value));
+const requestedSource=computed(()=>algorithmId&&versionId?`version::${algorithmId}::${versionId}`:query('source'));
 const dialogProps=computed(()=>props.embedded?{
   modelValue:props.visible,title:'创建模型转换',class:'conversion-dialog',
   width:'min(960px, calc(100vw - 48px))',alignCenter:true,appendToBody:true,closeOnClickModal:false,
@@ -71,7 +93,7 @@ const historicalSource=computed(()=>source.value?.source_origin==='changlian_pre
 const resource=computed(()=>resources.value.find(row=>row.id===resourceId.value));
 const chip=computed(()=>catalog.value?.chips.find(row=>row.id===chipId.value));
 // Only catalog-templated silicon formats need a vendor + chip + SDK resource.
-const VENDOR_TARGETS=new Set(['rockchip','sophon','ascend']);
+const VENDOR_TARGETS=new Set(['rockchip','sophon','ascend','cambricon']);
 const requiresSilicon=computed(()=>VENDOR_TARGETS.has(String(target.value||'')));
 const chipCapability=computed(()=>chipId.value?catalog.value?.chip_capabilities?.[chipId.value]:undefined);
 const advancedFields=computed(()=>template.value?.advanced_fields||[]);
@@ -88,6 +110,7 @@ const resourceOptions=computed(()=>resources.value.filter(row=>target.value&&((r
 const precisionOptions=computed(()=>contract.value?.allowed_precisions?.length?contract.value.allowed_precisions:(chipCapability.value?.allowed_precisions||[]));
 const cscCapability=computed(()=>contract.value?.csc_capabilities||(target.value?catalog.value?.csc_capabilities_by_target?.[target.value]:undefined));
 const inputSizeError=computed(()=>{
+  if(target.value==='cambricon')return '';
   const raw=inputSize.value.trim();
   if(!raw)return '';
   const value=Number(raw);
@@ -98,19 +121,121 @@ const canSubmit=computed(()=>!!contract.value?.ready&&contractSignature.value===
 const parameterFacts=computed<[string,unknown][]>(()=>Object.entries(contract.value?.params||{}).slice(0,80).map(([key,value])=>[key,fact(value)]));
 const parameterSourceFacts=computed<[string,unknown][]>(()=>Object.entries(contract.value?.parameter_sources||{}));
 const contractErrorFacts=computed(()=>contract.value?.errors||[]);
-const resourceFacts=computed<[string,unknown][]>(()=>resource.value?[
-  ['资源名称',resource.value.name||resource.value.id],['资源类型',resource.value.kind],['执行模式',resource.value.mode],
-  ['资源状态',resource.value.status],['SDK 检测状态',resource.value.detection?.state],['检测时间',resource.value.detection?.checked_at],
-  ['检测说明',resource.value.detection?.reason||resource.value.detection?.error],['支持芯片',(resource.value.supported_chips||[]).join(' / ')],
-  ['支持精度',(resource.value.supported_precisions||[]).join(' / ')],
-]:[]);
+const resourceFacts=computed<[string,unknown][]>(()=>{
+  if(!resource.value)return [];
+  const values: [string,unknown][]=[
+    ['资源名称',resource.value.name||resource.value.id],['资源类型',resource.value.kind],['执行模式',resource.value.mode],
+    ['资源状态',resource.value.status],['SDK 检测状态',resource.value.detection?.state],['检测时间',resource.value.detection?.checked_at],
+    ['检测说明',resource.value.detection?.reason||resource.value.detection?.error],['支持芯片',resourceTargetChips(resource.value).join(' / ')],
+    ['支持精度',(resource.value.supported_precisions||[]).join(' / ')],
+  ];
+  if(resource.value.mode==='agent'&&chipId.value){
+    values.push(['候选节点（目标芯片）',matchingAgentNodes(resource.value).map(node=>node.display_name||node.node_id).filter(Boolean).join(' / ')||'未提供节点级证据']);
+    values.push(['调度方式','由平台调度候选节点，不承诺锁定单机']);
+  }
+  return values;
+});
 function sourceOptionLabel(row:ConversionSource){
   return [row.label||row.name||row.id,row.algorithm_name||row.algorithm_id,row.version_name||row.version_id,
     row.model_source_label,row.publication_status,row.artifact_status]
     .filter((value,index,parts)=>value&&parts.indexOf(value)===index).join(' · ');
 }
 function resourceOptionDetail(row:DeployResource){
-  return [row.version,row.status!=='ready'?row.detection?.reason||row.message||row.status||'资格待核验':null].filter(Boolean).join(' · ');
+  const blocked=resourceBlockReason(row);
+  return [row.version,blocked||agentCandidateText(row)].filter(Boolean).join(' · ');
+}
+function chipIdentityCandidates(){
+  return [...new Set([chipId.value,chip.value?.sdk_code,chip.value?.code].filter(Boolean).map(String))];
+}
+function resourceTargetChips(row:DeployResource){
+  const direct=(row.supported_chips||[]).map(String).filter(Boolean);
+  if(direct.length)return direct;
+  const remoteTools=row.remote_health?.tools;
+  const detected=[...(row.detected_soc_versions||[]),...(remoteTools?.soc_versions||[]),...(row.remote_health?.soc_versions||[])]
+    .map(String).filter(Boolean);
+  return [...new Set(detected)];
+}
+function matchingAgentNodes(row:DeployResource){
+  if(row.mode!=='agent'||!chipId.value||!Array.isArray(row.agent_nodes))return [];
+  const candidates=chipIdentityCandidates();
+  const selectedPrecision=String(precision.value||'').toLowerCase();
+  return row.agent_nodes.filter(node=>{
+    const chips=(node.supported_chips||[]).map(String);
+    if(!chips.some(chip=>candidates.includes(chip)))return false;
+    if(!selectedPrecision)return true;
+    const matrix=node.chip_capabilities;
+    if(matrix){
+      const normalized=Object.fromEntries(Object.entries(matrix).map(([key,value])=>[String(key).toLowerCase(),value]));
+      return candidates.some(code=>{
+        const entry=normalized[String(code).toLowerCase()];
+        const precisions=Array.isArray(entry)?entry:entry?.precisions||[];
+        return precisions.map(value=>String(value).toLowerCase()).includes(selectedPrecision);
+      });
+    }
+    // Legacy single-chip reports remain readable; a multi-chip summary list
+    // is not enough to prove a particular chip/precision pair.
+    return chips.length===1&&(node.supported_precisions||[]).map(value=>String(value).toLowerCase()).includes(selectedPrecision);
+  });
+}
+function agentCandidateText(row:DeployResource){
+  if(row.mode!=='agent'||!chipId.value||!Array.isArray(row.agent_nodes)||!row.agent_nodes.length)return '';
+  const matches=matchingAgentNodes(row).map(node=>node.display_name||node.node_id).filter(Boolean);
+  return matches.length?`候选节点：${matches.join('、')}（由平台调度，不锁定单机）`:'';
+}
+function resourceBlockReason(row:DeployResource){
+  const detection=row.detection;
+  const reason=detection?.reason||detection?.error||row.message||'';
+  if(!detection){
+    // Older/legacy fixtures omit the observation envelope. Keep their original
+    // status gate; authoritative resolve/submit still checks current evidence.
+    return row.status==='ready'?'':`当前资源状态：${row.status||'未提供'}${reason?` · ${reason}`:''}`;
+  }
+  const state=detection.state;
+  if(state==='checking')return '正在检测，请稍后读取检测结果';
+  if(state==='expired')return '检测证据已过期，请先在转换环境重新检测';
+  if(state==='not_checked')return '尚未完成环境检测';
+  if(state==='unavailable')return `工具不可用${reason?`：${reason}`:'，尚未确认可运行环境'}`;
+  if(state==='failed')return `检测请求失败${reason?`：${reason}`:'，检测证据不完整'}`;
+  if(state!=='available')return `检测状态待核验${state?`：${state}`:''}`;
+  if(row.status!=='ready')return `状态与检测证据冲突，待核验${reason?`：${reason}`:''}`;
+  if(!target.value)return '';
+  if(!Array.isArray(row.targets)||!row.targets.includes(target.value))
+    return `未声明支持目标格式 ${target.value}`;
+  if((target.value==='rockchip'||target.value==='cambricon')&&chipId.value){
+    const evidence=chipCapability.value?.resources?.find(item=>item.resource_id===row.id);
+    if(typeof evidence?.ready==='boolean'){
+      if(!evidence.ready)return evidence.errors?.[0]||'该资源尚未确认所选芯片及精度';
+      if(precision.value&&!evidence.allowed_precisions?.includes(precision.value.toLowerCase()))return '工具链未声明支持目标精度';
+      return '';
+    }
+  }
+  if(requiresSilicon.value&&chipId.value){
+    const chips=resourceTargetChips(row);
+    const candidates=chipIdentityCandidates();
+    if(chips.length&&!chips.some(value=>candidates.includes(value)))return '工具链未声明支持目标芯片';
+    if(!chips.length)return '工具链未声明目标芯片，请核验后再选择';
+    if(row.mode==='agent'){
+      if(!Array.isArray(row.agent_nodes)||!row.agent_nodes.length)return '未提供节点级芯片候选证据，待核验';
+      if(!matchingAgentNodes(row).length)return precision.value?'没有已授权在线节点同时声明支持目标芯片与精度':'没有已授权在线节点声明支持目标芯片';
+    }else{
+      const matrix=row.chip_capabilities||row.precision_capabilities;
+      if(matrix){
+        const entry=matrix[chipId.value]||matrix[String(chipId.value).toLowerCase()];
+        const values=Array.isArray(entry)?entry:Array.isArray(entry?.precisions)?entry.precisions:[];
+        if(!values.length)return '该芯片未上报逐芯片有效精度证据，待核验';
+      }else if(chips.length>1)return '多芯片资源仅上报工具级精度，缺少逐芯片证据，待核验';
+    }
+  }
+  if(requiresSilicon.value&&precision.value){
+    const matrix=row.chip_capabilities||row.precision_capabilities;
+    const entry=matrix&&chipId.value?(matrix[chipId.value]||matrix[String(chipId.value).toLowerCase()]):undefined;
+    const explicit=row.supported_precisions||[];
+    const reported=matrix&&entry?(Array.isArray(entry)?entry:entry.precisions||[])
+      :explicit.length?explicit:(row.kind==='ascend'?['fp16','fp32']:[]);
+    const precisions=reported.map(value=>String(value).toLowerCase());
+    if(!precisions.includes(String(precision.value).toLowerCase()))return '工具链未声明支持目标精度';
+  }
+  return '';
 }
 function resourceOptionLabel(row:DeployResource){
   return [row.name||row.id,resourceOptionDetail(row)].filter(Boolean).join(' · ');
@@ -155,13 +280,16 @@ function params(){
   if(chipId.value)values.local_chip_id=chipId.value;
   if(precisionEdited.value&&precision.value)values.precision=precision.value;
   const size=inputSize.value.trim();
-  if(size&&!inputSizeError.value)values.input_size=Number(size);
+  if(target.value!=='cambricon'&&size&&!inputSizeError.value)values.input_size=Number(size);
   for(const [key,value] of Object.entries(advanced.value))if(value!==''&&value!==null&&value!==undefined)values[key]=value;
   return values;
 }
 function requiredReady(){return !!(sourceId.value&&resourceId.value&&target.value&&!inputSizeError.value&&(!requiresSilicon.value||(vendorId.value&&chipId.value)))}
 function scheduleResolve(){
   window.clearTimeout(contractTimer);
+  contractController?.abort();
+  contractTicket++;
+  resolving.value=false;
   contract.value=null;contractSignature.value='';contractError.value='';confirmed.value=false;
   if(!requiredReady())return;
   contractTimer=window.setTimeout(()=>void resolveNow(),300);
@@ -190,23 +318,36 @@ function mutationSignal(){
   mutationController=new AbortController();
   return mutationController.signal;
 }
+function detailContext(){
+  const result:Record<string,string>={};
+  const parent=typeof route.query.back==='string'&&route.query.back?route.query.back:'';
+  if(parent)result.back=parent;
+  else if(props.embedded)result.back=route.fullPath;
+  if(typeof route.query.returnTo==='string'&&route.query.returnTo)result.returnTo=route.query.returnTo;
+  return result;
+}
 function detailTarget(jobId:string){
   const values:Partial<ConversionSource>=source.value||{};
   return {name:'conversion-detail-native',params:{projectId,jobId},query:{
+    ...detailContext(),
     ...(values.algorithm_id?{algorithm:values.algorithm_id}:{}),...(values.version_id?{version:values.version_id}:{}),
     ...(values.algorithm_name?{algorithm_name:values.algorithm_name}:{}),...(values.version_name?{version_name:values.version_name}:{}),
   }};
 }
 function back(){if(props.embedded){emit('close');return}void router.push(algorithmId&&versionId?{name:'version-conversions',params:{projectId,algorithmId,versionId}}:{name:'algorithms',params:{projectId}})}
 async function submit(){
-  if(pending.value||!canSubmit.value)return;
+  if(journalError.value||pending.value||!canSubmit.value)return;
+  const signature=formSignature();
   const body:ConversionJobRequest={source_id:sourceId.value,target:target.value,resource_id:resourceId.value,
     params:params(),dataset_id:'default',calibration_split:'train',calibration_count:100,request_id:newConversionRequestId()};
   error.value='';notice.value='';
-  savePending(body);
   submitting.value=true;
   try{
-    const job=await createConversionJob(projectId,body,mutationSignal());
+    const signal=mutationSignal();
+    await verifySession(signal);
+    if(signature!==formSignature()||!confirmed.value)throw new Error('配置已变化，请重新核对并确认。');
+    savePending(body);
+    const job=await createConversionJob(projectId,body,signal);
     if(controller.signal.aborted)return;
     clearPending();
     await router.push(detailTarget(job.id));
@@ -214,9 +355,10 @@ async function submit(){
     if(controller.signal.aborted)return;
     const status=(cause as {httpStatus?:number}).httpStatus;
     const code=(cause as {code?:unknown}).code;
-    if(code==='CONVERSION_CREATE_IN_PROGRESS'){
+    if(!pending.value){error.value=browseError(cause)}
+    else if(code==='CONVERSION_CREATE_IN_PROGRESS'){
       notice.value='相同转换请求正在创建：请按原请求 ID 核验结果，不要换用新的请求 ID 重复提交。';
-    }else if(status!==undefined&&status>=400&&status<500){
+    }else if(status!==undefined&&[400,401,403,404,409,422].includes(status)){
       clearPending();
       error.value=`转换任务未受理：${browseError(cause)}`;
     }else{
@@ -226,15 +368,18 @@ async function submit(){
 }
 async function verifyPending(){
   const value=pending.value;
-  if(!value||verifying.value)return;
+  if(!value||verifying.value||retrying.value)return;
   verifying.value=true;error.value='';notice.value='';
   try{
-    const result=await findConversionByRequest(projectId,value.requestId,mutationSignal());
+    const signal=mutationSignal();
+    await verifySession(signal);
+    const result=await findConversionByRequest(projectId,value.requestId,signal);
     if(controller.signal.aborted)return;
     if(result.found&&result.job?.id){
       clearPending();
       const values=result.job;
       await router.push({name:'conversion-detail-native',params:{projectId,jobId:result.job.id},query:{
+        ...detailContext(),
         ...(values.source_trace?.algorithm_id?{algorithm:String(values.source_trace.algorithm_id)}:{}),
         ...(values.source_trace?.version_id?{version:String(values.source_trace.version_id)}:{})}});
       return;
@@ -246,10 +391,12 @@ async function verifyPending(){
 }
 async function retryPending(){
   const value=pending.value;
-  if(!value||retrying.value)return;
+  if(!value||retrying.value||verifying.value)return;
   retrying.value=true;error.value='';notice.value='';
   try{
-    const job=await createConversionJob(projectId,value.payload,mutationSignal());
+    const signal=mutationSignal();
+    await verifySession(signal);
+    const job=await createConversionJob(projectId,value.payload,signal);
     if(controller.signal.aborted)return;
     clearPending();
     await router.push(detailTarget(job.id));
@@ -261,24 +408,46 @@ onMounted(()=>{
   void (async()=>{
     await Promise.all([reads.run('catalog',loadConversionCatalog,value=>{catalog.value=value}),
       reads.run('resources',loadConversionResources,value=>{resources.value=value}),
-      reads.run('sources',signal=>loadConversionSources(projectId,signal),value=>{sources.value=value.items;blockedSources.value=value.blocked})]);
+      readSources()]);
     if(controller.signal.aborted)return;
-    const wanted=algorithmId&&versionId?`version::${algorithmId}::${versionId}`:query('source');
-    if(wanted&&!sources.value.some(row=>row.id===wanted)){
-      sourceId.value='';
-      const blocked=blockedSources.value.find(row=>row.id===wanted);
-      error.value=blocked
-        ? `${blocked.blocked_message||'该源模型当前不可转换'}${blocked.blocked_action?`；${blocked.blocked_action}`:''}`
-        : '指定的源模型版本没有可转换的模型文件，请选择其他源模型，或回到算法库检查该版本产物。';
-      return;
-    }
-    sourceId.value=wanted||sources.value[0]?.id||'';
+    if(sourceLoaded.value&&!sourceError.value)chooseLoadedSource();
   })();
 });
+function applySources(value:Awaited<ReturnType<typeof loadConversionSources>>){
+  sources.value=value.items;blockedSources.value=value.blocked;sourceLoaded.value=true;
+}
+function readSources(){
+  return reads.run('sources',signal=>loadConversionSources(projectId,signal),applySources);
+}
+function chooseLoadedSource(){
+  sourceLookupError.value='';
+  const wanted=requestedSource.value;
+  if(wanted&&sources.value.some(row=>row.id===wanted)){sourceId.value=wanted;return}
+  if(wanted){
+    sourceId.value='';
+    const blocked=blockedSources.value.find(row=>row.id===wanted);
+    sourceLookupError.value=blocked
+      ? `${blocked.blocked_message||'该源模型当前不可转换'}${blocked.blocked_action?`；${blocked.blocked_action}`:''}`
+      : '指定的源模型版本没有可转换的模型文件，请选择其他源模型，或回到算法库检查该版本产物。';
+    return;
+  }
+  if(!sourceId.value||!sources.value.some(row=>row.id===sourceId.value))sourceId.value=sources.value[0]?.id||'';
+}
+async function retrySources(){
+  if(reads.busy.sources)return;
+  sourceLookupError.value='';
+  await readSources();
+  if(controller.signal.aborted||!sourceLoaded.value||sourceError.value)return;
+  chooseLoadedSource();
+}
 watch(targetId,()=>{vendorId.value='';chipId.value='';resourceId.value='';precision.value='';precisionEdited.value=false;advanced.value={};confirmed.value=false});
 watch(vendorId,()=>{chipId.value='';precision.value='';precisionEdited.value=false;confirmed.value=false;resetAdvanced()});
 watch(chipId,()=>{precision.value='';precisionEdited.value=false;confirmed.value=false});
-watch(resourceOptions,rows=>{if(resourceId.value&&!rows.some(row=>row.id===resourceId.value))resourceId.value=''});
+watch([resourceId,resourceOptions,chipId,precision,targetId],()=>{
+  if(!resourceId.value)return;
+  const row=resourceOptions.value.find(item=>item.id===resourceId.value);
+  if(!row||resourceBlockReason(row))resourceId.value='';
+});
 watch(()=>[sourceId.value,precision.value,inputSize.value,resourceId.value].join('\0'),()=>{confirmed.value=false});
 watch(formSignature,scheduleResolve);
 </script>
@@ -288,27 +457,23 @@ watch(formSignature,scheduleResolve);
    <div class="conversion-title">
     <span class="conversion-icon"><el-icon><Connection/></el-icon></span>
     <div><h2 :id="titleId">创建模型转换</h2><p v-if="source?.algorithm_name||source?.version_name">{{ [source.algorithm_name,source.version_name].filter(Boolean).join(' · ') }}</p></div>
-    <a class="conversion-workbench-link" :href="legacy">完整转换工作台 <el-icon><TopRight/></el-icon></a>
    </div>
   </template>
   <div class="conversion-body">
-   <nav v-if="!embedded" class="conversion-links" aria-label="转换工作台入口">
-    <el-button link @click="back">返回转换记录</el-button>
-    <a :href="legacy">完整转换工作台</a>
-   </nav>
    <section v-if="pending" class="conversion-pending" aria-label="转换提交待核验">
     <h3>转换提交待核验</h3>
     <p role="status">{{ notice||'请先核验原请求。核验前无法再次创建。' }}</p>
     <details><summary>原请求编号</summary><span>{{ pending.requestId }}</span> · {{ new Date(pending.createdAt).toLocaleString() }}</details>
     <div class="pending-actions">
-     <el-button size="small" :loading="verifying" @click="verifyPending">核验原请求</el-button>
-     <el-button size="small" :loading="retrying" @click="retryPending">按原请求安全重试</el-button>
+     <el-button size="small" :loading="verifying" :disabled="retrying" @click="verifyPending">核验原请求</el-button>
+     <el-button size="small" :loading="retrying" :disabled="verifying" @click="retryPending">按原请求安全重试</el-button>
     </div>
    </section>
-   <el-alert v-if="error" :title="error" type="error" :closable="false"/>
-   <el-alert v-if="notice&&!pending" :title="notice" type="info" :closable="false"/>
-   <el-alert v-for="area in (['catalog','resources','sources'] as const)" v-show="reads.errors[area]" :key="area"
-    :title="reads.errors[area]" type="error" :closable="false"/>
+   <el-alert v-if="journalError" :title="journalError" type="warning" :closable="false"/>
+    <el-alert v-if="error" :title="error" type="error" :closable="false"/>
+    <el-alert v-if="notice&&!pending" :title="notice" type="info" :closable="false"/>
+    <el-alert v-for="area in (['catalog','resources'] as const)" v-show="reads.errors[area]" :key="area"
+      :title="reads.errors[area]" type="error" :closable="false"/>
    <el-alert v-if="catalogIncomplete" title="当前缺少可用的厂商或芯片配置" type="warning" :closable="false">
     请在模型转换环境中配置厂商、芯片与 SDK。
    </el-alert>
@@ -316,10 +481,18 @@ watch(formSignature,scheduleResolve);
     <div class="conversion-fields">
      <section aria-label="源模型">
       <h3><el-icon><Document/></el-icon>源模型</h3>
-      <el-skeleton v-if="sourceLoading" :rows="1" animated/>
+      <el-alert v-if="sourceLookupError" class="conversion-source-lookup-error" :title="sourceLookupError" type="error" :closable="false" show-icon/>
+      <div v-if="sourceLoading" class="conversion-source-loading" role="status">
+       <el-skeleton :rows="1" animated/>
+       <span>正在读取源模型…</span>
+      </div>
+      <div v-else-if="sourceError" class="conversion-source-read-error" role="alert">
+       <div><strong>{{ sourceErrorTitle }}</strong><p>{{ sourceError }}</p></div>
+       <el-button :loading="reads.busy.sources" @click="retrySources">重新读取</el-button>
+      </div>
       <label v-else-if="sources.length" class="source-field">
        <span class="sr-only">源模型</span>
-       <el-select v-model="sourceId" filterable aria-label="源模型" placeholder="搜索模型或版本" fit-input-width popper-class="conversion-options">
+       <el-select v-model="sourceId" filterable aria-label="源模型" placeholder="搜索模型或版本" fit-input-width popper-class="conversion-options" @change="sourceLookupError=''">
         <el-option v-for="row in sources" :key="row.id" :label="sourceOptionLabel(row)" :value="row.id">
          <div class="conversion-option" :title="sourceOptionLabel(row)">
           <strong>{{ row.label||row.name||row.id }}</strong>
@@ -328,7 +501,7 @@ watch(formSignature,scheduleResolve);
         </el-option>
        </el-select>
       </label>
-      <p v-else class="conversion-muted">当前项目没有可转换的源模型。</p>
+      <p v-else-if="!sourceLookupError" class="conversion-muted">当前项目没有可转换的源模型。</p>
       <div v-if="blockedForAlgorithm.length" class="conversion-blocked" role="status">
        <strong>部分版本暂不可转换</strong>
        <p v-for="row in blockedForAlgorithm" :key="row.id">
@@ -345,7 +518,13 @@ watch(formSignature,scheduleResolve);
      </section>
      <section aria-label="输出配置">
       <h3><el-icon><Setting/></el-icon>输出配置</h3>
-      <div class="form-grid">
+      <div v-if="target==='cambricon'" class="magicmind-profile">
+       <strong>MLU370-S4 离线编译</strong>
+       <span>YOLO11s 单类检测 · 640 × 640 · 批量 1</span>
+       <span>FP16 编译 · FP32 输入与输出 · 生成 .mm_model</span>
+       <small>产物可归档下载，板端推理与正式交付仍需验证。</small>
+      </div>
+      <div class="form-grid" :class="{'magicmind-fields':target==='cambricon'}">
        <label>目标格式
         <el-select v-model="targetId" aria-label="目标格式" popper-class="conversion-options">
          <el-option v-for="row in targetOptions" :key="row.value" :label="row.label" :value="row.value"/>
@@ -355,6 +534,7 @@ watch(formSignature,scheduleResolve);
         <el-select v-model="vendorId" aria-label="目标厂商" placeholder="选择厂商" popper-class="conversion-options">
          <el-option v-for="row in vendorOptions" :key="row.id" :label="row.name" :value="row.id" :disabled="!catalog?.templates.find(item=>item.id===row.template_id)?.implemented"/>
         </el-select>
+        <small v-if="target==='cambricon'&&!vendorOptions.length">请先在「厂商与芯片字典」登记寒武纪及 MLU370-S4。</small>
        </label>
        <label v-if="requiresSilicon">芯片
         <el-select v-model="chipId" filterable :disabled="!vendorId" aria-label="目标芯片" placeholder="搜索芯片" popper-class="conversion-options">
@@ -364,7 +544,7 @@ watch(formSignature,scheduleResolve);
        </label>
        <label>转换环境
         <el-select v-model="resourceId" filterable :disabled="!target" aria-label="转换资源" placeholder="搜索转换环境" popper-class="conversion-options">
-         <el-option v-for="row in resourceOptions" :key="row.id" :label="resourceOptionLabel(row)" :value="row.id" :disabled="row.status!=='ready'">
+          <el-option v-for="row in resourceOptions" :key="row.id" :label="resourceOptionLabel(row)" :value="row.id" :disabled="!!resourceBlockReason(row)">
           <div class="conversion-option resource-option" :title="resourceOptionLabel(row)">
            <strong>{{row.name||row.id}}</strong>
            <span v-if="resourceOptionDetail(row)">{{resourceOptionDetail(row)}}</span>
@@ -374,13 +554,13 @@ watch(formSignature,scheduleResolve);
         <small v-if="!resourceOptions.length&&target">暂无匹配环境。<router-link :to="{name:'conversion-environment',params:{projectId}}">管理转换环境</router-link></small>
        </label>
        <label>精度
-        <el-select v-model="precision" :disabled="!precisionOptions.length" placeholder="自动推荐" aria-label="转换精度" @change="precisionEdited=true" popper-class="conversion-options">
+        <el-select v-model="precision" :disabled="!precisionOptions.length||target==='cambricon'" :placeholder="target==='cambricon'?'FP16（固定）':'自动推荐'" aria-label="转换精度" @change="precisionEdited=true" popper-class="conversion-options">
          <el-option v-for="value in precisionOptions" :key="value" :label="value.toUpperCase()" :value="value"/>
         </el-select>
        </label>
       </div>
      </section>
-     <details class="conversion-disclosure">
+     <details v-if="target!=='cambricon'" class="conversion-disclosure">
       <summary>高级参数</summary>
       <div class="form-grid">
        <label>输入尺寸
@@ -434,8 +614,8 @@ watch(formSignature,scheduleResolve);
   <footer class="conversion-footer">
    <el-checkbox v-model="confirmed" :disabled="!!pending||!contract?.ready||contractSignature!==formSignature()">我已核对源模型、转换资源和解析参数。</el-checkbox>
    <div>
-    <el-button :disabled="submitting" @click="back">{{ embedded?'关闭':'返回' }}</el-button>
-    <el-button type="primary" :loading="submitting" :disabled="!!pending||!canSubmit" @click="submit">创建转换任务</el-button>
+    <el-button v-if="embedded" :disabled="submitting" @click="back">关闭</el-button>
+    <el-button type="primary" :loading="submitting" :disabled="!!journalError||!!pending||!canSubmit" @click="submit">创建转换任务</el-button>
    </div>
   </footer>
  </component>
@@ -480,6 +660,14 @@ watch(formSignature,scheduleResolve);
 .conversion-option span,.conversion-muted,.form-grid small { font-size:12px; color:var(--workspace-muted); line-height:1.55; }
 .conversion-blocked { margin:8px 0 0; padding:8px 10px; border:1px solid var(--el-color-warning-light-5); border-radius:8px; background:var(--el-color-warning-light-9); font-size:12px; line-height:1.55; overflow-wrap:anywhere; }
 .conversion-blocked p { margin:4px 0 0; color:var(--workspace-muted); }
+.conversion-source-lookup-error { margin:0 0 10px; }
+.conversion-source-read-error { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:10px 12px; border:1px solid var(--el-color-danger-light-5); border-radius:8px; background:var(--el-color-danger-light-9); }
+.conversion-source-read-error>div { min-width:0; }
+.conversion-source-read-error strong { display:block; font-size:13px; }
+.conversion-source-read-error p { margin:3px 0 0; color:var(--workspace-muted); font-size:12px; line-height:1.55; overflow-wrap:anywhere; }
+.conversion-source-read-error :deep(.el-button) { flex:none; }
+.conversion-source-loading { display:grid; gap:6px; min-width:0; }
+.conversion-source-loading>span { color:var(--workspace-muted); font-size:12px; }
 .conversion-review { padding:16px; background:var(--workspace-page,#f7f8fa); border:1px solid var(--workspace-line); border-radius:12px; min-width:0; }
 .conversion-source { display:grid; gap:4px; padding-bottom:12px; border-bottom:1px solid var(--workspace-line); overflow-wrap:anywhere; }
 .conversion-source small,.conversion-source span { color:var(--workspace-muted); font-size:12px; }
@@ -492,6 +680,8 @@ watch(formSignature,scheduleResolve);
 .conversion-body .conversion-error,.contract-errors { color:var(--el-color-danger-dark-2); }
 .contract-errors { padding-left:18px; font-size:12px; line-height:1.5; overflow-wrap:anywhere; }
 .conversion-disclosure { padding:10px 12px; border:1px solid var(--workspace-line); border-radius:8px; min-width:0; font-size:13px; }
+.magicmind-profile { display:grid; gap:5px; margin-bottom:12px; padding:12px; border:1px solid var(--workspace-line); border-radius:8px; background:var(--el-fill-color-light); font-size:13px; }
+.magicmind-profile small { color:var(--el-text-color-secondary); }
 .conversion-disclosure summary { cursor:pointer; font-weight:600; }
 .conversion-disclosure[open]>summary { margin-bottom:12px; }
 .diagnostics { margin-top:12px; padding:8px 0 0; border-width:1px 0 0; border-radius:0; }
@@ -510,5 +700,8 @@ watch(formSignature,scheduleResolve);
  .conversion-footer { flex-wrap:wrap; }
  .conversion-title { flex-wrap:wrap; }
  .conversion-title .conversion-workbench-link { margin-inline-start:0; }
+}
+@media(max-width:480px) {
+ .magicmind-fields { grid-template-columns:minmax(0,1fr); }
 }
 </style>

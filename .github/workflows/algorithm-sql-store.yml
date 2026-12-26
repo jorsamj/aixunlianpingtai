@@ -43,6 +43,7 @@ on:
       - tests/api/test_annotation_reader_views.py
       - platform_core/training_reader_views.py
       - tests/unit/test_training_reader_views.py
+      - tests/unit/test_training_checkpoint_provenance.py
       - tests/unit/test_training_report_reader.py
       - platform_core/algorithm_sql_store.py
       - platform_core/negative_pool_api.py
@@ -130,7 +131,7 @@ jobs:
           PYTHONPATH=. pytest -q --confcutdir=tests/integration tests/integration/test_algorithm_shadow_postgres.py
           PYTHONPATH=. pytest -q --confcutdir=tests/integration tests/integration/test_storage_source_postgres.py
       - name: Read-only model and conversion display contracts
-        run: PYTHONPATH=. pytest -q --confcutdir=tests/unit tests/unit/test_model_asset_views.py tests/unit/test_conversion_history.py tests/unit/test_training_reader_views.py tests/unit/test_training_report_reader.py tests/unit/test_annotation_reader_views.py tests/unit/test_evaluation_reader_views.py
+        run: PYTHONPATH=. pytest -q --confcutdir=tests/unit tests/unit/test_model_asset_views.py tests/unit/test_conversion_history.py tests/unit/test_training_reader_views.py tests/unit/test_training_checkpoint_provenance.py tests/unit/test_training_report_reader.py tests/unit/test_annotation_reader_views.py tests/unit/test_evaluation_reader_views.py
       - name: Negative pool query contracts
         run: PYTHONPATH=. pytest -q --confcutdir=tests/unit tests/unit/test_negative_pool.py
       - name: Synthetic heavy-report read bounds
@@ -224,7 +225,7 @@ jobs:
           opencv-python-headless onnx onnxruntime onnxslim psutil keyring filelock
           boto3 oss2 cryptography pydantic
       - name: Read-only model HTTP projection contracts
-        run: PYTHONPATH=. pytest -q tests/api/test_model_asset_views.py tests/api/test_core_productization_views.py tests/api/test_material_reader_views.py tests/api/test_annotation_reader_views.py tests/api/test_evaluation_reader_views.py tests/api/test_algorithm_version_rollback.py tests/api/test_material_response_performance.py tests/api/test_material_status_summary_api.py tests/api/test_material_library_filters_api.py tests/api/test_material_content.py tests/api/test_pending_models_api.py
+        run: PYTHONPATH=. pytest -q -rP tests/api/test_model_asset_views.py tests/api/test_core_productization_views.py tests/api/test_material_reader_views.py tests/api/test_annotation_reader_views.py tests/api/test_evaluation_reader_views.py tests/api/test_algorithm_version_rollback.py tests/api/test_material_response_performance.py tests/api/test_material_status_summary_api.py tests/api/test_material_library_filters_api.py tests/api/test_material_content.py tests/api/test_pending_models_api.py
       - name: Formal combined business regression (training archive -> publication -> sync -> conversion)
         run: >-
           PYTHONPATH=. pytest -q

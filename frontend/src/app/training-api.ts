@@ -37,6 +37,7 @@ export interface TrainingTarget {
   scheduler_owned?: boolean;
   algorithms: TrainingEngine[];
   base_models: TrainingMotherModel[];
+  algorithm_base_models?: TrainingMotherModel[];
 }
 
 export interface TrainingRevision {
@@ -176,7 +177,7 @@ export function loadTrainingRecommendation(signal?: AbortSignal) {
 }
 
 export function loadTrainingDevices(signal?: AbortSignal) {
-  return request<{options: TrainingDevice[]; recommended: string}>('/api/v62/training-devices', {signal});
+  return request<{ok?: boolean; error?: string | null; options: TrainingDevice[]; recommended?: string}>('/api/v62/training-devices', {signal});
 }
 
 export async function loadTrainingAsset(projectId: string, algorithmId: string, signal?: AbortSignal) {
@@ -215,6 +216,46 @@ export function freezeTrainingSelection(projectId: string, payload: Record<strin
   return post<TrainingSelectionReference>(materialsPath(projectId) + '/selection-reference', {...payload, role: 'train'}, signal);
 }
 
+export interface HistoricalTrainMember {
+  id: string;
+  filename: string;
+  content_sha256: string;
+  snapshot_content_sha256: string;
+  annotation_state: string;
+  box_count: number;
+  labels: string[];
+  reusable: boolean;
+  reasons: string[];
+}
+
+export type HistoricalTrainPage = {
+  status: 'ok' | 'unavailable';
+  version_id: string;
+  version_name: string;
+  task_id?: string;
+  snapshot_id?: string;
+  items: HistoricalTrainMember[];
+  total: number;
+  eligible_on_page: number;
+  message?: string;
+};
+
+export type HistoricalTrainPick = {
+  versionId: string;
+  taskId: string;
+  snapshotId: string;
+  ids: string[];
+  revision: TrainingRevision;
+};
+
+export function historicalTrainPage(projectId: string, algorithmId: string, versionId: string,
+  page: number, pageSize: number, labelCodes: string[], signal?: AbortSignal) {
+  const query = new URLSearchParams({algorithm_asset_id: algorithmId, version_id: versionId,
+    page: String(page), page_size: String(pageSize)});
+  for (const code of labelCodes) query.append('train_labels', code);
+  return request<HistoricalTrainPage>(`${materialsPath(projectId)}/historical-train?${query}`, {signal});
+}
+
 export function trainingSelectionRequestId() {
   const bytes = crypto.getRandomValues(new Uint8Array(16));
   bytes[6] = (bytes[6] & 0x0f) | 0x40;
@@ -233,6 +274,10 @@ export function combineTrainingSelections(projectId: string, payload: Record<str
 export function selectionMembership(projectId: string, payload: Record<string, unknown>, signal?: AbortSignal) {
   return post<{items: string[]}>(materialsPath(projectId) + '/selection-membership', payload, signal);
 }
+
+// A frozen selection reference deliberately omits the browser-side id list, and the
+// evidence owners now consume it server-side. Members are never paged into the browser
+// just to restate a frozen scope.
 
 export function trainingCompatibility<T = Record<string, unknown>>(projectId: string, payload: Record<string, unknown>, signal?: AbortSignal) {
   return post<T>(materialsPath(projectId) + '/compatibility', payload, signal);

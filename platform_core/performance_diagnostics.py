@@ -9,7 +9,7 @@ import os
 import random
 import re
 import sqlite3
-from time import perf_counter
+from time import perf_counter, perf_counter_ns, time_ns
 from uuid import uuid4
 
 
@@ -20,11 +20,17 @@ _ENDPOINTS = (
     (re.compile(r'/api/v53/bootstrap/(?:snapshot|status)'), 'bootstrap'),
     (re.compile(r'/api/v12/projects/[^/]+/train/start'), 'training.create'),
     (re.compile(r'/api/v12/projects/[^/]+/algorithms'), 'algorithm.list'),
+    (re.compile(r'/api/v12/projects/[^/]+/algorithms/[^/]+'), 'algorithm.detail'),
+    (re.compile(r'/api/v12/projects/[^/]+/algorithms/[^/]+/benchmark-reuse'), 'algorithm.benchmark_reuse'),
+    (re.compile(r'/api/v63/external-algorithm-platform/projects/[^/]+/algorithms/[^/]+/pretrained-bases'), 'algorithm.pretrained_bases'),
+    (re.compile(r'/api/v63/external-algorithm-platform/projects/[^/]+/algorithms/[^/]+/base-resolution'), 'algorithm.base_resolution'),
     (re.compile(r'/api/training_options'), 'training.options'),
     (re.compile(r'/api/system/recommendation'), 'training.recommendation'),
     (re.compile(r'/api/projects/[^/]+/jobs'), 'training.jobs'),
     (re.compile(r'/api/projects/[^/]+/jobs/[^/]+'), 'training.status'),
     (re.compile(r'/api/v62/projects/[^/]+/tasks/[^/]+'), 'training.durable_status'),
+    (re.compile(r'/api/v62/projects/[^/]+/tasks'), 'training.task_list'),
+    (re.compile(r'/api/v62/training-devices'), 'training.devices'),
     (re.compile(r'/api/v62/projects/[^/]+/training-materials(?:/(?:page|role-page|bulk-selection|selection-reference|selection-membership|selection-summary|revision|compatibility|negative-preview))?'), 'training.materials'),
     (re.compile(r'/api/v62/projects/[^/]+/training-materials/[^/]+/thumbnail'), 'training.thumbnail'),
     (re.compile(r'/api/v61/projects/[^/]+/materials'), 'material.list'),
@@ -40,6 +46,8 @@ _ENDPOINTS = (
     (re.compile(r'/api/v39/deploy/catalog/chips/[^/]+/detect'), 'conversion.chip_detect'),
     (re.compile(r'/api/v41/deploy/plugins'), 'conversion.plugins'),
     (re.compile(r'/api/v19/projects/[^/]+/import/jobs(?:/[^/]+)?'), 'upload.jobs'),
+    (re.compile(r'/api/v19/projects/[^/]+/(?:datasets/[^/]+/)?import/(?:jobs|uploads)(?:/[^/]+){0,4}'), 'upload.zip'),
+    (re.compile(r'/api/projects/[^/]+/images'), 'upload.images'),
     (re.compile(r'/api/v63/external-algorithm-platform/config'), 'external.config'),
     (re.compile(r'/api/v63/external-algorithm-platform/provider(?:/[^/]+)+'), 'external.provider'),
     (re.compile(r'/api/v63/external-algorithm-platform/(?:test|diagnostics)'), 'external.diagnostics'),
@@ -86,6 +94,64 @@ def measure(name):
                      'file_read_ms' if name == 'file.read' else None)
         if aggregate:
             trace[aggregate] = (trace[aggregate] or 0.0) + elapsed
+
+
+def _emit_standalone(payload):
+    """Emit a fixed-shape process event only while the existing opt-in is on."""
+    if os.environ.get('MC_PERFORMANCE_DIAGNOSTICS') != '1':
+        return
+    import json
+    _logger.setLevel(logging.INFO)
+    if not _logger.hasHandlers():
+        _logger.addHandler(logging.StreamHandler())
+    _logger.info(json.dumps(payload, separators=(',', ':')))
+
+
+def mark(name, identity=None):
+    """Record an alignment point (wall ns/ms + process monotonic ns) if opted in."""
+    trace = _current.get()
+    if trace is None and os.environ.get('MC_PERFORMANCE_DIAGNOSTICS') != '1':
+        return
+    event = {'kind': 'event', 'name': str(name), 'wall_ms': time_ns() / 1_000_000,
+             'monotonic_ns': perf_counter_ns()}
+    if identity is not None:
+        event['identity'] = {str(key): value for key, value in dict(identity).items()}
+    if trace is not None:
+        trace['events'].append(event)
+    else:
+        _emit_standalone(event)
+
+
+@contextmanager
+def window(name, identity=None):
+    """Measure an actual operation with both epoch-wall and monotonic endpoints."""
+    trace = _current.get()
+    if trace is None and os.environ.get('MC_PERFORMANCE_DIAGNOSTICS') != '1':
+        yield None
+        return
+    started_monotonic = perf_counter_ns()
+    started_wall = time_ns()
+    item = {'kind': 'window', 'name': str(name), 'completed': False,
+            'wall_start_ms': started_wall / 1_000_000,
+            'monotonic_start_ns': started_monotonic}
+    if identity is not None:
+        item['identity'] = {str(key): value for key, value in dict(identity).items()}
+    succeeded = False
+    try:
+        yield item
+        succeeded = True
+    finally:
+        ended_monotonic = perf_counter_ns()
+        ended_wall = time_ns()
+        elapsed = (ended_monotonic - started_monotonic) / 1_000_000
+        item.update(completed=succeeded, wall_end_ms=ended_wall / 1_000_000,
+                    monotonic_end_ns=ended_monotonic, duration_ms=round(elapsed, 3))
+        if trace is not None:
+            trace['counts'][str(name) + '.calls'] += 1
+            trace['stages_ms'][str(name)] += elapsed
+            trace['windows'].append(item)
+        else:
+            _emit_standalone(item)
 
 
 class _TimedCursor(sqlite3.Cursor):
@@ -206,7 +272,8 @@ class PerformanceDiagnosticsMiddleware:
         _logger.setLevel(logging.INFO)
         if not _logger.hasHandlers(): _logger.addHandler(logging.StreamHandler())
         trace={'request_id':uuid4().hex,'endpoint':endpoint,'method':scope.get('method',''),
-               'counts':Counter(),'stages_ms':Counter(), 'response_bytes':0,
+               'counts':Counter(),'stages_ms':Counter(), 'request_bytes':0, 'response_bytes':0,
+               'windows':[], 'events':[],
                'sql_scope':'instrumented_repository_connections',
                'sqlite_lock_wait_ms':None, 'sql_cumulative_ms':None,
                'external_http_ms':None, 'file_read_ms':None, 'external_process_ms':None}
@@ -219,6 +286,11 @@ class PerformanceDiagnosticsMiddleware:
                     trace['client_operation_id_sha256']=hashlib.sha256(candidate.encode('ascii')).hexdigest()
                 break
         token=_current.set(trace);began=perf_counter()
+        async def observed_receive():
+            message=await receive()
+            if message['type']=='http.request':
+                trace['request_bytes']+=len(message.get('body') or b'')
+            return message
         async def observed_send(message):
             if message['type']=='http.response.start':
                 trace['status_code']=message['status']
@@ -237,7 +309,7 @@ class PerformanceDiagnosticsMiddleware:
                 trace['response_bytes']+=len(message.get('body') or b'')
             await send(message)
         try:
-            await self.app(scope,receive,observed_send)
+            await self.app(scope,observed_receive,observed_send)
         finally:
             trace['total_ms']=round((perf_counter()-began)*1000,3)
             trace['cache_hits']={name:max(0,trace['counts'][name+'_requests']-trace['counts'][name+'_build.calls'])

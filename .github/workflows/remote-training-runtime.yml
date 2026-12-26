@@ -41,6 +41,7 @@ on:
       - 'node_agent.py'
       - 'platform_core/remote_training_tasks.py'
       - 'platform_core/training_selection_reference.py'
+      - 'platform_core/training_material_picker_api.py'
       - 'tests/unit/test_training_selection_reference.py'
       - 'platform_core/remote_training_inputs.py'
       - 'platform_core/training_tasks.py'
@@ -79,6 +80,8 @@ on:
       - 'tests/unit/test_local_auto_resource_admission.py'
       - 'tests/unit/test_gpu_node_scoped_reservations.py'
       - 'tests/unit/test_training_metrics_fd.py'
+      - 'tests/unit/test_training_metrics_phase_contract.py'
+      - 'tests/unit/test_training_checkpoint_provenance.py'
       - 'tests/unit/test_training_realtime_progress.py'
       - 'tests/unit/test_training_precision_contract.py'
       - 'tests/unit/test_training_completion_metadata.py'
@@ -89,8 +92,10 @@ on:
       - 'tests/integration/test_remote_training_prepare_task.py'
       - 'tests/integration/test_training_task_worker.py'
       - 'tests/integration/test_ultralytics_loader_resource_contract.py'
+      - 'tests/integration/test_training_metrics_best_epoch_contract.py'
       - 'tests/integration/test_uat_local_mother_model.py'
       - 'tests/api/test_training_request.py'
+      - 'tests/api/test_w10_negative_closed_loop.py'
       - 'tests/api/test_legacy_archive_cas.py'
       - 'tests/api/test_evaluation_diagnostic_image.py'
       - 'tests/api/test_mother_model_preinstall.py'
@@ -136,6 +141,7 @@ on:
       - 'node_agent.py'
       - 'platform_core/remote_training_tasks.py'
       - 'platform_core/training_selection_reference.py'
+      - 'platform_core/training_material_picker_api.py'
       - 'tests/unit/test_training_selection_reference.py'
       - 'platform_core/remote_training_inputs.py'
       - 'platform_core/training_tasks.py'
@@ -174,6 +180,8 @@ on:
       - 'tests/unit/test_local_auto_resource_admission.py'
       - 'tests/unit/test_gpu_node_scoped_reservations.py'
       - 'tests/unit/test_training_metrics_fd.py'
+      - 'tests/unit/test_training_metrics_phase_contract.py'
+      - 'tests/unit/test_training_checkpoint_provenance.py'
       - 'tests/unit/test_training_realtime_progress.py'
       - 'tests/unit/test_training_precision_contract.py'
       - 'tests/unit/test_training_completion_metadata.py'
@@ -184,8 +192,10 @@ on:
       - 'tests/integration/test_remote_training_prepare_task.py'
       - 'tests/integration/test_training_task_worker.py'
       - 'tests/integration/test_ultralytics_loader_resource_contract.py'
+      - 'tests/integration/test_training_metrics_best_epoch_contract.py'
       - 'tests/integration/test_uat_local_mother_model.py'
       - 'tests/api/test_training_request.py'
+      - 'tests/api/test_w10_negative_closed_loop.py'
       - 'tests/api/test_legacy_archive_cas.py'
       - 'tests/api/test_evaluation_diagnostic_image.py'
       - 'tests/api/test_mother_model_preinstall.py'
@@ -274,6 +284,8 @@ jobs:
           tests/unit/test_local_auto_resource_admission.py
           tests/unit/test_gpu_node_scoped_reservations.py
           tests/unit/test_training_metrics_fd.py
+          tests/unit/test_training_metrics_phase_contract.py
+          tests/unit/test_training_checkpoint_provenance.py
           tests/unit/test_training_realtime_progress.py
           tests/unit/test_training_precision_contract.py
           tests/unit/test_training_completion_metadata.py
@@ -294,6 +306,8 @@ jobs:
           tests/unit/test_local_auto_resource_admission.py
           tests/unit/test_gpu_node_scoped_reservations.py
           tests/unit/test_training_metrics_fd.py
+          tests/unit/test_training_metrics_phase_contract.py
+          tests/unit/test_training_checkpoint_provenance.py
           tests/unit/test_training_realtime_progress.py
           tests/unit/test_training_precision_contract.py
           tests/unit/test_training_completion_metadata.py
@@ -360,6 +374,10 @@ jobs:
         run: >-
           python -m pytest -q --confcutdir=tests/integration
           tests/integration/test_ultralytics_loader_resource_contract.py
+      - name: Verify the real EarlyStopping best epoch reaches the formal report
+        run: >-
+          python -m pytest -q --confcutdir=tests/integration
+          tests/integration/test_training_metrics_best_epoch_contract.py
       - name: Verify algorithm negative pool against actual YOLO dataset loader
         run: >-
           python -m pytest -q tests/api/test_training_negative_review.py
@@ -367,6 +385,11 @@ jobs:
       - name: Verify local mother model admission with the CPU runtime
         run: >-
           python -m pytest -q tests/integration/test_uat_local_mother_model.py
+      - name: Pure negative first-training rejection at API and preparation
+        run: >-
+          python -m pytest -q
+          tests/api/test_w10_negative_closed_loop.py::test_real_synchronous_create_first_training_pure_negative_returns_typed_code
+          tests/api/test_w10_negative_closed_loop.py::test_real_prepare_first_training_pure_negative_returns_typed_code
 
   api:
     runs-on: ubuntu-24.04
@@ -407,6 +430,10 @@ jobs:
           tests/unit/test_training_scheduler_target.py
           tests/api/test_training_ground_truth_gate.py::test_legacy_include_empty_cannot_reenable_unannotated_training_source
           tests/api/test_training_ground_truth_gate.py::test_remaining_model_inference_effective_http_contract
+          tests/api/test_w10_negative_closed_loop.py::test_negative_evidence_consumes_a_frozen_train_selection_without_member_ids
+          tests/api/test_w10_negative_closed_loop.py::test_negative_evidence_refuses_an_unknown_stale_or_wrong_role_reference
+          tests/api/test_w10_negative_closed_loop.py::test_negative_proof_binds_the_independent_test_reference
+          tests/api/test_w10_negative_closed_loop.py::test_negative_proof_validates_the_frozen_test_cohort_server_side
       - name: Permanent remote training preparation guards
         shell: bash
         run: |

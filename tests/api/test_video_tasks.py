@@ -244,7 +244,8 @@ def test_preview_video_http_pages_and_downloads_real_staged_frames(client, seede
     assert batch.status_code == 200 and batch.json()['total'] == 4
 
 
-def test_video_preview_negative_pool_requires_affirmative_purpose(client, seeded_project, tmp_path):
+@pytest.mark.parametrize('purpose', ['negative', 'positive'])
+def test_video_preview_labeled_purpose_keeps_original_receipt_and_does_not_create_gt(client, seeded_project, tmp_path, purpose):
     from platform_core.annotation_repository import AnnotationRepository
     from platform_core.negative_pool import open_negative_pool
     from platform_core.task_runtime import Scheduler
@@ -263,16 +264,34 @@ def test_video_preview_negative_pool_requires_affirmative_purpose(client, seeded
     endpoint = f'{base}/{task}/staged-frames'
     data = client.get(endpoint).json()
     frame = data['items'][0]['frame_index']
-    payload = {'manifest_revision':data['revision'], 'purpose':'negative', 'category_ids':[category],
+    payload = {'manifest_revision':data['revision'], 'purpose':purpose,
                'selection':{'mode':'explicit','frame_indices':[frame]}}
+    if purpose == 'negative':
+        payload['category_ids'] = [category]
     assert client.post(endpoint + '/confirm', json=payload).status_code == 422
-    receipt = client.post(endpoint + '/confirm', json={**payload, 'affirmative_negative':True})
+    if purpose == 'negative':
+        payload['affirmative_negative'] = True
+    else:
+        payload['label_codes'] = ['fire']
+    receipt = client.post(endpoint + '/confirm', json=payload)
     assert receipt.status_code == 202, receipt.text
+    original_id = receipt.json()['task_id']
+    assert client.post(endpoint + '/confirm', json=payload).json()['task_id'] == original_id
+    changed = {key: value for key, value in payload.items() if key not in ('label_codes', 'category_ids', 'affirmative_negative')}
+    assert client.post(endpoint + '/confirm', json={**changed, 'purpose':'unclassified'}).status_code == 409
     assert scheduler.run_once()
-    imported = client.get(endpoint).json()['items'][0]
+    result = client.get(endpoint).json()
+    assert result['ingestion']['task_id'] == original_id
+    imported = result['items'][0]
     assert imported['state'] == 'IMPORTED'
+    assert result['items'][1]['state'] == 'EXCLUDED'
     repository = app_module.material_store(project)
-    assert open_negative_pool(repository).query(category_ids=[category], ids_only=True)['items'] == [imported['material_id']]
+    pool_members = open_negative_pool(repository).query(category_ids=[category], ids_only=True)['items']
+    if purpose == 'negative':
+        assert pool_members == [imported['material_id']]
+    else:
+        assert not pool_members
+        assert repository.get_many([imported['material_id']])[0]['upload_intended_label_codes'] == ['fire']
     annotations = AnnotationRepository(app_module.DATA_DIR / 'projects' / project)
     assert annotations.get(imported['material_id'])['annotation_state'] == 'unannotated'
 

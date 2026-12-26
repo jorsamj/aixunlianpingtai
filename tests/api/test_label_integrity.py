@@ -2,7 +2,7 @@ import io
 import json
 import sqlite3
 import threading
-from contextlib import closing
+from contextlib import closing, contextmanager
 
 import app as app_module
 from PIL import Image
@@ -29,18 +29,57 @@ def _isolated_runtime(tmp_path, monkeypatch):
     return repository, artifacts, scheduler
 
 
+@contextmanager
+def _historical_labels(project_id, *extra):
+    """Temporarily expose historical label codes for a guarded fixture write.
+
+    Production GT writes intentionally reject inactive/missing labels. Audits
+    still have to prove their behavior for orphan labels left by old data, so
+    these fixtures write through the real guarded owner while the historical
+    catalogue is active, then restore the current project catalogue before the
+    audit runs.
+    """
+    project = app_module.get_project(project_id)
+    labels = list(project.get("labels") or [])
+    metadata = [dict(row) for row in (project.get("label_meta") or [])]
+    while len(metadata) < len(labels):
+        metadata.append({})
+    while len(labels) < len(metadata):
+        labels.append("")
+    catalog = {**project, "labels": labels, "label_meta": metadata}
+    for code, class_id in extra:
+        if code in labels:
+            index = labels.index(code)
+            row = dict(metadata[index]) if index < len(metadata) else {}
+            row.update(code=code, class_id=class_id, status="active")
+            row.pop("active", None)
+            if index < len(metadata):
+                metadata[index] = row
+            else:
+                metadata.append(row)
+            continue
+        labels.append(code)
+        metadata.append({"code": code, "class_id": class_id, "status": "active"})
+    app_module.save_project(catalog)
+    try:
+        yield
+    finally:
+        app_module.save_project(project)
+
+
 def test_full_audit_uses_annotation_truth_without_fake_material_selection(
     client, seeded_project, tmp_path, monkeypatch
 ):
     project_id, image = seeded_project
     annotations = AnnotationRepository(app_module.project_dir(project_id))
-    annotations.upsert(
-        image["id"],
-        [{"label": "head", "class_id": 12}],
-        annotation_state="annotated",
-        annotation_scope=["head"],
-        project_material=False,
-    )
+    with _historical_labels(project_id, ("head", 12)):
+        annotations.upsert(
+            image["id"],
+            [{"label": "head", "class_id": 12}],
+            annotation_state="annotated",
+            annotation_scope=["head"],
+            project_material=False,
+        )
     repository, artifacts, scheduler = _isolated_runtime(tmp_path, monkeypatch)
 
     created = client.post(
@@ -147,61 +186,63 @@ def test_audit_samples_use_current_annotation_truth_and_only_source_boxes(
         }
     )
     annotations = AnnotationRepository(app_module.project_dir(project_id))
-    for image_id in (first["id"], second["id"]):
-        annotations.upsert(
-            image_id,
-            [
-                {
-                    "label": "head",
-                    "class_id": 1,
-                    "x1": 10,
-                    "y1": 11,
-                    "x2": 60,
-                    "y2": 70,
-                },
-                {
-                    "label": "fire",
-                    "class_id": 0,
-                    "x1": 70,
-                    "y1": 71,
-                    "x2": 110,
-                    "y2": 120,
-                },
-            ],
-            annotation_state="annotated",
-            annotation_scope=["head", "fire"],
-            project_material=False,
-        )
+    with _historical_labels(project_id, ("head", 1)):
+        for image_id in (first["id"], second["id"]):
+            annotations.upsert(
+                image_id,
+                [
+                    {
+                        "label": "head",
+                        "class_id": 1,
+                        "x1": 10,
+                        "y1": 11,
+                        "x2": 60,
+                        "y2": 70,
+                    },
+                    {
+                        "label": "fire",
+                        "class_id": 0,
+                        "x1": 70,
+                        "y1": 71,
+                        "x2": 110,
+                        "y2": 120,
+                    },
+                ],
+                annotation_state="annotated",
+                annotation_scope=["head", "fire"],
+                project_material=False,
+            )
     repository, _artifacts, scheduler = _isolated_runtime(tmp_path, monkeypatch)
     audit = client.post(
         f"/api/v54/projects/{project_id}/labels/integrity/audits"
     ).json()
     assert scheduler.run_once() is True
-    for image_id in (first["id"], second["id"]):
-        annotations.upsert(
-            image_id,
-            [
-                {
-                    "label": "head",
-                    "class_id": 1,
-                    "x1": 20,
-                    "y1": 21,
-                    "x2": 61,
-                    "y2": 71,
-                },
-                {
-                    "label": "fire",
-                    "class_id": 0,
-                    "x1": 70,
-                    "y1": 71,
-                    "x2": 110,
-                    "y2": 120,
-                },
-            ],
-            annotation_state="annotated",
-            annotation_scope=["head", "fire"],
-            project_material=False,
-        )
+    with _historical_labels(project_id, ("head", 1)):
+        for image_id in (first["id"], second["id"]):
+            annotations.upsert(
+                image_id,
+                [
+                    {
+                        "label": "head",
+                        "class_id": 1,
+                        "x1": 20,
+                        "y1": 21,
+                        "x2": 61,
+                        "y2": 71,
+                    },
+                    {
+                        "label": "fire",
+                        "class_id": 0,
+                        "x1": 70,
+                        "y1": 71,
+                        "x2": 110,
+                        "y2": 120,
+                    },
+                ],
+                annotation_state="annotated",
+                annotation_scope=["head", "fire"],
+                project_material=False,
+            )
     annotation_revision = annotations.current_revision()
     material_revision = materials.current_revision()
 
@@ -268,14 +309,15 @@ def test_orphan_repair_revalidates_current_gt_and_freezes_only_still_affected(
         }
     )
     annotations = AnnotationRepository(app_module.project_dir(project_id))
-    for image_id in (first["id"], second_id):
-        annotations.upsert(
-            image_id,
-            [{"label": "head", "class_id": 12}],
-            annotation_state="annotated",
-            annotation_scope=["head"],
-            project_material=False,
-        )
+    with _historical_labels(project_id, ("head", 12)):
+        for image_id in (first["id"], second_id):
+            annotations.upsert(
+                image_id,
+                [{"label": "head", "class_id": 12}],
+                annotation_state="annotated",
+                annotation_scope=["head"],
+                project_material=False,
+            )
     repository, artifacts, scheduler = _isolated_runtime(tmp_path, monkeypatch)
     audit = client.post(
         f"/api/v54/projects/{project_id}/labels/integrity/audits"
@@ -342,20 +384,21 @@ def test_full_audit_includes_legacy_fallback_and_annotated_scope_only(
     project_id, image = seeded_project
     project_path = app_module.project_dir(project_id)
     annotations = AnnotationRepository(project_path)
-    annotations.upsert(
-        image["id"],
-        [
-            {
-                "label": "fire",
-                "class_id": 0,
-                "canonical_label_id": "fire",
-                "canonical_project_class_id": 0,
-            }
-        ],
-        annotation_state="annotated",
-        annotation_scope=["fire", "scope_orphan"],
-        project_material=False,
-    )
+    with _historical_labels(project_id, ("scope_orphan", 13)):
+        annotations.upsert(
+            image["id"],
+            [
+                {
+                    "label": "fire",
+                    "class_id": 0,
+                    "canonical_label_id": "fire",
+                    "canonical_project_class_id": 0,
+                }
+            ],
+            annotation_state="annotated",
+            annotation_scope=["fire", "scope_orphan"],
+            project_material=False,
+        )
     legacy_dir = project_path / "annotations"
     legacy_dir.mkdir(exist_ok=True)
     (legacy_dir / "legacy-orphan.json").write_text(
@@ -393,12 +436,13 @@ def test_orphan_repair_rejects_target_that_is_no_longer_active(
     client, seeded_project, tmp_path, monkeypatch
 ):
     project_id, image = seeded_project
-    AnnotationRepository(app_module.project_dir(project_id)).upsert(
-        image["id"],
-        [{"label": "head", "class_id": 12}],
-        annotation_state="annotated",
-        project_material=False,
-    )
+    with _historical_labels(project_id, ("head", 12)):
+        AnnotationRepository(app_module.project_dir(project_id)).upsert(
+            image["id"],
+            [{"label": "head", "class_id": 12}],
+            annotation_state="annotated",
+            project_material=False,
+        )
     _repository, _artifacts, scheduler = _isolated_runtime(tmp_path, monkeypatch)
     audit = client.post(
         f"/api/v54/projects/{project_id}/labels/integrity/audits"
@@ -433,23 +477,36 @@ def test_batch_repair_aggregates_mappings_per_image_and_writes_once(
         }
     )
     annotations = AnnotationRepository(app_module.project_dir(project_id))
-    annotations.upsert(
-        first["id"],
-        [
-            {"label": "head", "code": "head", "class_id": 12},
-            {"label": "Helmet", "code": "Helmet", "class_id": 13},
-        ],
-        annotation_state="annotated",
-        annotation_scope=["head", "Helmet", "No_Helmet"],
-        project_material=False,
-    )
-    annotations.upsert(
-        second_id,
-        [],
-        annotation_state="confirmed_empty",
-        annotation_scope=["Persona", "No_Helmet"],
-        project_material=False,
-    )
+    # Restore a historical catalogue only while writing its original GT.
+    # The audit starts after those obsolete labels leave the active catalogue.
+    meta_path = app_module.project_dir(project_id) / "meta.json"
+    current = app_module.get_project(project_id)
+    legacy = [{"code": code, "class_id": identity} for identity, code in
+              enumerate(("head", "Helmet", "No_Helmet", "Persona"), start=12)]
+    app_module.write_json(meta_path, {
+        **current, "labels": [*(current.get("labels") or []), *(row["code"] for row in legacy)],
+        "label_meta": [*(current.get("label_meta") or []), *legacy],
+    })
+    try:
+        annotations.upsert(
+            first["id"],
+            [
+                {"label": "head", "code": "head", "class_id": 12},
+                {"label": "Helmet", "code": "Helmet", "class_id": 13},
+            ],
+            annotation_state="annotated",
+            annotation_scope=["head", "Helmet", "No_Helmet"],
+            project_material=False,
+        )
+        annotations.upsert(
+            second_id,
+            [],
+            annotation_state="confirmed_empty",
+            annotation_scope=["Persona", "No_Helmet"],
+            project_material=False,
+        )
+    finally:
+        app_module.write_json(meta_path, current)
     first_version = annotations.get(first["id"])["version"]
     repository, artifacts, scheduler = _isolated_runtime(tmp_path, monkeypatch)
     audit = client.post(
@@ -524,24 +581,28 @@ def test_audit_exposes_final_active_merge_target_but_never_defaults_orphan(
 ):
     project_id, image = seeded_project
     project = app_module.get_project(project_id)
-    project["labels"].extend(["Helmet", "helmet_alias"])
-    project["label_meta"].extend(
-        [
-            {"status": "merged", "merged_into": "helmet_alias"},
-            {"status": "merged", "merged_into": "smoke"},
-        ]
-    )
+    legacy_class_id = len(project["labels"])
+    project["labels"].extend(["Helmet", "helmet_alias", "head"])
+    project["label_meta"].extend([{"status": "active"} for _ in range(3)])
     app_module.save_project(project)
     AnnotationRepository(app_module.project_dir(project_id)).upsert(
         image["id"],
         [
-            {"label": "Helmet", "class_id": 2},
-            {"label": "head", "class_id": 12},
+            {"label": "Helmet", "class_id": legacy_class_id},
+            {"label": "head", "class_id": legacy_class_id + 2},
         ],
         annotation_state="annotated",
         annotation_scope=["Helmet", "head"],
         project_material=False,
     )
+    # Model old GT surviving a catalog migration. The current writer correctly
+    # rejects using merged or missing labels for a new annotation.
+    project["labels"].pop()
+    project["label_meta"][legacy_class_id:] = [
+        {"status": "merged", "merged_into": "helmet_alias"},
+        {"status": "merged", "merged_into": "smoke"},
+    ]
+    app_module.save_project(project)
     _repository, _artifacts, scheduler = _isolated_runtime(tmp_path, monkeypatch)
     audit = client.post(
         f"/api/v54/projects/{project_id}/labels/integrity/audits"
@@ -565,6 +626,13 @@ def test_batch_repair_submits_only_configured_sources_and_keeps_external_cas(
 ):
     project_id, image = seeded_project
     annotations = AnnotationRepository(app_module.project_dir(project_id))
+    project = app_module.get_project(project_id)
+    historical_catalog = {
+        **project,
+        "labels": [*project["labels"], "head", "unconfigured"],
+        "label_meta": [*project.get("label_meta", []), {"class_id": 12}, {"class_id": 13}],
+    }
+    app_module.save_project(historical_catalog)
     annotations.upsert(
         image["id"],
         [
@@ -575,6 +643,7 @@ def test_batch_repair_submits_only_configured_sources_and_keeps_external_cas(
         annotation_scope=["head", "unconfigured"],
         project_material=False,
     )
+    app_module.save_project(project)
     _repository, artifacts, scheduler = _isolated_runtime(tmp_path, monkeypatch)
     audit = client.post(
         f"/api/v54/projects/{project_id}/labels/integrity/audits"
@@ -595,6 +664,7 @@ def test_batch_repair_submits_only_configured_sources_and_keeps_external_cas(
             ).fetchone()[0]
         )
     assert [item["source_label"] for item in frozen["mappings"]] == ["head"]
+    app_module.save_project(historical_catalog)
     annotations.upsert(
         image["id"],
         [
@@ -605,6 +675,7 @@ def test_batch_repair_submits_only_configured_sources_and_keeps_external_cas(
         annotation_scope=["head", "unconfigured"],
         project_material=False,
     )
+    app_module.save_project(project)
 
     assert scheduler.run_once() is True
     final = client.get(
@@ -628,13 +699,14 @@ def test_repair_admission_holds_one_project_lock_through_freeze_and_create(
 ):
     project_id, image = seeded_project
     annotations = AnnotationRepository(app_module.project_dir(project_id))
-    annotations.upsert(
-        image["id"],
-        [{"label": "head", "class_id": 12}],
-        annotation_state="annotated",
-        annotation_scope=["head"],
-        project_material=False,
-    )
+    with _historical_labels(project_id, ("head", 12)):
+        annotations.upsert(
+            image["id"],
+            [{"label": "head", "class_id": 12}],
+            annotation_state="annotated",
+            annotation_scope=["head"],
+            project_material=False,
+        )
     _repository, _artifacts, scheduler = _isolated_runtime(tmp_path, monkeypatch)
     audit = client.post(
         f"/api/v54/projects/{project_id}/labels/integrity/audits"
@@ -692,13 +764,14 @@ def test_repair_worker_treats_externally_resolved_stale_record_as_noop(
 ):
     project_id, image = seeded_project
     annotations = AnnotationRepository(app_module.project_dir(project_id))
-    annotations.upsert(
-        image["id"],
-        [{"label": "head", "class_id": 12}],
-        annotation_state="annotated",
-        annotation_scope=["head"],
-        project_material=False,
-    )
+    with _historical_labels(project_id, ("head", 12)):
+        annotations.upsert(
+            image["id"],
+            [{"label": "head", "class_id": 12}],
+            annotation_state="annotated",
+            annotation_scope=["head"],
+            project_material=False,
+        )
     _repository, _artifacts, scheduler = _isolated_runtime(tmp_path, monkeypatch)
     audit = client.post(
         f"/api/v54/projects/{project_id}/labels/integrity/audits"
@@ -773,16 +846,14 @@ def test_merged_scope_fixture_repairs_once_and_stays_clean_across_full_audits(
         annotation_scope=active_scope,
         project_material=True,
     )
-    empty_payload = annotations._content_payload([], "confirmed_empty", [])
-    with closing(annotations._connect()) as database, database:
-        database.execute(
-            "UPDATE annotations SET scope_json='[]',content_digest=? WHERE image_id=?",
-            (empty_payload["content_digest"], "empty-scope-history"),
-        )
     merged_sources = [
         "Helmet", "No_Helmet", "No_helmet_detected", "Persona",
         "Safety_helmet_detected", "helmet", "safetyhelmet2",
     ]
+    app_module.save_project({
+        **project,
+        "label_meta": [{**row, "status": "active"} for row in project["label_meta"]],
+    })
     annotations.upsert(
         "persisted-merged-scope",
         [],
@@ -790,7 +861,16 @@ def test_merged_scope_fixture_repairs_once_and_stays_clean_across_full_audits(
         annotation_scope=merged_sources,
         project_material=True,
     )
+    app_module.save_project(project)
     assert annotations.get("empty-scope-history")["annotation_scope"] == sorted(active_scope)
+    import pytest
+    from platform_core.annotation_repository import AnnotationLabelStateError
+
+    with pytest.raises(AnnotationLabelStateError):
+        annotations.upsert(
+            "persisted-merged-scope", [], annotation_state="confirmed_empty",
+            annotation_scope=merged_sources, project_material=True,
+        )
 
     _repository, _artifacts, scheduler = _isolated_runtime(tmp_path, monkeypatch)
 
@@ -1030,16 +1110,19 @@ def test_full_audit_reports_the_same_duplicate_gt_blocker_as_training(
     materials.upsert(second)
 
     annotation_repository = AnnotationRepository(app_module.project_dir(project_id))
-    annotation_repository.upsert(
-        original["id"],
-        [{"label": "target", "class_id": 0, "x1": 1, "y1": 1, "x2": 12, "y2": 12}],
-        annotation_state="annotated",
-    )
-    annotation_repository.upsert(
-        second["id"],
-        [{"label": "target", "class_id": 0, "x1": 4, "y1": 4, "x2": 20, "y2": 20}],
-        annotation_state="annotated",
-    )
+    with _historical_labels(project_id, ("target", 0)):
+        annotation_repository.upsert(
+            original["id"],
+            [{"label": "target", "class_id": 0, "x1": 1, "y1": 1, "x2": 12, "y2": 12}],
+            annotation_state="annotated",
+            project_material=False,
+        )
+        annotation_repository.upsert(
+            second["id"],
+            [{"label": "target", "class_id": 0, "x1": 4, "y1": 4, "x2": 20, "y2": 20}],
+            annotation_state="annotated",
+            project_material=False,
+        )
     _repository, artifacts, scheduler = _isolated_runtime(tmp_path, monkeypatch)
     response = client.post(f"/api/v54/projects/{project_id}/labels/integrity/audits")
     assert response.status_code == 202, response.text

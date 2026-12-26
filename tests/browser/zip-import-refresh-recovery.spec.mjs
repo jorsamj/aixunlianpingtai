@@ -229,6 +229,10 @@ test('single-step original label mapping creates formal labels only at final imp
   const startResponse = page.waitForResponse(res =>
     res.request().method() === 'POST' && new URL(res.url()).pathname === `/api/v19/projects/${project.id}/import/jobs/${job.id}/start`
   );
+  page.once('dialog', async dialog => {
+    expect(dialog.message()).toContain('helmet');
+    await dialog.accept();
+  });
   await importDialog.getByRole('button',{name:'创建标签并导入'}).click();
   expect((await createResponse).ok()).toBeTruthy();
   const requestStart = await startRequest;

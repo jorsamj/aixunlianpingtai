@@ -43,6 +43,7 @@ on:
       - 'tests/unit/test_audit_v19_partial_import.py'
       - 'tests/api/test_v19_import_bounded_admission.py'
       - 'tests/api/test_v19_multipart_controls.py'
+      - 'tests/api/test_v19_multipart_background_finalize.py'
       - 'tests/api/test_zip_class_samples_v19.py'
       - 'platform_core/zip_label_samples.py'
       - 'tests/frontend/zip-label-evidence-and-simple-training-ui.test.mjs'
@@ -56,6 +57,13 @@ on:
       - 'tests/browser/zip-import-refresh-recovery.spec.mjs'
       - 'tests/browser/zip-label-presentation.spec.mjs'
       - 'tests/browser/material-upload-chunking.spec.mjs'
+      - 'tests/browser/training-ingestion-read-baseline.spec.mjs'
+      - 'tools/seed_server_zip_baseline_fixture.py'
+      - 'platform_core/performance_diagnostics.py'
+      - 'platform_core/training_devices.py'
+      - 'platform_core/runtime_catalog_service.py'
+      - 'platform_core/task_runtime/scheduler.py'
+      - 'task_worker.py'
       - 'tests/api/test_v19_job_atomic_persistence.py'
       - 'tests/api/test_v19_import_scalability.py'
       - 'tests/api/test_v19_import_report_externalization.py'
@@ -213,7 +221,7 @@ jobs:
           tests/unit/test_audit_v19_partial_import.py
       - name: Durable v19 persistence and bounded 10k hot-state tests
         run: >-
-          python -m pytest -q
+          python -m pytest -q -rP
           tests/api/test_v19_job_atomic_persistence.py
           tests/api/test_v19_import_scalability.py
           tests/api/test_v19_import_report_externalization.py
@@ -233,14 +241,48 @@ jobs:
         run: |
           python -m py_compile app.py platform_core/secrets.py platform_core/zip_multipart.py platform_core/storage/import_tasks.py tools/audit_v19_partial_import.py
           grep -Fq 'class V19MultipartUploadReq' platform_core/material_ingestion_contracts.py
-          grep -Fq 'ZipMultipartRepository' app.py
-          grep -Fq '正在合并 ZIP 分片' app.py
+          grep -Fq 'ZipMultipartRepository' platform_core/v19_import_runtime.py
+          grep -Fq '正在合并 ZIP 分片' platform_core/v19_import_runtime.py
           grep -Fq 'cleanup_expired_if_due(interval_seconds=60)' platform_core/material_ingestion_service.py
           grep -Fq 'mapping_labels' platform_core/storage/import_tasks.py
           grep -Fq 'writing_annotations' platform_core/storage/import_tasks.py
           grep -Fq 'SECRET_STORE_UNAVAILABLE' platform_core/secrets.py
           grep -Fq 'encrypted_file' platform_core/secrets.py
           grep -Fq 'expires_at' platform_core/zip_multipart.py
+
+  zip-stage-profile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install focused ZIP profile dependencies
+        run: >-
+          python -m pip install --disable-pip-version-check
+          pytest fastapi uvicorn httpx python-multipart pillow pyyaml requests
+          opencv-python-headless onnx onnxruntime onnxslim psutil keyring
+          cryptography filelock boto3 oss2
+      - name: Install frontend test dependencies
+        run: npm ci
+      - name: ZIP multipart late-stage throughput profile (hosted-only)
+        env:
+          MC_ZIP_PROFILE_IMAGES: '1600'
+        run: >-
+          npx playwright test tests/browser/training-ingestion-read-baseline.spec.mjs
+          --grep "ZIP multipart late-stage throughput profile" --reporter=line
+      - name: Preserve ZIP stage profile raw evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: zip-stage-profile-${{ github.sha }}
+          path: test-results/**/zip-stage-profile.json
+          if-no-files-found: error
+          retention-days: 14
 
   real-chrome-refresh:
     runs-on: ubuntu-24.04
@@ -262,3 +304,39 @@ jobs:
         run: npm ci
       - name: Real Chrome refresh recovery
         run: npx playwright test tests/browser/zip-import-material-flow.spec.mjs tests/browser/zip-import-refresh-recovery.spec.mjs tests/browser/zip-label-presentation.spec.mjs tests/browser/uppy-zip-poc.spec.mjs tests/browser/material-upload-chunking.spec.mjs
+      - name: Install frontend SPA build dependencies
+        run: npm ci --prefix frontend
+      - name: Build the real Vue SPA and verify its local entry
+        run: |
+          npm run build --prefix frontend
+          test -s static/vue-app/index.html
+          entry="$(grep -oE 'src="/app/assets/[^"]+\.js"' static/vue-app/index.html | head -n1 | cut -d'"' -f2)"
+          test -n "$entry"
+          test -s "static/vue-app/${entry#/app/}"
+          echo "SPA entry verified: $entry"
+      - name: Install fixed CPU training probe dependencies
+        run: |
+          python -m pip install --disable-pip-version-check "torch==2.5.0+cpu" "torchvision==0.20.0+cpu" --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install --disable-pip-version-check "ultralytics==8.4.127"
+      - name: Verify fixed CPU training probe Python with isolated Ultralytics config
+        env:
+          OMP_NUM_THREADS: '2'
+          MKL_NUM_THREADS: '2'
+          YOLO_CONFIG_DIR: ${{ runner.temp }}/r22-ultralytics
+        run: python -c "import torch; import torchvision; import ultralytics; print(torch.__version__, ultralytics.__version__)"
+      - name: Training page reads during real image ingestion and ZIP Worker execution
+        env:
+          OMP_NUM_THREADS: '2'
+          MKL_NUM_THREADS: '2'
+        run: npx playwright test tests/browser/training-ingestion-read-baseline.spec.mjs --reporter=line
+      - name: Preserve training ingestion baseline raw evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: training-ingestion-read-baseline-${{ github.event.pull_request.head.sha || github.sha }}
+          path: |
+            test-results/training-ingestion-read-*/training-ingestion-baseline.json
+            test-results/training-ingestion-read-*/test-failed-*.png
+            test-results/training-ingestion-read-*/trace.zip
+          if-no-files-found: ignore
+          retention-days: 14

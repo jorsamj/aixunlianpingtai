@@ -342,6 +342,7 @@ jobs:
                   'zip-import-runtime.js?v=',
               ),
           }
+          v19_runtime = Path('platform_core/v19_import_runtime.py').read_text(encoding='utf-8')
           bodies = {
               'platform_core/storage_ingestion_service.py': Path('platform_core/storage_ingestion_service.py').read_text(encoding='utf-8'),
               'platform_core/material_ingestion_contracts.py': Path('platform_core/material_ingestion_contracts.py').read_text(encoding='utf-8'),
@@ -350,7 +351,7 @@ jobs:
               'platform_core/annotation_governance_service.py': governance,
               'platform_core/labels.py': labels,
               'platform_core/storage/import_confirmation.py': import_confirmation,
-              'app.py': app,
+              'app.py': app + '\n' + v19_runtime,
               'platform_core/auto_label.py': auto_label,
               'platform_core/annotation_candidates.py': candidates,
               'platform_core/annotation_repository.py': annotation_repository,

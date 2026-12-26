@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import {computed, onMounted, onUnmounted, reactive, ref} from 'vue';
+import {computed, onMounted, onUnmounted, reactive, ref, watch} from 'vue';
+import {Refresh} from '@element-plus/icons-vue';
 import {isActiveVideoTask, videoTaskFormValues} from '../../../static/modules/video-tasks.js';
-import {videoCreationRequestId, videoFileFingerprint, videoTasks, type VideoRecovery, type VideoTask} from '../api/video-tasks';
+import {videoCreationRequestId, videoFileFingerprint, videoTasks, type VideoResultMaterial, type VideoRecovery, type VideoTask} from '../api/video-tasks';
 import {readWorkspaceSession,useWorkspace,workspaceActorKey} from './main';
 import VideoStage from './VideoStage.vue';
+import VideoFrameGallery from './VideoFrameGallery.vue';
 
 const {projectId} = defineProps<{projectId: string}>();
 const api = videoTasks(projectId);
@@ -42,6 +44,21 @@ const next = ref('');
 const loading = ref(false);
 const error = ref('');
 const detail = ref<VideoTask>();
+const historicalFrames=computed<VideoResultMaterial[]|null>(()=>{
+  const current=detail.value;
+  if(!current||current.operation==='ingest_staged_frames'||current.result?.ingestion_mode==='preview'||current.status!=='SUCCEEDED')return null;
+  return Array.isArray(current.result?.materials)?current.result.materials:[];
+});
+const detailWide=computed(()=>detail.value?.result?.ingestion_mode==='preview'||historicalFrames.value!==null);
+const extractedSummary=computed(()=>{
+  if(!rows.value.length)return '';
+  const known=rows.value.filter(row=>row.extractedFramesKnown);
+  const total=known.reduce((sum,row)=>sum+row.extractedFrames,0);
+  return known.length===rows.value.length
+    ?`已生成 ${total} 帧`
+    :known.length?`已生成至少 ${total} 帧 · 部分帧数未提供`:'已生成帧数未提供';
+});
+const stagedFooter = ref<HTMLElement>();
 const showDetail = ref(false);
 const showCreate = ref(false);
 const busy = ref(false);
@@ -95,6 +112,7 @@ const initialForm = () => ({mode: 'interval_seconds', split: 'unassigned', inter
 const form = reactive(initialForm());
 let timer: number | undefined;
 let pendingRefresh: Promise<void> | undefined;
+let detailEpoch=0;
 
 function splitLabel(key: string) {
   return splits[key as keyof typeof splits] || key;
@@ -296,15 +314,17 @@ async function checkReceipt(){
   }finally{checking.value=false}
 }
 async function openDetail(task: VideoTask) {
+  const epoch=++detailEpoch;
   detail.value = task;
   showDetail.value = true;
   try {
     const current = await api.detail(task.id, scope.signal);
-    if (detail.value?.id === task.id) detail.value = current;
+    if (epoch===detailEpoch&&showDetail.value&&detail.value?.id === task.id) detail.value = current;
   } catch (cause) {
-    if (!scope.signal.aborted) error.value = (cause as Error).message;
+    if (!scope.signal.aborted&&epoch===detailEpoch&&showDetail.value&&detail.value?.id===task.id) error.value = (cause as Error).message;
   }
 }
+watch(showDetail,open=>{if(!open)detailEpoch++});
 async function stop(task: VideoTask) {
   if (stopping.value) return;
   stopping.value = task.id;
@@ -324,18 +344,21 @@ async function stop(task: VideoTask) {
 
 <template>
   <section aria-label="切帧任务记录" class="video-workspace">
+    <header class="video-tasks-heading">
+      <div><h1>视频切帧</h1></div>
+      <el-button type="primary" :disabled="uncertain" @click="openCreate">创建切帧任务</el-button>
+    </header>
     <div class="page-toolbar">
-      <div><el-button @click="refresh()">刷新任务</el-button>
+      <div><el-button class="workspace-action-ghost" :icon="Refresh" :loading="loading" @click="refresh()">刷新任务</el-button>
         <router-link :to="{name:'materials', params:{projectId}}">查看素材库</router-link>
       </div>
-      <el-button type="primary" :disabled="uncertain" @click="openCreate">＋ 创建切帧任务</el-button>
     </div>
     <el-alert v-if="error" :title="error" type="error" :closable="false"/>
     <el-alert v-if="receiptMessage" :title="receiptMessage" type="info" :closable="false"/>
     <p v-if="rows.length" class="video-summary" aria-label="切帧任务概览">
       <span>本页 {{ rows.length }} 项</span>
       <span v-for="item in taskBreakdown" :key="item.label">{{ item.label }} {{ item.count }}</span>
-      <span>已生成 {{ rows.reduce((sum,row)=>sum+(row.extractedFrames||0),0) }} 帧</span>
+      <span>{{ extractedSummary }}</span>
     </p>
     <el-alert v-if="uncertain" title="上次切帧创建结果待核验。" type="warning" :closable="false">
       <p v-if="receiptError">{{receiptError}}</p>
@@ -353,7 +376,7 @@ async function stop(task: VideoTask) {
       <el-table-column label="切帧方式" min-width="130"><template #default="{row}">{{ row.samplingText }}<small>最多 {{ row.max_frames || '不限' }} 张</small></template></el-table-column>
       <el-table-column label="素材归属" min-width="92"><template #default="{row}">{{ splitLabel(row.split) }}</template></el-table-column>
       <el-table-column label="状态" min-width="143"><template #default="{row}"><el-tag :type="statusTone(row.status)" effect="plain" size="small">{{ statusLabel(row) }}</el-tag><small>{{ row.runtimeText }}</small></template></el-table-column>
-      <el-table-column label="进度" min-width="135"><template #default="{row}"><el-progress :percentage="row.progress"/><small>{{ row.extractedFrames }} 张</small></template></el-table-column>
+      <el-table-column label="进度" min-width="135"><template #default="{row}"><el-progress :percentage="row.progress"/><small>{{ row.extractedFramesKnown ? `${row.extractedFrames} 张` : '帧数未提供' }}</small></template></el-table-column>
       <el-table-column label="当前帧" min-width="85"><template #default="{row}">{{ row.current_item || '—' }}</template></el-table-column>
       <el-table-column label="创建/完成" min-width="164"><template #default="{row}">{{ formatDate(row.created_at) }}<small>{{ formatDate(row.finished_at) }}</small></template></el-table-column>
       <el-table-column label="操作" min-width="133"><template #default="{row}">
@@ -389,25 +412,31 @@ async function stop(task: VideoTask) {
       </form>
       <template #footer><el-button :disabled="busy" @click="showCreate = false">取消</el-button><el-button v-if="uncertain&&pendingId" :loading="checking" :disabled="busy" @click="checkReceipt">核对原请求</el-button><el-button type="primary" native-type="submit" form="video-task-form" :disabled="uncertain" :loading="busy">创建任务</el-button></template>
     </el-dialog>
-    <el-dialog v-model="showDetail" title="切帧任务详情" :width="detail?.result?.ingestion_mode==='preview'?'min(1000px, 94vw)':'min(620px, 94vw)'" destroy-on-close>
-      <dl v-if="detail" class="readonly-facts video-facts">
+    <el-dialog v-model="showDetail" title="切帧任务详情" :width="detailWide?'min(1000px, 94vw)':'min(620px, 94vw)'" destroy-on-close>
+      <dl v-if="detail" class="readonly-facts video-facts" :class="{'video-staged-facts':detail.result?.ingestion_mode==='preview'}">
         <dt>视频</dt><dd>{{ detail.video_name }}</dd>
         <dt>状态</dt><dd>{{ detail.statusText }}</dd>
         <dt>素材归属</dt><dd>{{ splitLabel(detail.split) }}</dd>
-        <dt>已生成</dt><dd>{{ detail.extractedFrames }} 张</dd>
+        <dt>已生成</dt><dd>{{ detail.extractedFramesKnown ? `${detail.extractedFrames} 张` : '未提供' }}</dd>
         <dt>进度</dt><dd>{{ detail.progress }}%</dd>
         <template v-if="detail.result?.expected_frames"><dt>预计帧数</dt><dd>{{ detail.result.expected_frames }} 张</dd></template>
         <template v-if="detail.result?.output_ref"><dt>输出目录</dt><dd>{{ detail.result.output_ref }}</dd></template>
       </dl>
       <el-alert v-if="detail?.error" :title="detail.error" type="error" :closable="false"/>
-      <VideoStage v-if="showDetail&&detail?.result?.ingestion_mode==='preview'" :key="detail.id" :project-id="projectId" :task-id="detail.id" :split="detail.split" />
-      <template #footer><el-button v-if="detail?.result?.ingestion_mode!=='preview'" tag="a" :href="$router.resolve({name:'materials', params:{projectId}, query:detail?.source_video_task_id?{source_batch_id:detail.source_video_task_id}:{}}).href">查看素材库</el-button></template>
+      <VideoStage v-if="showDetail&&detail?.result?.ingestion_mode==='preview'" :key="detail.id" :project-id="projectId" :task-id="detail.id" :split="detail.split" :footer-target="stagedFooter" />
+      <VideoFrameGallery v-else-if="showDetail&&detail&&historicalFrames!==null" :key="detail.id" :project-id="projectId" :task-id="detail.id" :video-name="detail.video_name" :task-status="detail.statusText" :reported-frames="detail.extractedFramesKnown ? detail.extractedFrames : null" :frames="historicalFrames||[]" />
+      <template #footer>
+        <div v-if="detail?.result?.ingestion_mode==='preview'" ref="stagedFooter" class="video-staged-footer"></div>
+        <el-button v-else tag="a" :href="$router.resolve({name:'materials', params:{projectId}, query:detail?.source_video_task_id?{source_batch_id:detail.source_video_task_id}:{}}).href">查看素材库</el-button>
+      </template>
     </el-dialog>
   </section>
 </template>
 
 <style scoped>
 .page-toolbar a {margin-inline: 12px; font-size: 14px;}
+.video-tasks-heading{display:flex;align-items:center;justify-content:space-between;gap:var(--ui-space-4);margin-block-end:var(--ui-space-4);flex-wrap:wrap}
+.video-tasks-heading h1{margin:0;font-size:var(--ui-font-heading);line-height:1.3;font-weight:var(--ui-weight-heading)}
 .video-workspace :deep(.el-table) {border:1px solid var(--ui-border);border-radius:8px;}
 .el-table small {display: block; color: var(--workspace-subtle, #686872); overflow-wrap: anywhere;}
 .el-table .task-error {color: var(--el-color-danger);}
@@ -436,4 +465,8 @@ async function stop(task: VideoTask) {
 .video-form input:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: 2px; }
 .video-facts dd { min-width: 0; overflow-wrap: anywhere; }
 .video-note { line-height: 1.6; }
+.video-staged-footer { flex: 1; width: 100%; text-align: start; }
+@media (min-width:800px) and (max-width:1050px) {
+  .video-staged-facts { grid-template-columns:repeat(3,max-content minmax(0,1fr)); padding:6px 8px; gap:4px 8px; }
+}
 </style>

@@ -1,20 +1,22 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import { ElMessageBox } from 'element-plus';
+import { Refresh } from '@element-plus/icons-vue';
 import { useRoute } from 'vue-router';
 import AiModelDiagnostics from './AiModelDiagnostics.vue';
 import AiPromptSettings from './AiPromptSettings.vue';
-import { legacyUrl } from './navigation';
 import { deleteModel, readModels, readPrompts, saveModel, setModelAvailability, type ModelConfig, type ModelSettings, type PromptConfig } from '../api/ai-configuration';
 
 const route = useRoute();
-const legacy = computed(() => legacyUrl(String(route.params.projectId || ''), '模型配置'));
+const pageRoot = ref<HTMLElement|null>(null);
 const models = ref<ModelConfig[]>([]);
 const prompts = ref<PromptConfig[]>([]);
 const loadingModels = ref(true);
 const loadingPrompts = ref(true);
 const modelLoadError = ref('');
+const modelsUpdated = ref('');
 const promptLoadError = ref('');
+const promptsUpdated = ref('');
 const modelError = ref('');
 const modelNotice = ref('');
 const modelWriteUnconfirmed = ref(false);
@@ -141,6 +143,7 @@ async function reloadModels() {
   modelLoadError.value = '';
   try {
     models.value = (await readModels(controller.signal)).items;
+    modelsUpdated.value = new Date().toLocaleTimeString('zh-CN', {hour12:false});
     modelWriteUnconfirmed.value = false;
   } catch {
     if (!controller.signal.aborted) modelLoadError.value = '模型配置读取失败，请重试。';
@@ -150,9 +153,10 @@ async function reloadModels() {
 }
 async function reloadPrompts() {
   loadingPrompts.value = true;
-  promptLoadError.value = '';
   try {
     prompts.value = (await readPrompts(controller.signal)).items;
+    promptsUpdated.value = new Date().toLocaleTimeString('zh-CN', {hour12:false});
+    promptLoadError.value = '';
   } catch {
     if (!controller.signal.aborted) promptLoadError.value = '提示词模板读取失败，请重试。';
   } finally {
@@ -249,37 +253,45 @@ async function removeModel(item: ModelConfig) {
     saving.value = false;
   }
 }
-onMounted(() => { void reloadModels(); void reloadPrompts(); });
+function prepareTableScrollers() {
+  for (const table of pageRoot.value?.querySelectorAll<HTMLElement>('.el-table') || []) {
+    const label = table.getAttribute('aria-label') || '配置列表';
+    for (const scroller of table.querySelectorAll<HTMLElement>('.el-table__body-wrapper .el-scrollbar__wrap')) {
+      scroller.tabIndex = 0;
+      scroller.setAttribute('aria-label', `${label}（可横向滚动）`);
+    }
+  }
+}
+onMounted(() => { void reloadModels(); void reloadPrompts(); void nextTick(prepareTableScrollers); });
 onBeforeUnmount(() => controller.abort());
 </script>
 
 <template>
-  <div class="ai-configuration">
-    <section class="panel settings-panel">
+  <div ref="pageRoot" class="ai-configuration">
+    <section class="panel settings-panel" :aria-busy="loadingModels">
       <header class="section-head">
         <h2>视觉模型管理</h2>
         <div class="actions">
-          <el-button tag="a" :href="legacy">打开原模型配置</el-button>
-          <el-button :disabled="loadingModels" @click="reloadModels">刷新</el-button>
-          <el-button type="primary" :disabled="loadingModels || saving || modelWriteUnconfirmed || !!modelLoadError" @click="editModel()">新增视觉模型</el-button>
+        <el-button type="primary" :disabled="loadingModels || saving || modelWriteUnconfirmed || !!modelLoadError" @click="editModel()">新增视觉模型</el-button>
+        <el-button class="workspace-action-ghost" :icon="Refresh" :loading="loadingModels" @click="reloadModels">刷新视觉模型</el-button>
         </div>
       </header>
-      <p class="reference-note">通用模型的参考素材 ID 仅随任务保存。当前推理接口只接收待标注的单张图片。</p>
       <p v-if="modelLoadError" role="alert">{{ modelLoadError }}</p>
+      <p v-if="modelLoadError&&models.length" class="model-load-stale" role="status">当前显示上次成功读取的视觉模型配置（{{modelsUpdated||'读取时间未提供'}}）；本次刷新失败，列表可能不是最新。</p>
       <p v-if="!editOpen && modelError" role="alert">{{ modelError }}</p>
       <p v-if="modelNotice" role="status">{{ modelNotice }}</p>
-      <dl v-if="models.length" class="model-summary" aria-label="视觉模型概览">
+      <dl v-if="models.length" class="model-summary workspace-inline-facts" aria-label="视觉模型概览">
         <div><dt>模型配置</dt><dd>{{ modelSummary.total }}</dd></div>
         <div><dt>已启用</dt><dd>{{ modelSummary.enabled }}</dd></div>
         <div><dt>默认标注</dt><dd>{{ modelSummary.defaults }}</dd></div>
         <div><dt>上次协议通过</dt><dd>{{ modelSummary.verified }}</dd></div>
         <div><dt>尚未测试</dt><dd :class="{warn:modelSummary.untested>0}">{{ modelSummary.untested }}</dd></div>
       </dl>
-      <el-table v-loading="loadingModels" :data="models" empty-text="暂无视觉模型">
+      <el-table v-loading="loadingModels" :data="models" empty-text="暂无视觉模型" aria-label="视觉模型配置列表">
         <el-table-column label="模型配置" min-width="172">
           <template #default="{ row }">
-            <strong>{{ row.name }}</strong>
-            <small>{{ row.model_name || '未填写模型 ID' }}</small>
+            <strong class="workspace-ellipsis" :title="row.name">{{ row.name }}</strong>
+            <small class="workspace-ellipsis" :title="row.model_name">{{ row.model_name || '未填写模型 ID' }}</small>
             <small v-if="row.default_for_annotation">默认标注</small>
           </template>
         </el-table-column>
@@ -287,7 +299,7 @@ onBeforeUnmount(() => controller.abort());
           <template #default="{ row }">
             {{ providerLabel(row) }}
             <small v-if="providerOf(row) === 'wevisone_vl'">检测 · 分割 · 抠图</small>
-            <small v-else-if="row.resolved_api_protocol">{{ row.resolved_api_protocol }}</small>
+            <small v-else-if="row.resolved_api_protocol">{{ row.resolved_api_protocol === 'responses' ? 'Responses API' : row.resolved_api_protocol === 'chat_completions' ? 'Chat Completions API' : '查看协议详情' }}</small>
           </template>
         </el-table-column>
         <el-table-column label="验证状态" min-width="145">
@@ -298,11 +310,11 @@ onBeforeUnmount(() => controller.abort());
         </el-table-column>
         <el-table-column label="服务地址 / 最近测试" min-width="184">
           <template #default="{ row }">
-            <span class="service-url">{{ row.base_url || row.detect_url || '—' }}</span>
+            <span class="service-url workspace-ellipsis" :title="row.base_url || row.detect_url">{{ row.base_url || row.detect_url || '—' }}</span>
             <small>{{ row.last_test?.checked_at?.slice(0, 19).replace('T', ' ') || '尚无测试记录' }}</small>
           </template>
         </el-table-column>
-        <el-table-column label="操作" min-width="224">
+        <el-table-column label="操作" min-width="224" class-name="model-action-column">
           <template #default="{ row }">
             <div class="actions">
               <el-button size="small" :disabled="saving || loadingModels" @click="showDiagnostics(row)">测试与诊断</el-button>
@@ -313,9 +325,8 @@ onBeforeUnmount(() => controller.abort());
           </template>
         </el-table-column>
       </el-table>
-      <p v-if="models.length">删除使用原模型配置删除合同；凭据和引用保护由服务端执行。</p>
     </section>
-    <AiPromptSettings :models="models" :prompts="prompts" :loading="loadingPrompts" :load-error="promptLoadError" @refresh="reloadPrompts" @retry="reloadPrompts" />
+    <AiPromptSettings :models="models" :prompts="prompts" :loading="loadingPrompts" :load-error="promptLoadError" :updated="promptsUpdated" @refresh="reloadPrompts" @retry="reloadPrompts" />
 
     <el-dialog v-model="editOpen" :title="editId ? '编辑视觉模型配置' : '新增视觉模型配置'" width="min(800px, 95vw)" :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving" destroy-on-close @closed="keyInput = ''">
       <el-form label-position="top" class="settings-form" :disabled="saving" @submit.prevent="save">
@@ -326,7 +337,6 @@ onBeforeUnmount(() => controller.abort());
             <el-option v-for="item in providers" :key="item.value" :label="item.label" :value="item.value" />
           </el-select>
         </el-form-item>
-        <p v-if="provider" class="full provider-help">{{ provider.help }}</p>
         <el-form-item :label="dedicated ? '模型 ID' : '模型名称 / Endpoint ID'" required><el-input v-model="draft.model_name" /></el-form-item>
         <el-form-item :label="dedicated ? '服务地址' : 'Base URL'" required><el-input v-model="draft.base_url" /></el-form-item>
         <el-form-item v-if="adapter !== 'ollama'" label="API Key" class="full">
@@ -336,18 +346,14 @@ onBeforeUnmount(() => controller.abort());
             <el-radio v-if="hasKey" value="clear" disabled>清除</el-radio>
           </el-radio-group>
           <el-input v-if="credential === 'update'" v-model="keyInput" type="password" autocomplete="new-password" aria-label="新 API Key" />
-          <small v-else-if="hasKey">原凭据保留给已冻结任务。更换凭据可停用原配置并新增配置。</small>
+           <small v-else-if="hasKey">原凭据保留给已冻结任务。更换凭据可停用原配置并新增配置。</small>
+           <small>凭据由服务端托管、不回显；已冻结任务继续使用原凭据，删除引用保护由服务端执行。</small>
         </el-form-item>
         <el-form-item class="full">
           <el-checkbox v-model="draft.enabled">启用此模型配置</el-checkbox>
           <el-checkbox v-model="draft.default_for_annotation">设为默认自动标注模型</el-checkbox>
         </el-form-item>
-        <el-form-item v-if="!dedicated" label="自动标注提示词" class="full">
-          <el-input v-model="draft.annotation_prompt_template" type="textarea" :rows="5" />
-          <el-button @click="draft.annotation_prompt_template = personExample">填入人员识别示例</el-button>
-          <small>允许变量 labels_json、image_width、image_height、business_instruction、output_schema</small>
-        </el-form-item>
-        <section v-else class="full query-section" aria-label="WeVisOne 标签定位描述">
+          <section v-if="dedicated" class="full query-section" aria-label="WeVisOne 标签定位描述">
           <header class="section-head"><h3>标签定位描述</h3><el-button :disabled="saving" @click="useDormitoryExample">填入宿舍示例</el-button></header>
           <div v-for="(row, index) in queryRows" :key="row.key" class="query-row">
             <el-input v-model="row.code" aria-label="正式标签编码" placeholder="例如 person" maxlength="80" />
@@ -360,6 +366,13 @@ onBeforeUnmount(() => controller.abort());
         <details class="full advanced">
           <summary>高级设置</summary>
           <div class="settings-form">
+            <p v-if="provider" class="full provider-help">{{ provider.help }}</p>
+            <el-form-item v-if="!dedicated" label="自动标注提示词" class="full">
+              <el-input v-model="draft.annotation_prompt_template" type="textarea" :rows="5" />
+              <el-button @click="draft.annotation_prompt_template = personExample">填入人员识别示例</el-button>
+              <small>允许变量 labels_json、image_width、image_height、business_instruction、output_schema</small>
+              <small>参考素材 ID 仅随任务保存；当前推理使用待标注的单张图片。</small>
+            </el-form-item>
             <el-form-item label="输出协议"><span>JSON boxes / x1 y1 x2 y2</span></el-form-item>
             <el-form-item label="坐标范围">
               <el-select v-model="draft.coordinate_space">
@@ -421,19 +434,20 @@ onBeforeUnmount(() => controller.abort());
 </template>
 
 <style scoped>
-.ai-configuration { display: grid; gap: 18px; }
+.ai-configuration { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; min-width: 0; }
 .settings-panel { padding: 18px; min-width: 0; }
+.ai-configuration :deep(.el-table .el-scrollbar__wrap:focus-visible) { outline: 2px solid var(--ui-focus, var(--el-color-primary)); outline-offset: -2px; }
 .section-head, .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .section-head { justify-content: space-between; margin-bottom: 12px; }
 .section-head h2, .section-head h3 { margin: 0; font-size: 18px; }
 .actions :deep(.el-button + .el-button) { margin-left: 0; }
 .settings-panel small { display: block; color: #666; }
-.reference-note { color: #555; margin: 0 0 12px; }
 .model-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; margin: 0 0 12px; }
 .model-summary > div { padding: 10px 12px; background: var(--workspace-surface, #fff); border: 1px solid var(--workspace-line, #e4e4e7); border-radius: 8px; }
 .model-summary dt { font-size: 12px; color: var(--workspace-subtle, #686872); }
 .model-summary dd { margin: 4px 0 0; font-size: 20px; font-weight: 650; font-variant-numeric: tabular-nums; }
 .model-summary dd.warn { color: var(--el-color-warning); }
+.model-load-stale { color: var(--ui-danger); font-size: 12px; line-height: 1.6; margin: 0 0 10px; }
 .service-url { overflow-wrap: anywhere; }
 .settings-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr)); gap: 0 16px; }
 .full { grid-column: 1 / -1; }
@@ -442,10 +456,18 @@ onBeforeUnmount(() => controller.abort());
 .query-section small { display: block; margin-top: 7px; }
 .query-row { display: grid; grid-template-columns: minmax(100px, 1fr) minmax(140px, 3fr) auto; gap: 8px; margin-bottom: 8px; }
 .advanced summary { cursor: pointer; margin-bottom: 12px; }
+@media(min-width:1000px){
+ .model-summary.workspace-inline-facts{display:flex;flex-wrap:wrap;gap:8px 20px}
+ .model-summary.workspace-inline-facts>div{display:flex;align-items:baseline;gap:6px;padding:0;border:0}
+ .model-summary.workspace-inline-facts dd{margin:0;font-size:14px}
+ .model-action-column .actions{flex-wrap:nowrap;gap:6px}
+ .settings-panel :deep(.model-action-column .cell){padding-inline:8px}
+ .model-action-column .actions :deep(.el-button){padding-inline:7px}
+}
 @media (max-width: 540px) { .query-row { grid-template-columns: 1fr; } }
 </style>
 
 <style scoped>
-.settings-panel small,.reference-note,.provider-help{color:var(--workspace-muted,var(--el-text-color-secondary));line-height:1.6}.settings-panel :deep(.el-table th.el-table__cell){background:var(--el-fill-color-light)}.settings-panel :deep(.el-table .cell){line-height:1.55;overflow-wrap:anywhere}.settings-form :deep(.el-form-item__label){line-height:1.4}.query-section{padding:12px;border:1px solid var(--el-border-color-light);border-radius:8px;background:var(--el-fill-color-lighter)}.advanced{padding:12px;border:1px solid var(--el-border-color-light);border-radius:8px}.advanced summary:focus-visible{outline:2px solid var(--el-color-primary);outline-offset:3px}
+.settings-panel small,.provider-help{color:var(--workspace-muted,var(--el-text-color-secondary));line-height:1.6}.settings-panel :deep(.el-table th.el-table__cell){background:var(--el-fill-color-light)}.settings-panel :deep(.el-table .cell){line-height:1.55;overflow-wrap:anywhere}.settings-form :deep(.el-form-item__label){line-height:1.4}.query-section{padding:12px;border:1px solid var(--el-border-color-light);border-radius:8px;background:var(--el-fill-color-lighter)}.advanced{padding:12px;border:1px solid var(--el-border-color-light);border-radius:8px}.advanced summary:focus-visible{outline:2px solid var(--el-color-primary);outline-offset:3px}
 @media(max-width:540px){.settings-panel{padding:12px}}
 </style>

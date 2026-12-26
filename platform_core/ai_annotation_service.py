@@ -24,12 +24,15 @@ from platform_core.annotation_task_service import sync_annotation_statistics
 from platform_core.annotation_runtime import prepare_request as prepare_annotation_request
 from platform_core.errors import PlatformError
 from platform_core.labels import active_label_options, label_governance_fence, normalize_label_aliases
-from platform_core.material_repository import material_annotation_lifecycle_fence
+from platform_core.material_repository import MaterialTaskInputConflictError, material_annotation_lifecycle_fence
 from platform_core.task_runtime import TaskKind, TaskRecord, TaskStatus, WorkerInstanceService, task_to_public
 
 
 class PermanentTransferConflict(ValueError):
     """This frozen transfer cannot apply to the changed source or GT identity."""
+
+
+V61_AI_SELECTION_REQUEST = "ai_annotation_material_selection_v61"
 
 
 @dataclass(frozen=True)
@@ -58,30 +61,153 @@ class AiAnnotationDependencies:
     shared_task_repository: Callable[..., Any]
     v19_read_import_report: Callable[..., Any]
     v19_read_job: Callable[..., Any]
+    material_filters_v61: Callable[..., Any] | None = None
 
 
 class AiAnnotationService:
     def __init__(self, dependencies: AiAnnotationDependencies):
         self.dependencies = dependencies
 
+    def _v61_task_reference(self, project_id: str, payload: AnnotationTaskCreateReq,
+                            request: Request | None, *, require_current_revision: bool,
+                            enforce_exact: bool):
+        """Resolve a v61 task reference under its frozen owner contract.
+
+        A non-v61 (legacy v60) reference returns None so its existing dynamic
+        image_ids/excluded_image_ids semantics remain exactly as before.
+        """
+        if not payload.selection_ref:
+            return None
+        from platform_core.training_selection_reference import read_selection, selection_request_scope
+        try:
+            frozen_ids = read_selection(self.dependencies.DATA_DIR(), payload.selection_ref,
+                                        {"project_id": project_id, "purpose": "ai_annotation"})
+            scope = selection_request_scope(self.dependencies.DATA_DIR(), payload.selection_ref)
+        except ValueError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        if not isinstance(scope, dict) or not scope:
+            return None
+        if scope.get("request_type") != V61_AI_SELECTION_REQUEST:
+            if any(key in scope for key in (
+                    "version", "mode", "members_sha256", "request_identity", "previous_ref",
+                    "repository_revision")):
+                raise HTTPException(status_code=409, detail="v61 素材选择回执缺失或类型无效，请重新核对")
+            return None
+        if request is None:
+            raise HTTPException(status_code=409, detail="无法验证 v61 素材选择的账号归属，请重新核对")
+        actor_id = self._v61_actor(request, project_id)
+        if (scope.get("version") != 1 or scope.get("project_id") != project_id
+                or scope.get("actor") != actor_id
+                or scope.get("mode") not in ("filtered", "edited")):
+            raise HTTPException(status_code=409, detail="v61 素材选择引用的项目、账号、版本或模式不匹配")
+        digest = self._v61_ids_sha256(frozen_ids)
+        if scope.get("count") != len(frozen_ids) or scope.get("members_sha256") != digest:
+            raise HTTPException(status_code=409, detail="v61 冻结选择的实际成员、计数或摘要不一致，请重新核对")
+        if scope.get("mode") == "filtered" and scope.get("excluded_count", 0):
+            raise HTTPException(status_code=409, detail="该基线仍包含明确排除，请先发布最终 edited 选择引用")
+        if require_current_revision and scope.get("repository_revision") != self.dependencies.material_store(project_id).current_revision():
+            raise HTTPException(status_code=409, detail="素材库修订已变化，请返回核对并重新发布最终选择")
+        if enforce_exact and (payload.image_ids or payload.excluded_image_ids):
+            raise HTTPException(status_code=409, detail="v61 最终选择引用已包含完整成员，不能附加 image_ids 或 excluded_image_ids")
+        return frozen_ids, scope, actor_id
+
+    _V61_TASK_EVIDENCE_FIELDS = (
+        "selection_ref", "selection_actor", "selection_project_id", "selection_mode",
+        "selection_request_id", "selection_repository_revision", "selection_members_sha256",
+    )
+    _V61_TASK_EVIDENCE_MARKERS = _V61_TASK_EVIDENCE_FIELDS[1:]
+
+    def _v61_task_evidence_valid(self, project_id: str, payload: AnnotationTaskCreateReq,
+                                 frozen: dict, actor_id: str) -> bool:
+        if not isinstance(actor_id, str) or not actor_id:
+            return False
+        if "selection_ref" in frozen:
+            reference = frozen.get("selection_ref")
+            if (not isinstance(reference, str) or reference != payload.selection_ref
+                    or re.fullmatch(r"trainselection_[0-9a-f]{32}", reference) is None):
+                return False
+        if "selection_actor" in frozen and frozen.get("selection_actor") != actor_id:
+            return False
+        if "selection_project_id" in frozen and frozen.get("selection_project_id") != project_id:
+            return False
+        if "selection_mode" in frozen and frozen.get("selection_mode") not in ("filtered", "edited"):
+            return False
+        if "selection_request_id" in frozen:
+            request_identity = frozen.get("selection_request_id")
+            if not isinstance(request_identity, str):
+                return False
+            try:
+                request_uuid = uuid.UUID(request_identity)
+            except (ValueError, AttributeError, TypeError):
+                return False
+            if request_uuid.version != 4 or str(request_uuid) != request_identity:
+                return False
+        if "selection_repository_revision" in frozen:
+            saved_revision = frozen.get("selection_repository_revision")
+            if isinstance(saved_revision, bool) or not isinstance(saved_revision, int) or saved_revision < 0:
+                return False
+        if "selection_members_sha256" in frozen:
+            digest = frozen.get("selection_members_sha256")
+            if not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None:
+                return False
+        return True
+
+    def _v61_task_receipt_owner(self, project_id: str, payload: AnnotationTaskCreateReq,
+                               frozen: dict, request: Request | None):
+        evidence_present = any(key in frozen for key in self._V61_TASK_EVIDENCE_MARKERS)
+        if evidence_present:
+            if request is None:
+                raise HTTPException(status_code=409, detail="无法验证 v61 素材选择的账号归属，请重新核对")
+            actor_id = self._v61_actor(request, project_id)
+            if not self._v61_task_evidence_valid(project_id, payload, frozen, actor_id):
+                raise HTTPException(status_code=409, detail="已创建任务的 v61 素材选择归属不一致")
+            if all(key in frozen for key in self._V61_TASK_EVIDENCE_FIELDS):
+                # The accepted durable task already stores complete v61 owner
+                # evidence. Receipt replay must not reopen the draft clock or
+                # rebuild its immutable task request.
+                return
+
+        resolved = self._v61_task_reference(project_id, payload, request,
+                                            require_current_revision=False, enforce_exact=False)
+        if resolved is None:
+            if evidence_present:
+                raise HTTPException(status_code=409, detail="已创建任务的 v61 素材选择归属不一致")
+            return
+        _, scope, actor_id = resolved
+        if (frozen.get("selection_ref") != payload.selection_ref
+                or (frozen.get("selection_actor") and frozen.get("selection_actor") != actor_id)
+                or (frozen.get("selection_project_id") and frozen.get("selection_project_id") != project_id)):
+            raise HTTPException(status_code=409, detail="已创建任务的 v61 素材选择归属不一致")
+        expected_scope = {
+            "selection_actor": actor_id,
+            "selection_project_id": scope.get("project_id"),
+            "selection_mode": scope.get("mode"),
+            "selection_request_id": scope.get("request_id"),
+            "selection_repository_revision": scope.get("repository_revision"),
+            "selection_members_sha256": scope.get("members_sha256"),
+        }
+        if any(key in frozen and frozen.get(key) != expected for key, expected in expected_scope.items()):
+            raise HTTPException(status_code=409, detail="已创建任务的 v61 素材选择归属不一致")
+
     def _persist_annotation_task_create(self,
         project_id: str, payload: AnnotationTaskCreateReq, task_id: str, *, identity: str = "",
+        request: Request | None = None,
     ):
-        request, provider_key = self._annotation_create_payload(project_id, payload)
+        task_request, provider_key = self._annotation_create_payload(project_id, payload, request=request)
         if identity:
-            request["create_request_identity"] = identity
+            task_request["create_request_identity"] = identity
         with self.dependencies._storage_source_fence():
-            self.dependencies.shared_task_artifacts().atomic_write_json(task_id, "request.json", request)
+            self.dependencies.shared_task_artifacts().atomic_write_json(task_id, "request.json", task_request)
             return self.dependencies.shared_task_repository().create(TaskRecord.new(
                 task_id, project_id, TaskKind.AI_ANNOTATION, "request.json",
                 f"vision:{provider_key}", priority=50,
                 required_capabilities=("vision_provider",),
             ))
 
-    def create_annotation_task(self, project_id: str, payload: AnnotationTaskCreateReq):
+    def create_annotation_task(self, project_id: str, payload: AnnotationTaskCreateReq, request: Request | None = None):
         request_id = str(payload.request_id or "").strip()
         if not request_id:
-            record = self._persist_annotation_task_create(project_id, payload, uuid.uuid4().hex[:12])
+            record = self._persist_annotation_task_create(project_id, payload, uuid.uuid4().hex[:12], request=request)
             return JSONResponse(status_code=202, content=self.public_annotation_task(record))
 
         task_id = self._annotation_create_id(project_id, request_id)
@@ -99,13 +225,14 @@ class AiAnnotationService:
                     frozen = self.dependencies.shared_task_artifacts().read_json(task_id, "request.json", default={})
                     if frozen.get("create_request_identity") != identity:
                         raise HTTPException(status_code=409, detail="创建请求 ID 已绑定不同配置，请重新确认配置")
+                    self._v61_task_receipt_owner(project_id, payload, frozen, request)
                     return JSONResponse(status_code=202, content={**self.public_annotation_task(existing), "idempotent": True})
 
                 # A stranded artifact is not proof that the durable queue accepted
                 # the task. Do not silently overwrite it on a retry.
                 if self.dependencies.shared_task_artifacts().artifact_path(task_id, "request.json").exists():
                     raise HTTPException(status_code=409, detail="创建请求存在未完成的准备记录，请核查原任务")
-                record = self._persist_annotation_task_create(project_id, payload, task_id, identity=identity)
+                record = self._persist_annotation_task_create(project_id, payload, task_id, identity=identity, request=request)
                 return JSONResponse(status_code=202, content=self.public_annotation_task(record))
         except Timeout as error:
             raise HTTPException(status_code=409, detail="同一 AI 标注请求仍在创建，请按原请求 ID 查询结果") from error
@@ -130,12 +257,27 @@ class AiAnnotationService:
             body.pop("source_batch_id", None)
         return hashlib.sha256(json.dumps(body, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
 
-    def get_annotation_task_by_create_request(self, project_id: str, request_id: str):
+    def get_annotation_task_by_create_request(self, project_id: str, request_id: str, request: Request | None = None):
         self.dependencies.get_project(project_id)
         task_id = self._annotation_create_id(project_id, request_id)
         task = self.dependencies.shared_task_repository().get(task_id)
         if task is None or task.project_id != project_id or task.kind is not TaskKind.AI_ANNOTATION:
             raise HTTPException(status_code=404, detail="尚未找到该 AI 标注创建请求的任务回执")
+        if request is not None:
+            frozen = self.dependencies.shared_task_artifacts().read_json(task_id, task.payload_ref, default={})
+            stored_actor = frozen.get("selection_actor")
+            if stored_actor:
+                if self._v61_actor(request, project_id) != stored_actor:
+                    raise HTTPException(status_code=404, detail="尚未找到该 AI 标注创建请求的任务回执")
+            elif frozen.get("selection_ref"):
+                from platform_core.training_selection_reference import selection_request_scope
+                try:
+                    scope = selection_request_scope(self.dependencies.DATA_DIR(), frozen["selection_ref"])
+                except ValueError:
+                    scope = {}
+                if isinstance(scope, dict) and scope.get("request_type") == V61_AI_SELECTION_REQUEST:
+                    if self._v61_actor(request, project_id) != scope.get("actor"):
+                        raise HTTPException(status_code=404, detail="尚未找到该 AI 标注创建请求的任务回执")
         return self.public_annotation_task(task)
 
     def freeze_annotation_selection(self, project_id: str, payload: BaseModel):
@@ -191,6 +333,323 @@ class AiAnnotationService:
             return {"items": selection_membership(self.dependencies.DATA_DIR(), payload.selection_ref, {"project_id":project_id,"purpose":"ai_annotation"}, payload.image_ids)}
         except ValueError as error:
             raise HTTPException(status_code=409, detail=str(error)) from error
+
+    @staticmethod
+    def _v61_filter_public(material_filters) -> dict:
+        return {
+            "query": material_filters.query,
+            "labels": sorted(material_filters.labels),
+            "annotation_state": material_filters.annotation_state,
+            "sample_kind": material_filters.sample_kind,
+            "storage_source_id": sorted(material_filters.storage_source_ids),
+            "processing_status": material_filters.processing_status,
+            "annotated": material_filters.annotated,
+            "source_batch_id": material_filters.source_batch_id,
+            "quality_status": material_filters.quality_status,
+            "created_from": material_filters.created_from,
+            "created_to": material_filters.created_to,
+            "dataset_id": material_filters.dataset_id,
+        }
+
+    @staticmethod
+    def _v61_request_identity(project_id: str, actor_id: str, request_id: str,
+                              expected_revision: int, mode: str, payload: dict) -> str:
+        value = {
+            "version": 1, "request_type": V61_AI_SELECTION_REQUEST,
+            "project_id": project_id, "actor": actor_id, "request_id": request_id,
+            "expected_repository_revision": expected_revision, "mode": mode, **payload,
+        }
+        return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True,
+                                         separators=(",", ":")).encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _v61_ids_sha256(ids) -> str:
+        digest = hashlib.sha256()
+        for image_id in sorted(set(ids)):
+            digest.update((image_id + "\0").encode("utf-8"))
+        return digest.hexdigest()
+
+    @staticmethod
+    def _v61_clean_ids(values: List[str], field: str) -> List[str]:
+        cleaned = []
+        for value in values:
+            if not isinstance(value, str) or not value or value != value.strip() or len(value) > 256 or "\0" in value:
+                raise HTTPException(status_code=422, detail=f"{field} 包含无效素材 ID")
+            if value not in cleaned:
+                cleaned.append(value)
+        return cleaned
+
+    def _v61_actor(self, request: Request, project_id: str) -> str:
+        actor = str((self.dependencies._material_governance_actor(request, project_id) or {}).get("actor_id") or "").strip()
+        if not actor:
+            raise HTTPException(status_code=401, detail="需要已核验的登录身份")
+        return actor
+
+    def _v61_normalize_filters(self, project_id: str, filters: dict):
+        normalizer = getattr(self.dependencies, "material_filters_v61", None)
+        if normalizer is None:
+            raise RuntimeError("v61 material filter normalizer is not configured")
+        return normalizer(
+            project_id, query=filters.get("query", ""), labels=tuple(filters.get("labels") or ()),
+            annotated=filters.get("annotated"), annotation_state=filters.get("annotation_state"),
+            sample_kind=filters.get("sample_kind"),
+            storage_source_id=tuple(filters.get("storage_source_id") or ()) or None,
+            processing_status=filters.get("processing_status"), source_batch_id=filters.get("source_batch_id"),
+            quality_status=filters.get("quality_status"), created_from=filters.get("created_from"),
+            created_to=filters.get("created_to"), dataset_id=filters.get("dataset_id"),
+        )
+
+    def _v61_scan_filtered_ids(self, repository, material_filters, expected_revision: int):
+        ids: set[str] = set()
+        cursor = None
+        first = True
+        while True:
+            page = repository.iter_filtered_ids(material_filters, cursor=cursor, limit=500, include_total=first)
+            if first and page.total > 200000:
+                raise HTTPException(status_code=409, detail="单任务最多200000张，请缩小筛选范围")
+            ids.update(str(image_id) for image_id in page.items)
+            if len(ids) > 200000:
+                raise HTTPException(status_code=409, detail="单任务最多200000张，请缩小筛选范围")
+            cursor = page.next_cursor
+            if repository.current_revision() != expected_revision:
+                raise HTTPException(status_code=409, detail="素材库在解析期间发生变化，请重新核对并冻结当前选择")
+            if not cursor:
+                break
+            first = False
+        return ids
+
+    @staticmethod
+    def _v61_receipt(scope: dict, selection_ref: str) -> dict:
+        result = {
+            "version": scope["version"],
+            "request_type": scope["request_type"],
+            "request_id": scope["request_id"],
+            "project_id": scope["project_id"],
+            "selection_ref": selection_ref,
+            "count": scope["count"],
+            "repository_revision": scope["repository_revision"],
+            "state_counts": scope["state_counts"],
+            "sha256": scope["members_sha256"],
+            "mode": scope["mode"],
+            "filters": scope["filters"],
+            "excluded_count": scope.get("excluded_count", 0),
+        }
+        if scope["mode"] == "filtered":
+            result["candidate_count"] = scope["candidate_count"]
+            result["effective_count"] = scope.get("effective_count", scope["count"])
+        if scope["mode"] == "edited":
+            result.update({key: scope[key] for key in (
+                "previous_ref", "baseline_revision", "baseline_sha256",
+                "added_count", "added_sha256", "excluded_sha256",
+            ) if key in scope})
+        return result
+
+    def _v61_replay(self, project_id: str, request_id: str, actor_id: str, identity: str):
+        from platform_core.training_selection_reference import replay_selection_request
+        try:
+            replay = replay_selection_request(self.dependencies.DATA_DIR(), request_id)
+        except ValueError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        if replay is None:
+            return None
+        scope = replay.get("request_scope")
+        if (not isinstance(scope, dict) or scope.get("version") != 1
+                or scope.get("request_type") != V61_AI_SELECTION_REQUEST
+                or scope.get("project_id") != project_id or scope.get("actor") != actor_id
+                or scope.get("request_id") != request_id or scope.get("request_identity") != identity):
+            raise HTTPException(status_code=409, detail="该请求 ID 已绑定其他 AI 素材选择请求")
+        return self._v61_receipt(scope, replay["selection_ref"])
+
+    def _v61_insert_receipt(self, scope: dict, selection_ref: str) -> dict:
+        return self._v61_receipt(scope, selection_ref)
+
+    def freeze_annotation_selection_v61(self, project_id: str, payload: BaseModel, request: Request):
+        self.dependencies.get_project(project_id)
+        actor_id = self._v61_actor(request, project_id)
+        from platform_core.training_selection_reference import (
+            freeze_selection, read_selection, replay_selection_request, selection_request_scope,
+        )
+        data_dir = self.dependencies.DATA_DIR()
+        context = {"project_id": project_id, "purpose": "ai_annotation"}
+        repository = self.dependencies.material_store(project_id)
+        request_id = str(payload.request_id)
+        expected = int(payload.expected_repository_revision)
+        mode = str(payload.mode)
+        excluded_ids = self._v61_clean_ids(payload.excluded_image_ids, "excluded_image_ids")
+        excluded_sha256 = self._v61_ids_sha256(excluded_ids)
+
+        if mode == "filtered":
+            normalized = self._v61_normalize_filters(project_id, payload.filters.model_dump(mode="json"))
+            public_filters = self._v61_filter_public(normalized)
+            identity = self._v61_request_identity(project_id, actor_id, request_id, expected, "filtered", {
+                "filters": public_filters, "excluded_sha256": excluded_sha256,
+            })
+            replay = self._v61_replay(project_id, request_id, actor_id, identity)
+            if replay is not None:
+                return replay
+            if repository.current_revision() != expected:
+                raise HTTPException(status_code=409, detail="素材库已更新，请重新读取当前筛选并冻结")
+            candidate_ids = self._v61_scan_filtered_ids(repository, normalized, expected)
+            missing_excluded = sorted(set(excluded_ids) - candidate_ids)
+            if missing_excluded:
+                raise HTTPException(status_code=409, detail="排除项必须属于当前筛选结果")
+            final_ids = sorted(candidate_ids)
+            if not final_ids:
+                raise HTTPException(status_code=409, detail="当前选择为空，不能发布最终素材范围；请继续勾选素材")
+            if len(final_ids) > 200000:
+                raise HTTPException(status_code=409, detail="单任务最多200000张，请缩小筛选范围")
+            project = self.dependencies.get_project(project_id)
+            state_counts = repository.selected_annotation_counts(final_ids, [row["code"] for row in self._annotation_label_catalog(project)])
+            members_sha256 = self._v61_ids_sha256(final_ids)
+            scope = {
+                "version": 1, "request_type": V61_AI_SELECTION_REQUEST,
+                "project_id": project_id, "mode": "filtered", "actor": actor_id, "request_id": request_id,
+                "repository_revision": expected, "request_identity": identity, "filters": public_filters,
+                "candidate_count": len(candidate_ids), "excluded_count": len(excluded_ids), "excluded_sha256": excluded_sha256,
+                "effective_count": len(candidate_ids - set(excluded_ids)),
+                "count": len(final_ids), "members_sha256": members_sha256, "state_counts": state_counts,
+            }
+
+            def before_filtered_publish():
+                existing = replay_selection_request(data_dir, request_id)
+                if existing is not None and isinstance(existing.get("request_scope"), dict) and existing["request_scope"].get("request_identity") == identity:
+                    return
+                if repository.current_revision() != expected:
+                    raise ValueError("素材库发生更新，请重新核对并冻结当前选择")
+
+            try:
+                result = freeze_selection(data_dir, context, final_ids, request_id=request_id,
+                    request_scope=json.dumps(scope, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
+                    before_publish=before_filtered_publish)
+            except ValueError as error:
+                raise HTTPException(status_code=409, detail=str(error)) from error
+            actual_ids = read_selection(data_dir, result["selection_ref"], context)
+            if len(actual_ids) != len(final_ids) or self._v61_ids_sha256(actual_ids) != members_sha256:
+                raise HTTPException(status_code=409, detail="已发布素材选择回执成员不一致，请重新核对")
+            return self._v61_receipt(scope, result["selection_ref"])
+
+        # Edited mode only carries a v61 baseline reference and a finite delta.
+        added_ids = self._v61_clean_ids(payload.added_image_ids, "added_image_ids")
+        added_sha256 = self._v61_ids_sha256(added_ids)
+        identity = self._v61_request_identity(project_id, actor_id, request_id, expected, "edited", {
+            "previous_ref": payload.previous_ref, "added_sha256": added_sha256,
+            "excluded_sha256": excluded_sha256,
+        })
+        replay = self._v61_replay(project_id, request_id, actor_id, identity)
+        if replay is not None:
+            return replay
+        if repository.current_revision() != expected:
+            raise HTTPException(status_code=409, detail="素材库已更新，请刷新并重新核对当前选择")
+        try:
+            base_ids = sorted(set(read_selection(data_dir, payload.previous_ref, context)))
+            base_scope = selection_request_scope(data_dir, payload.previous_ref)
+        except ValueError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        if (not isinstance(base_scope, dict) or base_scope.get("version") != 1
+                or base_scope.get("request_type") != V61_AI_SELECTION_REQUEST
+                or base_scope.get("project_id") != project_id or base_scope.get("actor") != actor_id
+                or base_scope.get("mode") != "filtered"):
+            raise HTTPException(status_code=409, detail="previous_ref 必须指向同一账号的原始 v61 筛选基线冻结")
+        baseline_sha256 = self._v61_ids_sha256(base_ids)
+        if (base_scope.get("count") != len(base_ids)
+                or base_scope.get("members_sha256") != baseline_sha256):
+            raise HTTPException(status_code=409, detail="原始 v61 基线的实际成员、计数或摘要已变化，请重新核对")
+        baseline_revision = base_scope.get("repository_revision")
+        if baseline_revision != expected:
+            # The repository moved. Re-read the original filter without adding
+            # any newly matching rows; only continue when every original
+            # baseline member is still valid in its canonical filter scope.
+            base_public = base_scope.get("filters") or {}
+            if not isinstance(base_public, dict):
+                raise HTTPException(status_code=409, detail="原始 v61 基线缺少规范化筛选证据")
+            normalized_base = self._v61_normalize_filters(project_id, base_public)
+            current_filtered = self._v61_scan_filtered_ids(repository, normalized_base, expected)
+            if not set(base_ids).issubset(current_filtered):
+                raise HTTPException(status_code=409, detail="原基线成员已不在原筛选结果中，请重新冻结素材范围")
+            try:
+                repository.assert_task_input_admission(base_ids)
+            except MaterialTaskInputConflictError as error:
+                raise HTTPException(status_code=409, detail=str(error)) from error
+        base_set = set(base_ids)
+        added_set, excluded_set = set(added_ids), set(excluded_ids)
+        overlap = sorted(added_set & base_set)
+        if overlap:
+            raise HTTPException(status_code=409, detail="明确追加不能包含原始基线成员")
+        if excluded_set - base_set:
+            raise HTTPException(status_code=409, detail="排除项必须属于原始基线成员")
+        if added_set & excluded_set:
+            raise HTTPException(status_code=409, detail="同一素材不能同时追加并排除")
+        final_ids = sorted((base_set - excluded_set) | added_set)
+        if not final_ids:
+            raise HTTPException(status_code=409, detail="当前选择为空，不能发布最终素材范围；请继续勾选素材")
+        if len(final_ids) > 200000:
+            raise HTTPException(status_code=409, detail="合并选择超过200000张；未截断选择")
+        if added_set:
+            try:
+                repository.assert_task_input_admission(sorted(added_set))
+            except MaterialTaskInputConflictError as error:
+                raise HTTPException(status_code=409, detail=str(error)) from error
+        project = self.dependencies.get_project(project_id)
+        state_counts = repository.selected_annotation_counts(final_ids, [row["code"] for row in self._annotation_label_catalog(project)])
+        members_sha256 = self._v61_ids_sha256(final_ids)
+        public_filters = base_scope.get("filters") or {}
+        derivation = {
+            "version": 1, "request_type": V61_AI_SELECTION_REQUEST, "project_id": project_id,
+            "parent_ref": payload.previous_ref, "parent_sha256": baseline_sha256,
+            "baseline_revision": baseline_revision, "added_sha256": added_sha256,
+            "excluded_sha256": excluded_sha256, "added_count": len(added_ids), "excluded_count": len(excluded_ids),
+        }
+        scope = {
+            "version": 1, "request_type": V61_AI_SELECTION_REQUEST,
+            "project_id": project_id, "mode": "edited", "actor": actor_id, "request_id": request_id,
+            "repository_revision": expected, "request_identity": identity, "filters": public_filters,
+            "previous_ref": payload.previous_ref, "baseline_revision": baseline_revision,
+            "baseline_sha256": baseline_sha256, "added_count": len(added_ids), "added_sha256": added_sha256,
+            "excluded_count": len(excluded_ids), "excluded_sha256": excluded_sha256,
+            "count": len(final_ids), "members_sha256": members_sha256, "state_counts": state_counts,
+        }
+
+        def before_edited_publish():
+            existing = replay_selection_request(data_dir, request_id)
+            if existing is not None and isinstance(existing.get("request_scope"), dict) and existing["request_scope"].get("request_identity") == identity:
+                return
+            if repository.current_revision() != expected:
+                raise ValueError("素材库发生更新，请重新核对当前选择")
+
+        try:
+            result = freeze_selection(data_dir, context, final_ids, request_id=request_id,
+                request_scope=json.dumps(scope, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
+                derivation=derivation, before_publish=before_edited_publish)
+        except ValueError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        actual_ids = read_selection(data_dir, result["selection_ref"], context)
+        if len(actual_ids) != len(final_ids) or self._v61_ids_sha256(actual_ids) != members_sha256:
+            raise HTTPException(status_code=409, detail="已发布素材选择回执成员不一致，请重新核对")
+        return self._v61_receipt(scope, result["selection_ref"])
+
+    def get_annotation_selection_by_request_v61(self, project_id: str, request_id: str, request: Request):
+        self.dependencies.get_project(project_id)
+        actor_id = self._v61_actor(request, project_id)
+        try:
+            canonical = str(uuid.UUID(request_id))
+            if uuid.UUID(request_id).version != 4 or str(uuid.UUID(request_id)) != str(canonical).lower():
+                raise ValueError("request_id")
+        except (ValueError, AttributeError, TypeError) as error:
+            raise HTTPException(status_code=404, detail="尚未找到该 AI 素材选择请求的回执") from error
+        from platform_core.training_selection_reference import replay_selection_request
+        try:
+            replay = replay_selection_request(self.dependencies.DATA_DIR(), canonical)
+        except ValueError:
+            replay = None
+        if not isinstance(replay, dict):
+            raise HTTPException(status_code=404, detail="尚未找到该 AI 素材选择请求的回执")
+        scope = replay.get("request_scope")
+        if (not isinstance(scope, dict) or scope.get("version") != 1
+                or scope.get("request_type") != V61_AI_SELECTION_REQUEST
+                or scope.get("project_id") != project_id or scope.get("actor") != actor_id
+                or scope.get("request_id") != canonical):
+            raise HTTPException(status_code=404, detail="尚未找到该 AI 素材选择请求的回执")
+        return self._v61_receipt(scope, replay["selection_ref"])
 
     def compare_annotation_preview(self, project_id: str, payload: AnnotationComparisonReq):
         self.dependencies.get_project(project_id)
@@ -1959,7 +2418,8 @@ class AiAnnotationService:
         except (FileNotFoundError, ValueError):
             return {}
 
-    def _annotation_create_payload(self, project_id: str, payload: AnnotationTaskCreateReq) -> tuple[dict, str]:
+    def _annotation_create_payload(self, project_id: str, payload: AnnotationTaskCreateReq,
+                                   request: Request | None = None) -> tuple[dict, str]:
         # Web submission owns selection/material validation only. Model/prompt
         # selection and immutable configuration snapshots belong to the shared
         # worker-safe annotation_runtime owner used by both v60 and Material Batch.
@@ -1968,15 +2428,26 @@ class AiAnnotationService:
 
             str(value) for value in payload.image_ids if str(value)
         ))
+        selection_member_sha256 = None
+        selection_meta = None
         if payload.selection_ref:
             from platform_core.training_selection_reference import read_selection
             if payload.source_batch_id:
                 raise HTTPException(status_code=422, detail="批次与冻结选择不能混用")
-            try:
-                frozen_ids = read_selection(self.dependencies.DATA_DIR(), payload.selection_ref, {"project_id": project_id,"purpose":"ai_annotation"})
-            except ValueError as error:
-                raise HTTPException(status_code=409, detail=str(error)) from error
-            image_ids = sorted((set(frozen_ids) - set(payload.excluded_image_ids)) | set(image_ids))
+            resolved_v61 = self._v61_task_reference(project_id, payload, request,
+                        require_current_revision=True, enforce_exact=True)
+            if resolved_v61 is not None:
+                frozen_ids, selection_scope, selection_actor = resolved_v61
+                selection_member_sha256 = self._v61_ids_sha256(frozen_ids)
+                selection_meta = (selection_scope, selection_actor)
+                image_ids = sorted(frozen_ids)
+            else:
+                try:
+                    frozen_ids = read_selection(self.dependencies.DATA_DIR(), payload.selection_ref,
+                                                {"project_id": project_id, "purpose": "ai_annotation"})
+                except ValueError as error:
+                    raise HTTPException(status_code=409, detail=str(error)) from error
+                image_ids = sorted((set(frozen_ids) - set(payload.excluded_image_ids)) | set(image_ids))
             if len(image_ids) > 200000:
                 raise HTTPException(status_code=422, detail="选择超过单任务200000张容量")
 
@@ -2066,6 +2537,16 @@ class AiAnnotationService:
             )
         except ValueError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
+        if payload.selection_ref:
+            prepared["selection_ref"] = str(payload.selection_ref)
+            if selection_member_sha256 is not None:
+                prepared["selection_members_sha256"] = selection_member_sha256
+                selection_scope, selection_actor = selection_meta
+                prepared["selection_actor"] = selection_actor
+                prepared["selection_mode"] = selection_scope["mode"]
+                prepared["selection_request_id"] = selection_scope["request_id"]
+                prepared["selection_repository_revision"] = selection_scope["repository_revision"]
+                prepared["selection_project_id"] = project_id
 
         provider_key = str(prepared.get("model_config_id") or "")
         if not provider_key:

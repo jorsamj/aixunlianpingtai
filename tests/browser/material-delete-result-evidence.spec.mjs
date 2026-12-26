@@ -71,7 +71,8 @@ test('delete results separate pending, running, failed and partial success inste
   try {
     const {project, rows} = await projectWith(request, origin, '删除状态分离', 3);
     worker = spawn('python', ['tests/browser/helpers/material_delete_worker.py'], {
-      env: {...env, MC_WORKER_SECONDS: '240'}, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true});
+      env: {...env, MC_WORKER_SECONDS: '240', MC_TEST_DELETE_FAIL_IDS: rows.slice(1).map(row=>row.id).join(',')},
+      stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true});
     await page.goto(`${origin}/app/#/projects/${project.id}/materials`);
     for (const row of rows)
       await expect(page.locator('.material-card').filter({hasText: row.filename})).toBeVisible({timeout: 45000});
@@ -79,13 +80,6 @@ test('delete results separate pending, running, failed and partial success inste
     await expect(page.getByText(/已选 3 张/)).toBeVisible();
 
     let mode = 'states', planId = '';
-    await page.route('**/api/v62/projects/*/material-batches/*', async route => {
-      const url = new URL(route.request().url());
-      if (route.request().method() !== 'GET' || !planId
-          || !url.pathname.endsWith(`/material-batches/${planId}`)) return route.continue();
-      const real = await (await route.fetch()).json();
-      return route.fulfill({json: {...real, status: 'PARTIAL_SUCCESS', succeeded: 1, failed: 2}});
-    });
     await page.route('**/api/v62/projects/*/material-batches/*/results*', async route => {
       const url = new URL(route.request().url());
       if (!mode || !planId || !url.pathname.includes(`/material-batches/${planId}/results`))
@@ -125,6 +119,19 @@ test('delete results separate pending, running, failed and partial success inste
     await expect(page.locator('.el-dialog')).toContainText('成功 1 · 失败 2 · 未处理 0');
     expect(await hasRecord(page)).toBe(false);
     await expect(page.getByText(/已选 2 张/)).toBeVisible();
+    const retired = await (await request.get(
+      `${origin}/api/v61/projects/${project.id}/materials?reader_view=true&page=1&page_size=48`)).json();
+    expect(retired.items.map(row => row.id).sort()).toEqual(rows.slice(1).map(row => row.id).sort());
+    await expect.poll(() => page.evaluate(() => {
+      const key = Object.keys(sessionStorage).find(key => key.startsWith('materials.selection:') && !key.endsWith(':filtered'));
+      if (!key) return null;
+      const selection = JSON.parse(sessionStorage.getItem(key));
+      return {...selection, ids: selection.ids.sort()};
+    })).toEqual({ids: rows.slice(1).map(row => row.id).sort(), revision: retired.repository_revision});
+    await page.reload();
+    await expect(page.getByRole('checkbox', {name: `选择 ${rows[0].filename}`})).toHaveCount(0);
+    for (const row of rows.slice(1))
+      await expect(page.getByRole('checkbox', {name: `选择 ${row.filename}`})).toBeChecked();
   } finally {
     worker?.kill();
     child.kill();
@@ -180,7 +187,9 @@ test('repeated result cursors never prove deletion and keep the plan for verific
     await page.unroute('**/api/v62/projects/*/material-batches/*/results*');
     await waitBackendTerminal(request, origin, project.id, planId);
     await page.locator('.el-dialog').getByRole('button', {name: '核验删除结果'}).click();
-    await expect(page.getByText(/已选 0 张/)).toBeVisible({timeout: 30000});
+    await expect(page.locator('.material-card')).toHaveCount(0, {timeout: 30000});
+    await expect(page.getByText(/已选 \d+ 张/)).toHaveCount(0);
+    await expect(page.getByRole('button', {name: /^删除所选 \d+ 张$/})).toHaveCount(0);
     expect(await hasRecord(page)).toBe(false);
     expect(creates).toBe(1);
   } finally {
@@ -224,7 +233,9 @@ test('result rows outside the frozen scope are an identity error and never clean
     await page.unroute('**/api/v62/projects/*/material-batches/*/results*');
     await waitBackendTerminal(request, origin, project.id, planId);
     await page.locator('.el-dialog').getByRole('button', {name: '核验删除结果'}).click();
-    await expect(page.getByText(/已选 0 张/)).toBeVisible({timeout: 30000});
+    await expect(page.locator('.material-card')).toHaveCount(0, {timeout: 30000});
+    await expect(page.getByText(/已选 \d+ 张/)).toHaveCount(0);
+    await expect(page.getByRole('button', {name: /^删除所选 \d+ 张$/})).toHaveCount(0);
     expect(await hasRecord(page)).toBe(false);
   } finally {
     worker?.kill();

@@ -1,4 +1,5 @@
 import {test, expect} from '@playwright/test';
+import {readFileSync,writeFileSync} from 'node:fs';
 
 
 function bmp(width = 100, height = 80, rgb = [42, 120, 210]) {
@@ -778,4 +779,452 @@ test('previous and next navigation auto-save the current annotation', async ({pa
   await expect(dialog.getByText('1 / 2', {exact: true})).toBeVisible();
   await expect(dialog.locator('#annStage .a9s-annotation:is([data-id],.selected)')).toHaveCount(1);
   await expect(dialog.locator('#annSaveState')).toHaveText('已保存');
+});
+
+test('a stale annotation tab cannot replace the formal GT saved by another tab', async ({page, context, request}, info) => {
+  const project = await createMaterialProject(request, `标注跨标签页-${Date.now()}`);
+  const image = await uploadImage(request, project.id, 'annotation-cas.bmp', [38, 113, 192]);
+  const ready = await request.post(`/api/v52/projects/${project.id}/images/mark-ready`, {data: {image_ids: [image.id]}});
+  expect(ready.ok()).toBe(true);
+  await selectProject(page, project.id);
+
+  const other = await context.newPage();
+  async function open(tab) {
+    await tab.goto('/');
+    await tab.getByRole('button', {name: /数据集/}).click();
+    await tab.getByRole('button', {name: /已处理/}).click();
+    await tab.locator('.data412-card', {hasText: image.filename}).getByRole('button', {name: '标注'}).click();
+    const dialog = tab.getByRole('dialog', {name: '图片标注工作台', exact: true});
+    await expect(dialog.locator('#annSaveState')).toHaveText('已保存');
+    await expect(dialog.locator('#annStage svg.a9s-annotationlayer')).toHaveCount(1);
+    return dialog;
+  }
+  async function draw(tab, dialog, start, end) {
+    const viewport = await annotationBounds(dialog.locator('#annImg'));
+    await tab.mouse.move(viewport.x + viewport.width * start, viewport.y + viewport.height * start);
+    await tab.mouse.down();
+    await tab.mouse.move(viewport.x + viewport.width * end, viewport.y + viewport.height * end, {steps: 4});
+    await tab.mouse.up();
+    await expect(dialog.locator('#annSaveState')).toHaveText('未保存');
+  }
+  const primary = await open(page);
+  const stale = await open(other);
+  const endpoint = `/api/projects/${project.id}/annotations/${image.id}`;
+  const read = async () => {
+    const response = await request.get(endpoint);
+    expect(response.ok()).toBe(true);
+    return response.json();
+  };
+  const observeWrite = tab => tab.waitForResponse(response =>
+    response.request().method() === 'POST' && new URL(response.url()).pathname === endpoint);
+
+  await draw(other, stale, .52, .86);
+  await draw(page, primary, .18, .46);
+  const shapes = primary.locator('#annStage .a9s-annotation:is([data-id],.selected)');
+  await page.keyboard.press('Control+z');
+  await expect(shapes).toHaveCount(0);
+  await page.keyboard.press('Control+Shift+z');
+  await expect(shapes).toHaveCount(1);
+  const accepted = observeWrite(page);
+  await primary.getByRole('button', {name: '保存并继续'}).click();
+  const firstWrite = await accepted;
+  expect(firstWrite.ok(), await firstWrite.text()).toBe(true);
+  const original = await read();
+  expect(original.boxes).toHaveLength(1);
+
+  const rejected = observeWrite(other);
+  await stale.getByRole('button', {name: '保存并继续'}).click();
+  const staleWrite = await rejected;
+  expect(staleWrite.status()).toBe(409);
+  expect(staleWrite.request().postDataJSON().expected_version).toBe(firstWrite.request().postDataJSON().expected_version);
+  expect(staleWrite.request().postDataJSON().source_content_sha256).toBe(image.content_sha256);
+  expect(await read()).toMatchObject({boxes: original.boxes, version: original.version});
+  await other.screenshot({path: info.outputPath('annotation-formal-gt-conflict.png'), animations: 'disabled'});
+});
+
+test('desktop Vue opens the exact selected annotation queue and restores selection',async({page,request},info)=>{
+  const project=await createMaterialProject(request,`选择后直接标注-${Date.now()}`);
+  const photo=await request.post(`/api/projects/${project.id}/images`,{multipart:{dataset_id:'default',files:{
+    name:'pick-first.jpg',mimeType:'image/jpeg',
+    buffer:readFileSync('frontend/tests/fixtures/mother-model-evaluation-nasa-astronaut.jpg'),
+  }}});
+  expect(photo.ok(),await photo.text()).toBe(true);
+  const first=(await photo.json()).uploaded[0];
+  const second=await uploadImage(request,project.id,'pick-second.bmp',[81,95,130]);
+  const outside=await uploadImage(request,project.id,'pick-outside.bmp',[101,95,130]);
+  const seeded=await request.post(`/api/projects/${project.id}/annotations/${first.id}`,{
+    data:{boxes:[{class_id:0,label:'person',x1:18,y1:14,x2:72,y2:64}],
+      expected_version:first.annotation_version,source_content_sha256:first.content_sha256}
+  });
+  expect(seeded.ok(),await seeded.text()).toBe(true);
+  const annotationUrl=`/api/projects/${project.id}/annotations/${first.id}`;
+  const readFormal=async()=>{const response=await request.get(annotationUrl);expect(response.ok(),await response.text()).toBe(true);return response.json()};
+  const initialGT=await readFormal();
+  expect(initialGT.annotation_state).toBe('annotated');
+  expect(initialGT.version).toBeGreaterThanOrEqual(1);
+  expect(initialGT.boxes).toHaveLength(1);
+  expect(initialGT.boxes[0]).toMatchObject({class_id:0,label:'person'});
+  const writesDuringBrowse=[];
+  page.on('request',request=>{if(!['GET','HEAD'].includes(request.method()))writesDuringBrowse.push(request.method()+' '+new URL(request.url()).pathname)});
+  await page.setViewportSize({width:1280,height:720});
+  const path=`/app/#/projects/${project.id}/materials?query=pick`;
+  await page.goto(path);
+  const cards=page.locator('.material-card');
+  await expect(cards).toHaveCount(3);
+  await expect.poll(()=>cards.first().locator('img').evaluate(img=>img.naturalWidth)).toBeGreaterThan(0);
+  const actions=page.locator('.result-tools');
+  const bulk=page.locator('.material-bulk-bar');
+  await expect(actions.getByRole('button',{name:'标注',exact:true})).toHaveCount(0);
+  await page.screenshot({path:info.outputPath('r22-materials-unselected.png'),animations:'disabled'});
+  for(const name of ['pick-first.jpg','pick-second.bmp']){
+    const card=cards.filter({hasText:name});
+    await card.hover();
+    await card.locator('.el-checkbox').click();
+  }
+  await expect(bulk).toContainText('已选 2 张');
+  await page.screenshot({path:info.outputPath('r22-materials-selected.png'),animations:'disabled'});
+  const bulkAnnotate=bulk.getByRole('button',{name:'批量标注',exact:true});
+  await bulkAnnotate.focus();
+  let beforeAnnotateScroll=await page.evaluate(()=>({y:window.scrollY,max:Math.max(0,document.documentElement.scrollHeight-window.innerHeight)}));
+  if(beforeAnnotateScroll.max>0){
+    await page.evaluate(y=>window.scrollTo({top:y,behavior:'instant'}),Math.min(96,beforeAnnotateScroll.max));
+    await expect.poll(()=>page.evaluate(()=>window.scrollY)).toBeGreaterThan(0);
+    beforeAnnotateScroll=await page.evaluate(()=>({y:window.scrollY,max:Math.max(0,document.documentElement.scrollHeight-window.innerHeight)}));
+  }
+  if(beforeAnnotateScroll.y>0){
+    expect(await page.evaluate(()=>window.scrollY)).toBe(beforeAnnotateScroll.y);
+    await page.keyboard.press('Enter');
+  }else{
+    await bulkAnnotate.click();
+  }
+  const queue=page.getByRole('complementary').filter({has:page.getByRole('heading',{name:'素材队列'})});
+  const items=page.locator('.queue-list button');
+  await expect(items).toHaveCount(2);
+  await expect(items.first()).toHaveAccessibleName('pick-first.jpg');
+  await expect(items.last()).toHaveAccessibleName('pick-second.bmp');
+  await expect(queue.getByRole('button',{name:'pick-outside.bmp'})).toHaveCount(0);
+  const editor=page.getByRole('region',{name:'正式人工标注编辑'});
+  await expect(editor).toBeVisible();
+  await expect(editor.locator('.editor-world img')).toHaveAttribute('alt','pick-first.jpg');
+  await expect.poll(()=>editor.locator('.editor-world img').evaluate(img=>img.naturalWidth)).toBeGreaterThan(100);
+  const firstShapes=editor.locator('.editor-world .a9s-annotation[data-id]');
+  await expect(firstShapes).toHaveCount(1);
+  await expect(firstShapes).toBeVisible();
+  await expect(editor).toContainText('1 个框');
+  await expect(editor).toContainText(`标注版本 ${initialGT.version}`);
+  await expect(editor.locator('.editor-objects article')).toHaveCount(1);
+  await expect(editor.locator('.editor-objects article select')).toHaveValue('person');
+  const originalQueue=page.url();
+  await page.screenshot({path:info.outputPath('r22-annotation-queue.png'),animations:'disabled'});
+  await page.screenshot({path:info.outputPath('material-annotation-formal-gt.png'),animations:'disabled'});
+  await page.getByRole('button',{name:'下一张',exact:true}).click();
+  await expect(page).toHaveURL(new RegExp(`image=${second.id}(?:&|$)`));
+  await expect(editor.locator('.editor-world img')).toHaveCount(1);
+  await expect(editor.locator('.editor-world img')).toHaveAttribute('alt','pick-second.bmp');
+  await expect.poll(()=>editor.locator('.editor-world img').evaluate(img=>img.naturalWidth)).toBeGreaterThan(0);
+  await expect(editor.locator('.editor-world .a9s-annotation[data-id]')).toHaveCount(0);
+  await expect(editor.locator('.editor-objects article')).toHaveCount(0);
+  await page.getByRole('button',{name:'上一张',exact:true}).click();
+  await expect(page).toHaveURL(new RegExp(`image=${first.id}(?:&|$)`));
+  expect(page.url()).toBe(originalQueue);
+  await expect(editor.locator('.editor-world img')).toHaveCount(1);
+  await expect(editor.locator('.editor-world img')).toHaveAttribute('alt','pick-first.jpg');
+  await expect.poll(()=>editor.locator('.editor-world img').evaluate(img=>img.naturalWidth)).toBeGreaterThan(100);
+  await expect(firstShapes).toHaveCount(1);
+  await expect(firstShapes).toBeVisible();
+  await expect(editor.locator('.editor-objects article select')).toHaveValue('person');
+  await page.reload();
+  await expect(items).toHaveCount(2);
+  await expect(editor.locator('.editor-world img')).toHaveAttribute('alt','pick-first.jpg');
+  await expect(editor.locator('.editor-world .a9s-annotation[data-id]')).toHaveCount(1);
+  const savedResponse=page.waitForResponse(response=>response.request().method()==='POST'&&
+    new URL(response.url()).pathname===annotationUrl);
+  await editor.locator('.editor-objects article select').selectOption('vehicle');
+  const save=await savedResponse;
+  expect(save.ok(),await save.text()).toBe(true);
+  await expect(editor.getByText('已自动保存正式标注',{exact:true})).toBeVisible();
+  const savedGT=await readFormal();
+  expect(savedGT.version).toBeGreaterThan(initialGT.version);
+  expect(savedGT.boxes).toHaveLength(1);
+  expect(savedGT.boxes[0]).toMatchObject({class_id:1,label:'vehicle'});
+  await page.getByRole('button',{name:'返回素材库',exact:true}).first().click();
+  await expect(page).toHaveURL(/materials\?query=pick$/);
+  await expect(page.locator('.material-card.is-selected')).toHaveCount(2);
+  await expect(page.getByRole('checkbox',{name:'选择 pick-first.jpg',exact:true})).toBeChecked();
+  await expect(page.getByRole('checkbox',{name:'选择 pick-second.bmp',exact:true})).toBeChecked();
+  await expect(page.getByRole('checkbox',{name:'选择 pick-outside.bmp',exact:true})).not.toBeChecked();
+  const afterReturnScroll=await page.evaluate(()=>({y:window.scrollY,max:Math.max(0,document.documentElement.scrollHeight-window.innerHeight)}));
+  const returnScrollQuery=new URLSearchParams(originalQueue.slice(originalQueue.indexOf('?')+1)).get('return_scroll');
+  const scrollRestored=beforeAnnotateScroll.y>0&&afterReturnScroll.y===beforeAnnotateScroll.y;
+  if(beforeAnnotateScroll.y>0&&beforeAnnotateScroll.max>0){
+    expect(Number(returnScrollQuery)).toBe(beforeAnnotateScroll.y);
+    expect(scrollRestored).toBe(true);
+    expect(afterReturnScroll.y).toBe(beforeAnnotateScroll.y);
+  }
+  const afterGT=await readFormal();
+  expect(afterGT.annotation_state).toBe(initialGT.annotation_state);
+  expect(afterGT.version).toBe(savedGT.version);
+  expect(afterGT.boxes).toEqual(savedGT.boxes);
+  const readOnlySelectionSummary=`POST /api/v60/projects/${project.id}/annotation-selections/summary`;
+  const formalWrite=`POST ${annotationUrl}`;
+  expect(writesDuringBrowse).toEqual([formalWrite,readOnlySelectionSummary]);
+  writeFileSync(info.outputPath('r23-annotation-return-evidence.json'),JSON.stringify({
+    project_id:project.id,first_image_id:first.id,second_image_id:second.id,outside_image_id:outside.id,
+    initial_gt_version:initialGT.version,after_gt_version:afterGT.version,initial_gt_boxes:initialGT.boxes,
+    writes_during_browse:writesDuringBrowse,gt_write_requests:[formalWrite],original_queue_url:originalQueue,return_url:page.url(),return_scroll_query:returnScrollQuery,
+    before_annotate_scroll:beforeAnnotateScroll,after_return_scroll:afterReturnScroll,
+    scroll_restored:scrollRestored,
+    scroll_position_status:beforeAnnotateScroll.y>0?(scrollRestored?'VERIFIED':'FOUND_GAP'):'NOT_VERIFIED',
+  },null,2));
+  await page.screenshot({path:info.outputPath('material-annotation-return-selection.png'),animations:'disabled'});
+  await cards.filter({hasText:'pick-second.bmp'}).locator('.el-checkbox').click();
+  await bulk.getByRole('button',{name:'批量标注',exact:true}).click();
+  await expect(items).toHaveCount(1);
+  await page.goto(originalQueue);
+  await expect(page.getByRole('alert')).toContainText('当前标注选择不可恢复');
+  await expect(page.getByRole('region',{name:'正式人工标注编辑'})).toHaveCount(0);
+  await page.screenshot({path:info.outputPath('r23-expired-annotation-queue.png'),animations:'disabled'});
+  writeFileSync(info.outputPath('r23-project.json'),JSON.stringify({project:project.id}));
+});
+
+test('Vue formal annotation saves across the real queue page boundary and rejects stale GT', async ({page,context,request},info) => {
+  const project=await createMaterialProject(request,`Vue 正式标注跨标签页-${Date.now()}`);
+  const batch=new FormData();
+  batch.set('dataset_id','default');
+  for(let i=0;i<48;i++){
+    batch.append('files',new Blob([bmp(100,80,[66+i,95,130])],{type:'image/bmp'}),`annotation-queue-${i}.bmp`);
+  }
+  batch.append('files',new Blob([readFileSync('frontend/tests/fixtures/mother-model-evaluation-nasa-astronaut.jpg')],{type:'image/jpeg'}),'annotation-cas-photo.jpg');
+  const upload=await request.post(`/api/projects/${project.id}/images`,{multipart:batch});
+  expect(upload.ok(),await upload.text()).toBe(true);
+  expect((await upload.json()).uploaded).toHaveLength(49);
+  const list=async page=>{
+    const response=await request.get(`/api/v61/projects/${project.id}/materials`,{params:{page,page_size:48,reader_view:true}});
+    expect(response.ok(),await response.text()).toBe(true);
+    return response.json();
+  };
+  const firstPage=await list(1),secondPage=await list(2);
+  expect(firstPage).toMatchObject({page:1,total:49,has_next:true});
+  expect(secondPage).toMatchObject({page:2,total:49,has_next:false});
+  expect(secondPage.items).toHaveLength(1);
+  const first=firstPage.items.at(-1),[second]=secondPage.items;
+  const other=await context.newPage();
+  const path=`/app/#/projects/${project.id}/materials/annotate?image=${first.id}`;
+  async function open(tab){
+    await tab.setViewportSize({width:1280,height:720});
+    await tab.goto(path);
+    const editor=tab.getByRole('region',{name:'正式人工标注编辑'});
+    await editor.getByRole('button',{name:'画框',exact:true}).click();
+    return editor;
+  }
+  async function draw(tab,editor,from,to){
+    const frame=await annotationBounds(editor.locator('.editor-world img'));
+    await tab.mouse.move(frame.x+frame.width*from,frame.y+frame.height*from);
+    await tab.mouse.down();
+    await tab.mouse.move(frame.x+frame.width*to,frame.y+frame.height*to,{steps:6});
+    await tab.mouse.up();
+    await expect(editor.getByText('有未保存修改',{exact:true})).toBeVisible();
+  }
+  const primary=await open(page),stale=await open(other);
+  const unexpectedDialogs=[];
+  for(const tab of [page,other])tab.on('dialog',async dialog=>{unexpectedDialogs.push(dialog.message());await dialog.dismiss()});
+  const endpoint=`/api/projects/${project.id}/annotations/${first.id}`;
+  const nextWrite=tab=>tab.waitForResponse(response=>response.request().method()==='POST'&&new URL(response.url()).pathname===endpoint);
+  const accepted=nextWrite(page);
+  await draw(page,primary,.18,.45);
+  const firstWrite=await accepted;
+  expect(firstWrite.ok(),await firstWrite.text()).toBe(true);
+  await expect(primary.getByText('已自动保存正式标注',{exact:true})).toBeVisible();
+  const saved=(await firstWrite.json()).annotation;
+  expect(saved.boxes).toHaveLength(1);
+  await page.reload();
+  await expect(primary.locator('.a9s-annotation[data-id]')).toHaveCount(1);
+  await expect(primary.getByRole('button',{name:'画框',exact:true})).toBeEnabled();
+  await page.getByRole('button',{name:'下一张',exact:true}).first().click();
+  await expect(page).toHaveURL(new RegExp(`image=${second.id}`));
+  await expect(page).toHaveURL(/queue_page=2/);
+  await expect(primary.locator('.editor-world img')).toHaveAttribute('alt',second.filename);
+  await expect.poll(()=>primary.locator('.editor-world img').evaluate(image=>image.naturalWidth)).toBe(second.width);
+  const targetRead=await request.get(`/api/projects/${project.id}/annotations/${second.id}`);
+  expect(targetRead.ok(),await targetRead.text()).toBe(true);
+  expect(await targetRead.json()).toMatchObject({image:{content_sha256:second.content_sha256},boxes:[]});
+  const rejected=nextWrite(other);
+  await stale.getByRole('button',{name:'画框',exact:true}).click();
+  await draw(other,stale,.48,.80);
+  const conflict=await rejected;
+  expect(conflict.status()).toBe(409);
+  expect(conflict.request().postDataJSON()).toMatchObject({expected_version:firstWrite.request().postDataJSON().expected_version,
+    source_content_sha256:first.content_sha256});
+  await expect(stale.getByText(/已检测到并发修改/)).toBeVisible();
+  await expect(stale.getByText('有未保存修改',{exact:true})).toBeVisible();
+  await expect(stale.locator('.a9s-annotation[data-id]')).toHaveCount(1);
+  expect((await (await request.get(endpoint)).json()).annotation).toEqual(saved);
+  const secondEndpoint=`/api/projects/${project.id}/annotations/${second.id}`;
+  const acceptedSecond=page.waitForResponse(response=>response.request().method()==='POST'&&new URL(response.url()).pathname===secondEndpoint);
+  await primary.getByRole('button',{name:'画框',exact:true}).click();
+  await draw(page,primary,.25,.52);
+  await page.getByRole('button',{name:'上一张',exact:true}).first().click();
+  const secondWrite=await acceptedSecond;
+  expect(secondWrite.ok(),await secondWrite.text()).toBe(true);
+  await expect(page).toHaveURL(new RegExp(`image=${first.id}`));
+  expect(unexpectedDialogs).toEqual([]);
+  expect((await (await request.get(secondEndpoint)).json()).annotation.boxes).toHaveLength(1);
+  await other.screenshot({path:info.outputPath('vue-formal-annotation-cas.png'),animations:'disabled'});
+});
+
+test('Vue formal annotation autosaves a last-box deletion as unannotated without confirming a negative',async({page,request},info)=>{
+  const project=await createMaterialProject(request,`Vue 删除最后标注框自动保存-${Date.now()}`);
+  const image=await uploadImage(request,project.id,'last-box-autosave.bmp',[91,132,168]);
+  await selectProject(page,project.id);
+  const endpoint=`/api/projects/${project.id}/annotations/${image.id}`;
+  const initialVersion=(await (await request.get(endpoint)).json()).annotation.version;
+  await page.goto(`/app/#/projects/${project.id}/materials/annotate?image=${image.id}`);
+  const editor=page.getByRole('region',{name:'正式人工标注编辑'});
+  await editor.getByRole('button',{name:'画框',exact:true}).click();
+  const frame=await annotationBounds(editor.locator('.editor-world img'));
+  const firstWrite=page.waitForResponse(response=>response.request().method()==='POST'&&new URL(response.url()).pathname===endpoint);
+  await page.mouse.move(frame.x+frame.width*.2,frame.y+frame.height*.2);
+  await page.mouse.down();
+  await page.mouse.move(frame.x+frame.width*.65,frame.y+frame.height*.65,{steps:6});
+  await page.mouse.up();
+  const savedBox=await firstWrite;
+  expect(savedBox.ok(),await savedBox.text()).toBe(true);
+  expect(savedBox.request().postDataJSON()).toMatchObject({annotation_state:'annotated',expected_version:initialVersion});
+  await expect(editor.getByText('已自动保存正式标注',{exact:true})).toBeVisible();
+  await expect(editor.locator('.a9s-annotation[data-id]')).toHaveCount(1);
+  const firstRead=await (await request.get(endpoint)).json();
+  expect(firstRead.annotation).toMatchObject({annotation_state:'annotated',annotation_scope:[]});
+  expect(firstRead.annotation.boxes).toHaveLength(1);
+  const secondWrite=page.waitForResponse(response=>response.request().method()==='POST'&&new URL(response.url()).pathname===endpoint);
+  await editor.getByRole('button',{name:'选择第1个框',exact:true}).click();
+  await editor.getByRole('button',{name:'删除第1个框',exact:true}).click();
+  await expect(editor.locator('.a9s-annotation[data-id]')).toHaveCount(0);
+  const cleared=await secondWrite;
+  expect(cleared.ok(),await cleared.text()).toBe(true);
+  expect(cleared.request().postDataJSON()).toMatchObject({annotation_state:'unannotated',boxes:[],reviewed_label_codes:[]});
+  await expect(editor.getByText('已自动保存正式标注',{exact:true})).toBeVisible();
+  const after=await (await request.get(endpoint)).json();
+  expect(after.annotation).toMatchObject({annotation_state:'unannotated',annotation_scope:[]});
+  expect(after.annotation.boxes).toEqual([]);
+  const negatives=await (await request.get(`/api/v61/projects/${project.id}/materials`,{params:{sample_kind:'negative',reader_view:true,page:1,page_size:24}})).json();
+  expect(negatives.items.some(row=>row.id===image.id)).toBe(false);
+  await page.screenshot({path:info.outputPath('vue-formal-last-box-deletion-autosave.png'),animations:'disabled'});
+});
+
+test('Vue formal annotation guards input shortcuts, keeps chosen label and recovers from image failure',async({page,request},info)=>{
+  test.setTimeout(120_000);
+  const project=await createMaterialProject(request,`Vue 标注键盘与失败隔离-${Date.now()}`);
+  const uploaded=[await uploadImage(request,project.id,'keyboard-first.bmp',[44,112,170]),await uploadImage(request,project.id,'keyboard-next.bmp',[190,116,58])];
+  const listed=await request.get(`/api/v61/projects/${project.id}/materials`,{params:{page:1,page_size:24,reader_view:true}});
+  expect(listed.ok(),await listed.text()).toBe(true);
+  const ordered=(await listed.json()).items.slice(0,2);
+  expect(ordered).toHaveLength(2);
+  const first=uploaded.find(row=>row.id===ordered[0].id),second=uploaded.find(row=>row.id===ordered[1].id);
+  expect(first&&second).toBeTruthy();
+  const firstEndpoint=`/api/projects/${project.id}/annotations/${first.id}`;
+  const seed=await request.post(firstEndpoint,{data:{
+    boxes:[{class_id:0,label:'person',x1:10,y1:10,x2:40,y2:42}],annotation_state:'annotated',
+    expected_version:first.annotation_version,source_content_sha256:first.content_sha256,
+  }});
+  expect(seed.ok(),await seed.text()).toBe(true);
+  const writes=[];
+  page.on('request',request=>{if(request.method()==='POST'&&new URL(request.url()).pathname.startsWith(`/api/projects/${project.id}/annotations/`))writes.push(request)});
+  await page.setViewportSize({width:1440,height:900});
+  await page.goto(`/app/#/projects/${project.id}/materials/annotate?image=${first.id}`);
+  const editor=page.getByRole('region',{name:'正式人工标注编辑'});
+  const shapes=editor.locator('.editor-world .a9s-annotation:is([data-id],.selected)');
+  await expect(shapes).toHaveCount(1);
+  await expect.poll(()=>editor.locator('.editor-world img').evaluate(image=>image.naturalWidth)).toBe(100);
+  await editor.getByRole('button',{name:'选择第1个框',exact:true}).click();
+  const labelSearch=editor.getByRole('textbox',{name:'搜索绘制标签',exact:true});
+  await labelSearch.fill('person');
+  await labelSearch.press('Backspace');
+  await expect(labelSearch).toHaveValue('perso');
+  await labelSearch.press('Home');
+  await labelSearch.press('Delete');
+  await expect(labelSearch).toHaveValue('erso');
+  await expect(shapes).toHaveCount(1);
+  await page.waitForTimeout(1000);
+  expect(writes).toHaveLength(0);
+  await expect(shapes).toHaveCount(1);
+  await expect(editor.locator('.editor-objects article select')).toHaveValue('person');
+  await labelSearch.fill('');
+  const vehicleChoice=editor.locator('.editor-label-catalog button').filter({hasText:'车辆'});
+  await vehicleChoice.click();
+  await expect(vehicleChoice).toHaveAttribute('aria-pressed','true');
+  await editor.getByRole('button',{name:'画框',exact:true}).click();
+  const frame=await annotationBounds(editor.locator('.editor-world img'));
+  const saved=page.waitForResponse(response=>response.request().method()==='POST'&&new URL(response.url()).pathname===firstEndpoint);
+  await page.mouse.move(frame.x+frame.width*.58,frame.y+frame.height*.58);
+  await page.mouse.down();
+  await page.mouse.move(frame.x+frame.width*.9,frame.y+frame.height*.9,{steps:6});
+  await page.mouse.up();
+  const write=await saved;
+  expect(write.ok(),await write.text()).toBe(true);
+  expect(write.request().postDataJSON()).toMatchObject({annotation_state:'annotated'});
+  expect(write.request().postDataJSON().boxes.map(box=>box.label)).toEqual(expect.arrayContaining(['person','vehicle']));
+  expect(write.request().postDataJSON().boxes.find(box=>box.label==='vehicle')).toMatchObject({class_id:1});
+  await expect(shapes).toHaveCount(2);
+  expect(await editor.locator('.editor-objects article select').evaluateAll(nodes=>nodes.map(node=>node.value))).toEqual(['person','vehicle']);
+  await page.screenshot({path:info.outputPath('vue-formal-label-switch-two-boxes.png'),animations:'disabled'});
+  await labelSearch.fill('vehicle');
+  await labelSearch.press('Home');
+  await labelSearch.press('Delete');
+  await expect(labelSearch).toHaveValue('ehicle');
+  await expect(shapes).toHaveCount(2);
+  await page.waitForTimeout(250);
+  expect(writes).toHaveLength(1);
+  const deleteWrite=page.waitForResponse(response=>response.request().method()==='POST'&&new URL(response.url()).pathname===firstEndpoint);
+  await editor.getByRole('button',{name:'选择第2个框',exact:true}).click();
+  await page.keyboard.press('Delete');
+  const removed=await deleteWrite;
+  expect(removed.ok(),await removed.text()).toBe(true);
+  expect(removed.request().postDataJSON().boxes.map(box=>box.label)).toEqual(['person']);
+  await expect(shapes).toHaveCount(1);
+  let remainingContentFailures=2,contentRequests=0;
+  const writesBeforeFailure=writes.length;
+  const secondContent=new RegExp(`/api/v61/projects/${project.id}/materials/${second.id}/content(?:\\?.*)?$`);
+  await page.route(secondContent,route=>{
+    contentRequests++;
+    if(remainingContentFailures>0){
+      remainingContentFailures--;
+      return route.fulfill({status:404,json:{detail:'隔离图片内容不可用'}});
+    }
+    return route.continue();
+  });
+  await page.getByRole('button',{name:'下一张',exact:true}).click();
+  await expect(page).toHaveURL(new RegExp(`image=${second.id}(?:&|$)`));
+  await expect(editor.locator('.editor-world img')).toHaveAttribute('alt','keyboard-next.bmp');
+  await expect(editor.locator('.editor-overlay')).toContainText('原图读取失败，请重新载入。');
+  await expect.poll(()=>contentRequests).toBe(1);
+  await expect(editor.locator('.editor-overlay').getByRole('button',{name:'重试组件',exact:true})).toHaveCount(0);
+  await expect(editor.locator('.editor-overlay').getByRole('button',{name:'重新载入',exact:true})).toBeVisible();
+  await expect(editor.locator('.editor-world .a9s-annotation')).toHaveCount(0);
+  await expect(editor.locator('.editor-objects article')).toHaveCount(0);
+  expect(writes).toHaveLength(writesBeforeFailure);
+  await page.screenshot({path:info.outputPath('vue-formal-image-failure-no-stale-box.png'),animations:'disabled'});
+  await editor.getByRole('button',{name:'重新载入',exact:true}).click();
+  await expect.poll(()=>contentRequests).toBe(2);
+  await expect(editor.locator('.editor-overlay')).toContainText('原图读取失败，请重新载入。');
+  await expect(editor.locator('.editor-overlay').getByRole('button',{name:'重试组件',exact:true})).toHaveCount(0);
+  await expect(editor.locator('.editor-overlay').getByRole('button',{name:'重新载入',exact:true})).toBeVisible();
+  await expect(editor.locator('.editor-world .a9s-annotation')).toHaveCount(0);
+  await expect(editor.locator('.editor-objects article')).toHaveCount(0);
+  expect(writes).toHaveLength(writesBeforeFailure);
+  await page.screenshot({path:info.outputPath('vue-formal-image-failure-persistent.png'),animations:'disabled'});
+  await editor.getByRole('button',{name:'重新载入',exact:true}).click();
+  await expect.poll(()=>contentRequests).toBe(3);
+  await expect(editor.locator('.editor-world img')).toHaveAttribute('alt','keyboard-next.bmp');
+  await expect.poll(()=>editor.locator('.editor-world img').evaluate(image=>image.naturalWidth)).toBe(100);
+  await expect(editor.getByRole('button',{name:'画框',exact:true})).toBeEnabled();
+  await expect(shapes).toHaveCount(0);
+  await page.screenshot({path:info.outputPath('vue-formal-image-failure-recovered.png'),animations:'disabled'});
+  await page.getByRole('button',{name:'上一张',exact:true}).click();
+  await expect(page).toHaveURL(new RegExp(`image=${first.id}(?:&|$)`));
+  await expect(editor.locator('.editor-world img')).toHaveAttribute('alt','keyboard-first.bmp');
+  await expect.poll(()=>editor.locator('.editor-world img').evaluate(image=>image.naturalWidth)).toBe(100);
+  await expect(shapes).toHaveCount(1);
+  await expect(editor.locator('.editor-objects article select')).toHaveValue('person');
+  await expect(editor.locator('.editor-world .a9s-annotation:is([data-id],.selected)')).toBeVisible();
+  expect(writes).toHaveLength(writesBeforeFailure);
 });

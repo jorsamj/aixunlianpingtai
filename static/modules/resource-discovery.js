@@ -1,9 +1,8 @@
 import {canonicalTaskPhase, canonicalTaskStatus, isCanonicalTaskActive} from './task-runtime-truth.js';
+import {motherModelReceiptKeys} from './mother-model-receipts.js';
 
 const SUCCESS_TASK_STATUSES = new Set(['SUCCEEDED', 'PARTIAL_SUCCESS']);
 const RESOURCE_CACHE_TTL_MS = 5 * 60 * 1000;
-const MOTHER_SCAN_TASK_KEY = 'mother-model-scan-task';
-const MOTHER_REGISTRATION_TASK_KEY = 'mother-model-registration-task';
 
 function escapeHtml(value) {
   return String(value ?? '').replace(/[&<>"']/g, character => ({
@@ -577,6 +576,16 @@ export function installResourceDiscoveryRuntime(dependencies = {}) {
   };
   window.scanAllModels = () => runtime.scanModels({scope: 'full'});
   const motherSelection = {ids:new Set(), filtered:false, query:'', validationStatus:'', pending:false, page:1, admission:'', fingerprint:''};
+  const motherScopes = new WeakMap();
+  async function readMotherScope(modal) {
+    if (!modal) return null;
+    const expected = motherScopes.get(modal);
+    const current = motherModelReceiptKeys(await request('/api/auth/session', {cache:'no-store'}));
+    if (!current || (expected && expected.scan !== current.scan) || !modal.isConnected)
+      throw new Error('当前会话已变化，请重新打开母模型扫描。');
+    motherScopes.set(modal, current);
+    return current;
+  }
   function resetMotherSelection() {
     motherSelection.ids.clear();
     motherSelection.filtered = false;
@@ -592,10 +601,18 @@ export function installResourceDiscoveryRuntime(dependencies = {}) {
     const approved = motherSelection.pending || modal.querySelector('[data-mother-confirm]')?.checked;
     modal.querySelectorAll('[data-mother-register]').forEach(button => { button.disabled = !approved || !(filtered || ids.size); });
   }
-  window.openResourceMotherScan = () => {
+  window.openResourceMotherScan = async () => {
     showModal('本机母模型扫描', `<div id="resourceMotherScan"><div class="row"><input aria-label="已配置的导入目录" placeholder="留空扫描默认母模型目录"><button class="btn primary" onclick="createResourceMotherScan(this)">扫描授权目录</button><button class="btn" onclick="switchResourceMotherCandidates(false)">扫描候选</button><button class="btn" onclick="switchResourceMotherCandidates(true)">已登记待校验</button><button class="btn" onclick="readResourceMotherScan(1)">刷新扫描结果</button></div><div data-scan-result role="status"></div><div data-mother-operation></div></div>`, true);
-    if (sessionStorage.getItem(MOTHER_SCAN_TASK_KEY)) void window.readResourceMotherScan(1);
-    if (sessionStorage.getItem(MOTHER_REGISTRATION_TASK_KEY)) void window.readResourceMotherRegistration();
+    const modal = document.getElementById('resourceMotherScan');
+    resetMotherSelection();
+    Object.assign(motherSelection,{query:'',validationStatus:'',pending:false,page:1,admission:'',fingerprint:''});
+    try {
+      const scope = await readMotherScope(modal);
+      if (scope && sessionStorage.getItem(scope.scan)) void window.readResourceMotherScan(1);
+      if (scope && sessionStorage.getItem(scope.registration)) void window.readResourceMotherRegistration();
+    } catch (error) {
+      if (modal?.isConnected) modal.querySelector('[data-scan-result]').textContent = error.message;
+    }
   };
   window.createResourceMotherScan = async button => {
     const modal = button.closest('#resourceMotherScan');
@@ -604,11 +621,12 @@ export function installResourceDiscoveryRuntime(dependencies = {}) {
     const root = modal.querySelector('input')?.value.trim() || '';
     button.disabled = true;
     try {
+      const scope = await readMotherScope(modal);
       const scan = await request('/api/v63/base-models/discovered/scan', {
         method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({roots: root ? [root] : []}),
       });
       if (!scan.task_id) throw new Error('服务端未返回扫描任务编号');
-      sessionStorage.setItem(MOTHER_SCAN_TASK_KEY, scan.task_id);
+      sessionStorage.setItem(scope.scan, scan.task_id);
       resetMotherSelection();
       motherSelection.query = '';
       motherSelection.pending = false;
@@ -621,15 +639,19 @@ export function installResourceDiscoveryRuntime(dependencies = {}) {
   };
   window.readResourceMotherScan = async page => {
     page = Number(page) || 1;
-    const id = sessionStorage.getItem(MOTHER_SCAN_TASK_KEY);
     const pending = motherSelection.pending;
-    const output = document.querySelector('#resourceMotherScan [data-scan-result]');
+    const modal = document.getElementById('resourceMotherScan');
+    const output = modal?.querySelector('[data-scan-result]');
     if (!output) return;
+    let scope;
+    try { scope = await readMotherScope(modal); }
+    catch (error) { if (output.isConnected) output.textContent = error.message; return; }
+    const id = sessionStorage.getItem(scope.scan);
     if (!id && !pending) { output.textContent = '尚未提交本机母模型扫描'; return; }
     const readId = String(Number(output.dataset.readId || 0) + 1);
     output.dataset.readId = readId;
     const isCurrent = () => output.isConnected && output.dataset.readId === readId
-      && id === sessionStorage.getItem(MOTHER_SCAN_TASK_KEY) && pending === motherSelection.pending;
+      && id === sessionStorage.getItem(scope.scan) && pending === motherSelection.pending;
     const key = encodeURIComponent(id || '');
     try {
       const task = pending ? null : await request(`/api/resource-discovery/tasks/${key}`);
@@ -705,7 +727,8 @@ export function installResourceDiscoveryRuntime(dependencies = {}) {
   window.registerResourceMotherCandidates = async (button, action) => {
     const modal = button.closest('#resourceMotherScan');
     const output = modal.querySelector('[data-mother-operation]');
-    const id = sessionStorage.getItem(MOTHER_SCAN_TASK_KEY);
+    const expected = motherScopes.get(modal);
+    const id = expected && sessionStorage.getItem(expected.scan);
     const verify = action === 'verify';
     if (button.disabled || (!verify && (!id || !modal.querySelector('[data-mother-confirm]')?.checked))) return;
     const keys = [...motherSelection.ids].sort();
@@ -720,11 +743,12 @@ export function installResourceDiscoveryRuntime(dependencies = {}) {
     }
     button.disabled = true;
     try {
+      const scope = await readMotherScope(modal);
       const task = await request(endpoint, {
         method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...payload,idempotency_key:motherSelection.admission}),
       });
       if (!task.task_id) throw new Error('服务端未返回登记任务编号');
-      sessionStorage.setItem(MOTHER_REGISTRATION_TASK_KEY,task.task_id);
+      sessionStorage.setItem(scope.registration,task.task_id);
       resetMotherSelection();
       if (output.isConnected) await window.readResourceMotherRegistration();
     } catch (error) {
@@ -734,12 +758,15 @@ export function installResourceDiscoveryRuntime(dependencies = {}) {
     }
   };
   window.readResourceMotherRegistration = async (reloadCandidates=false) => {
-    const id = sessionStorage.getItem(MOTHER_REGISTRATION_TASK_KEY);
-    const output = document.querySelector('#resourceMotherScan [data-mother-operation]');
-    if (!id || !output) return;
+    const modal = document.getElementById('resourceMotherScan');
+    const output = modal?.querySelector('[data-mother-operation]');
+    if (!output) return;
     try {
+      const scope = await readMotherScope(modal);
+      const id = sessionStorage.getItem(scope.registration);
+      if (!id) return;
       const task = await request(`/api/resource-discovery/tasks/${encodeURIComponent(id)}`);
-      if (!output.isConnected || id !== sessionStorage.getItem(MOTHER_REGISTRATION_TASK_KEY)) return;
+      if (!output.isConnected || id !== sessionStorage.getItem(scope.registration) || task.task_id !== id) return;
       const result = task.result || task.operation;
       if (task.result) motherSelection.fingerprint = '';
       const label = task.operation_type === 'mother_model_verification' ? '校验' : '登记';
@@ -747,7 +774,7 @@ export function installResourceDiscoveryRuntime(dependencies = {}) {
       output.innerHTML = `<button class="btn" onclick="readResourceMotherRegistration(true)">刷新${label}结果</button>${result ? `<p>${label}成功 ${escapeHtml(result.succeeded)}，失败 ${escapeHtml(result.failed)}，跳过 ${escapeHtml(result.skipped)}，待处理 ${escapeHtml(result.pending)}</p>` : ''}${details ? `<ul>${details}</ul>` : ''}`;
       if (reloadCandidates) await window.readResourceMotherScan(motherSelection.page);
     } catch (error) {
-      if (output.isConnected && id === sessionStorage.getItem(MOTHER_REGISTRATION_TASK_KEY)) output.textContent = error.message;
+      if (output.isConnected) output.textContent = error.message;
     }
   };
   window.refreshResourceDiscoveryCache = () => refreshCache(true, {force: true});

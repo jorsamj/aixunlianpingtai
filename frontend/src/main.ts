@@ -1,17 +1,20 @@
 import {createApp,h} from 'vue';
 import {createPinia} from 'pinia';
-import {ElConfigProvider,ElButton,ElInput,ElSelect,ElOption,ElTable,ElTableColumn,ElTag,ElPagination,ElDrawer,ElAlert,ElEmpty,ElSkeleton,ElCheckbox,ElDropdown,ElDropdownMenu,ElDropdownItem} from 'element-plus';
+import {ElConfigProvider,ElButton,ElInput,ElSelect,ElSelectV2,ElPopover,ElOption,ElTable,ElTableColumn,ElTag,ElPagination,ElDrawer,ElDialog,ElAlert,ElEmpty,ElSkeleton,ElCheckbox,ElDropdown,ElDropdownMenu,ElDropdownItem} from 'element-plus';
 import zhCn from 'element-plus/es/locale/lang/zh-cn';
 import 'element-plus/theme-chalk/base.css';
 import 'element-plus/theme-chalk/el-button.css';
 import 'element-plus/theme-chalk/el-input.css';
 import 'element-plus/theme-chalk/el-select.css';
+import 'element-plus/theme-chalk/el-select-v2.css';
+import 'element-plus/theme-chalk/el-popover.css';
 import 'element-plus/theme-chalk/el-option.css';
 import 'element-plus/theme-chalk/el-table.css';
 import 'element-plus/theme-chalk/el-table-column.css';
 import 'element-plus/theme-chalk/el-tag.css';
 import 'element-plus/theme-chalk/el-pagination.css';
 import 'element-plus/theme-chalk/el-drawer.css';
+import 'element-plus/theme-chalk/el-dialog.css';
 import 'element-plus/theme-chalk/el-overlay.css';
 import 'element-plus/theme-chalk/el-alert.css';
 import 'element-plus/theme-chalk/el-empty.css';
@@ -66,7 +69,7 @@ async function mountView(host:HTMLElement,context:PreviewContext|MaterialContext
   if('signal' in context&&context.signal.aborted)return ()=>{};
   const app=createApp({render:()=>h(ElConfigProvider,{locale:zhCn},()=>h(component,{context}))});
   app.use(createPinia());
-  for(const [name,component] of Object.entries({ElButton,ElInput,ElSelect,ElOption,ElTable,ElTableColumn,ElTag,ElPagination,ElDrawer,ElAlert,ElEmpty,ElSkeleton,ElCheckbox,ElDropdown,ElDropdownMenu,ElDropdownItem}))app.component(name,component);
+  for(const [name,component] of Object.entries({ElButton,ElInput,ElSelect,ElSelectV2,ElPopover,ElOption,ElTable,ElTableColumn,ElTag,ElPagination,ElDrawer,ElDialog,ElAlert,ElEmpty,ElSkeleton,ElCheckbox,ElDropdown,ElDropdownMenu,ElDropdownItem}))app.component(name,component);
   host.textContent='';app.mount(host);
   return ()=>{app.unmount()};
 }

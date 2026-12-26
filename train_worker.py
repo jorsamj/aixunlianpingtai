@@ -850,18 +850,18 @@ def publish_epoch_progress(job_file, telemetry, trainer, requested_total_epochs)
 def publish_ai_continuation_epoch_progress(
     job_file, telemetry, trainer, *, base_completed_epochs, extra_epochs,
 ):
-    telemetry.on_epoch_end(trainer)
-    progress = dict(telemetry.latest_epoch or {})
-    phase_epoch = int(
-        progress.get("epoch") or (int(getattr(trainer, "epoch", 0)) + 1)
-    )
-    phase_total = max(
-        phase_epoch,
-        int(progress.get("total_epochs") or extra_epochs or phase_epoch),
-    )
     base = max(0, int(base_completed_epochs or 0))
-    epoch = base + phase_epoch
-    total = max(epoch, base + phase_total)
+    extra = max(1, int(extra_epochs or 1))
+    telemetry.on_epoch_end(trainer, epoch_offset=base, phase="ai_continuation")
+    progress = dict(telemetry.latest_epoch or {})
+    epoch = int(progress.get("epoch") or (base + int(getattr(trainer, "epoch", 0)) + 1))
+    phase_epoch = max(1, epoch - base)
+    # ``latest_epoch["total_epochs"]`` is the cumulative target the recorder
+    # derives from base + this phase's planned epochs, so the phase length is
+    # the remainder instead of the whole cumulative number.
+    recorded_total = int(progress.get("total_epochs") or 0)
+    total = max(epoch, recorded_total, base + extra)
+    phase_total = max(phase_epoch, total - base)
     percent = _training_phase_percent(
         phase_epoch, phase_total, phase_start=90.0, phase_end=95.0,
     )
@@ -896,6 +896,12 @@ def attach_ai_continuation_callbacks(
     total = base + extra
 
     def on_fit_epoch_end(trainer):
+        if telemetry.final_eval_active:
+            # Ultralytics final_eval re-enters this callback with a temporarily
+            # incremented epoch; it is validation of the saved best model, not a
+            # new training epoch. The recorder captures that validation from the
+            # completed final_eval itself, so nothing is recorded or published here.
+            return None
         return publish_ai_continuation_epoch_progress(
             job_file, telemetry, trainer,
             base_completed_epochs=base, extra_epochs=extra,
@@ -1302,6 +1308,8 @@ def main():
         from ultralytics import YOLO
         from platform_core.training_metrics import (
             TrainingMetrics,
+            checkpoint_binding,
+            read_metrics,
             validate_frozen_gpu_budget,
             validate_frozen_resource_budget,
         )
@@ -1415,6 +1423,7 @@ def main():
             resolved,
             gpu_uuid=resource_context.get("gpu_uuid"),
             task_id=read_json(job_file, {}).get("id"),
+            attempt=int(getattr(args, "execution_attempt", 0) or 0),
         )
         telemetry.start()
         publish_startup_stage(job_file, "initializing_trainer", "初始化训练器与数据加载器", 26)
@@ -1426,6 +1435,11 @@ def main():
         ai_cfg=read_json(Path(args.ai_config),{}) if ai_enabled and args.ai_config else {}
         def on_fit_epoch_end(trainer):
             nonlocal gate_reason, ai_plan, ai_rounds
+            if telemetry.final_eval_active:
+                # Final validation of the saved best model: the recorder records
+                # it from the completed final_eval itself, so this callback must
+                # not publish an epoch or gate on it.
+                return
             progress = publish_epoch_progress(job_file, telemetry, trainer, int(args.epochs))
             update_job(job_file, usage_completed_epoch=True)
             epoch = int(progress.get("epoch") or (int(getattr(trainer,"epoch",0))+1))
@@ -1467,7 +1481,7 @@ def main():
             model.add_callback("on_fit_epoch_end", on_fit_epoch_end)
         except Exception as cb_err:
             print(f"[WARN] 阶段质量门禁回调未启用: {cb_err}",flush=True)
-        def attach_resource_callbacks(target, effective_args=None):
+        def attach_resource_callbacks(target, effective_args=None, *, epoch_offset=0, phase="training"):
             runtime_args = recorded_train_params(effective_args or train_args)
             first_batch_seen = False
 
@@ -1475,6 +1489,7 @@ def main():
                 publish_startup_stage(job_file, "initializing_dataloader", "初始化训练数据加载器", 27)
 
             def verify_runtime(trainer):
+                telemetry.bind_trainer(trainer, epoch_offset=epoch_offset, phase=phase)
                 update_job(job_file, training_segment_started_at=now_iso())
                 runtime_resources = telemetry.on_train_start(trainer)
                 if str(trainer.device) != runtime_device:
@@ -1602,6 +1617,7 @@ def main():
                 ) from train_error
             raise
         first_run_dir=runs_dir/args.run_name
+        archived_phase = "training"
         if not (time_cap_state or {}).get("reached") and ai_plan and str(args.ai_action_mode).lower()=="auto" and ai_plan.get("action") in {"supplement_and_retrain","extend_epochs"}:
             first_last=first_run_dir/"weights"/"last.pt"; first_best=first_run_dir/"weights"/"best.pt"
             resume_model=first_last if first_last.is_file() else first_best
@@ -1618,12 +1634,13 @@ def main():
                 print(f"[AI执行] {phase['action']} · 追加 {extra} 轮 · 补充数据 {len(supplemented)} 张",flush=True)
                 cont_args=dict(train_args);cont_args.update({"data":next_data,"epochs":extra,"name":args.run_name+f"_ai{ai_rounds}","project":str(runs_dir),"exist_ok":True})
                 model=YOLO(str(resume_model))
-                attach_ai_continuation_callbacks(model,job_file,telemetry,base_completed_epochs=base_completed_epochs,extra_epochs=extra,attach_resource_callbacks=lambda target: attach_resource_callbacks(target,cont_args))
+                attach_ai_continuation_callbacks(model,job_file,telemetry,base_completed_epochs=base_completed_epochs,extra_epochs=extra,attach_resource_callbacks=lambda target: attach_resource_callbacks(target,cont_args,epoch_offset=base_completed_epochs,phase="ai_continuation"))
                 attach_training_time_cap(model, time_cap_hours, budget=time_cap_state)
                 with scoped_worker_amp_check(amp_decision):
                     train_result=model.train(**cont_args)
                 update_job(job_file, training_segment_finished_at=now_iso())
                 phase["finished_at"]=now_iso()
+                archived_phase = "ai_continuation"
                 update_job(job_file,ai_continuation=phase,progress_percent=95.0,current_epoch=cumulative_total_epochs,total_epochs=cumulative_total_epochs,current_batch=None,total_batches=None,current_item="AI追加训练完成，正在校验模型产物",message="AI追加训练完成，正在校验模型产物")
         run_dir = Path(getattr(model.trainer,"save_dir",runs_dir/args.run_name))
         best = run_dir / "weights" / "best.pt"
@@ -1651,14 +1668,105 @@ def main():
         best_path = next((path for path in verified if Path(path).stem.endswith("_best")), "")
         last_path = next((path for path in verified if Path(path).stem.endswith("_last")), "")
 
-        training_report={"generated_at":now_iso(),"gate_events":gate_events,"quality_gate_reason":gate_reason,"metrics":{},"per_class":[],"weak_labels":[],"test_metrics":{},"test_result":{"status":"not_requested","metrics":{}},"ai_intervention_events":ai_events}
+        # Bind each archived weight to the checkpoint the recorder actually saw.
+        # The archive is the final segment's own best.pt (or last.pt when no best
+        # was produced); a base-phase historical best may be a different file and
+        # must never be presented as this archive's identity.
+        # The recorder thread may be writing its summary while the archive is
+        # bound; a transient read must not turn real checkpoint evidence into
+        # "unrecorded".
+        telemetry_summary = {}
+        for _attempt in range(3):
+            try:
+                telemetry_summary = read_metrics(telemetry.path)
+            except Exception:
+                telemetry_summary = {}
+            if telemetry_summary.get("latest_epoch") or telemetry_summary.get("checkpoint_history"):
+                break
+            time.sleep(0.2)
+
+        def _archived_weight(src, role):
+            binding = checkpoint_binding(src, telemetry_summary, role=role) if src.is_file() else {"identity": "missing"}
+            binding.update(
+                role=role,
+                file_name=src.name,
+                size_bytes=int(src.stat().st_size) if src.is_file() else None,
+                archived_run=Path(run_dir).name,
+            )
+            if not binding.get("phase"):
+                # last.pt has no per-save history; its phase is the archived segment.
+                binding["phase"] = archived_phase
+            return binding
+
+        def _checkpoint_view(row):
+            return {key: row.get(key) for key in (
+                "epoch", "local_epoch", "phase", "attempt", "fitness",
+                "size_bytes", "mtime_ns", "recorded_at", "accepted_as_best",
+            ) if key in row} if isinstance(row, dict) else {}
+
+        def _validation_view(row):
+            if not isinstance(row, dict):
+                return {}
+            checkpoint = row.get("checkpoint") if isinstance(row.get("checkpoint"), dict) else {}
+            return {
+                "phase": row.get("phase"),
+                "attempt": row.get("attempt"),
+                "metrics": row.get("metrics") or {},
+                "at": row.get("at"),
+                "checkpoint": {key: checkpoint.get(key) for key in (
+                    "size_bytes", "mtime_ns", "fitness", "phase", "attempt",
+                    "checkpoint_epoch", "checkpoint_fitness", "derived_from_epoch",
+                    "rewritten_by_final_eval",
+                ) if key in checkpoint},
+            }
+
+        model_archive = {
+            "selection_rule": "final_segment_best_else_last",
+            "archived_phase": archived_phase,
+            "archived_run": Path(run_dir).name,
+            "best": _archived_weight(best, "best"),
+            "last": _archived_weight(last, "last"),
+            # Shown separately: the run's historical highest metric is not the
+            # formal metric of the delivered checkpoint.
+            "history_best": {
+                "epoch": telemetry_summary.get("best_epoch"),
+                "phase": telemetry_summary.get("best_epoch_phase"),
+                "fitness": telemetry_summary.get("best_epoch_fitness"),
+                "basis": "training_history",
+            },
+            "phase_checkpoints": [
+                _checkpoint_view(row)
+                for row in (telemetry_summary.get("checkpoint_history") or ())
+                if isinstance(row, dict)
+            ][-20:],
+            "final_validations": [
+                _validation_view(row)
+                for row in (telemetry_summary.get("final_validations") or ())
+                if isinstance(row, dict)
+            ][-10:],
+        }
+
+        training_report={"generated_at":now_iso(),"gate_events":gate_events,"quality_gate_reason":gate_reason,"metrics":{},"per_class":[],"weak_labels":[],"test_metrics":{},"test_result":{"status":"not_requested","metrics":{}},"ai_intervention_events":ai_events,"model_archive":model_archive}
         try:
             best_model=YOLO(verified[0])
             val_metrics=best_model.val(data=args.data, split="val", imgsz=int(args.imgsz), device=args.device, verbose=False)
             training_report.update(build_report_from_metrics(val_metrics,getattr(best_model,"names",None)))
+            # The validation above ran on the archived primary file. It may only
+            # be labelled "best metrics" when that file really is the best weight.
+            if best_path and verified and str(verified[0]) == str(best_path):
+                training_report["best_metrics"] = dict(training_report.get("metrics") or {})
+                training_report["metrics_basis"] = "archived_best_checkpoint_validation"
+            else:
+                training_report["metrics_basis"] = "archived_last_checkpoint_validation"
             try:
                 import yaml
-                from platform_core.training_evaluation import evaluate_blind_detection
+                from platform_core.training_evaluation import (
+                    FORMAL_BLIND_EVALUATION_MIN_IMGSZ, evaluate_blind_detection,
+                )
+                # The formal blind benchmark never runs below its documented inference
+                # floor: a small training size is raised for the Test inference instead
+                # of failing an already successful training.
+                blind_imgsz = max(int(args.imgsz), FORMAL_BLIND_EVALUATION_MIN_IMGSZ)
 
                 runtime_spec=yaml.safe_load(Path(args.data).read_text(encoding="utf-8")) or {}
                 dataset_root=Path(str(runtime_spec.get("path") or "."))
@@ -1694,7 +1802,7 @@ def main():
                         test_inference_started=True
                     results=best_model.predict(
                         source=str(image_path),
-                        imgsz=int(args.imgsz),
+                        imgsz=blind_imgsz,
                         conf=0.001,
                         iou=0.7,
                         device=args.device,
@@ -1725,7 +1833,7 @@ def main():
                 )
                 if blind_result.get("status") == "succeeded":
                     blind_result["protocol"].update({
-                        "predict_imgsz": int(args.imgsz),
+                        "predict_imgsz": int(blind_imgsz),
                         "predict_conf": 0.001,
                         "predict_nms_iou": 0.7,
                     })

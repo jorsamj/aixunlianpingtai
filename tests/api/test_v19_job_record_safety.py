@@ -6,6 +6,7 @@ import uuid
 import pytest
 
 import app as m
+from platform_core import v19_import_runtime as runtime
 
 
 def make_job(client, status="running", phase="ANNOTATION_PARSE"):
@@ -124,12 +125,12 @@ def run_real_image_import(client, monkeypatch, *, lose_record=False, fail_final_
             return result
         monkeypatch.setattr(m, "_v18_import_yolo", after_parse)
     if fail_final_write:
-        original_write = m.v19_write_job
+        original_write = runtime.v19_write_job
         def write(project, job, **kwargs):
             if job["id"] == j and job.get("status") == "done":
                 raise OSError("isolated final status write failure")
             return original_write(project, job, **kwargs)
-        monkeypatch.setattr(m, "v19_write_job", write)
+        monkeypatch.setattr(runtime, "v19_write_job", write)
     m.v19_import_worker(p, "default", j, [])
     return p, j
 
@@ -198,6 +199,7 @@ def test_state_write_failure_is_visible_to_polling_and_later_write_recovers(clie
             raise OSError("isolated job state disk error")
         return original(path, value, *args, **kwargs)
     monkeypatch.setattr(m, "atomic_write_json", fail_job)
+    monkeypatch.setattr(runtime, "atomic_write_json", fail_job)
     with pytest.raises(OSError):
         m.v19_update_job(p, j, progress=88)
     observed = client.get(f"/api/v19/projects/{p}/import/jobs/{j}").json()
@@ -205,6 +207,7 @@ def test_state_write_failure_is_visible_to_polling_and_later_write_recovers(clie
     assert observed["progress"] == 72.7
     assert observed["last_known_status"] == "running"
     monkeypatch.setattr(m, "atomic_write_json", original)
+    monkeypatch.setattr(runtime, "atomic_write_json", original)
     m.v19_update_job(p, j, progress=89)
     assert client.get(f"/api/v19/projects/{p}/import/jobs/{j}").json()["status"] == "running"
 
@@ -217,6 +220,7 @@ def test_persistent_state_failure_does_not_block_next_independent_zip(client, mo
             raise OSError("isolated persistent state write failure")
         return original(path, value, *args, **kwargs)
     monkeypatch.setattr(m, "atomic_write_json", fail_job)
+    monkeypatch.setattr(runtime, "atomic_write_json", fail_job)
     m.v19_import_worker(p, "default", j, [])
     assert m.v19_read_job(p, j)["status"] == "running"  # original evidence remains
     assert client.get(f"/api/v19/projects/{p}/import/jobs/{j}").json()["status"] == "unknown"
@@ -239,7 +243,11 @@ def test_secondary_cleanup_failure_cannot_hide_decisive_worker_exit(client, monk
             raise OSError("isolated secondary cleanup failure")
         return original_cleanup(path, *args, **kwargs)
     monkeypatch.setattr(m, "atomic_write_json", fail_job)
+    monkeypatch.setattr(runtime, "atomic_write_json", fail_job)
+    # Runtime uses its own shutil module object; patch that too so the same
+    # secondary cleanup failure is injected into the shared implementation.
     monkeypatch.setattr(m.shutil, "rmtree", fail_cleanup)
+    monkeypatch.setattr(runtime.shutil, "rmtree", fail_cleanup)
     m.v19_import_worker(p, "default", j, [])
     assert client.get(f"/api/v19/projects/{p}/import/jobs/{j}").json()["status"] == "unknown"
     assert m._v19_fifo_import_jobs(p) == []

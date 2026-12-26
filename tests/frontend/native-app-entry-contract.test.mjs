@@ -18,21 +18,39 @@ test('W13 native routes stay ahead of legacy/catch-all and keep every existing r
   assert.ok(main.includes("name:'"+name+"'"),`existing route was dropped: ${name}`);
 });
 
-test('conversion create and history retain separate owner links and the existing menu names stay',()=>{
- assert.match(algorithms,/convert_version:row\.id/,'version identity must remain bound to the create dialog');
- assert.match(algorithms,/:source-algorithm="conversionEntry\.algorithm" :source-version="conversionEntry\.version"/);
- assert.match(conversion,/legacyUrl\(projectId,'算法列表',algorithmId,versionId,'conversion'\)/,'the complete workbench retains project, algorithm and version identity');
- assert.match(conversion,/:href="legacy">完整转换工作台<\/a>/);
+test('normal Vue conversion and review pages keep business owners while the shell owns compatibility return',()=>{
+ const algorithmDetail=source('app/Algorithms.vue');
+ const conversionHistory=source('app/ConversionHistory.vue');
+ assert.match(algorithmDetail,/function openCreateConversion\(versionId:string,algorithmName\?:string,versionName\?:string\)\{[\s\S]*?nestedQuery\(\{convert_version:versionId/,'the version row must bind the selected version into the conversion dialog query');
+ assert.ok(algorithmDetail.includes('watch([selected,()=>route.query.convert_version]'),'the nested conversion entry must follow the selected algorithm and dialog version');
+ assert.ok(algorithmDetail.includes('conversionEntry.value={algorithm,version};'),'the conversionEntry must retain the algorithm and version identity from the query');
+ assert.match(algorithmDetail,/@click="openConversions\(row\.id\)">转换<\/el-button>/,'each version must keep one persistent conversion entry');
+ assert.match(algorithmDetail,/<ConversionHistoryView[^>]*:algorithm-id="selected" :version-id="conversionsVersion"/,'the conversion record dialog must bind the selected algorithm and version');
+ assert.match(conversionHistory,/openConversionCreate:[\s\S]*?convert_version:selection\.versionId/,'new conversion inside the conversion dialog must retain the selected version identity');
+ assert.match(algorithmDetail,/:project-id="projectId" :source-algorithm="conversionEntry\.algorithm" :source-version="conversionEntry\.version"/,'the create dialog must bind project, algorithm and version identity');
+ assert.doesNotMatch(conversion,/legacyUrl\(/,'conversion creation must stay in the formal Vue workflow');
+ assert.doesNotMatch(conversion,/完整转换工作台/,'the duplicate legacy workbench entry must stay out of the normal page');
  assert.ok(main.includes("path:'/projects/:projectId/conversions/new'"),'standalone conversion deep link must stay');
  assert.ok(algorithms.includes('转换记录'),'native conversion entry missing');
- assert.ok(algorithms.includes("name:'version-conversions'"),'native conversion route target missing');
- assert.match(review, /legacyUrl\(props\.projectId,'自动标注及清洗'\)/,'Legacy review must open in the current project');
- assert.match(review, /<el-button\s+tag="a"\s+:href="legacy">完整审核工作台<\/el-button>/,'Legacy workbench link must stay');
- assert.match(review, /<router-link\s+:to="\{name:'ai-tasks',params:\{projectId\}\}">返回任务列表<\/router-link>/,'native task-list link must keep the current project');
+ assert.ok(main.includes("name:'version-conversions'"),'native conversion route target missing');
+ assert.doesNotMatch(review, /legacyUrl\(|完整审核工作台|返回任务列表/,'normal review navigation is owned by the shared shell');
+ assert.match(app, /WorkspaceBackButton/,'the shared shell owns the business return button');
+ assert.match(app, /legacyEntryUrl/,'the compatibility entry is centralized in the workspace navigation');
  assert.match(navigation, /new URLSearchParams\(\{spa_handoff:'1',project_id:projectId,page,/,'Legacy handoff must encode project and page');
  assert.ok(app.includes("route.name==='ai-tasks'")&&app.includes("route.name==='version-conversions'")&&app.includes("route.name==='service-nodes-native'"),'native page titles missing from shell');
  assert.ok(app.includes("if(page==='算法列表')return {name:'algorithms',params:project};"),'menu target mapping for the algorithm library changed');
  assert.ok(app.includes("if(page==='训练任务')return {name:'training-tasks',params:project};"),'menu target mapping for training tasks changed');
  assert.ok(navigation.includes("['算力与节点','服务节点']"),'service-node menu name/hierarchy changed');
  assert.ok(navigation.includes("['自动标注及清洗','自动标注及清洗']"),'AI annotation menu name/hierarchy changed');
+});
+
+test('training creation keeps app-owned validation instead of native constraint blocking',()=>{
+ const training=source('app/TrainingCreate.vue');
+ // Decimal custom hyper-parameters (lr0/lrf/momentum…) render as native number inputs with
+ // step="1"; native constraint validation must not swallow the submit event, otherwise
+ // 「核验并创建训练」 becomes a dead button with no preview, no POST and no feedback.
+ assert.match(training,/<el-form[^>]*\bnovalidate\b[^>]*@submit\.prevent=/,'training form must not be blocked by native constraint validation');
+ assert.match(training,/numericFields=\[\['epochs','Epochs'\]/,'custom hyper-parameters must stay configurable');
+ const draft=readFileSync(new URL('../../static/modules/training-draft.js',import.meta.url),'utf8');
+ assert.match(draft,/lr0:\s*\.?0*1\b/,'decimal custom defaults must stay available');
 });

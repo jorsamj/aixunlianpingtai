@@ -1,5 +1,5 @@
 import {DataAnalysis, Aim, Grid, VideoPlay, Picture, Film, MagicStick, CollectionTag,
-  Monitor, Connection, Setting, Coin, Link, Files, Sort, ArrowDown, ArrowUp, ArrowLeft, ArrowRight, SetUp}
+  Monitor, Connection, Setting, Coin, Link, Files, Sort, SetUp}
   from '@element-plus/icons-vue';
 
 // Keep the product menu order and the existing legacy destination identifiers.
@@ -14,8 +14,7 @@ export const menuIcons = {
   '总览':DataAnalysis,'质量中心':Aim,'算法列表':Grid,'训练任务':VideoPlay,'数据集':Picture,
   '视频切帧':Film,'自动标注及清洗':MagicStick,'标签管理':CollectionTag,'服务节点':Monitor,
   '部署资源':Connection,'模型配置':Setting,'存储配置':Coin,'平台对接':Link,'训练策略':SetUp,
-  '畅联云数据':Files,'历史数据迁移中心':Sort,'AI算法底座':Grid,
-  expand:ArrowDown, fold:ArrowUp, collapse:ArrowLeft, restore:ArrowRight,
+  '畅联云数据':Files,'历史数据迁移中心':Sort,
 };
 export function legacyUrl(projectId:string,page:string,algorithmId='',versionId='',action=''){
   return '/?'+new URLSearchParams({spa_handoff:'1',project_id:projectId,page,algorithm_id:algorithmId,version_id:versionId,action});

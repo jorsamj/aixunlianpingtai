@@ -84,6 +84,39 @@ def recovery_failure(task, checkpoint_path, sha256, **overrides):
     return body
 
 
+@pytest.mark.parametrize(("status", "receipt_patch", "expected"), [
+    (TaskStatus.SUCCEEDED, {}, "SUCCEEDED"),
+    (TaskStatus.PARTIAL_SUCCESS, {"result_status": "PARTIAL_SUCCESS"}, "PARTIAL_SUCCESS"),
+    (TaskStatus.FAILED, {}, "FAILED"),
+    (TaskStatus.RUNNING, {}, "RUNNING"),
+    (TaskStatus.SUCCEEDED, {"attempt": 1}, None),
+    (TaskStatus.SUCCEEDED, {"task_id": "another-task"}, None),
+    (TaskStatus.SUCCEEDED, {"project_id": "another-project"}, None),
+    (TaskStatus.SUCCEEDED, {"result_ref": None}, None),
+    (TaskStatus.SUCCEEDED, {"checkpoint_sha256": "invalid"}, None),
+])
+def test_checkpoint_execution_projects_only_current_worker_evidence(status, receipt_patch, expected):
+    task = failed_training_task()
+    task.status = status
+    task.attempt = 2
+    task.retry_of = task.task_id
+    task.result_ref = "result.json"
+
+    class Artifacts(FakeArtifacts):
+        def read_json(self, task_id, ref, default=None):
+            if ref == "checkpoint-recovery-2.json":
+                return {
+                    "task_id": task_id, "project_id": task.project_id, "attempt": 2,
+                    "checkpoint_sha256": "a" * 64, "result_status": "SUCCEEDED",
+                    "result_ref": "result.json", **receipt_patch,
+                }
+            return default
+
+    truth = training_recovery_truth(task, Artifacts({}))
+    assert (truth["checkpoint_execution"] or {}).get("status") == expected
+    assert training_recovery_truth(task, FakeArtifacts({}))["checkpoint_execution"] is None
+
+
 def test_completed_epochs_alone_never_create_recovery_truth(tmp_path):
     task = failed_training_task()
     checkpoint = tmp_path / "best.pt"

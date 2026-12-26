@@ -16,7 +16,7 @@ test('training resources allow explicit trusted .pt preload into the existing du
   assert.match(resources,/uploadResourceMotherModel\(this\)/);
   assert.match(resources,/\/api\/v63\/base-models\/upload/);
   assert.match(backend,/root = DATA_DIR \/ "models"/);
-  assert.match(backend,/app\.include_router\(create_runtime_catalog_router_4\(_runtime_catalog_service\)\)/);
+  assert.match(backend,/app\.include_router\(create_runtime_catalog_router_4\(_runtime_catalog_service,\s*browser_actor=lambda request: _verified_operation_actor\(request\)\)\)/);
   assert.match(catalogApi,/@router\.post\('\/api\/v63\/base-models\/upload'\)[\s\S]*?return await service\(\)\.upload_preinstalled_base_model\(\s*file, project_id=project_id, algorithm_id=algorithm_id\s*\)/);
   const upload = catalogService.split('async def upload_preinstalled_base_model(')[1].split('\n    def ')[0];
   assert.match(upload,/root = data_dir \/ "models"/);
@@ -59,7 +59,8 @@ test('first train task selects an actually prepared model; iteration remains ver
 });
 
 test('remote scheduler offers local preinstalled weights not downloadable official names', () => {
-  assert.match(backend,/scheduler_models = _prepared_mother_model_rows\(\)/);
+  assert.match(catalogService,/scheduler_models = _prepared_mother_model_rows\(\)/);
+  assert.match(backend,/return _runtime_catalog_service\(\)\.training_options\(project_id=project_id, algorithm_id=algorithm_id\)/);
   assert.match(controlPlane,/REMOTE_TRAINING_BASE_MODEL_NOT_PREPARED/);
   assert.match(controlPlane,/self\._stage_direct_model\(/);
 });

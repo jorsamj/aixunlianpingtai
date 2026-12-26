@@ -35,30 +35,92 @@ test('row menu: measured response, viewport, keyboard and single owner', async (
   cdp.on('Tracing.dataCollected', ({value}) => trace.push(...value));
   await cdp.send('Tracing.start', {categories: 'devtools.timeline,blink.user_timing', transferMode: 'ReportEvents'});
   const measures = [];
+  const metricNames = ['TaskDuration', 'ScriptDuration', 'LayoutDuration', 'RecalcStyleDuration', 'LayoutCount', 'RecalcStyleCount'];
+  let metricsAvailable = false;
+  try { await cdp.send('Performance.enable'); metricsAvailable = true; } catch {}
+  const metricSnapshot = async () => {
+    if (!metricsAvailable) return null;
+    const payload = await cdp.send('Performance.getMetrics');
+    return Object.fromEntries(payload.metrics.map(({name, value}) => [name, value]));
+  };
+  const metricDelta = (before, after) => {
+    if (!before || !after) return null;
+    return Object.fromEntries(metricNames.map(name => [name,
+      Number.isFinite(before[name]) && Number.isFinite(after[name])
+        ? Number(((after[name] - before[name]) * (name.endsWith('Count') ? 1 : 1000)).toFixed(3)) : null]));
+  };
   const api = [];
   page.on('request', req => { if (new URL(req.url()).pathname.startsWith('/api/')) api.push(req.url()); });
-  for (const [width, height] of [[1920,1080], [1440,900], [1366,768], [375,812]]) {
-    await page.setViewportSize({width, height});
-    const summary = page.locator('.entity-more summary').first();
-    await summary.scrollIntoViewIfNeeded();
-    const result = await summary.evaluate(async el => {
-      const card = el.closest('[data-algorithm-id]');
-      const start = performance.now();
-      el.click();
-      await new Promise(requestAnimationFrame);
-      await new Promise(requestAnimationFrame);
-      const menu = document.querySelector('.entity-action-menu') || el.nextElementSibling;
-      const rect = menu.getBoundingClientRect();
-      return {ms: performance.now() - start, width: rect.width, height: rect.height, x: rect.x, y: rect.y,
-        font: getComputedStyle(menu.querySelector('button')).fontSize,
-        itemHeight: menu.querySelector('button').getBoundingClientRect().height,
-        sameCard: card === document.querySelector('[data-algorithm-id="' + card.dataset.algorithmId + '"]') && el.isConnected};
-    });
-    measures.push({viewportWidth: width, viewportHeight: height, ...result});
-    await page.locator('.entity-action-menu').evaluate(el => Promise.all(el.getAnimations().map(animation => animation.finished)));
-    await page.screenshot({path: info.outputPath(`after-${width}.png`)});
-    {
+  try {
+    for (const [width, height] of [[1920,1080], [1440,900], [1366,768], [375,812]]) {
+      await page.setViewportSize({width, height});
+      const summary = page.locator('.entity-more summary').first();
+      await summary.scrollIntoViewIfNeeded();
+      const metricsBefore = await metricSnapshot();
+      // Measure the first real input from its browser timestamp. Timing a
+      // DevTools evaluation around el.click() also includes work before the
+      // synthetic event is dispatched, with no equivalent user input.
+      await summary.evaluate(el => {
+        const card = el.closest('[data-algorithm-id]');
+        const longTasks = [];
+        const longTaskSupported = typeof PerformanceObserver !== 'undefined'
+          && (PerformanceObserver.supportedEntryTypes || []).includes('longtask');
+        window.__rowMenuSample = null;
+        el.addEventListener('pointerup', event => {
+          if (!event.isTrusted || event.button !== 0) return;
+          const start = event.timeStamp;
+          const inputDelayMs = performance.now() - start;
+          const fontsBefore = document.fonts?.status || null;
+          const longTaskObserver = longTaskSupported ? new PerformanceObserver(list => {
+            for (const entry of list.getEntries()) {
+              longTasks.push({startMs: Number((entry.startTime - start).toFixed(3)), durationMs: Number(entry.duration.toFixed(3))});
+            }
+          }) : null;
+          longTaskObserver?.observe({entryTypes: ['longtask']});
+          let mountObservedMs = null;
+          const mountObserver = new MutationObserver(() => {
+            if (mountObservedMs == null && document.querySelector('.entity-action-menu')) {
+              mountObservedMs = performance.now() - start;
+            }
+          });
+          mountObserver.observe(document.body, {childList: true});
+          requestAnimationFrame(() => {
+            const firstRafAtMs = performance.now() - start;
+            requestAnimationFrame(() => {
+              const ms = performance.now() - start;
+              const menu = document.querySelector('.entity-action-menu');
+              const item = menu?.querySelector('button');
+              mountObserver.disconnect();
+              const rect = menu?.getBoundingClientRect();
+              const value = {
+                ms, width: rect?.width, height: rect?.height, x: rect?.x, y: rect?.y,
+                font: item ? getComputedStyle(item).fontSize : null,
+                itemHeight: item?.getBoundingClientRect().height,
+                sameCard: card === document.querySelector('[data-algorithm-id="' + card.dataset.algorithmId + '"]') && el.isConnected,
+                timing: {inputDelayMs, mountObservedMs, firstRafAtMs, secondRafAtMs: ms,
+                  raf2WaitAfterFirstRafMs: ms - firstRafAtMs,
+                  fontsBefore, fontsAfter: document.fonts?.status || null,
+                  longTaskSupported, longTasks},
+              };
+              setTimeout(() => {
+                longTaskObserver?.disconnect();
+                window.__rowMenuSample = value;
+              }, 0);
+            });
+          });
+        }, {once: true, capture: true});
+      });
+      await summary.click();
+      await expect.poll(() => page.evaluate(() => window.__rowMenuSample?.ms)).toBeDefined();
+      const result = await page.evaluate(() => window.__rowMenuSample);
+      const metricsAfter = await metricSnapshot();
+      measures.push({viewportWidth: width, viewportHeight: height, ...result, performanceMetrics: metricDelta(metricsBefore, metricsAfter)});
+      console.log('ROW_MENU_SAMPLE', JSON.stringify(measures.at(-1)));
+      await info.attach(`menu-performance-${width}`, {body: JSON.stringify(measures.at(-1), null, 2), contentType: 'application/json'});
+      await page.locator('.entity-action-menu').evaluate(el => Promise.all(el.getAnimations().map(animation => animation.finished)));
+      await page.screenshot({path: info.outputPath(`after-${width}.png`)});
       expect(result.ms).toBeLessThan(100);
+      expect(result.timing.mountObservedMs).not.toBeNull();
       expect(result.width).toBeGreaterThanOrEqual(220);
       expect(result.itemHeight).toBeGreaterThanOrEqual(42);
       expect(parseFloat(result.font)).toBeGreaterThanOrEqual(14);
@@ -67,15 +129,16 @@ test('row menu: measured response, viewport, keyboard and single owner', async (
       expect(result.x + result.width).toBeLessThanOrEqual(width);
       expect(result.y + result.height).toBeLessThanOrEqual(height);
       expect(result.sameCard).toBe(true);
+      await page.keyboard.press('Escape');
     }
-    await page.keyboard.press('Escape');
+  } finally {
+    await info.attach('menu-performance', {body: JSON.stringify(measures, null, 2), contentType:'application/json'});
+    const ended = new Promise(resolve => cdp.once('Tracing.tracingComplete', resolve));
+    await cdp.send('Tracing.end');
+    await ended;
+    await info.attach('chrome-performance', {body: JSON.stringify({traceEvents: trace}), contentType: 'application/json'});
+    console.log('AFTER', JSON.stringify(measures));
   }
-  await info.attach('menu-performance', {body: JSON.stringify(measures, null, 2), contentType:'application/json'});
-  const ended = new Promise(resolve => cdp.once('Tracing.tracingComplete', resolve));
-  await cdp.send('Tracing.end');
-  await ended;
-  await info.attach('chrome-performance', {body: JSON.stringify({traceEvents: trace}), contentType: 'application/json'});
-  console.log('AFTER', JSON.stringify(measures));
   expect(api).toEqual([]);
   await expect(page.locator('.nav-project, #projectBadge')).toHaveCount(0);
   const first = page.locator('.entity-more summary').first();

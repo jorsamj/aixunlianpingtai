@@ -13,7 +13,8 @@ test('the Vue initialization panel reads the same formal preview contract', () =
   assert.match(component, /advanced_label_config/);
   assert.match(component, /transfer_strategy/);
   // The panel never computes a weight strategy of its own.
-  assert.doesNotMatch(component, /YOLO\(|torch|ultralytics|state_dict/);
+  assert.match(component, /framework: props\.framework \|\| 'ultralytics'/);
+  assert.doesNotMatch(component, /YOLO\(|torch|state_dict|from ['"]ultralytics['"]/);
   assert.doesNotMatch(component, /output_name\s*or\s*display_name/);
 });
 
@@ -38,12 +39,12 @@ test('the Vue training workspace mounts the panel on the same draft fields', () 
   assert.match(create, /has-previous-version/);
 });
 
-test('the Vue panel offers a qualified mother-model choice for first training', () => {
-  assert.match(component, /\/api\/training_options/);
-  assert.match(component, /allowModelChoice/);
-  assert.match(component, /update:model/);
-  assert.match(component, /data-vue-model-select/);
-  assert.match(component, /item\?\.trainable === false/);
-  assert.match(create, /:allow-model-choice="!draft\.baseVersionId"/);
-  assert.match(create, /@update:model="value => draft\.config\.model = value"/);
+test('the resource section owns first-training model choice and the panel previews its value', () => {
+  assert.match(create, /baseMode==='mother'/);
+  assert.match(create, /v-model="draft\.config\.model"[^>]*filterable/);
+  assert.match(create, /v-for="row in motherOptions"/);
+  assert.match(create, /row\.trainable===true/);
+  assert.match(create, /effectiveTransferModel=computed\(\(\)=>String\(draft\.config\.model\|\|engine\.value\?\.base_model\|\|''\)\)/);
+  assert.match(create, /:model="effectiveTransferModel" :framework="transferFramework"/);
+  assert.doesNotMatch(component, /\/api\/training_options|update:model/);
 });

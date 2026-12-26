@@ -43,6 +43,7 @@ async function run(){
   <p>算法 {{ target.algorithmName }}（{{ target.algorithmId }}）</p>
   <p>将删除版本 {{ target.action==='rollback'?deletedVersion(target):target.versionName+'（'+target.versionId+'）' }}</p>
   <p v-if="target.action==='rollback'">回到版本 {{ target.versionName }}（{{ target.versionId }}）</p>
+  <p v-if="target.action==='rollback'">这里只回退本平台的当前版本指针，不执行远端交付版本回退或撤销历史发布记录；新畅联（CHANG_LIAN）外部算法的远端版本删除/回退当前后端未开放。</p>
   <p>服务端会检查训练、转换、部署测试和待审核在线回流引用。线上部署实例需要另行核对。</p>
   <el-alert v-if="error" :title="error" type="error" :closable="false"/>
   <p v-if="unknown" role="status">操作结果尚未确认。请核对服务端记录，避免重复提交。</p>

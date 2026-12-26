@@ -1,16 +1,25 @@
 <script setup lang="ts">
-import {onMounted,onUnmounted,ref,watch} from 'vue';
+import {computed,onMounted,onUnmounted,ref,watch} from 'vue';
 import type {init} from './echarts';
-const props=defineProps<{scores:Record<string,number>}>();
+const props=defineProps<{scores:Record<string,number|null>}>();
+const rows=computed(()=>Object.entries(props.scores).map(([label,value])=>{
+ const valid=typeof value==='number'&&Number.isFinite(value);
+ return {label,value:valid?Math.max(0,Math.min(100,value)):null};
+}));
+const described=computed(()=>rows.value.map(row=>`${row.label} ${row.value===null?'未提供':row.value.toFixed(1)}`).join('，'));
 const host=ref<HTMLElement>();
 let chart:ReturnType<typeof init>|undefined,observer:ResizeObserver|undefined,active=true;
 function draw(){
-  const rows=Object.entries(props.scores).filter(([,value])=>Number.isFinite(value));
+  if(!chart)return;
+  const current=rows.value;
   chart?.setOption({
     animation:false,
-    grid:{left:12,right:28,top:10,bottom:25,containLabel:true},
-    xAxis:{type:'value'},yAxis:{type:'category',inverse:true,data:rows.map(([label])=>label)},
-    series:[{type:'bar',data:rows.map(([,value])=>value),itemStyle:{color:'#3f4650'},label:{show:true,position:'right'}}]
+    grid:{left:10,right:48,top:10,bottom:26,containLabel:true},
+    xAxis:{type:'value',min:0,max:100,interval:20,axisLabel:{formatter:(value:number)=>String(value)}},
+    yAxis:{type:'category',inverse:true,data:current.map(row=>row.value===null?`${row.label}（未提供）`:row.label),
+      axisLabel:{width:112,overflow:'break',lineHeight:16}},
+    series:[{name:'维度评分（0–100）',type:'bar',barMaxWidth:18,data:current.map(row=>row.value),itemStyle:{color:'#3f4650'},
+      label:{show:true,position:'right',distance:6,color:'#111827',fontSize:12,formatter:(params:{value?:unknown})=>typeof params.value==='number'?params.value.toFixed(1):''}}]
   });
 }
 onMounted(async()=>{
@@ -19,12 +28,12 @@ onMounted(async()=>{
   chart=init(host.value);draw();
   observer=new ResizeObserver(()=>chart?.resize());observer.observe(host.value);
 });
-watch(()=>props.scores,draw);
+watch(()=>props.scores,draw,{deep:true});
 onUnmounted(()=>{active=false;observer?.disconnect();chart?.dispose()});
 </script>
 
 <template>
-  <div ref="host" class="scores" role="img" :aria-label="Object.entries(scores).map(([label,value])=>label+' '+value).join('，')"/>
+  <div ref="host" class="scores" role="img" :aria-label="described" :data-chart-values="JSON.stringify(rows)"/>
 </template>
 
 <style scoped>

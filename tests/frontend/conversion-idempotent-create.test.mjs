@@ -37,3 +37,38 @@ test('a late recovery cannot close a newer modal and retry retains the frozen re
  const h=recoveryFixture();h.setReply('wait');const reading=h.window.verifyPendingConversion428('a','v');h.replace();h.finish({found:true,job:{id:'job'}});await reading;assert.deepEqual(h.calls,['GET']);
  const retry=recoveryFixture();await retry.window.retryPendingConversion428('a','v');assert.deepEqual(retry.calls,['POST','close','clear','history']);assert.equal(retry.pending.payload.request_id,'conv_original');
 });
+
+test('legacy MagicMind submission requires ready evidence and sends the selected chip and vendor',async()=>{
+ const form={dataset:{}},radio={value:'cambricon',dataset:{vendorId:'cam'}},posts=[],messages=[];
+ const resource={id:'mm',targets:['cambricon'],status:'ready'};
+ const values={conv428Resource:'mm',conv428Precision:'fp16',conv428Input:'960',conv428Chip:'s4'};
+ const state={conv428ResourcesCurrent:true,conv428Resources:[resource]};
+ const context={state,window:null,document:{
+  querySelector:selector=>selector==='.convert428-create'?form:selector.includes('conv428Target')?radio:null,
+  getElementById:id=>values[id]?{value:values[id]}:null,
+ },pid:()=> 'p',conversionPending428:new Set(),conversionUnknown428:new Set(),
+ pendingConversion428:()=>null,conversionCscRequest428:()=>({preset:'none'}),
+ toast:message=>messages.push(message),deployResources428:async()=>({items:[resource]}),
+ newConversionRequestId428:()=> 'req-mm',savePendingConversion428(){},clearPendingConversion428(){},
+ PlatformCore:{withRequestDeadline:operation=>operation(new AbortController().signal)},
+ api:async(url,options)=>posts.push([url,JSON.parse(options.body)]),localStorage:{removeItem(){}},
+ cacheKey428:()=> 'history',deploymentHistory428:async()=>({items:[]}),closeModal(){},
+ rememberVersionConversion428:(_aid,_vid,history)=>history,replaceVersionConversionBody428:()=>true,
+ scheduleVersionConversionPoll428(){},
+ };
+ context.window=context;
+ vm.runInNewContext(source.slice(source.indexOf('  window.submitConvert428=async function'),source.indexOf('  // ---------------------- training creation from algorithm')),context);
+ await context.submitConvert428('a','v');
+ assert.deepEqual(posts,[]);
+ assert.match(messages.at(-1),/等待后端参数核验/);
+ state.conv428Resolved={ready:true,params:{chip:'mlu370-s4'}};
+ await context.submitConvert428('a','v');
+ assert.equal(posts.length,1);
+ assert.equal(posts[0][0],'/api/v39/projects/p/deploy/jobs');
+ assert.equal(posts[0][1].target,'cambricon');
+ assert.equal(posts[0][1].params.local_vendor_id,'cam');
+ assert.equal(posts[0][1].params.local_chip_id,'s4');
+ assert.equal(posts[0][1].params.chip,'mlu370-s4');
+ assert.equal('input_size' in posts[0][1].params,false);
+ assert.match(messages.at(-1),/已受理/);
+});

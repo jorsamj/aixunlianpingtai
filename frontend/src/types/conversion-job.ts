@@ -41,6 +41,8 @@ export interface ConversionCatalogChip {
 export interface ConversionChipCapabilityResource {
   resource_id?: string;
   resource_name?: string;
+  ready?: boolean;
+  allowed_precisions?: string[];
   status?: string;
   status_label?: string;
   detection_state?: string;
@@ -92,6 +94,7 @@ export interface DeployResourceDetection {
 
 export interface DeployResource {
   id: string;
+  config_revision?: string;
   name?: string;
   kind?: string;
   mode?: string;
@@ -99,6 +102,10 @@ export interface DeployResource {
   targets?: string[];
   supported_chips?: string[];
   supported_precisions?: string[];
+  detected_soc_versions?: string[];
+  remote_health?: {tools?: {soc_versions?: string[]};soc_versions?: string[]};
+  chip_capabilities?: Record<string, string[] | {precisions?: string[]}>;
+  precision_capabilities?: Record<string, string[] | {precisions?: string[]}>;
   detection?: DeployResourceDetection | null;
   message?: string;
   solution?: string;
@@ -116,7 +123,11 @@ export interface DeployResource {
   env_script?: string;
   remark?: string;
   last_checked_at?: string;
-  agent_nodes?: {node_id?:string;display_name?:string}[];
+  agent_nodes?: {
+    node_id?:string;display_name?:string;build_id?:string;capability?:string;
+    supported_chips?:string[];supported_precisions?:string[];sdk_version?:string;
+    chip_capabilities?:Record<string,{precisions?:string[]}|string[]>;
+  }[];
 }
 
 export interface ConversionSource {
@@ -186,6 +197,18 @@ export interface ConversionJobRequest {
   calibration_split?: string;
   calibration_count?: number;
   request_id?: string;
+}
+
+export type SophonRecoveryMode = 'onnx' | 'bmodel' | 'diagnostic';
+export interface SophonRecoveryIntent {
+  requestId: string;
+  mode: SophonRecoveryMode;
+  jobId: string;
+  sourceId: string;
+  sourceSha256: string;
+  resourceId: string;
+  binding: string;
+  sampleDigests: string[];
 }
 
 export interface ConversionJobOutput {
@@ -286,6 +309,7 @@ export interface ConversionNumericHistoryEntry {
 // returns it, including the read-only `delivery_quality` projection.
 export interface ConversionJobDetail {
   id: string;
+  request_id?: string;
   project_id?: string;
   source_id?: string;
   source_name?: string;
@@ -309,6 +333,8 @@ export interface ConversionJobDetail {
   calibration_split?: string;
   params?: Record<string, unknown>;
   requested_params?: Record<string, unknown>;
+  sophon_resume?: Array<'onnx' | 'bmodel'>;
+  sophon_diagnostic_available?: boolean;
   source_trace?: Record<string, unknown>;
   source_meta?: Record<string, unknown>;
   outputs?: ConversionJobOutput[];

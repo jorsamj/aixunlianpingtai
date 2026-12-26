@@ -94,7 +94,7 @@ def _params(*, precision="fp32", opset=12, dynamic=False, simplify=False) -> dic
 
 def _run_export_job(
     tmp_path_factory, label: str, *, params: dict, job_id: str = "",
-    allow_failure: bool = False,
+    allow_failure: bool = False, source_checkpoint: Path | None = None,
 ) -> dict:
     """Create a random-weight PT, then run the real deployment worker export."""
     base = tmp_path_factory.mktemp(label)
@@ -103,9 +103,11 @@ def _run_export_job(
     job_dir = deploy / "jobs" / job_id
     source_dir = job_dir / "source"
     source_dir.mkdir(parents=True)
-    model = YOLO("yolo11n.yaml")
     source = source_dir / "yolo11n-random.pt"
-    model.save(str(source))
+    if source_checkpoint is None:
+        YOLO("yolo11n.yaml").save(str(source))
+    else:
+        shutil.copyfile(source_checkpoint, source)
     source_sha = _sha256(source)
     job = {
         "id": job_id,
@@ -226,11 +228,24 @@ def real_numeric(real_conversion):
 
 
 @pytest.fixture(scope="module")
-def real_fp16_conversion(tmp_path_factory):
+def real_fp16_conversion(tmp_path_factory, real_conversion):
     return _run_export_job(
         tmp_path_factory, "real-pt-onnx-fp16", params=_params(precision="fp16"),
-        job_id="real-pt-onnx-fp16", allow_failure=True,
+        job_id="real-pt-onnx-fp16", allow_failure=True, source_checkpoint=real_conversion["source"],
     )
+
+
+def test_real_fp32_and_fp16_share_checkpoint_and_comparison_images(real_conversion, real_fp16_evidence):
+    half = real_fp16_evidence["conversion"]
+    assert not half.get("blocked_by_environment"), half.get("error")
+    assert real_conversion["source_sha"] == half["source_sha"]
+    assert real_conversion["onnx_sha"] != half["onnx_sha"]
+    assert [_sha256(path) for path in real_conversion["images"]] == [_sha256(path) for path in half["images"]]
+    full = _publish_numeric_evidence(real_conversion, label="fp32-paired")
+    for evidence, layout in ((full, real_conversion), (real_fp16_evidence, half)):
+        assert evidence["request"]["source_sha256"] == layout["source_sha"]
+        assert evidence["request"]["onnx_sha256"] == layout["onnx_sha"]
+        assert evidence["result"]["status"] == "completed", evidence["result"]
 
 
 @pytest.fixture(scope="module")

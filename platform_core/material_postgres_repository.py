@@ -118,6 +118,147 @@ class PostgresMaterialRepository:
             found = {str(row["id"]): material_from_postgres(row) for row in cursor.fetchall()}
         return [found[value] for value in ids if value in found]
 
+    def find_existing_content_hashes(self, hashes: Iterable[str]) -> set[str]:
+        """Return normalized content SHA256 values already indexed for this project."""
+        existing: set[str] = set()
+        pending: set[str] = set()
+        with closing(self._connect()) as connection, connection.cursor() as cursor:
+            def fetch_pending() -> None:
+                if not pending:
+                    return
+                batch = list(pending)
+                cursor.execute(
+                    "SELECT DISTINCT lower(btrim(content_sha256)) AS content_sha256 "
+                    f"FROM {SCHEMA}.material WHERE project_id=%s "
+                    "AND content_sha256 IS NOT NULL "
+                    "AND btrim(content_sha256) <> '' "
+                    "AND lower(btrim(content_sha256)) = ANY(%s)",
+                    (self.project_id, batch),
+                )
+                existing.update(
+                    str(row["content_sha256"]) for row in cursor.fetchall()
+                )
+                pending.clear()
+
+            for value in hashes:
+                content_hash = str(value or "").strip().lower()
+                if not content_hash or content_hash in existing:
+                    continue
+                pending.add(content_hash)
+                if len(pending) == 500:
+                    fetch_pending()
+            fetch_pending()
+        return existing
+
+    def find_existing_storage_references(
+        self, references: Iterable[tuple[object, object]],
+    ) -> set[tuple[str, str]]:
+        """Return exact source/object-key pairs already indexed in bounded batches."""
+        existing: set[tuple[str, str]] = set()
+        pending: set[tuple[str, str]] = set()
+        with closing(self._connect()) as connection, connection.cursor() as cursor:
+            def fetch_pending() -> None:
+                if not pending:
+                    return
+                batch = list(pending)
+                cursor.execute(
+                    "SELECT DISTINCT m.storage_source_id, m.object_key "
+                    f"FROM {SCHEMA}.material m "
+                    "JOIN unnest(%s::text[], %s::text[]) "
+                    "AS requested(storage_source_id, object_key) "
+                    "ON requested.storage_source_id=m.storage_source_id "
+                    "AND requested.object_key=m.object_key "
+                    "WHERE m.project_id=%s",
+                    (
+                        [reference[0] for reference in batch],
+                        [reference[1] for reference in batch],
+                        self.project_id,
+                    ),
+                )
+                existing.update(
+                    (str(row["storage_source_id"]), str(row["object_key"]))
+                    for row in cursor.fetchall()
+                )
+                pending.clear()
+
+            for source_id, object_key in references:
+                reference = (str(source_id or "").strip(), str(object_key or ""))
+                if not reference[0] or not reference[1] or reference in existing:
+                    continue
+                pending.add(reference)
+                if len(pending) == 500:
+                    fetch_pending()
+            fetch_pending()
+        return existing
+
+    def get_by_storage_references(self, references) -> dict[tuple[str, str], dict]:
+        """Decode requested source/object pairs, keeping the first created row per pair."""
+        references = list(references)
+        if len(references) > 500:
+            raise ValueError("storage reference lookup is limited to 500")
+
+        def reference_text(value):
+            if value is None:
+                return None
+            if isinstance(value, bool):
+                return "1" if value else "0"
+            return value if isinstance(value, str) else str(value)
+
+        requested = []
+        seen = set()
+        for source_id, object_key in references:
+            pair = (reference_text(source_id), reference_text(object_key))
+            if pair[0] is None or pair[1] is None or pair in seen:
+                continue
+            seen.add(pair)
+            requested.append(pair)
+        if not requested:
+            return {}
+        with closing(self._connect()) as connection, connection.cursor() as cursor:
+            cursor.execute(
+                f"SELECT m.* FROM {SCHEMA}.material m "
+                "JOIN unnest(%s::text[], %s::text[]) "
+                "AS requested(storage_source_id, object_key) "
+                "ON requested.storage_source_id=m.storage_source_id "
+                "AND requested.object_key=m.object_key "
+                "WHERE m.project_id=%s ORDER BY m.created_at, m.id",
+                (
+                    [reference[0] for reference in requested],
+                    [reference[1] for reference in requested],
+                    self.project_id,
+                ),
+            )
+            result: dict[tuple[str, str], dict] = {}
+            for row in cursor.fetchall():
+                value = material_from_postgres(row)
+                result.setdefault(
+                    (str(value["storage_source_id"]), str(value["object_key"])),
+                    value,
+                )
+            return result
+
+    def _dataset_delete_claims(self, cursor, dataset_id=None) -> list[dict[str, Any]]:
+        cursor.execute(
+            f"SELECT * FROM {SCHEMA}.material "
+            "WHERE project_id=%s AND payload ? %s::text ORDER BY created_at,id",
+            (self.project_id, DATASET_DELETE_CLAIM_FIELD),
+        )
+        normalized_dataset = None if dataset_id is None else str(dataset_id)
+        rows = [material_from_postgres(row) for row in cursor.fetchall()]
+        return [
+            row for row in rows
+            if row.get(DATASET_DELETE_CLAIM_FIELD)
+            and (
+                normalized_dataset is None
+                or str(row.get("dataset_id") or "default") == normalized_dataset
+            )
+        ]
+
+    def list_dataset_delete_claims(self, dataset_id=None) -> list[dict[str, Any]]:
+        """Read only this project's marked metadata, including valid claims."""
+        with closing(self._connect()) as connection, connection.cursor() as cursor:
+            return self._dataset_delete_claims(cursor, dataset_id)
+
     def consume_many(
         self,
         image_ids: Iterable[str],
@@ -211,9 +352,11 @@ class PostgresMaterialRepository:
             clauses.append("m.processing_status='processed'")
         elif selected.quality_status == "issue":
             clauses.append("m.payload->>'quality_status'='issue'")
+        review_flags = "(LOWER(COALESCE(m.payload->>'annotation_needs_review','false')) IN ('true','1') OR LOWER(COALESCE(m.payload->>'external_annotation_needs_review','false')) IN ('true','1') OR LOWER(COALESCE(m.payload->>'needs_review','false')) IN ('true','1'))"
         if selected.annotation_state == "needs_review":
-            clauses.append("(COALESCE((m.payload->>'annotation_needs_review')::int,0)<>0 OR COALESCE((m.payload->>'external_annotation_needs_review')::int,0)<>0 OR COALESCE((m.payload->>'needs_review')::int,0)<>0)")
+            clauses.append(review_flags)
         elif selected.annotation_state == "partial":
+            clauses.append(f"NOT {review_flags}")
             clauses.append("m.annotated <> 0")
             clauses.append(f"NOT EXISTS (SELECT 1 FROM {SCHEMA}.material_annotation_scope s WHERE s.project_id=m.project_id AND s.material_id=m.id AND s.label_code='*')")
             if selected.partial_labels:
@@ -222,6 +365,14 @@ class PostgresMaterialRepository:
         elif selected.annotation_state:
             clauses.append(f"{_ANNOTATION_STATE_SQL}=%s")
             params.append(selected.annotation_state)
+            clauses.append(f"NOT {review_flags}")
+        if selected.sample_kind == "positive":
+            clauses.append(f"{_ANNOTATION_STATE_SQL}='annotated'")
+            clauses.append("m.box_count > 0")
+            clauses.append(f"NOT {review_flags}")
+        elif selected.sample_kind == "negative":
+            clauses.append(f"{_ANNOTATION_STATE_SQL}='confirmed_empty'")
+            clauses.append(f"NOT {review_flags}")
         if selected.labels:
             clauses.append(f"EXISTS (SELECT 1 FROM {SCHEMA}.material_label ml WHERE ml.project_id=m.project_id AND ml.material_id=m.id AND ml.label_code = ANY(%s))")
             params.append(list(selected.labels))
@@ -451,6 +602,49 @@ class PostgresMaterialRepository:
             self._bump_revision(cursor)
             connection.commit()
         return updated
+
+    @_lifecycle_fenced
+    def clear_orphan_dataset_delete_claims(self, dataset_id, valid_tokens) -> list[str]:
+        """Remove only this project+dataset's unregistered delete claims.
+
+        Caller retains the existing dataset lock, journal and active-token
+        checks. Re-read the marked rows under the transaction and lock them
+        before changing anything so newer claims survive.
+        """
+        dataset_id = str(dataset_id or "default")
+        valid_tokens = set(valid_tokens)
+        if not any(
+            row[DATASET_DELETE_CLAIM_FIELD] not in valid_tokens
+            for row in self.list_dataset_delete_claims(dataset_id)
+        ):
+            return []
+        with closing(self._connect()) as connection, connection.cursor() as cursor:
+            cursor.execute(
+                f"SELECT * FROM {SCHEMA}.material WHERE project_id=%s AND payload ? %s::text "
+                "ORDER BY created_at,id FOR UPDATE",
+                (self.project_id, DATASET_DELETE_CLAIM_FIELD),
+            )
+            changed = []
+            for stored in cursor.fetchall():
+                row = material_from_postgres(stored)
+                claim = row.get(DATASET_DELETE_CLAIM_FIELD)
+                if (
+                    not claim
+                    or claim in valid_tokens
+                    or str(row.get("dataset_id") or "default") != dataset_id
+                ):
+                    continue
+                image_id = str(row["id"])
+                cursor.execute(
+                    f"UPDATE {SCHEMA}.material SET payload = payload - %s::text "
+                    "WHERE project_id=%s AND id=%s",
+                    (DATASET_DELETE_CLAIM_FIELD, self.project_id, image_id),
+                )
+                changed.append(image_id)
+            if changed:
+                self._bump_revision(cursor)
+            connection.commit()
+            return changed
 
     def label_reference_usage(self) -> dict[str, dict[str, int]]:
         with closing(self._connect()) as connection, connection.cursor() as cursor:

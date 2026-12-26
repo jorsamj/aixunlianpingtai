@@ -4,6 +4,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+import pytest
 
 import platform_core.video_tasks as video_tasks
 from platform_core.annotation_repository import AnnotationRepository
@@ -108,7 +109,14 @@ def test_worker_extracts_real_video_into_material_library_and_recovers_idempoten
     assert list((project_dir / "annotations").glob("*.json")) == []
 
 
-def test_preview_video_worker_stages_real_frames_without_writing_materials(tmp_path):
+@pytest.mark.parametrize(("sampling", "indices"), [
+    ({"mode": "fixed_count", "fixed_count": 5}, [0, 3, 6, 8, 11]),
+    ({"mode": "interval_seconds", "interval_seconds": 0.5}, [0, 3, 6, 9]),
+    ({"mode": "fps", "extract_fps": 3, "max_frames": 4}, [0, 2, 4, 6]),
+])
+def test_preview_video_worker_stages_real_frames_without_writing_materials(tmp_path, sampling, indices):
+    from platform_core.video_frame_stage import read_page
+
     data = tmp_path / "data"
     project = data / "projects" / "preview-project"
     project.mkdir(parents=True)
@@ -119,7 +127,7 @@ def test_preview_video_worker_stages_real_frames_without_writing_materials(tmp_p
     source.parent.mkdir(parents=True)
     create_video(source)
     artifacts.atomic_write_json(task_id, "payload.json", {
-        "source_ref": "inputs/source.avi", "mode": "fixed_count", "fixed_count": 5,
+        "source_ref": "inputs/source.avi", **sampling,
         "ingestion_mode": "preview", "original_name": "source.avi", "backend": "opencv",
     })
     repository.create(TaskRecord.new(task_id, project.name, TaskKind.VIDEO_FRAMES, "payload.json", "cpu:video",
@@ -130,9 +138,13 @@ def test_preview_video_worker_stages_real_frames_without_writing_materials(tmp_p
     task = repository.get(task_id)
     assert task.status is TaskStatus.SUCCEEDED
     result = artifacts.read_json(task_id, task.result_ref)
-    assert result["extracted_frames"] == 5 and result["ingestion_state"] == "PENDING_CONFIRMATION"
+    assert result["extracted_frames"] == len(indices) and result["ingestion_state"] == "PENDING_CONFIRMATION"
     assert "materials" not in result and "frames" not in result
-    assert artifacts.artifact_path(task_id, result["manifest_ref"]).is_file()
+    manifest = artifacts.artifact_path(task_id, result["manifest_ref"])
+    rows, total = read_page(manifest, result["manifest_revision"], offset=0, limit=10)
+    assert total == len(indices)
+    assert [row["frame_index"] for row in rows] == indices
+    assert [row["frame_time_seconds"] for row in rows] == pytest.approx([index / 6 for index in indices], abs=0.001)
     assert len(MaterialStore(project / "images.json").read().rows) == 0
     assert not (project / "uploads").exists()
 

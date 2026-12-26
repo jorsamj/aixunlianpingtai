@@ -1,6 +1,6 @@
 """HTTP adapters registered at their original positions to retain matching order."""
 from typing import Callable, List
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Header, Query
 from .conversion_management_service import ConversionManagementService
 from .conversion_management_contracts import DeployJobReq, DeployResourceReq, ModelExportReq
 
@@ -30,12 +30,16 @@ def create_conversion_management_router_2(service: Callable[[], ConversionManage
         return service().v39_list_deploy_resources(detect_missing=detect_missing)
 
     @router.post('/api/v39/deploy/resources')
-    def v39_create_deploy_resource(payload: DeployResourceReq):
-        return service().v39_create_deploy_resource(payload)
+    def v39_create_deploy_resource(payload: DeployResourceReq,
+                                   expected_candidate: str | None = Header(default=None, alias='X-Conversion-Discovery-Candidate')):
+        return service().v39_create_deploy_resource(payload, expected_candidate_id=expected_candidate)
 
     @router.put('/api/v39/deploy/resources/{resource_id}')
-    def v39_update_deploy_resource(resource_id: str, payload: DeployResourceReq):
-        return service().v39_update_deploy_resource(resource_id, payload)
+    def v39_update_deploy_resource(resource_id: str, payload: DeployResourceReq,
+                                   if_match: str | None = Header(default=None, alias='If-Match'),
+                                   expected_candidate: str | None = Header(default=None, alias='X-Conversion-Discovery-Candidate')):
+        return service().v39_update_deploy_resource(resource_id, payload, expected_revision=if_match,
+                                                    expected_candidate_id=expected_candidate)
 
     @router.delete('/api/v39/deploy/resources/{resource_id}')
     def v39_delete_deploy_resource(resource_id: str):

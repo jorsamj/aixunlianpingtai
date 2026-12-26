@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional
 from fastapi import HTTPException
+from .errors import PlatformError
+from .storage import StorageType
 from .runtime_catalog_contracts import LocalModelScanReq, MotherModelRegisterReq, MotherModelScanReq, MotherModelVerifyReq, PaddleDetectReq, PaddleEnvReq, TrainServerReq, TrainingRobustnessPolicyReq, UltralyticsEnvDetectReq
 
 import json
@@ -28,6 +30,7 @@ from platform_core.resource_discovery.request_scope import resolve_discovery_req
 from platform_core.service_nodes import ServiceNodeRepository
 from platform_core.task_runtime import TaskKind, TaskRecord, TaskStatus, WorkerInstanceService
 from platform_core.training_devices import discover_training_devices, training_python
+from platform_core.performance_diagnostics import measure as performance_measure, stage as performance_stage
 from platform_core.gpu_resources import GPUResourceManager, read_gpu_runtime_truth
 
 @dataclass(frozen=True)
@@ -63,6 +66,21 @@ class RuntimeCatalogDependencies:
     scan_paddledet_algorithms: Callable[..., Any]
     shared_task_artifacts: Callable[..., Any]
     shared_task_repository: Callable[..., Any]
+    algorithms_file: Callable[..., Any]
+    list_algorithm_assets: Callable[..., Any]
+    _algorithm_is_external: Callable[..., Any]
+    resolve_current_version_id: Callable[..., Any]
+    is_trainable_version: Callable[..., Any]
+    _public_mother_model_identity_conflict: Callable[..., Any]
+    _authorize_business_file_project: Callable[..., Any]
+    _scoped_algorithm_pt_rows: Callable[..., Any]
+    _service_node_repository: Callable[..., Any]
+    _model_artifact_service: Callable[..., Any]
+    project_dir: Callable[..., Any]
+    storage_source_repository: Callable[..., Any]
+    storage_credentials: Callable[..., Any]
+    _cached_legacy_health: Callable[..., Any]
+    training_preset_effective: Callable[..., Any]
 
 
 class RuntimeCatalogService:
@@ -524,16 +542,80 @@ class RuntimeCatalogService:
             ))
             return self.dependencies._public_discovery_task(task)
 
-    def install_mother_model_to_node(self, asset_id: str, payload: Dict[str, Any]):
+    @staticmethod
+    def _install_operation_task_id(operation_id, actor):
+        if (not actor or not isinstance(operation_id, str)
+                or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', operation_id)):
+            raise HTTPException(422, detail="母模型安装原操作 ID 无效")
+        return 'minstall_' + hashlib.sha256(json.dumps([actor, operation_id]).encode()).hexdigest()[:32]
+
+    def _install_operation_record(self, task_id):
+        repository = self.dependencies.shared_task_repository()
+        artifacts = self.dependencies.shared_task_artifacts()
+        record = artifacts.read_json(task_id, 'install-receipt.json', default=None)
+        chosen = record.get('task_id') if isinstance(record, dict) else task_id
+        if not isinstance(chosen, str) or not chosen.startswith('minstall_'):
+            return None
+        task = repository.get(chosen)
+        if not task or task.kind is not TaskKind.MODEL_INSTALL or task.project_id != '__system__':
+            return None
+        packet = artifacts.read_json(task.task_id, task.payload_ref, default={})
+        if not isinstance(packet, dict):
+            return None
+        identity = (packet if record is None else record).get('install_operation')
+        if not isinstance(identity, dict) or any(packet.get(key) != identity.get(key) for key in ('asset_id', 'node_id', 'sha256')):
+            return None
+        return {**identity, 'ok': True, 'task_id': task.task_id, 'status': task.status.value,
+                'deduplicated': record is not None}
+
+    def mother_model_install_operation(self, operation_id, *, actor):
+        task_id = self._install_operation_task_id(operation_id, actor)
+        receipt = self._install_operation_record(task_id)
+        if (not receipt or receipt['operation_id'] != operation_id
+                or receipt['actor_digest'] != hashlib.sha256(actor.encode()).hexdigest()):
+            raise HTTPException(404, detail="原安装操作回执不存在")
+        return {key: value for key, value in receipt.items() if key != 'actor_digest'}
+
+    def install_mother_model_to_node(self, asset_id: str, payload: Dict[str, Any], *, actor=''):
         """Queue an Agent-owned installation; never write to a remote path in Web."""
         if not re.fullmatch(r"pt_[0-9a-f]{24}", asset_id):
             raise HTTPException(422, detail="母模型资产编号无效")
         node_id = str(payload.get("node_id") or "").strip()
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", node_id):
             raise HTTPException(422, detail="请从现有服务节点中选择目标服务器")
+        operation_id = payload.get('operation_id')
+        if 'operation_id' in payload:
+            task_id = self._install_operation_task_id(operation_id, actor)
+            expected = payload.get('expected_sha256')
+            if not isinstance(expected, str) or not re.fullmatch(r'[a-f0-9]{64}', expected):
+                raise HTTPException(422, detail="原安装操作需要准确的母模型文件摘要")
+            operation = {'operation_id': operation_id, 'actor_digest': hashlib.sha256(actor.encode()).hexdigest(),
+                         'asset_id': asset_id, 'node_id': node_id, 'sha256': expected}
+        else:
+            task_id, operation = "minstall_" + uuid.uuid4().hex, None
+        lock_dir = self.dependencies.DATA_DIR() / 'task_runtime'
+        lock_dir.mkdir(parents=True, exist_ok=True)
+        with FileLock(str(lock_dir / '.mother-model-install-admission.lock'), timeout=30):
+            if operation:
+                prior = self._install_operation_record(task_id)
+                if prior:
+                    if any(prior.get(key) != value for key, value in operation.items()):
+                        raise HTTPException(409, detail="原安装操作身份和请求内容不一致")
+                    return {key: value for key, value in prior.items() if key != 'actor_digest'}
+                orphan = self.dependencies.shared_task_artifacts().read_json(task_id, 'request.json', default=None)
+                if orphan is not None and (not isinstance(orphan, dict) or orphan.get('install_operation') != operation):
+                    raise HTTPException(409, detail="原安装操作身份和请求内容不一致")
+            return self._admit_mother_model_install(asset_id, node_id, payload.get('expected_sha256'), task_id, operation)
+
+    def _admit_mother_model_install(self, asset_id, node_id, expected_sha, task_id, operation):
         asset = _verified_mother_model_asset(self.dependencies.DATA_DIR(), asset_id)
         if asset is None:
             raise HTTPException(409, detail="母模型尚未通过安全校验，或文件已变化；请先重新校验")
+        if expected_sha is not None:
+            if not isinstance(expected_sha, str) or not re.fullmatch(r"[a-f0-9]{64}", expected_sha):
+                raise HTTPException(422, detail="母模型文件摘要无效")
+            if asset["sha256"] != expected_sha:
+                raise HTTPException(409, detail="母模型文件摘要已变化，请重新打开资产详情")
         try:
             node = ServiceNodeRepository(self.dependencies.shared_task_repository()).get_public(node_id)
         except Exception as error:
@@ -547,26 +629,43 @@ class RuntimeCatalogService:
         if "model-upload" not in (node.get("effective_capabilities") or []):
             raise HTTPException(409, detail="目标 Agent 未启用模型安装能力 model-upload")
         repository = self.dependencies.shared_task_repository()
-        for candidate in repository.list(project_id="__system__", kinds=(TaskKind.MODEL_INSTALL,), limit=100).items:
-            if candidate.status not in {TaskStatus.QUEUED, TaskStatus.RUNNING, TaskStatus.CANCEL_REQUESTED}:
-                continue
-            previous = self.dependencies.shared_task_artifacts().read_json(candidate.task_id, candidate.payload_ref, default={})
-            if (isinstance(previous, dict) and previous.get("asset_id") == asset_id
-                    and previous.get("node_id") == node_id):
-                return {"ok": True, "deduplicated": True, "task_id": candidate.task_id,
-                        "status": candidate.status.value}
-        task_id = "minstall_" + uuid.uuid4().hex
+        artifacts = self.dependencies.shared_task_artifacts()
+        cursor = None
+        while True:
+            page = repository.list(project_id="__system__", kinds=(TaskKind.MODEL_INSTALL,), limit=100, cursor=cursor,
+                                   statuses=(TaskStatus.QUEUED, TaskStatus.RUNNING, TaskStatus.CANCEL_REQUESTED))
+            for candidate in page.items:
+                previous = artifacts.read_json(candidate.task_id, candidate.payload_ref, default={})
+                if (isinstance(previous, dict) and previous.get("asset_id") == asset_id
+                        and previous.get("node_id") == node_id):
+                    if operation and previous.get('sha256') != operation['sha256']:
+                        raise HTTPException(409, detail="该节点正在处理另一份文件摘要的安装")
+                    if operation:
+                        artifacts.atomic_write_json(task_id, 'install-receipt.json',
+                                                    {'task_id': candidate.task_id, 'install_operation': operation})
+                    return {"ok": True, "deduplicated": True, "task_id": candidate.task_id,
+                            "status": candidate.status.value,
+                            **({key: value for key, value in operation.items() if key != 'actor_digest'} if operation else {})}
+            cursor = page.next_cursor
+            if not cursor:
+                break
         request = {"asset_id": asset_id, "node_id": node_id, "sha256": asset["sha256"],
                    "size_bytes": int(asset["size_bytes"]), "execution_mode": "agent",
                    "scheduling": {"mode": "node", "node_id": node_id},
                    "remote_execution": {"version": 1, "task_kind": "MODEL_INSTALL",
                                         "transport": "agent-artifact-v1"}}
-        self.dependencies.shared_task_artifacts().atomic_write_json(task_id, "request.json", request)
+        if operation:
+            request['install_operation'] = operation
+            existing = artifacts.read_json(task_id, 'request.json', default=None)
+            if existing is not None and existing != request:
+                raise HTTPException(409, detail="原安装请求已冻结，无法替换其内容")
+        artifacts.atomic_write_json(task_id, "request.json", request)
         task = repository.create(TaskRecord.new(
             task_id, "__system__", TaskKind.MODEL_INSTALL, "request.json",
             f"model-install:{node_id}", required_capabilities=("agent.model.install",),
         ))
-        return {"ok": True, "deduplicated": False, "task_id": task.task_id, "status": task.status.value}
+        return {"ok": True, "deduplicated": False, "task_id": task.task_id, "status": task.status.value,
+                **({key: value for key, value in operation.items() if key != 'actor_digest'} if operation else {})}
 
     def list_mother_model_installations(self, cursor: Optional[str] = None):
         """Project only authoritative task status and same-generation Agent receipt."""
@@ -913,7 +1012,10 @@ class RuntimeCatalogService:
         return {"ok": True, "last_checked_at": self.dependencies.now_iso()}
 
     def training_devices(self, ):
-        return discover_training_devices(training_python(self.dependencies.DATA_DIR()))
+        with performance_measure("training.devices.environment_locate"):
+            python_executable = training_python(self.dependencies.DATA_DIR())
+        with performance_measure("training.devices.probe_total"):
+            return discover_training_devices(python_executable)
 
     def gpu_resources(self, ):
         return GPUResourceManager(self.dependencies.shared_task_repository(), self.dependencies.shared_task_artifacts()).summary()
@@ -923,3 +1025,236 @@ class RuntimeCatalogService:
 
     def v16_inference_envs(self, ):
         return {"ok": True, "items": self.dependencies.inference_env_items()}
+
+    @performance_stage("training_options")
+    def training_options(self, project_id: Optional[str] = None, algorithm_id: Optional[str] = None):
+        """Offer only qualified public mother models, or the algorithm's own PT."""
+        deps = self.dependencies
+        DATA_DIR = deps.DATA_DIR()
+        TRAINING_CATALOG = deps.TRAINING_CATALOG()
+        SERVERS_FILE = deps.SERVERS_FILE()
+        list_algorithm_assets = deps.list_algorithm_assets
+        algorithms_file = deps.algorithms_file
+        _algorithm_is_external = deps._algorithm_is_external
+        resolve_current_version_id = deps.resolve_current_version_id
+        is_trainable_version = deps.is_trainable_version
+        _prepared_mother_model_rows = deps._prepared_mother_model_rows
+        _public_mother_model_identity_conflict = deps._public_mother_model_identity_conflict
+        _authorize_business_file_project = deps._authorize_business_file_project
+        _scoped_algorithm_pt_rows = deps._scoped_algorithm_pt_rows
+        get_active_ultralytics_env = deps.get_active_ultralytics_env
+        get_active_paddle_env = deps.get_active_paddle_env
+        ServiceNodeRepository = deps._service_node_repository
+        shared_task_repository = deps.shared_task_repository
+        ModelArtifactService = deps._model_artifact_service
+        project_dir = deps.project_dir
+        storage_source_repository = deps.storage_source_repository
+        storage_credentials = deps.storage_credentials
+        read_json = deps.read_json
+        _cached_legacy_health = deps._cached_legacy_health
+        training_preset_effective = deps.training_preset_effective
+        options: List[Dict[str, Any]] = []
+        has_iteration_base = False
+        algorithm_row: Optional[Dict[str, Any]] = None
+        if project_id and algorithm_id:
+            try:
+                algorithm_row = next(
+                    (row for row in list_algorithm_assets(algorithms_file(project_id))
+                     if str(row.get("id") or "") == str(algorithm_id)),
+                    None,
+                )
+            except Exception:
+                algorithm_row = None
+        external_algorithm = _algorithm_is_external(algorithm_row)
+        has_versions = bool((algorithm_row or {}).get("versions"))
+        if project_id:
+            try:
+                # Only the current effective version qualifies. This is a local
+                # algorithm index read; no per-version reports or job.json scans.
+                for algorithm in list_algorithm_assets(algorithms_file(project_id)):
+                    try:
+                        current_id = resolve_current_version_id(algorithm, framework="ultralytics")
+                    except PlatformError:
+                        continue
+                    current = next((v for v in (algorithm.get("versions") or []) if str(v.get("id") or "") == current_id), None)
+                    if current and is_trainable_version(current, "ultralytics"):
+                        has_iteration_base = True
+                        break
+            except Exception:
+                has_iteration_base = False
+        # 本机 Ultralytics
+        ultra = get_active_ultralytics_env()
+        # Only explicitly eligible public assets are mother models. A 新畅联
+        # algorithm without versions may instead use a PT bound to itself; an
+        # algorithm with versions never offers any mother candidate. The persisted
+        # licence is invalidated by the formal external-sync/training owners and
+        # re-checked at verification, so normal GET never scans every historical PT.
+        def _qualified_public_rows():
+            rows = []
+            for row in _prepared_mother_model_rows():
+                if row.get("public_mother_eligible") is not True:
+                    continue
+                if _public_mother_model_identity_conflict(
+                    DATA_DIR, str(row.get("sha256") or ""),
+                ):
+                    continue
+                rows.append(row)
+            return rows
+
+        prepared_models = _qualified_public_rows()
+        scoped_models = []
+        if algorithm_id:
+            if algorithm_row is None:
+                # A failed/unknown algorithm read must not fall back to the generic
+                # public list for an external algorithm.
+                prepared_models = []
+            elif has_versions:
+                prepared_models = []
+            elif external_algorithm and project_id:
+                try:
+                    _authorize_business_file_project(project_id)
+                except HTTPException:
+                    pass  # This options route also serves the public resource list.
+                else:
+                    scoped_models = [
+                        row for row in _scoped_algorithm_pt_rows(project_id, algorithm_id)
+                        if row["trainable"] is True
+                    ]
+        if ultra or prepared_models or scoped_models:
+            # The legacy environment scan is intentionally not a mother-model
+            # source: an unregistered .pt has unknown provenance and therefore no
+            # public cross-algorithm licence.
+            models = prepared_models
+            runtime_status = local_training_runtime_status(ultra, DATA_DIR)
+            # Iteration weights belong to the verified version resolver, not the
+            # first-training mother-model catalog. Do not scan all historical job
+            # JSONs (list_models_internal/ModelResolver) on this read-only GET.
+            # 训练算法从当前训练资源读取。Ultralytics 本质是同一个 detect 训练器，yolo11n/s/m 是基础权重/模型规模。
+            available = " ".join([str(x.get("label", "")) + " " + str(x.get("value", "")) for x in models]).lower()
+            algs = []
+            for a in [x for x in TRAINING_CATALOG["algorithms"] if x.get("framework") == "ultralytics"]:
+                bm = str(a.get("base_model", "")).lower()
+                if bm and (bm in available or not models):
+                    algs.append(a)
+            if not algs:
+                algs = [a for a in TRAINING_CATALOG["algorithms"] if a.get("key") == "yolo11n_det"]
+            options.append({
+                "id":"local_ultralytics",
+                "name": ultra.get("name") or "本机 Ultralytics",
+                "type":"local",
+                "framework":"ultralytics",
+                "status":"ready" if runtime_status == "AVAILABLE" and (any(model.get("trainable") is not False for model in models) or scoped_models or has_iteration_base) else "warning",
+                "python_path": ultra.get("python_path"),
+                "root": ultra.get("root"),
+                "version": ultra.get("version"),
+                "environment_status": runtime_status,
+                "algorithms": algs,
+                "base_models": models,
+            })
+            if scoped_models:
+                options[-1]["algorithm_base_models"] = scoped_models
+        # Explicit Paddle activation owns config/weight discovery; ordinary GET
+        # uses that saved evidence, never recursively walks configs or weights.
+        paddle = get_active_paddle_env()
+        if paddle and (paddle.get("python_path") or paddle.get("paddledet_dir") or paddle.get("paddlex_dir")):
+            py_ok = bool(paddle.get("python_path") and Path(paddle.get("python_path", "")).exists())
+            pd_dir = paddle.get("paddledet_dir", "")
+            scan = paddle.get("algorithm_scan") if isinstance(paddle.get("algorithm_scan"), dict) else {}
+            if not isinstance(scan.get("items"), list):
+                scan = {"ok": False, "items": [], "error": "尚无训练配置扫描快照，请重新检测并启用飞桨环境"}
+            algs = scan.get("items", [])
+            weights = [{"label": "使用配置默认预训练权重 / 自动下载", "value": "", "framework":"paddle", "source":"default"}]
+            weights.extend(paddle.get("weight_scan") if isinstance(paddle.get("weight_scan"), list) else [])
+            config_ok = bool(pd_dir and (Path(pd_dir) / "configs").is_dir())
+            status = "ready" if py_ok and config_ok and scan.get("ok") and algs else ("warning" if py_ok else "offline")
+            options.append({
+                "id":"local_paddle",
+                "name": paddle.get("name") or "本机飞桨",
+                "type":"local",
+                "framework":"paddle",
+                "status": status,
+                "python_path": paddle.get("python_path"),
+                "paddledet_dir": pd_dir,
+                "paddlex_dir": paddle.get("paddlex_dir"),
+                "algorithms": algs,
+                "base_models": weights,
+                "scan": {"ok": scan.get("ok"), "total": scan.get("total", 0), "families": scan.get("families", {}), "error": scan.get("error", "")},
+            })
+        # 推荐远程训练入口：不绑定具体服务器。只在“在线 training Agent +
+        # 可移植对象存储”同时满足时暴露为 ready，避免用户先选机器再让调度器
+        # 二次改派。中央 allocator 最终拥有节点/GPU 选择权。
+        try:
+            training_agents = [
+                node for node in ServiceNodeRepository(shared_task_repository()).list_public()
+                if str(node.get("connection_mode") or "").strip().lower() == "agent"
+                and bool(node.get("online"))
+                and "training" in set(node.get("effective_capabilities") or [])
+            ]
+        except Exception:
+            training_agents = []
+        portable_training_storage = False
+        try:
+            artifact_service = ModelArtifactService(
+                data_dir=DATA_DIR,
+                project_dir=project_dir,
+                algorithms_file=algorithms_file,
+                storage_sources_factory=storage_source_repository,
+                storage_credentials_factory=storage_credentials,
+            )
+            artifact_config = artifact_service.repository.config()
+            artifact_source_id = str(artifact_config.get("storage_source_id") or "").strip()
+            artifact_source = storage_source_repository().get(artifact_source_id) if artifact_source_id else None
+            portable_training_storage = bool(
+                artifact_source
+                and artifact_source.enabled
+                and StorageType.parse(artifact_source.type) in {StorageType.OSS, StorageType.S3}
+            )
+        except Exception:
+            portable_training_storage = False
+
+        if training_agents and portable_training_storage:
+            scheduler_algs = [
+                dict(item)
+                for item in TRAINING_CATALOG["algorithms"]
+                if str(item.get("framework") or "").lower() == "ultralytics"
+            ]
+            # Each Agent receives an existing verified object staged by the
+            # current portable training transport; never a downloadable filename.
+            scheduler_models = _prepared_mother_model_rows()
+            options.insert(0, {
+                "id": "cluster_scheduler",
+                "server_id": "",
+                "name": f"GPU 集群自动调度（推荐） · {len(training_agents)} 节点在线",
+                "type": "server",
+                "framework": "ultralytics",
+                "status": "ready" if any(model.get("trainable") is not False for model in scheduler_models) or has_iteration_base else "warning",
+                "scheduler_owned": True,
+                "online_training_nodes": len(training_agents),
+                "algorithms": scheduler_algs,
+                "base_models": scheduler_models,
+                "recommendation": {
+                    "device": "auto",
+                    "resource_strategy": "auto",
+                    "resource_profile": "performance",
+                },
+            })
+
+        # Legacy servers remain visible, but only an explicit, unexpired health
+        # check may make them selectable. This GET must perform zero remote I/O.
+        for s in read_json(SERVERS_FILE, []):
+            caps = _cached_legacy_health(s)
+            options.append({
+                "id": f"server:{s.get('id')}",
+                "server_id": s.get("id"),
+                "name": s.get("name") or s.get("base_url"),
+                "type":"server",
+                "framework": caps.get("framework", "ultralytics") if caps.get("ok") else "unknown",
+                "status": caps.get("status", "unknown"),
+                "base_url": s.get("base_url"),
+                "error": caps.get("error"),
+                "last_checked_at": caps.get("checked_at", ""),
+                "algorithms": caps.get("algorithms", []),
+                "base_models": caps.get("base_models", []),
+            })
+        return {"ok": True, "targets": options,
+                "training_presets": training_preset_effective(DATA_DIR)}

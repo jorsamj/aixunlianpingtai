@@ -330,7 +330,7 @@ test('storage rescan uses backend preflight and submits real Agent execution mod
 });
 
 
-test('YOLO rescan keeps frontend request, review truth, mapping and conflict policy aligned', async ({page}) => {
+test('YOLO rescan keeps frontend request, review truth, mapping and conflict policy aligned', async ({page}, info) => {
   let submitted = null;
   let confirmation = null;
   await page.route('**/api/v61/storage-sources', async route => {
@@ -420,6 +420,8 @@ test('YOLO rescan keeps frontend request, review truth, mapping and conflict pol
   await page.locator('[data-rescan-class="0"] [data-label-code]').selectOption('smoke');
   await page.locator('#sr61AnnotationRemoved').check();
   await page.locator('#sr61AnnotationConflicts').check();
+  await page.setViewportSize({width:1440,height:900});
+  await page.screenshot({path:info.outputPath('storage-rescan-yolo-1440x900.png'),animations:'disabled'});
   await page.getByRole('button',{name:'确认应用'}).click();
   await expect.poll(()=>confirmation).not.toBeNull();
   expect(confirmation.annotation_changed).toBe('update');

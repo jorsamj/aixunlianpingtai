@@ -10,11 +10,17 @@ class ZipGroupPurpose(BaseModel):
     purpose: Literal['positive', 'negative', 'unclassified']
     category_id: str = Field(default='', max_length=128)
 
+class ZipImagePurpose(BaseModel):
+    purpose: Literal['positive', 'negative', 'unclassified', 'exclude']
+    category_id: str = Field(default='', max_length=128)
+
 class V19ImportStartReq(BaseModel):
     source_scan_digest: str = ""
     folder_rules: Optional[List[Dict[str, Any]]] = None
     class_purposes: Optional[Dict[str, ZipClassPurpose]] = None
     group_purposes: Optional[Dict[str, ZipGroupPurpose]] = None
+    image_purposes: Optional[Dict[str, ZipImagePurpose]] = Field(default=None, max_length=500)
+    impact_token: str = Field(default='', max_length=64)
     selected_paths: Optional[List[str]] = None
     label_mapping: Dict[str, str] = Field(default_factory=dict)
     create_labels: List[str] = Field(default_factory=list)
@@ -23,9 +29,12 @@ class V19ImportStartReq(BaseModel):
     negative_category_ids: List[str] = Field(default_factory=list)
     algorithm_id: str = ""
 
+class V19ImpactRecoveryReq(BaseModel):
+    expected_sequence: int = Field(gt=0, strict=True)
 
 class V19MultipartUploadReq(BaseModel):
     folder_confirmation: bool = False
+    signed_impact: bool = False
     # Negative-pool ZIP uploads need the material-purpose dialog without binding
     # a target algorithm. This is an admission choice for the import UI only.
     sample_classification: bool = False

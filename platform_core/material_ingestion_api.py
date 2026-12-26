@@ -1,8 +1,8 @@
 """HTTP adapters registered at their original positions to retain matching order."""
 from typing import Callable, List, Optional
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from .material_ingestion_service import MaterialIngestionService
-from .material_ingestion_contracts import V19ImportStartReq, V19MultipartUploadReq, V36SourceImportScanReq, V36SourceImportStartReq, V55UploadDecisionsReq
+from .material_ingestion_contracts import V19ImpactRecoveryReq, V19ImportStartReq, V19MultipartUploadReq, V36SourceImportScanReq, V36SourceImportStartReq, V55UploadDecisionsReq
 
 from fastapi import File, Form, UploadFile
 
@@ -17,7 +17,7 @@ def create_material_ingestion_router_1(service: Callable[[], MaterialIngestionSe
     return router
 
 
-def create_material_ingestion_router_2(service: Callable[[], MaterialIngestionService]) -> APIRouter:
+def create_material_ingestion_router_2(service: Callable[[], MaterialIngestionService], *, actor=None, sign_impact=None) -> APIRouter:
     router = APIRouter()
 
     @router.get('/api/v19/projects/{project_id}/import/jobs/{job_id}/unannotated')
@@ -66,8 +66,33 @@ def create_material_ingestion_router_2(service: Callable[[], MaterialIngestionSe
         return service().v19_stop_import_job(project_id, job_id)
 
     @router.post('/api/v19/projects/{project_id}/import/jobs/{job_id}/start')
-    def v19_start_import_job(project_id: str, job_id: str, payload: V19ImportStartReq):
-        return service().v19_start_import_job(project_id, job_id, payload)
+    def v19_start_import_job(project_id: str, job_id: str, payload: V19ImportStartReq, request: Request):
+        identity = actor(request, project_id) if actor and payload.impact_token else ''
+        return service().v19_start_import_job(project_id, job_id, payload, actor=identity, sign_impact=sign_impact)
+
+    @router.post('/api/v19/projects/{project_id}/import/jobs/{job_id}/impact-preview')
+    def v19_impact_preview(project_id: str, job_id: str, payload: V19ImportStartReq, request: Request):
+        if not actor or not sign_impact:
+            raise HTTPException(503, detail='正式影响预检暂不可用')
+        return service().v19_impact_preview(project_id, job_id, payload,
+                                            actor=actor(request, project_id), sign_impact=sign_impact)
+
+    @router.post('/api/v19/projects/{project_id}/import/jobs/{job_id}/impact-recovery')
+    def v19_impact_recovery(project_id: str, job_id: str, payload: V19ImpactRecoveryReq, request: Request):
+        if not actor:
+            raise HTTPException(503, detail='正式恢复暂不可用')
+        return service().v19_impact_recovery(project_id, job_id,
+                                             actor=actor(request, project_id), expected_sequence=payload.expected_sequence)
+
+    @router.get('/api/v19/projects/{project_id}/import/jobs/{job_id}/impact-images')
+    def v19_impact_images(project_id: str, job_id: str, offset: int=Query(0, ge=0),
+                          limit: int=Query(20, ge=1, le=50), query: str=Query('', max_length=200)):
+        return service().v19_impact_images(project_id, job_id, offset, limit, query)
+
+    @router.get('/api/v19/projects/{project_id}/import/jobs/{job_id}/impact-image-content')
+    def v19_impact_image_content(project_id: str, job_id: str, path: str=Query(min_length=1, max_length=4096),
+                                 scan_digest: str=Query(pattern=r'^[0-9a-f]{64}$')):
+        return service().v19_impact_image_content(project_id, job_id, path, scan_digest)
 
     @router.get('/api/v19/projects/{project_id}/import/jobs/{job_id}/classes/{class_id}/samples')
     def v19_label_samples(project_id: str, job_id: str, class_id: str):

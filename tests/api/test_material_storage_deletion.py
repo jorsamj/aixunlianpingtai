@@ -103,11 +103,19 @@ def test_batch_external_source_delete_requires_confirmation(client, tmp_path):
 
 
 def test_storage_source_with_material_references_cannot_be_deleted(client, tmp_path):
-    project_id, source_id, _root, row = create_external_material(client, tmp_path)
-    blocked = client.delete(f"/api/v61/storage-sources/{source_id}")
+    project_id, source_id, root, row = create_external_material(client, tmp_path)
+    source_file = root / row["object_key"]
+    expected = source_file.read_bytes()
+    source_url = f"/api/v61/storage-sources/{source_id}"
+    blocked = client.delete(source_url)
     assert blocked.status_code == 409
-    assert row["id"] in blocked.text or "referenced" in blocked.text
-    assert app_module.material_store(project_id).get(row["id"]) is not None
+    assert blocked.json()["code"] == "CONFLICT"
+    assert "素材 1" in blocked.json()["message"]
+    sources = client.get("/api/v61/storage-sources")
+    assert sources.status_code == 200
+    assert any(item["id"] == source_id for item in sources.json()["items"])
+    assert app_module.material_store(project_id).get(row["id"])["storage_source_id"] == source_id
+    assert source_file.read_bytes() == expected
 
 
 def test_source_delete_create_refuses_even_with_old_confirmation_before_provider(client, tmp_path, monkeypatch):

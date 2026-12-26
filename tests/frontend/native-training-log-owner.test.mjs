@@ -20,8 +20,11 @@ test('training log reads go through the shared text request owner',async()=>{
     const body=await requestText('/api/projects/p/jobs/job-1/log',{signal:controller.signal});
     assert.equal(body,'epoch 1 loss 0.5');
     assert.equal(calls[0].url,'/api/projects/p/jobs/job-1/log');
-    assert.equal(calls[0].headers.Accept,'text/plain');
+    assert.equal(new Headers(calls[0].headers).get('Accept'),'text/plain');
     assert.ok(calls[0].signal instanceof AbortSignal,'fetch must receive an abortable signal');
+    await requestText('/report',{headers:new Headers({'accept':'text/csv','x-reader':'report'})});
+    assert.equal(new Headers(calls[1].headers).get('Accept'),'text/csv');
+    assert.equal(new Headers(calls[1].headers).get('X-Reader'),'report');
   }finally{restore()}
 });
 
@@ -51,6 +54,21 @@ test('cancelled training log reads are not dispatched',async()=>{
   }finally{globalThis.fetch=original}
 });
 
+test('text reads hide raw gateway pages and sensitive diagnostics',async()=>{
+  for(const [body,headers] of [
+    ['<html>private upstream</html>',{'content-type':'text/html'}],
+    ['<html>private upstream</html>',{'content-type':'text/plain'}],
+    ['Authorization: Bearer private-token',{'content-type':'text/plain'}],
+    ['日志路径 D:\\production\\jobs\\private.log',{'content-type':'text/plain'}],
+  ]){
+    const {restore}=capture(()=>text(body,502,headers));
+    try{
+      await assert.rejects(()=>requestText('/log'),error=>
+        error.httpStatus===502&&error.message==='请求失败（HTTP 502）');
+    }finally{restore()}
+  }
+});
+
 test('native training page owns its log read and lifecycle writes explicitly',async()=>{
   const source=await readFile(new URL('../../frontend/src/app/TrainingTasks.vue',import.meta.url),'utf8');
   assert.match(source,/import \{request,requestText\} from '\.\/http';/);
@@ -69,7 +87,9 @@ test('native training page owns its log read and lifecycle writes explicitly',as
   assert.match(source,/runTrainingLifecycleAction\(projectId,id,action,signal\)/);
   assert.match(source,/deleteTrainingTaskRecord\(projectId,id,signal\)/);
   assert.match(source,/确认删除这条已结束训练任务记录/);
-  // The old complete-training-entry link stays available.
-  assert.match(source, /:href="bridge\(''\)">完整训练任务工作台/);
-  assert.match(source,/bridge\(''\)/);
+  // Normal navigation stays in Vue while the compatibility entry lives in the shell.
+  assert.doesNotMatch(source, /完整训练任务工作台/);
+  assert.doesNotMatch(source, /:href="bridge\(''\)"/);
+  assert.match(source,/function contextQuery\(\)/);
+  assert.match(source,/legacy_only/,'only special historical task records retain a compatibility route');
 });

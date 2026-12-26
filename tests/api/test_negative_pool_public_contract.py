@@ -11,10 +11,14 @@ import json
 import sqlite3
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 from platform_core.annotation_repository import AnnotationRepository
+from platform_core.algorithm_repository import open_algorithm_repository
 from platform_core.material_repository import MaterialRepository
 from platform_core.negative_pool import NegativePool, NegativePoolAnnotationConflict
+from platform_core.negative_pool_api import create_negative_pool_router
 
 
 def _material(index: int) -> dict:
@@ -40,6 +44,114 @@ def _fixture(tmp_path):
          "boxes": [{"id": "b1", "label": "person", "x1": 1, "y1": 2, "x2": 8, "y2": 9}]},
     ])
     return repository, annotations, NegativePool(repository)
+
+def test_category_operation_receipt_is_atomic_and_actor_project_scoped(tmp_path):
+    repositories = {project: MaterialRepository(tmp_path / project) for project in ("first", "second")}
+    app = FastAPI()
+    app.include_router(create_negative_pool_router(
+        repositories.__getitem__, lambda project: repositories[project], lambda _project, row: row,
+        category_actor=lambda request, _project: request.headers["x-test-actor"],
+    ))
+    base = "/api/v61/projects/first/negative-pool"
+    other = "/api/v61/projects/second/negative-pool"
+    owner = {"x-test-actor": '["local","owner"]'}
+    packet = {"name": "可查证分类", "operation_id": "category-create-1", "expected_revision": "0"}
+    with TestClient(app) as client:
+        created = client.post(base + "/categories", json=packet, headers=owner)
+        assert created.status_code == 200, created.text
+        receipt = created.json()
+        lookup = "/category-operations/category-create-1"
+        assert client.get(base + lookup, headers=owner).json() == receipt
+        assert client.post(base + "/categories", json=packet, headers=owner).json() == receipt
+        assert client.post(base + "/categories", json={**packet, "name": "改变意图"}, headers=owner).status_code == 409
+        assert client.get(other + lookup, headers=owner).status_code == 404
+        assert client.get(base + lookup, headers={"x-test-actor": '["changlian","owner"]'}).status_code == 404
+        assert client.get(base + lookup, headers={"x-test-actor": '["local","other"]'}).status_code == 404
+        assert client.get(base + "/operations/category-create-1?operation_kind=negative_pool.members.v2").status_code == 404
+        assert receipt["previous_revision"] == "0"
+        assert receipt["negative_pool_revision"] == "1"
+        assert "category_actor" not in receipt
+        stale = client.post(base + "/categories", json={**packet, "operation_id": "stale"}, headers=owner)
+        assert stale.status_code == 409
+        assert stale.json()["code"] == "CATEGORY_REVISION_CHANGED"
+        assert client.get(base + "/category-operations/stale", headers=owner).status_code == 404
+        assert client.get(base + "/categories").json()["category_revision"] == "1"
+
+
+def test_two_category_submissions_with_the_same_revision_have_one_receipt(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    repository = MaterialRepository(tmp_path)
+    app = FastAPI()
+    app.include_router(create_negative_pool_router(
+        lambda _project: repository, lambda _project: repository, lambda _project, row: row,
+        category_actor=lambda request, _project: request.headers["x-test-actor"],
+    ))
+    base = "/api/v61/projects/current/negative-pool"
+    barrier = Barrier(2)
+
+    def create(number):
+        identity = {"x-test-actor": f'["local","owner-{number}"]'}
+        packet = {"name": f"作业类别 {number}", "operation_id": f"category-{number}", "expected_revision": "0"}
+        with TestClient(app) as client:
+            barrier.wait(timeout=5)
+            response = client.post(base + "/categories", json=packet, headers=identity)
+            return number, identity, packet, response
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = sorted(executor.map(create, (1, 2)), key=lambda result: result[-1].status_code)
+    assert [response.status_code for _, _, _, response in results] == [200, 409]
+    with TestClient(app) as client:
+        winner, owner, packet, accepted = results[0]
+        loser, other, _, refused = results[1]
+        assert refused.json()["code"] == "CATEGORY_REVISION_CHANGED"
+        assert client.get(f"{base}/category-operations/category-{winner}", headers=owner).json() == accepted.json()
+        assert client.get(f"{base}/category-operations/category-{winner}", headers=other).status_code == 404
+        assert client.get(f"{base}/category-operations/category-{loser}", headers=other).status_code == 404
+        assert client.post(base + "/categories", json=packet, headers=owner).json() == accepted.json()
+        categories = client.get(base + "/categories").json()
+        assert len(categories["items"]) == 1
+        assert categories["category_revision"] == "1"
+
+
+def test_public_member_write_readback_is_identity_and_revision_bound(tmp_path):
+    repository, _, pool = _fixture(tmp_path)
+    category = pool.category(name="背景")
+    app = FastAPI()
+    app.include_router(create_negative_pool_router(
+        lambda _project: repository, lambda _project: {}, lambda _project, row: row,
+    ))
+    url = "/api/v61/projects/example/negative-pool/members"
+    with TestClient(app) as client:
+        prior = pool.revision()
+        for action, categories, expected in (
+            ("add", [category["id"]], True),
+            ("set", [], True),
+            ("remove", [], False),
+        ):
+            packet = {
+                "image_ids": ["m0002", "m0003"], "action": action,
+                "category_ids": categories, "expected_revision": prior,
+                "categories_only": action == "set", "operation_id": f"scope-check-{action}",
+                "operation_kind": "negative_pool.members.v2",
+            }
+            written = client.post(url, json=packet)
+            assert written.status_code == 200, written.text
+            revision = written.json()["negative_pool_revision"]
+            assert client.post(url, json=packet).json() == written.json()
+            actual = client.post(url + "/readback", json={
+                "image_ids": packet["image_ids"], "expected_revision": revision,
+            })
+            assert actual.json() == {
+                "project_id": "example", "negative_pool_revision": revision,
+                "items": [{"image_id": image_id, "is_member": expected, "category_ids": categories}
+                          for image_id in packet["image_ids"]],
+            }
+            assert client.post(url + "/readback", json={
+                "image_ids": packet["image_ids"], "expected_revision": prior,
+            }).status_code == 409
+            prior = revision
 
 
 def test_public_pool_add_needs_confirmation_then_clears_only_current_gt(tmp_path):
@@ -130,6 +242,34 @@ def test_legacy_algorithm_links_do_not_exclude_or_block_public_management(tmp_pa
     # Repeating removal reports already_absent instead of inventing a deletion.
     assert pool.members(["m0002"], action="remove", report_counts=True) == {
         "affected": 1, "removed": 0, "already_absent": 1}
+
+
+def test_algorithm_membership_scope_is_opt_in_and_applies_before_pagination(tmp_path):
+    repository, _, pool = _fixture(tmp_path)
+    algorithms = open_algorithm_repository(repository.project_path / "algorithms.json")
+    for algorithm_id in ("linked", "empty"):
+        algorithms.create_algorithm({"id": algorithm_id, "name": algorithm_id})
+    pool.members(["m0002"], algorithm_id="linked")
+    pool.members(["m0003"])
+    app = FastAPI()
+    app.include_router(create_negative_pool_router(
+        lambda _project: repository, lambda _project: {}, lambda _project, row: row,
+    ))
+    url = "/api/v61/projects/example/negative-pool"
+    with TestClient(app) as client:
+        public = client.get(url, params={"algorithm_id": "linked", "page_size": 1}).json()
+        assert public["scope_kind"] == "project"
+        assert public["total"] == 2
+        scoped = client.get(url, params={
+            "membership_scope": "algorithm", "algorithm_id": "linked", "page_size": 1,
+        }).json()
+        assert scoped["scope_kind"] == "algorithm"
+        assert scoped["total"] == 1
+        assert [row["id"] for row in scoped["items"]] == ["m0002"]
+        assert client.get(url, params={
+            "membership_scope": "algorithm", "algorithm_id": "empty",
+        }).json()["total"] == 0
+        assert client.get(url, params={"membership_scope": "algorithm"}).status_code == 400
 
 
 def test_category_filter_is_or_semantics_without_duplicate_counts_and_uncategorized(tmp_path):

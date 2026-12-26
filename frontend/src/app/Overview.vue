@@ -7,7 +7,6 @@ import {useReadScope} from '../composables/useReadScope';
 import TaskStatusTag from '../components/TaskStatusTag.vue';
 import type {AiTaskPage} from '../types/ai-tasks';
 import {request} from './http';
-import {legacyUrl} from './navigation';
 
 interface CoreSnapshot {
   ok:boolean;
@@ -32,12 +31,12 @@ const metrics=computed(()=>{
   if(!snapshot)return [];
   const {total,annotated,boxes}=snapshot.material_summary;
   return [
-    {label:'算法总数',value:snapshot.algorithms_total},
-    {label:'数据集',value:snapshot.datasets.length},
-    {label:'素材',value:total},
-    {label:'已标注',value:annotated},
-    {label:'标注框',value:boxes},
-    {label:'标注率',value:total?`${(annotated/total*100).toFixed(1)}%`:'0.0%'},
+    {label:'标注率',value:total?`${(annotated/total*100).toFixed(1)}%`:'0.0%',level:'primary'},
+    {label:'已标注',value:annotated,level:'primary'},
+    {label:'素材',value:total,level:'primary'},
+    {label:'标注框',value:boxes,level:'secondary'},
+    {label:'算法总数',value:snapshot.algorithms_total,level:'secondary'},
+    {label:'数据集',value:snapshot.datasets.length,level:'secondary'},
   ];
 });
 const progress=(value:number|null|undefined)=>value==null?'未提供':`${value}%`;
@@ -46,9 +45,19 @@ const trainingLink=(task:string)=>({name:'training-tasks',params,query:{task}});
 const failedLink=computed(()=>({name:'training-tasks',params,query:{status:'FAILED'}}));
 
 function loadCore(){
-  return reads.run('core',signal=>request<CoreSnapshot>(
-    '/api/v53/bootstrap/snapshot?'+new URLSearchParams({preferred_project_id:projectId,core:'true'}),{signal},
-  ),snapshot=>{
+  if(reads.busy.core)return;
+  const url='/api/v53/bootstrap/snapshot?'+new URLSearchParams({preferred_project_id:projectId,core:'true'});
+  return reads.run('core',async signal=>{
+    for(let retry=0;;retry++){
+      try{return await request<CoreSnapshot>(url,{signal});}
+      catch(cause){
+        // The bootstrap GET starts preparation and asks the caller to read again.
+        if((cause as {code?:string})?.code!=='BOOTSTRAP_PENDING'||retry===3)throw cause;
+        await new Promise(resolve=>setTimeout(resolve,1000));
+        signal.throwIfAborted();
+      }
+    }
+  },snapshot=>{
     if(snapshot.ok!==true||snapshot.project?.id!==projectId)
       throw new Error('项目概况响应身份不一致。');
     core.value=snapshot;
@@ -56,14 +65,17 @@ function loadCore(){
 }
 
 function loadTraining(){
+  if(reads.busy.training)return;
   return reads.run('training',signal=>trainingApi.tasks({},signal,5),page=>{training.value=page;});
 }
 
 function loadAi(){
+  if(reads.busy.ai)return;
   return reads.run('ai',signal=>aiApi.tasks('','',signal,5),page=>{ai.value=page;});
 }
 
 function loadFailed(){
+  if(reads.busy.failed)return;
   return reads.run('failed',signal=>trainingApi.tasks({status:'FAILED'},signal,5),page=>{failed.value=page;});
 }
 
@@ -81,6 +93,7 @@ const trendParts=computed(()=>{
 });
 // Bounded aggregation over the existing task repository; no full-history scan.
 function loadTrend(){
+  if(reads.busy.trend)return;
   return reads.run('trend',signal=>request<TrainingTrend>(`/api/v62/projects/${encodeURIComponent(projectId)}/tasks/summary?days=7`,{signal}),value=>{
     if(value.ok!==true||value.project_id!==projectId||!value.counts)throw new Error('训练趋势响应身份不一致');
     trend.value=value;
@@ -100,14 +113,14 @@ onMounted(()=>{void loadCore();void loadTraining();void loadAi();void loadFailed
         <div class="overview-actions">
           <router-link :to="{name:'material-upload',params}">素材接入</router-link>
           <router-link :to="{name:'algorithms',params}">算法库</router-link>
-          <a :href="legacyUrl(projectId,'总览')">原总览</a>
           <el-button :loading="reads.busy.core" @click="loadCore">刷新概况</el-button>
         </div>
       </header>
-      <el-alert v-if="reads.errors.core" :title="reads.errors.core" type="error" :closable="false"/>
+    <el-alert v-if="reads.errors.core" :title="reads.errors.core" type="error" :closable="false"/>
+    <p v-if="core&&reads.errors.core" class="overview-hint" role="status">以下为最近一次成功读取的指标；当前刷新失败，不代表最新值。</p>
       <el-skeleton v-if="!core&&reads.busy.core" :rows="2" animated/>
       <dl v-if="core" class="overview-metrics" aria-label="项目生产指标">
-        <div v-for="metric in metrics" :key="metric.label">
+        <div v-for="metric in metrics" :key="metric.label" :class="'is-'+metric.level">
           <dt>{{ metric.label }}</dt>
           <dd>{{ typeof metric.value==='number'?metric.value.toLocaleString():metric.value }}</dd>
         </div>
@@ -115,7 +128,7 @@ onMounted(()=>{void loadCore();void loadTraining();void loadAi();void loadFailed
     </section>
 
     <div class="overview-recent">
-      <section class="overview-panel overview-failed" aria-labelledby="failed-heading">
+      <section class="overview-panel overview-failed" :class="{'has-failures':!!failed?.items.length}" aria-labelledby="failed-heading">
         <header class="overview-heading">
           <h2 id="failed-heading">待处理失败任务</h2>
           <div class="overview-actions">
@@ -123,17 +136,16 @@ onMounted(()=>{void loadCore();void loadTraining();void loadAi();void loadFailed
             <el-button :loading="reads.busy.failed" @click="loadFailed">刷新</el-button>
           </div>
         </header>
-        <p class="overview-hint">最近 5 条失败记录，不代表全部范围；失败原因与恢复资格以任务详情为准。</p>
+        <details class="overview-hint"><summary>统计口径</summary><p>表格显示最近 5 条失败任务。失败原因与恢复资格以任务详情为准。近 7 天按创建时间统计，准备任务单列，已删除任务不计入。</p></details>
         <p v-if="trend" class="overview-trend" aria-label="近7天训练状态">
-          近 7 天训练任务 {{ trend.total }} 条（另有准备任务 {{ trend.prepare_total??0 }} 条，不计入训练次数）<template v-if="trendParts.length">：<span v-for="part in trendParts" :key="part.status">{{ part.label }} {{ part.count }}</span></template>
-          <template v-else>：窗口内没有任务</template>
-          <small>范围：本项目 created_at 落在最近 7 天内、仍在任务记录中的训练任务；准备任务单列，已删除任务不计入。</small>
+          近 7 天训练任务 {{ trend.total }} 条<template v-if="trend.prepare_total"> · 准备 {{ trend.prepare_total }} 条</template><template v-if="trendParts.length"> · <span v-for="part in trendParts" :key="part.status">{{ part.label }} {{ part.count }}</span></template>
         </p>
         <el-skeleton v-if="!trend&&reads.busy.trend" :rows="1" animated/>
         <p v-if="reads.errors.trend" class="overview-hint">近 7 天训练状态未读取：{{ reads.errors.trend }}</p>
         <el-alert v-if="reads.errors.failed" :title="reads.errors.failed" type="error" :closable="false"/>
         <el-skeleton v-if="!failed&&reads.busy.failed" :rows="3" animated/>
-        <el-table v-if="failed" :data="failed.items" empty-text="暂无失败任务">
+        <p v-if="failed&&!failed.items.length" class="overview-hint overview-no-failures">当前读取范围内没有待处理失败任务。</p>
+        <el-table v-if="failed&&failed.items.length" :data="failed.items">
           <el-table-column label="任务" min-width="160">
             <template #default="{row}">
               <router-link :to="trainingLink(row.task_id)">{{ row.algorithm_name||row.task_id }}</router-link>
@@ -217,7 +229,9 @@ onMounted(()=>{void loadCore();void loadTraining();void loadAi();void loadFailed
 @media(max-width:1040px){.overview-recent{grid-template-columns:minmax(0,1fr)}}
 .overview-health{border-top:3px solid var(--ui-primary)}
 .overview-health .overview-heading h2{font-size:var(--ui-font-heading)}
-.overview-failed h2{color:var(--ui-danger)}
+.overview-failed.has-failures h2{color:var(--ui-danger)}
+.overview-failed:not(.has-failures){border-color:var(--workspace-line)}
+.overview-no-failures{margin:0;color:var(--ui-text-secondary);font-size:var(--ui-font-secondary)}
 .overview-panel{min-width:0;padding:16px;background:var(--el-bg-color);border:1px solid var(--el-border-color);border-radius:8px}
 .overview-heading,.overview-actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 .overview-heading{justify-content:space-between;margin-bottom:12px}
@@ -225,7 +239,10 @@ onMounted(()=>{void loadCore();void loadTraining();void loadAi();void loadFailed
 .overview-heading small,.overview-id{color:var(--el-text-color-secondary)}
 .overview-id{display:block;overflow-wrap:anywhere}
 .overview-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(112px,1fr));gap:12px;margin:0}
-.overview-metrics>div{padding:var(--ui-space-3);border-top:1px solid var(--workspace-line);background:var(--workspace-page);border-radius:var(--ui-radius-control)}
+.overview-metrics>div{padding:var(--ui-space-3);border-top:2px solid var(--workspace-line);background:var(--workspace-page);border-radius:var(--ui-radius-control)}
+.overview-metrics>div.is-primary{border-top-color:var(--ui-primary);background:var(--ui-primary-soft)}
+.overview-metrics>div.is-primary dd{font-size:28px;line-height:1.25}
+.overview-metrics>div.is-secondary dd{font-size:20px}
 .overview-metrics dt{font-size:13px;color:var(--el-text-color-secondary)}
 .overview-metrics dd{margin:6px 0 0;font-size:23px;font-weight:600;font-variant-numeric:tabular-nums}
 .overview-hint{margin:0 0 10px;font-size:12px;color:var(--el-text-color-secondary)}

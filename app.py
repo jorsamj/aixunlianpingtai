@@ -137,6 +137,10 @@ from platform_core.prompts import render_prompt, template_version_id, version_te
 from platform_core.quality import compute_quality
 from platform_core.reports import build_algorithm_report, build_version_report
 from platform_core.resource_cache import ResourceCache
+from platform_core.deployment.resource_listing import (
+    builtin_cache_metadata, known_builtin_resources, list_builtin_resources, project_plugin_catalog,
+    scan_builtin_resources, summarize_builtin_resources,
+)
 from platform_core.resource_discovery import (
     DiscoveryCache,
     ModelResolution,
@@ -149,7 +153,7 @@ from platform_core.resource_discovery.tasks import (
     CACHE_FILENAME as RESOURCE_DISCOVERY_CACHE_FILENAME,
     PROGRESS_REF as RESOURCE_DISCOVERY_PROGRESS_REF,
 )
-from platform_core.secrets import KeyringSecretStore, SecretCredentialStore, secret_ref
+from platform_core.secrets import KeyringSecretStore, SecretCredentialStore, mask_secret, secret_ref
 from platform_core.service_nodes import ServiceNodeRepository
 from platform_core.task_node_assignments import (
     CentralTaskAllocator,
@@ -446,7 +450,7 @@ def _auth_test_bypass_enabled() -> bool:
     return ALLOW_MULTIPLE_PROJECTS_FOR_TESTS and isolated_test_access_enabled(DATA_DIR)
 
 
-from platform_core.performance_diagnostics import PerformanceDiagnosticsMiddleware, stage as performance_stage, count as performance_count, measure as performance_measure, observe_duration as performance_observe
+from platform_core.performance_diagnostics import PerformanceDiagnosticsMiddleware, stage as performance_stage, count as performance_count, measure as performance_measure, observe_duration as performance_observe, window as performance_window, mark as performance_mark
 app.add_middleware(PerformanceDiagnosticsMiddleware)
 
 
@@ -539,10 +543,20 @@ async def http_error_handler(_request: Request, exc: HTTPException):
 
 @app.exception_handler(RequestValidationError)
 async def validation_error_handler(_request: Request, exc: RequestValidationError):
+    # Validation errors may carry the whole rejected body in ``input`` and
+    # arbitrary validator diagnostics in ``ctx``/``url``. Only expose stable
+    # location/type/message fields; never echo submitted credentials.
+    public_errors = []
+    for item in exc.errors():
+        public_errors.append({
+            "type": str(item.get("type") or ""),
+            "loc": list(item.get("loc") or ()),
+            "msg": str(item.get("msg") or "字段格式不正确"),
+        })
     error = PlatformError(
         code="VALIDATION_ERROR",
         message="提交的数据不完整或格式不正确",
-        detail=json.dumps(exc.errors(), ensure_ascii=False, default=str),
+        detail=json.dumps(public_errors, ensure_ascii=False, default=str),
         solution="请检查必填项和字段格式。",
         status_code=422,
     )
@@ -723,7 +737,7 @@ def changlian_auth_logout(request: Request):
 
 
 from platform_core.runtime_catalog_service import RuntimeCatalogDependencies, RuntimeCatalogService
-from platform_core.runtime_catalog_api import create_runtime_catalog_router_1, create_runtime_catalog_router_2, create_runtime_catalog_router_3, create_runtime_catalog_router_4, create_runtime_catalog_router_5, create_runtime_catalog_router_6, create_runtime_catalog_router_7
+from platform_core.runtime_catalog_api import create_runtime_catalog_router_1, create_runtime_catalog_router_2, create_runtime_catalog_router_3, create_runtime_catalog_router_4, create_runtime_catalog_router_5, create_runtime_catalog_router_6, create_runtime_catalog_router_7, create_runtime_catalog_training_options_router
 
 
 def _runtime_catalog_service() -> RuntimeCatalogService:
@@ -759,6 +773,21 @@ def _runtime_catalog_service() -> RuntimeCatalogService:
         scan_paddledet_algorithms=lambda *args, **kwargs: scan_paddledet_algorithms(*args, **kwargs),
         shared_task_artifacts=lambda *args, **kwargs: shared_task_artifacts(*args, **kwargs),
         shared_task_repository=lambda *args, **kwargs: shared_task_repository(*args, **kwargs),
+        algorithms_file=lambda *args, **kwargs: algorithms_file(*args, **kwargs),
+        list_algorithm_assets=lambda *args, **kwargs: list_algorithm_assets(*args, **kwargs),
+        _algorithm_is_external=lambda *args, **kwargs: _algorithm_is_external(*args, **kwargs),
+        resolve_current_version_id=lambda *args, **kwargs: resolve_current_version_id(*args, **kwargs),
+        is_trainable_version=lambda *args, **kwargs: is_trainable_version(*args, **kwargs),
+        _public_mother_model_identity_conflict=lambda *args, **kwargs: _public_mother_model_identity_conflict(*args, **kwargs),
+        _authorize_business_file_project=lambda *args, **kwargs: _authorize_business_file_project(*args, **kwargs),
+        _scoped_algorithm_pt_rows=lambda *args, **kwargs: _scoped_algorithm_pt_rows(*args, **kwargs),
+        _service_node_repository=lambda *args, **kwargs: ServiceNodeRepository(*args, **kwargs),
+        _model_artifact_service=lambda *args, **kwargs: ModelArtifactService(*args, **kwargs),
+        project_dir=lambda *args, **kwargs: project_dir(*args, **kwargs),
+        storage_source_repository=lambda *args, **kwargs: storage_source_repository(*args, **kwargs),
+        storage_credentials=lambda *args, **kwargs: storage_credentials(*args, **kwargs),
+        _cached_legacy_health=lambda *args, **kwargs: _cached_legacy_health(*args, **kwargs),
+        training_preset_effective=lambda *args, **kwargs: training_preset_effective(*args, **kwargs),
     ))
 
 
@@ -795,6 +824,7 @@ _task_query_router = create_task_query_router(
     algorithms_file=lambda project_id: algorithms_file(project_id),
     _runtime_task_for_project=lambda project_id, task_id: _runtime_task_for_project(project_id, task_id),
     actor_resolver=lambda request, project_id: _material_governance_actor(request, project_id),
+    training_jobs=lambda project_id: _training_wall_legacy_summaries(project_id),
 )
 app.include_router(_task_query_router)
 
@@ -1037,7 +1067,7 @@ def get_paddle_algorithm_by_key(key: str) -> Optional[Dict[str, Any]]:
 
 
 def now_iso() -> str:
-    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    return _v19_import_runtime.now_iso()
 
 
 def _parse_dt_value(value: Any) -> Optional[datetime]:
@@ -2563,15 +2593,28 @@ def _material_catalog_service() -> MaterialCatalogService:
 app.include_router(create_material_reader_router(_material_catalog_service))
 
 
-def list_materials_v61(project_id: str, cursor: Optional[str]=None, limit: int=100, page: Optional[int]=None, page_size: Optional[int]=None, query: str='', storage_source_id: Optional[List[str]]=Query(default=None), processing_status: Optional[str]=None, label: Optional[List[str]]=Query(default=None), annotated: Optional[bool]=None, annotation_state: Optional[Literal['unannotated', 'annotated', 'confirmed_empty', 'partial', 'needs_review']]=None, source_batch_id: Optional[str]=None, quality_status: Optional[Literal['pending_decision', 'processed', 'issue']]=None, created_from: Optional[str]=None, created_to: Optional[str]=None, reader_view: bool=False):
-    return _material_catalog_service().list_materials_v61(project_id, cursor, limit, page, page_size, query, storage_source_id, processing_status, label, annotated, annotation_state, source_batch_id, quality_status, created_from, created_to, reader_view)
+def list_materials_v61(project_id: str, cursor: Optional[str]=None, limit: int=100, page: Optional[int]=None, page_size: Optional[int]=None, query: str='', storage_source_id: Optional[List[str]]=None, processing_status: Optional[str]=None, label: Optional[List[str]]=None, annotated: Optional[bool]=None, annotation_state: Optional[Literal['unannotated', 'annotated', 'confirmed_empty', 'partial', 'needs_review']]=None, source_batch_id: Optional[str]=None, quality_status: Optional[Literal['pending_decision', 'processed', 'issue']]=None, created_from: Optional[str]=None, created_to: Optional[str]=None, reader_view: bool=False, sample_kind: Optional[Literal['positive', 'negative']]=None, dataset_id: Optional[str]=None):
+    return _material_catalog_service().list_materials_v61(
+        project_id=project_id, cursor=cursor, limit=limit, page=page, page_size=page_size,
+        query=query, storage_source_id=storage_source_id, processing_status=processing_status,
+        label=label, annotated=annotated, annotation_state=annotation_state,
+        sample_kind=sample_kind, source_batch_id=source_batch_id, quality_status=quality_status,
+        created_from=created_from, created_to=created_to, reader_view=reader_view, dataset_id=dataset_id,
+    )
 
 
-def list_material_ids_v61(project_id: str, cursor: Optional[str]=None, limit: int=1000, query: str='', storage_source_id: Optional[List[str]]=Query(default=None), processing_status: Optional[str]=None, label: Optional[List[str]]=Query(default=None), annotated: Optional[bool]=None, annotation_state: Optional[Literal['unannotated', 'annotated', 'confirmed_empty', 'partial', 'needs_review']]=None, source_batch_id: Optional[str]=None, quality_status: Optional[Literal['pending_decision', 'processed', 'issue']]=None, created_from: Optional[str]=None, created_to: Optional[str]=None, narrow: bool=False, expected_revision: Optional[int]=None):
-    return _material_catalog_service().list_material_ids_v61(project_id, cursor, limit, query, storage_source_id, processing_status, label, annotated, annotation_state, source_batch_id, quality_status, created_from, created_to, narrow, expected_revision)
+def list_material_ids_v61(project_id: str, cursor: Optional[str]=None, limit: int=1000, query: str='', storage_source_id: Optional[List[str]]=None, processing_status: Optional[str]=None, label: Optional[List[str]]=None, annotated: Optional[bool]=None, annotation_state: Optional[Literal['unannotated', 'annotated', 'confirmed_empty', 'partial', 'needs_review']]=None, source_batch_id: Optional[str]=None, quality_status: Optional[Literal['pending_decision', 'processed', 'issue']]=None, created_from: Optional[str]=None, created_to: Optional[str]=None, narrow: bool=False, expected_revision: Optional[int]=None, sample_kind: Optional[Literal['positive', 'negative']]=None, dataset_id: Optional[str]=None):
+    return _material_catalog_service().list_material_ids_v61(
+        project_id=project_id, cursor=cursor, limit=limit, query=query,
+        storage_source_id=storage_source_id, processing_status=processing_status,
+        label=label, annotated=annotated, annotation_state=annotation_state,
+        sample_kind=sample_kind, source_batch_id=source_batch_id, quality_status=quality_status,
+        created_from=created_from, created_to=created_to, narrow=narrow,
+        expected_revision=expected_revision, dataset_id=dataset_id,
+    )
 
 
-def material_status_counts_v61(project_id: str, storage_source_id: Optional[List[str]]=Query(default=None)):
+def material_status_counts_v61(project_id: str, storage_source_id: Optional[List[str]]=None):
     return _material_catalog_service().material_status_counts_v61(project_id, storage_source_id)
 
 
@@ -2594,7 +2637,7 @@ def material_thumbnail_v61(project_id: str, image_id: str, request: Request, edg
 
 
 def normalize_label(name: str) -> str:
-    return str(name or "").strip().replace(" ", "_")
+    return _v19_import_runtime.normalize_label(name)
 
 def default_label_color(index: int) -> str:
     palette = ["#2563eb", "#16a34a", "#dc2626", "#ea580c", "#7c3aed", "#0891b2", "#be123c", "#4b5563", "#65a30d", "#ca8a04"]
@@ -2823,7 +2866,7 @@ def _v50_cleanup_buffered_image_batch_files(
     return errors
 
 
-def _v50_end_image_batch(save: bool = True):
+def _v50_end_image_batch(save: bool = True, *, validate_before_write=None):
     batch = _IMAGE_BATCH_CTX.get()
     _IMAGE_BATCH_CTX.set(None)
     if not batch:
@@ -2848,7 +2891,7 @@ def _v50_end_image_batch(save: bool = True):
                 "批量导入回滚失败：" + "; ".join(cleanup_errors)
             )
         return []
-    if not records and not patches and not deferred_annotations:
+    if not records and not patches and not deferred_annotations and validate_before_write is None:
         return []
 
     try:
@@ -2874,6 +2917,8 @@ def _v50_end_image_batch(save: bool = True):
                 _v50_assert_dataset_writable_locked(project_id, dataset_id)
             repository = material_store(project_id)
             with material_annotation_lifecycle_fence(project_dir(project_id)):
+                if validate_before_write is not None:
+                    validate_before_write()
                 if not patches:
                     persisted_materials = repository.upsert_many(records)
                 else:
@@ -2908,7 +2953,7 @@ def _v50_end_image_batch(save: bool = True):
                 if deferred_annotations:
                     annotation_repository = (
                         batch.get("annotation_repository")
-                        or AnnotationRepository(project_dir(project_id))
+                        or open_annotation_repository(project_dir(project_id))
                     )
                     # Formal Material admission is bounded to 500 IDs per call.
                     # Keep that safety contract and batch the importer instead
@@ -3184,6 +3229,7 @@ def add_image_record(
     defer_unannotated_annotation: bool = False,
     annotation_scope=None,
     empty_annotation_state: str = "confirmed_empty",
+    profile_identity=None,
 ) -> Optional[Dict[str, Any]]:
     p = project_dir(project_id)
     path_source = isinstance(src, (str, Path))
@@ -3192,6 +3238,16 @@ def add_image_record(
         return None
     img_id = uuid.uuid4().hex[:16]
     dst_name = f"{img_id}{ext}"
+    profile_enabled = profile_identity is not None
+
+    def profile_mark(name):
+        if profile_enabled:
+            performance_mark(name, profile_identity)
+
+    def profile_window(name):
+        return performance_window(name, profile_identity) if profile_enabled else nullcontext()
+
+    profile_mark('v19.annotation.image_info.begin')
     try:
         if path_source:
             info = image_info(Path(src))
@@ -3210,6 +3266,7 @@ def add_image_record(
         except Exception:
             pass
         return None
+    profile_mark('v19.annotation.image_info.end')
     manager = _v50_storage_manager(project_id)
     source_config = manager.sources.get(storage_source_id)
     if source_config is None:
@@ -3219,10 +3276,11 @@ def add_image_record(
             solution="请刷新保存位置后重试。",
         )
     object_key = f"uploads/{dst_name}"
-    metadata = manager.upload_object(
-        storage_source_id, object_key, src,
-        content_type=f"image/{'jpeg' if ext in {'.jpg', '.jpeg'} else ext.lstrip('.')}",
-    )
+    with profile_window('v19.annotation.storage_upload'):
+        metadata = manager.upload_object(
+            storage_source_id, object_key, src,
+            content_type=f"image/{'jpeg' if ext in {'.jpg', '.jpeg'} else ext.lstrip('.')}",
+        )
     content_hash = str(content_sha256 or metadata.sha256 or "").strip().lower()
     if not content_hash:
         if path_source:
@@ -3262,14 +3320,17 @@ def add_image_record(
         prepared_annotation_boxes = None
         structured_import = bool(annotation_builder is not None and str(source_type).startswith("imported_"))
         if annotation_builder is not None:
-            prepared_annotation_boxes = list(annotation_builder(dict(record)) or [])
+            with profile_window('v19.annotation.build_boxes'):
+                prepared_annotation_boxes = list(annotation_builder(dict(record)) or [])
             if structured_import:
                 prepared_annotation_boxes = restore_box_provenance(
                     prepared_annotation_boxes, [],
                     existing_source_fallback="imported", new_source="imported",
                 )
+        profile_mark('v19.annotation.dataset_gate.begin')
         with _v50_dataset_locks(project_id, [target_dataset_id]):
             _v50_assert_dataset_writable_locked(project_id, target_dataset_id)
+            profile_mark('v19.annotation.dataset_gate.end')
             batch = _v50_active_image_batch(project_id)
             if batch:
                 image_id = str(img_id)
@@ -4242,13 +4303,15 @@ def _plain_upload_replay_response(project_id: str, batch: Dict[str, Any]) -> Dic
         })
     uploaded = [dict(indexed[image_id]) for image_id in image_ids if image_id in indexed]
     failed = [dict(item) for item in (batch.get("upload_failed") or [])]
+    recorded_total = batch.get("upload_material_total")
+    total = int(recorded_total) if recorded_total is not None else material_store(project_id).count_filtered()
     return {
         "batch_id": str(batch.get("id") or ""),
         "uploaded": uploaded, "failed": failed,
         "uploaded_image_ids": [str(item.get("id")) for item in uploaded],
         "uploaded_count": len(uploaded), "failed_count": len(failed),
         "elapsed_seconds": float(batch.get("upload_elapsed_seconds") or 0.0),
-        "total": int(batch.get("upload_material_total") or material_store(project_id).count()),
+        "total": total,
         "replayed": True,
     }
 
@@ -4294,7 +4357,7 @@ def _plain_upload_recover_receipt(project_id: str, store: UploadBatchStore, rece
                 completed = store.complete_upload_request(
                     batch_id, ids, failed=receipt.get("upload_failed") or [],
                     finished_at=now_iso(), elapsed_seconds=0.0,
-                    material_total=materials.count(),
+                    material_total=materials.count_filtered(),
                 )
                 return _plain_upload_replay_response(project_id, completed)
 
@@ -4359,6 +4422,7 @@ def _material_ingestion_service() -> MaterialIngestionService:
         _v19_job_record_token=lambda *args, **kwargs: _v19_job_record_token(*args, **kwargs),
         _v19_multipart_repository=lambda *args, **kwargs: _v19_multipart_repository(*args, **kwargs),
         _v19_prepare_scan=lambda *args, **kwargs: _v19_prepare_scan(*args, **kwargs),
+        _v19_accept_worker_multipart_finalize=lambda *args, **kwargs: _v19_accept_worker_multipart_finalize(*args, **kwargs),
         _v19_recover_multipart_finalize=lambda *args, **kwargs: _v19_recover_multipart_finalize(*args, **kwargs),
         _v19_schedule_multipart_finalize=lambda *args, **kwargs: _v19_schedule_multipart_finalize(*args, **kwargs),
         _v19_stop_fence=lambda *args, **kwargs: _v19_stop_fence(*args, **kwargs),
@@ -4562,12 +4626,15 @@ def _plain_upload_commit_sync(
         with _storage_source_fence():
             _plain_upload_assert_source_generation(storage_source_id, source_generation)
             material_commit_started = True
-            committed = _v50_end_image_batch(save=True)
+            # Opt-in only: wall+monotonic bounds of the actual Material/Annotation
+            # Owner commit, distinct from the browser HTTP request window.
+            with performance_window("upload.owner.write"):
+                committed = _v50_end_image_batch(save=True)
         if committed:
             committed_by_id = {str(item.get("id")): item for item in committed}
             uploaded = [dict(committed_by_id.get(str(item.get("id"))) or item) for item in uploaded]
         elapsed_seconds = round(max(0.0, time.time() - started), 2)
-        material_total = material_store(project_id).count()
+        material_total = material_store(project_id).count_filtered()
         image_ids = [str(item.get("id")) for item in uploaded]
         if receipt_created:
             store.complete_upload_request(
@@ -5157,6 +5224,7 @@ def _ai_configuration_service() -> AiConfigurationService:
         normalize_label=lambda *args, **kwargs: normalize_label(*args, **kwargs),
         now_iso=lambda *args, **kwargs: now_iso(*args, **kwargs),
         write_json=lambda *args, **kwargs: write_json(*args, **kwargs),
+        active_prompt_references=lambda *args, **kwargs: _v35_active_prompt_template_references(*args, **kwargs),
     ))
 
 
@@ -6084,7 +6152,8 @@ def select_ultralytics_env(payload: UltralyticsEnvSelectReq):
     return {"ok": True, "active": found}
 
 
-app.include_router(create_runtime_catalog_router_4(_runtime_catalog_service))
+app.include_router(create_runtime_catalog_router_4(_runtime_catalog_service,
+    browser_actor=lambda request: _verified_operation_actor(request)))
 
 
 def get_resource_discovery_task(task_id: str):
@@ -6221,211 +6290,11 @@ def _record_legacy_health(server_id: str, checked_server: Dict[str, Any], caps: 
             return
 
 
-@app.get("/api/training_options")
-@performance_stage("training_options")
+app.include_router(create_runtime_catalog_training_options_router(_runtime_catalog_service))
+
+
 def training_options(project_id: Optional[str] = None, algorithm_id: Optional[str] = None):
-    """Offer only qualified public mother models, or the algorithm's own PT."""
-    options: List[Dict[str, Any]] = []
-    has_iteration_base = False
-    algorithm_row: Optional[Dict[str, Any]] = None
-    if project_id and algorithm_id:
-        try:
-            algorithm_row = next(
-                (row for row in list_algorithm_assets(algorithms_file(project_id))
-                 if str(row.get("id") or "") == str(algorithm_id)),
-                None,
-            )
-        except Exception:
-            algorithm_row = None
-    external_algorithm = _algorithm_is_external(algorithm_row)
-    has_versions = bool((algorithm_row or {}).get("versions"))
-    if project_id:
-        try:
-            # Only the current effective version qualifies. This is a local
-            # algorithm index read; no per-version reports or job.json scans.
-            for algorithm in list_algorithm_assets(algorithms_file(project_id)):
-                try:
-                    current_id = resolve_current_version_id(algorithm, framework="ultralytics")
-                except PlatformError:
-                    continue
-                current = next((v for v in (algorithm.get("versions") or []) if str(v.get("id") or "") == current_id), None)
-                if current and is_trainable_version(current, "ultralytics"):
-                    has_iteration_base = True
-                    break
-        except Exception:
-            has_iteration_base = False
-    # 本机 Ultralytics
-    ultra = get_active_ultralytics_env()
-    # Only explicitly eligible public assets are mother models. A 新畅联
-    # algorithm without versions may instead use a PT bound to itself; an
-    # algorithm with versions never offers any mother candidate. The persisted
-    # licence is invalidated by the formal external-sync/training owners and
-    # re-checked at verification, so normal GET never scans every historical PT.
-    def _qualified_public_rows():
-        rows = []
-        for row in _prepared_mother_model_rows():
-            if row.get("public_mother_eligible") is not True:
-                continue
-            if _public_mother_model_identity_conflict(
-                DATA_DIR, str(row.get("sha256") or ""),
-            ):
-                continue
-            rows.append(row)
-        return rows
-
-    prepared_models = _qualified_public_rows()
-    if algorithm_id:
-        if algorithm_row is None:
-            # A failed/unknown algorithm read must not fall back to the generic
-            # public list for an external algorithm.
-            prepared_models = []
-        elif has_versions:
-            prepared_models = []
-        elif external_algorithm:
-            # A 新畅联 algorithm without any formal version is a normal first
-            # training: it may use the same qualified public mother models as a
-            # local algorithm. Algorithm-scoped PTs remain owned assets but are
-            # not a mandatory or separate first-training pool.
-            prepared_models = _qualified_public_rows()
-    if ultra or prepared_models:
-        algs = [a for a in TRAINING_CATALOG["algorithms"] if a.get("framework") == "ultralytics"]
-        models = []
-        # The legacy environment scan is intentionally not a mother-model
-        # source: an unregistered .pt has unknown provenance and therefore no
-        # public cross-algorithm licence.
-        models.extend(prepared_models)
-        runtime_status = local_training_runtime_status(ultra, DATA_DIR)
-        # Iteration weights belong to the verified version resolver, not the
-        # first-training mother-model catalog. Do not scan all historical job
-        # JSONs (list_models_internal/ModelResolver) on this read-only GET.
-        # 训练算法从当前训练资源读取。Ultralytics 本质是同一个 detect 训练器，yolo11n/s/m 是基础权重/模型规模。
-        available = " ".join([str(x.get("label", "")) + " " + str(x.get("value", "")) for x in models]).lower()
-        algs = []
-        for a in [x for x in TRAINING_CATALOG["algorithms"] if x.get("framework") == "ultralytics"]:
-            bm = str(a.get("base_model", "")).lower()
-            if bm and (bm in available or not models):
-                algs.append(a)
-        if not algs:
-            algs = [a for a in TRAINING_CATALOG["algorithms"] if a.get("key") == "yolo11n_det"]
-        options.append({
-            "id":"local_ultralytics",
-            "name": ultra.get("name") or "本机 Ultralytics",
-            "type":"local",
-            "framework":"ultralytics",
-            "status":"ready" if runtime_status == "AVAILABLE" and (any(model.get("trainable") is not False for model in models) or has_iteration_base) else "warning",
-            "python_path": ultra.get("python_path"),
-            "root": ultra.get("root"),
-            "version": ultra.get("version"),
-            "environment_status": runtime_status,
-            "algorithms": algs,
-            "base_models": models,
-        })
-    # Explicit Paddle activation owns config/weight discovery; ordinary GET
-    # uses that saved evidence, never recursively walks configs or weights.
-    paddle = get_active_paddle_env()
-    if paddle and (paddle.get("python_path") or paddle.get("paddledet_dir") or paddle.get("paddlex_dir")):
-        py_ok = bool(paddle.get("python_path") and Path(paddle.get("python_path", "")).exists())
-        pd_dir = paddle.get("paddledet_dir", "")
-        scan = paddle.get("algorithm_scan") if isinstance(paddle.get("algorithm_scan"), dict) else {}
-        if not isinstance(scan.get("items"), list):
-            scan = {"ok": False, "items": [], "error": "尚无训练配置扫描快照，请重新检测并启用飞桨环境"}
-        algs = scan.get("items", [])
-        weights = [{"label": "使用配置默认预训练权重 / 自动下载", "value": "", "framework":"paddle", "source":"default"}]
-        weights.extend(paddle.get("weight_scan") if isinstance(paddle.get("weight_scan"), list) else [])
-        config_ok = bool(pd_dir and (Path(pd_dir) / "configs").is_dir())
-        status = "ready" if py_ok and config_ok and scan.get("ok") and algs else ("warning" if py_ok else "offline")
-        options.append({
-            "id":"local_paddle",
-            "name": paddle.get("name") or "本机飞桨",
-            "type":"local",
-            "framework":"paddle",
-            "status": status,
-            "python_path": paddle.get("python_path"),
-            "paddledet_dir": pd_dir,
-            "paddlex_dir": paddle.get("paddlex_dir"),
-            "algorithms": algs,
-            "base_models": weights,
-            "scan": {"ok": scan.get("ok"), "total": scan.get("total", 0), "families": scan.get("families", {}), "error": scan.get("error", "")},
-        })
-    # 推荐远程训练入口：不绑定具体服务器。只在“在线 training Agent +
-    # 可移植对象存储”同时满足时暴露为 ready，避免用户先选机器再让调度器
-    # 二次改派。中央 allocator 最终拥有节点/GPU 选择权。
-    try:
-        training_agents = [
-            node for node in ServiceNodeRepository(shared_task_repository()).list_public()
-            if str(node.get("connection_mode") or "").strip().lower() == "agent"
-            and bool(node.get("online"))
-            and "training" in set(node.get("effective_capabilities") or [])
-        ]
-    except Exception:
-        training_agents = []
-    portable_training_storage = False
-    try:
-        artifact_service = ModelArtifactService(
-            data_dir=DATA_DIR,
-            project_dir=project_dir,
-            algorithms_file=algorithms_file,
-            storage_sources_factory=storage_source_repository,
-            storage_credentials_factory=storage_credentials,
-        )
-        artifact_config = artifact_service.repository.config()
-        artifact_source_id = str(artifact_config.get("storage_source_id") or "").strip()
-        artifact_source = storage_source_repository().get(artifact_source_id) if artifact_source_id else None
-        portable_training_storage = bool(
-            artifact_source
-            and artifact_source.enabled
-            and StorageType.parse(artifact_source.type) in {StorageType.OSS, StorageType.S3}
-        )
-    except Exception:
-        portable_training_storage = False
-
-    if training_agents and portable_training_storage:
-        scheduler_algs = [
-            dict(item)
-            for item in TRAINING_CATALOG["algorithms"]
-            if str(item.get("framework") or "").lower() == "ultralytics"
-        ]
-        # Each Agent receives an existing verified object staged by the
-        # current portable training transport; never a downloadable filename.
-        scheduler_models = _prepared_mother_model_rows()
-        options.insert(0, {
-            "id": "cluster_scheduler",
-            "server_id": "",
-            "name": f"GPU 集群自动调度（推荐） · {len(training_agents)} 节点在线",
-            "type": "server",
-            "framework": "ultralytics",
-            "status": "ready" if any(model.get("trainable") is not False for model in scheduler_models) or has_iteration_base else "warning",
-            "scheduler_owned": True,
-            "online_training_nodes": len(training_agents),
-            "algorithms": scheduler_algs,
-            "base_models": scheduler_models,
-            "recommendation": {
-                "device": "auto",
-                "resource_strategy": "auto",
-                "resource_profile": "performance",
-            },
-        })
-
-    # Legacy servers remain visible, but only an explicit, unexpired health
-    # check may make them selectable. This GET must perform zero remote I/O.
-    for s in read_json(SERVERS_FILE, []):
-        caps = _cached_legacy_health(s)
-        options.append({
-            "id": f"server:{s.get('id')}",
-            "server_id": s.get("id"),
-            "name": s.get("name") or s.get("base_url"),
-            "type":"server",
-            "framework": caps.get("framework", "ultralytics") if caps.get("ok") else "unknown",
-            "status": caps.get("status", "unknown"),
-            "base_url": s.get("base_url"),
-            "error": caps.get("error"),
-            "last_checked_at": caps.get("checked_at", ""),
-            "algorithms": caps.get("algorithms", []),
-            "base_models": caps.get("base_models", []),
-        })
-    return {"ok": True, "targets": options,
-            "training_presets": training_preset_effective(DATA_DIR)}
-
+    return _runtime_catalog_service().training_options(project_id=project_id, algorithm_id=algorithm_id)
 
 TRAINING_PRESET_ADMINS_ENV = 'MC_TRAINING_PRESET_ADMINS'
 
@@ -7104,6 +6973,15 @@ def _ensure_training_create_job(
                 {"reference_version_id": request_payload["reference_version_id"]}
                 if "reference_version_id" in request_payload else {}
             ),
+            # Persist the base/current version identity for version lineage even
+            # when the client posted base_version_id/effective_base_version_id
+            # instead of the CAS reference field.
+            "base_version_id": str(
+                request_payload.get("base_version_id")
+                or request_payload.get("reference_version_id")
+                or request_payload.get("effective_base_version_id")
+                or ""
+            ).strip(),
             "external_provider": (asset_algorithm or {}).get("provider_type", ""),
             "external_product_id": (asset_algorithm or {}).get("external_product_id", ""),
             "external_analysis_id": str(payload.external_analysis_id or ""),
@@ -10298,11 +10176,7 @@ def v12_test_models(project_id: str, probe_optional: bool=True, model_scope: str
 # -----------------------------
 
 def _v19_check_zip_compression(archive, limits=None):
-    from platform_core.storage.zip_import import inspect_zip_archive, UnsupportedZipCompression
-    try:
-        return inspect_zip_archive(archive, limits)
-    except UnsupportedZipCompression as error:
-        raise HTTPException(status_code=400, detail=error.message + " " + error.solution) from error
+    return _v19_import_runtime._v19_check_zip_compression(archive, limits)
 
 
 def _v18_safe_extract(
@@ -10417,12 +10291,7 @@ def _v18_safe_extract(
 
 
 def _v18_split_from_path(path: Path) -> str:
-    parts = [x.lower() for x in path.parts]
-    if any(x in parts for x in ['valid', 'val', 'validation']):
-        return 'val'
-    if 'test' in parts or 'testing' in parts:
-        return 'test'
-    return 'train'
+    return _v19_import_runtime._v18_split_from_path(path)
 
 
 def _v18_set_image_split(project_id: str, image_id: str, split: str):
@@ -10860,7 +10729,15 @@ def _v18_import_yolo(
     label_stems = zip_folders.sources_by_stem(label_paths) if folder_mode else {}
     any_imported = False
     total_expected=max(1,len(image_files)); progress_done=0
-    for img in image_files:
+    for image_index, img in enumerate(image_files, 1):
+        profile_identity = ({
+            'surface': 'v19.annotation.per_image',
+            'project_id': project_id,
+            'image_index': image_index,
+        } if (image_index <= 300 or 701 <= image_index <= 1000
+              or 1001 <= image_index <= 1300 or image_index >= 1301) else None)
+        if profile_identity is not None:
+            performance_mark('v19.annotation.image.begin', profile_identity)
         split = _v18_split_from_path(img)
         source_path = img.relative_to(root).as_posix()
         purpose = purpose_plan.get(source_path) if purpose_plan is not None else None
@@ -10967,12 +10844,14 @@ def _v18_import_yolo(
                 annotation_scope=import_scope,
                 empty_annotation_state="unannotated" if import_context else "confirmed_empty",
                 content_sha256=purpose['source_content_sha256'] if purpose else None,
+                profile_identity=profile_identity,
             )
         else:
             report['unmatched_labels'] += 1
             rec = add_image_record(
                 project_id, img, img.name, 'imported_yolo', dataset_id,
                 content_sha256=purpose['source_content_sha256'] if purpose else None,
+                profile_identity=profile_identity,
             )
         if not rec:
             report['skipped_images'] += 1
@@ -10995,6 +10874,8 @@ def _v18_import_yolo(
                 progress_done, total_expected,
                 f'正在转换 YOLO 标签并写入标注 {progress_done}/{total_expected}',
             )
+        if profile_identity is not None:
+            performance_mark('v19.annotation.image.end', profile_identity)
     if any_imported:
         report['detected_format'] = 'YOLO'
     return any_imported
@@ -11088,56 +10969,64 @@ async def v18_import_dataset_auto(project_id: str, dataset_id: str, file: Upload
 from platform_core.material_ingestion_contracts import V19ImportStartReq
 
 
+from platform_core import v19_import_runtime as _v19_import_runtime
+from platform_core.v19_import_runtime import project_scope as _v19_project_scope
+
 def v19_import_jobs_dir(project_id: str) -> Path:
-    d = project_dir(project_id) / "import_jobs"
-    d.mkdir(parents=True, exist_ok=True)
-    return d
+    with _v19_project_scope(project_dir(project_id)):
+        return _v19_import_runtime.v19_import_jobs_dir(project_id)
 
 
 def v19_job_dir(project_id: str, job_id: str) -> Path:
-    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", str(job_id)):
-        raise HTTPException(status_code=422, detail="非法 ZIP 任务标识")
-    return v19_import_jobs_dir(project_id) / job_id
+    with _v19_project_scope(project_dir(project_id)):
+        return _v19_import_runtime.v19_job_dir(project_id, job_id)
 
 
 def v19_job_file(project_id: str, job_id: str) -> Path:
-    active = v19_job_dir(project_id, job_id) / "job.json"
-    archived = v19_import_jobs_dir(project_id) / ".history" / str(job_id) / "job.json"
-    return archived if not active.exists() and archived.is_file() else active
+    with _v19_project_scope(project_dir(project_id)):
+        return _v19_import_runtime.v19_job_file(project_id, job_id)
 
 
 def v19_scan_images_file(project_id: str, job_id: str) -> Path:
-    return v19_job_dir(project_id, job_id) / "scan-images.json"
+    with _v19_project_scope(project_dir(project_id)):
+        return _v19_import_runtime.v19_scan_images_file(project_id, job_id)
 
 
 def v19_report_file(project_id: str, job_id: str) -> Path:
-    active = v19_job_dir(project_id, job_id) / "report.json"
-    archived = v19_import_jobs_dir(project_id) / ".history" / str(job_id) / "report.json"
-    return archived if not active.exists() and archived.is_file() else active
+    with _v19_project_scope(project_dir(project_id)):
+        return _v19_import_runtime.v19_report_file(project_id, job_id)
 
 
 def v19_write_import_report(project_id: str, job_id: str, report: Dict[str, Any]):
-    path = v19_report_file(project_id, job_id)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_json(path, dict(report or {}))
+    with _v19_project_scope(project_dir(project_id)):
+        return _v19_import_runtime.v19_write_import_report(project_id, job_id, report)
 
 
-def v19_read_import_report(project_id: str, job_id: str, job: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    with _v19_stop_fence(project_id, job_id):
-        return _v19_read_import_report_locked(project_id, job_id, job)
+def v19_read_import_report(project_id: str, job_id: str, job: Optional[Dict[str, Any]]=None) -> Dict[str, Any]:
+    with _v19_project_scope(project_dir(project_id)):
+        return _v19_import_runtime.v19_read_import_report(project_id, job_id, job)
 
 
-def _v19_read_import_report_locked(project_id: str, job_id: str, job: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    current = dict(job or v19_read_job(project_id, job_id) or {})
-    if current.get("report_ref"):
-        value = read_json(v19_report_file(project_id, job_id), {})
-        if isinstance(value, dict):
-            return value
-    value = current.get("report")
-    return dict(value) if isinstance(value, dict) else {}
+def _v19_read_import_report_locked(project_id: str, job_id: str, job: Optional[Dict[str, Any]]=None) -> Dict[str, Any]:
+    with _v19_project_scope(project_dir(project_id)):
+        return _v19_import_runtime._v19_read_import_report_locked(project_id, job_id, job)
 
 
-app.include_router(create_material_ingestion_router_2(_material_ingestion_service))
+def _v19_sign_import_impact(evidence):
+    import hmac
+
+    key = _CHANGLIAN_AUTH_SESSIONS.key_path.read_bytes()
+    if len(key) < 32:
+        raise RuntimeError('ZIP impact signing key unavailable')
+    message = b'zip-import-impact:v1\x00' + zip_folders.digest(evidence).encode('ascii')
+    return hmac.new(key, message, hashlib.sha256).hexdigest()
+
+
+app.include_router(create_material_ingestion_router_2(
+    _material_ingestion_service,
+    actor=lambda request, project_id: _project_browser_actor(request, project_id),
+    sign_impact=_v19_sign_import_impact,
+))
 
 
 def v19_unannotated_import_page(project_id: str, job_id: str, cursor: int=0, limit: int=150):
@@ -11145,107 +11034,47 @@ def v19_unannotated_import_page(project_id: str, job_id: str, cursor: int=0, lim
 
 
 def v19_write_scan_images(project_id: str, job_id: str, images: List[Dict[str, Any]]):
-    path = v19_scan_images_file(project_id, job_id)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    write_json(path, list(images or []))
+    with _v19_project_scope(project_dir(project_id)):
+        return _v19_import_runtime.v19_write_scan_images(project_id, job_id, images)
 
 
 def v19_class_samples_file(project_id: str, job_id: str) -> Path:
-    return v19_job_dir(project_id, job_id) / "scan-class-samples.json"
+    with _v19_project_scope(project_dir(project_id)):
+        return _v19_import_runtime.v19_class_samples_file(project_id, job_id)
 
 
 def v19_write_class_samples(project_id: str, job_id: str, samples: Dict[str, List[Dict[str, Any]]]):
-    atomic_write_json(v19_class_samples_file(project_id, job_id), dict(samples or {}))
+    with _v19_project_scope(project_dir(project_id)):
+        return _v19_import_runtime.v19_write_class_samples(project_id, job_id, samples)
 
 
 def v19_read_class_samples(project_id: str, job_id: str) -> Dict[str, List[Dict[str, Any]]]:
-    value = read_json(v19_class_samples_file(project_id, job_id), {})
-    return value if isinstance(value, dict) else {}
+    with _v19_project_scope(project_dir(project_id)):
+        return _v19_import_runtime.v19_read_class_samples(project_id, job_id)
 
 
 def v19_read_scan_images(project_id: str, job_id: str) -> List[Dict[str, Any]]:
-    path = v19_scan_images_file(project_id, job_id)
-    if path.is_file():
-        value = read_json(path, [])
-        return value if isinstance(value, list) else []
-    # Backward compatibility for historical jobs created before the manifest split.
-    legacy = read_json(v19_job_file(project_id, job_id), {})
-    value = legacy.get("images") if isinstance(legacy, dict) else []
-    return value if isinstance(value, list) else []
+    with _v19_project_scope(project_dir(project_id)):
+        return _v19_import_runtime.v19_read_scan_images(project_id, job_id)
 
 
 def v19_normalize_zip_path(name: str) -> str:
-    return str(name or "").replace("\\", "/").lstrip("/")
+    return _v19_import_runtime.v19_normalize_zip_path(name)
 
 
 def v19_read_job(project_id: str, job_id: str) -> Dict[str, Any]:
-    f = v19_job_file(project_id, job_id)
-    # A read failure is not an empty successful task. In particular, Windows
-    # may briefly deny a reader during atomic replacement of job.json.
-    for attempt in range(4):
-        f = v19_job_file(project_id, job_id)
-        try:
-            job = json.loads(f.read_text(encoding="utf-8"))
-            if not isinstance(job, dict) or str(job.get("id") or "") != str(job_id):
-                raise ValueError("invalid ZIP job identity")
-            return job
-        except FileNotFoundError as error:
-            if attempt < 3 and v19_job_file(project_id, job_id) != f:
-                continue  # terminal evidence was atomically archived during read
-            raise HTTPException(status_code=404, detail="导入任务不存在") from error
-        except PermissionError as error:
-            # CRT file opens can report EACCES without a winerror attribute
-            # for the same short sharing conflict. Persistent denial returns503.
-            retryable = getattr(error, "winerror", None) in {5, 32, 33} or error.errno == errno.EACCES
-            if retryable and attempt < 3:
-                time.sleep(0.005 * (attempt + 1))
-                continue
-            raise HTTPException(status_code=503, detail="ZIP_JOB_READ_UNAVAILABLE: 导入任务状态暂时不可读取，请稍后重新查询。") from error
-        except (OSError, ValueError) as error:
-            raise HTTPException(status_code=503, detail="ZIP_JOB_STATE_UNAVAILABLE: 导入任务状态不可读取或无效，请稍后重新查询。") from error
+    with _v19_project_scope(project_dir(project_id)):
+        return _v19_import_runtime.v19_read_job(project_id, job_id)
 
 
 def v19_write_job(project_id: str, job: Dict[str, Any], *, allow_restart=False):
-    job_id = str(job["id"])
-    v19_job_dir(project_id, job_id).mkdir(parents=True, exist_ok=True)
-    with _v19_stop_fence(project_id, job_id):
-        try:
-            previous = v19_read_job(project_id, job_id)
-        except HTTPException as error:
-            if error.status_code != 404:
-                raise
-            previous = {}
-        terminal = {"done", "failed", "cancelled", "canceled"}
-        if str(previous.get("status") or "").lower() in terminal and str(job.get("status") or "").lower() not in terminal:
-            if not (allow_restart and previous.get("status") == "failed" and not previous.get("history_hidden")):
-                raise HTTPException(status_code=409, detail="ZIP 任务已结束，拒绝迟到状态覆盖")
-        if previous.get("cancel_requested"):
-            job["cancel_requested"] = True
-        if previous.get("history_hidden"):
-            job["history_hidden"] = True
-            job["history_hidden_at"] = previous.get("history_hidden_at")
-        _v19_write_job_locked(project_id, job)
+    with _v19_project_scope(project_dir(project_id)):
+        return _v19_import_runtime.v19_write_job(project_id, job, allow_restart=allow_restart)
 
 
 def _v19_write_job_locked(project_id: str, job: Dict[str, Any]):
-    job["updated_at"] = now_iso()
-    f = v19_job_file(project_id, job["id"])
-    f.parent.mkdir(parents=True, exist_ok=True)
-    persisted = dict(job)
-    images = persisted.pop("images", None)
-    if isinstance(images, list):
-        v19_write_scan_images(project_id, str(job["id"]), images)
-        persisted["scan_images_ref"] = "scan-images.json"
-    report = persisted.get("report")
-    if isinstance(report, dict) and "imported_image_ids" in report:
-        v19_write_import_report(project_id, str(job["id"]), report)
-        compact_report = dict(report)
-        compact_report.pop("imported_image_ids", None)
-        persisted["report"] = compact_report
-        persisted["report_ref"] = "report.json"
-    # v19 job.json is the browser-visible progress truth. Never expose a
-    # truncated JSON document while the worker is updating progress.
-    atomic_write_json(f, persisted)
+    with _v19_project_scope(project_dir(project_id)):
+        return _v19_import_runtime._v19_write_job_locked(project_id, job)
 
 
 V19_ZIP_PHASE_WINDOWS: Dict[str, Tuple[float, float]] = {
@@ -11278,11 +11107,11 @@ V19_ZIP_PHASE_LABELS = {
 
 
 def _v19_phase_metrics(phase: str, completed: int | float | None, total: int | float | None, *, started_at: float | None=None) -> Dict[str, Any]:
-    return _material_ingestion_service()._v19_phase_metrics(phase, completed, total, started_at=started_at)
+    return _v19_import_runtime.v19_phase_metrics(phase, completed, total, started_at=started_at)
 
 
 def v19_zip_display_progress(job: Mapping[str, Any]) -> Dict[str, Any]:
-    return _material_ingestion_service().v19_zip_display_progress(job)
+    return _v19_import_runtime.v19_zip_display_progress(job)
 
 
 def v19_public_job(project_id: str, job: Dict[str, Any], image_limit: int=0) -> Dict[str, Any]:
@@ -11290,25 +11119,13 @@ def v19_public_job(project_id: str, job: Dict[str, Any], image_limit: int=0) -> 
 
 
 def v19_update_job(project_id: str, job_id: str, **kwargs):
-    try:
-        with _v19_stop_fence(project_id, job_id):
-            job = v19_read_job(project_id, job_id)
-            if str(job.get("status") or "").lower() in {"done", "failed", "cancelled", "canceled"}:
-                raise RuntimeError("ZIP_JOB_ALREADY_TERMINAL: 已结束任务不能接受迟到进度")
-            job.update(kwargs)
-            v19_write_job(project_id, job)
-            return job
-    except Exception as error:
-        _v19_job_diagnostic(project_id, job_id, error, operation="state_update")
-        raise
+    with _v19_project_scope(project_dir(project_id)):
+        return _v19_import_runtime.v19_update_job(project_id, job_id, **kwargs)
 
 
 def _v19_job_record_token(project_id, job_id):
-    try:
-        stat = v19_job_file(project_id, job_id).stat()
-        return {"mtime_ns": stat.st_mtime_ns, "size": stat.st_size, "inode": stat.st_ino}
-    except OSError:
-        return None
+    with _v19_project_scope(project_dir(project_id)):
+        return _v19_import_runtime._v19_job_record_token(project_id, job_id)
 
 
 def _v19_unresolved_diagnostic(project_id, job_id):
@@ -11343,477 +11160,21 @@ def _v19_fail_worker(project_id, job_id, error, *, job, report, started, committ
 
 
 def v19_scan_zip(zip_path: Path, progress_cb=None, folder_confirmation=False) -> Dict[str, Any]:
-    import xml.etree.ElementTree as ET
-
-    images: List[Dict[str, Any]] = []
-    hints = set()
-    file_count = 0
-    total_size = 0
-    external_classes: List[Dict[str, Any]] = []
-    detected_format = "images"
-    annotation_box_count = 0
-    annotated_image_stems: set[str] = set()
-    annotated_paths = set()
-    source_classes = {}
-    nonempty_yolo_paths = set()
-    named_yolo_ids = None
-    annotation_sources = set()
-    mapping_conflict = False
-    last_scan_checkpoint = 0.0
-    def scan_checkpoint(name):
-        nonlocal last_scan_checkpoint
-        tick = time.monotonic()
-        if progress_cb and tick - last_scan_checkpoint >= 0.5:
-            last_scan_checkpoint = tick
-            try:
-                progress_cb("SCAN", None, None, name)
-            except (ServerZipImportError, _V19ImportStopped):
-                raise
-            except Exception:
-                pass
-    with zipfile.ZipFile(zip_path, "r") as zf:
-        planned, _ = _v19_check_zip_compression(zf)
-        canonical = {info.filename: path.as_posix() for info, path, is_dir in planned if not is_dir} if folder_confirmation else {}
-        members = []
-        infos = [
-            (canonical.get(info.filename, v19_normalize_zip_path(info.filename)), info)
-            for info in zf.infolist()
-            if info.filename
-            and not v19_normalize_zip_path(info.filename).endswith("/")
-        ]
-        scan_total = len(infos)
-        for scan_index, (name, info) in enumerate(infos, 1):
-            if not name:
-                continue
-            members.append((name, info))
-            file_count += 1
-            total_size += max(0, int(getattr(info, "file_size", 0) or 0))
-            low = name.lower()
-            suffix = Path(low).suffix
-            if suffix in IMAGE_EXTS:
-                images.append({
-                    "path": name,
-                    "name": Path(name).name,
-                    "split": _v18_split_from_path(Path(name)),
-                    "size_kb": round((info.file_size or 0) / 1024, 1),
-                })
-            if low.endswith("data.yaml") or low.endswith("data.yml") or "/labels/" in low:
-                hints.add("YOLO")
-            if low.endswith(".json") and ("coco" in low or "annotation" in low or "_annotations" in low):
-                hints.add("COCO")
-            if low.endswith(".xml"):
-                hints.add("VOC")
-            if progress_cb and (
-                scan_index == 1
-                or scan_index == scan_total
-                or scan_index % 250 == 0
-            ):
-                try:
-                    progress_cb("VERIFY", scan_index, scan_total, name)
-                except (ServerZipImportError, _V19ImportStopped):
-                    raise
-                except Exception:
-                    pass
-
-        if progress_cb:
-            try:
-                progress_cb(
-                    "SCAN",
-                    None,
-                    None,
-                    "ZIP 目录校验完成，正在识别图片与外部标注",
-                )
-            except (ServerZipImportError, _V19ImportStopped):
-                raise
-            except Exception:
-                pass
-
-        image_paths = {row['path'] for row in images}
-        image_stems = zip_folders.sources_by_stem(image_paths) if folder_confirmation else {}
-        # Match the worker's import priority: COCO -> VOC -> YOLO.
-        for name, info in members:
-            scan_checkpoint(name)
-            if Path(name).suffix.lower() != ".json":
-                continue
-            try:
-                data = json.loads(zf.read(info).decode("utf-8", errors="ignore"))
-            except (ServerZipImportError, _V19ImportStopped):
-                raise
-            except Exception:
-                continue
-            if not (
-                isinstance(data, dict)
-                and isinstance(data.get("images"), list)
-                and isinstance(data.get("annotations"), list)
-                and isinstance(data.get("categories"), list)
-            ):
-                continue
-            counts: Dict[str, int] = {}
-            image_sets: Dict[str, set] = {}
-            for ann in data.get("annotations") or []:
-                key = str(ann.get("category_id"))
-                counts[key] = counts.get(key, 0) + 1
-                image_sets.setdefault(key, set()).add(str(ann.get("image_id")))
-            coco_files = {str(row.get("id")): Path(str(row.get("file_name") or "")).stem
-                          for row in data.get("images") or [] if isinstance(row, dict)}
-            annotated_image_stems.update(coco_files.get(str(row.get("image_id")), "")
-                                         for row in data.get("annotations") or [] if isinstance(row, dict))
-            rows = []
-            for category in sorted(data.get("categories") or [], key=lambda row: int(row.get("id", 0))):
-                key = str(int(category.get("id", 0)))
-                label = normalize_label(category.get("name") or f"class_{key}")
-                if label:
-                    rows.append({
-                        "class_id": key,
-                        "name": label,
-                        "box_count": counts.get(key, 0),
-                        "image_count": len(image_sets.get(key, set())),
-                    })
-            if rows:
-                if not folder_confirmation:
-                    external_classes = rows
-                    annotation_box_count = sum(int(row['box_count']) for row in rows)
-                    detected_format = 'COCO'
-                    break
-                detected_format = 'COCO'
-                if data['annotations']:
-                    annotation_sources.add('COCO')
-                for row in rows:
-                    prior = source_classes.setdefault(row['class_id'], dict(row, box_count=0, image_count=0))
-                    mapping_conflict |= prior['name'] != row['name']
-                    prior['box_count'] += row['box_count']
-                    prior['image_count'] += row['image_count']
-                for image in data['images']:
-                    path = zip_folders.structured_image(image.get('file_name'), name, image_paths, image_stems)
-                    if path:
-                        mapping_conflict |= path in annotated_paths
-                        annotated_paths.add(path)
-        if source_classes:
-            external_classes = list(source_classes.values())
-            annotation_box_count = sum(row['box_count'] for row in external_classes)
-
-        if not external_classes:
-            stats: Dict[str, Dict[str, Any]] = {}
-            for name, info in members:
-                scan_checkpoint(name)
-                if Path(name).suffix.lower() != ".xml":
-                    continue
-                try:
-                    root = ET.fromstring(zf.read(info))
-                except (ServerZipImportError, _V19ImportStopped):
-                    raise
-                except Exception:
-                    continue
-                seen = set()
-                for obj in root.findall("object"):
-                    label = normalize_label(obj.findtext("name") or "")
-                    if not label:
-                        continue
-                    row = stats.setdefault(label, {"class_id": label, "name": label, "box_count": 0, "image_count": 0})
-                    row["box_count"] += 1
-                    annotated_image_stems.add(Path(name).stem)
-                    if label not in seen:
-                        row["image_count"] += 1
-                        seen.add(label)
-                if folder_confirmation:
-                    path = zip_folders.structured_image(root.findtext('filename') or Path(name).stem, name, image_paths, image_stems)
-                    if path:
-                        mapping_conflict |= path in annotated_paths
-                        annotated_paths.add(path)
-            if stats:
-                external_classes = sorted(stats.values(), key=lambda row: str(row["name"]))
-                annotation_box_count = sum(int(row["box_count"]) for row in external_classes)
-                detected_format = "Pascal VOC"
-
-        if not external_classes:
-            names: List[str] = []
-            dictionaries = []
-            for name, info in members:
-                scan_checkpoint(name)
-                low = name.lower()
-                base = Path(low).name
-                if base in {"data.yaml", "data.yml"} or low.endswith(".yaml") or low.endswith(".yml"):
-                    try:
-                        parsed = yaml.safe_load(zf.read(info).decode("utf-8", errors="ignore")) or {}
-                        raw_names = parsed.get("names", [])
-                        if isinstance(raw_names, dict):
-                            names = [
-                                normalize_label(raw_names[key])
-                                for key in sorted(raw_names, key=lambda value: int(value) if str(value).isdigit() else str(value))
-                            ]
-                        elif isinstance(raw_names, list):
-                            names = [normalize_label(value) for value in raw_names]
-                    except (ServerZipImportError, _V19ImportStopped):
-                        raise
-                    except Exception:
-                        names = []
-                    if names:
-                        if not folder_confirmation:
-                            break
-                        dictionaries.append(names)
-            if not names or folder_confirmation:
-                for name, info in members:
-                    if Path(name).name.lower() not in {"classes.txt", "obj.names", "_darknet.labels"}:
-                        continue
-                    try:
-                        names = [
-                            normalize_label(value)
-                            for value in zf.read(info).decode("utf-8", errors="ignore").splitlines()
-                            if normalize_label(value)
-                        ]
-                    except (ServerZipImportError, _V19ImportStopped):
-                        raise
-                    except Exception:
-                        names = []
-                    if names:
-                        if not folder_confirmation:
-                            break
-                        dictionaries.append(names)
-            if dictionaries:
-                names = dictionaries[0]
-                seen_names = {}
-                for dictionary in dictionaries:
-                    for class_id, name in enumerate(dictionary):
-                        if name:
-                            mapping_conflict |= seen_names.setdefault(class_id, name) != name
-            if folder_confirmation and names:
-                named_yolo_ids = {index for index, name in enumerate(names) if name}
-
-            counts: Dict[int, int] = {}
-            image_sets: Dict[int, set] = {}
-            for name, info in members:
-                scan_checkpoint(name)
-                low = name.lower()
-                if Path(low).suffix != ".txt":
-                    continue
-                if Path(low).name in {"classes.txt", "obj.names", "_darknet.labels", "train.txt", "val.txt", "test.txt"}:
-                    continue
-                if folder_confirmation and info.file_size > 32 * 1024 * 1024:
-                    continue
-                try:
-                    lines = zf.read(info).decode("utf-8", errors="ignore").splitlines()
-                except (ServerZipImportError, _V19ImportStopped):
-                    raise
-                except Exception:
-                    continue
-                if folder_confirmation and Path(name).stem not in image_stems and 'labels' not in Path(name).parts:
-                    continue
-                if folder_confirmation and any(line.strip() for line in lines):
-                    nonempty_yolo_paths.add(name)
-                for line in lines:
-                    parts = line.strip().split()
-                    if len(parts) < 5:
-                        continue
-                    try:
-                        class_id = int(float(parts[0]))
-                    except Exception:
-                        continue
-                    if class_id < 0 or (folder_confirmation and class_id > 9999):
-                        continue
-                    counts[class_id] = counts.get(class_id, 0) + 1
-                    image_sets.setdefault(class_id, set()).add(Path(name).stem)
-                    annotated_image_stems.add(Path(name).stem)
-            if names or counts:
-                max_class = max([len(names) - 1, *counts.keys()], default=-1)
-                external_classes = [{
-                    "class_id": str(index),
-                    "name": names[index] if index < len(names) and names[index] else f"class_{index}",
-                    "box_count": counts.get(index, 0),
-                    "image_count": len(image_sets.get(index, set())),
-                } for index in range(max_class + 1)]
-                annotation_box_count = sum(int(row["box_count"]) for row in external_classes)
-                detected_format = "YOLO"
-
-        # A class dictionary is not annotation evidence. In particular, ZIPs
-        # exported for future labeling often include data.yaml and one empty
-        # .txt per image. Do not mistake these for verified background GT.
-        nonempty_annotations = 0
-        unreadable_annotations = 0
-        annotation_sidecars = 0
-        for name, info in members:
-            scan_checkpoint(name)
-            suffix = Path(name).suffix.lower()
-            base = Path(name).name.lower()
-            if suffix == ".txt":
-                if base in {"classes.txt", "obj.names", "_darknet.labels", "train.txt", "val.txt", "test.txt"}:
-                    continue
-                if folder_confirmation and Path(name).stem not in image_stems and 'labels' not in Path(name).parts:
-                    continue
-                annotation_sidecars += 1
-                try:
-                    if info.file_size > 32 * 1024 * 1024:
-                        unreadable_annotations += 1
-                        continue
-                    if zf.read(info).strip():
-                        nonempty_annotations += 1
-                        annotation_sources.add('YOLO')
-                except (ServerZipImportError, _V19ImportStopped):
-                    raise
-                except Exception:
-                    unreadable_annotations += 1
-            elif suffix == ".xml":
-                annotation_sidecars += 1
-                try:
-                    if info.file_size > 32 * 1024 * 1024:
-                        unreadable_annotations += 1
-                        continue
-                    if ET.fromstring(zf.read(info)).find("object") is not None:
-                        nonempty_annotations += 1
-                        annotation_sources.add('Pascal VOC')
-                except (ServerZipImportError, _V19ImportStopped):
-                    raise
-                except Exception:
-                    unreadable_annotations += 1
-            elif suffix == ".json" and ("coco" in name.lower() or "annotation" in name.lower()):
-                try:
-                    if info.file_size > 64 * 1024 * 1024:
-                        unreadable_annotations += 1
-                        continue
-                    raw = json.loads(zf.read(info).decode("utf-8"))
-                    if isinstance(raw, dict) and isinstance(raw.get("annotations"), list):
-                        annotation_sidecars += 1
-                        if raw["annotations"]:
-                            nonempty_annotations += 1
-                            annotation_sources.add('COCO')
-                except (ServerZipImportError, _V19ImportStopped):
-                    raise
-                except Exception:
-                    unreadable_annotations += 1
-
-        associated_stems = {Path(row["path"]).stem for row in images}
-        annotated_count = len(associated_stems.intersection(annotated_image_stems))
-        valid_source_images = len(images)
-        if folder_confirmation:
-            mapping_conflict |= bool(annotation_sources - ({detected_format} if detected_format != 'images' else {'YOLO'}))
-            matched = {}
-            if detected_format in {'YOLO', 'images'}:
-                label_paths = {name for name, _ in members if name.lower().endswith('.txt')
-                               and Path(name).name.lower() not in {'classes.txt', 'obj.names', '_darknet.labels', 'train.txt', 'val.txt', 'test.txt'}}
-                label_stems = zip_folders.sources_by_stem(label_paths)
-                matched = {path: zip_folders.yolo_sidecar(path, label_paths, label_stems, image_stems) for path in image_paths}
-                mapping_conflict |= bool(nonempty_yolo_paths - set(matched.values()))
-            if annotation_sources:
-                nonempty_annotations = max(1, nonempty_annotations)
-            else:
-                annotated_paths.clear()
-            member_info = dict(members)
-            class_ids = named_yolo_ids if named_yolo_ids is not None else {int(row['class_id']) for row in external_classes if detected_format == 'YOLO'}
-            yolo_boxes = {}
-            yolo_images = {}
-            valid_source_images = annotated_count = 0
-            for row in images:
-                path = row['path']
-                scan_checkpoint(path)
-                dimensions = zip_folders.inspect_image(zf, member_info[path])
-                if dimensions is None:
-                    row['annotation_state'] = 'INVALID_IMAGE'
-                    continue
-                width, height, row['content_sha256'] = dimensions
-                valid_source_images += 1
-                if detected_format in {'YOLO', 'images'}:
-                    sidecar = matched.get(path)
-                    state, counts, annotation_sha = zip_folders.inspect_yolo_sidecar(zf, member_info.get(sidecar), class_ids, (width, height))
-                    row.update(annotation_state=state, class_ids=sorted(counts), annotation_sha256=annotation_sha)
-                    if sidecar:
-                        row['annotation_member'] = sidecar
-                    for class_id, box_count in counts.items():
-                        yolo_boxes[class_id] = yolo_boxes.get(class_id, 0) + box_count
-                        yolo_images[class_id] = yolo_images.get(class_id, 0) + 1
-                else:
-                    row['annotation_state'] = 'VALID_GT' if path in annotated_paths else 'MISSING_SIDECAR'
-                if row['annotation_state'] in {'VALID_GT', 'PARTIAL_ANNOTATION'}:
-                    row['annotation_format'] = detected_format
-                    annotated_count += 1
-            if detected_format == 'YOLO':
-                for row in external_classes:
-                    class_id = int(row['class_id'])
-                    row.update(box_count=yolo_boxes.get(class_id, 0), image_count=yolo_images.get(class_id, 0))
-                annotation_box_count = sum(yolo_boxes.values())
-        scan_kind = (
-            "ANNOTATION_INVALID" if unreadable_annotations and not nonempty_annotations
-            else "RAW_UNANNOTATED" if not nonempty_annotations
-            else "MIXED" if annotation_box_count and annotated_count < (len(images) if folder_confirmation else len(associated_stems))
-            else "ANNOTATED_VALID" if annotation_box_count else "ANNOTATION_INVALID"
-        )
-
-        # Only bounded per-class source refs are stored, never preview image
-        # bytes or guessed target labels. The API serves images from source.zip
-        # before any AnnotationRepository/MaterialRepository mutation.
-        class_samples = build_zip_class_samples(zf, images, external_classes, detected_format, limit=8, normalize_name=normalize_label)
-        if progress_cb:
-            try:
-                progress_cb(
-                    "SCAN",
-                    None,
-                    None,
-                    f"扫描完成：{len(images)} 张图片，格式 {detected_format}",
-                )
-            except (ServerZipImportError, _V19ImportStopped):
-                raise
-            except Exception:
-                pass
-
-    return {
-        "class_samples": class_samples,
-        **({'folder_mapping_conflict': mapping_conflict, 'valid_source_images': valid_source_images,
-            'purpose_confirmation_supported': detected_format in {'YOLO', 'images'} and valid_source_images > 0}
-           if folder_confirmation else {}),
-        "file_count": file_count,
-        "image_count": len(images),
-        "images": images,
-        "format_hints": sorted(hints) or ["未知"],
-        "detected_format": detected_format,
-        "external_classes": external_classes,
-        "annotation_box_count": annotation_box_count,
-        "annotated_source_images": annotated_count,
-        "unannotated_source_images": max(0, valid_source_images - annotated_count),
-        "scan_kind": scan_kind,
-        "annotation_sidecars": annotation_sidecars,
-        "nonempty_annotation_files": nonempty_annotations,
-        "unreadable_annotation_files": unreadable_annotations,
-        "uncompressed_size_mb": round(total_size / 1024 / 1024, 2),
-    }
+    return _v19_import_runtime.v19_scan_zip(zip_path, progress_cb, folder_confirmation)
 
 
 def _v19_prepare_scan(project_id: str, scan: Dict[str, Any]) -> Dict[str, Any]:
-    prepared = dict(scan or {})
-    classes = list(prepared.get("external_classes") or [])
-    if prepared.get("scan_kind") == "RAW_UNANNOTATED":
-        # A data.yaml/classes.txt describes possible *classes*, not proof that
-        # any image was annotated. Keep it as a hint for the following AI task.
-        prepared["external_class_hints"] = external_label_facts(classes) if classes else []
-        prepared["external_classes"] = []
-        prepared["label_confirmation_required"] = False
-    elif classes:
-        prepared["external_classes"] = external_label_facts(classes)
-        prepared["label_confirmation_required"] = True
-    else:
-        prepared["external_classes"] = []
-        prepared["label_confirmation_required"] = False
-    return prepared
+    with _v19_project_scope(project_dir(project_id)):
+        return _v19_import_runtime._v19_prepare_scan(project_id, scan)
 
 
 def _v19_folder_archive_digest(path: Path, check_stop=None) -> str:
-    digest = hashlib.sha256()
-    with path.open('rb') as source:
-        for chunk in iter(lambda: source.read(8 * 1024 * 1024), b''):
-            if check_stop:
-                check_stop()
-            digest.update(chunk)
-    return digest.hexdigest()
+    return _v19_import_runtime._v19_folder_archive_digest(path, check_stop)
 
 
 def _v19_store_folder_scan(project_id, job_id, zip_path, scan, check_stop=None):
-    source_sha = _v19_folder_archive_digest(zip_path, check_stop)
-    images = scan['images']
-    if len({row['path'] for row in images}) != len(images):
-        raise ValueError('ZIP 中存在重复规范化图片路径')
-    scan_digest = zip_folders.scan_identity(project_id, job_id, source_sha, images, scan)
-    scan.update(source_zip_sha256=source_sha, source_scan_digest=scan_digest,
-                folder_confirmation_required=True)
-    atomic_write_json(v19_job_dir(project_id, job_id) / 'scan-folders.json', {
-        'source_scan_digest': scan_digest, 'items': zip_folders.folder_rows(images),
-    })
+    with _v19_project_scope(project_dir(project_id)):
+        return _v19_import_runtime._v19_store_folder_scan(project_id, job_id, zip_path, scan, check_stop)
 
 
 def v19_import_folders(project_id: str, job_id: str, offset: int=Query(0, ge=0), limit: int=Query(50, ge=1, le=100)):
@@ -11846,98 +11207,27 @@ def _v19_assert_frozen_mapping_targets_active(project_id: str, label_mapping: Op
     return _material_ingestion_service()._v19_assert_frozen_mapping_targets_active(project_id, label_mapping)
 
 
-class _V19ImportStopped(RuntimeError):
-    pass
+_V19ImportStopped = _v19_import_runtime._V19ImportStopped
 
 
 def _v19_stop_fence(project_id: str, job_id: str) -> FileLock:
-    # The same original lock must be reentrant for state updates inside commit,
-    # start and cancel; never unlink its inode during history cleanup.
-    return FileLock(str(v19_job_dir(project_id, job_id) / ".stop.lock"), timeout=120, is_singleton=True)
+    with _v19_project_scope(project_dir(project_id)):
+        return _v19_import_runtime._v19_stop_fence(project_id, job_id)
 
 
 def _v19_check_stop(project_id: str, job_id: str) -> None:
-    if v19_read_job(project_id, job_id).get("cancel_requested"):
-        raise _V19ImportStopped("用户中断了尚未提交的 ZIP 素材导入")
+    with _v19_project_scope(project_dir(project_id)):
+        return _v19_import_runtime._v19_check_stop(project_id, job_id)
 
 
 def _v19_cleanup_uncommitted_job(project_id: str, job_id: str, *, preserve_report=False) -> Dict[str, Any]:
-    """Delete only files owned by one pre-commit ZIP job; keep job.json audit."""
-    jobs_root = v19_import_jobs_dir(project_id).resolve()
-    job_root = (jobs_root / str(job_id)).resolve()
-    if job_root.parent != jobs_root:
-        raise RuntimeError("非法 ZIP 导入任务标识，已拒绝清理")
-
-    released = 0
-    removed: List[str] = []
-    for name in (
-        "source.zip", "source.zip.assembling", "scan-images.json", "scan-folders.json",
-        "scan-class-samples.json", "report.json",
-    ):
-        if preserve_report and name == "report.json":
-            continue
-        path = job_root / name
-        if not path.exists():
-            continue
-        try:
-            if path.is_file():
-                released += path.stat().st_size
-            path.unlink(missing_ok=True)
-            removed.append(name)
-        except OSError as error:
-            raise RuntimeError(f"无法清理任务文件 {name}: {error}") from error
-
-    for name in ("extracted", "staging", "previews", "thumbnails"):
-        path = job_root / name
-        if not path.exists():
-            continue
-        try:
-            for owned in path.rglob("*"):
-                if owned.is_file():
-                    try:
-                        released += owned.stat().st_size
-                    except OSError:
-                        pass
-            shutil.rmtree(path)
-            removed.append(name + "/")
-        except OSError as error:
-            raise RuntimeError(f"无法清理任务目录 {name}: {error}") from error
-
-    upload_root = project_dir(project_id) / "import_uploads" / str(job_id)
-    if upload_root.exists():
-        try:
-            released += _v19_multipart_repository(project_id).discard(job_id)
-            removed.append("multipart-session/")
-        except (OSError, ValueError) as error:
-            raise RuntimeError(f"无法清理任务分片会话: {error}") from error
-    return {"released_bytes": int(released), "removed": removed}
+    with _v19_project_scope(project_dir(project_id)):
+        return _v19_import_runtime._v19_cleanup_uncommitted_job(project_id, job_id, preserve_report=preserve_report)
 
 
 def _v19_finish_cancel(project_id: str, job_id: str, *, message: str) -> Dict[str, Any]:
-    """Finish a pre-commit cancellation or persist a visible retryable failure."""
-    try:
-        cleanup = _v19_cleanup_uncommitted_job(project_id, job_id)
-    except Exception as error:
-        job = v19_read_job(project_id, job_id)
-        job.update(
-            status="failed", stage="取消清理失败，可重试", phase="FAILED",
-            cleanup_status="failed", cleanup_error=str(error),
-            error=str(error), message="未删除任何正式素材；请重试取消清理",
-            finished_at=now_iso(),
-        )
-        v19_write_job(project_id, job)
-        return job
-    job = v19_read_job(project_id, job_id)
-    job.update(
-        status="cancelled", stage="已取消并清理未提交缓存",
-        phase="CANCELLED", progress=0, cancel_requested=True,
-        cleanup_status="complete", cleanup_error="",
-        cleanup_released_bytes=int(cleanup["released_bytes"]),
-        cleanup_removed=list(cleanup["removed"]),
-        error="", message=message, finished_at=now_iso(),
-    )
-    v19_write_job(project_id, job)
-    return job
+    with _v19_project_scope(project_dir(project_id)):
+        return _v19_import_runtime._v19_finish_cancel(project_id, job_id, message=message)
 
 
 
@@ -11976,16 +11266,23 @@ def _v19_fifo_queue_position(project_id: str, job_id: str) -> Optional[int]:
     )
 
 
-def _v19_wait_fifo_turn(project_id: str, job_id: str) -> None:
+def _v19_wait_fifo_turn(project_id: str, job_id: str, observed=None) -> None:
     """The earliest *confirmed* durable job runs; an unconfirmed ZIP never blocks."""
     while True:
         _v19_check_stop(project_id, job_id)
         job = v19_read_job(project_id, job_id)
+        if observed is not None:
+            observed['job_reads'] = int(observed.get('job_reads') or 0) + 1
         if str(job.get("status") or "").lower() in {"cancelled", "canceled", "done", "failed"}:
             raise _V19ImportStopped("该 ZIP 导入任务已结束，禁止再次正式写入")
         queue = _v19_fifo_import_jobs(project_id)
+        if observed is not None:
+            observed['polls'] = int(observed.get('polls') or 0) + 1
+            observed['jobs_enumerated'] = int(observed.get('jobs_enumerated') or 0) + len(queue)
         if not queue or str(queue[0].get("id") or "") == str(job_id):
             return
+        if observed is not None:
+            observed['sleeps'] = int(observed.get('sleeps') or 0) + 1
         time.sleep(0.2)
 
 
@@ -12017,6 +11314,26 @@ def v19_import_worker(project_id: str, dataset_id: str, job_id: str, selected_pa
 def _v19_apply_folder_classification(project_id, job, report):
     return _material_ingestion_service()._v19_apply_folder_classification(project_id, job, report)
 
+class _V19ImpactRevisionChanged(ValueError):
+    pass
+
+
+def _v19_assert_import_impact(project_id, job_id, job, folder_plan):
+    import hmac
+
+    evidence = job.get('impact_accepted')
+    signature = job.get('impact_signature') or ''
+    original_plan = {key: value for key, value in folder_plan.items()
+                     if key not in {'label_mapping', 'source_zip_sha256', 'project_id', 'job_id'}}
+    if (not evidence or not hmac.compare_digest(signature, _v19_sign_import_impact(evidence))
+            or evidence['project_id'] != project_id or evidence['job_id'] != job_id
+            or evidence['scan_digest'] != folder_plan['scan_digest']
+            or evidence['archive_digest'] != folder_plan['source_zip_sha256']
+            or evidence['plan_digest'] != zip_folders.digest(original_plan)):
+        raise ValueError('正式导入影响证据已失效，未写入本批素材，请重新核验')
+    if evidence['revisions'] != _material_ingestion_service().v19_impact_revisions(project_id):
+        raise _V19ImpactRevisionChanged('素材、标签或分类修订已变化，本次尚未写入正式素材')
+
 
 def v19_retry_folder_classification(project_id: str, job_id: str):
     return _material_ingestion_service().v19_retry_folder_classification(project_id, job_id)
@@ -12026,8 +11343,10 @@ def _v19_import_worker_impl(project_id: str, dataset_id: str, job_id: str, selec
     job = v19_read_job(project_id, job_id)
     if job.get("status") in {"done", "cancelled", "canceled", "failed"}:
         return
+    fifo_identity = {'project_id': project_id, 'job_id': job_id, 'upload_id': str(job.get('id') or job_id)}
     processing_started = time.time()
     committed = False
+    revision_rejected = False
     job_dir = v19_job_dir(project_id, job_id)
     zip_path = job_dir / "source.zip"
     extracted = job_dir / "extracted"
@@ -12039,9 +11358,11 @@ def _v19_import_worker_impl(project_id: str, dataset_id: str, job_id: str, selec
     try:
         # Queue precedence is durable, while FileLock serializes writes across
         # web/worker processes. The former in-process RLock remains in place.
-        _v19_wait_fifo_turn(project_id, job_id)
+        with performance_window("v19.confirmed.fifo_wait", fifo_identity) as observed:
+            _v19_wait_fifo_turn(project_id, job_id, observed)
         with FileLock(str(v19_import_jobs_dir(project_id) / ".formal-import.lock"), timeout=-1), lock:
-            _v19_wait_fifo_turn(project_id, job_id)
+            with performance_window("v19.confirmed.fifo_recheck", fifo_identity) as observed:
+                _v19_wait_fifo_turn(project_id, job_id, observed)
             _v19_check_stop(project_id, job_id)
             _v19_assert_frozen_mapping_targets_active(project_id, frozen_mapping)
             _v50_begin_image_batch(project_id)
@@ -12084,12 +11405,14 @@ def _v19_import_worker_impl(project_id: str, dataset_id: str, job_id: str, selec
                 if folder_plan and (zip_folders.digest(folder_plan) != job.get('folder_confirmation_digest')
                                     or _v19_folder_archive_digest(zip_path, lambda: _v19_check_stop(project_id, job_id)) != folder_plan['source_zip_sha256']):
                     raise ValueError('ZIP 来源或冻结规则已变化，不能导入')
+                performance_mark('v19.confirmed.extract.begin', fifo_identity)
                 _v18_safe_extract(
                     zip_path,
                     extracted,
                     extract_progress,
                     selected_image_paths=selected_paths if selected_paths else None,
                 )
+                performance_mark('v19.confirmed.extract.end', fifo_identity)
                 v19_update_job(
                     project_id,
                     job_id,
@@ -12164,6 +11487,7 @@ def _v19_import_worker_impl(project_id: str, dataset_id: str, job_id: str, selec
                     phase_progress=0, phase_elapsed_seconds=0, eta_seconds=None,
                     processed=0,
                 )
+                performance_mark('v19.confirmed.annotation_parse.begin', fifo_identity)
                 imported = purpose_plan is None and _v18_import_coco(
                     project_id, parse_root, dataset_id, report, import_progress,
                     label_mapping=frozen_mapping,
@@ -12188,6 +11512,7 @@ def _v19_import_worker_impl(project_id: str, dataset_id: str, job_id: str, selec
                         _v19_import_unreferenced_images(project_id, parse_root, dataset_id, report, import_context)
                     else:
                         _v19_import_unreferenced_images(project_id, parse_root, dataset_id, report)
+                performance_mark('v19.confirmed.annotation_parse.end', fifo_identity)
                 if (not imported or not report.get('imported_images')) and not report.get('duplicate_existing_images'):
                     raise RuntimeError("没有识别到可导入的数据。请确认 ZIP 内包含图片，并检查目录结构是否正确。")
                 # Material provenance is independent of annotation provenance:
@@ -12242,7 +11567,12 @@ def _v19_import_worker_impl(project_id: str, dataset_id: str, job_id: str, selec
                                 # Keep recovery IDs before the original material commit. The
                                 # retry path still verifies each ID against committed provenance.
                                 v19_update_job(project_id, job_id, report=report)
-                            _v50_end_image_batch(save=True)
+                            with performance_window("v19.confirmed.import_write", fifo_identity):
+                                if job.get('impact_required'):
+                                    _v50_end_image_batch(save=True, validate_before_write=lambda:
+                                        _v19_assert_import_impact(project_id, job_id, job, folder_plan))
+                                else:
+                                    _v50_end_image_batch(save=True)
                             committed = True
                     except BaseException:
                         if _v50_active_image_batch(project_id):
@@ -12259,6 +11589,7 @@ def _v19_import_worker_impl(project_id: str, dataset_id: str, job_id: str, selec
         if committed and job.get('folder_confirmation'):
             with _v19_stop_fence(project_id, job_id):
                 _v19_apply_folder_classification(project_id, job, report)
+        performance_mark('v19.confirmed.classification.begin', fifo_identity)
         if committed and not job.get('folder_confirmation') and job.get('upload_sample_type') in {'positive', 'negative'}:
             # Original ZIP bytes and formal annotations have already committed.
             # Classification is a separate idempotent association: a failure
@@ -12288,7 +11619,9 @@ def _v19_import_worker_impl(project_id: str, dataset_id: str, job_id: str, selec
                     '图片与原始标注已安全入库，但正负样本归类尚未完成：'
                     + str(classify_error)[:180] + '。可在素材库或负样本池重新归类。'
                 )
+        performance_mark('v19.confirmed.classification.end', fifo_identity)
         processing_seconds = round(max(0.0, time.time() - processing_started), 2)
+        performance_mark('v19.confirmed.report_write.begin', fifo_identity)
         v19_update_job(
             project_id, job_id, status="done", stage="导入完成", progress=100,
             phase="DONE", phase_completed=1, phase_total=1, phase_unit="step",
@@ -12297,6 +11630,7 @@ def _v19_import_worker_impl(project_id: str, dataset_id: str, job_id: str, selec
             processing_seconds=processing_seconds, finished_at=now_iso(),
             message=f"导入完成：{report.get('imported_images',0)} 图，{report.get('annotated_images',0)} 张带标注，{report.get('boxes',0)} 框",
         )
+        performance_mark('v19.confirmed.report_write.end', fifo_identity)
     except _V19ImportStopped as stopped:
         # A stop can land between the parser's successful return and DB_COMMIT.
         # In that window the image batch is still live and MUST be discarded.
@@ -12336,12 +11670,23 @@ def _v19_import_worker_impl(project_id: str, dataset_id: str, job_id: str, selec
                 _v19_job_diagnostic(project_id, job_id, rollback_error, operation="rollback", job=job, report=report)
         _v19_fail_worker(project_id, job_id, e, job=job, report=report,
                           started=processing_started, committed=committed)
+        revision_rejected = isinstance(e, _V19ImpactRevisionChanged) and not committed
     finally:
         try:
             if extracted.exists():
                 shutil.rmtree(extracted)
         except OSError as error:
             _v19_job_diagnostic(project_id, job_id, error, operation="extracted_cleanup", job=job, report=report, committed=committed)
+        else:
+            if revision_rejected:
+                with _v19_stop_fence(project_id, job_id):
+                    failed = v19_read_job(project_id, job_id)
+                    sequence = job.get('enqueue_sequence')
+                    if (failed.get('status') == 'failed' and failed.get('formal_commit_completed') is False
+                            and sequence is not None and sequence == failed.get('enqueue_sequence')
+                            and not failed.get('cancel_requested')):
+                        failed['impact_recovery_sequence'] = sequence
+                        v19_write_job(project_id, failed)
 
 
 
@@ -12349,7 +11694,8 @@ from platform_core.material_ingestion_contracts import V19MultipartUploadReq
 
 
 def _v19_multipart_repository(project_id: str) -> ZipMultipartRepository:
-    return ZipMultipartRepository(project_dir(project_id))
+    with _v19_project_scope(project_dir(project_id)):
+        return _v19_import_runtime._v19_multipart_repository(project_id)
 
 
 def v19_create_multipart_upload(project_id: str, dataset_id: str, payload: V19MultipartUploadReq):
@@ -12368,10 +11714,6 @@ def v19_cancel_multipart_upload(project_id: str, upload_id: str):
     return _material_ingestion_service().v19_cancel_multipart_upload(project_id, upload_id)
 
 
-_V19_UPLOAD_FINALIZE_GUARD = threading.Lock()
-_V19_UPLOAD_FINALIZE_ACTIVE: set[Tuple[str, str]] = set()
-
-
 def _v19_finalize_multipart_upload(project_id: str, upload_id: str):
     try:
         _v19_finalize_multipart_upload_impl(project_id, upload_id)
@@ -12382,211 +11724,18 @@ def _v19_finalize_multipart_upload(project_id: str, upload_id: str):
 
 
 def _v19_finalize_multipart_upload_impl(project_id: str, upload_id: str):
-    key = (str(project_id), str(upload_id))
-    jd = v19_job_dir(project_id, upload_id)
-    jd.mkdir(parents=True, exist_ok=True)
-    finalize_lock = FileLock(str(jd / ".finalize.lock"), timeout=-1)
-    finalize_lock_acquired = False
-    try:
-        # The in-memory guard only coordinates threads in this process.  The
-        # file lock is the durable ownership fence when more than one API
-        # process observes the same completed multipart upload.
-        finalize_lock.acquire()
-        finalize_lock_acquired = True
-        initial = v19_read_job(project_id, upload_id)
-        if str(initial.get("status") or "").strip().lower() in {
-            "cancelled", "canceled", "done", "failed",
-        }:
-            return
-        _v19_check_stop(project_id, upload_id)
-        repository = _v19_multipart_repository(project_id)
-        session = repository.get(upload_id)
-        job = v19_read_job(project_id, upload_id)
-        zip_path = jd / "source.zip"
-
-        merge_started = time.time()
-        _v19_check_stop(project_id, upload_id)
-        v19_update_job(
-            project_id, upload_id,
-            status="merging", stage="正在合并 ZIP 分片", progress=35,
-            upload_progress=100,
-            phase="MERGE", phase_completed=0,
-            phase_total=int(session.get("file_size") or 0), phase_unit="bytes",
-            phase_progress=0, phase_elapsed_seconds=0, eta_seconds=None,
-            message="文件已上传，服务器正在后台合并 ZIP；页面可以关闭",
-        )
-        if not (
-            str(session.get("status") or "") == "completed"
-            and zip_path.is_file()
-        ):
-            last_merge_emit = 0.0
-            def merge_progress(written, total_bytes, part_number, total_parts):
-                nonlocal last_merge_emit
-                tick = time.monotonic()
-                if written != total_bytes and tick - last_merge_emit < 0.5:
-                    return
-                last_merge_emit = tick
-                metrics = _v19_phase_metrics("MERGE", written, total_bytes, started_at=merge_started)
-                v19_update_job(
-                    project_id,
-                    upload_id,
-                    status="merging",
-                    stage="正在合并 ZIP 分片",
-                    progress=round(35 + metrics["phase_progress"] * 0.05, 2),
-                    phase_unit="bytes",
-                    message=f"正在合并分片 {part_number}/{total_parts}",
-                    **metrics,
-                )
-            repository.assemble(
-                upload_id, zip_path, on_progress=merge_progress,
-                cancel_check=lambda: _v19_check_stop(project_id, upload_id),
-            )
-            session = repository.get(upload_id)
-
-        verify_started = time.time()
-        scan_started: Optional[float] = None
-        _v19_check_stop(project_id, upload_id)
-        v19_update_job(
-            project_id, upload_id,
-            status="validating", stage="正在校验 ZIP 结构", progress=40,
-            upload_progress=100, uploaded_bytes=zip_path.stat().st_size,
-            phase="VERIFY", phase_completed=None, phase_total=None, phase_unit="files",
-            phase_progress=None, phase_elapsed_seconds=0, eta_seconds=None,
-            message="ZIP 合并完成，正在校验压缩包目录结构",
-        )
-        last_verify_emit = 0.0
-        def scan_progress(phase, done, total_files, current_name):
-            nonlocal last_verify_emit, scan_started
-            _v19_check_stop(project_id, upload_id)
-            if phase == "VERIFY":
-                tick = time.monotonic()
-                if done != total_files and tick - last_verify_emit < 0.5:
-                    return
-                last_verify_emit = tick
-                metrics = _v19_phase_metrics("VERIFY", done, total_files, started_at=verify_started)
-                phase_progress = metrics["phase_progress"]
-                v19_update_job(
-                    project_id,
-                    upload_id,
-                    status="validating",
-                    stage="正在校验 ZIP 结构",
-                    progress=round(40 + float(phase_progress or 0) * 0.02, 2),
-                    phase_unit="files",
-                    message=f"正在校验目录 {done}/{total_files} · {current_name}",
-                    **metrics,
-                )
-                return
-
-            if scan_started is None:
-                scan_started = time.time()
-            metrics = _v19_phase_metrics("SCAN", None, None, started_at=scan_started)
-            v19_update_job(
-                project_id,
-                upload_id,
-                status="validating",
-                stage="正在扫描图片与外部标注",
-                progress=42,
-                phase_unit="",
-                message=str(current_name or "正在识别图片与外部标注"),
-                **metrics,
-            )
-
-        scan_total_started = time.time()
-        folder_confirmation = bool(v19_read_job(project_id, upload_id).get('folder_confirmation_requested'))
-        scan = _v19_prepare_scan(project_id, v19_scan_zip(zip_path, scan_progress, folder_confirmation=True)
-                                 if folder_confirmation else v19_scan_zip(zip_path, scan_progress))
-        if folder_confirmation:
-            _v19_store_folder_scan(project_id, upload_id, zip_path, scan, check_stop=lambda: _v19_check_stop(project_id, upload_id))
-        _v19_check_stop(project_id, upload_id)
-        scan_seconds = round(max(0.0, time.time() - scan_total_started), 2)
-        if scan.get("image_count", 0) == 0:
-            raise ValueError("ZIP 内容不匹配：压缩包内没有识别到支持的图片文件。")
-        scan_images = list(scan.pop("images", []) or [])
-        scan_class_samples = dict(scan.pop("class_samples", {}) or {})
-        v19_write_scan_images(project_id, upload_id, scan_images)
-        v19_write_class_samples(project_id, upload_id, scan_class_samples)
-        latest = v19_read_job(project_id, upload_id)
-        finished = {
-            **latest, **scan,
-            "id": upload_id, "project_id": project_id,
-            "dataset_id": latest.get("dataset_id") or session.get("dataset_id") or "default",
-            "batch_id": upload_id,
-            "file_name": latest.get("file_name") or session.get("file_name") or "dataset.zip",
-            "file_size_mb": round(zip_path.stat().st_size / 1024 / 1024, 2),
-            "uploaded_bytes": zip_path.stat().st_size,
-            "upload_progress": 100,
-            "scan_seconds": scan_seconds,
-            "status": "selecting",
-            "sample_classification_required": scan.get("scan_kind") != "RAW_UNANNOTATED" or bool(latest.get("upload_algorithm_id")) or bool(latest.get("upload_classification_requested")),
-            "stage": "上传与校验完成",
-            "progress": 48,
-            "phase": "WAITING_CONFIRMATION",
-            "phase_completed": 1,
-            "phase_total": 1,
-            "phase_unit": "step",
-            "phase_progress": 100,
-            "phase_elapsed_seconds": scan_seconds,
-            "eta_seconds": None,
-            "message": (
-                "后台扫描完成，等待确认标签并开始正式导入"
-                if scan.get("label_confirmation_required")
-                else "后台扫描完成，未检测到标注，可按原图直接入库" if scan.get("scan_kind") == "RAW_UNANNOTATED"
-                else "后台扫描完成，请选择正样本标签或负样本分类后导入"
-            ),
-            "scan_images_ref": "scan-images.json",
-            "class_samples_ref": "scan-class-samples.json",
-            "uploaded_at": latest.get("uploaded_at") or now_iso(),
-            "updated_at": now_iso(),
-        }
-        with _v19_stop_fence(project_id, upload_id):
-            _v19_check_stop(project_id, upload_id)
-            v19_write_job(project_id, finished)
-    except _V19ImportStopped as stopped:
-        _v19_finish_cancel(project_id, upload_id, message=str(stopped))
-    except zipfile.BadZipFile:
-        with _v19_stop_fence(project_id, upload_id):
-            current = v19_read_job(project_id, upload_id)
-            terminal = str(current.get("status") or "").strip().lower()
-            if terminal not in {"cancelled", "canceled", "done"}:
-                if current.get("cancel_requested"):
-                    _v19_finish_cancel(project_id, upload_id, message="已取消 ZIP 校验并清理未提交缓存")
-                else:
-                    failed_progress = v19_zip_display_progress(current)["overall_progress"]
-                    current.update(
-                        status="failed", stage="ZIP 校验失败", progress=failed_progress,
-                        phase="FAILED", upload_progress=100,
-                        error="压缩包已损坏、格式不正确或不是有效 ZIP。",
-                        message="ZIP 校验失败", finished_at=now_iso(),
-                    )
-                    v19_write_job(project_id, current)
-    except Exception as error:
-        with _v19_stop_fence(project_id, upload_id):
-            current = v19_read_job(project_id, upload_id)
-            terminal = str(current.get("status") or "").strip().lower()
-            if terminal not in {"cancelled", "canceled", "done"}:
-                if current.get("cancel_requested"):
-                    _v19_finish_cancel(project_id, upload_id, message="已取消 ZIP 处理并清理未提交缓存")
-                else:
-                    failed_progress = v19_zip_display_progress(current)["overall_progress"]
-                    current.update(
-                        status="failed", stage="ZIP 处理失败", progress=failed_progress,
-                        phase="FAILED", upload_progress=100, error=str(error), message=str(error),
-                        finished_at=now_iso(),
-                    )
-                    v19_write_job(project_id, current)
-    finally:
-        if finalize_lock_acquired:
-            finalize_lock.release()
-        with _V19_UPLOAD_FINALIZE_GUARD:
-            _V19_UPLOAD_FINALIZE_ACTIVE.discard(key)
+    with _v19_project_scope(project_dir(project_id)):
+        return _v19_import_runtime._v19_finalize_multipart_upload_impl(project_id, upload_id)
 
 
 def _v19_schedule_multipart_finalize(project_id: str, upload_id: str) -> bool:
     key = (str(project_id), str(upload_id))
-    with _V19_UPLOAD_FINALIZE_GUARD:
-        if key in _V19_UPLOAD_FINALIZE_ACTIVE:
+    # Legacy Web-thread scheduling shares the same in-process guard as the
+    # extracted runtime; worker-owned jobs never call this thread path.
+    with _v19_import_runtime._V19_UPLOAD_FINALIZE_GUARD:
+        if key in _v19_import_runtime._V19_UPLOAD_FINALIZE_ACTIVE:
             return False
-        _V19_UPLOAD_FINALIZE_ACTIVE.add(key)
+        _v19_import_runtime._V19_UPLOAD_FINALIZE_ACTIVE.add(key)
     thread = threading.Thread(
         target=_v19_finalize_multipart_upload,
         args=(str(project_id), str(upload_id)),
@@ -12597,9 +11746,34 @@ def _v19_schedule_multipart_finalize(project_id: str, upload_id: str) -> bool:
     return True
 
 
+def _v19_accept_worker_multipart_finalize(project_id: str, upload_id: str):
+    """Admit one new local browser multipart upload to the existing Worker owner."""
+    with _v19_project_scope(project_dir(project_id)):
+        try:
+            return _v19_import_runtime.ensure_worker_multipart_finalize_task(
+                project_id=str(project_id), upload_id=str(upload_id),
+                repository=shared_task_repository(), artifacts=shared_task_artifacts(),
+            )
+        except _v19_import_runtime._V19ImportStopped as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        except ValueError as error:
+            # Admission/identity conflicts are explicit client-visible
+            # conflicts, never a silent new Web finalizer or a second task.
+            raise HTTPException(status_code=409, detail=str(error)) from error
+
+
 def _v19_recover_multipart_finalize(project_id: str, job: Mapping[str, Any]) -> None:
-    if str(job.get("status") or "").strip().lower() in {"merging", "validating"}:
-        _v19_schedule_multipart_finalize(project_id, str(job.get("id") or ""))
+    if str(job.get("status") or "").strip().lower() not in {"merging", "validating"}:
+        return
+    upload_id = str(job.get("id") or "")
+    if str(job.get("finalize_execution_owner") or "") == "worker":
+        # Fast path reuses an already persisted task without taking the
+        # finalize lock held for the whole Worker execution. A crash before
+        # task commit is reconciled by create's pre-admit transaction hook.
+        _v19_accept_worker_multipart_finalize(project_id, upload_id)
+        return
+    # Only pre-upgrade/legacy identities retain the original Web finalizer.
+    _v19_schedule_multipart_finalize(project_id, upload_id)
 
 
 def v19_complete_multipart_upload(project_id: str, upload_id: str):
@@ -12896,6 +12070,9 @@ def _do_export_model_package(project_id: str, payload: ModelExportReq):
 
 
 from platform_core.conversion_management_service import ConversionManagementDependencies, ConversionManagementService
+from platform_core.conversion_resource_probes import (
+    probe_agent_conversion_resource, probe_local_conversion_resource, probe_remote_conversion_resource,
+)
 from platform_core.conversion_management_api import create_conversion_management_router_1, create_conversion_management_router_2, create_conversion_management_router_3, create_conversion_management_router_4, create_conversion_management_router_5
 
 
@@ -12909,12 +12086,11 @@ def _conversion_management_service() -> ConversionManagementService:
         IMAGE_EXTS=lambda: IMAGE_EXTS,
         V423_DEPLOY_TARGET_NAMES=lambda: V423_DEPLOY_TARGET_NAMES,
         _CONVERSION_HISTORY_PROJECTION=lambda: _CONVERSION_HISTORY_PROJECTION,
-        _DEPLOY_BUILTIN_RESOURCE_CACHE=lambda: _DEPLOY_BUILTIN_RESOURCE_CACHE,
         _DEPLOY_RESOURCES_WRITE_LOCK=lambda: _DEPLOY_RESOURCES_WRITE_LOCK,
         _algorithm_version_reference_fence=lambda *args, **kwargs: _algorithm_version_reference_fence(*args, **kwargs),
         _authorize_business_file_project=lambda *args, **kwargs: _authorize_business_file_project(*args, **kwargs),
         _builtin_deploy_resource_cache_meta=lambda *args, **kwargs: _builtin_deploy_resource_cache_meta(*args, **kwargs),
-        _builtin_deploy_resource_summary=lambda *args, **kwargs: _builtin_deploy_resource_summary(*args, **kwargs),
+        _known_builtin_deploy_resources=lambda: _known_builtin_deploy_resources(),
         _builtin_deploy_resources=lambda *args, **kwargs: _builtin_deploy_resources(*args, **kwargs),
         _business_file_url=lambda *args, **kwargs: _business_file_url(*args, **kwargs),
         _conversion_contract_for_source=lambda *args, **kwargs: _conversion_contract_for_source(*args, **kwargs),
@@ -12931,6 +12107,7 @@ def _conversion_management_service() -> ConversionManagementService:
         _finish_background_conversion_detection=lambda *args, **kwargs: _finish_background_conversion_detection(*args, **kwargs),
         _inspect_conversion_resource=lambda *args, **kwargs: _inspect_conversion_resource(*args, **kwargs),
         _load_saved_deploy_resources=lambda *args, **kwargs: _load_saved_deploy_resources(*args, **kwargs),
+        _read_deploy_resource_snapshot=lambda: _read_deploy_resource_snapshot(),
         _remote_conversion_resource_online=lambda *args, **kwargs: _remote_conversion_resource_online(*args, **kwargs),
         _remote_execution_transport_service=lambda *args, **kwargs: _remote_execution_transport_service(*args, **kwargs),
         _resolve_business_file=lambda *args, **kwargs: _resolve_business_file(*args, **kwargs),
@@ -13370,6 +12547,59 @@ def _v35_items(file_path: Path) -> List[Dict[str, Any]]:
 
 def _v35_save_items(file_path: Path, items: List[Dict[str, Any]]):
     write_json(file_path, items)
+
+
+def _v35_active_prompt_template_references(template_id: str) -> List[str]:
+    """Active AI annotation tasks that froze this prompt template.
+
+    Bounded read-only scan: the delete contract must not silently drop a template
+    that a queued or running task still names. Above the scan cap the answer is
+    unverified, so deletion fails closed instead of guessing.
+    """
+    reference = str(template_id or "").strip()
+    if not reference:
+        return []
+    from platform_core.task_runtime import TaskKind, TaskStatus
+    repository, artifacts = shared_task_repository(), shared_task_artifacts()
+    active = (TaskStatus.QUEUED, TaskStatus.RUNNING, TaskStatus.AWAITING_CONFIRMATION,
+              TaskStatus.CANCEL_REQUESTED)
+    found: List[str] = []
+    cursor = None
+    scanned = 0
+    missing = object()
+    while True:
+        page = repository.list(kinds=(TaskKind.AI_ANNOTATION,), statuses=active, limit=100, cursor=cursor)
+        for task in page.items:
+            scanned += 1
+            try:
+                payload = artifacts.read_json(task.task_id, task.payload_ref, default=missing)
+            except Exception:
+                payload = missing
+            if not isinstance(payload, dict):
+                # An active task whose input cannot be read may still name this
+                # template. The delete cannot prove otherwise, so it fails closed
+                # instead of silently dropping a referenced template.
+                raise PlatformError(
+                    "AI_PROMPT_TEMPLATE_REFERENCES_UNVERIFIED",
+                    f"活动 AI 标注任务 {task.task_id} 的输入无法完整读取",
+                    "本次未删除模板。请稍后重试核验，或先停用而非删除该模板。",
+                    "可复制为新模板供后续任务使用。",
+                    status_code=409,
+                )
+            if str(payload.get("prompt_template_id") or "") == reference:
+                found.append(task.task_id)
+        cursor = page.next_cursor
+        if not cursor:
+            break
+        if scanned >= 500:
+            raise PlatformError(
+                "AI_PROMPT_TEMPLATE_REFERENCES_UNVERIFIED",
+                "活动 AI 标注任务过多，无法完成模板引用核验",
+                "本次未删除模板。请先等待活动任务收敛，或停用而非删除该模板。",
+                "可复制为新模板供后续任务使用。",
+                status_code=409,
+            )
+    return found
 
 
 def _v35_prompt_items() -> List[Dict[str, Any]]:
@@ -14354,94 +13584,38 @@ _DEPLOY_BUILTIN_RESOURCE_CACHE = ResourceCache(ttl_seconds=300)
 
 
 def _scan_builtin_deploy_resources() -> List[Dict[str, Any]]:
-    rows: List[Dict[str, Any]] = []
-    ultra = get_active_ultralytics_env() or {}
-    upy = str(ultra.get("python_path") or "")
-    ui = _deploy_ultra_info(upy) if upy else {"ok": False}
-    rows.append({
-        "id": "builtin_ultralytics", "name": "Ultralytics 导出环境", "kind": "ultralytics", "mode": "local", "builtin": True,
-        "python_path": upy, "status": "ready" if ui.get("ok") else "missing", "version": ui.get("version", ""),
-        "targets": ["onnx"] if ui.get("ok") else [], "message": "可将 .pt 真实导出为 ONNX" if ui.get("ok") else "请先在训练资源启用 Ultralytics 环境",
-        "last_checked_at": now_iso(),
-    })
-    penv = get_active_paddle_env() or {}
-    ppy = str(penv.get("python_path") or "")
-    pd_dir = str(penv.get("paddledet_dir") or "")
-    pi = _deploy_paddle_info(ppy) if ppy else {"ok": False}
-    pd_ok = bool(pi.get("ok") and pd_dir and (Path(pd_dir) / "tools" / "export_model.py").exists())
-    p2o = _deploy_which(str(Path(ppy).parent / "paddle2onnx.exe") if ppy else "", "paddle2onnx")
-    rows.append({
-        "id": "builtin_paddle", "name": "PaddleDetection 导出环境", "kind": "paddle", "mode": "local", "builtin": True,
-        "python_path": ppy, "paddledet_dir": pd_dir, "paddle2onnx_path": p2o,
-        "status": "ready" if pd_ok else "missing", "version": pi.get("version", ""),
-        "targets": (["paddle_inference"] + (["onnx"] if p2o else [])) if pd_ok else [],
-        "message": "可将 .pdparams 导出为 Paddle Inference" + ("，并可转 ONNX" if p2o else "") if pd_ok else "请先在训练资源配置 PaddleDetection",
-        "last_checked_at": now_iso(),
-    })
-    return rows
+    return scan_builtin_resources(
+        active_ultralytics=get_active_ultralytics_env, active_paddle=get_active_paddle_env,
+        probe_ultralytics=_deploy_ultra_info, probe_paddle=_deploy_paddle_info,
+        find_command=_deploy_which, now_iso=now_iso,
+    )
 
 
 def _builtin_deploy_resource_summary() -> List[Dict[str, Any]]:
-    """Return a cheap status snapshot while optional SDK imports run in background."""
-    ultra = read_json(ULTRALYTICS_ENV_FILE, {})
-    ultra = ultra if isinstance(ultra, dict) else {}
-    upy = str(ultra.get("python_path") or sys.executable)
-    ultra_path_ok = bool(upy and Path(upy).exists())
-    ultra_verified = bool(ultra.get("version") and (ultra.get("package_path") or ultra.get("updated_at")))
-    rows: List[Dict[str, Any]] = [{
-        "id": "builtin_ultralytics",
-        "name": "Ultralytics 导出环境",
-        "kind": "ultralytics",
-        "mode": "local",
-        "builtin": True,
-        "python_path": upy,
-        "status": "ready" if ultra_verified else ("unchecked" if ultra_path_ok else "missing"),
-        "version": str(ultra.get("version") or ""),
-        "targets": ["onnx"] if ultra_verified else [],
-        "message": "可将 .pt 真实导出为 ONNX" if ultra_verified else ("正在后台检测 Ultralytics 导出环境" if ultra_path_ok else "请先配置可用的 Ultralytics Python"),
-    }]
-    paddle = read_json(PADDLE_ENV_FILE, {})
-    paddle = paddle if isinstance(paddle, dict) else {}
-    ppy = str(paddle.get("python_path") or "")
-    pd_dir = str(paddle.get("paddledet_dir") or "")
-    paddle_configured = bool(ppy and Path(ppy).exists() and pd_dir and Path(pd_dir).exists())
-    rows.append({
-        "id": "builtin_paddle",
-        "name": "PaddleDetection 导出环境",
-        "kind": "paddle",
-        "mode": "local",
-        "builtin": True,
-        "python_path": ppy,
-        "paddledet_dir": pd_dir,
-        "paddle2onnx_path": str(paddle.get("paddle2onnx_path") or ""),
-        "status": "unchecked" if paddle_configured else "missing",
-        "version": "",
-        "targets": [],
-        "message": "正在后台检测 PaddleDetection 导出环境" if paddle_configured else "请先在训练资源配置 PaddleDetection",
-    })
-    return rows
+    return summarize_builtin_resources(
+        read_json(ULTRALYTICS_ENV_FILE, {}), read_json(PADDLE_ENV_FILE, {}),
+        default_python=sys.executable,
+    )
+
+
+def _known_builtin_deploy_resources() -> List[Dict[str, Any]]:
+    return known_builtin_resources(_DEPLOY_BUILTIN_RESOURCE_CACHE, _builtin_deploy_resource_summary)
 
 
 def _builtin_deploy_resources(force: bool = False) -> List[Dict[str, Any]]:
-    """Return resource status without blocking the request on SDK imports."""
-    if force:
-        return _DEPLOY_BUILTIN_RESOURCE_CACHE.get_or_refresh(_scan_builtin_deploy_resources)["items"]
-    snapshot = _DEPLOY_BUILTIN_RESOURCE_CACHE.snapshot()
-    if snapshot["items"] and not snapshot["stale"]:
-        return snapshot["items"]
-    _DEPLOY_BUILTIN_RESOURCE_CACHE.refresh_in_background(_scan_builtin_deploy_resources)
-    return snapshot["items"] or _builtin_deploy_resource_summary()
+    return list_builtin_resources(
+        _DEPLOY_BUILTIN_RESOURCE_CACHE, _scan_builtin_deploy_resources,
+        _builtin_deploy_resource_summary, force=force,
+    )
 
 
 def _builtin_deploy_resource_cache_meta() -> Dict[str, Any]:
-    snapshot = _DEPLOY_BUILTIN_RESOURCE_CACHE.snapshot()
-    return {
-        "stale": bool(snapshot.get("stale")),
-        "refreshing": bool(snapshot.get("refreshing")),
-        "updated_at": snapshot.get("updated_at") or "",
-        "age_seconds": snapshot.get("age_seconds"),
-        "error": snapshot.get("error") or "",
-    }
+    return builtin_cache_metadata(_DEPLOY_BUILTIN_RESOURCE_CACHE)
+
+
+def _read_deploy_resource_snapshot() -> List[Dict[str, Any]]:
+    data = read_json(DEPLOY_RESOURCES_FILE, [])
+    return [row for row in data if isinstance(row, dict)] if isinstance(data, list) else []
 
 
 def _load_saved_deploy_resources() -> List[Dict[str, Any]]:
@@ -14485,242 +13659,53 @@ def _deploy_resource_runtime(item: Dict[str, Any]) -> Dict[str, Any]:
 
 def _deploy_resource_public(item: Dict[str, Any]) -> Dict[str, Any]:
     public = dict(item)
-    public.pop("api_key", None)
+    inline = public.pop("api_key", None)
     # Internal worker ownership/PID is never part of the public capability
     # contract. The queryable detection.run_id and state are sufficient.
     public.pop("detection_run", None)
     reference = str(public.pop("secret_ref", "") or "")
-    masked = _v35_secret_store().masked(reference) if reference else ""
+    masked = mask_secret(inline) if inline else (_v35_secret_store().masked(reference) if reference else "")
     public["has_api_key"] = bool(masked)
     public["api_key_masked"] = masked
+    if item.get("kind") == "rockchip" and item.get("mode") != "agent":
+        from platform_core.rknn_runtime import rknn_chip_precisions, rknn_precision_matrix_field, rknn_precision_values
+        matrix = rknn_chip_precisions(item)
+        if "supported_chips" in item:
+            public["supported_chips"] = list(matrix)
+        if "supported_precisions" in item:
+            public["supported_precisions"] = rknn_precision_values(item["supported_precisions"])
+        field = rknn_precision_matrix_field(item)
+        if field:
+            public[field] = {chip: {"precisions": values} for chip, values in matrix.items()}
+        elif len(matrix) == 1 and not any(matrix.values()):
+            public["supported_precisions"] = []
     return public
 
 
 def _detect_local_deploy_resource(item: Dict[str, Any]) -> Dict[str, Any]:
-    kind = str(item.get("kind") or "").lower()
-    item = dict(item)
-    item["last_checked_at"] = now_iso()
-    item["targets"] = []
-    item["status"] = "missing"
-    if kind == "tensorrt":
-        root = Path(str(item.get("tool_root") or "")) if item.get("tool_root") else None
-        trt = _deploy_which(str(item.get("trtexec_path") or ""), str(root / "bin" / "trtexec") if root else "", "trtexec")
-        item["trtexec_path"] = trt
-        if trt:
-            item.update(status="ready", targets=["tensorrt"], version=_deploy_cmd_version(trt), message="TensorRT trtexec 可用；FP32/FP16 可直接编译")
-        else:
-            item["message"] = "未检测到 trtexec"
-    elif kind == "sophon":
-        from platform_core.sophon_runtime import probe_sophon_toolchain
-        probe = probe_sophon_toolchain(item)
-        tools = probe.get("tools") or {}
-        item.update(
-            model_transform_path=tools.get("model_transform", ""),
-            model_deploy_path=tools.get("model_deploy", ""),
-            run_calibration_path=tools.get("run_calibration", ""),
-            model_tool_path=tools.get("model_tool", ""),
-            supported_chips=list(probe.get("supported_chips") or []),
-            supported_precisions=list(probe.get("supported_precisions") or []),
-            version=probe.get("version", ""), sophon_probe=probe,
-            error_code=probe.get("error_code", ""),
-        )
-        if probe.get("available"):
-            item.update(status="ready", targets=["sophon"], message="TPU-MLIR CLI probe passed")
-        else:
-            item["message"] = probe.get("error") or "TPU-MLIR unavailable"
-    elif kind == "ascend":
-        root = Path(str(item.get("tool_root") or "")) if item.get("tool_root") else None
-        ascend_home = str(os.environ.get("ASCEND_HOME_PATH") or os.environ.get("ASCEND_TOOLKIT_HOME") or "").strip()
-        home = Path(ascend_home) if ascend_home else None
-        candidates = [str(item.get("atc_path") or "")]
-        if root:
-            candidates += [str(root / "bin" / "atc"), str(root / "bin" / "atc.bin")]
-        if home:
-            candidates += [str(home / "bin" / "atc"), str(home / "bin" / "atc.bin")]
-        candidates += ["atc", "atc.bin"]
-        atc = _deploy_which(*candidates)
-        item["atc_path"] = atc
-        env_candidates = [str(item.get("env_script") or "")]
-        if root:
-            env_candidates += [str(root / "set_env.sh"), str(root.parent / "set_env.sh")]
-        if home:
-            env_candidates += [str(home / "set_env.sh"), str(home.parent / "set_env.sh")]
-        env_script = next((x for x in env_candidates if x and Path(x).exists()), str(item.get("env_script") or ""))
-        item["env_script"] = env_script
-        nsmi = _deploy_which("npu-smi")
-        item["npu_smi_path"] = nsmi
-        item["cann_home"] = ascend_home or (str(root) if root else "")
-        socs=[]
-        device_text=""
-        if nsmi:
-            try:
-                cp = subprocess.run([nsmi, "info"], capture_output=True, text=True, encoding="utf-8", errors="ignore", timeout=10)
-                device_text = (cp.stdout or cp.stderr or "")[-5000:]
-                # Different npu-smi releases show names in slightly different forms. Keep only concrete processor names.
-                for m in re.findall(r"(?:Chip\s*Name\s*[:：]?\s*|Name\s*[:：]\s*)(?:Ascend\s*)?([0-9A-Za-z_-]+)", device_text, re.I):
-                    v = "Ascend" + m.replace(" ", "")
-                    if re.search(r"310|910", v, re.I) and v not in socs:
-                        socs.append(v)
-                for m in re.findall(r"Ascend\s*([0-9]{3,4}[A-Za-z0-9_-]*)", device_text, re.I):
-                    v="Ascend"+m.replace(" ","")
-                    if v not in socs:socs.append(v)
-            except Exception:
-                pass
-        item["device_info"] = device_text
-        item["detected_soc_versions"] = socs
-        item["atlas_products"] = ["Atlas 300I Pro", "Atlas 300V", "Atlas 300V Pro", "Atlas 300I Duo", "Atlas 200I SoC A1", "Atlas A2 / 其他"]
-        if atc:
-            ver=_deploy_cmd_version(atc)
-            msg="CANN ATC 可用，可真实编译 Atlas/Ascend OM"
-            if socs: msg += "；检测到 " + "、".join(socs[:3])
-            elif not nsmi: msg += "；转换机无 NPU 也可转换，部署 SoC 需手工指定"
-            item.update(status="ready", targets=["ascend"], version=ver, message=msg, conversion_ready=True, hardware_detected=bool(nsmi and device_text))
-        else:
-            item.update(message="未检测到 CANN ATC；请安装 CANN Toolkit 或配置 ATC 路径", conversion_ready=False, hardware_detected=bool(nsmi and device_text))
-    elif kind == "ultralytics":
-        py = str(item.get("python_path") or sys.executable)
-        info = _deploy_ultra_info(py)
-        item.update(status="ready" if info.get("ok") else "missing", targets=["onnx"] if info.get("ok") else [], version=info.get("version", ""), message="Ultralytics 导出可用" if info.get("ok") else info.get("error", "Ultralytics 不可用"))
-    elif kind == "paddle":
-        py = str(item.get("python_path") or sys.executable)
-        info = _deploy_paddle_info(py)
-        pd_raw = str(item.get("paddledet_dir") or "").strip()
-        pd = Path(pd_raw) if pd_raw else None
-        p2o = _deploy_which(str(item.get("paddle2onnx_path") or ""), "paddle2onnx")
-        ok = bool(info.get("ok") and pd and pd.exists() and (pd / "tools" / "export_model.py").exists())
-        item.update(status="ready" if ok else "missing", targets=(['paddle_inference'] + (['onnx'] if p2o else [])) if ok else [], version=info.get("version", ""), paddle2onnx_path=p2o, message="PaddleDetection 导出可用" if ok else "PaddleDetection 导出环境不完整")
-    else:
-        item["message"] = "未知部署资源类型"
-    return item
+    return probe_local_conversion_resource(
+        item,
+        now_iso=now_iso,
+        find_binary=_deploy_which,
+        command_version=_deploy_cmd_version,
+        probe_ultralytics=_deploy_ultra_info,
+        probe_paddle=_deploy_paddle_info,
+        probe_rknn=_v41_rknn_info,
+        run_command=subprocess.run,
+    )
 
 
 def _detect_remote_deploy_resource(item: Dict[str, Any]) -> Dict[str, Any]:
-    item = dict(item)
-    base = str(item.get("base_url") or "").rstrip("/")
-    if str(item.get("kind") or "").lower() == "sophon":
-        item.update(targets=[], supported_chips=[], supported_precisions=[])
-    item.pop("remote_health", None)
-    if not base:
-        item.update(status="missing", targets=[], message="未填写远程服务地址", last_checked_at=now_iso())
-        return item
-    try:
-        r = requests.get(base + "/api/deploy/health", headers={"X-API-Key": str(item.get("api_key") or "")}, timeout=12)
-        if not r.ok:
-            raise RuntimeError(f"HTTP {r.status_code}: {r.text[:500]}")
-        data = r.json()
-        item.update(status="ready", targets=data.get("targets", []), version=data.get("version", ""), message="远程部署转换服务可用", remote_health=data, last_checked_at=now_iso())
-        if str(item.get("kind") or "").lower() == "sophon":
-            probe = (data.get("tools") or {}).get("sophon") or {}
-            from platform_core.sophon_runtime import sophon_chip_capabilities
-            capabilities=sophon_chip_capabilities(probe)
-            item["sophon_probe"]={**probe,"chip_capabilities":capabilities}
-            item["supported_chips"] = sorted(capabilities)
-            item["supported_precisions"] = sorted({p for c in capabilities.values() for p in c["precisions"]})
-            item["version"] = str(probe.get("version") or "")
-            if not probe.get("available") or "sophon" not in item["targets"] or not item["supported_chips"] or not item["supported_precisions"]:
-                item.update(status="missing", targets=[], supported_chips=[], supported_precisions=[], message=probe.get("error") or "TPU-MLIR remote probe unavailable")
-            else:
-                item["message"] = "远程算能资源可用：" + " / ".join(chip.upper() for chip in item["supported_chips"]) + " · " + "/".join(item["supported_precisions"])
-        if str(item.get("kind") or "").lower() == "rockchip":
-            item["supported_chips"] = list(data.get("supported_chips") or [])
-    except Exception as e:
-        item.update(status="missing", targets=[], supported_chips=[], message=f"远程资源不可用：{e}", last_checked_at=now_iso())
-    return item
+    return probe_remote_conversion_resource(item, http_get=requests.get, now_iso=now_iso)
 
 
 def _detect_agent_deploy_resource(item: Dict[str, Any]) -> Dict[str, Any]:
-    item = dict(item)
-    kind = str(item.get("kind") or "").strip().lower()
-    if kind not in {"rockchip", "onnx", "ultralytics", "paddle"}:
-        item.update(
-            status="missing",
-            targets=[],
-            message="服务节点 Agent 当前只开放 ONNX 与瑞芯微 RKNN 转换",
-            agent_nodes=[],
-            supported_chips=[],
-            supported_precisions=[],
-            last_checked_at=now_iso(),
-        )
-        return item
-
-    required_capability = "conversion.rknn" if kind == "rockchip" else "conversion"
-    target = "rockchip" if kind == "rockchip" else "onnx"
-    nodes = ServiceNodeRepository(shared_task_repository()).list_public()
-    eligible = []
-    supported_chips = set()
-    supported_precisions = set()
-    for node in nodes:
-        if (
-            str(node.get("connection_mode") or "") != "agent"
-            or not bool(node.get("online"))
-            or required_capability not in set(node.get("effective_capabilities") or [])
-        ):
-            continue
-        node_runtime = node.get("runtime")
-        node_runtime = dict(node_runtime) if isinstance(node_runtime, Mapping) else {}
-        node_chips = []
-        node_precisions = ["fp32"] if kind != "rockchip" else []
-        if kind == "rockchip":
-            rknn = node_runtime.get("rknn_toolkit2")
-            rknn = dict(rknn) if isinstance(rknn, Mapping) else {}
-            node_chips = [
-                str(chip).strip().lower()
-                for chip in (rknn.get("supported_chips") or [])
-                if str(chip).strip().lower() in SUPPORTED_PORTABLE_RKNN_CHIPS
-            ]
-            if not bool(rknn.get("available")) or not node_chips:
-                continue
-            node_precisions = ["fp16", "int8"]
-            supported_chips.update(node_chips)
-        supported_precisions.update(node_precisions)
-        node_row = {
-            "node_id": str(node.get("node_id") or ""),
-            "display_name": str(node.get("display_name") or ""),
-            "build_id": str(node.get("build_id") or ""),
-            "capability": required_capability,
-            "supported_chips": sorted(set(node_chips)),
-        }
-        if kind == "rockchip":
-            node_row["supported_precisions"] = sorted(set(node_precisions))
-        eligible.append(node_row)
-
-    if eligible:
-        detail = (
-            f"检测到 {len(eligible)} 个在线 Agent 可执行 RKNN 转换"
-            if kind == "rockchip"
-            else f"检测到 {len(eligible)} 个在线 Agent 可执行 ONNX 转换"
-        )
-        item.update(
-            status="ready",
-            targets=[target],
-            message=detail,
-            agent_nodes=eligible,
-            supported_chips=sorted(supported_chips),
-            last_checked_at=now_iso(),
-        )
-        if kind == "rockchip":
-            item["supported_precisions"] = sorted(supported_precisions)
-        else:
-            item.pop("supported_precisions", None)
-    else:
-        detail = (
-            "没有在线且已授权 conversion.rknn、并通过 RKNN-Toolkit2 探测的 Agent 节点"
-            if kind == "rockchip"
-            else "没有在线且已授权 conversion 能力的 Agent 节点"
-        )
-        item.update(
-            status="missing",
-            targets=[],
-            message=detail,
-            agent_nodes=[],
-            supported_chips=[],
-            last_checked_at=now_iso(),
-        )
-        if kind == "rockchip":
-            item["supported_precisions"] = []
-        else:
-            item.pop("supported_precisions", None)
-    return item
+    return probe_agent_conversion_resource(
+        item,
+        list_nodes=lambda: ServiceNodeRepository(shared_task_repository()).list_public(),
+        now_iso=now_iso,
+        now_utc=lambda: datetime.now(timezone.utc),
+    )
 
 
 from platform_core.conversion_management_contracts import DeployResourceReq
@@ -14733,12 +13718,16 @@ def v39_list_deploy_resources(detect_missing: bool=True):
     return _conversion_management_service().v39_list_deploy_resources(detect_missing=detect_missing)
 
 
-def v39_create_deploy_resource(payload: DeployResourceReq):
-    return _conversion_management_service().v39_create_deploy_resource(payload)
+def v39_create_deploy_resource(payload: DeployResourceReq, expected_candidate_id: str | None = None):
+    return _conversion_management_service().v39_create_deploy_resource(payload, expected_candidate_id=expected_candidate_id)
 
 
-def v39_update_deploy_resource(resource_id: str, payload: DeployResourceReq):
-    return _conversion_management_service().v39_update_deploy_resource(resource_id, payload)
+def v39_update_deploy_resource(resource_id: str, payload: DeployResourceReq,
+                               expected_revision: str | None = None,
+                               expected_candidate_id: str | None = None):
+    return _conversion_management_service().v39_update_deploy_resource(
+        resource_id, payload, expected_revision=expected_revision,
+        expected_candidate_id=expected_candidate_id)
 
 
 def v39_delete_deploy_resource(resource_id: str):
@@ -14764,6 +13753,9 @@ def _finish_background_conversion_detection(resource_id: str, run_id: str, error
             return  # Edited resource, deleted/replaced run, or abandoned worker.
         current.pop('detection_run', None)
         if error is not None:
+            from platform_core.conversion_resource_detection import OBSERVATION_FIELDS
+            for field in OBSERVATION_FIELDS:
+                current.pop(field, None)
             current.update(status='error', targets=[], supported_chips=[],
                 supported_precisions=[], detection_error=str(error)[:1200],
                 last_checked_at=now_iso(),
@@ -14791,11 +13783,13 @@ def v39_conversion_resource_detection_status(resource_id: str):
 
 
 def _inspect_conversion_resource(resource, *, force=False):
-    from platform_core.conversion_resource_detection import detect
+    from platform_core.conversion_resource_detection import detect, without_observations
     mode = str(resource.get("mode") or "local").lower()
     detector = (_detect_remote_deploy_resource if mode=="remote" else
         _detect_agent_deploy_resource if mode=="agent" else _detect_local_deploy_resource)
-    return detect(resource, detector, force=force)
+    # A fresh probe starts from configuration plus runtime credential only.
+    # Never let a detector inherit a previous mode's matrix/version/health.
+    return detect(without_observations(resource), detector, force=force)
 
 
 def v39_detect_local_deploy_resources():
@@ -14877,7 +13871,7 @@ def _resolve_deploy_source(project_id: str, source_id: str) -> Dict[str, Any]:
 
 @performance_stage("conversion.resource_read")
 def _deploy_resource_by_id(resource_id: str) -> Dict[str, Any]:
-    for r in (_DEPLOY_BUILTIN_RESOURCE_CACHE.snapshot()["items"] or _builtin_deploy_resource_summary()):
+    for r in _known_builtin_deploy_resources():
         if r.get("id") == resource_id: return r
     for r in _load_saved_deploy_resources():
         if r.get("id") == resource_id: return _deploy_resource_runtime(r)
@@ -14914,111 +13908,18 @@ _conversion_catalog_api_router = create_conversion_catalog_router(
 app.include_router(_conversion_catalog_api_router)
 
 
-from functools import lru_cache as _conversion_lru_cache
-
-
-@_conversion_lru_cache(maxsize=64)
-def _conversion_onnx_shape_preview(path, file_signature):
-    # Preview only: admission passes preview=False and always reopens the source.
-    import onnx
-    model=onnx.load(str(path),load_external_data=False)
-    initializers={value.name for value in model.graph.initializer}
-    return tuple(tuple(d.dim_value for d in item.type.tensor_type.shape.dim)
-        for item in model.graph.input if item.name not in initializers)
-
-
 @performance_stage("conversion.contract_resolution")
 def _conversion_contract_for_source(project_id, source, resource, params, target, *, preview=False):
-    from platform_core.compute_platform_catalog import (resolve_conversion_contract,
-        resolve_chip_capability, conversion_templates, conversion_chip_status_label)
-    catalog=_conversion_catalog_repository(DATA_DIR).conversion_catalog()
-    vendor_id=str(params.get("local_vendor_id") or "")
-    chip_id=str(params.get("local_chip_id") or "")
-    # Existing API clients may use SDK code only, but still require one enabled local identity.
-    if not vendor_id and not chip_id:
-        template_ids={t["id"] for t in conversion_templates() if t.get("adapter")==target}
-        vendors={v["id"] for v in catalog["vendors"] if v.get("enabled",True) and v.get("template_id") in template_ids}
-        candidates=[c for c in catalog["chips"] if c["vendor_id"] in vendors and c.get("enabled",True)
-                    and c["sdk_code"].lower()==str(params.get("chip") or params.get("soc_version") or "").lower()]
-        if len(candidates)==1: vendor_id,chip_id=candidates[0]["vendor_id"],candidates[0]["id"]
-    version=source.get("_resolved_version") or {}
-    if not version and source.get("algorithm_id") and source.get("version_id"):
-        # Legacy in-process callers can supply an unfrozen source projection.
-        # The real resolve endpoint uses _resolved_version from the indexed
-        # lookup above and does not enter this compatibility path.
-        algorithm=next((a for a in list_algorithms_internal(project_id)
-                        if str(a.get("id"))==str(source["algorithm_id"])),{})
-        version=next((v for v in algorithm.get("versions",[])
-                      if str(v.get("id"))==str(source["version_id"])),{})
-    onnx_shapes=None
-    shape_from_onnx=False
-    path=Path(str(source.get("path") or ""))
-    if path.suffix.lower()==".onnx" and path.is_file():
-        try:
-            import onnx
-            if preview:
-                stat=path.stat()
-                onnx_shapes=[list(shape) for shape in _conversion_onnx_shape_preview(str(path.resolve()),
-                    (stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns,stat.st_ino))]
-            else:
-                model=onnx.load(str(path),load_external_data=False)
-                onnx_shapes=[[d.dim_value for d in item.type.tensor_type.shape.dim] for item in model.graph.input
-                             if item.name not in {i.name for i in model.graph.initializer}]
-            if not any(k in params for k in ("input_height","input_width","input_size")) and len(onnx_shapes)==1 and len(onnx_shapes[0])==4:
-                params={**params,"input_height":onnx_shapes[0][2],"input_width":onnx_shapes[0][3]}
-                shape_from_onnx=True
-        except Exception as error:
-            return {"ready":False,"status":"not_convertible","errors":["无法核验ONNX输入合同："+str(error)],"params":{},"allowed_precisions":[],"chip_options":[]}
-    training_job=_version_deploy_training_job(project_id,version)
-    if str(target or "").strip().lower() == "onnx" and not vendor_id and not chip_id:
-        # ONNX is a direct export target, not a vendor/chip adapter. It must not
-        # be blocked by an unconfigured local silicon dictionary.
-        from platform_core.conversion import derive_version_conversion_defaults, validate_target
-        defaults = derive_version_conversion_defaults(version, training_job)
-        values = dict(params or {})
-        if not any(key in values for key in ("input_height", "input_width", "input_size")):
-            values.update(input_height=defaults["input_height"], input_width=defaults["input_width"])
-        values.setdefault("precision", str(defaults.get("training_precision") or "fp16"))
-        values = validate_target("onnx", values, require_calibration=False)
-        return {
-            "ready": True,
-            "status": "convertible",
-            "errors": [],
-            "params": values,
-            "parameter_sources": {
-                "precision": "用户自定义" if params.get("precision") else "训练成果继承",
-                "input_shape": "用户自定义" if any(k in params for k in ("input_size", "input_width", "input_height")) else defaults["input_size_source"],
-            },
-            "vendor_id": "",
-            "chip_id": "",
-            "template": {"id": "onnx", "adapter": "onnx", "version": 1, "implemented": True},
-            "allowed_precisions": ["fp16", "fp32"],
-            "chip_options": [],
-            "constraint_id": "",
-        }
-    result=resolve_conversion_contract(catalog,vendor_id=vendor_id,chip_id=chip_id,resource=resource,version=version,params=params,training_job=training_job)
-    result["chip_options"]=[]
-    for entry in catalog["chips"]:
-        if entry["vendor_id"]!=vendor_id:
-            continue
-        capability=resolve_chip_capability(catalog,vendor_id=vendor_id,chip_id=entry["id"],resource=resource)
-        result["chip_options"].append({"id":entry["id"],"name":entry["name"],"enabled":entry.get("enabled",True),
-            "status":capability["status"],"status_label":conversion_chip_status_label(capability["status"]),
-            "reason":"；".join(capability["errors"])})
-    if result["ready"] and result["template"].get("adapter")!=target:
-        result.update(ready=False,status="not_convertible",errors=["厂商模板与请求target不一致"])
-    if result["ready"]:
-        from platform_core.model_metadata import model_metadata
-        result["source_metadata"]=model_metadata(DATA_DIR,version)
-        if onnx_shapes is not None:
-            from platform_core.conversion import conversion_input_shape
-            height,width=conversion_input_shape(result["params"])
-            result["source_input_shapes"]=onnx_shapes
-            if onnx_shapes!=[[int(result["params"].get("batch") or 1),3,height,width]]:
-                result.update(ready=False,status="not_convertible",errors=["现有ONNX真实输入Shape与所选参数不一致，需重新导出"])
-            elif shape_from_onnx:
-                result["parameter_sources"]["input_shape"]="真实ONNX输入Shape"
-    return result
+    from platform_core.deployment.conversion_contract import resolve_source_contract
+
+    return resolve_source_contract(
+        source, resource, params, target,
+        catalog=_conversion_catalog_repository(DATA_DIR).conversion_catalog(),
+        data_dir=DATA_DIR,
+        load_algorithms=lambda: list_algorithms_internal(project_id),
+        load_training_job=lambda version: _version_deploy_training_job(project_id, version),
+        preview=preview,
+    )
 
 
 app.include_router(create_conversion_management_router_3(_conversion_management_service))
@@ -15458,70 +14359,32 @@ from platform_core.rknn_runtime import probe_rknn_toolkit
 
 
 def _v41_rknn_info(py: str) -> Dict[str, Any]:
-    from platform_core.compute_platform_catalog import conversion_templates
+    from platform_core.compute_platform_catalog import conversion_templates, reported_sdk_version
     catalog=_conversion_catalog_repository(DATA_DIR).conversion_catalog()
     vendors={v["id"] for v in catalog["vendors"] if v.get("template_id")=="rknn" and v.get("enabled",True)}
     candidates=[c["sdk_code"].lower() for c in catalog["chips"] if c["vendor_id"] in vendors and c.get("enabled",True)]
     result=probe_rknn_toolkit(py,**({"target_chips":candidates} if candidates else {}))
     return {
         'ok':bool(result.get('available')),
-        'version':str(result.get('version') or ''),
+        'version':reported_sdk_version(result.get('version')),
         'supported_chips':list(result.get('supported_chips') or []),
         'error':str(result.get('error') or ''),
     }
-
-_v41_old_detect_local_deploy_resource = _detect_local_deploy_resource
-
-def _detect_local_deploy_resource(item: Dict[str, Any]) -> Dict[str, Any]:
-    if str(item.get('kind') or '').lower()!='rockchip':
-        return _v41_old_detect_local_deploy_resource(item)
-    row=dict(item); row['last_checked_at']=now_iso(); row['targets']=[]
-    py=str(row.get('python_path') or sys.executable)
-    info=_v41_rknn_info(py)
-    row['rknn_python']=py
-    row['rknn_version']=str(info.get('version') or '')
-    row['supported_chips']=list(info.get('supported_chips') or [])
-    if info.get('ok'):
-        row.update(status='ready',targets=['rockchip'],supported_precisions=['fp16','int8'],version=row['rknn_version'],message='RKNN-Toolkit2 可用；无需开发板即可把 ONNX 转为 RKNN')
-    else:
-        row.update(status='missing',message='未检测到 RKNN-Toolkit2：'+str(info.get('error') or ''))
-    return row
 
 
 @app.get('/api/v41/deploy/plugins')
 def v41_deploy_plugins():
     from platform_core.conversion_resource_detection import observe
-    saved=_load_saved_deploy_resources()
+    saved=_read_deploy_resource_snapshot()
     # Do not even schedule the builtin SDK scanner on a catalog GET. The
     # ordinary resource endpoint may refresh its existing background snapshot;
     # the plugin catalog itself only projects already-known evidence.
-    builtin=_DEPLOY_BUILTIN_RESOURCE_CACHE.snapshot()["items"] or _builtin_deploy_resource_summary()
+    builtin=_known_builtin_deploy_resources()
     # GET is a read-only catalog. SDK import, remote health probing and saving
     # observations belong to the explicit /deploy/resources/{id}/detect POST.
     resources=[_deploy_resource_public(observe(r)) for r in builtin+saved]
-    rows=[]
-    from platform_core.compute_platform_catalog import conversion_templates
     catalog=_conversion_catalog_repository(DATA_DIR).conversion_catalog()
-    templates={t['id']:t.get('adapter') for t in conversion_templates()}
-    for p in _v41_plugin_catalog():
-        vendor_ids={v['id'] for v in catalog['vendors'] if v.get('enabled',True) and templates.get(v.get('template_id'))==p['id']}
-        p['chips']=[c['name'] for c in catalog['chips'] if c['vendor_id'] in vendor_ids]
-        matches=[r for r in resources if str(r.get('kind'))==p['id'] or (p['id']=='onnx' and str(r.get('kind')) in {'ultralytics','paddle'})]
-        ready=[]
-        for r in matches:
-            chk=r
-            if chk.get('detection',{}).get('state')!='available':
-                continue
-            if p['id']=='rockchip':
-                if chk.get('status')=='ready' and 'rockchip' in (chk.get('targets') or []) and chk.get('supported_chips'):
-                    ready.append(chk)
-            elif chk.get('status')=='ready' and (p['id'] in (chk.get('targets') or []) or (p['id']=='onnx' and 'onnx' in (chk.get('targets') or []))):
-                ready.append(chk)
-        p['status']='ready' if ready else ('unchecked' if matches and any(
-            r.get('detection',{}).get('state') in {'checking','not_checked','expired'} for r in matches
-        ) else 'missing')
-        p['resources']=ready; p['configured_count']=len(matches)
-        rows.append(p)
+    rows=project_plugin_catalog(_v41_plugin_catalog(),catalog,resources)
     return {'ok':True,'items':rows,'version':APP_VERSION,'host_os':'windows' if os.name=='nt' else 'linux'}
 
 
@@ -15699,6 +14562,7 @@ V423_DEPLOY_TARGET_NAMES = {
     "sophon": "算能 Sophon / BModel",
     "ascend": "华为 Atlas / Ascend OM",
     "rockchip": "瑞芯微 RKNN",
+    "cambricon": "寒武纪 MagicMind",
 }
 
 
@@ -15714,6 +14578,51 @@ def _version_deploy_conversion_defaults(project_id: str, version: Mapping[str, A
 
 
 app.include_router(create_conversion_management_router_5(_conversion_management_service))
+
+
+from platform_core.conversion_environment_discovery_api import create_conversion_environment_discovery_router
+
+
+def _read_only_conversion_discovery_nodes():
+    return ServiceNodeRepository(shared_task_repository()).list_public()
+
+
+def _read_only_remote_conversion_metadata(row):
+    base = str(row.get("base_url") or "").strip().rstrip("/")
+    reference = str(row.get("secret_ref") or "")
+    if not base or not reference:
+        raise ValueError("远程资源缺少已登记的地址或密钥引用，未发起只读请求")
+    response = requests.get(base + "/api/deploy/discovery",
+                            headers={"X-API-Key": str(_v35_secret_store().get(reference) or "")},
+                            timeout=(3, 8), allow_redirects=False, stream=True)
+    try:
+        if response.status_code != 200:
+            raise ValueError(f"HTTP {response.status_code}")
+        chunks = []
+        total = 0
+        for chunk in response.iter_content(chunk_size=8192):
+            if not chunk:
+                continue
+            if not isinstance(chunk, (bytes, bytearray)):
+                raise ValueError("远程只读发现响应体类型无效")
+            total += len(chunk)
+            if total > 65536:
+                raise ValueError("远程只读发现响应体过大")
+            chunks.append(bytes(chunk))
+        data = json.loads(b"".join(chunks).decode("utf-8"))
+    finally:
+        close = getattr(response, "close", None)
+        if callable(close):
+            close()
+    if not isinstance(data, dict) or data.get("ok") is not True or data.get("read_only") is not True or data.get("server") != "mc-deploy-server":
+        raise ValueError("远程只读发现响应身份或格式无效")
+    return data
+
+
+app.include_router(create_conversion_environment_discovery_router(
+    lambda: DEPLOY_RESOURCES_FILE, _read_only_conversion_discovery_nodes, _read_only_remote_conversion_metadata,
+    lambda project_id: _authorize_business_file_project(project_id),
+))
 
 
 def v423_version_deployments(project_id: str, algorithm_id: str, version_id: str, page: int=1, page_size: int=100, status: str='', target: str='', chip: str='', precision: str='', csc: str='', created_from: str='', created_to: str='', force: bool=False, asset_view: bool=False, import_page:int=1, import_page_size:int=20):
@@ -17406,8 +16315,8 @@ def _annotation_summary(task: TaskRecord) -> dict:
     return _ai_annotation_service()._annotation_summary(task)
 
 
-def _annotation_create_payload(project_id: str, payload: AnnotationTaskCreateReq) -> tuple[dict, str]:
-    return _ai_annotation_service()._annotation_create_payload(project_id, payload)
+def _annotation_create_payload(project_id: str, payload: AnnotationTaskCreateReq, request: Request | None=None) -> tuple[dict, str]:
+    return _ai_annotation_service()._annotation_create_payload(project_id, payload, request=request)
 
 
 
@@ -17431,8 +16340,8 @@ def create_hard_sample_mining(project_id: str, algorithm_id: str, version_id: st
     return _training_evaluation_service().create_hard_sample_mining(project_id, algorithm_id, version_id, payload)
 
 
-def _persist_annotation_task_create(project_id: str, payload: AnnotationTaskCreateReq, task_id: str, *, identity: str=''):
-    return _ai_annotation_service()._persist_annotation_task_create(project_id, payload, task_id, identity=identity)
+def _persist_annotation_task_create(project_id: str, payload: AnnotationTaskCreateReq, task_id: str, *, identity: str='', request: Request | None=None):
+    return _ai_annotation_service()._persist_annotation_task_create(project_id, payload, task_id, identity=identity, request=request)
 
 
 from platform_core.ai_annotation_service import AiAnnotationDependencies, AiAnnotationService
@@ -17465,14 +16374,15 @@ def _ai_annotation_service() -> AiAnnotationService:
         shared_task_repository=lambda *args, **kwargs: shared_task_repository(*args, **kwargs),
         v19_read_import_report=lambda *args, **kwargs: v19_read_import_report(*args, **kwargs),
         v19_read_job=lambda *args, **kwargs: v19_read_job(*args, **kwargs),
+        material_filters_v61=lambda *args, **kwargs: _material_catalog_service().material_filters_v61(*args, **kwargs),
     ))
 
 
 app.include_router(create_ai_annotation_router_1(_ai_annotation_service))
 
 
-def create_annotation_task(project_id: str, payload: AnnotationTaskCreateReq):
-    return _ai_annotation_service().create_annotation_task(project_id, payload)
+def create_annotation_task(project_id: str, payload: AnnotationTaskCreateReq, request: Request | None=None):
+    return _ai_annotation_service().create_annotation_task(project_id, payload, request)
 
 
 def _annotation_create_id(project_id: str, request_id: str) -> str:
@@ -17483,8 +16393,8 @@ def _annotation_create_identity(payload: AnnotationTaskCreateReq) -> str:
     return _ai_annotation_service()._annotation_create_identity(payload)
 
 
-def get_annotation_task_by_create_request(project_id: str, request_id: str):
-    return _ai_annotation_service().get_annotation_task_by_create_request(project_id, request_id)
+def get_annotation_task_by_create_request(project_id: str, request_id: str, request: Request | None=None):
+    return _ai_annotation_service().get_annotation_task_by_create_request(project_id, request_id, request)
 
 
 class AnnotationSelectionReq(BaseModel):
@@ -17999,7 +16909,7 @@ def _v53_set_bootstrap(progress:int, stage:str, message:str="", **extra):
 def _v53_project_counts(project:Dict[str,Any])->Dict[str,int]:
     pid=str(project.get("id") or "")
     if not pid:return {"images":0,"algorithms":0,"versions":0,"jobs":0}
-    image_count=material_store(pid).count(); algs=list_algorithm_assets(algorithms_file(pid)); jobs=read_json(project_dir(pid)/"jobs"/"index.json",[])
+    image_count=material_store(pid).count_filtered(); algs=list_algorithm_assets(algorithms_file(pid)); jobs=read_json(project_dir(pid)/"jobs"/"index.json",[])
     if not isinstance(algs,list):algs=[]
     if not isinstance(jobs,list):jobs=[]
     return {"images":image_count,"algorithms":len(algs),"versions":sum(len(a.get("versions") or []) for a in algs if isinstance(a,dict)),"jobs":len(jobs)}
@@ -18053,6 +16963,23 @@ def _v53_job_summary(source: Mapping[str, Any]) -> Dict[str, Any]:
     if isinstance(data_summary, Mapping):
         row["data_summary"] = {key: value for key, value in data_summary.items() if key != "selected_ids"}
     return row
+
+
+def _training_wall_legacy_summaries(project_id: str):
+    """Read the existing history index; the wall overlays live tasks itself."""
+    snapshot = read_json(project_dir(project_id) / "jobs" / "index.json", [])
+    if not isinstance(snapshot, list):
+        return
+    repository = shared_task_repository()
+    for offset in range(0, len(snapshot), 100):
+        rows = [(str(row.get("task_id") or row.get("id")), row)
+                for row in snapshot[offset:offset + 100]
+                if isinstance(row, Mapping) and (row.get("task_id") or row.get("id"))]
+        try:
+            retired = repository.deleted_task_ids((identity for identity, _ in rows), project_id=project_id)
+        except Exception as error:
+            raise HTTPException(503, detail="TRAINING_TASK_DELETE_STATE_UNAVAILABLE: 任务删除身份暂时无法核验，请重试") from error
+        yield from (row for identity, row in rows if identity not in retired)
 
 
 def _v53_fast_jobs_summary(project_id: str) -> List[Dict[str, Any]]:
@@ -18116,6 +17043,7 @@ def _v53_fast_jobs_summary(project_id: str) -> List[Dict[str, Any]]:
             elif public["status"] == "PAUSED":
                 legacy_status = "paused"
             apply_training_task_truth(row, public, legacy_status=legacy_status)
+            row["canonical_queue_priority"] = task.priority
             row["updated_at"] = task.updated_at
             row.setdefault("created_at", task.created_at)
             indexed[task_id] = row
@@ -18173,6 +17101,12 @@ def _v53_snapshot_with_live_jobs(snapshot: Mapping[str, Any], project_id: str) -
     payload = dict(snapshot or {})
     if payload.get("core_only"):
         return _v53_build_snapshot(project_id)  # explicit non-core compatibility read
+    if not _v53_annotation_snapshot_is_current(payload, project_id):
+        refreshed = _v53_build_snapshot(project_id)
+        if "projects" in payload:
+            refreshed["projects"] = payload["projects"]
+        _V53_BOOTSTRAP_SNAPSHOT = refreshed
+        payload = refreshed
     cached_revision = int(payload.get("algorithm_revision") or 0)
     current_revision = algorithm_store_revision(algorithms_file(project_id))
     if cached_revision != current_revision:
@@ -18207,12 +17141,91 @@ def _v53_snapshot_with_live_jobs(snapshot: Mapping[str, Any], project_id: str) -
     return payload
 
 
+def _v53_annotation_repository(project_id):
+    return open_annotation_repository(project_dir(project_id))
+
+
+def _v53_annotation_provider_identity(repository):
+    repository_type = type(repository)
+    return f"{repository_type.__module__}.{repository_type.__qualname__}"
+
+
+def _v53_annotation_snapshot_authority_current(
+    snapshot: Mapping[str, Any], project_id: str, repository=None,
+) -> bool:
+    recorded = snapshot.get("_v53_annotation_authority")
+    if not isinstance(recorded, str) or not recorded:
+        return False
+    repository = repository or _v53_annotation_repository(project_id)
+    return recorded == _v53_annotation_provider_identity(repository)
+
+
+def _v53_annotation_snapshot_is_current(snapshot: Mapping[str, Any], project_id: str) -> bool:
+    recorded_authority = snapshot.get("_v53_annotation_authority")
+    if not isinstance(recorded_authority, str) or not recorded_authority:
+        return False
+    recorded_revision = snapshot.get("_v53_annotation_revision")
+    if type(recorded_revision) is not int:
+        return False
+    repository = _v53_annotation_repository(project_id)
+    if not _v53_annotation_snapshot_authority_current(snapshot, project_id, repository):
+        return False
+    return recorded_revision == repository.current_revision()
+
+
+def _v53_database_read_error_types():
+    types = (OSError, sqlite3.Error)
+    provider_driver = sys.modules.get("psycopg")
+    if provider_driver is None:
+        return types
+    return types + (provider_driver.OperationalError, provider_driver.InterfaceError)
+
+
+def _v53_database_unavailable_response(error):
+    logging.exception("Bootstrap database revision read failed")
+    code = (
+        "BOOTSTRAP_DATABASE_BUSY"
+        if isinstance(error, sqlite3.OperationalError)
+        and any(value in str(error).lower() for value in ("busy", "locked"))
+        else "BOOTSTRAP_DATABASE_UNAVAILABLE"
+    )
+    return JSONResponse(
+        status_code=503,
+        headers={"Cache-Control": "no-store"},
+        content={"code": code, "message": "核心数据版本暂不可读取，请重试；后台任务不受影响。"},
+    )
+
+
+def _v53_bootstrap_pending_response():
+    return JSONResponse(
+        status_code=503,
+        headers={"Retry-After": "1", "Cache-Control": "no-store"},
+        content={
+            "code": "BOOTSTRAP_PENDING",
+            "message": "核心页面正在准备，请稍候。",
+            "bootstrap": dict(_V53_BOOTSTRAP_STATUS),
+        },
+    )
+
+
+def _v53_read_snapshot_or_error(operation):
+    try:
+        return operation(), None
+    except _v53_database_read_error_types() as error:
+        return None, _v53_database_unavailable_response(error)
+    except ValueError as error:
+        if str(error) != "BOOTSTRAP_REVISION_CHANGED":
+            raise
+        return None, _v53_bootstrap_pending_response()
+
+
 @performance_stage("bootstrap.revision")
 def _v53_core_revisions(project_id):
     project=get_project(project_id)
+    annotation_repository=_v53_annotation_repository(project_id)
     return {"algorithm": algorithm_store_revision(algorithms_file(project_id)),
             "material": material_store(project_id).current_revision(),
-            "annotation": AnnotationRepository(project_dir(project_id)).current_revision(),
+            "annotation": annotation_repository.current_revision(),
             "project": hashlib.sha256(json.dumps(project, sort_keys=True, ensure_ascii=False).encode()).hexdigest(),
             "datasets": hashlib.sha256(json.dumps(read_json(datasets_file(project_id), []), sort_keys=True, ensure_ascii=False).encode()).hexdigest()}
 
@@ -18229,7 +17242,10 @@ def _v53_build_core_snapshot(project_id):
     project=measure("project",lambda:get_project(project_id))
     algorithms,total,revision=measure("algorithms",lambda:algorithm_presentation_store(project_id).bootstrap_summary())
     materials=measure("materials",lambda:material_store(project_id).summary())
-    annotations=measure("annotations",lambda:AnnotationRepository(project_dir(project_id)).summary())
+    annotation_repository=_v53_annotation_repository(project_id)
+    annotations=measure("annotations",lambda:annotation_repository.summary())
+    annotation_authority=_v53_annotation_provider_identity(annotation_repository)
+    annotation_revision=revisions["annotation"]
     if revisions != _v53_core_revisions(project_id) or revision != revisions["algorithm"]:
         raise ValueError("BOOTSTRAP_REVISION_CHANGED")
     now=now_iso()
@@ -18238,7 +17254,8 @@ def _v53_build_core_snapshot(project_id):
         "algorithms_total":total,"algorithms_deferred":True,"material_summary":materials,"annotation_summary":annotations,
         "jobs":[],"jobs_deferred":True,"training_counts_deferred":True,"model_configs_deferred":True,
         "platform_version":APP_VERSION,"build_id":BUILD_ID,"generated_at":now,"algorithms_generated_at":now,
-        "bootstrap_timings_ms":timings}
+        "bootstrap_timings_ms":timings,"_v53_annotation_authority":annotation_authority,
+        "_v53_annotation_revision":annotation_revision}
 
 
 def _v53_build_snapshot(project_id:str, prepared_targets:Optional[List[Dict[str,Any]]]=None, *, core_only:bool=False):
@@ -18248,14 +17265,19 @@ def _v53_build_snapshot(project_id:str, prepared_targets:Optional[List[Dict[str,
     project=get_project(project_id); datasets=ensure_default_datasets(project_id); labels=project_label_items(project)
     algorithms, algorithm_revision = _v53_algorithms_with_revision(project_id)
     materials=material_store(project_id).summary()
-    annotations=AnnotationRepository(project_dir(project_id)).summary()
+    annotation_repository=_v53_annotation_repository(project_id)
+    annotation_revision=annotation_repository.current_revision()
+    annotations=annotation_repository.summary()
+    if annotation_repository.current_revision() != annotation_revision:
+        raise ValueError("BOOTSTRAP_REVISION_CHANGED")
+    annotation_authority=_v53_annotation_provider_identity(annotation_repository)
     history_context=_training_history_context(project_id)
     jobs=_v53_live_jobs(project_id, history_context=history_context)
     counts=_successful_training_counts(project_id, history_context=history_context)
     algorithms=[{**algorithm,"successful_training_count":counts.get(str(algorithm.get("id") or ""),0)} for algorithm in algorithms]
     model_configs=[_v35_sanitize_secret(item) for item in _v35_model_items()]
     generated_at=now_iso()
-    return {"project":project,"datasets":datasets,"material_summary":materials,"annotation_summary":annotations,"labels":labels,"algorithms":algorithms,"algorithm_revision":algorithm_revision,"algorithms_generated_at":generated_at,"jobs":jobs,"model_configs":model_configs,"platform_version":APP_VERSION,"build_id":BUILD_ID,"generated_at":generated_at,"jobs_generated_at":generated_at}
+    return {"project":project,"datasets":datasets,"material_summary":materials,"annotation_summary":annotations,"labels":labels,"algorithms":algorithms,"algorithm_revision":algorithm_revision,"algorithms_generated_at":generated_at,"jobs":jobs,"model_configs":model_configs,"platform_version":APP_VERSION,"build_id":BUILD_ID,"generated_at":generated_at,"jobs_generated_at":generated_at,"_v53_annotation_authority":annotation_authority,"_v53_annotation_revision":annotation_revision}
 
 def _v53_bootstrap_worker(preferred_project_id:str=""):
     global _V53_BOOTSTRAP_SNAPSHOT
@@ -18338,6 +17360,7 @@ def v53_bootstrap_snapshot(preferred_project_id:Optional[str]="", refresh:bool=F
     global _V53_BOOTSTRAP_SNAPSHOT
     started_at = time.perf_counter()
     def respond(payload):
+        payload={key:value for key,value in payload.items() if key not in {"_v53_annotation_authority","_v53_annotation_revision"}}
         serialize_started=time.perf_counter()
         with performance_measure("bootstrap.serialize"):
             response = fast_json_response(payload)
@@ -18352,14 +17375,14 @@ def v53_bootstrap_snapshot(preferred_project_id:Optional[str]="", refresh:bool=F
         requested=str(preferred_project_id or "") if ALLOW_MULTIPLE_PROJECTS_FOR_TESTS else ""
         if not refresh and snapshot.get("core_only") and project_id and (not requested or requested==project_id):
             revision_started=time.perf_counter()
-            try:fresh=snapshot.get("core_revisions")==_v53_core_revisions(project_id)
+            try:
+                fresh=(snapshot.get("core_revisions")==_v53_core_revisions(project_id)
+                       and _v53_annotation_snapshot_authority_current(snapshot,project_id))
             except HTTPException as error:
                 if error.status_code!=404:raise
                 fresh=False
-            except (OSError,sqlite3.Error) as error:
-                logging.exception("Core bootstrap revision probe failed")
-                code="BOOTSTRAP_DATABASE_BUSY" if isinstance(error,sqlite3.OperationalError) and any(v in str(error).lower() for v in ("busy","locked")) else "BOOTSTRAP_DATABASE_UNAVAILABLE"
-                return JSONResponse(status_code=503,headers={"Cache-Control":"no-store"},content={"code":code,"message":"核心数据版本暂不可读取，请重试；后台任务不受影响。"})
+            except _v53_database_read_error_types() as error:
+                return _v53_database_unavailable_response(error)
             revision_ms=(time.perf_counter()-revision_started)*1000
             if fresh:
                 snapshot["cache_state"]="fresh"
@@ -18368,21 +17391,40 @@ def v53_bootstrap_snapshot(preferred_project_id:Optional[str]="", refresh:bool=F
                 response.headers["X-Bootstrap-Cache"]="fresh"
                 return response
         _v53_start_bootstrap(requested,force=True)
-        return JSONResponse(status_code=503,headers={"Retry-After":"1","Cache-Control":"no-store"},content={"code":"BOOTSTRAP_PENDING","message":"核心页面正在准备，请稍候。","bootstrap":dict(_V53_BOOTSTRAP_STATUS)})
+        return _v53_bootstrap_pending_response()
     projects=list_projects(); requested=str(preferred_project_id or "") if ALLOW_MULTIPLE_PROJECTS_FOR_TESTS else ""; cached_id=str(_V53_BOOTSTRAP_SNAPSHOT.get("project",{}).get("id") or ""); project_ids={str(project.get("id") or "") for project in projects}
     if not refresh and _V53_BOOTSTRAP_STATUS.get("status")=="ready" and cached_id in project_ids and (not requested or requested==cached_id):
-        live_snapshot=_v53_snapshot_with_live_jobs(_V53_BOOTSTRAP_SNAPSHOT,cached_id)
+        live_snapshot,failure=_v53_read_snapshot_or_error(
+            lambda:_v53_snapshot_with_live_jobs(_V53_BOOTSTRAP_SNAPSHOT,cached_id))
+        if failure is not None:
+            return failure
         return respond({"ok":True,"bootstrap":dict(_V53_BOOTSTRAP_STATUS),**live_snapshot})
-    counts={str(project.get("id") or ""):_v53_project_counts(project) for project in projects}; chosen=choose_requested_project(projects,requested,counts) if requested else choose_project(projects,"",counts); chosen_id=str(chosen.get("id")) if chosen else ""
+    counts,failure=_v53_read_snapshot_or_error(
+        lambda:{str(project.get("id") or ""):_v53_project_counts(project) for project in projects})
+    if failure is not None:
+        return failure
+    chosen=choose_requested_project(projects,requested,counts) if requested else choose_project(projects,"",counts); chosen_id=str(chosen.get("id")) if chosen else ""
     projects_with_counts=[{**project,"bootstrap_counts":counts.get(str(project.get("id") or ""),{"images":0,"algorithms":0,"versions":0,"jobs":0})} for project in projects]
     if _V53_BOOTSTRAP_STATUS.get("status")!="ready":
         if chosen_id and (not requested or chosen_id==requested):
-            snap=_v53_build_snapshot(chosen_id); snap["projects"]=projects_with_counts; _V53_BOOTSTRAP_SNAPSHOT=snap; return respond({"ok":True,"bootstrap":dict(_V53_BOOTSTRAP_STATUS),**snap})
+            snap,failure=_v53_read_snapshot_or_error(lambda:_v53_build_snapshot(chosen_id))
+            if failure is not None:
+                return failure
+            snap["projects"]=projects_with_counts; _V53_BOOTSTRAP_SNAPSHOT=snap; return respond({"ok":True,"bootstrap":dict(_V53_BOOTSTRAP_STATUS),**snap})
         raise HTTPException(status_code=503,detail={"message":"平台数据仍在启动预加载",**_V53_BOOTSTRAP_STATUS})
     if chosen_id and (refresh or chosen_id!=str(_V53_BOOTSTRAP_SNAPSHOT.get("project",{}).get("id") or "")):
-        snap=_v53_build_snapshot(chosen_id); snap["projects"]=projects_with_counts; _V53_BOOTSTRAP_SNAPSHOT=snap; return respond({"ok":True,"bootstrap":dict(_V53_BOOTSTRAP_STATUS),**snap})
+        snap,failure=_v53_read_snapshot_or_error(lambda:_v53_build_snapshot(chosen_id))
+        if failure is not None:
+            return failure
+        snap["projects"]=projects_with_counts; _V53_BOOTSTRAP_SNAPSHOT=snap; return respond({"ok":True,"bootstrap":dict(_V53_BOOTSTRAP_STATUS),**snap})
     final_id=str(_V53_BOOTSTRAP_SNAPSHOT.get("project",{}).get("id") or "")
-    live_snapshot=_v53_snapshot_with_live_jobs(_V53_BOOTSTRAP_SNAPSHOT,final_id) if final_id else dict(_V53_BOOTSTRAP_SNAPSHOT)
+    if final_id:
+        live_snapshot,failure=_v53_read_snapshot_or_error(
+            lambda:_v53_snapshot_with_live_jobs(_V53_BOOTSTRAP_SNAPSHOT,final_id))
+        if failure is not None:
+            return failure
+    else:
+        live_snapshot=dict(_V53_BOOTSTRAP_SNAPSHOT)
     return respond({"ok":True,"bootstrap":dict(_V53_BOOTSTRAP_STATUS),**live_snapshot})
 
 
@@ -18650,6 +17692,20 @@ def _review_training_negative(project_id, item, effective_codes, actor):
 
 from platform_core.negative_pool_api import create_negative_pool_router
 
+def _verified_operation_actor(request: Request) -> str:
+    if _auth_test_bypass_enabled():
+        return json.dumps(['test', 'isolated-test-runtime'])
+    claims = getattr(request.state, 'changlian_user', None) or {}
+    username = str(claims.get('username') or '').strip()
+    if not username:
+        raise HTTPException(401, '请先登录平台后执行此操作')
+    return json.dumps([str(claims.get('provider') or 'changlian'), username], ensure_ascii=False)
+
+
+def _project_browser_actor(request: Request, project_id: str) -> str:
+    _authorize_business_file_project(project_id)
+    return _verified_operation_actor(request)
+
 def _negative_pool_training_usage(project_id, rows):
     from platform_core.training_material_usage import TrainingMaterialUsage
     database = DATA_DIR / 'task_runtime' / 'tasks.sqlite3'
@@ -18658,7 +17714,7 @@ def _negative_pool_training_usage(project_id, rows):
     return TrainingMaterialUsage(database).query_filter(project_id, '', rows, exclude_used=False)['by_image_id']
 
 app.include_router(create_negative_pool_router(material_store, _authorize_business_file_project,
-    public_material, usage_for_page=_negative_pool_training_usage))
+    public_material, usage_for_page=_negative_pool_training_usage, category_actor=_project_browser_actor))
 
 app.include_router(training_material_picker_router(
     _authorize_business_file_project,

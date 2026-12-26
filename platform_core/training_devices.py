@@ -10,6 +10,8 @@ import subprocess
 import sys
 from typing import Any
 
+from .performance_diagnostics import measure as performance_measure
+
 
 def normalize_training_device(value: Any = "auto") -> str:
     device = str("auto" if value is None else value).strip().lower()
@@ -124,16 +126,18 @@ def probe_training_devices(python_executable: str, *, validate_device: str | Non
         "weights_dir": None, "datasets_dir": None, "runs_dir": None,
     }
     try:
-        completed = subprocess.run(
-            argv, capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=timeout, env={**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"},
-        )
-        lines = [line for line in completed.stdout.splitlines() if line.startswith("TRAINING_DEVICES_JSON=")]
-        if not lines:
-            raise RuntimeError((completed.stderr or completed.stdout or "probe produced no report")[-2000:])
-        report.update(json.loads(lines[-1].split("=", 1)[1]))
-        if completed.returncode:
-            report["error"] = report.get("error") or f"probe exited {completed.returncode}"
+        with performance_measure("training.devices.probe.subprocess"):
+            completed = subprocess.run(
+                argv, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=timeout, env={**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"},
+            )
+        with performance_measure("training.devices.probe.parse"):
+            lines = [line for line in completed.stdout.splitlines() if line.startswith("TRAINING_DEVICES_JSON=")]
+            if not lines:
+                raise RuntimeError((completed.stderr or completed.stdout or "probe produced no report")[-2000:])
+            report.update(json.loads(lines[-1].split("=", 1)[1]))
+            if completed.returncode:
+                report["error"] = report.get("error") or f"probe exited {completed.returncode}"
     except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as error:
         report["error"] = str(error)
     report["requested_python_executable"] = str(python_executable)
@@ -209,26 +213,27 @@ def _probe_cuda_with_nvidia_smi(
 
 def discover_training_devices(python_executable: str) -> dict[str, Any]:
     report = probe_training_devices(python_executable)
-    gpus = [
-        {**gpu, "available": bool(report["cuda_available"] and not report["error"] and not gpu.get("error")),
-         "type": "cuda", "label": f"{gpu['id']} · {gpu.get('name') or 'GPU'}"}
-        for gpu in report["gpus"]
-    ]
-    usable = [gpu for gpu in gpus if gpu["available"]]
-    cpu = {"id": "cpu", "type": "cpu", "name": report["cpu_name"], "label": "CPU",
-           "available": bool(report["torch_version"] and not report["error"])}
-    auto = {"id": "auto", "label": "自动（优先 GPU）", "type": "auto",
-            "meaning": "由调度器分配可用 GPU；无可用 CUDA 环境时选择 CPU，设备繁忙时排队等待。"}
-    return {"ok": not bool(report["error"]), **report,
-            # The probe only runs on explicit demand; the timestamp says when this
-            # observation was made instead of implying continuous monitoring.
-            "probed_at": datetime.now(timezone.utc).isoformat(),
-            "devices": [*gpus, cpu],
-            "options": [*gpus, cpu, auto], "auto": auto,
-            # Recommended mode must preserve scheduler ownership. Returning a
-            # concrete cuda:0 here would pin the browser before the allocator
-            # can select the least-contended GPU/node.
-            "recommended": "auto"}
+    with performance_measure("training.devices.result_transform"):
+        gpus = [
+            {**gpu, "available": bool(report["cuda_available"] and not report["error"] and not gpu.get("error")),
+             "type": "cuda", "label": f"{gpu['id']} · {gpu.get('name') or 'GPU'}"}
+            for gpu in report["gpus"]
+        ]
+        usable = [gpu for gpu in gpus if gpu["available"]]
+        cpu = {"id": "cpu", "type": "cpu", "name": report["cpu_name"], "label": "CPU",
+               "available": bool(report["torch_version"] and not report["error"])}
+        auto = {"id": "auto", "label": "自动（优先 GPU）", "type": "auto",
+                "meaning": "由调度器分配可用 GPU；无可用 CUDA 环境时选择 CPU，设备繁忙时排队等待。"}
+        return {"ok": not bool(report["error"]), **report,
+                # The probe only runs on explicit demand; the timestamp says when this
+                # observation was made instead of implying continuous monitoring.
+                "probed_at": datetime.now(timezone.utc).isoformat(),
+                "devices": [*gpus, cpu],
+                "options": [*gpus, cpu, auto], "auto": auto,
+                # Recommended mode must preserve scheduler ownership. Returning a
+                # concrete cuda:0 here would pin the browser before the allocator
+                # can select the least-contended GPU/node.
+                "recommended": "auto"}
 
 
 def validate_training_device(python_executable: str, assigned_device: str) -> dict[str, Any]:

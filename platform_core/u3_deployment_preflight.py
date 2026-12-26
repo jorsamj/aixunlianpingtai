@@ -11,7 +11,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
-from .u3_shadow import SCHEMA_NAME, SCHEMA_VERSION
+from .u3_shadow import SCHEMA_NAME, SCHEMA_VERSION, V4_TABLES, U3MigrationError, schema_checksum_for
 from .material_repository import MATERIAL_READ_SCHEMA_VERSIONS
 from .annotation_repository import _SCHEMA_VERSION as ANNOTATION_SCHEMA_VERSION
 
@@ -39,12 +39,25 @@ def _pg_state(dsn: str) -> dict[str, Any]:
                     )
                     version, migration_rows = cursor.fetchone()
                     version = int(version or 0)
+                    checksum_matches = None
+                    if version == SCHEMA_VERSION:
+                        cursor.execute(
+                            f"SELECT version,checksum FROM {SCHEMA_NAME}.schema_migration ORDER BY version"
+                        )
+                        applied = cursor.fetchall()
+                        try:
+                            checksum_matches = bool(applied) and all(
+                                str(checksum) == schema_checksum_for(int(recorded))
+                                for recorded, checksum in applied
+                            )
+                        except (U3MigrationError, ValueError, TypeError):
+                            checksum_matches = False
                     required = (
                         "material", "material_label", "material_annotation_scope",
                         "annotation", "annotation_label_reference", "evidence_row",
-                        "table_state", "store_revision", "picker_snapshot_state",
-                        "u3_projection_cursor", "u3_projection_baseline",
-                        "u3_shadow_import", "task_negative_confirmation",
+                        "table_state", "store_revision", "u3_projection_baseline",
+                        "negative_pool_member", "negative_pool_category", "negative_pool_link",
+                        "negative_pool_algorithm_member", *V4_TABLES,
                     )
                     missing = []
                     for table in required:
@@ -57,7 +70,8 @@ def _pg_state(dsn: str) -> dict[str, Any]:
                         "status": "AVAILABLE",
                         "schema_version": version,
                         "migration_rows": int(migration_rows or 0),
-                        "supports_u3": version >= SCHEMA_VERSION,
+                        "supports_u3": version == SCHEMA_VERSION,
+                        "migration_checksums_match": checksum_matches,
                         "missing_tables": missing,
                         "projection_tables": not missing,
                     }
@@ -140,7 +154,9 @@ def preflight(
     projects_root = root / "projects"
     candidates = sorted(
         path for path in projects_root.iterdir()
-        if path.is_dir() and (path / "materials.sqlite3").is_file()
+        if path.is_dir() and any(
+            (path / name).is_file() for name in ("meta.json", "materials.sqlite3", "annotations.sqlite3")
+        )
     ) if projects_root.is_dir() else []
     blockers: list[str] = []
     if len(candidates) > int(max_projects):
@@ -153,9 +169,12 @@ def preflight(
     if pg.get("status") != "AVAILABLE":
         blockers.append(f"PG_{pg.get('status')}")
     elif not pg.get("supports_u3"):
-        blockers.append("PG_SCHEMA_VERSION_TOO_OLD")
-    elif not pg.get("projection_tables"):
-        blockers.append("PG_U3_TABLES_MISSING")
+        blockers.append("PG_SCHEMA_VERSION_TOO_NEW" if pg["schema_version"] > SCHEMA_VERSION else "PG_SCHEMA_VERSION_TOO_OLD")
+    else:
+        if not pg.get("projection_tables"):
+            blockers.append("PG_U3_TABLES_MISSING")
+        if pg.get("migration_checksums_match") is not True:
+            blockers.append("PG_SCHEMA_CHECKSUM_MISMATCH")
     if not projects:
         blockers.append("NO_PROJECTS")
     for name, state in owners.items():
@@ -185,7 +204,8 @@ def preflight(
 def rollback_readiness(data_dir: str | Path, dsn: str) -> dict[str, Any]:
     """Confirm the SQLite owner remains usable while PG stays a projection."""
     state = preflight(data_dir, dsn)
-    owners_ok = bool(state["projects"]) and all(
+    scan_incomplete = any(blocker.startswith("PROJECT_SCAN_UNBOUNDED:") for blocker in state["blockers"])
+    owners_ok = not scan_incomplete and bool(state["projects"]) and all(
         row.get("status") == "AVAILABLE" for row in state["projects"].values()
     )
     return {

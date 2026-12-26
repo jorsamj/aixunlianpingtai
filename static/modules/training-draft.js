@@ -127,7 +127,9 @@ export function createTrainingDraft(values = {}) {
     history_policy: String(values.history_policy || 'new_for_algorithm'),
     robustness_policy: JSON.parse(JSON.stringify(values.robustness_policy || {mode:'inherit'})),
     resource: {
-      strategy: automaticMode ? 'auto' : String(values.resource?.strategy || 'manual'),
+      // Only manual custom training can carry the batch/worker/cache controls; a stale
+    // "auto" left by a previously selected preset must not reach the create API.
+    strategy: automaticMode ? 'auto' : 'manual',
       profile: automaticMode ? 'performance' : String(values.resource?.profile || 'performance'),
       device: String(values.resource?.device || 'auto'),
       // Legacy auto must not override the single-physical-GPU reservation contract.

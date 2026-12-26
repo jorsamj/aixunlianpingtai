@@ -12,13 +12,18 @@ export interface UploadBatchReceipt {
   upload_request_manifest?: unknown[];
 }
 
-export function getUploadBatchReceipt(
+export async function getUploadBatchReceipt(
   projectId: string, requestId: string, signal: AbortSignal,
 ) {
-  return request<UploadBatchReceipt>(
+  const receipt=await request<UploadBatchReceipt>(
     `/api/v55/projects/${encodeURIComponent(projectId)}/upload-batches/${encodeURIComponent(requestId)}`,
     {signal},
   );
+  if(receipt?.id!==requestId||(receipt.project_id!=null&&receipt.project_id!==projectId))
+    throw new Error('上传批次回执与原请求身份不一致');
+  if(!receipt.upload_request_status&&!Array.isArray(receipt.items))
+    throw new Error('上传批次回执缺少状态和素材明细');
+  return receipt;
 }
 
 export function projectLabels(projectId: string, signal: AbortSignal) {

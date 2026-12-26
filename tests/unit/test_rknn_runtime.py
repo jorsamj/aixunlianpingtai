@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+from datetime import datetime
 
 import platform_core.rknn_runtime as runtime
 
@@ -22,6 +23,7 @@ def test_probe_rknn_toolkit_reports_only_targets_that_pass_config_probe(monkeypa
     assert result["available"] is True
     assert result["version"] == "2.3.2"
     assert result["supported_chips"] == ["rk3568", "rk3576"]
+    assert datetime.fromisoformat(result["checked_at"]).tzinfo is not None
 
 
 def test_probe_rknn_toolkit_does_not_claim_target_that_fails_config_probe(monkeypatch):
@@ -50,6 +52,7 @@ def test_probe_rknn_toolkit_fails_closed_when_import_fails(monkeypatch):
     assert result["available"] is False
     assert result["supported_chips"] == []
     assert "No module named rknn" in result["error"]
+    assert datetime.fromisoformat(result["checked_at"]).tzinfo is not None
 
 
 def test_probe_rknn_toolkit_fails_closed_when_no_supported_target_passes(monkeypatch):
@@ -66,6 +69,7 @@ def test_probe_rknn_toolkit_fails_closed_when_no_supported_target_passes(monkeyp
     assert result["supported_chips"] == []
     assert "rk3568" in result["error"] and "rk3588" in result["error"]
     assert "passed target_platform config probing" in result["error"]
+    assert datetime.fromisoformat(result["checked_at"]).tzinfo is not None
 
 
 

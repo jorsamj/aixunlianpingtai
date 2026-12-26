@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import subprocess
+import hashlib
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -25,11 +26,60 @@ SOPHON_1302_FLOAT_RULES = {
 }
 
 
+def is_sophon_1302_compatible(version):
+    """Match only an already-extracted TPU-MLIR 1.30.2 version token."""
+    return isinstance(version, str) and re.fullmatch(r"v?1\.30\.2(?:-[0-9]{8})?", version) is not None
+
+
+# Audited official v1.30.2 source bytes (raw.githubusercontent.com/sophgo/tpu-mlir/v1.30.2).
+# --gen_test_input suppresses cleanup marks for TPU/BMODEL NPZ outputs. With explicit
+# --test_input it does not synthesize input; the original deterministic input remains.
+# Other SDK builds are not assumed compatible and retain the fail-closed base path.
+SOPHON_RETENTION_1302 = {
+    "protocol": "sophon-gen-test-input-keep-artifacts-v1",
+    "model_deploy_sha256": "e9e617c901814ea4082335e8dec3962e7741719d526dcf66873cc9185558539e",
+    "auto_remove_sha256": "1be3ea9e45a88bdb5b16b1705aed6036bac838e89e1d12d6b46fb6bc86481246",
+    "mlir_shell_sha256": "8fd2cac71918cf237e6baac530511c47170fc1245c1268b6695af0c182b9890c",
+}
+
+
+def _source_sha256(path):
+    try:
+        if not path.is_file() or path.is_symlink():
+            return ""
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return ""
+
+
+def sophon_retention_proof(tool):
+    """Return a source-bound proof only for the audited official v1.30.2 files."""
+    script = Path(str(tool or ""))
+    siblings = script.parent.parent / "utils"
+    actual = {
+        "model_deploy_sha256": _source_sha256(script),
+        "auto_remove_sha256": _source_sha256(siblings / "auto_remove.py"),
+        "mlir_shell_sha256": _source_sha256(siblings / "mlir_shell.py"),
+    }
+    expected = {key: SOPHON_RETENTION_1302[key] for key in actual}
+    if any(not value for value in actual.values()) or actual != expected:
+        return None
+    return {**SOPHON_RETENTION_1302, **actual}
+
+
+def sophon_artifact_retention_verified(environment):
+    """Accept retention only with exact proof from this audited SDK source set."""
+    proof = environment.get("artifact_retention") or {}
+    return (is_sophon_1302_compatible(environment.get("version"))
+            and proof.get("supported") is True
+            and all(proof.get(key) == value for key, value in SOPHON_RETENTION_1302.items()))
+
+
 def sophon_chip_capabilities(probe):
     declared = set(probe.get("declared_chips") or probe.get("supported_chips") or [])
     precisions = set(probe.get("declared_precisions") or probe.get("supported_precisions") or [])
     version = str(probe.get("version") or "")
-    rules = SOPHON_1302_FLOAT_RULES if re.search(r"(?<![0-9.])1\.30\.2(?:[^0-9.]|$)",version) else {
+    rules = SOPHON_1302_FLOAT_RULES if is_sophon_1302_compatible(version) else {
         "bm1684x":["fp16"], "bm1688":["fp16"]}
     return {chip:{"precisions":[p for p in allowed if p in precisions],
                   "chip_option":probe.get("chip_option") or "--chip",
@@ -136,36 +186,70 @@ def sophon_subprocess_env(
 
 def _probe_npz_compare(python_path: str, npz_tool: str, env: Mapping[str, str], timeout: float):
     """Exercise a real minimal NPZ comparison; --help is not a valid gate."""
+    import csv
     import tempfile
 
     import numpy as np
+    from .deployment.sophon_numeric import read_official_comparison
 
     with tempfile.TemporaryDirectory(prefix="sophon-npz-probe-") as directory:
         root = Path(directory)
-        left, right = root / "left.npz", root / "right.npz"
-        np.savez(left, output=np.ones((1, 2), dtype=np.float32))
-        np.savez(right, output=np.ones((1, 2), dtype=np.float32))
-        commands = [
-            [python_path, npz_tool, "compare", "--npz1", str(left), "--npz2", str(right)],
-            [python_path, npz_tool, "compare", str(left), str(right)],
-        ]
-        last = ""
-        for command in commands:
+        report = root / "report.csv"
+
+        def probe(left_values, right_values, expected_keys):
+            left, right = root / "left.npz", root / "right.npz"
+            for path in (left, right, report):
+                path.unlink(missing_ok=True)
+            np.savez(left, **left_values)
+            np.savez(right, **right_values)
+            command = [python_path, npz_tool, "compare", str(left), str(right),
+                       "--tolerance", "0.99,0.90", "--forall", "--save", str(report)]
             try:
                 completed = subprocess.run(
                     command, capture_output=True, text=True, encoding="utf-8",
                     errors="replace", timeout=timeout, env=dict(env),
                 )
             except (OSError, subprocess.SubprocessError) as error:
-                last = str(error)
-                continue
+                return None, str(error), None
             output = (completed.stdout or "") + (completed.stderr or "")
-            if completed.returncode == 0:
-                return True, ""
+            failed = None
+            try:
+                failed = read_official_comparison(report, set(expected_keys))
+            except (OSError, ValueError, UnicodeError, csv.Error):
+                pass
+            return completed.returncode, output, failed
+
+        one = {"output": np.ones((1, 2), dtype=np.float32)}
+        # Positive: a real compare must emit a complete, parseable pass report.
+        rc, output, failed = probe(one, {"output": np.ones((1, 2), dtype=np.float32)}, {"output"})
+        if rc is None or (rc != 0 and "ModuleNotFoundError" not in output and "ImportError" not in output):
+            return None, ("npz_tool 未给出成功的最小相等对照；" + output)[-1500:]
+        if "ModuleNotFoundError" in output or "ImportError" in output:
+            return False, output[-1500:]
+        if rc != 0 or failed != set():
+            return False, ("npz_tool 正向最小比较未给出完整通过报告；" + output)[-1500:]
+        # The official v1.30.2 comparator compares only same-name tensors and
+        # does not fail on an empty intersection. Missing/extra outputs,
+        # nonfinite values and duplicate bindings are therefore platform gates,
+        # not SDK capability probes. The SDK probe must still prove that its
+        # exit state and complete CSV agree on a concrete finite value mismatch.
+        negatives = [
+            ("明显不同", {"output": np.zeros((1, 2), dtype=np.float32)}, one, {"output"}),
+        ]
+        for name, left_values, right_values, expected_keys in negatives:
+            rc, output, failed = probe(left_values, right_values, expected_keys)
+            if rc is None:
+                return False, ("npz_tool 负向探测未能执行；" + output)[-1500:]
             if "ModuleNotFoundError" in output or "ImportError" in output:
                 return False, output[-1500:]
-            last = output[-1500:]
-        return None, last
+            if failed is None:
+                return False, (f"npz_tool 负向样本“{name}”没有完整有效的官方报告（exit={rc}）；" + output)[-1500:]
+            if rc == 0 or failed != set(expected_keys):
+                # Missing report rows, an all-pass report with a nonzero exit,
+                # or a failed report with zero exit are contradictions. Crashes
+                # without a complete report never reach this branch as pass.
+                return False, (f"npz_tool 无法识别负向样本“{name}”（exit={rc}）；" + output)[-1500:]
+        return True, ""
 
 
 def probe_sophon_toolchain(resource: Mapping[str, Any], *, timeout: float = 10) -> dict[str, Any]:
@@ -242,9 +326,17 @@ def probe_sophon_toolchain(resource: Mapping[str, Any], *, timeout: float = 10) 
         # In the audited SDK, this flag suppresses only BModel simulation.
         # TPU IR validation still runs when --test_input is supplied.
         result["separate_bmodel_simulation"] = (
-            result["version"] in {"1.30.2", "v1.30.2"} and bool(tools.get("model_runner"))
+            is_sophon_1302_compatible(result["version"]) and bool(tools.get("model_runner"))
             and re.search(r"(?<![\w-])--skip_validation(?![\w-])", help_texts["model_deploy"]) is not None
         )
+        retention = (sophon_retention_proof(tools.get("model_deploy"))
+                     if result["separate_bmodel_simulation"]
+                     and re.search(r"(?<![\w-])--gen_test_input(?![\w-])", help_texts["model_deploy"]) is not None
+                     else None)
+        result["artifact_retention"] = ({"supported": True, **retention} if retention else {
+            "supported": False,
+            "reason": "未确认当前安装的 model_deploy/auto_remove/mlir_shell 是已审计v1.30.2源码摘要；不启用生成输入保留路径",
+        })
         capabilities=sophon_chip_capabilities(result)
         chips=sorted(capabilities)
         if not chips:

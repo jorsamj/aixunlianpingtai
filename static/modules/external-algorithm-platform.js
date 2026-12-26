@@ -929,7 +929,7 @@ export function installExternalAlgorithmPlatformRuntime({
     const providerText = external ? '新畅联' : '本平台';
     const tab = key => activeTab === key ? ' active' : '';
     const tabButton = (key, label, meta = '') => `<button type="button" class="external-platform-tab${tab(key)}" data-external-platform-tab="${key}"><span>${label}</span>${meta ? `<em>${meta}</em>` : ''}</button>`;
-    return `<section class="label414-shell external-platform-shell external-platform-shell-v2" data-external-platform-page="1" data-active-tab="${escapeHtml(activeTab)}">
+    return `<section class="label414-shell external-platform-shell external-platform-shell-v2" data-external-platform-page="1" data-project-id="${escapeHtml(currentProjectId())}" data-active-tab="${escapeHtml(activeTab)}">
       <section class="external-platform-hero external-platform-hero-v2">
         <div class="external-platform-hero-main">
           <div class="external-platform-provider">
@@ -1541,8 +1541,17 @@ export function installExternalAlgorithmPlatformRuntime({
     const currentByKey = new Map(
       [...currentRoot.children].map((node, index) => [externalPagePatchKey(node, index), node])
     );
+    const nextChildren = [...nextRoot.children];
+    // The publish runtime owns this panel, including its open disclosures and draft controls.
+    const vendor = currentRoot.dataset.projectId === nextRoot.dataset.projectId
+      ? currentRoot.querySelector(':scope > [data-external-publish-panel="1"]')
+      : null;
+    if (vendor && !nextChildren.some(node => node.matches('[data-external-publish-panel="1"]'))) {
+      const history = nextChildren.findIndex(node => node.matches('[data-platform-tab-panel="history"]'));
+      nextChildren.splice(history < 0 ? nextChildren.length : history, 0, vendor);
+    }
     const keep = new Set();
-    [...nextRoot.children].forEach((nextNode, index) => {
+    nextChildren.forEach((nextNode, index) => {
       const key = externalPagePatchKey(nextNode, index);
       keep.add(key);
       let currentNode = currentByKey.get(key);
@@ -1562,6 +1571,7 @@ export function installExternalAlgorithmPlatformRuntime({
     }
     currentRoot.className = nextRoot.className;
     currentRoot.dataset.externalPlatformPage = '1';
+    currentRoot.dataset.projectId = nextRoot.dataset.projectId;
     currentRoot.dataset.activeTab = activeTab;
     bindPage();
     return true;

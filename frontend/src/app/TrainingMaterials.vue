@@ -1,17 +1,16 @@
 <script setup lang="ts">
+import NegativeCategorySelect from '../components/NegativeCategorySelect.vue';
+import MaterialPreview from '../components/MaterialPreview.vue';
 import {computed,ref,onBeforeUnmount} from 'vue';
 import {request} from './http';
-import {legacyUrl} from './navigation';
 import {trainingMaterialRevision,verifyTrainingSelection,selectionMembership,listTrainingMaterials,trainingSelectionRequestId} from './training-api';
 import {changeFrozenExclusions,confirmFrozenEdit,confirmedFrozenExclusions,frozenEdit,frozenEditError,frozenEditKey,frozenRevisionKeys,readFrozenEdit,settledFrozenEdit} from '../../../static/modules/training-draft.js';
 const props=defineProps<{projectId:string;draftScope:string;identity:Record<string,any>;role:'train'|'test';allowedReference?:string;allowedIds?:string[];explicitOnly?:boolean;hideFullWorkbench?:boolean;poolOnly?:boolean;positiveOnly?:boolean;trainScope?:{reference?:string;ids?:string[];count?:number};initial?:{ids:string[];reference?:string;count:number};selectionPurpose?:'model_evaluation';evaluationModelVersionIds?:string[]}>();
-const fullWorkbench=computed(()=>props.identity.algorithm_asset_id&&!props.explicitOnly&&!props.hideFullWorkbench
-  ?legacyUrl(props.projectId,'算法列表',props.identity.algorithm_asset_id,'','train'):'');
 const emit=defineEmits<{confirm:[value:any];cancel:[]}>();
 type SourceKind='ordinary'|'project'|'algorithm';
 const SOURCE_KINDS:SourceKind[]=['ordinary','project','algorithm'];
 const selected=ref(new Set(props.initial?.ids||[])),reference=ref(props.initial?.reference||''),count=ref(props.initial?.count||0),rows=ref<any[]>([]),page=ref(1),hasNext=ref(false),total=ref<number|null>(null),query=ref(''),sort=ref('newest'),busy=ref(false),error=ref(''),summary=ref<any>(null),revision=ref<any>({}),members=ref<string[]>([]);
-const source=ref<SourceKind>(props.poolOnly?'algorithm':'ordinary');
+const source=ref<SourceKind>(props.poolOnly?'project':'ordinary');
 // Explicit-selection review: names are only known for the current page, so an
 // off-page member is shown by id and counted honestly instead of being invented.
 const selectedPanel=ref(false);
@@ -30,15 +29,33 @@ const unknownSelectedCount=computed(()=>selectedRows.value.filter(row=>!row.file
 const poolAllowed=computed(()=>props.role==='train'&&props.selectionPurpose!=='model_evaluation');
 const poolScope=computed(()=>{
   if(!poolAllowed.value)return '';
-  if(source.value==='ordinary')return props.poolOnly?'algorithm':'';
-  return source.value;
+  return source.value==='ordinary'?'':source.value;
 });
-const sourceLabel=(value:string)=>value==='project'?'项目公共负样本池':value==='algorithm'?'当前算法负样本池':'普通素材';
+const sourceLabel=(value:string)=>value==='project'?'项目公共负样本池':value==='algorithm'?'历史算法负样本池':'普通素材';
 // The training-history policy is one draft-level contract; the picker only makes
 // it visible (including for pool negatives) instead of introducing a second one.
 const historyPolicyLabel=computed(()=>String(props.identity.history_policy||'new_for_algorithm')==='include_history'
   ?'包含历史训练素材':'仅本算法未训练素材');
-const journalKeyFor=(kind:string)=>frozenEditKey(props.draftScope,props.projectId,props.identity,props.role,props.poolOnly?'pool':kind);
+const journalKeyFor=(kind:string)=>frozenEditKey(props.draftScope,props.projectId,props.identity,props.role,props.poolOnly?`pool:${kind}`:kind);
+if(props.poolOnly&&!props.explicitOnly){
+  const previousKey=frozenEditKey(props.draftScope,props.projectId,props.identity,props.role,'pool');
+  const previous=readFrozenEdit(sessionStorage,previousKey);
+  if(previous&&(previous.source==='project'||previous.source==='algorithm')){
+    const nextKey=journalKeyFor(previous.source);
+    if(!readFrozenEdit(sessionStorage,nextKey))sessionStorage.setItem(nextKey,JSON.stringify(previous));
+    sessionStorage.removeItem(previousKey);
+  }
+  const initialReference=props.initial?.reference;
+  if(initialReference){
+    for(const kind of ['project','algorithm'] as const){
+      const journal=readFrozenEdit(sessionStorage,journalKeyFor(kind));
+      if(initialReference===journal?.parent.selection_ref||initialReference===journal?.confirmed?.receipt.selection_ref){
+        source.value=kind;
+        break;
+      }
+    }
+  }
+}
 const journalKey=()=>journalKeyFor(source.value);
 const edit=ref<any>(props.explicitOnly?null:readFrozenEdit(sessionStorage,journalKey()));
 const parentExpired=ref(false),membershipReady=ref(false);
@@ -77,7 +94,7 @@ function saveEdit(value:any){
   summary.value=null;
   refreshFrozenSources();
 }
-const labelFilter=ref(''),annotationFilter=ref(props.positiveOnly?'annotated':''),poolCategory=ref('');
+const labelFilter=ref(''),annotationFilter=ref(props.positiveOnly?'annotated':''),poolCategory=ref<string[]>([]),poolCategoryDraft=ref<string[]>([]);
 const annotationLabels:Record<string,string>={annotated:'已标注',unannotated:'未标注',confirmed_empty:'正式确认零框',partial:'范围不完整',needs_review:'待审核'};
 const roleLabels:Record<string,string>={positive:'正样本',confirmed_negative:'已确认负样本',pending_negative:'待确认负样本',pending_review:'待审核',ineligible:'资格不足'};
 const categories=ref<{id:string;name:string;enabled:boolean}[]>([]);
@@ -127,7 +144,7 @@ const hasTargetLabels=computed(()=>Boolean(props.identity.base_version_id||props
 // freeze of the ticked members, not a training label read.
 const confirmLabel=computed(()=>props.selectionPurpose==='model_evaluation'
   ?`确认评测素材（冻结 ${count.value} 张）`
-  :props.poolOnly?'应用负样本选择':'读取正式标签并核验选择');
+  :props.poolOnly?'应用负样本选择':'确认选择');
 const provenance=ref(new Map<string,string>());
 const explicitStorageKey=()=>'training-explicit:'+JSON.stringify([props.draftScope,props.projectId,props.role,props.identity.algorithm_asset_id||'',props.poolOnly?'negative':'selection']);
 function persistExplicit(){
@@ -167,7 +184,7 @@ const scopeSummary=computed(()=>reference.value
   ?`已选 ${count.value} 张 · 已排除 ${edit.value?.excluded.length||0} 张${editSource.value?' · 来源 '+sourceLabel(editSource.value):''}${selected.value.size?` · 另选 ${selected.value.size} 张待合并`:''}`
   :frozenEntries.value.length
     ?`已冻结来源合计 ${frozenSum.value} 张 · ${frozenEntries.value.map(([kind,info])=>`${sourceLabel(kind)} ${info.count} 张`).join(' · ')}${selected.value.size?` · 另选 ${selected.value.size} 张待合并`:''}`
-    :`已选 ${dedupCount.value} 张 · 普通素材 ${sourceCounts.value.ordinary} 张 · 项目公共负样本池 ${sourceCounts.value.project} 张 · 当前算法负样本池 ${sourceCounts.value.algorithm} 张 · 去重后 ${dedupCount.value} 张`);
+    :`已选 ${dedupCount.value} 张 · 普通素材 ${sourceCounts.value.ordinary} 张 · 项目公共负样本池 ${sourceCounts.value.project} 张${sourceCounts.value.algorithm?` · 历史算法负样本池 ${sourceCounts.value.algorithm} 张`:''} · 去重后 ${dedupCount.value} 张`);
 const settledCount=computed(()=>settledFrozenEdit(edit.value)?.count||0);
 const confirmedCount=computed(()=>edit.value?.confirmed?.receipt.count||0);
 const unconfirmedEdit=computed(()=>Boolean(confirmedCount.value)&&!settledCount.value);
@@ -182,7 +199,12 @@ async function loadCategories(){
  try{const value=await request<{items:typeof categories.value}>(`/api/v61/projects/${encodeURIComponent(props.projectId)}/negative-pool/categories`,{signal:controller.signal});categories.value=value.items;}
  catch(cause){if(!controller.signal.aborted)error.value=(cause as Error).message;}
 }
-const poolFilters=()=>poolScope.value?{negative_pool_only:true,negative_pool_scope:poolScope.value,negative_category_ids:poolCategory.value?[poolCategory.value]:[]}:{};
+const poolFilters=()=>poolScope.value?{negative_pool_only:true,negative_pool_scope:poolScope.value,negative_category_ids:[...poolCategory.value].sort()}:{};
+function applyPoolFilters(){
+  poolCategory.value=[...new Set(poolCategoryDraft.value.filter(Boolean))].sort();
+  page.value=1;
+  void load();
+}
 async function loadMembership(ids:string[]){
   membershipReady.value=false;
   parentExpired.value=false;
@@ -411,7 +433,39 @@ async function confirm(){
 if(poolScope.value)void loadCategories();
 void load();
 </script>
-<template><section class="training-materials"><header><h2>{{poolScope?sourceLabel(poolScope):role==='train'?'训练素材':'独立 Test 素材'}}</h2><p class="scope-summary">{{scopeSummary}} · 训练历史筛选：{{historyPolicyLabel}}<template v-if="poolScope">（负样本与普通素材使用同一策略）</template></p><p v-if="poolScope" class="train-only-note">负样本池素材仅用于 Train：不会进入 Val/Test，也不会参与独立评测。</p><a v-if="fullWorkbench" :href="fullWorkbench">完整训练选材工作台</a></header><el-alert v-if="error" :title="error" type="error" :closable="false"/><form @submit.prevent="page=1;load()"><el-input v-model="query" aria-label="图片名称" placeholder="搜索图片名称" :disabled="busy"/><el-select v-model="sort" aria-label="素材排序"><el-option value="newest" label="最近加入"/><el-option value="oldest" label="最早加入"/></el-select><el-input v-model="labelFilter" aria-label="标签编码" placeholder="标签编码，逗号分隔"/><el-select v-model="annotationFilter" aria-label="标注状态"><el-option value="" label="全部标注状态"/><el-option value="annotated" label="已标注"/><el-option value="confirmed_empty" label="正式确认零框"/><el-option value="unannotated" label="未标注"/></el-select><el-select v-if="poolAllowed" :model-value="source" aria-label="素材来源" :disabled="busy" @change="changeSource"><el-option v-if="!poolOnly" value="ordinary" label="普通素材"/><el-option value="project" label="项目公共负样本池"/><el-option value="algorithm" label="当前算法负样本池"/></el-select><el-select v-if="poolScope" v-model="poolCategory" aria-label="负样本分类"><el-option value="" label="全部分类"/><el-option v-for="category in categories" :key="category.id" :label="category.name" :value="category.id"/></el-select><el-button native-type="submit" :disabled="busy">搜索</el-button></form><div class="actions bulk-actions"><span>当前第 {{page}} 页 · 本页 {{rows.length}} 条<template v-if="total!==null"> · 共 {{total}} 条</template><template v-if="selected.size"> · 已选 {{selected.size}} 张</template></span><el-button :disabled="busy||!!reference" @click="rows.filter(r=>r.selectable!==false).forEach(r=>{if(!selected.has(r.id))toggle(r.id)})">选择本页</el-button><el-button v-if="!explicitOnly" :disabled="busy||!!selected.size||(!!poolScope&&!hasTargetLabels)" @click="freeze">{{poolScope?'冻结筛选中的正式负样本':'冻结全部筛选结果'}}</el-button><el-button :disabled="busy" @click="clearSelection">清除选择</el-button><el-button :disabled="busy||!selected.size||!!reference" @click="selectedPanel=true">查看已选 {{selected.size}}</el-button></div><div v-if="reference" class="frozen-range" aria-live="polite">
+<template><section class="training-materials">
+<el-alert v-if="error" :title="error" type="error" :closable="false"/>
+<form @submit.prevent="applyPoolFilters">
+ <el-select v-if="poolAllowed" :model-value="source" aria-label="素材来源" :title="sourceLabel(source)" :disabled="busy" @change="changeSource">
+  <el-option v-if="!poolOnly" value="ordinary" label="普通素材"/><el-option value="project" label="公共池"/>
+  <el-option v-if="source==='algorithm'" value="algorithm" label="历史算法负样本池" disabled/>
+ </el-select>
+ <el-input v-model="query" aria-label="图片名称" placeholder="搜索图片名称" :disabled="busy"/>
+  <NegativeCategorySelect v-if="poolScope" v-model="poolCategoryDraft" :categories="categories" label="负样本分类" multiple placeholder="全部分类（可多选）"/>
+ <el-select v-model="annotationFilter" aria-label="标注状态"><el-option value="" label="全部标注状态"/><el-option value="annotated" label="已标注"/><el-option value="confirmed_empty" label="正式确认零框"/><el-option value="unannotated" label="未标注"/></el-select>
+ <el-select v-model="sort" aria-label="素材排序"><el-option value="newest" label="最近加入"/><el-option value="oldest" label="最早加入"/></el-select>
+ <el-button native-type="submit" :disabled="busy">搜索</el-button>
+ <el-popover trigger="click" :width="280" placement="bottom-end">
+  <template #reference><el-button>更多筛选</el-button></template>
+  <el-input v-model="labelFilter" aria-label="标签编码" placeholder="标签编码，逗号分隔"/>
+  <el-button link :disabled="busy" @click="page=1;load()">应用标签筛选</el-button>
+ </el-popover>
+</form>
+<div class="picker-summary">
+ <strong v-if="reference&&!parentExpired">已冻结 {{edit?.parent.count??count}} 张</strong>
+ <strong v-else-if="frozenEntries.length&&!parentExpired">冻结合计 {{frozenSum}} 张</strong>
+ <strong v-else>已选 {{selected.size}} 张</strong>
+ <span v-if="reference&&edit&&!parentExpired">排除 {{edit.excluded.length}} 张</span>
+ <span v-if="selected.size&&(reference||frozenEntries.length)">另选 {{selected.size}} 张</span>
+ <span v-if="total!==null">匹配 {{total}} 张</span>
+ <el-tag v-if="poolScope" effect="plain" size="small">仅供 Train</el-tag>
+ <details class="picker-more" :open="parentExpired||undefined">
+  <summary>{{parentExpired?'原冻结范围已过期':'范围详情'}}</summary>
+  <div class="picker-details">
+   <p class="scope-summary">{{scopeSummary}}</p>
+   <p>训练历史筛选：{{historyPolicyLabel}}</p>
+   <p v-if="poolScope" class="train-only-note">负样本池素材仅用于 Train，不进入 Val/Test 或独立评测。负样本与普通素材使用同一策略。</p>
+<div v-if="reference" class="frozen-range" aria-live="polite">
   <strong>{{parentExpired?'原冻结范围已过期':`已冻结 ${edit?.parent.count ?? count} 张`}}{{editSource&&!parentExpired?' · '+sourceLabel(editSource):''}}</strong>
   <span v-if="parentExpired&&unconfirmedEdit">已确认 {{confirmedCount}} 张；当前 {{count}} 张的排除修改尚未确认，原范围过期后无法提交。</span>
   <span v-else-if="parentExpired&&confirmedCount">已确认 {{confirmedCount}} 张，可继续使用。重新编辑请先重新冻结。</span>
@@ -425,8 +479,38 @@ void load();
   <span v-for="[kind,info] in frozenEntries" :key="kind">{{sourceLabel(kind)}} {{info.count}} 张<template v-if="info.excluded"> · 排除 {{info.excluded}}</template></span>
   <span>合计 {{frozenSum}} 张 · 去重以合并核验为准</span>
   <el-button link type="primary" :disabled="busy" @click="clearAllSources">清除全部来源</el-button>
-</div><el-table :data="rows" v-loading="busy" size="small" max-height="480" :empty-text="busy ? '正在加载素材' : error ? '素材加载失败，请重试' : '当前筛选条件下没有素材'"><el-table-column label="选择" width="70"><template #default="{row}"><el-checkbox :aria-label="`选择 ${row.filename||row.id}`" :model-value="isSelected(row.id)" :disabled="busy||(reference?(!edit||!membershipReady||!members.includes(row.id)):row.selectable===false)" @change="toggle(row.id)"/></template></el-table-column><el-table-column label="预览" width="110"><template #default="{row}"><img v-if="row.thumbnail_url" :src="row.thumbnail_url" loading="lazy" :alt="row.filename||row.name" style="width:80px;height:60px;object-fit:contain"/></template></el-table-column><el-table-column label="素材" prop="filename" min-width="160" show-overflow-tooltip/><el-table-column label="正式标注"><template #default="{row}">{{annotationLabels[row.annotation_state]||row.annotation_state||'待核验'}}</template></el-table-column><el-table-column label="标注框" prop="box_count"/><el-table-column label="正式角色"><template #default="{row}">{{roleLabels[row.sample_role]||row.sample_role||'待核验'}}</template></el-table-column><el-table-column v-if="poolScope" label="资格说明" prop="sample_role_issue_type"/><el-table-column label="训练历史" min-width="140"><template #default="{row}"><template v-if="row.training_usage && row.training_usage.state!=='unknown' && row.training_usage.training_task_count != null">本算法已使用 {{row.training_usage.training_task_count}} 次<span v-if="row.training_usage.possible_training_task_count != null && row.training_usage.possible_training_task_count > 0"> · 可能使用 {{row.training_usage.possible_training_task_count}} 次</span></template><span v-else>历史证据待核验</span><small v-if="row.training_usage?.excluded" class="history-block">当前范围受训练历史限制</small></template></el-table-column></el-table><div class="actions"><el-button :disabled="busy||page<=1" @click="page--;load()">上一页</el-button><span>第 {{page}} 页</span><el-button :disabled="busy||!hasNext" @click="page++;load()">下一页</el-button></div><footer><el-button :disabled="busy" @click="emit('cancel')">取消</el-button><el-button type="primary" :disabled="busy||(!count&&!frozenEntries.length&&!poolOnly&&!positiveOnly)" @click="confirm">{{confirmLabel}}</el-button></footer> <el-dialog v-model="selectedPanel" title="已选素材" width="min(680px,95vw)" append-to-body>
-  <p v-if="!selected.size" class="selected-empty">尚未选择素材。</p>
+</div>
+ </div></details>
+</div>
+<div class="actions bulk-actions">
+ <el-button size="small" :disabled="busy||!!reference" @click="rows.filter(r=>r.selectable!==false).forEach(r=>{if(!selected.has(r.id))toggle(r.id)})">选择本页</el-button>
+ <el-button size="small" v-if="!explicitOnly" :disabled="busy||!!selected.size||(!!poolScope&&!hasTargetLabels)" @click="freeze">{{poolScope?'冻结筛选中的正式负样本':'冻结全部筛选结果'}}</el-button>
+ <el-button size="small" :disabled="busy" @click="clearSelection">清除选择</el-button>
+ <el-button size="small" v-if="selected.size&&!reference" :disabled="busy" @click="selectedPanel=true">查看已选 {{selected.size}}</el-button>
+ <el-button size="small" v-if="reference&&membershipReady" :disabled="busy" @click="selectedPanel=true">查看本页冻结成员</el-button>
+</div>
+<div v-if="poolScope" v-loading="busy" class="training-pool-gallery material-pool-gallery" aria-label="负样本图库">
+ <article v-for="row in rows" :key="row.id" :class="{chosen:isSelected(row.id)}">
+  <MaterialPreview :image="row" :project-id="projectId" framed/>
+  <el-checkbox :title="row.filename||row.id" :aria-label="`选择 ${row.filename||row.id}`" :model-value="isSelected(row.id)"
+    :disabled="busy||(reference?(!edit||!membershipReady||!members.includes(row.id)):row.selectable===false)" @change="toggle(row.id)">{{row.filename||row.id}}</el-checkbox>
+  <div class="training-pool-facts">
+   <el-tag size="small" effect="plain">{{roleLabels[row.sample_role]||'资格待核验'}}</el-tag>
+   <span>{{annotationLabels[row.annotation_state]||'标注状态待核验'}} · {{row.box_count ?? '—'}} 框</span>
+  </div>
+  <small v-if="row.sample_role_issue_type">{{row.sample_role_issue_type}}</small>
+  <small v-if="row.training_usage?.excluded" class="history-block">当前范围受训练历史限制</small>
+  <small v-else-if="row.training_usage?.state!=='unknown'&&row.training_usage?.training_task_count!=null">本算法已使用 {{row.training_usage.training_task_count}} 次<template v-if="row.training_usage.possible_training_task_count>0"> · 可能使用 {{row.training_usage.possible_training_task_count}} 次</template></small>
+  
+ </article>
+ <el-empty v-if="!rows.length&&!busy" :description="error?'素材加载失败，请重试':'当前筛选条件下没有素材'"/>
+</div>
+<el-table v-else :data="rows" v-loading="busy" size="small" max-height="480" :empty-text="busy ? '正在加载素材' : error ? '素材加载失败，请重试' : '当前筛选条件下没有素材'"><el-table-column label="选择" width="70"><template #default="{row}"><el-checkbox :aria-label="`选择 ${row.filename||row.id}`" :model-value="isSelected(row.id)" :disabled="busy||(reference?(!edit||!membershipReady||!members.includes(row.id)):row.selectable===false)" @change="toggle(row.id)"/></template></el-table-column><el-table-column label="预览" width="110"><template #default="{row}"><img v-if="row.thumbnail_url" :src="row.thumbnail_url" loading="lazy" :alt="row.filename||row.name" style="width:80px;height:60px;object-fit:contain"/></template></el-table-column><el-table-column label="素材" prop="filename" min-width="160" show-overflow-tooltip/><el-table-column label="正式标注"><template #default="{row}">{{annotationLabels[row.annotation_state]||row.annotation_state||'待核验'}}</template></el-table-column><el-table-column label="标注框" prop="box_count"/><el-table-column label="正式角色"><template #default="{row}">{{roleLabels[row.sample_role]||row.sample_role||'待核验'}}</template></el-table-column><el-table-column label="训练历史" min-width="140"><template #default="{row}"><template v-if="row.training_usage && row.training_usage.state!=='unknown' && row.training_usage.training_task_count != null">本算法已使用 {{row.training_usage.training_task_count}} 次<span v-if="row.training_usage.possible_training_task_count != null && row.training_usage.possible_training_task_count > 0"> · 可能使用 {{row.training_usage.possible_training_task_count}} 次</span></template><span v-else>历史证据待核验</span><small v-if="row.training_usage?.excluded" class="history-block">当前范围受训练历史限制</small></template></el-table-column></el-table><footer><nav class="picker-pagination" aria-label="素材分页"><el-button :disabled="busy||page<=1" @click="page--;load()">上一页</el-button><span>第 {{page}} 页</span><el-button :disabled="busy||!hasNext" @click="page++;load()">下一页</el-button></nav><el-button :disabled="busy" @click="emit('cancel')">取消</el-button><el-button type="primary" :disabled="busy||(!count&&!frozenEntries.length&&!poolOnly&&!positiveOnly)" @click="confirm">{{confirmLabel}}</el-button></footer> <el-dialog v-model="selectedPanel"  :title="reference?'本页冻结成员':'已选素材'" width="min(680px,95vw)" append-to-body>
+  <el-table v-if="reference" :data="rows.filter(row=>members.includes(row.id))" row-key="id" size="small" max-height="360" empty-text="当前页没有冻结成员">
+   <el-table-column prop="filename" label="素材" min-width="220" show-overflow-tooltip/>
+   <el-table-column label="状态" width="120"><template #default="{row}">{{edit?.excluded.includes(row.id)?'已排除':'在冻结范围'}}</template></el-table-column>
+  </el-table>
+  <p v-else-if="!selected.size" class="selected-empty">尚未选择素材。</p>
   <template v-else>
    <p class="selected-summary">共 {{selected.size}} 张<template v-if="unknownSelectedCount">，其中 {{unknownSelectedCount}} 张不在当前页（不在此处逐张展示）</template>。</p>
    <el-table :data="selectedRows" row-key="id" size="small" max-height="360" empty-text="尚未选择素材">
@@ -444,15 +528,41 @@ color:var(--el-text-color-secondary)}form,.actions,footer{display:flex;flex-wrap
 
 <style scoped>
 .training-materials { min-width:0; }
+.picker-summary{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px;font-size:13px}
+.picker-summary>span{color:var(--ui-text-secondary)}
+.picker-more,.picker-range-details{color:var(--ui-text-secondary);font-size:13px}
+.picker-more summary,.picker-range-details summary{cursor:pointer;white-space:nowrap}
+.picker-pagination{margin-right:auto;display:flex;gap:8px;align-items:center;font-size:13px;white-space:nowrap}
+.picker-details{padding:8px 0}
+.picker-details p{margin-block:4px}
+@media(min-width:1000px){
+ .training-materials{padding:0 4px}
+ .training-materials form{margin:0 0 8px;padding:8px}
+ .training-materials .bulk-actions{padding:3px 0;background:transparent;margin:5px 0}
+ .training-pool-gallery{--media-frame:16 / 9}
+ 
+}
 .training-materials header { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 16px; padding-bottom:12px; border-bottom:1px solid var(--el-border-color-light); }
 .training-materials header h2 { margin:0; font-size:18px; }
 .scope-summary { margin:0; font-size:13px; line-height:1.6; }
 .training-materials form { gap:8px; padding:12px; margin:12px 0; border:1px solid var(--el-border-color-light); border-radius:var(--el-border-radius-base); background:var(--el-fill-color-lighter); }
+@media(min-width:1000px) {
+ .training-materials form>.el-input { flex:1 1 140px; min-width:120px; width:auto; }
+ .training-materials form>.el-select { flex:0 1 150px; min-width:125px; width:150px; }
+}
 .training-materials .actions { gap:8px; margin:12px 0; }
 .training-materials :deep(.el-button + .el-button) { margin-left:0; }
 .training-materials :deep(.el-table th.el-table__cell) { background:var(--el-fill-color-light); }
 .training-materials :deep(.el-table .cell) { line-height:1.5; overflow-wrap:anywhere; }
 .frozen-range { display:flex; gap:var(--ui-space-2) var(--ui-space-4); align-items:center; flex-wrap:wrap; padding:var(--ui-space-3); border:1px solid var(--workspace-line); border-radius:var(--ui-radius-control); background:var(--workspace-page); }
 .frozen-sources { display:flex; gap:var(--ui-space-2) var(--ui-space-4); align-items:center; flex-wrap:wrap; margin-top:var(--ui-space-2); padding:var(--ui-space-3); border:1px dashed var(--workspace-line); border-radius:var(--ui-radius-control); background:var(--el-fill-color-lighter); font-size:13px; }
-.training-materials footer { margin-bottom:0; padding-top:12px; border-top:1px solid var(--el-border-color-light); }
+.training-materials footer { position:sticky;bottom:-16px;z-index:2;margin-bottom:0;padding:12px 0;border-top:1px solid var(--el-border-color-light);background:var(--ui-surface); }
+.training-pool-gallery { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,205px),1fr)); gap:12px; max-height:52vh; overflow:auto; padding:4px; }
+.training-pool-gallery article { min-width:0; padding:8px; border:1px solid var(--ui-border); background:var(--ui-surface); }
+.training-pool-gallery article.chosen { border-color:var(--ui-primary); background:var(--workspace-surface); box-shadow:0 0 0 1px var(--ui-primary); }
+.training-pool-gallery :deep(.el-checkbox) { max-width:100%; height:auto; min-height:32px; white-space:normal; }
+.training-pool-gallery :deep(.el-checkbox__label) { min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
+.training-pool-facts { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
+.training-pool-facts span,.training-pool-gallery small { font-size:12px; overflow-wrap:anywhere; }
+.training-pool-gallery .el-empty { grid-column:1/-1; }
 </style>

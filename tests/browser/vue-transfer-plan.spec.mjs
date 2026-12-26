@@ -17,7 +17,7 @@ const PREVIEW = {
     source_class_id: 0, source_name: 'fire', status: 'mapped', decision: 'automatic'}],
 };
 
-test('Vue transfer panel resolves the plan and records the user decision', async ({page, request}) => {
+test('Vue transfer panel resolves the plan and records the user decision', async ({page, request}, info) => {
   const project = await (await request.post('/api/projects', {
     data: {name: `Vue迁移面板-${Date.now()}`, labels: [{code: 'fire', display_name: '明火'}]},
   })).json();
@@ -66,15 +66,25 @@ test('Vue transfer panel resolves the plan and records the user decision', async
   expect(planBodies.length).toBeGreaterThan(0);
 
   // The strategy control writes through the shared draft into the preview request.
-  await panel.locator('.mtp-strategy select').selectOption('reset_class_outputs');
+  const strategy=panel.getByRole('combobox',{name:'初始化策略'});
+  await strategy.press('ArrowDown');
+  await page.getByRole('option',{name:'通用权重迁移（不继承类别输出）'}).click();
   await expect.poll(() => planBodies.at(-1)?.transfer_strategy || '')
     .toBe('reset_class_outputs');
-  await panel.locator('.mtp-strategy select').selectOption('auto');
+  await strategy.press('ArrowDown');
+  await page.getByRole('option',{name:'智能迁移（推荐）'}).click();
 
   // Per-target decision: the row offers 自动匹配 / 学习新类别 / real source classes.
-  const rowSelect = panel.locator('.mtp-table select').first();
-  await expect(rowSelect.locator('option')).toHaveCount(4);
-  await rowSelect.selectOption('new');
+  const rowSelect = panel.getByRole('combobox',{name:'fire 的来源类别'});
+  await expect(panel.locator('.mtp-table')).toContainText('自动匹配');
+  await rowSelect.press('ArrowDown');
+  await expect(page.getByRole('option',{name:'smoke · #1',exact:true})).toBeVisible();
+  await rowSelect.fill('Smoke');
+  await expect(page.getByRole('option',{name:'fire · #0',exact:true})).toHaveCount(0);
+  await page.setViewportSize({width:1440,height:900});
+  await page.screenshot({path:info.outputPath('transfer-class-search-1440x900.png'),animations:'disabled'});
+  await rowSelect.fill('');
+  await page.getByRole('option',{name:'学习新类别',exact:true}).click();
   await expect.poll(() => JSON.stringify(planBodies.at(-1)?.base_label_mapping || []))
     .toContain('"mode":"new"');
   await expect.poll(() => JSON.stringify(planBodies.at(-1)?.base_label_mapping || []))

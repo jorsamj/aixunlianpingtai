@@ -47,6 +47,7 @@ const rectangles=computed(()=>['gt_boxes','pred_boxes'].flatMap(layer=>{
 <template>
   <p v-if="!src||failed">冻结图片未提供或读取失败</p>
   <template v-else>
+    <p v-if="!loaded" class="preview-status" role="status">正在加载冻结原图</p>
     <div class="image-frame" :class="{expanded}">
       <img ref="image" :src="src" :loading="expanded ? 'eager' : 'lazy'" :alt="name" @load="imageLoaded" @error="failed=true">
       <template v-if="expanded">

@@ -232,6 +232,9 @@ def test_external_without_versions_uses_public_mother_and_scoped_pt_stays_owned(
 
     monkeypatch.setattr(platform, "DATA_DIR", tmp_path)
     monkeypatch.setattr(platform, "get_active_ultralytics_env", lambda: {})
+    monkeypatch.setattr(platform, "_auth_test_bypass_enabled", lambda: False)
+    monkeypatch.setattr(platform, "list_projects", lambda: [{"id": "p"}])
+    platform.write_json(tmp_path / "projects" / "p" / "meta.json", {"id": "p", "name": "隔离项目"})
     _save_project_algorithms(tmp_path, [
         {"id": "a", "name": "外部A", "source_type": "EXTERNAL_IMPORT", "versions": []},
         {"id": "b", "name": "外部B", "source_type": "EXTERNAL_IMPORT", "versions": []},
@@ -260,6 +263,7 @@ def test_external_without_versions_uses_public_mother_and_scoped_pt_stays_owned(
     with pytest.raises(HTTPException) as blocked:
         platform._ready_ultralytics_mother_model("p", f"asset:{asset_id}", algorithm_a)
     assert blocked.value.detail["code"] == "TRAINING_MOTHER_MODEL_NOT_VERIFIED"
+    assert all(not row.get("algorithm_base_models") for row in platform.training_options("p", "a")["targets"])
     mother_model_assets.put_asset(tmp_path, {
         "asset_id": asset_id, "validation_status": "VERIFIED", "trainable": True,
     })
@@ -273,6 +277,10 @@ def test_external_without_versions_uses_public_mother_and_scoped_pt_stays_owned(
     models = options["targets"][0]["base_models"]
     assert not any(row.get("source") == "algorithm_upload" for row in models)
     assert any(row.get("asset_id") == public["asset_id"] for row in models)
+    assert [row["asset_id"] for row in options["targets"][0]["algorithm_base_models"]] == [asset_id]
+    assert all(not row.get("algorithm_base_models") for row in platform.training_options("p", "b")["targets"])
+    monkeypatch.setattr(platform, "list_projects", lambda: [{"id": "another-project"}])
+    assert all(not row.get("algorithm_base_models") for row in platform.training_options("p", "a")["targets"])
     # The same asset never becomes a public mother model.
     with pytest.raises(HTTPException) as blocked:
         _upload(platform, "copied-again.pt", payload)
@@ -309,6 +317,7 @@ def test_local_first_training_requires_a_public_mother_model(tmp_path, monkeypat
     options = platform.training_options("p", "local")
     values = {row.get("value") for target in options["targets"] for row in target["base_models"]}
     assert f"asset:{scoped['asset_id']}" not in values
+    assert all(not row.get("algorithm_base_models") for row in options["targets"])
 
 
 def test_discovery_registration_rejects_an_external_pt_identity(tmp_path):
@@ -631,6 +640,17 @@ def test_prepare_rechecks_the_registered_mother_model_identity_and_scope(tmp_pat
         tmp_path, payload={"project_id": "p"}, algorithm=external_algorithm,
         model_path=str(scoped["path"]),
     )
+    # Execution uses the task's project as the authoritative owner when the
+    # frozen training payload no longer carries a project_id field.
+    _assert_prepare_mother_model_identity(
+        tmp_path, payload={}, algorithm=external_algorithm,
+        model_path=str(scoped["path"]), project_id="p",
+    )
+    with pytest.raises(ValueError):
+        _assert_prepare_mother_model_identity(
+            tmp_path, payload={"project_id": "p"}, algorithm=external_algorithm,
+            model_path=str(scoped["path"]), project_id="other",
+        )
 
 
 def test_discovery_and_scoped_upload_share_one_identity_owner(tmp_path, monkeypatch):

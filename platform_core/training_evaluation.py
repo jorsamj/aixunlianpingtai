@@ -15,6 +15,11 @@ EVALUATION_SCHEMA_VERSION = 1
 EVALUATION_BENCHMARK_SCOPE_SCHEMA_VERSION = 1
 EVALUATION_PROTOCOL_SCHEMA_VERSION = 1
 ITERATION_DECISION_SCHEMA_VERSION = 1
+# A formal blind benchmark may not be recorded below this inference size. The
+# workers that produce the protocol raise their own prediction size to this
+# floor instead of failing an otherwise successful training; the report owner
+# keeps the single authoritative bound.
+FORMAL_BLIND_EVALUATION_MIN_IMGSZ = 128
 _EVALUATION_METRICS = (
     "metrics/precision(B)",
     "metrics/recall(B)",
@@ -908,7 +913,7 @@ def build_evaluation_truth(
     # readable but are not assumed equivalent to 640/800 evaluations.
     if protocol_raw.get("predict_imgsz") is not None:
         predict_imgsz = int(protocol_raw["predict_imgsz"])
-        if predict_imgsz < 128:
+        if predict_imgsz < FORMAL_BLIND_EVALUATION_MIN_IMGSZ:
             raise ValueError("evaluation predict_imgsz is invalid")
         protocol["predict_imgsz"] = predict_imgsz
     for parameter in ("predict_conf", "predict_nms_iou"):

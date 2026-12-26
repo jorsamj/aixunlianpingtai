@@ -73,6 +73,8 @@ async function startIsolated(env) {
     child.stdout.on('data', onData);
     child.stderr.on('data', onData);
   });
+  const worker = spawn('python', ['task_worker.py', '--data-dir', env.MC_TRAIN_DATA_DIR, '--roles', 'storage', '--worker-id', `browser-storage-${process.pid}-${port}`], {env, stdio: 'ignore', windowsHide: true});
+  child.worker = worker;
   return {origin, child};
 }
 
@@ -87,33 +89,37 @@ test('native Vue opens the real Uppy ZIP dashboard, confirms raw labels and impo
       data: {name: '原生 ZIP 导入', labels: [{code: 'fire', display_name: '明火'}]},
     })).json();
     await page.goto(`${origin}/app/#/projects/${project.id}/materials`);
-    const zipEntry = page.getByRole('button', {name: 'ZIP 数据集导入', exact: true});
-    await expect(zipEntry).toHaveCount(1);
-    await zipEntry.click();
-    await expect(page).toHaveURL(new RegExp(`/projects/${project.id}/materials/zip`));
-    await expect(page.getByRole('button',{name:'选择文件',exact:true})).toBeEnabled({timeout: 45000});
+    await page.getByRole('button', {name: '上传素材', exact: true}).click();
+    const uploadDialog = page.getByRole('dialog', {name: '上传素材', exact: true});
+    await uploadDialog.getByRole('tab',{name:'ZIP 导入',exact:true}).click();
+    const zipPanel=uploadDialog.getByRole('tabpanel',{name:'ZIP 导入',exact:true});
+    await expect(zipPanel).toBeVisible();
+    await expect(zipPanel.getByText('平台本地存储',{exact:true})).toBeVisible();
+    expect(page.url()).not.toContain('/materials/zip');
+    await expect(zipPanel.getByRole('button',{name:'选择文件',exact:true})).toBeEnabled({timeout: 45000});
 
     const archive = storedZip([
       {name: 'one.jpg', buffer: zipFixtureImage('one')},
       {name: 'two.jpg', buffer: zipFixtureImage('two')},
     ]);
-    await page.locator('input[aria-label="选择 ZIP 文件"]').setInputFiles({
+    await zipPanel.locator('input[aria-label="选择 ZIP 文件"]').setInputFiles({
       name: 'raw-dataset.zip', mimeType: 'application/zip', buffer: archive,
     });
-    const upload = page.getByRole('button',{name:'上传待传文件',exact:true});
+    const upload = zipPanel.getByRole('button',{name:'上传待传文件',exact:true});
     await expect(upload).toBeVisible({timeout: 15000});
     await upload.click();
 
-    await expect(page.locator('#native-zip-modal-root .modal')).toBeVisible({timeout: 90000});
-    await expect(page.locator('#native-zip-modal-root')).toContainText('标签统一');
+    await expect(page.locator('#native-zip-modal-root [role="dialog"]')).toBeVisible({timeout: 90000});
+    await expect(page.locator('#native-zip-modal-root')).toContainText('映射与用途');
     const taskRow = page.getByRole('row').filter({hasText:'raw-dataset.zip'});
     await expect(taskRow.getByText('等待标签确认')).toBeVisible();
     await expect(taskRow.locator('details')).not.toHaveAttribute('open', '');
     const modal = page.locator('#native-zip-modal-root');
     await expect(modal.getByRole('combobox',{name:'无标注图片用途'})).toHaveValue('unclassified');
+    await modal.getByRole('button',{name:'核对导入范围',exact:true}).click();
     const confirm = modal.locator('[data-zip-confirm-button]');
     await expect(confirm).toBeEnabled({timeout: 15000});
-    await expect(confirm).toContainText('确认用途并导入');
+    await expect(confirm).toContainText('确认导入');
     await confirm.click();
 
     await expect.poll(async () => {
@@ -133,5 +139,5 @@ test('native Vue opens the real Uppy ZIP dashboard, confirms raw labels and impo
     const list = await (await request.get(
       `${origin}/api/v61/projects/${project.id}/materials?reader_view=true&page=1&page_size=48`)).json();
     expect(list.total).toBe(2);
-  } finally { child.kill(); }
+  } finally { child.kill(); child.worker?.kill(); }
 });

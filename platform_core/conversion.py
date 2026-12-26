@@ -542,6 +542,9 @@ def validate_target(kind: str, params: Mapping[str, Any], *, require_calibration
         if not environment:
             raise ValueError("TensorRT 转换必须记录 target_environment（GPU、CUDA、TensorRT 环境）")
         values.update({"kind": "tensorrt", "precision": precision, "target_environment": environment})
+    elif target == "cambricon":
+        from .cambricon_runtime import validate_parameters
+        values = validate_parameters(values)
     elif target == "onnx":
         values.update({"kind": "onnx"})
     else:

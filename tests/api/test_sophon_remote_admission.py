@@ -101,6 +101,7 @@ def sophon_resources(tmp_path, monkeypatch):
              "base_url":"http://isolated.invalid:8030", "secret_ref":"isolated-ref",
              "status":"missing", "targets":[], "message":"old unavailable"}]
     monkeypatch.setattr(api, "_load_saved_deploy_resources", lambda: [dict(r) for r in rows])
+    monkeypatch.setattr(api, "_read_deploy_resource_snapshot", lambda: [dict(r) for r in rows])
     monkeypatch.setattr(api, "_save_deploy_resources", lambda value: rows.__setitem__(slice(None), [dict(r) for r in value]))
     monkeypatch.setattr(api, "_builtin_deploy_resources", lambda **kw: [])
     secrets = {"isolated-ref":"isolated-key"}

@@ -10,6 +10,7 @@ export interface AiAnnotationCreateSnapshot {
   confirmedCount?: number | null;
   selectionRef?: string;
   frozenCount?: number | null;
+  addedCount?: number | null;
   excludedCount?: number | null;
   referenceCount?: number | null;
   threshold?: number | null;
@@ -19,6 +20,7 @@ export interface AiAnnotationCreateSnapshot {
   error?: string;
   status?: string;
   confirmationReady?: boolean;
+  selectionPending?: boolean;
   pending?: {requestId?: string; state?: string; message?: string} | null;
 }
 export interface AiAnnotationCreateContext {

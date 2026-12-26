@@ -165,8 +165,12 @@ def test_bootstrap_cached_snapshot_history_scaling(tmp_path, monkeypatch):
     monkeypatch.setattr(api,'shared_task_repository',lambda:repository)
     monkeypatch.setattr(api,'algorithm_store_revision',lambda _:0)
     monkeypatch.setattr(api,'_V53_BOOTSTRAP_STATUS',{'status':'ready','active_project_id':'audit'})
+    annotation_owner=AnnotationRepository(project)
+    monkeypatch.setattr(api,'_v53_annotation_repository',lambda _project_id:annotation_owner)
     monkeypatch.setattr(api,'_V53_BOOTSTRAP_SNAPSHOT',{
-        'project':{'id':'audit'},'algorithms':[],'jobs':[],'algorithm_revision':0})
+        'project':{'id':'audit'},'algorithms':[],'jobs':[],'algorithm_revision':0,
+        '_v53_annotation_authority':api._v53_annotation_provider_identity(annotation_owner),
+        '_v53_annotation_revision':annotation_owner.current_revision()})
     monkeypatch.setattr(api,'_TRAINING_JOB_PROJECTIONS',{})
     monkeypatch.setenv('MC_PERFORMANCE_DIAGNOSTICS','1')
 

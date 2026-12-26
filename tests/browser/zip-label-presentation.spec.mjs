@@ -1,5 +1,5 @@
 import {test,expect} from '@playwright/test';
-import {archive,setup,open,add,upload,watch,successes,jobs,cleanupInputs,selectZipPositiveSample,storedZip,zipFixtureImage} from './helpers/uppy-zip.mjs';
+import {archive,setup,open,add,upload,watch,successes,jobs,cleanupInputs,selectZipPositiveSample,confirmSignedZip,storedZip,zipFixtureImage} from './helpers/uppy-zip.mjs';
 
 test.afterEach(()=>cleanupInputs());
 async function uploadOne(page,request,name='automatic.zip'){
@@ -13,12 +13,58 @@ async function confirm(page){
   await selectZipPositiveSample(review(page));
   const target=review(page).locator('[data-zip-target]');
   if(await target.count())await target.selectOption('object');
-  await review(page).locator('[data-zip-confirm-button]').click();
+  await confirmSignedZip(page,review(page));
 }
 
 test('ZIP foreground scan automatically opens the original review without a task-center click',async({page,request})=>{
  const {id}=await uploadOne(page,request);
  await expect(review(page)).toHaveAttribute('data-review-key',id);
+});
+
+test('ZIP does not submit when the original start cannot be journaled',async({page,request})=>{
+ const {project,id}=await uploadOne(page,request,'unavailable-journal.zip');
+ let starts=0;
+ page.on('request',req=>{if(req.method()==='POST'&&req.url().endsWith(`/import/jobs/${id}/start`))starts++});
+ const scope=review(page);
+ await selectZipPositiveSample(scope);
+ await scope.locator('[data-zip-target]').selectOption('object');
+ await page.evaluate(({projectId,jobId})=>{
+   const key=`mc_zip_import_start_v1:${projectId}:${jobId}`;
+   const original=Storage.prototype.setItem;
+   Storage.prototype.setItem=function(name,value){
+     if(this===localStorage&&name===key)throw new DOMException('isolation: storage quota','QuotaExceededError');
+     return original.call(this,name,value);
+   };
+ },{projectId:project.id,jobId:id});
+ const dialog=page.waitForEvent('dialog',{predicate:item=>item.type()==='confirm'&&item.message().startsWith('确认导入')});
+ await Promise.all([scope.locator('[data-zip-confirm-button]').click(),dialog.then(item=>item.accept())]);
+ await expect(scope).toContainText('无法保存原导入请求，尚未提交');
+ expect(starts).toBe(0);
+ const original=await (await request.get(`/api/v19/projects/${project.id}/import/jobs/${id}`)).json();
+ expect(original.status).toBe('selecting');
+});
+
+test('ZIP does not treat a failed original journal read as permission to start',async({page,request})=>{
+ const {project,id}=await uploadOne(page,request,'unreadable-journal.zip');
+ const scope=review(page);
+ await selectZipPositiveSample(scope);
+ await scope.locator('[data-zip-target]').selectOption('object');
+ const starts=[];
+ page.on('request',req=>{if(req.method()==='POST'&&req.url().endsWith(`/import/jobs/${id}/start`))starts.push(req)});
+ const result=await page.evaluate(async({projectId,jobId})=>{
+   const key=`mc_zip_import_start_v1:${projectId}:${jobId}`;
+   const get=Storage.prototype.getItem;
+   Storage.prototype.getItem=function(name){
+     if(this===localStorage&&name===key)throw new DOMException('isolated read failure','SecurityError');
+     return get.call(this,name);
+   };
+   try{await window.ZipImportRuntime.confirmLabels(jobId);return ''}
+   catch(error){return error.message}
+   finally{Storage.prototype.getItem=get;}
+ },{projectId:project.id,jobId:id});
+ expect(result).toContain('原导入请求结果待核验');
+ expect(starts).toHaveLength(0);
+ expect((await (await request.get(`/api/v19/projects/${project.id}/import/jobs/${id}`)).json()).status).toBe('selecting');
 });
 
 test('confirmed ZIP closes its own window and cannot reopen or POST start twice from stale selecting lists',async({page,request})=>{
@@ -89,6 +135,9 @@ test('three concurrent ZIPs keep distinct ordered reviews and each imports exact
   await expect(page.locator('[data-zip-review-id]')).toHaveText('任务编号 '+id);
   await confirm(page);await expect.poll(()=>starts.get(id)||0).toBe(1);
   await expect(page.locator(`.zip-label-confirm[data-review-key="${id}"]`)).toHaveCount(0);
+  // Uploads remain concurrent; wait for this import to settle before signing
+  // the next human confirmation against the new material revision.
+  await expect.poll(async()=>(await jobs(request,project.id)).find(row=>row.id===id)?.status).toBe('done');
  }
  expect(seen).toEqual(new Set(events.map(e=>e.jobId)));
  await expect.poll(async()=>(await jobs(request,project.id)).filter(j=>j.status==='done').length,{timeout:60000}).toBe(3);
@@ -104,7 +153,10 @@ test('late accepted start cannot close a newer business modal',async({page,reque
   await confirm(page);await expect.poll(()=>received).toBe(true);
   await page.evaluate(()=>{window.closeModal();window.modal('新业务窗口','<button id="new-business">保持打开</button>')});
   release();await expect(page.locator('#new-business')).toBeVisible();
-  await expect.poll(()=>page.evaluate(({project,id})=>localStorage.getItem(`mc_zip_import_start_v1:${project.id}:${id}`),{project,id})).toBe('submitted');
+  await expect.poll(()=>page.evaluate(({project,id})=>{
+    const raw=localStorage.getItem(`mc_zip_import_start_v1:${project.id}:${id}`);
+    return raw&&JSON.parse(raw).state;
+  },{project,id})).toBe('submitted');
   await page.evaluate(()=>window.ZipImportRuntime.reconcile('late-start'));
   await expect(page.locator('#new-business')).toBeVisible();await expect(review(page)).toHaveCount(0);
  }finally{release();}
@@ -152,7 +204,7 @@ test('raw ZIP groups default to pending review and support inline project pool c
  await negative.getByRole('textbox',{name:'新分类名称'}).fill('反光干扰');
  await negative.getByRole('button',{name:'新建负样本分类'}).click();
  await expect(negative.getByRole('option',{name:'反光干扰'})).toHaveJSProperty('selected',true);
- await pane.locator('[data-zip-confirm-button]').click();
+ await confirmSignedZip(page,pane);
  await expect.poll(async()=>(await (await request.get(endpoint)).json()).status).toBe('done');
  const final=await (await request.get(endpoint)).json();
  expect(final.report.pending_review_images).toBe(1);

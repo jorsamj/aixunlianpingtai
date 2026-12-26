@@ -1,11 +1,37 @@
-import {test, expect} from '@playwright/test';
-import {spawn} from 'node:child_process';
-import {mkdtempSync} from 'node:fs';
+import {chromium,test,expect} from '@playwright/test';
+import {execFileSync,spawn} from 'node:child_process';
+import {mkdtempSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createServer} from 'node:net';
 
 import {zipFixtureImage} from './helpers/uppy-zip.mjs';
+
+function reviewScene(index) {
+  return execFileSync('python', ['-c', `
+from PIL import Image, ImageDraw
+import sys
+index = int(sys.argv[1])
+image = Image.new('RGB', (640, 400), '#525e65')
+draw = ImageDraw.Draw(image)
+draw.rectangle((0, 245, 640, 400), fill='#8c8b80')
+for x in (22, 178, 345, 510):
+    draw.rectangle((x, 34, x + 120, 237), fill='#323d44', outline='#a8b3be', width=5)
+    for y in (103, 165, 226):
+        draw.line((x, y, x + 120, y), fill='#b29f76', width=6)
+        draw.rectangle((x + 7, y - 43, x + 58, y - 4), fill='#977854')
+        draw.rectangle((x + 63, y - 48, x + 114, y - 4), fill='#b4976f')
+x = 254 + 68 * index
+draw.rounded_rectangle((x, 176, x + 115, 267), radius=8, fill='#d8a042')
+draw.rectangle((x + 12, 181, x + 54, 224), fill='#768a93')
+draw.rectangle((x + 92, 152, x + 101, 275), fill='#293135')
+draw.ellipse((x + 4, 246, x + 40, 282), fill='#252b2f')
+draw.ellipse((x + 69, 246, x + 105, 282), fill='#252b2f')
+draw.line((187, 253, 96, 400), fill='#e8cf82', width=5)
+draw.line((468, 253, 573, 400), fill='#e8cf82', width=5)
+image.save(sys.stdout.buffer, format='JPEG', quality=87)
+`, String(index)]);
+}
 
 function freePort() {
   return new Promise(resolve => {
@@ -69,6 +95,8 @@ async function startIsolated(env) {
     child.stdout.on('data', onData);
     child.stderr.on('data', onData);
   });
+  const worker = spawn('python', ['task_worker.py', '--data-dir', env.MC_TRAIN_DATA_DIR, '--roles', 'storage', '--worker-id', `browser-storage-${process.pid}-${port}`], {env, stdio: 'ignore', windowsHide: true});
+  child.worker = worker;
   return {origin, child};
 }
 async function openZip(page, origin, projectId) {
@@ -81,6 +109,70 @@ async function choose(page, zips) {
   await expect(upload).toBeVisible({timeout: 15000});
   await upload.click();
 }
+
+test('ZIP partial label creation preserves the first label and reconciles the original missing acknowledgement', async ({page,request})=>{
+  const data=mkdtempSync(join(tmpdir(),'xjalgo-zip-label-partial-'));
+  const env={...process.env,MC_TRAIN_DATA_DIR:data,MC_PLATFORM_VERSION:'browser-test',
+    MC_ALLOW_MULTIPLE_PROJECTS_FOR_TESTS:'1',YOLO_CONFIG_DIR:join(data,'ultralytics')};
+  const {origin,child}=await startIsolated(env);
+  try{
+    const projectResponse=await request.post(origin+'/api/projects',{data:{name:'正式标签部分登记隔离',labels:[{code:'existing',display_name:'现有标签'}]}});
+    expect(projectResponse.ok()).toBe(true);
+    const project=(await projectResponse.json()).id;
+    const archive=storedZip([
+      {name:'images/train/paired.jpg',buffer:reviewScene(0)},
+      {name:'labels/train/paired.txt',buffer:'0 0.4 0.5 0.3 0.3\n1 0.8 0.5 0.2 0.2\n'},
+      {name:'data.yaml',buffer:'train: images/train\nnames: [audit_a, audit_b]\n'},
+    ]);
+    await openZip(page,origin,project);
+    await choose(page,[{name:'partial-labels.zip',mimeType:'application/zip',buffer:archive}]);
+    const review=page.locator('.zip-label-confirm[data-review-key]');
+    await expect(review).toBeVisible();
+    const id=await review.getAttribute('data-review-key');
+    const job=`${origin}/api/v19/projects/${project}/import/jobs/${id}`;
+    const row=code=>review.locator(`[data-source-name="${code}"]`);
+    for(const code of ['audit_a','audit_b']){
+      const trigger=row(code).getByRole('button',{name:'更多操作'});
+      await trigger.click();
+      await expect(trigger).toHaveAttribute('aria-expanded','true');
+      const popup=await trigger.getAttribute('aria-controls');
+      await page.locator(`[id="${popup}"]`).getByRole('menuitem',{name:'使用原标签',exact:true}).click();
+      await expect(trigger).toHaveAttribute('aria-expanded','false');
+      await expect(row(code).getByText(`确认导入时将新建 ${code}`,{exact:true})).toHaveCount(1);
+    }
+    const writes=[];
+    const labels=`${origin}/api/projects/${project}/labels`;
+    await page.route(labels,route=>{
+      if(route.request().method()!=='POST')return route.continue();
+      const code=route.request().postDataJSON().label;
+      writes.push(code);
+      return code==='audit_b'?route.abort('failed'):route.continue();
+    });
+    const consent=page.getByRole('dialog',{name:'正式创建标签',exact:true});
+    const confirmNames=async()=>{
+      await page.getByRole('button',{name:'核对导入范围',exact:true}).click();
+      await consent.getByRole('button',{name:'创建标签',exact:true}).click();
+      await expect(review.getByRole('alert').filter({hasText:'标签 audit_b 的登记结果待核验'})).toBeVisible();
+    };
+    await confirmNames();
+    expect(writes).toEqual(['audit_a','audit_b']);
+    const catalog=await (await request.get(`${origin}/api/v12/projects/${project}/labels`)).json();
+    expect(catalog.items.map(item=>item.code).sort()).toEqual(['audit_a','existing']);
+    await confirmNames();
+    expect(writes).toEqual(['audit_a','audit_b']);
+    expect((await (await request.get(job)).json()).status).toBe('selecting');
+    await row('audit_b').getByRole('combobox',{name:'匹配平台标签'}).click();
+    await page.getByRole('option',{name:/^(existing|现有标签)$/}).click();
+    await page.getByRole('button',{name:'核对导入范围',exact:true}).click();
+    await page.locator('[data-zip-confirm-button]').click();
+    await expect.poll(async()=>(await (await request.get(job)).json()).status).toBe('done');
+    expect(writes).toEqual(['audit_a','audit_b']);
+    const materials=await (await request.get(`${origin}/api/v61/projects/${project}/materials`)).json();
+    expect(materials.total).toBe(1);
+    const gt=await (await request.get(`${origin}/api/projects/${project}/annotations/${materials.items[0].id}?reader_view=true`)).json();
+    expect(gt.annotation.boxes.map(box=>box.label).sort()).toEqual(['audit_a','existing']);
+  }finally{child.kill(); child.worker?.kill()}
+});
 
 test('annotated ZIP maps two original classes and preserves real boxes and labels', async ({page, request}) => {
   test.setTimeout(240_000);
@@ -106,8 +198,11 @@ test('annotated ZIP maps two original classes and preserves real boxes and label
     await expect(modal.locator('.zip-label-confirm')).toBeVisible({timeout: 90000});
     await expect(modal.locator('[data-zip-class]')).toHaveCount(2);
     const vehicle = modal.locator('[data-zip-class]').filter({hasText: 'vehicle'});
-    await vehicle.locator('select[data-zip-target]').selectOption('smoke');
-    await expect(vehicle.getByRole('combobox',{name:'vehicle 用途'})).toHaveValue('positive');
+    await vehicle.getByRole('combobox',{name:'匹配平台标签'}).click();
+    const smoke=page.getByRole('option',{name:/^(smoke|烟雾)$/});
+    await expect(smoke).toBeVisible();
+    await smoke.click();
+    await expect(vehicle.getByRole('combobox',{name:'原始类别用途'})).toHaveValue('positive');
     const review = modal.locator('[data-review-key]');
     const originalJobId = await review.getAttribute('data-review-key');
     await modal.getByRole('button',{name:'关闭窗口',exact:true}).click();
@@ -115,8 +210,9 @@ test('annotated ZIP maps two original classes and preserves real boxes and label
     await expect(review).toHaveCount(0);
     await page.getByRole('row').filter({hasText:'annotated.zip'}).getByRole('button',{name:'确认标签与用途'}).click();
     await expect(review).toHaveAttribute('data-review-key',originalJobId);
-    await expect(vehicle.locator('select[data-zip-target]')).toHaveValue('smoke');
+    await expect(vehicle.locator('[data-zip-target]')).toContainText(/smoke|烟雾/);
 
+    await modal.getByRole('button',{name:'核对导入范围',exact:true}).click();
     const confirm = modal.locator('[data-zip-confirm-button]');
     await expect(confirm).toBeEnabled({timeout: 15000});
     await confirm.click();
@@ -149,42 +245,67 @@ test('annotated ZIP maps two original classes and preserves real boxes and label
     const projectDetail = await (await request.get(`${origin}/api/projects/${project.id}`)).json();
     expect(projectDetail.project.labels.map(label => String(label.code || label)).sort())
       .toEqual(['fire', 'smoke']);
-  } finally { child.kill(); }
+  } finally { child.kill(); child.worker?.kill(); }
 });
 
-test('ZIP label pager, search and staged creation work before mixed-purpose import', async ({page,request}) => {
+test('ZIP label pager, search and staged creation work before mixed-purpose import', async ({request},info) => {
   const data = mkdtempSync(join(tmpdir(),'xjalgo-zip-review-audit-'));
   const env = {...process.env,MC_TRAIN_DATA_DIR:data,MC_PLATFORM_VERSION:'browser-test',
     MC_ALLOW_MULTIPLE_PROJECTS_FOR_TESTS:'1',YOLO_CONFIG_DIR:join(data,'ultralytics')};
   const {origin,child}=await startIsolated(env);
+  let context;
   try {
+    context=await chromium.launchPersistentContext(join(data,'chrome-pc-zoom'),{
+      channel:'chrome',viewport:{width:1280,height:720},
+    });
+    const page=context.pages()[0]||await context.newPage();
     const codes=Array.from({length:11},(_,i)=>`object_${i}`);
     const project=(await (await request.post(origin+'/api/projects',{data:{
       name:'ZIP 映射审计',labels:codes.map(code=>({code,display_name:code})),
     }})).json());
     const archive=storedZip([
-      {name:'images/train/detection.jpg',buffer:zipFixtureImage('detection')},
+      {name:'images/train/detection.jpg',buffer:reviewScene(0)},
       {name:'labels/train/detection.txt',buffer:codes.map((_,i)=>`${i} 0.5 0.5 0.2 0.2`).join('\n')},
-      {name:'images/test/unlabeled.jpg',buffer:zipFixtureImage('unlabeled')},
+      {name:'images/test/unlabeled.jpg',buffer:reviewScene(1)},
       {name:'labels/test/unlabeled.txt',buffer:''},
+      {name:'images/train/missing.jpg',buffer:reviewScene(2)},
       {name:'classes.txt',buffer:codes.join('\n')},
     ]);
     await openZip(page,origin,project.id);
     await choose(page,[{name:'mixed-review.zip',mimeType:'application/zip',buffer:archive}]);
     const review=page.locator('#native-zip-modal-root [data-review-key]');
     await expect(review).toBeVisible({timeout:30000});
+    await expect(page.getByRole('dialog',{name:'原图与标注'})).toHaveCount(0);
+    await review.locator('[data-zip-class]').first().getByRole('button',{name:'查看样本'}).click();
+    const preview=page.getByRole('dialog',{name:'原图与标注'});
+    await expect(preview.getByRole('img',{name:'detection.jpg',exact:true})).toHaveJSProperty('naturalWidth',640);
+    await expect(preview.locator('.review-samples i').first()).toBeVisible();
+    await page.setViewportSize({width:1280,height:720});
+    await page.screenshot({path:info.outputPath('zip-sample-1280x720.png'),animations:'disabled'});
+    await page.keyboard.press('Escape');
+    await expect(preview).toBeHidden();
     const pager=review.getByRole('navigation',{name:'ZIP 外部标签映射分页'});
     await pager.getByRole('combobox',{name:'每页条数'}).selectOption('10');
     await expect(review.locator('[data-zip-class]')).toHaveCount(10);
+    const selectPage=review.getByRole('checkbox',{name:'全选本页类别'});
+    await selectPage.check();
+    await expect(review.locator('[aria-label="批量操作"]')).toContainText('已选 10 项');
+    await review.getByRole('checkbox',{name:'批量选择'}).first().uncheck();
+    await expect(selectPage).toHaveJSProperty('indeterminate',true);
     await pager.getByRole('button',{name:'下一页'}).click();
     await expect(review.locator('[data-zip-class]')).toHaveCount(1);
+    await expect(selectPage).not.toBeChecked();
+    await expect(review.locator('[aria-label="批量操作"]')).toContainText('已选 9 项');
+    await review.getByRole('button',{name:'清除选择'}).click();
     await review.getByRole('textbox',{name:'搜索原始标签'}).fill('object_10');
     await review.getByRole('button',{name:'搜索',exact:true}).click();
     const target=review.locator('[data-source-name="object_10"]');
     await expect(target).toBeVisible();
-    await target.getByText('新建平台标签',{exact:true}).click();
-    await target.getByRole('textbox',{name:'英文标签编码'}).fill('audit_new');
-    await target.getByRole('button',{name:'加入待创建'}).click();
+    await target.getByRole('button',{name:'更多操作'}).click();
+    await page.getByRole('menuitem',{name:'新建平台标签',exact:true}).click();
+    const newLabel=page.getByRole('dialog',{name:'新建平台标签'});
+    await newLabel.getByRole('textbox',{name:'英文标签编码'}).fill('audit_new');
+    await newLabel.getByRole('button',{name:'加入待创建'}).click();
     await expect(review.getByRole('status').filter({hasText:'确认导入时将新建'})).toContainText('audit_new');
     const readLabels=async()=> (await (await request.get(origin+'/api/projects/'+project.id)).json()).project.labels;
     expect((await readLabels()).map(label=>label.code||label)).not.toContain('audit_new');
@@ -193,24 +314,226 @@ test('ZIP label pager, search and staged creation work before mixed-purpose impo
     await review.getByRole('button',{name:'搜索',exact:true}).click();
     const negative=review.locator('[data-source-name="object_0"]');
     await negative.getByRole('checkbox',{name:'批量选择'}).check();
-    await review.getByText('批量操作',{exact:true}).click();
-    await review.getByRole('button',{name:'将选中项设为负样本',exact:true}).click();
+    await review.getByRole('button',{name:'批量用途',exact:true}).click();
+    await page.getByRole('menuitem',{name:'将选中项设为负样本',exact:true}).click();
     await expect(negative.locator('[data-zip-target]')).toHaveCount(0);
-    await expect(review.locator('[data-zip-confirm-button]')).toBeDisabled();
-    await negative.getByRole('textbox',{name:'新分类名称'}).fill('审计负样本');
-    await negative.getByRole('button',{name:'新建负样本分类'}).click();
-    await expect(negative.getByRole('option',{name:'审计负样本'})).toHaveJSProperty('selected',true);
-    await expect(review.locator('[data-zip-unannotated-group]')).toContainText('空 TXT');
+    await expect(page.getByRole('button',{name:'核对导入范围',exact:true})).toBeDisabled();
+    await review.getByRole('button',{name:'定位待确认类别',exact:true}).click();
+    await expect(review.locator('[data-zip-class]')).toHaveCount(1);
+    await review.getByRole('button',{name:'显示全部类别',exact:true}).click();
+    await negative.getByRole('button',{name:'更多操作'}).click();
+    await page.getByRole('menuitem',{name:'新建负样本分类'}).click();
+    const newCategory=page.getByRole('dialog',{name:'新建负样本分类'});
+    const category='仓库照明遮挡与镜面反光的夜间巡检特殊素材分类';
+    await newCategory.getByRole('textbox',{name:'新分类名称'}).fill(category);
+    await newCategory.getByRole('button',{name:'保存分类'}).click();
+    await expect(negative.locator('.negative-category-select')).toHaveAttribute('title',category);
+    const groups=review.locator('[data-zip-unannotated-group]');
+    await expect(groups.filter({hasText:'空 TXT'})).toHaveCount(1);
+    await expect(groups.filter({hasText:'缺失 TXT'})).toHaveCount(1);
+    await review.getByRole('textbox',{name:'搜索原始标签'}).fill('');
+    await review.getByRole('button',{name:'搜索',exact:true}).click();
+    const table=review.getByRole('table',{name:'ZIP 标签映射'});
+    await expect(table.getByRole('columnheader')).toHaveCount(6);
+    const dialogBody=page.locator('.zip-vue-review > .el-dialog__body');
+    const aboveFooter=async locator=>await locator.evaluate(node=>{
+      const body=node.closest('.el-dialog__body');
+      return node.getBoundingClientRect().bottom<=body.getBoundingClientRect().bottom+1;
+    });
+    for(const [width,height] of [[1280,720],[1366,768],[1920,1080],[1440,900]]){
+      await page.setViewportSize({width,height});
+      await dialogBody.evaluate(node=>{node.scrollTop=0});
+      await expect(page.getByRole('button',{name:'核对导入范围',exact:true})).toBeInViewport();
+      await expect.poll(()=>aboveFooter(pager)).toBe(true);
+      const sizing=await table.evaluate(element=>({
+        rows:[...element.querySelectorAll('tbody tr')].map(row=>row.getBoundingClientRect().height),
+        overflow:element.parentElement.scrollWidth-element.parentElement.clientWidth,
+      }));
+      expect(sizing.overflow).toBeLessThanOrEqual(1);
+      expect(sizing.rows.every(row=>row>=48&&row<=56)).toBeTruthy();
+      await page.screenshot({path:info.outputPath(`zip-mapping-${width}x${height}.png`),animations:'disabled'});
+    }
+    await page.setViewportSize({width:1280,height:720});
+    const settings=await context.newPage();
+    await settings.goto('chrome://settings/appearance',{waitUntil:'domcontentloaded'});
+    for(const zoom of [1.25,1.5]){
+      await settings.evaluate(value=>chrome.settingsPrivate.setDefaultZoom(value),zoom);
+      await expect.poll(()=>page.evaluate(()=>devicePixelRatio)).toBe(zoom);
+      await expect.poll(async()=>Math.abs(await page.evaluate(()=>innerWidth)-1280/zoom)).toBeLessThan(1);
+      await dialogBody.evaluate(node=>{node.scrollTop=0});
+      await expect(page.getByRole('button',{name:'核对导入范围',exact:true})).toBeInViewport();
+      await expect(table.getByRole('columnheader',{name:'图片／框数量'})).toBeVisible();
+      await expect.poll(()=>table.locator('tbody tr').nth(1).evaluate(row=>{
+        const scroll=row.closest('.review-table-scroll');
+        return row.getBoundingClientRect().bottom<=scroll.getBoundingClientRect().bottom+1;
+      })).toBe(true);
+      await expect.poll(()=>aboveFooter(pager)).toBe(true);
+      await page.screenshot({path:info.outputPath(`zip-mapping-1280x720-zoom-${zoom*100}.png`),animations:'disabled'});
+    }
+    await settings.evaluate(()=>chrome.settingsPrivate.setDefaultZoom(1));
+    await expect.poll(()=>page.evaluate(()=>devicePixelRatio)).toBe(1);
+    await settings.close();
+    await page.setViewportSize({width:1440,height:900});
 
     const id=await review.getAttribute('data-review-key');
-    const confirm=review.locator('[data-zip-confirm-button]');
+    const jobUrl=`${origin}/api/v19/projects/${project.id}/import/jobs/${id}`;
+    const unconfirmed=await(await request.get(jobUrl)).json();
+    expect(unconfirmed.impact_required).toBe(true);
+    expect((await request.post(jobUrl+'/start',{data:{source_scan_digest:unconfirmed.source_scan_digest,class_purposes:{}}})).status()).toBe(409);
+    await review.getByRole('button',{name:'逐图用途',exact:true}).click();
+    const images=page.getByRole('dialog',{name:'逐图用途',exact:true});
+    const imagePath='images/train/missing.jpg';
+    const scan=await(await request.get(jobUrl+'/impact-images')).json();
+    expect((await request.get(jobUrl+'/impact-image-content',{params:{path:imagePath,scan_digest:'0'.repeat(64)}})).status()).toBe(409);
+    expect((await request.get(jobUrl+'/impact-image-content',{params:{path:'unknown.jpg',scan_digest:scan.scan_digest}})).status()).toBe(404);
+    await images.getByRole('button',{name:imagePath,exact:true}).click();
+    const individual=page.getByRole('dialog',{name:'扫描原图',exact:true});
+    await expect.poll(()=>individual.getByRole('img',{name:imagePath,exact:true}).evaluate(image=>image.naturalWidth)).toBeGreaterThan(100);
+    await page.screenshot({path:info.outputPath('zip-scan-image-1440x900.png'),animations:'disabled'});
+    await page.keyboard.press('Escape');
+    await expect(individual).toBeHidden();
+    await images.getByText('显示缩略图',{exact:true}).click();
+    await expect(images.getByRole('checkbox',{name:'显示缩略图',exact:true})).toBeChecked();
+    const thumbnail=images.getByRole('img',{name:imagePath,exact:true});
+    await expect.poll(()=>thumbnail.evaluate(image=>image.naturalWidth)).toBeGreaterThan(100);
+    await images.getByRole('combobox',{name:`逐图用途 ${imagePath}`,exact:true}).selectOption('negative');
+    await images.getByRole('combobox',{name:`逐图分类 ${imagePath}`,exact:true}).click();
+    await page.getByRole('option').filter({hasText:category}).click();
+    await expect(images.getByRole('row').filter({hasText:imagePath})).toContainText('缺失 TXT');
+    await images.getByText('仅本页已覆盖',{exact:true}).click();
+    await expect(images.getByRole('checkbox',{name:'仅本页已覆盖',exact:true})).toBeChecked();
+    await expect(images.getByRole('row')).toHaveCount(2);
+    await page.screenshot({path:info.outputPath('zip-individual-purpose-1440x900.png'),animations:'disabled'});
+    await images.getByText('仅本页已覆盖',{exact:true}).click();
+    await images.getByRole('button',{name:'完成',exact:true}).click();
+    await page.reload();
+    await expect(page.getByRole('row').filter({hasText:'mixed-review.zip'})).toBeVisible();
+    if(!await review.isVisible())await page.getByRole('row').filter({hasText:'mixed-review.zip'}).getByRole('button',{name:'确认标签与用途'}).click();
+    await review.getByRole('button',{name:'逐图用途',exact:true}).click();
+    await expect(images.getByRole('combobox',{name:`逐图用途 ${imagePath}`,exact:true})).toHaveValue('negative');
+    await expect(images.getByRole('row').filter({hasText:imagePath})).toContainText(category);
+    await images.getByRole('button',{name:'完成',exact:true}).click();
+    await page.getByRole('button',{name:'核对导入范围',exact:true}).click();
+    const authorize=page.getByRole('dialog',{name:'正式创建标签',exact:true});
+    await expect(authorize).toContainText('audit_new');
+    await expect.poll(async()=>(await authorize.locator('.el-message-box').boundingBox())?.width).toBeLessThanOrEqual(480);
+    await page.screenshot({path:info.outputPath('zip-label-consent-1440x900.png'),animations:'disabled'});
+    await authorize.getByRole('button',{name:'返回映射',exact:true}).click();
+    expect((await readLabels()).map(label=>label.code||label)).not.toContain('audit_new');
+    let labelWrites=0;
+    const labelEndpoint=`${origin}/api/projects/${project.id}/labels`;
+    await page.route(labelEndpoint,async route=>{
+      if(route.request().method()!=='POST'||route.request().postDataJSON()?.label!=='audit_new')return route.continue();
+      labelWrites++;
+      const committed=await route.fetch();
+      expect(committed.ok()).toBe(true);
+      await route.abort('failed');
+    });
+    const previewResponse=page.waitForResponse(response=>response.url()===jobUrl+'/impact-preview');
+    await page.getByRole('button',{name:'核对导入范围',exact:true}).click();
+    await authorize.getByRole('button',{name:'创建标签',exact:true}).click();
+    const previewResult=await previewResponse;
+    expect(previewResult.ok()).toBe(true);
+    expect(labelWrites).toBe(1);
+    expect((await readLabels()).map(label=>label.code||label)).toContain('audit_new');
+    const previewPacket=previewResult.request().postDataJSON();
+    const proof=await previewResult.json();
+    expect(proof.impact).toMatchObject({unique_images:3,importable_images:3,negative:1,positive:1,unclassified:1});
+    expect((await request.post(jobUrl+'/start',{data:previewPacket})).status()).toBe(409);
+    expect((await request.post(jobUrl+'/start',{data:{...previewPacket,impact_token:proof.impact_token,image_purposes:{}}})).status()).toBe(409);
+    const confirm=page.locator('[data-zip-confirm-button]');
     await expect(confirm).toBeEnabled();
+    // Confirmation itself has not been captured at true browser zoom yet.
+    // Reuse the same live review, before any mutation, and only change the
+    // browser's real default zoom while preserving the pending confirmation.
+    const confirmZoomSettings=await context.newPage();
+    await confirmZoomSettings.goto('chrome://settings/appearance',{waitUntil:'domcontentloaded'});
+    const confirmZoomGeometry={};
+    for(const zoom of [1.25,1.5]){
+      await page.setViewportSize({width:1280,height:720});
+      await confirmZoomSettings.evaluate(value=>chrome.settingsPrivate.setDefaultZoom(value),zoom);
+      await expect.poll(()=>page.evaluate(()=>devicePixelRatio)).toBe(zoom);
+      await expect.poll(async()=>Math.abs(await page.evaluate(()=>innerWidth)-1280/zoom)).toBeLessThan(1);
+      await expect(confirm).toBeInViewport();
+      const confirmBox=await confirm.boundingBox();
+      const layout=await page.evaluate(()=>({width:innerWidth,height:innerHeight,dpr:devicePixelRatio,documentWidth:document.documentElement.scrollWidth}));
+      expect(confirmBox).not.toBeNull();
+      expect(confirmBox.x>=0&&confirmBox.y>=0&&confirmBox.x+confirmBox.width<=layout.width+1&&confirmBox.y+confirmBox.height<=layout.height+1).toBe(true);
+      expect(layout.documentWidth).toBeLessThanOrEqual(layout.width+1);
+      await expect(page.getByRole('dialog',{name:'ZIP 导入确认',exact:true})).toBeVisible();
+      await expect(page.getByRole('button',{name:'返回映射',exact:true})).toBeInViewport();
+      await page.screenshot({path:info.outputPath(`zip-confirm-1280x720-zoom-${zoom*100}.png`),animations:'disabled'});
+      confirmZoomGeometry[String(zoom*100)]={layout,confirm:confirmBox};
+    }
+    writeFileSync(info.outputPath('zip-confirm-zoom-geometry.json'),JSON.stringify(confirmZoomGeometry,null,2));
+    await confirmZoomSettings.evaluate(()=>chrome.settingsPrivate.setDefaultZoom(1));
+    await expect.poll(()=>page.evaluate(()=>devicePixelRatio)).toBe(1);
+    await confirmZoomSettings.close();
+    await page.setViewportSize({width:1440,height:900});
+    const changed=await request.post(`${origin}/api/v61/projects/${project.id}/negative-pool/categories`,{data:{name:'令旧签名失效的分类修订'}});
+    expect(changed.ok()).toBe(true);
+    const stale=page.waitForResponse(response=>response.url()===jobUrl+'/start');
     await confirm.click();
+    expect((await stale).status()).toBe(409);
+    await expect(review.getByRole('alert').filter({hasText:'正式影响预检已过期或依据变化'})).toBeVisible();
+    const excluded = await request.post(jobUrl+'/impact-preview',{data:{...previewPacket,image_purposes:{
+      ...previewPacket.image_purposes,'images/test/unlabeled.jpg':{purpose:'exclude',category_id:''},
+    }}});
+    expect(excluded.ok()).toBe(true);
+    expect((await excluded.json()).impact).toMatchObject({excluded_paths:1,importable_images:2,unclassified:0});
+    const refreshed=page.waitForResponse(response=>response.url()===jobUrl+'/impact-preview');
+    await page.getByRole('button',{name:'核对导入范围',exact:true}).click();
+    const nextProof=await (await refreshed).json();
+    expect(nextProof.impact_token).not.toBe(proof.impact_token);
+    await expect(review.getByLabel('正式影响预检')).toContainText('负样本1');
+    await expect(review.getByRole('row').filter({hasText:'object_0'})).toContainText(category);
+    for(const [width,height] of [[1280,720],[1366,768],[1440,900],[1920,1080]]){
+      await page.setViewportSize({width,height});
+      await expect(confirm).toBeInViewport();
+      await page.screenshot({path:info.outputPath(`zip-confirm-${width}x${height}.png`),animations:'disabled'});
+    }
+    const peer=await context.newPage();
+    await openZip(peer,origin,project.id);
+    const peerReview=peer.locator('#native-zip-modal-root [data-review-key]');
+    await expect(peer.getByRole('row').filter({hasText:'mixed-review.zip'})).toBeVisible();
+    if(!await peerReview.isVisible())await peer.getByRole('row').filter({hasText:'mixed-review.zip'}).getByRole('button',{name:'确认标签与用途'}).click();
+    await expect(peerReview).toHaveAttribute('data-review-key',id);
+    await expect(peer.getByRole('dialog',{name:'ZIP 导入确认',exact:true}).getByRole('button',{name:'核对导入范围',exact:true})).toBeEnabled();
+    let allowStart, posts=0, acceptedStatus;
+    const gated=new Promise(resolve=>{allowStart=resolve});
+    await context.route(jobUrl+'/start', async route=>{
+      posts++;
+      await gated;
+      acceptedStatus=(await route.fetch()).status();
+      await route.fulfill({status:429,json:{code:'OUTCOME_UNKNOWN',message:'隔离回执被中断'}});
+    });
+    try{
+      await confirm.click();
+      await expect.poll(()=>posts).toBe(1);
+      const blocked=await peer.evaluate(async ({jobId,token})=>{
+        try {await window.ZipImportRuntime.confirmLabels(jobId,{impactToken:token});return '';}
+        catch(error){return error.message;}
+      },{jobId:id,token:nextProof.impact_token});
+      expect(blocked).toContain('原导入请求结果待核验');
+      expect(posts).toBe(1);
+    }finally{allowStart()}
+    await expect.poll(()=>acceptedStatus).toBe(200);
+    await expect(review.getByRole('alert').filter({hasText:'隔离回执被中断'})).toBeVisible();
+    await peer.close();
     const job=async()=> (await (await request.get(`${origin}/api/v19/projects/${project.id}/import/jobs/${id}`)).json());
     await expect.poll(async()=>(await job()).status).toBe('done');
-    expect((await job()).report).toMatchObject({imported_images:2,boxes:10});
+    expect((await job()).report).toMatchObject({imported_images:3,boxes:10});
+    expect(posts).toBe(1);
+    const list=await (await request.get(`${origin}/api/v61/projects/${project.id}/materials?reader_view=true&page=1&page_size=48`)).json();
+    expect(list.items.map(item=>item.filename).sort()).toEqual(['detection.jpg','missing.jpg','unlabeled.jpg']);
+    const pool=await (await request.get(`${origin}/api/v61/projects/${project.id}/negative-pool`)).json();
+    expect(pool.items.map(item=>item.id)).toEqual([list.items.find(item=>item.filename==='missing.jpg').id]);
+    expect(pool.items[0].negative_pool.categories.map(row=>row.name)).toEqual([category]);
+    const replay=await request.post(jobUrl+'/start',{data:{...previewPacket,impact_token:nextProof.impact_token}});
+    expect(replay.ok()).toBe(true);
+    expect((await replay.json()).id).toBe(id);
     expect((await readLabels()).map(label=>label.code||label)).toContain('audit_new');
-  } finally { child.kill(); }
+  } finally { await context?.close();child.kill(); child.worker?.kill(); }
 });
 
 test('a paused ZIP reopened in a new page resumes the original upload id', async ({page, request}) => {
@@ -278,8 +601,9 @@ test('a paused ZIP reopened in a new page resumes the original upload id', async
     }, {url: `${origin}/resume-fixture.zip`, name: 'reopen.zip', lastModified});
     const modal = page.locator('#native-zip-modal-root');
     const confirm = modal.locator('[data-zip-confirm-button]');
-    await expect(confirm).toBeVisible({timeout: 120000});
+    await expect(modal.getByRole('dialog')).toBeVisible({timeout: 120000});
     await expect(modal.getByRole('combobox',{name:'无标注图片用途'}).first()).toHaveValue('unclassified');
+    await modal.getByRole('button',{name:'核对导入范围',exact:true}).click();
     await confirm.click();
     await expect.poll(async () => {
       const result = await (await request.get(
@@ -288,7 +612,7 @@ test('a paused ZIP reopened in a new page resumes the original upload id', async
         done: result.items?.filter(job => job.status === 'done').length || 0};
     }, {timeout: 180000}).toEqual({count: 1, done: 1});
     expect(new Set(sessionIds).size).toBe(1);
-  } finally { child.kill(); }
+  } finally { child.kill(); child.worker?.kill(); }
 });
 
 test('a paused ZIP resumes the original upload session without a second import job', async ({page, request}) => {
@@ -337,8 +661,9 @@ test('a paused ZIP resumes the original upload session without a second import j
     await resume.click();
     const modal = page.locator('#native-zip-modal-root');
     const confirm = modal.locator('[data-zip-confirm-button]');
-    await expect(confirm).toBeVisible({timeout: 90000});
+    await expect(modal.getByRole('dialog')).toBeVisible({timeout: 90000});
     await expect(modal.getByRole('combobox',{name:'无标注图片用途'}).first()).toHaveValue('unclassified');
+    await modal.getByRole('button',{name:'核对导入范围',exact:true}).click();
     await confirm.click();
     await expect.poll(async () => {
       const result = await (await request.get(
@@ -350,7 +675,7 @@ test('a paused ZIP resumes the original upload session without a second import j
     expect(sessionIds.length).toBeGreaterThanOrEqual(1);
     await page.goto(`${origin}/app/?reopen=1#/projects/${project.id}/materials/zip`);
     await expect(page.getByRole('row').filter({hasText: 'pause.zip'})).toBeVisible({timeout: 30000});
-  } finally { child.kill(); }
+  } finally { child.kill(); child.worker?.kill(); }
 });
 
 test('three ZIPs keep unique identities and all complete without cross-task replacement', async ({page, request}) => {
@@ -372,9 +697,10 @@ test('three ZIPs keep unique identities and all complete without cross-task repl
     const modal = page.locator('#native-zip-modal-root');
     for (let index = 0; index < 3; index += 1) {
       const confirm = modal.locator('[data-zip-confirm-button]');
-      await expect(confirm).toBeVisible({timeout: 90000});
+      await expect(modal.getByRole('dialog')).toBeVisible({timeout: 90000});
       const key = await modal.locator('.zip-label-confirm').getAttribute('data-review-key');
       await expect(modal.getByRole('combobox',{name:'无标注图片用途'}).first()).toHaveValue('unclassified');
+      await modal.getByRole('button',{name:'核对导入范围',exact:true}).click();
       await expect(confirm).toBeEnabled({timeout: 15000});
       await confirm.click();
       await expect(modal.locator(`.zip-label-confirm[data-review-key="${key}"]`))
@@ -400,5 +726,5 @@ test('three ZIPs keep unique identities and all complete without cross-task repl
       await expect(taskRow).toHaveCount(1);
       await expect(taskRow.getByText('导入完成',{exact:true})).toBeVisible();
     }
-  } finally { child.kill(); }
+  } finally { child.kill(); child.worker?.kill(); }
 });

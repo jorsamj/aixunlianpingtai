@@ -155,6 +155,7 @@ _DELIVERABLE_SUFFIXES: dict[str, frozenset[str]] = {
     "tensorrt": frozenset({".engine"}),
     "sophon": frozenset({".bmodel"}),
     "ascend": frozenset({".om"}),
+    "cambricon": frozenset({".mm_model"}),
 }
 
 
@@ -339,6 +340,8 @@ def delivery_artifact_quality_preflight(
     numeric_evidence: dict[str, Any] = {}
     numeric_eligible = False
     if not original:
+        if target == "cambricon":
+            reasons.append("CAMBRICON_FORMAL_DELIVERY_UNAVAILABLE")
         if not conversion_identity_verified:
             reasons.append("CONVERSION_IDENTITY_UNVERIFIED")
         if integrity_status != "digest_verified" or not manifest_digest:
@@ -415,7 +418,7 @@ def delivery_artifact_quality_preflight(
         "present_as_hardware_accepted": bool(hardware_verified),
         "formal_activation_eligible": bool(formal_activation_eligible),
         "present_as_formal_activation": bool(formal_activation_eligible),
-        "attachment_delivery_allowed": bool(model_present),
+        "attachment_delivery_allowed": bool(model_present and target != "cambricon"),
         "delivery_presentation": (
             "FORMAL_ACTIVATION" if formal_activation_eligible else "UNVERIFIED_ATTACHMENT"
         ),

@@ -16,7 +16,7 @@ const task=(id:string,overrides:Record<string,unknown>={})=>({id,project_id:'p',
 const failed={image_id:'img-1',filename:'one.jpg',thumbnail_url:'/api/v61/projects/p/materials/img-1/content/thumbnail?edge=384',
  status:'failed',error:'模型服务连接中断',retry_suggestion:'检查模型服务后重试该图'};
 
-test('native AI task detail shows real progress and writes through the existing v60 endpoints',async({page})=>{
+test('native AI task detail shows real progress and writes through the existing v60 endpoints',async({page},info)=>{
  const writes:{method:string;path:string;body:string|null}[]=[];
  const listQueries:string[]=[];
  await assets(page);
@@ -29,7 +29,9 @@ test('native AI task detail shows real progress and writes through the existing 
    listQueries.push(url.search||'');
    return route.fulfill({json:{ok:true,project_id:'p',items:[
     task('task-running',{name:'运行中任务',status:'RUNNING',phase:'generation',progress_percent:40,completed_count:4}),
+    task('task-wait',{name:'待审核任务',status:'AWAITING_CONFIRMATION',phase:'awaiting_confirmation',progress_percent:100,completed_count:8}),
     task('task-failed',{name:'失败任务',status:'FAILED',phase:'generation',progress_percent:100}),
+    task('task-done',{name:'已完成任务',status:'SUCCEEDED',phase:'completed',progress_percent:100,completed_count:8}),
    ],next_cursor:null}});
   }
   if(path==='/api/v60/projects/p/annotation-tasks/task-running'&&method==='GET')
@@ -46,10 +48,24 @@ test('native AI task detail shows real progress and writes through the existing 
   return route.fulfill({status:404,json:{detail:'unexpected '+path}});
  });
  await page.goto('/app/#/projects/p/ai/tasks');
- await expect(page.getByRole('heading',{level:1,name:'AI 标注任务',exact:true})).toBeVisible();
+ await expect(page.getByRole('heading',{level:1,name:'自动标注及清洗',exact:true})).toBeVisible();
+ await expect(page.getByRole('button',{name:'返回AI标注任务',exact:true})).toHaveCount(0);
+ await expect(page.getByRole('button',{name:'查询',exact:true})).toHaveClass(/workspace-action-secondary/);
+ for(const name of ['运行中任务','待审核任务','失败任务','已完成任务'])await expect(page.getByText(name,{exact:true})).toBeVisible();
+ expect(await page.locator('.ai-task-tabs').evaluate(el=>{
+   const selected=el.querySelector('button[aria-selected="true"]') as HTMLElement|null;
+   const plain=el.querySelector('button') as HTMLElement|null;
+   return {underline:selected?getComputedStyle(selected).textDecorationLine:null,border:selected?getComputedStyle(selected).borderBottomStyle:null,plainUnderline:plain?getComputedStyle(plain).textDecorationLine:null};
+ })).toEqual({underline:'none',border:'solid',plainUnderline:'none'});
+ const aiTasks=page.getByRole('region',{name:'AI 标注任务',exact:true});
+ const createTask=aiTasks.getByRole('link',{name:'新建任务',exact:true});
+ await expect(createTask).toBeVisible();
+ await expect(createTask).toHaveCSS('text-decoration-line','none');
+ await page.setViewportSize({width:1440,height:900});
+ await page.screenshot({path:info.outputPath('ai-tasks-spa-1440x900.png'),animations:'disabled'});
  expect(writes).toEqual([]);
  await page.getByRole('row').filter({hasText:'运行中任务'}).getByRole('button',{name:'查看进度',exact:true}).click();
- const drawer=page.getByRole('dialog',{name:'AI 标注任务：进度与写操作'});
+ const drawer=page.getByRole('dialog',{name:'AI 标注任务详情'});
  await expect(drawer).toBeVisible();
  await expect(drawer).toContainText('4 / 8');
  await expect(drawer).toContainText('40.0%');
@@ -62,15 +78,15 @@ test('native AI task detail shows real progress and writes through the existing 
  await expect(drawer.getByText('取消请求已由服务端受理')).toBeVisible();
  await expect.poll(()=>writes.filter(row=>row.path.endsWith('/cancel')).length).toBe(1);
  expect(writes.filter(row=>row.path.endsWith('/cancel'))[0]).toMatchObject({method:'POST',body:null});
- await drawer.getByRole('button',{name:'返回任务列表',exact:true}).click();
+ await drawer.getByRole('button',{name:'关闭详情',exact:true}).click();
  await expect(drawer).toBeHidden();
  await page.getByRole('row').filter({hasText:'失败任务'}).getByRole('button',{name:'查看进度',exact:true}).click();
  await expect(drawer).toContainText('失败 / 未完成素材（1）');
  await expect(drawer).toContainText('one.jpg');
- await drawer.getByRole('button',{name:'继续任务（合法重试）',exact:true}).click();
+ await drawer.getByRole('button',{name:'重试任务',exact:true}).click();
  await expect.poll(()=>writes.filter(row=>row.path.endsWith('/retry')).length).toBe(1);
  expect(writes.filter(row=>row.path.endsWith('/retry'))[0]).toMatchObject({method:'POST',body:null});
- await expect(drawer.getByText('继续生成请求已受理')).toBeVisible();
+ await expect(drawer.getByText('重试请求已受理')).toBeVisible();
  expect(listQueries.length).toBeGreaterThan(1);
 });
 
@@ -95,7 +111,7 @@ test('native AI task writes never auto-repeat an unconfirmed receipt or accept a
  });
  await page.goto('/app/#/projects/p/ai/tasks?');
  await page.getByRole('row').filter({hasText:'task-running'}).getByRole('button',{name:'查看进度',exact:true}).click();
- const drawer=page.getByRole('dialog',{name:'AI 标注任务：进度与写操作'});
+ const drawer=page.getByRole('dialog',{name:'AI 标注任务详情'});
  await drawer.getByRole('button',{name:'取消任务',exact:true}).click();
  await expect(drawer.getByText(/结果待核验/)).toBeVisible();
  await page.waitForTimeout(1200);
@@ -120,12 +136,12 @@ test('native AI task page links native creation, links review back and locates m
   return route.fulfill({status:404,json:{detail:'unexpected '+path}});
  });
  await page.goto('/app/#/projects/p/ai/tasks');
- const create=page.getByRole('link',{name:'创建任务',exact:true});
+ const create=page.getByRole('link',{name:'新建任务',exact:true});
  await expect(create).toBeVisible();
- await expect(create).toHaveAttribute('href',/projects\/p\/ai\/create$/);
- await expect(page.getByRole('link',{name:'原完整自动标注',exact:true})).toHaveAttribute('href',/page=%E8%87%AA%E5%8A%A8%E6%A0%87%E6%B3%A8/);
+ await expect(create).toHaveAttribute('href',/projects\/p\/ai\/tasks\?create=1$/);
+ await expect(page.getByRole('link',{name:'原完整自动标注',exact:true})).toHaveCount(0);
  await page.getByRole('row').filter({hasText:'task-await'}).getByRole('button',{name:'查看进度',exact:true}).click();
- const drawer=page.getByRole('dialog',{name:'AI 标注任务：进度与写操作'});
+ const drawer=page.getByRole('dialog',{name:'AI 标注任务详情'});
  await expect(drawer.getByRole('button',{name:'进入审核',exact:true})).toBeVisible();
  await drawer.getByRole('button',{name:'在素材库定位',exact:true}).click();
  await expect(page).toHaveURL(/\/app\/#\/projects\/p\/materials\?detail=img-1/);

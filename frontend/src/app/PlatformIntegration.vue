@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import {computed,onBeforeUnmount,reactive,ref} from 'vue';
+import {useRoute,useRouter} from 'vue-router';
 import {browseError} from '../api/model-browse';
 import {useReadScope} from '../composables/useReadScope';
 import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
 import {request} from './http';
-import {legacyUrl} from './navigation';
+import {storageHealthLabel} from './storage-management';
 import {readWorkspaceSession,useWorkspace,workspaceActorKey} from './main';
+import {syncStatusLabel as syncLabel,syncStatusTone as syncTone,useChanglianSync} from './changlian-sync';
 interface CredentialState {configured?:boolean;masked?:string;available?:boolean;error?:string;backend?:string;writable?:boolean;environment_name?:string}
 interface PlatformConfig {
   schema_version?:string|null;mode?:string;provider?:string;provider_name?:string;base_url?:string;
@@ -30,43 +32,37 @@ interface PublishConfigBody {
   mapping_diagnostics?:{vendors?:Record<string,{status?:string;reason?:string}>;legacy_proposals?:{legacy_target?:string;local_vendor_id?:string;status?:string;reason?:string}[]};
 }
 const props=defineProps<{projectId:string}>();
+const route=useRoute(),router=useRouter();
+const sections={connection:'连接配置',sync:'同步与日志',publish:'发布与对账',migration:'迁移'};
+const currentSection=computed(()=>Object.hasOwn(sections,String(route.query.section))?String(route.query.section):'connection');
+function setSection(section:string){
+ void router.replace({query:{...route.query,section:section==='connection'?undefined:section}});
+}
 const controller=new AbortController();
-onBeforeUnmount(()=>controller.abort());
+onBeforeUnmount(()=>{controller.abort();sync.stop()});
 const reads=useReadScope(controller);
-const config=ref<PlatformConfig|null>(null),publish=ref<PublishConfigBody|null>(null);
+const config=ref<PlatformConfig|null>(null),publish=ref<PublishConfigBody|null>(null),platformUpdated=ref('');
+const publishUpdated=ref('');
 const editing=ref(false),saving=ref(false),writeError=ref(''),notice=ref('');
 const form=reactive({base_url:'',access_key:'',access_secret:''});
-const legacyHref=legacyUrl(props.projectId,'平台对接');
-interface SyncOperation {operation_id:string;project_id:string;status:string;sync_type:string;current_phase:string;
- processed_products:number;total_products:number|null;error?:string}
 interface ConnectionStep {key:string;name:string;status:string;count?:number;detail?:string}
-const actor=useWorkspace().actorKey,platformRoot='/api/v63/external-algorithm-platform';
+const workspace=useWorkspace(),actor=workspace.actorKey,platformRoot='/api/v63/external-algorithm-platform';
 const projectQuery='?project_id='+encodeURIComponent(props.projectId);
-const syncKey='changlian-sync:'+JSON.stringify([actor,props.projectId]);
-const operation=ref<SyncOperation>(),steps=ref<ConnectionStep[]>([]),operationError=ref('');
-const runningAction=ref(''),syncPending=ref<string|null>(null);
-try{syncPending.value=sessionStorage.getItem(syncKey)}catch{syncPending.value='unavailable'}
-const syncActive=computed(()=>['queued','running'].includes(operation.value?.status||''));
-function applySync(value:SyncOperation|null){
- if(!value)return;
- if(value.project_id!==props.projectId||!value.operation_id)throw new Error('同步回执项目身份不一致');
- operation.value=value;
- if(syncPending.value!==null&&syncPending.value!=='unavailable'&&value.operation_id!==syncPending.value
-   &&value.sync_type==='manual'){
-  sessionStorage.removeItem(syncKey);syncPending.value=null;
- }
-}
-function readSync(){
- return reads.run('sync',signal=>request<{ok:boolean;operation:SyncOperation|null}>(platformRoot+'/sync-operation'+projectQuery,{signal}),value=>{
-  if(value.ok!==true)throw new Error('同步回执不可用');
-  applySync(value.operation);
- });
-}
+const sync=useChanglianSync(props.projectId,actor);
+const {operation,history:syncHistory,pending:syncPending,reading:syncReading,submitting:syncSubmitting,
+ historyReading:syncHistoryReading,readError:syncReadError,actionError:syncActionError,
+  historyError:syncHistoryError,historyUpdated:syncHistoryUpdated,syncActive}=sync;
+const syncError=computed(()=>syncActionError.value||syncReadError.value);
+function readSync(){return sync.requestStatus()}
+function readSyncHistory(){return sync.loadHistory()}
+const steps=ref<ConnectionStep[]>([]),operationError=ref('');
+const runningAction=ref('');
 // Sync history is a bounded, read-only server view; it never triggers a sync.
-const syncHistory=ref<SyncOperation[]>([]);
 // PT download truth is a read-only classification from the existing owner; this
 // panel never starts a download or an upload.
 const weightStatus=ref<{storageConfigured:boolean;counts:Record<string,number>;items:Record<string,unknown>[]}|null>(null);
+const logSummaryUpdated=ref(''),logsUpdated=ref('');
+const weightUpdated=ref('');
 const weightStateLabels:Record<string,string>={DONE:'已完成',NEEDS_DOWNLOAD:'待下载',NEEDS_UPLOAD:'待上传',STORAGE_UNCONFIGURED:'存储未配置',LOCAL_MISSING:'本地缺失',UNCLASSIFIED:'未分类'};
 function readWeightStatus(){
  void reads.run('weightStatus',signal=>request<{ok:boolean;storage_configured?:boolean;counts?:Record<string,number>;items?:Record<string,unknown>[]}>(
@@ -75,33 +71,25 @@ function readWeightStatus(){
    if(!Array.isArray(value.items)||!value.counts||typeof value.counts!=='object')throw new Error('PT 下载状态响应格式无效');
    return {storageConfigured:value.storage_configured===true,counts:value.counts,
     items:value.items.filter(row=>row&&typeof row==='object')};
-  }),value=>{weightStatus.value=value});
-}
-function readSyncHistory(){
- return reads.run('syncHistory',signal=>request<{ok:boolean;items?:SyncOperation[]}>(
-  platformRoot+'/sync-history?limit=20',{signal}).then(value=>{
-   if(value.ok!==true)throw new Error('同步历史不可用');
-   if(!Array.isArray(value.items))throw new Error('同步历史响应格式无效');
-   return value.items.filter(row=>row&&typeof row==='object');
-  }),value=>{syncHistory.value=value});
+  }),value=>{weightStatus.value=value;weightUpdated.value=new Date().toLocaleTimeString('zh-CN',{hour12:false})});
 }
 // Interaction logs are metadata only: request/response bodies are never rendered
 // here, so a credential that leaked into an audit body cannot be echoed by the UI.
 const interactionLogs=ref<Record<string, unknown>[]>([]),interactionSummary=ref<{hours:number;total:number;success:number;failed:number;unknown:number;avg_duration_ms:number}|null>(null);
 const interactionStatus=ref('');
 function readInteractionLogs(){
- void reads.run('logSummary',signal=>request<{ok:boolean;summary?:typeof interactionSummary.value}>(
+  void reads.run('logSummary',signal=>request<{ok:boolean;summary?:typeof interactionSummary.value}>(
   platformRoot+'/interaction-logs/summary?hours=24',{signal}).then(value=>{
    if(value.ok!==true||!value.summary)throw new Error('交互日志汇总不可用');
    return value.summary;
-  }),value=>{interactionSummary.value=value});
+  }),value=>{interactionSummary.value=value;logSummaryUpdated.value=new Date().toLocaleTimeString('zh-CN',{hour12:false})});
  const query=new URLSearchParams({limit:'30'});
  if(interactionStatus.value)query.set('status',interactionStatus.value);
  void reads.run('logs',signal=>request<{ok:boolean;items?:Record<string, unknown>[]}>(
   platformRoot+'/interaction-logs?'+query,{signal}).then(value=>{
    if(value.ok!==true||!Array.isArray(value.items))throw new Error('交互日志响应格式无效');
    return value.items.filter(row=>row&&typeof row==='object');
-  }),value=>{interactionLogs.value=value});
+  }),value=>{interactionLogs.value=value;logsUpdated.value=new Date().toLocaleTimeString('zh-CN',{hour12:false})});
 }
 async function runPlatformAction(action:'test'|'diagnostics'|'sync'){
  if(!savedConnectionReady.value||editing.value||saving.value||runningAction.value||!actor)return;
@@ -109,29 +97,15 @@ async function runPlatformAction(action:'test'|'diagnostics'|'sync'){
  runningAction.value=action;operationError.value='';
  try{
   if(workspaceActorKey(await readWorkspaceSession(controller.signal))!==actor)throw new Error('会话已变化，请重新打开平台对接');
-  if(action==='sync'){
-   const current=await request<{ok:boolean;operation:SyncOperation|null}>(platformRoot+'/sync-operation'+projectQuery,{signal:controller.signal});
-   if(current.ok!==true)throw new Error('同步状态不可用');
-   applySync(current.operation);
-   if(syncActive.value||syncPending.value!==null)return;
-   const previous=current.operation?.operation_id||'';
-   sessionStorage.setItem(syncKey,previous);syncPending.value=previous;
-   const result=await request<{ok:boolean;accepted:boolean;operation:SyncOperation|null}>(platformRoot+'/sync'+projectQuery,
-    {method:'POST',signal:controller.signal});
-   if(result.ok!==true||!result.operation)throw new Error('同步结果待核验');
-   applySync(result.operation);
-   if(result.accepted===false){sessionStorage.removeItem(syncKey);syncPending.value=null}
-  }else{
+  if(action==='sync')await sync.start();
+  else{
    steps.value=[];
    const result=await request<{steps?:ConnectionStep[]}>(platformRoot+'/'+action,{method:'POST',signal:controller.signal},120000);
    if(!Array.isArray(result.steps))throw new Error('测试没有返回可核验步骤');
    steps.value=result.steps;
   }
  }catch(cause){if(!controller.signal.aborted)operationError.value=safe((cause as Error).message)}
- finally{
-  runningAction.value='';
-  if(action==='sync'&&!controller.signal.aborted)void readSync();
- }
+ finally{runningAction.value=''}
 }
 
 const date=(value?:string|null)=>value?String(value).replace('T',' ').slice(0,19):'未提供';
@@ -157,13 +131,8 @@ const credentialText=computed(()=>{
 const savedConnectionReady=computed(()=>external.value&&!!String(config.value?.base_url||'').trim()&&credential.value.configured===true);
 const locked=computed(()=>savedConnectionReady.value&&!editing.value);
 const modeLabel=computed(()=>external.value?'外部平台对接模式':'独立部署模式');
-const syncLabel=(value?:string|null)=>({success:'成功',failed:'失败',running:'执行中',pending:'等待',partial:'部分成功',unknown:'结果未知'} as Record<string,string>)[String(value||'')]||String(value||'')||'未提供';
 // Outcome tone keeps the four business results apart; an unknown result stays
 // neutral because the original request identity must be queried first.
-const syncTone=(value?:string|null)=>['success'].includes(String(value||''))?'success'
- :['failed'].includes(String(value||''))?'danger'
- :['partial','partial_success'].includes(String(value||''))?'warning'
- :['running','queued','pending'].includes(String(value||''))?'info':'info';
 const syncToneLabel=(value?:string|null)=>['partial','partial_success'].includes(String(value||''))?'部分成功':syncLabel(value);
 const statusFacts=computed(()=>[
  ['对接模式',modeLabel.value],
@@ -187,14 +156,14 @@ function loadPlatform(){
  void reads.run('platform',signal=>request<{ok:boolean;config:PlatformConfig}>('/api/v63/external-algorithm-platform/config',{signal}).then(body=>{
   if(body?.ok!==true||!body.config)throw new Error('平台配置响应格式无效');
   return body.config;
- }),value=>{config.value=value;if(!editing.value)resetForm()});
+ }),value=>{config.value=value;platformUpdated.value=new Date().toLocaleTimeString('zh-CN',{hour12:false});if(!editing.value)resetForm()});
 }
 function loadPublish(){ void reads.run('publish',signal=>request<PublishConfigBody>('/api/v64/external-publish/config',{signal}).then(body=>{
   if(body?.ok!==true||!body.config)throw new Error('交付映射配置响应格式无效');
   return body;
- }),value=>{publish.value=value});
+ }),value=>{publish.value=value;publishUpdated.value=new Date().toLocaleTimeString('zh-CN',{hour12:false})});
 }
-async function toggleMapping(row:{key:string;enabled:boolean}){
+async function toggleMapping(row:{key:string;label:string;enabled:boolean}){
  if(saving.value||!publish.value?.config)return;
  saving.value=true;writeError.value='';notice.value='';
  const mapping=publish.value.config.target_mappings?.[row.key]||{};
@@ -202,7 +171,7 @@ async function toggleMapping(row:{key:string;enabled:boolean}){
   const body={expected_revision:publish.value.config.mapping_revision,target_mappings:{[row.key]:{...mapping,enabled:!row.enabled}}};
   const saved=await request<{ok:boolean;config:Record<string,unknown>}>(`/api/v64/external-publish/config`,{method:'PUT',body:JSON.stringify(body)});
   if(saved?.ok!==true||!saved.config)throw new Error('映射保存结果未返回权威配置，请刷新核对');
-  notice.value=`映射 ${row.key} 已${row.enabled?'停用':'启用'}。`;
+  notice.value=`${row.label}映射已${row.enabled?'停用':'启用'}。`;
   loadPublish();
  }catch(e){writeError.value=`映射保存失败：${e instanceof Error?e.message:'未知错误'}`}
  finally{saving.value=false}
@@ -257,13 +226,15 @@ async function saveMappingEdit(){
 }
 function load(){loadPlatform();loadPublish()}
 load();
+sync.resume();
+void readSync();
 void readSyncHistory();
 void readInteractionLogs();
 void readPublishReconciliation();
 void readWeightStatus();
 // Publish reconciliation: local model artifacts that are not bound to any
 // algorithm version yet. This is a server-owned read; it never publishes.
-const publishPending=ref<{total:number;items:Record<string, unknown>[];hasNext:boolean}|null>(null);
+const publishPending=ref<{total:number;items:Record<string, unknown>[];hasNext:boolean}|null>(null),publishPendingUpdated=ref('');
 function readPublishReconciliation(){
  void reads.run('publishPending',signal=>request<{ok:boolean;items?:Record<string, unknown>[];total?:number;has_next?:boolean}>(
   `/api/v12/projects/${encodeURIComponent(props.projectId)}/publish/pending?page=1&page_size=20`,{signal}).then(value=>{
@@ -271,7 +242,7 @@ function readPublishReconciliation(){
    const total=Number(value.total);
    if(!Number.isFinite(total)||total<0)throw new Error('发布对账总数无效');
    return {total,items:value.items.filter(row=>row&&typeof row==='object'),hasNext:value.has_next===true};
-  }),value=>{publishPending.value=value});
+ }),value=>{publishPending.value=value;publishPendingUpdated.value=new Date().toLocaleTimeString('zh-CN',{hour12:false})});
 }
 function startEdit(){editing.value=true;writeError.value='';notice.value='';resetForm()}
 function cancelEdit(){editing.value=false;writeError.value='';notice.value='';resetForm()}
@@ -327,7 +298,8 @@ const cacheFacts=computed<[string,unknown][]>(()=>{
  return [['主数据同步时间',date(value.synced_at)],['主数据摘要',value.master_data_digest],['算法品目',value.category_count],['算法产品',value.product_count],['分析方式',value.analysis_count],['算力环境',value.compute_platform_count]];
 });
 const endpointRows=computed(()=>Object.entries(config.value?.endpoints||{}).map(([key,path])=>({key,path})));
-const mappingLabels:Record<string,string>={original:'通用原始模型',onnx:'通用 ONNX',paddle_inference:'Paddle Inference'};
+const mappingLabels:Record<string,string>={original:'通用原始模型',onnx:'通用 ONNX',paddle_inference:'Paddle Inference',tensorrt:'NVIDIA TensorRT',ascend:'华为昇腾',rockchip:'瑞芯微',sophon:'算能'};
+const mappingStatus:Record<string,string>={BOUND:'已绑定',DISABLED:'已停用',INVALID:'映射无效',UNBOUND:'未绑定',REVIEW:'待核对',READY:'可采用'};
 function platformIndex(rows:ComputePlatformRow[]){
  const index=new Map<string,ComputePlatformRow>();
  for(const row of rows){const id=String(row.computePlatformId??row.id??'').trim();if(id&&!index.has(id))index.set(id,row)}
@@ -362,9 +334,10 @@ const mappingRows=computed(()=>{
   const vendor=key.startsWith('vendor:')?(publish.value?.local_catalog?.vendors||[]).find(row=>row.id===key.slice(7)):undefined;
   const chips=Object.entries(mapping.chip_mappings||{}).map(([localId,remoteId])=>({localId,local:chipLabel(localId),remote:platformPath(remoteId)}));
   const diagnostic=vendor?(publish.value?.mapping_diagnostics?.vendors||{})[vendor.id]:undefined;
-  return {key,label:vendor?.name||mappingLabels[key]||key,enabled:mapping.enabled!==false,platform:platformPath(mapping.compute_platform_id),chip:mapping.chip_code||'',chips,diagnostic};
+  return {key,label:mappingLabels[key]||vendor?.name||key,enabled:mapping.enabled!==false,platform:platformPath(mapping.compute_platform_id),chip:mapping.chip_code||'',chips,diagnostic};
  });
 });
+const mappingEditLabel=computed(()=>mappingRows.value.find(row=>row.key===mappingEdit.value?.key)?.label||mappingEdit.value?.key||'');
 const platformOptions=computed(()=>(publish.value?.compute_platforms||[]).map(row=>({value:String(row.computePlatformId??row.id??''),label:String(row.computePlatformName??row.name??row.code??row.id??'')})).filter(row=>row.value));
 const platformChoiceOptions=computed(()=>[...platformIndex(publish.value?.compute_platforms||[]).keys()].map(id=>({value:id,label:platformPath(id)})));
 const editableChips=computed(()=>{
@@ -394,72 +367,61 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
 <template>
  <section aria-label="外部平台配置（原生只读与既有保存契约）">
   <div class="page-toolbar">
-   <p>外部平台配置 / 平台对接</p>
    <div>
-    <el-button :loading="reads.busy.platform||reads.busy.publish" @click="load">刷新</el-button>
+    <el-button class="workspace-action-ghost" :loading="reads.busy.platform||reads.busy.publish" @click="load">刷新对接配置</el-button>
     <router-link :to="{name:'external-migration',params:{projectId}}">新畅联迁移</router-link>
-    <el-button tag="a" :href="legacyHref" size="small" plain>旧版平台对接（兼容）</el-button>
    </div>
   </div>
 
-  <el-alert title="Secret 仅由后端安全存储持有。本页只显示后端返回的已配置布尔值与脱敏标识，不读取、不回显、不写入 localStorage 或 URL。" type="warning" :closable="false"/>
+  <nav class="workspace-section-nav" aria-label="平台对接分区">
+   <el-button v-for="(title,key) in sections" :key="key" text :aria-current="currentSection===key?'page':undefined" @click="setSection(key)">{{title}}</el-button>
+  </nav>
   <el-alert v-if="writeError" :title="writeError" type="error" :closable="false"/>
   <el-alert v-if="notice" :title="notice" type="success" :closable="false"/>
+  <p v-if="reads.errors.platform&&config" class="platform-load-stale" role="status">当前显示上次成功读取的平台对接配置（{{platformUpdated||'读取时间未提供'}}）；本次刷新失败，配置可能不是最新。</p>
   <dl v-if="config" class="platform-status" aria-label="平台对接状态">
    <div v-for="[label,value] in statusFacts" :key="label"><dt>{{ label }}</dt><dd>{{ value }}</dd></div>
   </dl>
-  <h2 class="platform-group">对接概览与连接</h2>
-  <section class="version-panel" v-loading="reads.busy.platform" aria-label="平台配置概览">
-   <header><div><h2>平台配置</h2><h3>平台身份、对接模式与最近同步</h3></div><el-tag :type="external?'success':'info'">{{ modeLabel }}</el-tag></header>
-   <el-alert v-if="reads.errors.platform" :title="reads.errors.platform" type="error" :closable="false"/>
-   <template v-if="config">
-    <ReadOnlyFacts :fields="configurationFacts"/>
-    <h3>最近同步</h3>
-    <el-alert v-if="!config.last_sync" title="尚无同步记录。" type="info" :closable="false"/>
-    <template v-else>
-     <ReadOnlyFacts :fields="syncFacts"/>
-     <el-alert v-if="config.last_sync.error" :title="safe(config.last_sync.error)" type="error" :closable="false"/>
-    </template>
-    <h3>已同步主数据缓存</h3>
-    <ReadOnlyFacts :fields="cacheFacts"/>
-   </template>
-  </section>
-  <section class="version-panel" v-loading="reads.busy.platform" aria-label="连接配置">
-   <header><div><h2>连接配置</h2><h3>{{ locked?'当前配置已锁定；点击“编辑配置”后才能修改':'保存成功后立即重新锁定' }}</h3></div>
+
+  <section class="version-panel" v-loading="reads.busy.platform" :data-section-active="currentSection==='connection'" aria-label="连接配置">
+   <header><h2>连接配置</h2>
     <div><el-button v-if="locked" type="primary" @click="startEdit">编辑配置</el-button><template v-else><el-button type="primary" :loading="saving" :disabled="!config" @click="save">保存配置</el-button><el-button v-if="savedConnectionReady" :disabled="saving" @click="cancelEdit">取消编辑</el-button></template></div>
    </header>
-   <form v-if="config" class="algorithm-form" @submit.prevent="save">
+   <form v-if="config" class="algorithm-form connection-form" @submit.prevent="save">
     <label>外部平台<el-input :model-value="config.provider_name||config.provider||'未提供'" aria-label="外部平台" disabled/></label>
     <label>API 服务地址<el-input v-model="form.base_url" aria-label="API 服务地址" placeholder="https://api.example.com" maxlength="500" :disabled="locked||saving"/></label>
     <label>AccessKey<el-input v-model="form.access_key" aria-label="AccessKey" autocomplete="off" spellcheck="false" :disabled="locked||saving||credentialManaged||credentialUnavailable" :placeholder="credentialManaged?'由环境变量管理':credential.configured?'已配置，留空表示继续使用原 AccessKey':'请输入 AccessKey'"/></label>
     <label>AccessSecret<el-input v-model="form.access_secret" aria-label="AccessSecret" type="password" autocomplete="new-password" spellcheck="false" :disabled="locked||saving||credentialManaged||credentialUnavailable" :placeholder="credentialManaged?'由环境变量管理':credential.configured?'已配置，编辑时留空表示继续使用原 Secret':'请输入 AccessSecret'"/></label>
     <p>凭据状态：{{ credentialText }} · 存储后端：{{ credential.backend||'未提供' }}。{{ credentialUnavailable?'安全存储不可用，保存凭据会失败关闭，不会降级为明文。':credentialManaged?'凭据由环境变量管理，本页不覆盖。':'AccessSecret 仅提交给后端安全存储，保存后立即清空输入。' }}</p>
     <el-alert v-if="credentialUnavailable" title="安全存储不可用：只能查看公开配置，不能保存新的 AccessKey / AccessSecret。" type="warning" :closable="false"/>
-    <p><small>连接配置、自动同步/自动发布开关与交付映射均在本页维护；存储源与密钥在 <router-link :to="{name:'storage-management',params:{projectId}}">存储管理</router-link> 维护。</small></p>
+    <details><summary>凭据与存储说明</summary>
+     <p>凭据仅保存在后端安全存储，界面只读取脱敏状态。</p>
+     <router-link :to="{name:'storage-management',params:{projectId}}">管理存储源和密钥</router-link>
+    </details>
    </form>
    <el-alert v-else-if="!reads.busy.platform" title="平台配置尚未读取成功，暂不提供编辑。" type="info" :closable="false"/>
   </section>
-  <h2 class="platform-group">同步设置</h2>
-  <section class="version-panel" aria-label="平台自动化开关">
+
+  <section class="version-panel" :data-section-active="currentSection==='connection'" aria-label="平台自动化开关">
    <header><div><h2>自动化</h2><h3>开关随「保存配置」生效；失败时开关回滚到已保存状态</h3></div></header>
    <div class="auto-switches">
     <label class="auto-switch"><span>自动同步</span>
      <el-switch v-model="autoSync" :disabled="locked||saving" aria-label="自动同步"/>
-     <small>开启后平台按配置的计划自动同步新畅联算法与版本；关闭后只能手动同步。当前生效：{{autoSnapshot.sync?'已开启':'已关闭'}}。</small>
+     <small>按计划同步算法及版本。当前生效：{{autoSnapshot.sync?'已开启':'已关闭'}}。</small>
     </label>
     <label class="auto-switch"><span>自动发布</span>
      <el-switch v-model="autoPublish" :disabled="locked||saving" aria-label="自动发布"/>
-     <small>开启后满足正式发布规则的新版本会自动交付到目标平台；关闭后只能手动发布。当前生效：{{autoSnapshot.publish?'已开启':'已关闭'}}。</small>
+     <small>符合发布规则的版本自动交付。当前生效：{{autoSnapshot.publish?'已开启':'已关闭'}}。</small>
     </label>
    </div>
   </section>
-  <section class="version-panel" aria-label="平台测试与同步">
+  <section class="version-panel" :data-section-active="currentSection==='sync'" aria-label="平台测试与同步">
    <header><h2>平台测试与同步</h2><div>
-    <el-button :disabled="!locked||!!runningAction||syncPending!==null||syncActive" :loading="runningAction==='sync'" @click="runPlatformAction('sync')">同步当前项目</el-button>
-    <el-button :loading="reads.busy.sync" @click="readSync">核对同步状态</el-button>
+    <el-button :disabled="!locked||!!runningAction||syncPending!==null||syncActive" :loading="runningAction==='sync'||syncSubmitting" @click="runPlatformAction('sync')">同步当前项目</el-button>
+    <el-button :loading="syncReading" @click="readSync">核对同步状态</el-button>
    </div></header>
    <p class="platform-note">同步结果分成功、失败、部分成功和未知。未知结果保留原任务身份，先“核对同步状态”再决定是否重试；部分成功按原回执分项处理。</p>
-   <el-alert v-if="operationError||reads.errors.sync" :title="operationError||reads.errors.sync" type="warning" :closable="false"/>
+   <el-alert v-if="operationError||syncError" :title="operationError||syncError" type="warning" :closable="false"/>
    <p v-if="syncPending!==null" role="status">原同步提交结果待核验。</p>
    <p v-if="operation"><el-tag :type="syncTone(operation.status)" effect="plain">{{syncToneLabel(operation.status)}}</el-tag> {{operation.operation_id}} · {{operation.current_phase}} · {{operation.processed_products}} / {{operation.total_products??'待统计'}}</p>
    <p v-if="operation?.error" role="alert">{{safe(operation.error)}}</p>
@@ -467,9 +429,11 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
     <el-table-column prop="name" label="步骤"/><el-table-column prop="status" label="结果"/>
     <el-table-column prop="count" label="数量"/><el-table-column label="明细"><template #default="{row}">{{safe(row.detail)}}</template></el-table-column>
    </el-table>
-   <h3>最近同步历史</h3>
-   <p class="platform-note">最近 20 条服务端同步记录；只读，不触发远端操作。</p>
-   <el-alert v-if="reads.errors.syncHistory" :title="reads.errors.syncHistory" type="warning" :closable="false"/>
+    <h3>最近同步历史</h3>
+    <p class="platform-note">最近 20 条服务端同步记录；只读，不触发远端操作。</p>
+    <el-button class="workspace-action-ghost" size="small" :loading="syncHistoryReading" @click="readSyncHistory">刷新同步历史</el-button>
+    <el-alert v-if="syncHistoryError" :title="syncHistoryError" type="warning" :closable="false"/>
+    <p v-if="syncHistoryError&&syncHistory.length" class="platform-load-stale" role="status">当前显示上次成功读取的同步历史快照（{{syncHistoryUpdated||'读取时间未提供'}}）；本次刷新失败，同步历史可能不是最新。</p>
    <el-table v-if="syncHistory.length" :data="syncHistory" row-key="operation_id" size="small" max-height="260">
     <el-table-column label="操作" min-width="210"><template #default="{row}">{{row.operation_id||'未提供'}}<small v-if="row.sync_type">{{row.sync_type==='manual'?'手动同步':'自动同步'}}</small></template></el-table-column>
     <el-table-column label="状态" width="110"><template #default="{row}"><el-tag :type="syncTone(row.status)" effect="plain" size="small">{{syncToneLabel(row.status)}}</el-tag></template></el-table-column>
@@ -478,10 +442,12 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
     <el-table-column label="完成时间" min-width="170"><template #default="{row}">{{row.finished_at||row.updated_at||row.started_at||'未提供'}}</template></el-table-column>
     <el-table-column label="错误" min-width="200"><template #default="{row}">{{safe(row.error)||'—'}}</template></el-table-column>
    </el-table>
-   <p v-else-if="!reads.busy.syncHistory&&!reads.errors.syncHistory" class="platform-note">尚未读取到同步历史。</p>
-   <h3>PT 下载状态</h3>
-   <p class="platform-note">只读分类：远程、本地文件、制品与存储事实；本页不会自动下载或上传。</p>
-   <el-alert v-if="reads.errors.weightStatus" :title="reads.errors.weightStatus" type="warning" :closable="false"/>
+   <p v-else-if="!syncHistoryReading&&!syncHistoryError" class="platform-note">尚未读取到同步历史。</p>
+    <h3>PT 下载状态</h3>
+    <el-button class="workspace-action-ghost" size="small" :loading="reads.busy.weightStatus" @click="readWeightStatus">刷新权重状态</el-button>
+    <p class="platform-note">只读分类：远程、本地文件、制品与存储事实；本页不会自动下载或上传。</p>
+    <el-alert v-if="reads.errors.weightStatus" :title="reads.errors.weightStatus" type="warning" :closable="false"/>
+    <p v-if="reads.errors.weightStatus&&weightStatus" class="platform-load-stale" role="status">当前显示上次成功读取的 PT 下载状态（{{weightUpdated||'读取时间未提供'}}）；本次刷新失败，权重状态可能不是最新。</p>
    <template v-if="weightStatus">
     <p class="platform-note">存储源{{weightStatus.storageConfigured?'已配置':'未配置（需先在发布配置中设置存储源）'}} · 已完成 {{weightStatus.counts.DONE||0}} · 待下载 {{weightStatus.counts.NEEDS_DOWNLOAD||0}} · 待上传 {{weightStatus.counts.NEEDS_UPLOAD||0}} · 存储未配置 {{weightStatus.counts.STORAGE_UNCONFIGURED||0}} · 本地缺失 {{weightStatus.counts.LOCAL_MISSING||0}} · 未分类 {{weightStatus.counts.UNCLASSIFIED||0}}</p>
     <el-table v-if="weightStatus.items.length" :data="weightStatus.items" row-key="weight_id" size="small" max-height="240">
@@ -493,18 +459,19 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
     <p v-else class="platform-note">当前项目没有远程权重记录。</p>
    </template>
   </section>
-  <h2 class="platform-group">发布配置</h2>
-  <section class="version-panel" v-loading="reads.busy.publish" aria-label="交付映射配置（只读）">
-   <header><div><h2>交付映射配置</h2><h3>交付目标、芯片绑定与发布存储源 · 启用状态可编辑</h3></div><el-tag type="info">revision 校验</el-tag></header>
-   <el-alert v-if="reads.errors.publish" :title="reads.errors.publish" type="error" :closable="false"/>
+
+  <section class="version-panel" v-loading="reads.busy.publish" :data-section-active="currentSection==='publish'" aria-label="交付映射配置（只读）">
+    <header><h2>交付映射配置</h2></header>
+    <el-alert v-if="reads.errors.publish" :title="reads.errors.publish" type="error" :closable="false"/>
+    <p v-if="reads.errors.publish&&publish?.config" class="platform-load-stale" role="status">当前显示上次成功读取的交付映射配置（{{publishUpdated||'读取时间未提供'}}）；本次刷新失败，映射可能不是最新。</p>
    <template v-if="publish?.config">
-    <ReadOnlyFacts :fields="mappingFacts"/>
+    <details><summary>查看映射版本和接口</summary><ReadOnlyFacts :fields="mappingFacts"/></details>
     <el-table :data="mappingRows" row-key="key" size="small" empty-text="尚无映射配置">
-     <el-table-column label="交付目标" min-width="190"><template #default="{row}"><strong>{{ row.label }}</strong><small>{{ row.key }}</small><small>发布启用：{{ row.enabled?'是':'否' }}</small></template></el-table-column>
-     <el-table-column label="畅联云算力环境" min-width="260"><template #default="{row}">{{ row.platform }}<small v-if="row.chip">固定芯片编码 {{ row.chip }}</small></template></el-table-column>
-     <el-table-column label="芯片绑定（本地 → 远端）" min-width="300"><template #default="{row}"><template v-if="row.chips.length"><p v-for="chip in row.chips" :key="chip.localId">{{ chip.local }} → {{ chip.remote }}</p></template><span v-else>未绑定芯片</span></template></el-table-column>
-     <el-table-column label="映射诊断" min-width="180"><template #default="{row}"><el-tag v-if="row.diagnostic" :type="row.diagnostic.status==='BOUND'?'success':row.diagnostic.status==='DISABLED'?'info':'warning'">{{ row.diagnostic.status||'未提供' }}</el-tag><small>{{ row.diagnostic?.reason||'未提供诊断' }}</small></template></el-table-column>
-     <el-table-column label="操作" min-width="180"><template #default="{row}"><el-button link :disabled="saving" @click="toggleMapping(row)">{{ row.enabled?'停用映射':'启用映射' }}</el-button><el-button link :disabled="saving" @click="editMapping(row)">编辑目标</el-button></template></el-table-column>
+     <el-table-column label="交付目标" min-width="160"><template #default="{row}"><strong class="mapping-target" :title="row.label===row.key?row.label:`${row.label} (${row.key})`">{{ row.label }}</strong><small class="mapping-availability">{{ row.enabled?'已启用':'已停用' }}</small></template></el-table-column>
+     <el-table-column label="畅联云算力环境" min-width="170"><template #default="{row}">{{ row.platform }}<small v-if="row.chip">固定芯片编码 {{ row.chip }}</small></template></el-table-column>
+     <el-table-column label="芯片绑定（本地 → 远端）" min-width="185"><template #default="{row}"><template v-if="row.chips.length"><p v-for="chip in row.chips" :key="chip.localId">{{ chip.local }} → {{ chip.remote }}</p></template><span v-else>未绑定芯片</span></template></el-table-column>
+     <el-table-column label="映射诊断" min-width="150"><template #default="{row}"><el-tag v-if="row.diagnostic" :title="row.diagnostic.status" :type="row.diagnostic.status==='BOUND'?'success':row.diagnostic.status==='DISABLED'?'info':'warning'">{{ mappingStatus[row.diagnostic.status]||'状态待核对' }}</el-tag><small>{{ row.diagnostic?.reason||'未提供诊断' }}</small></template></el-table-column>
+     <el-table-column label="操作" width="152" fixed="right"><template #default="{row}"><el-button link :disabled="saving" @click="toggleMapping(row)">{{ row.enabled?'停用映射':'启用映射' }}</el-button><el-button link :disabled="saving" @click="editMapping(row)">编辑目标</el-button></template></el-table-column>
     </el-table>
     <template v-if="(publish.mapping_diagnostics?.legacy_proposals||[]).length">
      <h3>历史映射迁移建议（仅提示，不自动采用）</h3>
@@ -513,22 +480,24 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
     <h3>发布存储源</h3>
     <el-table :data="publish.storage_sources||[]" row-key="id" size="small" empty-text="尚无发布存储源">
      <el-table-column label="存储源" min-width="200"><template #default="{row}"><strong>{{ row.name||row.id }}</strong><small>{{ row.id }} · {{ row.type||'类型未提供' }}</small></template></el-table-column>
-     <el-table-column label="状态" min-width="180"><template #default="{row}"><el-tag :type="row.health_status==='HEALTHY'?'success':'info'">{{ row.health_status||'未提供' }}</el-tag><small>{{ row.is_default?'默认存储源':'非默认' }} · {{ row.enabled===false?'已停用':'已启用' }}</small></template></el-table-column>
+     <el-table-column label="状态" min-width="180"><template #default="{row}"><el-tag :title="row.health_status" :type="row.health_status==='HEALTHY'?'success':'info'">{{ storageHealthLabel(row.health_status) }}</el-tag><small>{{ row.is_default?'默认存储源':'非默认' }} · {{ row.enabled===false?'已停用':'已启用' }}</small></template></el-table-column>
      <el-table-column label="密钥状态" min-width="200"><template #default="{row}"><el-tag :type="row.secret_configured?'success':'warning'">{{ row.secret_configured?'已配置':'未配置' }}</el-tag><small>{{ row.secret_masked||'无脱敏标识' }}</small></template></el-table-column>
     </el-table>
-    <p><small>映射在此页按本地厂商/芯片与算力环境选择保存（携带 revision）；发布存储源与密钥的维护使用 <router-link :to="{name:'storage-management',params:{projectId}}">存储管理</router-link>。</small></p>
+    <p><router-link :to="{name:'storage-management',params:{projectId}}">维护发布存储源和密钥</router-link></p>
    </template>
   </section>
-  <h2 class="platform-group">高级诊断</h2>
-  <section class="version-panel" aria-label="平台交互日志">
+
+  <section class="version-panel" :data-section-active="currentSection==='sync'" aria-label="平台交互日志">
    <header><div><h2>交互日志</h2><h3>最近 24 小时外部调用；仅展示元数据，不展示请求/响应体</h3></div><div>
     <el-select v-model="interactionStatus" class="log-status" size="small" aria-label="日志状态" @change="readInteractionLogs">
      <el-option value="" label="全部状态"/><el-option value="SUCCESS" label="成功"/><el-option value="FAILED" label="失败"/><el-option value="UNKNOWN" label="未知"/>
     </el-select>
-    <el-button size="small" :loading="reads.busy.logs" @click="readInteractionLogs">刷新日志</el-button>
+    <el-button class="workspace-action-ghost" size="small" :loading="reads.busy.logs" @click="readInteractionLogs">刷新日志</el-button>
    </div></header>
    <p v-if="interactionSummary" class="platform-note">最近 24 小时：共 {{interactionSummary.total}} 次 · 成功 {{interactionSummary.success}} · 失败 {{interactionSummary.failed}} · 未知 {{interactionSummary.unknown}} · 平均 {{interactionSummary.avg_duration_ms}} ms</p>
    <el-alert v-if="reads.errors.logs||reads.errors.logSummary" :title="reads.errors.logs||reads.errors.logSummary" type="warning" :closable="false"/>
+    <p v-if="reads.errors.logSummary&&interactionSummary" class="platform-load-stale" role="status">当前显示上次成功读取的日志汇总（{{logSummaryUpdated||'读取时间未提供'}}）；本次刷新失败，汇总可能不是最新。</p>
+    <p v-if="reads.errors.logs&&interactionLogs.length" class="platform-load-stale" role="status">当前显示上次成功读取的交互日志快照（{{logsUpdated||'读取时间未提供'}}）；本次刷新失败，日志可能不是最新。</p>
    <el-table v-if="interactionLogs.length" :data="interactionLogs" row-key="log_id" size="small" max-height="300">
     <el-table-column label="时间" min-width="170"><template #default="{row}">{{row.created_at||'未提供'}}</template></el-table-column>
     <el-table-column label="操作" min-width="150"><template #default="{row}">{{row.operation||'未提供'}}<small v-if="row.stage"> · {{row.stage}}</small></template></el-table-column>
@@ -540,29 +509,48 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
    </el-table>
    <p v-else-if="!reads.busy.logs&&!reads.errors.logs" class="platform-note">当前筛选下没有交互日志。</p>
   </section>
-  <section class="version-panel" aria-label="平台发布对账">
+  <section class="version-panel" :data-section-active="currentSection==='publish'" aria-label="平台发布对账">
    <header><div><h2>发布对账</h2><h3>本地模型产物与算法版本的归属核对；只读，不触发发布</h3></div>
-    <el-button size="small" :loading="reads.busy.publishPending" @click="readPublishReconciliation">刷新对账</el-button></header>
+    <el-button class="workspace-action-ghost" size="small" :loading="reads.busy.publishPending" @click="readPublishReconciliation">刷新对账</el-button></header>
    <el-alert v-if="reads.errors.publishPending" :title="reads.errors.publishPending" type="warning" :closable="false"/>
+    <p v-if="reads.errors.publishPending&&publishPending" class="platform-load-stale" role="status">当前显示上次成功读取的发布对账快照（{{publishPendingUpdated||'读取时间未提供'}}）；本次刷新失败，对账可能不是最新。</p>
    <template v-if="publishPending">
-    <p class="platform-note">未归属算法版本的本地模型：<strong>{{publishPending.total}}</strong> 个<template v-if="publishPending.hasNext">（仅显示前 20 个，请在原发布页查看全部）</template>。</p>
+<p class="platform-note">未归属算法版本的本地模型：<strong>{{publishPending.total}}</strong> 个<template v-if="publishPending.hasNext">（仅显示前 20 个，更多记录未在本页展开）</template>。</p>
     <el-table v-if="publishPending.items.length" :data="publishPending.items" row-key="model_key" size="small" max-height="240">
      <el-table-column label="模型" min-width="220"><template #default="{row}">{{row.name||row.file_name||row.path||'未提供'}}</template></el-table-column>
      <el-table-column label="类型" width="110"><template #default="{row}">{{row.type||row.format||'未提供'}}</template></el-table-column>
-     <el-table-column label="大小" width="110"><template #default="{row}">{{row.size_mb!=null?row.size_mb+' MB':(row.size_bytes!=null?row.size_bytes+' B':'未提供')}}</template></el-table-column>
+     <el-table-column label="大小" width="110"><template #default="{row}">{{row.size_mb>0?row.size_mb+' MB':row.size_bytes!=null?row.size_bytes+' B':row.size_mb===0?'不足 0.01 MB':'未提供'}}</template></el-table-column>
      <el-table-column label="生成时间" min-width="170"><template #default="{row}">{{row.created_at||row.updated_at||'未提供'}}</template></el-table-column>
     </el-table>
     <p v-else class="platform-note">本项目的模型产物均已归属算法版本，没有待归属模型。</p>
    </template>
   </section>
-  <section class="version-panel" aria-label="平台联调诊断">
+  <section class="version-panel" v-loading="reads.busy.platform" :data-section-active="currentSection==='connection'" aria-label="平台配置概览">
+   <header><div><h2>平台配置</h2><h3>平台身份、对接模式与最近同步</h3></div><el-tag :type="external?'success':'info'">{{ modeLabel }}</el-tag></header>
+   <el-alert v-if="reads.errors.platform" :title="reads.errors.platform" type="error" :closable="false"/>
+   <template v-if="config">
+    <details>
+     <summary>查看平台身份及缓存明细</summary>
+     <ReadOnlyFacts :fields="configurationFacts"/>
+    <h3>最近同步</h3>
+    <el-alert v-if="!config.last_sync" title="尚无同步记录。" type="info" :closable="false"/>
+    <template v-else>
+     <ReadOnlyFacts :fields="syncFacts"/>
+     <el-alert v-if="config.last_sync.error" :title="safe(config.last_sync.error)" type="error" :closable="false"/>
+    </template>
+    <h3>已同步主数据缓存</h3>
+    <ReadOnlyFacts :fields="cacheFacts"/>
+    </details>
+   </template>
+  </section>
+  <section class="version-panel" :data-section-active="currentSection==='connection'" aria-label="平台联调诊断">
    <header><div><h2>联调诊断</h2><h3>连接测试与联调诊断只读取已保存配置，不会隐式触发同步或发布</h3></div><div>
     <el-button :disabled="!locked||!!runningAction" :loading="runningAction==='test'" @click="runPlatformAction('test')">测试已保存连接</el-button>
     <el-button :disabled="!locked||!!runningAction" :loading="runningAction==='diagnostics'" @click="runPlatformAction('diagnostics')">读取联调诊断</el-button>
    </div></header>
    <p class="platform-note">诊断结果按真实返回展示；未知或失败不会被写成成功。接口路径为后端权威只读快照。</p>
   </section>
-  <section class="version-panel" v-loading="reads.busy.platform" aria-label="平台接口路径配置">
+  <section class="version-panel" v-loading="reads.busy.platform" :data-section-active="currentSection==='connection'" aria-label="平台接口路径配置">
    <header><div><h2>平台接口路径</h2><h3>高级：后端权威路径只读展示，保存时原样回传</h3></div></header>
    <details>
     <summary>展开 {{ endpointRows.length }} 项固定路径</summary>
@@ -572,11 +560,24 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
     </el-table>
    </details>
   </section>
+  <section class="version-panel workspace-desktop-zone" :data-section-active="currentSection==='migration'" aria-label="迁移">
+   <header><h2>新畅联迁移</h2><router-link :to="{name:'external-migration',params:{projectId}}">打开迁移工作台</router-link></header>
+  </section>
  </section>
-<el-dialog :model-value="!!mappingEdit" title="编辑交付映射" width="min(560px,95vw)" :close-on-click-modal="!mappingSaving" @close="mappingEdit=null"><template v-if="mappingEdit"><p>映射 <strong>{{mappingEdit.key}}</strong> · 保存时携带当前 revision。</p><label>畅联云算力环境<el-select v-model="mappingEdit.platform" filterable allow-create default-first-option aria-label="算力环境" placeholder="选择或输入算力环境 ID"><el-option v-for="row in platformOptions" :key="row.value" :label="row.label" :value="row.value"/></el-select></label><label>固定芯片编码<el-select v-model="mappingEdit.chip" filterable allow-create default-first-option aria-label="固定芯片编码" placeholder="选择或输入芯片编码"><el-option v-for="code in chipOptions" :key="code" :label="code" :value="code"/></el-select></label><div class="chip-binding"><div class="chip-binding-head"><strong>芯片绑定</strong><small>本地芯片 → 畅联云算力环境</small><el-button link @click="toggleAdvanced">{{mappingEdit.advanced?'返回选择器':'高级 JSON'}}</el-button></div><el-input v-if="mappingEdit.advanced" v-model="mappingEdit.advancedJson" type="textarea" :rows="5" aria-label="芯片绑定 JSON" placeholder='{"local-chip":"remote-id"}'/><template v-else><p v-if="!editableChips.length" class="platform-note">本地字典没有可绑定的芯片，请先在“算力环境”维护厂商与芯片。</p><div v-for="chip in editableChips" :key="chip.id" class="chip-binding-row"><span>{{chip.label}}</span><el-select :model-value="mappingEdit.chips[chip.id]||''" filterable clearable aria-label="远端算力环境" placeholder="未绑定" @update:model-value="onChipBindingChange(chip.id,$event)"><el-option v-for="option in platformChoiceOptions" :key="option.value" :label="option.label" :value="option.value"/></el-select></div></template></div><p v-if="writeError" role="alert">{{writeError}}</p><div class="preview-actions"><el-button :disabled="mappingSaving" @click="mappingEdit=null">取消</el-button><el-button type="primary" :loading="mappingSaving" @click="saveMappingEdit">保存映射</el-button></div></template></el-dialog>
+ <el-dialog :model-value="!!mappingEdit" title="编辑交付映射" width="min(560px,95vw)" :close-on-click-modal="!mappingSaving" @close="mappingEdit=null"><template v-if="mappingEdit"><p>正在编辑交付目标 <strong>{{mappingEditLabel}}</strong></p><label>畅联云算力环境<el-select v-model="mappingEdit.platform" filterable allow-create default-first-option aria-label="算力环境" placeholder="选择或输入算力环境 ID"><el-option v-for="row in platformOptions" :key="row.value" :label="row.label" :value="row.value"/></el-select></label><label>固定芯片编码<el-select v-model="mappingEdit.chip" filterable allow-create default-first-option aria-label="固定芯片编码" placeholder="选择或输入芯片编码"><el-option v-for="code in chipOptions" :key="code" :label="code" :value="code"/></el-select></label><div class="chip-binding"><div class="chip-binding-head"><strong>芯片绑定</strong><small>本地芯片 → 畅联云算力环境</small><el-button link @click="toggleAdvanced">{{mappingEdit.advanced?'返回选择器':'高级 JSON'}}</el-button></div><el-input v-if="mappingEdit.advanced" v-model="mappingEdit.advancedJson" type="textarea" :rows="5" aria-label="芯片绑定 JSON" placeholder='{"local-chip":"remote-id"}'/><template v-else><p v-if="!editableChips.length" class="platform-note">本地字典没有可绑定的芯片，请先在“算力环境”维护厂商与芯片。</p><div v-for="chip in editableChips" :key="chip.id" class="chip-binding-row"><span>{{chip.label}}</span><el-select :model-value="mappingEdit.chips[chip.id]||''" filterable clearable aria-label="远端算力环境" placeholder="未绑定" @update:model-value="onChipBindingChange(chip.id,$event)"><el-option v-for="option in platformChoiceOptions" :key="option.value" :label="option.label" :value="option.value"/></el-select></div></template></div><details class="mapping-edit-technical"><summary>技术标识</summary><p>映射键 <code>{{mappingEdit.key}}</code> · 映射 revision {{mappingEdit.revision}}</p></details><p v-if="writeError" role="alert">{{writeError}}</p><div class="preview-actions"><el-button :disabled="mappingSaving" @click="mappingEdit=null">取消</el-button><el-button type="primary" :loading="mappingSaving" @click="saveMappingEdit">保存映射</el-button></div></template></el-dialog>
 </template>
 
 <style scoped>
+@media(min-width:1000px){
+ .connection-form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 20px}
+ .connection-form>:is(p,details,.el-alert){grid-column:1/-1;margin:0}
+ .platform-status{margin-block:8px 16px}
+}
+@media(min-width:740px){.page-toolbar{justify-content:flex-end}.auto-switch{grid-template-columns:minmax(0,1fr) auto}}
+.mapping-target,.mapping-availability{display:block}
+.mapping-target{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mapping-availability{color:var(--workspace-muted)}
+
 .platform-status {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
@@ -605,16 +606,16 @@ const mappingFacts=computed<[string,unknown][]>(()=>{
   font-weight: 600;
   overflow-wrap: anywhere;
 }
-.platform-group {
-  margin: 20px 0 8px;
-  font-size: 16px;
-  font-weight: 650;
-  color: var(--workspace-ink, #171717);
-}
 .platform-note {
   margin: 0 0 10px;
   font-size: 12px;
   color: var(--workspace-muted, #52525b);
+}
+.platform-load-stale {
+  margin: 0 0 10px;
+  color: var(--ui-danger);
+  font-size: 12px;
+  line-height: 1.6;
 }
 .chip-binding {
   display: grid;

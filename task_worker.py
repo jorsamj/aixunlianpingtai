@@ -10,6 +10,7 @@ import uuid
 from pathlib import Path
 
 from platform_core.runtime_paths import resolve_data_dir
+from platform_core.performance_diagnostics import mark as performance_mark
 from platform_core.storage.local import controlled_local_startup_guard
 from platform_core.build_identity import resolve_build_id
 from platform_core.node_identity import resolve_node_identity
@@ -61,6 +62,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv=None) -> int:
+    performance_mark("worker.process_entered")
     args = build_parser().parse_args(argv)
     data_dir = resolve_data_dir(args.data_dir)
     with controlled_local_startup_guard(data_dir):

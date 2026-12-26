@@ -21,10 +21,15 @@ from .performance_diagnostics import stage
 # invalidate evidence immediately. Remote liveness is checked independently.
 TTL_SECONDS = 7 * 24 * 3600
 DETECTION_LEASE_SECONDS = 10 * 60
+LOCAL_CONFIGURED_PATH_FIELDS = (
+    'python_path', 'ultralytics_python', 'paddledet_dir', 'paddle2onnx_path',
+    'tool_root', 'trtexec_path', 'atc_path', 'env_script',
+)
 _entries = {}
 _registry_lock = threading.Lock()
 _OBSERVATIONS = {'status', 'targets', 'supported_chips', 'supported_precisions',
-    'message', 'version', 'last_checked_at', 'remote_health', 'sophon_probe',
+    'chip_capabilities', 'precision_capabilities', 'supported_precisions_evidence',
+    'message', 'version', 'last_checked_at', 'remote_health', 'sophon_probe', 'cambricon_probe',
     'agent_nodes', 'detection', 'detection_error', 'error_code', 'api_key', 'has_api_key', 'api_key_masked',
     'detection_run', 'detection_config_key', 'detection_environment_fingerprint',
     'detection_timings_ms',
@@ -32,6 +37,17 @@ _OBSERVATIONS = {'status', 'targets', 'supported_chips', 'supported_precisions',
     'run_calibration_path', 'model_tool_path', 'npu_smi_path', 'cann_home',
     'device_info', 'detected_soc_versions', 'atlas_products', 'conversion_ready',
     'hardware_detected', 'trtexec_path', 'atc_path', 'paddle2onnx_path'}
+OBSERVATION_FIELDS = frozenset(_OBSERVATIONS)
+
+
+def without_observations(resource):
+    """Keep configuration (plus runtime credential and the two cross-worker
+    status stamps) but drop old evidence content. Detectors overwrite status
+    and last_checked_at themselves; older matrices/versions/aliases must not
+    leak into the fresh probe result."""
+    keep = {'api_key', 'status', 'last_checked_at'}
+    return {key: value for key, value in resource.items()
+            if key not in _OBSERVATIONS or key in keep}
 
 
 def environment_fingerprint(resource):
@@ -43,8 +59,12 @@ def environment_fingerprint(resource):
     """
     paths = {}
     if str(resource.get('mode') or 'local').lower() == 'local':
-        for field in ('python_path', 'tool_root', 'env_script'):
-            value = str(resource.get(field) or '').strip()
+        locations = {field: resource.get(field) for field in LOCAL_CONFIGURED_PATH_FIELDS}
+        if resource.get('kind') == 'cambricon':
+            from .cambricon_runtime import CONFIG_ENV
+            locations[CONFIG_ENV] = os.environ.get(CONFIG_ENV)
+        for field, location in locations.items():
+            value = str(location or '').strip()
             if not value:
                 continue
             try:
@@ -58,8 +78,9 @@ def environment_fingerprint(resource):
 def _age(timestamp):
     try:
         stamp = datetime.fromisoformat(str(timestamp or '').replace('Z', '+00:00'))
-        stamp = stamp.replace(tzinfo=timezone.utc) if stamp.tzinfo is None else stamp
-        return max(0., (datetime.now(timezone.utc)-stamp).total_seconds())
+        stamp = stamp.astimezone(timezone.utc)
+        seconds = (datetime.now(timezone.utc)-stamp).total_seconds()
+        return seconds if seconds >= 0 else None
     except (ValueError, TypeError):
         return None
 
@@ -98,8 +119,7 @@ def resource_configuration_key(resource):
     # Current API writes a new config_revision for every real SDK/secret edit.
     # Normalize missing optional fields: filling their default '' on a later
     # metadata-only PUT must not invalidate a previously detected SDK.
-    stable_fields = ('id', 'config_revision', 'kind', 'mode', 'base_url', 'secret_ref',
-        'python_path', 'ultralytics_python', 'paddledet_dir', 'tool_root', 'env_script')
+    stable_fields = ('id', 'config_revision', 'kind', 'mode', 'base_url', 'secret_ref', *LOCAL_CONFIGURED_PATH_FIELDS)
     config = {key:str(resource.get(key) or '') for key in stable_fields}
     if not resource.get('config_revision'):
         # Legacy hand-authored resources lack a revision: keep the actual

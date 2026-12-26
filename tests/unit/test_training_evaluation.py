@@ -2,6 +2,8 @@ from pathlib import Path
 
 from PIL import Image
 
+import pytest
+
 import platform_core.training_evaluation as evaluation
 
 
@@ -226,6 +228,31 @@ def test_inference_size_is_part_of_evaluation_protocol_identity():
     assert b["protocol"]["predict_imgsz"] == 640
     assert a["evaluation_protocol_id"] != b["evaluation_protocol_id"]
     assert a["evaluation_id"] != b["evaluation_id"]
+
+
+def test_formal_blind_benchmark_keeps_its_minimum_inference_size():
+    """The documented floor is a shareable constant, not a duplicated magic number."""
+    assert evaluation.FORMAL_BLIND_EVALUATION_MIN_IMGSZ == 128
+    raw = {
+        "status": "succeeded", "image_count": 1,
+        "metrics": {"metrics/mAP50(B)": 0.5},
+        "protocol": {
+            "mode": "blind_image_only_inference_then_hidden_ground_truth_scoring",
+            "predict_imgsz": 127, "predict_conf": 0.001, "predict_nms_iou": 0.7,
+        },
+    }
+    with pytest.raises(ValueError, match="predict_imgsz is invalid"):
+        evaluation.build_evaluation_truth(raw, task_id="imgsz-floor")
+    raw["protocol"]["predict_imgsz"] = evaluation.FORMAL_BLIND_EVALUATION_MIN_IMGSZ
+    accepted = evaluation.build_evaluation_truth(raw, task_id="imgsz-floor")
+    assert accepted["protocol"]["predict_imgsz"] == 128
+    # Both blind-benchmark producers raise their prediction size to that floor
+    # instead of failing an already successful training.
+    for path in ("train_worker.py", "checkpoint_validation_worker.py"):
+        source = Path(path).read_text(encoding="utf-8")
+        assert "FORMAL_BLIND_EVALUATION_MIN_IMGSZ" in source
+        assert "blind_imgsz" in source
+        assert '"predict_imgsz": int(blind_imgsz)' in source
 
 
 def test_evaluation_truth_is_deterministic_public_safe_and_bound_to_model_revision():
@@ -1110,3 +1137,42 @@ def test_trust_uses_only_frozen_video_near_duplicate_and_derivative_relations():
     assert clean_checks["video_time"]["status"] == "passed"
     assert clean_checks["near_duplicate"]["status"] == "not_checked"
     assert clean_checks["derived_relation"]["status"] == "insufficient_evidence"
+
+
+def test_blind_evaluation_records_real_fp_and_fn_samples_with_identity(tmp_path):
+    """Deterministic scoring contract: FP/FN rows come from the formal owner."""
+    from PIL import Image
+    import platform_core.training_evaluation as evaluation
+
+    images=tmp_path/'images'; truth=tmp_path/'truth'
+    images.mkdir(); truth.mkdir()
+    for name in ('tp.png','fp_fn.png'):
+        Image.new('RGB',(64,64),(20,30,40)).save(images/name)
+    (truth/'tp.txt').write_text('0 0.5 0.5 0.5 0.5\n',encoding='utf-8')
+    (truth/'fp_fn.txt').write_text('0 0.2 0.2 0.1 0.1\n',encoding='utf-8')
+
+    def predict(path):
+        if path.name=='tp.png':
+            return [{'class_id':0,'confidence':0.9,'box':[16,16,48,48]}]
+        return [{'class_id':0,'confidence':0.8,'box':[48,48,56,56]}]
+
+    result=evaluation.evaluate_blind_detection(images,truth,predict,names={0:'person'})
+    assert result['status']=='succeeded' and result['image_count']==2
+    rows={row['image_id']:row for row in result['error_samples']}
+    assert set(rows)=={'fp_fn'}
+    assert rows['fp_fn']['fp_count']==1 and rows['fp_fn']['fn_count']==1
+    assert rows['fp_fn']['fp_labels']==['person'] and rows['fp_fn']['fn_labels']==['person']
+    assert result['error_sample_count']==1
+
+    truth_doc=evaluation.build_evaluation_truth(result,task_id='t')
+    assert truth_doc['status']=='succeeded' and truth_doc['image_count']==2
+    sample=truth_doc['error_samples'][0]
+    assert sample['image_id']=='fp_fn' and len(sample['image_content_sha256'])==64
+    assert sample['image_width']==64 and sample['image_height']==64 and sample['fp_count']==1 and sample['fn_count']==1
+    preds=[row for row in sample['pred_boxes'] if row['kind']=='prediction']
+    gts=[row for row in sample['gt_boxes'] if row['kind']=='ground_truth']
+    assert preds and gts
+    assert preds[0]['class_id']==0 and len(preds[0]['box'])==4 and 0<=preds[0]['confidence']<=1
+    assert gts[0]['class_id']==0 and len(gts[0]['box'])==4
+    # A perfect detection produces no error sample, and a recorded zero stays zero.
+    assert truth_doc['error_sample_count']==len(truth_doc['error_samples'])

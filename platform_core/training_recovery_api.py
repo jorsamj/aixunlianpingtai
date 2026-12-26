@@ -507,6 +507,34 @@ def training_freeze_publication_diagnosis(task, artifacts) -> dict[str, Any]:
     }
 
 
+def _checkpoint_execution(task, artifacts) -> dict[str, Any] | None:
+    """Read current-attempt worker evidence; a generic retry has no certificate."""
+    attempt = int(getattr(task, "attempt", 0) or 0)
+    if attempt < 1 or getattr(task, "retry_of", None) != task.task_id:
+        return None
+    evidence = artifacts.read_json(task.task_id, f"checkpoint-recovery-{attempt}.json", default=None)
+    if (
+        not isinstance(evidence, Mapping)
+        or evidence.get("task_id") != task.task_id
+        or evidence.get("project_id") != task.project_id
+        or type(evidence.get("attempt")) is not int
+        or evidence["attempt"] != attempt
+        or not re.fullmatch(r"[0-9a-fA-F]{64}", str(evidence.get("checkpoint_sha256") or ""))
+    ):
+        return None
+    status = task.status
+    if status in {TaskStatus.SUCCEEDED, TaskStatus.PARTIAL_SUCCESS}:
+        if (
+            evidence.get("result_status") != status.value
+            or evidence.get("result_ref") != "result.json"
+            or getattr(task, "result_ref", None) != evidence["result_ref"]
+        ):
+            return None
+    elif status not in {TaskStatus.RUNNING, TaskStatus.FAILED, TaskStatus.CANCELLED}:
+        return None
+    return {"attempt": attempt, "status": status.value, "checkpoint_sha256": evidence["checkpoint_sha256"]}
+
+
 def training_recovery_truth(task, artifacts, *, verify_checkpoint_hash: bool = False) -> dict[str, Any]:
     """Project one task's durable recovery contract without mutating it."""
     if task.kind is not TaskKind.TRAINING:
@@ -568,6 +596,7 @@ def training_recovery_truth(task, artifacts, *, verify_checkpoint_hash: bool = F
         "recovery_attempted": failure.get("recovery_attempted") is True,
         "recovery_completed": failure.get("recovery_completed") is True,
         "recovery_error": str(failure.get("recovery_error") or "").strip() or None,
+        "checkpoint_execution": _checkpoint_execution(task, artifacts),
     }
 
 
@@ -624,6 +653,199 @@ def training_recovery_router(
             Path(project_path_provider(project_id)).parent.parent,
             task_repository(), task_artifacts(),
         )
+
+    def require_workspace_actor(request: Request, project_id: str) -> str:
+        if workspace_actor_provider is None:
+            raise HTTPException(status_code=503, detail="真实登录身份服务不可用")
+        actor = workspace_actor_provider(request, project_id)
+        actor_id = str((actor or {}).get("actor_id") or "").strip()
+        if not actor_id:
+            raise HTTPException(status_code=401, detail="请先登录平台")
+        return actor_id
+
+    def version_workspace_preview(project_id: str, algorithm_id: str, version_id: str) -> dict[str, Any]:
+        """Read-only version-to-task proof before asking the original Workspace Owner."""
+        get_project(project_id)
+        if project_path_provider is None:
+            raise HTTPException(status_code=503, detail="训练临时空间服务不可用")
+        from .algorithm_repository import open_algorithm_repository
+        from .training_workspace_lifecycle import RECEIPT
+        project_path = Path(project_path_provider(project_id))
+        if not project_path.is_dir():
+            raise HTTPException(status_code=404, detail="算法不存在")
+        repository = open_algorithm_repository(project_path / "algorithms.json")
+        algorithm = repository.read_one(str(algorithm_id))
+        if not isinstance(algorithm, Mapping):
+            raise HTTPException(status_code=404, detail="算法不存在")
+        versions = algorithm.get("versions") if isinstance(algorithm.get("versions"), list) else []
+        version = next((item for item in versions
+                        if isinstance(item, Mapping) and str(item.get("id") or "") == str(version_id)), None)
+        if version is None:
+            raise HTTPException(status_code=404, detail="算法版本不存在")
+        candidate_ids: list[str] = []
+        for key in ("training_job_id", "task_id", "job_id", "training_task_id"):
+            value = str(version.get(key) or "").strip()
+            if value and value not in candidate_ids:
+                candidate_ids.append(value)
+        lineage = version.get("training_lineage")
+        if isinstance(lineage, Mapping):
+            for key in ("task_id", "training_job_id", "job_id"):
+                value = str(lineage.get(key) or "").strip()
+                if value and value not in candidate_ids:
+                    candidate_ids.append(value)
+        task_id = candidate_ids[0] if len(candidate_ids) == 1 else None
+        task = (task_repository().get(task_id) if task_id else None)
+        attempt = int(getattr(task, "attempt", 0) or 0) if task is not None else None
+        snapshot: Mapping[str, Any] = {}
+        if task is not None and task.project_id == project_id and task.kind is TaskKind.TRAINING:
+            candidate = task_artifacts().read_json(task_id, "snapshot.json", default={})
+            if isinstance(candidate, Mapping):
+                snapshot = candidate
+        snapshot_id = str(snapshot.get("snapshot_id") or "") or None
+        known_result = None
+        blockers: list[str] = []
+        reasons: dict[str, str] = {}
+        truth: dict[str, Any] | None = None
+        if len(candidate_ids) > 1:
+            blockers.append("TRAINING_TASK_BINDING_AMBIGUOUS")
+            reasons["TRAINING_TASK_BINDING_AMBIGUOUS"] = "该版本关联了多个训练任务，无法安全确定唯一训练副本。"
+        elif not candidate_ids:
+            blockers.append("TRAINING_TASK_BINDING_MISSING")
+            reasons["TRAINING_TASK_BINDING_MISSING"] = "该版本没有可证明的正式训练任务归属，不能清理训练副本。"
+        elif task is None or task.project_id != project_id or task.kind is not TaskKind.TRAINING:
+            blockers.append("TRAINING_TASK_NOT_FOUND")
+            reasons["TRAINING_TASK_NOT_FOUND"] = "未找到该版本在原项目下的正式训练任务，不能清理训练副本。"
+        else:
+            # The owner's read-only inspection supplies eligibility, protection
+            # reasons and logical bytes. It never creates a plan or deletes.
+            truth = workspace_service(project_id).inspect(project_id, task_id)
+            models_doc = task_artifacts().read_json(task_id, task.result_ref or "result.json", default={})
+            models = models_doc.get("verified_models") if isinstance(models_doc, Mapping) else []
+            verified_ids = tuple(repository.verified_training_version_identity_readonly(
+                task_id, snapshot_id or "", models if isinstance(models, list) else []))
+            if str(version_id) not in verified_ids:
+                blockers.append("MODEL_VERSION_UNVERIFIED")
+                reasons["MODEL_VERSION_UNVERIFIED"] = "该版本未被原训练任务、快照和已验证模型清单证明为同一训练产物。"
+            elif verified_ids != (str(version_id),):
+                blockers.append("MODEL_VERSION_SHARED")
+                reasons["MODEL_VERSION_SHARED"] = "该训练产物关联了多个已验证版本，无法确定唯一可清理副本。"
+            else:
+                # A receipt is only readable as terminal evidence for this
+                # already-proven unique version and its current task attempt /
+                # snapshot. Missing or mismatched evidence stays unknown.
+                candidate = task_artifacts().read_json(task_id, RECEIPT, default={})
+                if (isinstance(candidate, Mapping) and candidate.get("task_id") == task_id
+                        and candidate.get("attempt") == attempt and snapshot_id
+                        and str(candidate.get("snapshot_id") or "") == snapshot_id):
+                    terminal_status = str(candidate.get("status") or "") in {"deleted", "already_clean"}
+                    # A terminal receipt needs the Owner's explicit three-state
+                    # existence proof for both task-owned paths. Zero logical
+                    # bytes (an empty directory) is not removal evidence.
+                    presence = truth.get("workspace_presence") or {}
+                    states = presence.get("paths") if isinstance(presence.get("paths"), Mapping) else {}
+                    paths_absent = (presence.get("status") == "absent"
+                                    and states.get("work/bundle") == "absent"
+                                    and states.get("work/.bundle-reclaim") == "absent")
+                    if not terminal_status or paths_absent:
+                        known_result = dict(candidate)
+            if truth["eligible"] is not True:
+                blockers.extend(str(item) for item in truth.get("blockers") or [] if str(item) not in blockers)
+                reasons.setdefault("WORKSPACE_PROTECTED", "训练临时空间仍受原所有者保护：" + "、".join(
+                    str(item) for item in truth.get("blockers") or []))
+        if truth is None:
+            truth = {
+                "task_id": task_id, "project_id": project_id, "eligible": False,
+                "blockers": list(blockers), "temporary_logical_bytes": None,
+                "scope": "task_work_bundle_only", "physical_space_released": None,
+                "attempt": attempt, "snapshot_id": snapshot_id,
+                "workspace_presence": {"schema_version": 1, "status": "unknown",
+                    "paths": {"work/bundle": "unknown", "work/.bundle-reclaim": "unknown"}},
+            }
+        else:
+            truth = {**truth, "eligible": truth.get("eligible") is True and not blockers,
+                     "blockers": list(dict.fromkeys([*blockers, *(truth.get("blockers") or [])]))}
+        detail = {
+            "ok": True, "project_id": project_id, "algorithm_id": str(algorithm_id),
+            "version_id": str(version_id), "task_id": task_id,
+            "attempt": truth.get("attempt", attempt), "snapshot_id": truth.get("snapshot_id", snapshot_id),
+            "eligible": truth.get("eligible") is True, "blockers": list(truth.get("blockers") or []),
+            "reason": next((reasons[code] for code in truth.get("blockers") or [] if code in reasons), None),
+            "reason_details": {code: reasons[code] for code in truth.get("blockers") or [] if code in reasons},
+            "temporary_logical_bytes": truth.get("temporary_logical_bytes"),
+            "physical_space_released": truth.get("physical_space_released"),
+            "scope": truth.get("scope"), "known_result": known_result,
+            "workspace_presence": truth.get("workspace_presence"), "workspace": truth,
+        }
+        return detail
+
+    def _workspace_cleanup_error(error):
+        if isinstance(error, Timeout):
+            raise HTTPException(status_code=503, detail={
+                "code": "WORKSPACE_BUSY", "retryable": True,
+                "stage": getattr(error, "workspace_stage", "owner_lock"),
+                "diagnostic_id": getattr(error, "workspace_diagnostic_id", None),
+            }) from error
+        if isinstance(error, sqlite3.Error):
+            raise HTTPException(status_code=503, detail={
+                "code": "WORKSPACE_DATABASE_BUSY", "retryable": True,
+                "stage": getattr(error, "workspace_stage", None),
+                "diagnostic_id": getattr(error, "workspace_diagnostic_id", None),
+            }) from error
+        if isinstance(error, OSError):
+            raise HTTPException(status_code=503, detail={
+                "code": getattr(error, "workspace_code", "TRAINING_WORKSPACE_RETRYABLE"),
+                "message": "临时空间释放结果未确认，请重新核验", "retryable": True,
+                "stage": getattr(error, "workspace_stage", None),
+                "diagnostic_id": getattr(error, "workspace_diagnostic_id", None),
+            }) from error
+        code = getattr(error, "workspace_code", "TRAINING_WORKSPACE_PROTECTED")
+        retryable = bool(getattr(error, "workspace_retryable", False))
+        status = 503 if code == "DISK_SPACE_INSUFFICIENT" else 409
+        blockers = [item for item in str(error).split(",")
+                    if re.fullmatch(r"[A-Z][A-Z0-9_]*", item)]
+        raise HTTPException(status_code=status, detail={
+            "code": code, "blockers": blockers or [code],
+            "retryable": retryable, "stage": getattr(error, "workspace_stage", None),
+            "diagnostic_id": getattr(error, "workspace_diagnostic_id", None),
+        }) from error
+
+    @recovery_router.get("/algorithms/{algorithm_id}/versions/{version_id}/workspace")
+    def algorithm_version_workspace_preview(project_id: str, algorithm_id: str, version_id: str, request: Request):
+        require_workspace_actor(request, project_id)
+        return version_workspace_preview(project_id, algorithm_id, version_id)
+
+    @recovery_router.post("/algorithms/{algorithm_id}/versions/{version_id}/workspace/cleanup")
+    def algorithm_version_workspace_cleanup(project_id: str, algorithm_id: str, version_id: str,
+                                            request: Request, payload: dict = Body(...)):
+        actor_id = require_workspace_actor(request, project_id)
+        preview = version_workspace_preview(project_id, algorithm_id, version_id)
+        if (payload.get("confirm") != "release_training_workspace"
+                or type(payload.get("attempt")) is not int or not payload.get("snapshot_id")):
+            raise HTTPException(status_code=422, detail="请核对版本训练副本预览并明确确认释放")
+        task_id = preview.get("task_id")
+        if not task_id:
+            raise HTTPException(status_code=409, detail={
+                "code": "TRAINING_WORKSPACE_PROTECTED", "blockers": preview["blockers"],
+                "retryable": False,
+            })
+        if not preview["eligible"]:
+            raise HTTPException(status_code=409, detail={
+                "code": "TRAINING_WORKSPACE_PROTECTED", "blockers": preview["blockers"],
+                "retryable": False,
+            })
+        try:
+            result = workspace_service(project_id).cleanup(
+                project_id, task_id, actor=actor_id, expected_attempt=payload["attempt"],
+                expected_snapshot_id=str(payload["snapshot_id"]), expected_version_id=str(version_id),
+            )
+        except Timeout as error:
+            _workspace_cleanup_error(error)
+        except (RuntimeError, sqlite3.Error, OSError) as error:
+            _workspace_cleanup_error(error)
+        refreshed = version_workspace_preview(project_id, algorithm_id, version_id)
+        refreshed["workspace"] = {**refreshed["workspace"], **result}
+        refreshed["known_result"] = result
+        return refreshed
 
     @recovery_router.get("/workspace-history")
     def workspace_history(project_id: str, after: str = "", limit: int = Query(default=20, ge=1, le=20)):

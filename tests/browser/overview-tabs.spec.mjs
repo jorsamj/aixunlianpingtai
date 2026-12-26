@@ -1,4 +1,190 @@
 import {test, expect} from '@playwright/test';
+import {execFileSync} from 'node:child_process';
+
+test('real overview retains project-scoped GT metrics through a refresh failure',async({page,request},info)=>{
+  const create=async name=>{
+    const response=await request.post('/api/projects',{data:{name,labels:[{code:'person',display_name:'人员'}]}});
+    expect(response.ok()).toBe(true);
+    return (await response.json()).id;
+  };
+  const project=await create('总览隔离指标'),other=await create('总览对照项目');
+  const queryOf=value=>new URLSearchParams(value.slice(value.indexOf('?')+1));
+  const issueRequests=[];
+  page.on('request',request=>{
+    const url=new URL(request.url());
+    if(url.pathname===`/api/v61/projects/${project}/materials`)issueRequests.push(url);
+  });
+  const add=async (target,index)=>{
+    const buffer=execFileSync('python',['-c',
+      "from PIL import Image,ImageDraw; import sys; im=Image.new('RGB',(120,90),'#d8e4ed'); ImageDraw.Draw(im).rectangle((10+int(sys.argv[1])*4,12,72,68),fill='#3f6580'); im.save(sys.stdout.buffer,'PNG')",String(index)]);
+    const response=await request.post(`/api/projects/${target}/images`,{multipart:{dataset_id:'default',files:{
+      name:`overview-${index}.png`,mimeType:'image/png',buffer,
+    }}});
+    expect(response.ok()).toBe(true);
+    return (await response.json()).uploaded[0];
+  };
+  const annotated=await add(project,1);
+  const pendingMaterial=await add(project,2);
+  await add(other,3);
+  const gt=await request.post(`/api/projects/${project}/annotations/${annotated.id}`,{data:{
+    boxes:[{class_id:0,label:'person',x1:14,y1:12,x2:72,y2:68}],annotation_state:'annotated',
+    expected_version:annotated.annotation_version,source_content_sha256:annotated.content_sha256,
+  }});
+  expect(gt.ok(),await gt.text()).toBe(true);
+  const algorithm=await request.post(`/api/v12/projects/${project}/algorithms`,{data:{
+    name:'总览指标归属核验',algorithm_type:'yolo_ultralytics',
+  }});
+  expect(algorithm.ok(),await algorithm.text()).toBe(true);
+  await page.setViewportSize({width:1280,height:720});
+  await page.goto(`/app/#/projects/${project}/overview`);
+  const metrics=page.locator('dl[aria-label="项目生产指标"]');
+  const amount=label=>metrics.locator('div').filter({has:page.getByText(label,{exact:true})}).locator('dd');
+  await expect(amount('素材')).toHaveText('2');
+  await expect(amount('已标注')).toHaveText('1');
+  await expect(amount('标注框')).toHaveText('1');
+  await expect(amount('标注率')).toHaveText('50.0%');
+  await expect(amount('算法总数')).toHaveText('1');
+  await expect(metrics.locator('dt')).toHaveText(['标注率','已标注','素材','标注框','算法总数','数据集']);
+  const primaryMetric=metrics.locator('div').filter({has:page.getByText('标注率',{exact:true})});
+  const secondaryMetric=metrics.locator('div').filter({has:page.getByText('算法总数',{exact:true})});
+  await expect(primaryMetric).toHaveClass(/is-primary/);
+  await expect(primaryMetric.locator('dd')).toHaveCSS('font-size','28px');
+  await expect(secondaryMetric).toHaveClass(/is-secondary/);
+  await expect(secondaryMetric.locator('dd')).toHaveCSS('font-size','20px');
+  const noFailures=page.getByRole('region',{name:'待处理失败任务',exact:true});
+  await expect(noFailures).toContainText('当前读取范围内没有待处理失败任务。');
+  await expect(noFailures).not.toHaveClass(/has-failures/);
+  let fail=true;
+  await page.route('**/api/v53/bootstrap/snapshot**',route=>{
+    if(!fail||new URL(route.request().url()).searchParams.get('core')!=='true')return route.continue();
+    fail=false;
+    return route.abort('failed');
+  });
+  const overview=page.getByRole('region',{name:'算法生产总览',exact:true});
+  const refresh=overview.getByRole('button',{name:'刷新概况',exact:true});
+  await refresh.click();
+  await expect(overview.getByRole('alert')).toBeVisible();
+  await expect(overview.getByRole('status')).toContainText('以下为最近一次成功读取的指标；当前刷新失败，不代表最新值。');
+  await expect(amount('标注率')).toHaveText('50.0%');
+  const secondPending=await add(project,4);
+  await refresh.click();
+  await expect(overview.getByRole('alert')).toHaveCount(0);
+  await expect(overview.getByRole('status')).toHaveCount(0);
+  await expect(amount('素材')).toHaveText('3');
+  await expect(amount('标注率')).toHaveText('33.3%');
+  await page.screenshot({path:info.outputPath('overview-formal-material-denominator.png'),animations:'disabled'});
+  await overview.getByRole('link',{name:'算法库',exact:true}).click();
+  await expect(page.getByText('总览指标归属核验',{exact:true})).toBeVisible();
+  // G02.1 real-backend quality centre: the coverage denominator is the same
+  // project-scoped 3/1 truth. The material tab defaults to 质量问题, so choose
+  // 全部 to inspect the real drill-down set; only this project's files appear and
+  // the detail link keeps the real material identity.
+  await page.goto(`/app/#/projects/${project}/quality`);
+  const coverage=page.getByRole('progressbar',{name:'素材标注覆盖率'});
+  await expect(coverage).toHaveAttribute('aria-valuenow','33');
+  const measures=page.locator('dl.measures');
+  await expect(measures.locator('div').filter({has:page.getByText('素材',{exact:true})}).locator('dd')).toHaveText('3');
+  await expect(measures.locator('div').filter({has:page.getByText('已标注',{exact:true})}).locator('dd')).toHaveText('1');
+  await page.getByRole('button',{name:'查看质量问题',exact:true}).click();
+  await expect(page.getByRole('tab',{name:'素材与标注',exact:true})).toHaveAttribute('aria-selected','true');
+  const filterSelect=page.locator('.quality-centre .tools .el-select').first();
+  await expect(filterSelect).toContainText('质量问题');
+  await expect.poll(()=>queryOf(page.url()).get('quality_status')).toBe('issue');
+  await expect.poll(()=>issueRequests.some(url=>url.searchParams.get('quality_status')==='issue')).toBe(true);
+  await page.reload();
+  await expect(page.getByRole('tab',{name:'素材与标注',exact:true})).toHaveAttribute('aria-selected','true');
+  await expect(filterSelect).toContainText('质量问题');
+  expect(issueRequests.at(-1).searchParams.get('quality_status')).toBe('issue');
+  await filterSelect.click();
+  await page.getByRole('option',{name:'全部',exact:true}).click();
+  const materialRow=page.getByRole('row').filter({hasText:'overview-1.png'});
+  await expect(materialRow).toBeVisible({timeout:30000});
+  await expect(materialRow).toContainText('已标注');
+  await expect(materialRow).toContainText('未提供');
+  await expect(page.getByRole('row').filter({hasText:'overview-2.png'})).toContainText('未标注');
+  await expect(page.getByRole('row').filter({hasText:'overview-3.png'})).toHaveCount(0);
+  await expect(materialRow.getByRole('link',{name:'素材详情',exact:true})).toHaveAttribute('href',/detail=/);
+  await page.screenshot({path:info.outputPath('quality-centre-real-coverage-drilldown.png'),animations:'disabled'});
+  await page.route(`**/api/v62/projects/${project}/tasks?**`,route=>route.fulfill({json:{
+    ok:true,project_id:project,items:[{task_id:'quality-failed-task',project_id:project,kind:'TRAINING',status:'FAILED',algorithm_id:'quality-algorithm',version_id:'quality-version'}],
+    next_cursor:null,filter_options:{status:['FAILED']},
+  }}));
+  await page.getByRole('tab',{name:'训练与评测',exact:true}).click();
+  await expect(page.getByRole('link',{name:'查看恢复资格',exact:true})).toHaveAttribute('href',/\/training\/tasks\?.*task=quality-failed-task/);
+  await page.screenshot({path:info.outputPath('quality-centre-task-recovery-1280x720.png'),animations:'disabled'});
+  await page.getByRole('link',{name:'高级评测',exact:true}).click();
+  await expect(page.locator('[data-advanced-evaluation]').getByRole('heading',{name:'模型深度评测',exact:true})).toBeVisible();
+  await expect(page.getByRole('link',{name:'返回质量中心',exact:true})).toBeVisible();
+  await page.screenshot({path:info.outputPath('quality-centre-legacy-advanced-evaluation-1280x720.png'),animations:'disabled'});
+  await page.getByRole('link',{name:'返回质量中心',exact:true}).click();
+  await expect(page).toHaveURL(new RegExp(`/app/#/projects/${project}/quality(?:$|[?])`));
+  await expect(page.getByRole('heading',{name:'标注与训练质量',exact:true})).toBeVisible();
+  await page.getByRole('link',{name:'场景实测任务',exact:true}).click();
+  await expect(page).toHaveURL(new RegExp(`/projects/${project}/scenario-validation(?:$|[?])`));
+  await expect(page.getByRole('button',{name:'新建场景检测',exact:true})).toBeVisible();
+  await page.goBack();
+  await expect(page.getByRole('heading',{name:'标注与训练质量',exact:true})).toBeVisible();
+  await page.getByRole('link',{name:'母模型评测',exact:true}).click();
+  await expect(page).toHaveURL(new RegExp(`/projects/${project}/quality/mother-model-evaluations(?:$|[?])`));
+  await expect(page.getByRole('heading',{name:'评测历史',exact:true})).toBeVisible();
+  await page.goBack();
+  await expect(page.getByRole('heading',{name:'标注与训练质量',exact:true})).toBeVisible();
+  await page.getByRole('link',{name:'标签审计',exact:true}).click();
+  await expect(page).toHaveURL(new RegExp(`/projects/${project}/labels(?:$|[?])`));
+  await expect(page.getByRole('region',{name:'标签管理',exact:true})).toBeVisible();
+  await page.goBack();
+  await expect(page.getByRole('heading',{name:'标注与训练质量',exact:true})).toBeVisible();
+  await page.getByRole('link',{name:'清洗与治理',exact:true}).click();
+  await expect(page).toHaveURL(new RegExp(`/projects/${project}/ai/cleaning(?:$|[?])`));
+  await expect(page.getByRole('region',{name:'素材清洗任务',exact:true})).toBeVisible();
+  await page.goBack();
+  await expect(page.getByRole('heading',{name:'标注与训练质量',exact:true})).toBeVisible();
+  await page.getByRole('tab',{name:'质量概览',exact:true}).click();
+  await page.getByRole('button',{name:'查看待处理',exact:true}).click();
+  await expect(page.getByRole('tab',{name:'素材与标注',exact:true})).toHaveAttribute('aria-selected','true');
+  const pendingFilter=page.locator('.quality-centre .tools .el-select').first();
+  await expect(pendingFilter).toContainText('待处理');
+  await expect.poll(()=>queryOf(page.url()).get('quality_status')).toBe('pending_decision');
+  await expect.poll(()=>issueRequests.some(url=>url.searchParams.get('quality_status')==='pending_decision')).toBe(true);
+  const pendingRow=page.getByRole('row').filter({hasText:'overview-2.png'});
+  await expect(pendingRow).toBeVisible();
+  await expect(page.getByRole('row').filter({hasText:'overview-4.png'})).toBeVisible();
+  await expect(page.getByRole('row').filter({hasText:'overview-1.png'})).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByRole('tab',{name:'素材与标注',exact:true})).toHaveAttribute('aria-selected','true');
+  await expect(pendingFilter).toContainText('待处理');
+  await expect(page.getByRole('row').filter({hasText:'overview-2.png'})).toBeVisible();
+  await expect(page.getByRole('row').filter({hasText:'overview-4.png'})).toBeVisible();
+  await expect(page.getByRole('row').filter({hasText:'overview-1.png'})).toHaveCount(0);
+  expect(issueRequests.at(-1).searchParams.get('quality_status')).toBe('pending_decision');
+  await page.screenshot({path:info.outputPath('quality-centre-pending-after-reload.png'),animations:'disabled'});
+  await page.getByRole('row').filter({hasText:'overview-2.png'}).getByRole('link',{name:'素材详情',exact:true}).click();
+  await expect(page).toHaveURL(new RegExp(`/projects/${project}/materials\\?.*detail=${pendingMaterial.id}`));
+  await expect(page.locator('.detail-overview')).toBeVisible({timeout:30000});
+  const detailReturn=queryOf(page.url()).get('back')||'';
+  expect(queryOf(detailReturn).get('quality_status')).toBe('pending_decision');
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog',{name:'overview-2.png',exact:true})).toBeHidden();
+  await page.locator('.app-header .workspace-back-button').click();
+  await expect(page).toHaveURL(new RegExp(`/projects/${project}/quality\\?.*tab=issues`));
+  await expect(page.getByRole('tab',{name:'素材与标注',exact:true})).toHaveAttribute('aria-selected','true');
+  await expect(pendingFilter).toContainText('待处理');
+  await expect(page.getByRole('row').filter({hasText:'overview-2.png'})).toBeVisible();
+  await expect(page.getByRole('row').filter({hasText:'overview-1.png'})).toHaveCount(0);
+  await page.getByRole('row').filter({hasText:'overview-2.png'}).getByRole('link',{name:'标注',exact:true}).click();
+  await expect(page).toHaveURL(new RegExp(`/projects/${project}/materials/annotate\\?.*image=${pendingMaterial.id}`));
+  await expect(page.getByRole('region',{name:'正式人工标注编辑',exact:true})).toBeVisible({timeout:30000});
+  const annotateReturn=queryOf(page.url()).get('back')||'';
+  expect(queryOf(annotateReturn).get('quality_status')).toBe('pending_decision');
+  await page.locator('.app-header .workspace-back-button').click();
+  await expect(page).toHaveURL(new RegExp(`/projects/${project}/quality\\?.*tab=issues`));
+  await expect(page.getByRole('tab',{name:'素材与标注',exact:true})).toHaveAttribute('aria-selected','true');
+  await expect(pendingFilter).toContainText('待处理');
+  await expect(page.getByRole('row').filter({hasText:'overview-2.png'})).toBeVisible();
+  await expect(page.getByRole('row').filter({hasText:'overview-4.png'})).toBeVisible();
+  await expect(page.getByRole('row').filter({hasText:'overview-1.png'})).toHaveCount(0);
+  await page.screenshot({path:info.outputPath('quality-centre-pending-returned-from-annotation.png'),animations:'disabled'});
+});
 
 test('three overview tabs preserve production owner, render scoped facts and fail closed on telemetry', async ({page}) => {
   const pageErrors=[];

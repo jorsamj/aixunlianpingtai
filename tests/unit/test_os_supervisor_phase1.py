@@ -146,15 +146,40 @@ def test_real_nonroot_socket_and_kernel_peer_credentials(tmp_path):
     endpoint = tmp_path / "supervisor.sock"
     service = SupervisorService(endpoint, allowed_uid=os.geteuid(),
                                 allowed_gid=os.getegid())
+    ready = threading.Event()
+    startup_errors: list[BaseException] = []
+    original_bind = service.bind
+
+    def start_service():
+        # Reuse the real SupervisorService.bind() so the event is published
+        # only after the actual Unix listener has bind/listen/chmod completed.
+        # serve() normally calls bind() itself; the instance no-op prevents a
+        # second bind while retaining the real accept/dispatch/cleanup loop.
+        try:
+            original_bind(test_only_unprivileged=True)
+            ready.set()
+            service.bind = lambda **_: None  # type: ignore[method-assign]
+            service.serve(test_only_unprivileged=True)
+        except BaseException as error:
+            startup_errors.append(error)
+            ready.set()
+
     runner = threading.Thread(
-        target=lambda: service.serve(test_only_unprivileged=True),
+        target=start_service,
         daemon=True)
     runner.start()
-    for _ in range(200):
-        if endpoint.is_socket():
-            break
-        time.sleep(0.01)
     try:
+        if not ready.wait(timeout=10):
+            raise AssertionError(
+                "SupervisorService.bind did not become ready within 10s; "
+                f"startup_errors={startup_errors!r}; runner_alive={runner.is_alive()}; "
+                f"endpoint_exists={endpoint.exists()}")
+        if startup_errors:
+            reason = startup_errors[0]
+            raise AssertionError(
+                f"SupervisorService startup failed before readiness: "
+                f"{type(reason).__name__}: {reason}") from reason
+        assert runner.is_alive()
         assert endpoint.is_socket()
         client = SupervisorClient(
             str(endpoint), expected_supervisor_uid=os.geteuid())

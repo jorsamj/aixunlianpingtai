@@ -34,6 +34,10 @@ on:
       - tests/frontend/external-algorithm-platform.test.mjs
       - tests/frontend/changlian-data-browser.test.mjs
       - tests/browser/external-algorithm-platform.spec.mjs
+      - frontend/src/app/PlatformIntegration.vue
+      - frontend/package*.json
+      - frontend/vite.app.config.ts
+      - tools/verify_vue_app_offline.mjs
       - tests/browser/changlian-data-browser.spec.mjs
       - tests/frontend/model-artifact-runtime.test.mjs
       - tests/frontend/algorithm-list-runtime.test.mjs
@@ -79,6 +83,10 @@ on:
       - tests/frontend/external-algorithm-platform.test.mjs
       - tests/frontend/changlian-data-browser.test.mjs
       - tests/browser/external-algorithm-platform.spec.mjs
+      - frontend/src/app/PlatformIntegration.vue
+      - frontend/package*.json
+      - frontend/vite.app.config.ts
+      - tools/verify_vue_app_offline.mjs
       - tests/browser/changlian-data-browser.spec.mjs
       - tests/frontend/model-artifact-runtime.test.mjs
       - tests/frontend/algorithm-list-runtime.test.mjs
@@ -368,6 +376,12 @@ jobs:
           boto3 oss2 cryptography pydantic
       - name: Install frontend dependencies
         run: npm ci
+      - name: Install standalone Vue dependencies
+        working-directory: frontend
+        run: npm ci
+      - name: Build and verify the offline Vue app for reconciliation
+        working-directory: frontend
+        run: npm run build:app
       - name: Real Chrome ChangLian manual connectivity flow
         run: npx playwright test tests/browser/external-algorithm-platform.spec.mjs tests/browser/changlian-data-browser.spec.mjs
       - name: Browser permanent guards

@@ -70,6 +70,9 @@ export function normalizeVideoTask(task = {}) {
   const runtimeText = ['QUEUED', 'WAITING_RESOURCE'].includes(status)
     ? queuedRuntime
     : recoveryRuntime;
+  const extractedRaw = task.result?.extracted_frames ?? task.extracted_frames;
+  const extractedFramesKnown = typeof extractedRaw === 'number'
+    && Number.isSafeInteger(extractedRaw) && extractedRaw >= 0;
   return {
     ...task,
     status,
@@ -81,7 +84,8 @@ export function normalizeVideoTask(task = {}) {
     attempt,
     runtimeText,
     samplingText,
-    extractedFrames: Number(task.result?.extracted_frames ?? task.extracted_frames ?? 0),
+    extractedFrames: extractedFramesKnown ? extractedRaw : 0,
+    extractedFramesKnown,
   };
 }
 

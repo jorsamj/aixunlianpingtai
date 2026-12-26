@@ -3,6 +3,7 @@ import {computed,onBeforeUnmount,onMounted,ref} from 'vue';
 import {useRoute,useRouter} from 'vue-router';
 import {request} from './http';
 import {useWorkspace} from './main';
+import {confirmMaterialSelection,saveMaterialSelection} from './material-selection';
 import {getUploadBatchReceipt,type UploadBatchReceipt} from '../api/upload-batches';
 import {
   isUploadSessionUnresolved,listUploadSessions,readOwnedUploadSession,updateUploadIndex,
@@ -26,6 +27,17 @@ const controller=new AbortController();
 let timer:number|undefined;
 const alive=()=>!controller.signal.aborted;
 const actorKey=computed(()=>String(workspace.actorKey||workspace.username||''));
+const materialKeys=['query','label','annotation_state','processing_status','quality_status','storage_source_id','source_batch_id','created_from','created_to','dataset_id','page','layout','detail'];
+function contextQuery(){
+  const query:Record<string,string>={};
+  for(const key of materialKeys){
+    const value=route.query[key];
+    if(typeof value==='string'&&value)query[key]=value;
+  }
+  if(typeof route.query.returnTo==='string'&&route.query.returnTo)query.returnTo=route.query.returnTo;
+  return query;
+}
+function childQuery(){return {...contextQuery(),back:route.fullPath}}
 const ZIP_STATUS:Record<string,string>={uploading:'传输中',paused:'已暂停',merging:'服务端合并',validating:'校验与扫描',selecting:'等待标签确认',queued:'后台排队',waiting:'等待处理',running:'正在解压与入库',done:'导入完成',failed:'失败',cancelled:'已取消',unknown:'状态待核验'};
 const rows=computed<UnifiedRow[]>(()=>{
   const result:UnifiedRow[]=[];
@@ -147,7 +159,7 @@ async function load(force=false){
   finally{loading=false;busy.value=false}
 }
 function refresh(){void load(true)}
-function openNativeUpload(){void router.push({name:'material-upload',params:{projectId}})}
+function openNativeUpload(){void router.push({name:'material-upload',params:{projectId},query:childQuery()})}
 async function continueSession(row:ImageSessionRow){
   let switched=false;
   try{
@@ -168,9 +180,10 @@ async function continueSession(row:ImageSessionRow){
       switched=true;
     });
   }catch(cause){error.value=cause instanceof Error?cause.message:'另一个标签页正在修改上传身份，未切换。'}
-  if(switched)void router.push({name:'material-upload',params:{projectId}});
+  if(switched)void router.push({name:'material-upload',params:{projectId},query:childQuery()});
 }
 async function viewImages(row:ImageSessionRow){
+  const actor=workspace.actorKey;
   const ids:string[]=[];
   for(const requestId of row.session.requestIds.slice(0,100)){
     try{
@@ -183,20 +196,22 @@ async function viewImages(row:ImageSessionRow){
   }
   if(!ids.length){error.value='服务器回执没有可定位的已入库素材。';return}
   try{
-    sessionStorage.setItem('materials.selection:'+JSON.stringify([workspace.actorKey,projectId]),
-      JSON.stringify([...new Set(ids)].slice(0,200)));
-  }catch{/* selection is optional */}
-  void router.push({name:'materials',params:{projectId}});
+    const selected=[...new Set(ids)].slice(0,200);
+    const revision=await confirmMaterialSelection(projectId,selected,controller.signal);
+    if(!alive()||workspace.actorKey!==actor)return;
+    saveMaterialSelection(actor,projectId,selected,revision);
+    await router.push({name:'materials',params:{projectId},query:{...childQuery(),detail:undefined}});
+  }catch(cause){if(alive())error.value='无法核对上传回执中的素材：'+(cause as Error).message}
 }
 function zipProgress(job:ZipJob){const value=job.zip_display_progress??job.progress;
   return typeof value==='number'&&Number.isFinite(value)?Math.max(0,Math.min(100,Math.round(value))):0}
-function openNativeZip(){void router.push({name:'material-zip-import',params:{projectId}})}
-function openJob(job?:ZipJob){void router.push({name:'material-zip-import',params:{projectId},query:job?{job:job.id}:{}})}
-function viewMaterials(job?:ZipJob){void router.push({name:'materials',params:{projectId},query:job?{source_batch_id:job.id}:{}})}
+function openNativeZip(){void router.push({name:'material-zip-import',params:{projectId},query:childQuery()})}
+function openJob(job?:ZipJob){void router.push({name:'material-zip-import',params:{projectId},query:{...childQuery(),...(job?{job:job.id}:{})}})}
+function viewMaterials(job?:ZipJob){void router.push({name:'materials',params:{projectId},query:{...childQuery(),...(job?{source_batch_id:job.id}:{})}})}
 onMounted(()=>{void load();timer=window.setInterval(()=>{if(active.value)void load()},3000)});
 onBeforeUnmount(()=>{controller.abort();if(timer!==undefined)window.clearInterval(timer)});
 </script>
-<template><section class="upload-tasks"><header class="tasks-head"><div><button class="back" @click="router.push({name:'materials',params:{projectId}})">返回素材库</button><p>查看图片上传回执、待确认素材和 ZIP 导入任务。</p></div><div class="head-actions"><el-button type="primary" @click="openNativeUpload">上传图片</el-button><el-button @click="openNativeZip">ZIP 数据集导入</el-button><el-button :loading="busy" @click="refresh">刷新</el-button></div></header>
+<template><section class="upload-tasks"><header class="tasks-head"><div><p>查看图片上传回执、待确认素材和 ZIP 导入任务。</p></div><div class="head-actions"><el-button type="primary" @click="openNativeUpload">上传图片</el-button><el-button @click="openNativeZip">ZIP 数据集导入</el-button><el-button :loading="busy" @click="refresh">刷新</el-button></div></header>
  <el-alert v-if="error" :title="error" type="error" :closable="false"/>
  <el-alert v-if="!rows.length&&!busy" title="当前账号与项目没有可核验的上传批次；不会扫描其他账号或其他浏览器的本地记录。" type="info" :closable="false"/>
  <section class="task-section"><header><div><h3>图片上传回执</h3><p>显示当前账号在本机发起的批次，以服务器回执确认入库。</p></div><small v-if="loadedAt">更新于 {{ loadedAt }}</small></header><el-table :data="imageRows" row-key="key" empty-text="本机没有可核验的图片上传批次"><el-table-column label="批次" min-width="220"><template #default="{row}"><b>{{ row.title }}</b><small>{{ row.requestId }}</small><small v-if="row.partial">请求较多，仅核验前 100 个分片回执；未核验部分保持待确认。</small></template></el-table-column><el-table-column label="状态" min-width="150"><template #default="{row}"><el-tag type="info">{{ row.statusLabel }}</el-tag><small v-if="row.pendingConfirm">待人工确认</small><small v-if="row.recoverable">待核验</small><small>{{ row.transfer }}</small></template></el-table-column><el-table-column label="服务端回执" min-width="220"><template #default="{row}">{{ row.stage }}<small>{{ row.detail }}</small></template></el-table-column><el-table-column label="操作" min-width="210"><template #default="{row}"><div class="row-actions"><el-button v-if="row.recoverable" link type="primary" @click="continueSession(row)">核验 / 继续处理</el-button><el-button v-if="row.pendingConfirm" link type="primary" @click="continueSession(row)">继续上传确认</el-button><el-button v-if="row.uploaded" link @click="viewImages(row)">查看已入库素材</el-button></div></template></el-table-column></el-table></section>
@@ -204,10 +219,10 @@ onBeforeUnmount(()=>{controller.abort();if(timer!==undefined)window.clearInterva
  <p class="footnote">图片上传：按原 request_id 查询，不自动重复提交。ZIP：关闭视图不会取消后台任务，取消必须从任务操作明确发起。</p>
 </section></template>
 <style scoped>
-.upload-tasks{padding:24px;min-width:0}.tasks-head{display:flex;justify-content:space-between;gap:16px;align-items:flex-start;margin-bottom:16px}.tasks-head h2{margin:8px 0 6px;font-size:22px}.tasks-head p{margin:0;color:#64748b;line-height:1.7;max-width:760px}.back{border:0;background:transparent;color:#2563eb;cursor:pointer;padding:0}.head-actions{display:flex;gap:8px;flex-wrap:wrap}.task-section{background:white;border:1px solid #e2e8f0;border-radius:12px;padding:16px;margin:16px 0}.task-section header{display:flex;justify-content:space-between;gap:12px;align-items:flex-start}.task-section h3{margin:0 0 4px;font-size:17px}.task-section p{margin:0 0 12px;color:#64748b;font-size:13px}.task-section small{display:block;color:#64748b;line-height:1.6;overflow-wrap:anywhere}.row-actions{display:flex;flex-direction:column;align-items:flex-start;gap:4px}.row-actions :deep(.el-button){margin:0}.footnote{font-size:12px;color:#64748b;line-height:1.8;margin:14px 0 0}@media(max-width:720px){.upload-tasks{padding:14px}.tasks-head{flex-direction:column}}
+.upload-tasks{padding:24px;min-width:0}.tasks-head{display:flex;justify-content:space-between;gap:16px;align-items:flex-start;margin-bottom:16px}.tasks-head h2{margin:8px 0 6px;font-size:22px}.tasks-head p{margin:0;color:var(--workspace-muted);line-height:1.7;max-width:760px}.back{border:0;background:transparent;color:var(--el-color-primary);cursor:pointer;padding:0}.head-actions{display:flex;gap:8px;flex-wrap:wrap}.task-section{background:var(--ui-surface);border:1px solid var(--ui-border);border-radius:12px;padding:16px;margin:16px 0}.task-section header{display:flex;justify-content:space-between;gap:12px;align-items:flex-start}.task-section h3{margin:0 0 4px;font-size:17px}.task-section p{margin:0 0 12px;color:var(--workspace-muted);font-size:13px}.task-section small{display:block;color:var(--workspace-muted);line-height:1.6;overflow-wrap:anywhere}.row-actions{display:flex;flex-direction:column;align-items:flex-start;gap:4px}.row-actions :deep(.el-button){margin:0}.footnote{font-size:12px;color:var(--workspace-muted);line-height:1.8;margin:14px 0 0}@media(max-width:720px){.upload-tasks{padding:14px}.tasks-head{flex-direction:column}}
 </style>
 
 <style scoped>
-.tasks-head h2{font-size:20px;line-height:1.3}.tasks-head p{font-size:13px;line-height:1.6}.back:focus-visible{outline:2px solid var(--el-color-primary,#409eff);outline-offset:3px;border-radius:2px}.head-actions :deep(.el-button + .el-button){margin-left:0}.task-section{border-color:var(--el-border-color-light,#e2e8f0);border-radius:8px;background:var(--el-bg-color,#fff)}.task-section h3{font-size:16px}.task-section :deep(.el-table .cell){line-height:1.6;overflow-wrap:anywhere}.task-section :deep(.el-table th.el-table__cell){background:var(--el-fill-color-light,#f8fafc)}.task-section :deep(.el-tag){margin-bottom:4px}.row-actions{gap:2px}.footnote{line-height:1.6}
+.tasks-head h2{font-size:20px;line-height:1.3}.tasks-head p{font-size:13px;line-height:1.6}.back:focus-visible{outline:2px solid var(--el-color-primary,var(--ui-primary));outline-offset:3px;border-radius:2px}.head-actions :deep(.el-button + .el-button){margin-left:0}.task-section{border-color:var(--el-border-color-light,var(--ui-border));border-radius:8px;background:var(--el-bg-color,var(--ui-surface))}.task-section h3{font-size:16px}.task-section :deep(.el-table .cell){line-height:1.6;overflow-wrap:anywhere}.task-section :deep(.el-table th.el-table__cell){background:var(--el-fill-color-light,var(--ui-surface-muted))}.task-section :deep(.el-tag){margin-bottom:4px}.row-actions{gap:2px}.footnote{line-height:1.6}
 @media(max-width:720px){.task-section{padding:12px}.task-section header{flex-wrap:wrap}}
 </style>

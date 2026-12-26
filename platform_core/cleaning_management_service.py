@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional
 from fastapi import Query, HTTPException
 from .cleaning_management_contracts import V47CleanConfirmReq, V47CleanReq, V47CleanRuntimeReq
+from .cleaning_batches import clean_result_source_sha256
 
 import json
 import sqlite3
@@ -277,6 +278,14 @@ class CleaningManagementService:
                     'box_count': int(material.get('box_count') or 0),
                     'labels': list(material.get('labels') or []),
                 })
+                if page is not None and material:
+                    scanned_sha = clean_result_source_sha256(item)
+                    current_sha = str(material.get('content_sha256') or '').lower()
+                    if scanned_sha and scanned_sha != current_sha:
+                        item['preview_stale'] = True
+                    else:
+                        item['thumbnail_url'] = material.get('thumbnail_url') or ''
+                        item['content_sha256'] = current_sha
         if page is None:
             projection['annotation_audit'] = self._v47_durable_annotation_audit(task_id, project_id)
         return {'items': items, **projection}
@@ -372,7 +381,6 @@ class CleaningManagementService:
 
     def _v47_validate_clean_confirmation(self, project_id: str, task_id: str, *, skip_image_ids=(), skipped_source_hashes=None) -> set[str]:
         """Fail closed before any destructive or processed-status confirmation."""
-        from platform_core.cleaning_batches import clean_result_source_sha256
 
         path = self.dependencies.shared_task_artifacts().artifact_path(task_id, MATERIAL_BATCH_SELECTION_REF)
         if not path.is_file():

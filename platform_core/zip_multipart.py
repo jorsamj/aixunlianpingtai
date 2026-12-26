@@ -13,6 +13,11 @@ from typing import Any, BinaryIO, Callable
 
 from filelock import FileLock
 
+from platform_core.performance_diagnostics import (
+    count as performance_count,
+    window as performance_window,
+)
+
 
 DEFAULT_PART_SIZE = 8 * 1024 * 1024
 MIN_PART_SIZE = 4 * 1024 * 1024
@@ -90,6 +95,7 @@ class ZipMultipartRepository:
         return self._dir(upload_id) / 'parts' / f'{int(part_number):06d}.part'
 
     def _read(self, upload_id: str) -> dict[str, Any]:
+        performance_count('zip.multipart.meta_reads')
         path = self._meta_path(upload_id)
         if not path.is_file():
             raise FileNotFoundError(upload_id)
@@ -196,7 +202,9 @@ class ZipMultipartRepository:
             received = 0
             for index in range(total_parts):
                 path = self._part_path(upload_id, index)
+                performance_count('zip.multipart.part_probes')
                 if path.is_file():
+                    performance_count('zip.multipart.part_stats')
                     completed.append(index)
                     received += path.stat().st_size
         return {
@@ -314,11 +322,12 @@ class ZipMultipartRepository:
     def write_part(self, upload_id: str, part_number: int, stream: BinaryIO) -> dict[str, Any]:
         # Different part numbers are independent and may be written in parallel.
         # A per-part lock protects duplicate retries without serialising the whole upload.
-        with self.lock:
-            meta = self._read(upload_id)
-            if self._expired(meta, self._meta_path(upload_id)):
-                self._remove_upload_dir(self._dir(upload_id))
-                raise FileNotFoundError(upload_id)
+        with performance_window('zip.multipart.entry_lock'):
+            with self.lock:
+                meta = self._read(upload_id)
+                if self._expired(meta, self._meta_path(upload_id)):
+                    self._remove_upload_dir(self._dir(upload_id))
+                    raise FileNotFoundError(upload_id)
         if meta.get('status') == 'completed':
             return self._public(meta)
         if meta.get('status') != 'uploading':
@@ -334,9 +343,10 @@ class ZipMultipartRepository:
         target.parent.mkdir(parents=True, exist_ok=True)
         part_lock = FileLock(str(target) + '.lock', timeout=30)
         with part_lock:
-            with self.lock:
-                if self._read(upload_id).get('status') != 'uploading':
-                    raise ValueError('multipart upload is paused or cancelled')
+            with performance_window('zip.multipart.recheck_lock'):
+                with self.lock:
+                    if self._read(upload_id).get('status') != 'uploading':
+                        raise ValueError('multipart upload is paused or cancelled')
             temporary = target.with_suffix('.tmp')
             written = 0
             digest = hashlib.sha256()
@@ -352,14 +362,15 @@ class ZipMultipartRepository:
                 temporary.unlink(missing_ok=True)
                 raise ValueError(f'multipart part size mismatch: {written}/{expected}')
             temporary.replace(target)
-        with self.lock:
-            latest = self._read(upload_id)
-            if latest.get('status') == 'cancelled':
-                target.unlink(missing_ok=True)
-                raise ValueError('multipart upload is cancelled')
-            self._touch(latest)
-            _atomic_json(self._meta_path(upload_id), latest)
-            public = self._public(latest)
+        with performance_window('zip.multipart.ack_lock'):
+            with self.lock:
+                latest = self._read(upload_id)
+                if latest.get('status') == 'cancelled':
+                    target.unlink(missing_ok=True)
+                    raise ValueError('multipart upload is cancelled')
+                self._touch(latest)
+                _atomic_json(self._meta_path(upload_id), latest)
+                public = self._public(latest)
         return {**public, 'part_number': number, 'part_sha256': digest.hexdigest()}
 
     def assemble(

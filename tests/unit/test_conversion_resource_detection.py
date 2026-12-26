@@ -81,3 +81,20 @@ def test_dead_worker_does_not_keep_checking_for_the_entire_lease():
         'owner_started_at':1000.0}
     result=detection.observe(original)['detection']
     assert result['state']=='expired' and result['reason']=='interrupted_detection'
+
+
+def test_every_configured_local_tool_path_invalidates_old_observation_when_changed(tmp_path):
+    fields=('python_path','ultralytics_python','paddledet_dir','paddle2onnx_path','tool_root','trtexec_path','atc_path','env_script')
+    for field in fields:
+        tool=tmp_path/field
+        tool.write_text('sdk-v1',encoding='utf-8')
+        original={'id':f'isolated-path-{field}','kind':'rockchip','mode':'local',
+                  'config_revision':f'rev-{field}',field:str(tool),
+                  'last_checked_at':datetime.now(timezone.utc).isoformat(),
+                  'status':'ready','targets':['rockchip']}
+        row={**original,'detection_config_key':detection.resource_configuration_key(original),
+             'detection_environment_fingerprint':detection.environment_fingerprint(original)}
+        assert detection.observe(row)['detection']['state']=='available',field
+        tool.write_text('sdk-v2-changed',encoding='utf-8')
+        changed=detection.observe(row)['detection']
+        assert changed['state']=='expired' and changed['reason']=='local_environment_changed',field

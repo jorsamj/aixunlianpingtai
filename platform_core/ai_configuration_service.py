@@ -1,5 +1,6 @@
 """Domain orchestration over the existing persistence, worker and receipt owners."""
 from __future__ import annotations
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Callable
 from fastapi import HTTPException
@@ -15,6 +16,7 @@ from io import BytesIO
 import requests
 from PIL import Image
 from filelock import FileLock
+from filelock import Timeout as FileLockTimeout
 from platform_core import auto_label as auto_label_core
 from platform_core.errors import PlatformError
 from platform_core.prompts import render_prompt, template_version_id, version_template
@@ -41,6 +43,8 @@ class AiConfigurationDependencies:
     normalize_label: Callable[..., Any]
     now_iso: Callable[..., Any]
     write_json: Callable[..., Any]
+    # Optional read-only lookup of still-active AI tasks that froze this template.
+    active_prompt_references: Callable[..., Any] | None = None
 
 
 class AiConfigurationService:
@@ -58,6 +62,9 @@ class AiConfigurationService:
             detect_url = (payload.detect_url or payload.base_url or "").strip()
             if not detect_url:
                 raise HTTPException(status_code=400, detail="检测接口地址不能为空")
+            items = self.dependencies._v35_model_items()
+            if len(items) >= 100:
+                raise HTTPException(status_code=409, detail="模型配置已达上限 100 条；本次未新增，也未修改现有配置或凭据。可编辑现有配置，或停用不再使用的配置后再新增。")
             config_id = uuid.uuid4().hex[:12]
             item = payload.model_dump() if hasattr(payload, "model_dump") else payload.dict()
             self.dependencies._v35_normalize_adapter(item)
@@ -70,10 +77,9 @@ class AiConfigurationService:
                 self.dependencies._v35_secret_store().set(reference, api_key)
                 item["secret_ref"] = reference
             item.update({"coordinate_config_revision": uuid.uuid4().hex, "id": config_id, "name": name, "detect_url": detect_url, "created_at": self.dependencies.now_iso(), "updated_at": self.dependencies.now_iso()})
-            items = self.dependencies._v35_model_items()
             self.dependencies._v35_unique_default(items, item)
             items.insert(0, item)
-            self.dependencies._v35_save_items(self.dependencies.MODEL_CONFIGS_FILE(), items[:100])
+            self.dependencies._v35_save_items(self.dependencies.MODEL_CONFIGS_FILE(), items)
             return self.dependencies._v35_publish_model_config(item)
 
     def v35_update_model_config(self, config_id: str, payload: V35ModelConfigReq):
@@ -319,6 +325,30 @@ class AiConfigurationService:
     def v35_list_prompt_templates(self, ):
         return {"items": self.dependencies._v35_prompt_items()}
 
+    def _prompt_library_lock(self):
+        """Serialize prompt-library mutations (save/update/delete) on one lock file.
+
+        A busy library is a typed 409, never an unhandled 500: the operator can
+        tell that nothing was written and can retry safely. The ``with`` block
+        always releases the lock, including on a refused reference or a write
+        failure.
+        """
+        @contextmanager
+        def _lock():
+            lock = FileLock(str(self.dependencies.PROMPT_LIBRARY_FILE()) + ".lock", timeout=10)
+            try:
+                with lock:
+                    yield
+            except FileLockTimeout as error:
+                raise PlatformError(
+                    "AI_PROMPT_TEMPLATE_LIBRARY_BUSY",
+                    "提示词模板库正在被其他操作修改",
+                    "本次未修改模板。请稍后重试；如持续出现，请检查是否有卡住的管理操作。",
+                    status_code=409,
+                ) from error
+
+        return _lock()
+
     def v35_save_prompt_template(self, payload: V35PromptTemplateReq):
         name = (payload.name or "").strip()
         if not name:
@@ -329,9 +359,12 @@ class AiConfigurationService:
         data = payload.model_dump() if hasattr(payload, "model_dump") else payload.dict()
         data["name"] = name
         item = version_template(data, template_id=uuid.uuid4().hex[:12], now=self.dependencies.now_iso())
-        items = self.dependencies._v35_prompt_items()
-        items.insert(0, item)
-        self.dependencies._v35_save_items(self.dependencies.PROMPT_LIBRARY_FILE(), items[:200])
+        with self._prompt_library_lock():
+            items = self.dependencies._v35_prompt_items()
+            if len(items) >= 200:
+                raise HTTPException(status_code=409, detail="提示词模板已达上限 200 条；本次未新增，也未修改现有模板。请编辑现有模板或整理历史模板后再新增。")
+            items.insert(0, item)
+            self.dependencies._v35_save_items(self.dependencies.PROMPT_LIBRARY_FILE(), items)
         return item
 
     def v35_update_prompt_template(self, template_id: str, payload: V35PromptTemplateReq):
@@ -340,19 +373,41 @@ class AiConfigurationService:
         if not (payload.prompt or "").strip():
             raise HTTPException(status_code=400, detail="提示词不能为空")
         self.dependencies._v35_validate_prompt(payload.prompt)
-        items = self.dependencies._v35_prompt_items()
-        for i, item in enumerate(items):
-            if item.get("id") == template_id:
-                payload_data = payload.model_dump() if hasattr(payload, "model_dump") else payload.dict()
-                data = version_template(payload_data, template_id=template_id, now=self.dependencies.now_iso(), previous=item)
-                items[i] = data
-                self.dependencies._v35_save_items(self.dependencies.PROMPT_LIBRARY_FILE(), items)
-                return data
+        with self._prompt_library_lock():
+            items = self.dependencies._v35_prompt_items()
+            for i, item in enumerate(items):
+                if item.get("id") == template_id:
+                    payload_data = payload.model_dump() if hasattr(payload, "model_dump") else payload.dict()
+                    data = version_template(payload_data, template_id=template_id, now=self.dependencies.now_iso(), previous=item)
+                    items[i] = data
+                    self.dependencies._v35_save_items(self.dependencies.PROMPT_LIBRARY_FILE(), items)
+                    return data
         raise HTTPException(status_code=404, detail="提示词模板不存在")
 
     def v35_delete_prompt_template(self, template_id: str):
-        items = [x for x in self.dependencies._v35_prompt_items() if x.get("id") != template_id]
-        self.dependencies._v35_save_items(self.dependencies.PROMPT_LIBRARY_FILE(), items)
+        lookup = getattr(self.dependencies, "active_prompt_references", None)
+        # The reference check and the removal happen under the same library lock, so a
+        # concurrent edit/delete can never interleave between them.
+        with self._prompt_library_lock():
+            if not callable(lookup):
+                # Without the read-only reference owner the delete cannot prove that
+                # no active AI task still names this template. Fail closed.
+                raise PlatformError(
+                    "AI_PROMPT_TEMPLATE_REFERENCES_UNVERIFIED",
+                    "当前部署缺少活动 AI 标注任务引用核验能力",
+                    "本次未删除模板。请先恢复活动引用核验能力后再删除。",
+                    status_code=409,
+                )
+            active = list(lookup(template_id) or [])
+            if active:
+                raise PlatformError(
+                    "AI_PROMPT_TEMPLATE_REFERENCES_ACTIVE",
+                    "该提示词模板仍被活动中的 AI 标注任务引用",
+                    "本次未删除模板。请等待相关任务结束，或先复制为新模板供后续任务使用。",
+                    status_code=409,
+                )
+            items = [x for x in self.dependencies._v35_prompt_items() if x.get("id") != template_id]
+            self.dependencies._v35_save_items(self.dependencies.PROMPT_LIBRARY_FILE(), items)
         return {"ok": True}
 
     def v35_preview_prompt_template(self, payload: V35PromptPreviewReq):

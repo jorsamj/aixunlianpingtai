@@ -108,8 +108,12 @@ test('101 selected materials survive three pages and read every result cursor pa
     expect(estimatePayload.selection_spec.image_ids.sort()).toEqual(rows.map(row => row.id).sort());
 
     await page.locator('.el-dialog').getByRole('button', {name: '确认删除'}).click();
-    await expect(page.getByText(/已选 0 张/)).toBeVisible({timeout: 180000});
-    await expect(page.locator('.material-card')).toHaveCount(0);
+    await expect(page.locator('.material-card')).toHaveCount(0, {timeout: 180000});
+    // The compact PC library renders no selection surface and no batch bar when nothing is left selected.
+    await expect(page.getByText(/已选 \d+ 张/)).toHaveCount(0);
+    await expect(page.getByRole('button', {name: /^删除所选 \d+ 张$/})).toHaveCount(0);
+    await expect.poll(() => page.evaluate(() => Object.keys(sessionStorage)
+      .filter(key => key.startsWith('materials.selection:')).length)).toBe(0);
     expect(await page.evaluate(() => Object.keys(localStorage)
       .some(key => key.startsWith('ai-material-delete:v1:')))).toBe(false);
 

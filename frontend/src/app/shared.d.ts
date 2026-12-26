@@ -54,7 +54,13 @@ declare module '*static/modules/annotation-task-view.js' {
 
 // Existing legacy status/eligibility projection for training jobs. Reused so
 // the native page never re-derives pause/resume/delete permissions.
+declare module '*static/modules/training-list-status.js' {
+ export function groupStatus(job: unknown): string;
+ export function statusBucket(job: unknown): string;
+ export function trainingTaskStatusCounts(jobs: unknown[]): Record<string,number>;
+}
 declare module '*static/modules/training-task-runtime.js' {
+  export function visibleTrainingJobs<T>(jobs:T[]):T[];
   export function trainingBatchActionEligible(
     job: Record<string, unknown>, action: 'pause' | 'resume' | 'stop' | 'delete' | string,
   ): boolean;

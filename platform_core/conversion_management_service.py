@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Mapping
 from fastapi import Query, HTTPException
-from .conversion_management_contracts import DeployJobReq, DeployResourceReq, ModelExportReq
+from .conversion_management_contracts import DeployJobReq, DeployResourceReq, ModelExportReq, validate_deploy_resource_fields
 
 import json
 import asyncio
@@ -28,6 +28,7 @@ from platform_core.algorithms import project_current_version
 from platform_core.conversion import sha256_file, validate_target
 from platform_core.errors import PlatformError
 from platform_core.model_artifacts import ModelArtifactService, SUCCESSFUL_CONVERSION_STATUSES, delivery_artifact_quality_preflight
+from platform_core.performance_diagnostics import stage as performance_stage
 from platform_core.material_repository import material_annotation_lifecycle_fence
 from platform_core.secrets import secret_ref
 from platform_core.service_nodes import ServiceNodeRepository
@@ -46,12 +47,11 @@ class ConversionManagementDependencies:
     IMAGE_EXTS: Callable[..., Any]
     V423_DEPLOY_TARGET_NAMES: Callable[..., Any]
     _CONVERSION_HISTORY_PROJECTION: Callable[..., Any]
-    _DEPLOY_BUILTIN_RESOURCE_CACHE: Callable[..., Any]
     _DEPLOY_RESOURCES_WRITE_LOCK: Callable[..., Any]
     _algorithm_version_reference_fence: Callable[..., Any]
     _authorize_business_file_project: Callable[..., Any]
     _builtin_deploy_resource_cache_meta: Callable[..., Any]
-    _builtin_deploy_resource_summary: Callable[..., Any]
+    _known_builtin_deploy_resources: Callable[..., Any]
     _builtin_deploy_resources: Callable[..., Any]
     _business_file_url: Callable[..., Any]
     _conversion_contract_for_source: Callable[..., Any]
@@ -68,6 +68,7 @@ class ConversionManagementDependencies:
     _finish_background_conversion_detection: Callable[..., Any]
     _inspect_conversion_resource: Callable[..., Any]
     _load_saved_deploy_resources: Callable[..., Any]
+    _read_deploy_resource_snapshot: Callable[..., Any]
     _remote_conversion_resource_online: Callable[..., Any]
     _remote_execution_transport_service: Callable[..., Any]
     _resolve_business_file: Callable[..., Any]
@@ -117,52 +118,126 @@ class ConversionManagementService:
     def v39_list_deploy_resources(self, detect_missing: bool = True):
         from platform_core.conversion_resource_detection import observe
         builtin = (self.dependencies._builtin_deploy_resources() if detect_missing else
-            (self.dependencies._DEPLOY_BUILTIN_RESOURCE_CACHE().snapshot()["items"] or self.dependencies._builtin_deploy_resource_summary()))
-        return {"ok": True, "items": [self.dependencies._deploy_resource_public(observe(x)) for x in builtin + self.dependencies._load_saved_deploy_resources()], **self.dependencies._builtin_deploy_resource_cache_meta()}
+                   self.dependencies._known_builtin_deploy_resources())
+        resources = builtin + self.dependencies._read_deploy_resource_snapshot()
+        return {
+            "ok": True,
+            "items": [self.dependencies._deploy_resource_public(observe(row)) for row in resources],
+            **self.dependencies._builtin_deploy_resource_cache_meta(),
+        }
 
-    def v39_create_deploy_resource(self, payload: DeployResourceReq):
+    def v39_create_deploy_resource(self, payload: DeployResourceReq,
+                                   *, expected_candidate_id: str | None = None):
         if not payload.name.strip():
             raise HTTPException(status_code=400, detail="请输入部署资源名称")
         item = payload.model_dump(); resource_id = uuid.uuid4().hex[:12]
-        api_key = str(item.pop("api_key", "") or "")
-        if api_key:
-            reference = secret_ref("deploy-resource", resource_id)
-            self.dependencies._v35_secret_store().set(reference, api_key)
-            item["secret_ref"] = reference
-        item.update({"id": resource_id, "created_at": self.dependencies.now_iso(), "updated_at": self.dependencies.now_iso(),
-                     "config_revision": uuid.uuid4().hex, "status": "unchecked", "targets": []})
+        # Independent of the HTTP schema and browser whitelist: a local/Agent
+        # record cannot include remote authentication or another vendor's SDK
+        # fields. Reject before any secret-store or resource-file side effect.
+        validate_deploy_resource_fields(item)
+        item["base_url"] = str(item.get("base_url") or "").strip().rstrip("/")
         with self.dependencies._DEPLOY_RESOURCES_WRITE_LOCK():
+            if expected_candidate_id:
+                from .conversion_environment_discovery import _agent_candidates
+                try:
+                    node_rows = ServiceNodeRepository(self.dependencies.shared_task_repository()).list_public()
+                except Exception as error:
+                    raise HTTPException(status_code=409, detail="无法核验Agent节点发现证据，未写入本次修改，请稍后重试。") from error
+                checked, _ = _agent_candidates(node_rows, datetime.now(timezone.utc))
+                candidate = next((row for row in checked
+                                  if row.get("candidate_id") == expected_candidate_id), None)
+                if (not candidate or candidate.get("state") != "available" or candidate.get("selectable") is not True
+                        or candidate.get("mode") != item["mode"] or candidate.get("kind") != item["kind"]
+                        or item["mode"] != "agent" or str(candidate.get("resource_id") or "")
+                        or not str(candidate.get("node_id") or "")):
+                    raise HTTPException(status_code=409, detail="所选发现候选证据已失效或与新建配置不符，请重新读取环境后再保存，未写入本次修改。")
+            api_key = str(item.pop("api_key", "") or "")
+            if api_key:
+                reference = secret_ref("deploy-resource", resource_id)
+                self.dependencies._v35_secret_store().set(reference, api_key)
+                item["secret_ref"] = reference
+            item.update({"id": resource_id, "created_at": self.dependencies.now_iso(), "updated_at": self.dependencies.now_iso(),
+                         "config_revision": uuid.uuid4().hex, "status": "unchecked", "targets": []})
             items = self.dependencies._load_saved_deploy_resources(); items.insert(0, item); self.dependencies._save_deploy_resources(items)
         return self.dependencies._deploy_resource_public(item)
 
-    def v39_update_deploy_resource(self, resource_id: str, payload: DeployResourceReq):
+    def v39_update_deploy_resource(self, resource_id: str, payload: DeployResourceReq,
+                                   *, expected_revision: str | None = None,
+                                   expected_candidate_id: str | None = None):
         with self.dependencies._DEPLOY_RESOURCES_WRITE_LOCK():
-            items = self.dependencies._load_saved_deploy_resources()
+            raw = self.dependencies.read_json(self.dependencies.DEPLOY_RESOURCES_FILE(), [])
+            items = raw if isinstance(raw, list) else []
             for i, x in enumerate(items):
                 if x.get("id") == resource_id:
+                    if expected_candidate_id and expected_revision is None:
+                        raise HTTPException(status_code=409, detail="候选证据保存必须同时携带资源配置版本，请刷新资源后再核验保存，未写入本次修改。")
+                    if expected_revision is not None and str(x.get("config_revision") or "") != expected_revision:
+                        raise HTTPException(status_code=409, detail="部署资源配置已变化，请刷新后再保存，未写入本次修改。")
                     data = payload.model_dump(); api_key = str(data.pop("api_key", "") or "")
+                    validate_deploy_resource_fields(payload.model_dump())
+                    data["base_url"] = str(data.get("base_url") or "").strip().rstrip("/")
+                    normalized_base = lambda value: str(value or "").strip().rstrip("/")
                     # Display-only edits are not SDK changes and must not erase a
                     # legitimate scan, including a scan another Web worker runs.
                     sdk_fields = set(DeployResourceReq.model_fields)-{'name','remark','api_key'}
-                    changed = any(data.get(field) != x.get(field, DeployResourceReq.model_fields[field].default)
+                    changed = any(
+                        (normalized_base(data.get(field)) != normalized_base(x.get(field))
+                         if field == "base_url"
+                         else data.get(field) != x.get(field, DeployResourceReq.model_fields[field].default))
                                   for field in sdk_fields)
                     reference = str(x.get("secret_ref") or secret_ref("deploy-resource", resource_id))
                     if api_key:
                         previous = self.dependencies._v35_secret_store().get(str(x.get('secret_ref') or '')) if x.get('secret_ref') else ''
                         changed = changed or previous != api_key
+                    if expected_candidate_id:
+                        if changed:
+                            raise HTTPException(status_code=409, detail="已选择的发现证据对应原配置，配置变更不能沿用，请取消并重新读取或检测后再保存，未写入本次修改。")
+                        from .conversion_environment_discovery import (
+                            ConversionEnvironmentDiscoveryReq, discover_conversion_environments,
+                        )
+                        checked = discover_conversion_environments(
+                            "", ConversionEnvironmentDiscoveryReq(mode=str(x.get("mode") or "local"),
+                                resource_id=resource_id, limit=200),
+                            resources_file=Path(self.dependencies.DEPLOY_RESOURCES_FILE()), node_rows=[],
+                        )
+                        candidate = next((item for item in checked["items"]
+                                          if item.get("candidate_id") == expected_candidate_id), None)
+                        if (not candidate or candidate.get("state") != "available"
+                                or candidate.get("selectable") is not True
+                                or candidate.get("resource_id") != resource_id):
+                            raise HTTPException(status_code=409, detail="所选发现候选的证据已失效或身份不符，请重新读取环境后再保存，未写入本次修改。")
+                    # Every rejection above must happen before legacy inline-key
+                    # migration can write. Only an accepted edit enters the
+                    # existing loader/migration and persistence path.
+                    items = self.dependencies._load_saved_deploy_resources()
+                    i = next(index for index, item in enumerate(items) if item.get("id") == resource_id)
+                    x = items[i]
                     if not changed and all(x.get(k)==v for k,v in data.items()):
                         return self.dependencies._deploy_resource_public(x)
                     new = {**x, **data, "updated_at": self.dependencies.now_iso()}
                     if changed:
-                        new.update(config_revision=uuid.uuid4().hex, status="unchecked", targets=[],
-                            supported_chips=[], supported_precisions=[], last_checked_at="", detection_error="")
-                        for field in ("remote_health", "sophon_probe", "agent_nodes",
-                                      "detection_run", "detection_config_key",
-                                      "detection_environment_fingerprint", "detection_timings_ms",
-                                      "rknn_python", "rknn_version", "model_transform_path",
-                                      "model_deploy_path", "run_calibration_path", "model_tool_path",
-                                      "detected_soc_versions"):
+                        from platform_core.conversion_resource_detection import OBSERVATION_FIELDS
+                        # Configuration identity changed (mode/node/interpreter/toolchain/
+                        # secret). No old observation, matrix alias, version, message,
+                        # timing or detection fence may survive into the new identity.
+                        for field in OBSERVATION_FIELDS:
                             new.pop(field, None)
+                        new.update(config_revision=uuid.uuid4().hex, status="unchecked", targets=[],
+                            supported_chips=[], supported_precisions=[], last_checked_at="",
+                            detection_error="")
+                    same_remote_identity = (
+                        str(x.get("mode") or "local").lower() == "remote"
+                        and str(data.get("mode") or "local").lower() == "remote"
+                        and str(x.get("kind") or "") == str(data.get("kind") or "")
+                        and normalized_base(x.get("base_url")) == normalized_base(data.get("base_url"))
+                    )
+                    # Reuse an existing credential only for the same remote
+                    # service/toolchain and an omitted api_key. A changed URL,
+                    # mode, or vendor must not inherit the previous secret.
+                    # The old secret-store entry is retained for history; only
+                    # the live resource reference is detached.
+                    if not same_remote_identity and not api_key:
+                        new.pop("secret_ref", None)
                     if api_key:
                         self.dependencies._v35_secret_store().set(reference, api_key); new["secret_ref"] = reference
                     items[i] = new; self.dependencies._save_deploy_resources(items); return self.dependencies._deploy_resource_public(new)
@@ -222,13 +297,20 @@ class ConversionManagementService:
                     raise HTTPException(409, detail="资源配置已变化，请重新检测")
                 if str((items[idx].get('detection_run') or {}).get('id') or '') != run_id:
                     raise HTTPException(409, detail="检测任务已被新的资源检测取代")
+                from platform_core.conversion_resource_detection import OBSERVATION_FIELDS
                 clean = dict(checked); clean.pop("api_key", None)
                 clean['detection_timings_ms'] = {**(clean.get('detection_timings_ms') or {}),
                     'lock_wait_ms':lock_wait_ms}
-                # Metadata-only edits may arrive during the SDK scan. Preserve
-                # their newer values; they do not invalidate the SDK config key.
-                items[idx] = {**items[idx], **{k:v for k,v in clean.items()
-                    if k not in {'detection','name','remark','updated_at'}}}
+                # A detection result replaces the prior observation. Metadata-only
+                # edits (name/remark) may arrive during the SDK scan and are kept;
+                # every field that is not produced by this fresh evidence is
+                # removed rather than merged back from the previous environment.
+                current = dict(items[idx])
+                for field in OBSERVATION_FIELDS:
+                    current.pop(field, None)
+                current.update({k:v for k,v in clean.items()
+                    if k not in {'detection','name','remark','updated_at'}})
+                items[idx] = current
                 self.dependencies._save_deploy_resources(items)
         finally:
             lock.release()
@@ -274,13 +356,21 @@ class ConversionManagementService:
             raise HTTPException(503, detail='无法启动SDK检测，请检查服务状态后重试') from error
         return pending
 
+    @performance_stage("conversion.resource_read")
+    def _read_resource_for_observation(self, resource_id: str):
+        for read in (self.dependencies._known_builtin_deploy_resources, self.dependencies._read_deploy_resource_snapshot):
+            for row in read():
+                if row.get("id") == resource_id:
+                    return row
+        raise HTTPException(status_code=404, detail="部署资源不存在")
+
     def v39_conversion_resource_detection_status(self, resource_id: str):
         from platform_core.conversion_resource_detection import observe
-        return self.dependencies._deploy_resource_public(observe(self.dependencies._deploy_resource_by_id(resource_id)))
+        return self.dependencies._deploy_resource_public(observe(self._read_resource_for_observation(resource_id)))
 
     def v39_detect_local_deploy_resources(self, ):
         """只检测当前机器真正存在的部署编译器；不存在的不会伪造为 ready。"""
-        from platform_core.conversion_resource_detection import resource_configuration_key
+        from platform_core.conversion_resource_detection import resource_configuration_key, without_observations
         items = self.dependencies._load_saved_deploy_resources()
         original_items = [dict(row) for row in items]
         found = []
@@ -295,7 +385,8 @@ class ConversionManagementService:
             if existing:
                 # Never replace an explicitly configured RKNN Python with sys.executable.
                 # Re-detect the user's saved environment, including failure transitions.
-                checked = self.dependencies._detect_local_deploy_resource(self.dependencies._deploy_resource_runtime(existing))
+                checked = self.dependencies._detect_local_deploy_resource(
+                    without_observations(self.dependencies._deploy_resource_runtime(existing)))
                 checked.pop("api_key", None)
                 if existing.get("secret_ref"):
                     checked["secret_ref"] = existing["secret_ref"]
@@ -866,9 +957,15 @@ class ConversionManagementService:
         began=time.perf_counter()
         source=self.dependencies._resolve_deploy_source(project_id,payload.source_id)
         source_done=time.perf_counter()
-        resource=observe(self.dependencies._deploy_resource_by_id(payload.resource_id)) if payload.resource_id else {}
+        resource=observe(self._read_resource_for_observation(payload.resource_id)) if payload.resource_id else {}
         resource_done=time.perf_counter()
         result=self.dependencies._conversion_contract_for_source(project_id,source,resource,dict(payload.params or {}),payload.target,preview=True)
+        if payload.target == "cambricon" and result.get("ready"):
+            from .cambricon_runtime import require_source
+            try:
+                require_source(source)
+            except ValueError as error:
+                result.update(ready=False, status="not_convertible", errors=[str(error)])
         result['timings_ms']={'source_lookup':round((source_done-began)*1000,3),
             'resource_read':round((resource_done-source_done)*1000,3),
             'contract_resolution':round((time.perf_counter()-resource_done)*1000,3),
@@ -1302,9 +1399,11 @@ class ConversionManagementService:
         return hashlib.sha256(json.dumps(request, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
     def _queue_conversion_task(self, project_id, job, request, admission):
+        resource_key = ("conversion:magicmind-local" if job.get("target") == "cambricon" else
+                        f"conversion:{(job.get('resource') or {}).get('id') or job['target']}")
         task = TaskRecord.new(
             job["id"], project_id, TaskKind.MODEL_CONVERSION, "request.json",
-            f"conversion:{(job.get('resource') or {}).get('id') or job['target']}",
+            resource_key,
             required_capabilities=("agent.remote",) if request["execution_mode"] == "agent" else ("conversion.runtime",),
         )
         repository = self.dependencies.shared_task_repository()
@@ -1379,10 +1478,12 @@ class ConversionManagementService:
         from platform_core.conversion_resource_detection import observe
         resource=observe(self.dependencies._deploy_resource_by_id(payload.resource_id))
         resource_mode = str(resource.get("mode") or "local").strip().lower()
-        chip_target = str(payload.target or "").strip().lower() in {"rockchip", "sophon", "ascend"}
+        chip_target = str(payload.target or "").strip().lower() in {"rockchip", "sophon", "ascend", "cambricon"}
         if chip_target:
             if str(resource.get("kind") or "").strip().lower() != str(payload.target).strip().lower():
                 raise HTTPException(status_code=400, detail=f"{payload.target} 转换必须选择对应芯片部署资源")
+        if str(payload.target or "").strip().lower() == "cambricon" and resource_mode != "local":
+            raise HTTPException(status_code=400, detail="寒武纪首版只支持本机 MagicMind 离线编译")
         # Every configured SDK/remote/Agent resource has the same evidence gate.
         # Built-in ONNX/Paddle exports are freshly checked by their existing
         # environment scanner and have no saved config-revision record.
@@ -1464,7 +1565,7 @@ class ConversionManagementService:
                 if diagnostic_hashes and candidate.get("supplemental") is not True:
                     raise HTTPException(409, detail="原转换结果没有需要真实图片验证的补充候选")
         params.pop("onnx_source_reused", None)
-        if payload.target in {"sophon","rockchip","ascend"}:
+        if payload.target in {"sophon","rockchip","ascend","cambricon"}:
             # Discard inherited deployment precision: training dtype is not a compiler default.
             if not (payload.params or {}).get("precision"):
                 params.pop("precision", None)
@@ -1473,6 +1574,12 @@ class ConversionManagementService:
                 raise HTTPException(status_code=400,detail="；".join(contract["errors"])+"（请求芯片："+str(params.get("chip") or params.get("local_chip_id") or "未选择")+"）")
             params=contract["params"]
             params["parameter_sources"]=contract["parameter_sources"]
+        if payload.target == "cambricon":
+            from .cambricon_runtime import require_source
+            try:
+                require_source(source)
+            except ValueError as error:
+                raise HTTPException(status_code=400, detail=str(error)) from error
         version = source.get("_resolved_version")
         if str(source.get("kind") or "") == "algorithm_version":
             if version is None:
@@ -1500,30 +1607,6 @@ class ConversionManagementService:
                     params["precision"] = inherited
                 params["source_training_precision"] = defaults.get("training_precision") or ""
                 params["source_training_imgsz"] = defaults["input_size"]
-        if str(payload.target or "").strip().lower() == "rockchip":
-            precision = str(params.get("precision") or "fp16").strip().lower()
-            chip = str(params.get("chip") or "").strip().lower()
-            supported_chips = {
-                str(value or "").strip().lower()
-                for value in (resource.get("supported_chips") or [])
-                if re.fullmatch(r"rk\d{4}",str(value or "").strip().lower())
-            }
-            supported_precisions = {
-                str(value or "").strip().lower()
-                for value in (resource.get("supported_precisions") or ["fp16", "int8"])
-                if str(value or "").strip()
-            }
-            if precision not in supported_precisions:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"该 RKNN 资源当前不支持精度 {precision or '未选择'}；可用：{'、'.join(sorted(supported_precisions)) or '无'}",
-                )
-            if not chip or chip not in supported_chips:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"该 RKNN 资源当前不支持芯片 {chip or '未选择'}；实际已检测可用：{'、'.join(sorted(supported_chips)) or '无'}",
-                )
-            params["chip"] = chip
         job_id = (self._deploy_request_job_id(project_id, payload.request_id)
                   if payload.request_id else uuid.uuid4().hex[:12])
         portable_calibration = None
@@ -3280,9 +3363,11 @@ class ConversionManagementService:
         return {"ok": True, "job_id": str(job_id)}
 
     def v39_download_deploy_package(self, project_id: str, job_id: str):
+        from .cambricon_runtime import offline_archive_ready
         self.dependencies._authorize_business_file_project(project_id)
         job=self._read_deploy_job(project_id,job_id);jd=self._deploy_job_dir(project_id,job_id);ad=jd/"artifacts"
-        if job.get("status")!="done" or not ad.exists():raise HTTPException(status_code=400,detail="当前任务还没有可下载部署产物")
+        if (job.get("status") != "done" and not offline_archive_ready(job)) or not ad.exists():
+            raise HTTPException(status_code=400, detail="当前任务还没有可下载部署产物")
         members = []
         for output in job.get('outputs') or []:
             if not isinstance(output, dict) or not output.get('rel'):
@@ -3313,6 +3398,7 @@ class ConversionManagementService:
         page: int=1, page_size: int=100, status: str='', target: str='', chip: str='',
         precision: str='', csc: str='', created_from: str='', created_to: str='', force: bool=False, asset_view: bool=False,
         import_page: int=1, import_page_size: int=20):
+        from .cambricon_runtime import offline_archive_ready
         self.dependencies.get_project(project_id)
         if asset_view:
             from platform_core.model_asset_views import conversion_record, text
@@ -3368,7 +3454,7 @@ class ConversionManagementService:
                 'runtime_verified': bool(job.get('runtime_verified')),
                 'hardware_verified': bool(job.get('hardware_verified')),
                 'hardware_verification': job.get('hardware_verification') or None,
-                'package_url': f"/api/v39/projects/{project_id}/deploy/jobs/{job.get('id')}/package" if job.get('status') == 'done' else '',
+                'package_url': f"/api/v39/projects/{project_id}/deploy/jobs/{job.get('id')}/package" if job.get('status') == 'done' or offline_archive_ready(job) else '',
                 'created_at': job.get('created_at'), 'finished_at': job.get('finished_at'),
                 'message': job.get('message') or '', 'error': job.get('error') or ''
             })

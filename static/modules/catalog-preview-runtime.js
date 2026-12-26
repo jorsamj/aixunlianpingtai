@@ -155,6 +155,7 @@ export function installCatalogPreview({enabled, managementEnabled=false, nodesEn
           const reportVersions=page===REPORT_PAGE&&reportAlgorithm&&url.startsWith('/api/v12/')&&parsed.searchParams.get('asset_view')==='true'&&parsed.pathname===assetRoot+'/'+encodeURIComponent(reportAlgorithm);
           const materialRoot=`/api/v61/projects/${encodeURIComponent(project||'')}/materials`,annotationRoot=`/api/projects/${encodeURIComponent(project||'')}/annotations/`;
           const materialReads=page===MATERIALS_PAGE&&parsed.searchParams.get('reader_view')==='true'&&((url.startsWith('/api/v61/')&&parsed.pathname===materialRoot)||(url.startsWith('/api/projects/')&&parsed.pathname.startsWith(annotationRoot)&&parsed.pathname.slice(annotationRoot.length).split('/').length===1));
+          const materialOptions=page===MATERIALS_PAGE&&(parsed.pathname===`/api/projects/${encodeURIComponent(project||'')}/datasets`&&parsed.searchParams.get('directory_only')==='true'||parsed.pathname==='/api/v61/storage-sources');
           const aiRoot=`/api/v60/projects/${encodeURIComponent(project||'')}/annotation-tasks`;
           const aiRead=[AI_TASKS_PAGE,WORKBENCH_PAGE].includes(page)&&url.startsWith('/api/v60/')&&parsed.searchParams.get('reader_view')==='true'&&(parsed.pathname===aiRoot||parsed.pathname.startsWith(aiRoot+'/')&&parsed.pathname.slice(aiRoot.length+1).split('/').length===1||parsed.pathname.startsWith(aiRoot+'/')&&parsed.pathname.slice(aiRoot.length+1).split('/').length===2&&parsed.pathname.endsWith('/candidates')&&parsed.searchParams.get('filter')==='failed');
           const poolRoot=`/api/v61/projects/${encodeURIComponent(project||'')}/negative-pool`;
@@ -163,7 +164,7 @@ export function installCatalogPreview({enabled, managementEnabled=false, nodesEn
           if(page===WORKBENCH_PAGE&&(!(parsed.pathname===taskRoot||parsed.pathname===aiRoot)||Number(parsed.searchParams.get('limit'))!==5))throw new Error('工作台只允许有界近期任务读取');
           if(browsing&&!project)throw new Error('当前项目尚未就绪');
           if(browsing&&scopeError)throw new Error(scopeError);
-          if(!(page!==NODES_PAGE&&!browsing&&records||receipt||nodes||browsing&&(assets||history||tasks||report||evaluation||reportVersions||materialReads||poolRead||aiRead)))throw new Error('只读或管理页面不允许该请求');
+          if(!(page!==NODES_PAGE&&!browsing&&records||receipt||nodes||browsing&&(assets||history||tasks||report||evaluation||reportVersions||materialReads||materialOptions||poolRead||aiRead)))throw new Error('只读或管理页面不允许该请求');
           return call(url,{...options,method:'GET'});
         },
         ...(managed?{post(url,body){

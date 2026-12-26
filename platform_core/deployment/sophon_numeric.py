@@ -3,6 +3,7 @@
 import csv
 import hashlib
 import re
+from pathlib import Path
 
 from platform_core.conversion import file_record
 from platform_core.deployment.numeric_consistency import (
@@ -80,19 +81,109 @@ def compare_detector_outputs(reference, converted, *, class_count, input_extent,
             "coordinate_budget": coordinate_budget, "score_budget": score_budget}
 
 
-def bind_final_outputs(required, actual):
+def bind_final_outputs(required, actual, *, allow_additional=False):
     """Resolve only ONNX output names and the audited SDK's output suffixes."""
+    required = list(required)
+    actual = list(actual)
+    if (not required or not actual or any(not isinstance(name, str) or not name.strip() for name in required + actual)
+            or len(set(required)) != len(required) or len(set(actual)) != len(actual)):
+        raise ValueError("BMODEL 最终输出名称集合为空、重复或无效")
     names = set(actual)
     bound = {}
     for name in required:
         aliases = {name, name + "_f32", name + "_Concat", name + "_Concat_f32"}
-        matches = names & aliases
+        matches = [candidate for candidate in actual if candidate in aliases]
         if len(matches) != 1:
-            raise ValueError(f"BMODEL 最终输出缺失或不唯一：{name}")
-        bound[name] = matches.pop()
-    if not bound or len(bound) != len(required) or set(bound.values()) != names:
+            raise ValueError(f"BMODEL 最终输出缺失、歧义或别名冲突：{name}")
+        bound[name] = matches[0]
+    if (len(bound) != len(required) or len(set(bound.values())) != len(required)
+            or (not allow_additional and set(bound.values()) != names)):
         raise ValueError("BMODEL 最终输出集合与源 ONNX 合同不一致")
     return bound
+
+
+def source_output_contract(onnx_path):
+    """Read the frozen ONNX final-output contract without assuming a new layout."""
+    import onnx
+    from onnx import helper
+    import numpy as np
+
+    graph = onnx.load(str(onnx_path), load_external_data=False).graph
+    if not graph.output:
+        raise ValueError("源 ONNX 未声明最终输出合同")
+    names = [item.name for item in graph.output]
+    if any(not isinstance(name, str) or not name.strip() for name in names) or len(set(names)) != len(names):
+        raise ValueError("源 ONNX 最终输出名称重复或无效")
+    contract = {}
+    for item in graph.output:
+        tensor = item.type.tensor_type
+        if not tensor.HasField("shape"):
+            raise ValueError(f"源 ONNX 输出缺少形状合同：{item.name}")
+        dims = []
+        for dim in tensor.shape.dim:
+            if dim.HasField("dim_value") and int(dim.dim_value) > 0:
+                dims.append(int(dim.dim_value))
+            else:
+                raise ValueError(f"源 ONNX 输出含动态维度且无同输入运行时证据：{item.name}")
+        try:
+            dtype = np.dtype(helper.tensor_dtype_to_np_dtype(tensor.elem_type))
+        except Exception as error:
+            raise ValueError(f"源 ONNX 输出 dtype 不支持：{item.name}") from error
+        contract[item.name] = {"shape": tuple(dims), "dtype": dtype.str}
+    return contract
+
+
+def validate_final_output_archive(path, contract, *, allow_additional=False):
+    """Strictly bind and validate one actual archive against the source ONNX outputs."""
+    import numpy as np
+
+    with np.load(path, allow_pickle=False) as archive:
+        files = list(archive.files)
+        bound = bind_final_outputs(list(contract), files, allow_additional=allow_additional)
+        for source_name, actual_name in bound.items():
+            value = archive[actual_name]
+            expected = contract[source_name]
+            if (value.shape != tuple(expected["shape"]) or value.dtype != np.dtype(expected["dtype"])
+                    or not value.size or not np.isfinite(value).all()):
+                raise ValueError(f"最终输出与源 ONNX 合同不一致：{source_name}")
+        return bound
+
+
+def compare_sophon_outputs(onnx, left_output, right_output, *, command, required_outputs,
+                            tolerance, stage, report_path=None, allow_additional_left=False,
+                            allow_additional_right=False):
+    """Compare every declared final output using an actual, complete npz_tool report."""
+    import numpy as np
+
+    contract = source_output_contract(onnx)
+    if list(required_outputs) != list(contract):
+        raise ValueError("比较请求的输出列表与冻结源 ONNX 合同不一致")
+    left_path, right_path = Path(left_output), Path(right_output)
+    if left_path.is_symlink() or right_path.is_symlink():
+        raise ValueError("阶段数值比较输入不允许符号链接")
+    left_record, right_record = file_record(left_path), file_record(right_path)
+    bound_left = validate_final_output_archive(
+        left_path, contract, allow_additional=allow_additional_left)
+    bound_right = validate_final_output_archive(
+        right_path, contract, allow_additional=allow_additional_right)
+    if bound_left != bound_right:
+        raise ValueError("阶段输出与参考的实际最终输出名称映射不一致")
+    with np.load(left_path, allow_pickle=False) as left, np.load(right_path, allow_pickle=False) as right:
+        left_files, right_files = list(left.files), list(right.files)
+    common = set(left_files) & set(right_files)
+    if not set(bound_left.values()) <= common:
+        raise ValueError("阶段数值比较的空交集或遗漏最终输出")
+    report = Path(report_path) if report_path is not None else right_path.with_suffix(".csv")
+    report.unlink(missing_ok=True)
+    command("npz_tool", "compare", str(left_path), str(right_path), "--tolerance", tolerance,
+            "--forall", "--save", str(report), stage=stage)
+    failed = read_official_comparison(report, common)
+    if failed:
+        raise ValueError(f"阶段数值比较存在未通过输出：{', '.join(sorted(failed))}")
+    if (file_record(left_path) != left_record or file_record(right_path) != right_record
+            or report.is_symlink()):
+        raise ValueError("阶段数值比较期间输入或报告身份发生变化")
+    return file_record(report)
 
 
 def require_synthetic_sample_set(evidence):
@@ -127,6 +218,7 @@ def verify_candidate_images(onnx, model, supplemental, directory, records, *, si
     height, width = contract["input_shape"][-2:]
     input_name, output_name = contract["input_name"], contract["output_name"]
     coverage = set()
+    tensor_hashes = set()
     rows = []
     for index, record in enumerate(records, 1):
         if not re.fullmatch(r"image_\d{2}\.(?:jpg|jpeg|png|webp|bmp)", record["name"]):
@@ -137,6 +229,9 @@ def verify_candidate_images(onnx, model, supplemental, directory, records, *, si
         prepared = make_input_with_geometry(image, height, width)
         tensor = prepared["tensor"]
         tensor_sha = hashlib.sha256(tensor.tobytes(order="C")).hexdigest()
+        if tensor_sha in tensor_hashes:
+            raise ValueError(f"诊断图片第 {index} 张预处理后与前面样本重复（tensor_sha256={tensor_sha}），不能重复计入独立样本；请更换实际不同内容的图片。")
+        tensor_hashes.add(tensor_sha)
         reference = session.run([output_name], {input_name: tensor})[0]
         tensor_file = model.parent / f"sophon_diagnostic_{index:02d}.npz"
         tensor_file.unlink(missing_ok=True)

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {computed,onMounted,onBeforeUnmount,reactive,ref,shallowRef} from 'vue';
+import {Refresh} from '@element-plus/icons-vue';
 import {getMaterialBatch,type MaterialBatchTask} from '../api/material-batches';
 import {browseError} from '../api/model-browse';
 import type {ProjectLabel} from '../api/label-management';
@@ -33,6 +34,9 @@ const records=shallowRef<RepairTask[]>([]), historyNext=ref(''), historyCursor=r
 const targetBySource=reactive<Record<string,string>>(Object.create(null));
 const sampleSource=ref(''), samples=shallowRef<Samples>(), samplePending=ref(false), sampleError=ref('');
 const error=ref(''), busy=ref(false), unknown=ref(false);
+const manualHistoryRefreshing=ref(false);
+const manualHistoryNavigation=ref<''|'next'|'latest'>('');
+const manualTaskRefreshing=ref(false);
 const actorKey=useWorkspace().actorKey;
 const pendingKey='label-audit.pending:'+JSON.stringify([actorKey,props.projectId]);
 try{unknown.value=sessionStorage.getItem(pendingKey)==='1'}catch{error.value='浏览器无法读取待核对的创建记录。'}
@@ -92,6 +96,22 @@ async function readHistory(cursor=''){
   const result=await request<{items:RepairTask[];next_cursor:string|null}>(`${batchBase}?${params}`,{signal:controller.signal,cache:'no-store'});
   records.value=result.items.filter(value=>value.project_id===props.projectId&&isAuditTask(value));
   historyCursor.value=cursor;historyNext.value=result.next_cursor||'';
+}
+async function refreshHistory(){
+  if(manualHistoryRefreshing.value||manualHistoryNavigation.value||busy.value)return;
+  manualHistoryRefreshing.value=true;
+  try{await run(()=>readHistory())}finally{manualHistoryRefreshing.value=false}
+}
+async function navigateHistory(direction:'next'|'latest'){
+  if(manualHistoryRefreshing.value||manualHistoryNavigation.value||busy.value)return;
+  manualHistoryNavigation.value=direction;
+  try{await run(()=>readHistory(direction==='next'?historyNext.value:''))}finally{manualHistoryNavigation.value=''}
+}
+async function refreshTaskState(){
+  const id=task.value?.task_id;
+  if(!id||manualTaskRefreshing.value)return;
+  manualTaskRefreshing.value=true;
+  try{await readTask(id)}finally{manualTaskRefreshing.value=false}
 }
 async function showTask(value:RepairTask){
   task.value=value;
@@ -197,11 +217,11 @@ onBeforeUnmount(()=>controller.abort());
 </script>
 
 <template>
- <section class="audit-panel" aria-label="标签审计与修复">
+ <section class="audit-panel" aria-label="标签审计与修复" :aria-busy="busy||samplePending">
   <h2>标签完整性</h2>
   <div class="audit-actions">
    <el-button type="primary" :loading="busy" :disabled="unknown||active" @click="start('audit')">运行完整性审计</el-button>
-   <el-button :disabled="busy" @click="run(()=>readHistory())">刷新任务记录</el-button>
+   <el-button :icon="Refresh" :loading="manualHistoryRefreshing" :disabled="busy" @click="refreshHistory">刷新任务记录</el-button>
    <el-button tag="a" :href="legacyLabels">智能质量建议与人工复核</el-button>
   </div>
   <el-alert v-if="error" :title="error" :closable="false" type="error"/>
@@ -215,7 +235,7 @@ onBeforeUnmount(()=>controller.abort());
    <p v-for="(item,index) in task.error_examples||[]" :key="index">{{ item.error }}</p>
    <p v-if="task.operation!==auditOperation&&['PARTIAL_SUCCESS','FAILED','CANCELLED'].includes(task.status)">部分素材可能已经更新，下一次完整性审计将重新核对实际影响。</p>
    <div class="audit-actions">
-    <el-button :disabled="busy" @click="readTask(task.task_id)">刷新状态</el-button>
+    <el-button :icon="Refresh" :loading="manualTaskRefreshing" :disabled="busy" @click="refreshTaskState">刷新状态</el-button>
     <el-button v-if="active" :disabled="busy||task.status==='CANCEL_REQUESTED'" @click="cancel">取消任务</el-button>
     <el-button v-if="terminal.has(task.status)&&task.status!=='SUCCEEDED'" :disabled="busy||unknown" @click="retry">重试原任务</el-button>
     <el-button v-if="task.log_available" tag="a" :href="`${batchBase}/${encodeURIComponent(task.task_id)}/log`" target="_blank" rel="noopener">任务日志</el-button>
@@ -230,8 +250,8 @@ onBeforeUnmount(()=>controller.abort());
     <span v-if="item.mappings?.length"> · {{ item.mappings.map(mapping=>mapping.source_label+' → '+mapping.target_label).join('、') }}</span>
    </li></ul>
    <div class="audit-actions">
-    <el-button v-if="historyCursor" :disabled="busy" @click="run(()=>readHistory())">返回最新</el-button>
-    <el-button v-if="historyNext" :disabled="busy" @click="run(()=>readHistory(historyNext))">更早记录</el-button>
+    <el-button v-if="historyCursor" :icon="Refresh" :loading="manualHistoryNavigation==='latest'" :disabled="busy" @click="navigateHistory('latest')">返回最新</el-button>
+    <el-button v-if="historyNext" :icon="Refresh" :loading="manualHistoryNavigation==='next'" :disabled="busy" @click="navigateHistory('next')">更早记录</el-button>
    </div>
   </details>
   <section v-if="report" aria-label="完整性审计结果">

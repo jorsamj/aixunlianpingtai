@@ -5,7 +5,6 @@ import {providerItems,providerDetail,productIdentity,versionIdentity,weightIdent
 import {changLianProvider as provider,isProviderId,readWeightDetail,weightDetailGroups,type WeightSelection} from '../api/changlian-weight-details';
 import {useReadScope} from '../composables/useReadScope';
 import {request} from './http';
-import {legacyUrl} from './navigation';
 
 const {projectId}=defineProps<{projectId:string}>();
 type Row=Record<string,unknown>;
@@ -123,7 +122,6 @@ watch(()=>projectId,()=>{
       <div><h2>畅联云数据</h2><small>{{time?'最近读取 '+time:'尚未读取畅联云'}}</small></div>
       <div class="tools">
         <router-link :to="{name:'platform-integration',params:{projectId}}">同步配置</router-link>
-        <a :href="legacyUrl(projectId,'畅联云数据')">原数据查看</a>
         <el-button type="primary" :loading="reads.busy.products" @click="refresh">读取畅联云</el-button>
       </div>
     </header>
@@ -141,7 +139,7 @@ watch(()=>projectId,()=>{
         <el-table :data="filtered" max-height="480" empty-text="暂无符合条件的产品">
           <el-table-column label="名称 / ID" min-width="174"><template #default="{row}">
             <el-button link :type="product===productIdentity(row.row)?'primary':''" @click="chooseProduct(row.row)">{{productName(row.row)}}</el-button>
-            <small>{{productIdentity(row.row)}}</small>
+            <small :title="productIdentity(row.row)">{{productIdentity(row.row)}}</small>
           </template></el-table-column>
           <el-table-column label="状态" width="70"><template #default="{row}">{{row.enabled?'启用':'停用'}}</template></el-table-column>
         </el-table>
@@ -152,7 +150,7 @@ watch(()=>projectId,()=>{
         <el-table :data="versions" v-loading="reads.busy.versions" max-height="480" :empty-text="product?'暂无版本':'请先选择算法产品'">
           <el-table-column label="版本 / ID"><template #default="{row}">
             <el-button link :type="version===versionIdentity(row)?'primary':''" @click="chooseVersion(row)">{{versionName(row)}}</el-button>
-            <small>{{versionIdentity(row)}}</small>
+            <small :title="versionIdentity(row)">{{versionIdentity(row)}}</small>
           </template></el-table-column>
         </el-table>
       </section>
@@ -165,7 +163,7 @@ watch(()=>projectId,()=>{
         <el-alert v-if="reads.errors.weights" :title="reads.errors.weights" type="error" :closable="false"/>
         <el-table :data="visibleWeights" v-loading="reads.busy.weights" max-height="480" :empty-text="version?(weights.length?'没有匹配的权重文件':'暂无权重'):'请先选择算法版本'">
           <el-table-column label="文件 / ID"><template #default="{row}">
-            <el-button link @click="openWeight(row)">{{row.fileName||weightIdentity(row)}}</el-button><small>{{row.chipCode||weightIdentity(row)}}</small>
+            <el-button link @click="openWeight(row)">{{row.fileName||weightIdentity(row)}}</el-button><small :title="row.chipCode||weightIdentity(row)">{{row.chipCode||weightIdentity(row)}}</small>
           </template></el-table-column>
         </el-table>
       </section>
@@ -174,7 +172,7 @@ watch(()=>projectId,()=>{
       <p v-if="selectionLabel" class="weight-context">列表位置 · {{selectionLabel}} · Weight ID {{selected?.weightId}}</p>
       <div v-if="reads.errors.detail" class="detail-section">
         <el-alert :title="reads.errors.detail" type="error" :closable="false"/>
-        <el-button @click="loadDetail">重新加载</el-button>
+        <el-button class="workspace-action-secondary" @click="loadDetail">重新加载</el-button>
       </div>
       <el-skeleton v-else-if="reads.busy.detail" :rows="4" animated/>
       <p v-else-if="detail===null">远端没有返回详情。</p>
@@ -190,7 +188,7 @@ watch(()=>projectId,()=>{
               <el-tag v-for="(tag,index) in detailTags.items" :key="index" type="info">{{tag===''?'空字符串':tag}}</el-tag>
             </div>
             <el-alert v-if="detail.tagsError" :title="'标签查询失败：'+detail.tagsError" type="error" :closable="false"/>
-            <el-button v-if="detail.tagsError" @click="loadDetail">重新加载</el-button>
+            <el-button v-if="detail.tagsError" class="workspace-action-ghost" @click="loadDetail">重新加载</el-button>
           </section>
           <section v-for="group in weightDetailGroups" :key="group.name" class="detail-section">
             <h3>{{group.name}}</h3>
@@ -209,7 +207,7 @@ watch(()=>projectId,()=>{
           <details @toggle="showEvidence=($event.currentTarget as HTMLDetailsElement).open">
             <summary>完整原始数据</summary>
             <template v-if="showEvidence">
-              <el-button @click="copy(rawEvidence)">复制原始数据</el-button>
+              <el-button class="workspace-action-ghost" @click="copy(rawEvidence)">复制原始数据</el-button>
               <pre class="raw-evidence">{{rawEvidence}}</pre>
             </template>
           </details>
@@ -229,7 +227,7 @@ watch(()=>projectId,()=>{
 .tools .el-input{width:160px}
 .tools .el-select{width:110px}
 .cloud-context{margin:0;padding:8px 12px;background:var(--workspace-hover,#f1f2f4);border-radius:6px;font-size:12px;color:var(--workspace-muted,#52525b);overflow-wrap:anywhere}
-.browser-grid small{display:block}
+.browser-grid small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .detail{display:grid;grid-template-columns:repeat(auto-fit,minmax(185px,1fr));gap:12px}
 .detail dd{margin:4px 0 0;overflow-wrap:anywhere}
 .weight-context,.detail-section,.detail-sections{overflow-wrap:anywhere}

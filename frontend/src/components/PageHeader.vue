@@ -1,5 +1,10 @@
 <script setup lang="ts">
-defineProps<{title:string;eyebrow:string;description:string;badge:string}>();
+import WorkspaceBackButton from './WorkspaceBackButton.vue';
+defineProps<{title:string;eyebrow?:string;description:string;badge?:string;backLabel?:string;hideBack?:boolean}>();
 defineEmits<{back:[]}>();
 </script>
-<template><header class="preview-heading"><div><p class="preview-eyebrow">{{ eyebrow }}</p><h1>{{ title }}</h1><p>{{ description }}</p></div><div class="preview-actions"><el-tag type="info" effect="plain">{{ badge }}</el-tag><el-button @click="$emit('back')">返回完整管理</el-button></div></header></template>
+<template><header class="preview-heading"><div class="preview-heading-main"><WorkspaceBackButton v-if="!hideBack" :label="backLabel||('返回'+title)" @click="$emit('back')"/><div><p v-if="eyebrow" class="preview-eyebrow">{{ eyebrow }}</p><h1>{{ title }}</h1><p>{{ description }}</p></div></div><div v-if="badge" class="preview-actions"><el-tag type="info" effect="plain">{{ badge }}</el-tag></div></header></template>
+<style scoped>
+.preview-heading-main{display:flex;align-items:center;gap:16px;min-width:0;flex-wrap:wrap}
+.preview-heading-main>div{min-width:0}
+</style>

@@ -13,12 +13,52 @@ def live():
     from datetime import datetime, timezone
     return {**_live(),'last_checked_at':datetime.now(timezone.utc).isoformat()}
 
+
+def test_plugin_catalog_requires_verified_magicmind_profile_and_versioned_rknn_pairs(tmp_path, monkeypatch):
+    from platform_core import cambricon_runtime as mm
+
+    monkeypatch.setattr(api, "DATA_DIR", tmp_path)
+    roundtrip = []
+    candidates = [
+        {"id": "mm", "kind": "cambricon", "mode": "local", "targets": ["cambricon"], "version": mm.VERSION,
+         "supported_chips": [mm.BOARD], "supported_precisions": ["fp16"],
+         "chip_capabilities": {mm.BOARD: {"precisions": ["fp16"]}}},
+        {"id": "local-rk", "kind": "rockchip", "mode": "local", "targets": ["rockchip"], "version": "2.3.2",
+         "supported_chips": ["rk3568", "rk3576"], "supported_precisions": ["fp16"]},
+        {"id": "agent-rk", "kind": "rockchip", "mode": "agent", "targets": ["rockchip"],
+         "supported_chips": ["rk3568"], "agent_nodes": [
+             {"supported_chips": ["rk3568"], "supported_precisions": ["fp16"]},
+         ]},
+    ]
+    for row in candidates:
+        row.update(status="ready", last_checked_at=api.now_iso())
+    monkeypatch.setattr(api, "_known_builtin_deploy_resources", lambda: [])
+    monkeypatch.setattr(api, "_read_deploy_resource_snapshot", lambda: candidates)
+    monkeypatch.setattr(api, "_builtin_deploy_resources", lambda: roundtrip.append("scan"))
+    selected = {row["id"]: row for row in api.v41_deploy_plugins()["items"]}
+    for target in ("cambricon", "rockchip"):
+        assert selected[target]["status"] == "unchecked"
+        assert not selected[target]["resources"]
+    assert selected["cambricon"]["configured_count"] == 1
+    assert selected["rockchip"]["configured_count"] == 2
+
+    candidates[0]["cambricon_probe"] = {"available": True, "profile": mm.PROFILE, "version": mm.VERSION,
+                                       "fingerprint": "a" * 64}
+    candidates[1]["chip_capabilities"] = {"rk3576": {"precisions": ["fp16"]}}
+    candidates[2]["agent_nodes"][0]["sdk_version"] = "2.3.2"
+    selected = {row["id"]: row for row in api.v41_deploy_plugins()["items"]}
+    assert selected["cambricon"]["status"] == "ready"
+    assert [row["id"] for row in selected["cambricon"]["resources"]] == ["mm"]
+    assert selected["rockchip"]["status"] == "ready"
+    assert [row["id"] for row in selected["rockchip"]["resources"]] == ["local-rk", "agent-rk"]
+    assert roundtrip == []
+
 def test_resolve_uses_local_dictionary_sdk_identity_and_backend_defaults(tmp_path,monkeypatch):
     from platform_core.model_artifacts import ModelArtifactRepository
     monkeypatch.setattr(api,"DATA_DIR",tmp_path)
     ModelArtifactRepository(tmp_path).save_conversion_catalog(catalog(),expected_revision=0)
     monkeypatch.setattr(api,"_resolve_deploy_source",lambda *a:{"kind":"imported","path":str(tmp_path/"best.pt")})
-    monkeypatch.setattr(api,"_deploy_resource_by_id",lambda *a:live())
+    monkeypatch.setattr(api, "_read_deploy_resource_snapshot", lambda: [live()])
     monkeypatch.setattr(api,"_detect_local_deploy_resource",lambda r:r)
     body=api.DeployJobReq(source_id="s",target="sophon",resource_id="s",params={"local_vendor_id":"local-s","local_chip_id":"chip-84"})
     result=api.v39_resolve_conversion("p",body)
@@ -73,7 +113,7 @@ def test_resolver_and_history_share_actual_training_job_dimensions(tmp_path,monk
     version={"id":"v","job_id":"train1","stored_path":str(tmp_path/"best.pt")}
     monkeypatch.setattr(api,"list_algorithms_internal",lambda *a:[{"id":"a","versions":[version]}])
     monkeypatch.setattr(api,"_resolve_deploy_source",lambda *a:{"algorithm_id":"a","version_id":"v","path":version["stored_path"]})
-    monkeypatch.setattr(api,"_deploy_resource_by_id",lambda *a:live())
+    monkeypatch.setattr(api, "_read_deploy_resource_snapshot", lambda: [live()])
     monkeypatch.setattr(api,"_detect_local_deploy_resource",lambda r:r)
     result=api.v39_resolve_conversion("p",api.DeployJobReq(source_id="src",target="sophon",resource_id="s",params={"local_vendor_id":"local-s","local_chip_id":"chip-84"}))
     defaults=api._version_deploy_conversion_defaults("p",version)
@@ -87,7 +127,7 @@ def test_existing_onnx_shape_is_the_default_input_contract(tmp_path,monkeypatch)
     ModelArtifactRepository(tmp_path).save_conversion_catalog(catalog(),expected_revision=0)
     path=tmp_path/"model.onnx";_onnx_identity(path,[1,3,384,640])
     monkeypatch.setattr(api,"_resolve_deploy_source",lambda *a:{"path":str(path),"kind":"imported"})
-    monkeypatch.setattr(api,"_deploy_resource_by_id",lambda *a:live())
+    monkeypatch.setattr(api, "_read_deploy_resource_snapshot", lambda: [live()])
     monkeypatch.setattr(api,"_detect_local_deploy_resource",lambda r:r)
     body=api.DeployJobReq(source_id="s",target="sophon",resource_id="s",params={"local_vendor_id":"local-s","local_chip_id":"chip-84"})
     result=api.v39_resolve_conversion("p",body)
@@ -125,7 +165,7 @@ def test_catalog_management_never_admits_jobs_without_verified_sdk_evidence(tmp_
     data=catalog();resource=live()
     if mode=="pending_sdk": data["chips"][0].update(sdk_code="",constraint_id="")
     if mode=="missing_resource": resource.update(status="missing",targets=[])
-    if mode=="unknown_adapter": data["vendors"][0]["template_id"]="cambricon"
+    if mode=="unknown_adapter": data["vendors"][0]["template_id"]="huawei"
     ModelArtifactRepository(tmp_path).save_conversion_catalog(data,expected_revision=0)
     source=tmp_path/"best.pt";source.write_bytes(b"isolated source")
     monkeypatch.setattr(api,"_resolve_deploy_source",lambda *a:{"kind":"imported","path":str(source)})
@@ -278,7 +318,7 @@ def test_resolve_reads_observations_without_running_any_detector(tmp_path,monkey
     ModelArtifactRepository(tmp_path).save_conversion_catalog(catalog(),expected_revision=0)
     monkeypatch.setattr(api,'_resolve_deploy_source',lambda *a:{'kind':'imported','path':str(tmp_path/'best.pt')})
     resource=live()
-    monkeypatch.setattr(api,'_deploy_resource_by_id',lambda *a:resource)
+    monkeypatch.setattr(api, "_read_deploy_resource_snapshot", lambda: [resource])
     monkeypatch.setattr(api,'_detect_local_deploy_resource',lambda *a:pytest.fail('preview must not probe SDK'))
     body=api.DeployJobReq(source_id='s',target='sophon',resource_id='s',params={'local_vendor_id':'local-s','local_chip_id':'chip-84'})
     first=api.v39_resolve_conversion('p',body)
@@ -289,7 +329,6 @@ def test_resolve_reads_observations_without_running_any_detector(tmp_path,monkey
     assert not stale['ready'] and stale['resource_detection']['state']=='expired'
     monkeypatch.setattr(api,'_builtin_deploy_resources',lambda:pytest.fail('read-only list cannot start all probes'))
     monkeypatch.setattr(api,'_builtin_deploy_resource_summary',lambda:[])
-    monkeypatch.setattr(api,'_load_saved_deploy_resources',lambda:[resource])
     assert any(r['id']==resource['id'] for r in api.v39_list_deploy_resources(detect_missing=False)['items'])
 
 
@@ -319,7 +358,7 @@ def test_version_resolve_reads_only_selected_sql_algorithm_not_project_history(t
     monkeypatch.setattr(ConversionManagementService, '_deploy_source_models', staticmethod(lambda *_:pytest.fail('version lookup must not browse entire project')))
     monkeypatch.setattr(api, 'list_algorithms_internal', lambda *_:pytest.fail('no second full algorithm list'))
     monkeypatch.setattr(api, 'list_models_internal', lambda *_:pytest.fail('no training job.json scan'))
-    monkeypatch.setattr(api, '_deploy_resource_by_id', lambda *_:live())
+    monkeypatch.setattr(api, "_read_deploy_resource_snapshot", lambda: [live()])
     result = api.v39_resolve_conversion('p', api.DeployJobReq(source_id='version::a1::v2',
         target='sophon', resource_id='s', params={'local_vendor_id':'local-s','local_chip_id':'chip-84'}))
     assert result['ready'] and result['params']['local_chip_id']=='chip-84'
@@ -611,6 +650,80 @@ def test_remote_ping_never_scans_sdk_or_returns_credentials(tmp_path,monkeypatch
     ping=remote.runtime_ping('isolated-key')
     assert ping['ok'] and ping['config_revision']
     assert 'do-not-echo' not in str(ping)
+
+
+def test_remote_rknn_probe_reports_sdk_chips_and_precisions_not_server_version(monkeypatch):
+    import requests
+    payload={'ok':True,'server':'mc-deploy-server','version':'server-42.24.614','config_revision':'rev-1','targets':['rockchip'],
+             'tools':{'rknn_toolkit2':True,'rknn_version':'2.3.2','rknn_onnx_version':'1.18.0','onnx_mapping_available':True,
+                      'supported_chips':['rk3588'],'supported_precisions':['fp16','int8']}}
+    class Response:
+        ok=True;status_code=200;text='{}'
+        def json(self):return payload
+    calls=[]
+    def fake_get(url,*,headers,timeout):
+        calls.append((url,headers.get('X-API-Key'),timeout));return Response()
+    monkeypatch.setattr(requests,'get',fake_get)
+    result=api._detect_remote_deploy_resource({'id':'rk-remote','kind':'rockchip','mode':'remote',
+        'base_url':'http://isolated.invalid:8030','api_key':'fixture-key'})
+    assert calls==[('http://isolated.invalid:8030/api/deploy/health','fixture-key',12)]
+    assert result['status']=='ready' and result['targets']==['rockchip']
+    assert result['supported_chips']==['rk3588']
+    assert result['supported_precisions']==['fp16','int8']
+    assert result['version']=='2.3.2'
+    assert result['version']!='server-42.24.614'
+
+
+def test_old_remote_rknn_health_without_capability_fields_is_not_claimed_ready(monkeypatch):
+    import requests
+    payload={'ok':True,'server':'mc-deploy-server','version':'server-old','config_revision':'rev-old',
+             'targets':['rockchip'],'tools':{'rknn_toolkit2':True,'rknn_version':'2.3.0'}}
+    class Response:
+        ok=True;status_code=200;text='{}'
+        def json(self):return payload
+    monkeypatch.setattr(requests,'get',lambda url,*,headers,timeout:Response())
+    result=api._detect_remote_deploy_resource({'id':'old-rk-remote','kind':'rockchip','mode':'remote',
+        'base_url':'http://old.invalid:8030','api_key':'fixture-key'})
+    assert result['status']!='ready'
+    assert result['supported_chips']==[] and result['supported_precisions']==[]
+    assert '未上报' in result['message'] and '芯片' in result['message']
+
+
+def test_remote_rknn_failed_or_missing_address_probe_clears_prior_capabilities(monkeypatch):
+    import requests
+    prior={'id':'rk-prior','name':'曾可用远程 RKNN','kind':'rockchip','mode':'remote',
+           'base_url':'http://prior.invalid:8030','api_key':'fixture-key','status':'ready',
+           'targets':['rockchip'],'supported_chips':['rk3588'],'supported_precisions':['fp16','int8'],
+           'version':'2.3.1','remote_health':{'version':'old-server'}}
+    def fail_get(*args,**kwargs):
+        raise RuntimeError('isolated connection refused')
+    monkeypatch.setattr(requests,'get',fail_get)
+    failed=api._detect_remote_deploy_resource(prior)
+    assert failed['status']=='missing' and failed['targets']==[]
+    assert failed['supported_chips']==[] and failed['supported_precisions']==[]
+    assert failed.get('version')=='' and 'remote_health' not in failed
+    assert 'isolated connection refused' in failed['message']
+    missing=api._detect_remote_deploy_resource({**prior,'base_url':''})
+    assert missing['status']=='missing' and missing['targets']==[]
+    assert missing['supported_chips']==[] and missing['supported_precisions']==[]
+    assert missing.get('version')==''
+
+
+def test_remote_rknn_never_substitutes_server_version_when_sdk_version_missing(monkeypatch):
+    import requests
+    payload={'ok':True,'server':'mc-deploy-server','version':'server-42.24.614','config_revision':'rev-2',
+             'targets':['rockchip'],'supported_chips':['rk3588'],'supported_precisions':['fp16'],
+             'tools':{'rknn_toolkit2':True,'supported_chips':['rk3588'],'supported_precisions':['fp16']}}
+    class Response:
+        ok=True;status_code=200;text='{}'
+        def json(self):return payload
+    monkeypatch.setattr(requests,'get',lambda url,*,headers,timeout:Response())
+    result=api._detect_remote_deploy_resource({'id':'rk-no-sdk-version','kind':'rockchip','mode':'remote',
+        'base_url':'http://isolated.invalid:8030','api_key':'fixture-key'})
+    assert result['status']=='ready'
+    assert result['supported_chips']==['rk3588'] and result['supported_precisions']==['fp16']
+    assert result.get('version')==''
+    assert result.get('version')!='server-42.24.614'
 
 
 def test_local_bulk_probe_does_not_resurrect_concurrently_edited_resource(tmp_path, monkeypatch):

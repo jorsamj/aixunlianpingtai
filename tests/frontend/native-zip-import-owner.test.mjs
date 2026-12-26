@@ -17,17 +17,20 @@ test('native ZIP page no longer runs a second list poller next to the durable ru
   // The runtime stays the only network/durable status owner for that upload task.
   assert.equal((runtime.match(/listZipJobs\(project/g)||[]).length>=1,true);
   assert.match(runtime,/pollOwner:'zip-import-runtime'/);
+  assert.match(page,/await runtime\?\.recoverImpact\(job\)/);
+  assert.equal((runtime.match(/\+'\/impact-recovery'/g)||[]).length,1,'the original Runtime alone dispatches recovery');
 });
 
 test('native ZIP mirror reads the single owner snapshot and explicit reconcile only',()=>{
   assert.match(page,/const snapshot=runtime\?\.snapshot\?\.\(\);/);
   assert.match(page,/jobs\.value=Array\.isArray\(snapshot\?\.jobs\)\?snapshot\.jobs\.slice\(0,MAX_JOBS\):\[\];/);
   assert.match(page,/async function loadJobs\(reason='native-page-refresh'\)/);
-  assert.match(page,/await runtime\?\.reconcile\?\.\(reason\)/);
-  assert.match(page,/finally\{syncJobs\(\)\}/);
+  assert.match(page,/if\(!alive\(\)\|\|!runtime\|\|jobsRefreshing\.value\)return;/);
+  assert.match(page,/await runtime\.reconcile\?\.\(reason\)/);
+  assert.match(page,/finally\{jobsRefreshing\.value=false;syncJobs\(\)\}/);
   // A successful upload must not trigger an extra list read from the page.
   assert.match(page,/if\(event\.type==='success'\)syncJobs\(\)/);
-  assert.equal((page.match(/loadJobs\(/g)||[]).length,4,'definition, mount bootstrap, legacy shim and manual refresh only');
+  assert.equal((page.match(/loadJobs\(/g)||[]).length,3,'definition, mount bootstrap and manual refresh only');
 });
 
 test('native ZIP page cancels its polling and destroys its runtime on unmount',()=>{
@@ -35,7 +38,8 @@ test('native ZIP page cancels its polling and destroys its runtime on unmount',(
   assert.match(unmount,/controller\.abort\(\);if\(mirrorTimer!==undefined\)\{window\.clearInterval\(mirrorTimer\);mirrorTimer=undefined\}/);
   assert.match(unmount,/handle\?\.destroy\(\);handle=null;/);
   assert.match(unmount,/runtime\?\.destroy\?\.\(\);runtime=null;/);
-  assert.match(unmount,/restoreShims\(\);/);
+  assert.doesNotMatch(page,/innerHTML|installShims|runtime\?\.openTask\(job.id\)/);
+  assert.match(page,/onReview:showReview,refreshLabels:loadLabels/);
 });
 
 test('Uppy chunked upload, resume and pause owners remain intact on the native page',()=>{
@@ -44,9 +48,13 @@ test('Uppy chunked upload, resume and pause owners remain intact on the native p
   assert.match(adapter,/runtime\.pauseUpload\(record\.uploadId\)/);
   assert.match(adapter,/runtime\.resumeTransfer\(record\.file, record\.uploadId\)/);
   assert.match(page,/resumeFromFile\?\.\(input,String\(job\.upload_id\|\|job\.id\)\)/);
-  assert.match(page,/await runtime\.cancelJob\?\.\(job\.id\);syncJobs\(\)/);
-  assert.match(page,/const legacy=legacyUrl\(projectId,'数据集','','','material-zip'\)\+'&'/);
-  assert.match(page,/完整 ZIP 工作台/);
+  assert.match(page,/const job=cancelTarget\.value;/);
+  assert.match(page,/await runtime\.cancelJob\?\.\(job\.id,true\);syncJobs\(\)/);
+  assert.match(runtime,/if\(!skipConfirm&&!window\.confirm/);
+  assert.match(page,/@click="cancelJob">确认取消任务/);
+  assert.doesNotMatch(page,/legacyUrl\(projectId,'数据集','','','material-zip'\)/);
+  assert.doesNotMatch(page,/完整 ZIP 工作台/);
+  assert.match(page,/function materialsTarget/,'returning to the material library keeps the inherited scope');
   // The original runtime/adapter contracts stay untouched.
   assert.match(adapter,/export async function mountUppyZipAdapter/);
   assert.match(runtime,/export async function uploadZipMultipartJob/);
