@@ -89,6 +89,8 @@ def request_external_auto_publish_for_conversion_if_enabled(
     now: str | None = None,
 ) -> bool:
     """Mark a deliverable conversion for the existing external-publish owner."""
+    if str(conversion_job.get("target") or "").strip().lower() == "cambricon":
+        return False
     status = str(conversion_job.get("status") or "").strip().lower()
     if status not in SUCCESSFUL_CONVERSION_STATUSES:
         return False

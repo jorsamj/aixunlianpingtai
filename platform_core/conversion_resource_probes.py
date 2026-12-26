@@ -240,6 +240,9 @@ def probe_local_conversion_resource(
     run_command: Callable[..., Any],
 ) -> dict[str, Any]:
     kind = str(item.get("kind") or "").lower()
+    if kind == "cambricon":
+        from .cambricon_runtime import probe_local_resource
+        return probe_local_resource(item, now_iso)
     if kind == "rockchip":
         row = dict(item)
         row['last_checked_at'] = now_iso()

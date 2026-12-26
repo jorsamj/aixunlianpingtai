@@ -1,0 +1,328 @@
+"""MLU370-S4 offline profile and the fixed MagicMind SDK subprocess entry."""
+from __future__ import annotations
+
+import hashlib
+from importlib import metadata
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import subprocess
+import sys
+
+
+BOARD = "mlu370-s4"
+ARCH = "mtp_372"
+VERSION = "1.14.2"
+PROFILE = "magicmind-mlu370-s4-fp16-v1"
+CONFIG_ENV = "MC_MAGICMIND_PYTHON"
+INPUT_SHAPE = [1, 3, 640, 640]
+OUTPUT_SHAPE = [1, 5, 8400]
+SDK_RECEIPT = "__MC_MAGICMIND__="
+BUILD_CONFIG = {
+    "archs": [{ARCH: [1]}],
+    "graph_shape_mutable": False,
+    "precision_config": {"precision_mode": "force_float16"},
+}
+
+
+def validate_parameters(params):
+    values = dict(params)
+    for name, permitted in {
+        "chip": BOARD, "precision": "fp16", "batch": 1, "opset": 12, "dynamic": False,
+        "simplify": False, "nms": False, "end2end": False, "calibration": False,
+        "profile_id": PROFILE, "mlu_arch": ARCH, "cluster_num": 1,
+    }.items():
+        if name in values and (type(values[name]) is not type(permitted) or values[name] != permitted):
+            raise ValueError(f"MLU370-S4 固定转换配置不支持修改 {name}")
+        values[name] = permitted
+    for name in ("input_size", "input_height", "input_width"):
+        if name in values and values[name] != 640:
+            raise ValueError("MLU370-S4 首版仅支持 640 × 640 固定输入")
+    csc = values.pop("csc", None)
+    if ((csc and (not isinstance(csc, dict) or csc.get("preset") != "none" or csc.get("require_embedded")))
+            or values.get("calibration_snapshot")):
+        raise ValueError("MLU370-S4 FP16 首版不支持自定义色彩转换或量化校准")
+    values.update(kind="cambricon", input_size=640, input_height=640, input_width=640)
+    return values
+
+
+def require_source(source):
+    if (source.get("kind") != "algorithm_version" or not source.get("algorithm_id")
+            or not source.get("version_id") or Path(str(source.get("path") or "")).suffix.lower() not in {".pt", ".onnx"}):
+        raise ValueError("请选择正式算法版本的 YOLO11s 单类检测 PT 或可核验 ONNX")
+
+
+def require_label_identity(source_trace, observed):
+    binding = source_trace.get("label_binding") or {}
+    codes = source_trace.get("label_codes") or []
+    if isinstance(observed, dict):
+        observed = [observed.get(0, observed.get("0"))] if len(observed) == 1 else []
+    if (binding.get("status") != "verified" or binding.get("class_ids") != [0]
+            or not binding.get("source_sha256") or binding["source_sha256"] != source_trace.get("sha256")
+            or len(codes) != 1 or observed != codes):
+        raise ValueError("MLU370-S4 须使用与源文件绑定且类别顺序一致的单类版本")
+
+
+def offline_archive_ready(job):
+    evidence = job.get("execution_evidence") or {}
+    inspection = evidence.get("magicmind") or {}
+    return (job.get("target") == "cambricon" and job.get("status") == "blocked_by_hardware"
+            and inspection.get("deserialized") is True)
+
+
+def configured_python():
+    raw = os.environ.get(CONFIG_ENV, "").strip()
+    path = Path(raw)
+    if not raw or not path.is_absolute() or not path.is_file():
+        raise ValueError("请由管理员登记转换主机上的 MagicMind 1.14.2 Python 环境")
+    if sys.platform != "linux" or platform.machine().lower() != "x86_64":
+        raise ValueError("MLU370-S4 离线编译当前要求 Linux x86_64 转换主机")
+    # Keep the configured venv path when its python executable is a symlink.
+    return str(path)
+
+
+def sdk_environment():
+    return {key: os.environ[key] for key in ("PATH", "LD_LIBRARY_PATH", "LANG", "LC_ALL", "TMPDIR")
+            if key in os.environ}
+
+
+def sdk_command(python, action, *paths):
+    return [python, "-I", str(Path(__file__).resolve()), action, *map(str, paths)]
+
+
+def read_receipt(stdout):
+    markers = [line[len(SDK_RECEIPT):] for line in stdout.splitlines() if line.startswith(SDK_RECEIPT)]
+    if len(markers) != 1:
+        raise ValueError("MagicMind 未返回唯一的核验回执")
+    result = json.loads(markers[0])
+    if (not isinstance(result, dict) or result.get("profile") != PROFILE or result.get("version") != VERSION
+            or not re.fullmatch(r"[0-9a-f]{64}", str(result.get("fingerprint") or ""))):
+        raise ValueError("MagicMind 工具链或编译配置与登记不符")
+    return result
+
+
+def probe_toolchain():
+    try:
+        python = configured_python()
+        completed = subprocess.run(sdk_command(python, "probe"), env=sdk_environment(),
+                                   capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                   timeout=15, check=True)
+        facts = read_receipt(completed.stdout)
+        if facts.get("action") != "probe":
+            raise ValueError("MagicMind 检测回执动作不符")
+        return {"available": True, "version": facts["version"], "profile": PROFILE,
+                "fingerprint": facts["fingerprint"]}
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        reason = str(error) if isinstance(error, ValueError) else "无法加载登记的 MagicMind 运行环境，请核对 SDK 及依赖"
+        return {"available": False, "error": reason}
+
+
+def probe_local_resource(resource, now_iso):
+    probe = probe_toolchain()
+    available = probe["available"]
+    return {**resource, "status": "ready" if available else "missing",
+            "targets": ["cambricon"] if available else [],
+            "supported_chips": [BOARD] if available else [],
+            "supported_precisions": ["fp16"] if available else [],
+            "chip_capabilities": {BOARD: {"precisions": ["fp16"]}} if available else {},
+            "version": probe.get("version", ""), "cambricon_probe": probe,
+            "last_checked_at": now_iso(), "message": (
+                "MagicMind 离线编译环境已核验，MLU370-S4 实机待验证" if available else probe["error"])}
+
+
+def has_compatible_evidence(resource):
+    probe = resource.get("cambricon_probe")
+    matrix = resource.get("chip_capabilities")
+    chip = matrix.get(BOARD) if isinstance(matrix, dict) else None
+    return (resource.get("mode") == "local" and isinstance(probe, dict) and probe.get("available") is True
+            and probe.get("profile") == PROFILE and probe.get("version") == VERSION
+            and re.fullmatch(r"[0-9a-f]{64}", str(probe.get("fingerprint") or "")) is not None
+            and isinstance(resource.get("supported_chips"), list) and BOARD in resource["supported_chips"]
+            and isinstance(resource.get("supported_precisions"), list) and "fp16" in resource["supported_precisions"]
+            and isinstance(chip, dict) and chip.get("precisions") == ["fp16"])
+
+
+def verify_probe(resource):
+    if not has_compatible_evidence(resource):
+        raise ValueError("MagicMind 缺少与 MLU370-S4 编译策略匹配的检测证据")
+    saved = resource["cambricon_probe"]
+    live = probe_toolchain()
+    if not live["available"]:
+        raise ValueError(live["error"])
+    if saved.get("fingerprint") != live["fingerprint"]:
+        raise ValueError("MagicMind 环境与保存的检测证据不一致，请重新检测")
+    return live
+
+
+def prepare_compiler_input(source, destination, *, source_trace, verify_onnx_origin=False):
+    """Check the first profile and prove the BASIC derivative preserves its output."""
+    import numpy as np
+    import onnx
+    import onnxruntime as ort
+
+    def inspect(path, *, runtime_derivative=False):
+        graph = onnx.load(str(path), load_external_data=False)
+        standard_imports = [item for item in graph.opset_import if item.domain == ""]
+        if (graph.ir_version > 7 or [item.version for item in standard_imports] != [12]
+                or (not runtime_derivative and len(graph.opset_import) != 1)):
+            raise ValueError("MLU370-S4 试点要求 ONNX opset 12、IR 7 或更低")
+        if graph.functions or graph.graph.sparse_initializer or any(
+            node.domain != "" or any(
+                attr.type in {onnx.AttributeProto.GRAPH, onnx.AttributeProto.GRAPHS,
+                              onnx.AttributeProto.SPARSE_TENSOR, onnx.AttributeProto.SPARSE_TENSORS}
+                for attr in node.attribute)
+            for node in graph.graph.node
+        ):
+            raise ValueError("首版仅支持标准 ONNX 静态检测图")
+        tensors = list(graph.graph.initializer)
+        for node in graph.graph.node:
+            for attr in node.attribute:
+                if attr.type == onnx.AttributeProto.TENSOR:
+                    tensors.append(attr.t)
+                elif attr.type == onnx.AttributeProto.TENSORS:
+                    tensors.extend(attr.tensors)
+        if any(tensor.data_location == onnx.TensorProto.EXTERNAL or tensor.external_data for tensor in tensors):
+            raise ValueError("寒武纪首版只接受权重内嵌的 ONNX 文件")
+        if runtime_derivative and len(graph.opset_import) != 1:
+            # ORT may declare extra domains in the serialized graph even when
+            # none of its nodes references them. Only standard nodes remain.
+            del graph.opset_import[:]
+            graph.opset_import.add(domain="", version=12)
+            onnx.save_model(graph, str(path))
+        onnx.checker.check_model(graph)
+        return graph
+
+    def options(level, output=None):
+        value = ort.SessionOptions()
+        value.intra_op_num_threads = value.inter_op_num_threads = 1
+        value.graph_optimization_level = level
+        if output is not None:
+            value.optimized_model_filepath = str(output)
+        return value
+
+    original = inspect(source)
+    if any(node.op_type == "NonMaxSuppression" for node in original.graph.node):
+        raise ValueError("MLU370-S4 首版要求普通 Detect 原始输出，不能内嵌 NMS")
+    if verify_onnx_origin:
+        from ast import literal_eval
+        props = {item.key: item.value for item in original.metadata_props}
+        if props.get("task") != "detect" or "yolo11s" not in props.get("description", "").lower():
+            raise ValueError("ONNX 缺少可核对的 YOLO11s 普通 Detect 来源")
+        require_label_identity(source_trace, literal_eval(props.get("names", "[]")))
+    providers = ["CPUExecutionProvider"]
+    disabled = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
+    reference = ort.InferenceSession(str(source), sess_options=options(disabled), providers=providers)
+    expected_input = [("images", "tensor(float)", INPUT_SHAPE)]
+    expected_output = [("output0", "tensor(float)", OUTPUT_SHAPE)]
+    contract = lambda items: [(item.name, item.type, list(item.shape)) for item in items]
+    if contract(reference.get_inputs()) != expected_input or contract(reference.get_outputs()) != expected_output:
+        raise ValueError("MLU370-S4 首版要求 FP32 images [1,3,640,640] → output0 [1,5,8400]")
+    ort.InferenceSession(str(source), sess_options=options(ort.GraphOptimizationLevel.ORT_ENABLE_BASIC, destination),
+                         providers=providers)
+    derivative = inspect(destination, runtime_derivative=True)
+    if (original.ir_version != derivative.ir_version
+            or {item.key: item.value for item in original.metadata_props}
+            != {item.key: item.value for item in derivative.metadata_props}):
+        raise ValueError("ONNX 优化改变了 IR 或原始模型元数据")
+    optimized = ort.InferenceSession(str(destination), sess_options=options(disabled), providers=providers)
+    if contract(optimized.get_inputs()) != expected_input or contract(optimized.get_outputs()) != expected_output:
+        raise ValueError("ONNX 优化改变了输入输出合同")
+    random = np.random.default_rng(42)
+    errors = []
+    for _ in range(3):
+        feeds = {"images": random.random(INPUT_SHAPE, dtype=np.float32)}
+        before, = reference.run(None, feeds)
+        after, = optimized.run(None, feeds)
+        if not np.isfinite(before).all() or not np.isfinite(after).all() or not np.allclose(
+            before, after, rtol=1e-4, atol=1e-3,
+        ):
+            raise ValueError("ONNX BASIC 优化前后 CPU 输出不一致")
+        errors.append(float(np.max(np.abs(before - after))))
+    return {"policy": "ort-basic-v1", "runtime_version": ort.__version__, "sample_count": len(errors),
+            "max_abs_error": max(errors), "input_shape": INPUT_SHAPE, "output_shape": OUTPUT_SHAPE}
+
+
+def compile_model(onnx_path, work, resource, source_trace, run, *, verify_onnx_origin=False):
+    from .conversion import sha256_file
+
+    derivative = work / "magicmind-input.onnx"
+    output = work / "mlu370-s4-fp16.mm_model"
+    if derivative.exists() or derivative.is_symlink() or output.exists() or output.is_symlink():
+        raise ValueError("已有 MagicMind 中间文件或产物，请新建转换任务")
+    equivalence = prepare_compiler_input(onnx_path, derivative, source_trace=source_trace,
+                                          verify_onnx_origin=verify_onnx_origin)
+    fingerprint = resource["cambricon_probe"]["fingerprint"]
+    python = configured_python()
+    built = read_receipt(run(sdk_command(python, "build", derivative, output), "MagicMind 编译", 600))
+    if built.get("action") != "build" or built.get("fingerprint") != fingerprint:
+        raise ValueError("MagicMind 编译回执与检测环境不一致")
+    if output.is_symlink() or not output.is_file() or output.stat().st_size <= 0:
+        raise ValueError("MagicMind 未生成有效的 MM 模型文件")
+    output_sha256 = sha256_file(output)
+    inspected = read_receipt(run(sdk_command(python, "inspect", output), "MagicMind 产物检查", 30))
+    if (inspected.get("action") != "inspect" or inspected.get("fingerprint") != fingerprint
+            or inspected.get("deserialized") is not True
+            or inspected.get("input_shape") != INPUT_SHAPE or inspected.get("output_shape") != OUTPUT_SHAPE
+            or output.is_symlink() or sha256_file(output) != output_sha256):
+        raise ValueError("MagicMind 独立反序列化回执与编译合同不一致")
+    return output, derivative, {**inspected, "artifact_sha256": output_sha256,
+                                 "onnx_equivalence": equivalence, "hardware_verified": False}
+
+
+def _sdk_main():
+    import magicmind.python.runtime as mm
+    from magicmind.python.cc import _pywrap_runtime
+    from magicmind.python.runtime.parser import Parser
+
+    action, *paths = sys.argv[1:]
+    version = metadata.version("magicmind")
+    if version != VERSION:
+        raise ValueError(f"此转换策略需要 MagicMind {VERSION}")
+    config = mm.BuilderConfig()
+    if not config.parse_from_string(json.dumps(BUILD_CONFIG)).ok():
+        raise RuntimeError("MagicMind 拒绝 MLU370-S4 固定编译策略")
+    identity = []
+    for filename in (sys.executable, mm.__file__, _pywrap_runtime.__file__):
+        path = Path(filename).resolve()
+        stat = path.stat()
+        identity.append([str(path), stat.st_size, stat.st_mtime_ns])
+    fingerprint = hashlib.sha256(json.dumps([version, PROFILE, platform.node(), identity]).encode()).hexdigest()
+    facts = {"profile": PROFILE, "version": version, "fingerprint": fingerprint, "action": action}
+    if action == "build":
+        source, output = paths
+        network = mm.Network()
+        parser = Parser(mm.ModelKind.kOnnx)
+        if not parser.parse(network, source).ok():
+            raise RuntimeError("MagicMind 解析 ONNX 失败")
+        if network.get_input_count() != 1 or network.get_output_count() != 1:
+            raise RuntimeError("仅支持单输入单输出检测模型")
+        if not network.get_input(0).set_data_type(mm.DataType.FLOAT32).ok():
+            raise RuntimeError("无法设置 FP32 输入")
+        if not network.get_output(0).set_data_type(mm.DataType.FLOAT32).ok():
+            raise RuntimeError("无法设置 FP32 输出")
+        builder = mm.Builder()
+        model = builder.build_model("mlu370_s4_det640", network, config)
+        if model is None or not model.serialize_to_file(output).ok():
+            raise RuntimeError("MagicMind 模型构建或序列化失败")
+    elif action == "inspect":
+        output, = paths
+        model = mm.Model()
+        if not model.deserialize_from_file(output).ok():
+            raise RuntimeError("MagicMind 产物独立反序列化失败")
+        input_dims = [list(dims.GetDims()) for dims in model.get_input_dimensions()]
+        output_dims = [list(dims.GetDims()) for dims in model.get_output_dimensions()]
+        if (list(model.get_input_names()) != ["images"] or list(model.get_output_names()) != ["output0"]
+                or input_dims != [INPUT_SHAPE] or output_dims != [OUTPUT_SHAPE]
+                or list(model.get_input_data_types()) != [mm.DataType.FLOAT32]
+                or list(model.get_output_data_types()) != [mm.DataType.FLOAT32]):
+            raise RuntimeError("MagicMind 产物的输入输出合同与预期不符")
+        facts.update(deserialized=True, input_shape=input_dims[0], output_shape=output_dims[0])
+    elif action != "probe" or paths:
+        raise ValueError("未知的 MagicMind 执行动作")
+    print(SDK_RECEIPT + json.dumps(facts))
+
+
+if __name__ == "__main__":
+    _sdk_main()

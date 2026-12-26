@@ -1144,7 +1144,8 @@ def test_discovery_filters_by_reported_sdk_version(client,monkeypatch,tmp_path):
     assert second_body['page']=={'limit':1,'offset':3,'returned':1,'has_more':False}
     assert first_body['items'][0]['candidate_id']!=second_body['items'][0]['candidate_id']
     notices=first_body['target_notices']
-    assert any(n['template_id']=='cambricon' and n['state']=='unavailable' and n['reason_code']=='not_adapted' for n in notices)
+    assert any(n['template_id']=='huawei' and n['state']=='unavailable' and n['reason_code']=='not_adapted' for n in notices)
+    assert not any(n['template_id']=='cambricon' for n in notices)
     assert not any(item['kind']=='cambricon' for item in first_body['items'])
 
 

@@ -24,13 +24,14 @@ watch([()=>form.mode,()=>form.kind,()=>form.base_url],()=>{
     remoteIdentityBefore=next;
   }
 });
+watch(()=>form.kind,kind=>{if(kind==='cambricon')form.mode='local'},{flush:'sync'});
 
 function submit(){
   if(props.busy||!form.name.trim())return;
   const payload:ResourceSavePayload={name:form.name,kind:form.kind,mode:form.mode,remark:form.remark};
   if(form.mode==='remote'){
     payload.base_url=form.base_url;payload.api_key=form.api_key;
-  }else if(form.mode==='local'){
+  }else if(form.mode==='local'&&form.kind!=='cambricon'){
     payload.tool_root=form.tool_root;payload.python_path=form.python_path;
     if(form.kind==='ultralytics')payload.ultralytics_python=form.ultralytics_python;
     if(form.kind==='paddle'){payload.paddledet_dir=form.paddledet_dir;payload.paddle2onnx_path=form.paddle2onnx_path}
@@ -48,7 +49,7 @@ function submit(){
   <form class="resource-form" @submit.prevent="submit">
    <el-alert v-if="error" :title="error" type="error" :closable="false"/>
    <label>资源名称<el-input v-model="form.name" aria-label="资源名称" :disabled="busy" required/></label>
-   <label>运行位置<el-select v-model="form.mode" aria-label="运行位置" :disabled="busy">
+   <label>运行位置<el-select v-model="form.mode" aria-label="运行位置" :disabled="busy||form.kind==='cambricon'">
     <el-option label="本机" value="local"/><el-option label="远程转换服务器" value="remote"/><el-option label="服务节点 Agent" value="agent"/>
    </el-select></label>
    <label>资源类型<el-select v-model="form.kind" aria-label="资源类型" :disabled="busy">
@@ -60,7 +61,11 @@ function submit(){
     <label>API Key<el-input v-model="form.api_key" aria-label="API Key" type="password" autocomplete="new-password" :disabled="busy"
      :placeholder="resource?.has_api_key?'已配置，留空继续使用原密钥':'请输入 API Key'"/></label>
    </template>
-   <template v-if="form.mode==='local'">
+   <div v-if="form.kind==='cambricon'" class="resource-profile">
+    <strong>MLU370-S4 离线编译</strong>
+    <p>使用管理员登记的 MagicMind 1.14.2。保存后在资源卡片上执行检测。</p>
+   </div>
+   <template v-if="form.mode==='local'&&form.kind!=='cambricon'">
     <label>工具目录<el-input v-model="form.tool_root" aria-label="工具目录" :disabled="busy"/></label>
     <label>Python 路径<el-input v-model="form.python_path" aria-label="Python 路径" :disabled="busy" placeholder="留空使用平台 Python"/></label>
     <label v-if="form.kind==='ultralytics'">Ultralytics Python 路径<el-input v-model="form.ultralytics_python" aria-label="Ultralytics Python 路径" :disabled="busy"/></label>
@@ -83,4 +88,6 @@ function submit(){
 
 <style scoped>
 .resource-form{display:grid;gap:12px}.resource-form label{display:grid;gap:5px}.resource-form footer{display:flex;justify-content:flex-end}
+.resource-profile{padding:12px;border:1px solid var(--el-border-color-lighter);border-radius:8px;background:var(--el-fill-color-light)}
+.resource-profile p{margin:4px 0 0;color:var(--el-text-color-secondary)}
 </style>

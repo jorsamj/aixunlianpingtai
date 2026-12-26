@@ -1,5 +1,9 @@
 # AI 开发接续入口
 
+- **42.24.615 · 寒武纪 MLU370-S4 平台首版**。首版策略为正式算法版本 YOLO11s 单类普通 Detect、640×640、batch 1、FP32 输入输出、FP16 编译，板卡 `mlu370-s4` 与编译架构 `mtp_372` 分开。Linux x86_64 运维可用环境变量 `MC_MAGICMIND_PYTHON` 登记 MagicMind 1.14.2 的绝对解释器路径。应用侧无 SDK 旁路，按原方式在厂商芯片字典登记寒武纪和 MLU370-S4，再新增本机资源并显式检测。探针沿用已拆模块，Web 复用 v39 配置/预览/提交及 v66 发现，进程复用原 `MODEL_CONVERSION`，同主机资源共用串行队列。编译前核验冻结来源与类别、ONNX BASIC 派生和 CPU 输出，产物经另进程独立加载并核对 I/O 与 SHA。项目内归档下载可用，自动外发及正式激活保持关闭。隔离 SDK 夹具只验证平台链路，真实 SDK/板卡、现场资源预算和执行授权仍待独立验收。当前发版冻结 SHA 仍为已通过 CI 的 `18b46d50bad4aff54dad2ecbbf17aa4bb26c8797`。
+
+  - 本地验收证据在 `artifacts/test-runs/codex-mlu370-s4-platform`。最后一轮定向 API/历史 38 通过、1 跳过，旧版 Node 25 通过，Chrome 6 通过。浏览器覆盖 390×844 的资源配置和创建确认到离线产物入口，编译与独立加载使用隔离 SDK 夹具。现有 RKNN、Ascend、Sophon 与受控归档已跑相关回归。现场需要重新验证真实 Linux SDK 编译、独立加载、MLU370-S4 正向推理和模型精度，才能改变交付状态。
+
 - **42.24.615 · 独立发版候选与探针拆分**。发版冻结 `18b46d50bad4aff54dad2ecbbf17aa4bb26c8797`，含两条前端返修和双前端制品身份核验。两条原失败及首屏按钮回归 Chrome 3 通过，完整前端构建成功。该 SHA 触发的 Frontend Runtime Stabilization `51927446208`（含三个浏览器分片和 P1Z）、Local and ChangLian Login Auth `51927446185`、Portable Deployment `51927446125` 全部成功。前端产物 `17905215493` 的 ZIP 哈希、两份收据的来源 SHA、131+37 项资源的路径、大小与哈希已核对，见 `artifacts/test-runs/codex-conversion-probes/release-fix/same-sha-ci-artifact.json`。正式升级按冻结 SHA 与现场审批执行。
 
 - **拆分批次**。远程 `45fb1430b`、Agent `9c6728d39` 和本机 `8c429ee19` 的探针统一放到 `platform_core/conversion_resource_probes.py`，`app.py` 保留原函数注入边界并移除本机 v41 历史重定义。原 app 路由注册和探针分支已比对，保留配置、权限、SDK/心跳时效、单飞和写锁合同。后端 101 个定向用例通过，额外小夹具覆盖全部七条本机分支。拆分独立按新 SHA 送 CI，正式部署仍使用上面的发版冻结 SHA。真实 SDK、硬件与生产待现场核验。

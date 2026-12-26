@@ -124,6 +124,34 @@ def test_conversion_only_registered_outputs_can_download_or_enter_package(client
         assert archive.namelist()==['model/model.rknn']
 
 
+def test_magicmind_archive_is_available_after_offline_validation_and_checks_registered_bytes(client,authenticated_project_files):
+    import hashlib
+    import io
+    import zipfile
+    platform,pid,_,_=authenticated_project_files
+    jobdir=platform._deploy_job_dir(pid,'magicmind-offline')
+    output=jobdir/'artifacts'/'model.mm_model'
+    output.parent.mkdir(parents=True)
+    data=b'isolated-magicmind-fixture'
+    output.write_bytes(data)
+    digest=hashlib.sha256(data).hexdigest()
+    job={'id':'magicmind-offline','project_id':pid,'status':'blocked_by_hardware','target':'cambricon',
+         'outputs':[{'path':str(output),'rel':'artifacts/model.mm_model','sha256':digest}]}
+    base=f'/api/v39/projects/{pid}/deploy/jobs/magicmind-offline'
+    platform.write_json(jobdir/'job.json',job)
+    assert client.get(base+'/package').status_code==400
+    job['execution_evidence']={'magicmind':{'deserialized':True,'artifact_sha256':digest}}
+    platform.write_json(jobdir/'job.json',job)
+    response=client.get(base+'/package')
+    assert response.status_code==200
+    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+        assert archive.read('model/model.mm_model')==data
+    assert client.get(base+'/artifact?rel=artifacts/model.mm_model').content==data
+    output.write_bytes(b'changed fixture')
+    assert client.get(base+'/artifact?rel=artifacts/model.mm_model').status_code==404
+    assert client.get(base+'/package').status_code==404
+
+
 def test_deleted_sql_version_cannot_be_revived_by_json_mirror(client,authenticated_project_files):
     from platform_core.algorithms import save_algorithms
     platform,pid,image,other=authenticated_project_files

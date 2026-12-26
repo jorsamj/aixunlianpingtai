@@ -14728,6 +14728,7 @@ V423_DEPLOY_TARGET_NAMES = {
     "sophon": "算能 Sophon / BModel",
     "ascend": "华为 Atlas / Ascend OM",
     "rockchip": "瑞芯微 RKNN",
+    "cambricon": "寒武纪 MagicMind",
 }
 
 

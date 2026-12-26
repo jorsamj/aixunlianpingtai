@@ -62,7 +62,7 @@ function resetDiscoveryFilters(){
 }
 const discoveryStateLabels:Record<string,string>={available:'有可用证据',checking:'检测中',not_checked:'待检测/未上报',expired:'证据已过期',unavailable:'不可用'};
 const discoveryStateLabel=(state:string)=>discoveryStateLabels[state]||'待核验';
-const discoveryToolLabels:Record<string,string>={rockchip:'瑞芯微 RKNN',sophon:'算能 Sophon',ascend:'Ascend CANN',onnx:'ONNX',tensorrt:'TensorRT',ultralytics:'Ultralytics',paddle:'PaddleDetection',paddle_inference:'Paddle Inference',python:'Python 环境',container:'容器环境'};
+const discoveryToolLabels:Record<string,string>={rockchip:'瑞芯微 RKNN',sophon:'算能 Sophon',ascend:'Ascend CANN',cambricon:'寒武纪 MagicMind',onnx:'ONNX',tensorrt:'TensorRT',ultralytics:'Ultralytics',paddle:'PaddleDetection',paddle_inference:'Paddle Inference',python:'Python 环境',container:'容器环境'};
 const discoveryEvidenceLabels:Record<string,string>={local_cached_observation:'本机已登记检测',registered_remote_response:'远程已登记响应',host_runtime_metadata:'当前宿主运行元数据',configured_python_metadata:'运维授权解释器清单',configured_container_manifest:'运维容器轻量清单',remote_runtime_metadata:'远端只读元数据',agent_report:'Agent 节点上报',sdk_probe:'SDK 检测',remote_health:'远程健康响应',detected_soc_or_remote_health:'SoC/远程健康'};
 const discoveryToolLabel=(kind:string)=>discoveryToolLabels[kind.toLowerCase()]||'其它工具链';
 const discoveryEvidenceLabel=(source:string)=>discoveryEvidenceLabels[source]||'其它证据来源';
@@ -70,7 +70,7 @@ function discoveryLocalTime(value:string){if(!value)return '未记录';const dat
 const discoveryScopeLabel=(state:string)=>(({read:'已读取',not_requested:'本次未请求',unavailable:'读取失败',not_configured:'未配置授权清单',no_target:'已请求但无可读对象'}[state]||'待核验'));
 const notice=ref('');
 const actionError=ref('');
-const kinds:Record<string,string>={sophon:'算能 TPU-MLIR',ascend:'华为 CANN / ATC',rockchip:'瑞芯微 RKNN-Toolkit2',
+const kinds:Record<string,string>={sophon:'算能 TPU-MLIR',ascend:'华为 CANN / ATC',rockchip:'瑞芯微 RKNN-Toolkit2',cambricon:'寒武纪 MagicMind',
   tensorrt:'NVIDIA TensorRT',ultralytics:'Ultralytics 导出',paddle:'PaddleDetection 导出'};
 const modes:Record<string,string>={local:'本机',remote:'远程转换服务器',agent:'服务节点 Agent'};
 type AgentNodeEvidence={supported_precisions?:string[];chip_capabilities?:Record<string,{precisions?:string[]}|string[]>};
@@ -127,7 +127,7 @@ function capabilityAssessment(row:DeployResource):CapabilityAssessment{
     return {qualified:false,headline:'当前未证实可转换组合（待核验）',combos:[],gap:row.detection?.reason?reasons[row.detection.reason]||row.detection.reason:'资源状态与检测证据冲突，待核验。',next:'核对资源配置状态后重新检测。'};
   }
   const kind=String(row.kind||'').toLowerCase();
-  if(!['rockchip','ascend','sophon'].includes(kind)){
+  if(!['rockchip','ascend','sophon','cambricon'].includes(kind)){
     return {qualified:true,headline:'工具检测通过；转换资格以服务端合同为准',combos:[],gap:'',next:''};
   }
   if(kind==='rockchip'&&row.mode==='agent'){
@@ -455,7 +455,7 @@ watch(()=>props.projectId,()=>{
        <el-option label="全部运行位置" value=""/><el-option label="本机" value="local"/><el-option label="远程转换服务器" value="remote"/><el-option label="服务节点 Agent" value="agent"/>
       </el-select>
       <el-select v-model="discoveryKind" aria-label="按工具链发现" placeholder="全部工具链" clearable>
-       <el-option label="全部工具链" value=""/><el-option label="瑞芯微 RKNN" value="rockchip"/><el-option label="算能 Sophon" value="sophon"/><el-option label="Ascend CANN" value="ascend"/><el-option label="ONNX" value="onnx"/><el-option label="NVIDIA TensorRT" value="tensorrt"/><el-option label="Ultralytics 导出" value="ultralytics"/><el-option label="PaddleDetection 导出" value="paddle"/><el-option label="Python 环境" value="python"/><el-option label="容器环境" value="container"/>
+       <el-option label="全部工具链" value=""/><el-option label="瑞芯微 RKNN" value="rockchip"/><el-option label="算能 Sophon" value="sophon"/><el-option label="Ascend CANN" value="ascend"/><el-option label="寒武纪 MagicMind" value="cambricon"/><el-option label="ONNX" value="onnx"/><el-option label="NVIDIA TensorRT" value="tensorrt"/><el-option label="Ultralytics 导出" value="ultralytics"/><el-option label="PaddleDetection 导出" value="paddle"/><el-option label="Python 环境" value="python"/><el-option label="容器环境" value="container"/>
       </el-select>
       <el-input v-model="discoverySdkVersion" aria-label="按SDK版本筛选" placeholder="SDK 版本，如 2.3.2" list="discoveryVersionOptions" clearable/>
       <datalist id="discoveryVersionOptions"><option v-for="version in discoveryVersionOptions" :key="version" :value="version"/></datalist>
@@ -546,6 +546,7 @@ watch(()=>props.projectId,()=>{
        <ul v-if="capabilityAssessment(row).combos.length" class="environment-combos" aria-label="服务端确认的转换组合">
         <li v-for="combo in capabilityAssessment(row).combos" :key="combo.chip"><code>{{ combo.chip }}</code><span>{{ combo.precisions.map(p=>p.toUpperCase()).join(' / ') }}</span></li>
        </ul>
+       <p v-if="row.kind==='cambricon'&&capabilityAssessment(row).qualified" class="environment-capability-next">离线编译环境已核验，MLU370-S4 实机待验证。</p>
        <p v-if="capabilityAssessment(row).gap" class="environment-capability-gap">缺证据原因：{{ capabilityAssessment(row).gap }}</p>
        <p v-if="capabilityAssessment(row).next" class="environment-capability-next">下一步：{{ capabilityAssessment(row).next }}</p>
       </section>

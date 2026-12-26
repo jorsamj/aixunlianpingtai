@@ -167,6 +167,10 @@ def _from_resource(row: dict[str, Any], now: datetime) -> dict[str, Any]:
             evidence_source = "tool_level_precision_needs_chip_evidence"
         for chip, precisions in matrix.items():
             capabilities.append(_capability(chip, precisions, evidence_source))
+    elif kind == "cambricon":
+        from .cambricon_runtime import BOARD, has_compatible_evidence
+        if has_compatible_evidence(row):
+            capabilities.append(_capability(BOARD, ["fp16"], "sdk_probe"))
     else:
         chips = list(row.get("supported_chips") or [])
         matrix = row.get("chip_capabilities") if isinstance(row.get("chip_capabilities"), dict) else (
@@ -186,7 +190,7 @@ def _from_resource(row: dict[str, Any], now: datetime) -> dict[str, Any]:
         version = reported_sdk_version(row.get("version"))
         if kind == "rockchip":
             complete = bool(capabilities) and any(cap["precisions"] for cap in capabilities) and bool(version)
-        elif kind == "sophon":
+        elif kind in {"sophon", "cambricon"}:
             complete = bool(capabilities) and any(cap["precisions"] for cap in capabilities) and bool(version)
         elif kind == "ascend":
             complete = bool(capabilities)
@@ -269,7 +273,7 @@ def _agent_candidates(nodes: list[dict[str, Any]], now: datetime) -> tuple[list[
             if not online:
                 state, code, reason = "unavailable", "agent_offline", "节点离线，不能使用旧上报作为实时能力"
             elif "conversion.rknn" not in effective:
-                state, code, reason = "unavailable", "not_authorized", "节点未获授权 conversion.rknn，未适配寒武纪执行"
+                state, code, reason = "unavailable", "not_authorized", "节点未获授权 conversion.rknn"
             elif not rknn:
                 state, code, reason = "not_checked", "not_reported", "节点尚未上报 RKNN 工具链能力"
             elif not supported:

@@ -334,6 +334,12 @@ def export_pt_to_onnx(source: Path, out_dir: Path, resource: Dict[str, Any], par
         " and type(head).__name__ == 'Detect' and not getattr(head, 'end2end', False)"
         " and not getattr(head, 'xyxy', False))",
         "print('__CONVERSION_RAW_DETECT__=yes' if is_detect else '__CONVERSION_RAW_DETECT__=no')",
+        *([
+            "model_layers = {type(layer).__name__ for layer in m.model.model}",
+            "model_scale = (getattr(m.model, 'yaml', {}) or {}).get('scale')",
+            "if not is_detect or model_scale != 's' or not {'C3k2', 'C2PSA'} <= model_layers or len(m.names) != 1:",
+            "    raise ValueError('MLU370-S4 requires ordinary single-class YOLO11s Detect')",
+        ] if params.get('kind') == 'cambricon' else []),
         "print('__CONVERSION_PT_NAMES__=' + json.dumps(m.names, ensure_ascii=False))",
         "print('__CONVERSION_TOOLCHAIN__=' + json.dumps(versions, ensure_ascii=False, sort_keys=True))",
         f"print('__CONVERSION_ONNX_PATH__=' + str(Path(m.export(format='onnx', imgsz={imgsz}, batch={batch}, opset={opset}, dynamic={dynamic}, simplify={simplify}, half={half}, nms=False)).resolve()))",
@@ -483,6 +489,12 @@ def preflight_vendor_tool(target: str, resource: Dict[str, Any], params: Dict[st
             raise ConversionError('ATC_NOT_FOUND', '未检测到 CANN ATC，无法生成 Ascend OM。', solution='请在 Linux 转换服务器安装华为 CANN Toolkit，并配置 ATC 路径和环境脚本。')
     elif target == 'sophon':
         return require_sophon_toolchain(resource, chip=str(params.get('chip') or '').lower(), precision=str(params.get('precision') or 'fp16'))
+    elif target == 'cambricon':
+        from platform_core.cambricon_runtime import verify_probe
+        try:
+            return verify_probe(resource)
+        except ValueError as error:
+            raise ConversionError('MAGICMIND_ENVIRONMENT_UNAVAILABLE', str(error)) from error
     elif target == 'rockchip':
         py = str(resource.get('python_path') or params.get('rknn_python') or sys.executable)
         if not py or not Path(py).exists():
@@ -1418,7 +1430,7 @@ def build_conversion_source_manifest(*, source: Path, source_trace: Dict[str, An
     dependencies = manifest_tool_dependencies(tool_python, toolchain_file,
                                               source_suffix=source.suffix.lower(), target=target)
     ultralytics_version = dependencies.get('ultralytics') if isinstance(dependencies, dict) else None
-    if isinstance(ultralytics_version, str) and ultralytics_version:
+    if target != "cambricon" and isinstance(ultralytics_version, str) and ultralytics_version:
         tool_version = ultralytics_version
     export_meta = {
         'opset': params.get('opset'),
@@ -1656,6 +1668,30 @@ def main():
                     if file_record(copied) != record:
                         raise ValueError("候选晋升证据归档摘要不符")
                     outputs.append(copied)
+        elif target == 'cambricon':
+            from platform_core.cambricon_runtime import compile_model, require_label_identity, sdk_environment
+            update(job_file, progress=12, stage='准备 ONNX', message='核对已冻结源模型和固定输入合同')
+            if (source_sha_recheck['status'] != 'matched' or not source_meta.get('algorithm_id')
+                    or not source_meta.get('version_id')):
+                raise ConversionError('MAGICMIND_SOURCE_UNVERIFIED', '寒武纪转换需要可复核的正式版本源模型')
+            onnx = prepare_onnx(source, work, resource, params, log_file)
+            imported_onnx = source.suffix.lower() == '.onnx'
+            if not imported_onnx:
+                require_label_identity(source_trace, read_json(work / 'pt_export_class_names.json', None))
+                source_pt_label_check = 'matched'
+            update(job_file, progress=45, stage='MagicMind 离线编译', message='核对 ONNX 优化前后输出并编译 MLU370-S4')
+            def run_magicmind(command, stage, timeout):
+                update(job_file, stage=stage)
+                return run_cmd(command, work, log_file, env=sdk_environment(), timeout=timeout, stage=stage)
+            try:
+                mm_model, compiler_input, magicmind_facts = compile_model(
+                    onnx, work, resource, source_trace, run_magicmind, verify_onnx_origin=imported_onnx,
+                )
+            except ValueError as error:
+                raise ConversionError('MAGICMIND_CONTRACT_REJECTED', str(error),
+                                      solution='请核对 YOLO11s 单类源模型、640 输入和 MagicMind 产物回执。') from error
+            outputs.extend(copy_artifact(path, artifacts) for path in (onnx, compiler_input, mm_model))
+            magicmind_facts['compiler_input'] = file_record(artifacts / compiler_input.name, relative_to=artifacts)
         elif target == 'ascend':
             update(job_file, progress=12, stage='准备 ONNX', message='正在生成 ATC 输入模型')
             onnx = prepare_onnx(source, work, resource, params, log_file)
@@ -1678,6 +1714,11 @@ def main():
             outputs.extend(artifacts/name for name in ('csc_deployment_contract.json','csc_deployment_reference.zip'))
         onnx_output = next((p for p in outputs if p.is_file() and p.suffix.lower() == '.onnx'), None)
         output_records = [file_record(p, relative_to=artifacts) for p in outputs if p.is_file()]
+        if target == 'cambricon' and not any(
+            row['name'].endswith('.mm_model') and row['sha256'] == magicmind_facts['artifact_sha256']
+            for row in output_records
+        ):
+            raise ConversionError('MAGICMIND_ARTIFACT_CHANGED', '归档模型与独立加载后的 SHA256 不一致')
         for directory in [p for p in outputs if p.is_dir()]:
             output_records.extend(file_record(p, relative_to=artifacts) for p in directory.rglob('*') if p.is_file())
         tool_names = {
@@ -1687,6 +1728,7 @@ def main():
             'sophon': 'tpu-mlir',
             'ascend': 'cann-atc',
             'rockchip': 'rknn-toolkit2',
+            'cambricon': 'magicmind',
         }
         if onnx_validation and params.get('onnx_topology_evidence'):
             params['onnx_topology_evidence']['runtime'] = 'passed'
@@ -1745,6 +1787,7 @@ def main():
             'rockchip': 'do_quantization=' + str(params.get('precision') == 'int8').lower(),
             'ascend': params.get('precision_mode'),
             'tensorrt': '--fp16' if params.get('precision') == 'fp16' else '--noTF32',
+            'cambricon': 'force_float16',
         }.get(target)
         evidence = {
             'source_training_precision': params.get('source_training_precision'),
@@ -1760,7 +1803,7 @@ def main():
             'onnx_export': 'reused_existing_onnx' if source.suffix.lower() == '.onnx' else 'exported',
             'onnx_export_parameters_applied': source.suffix.lower() != '.onnx',
             'sdk_version': manifest['tool']['version'],
-            'compiler_completed': target in {'sophon','rockchip','ascend','tensorrt'},
+            'compiler_completed': target in {'sophon','rockchip','ascend','tensorrt','cambricon'},
             'onnx_input_shape': next((shape for shape in onnx_validation.get('input_shapes', []) if len(shape)==4 and all(type(d) is int and 0<d<=8192 for d in shape)), None) if len(onnx_validation.get('input_shapes', []))==1 else None,
             'onnx_input_types': onnx_validation.get('input_types') or [],
             'onnx_floating_tensor_types': onnx_validation.get('floating_tensor_types') or [],
@@ -1773,6 +1816,8 @@ def main():
             'manifest_digest': '',  # Filled by the seal below; never a second identity.
             'source_sha256_recheck': source_sha_recheck,
         }
+        if target == 'cambricon':
+            evidence['magicmind'] = magicmind_facts
         if target == 'sophon':
             evidence['compiler_numeric_status'] = (manifest.get('sophon_validation') or {}).get('compiler_numeric_status', 'unavailable')
             evidence['compiler_numeric_scope'] = (
@@ -1818,9 +1863,13 @@ def main():
         finalize_conversion_manifest(manifest)
         write_json_atomic(artifacts/'manifest.json', manifest)
         output_rows=[]
+        verified_digests = {row['name']: row['sha256'] for row in output_records} if target == 'cambricon' else {}
         for p in artifacts.rglob('*'):
             if p.is_file() and p.suffix.lower() not in {'.py','.md'}:
-                output_rows.append({'name':p.name,'path':str(p),'rel':str(p.relative_to(job_dir)),'size_mb':round(p.stat().st_size/1024/1024,3)})
+                row = {'name':p.name,'path':str(p),'rel':str(p.relative_to(job_dir)),'size_mb':round(p.stat().st_size/1024/1024,3)}
+                if target == 'cambricon':
+                    row['sha256'] = verified_digests.get(p.relative_to(artifacts).as_posix()) or sha256_file(p)
+                output_rows.append(row)
         runtime_verified = target == 'onnx'
         update(job_file, status='done', progress=100, stage='转换完成', message='ONNX Runtime 已真实加载验证' if runtime_verified else '部署模型已生成（尚未实机验证）', finished_at=completed_at, conversion_finished_at=completed_at, outputs=output_rows, params=params, execution_evidence=evidence, validation_status='runtime_verified' if runtime_verified else 'converted_unverified', runtime_verified=runtime_verified, manifest_path=str(artifacts/'manifest.json'), manifest_digest=manifest['manifest_digest'], manifest_integrity=manifest['manifest_integrity'], source_sha256_recheck=source_sha_recheck)
         append_log(log_file, '转换完成。')

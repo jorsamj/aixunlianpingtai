@@ -40,7 +40,7 @@ CONVERSION_TEMPLATES = (
     {"id":"atlas-atc","name":"华为 Atlas ATC","adapter":"ascend","version":1,"implemented":True,"default_precision":"fp16"},
     {"id":"huawei","name":"华为（待关联真实适配器）","adapter":"","version":1,"implemented":False},
     {"id":"tpu-mlir","name":"算能 TPU-MLIR","adapter":"sophon","version":1,"implemented":True,"default_precision":"fp16"},
-    {"id":"cambricon","name":"寒武纪（待适配）","adapter":"","version":1,"implemented":False},
+    {"id":"cambricon","name":"寒武纪 MagicMind","adapter":"cambricon","version":1,"implemented":True,"default_precision":"fp16"},
 )
 
 
@@ -144,6 +144,15 @@ def resolve_chip_capability(catalog, *, vendor_id, chip_id, resource):
         resource.get("detected_soc_versions") or (remote.get("tools") or {}).get("soc_versions") or remote.get("soc_versions") or [])
     if target == "rockchip":
         supported, _ = rknn_supported_chips(supported)
+    if target == "cambricon":
+        from .cambricon_runtime import ARCH, BOARD, PROFILE, VERSION, has_compatible_evidence
+        if local_chip_key(chip.get("code")) != local_chip_key(BOARD) or sdk not in {BOARD, ARCH}:
+            return reject("not_adapted", "此 MagicMind 编译策略仅支持 MLU370-S4")
+        if not has_compatible_evidence(resource):
+            return reject("pending_detection", "请检测已登记的 MagicMind 1.14.2 环境")
+        result.update(ready=True, status="convertible", sdk_version=VERSION,
+                      constraint_id=PROFILE, allowed_precisions=["fp16"])
+        return result
     if sdk not in supported:
         return reject("not_convertible","当前SDK未声明支持所选目标芯片")
     if target=="sophon":
@@ -230,12 +239,18 @@ def resolve_conversion_contract(catalog, *, vendor_id, chip_id, resource, versio
     if precision not in allowed: return reject("not_convertible","所选精度不受此芯片及SDK支持："+precision)
     if precision=="int8" and target=="sophon": return reject("not_convertible","Sophon INT8仍须冻结校准与质量验收，不允许通过字典绕过")
     if not any(key in values for key in ("input_height","input_width","input_size")):
-        values.update(input_height=defaults["input_height"],input_width=defaults["input_width"])
+        if target == "cambricon":
+            values.update(input_height=640,input_width=640)
+        else:
+            values.update(input_height=defaults["input_height"],input_width=defaults["input_width"])
     values.update(chip=sdk,precision=precision,local_vendor_id=vendor_id,local_chip_id=chip_id,
                   sdk_chip_code=sdk,template_id=template["id"],template_version=template["version"],
                   constraint_id=result["constraint_id"],resource_id=str(resource.get("id") or ""),
                   sdk_version=result.get("sdk_version",str(resource.get("version") or "")),source_training_precision=defaults.get("training_precision"))
     if target=="ascend": values["soc_version"]=sdk
+    if target=="cambricon":
+        from .cambricon_runtime import BOARD
+        values["chip"] = values["sdk_chip_code"] = BOARD
     try: values=validate_target(target,values,require_calibration=False)
     except ValueError as error: return reject("not_convertible",str(error))
     result.update(ready=True,status="convertible",params=values,
@@ -257,6 +272,7 @@ _CONVERSION_CHIP_SUGGESTIONS=(
     ("rknn","RK3576","rk3576","rknn-verified"),
     ("rknn","RK3588","rk3588","rknn-verified"),
     ("rknn","RK3588S","rk3588s","rknn-verified"),
+    ("cambricon","MLU370-S4","mlu370-s4","magicmind-mlu370-s4-fp16-v1"),
 )
 
 

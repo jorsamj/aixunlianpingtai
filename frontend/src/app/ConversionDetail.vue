@@ -117,6 +117,10 @@ function loadNumericHistory(){
 const canStartNumeric=computed(()=>['done','blocked_by_hardware'].includes(String(job.value?.status||'').toLowerCase())&&
   /\.pt(?:h)?$/i.test(job.value?.source_name||'')&&
   job.value?.outputs?.some(output=>/\.onnx$/i.test(output.rel||output.name||''))&&!reads.errors.job);
+const magicmindCompiled=computed(()=>job.value?.target==='cambricon'&&
+  (job.value.execution_evidence?.magicmind as {deserialized?:boolean}|undefined)?.deserialized===true);
+const targetLabel=computed(()=>job.value?.target==='cambricon'?'寒武纪 MagicMind · MLU370-S4':
+  job.value?.target_name||job.value?.target||'未提供');
 const validNumericInput=computed(()=>numericFiles.value.length>=1&&numericFiles.value.length<=12&&
   numericFiles.value.every(file=>file.size>0&&file.size<=10*1024*1024&&/\.(jpe?g|png|webp|bmp)$/i.test(file.name))&&
   numericFiles.value.reduce((size,file)=>size+file.size,0)<=60*1024*1024&&
@@ -537,7 +541,7 @@ const durationLabel=computed(()=>{
 const overviewFacts=computed<[string,unknown][]>(()=>[
   ['转换状态',conversionStatusLabel(job.value?.status)],
   ['阶段',conversionStageLabel(job.value?.stage)],
-  ['目标格式',job.value?.target_name||job.value?.target||'未提供'],
+  ['目标格式',targetLabel.value],
   ['源模型',job.value?.source_name||job.value?.source_id||'未提供'],
   ['进度',`${progress.value}%`],
   ['耗时',durationLabel.value],
@@ -592,7 +596,7 @@ const outputs=computed(()=>job.value?.outputs||[]);
 const artifacts=computed(()=>quality.value?.artifacts||[]);
 const unregistered=computed(()=>quality.value?.unregistered_outputs||[]);
 const progressFacts=computed<[string,unknown][]>(()=>[
-  ['目标格式',job.value?.target_name||job.value?.target||'未提供'],
+  ['目标格式',targetLabel.value],
   ['耗时',durationLabel.value],
   ['产物数量',outputs.value.length?`${outputs.value.length} 个`:'未提供产物记录'],
 ]);
@@ -611,16 +615,23 @@ function downloadUrl(output:ConversionJobOutput){
    <div class="title-line"><h2>转换任务 {{job?.id||jobId}}</h2><el-tag v-if="job" :type="tagType" effect="plain">{{ conversionStatusLabel(job.status) }}</el-tag></div>
    <p class="detail-context">源模型：{{job?.source_name||job?.source_id||'未提供'}}<template v-if="job?.source_trace?.algorithm_id"> · 算法 {{job.source_trace.algorithm_id}}</template><template v-if="job?.source_trace?.version_id"> · 版本 {{job.source_trace.version_id}}</template></p>
   </div>
-  <div class="head-actions"><el-button :loading="reads.busy.job" :disabled="stopBusy" @click="refresh">刷新</el-button></div>
+  <div class="head-actions">
+   <el-button v-if="magicmindCompiled&&job?.status==='blocked_by_hardware'&&!reads.errors.job" tag="a" type="primary" plain
+    :href="`/api/v39/projects/${encodeURIComponent(projectId)}/deploy/jobs/${encodeURIComponent(jobId)}/package`">下载离线产物</el-button>
+   <el-button :loading="reads.busy.job" :disabled="stopBusy" @click="refresh">刷新</el-button>
+  </div>
  </header>
  <el-alert v-if="reads.errors.job" :title="reads.errors.job" type="error" :closable="false"/>
  <el-alert v-if="job&&reads.errors.job" title="以下为上次成功读取的快照，不能作为最新状态。" type="warning" :closable="false"/>
  <el-skeleton v-if="reads.busy.job&&!job" :rows="10" animated/>
  <template v-else-if="job">
    <section class="card conversion-progress" aria-label="转换任务进度">
-    <header class="card-head"><h3>转换进度</h3><strong class="progress-percent">{{progress}}%</strong></header>
+    <header class="card-head"><h3>{{ job.target==='cambricon'?'离线编译进度':'转换进度' }}</h3><strong class="progress-percent">{{progress}}%</strong></header>
     <div class="status-line"><strong>{{ conversionStageLabel(job.stage) }}</strong><span v-if="job.task_status&&job.task_status!==job.status">任务状态 {{ conversionStatusLabel(job.task_status) }}</span></div>
     <el-progress :percentage="progress" :stroke-width="10"/>
+    <el-alert v-if="magicmindCompiled" title="MagicMind 模型已编译并完成独立加载" type="info" :closable="false">
+     MLU370-S4 尚待板端推理和精度验证。可下载离线产物供授权测试使用。
+    </el-alert>
     <div class="overview-grid" aria-label="转换进度摘要">
      <div v-for="[label,value] in progressFacts" :key="label" class="overview-fact">
       <span>{{ label }}</span><strong :title="String(value)">{{ value||'未提供' }}</strong>

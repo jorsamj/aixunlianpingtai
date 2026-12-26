@@ -93,7 +93,7 @@ const historicalSource=computed(()=>source.value?.source_origin==='changlian_pre
 const resource=computed(()=>resources.value.find(row=>row.id===resourceId.value));
 const chip=computed(()=>catalog.value?.chips.find(row=>row.id===chipId.value));
 // Only catalog-templated silicon formats need a vendor + chip + SDK resource.
-const VENDOR_TARGETS=new Set(['rockchip','sophon','ascend']);
+const VENDOR_TARGETS=new Set(['rockchip','sophon','ascend','cambricon']);
 const requiresSilicon=computed(()=>VENDOR_TARGETS.has(String(target.value||'')));
 const chipCapability=computed(()=>chipId.value?catalog.value?.chip_capabilities?.[chipId.value]:undefined);
 const advancedFields=computed(()=>template.value?.advanced_fields||[]);
@@ -110,6 +110,7 @@ const resourceOptions=computed(()=>resources.value.filter(row=>target.value&&((r
 const precisionOptions=computed(()=>contract.value?.allowed_precisions?.length?contract.value.allowed_precisions:(chipCapability.value?.allowed_precisions||[]));
 const cscCapability=computed(()=>contract.value?.csc_capabilities||(target.value?catalog.value?.csc_capabilities_by_target?.[target.value]:undefined));
 const inputSizeError=computed(()=>{
+  if(target.value==='cambricon')return '';
   const raw=inputSize.value.trim();
   if(!raw)return '';
   const value=Number(raw);
@@ -200,7 +201,7 @@ function resourceBlockReason(row:DeployResource){
   if(!target.value)return '';
   if(!Array.isArray(row.targets)||!row.targets.includes(target.value))
     return `未声明支持目标格式 ${target.value}`;
-  if(target.value==='rockchip'&&chipId.value){
+  if((target.value==='rockchip'||target.value==='cambricon')&&chipId.value){
     const evidence=chipCapability.value?.resources?.find(item=>item.resource_id===row.id);
     if(typeof evidence?.ready==='boolean'){
       if(!evidence.ready)return evidence.errors?.[0]||'该资源尚未确认所选芯片及精度';
@@ -279,7 +280,7 @@ function params(){
   if(chipId.value)values.local_chip_id=chipId.value;
   if(precisionEdited.value&&precision.value)values.precision=precision.value;
   const size=inputSize.value.trim();
-  if(size&&!inputSizeError.value)values.input_size=Number(size);
+  if(target.value!=='cambricon'&&size&&!inputSizeError.value)values.input_size=Number(size);
   for(const [key,value] of Object.entries(advanced.value))if(value!==''&&value!==null&&value!==undefined)values[key]=value;
   return values;
 }
@@ -517,7 +518,13 @@ watch(formSignature,scheduleResolve);
      </section>
      <section aria-label="输出配置">
       <h3><el-icon><Setting/></el-icon>输出配置</h3>
-      <div class="form-grid">
+      <div v-if="target==='cambricon'" class="magicmind-profile">
+       <strong>MLU370-S4 离线编译</strong>
+       <span>YOLO11s 单类检测 · 640 × 640 · 批量 1</span>
+       <span>FP16 编译 · FP32 输入与输出 · 生成 .mm_model</span>
+       <small>产物可归档下载，板端推理与正式交付仍需验证。</small>
+      </div>
+      <div class="form-grid" :class="{'magicmind-fields':target==='cambricon'}">
        <label>目标格式
         <el-select v-model="targetId" aria-label="目标格式" popper-class="conversion-options">
          <el-option v-for="row in targetOptions" :key="row.value" :label="row.label" :value="row.value"/>
@@ -527,6 +534,7 @@ watch(formSignature,scheduleResolve);
         <el-select v-model="vendorId" aria-label="目标厂商" placeholder="选择厂商" popper-class="conversion-options">
          <el-option v-for="row in vendorOptions" :key="row.id" :label="row.name" :value="row.id" :disabled="!catalog?.templates.find(item=>item.id===row.template_id)?.implemented"/>
         </el-select>
+        <small v-if="target==='cambricon'&&!vendorOptions.length">请先在「厂商与芯片字典」登记寒武纪及 MLU370-S4。</small>
        </label>
        <label v-if="requiresSilicon">芯片
         <el-select v-model="chipId" filterable :disabled="!vendorId" aria-label="目标芯片" placeholder="搜索芯片" popper-class="conversion-options">
@@ -546,13 +554,13 @@ watch(formSignature,scheduleResolve);
         <small v-if="!resourceOptions.length&&target">暂无匹配环境。<router-link :to="{name:'conversion-environment',params:{projectId}}">管理转换环境</router-link></small>
        </label>
        <label>精度
-        <el-select v-model="precision" :disabled="!precisionOptions.length" placeholder="自动推荐" aria-label="转换精度" @change="precisionEdited=true" popper-class="conversion-options">
+        <el-select v-model="precision" :disabled="!precisionOptions.length||target==='cambricon'" :placeholder="target==='cambricon'?'FP16（固定）':'自动推荐'" aria-label="转换精度" @change="precisionEdited=true" popper-class="conversion-options">
          <el-option v-for="value in precisionOptions" :key="value" :label="value.toUpperCase()" :value="value"/>
         </el-select>
        </label>
       </div>
      </section>
-     <details class="conversion-disclosure">
+     <details v-if="target!=='cambricon'" class="conversion-disclosure">
       <summary>高级参数</summary>
       <div class="form-grid">
        <label>输入尺寸
@@ -672,6 +680,8 @@ watch(formSignature,scheduleResolve);
 .conversion-body .conversion-error,.contract-errors { color:var(--el-color-danger-dark-2); }
 .contract-errors { padding-left:18px; font-size:12px; line-height:1.5; overflow-wrap:anywhere; }
 .conversion-disclosure { padding:10px 12px; border:1px solid var(--workspace-line); border-radius:8px; min-width:0; font-size:13px; }
+.magicmind-profile { display:grid; gap:5px; margin-bottom:12px; padding:12px; border:1px solid var(--workspace-line); border-radius:8px; background:var(--el-fill-color-light); font-size:13px; }
+.magicmind-profile small { color:var(--el-text-color-secondary); }
 .conversion-disclosure summary { cursor:pointer; font-weight:600; }
 .conversion-disclosure[open]>summary { margin-bottom:12px; }
 .diagnostics { margin-top:12px; padding:8px 0 0; border-width:1px 0 0; border-radius:0; }
@@ -690,5 +700,8 @@ watch(formSignature,scheduleResolve);
  .conversion-footer { flex-wrap:wrap; }
  .conversion-title { flex-wrap:wrap; }
  .conversion-title .conversion-workbench-link { margin-inline-start:0; }
+}
+@media(max-width:480px) {
+ .magicmind-fields { grid-template-columns:minmax(0,1fr); }
 }
 </style>

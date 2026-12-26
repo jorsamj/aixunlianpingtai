@@ -30,7 +30,7 @@ _IMAGES = {'.jpg', '.jpeg', '.png', '.webp', '.bmp'}
 _MODELS = {'.pt', '.onnx', '.rknn', '.engine', '.bmodel', '.om', '.pdparams', '.pdmodel', '.pdiparams'}
 _ALLOWED = {'images': _IMAGES, 'models': _MODELS, 'predictions': _IMAGES,
             'exports': {'.zip'}, 'jobs': _IMAGES | _MODELS,
-            'runs': _IMAGES | _MODELS, 'deployment': _MODELS | {'.zip', '.json', '.yml', '.yaml'}}
+            'runs': _IMAGES | _MODELS, 'deployment': _MODELS | {'.mm_model', '.zip', '.json', '.yml', '.yaml'}}
 
 
 def _parts(value):

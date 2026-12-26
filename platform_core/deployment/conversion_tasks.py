@@ -16,11 +16,12 @@ from platform_core.task_runtime import (
 )
 
 
-VENDOR_TARGETS = {"tensorrt", "ascend", "rockchip", "sophon"}
+VENDOR_TARGETS = {"tensorrt", "ascend", "rockchip", "sophon", "cambricon"}
 ENVIRONMENT_ERROR_CODES = {
     "TENSORRT_NOT_FOUND", "ATC_NOT_FOUND", "RKNN_TOOLKIT_NOT_FOUND",
     "ONNX_VALIDATION_FAILED",
     "TPU_MLIR_NOT_FOUND", "TPU_MLIR_UNAVAILABLE", "REMOTE_AUTH_REQUIRED",
+    "MAGICMIND_ENVIRONMENT_UNAVAILABLE",
 }
 TERMINAL_CONVERSION_STATUSES = {
     "done",
@@ -90,7 +91,9 @@ def _finalize_conversion_job(
             "status": "blocked_by_hardware",
             "conversion_status": "converted",
             "stage": "等待目标硬件验证",
-            "message": "转换产物已生成，但当前环境无法用目标 Runtime/芯片真实加载，不能标记为通过。",
+            "message": ("MagicMind 离线产物已生成，等待 MLU370-S4 板端推理验证。"
+                        if job.get("target") == "cambricon"
+                        else "转换产物已生成，但当前环境无法用目标 Runtime/芯片真实加载，不能标记为通过。"),
             "hardware_verified": False,
         })
     if status is TaskStatus.BLOCKED_BY_ENVIRONMENT and str(job.get("status") or "").lower() == "failed":

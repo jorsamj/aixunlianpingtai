@@ -83,6 +83,28 @@ test('conversion resource editor sends only fields for the active location and t
  expect(records.at(-1)).toEqual({method:'POST',body:{name:'本机改远程',kind:'ascend',mode:'remote',remark:'',base_url:'http://remote-new.invalid:8030',api_key:'fixture-secret-C'}});
 });
 
+test('MagicMind resource uses the registered local interpreter and drops previous remote fields',async({page},info)=>{
+ const records:any[]=[];
+ await serve(page,records);
+ await page.setViewportSize({width:390,height:844});
+ await page.goto('/app/#/projects/p/conversion-environment');
+ await page.getByRole('button',{name:'新增部署资源',exact:true}).click();
+ const dialog=page.getByRole('dialog',{name:'新增部署资源'});
+ await dialog.getByRole('textbox',{name:'资源名称'}).fill('MLU370-S4 编译资源');
+ await choose(page,dialog,'运行位置','远程转换服务器');
+ await dialog.getByRole('textbox',{name:'服务地址'}).fill('http://isolated.invalid:8030');
+ await choose(page,dialog,'资源类型','寒武纪 MagicMind');
+ await expect(dialog.getByRole('combobox',{name:'运行位置'})).toBeDisabled();
+ await expect(dialog.getByRole('textbox',{name:'服务地址'})).toHaveCount(0);
+ await expect(dialog.getByRole('textbox',{name:'Python 路径'})).toHaveCount(0);
+ await expect(dialog.getByText('使用管理员登记的 MagicMind 1.14.2。保存后在资源卡片上执行检测。')).toBeVisible();
+ await expect(dialog.getByRole('button',{name:'保存并返回'})).toBeInViewport();
+ await page.screenshot({path:info.outputPath('magicmind-resource-390x844.png'),animations:'disabled'});
+ await dialog.getByRole('button',{name:'保存并返回'}).click();
+ await expect(dialog).toHaveCount(0);
+ expect(records).toEqual([{method:'POST',body:{name:'MLU370-S4 编译资源',kind:'cambricon',mode:'local',remark:''}}]);
+});
+
 test('editing remote resource clears typed secret on address/vendor/mode changes but keeps blank reuse for same service',async({page})=>{
  const records:any[]=[];
  await serve(page,records);

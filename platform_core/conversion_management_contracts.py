@@ -60,7 +60,10 @@ def validate_deploy_resource_fields(item: Dict[str, Any]) -> None:
     mode = str(item.get("mode") or "local").lower()
     kind = str(item.get("kind") or "").strip().lower()
     allowed = {"name", "kind", "mode", "remark"}
-    if mode == "remote":
+    if kind == "cambricon":
+        if mode != "local":
+            raise ValueError("寒武纪 MLU370-S4 首版仅支持本机受控 MagicMind 环境")
+    elif mode == "remote":
         allowed.update({"base_url", "api_key"})
     elif mode == "local":
         allowed.update(_LOCAL_COMMON_FIELDS)

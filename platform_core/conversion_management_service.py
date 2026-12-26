@@ -946,6 +946,12 @@ class ConversionManagementService:
         resource=observe(self.dependencies._deploy_resource_by_id(payload.resource_id)) if payload.resource_id else {}
         resource_done=time.perf_counter()
         result=self.dependencies._conversion_contract_for_source(project_id,source,resource,dict(payload.params or {}),payload.target,preview=True)
+        if payload.target == "cambricon" and result.get("ready"):
+            from .cambricon_runtime import require_source
+            try:
+                require_source(source)
+            except ValueError as error:
+                result.update(ready=False, status="not_convertible", errors=[str(error)])
         result['timings_ms']={'source_lookup':round((source_done-began)*1000,3),
             'resource_read':round((resource_done-source_done)*1000,3),
             'contract_resolution':round((time.perf_counter()-resource_done)*1000,3),
@@ -1379,9 +1385,11 @@ class ConversionManagementService:
         return hashlib.sha256(json.dumps(request, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
     def _queue_conversion_task(self, project_id, job, request, admission):
+        resource_key = ("conversion:magicmind-local" if job.get("target") == "cambricon" else
+                        f"conversion:{(job.get('resource') or {}).get('id') or job['target']}")
         task = TaskRecord.new(
             job["id"], project_id, TaskKind.MODEL_CONVERSION, "request.json",
-            f"conversion:{(job.get('resource') or {}).get('id') or job['target']}",
+            resource_key,
             required_capabilities=("agent.remote",) if request["execution_mode"] == "agent" else ("conversion.runtime",),
         )
         repository = self.dependencies.shared_task_repository()
@@ -1456,10 +1464,12 @@ class ConversionManagementService:
         from platform_core.conversion_resource_detection import observe
         resource=observe(self.dependencies._deploy_resource_by_id(payload.resource_id))
         resource_mode = str(resource.get("mode") or "local").strip().lower()
-        chip_target = str(payload.target or "").strip().lower() in {"rockchip", "sophon", "ascend"}
+        chip_target = str(payload.target or "").strip().lower() in {"rockchip", "sophon", "ascend", "cambricon"}
         if chip_target:
             if str(resource.get("kind") or "").strip().lower() != str(payload.target).strip().lower():
                 raise HTTPException(status_code=400, detail=f"{payload.target} 转换必须选择对应芯片部署资源")
+        if str(payload.target or "").strip().lower() == "cambricon" and resource_mode != "local":
+            raise HTTPException(status_code=400, detail="寒武纪首版只支持本机 MagicMind 离线编译")
         # Every configured SDK/remote/Agent resource has the same evidence gate.
         # Built-in ONNX/Paddle exports are freshly checked by their existing
         # environment scanner and have no saved config-revision record.
@@ -1541,7 +1551,7 @@ class ConversionManagementService:
                 if diagnostic_hashes and candidate.get("supplemental") is not True:
                     raise HTTPException(409, detail="原转换结果没有需要真实图片验证的补充候选")
         params.pop("onnx_source_reused", None)
-        if payload.target in {"sophon","rockchip","ascend"}:
+        if payload.target in {"sophon","rockchip","ascend","cambricon"}:
             # Discard inherited deployment precision: training dtype is not a compiler default.
             if not (payload.params or {}).get("precision"):
                 params.pop("precision", None)
@@ -1550,6 +1560,12 @@ class ConversionManagementService:
                 raise HTTPException(status_code=400,detail="；".join(contract["errors"])+"（请求芯片："+str(params.get("chip") or params.get("local_chip_id") or "未选择")+"）")
             params=contract["params"]
             params["parameter_sources"]=contract["parameter_sources"]
+        if payload.target == "cambricon":
+            from .cambricon_runtime import require_source
+            try:
+                require_source(source)
+            except ValueError as error:
+                raise HTTPException(status_code=400, detail=str(error)) from error
         version = source.get("_resolved_version")
         if str(source.get("kind") or "") == "algorithm_version":
             if version is None:
@@ -3333,9 +3349,11 @@ class ConversionManagementService:
         return {"ok": True, "job_id": str(job_id)}
 
     def v39_download_deploy_package(self, project_id: str, job_id: str):
+        from .cambricon_runtime import offline_archive_ready
         self.dependencies._authorize_business_file_project(project_id)
         job=self._read_deploy_job(project_id,job_id);jd=self._deploy_job_dir(project_id,job_id);ad=jd/"artifacts"
-        if job.get("status")!="done" or not ad.exists():raise HTTPException(status_code=400,detail="当前任务还没有可下载部署产物")
+        if (job.get("status") != "done" and not offline_archive_ready(job)) or not ad.exists():
+            raise HTTPException(status_code=400, detail="当前任务还没有可下载部署产物")
         members = []
         for output in job.get('outputs') or []:
             if not isinstance(output, dict) or not output.get('rel'):
@@ -3366,6 +3384,7 @@ class ConversionManagementService:
         page: int=1, page_size: int=100, status: str='', target: str='', chip: str='',
         precision: str='', csc: str='', created_from: str='', created_to: str='', force: bool=False, asset_view: bool=False,
         import_page: int=1, import_page_size: int=20):
+        from .cambricon_runtime import offline_archive_ready
         self.dependencies.get_project(project_id)
         if asset_view:
             from platform_core.model_asset_views import conversion_record, text
@@ -3421,7 +3440,7 @@ class ConversionManagementService:
                 'runtime_verified': bool(job.get('runtime_verified')),
                 'hardware_verified': bool(job.get('hardware_verified')),
                 'hardware_verification': job.get('hardware_verification') or None,
-                'package_url': f"/api/v39/projects/{project_id}/deploy/jobs/{job.get('id')}/package" if job.get('status') == 'done' else '',
+                'package_url': f"/api/v39/projects/{project_id}/deploy/jobs/{job.get('id')}/package" if job.get('status') == 'done' or offline_archive_ready(job) else '',
                 'created_at': job.get('created_at'), 'finished_at': job.get('finished_at'),
                 'message': job.get('message') or '', 'error': job.get('error') or ''
             })

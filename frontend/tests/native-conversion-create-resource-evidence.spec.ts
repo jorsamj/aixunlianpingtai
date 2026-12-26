@@ -8,7 +8,7 @@ async function assets(page:Page){
  });
 }
 
-test('conversion create disables resources with stale/conflicting/chip/precision evidence and revokes invalid selection',async({page})=>{
+test('conversion create disables resources with stale/conflicting/chip/precision evidence and revokes invalid selection',async({page},info)=>{
  await assets(page);
  const sourceId='version::a::v',root='/api/v39/projects/p/deploy';
  const algorithm={id:'a',name:'设备巡检',algorithm_type:'yolo_ultralytics',source_type:'local',trainable:true,version_count:1,current_version_id:'v',current_version:{id:'v',version_name:'版本 V1'},editable:true};
@@ -48,8 +48,15 @@ test('conversion create disables resources with stale/conflicting/chip/precision
    supported_chips:[],supported_precisions:[],detected_soc_versions:['Ascend310P3'],status:'ready',detection:{state:'available'}},
   {id:'ascend-fp16',name:'昇腾显式仅FP16',kind:'ascend',mode:'local',version:'7.0',targets:['ascend'],
    supported_chips:[],supported_precisions:['fp16'],detected_soc_versions:['Ascend310P3'],status:'ready',detection:{state:'available'}},
+  {id:'mlu-sdk',name:'本机 MagicMind',kind:'cambricon',mode:'local',version:'1.14.2',targets:['cambricon'],
+   supported_chips:['mlu370-s4'],supported_precisions:['fp16'],status:'ready',detection:{state:'available'}},
  ];
  const resolved:Record<string,unknown>[]=[];
+ const creates:Record<string,unknown>[]=[];
+ const offlineJob={id:'isolated-magicmind',project_id:'p',source_id:sourceId,target:'cambricon',
+  source_name:'best.pt',progress:100,status:'blocked_by_hardware',stage:'等待目标硬件验证',
+  outputs:[{name:'mlu370-s4-fp16.mm_model',rel:'artifacts/mlu370-s4-fp16.mm_model'}],
+  execution_evidence:{magicmind:{deserialized:true,hardware_verified:false}}};
  await page.route('**/api/**',route=>{
   const request=route.request(),url=new URL(request.url()),path=url.pathname;
   if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,provider:'changlian',user:{username:'operator'}}});
@@ -58,16 +65,20 @@ test('conversion create disables resources with stale/conflicting/chip/precision
   if(path==='/api/v12/projects/p/algorithms/a')return route.fulfill({json:{ok:true,project_id:'p',algorithm,items:[version],total:1,page:1,page_size:20,versions_deferred:false}});
   if(path==='/api/v39/deploy/catalog')return route.fulfill({json:{
    templates:[{id:'tpl',name:'RKNN',adapter:'rockchip',implemented:true,advanced_fields:[]},
-    {id:'tpl-ascend',name:'华为 Atlas ATC',adapter:'ascend',implemented:true,advanced_fields:[]}],
+    {id:'tpl-ascend',name:'华为 Atlas ATC',adapter:'ascend',implemented:true,advanced_fields:[]},
+    {id:'cambricon',name:'寒武纪 MagicMind',adapter:'cambricon',implemented:true,advanced_fields:[]}],
    vendors:[{id:'rv',name:'瑞芯微',template_id:'tpl',enabled:true},
-    {id:'atlas',name:'华为 Atlas ATC',template_id:'tpl-ascend',enabled:true}],
+    {id:'atlas',name:'华为 Atlas ATC',template_id:'tpl-ascend',enabled:true},
+    {id:'cam',name:'寒武纪',template_id:'cambricon',enabled:true}],
    chips:[{id:'rk',name:'RK3588',vendor_id:'rv',sdk_code:'rk3588',enabled:true},
-    {id:'local-310',name:'Ascend310P3',vendor_id:'atlas',sdk_code:'Ascend310P3',enabled:true}],
+    {id:'local-310',name:'Ascend310P3',vendor_id:'atlas',sdk_code:'Ascend310P3',enabled:true},
+    {id:'s4',name:'MLU370-S4',vendor_id:'cam',sdk_code:'mlu370-s4',enabled:true}],
    chip_capabilities:{rk:{status_label:'兼容',allowed_precisions:['fp16','int8'],resources:[
     {resource_id:'sdk-matrix',ready:true,allowed_precisions:['fp16']},
     {resource_id:'sdk-conflict',ready:false,allowed_precisions:[],errors:['所选芯片未确认合法精度']},
    ]},
-    'local-310':{status_label:'兼容',allowed_precisions:['fp16','fp32']}},
+    'local-310':{status_label:'兼容',allowed_precisions:['fp16','fp32']},
+    s4:{status_label:'可转换',allowed_precisions:['fp16'],resources:[{resource_id:'mlu-sdk',ready:true,allowed_precisions:['fp16']}]}},
   }});
   if(path==='/api/v39/deploy/resources'){
    expect(url.searchParams.get('detect_missing')).toBe('false');
@@ -78,8 +89,15 @@ test('conversion create disables resources with stale/conflicting/chip/precision
   ]}});
   if(path===root+'/resolve'){
    const body=request.postDataJSON();resolved.push(body);
+   if(body.target==='cambricon')return route.fulfill({json:{ready:true,status:'convertible',allowed_precisions:['fp16'],
+    params:{precision:'fp16',input_width:640,input_height:640,chip:'mlu370-s4'}}});
    return route.fulfill({json:{ready:true,status:'convertible',allowed_precisions:['fp16','int8'],params:{}}});
   }
+  if(path===root+'/jobs'&&request.method()==='POST'){
+   const body=request.postDataJSON();creates.push(body);
+   return route.fulfill({json:{ok:true,job:{...offlineJob,request_id:body.request_id}}});
+  }
+  if(path===root+'/jobs/'+offlineJob.id)return route.fulfill({json:offlineJob});
   return route.fulfill({status:404,json:{detail:'unexpected '+path}});
  });
  await page.goto('/app/#/projects/p/algorithms');
@@ -140,4 +158,27 @@ test('conversion create disables resources with stale/conflicting/chip/precision
  await trigger('转换资源').click();
  await expect(options('转换资源').getByRole('option',{name:/昇腾仅SoC证据/})).toBeEnabled();
  await expect(options('转换资源').getByRole('option',{name:/昇腾显式仅FP16.*工具链未声明支持目标精度/})).toBeDisabled();
+ await page.keyboard.press('Escape');
+ await choose('目标格式','寒武纪 MagicMind');
+ await choose('目标厂商','寒武纪');
+ await choose('目标芯片',/MLU370-S4/);
+ await choose('转换资源',/本机 MagicMind/);
+ await expect.poll(()=>resolved.at(-1)).toMatchObject({source_id:sourceId,target:'cambricon',resource_id:'mlu-sdk',
+  params:{local_vendor_id:'cam',local_chip_id:'s4'}});
+ await expect(dialog.getByRole('combobox',{name:'转换精度'})).toBeDisabled();
+ await expect(dialog.getByText('FP16 编译 · FP32 输入与输出 · 生成 .mm_model')).toBeVisible();
+ await expect(dialog.getByRole('textbox',{name:'输入尺寸'})).toHaveCount(0);
+ await page.setViewportSize({width:390,height:844});
+ await expect(dialog.getByText('MLU370-S4 离线编译')).toBeInViewport();
+ expect(creates).toHaveLength(0);
+ await page.screenshot({path:info.outputPath('magicmind-create-390x844.png'),animations:'disabled'});
+ await dialog.getByText('我已核对源模型、转换资源和解析参数。',{exact:true}).click();
+ await expect(dialog.getByRole('checkbox',{name:/我已核对/})).toBeChecked();
+ await dialog.getByRole('button',{name:'创建转换任务',exact:true}).click();
+ await expect(page.getByText('MagicMind 模型已编译并完成独立加载')).toBeVisible();
+ await expect(page.getByRole('heading',{name:'离线编译进度'})).toBeVisible();
+ await expect(page.getByRole('link',{name:'下载离线产物'})).toHaveAttribute('href',root+'/jobs/'+offlineJob.id+'/package');
+ expect(creates).toHaveLength(1);
+ expect(creates[0]).toMatchObject({target:'cambricon',resource_id:'mlu-sdk',params:{local_chip_id:'s4'}});
+ await page.screenshot({path:info.outputPath('magicmind-result-390x844.png'),animations:'disabled'});
 });
