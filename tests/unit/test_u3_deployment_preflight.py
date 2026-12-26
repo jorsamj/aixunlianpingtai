@@ -1,8 +1,13 @@
-from pathlib import Path
+from contextlib import nullcontext
+import sys
+from types import SimpleNamespace
+
+import pytest
 
 from platform_core.annotation_repository import AnnotationRepository
 from platform_core.material_repository import MaterialRepository
 from platform_core.u3_deployment_preflight import preflight, rollback_readiness
+from platform_core.u3_shadow import SCHEMA_VERSION, schema_checksum_for
 
 
 def test_preflight_fails_closed_without_postgres_or_projects(tmp_path):
@@ -12,6 +17,45 @@ def test_preflight_fails_closed_without_postgres_or_projects(tmp_path):
     assert "NO_PROJECTS" in result["blockers"]
     assert result["writes_performed"] is False
     assert result["read_switch_enabled"] is False
+
+
+@pytest.mark.parametrize("defect, blocker", [
+    ("missing_pool", "PG_U3_TABLES_MISSING"),
+    ("future_schema", "PG_SCHEMA_VERSION_TOO_NEW"),
+    ("changed_checksum", "PG_SCHEMA_CHECKSUM_MISMATCH"),
+    ("none", None),
+])
+def test_preflight_requires_the_supported_projection_schema(tmp_path, monkeypatch, defect, blocker):
+    project = tmp_path / "projects" / "p1"
+    MaterialRepository(project)
+    AnnotationRepository(project)
+    version = SCHEMA_VERSION + (defect == "future_schema")
+    commands = []
+
+    class Cursor:
+        def execute(self, sql, params=()):
+            commands.append(sql)
+            self.sql = sql
+            self.params = params
+
+        def fetchone(self):
+            if "max(version)" in self.sql:
+                return (version, 1)
+            table = self.params[0].split(".")[-1]
+            return (None if defect == "missing_pool" and table == "negative_pool_link" else table,)
+
+        def fetchall(self):
+            assert "version,checksum" in self.sql
+            return [(version, "broken" if defect == "changed_checksum" else schema_checksum_for(version))]
+
+    pg = SimpleNamespace(transaction=nullcontext, execute=commands.append, cursor=lambda: nullcontext(Cursor()))
+    monkeypatch.setitem(sys.modules, "psycopg", SimpleNamespace(connect=lambda *_, **__: nullcontext(pg)))
+    report = preflight(tmp_path, "isolated")
+    assert commands[0] == "SET TRANSACTION READ ONLY"
+    assert all(command.startswith("SELECT ") for command in commands[1:])
+    assert report["status"] == ("BLOCKED" if blocker else "READY")
+    assert report["blockers"] == ([blocker] if blocker else [])
+    assert report["writes_performed"] is False
 
 
 def test_rollback_readiness_keeps_sqlite_owner_with_pg_unavailable(tmp_path):
@@ -55,6 +99,7 @@ def test_preflight_reports_registered_project_with_missing_material_database(tmp
     (projects / "unrelated").mkdir()
     monkeypatch.setattr(checker, "_pg_state", lambda _: {
         "status": "AVAILABLE", "supports_u3": True, "projection_tables": True,
+        "migration_checksums_match": True,
     })
     result = preflight(tmp_path, "")
     assert result["status"] == "BLOCKED"
@@ -79,6 +124,7 @@ def test_preflight_and_rollback_refuse_an_incomplete_project_scan(tmp_path, monk
     assert result["writes_performed"] is False
     monkeypatch.setattr(checker, "_pg_state", lambda _: {
         "status": "AVAILABLE", "supports_u3": True, "projection_tables": True,
+        "migration_checksums_match": True,
     })
     monkeypatch.setattr(checker, "preflight", lambda root, dsn: preflight(root, dsn, max_projects=1))
     rollback = rollback_readiness(data_dir, "")
