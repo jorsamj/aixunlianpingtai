@@ -17,9 +17,26 @@ def probe_fixture():
     return {"available": True, "version": mm.VERSION, "profile": mm.PROFILE, "fingerprint": "a" * 64}
 
 
+def write_isolated_onnx(path, *, output_shape=mm.OUTPUT_SHAPE, task="detect"):
+    import onnx
+    from onnx import TensorProto, helper
+
+    graph = helper.make_graph(
+        [helper.make_node("ConstantOfShape", ["shape"], ["output0"])],
+        "isolated_fp32_contract",
+        [helper.make_tensor_value_info("images", TensorProto.FLOAT, mm.INPUT_SHAPE)],
+        [helper.make_tensor_value_info("output0", TensorProto.FLOAT, output_shape)],
+        [helper.make_tensor("shape", TensorProto.INT64, [3], output_shape)],
+    )
+    model = helper.make_model(graph, ir_version=7, opset_imports=[helper.make_opsetid("", 12)])
+    helper.set_model_props(model, {"task": task, "description": "YOLO11s test graph", "names": "{0: 'car'}"})
+    onnx.save_model(model, path)
+
+
 def test_mlu370_uses_the_same_evidence_for_detection_preview_and_durable_admission(tmp_path, monkeypatch):
     model, jobs, _, repository = _patch_creation(monkeypatch, tmp_path, FakeTransport(result={}))
-    monkeypatch.setattr(api, "_resolve_deploy_source", lambda *args: {**_source(model), "kind": "algorithm_version"})
+    selected = model
+    monkeypatch.setattr(api, "_resolve_deploy_source", lambda *args: {**_source(selected), "kind": "algorithm_version"})
     catalog_owner = ModelArtifactRepository(tmp_path)
     catalog = catalog_owner.conversion_catalog()
     catalog["vendors"].append({"id": "cam", "name": "寒武纪", "template_id": "cambricon"})
@@ -51,6 +68,23 @@ def test_mlu370_uses_the_same_evidence_for_detection_preview_and_durable_admissi
     assert not jobs and not repository.created
 
     monkeypatch.setattr(api, "_deploy_resource_by_id", lambda _: resource)
+    for name, shape, task, message in (
+        ("multi-class.onnx", [1, 6, 8400], "detect", "FP32"),
+        ("wrong-task.onnx", mm.OUTPUT_SHAPE, "segment", "Detect"),
+    ):
+        selected = tmp_path / name
+        write_isolated_onnx(selected, output_shape=shape, task=task)
+        preview = api.v39_resolve_conversion("p1", api.DeployJobReq(**request))
+        assert preview["ready"] is False and message in " ".join(preview["errors"])
+        with pytest.raises(api.HTTPException) as invalid_source:
+            api.v39_create_deploy_job("p1", api.DeployJobReq(**request))
+        assert invalid_source.value.status_code == 400 and message in invalid_source.value.detail
+        assert not jobs and not repository.created
+
+    selected = tmp_path / "single-class.onnx"
+    write_isolated_onnx(selected)
+    assert api.v39_resolve_conversion("p1", api.DeployJobReq(**request))["ready"] is True
+    selected = model
     response = api.v39_create_deploy_job("p1", api.DeployJobReq(**request))
     assert response["ok"] and len(repository.created) == 1
     assert repository.created[0].resource_key == "conversion:magicmind-local"
@@ -59,21 +93,10 @@ def test_mlu370_uses_the_same_evidence_for_detection_preview_and_durable_admissi
 
 @pytest.mark.parametrize("sdk_result", ["valid", "no_output", "different_environment"])
 def test_magicmind_worker_records_reloaded_model_and_keeps_board_gate(tmp_path, monkeypatch, sdk_result):
-    import onnx
-    from onnx import TensorProto, helper
     import deployment_worker as worker
 
     source = tmp_path / "source.onnx"
-    graph = helper.make_graph(
-        [helper.make_node("ConstantOfShape", ["shape"], ["output0"])],
-        "isolated_fp32_contract",
-        [helper.make_tensor_value_info("images", TensorProto.FLOAT, mm.INPUT_SHAPE)],
-        [helper.make_tensor_value_info("output0", TensorProto.FLOAT, mm.OUTPUT_SHAPE)],
-        [helper.make_tensor("shape", TensorProto.INT64, [3], mm.OUTPUT_SHAPE)],
-    )
-    model = helper.make_model(graph, ir_version=7, opset_imports=[helper.make_opsetid("", 12)])
-    helper.set_model_props(model, {"task": "detect", "description": "YOLO11s test graph", "names": "{0: 'car'}"})
-    onnx.save_model(model, source)
+    write_isolated_onnx(source)
     digest = hashlib.sha256(source.read_bytes()).hexdigest()
     labels = ["car"]
     schema = [{"class_id": 0, "code": "car"}]

@@ -156,43 +156,78 @@ def verify_probe(resource):
     return live
 
 
+def validate_onnx_profile(model, *, imported=False, runtime_derivative=False):
+    import onnx
+
+    standard_imports = [item.version for item in model.opset_import if item.domain == ""]
+    if (model.ir_version > 7 or standard_imports != [12]
+            or (not runtime_derivative and len(model.opset_import) != 1)):
+        raise ValueError("MLU370-S4 试点要求 ONNX opset 12、IR 7 或更低")
+    nodes = model.graph.node
+    if model.functions or model.graph.sparse_initializer or any(
+        node.domain != "" or any(
+            attr.type in {onnx.AttributeProto.GRAPH, onnx.AttributeProto.GRAPHS,
+                          onnx.AttributeProto.SPARSE_TENSOR, onnx.AttributeProto.SPARSE_TENSORS}
+            for attr in node.attribute)
+        for node in nodes
+    ):
+        raise ValueError("首版仅支持标准 ONNX 静态检测图")
+    if any(node.op_type == "NonMaxSuppression" for node in nodes):
+        raise ValueError("MLU370-S4 首版要求普通 Detect 原始输出，不能内嵌 NMS")
+    tensors = list(model.graph.initializer)
+    for node in nodes:
+        for attr in node.attribute:
+            if attr.type == onnx.AttributeProto.TENSOR:
+                tensors.append(attr.t)
+            elif attr.type == onnx.AttributeProto.TENSORS:
+                tensors.extend(attr.tensors)
+    if any(tensor.data_location == onnx.TensorProto.EXTERNAL or tensor.external_data for tensor in tensors):
+        raise ValueError("寒武纪首版只接受权重内嵌的 ONNX 文件")
+
+    def contract(values):
+        return [(value.name, value.type.tensor_type.elem_type,
+                 [dim.dim_value for dim in value.type.tensor_type.shape.dim]) for value in values]
+
+    initializer_names = {tensor.name for tensor in model.graph.initializer}
+    inputs = [item for item in model.graph.input if item.name not in initializer_names]
+    fp32 = onnx.TensorProto.FLOAT
+    if (contract(inputs) != [("images", fp32, INPUT_SHAPE)]
+            or contract(model.graph.output) != [("output0", fp32, OUTPUT_SHAPE)]):
+        raise ValueError("MLU370-S4 首版要求 FP32 images [1,3,640,640] → output0 [1,5,8400]")
+    if imported:
+        from ast import literal_eval
+
+        props = {item.key: item.value for item in model.metadata_props}
+        if props.get("task") != "detect" or "yolo11s" not in props.get("description", "").lower():
+            raise ValueError("ONNX 缺少可核对的 YOLO11s 普通 Detect 来源")
+        try:
+            names = literal_eval(props.get("names", "[]"))
+        except (ValueError, SyntaxError) as error:
+            raise ValueError("ONNX 缺少有效的单类名称") from error
+        if isinstance(names, dict):
+            names = [names.get(0, names.get("0"))] if len(names) == 1 else []
+        if not isinstance(names, list) or len(names) != 1 or not isinstance(names[0], str) or not names[0].strip():
+            raise ValueError("ONNX 缺少有效的单类名称")
+        return names
+    return None
+
+
 def prepare_compiler_input(source, destination, *, source_trace, verify_onnx_origin=False):
     """Check the first profile and prove the BASIC derivative preserves its output."""
     import numpy as np
     import onnx
     import onnxruntime as ort
 
-    def inspect(path, *, runtime_derivative=False):
-        graph = onnx.load(str(path), load_external_data=False)
-        standard_imports = [item for item in graph.opset_import if item.domain == ""]
-        if (graph.ir_version > 7 or [item.version for item in standard_imports] != [12]
-                or (not runtime_derivative and len(graph.opset_import) != 1)):
-            raise ValueError("MLU370-S4 试点要求 ONNX opset 12、IR 7 或更低")
-        if graph.functions or graph.graph.sparse_initializer or any(
-            node.domain != "" or any(
-                attr.type in {onnx.AttributeProto.GRAPH, onnx.AttributeProto.GRAPHS,
-                              onnx.AttributeProto.SPARSE_TENSOR, onnx.AttributeProto.SPARSE_TENSORS}
-                for attr in node.attribute)
-            for node in graph.graph.node
-        ):
-            raise ValueError("首版仅支持标准 ONNX 静态检测图")
-        tensors = list(graph.graph.initializer)
-        for node in graph.graph.node:
-            for attr in node.attribute:
-                if attr.type == onnx.AttributeProto.TENSOR:
-                    tensors.append(attr.t)
-                elif attr.type == onnx.AttributeProto.TENSORS:
-                    tensors.extend(attr.tensors)
-        if any(tensor.data_location == onnx.TensorProto.EXTERNAL or tensor.external_data for tensor in tensors):
-            raise ValueError("寒武纪首版只接受权重内嵌的 ONNX 文件")
-        if runtime_derivative and len(graph.opset_import) != 1:
-            # ORT may declare extra domains in the serialized graph even when
-            # none of its nodes references them. Only standard nodes remain.
-            del graph.opset_import[:]
-            graph.opset_import.add(domain="", version=12)
-            onnx.save_model(graph, str(path))
-        onnx.checker.check_model(graph)
-        return graph
+    def inspect(path, *, imported=False, runtime_derivative=False):
+        model = onnx.load(str(path), load_external_data=False)
+        names = validate_onnx_profile(model, imported=imported, runtime_derivative=runtime_derivative)
+        if runtime_derivative and len(model.opset_import) != 1:
+            # ORT can declare unused domains even though every node is standard.
+            del model.opset_import[:]
+            model.opset_import.add(domain="", version=12)
+            onnx.save_model(model, str(path))
+        onnx.checker.check_model(model)
+        return model, names
 
     def options(level, output=None):
         value = ort.SessionOptions()
@@ -202,15 +237,9 @@ def prepare_compiler_input(source, destination, *, source_trace, verify_onnx_ori
             value.optimized_model_filepath = str(output)
         return value
 
-    original = inspect(source)
-    if any(node.op_type == "NonMaxSuppression" for node in original.graph.node):
-        raise ValueError("MLU370-S4 首版要求普通 Detect 原始输出，不能内嵌 NMS")
+    original, names = inspect(source, imported=verify_onnx_origin)
     if verify_onnx_origin:
-        from ast import literal_eval
-        props = {item.key: item.value for item in original.metadata_props}
-        if props.get("task") != "detect" or "yolo11s" not in props.get("description", "").lower():
-            raise ValueError("ONNX 缺少可核对的 YOLO11s 普通 Detect 来源")
-        require_label_identity(source_trace, literal_eval(props.get("names", "[]")))
+        require_label_identity(source_trace, names)
     providers = ["CPUExecutionProvider"]
     disabled = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
     reference = ort.InferenceSession(str(source), sess_options=options(disabled), providers=providers)
@@ -221,7 +250,7 @@ def prepare_compiler_input(source, destination, *, source_trace, verify_onnx_ori
         raise ValueError("MLU370-S4 首版要求 FP32 images [1,3,640,640] → output0 [1,5,8400]")
     ort.InferenceSession(str(source), sess_options=options(ort.GraphOptimizationLevel.ORT_ENABLE_BASIC, destination),
                          providers=providers)
-    derivative = inspect(destination, runtime_derivative=True)
+    derivative, _ = inspect(destination, runtime_derivative=True)
     if (original.ir_version != derivative.ir_version
             or {item.key: item.value for item in original.metadata_props}
             != {item.key: item.value for item in derivative.metadata_props}):

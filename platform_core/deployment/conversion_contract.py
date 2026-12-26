@@ -4,14 +4,23 @@ from functools import lru_cache
 from pathlib import Path
 
 
-@lru_cache(maxsize=64)
-def _conversion_onnx_shape_preview(path, file_signature):
-    # Preview only: admission passes preview=False and always reopens the source.
+def _onnx_input_shapes(path, *, magicmind):
     import onnx
-    model=onnx.load(str(path),load_external_data=False)
-    initializers={value.name for value in model.graph.initializer}
+
+    model = onnx.load(str(path), load_external_data=False)
+    if magicmind:
+        from ..cambricon_runtime import validate_onnx_profile
+
+        validate_onnx_profile(model, imported=True)
+    initializers = {value.name for value in model.graph.initializer}
     return tuple(tuple(d.dim_value for d in item.type.tensor_type.shape.dim)
         for item in model.graph.input if item.name not in initializers)
+
+
+@lru_cache(maxsize=64)
+def _conversion_onnx_shape_preview(path, file_signature, magicmind):
+    # Preview only: admission passes preview=False and always reopens the source.
+    return _onnx_input_shapes(path, magicmind=magicmind)
 
 
 def resolve_source_contract(
@@ -43,15 +52,15 @@ def resolve_source_contract(
     path=Path(str(source.get("path") or ""))
     if path.suffix.lower()==".onnx" and path.is_file():
         try:
-            import onnx
+            magicmind = target == "cambricon"
             if preview:
                 stat=path.stat()
-                onnx_shapes=[list(shape) for shape in _conversion_onnx_shape_preview(str(path.resolve()),
-                    (stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns,stat.st_ino))]
+                shapes = _conversion_onnx_shape_preview(
+                    str(path.resolve()), (stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino), magicmind,
+                )
             else:
-                model=onnx.load(str(path),load_external_data=False)
-                onnx_shapes=[[d.dim_value for d in item.type.tensor_type.shape.dim] for item in model.graph.input
-                             if item.name not in {i.name for i in model.graph.initializer}]
+                shapes = _onnx_input_shapes(path, magicmind=magicmind)
+            onnx_shapes = [list(shape) for shape in shapes]
             if not any(k in params for k in ("input_height","input_width","input_size")) and len(onnx_shapes)==1 and len(onnx_shapes[0])==4:
                 params={**params,"input_height":onnx_shapes[0][2],"input_width":onnx_shapes[0][3]}
                 shape_from_onnx=True
