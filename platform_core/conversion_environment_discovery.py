@@ -23,6 +23,7 @@ from .conversion_resource_detection import (
     DETECTION_LEASE_SECONDS, TTL_SECONDS, detection_owner_alive,
     environment_fingerprint, resource_configuration_key,
 )
+from .rknn_runtime import rknn_chip_precisions, rknn_precision_matrix_field, rknn_supported_chips
 
 
 class ConversionEnvironmentDiscoveryReq(BaseModel):
@@ -83,50 +84,6 @@ def _capability(chip: str, precisions: list[str], evidence_source: str) -> dict[
             "evidence_source": evidence_source}
 
 
-def _rknn_precision_values(raw: Any) -> list[str]:
-    """Explicit RKNN precision list only; malformed/null entries are unknown."""
-    if not isinstance(raw, (list, tuple, set)):
-        return []
-    return sorted({str(value).lower() for value in raw
-                   if isinstance(value, str) and str(value).lower() in {"fp16", "int8"}})
-
-
-def _rknn_chip_matrix(raw: Any) -> dict[str, list[str]]:
-    """Normalized explicit per-chip matrix; malformed shape is empty evidence, not absence."""
-    if not isinstance(raw, dict):
-        return {}
-    normalized: dict[str, frozenset[str]] = {}
-    conflicts: set[str] = set()
-    for key, entry in raw.items():
-        name = str(key).strip().lower()
-        if not name:
-            continue
-        precision_raw = entry.get("precisions") if isinstance(entry, dict) else entry
-        values = frozenset(_rknn_precision_values(precision_raw))
-        if name in normalized and normalized[name] != values:
-            conflicts.add(name)
-        normalized[name] = values
-    for name in conflicts:
-        normalized[name] = frozenset()
-    return {name: sorted(values) for name, values in normalized.items()}
-
-
-def _rknn_supported_chips(raw: Any) -> tuple[list[str], bool]:
-    """Canonical unique supported RKNN chips plus a malformed-report flag."""
-    if not isinstance(raw, (list, tuple)):
-        return [], True
-    malformed = False
-    chips: set[str] = set()
-    for value in raw:
-        if not isinstance(value, str):
-            malformed = True
-            continue
-        name = value.strip().lower()
-        if name in {"rk3566", "rk3568", "rk3576", "rk3588", "rk3588s"}:
-            chips.add(name)
-    return sorted(chips), malformed
-
-
 def _environment_ref(prefix: str, *parts: Any) -> str:
     raw = "\0".join(str(part or "") for part in parts)
     return prefix + hashlib.sha256(raw.encode()).hexdigest()[:16]
@@ -169,7 +126,8 @@ def _from_resource(row: dict[str, Any], now: datetime) -> dict[str, Any]:
     resource_id = str(row.get("id") or "")
     if mode not in {"local", "remote"} or not resource_id:
         raise ValueError("资源身份或模式不支持只读候选映射")
-    thresholds = [str(p).lower() for p in (row.get("supported_precisions") or []) if str(p).strip()]
+    raw_precisions = row.get("supported_precisions")
+    thresholds = [str(p).lower() for p in raw_precisions if str(p).strip()] if isinstance(raw_precisions, list) else []
     capabilities: list[dict[str, Any]] = []
     if kind == "sophon":
         remote = row.get("remote_health") if isinstance(row.get("remote_health"), dict) else {}
@@ -199,9 +157,17 @@ def _from_resource(row: dict[str, Any], now: datetime) -> dict[str, Any]:
         policy = sorted(set(thresholds) & {"fp16", "fp32"}) if thresholds else ["fp16", "fp32"]
         for chip in chips:
             capabilities.append(_capability(chip, policy, "detected_soc_or_remote_health"))
+    elif kind == "rockchip":
+        matrix = rknn_chip_precisions(row)
+        if rknn_precision_matrix_field(row):
+            evidence_source = "per_chip_evidence"
+        elif len(matrix) == 1:
+            evidence_source = "sdk_probe" if mode == "local" else "remote_health"
+        else:
+            evidence_source = "tool_level_precision_needs_chip_evidence"
+        for chip, precisions in matrix.items():
+            capabilities.append(_capability(chip, precisions, evidence_source))
     else:
-        if kind == "rockchip":
-            thresholds = sorted(set(thresholds) & {"fp16", "int8"})
         chips = list(row.get("supported_chips") or [])
         matrix = row.get("chip_capabilities") if isinstance(row.get("chip_capabilities"), dict) else (
             row.get("precision_capabilities") if isinstance(row.get("precision_capabilities"), dict) else None)
@@ -291,7 +257,7 @@ def _agent_candidates(nodes: list[dict[str, Any]], now: datetime) -> tuple[list[
             runtime = node.get("runtime") if isinstance(node.get("runtime"), dict) else {}
             rknn = runtime.get("rknn_toolkit2") if isinstance(runtime.get("rknn_toolkit2"), dict) else {}
             chip_names, chip_report_malformed = (
-                _rknn_supported_chips(rknn.get("supported_chips")) if "supported_chips" in rknn else ([], False)
+                rknn_supported_chips(rknn.get("supported_chips")) if "supported_chips" in rknn else ([], False)
             )
             if chip_report_malformed:
                 failures.append({"source": "agent", "node_id": node_id, "code": "node_report_invalid",
@@ -310,24 +276,8 @@ def _agent_candidates(nodes: list[dict[str, Any]], now: datetime) -> tuple[list[
                 state, code, reason = "unavailable", "toolchain_unavailable", _iso(rknn.get("error") or ("节点上报 supported_chips 类型或成员无效" if chip_report_malformed else "节点上报 RKNN-Toolkit2 不可用"))
             chips = []
             if supported:
-                policy_precisions = {"fp16", "int8"}
-                reported_precisions = rknn.get("supported_precisions") if isinstance(rknn.get("supported_precisions"), list) else None
-                matrix_declared = "chip_capabilities" in rknn
-                chip_matrix = _rknn_chip_matrix(rknn.get("chip_capabilities")) if matrix_declared else None
-                normalized_reported = (set(_rknn_precision_values(reported_precisions))
-                                       if reported_precisions is not None else set())
-                ambiguous_tool_level = (not matrix_declared and len(chip_names) > 1
-                                        and len(normalized_reported) > 1)
-                for name in chip_names:
-                    if name in {"rk3566", "rk3568", "rk3576", "rk3588", "rk3588s"}:
-                        if chip_matrix is not None:
-                            raw = chip_matrix.get(name, [])
-                        elif ambiguous_tool_level or chip_report_malformed:
-                            raw = []
-                        else:
-                            raw = reported_precisions
-                        values = _rknn_precision_values(raw)
-                        chips.append(_capability(name, sorted(set(values) & policy_precisions), "agent_report"))
+                for name, values in sorted(rknn_chip_precisions(rknn, agent_report=True).items()):
+                    chips.append(_capability(name, values, "agent_report"))
                 if state == "available" and not any(cap["precisions"] for cap in chips):
                     state, code, reason = "not_checked", "precision_not_reported", "节点上报的工具链未给出有效精度证据，不能确认可执行组合"
             if state == "available":

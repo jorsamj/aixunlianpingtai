@@ -26,6 +26,50 @@ def rknn_platform_code(chip: str | None) -> str:
     return value if value in RKNN_PLATFORM_CHIPS else ""
 
 
+def rknn_precision_values(raw: Any) -> list[str]:
+    if not isinstance(raw, (list, tuple, set)):
+        return []
+    return sorted({value.strip().lower() for value in raw
+                   if isinstance(value, str) and value.strip().lower() in {"fp16", "int8"}})
+
+
+def rknn_supported_chips(raw: Any) -> tuple[list[str], bool]:
+    """Return unique reported chips in order, plus a malformed-report flag."""
+    if not isinstance(raw, (list, tuple)):
+        return [], True
+    values = [value.strip().lower() for value in raw if isinstance(value, str)]
+    return list(dict.fromkeys(value for value in values if value in RKNN_SUPPORTED_CHIPS)), len(values) != len(raw)
+
+
+def rknn_precision_matrix_field(evidence: dict) -> str:
+    return next((name for name in ("chip_capabilities", "precision_capabilities") if name in evidence), "")
+
+
+def rknn_chip_precisions(evidence: dict, *, agent_report: bool = False) -> dict[str, list[str]]:
+    """Use only observed combinations, keeping the existing legacy Agent fallback."""
+    chips, malformed = rknn_supported_chips(evidence.get("supported_chips"))
+    tool = set(rknn_precision_values(evidence.get("supported_precisions")))
+    field = rknn_precision_matrix_field(evidence)
+    if not field:
+        has_legacy_evidence = not malformed and (len(chips) == 1 or (agent_report and len(tool) == 1))
+        return {chip: sorted(tool) if has_legacy_evidence else [] for chip in chips}
+    matrix = evidence[field]
+    reported: dict[str, set[str]] = {}
+    if isinstance(matrix, dict):
+        for name, entry in matrix.items():
+            if not isinstance(name, str):
+                continue
+            key = name.strip().lower()
+            raw = entry.get("precisions") if isinstance(entry, dict) else entry
+            values = set(rknn_precision_values(raw))
+            if key in reported and reported[key] != values:
+                values = set()
+            reported[key] = values
+    restrict_to_tool = not agent_report or "supported_precisions" in evidence
+    return {chip: sorted(reported.get(chip, set()) & tool if restrict_to_tool else reported.get(chip, set()))
+            for chip in chips}
+
+
 def rknn_onnx_dependency_error(onnx_version: str, mapping_available: bool) -> str:
     """Validate the legacy ONNX API used by RKNN-Toolkit2 2.3.2.
 

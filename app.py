@@ -13716,6 +13716,18 @@ def _deploy_resource_public(item: Dict[str, Any]) -> Dict[str, Any]:
     masked = _v35_secret_store().masked(reference) if reference else ""
     public["has_api_key"] = bool(masked)
     public["api_key_masked"] = masked
+    if item.get("kind") == "rockchip" and item.get("mode") != "agent":
+        from platform_core.rknn_runtime import rknn_chip_precisions, rknn_precision_matrix_field, rknn_precision_values
+        matrix = rknn_chip_precisions(item)
+        if "supported_chips" in item:
+            public["supported_chips"] = list(matrix)
+        if "supported_precisions" in item:
+            public["supported_precisions"] = rknn_precision_values(item["supported_precisions"])
+        field = rknn_precision_matrix_field(item)
+        if field:
+            public[field] = {chip: {"precisions": values} for chip, values in matrix.items()}
+        elif len(matrix) == 1 and not any(matrix.values()):
+            public["supported_precisions"] = []
     return public
 
 
@@ -13880,7 +13892,8 @@ def _detect_remote_deploy_resource(item: Dict[str, Any]) -> Dict[str, Any]:
 def _detect_agent_deploy_resource(item: Dict[str, Any]) -> Dict[str, Any]:
     item = dict(item)
     from platform_core.compute_platform_catalog import reported_sdk_version
-    from platform_core.conversion_environment_discovery import _age_seconds, _rknn_chip_matrix, _rknn_precision_values, _rknn_supported_chips
+    from platform_core.conversion_environment_discovery import _age_seconds
+    from platform_core.rknn_runtime import rknn_chip_precisions, rknn_supported_chips
     kind = str(item.get("kind") or "").strip().lower()
     if kind not in {"rockchip", "onnx", "ultralytics", "paddle"}:
         item.update(
@@ -13921,24 +13934,13 @@ def _detect_agent_deploy_resource(item: Dict[str, Any]) -> Dict[str, Any]:
         if kind == "rockchip":
             rknn = node_runtime.get("rknn_toolkit2")
             rknn = dict(rknn) if isinstance(rknn, Mapping) else {}
-            node_chips,chip_report_malformed=(_rknn_supported_chips(rknn.get("supported_chips"))
+            node_chips,chip_report_malformed=(rknn_supported_chips(rknn.get("supported_chips"))
                                                if "supported_chips" in rknn else ([],False))
             if chip_report_malformed:
                 evidence_gaps.append("节点上报 supported_chips 类型或成员无效")
             if not bool(rknn.get("available")) or not node_chips:
                 continue
-            reported_precisions = rknn.get("supported_precisions")
-            reported = (_rknn_precision_values(reported_precisions)
-                        if isinstance(reported_precisions, list) else None)
-            chip_matrix = _rknn_chip_matrix(rknn.get("chip_capabilities")) if "chip_capabilities" in rknn else None
-            for chip in node_chips:
-                if chip_matrix is not None:
-                    values = _rknn_precision_values(chip_matrix.get(chip, []))
-                elif not chip_report_malformed and reported is not None and (len(node_chips) == 1 or len(reported) == 1):
-                    values = sorted(set(reported))
-                else:
-                    values = []
-                node_chip_precisions[chip] = values
+            node_chip_precisions = rknn_chip_precisions(rknn, agent_report=True)
             reported_at = rknn.get("checked_at") or node_runtime.get("checked_at") or node.get("last_heartbeat_at")
             report_age = _age_seconds(reported_at, checked_now)
             if report_age is None:

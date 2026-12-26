@@ -971,6 +971,24 @@ def test_agent_chip_names_are_canonical_unique_for_ambiguity_discovery_detection
     assert secrets.set_calls==0 and saves==[]
 
 
+def test_agent_discovery_and_detection_share_explicit_tool_and_chip_precision(tmp_path, monkeypatch, client):
+    _setup_resources(tmp_path, monkeypatch)
+    _, nodes, token, runtime = _real_agent_registry(tmp_path, monkeypatch, with_checked_at=True)
+    rockchip = runtime["rknn_toolkit2"]
+    rockchip.update(supported_chips=["rk3568", "rk3576"], supported_precisions=[" FP16 "],
+                    chip_capabilities={" RK3568 ": {"precisions": ["FP16"]}, "rk3576": {"precisions": ["INT8"]}})
+    nodes.heartbeat("real-agent", token, {"reported_capabilities": ["conversion", "conversion.rknn"], "runtime": runtime})
+    candidate = _one_candidate(client, "rockchip")
+    assert candidate["selectable"]
+    assert {item["chip"]: item["precisions"] for item in candidate["chip_capabilities"]} == {
+        "rk3568": ["fp16"], "rk3576": [],
+    }
+    detected = api._detect_agent_deploy_resource({"id": "isolated", "kind": "rockchip", "mode": "agent"})
+    assert detected["status"] == "ready"
+    assert detected["agent_nodes"][0]["chip_capabilities"] == {"rk3568": {"precisions": ["fp16"]}}
+    assert _one_candidate(client, "onnx")["selectable"]
+
+
 @pytest.mark.parametrize('bad_chips',[23,'rk3568',{'rk3568':{'precisions':['fp16']}},None,[23],[None,23],['rk3568',23]])
 @pytest.mark.parametrize('bad_first',[False,True])
 def test_malformed_agent_rknn_chip_report_is_isolated_by_node_and_toolchain(client,monkeypatch,tmp_path,bad_chips,bad_first):

@@ -41,6 +41,8 @@ export interface ConversionCatalogChip {
 export interface ConversionChipCapabilityResource {
   resource_id?: string;
   resource_name?: string;
+  ready?: boolean;
+  allowed_precisions?: string[];
   status?: string;
   status_label?: string;
   detection_state?: string;

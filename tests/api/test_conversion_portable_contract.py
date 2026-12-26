@@ -1156,6 +1156,67 @@ def test_local_rknn_fp16_creation_uses_exact_resource_chip_and_python(tmp_path, 
     assert jobs[job["id"]]["resource_id"] == "a800-rknn"
 
 
+@pytest.mark.parametrize("mode", ["local", "remote"])
+@pytest.mark.parametrize("tool, matrix, ready", [
+    (["int8"], {"rk3568": {"precisions": ["fp16"]}}, False),
+    (["fp16"], {"rk3568": {"precisions": None}}, False),
+    (["fp16"], None, False),
+    (["fp16"], {"rk3568": ["fp16"], " RK3568 ": ["int8"]}, False),
+    ([" FP16 "], {" RK3568 ": {"precisions": ["FP16"]}}, True),
+])
+def test_saved_rknn_evidence_agrees_across_discovery_preview_and_admission(
+    tmp_path, monkeypatch, mode, tool, matrix, ready,
+):
+    import json
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from platform_core.conversion_environment_discovery_api import create_conversion_environment_discovery_router
+
+    transport = FakeTransport(result=_rknn_contract())
+    _, jobs, _, repository = _patch_creation(monkeypatch, tmp_path, transport)
+    resource = _local_rknn_resource([" RK3568 "])
+    resource.update(mode=mode, supported_precisions=tool, chip_capabilities=matrix)
+    if mode == "remote":
+        monkeypatch.setattr(app_module, "_remote_conversion_resource_online", lambda _: None)
+    # The legacy matrix must not override an explicitly declared current matrix.
+    resource["precision_capabilities"] = {"rk3568": ["fp16"]}
+    monkeypatch.setattr(app_module, "_deploy_resource_by_id", lambda _: dict(resource))
+    monkeypatch.setattr(app_module, "_authorize_business_file_project", lambda project_id: {"id": project_id})
+    snapshot = tmp_path / "deploy_resources.json"
+    snapshot.write_text(json.dumps([resource]), encoding="utf-8")
+    isolated = FastAPI()
+    isolated.include_router(create_conversion_environment_discovery_router(lambda: snapshot, lambda: []))
+    with TestClient(isolated) as client:
+        response = client.post("/api/v66/projects/p1/conversion-environment/discover",
+                               json={"mode": mode, "kind": "rockchip", "resource_id": resource["id"]})
+    assert response.status_code == 200
+    assert response.json()["failures"] == []
+    candidate, = response.json()["items"]
+    assert candidate["selectable"] is ready
+    assert candidate["state"] == ("available" if ready else "not_checked")
+    expected = ["fp16"] if ready else []
+    assert [(cap["chip"], cap["precisions"]) for cap in candidate["chip_capabilities"]] == [("rk3568", expected)]
+
+    public = app_module._deploy_resource_public(resource)
+    assert public["supported_chips"] == ["rk3568"]
+    assert public["chip_capabilities"] == {"rk3568": {"precisions": expected}}
+    payload = app_module.DeployJobReq(source_id="version::algorithm-a::version-1", target="rockchip",
+                                    resource_id=resource["id"], params={"chip": "rk3568", "precision": "fp16"})
+    preview = app_module.v39_resolve_conversion("p1", payload)
+    assert preview["ready"] is ready
+    assert preview["allowed_precisions"] == expected
+    if not ready:
+        before = snapshot.read_bytes(), snapshot.stat().st_mtime_ns
+        with pytest.raises(app_module.HTTPException) as failure:
+            app_module.v39_create_deploy_job("p1", payload)
+        assert failure.value.status_code == 400
+        assert not repository.created and not jobs and not transport.calls
+        assert (snapshot.read_bytes(), snapshot.stat().st_mtime_ns) == before
+    elif mode == "local":
+        assert app_module.v39_create_deploy_job("p1", payload)["ok"] is True
+        assert len(repository.created) == 1
+
+
 @pytest.mark.parametrize("chips, request_chip, state, sdk_version", [
     (["rk3568"], "rk3576", "ready", "2.3.2"),
     ([], "rk3568", "ready", "2.3.2"),

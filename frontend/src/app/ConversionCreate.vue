@@ -200,6 +200,14 @@ function resourceBlockReason(row:DeployResource){
   if(!target.value)return '';
   if(!Array.isArray(row.targets)||!row.targets.includes(target.value))
     return `未声明支持目标格式 ${target.value}`;
+  if(target.value==='rockchip'&&chipId.value){
+    const evidence=chipCapability.value?.resources?.find(item=>item.resource_id===row.id);
+    if(typeof evidence?.ready==='boolean'){
+      if(!evidence.ready)return evidence.errors?.[0]||'该资源尚未确认所选芯片及精度';
+      if(precision.value&&!evidence.allowed_precisions?.includes(precision.value.toLowerCase()))return '工具链未声明支持目标精度';
+      return '';
+    }
+  }
   if(requiresSilicon.value&&chipId.value){
     const chips=resourceTargetChips(row);
     const candidates=chipIdentityCandidates();

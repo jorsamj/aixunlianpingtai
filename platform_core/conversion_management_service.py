@@ -1577,30 +1577,6 @@ class ConversionManagementService:
                     params["precision"] = inherited
                 params["source_training_precision"] = defaults.get("training_precision") or ""
                 params["source_training_imgsz"] = defaults["input_size"]
-        if str(payload.target or "").strip().lower() == "rockchip":
-            precision = str(params.get("precision") or "fp16").strip().lower()
-            chip = str(params.get("chip") or "").strip().lower()
-            supported_chips = {
-                str(value or "").strip().lower()
-                for value in (resource.get("supported_chips") or [])
-                if re.fullmatch(r"rk\d{4}",str(value or "").strip().lower())
-            }
-            supported_precisions = {
-                str(value or "").strip().lower()
-                for value in (resource.get("supported_precisions") or ["fp16", "int8"])
-                if str(value or "").strip()
-            }
-            if precision not in supported_precisions:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"该 RKNN 资源当前不支持精度 {precision or '未选择'}；可用：{'、'.join(sorted(supported_precisions)) or '无'}",
-                )
-            if not chip or chip not in supported_chips:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"该 RKNN 资源当前不支持芯片 {chip or '未选择'}；实际已检测可用：{'、'.join(sorted(supported_chips)) or '无'}",
-                )
-            params["chip"] = chip
         job_id = (self._deploy_request_job_id(project_id, payload.request_id)
                   if payload.request_id else uuid.uuid4().hex[:12])
         portable_calibration = None

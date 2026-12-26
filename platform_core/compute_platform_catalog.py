@@ -8,6 +8,8 @@ from __future__ import annotations
 import re
 from typing import Any, Iterable, Mapping
 
+from .rknn_runtime import rknn_chip_precisions, rknn_supported_chips
+
 
 _ROOT_PARENT_IDS = frozenset({"", "0", "-1"})
 
@@ -107,25 +109,6 @@ def validate_conversion_catalog(payload):
     return result
 
 
-def _rknn_chip_precisions(evidence, sdk, chip_id):
-    supported = evidence.get("supported_chips") or []
-    if sdk not in supported:
-        return set()
-    matrix = evidence.get("chip_capabilities")
-    if not isinstance(matrix, dict):
-        matrix = evidence.get("precision_capabilities")
-    if isinstance(matrix, dict):
-        normalized = {str(key).lower(): value for key, value in matrix.items()}
-        entry = normalized.get(sdk.lower()) or normalized.get(str(chip_id).lower()) or {}
-        raw = entry.get("precisions") if isinstance(entry, dict) else entry
-    elif len(supported) == 1:
-        # Older single-chip observations reported precision at tool level.
-        raw = evidence.get("supported_precisions")
-    else:
-        raw = []
-    return {value.lower() for value in raw if isinstance(value, str) and value.lower() in {"fp16", "int8"}} if isinstance(raw, list) else set()
-
-
 def resolve_chip_capability(catalog, *, vendor_id, chip_id, resource):
     """Shared SDK/chip admission facts for dictionary projection and conversion resolve."""
     vendors={v["id"]:v for v in catalog.get("vendors",[])}
@@ -159,6 +142,8 @@ def resolve_chip_capability(catalog, *, vendor_id, chip_id, resource):
     remote=resource.get("remote_health") or {}
     supported=resource.get("supported_chips",[]) if target!="ascend" else (
         resource.get("detected_soc_versions") or (remote.get("tools") or {}).get("soc_versions") or remote.get("soc_versions") or [])
+    if target == "rockchip":
+        supported, _ = rknn_supported_chips(supported)
     if sdk not in supported:
         return reject("not_convertible","当前SDK未声明支持所选目标芯片")
     if target=="sophon":
@@ -175,7 +160,8 @@ def resolve_chip_capability(catalog, *, vendor_id, chip_id, resource):
         allowed=cap["precisions"]
         effective="tpu-mlir-1.30.2" if cap.get("evidence")=="tpu-mlir-v1.30.2-regression/chip.py" else "sophon-fp16-verified"
     elif target=="rockchip":
-        if resource.get("mode") == "agent":
+        agent = resource.get("mode") == "agent"
+        if agent:
             # An Agent pool need not advertise a single version. A chip and
             # its precision must be backed by the same versioned node.
             evidence = [(node, reported_sdk_version(node.get("sdk_version")))
@@ -189,7 +175,7 @@ def resolve_chip_capability(catalog, *, vendor_id, chip_id, resource):
         for observation, version in evidence:
             if not version:
                 continue
-            observed = _rknn_chip_precisions(observation, sdk, chip_id)
+            observed = rknn_chip_precisions(observation, agent_report=agent).get(sdk, [])
             if observed:
                 precisions.update(observed)
                 versions.add(version)

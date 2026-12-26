@@ -28,6 +28,9 @@ test('conversion create disables resources with stale/conflicting/chip/precision
   resource('multi-global','多芯片全局精度',{supported_chips:['rk','other-chip']}),
   resource('multi-explicit','多芯片显式精度',{supported_chips:['rk','other-chip'],
    chip_capabilities:{rk:{precisions:['fp16']},'other-chip':{precisions:['int8']}}}),
+  resource('sdk-matrix','SDK 编码矩阵',{supported_chips:['rk3588','rk3576'],
+   chip_capabilities:{rk3588:{precisions:['fp16']},rk3576:{precisions:['int8']}}}),
+  resource('sdk-conflict','SDK 证据冲突',{supported_chips:['rk3588'],chip_capabilities:{rk3588:{precisions:[]}}}),
   {id:'agent-pool',name:'Agent候选池',kind:'rockchip',mode:'agent',version:'v1',targets:['rockchip'],
    supported_chips:['rk3588','rk3576'],supported_precisions:['fp16','int8'],status:'ready',detection:{state:'available'},
    agent_nodes:[{node_id:'node-a',display_name:'仅RK3588节点',supported_chips:['rk3588'],supported_precisions:['fp16']},
@@ -60,7 +63,10 @@ test('conversion create disables resources with stale/conflicting/chip/precision
     {id:'atlas',name:'华为 Atlas ATC',template_id:'tpl-ascend',enabled:true}],
    chips:[{id:'rk',name:'RK3588',vendor_id:'rv',sdk_code:'rk3588',enabled:true},
     {id:'local-310',name:'Ascend310P3',vendor_id:'atlas',sdk_code:'Ascend310P3',enabled:true}],
-   chip_capabilities:{rk:{status_label:'兼容',allowed_precisions:['fp16','int8']},
+   chip_capabilities:{rk:{status_label:'兼容',allowed_precisions:['fp16','int8'],resources:[
+    {resource_id:'sdk-matrix',ready:true,allowed_precisions:['fp16']},
+    {resource_id:'sdk-conflict',ready:false,allowed_precisions:[],errors:['所选芯片未确认合法精度']},
+   ]},
     'local-310':{status_label:'兼容',allowed_precisions:['fp16','fp32']}},
   }});
   if(path==='/api/v39/deploy/resources'){
@@ -103,6 +109,8 @@ test('conversion create disables resources with stale/conflicting/chip/precision
  await expect(options('转换资源').getByRole('option',{name:/未声明芯片.*工具链未声明目标芯片/})).toBeDisabled();
  await expect(options('转换资源').getByRole('option',{name:/多芯片全局精度.*多芯片资源仅上报工具级精度/})).toBeDisabled();
  await expect(options('转换资源').getByRole('option',{name:/多芯片显式精度/})).toBeEnabled();
+ await expect(options('转换资源').getByRole('option',{name:/SDK 编码矩阵/})).toBeEnabled();
+ await expect(options('转换资源').getByRole('option',{name:/SDK 证据冲突.*所选芯片未确认合法精度/})).toBeDisabled();
  await expect(options('转换资源').getByRole('option',{name:/Agent候选池.*候选节点：仅RK3588节点（由平台调度，不锁定单机）/})).toBeEnabled();
  await expect(options('转换资源').getByRole('option',{name:/Agent逐芯片矩阵/})).toBeEnabled();
  await expect(options('转换资源').getByRole('option',{name:/Agent候选池/})).not.toContainText('仅RK3576节点');
@@ -119,6 +127,7 @@ test('conversion create disables resources with stale/conflicting/chip/precision
  await expect(options('转换资源').getByRole('option',{name:/Agent候选池.*没有已授权在线节点同时声明支持目标芯片与精度/})).toBeDisabled();
  await expect(options('转换资源').getByRole('option',{name:/Agent逐芯片矩阵.*没有已授权在线节点同时声明支持目标芯片与精度/})).toBeDisabled();
  await expect(options('转换资源').getByRole('option',{name:/多芯片显式精度.*工具链未声明支持目标精度/})).toBeDisabled();
+ await expect(options('转换资源').getByRole('option',{name:/SDK 编码矩阵.*工具链未声明支持目标精度/})).toBeDisabled();
  await expect(options('转换资源').getByRole('option',{name:/正常证据/})).toBeEnabled();
  await page.keyboard.press('Escape');
  await choose('目标格式',/华为 Atlas ATC/);
