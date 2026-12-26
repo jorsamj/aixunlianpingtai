@@ -12067,7 +12067,7 @@ def _do_export_model_package(project_id: str, payload: ModelExportReq):
 
 from platform_core.conversion_management_service import ConversionManagementDependencies, ConversionManagementService
 from platform_core.conversion_resource_probes import (
-    probe_agent_conversion_resource, probe_remote_conversion_resource,
+    probe_agent_conversion_resource, probe_local_conversion_resource, probe_remote_conversion_resource,
 )
 from platform_core.conversion_management_api import create_conversion_management_router_1, create_conversion_management_router_2, create_conversion_management_router_3, create_conversion_management_router_4, create_conversion_management_router_5
 
@@ -13735,101 +13735,16 @@ def _deploy_resource_public(item: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _detect_local_deploy_resource(item: Dict[str, Any]) -> Dict[str, Any]:
-    kind = str(item.get("kind") or "").lower()
-    item = dict(item)
-    item["last_checked_at"] = now_iso()
-    item["targets"] = []
-    item["status"] = "missing"
-    if kind == "tensorrt":
-        root = Path(str(item.get("tool_root") or "")) if item.get("tool_root") else None
-        trt = _deploy_which(str(item.get("trtexec_path") or ""), str(root / "bin" / "trtexec") if root else "", "trtexec")
-        item["trtexec_path"] = trt
-        if trt:
-            item.update(status="ready", targets=["tensorrt"], version=_deploy_cmd_version(trt), message="TensorRT trtexec 可用；FP32/FP16 可直接编译")
-        else:
-            item["message"] = "未检测到 trtexec"
-    elif kind == "sophon":
-        from platform_core.sophon_runtime import probe_sophon_toolchain
-        probe = probe_sophon_toolchain(item)
-        tools = probe.get("tools") or {}
-        item.update(
-            model_transform_path=tools.get("model_transform", ""),
-            model_deploy_path=tools.get("model_deploy", ""),
-            run_calibration_path=tools.get("run_calibration", ""),
-            model_tool_path=tools.get("model_tool", ""),
-            supported_chips=list(probe.get("supported_chips") or []),
-            supported_precisions=list(probe.get("supported_precisions") or []),
-            version=probe.get("version", ""), sophon_probe=probe,
-            error_code=probe.get("error_code", ""),
-        )
-        if probe.get("available"):
-            item.update(status="ready", targets=["sophon"], message="TPU-MLIR CLI probe passed")
-        else:
-            item["message"] = probe.get("error") or "TPU-MLIR unavailable"
-    elif kind == "ascend":
-        root = Path(str(item.get("tool_root") or "")) if item.get("tool_root") else None
-        ascend_home = str(os.environ.get("ASCEND_HOME_PATH") or os.environ.get("ASCEND_TOOLKIT_HOME") or "").strip()
-        home = Path(ascend_home) if ascend_home else None
-        candidates = [str(item.get("atc_path") or "")]
-        if root:
-            candidates += [str(root / "bin" / "atc"), str(root / "bin" / "atc.bin")]
-        if home:
-            candidates += [str(home / "bin" / "atc"), str(home / "bin" / "atc.bin")]
-        candidates += ["atc", "atc.bin"]
-        atc = _deploy_which(*candidates)
-        item["atc_path"] = atc
-        env_candidates = [str(item.get("env_script") or "")]
-        if root:
-            env_candidates += [str(root / "set_env.sh"), str(root.parent / "set_env.sh")]
-        if home:
-            env_candidates += [str(home / "set_env.sh"), str(home.parent / "set_env.sh")]
-        env_script = next((x for x in env_candidates if x and Path(x).exists()), str(item.get("env_script") or ""))
-        item["env_script"] = env_script
-        nsmi = _deploy_which("npu-smi")
-        item["npu_smi_path"] = nsmi
-        item["cann_home"] = ascend_home or (str(root) if root else "")
-        socs=[]
-        device_text=""
-        if nsmi:
-            try:
-                cp = subprocess.run([nsmi, "info"], capture_output=True, text=True, encoding="utf-8", errors="ignore", timeout=10)
-                device_text = (cp.stdout or cp.stderr or "")[-5000:]
-                # Different npu-smi releases show names in slightly different forms. Keep only concrete processor names.
-                for m in re.findall(r"(?:Chip\s*Name\s*[:：]?\s*|Name\s*[:：]\s*)(?:Ascend\s*)?([0-9A-Za-z_-]+)", device_text, re.I):
-                    v = "Ascend" + m.replace(" ", "")
-                    if re.search(r"310|910", v, re.I) and v not in socs:
-                        socs.append(v)
-                for m in re.findall(r"Ascend\s*([0-9]{3,4}[A-Za-z0-9_-]*)", device_text, re.I):
-                    v="Ascend"+m.replace(" ","")
-                    if v not in socs:socs.append(v)
-            except Exception:
-                pass
-        item["device_info"] = device_text
-        item["detected_soc_versions"] = socs
-        item["atlas_products"] = ["Atlas 300I Pro", "Atlas 300V", "Atlas 300V Pro", "Atlas 300I Duo", "Atlas 200I SoC A1", "Atlas A2 / 其他"]
-        if atc:
-            ver=_deploy_cmd_version(atc)
-            msg="CANN ATC 可用，可真实编译 Atlas/Ascend OM"
-            if socs: msg += "；检测到 " + "、".join(socs[:3])
-            elif not nsmi: msg += "；转换机无 NPU 也可转换，部署 SoC 需手工指定"
-            item.update(status="ready", targets=["ascend"], version=ver, message=msg, conversion_ready=True, hardware_detected=bool(nsmi and device_text))
-        else:
-            item.update(message="未检测到 CANN ATC；请安装 CANN Toolkit 或配置 ATC 路径", conversion_ready=False, hardware_detected=bool(nsmi and device_text))
-    elif kind == "ultralytics":
-        py = str(item.get("python_path") or sys.executable)
-        info = _deploy_ultra_info(py)
-        item.update(status="ready" if info.get("ok") else "missing", targets=["onnx"] if info.get("ok") else [], version=info.get("version", ""), message="Ultralytics 导出可用" if info.get("ok") else info.get("error", "Ultralytics 不可用"))
-    elif kind == "paddle":
-        py = str(item.get("python_path") or sys.executable)
-        info = _deploy_paddle_info(py)
-        pd_raw = str(item.get("paddledet_dir") or "").strip()
-        pd = Path(pd_raw) if pd_raw else None
-        p2o = _deploy_which(str(item.get("paddle2onnx_path") or ""), "paddle2onnx")
-        ok = bool(info.get("ok") and pd and pd.exists() and (pd / "tools" / "export_model.py").exists())
-        item.update(status="ready" if ok else "missing", targets=(['paddle_inference'] + (['onnx'] if p2o else [])) if ok else [], version=info.get("version", ""), paddle2onnx_path=p2o, message="PaddleDetection 导出可用" if ok else "PaddleDetection 导出环境不完整")
-    else:
-        item["message"] = "未知部署资源类型"
-    return item
+    return probe_local_conversion_resource(
+        item,
+        now_iso=now_iso,
+        find_binary=_deploy_which,
+        command_version=_deploy_cmd_version,
+        probe_ultralytics=_deploy_ultra_info,
+        probe_paddle=_deploy_paddle_info,
+        probe_rknn=_v41_rknn_info,
+        run_command=subprocess.run,
+    )
 
 
 def _detect_remote_deploy_resource(item: Dict[str, Any]) -> Dict[str, Any]:
@@ -14600,27 +14515,6 @@ def _v41_rknn_info(py: str) -> Dict[str, Any]:
         'supported_chips':list(result.get('supported_chips') or []),
         'error':str(result.get('error') or ''),
     }
-
-_v41_old_detect_local_deploy_resource = _detect_local_deploy_resource
-
-def _detect_local_deploy_resource(item: Dict[str, Any]) -> Dict[str, Any]:
-    if str(item.get('kind') or '').lower()!='rockchip':
-        return _v41_old_detect_local_deploy_resource(item)
-    row=dict(item); row['last_checked_at']=now_iso(); row['targets']=[]
-    # The local RKNN probe reports tool-level chips/version only; it never
-    # produces per-chip precision evidence. Do not carry an older matrix.
-    for field in ('chip_capabilities','precision_capabilities','supported_precisions_evidence'):
-        row.pop(field,None)
-    py=str(row.get('python_path') or sys.executable)
-    info=_v41_rknn_info(py)
-    row['rknn_python']=py
-    row['rknn_version']=str(info.get('version') or '')
-    row['supported_chips']=list(info.get('supported_chips') or [])
-    if info.get('ok'):
-        row.update(status='ready',targets=['rockchip'],supported_precisions=['fp16','int8'],version=row['rknn_version'],message='RKNN-Toolkit2 可用；无需开发板即可把 ONNX 转为 RKNN')
-    else:
-        row.update(status='missing',message='未检测到 RKNN-Toolkit2：'+str(info.get('error') or ''))
-    return row
 
 
 @app.get('/api/v41/deploy/plugins')
