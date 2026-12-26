@@ -1,6 +1,8 @@
 # AI 开发接续入口
 
-- **42.24.615 · 转换资源探针拆分与独立发版候选**。远端候选 `18b46d50bad4aff54dad2ecbbf17aa4bb26c8797` 含双前端制品身份核验，以及旧 Run 51917698762 的两条前端返修。已更新「刷新资源列表」定位并恢复只读副作用说明。两条原失败及首屏按钮回归 Chrome 3 通过，完整前端构建成功。新候选 CI `51927446208` 首次查为 queued。另三个拆分提交暂存本地，保持远端发版候选。远程 `45fb1430b`、Agent `9c6728d39` 和本机探针统一放到 `platform_core/conversion_resource_probes.py`，`app.py` 保留原函数注入边界并移除本机 v41 历史重定义。原 app 路由注册和探针分支已比对，保留配置、权限、SDK/心跳时效、单飞和写锁合同。后端 101 个定向用例通过，额外小夹具覆盖全部七条本机分支；未执行生产和真实 SDK/硬件操作。发布 CI 按远端准确 SHA 跟进，拆分提交需独立 CI 后再签收。
+- **42.24.615 · 独立发版候选与探针拆分**。发版冻结 `18b46d50bad4aff54dad2ecbbf17aa4bb26c8797`，含两条前端返修和双前端制品身份核验。两条原失败及首屏按钮回归 Chrome 3 通过，完整前端构建成功。该 SHA 触发的 Frontend Runtime Stabilization `51927446208`（含三个浏览器分片和 P1Z）、Local and ChangLian Login Auth `51927446185`、Portable Deployment `51927446125` 全部成功。前端产物 `17905215493` 的 ZIP 哈希、两份收据的来源 SHA、131+37 项资源的路径、大小与哈希已核对，见 `artifacts/test-runs/codex-conversion-probes/release-fix/same-sha-ci-artifact.json`。正式升级按冻结 SHA 与现场审批执行。
+
+- **拆分批次**。远程 `45fb1430b`、Agent `9c6728d39` 和本机 `8c429ee19` 的探针统一放到 `platform_core/conversion_resource_probes.py`，`app.py` 保留原函数注入边界并移除本机 v41 历史重定义。原 app 路由注册和探针分支已比对，保留配置、权限、SDK/心跳时效、单飞和写锁合同。后端 101 个定向用例通过，额外小夹具覆盖全部七条本机分支。拆分独立按新 SHA 送 CI，正式部署仍使用上面的发版冻结 SHA。真实 SDK、硬件与生产待现场核验。
 
 - **42.24.615 · 双前端制品身份预检**。远端发布候选保持 `0a5c915cc1ec2e0a6590bfffd3ba4fccebcbaca5`。本轮准确 SHA 的 28 条 push 运行中，26 条成功，Frontend Runtime Stabilization `51917698762` 与 ZIP Import Durable Runtime `51917699036` 仍运行。Portable Deployment `51917698747` 的 Linux、Windows 与 API 均通过，前端总回归的同 SHA 制品在查询时尚未生成。并行修复本地发布预检误报：分别解析两份收据的 `sha`/`checkout_sha`，冲突报告 invalid，旧收据缺来源报告 unknown；目录构建也由 Git 写出实际 checkout SHA。三个稳定反例先失败，修后身份与隔离回滚 7 通过，前端离线合同 2 通过，目录 CLI 小夹具证明本地绑定、错误 CI SHA 拒绝及正确 CI SHA 接受。此批独立留在本地，等远端候选 CI 和制品结果，未替换候选。发版稳定后，`app.py` 首批迁移转换资源探测职责，保留原 v39/v41 路由、注入接缝、v41 对本机 RKNN 的兼容分派与现有探测单飞/时效合同。
 
