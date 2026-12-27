@@ -51,6 +51,7 @@ on:
       - 'tests/unit/test_reviewed_negative_projection.py'
       - 'tests/frontend/training-material-picker-negative-review.test.mjs'
       - 'tests/api/test_training_material_picker_api.py'
+      - 'tests/api/test_negative_pool_source_contract.py'
       - 'tests/api/test_training_request.py'
       - 'tests/api/test_training_material_selection_summary_api.py'
       - 'tests/api/test_runtime_router_app_mount.py'
@@ -92,6 +93,7 @@ jobs:
           tests/unit/test_training_selection_reference.py
           tests/unit/test_training_material_picker_history_sql.py
           tests/api/test_training_material_picker_api.py
+          tests/api/test_negative_pool_source_contract.py
           tests/api/test_training_material_selection_summary_api.py
           tests/api/test_runtime_router_app_mount.py
           tests/api/test_platform_performance_diagnostics.py

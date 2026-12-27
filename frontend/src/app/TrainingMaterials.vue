@@ -395,14 +395,17 @@ async function confirm(){
       &&frozenEntries.value[0][0]===source.value
       &&explicitKinds.length===0
       &&frozenEntries.value[0][1].reference===reference.value;
-    const multiSource=props.selectionPurpose==='model_evaluation'
+    const bothFrozen=independentTest.value&&!!props.trainScope?.reference&&!!reference.value;
+    const multiSource=bothFrozen||(props.selectionPurpose==='model_evaluation'
       ? (frozenEntries.value.length>0||explicitKinds.length>0)
       : (!singleCurrent&&(frozenEntries.value.length>0||explicitKinds.length>1
-        ||(explicitKinds.length===1&&explicitKinds[0]!==source.value)));
+        ||(explicitKinds.length===1&&explicitKinds[0]!==source.value))));
     if(multiSource){
       const sourceStates=frozenEntries.value.map(([kind])=>({kind,journal:readFrozenEdit(sessionStorage,journalKeyFor(kind))}));
+      const testReference=bothFrozen&&!sourceStates.some(row=>row.journal)?reference.value:'';
       const stableScope:any={...baseIdentity,
         sources:sourceStates.filter(row=>row.journal).map(({kind,journal})=>({kind,parent_ref:journal!.parent.selection_ref,excluded:[...journal!.excluded].sort()})),
+        ...(testReference?{testReference}:{}),
         explicit:Object.fromEntries(explicitKinds.map(kind=>[kind,grouped[kind]])),
         revisions:revision.value,
         ...(props.selectionPurpose==='model_evaluation'?{
@@ -413,7 +416,7 @@ async function confirm(){
       if(props.role==='test'&&props.selectionPurpose!=='model_evaluation')stableScope.train=props.trainScope?.reference?{reference:props.trainScope.reference}:{ids:[...(props.trainScope?.ids||[])].sort()};
       const stableKey=JSON.stringify(stableScope);
       const journal=readUnionJournal();
-      let combined=journal?.stableKey===stableKey&&journal.receipt?journal.receipt:null;
+      let combined=journal?.receipt&&(journal.stableKey===stableKey||journal.acceptedKey===stableKey)?journal.receipt:null;
       if(!combined){
         const sourceRefs:{kind:string;selection_ref?:string;image_ids?:string[]}[]=[];
         for(const {kind,journal:sourceJournal} of sourceStates){
@@ -431,9 +434,10 @@ async function confirm(){
           sourceRefs.push({kind,selection_ref:receipt.selection_ref,...(supplements.length?{image_ids:supplements}:{})});
         }
         for(const kind of explicitKinds){
-          if(sourceStates.some(row=>row.kind===kind&&row.journal))continue;
+          if((testReference&&kind==='ordinary')||sourceStates.some(row=>row.kind===kind&&row.journal))continue;
           sourceRefs.push({kind,image_ids:grouped[kind]});
         }
+        if(testReference)sourceRefs.push({kind:'ordinary',selection_ref:testReference});
         const scope:any={...baseIdentity,role:props.role,source_refs:sourceRefs,expected_revisions:revision.value};
         if(props.selectionPurpose==='model_evaluation'){
           scope.selection_purpose='model_evaluation';
@@ -448,7 +452,8 @@ async function confirm(){
         writeUnionJournal({stableKey,key,id,receipt:null});
         combined=await request<any>(base+'/selection-union',{method:'POST',signal:controller.signal,body:JSON.stringify({...scope,request_id:id})});
         if(controller.signal.aborted)return;
-        writeUnionJournal({stableKey,key,id,receipt:combined});
+        const acceptedKey=testReference?JSON.stringify({...stableScope,testReference:combined.selection_ref}):undefined;
+        writeUnionJournal({stableKey,acceptedKey,key,id,receipt:combined});
       }
       const expected=revision.value;
       if(props.selectionPurpose==='model_evaluation'){

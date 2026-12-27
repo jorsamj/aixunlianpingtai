@@ -383,3 +383,41 @@ def test_test_freeze_never_offers_pool_members_or_their_aliases(tmp_path):
     assert "m0006" in members
     assert members.isdisjoint({"m0000", "m0001", "m0002", "m0003", "m0004",
                                "m0005", "m0007", "m0008"})
+
+
+def test_test_union_validates_the_full_frozen_train_and_test_sets(tmp_path):
+    client, repository, annotations, _pool, data_dir, _project = _fixture(tmp_path)
+    repository.upsert_many([_record("m0008", 8)])
+    annotations.upsert_many([{
+        "image_id": "m0008", "annotation_state": "annotated", "annotation_scope": ["smoke", "person"],
+        "boxes": [{"id": "box-m0008", "label": "smoke", "x1": 40, "y1": 20, "x2": 200, "y2": 100}],
+    }])
+    test_scope = {**BASE, "role": "test"}
+
+    def freeze(scope, query):
+        response = _post(client, "/selection-reference", {**scope, "query": query, "request_id": str(uuid4())})
+        assert response.status_code == 200, response.text
+        assert response.json()["count"] == 1
+        return response.json()["selection_ref"]
+
+    train = freeze(BASE, "m0006.jpg")
+    overlaps_train = freeze(test_scope, "m0006.jpg")
+    separated = freeze(test_scope, "m0008.jpg")
+    revisions, context = _revisions(data_dir, test_scope)
+    union_scope = {**test_scope, "train_selection_ref": train, "expected_revisions": revisions}
+    blocked = _post(client, "/selection-union", {
+        **union_scope, "request_id": str(uuid4()),
+        "source_refs": [{"kind": "ordinary", "selection_ref": overlaps_train}],
+    })
+    assert blocked.status_code == 422, blocked.text
+    assert "独立 Test 与训练素材不能重叠" in blocked.json()["detail"]
+
+    request = {**union_scope, "request_id": str(uuid4()),
+               "source_refs": [{"kind": "ordinary", "selection_ref": separated}]}
+    accepted = _post(client, "/selection-union", request)
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["count"] == 1
+    assert read_selection(data_dir, accepted.json()["selection_ref"], context) == ["m0008"]
+    replay = _post(client, "/selection-union", request)
+    assert replay.status_code == 200, replay.text
+    assert replay.json()["selection_ref"] == accepted.json()["selection_ref"]

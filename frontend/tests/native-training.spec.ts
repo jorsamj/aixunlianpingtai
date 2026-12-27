@@ -14,6 +14,7 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
  const testPicker=testPickerWithFrozenTrain||variant==='test-picker-explicit-train';
  const testMembershipChecks:string[][]=[];
  const testSummaryIds:string[][]=[];
+ const testUnionCalls:any[]=[];
  let releasePickerMerge=()=>{};
  const pickerMergeGate=new Promise<void>(resolve=>{releasePickerMerge=resolve});
  const providerScope=variant==='provider-scope';
@@ -180,13 +181,38 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
   }
   if(testPicker&&path.endsWith('/selection-derive')&&data.role==='test'){
    expect(data.parent_ref).toBe('overlapping-test-ref');
-   return route.fulfill({json:{selection_ref:'overlapping-test-derived',parent_ref:data.parent_ref,count:2,role:'test'}});
+   const separated=data.excluded_image_ids.includes('one');
+   return route.fulfill({json:{selection_ref:separated?'separated-test-ref':'overlapping-test-derived',
+    parent_ref:data.parent_ref,count:separated?1:2,role:'test'}});
   }
   if(path.endsWith('/selection-reference')){
    expect(data.request_id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
    freezeIds.push(data.request_id);
    if(freezeIds.length===1)return route.fulfill({status:503,json:{detail:'暂时无法冻结'}});
    return route.fulfill({json:{selection_ref:'isolated-ref',count:22015}});
+  }
+  if(testPickerWithFrozenTrain&&path.endsWith('/selection-union')&&data.role==='test'){
+   testUnionCalls.push(data);
+   expect(data.train_selection_ref).toBe('test-train-ref');
+   expect(data.train_image_ids).toBeUndefined();
+   const source=data.source_refs[0];
+   expect(data.source_refs).toHaveLength(1);
+   expect(source.kind).toBe('ordinary');
+   expect(source.image_ids).toBeUndefined();
+   if(source.selection_ref==='overlapping-test-derived'){
+    return route.fulfill({status:422,json:{detail:'独立 Test 与训练素材不能重叠'}});
+   }
+   expect(['separated-test-ref','verified-test-ref']).toContain(source.selection_ref);
+   const accepted=source.selection_ref==='verified-test-ref'?'rechecked-test-ref':'verified-test-ref';
+   return route.fulfill({json:{selection_ref:accepted,count:1,sources:[source],requested_count:1,deduplicated_count:0}});
+  }
+  if(derived&&path.endsWith('/selection-union')&&data.role==='test'){
+   expect(selectionMembers.get(data.train_selection_ref)).toEqual(fixtureIds('train'));
+   expect(data.source_refs).toHaveLength(1);
+   const source=data.source_refs[0],ref='child-'+data.request_id;
+   const ids=selectionMembers.get(source.selection_ref)!;
+   selectionMembers.set(ref,ids);
+   return route.fulfill({json:{selection_ref:ref,count:ids.length,sources:[source],requested_count:ids.length,deduplicated_count:0}});
   }
   if(path.endsWith('/selection-union')){
    expect(data.request_id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
@@ -201,8 +227,9 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
   }
   if(testPicker&&path.endsWith('/selection-membership')){
    if(data.role==='test'){
-    expect(['overlapping-test-ref','overlapping-test-derived']).toContain(data.selection_ref);
-    return route.fulfill({json:{items:data.image_ids.filter((id:string)=>['one','eligible'].includes(id))}});
+    expect(['overlapping-test-ref','overlapping-test-derived','separated-test-ref','verified-test-ref','rechecked-test-ref']).toContain(data.selection_ref);
+    const ids=data.selection_ref.startsWith('overlapping-')?['one','eligible']:['eligible'];
+    return route.fulfill({json:{items:data.image_ids.filter((id:string)=>ids.includes(id))}});
    }
    expect(data.role).toBe('train');
    expect(data.selection_ref).toBe('test-train-ref');
@@ -220,6 +247,10 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
    expect(data.train_selection_ref).toBe('isolated-ref');
    expect(data.image_ids||[]).toEqual([]);
    return route.fulfill({json:{...revision,requested_count:22015,matched_count:22015,selection_reference:true,positive_label_codes:['smoke']}});
+  }
+  if(testPickerWithFrozenTrain&&path.endsWith('/selection-summary')&&data.test_selection_ref){
+   const count=data.test_selection_ref==='overlapping-test-derived'?2:1;
+   return route.fulfill({json:{...revision,requested_count:count,matched_count:count,selection_reference:true}});
   }
   if(path.endsWith('/selection-summary')){
    const count=data.image_ids.length;
@@ -301,7 +332,7 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
  if(testPickerWithFrozenTrain){
   const scope=JSON.stringify(['training-v2',JSON.stringify(['local','测试']),'p','a','','','','']);
   const selection={ids:[],reference:'test-train-ref',count:22015};
-  await page.addInitScript(([key,value])=>sessionStorage.setItem(key,value),[
+  await page.addInitScript(([key,value])=>{if(!sessionStorage.getItem(key))sessionStorage.setItem(key,value)},[
    'native-training:'+JSON.stringify([scope,'']),
    JSON.stringify({draft:{algorithmId:'a',baseVersionId:'',trainingMode:'full',trainSelectionRef:selection.reference,
     trainSelectionCount:selection.count,splitMode:'independent_test_set'},train:selection,positive:selection}),
@@ -583,6 +614,43 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
    await expect(picker.getByRole('alert')).toContainText('独立 Test 与训练素材不能重叠');
    await expect(testButton).toContainText('1 张');
    expect(testSummaryIds).toEqual([['eligible']]);
+  }else{
+   await testButton.click();
+   await picker.getByRole('button',{name:'清除选择',exact:true}).click();
+   await picker.getByRole('button',{name:'冻结全部筛选结果',exact:true}).click();
+   await expect(picker.locator('.frozen-range')).toContainText('已冻结 2 张');
+   await picker.getByRole('button',{name:'确认选择',exact:true}).click();
+   await expect(picker.getByRole('alert')).toContainText('独立 Test 与训练素材不能重叠');
+   await expect(testButton).toContainText('1 张');
+   const overlap=picker.getByRole('checkbox',{name:'选择 one.jpg',exact:true});
+   await overlap.press('Space');
+   await expect(picker.locator('.frozen-range')).toContainText('已排除 1 张');
+   await picker.getByRole('button',{name:'确认选择',exact:true}).click();
+   await expect(picker).toBeHidden();
+   await expect(testButton).toContainText('1 张');
+   expect(testUnionCalls).toHaveLength(2);
+   expect(testUnionCalls[1].request_id).not.toBe(testUnionCalls[0].request_id);
+   await testButton.click();
+   await picker.getByRole('button',{name:'确认选择',exact:true}).click();
+   await expect(picker).toBeHidden();
+   expect(testUnionCalls).toHaveLength(2);
+   // A previously accepted Test reference stays verifiable without its browser edit journal.
+   await page.evaluate(()=>{
+    for(const key of Object.keys(sessionStorage)){
+     if(key.startsWith('training-frozen-edit:')&&JSON.parse(key.slice('training-frozen-edit:'.length))[6]==='test')sessionStorage.removeItem(key);
+     if(key.startsWith('training-union:')&&JSON.parse(key.slice('training-union:'.length))[2]==='test')sessionStorage.removeItem(key);
+    }
+   });
+   await page.reload();
+   await testButton.click();
+   await picker.getByRole('button',{name:'确认选择',exact:true}).click();
+   await expect(picker).toBeHidden();
+   expect(testUnionCalls).toHaveLength(3);
+   expect(testUnionCalls[2].source_refs).toEqual([{kind:'ordinary',selection_ref:'verified-test-ref'}]);
+   await testButton.click();
+   await picker.getByRole('button',{name:'确认选择',exact:true}).click();
+   await expect(picker).toBeHidden();
+   expect(testUnionCalls).toHaveLength(3);
   }
   expect(posts).toBe(0);
   return;
