@@ -805,10 +805,11 @@ class TrainingBundleCache:
                 entry_root = self._entry_root(sid)
                 if entry_root.exists():
                     _safe_rmtree(entry_root, parent=self.root)
-                temporary_root = self.root / f".{sid}.{uuid.uuid4().hex}.tmp"
+                # Staging must fit wherever the final snapshot directory fits.
+                temporary_root = self.root / f".publish-{uuid.uuid4().hex}.tmp"
+                temporary_root.mkdir(exist_ok=False)
                 bundle = temporary_root / "bundle"
                 try:
-                    temporary_root.mkdir(parents=True, exist_ok=False)
                     stats = self._clone_bundle(source, bundle)
                     if int(stats["verified_files"]) != int(verified_files):
                         raise ValueError(
