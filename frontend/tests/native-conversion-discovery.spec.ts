@@ -62,6 +62,8 @@ for (const mode of ['agent', 'local'] as const) {
 }
 
 test('conversion environment reads unified candidates without save/detect side effects',async({page})=>{
+ // Keep the available candidate inside its recorded evidence window.
+ await page.clock.setFixedTime(new Date('2026-12-27T00:00:00Z'));
  const writes:string[]=[];let discoverCalls=0,unrelatedResponses=0;let query:any=null,failNext=false,unrelatedRetry=false,emptyRetry=false,put:any=null,rejectedPut:any=null,agentPost:any=null;
  await page.route('**/app/**',route=>{
   const name=new URL(route.request().url()).pathname.slice('/app/'.length)||'index.html';
