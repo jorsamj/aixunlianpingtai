@@ -12072,6 +12072,7 @@ def _do_export_model_package(project_id: str, payload: ModelExportReq):
 from platform_core.conversion_management_service import ConversionManagementDependencies, ConversionManagementService
 from platform_core.conversion_resource_probes import (
     probe_agent_conversion_resource, probe_local_conversion_resource, probe_remote_conversion_resource,
+    read_remote_conversion_discovery_metadata,
 )
 from platform_core.conversion_management_api import create_conversion_management_router_1, create_conversion_management_router_2, create_conversion_management_router_3, create_conversion_management_router_4, create_conversion_management_router_5
 
@@ -14550,35 +14551,10 @@ def _read_only_conversion_discovery_nodes():
 
 
 def _read_only_remote_conversion_metadata(row):
-    base = str(row.get("base_url") or "").strip().rstrip("/")
-    reference = str(row.get("secret_ref") or "")
-    if not base or not reference:
-        raise ValueError("远程资源缺少已登记的地址或密钥引用，未发起只读请求")
-    response = requests.get(base + "/api/deploy/discovery",
-                            headers={"X-API-Key": str(_v35_secret_store().get(reference) or "")},
-                            timeout=(3, 8), allow_redirects=False, stream=True)
-    try:
-        if response.status_code != 200:
-            raise ValueError(f"HTTP {response.status_code}")
-        chunks = []
-        total = 0
-        for chunk in response.iter_content(chunk_size=8192):
-            if not chunk:
-                continue
-            if not isinstance(chunk, (bytes, bytearray)):
-                raise ValueError("远程只读发现响应体类型无效")
-            total += len(chunk)
-            if total > 65536:
-                raise ValueError("远程只读发现响应体过大")
-            chunks.append(bytes(chunk))
-        data = json.loads(b"".join(chunks).decode("utf-8"))
-    finally:
-        close = getattr(response, "close", None)
-        if callable(close):
-            close()
-    if not isinstance(data, dict) or data.get("ok") is not True or data.get("read_only") is not True or data.get("server") != "mc-deploy-server":
-        raise ValueError("远程只读发现响应身份或格式无效")
-    return data
+    return read_remote_conversion_discovery_metadata(
+        row, http_get=requests.get,
+        read_secret=lambda reference: _v35_secret_store().get(reference),
+    )
 
 
 app.include_router(create_conversion_environment_discovery_router(

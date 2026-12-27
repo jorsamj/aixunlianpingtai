@@ -1,11 +1,51 @@
-"""Resource capability probes used by the existing conversion detection flow."""
+"""Resource capability I/O for conversion detection and read-only discovery."""
 from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime
+import json
 import os
 from pathlib import Path
 import re
 import sys
 from typing import Any
+
+
+def read_remote_conversion_discovery_metadata(
+    row: Mapping[str, Any],
+    *,
+    http_get: Callable[..., Any],
+    read_secret: Callable[[str], str | None],
+) -> dict[str, Any]:
+    base = str(row.get("base_url") or "").strip().rstrip("/")
+    reference = str(row.get("secret_ref") or "")
+    if not base or not reference:
+        raise ValueError("远程资源缺少已登记的地址或密钥引用，未发起只读请求")
+    response = http_get(
+        base + "/api/deploy/discovery",
+        headers={"X-API-Key": str(read_secret(reference) or "")},
+        timeout=(3, 8), allow_redirects=False, stream=True,
+    )
+    try:
+        if response.status_code != 200:
+            raise ValueError(f"HTTP {response.status_code}")
+        chunks = []
+        total = 0
+        for chunk in response.iter_content(chunk_size=8192):
+            if not chunk:
+                continue
+            if not isinstance(chunk, (bytes, bytearray)):
+                raise ValueError("远程只读发现响应体类型无效")
+            total += len(chunk)
+            if total > 65536:
+                raise ValueError("远程只读发现响应体过大")
+            chunks.append(bytes(chunk))
+        data = json.loads(b"".join(chunks).decode("utf-8"))
+    finally:
+        close = getattr(response, "close", None)
+        if callable(close):
+            close()
+    if not isinstance(data, dict) or data.get("ok") is not True or data.get("read_only") is not True or data.get("server") != "mc-deploy-server":
+        raise ValueError("远程只读发现响应身份或格式无效")
+    return data
 
 
 def probe_remote_conversion_resource(
