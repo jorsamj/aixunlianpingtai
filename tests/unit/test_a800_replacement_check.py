@@ -45,6 +45,28 @@ def test_a800_check_fails_on_corrupt_database(tmp_path):
     assert main(["--repo", str(repo), "--data-dir", str(data)]) == 2
 
 
+def test_a800_check_rejects_corrupt_current_task_database_with_healthy_legacy_database(tmp_path, monkeypatch):
+    from tools import a800_replacement_check as tool
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "VERSION.txt").write_text(tool.EXPECTED_VERSION, encoding="utf-8")
+    data = tmp_path / "data"
+    (data / "projects" / "p1").mkdir(parents=True)
+    canonical = data / "task_runtime" / "tasks.sqlite3"
+    canonical.parent.mkdir()
+    canonical.write_bytes(b"invalid current task database")
+    sqlite3.connect(data / "tasks.sqlite3").close()
+    monkeypatch.delenv("MC_MIGRATION_POSTGRES_DSN", raising=False)
+    monkeypatch.setattr(tool, "environment_inventory", lambda *_args: {"ready": False})
+
+    report = tool.inventory(data, repo)
+
+    assert report["ready_for_replacement_preflight"] is False
+    assert any(Path(entry["path"]) == canonical and not entry["ok"] for entry in report["control_databases"])
+    assert canonical.read_bytes() == b"invalid current task database"
+
+
 def test_a800_check_reports_dsn_scheme_without_credentials(tmp_path, monkeypatch):
     repo = tmp_path / "repo"
     repo.mkdir()

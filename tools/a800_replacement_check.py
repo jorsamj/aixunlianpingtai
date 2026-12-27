@@ -20,6 +20,7 @@ from pathlib import Path
 
 EXPECTED_VERSION = "42.24.615"
 CONTROL_DATABASES = (
+    "task_runtime/tasks.sqlite3",
     "tasks.sqlite3",
     "storage/storage_sources.sqlite3",
     "model_artifacts/artifacts.sqlite3",
