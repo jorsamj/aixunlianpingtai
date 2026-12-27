@@ -34,6 +34,58 @@ async function openLegacyEnvironment(page,respond) {
   return {out,read,queries,writes};
 }
 
+test('legacy Agent discovery blocks expiry before opening and before saving a draft',async({page},info)=>{
+  const fixtureTime=minute=>new Date(Date.UTC(2026,11,27,2,minute));
+  await page.clock.setFixedTime(fixtureTime(0));
+  const mutations=[];
+  await page.route('**/api/v39/deploy/resources',route=>{
+    const request=route.request();
+    if(request.method()!=='POST')return route.fallback();
+    mutations.push({candidate:request.headers()['x-conversion-discovery-candidate'],body:request.postDataJSON()});
+    return route.fulfill({json:{ok:true}});
+  });
+  const {out,read}=await openLegacyEnvironment(page,(_query,index)=>({items:[{
+    candidate_id:`ce_agent_expiry_${index}`,source:'agent',mode:'agent',kind:'rockchip',resource_id:'',
+    node_id:'fixture-node',environment_id:'fixture-environment',display_name:'隔离节点',sdk_version:'2.3.2',
+    targets:['rockchip'],chip_capabilities:[],state:'available',selectable:true,
+    observed_at:fixtureTime(index*2).toISOString(),expires_at:fixtureTime(index*2+1).toISOString(),evidence_source:'agent_report',
+  }]}));
+  const add=out.getByRole('button',{name:'基于此候选新增资源',exact:true});
+  const save=page.getByRole('button',{name:'保存并返回',exact:true});
+  await read.click();
+  await expect(add).toBeVisible();
+  await page.clock.setFixedTime(fixtureTime(2));
+  await add.click();
+  await expect(save).toBeHidden();
+  await expect(page.locator('#toast')).toContainText('请重新读取环境信息');
+  expect(mutations).toEqual([]);
+
+  await read.click();
+  await add.click();
+  await expect(save).toBeVisible();
+  await page.locator('#drRemark').fill('到期前已填写的备注');
+  await page.clock.setFixedTime(fixtureTime(4));
+  await save.click();
+  await expect(save).toBeVisible();
+  await expect(page.locator('#drRemark')).toHaveValue('到期前已填写的备注');
+  await expect(page.locator('#toast')).toContainText('请重新读取环境信息');
+  expect(mutations).toEqual([]);
+  await page.screenshot({path:info.outputPath('legacy-expired-draft-blocked.png'),animations:'disabled'});
+
+  await page.reload();
+  await page.getByRole('button',{name:/模型转换环境/}).click();
+  await read.click();
+  await add.click();
+  await save.click();
+  await expect.poll(()=>mutations.map(mutation=>mutation.candidate)).toEqual(['ce_agent_expiry_2']);
+  await expect(save).toBeHidden();
+  await page.getByRole('button',{name:'新增部署资源',exact:true}).click();
+  await page.locator('#drName').fill('手工资源');
+  await save.click();
+  await expect.poll(()=>mutations.map(mutation=>mutation.candidate)).toEqual(['ce_agent_expiry_2',undefined]);
+  expect(mutations[1].body.name).toBe('手工资源');
+});
+
 test('real legacy source retries remain singular through failure replay and empty-array recovery',async({page})=>{
   const {out,read,queries,writes}=await openLegacyEnvironment(page,(_query,index)=>
     index<3?[{source:'resources',code:'resource_snapshot_unreadable',message:'资源快照不可读：JSONDecodeError'}]:[]);

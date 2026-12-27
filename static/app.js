@@ -2184,6 +2184,8 @@ window.installUsability417=function(){
     const button=document.querySelector('[data-read-conversion-discovery]'),out=document.getElementById('deployConversionDiscovery');
     if(!button||!out||button.disabled)return;
     const token=(window._conversionDiscoveryReadToken=Number(window._conversionDiscoveryReadToken||0)+1);
+    window._conversionDiscoveryLastResult=null;
+    window._conversionDiscoveryRecovered=[];
     const query={},mode=document.getElementById('deployDiscoveryMode')?.value||'',kind=document.getElementById('deployDiscoveryKind')?.value||'',sdk=document.getElementById('deployDiscoverySdkVersion')?.value.trim()||'',chip=document.getElementById('deployDiscoveryChip')?.value.trim()||'',precision=document.getElementById('deployDiscoveryPrecision')?.value||'';
     if(mode)query.mode=mode;if(kind)query.kind=kind;if(sdk)query.sdk_version=sdk;if(chip)query.chip=chip;if(precision)query.precision=precision;if(mode!=='local'&&mode!=='agent'&&document.getElementById('deployDiscoveryLive')?.checked)query.live_remote=true;
     const offset=Number(window._conversionDiscoveryOffset||0);if(Number.isSafeInteger(offset)&&offset>0)query.offset=offset;
@@ -2206,7 +2208,6 @@ window.installUsability417=function(){
       const scopeLabel=state=>({read:'已读取',not_requested:'本次未请求',unavailable:'读取失败',not_configured:'未配置授权清单',no_target:'已请求但无可读对象'}[state]||'待核验');
       const scope=r.scope?`<p class="subline" role="status" data-discovery-scope>读取范围：资源快照${scopeLabel(r.scope.resources_snapshot)} · Agent注册表${scopeLabel(r.scope.agent_registry)} · 当前宿主${scopeLabel(r.scope.local_runtime)} · 授权解释器清单${scopeLabel(r.scope.configured_python)} · 容器清单${scopeLabel(r.scope.configured_containers)} · 远程元数据${scopeLabel(r.scope.live_remote)}</p>`:'';
       window._conversionDiscoveryLastResult=r;
-      window._conversionDiscoveryRecovered=[];
       if(window._conversionDiscoveryVersionsProject!==pid()){window._conversionDiscoveryVersions=[];window._conversionDiscoveryVersionsProject=pid();}
       window._conversionDiscoveryVersions=[...new Set([...(window._conversionDiscoveryVersions||[]),...r.items.map(item=>item.sdk_version).filter(Boolean)])];
       const versionList=document.getElementById('deployDiscoveryVersionOptions');
@@ -2307,11 +2308,21 @@ function conversionDiscoveryFailureRowHtml(failure,index){
     }catch(e){if(token===window._conversionDiscoveryReadToken){const message=`来源重试失败：${e?.message||e}`;window._conversionDiscoveryRetryNotice=message;out.querySelector?.('[data-retry-notice]')?.remove();if(out.insertAdjacentHTML)out.insertAdjacentHTML('beforeend',`<div class="alert err" role="status" data-retry-notice>${esc(message)}</div>`);}}
     finally{window._conversionDiscoveryRetryBusy=false;if(token===window._conversionDiscoveryReadToken){mainButton.disabled=false;retryButtons.forEach(button=>button.disabled=false);out.setAttribute('aria-busy','false')}}
   };
-  window.openRecoveredDiscoveryAgentDraft=candidateId=>{
-    const item=(window._conversionDiscoveryRecovered||[]).find(candidate=>candidate.candidate_id===candidateId);
-    if(!item||item.mode!=='agent'||item.state!=='available'||!item.selectable)return toast('该恢复候选当前不可用于新增资源，请重新读取环境信息。');
-    window.openDeployResourceModal({name:`${item.display_name||'Agent'} 的转换资源`,kind:item.kind,mode:'agent',remark:''},item.candidate_id);
-  };
+  let discoveryResourceDraft=null;
+  const staleDiscoveryCandidateMessage='候选证据已过期或失效，请重新读取环境信息。';
+  function activeDiscoveryCandidate(candidateId,resourceId){
+    const result=window._conversionDiscoveryLastResult;
+    if(!result||result.project_id!==pid())return;
+    const matches=item=>item.candidate_id===candidateId&&(item.resource_id||'')===resourceId;
+    const item=result.items.find(matches)||(window._conversionDiscoveryRecovered||[]).find(matches);
+    if(item?.state==='available'&&item.selectable&&(!item.expires_at||Date.parse(item.expires_at)>Date.now()))return item;
+  }
+  function openAgentDiscoveryDraft(candidateId){
+    const item=activeDiscoveryCandidate(candidateId,'');
+    if(item?.mode!=='agent')return toast(staleDiscoveryCandidateMessage);
+    window.openDeployResourceModal({name:`${item.display_name||'Agent'} 的转换资源`,kind:item.kind,mode:'agent',remark:''},candidateId);
+  }
+  window.openRecoveredDiscoveryAgentDraft=openAgentDiscoveryDraft;
   window.clearConversionDiscoveryResult=()=>{
     window._conversionDiscoveryReadToken=Number(window._conversionDiscoveryReadToken||0)+1;
     window._conversionDiscoveryOffset=0;
@@ -2333,17 +2344,65 @@ function conversionDiscoveryFailureRowHtml(failure,index){
     window.readConversionDiscovery();
   };
   window.openDiscoveryAgentResourceDraft=index=>{
-    const r=window._conversionDiscoveryLastResult,item=r?.items?.[index];
-    if(!item||item.mode!=='agent'||!item.selectable||item.state!=='available')return toast('该候选当前不可用于新增资源，请重新读取环境信息。');
-    window.openDeployResourceModal({name:`${item.display_name||'Agent'} 的转换资源`,kind:item.kind,mode:'agent',remark:''},item.candidate_id);
+    openAgentDiscoveryDraft(window._conversionDiscoveryLastResult?.items[index]?.candidate_id);
   };
   function deployResourceForm(r={}){
     return `<div class="form"><div class="grid2-mini"><div class="field"><label>资源名称</label><input id="drName" class="input" value="${esc(r.name||'')}"></div><div class="field"><label>运行位置</label><select id="drMode" class="select" onchange="toggleDeployResourceFields()"><option value="local" ${(r.mode||'local')==='local'?'selected':''}>本机</option><option value="remote" ${r.mode==='remote'?'selected':''}>远程转换服务器</option><option value="agent" ${r.mode==='agent'?'selected':''}>服务节点 Agent</option></select></div></div><div class="field"><label>资源类型</label><select id="drKind" class="select" onchange="toggleDeployResourceFields()"><option value="sophon" ${r.kind==='sophon'?'selected':''}>算能 TPU-MLIR</option><option value="ascend" ${r.kind==='ascend'?'selected':''}>华为 CANN / ATC</option><option value="cambricon" ${r.kind==='cambricon'?'selected':''}>寒武纪 MagicMind</option><option value="rockchip" ${r.kind==='rockchip'?'selected':''}>瑞芯微 RKNN-Toolkit2</option><option value="tensorrt" ${r.kind==='tensorrt'?'selected':''}>NVIDIA TensorRT</option><option value="ultralytics" ${r.kind==='ultralytics'?'selected':''}>Ultralytics 导出</option><option value="paddle" ${r.kind==='paddle'?'selected':''}>PaddleDetection 导出</option></select></div><div id="drMagicMind" class="compact-note hidden">MLU370-S4 使用管理员登记的本机 MagicMind 1.14.2。保存后在资源卡片上执行检测。</div><div id="drRemote"><div class="field"><label>服务地址</label><input id="drUrl" class="input" value="${esc(r.base_url||'')}" placeholder="http://192.168.10.20:8030" oninput="toggleDeployResourceFields()"></div><div class="field"><label>API Key</label><input id="drKey" class="input" value="${esc(r.api_key||'')}"></div></div><div id="drLocal"><div class="field"><label>工具目录</label><input id="drRoot" class="input" value="${esc(r.tool_root||'')}" placeholder="例如 /workspace/tpu-mlir 或 /usr/local/Ascend/ascend-toolkit/latest"></div><div class="field"><label>Python 路径</label><input id="drPython" class="input" value="${esc(r.python_path||'')}" placeholder="留空使用平台 Python"></div><div id="drPaddle"><div class="field"><label>PaddleDetection 目录</label><input id="drPaddleDir" class="input" value="${esc(r.paddledet_dir||'')}"></div><div class="field"><label>paddle2onnx</label><input id="drP2O" class="input" value="${esc(r.paddle2onnx_path||'')}"></div></div><div id="drTrt"><div class="field"><label>trtexec 路径</label><input id="drTrtPath" class="input" value="${esc(r.trtexec_path||'')}"></div></div><div id="drAscend"><div class="field"><label>ATC 路径</label><input id="drAtcPath" class="input" value="${esc(r.atc_path||'')}"></div><div class="field"><label>CANN 环境脚本</label><input id="drEnv" class="input" value="${esc(r.env_script||'')}" placeholder="/usr/local/Ascend/ascend-toolkit/set_env.sh"></div></div></div><div class="field"><label>备注</label><input id="drRemark" class="input" value="${esc(r.remark||'')}"></div><button class="btn primary" onclick="saveDeployResource('${esc(r.id||'')}')">保存并返回</button></div>`;
   }
-  window.openDeployResourceModal=(draft={},candidateId='')=>{window._deployDiscoveryDraftCandidate=candidateId;modal('新增部署资源',deployResourceForm(draft),true);toggleDeployResourceFields()};
-  window.editDeployResource=(id,candidateId='')=>{const r=state.deployResources.find(x=>x.id===id);window._deployDiscoveryDraftCandidate='';window._deployDiscoveryEdit=candidateId?{candidateId,revision:String(r?.config_revision||'')}:null;modal('编辑部署资源',deployResourceForm(r||{}),true);toggleDeployResourceFields()};
+  window.openDeployResourceModal=(draft={},candidateId='')=>{
+    discoveryResourceDraft=candidateId?{candidateId,snapshot:window._conversionDiscoveryLastResult}:null;
+    modal('新增部署资源',deployResourceForm(draft),true);
+    toggleDeployResourceFields();
+  };
+  window.editDeployResource=(id,candidateId='')=>{
+    const resource=state.deployResources.find(item=>item.id===id);
+    if(candidateId&&(!resource||!activeDiscoveryCandidate(candidateId,id)))return toast(staleDiscoveryCandidateMessage);
+    discoveryResourceDraft=candidateId?{candidateId,snapshot:window._conversionDiscoveryLastResult,revision:String(resource.config_revision||'')}:null;
+    modal('编辑部署资源',deployResourceForm(resource||{}),true);
+    toggleDeployResourceFields();
+  };
   window.toggleDeployResourceFields=()=>{const modeControl=document.getElementById('drMode'),kind=document.getElementById('drKind')?.value||'',isMagicMind=kind==='cambricon';if(modeControl){if(isMagicMind)modeControl.value='local';modeControl.disabled=isMagicMind}const mode=modeControl?.value||'local';document.getElementById('drMagicMind')?.classList.toggle('hidden',!isMagicMind);const key=document.getElementById('drKey'),form=document.getElementById('drMode')?.closest('.form'),identity=`${kind}|${mode}|${document.getElementById('drUrl')?.value||''}`,prior=form?.dataset.remoteIdentity||'';if((mode!=='remote'||(prior&&prior!==identity))&&key)key.value='';if(form)form.dataset.remoteIdentity=mode==='remote'?identity:'';document.getElementById('drRemote')?.classList.toggle('hidden',mode!=='remote');document.getElementById('drLocal')?.classList.toggle('hidden',mode!=='local'||isMagicMind);document.getElementById('drPaddle')?.classList.toggle('hidden',kind!=='paddle');document.getElementById('drTrt')?.classList.toggle('hidden',kind!=='tensorrt');document.getElementById('drAscend')?.classList.toggle('hidden',kind!=='ascend')};
-  window.saveDeployResource=async id=>{const mode=document.getElementById('drMode')?.value||'local',kind=document.getElementById('drKind')?.value||'sophon',body={name:document.getElementById('drName')?.value||'',kind,mode,remark:document.getElementById('drRemark')?.value||''};if(mode==='remote'){body.base_url=document.getElementById('drUrl')?.value||'';body.api_key=document.getElementById('drKey')?.value||''}else if(mode==='local'&&kind!=='cambricon'){body.python_path=document.getElementById('drPython')?.value||'';body.tool_root=document.getElementById('drRoot')?.value||'';if(kind==='paddle'){body.paddledet_dir=document.getElementById('drPaddleDir')?.value||'';body.paddle2onnx_path=document.getElementById('drP2O')?.value||''}if(kind==='tensorrt')body.trtexec_path=document.getElementById('drTrtPath')?.value||'';if(kind==='ascend'){body.atc_path=document.getElementById('drAtcPath')?.value||'';body.env_script=document.getElementById('drEnv')?.value||''}};if(!body.name.trim())return toast('请输入资源名称');const headers={'Content-Type':'application/json'};if(!id&&window._deployDiscoveryDraftCandidate)headers['X-Conversion-Discovery-Candidate']=window._deployDiscoveryDraftCandidate;const discoveredEdit=id?window._deployDiscoveryEdit:null;if(discoveredEdit){headers['X-Conversion-Discovery-Candidate']=discoveredEdit.candidateId;if(discoveredEdit.revision)headers['If-Match']=discoveredEdit.revision}try{await api(id?`/api/v39/deploy/resources/${id}`:'/api/v39/deploy/resources',{method:id?'PUT':'POST',headers,body:JSON.stringify(body)});window._deployDiscoveryDraftCandidate='';window._deployDiscoveryEdit=null;window.invalidateDeployPluginCacheV41?.();window.invalidateVersionConversionResources428?.();closeModal();await refreshDeployResourcesV39();renderDeployResources();toast('已保存，请执行检测')}catch(e){toast(e.message||e)}};
+  window.saveDeployResource=async id=>{
+    const draft=discoveryResourceDraft;
+    if(draft&&(draft.snapshot!==window._conversionDiscoveryLastResult||!activeDiscoveryCandidate(draft.candidateId,id)))
+      return toast(staleDiscoveryCandidateMessage);
+
+    const mode=document.getElementById('drMode')?.value||'local';
+    const kind=document.getElementById('drKind')?.value||'sophon';
+    const body={name:document.getElementById('drName')?.value||'',kind,mode,remark:document.getElementById('drRemark')?.value||''};
+    if(mode==='remote'){
+      body.base_url=document.getElementById('drUrl')?.value||'';
+      body.api_key=document.getElementById('drKey')?.value||'';
+    }else if(mode==='local'&&kind!=='cambricon'){
+      body.python_path=document.getElementById('drPython')?.value||'';
+      body.tool_root=document.getElementById('drRoot')?.value||'';
+      if(kind==='paddle'){
+        body.paddledet_dir=document.getElementById('drPaddleDir')?.value||'';
+        body.paddle2onnx_path=document.getElementById('drP2O')?.value||'';
+      }
+      if(kind==='tensorrt')body.trtexec_path=document.getElementById('drTrtPath')?.value||'';
+      if(kind==='ascend'){
+        body.atc_path=document.getElementById('drAtcPath')?.value||'';
+        body.env_script=document.getElementById('drEnv')?.value||'';
+      }
+    }
+    if(!body.name.trim())return toast('请输入资源名称');
+    const headers={'Content-Type':'application/json'};
+    if(draft){
+      headers['X-Conversion-Discovery-Candidate']=draft.candidateId;
+      if(id&&draft.revision)headers['If-Match']=draft.revision;
+    }
+    try{
+      await api(id?`/api/v39/deploy/resources/${id}`:'/api/v39/deploy/resources',{method:id?'PUT':'POST',headers,body:JSON.stringify(body)});
+      discoveryResourceDraft=null;
+      window.invalidateDeployPluginCacheV41?.();
+      window.invalidateVersionConversionResources428?.();
+      closeModal();
+      await refreshDeployResourcesV39();
+      renderDeployResources();
+      toast('已保存，请执行检测');
+    }catch(e){toast(e.message||e)}
+  };
   window.deleteDeployResource=async id=>{if(!confirm('确认删除这个部署资源？'))return;await safe(api(`/api/v39/deploy/resources/${id}`,{method:'DELETE'}));window.invalidateDeployPluginCacheV41?.();window.invalidateVersionConversionResources428?.();await refreshDeployResourcesV39();renderDeployResources()};
 
   function sourceOptions(){return (state.deploySources||[]).map(s=>`<option value="${esc(s.id)}" ${state.deployPresetSourceId===s.id?'selected':''}>${esc(s.label||s.name)} · .${esc(s.type||'')}</option>`).join('')}
