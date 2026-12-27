@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {computed,nextTick,reactive,ref,onBeforeUnmount,useId,watch} from 'vue';
 import {useRoute,useRouter} from 'vue-router';
-import {ElDialog,type ButtonInstance} from 'element-plus';
+import type {ButtonInstance} from 'element-plus';
 import {Cpu, Files, Search, Setting} from '@element-plus/icons-vue';
 import {request} from './http';
 import {readWorkspaceSession,useWorkspace,workspaceActorKey} from './main';
@@ -11,6 +11,7 @@ import ModelTransferPlan from './ModelTransferPlan.vue';
 import TrainingAdvancedLabels from './TrainingAdvancedLabels.vue';
 import TrainingHistoricalMaterials from './TrainingHistoricalMaterials.vue';
 import TrainingCreationConfirmation from './TrainingCreationConfirmation.vue';
+import TrainingAlgorithmPicker from './TrainingAlgorithmPicker.vue';
 import {previewMatchesOutputLabels,type AdvancedOutputLabel,type TransferPreview} from './training-output-labels';
 import {removeResolvedTrainingMaterials} from '../../../static/modules/training-material-summary-runtime.js';
 import {createTrainingDraft,trainingConfigurationDefaults,trainingInheritedDefaults,trainingInheritedActual,trainingBaseVersionFromAlgorithm,trainingDraftToRequest} from '../../../static/modules/training-draft.js';
@@ -46,30 +47,7 @@ const legacyReceiptScope=JSON.stringify(source
   ? [workspace.username,projectId,algorithmId,source.actionId,source.candidateSetId]
   : [workspace.username,projectId,algorithmId]);
 const legacyReceiptWarning=ref(false);
-type AlgorithmOption={id:string;name?:string};
-const algorithmOptions=ref<AlgorithmOption[]>([]),algorithmQuery=ref(''),algorithmPage=ref(1),algorithmTotal=ref(0);
-const choosingAlgorithm=ref(!algorithmId),algorithmBusy=ref(false),algorithmError=ref('');
-let algorithmRequest=0;
-async function searchAlgorithms(){
- const requestId=++algorithmRequest;
- algorithmBusy.value=true;
- algorithmError.value='';
- try{
-  const result=await request<{items:AlgorithmOption[];total:number}>(`/api/v12/projects/${encodeURIComponent(projectId)}/algorithms?summary_only=true&asset_view=true&page=${algorithmPage.value}&page_size=20&query=${encodeURIComponent(algorithmQuery.value.trim())}`,{signal:controller.signal});
-  if(requestId!==algorithmRequest||controller.signal.aborted)return;
-  algorithmOptions.value=result.items||[];
-  algorithmTotal.value=result.total||0;
- }catch(e){
-  if(requestId===algorithmRequest&&!controller.signal.aborted)algorithmError.value=(e as Error).message;
- }finally{
-  if(requestId===algorithmRequest)algorithmBusy.value=false;
- }
-}
-function changeAlgorithmPage(page:number){algorithmPage.value=page;void searchAlgorithms();}
-function openAlgorithmPicker(){
- choosingAlgorithm.value=true;
- if(!algorithmOptions.value.length&&!algorithmBusy.value)void searchAlgorithms();
-}
+const choosingAlgorithm=ref(!algorithmId);
 function switchAlgorithm(id:string){if(props.embedded){emit('algorithm',id);return;}void router.push({path:`/projects/${encodeURIComponent(projectId)}/training/create`,query:{algorithm:id}});}
 const controller=new AbortController();onBeforeUnmount(()=>controller.abort());
 const asset=ref<any>(null),targets=ref<any[]>([]),devices=ref<any[]>([]),targetId=ref(''),engineKey=ref(''),busy=ref(false),error=ref(''),ready=ref(false),picker=ref<'train'|'test'|'negative'|'robustness'|null>(null),taskId=ref(''),stage=ref('idle'),result=ref<any>(null);
@@ -556,7 +534,7 @@ function assertFinalActionReady(){
  const blocker=finalActionBlocker();
  if(blocker)throw new Error(blocker);
 }
-async function load(){const epoch=++loadEpoch;busy.value=true;ready.value=false;try{if(!algorithmId){await searchAlgorithms();return;}void refreshTrainingDevices(epoch);const response=await request<any>(`/api/v12/projects/${encodeURIComponent(projectId)}/algorithms/${encodeURIComponent(algorithmId)}`,{signal:controller.signal});if(epoch!==loadEpoch)return;asset.value=response.algorithm;try{const pb:any=await request(`/api/v63/external-algorithm-platform/projects/${encodeURIComponent(projectId)}/algorithms/${encodeURIComponent(algorithmId)}/pretrained-bases`,{signal:controller.signal});pretrainedBases.value=pb.items||[];}catch{pretrainedBases.value=[];}let resolution:any=null;try{resolution=await request(`/api/v63/external-algorithm-platform/projects/${encodeURIComponent(projectId)}/algorithms/${encodeURIComponent(algorithmId)}/base-resolution`,{signal:controller.signal});}catch{resolution=null;}if(epoch!==loadEpoch)return;baseResolution.value=resolution;applyCreationBase(resolution);Object.assign(draft.config,defaults,{imgsz:null},trainingInheritedDefaults(asset.value));const [options,benchmarkView]:any=await Promise.all([trainingApi.loadTrainingOptions(projectId,algorithmId,controller.signal),trainingApi.loadTrainingBenchmark(projectId,algorithmId,controller.signal).catch((cause:Error)=>({available:false,reason:'固定 Test 基准读取失败，请刷新后再启用复用：'+cause.message}))]);if(epoch!==loadEpoch)return;targets.value=options.targets||[];serverPresets.value=options.training_presets||null;targetId.value=targets.value.find(row=>row.status==='ready')?.id||'';chooseTarget();changeMode();benchmark.value=benchmarkView;try{const saved=JSON.parse(sessionStorage.getItem(draftStorageKey.value)||'null');if(saved?.draft?.algorithmId===algorithmId){Object.assign(draft,createTrainingDraft(saved.draft));if(baseMode.value==='authoritative'){draft.baseVersionId=String(creationBase.value?.version_id||'');}else{draft.baseVersionId='';}if(saved.targetId){targetId.value=targets.value.some(t=>t.id===saved.targetId)?saved.targetId:'';engineKey.value=target.value?.algorithms?.some((a:any)=>a.key===saved.engineKey)?saved.engineKey:'';}train.value=saved.train||train.value;positive.value=saved.positive||train.value;negative.value=saved.negative||negative.value;test.value=saved.test||test.value;labels.value=train.value.summary?.positive_label_codes||[];if(saved.outputLabelScope!==outputLabelScope.value)draft.advancedLabelConfig=[];if(saved.historicalEvidence?.versionId===draft.baseVersionId&&saved.historicalEvidence.positiveRef&&saved.historicalEvidence.positiveRef===positive.value.reference)historicalEvidence.value=saved.historicalEvidence;}}catch{}await loadSource(epoch);if(epoch!==loadEpoch)return;if(trainingApi.pendingTrainingCreation(projectId,receiptScope))stage.value='unknown';legacyReceiptWarning.value=sessionStorage.getItem('training-create-pending:'+legacyReceiptScope)!==null;ready.value=true;}catch(e){if(epoch===loadEpoch)error.value=(e as Error).message}finally{if(epoch===loadEpoch)busy.value=false}}
+async function load(){if(!algorithmId)return;const epoch=++loadEpoch;busy.value=true;ready.value=false;try{void refreshTrainingDevices(epoch);const response=await request<any>(`/api/v12/projects/${encodeURIComponent(projectId)}/algorithms/${encodeURIComponent(algorithmId)}`,{signal:controller.signal});if(epoch!==loadEpoch)return;asset.value=response.algorithm;try{const pb:any=await request(`/api/v63/external-algorithm-platform/projects/${encodeURIComponent(projectId)}/algorithms/${encodeURIComponent(algorithmId)}/pretrained-bases`,{signal:controller.signal});pretrainedBases.value=pb.items||[];}catch{pretrainedBases.value=[];}let resolution:any=null;try{resolution=await request(`/api/v63/external-algorithm-platform/projects/${encodeURIComponent(projectId)}/algorithms/${encodeURIComponent(algorithmId)}/base-resolution`,{signal:controller.signal});}catch{resolution=null;}if(epoch!==loadEpoch)return;baseResolution.value=resolution;applyCreationBase(resolution);Object.assign(draft.config,defaults,{imgsz:null},trainingInheritedDefaults(asset.value));const [options,benchmarkView]:any=await Promise.all([trainingApi.loadTrainingOptions(projectId,algorithmId,controller.signal),trainingApi.loadTrainingBenchmark(projectId,algorithmId,controller.signal).catch((cause:Error)=>({available:false,reason:'固定 Test 基准读取失败，请刷新后再启用复用：'+cause.message}))]);if(epoch!==loadEpoch)return;targets.value=options.targets||[];serverPresets.value=options.training_presets||null;targetId.value=targets.value.find(row=>row.status==='ready')?.id||'';chooseTarget();changeMode();benchmark.value=benchmarkView;try{const saved=JSON.parse(sessionStorage.getItem(draftStorageKey.value)||'null');if(saved?.draft?.algorithmId===algorithmId){Object.assign(draft,createTrainingDraft(saved.draft));if(baseMode.value==='authoritative'){draft.baseVersionId=String(creationBase.value?.version_id||'');}else{draft.baseVersionId='';}if(saved.targetId){targetId.value=targets.value.some(t=>t.id===saved.targetId)?saved.targetId:'';engineKey.value=target.value?.algorithms?.some((a:any)=>a.key===saved.engineKey)?saved.engineKey:'';}train.value=saved.train||train.value;positive.value=saved.positive||train.value;negative.value=saved.negative||negative.value;test.value=saved.test||test.value;labels.value=train.value.summary?.positive_label_codes||[];if(saved.outputLabelScope!==outputLabelScope.value)draft.advancedLabelConfig=[];if(saved.historicalEvidence?.versionId===draft.baseVersionId&&saved.historicalEvidence.positiveRef&&saved.historicalEvidence.positiveRef===positive.value.reference)historicalEvidence.value=saved.historicalEvidence;}}catch{}await loadSource(epoch);if(epoch!==loadEpoch)return;if(trainingApi.pendingTrainingCreation(projectId,receiptScope))stage.value='unknown';legacyReceiptWarning.value=sessionStorage.getItem('training-create-pending:'+legacyReceiptScope)!==null;ready.value=true;}catch(e){if(epoch===loadEpoch)error.value=(e as Error).message}finally{if(epoch===loadEpoch)busy.value=false}}
 function inspect(){
  if(busy.value||legacyReceiptWarning.value||stage.value!=='idle')return;
  try{
@@ -721,30 +699,10 @@ void load();
       <p v-if="baseMode==='authoritative'&&draft.baseVersionId">继承 {{inheritedBaseFacts.versionLabel}}</p>
       <p v-if="source">来源版本 {{source.versionId}} · 冻结评测 {{source.evaluationId}}<template v-if="source.candidateSetId"> · 补数回执 {{source.candidateSetId}}</template></p>
     </div>
-    <el-button v-if="!source&&algorithmId" :icon="Search" @click="openAlgorithmPicker">切换算法</el-button>
+    <el-button v-if="!source&&algorithmId" :icon="Search" @click="choosingAlgorithm=true">切换算法</el-button>
   </header>
-  <component v-if="!source||!algorithmId" :is="algorithmId?ElDialog:'section'"
-    v-bind="algorithmId?{appendToBody:true,modelValue:choosingAlgorithm,title:'选择训练算法',width:'min(560px, 95vw)'}:{class:'inline-algorithm-picker',ariaLabel:'选择训练算法'}"
-    @update:model-value="choosingAlgorithm=$event">
-    <div class="algorithm-picker">
-      <form class="algorithm-search" @submit.prevent="changeAlgorithmPage(1)">
-        <el-input v-model="algorithmQuery" aria-label="搜索算法" placeholder="输入算法名称或 ID" clearable/>
-        <el-button :icon="Search" native-type="submit" :loading="algorithmBusy">搜索</el-button>
-      </form>
-      <el-alert v-if="algorithmError" :title="algorithmError" type="error" :closable="false"/>
-      <div v-loading="algorithmBusy" class="algorithm-options" aria-label="算法搜索结果">
-        <button v-for="row in algorithmOptions" :key="row.id" type="button" class="algorithm-option" :disabled="row.id===algorithmId||algorithmBusy||!!algorithmError" @click="switchAlgorithm(row.id)">
-          <span><strong>{{row.name||row.id}}</strong><small v-if="row.name&&row.name!==row.id">{{row.id}}</small></span>
-          <span v-if="row.id===algorithmId" class="current-algorithm">当前算法</span>
-        </button>
-        <el-empty v-if="!algorithmBusy&&!algorithmError&&!algorithmOptions.length" description="没有匹配的算法" :image-size="64"/>
-      </div>
-      <div v-if="algorithmTotal>20" class="algorithm-pages">
-        <span>共 {{algorithmTotal}} 项</span>
-        <el-pagination layout="prev, pager, next" :current-page="algorithmPage" :total="algorithmTotal" :page-size="20" :disabled="algorithmBusy||!!algorithmError" @current-change="changeAlgorithmPage"/>
-      </div>
-    </div>
-  </component>
+  <TrainingAlgorithmPicker v-if="!source||!algorithmId" v-model="choosingAlgorithm"
+    :project-id="projectId" :algorithm-id="algorithmId" @select="switchAlgorithm"/>
   <el-alert v-if="inheritedBaseVersion&&externalAlgorithm" title="新畅联正式 PT 预训练" type="info" :closable="false">当前基座来自该算法最新正式有效 PT，将以预训练权重重新开始训练，不执行断点恢复；类别顺序已由服务端核验。</el-alert>
 <el-alert v-if="legacyReceiptWarning" class="training-journal-warning" type="warning" :closable="false" title="检测到无法确认账号的旧训练回执。请先在训练任务中核对原操作。"/>
 <el-alert v-if="error&&!finalConfirm" :title="error" type="error" :closable="false"/><div v-if="baseBlocked&&!error" class="base-block" role="alert"><el-alert :title="baseBlocked.message" type="warning" :closable="false"/><p class="base-block-code">错误码：{{baseBlocked.code}}</p><p v-if="baseBlocked.solution" class="base-block-solution">{{baseBlocked.solution}}</p><p class="base-block-actions">可核对真实状态：<a :href="algorithmsRoute">算法库中的版本与 PT 记录</a><a :href="environmentsRoute">训练环境与母模型校验</a><a v-if="externalAlgorithm" :href="platformIntegrationRoute">平台对接重新同步</a></p></div><el-button v-if="error&&!busy&&!finalConfirm" size="small" @click="load">重新读取初始化</el-button><el-skeleton v-if="busy&&!ready" :rows="8" animated/><template v-if="ready"><!-- The draft owns training-parameter validation (inspect/submit + server admission). Native
@@ -975,16 +933,6 @@ void load();
 @supports (backdrop-filter:blur(8px)) {
   .native-training-create footer { background:color-mix(in srgb,var(--workspace-surface,#fff) 90%,transparent);backdrop-filter:blur(8px); }
 }
-.algorithm-picker { display:grid;gap:10px; }
-.algorithm-search { display:flex;gap:8px; }
-.algorithm-options { min-height:56px;max-height:min(42vh,320px);overflow:auto;display:grid;align-content:start;gap:3px; }
-.algorithm-option { display:flex;justify-content:space-between;align-items:center;gap:10px;text-align:left;background:transparent;color:var(--workspace-text);border:1px solid transparent;border-radius:8px;padding:8px 10px;cursor:pointer; }
-.algorithm-option span:first-child { min-width:0;display:grid;gap:2px; }
-.algorithm-option strong,.algorithm-option small { overflow:hidden;text-overflow:ellipsis;white-space:nowrap; }
-.algorithm-option small,.current-algorithm,.algorithm-pages { color:var(--workspace-muted);font-size:12px; }
-.algorithm-option:disabled { cursor:default; }
-.algorithm-option:not(:disabled):hover,.algorithm-option:focus-visible { border-color:var(--workspace-line);background:var(--workspace-page); }
-.algorithm-pages { display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap; }
 @media (max-width:1000px) { .training-layout { grid-template-columns:minmax(0,1fr); } .training-summary { position:static; } }
 .mother-model-option { display:flex; align-items:center; gap:12px; min-width:0; }
 .mother-model-option strong, .mother-model-option span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }

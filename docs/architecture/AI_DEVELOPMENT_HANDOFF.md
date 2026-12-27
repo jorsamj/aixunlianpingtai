@@ -1,5 +1,9 @@
 # AI 开发接续入口
 
+- **42.24.615 · Vue 训练算法选择器**。`TrainingAlgorithmPicker.vue` 管搜索、翻页、只读请求和结果展示，训练创建页继续负责算法切换和训练草稿。Chrome 先复现第 2 页误用输入框里尚未提交的关键字；现在翻页沿用已提交筛选，显式搜索从第一页读取，失败禁用旧结果并允许重新搜索。Vue 类型检查、SPA 离线核验及 Chrome 4 项定向通过。证据见 `artifacts/test-runs/codex-training-picker-verified`，CI 按提交 SHA 核对。
+
+- **42.24.615 · main 发布预检**。候选 `b08d26c7752eccb0ed1cddcc628e7523fd0ebcf8` 的手动前端 Run `52021980029` 通过，包含 frontend、三个浏览器分片和 P1Z。同一 Run 的制品 `17941098359` 已核对 ZIP 哈希、双收据及 131＋37 项资产。隔离布局、空闲门与回滚验证 6 项通过。当前 SHA 的 Portable Deployment 证据与现场运行身份、任务空闲、写入静默、备份恢复、回滚目标和操作授权仍待核实。证据见 `artifacts/test-runs/codex-main-release-preflight/same-sha-ci-artifact.json`。
+
 - **42.24.615 · Vue 训练创建确认窗口拆分**。`TrainingCreationConfirmation.vue` 展示核验证据并提交确认事件，训练创建页保留草稿校验、受理与待核验回执。Chrome 先复现两处失败：明确 422 被弹窗遮住，结果未知时弹窗挡住原任务核验。明确拒绝在确认窗内显示原原因，结果未知关闭确认窗并聚焦原任务核验，仅按原 task ID 查询，成功后清理旧警告。提交在途期间保持窗口，空冻结引用不显示复制。类型检查、SPA 离线核验和 Chrome 8 项定向通过，最后又复核冻结引用与 390×844 拒绝状态两项。证据见 `artifacts/test-runs/codex-training-confirmation` 和 `codex-training-confirmation-final`。
 
 - **42.24.615 · Vue 转换环境只读发现拆分**。`ConversionEnvironmentDiscovery.vue` 持有筛选、分页、候选资格和来源重试。资源页接收编辑意图并保留 v39 资源写入职责。Chrome 复现同条件重读接纳迟到候选、并行重试丢弃第二条结果两处问题。完整重读或快照失效现在取消旧重试，独立资源重试按当前快照合并。同来源同对象共用在途状态。类型检查、SPA 离线核验和 Chrome 定向 16 项通过，其中两条新增回归先失败后通过。旧版已用读取令牌和串行重试保护这两条路径。证据见 `artifacts/test-runs/codex-conversion-discovery-panel`。

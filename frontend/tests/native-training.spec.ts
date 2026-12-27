@@ -858,6 +858,55 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
  if(advancedOutputs)expect(compatibilityOutputLabels).toContainEqual(expectedOutputLabels);
 });
 
+test('native training: algorithm pagination uses the submitted query', async ({page}, info) => {
+ const reads: Array<[string, string]> = [];
+ let failSearch = true;
+ await page.route('**/app/**', route => {
+  const name = new URL(route.request().url()).pathname.slice(5) || 'index.html';
+  return route.fulfill({path:resolve('../static/vue-app', name), contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'});
+ });
+ await page.route('**/api/**', route => {
+  const url = new URL(route.request().url());
+  if (url.pathname === '/api/auth/session') return route.fulfill({json:{authenticated:true, provider:'local', user:{username:'测试'}}});
+  if (url.pathname === '/api/projects') return route.fulfill({json:[{id:'p', name:'隔离项目'}]});
+  if (url.pathname === '/api/v12/projects/p/algorithms') {
+   expect(route.request().method()).toBe('GET');
+   expect(url.searchParams.get('page_size')).toBe('20');
+   expect(url.searchParams.get('summary_only')).toBe('true');
+   expect(url.searchParams.get('asset_view')).toBe('true');
+   const query = url.searchParams.get('query') ?? '';
+   const pageNumber = url.searchParams.get('page') ?? '';
+   reads.push([query, pageNumber]);
+   if (query && failSearch) {
+    failSearch = false;
+    return route.fulfill({status:503, json:{detail:'算法搜索暂不可用'}});
+   }
+   return route.fulfill({json:{items:[{id:`asset-${pageNumber}`, name:query || `算法第 ${pageNumber} 页`}], total:query ? 1 : 21}});
+  }
+  return route.fulfill({json:{ok:true}});
+ });
+ await page.goto('/app/#/projects/p/training/create');
+ const picker = page.getByRole('region', {name:'选择训练算法'});
+ const search = picker.getByRole('textbox', {name:'搜索算法'});
+ await expect(picker.getByRole('button', {name:/算法第 1 页/})).toBeEnabled();
+ await search.fill('检查焊缝');
+ await picker.locator('.btn-next').click();
+ await expect.poll(() => reads.slice(-1)).toEqual([['', '2']]);
+ await expect(picker.getByRole('button', {name:/算法第 2 页/})).toBeEnabled();
+ await expect(picker.getByText('共 21 项')).toBeVisible();
+ await expect(search).toHaveValue('检查焊缝');
+ await page.setViewportSize({width:390, height:844});
+ await picker.screenshot({path:info.outputPath('algorithm-picker-pagination-390x844.png'), animations:'disabled'});
+
+ await search.press('Enter');
+ await expect(picker.getByRole('alert')).toContainText('算法搜索暂不可用');
+ await expect(picker.getByRole('button', {name:/算法第 2 页/})).toBeDisabled();
+ await search.press('Enter');
+ await expect(picker.getByRole('button', {name:/检查焊缝/})).toBeEnabled();
+ await expect(picker.locator('.algorithm-pages')).toBeHidden();
+ expect(reads).toEqual([['', '1'], ['', '2'], ['检查焊缝', '1'], ['检查焊缝', '1']]);
+});
+
 test('native training: exact historical Train is rechecked and submitted by frozen reference', async ({page}) => {
  const snapshotId='c'.repeat(64), taskId='past-train', selectionRef='trainselection_'+'d'.repeat(32);
  const asset={id:'a',name:'继承历史训练',source_type:'local',current_version_id:'v3',versions:[
