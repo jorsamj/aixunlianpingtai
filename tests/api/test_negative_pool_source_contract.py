@@ -421,3 +421,12 @@ def test_test_union_validates_the_full_frozen_train_and_test_sets(tmp_path):
     replay = _post(client, "/selection-union", request)
     assert replay.status_code == 200, replay.text
     assert replay.json()["selection_ref"] == accepted.json()["selection_ref"]
+
+    # A replacement Train scope is checked against the already accepted Test receipt.
+    replacement_train = freeze(BASE, "m0008.jpg")
+    replacement_check = _post(client, "/selection-union", {
+        **union_scope, "train_selection_ref": replacement_train, "request_id": str(uuid4()),
+        "source_refs": [{"kind": "ordinary", "selection_ref": accepted.json()["selection_ref"]}],
+    })
+    assert replacement_check.status_code == 422, replacement_check.text
+    assert "独立 Test 与训练素材不能重叠" in replacement_check.json()["detail"]

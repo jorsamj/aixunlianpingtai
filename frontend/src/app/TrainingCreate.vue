@@ -426,6 +426,39 @@ function setTrain(value:PickerSelection){
   labels.value=value.summary?.positive_label_codes||[];
   draft.newLabelCodes=draft.newLabelCodes.filter((code:string)=>labels.value.includes(code));
 }
+async function verifyTrainTestIsolation(nextTrain:PickerSelection,signal:AbortSignal){
+ if(draft.splitMode!=='independent_test_set'||(!nextTrain.reference&&!nextTrain.ids.length))return;
+ const testRef=draft.testSelectionRef,testIds=[...draft.testMaterialIds];
+ if(!testRef&&!testIds.length)return;
+ const selectionIdentity=identity.value;
+ if(nextTrain.reference&&testRef){
+  const journalKey=unionStorageKey.value+':independent-test-check';
+  const testCount=Number(draft.testSelectionCount||test.value.count||0);
+  const revision=await trainingApi.trainingMaterialRevision(projectId,algorithmId,signal);
+  signal.throwIfAborted();
+  const scope={...selectionIdentity,role:'test',train_selection_ref:nextTrain.reference,
+    source_refs:[{kind:'ordinary',selection_ref:testRef}],expected_revisions:revision};
+  const key=JSON.stringify(scope);
+  const stored=JSON.parse(sessionStorage.getItem(journalKey)||'null');
+  const requestId=stored?.key===key&&stored.id?stored.id:trainingApi.trainingSelectionRequestId();
+  sessionStorage.setItem(journalKey,JSON.stringify({key,id:requestId}));
+  const verified=await trainingApi.combineTrainingSelections(projectId,{...scope,request_id:requestId},signal);
+  if(!verified.selection_ref||!verified.count||(testCount&&verified.count!==testCount)){
+   throw new Error('独立 Test 核验范围已变化，请重新选择');
+  }
+  return;
+ }
+ const reference=nextTrain.reference||testRef;
+ if(reference){
+  const matches=await trainingApi.findSelectionMembers(projectId,{
+    ...selectionIdentity,role:nextTrain.reference?'train':'test',selection_ref:reference,
+  },nextTrain.reference?testIds:nextTrain.ids,signal);
+  if(matches.size)throw new Error('独立 Test 与训练素材不能重叠');
+  return;
+ }
+ const heldOut=new Set(testIds);
+ if(nextTrain.ids.some(id=>heldOut.has(id)))throw new Error('独立 Test 与训练素材不能重叠');
+}
 function closeMaterialPicker(){
  if(pickerApply.value){
   pickerApply.value.abort();
@@ -443,6 +476,7 @@ async function selected(value:PickerSelection){
  const apply=new AbortController();
  const scope=trainingScopeIdentity.value;
  pickerApply.value=apply;
+ const current=()=>!apply.signal.aborted&&pickerApply.value===apply&&picker.value===role;
  busy.value=true;
  error.value='';
  pickerError.value='';
@@ -450,14 +484,17 @@ async function selected(value:PickerSelection){
   const nextPositive=role==='train'?value:positive.value;
   const nextNegative=role==='negative'?value:negative.value;
   const combined=await mergeSelections(nextPositive,nextNegative,undefined,apply.signal);
-  if(apply.signal.aborted||pickerApply.value!==apply||picker.value!==role)return;
+  if(!current())return;
+  if(scope!==trainingScopeIdentity.value)throw new Error('训练范围已变化，请重新选择素材');
+  await verifyTrainTestIsolation(combined,apply.signal);
+  if(!current())return;
   if(scope!==trainingScopeIdentity.value)throw new Error('训练范围已变化，请重新选择素材');
   if(role==='train')historicalEvidence.value=null;
   positive.value=nextPositive;
   negative.value=nextNegative;
   setTrain(combined);
   picker.value=null;
- }catch(cause){if(!apply.signal.aborted&&pickerApply.value===apply)pickerError.value=(cause as Error).message}
+ }catch(cause){if(current())pickerError.value=(cause as Error).message}
  finally{if(pickerApply.value===apply){pickerApply.value=null;busy.value=false}}
 }
 async function checkPool(){

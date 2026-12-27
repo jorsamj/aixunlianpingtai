@@ -15,6 +15,7 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
  const testMembershipChecks:string[][]=[];
  const testSummaryIds:string[][]=[];
  const testUnionCalls:any[]=[];
+ const revisedTrainChecks:any[]=[];
  let releasePickerMerge=()=>{};
  const pickerMergeGate=new Promise<void>(resolve=>{releasePickerMerge=resolve});
  const providerScope=variant==='provider-scope';
@@ -175,6 +176,10 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
    ].map(row=>({...row,filename:row.id+'.jpg'}));
    return route.fulfill({json:{...revision,items,page:1,page_size:40,has_next:false,total:items.length}});
   }
+  if(testPicker&&path.endsWith('/page')&&testSummaryIds.length){
+   const items=['one','eligible','safe-train'].map(id=>({id,filename:id+'.jpg',annotation_state:'annotated',box_count:1}));
+   return route.fulfill({json:{...revision,items,page:1,page_size:40,has_next:false,total:items.length}});
+  }
   if(path.endsWith('/page')){expect(r.method()).toBe('POST');expect(data.page_size).toBeLessThanOrEqual(50);const id=data.page===1?'one':'two';return route.fulfill({json:{...revision,items:[{id,filename:id+'.jpg',annotation_state:'annotated',box_count:1,selectable:true}],page:data.page,page_size:40,has_next:data.page===1,total:null,total_pages:null}})}
   if(testPicker&&path.endsWith('/selection-reference')&&data.role==='test'){
    return route.fulfill({json:{selection_ref:'overlapping-test-ref',count:2,role:'test'}});
@@ -185,6 +190,15 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
    return route.fulfill({json:{selection_ref:separated?'separated-test-ref':'overlapping-test-derived',
     parent_ref:data.parent_ref,count:separated?1:2,role:'test'}});
   }
+  if(testPicker&&path.endsWith('/selection-reference')&&data.role==='train'){
+   return route.fulfill({json:{selection_ref:'revised-train-parent',count:2,role:'train'}});
+  }
+  if(testPicker&&path.endsWith('/selection-derive')&&data.role==='train'){
+   expect(data.parent_ref).toBe('revised-train-parent');
+   const separated=data.excluded_image_ids.includes('eligible');
+   return route.fulfill({json:{selection_ref:separated?'revised-train-separated':'revised-train-overlap',
+    parent_ref:data.parent_ref,count:separated?1:2,role:'train'}});
+  }
   if(path.endsWith('/selection-reference')){
    expect(data.request_id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
    freezeIds.push(data.request_id);
@@ -192,6 +206,16 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
    return route.fulfill({json:{selection_ref:'isolated-ref',count:22015}});
   }
   if(testPickerWithFrozenTrain&&path.endsWith('/selection-union')&&data.role==='test'){
+   if(String(data.train_selection_ref).startsWith('revised-train-')){
+    revisedTrainChecks.push(data);
+    expect(data.source_refs).toEqual([{kind:'ordinary',selection_ref:'rechecked-test-ref'}]);
+    expect(data.train_image_ids).toBeUndefined();
+    if(['revised-train-parent','revised-train-overlap'].includes(data.train_selection_ref)){
+     return route.fulfill({status:422,json:{detail:'独立 Test 与训练素材不能重叠'}});
+    }
+    expect(data.train_selection_ref).toBe('revised-train-separated');
+    return route.fulfill({json:{selection_ref:'rechecked-train-test-pair',count:1}});
+   }
    testUnionCalls.push(data);
    expect(data.train_selection_ref).toBe('test-train-ref');
    expect(data.train_image_ids).toBeUndefined();
@@ -232,6 +256,10 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
     return route.fulfill({json:{items:data.image_ids.filter((id:string)=>ids.includes(id))}});
    }
    expect(data.role).toBe('train');
+   if(String(data.selection_ref).startsWith('revised-train-')){
+    const ids=data.selection_ref==='revised-train-separated'?['safe-train']:['eligible','safe-train'];
+    return route.fulfill({json:{items:data.image_ids.filter((id:string)=>ids.includes(id))}});
+   }
    expect(data.selection_ref).toBe('test-train-ref');
    testMembershipChecks.push(data.image_ids);
    return route.fulfill({json:{items:data.image_ids.filter((id:string)=>id==='one')}});
@@ -251,6 +279,10 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
   if(testPickerWithFrozenTrain&&path.endsWith('/selection-summary')&&data.test_selection_ref){
    const count=data.test_selection_ref==='overlapping-test-derived'?2:1;
    return route.fulfill({json:{...revision,requested_count:count,matched_count:count,selection_reference:true}});
+  }
+  if(testPicker&&path.endsWith('/selection-summary')&&String(data.train_selection_ref).startsWith('revised-train-')){
+   const count=data.train_selection_ref==='revised-train-separated'?1:2;
+   return route.fulfill({json:{...revision,requested_count:count,matched_count:count,selection_reference:true,positive_label_codes:['smoke']}});
   }
   if(path.endsWith('/selection-summary')){
    const count=data.image_ids.length;
@@ -614,6 +646,29 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
    await expect(picker.getByRole('alert')).toContainText('独立 Test 与训练素材不能重叠');
    await expect(testButton).toContainText('1 张');
    expect(testSummaryIds).toEqual([['eligible']]);
+   await picker.getByRole('button',{name:'取消',exact:true}).click();
+   const trainButton=page.getByRole('button',{name:/选择训练素材.*正样本组/});
+   await trainButton.click();
+   const testMember=picker.getByRole('checkbox',{name:'选择 eligible.jpg',exact:true});
+   await expect(testMember).toBeEnabled();
+   await testMember.press('Space');
+   await picker.getByRole('button',{name:'确认选择',exact:true}).click();
+   await expect(picker.getByRole('alert')).toContainText('独立 Test 与训练素材不能重叠');
+   await expect(trainButton).toContainText('1 张');
+   await expect(testButton).toContainText('1 张');
+   await testMember.press('Space');
+   await picker.getByRole('checkbox',{name:'选择 safe-train.jpg',exact:true}).press('Space');
+   await picker.getByRole('button',{name:'确认选择',exact:true}).click();
+   await expect(picker).toBeHidden();
+   await expect(trainButton).toContainText('2 张');
+   await expect(testButton).toContainText('1 张');
+   await trainButton.click();
+   await picker.getByRole('button',{name:'清除选择',exact:true}).click();
+   await picker.getByRole('button',{name:'冻结全部筛选结果',exact:true}).click();
+   await expect(picker.locator('.frozen-range')).toContainText('已冻结 2 张');
+   await picker.getByRole('button',{name:'确认选择',exact:true}).click();
+   await expect(picker.getByRole('alert')).toContainText('独立 Test 与训练素材不能重叠');
+   await expect(trainButton).toContainText('2 张');
   }else{
    await testButton.click();
    await picker.getByRole('button',{name:'清除选择',exact:true}).click();
@@ -651,6 +706,31 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
    await picker.getByRole('button',{name:'确认选择',exact:true}).click();
    await expect(picker).toBeHidden();
    expect(testUnionCalls).toHaveLength(3);
+   const trainButton=page.getByRole('button',{name:/选择训练素材.*正样本组/});
+   await trainButton.click();
+   await picker.getByRole('button',{name:'清除选择',exact:true}).click();
+   await picker.getByRole('button',{name:'冻结全部筛选结果',exact:true}).click();
+   await expect(picker.locator('.frozen-range')).toContainText('已冻结 2 张');
+   await picker.getByRole('button',{name:'确认选择',exact:true}).click();
+   await expect(picker.getByRole('alert')).toContainText('独立 Test 与训练素材不能重叠');
+   await expect(trainButton).toContainText('22015 张');
+   const overlapTrain=picker.getByRole('checkbox',{name:'选择 eligible.jpg',exact:true});
+   await expect(overlapTrain).toBeChecked();
+   await overlapTrain.press('Space');
+   await picker.getByRole('button',{name:'确认选择',exact:true}).click();
+   await expect(picker).toBeHidden();
+   await expect(trainButton).toContainText('1 张');
+   await expect(testButton).toContainText('1 张');
+   expect(revisedTrainChecks).toHaveLength(2);
+   expect(revisedTrainChecks[1].request_id).not.toBe(revisedTrainChecks[0].request_id);
+   await trainButton.click();
+   await picker.getByRole('button',{name:'清除选择',exact:true}).click();
+   const selectedTestImage=picker.getByRole('checkbox',{name:'选择 eligible.jpg',exact:true});
+   await selectedTestImage.press('Space');
+   await picker.getByRole('button',{name:'确认选择',exact:true}).click();
+   await expect(picker.getByRole('alert')).toContainText('独立 Test 与训练素材不能重叠');
+   await expect(trainButton).toContainText('1 张');
+   await expect(testButton).toContainText('1 张');
   }
   expect(posts).toBe(0);
   return;
