@@ -7,7 +7,7 @@ import shutil
 import stat
 import time
 import uuid
-from contextlib import closing
+from contextlib import closing, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
@@ -631,10 +631,10 @@ class TrainingBundleCache:
         :func:`maintain_all_training_bundle_caches`).
         """
         protected = {_snapshot_id(value) for value in protect_snapshot_ids}
-        self.root.mkdir(parents=True, exist_ok=True)
+        missing_preview_root = dry_run and _path_info(self.root) is None
         now_ns = time.time_ns()
-        with self._project_lock():
-            candidates, unsafe_entries = self._maintenance_candidates_unlocked()
+        with nullcontext() if missing_preview_root else self._project_lock():
+            candidates, unsafe_entries = ([], 0) if missing_preview_root else self._maintenance_candidates_unlocked()
             before_bytes = sum(candidate.bundle_bytes for candidate in candidates)
             retained_bytes = before_bytes
             evicted_entries = 0

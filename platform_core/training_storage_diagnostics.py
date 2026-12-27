@@ -11,13 +11,14 @@ the project bundle cache or workspace reclamation.
 """
 from __future__ import annotations
 
+import sqlite3
 import stat
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .training_bundle_cache import TrainingBundleCache
+from .training_bundle_cache import TrainingBundleCache, active_training_cache_protection
 from .training_workspace_lifecycle import TrainingWorkspaceLifecycle
 
 
@@ -157,7 +158,8 @@ def training_storage_diagnostics(
         checkpoint_bytes = sum(int(item["size_bytes"]) for item in checkpoints)
         if classification == "reclaimable":
             totals["workspace_reclaimable_bytes"] += workspace_bytes
-            totals["reclaimable_task_count"] += 1
+            if workspace.get("workspace_presence", {}).get("status") == "present":
+                totals["reclaimable_task_count"] += 1
         elif classification == "protected":
             totals["workspace_protected_bytes"] += workspace_bytes
             totals["protected_task_count"] += 1
@@ -184,9 +186,11 @@ def training_storage_diagnostics(
     cache_preview: dict[str, Any] | None = None
     if include_cache_preview:
         try:
-            cache_preview = TrainingBundleCache(
-                data_dir, project_id).maintain(dry_run=True)
-        except (OSError, ValueError, RuntimeError) as error:
+            protection = active_training_cache_protection(repository, artifacts)
+            cache_preview = TrainingBundleCache(data_dir, project_id).maintain(
+                dry_run=True, protect_snapshot_ids=protection["snapshot_ids"],
+            )
+        except (OSError, ValueError, RuntimeError, sqlite3.Error) as error:
             cache_preview = {"error": f"{type(error).__name__}: {error}"}
     return {
         "schema_version": DIAGNOSTICS_SCHEMA_VERSION,
@@ -205,8 +209,8 @@ def training_storage_diagnostics(
         "scope_notes": [
             "workspace_bytes are task-owned portable bundle copies; formal "
             "models and media objects outside task artifacts are not included",
-            "cache_preview runs the real maintainer in dry-run mode and "
-            "deletes nothing",
+            "cache_preview protects snapshots referenced by active tasks and "
+            "resource holds; the scheduled Worker also requires an idle window",
             "original materials, control-plane SQLite databases and external "
             "publication state are outside this diagnostic view",
         ],

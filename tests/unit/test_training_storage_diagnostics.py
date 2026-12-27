@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from platform_core import training_storage_diagnostics as storage_diagnostics
 from platform_core.task_runtime import (
     ArtifactStore,
     TaskKind,
@@ -14,6 +15,7 @@ from platform_core.task_runtime import (
     TaskRepository,
     TaskStatus,
 )
+from platform_core.training_bundle_cache import CACHE_SCHEMA_VERSION, CACHE_TTL_SECONDS_ENV, TrainingBundleCache
 from platform_core.training_storage_diagnostics import training_storage_diagnostics
 from platform_core.training_workspace_lifecycle import mark_training_workspace
 
@@ -26,7 +28,7 @@ def _storage(tmp_path):
     return data, repository, artifacts
 
 
-def _create_task(repository, artifacts, *, task_id, status, snapshot_id):
+def _create_task(repository, artifacts, *, task_id, status, snapshot_id, workspace_exists=True):
     created = TaskRecord.new(
         task_id, "p", TaskKind.TRAINING, "payload.json", f"training:{task_id}",
     )
@@ -44,13 +46,15 @@ def _create_task(repository, artifacts, *, task_id, status, snapshot_id):
     artifacts.atomic_write_json(task_id, "payload.json", {
         "target": "local", "input_freeze_id": "f", "snapshot_id": snapshot_id,
     })
+    artifacts.atomic_write_json(task_id, "snapshot.json", snapshot)
     mark_training_workspace(artifacts, task, snapshot, "f")
     image = artifacts.artifact_path(task_id, "work/bundle/dataset/images/train/x.jpg")
-    image.parent.mkdir(parents=True)
-    image.write_bytes(b"task-owned-copy")
-    artifacts.atomic_write_json(task_id, "work/bundle/manifest.json", {
-        **snapshot, "splits": {},
-    })
+    if workspace_exists:
+        image.parent.mkdir(parents=True)
+        image.write_bytes(b"task-owned-copy")
+        artifacts.atomic_write_json(task_id, "work/bundle/manifest.json", {
+            **snapshot, "splits": {},
+        })
     checkpoint = artifacts.artifact_path(task_id, "checkpoints/last.pt")
     checkpoint.parent.mkdir(parents=True)
     checkpoint.write_bytes(b"checkpoint-bytes")
@@ -111,6 +115,59 @@ def test_storage_diagnostics_is_read_only_and_classifies_tasks(tmp_path, monkeyp
     assert image.is_file()
     assert checkpoint.is_file()
     assert artifacts.artifact_path("terminal-task", "work/bundle").is_dir()
+    assert not TrainingBundleCache(data, "p").root.exists()
+
+
+def test_storage_diagnostics_does_not_count_absent_training_copies(tmp_path):
+    data, repository, artifacts = _storage(tmp_path)
+    _create_task(repository, artifacts, task_id="already-clean", status=TaskStatus.FAILED,
+                 snapshot_id="a" * 64, workspace_exists=False)
+    _create_task(repository, artifacts, task_id="copy-present", status=TaskStatus.FAILED,
+                 snapshot_id="b" * 64)
+
+    result = training_storage_diagnostics(data, "p", repository, artifacts, include_cache_preview=False)
+    by_id = {item["task_id"]: item for item in result["tasks"]}
+    assert by_id["already-clean"]["workspace"]["workspace_presence"]["status"] == "absent"
+    assert by_id["copy-present"]["workspace"]["workspace_presence"]["status"] == "present"
+    assert by_id["copy-present"]["workspace"]["eligible"] is True
+    assert result["totals"]["reclaimable_task_count"] == 1
+    assert result["totals"]["workspace_reclaimable_bytes"] == by_id["copy-present"]["workspace_bytes"]
+
+
+def test_storage_cache_preview_excludes_snapshots_used_by_active_training(tmp_path, monkeypatch):
+    data, repository, artifacts = _storage(tmp_path)
+    monkeypatch.setenv(CACHE_TTL_SECONDS_ENV, "1")
+    active_snapshot, idle_snapshot = "a" * 64, "b" * 64
+    _create_task(repository, artifacts, task_id="active-task", status=TaskStatus.RUNNING,
+                 snapshot_id=active_snapshot)
+    cache = TrainingBundleCache(data, "p")
+    for snapshot_id in (active_snapshot, idle_snapshot):
+        entry = cache.root / snapshot_id
+        entry.mkdir(parents=True)
+        (entry / "cache.json").write_text(json.dumps({
+            "schema_version": CACHE_SCHEMA_VERSION, "snapshot_id": snapshot_id, "bundle_bytes": 64,
+        }), encoding="utf-8")
+        (entry / "access.json").write_text('{"last_access_ns":1}', encoding="utf-8")
+
+    preview = training_storage_diagnostics(data, "p", repository, artifacts)["cache_preview"]
+    assert preview["would_evict_snapshot_ids"] == [idle_snapshot]
+    assert preview["skipped_protected"] == 1
+    assert preview["evicted_entries"] == 0
+    assert (cache.root / active_snapshot).is_dir()
+    assert (cache.root / idle_snapshot).is_dir()
+
+
+def test_storage_cache_preview_reports_unavailable_protection(tmp_path, monkeypatch):
+    data, repository, artifacts = _storage(tmp_path)
+
+    def unavailable_protection(*_args):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(storage_diagnostics, "active_training_cache_protection", unavailable_protection)
+    result = training_storage_diagnostics(data, "p", repository, artifacts)
+    assert result["tasks"] == []
+    assert result["cache_preview"] == {"error": "OperationalError: database is locked"}
+    assert not TrainingBundleCache(data, "p").root.exists()
 
 
 def test_storage_diagnostics_respects_limit_and_is_idempotent(tmp_path):
