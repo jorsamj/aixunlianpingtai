@@ -96,7 +96,7 @@ test(`native material library keeps scoped browsing, selection and original work
     if(path.includes('/content'))return route.fulfill({contentType:'image/svg+xml',body:warehouse});
     return route.fulfill({status:404,json:{detail:'unexpected request'}});
   });
-  await page.goto('/app/#/projects/p/materials?label=smoke&annotation_state=needs_review&quality_status=processed&source_batch_id=zip-1');
+  await page.goto('/app/#/projects/p/materials?label=smoke&annotation_state=needs_review&quality_status=processed&source_batch_id=zip-1&dataset_id=dataset-p');
   await page.getByRole('button',{name:'标注统计',exact:true}).click();
   const counts=page.getByRole('status').filter({hasText:'当前范围 共 96 张'});
   await expect(counts).toContainText('已标注 55');
@@ -104,7 +104,7 @@ test(`native material library keeps scoped browsing, selection and original work
   await expect(page.getByRole('heading',{name:'素材库',exact:true})).toBeVisible();
   const image=page.getByRole('img',{name:'p1.png',exact:true});
   await expect(image).toHaveAttribute('loading','lazy');
-  for(const [key,value] of Object.entries({label:'smoke',annotation_state:'needs_review',quality_status:'processed',source_batch_id:'zip-1'}))
+  for(const [key,value] of Object.entries({label:'smoke',annotation_state:'needs_review',quality_status:'processed',source_batch_id:'zip-1',dataset_id:'dataset-p'}))
     expect(queries[0].searchParams.get(key)).toBe(value);
   const firstCard=page.locator('.material-card').filter({hasText:'p1.png'});
   await firstCard.hover();
@@ -122,6 +122,7 @@ test(`native material library keeps scoped browsing, selection and original work
   await page.getByRole('button',{name:'选择本页'}).click();
   await page.getByRole('button',{name:'下一页',exact:true}).click();
   await expect(page.getByRole('img',{name:'p2.png',exact:true})).toBeVisible();
+  await expect(page).toHaveURL(/dataset_id=dataset-p.*page=2/);
   expect(annotationCountsReads).toBe(countsAfterLookup);
   await page.getByRole('button',{name:'选择本页'}).click();
   await page.getByRole('button',{name:'列表',exact:true}).click();
@@ -205,6 +206,8 @@ test(`native material library keeps scoped browsing, selection and original work
   await page.getByRole('button',{name:'返回素材库',exact:true}).click();
   await expect(page.locator('svg.a9s-annotationlayer')).toHaveCount(0);
   await expect(drawer.getByRole('heading',{name:'p2.png'})).toBeVisible();
+  await expect(page).toHaveURL(/materials\?.*annotation_state=needs_review.*dataset_id=dataset-p/);
+  await expect.poll(()=>queries.at(-1)?.searchParams.get('page')).toBe('1');
   await drawer.getByRole('button',{name:'关闭',exact:true}).click();
   const search=page.getByRole('textbox',{name:'素材名称'});
   await search.fill('慢查询');

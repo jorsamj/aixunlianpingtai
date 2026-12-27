@@ -1,5 +1,7 @@
 # AI 开发接续入口
 
+- **42.24.615 · 素材到正式标注的样本范围**。素材库已传 `sample_kind`，正式标注原先忽略它，导致单张入口的队列扩大。现在队列和回退参数保留样本分类。隔离 FastAPI/SQLite 的正样本保存返回与显式队列各 1 项通过，后者恢复两项选择及 96px 滚动；另有 2 项 Chrome 夹具覆盖跨页、数据集和标注回执。证据见 `artifacts/test-runs/codex-annotation-sample-scope-verified`。
+
 - **42.24.615 · 素材直达链接标注范围**。Vue 原先在初始化时用快捷标签重建筛选，丢失链接中的 `confirmed_empty` 或 `partial`。现在列表与统计保留同一标注、项目及数据集范围，应用其他筛选时仍保留标注条件，可在筛选标签上单独移除。Chrome 先失败后通过，含既有跨页选择及正式标注回执返回共 3 项通过，SQLite 样本分类定向 2 项通过，类型检查和 SPA 离线核验通过。证据见 `artifacts/test-runs/codex-material-deep-link-verified`。
 
 - **42.24.615 · Vue 训练算法选择器**。`TrainingAlgorithmPicker.vue` 管搜索、翻页、只读请求和结果展示，训练创建页继续负责算法切换和训练草稿。Chrome 先复现第 2 页误用输入框里尚未提交的关键字；现在翻页沿用已提交筛选，显式搜索从第一页读取，失败禁用旧结果并允许重新搜索。Vue 类型检查、SPA 离线核验及 Chrome 4 项定向通过。证据见 `artifacts/test-runs/codex-training-picker-verified`，CI 按提交 SHA 核对。
