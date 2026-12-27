@@ -496,9 +496,11 @@ def test_formal_combined_business_regression(client, monkeypatch, task_runtime):
     memory = MemorySecretStore()
     previous_storage = _capture_artifact_storage()
     previous_platform = _capture_platform_config()
-    # The publisher's own background auto-publish owner is out of scope here: the
-    # chain publishes through the explicit Owner. Never let a background pass
-    # contact a real ChangLian endpoint from a test.
+    # This chain archives and publishes through their explicit Owners below.
+    # Training completion can also wake the shared background worker, whose
+    # automatic archive pass acquires the same version fence as conversion.
+    # Keep both background actions out of the sequential fixture.
+    monkeypatch.setattr(ModelArtifactService, "run_auto_upload_once", lambda self: None)
     monkeypatch.setattr(
         ExternalAlgorithmPublishService, "auto_publish_ready", lambda self: False,
     )
