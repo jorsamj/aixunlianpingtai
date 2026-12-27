@@ -247,9 +247,9 @@ class TrainingBundleCache:
         self.root.mkdir(parents=True, exist_ok=True)
         return FileLock(str(self.root / f".{_snapshot_id(snapshot_id)}.lock"), timeout=timeout)
 
-    def _project_lock(self) -> FileLock:
+    def _project_lock(self, *, timeout: float = 300) -> FileLock:
         self.root.mkdir(parents=True, exist_ok=True)
-        return FileLock(str(self.root / _CACHE_PROJECT_LOCK_NAME), timeout=300)
+        return FileLock(str(self.root / _CACHE_PROJECT_LOCK_NAME), timeout=timeout)
 
     @staticmethod
     def _access_path(entry_root: Path) -> Path:
@@ -622,6 +622,7 @@ class TrainingBundleCache:
         *,
         protect_snapshot_ids: Sequence[str] = (),
         dry_run: bool = False,
+        project_lock_timeout: float = 300,
     ) -> dict[str, Any]:
         """Evict stale/quota/invalid cache entries.
 
@@ -633,7 +634,7 @@ class TrainingBundleCache:
         protected = {_snapshot_id(value) for value in protect_snapshot_ids}
         missing_preview_root = dry_run and _path_info(self.root) is None
         now_ns = time.time_ns()
-        with nullcontext() if missing_preview_root else self._project_lock():
+        with nullcontext() if missing_preview_root else self._project_lock(timeout=project_lock_timeout):
             candidates, unsafe_entries = ([], 0) if missing_preview_root else self._maintenance_candidates_unlocked()
             before_bytes = sum(candidate.bundle_bytes for candidate in candidates)
             retained_bytes = before_bytes

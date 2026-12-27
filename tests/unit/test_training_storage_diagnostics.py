@@ -170,6 +170,30 @@ def test_storage_cache_preview_reports_unavailable_protection(tmp_path, monkeypa
     assert not TrainingBundleCache(data, "p").root.exists()
 
 
+def test_storage_cache_preview_does_not_wait_for_the_project_cache_lock(tmp_path, monkeypatch):
+    data, repository, artifacts = _storage(tmp_path)
+    _create_task(repository, artifacts, task_id="ready", status=TaskStatus.FAILED, snapshot_id="a" * 64)
+    cache = TrainingBundleCache(data, "p")
+    held = cache._project_lock()
+    original = TrainingBundleCache._project_lock
+    attempted_timeouts = []
+
+    def limit_test_wait(self, *, timeout=None):
+        attempted_timeouts.append(timeout)
+        lock = original(self)
+        lock.timeout = 0
+        return lock
+
+    monkeypatch.setattr(TrainingBundleCache, "_project_lock", limit_test_wait)
+    with held:
+        result = training_storage_diagnostics(data, "p", repository, artifacts)
+
+    assert attempted_timeouts == [0]
+    assert result["cache_preview"] == {"error": "训练共享缓存正在维护，请稍后刷新"}
+    assert result["tasks"][0]["task_id"] == "ready"
+    assert result["totals"]["reclaimable_task_count"] == 1
+
+
 def test_storage_diagnostics_bounds_directory_reads_before_workspace_verification(tmp_path, monkeypatch):
     data, repository, artifacts = _storage(tmp_path)
     _create_task(repository, artifacts, task_id="large-artifact-task", status=TaskStatus.SUCCEEDED,
