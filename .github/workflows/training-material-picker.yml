@@ -15,6 +15,7 @@ on:
       - 'tests/performance/test_training_picker_workbench_scale.py'
       - 'platform_core/training_material_picker_api.py'
       - 'platform_core/training_selection_reference.py'
+      - 'platform_core/training_setup_api.py'
       - 'platform_core/training_tasks.py'
       - 'platform_core/model_evaluation_service.py'
       - 'platform_core/model_identity.py'
@@ -105,6 +106,7 @@ jobs:
           tests/api/test_training_request.py::test_frozen_20000_http_parent_reaches_real_prepare_worker_reference_guard
           tests/api/test_training_request.py::test_http_frozen_train_reference_reaches_real_prepare_freeze_without_gpu
           tests/api/test_training_request.py::test_sel02b_union_references_reach_real_prepare
+          'tests/api/test_training_request.py::test_reusable_benchmark_is_resolved_server_side_into_exact_test_ids[none]'
           tests/api/test_w10_negative_closed_loop.py::test_prepare_rejects_project_pool_negative_without_algorithm_attribution
       - name: Model evaluation selection bridge and frozen identity contract
         run: >-
