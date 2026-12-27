@@ -151,6 +151,49 @@ def test_pool_freeze_only_freezes_formal_confirmed_negatives(tmp_path):
     assert "只能冻结已确认负样本" in pending.json()["detail"]
 
 
+def test_train_picker_filters_positive_and_pool_samples_with_the_same_history_policy(tmp_path):
+    client, _repository, _annotations, _pool, data_dir, _project = _fixture(tmp_path)
+    usage = TrainingMaterialUsage(data_dir / "task_runtime" / "tasks.sqlite3")
+    usage.record_selected("p1", "a1", "old-training", {
+        "snapshot_id": "old-snapshot", "images": [
+            {"image_id": material_id, "role": "train", "content_sha256": _record(material_id, index)["content_sha256"]}
+            for material_id, index in (("m0001", 1), ("m0006", 6))
+        ],
+    })
+    usage.record_execution("old-training", first_batch=True, completed_epoch=True)
+
+    pool_scope = {"negative_pool_only": True, "negative_pool_scope": "project", "defer_role_counts": True}
+    cases = (
+        (pool_scope, "confirmed_negative", {"m0001", "m0002", "m0004"}, {"m0002", "m0004"}),
+        ({"labels": ["smoke"], "annotation_state": "annotated"}, "positive", {"m0000", "m0006"}, {"m0000"}),
+    )
+    for source, sample_role, historical_ids, new_ids in cases:
+        scope = {**BASE, **source}
+        browsing = _post(client, "/role-page", {**scope, "history_policy": "new_for_algorithm"})
+        assert browsing.status_code == 200, browsing.text
+        assert {row["id"] for row in browsing.json()["items"] if row["sample_role"] == sample_role} == historical_ids
+        assert {row["id"] for row in browsing.json()["items"] if row["training_usage"]["excluded"]} == historical_ids - new_ids
+        for policy, expected in (("include_history", historical_ids), ("new_for_algorithm", new_ids)):
+            scoped = {**scope, "history_policy": policy}
+            endpoint = "/role-page" if source is pool_scope else "/page"
+            listed = _post(client, endpoint, {**scoped, "browse_only": False})
+            assert listed.status_code == 200, listed.text
+            items = [row for row in listed.json()["items"] if row.get("sample_role", sample_role) == sample_role]
+            assert {row["id"] for row in items} == expected
+            if source is pool_scope:
+                assert all(row["annotation_state"] == "confirmed_empty" and row["box_count"] == 0 for row in items)
+            frozen = _post(client, "/selection-reference", {
+                **scoped, "sample_role": sample_role, "request_id": str(uuid4()),
+            })
+            assert frozen.status_code == 200, frozen.text
+            _, context = _revisions(data_dir, scoped)
+            assert set(read_selection(data_dir, frozen.json()["selection_ref"], context)) == expected
+
+    legacy_filters = _post(client, "/role-page", {**BASE, **pool_scope, "annotation_state": "annotated"})
+    assert legacy_filters.status_code == 200, legacy_filters.text
+    assert legacy_filters.json()["items"] == []
+
+
 def test_pool_derive_rejects_members_that_lost_formal_negative_status(tmp_path):
     client, _repository, _annotations, _pool, data_dir, _project = _fixture(tmp_path)
     scope = {**BASE, "negative_pool_only": True, "negative_pool_scope": "algorithm"}

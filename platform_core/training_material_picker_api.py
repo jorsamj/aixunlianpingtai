@@ -1951,7 +1951,7 @@ def training_material_picker_router(
         try:
             size = int(payload.get("page_size") or DEFAULT_PAGE_SIZE)
             if not 1 <= size <= MAX_PAGE_SIZE: raise ValueError("invalid page_size")
-            body, usage = _usage_filters(repository, {**payload, "browse_only":True})
+            body, usage = _usage_filters(repository, {"browse_only": True, **payload})
             usage_revision = usage['revision']
             page_number = int(body.get("page") or 1)
             result = _gt_material_filter_page(repository, annotations, limit=size, page=page_number,
@@ -1984,7 +1984,7 @@ def training_material_picker_router(
             # Browsing negative pools for an independent evaluation resolves the
             # real target-model class scope; the client cannot supply it.
             payload = evaluation_scoped_body(project_id, payload)
-            payload, usage = _usage_filters(repository, {**payload, "browse_only":True})
+            payload, usage = _usage_filters(repository, {"browse_only": True, **payload})
             usage_revision = usage['revision']
             contract = task_contract(project_id, payload, repository)
             result = _role_material_page(repository, annotations, contract,

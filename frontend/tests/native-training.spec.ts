@@ -1096,6 +1096,10 @@ test('native multi-source freeze combines ordinary and the project public pool c
   if(path.endsWith('/train/start'))return route.fulfill({json:{ok:true,task:{task_id:data.task_id,kind:'TRAINING',status:'QUEUED',project_id:'p'}}});
   if(path.endsWith('/page')||path.endsWith('/role-page')){
    pageBodies.push(data);
+   if(data.query==='failed read')return route.fulfill({status:503,json:{detail:'隔离素材读取失败'}});
+   if(data?.negative_pool_only&&data.annotation_state==='annotated'){
+    return route.fulfill({json:{...revision,items:[],page:1,page_size:40,has_next:false,total:0}});
+   }
    if(data?.negative_pool_only&&data.query==='warehouse'){
     const number=Number(data.page)||1;
     const items=Array.from({length:12},(_,index)=>{
@@ -1106,7 +1110,7 @@ test('native multi-source freeze combines ordinary and the project public pool c
     return route.fulfill({json:{...revision,items,page:number,page_size:12,has_next:number<4,total:48}});
    }
    const ids=data?.negative_pool_only?['bg1','bg2','bg3']:['m1','m2','m3','m4'];
-   return route.fulfill({json:{...revision,items:ids.map(id=>({id,filename:id+'.jpg',width:300,height:180,thumbnail_url:`/api/v61/projects/p/materials/${id}/content/thumbnail`,annotation_state:data?.negative_pool_only?'confirmed_empty':'annotated',sample_role:data?.negative_pool_only?'confirmed_negative':undefined,box_count:1,selectable:true})),page:1,page_size:40,has_next:false,total:ids.length}});
+   return route.fulfill({json:{...revision,items:ids.map(id=>({id,filename:id+'.jpg',width:300,height:180,thumbnail_url:`/api/v61/projects/p/materials/${id}/content/thumbnail`,annotation_state:data?.negative_pool_only?'confirmed_empty':'annotated',sample_role:data?.negative_pool_only?'confirmed_negative':undefined,box_count:data?.negative_pool_only?0:1,selectable:true})),page:1,page_size:40,has_next:false,total:ids.length}});
   }
   if(path.endsWith('/transfer-plan'))return route.fulfill({json:{ok:true,preview:{resolved_strategy:'mapped_transfer',requested_strategy:'auto',explanation:'',mapped_class_count:0,new_class_count:1,plan_digest:'vue-fixture-plan',source:{label:'母模型',asset_id:'pt-fixture',nc:2},target:{nc:1},classes:[{target_class_id:0,target_code:'smoke',target_output_name:'smoke',source_class_id:null,source_name:null,status:'newly_initialized',decision:'unmatched'}],source_classes:[{class_id:0,name:'smoke'}]}}});
   if(path==='/api/system/version')return route.fulfill({json:{version:'42.24.592'}});
@@ -1121,12 +1125,17 @@ test('native multi-source freeze combines ordinary and the project public pool c
  await page.getByRole('button',{name:'选择训练素材'}).click();
  let picker=page.locator('.training-materials');
  const sourceSelect=picker.locator('.el-select__wrapper').filter({has:page.getByRole('combobox',{name:'素材来源'})});
+ await picker.getByRole('button',{name:'更多筛选',exact:true}).click();
+ await page.getByRole('textbox',{name:'标签编码'}).fill('smoke');
+ await page.getByRole('button',{name:'应用标签筛选'}).click();
+ await expect.poll(()=>pageBodies.at(-1)?.labels).toEqual(['smoke']);
  await sourceSelect.click();
  await page.getByRole('option',{name:'公共池',exact:true}).click();
  await picker.getByRole('textbox',{name:'图片名称'}).fill('warehouse');
  await picker.getByRole('button',{name:'搜索',exact:true}).click();
  const denseGallery=picker.locator('.training-pool-gallery');
  await expect(denseGallery.locator('article')).toHaveCount(12);
+ expect(pageBodies.at(-1)?.labels).toEqual([]);
  await page.setViewportSize({width:1280,height:720});
  await expect(denseGallery.locator('article').first()).toBeInViewport({ratio:1});
  await expect(denseGallery.getByRole('img',{name:'warehouse-1.jpg'})).toHaveJSProperty('naturalWidth',300);
@@ -1145,12 +1154,29 @@ test('native multi-source freeze combines ordinary and the project public pool c
  await picker.getByRole('button',{name:'清除选择',exact:true}).click();
  await sourceSelect.click();
  await page.getByRole('option',{name:'普通素材',exact:true}).click();
- await picker.getByRole('textbox',{name:'图片名称'}).fill('');
+ await expect.poll(()=>pageBodies.at(-1)?.annotation_state).toBe('annotated');
+ expect(pageBodies.at(-1)?.labels).toEqual(['smoke']);
+ expect(pageBodies.at(-1)?.browse_only).toBe(false);
+ const ordinarySearch=picker.getByRole('textbox',{name:'图片名称'});
+ await ordinarySearch.fill('not applied');
+ await expect(picker.getByRole('button',{name:'冻结全部筛选结果',exact:true})).toBeDisabled();
+ await ordinarySearch.fill('failed read');
+ await picker.getByRole('button',{name:'搜索',exact:true}).click();
+ await expect(picker.getByRole('alert')).toContainText('隔离素材读取失败');
+ await expect(picker.getByRole('button',{name:'选择本页',exact:true})).toBeDisabled();
+ await expect(picker.getByRole('button',{name:'冻结全部筛选结果',exact:true})).toBeDisabled();
+ await ordinarySearch.clear();
+ await picker.getByRole('button',{name:'搜索',exact:true}).click();
  await picker.getByRole('button',{name:'冻结全部筛选结果',exact:true}).click();
  await expect(picker.locator('.frozen-range')).toContainText('已冻结 4 张');
  await sourceSelect.click();
  await page.getByRole('option',{name:'公共池'}).click();
  await expect.poll(()=>pageBodies.at(-1)?.negative_pool_scope).toBe('project');
+ expect(pageBodies.at(-1)?.annotation_state).toBe('');
+ expect(pageBodies.at(-1)?.history_policy).toBe('new_for_algorithm');
+ expect(pageBodies.at(-1)?.browse_only).toBe(false);
+ await expect(picker.getByRole('textbox',{name:'图片名称'})).toHaveValue('warehouse');
+ await picker.getByRole('textbox',{name:'图片名称'}).clear();
  const poolCategory=picker.getByRole('combobox',{name:'负样本分类'});
  await poolCategory.click();
  await poolCategory.fill('背景');
@@ -1164,6 +1190,8 @@ test('native multi-source freeze combines ordinary and the project public pool c
  await picker.getByRole('button',{name:'冻结筛选中的正式负样本',exact:true}).click();
  await expect(picker.locator('.frozen-sources')).toContainText('项目公共负样本池 3 张');
  expect(freezeBodies.at(-1)?.negative_category_ids).toEqual(['c1','c2']);
+ expect(freezeBodies.at(-1)?.annotation_state).toBe('');
+ expect(freezeBodies.at(-1)?.history_policy).toBe('new_for_algorithm');
  await expect(picker.locator('.frozen-sources')).toContainText('合计 7 张');
  await page.setViewportSize({width:1280,height:720});
  await expect(picker.locator('.training-pool-gallery article')).toHaveCount(3);
