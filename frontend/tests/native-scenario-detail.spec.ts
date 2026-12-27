@@ -120,32 +120,38 @@ test('scene detail drawer recovers slow/failed reads and keeps focus, scroll loc
  )).toBe(0);
  await expect(drawer).toBeVisible();
  await expect.poll(()=>page.evaluate(()=>document.body.classList.contains('el-popup-parent--hidden'))).toBe(true);
- const finalCloseAt=await page.evaluate(()=>Math.round(performance.now()));
+ const finalCloseEventIndex=await page.evaluate(()=>(globalThis as any).__scenarioDrawerEvents.length as number);
  await page.keyboard.press('Escape');
- await expect.poll(()=>page.evaluate(after=>(globalThis as any).__scenarioDrawerEvents.some(
-  (event:{type:string;target:string;at:number})=>event.at>=after&&event.type==='transitionend'&&
-   (event.target.includes('el-drawer')||event.target.includes('el-overlay'))
- ),finalCloseAt),{message:'a real drawer transition completes for the final Escape'}).toBe(true);
  await expect(drawer).toBeHidden();
  await expect(trigger).toBeFocused();
  await expect.poll(()=>page.evaluate(()=>document.body.classList.contains('el-popup-parent--hidden'))).toBe(false);
- const closeState=await page.evaluate(after=>{
-  const events=(globalThis as any).__scenarioDrawerEvents as Array<{type:string;name:string;target:string;at:number}>;
+ const closeState=await page.evaluate(startIndex=>{
+  const events=(globalThis as any).__scenarioDrawerEvents as Array<{type:string;name:string;target:string}>;
   const overlay=document.querySelector('.el-overlay.is-drawer');
   const active=document.activeElement as HTMLElement|null;
+  const leaveTransitions=events.slice(startIndex).filter(event=>{
+   const classes=event.target.split(/\s+/);
+   return (event.name==='transform'&&classes.includes('el-drawer'))||
+    (event.name==='background-color'&&classes.includes('el-overlay')&&classes.includes('is-drawer'));
+  }).map(({name,type})=>({name,type}));
   return {drawerVisible:[...document.querySelectorAll<HTMLElement>('.el-drawer')].some(node=>node.getClientRects().length>0),
    overlayVisible:overlay?overlay.getClientRects().length>0:false,
    bodyLocked:document.body.classList.contains('el-popup-parent--hidden'),bodyWidth:document.body.style.width,
    scrollY:Math.round(window.scrollY),focusedText:active?.textContent?.trim()||'',
-   transitionEnds:events.filter(event=>event.at>=after&&event.type==='transitionend').map(event=>({name:event.name,target:event.target.slice(0,100)}))};
- },finalCloseAt);
+   leaveTransitions};
+ },finalCloseEventIndex);
  expect(closeState.drawerVisible).toBe(false);
  expect(closeState.overlayVisible).toBe(false);
  expect(closeState.bodyLocked).toBe(false);
  expect(closeState.bodyWidth).toBe('');
  expect(closeState.scrollY).toBe(openedScroll);
  expect(closeState.focusedText).toContain('详情');
- expect(closeState.transitionEnds.some(event=>event.target.includes('el-drawer')||event.target.includes('el-overlay'))).toBe(true);
+ // Chrome may cancel a running transition when the drawer is hidden. Verify
+ // that the same real CSS transition ran and settled, alongside the closed UI.
+ const settledTransition=closeState.leaveTransitions.some((event,index,events)=>
+  ['transitionend','transitioncancel'].includes(event.type)&&events.slice(0,index).some(start=>
+   start.name===event.name&&start.type==='transitionrun'));
+ expect(settledTransition,`drawer leave transition events ${JSON.stringify(closeState.leaveTransitions)}`).toBe(true);
  const scrollBounds=await page.evaluate(()=>Math.max(0,document.documentElement.scrollHeight-innerHeight));
  const wheelDelta=closeState.scrollY>=scrollBounds-1?-120:120;
  await page.mouse.move(300,450);await page.mouse.wheel(0,wheelDelta);
