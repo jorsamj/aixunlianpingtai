@@ -170,6 +170,69 @@ def test_storage_cache_preview_reports_unavailable_protection(tmp_path, monkeypa
     assert not TrainingBundleCache(data, "p").root.exists()
 
 
+def test_storage_diagnostics_bounds_directory_reads_before_workspace_verification(tmp_path, monkeypatch):
+    data, repository, artifacts = _storage(tmp_path)
+    _create_task(repository, artifacts, task_id="large-artifact-task", status=TaskStatus.SUCCEEDED,
+                 snapshot_id="a" * 64, workspace_exists=False)
+    task_root = artifacts.root / "large-artifact-task"
+    for index in range(8):
+        (task_root / f"empty-dir-{index}").mkdir()
+
+    monkeypatch.setattr(storage_diagnostics, "MAX_TASK_ENTRIES", 8)
+
+    def unexpected_verification(*_args):
+        pytest.fail("A truncated storage overview must stop before full workspace verification")
+
+    monkeypatch.setattr(storage_diagnostics.TrainingWorkspaceLifecycle, "inspect", unexpected_verification)
+    result = training_storage_diagnostics(data, "p", repository, artifacts, include_cache_preview=False)
+    item = result["tasks"][0]
+    assert item["artifact_scan_truncated"] is True
+    assert item["workspace"]["error"] == "WORKSPACE_SCAN_INCOMPLETE"
+    assert item["workspace"]["bundle_scan"]["truncated"] is True
+    assert item["classification"] == "unknown"
+    assert result["totals"]["reclaimable_task_count"] == 0
+
+
+def test_storage_fallback_counts_detached_workspace_without_blocking_other_tasks(tmp_path, monkeypatch):
+    data, repository, artifacts = _storage(tmp_path)
+    _create_task(repository, artifacts, task_id="unverified", status=TaskStatus.FAILED, snapshot_id="a" * 64)
+    _create_task(repository, artifacts, task_id="healthy", status=TaskStatus.FAILED, snapshot_id="b" * 64)
+    detached = artifacts.artifact_path("unverified", "work/.bundle-reclaim/image.jpg")
+    detached.parent.mkdir()
+    detached.write_bytes(b"awaiting-reclaim")
+    work_dir = detached.parent.parent
+    expected_bytes = sum(file.stat().st_size for file in work_dir.rglob("*") if file.is_file())
+    inspect = storage_diagnostics.TrainingWorkspaceLifecycle.inspect
+
+    def inspect_once(service, project_id, task_id):
+        if task_id == "unverified":
+            raise OSError("workspace verification interrupted")
+        return inspect(service, project_id, task_id)
+
+    monkeypatch.setattr(storage_diagnostics.TrainingWorkspaceLifecycle, "inspect", inspect_once)
+    result = training_storage_diagnostics(data, "p", repository, artifacts, include_cache_preview=False)
+    items = {item["task_id"]: item for item in result["tasks"]}
+    assert items["unverified"]["classification"] == "unknown"
+    assert items["unverified"]["workspace_bytes"] == expected_bytes
+    assert items["unverified"]["workspace"]["bundle_scan"]["files"] == 3
+    assert items["healthy"]["classification"] == "reclaimable"
+    assert detached.exists()
+
+
+def test_storage_overview_keeps_other_tasks_when_a_workspace_marker_is_malformed(tmp_path):
+    data, repository, artifacts = _storage(tmp_path)
+    _create_task(repository, artifacts, task_id="broken-marker", status=TaskStatus.FAILED, snapshot_id="a" * 64)
+    _create_task(repository, artifacts, task_id="healthy", status=TaskStatus.FAILED, snapshot_id="b" * 64)
+    artifacts.atomic_write_json("broken-marker", "workspace-lifecycle.json", [])
+
+    result = training_storage_diagnostics(data, "p", repository, artifacts, include_cache_preview=False)
+    items = {item["task_id"]: item for item in result["tasks"]}
+    assert items["broken-marker"]["classification"] == "unknown"
+    assert items["broken-marker"]["workspace"]["bundle_scan"]["truncated"] is False
+    assert items["healthy"]["classification"] == "reclaimable"
+    assert result["totals"]["reclaimable_task_count"] == 1
+
+
 def test_storage_diagnostics_respects_limit_and_is_idempotent(tmp_path):
     data, repository, artifacts = _storage(tmp_path)
     for index in range(3):
