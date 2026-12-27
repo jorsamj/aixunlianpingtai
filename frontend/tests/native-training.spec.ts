@@ -1,7 +1,7 @@
 import {test,expect} from '@playwright/test';
 import {resolve} from 'node:path';
 import {uxSample} from './ux-sample-evidence';
-for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','union-retry','fixed-zip','sel01b','transfer-preview-race','provider-scope','advanced-output-labels','device-gated','device-retry','device-unavailable','device-draft','device-stale-algorithm','device-stale-project','device-scheduler','creation-receipt-unknown','creation-rejected']) test('native training: '+variant,async({page},info)=>{
+for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','union-retry','picker-cancel-race','fixed-zip','sel01b','transfer-preview-race','provider-scope','advanced-output-labels','device-gated','device-retry','device-unavailable','device-draft','device-stale-algorithm','device-stale-project','device-scheduler','creation-receipt-unknown','creation-rejected']) test('native training: '+variant,async({page},info)=>{
  const overlay=variant==='overlay';
  const unknownCreation=variant==='creation-receipt-unknown';
  const rejectedCreation=variant==='creation-rejected';
@@ -9,6 +9,9 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
  let releaseCreation!:()=>void;
  const creationGate=new Promise<void>(resolve=>{releaseCreation=resolve});
  const previewRace=variant==='transfer-preview-race';
+ const pickerCancelRace=variant==='picker-cancel-race';
+ let releasePickerMerge=()=>{};
+ const pickerMergeGate=new Promise<void>(resolve=>{releasePickerMerge=resolve});
  const providerScope=variant==='provider-scope';
  const advancedOutputs=variant==='advanced-output-labels';
  const gatedDevice=variant==='device-gated';
@@ -189,6 +192,10 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
   }
   if(path.endsWith('/selection-summary')){
    const count=data.image_ids.length;
+   if(pickerCancelRace&&data.summary_only&&data.image_ids.includes('background')){
+    await pickerMergeGate;
+    return route.fulfill({json:{...revision,requested_count:count,matched_count:count,positive_label_codes:[]}}).catch(()=>{});
+   }
    return route.fulfill({json:{...revision,requested_count:count,matched_count:count,eligible_count:count,positive_label_codes:count===1&&data.image_ids[0]==='background'?[]:['smoke'],label_counts:{smoke:2},selection_validation:{...revision,requested_count:count,eligible_count:count,excluded_count:0,unknown_count:0}}});
   }
   if(path.endsWith('/base-resolution')){
@@ -489,6 +496,33 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
   return;
  }
  const picker=page.locator('.training-materials');
+ if(pickerCancelRace){
+  const openNegatives=page.getByRole('button',{name:/从公共池添加负样本/});
+  await openNegatives.click();
+  await expect(picker).toContainText('background.jpg');
+  await picker.getByRole('button',{name:'选择本页',exact:true}).click();
+  const pending=page.waitForRequest(request=>request.url().endsWith('/selection-summary')&&request.postDataJSON().summary_only);
+  await picker.getByRole('button',{name:'应用负样本选择'}).click();
+  const original=await pending;
+  const stopped=page.waitForEvent('requestfailed',{predicate:request=>request===original,timeout:3000}).then(()=>true,()=>false);
+  try{
+   await page.keyboard.press('Escape');
+   await expect(picker).toBeHidden();
+   const openPositives=page.getByRole('button',{name:/选择训练素材.*正样本组/});
+   await expect(openPositives).toBeEnabled({timeout:2000});
+   await openPositives.click();
+   await expect(picker).toContainText('one.jpg');
+  } finally{releasePickerMerge()}
+  expect(await stopped).toBe(true);
+  await expect(picker).toBeVisible();
+  await expect(openNegatives).toContainText('0 张');
+  await picker.getByRole('button',{name:'选择本页',exact:true}).click();
+  await picker.getByRole('button',{name:'确认选择',exact:true}).click();
+  await expect(picker).toBeHidden();
+  await expect(page.getByText(/合并后 1 张/)).toBeVisible();
+  expect(posts).toBe(0);
+  return;
+ }
  const backgroundLabel=page.locator('label.el-checkbox').filter({hasText:'我确认审核本次训练范围内全部背景素材'});
  if(derived){
   const freeze=picker.getByRole('button',{name:'冻结全部筛选结果',exact:true});
@@ -651,6 +685,7 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
    await page.screenshot({path:'../test-results/vue-catalog/training-picker-selected-review-1440x900.png',fullPage:true,animations:'disabled'});
    await apply.click();
    await expect.poll(()=>unionIds.length).toBe(1);
+   await expect(picker.getByRole('alert')).toBeVisible();
    await page.reload();
    await openPool();
    await picker.locator('.el-checkbox').filter({has:page.getByRole('checkbox',{name:'选择 background.jpg',exact:true})}).click();

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {computed,nextTick,reactive,ref,onBeforeUnmount,useId,watch} from 'vue';
+import {computed,nextTick,reactive,ref,shallowRef,onBeforeUnmount,useId,watch} from 'vue';
 import {useRoute,useRouter} from 'vue-router';
 import type {ButtonInstance} from 'element-plus';
 import {Cpu, Files, Search, Setting} from '@element-plus/icons-vue';
@@ -49,7 +49,9 @@ const legacyReceiptScope=JSON.stringify(source
 const legacyReceiptWarning=ref(false);
 const choosingAlgorithm=ref(!algorithmId);
 function switchAlgorithm(id:string){if(props.embedded){emit('algorithm',id);return;}void router.push({path:`/projects/${encodeURIComponent(projectId)}/training/create`,query:{algorithm:id}});}
-const controller=new AbortController();onBeforeUnmount(()=>controller.abort());
+const controller=new AbortController();
+const pickerApply=shallowRef<AbortController|null>(null),pickerError=ref('');
+onBeforeUnmount(()=>{controller.abort();pickerApply.value?.abort()});
 const asset=ref<any>(null),targets=ref<any[]>([]),devices=ref<any[]>([]),targetId=ref(''),engineKey=ref(''),busy=ref(false),error=ref(''),ready=ref(false),picker=ref<'train'|'test'|'negative'|'robustness'|null>(null),taskId=ref(''),stage=ref('idle'),result=ref<any>(null);
 type DeviceLoadState='idle'|'loading'|'ready'|'failed'|'unavailable';
 const deviceState=ref<DeviceLoadState>('idle'),deviceError=ref('');
@@ -357,30 +359,33 @@ type SelectionContext = {
   forceReference?: boolean;
   sourceKey?: string;
 };
-async function mergeSelections(nextPositive:PickerSelection,nextNegative:PickerSelection,context?:SelectionContext){
+async function mergeSelections(nextPositive:PickerSelection,nextNegative:PickerSelection,context?:SelectionContext,signal=controller.signal){
  if(!context?.forceReference&&!nextNegative.count&&(!nextPositive.reference||!nextPositive.ids.length))return nextPositive;
  const ids=[...new Set([...nextPositive.ids,...nextNegative.ids])];
- const revision=context?.revision||await trainingApi.trainingMaterialRevision(projectId,algorithmId,controller.signal);
  const selectionIdentity=context?.identity||identity.value;
+ const testImageIds=[...draft.testMaterialIds].sort(),testSelectionRef=draft.testSelectionRef;
+ const journalKey=unionStorageKey.value+(context?.sourceKey?':historical-train':'');
+ const revision=context?.revision||await trainingApi.trainingMaterialRevision(projectId,algorithmId,signal);
+ signal.throwIfAborted();
  let references:Awaited<ReturnType<typeof trainingApi.combineTrainingSelections>>|undefined;
  if(context?.forceReference||nextPositive.reference||nextNegative.reference){
   const scope={...selectionIdentity,train_labels:[...selectionIdentity.train_labels].sort(),
     positive_ref:nextPositive.reference,positive_ids:nextPositive.reference?[]:[...nextPositive.ids].sort(),
     positive_extra_ids:nextPositive.reference?[...nextPositive.ids].sort():[],
     negative_ref:nextNegative.reference,negative_ids:[...nextNegative.ids].sort(),
-    test_image_ids:[...draft.testMaterialIds].sort(),expected_revisions:revision,
-    ...(context&&draft.testSelectionRef?{test_selection_ref:draft.testSelectionRef}:{})};
+    test_image_ids:testImageIds,expected_revisions:revision,
+    ...(context&&testSelectionRef?{test_selection_ref:testSelectionRef}:{})};
   const key=context?.sourceKey?JSON.stringify([context.sourceKey,scope]):JSON.stringify(scope);
-  const journalKey=unionStorageKey.value+(context?.sourceKey?':historical-train':'');
   const previous=JSON.parse(sessionStorage.getItem(journalKey)||'null');
   const id=previous?.key===key?previous.id:trainingApi.trainingSelectionRequestId();
   // Save before POST so a lost response or reload can reuse the server receipt.
   sessionStorage.setItem(journalKey,JSON.stringify({key,id}));
-  references=await trainingApi.combineTrainingSelections(projectId,{...scope,request_id:id},controller.signal);
+  references=await trainingApi.combineTrainingSelections(projectId,{...scope,request_id:id},signal);
+  signal.throwIfAborted();
   if(context&&!references.selection_ref)throw new Error('未获得正式冻结引用，请重新核验。');
  }
  const scope=references?{train_selection_ref:references.selection_ref}:{image_ids:ids};
- const summary=await trainingApi.summarizeTrainingSelection(projectId,{...selectionIdentity,...scope,role:'train',summary_only:true},controller.signal);
+ const summary=await trainingApi.summarizeTrainingSelection(projectId,{...selectionIdentity,...scope,role:'train',summary_only:true},signal);
  const count=references?.count??ids.length;
  if(summary.matched_count!==count||summary.requested_count!==count||(context&&references&&summary.selection_reference!==true)){
   throw new Error('合并素材数量或冻结证据已变化，请重新选择');
@@ -421,25 +426,39 @@ function setTrain(value:PickerSelection){
   labels.value=value.summary?.positive_label_codes||[];
   draft.newLabelCodes=draft.newLabelCodes.filter((code:string)=>labels.value.includes(code));
 }
+function closeMaterialPicker(){
+ if(pickerApply.value){
+  pickerApply.value.abort();
+  pickerApply.value=null;
+  busy.value=false;
+ }
+ pickerError.value='';
+ picker.value=null;
+}
 async function selected(value:PickerSelection){
- if(controller.signal.aborted)return;
- if(picker.value==='robustness'){draft.robustness_policy.selection.image_ids=value.ids;picker.value=null;return}
- if(picker.value==='test'){test.value=value;draft.testMaterialIds=value.ids;draft.testSelectionRef=value.reference||'';draft.testSelectionCount=value.count;picker.value=null;return}
- if(busy.value)return;
+ const role=picker.value;
+ if(!role||busy.value||controller.signal.aborted)return;
+ if(role==='robustness'){draft.robustness_policy.selection.image_ids=value.ids;picker.value=null;return}
+ if(role==='test'){test.value=value;draft.testMaterialIds=value.ids;draft.testSelectionRef=value.reference||'';draft.testSelectionCount=value.count;picker.value=null;return}
+ const apply=new AbortController();
+ const scope=trainingScopeIdentity.value;
+ pickerApply.value=apply;
  busy.value=true;
  error.value='';
+ pickerError.value='';
  try{
-  const nextPositive=picker.value==='train'?value:positive.value;
-  const nextNegative=picker.value==='negative'?value:negative.value;
-  const combined=await mergeSelections(nextPositive,nextNegative);
-  if(controller.signal.aborted)return;
-  if(picker.value==='train')historicalEvidence.value=null;
+  const nextPositive=role==='train'?value:positive.value;
+  const nextNegative=role==='negative'?value:negative.value;
+  const combined=await mergeSelections(nextPositive,nextNegative,undefined,apply.signal);
+  if(apply.signal.aborted||pickerApply.value!==apply||picker.value!==role)return;
+  if(scope!==trainingScopeIdentity.value)throw new Error('训练范围已变化，请重新选择素材');
+  if(role==='train')historicalEvidence.value=null;
   positive.value=nextPositive;
   negative.value=nextNegative;
   setTrain(combined);
   picker.value=null;
- }catch(cause){if(!controller.signal.aborted)error.value=(cause as Error).message}
- finally{busy.value=false}
+ }catch(cause){if(!apply.signal.aborted&&pickerApply.value===apply)pickerError.value=(cause as Error).message}
+ finally{if(pickerApply.value===apply){pickerApply.value=null;busy.value=false}}
 }
 async function checkPool(){
  busy.value=true;
@@ -842,7 +861,7 @@ void load();
 </div>
 <TrainingCreationConfirmation :open="finalConfirm" :busy="busy" :fields="confirmFacts" :preview="preview" :error="error"
  @dismiss="finalConfirm=false" @confirm="submit" @closed="focusReceiptRecovery"/>
-<footer v-if="!embedded"><el-button v-if="stage==='unknown'" ref="receiptRecoveryButton" :disabled="busy" @click="recover">核验原任务结果</el-button><el-button type="primary" native-type="submit" :disabled="busy||legacyReceiptWarning||stage==='unknown'||stage==='created'">核验并创建训练</el-button><a v-if="stage==='created'" :href="'/app/#/projects/'+encodeURIComponent(projectId)+'/training/tasks?task='+encodeURIComponent(taskId)">查看训练任务</a><span v-if="taskId">任务 {{taskId}} · {{stageLabel}}</span></footer></el-form><el-dialog append-to-body :model-value="!!picker" title="选择训练素材" width="min(1180px, calc(100vw - 24px))" top="5vh" :close-on-click-modal="false" @close="picker=null"><TrainingMaterials v-if="picker" :key="picker" :project-id="projectId" :draft-scope="draftScope" :identity="identity" :role="picker==='test'?'test':'train'" :pool-only="picker==='negative'" :positive-only="picker==='train'" :explicit-only="picker==='robustness'" :hide-full-workbench="!!source" :train-scope="{reference:draft.trainSelectionRef,ids:draft.materialIds,count:draft.trainSelectionCount}" :allowed-reference="picker==='robustness'?draft.trainSelectionRef:undefined" :allowed-ids="picker==='robustness'&&!draft.trainSelectionRef?draft.materialIds:undefined" :initial="picker==='robustness'?{ids:draft.robustness_policy.selection.image_ids||[],count:draft.robustness_policy.selection.image_ids?.length||0}:picker==='train'?positive:picker==='negative'?negative:test" @confirm="selected" @cancel="picker=null"/></el-dialog></template></div><footer v-if="embedded&&ready" class="creation-footer">
+<footer v-if="!embedded"><el-button v-if="stage==='unknown'" ref="receiptRecoveryButton" :disabled="busy" @click="recover">核验原任务结果</el-button><el-button type="primary" native-type="submit" :disabled="busy||legacyReceiptWarning||stage==='unknown'||stage==='created'">核验并创建训练</el-button><a v-if="stage==='created'" :href="'/app/#/projects/'+encodeURIComponent(projectId)+'/training/tasks?task='+encodeURIComponent(taskId)">查看训练任务</a><span v-if="taskId">任务 {{taskId}} · {{stageLabel}}</span></footer></el-form><el-dialog append-to-body :model-value="!!picker" title="选择训练素材" width="min(1180px, calc(100vw - 24px))" top="5vh" :close-on-click-modal="false" @close="closeMaterialPicker"><TrainingMaterials v-if="picker" :key="picker" :applying="!!pickerApply" :apply-error="pickerError" :project-id="projectId" :draft-scope="draftScope" :identity="identity" :role="picker==='test'?'test':'train'" :pool-only="picker==='negative'" :positive-only="picker==='train'" :explicit-only="picker==='robustness'" :hide-full-workbench="!!source" :train-scope="{reference:draft.trainSelectionRef,ids:draft.materialIds,count:draft.trainSelectionCount}" :allowed-reference="picker==='robustness'?draft.trainSelectionRef:undefined" :allowed-ids="picker==='robustness'&&!draft.trainSelectionRef?draft.materialIds:undefined" :initial="picker==='robustness'?{ids:draft.robustness_policy.selection.image_ids||[],count:draft.robustness_policy.selection.image_ids?.length||0}:picker==='train'?positive:picker==='negative'?negative:test" @confirm="selected" @cancel="closeMaterialPicker"/></el-dialog></template></div><footer v-if="embedded&&ready" class="creation-footer">
  <el-button class="creation-cancel" :disabled="busy" @click="emit('cancel')">{{stage==='created'?'关闭':'取消'}}</el-button>
  <el-button v-if="step>1&&stage==='idle'" :disabled="busy" @click="changeStep(step-1)">上一步</el-button>
  <el-button v-if="step<3" type="primary" :disabled="busy" @click="changeStep(step+1)">下一步</el-button>
