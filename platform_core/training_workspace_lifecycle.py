@@ -16,6 +16,7 @@ import shutil
 import stat
 import time
 import uuid
+from collections.abc import Callable
 from contextlib import closing, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
@@ -42,11 +43,22 @@ MAX_AUTOMATIC_IO_RETRIES = 8
 DEFAULT_ARCHIVE_RESERVE_BYTES = 2 * 1024 ** 3
 
 
-def _sha(path):
+def _sha(path, *, max_read_bytes: int | None = None):
     digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+    remaining = max_read_bytes
+    with path.open("rb", buffering=-1 if remaining is None else 0) as stream:
+        while remaining is None or remaining > 0:
+            read_size = 1024 * 1024 if remaining is None else min(1024 * 1024, remaining)
+            chunk = stream.read(read_size)
+            if not chunk:
+                break
             digest.update(chunk)
+            if remaining is not None:
+                remaining -= len(chunk)
+        if max_read_bytes is not None and (
+            remaining != 0 or os.fstat(stream.fileno()).st_size != max_read_bytes
+        ):
+            raise OSError("model size changed during evidence verification")
     return digest.hexdigest()
 
 
@@ -134,7 +146,7 @@ class TrainingWorkspaceLifecycle:
                 raise ValueError("workspace contains shared or special files")
         return size
 
-    def _model_evidence(self, task, snapshot):
+    def _model_evidence(self, task, snapshot, digest_model: Callable[[Path, int], str] | None):
         result = self.artifacts.read_json(task.task_id, task.result_ref or "result.json", default={})
         checkpoint = self.artifacts.read_json(task.task_id, "checkpoints/worker.json", default={})
         if (not isinstance(result, dict) or result.get("snapshot_id") != snapshot.get("snapshot_id")
@@ -146,8 +158,13 @@ class TrainingWorkspaceLifecycle:
             if not ref.startswith("outputs/"):
                 return False
             path = self.artifacts.artifact_path(task.task_id, ref)
-            if (not path.is_file() or _is_link_like(path)
-                    or path.stat().st_size != model.get("size_bytes") or _sha(path) != model.get("sha256")):
+            if not path.is_file() or _is_link_like(path):
+                return False
+            size_bytes = path.stat().st_size
+            if size_bytes != model.get("size_bytes"):
+                return False
+            digest = _sha(path) if digest_model is None else digest_model(path, size_bytes)
+            if digest != model.get("sha256"):
                 return False
         algorithms = self.data_dir / "projects" / task.project_id / "algorithms.json"
         return open_algorithm_repository(algorithms).has_verified_training_version_readonly(
@@ -341,7 +358,7 @@ class TrainingWorkspaceLifecycle:
             # A busy workspace or unavailable artifact store cannot grant cleanup.
             logging.getLogger(__name__).warning("Workspace maintenance diagnostic unavailable task_id=%s", task_id)
 
-    def _inspect(self, task, active, *, verify_evidence=True):
+    def _inspect(self, task, active, *, verify_evidence=True, digest_model=None):
         blockers = []
         if task.status not in TERMINAL_STATUSES or not task.finished_at:
             blockers.append("TASK_ACTIVE")
@@ -386,7 +403,7 @@ class TrainingWorkspaceLifecycle:
         if not verify_evidence:
             pass
         elif task.status in {TaskStatus.SUCCEEDED, TaskStatus.PARTIAL_SUCCESS}:
-            if not self._model_evidence(task, snapshot):
+            if not self._model_evidence(task, snapshot, digest_model):
                 blockers.append("MODEL_EVIDENCE_UNVERIFIED")
         elif self._recovery_dependency(task):
             blockers.append("RECOVERY_DEPENDENCY")
@@ -396,11 +413,11 @@ class TrainingWorkspaceLifecycle:
                 "attempt": task.attempt, "snapshot_id": snapshot.get("snapshot_id"),
                 "workspace_presence": presence}
 
-    def inspect(self, project_id, task_id):
+    def inspect(self, project_id, task_id, *, digest_model: Callable[[Path, int], str] | None = None):
         task = self.repository.get(task_id)
         if task is None or task.project_id != project_id or task.kind is not TaskKind.TRAINING:
             raise KeyError(task_id)
-        return self._inspect(task, self._consumers(task))
+        return self._inspect(task, self._consumers(task), digest_model=digest_model)
 
     def history_page(self, project_id, *, after="", limit=20):
         """Read-only dry-run for indexed task bundles; never adopts legacy ownership."""

@@ -21,18 +21,23 @@ from typing import Any
 
 from filelock import Timeout
 
+from . import training_workspace_lifecycle
 from .training_bundle_cache import TrainingBundleCache, active_training_cache_protection
-from .training_workspace_lifecycle import TrainingWorkspaceLifecycle
 
 
 DIAGNOSTICS_SCHEMA_VERSION = 1
 MAX_TASK_ENTRIES = 20000
 MAX_CHECKPOINT_FILES = 50
+MAX_MODEL_EVIDENCE_BYTES = 128 * 1024 ** 2
 _REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
 _TERMINAL_STATUSES = frozenset({
     "SUCCEEDED", "PARTIAL_SUCCESS", "FAILED", "CANCELLED",
     "BLOCKED_BY_ENVIRONMENT", "BLOCKED_BY_HARDWARE",
 })
+
+
+class _ModelEvidenceReadLimit(Exception):
+    pass
 
 
 def _empty_scan() -> dict[str, Any]:
@@ -120,7 +125,16 @@ def training_storage_diagnostics(
     data_dir = Path(data_dir).resolve()
     project_id = str(project_id)
     limit = max(1, min(100, int(limit)))
-    lifecycle = TrainingWorkspaceLifecycle(data_dir, repository, artifacts)
+    lifecycle = training_workspace_lifecycle.TrainingWorkspaceLifecycle(data_dir, repository, artifacts)
+    remaining_model_bytes = MAX_MODEL_EVIDENCE_BYTES
+
+    def digest_model(path: Path, size_bytes: int) -> str:
+        nonlocal remaining_model_bytes
+        if size_bytes > remaining_model_bytes:
+            raise _ModelEvidenceReadLimit
+        remaining_model_bytes -= size_bytes
+        return training_workspace_lifecycle._sha(path, max_read_bytes=size_bytes)
+
     with closing(repository._connect()) as database:
         rows = database.execute(
             "SELECT task_id,status,attempt,finished_at FROM tasks "
@@ -160,7 +174,7 @@ def training_storage_diagnostics(
             workspace_error = "WORKSPACE_SCAN_INCOMPLETE"
         if not workspace_error:
             try:
-                workspace = dict(lifecycle.inspect(project_id, task_id))
+                workspace = dict(lifecycle.inspect(project_id, task_id, digest_model=digest_model))
                 workspace_bytes = int(workspace.get("temporary_logical_bytes") or 0)
                 blockers = [str(item) for item in (workspace.get("blockers") or [])]
                 classification = "reclaimable" if workspace.get("eligible") else "protected"
@@ -168,6 +182,8 @@ def training_storage_diagnostics(
                     # A protected workspace may still contain observed task-owned files.
                     workspace["bundle_scan"] = bundle_scan
                     workspace_bytes = int(bundle_scan["bytes"])
+            except _ModelEvidenceReadLimit:
+                workspace_error = "MODEL_EVIDENCE_READ_LIMIT"
             except (OSError, ValueError, KeyError, RuntimeError, TypeError, AttributeError) as error:
                 workspace_error = f"{type(error).__name__}: {error}"
         if workspace_error:
@@ -234,6 +250,8 @@ def training_storage_diagnostics(
             "models and media objects outside task artifacts are not included. "
             "Truncated scans report observed bytes and defer exact workspace verification. "
             "Unsafe workspaces report observed single-link regular file bytes only",
+            "Model checksum reads are limited per diagnostic request; unevaluated workspaces "
+            "remain unverified and retain their observed byte counts",
             "cache_preview protects snapshots referenced by active tasks and "
             "resource holds; the scheduled Worker also requires an idle window",
             "original materials, control-plane SQLite databases and external "

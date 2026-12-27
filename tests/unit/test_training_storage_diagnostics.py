@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sqlite3
@@ -9,6 +10,8 @@ from pathlib import Path
 import pytest
 
 from platform_core import training_storage_diagnostics as storage_diagnostics
+from platform_core import training_workspace_lifecycle as workspace_lifecycle
+from platform_core.algorithms import list_algorithms
 from platform_core.task_runtime import (
     ArtifactStore,
     TaskKind,
@@ -231,10 +234,10 @@ def test_storage_diagnostics_bounds_directory_reads_before_workspace_verificatio
 
     monkeypatch.setattr(storage_diagnostics, "MAX_TASK_ENTRIES", 8)
 
-    def unexpected_verification(*_args):
+    def unexpected_verification(*_args, **_kwargs):
         pytest.fail("A truncated storage overview must stop before full workspace verification")
 
-    monkeypatch.setattr(storage_diagnostics.TrainingWorkspaceLifecycle, "inspect", unexpected_verification)
+    monkeypatch.setattr(workspace_lifecycle.TrainingWorkspaceLifecycle, "inspect", unexpected_verification)
     result = training_storage_diagnostics(data, "p", repository, artifacts, include_cache_preview=False)
     item = result["tasks"][0]
     assert item["artifact_scan_truncated"] is True
@@ -242,6 +245,66 @@ def test_storage_diagnostics_bounds_directory_reads_before_workspace_verificatio
     assert item["workspace"]["bundle_scan"]["truncated"] is True
     assert item["classification"] == "unknown"
     assert result["totals"]["reclaimable_task_count"] == 0
+
+
+def test_storage_diagnostics_limits_total_model_bytes_read_per_request(tmp_path, monkeypatch):
+    data, repository, artifacts = _storage(tmp_path)
+    versions = []
+    for task_id, snapshot_id, model_bytes in (
+        ("z-most-recent", "a" * 64, b"first"),
+        ("y-over-budget", "b" * 64, b"large"),
+        ("x-fits-remaining", "c" * 64, b"fit"),
+    ):
+        _create_task(repository, artifacts, task_id=task_id, status=TaskStatus.SUCCEEDED,
+                     snapshot_id=snapshot_id)
+        model = artifacts.artifact_path(task_id, "outputs/best.pt")
+        model.parent.mkdir()
+        model.write_bytes(model_bytes)
+        verified_models = [{"ref": "outputs/best.pt", "size_bytes": len(model_bytes),
+                            "sha256": hashlib.sha256(model_bytes).hexdigest()}]
+        artifacts.atomic_write_json(task_id, "result.json", {
+            "snapshot_id": snapshot_id, "verified_models": verified_models,
+        })
+        artifacts.atomic_write_json(task_id, "checkpoints/worker.json", {
+            "stage": "committed", "result_ref": "result.json",
+        })
+        versions.append({"id": task_id, "task_id": task_id, "training_status": "SUCCEEDED",
+                         "artifact_verified": True, "snapshot_id": snapshot_id,
+                         "verified_models": verified_models})
+    catalog = data / "projects/p/algorithms.json"
+    catalog.write_text(json.dumps([{"id": "a", "name": "a", "versions": versions}]), encoding="utf-8")
+    list_algorithms(catalog)
+    monkeypatch.setattr(storage_diagnostics, "MAX_MODEL_EVIDENCE_BYTES", 8)
+    original = workspace_lifecycle._sha
+    hashed = []
+
+    def record_hash(path, **kwargs):
+        hashed.append(path.parent.parent.name)
+        return original(path, **kwargs)
+
+    monkeypatch.setattr(workspace_lifecycle, "_sha", record_hash)
+    result = training_storage_diagnostics(data, "p", repository, artifacts, include_cache_preview=False)
+
+    assert hashed == ["z-most-recent", "x-fits-remaining"]
+    items = {item["task_id"]: item for item in result["tasks"]}
+    assert items["y-over-budget"]["classification"] == "unknown"
+    assert items["y-over-budget"]["workspace"]["error"] == "MODEL_EVIDENCE_READ_LIMIT"
+    assert items["y-over-budget"]["workspace_bytes"] > 0
+    assert result["totals"]["reclaimable_task_count"] == 2
+    assert result["totals"]["workspace_unknown_bytes"] == items["y-over-budget"]["workspace_bytes"]
+    assert workspace_lifecycle.TrainingWorkspaceLifecycle(data, repository, artifacts).inspect(
+        "p", "y-over-budget",
+    )["eligible"] is True
+    assert hashed[-1] == "y-over-budget"
+
+
+def test_bounded_model_digest_rejects_a_changed_file_length(tmp_path):
+    model = tmp_path / "best.pt"
+    model.write_bytes(b"model")
+
+    for expected_size in (4, 6):
+        with pytest.raises(OSError, match="model size changed"):
+            workspace_lifecycle._sha(model, max_read_bytes=expected_size)
 
 
 def test_storage_fallback_counts_detached_workspace_without_blocking_other_tasks(tmp_path, monkeypatch):
@@ -253,14 +316,14 @@ def test_storage_fallback_counts_detached_workspace_without_blocking_other_tasks
     detached.write_bytes(b"awaiting-reclaim")
     work_dir = detached.parent.parent
     expected_bytes = sum(file.stat().st_size for file in work_dir.rglob("*") if file.is_file())
-    inspect = storage_diagnostics.TrainingWorkspaceLifecycle.inspect
+    inspect = workspace_lifecycle.TrainingWorkspaceLifecycle.inspect
 
-    def inspect_once(service, project_id, task_id):
+    def inspect_once(service, project_id, task_id, **kwargs):
         if task_id == "unverified":
             raise OSError("workspace verification interrupted")
-        return inspect(service, project_id, task_id)
+        return inspect(service, project_id, task_id, **kwargs)
 
-    monkeypatch.setattr(storage_diagnostics.TrainingWorkspaceLifecycle, "inspect", inspect_once)
+    monkeypatch.setattr(workspace_lifecycle.TrainingWorkspaceLifecycle, "inspect", inspect_once)
     result = training_storage_diagnostics(data, "p", repository, artifacts, include_cache_preview=False)
     items = {item["task_id"]: item for item in result["tasks"]}
     assert items["unverified"]["classification"] == "unknown"
