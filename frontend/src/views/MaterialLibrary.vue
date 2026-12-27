@@ -51,9 +51,13 @@ const initial={...defaults,...savedFilters,labels:[...new Set([...(savedFilters.
 delete initial.label;
 const initialTab=saved?.tab&&tabs.some(([key])=>key===saved.tab)?saved.tab:tabFrom(saved?.filters??initial);
 const tab=ref<MaterialTab>(initialTab);
-const filters=reactive<MaterialFilters>(tabFilters(tab.value,initial));
+const filters=reactive<MaterialFilters>(initial);
 const applied=reactive<MaterialFilters>({...filters,labels:[...(filters.labels||[])]});
 const filterNames:Record<keyof MaterialFilters,string>={query:'名称',label:'标签',labels:'标签',annotation_state:'标注',sample_kind:'样本类型',processing_status:'质量处理',quality_status:'质量',storage_source_id:'来源',source_batch_id:'批次',created_from:'起始日期',created_to:'截止日期',dataset_id:'数据集'};
+const filterLabels:Partial<Record<keyof MaterialFilters,Record<string,string>>>={
+  annotation_state:status,sample_kind:{positive:'正样本',negative:'负样本'},
+  processing_status:{unprocessed:'未检查',processed:'已处理'},quality_status:quality,
+};
 const filterSearch=ref<{focus:()=>void}|null>(null);
 const filterOpen=ref(false),selectionOpen=ref(false);
 const labelChoices=ref<ReviewLabel[]>([]),sources=ref<StorageSource[]>([]),datasets=ref<{id:string;name:string}[]>([]);
@@ -119,15 +123,17 @@ const pageButtons=computed<(number|null)[]>(()=>{
 });
 const appliedBadges=computed(()=>{
   const result:{key:keyof MaterialFilters;name:string;label:string;value?:string}[]=[];
+  const tabScope=tabFilters(tab.value,defaults);
   for(const [key,name] of Object.entries(filterNames) as [keyof MaterialFilters,string][]){
-    if(key==='annotation_state'||key==='sample_kind'||key==='processing_status'||key==='label')continue;
+    if(key==='label')continue;
     if(key==='labels'){
       for(const value of applied.labels||[])if(value.trim())result.push({key,name,label:labelName(value),value});
       continue;
     }
     const value=String(applied[key]??'');
     if(!value.trim())continue;
-    result.push({key,name,label:key==='quality_status'?(quality[value]||value):value});
+    if(value===tabScope[key]||(key==='annotation_state'&&value==='all'))continue;
+    result.push({key,name,label:filterLabels[key]?.[value]||value});
   }
   return result;
 });
@@ -288,7 +294,6 @@ function setTab(next:MaterialTab){
   void load();
 }
 async function search(){
-  Object.assign(filters,tabFilters(tab.value,filters));
   Object.assign(applied,filters);
   applied.labels=[...(filters.labels||[])];
   number.value=1;
@@ -327,10 +332,7 @@ async function removeFilter(key:keyof MaterialFilters,value?:string){
   if(key==='labels')next.labels=(applied.labels||[]).filter(item=>item!==value);
   else if(key==='label')next.label='';
   else (next as unknown as Record<string,unknown>)[key]='';
-  for(const field of ['query','storage_source_id','source_batch_id','quality_status','dataset_id','created_from','created_to','labels'] as const){
-    if(field==='labels')filters.labels=[...(next.labels||[])];
-    else (filters as unknown as Record<string,unknown>)[field]=(next as unknown as Record<string,unknown>)[field];
-  }
+  Object.assign(filters,next,{labels:[...(next.labels||[])]});
   Object.assign(applied,next);
   applied.labels=[...(next.labels||[])];
   number.value=1;

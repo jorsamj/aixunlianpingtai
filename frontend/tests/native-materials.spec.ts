@@ -242,6 +242,71 @@ test(`native material library keeps scoped browsing, selection and original work
 });
 }
 
+test('material deep links retain the exact annotation filter for rows and counts', async ({page}, info) => {
+  const reads: Array<{kind: string; project: string; state: string | null; dataset: string | null; batch: string | null; processing: string | null}> = [];
+  await page.setViewportSize({width:1440, height:900});
+  await page.route('**/app/**', route => {
+    const path = new URL(route.request().url()).pathname.slice(5) || 'index.html';
+    return route.fulfill({path:resolve('../static/vue-app', path), contentType:path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'text/html'});
+  });
+  await page.route('**/api/**', route => {
+    const url = new URL(route.request().url());
+    if (url.pathname === '/api/auth/session') return route.fulfill({json:{authenticated:true, user:{username:'tester'}}});
+    if (url.pathname === '/api/projects') return route.fulfill({json:[{id:'p', name:'项目甲'}, {id:'q', name:'项目乙'}]});
+    const match = /^\/api\/v61\/projects\/([^/]+)\/materials(?:\/(annotation-counts))?$/.exec(url.pathname);
+    if (!match) return route.fulfill({json:{items:[]}});
+    const [, project, countRoute] = match;
+    const state = url.searchParams.get('annotation_state');
+    const dataset = url.searchParams.get('dataset_id');
+    const batch = url.searchParams.get('source_batch_id');
+    const processing = url.searchParams.get('processing_status');
+    reads.push({kind:countRoute?'counts':'rows', project, state, dataset, batch, processing});
+    const matching = {id:`${project}-${state || 'unfiltered'}`, filename:`${state || 'unfiltered'}.png`, annotation_state:state || 'annotated'};
+    const other = {id:`${project}-other`, filename:'other.png', annotation_state:'annotated'};
+    const items = state ? [matching] : [matching, other];
+    const total = items.length;
+    if (countRoute) return route.fulfill({json:{total, annotated:state?0:2, unannotated:0, confirmed_empty:state==='confirmed_empty'?1:0, unknown:state==='partial'?1:0}});
+    return route.fulfill({json:{ok:true, project_id:project, page:1, page_size:48, total, total_pages:1, has_next:false, repository_revision:7, items}});
+  });
+  for (const [project, dataset, state, label] of [
+    ['p', 'dataset-p', 'confirmed_empty', '已确认无目标'],
+    ['q', 'dataset-q', 'partial', '标注范围不完整'],
+  ]) {
+    reads.length = 0;
+    const processing = project === 'q' ? 'processed' : null;
+    const query = new URLSearchParams({annotation_state:state, dataset_id:dataset});
+    if (processing) query.set('processing_status', processing);
+    await page.goto(`/app/#/projects/${project}/materials?${query}`);
+    const expected = {project, state, dataset, batch:null, processing};
+    await expect.poll(() => reads).toEqual(expect.arrayContaining([{kind:'rows', ...expected}, {kind:'counts', ...expected}]));
+    expect(reads.every(read => read.project === project && read.state === state)).toBe(true);
+    const chip = page.getByRole('button', {name:`移除筛选 标注：${label}`});
+    await expect(chip).toBeVisible();
+    await expect(page.locator('.material-card')).toHaveCount(1);
+    await expect(page.locator('.material-card')).toContainText(`${state}.png`);
+    await expect(page).toHaveURL(new RegExp(`annotation_state=${state}`));
+
+    await page.getByRole('button', {name:'标注统计', exact:true}).click();
+    await expect(page.getByRole('status').filter({hasText:'当前范围 共 1 张'})).toBeVisible();
+    await page.keyboard.press('Escape');
+    await page.locator('.filter-trigger').click();
+    await page.getByRole('textbox', {name:'导入批次'}).fill('batch-1');
+    await page.getByRole('button', {name:'应用筛选', exact:true}).click();
+    await expect.poll(() => reads.slice(-2)).toEqual(expect.arrayContaining([
+      {kind:'rows', ...expected, batch:'batch-1'}, {kind:'counts', ...expected, batch:'batch-1'},
+    ]));
+    if (project === 'p') await page.getByRole('group', {name:'已应用筛选'}).screenshot({path:info.outputPath('material-filter-scope.png')});
+
+    await chip.click();
+    await expect(chip).toHaveCount(0);
+    await expect(page).not.toHaveURL(/annotation_state=/);
+    await expect.poll(() => reads.slice(-2)).toEqual(expect.arrayContaining([
+      {kind:'rows', ...expected, state:null, batch:'batch-1'}, {kind:'counts', ...expected, state:null, batch:'batch-1'},
+    ]));
+    await expect(page.locator('.material-card')).toHaveCount(2);
+  }
+});
+
 test('material evidence shows varied images, GT and cross-page selection',async({page},info)=>{
   const scenes=[
     {id:'warehouse',width:640,height:360,boxes:[{label:'forklift',x1:70,y1:150,x2:260,y2:300},{label:'person',x1:420,y1:100,x2:480,y2:310}]},
