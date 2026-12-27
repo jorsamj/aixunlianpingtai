@@ -78,6 +78,9 @@ let current:MaterialMemory={
   selectionRevision:restoredScope?filteredScope?.selectionRevision:undefined,
 };
 const library=ref<InstanceType<typeof MaterialLibrary>>();
+watch(()=>route.query.sample_kind,kind=>{
+  if(kind==='positive'&&current.filters.sample_kind!=='positive')library.value?.setTab('positive');
+});
 const governance=ref(false),governanceOperation=ref<'usage'|'ready'>('usage');
 const governanceScope=ref<{ids:string[];filters:MaterialFilters;excluded?:string[];revision?:number}>();
 const datasets=ref(false),datasetSelection=ref<string[]>([]);

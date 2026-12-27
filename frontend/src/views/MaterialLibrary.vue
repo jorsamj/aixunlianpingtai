@@ -621,7 +621,7 @@ onMounted(()=>{
   void nextTick(observeBulkBar);
 });
 onBeforeUnmount(()=>{window.removeEventListener('keydown',detailShortcut,true);window.clearTimeout(queryTimer);bulkObserver?.disconnect()});
-defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUploadedSelection});
+defineExpose({refresh,openClearProject,selectFiltered,clearSelection,restoreUploadedSelection,setTab});
 </script>
 <template>
 <section class="catalog-preview material-library" :class="{'material-library-standalone':standalone,'has-bulk':standalone&&hasSelection}" :style="standalone&&hasSelection?{'--material-bulk-reserve':bulkReserve+'px'}:undefined" :aria-label="standalone?'素材库':'素材库浏览'">

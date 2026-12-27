@@ -560,6 +560,41 @@ function poolTransferTestSnapshot(actor:unknown,project:string,id:string,ids=['m
  return {id,actor,project,ids,revision};
 }
 
+test('material library switches between the positive and negative sample tabs',async({page})=>{
+ await simplePoolFixture(page);
+ await page.goto('/app/#/projects/p/materials?annotation_state=unannotated');
+ const tabs=page.getByRole('navigation',{name:'素材库样本分类'});
+ const positive=tabs.getByRole('link',{name:'正样本',exact:true});
+ const negative=tabs.getByRole('link',{name:'负样本',exact:true});
+ await expect(page.getByRole('heading',{name:'素材库',exact:true}).first()).toBeVisible();
+ const positiveRequest=page.waitForRequest(request=>{
+  const url=new URL(request.url());
+  return url.pathname==='/api/v61/projects/p/materials'&&url.searchParams.get('sample_kind')==='positive';
+ });
+ await positive.click();
+ expect(new URL((await positiveRequest).url()).searchParams.get('annotation_state')).toBeNull();
+ await expect(positive).toHaveAttribute('aria-current','page');
+ await expect(page.getByRole('button',{name:'上传素材',exact:true})).toBeVisible();
+ await negative.click();
+ await expect(page).toHaveURL(/materials\/negative-pool/);
+ await expect(negative).toHaveAttribute('aria-current','page');
+ await expect(page.getByRole('heading',{name:'素材库',exact:true}).first()).toBeVisible();
+ await expect(page.getByRole('button',{name:'管理分类',exact:true})).toBeVisible();
+ await expect(page.getByRole('group',{name:'已选素材操作',exact:true})).toHaveCount(0);
+ await uxSample(page,'material-library-negative-tab');
+ await page.getByRole('link',{name:'全部已确认负样本'}).click();
+ await expect(page).toHaveURL(/sample_kind=negative/);
+ await expect(page.getByRole('region',{name:'素材库',exact:true})).toBeVisible();
+ await expect(negative).toHaveAttribute('aria-current','page');
+ await positive.click();
+ await expect(page).toHaveURL(/sample_kind=positive/);
+ await expect(positive).toHaveAttribute('aria-current','page');
+ await expect(page.getByRole('tab',{name:'正样本',exact:true})).toHaveAttribute('aria-selected','true');
+ await page.setViewportSize({width:390,height:844});
+ await expect(positive).toBeInViewport({ratio:1});
+ await expect(negative).toBeInViewport({ratio:1});
+});
+
 test('ordinary public pool menu and deep-link entries with back ignore old library checkboxes',async({page})=>{
  const materialKey=poolTransferTestMaterialKey(poolTransferTestActor,'p');
  const transferKey=poolTransferTestKey(poolTransferTestActor,'p'),transferId='f'.repeat(32);

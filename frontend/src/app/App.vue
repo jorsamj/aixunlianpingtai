@@ -17,6 +17,8 @@ function preference(key:string){
 const advanced=ref(preference('workspace-navigation-advanced')),collapsed=ref(preference('workspace-navigation-collapsed'));
 const version=ref('');
 const projectId=computed(()=>String(route.params.projectId||store.projects[0]?.id||''));
+const sampleLibrary=computed(()=>route.name==='materials'||route.name==='public-negative-pool');
+const negativeSamples=computed(()=>route.name==='public-negative-pool'||route.query.sample_kind==='negative');
 const immersive=computed(()=>route.meta.immersive===true);
 const projectAllowed=computed(()=>!route.params.projectId||store.projects.some(project=>project.id===route.params.projectId));
 watch(projectAllowed,allowed=>{
@@ -33,7 +35,7 @@ const subpageTitles:Record<string,string>={
  'version-delivery-native':'模型交付','external-migration':'新畅联迁移',
  'mother-model-evaluation':'母模型评测',
 };
-const title=computed(()=>previewTitle.value||subpageTitles[String(route.name)]||(route.name==='overview'?'总览':route.name==='video-tasks'?'视频切帧':route.name==='formal-annotation'?'人工标注':route.name==='labels'?'标签管理':route.name==='ai-create'?'创建 AI 标注任务':route.name==='ai-tasks'||route.name==='native-cleaning'?'自动标注及清洗':route.name==='external-publish-native'?'外部发布（新畅联交付）':route.name==='platform-integration'?'平台对接':route.name==='migration-center'?'历史数据迁移中心':route.name==='ai-review-native'?'AI 候选审核':route.name==='public-negative-pool'?'项目公共负样本池':route.name==='materials'?'素材库':route.name==='material-upload'?'上传图片':route.name==='material-zip-import'?'ZIP 数据集导入':route.name==='upload-tasks'?'上传任务':route.name==='training-tasks'?'训练任务':route.name==='training-create'?'创建训练任务':route.name==='training-report'||route.name==='version-report'?'训练报告与评测':route.name==='version-conversions'?'转换记录与诊断':route.name==='conversion-create-native'?'创建模型转换':route.name==='conversion-detail-native'?'转换任务详情':route.name==='service-nodes-native'?'服务节点与算力':route.name==='training-environments-native'?'训练环境与母模型':route.name==='algorithms'?'算法库':menus.flatMap(group=>group.pages).find(([,page])=>page===route.params.page)?.[0]||'畅联云算法训练平台'));
+const title=computed(()=>previewTitle.value||subpageTitles[String(route.name)]||(route.name==='overview'?'总览':route.name==='video-tasks'?'视频切帧':route.name==='formal-annotation'?'人工标注':route.name==='labels'?'标签管理':route.name==='ai-create'?'创建 AI 标注任务':route.name==='ai-tasks'||route.name==='native-cleaning'?'自动标注及清洗':route.name==='external-publish-native'?'外部发布（新畅联交付）':route.name==='platform-integration'?'平台对接':route.name==='migration-center'?'历史数据迁移中心':route.name==='ai-review-native'?'AI 候选审核':sampleLibrary.value?'素材库':route.name==='material-upload'?'上传图片':route.name==='material-zip-import'?'ZIP 数据集导入':route.name==='upload-tasks'?'上传任务':route.name==='training-tasks'?'训练任务':route.name==='training-create'?'创建训练任务':route.name==='training-report'||route.name==='version-report'?'训练报告与评测':route.name==='version-conversions'?'转换记录与诊断':route.name==='conversion-create-native'?'创建模型转换':route.name==='conversion-detail-native'?'转换任务详情':route.name==='service-nodes-native'?'服务节点与算力':route.name==='training-environments-native'?'训练环境与母模型':route.name==='algorithms'?'算法库':menus.flatMap(group=>group.pages).find(([,page])=>page===route.params.page)?.[0]||'畅联云算法训练平台'));
 const projectLanding = new Set([
  'mother-model-evaluation',
  'overview','algorithms','materials','video-tasks','labels','training-tasks','ai-tasks',
@@ -131,6 +133,20 @@ function materialParent(){
  if(returnToHref.value)query.returnTo=returnToHref.value;
  return resolvedPath('materials',{projectId:projectId.value},query);
 }
+const positiveSamplesHref=computed(()=>{
+ const previous=route.name==='materials'?route:backPath(route.query.back);
+ const query=previous?.name==='materials'?{...router.resolve(previous.fullPath).query}:{};
+ if(query.sample_kind!=='positive'){
+  for(const key of ['annotation_state','processing_status','page','detail','return_scroll'])delete query[key];
+ }
+ for(const key of ['upload','create','material_scope','annotation_return'])delete query[key];
+ return {name:'materials',params:{projectId:projectId.value},query:{...query,sample_kind:'positive'}};
+});
+const publicSamplesHref=computed(()=>route.name==='public-negative-pool'?route.fullPath:{
+ name:'public-negative-pool',params:{projectId:projectId.value},query:{
+  back:route.fullPath,...(returnToHref.value?{returnTo:returnToHref.value}:{}),
+ },
+});
 function algorithmsParent(){
  const query=stringQuery(route.query,['algorithm','version','algorithm_name','version_name']);
  const algorithm=query.algorithm||String(route.params.algorithmId||route.query.algorithm||'');
@@ -325,9 +341,25 @@ onBeforeUnmount(()=>{
   </header>
   <main class="app-content" :class="{immersive}" :aria-busy="store.checking"><el-alert v-if="error" :title="error" type="error" :closable="false"/>
    <div v-if="projectAllowed&&!store.invalidated" :inert="store.checking">
+   <nav v-if="sampleLibrary" class="sample-library-tabs" aria-label="素材库样本分类">
+    <router-link :to="positiveSamplesHref" custom v-slot="{href,navigate}">
+     <a :href="href" :aria-current="negativeSamples?undefined:'page'" @click="navigate">正样本</a>
+    </router-link>
+    <router-link :to="publicSamplesHref" custom v-slot="{href,navigate}">
+     <a :href="href" :aria-current="negativeSamples?'page':undefined" @click="navigate">负样本</a>
+    </router-link>
+   </nav>
    <section v-if="route.name==='legacy'" class="legacy-page"><router-link v-if="nativePreviews[String(route.params.page)]" :to="{name:nativePreviews[String(route.params.page)],params:{projectId}}">{{ route.params.page==='服务节点'?'服务节点总览':title+'概览' }}</router-link><router-link v-if="route.params.page==='训练任务'" :to="{name:'training-create',params:{projectId}}">创建训练任务</router-link><router-link v-if="route.params.page==='自动标注及清洗'" :to="{name:'ai-tasks',params:{projectId}}">AI 标注任务</router-link><router-link v-if="route.params.page==='平台对接'" :to="{name:'platform-integration',params:{projectId}}">平台对接配置</router-link><p v-if="route.params.page==='平台对接'">打开平台对接工作台可管理总开关、立即同步、测试连接和查看联调诊断。</p><el-button tag="a" :href="legacyUrl(projectId,String(route.params.page))" type="primary">打开{{ title }}工作台</el-button><router-link :to="target('算法列表')">返回算法库</router-link></section>
    <router-view v-else :key="route.name==='training-create'?route.fullPath:route.name==='formal-annotation'?JSON.stringify([route.path,route.query.selected]):route.path"/>
    </div>
   </main>
  </div>
 </div></template>
+
+<style scoped>
+.sample-library-tabs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;max-width:460px;margin:0 0 12px;padding:4px;border:1px solid var(--ui-border);border-radius:var(--ui-radius-control);background:var(--workspace-surface)}
+.sample-library-tabs a{display:flex;align-items:center;justify-content:center;min-height:38px;border-radius:var(--ui-radius-control);color:var(--ui-text-secondary);font-size:15px;font-weight:650;text-decoration:none}
+.sample-library-tabs a[aria-current=page]{background:var(--el-fill-color);color:var(--ui-primary-strong)}
+.sample-library-tabs a:hover{color:var(--ui-primary-strong)}
+.sample-library-tabs a:focus-visible{outline:2px solid var(--ui-primary);outline-offset:1px}
+</style>
