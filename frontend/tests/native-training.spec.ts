@@ -1,7 +1,7 @@
 import {test,expect} from '@playwright/test';
 import {resolve} from 'node:path';
 import {uxSample} from './ux-sample-evidence';
-for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','union-retry','picker-cancel-race','fixed-zip','sel01b','transfer-preview-race','provider-scope','advanced-output-labels','device-gated','device-retry','device-unavailable','device-draft','device-stale-algorithm','device-stale-project','device-scheduler','creation-receipt-unknown','creation-rejected']) test('native training: '+variant,async({page},info)=>{
+for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','union-retry','picker-cancel-race','test-picker-explicit-train','test-picker-frozen-train','fixed-zip','sel01b','transfer-preview-race','provider-scope','advanced-output-labels','device-gated','device-retry','device-unavailable','device-draft','device-stale-algorithm','device-stale-project','device-scheduler','creation-receipt-unknown','creation-rejected']) test('native training: '+variant,async({page},info)=>{
  const overlay=variant==='overlay';
  const unknownCreation=variant==='creation-receipt-unknown';
  const rejectedCreation=variant==='creation-rejected';
@@ -10,6 +10,10 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
  const creationGate=new Promise<void>(resolve=>{releaseCreation=resolve});
  const previewRace=variant==='transfer-preview-race';
  const pickerCancelRace=variant==='picker-cancel-race';
+ const testPickerWithFrozenTrain=variant==='test-picker-frozen-train';
+ const testPicker=testPickerWithFrozenTrain||variant==='test-picker-explicit-train';
+ const testMembershipChecks:string[][]=[];
+ const testSummaryIds:string[][]=[];
  let releasePickerMerge=()=>{};
  const pickerMergeGate=new Promise<void>(resolve=>{releasePickerMerge=resolve});
  const providerScope=variant==='provider-scope';
@@ -160,7 +164,24 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
    expect(selectionMembers.get(data.test_selection_ref)).toEqual(fixtureIds('test').filter(id=>id!=='test-5'));
    return route.fulfill({json:{ok:true,task:{task_id:data.task_id,kind:'TRAINING',task_type:'TRAINING',status:'QUEUED',project_id:'p'}}});
   }
+  if(testPicker&&path.endsWith('/page')&&data.role==='test'){
+   const items=[
+    {id:'one',annotation_state:'annotated',training_usage:{state:'unused'}},
+    {id:'used',annotation_state:'annotated',training_usage:{state:'used',excluded:true}},
+    {id:'unknown',annotation_state:'annotated',training_usage:{state:'unknown'}},
+    {id:'unannotated',annotation_state:'unannotated',training_usage:{state:'unused'}},
+    {id:'eligible',annotation_state:'confirmed_empty',training_usage:{state:'unused'}},
+   ].map(row=>({...row,filename:row.id+'.jpg'}));
+   return route.fulfill({json:{...revision,items,page:1,page_size:40,has_next:false,total:items.length}});
+  }
   if(path.endsWith('/page')){expect(r.method()).toBe('POST');expect(data.page_size).toBeLessThanOrEqual(50);const id=data.page===1?'one':'two';return route.fulfill({json:{...revision,items:[{id,filename:id+'.jpg',annotation_state:'annotated',box_count:1,selectable:true}],page:data.page,page_size:40,has_next:data.page===1,total:null,total_pages:null}})}
+  if(testPicker&&path.endsWith('/selection-reference')&&data.role==='test'){
+   return route.fulfill({json:{selection_ref:'overlapping-test-ref',count:2,role:'test'}});
+  }
+  if(testPicker&&path.endsWith('/selection-derive')&&data.role==='test'){
+   expect(data.parent_ref).toBe('overlapping-test-ref');
+   return route.fulfill({json:{selection_ref:'overlapping-test-derived',parent_ref:data.parent_ref,count:2,role:'test'}});
+  }
   if(path.endsWith('/selection-reference')){
    expect(data.request_id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
    freezeIds.push(data.request_id);
@@ -178,6 +199,16 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
    if(unionIds.length===1||unionIds.length===3)return route.abort('connectionreset');
    return route.fulfill({json:{selection_ref:ref,count:22015+data.negative_ids.length}});
   }
+  if(testPicker&&path.endsWith('/selection-membership')){
+   if(data.role==='test'){
+    expect(['overlapping-test-ref','overlapping-test-derived']).toContain(data.selection_ref);
+    return route.fulfill({json:{items:data.image_ids.filter((id:string)=>['one','eligible'].includes(id))}});
+   }
+   expect(data.role).toBe('train');
+   expect(data.selection_ref).toBe('test-train-ref');
+   testMembershipChecks.push(data.image_ids);
+   return route.fulfill({json:{items:data.image_ids.filter((id:string)=>id==='one')}});
+  }
   if(path.endsWith('/selection-membership'))return route.fulfill({json:{items:['one']}});
   if(path.endsWith('/selection-summary')&&frozen){
    summaries++;
@@ -192,6 +223,7 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
   }
   if(path.endsWith('/selection-summary')){
    const count=data.image_ids.length;
+   if(testPicker&&data.role==='test')testSummaryIds.push(data.image_ids);
    if(pickerCancelRace&&data.summary_only&&data.image_ids.includes('background')){
     await pickerMergeGate;
     return route.fulfill({json:{...revision,requested_count:count,matched_count:count,positive_label_codes:[]}}).catch(()=>{});
@@ -264,6 +296,15 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
   const draftKey='native-training:'+JSON.stringify([receiptScope,'']);
   await page.addInitScript(([key,value])=>sessionStorage.setItem(key,value),[draftKey,
    JSON.stringify({draft:{algorithmId:'a',baseVersionId:'',trainingMode:'full',priority:41,resource:{device:'cpu'}},train:{ids:[],count:0}}),
+  ]);
+ }
+ if(testPickerWithFrozenTrain){
+  const scope=JSON.stringify(['training-v2',JSON.stringify(['local','测试']),'p','a','','','','']);
+  const selection={ids:[],reference:'test-train-ref',count:22015};
+  await page.addInitScript(([key,value])=>sessionStorage.setItem(key,value),[
+   'native-training:'+JSON.stringify([scope,'']),
+   JSON.stringify({draft:{algorithmId:'a',baseVersionId:'',trainingMode:'full',trainSelectionRef:selection.reference,
+    trainSelectionCount:selection.count,splitMode:'independent_test_set'},train:selection,positive:selection}),
   ]);
  }
  const listURL='/app/#/projects/p/training/tasks?query=原列表';
@@ -496,6 +537,56 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
   return;
  }
  const picker=page.locator('.training-materials');
+ if(testPicker){
+  const testButton=page.getByRole('button',{name:/选择独立 Test/});
+  if(!testPickerWithFrozenTrain){
+   await page.locator('.el-form-item').filter({hasText:'划分模式'}).locator('.el-select__wrapper').click();
+   await page.getByRole('option',{name:'独立 Test',exact:true}).click();
+   await testButton.click();
+   const draftedTest=picker.getByRole('checkbox',{name:'选择 one.jpg',exact:true});
+   await expect(draftedTest).toBeEnabled();
+   await draftedTest.press('Space');
+   await expect(draftedTest).toBeChecked();
+   await picker.getByRole('button',{name:'取消',exact:true}).click();
+   await expect(picker).toBeHidden();
+   await page.getByRole('button',{name:/选择训练素材.*正样本组/}).click();
+   await picker.getByRole('button',{name:'选择本页',exact:true}).click();
+   await picker.getByRole('button',{name:'确认选择',exact:true}).click();
+   await expect(picker).toBeHidden();
+  }
+  await testButton.click();
+  await expect(picker.getByRole('checkbox',{name:'选择 eligible.jpg',exact:true})).toBeEnabled();
+  for(const [filename,reason] of [['one','已在本次 Train 范围'],['used','当前范围受训练历史限制'],
+   ['unknown','独立 Test 需要可核验的训练历史'],['unannotated','独立 Test 需要正式标注']]){
+   await expect(picker.getByRole('checkbox',{name:`选择 ${filename}.jpg`,exact:true})).toBeDisabled();
+   await expect(picker.getByRole('row').filter({hasText:`${filename}.jpg`})).toContainText(reason);
+  }
+  if(!testPickerWithFrozenTrain){
+   await expect(picker.getByRole('checkbox',{name:'选择 one.jpg',exact:true})).toBeChecked();
+   await picker.getByRole('button',{name:'确认选择',exact:true}).click();
+   await expect(picker.getByRole('alert')).toContainText('独立 Test 与训练素材不能重叠');
+   expect(testSummaryIds).toEqual([]);
+   await picker.getByRole('button',{name:'清除选择',exact:true}).click();
+  }
+  await picker.getByRole('button',{name:'选择本页',exact:true}).click();
+  await picker.getByRole('button',{name:'确认选择',exact:true}).click();
+  await expect(picker).toBeHidden();
+  await expect(testButton).toContainText('1 张');
+  expect(testSummaryIds).toEqual([['eligible']]);
+  expect(testMembershipChecks).toEqual(testPickerWithFrozenTrain?[['one','used','unknown','unannotated','eligible'],['eligible']]:[]);
+  if(!testPickerWithFrozenTrain){
+   await testButton.click();
+   await picker.getByRole('button',{name:'清除选择',exact:true}).click();
+   await picker.getByRole('button',{name:'冻结全部筛选结果',exact:true}).click();
+   await expect(picker.locator('.frozen-range')).toContainText('已冻结 2 张');
+   await picker.getByRole('button',{name:'确认选择',exact:true}).click();
+   await expect(picker.getByRole('alert')).toContainText('独立 Test 与训练素材不能重叠');
+   await expect(testButton).toContainText('1 张');
+   expect(testSummaryIds).toEqual([['eligible']]);
+  }
+  expect(posts).toBe(0);
+  return;
+ }
  if(pickerCancelRace){
   const openNegatives=page.getByRole('button',{name:/从公共池添加负样本/});
   await openNegatives.click();

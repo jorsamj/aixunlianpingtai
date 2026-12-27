@@ -3,7 +3,7 @@ import NegativeCategorySelect from '../components/NegativeCategorySelect.vue';
 import MaterialPreview from '../components/MaterialPreview.vue';
 import {computed,reactive,ref,onBeforeUnmount} from 'vue';
 import {request} from './http';
-import {trainingMaterialRevision,verifyTrainingSelection,selectionMembership,listTrainingMaterials,trainingSelectionRequestId} from './training-api';
+import {findSelectionMembers,trainingMaterialRevision,verifyTrainingSelection,selectionMembership,listTrainingMaterials,trainingSelectionRequestId} from './training-api';
 import {changeFrozenExclusions,confirmFrozenEdit,confirmedFrozenExclusions,frozenEdit,frozenEditError,frozenEditKey,frozenRevisionKeys,readFrozenEdit,settledFrozenEdit} from '../../../static/modules/training-draft.js';
 const props=defineProps<{projectId:string;draftScope:string;identity:Record<string,any>;role:'train'|'test';allowedReference?:string;allowedIds?:string[];explicitOnly?:boolean;hideFullWorkbench?:boolean;poolOnly?:boolean;positiveOnly?:boolean;trainScope?:{reference?:string;ids?:string[];count?:number};initial?:{ids:string[];reference?:string;count:number};selectionPurpose?:'model_evaluation';evaluationModelVersionIds?:string[];applying?:boolean;applyError?:string}>();
 const emit=defineEmits<{confirm:[value:any];cancel:[]}>();
@@ -145,12 +145,35 @@ function clearAllSources(){
 }
 const allowedMembers=ref(new Set<string>());
 const controller=new AbortController();
-async function allowed(ids:string[]){if(props.allowedReference){const found:string[]=[];for(let offset=0;offset<ids.length;offset+=100){const response=await selectionMembership(props.projectId,{...identity(),selection_ref:props.allowedReference,image_ids:ids.slice(offset,offset+100)},controller.signal);found.push(...response.items);}return new Set(found);}return new Set(props.allowedIds||ids);}onBeforeUnmount(()=>controller.abort());
+onBeforeUnmount(()=>controller.abort());
+async function allowed(ids:string[]){
+  if(props.allowedReference){
+    return findSelectionMembers(props.projectId,{...identity(),selection_ref:props.allowedReference},ids,controller.signal);
+  }
+  return new Set(props.allowedIds||ids);
+}
 const base=`/api/v62/projects/${encodeURIComponent(props.projectId)}/training-materials`;
 // A source freeze is not the purpose-bound cohort itself: it declares the target
 // model set (so the server resolves the real class scope) but never borrows the
 // model_evaluation purpose, which belongs to the combined cohort only.
 const identity=()=>({...props.identity,role:props.role,...(poolScope.value?{negative_pool_only:true,negative_pool_scope:poolScope.value}:{}),...(props.selectionPurpose==='model_evaluation'?{evaluation_model_version_ids:[...(props.evaluationModelVersionIds||[])]}:{})});
+const independentTest=computed(()=>props.role==='test'&&!props.selectionPurpose);
+async function trainMembers(ids:string[]){
+  const reference=props.trainScope?.reference;
+  if(reference){
+    return findSelectionMembers(props.projectId,{...props.identity,role:'train',selection_ref:reference},ids,controller.signal);
+  }
+  const included=new Set(props.trainScope?.ids||[]);
+  return new Set(ids.filter(id=>included.has(id)));
+}
+function testBlocker(row:any, currentTrain:Set<string>){
+  if(!independentTest.value)return '';
+  if(currentTrain.has(row.id))return '已在本次 Train 范围';
+  if(row.training_usage?.excluded)return '当前范围受训练历史限制';
+  if(row.training_usage?.state==='unknown')return '独立 Test 需要可核验的训练历史';
+  if(row.annotation_state==='unannotated')return '独立 Test 需要正式标注';
+  return '';
+}
 // An independent evaluation chooses models, not labels: with several targets there is
 // neither a base version nor a client label list. The server resolves the real class
 // scope from the model owner, so the negative-pool views stay usable rather than
@@ -266,9 +289,16 @@ async function load(){
     const pageRevision=await trainingMaterialRevision(props.projectId,props.identity.algorithm_asset_id,controller.signal);
     if(frozenRevisionKeys.some(key=>(result as any)[key]!=null&&String((result as any)[key])!==String(pageRevision[key as keyof typeof pageRevision])))throw new Error('素材列表证据已变化，请刷新列表后重新选择');
     const incoming=result.items||[];
-    allowedMembers.value=await allowed(incoming.map((row:any)=>row.id));
+    const ids=incoming.map(row=>row.id);
+    const [allowedIds,currentTrain]=await Promise.all([allowed(ids),independentTest.value?trainMembers(ids):new Set<string>()]);
     if(controller.signal.aborted)return;
-    rows.value=incoming.map((row:any)=>({...row,selectable:row.selectable!==false&&(!trainSelection||!row.training_usage?.excluded)&&allowedMembers.value.has(row.id)&&(!poolScope.value||!row.sample_role||row.sample_role==='confirmed_negative')}));
+    allowedMembers.value=allowedIds;
+    rows.value=incoming.map((row:any)=>{
+      const testReason=testBlocker(row,currentTrain);
+      return {...row,testReason,selectable:row.selectable!==false&&!testReason&&
+        (!trainSelection||!row.training_usage?.excluded)&&allowedIds.has(row.id)&&
+        (!poolScope.value||!row.sample_role||row.sample_role==='confirmed_negative')};
+    });
     if(poolScope.value&&props.selectionPurpose!=='model_evaluation'){for(const row of rows.value){if(row.selectable===false)continue;const current=provenance.value.get(row.id);const rank=(value?:string)=>value==='algorithm'?2:value==='project'?1:0;if(!current||rank(poolScope.value)>rank(current))provenance.value.set(row.id,poolScope.value);}}
     revision.value=pageRevision;
     hasNext.value=Boolean(result.has_next);
@@ -459,6 +489,13 @@ async function confirm(){
       emit('confirm',{ids:[...selected.value],reference:finalRef,count:finalCount,revision:expected});
       return;
     }
+    if(independentTest.value){
+      const conflicts=finalRef
+        ? await findSelectionMembers(props.projectId,{...props.identity,role:'test',selection_ref:finalRef},
+            props.trainScope?.reference?[]:props.trainScope?.ids||[],controller.signal)
+        : await trainMembers([...selected.value]);
+      if(conflicts.size)throw new Error('独立 Test 与训练素材不能重叠');
+    }
     const result=await verifyTrainingSelection(props.projectId,{
       ...identity(),algorithm_asset_id:props.identity.algorithm_asset_id,
       ...(finalRef?(props.role==='test'?{test_selection_ref:finalRef}:{train_selection_ref:finalRef}):{image_ids:[...selected.value]}),
@@ -548,7 +585,7 @@ void load();
  </article>
  <el-empty v-if="!rows.length&&!busy" :description="error?'素材加载失败，请重试':'当前筛选条件下没有素材'"/>
 </div>
-<el-table v-else :data="rows" v-loading="busy" size="small" max-height="480" :empty-text="busy ? '正在加载素材' : error ? '素材加载失败，请重试' : '当前筛选条件下没有素材'"><el-table-column label="选择" width="70"><template #default="{row}"><el-checkbox :aria-label="`选择 ${row.filename||row.id}`" :model-value="isSelected(row.id)" :disabled="busy||!listReady||(reference?(!edit||!membershipReady||!members.includes(row.id)):row.selectable===false)" @change="toggle(row.id)"/></template></el-table-column><el-table-column label="预览" width="110"><template #default="{row}"><img v-if="row.thumbnail_url" :src="row.thumbnail_url" loading="lazy" :alt="row.filename||row.name" style="width:80px;height:60px;object-fit:contain"/></template></el-table-column><el-table-column label="素材" prop="filename" min-width="160" show-overflow-tooltip/><el-table-column label="正式标注"><template #default="{row}">{{annotationLabels[row.annotation_state]||row.annotation_state||'待核验'}}</template></el-table-column><el-table-column label="标注框" prop="box_count"/><el-table-column label="正式角色"><template #default="{row}">{{roleLabels[row.sample_role]||row.sample_role||'待核验'}}</template></el-table-column><el-table-column label="训练历史" min-width="140"><template #default="{row}"><template v-if="row.training_usage && row.training_usage.state!=='unknown' && row.training_usage.training_task_count != null">本算法已使用 {{row.training_usage.training_task_count}} 次<span v-if="row.training_usage.possible_training_task_count != null && row.training_usage.possible_training_task_count > 0"> · 可能使用 {{row.training_usage.possible_training_task_count}} 次</span></template><span v-else>历史证据待核验</span><small v-if="row.training_usage?.excluded" class="history-block">当前范围受训练历史限制</small></template></el-table-column></el-table><footer><nav class="picker-pagination" aria-label="素材分页"><el-button :disabled="busy||page<=1" @click="page--;load()">上一页</el-button><span>第 {{page}} 页</span><el-button :disabled="busy||!hasNext" @click="page++;load()">下一页</el-button></nav><el-button :disabled="localBusy" @click="emit('cancel')">取消</el-button><el-button type="primary" :loading="applying" :disabled="busy||(!count&&!frozenEntries.length&&!poolOnly&&!positiveOnly)" @click="confirm">{{confirmLabel}}</el-button></footer> <el-dialog v-model="selectedPanel"  :title="reference?'本页冻结成员':'已选素材'" width="min(680px,95vw)" append-to-body>
+<el-table v-else :data="rows" v-loading="busy" size="small" max-height="480" :empty-text="busy ? '正在加载素材' : error ? '素材加载失败，请重试' : '当前筛选条件下没有素材'"><el-table-column label="选择" width="70"><template #default="{row}"><el-checkbox :aria-label="`选择 ${row.filename||row.id}`" :model-value="isSelected(row.id)" :disabled="busy||!listReady||(reference?(!edit||!membershipReady||!members.includes(row.id)):row.selectable===false)" @change="toggle(row.id)"/></template></el-table-column><el-table-column label="预览" width="110"><template #default="{row}"><img v-if="row.thumbnail_url" :src="row.thumbnail_url" loading="lazy" :alt="row.filename||row.name" style="width:80px;height:60px;object-fit:contain"/></template></el-table-column><el-table-column label="素材" prop="filename" min-width="160" show-overflow-tooltip/><el-table-column label="正式标注"><template #default="{row}">{{annotationLabels[row.annotation_state]||row.annotation_state||'待核验'}}</template></el-table-column><el-table-column label="标注框" prop="box_count"/><el-table-column label="正式角色"><template #default="{row}">{{roleLabels[row.sample_role]||row.sample_role||'待核验'}}</template></el-table-column><el-table-column label="训练历史" min-width="140"><template #default="{row}"><template v-if="row.training_usage && row.training_usage.state!=='unknown' && row.training_usage.training_task_count != null">本算法已使用 {{row.training_usage.training_task_count}} 次<span v-if="row.training_usage.possible_training_task_count != null && row.training_usage.possible_training_task_count > 0"> · 可能使用 {{row.training_usage.possible_training_task_count}} 次</span></template><span v-else>历史证据待核验</span><small v-if="row.testReason||row.training_usage?.excluded" class="history-block">{{row.testReason||'当前范围受训练历史限制'}}</small></template></el-table-column></el-table><footer><nav class="picker-pagination" aria-label="素材分页"><el-button :disabled="busy||page<=1" @click="page--;load()">上一页</el-button><span>第 {{page}} 页</span><el-button :disabled="busy||!hasNext" @click="page++;load()">下一页</el-button></nav><el-button :disabled="localBusy" @click="emit('cancel')">取消</el-button><el-button type="primary" :loading="applying" :disabled="busy||(!count&&!frozenEntries.length&&!poolOnly&&!positiveOnly)" @click="confirm">{{confirmLabel}}</el-button></footer> <el-dialog v-model="selectedPanel"  :title="reference?'本页冻结成员':'已选素材'" width="min(680px,95vw)" append-to-body>
   <el-table v-if="reference" :data="rows.filter(row=>members.includes(row.id))" row-key="id" size="small" max-height="360" empty-text="当前页没有冻结成员">
    <el-table-column prop="filename" label="素材" min-width="220" show-overflow-tooltip/>
    <el-table-column label="状态" width="120"><template #default="{row}">{{edit?.excluded.includes(row.id)?'已排除':'在冻结范围'}}</template></el-table-column>

@@ -275,6 +275,17 @@ export function selectionMembership(projectId: string, payload: Record<string, u
   return post<{items: string[]}>(materialsPath(projectId) + '/selection-membership', payload, signal);
 }
 
+export async function findSelectionMembers(
+  projectId: string, scope: Record<string, unknown>, ids: string[], signal?: AbortSignal,
+) {
+  const matched = new Set<string>();
+  for (let offset = 0; offset < ids.length; offset += 100) {
+    const page = await selectionMembership(projectId, {...scope, image_ids: ids.slice(offset, offset + 100)}, signal);
+    for (const id of page.items) matched.add(id);
+  }
+  return matched;
+}
+
 // A frozen selection reference deliberately omits the browser-side id list, and the
 // evidence owners now consume it server-side. Members are never paged into the browser
 // just to restate a frozen scope.
