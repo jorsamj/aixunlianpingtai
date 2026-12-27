@@ -89,6 +89,9 @@ def _scan_task_artifacts(root: Path) -> tuple[dict[str, Any], dict[str, Any], li
             continue
         if stat.S_ISREG(info.st_mode):
             for scan in scans:
+                if scan is workspace and info.st_nlink != 1:
+                    scan["unsafe_entries"] += 1
+                    continue
                 scan["files"] += 1
                 scan["bytes"] += int(info.st_size)
             if current.parent == checkpoint_dir:
@@ -161,6 +164,10 @@ def training_storage_diagnostics(
                 workspace_bytes = int(workspace.get("temporary_logical_bytes") or 0)
                 blockers = [str(item) for item in (workspace.get("blockers") or [])]
                 classification = "reclaimable" if workspace.get("eligible") else "protected"
+                if "UNSAFE_PATH" in blockers:
+                    # A protected workspace may still contain observed task-owned files.
+                    workspace["bundle_scan"] = bundle_scan
+                    workspace_bytes = int(bundle_scan["bytes"])
             except (OSError, ValueError, KeyError, RuntimeError, TypeError, AttributeError) as error:
                 workspace_error = f"{type(error).__name__}: {error}"
         if workspace_error:
@@ -225,7 +232,8 @@ def training_storage_diagnostics(
         "scope_notes": [
             "workspace_bytes are task-owned portable bundle copies; formal "
             "models and media objects outside task artifacts are not included. "
-            "Truncated scans report observed bytes and defer exact workspace verification",
+            "Truncated scans report observed bytes and defer exact workspace verification. "
+            "Unsafe workspaces report observed single-link regular file bytes only",
             "cache_preview protects snapshots referenced by active tasks and "
             "resource holds; the scheduled Worker also requires an idle window",
             "original materials, control-plane SQLite databases and external "

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from dataclasses import replace
 from pathlib import Path
@@ -132,6 +133,32 @@ def test_storage_diagnostics_does_not_count_absent_training_copies(tmp_path):
     assert by_id["copy-present"]["workspace"]["eligible"] is True
     assert result["totals"]["reclaimable_task_count"] == 1
     assert result["totals"]["workspace_reclaimable_bytes"] == by_id["copy-present"]["workspace_bytes"]
+
+
+def test_storage_diagnostics_keeps_observed_bytes_when_shared_file_blocks_reclaim(tmp_path):
+    data, repository, artifacts = _storage(tmp_path)
+    image, checkpoint = _create_task(
+        repository, artifacts, task_id="protected-copy", status=TaskStatus.FAILED,
+        snapshot_id="a" * 64,
+    )
+    shared_file = image.with_name("shared.pt")
+    os.link(checkpoint, shared_file)
+    manifest = artifacts.artifact_path("protected-copy", "work/bundle/manifest.json")
+    observed_bytes = image.stat().st_size + manifest.stat().st_size
+
+    result = training_storage_diagnostics(data, "p", repository, artifacts, include_cache_preview=False)
+
+    task = result["tasks"][0]
+    assert task["classification"] == "protected"
+    assert "UNSAFE_PATH" in task["blockers"]
+    assert task["workspace"]["workspace_presence"]["status"] == "unknown"
+    assert task["workspace"]["eligible"] is False
+    assert task["workspace"]["bundle_scan"]["unsafe_entries"] == 1
+    assert task["workspace_bytes"] == observed_bytes
+    assert result["totals"]["workspace_protected_bytes"] == observed_bytes
+    assert result["totals"]["workspace_reclaimable_bytes"] == 0
+    assert shared_file.samefile(checkpoint)
+    assert image.is_file()
 
 
 def test_storage_cache_preview_excludes_snapshots_used_by_active_training(tmp_path, monkeypatch):
