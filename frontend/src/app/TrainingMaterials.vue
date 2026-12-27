@@ -135,6 +135,7 @@ function clearSelection() {
   count.value = 0;
   summary.value = null;
   freezeAttempt = null;
+  if(props.poolOnly)persistExplicit();
   refreshFrozenSources();
 }
 function clearAllSources(){
@@ -162,6 +163,9 @@ const confirmLabel=computed(()=>props.selectionPurpose==='model_evaluation'
   :props.poolOnly?'应用负样本选择':'确认选择');
 const provenance=ref(new Map<string,string>());
 const explicitStorageKey=()=>'training-explicit:'+JSON.stringify([props.draftScope,props.projectId,props.role,props.identity.algorithm_asset_id||'',props.poolOnly?'negative':'selection']);
+const poolDraftBase=()=>JSON.stringify([
+  props.initial?.reference||'',props.initial?.count||0,[...(props.initial?.ids||[])].sort(),
+]);
 function persistExplicit(){
   if(props.explicitOnly)return;
   const sources:Record<string,string>={};
@@ -170,7 +174,11 @@ function persistExplicit(){
     if(!recorded&&props.selectionPurpose)continue;
     sources[id]=String(recorded||source.value);
   }
-  try{sessionStorage.setItem(explicitStorageKey(),JSON.stringify({ids:[...selected.value],sources}))}catch{}
+  try{
+    sessionStorage.setItem(explicitStorageKey(),JSON.stringify({
+      ids:[...selected.value],sources,...(props.poolOnly?{poolBase:poolDraftBase()}:{}),
+    }));
+  }catch{}
 }
 function restoreExplicit(){
   if(props.explicitOnly)return;
@@ -179,13 +187,16 @@ function restoreExplicit(){
     if(!raw)return;
     const storedIds=(Array.isArray(raw.ids)?raw.ids:[]).filter((id:unknown)=>typeof id==='string');
     const sources=new Map(Object.entries(raw.sources||{}) as [string,string][]);
-    if(props.initial?.ids?.length){
+    const hasPoolBase=props.poolOnly&&typeof raw.poolBase==='string';
+    const matchesPoolBase=hasPoolBase&&raw.poolBase===poolDraftBase();
+    if(!matchesPoolBase&&(hasPoolBase||props.initial?.ids?.length)){
       // Re-opening seeds the ticked members; each one's real pool source must come
       // from the recorded provenance. A member without evidence is never guessed -
       // the confirm path refuses it instead of silently losing the source.
-      for(const id of props.initial.ids){const recorded=sources.get(id);if(recorded)provenance.value.set(id,recorded);}
+      for(const id of props.initial?.ids||[]){const recorded=sources.get(id);if(recorded)provenance.value.set(id,recorded);}
       return;
     }
+    if(matchesPoolBase&&!edit.value)reference.value='';
     selected.value=new Set(storedIds);
     provenance.value=sources;
     if(!reference.value)count.value=selected.value.size;
@@ -441,7 +452,10 @@ async function confirm(){
     }
     const expected=edit.value?.revision||revision.value;
     if(props.poolOnly||!finalCount){
-      if(!props.explicitOnly)sessionStorage.removeItem(explicitStorageKey());
+      // Applying the pool selection also requires the creation page to merge it.
+      // Keep the staged members until the accepted draft changes its baseline.
+      if(props.poolOnly&&!finalRef)persistExplicit();
+      else if(!props.poolOnly&&!props.explicitOnly)sessionStorage.removeItem(explicitStorageKey());
       emit('confirm',{ids:[...selected.value],reference:finalRef,count:finalCount,revision:expected});
       return;
     }

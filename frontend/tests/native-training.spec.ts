@@ -175,7 +175,7 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
    unionIds.push(data.request_id);
    const prior=unions.get(data.request_id),ref=prior||'union-'+data.request_id;
    unions.set(data.request_id,ref);
-   if(unionIds.length===1)return route.abort('connectionreset');
+   if(unionIds.length===1||unionIds.length===3)return route.abort('connectionreset');
    return route.fulfill({json:{selection_ref:ref,count:22015+data.negative_ids.length}});
   }
   if(path.endsWith('/selection-membership'))return route.fulfill({json:{items:['one']}});
@@ -688,7 +688,10 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
    await expect(picker.getByRole('alert')).toBeVisible();
    await page.reload();
    await openPool();
-   await picker.locator('.el-checkbox').filter({has:page.getByRole('checkbox',{name:'选择 background.jpg',exact:true})}).click();
+   const background=picker.getByRole('checkbox',{name:'选择 background.jpg',exact:true});
+   const otherBackground=picker.getByRole('checkbox',{name:'选择 other-background.jpg',exact:true});
+   await expect(background).toBeChecked();
+   expect(unionIds).toHaveLength(1);
    await apply.click();
    await expect(picker).toBeHidden();
    await expect(page.getByText(/合并后 22016 张/)).toBeVisible();
@@ -697,10 +700,44 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
    await openPool();
    await picker.getByRole('button',{name:'选择本页',exact:true}).click();
    await apply.click();
+   await expect(picker.getByRole('alert')).toBeVisible();
+   expect(unionIds[2]).not.toBe(unionIds[1]);
+   await expect(page.getByText(/合并后 22016 张/)).toBeVisible();
+   await page.reload();
+   await openPool();
+   await expect(background).toBeChecked();
+   await expect(otherBackground).toBeChecked();
+   expect(unionIds).toHaveLength(3);
+   await apply.click();
    await expect(picker).toBeHidden();
    await expect(page.getByText(/合并后 22017 张/)).toBeVisible();
-   expect(unionIds[2]).not.toBe(unionIds[1]);
+   expect(unionIds[3]).toBe(unionIds[2]);
    expect(unions.size).toBe(2);
+   await openPool();
+   await expect(background).toBeChecked();
+   await expect(otherBackground).toBeChecked();
+   await picker.getByRole('button',{name:'清除选择',exact:true}).click();
+   await page.reload();
+   await openPool();
+   await expect(background).not.toBeChecked();
+   await expect(otherBackground).not.toBeChecked();
+   await expect(page.getByText(/合并后 22017 张/)).toBeVisible();
+   expect(unionIds).toHaveLength(4);
+   // A staged clear for a different accepted pool scope cannot replace the current scope.
+   const staleDraftWritten=await page.evaluate(()=>{
+    const key=Object.keys(sessionStorage).find(value=>value.startsWith('training-explicit:')&&value.endsWith('"negative"]'));
+    if(!key)return false;
+    const journal=JSON.parse(sessionStorage.getItem(key)!);
+    journal.poolBase=JSON.stringify(['different-accepted-scope',0,[]]);
+    sessionStorage.setItem(key,JSON.stringify(journal));
+    return true;
+   });
+   expect(staleDraftWritten).toBe(true);
+   await page.reload();
+   await openPool();
+   await expect(background).toBeChecked();
+   await expect(otherBackground).toBeChecked();
+   expect(unionIds).toHaveLength(4);
    expect(posts).toBe(0);
    return;
   }
