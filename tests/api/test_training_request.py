@@ -1619,7 +1619,7 @@ def test_durable_training_requires_matching_supplement_candidate_set_identity(
     "cross_role", "spoofed_test", "stale_review", "stale_expected",
 ])
 def test_reusable_benchmark_is_resolved_server_side_into_exact_test_ids(
-    client, seeded_project, review_case,
+    client, seeded_project, review_case, monkeypatch,
 ):
     import app as app_module
     from platform_core.algorithms import save_algorithms
@@ -1704,9 +1704,18 @@ def test_reusable_benchmark_is_resolved_server_side_into_exact_test_ids(
     }]
     save_algorithms(app_module.algorithms_file(project_id), rows)
 
-    availability = client.get(
-        f"/api/v12/projects/{project_id}/algorithms/{algorithm['id']}/benchmark-reuse"
-    )
+    read_catalog = app_module.list_algorithms_internal
+
+    def read_only_requested_algorithm(requested_project, *, algorithm_id=None, summary_only=False):
+        assert requested_project == project_id
+        assert algorithm_id == algorithm['id']
+        return read_catalog(requested_project, algorithm_id=algorithm_id, summary_only=summary_only)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(app_module, 'list_algorithms_internal', read_only_requested_algorithm)
+        availability = client.get(
+            f"/api/v12/projects/{project_id}/algorithms/{algorithm['id']}/benchmark-reuse"
+        )
     assert availability.status_code == 200
     assert availability.json()["available"] is True
     assert availability.json()["test_image_count"] == 1

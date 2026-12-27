@@ -6769,13 +6769,7 @@ def repair_model_origin_history(
 @app.get("/api/v12/projects/{project_id}/algorithms/{algorithm_id}/benchmark-reuse")
 def training_benchmark_reuse(project_id: str, algorithm_id: str):
     get_project(project_id)
-    algorithm = next(
-        (
-            row for row in list_algorithms_internal(project_id)
-            if str(row.get("id") or "") == str(algorithm_id)
-        ),
-        None,
-    )
+    algorithm = next(iter(list_algorithms_internal(project_id, algorithm_id=algorithm_id, summary_only=True)), None)
     if algorithm is None:
         raise HTTPException(status_code=404, detail="算法不存在")
     try:
