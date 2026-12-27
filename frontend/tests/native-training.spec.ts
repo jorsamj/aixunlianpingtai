@@ -1,8 +1,13 @@
 import {test,expect} from '@playwright/test';
 import {resolve} from 'node:path';
 import {uxSample} from './ux-sample-evidence';
-for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','union-retry','fixed-zip','sel01b','transfer-preview-race','provider-scope','advanced-output-labels','device-gated','device-retry','device-unavailable','device-draft','device-stale-algorithm','device-stale-project','device-scheduler']) test('native training: '+variant,async({page},info)=>{
+for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','union-retry','fixed-zip','sel01b','transfer-preview-race','provider-scope','advanced-output-labels','device-gated','device-retry','device-unavailable','device-draft','device-stale-algorithm','device-stale-project','device-scheduler','creation-receipt-unknown','creation-rejected']) test('native training: '+variant,async({page},info)=>{
  const overlay=variant==='overlay';
+ const unknownCreation=variant==='creation-receipt-unknown';
+ const rejectedCreation=variant==='creation-rejected';
+ const receiptReads:string[]=[];
+ let releaseCreation!:()=>void;
+ const creationGate=new Promise<void>(resolve=>{releaseCreation=resolve});
  const previewRace=variant==='transfer-preview-race';
  const providerScope=variant==='provider-scope';
  const advancedOutputs=variant==='advanced-output-labels';
@@ -53,6 +58,12 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
    return route.fulfill({json:{id:createdId,project_id:'p',runtime_metrics:{epochs:[]}}});
   }
   if(path.endsWith('/recovery')||path.endsWith('/model-initialization')||path.endsWith('/report')||path.includes('/api/projects/p/jobs/'))return route.fulfill({status:404,json:{detail:'无历史记录'}});
+  if(unknownCreation&&createdId&&path===`/api/v62/projects/p/tasks/${createdId}`){
+   receiptReads.push(createdId);
+   expect(url.searchParams.get('reader_view')).toBe('true');
+   if(receiptReads.length===1)return route.fulfill({status:503,json:{detail:'暂时无法查询创建回执'}});
+   return route.fulfill({json:{task:{task_id:createdId,project_id:'p',algorithm_asset_id:'a',kind:'TRAINING',task_type:'TRAINING',status:'QUEUED'}}});
+  }
   if(createdId&&path==='/api/v62/projects/p/tasks/'+createdId)return route.fulfill({json:{ok:true,project_id:'p',task:{
     project_id:'p',task_id:createdId,kind:'TRAINING',status:'QUEUED',queue_priority:submittedPriority,algorithm_name:'原生训练算法'}}});
   if(path==='/api/v62/projects/p/tasks')return route.fulfill({json:{ok:true,project_id:'p',items:overlay?priorTasks:[],next_cursor:null,filter_options:{}}});
@@ -207,7 +218,14 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
    if(retryDevice)expect(data.queue_priority).toBe(43);
    if(unavailableDevice)expect(data.queue_priority).toBe(44);
    if(schedulerDevice){expect(data.target).toBe('remote');expect(data.device).toBe('auto');}
-   expect(data.epochs).toBe(250);expect(data.training_mode).toBe('full');expect(data.train_image_ids).toEqual(frozen?[]:mixed?['one','two','background']:['one','two']);if(frozen)expect(data.train_selection_ref).toBe('isolated-ref');expect(data.train_labels).toEqual(['smoke']);expect(data.validation_percent).toBe(20);expect(data.experiment_percent).toBe(20);expect(data.gpu_policy).toBe('exclusive');expect(data.expected_material_revision).toBe(1);return route.fulfill({json:{ok:true,task:{task_id:data.task_id,kind:'TRAINING',task_type:'TRAINING',status:'QUEUED',project_id:'p'}}});
+   expect(data.epochs).toBe(250);expect(data.training_mode).toBe('full');expect(data.train_image_ids).toEqual(frozen?[]:mixed?['one','two','background']:['one','two']);if(frozen)expect(data.train_selection_ref).toBe('isolated-ref');expect(data.train_labels).toEqual(['smoke']);expect(data.validation_percent).toBe(20);expect(data.experiment_percent).toBe(20);expect(data.gpu_policy).toBe('exclusive');expect(data.expected_material_revision).toBe(1);
+   if(unknownCreation){
+    createdId=data.task_id;
+    await creationGate;
+    return route.fulfill({status:503,json:{detail:'创建回执传输中断'}});
+   }
+   if(rejectedCreation)return route.fulfill({status:422,json:{detail:'素材资格已变更，请重新检查草稿'}});
+   return route.fulfill({json:{ok:true,task:{task_id:data.task_id,kind:'TRAINING',task_type:'TRAINING',status:'QUEUED',project_id:'p'}}});
   }
   if(path.endsWith('/transfer-plan')){
    if(previewRace&&data.model==='long-model-a.pt'){
@@ -766,10 +784,44 @@ for (const variant of ['ordinary','overlay','frozen','mixed','negative-first','u
   expect(Math.abs(geometry.footerBottom-geometry.bodyBottom)).toBeLessThan(2);
   await page.screenshot({path:info.outputPath('vue-creation-confirm-390x844.png'),animations:'disabled'});
  }
+ if(rejectedCreation)await page.setViewportSize({width:390,height:844});
  await page.getByRole('button',{name:'核验并创建训练',exact:true}).click();
  expect(posts).toBe(0);
- await page.getByRole('button',{name:'确认核验并创建',exact:true}).click();
+ const confirmation=page.getByRole('dialog',{name:'确认本次训练',exact:true});
+ if(rejectedCreation)await expect(confirmation.getByRole('button',{name:'复制素材冻结引用',exact:true})).toHaveCount(0);
+ if(frozen)await expect(confirmation.getByRole('button',{name:'复制素材冻结引用',exact:true})).toBeVisible();
+ await confirmation.getByRole('button',{name:'确认核验并创建',exact:true}).click();
  await expect.poll(()=>posts).toBe(1);
+ if(unknownCreation||rejectedCreation){
+  if(unknownCreation){
+   try{
+    await expect(confirmation.getByRole('button',{name:'确认核验并创建',exact:true})).toBeDisabled();
+    await expect(confirmation.getByRole('button',{name:'返回修改',exact:true})).toBeDisabled();
+    await expect(confirmation.locator('.el-dialog__headerbtn')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(confirmation).toBeVisible();
+   }finally{releaseCreation();}
+   await expect.poll(()=>receiptReads).toEqual([createdId]);
+   await expect(confirmation).toBeHidden();
+   await expect(page.getByRole('button',{name:'核验并创建训练',exact:true})).toBeDisabled();
+   const recovery=page.getByRole('button',{name:'核验原任务结果',exact:true});
+   await expect(recovery).toBeFocused();
+   await recovery.press('Enter');
+   await expect(page.getByRole('link',{name:'查看训练任务',exact:true})).toHaveAttribute('href',new RegExp(`task=${createdId}$`));
+   await expect(page.getByText('训练创建结果待核验，请查询任务 '+createdId,{exact:true})).toHaveCount(0);
+   expect(receiptReads).toEqual([createdId,createdId]);
+  }else{
+   await expect(confirmation.getByRole('alert')).toContainText('素材资格已变更，请重新检查草稿');
+   await expect(confirmation.getByRole('button',{name:'返回修改',exact:true})).toBeInViewport();
+   await page.screenshot({path:info.outputPath('training-creation-rejected-390x844.png'),animations:'disabled'});
+   await expect(page.getByRole('button',{name:'核验原任务结果',exact:true})).toHaveCount(0);
+   await confirmation.getByRole('button',{name:'返回修改',exact:true}).click();
+   await expect(confirmation).toBeHidden();
+   await expect(page.getByRole('button',{name:'核验并创建训练',exact:true})).toBeEnabled();
+  }
+  expect(posts).toBe(1);
+  return;
+ }
  if(schedulerDevice){
   expect(deviceRequestCount).toBe(1);
   await expect(page.locator('[data-device-state="loading"]')).toBeVisible();

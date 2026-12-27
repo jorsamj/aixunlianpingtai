@@ -1,5 +1,7 @@
 # AI 开发接续入口
 
+- **42.24.615 · Vue 训练创建确认窗口拆分**。`TrainingCreationConfirmation.vue` 展示核验证据并提交确认事件，训练创建页保留草稿校验、受理与待核验回执。Chrome 先复现两处失败：明确 422 被弹窗遮住，结果未知时弹窗挡住原任务核验。明确拒绝在确认窗内显示原原因，结果未知关闭确认窗并聚焦原任务核验，仅按原 task ID 查询，成功后清理旧警告。提交在途期间保持窗口，空冻结引用不显示复制。类型检查、SPA 离线核验和 Chrome 8 项定向通过，最后又复核冻结引用与 390×844 拒绝状态两项。证据见 `artifacts/test-runs/codex-training-confirmation` 和 `codex-training-confirmation-final`。
+
 - **42.24.615 · Vue 转换环境只读发现拆分**。`ConversionEnvironmentDiscovery.vue` 持有筛选、分页、候选资格和来源重试。资源页接收编辑意图并保留 v39 资源写入职责。Chrome 复现同条件重读接纳迟到候选、并行重试丢弃第二条结果两处问题。完整重读或快照失效现在取消旧重试，独立资源重试按当前快照合并。同来源同对象共用在途状态。类型检查、SPA 离线核验和 Chrome 定向 16 项通过，其中两条新增回归先失败后通过。旧版已用读取令牌和串行重试保护这两条路径。证据见 `artifacts/test-runs/codex-conversion-discovery-panel`。
 
 - **42.24.615 · 前端转换资源卡片拆分**。Vue 工作区现有 16 个主菜单项都直达各自 Vue 路由，根路径仍服务旧版 `static/index.html`。`ConversionEnvironmentResourceCard.vue` 承接资源卡片、证据展示和操作意图，页面保留请求、写入和状态归属；芯片精度评估按卡片结果计算。390px 下原状态标签实测仅 16.45px，摘要改为按宽度换列。Vue 类型检查、SPA 离线核验及 14 个 Chrome 定向用例通过，覆盖 390×844 摘要、桌面首屏、检测、发现来源重试、编辑及删除确认。证据在 `artifacts/test-runs/codex-conversion-resource-card-final`。全站视觉与旧入口功能等价仍待完整验收，本批仅在长期开发分支交付。

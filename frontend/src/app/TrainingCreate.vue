@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {computed,nextTick,reactive,ref,onBeforeUnmount,useId,watch} from 'vue';
 import {useRoute,useRouter} from 'vue-router';
-import {ElDialog} from 'element-plus';
+import {ElDialog,type ButtonInstance} from 'element-plus';
 import {Cpu, Files, Search, Setting} from '@element-plus/icons-vue';
 import {request} from './http';
 import {readWorkspaceSession,useWorkspace,workspaceActorKey} from './main';
@@ -10,7 +10,7 @@ import TrainingMaterials from './TrainingMaterials.vue';
 import ModelTransferPlan from './ModelTransferPlan.vue';
 import TrainingAdvancedLabels from './TrainingAdvancedLabels.vue';
 import TrainingHistoricalMaterials from './TrainingHistoricalMaterials.vue';
-import ReadOnlyFacts from '../components/ReadOnlyFacts.vue';
+import TrainingCreationConfirmation from './TrainingCreationConfirmation.vue';
 import {previewMatchesOutputLabels,type AdvancedOutputLabel,type TransferPreview} from './training-output-labels';
 import {removeResolvedTrainingMaterials} from '../../../static/modules/training-material-summary-runtime.js';
 import {createTrainingDraft,trainingConfigurationDefaults,trainingInheritedDefaults,trainingInheritedActual,trainingBaseVersionFromAlgorithm,trainingDraftToRequest} from '../../../static/modules/training-draft.js';
@@ -206,7 +206,7 @@ const confirmFacts=computed<[string,unknown][]>(()=>[
   ['正式 GT 标签',draft.newLabelCodes.join('、')||'继承版本合同'],
   ['Epochs',draft.config.epochs],['图像尺寸',draft.config.imgsz],
   ['Batch',draft.resource.batch],['精度',draft.config.precision||'自动'],
-  ['素材冻结引用',draft.trainSelectionRef||positive.value.reference||'未提供'],
+  ['素材冻结引用',draft.trainSelectionRef||positive.value.reference],
 ]);
 function motherModelUnavailable(row:any){
   if(target.value?.type==='local'&&target.value.environment_status&&target.value.environment_status!=='AVAILABLE')return '本机训练环境尚不可用';
@@ -293,6 +293,7 @@ async function loadProjectLabels(){try{const r=await request<any>(`/api/v12/proj
 async function previewFixed(){busy.value=true;error.value='';try{const signature=JSON.stringify(fixedScope.value);const result=await trainingApi.previewFixedZip(projectId,{...fixedScope.value,review_all_training_backgrounds:backgroundConfirmed.value},controller.signal);if(signature!==JSON.stringify(fixedScope.value))throw new Error('选择已变化，请重新预览');fixedPreview.value=result;fixedSignature.value=signature;const key='fixed-freeze:'+draftScope.value;let saved:any=null;try{saved=JSON.parse(sessionStorage.getItem(key)||'null')}catch{};fixedRequestId.value=saved?.signature===signature&&saved?.digest===result.preview_digest?saved.id:trainingApi.trainingSelectionRequestId();sessionStorage.setItem(key,JSON.stringify({signature,digest:result.preview_digest,id:fixedRequestId.value}));}catch(e){error.value=(e as Error).message}finally{busy.value=false}}
 
 const benchmark=ref<any>(null),backgroundConfirmed=ref(false),negativePreview=ref<any>(null),negativeConfirmed=ref(false),negativeReceipt=ref<string[]>([]),negativeReceiptKey=ref(''),finalConfirm=ref(false),preview=ref<any>(null);
+const receiptRecoveryButton=ref<ButtonInstance>();
 const backgroundConfirmationScope=ref('');
 // A task-level negative receipt is bound to the exact negative member set it was confirmed for.
 const negativeReceiptCurrent=computed(()=>negativeReceipt.value.length>0&&negativeReceiptKey.value===negative.value.ids.slice().sort().join(','));
@@ -556,7 +557,26 @@ function assertFinalActionReady(){
  if(blocker)throw new Error(blocker);
 }
 async function load(){const epoch=++loadEpoch;busy.value=true;ready.value=false;try{if(!algorithmId){await searchAlgorithms();return;}void refreshTrainingDevices(epoch);const response=await request<any>(`/api/v12/projects/${encodeURIComponent(projectId)}/algorithms/${encodeURIComponent(algorithmId)}`,{signal:controller.signal});if(epoch!==loadEpoch)return;asset.value=response.algorithm;try{const pb:any=await request(`/api/v63/external-algorithm-platform/projects/${encodeURIComponent(projectId)}/algorithms/${encodeURIComponent(algorithmId)}/pretrained-bases`,{signal:controller.signal});pretrainedBases.value=pb.items||[];}catch{pretrainedBases.value=[];}let resolution:any=null;try{resolution=await request(`/api/v63/external-algorithm-platform/projects/${encodeURIComponent(projectId)}/algorithms/${encodeURIComponent(algorithmId)}/base-resolution`,{signal:controller.signal});}catch{resolution=null;}if(epoch!==loadEpoch)return;baseResolution.value=resolution;applyCreationBase(resolution);Object.assign(draft.config,defaults,{imgsz:null},trainingInheritedDefaults(asset.value));const [options,benchmarkView]:any=await Promise.all([trainingApi.loadTrainingOptions(projectId,algorithmId,controller.signal),trainingApi.loadTrainingBenchmark(projectId,algorithmId,controller.signal).catch((cause:Error)=>({available:false,reason:'固定 Test 基准读取失败，请刷新后再启用复用：'+cause.message}))]);if(epoch!==loadEpoch)return;targets.value=options.targets||[];serverPresets.value=options.training_presets||null;targetId.value=targets.value.find(row=>row.status==='ready')?.id||'';chooseTarget();changeMode();benchmark.value=benchmarkView;try{const saved=JSON.parse(sessionStorage.getItem(draftStorageKey.value)||'null');if(saved?.draft?.algorithmId===algorithmId){Object.assign(draft,createTrainingDraft(saved.draft));if(baseMode.value==='authoritative'){draft.baseVersionId=String(creationBase.value?.version_id||'');}else{draft.baseVersionId='';}if(saved.targetId){targetId.value=targets.value.some(t=>t.id===saved.targetId)?saved.targetId:'';engineKey.value=target.value?.algorithms?.some((a:any)=>a.key===saved.engineKey)?saved.engineKey:'';}train.value=saved.train||train.value;positive.value=saved.positive||train.value;negative.value=saved.negative||negative.value;test.value=saved.test||test.value;labels.value=train.value.summary?.positive_label_codes||[];if(saved.outputLabelScope!==outputLabelScope.value)draft.advancedLabelConfig=[];if(saved.historicalEvidence?.versionId===draft.baseVersionId&&saved.historicalEvidence.positiveRef&&saved.historicalEvidence.positiveRef===positive.value.reference)historicalEvidence.value=saved.historicalEvidence;}}catch{}await loadSource(epoch);if(epoch!==loadEpoch)return;if(trainingApi.pendingTrainingCreation(projectId,receiptScope))stage.value='unknown';legacyReceiptWarning.value=sessionStorage.getItem('training-create-pending:'+legacyReceiptScope)!==null;ready.value=true;}catch(e){if(epoch===loadEpoch)error.value=(e as Error).message}finally{if(epoch===loadEpoch)busy.value=false}}
-async function inspect(){if(legacyReceiptWarning.value)return;try{assertFinalActionReady();requireConfirmedOutputLabels();assertManualResources();if(source&&benchmark.value?.available&&benchmark.value.source_version_id===source.versionId&&(!draft.benchmarkReuseEnabled||draft.splitMode==='fixed_zip_train_val_test'||draft.testMaterialIds.length||draft.testSelectionRef))throw new Error('请保留来源版本的固定 Test 基准');if(draft.splitMode==='fixed_zip_train_val_test'&&(!fixedPreview.value||fixedSignature.value!==JSON.stringify(fixedScope.value)||fixedPreview.value.issue_count||fixedPreview.value.conflict_count))throw new Error('请先完成无问题的固定 ZIP 划分预览');preview.value=payload();previewSignature.value=JSON.stringify(draft);finalConfirm.value=true;error.value='';}catch(e){error.value=(e as Error).message}}
+function inspect(){
+ if(busy.value||legacyReceiptWarning.value||stage.value!=='idle')return;
+ try{
+  assertFinalActionReady();
+  requireConfirmedOutputLabels();
+  assertManualResources();
+  if(source&&benchmark.value?.available&&benchmark.value.source_version_id===source.versionId&&
+    (!draft.benchmarkReuseEnabled||draft.splitMode==='fixed_zip_train_val_test'||draft.testMaterialIds.length||draft.testSelectionRef)){
+   throw new Error('请保留来源版本的固定 Test 基准');
+  }
+  if(draft.splitMode==='fixed_zip_train_val_test'&&
+    (!fixedPreview.value||fixedSignature.value!==JSON.stringify(fixedScope.value)||fixedPreview.value.issue_count||fixedPreview.value.conflict_count)){
+   throw new Error('请先完成无问题的固定 ZIP 划分预览');
+  }
+  preview.value=payload();
+  previewSignature.value=JSON.stringify(draft);
+  finalConfirm.value=true;
+  error.value='';
+ }catch(e){error.value=(e as Error).message;}
+}
 async function diagnose(){busy.value=true;try{const signature=JSON.stringify(draft);const response=await trainingApi.trainingCompatibility(projectId,{...payload(),...identity.value,limit:50},controller.signal);if(controller.signal.aborted||JSON.stringify(draft)!==signature)return;diagnosis.value=response;diagnosisSignature.value=signature;diagnosisSelected.value=[];}catch(e){error.value=(e as Error).message}finally{busy.value=false}}
 async function resolveExclusion(){if(draft.trainSelectionRef||!diagnosisSelected.value.length)return;if((diagnosis.value?.items||[]).some((row:any)=>row.issue_type==='content_hash_leakage'&&diagnosisSelected.value.includes(row.image_id))){error.value='内容重叠需要审核 Train / Test 角色调整';return;}busy.value=true;try{if(JSON.stringify(draft)!==diagnosisSignature.value)throw new Error('草稿已变化，请重新诊断');const response:any=await trainingApi.trainingCompatibility(projectId,{...payload(),...identity.value,selection_action:'RESOLVE_SELECTION',expected_material_revision:diagnosis.value.material_revision,expected_annotation_revision:diagnosis.value.annotation_revision,selection:{image_ids:diagnosisSelected.value}},controller.signal);if(controller.signal.aborted||JSON.stringify(draft)!==diagnosisSignature.value)return;resolvedExclusion.value=response;exclusionConfirmed.value=false;}catch(e){error.value=(e as Error).message}finally{busy.value=false}}
 async function applyExclusion(){if(!resolvedExclusion.value||!exclusionConfirmed.value)return;busy.value=true;try{if(JSON.stringify(draft)!==diagnosisSignature.value)throw new Error('草稿已变化，请重新诊断');const beforeScope=trainingScopeIdentity.value;removeResolvedTrainingMaterials({update:(patch:any)=>Object.assign(draft,patch)},draft,resolvedExclusion.value.matching_image_ids,resolvedExclusion.value);for(const selection of [positive,negative]){const ids=selection.value.ids.filter(id=>draft.materialIds.includes(id));selection.value={...selection.value,ids,count:ids.length};}train.value={...train.value,ids:[...draft.materialIds],count:draft.materialIds.length,summary:null};test.value={...test.value,ids:[...draft.testMaterialIds],count:draft.testMaterialIds.length,summary:null};if(trainingScopeIdentity.value!==beforeScope)invalidateTrainingScopeConfirmations();resolvedExclusion.value=null;for(const role of ['train','test'] as const){const selection=role==='train'?train:test;if(!selection.value.count)continue;const revision=await trainingApi.trainingMaterialRevision(projectId,algorithmId,controller.signal);const summary=await trainingApi.verifyTrainingSelection(projectId,{...identity.value,algorithm_asset_id:algorithmId,role,image_ids:selection.value.ids},revision,selection.value.count,controller.signal);if(controller.signal.aborted)return;selection.value={...selection.value,revision,summary};}diagnosis.value=null;backgroundConfirmed.value=false;negativePreview.value=null;negativeConfirmed.value=false;poolEvidence.value=null;diagnosisSignature.value='';diagnosisSelected.value=[];resolvedExclusion.value=null;exclusionConfirmed.value=false;finalConfirm.value=false;error.value='已审计调整本次选择；创建前将重新执行全部准入核验';}catch(e){error.value=(e as Error).message}finally{busy.value=false}}
@@ -626,12 +646,13 @@ function assertBackgroundScopeCurrent(){
  }
 }
 async function submit(){
- if(busy.value||legacyReceiptWarning.value||!finalConfirm.value)return;
+ if(busy.value||legacyReceiptWarning.value||!finalConfirm.value||stage.value!=='idle')return;
  try{assertFinalActionReady();assertBackgroundScopeCurrent();}catch(cause){finalConfirm.value=false;error.value=(cause as Error).message;return;}
  if(JSON.stringify(draft)!==previewSignature.value){finalConfirm.value=false;error.value='草稿已变化，请重新预览确认';return;}
  const signature=JSON.stringify(draft);
  const submittedBackground=backgroundConfirmed.value;
  const submittedBackgroundScope=backgroundConfirmationScope.value;
+ error.value='';
  busy.value=true;
  try{
   await verifySession();
@@ -655,9 +676,26 @@ async function submit(){
  }catch(e){
   error.value=(e as Error).message;
   try{stage.value=trainingApi.pendingTrainingCreation(projectId,receiptScope)?'unknown':'idle';}catch(journalError){stage.value='unknown';error.value=(journalError as Error).message;}
+  if(stage.value==='unknown')finalConfirm.value=false;
  }finally{busy.value=false}
 }
-async function recover(){if(busy.value)return;busy.value=true;try{await verifySession();result.value=await trainingApi.recoverNativeTraining(projectId,controller.signal,receiptScope);if(result.value){taskId.value=result.value.task_id;stage.value='created';}}catch(e){error.value=(e as Error).message}finally{busy.value=false}}
+function focusReceiptRecovery(){
+ if(stage.value==='unknown')receiptRecoveryButton.value?.ref?.focus();
+}
+async function recover(){
+ if(busy.value)return;
+ busy.value=true;
+ try{
+  await verifySession();
+  result.value=await trainingApi.recoverNativeTraining(projectId,controller.signal,receiptScope);
+  if(result.value){
+   taskId.value=result.value.task_id;
+   stage.value='created';
+   error.value='';
+  }
+ }catch(e){error.value=(e as Error).message;}
+ finally{busy.value=false;}
+}
 watch(()=>draft.splitMode,()=>{const normalized=createTrainingDraft(draft);draft.testMaterialIds=normalized.testMaterialIds;draft.testSelectionRef=normalized.testSelectionRef;draft.testSelectionCount=normalized.testSelectionCount;draft.experimentPercent=normalized.experimentPercent;draft.validationPercent=normalized.validationPercent;if(draft.splitMode!=='independent_test_set')test.value={ids:[],count:0};if(draft.splitMode==='fixed_zip_train_val_test'){if(!fixedSources.value.length)void loadFixedSources();if(!projectLabels.value.length)void loadProjectLabels();}});
 watch(trainingScopeIdentity,(value,previous)=>{if(!ready.value||value===previous)return;invalidateTrainingScopeConfirmations();},{flush:'sync'});
 watch(()=>JSON.stringify(draft),value=>{if(finalConfirm.value&&value!==previewSignature.value)finalConfirm.value=false;});
@@ -709,7 +747,7 @@ void load();
   </component>
   <el-alert v-if="inheritedBaseVersion&&externalAlgorithm" title="新畅联正式 PT 预训练" type="info" :closable="false">当前基座来自该算法最新正式有效 PT，将以预训练权重重新开始训练，不执行断点恢复；类别顺序已由服务端核验。</el-alert>
 <el-alert v-if="legacyReceiptWarning" class="training-journal-warning" type="warning" :closable="false" title="检测到无法确认账号的旧训练回执。请先在训练任务中核对原操作。"/>
-<el-alert v-if="error" :title="error" type="error" :closable="false"/><div v-if="baseBlocked&&!error" class="base-block" role="alert"><el-alert :title="baseBlocked.message" type="warning" :closable="false"/><p class="base-block-code">错误码：{{baseBlocked.code}}</p><p v-if="baseBlocked.solution" class="base-block-solution">{{baseBlocked.solution}}</p><p class="base-block-actions">可核对真实状态：<a :href="algorithmsRoute">算法库中的版本与 PT 记录</a><a :href="environmentsRoute">训练环境与母模型校验</a><a v-if="externalAlgorithm" :href="platformIntegrationRoute">平台对接重新同步</a></p></div><el-button v-if="error&&!busy" size="small" @click="load">重新读取初始化</el-button><el-skeleton v-if="busy&&!ready" :rows="8" animated/><template v-if="ready"><!-- The draft owns training-parameter validation (inspect/submit + server admission). Native
+<el-alert v-if="error&&!finalConfirm" :title="error" type="error" :closable="false"/><div v-if="baseBlocked&&!error" class="base-block" role="alert"><el-alert :title="baseBlocked.message" type="warning" :closable="false"/><p class="base-block-code">错误码：{{baseBlocked.code}}</p><p v-if="baseBlocked.solution" class="base-block-solution">{{baseBlocked.solution}}</p><p class="base-block-actions">可核对真实状态：<a :href="algorithmsRoute">算法库中的版本与 PT 记录</a><a :href="environmentsRoute">训练环境与母模型校验</a><a v-if="externalAlgorithm" :href="platformIntegrationRoute">平台对接重新同步</a></p></div><el-button v-if="error&&!busy&&!finalConfirm" size="small" @click="load">重新读取初始化</el-button><el-skeleton v-if="busy&&!ready" :rows="8" animated/><template v-if="ready"><!-- The draft owns training-parameter validation (inspect/submit + server admission). Native
      constraint validation must never block the submit event: Element Plus renders number inputs with
      step="1", so decimal custom hyper-parameters (lr0, lrf, momentum…) inside the collapsed advanced
      section would silently prevent "核验并创建训练" from running at all. -->
@@ -844,11 +882,13 @@ void load();
   <p class="summary-status" role="status">{{stage==='idle'?'提交前核验训练资格与素材范围':stageLabel}}</p>
 </aside>
 </div>
-<el-dialog append-to-body v-model="finalConfirm" title="确认本次训练" width="min(720px, 94vw)" :close-on-click-modal="false"><ReadOnlyFacts compact two-column :truncate="['素材冻结引用']" :fields="confirmFacts"/><p>实际 Worker、冻结划分与类别顺序在任务创建后由服务端确认；此处不会提前宣称训练成功。</p><details class="training-confirm-evidence"><summary>查看本次核验证据</summary><pre>{{JSON.stringify(preview,null,2)}}</pre></details><template #footer><el-button @click="finalConfirm=false" :disabled="busy">返回修改</el-button><el-button type="primary" @click="submit" :loading="busy">确认核验并创建</el-button></template></el-dialog><footer v-if="!embedded"><el-button v-if="stage==='unknown'" :disabled="busy" @click="recover">核验原任务结果</el-button><el-button type="primary" native-type="submit" :disabled="busy||legacyReceiptWarning||stage==='unknown'||stage==='created'">核验并创建训练</el-button><a v-if="stage==='created'" :href="'/app/#/projects/'+encodeURIComponent(projectId)+'/training/tasks?task='+encodeURIComponent(taskId)">查看训练任务</a><span v-if="taskId">任务 {{taskId}} · {{stageLabel}}</span></footer></el-form><el-dialog append-to-body :model-value="!!picker" title="选择训练素材" width="90%" :close-on-click-modal="false" @close="picker=null"><TrainingMaterials v-if="picker" :key="picker" :project-id="projectId" :draft-scope="draftScope" :identity="identity" :role="picker==='test'?'test':'train'" :pool-only="picker==='negative'" :positive-only="picker==='train'" :explicit-only="picker==='robustness'" :hide-full-workbench="!!source" :train-scope="{reference:draft.trainSelectionRef,ids:draft.materialIds,count:draft.trainSelectionCount}" :allowed-reference="picker==='robustness'?draft.trainSelectionRef:undefined" :allowed-ids="picker==='robustness'&&!draft.trainSelectionRef?draft.materialIds:undefined" :initial="picker==='robustness'?{ids:draft.robustness_policy.selection.image_ids||[],count:draft.robustness_policy.selection.image_ids?.length||0}:picker==='train'?positive:picker==='negative'?negative:test" @confirm="selected" @cancel="picker=null"/></el-dialog></template></div><footer v-if="embedded&&ready" class="creation-footer">
+<TrainingCreationConfirmation :open="finalConfirm" :busy="busy" :fields="confirmFacts" :preview="preview" :error="error"
+ @dismiss="finalConfirm=false" @confirm="submit" @closed="focusReceiptRecovery"/>
+<footer v-if="!embedded"><el-button v-if="stage==='unknown'" ref="receiptRecoveryButton" :disabled="busy" @click="recover">核验原任务结果</el-button><el-button type="primary" native-type="submit" :disabled="busy||legacyReceiptWarning||stage==='unknown'||stage==='created'">核验并创建训练</el-button><a v-if="stage==='created'" :href="'/app/#/projects/'+encodeURIComponent(projectId)+'/training/tasks?task='+encodeURIComponent(taskId)">查看训练任务</a><span v-if="taskId">任务 {{taskId}} · {{stageLabel}}</span></footer></el-form><el-dialog append-to-body :model-value="!!picker" title="选择训练素材" width="90%" :close-on-click-modal="false" @close="picker=null"><TrainingMaterials v-if="picker" :key="picker" :project-id="projectId" :draft-scope="draftScope" :identity="identity" :role="picker==='test'?'test':'train'" :pool-only="picker==='negative'" :positive-only="picker==='train'" :explicit-only="picker==='robustness'" :hide-full-workbench="!!source" :train-scope="{reference:draft.trainSelectionRef,ids:draft.materialIds,count:draft.trainSelectionCount}" :allowed-reference="picker==='robustness'?draft.trainSelectionRef:undefined" :allowed-ids="picker==='robustness'&&!draft.trainSelectionRef?draft.materialIds:undefined" :initial="picker==='robustness'?{ids:draft.robustness_policy.selection.image_ids||[],count:draft.robustness_policy.selection.image_ids?.length||0}:picker==='train'?positive:picker==='negative'?negative:test" @confirm="selected" @cancel="picker=null"/></el-dialog></template></div><footer v-if="embedded&&ready" class="creation-footer">
  <el-button class="creation-cancel" :disabled="busy" @click="emit('cancel')">{{stage==='created'?'关闭':'取消'}}</el-button>
  <el-button v-if="step>1&&stage==='idle'" :disabled="busy" @click="changeStep(step-1)">上一步</el-button>
  <el-button v-if="step<3" type="primary" :disabled="busy" @click="changeStep(step+1)">下一步</el-button>
- <el-button v-else-if="stage==='unknown'" :disabled="busy" @click="recover">核验原任务结果</el-button>
+ <el-button v-else-if="stage==='unknown'" ref="receiptRecoveryButton" :disabled="busy" @click="recover">核验原任务结果</el-button>
  <el-button v-else-if="stage==='created'" type="primary" :disabled="busy" @click="emit('viewTask',taskId)">查看训练任务</el-button>
  <el-button v-else type="primary" native-type="submit" :form="formId" :disabled="busy||legacyReceiptWarning">核验并创建训练</el-button>
  <span v-if="taskId" role="status">任务 {{taskId}} · {{stageLabel}}</span>
@@ -949,8 +989,6 @@ void load();
 .mother-model-option { display:flex; align-items:center; gap:12px; min-width:0; }
 .mother-model-option strong, .mother-model-option span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .mother-model-option span { margin-left:auto; color:var(--workspace-muted, #606266); font-size:12px; }
-.training-confirm-evidence summary { color: var(--workspace-muted); }
-.training-confirm-evidence pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
 </style>
 
 <style scoped>
