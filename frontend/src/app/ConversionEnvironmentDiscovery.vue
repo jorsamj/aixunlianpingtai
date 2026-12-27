@@ -215,7 +215,7 @@ watch(() => props.projectId, () => {
  discoveryOffset.value = 0;
  discoveryVersionOptions.value = [];
 });
-defineExpose({invalidate: invalidateDiscovery});
+defineExpose({invalidate: invalidateDiscovery, isCandidateActive: discoveryCandidateActive});
 </script>
 
 <template>

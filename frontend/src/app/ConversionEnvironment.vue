@@ -27,7 +27,7 @@ const resources=shallowRef<DeployResource[]>([]);
 const resourcesUpdated=ref('');
 const editing=ref(false);
 const selected=shallowRef<DeployResource|null>(null);
-const selectedCandidateId=ref('');
+const selectedCandidate=shallowRef<ConversionDiscoveryCandidate|null>(null);
 const saving=ref(false);
 const startingId=ref(''),readingId=ref(''),localChecking=ref(false);
 const checkErrors=reactive<Record<string,string>>({});
@@ -91,29 +91,34 @@ function switchTab(value:string|number){
   if(value==='catalog')catalogOpened.value=true;
   if(value==='resources')void load();
 }
-function startEditing(row:DeployResource|null,candidateId=''){
+function startEditing(row:DeployResource|null,candidate:ConversionDiscoveryCandidate|null=null){
   if(locked.value||reads.errors.resources||row?.builtin)return;
-  actionError.value='';notice.value='';selected.value=row;selectedCandidateId.value=candidateId;editing.value=true;
+  actionError.value='';notice.value='';selected.value=row;selectedCandidate.value=candidate;editing.value=true;
 }
 function closeEditor(){
   if(saving.value)return;
-  editing.value=false;selected.value=null;selectedCandidateId.value='';actionError.value='';
+  editing.value=false;selected.value=null;selectedCandidate.value=null;actionError.value='';
 }
 async function save(configuration:ResourceSavePayload){
   if(saving.value||!editing.value)return;
+  const candidate=selectedCandidate.value;
+  if(candidate&&!discoveryPanel.value?.isCandidateActive(candidate)){
+    actionError.value='候选证据已过期或失效，请关闭配置窗口并重新读取环境信息。';
+    return;
+  }
   const id=selected.value?.id||'';
   saving.value=true;actionError.value='';notice.value='';
   try{
-    await saveResourceConfiguration(id,configuration,controller.signal,selected.value?.config_revision,selectedCandidateId.value||undefined);
+    await saveResourceConfiguration(id,configuration,controller.signal,selected.value?.config_revision,candidate?.candidate_id);
     if(controller.signal.aborted)return;
     invalidateDiscovery();
-    editing.value=false;selected.value=null;selectedCandidateId.value='';notice.value='资源已保存，可以读取状态或执行检测。';
+    editing.value=false;selected.value=null;selectedCandidate.value=null;notice.value='资源已保存，可以读取状态或执行检测。';
     await load();
   }catch(error){
     if(controller.signal.aborted)return;
     const status=(error as {httpStatus?:number})?.httpStatus;
     if(status&&status>=400&&status<500){actionError.value=failureText(error);return}
-    editing.value=false;selected.value=null;
+    editing.value=false;selected.value=null;selectedCandidate.value=null;
     actionError.value=`未收到有效保存回执，请先核对已重新读取的资源列表再修改。${failureText(error)}`;
     await load();
   }finally{saving.value=false}
@@ -171,17 +176,17 @@ function invalidateDiscovery() {
 function chooseDiscoveredResource(item:ConversionDiscoveryCandidate){
  const row=resources.value.find(candidate=>candidate.id===item.resource_id);
  if(!row){actionError.value='该候选不在当前已登记的资源配置快照中，请先刷新资源列表，再重新读取环境信息。未发起保存。';return}
- startEditing(row,item.candidate_id);
+ startEditing(row,item);
 }
 function startNewFromDiscoveryCandidate(item:ConversionDiscoveryCandidate){
- actionError.value='';notice.value='';selectedCandidateId.value=item.candidate_id;
+ actionError.value='';notice.value='';selectedCandidate.value=item;
  selected.value={id:'',name:`${item.display_name} 的转换资源`,kind:item.kind,mode:'agent',remark:''};
  editing.value=true;
 }
 watch(resources,()=>{invalidateDiscovery()});
 watch(()=>props.projectId,()=>{
  actionError.value='';
- if(!saving.value){editing.value=false;selected.value=null}
+ if(!saving.value){editing.value=false;selected.value=null;selectedCandidate.value=null}
 });
 </script>
 

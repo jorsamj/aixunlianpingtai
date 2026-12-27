@@ -1,6 +1,66 @@
 import {expect,test,type Page} from '@playwright/test';
 import {resolve} from 'node:path';
 
+for (const mode of ['agent', 'local'] as const) {
+ test(`Vue ${mode} discovery rejects a candidate that expires in the resource editor`, async ({page}, info) => {
+  await page.setViewportSize(mode==='agent'?{width:390,height:844}:{width:1440,height:900});
+  const clock = (minute: number) => new Date(Date.UTC(2026, 11, 27, 4, minute));
+  await page.clock.setFixedTime(clock(0));
+  const writes: Array<{method: string; candidate: string | undefined; revision: string | undefined}> = [];
+  let observations = 0;
+  const resource = {id:'fixture-rk', name:'隔离本机资源', kind:'rockchip', mode:'local', config_revision:'fixture-revision', status:'ready'};
+  await page.route('**/app/**', route => {
+   const path = new URL(route.request().url()).pathname.slice(5) || 'index.html';
+   return route.fulfill({path:resolve('../static/vue-app', path), contentType:path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'text/html'});
+  });
+  await page.route('**/api/**', route => {
+   const request = route.request();
+   const {pathname} = new URL(request.url());
+   if (pathname==='/api/auth/session') return route.fulfill({json:{authenticated:true, user:{username:'隔离用户'}}});
+   if (pathname==='/api/projects') return route.fulfill({json:[{id:'p', name:'隔离项目'}]});
+   if (pathname==='/api/v66/projects/p/conversion-environment/discover') {
+    const index = observations++;
+    return route.fulfill({json:{ok:true, read_only:true, project_id:'p', observed_at:clock(index*2).toISOString(),
+     query:{mode:null, kind:'', sdk_version:'', source:'', chip:'', precision:'', resource_id:'', node_id:'', environment_id:'', live_remote:false, limit:100, offset:0},
+     total:1, matched:1, page:{limit:100, offset:0, returned:1, has_more:false}, counts:{available:1, checking:0, not_checked:0, expired:0, unavailable:0}, failures:[], target_notices:[],
+     items:[{candidate_id:`ce_fixture_${index}`,source:mode,mode,kind:'rockchip',resource_id:mode==='agent'?'':resource.id,node_id:mode==='agent'?'fixture-node':'',
+      environment_id:'fixture-environment',display_name:'隔离候选',sdk_version:'2.3.2',targets:['rockchip'],chip_capabilities:[],state:'available',reason_code:'',reason:'',
+      observed_at:clock(index*2).toISOString(),expires_at:clock(index*2+1).toISOString(),evidence_source:mode==='agent'?'agent_report':'local_cached_observation',selectable:true}]}});
+   }
+   if (pathname.startsWith('/api/v39/deploy/resources') && request.method()!=='GET') {
+    const headers = request.headers();
+    writes.push({method:request.method(),candidate:headers['x-conversion-discovery-candidate'],revision:headers['if-match']});
+    if (observations===1) return route.fulfill({status:409,json:{detail:'夹具中的服务端已拒绝过期候选'}});
+    return route.fulfill({json:{...resource, mode, ...request.postDataJSON()}});
+   }
+   if (pathname==='/api/v39/deploy/resources') return route.fulfill({json:{ok:true,items:[resource]}});
+   return route.fulfill({json:{ok:true,items:[]}});
+  });
+  await page.goto('/app/#/projects/p/conversion-environment');
+  const panel = page.getByLabel('转换环境只读发现');
+  const read = panel.getByRole('button',{name:'读取环境信息',exact:true});
+  const choose = panel.getByRole('button',{name:mode==='agent'?'基于此候选新增资源':'编辑已登记资源',exact:true});
+  const editor = page.getByRole('dialog',{name:mode==='agent'?'新增部署资源':'编辑部署资源',exact:true});
+  await read.click();
+  await choose.click();
+  await editor.getByRole('textbox',{name:'备注',exact:true}).fill('过期前填写的备注');
+  await page.clock.setFixedTime(clock(1));
+  await editor.getByRole('button',{name:'保存并返回',exact:true}).click();
+  await expect(editor.getByRole('alert')).toContainText('候选证据已过期或失效');
+  expect(writes).toEqual([]);
+  await expect(editor.getByRole('textbox',{name:'备注',exact:true})).toHaveValue('过期前填写的备注');
+  await editor.screenshot({path:info.outputPath('expired-candidate-editor.png'),animations:'disabled'});
+
+  await editor.getByRole('button',{name:'取消',exact:true}).click();
+  await page.clock.setFixedTime(clock(2));
+  await read.click();
+  await choose.click();
+  await editor.getByRole('button',{name:'保存并返回',exact:true}).click();
+  await expect(editor).toBeHidden();
+  expect(writes).toEqual([{method:mode==='agent'?'POST':'PUT',candidate:'ce_fixture_1',revision:mode==='agent'?undefined:'fixture-revision'}]);
+ });
+}
+
 test('conversion environment reads unified candidates without save/detect side effects',async({page})=>{
  const writes:string[]=[];let discoverCalls=0,unrelatedResponses=0;let query:any=null,failNext=false,unrelatedRetry=false,emptyRetry=false,put:any=null,rejectedPut:any=null,agentPost:any=null;
  await page.route('**/app/**',route=>{
