@@ -10,6 +10,8 @@ import threading
 from pathlib import Path
 from typing import Mapping
 
+from .performance_diagnostics import count
+from .task_runtime import TaskKind, TaskStatus
 
 class TrainingHistoryProjection:
     def __init__(self):
@@ -44,6 +46,39 @@ class TrainingHistoryProjection:
                             current[path] = (signature, value)
             self._files[key] = current
             return [dict(value) for _signature, value in current.values()]
+
+    def read_context(self, project_id: str, jobs_dir: Path, load_job, get_repository):
+        rows = self.read(jobs_dir, load_job)
+        repository = get_repository()
+        retired = repository.deleted_task_ids(
+            (row.get("task_id") or row.get("id") for row in rows), project_id=project_id,
+        )
+        rows = [row for row in rows if str(row.get("task_id") or row.get("id")) not in retired]
+        durable = {}
+        cursor = None
+        while True:
+            page = repository.list(project_id=project_id, kinds=(TaskKind.TRAINING,), limit=100, cursor=cursor)
+            durable.update((task.task_id, task) for task in page.items)
+            cursor = page.next_cursor
+            if not cursor:
+                break
+        count("history_job_rows", len(rows))
+        count("history_task_rows", len(durable))
+        return rows, repository, durable
+
+    def project_success_counts(self, project_id: str, rows, durable, read_payload):
+        rows = [row for row in rows if not row.get("project_id") or str(row["project_id"]) == str(project_id)]
+        identities = {str(row.get("task_id") or row.get("id") or "") for row in rows}
+        for identity, task in durable.items():
+            if identity in identities or task.status not in {TaskStatus.SUCCEEDED, TaskStatus.PARTIAL_SUCCESS} or not task.result_ref:
+                continue
+            payload = read_payload(identity, task)
+            if isinstance(payload, dict):
+                rows.append({**payload, "id": identity, "task_id": identity})
+        return successful_training_counts(rows, {
+            identity: {"status": task.status.value, "kind": task.kind.value, "result_ref": task.result_ref}
+            for identity, task in durable.items()
+        })
 
 
 def successful_training_counts(rows, durable: Mapping | None = None):

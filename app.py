@@ -7869,7 +7869,7 @@ def _training_job_index_rows(
     return rows
 
 
-from platform_core.training_history_projection import TrainingHistoryProjection, successful_training_counts
+from platform_core.training_history_projection import TrainingHistoryProjection
 
 _TRAINING_HISTORY_PROJECTION = TrainingHistoryProjection()
 _TRAINING_JOB_PROJECTION_LOCK = threading.RLock()
@@ -7889,35 +7889,18 @@ def _remember_training_count_payload(key, stamp, payload):
 
 @performance_stage("training_history")
 def _training_history_context(project_id: str):
-    rows = _TRAINING_HISTORY_PROJECTION.read(
-        project_dir(project_id) / "jobs", lambda path: read_json(path, {}),
+    return _TRAINING_HISTORY_PROJECTION.read_context(
+        project_id, project_dir(project_id) / "jobs", lambda path: read_json(path, {}), shared_task_repository,
     )
-    repository = shared_task_repository()
-    retired=repository.deleted_task_ids((row.get('task_id') or row.get('id') for row in rows),project_id=project_id)
-    rows=[row for row in rows if str(row.get('task_id') or row.get('id')) not in retired]
-    durable = {}
-    cursor = None
-    while True:
-        page = repository.list(project_id=project_id, kinds=(TaskKind.TRAINING,), limit=100, cursor=cursor)
-        durable.update((task.task_id, task) for task in page.items)
-        cursor = page.next_cursor
-        if not cursor:
-            break
-    performance_count("history_job_rows", len(rows))
-    performance_count("history_task_rows", len(durable))
-    return rows, repository, durable
 
 
 def _successful_training_counts(project_id: str, *, history_context=None):
-    rows, _repository, durable = history_context if history_context is not None else _training_history_context(project_id)
-    rows = [row for row in rows if not row.get("project_id") or str(row["project_id"]) == str(project_id)]
-    identities = {str(row.get("task_id") or row.get("id") or "") for row in rows}
-    for identity, task in durable.items():
-        if identity in identities or task.status not in {TaskStatus.SUCCEEDED, TaskStatus.PARTIAL_SUCCESS} or not task.result_ref:
-            continue
+    rows, repository, durable = history_context if history_context is not None else _training_history_context(project_id)
+
+    def read_creation_payload(identity, task):
         # Payloads are task-owned immutable creation evidence. Cache by revision
         # to retain archived tasks even when no legacy job.json remains.
-        key = (str(_repository.path), identity)
+        key = (str(repository.path), identity)
         with _TRAINING_JOB_PROJECTION_LOCK:
             cached = _TRAINING_COUNT_PAYLOADS.get(key)
             if cached is None or cached[0] != task.updated_at:
@@ -7926,12 +7909,9 @@ def _successful_training_counts(project_id: str, *, history_context=None):
             else:
                 payload = cached[1]
                 _TRAINING_COUNT_PAYLOADS.move_to_end(key)
-        if isinstance(payload, dict):
-            rows.append({**payload, "id": identity, "task_id": identity})
-    return successful_training_counts(rows, {
-        identity: {"status": task.status.value, "kind": task.kind.value, "result_ref": task.result_ref}
-        for identity, task in durable.items()
-    })
+        return payload
+
+    return _TRAINING_HISTORY_PROJECTION.project_success_counts(project_id, rows, durable, read_creation_payload)
 
 
 @performance_stage("training_index")
