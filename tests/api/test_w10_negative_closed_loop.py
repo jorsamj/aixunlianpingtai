@@ -1141,17 +1141,21 @@ def _attribution_project(
     return project, project_id, data_dir
 
 
-def test_prepare_rejects_project_pool_negative_without_algorithm_attribution(tmp_path):
+@pytest.mark.parametrize('removed_before_prepare', [False, True], ids=['unbound', 'removed-public-member'])
+def test_prepare_rejects_project_pool_negative_without_algorithm_attribution(tmp_path, removed_before_prepare):
     project, project_id, data_dir = _attribution_project(tmp_path)
-    category = NegativePool(MaterialRepository(project)).category(name="反光")["id"]
-    NegativePool(MaterialRepository(project)).members(
-        ["image-3"], category_ids=[category],
-    )
+    pool = NegativePool(MaterialRepository(project))
+    category = pool.category(name="反光")["id"]
+    pool.members(["image-3"], category_ids=[category])
+    updates = {"train_labels": ["fire"]}
+    if removed_before_prepare:
+        updates["train_only_image_ids"] = ["image-3"]
+        pool.members(["image-3"], action="remove")
     repository, artifacts, target_id = _run_prepare_worker(
         data_dir, project_id,
         train_ids=("image-0", "image-1", "image-2", "image-3"),
         test_ids=("image-4",),
-        updates={"train_labels": ["fire"]},
+        updates=updates,
     )
     target = repository.get(target_id)
     assert target is not None and target.status is TaskStatus.FAILED

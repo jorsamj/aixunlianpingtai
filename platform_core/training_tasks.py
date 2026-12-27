@@ -1947,23 +1947,13 @@ def _assert_negative_algorithm_attribution(
     project: Path,
     label_contract: Mapping[str, Any] | None,
     rows: Sequence[Mapping[str, Any]],
+    *,
+    train_only_image_ids: Sequence[str],
 ) -> None:
-    """Explicit formal negatives must prove membership of the target algorithm.
+    """Require a current negative receipt, algorithm membership or admitted public membership.
 
-    A training request that declares ``algorithm_asset_id`` may only submit
-    ``confirmed_empty`` formal Ground Truth when that material is proven to
-    belong to the same algorithm. Exactly two existing read-only proofs are
-    accepted, never a new table or a second Ground-Truth owner:
-
-    * algorithm-tier ``NegativePool`` membership
-      (``negative_pool_algorithm_members`` via the pool's read-only method), or
-    * a current task negative receipt bound to this algorithm and effective
-      label context (``task_negative_confirmations`` via
-      ``AnnotationRepository.task_negative_receipts``).
-
-    Historical/ordinary requests without a declared algorithm keep the previous
-    behaviour. A request that proves neither path fails closed instead of
-    silently borrowing another algorithm's negative material.
+    Creation computes the Train-only IDs from qualified pool members. Recheck
+    current project-pool membership for those IDs before freezing the split.
     """
     algorithm_id = str((label_contract or {}).get("algorithm_id") or "").strip()
     if not algorithm_id:
@@ -1975,7 +1965,7 @@ def _assert_negative_algorithm_attribution(
     ]
     if not negatives:
         return
-    from .negative_pool import NegativePool, open_negative_pool
+    from .negative_pool import open_negative_pool
     from .training_label_tasks import task_negative_context, task_negative_identity
 
     contract = dict(label_contract or {})
@@ -1985,20 +1975,19 @@ def _assert_negative_algorithm_attribution(
     )
     receipt_ids = {str(item.get("receipt_id") or "") for item in receipts}
     unexplained = [
-        row for row in negatives
+        str(row.get("id") or "") for row in negatives
         if task_negative_identity(row, contract)["receipt_id"] not in receipt_ids
     ]
     if not unexplained:
         return
-    algorithm_members = set(
-        open_negative_pool(open_material_repository(project)).candidate_ids(
-            algorithm_id=algorithm_id,
-        )
-    )
-    unattributed = [
-        str(row.get("id") or "") for row in unexplained
-        if str(row.get("id") or "") not in algorithm_members
-    ]
+    pool = open_negative_pool(open_material_repository(project))
+    public_candidates = set(unexplained).intersection(train_only_image_ids)
+    public_members = pool.scoped_member_ids(sorted(public_candidates), scope="project")
+    remaining = [image_id for image_id in unexplained if image_id not in public_members]
+    if not remaining:
+        return
+    algorithm_members = set(pool.candidate_ids(algorithm_id=algorithm_id))
+    unattributed = [image_id for image_id in remaining if image_id not in algorithm_members]
     if unattributed:
         raise TrainingAdmissionError(
             "TRAINING_NEGATIVE_ALGORITHM_ATTRIBUTION_MISSING",
@@ -2085,10 +2074,10 @@ def freeze_training_inputs(
         project, source_images, images, label_schema, label_contract,
     )
     annotation_admission = _training_annotation_admission(images, label_schema)
-    # Explicit formal negatives must be provably owned by the declared target
-    # algorithm before any snapshot/split is frozen. This runs after the
-    # original/projection/GT audits so invalid annotations keep their own codes.
-    _assert_negative_algorithm_attribution(project, label_contract, source_images)
+    # Run after the original/projection/GT audits so those failures keep their own codes.
+    _assert_negative_algorithm_attribution(
+        project, label_contract, source_images, train_only_image_ids=effective_split.train_only_image_ids,
+    )
     manifest = build_split_manifest(
         images,
         effective_split,
