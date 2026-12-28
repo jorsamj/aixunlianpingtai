@@ -994,9 +994,9 @@ class ConversionManagementService:
         return algorithm, self._hydrate_source_version(project_id, version)
 
     def v39_deploy_source_models(self, project_id: str, *, source_id="", search="", offset=0, limit=None):
+        self.dependencies._authorize_business_file_project(project_id)
         if not source_id and limit is None:
             return {"ok": True, **self._deploy_source_catalog(project_id)}
-        self.dependencies.get_project(project_id)
         if source_id.startswith("version::"):
             identity = source_id.split("::")
             if len(identity) != 3 or not identity[1] or not identity[2]:

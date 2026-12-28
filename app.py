@@ -7791,6 +7791,12 @@ def list_models_internal(project_id: str) -> List[Dict[str, Any]]:
     p = project_dir(project_id)
     models_dir = p / "models"
     models_dir.mkdir(parents=True, exist_ok=True)
+    model_files = sorted(
+        (path for path in models_dir.iterdir() if path.is_file() and path.suffix.lower() in MODEL_EXTS),
+        key=lambda path: path.stat().st_mtime, reverse=True,
+    )
+    if not model_files:
+        return []
     # 建立模型文件 -> 训练任务映射，便于发布为算法版本时自动绑定训练报告。
     model_to_job: Dict[str, Dict[str, Any]] = {}
     jobs_dir = p / "jobs"
@@ -7803,7 +7809,7 @@ def list_models_internal(project_id: str) -> List[Dict[str, Any]]:
             except Exception:
                 pass
     rows = []
-    for f in sorted([x for x in models_dir.iterdir() if x.is_file() and x.suffix.lower() in MODEL_EXTS], key=lambda x: x.stat().st_mtime, reverse=True):
+    for f in model_files:
         job = model_to_job.get(str(f.resolve()).lower()) or model_to_job.get(f.name.lower()) or {}
         typ = f.suffix.lower().lstrip('.')
         cfg_path = ""
