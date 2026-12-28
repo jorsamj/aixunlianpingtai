@@ -4,6 +4,7 @@ import {Refresh} from '@element-plus/icons-vue';
 import type {BrowseContext,ConversionPage,ConversionRecord,AlgorithmTrainingTotals} from '../types/model-browse';
 import {modelBrowseApi,shownValue} from '../api/model-browse';
 import {useReadScope} from '../composables/useReadScope';
+import type {ReadSnapshot} from '../app/workspace-read-cache';
 import {request} from '../app/http';
 import {localizedReason} from '../app/verification-reasons';
 import PageHeader from '../components/PageHeader.vue';
@@ -25,7 +26,9 @@ const trainingFields=[
 function loadTrainingTotals(){
  if(!selection?.algorithmId||!selection.versionId)return;
  const algorithmId=selection.algorithmId;
- void reads.run('trainingTotals',signal=>api.trainingTotals(algorithmId,signal),value=>{trainingTotals.value=value});
+ const snapshot:ReadSnapshot={projectId:props.context.projectId,group:'conversion-history',
+  identity:JSON.stringify(['training-totals',algorithmId]),ttlMs:30_000,showCached:true};
+ void reads.run('trainingTotals',signal=>api.trainingTotals(algorithmId,signal),value=>{trainingTotals.value=value},snapshot);
 }
 function showTrainingTotal(key:typeof trainingFields[number][0],unit:string){
  const value=trainingTotals.value?.[key];
@@ -58,7 +61,15 @@ function readWeightIssues(page:ConversionPage){
   signal=>request<{items:WeightStatus[]}>(`/api/v63/external-algorithm-platform/projects/${project}/algorithms/${algorithm}/versions/${version}/external-weights`,{signal}),
   data=>{weightIssues.value=data.items.filter(row=>!['ARCHIVED','TRAINABLE'].includes(row.processing_status||''));});
 }
-function load(force=false){if(!selection?.algorithmId||!selection.versionId)return;close();props.context.memory.history={...filters};return reads.run('history',signal=>api.history(selection.algorithmId,selection.versionId,{...filters,import_page:importPage.value,import_page_size:20,...(force?{force:'true'}:{})},signal),value=>{history.value=value;readWeightIssues(value)})}
+function historySnapshot(showCached=true):ReadSnapshot{return {projectId:props.context.projectId,group:'conversion-history',
+ identity:JSON.stringify([selection?.algorithmId||'',selection?.versionId||'',{...filters},importPage.value]),ttlMs:30_000,showCached};}
+function historyFilters(force=false){return {...filters,import_page:importPage.value,import_page_size:20,...(force?{force:'true'}:{})};}
+function load(force=false){
+ if(!selection?.algorithmId||!selection.versionId)return;
+ close();props.context.memory.history={...filters};
+ return reads.run('history',signal=>api.history(selection.algorithmId!,selection.versionId!,historyFilters(force),signal),
+  value=>{history.value=value;readWeightIssues(value)},historySnapshot(!force));
+}
 function search(){filters.page=1;importPage.value=1;void load()}
 function resetFilters(){
  for(const [key] of filterFields)filters[key]='';
@@ -124,7 +135,7 @@ onMounted(()=>{void load();loadTrainingTotals()});
   <ul v-else><li v-for="weight in weightIssues" :key="weight.weight_id">{{ weight.file_name||weight.weight_id }} · {{ weight.processing_label||'状态未知' }} <span v-if="weight.processing_reason"> · {{ localizedReason(weight.processing_reason) }}</span></li></ul>
  </section>
  <form class="browse-filters history-filters" @submit.prevent="search"><el-select v-for="[key,label] in filterFields" :key="key" v-model="filters[key]" @change="search" :aria-label="'转换'+label" :placeholder="'全部'+label"><el-option :label="'全部'+label" value=""/><el-option v-for="value in filterValues(key)" :key="value" :label="filterLabel(key,value)" :value="value"/></el-select><el-input v-model="filters.created_from" type="date" aria-label="转换开始日期" @change="search"/><el-input v-model="filters.created_to" type="date" aria-label="转换结束日期" @change="search"/><el-button native-type="submit" class="workspace-action-secondary" :loading="reads.busy.history">查询记录</el-button><el-button class="workspace-action-ghost" :icon="Refresh" :loading="reads.busy.history" @click="load(true);loadTrainingTotals()">刷新</el-button><el-button class="workspace-action-ghost" :disabled="reads.busy.history" @click="resetFilters">清空筛选</el-button></form>
- <el-alert v-if="reads.errors.history" :title="reads.errors.history" type="error" :closable="false"/><p v-if="reads.errors.history&&history" class="evidence-note">以下为上次成功读取的快照，不能作为最新状态。</p><el-alert v-if="history?.complete===false" title="历史投影不完整，部分任务状态或记录未能核验。" type="warning" :closable="false"/>
+ <el-alert v-if="reads.errors.history" :title="reads.errors.history" type="error" :closable="false"/><p v-if="reads.errors.history&&history" class="evidence-note">以下为上次成功读取的快照，不能作为最新状态，请重试刷新。</p><p v-else-if="reads.cached.history&&history" class="evidence-note" role="status">正在更新转换记录 · 显示上次读取结果</p><el-alert v-if="history?.complete===false" title="历史投影不完整，部分任务状态或记录未能核验。" type="warning" :closable="false"/>
  <section class="browse-panel" aria-label="版本转换记录列表" :aria-busy="reads.busy.history"><el-skeleton v-if="reads.busy.history&&!history" :rows="8" animated/><el-table v-else-if="history" :data="history.items" max-height="620" row-key="id" empty-text="当前条件下没有转换记录">
   <el-table-column label="厂商 / 目标芯片" min-width="145"><template #default="{row}">{{ row.target_name||row.target||'未记录' }}<small class="browse-secondary">{{ shownValue(row.params?.chip||row.params?.soc_version) }}</small></template></el-table-column>
   <el-table-column label="执行状态" min-width="128"><template #default="{row}"><el-tag :type="statusTone(row.status)" effect="plain" :title="row.status||'状态未提供'">{{ stateLabel(row.status) }}</el-tag><small class="browse-secondary"><span :title="row.stage||'阶段未提供'">{{ stageLabel(row.stage) }}</span></small></template></el-table-column>

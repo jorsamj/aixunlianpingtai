@@ -1,4 +1,4 @@
-export type ReadSnapshotGroup='algorithms'|'versions'|'training-tasks'|'materials'|'negative-pool'|'conversion-catalog'|'conversion-resources';
+export type ReadSnapshotGroup='algorithms'|'versions'|'training-tasks'|'materials'|'negative-pool'|'conversion-catalog'|'conversion-resources'|'conversion-history';
 export type ReadSnapshot={projectId:string;group:ReadSnapshotGroup;identity:string;ttlMs:number;showCached?:boolean};
 type Entry={group:ReadSnapshotGroup;expires:number;value:unknown};
 type Flight={group:ReadSnapshotGroup;controller:AbortController;promise:Promise<unknown>;readers:number};

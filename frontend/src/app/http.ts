@@ -13,7 +13,13 @@ function invalidateMutationSnapshots(url:string){
   const match=/^\/api\/(?:v\d+\/)?projects\/([A-Za-z0-9_-]+)\/(.+)$/.exec(path);
   if(!match)return;
   const [,projectId,operation]=match;
-  if(/^algorithms(?:\/|$)/.test(operation))invalidateReadSnapshots(['algorithms','versions'],projectId);
+  if(/^algorithms(?:\/|$)/.test(operation)){
+    invalidateReadSnapshots(['algorithms','versions'],projectId);
+    if(/^algorithms\/[^/]+\/versions\/[^/]+\/(?:deployments|conversions)(?:\/|$)/.test(operation))
+      invalidateReadSnapshots(['conversion-history'],projectId);
+  }
+  if(/^deploy\/jobs(?:\/|$)/.test(operation))invalidateReadSnapshots(['conversion-history'],projectId);
+  if(/^deploy\/conversions(?:\/|$)/.test(operation))invalidateReadSnapshots(['conversion-history'],projectId);
   if(/^(?:tasks|train|training\/jobs)(?:\/|$)/.test(operation))invalidateReadSnapshots(['training-tasks'],projectId);
   if(/^(?:images|annotations|materials|material-batches|negative-pool|uploads)(?:\/|$)/.test(operation)&&
     !/(?:\/preflight|\/resolve|\/preview|\/operations\/[^/]+\/status)$/.test(operation))
