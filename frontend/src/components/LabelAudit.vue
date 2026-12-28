@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {computed,onMounted,onBeforeUnmount,reactive,ref,shallowRef} from 'vue';
+import {computed,onMounted,onBeforeUnmount,reactive,ref,shallowRef,watch} from 'vue';
 import {Refresh} from '@element-plus/icons-vue';
 import {getMaterialBatch,type MaterialBatchTask} from '../api/material-batches';
 import {browseError} from '../api/model-browse';
@@ -37,6 +37,7 @@ const error=ref(''), busy=ref(false), unknown=ref(false);
 const manualHistoryRefreshing=ref(false);
 const manualHistoryNavigation=ref<''|'next'|'latest'>('');
 const manualTaskRefreshing=ref(false);
+const automaticRefreshError=ref('');
 const actorKey=useWorkspace().actorKey;
 const pendingKey='label-audit.pending:'+JSON.stringify([actorKey,props.projectId]);
 try{unknown.value=sessionStorage.getItem(pendingKey)==='1'}catch{error.value='浏览器无法读取待核对的创建记录。'}
@@ -53,6 +54,18 @@ const issueNames:Record<string,string>={
 };
 const repairable=new Set(['ORPHAN_LABEL','INCOMPLETE_MERGE','INACTIVE_REFERENCE']);
 const active=computed(()=>!!task.value&&!terminal.has(task.value.status));
+const progressPercent=computed(()=>{
+  const total=task.value?.total,processed=task.value?.processed;
+  if(typeof total!=='number'||!Number.isSafeInteger(total)||total<=0||
+    typeof processed!=='number'||!Number.isSafeInteger(processed)||processed<0||processed>total)return null;
+  return Math.floor(processed/total*100);
+});
+const hasReportedCounts=computed(()=>typeof task.value?.total==='number'&&Number.isFinite(task.value.total)
+  &&typeof task.value?.processed==='number'&&Number.isFinite(task.value.processed));
+const REFRESH_VISIBLE_MS=3000,REFRESH_HIDDEN_MS=15000;
+let refreshTimer:number|undefined;
+let pollController:AbortController|undefined;
+let pollGeneration=0;
 const groups=computed(()=>{
   const byLabel=new Map<string,{source:string;images:number;boxes:number;candidateUpperBound:number;issues:string[]}>();
   for(const row of report.value?.groups||[]){
@@ -110,9 +123,49 @@ async function navigateHistory(direction:'next'|'latest'){
 async function refreshTaskState(){
   const id=task.value?.task_id;
   if(!id||manualTaskRefreshing.value)return;
+  stopAutomaticRefresh();
   manualTaskRefreshing.value=true;
-  try{await readTask(id)}finally{manualTaskRefreshing.value=false}
+  try{await readTask(id)}finally{manualTaskRefreshing.value=false;scheduleAutomaticRefresh()}
 }
+function stopAutomaticRefresh(){
+  pollGeneration++;
+  if(refreshTimer!==undefined)window.clearTimeout(refreshTimer);
+  refreshTimer=undefined;
+  pollController?.abort();
+  pollController=undefined;
+}
+function scheduleAutomaticRefresh(immediate=false){
+  stopAutomaticRefresh();
+  if(!active.value||controller.signal.aborted)return;
+  const generation=pollGeneration;
+  refreshTimer=window.setTimeout(()=>{void pollTask(generation)},immediate?0:(document.hidden?REFRESH_HIDDEN_MS:REFRESH_VISIBLE_MS));
+}
+async function pollTask(generation:number){
+  refreshTimer=undefined;
+  const id=task.value?.task_id;
+  if(generation!==pollGeneration||!id||!active.value||controller.signal.aborted)return;
+  if(document.hidden||busy.value||manualTaskRefreshing.value){scheduleAutomaticRefresh();return}
+  const requestController=new AbortController();
+  pollController=requestController;
+  automaticRefreshError.value='';
+  try{
+    const latest=checkTask(await getMaterialBatch(props.projectId,id,requestController.signal),id);
+    if(generation!==pollGeneration||task.value?.task_id!==id)return;
+    records.value=records.value.map(item=>item.task_id===id?latest:item);
+    if(latest.status==='SUCCEEDED'&&latest.operation===auditOperation&&!busy.value){
+      await run(()=>showTask(latest));
+    }else{
+      task.value=latest;
+    }
+  }catch(cause){
+    if(!requestController.signal.aborted&&generation===pollGeneration&&task.value?.task_id===id)
+      automaticRefreshError.value=`自动刷新失败：${browseError(cause)}`;
+  }finally{
+    if(pollController===requestController)pollController=undefined;
+    if(generation===pollGeneration&&task.value?.task_id===id&&active.value)scheduleAutomaticRefresh();
+  }
+}
+function onVisibilityChange(){scheduleAutomaticRefresh(!document.hidden)}
 async function showTask(value:RepairTask){
   task.value=value;
   if(value.operation!==auditOperation)return;
@@ -122,6 +175,7 @@ async function showTask(value:RepairTask){
   }
   if(value.status!=='SUCCEEDED'||report.value)return;
   const result=await request<AuditReport>(`${auditBase}/${encodeURIComponent(value.task_id)}/issues?limit=1`,{signal:controller.signal,cache:'no-store'});
+  if(controller.signal.aborted||task.value?.task_id!==value.task_id)return;
   report.value=result;
   for(const [source,choice] of Object.entries(result.repair_defaults||{}))targetBySource[source]=choice.target_label;
 }
@@ -213,7 +267,13 @@ onMounted(()=>void run(async()=>{
   const newest=records.value[0];
   if(newest)await showTask(newest);
 }));
-onBeforeUnmount(()=>controller.abort());
+watch(()=>[task.value?.task_id,task.value?.status],()=>scheduleAutomaticRefresh());
+onMounted(()=>document.addEventListener('visibilitychange',onVisibilityChange));
+onBeforeUnmount(()=>{
+  stopAutomaticRefresh();
+  document.removeEventListener('visibilitychange',onVisibilityChange);
+  controller.abort();
+});
 </script>
 
 <template>
@@ -230,7 +290,13 @@ onBeforeUnmount(()=>controller.abort());
   <div v-if="task" class="audit-task" aria-live="polite">
    <strong>{{ task.operation===auditOperation?'完整性审计':task.operation===projectionOperation?'缩略图修复':'历史标签修复' }} · {{ statuses[task.status] || task.status }}</strong>
    <code>{{ task.task_id }}</code>
-   <p>已处理 {{ task.processed??'—' }} / {{ task.total??'—' }} · 成功 {{ task.succeeded??'—' }} · 失败 {{ task.failed??'—' }}</p>
+   <div v-if="active" class="audit-progress" aria-live="polite">
+    <el-progress v-if="progressPercent!==null" :percentage="progressPercent" :stroke-width="8"/>
+    <div v-else class="audit-progress-unknown" role="progressbar" aria-label="任务进度待服务端提供" aria-valuetext="进度未知"><span/></div>
+    <span>{{ hasReportedCounts?`已处理 ${task.processed} / ${task.total}`:'处理数量待服务端提供' }} · 成功 {{ task.succeeded??'—' }} · 失败 {{ task.failed??'—' }}</span>
+   </div>
+   <p v-else>已处理 {{ task.processed??'—' }} / {{ task.total??'—' }} · 成功 {{ task.succeeded??'—' }} · 失败 {{ task.failed??'—' }}</p>
+   <el-alert v-if="automaticRefreshError" :title="automaticRefreshError" :closable="false" type="warning"/>
    <p v-if="task.still_requires_repair!=null">提交时服务端核验 {{ task.still_requires_repair }} 张待修复 · {{ task.already_resolved??'—' }} 张已解决</p>
    <p v-for="(item,index) in task.error_examples||[]" :key="index">{{ item.error }}</p>
    <p v-if="task.operation!==auditOperation&&['PARTIAL_SUCCESS','FAILED','CANCELLED'].includes(task.status)">部分素材可能已经更新，下一次完整性审计将重新核对实际影响。</p>
@@ -307,4 +373,5 @@ onBeforeUnmount(()=>controller.abort());
 
 <style scoped>
 .audit-panel{background:#fff;border:1px solid #dedede;border-radius:8px;padding:20px}.audit-panel h2{font-size:17px;margin:0 0 14px}.audit-panel p,.audit-panel li{font-size:13px}.audit-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:8px 0 14px}.audit-task,.audit-records{border-top:1px solid #ddd;padding:12px 0;margin-top:12px}.audit-task code{margin-left:10px;overflow-wrap:anywhere}.audit-records summary{cursor:pointer}.audit-samples{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;margin-bottom:14px}.audit-samples article{font-size:13px;border:1px solid #ddd;border-radius:6px;padding:8px;overflow-wrap:anywhere}
+.audit-progress{max-width:560px;margin:10px 0 14px}.audit-progress>span{font-size:13px;color:#606266}.audit-progress-unknown{height:8px;overflow:hidden;border-radius:4px;background:#ebeef5;margin:8px 0}.audit-progress-unknown span{display:block;width:35%;height:100%;background:#409eff;border-radius:4px;animation:audit-progress-slide 1.8s ease-in-out infinite alternate}@keyframes audit-progress-slide{from{transform:translateX(-100%)}to{transform:translateX(285%)}}@media(prefers-reduced-motion:reduce){.audit-progress-unknown span{animation:none;width:35%;transform:translateX(90%)}}
 </style>
