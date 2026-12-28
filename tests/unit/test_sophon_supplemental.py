@@ -393,6 +393,7 @@ def test_real_images_run_the_same_input_through_ort_and_sophon_protocol(tmp_path
                                   "probe_candidate", "probe_ordinary_split", "probe_simulation_bad_tensor"])
 def test_transform_failure_replay_and_candidate_boundary(tmp_path, monkeypatch, mode):
     from onnx import TensorProto, helper, save
+    from platform_core import sophon_runtime
 
     dated_probe = mode.startswith("probe_")
     if dated_probe:
@@ -418,9 +419,12 @@ def test_transform_failure_replay_and_candidate_boundary(tmp_path, monkeypatch, 
         Path(path).write_text("test SDK", encoding="utf-8")
     probe_facts = None
     if dated_probe:
-        from platform_core.sophon_runtime import probe_sophon_toolchain
         from tests.unit.test_sophon_conversion import _dated_sophon_probe_fixture
-        probe_facts = probe_sophon_toolchain(_dated_sophon_probe_fixture(tmp_path / "dated-sdk"))
+        monkeypatch.setattr(sophon_runtime, "sophon_retention_proof",
+                            lambda *args, **kwargs: dict(sophon_runtime.SOPHON_RETENTION_1302))
+        probe_facts = sophon_runtime.probe_sophon_toolchain(
+            _dated_sophon_probe_fixture(tmp_path / "dated-sdk", retention=True),
+        )
         assert probe_facts["available"], probe_facts["error"]
         assert probe_facts["version"] == "v1.30.2-20260831"
         assert probe_facts["reference_supported"] is True
@@ -428,6 +432,7 @@ def test_transform_failure_replay_and_candidate_boundary(tmp_path, monkeypatch, 
         assert probe_facts["numeric_compare_verified"] is True
         assert probe_facts["npz_tool_probe"] == "passed"
         assert probe_facts["separate_bmodel_simulation"] is True
+        assert sophon_runtime.sophon_artifact_retention_verified(probe_facts) is True
     expected = np.array([[[16, 20], [17, 22], [4, 5], [6, 7],
                           [1 / (1 + np.exp(18)), 1 / (1 + np.exp(12.25))]]], dtype=np.float32)
     observed = expected.copy()
@@ -482,6 +487,7 @@ def test_transform_failure_replay_and_candidate_boundary(tmp_path, monkeypatch, 
             actions.append("deploy")
             assert "--test_reference" in argv
             assert ("--skip_validation" in argv) == split
+            assert ("--gen_test_input" in argv) == split
             arg("--model").write_bytes(b"candidate")
             if split:
                 np.savez(tmp_path / "detector_bm1688_f16_tpu_outputs.npz", output_Concat=observed)
@@ -495,6 +501,7 @@ def test_transform_failure_replay_and_candidate_boundary(tmp_path, monkeypatch, 
             "version": "1.30.2", "tools": tools, "python_path": "python",
             "reference_supported": True, "offline_reference_available": True,
             "numeric_compare_verified": True, "separate_bmodel_simulation": split,
+            "artifact_retention": {"supported": True, **sophon_runtime.SOPHON_RETENTION_1302},
         }
         return worker.build_sophon(source, tmp_path, {}, {"chip": "bm1688", "input_height": 32, "input_width": 32},
                             None, tmp_path / "convert.log", verified_detect_labels=["example"],

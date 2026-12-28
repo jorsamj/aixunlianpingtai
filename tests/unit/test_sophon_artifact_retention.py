@@ -59,7 +59,7 @@ def test_sophon_wheel_retention_binds_wrapper_to_its_interpreter_package(tmp_pat
 
 @pytest.mark.parametrize("mode", [
     "retained", "unsupported-cleanup", "empty-after-cleanup", "stale-npz-cleanup", "simulation-timeout",
-    "missing-after-verified-retention", "insufficient-workspace",
+    "missing-after-verified-retention", "insufficient-workspace", "insufficient-after-top",
     "top-output-missing", "top-output-shape", "top-output-dtype", "top-output-nonfinite",
     "input-replaced", "tpu-output-missing", "fp16-top-tpu-different", "fp32-top-tpu-different",
     "bmodel-output-different", "stale-report",
@@ -89,7 +89,7 @@ def test_sophon_cleanup_lifecycle_keeps_original_input_and_only_uses_current_tas
         "top-output-shape", "top-output-dtype", "top-output-nonfinite", "input-replaced",
         "tpu-output-missing", "fp16-top-tpu-different", "fp32-top-tpu-different",
         "bmodel-output-different", "stale-report", "stale-npz-cleanup", "missing-after-verified-retention",
-        "insufficient-workspace",
+        "insufficient-workspace", "insufficient-after-top",
     }
 
     def arg(argv, flag):
@@ -208,13 +208,14 @@ def test_sophon_cleanup_lifecycle_keeps_original_input_and_only_uses_current_tas
         assert (out / "fixture_bm1688_f16_tpu_outputs.npz").is_file()
         assert not (out / "fixture_gen_in.npz").exists()
         return
-    if mode == "insufficient-workspace":
+    if mode in {"insufficient-workspace", "insufficient-after-top"}:
         from types import SimpleNamespace
-        monkeypatch.setattr(worker.shutil, "disk_usage", lambda _: SimpleNamespace(free=0))
+        free = iter([1024 * 1024 * 1024, 0] if mode == "insufficient-after-top" else [0])
+        monkeypatch.setattr(worker.shutil, "disk_usage", lambda _: SimpleNamespace(free=next(free)))
         with pytest.raises(worker.ConversionError) as raised:
             build()
         assert raised.value.code == "SOPHON_WORKSPACE_SPACE_INSUFFICIENT"
-        assert actions == []
+        assert actions == (["transform"] if mode == "insufficient-after-top" else [])
         return
     if mode == "unsupported-cleanup":
         with pytest.raises(worker.ConversionError) as raised:

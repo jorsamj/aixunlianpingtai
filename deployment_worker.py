@@ -973,6 +973,20 @@ def resume_sophon_bmodel(onnx, work, resource, params, log_file, *, toolchain, r
     return model
 
 
+def _check_sophon_workspace(out_dir: Path, estimated_bytes: int) -> None:
+    required = estimated_bytes + 64 * 1024 * 1024
+    try:
+        available = shutil.disk_usage(out_dir).free
+    except OSError as error:
+        raise ConversionError("SOPHON_WORKSPACE_UNAVAILABLE", "无法核验 Sophon 工作目录的可用空间。") from error
+    if available < required:
+        raise ConversionError(
+            "SOPHON_WORKSPACE_SPACE_INSUFFICIENT",
+            f"Sophon 工作目录可用空间不足（可用 {available} 字节，本阶段需预留 {required} 字节）。",
+            solution="释放临时工作目录所在磁盘空间后重试。",
+        )
+
+
 def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Dict[str, Any], calibration_dir: Optional[Path], log_file: Path, *, verified_toolchain: Dict[str, Any] | None = None, verified_detect_labels=(), source_identity=None, stage_update=None, checkpoint_identity=None, attempt=None) -> Path:
     params = validate_target("sophon", params)
     environment = verified_toolchain if verified_toolchain is not None else require_sophon_toolchain(resource, chip=params["chip"], precision=params["precision"])
@@ -1020,34 +1034,22 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
         and is_sophon_1302_compatible(environment.get("version"))
     )
     if split_simulation:
+        sdk_help = stage_command("model_runner", "--help", deadline=20, stage="Sophon 模拟器能力预检")
+        split_simulation = all(re.search(rf"(?<![\w-]){option}(?![\w-])", sdk_help)
+                               for option in ("--input", "--model", "--output"))
+        if not split_simulation:
+            append_log(log_file, "Sophon 独立模拟器接口未确认，沿用 SDK 完整数值验证。")
+    if split_simulation:
         if not sophon_artifact_retention_verified(environment):
             raise ConversionError(
                 "SOPHON_TPU_REFERENCE_MISSING",
                 "Sophon 预检未确认当前 SDK 会保留 TPU IR 参考输出，未开始编译。",
                 solution="核对配置的 SDK 解释器、model_deploy 入口与安装源码，并重新检测转换资源。",
             )
-        sdk_help = stage_command("model_runner", "--help", deadline=20, stage="Sophon 模拟器能力预检")
-        if not all(re.search(rf"(?<![\w-]){option}(?![\w-])", sdk_help)
-                   for option in ("--input", "--model", "--output")):
-            raise ConversionError(
-                "SOPHON_SIMULATOR_UNAVAILABLE", "Sophon 预检未确认独立模拟器的输入、模型和输出参数。",
-                solution="核对当前 SDK 的 model_runner，并重新检测转换资源。",
-            )
-    # Lower bound for the workspace: one additional model-sized file, the
-    # deterministic inputs, and working headroom. Compiler output can vary.
-    try:
-        required_space = onnx.stat().st_size + 64 * 1024 * 1024
-        if reference_available:
-            required_space += 2 * 3 * height * width * 4
-        available_space = shutil.disk_usage(out_dir).free
-    except OSError as error:
-        raise ConversionError("SOPHON_WORKSPACE_UNAVAILABLE", "无法核验 Sophon 工作目录的可用空间。") from error
-    if available_space < required_space:
-        raise ConversionError(
-            "SOPHON_WORKSPACE_SPACE_INSUFFICIENT",
-            f"Sophon 工作目录可用空间不足（可用 {available_space} 字节，最低需要 {required_space} 字节）。",
-            solution="释放临时工作目录所在磁盘空间后重试。",
-        )
+    estimated_bytes = onnx.stat().st_size
+    if reference_available:
+        estimated_bytes += 2 * 3 * height * width * 4
+    _check_sophon_workspace(out_dir, estimated_bytes)
     reference_input, reference_output = None, None
     transform_args = [
         "--model_name", name, "--model_def", str(onnx),
@@ -1102,6 +1104,10 @@ def build_sophon(onnx: Path, out_dir: Path, resource: Dict[str, Any], params: Di
             raise ConversionError("SOPHON_TRANSFORM_NUMERIC_FAILED",
                                   f"TOP 阶段最终输出或输入可信证据不完整：{error}",
                                   solution="核对源 ONNX 输出合同、本次输入摘要及完整数值比较日志。") from error
+        if split_simulation:
+            # The observed TOP archive provides a work estimate for the TPU
+            # and simulator archives. The actual compiler output can differ.
+            _check_sophon_workspace(out_dir, estimated_bytes + 2 * reference_output_identity["size_bytes"])
     chip_option = environment.get("chip_option") or "--chip"
     if chip_option not in {"--chip", "--processor"}:
         raise ValueError("TPU-MLIR目标选项未经Adapter映射")

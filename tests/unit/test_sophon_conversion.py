@@ -154,7 +154,7 @@ def _tool_fixture(root, *, chips="bm1684x,bm1688,cv186x", broken=False):
 
 def _dated_sophon_probe_fixture(root, *, version="v1.30.2-20260831", reference_transform=True,
                                 reference_deploy=True, skip_validation=True, runner=True,
-                                runner_cli=True, npz=True, npz_fails=False):
+                                runner_cli=True, npz=True, npz_fails=False, retention=False):
     """Small real subprocess fixture for probe-to-worker dated TPU-MLIR coverage."""
     import sys
 
@@ -172,6 +172,8 @@ def _dated_sophon_probe_fixture(root, *, version="v1.30.2-20260831", reference_t
         deploy_help += " --test_input --test_reference"
     if skip_validation:
         deploy_help += " --skip_validation"
+    if retention:
+        deploy_help += " --gen_test_input"
     deploy = root / "model_deploy.py"
     deploy.write_text("import sys\n"
         f"if '--help' in sys.argv[1:]: print({deploy_help!r}); sys.exit(0)\n"
@@ -210,6 +212,7 @@ def _dated_sophon_probe_fixture(root, *, version="v1.30.2-20260831", reference_t
 
 @pytest.mark.parametrize("version, accepted", [
     ("1.30.2", True), ("v1.30.2", True), ("1.30.2-20260831", True), ("v1.30.2-20260831", True),
+    ("v1.30.2-gecc9dd6-20260831", True), ("v1.30.2-gecc9dd6-20260831+custom", False),
     ("1.30.20", False), ("1.31.0", False), ("1.30.2.1", False), ("1.30.2-rc1", False),
     ("1.30.2-fixture", False),
     ("TPU-MLIR 1.30.2", False), ("1.30.2-20260831 extra", False), ("v1.30.2-2026083", False),
