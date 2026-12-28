@@ -60,6 +60,76 @@ def test_public_member_receipt_classification_and_safe_historical_removal(tmp_pa
     assert pool.query(category_ids=[category])['total'] == 0
 
 
+def test_filtered_removal_plan_freezes_real_members_and_exclusions(tmp_path, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from platform_core import negative_pool
+    from platform_core.annotation_repository import AnnotationRepository
+    from platform_core.negative_pool_api import create_negative_pool_router
+
+    repo, pool = setup(tmp_path)
+    category = pool.category(name='background')['id']
+    pool.members(['0', '1', '2'], category_ids=[category], algorithm_id='prior-algorithm')
+    pool.members(['3'])
+    annotations = AnnotationRepository(tmp_path)
+    annotations.upsert('0', [], annotation_state='confirmed_empty', annotation_scope=['person'])
+    original_gt = annotations.get('0')
+    base = '/api/v61/projects/demo/negative-pool/members/filtered-removal'
+
+    def preview_payload(excluded=()):
+        return {'filters':{'query':'photo', 'category_ids':[category]}, 'excluded_image_ids':list(excluded),
+                'revisions':{'material_revision':repo.current_revision(), 'annotation_revision':annotations.current_revision(),
+                             'negative_pool_revision':pool.revision()}}
+
+    app = FastAPI()
+    app.include_router(create_negative_pool_router(lambda _: repo, lambda _: {}, lambda _, row: row,
+        category_actor=lambda request, _: request.headers['x-test-actor']))
+    monkeypatch.setattr(negative_pool, '_MEMBER_OPERATION_LIMIT', 2)
+    with TestClient(app, headers={'x-test-actor':'reviewer'}) as client:
+        over_limit = client.post(base+'/preview', json=preview_payload())
+        assert over_limit.status_code == 400 and '命中 3 张' in over_limit.json()['detail']
+        response = client.post(base+'/preview', json=preview_payload(['1']))
+        assert response.status_code == 200, response.text
+        plan = response.json()
+        assert plan['selected_count'] == 2 and 'image_ids' not in plan
+        packet = {key:plan[key] for key in ('plan_id', 'confirmation_credential', 'selection_digest')}
+        assert client.post(base+'/confirm', json=packet).status_code == 422
+        confirmed = {**packet, 'confirmed':True}
+        assert client.post(base+'/confirm', json=confirmed, headers={'x-test-actor':'other'}).status_code == 404
+        assert client.post(base+'/status', json={**packet, 'confirmation_credential':'x'*43}).status_code == 404
+        assert client.post(base+'/confirm', json={**confirmed, 'selection_digest':'0'*64}).status_code == 404
+        assert client.post(base+'/status', json=packet).json()['state'] == 'UNCONFIRMED'
+        annotations.upsert('2', [], annotation_state='confirmed_empty', annotation_scope=['person'])
+        assert client.post(base+'/confirm', json=confirmed).status_code == 409
+        assert pool.scoped_member_ids(['0','1','2','3'], scope='project') == {'0','1','2','3'}
+        fresh = client.post(base+'/preview', json=preview_payload(['1'])).json()
+        confirmed = {**{key:fresh[key] for key in packet}, 'confirmed':True}
+        original_members = NegativePool.members
+
+        def change_material_before_commit(owner, *args, **kwargs):
+            repo.patch({'2': {'filename':'other.jpg'}})
+            return original_members(owner, *args, **kwargs)
+
+        with monkeypatch.context() as during_commit:
+            during_commit.setattr(NegativePool, 'members', change_material_before_commit)
+            assert client.post(base+'/confirm', json=confirmed).status_code == 409
+        assert pool.scoped_member_ids(['0','1','2','3'], scope='project') == {'0','1','2','3'}
+        repo.patch({'2': {'filename':'photo2.jpg'}})
+        fresh = client.post(base+'/preview', json=preview_payload(['1'])).json()
+        confirmed = {**{key:fresh[key] for key in packet}, 'confirmed':True}
+        result = client.post(base+'/confirm', json=confirmed)
+        assert result.status_code == 200 and result.json()['removed'] == 2, result.text
+        revision = pool.revision()
+        assert client.post(base+'/status', json=confirmed).json() == result.json()
+        assert client.post(base+'/confirm', json=confirmed).json() == result.json()
+        assert pool.revision() == revision
+
+    assert pool.scoped_member_ids(['0','1','2','3'], scope='project') == {'1','3'}
+    assert pool.scoped_member_ids(['0','1','2','3'], scope='algorithm', algorithm_id='prior-algorithm') == {'1'}
+    assert annotations.get('0') == original_gt
+    assert repo.get('0')['object_key'] == 'uploads/0.jpg'
+
+
 @pytest.mark.parametrize('options', [
     {'operation_id':'one'}, {'expected_revision':'0'},
     {'operation_id':'one','expected_revision':'0','algorithm_id':''},

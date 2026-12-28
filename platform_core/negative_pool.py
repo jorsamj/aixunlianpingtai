@@ -4,10 +4,12 @@ These attributes never certify absence of a training target and never write GT.
 """
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
-import uuid
 import hashlib
+import hmac
 import json
 import re
+import secrets
+import uuid
 
 from .material_repository import AnnotationMaterialLifecycleError, material_annotation_lifecycle_fence
 from .u3_owner_change_log import (
@@ -86,6 +88,8 @@ _RESTRICTED_ALIAS_SQL = (
     ' AND ' + _LIVE
 )
 _REVIEW = "CASE WHEN COALESCE(json_extract(m.payload_json,'$.annotation_needs_review'),0)<>0 OR COALESCE(json_extract(m.payload_json,'$.external_annotation_needs_review'),0)<>0 OR COALESCE(json_extract(m.payload_json,'$.needs_review'),0)<>0 THEN 'stale' ELSE COALESCE(json_extract(m.payload_json,'$.annotation_state'),json_extract(m.payload_json,'$.annotation_status'),CASE WHEN m.annotated<>0 THEN 'annotated' ELSE 'unannotated' END) END"
+_FILTERED_REMOVAL_PLAN = 'negative_pool.filtered_removal_plan.v1'
+_MEMBER_OPERATION_LIMIT = 200
 
 
 def open_negative_pool(materials):
@@ -584,7 +588,124 @@ class NegativePool:
                 raise MemberOperationScopeError('member operation receipt not found')
             return result
 
-    def members(self, image_ids, *, action='add', category_ids=(), categories_only=False, algorithm_id='', report_counts=False, require_empty_gt=False, expected_revision=None, operation_id=None, project_id=None, operation_kind=None, zip_folder=None, clear_annotations=False, annotation_versions=None):
+    @classmethod
+    def _filtered_removal_scope(cls, filters, excluded_image_ids):
+        if not isinstance(filters, dict) or filters.keys() - {'query', 'category_ids', 'uncategorized', 'review_status'}:
+            raise ValueError('invalid public pool filters')
+        query = filters.get('query', '')
+        review = filters.get('review_status', '')
+        uncategorized = filters.get('uncategorized', False)
+        if (not isinstance(query, str) or len(query) > 256 or not isinstance(review, str)
+                or review not in ('', 'confirmed_empty', 'annotated', 'unannotated', 'stale')
+                or type(uncategorized) is not bool):
+            raise ValueError('invalid public pool filters')
+        for values in (filters.get('category_ids', []), excluded_image_ids):
+            if (not isinstance(values, list) or len(values) > _MEMBER_OPERATION_LIMIT
+                    or any(not isinstance(value, str) for value in values)):
+                raise ValueError('invalid categories or excluded materials')
+        categories = sorted(cls._ids(filters.get('category_ids', [])))
+        excluded = sorted(cls._ids(excluded_image_ids))
+        if uncategorized and categories:
+            raise ValueError('分类与未分类不能同时用于公共池筛选')
+        scope = dict(query=query.strip(), category_ids=categories, uncategorized=uncategorized, review_status=review or None)
+        if not any(scope.values()):
+            raise ValueError('请先应用至少一项公共池筛选')
+        return scope, excluded
+
+    @staticmethod
+    def _frozen_member_digest(image_ids):
+        return hashlib.sha256(json.dumps(image_ids, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
+
+    def preview_filtered_removal(self, filters, excluded_image_ids, *, revisions, project_id, actor):
+        """Freeze the exact bounded set under the original list predicates."""
+        from .annotation_repository import AnnotationRepository
+
+        scope, excluded = self._filtered_removal_scope(filters, excluded_image_ids)
+        if (not actor or not isinstance(revisions, dict)
+                or set(revisions) != {'material_revision', 'annotation_revision', 'negative_pool_revision'}
+                or any(type(revisions[key]) is not int or revisions[key] < 0 for key in ('material_revision', 'annotation_revision'))
+                or not isinstance(revisions['negative_pool_revision'], str)
+                or not re.fullmatch(r'0|[1-9][0-9]{0,18}', revisions['negative_pool_revision'])):
+            raise ValueError('需要有效的公共池列表修订和登录账号')
+        annotations = AnnotationRepository(self.materials.project_path)
+        with material_annotation_lifecycle_fence(self.materials.project_path):
+            def same_revisions():
+                return (self.materials.current_revision() == revisions['material_revision']
+                        and annotations.current_revision() == revisions['annotation_revision']
+                        and self.revision() == revisions['negative_pool_revision'])
+
+            if not same_revisions():
+                raise MemberOperationConflict('公共池或正式标注已更新，请刷新后重新预览')
+            selection = self.query(**scope, exclude_image_ids=excluded, ids_only=True, id_limit=_MEMBER_OPERATION_LIMIT)
+            ids = sorted(selection['items'])
+            if not ids:
+                raise ValueError('当前筛选和排除条件下没有可移出的素材')
+            plan_id, credential = uuid.uuid4().hex, secrets.token_urlsafe(32)
+            digest = self._frozen_member_digest(ids)
+            snapshot = dict(filters=scope, excluded_image_ids=excluded, revisions=revisions,
+                            image_ids=ids, selection_digest=digest, selected_count=len(ids),
+                            actor_digest=hashlib.sha256(actor.encode()).hexdigest(),
+                            credential_digest=hashlib.sha256(credential.encode()).hexdigest(),
+                            execution_id=uuid.uuid4().hex,
+                            expires_at=(datetime.now(timezone.utc)+timedelta(minutes=10)).isoformat())
+            receipt = dict(operation_id=plan_id, operation_kind=_FILTERED_REMOVAL_PLAN, project_id=project_id,
+                           algorithm_id='', action='preview_remove', expected_revision=revisions['negative_pool_revision'])
+            receipt['identity'] = hashlib.sha256(json.dumps({**receipt, **snapshot}, sort_keys=True).encode()).hexdigest()
+            if not same_revisions():
+                raise MemberOperationConflict('公共池或正式标注已更新，请刷新后重新预览')
+
+            def persist_plan(db):
+                self._require_material_revision(db, revisions['material_revision'])
+                return snapshot
+
+            plan = self._mutate(persist_plan, member_receipt=receipt)
+        return dict(project_id=project_id, plan_id=plan_id, confirmation_credential=credential,
+                    selected_count=plan['selected_count'], selection_digest=digest,
+                    negative_pool_revision=plan['negative_pool_revision'], expires_at=plan['expires_at'])
+
+    def filtered_removal(self, plan_id, credential, digest, *, project_id, actor, confirm=False):
+        """Read or execute the original plan. A lost response never requires a new write."""
+        from .annotation_repository import AnnotationRepository
+
+        if (not actor or not isinstance(plan_id, str) or not re.fullmatch(r'[a-f0-9]{32}', plan_id)
+                or not isinstance(credential, str) or len(credential) != 43
+                or not isinstance(digest, str) or not re.fullmatch(r'[a-f0-9]{64}', digest)):
+            raise MemberOperationScopeError('未找到该公共池操作')
+        with material_annotation_lifecycle_fence(self.materials.project_path):
+            plan = self.member_operation(plan_id, algorithm_id='', project_id=project_id, operation_kind=_FILTERED_REMOVAL_PLAN)
+            if (not plan or not hmac.compare_digest(plan['actor_digest'], hashlib.sha256(actor.encode()).hexdigest())
+                    or not hmac.compare_digest(plan['credential_digest'], hashlib.sha256(credential.encode()).hexdigest())
+                    or not hmac.compare_digest(plan['selection_digest'], digest)):
+                raise MemberOperationScopeError('未找到该公共池操作')
+            prior = self.member_operation(plan['execution_id'], algorithm_id='', project_id=project_id)
+            if prior or not confirm:
+                return dict(project_id=project_id, plan_id=plan_id, selection_digest=digest,
+                            state='COMPLETED' if prior else 'UNCONFIRMED', removed=prior['removed'] if prior else None)
+            if datetime.now(timezone.utc) >= datetime.fromisoformat(plan['expires_at']):
+                raise MemberOperationConflict('公共池确认已过期，请重新预览')
+            revisions = plan['revisions']
+            annotations = AnnotationRepository(self.materials.project_path)
+            if (self.materials.current_revision() != revisions['material_revision']
+                    or annotations.current_revision() != revisions['annotation_revision']
+                    or self.revision() != plan['negative_pool_revision']):
+                raise MemberOperationConflict('公共池或正式标注已更新，请重新预览')
+            live_ids = self.query(**plan['filters'], exclude_image_ids=plan['excluded_image_ids'],
+                                  ids_only=True, id_limit=_MEMBER_OPERATION_LIMIT)['items']
+            if (sorted(live_ids) != plan['image_ids']
+                    or self.materials.current_revision() != revisions['material_revision']
+                    or annotations.current_revision() != revisions['annotation_revision']):
+                raise MemberOperationConflict('筛选范围发生变化，请重新预览')
+            receipt = self.members(plan['image_ids'], action='remove', expected_revision=plan['negative_pool_revision'],
+                operation_id=plan['execution_id'], operation_kind='negative_pool.members.v2', project_id=project_id,
+                expected_material_revision=revisions['material_revision'])
+            return dict(project_id=project_id, plan_id=plan_id, selection_digest=digest,
+                        state='COMPLETED', removed=receipt['removed'])
+
+    def _require_material_revision(self, db, revision):
+        if self.materials._revision(db) != revision:
+            raise MemberOperationConflict('素材修订已变化，请重新预览')
+
+    def members(self, image_ids, *, action='add', category_ids=(), categories_only=False, algorithm_id='', report_counts=False, require_empty_gt=False, expected_revision=None, operation_id=None, project_id=None, operation_kind=None, zip_folder=None, clear_annotations=False, annotation_versions=None, expected_material_revision=None):
         if type(report_counts) is not bool or type(require_empty_gt) is not bool or type(categories_only) is not bool or type(clear_annotations) is not bool:
             raise ValueError('report_counts/require_empty_gt/clear_annotations must be boolean')
         if require_empty_gt and clear_annotations:
@@ -595,6 +716,9 @@ class NegativePool:
         versions = self._annotation_versions(annotation_versions, ids) if annotation_versions else {}
         if operation_kind and (expected_revision is None or operation_id is None):
             raise ValueError('scoped member operations require a revision and operation ID')
+        if expected_material_revision is not None and (type(expected_material_revision) is not int
+                or expected_material_revision < 0 or operation_kind != 'negative_pool.members.v2' or action != 'remove'):
+            raise ValueError('material revision checks require a scoped public pool removal')
         receipt = None
         if expected_revision is not None or operation_id is not None:
             ai_transfer = operation_kind == 'negative_pool.ai_transfer.v1'
@@ -620,6 +744,8 @@ class NegativePool:
                 # a retry with the same ID must not silently become a no-clear
                 # operation (or vice versa).
                 identity.update(clear_annotations=True, annotation_versions=versions)
+            if expected_material_revision is not None:
+                identity['material_revision'] = expected_material_revision
             receipt['identity'] = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
         if zip_folder and (action != 'add' or categories_only or algorithm_id or not categories or receipt):
             raise ValueError('invalid ZIP folder pool association')
@@ -628,6 +754,8 @@ class NegativePool:
         if require_empty_gt and (action != 'add' or categories_only or len(ids) > 200):
             raise ValueError('require_empty_gt supports only member add with at most 200 images')
         def write(db):
+            if expected_material_revision is not None:
+                self._require_material_revision(db, expected_material_revision)
             db.execute('CREATE TEMP TABLE pool_requested(id TEXT PRIMARY KEY)')
             db.executemany('INSERT INTO pool_requested VALUES (?)', ((v,) for v in ids))
             valid = [r[0] for r in db.execute('SELECT m.id FROM materials m JOIN pool_requested r ON r.id=m.id WHERE '+_LIVE)]
@@ -899,12 +1027,15 @@ class NegativePool:
         # revision. Existing training pool selections must not be invalidated.
         return self._mutate(write, initialize_pool=False)
 
-    def query(self, *, algorithm_id='', query='', category_ids=(), labels=(), joined_days=None, joined_from=None, joined_to=None, review_status=None, uncategorized=False, page=1, page_size=50, ids_only=False, algorithm_membership=False):
+    def query(self, *, algorithm_id='', query='', category_ids=(), labels=(), joined_days=None, joined_from=None, joined_to=None, review_status=None, uncategorized=False, page=1, page_size=50, ids_only=False, algorithm_membership=False, exclude_image_ids=(), id_limit=50000):
         if page < 1 or not 1 <= page_size <= 1000:
             raise ValueError('invalid pagination')
         if type(uncategorized) is not bool:
             raise ValueError('uncategorized must be boolean')
         clauses, params = [_LIVE], []
+        if exclude_image_ids:
+            clauses.append('m.id NOT IN (SELECT value FROM json_each(?))')
+            params.append(json.dumps(exclude_image_ids))
         if algorithm_membership:
             if not str(algorithm_id).strip():
                 raise ValueError('algorithm membership scope requires algorithm_id')
@@ -948,9 +1079,10 @@ class NegativePool:
             db.execute('BEGIN')
             total = db.execute('SELECT COUNT(*)'+base,params).fetchone()[0]
             if ids_only:
-                if total > 50000:
-                    raise ValueError('selection exceeds 50000; narrow filters')
-                return {'items':[r[0] for r in db.execute('SELECT m.id'+base+' ORDER BY n.joined_at DESC,m.id',params)],'total':total,'limit':50000}
+                if total > id_limit:
+                    raise ValueError(f'筛选命中 {total} 张，单次操作最多 {id_limit} 张，请缩小范围' if id_limit != 50000
+                                     else 'selection exceeds 50000; narrow filters')
+                return {'items':[r[0] for r in db.execute('SELECT m.id'+base+' ORDER BY n.joined_at DESC,m.id',params)],'total':total,'limit':id_limit}
             rows = db.execute('SELECT m.*,n.joined_at,'+_REVIEW+' AS pool_review_status'+base+' ORDER BY n.joined_at DESC,m.id LIMIT ? OFFSET ?',params+[page_size,(page-1)*page_size]).fetchall()
             db.execute('CREATE TEMP TABLE pool_page(id TEXT PRIMARY KEY)')
             db.executemany('INSERT INTO pool_page VALUES (?)', ((r['id'],) for r in rows))

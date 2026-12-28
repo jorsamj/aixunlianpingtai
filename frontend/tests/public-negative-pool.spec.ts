@@ -99,6 +99,64 @@ test('an initial public-pool read failure is not rendered as an empty pool', asy
 import { expect, test, type Page } from '@playwright/test';
 import { resolve } from 'node:path';
 
+test('filtered pool removal freezes the applied filter and keeps an excluded row', async ({page}) => {
+ const pool='/api/v61/projects/p/negative-pool';
+ const url=pool+'/members/filtered-removal';
+ const chosen={plan_id:'a'.repeat(32),confirmation_credential:'b'.repeat(43),selection_digest:'c'.repeat(64)};
+ let revision='8',writes=0,checks=0,remaining=['keep','remove'];
+ await page.route('**/app/**',route=>{
+  const name=new URL(route.request().url()).pathname.slice(5)||'index.html';
+  return route.fulfill({path:resolve('../static/vue-app',name),contentType:name.endsWith('.js')?'text/javascript':name.endsWith('.css')?'text/css':'text/html'});
+ });
+ await page.route('**/api/**',route=>{
+  const path=new URL(route.request().url()).pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
+  if(path==='/api/system/version')return route.fulfill({json:{version:'42.24.615'}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'隔离项目'}]});
+  if(path===pool+'/categories')return route.fulfill({json:{items:[]}});
+  if(path===pool)return route.fulfill({json:{project_id:'p',items:remaining.map(id=>({id,filename:id+'.jpg',
+   negative_pool:{review_status:'confirmed_empty',categories:[]}})),total:remaining.length,page:1,page_size:48,total_pages:1,
+   has_next:false,negative_pool_revision:revision,material_revision:2,annotation_revision:3}});
+  if(path===url+'/preview'){
+   expect(route.request().postDataJSON()).toEqual({filters:{query:'仓库',category_ids:[],uncategorized:false,review_status:''},
+    excluded_image_ids:['keep'],revisions:{material_revision:2,annotation_revision:3,negative_pool_revision:'8'}});
+   revision='9';
+   return route.fulfill({json:{project_id:'p',...chosen,negative_pool_revision:revision,selected_count:1,expires_at:new Date(Date.now()+600000).toISOString()}});
+  }
+  if(path===url+'/confirm'){
+   expect(route.request().postDataJSON()).toEqual({...chosen,confirmed:true});
+   writes++;remaining=['keep'];revision='10';return route.abort('failed');
+  }
+  if(path===url+'/status'){
+   expect(route.request().postDataJSON()).toEqual(chosen);
+   checks++;
+   return route.fulfill({json:{project_id:'p',plan_id:chosen.plan_id,selection_digest:chosen.selection_digest,state:'COMPLETED',removed:1}});
+  }
+  if(path.includes('/content'))return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>'});
+  throw new Error('Unexpected request '+path);
+ });
+ await page.goto('/app/#/projects/p/materials/negative-pool');
+ await expect(page.getByRole('button',{name:'按筛选移出公共池',exact:true})).toHaveCount(0);
+ const search=page.getByRole('textbox',{name:'搜索素材'});
+ await search.fill('仓库');await search.press('Enter');
+ const open=page.getByRole('button',{name:'按筛选移出公共池',exact:true});
+ await expect(open).toBeEnabled();
+ await page.getByRole('checkbox',{name:'keep.jpg'}).press('Space');
+ await open.click();
+ const dialog=page.getByRole('dialog',{name:'按筛选移出公共池'});
+ await dialog.getByRole('checkbox',{name:'从筛选范围中排除已勾选的 1 张'}).press('Space');
+ await dialog.getByRole('button',{name:'预览范围'}).click();
+ await expect(dialog.getByText('已冻结 1 张素材，本次只移出这批素材。')).toBeVisible();
+ await dialog.getByRole('button',{name:'确认移出',exact:true}).click();
+ const receipt=page.getByRole('button',{name:'核对筛选移出回执'});
+ await expect(receipt).toBeEnabled();
+ await page.reload();await receipt.click();
+ await expect(page.getByText('已将 1 张素材移出公共池。')).toBeVisible();
+ await expect(page.locator('.pool-grid').getByText('keep.jpg',{exact:true})).toBeVisible();
+ await expect(page.getByRole('checkbox',{name:'remove.jpg'})).toHaveCount(0);
+ expect(writes).toBe(1);expect(checks).toBe(1);
+});
+
 test('public pool restores a confirmed batch and reconciles a lost response without resubmitting', async ({page}) => {
  const pool='/api/v61/projects/p/negative-pool';
  const restore=pool+'/annotations/restore-pending';
