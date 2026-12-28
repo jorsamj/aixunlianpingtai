@@ -353,6 +353,33 @@ test('imported external conversion pages reset to page one when the filter is su
  await expect(section).toContainText('第 1');
 });
 
+test('conversion history shows recorded version facts and hides an empty imported artifacts area',async({page})=>{
+ await assets(page);
+ await page.route('**/api/**',route=>{
+  const path=new URL(route.request().url()).pathname;
+  if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
+  if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目 P'}]});
+  if(path==='/api/v42/projects/p/algorithms/a/versions/v/deployments')return route.fulfill({json:{...historyPage,
+   version:{...historyPage.version,training_parameters:{epochs:80,imgsz:768,batch:16},training_lineage:{training_material_count:240}},
+   external_imports:{items:[],total:0,page:1,page_size:20,has_more:false}}});
+  return route.fulfill({status:404,json:{detail:'unexpected '+path}});
+ });
+ await page.goto('/app/#/projects/p/algorithms/a/versions/v/conversions?algorithm_name='+encodeURIComponent('算法 A')+'&version_name='+encodeURIComponent('版本 V1'));
+ const overview=page.getByRole('region',{name:'版本训练概况'});
+ await expect(overview).toContainText('算法 A');
+ await expect(overview).toContainText('版本 V1');
+ await expect(overview).toContainText('累计训练次数未记录');
+ await expect(overview).toContainText('累计训练轮次80');
+ await expect(overview).toContainText('训练素材240');
+ await expect(overview).toContainText('去重素材未记录');
+ await expect(overview).toContainText('输入尺寸768');
+ await expect(page.locator('.conversion-imports')).toHaveCount(0);
+ const table=page.getByRole('region',{name:'版本转换记录列表'});
+ await expect(table.getByRole('columnheader',{name:'厂商 / 目标芯片',exact:true})).toBeVisible();
+ await expect(table.getByRole('columnheader',{name:'执行状态',exact:true})).toBeVisible();
+ await expect(table.getByText('4 分 0 秒',{exact:true})).toBeVisible();
+});
+
 
 test('conversion selectors preserve source identity and invalidate parameters when switching formats',async({page})=>{
  await assets(page);
