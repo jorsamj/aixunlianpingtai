@@ -75,7 +75,7 @@ async function loadPage(number:number,edge?:'first'|'last',nextFilters=filters){
   if(controller.signal.aborted)return;
   page.value=loaded;pageNumber.value=loaded.page;Object.assign(filters,nextFilters);
 }
-async function refreshAfterSave(id:string,advance:boolean){
+async function refreshAfterSave(id:string,advance:boolean,cleared:boolean){
   if(active.value!==id||queueSettling.value)return;
   queueSettling.value=true;
   const requested=pageNumber.value;
@@ -91,6 +91,7 @@ async function refreshAfterSave(id:string,advance:boolean){
       if(advance)await moveWithinFreshPage(current);
       return;
     }
+    if(cleared&&!advance)return;
     const following=new Set(oldIndex<0?[]:prior.slice(oldIndex+1).map(row=>row.id));
     const next=fresh.items.find(row=>following.has(row.id))||fresh.items[0];
     await select(next?.id||'');

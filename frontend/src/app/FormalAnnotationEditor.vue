@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import {ElMessageBox} from 'element-plus';
 import {computed,onBeforeUnmount,onMounted,ref,shallowRef,watch} from 'vue';
 import AnnotationEditor from '../components/AnnotationEditor.vue';
 import type {AiEditorBox,AiEditorContext,AiEditorSnapshot} from '../types/ai-editor';
@@ -11,7 +12,7 @@ import {browseError} from '../api/model-browse';
 import {useWorkspace} from './main';
 
 const props=defineProps<{projectId:string;imageId:string;labels:ReviewLabel[];hasNext:boolean}>();
-const emit=defineEmits<{back:[];navigate:[delta:number];settled:[imageId:string,advance:boolean]}>();
+const emit=defineEmits<{back:[];navigate:[delta:number];settled:[imageId:string,advance:boolean,cleared:boolean]}>();
 const controller=new AbortController();
 const workspace=useWorkspace(),actorKey=workspace.actorKey;
 const draftKey=actorKey?'formal-annotation-draft:'+JSON.stringify([actorKey,props.projectId,props.imageId]):'';
@@ -45,12 +46,12 @@ type Kernel=Awaited<ReturnType<typeof createAnnotoriousEditor>>;
 let kernel:Kernel|undefined,mountController:AbortController|undefined,geometryError=false;
 const label=()=>props.labels.find(item=>item.code===selectedLabel.value)||null;
 function sync(){kernel?.sync({label:label(),locked:locked.value})}
-function apply(value:NonNullable<typeof row.value>){
+function apply(value:NonNullable<typeof row.value>, preserveHistory=false){
   clearAutoSave();
   row.value=value;
   baseline.value=withLegacyBoxIdentities(value.annotation.boxes,{imageId:props.imageId});
   boxes.value=baseline.value;
-  history.length=redo.length=0;
+  if(!preserveHistory)history.length=redo.length=0;
   active.value=null;
   reviewed.value=[];
 }
@@ -83,6 +84,32 @@ function redoEdit(){
   if(locked.value)return;
   const next=redo.pop();
   if(next){history.push(boxes.value);boxes.value=next;active.value=null;sync();scheduleAutoSave()}
+}
+async function clearCurrentBoxes(){
+  if(locked.value||!boxes.value.length)return;
+  try{
+    await ElMessageBox.confirm('清空当前图片的全部框后，图片恢复为待标注。', '清空标注框', {
+      type:'warning',confirmButtonText:'清空标注框',cancelButtonText:'取消',
+    });
+  }catch{return}
+  if(locked.value||controller.signal.aborted)return;
+  kernel?.flush();
+  setBoxes([]);
+  active.value=null;
+  reviewed.value=[];
+  sync();
+}
+const canRestorePending=computed(()=>!boxes.value.length&&
+  ['confirmed_empty','partial'].includes(String(row.value?.annotation.annotation_state||'')));
+async function restorePending(){
+  if(locked.value||!canRestorePending.value)return;
+  try{
+    await ElMessageBox.confirm('恢复后，这张图片需要重新标注或重新确认无目标。','恢复待标注',{
+      type:'warning',confirmButtonText:'恢复待标注',cancelButtonText:'取消',
+    });
+  }catch{return}
+  if(!canRestorePending.value||controller.signal.aborted)return;
+  await save(false,false,false,true);
 }
 function select(index:number){
   const id=boxes.value[index]?.id;
@@ -176,20 +203,22 @@ async function verify(){
       ||JSON.stringify(scope)!==JSON.stringify(packet.scope)||!sameFormalBoxes(annotation.boxes,packet.payload.boxes)){
       conflict.value=true;throw new Error('服务端标注已变化。当前修改仍保留，请重新载入核对');
     }
-    apply(fresh);pending.value=undefined;draftMessage.value='';notice.value=packet.automatic?'已自动保存正式标注':'已核对当前正式标注';
-    emit('settled',props.imageId,packet.advance);
+    const cleared=packet.payload.annotation_state==='unannotated'&&
+      (baseline.value.length>0||canRestorePending.value);
+    apply(fresh,true);pending.value=undefined;draftMessage.value='';notice.value=packet.automatic?'已自动保存正式标注':'已核对当前正式标注';
+    emit('settled',props.imageId,packet.advance,cleared);
   }catch(cause){if(!controller.signal.aborted)error.value=browseError(cause)}
   finally{busy.value=false;sync()}
 }
-function save(confirmReview=false,advance=false,automatic=false):Promise<void>{
+function save(confirmReview=false,advance=false,automatic=false,resetReview=false):Promise<void>{
   if(savePromise)return savePromise;
-  const run=runSave(confirmReview,advance,automatic);
+  const run=runSave(confirmReview,advance,automatic,resetReview);
   savePromise=run;
   const clear=()=>{if(savePromise===run)savePromise=null};
   void run.then(clear,clear);
   return run;
 }
-async function runSave(confirmReview=false,advance=false,automatic=false){
+async function runSave(confirmReview=false,advance=false,automatic=false,resetReview=false){
   const current=row.value;
   if(!kernel||!current||locked.value)return;
   clearAutoSave();
@@ -197,7 +226,8 @@ async function runSave(confirmReview=false,advance=false,automatic=false){
   kernel.flush();
   clearAutoSave();
   if(geometryError){error.value='框坐标转换有误，请重新载入核对后保存。';return}
-  if(!confirmReview&&JSON.stringify(boxes.value)===JSON.stringify(baseline.value)){
+  if(resetReview&&!canRestorePending.value)return;
+  if(!confirmReview&&!resetReview&&JSON.stringify(boxes.value)===JSON.stringify(baseline.value)){
     if(advance)emit('navigate',1);
     return;
   }
@@ -302,6 +332,8 @@ defineExpose({mayLeave,settleForLeave});
         <el-button v-if="pending&&!conflict&&notice" :disabled="busy" @click="context.actions.reload()">放弃待核修改</el-button>
         <el-button v-if="dirty&&!pending&&!error&&!conflict" :disabled="locked" @click="context.actions.reload()">放弃草稿</el-button>
         <el-button v-if="conflict||error" :disabled="saving||busy" @click="context.actions.reload()">重新载入</el-button>
+        <el-button v-if="snapshot.boxes.length" :disabled="locked||!ready" type="danger" plain @click="clearCurrentBoxes">清空标注框</el-button>
+        <el-button v-if="canRestorePending" :disabled="locked||!ready" type="warning" plain @click="restorePending">恢复待标注</el-button>
         <el-button :disabled="locked||!ready" @click="save()">保存标注</el-button>
         <el-button v-if="hasNext" :disabled="locked||!ready" @click="save(false,true)">保存并继续</el-button>
         <el-button type="primary" :disabled="locked||!ready||!reviewed.length" :loading="saving" @click="save(true)">

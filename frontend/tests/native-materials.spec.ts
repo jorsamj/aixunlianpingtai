@@ -245,6 +245,57 @@ test(`native material library keeps scoped browsing, selection and original work
 });
 }
 
+test('clearing formal boxes autosaves pending annotation and keeps undo available',async({page})=>{
+  const sha='a'.repeat(64);
+  const box={id:'existing',class_id:1,label:'person',x1:2,y1:2,x2:18,y2:18,source:'manual'};
+  let annotation={version:3,annotation_state:'annotated',annotation_scope:['person'],boxes:[box]};
+  const writes:Record<string,unknown>[]=[];
+  await page.route('**/app/**',route=>{
+    const path=new URL(route.request().url()).pathname.slice(5)||'index.html';
+    return route.fulfill({path:resolve('../static/vue-app',path),contentType:path.endsWith('.js')?'text/javascript':path.endsWith('.css')?'text/css':'text/html'});
+  });
+  await page.route('**/api/**',route=>{
+    const url=new URL(route.request().url()),path=url.pathname;
+    if(path==='/api/auth/session')return route.fulfill({json:{authenticated:true,user:{username:'tester'}}});
+    if(path==='/api/projects')return route.fulfill({json:[{id:'p',name:'项目甲'}]});
+    if(path.endsWith('/labels'))return route.fulfill({json:{items:[{code:'person',class_id:1}]}});
+    if(path.includes('/content'))return route.fulfill({contentType:'image/svg+xml',
+      body:'<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32" fill="white"/></svg>'});
+    if(path.endsWith('/annotations/p1')){
+      if(route.request().method()==='POST'){
+        const payload=route.request().postDataJSON();
+        writes.push(payload);
+        expect(payload.expected_version).toBe(annotation.version);
+        expect(payload.source_content_sha256).toBe(sha);
+        annotation={version:annotation.version+1,annotation_state:payload.annotation_state,
+          annotation_scope:payload.reviewed_label_codes,boxes:payload.boxes};
+      }
+      return route.fulfill({json:{ok:true,annotation,image:{id:'p1',filename:'p1.png',width:32,height:32,
+        annotation_state:annotation.annotation_state,content_sha256:sha}}});
+    }
+    if(path.endsWith('/materials')){
+      const items=annotation.annotation_state==='annotated'
+        ?[{id:'p1',filename:'p1.png',width:32,height:32,annotation_state:'annotated',content_sha256:sha}]:[];
+      return route.fulfill({json:{ok:true,project_id:'p',page:1,page_size:48,total:items.length,total_pages:1,has_next:false,items}});
+    }
+    return route.fulfill({status:404,json:{detail:'unexpected '+path}});
+  });
+  await page.goto('/app/#/projects/p/materials/annotate?image=p1&annotation_state=annotated');
+  const editor=page.getByRole('region',{name:'正式人工标注编辑'});
+  await editor.getByRole('button',{name:'清空标注框',exact:true}).click();
+  await page.getByRole('dialog',{name:'清空标注框'}).getByRole('button',{name:'清空标注框'}).click();
+  await expect(editor.getByText('已自动保存正式标注',{exact:true})).toBeVisible();
+  expect(writes[0]).toMatchObject({annotation_state:'unannotated',boxes:[],reviewed_label_codes:[]});
+  await expect(editor.getByRole('button',{name:'确认所选类别无目标'})).toBeDisabled();
+  await expect(page).toHaveURL(/image=p1/);
+  await editor.getByRole('button',{name:'撤销',exact:true}).click();
+  await expect.poll(()=>writes.length).toBe(2);
+  expect(writes[1]).toMatchObject({annotation_state:'annotated',boxes:[box],expected_version:4});
+  await editor.getByRole('button',{name:'删除第1个框'}).click();
+  await expect.poll(()=>writes.length).toBe(3);
+  expect(writes[2]).toMatchObject({annotation_state:'unannotated',boxes:[],expected_version:5});
+});
+
 test('material deep links retain the exact annotation filter for rows and counts', async ({page}, info) => {
   const reads: Array<{kind: string; project: string; state: string | null; dataset: string | null; batch: string | null; processing: string | null}> = [];
   await page.setViewportSize({width:1440, height:900});
