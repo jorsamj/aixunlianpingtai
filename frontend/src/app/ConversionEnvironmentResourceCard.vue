@@ -15,6 +15,16 @@ const props = defineProps<{
   checkError: string;
 }>();
 const emit = defineEmits<{detect: []; read: []; edit: []; remove: []}>();
+const nodeNames=computed(()=>(props.row.agent_nodes||[]).map(node=>node.display_name||node.node_id).filter(Boolean));
+const sdkVersions=computed(()=>[...new Set([
+ props.row.version,...(props.row.agent_nodes||[]).map(node=>node.sdk_version),
+].filter(Boolean))]);
+const checkedAt=computed(()=>props.row.detection?.checked_at||props.row.last_checked_at||'');
+const checkedText=computed(()=>{
+ if(!checkedAt.value)return '未记录';
+ const date=new Date(checkedAt.value);
+ return Number.isFinite(date.getTime())?date.toLocaleString('zh-CN',{hour12:false}):checkedAt.value;
+});
 
 type AgentNodeEvidence={supported_precisions?:string[];chip_capabilities?:Record<string,{precisions?:string[]}|string[]>};
 function agentNodePrecisionText(node:AgentNodeEvidence){
@@ -115,6 +125,11 @@ const capability = computed<CapabilityAssessment>(() => {
  <article class="environment-resource">
   <header><div><h2>{{ row.name||row.id }}</h2><p>{{ kindLabel }} · {{ modeLabel }}</p></div>
    <el-tag :type="capability.qualified?'success':row.detection?.state==='failed'?'danger':'info'" effect="plain">{{ detectionLabel }}</el-tag></header>
+  <dl class="environment-overview" aria-label="资源摘要">
+   <div v-if="row.mode==='agent'"><dt>所属节点</dt><dd>{{ nodeNames.slice(0,3).join('、')||'未上报' }}<template v-if="nodeNames.length>3"> 等 {{nodeNames.length}} 个</template></dd></div>
+   <div><dt>SDK 版本</dt><dd>{{ sdkVersions.join(' / ')||'未上报' }}</dd></div>
+   <div><dt>最近检测</dt><dd><time v-if="checkedAt" :datetime="checkedAt" :title="checkedAt">{{checkedText}}</time><template v-else>未记录</template></dd></div>
+  </dl>
   <section class="environment-capability" :data-capability="capability.qualified?'confirmed':category==='available'?'evidence_incomplete':'unconfirmed'" aria-label="转换组合证据">
    <p class="environment-capability-headline">{{ capability.headline }}</p>
    <ul v-if="capability.combos.length" class="environment-combos" aria-label="服务端确认的转换组合">
@@ -167,6 +182,9 @@ const capability = computed<CapabilityAssessment>(() => {
 .environment-resource h2{font-size:1rem;margin:0}.environment-resource p{margin:8px 0}
 .environment-resource dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 12px;margin:12px 0}
 .environment-resource dd{margin:0}.environment-resource dt{color:var(--el-text-color-secondary)}
+.environment-resource .environment-overview{grid-template-columns:repeat(auto-fit,minmax(min(100%,130px),1fr));gap:6px 14px;font-size:13px}
+.environment-overview>div{min-width:0}
+.environment-overview dd{margin-top:2px}
 .environment-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px}.environment-actions :deep(.el-button + .el-button){margin-left:0}
 .environment-check-error{margin:8px 0 0;color:var(--el-color-danger);font-size:12px;line-height:1.6;overflow-wrap:anywhere}
 .environment-capability{margin:8px 0;padding:8px 10px;border:1px solid var(--el-border-color-lighter);border-radius:6px;background:var(--el-fill-color-light)}
