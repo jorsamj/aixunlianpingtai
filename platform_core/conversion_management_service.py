@@ -985,7 +985,19 @@ class ConversionManagementService:
     def _deploy_selected_algorithm_version(self, project_id: str, algorithm_id: str, version_id: str):
         self.dependencies.get_project(project_id)
         store = self.dependencies.algorithm_repository(project_id)
-        algorithm, version = store.conversion_source_version(algorithm_id, version_id)
+        # Indexed single-version SQL is the fast path. If it cannot prove the
+        # version, confirm through the authoritative repository's selected
+        # algorithm read before returning a real 404; never fall back to the
+        # project-wide source catalogue or every project algorithm.
+        direct = getattr(store, "conversion_source_version", None)
+        algorithm, version = direct(algorithm_id, version_id) if callable(direct) else (None, None)
+        if not version:
+            selected = store.read_one(str(algorithm_id))
+            version = next((v for v in (selected or {}).get("versions", [])
+                            if str(v.get("id") or "") == str(version_id)), None)
+            if version:
+                algorithm = {"id": selected.get("id"), "name": selected.get("name"),
+                             "current_version_id": selected.get("current_version_id")}
         if not version:
             return None, None
         if not algorithm.get("current_version_id"):
